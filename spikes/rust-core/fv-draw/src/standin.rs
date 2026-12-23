@@ -296,34 +296,49 @@ pub fn pose_shaped(plan: Plan, at: V3, heading: f32, size: f32, hint: Hint, phas
 /// WO26's wildlife), not here: this is matter, not kinds.
 #[derive(Copy, Clone, Debug, PartialEq)]
 pub struct QuadBuild {
-    /// Height of the spine's joints over the ground at the shoulders and at
-    /// the hips (the withers stand a body radius higher).
+    /// Height of the spine's joint over the ground at the shoulders (the
+    /// withers stand a body radius higher).
     pub shoulder_z: f32,
+    /// Height of the spine's joint over the ground at the hips.
     pub hip_z: f32,
     /// Half the distance between the hip and shoulder joints.
     pub half: f32,
-    /// Leg bones, top to foot: fore (upper arm, forearm, cannon) and hind
-    /// (thigh, shank, cannon).
+    /// Fore leg bones, top to foot: upper arm, forearm, cannon.
     pub fore: [f32; 3],
+    /// Hind leg bones, top to foot: thigh, shank, cannon.
     pub hind: [f32; 3],
-    /// How far below and beside the spine each leg hangs from.
+    /// How far below the spine each leg hangs from.
     pub top_drop: f32,
+    /// How far beside the spine each leg hangs from.
     pub top_side: f32,
-    /// The neck's scale (the stand-in's length × neck share) and the head's
-    /// length to the nose.
+    /// The neck's scale (the stand-in's length × neck share).
     pub neck: f32,
+    /// The head's length to the nose.
     pub head: f32,
-    /// How far the neck and head reach forward and up, as shares of the
-    /// stand-in's carriage (1, 1: the same).
+    /// How far the neck and head reach forward, as a share of the
+    /// stand-in's carriage (1: the same).
     pub neck_fwd: f32,
+    /// How far the neck and head reach up, as a share of the stand-in's
+    /// carriage (1: the same).
     pub neck_up: f32,
-    /// The tail's length.
+    /// The tail's length (0: none to speak of).
     pub tail: f32,
     /// The spine's height lying down.
     pub lie_z: f32,
 }
 
 impl QuadBuild {
+    /// Whether every measurement can be posed: all finite, the heights,
+    /// body, leg bones, neck, head and carriage above 0, the leg offsets
+    /// and tail 0 or more. [`pose_built`] poses a build that isn't as the
+    /// stand-in does.
+    pub fn is_valid(&self) -> bool {
+        let pos = [self.shoulder_z, self.hip_z, self.half, self.neck, self.head, self.neck_fwd, self.neck_up, self.lie_z];
+        let pos = pos.iter().chain(self.fore.iter()).chain(self.hind.iter());
+        let any = [self.top_drop, self.top_side, self.tail];
+        pos.into_iter().all(|v| v.is_finite() && *v > 0.0) && any.iter().all(|v| v.is_finite() && *v >= 0.0)
+    }
+
     /// Every length × `k` (a young animal).
     pub fn scaled(self, k: f32) -> QuadBuild {
         QuadBuild {
@@ -343,10 +358,12 @@ impl QuadBuild {
 /// The build's lengths are taken as measured: `shape.legs` does not stretch
 /// them. `size` still sets the gait's stride, bob and hoof, so pass the
 /// same body length the build was measured for (scale both together with
-/// [`QuadBuild::scaled`] for a young animal).
+/// [`QuadBuild::scaled`] for a young animal). A build that isn't
+/// [`QuadBuild::is_valid`] (a NaN, a zero or negative length) is ignored:
+/// the body poses as [`pose_shaped`] does.
 #[allow(clippy::too_many_arguments)]
 pub fn pose_built(plan: Plan, at: V3, heading: f32, size: f32, hint: Hint, phase: f32, shape: &Shape, build: &QuadBuild, ground: Ground) -> Vec<V3> {
-    pose_any(plan, at, heading, size, hint, phase, shape, Some(build), ground)
+    pose_any(plan, at, heading, size, hint, phase, shape, Some(build).filter(|b| b.is_valid()), ground)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1478,5 +1495,21 @@ mod built_tests {
         // Half grown: every length halved.
         let y = pose_built(Plan::Quadruped, [10.0, 12.0, 2.0], 0.0, 5.75, Hint::Stand, 0.0, &Shape::default(), &ROE.scaled(0.5), &flat);
         assert!((y[quadruped::SHOULDERS][2] - 2.0 - ROE.shoulder_z * 0.5).abs() < 0.01);
+    }
+
+    #[test]
+    fn a_build_that_cannot_be_posed_falls_back_to_the_stand_in() {
+        let flat = |_: f32, _: f32| 2.0;
+        assert!(ROE.is_valid() && ROE.scaled(0.4).is_valid());
+        assert!(QuadBuild { tail: 0.0, top_drop: 0.0, ..ROE }.is_valid());
+        let bad = [QuadBuild { hip_z: f32::NAN, ..ROE }, QuadBuild { half: 0.0, ..ROE }, QuadBuild { fore: [1.45, -1.0, 1.7], ..ROE }, QuadBuild { tail: -0.1, ..ROE }, QuadBuild { neck_up: f32::INFINITY, ..ROE }, ROE.scaled(0.0)];
+        for b in &bad {
+            assert!(!b.is_valid(), "{b:?}");
+            for &hint in <Hint as crate::Code>::ALL {
+                let got = pose_built(Plan::Quadruped, [10.0, 12.0, 2.0], 0.7, 11.0, hint, 0.3, &DEER_SHAPE, b, &flat);
+                let want = pose_shaped(Plan::Quadruped, [10.0, 12.0, 2.0], 0.7, 11.0, hint, 0.3, &DEER_SHAPE, &flat);
+                assert_eq!(got, want, "{hint:?} {b:?}");
+            }
+        }
     }
 }

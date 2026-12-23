@@ -349,19 +349,16 @@ fn light_near(view: &View, surface: &[(usize, [f32; 3])], f: &Figure, joints: &[
     if n == 0.0 { mean } else { sum.map(|v| v / n) }
 }
 
-/// The top of the first thing below `p` that isn't air (z, world cells),
-/// within `depth` cells, if the view holds it.
-/// How far above the ground (cells) a figure counts as in the air, its
-/// shadow then on the ground below it.
 /// How much of the sky a figure sees, 0 … 1: the share of the 3 × 3
 /// columns over it, from its highest joint up, with nothing solid in them
-/// (each tuft of leaves or grass passing 60 %). The view's top counts as
-/// open sky; parts of the world drawn as coarse blocks aren't looked at.
+/// (each tuft of leaves or grass passing 60 %), times its own column's.
+/// The view's top counts as open sky; parts of the world drawn as coarse
+/// blocks aren't looked at.
 fn sky_open(view: &View, joints: &[[f32; 3]], at: [f32; 3]) -> f32 {
     let (nx, ny, nz) = (view.nx as i32, view.ny as i32, view.nz as i32);
     let top = joints.iter().fold(at[2], |m, p| m.max(p[2]));
     let c = [at[0].floor() as i32 - view.at[0], at[1].floor() as i32 - view.at[1], top.floor() as i32 + 1 - view.at[2]];
-    let (mut sum, mut n) = (0.0f32, 0.0f32);
+    let (mut sum, mut n, mut centre) = (0.0f32, 0.0f32, 1.0f32);
     for dy in -1..=1 { for dx in -1..=1 {
         let (x, y) = (c[0] + dx, c[1] + dy);
         if x < 0 || y < 0 || x >= nx || y >= ny { continue }
@@ -371,10 +368,14 @@ fn sky_open(view: &View, joints: &[[f32; 3]], at: [f32; 3]) -> f32 {
             if kind == POROUS { pass *= 0.6 } else if kind != AIR { pass = 0.0 }
             if pass < 0.01 { pass = 0.0; break }
         }
+        if dx == 0 && dy == 0 { centre = pass }
         sum += pass;
         n += 1.0;
     }}
-    if n == 0.0 { 1.0 } else { sum / n }
+    // The figure's own column counts in full: one under a doorway's lintel
+    // or an eave sees none of the open sky its neighbours do. (Under porous
+    // cover the centre counts twice, so the glow fades faster under trees.)
+    centre * if n == 0.0 { 1.0 } else { sum / n }
 }
 
 /// How strongly a low sun's sky lights the figures' backs in the no-outline
@@ -386,8 +387,12 @@ pub(crate) fn dusk_glow(elev: f32) -> f32 {
     s(-6.0, -2.0, elev) * (1.0 - s(10.0, 25.0, elev))
 }
 
+/// How far above the ground (cells) a figure counts as in the air, its
+/// shadow then on the ground below it.
 const AIRBORNE_CELLS: f32 = 1.5;
 
+/// The top of the first thing below `p` that isn't air (z, world cells),
+/// within `depth` cells, if the view holds it.
 fn ground_below(view: &View, p: [f32; 3], depth: i32) -> Option<f32> {
     let (nx, ny, nz) = (view.nx as i32, view.ny as i32, view.nz as i32);
     let (x, y) = (p[0].floor() as i32 - view.at[0], p[1].floor() as i32 - view.at[1]);
