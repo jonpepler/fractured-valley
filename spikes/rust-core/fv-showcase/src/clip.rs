@@ -137,7 +137,8 @@ pub fn run(w: &World, s: Spec) {
     // The caption: a first line at full size, the rule's sentence smaller and wrapped.
     let (k, k2) = (s.scale as i32, (s.scale as i32 * 2 / 3).max(1));
     let rule = crate::wrap(s.caption2, (s.view[0] as u32 * s.scale) as i32 - 8 * k, k2);
-    let band = (14 * k + rule.len() as i32 * 10 * k2) as u32;
+    // (one more small line for the exposure note)
+    let band = (14 * k + (rule.len() as i32 + 1) * 10 * k2) as u32;
     let (width, height) = ((s.view[0] as u32 * s.scale).next_multiple_of(2), (s.view[1] as u32 * s.scale).next_multiple_of(2));
     let mut r = Renderer::new_headless(width, height).expect("GPU");
     r.set_figure_look(s.look);
@@ -174,6 +175,9 @@ pub fn run(w: &World, s: Spec) {
             if let Some(c) = a.colours { fig.colours = c }
             if !a.marks.is_empty() { fig.marks = a.marks.clone() }
         }
+        if f + 1 == frames && std::env::var("FV_SHOW_ANIMALS").is_ok() {
+            for g in &figs { println!("clip: figure {} {:?} {:?} at window ({:.0}, {:.0}, {:.0})", g.id, g.plan, g.hint, g.at[0], g.at[1], g.at[2]) }
+        }
         r.set_living(fv_draw::Living { tick: sim.world.tick, figures: figs, ..Default::default() });
         let mut px = r.render(&view, &cam);
         if let Some(wx) = &s.weather { fv_render::weather::overlay(&mut px, width, height, &cam, wx, f as f64 / 20.0) }
@@ -181,7 +185,8 @@ pub fn run(w: &World, s: Spec) {
         img[..px.len()].copy_from_slice(&px);
         for p in img[px.len()..].chunks_mut(4) { p.copy_from_slice(&[14, 14, 18, 255]) }
         let mut c = fv_render::layers::Canvas { w: width, h: height + band, px: img };
-        c.text(4 * k, height as i32 + 3 * k, &format!("{}  +{:.2} s{}", s.caption, f as f32 / 20.0, if r.stats.adapted { "  exposure adapted" } else { "" }), [235, 235, 235], k);
+        c.text(4 * k, height as i32 + 3 * k, &format!("{}  +{:.2} s", s.caption, f as f32 / 20.0), [235, 235, 235], k);
+        if r.stats.adapted { c.text(4 * k, height as i32 + 13 * k + 10 * k2 * rule.len() as i32, "exposure adapted (view only, as the eye adapts at night)", [150, 150, 150], k2) }
         for (i, part) in rule.iter().enumerate() { c.text(4 * k, height as i32 + 13 * k + 10 * k2 * i as i32, part, [150, 150, 150], k2) }
         video.stdin.as_mut().unwrap().write_all(&c.px).expect("ffmpeg");
         if f == 0 || f == frames / 2 || f + 1 == frames { crate::write_png(&format!("{}/{}-t{:04}.png", s.out, s.name, f), width, height + band, &c.px) }
