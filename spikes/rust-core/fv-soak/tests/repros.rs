@@ -355,3 +355,30 @@ fn wet_char_freezes_itself() {
         assert!(ts.0 >= fv_soak::bounds::T_MIN_MK, "surface {:.1} °C at tick {tick} from 68 °C: {after:?}", ts.celsius_f64());
     }
 }
+
+/// Bug 20 (engine): a small fuel cell has no surface at all.
+/// `Cell::inner_surface_mm2` rounds the solid's volume down to whole
+/// millilitres, so grass under ~1.25 g a cell (leaves under ~1 g) has an area
+/// of 0: it trades no heat with the air by contact, nor its core with its
+/// surface; heavier cells jump in steps of a whole millilitre. The area is
+/// σ × the solid's volume, so it should follow the mass; 5 % is allowed.
+/// Found tracing bug 18 (a blade's core at 375 °C under an 8 °C surface).
+#[test]
+fn small_tufts_have_no_surface() {
+    use fv_core::{cell::Cell, substance::*, units::*, world::World};
+    let subs = World::new(8, 8, 8, 1, celsius(15)).subs.clone();
+    for sub in [GRASS, LEAVES, KINDLING] {
+        let s = &subs[sub as usize];
+        let cell = |permille: i64| {
+            let mut c = Cell::air(celsius(15), &subs);
+            c.substance = sub;
+            c.solid = core::array::from_fn(|i| Mass(s.full_mass.0 * s.composition[i] / 1_000 * permille / 1_000));
+            c.inner_surface_mm2(&subs)
+        };
+        let full = cell(1_000);
+        for permille in [50, 100, 240, 500, 990] {
+            let (got, want) = (cell(permille), full * permille / 1_000);
+            assert!((got - want).abs() * 20 <= want, "{} at {permille} permille of its full mass: {got} mm² of surface, not about {want}", s.name);
+        }
+    }
+}

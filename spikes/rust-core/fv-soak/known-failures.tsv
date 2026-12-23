@@ -20,3 +20,4 @@ valley_air_vanishes_when_wind_rises_on_a_fire	gas_thin	open air at 0.0	engine (v
 valley_air_vanishes_when_wind_rises_with_no_fire	gas_thin	open air at 0.0	engine (valley airflow, levels)	repros/2026-12-23-valley-air-vanishes
 wet_char_freezes_itself	temp_range	surface -|(grass)|solid: [Mass(0),	engine (bug 14: evaporation on tiny cells)	repros/2026-12-23-wet-char-surface-swings
 wet_char_freezes_itself	water_unfrozen	below freezing|(grass)	engine (bug 14: evaporation on tiny cells)	repros/2026-12-23-wet-char-surface-swings
+small_tufts_have_no_surface	native-only	(matches no soak failure)	engine (bug 20: surface area rounded down to 0)	repros/2026-12-23-small-cells-have-no-surface
