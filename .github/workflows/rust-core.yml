@@ -277,6 +277,33 @@ jobs:
         working-directory: spikes/rust-core
         run: cargo test --release -p fv-plants
 
+  # Rot and mould (WO22, fv-rot): dead things, food and soil rot at the
+  # measured pace with every book exact, near and far, and in the browser's
+  # generated valley (burnt and dug ground too).
+  fv-rot:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: ${{ fromJSON(github.event_name == 'push' && '["ubuntu-latest"]' || '["ubuntu-latest", "macos-latest", "windows-latest"]') }}
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - name: Rust (stable)
+        run: rustup toolchain install stable --profile minimal
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: spikes/rust-core
+          key: rot
+      - name: fv-rot tests
+        working-directory: spikes/rust-core
+        run: cargo test --release -p fv-rot
+      - name: Rot in the generated valley
+        working-directory: spikes/rust-core
+        run: cargo test --release -p fv-wasm --features bodies,rot --test rot_valley -- --nocapture
+
   # Every machine's native and browser hashes must also agree with each other.
   compare:
     needs: run
