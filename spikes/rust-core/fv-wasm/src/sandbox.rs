@@ -259,6 +259,9 @@ impl Sandbox {
     /// The plants, once started (see [`Sandbox::grow_days`]).
     #[cfg(feature = "plants")]
     pub fn flora(&self) -> Option<&fv_plants::flora::Flora> { self.flora.as_ref() }
+    /// The plants, to change their settings (tests and examples).
+    #[cfg(feature = "plants")]
+    pub fn flora_mut(&mut self) -> Option<&mut fv_plants::flora::Flora> { self.flora.as_mut() }
     /// Start the flora if need be, and fit its columns again to the
     /// ground if the world was edited since (a mound, a dug hole).
     #[cfg(feature = "plants")]

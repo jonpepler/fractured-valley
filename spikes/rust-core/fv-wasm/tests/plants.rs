@@ -196,3 +196,32 @@ fn a_death_beside_a_valley_tree_leaves_its_roots_alone() {
     }
     eprintln!("live root cells rot took: {taken} of {}", live.len());
 }
+
+/// Known gap (lead, 23 Dec; owner WO25): the valley measures plant light
+/// monthly (`light_every` 30) to keep a season's skip quick. This checks a
+/// year of a valley oak's and the grass's growth against weekly light: it
+/// should move biomass by under 5 %. Slow (two years of growth), so run by
+/// hand: `cargo test --release -p fv-wasm --features bodies,rot,plants
+/// --test plants -- --ignored monthly`.
+#[test]
+#[ignore = "slow: two valley years of growth; WO25 to rule on monthly valley light"]
+fn monthly_valley_light_grows_within_five_percent_of_weekly() {
+    let grow = |every: u32| {
+        let mut s = Sandbox::generated(16, 7).unwrap();
+        s.step(2);
+        let (x, y) = (s.sim().world.nx as i32 / 2, s.sim().world.ny as i32 / 2);
+        assert!(s.plant(x, y, 0, "oak") > 0);
+        for _ in 0..64 { s.step(1); if s.flora().map_or(0, |f| f.trees.len()) > 0 { break } }
+        s.flora_mut().unwrap().light_every = every;
+        for _ in 0..4 { assert!(s.grow_days(91)); }
+        check(&s, "a year on");
+        let f = s.flora().unwrap();
+        let t = &f.trees[0];
+        (t.leaf_mass(&s.sim().world) + t.wood_mass(&s.sim().world), f.grass_mass(s.sim()))
+    };
+    let (weekly, monthly) = (grow(7), grow(30));
+    eprintln!("a valley year: tree {} vs {} µg, grass {} vs {} µg (weekly vs monthly light)", weekly.0, monthly.0, weekly.1, monthly.1);
+    let off = |a: i64, b: i64| (a - b).abs() as f64 / a.max(1) as f64;
+    assert!(off(weekly.0, monthly.0) < 0.05, "tree biomass moves {:.1} %", 100.0 * off(weekly.0, monthly.0));
+    assert!(off(weekly.1, monthly.1) < 0.05, "grass biomass moves {:.1} %", 100.0 * off(weekly.1, monthly.1));
+}
