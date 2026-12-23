@@ -14,7 +14,7 @@ use fv_core::units::celsius;
 use fv_core::world::World;
 use fv_plants::flora::Flora;
 use fv_plants::nursery::{self, Grown, Refusal};
-use fv_plants::species::OAK;
+use fv_plants::species::{BIRCH, OAK};
 use std::sync::OnceLock;
 use std::time::Instant;
 
@@ -146,4 +146,27 @@ fn grown_trees_save_and_are_deterministic() {
     eprintln!("two 1-year oaks: {:.1} s, {} B", s.elapsed().as_secs_f64(), a.len());
     assert_eq!(a, c, "same seed, same bytes");
     assert_ne!(a, nursery::grow(OAK, 1, 78).encode(), "another seed, another tree");
+}
+
+/// WO32's case: a world that starts on 21 March. A birch lifted bare stands
+/// bare until spring, then comes into leaf and keeps its crown.
+#[test]
+fn a_bare_birch_placed_in_march_leafs_out_in_spring() {
+    let g = nursery::grow_bare(BIRCH, 5, 1);
+    assert!(g.tree.alive && g.doy == nursery::BARE_LIFT_DOY);
+    assert_eq!(g.stats.leaves, 0, "lifted bare");
+    let mut sim = meadow(height(&g));
+    let mut f = Flora::new(&sim, 9, 80);
+    f.tree_light_every = 30;
+    f.step_days = 3;
+    f.transplant(&mut sim, &g, 24, 24).expect("transplanted");
+    let look = |f: &Flora, sim: &Sim| { let t = &f.trees[0]; (t.leaf_mass(&sim.world), t.wood_mass(&sim.world), t.height_cells(&sim.world)) };
+    let march = look(&f, &sim);
+    assert_eq!(march.0, 0, "bare on 21 March");
+    f.grow_days(&mut sim, 71);
+    exact(&sim, "31 May");
+    let may = look(&f, &sim);
+    eprintln!("bare birch, leaves / wood / height: 21 March {march:?}, 31 May {may:?}");
+    assert!(f.trees[0].alive && may.0 > 0, "in leaf by the end of May");
+    assert!(may.1 >= march.1 && may.2 >= march.2, "it keeps its crown");
 }

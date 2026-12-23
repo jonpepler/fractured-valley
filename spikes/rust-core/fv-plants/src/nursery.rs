@@ -30,6 +30,9 @@ use std::collections::{BTreeMap, HashSet};
 pub const PLANT_DOY: u32 = 100;
 /// The day of year a grown tree is lifted (midsummer: leaves out).
 pub const LIFT_DOY: u32 = 200;
+/// Day of year a bare tree is lifted ([`grow_bare`]): 1 March, leaves down
+/// and buds shut.
+pub const BARE_LIFT_DOY: u32 = 60;
 /// Soil top of the nursery box (stone 0–1, soil 2–5).
 const SOIL_TOP: usize = 5;
 
@@ -119,17 +122,27 @@ fn spared(seed: u64, species: u8, c: usize, years: u32) -> u64 {
 /// Grows a tree of `species` for `years` on its own in a flat soil box
 /// (planted in spring, lifted at midsummer of its last year) and keeps
 /// what it became. Deterministic in its arguments.
-pub fn grow(species: u8, years: u32, seed: u64) -> Grown {
+pub fn grow(species: u8, years: u32, seed: u64) -> Grown { grow_until(species, years, seed, LIFT_DOY) }
+
+/// As [`grow`], lifted bare on [`BARE_LIFT_DOY`] of the winter after: for a
+/// world that starts between then and leaf-out. A deciduous tree lifted in
+/// leaf has already leafed out that year, so placed in March it would keep
+/// its old leaves until autumn; a bare one comes into leaf in spring.
+pub fn grow_bare(species: u8, years: u32, seed: u64) -> Grown { grow_until(species, years, seed, 365 + BARE_LIFT_DOY) }
+
+/// Grows a tree and lifts it on day `lift_day` counted from 1 January of
+/// year `years` (past 365: in the year after).
+fn grow_until(species: u8, years: u32, seed: u64, lift_day: u32) -> Grown {
     assert!((species as usize) < SPECIES.len(), "no species {species}");
     let (n, nz) = box_size(years);
     let mut sim = nursery_world(n, nz, seed);
     let c = n / 2;
-    let mut flora = Flora::new(&sim, spared(seed, species, c, years), PLANT_DOY);
+    let mut flora = Flora::new(&sim, spared(seed, species, c, years + (lift_day > 365) as u32), PLANT_DOY);
     flora.tree_light_every = 30;
     flora.step_days = 3;
     let before: Vec<Cell> = sim.world.cells.clone();
     flora.plant_tree(&mut sim, c, c, species).expect("the nursery has room");
-    flora.grow_days(&mut sim, years * 365 + (LIFT_DOY - PLANT_DOY));
+    flora.grow_days(&mut sim, years * 365 + (lift_day - PLANT_DOY));
     sim.sync();
     lift(&sim, &flora, &before, species, years, seed)
 }
