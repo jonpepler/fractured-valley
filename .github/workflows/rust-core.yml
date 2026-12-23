@@ -151,6 +151,23 @@ jobs:
         working-directory: spikes/rust-core
         run: cargo test --release -p fv-render -p fv-draw --lib --tests
 
+  # The figure lab's tests (WO30, fv-figure-lab: how people and animals are
+  # posed, coloured and sized for its films). Its own workspace, so commands
+  # for rust-core's don't reach it. No graphics adapter needed.
+  fv-figure-lab:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Rust (stable)
+        run: rustup toolchain install stable --profile minimal
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: spikes/rust-core/fv-figure-lab
+          key: figure-lab
+      - name: fv-figure-lab tests
+        working-directory: spikes/rust-core/fv-figure-lab
+        run: cargo test --release
+
   # fv-gpu's tests (the GPU path equals the CPU every tick), beside `run`
   # on the same machines: every test still runs on every push.
   fv-gpu:

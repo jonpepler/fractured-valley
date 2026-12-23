@@ -19,7 +19,6 @@ spikes/rust-core/fv-core/tests/levels.rs row4_at_scale_long_strip	engine	2026-12
 spikes/rust-core/fv-core/tests/levels.rs row4_at_scale_long_strip_on_the_sparse_pool	engine	2026-12-23	slow: a nightly job
 spikes/rust-core/fv-core/tests/reality.rs a_line_of_fire_creeps_through_twigs_at_rothermels_rate	engine	2026-12-23	passes now, its reason is out of date: un-ignore it
 spikes/rust-core/fv-core/tests/reality.rs the_plume_over_a_campfire_is_as_hot_as_mccaffrey_measured	engine	2026-12-23	fails (how it reads the fire): make it an expected failure
-spikes/rust-core/fv-figure-lab unit tests	WO30 figures	2026-12-23	a job in rust-core.yml: it is its own workspace
 spikes/rust-core/fvm/tests/checked.rs	engine	2026-12-23	a step in rust-core.yml's run job, with and without soft
 spikes/rust-core/fvm/tests/soft_is_native.rs	engine	2026-12-23	a step in rust-core.yml's run job, with and without soft
 spikes/rust-core/fvm/tests/wide_div.rs	engine	2026-12-23	a step in rust-core.yml's run job, with and without soft

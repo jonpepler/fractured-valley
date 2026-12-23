@@ -13,6 +13,7 @@ spikes/mind-lab/gpu	mind-lab.yml small-minds
 spikes/rust-core/fv-body	rust-core.yml fv-body, rust-core.yml fv-gpu
 spikes/rust-core/fv-core	rust-core.yml fv-core-heavy, rust-core.yml run
 spikes/rust-core/fv-draw	rust-core.yml fv-render
+spikes/rust-core/fv-figure-lab	rust-core.yml fv-figure-lab
 spikes/rust-core/fv-gpu	rust-core.yml fv-gpu
 spikes/rust-core/fv-plants	rust-core.yml fv-plants
 spikes/rust-core/fv-render	rust-core.yml fv-render
