@@ -131,9 +131,9 @@ pub fn colours(sp: u8, doy: u32) -> [[u8; 3]; 7] {
         // Roe: red-brown summer coat from about mid-May to September, grey-brown winter coat [U];
         // dark hooves.
         ROE_I => (if summer(doy) { [0x80, 0x5e, 0x44] } else { [0x8a, 0x7c, 0x6a] }, c[4], [0x2a, 0x24, 0x20]),
-        // Hare: tawny-grey and grizzled on the back (paler than a plain brown, so it reads
-        // against dark ground at dusk); dark claws.
-        HARE_I => ([0x9e, 0x84, 0x64], c[4], [0x3a, 0x30, 0x2a]),
+        // Hare: brown, grizzled; dark claws. [U: no measured fur colour yet. Lead's ruling: change
+        // it only to a sourced value, never to make it easier to see.]
+        HARE_I => ([0x8c, 0x6a, 0x46], c[4], [0x3a, 0x30, 0x2a]),
         // Fox: orange-red; dark claws (the black "stockings" are a mark).
         FOX_I => ([0xc8, 0x62, 0x1e], c[4], [0x22, 0x1c, 0x1a]),
         // Great tit: olive-green body (most of it is marked over), blue-grey legs and beak.
