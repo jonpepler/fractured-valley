@@ -665,7 +665,9 @@ fn react_main(@builtin(global_invocation_id) id: vec3<u32>) {
         react_inner(&x, s, ambient(), reach, wind);
         let core_after = dry_core(x, s);
         if (lt(core_after, core_before) && gt0(core_capacity(x, s))) {
-            let moved = cap_t(sub(core_before, core_after), solid_temperature(x, s));
+            // chem::react_cell: at the core's temperature before it shrank.
+            let lost = sub(core_before, core_after);
+            let moved = cap_t(lost, e_over_c(x.solid_energy, add(core_capacity(x, s), lost)));
             x.solid_energy = sub(x.solid_energy, moved);
             add_surface(&x, s, moved);
         }

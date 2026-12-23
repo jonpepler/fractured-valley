@@ -122,5 +122,7 @@ fn golden_session_hash_with_or_without_timing() {
 /// d321f070e6775e7e. And when a landed cell kept only what its pores hold
 /// of the air (WO31 bug 12): was a6f697de275ba33e. And when evaporation,
 /// dew and mist were held short of equilibrium (WO31 bugs 13, 14): was
-/// c1c04013192b88b7.)
-const GOLDEN: &str = "c8b4e11f5f49d8df";
+/// c1c04013192b88b7. And when a held torch stopped at the flame's 1 500 K
+/// and a shrinking core kept its temperature (WO31 bugs 6, 16): was
+/// c8b4e11f5f49d8df.)
+const GOLDEN: &str = "9bbcb6c30fd903ed";

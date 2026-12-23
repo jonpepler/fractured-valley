@@ -16,8 +16,16 @@ use crate::world::World;
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
 pub enum Command {
     /// Hold a flame to a cell: put `energy` into it this tick (a torch gives
-    /// ~1–5 kW, so 50–250 J a tick). The flame touches the solid if there is
-    /// one, else it heats the air.
+    /// ~1–5 kW, so 50–250 J a tick), but never past the flame's own
+    /// temperature, [`HELD_FLAME`] ([`held_flame`]; lead, 23 Dec). The flame
+    /// touches the solid if there is one, else it heats the air. Negative
+    /// `energy` takes heat out as before.
+    ///
+    /// Known gap: this is a fast heater, not a realistic torch. A real
+    /// flame passes only h·A·(T_flame − T_surface), ~1.2 kW to a tuft and
+    /// ~40 W to a gram's twig, so fires would light ~10× slower; that rate
+    /// comes with the σ-by-thickness and inner-surface recalibration, when
+    /// the scenes that light with Heat are re-timed once.
     Heat { x: u16, y: u16, z: u16, energy: Energy },
     /// Let burnable gas into a cell, as a gas burner does: `mass` of fuel
     /// gas at the cell's gas temperature (its chemical energy and heat come
@@ -46,6 +54,23 @@ pub enum Fill {
     Solid { substance: u8, moisture: u16, bonds: u8 },
     /// `um` micrometres more open water (a full cell is `CELL_MM` mm).
     Water { um: u32 },
+}
+
+/// The flame a [`Command::Heat`] holds to a cell, ~1 500 K (a torch's or a
+/// lighter's flame at the fuel).
+pub const HELD_FLAME: Temperature = Temperature(1_500_000);
+
+/// What a held flame gives `c` in a tick: at most `energy`, and no more
+/// than brings what it touches to the flame's temperature. A tiny cell
+/// took a whole 500 J and reached 3 420 °C (WO31 bugs 6 and 16). (The rate
+/// a real flame passes, h·A·ΔT, is a known gap: see [`Command::Heat`].)
+pub fn held_flame(c: &crate::cell::Cell, subs: &[crate::substance::Substance], energy: Energy) -> Energy {
+    if energy.0 <= 0 { return energy }
+    let (t, cap) = if c.skin_capacity(subs).0 > 0 { (c.surface_temperature(subs), c.skin_capacity(subs)) }
+        else if c.has_solid() { (c.solid_temperature(subs), c.solid_capacity(subs)) }
+        else { (c.gas_temperature(), c.gas_capacity()) };
+    if t >= HELD_FLAME { return Energy::ZERO }
+    energy.min(cap * (HELD_FLAME - t))
 }
 
 impl Command {
@@ -762,8 +787,8 @@ fn apply(w: &mut World, books: &mut Books, bodies: &mut Bodies, c: Command) {
             if x < w.nx && y < w.ny && z < w.nz {
                 let subs = w.subs.clone();
                 let c = w.get_mut(x, y, z);
+                let energy = held_flame(c, &subs, energy);
                 *c.surface_store(&subs) += energy;
-                let _ = subs;
                 books.commands += energy.0 as i128;
             }
         }

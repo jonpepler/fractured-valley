@@ -542,10 +542,15 @@ pub fn react_cell(c: Cell, subs: &[Substance], t: &Tables, ambient: Temperature,
     let mut c = react_inner(c, subs, t, ambient, reach, wind);
     // Matter leaves from the surface, but a burning solid shrinks as a
     // whole (the surface layer is a share of it): the core gives up the heat
-    // of what it no longer holds to the surface, keeping its temperature.
+    // of what it no longer holds to the surface, keeping its temperature:
+    // the one it had before it shrank, its heat over its capacity then.
+    // (At its temperature after, heat over the shrunk capacity, it gave up
+    // too much each tick: a burning 83 mg leaf's core fell to −104 °C; WO31
+    // bug 16.)
     let core_after = dry_core(&c);
     if core_after < core_before && c.core_capacity(subs).0 > 0 {
-        let moved = (core_before - core_after) * c.solid_temperature(subs);
+        let lost = core_before - core_after;
+        let moved = lost * (c.solid_energy / (c.core_capacity(subs) + lost));
         c.solid_energy -= moved;
         *c.surface_store(subs) += moved;
     }

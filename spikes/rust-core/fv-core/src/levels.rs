@@ -2425,6 +2425,8 @@ impl Levels {
                 }
             }
             Command::Heat { energy, .. } => {
+                // (No held-flame cap, `sim::held_flame`: a 40 cm cell's
+                // capacity keeps it far below the flame's 1 500 K.)
                 self.register[c][ENERGY] += energy.0;
                 books.commands += energy.0 as i128;
             }
