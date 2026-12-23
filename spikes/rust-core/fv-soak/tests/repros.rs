@@ -128,3 +128,11 @@ fn landed_block_keeps_air_in_no_pore_space() {
 fn wet_leaves_near_boiling_freeze_their_gas() {
     play("scene ground 8 16 8 1\nput lo1 lo8 -2 3x4x1 solid:4 99\nstep 67\n");
 }
+
+/// WO25 (with the engine copied): a hot air pocket dug under the grass, 20
+/// ticks, a year's growth: the tiny grass cell left in the pocket has its
+/// surface at −251 °C the next tick. Host p2 seed 5000057; at fe43301+6d1a80b.
+#[test]
+fn year_of_growth_over_a_hot_pocket_freezes_grass() {
+    play("scene ground 8 8 8 1\nput lo1 hi1 -1 1x1x1 air 99\nheat lo2 lo38 2 250 20\ngrow 365\nstep 1\n");
+}
