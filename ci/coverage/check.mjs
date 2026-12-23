@@ -2,12 +2,15 @@
 //
 //   node ci/coverage/check.mjs            fails on a test no job runs that isn't in gaps.tsv
 //   node ci/coverage/check.mjs --list     also prints what each crate has and who runs it
+//   node ci/coverage/check.mjs --jobs     also prints jobs.tsv's lines as they would be now
 //
 // It reads the workflows' `cargo test` lines (and the scripts they call), and
 // asks of every crate's unit tests and every file in its tests/: does a
 // command cover it, with the features it is gated on? It also wants every
 // `#[ignore]`d test, and every browser test file, on gaps.tsv with an owner
 // and a date; and fails when a line there is out of date.
+// Last, each crate must be run by the job jobs.tsv names, so a job can't lose
+// its test steps to another and stay green.
 // What it can't see: a job that is skipped, or a test that skips itself.
 import { execFileSync } from 'node:child_process'
 import { existsSync, readFileSync } from 'node:fs'
@@ -58,13 +61,15 @@ const foldersOf = (line, body, dir, job) => {
 }
 
 /** Every `cargo test` command in a workflow, with the folder it runs in. */
+const steps = []
 const commands = files.filter(f => /^\.github\/workflows\/.*\.ya?ml$/.test(f)).flatMap(file => {
   const text = code(read(file))
   const jobs = text.slice(text.search(/^jobs:/m)).split(/^ {2}(?=[\w-]+:\s*$)/m).slice(1)
   return jobs.flatMap(job => {
-    const [head, ...steps] = job.split(/^\s{6}- /m)
+    const [head, ...parts] = job.split(/^\s{6}- /m)
     const jobDir = /working-directory:\s*(\S.*\S)/.exec(head)?.[1] ?? '.'
-    return steps.flatMap(step => {
+    return parts.flatMap(step => {
+      steps.push({ where: `${basename(file)} ${job.split(':')[0]}`, text: step })
       const dir = /working-directory:\s*(\S.*\S)/.exec(step)?.[1] ?? jobDir
       const scripts = [...step.matchAll(/(?:\.\.?\/)*ci\/[\w/.-]+\.sh/g)].map(m => normalize(join(dir, m[0]))).filter(existsSync)
       const from = (where, body, d) => body.split('\n').filter(l => /\bcargo test\b/.test(l) && !/^\s*echo\b/.test(l))
@@ -116,11 +121,13 @@ const covers = (c, crate, test) => {
 
 const found = new Map() // what is missing → a note
 const list = []
+const runBy = new Map() // crate or browser test → the jobs that run it
 for (const crate of crates) {
   const parts = [...(crate.unit > 0 ? [{ key: `${crate.dir} unit tests`, n: crate.unit, test: undefined }] : []), ...crate.tests.map(t => ({ key: `${crate.dir}/tests/${t.name}.rs`, n: t.n, test: t }))]
   for (const p of parts) {
     const by = commands.filter(c => covers(c, crate, p.test)).map(c => c.where)
     list.push(`${by.length > 0 ? 'run    ' : 'NOT RUN'} ${p.key} (${p.n})${by.length > 0 ? `: ${[...new Set(by)].join(', ')}` : ''}`)
+    runBy.set(crate.dir, new Set([...(runBy.get(crate.dir) ?? []), ...by]))
     if (by.length === 0) found.set(p.key, `${p.n} tests, run by no job`)
   }
 }
@@ -132,12 +139,27 @@ const packageOf = c => /(?:-p|--package)\s+([\w-]+)/.exec(c.line)?.[1] ?? c.dir
 for (const c of commands) for (const [, name] of c.line.matchAll(/--skip[ =](\S+)/g)) {
   if (!commands.some(o => packageOf(o) === packageOf(c) && narrowed(o).includes(name))) found.set(`${packageOf(c)} ${name}`, `tests ${c.where} skips by name, run by no job`)
 }
-const flows = files.filter(f => /^\.github\/workflows\//.test(f)).map(read).join('\n')
-for (const f of files.filter(f => /^spikes\/rust-core\/web\/tests\/.*\.mjs$/.test(f) && basename(f) !== 'lib.mjs')) if (!code(flows).includes(`tests/${basename(f)}`)) found.set(f, 'a browser test, run by no job')
+for (const f of files.filter(f => /^spikes\/rust-core\/web\/tests\/.*\.mjs$/.test(f) && basename(f) !== 'lib.mjs')) {
+  const by = steps.filter(t => t.text.includes(`tests/${basename(f)}`)).map(t => t.where)
+  if (by.length === 0) found.set(f, 'a browser test, run by no job')
+  runBy.set(f, new Set(by))
+}
+
+// Each crate in the job meant to run it (jobs.tsv): a job that loses its test
+// steps to another still leaves them "run by some job" (lead, 23 Dec: a block
+// pasted into the middle of `run` left it green and testing nothing).
+const wanted = new Map(read('ci/coverage/jobs.tsv').split('\n').filter(l => l && !l.startsWith('#')).map(l => l.split('\t')))
+const inWords = set => [...set].sort().join(', ')
+const misplaced = [...runBy].filter(([, by]) => by.size > 0).flatMap(([what, by]) => {
+  if (!wanted.has(what)) return [`jobs.tsv: no line for ${what}, run by ${inWords(by)}: add it`]
+  return wanted.get(what) === inWords(by) ? [] : [`${what} is run by ${inWords(by)}, but jobs.tsv says ${wanted.get(what)}. If a job lost its steps, put them back; if you moved them on purpose, change the line`]
+}).concat([...wanted.keys()].filter(w => !(runBy.get(w)?.size > 0)).map(w => `${w} is run by no job, but jobs.tsv says ${wanted.get(w)}`))
 
 const gaps = new Map(read('ci/coverage/gaps.tsv').split('\n').filter(l => l && !l.startsWith('#')).map(l => { const [what, owner, filed, why] = l.split('\t'); return [what, { owner, filed, why, line: l }] }))
 let bad = 0
 const fail = text => { bad++; console.log(`::error::${text}`) }
+if (process.argv.includes('--jobs')) console.log([...runBy].filter(([, by]) => by.size > 0).map(([w, by]) => `${w}\t${inWords(by)}`).sort().join('\n'))
+for (const m of misplaced) fail(m)
 if (process.argv.includes('--list')) console.log(list.sort().join('\n'))
 const wrong = (what, g) => {
   if (!g.owner || !/^\d{4}-\d\d-\d\d$/.test(g.filed ?? '') || !g.why) return `gaps.tsv: needs an owner, a date and a reason: ${g.line}`
