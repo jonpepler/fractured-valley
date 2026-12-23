@@ -20,3 +20,4 @@ tiny_wet_leaf_freezes_itself	temp_range	surface -|(leaves)|lit: false	engine (bu
 wet_tuft_in_a_hot_pocket_freezes_itself	native-only	(matches no soak failure)	engine (bug 14: evaporation on tiny cells)	repros/2026-12-23-grow-over-hot-pocket
 valley_air_vanishes_when_wind_rises_on_a_fire	gas_thin	open air at 0.0	engine (valley airflow, levels)	repros/2026-12-23-valley-air-vanishes
 valley_air_vanishes_when_wind_rises_with_no_fire	gas_thin	open air at 0.0	engine (valley airflow, levels)	repros/2026-12-23-valley-air-vanishes
+wet_char_freezes_itself	temp_range	surface -|(grass)|solid: [Mass(0),	engine (bug 14: evaporation on tiny cells)	repros/2026-12-23-wet-char-surface-swings

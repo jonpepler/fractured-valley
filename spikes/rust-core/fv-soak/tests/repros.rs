@@ -327,3 +327,30 @@ fn wet_tuft_in_a_hot_pocket_freezes_itself() {
     let ts = after.surface_temperature(&subs);
     assert!(ts.0 >= fv_soak::bounds::T_MIN_MK, "surface {:.1} °C one tick after a 49 °C start: {after:?}", ts.celsius_f64());
 }
+
+/// Bug 14's cause in a quenched ember (guard seed 1000488 at 6117301): grass
+/// burnt to char, holding 57 mg of water, 68 °C. In one tick it evaporates
+/// far more than its surface has the heat for, and reads about −200 °C. In
+/// the soak's fire the steam condenses back, so it swings between −112 and
+/// +68 °C from tick to tick. Straight on the engine: no plants, no flame.
+#[test]
+fn wet_char_freezes_itself() {
+    use fv_core::{cell::Cell, rad::Sky, sim::Sim, substance::*, units::*, world::World};
+    let t = celsius(15);
+    let mut w = World::new(8, 8, 8, 1, t);
+    let subs = w.subs.clone();
+    for y in 0..8 { for x in 0..8 { for z in 0..4 { w.set(x, y, z, Cell::solid_of(SOIL, 1000, 150, t, &subs)) } } }
+    let mut c = Cell::air(celsius(68), &subs);
+    c.substance = GRASS;
+    c.solid = [Mass(0), Mass(250_437), Mass(50_085)];
+    c.water = Mass(56_516);
+    c.set_temperature(celsius(68), &subs);
+    w.set(3, 3, 4, c);
+    let mut sim = Sim::new(w, Sky::afternoon());
+    for tick in 1..=5 {
+        sim.step();
+        let after = *sim.world.get(3, 3, 4);
+        let ts = after.surface_temperature(&subs);
+        assert!(ts.0 >= fv_soak::bounds::T_MIN_MK, "surface {:.1} °C at tick {tick} from 68 °C: {after:?}", ts.celsius_f64());
+    }
+}
