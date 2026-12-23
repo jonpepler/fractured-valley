@@ -126,8 +126,12 @@ fn a_blocked_transplant_is_refused_and_changes_nothing() {
     assert_eq!(fv_core::ledger::Totals::of(&sim.world), hash, "nothing changed");
     assert!(f.trees.is_empty());
     // Beside it there is room; but not on top of the tree just planted.
-    f.transplant(&mut sim, g, 12, 12).expect("room at (12, 12)");
-    assert_eq!(f.transplant_why(&mut sim, g, 12, 12), Err(Refusal::Blocked));
+    // (12, 12), or as near as the tree's reach west and south (tissue and
+    // roots) lets it stand inside the box.
+    let reach = |a: usize| g.cells.iter().map(|c| c.0[a] as i64).chain(g.roots.iter().map(|r| if a == 0 { r.0 as i64 } else { r.1 as i64 })).min().unwrap();
+    let (x, y) = ((-reach(0)).max(12) as usize, (-reach(1)).max(12) as usize);
+    f.transplant(&mut sim, g, x, y).unwrap_or_else(|| panic!("room at ({x}, {y})"));
+    assert_eq!(f.transplant_why(&mut sim, g, x, y), Err(Refusal::Blocked));
     exact(&sim, "after refusals");
     assert_eq!(f.trees.len(), 1);
 }

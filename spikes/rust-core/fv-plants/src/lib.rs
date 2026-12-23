@@ -23,6 +23,7 @@ pub mod light;
 pub mod live;
 pub mod nursery;
 pub mod planet;
+pub mod replay;
 pub mod species;
 pub mod tree;
 pub mod water;

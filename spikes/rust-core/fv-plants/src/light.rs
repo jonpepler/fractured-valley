@@ -414,7 +414,7 @@ pub fn engine_absorbed(sim: &fv_core::sim::Sim, cells: &[[usize; 3]], beams: &[B
 /// The sum over `beams` of `one(beam)` (each `len` long), a few beams at
 /// once: radiation has serial parts, and these keep the cores busy through
 /// them. Integer sums, so the order beams finish in doesn't matter.
-fn beam_lanes(beams: &[Beam], len: usize, one: impl Fn(&Beam) -> Vec<i64> + Sync) -> Vec<i64> {
+pub(crate) fn beam_lanes(beams: &[Beam], len: usize, one: impl Fn(&Beam) -> Vec<i64> + Sync) -> Vec<i64> {
     let lanes = if fv_core::world::parallel() { std::thread::available_parallelism().map_or(1, |n| n.get()).min(BEAM_LANES).min(beams.len()).max(1) } else { 1 };
     let mut out = vec![0i64; len];
     if lanes <= 1 {

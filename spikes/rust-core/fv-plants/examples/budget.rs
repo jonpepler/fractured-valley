@@ -2,7 +2,7 @@
 //! hectare and memory per tree measured, with a budget proposal").
 //!
 //!   FV_THREADS=1   cargo run --release -p fv-plants --example budget -- trees [--years 5,20,50] [--species oak,...] [--ckpt DIR]
-//!   FV_THREADS=1   cargo run --release -p fv-plants --example budget -- plot --plot meadow|woodland|edge [--size 100] [--age 20] [--reps 5] [--warm-light 30] [--cache DIR] [--lean]
+//!   FV_THREADS=1   cargo run --release -p fv-plants --example budget -- plot --plot meadow|woodland|edge [--size 100] [--age 20] [--reps 5] [--warm-light 30] [--cache DIR] [--lean] [--light plan-a|exact|per-part|one-part]
 //!   FV_THREADS=all cargo run --release -p fv-plants --example budget -- plot ...
 //!
 //! `trees`: one open-grown tree of each species (oak, birch, spruce, hazel),
@@ -33,6 +33,9 @@
 //! - `--cache DIR` keeps the warmed-up plot (world checkpoint and flora) to
 //!   measure again without the warm-up, and the warm-up's yearly saves to
 //!   resume it;
+//! - `--light` picks how the measured runs take in light (default: the
+//!   flora's default, the replay with one trace per part); the warm-up
+//!   always uses the default, so one cache serves every method;
 //! - the live clock: one engine tick of the plot and one `live::pulse`
 //!   over every column (`every` = 1 so it fires), after 4 ticks to light it.
 //!
@@ -296,17 +299,18 @@ fn build(kind: &str, n: usize, age: u32, warm_light: u32, cache: Option<&str>) -
 
 fn fresh(p: &Plot) -> (Sim, Flora) { (Sim::new(p.sim_world.clone(), Sky::afternoon()), p.flora.clone()) }
 
-fn plot(kind: &str, n: usize, age: u32, reps: usize, warm_light: u32, cache: Option<&str>, lean: bool) {
+fn plot(kind: &str, n: usize, age: u32, reps: usize, warm_light: u32, cache: Option<&str>, lean: bool, light: fv_plants::replay::Method) {
     let threads = std::env::var("FV_THREADS").unwrap_or("all".into());
     set_threads(&threads_list()[0]);
-    let p = build(kind, n, age, warm_light, cache);
+    let mut p = build(kind, n, age, warm_light, cache);
+    p.flora.light_method = light;
     let n = p.sim_world.nx;
     let ha = 1e6 / (n as f64 * n as f64); // plots per hectare (10 cm cells: 1 000 × 1 000 to a hectare)
     let area_m2 = (n * n) as f64 / 100.0;
     let f = &p.flora;
     let alive = f.trees.iter().filter(|t| t.alive).count();
     println!("== plot {kind} {n}×{n} cells ({area_m2} m², ×{ha:.0} to a hectare), age {} y, FV_THREADS={threads}, world {}×{}×{} = {} cells × {} B", if kind == "meadow" { 0 } else { age }, p.sim_world.nx, p.sim_world.ny, p.sim_world.nz, p.sim_world.cells.len(), size_of::<Cell>());
-    println!("   load {}; warm-up {:.1} s (5-day steps, light every {warm_light} days)", load(), p.warm_s);
+    println!("   load {}; warm-up {:.1} s (5-day steps, light every {warm_light} days); light {light:?}", load(), p.warm_s);
     // ---- memory
     let col_b = f.columns.capacity() * size_of::<Column>() + f.col_at.capacity() * 4;
     let tree_b: usize = f.trees.iter().map(|t| t.memory_bytes()).sum::<usize>() + (f.trees.capacity() - f.trees.len()) * size_of::<Tree>();
@@ -399,7 +403,7 @@ fn plot(kind: &str, n: usize, age: u32, reps: usize, warm_light: u32, cache: Opt
         println!("   one grass light refresh {:.0} / {:.0} ms (per ha {:.0} / {:.0} s); one tree light refresh {:.0} / {:.0} ms (per ha {:.0} / {:.0} s)", gl.0 * 1e3, gl.1 * 1e3, gl.0 * ha, gl.1 * ha, tl.0 * 1e3, tl.1 * 1e3, tl.0 * ha, tl.1 * ha);
         println!("   live clock: one tick {:.0} / {:.0} ms, one pulse {:.2} / {:.2} ms ({:.2} % of a tick by CPU; at every 200 ticks {:.4} %); per ha: pulse {:.2} / {:.2} s, tick {:.0} / {:.0} s", tick.0 * 1e3, tick.1 * 1e3, pulse.0 * 1e3, pulse.1 * 1e3, pulse.1 / tick.1.max(1e-9) * 100.0, pulse.1 / tick.1.max(1e-9) / 2.0, pulse.0 * ha, pulse.1 * ha, tick.0 * ha, tick.1 * ha);
         let f2 = |v: (f64, f64)| format!("{:.3}/{:.3}", v.0 * 1e3, v.1 * 1e3);
-        println!("RESULT kind={kind} n={n} age={age} threads={threads} ha_x={ha:.2} trees_alive={alive} nodes={nodes} heap_B={} save_B={} full_ms_day={} bare_ms_day={} step5_ms_day={} grass_light_ms={} tree_light_ms={} tick_ms={} pulse_ms={} bare5_ms_day={} model_ms_day={} model5_ms_day={}", col_b + tree_b + seed_b, tree_save + seed_save.len() + col_save, f2(full), f2(bare), f2(step5), f2(gl), f2(tl), f2(tick), f2(pulse), f2(bare5), f2(model), f2(model5));
+        println!("RESULT light={light:?} kind={kind} n={n} age={age} threads={threads} ha_x={ha:.2} trees_alive={alive} nodes={nodes} heap_B={} save_B={} full_ms_day={} bare_ms_day={} step5_ms_day={} grass_light_ms={} tree_light_ms={} tick_ms={} pulse_ms={} bare5_ms_day={} model_ms_day={} model5_ms_day={}", col_b + tree_b + seed_b, tree_save + seed_save.len() + col_save, f2(full), f2(bare), f2(step5), f2(gl), f2(tl), f2(tick), f2(pulse), f2(bare5), f2(model), f2(model5));
     }
 }
 
@@ -426,8 +430,17 @@ fn main() {
             let warm_light: u32 = get("--warm-light", "30").parse().unwrap();
             let cache = a.iter().position(|x| x == "--cache").and_then(|i| a.get(i + 1)).cloned();
             let lean = a.iter().any(|x| x == "--lean");
-            for kind in get("--plot", "meadow").split(',') { plot(kind, size, age, reps, warm_light, cache.as_deref(), lean) }
+            use fv_plants::replay::{Method, Scatter};
+            let light = match get("--light", "default").as_str() {
+                "default" => Method::DEFAULT,
+                "plan-a" => Method::PlanA,
+                "exact" => Method::Replay(Scatter::Exact),
+                "per-part" => Method::Replay(Scatter::PerPart),
+                "one-part" => Method::Replay(Scatter::OnePart),
+                other => panic!("--light is plan-a, exact, per-part or one-part, not {other}"),
+            };
+            for kind in get("--plot", "meadow").split(',') { plot(kind, size, age, reps, warm_light, cache.as_deref(), lean, light) }
         }
-        _ => eprintln!("usage: budget trees [--years 5,20,50] [--species oak,birch,spruce,hazel] [--ckpt DIR] | budget plot --plot meadow,woodland,edge [--size 100] [--age 20] [--reps 5] [--warm-light 30] [--cache DIR] [--lean]"),
+        _ => eprintln!("usage: budget trees [--years 5,20,50] [--species oak,birch,spruce,hazel] [--ckpt DIR] | budget plot --plot meadow,woodland,edge [--size 100] [--age 20] [--reps 5] [--warm-light 30] [--cache DIR] [--lean] [--light plan-a|exact|per-part|one-part]"),
     }
 }

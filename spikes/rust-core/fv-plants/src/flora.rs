@@ -66,6 +66,10 @@ pub struct Flora {
     /// WO22's rot runs and owns all decay: the flora's labelled decay
     /// stand-ins are off.
     pub rot_on: bool,
+    /// How plant light is measured: plan A's answer by replay
+    /// ([`crate::replay`]; its default thins the scattered packets within
+    /// the R2 gate), or plan A itself.
+    pub light_method: crate::replay::Method,
 }
 
 impl Flora {
@@ -73,7 +77,7 @@ impl Flora {
         let columns = grass::columns(&sim.world);
         let mut col_at = vec![u32::MAX; sim.world.nx * sim.world.ny];
         for (i, c) in columns.iter().enumerate() { col_at[c.y as usize * sim.world.nx + c.x as usize] = i as u32 }
-        Flora { seed, day: 0, start_doy, columns, step_days: 1, light_every: 7, light_ticks: 8, tree_light_every: crate::tree::LIGHT_EVERY, tally: Tally::default(), trees: Vec::new(), col_at, seeds: Vec::new(), next_id: 0, germ_year: 0, recruits: 0, germ_tally: [0; 5], climate: calendar::Climate::Temperate, rot_on: false }
+        Flora { seed, day: 0, start_doy, columns, step_days: 1, light_every: 7, light_ticks: 8, tree_light_every: crate::tree::LIGHT_EVERY, tally: Tally::default(), trees: Vec::new(), col_at, seeds: Vec::new(), next_id: 0, germ_year: 0, recruits: 0, germ_tally: [0; 5], climate: calendar::Climate::Temperate, rot_on: false, light_method: crate::replay::Method::DEFAULT }
     }
 
     /// Years since the flora began (the year of day `day`).
@@ -89,7 +93,7 @@ impl Flora {
         // Only grass the clock can grow: in a generated valley, the 10 cm bricks.
         let at: Vec<usize> = (0..self.columns.len()).filter(|&i| self.columns[i].has_grass(&sim.world) && crate::book::editable(sim, self.columns[i].grass_at())).collect();
         let cells: Vec<[usize; 3]> = at.iter().map(|&i| self.columns[i].grass_at()).collect();
-        let got = if cells.is_empty() { Vec::new() } else { crate::light::engine_absorbed(sim, &cells, &beams, self.light_ticks) };
+        let got = if cells.is_empty() { Vec::new() } else { crate::replay::measure(sim, &cells, &beams, self.light_ticks, self.light_method) };
         for c in self.columns.iter_mut() { c.par_j = 0 }
         for (k, &i) in at.iter().enumerate() { self.columns[i].par_j = got[k] }
     }
@@ -243,8 +247,10 @@ impl Flora {
 
     /// Trees' leaf light (ruling R2, plan A): when any tree is due, every
     /// tree with leaves out is measured in **one** call of the engine's own
-    /// radiation ([`crate::light::engine_absorbed`]) on their sampled leaf
-    /// cells. (Buds still steer by the cheap per-cell sky `reach`.)
+    /// radiation ([`crate::light::engine_absorbed`], or its replay as
+    /// [`Flora::light_method`] says) on their sampled leaf cells, from the
+    /// world as it stands now. (Buds still steer by the cheap per-cell sky
+    /// `reach`.)
     fn refresh_tree_light(&mut self, sim: &mut Sim, doy: u32) {
         let every = self.tree_light_every;
         if !self.trees.iter().any(|t| t.light_due(doy, every)) { return }
@@ -256,7 +262,7 @@ impl Flora {
             metas.push((k, cells.len(), c.len(), m));
             cells.extend(c);
         }
-        let got = if cells.is_empty() { Vec::new() } else { crate::light::engine_absorbed(sim, &cells, &self.climate.beams_of(self.year(), doy), self.light_ticks) };
+        let got = if cells.is_empty() { Vec::new() } else { crate::replay::measure(sim, &cells, &self.climate.beams_of(self.year(), doy), self.light_ticks, self.light_method) };
         for (k, at, n, m) in metas { self.trees[k].apply_light(&m, &got[at..at + n], doy) }
     }
 
