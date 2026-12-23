@@ -15,7 +15,7 @@
 //!                  for slow motion
 //!   --scale N      screen pixels per sprite pixel, default 4
 //!   --no-stills    write no PNG stills
-//!   --scene NAME   walk-fall (the default), climb, eat, hug, carry,
+//!   --scene NAME   walk-fall (the default), climb, climb-wall, eat, hug, carry,
 //!                  animals, bird or postures (below)
 //!   --overlay      draw the figures with this example's interim overlay
 //!                  (below) instead of fv-render's own figures, to compare
@@ -349,6 +349,51 @@ fn climb_setup(seed: u64) -> Setup {
             ("top-out", Box::new(|bs: &Bodies| matches!(&bs.list[0].mode, Mode::Climb(c) if matches!(c.phase, fv_body::climb::Phase::Mantle { t: 12, .. })))),
             ("wet-slip", Box::new(|bs: &Bodies| matches!(bs.list[1].mode, Mode::Fall { .. }) && bs.list[1].vel[2] < -mm_s(1_500))),
         ],
+    }
+}
+
+// -------------------------------------------------------------- climb-wall
+
+/// One climber on the dry wall of tests/climb.rs (stone 3 m high, 10 cm
+/// ledges every 0.6 m), turned to face the camera (`--scene climb-wall`;
+/// `CLIMB_SEED` picks the wall). The holds it weighs up are marked.
+fn wall_setup(seed: u64) -> Setup {
+    let (nx, ny, nz) = (16, 14, 53);
+    let (face, top) = (5, 34);
+    let t = celsius(15);
+    let mut w = World::new(nx, ny, nz, seed, t);
+    let stone = Cell::solid_of(STONE, 1000, 2, t, &w.subs);
+    ground(&mut w, 4);
+    for z in 4..top { for x in 0..nx { for y in 0..face { w.set(x, y, z, stone) } } }
+    for z in (10..top - 4).step_by(6) { for x in 0..nx { w.set(x, face, z, stone) } }
+    bond_all(&mut w, natural_bonds);
+    let bodies = vec![Body::new(1, Build::PERSON, 70 * KG, [um(8.0), um(face as f64 + 2.5), um(4.0)], 50_000_000_000)];
+    let goal = [um(8.0), um(face as f64 - 2.0) - 50_000, um(top as f64)];
+    let people = vec![person(1, vec![Step::Wait(12), Step::Do(Act::ClimbTo { goal })])];
+    Setup { world: w, bodies, people, ticks: 700, centre: [8, 5, 23], native: (84, 132), legacy: false, sky: sky_back_lit(), stills: Vec::new() }
+}
+
+/// The holds a climber weighs up now (from the sim, read-only), marked over
+/// the picture: a dot each, the one it has picked larger and yellow.
+fn mark_holds(px: &mut [u8], width: u32, height: u32, proj: &Proj, bodies: &Bodies, w: &World) {
+    for b in &bodies.list {
+        let Mode::Climb(c) = &b.mode else { continue };
+        let fv_body::climb::Phase::Move { to, .. } = &c.phase else { continue };
+        let mut list = fv_body::climb::considering(b, c, w);
+        list.sort_by_key(|h| h == to);
+        for h in list {
+            let picked = h == *to;
+            let s = proj.at([h.at[0] as f32 / CELL as f32, h.at[1] as f32 / CELL as f32, h.at[2] as f32 / CELL as f32]);
+            let r = if picked { 1.3 } else { 0.7 } * proj.scale;
+            for y in (s[1] - r - 1.5) as i32..=(s[1] + r + 1.5) as i32 { for x in (s[0] - r - 1.5) as i32..=(s[0] + r + 1.5) as i32 {
+                if x < 0 || y < 0 || x >= width as i32 || y >= height as i32 { continue }
+                let d = ((x as f32 + 0.5 - s[0]).powi(2) + (y as f32 + 0.5 - s[1]).powi(2)).sqrt();
+                if d > r + 1.5 { continue }
+                let i = (y as u32 * width + x as u32) as usize * 4;
+                let col = if d > r { [20, 20, 20] } else if picked { [255, 220, 40] } else { [90, 200, 255] };
+                px[i..i + 3].copy_from_slice(&col);
+            } }
+        }
     }
 }
 
@@ -1009,6 +1054,7 @@ fn search_doing(b: &Body, last: &str) -> String {
             Phase::Move { limb, .. } => match climb::testing(c) { Some(_) => format!("testing with the {}", name(*limb)), None => format!("reaching with the {}", name(*limb)) },
             Phase::Mantle { .. } => "mantling onto the top".into(),
             Phase::Idle { .. } if c.limbs[2..].iter().any(|h| h.is_none()) => "a foot off: hanging on".into(),
+            Phase::Search(_) => "looking for a way up".into(),
             Phase::Idle { .. } => "still".into(),
         },
         m => mode_name(m),
@@ -1055,6 +1101,7 @@ fn main() {
     let setup = match a.scene.as_str() {
         "walk-fall" => walk_fall_setup(),
         "climb-search" => search_setup(std::env::var("CLIMB_SEED").ok().and_then(|v| v.parse().ok()).unwrap_or(SEARCH_SEED)),
+        "climb-wall" => wall_setup(std::env::var("CLIMB_SEED").ok().and_then(|v| v.parse().ok()).unwrap_or(1)),
         "climb" => climb_setup(std::env::var("CLIMB_SEED").ok().and_then(|v| v.parse().ok()).unwrap_or(CLIMB_SEED)),
         "eat" => eat_setup(),
         "hug" => hug_setup(),
@@ -1070,7 +1117,8 @@ fn main() {
     let mut bodies = Bodies::default();
     for b in list { bodies.add(b) }
     let mut log = Vec::new();
-    let search = a.scene == "climb-search";
+    let wall = a.scene == "climb-wall";
+    let search = wall || a.scene == "climb-search";
     let climbs = |bs: &Bodies| bs.list.iter().map(|b| if let Mode::Climb(c) = &b.mode { Some(c.clone()) } else { None }).collect::<Vec<_>>();
     let (mut buried, mut first_buried) = (0usize, Vec::new());
     if a.dry {
@@ -1170,7 +1218,14 @@ fn main() {
                 // fv-render draws the figures and what their hands hold.
                 renderer.set_living(Living { tick: sim.world.tick, figures: figs, ..Default::default() });
                 let mut px = renderer.render(&view, &camera);
-                if search && a.b2 {
+                if wall {
+                    mark_holds(&mut px, width, height, &proj, &bodies, &sim.world);
+                    let mut lines = vec![format!("SHOWN: simulated by fv-body{}", std::env::var("CLIP_NOTE").map(|n| format!(" ({n})")).unwrap_or_default())];
+                    lines.push("Overlaid: text; dots = holds it weighs up, yellow = picked".into());
+                    lines.push(format!("t {:.2} s", (tick as f32 + frac) * 0.05));
+                    lines.push(line3.trim_start_matches("1: ").to_string());
+                    label(&mut px, width, height, &lines.iter().map(String::as_str).collect::<Vec<_>>());
+                } else if search && a.b2 {
                     // A narrow picture: each climber's line on its own.
                     let mut lines = vec!["SHOWN: simulated by fv-body; text overlaid", line2.as_str()];
                     lines.extend(line3.split("  |  "));
