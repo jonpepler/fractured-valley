@@ -762,3 +762,35 @@ fn the_boiling_plateau_holds_until_the_water_is_gone() {
     eprintln!("kindling dried after {:?} ticks of 20 J (ran {ticks})", dry_at);
     assert!(dry_at.is_some(), "the water was gone within the run");
 }
+
+/// Moss holds 5–15× its dry mass in water (Proctor 2000; Glime ch. 7): a
+/// soaked mat (8× its mass) is a valid cell that keeps its books, and the
+/// same moss, dry, burns when heated: its volatile part goes.
+#[test]
+fn wet_moss_is_a_valid_store_and_dry_moss_burns() {
+    let mut w = ground(12, 12);
+    let subs = w.subs.clone();
+    let wet = Cell::solid_of(MOSS, 1000, 8_000, celsius(15), &subs);
+    assert!(wet.water.0 <= wet.water_capacity(&subs).0, "the pores hold the water");
+    w.set(6, 6, 4, wet);
+    assert_eq!(w.first_impossible(), None, "soaked moss");
+    let mut sim = Sim::new(w, Sky::NIGHT);
+    for tick in 0..100 {
+        sim.step();
+        assert_eq!(sim.world.first_impossible(), None, "a store went negative at tick {tick}");
+    }
+    assert_eq!((sim.energy_gap(), sim.mass_gap()), (0, 0), "books, wet moss");
+    assert!(sim.world.get(6, 6, 4).water.0 > wet.water.0 / 2, "soaked moss stays wet");
+
+    let mut w = ground(12, 12);
+    let dry = Cell::solid_of(MOSS, 1000, 80, celsius(15), &subs);
+    w.set(6, 6, 4, dry);
+    let mut sim = Sim::new(w, Sky::NIGHT);
+    torch(&mut sim, 6, 6, 4, 100);
+    for _ in 0..400 { sim.step() }
+    let after = sim.world.get(6, 6, 4);
+    assert_eq!(sim.world.first_impossible(), None);
+    assert_eq!((sim.energy_gap(), sim.mass_gap()), (0, 0), "books, burning moss");
+    assert!(after.solid[VOLATILE].0 < dry.solid[VOLATILE].0 / 2,
+        "dry moss burns: volatile {} → {} µg", dry.solid[VOLATILE].0, after.solid[VOLATILE].0);
+}

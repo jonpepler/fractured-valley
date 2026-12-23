@@ -55,7 +55,13 @@ pub fn natural_bonds(a: u8, b: u8) -> bool {
         || (a == LEAVES && b == LEAVES)
         || ((a == BRICK || a == MORTAR) && (b == BRICK || b == MORTAR) && (a == MORTAR || b == MORTAR || a == b))
         || (a == IRON && b == IRON)
+        // Moss holds together and clings to what it grows on, so a mat on a
+        // wall stays up.
+        || (a == MOSS && (b == MOSS || substrate(b))) || (b == MOSS && substrate(a))
 }
+
+/// What moss grows on and holds to.
+fn substrate(s: u8) -> bool { matches!(s, STONE | SOIL | ORE | WOOD | LEAVES | BRICK | MORTAR) }
 
 pub struct Valley {
     pub world: World,

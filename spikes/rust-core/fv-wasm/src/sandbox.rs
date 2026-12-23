@@ -63,7 +63,7 @@ pub fn fill_of(kind: &str, substance: u8, bonds: u8, um: u32) -> Result<Fill, St
         "solid" => {
             if substance == NONE || substance as usize >= table().len() { return Err(format!("no substance {substance}")) }
             // Moisture as the scenes use it: dry enough to burn, damp soil.
-            let moisture = match substance { SOIL => 150, GRASS => 900, LEAVES => 1400, WOOD => 120, KINDLING => 80, BRICK => 10, MORTAR => 20, STONE => 2, _ => 0 };
+            let moisture = match substance { SOIL => 150, GRASS => 900, LEAVES => 1400, WOOD => 120, KINDLING => 80, MOSS => 8_000, BRICK => 10, MORTAR => 20, STONE => 2, _ => 0 };
             Fill::Solid { substance, moisture, bonds }
         }
         "water" => Fill::Water { um },

@@ -188,6 +188,7 @@ pub const MORTAR: u8 = 7;
 pub const IRON: u8 = 8;
 pub const ORE: u8 = 9;
 pub const KINDLING: u8 = 10;
+pub const MOSS: u8 = 11;
 
 pub fn table() -> Vec<Substance> {
     let organic = Strength { tensile_kpa: 0, compressive_kpa: 0, stiffness_mpa: 0 };
@@ -289,6 +290,37 @@ pub fn table() -> Vec<Substance> {
             optics: Optics { albedo: [f(400), f(420), f(300), f(190)], emissivity: f(900), ionising_cm2_per_g: 60 },
             strength: Strength { tensile_kpa: 5, compressive_kpa: 5, stiffness_mpa: 1 },
             nuclear: kj_per_kg(0), decay_per_tick: 0, penetrating: Fraction::ZERO, colour: [128, 92, 56],
+        },
+        Substance {
+            // A moss mat or cushion (feather mosses, *Hypnum*, *Sphagnum* tops).
+            // Bulk: the living moss layer is ~10–60 kg/m³ dry (surface moss
+            // and fibric peat ≈ 0.01–0.05 g/cm³: Benscoter et al. 2011, Int. J.
+            // Wildland Fire 20, 418, doi:10.1071/WF08183, who measure bulk density
+            // down bog peat profiles; the range is from memory, not checked against
+            // their tables), so 30 g a litre, porosity ≈ 0.97 (30 kg/m³
+            // of tissue at ~1 000 kg/m³ fills 3 %), open to the air.
+            // σ: leaves one cell thick, ~0.02–0.1 mm, give σ = 4/d ≈ 40 000+ /m
+            // (Glime, Bryophyte Ecology vol. 1, ch. 7); clamped to the heating
+            // table's limit, `tables::MAX_SIGMA` = 20 000, still the finest fuel here.
+            // Composition and heat of the volatiles as leaves: plant tissue.
+            // Water: bryophytes hold water outside their cells, 5–15× their dry
+            // mass when wet (Proctor 2000, Plant Ecol. 151, 41; Glime ch. 7):
+            // 8 000 ‰, 240 g in a cell's ~970 mL of pores. Heat and conduction
+            // as leaves. Optics: wet moss reflects little visible light
+            // (~5–12 %, green peak) and ~30–40 % of near infrared (Vogelmann &
+            // Moss 1993, Remote Sens. Environ. 45, 273, doi:10.1016/0034-4257(93)90110-J;
+            // Bubier et al. 1997, J. Geophys. Res. 102(D24), 29483: both measure
+            // moss spectra, and water content changes them strongly; the
+            // percentages are from memory, not read off their figures):
+            // darker than a leaf crown; the colour
+            // follows that albedo as the other rows do. Weak as leaves, but
+            // bonded to what it grows on (`scene::natural_bonds`).
+            name: "moss", full_mass: per_cell(grams(30)), porosity: f(970), permeable: true, surface_per_volume: 20_000,
+            composition: [760, 200, 40], typical_moisture: 8_000, specific_heat: j_per_kg_k(1_700), conductivity: 150,
+            volatile_chemical: kj_per_kg(15_600),
+            optics: Optics { albedo: [f(350), f(90), f(180), f(40)], emissivity: f(950), ionising_cm2_per_g: 60 },
+            strength: Strength { tensile_kpa: 2, compressive_kpa: 2, stiffness_mpa: 1 },
+            nuclear: kj_per_kg(0), decay_per_tick: 0, penetrating: Fraction::ZERO, colour: [61, 87, 40],
         },
     ]
 }

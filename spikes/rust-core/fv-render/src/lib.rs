@@ -160,8 +160,8 @@ const FLAME_MIN_W: f32 = 0.005;
 /// Surface pattern per substance id (see `shader.wgsl`): 0 plain, 1 stone
 /// blocks, 2 wood grain, 3 soil, 4 grass, 5 leaves, 6 metal. Ids follow
 /// `fv_core::substance` (none, stone, soil, grass, leaves, wood, brick,
-/// mortar, iron, ore).
-const PATTERN: [u8; 10] = [0, 1, 3, 4, 5, 2, 0, 0, 6, 1];
+/// mortar, iron, ore, kindling, moss).
+const PATTERN: [u8; 12] = [0, 1, 3, 4, 5, 2, 0, 0, 6, 1, 0, 0];
 
 // Flag bits shared with the shader.
 const OPEN_X: i32 = 1;
