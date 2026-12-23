@@ -30,6 +30,7 @@
 //! Records are flushed and synced before each checkpoint. On a resume from day D everything after
 //! day D's `D` row is cut, so a stopped-and-resumed run writes the same bytes as an unbroken one.
 //! `WILD_STOP_DAY=<day>` stops (with a checkpoint) at that day, for testing resumes.
+use fv_wildlife::body::Intent;
 use fv_wildlife::brain::MindBrain;
 use fv_wildlife::save::{load_run, save_run};
 use fv_wildlife::sim::{Cause, Sim};
@@ -198,7 +199,7 @@ fn main() -> std::io::Result<()> {
 fn fix_tick(seed: u64, day: u32) -> u32 { (fv_mind_lab::rng::hash(seed, day as u64, 0, 0xf1c5) % DAY as u64) as u32 }
 
 /// The gate records in a run's directory (see the module comment).
-struct Rec { dir: PathBuf, seed: u64, out: Option<(u32, BufWriter<fs::File>)>, animal_ticks: u64 }
+struct Rec { dir: PathBuf, seed: u64, out: Option<(u32, BufWriter<fs::File>)>, animal_ticks: u64, budget: [[u64; 6]; 4] }
 
 fn rec_path(dir: &Path, year: u32) -> PathBuf { dir.join(format!("rec-{year:04}.csv")) }
 
@@ -220,7 +221,7 @@ impl Rec {
         let meta = format!("valley_km2,{}\nhabitat_km2,{},{},{},{}\nseed,{}\nsize,{}\n", a.valley_km2, a.habitat_km2[0], a.habitat_km2[1], a.habitat_km2[2], a.habitat_km2[3], s.seed, s.valley.w);
         write_atomic(&dir.join("rec-meta.csv"), meta.as_bytes())?;
         let day = s.day();
-        let mut r = Rec { dir: dir.to_path_buf(), seed: s.seed, out: None, animal_ticks: 0 };
+        let mut r = Rec { dir: dir.to_path_buf(), seed: s.seed, out: None, animal_ticks: 0, budget: [[0; 6]; 4] };
         // Cost rows past this day are from a stretch that will be stepped again.
         let cost = fs::read_to_string(dir.join("cost.csv")).unwrap_or_default();
         let kept: String = cost.lines().filter(|l| l.split(',').nth(1).and_then(|d| d.parse::<u32>().ok()).map_or(false, |d| d <= day)).map(|l| format!("{l}\n")).collect();
@@ -269,7 +270,7 @@ impl Rec {
             let p = rec_path(&self.dir, year);
             let mut w = BufWriter::new(fs::OpenOptions::new().create(true).append(true).open(&p)?);
             if fs::metadata(&p)?.len() == 0 {
-                writeln!(w, "# D,day,roe_j,roe_a,hare_j,hare_a,fox_j,fox_a,tit_j,tit_a,fox_g,prey_g,animal_ticks,births x4,deaths x16,arrived x4,left x4,kills x4 | F,id,species,adult,x_cm,y_cm")?;
+                writeln!(w, "# D,day,roe_j,roe_a,hare_j,hare_a,fox_j,fox_a,tit_j,tit_a,fox_g,prey_g,animal_ticks,births x4,deaths x16,arrived x4,left x4,kills x4 | B,day,(per species: sleep,rest,forage,walk,run,alert animal-ticks,adult condition sum,adults) x4 | F,id,species,adult,x_cm,y_cm")?;
             }
             self.out = Some((year, w));
         }
@@ -292,12 +293,28 @@ impl Rec {
         let nums = st.births.iter().chain(st.deaths.iter().flatten()).chain(&st.arrived).chain(&st.left).chain(&st.kills);
         for v in nums { let _ = std::fmt::Write::write_fmt(&mut l, format_args!(",{v}")); }
         let y = s.day() / YEAR_D;
+        // The day's time budget per species (animal-ticks asleep, resting, foraging, walking,
+        // fleeing or chasing, alert) and the adults' summed condition (per mille) and count.
+        let mut b = format!("B,{}", s.day());
+        for sp in 0..4usize {
+            let (mut cs, mut n) = (0i64, 0u32);
+            for a in s.animals.iter().filter(|a| a.sp as usize == sp && a.mature(s.tick)) { cs += a.condition() as i64; n += 1; }
+            for v in self.budget[sp] { let _ = std::fmt::Write::write_fmt(&mut b, format_args!(",{v}")); }
+            let _ = std::fmt::Write::write_fmt(&mut b, format_args!(",{cs},{n}"));
+        }
+        self.budget = [[0; 6]; 4];
+        // (B before D: a resume keeps rows up to and including the day's D row.)
+        writeln!(self.w(y)?, "{b}")?;
         writeln!(self.w(y)?, "{l}")
     }
 
     /// Before each step: count animal-ticks, and take the day's fixes at its fix tick.
     fn tick(&mut self, s: &Sim) -> std::io::Result<()> {
         self.animal_ticks += s.animals.len() as u64;
+        for a in &s.animals {
+            let k = match a.intent { Intent::Sleep => 0, Intent::Rest => 1, Intent::Forage { .. } => 2, Intent::Walk { .. } => 3, Intent::Flee { .. } | Intent::Chase { .. } => 4, Intent::Alert => 5 };
+            self.budget[a.sp as usize][k] += 1;
+        }
         let (day, t) = (s.day(), (s.tick - fv_wildlife::sim::EPOCH) % DAY);
         if t != fix_tick(self.seed, day) { return Ok(()); }
         let w = self.w(day / YEAR_D)?;

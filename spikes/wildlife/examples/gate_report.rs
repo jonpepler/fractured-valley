@@ -44,6 +44,10 @@ struct Run {
     /// Per year: (game days, wall s stepping, animal-ticks) from `cost.csv`.
     cost: BTreeMap<u32, (u32, f64, u64)>,
     run_wall_s: Option<f64>,
+    /// Per year and species: time budget animal-ticks (sleep, rest, forage, walk, run, alert),
+    /// adult condition sum (per mille) and adult-days, from `B` rows (runs recorded since they
+    /// were added; empty before).
+    budget: BTreeMap<u32, [[u64; 8]; 4]>,
 }
 
 fn json_num(t: &str, key: &str) -> Option<f64> {
@@ -78,6 +82,7 @@ fn read_run(dir: &Path) -> Result<Run, String> {
     files.sort();
     let mut days = vec![];
     let mut ranges = vec![];
+    let mut budget: BTreeMap<u32, [[u64; 8]; 4]> = BTreeMap::new();
     // Tracks per (year, id, adult); closed at the end of each file (a year).
     let mut tracks: BTreeMap<(u32, u32, bool), (u8, Vec<(i32, i32)>)> = BTreeMap::new();
     for (_, p) in files {
@@ -103,6 +108,12 @@ fn read_run(dir: &Path) -> Result<Run, String> {
                     let t = tracks.entry((year, v[0] as u32, v[2] != 0)).or_insert_with(|| (v[1] as u8, vec![]));
                     t.1.push((v[3] as i32, v[4] as i32));
                 }
+                Some("B") => {
+                    let v: Vec<u64> = it.map(|x| x.parse().unwrap_or(0)).collect();
+                    if v.len() < 1 + 32 { continue; }
+                    let e = budget.entry(v[0] as u32 / YEAR_D).or_insert([[0u64; 8]; 4]);
+                    for sp in 0..4 { for k in 0..8 { e[sp][k] += v[1 + sp * 8 + k]; } }
+                }
                 _ => {}
             }
         }
@@ -117,7 +128,7 @@ fn read_run(dir: &Path) -> Result<Run, String> {
         e.0 += b - a; e.1 += f[2].parse::<f64>().unwrap_or(0.0); e.2 += f[3].parse::<u64>().unwrap_or(0);
     }
     let status = fs::read_to_string(dir.join("status.json")).unwrap_or_default();
-    Ok(Run { dir: dir.to_path_buf(), seed, size, areas, days, ranges, cost, run_wall_s: json_num(&status, "run_wall_s") })
+    Ok(Run { dir: dir.to_path_buf(), seed, size, areas, days, ranges, cost, run_wall_s: json_num(&status, "run_wall_s"), budget })
 }
 
 impl Run {
@@ -211,6 +222,19 @@ fn run_detail(run: &Run, burn_in: usize) -> (String, String) {
         let _ = writeln!(md, "| {} | {} | {} | {} | {} |", ALL[sp].name,
             if census.iter().any(|&n| n <= 0.0) || last == Some(0) { "**yes**" } else { "no" },
             if mx.is_finite() && mx > 3.0 * GATES[sp].density.1 { "**yes**" } else { "no" }, f(Some(mx).filter(|v| v.is_finite())), last.map_or("–".into(), |v| v.to_string()));
+    }
+    // Time budgets and condition (from B rows, when recorded).
+    if !run.budget.is_empty() {
+        let _ = writeln!(md, "\n| Species | Year | Asleep % | Resting % | Foraging % | Walking % | Fleeing or chasing % | Alert % | Mean adult condition ‰ |\n|---|---|---|---|---|---|---|---|---|");
+        for (y, b) in &run.budget {
+            for sp in 0..4 {
+                let t: u64 = b[sp][..6].iter().sum();
+                if t == 0 { continue; }
+                let pc = |k: usize| format!("{:.1}", b[sp][k] as f64 * 100.0 / t as f64);
+                let cond = if b[sp][7] > 0 { format!("{:.0}", b[sp][6] as f64 / b[sp][7] as f64) } else { "–".into() };
+                let _ = writeln!(md, "| {} | {} | {} | {} | {} | {} | {} | {} | {} |", ALL[sp].name, y + 1, pc(0), pc(1), pc(2), pc(3), pc(4), pc(5), cond);
+            }
+        }
     }
     // Cost.
     let _ = writeln!(md, "\n| Cost | Game days | Wall s stepping | Animal-ticks | ns / animal-tick |\n|---|---|---|---|---|");
