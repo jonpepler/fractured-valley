@@ -247,3 +247,11 @@ put hi0 hi17 3 3x3x1 solid:4 15
 step 13
 "#);
 }
+
+/// Engine (evaporation, bug 13's family): a year-old meadow in a breeze is
+/// lit for a second; two and a half seconds later a char cell holds a trace of
+/// liquid water above its critical point. Guard seed 1000315 at 51ce878.
+#[test]
+fn glowing_char_keeps_liquid_water() {
+    play("scene ground 16 16 8 680413\nwind 639 -2149\ngrow 91\ngrow 91\ngrow 91\ngrow 91\nstep 12\nheat hi11 lo14 0 500 20\nstep 80\n");
+}
