@@ -259,7 +259,7 @@ pub fn hand_at_mouth(e: &Eating) -> u16 {
 }
 
 /// The chemical energy of parts of substance `s`, µJ (as fv-core counts it).
-fn chemical(s: &Substance, solid: [i64; 3]) -> i64 { solid[VOLATILE] * s.volatile_chemical.0 + solid[CHAR] * CHAR_CHEMICAL.0 }
+pub(crate) fn chemical(s: &Substance, solid: [i64; 3]) -> i64 { solid[VOLATILE] * s.volatile_chemical.0 + solid[CHAR] * CHAR_CHEMICAL.0 }
 
 /// Whether `s` is something a body can eat: it holds food (chemical)
 /// energy and nothing radioactive. (fv-core has no food substance yet:

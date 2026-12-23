@@ -320,6 +320,7 @@ dependencies = [
  "fv-core",
  "fv-draw",
  "fv-render",
+ "fv-rot",
  "png",
 ]
 

@@ -21,8 +21,8 @@ use fv_core::units::celsius;
 use fv_body::units::joules;
 use fv_core::world::World;
 
-/// A tit's store: ~1 g of fat, 39 kJ.
-const STORE: i64 = 39_000_000;
+/// A tit's store: ~1 g of fat, 39 kJ (in µJ).
+const STORE: i64 = 39_000_000_000;
 
 /// Stone 4 cells deep under a soil top (its top face at 0.4 m).
 fn ground(nx: usize, ny: usize, nz: usize) -> World {

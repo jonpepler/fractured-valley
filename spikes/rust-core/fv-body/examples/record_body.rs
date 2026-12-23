@@ -657,7 +657,7 @@ fn bird_setup() -> Setup {
     for z in 4..16 { world.set(27, 13, z, wood) }
     bond_all(&mut world, natural_bonds);
     let z = um(4.0);
-    let mut tit = Body::new(1, Build::GREAT_TIT, Build::GREAT_TIT.mass, [um(10.5), um(30.5), z], 39_000_000);
+    let mut tit = Body::new(1, Build::GREAT_TIT, Build::GREAT_TIT.mass, [um(10.5), um(30.5), z], 39_000_000_000);
     tit.facing = [707, -707];
     let posture = |p: Posture| Step::Do(Act::Posture(p));
     let fly = |x: f64, y: f64, z: f64| Step::Do(Act::FlyTo { goal: [um(x), um(y), um(z)] });

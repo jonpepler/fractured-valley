@@ -393,6 +393,24 @@ pub fn figures(list: &[Body], w: Option<&World>, tick: u64, frac: f32) -> Vec<Fi
     }).collect()
 }
 
+/// Coat colours (sRGB) the figures are drawn in: a brown hare, a red fox
+/// (any small quadruped), a roe deer (any other), a great tit's feathers.
+pub const HARE_FUR: [u8; 3] = [160, 122, 80];
+pub const FOX_FUR: [u8; 3] = [176, 92, 42];
+pub const ROE_FUR: [u8; 3] = [138, 98, 62];
+pub const TIT_FEATHER: [u8; 3] = [0xe4, 0xd0, 0x3c];
+
+/// The colour a body's outside is drawn in, for its carcass's coat
+/// (`die`; fv-rot's `Rot::set_coat`): a person's clothes, a quadruped's
+/// fur, a bird's feathers; as its figure has them.
+pub fn coat(b: &Body) -> [u8; 3] {
+    match &b.build.plan {
+        crate::body::Plan::Biped => colours(b.id)[1],
+        crate::body::Plan::Quadruped(q) => if is_hare(q) { HARE_FUR } else if b.build.leg < 400_000 { FOX_FUR } else { ROE_FUR },
+        crate::body::Plan::Bird(_) => TIT_FEATHER,
+    }
+}
+
 /// Clothes, skin and hair vary by body so people tell apart (view only).
 fn colours(id: u64) -> [[u8; 3]; 7] {
     const CLOTH: [[u8; 3]; 5] = [[70, 95, 150], [160, 70, 55], [80, 125, 70], [175, 145, 70], [115, 80, 135]];
@@ -1732,12 +1750,12 @@ fn quad_assemble(b: &Body, r: &QRig, fr: Frame, g0: V, feet: [V; 4], look: &Look
     colours[6] = [40, 34, 30];
     let (fur, marks, shape) = if r.hare {
         // A brown hare: tawny, white belly, the tail black above.
-        ([160, 122, 80], vec![(fv_draw::Mark::Belly, [226, 220, 204]), (fv_draw::Mark::TailTip, [32, 28, 26])],
+        (HARE_FUR, vec![(fv_draw::Mark::Belly, [226, 220, 204]), (fv_draw::Mark::TailTip, [32, 28, 26])],
          fv_draw::Shape { ears: 250, tail: 30, legs: 140, ..fv_draw::Shape::default() })
     } else if small {
-        ([176, 92, 42], vec![(fv_draw::Mark::TailTip, [235, 232, 225]), (fv_draw::Mark::Legs, [45, 35, 30])], fv_draw::Shape { bushy_tail: true, ..fv_draw::Shape::default() })
+        (FOX_FUR, vec![(fv_draw::Mark::TailTip, [235, 232, 225]), (fv_draw::Mark::Legs, [45, 35, 30])], fv_draw::Shape { bushy_tail: true, ..fv_draw::Shape::default() })
     } else {
-        ([138, 98, 62], vec![(fv_draw::Mark::Rump, [235, 230, 220])], fv_draw::Shape::default())
+        (ROE_FUR, vec![(fv_draw::Mark::Rump, [235, 230, 220])], fv_draw::Shape::default())
     };
     colours[3] = fur;
     Figure {
@@ -2280,7 +2298,7 @@ fn bird_figure(b: &Body, w: Option<&World>, g: &crate::body::Wing, tick: u64, fr
     if let Some(w) = w { clear_of_cells(&mut j, Plan::Bird, w); bird_clear(&mut j, g0, w) }
     // A great tit: yellow below, black cap, olive back, blue-grey wings
     // (fv-render's living example's TIT).
-    let colours = [[0; 3], [0; 3], [0; 3], [0; 3], [0xe4, 0xd0, 0x3c], [0; 3], [0x5c, 0x66, 0x74]];
+    let colours = [[0; 3], [0; 3], [0; 3], [0; 3], TIT_FEATHER, [0; 3], [0x5c, 0x66, 0x74]];
     Figure {
         id: b.id,
         plan: Plan::Bird,

@@ -14,6 +14,7 @@
 
 pub mod body;
 pub mod climb;
+pub mod die;
 pub mod eat;
 pub mod fall;
 pub mod fly;
