@@ -15,3 +15,5 @@ tiny_wet_leaf_freezes_itself	temp_range	surface -|(leaves)|lit: false	engine (bu
 valley_air_vanishes_when_wind_rises_on_a_fire	gas_thin	open air at 0.0	engine (valley airflow, levels)	repros/2026-12-23-valley-air-vanishes
 valley_air_vanishes_when_wind_rises_with_no_fire	gas_thin	open air at 0.0	engine (valley airflow, levels)	repros/2026-12-23-valley-air-vanishes
 small_tufts_have_no_surface	native-only	(matches no soak failure)	engine (bug 20: surface area rounded down to 0)	repros/2026-12-23-small-cells-have-no-surface
+burning_stem_freezes_itself	temp_range	surface -|(kindling)|lit: true	engine (bug 15: a burning cell pays out more heat than it holds)	repros/2026-12-23-lit-edge-stem-cold
+burning_tuft_core_freezes	water_unfrozen	below freezing|(grass)|lit: true	engine (bug 20: surface area rounded down to 0)	repros/2026-12-23-small-cells-have-no-surface

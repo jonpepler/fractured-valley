@@ -382,3 +382,48 @@ fn small_tufts_have_no_surface() {
         }
     }
 }
+
+/// A burning cell on soil, alone, on the engine only: `sub` with `solid` µg
+/// and `water` µg at 15 °C, lit, its flame front at `front`. The coldest its
+/// surface and core get in 40 ticks, °C.
+fn coldest_while_burning(sub: u8, solid: [i64; 3], water: i64, front: u16) -> (f64, f64) {
+    use fv_core::{cell::Cell, rad::Sky, sim::Sim, substance::*, units::*, world::World};
+    let t = celsius(15);
+    let mut w = World::new(8, 8, 8, 1, t);
+    let subs = w.subs.clone();
+    for y in 0..8 { for x in 0..8 { for z in 0..4 { w.set(x, y, z, Cell::solid_of(SOIL, 1000, 150, t, &subs)) } } }
+    let mut c = Cell::air(t, &subs);
+    c.substance = sub;
+    c.solid = solid.map(Mass);
+    c.water = Mass(water);
+    c.set_temperature(t, &subs);
+    c.lit = true;
+    c.front = front;
+    w.set(3, 3, 4, c);
+    let mut sim = Sim::new(w, Sky::afternoon());
+    let mut low = (f64::MAX, f64::MAX);
+    for _ in 0..40 {
+        sim.step();
+        let c = *sim.world.get(3, 3, 4);
+        low = (low.0.min(c.surface_temperature(&subs).celsius_f64()), low.1.min(c.solid_temperature(&subs).celsius_f64()));
+    }
+    low
+}
+
+/// Bug 15 again (guard seed 1000183, still failing at 146e3e8): a burning
+/// birch stem of 0.4 g loses ~10 °C a tick to the gas it gives off, while the
+/// air round it is at 90 °C, and passes −100 °C.
+#[test]
+fn burning_stem_freezes_itself() {
+    let (surface, core) = coldest_while_burning(fv_core::substance::KINDLING, [400_000, 90_000, 10_000], 50_000, 52_298);
+    assert!(surface >= -100.0 && core >= -100.0, "burning kindling: surface down to {surface:.1} °C, core to {core:.1} °C");
+}
+
+/// Bug 20 in a fire (guard seed 1000568 at 146e3e8): a burning grass tuft of
+/// 0.9 g has no surface area, so nothing warms its core while the gas it
+/// gives off takes heat away: the core ends below freezing.
+#[test]
+fn burning_tuft_core_freezes() {
+    let (surface, core) = coldest_while_burning(fv_core::substance::GRASS, [660_000, 217_000, 43_000], 0, 65_535);
+    assert!(surface >= 0.0 && core >= 0.0, "burning grass: surface down to {surface:.1} °C, core to {core:.1} °C");
+}
