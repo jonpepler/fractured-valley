@@ -540,6 +540,8 @@ fn remains_darken_then_dry_to_leather_or_if_kept_damp_come_down_to_pale_bone() {
         let (mut sim, mut rot) = lying_on(GRASS);
         // No rain falls in a box: "damp" is remains that don't dry.
         rot.params.carcass_drying = !damp;
+        // The dry one out of insects' reach, or beetles would finish it.
+        rot.params.insects = damp;
         let start: i64 = body(&sim).iter().map(|c| c.solid[VOLATILE].0).sum();
         let mut seen = Vec::new();
         for day in 1..=540 {
@@ -576,6 +578,9 @@ fn remains_darken_then_dry_to_leather_or_if_kept_damp_come_down_to_pale_bone() {
 #[should_panic(expected = "a temperate year and a half leaves bone")] // known-gaps.tsv
 fn rain_on_dry_remains_wets_them_and_they_rot_on() {
     let (mut sim, mut rot) = lying_on(fv_core::substance::GRASS);
+    // (Insects kept away, so that only rain could bring it to bone: the
+    // beetles do that to dry remains by themselves.)
+    rot.params.insects = false;
     rot.advance(&mut sim, 540 * DAY_MS);
     assert!(body(&sim).iter().all(|c| sim.world.subs[c.substance as usize].name == subs::BONE_NAME), "a temperate year and a half leaves bone");
 }
@@ -678,4 +683,80 @@ fn under_a_roof_a_carcass_dries_by_the_rooms_own_air() {
     let (inside, outside) = (run(true), run(false));
     eprintln!("dried in 3 days: {inside} µg in a damp room, {outside} in the open");
     assert!(outside > 0 && inside * 10 < outside);
+}
+
+/// The day (from 1) an open, pig-sized carcass on soil at `t` °C, in air at
+/// `rh` ‰ of saturation, comes to bone (under `spoil::BONE_BELOW` of its soft
+/// tissue), if it does in `days`; and what's left every 20 days (day, ‰).
+fn to_bone(t: i64, rh: i64, insects: bool, days: i64) -> (Option<i64>, Vec<(i64, i64)>) { to_bone_under(Sky::NIGHT, t, rh, insects, days) }
+
+/// [`to_bone`] under a given sky.
+fn to_bone_under(sky: Sky, t: i64, rh: i64, insects: bool, days: i64) -> (Option<i64>, Vec<(i64, i64)>) {
+    use fv_core::substance::Gas;
+    let mut w = World::new(10, 9, 6, 1, celsius(t));
+    let (flesh, _) = subs::add_local(&mut w.subs);
+    let subs = w.subs.clone();
+    let sat = fv_core::tables::tables().saturated_at(celsius(t));
+    let ml = w.outside_air.gas_volume_ml(&subs);
+    w.outside_air.gas[Gas::Vapour as usize] = Mass(sat * rh / 1_000 * ml / 1_000);
+    w.outside_air.set_temperature(celsius(t), &subs);
+    for y in 0..w.ny { for x in 0..w.nx { w.set(x, y, 0, Cell::solid_of(fv_core::substance::SOIL, 1000, 250, celsius(t), &w.subs)) } }
+    for x in 3..7 { for y in 3..6 { for z in 1..3 { w.set(x, y, z, Cell::solid_of(flesh, 1000, 2_300, celsius(t), &w.subs)) } } }
+    let mut sim = Sim::new(w, sky);
+    let mut rot = Rot::new();
+    rot.params.insects = insects;
+    rot.adopt_all(&sim);
+    let soft = |sim: &Sim| body(sim).iter().map(|c| c.solid[fv_core::cell::VOLATILE].0).sum::<i64>();
+    let start = soft(&sim);
+    let (mut bone, mut at) = (None, Vec::new());
+    for day in 1..=days {
+        rot.advance(&mut sim, DAY_MS);
+        let left = soft(&sim) * 1_000 / start;
+        if day % 20 == 0 { at.push((day, left)) }
+        if left < spoil::BONE_BELOW && bone.is_none() { bone = Some(day) }
+    }
+    assert_eq!((sim.energy_gap(), sim.mass_gap(), sim.first_impossible()), (0, 0, None));
+    rot.check(&sim).unwrap();
+    eprintln!("{t} °C, RH {} %, insects {insects}: bone on day {bone:?} ({:?} ADD); (day, ‰ left) {at:?}", rh / 10, bone.map(|d| d * t));
+    (bone, at)
+}
+
+/// Dried remains don't lie for ever: larder beetles take what the larvae
+/// left, and an open carcass comes to bone at about 1 300 degree-days above
+/// 0 °C, a third either way (`Params::beetle_rate`). That band is for open,
+/// drier air only (50 % humidity here): damp shade is quicker, below.
+/// Without insects it mummifies.
+#[test]
+fn in_open_air_beetles_bring_dried_remains_to_bone_on_the_field_clock() {
+    for t in [15, 20, 25] {
+        let add = to_bone(t, 500, true, 200).0.expect("bone in 200 days") * t;
+        assert!((870..=1_730).contains(&add), "{t} °C: bone at {add} ADD");
+    }
+    assert_eq!(to_bone(20, 500, false, 200).0, None, "mummified");
+}
+
+/// The cool end and a damp, shady place. Somewhere that never gets above
+/// 10 °C dries a carcass to leather and keeps it: too dry for microbes, too
+/// cold for insects (a real place at 10 °C on average has its summers). In
+/// damp shade (90 % humidity) it stays wet enough for microbes to go on, and
+/// comes to bone sooner than in the open. (Shade means humid air and nothing
+/// else: the slow clock has no sun, see the next test.)
+#[test]
+fn a_carcass_mummifies_in_lasting_cold_and_rots_away_in_damp_shade() {
+    let (cold, left) = to_bone(10, 500, true, 400);
+    let last = left.last().unwrap().1;
+    assert!(cold.is_none() && (150..=350).contains(&last), "10 °C: bone {cold:?}, {last} ‰ left");
+    let shade = to_bone(15, 900, true, 200).0.expect("bone in damp shade");
+    let open = to_bone(15, 500, true, 200).0.expect("bone in the open");
+    assert!(shade < open, "day {shade} in damp shade, day {open} in the open");
+}
+
+/// A known gap: the slow clock has no sun, so a carcass in full sun and one
+/// in the shade warm, dry and rot alike.
+#[test]
+#[should_panic(expected = "the sun warms and dries a carcass")] // known-gaps.tsv
+fn a_carcass_in_the_sun_rots_at_another_pace_than_one_in_the_shade() {
+    let sun = Sky { sun_w_m2: 800, sky_w_m2: 100, ..Sky::NIGHT };
+    let (lit, shaded) = (to_bone_under(sun, 15, 500, true, 80).1, to_bone(15, 500, true, 80).1);
+    assert_ne!(lit, shaded, "the sun warms and dries a carcass");
 }

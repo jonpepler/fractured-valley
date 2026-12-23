@@ -174,6 +174,14 @@ pub struct Params {
     pub insects: bool,
     /// Per mille of the starting soft tissue a day at 25 °C, at the peak.
     pub larvae_rate: i64,
+    /// Larder beetles (dermestids) eat what the larvae leave once it has
+    /// dried, the same labelled stand-in, on with [`Params::insects`]: per
+    /// mille of the starting soft tissue a day at 25 °C, none at 10 °C. [U]:
+    /// fitted, not measured (all we found is that they "accelerate the
+    /// skeletonization process at varying rates", Charabidzé et al. 2022).
+    /// The target: an open carcass comes to bone at 1 300 degree-days above
+    /// 0 °C, a third either way (the lead's figure, for Megyesi et al. 2005).
+    pub beetle_rate: i64,
     /// Longest slow-clock sub-step while any carcass is tracked (ms).
     pub flesh_step: i64,
     /// Food left open to the air dries too on the slow clock ([`dry`], no
@@ -224,6 +232,7 @@ impl Default for Params {
             carcass_drying: true,
             insects: true,
             larvae_rate: 125,
+            beetle_rate: 4,
             flesh_step: 6 * 3_600_000,
             food_drying: false,
             draw_up: 1_000,
@@ -1138,7 +1147,15 @@ fn larvae(prm: &Params, tally: &mut Tally, w: &mut World, books: &mut Books, at:
     if soft <= 0 || h == 0 || temp == 0 { return }
     let want = (p.start as i128 * prm.larvae_rate as i128 * h as i128 * temp as i128 * dt as i128
         / (1_000 * ONE as i128 * ONE as i128 * DAY_MS as i128)) as i64;
-    let mut eat = want.min(soft);
+    eat(tally, w, books, at, p, want.min(soft), dt, per, clock, coin_b);
+}
+
+/// Insects eat `most` µg of a carcass patch's soft tissue, as far as the O₂
+/// here lets them respire it: a third leaves as insects, the rest is
+/// respired, its N left as ammonium.
+#[allow(clippy::too_many_arguments)]
+fn eat(tally: &mut Tally, w: &mut World, books: &mut Books, at: [usize; 3], p: &mut Work, most: i64, dt: i64, per: i64, clock: Clock, coin_b: u32) {
+    let mut eat = most;
     if clock == Clock::Local {
         let c = w.get(at[0], at[1], at[2]);
         // The O₂ here, as if topped up over the time owed (as the microbes'
@@ -1179,6 +1196,33 @@ fn larvae(prm: &Params, tally: &mut Tally, w: &mut World, books: &mut Books, at:
     p.nh4 += n_out;
     tally.respired[Kind::Flesh as usize] += ch.respired;
     tally.eaten += eaten;
+}
+
+/// How dry a carcass must be for the beetles, g of water a kg dry [U]: all
+/// they can eat at 400 or less, nothing at 800 (that is the larvae's).
+const BEETLES_DRY: (i64, i64) = (400, 800);
+/// The coldest they feed, m°C [U]: an estimate. The tropical hide beetle no
+/// longer breeds at 15 °C (Richardson & Goff 2001); those of temperate lands
+/// stand more cold.
+const BEETLES_COLD: i64 = 10_000;
+
+/// The larder-beetle stand-in ([`Params::insects`]) on one carcass patch:
+/// they eat dried soft tissue, never bone. The same shares as the larvae: a
+/// third leaves as beetles, the rest is respired, its N left as ammonium.
+#[allow(clippy::too_many_arguments)]
+fn beetles(prm: &Params, tally: &mut Tally, w: &mut World, books: &mut Books, at: [usize; 3], p: &mut Work, dt: i64, per: i64, clock: Clock, coin_b: u32) {
+    if p.load < spoil::FLESH.spoiled { return }
+    let c = *w.get(at[0], at[1], at[2]);
+    let moist = (c.water.0 as i128 * 1_000 / c.solid_mass().0.max(1) as i128) as i64;
+    let dry = ((BEETLES_DRY.1 - moist) * ONE / (BEETLES_DRY.1 - BEETLES_DRY.0)).clamp(0, ONE);
+    // Under hide and in among the bones, at the air's warmth or the body's.
+    let t = mean_solid_temperature(&c, &w.subs).0.max(w.ambient.0) - celsius(0).0;
+    let warm = (t - BEETLES_COLD).clamp(0, 25_000);
+    let soft = p.pool[LIT_M] + p.pool[LIT_S] + p.pool[MIC];
+    if dry == 0 || warm == 0 || soft <= 0 { return }
+    let den = 1_000 * ONE as i128 * 15_000 * DAY_MS as i128;
+    let want = kin::round(p.start as i128 * prm.beetle_rate as i128 * dry as i128 * warm as i128 * dt as i128, den, coin_b.rotate_left(5)) as i64;
+    eat(tally, w, books, at, p, want.min(soft), dt, per, clock, coin_b);
 }
 
 /// How many fast-clock steps a quiet patch may let pass between its own
@@ -1297,7 +1341,12 @@ fn step_patch(prm: &Params, rt: &Rates, tally: &mut Tally, w: &mut World, books:
         let an = if clock == Clock::Local { mul(prm.anaerobic, ONE - fo) } else { 0 };
         let env = mul(mul(ft, fw), fo + an);
         let aer_share = if fo + an > 0 { fo * ONE / (fo + an) } else { 0 };
-        if env <= 0 { p.eager = false; look(w, books, at, p, clock); return true }
+        if env <= 0 {
+            // Too dry for microbes: the beetles' turn.
+            if p.kind == Kind::Flesh && prm.insects { beetles(prm, tally, w, books, at, p, dt, per, clock, dither(key(at), step, 38)) }
+            p.eager = false; look(w, books, at, p, clock);
+            return true
+        }
         // Colonisation (humus in soil is always colonised).
         let lit = p.litter().max(1);
         // Biomass-saturated decay, D = k·S·B/(B + K_B) with K_B a share of
@@ -1384,6 +1433,7 @@ fn step_patch(prm: &Params, rt: &Rates, tally: &mut Tally, w: &mut World, books:
         let nh4_start = p.nh4;
         // The larvae's excreted ammonium is this step's gain too.
         if p.kind == Kind::Flesh && prm.insects { larvae(prm, tally, w, books, at, p, t, dt, per, clock, dither(dk, step, 37)) }
+        if p.kind == Kind::Flesh && prm.insects { beetles(prm, tally, w, books, at, p, dt, per, clock, dither(dk, step, 38)) }
         if fluxes.surplus >= 0 {
             p.nh4 += fluxes.surplus;
         } else {
