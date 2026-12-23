@@ -54,7 +54,31 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 22
-      # fv-core's five longest test files run in the fv-core-heavy job,
+      # The renderer's tests (fv-render: pictures checked by hash, figures,
+  # light; fv-draw: the figure poses) on Mesa's lavapipe, software Vulkan.
+  # They need a graphics adapter and fail, not skip, without one. Linux
+  # only: the pictures are pinned to lavapipe's output. `--lib --tests`
+  # leaves out fv-render's examples, most of the build.
+  fv-render:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Rust (stable)
+        run: rustup toolchain install stable --profile minimal
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: spikes/rust-core
+          key: render
+      - name: Software Vulkan
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q mesa-vulkan-drivers
+          echo "VK_ICD_FILENAMES=/usr/share/vulkan/icd.d/lvp_icd.json" >> "$GITHUB_ENV"
+      - name: fv-render and fv-draw tests (pictures, figures, light)
+        working-directory: spikes/rust-core
+        run: cargo test --release -p fv-render -p fv-draw --lib --tests
+
+  # fv-core's five longest test files run in the fv-core-heavy job,
       # beside this one; this runs every other test (the library's, the
       # examples', the docs', and each other file in tests/, found here so
       # a new one is never missed).
