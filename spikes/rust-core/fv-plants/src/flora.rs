@@ -3,6 +3,7 @@
 use crate::book::{clock_edit, Flows};
 use crate::calendar;
 use crate::grass::{self, Column};
+use crate::ground::{self, Ground, Key};
 use fv_core::rng::hash;
 use fv_core::sim::Sim;
 use fv_core::substance::*;
@@ -125,7 +126,30 @@ impl Flora {
         sim.sync();
         // Cells a tree gave up (shed, fallen, burnt away) keep no bonds.
         for c in sim.world.cells.iter_mut() { if c.bonds != 0 && c.substance == NONE && c.solid_mass().0 == 0 { c.bonds = 0 } }
-        for t in &self.trees { crate::tree::bond_structure(&mut sim.world, t, &self.columns, &self.col_at) }
+        for t in &self.trees {
+            // A tree whose ground lapsed to 40 cm didn't grow: its bonds stand.
+            if sim.levels.is_some() && !ground::coarse(sim, &t.ground(&sim.world, &self.columns, &self.col_at)).is_empty() { continue }
+            crate::tree::bond_structure(&mut sim.world, t, &self.columns, &self.col_at)
+        }
+    }
+
+    /// Has the engine hold the ground of every living tree at 10 cm (a
+    /// generated valley's levels hold quiet ground at 40 cm; see
+    /// [`crate::ground`]). `Later`: it can only between two of its coarse
+    /// steps; ask again after a tick, before [`Flora::grow_days`], or the
+    /// trees there stand still through those days. The growth clock asks
+    /// again each day, for what the trees grow into.
+    pub fn hold_ground(&self, sim: &mut Sim) -> Ground {
+        if sim.levels.is_none() { return Ground::Held }
+        let mut keys = std::collections::BTreeSet::new();
+        for t in self.trees.iter().filter(|t| t.alive) { keys.extend(t.ground(&sim.world, &self.columns, &self.col_at)) }
+        ground::hold(sim, &keys)
+    }
+
+    /// Which trees stand still today: their ground is still held at 40 cm.
+    fn waiting(&self, sim: &mut Sim) -> Vec<bool> {
+        if self.hold_ground(sim) == Ground::Held { return vec![false; self.trees.len()] }
+        self.trees.iter().map(|t| t.alive && !ground::coarse(sim, &t.ground(&sim.world, &self.columns, &self.col_at)).is_empty()).collect()
     }
 
     fn step(&mut self, sim: &mut Sim, days: u32) {
@@ -134,15 +158,22 @@ impl Flora {
         let weather = self.climate.day_of(year_now, doy);
         let stand_ins = !self.rot_on;
         // Trees' leaf light first: their water wants follow from it.
-        self.refresh_tree_light(sim, doy);
+        let waits = self.waiting(sim);
+        self.refresh_tree_light(sim, doy, &waits);
         // Soil water shared by demand (see `crate::water`): every grass
         // column and tree says what it wants from which cells, from the same
         // state, so what each gets doesn't depend on who steps first.
+        // Columns on ground held at 40 cm wait with it: most of a generated
+        // valley.
+        let on: Vec<bool> = if sim.levels.is_none() { vec![true; self.columns.len()] } else {
+            self.columns.iter().map(|c| c.soil == 0 || crate::book::editable(sim, c.soil_at(0)) && crate::book::editable(sim, c.grass_at())).collect()
+        };
         let mut shares = {
             let w = &sim.world;
-            let mut wants: Vec<Vec<([usize; 3], i64)>> = self.columns.iter().map(|c| grass::water_demand(w, c, weather, Some(doy as u32), days as i64)).collect();
+            let mut wants: Vec<Vec<([usize; 3], i64)>> = self.columns.iter().zip(&on).map(|(c, &on)| if on { grass::water_demand(w, c, weather, Some(doy as u32), days as i64) } else { Vec::new() }).collect();
             let mut rew = Vec::with_capacity(self.trees.len());
-            for t in &self.trees {
+            for (t, &waits) in self.trees.iter().zip(&waits) {
+                if waits { wants.push(Vec::new()); rew.push(1_000); continue }
                 let (want, r) = crate::tree::water_wants(w, t, &self.columns, &self.col_at, doy, days);
                 wants.push(want);
                 rew.push(r);
@@ -153,6 +184,7 @@ impl Flora {
         };
         let n_cols = self.columns.len();
         for i in 0..self.columns.len() {
+            if !on[i] { continue }
             let mut col = self.columns[i];
             let share = &mut shares[i];
             let cells = col.cells(&sim.world);
@@ -179,6 +211,7 @@ impl Flora {
         let year = ((self.start_doy as u64 + self.day) / calendar::DAYS_PER_YEAR as u64) as u32;
         let mut seeding = Vec::new();
         for k in 0..self.trees.len() {
+            if waits[k] { continue }
             let held = if self.trees.len() > 1 && crate::tree::builds(&self.trees[k], doy, days) { crate::tree::ground_held(&sim.world, &self.trees, k, &self.columns, &self.col_at) } else { Vec::new() };
             let t = &mut self.trees[k];
             let (r, after) = crate::tree::step(sim, t, &self.columns, &self.col_at, doy, days, self.rot_on, Some(&mut shares[n_cols + k]), &held);
@@ -257,13 +290,13 @@ impl Flora {
     /// [`Flora::light_method`] says) on their sampled leaf cells, from the
     /// world as it stands now. (Buds still steer by the cheap per-cell sky
     /// `reach`.)
-    fn refresh_tree_light(&mut self, sim: &mut Sim, doy: u32) {
+    fn refresh_tree_light(&mut self, sim: &mut Sim, doy: u32, waits: &[bool]) {
         let every = self.tree_light_every;
-        if !self.trees.iter().any(|t| t.light_due(doy, every)) { return }
+        if !self.trees.iter().zip(waits).any(|(t, w)| !w && t.light_due(doy, every)) { return }
         let mut cells = Vec::new();
         let mut metas = Vec::new();
         for (k, t) in self.trees.iter().enumerate() {
-            if !(t.alive && t.leaves_on) { continue }
+            if !(t.alive && t.leaves_on) || waits[k] { continue }
             let (c, m) = t.light_samples(&sim.world);
             metas.push((k, cells.len(), c.len(), m));
             cells.extend(c);
@@ -392,13 +425,13 @@ impl Flora {
         let mut out = Vec::new();
         for t in &self.trees {
             let cells = t.wood_cells_now(w);
-            if t.alive { live.extend(cells.iter().map(|c| w.idx(c[0], c[1], c[2]))) } else { out.extend(cells) }
+            if t.alive { live.extend(cells.iter().map(|c| w.key(c[0], c[1], c[2]))) } else { out.extend(cells) }
         }
         for c in &self.columns {
             let g = c.grass_at();
-            if g[2] < w.nz && matches!(w.get(g[0], g[1], g[2]).substance, WOOD | KINDLING) && !live.contains(&w.idx(g[0], g[1], g[2])) { out.push(g) }
+            if g[2] < w.nz && matches!(w.get(g[0], g[1], g[2]).substance, WOOD | KINDLING) && !live.contains(&w.key(g[0], g[1], g[2])) { out.push(g) }
         }
-        out.sort_unstable_by_key(|c| w.idx(c[0], c[1], c[2]));
+        out.sort_unstable_by_key(|c| w.key(c[0], c[1], c[2]));
         out.dedup();
         out
     }
@@ -446,17 +479,27 @@ impl Flora {
     }
 
     /// Starts a seedling of `species` on the soil column at (x, y) (see
-    /// [`crate::tree::plant`]). Returns its index in `trees`.
+    /// [`crate::tree::plant`]). Returns its index in `trees`; None if it
+    /// can't start there, or not yet ([`Flora::plant_tree_why`]).
     pub fn plant_tree(&mut self, sim: &mut Sim, x: usize, y: usize, species: u8) -> Option<usize> {
+        self.plant_tree_why(sim, x, y, species).ok()
+    }
+
+    /// [`Flora::plant_tree`], saying why not. On a generated valley's ground
+    /// held at 40 cm it first has the engine hold the seedling's ground at
+    /// 10 cm ([`crate::ground`]).
+    pub fn plant_tree_why(&mut self, sim: &mut Sim, x: usize, y: usize, species: u8) -> Result<usize, NoPlant> {
         sim.sync();
+        let base = crate::tree::seedbed(&sim.world, &self.columns, &self.col_at, x, y, species, false).ok_or(NoPlant::NoRoom)?;
+        if sim.levels.is_some() && ground::hold(sim, &crate::tree::seedling_ground(&sim.world, &self.columns, &self.col_at, base)) == Ground::Later { return Err(NoPlant::Later) }
         let id = self.next_id;
         let seed = hash(self.seed, id as u64, x as u64, y as u64);
         let doy = self.doy();
-        let t = crate::tree::plant(sim, &self.columns, &self.col_at, x, y, species, id, seed, doy)?;
+        let t = crate::tree::plant(sim, &self.columns, &self.col_at, x, y, species, id, seed, doy).ok_or(NoPlant::NoRoom)?;
         crate::tree::bond_structure(&mut sim.world, &t, &self.columns, &self.col_at);
         self.next_id += 1;
         self.trees.push(t);
-        Some(self.trees.len() - 1)
+        Ok(self.trees.len() - 1)
     }
 
     /// Dry mass of grass shoots in the world, µg.
@@ -467,6 +510,16 @@ impl Flora {
     pub fn live_grass_mass(&self, sim: &Sim) -> i64 {
         self.columns.iter().filter(|c| c.has_grass(&sim.world)).map(|c| c.live).sum()
     }
+}
+
+/// Why a seedling wasn't planted ([`Flora::plant_tree_why`]).
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum NoPlant {
+    /// It can't start there: too little soil, or something in its way.
+    NoRoom,
+    /// Its ground is held at 40 cm and the engine is inside a coarse step:
+    /// ask again after the next tick. Nothing changed.
+    Later,
 }
 
 /// The VOLATILE part (µg) of `m` µg of dry tissue made of `sub`.

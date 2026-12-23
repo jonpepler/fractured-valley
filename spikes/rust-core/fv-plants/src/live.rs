@@ -60,6 +60,8 @@ pub fn pulse(sim: &mut Sim, columns: &mut [Column], every: u64, tally: &mut Live
         if col.soil == 0 || !col.has_grass(&sim.world) { continue }
         let g = col.grass_at();
         let top = col.soil_at(0);
+        // Grass on ground held at 40 cm waits with it, as on the growth clock.
+        if !crate::book::editable(sim, g) || !crate::book::editable(sim, top) { continue }
         let gi = sim.world.idx(g[0], g[1], g[2]);
         let cell = sim.world.cells[gi];
         // Visible light arriving this tick (µJ), intercepted and absorbed, × the interval.

@@ -71,9 +71,10 @@ fn plants_wait_in_a_generated_valley_nothing_refined() {
 #[cfg_attr(debug_assertions, ignore)]
 fn plants_grow_a_month_in_a_generated_valley() { grows(10) }
 
-/// The same in WO19's 16 m valley (about 7 minutes on 4 cores, release).
+/// The same in WO19's 16 m valley (it took 7 minutes while plan A lit the
+/// whole valley; seconds with [`fv_plants::near`]).
 #[test]
-#[ignore]
+#[cfg_attr(debug_assertions, ignore)]
 fn plants_grow_a_month_in_the_16_m_valley() { grows(16) }
 
 fn grows(metres: u32) {
@@ -84,4 +85,122 @@ fn grows(metres: u32) {
     eprintln!("grass {} → {} g; {lit} columns lit", before / 1_000_000, flora.grass_mass(&sim) / 1_000_000);
     assert!(lit > 0, "grass on refined ground gets light");
     assert!(flora.tally.stored > 0, "the grass stored something");
+}
+
+/// A seedling planted on ground nothing has refined: the engine holds its
+/// ground at 10 cm within a coarse step, it grows, its ground may lapse
+/// while the valley ticks, and it grows on; a tree lifted from the nursery
+/// goes in the same way. Books exact throughout. (Release only: 10 m of
+/// valley's light.)
+#[test]
+#[cfg_attr(debug_assertions, ignore)]
+fn trees_are_planted_and_grow_on_untouched_valley_ground() {
+    use fv_plants::flora::NoPlant;
+    use fv_plants::nursery::Refusal;
+    let mut sim = generated(10, 3, 0, 0);
+    sim.step();
+    let mut flora = Flora::new(&sim, 3, 100);
+    flora.step_days = 7;
+    let coarse = |sim: &Sim, p: [usize; 3]| !fv_plants::book::editable(sim, p);
+    // Level enough ground with soil, away from the edge, still at 40 cm.
+    let spot = |f: &Flora, sim: &Sim, from: usize| f.columns.iter().filter(|c| c.soil >= 4 && (from..from + 8).contains(&(c.x as usize)) && (30..60).contains(&(c.y as usize)) && coarse(sim, c.soil_at(0)))
+        .map(|c| (c.x as usize, c.y as usize)).next().expect("soil still at 40 cm");
+    let (x, y) = spot(&flora, &sim, 28);
+    let mut later = 0;
+    let k = loop {
+        let before = (sim.energy_gap(), sim.mass_gap(), flora.trees.len());
+        match flora.plant_tree_why(&mut sim, x, y, 1) {
+            Ok(k) => break k,
+            Err(NoPlant::Later) => { assert_eq!(before, (sim.energy_gap(), sim.mass_gap(), flora.trees.len())); later += 1; assert!(later < 64); sim.step() }
+            Err(e) => panic!("{e:?}"),
+        }
+    };
+    assert!(later > 0, "it asked mid-step at least once");
+    exact(&sim, "planted");
+    let base = flora.trees[k].base.map(|v| v as usize);
+    assert!(!coarse(&sim, base));
+    let tissue = |f: &Flora, sim: &Sim| f.trees[k].leaf_mass(&sim.world) + f.trees[k].wood_mass(&sim.world) + f.trees[k].roots + f.trees[k].reserve;
+    let m0 = tissue(&flora, &sim);
+    let grow = |flora: &mut Flora, sim: &mut Sim, days: u32| {
+        for _ in 0..64 { if flora.hold_ground(sim) == fv_plants::ground::Ground::Held { break } sim.step() }
+        assert_eq!(flora.hold_ground(sim), fv_plants::ground::Ground::Held);
+        let t = std::time::Instant::now();
+        flora.grow_days(sim, days);
+        eprintln!("{days} days: {:?}", t.elapsed());
+        exact(sim, "grown");
+    };
+    grow(&mut flora, &mut sim, 56);
+    let m1 = tissue(&flora, &sim);
+    assert!(m1 > m0, "the seedling grew: {m0} -> {m1}");
+    // The valley ticks on; quiet ground round it may go back to 40 cm.
+    for _ in 0..40 { sim.step() }
+    exact(&sim, "ticked");
+    let all = flora.trees[k].ground(&sim.world, &flora.columns, &flora.col_at);
+    eprintln!("after 40 ticks {} of its {} bricks are back at 40 cm", fv_plants::ground::coarse(&sim, &all).len(), all.len());
+    assert!(!fv_plants::foliage::leafy(&flora, &sim).is_empty());
+    grow(&mut flora, &mut sim, 28);
+    assert!(tissue(&flora, &sim) > m1, "and grew on");
+    // A tree of two years from the nursery.
+    let g = fv_plants::nursery::grow(1, 2, 1);
+    let (x, y) = spot(&flora, &sim, 60);
+    let mut later = 0;
+    loop {
+        match flora.transplant_why(&mut sim, &g, x, y) {
+            Ok(_) => break,
+            Err(Refusal::Later) => { later += 1; assert!(later < 64); sim.step() }
+            Err(e) => panic!("{e:?}"),
+        }
+    }
+    exact(&sim, "transplanted");
+    grow(&mut flora, &mut sim, 14);
+    for _ in 0..10 { sim.step() }
+    exact(&sim, "ticked again");
+    assert!(flora.trees.iter().all(|t| t.alive), "both stand");
+}
+
+/// Light measured near the plants ([`fv_plants::near`]) is at least as close
+/// to the truth as plan A over the whole valley, and within plan A's own gate
+/// (ruling R2, as `tests/light_fast.rs`): 90 % of the cells that get at least
+/// 5 % of the brightest within 10 %, the total within 2 %. The truth here:
+/// the mean of 16 whole valleys with 16 shapes of clear air round them, which
+/// evens out where the beams happen to enter. Grass on refined ground at the
+/// valley's middle and by its corner, in midsummer and under March's low
+/// sun. (Release only: plan A over 10 m of valley.)
+#[test]
+#[cfg_attr(debug_assertions, ignore)]
+fn light_near_the_plants_beats_the_whole_valleys() {
+    use fv_plants::near::{absorbed_in, Shape};
+    use fv_plants::replay::{measure, Method, Scatter};
+    let mut sim = generated(10, 3, 0, 4);
+    for _ in 0..3 { sim.step() }
+    let mut keys = std::collections::BTreeSet::new();
+    let flora = Flora::new(&sim, 3, 100);
+    for c in flora.columns.iter().filter(|c| c.x < 16 && c.y < 16) { let p = c.grass_at(); fv_plants::ground::bricks(&sim.world, p.map(|v| v as i64 - 1), p.map(|v| v as i64 + 1), &mut keys); }
+    for _ in 0..64 { if fv_plants::ground::hold(&mut sim, &keys) == fv_plants::ground::Ground::Held { break } sim.step() }
+    let cells: Vec<[usize; 3]> = flora.columns.iter().filter(|c| c.has_grass(&sim.world) && fv_plants::book::editable(&sim, c.grass_at())).map(|c| c.grass_at()).collect();
+    let corner = cells.iter().filter(|p| p[0] < 16 && p[1] < 16).count();
+    assert!(corner > 50 && cells.len() > corner + 200, "{} cells, {corner} by the corner", cells.len());
+    for doy in [172, 75] {
+        let beams = fv_plants::calendar::beams(doy);
+        let mut truth = vec![0i64; cells.len()];
+        for k in 0..16 {
+            let shape = Shape { margin: 99, air: 1 + k % 4, pad: [k % 5, k * 3 % 5] };
+            for (t, v) in truth.iter_mut().zip(absorbed_in(&sim, &cells, &beams, 8, Scatter::PerPart, shape)) { *t += v }
+        }
+        for t in &mut truth { *t /= 16 }
+        let top = *truth.iter().max().unwrap() as f64;
+        let off = |v: &[i64]| {
+            let mut e: Vec<f64> = v.iter().zip(&truth).filter(|(_, &t)| t as f64 >= top * 0.05).map(|(&v, &t)| ((v - t) as f64 / t as f64).abs()).collect();
+            e.sort_by(f64::total_cmp);
+            let (a, b): (i64, i64) = (v.iter().sum(), truth.iter().sum());
+            (e[(e.len() - 1) * 9 / 10], (a - b) as f64 / b as f64)
+        };
+        let t = std::time::Instant::now();
+        let whole = off(&fv_plants::light::engine_absorbed(&sim, &cells, &beams, 8));
+        let (tw, t) = (t.elapsed(), std::time::Instant::now());
+        let near = off(&measure(&sim, &cells, &beams, 8, Method::DEFAULT));
+        eprintln!("day {doy}, p90 and total against the truth: whole valley {:.1} %, {:+.2} % in {tw:.1?}; near {:.1} %, {:+.2} % in {:.1?}", whole.0 * 100.0, whole.1 * 100.0, near.0 * 100.0, near.1 * 100.0, t.elapsed());
+        assert!(near.0 <= whole.0, "day {doy}: near {} against {}", near.0, whole.0);
+        assert!(near.0 <= 0.10 && near.1.abs() <= 0.02, "day {doy}: {near:?}");
+    }
 }

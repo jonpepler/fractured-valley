@@ -11,6 +11,7 @@
 //! at most its allowance from each cell ([`Allot::take`]), so what anyone
 //! gets doesn't depend on the order columns and trees are stepped.
 
+use crate::ground::Key;
 use fv_core::world::World;
 use std::collections::HashMap;
 
@@ -50,7 +51,7 @@ pub fn extractable_permille(w: &World, zone: &[[usize; 3]]) -> i64 {
 impl Allot {
     /// What it could take from `p` now: its allowance, but never below wilting.
     pub fn room(&self, w: &World, p: [usize; 3]) -> i64 {
-        let left = self.cap.get(&w.idx(p[0], p[1], p[2])).copied().unwrap_or(0);
+        let left = self.cap.get(&w.key(p[0], p[1], p[2])).copied().unwrap_or(0);
         left.min(above_wilting(w, p))
     }
     /// Takes up to `m` µg from `p` within its allowance; returns what it got.
@@ -58,7 +59,7 @@ impl Allot {
         let t = self.room(w, p).min(m).max(0);
         if t > 0 {
             w.get_mut(p[0], p[1], p[2]).water.0 -= t;
-            if let Some(c) = self.cap.get_mut(&w.idx(p[0], p[1], p[2])) { *c -= t }
+            if let Some(c) = self.cap.get_mut(&w.key(p[0], p[1], p[2])) { *c -= t }
         }
         t
     }
@@ -80,12 +81,12 @@ pub fn spread(w: &World, cells: &[[usize; 3]], demand: i64) -> Vec<([usize; 3], 
 /// down, so the allowances never add up to more than the cell holds).
 pub fn share(w: &World, wants: &[Vec<([usize; 3], i64)>]) -> Vec<Allot> {
     let mut asked: HashMap<usize, (i64, [usize; 3])> = HashMap::new();
-    for user in wants { for &(p, d) in user { asked.entry(w.idx(p[0], p[1], p[2])).or_insert((0, p)).0 += d } }
+    for user in wants { for &(p, d) in user { asked.entry(w.key(p[0], p[1], p[2])).or_insert((0, p)).0 += d } }
     let have: HashMap<usize, i64> = asked.iter().map(|(&i, &(_, p))| (i, above_wilting(w, p))).collect();
     wants.iter().map(|user| {
         let mut a = Allot::default();
         for &(p, d) in user {
-            let i = w.idx(p[0], p[1], p[2]);
+            let i = w.key(p[0], p[1], p[2]);
             let (all, h) = (asked[&i].0, have[&i]);
             let got = (d as i128 * h as i128 / all.max(1) as i128) as i64;
             *a.cap.entry(i).or_insert(0) += got;

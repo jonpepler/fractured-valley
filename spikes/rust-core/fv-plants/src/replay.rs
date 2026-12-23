@@ -70,7 +70,9 @@ impl Method {
 pub fn measure(sim: &fv_core::sim::Sim, cells: &[[usize; 3]], beams: &[Beam], ticks_per_beam: u32, m: Method) -> Vec<i64> {
     match m {
         Method::PlanA => crate::light::engine_absorbed(sim, cells, beams, ticks_per_beam),
-        Method::Replay(s) => engine_absorbed_replay(sim, cells, beams, ticks_per_beam, s),
+        Method::Replay(s) if replay_supported(sim) => engine_absorbed_replay(sim, cells, beams, ticks_per_beam, s),
+        // A generated valley: near the plants only.
+        Method::Replay(s) => crate::near::absorbed_near(sim, cells, beams, ticks_per_beam, s),
     }
 }
 
@@ -86,7 +88,13 @@ pub fn replay_supported(sim: &fv_core::sim::Sim) -> bool {
 /// replay: bit for bit with [`Scatter::Exact`].
 pub fn engine_absorbed_replay(sim: &fv_core::sim::Sim, cells: &[[usize; 3]], beams: &[Beam], ticks_per_beam: u32, scatter: Scatter) -> Vec<i64> {
     if !replay_supported(sim) { return crate::light::engine_absorbed(sim, cells, beams, ticks_per_beam) }
-    let w = &sim.world;
+    replay_lit(&sim.world, cells, beams, ticks_per_beam, scatter, &|_, _| true)
+}
+
+/// The replay in a full box `w`, counting beam `b`'s light on cell `k` of
+/// `cells` only where `lit(b, k)`: false where something beyond the box
+/// stands in that beam's way.
+pub fn replay_lit(w: &World, cells: &[[usize; 3]], beams: &[Beam], ticks_per_beam: u32, scatter: Scatter, lit: &(dyn Fn(&Beam, usize) -> bool + Sync)) -> Vec<i64> {
     let bands = fv_core::tables::tables().bands[SUN_K as usize];
     let vis = (bands[1] + bands[2] + bands[3]) as i128;
     let per_m2_tick_uj = crate::light::MEASURE_SUN_W_M2 as i128 * vis * (TICK.0 as i128 * 1_000) / Fraction::ONE.0 as i128;
@@ -117,6 +125,7 @@ pub fn engine_absorbed_replay(sim: &fv_core::sim::Sim, cells: &[[usize; 3]], bea
             for src in sources(w, travel, crate::light::MEASURE_SUN_W_M2, Some(s.part), s.tick) { r.scattered(&src) }
         }
         for (k, &j) in at.iter().enumerate() {
+            if !lit(b, k) { continue }
             out[k] = (sum[j] as i128 * b.j_per_m2 as i128 / (ticks as i128 * per_m2_tick_uj).max(1)) as i64;
         }
         out

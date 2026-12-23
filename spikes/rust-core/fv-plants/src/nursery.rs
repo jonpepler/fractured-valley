@@ -297,6 +297,9 @@ pub enum Refusal {
     Impossible,
     /// A falling or sleeping piece is in the way (`Sim::place` refused).
     PieceThere,
+    /// Its ground is held at 40 cm (a generated valley's) and the engine is
+    /// inside a coarse step: ask again after the next tick.
+    Later,
 }
 
 impl Flora {
@@ -332,6 +335,21 @@ impl Flora {
         if col.soil < 2 { return Err(Refusal::NoSoil) }
         let base = col.soil_at(0);
         let b = [base[0] as i64, base[1] as i64, base[2] as i64];
+
+        // Its ground at 10 cm (on a generated valley, see `crate::ground`).
+        if sim.levels.is_some() {
+            let mut keys = std::collections::BTreeSet::new();
+            let r = crate::ground::GROW_ROOM;
+            for (rel, _) in &g.cells {
+                let p: [i64; 3] = core::array::from_fn(|k| b[k] + rel[k] as i64);
+                if !sim.world.inside(p[0], p[1], p[2]) { return Err(Refusal::Outside) }
+                crate::ground::bricks(&sim.world, p.map(|v| v - r), p.map(|v| v + r), &mut keys);
+            }
+            let mut there = g.tree.clone();
+            there.base = [base[0] as u16, base[1] as u16, base[2] as u16];
+            keys.extend(there.ground(&sim.world, &self.columns, &self.col_at));
+            if crate::ground::hold(sim, &keys) == crate::ground::Ground::Later { return Err(Refusal::Later) }
+        }
 
         // Cells living trees hold.
         let mut owned = HashSet::new();

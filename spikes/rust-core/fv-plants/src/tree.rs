@@ -38,6 +38,7 @@
 use crate::book::*;
 use crate::calendar;
 use crate::grass::{self, Column};
+use crate::ground::{self, Key};
 use crate::light;
 use crate::species::{Species, SPECIES, UG};
 use fv_core::cell::*;
@@ -474,7 +475,7 @@ impl Tree {
         let mut per: Vec<Vec<([i64; 3], u8)>> = vec![Vec::new(); self.nodes.len()];
         let put = |m: &mut Own, per: &mut Vec<Vec<([i64; 3], u8)>>, i: usize, c: [i64; 3], kind: u8, pos: u8| {
             if !w.inside(c[0], c[1], c[2]) { return }
-            let k = w.idx(c[0] as usize, c[1] as usize, c[2] as usize);
+            let k = w.key(c[0] as usize, c[1] as usize, c[2] as usize);
             if m.contains_key(&k) { return }
             m.insert(k, (i as u16, kind, pos));
             per[i].push((c, kind));
@@ -709,6 +710,24 @@ impl Tree {
         self.apar_j = total;
         self.light_age = 0;
     }
+    /// The bricks it needs at 10 cm to live and grow (see [`crate::ground`]):
+    /// the soil it draws water from, and every cell it holds with room round
+    /// it for the next build.
+    pub fn ground(&self, w: &World, cols: &[Column], col_at: &[u32]) -> std::collections::BTreeSet<[i32; 3]> {
+        let mut out = Default::default();
+        let at = |c: [usize; 3]| [c[0] as i64, c[1] as i64, c[2] as i64];
+        for c in water_zone(w, self, cols, col_at).into_iter().chain(self.root_cells(w, cols, col_at)) { ground::bricks(w, at(c), at(c), &mut out) }
+        let starts = self.starts();
+        for i in 0..self.nodes.len() {
+            if self.nodes[i].dead() { continue }
+            // Rings and leaves stand off the axis; joints lie before its start.
+            let n = &self.nodes[i];
+            let off = ground::GROW_ROOM + clump(n.dir).iter().flatten().chain(ring(main_axis(DIRS[n.dir as usize])).iter().flatten()).map(|v| v.abs()).max().unwrap_or(0);
+            let (a, b) = (add3(starts[i], scale3(DIRS[n.dir as usize], -(1 + n.hops as i64))), self.end(&starts, i));
+            ground::bricks(w, core::array::from_fn(|k| a[k].min(b[k]) - off), core::array::from_fn(|k| a[k].max(b[k]) + off), &mut out);
+        }
+        out
+    }
     /// Every cell its graph claims (world indices), holding its tissue or not.
     pub fn claimed_cells(&self, w: &World) -> Vec<usize> { self.footprint(w, &self.starts()).0.into_keys().collect() }
     /// Its WOOD cells holding wood now.
@@ -718,7 +737,7 @@ impl Tree {
 
     fn probe(&self, w: &World, own: &Own, p: [i64; 3]) -> Probe {
         if !w.inside(p[0], p[1], p[2]) { return Probe::Blocked }
-        let i = w.idx(p[0] as usize, p[1] as usize, p[2] as usize);
+        let i = w.key(p[0] as usize, p[1] as usize, p[2] as usize);
         let c = w.get(p[0] as usize, p[1] as usize, p[2] as usize);
         if let Some(&(n, k, pos)) = own.get(&i) {
             // A leaf position something else has filled since (another
@@ -1024,34 +1043,57 @@ pub fn plant(sim: &mut Sim, cols: &[Column], col_at: &[u32], x: usize, y: usize,
     plant_through(sim, cols, col_at, x, y, species, id, seed, doy, false)
 }
 
+/// The soil cell a seedling of `species` would stand on at (x, y), or None
+/// where it can't start: too little soil, or something other than grass (or
+/// litter, if `litter_ok`) on it. Reads ground held at 40 cm too.
+pub fn seedbed(w: &World, cols: &[Column], col_at: &[u32], x: usize, y: usize, species: u8, litter_ok: bool) -> Option<[usize; 3]> {
+    let (_, col) = column_at(cols, col_at, w.nx, x as i64, y as i64)?;
+    if col.soil < 2 || col.top as usize + 3 >= w.nz { return None }
+    let base = col.soil_at(0);
+    let c = w.get(x, y, base[2] + 1);
+    if !(c.substance == GRASS || (litter_ok && c.substance == LEAVES) || (c.substance == NONE && c.solid_mass().0 == 0 && c.water.0 == 0)) { return None }
+    let b = w.get(base[0], base[1], base[2]);
+    let parts = tissue_parts(&w.subs, WOOD, SPECIES[species as usize].seed);
+    if (0..3).any(|k| b.solid[k].0 < parts[k] * 2) { return None }
+    Some(base)
+}
+
+/// The bricks a seedling on soil cell `base` needs at 10 cm: the soil its
+/// first roots draw on, and room for its first shoot (see [`Tree::ground`]).
+pub fn seedling_ground(w: &World, cols: &[Column], col_at: &[u32], base: [usize; 3]) -> std::collections::BTreeSet<[i32; 3]> {
+    let mut out = Default::default();
+    let b = [base[0] as i64, base[1] as i64, base[2] as i64];
+    let r = ground::GROW_ROOM;
+    ground::bricks(w, [b[0] - r, b[1] - r, b[2]], [b[0] + r, b[1] + r, b[2] + 1 + r], &mut out);
+    for dy in -2..=2 { for dx in -2..=2 {
+        if let Some((_, c)) = column_at(cols, col_at, w.nx, b[0] + dx, b[1] + dy) {
+            let d = grass::soil_depth(w, c) as i64;
+            if d > 0 { let t = c.soil_at(0); let t = [t[0] as i64, t[1] as i64, t[2] as i64]; ground::bricks(w, [t[0], t[1], t[2] - d + 1], t, &mut out) }
+        }
+    }}
+    out
+}
+
 /// [`plant`], also through loose leaf litter on the ground cell when
 /// `litter_ok` (the caller has checked no living tree holds it): the litter
 /// goes into the soil like grass does.
 #[allow(clippy::too_many_arguments)]
 pub fn plant_through(sim: &mut Sim, cols: &[Column], col_at: &[u32], x: usize, y: usize, species: u8, id: u32, seed: u64, doy: u32, litter_ok: bool) -> Option<Tree> {
-    let nx = sim.world.nx;
-    let (_, col) = column_at(cols, col_at, nx, x as i64, y as i64)?;
-    let col = *col;
-    if col.soil < 2 || col.top as usize + 3 >= sim.world.nz { return None }
+    let base = seedbed(&sim.world, cols, col_at, x, y, species, litter_ok)?;
     let sp = &SPECIES[species as usize];
-    let base = col.soil_at(0);
     let stem = [x, y, base[2] + 1];
-    {
-        let c = sim.world.get(stem[0], stem[1], stem[2]);
-        if !(c.substance == GRASS || (litter_ok && c.substance == LEAVES) || (c.substance == NONE && c.solid_mass().0 == 0 && c.water.0 == 0)) { return None }
-        let b = sim.world.get(base[0], base[1], base[2]);
-        let parts = tissue_parts(&sim.world.subs, WOOD, sp.seed);
-        if (0..3).any(|k| b.solid[k].0 < parts[k] * 2) { return None }
-    }
     let mut t = Tree {
         species, id, seed, base: [base[0] as u16, base[1] as u16, base[2] as u16], alive: true, death: None, age_days: 0, year: 0,
         nodes: vec![Node { parent: NIL, born: 0, hops: 0, dir: UP, len: 1, order: 0, flags: 0, low: 0, rings: 0, leaf_n: 0, ring_skip: 0, leaf_skip: 0, q: 0 }],
         roots: 0, reserve: 0, next_root: 0, root_skip: Vec::new(),
-        pending: 0, light_age: u32::MAX / 2, last_doy: doy, leaves_on: (60..250).contains(&doy), flushed: 1, checked: 0, seeded: 0, last_build: 0,
+        pending: 0, light_age: u32::MAX / 2, last_doy: doy, leaves_on: (60..250).contains(&doy), flushed: (60..250).contains(&doy) as u16, checked: 0, seeded: 0, last_build: 0,
         npp_year: 0, stress_days: 0, stress_years: 0, stem_um: 0, built_npp: 0, leaf_aim: 0, leaf_open: 0, q_doy: doy as u16, apar_j: 0, stats: TreeStats::default(),
     };
     let twig = sp.seed / 4;
     let leaf = if t.leaves_on { sp.seed - twig } else { 0 };
+    // Planted out of season, the rest of its seed waits as its store, in the
+    // soil under it, for spring's first leaves.
+    if !t.leaves_on { t.reserve = sp.seed - twig; t.next_root = 1 }
     let cap = sim.world.subs[LEAVES as usize].full_mass.0 * sp.clump_permille / 1_000;
     let starts = t.starts();
     let own = t.own_map(&sim.world, &starts);
@@ -1481,7 +1523,7 @@ fn make_plan(w: &World, t: &mut Tree, cols: &[Column], col_at: &[u32], rc: Vec<[
         if let Some(ci) = hit {
             let col = &cols[ci];
             let g = col.grass_at();
-            if g[2] < w.nz && !own.contains_key(&w.idx(g[0], g[1], g[2])) { d.2.push(g) }
+            if g[2] < w.nz && !own.contains_key(&w.key(g[0], g[1], g[2])) { d.2.push(g) }
             d.2.push(col.soil_at(0));
         }
     }
@@ -1495,7 +1537,7 @@ fn make_plan(w: &World, t: &mut Tree, cols: &[Column], col_at: &[u32], rc: Vec<[
     for (c, _, l) in &plan.drops { cells.push(us(*c)); cells.extend(l.iter().copied()) }
     for (c, _, _) in &plan.adds { cells.push(us(*c)) }
     for (c, soil) in &plan.clears { cells.push(us(*c)); cells.push(*soil) }
-    let mut keyed: Vec<(usize, [usize; 3])> = cells.into_iter().map(|p| (w.idx(p[0], p[1], p[2]), p)).collect();
+    let mut keyed: Vec<(usize, [usize; 3])> = cells.into_iter().map(|p| (w.key(p[0], p[1], p[2]), p)).collect();
     keyed.sort_unstable_by_key(|k| k.0);
     keyed.dedup_by_key(|k| k.0);
     plan.cells = keyed.into_iter().map(|k| k.1).collect();
@@ -1561,7 +1603,7 @@ fn leaves_plan(w: &World, t: &mut Tree, own: &mut Own, starts: &[[i64; 3]], plan
     let sp = t.species();
     let leafy = t.leafy_set();
     // Cells holding its tissue now or getting some this step.
-    let mut solid: std::collections::HashSet<usize> = plan.adds.iter().map(|a| w.idx(a.0[0] as usize, a.0[1] as usize, a.0[2] as usize)).collect();
+    let mut solid: std::collections::HashSet<usize> = plan.adds.iter().map(|a| w.key(a.0[0] as usize, a.0[1] as usize, a.0[2] as usize)).collect();
     for &k in own.keys() { let c = &w.cells[k]; if matches!(c.substance, WOOD | KINDLING | LEAVES) && c.solid_mass().0 > 0 { solid.insert(k); } }
     for i in 0..t.nodes.len() {
         if !leafy[i] { continue }
@@ -1586,11 +1628,11 @@ fn leaves_plan(w: &World, t: &mut Tree, own: &mut Own, starts: &[[i64; 3]], plan
             // would hang on nothing (see `bond_structure`).
             let touches = [[1i64, 0, 0], [-1, 0, 0], [0, 1, 0], [0, -1, 0], [0, 0, 1], [0, 0, -1]].iter().any(|d| {
                 let q = add3(c, *d);
-                w.inside(q[0], q[1], q[2]) && solid.contains(&w.idx(q[0] as usize, q[1] as usize, q[2] as usize))
+                w.inside(q[0], q[1], q[2]) && solid.contains(&w.key(q[0] as usize, q[1] as usize, q[2] as usize))
             });
             if c[2] > t.base[2] as i64 && touches && t.probe(w, own, c) == Probe::Free {
-                own.insert(w.idx(c[0] as usize, c[1] as usize, c[2] as usize), (i as u16, LEAVES, p as u8));
-                solid.insert(w.idx(c[0] as usize, c[1] as usize, c[2] as usize));
+                own.insert(w.key(c[0] as usize, c[1] as usize, c[2] as usize), (i as u16, LEAVES, p as u8));
+                solid.insert(w.key(c[0] as usize, c[1] as usize, c[2] as usize));
                 let a = cap.min(need);
                 plan.adds.push((c, LEAVES, a));
                 need -= a;
@@ -1688,7 +1730,7 @@ fn brightness(w: &World, t: &Tree, own: &Own, from: [i64; 3]) -> [i64; 3] {
 
 /// Takes cell `p` (own leaves there fall first) for node `i`.
 fn displace(w: &World, t: &mut Tree, own: &mut Own, starts: &[[i64; 3]], plan: &mut Plan, p: [i64; 3]) {
-    let key = w.idx(p[0] as usize, p[1] as usize, p[2] as usize);
+    let key = w.key(p[0] as usize, p[1] as usize, p[2] as usize);
     if let Some(&(j, LEAVES, pos)) = own.get(&key) {
         if mass_as(w, p, LEAVES) > 0 { plan.drops.push((p, LEAVES, Vec::new())) }
         t.nodes[j as usize].leaf_skip |= 1 << pos;
@@ -1757,7 +1799,7 @@ fn shoot_plan(w: &World, t: &mut Tree, own: &mut Own, starts: &mut Vec<[i64; 3]>
         starts.push(s);
         for &c in &axis {
             displace(w, t, own, starts, plan, c);
-            own.insert(w.idx(c[0] as usize, c[1] as usize, c[2] as usize), (ni as u16, WOOD, 255));
+            own.insert(w.key(c[0] as usize, c[1] as usize, c[2] as usize), (ni as u16, WOOD, 255));
             plan.adds.push((c, WOOD, sp.twig_per_cell));
         }
         // Joints of a diagonal shoot, where free (see `Tree::joint_cells`).
@@ -1772,7 +1814,7 @@ fn shoot_plan(w: &World, t: &mut Tree, own: &mut Own, starts: &mut Vec<[i64; 3]>
                 _ => continue,
             }
             displace(w, t, own, starts, plan, c);
-            own.insert(w.idx(c[0] as usize, c[1] as usize, c[2] as usize), (ni as u16, WOOD, 254));
+            own.insert(w.key(c[0] as usize, c[1] as usize, c[2] as usize), (ni as u16, WOOD, 254));
             plan.adds.push((c, WOOD, sp.twig_per_cell));
         }
         prev = ni;
@@ -1815,9 +1857,9 @@ fn thicken(w: &World, t: &mut Tree, own: &mut Own, starts: &[[i64; 3]], plan: &m
     // Its joints that are its own take wood with the axis.
     let mut joints = Vec::new();
     t.joint_cells(starts, i, &mut joints);
-    joints.retain(|c| w.inside(c[0], c[1], c[2]) && own.get(&w.idx(c[0] as usize, c[1] as usize, c[2] as usize)) == Some(&(i as u16, WOOD, 254)));
+    joints.retain(|c| w.inside(c[0], c[1], c[2]) && own.get(&w.key(c[0] as usize, c[1] as usize, c[2] as usize)) == Some(&(i as u16, WOOD, 254)));
     let put = |plan: &mut Plan, c: [i64; 3], want: i64| -> i64 {
-        let key = w.idx(c[0] as usize, c[1] as usize, c[2] as usize);
+        let key = w.key(c[0] as usize, c[1] as usize, c[2] as usize);
         let room = (full - mass_as(w, c, WOOD) - plan.planned.get(&key).copied().unwrap_or(0)).max(0);
         let x = room.min(want);
         if x > 0 {
@@ -1834,7 +1876,7 @@ fn thicken(w: &World, t: &mut Tree, own: &mut Own, starts: &[[i64; 3]], plan: &m
     for &c in axis.iter().chain(joints.iter()) {
         if a <= 0 { break }
         if !w.inside(c[0], c[1], c[2]) { continue }
-        let key = w.idx(c[0] as usize, c[1] as usize, c[2] as usize);
+        let key = w.key(c[0] as usize, c[1] as usize, c[2] as usize);
         let have = mass_as(w, c, WOOD) + plan.planned.get(&key).copied().unwrap_or(0);
         if have < twig { a -= put(plan, c, (twig - have).min(a)) }
     }
@@ -1864,15 +1906,15 @@ fn thicken(w: &World, t: &mut Tree, own: &mut Own, starts: &[[i64; 3]], plan: &m
                 let p = add3(c, rg[r]);
                 displace(w, t, own, starts, plan, p);
                 // A fallen twig there goes the way of the grass.
-                if !own.contains_key(&w.idx(p[0] as usize, p[1] as usize, p[2] as usize)) {
+                if !own.contains_key(&w.key(p[0] as usize, p[1] as usize, p[2] as usize)) {
                     if let Some(soil) = plan.loose_ground(w, p, &[KINDLING]) { plan.clear(p, soil) }
                 }
-                own.insert(w.idx(p[0] as usize, p[1] as usize, p[2] as usize), (i as u16, WOOD, r as u8));
+                own.insert(w.key(p[0] as usize, p[1] as usize, p[2] as usize), (i as u16, WOOD, r as u8));
             }
         }
         if t.nodes[i].ring_skip >> r & 1 == 0 {
             // Spread evenly over the position's cells that are this node's.
-            let mine: Vec<[i64; 3]> = axis.iter().map(|&c| add3(c, rg[r])).filter(|p| w.inside(p[0], p[1], p[2]) && own.get(&w.idx(p[0] as usize, p[1] as usize, p[2] as usize)).map_or(false, |o| o.0 as usize == i && o.1 == WOOD)).collect();
+            let mine: Vec<[i64; 3]> = axis.iter().map(|&c| add3(c, rg[r])).filter(|p| w.inside(p[0], p[1], p[2]) && own.get(&w.key(p[0] as usize, p[1] as usize, p[2] as usize)).map_or(false, |o| o.0 as usize == i && o.1 == WOOD)).collect();
             if !mine.is_empty() {
                 let per = (a / mine.len() as i64).max(1);
                 for &p in &mine { if a > 0 { a -= put(plan, p, per.min(a)) } }
@@ -2344,12 +2386,15 @@ pub fn disperse(sim: &mut Sim, t: &mut Tree, cols: &[Column], col_at: &[u32], ba
         let Some((_, col)) = column_at(cols, col_at, w.nx, x, y) else { continue };
         if col.soil == 0 { continue }
         let cell = col.soil_at(0);
+        // Ground held at 40 cm takes no seed until something refines it: the
+        // tree keeps it.
+        if !editable(sim, cell) { continue }
         match lands.iter_mut().find(|l| l.0 == cell) { Some(l) => l.1 += u * sp.seed, None => lands.push((cell, u * sp.seed)) }
     }
     if lands.is_empty() { return 0 }
     let mut cells: Vec<[usize; 3]> = rc.clone();
     for l in &lands { cells.push(l.0) }
-    let mut keyed: Vec<(usize, [usize; 3])> = cells.iter().map(|p| (w.idx(p[0], p[1], p[2]), *p)).collect();
+    let mut keyed: Vec<(usize, [usize; 3])> = cells.iter().map(|p| (w.key(p[0], p[1], p[2]), *p)).collect();
     keyed.sort_unstable_by_key(|k| k.0);
     keyed.dedup_by_key(|k| k.0);
     let cells: Vec<[usize; 3]> = keyed.into_iter().map(|k| k.1).collect();
@@ -2395,7 +2440,7 @@ pub fn can_germinate(w: &World, cell: [usize; 3], sp: &Species, owned: &std::col
     // Grass, open air, or loose leaf litter nobody living owns: a seedling
     // comes up through it.
     let open = gc.substance == GRASS || (gc.substance == NONE && gc.solid_mass().0 == 0 && gc.water.0 == 0)
-        || (gc.substance == LEAVES && !owned.contains(&w.idx(g[0], g[1], g[2])));
+        || (gc.substance == LEAVES && !owned.contains(&w.key(g[0], g[1], g[2])));
     if !open { return Germ::Blocked }
     let s = w.get(cell[0], cell[1], cell[2]);
     let field = s.water_capacity(&w.subs).0 * grass::FIELD_PERMILLE / 1_000;
@@ -2444,7 +2489,7 @@ pub fn bond_structure(w: &mut World, t: &Tree, cols: &[Column], col_at: &[u32]) 
             // The face below or behind, from an empty cell: no bond.
             let mut r = c;
             r[ax] -= 1;
-            if w.inside(r[0], r[1], r[2]) && empty(w, r) { w.get_mut(r[0] as usize, r[1] as usize, r[2] as usize).bonds &= !bits[ax] }
+            if w.inside(r[0], r[1], r[2]) && w.try_idx(r[0] as usize, r[1] as usize, r[2] as usize).is_some() && empty(w, r) { w.get_mut(r[0] as usize, r[1] as usize, r[2] as usize).bonds &= !bits[ax] }
         }
     }
     // Anchored: stem to the soil under it, that soil to the root cells.

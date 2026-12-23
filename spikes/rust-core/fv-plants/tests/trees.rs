@@ -193,6 +193,28 @@ fn hazels_seed_and_seedlings_come_up() {
     eprintln!("seeds: {} dead-wood cells offered to the rotters", dead.len());
 }
 
+/// A seedling planted in midwinter keeps the rest of its seed as store and
+/// comes into leaf in spring. (It once had neither leaves nor store, never
+/// woke, and starved.)
+#[test]
+fn a_seedling_planted_in_winter_wakes_in_spring() {
+    for species in [OAK, BIRCH, SPRUCE, HAZEL] {
+        let mut sim = flat(24, 48);
+        let mut flora = Flora::new(&sim, spared_seed(species, 4), 0);
+        affordable(&mut flora);
+        flora.plant_tree(&mut sim, 12, 12, species).expect("planted");
+        exact(&sim, "planted");
+        assert_eq!(flora.trees[0].leaf_mass(&sim.world), 0, "no leaves in January");
+        flora.grow_days(&mut sim, 180);
+        let june = flora.trees[0].leaf_mass(&sim.world);
+        assert!(june > 0, "species {species}: in leaf by the end of June");
+        flora.grow_days(&mut sim, 365);
+        exact(&sim, "a year on");
+        let t = &flora.trees[0];
+        assert!(t.alive && t.leaf_mass(&sim.world) > june, "species {species}: growing a year on");
+    }
+}
+
 /// Wood gets its share of what a tree makes as it makes it: a birch with a
 /// good income thickens every year. (It once saved for all of next spring's
 /// leaves first and stood still some years, which the slow-growth rule took

@@ -20,6 +20,7 @@ use crate::flora::Flora;
 use crate::grass;
 use fv_core::sim::Sim;
 use fv_core::substance::*;
+use fv_core::world::World;
 use fv_draw::Leafy;
 
 /// Steps of 8.
@@ -77,17 +78,25 @@ pub fn leafy(flora: &Flora, sim: &Sim) -> Vec<Leafy> {
         let cap = (full_l * sp.clump_permille / 1_000).max(1);
         for i in t.claimed_cells(w) { held.insert(i, (q(hue), cap)); }
     }
-    for z in 0..w.nz { for y in 0..w.ny { for x in 0..w.nx {
-        let Some(i) = w.try_idx(x, y, z) else { continue };
-        let c = &w.cells[i];
-        if c.substance != LEAVES { continue }
-        let m = c.solid_mass().0;
-        if m <= 0 { continue }
-        out.push(match held.get(&i) {
-            Some(&(hue, cap)) => Leafy { at: at([x, y, z]), hue, stress: 0, fill: q(m * 255 / cap).max(8) },
-            None => Leafy { at: at([x, y, z]), hue: LITTER_HUE, stress: 0, fill: q(m * 255 * 4 / full_l).max(8) },
-        });
-    }}}
+    // Leaves by brick held at 10 cm: a standing tree's always are (its cells
+    // are bonded, and the engine keeps bonded bricks). Not every cell of the
+    // box: a generated valley's is mostly air nobody holds.
+    for b in 0..w.bricks() {
+        let (ox, oy, oz) = w.brick_origin(b);
+        for l in 0..fv_core::world::BRICK_CELLS {
+            let i = b * fv_core::world::BRICK_CELLS + l;
+            let c = &w.cells[i];
+            if c.substance != LEAVES { continue }
+            let m = c.solid_mass().0;
+            if m <= 0 { continue }
+            let (lx, ly, lz) = World::local_xyz(l);
+            let at = at([ox + lx, oy + ly, oz + lz]);
+            out.push(match held.get(&i) {
+                Some(&(hue, cap)) => Leafy { at, hue, stress: 0, fill: q(m * 255 / cap).max(8) },
+                None => Leafy { at, hue: LITTER_HUE, stress: 0, fill: q(m * 255 * 4 / full_l).max(8) },
+            });
+        }
+    }
     out.sort_by_key(|l| (l.at[2], l.at[1], l.at[0]));
     out
 }
