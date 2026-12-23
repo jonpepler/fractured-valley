@@ -378,12 +378,13 @@ fn every_part_of_the_steady_cache_is_in_the_hash() {
     }
 }
 
-/// An edit mid-round (a roof over the whole box, through `World::set`): each
-/// part keeps depositing what it last traced until its turn, then follows
-/// the edit, so within one round the ground under the roof is in shade; the
-/// books stay exact on every tick (the edit itself is off the books).
+/// An edit mid-round (a roof over the whole box, through `World::set`): the
+/// next tick traces every part of the steady cache afresh (`Sim::writes_seen`),
+/// so the ground under the roof is in shade at once, rather than each part
+/// following on its own turn with the light of the world before the edit;
+/// the books stay exact on every tick (the edit itself is off the books).
 #[test]
-fn after_an_edit_each_part_follows_it_on_its_turn_with_exact_books() {
+fn after_an_edit_every_part_follows_it_on_the_next_tick_with_exact_books() {
     use fv_core::rad::{STEADY_EVERY, STEADY_PARTS};
     let mut sim = Sim::new(ground(16, 8, 4), Sky::afternoon());
     for _ in 0..6 { sim.step() }
@@ -393,29 +394,31 @@ fn after_an_edit_each_part_follows_it_on_its_turn_with_exact_books() {
     let on_ground = |sim: &Sim| sim.light.steady.as_deref().unwrap().parts.iter().map(|p| part_on(p)).sum::<i64>();
     let before = on_ground(&sim);
     assert!(before > 0, "the afternoon sun and sky reach the ground");
+    let kept = sim.light.steady.as_deref().unwrap().clone();
     let subs = sim.world.subs.clone();
     let stone = Cell::solid_of(STONE, 1000, 2, celsius(15), &subs);
     for y in 0..16 { for x in 0..16 { sim.world.set(x, y, 6, stone) } }
+    assert!(sim.steady_stale(), "an edit between ticks");
     // An edit is outside the books (it makes matter): from here on they
     // stay exactly where the edit left them.
     let gaps = (sim.energy_gap(), sim.mass_gap());
     assert!(gaps != (0, 0), "the edit is off the books");
-    let mut kept = sim.light.steady.as_deref().unwrap().clone();
-    for t in 0..STEADY_EVERY {
-        let k = (sim.world.tick % STEADY_EVERY) as usize;
-        sim.step();
-        assert_eq!((sim.energy_gap(), sim.mass_gap()), gaps, "tick {t} after the edit: books");
-        assert_eq!(sim.first_impossible(), None);
-        let st = sim.light.steady.as_deref().unwrap();
-        for p in 0..STEADY_PARTS {
-            if p == k { assert!(part_on(&st.parts[p]) < part_on(&kept.parts[p]), "tick {t}: part {p}, traced, is shaded by the roof") }
-            else { assert_eq!(st.parts[p], kept.parts[p], "tick {t}: part {p} as last traced") }
-        }
-        if t + 1 < STEADY_EVERY { assert!(on_ground(&sim) > before / 8, "tick {t}: the parts not yet traced still light it") }
-        kept = st.clone();
+    sim.step();
+    assert_eq!((sim.energy_gap(), sim.mass_gap()), gaps, "the tick after the edit: books");
+    assert_eq!(sim.first_impossible(), None);
+    let st = sim.light.steady.as_deref().unwrap();
+    for p in 0..STEADY_PARTS {
+        assert_eq!(st.traced[p], sim.world.tick - 1, "part {p} traced on the tick after the edit");
+        assert!(part_on(&st.parts[p]) < part_on(&kept.parts[p]), "part {p} is shaded by the roof");
     }
     let after = on_ground(&sim);
-    assert!(after * 8 < before, "a round after the edit the ground is in shade: {after} µJ against {before} µJ");
+    assert!(after * 8 < before, "the tick after the edit the ground is in shade: {after} µJ against {before} µJ");
+    // Then the parts take turns again, each tick one, with exact books.
+    for t in 1..STEADY_EVERY {
+        sim.step();
+        assert_eq!((sim.energy_gap(), sim.mass_gap()), gaps, "tick {t} after the edit: books");
+        assert!(!sim.steady_stale());
+    }
 }
 
 #[test]

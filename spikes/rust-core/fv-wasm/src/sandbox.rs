@@ -274,8 +274,15 @@ impl Sandbox {
     /// One tick of the world, and of the people in it (their loads on the
     /// ground before it, their own step after it).
     fn tick_once(&mut self) {
+        // The people and rot stand in for physics: their writes between
+        // ticks don't count as edits, so the steady light keeps its cadence
+        // (a user's edit since the last tick still does).
         #[cfg(feature = "bodies")]
-        if let Some(b) = self.bodies.as_ref() { b.write_loads(&mut self.sim.world) }
+        if let Some(b) = self.bodies.as_ref() {
+            let edited = self.sim.steady_stale();
+            b.write_loads(&mut self.sim.world);
+            if !edited { self.sim.writes_are_physics() }
+        }
         self.sim.step();
         #[cfg(feature = "bodies")]
         if let Some(b) = self.bodies.as_mut() { b.step(&mut self.sim); }
@@ -286,6 +293,7 @@ impl Sandbox {
             if *seen != self.edits { adopt_new(r, &self.sim); *seen = self.edits }
             r.after_tick(&mut self.sim);
         }
+        self.sim.writes_are_physics();
     }
     /// Forget which covers the screen has (a new screen).
     pub fn resend_covers(&mut self) { self.covers_sent = None; self.foliage_sent = None }

@@ -92,8 +92,10 @@ fn read_totals(r: &mut R) -> Totals {
 }
 
 
-fn put_light(w: &mut W, light: &Light) {
-    match light.steady.as_deref() {
+/// `stale`: cells changed from outside since the last tick ([`Sim::steady_stale`]),
+/// so the next tick traces the steady light afresh: written as no cache.
+fn put_light(w: &mut W, light: &Light, stale: bool) {
+    match light.steady.as_deref().filter(|_| !stale) {
         None => w.u8(0),
         Some(st) => {
             w.u8(2);
@@ -271,7 +273,7 @@ fn export_now(sim: &Sim) -> Vec<u8> {
     // The steady sources' light, each part as last traced (sparse: most
     // cells get none). Tag 2: by part (tag 1, the whole cache traced at
     // once, is no longer written).
-    put_light(&mut w, &sim.light);
+    put_light(&mut w, &sim.light, sim.steady_stale());
     if sparse {
         // The other windows: each one's flow and light.
         let others = sim.flow.edge.as_ref().map_or(&[][..], |e| &e.others[..]);
@@ -284,7 +286,7 @@ fn export_now(sim: &Sim) -> Vec<u8> {
             for v in o.wind { w.i64(v) }
             for v in &o.vel { for a in v { w.i64(*a as i64) } }
             for v in &o.pressure { w.i64(*v) }
-            put_light(&mut w, light);
+            put_light(&mut w, light, sim.steady_stale());
         }
     }
     // The next piece's id, always (a piece put back asleep from a settled
@@ -606,5 +608,7 @@ pub fn import(bytes: &[u8]) -> Sim {
     // The cells pieces lie in that were open while they lay there: the open
     // ones as the world has them, and the new matter as saved.
     sim.bodies.restore_new_matter(&sim.world, &new_matter);
+    // What the import wrote is the world as saved, not an edit.
+    sim.writes_seen = sim.world.writes;
     sim
 }

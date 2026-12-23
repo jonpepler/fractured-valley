@@ -402,6 +402,12 @@ pub struct World {
     /// Off (the default) nothing is skipped.
     pub skip: Vec<bool>,
     pub skip_needed: Vec<bool>,
+    /// Cells written through [`World::set`] and [`World::get_mut`] so far (a
+    /// count, derived: not saved or hashed). [`crate::sim::Sim`] compares it
+    /// with its count at the end of the last tick to tell an edit from
+    /// outside the tick (a player's, a plant's) from the tick's own moves,
+    /// and then traces the steady light afresh (`rad::STEADY_EVERY`).
+    pub writes: u64,
     pub any_skip: bool,
     /// Sparse pool: of a skipped brick in `skip_needed`, the cells (bit per
     /// cell) within 2 of a stepped one, the only ones [`World::map_cells`]
@@ -543,7 +549,7 @@ impl World {
             nx: bx * B, ny: by * B, nz: bz * B, bx, by, bz, subs,
             cells: vec![outside_air; n], next: vec![outside_air; n], tallies: vec![Tally::default(); index.len()],
             seed, tick: 0, ambient, outside_air, sleep,
-            skip: vec![false; index.len()], skip_needed: vec![true; index.len()], any_skip: false, index,
+            skip: vec![false; index.len()], skip_needed: vec![true; index.len()], any_skip: false, writes: 0, index,
             kept: Default::default(), needed_cells: Vec::new(), gen: None, body_loads: Default::default(), body_loads_was: Default::default(),
         }
     }
@@ -558,7 +564,7 @@ impl World {
         World {
             nx: bx * B, ny: by * B, nz: bz * B, bx, by, bz, subs, cells: Vec::new(), next: Vec::new(), tallies: Vec::new(),
             seed, tick: 0, ambient, outside_air, sleep: crate::sleep::Sleep::new(0),
-            skip: Vec::new(), skip_needed: Vec::new(), any_skip: false, index, kept: Default::default(), needed_cells: Vec::new(), gen: None, body_loads: Default::default(), body_loads_was: Default::default(),
+            skip: Vec::new(), skip_needed: Vec::new(), any_skip: false, writes: 0, index, kept: Default::default(), needed_cells: Vec::new(), gen: None, body_loads: Default::default(), body_loads_was: Default::default(),
         }
     }
 
@@ -763,8 +769,8 @@ impl World {
     }
     /// A cell to change. The change wakes its brick and the bricks around it
     /// at the start of the next phase that steps (see [`crate::sleep`]).
-    pub fn get_mut(&mut self, x: usize, y: usize, z: usize) -> &mut Cell { let i = self.idx(x, y, z); self.sleep.touch(i / BRICK_CELLS); &mut self.cells[i] }
-    pub fn set(&mut self, x: usize, y: usize, z: usize, c: Cell) { let i = self.idx(x, y, z); self.sleep.touch(i / BRICK_CELLS); self.cells[i] = c }
+    pub fn get_mut(&mut self, x: usize, y: usize, z: usize) -> &mut Cell { let i = self.idx(x, y, z); self.sleep.touch(i / BRICK_CELLS); self.writes += 1; &mut self.cells[i] }
+    pub fn set(&mut self, x: usize, y: usize, z: usize, c: Cell) { let i = self.idx(x, y, z); self.sleep.touch(i / BRICK_CELLS); self.writes += 1; self.cells[i] = c }
 
     /// The neighbour of (x, y, z) one step along `axis` (0, 1, 2) in direction
     /// `dir` (−1 or +1): a cell inside the box, or what stands just outside it.

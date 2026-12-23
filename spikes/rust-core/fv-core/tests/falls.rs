@@ -1275,6 +1275,10 @@ fn recount(sim: &Sim) {
 /// flight (+ left the box) the same, by substance, as the tick before, for
 /// matter that doesn't burn; matter that burns can only burn away.
 fn step(sim: &mut Sim) {
+    // What these tests write between ticks (a post burnt away cell by cell,
+    // a floor cut) stands in for physics, not a player's edit: the steady
+    // light follows it as it follows a fire (`Sim::writes_are_physics`).
+    sim.writes_are_physics();
     sim.step();
     // No moving piece more than 10 mm into the ground after any tick, in
     // every build (#54: a 4-cell leg under a 32-cell piece went 40 mm into

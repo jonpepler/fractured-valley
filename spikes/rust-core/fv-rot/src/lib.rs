@@ -553,7 +553,11 @@ impl Rot {
     pub fn after_tick(&mut self, sim: &mut Sim) {
         if self.params.every == 0 || sim.world.tick % self.params.every != 0 { return }
         let dt = self.params.every as i64 * fv_core::world::TICK.0;
+        // Rot is the world's own change, as it is run inside the tick
+        // (`install`): it doesn't make the steady light trace afresh.
+        let edited = sim.steady_stale();
         self.step(sim, dt, Clock::Local);
+        if !edited { sim.writes_are_physics() }
     }
 
     /// Runs rot inside the engine's tick, in fv-core's CPU phase slot (after

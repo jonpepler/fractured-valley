@@ -103,6 +103,19 @@ pub struct Sim {
     pub flow: Flow,
     pub books: Books,
     pub light: Light,
+    /// [`crate::world::World::writes`] at the end of the last tick. When the
+    /// world's count has moved by the time this tick radiates, something
+    /// outside the tick (a command, a player's or a plant's edit) changed
+    /// cells, and the steady light (each part re-deposited until it is next
+    /// traced, `rad::STEADY_EVERY`) is traced afresh: a cached deposit was
+    /// worked out for the cells as they were, and a cell swapped for one that
+    /// takes up far less light (grass for a twig) would get the old cell's
+    /// sunlight for up to three ticks. Derived: while it differs, the hash
+    /// and a checkpoint treat the steady cache as absent, as the next tick will.
+    pub writes_seen: u64,
+    /// This tick's: cells were written between ticks or by its commands
+    /// (not by its own phases), so the steady light is traced afresh.
+    edited: bool,
     pub sky: Sky,
     pub queue: Vec<Scheduled>,
     /// Air motion sub-steps per tick (each can carry one cell's worth).
@@ -238,10 +251,11 @@ impl Sim {
         let books = Books::open(&world);
         let light = Light::new(world.cells.len());
         #[allow(unused_mut)]
-        let mut sim = Sim { world, flow, books, light, sky, queue: Vec::new(), advect_steps: crate::flow::ADVECT_STEPS, diffuse_hook: None, advect_hook: None, react_hook: None, level_hook: None, flow_hook: None, tick_hook: None, radiate_hook: None, tick_all_hook: None, cells_hook: None, bodies: Bodies::new(), structure_every: 10, radiation: Radiation::default(), flames: None, #[cfg(feature = "phase-timing")] clock: PhaseClock::default(), levels: None, cpu_phase: None, lights: Vec::new(), window_boxes: Vec::new() };
+        let mut sim = Sim { world, flow, books, light, sky, queue: Vec::new(), advect_steps: crate::flow::ADVECT_STEPS, diffuse_hook: None, advect_hook: None, react_hook: None, level_hook: None, flow_hook: None, tick_hook: None, radiate_hook: None, tick_all_hook: None, cells_hook: None, bodies: Bodies::new(), structure_every: 10, radiation: Radiation::default(), flames: None, #[cfg(feature = "phase-timing")] clock: PhaseClock::default(), levels: None, cpu_phase: None, lights: Vec::new(), window_boxes: Vec::new(), writes_seen: 0, edited: false };
         // Experiment: two-resolution wind, when the run asks for it.
         #[cfg(feature = "wind-two-res")]
         if let Some(r) = crate::wind2::requested() { crate::wind2::install(&mut sim, r) }
+        sim.writes_seen = sim.world.writes;
         sim
     }
 
@@ -305,6 +319,21 @@ impl Sim {
     }
 
     pub fn step(&mut self) {
+        self.step_tick();
+    }
+
+    /// Whether cells changed from outside since the last tick (see
+    /// [`Sim::writes_seen`]): the steady light is then traced afresh.
+    pub fn steady_stale(&self) -> bool { self.world.writes != self.writes_seen }
+
+    /// Count the cells written since the last tick as the world's own
+    /// change, not an edit: the steady light isn't traced afresh for them
+    /// (it follows within `rad::STEADY_EVERY` ticks, as for anything the
+    /// physics changes). For a scripted stand-in for physics written between
+    /// ticks, e.g. a test burning a post away cell by cell as a fire would.
+    pub fn writes_are_physics(&mut self) { self.writes_seen = self.world.writes }
+
+    fn step_tick(&mut self) {
         if self.levels.is_some() { self.step_levels(); return }
         timed!(self, 6, self.step_before_diffuse());
         if let Some(h) = self.tick_all_hook.as_mut() {
@@ -339,6 +368,8 @@ impl Sim {
     /// with `transport::diffuse_part` and `apply_parts`. `step` is exactly
     /// before + diffuse + after.
     pub fn step_before_diffuse(&mut self) {
+        // Written between ticks (a player's or a plant's edit)?
+        self.edited = self.world.writes != self.writes_seen;
         let w = &mut self.world;
         for t in w.tallies.iter_mut() { *t = Default::default() }
         // Commands for this tick, in a fixed order.
@@ -360,11 +391,16 @@ impl Sim {
             bricks.dedup();
             if !bricks.is_empty() { h(w, &mut self.light, Need::Bricks(&bricks)) }
         }
+        // A command that puts matter in a cell is an edit too (heat or gas
+        // let in leaves what the cell is made of, and so its light, alone).
+        if due.iter().any(|s| matches!(s.command, Command::Put { .. })) { self.edited = true }
         for s in due { apply(w, &mut self.books, &mut self.bodies, s.command) }
         // Bodies' loads this tick: their bricks wake (see `World::body_loads`).
         w.begin_body_loads(None);
         // Whatever the commands (or edits since the last tick) touched wakes.
         w.sleep_after_commands();
+        // Cells changed from outside the tick: trace the steady light afresh.
+        if self.edited { self.light.steady = None; for l in self.lights.iter_mut() { l.steady = None } }
     }
 
     /// The rest of `step`, after the diffusion phase.
@@ -443,12 +479,15 @@ impl Sim {
         let flow = &self.flow;
         timed!(self, 6, w.sleep_end(|lo, hi| flow.still_in(lo, hi)));
         w.tick += 1;
+        // The tick's own writes are done: later ones are edits from outside.
+        self.writes_seen = w.writes;
     }
 
     /// One tick on two levels: the same phases in the same order, with the
     /// coarse level's step around every fourth (see [`crate::levels`]).
     fn step_levels(&mut self) {
         assert!(self.cpu_phase.is_none(), "a CPU phase doesn't run with levels yet");
+        self.edited = self.world.writes != self.writes_seen;
         let mut lv = self.levels.take().expect("levels");
         let w = &mut self.world;
         let sparse = lv.p.sparse;
@@ -461,10 +500,13 @@ impl Sim {
         let (due, later): (Vec<_>, Vec<_>) = self.queue.drain(..).partition(|s| s.tick == now);
         self.queue = later;
         w.sleep_begin(false);
+        if due.iter().any(|s| matches!(s.command, Command::Put { .. })) { self.edited = true }
         for s in due { if !lv.command(w, &mut self.books, s.command) { apply(w, &mut self.books, &mut self.bodies, s.command) } }
         // Bodies' loads: only on refined cells (the levels refine no brick for one).
         { let l: &crate::levels::Levels = &lv; let b = crate::world::B; w.begin_body_loads(Some(&|p: [usize; 3]| l.is_coarse_key([(p[0] / b) as i32, (p[1] / b) as i32, (p[2] / b) as i32]))); }
         w.sleep_after_commands();
+        // Cells changed from outside the tick: trace the steady light afresh.
+        if self.edited { self.light.steady = None; for l in self.lights.iter_mut() { l.steady = None } }
         timed!(self, 0, match self.level_hook.as_mut() { Some(h) => h.diffuse(&mut lv, w, &self.flow), None => lv.diffuse(w, &self.flow) });
         timed!(self, 1, if sparse { let l: &crate::levels::Levels = &lv; let wr: &World = w; self.flow.step_windows(wr, |x, y, z| l.window_cell(wr, x, y, z)) } else { self.flow.step(w) });
         timed!(self, 2, {
@@ -594,6 +636,8 @@ impl Sim {
         timed!(self, 6, lv.end_tick(w, &mut self.books));
         w.sleep_end(|_, _| false);
         w.tick += 1;
+        // The tick's own writes are done: later ones are edits from outside.
+        self.writes_seen = w.writes;
         self.levels = Some(lv);
         #[cfg(feature = "phase-timing")]
         { self.clock.ticks += 1; self.clock.cells = self.world.cells.len() }
@@ -654,7 +698,7 @@ impl Sim {
         // The steady sources' light is state too: each part is deposited
         // again on the ticks until it is next traced.
         for light in core::iter::once(&self.light).chain(self.lights.iter()) {
-        if let Some(st) = light.steady.as_deref() {
+        if let Some(st) = light.steady.as_deref().filter(|_| !self.steady_stale()) {
             for (k, part) in st.parts.iter().enumerate() {
                 h.u64(st.traced[k]);
                 for (i, d) in part.iter() {

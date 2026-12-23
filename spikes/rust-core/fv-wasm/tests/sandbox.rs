@@ -116,5 +116,8 @@ fn golden_session_hash_with_or_without_timing() {
     assert_eq!(hashes.last().unwrap(), GOLDEN, "timing {}", cfg!(feature = "phase-timing"));
 }
 /// (Re-pinned for issue #55: a partly open block's imbalance leaves through
-/// all its open inner faces, so the air differs.)
-const GOLDEN: &str = "d321f070e6775e7e";
+/// all its open inner faces, so the air differs. Re-pinned again when the
+/// tools' edits began to make the next tick trace the steady light afresh
+/// (`Sim::writes_seen`) instead of depositing the cells' old light: was
+/// d321f070e6775e7e.)
+const GOLDEN: &str = "a6f697de275ba33e";
