@@ -40,6 +40,11 @@ pub mod bounds {
     /// the densest gas here, is 1.98 kg/m³ at 0 °C and 1 atm; the valley is
     /// open to the air, so nothing compresses gas far above that.
     pub const GAS_MAX_UG_PER_ML: i64 = 10_000;
+    /// Open air: at least 0.05 kg/m³ (50 mg a litre). The lightest gas a
+    /// fire can make here, steam at 3 000 K and 1 atm, is 0.073; air that
+    /// hot is 0.12. The valley is open to the sky, so anything thinner is
+    /// air gone missing, not air blown aside.
+    pub const OPEN_AIR_MIN_UG_PER_ML: i64 = 50;
 }
 
 // ---------------------------------------------------------------- rng
@@ -382,6 +387,12 @@ pub fn check(s: &Sandbox, opts: &Opts) -> Option<(String, String)> {
                 if t > bounds::WATER_MAX_MK { return Some(("water_range".into(), format!("liquid water at {:.1} °C (above the critical point) at {at:?}, substance {} ({}), {c:?}", (t - 273_150) as f64 / 1e3, c.substance, subs[c.substance as usize].name))) }
                 if t < bounds::WATER_MIN_MK { return Some(("water_unfrozen".into(), format!("liquid water at {:.1} °C (below freezing; the engine has no ice) at {at:?}, substance {} ({}), {c:?}", (t - 273_150) as f64 / 1e3, c.substance, subs[c.substance as usize].name))) }
             }
+            // (Real cells only: under a valley's coarse levels the fine cells are
+            // copies nothing keeps up to date.)
+            if c.substance == fv_core::substance::NONE && c.water.0 == 0 && gas < bounds::OPEN_AIR_MIN_UG_PER_ML * c.gas_volume_ml(subs)
+                && fv_wasm::valley::fine(sim, fv_wasm::valley::key_of(at[0] as u16, at[1] as u16, at[2] as u16)) {
+                return Some(("gas_thin".into(), format!("open air at {:.3} g/l at {at:?} (normal air is 1.2), {:.1} °C, {c:?}", gas as f64 / 1e6, c.gas_temperature().celsius_f64())));
+            }
             if gas > 0 {
                 let ml = c.gas_volume_ml(subs);
                 if ml <= 0 || gas / ml.max(1) > bounds::GAS_MAX_UG_PER_ML {
@@ -438,6 +449,28 @@ fn apply(s: &mut Sandbox, a: Action) {
         Action::Grow(d) => { s.grow_days(d); }
         Action::Body { x, y } => { let (x, y) = (x.at(nx), y.at(ny)); let z = ground(s, x, y) + 1; s.place_body(x, y, z, "person"); }
         Action::Walk { x, y, run } => { s.walk_to(x.at(nx), y.at(ny), run); }
+    }
+}
+
+/// Play `sc` with no checks, showing the sandbox after every tick (for
+/// looking into a failure).
+pub fn watch(sc: &Scenario, mut f: impl FnMut(&Sandbox, u64)) {
+    let mut s = start(sc.scene).unwrap();
+    for &a in &sc.actions {
+        let (n, held) = match a {
+            Action::Step(n) => (n, None),
+            Action::Heat { x, y, dz, joules, ticks } => {
+                let (nx, ny) = { let w = &s.sim().world; (w.nx, w.ny) };
+                let (x, y) = (x.at(nx), y.at(ny));
+                (ticks as u32, Some((x, y, s.ground(x, y).max(0) + dz as i32, joules)))
+            }
+            a => { apply(&mut s, a); (0, None) }
+        };
+        for _ in 0..n {
+            if let Some((x, y, z, j)) = held { s.heat(x, y, z, j); }
+            s.step(1);
+            f(&s, s.sim().world.tick);
+        }
     }
 }
 

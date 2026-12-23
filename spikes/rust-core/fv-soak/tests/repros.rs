@@ -283,3 +283,12 @@ grow 91
 step 3
 "#);
 }
+
+/// Engine (airflow between a valley's coarse and fine levels): a 3 s fire in
+/// the generated valley, then the wind rises to 2.5 m/s; ~30 ticks later real
+/// open-air cells are nearly empty (under 0.05 g/l, at 15 °C). Host p2 seed
+/// 5000184 (there down to 12 µg a cell). A dense box doesn't do it.
+#[test]
+fn valley_air_vanishes_when_wind_rises_on_a_fire() {
+    play("scene valley 8 47791\nheat lo3 lo13 1 500 60\nstep 5\nwind -375 -2512\nstep 40\n");
+}
