@@ -39,6 +39,8 @@ export type FromWorker =
   | { type: 'world'; size: [number, number, number]; ground: number; living: LivingCaps }
   | { type: 'tick'; view: ArrayBuffer; living: ArrayBuffer; stats: string; msPerTick: number; ticks: number; behind: boolean; memoryMB: number }
   | { type: 'bench-progress'; line: string }
+  // How far a skip ahead has got (days of `of`), for the page's buttons.
+  | { type: 'skip-progress'; days: number; of: number }
   | { type: 'bench-done'; text: string; json: unknown }
   | { type: 'error'; message: string }
 
@@ -227,9 +229,26 @@ self.onmessage = async ({ data }: MessageEvent<ToWorker>) => {
         // this build has, in that order; then a fresh view.
         if (!sim) break
         const rec = sim as unknown as Record<string, unknown>
+        // Rot goes a week at a time, so the page can show how far it has
+        // got (a season in a big valley takes a while); WO22: whole weeks
+        // give the same steps as one long skip.
         const steps: [string, number][] = [['advance_rot', data.days * 86_400], ['grow_days', data.days], ['step_ecology', data.days]]
         const due = steps.filter(([k]) => typeof rec[k] === 'function')
-        if (due.length) { busy = true; try { for (const [k, v] of due) (rec[k] as (n: number) => unknown).call(sim, v) } finally { busy = false }; booksDirty = true; send(0, 0, false) }
+        if (due.length) {
+          busy = true
+          try {
+            for (const [k, v] of due) {
+              const f = rec[k] as (n: number) => unknown
+              if (k !== 'advance_rot') { f.call(sim, v); continue }
+              for (let d = 0; d < data.days; d += 7) {
+                post({ type: 'skip-progress', days: d, of: data.days })
+                if (!f.call(sim, Math.min(7, data.days - d) * 86_400)) break
+              }
+            }
+          } finally { busy = false }
+          post({ type: 'skip-progress', days: data.days, of: data.days })
+          booksDirty = true; send(0, 0, false)
+        }
         break
       }
       case 'hold': hold = data.at ? { at: data.at, joules: data.joules, waterUm: data.waterUm, brush: data.brush ?? 0 } : null; break

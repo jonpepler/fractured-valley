@@ -226,6 +226,16 @@ function startWorker() {
         Object.assign(api, { stats, backend: screen?.backend(), build: ready?.build, threads: ready?.threads, why: ready?.why, memoryMB: data.memoryMB })
         break
       case 'bench-progress': $('benchStatus').textContent = data.line; break
+      case 'skip-progress': {
+        // The skip buttons show how far a skip has got, and wait meanwhile.
+        const going = data.days < data.of
+        for (const [id, label] of [['skipSeason', 'skip a season'], ['skipYear', 'skip a year']] as const) {
+          const b = $<HTMLButtonElement>(id)
+          b.disabled = going
+          b.textContent = going && +(b.dataset.days ?? 0) === data.of ? `skipping… day ${data.days} of ${data.of}` : label
+        }
+        break
+      }
       case 'bench-done': {
         $<HTMLTextAreaElement>('benchOut').value = data.text
         $('benchStatus').textContent = 'done: copy the results below and paste them to the lead'
