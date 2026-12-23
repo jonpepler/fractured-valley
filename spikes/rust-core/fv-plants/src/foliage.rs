@@ -9,8 +9,9 @@
 //!   the cell's water against what its live blades hold when turgid
 //!   ([`crate::grass::water_for`]), fill from its dry mass against a full cell.
 //! - Leaf cells a living tree holds: hue from the season (deciduous: spring
-//!   flush to summer green, then autumn colours as the air cools towards leaf
-//!   fall at [`crate::tree::FALL_MC`]; evergreen: summer green), fill from
+//!   flush to summer green, then autumn colours from 10 °C mean air on short
+//!   days to leaf fall at [`crate::tree::FALL_MC`]; evergreen: summer
+//!   green), fill from
 //!   the cell's mass against the species' crown fill (`clump_permille`).
 //! - Any other leaf cell (litter on the ground, a dead tree's crown): dead
 //!   brown, fill from its mass (a quarter of a full cell shows full).
@@ -27,6 +28,13 @@ pub fn q(v: i64) -> u8 { (v.clamp(0, 255) as u8) & !7 }
 /// The season's green for fresh leaves and live grass: hue 0 (spring
 /// flush) at day 90, 48 (summer) by mid-June.
 pub fn season_green(doy: u32) -> i64 { if doy < 196 { ((doy as i64 - 90).max(0) * 48 / 75).min(48) } else { 48 } }
+
+/// Autumn colour starts once the days are short (from 1 September) and the
+/// day's mean air is below 10 °C, and is full (hue 128) at leaf fall
+/// ([`crate::tree::FALL_MC`], 7 °C). In the temperate stand-in that is
+/// about 12 October to 1 November.
+pub const AUTUMN_DOY: u32 = 243;
+pub const AUTUMN_MC: i64 = 10_000;
 
 /// Dead leaves (litter) hue.
 pub const LITTER_HUE: u8 = 232;
@@ -59,9 +67,9 @@ pub fn leafy(flora: &Flora, sim: &Sim) -> Vec<Leafy> {
     let mc = flora.climate.day(doy).air_mc;
     for t in flora.trees.iter().filter(|t| t.alive) {
         let sp = t.species();
-        let hue = if !sp.deciduous { 40 } else if doy < 196 { green } else {
-            48 + ((14_000 - mc).max(0) * 80 / (14_000 - crate::tree::FALL_MC)).min(80)
-        };
+        let hue = if !sp.deciduous { 40 } else if doy < 196 { green } else if doy >= AUTUMN_DOY && mc < AUTUMN_MC {
+            48 + ((AUTUMN_MC - mc) * 80 / (AUTUMN_MC - crate::tree::FALL_MC)).min(80)
+        } else { 48 };
         let cap = (full_l * sp.clump_permille / 1_000).max(1);
         for i in t.claimed_cells(w) { held.insert(i, (q(hue), cap)); }
     }

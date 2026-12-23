@@ -30,7 +30,7 @@
 //!   --years Y            recorded years, default 2
 //!   --warmup-years N     years grown before the first frame, default 0
 //!   --days-per-frame D   plant-days per frame in the growing season
-//!                        (day 80–310), default 7
+//!                        (day 80–325: spring to the end of leaf fall), default 7
 //!   --winter-days D      plant-days per frame outside it, default 7
 //!                        (grove/edge: 30)
 //!   --start-doy D        day of the year the run starts, default 60
@@ -338,8 +338,8 @@ fn load(path: &str, key: &str) -> Option<Saved> {
 /// One line per tree: species, where, alive or how it died, age, height.
 fn list_trees(sim: &Sim, flora: &Flora) {
     for t in &flora.trees {
-        println!("  tree {:3} {:6} at ({:2}, {:2}): {}, {} y, {:.1} m, stress years {}", t.id, t.species().name, t.base[0], t.base[1],
-                 if t.alive { "alive".to_string() } else { format!("dead ({:?})", t.death) }, t.age_days / 365, t.height_cells(&sim.world) as f64 / 10.0, t.stress_years);
+        println!("  tree {:3} {:6} at ({:2}, {:2}): {}, {} y ({} new years), {:.1} m, stress years {}", t.id, t.species().name, t.base[0], t.base[1],
+                 if t.alive { "alive".to_string() } else { format!("dead ({:?})", t.death) }, t.age_days / 365, t.year, t.height_cells(&sim.world) as f64 / 10.0, t.stress_years);
     }
 }
 
@@ -380,7 +380,7 @@ fn schedule(a: &Args, start_doy: u32) -> Vec<u64> {
     let mut d = 0;
     while d < total {
         let doy = ((start_doy as u64 + d) % 365) as u32;
-        d = (d + if (80..310).contains(&doy) { a.days_per_frame } else { a.winter_days } as u64).min(total);
+        d = (d + if (80..325).contains(&doy) { a.days_per_frame } else { a.winter_days } as u64).min(total);
         v.push(d);
     }
     v

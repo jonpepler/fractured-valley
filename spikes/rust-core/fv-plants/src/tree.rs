@@ -962,6 +962,14 @@ pub fn step(sim: &mut Sim, t: &mut Tree, cols: &[Column], col_at: &[u32], doy: u
     (Some(r), after)
 }
 
+/// Background mortality, drawn once a year (on 1 January, as the tree's
+/// `year` turns to `year`): a chance of 4.6 / `max_age` (so 1 % of trees
+/// reach their maximum age), from the tree's seed, id and year alone.
+pub fn background_death(seed: u64, id: u32, year: u16, sp: &Species) -> bool {
+    let h = hash(seed, id as u64, year as u64, 0xdead);
+    (h % 1_000_000) < (4_600_000 / sp.max_age.max(1)) as u64
+}
+
 /// 1 January: last season's tallies, then mortality (no matter changes:
 /// a dead tree's cells simply stay as standing dead wood).
 fn new_year(t: &mut Tree) {
@@ -972,7 +980,7 @@ fn new_year(t: &mut Tree) {
     if t.stress_days > 60 { t.stress_years = t.stress_years.saturating_add(1) } else { t.stress_years = 0 }
     t.stress_days = 0;
     let h = hash(t.seed, t.id as u64, t.year as u64, 0xdead);
-    if (h % 1_000_000) < (4_600_000 / sp.max_age.max(1)) as u64 { t.alive = false; t.death = Some(Death::Background); return }
+    if background_death(t.seed, t.id, t.year, sp) { t.alive = false; t.death = Some(Death::Background); return }
     if t.stress_years >= sp.starve_years && (h >> 32) % 1_000_000 < 370_000 { t.alive = false; t.death = Some(Death::Starvation) }
 }
 
