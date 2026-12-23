@@ -261,8 +261,9 @@ pub fn generate(seed: u64, prof: Profile) -> Scenario {
                     // Wood, grass, soil, stone and anything else on the table.
                     _ => Fill::Solid(r.range(1, SUBSTANCES - 1) as u8),
                 },
-                // ≥ 0 °C until the engine has ice (lead's ruling, 22:28).
-                temp_c: r.pick(&[0, 0, 15, 15, 40, 90, 300, 900]),
+                // ≥ 5 °C until the engine has ice (lead's ruling, 22:28): water put at
+                // exactly 0 °C cools a hair below freezing at once.
+                temp_c: r.pick(&[5, 5, 15, 15, 40, 90, 300, 900]),
             },
             62..=65 => Action::Wind(r.range(-3_000, 3_000) as i32, r.range(-3_000, 3_000) as i32),
             // Skips: an hour, a day, a week, a season (rot then growth, as
