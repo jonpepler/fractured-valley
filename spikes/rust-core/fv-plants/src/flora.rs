@@ -64,6 +64,9 @@ pub struct Flora {
     pub germ_tally: [u32; 5],
     /// Where the weather comes from (the labelled stand-in by default).
     pub climate: calendar::Climate,
+    /// This year's weather, read from `climate` once a year within a
+    /// [`Flora::grow_days`] call (derived: not saved).
+    season: Option<(u32, crate::season::Season)>,
     /// WO22's rot runs and owns all decay: the flora's labelled decay
     /// stand-ins are off.
     pub rot_on: bool,
@@ -78,7 +81,7 @@ impl Flora {
         let columns = grass::columns(&sim.world);
         let mut col_at = vec![u32::MAX; sim.world.nx * sim.world.ny];
         for (i, c) in columns.iter().enumerate() { col_at[c.y as usize * sim.world.nx + c.x as usize] = i as u32 }
-        Flora { seed, day: 0, start_doy, columns, step_days: 1, light_every: 7, light_ticks: 8, tree_light_every: crate::tree::LIGHT_EVERY, tally: Tally::default(), trees: Vec::new(), col_at, seeds: Vec::new(), next_id: 0, germ_year: 0, recruits: 0, germ_tally: [0; 5], climate: calendar::Climate::Temperate, rot_on: false, light_method: crate::replay::Method::DEFAULT }
+        Flora { seed, day: 0, start_doy, columns, step_days: 1, light_every: 7, light_ticks: 8, tree_light_every: crate::tree::LIGHT_EVERY, tally: Tally::default(), season: None, trees: Vec::new(), col_at, seeds: Vec::new(), next_id: 0, germ_year: 0, recruits: 0, germ_tally: [0; 5], climate: calendar::Climate::Temperate, rot_on: false, light_method: crate::replay::Method::DEFAULT }
     }
 
     /// Years since the flora began (the year of day `day`).
@@ -107,6 +110,7 @@ impl Flora {
         // the soil columns (plant state is kept where a column is unchanged),
         // so the growth clock never treats a placed block as soil.
         self.refresh_columns(sim);
+        self.season = None;
         let mut left = days;
         while left > 0 {
             let d = self.step_days.min(left);
@@ -152,10 +156,15 @@ impl Flora {
         self.trees.iter().map(|t| t.alive && !ground::coarse(sim, &t.ground(&sim.world, &self.columns, &self.col_at)).is_empty()).collect()
     }
 
+    /// This year's weather as trees read it.
+    pub fn season(&self) -> crate::season::Season { crate::season::Season::of(&self.climate, self.year()) }
+
     fn step(&mut self, sim: &mut Sim, days: u32) {
         let doy = self.doy();
         let year_now = self.year();
-        let weather = self.climate.day_of(year_now, doy);
+        let weather = self.climate.mean_of(year_now, doy, days);
+        if self.season.as_ref().is_none_or(|s| s.0 != year_now) { self.season = Some((year_now, self.season())) }
+        let season = self.season.take().unwrap().1;
         let stand_ins = !self.rot_on;
         // Trees' leaf light first: their water wants follow from it.
         let waits = self.waiting(sim);
@@ -174,7 +183,7 @@ impl Flora {
             let mut rew = Vec::with_capacity(self.trees.len());
             for (t, &waits) in self.trees.iter().zip(&waits) {
                 if waits { wants.push(Vec::new()); rew.push(1_000); continue }
-                let (want, r) = crate::tree::water_wants(w, t, &self.columns, &self.col_at, doy, days);
+                let (want, r) = crate::tree::water_wants(&season, w, t, &self.columns, &self.col_at, doy, days);
                 wants.push(want);
                 rew.push(r);
             }
@@ -212,9 +221,9 @@ impl Flora {
         let mut seeding = Vec::new();
         for k in 0..self.trees.len() {
             if waits[k] { continue }
-            let held = if self.trees.len() > 1 && crate::tree::builds(&self.trees[k], doy, days) { crate::tree::ground_held(&sim.world, &self.trees, k, &self.columns, &self.col_at) } else { Vec::new() };
+            let held = if self.trees.len() > 1 && crate::tree::builds(&season, &self.trees[k], doy, days) { crate::tree::ground_held(&sim.world, &self.trees, k, &self.columns, &self.col_at) } else { Vec::new() };
             let t = &mut self.trees[k];
-            let (r, after) = crate::tree::step(sim, t, &self.columns, &self.col_at, doy, days, self.rot_on, Some(&mut shares[n_cols + k]), &held);
+            let (r, after) = crate::tree::step(&season, sim, t, &self.columns, &self.col_at, doy, days, self.rot_on, Some(&mut shares[n_cols + k]), &held);
             match r {
                 Some(Ok(b)) => { self.tally.stored += b.stored; self.tally.co2_in += b.flows.co2_in as i128; self.tally.vapour_out += b.flows.vapour_out as i128 }
                 Some(Err(_)) => self.tally.undone += 1,
@@ -230,11 +239,12 @@ impl Flora {
             let m = if mast { m * sp.mast_x } else { m * MAST_LEAN_PERMILLE / 1_000 };
             crate::tree::disperse(sim, &mut self.trees[k], &self.columns, &self.col_at, &mut self.seeds, m, self.seed ^ year as u64);
         }
-        if self.germ_year != year + 1 && doy < 180 && crate::tree::degree_days(doy) >= GERM_DEGREE_DAYS {
+        if self.germ_year != year + 1 && doy < 180 && season.degree_days(doy) >= GERM_DEGREE_DAYS {
             self.germ_year = year + 1;
             self.germinate(sim, doy, year);
         }
         self.tally.days += days as u64;
+        self.season = Some((year_now, season));
     }
 
     /// Clonal spread: a column whose live grass fills its cell sends a

@@ -82,3 +82,41 @@ fn sun_dir_comparison() {
         assert!((elevation_deg(a) - elevation_deg(b)).abs() < 1.0);
     }
 }
+
+/// Trees read the default weather exactly as the calendar gives it, and a
+/// real climate's days as they fall: warmth adds up day by day, and one cold
+/// day in September doesn't bring the season's trend under leaf fall.
+#[test]
+fn a_season_is_the_climates_own_year() {
+    use fv_plants::season::Season;
+    let s = Season::of(&Climate::Temperate, 3);
+    let mut warmth = 0;
+    for d in 0..365 {
+        assert_eq!((s.air_mc(d), s.trend_mc(d), s.global_j(d), s.par_j(d)), (calendar::air_mc(d), calendar::air_mc(d), calendar::global_j(d), calendar::par_j(d)));
+        assert_eq!(s.degree_days(d), warmth / 1_000);
+        warmth += (calendar::air_mc(d) - 5_000).max(0);
+    }
+    let c = Climate::planet(Box::new(Spells), calendar::LAT_UDEG, calendar::LON_UDEG);
+    let s = Season::of(&c, 0);
+    assert_eq!((s.air_mc(250), s.air_mc(251)), (-2_000, 15_000));
+    assert!(s.trend_mc(250) > 13_000);
+}
+
+/// Mild and dry but for one downpour (day 103) and one hard night (day 250).
+struct Spells;
+impl planet::Climate for Spells {
+    fn day(&self, _year: u32, doy: u16, _lat: i64, _lon: i64) -> planet::Day {
+        planet::Day { air_mc: if doy == 250 { -2_000 } else { 15_000 }, rain_um: if doy == 103 { 21_000 } else { 0 }, global_j: 10_000_000, diffuse_permille: 500, ..Default::default() }
+    }
+}
+
+/// A week's step takes the week's weather: a wet day in it counts once,
+/// whichever day it is.
+#[test]
+fn a_weeks_step_adds_up_its_rain() {
+    let c = Climate::planet(Box::new(Spells), calendar::LAT_UDEG, calendar::LON_UDEG);
+    assert_eq!(c.mean_of(0, 100, 7).rain_um * 7, 21_000);
+    assert_eq!(c.mean_of(0, 103, 7).rain_um * 7, 21_000);
+    assert_eq!(c.mean_of(0, 104, 7).rain_um, 0);
+    assert_eq!(Climate::Temperate.mean_of(0, 100, 7), Climate::Temperate.day(100), "the even drizzle is as it was");
+}

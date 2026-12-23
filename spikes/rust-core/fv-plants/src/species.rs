@@ -41,7 +41,7 @@ pub struct Species {
     /// lifespan for evergreens).
     pub leafy_years: u16,
     /// Leaves come out when this much warmth has built up since 1 January,
-    /// degree-days above 5 °C (`tree::degree_days`).
+    /// degree-days above 5 °C (`season::Season::degree_days`).
     pub leaf_out_dd: i64,
     /// Light use efficiency, g dry matter per MJ absorbed PAR, ×10.
     pub lue_x10: i64,

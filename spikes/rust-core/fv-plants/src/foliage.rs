@@ -32,7 +32,7 @@ pub fn season_green(doy: u32) -> i64 { if doy < 196 { ((doy as i64 - 90).max(0) 
 
 /// The same for a tree's leaves, from the day its species leafs out: fresh
 /// green then, summer green eight weeks later.
-pub fn leaf_green(sp: &crate::species::Species, doy: u32) -> i64 { ((doy as i64 - crate::tree::leaf_out_doy(sp) as i64).max(0) * 48 / 56).min(48) }
+pub fn leaf_green(s: &crate::season::Season, sp: &crate::species::Species, doy: u32) -> i64 { ((doy as i64 - crate::tree::leaf_out_doy(s, sp) as i64).max(0) * 48 / 56).min(48) }
 
 /// Autumn colour starts once the days are short (from 1 September) and the
 /// day's mean air is below 10 °C, and is full (hue 128) at leaf fall
@@ -69,10 +69,11 @@ pub fn leafy(flora: &Flora, sim: &Sim) -> Vec<Leafy> {
     }
     // Leaves held by living trees (world indices → the tree's look).
     let mut held: std::collections::HashMap<usize, (u8, i64)> = Default::default();
-    let mc = flora.climate.day(doy).air_mc;
+    let season = flora.season();
+    let mc = season.trend_mc(doy);
     for t in flora.trees.iter().filter(|t| t.alive) {
         let sp = t.species();
-        let hue = if !sp.deciduous { 40 } else if doy < 196 { leaf_green(sp, doy) } else if doy >= AUTUMN_DOY && mc < AUTUMN_MC {
+        let hue = if !sp.deciduous { 40 } else if doy < 196 { leaf_green(&season, sp, doy) } else if doy >= AUTUMN_DOY && mc < AUTUMN_MC {
             48 + ((AUTUMN_MC - mc) * 80 / (AUTUMN_MC - crate::tree::FALL_MC)).min(80)
         } else { 48 };
         let cap = (full_l * sp.clump_permille / 1_000).max(1);

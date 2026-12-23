@@ -26,6 +26,7 @@ pub mod near;
 pub mod nursery;
 pub mod planet;
 pub mod replay;
+pub mod season;
 pub mod species;
 pub mod tree;
 pub mod water;

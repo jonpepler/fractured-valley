@@ -191,6 +191,26 @@ impl Climate {
         }
     }
 
+    /// The mean weather of `days` days from `doy`: the same totals as living
+    /// them one by one, so a wet day in a week's step counts once. (The
+    /// stand-ins take the first day's, as they always have.)
+    pub fn mean_of(&self, year: u32, doy: u32, days: u32) -> Day {
+        let Climate::Planet(_) = self else { return self.day_of(year, doy) };
+        let n = days.max(1);
+        let all: Vec<Day> = (doy..doy + n).map(|d| self.day_of(year + d / DAYS_PER_YEAR, d % DAYS_PER_YEAR)).collect();
+        let mean = |f: fn(&Day) -> i64| all.iter().map(f).sum::<i64>().div_euclid(n as i64);
+        Day { air_mc: mean(|d| d.air_mc), rain_um: mean(|d| d.rain_um) }
+    }
+
+    /// A day's mean air temperature (m°C) and global radiation (J/m²).
+    pub fn air_and_light(&self, year: u32, doy: u32) -> (i64, i64) {
+        let light = match self {
+            Climate::Temperate | Climate::Constant(_) => global_j(doy),
+            Climate::Planet(p) => p.source.day(year, (doy % DAYS_PER_YEAR) as u16, p.lat_udeg, p.lon_udeg).global_j,
+        };
+        (self.day_of(year, doy).air_mc, light)
+    }
+
     /// The day's light as beams ([`beams`]): the stand-ins use the
     /// calendar's own light and sun; a planet climate its global radiation,
     /// diffuse share and sun.

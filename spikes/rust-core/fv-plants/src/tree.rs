@@ -40,6 +40,7 @@ use crate::calendar;
 use crate::grass::{self, Column};
 use crate::ground::{self, Key};
 use crate::light;
+use crate::season::Season;
 use crate::species::{Species, SPECIES, UG};
 use fv_core::cell::*;
 use fv_core::rng::hash;
@@ -66,10 +67,10 @@ pub const UNFOLD_PERMILLE: i64 = 620;
 /// The least of its leaves a tree shows on the day they come out, per mille.
 pub const FIRST_LEAVES_PERMILLE: i64 = 200;
 /// The day of year species `sp`'s leaves come out ([`Species::leaf_out_dd`]).
-pub fn leaf_out_doy(sp: &Species) -> u32 { (0..182).find(|&d| degree_days(d) >= sp.leaf_out_dd).unwrap_or(182) }
+pub fn leaf_out_doy(s: &Season, sp: &Species) -> u32 { (0..182).find(|&d| s.degree_days(d) >= sp.leaf_out_dd).unwrap_or(182) }
 /// How far this spring's leaves have grown by `doy`, per mille.
-fn unfolded(sp: &Species, doy: u32) -> i64 {
-    let over = degree_days(doy) - sp.leaf_out_dd;
+fn unfolded(s: &Season, sp: &Species, doy: u32) -> i64 {
+    let over = s.degree_days(doy) - sp.leaf_out_dd;
     // 900 ‰ after UNFOLD_PERMILLE of the warmth leaf-out took.
     let grown = over * 900 * 1_000 / (sp.leaf_out_dd * UNFOLD_PERMILLE).max(1);
     grown.clamp(FIRST_LEAVES_PERMILLE, 1_000)
@@ -664,9 +665,9 @@ impl Tree {
     /// Absorbed PAR on day `doy`: the measured light × the day's PAR against
     /// the measurement day's (the crown's geometry changes slowly; the
     /// calendar's light doesn't).
-    fn apar_on(&self, doy: u32) -> i64 {
-        let then = calendar::par_j(self.q_doy as u32).max(1);
-        (self.apar_j as i128 * calendar::par_j(doy) as i128 / then as i128) as i64
+    fn apar_on(&self, s: &Season, doy: u32) -> i64 {
+        let then = s.par_j(self.q_doy as u32).max(1);
+        (self.apar_j as i128 * s.par_j(doy) as i128 / then as i128) as i64
     }
 
     /// Whether its leaf light wants refreshing on day `doy` (leaves out, and
@@ -1166,10 +1167,10 @@ pub struct After { pub seed_mass: i64 }
 /// `held`: ground cells at its foot that other living trees claim
 /// ([`ground_held`]), which its trunk leaves alone.
 #[allow(clippy::too_many_arguments)]
-pub fn step(sim: &mut Sim, t: &mut Tree, cols: &[Column], col_at: &[u32], doy: u32, days: u32, rot_on: bool, water: Option<&mut crate::water::Allot>, held: &[[i64; 3]]) -> (Option<Result<Booked, Undone>>, After) {
+pub fn step(s: &Season, sim: &mut Sim, t: &mut Tree, cols: &[Column], col_at: &[u32], doy: u32, days: u32, rot_on: bool, water: Option<&mut crate::water::Allot>, held: &[[i64; 3]]) -> (Option<Result<Booked, Undone>>, After) {
     let mut after = After::default();
     if !t.alive { return (None, after) }
-    let due = due(t, doy, days);
+    let due = due(s, t, doy, days);
     t.age_days += days;
     t.pending += days;
     t.light_age = t.light_age.saturating_add(days);
@@ -1187,9 +1188,9 @@ pub fn step(sim: &mut Sim, t: &mut Tree, cols: &[Column], col_at: &[u32], doy: u
     // ([`crate::flora::Flora`] refreshes due trees before stepping them).
     t.sync(&sim.world, &rc);
     let backup = t.clone();
-    let plan = make_plan(&sim.world, t, cols, col_at, rc, doy, flush, unfold, fall, check, build, held);
-    let cap = t.apar_on(doy) as i128 * d as i128 * 1_000_000;
-    let r = clock_edit(sim, &plan.cells, cap, |w| exec(w, t, &plan, doy, d, rot_on, water));
+    let plan = make_plan(s, &sim.world, t, cols, col_at, rc, doy, flush, unfold, fall, check, build, held);
+    let cap = t.apar_on(s, doy) as i128 * d as i128 * 1_000_000;
+    let r = clock_edit(sim, &plan.cells, cap, |w| exec(s, w, t, &plan, doy, d, rot_on, water));
     match r {
         Ok(_) => {
             tidy(t);
@@ -1316,21 +1317,21 @@ fn slope_share_permille(mc: i64) -> i64 {
 /// Δ/(Δ + γ) · R_s / λ (de Bruin 1987) at the day's mean temperature, with
 /// λ = 2.45 MJ/kg. The light alone would ask for several times this, while
 /// `LIGHT_CATCH_X` stands in for the leaves' optics.
-pub fn potential_transpiration(t: &Tree, doy: u32) -> i64 {
+pub fn potential_transpiration(s: &Season, t: &Tree, doy: u32) -> i64 {
     // Crown wider than the widest root zone has no ground to draw from.
     let ground = t.crown_area_cells().min(ROOT_SPREAD_MAX * ROOT_SPREAD_MAX * 3_142 / 1_000);
     // µg a day per cell face (1/100 m²): J/m² ÷ 100 ÷ 2.45 J/mg × 1 000 µg/mg.
-    calendar::global_j(doy) / 100 * 1_000 / 245 * 100 * 65 / 100 * slope_share_permille(calendar::air_mc(doy)) / 1_000 * ground
+    s.global_j(doy) / 100 * 1_000 / 245 * 100 * 65 / 100 * slope_share_permille(s.air_mc(doy)) / 1_000 * ground
 }
 
 /// Water a tree transpires over `d` days if it gets all it wants (µg), and
 /// its gross growth then (µg): what its light allows, no more than the
 /// weather can draw ([`potential_transpiration`]), and closing in proportion
 /// once its soil is under [`DRY_SOIL_PERMILLE`] (`rew`, per mille).
-fn transpiration_need(t: &Tree, doy: u32, d: i64, rew: i64) -> (i64, i64) {
+fn transpiration_need(s: &Season, t: &Tree, doy: u32, d: i64, rew: i64) -> (i64, i64) {
     let sp = t.species();
-    let gross = t.apar_on(doy) * d * sp.lue_x10 * GROSS_X / 10 * grass::f_temp(calendar::air_mc(doy)) / 1_000;
-    let need = (gross * sp.transpiration / NPP_X).min(potential_transpiration(t, doy) * d);
+    let gross = t.apar_on(s, doy) * d * sp.lue_x10 * GROSS_X / 10 * grass::f_temp(s.air_mc(doy)) / 1_000;
+    let need = (gross * sp.transpiration / NPP_X).min(potential_transpiration(s, t, doy) * d);
     let need = (need as i128 * rew.clamp(0, DRY_SOIL_PERMILLE) as i128 / DRY_SOIL_PERMILLE as i128) as i64;
     (need, gross.min(need * NPP_X / sp.transpiration))
 }
@@ -1339,10 +1340,10 @@ fn transpiration_need(t: &Tree, doy: u32, d: i64, rew: i64) -> (i64, i64) {
 #[derive(Copy, Clone, Debug, Default)]
 struct Due { flush: bool, unfold: bool, fall: bool, check: bool, build: bool, steps: bool }
 /// Works that out from the tree as it is before the step.
-fn due(t: &Tree, doy: u32, days: u32) -> Due {
-    let mc = calendar::air_mc(doy);
+fn due(s: &Season, t: &Tree, doy: u32, days: u32) -> Due {
+    let mc = s.trend_mc(doy);
     let yr = t.year + 1 + (doy < t.last_doy) as u16;
-    let flush = t.flushed != yr && (60..182).contains(&doy) && degree_days(doy) >= t.species().leaf_out_dd;
+    let flush = t.flushed != yr && (60..182).contains(&doy) && s.degree_days(doy) >= t.species().leaf_out_dd;
     let unfold = !flush && t.leaves_on && t.flushed == yr && t.leaf_open < t.leaf_aim;
     let fall = t.species().deciduous && t.leaves_on && doy >= 182 && mc < FALL_MC;
     let check = !flush && t.checked != yr && doy >= CHECK_DOY && t.leaves_on && t.flushed == yr;
@@ -1351,19 +1352,19 @@ fn due(t: &Tree, doy: u32, days: u32) -> Due {
 }
 
 /// Whether the step that adds `days` days lays new tissue.
-pub fn builds(t: &Tree, doy: u32, days: u32) -> bool { let d = due(t, doy, days); t.alive && (d.flush || d.unfold || d.build) }
+pub fn builds(s: &Season, t: &Tree, doy: u32, days: u32) -> bool { let d = due(s, t, doy, days); t.alive && (d.flush || d.unfold || d.build) }
 
 /// The water a tree wants from each cell of its zone in the step [`step`]
 /// would take with `days` more days (µg), and its zone's relative
 /// extractable water, per mille: transpiration, and, when it builds or
 /// comes into leaf, what its tissue lacks and what new tissue from its
 /// reserves will hold. Nothing when it won't step.
-pub fn water_wants(w: &World, t: &Tree, cols: &[Column], col_at: &[u32], doy: u32, days: u32) -> (Vec<([usize; 3], i64)>, i64) {
-    let due = due(t, doy, days);
+pub fn water_wants(s: &Season, w: &World, t: &Tree, cols: &[Column], col_at: &[u32], doy: u32, days: u32) -> (Vec<([usize; 3], i64)>, i64) {
+    let due = due(s, t, doy, days);
     if !t.alive || !due.steps || !(t.leaves_on || due.flush) { return (Vec::new(), 1_000) }
     let zone = water_zone(w, t, cols, col_at);
     let rew = crate::water::extractable_permille(w, &zone);
-    let mut want = if t.leaves_on { transpiration_need(t, doy, (t.pending + days) as i64, rew).0 } else { 0 };
+    let mut want = if t.leaves_on { transpiration_need(s, t, doy, (t.pending + days) as i64, rew).0 } else { 0 };
     if due.flush || due.unfold || due.build {
         for (c, kind) in t.tissue(w, &t.starts()) {
             let p = us(c);
@@ -1379,7 +1380,7 @@ fn moist_target(w: &World, cell: &Cell, kind: u8) -> i64 {
 }
 
 #[allow(clippy::too_many_arguments)]
-fn make_plan(w: &World, t: &mut Tree, cols: &[Column], col_at: &[u32], rc: Vec<[usize; 3]>, doy: u32, flush: bool, unfold: bool, fall: bool, check: bool, build: bool, held: &[[i64; 3]]) -> Plan {
+fn make_plan(s: &Season, w: &World, t: &mut Tree, cols: &[Column], col_at: &[u32], rc: Vec<[usize; 3]>, doy: u32, flush: bool, unfold: bool, fall: bool, check: bool, build: bool, held: &[[i64; 3]]) -> Plan {
     let sp = t.species();
     let nx = w.nx;
     let mut plan = Plan { roots: rc, ..Plan::default() };
@@ -1414,7 +1415,7 @@ fn make_plan(w: &World, t: &mut Tree, cols: &[Column], col_at: &[u32], rc: Vec<[
     }
     if check {
         t.checked = t.year + 1;
-        shed_plan(w, t, &starts, &mut plan, doy);
+        shed_plan(s, w, t, &starts, &mut plan, doy);
     }
     if flush {
         t.flushed = t.year + 1;
@@ -1447,13 +1448,13 @@ fn make_plan(w: &World, t: &mut Tree, cols: &[Column], col_at: &[u32], rc: Vec<[
         let (l, _) = t.node_masses(w, &starts);
         // Broad leaves grow out over the next weeks ([`unfolded`]); this
         // step shows the first of them.
-        let first = if sp.deciduous { unfolded(sp, doy) } else { 1_000 };
+        let first = if sp.deciduous { unfolded(s, sp, doy) } else { 1_000 };
         leaves_plan(w, t, &mut own, &starts, &mut plan, &l, scale * first / 1_000, cap_leaf, sp.deciduous);
         t.leaf_aim = if sp.deciduous { scale as u16 } else { 0 };
         t.leaf_open = (t.leaf_aim as i64 * first / 1_000) as u16;
     }
     if unfold {
-        let now = (t.leaf_aim as i64 * unfolded(sp, doy) / 1_000) as u16;
+        let now = (t.leaf_aim as i64 * unfolded(s, sp, doy) / 1_000) as u16;
         if now > t.leaf_open {
             // Each leafy node up to its share of what the spring pays for.
             let (l, _) = t.node_masses(w, &starts);
@@ -1990,7 +1991,7 @@ fn stem_plan(w: &World, t: &mut Tree, own: &mut Own, starts: &[[i64; 3]], plan: 
 /// gram of leaf, counts a bad season; after `shade_years` running it is
 /// shed (all its matter falls as litter). Above 9/10 of the node budget the
 /// darkest branches go as well, until it is back under 4/5.
-fn shed_plan(w: &World, t: &mut Tree, starts: &[[i64; 3]], plan: &mut Plan, doy: u32) {
+fn shed_plan(s: &Season, w: &World, t: &mut Tree, starts: &[[i64; 3]], plan: &mut Plan, doy: u32) {
     let sp = t.species();
     let n = t.nodes.len();
     let (mut lsub, mut wsub) = t.node_masses(w, starts);
@@ -2006,9 +2007,9 @@ fn shed_plan(w: &World, t: &mut Tree, starts: &[[i64; 3]], plan: &mut Plan, doy:
     let rel = |i: usize| if lsub[i] > 0 { qsub[i] as i128 * 1_000_000 / lsub[i] as i128 } else { 0 };
     let rebuild_days = if sp.deciduous { 150 } else { 150 * sp.leafy_years as i64 };
     // The season so far: its days with leaves, and respiration over them.
-    let first = if sp.deciduous { leaf_out_doy(sp).min(doy) } else { 1 };
+    let first = if sp.deciduous { leaf_out_doy(s, sp).min(doy) } else { 1 };
     let days = (doy as i64 - first as i64).max(1);
-    let warmth: i64 = (first..doy).map(|d| q10_permille(calendar::air_mc(d))).sum();
+    let warmth: i64 = (first..doy).map(|d| q10_permille(s.air_mc(d))).sum();
     let mut shed = vec![false; n];
     let mut bases = Vec::new();
     for i in 1..n {
@@ -2179,10 +2180,10 @@ pub fn ground_held(w: &World, trees: &[Tree], k: usize, cols: &[Column], col_at:
     held
 }
 
-fn exec(w: &mut World, t: &mut Tree, plan: &Plan, doy: u32, days: i64, rot_on: bool, mut water: Option<&mut crate::water::Allot>) -> Flows {
+fn exec(s: &Season, w: &mut World, t: &mut Tree, plan: &Plan, doy: u32, days: i64, rot_on: bool, mut water: Option<&mut crate::water::Allot>) -> Flows {
     let sp = t.species();
     let mut f = Flows::default();
-    let mc = calendar::air_mc(doy);
+    let mc = s.air_mc(doy);
     let q10 = q10_permille(mc);
     let ft = grass::f_temp(mc);
     let mut rot = 0usize;
@@ -2213,7 +2214,7 @@ fn exec(w: &mut World, t: &mut Tree, plan: &Plan, doy: u32, days: i64, rot_on: b
         t.roots -= gone_all.min(t.roots);
     }
     // Assimilation, limited by soil water; transpiration.
-    let apar = t.apar_on(doy);
+    let apar = t.apar_on(s, doy);
     if t.leaves_on && apar > 0 && ft > 0 {
         // No more than the weather can draw through its crown: growth is
         // paid for in water, and the sun and air limit that too. In drying
@@ -2226,7 +2227,7 @@ fn exec(w: &mut World, t: &mut Tree, plan: &Plan, doy: u32, days: i64, rot_on: b
             Some(a) => (plan.zone.iter().map(|&p| a.room(w, p)).sum(), a.rew),
             None => (zone_available(w, &plan.zone), crate::water::extractable_permille(w, &plan.zone)),
         };
-        let (need, mut gross) = transpiration_need(t, doy, days, rew);
+        let (need, mut gross) = transpiration_need(s, t, doy, days, rew);
         if need > avail { gross = avail * NPP_X / sp.transpiration }
         if rew <= 0 { t.stress_days += days as u32 }
         let dep = deposit(w, t, &mut rc, plan, gross, &mut rot, &mut f);
@@ -2421,12 +2422,6 @@ pub fn disperse(sim: &mut Sim, t: &mut Tree, cols: &[Column], col_at: &[u32], ba
     }
     t.stats.seed_set += total;
     total
-}
-
-/// Degree-days above 5 °C from 1 January to `doy` (the calendar's air).
-pub fn degree_days(doy: u32) -> i64 {
-    static SUM: OnceLock<Vec<i64>> = OnceLock::new();
-    SUM.get_or_init(|| { let mut n = 0; (0..=366).map(|d| { let was = n; n += (calendar::air_mc(d) - 5_000).max(0); was / 1_000 }).collect() })[doy.min(366) as usize]
 }
 
 /// Whether a seed of `sp` in top soil cell `cell` can germinate now: the
