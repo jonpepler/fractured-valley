@@ -20,12 +20,12 @@ fn exact(sim: &Sim, what: &str) {
 /// Hands the plant layer's live soil matter to rot: cells that were live
 /// and no longer are get 0 (their roots died and become litter).
 fn hand_over(flora: &Flora, rot: &mut Rot, sim: &Sim, last: &mut BTreeMap<[usize; 3], i64>) -> i64 {
-    let now: BTreeMap<_, _> = flora.live_soil_cells(sim).into_iter().collect();
-    for (&c, _) in last.iter() { if !now.contains_key(&c) { rot.set_live(c, 0, sim) } }
-    for (&c, &m) in &now { rot.set_live(c, m, sim) }
-    // Rot's live pool holds the tissue's volatile part (grass's make-up,
-    // as set_live takes the plants' dry tissue figure).
-    *last = now.into_iter().map(|(c, m)| (c, m * 760 / 1_000)).collect();
+    // The volatile part of each cell's live matter (tree roots and seeds in
+    // wood's make-up, grass roots in grass's): what rot's live pool holds.
+    let now: BTreeMap<_, _> = flora.live_soil_volatile(sim).into_iter().collect();
+    for (&c, _) in last.iter() { if !now.contains_key(&c) { rot.set_live_volatile(c, 0, sim) } }
+    for (&c, &m) in &now { rot.set_live_volatile(c, m, sim) }
+    *last = now;
     last.values().sum()
 }
 
