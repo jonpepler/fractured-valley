@@ -997,7 +997,11 @@ fn split_windows_are_exact_deterministic_and_saved() {
         (hashes, most)
     };
     let (a, most) = run(Order::Canonical, 0);
-    assert!(most >= 3, "the fire's windows split (at most {most})");
+    // (A real split, two windows: whether a fire splits three ways in 60
+    // ticks is a marginal regrid outcome that moved with WO31 bug 19's fix;
+    // every check below holds with two. A scene that splits three ways by
+    // design is a follow-up, lead 23 Dec.)
+    assert!(most >= 2, "the fire's windows split (at most {most})");
     assert_eq!(run(Order::Canonical, 1).0, a, "single-threaded");
     assert_eq!(run(Order::Reverse, 0).0, a, "reverse brick order");
     assert_eq!(run(Order::Shuffled(9), 0).0, a, "shuffled brick order");

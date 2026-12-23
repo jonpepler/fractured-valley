@@ -126,8 +126,10 @@ fn a_scripted_collapse_gives_the_same_bits_on_every_machine() {
 /// they leave (WO31 bugs 13 and 14): was 0xbc10_647c_b942_a89c; and for
 /// the torch held to a cell never heating it past the flame's 1 500 K, and
 /// a burning solid's core keeping its temperature as it shrinks (WO31 bugs
-/// 6 and 16): was 0x2e8f_f567_338e_0a6b.)
-const VALLEY_FIRE: u64 = 0xfb20_7820_ab07_1251;
+/// 6 and 16): was 0x2e8f_f567_338e_0a6b; and for a fine/coarse face
+/// moving only what's beyond its background exchange, as a coarse face
+/// does (WO31 bug 19): was 0xfb20_7820_ab07_1251.)
+const VALLEY_FIRE: u64 = 0x5572_cc47_a4d3_b8c9;
 
 #[test]
 fn a_valley_fire_on_split_windows_gives_the_same_bits_on_every_machine() {

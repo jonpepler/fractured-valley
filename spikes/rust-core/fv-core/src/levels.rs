@@ -1069,6 +1069,10 @@ pub struct Levels {
     /// A generated world: heat this tick that coarse air without room
     /// couldn't take, booked to the climate store at the tick's end.
     pub to_climate: i128,
+    /// A generated world: gas this tick's fine/coarse faces moved as the
+    /// background's own exchange (`background_face`), booked to the climate
+    /// store at the tick's end.
+    pub to_climate_gas: [i128; GASES],
     /// Diagnostics, never read by the step: the coarse faces moved so far,
     /// and those the limiter scaled.
     pub limiter_counts: [u64; 2],
@@ -1163,7 +1167,7 @@ impl Levels {
         let bricks = nb[0] * nb[1] * nb[2];
         assert_eq!(coarse.len(), bricks);
         let mut lv = Levels {
-            slots: Slots::dense(nb), gen: None, to_climate: 0, limiter_counts: [0; 2], bg_flow: None, rose: Vec::new(),
+            slots: Slots::dense(nb), gen: None, to_climate: 0, to_climate_gas: [0; GASES], limiter_counts: [0; 2], bg_flow: None, rose: Vec::new(),
             p, nc, nb, coarse: vec![[0; NF]; n], is_coarse: coarse.to_vec(), age: vec![u32::MAX / 2; bricks], last_t: vec![0; n],
             flow: CoarseFlow::new(nc), sub: 0, steps: 0, register: vec![[0; NF]; n], pulled: vec![[0; GASES]; n], dc: vec![[0; NF]; n],
             edge_tally: Tally::default(), touched: vec![false; bricks], why: Vec::new(), edges: Vec::new(), ghosts_of: vec![0; n], beside: vec![false; n],
@@ -1185,7 +1189,7 @@ impl Levels {
         let n = nc[0] * nc[1] * nc[2];
         let bricks = nb[0] * nb[1] * nb[2];
         Levels {
-            slots: Slots::dense(nb), gen: None, to_climate: 0, limiter_counts: [0; 2], bg_flow: None, rose: Vec::new(),
+            slots: Slots::dense(nb), gen: None, to_climate: 0, to_climate_gas: [0; GASES], limiter_counts: [0; 2], bg_flow: None, rose: Vec::new(),
             p, nc, nb, coarse: vec![[0; NF]; n], is_coarse: vec![false; bricks], age: vec![u32::MAX / 2; bricks], last_t: vec![0; n],
             flow: CoarseFlow::new(nc), sub: 0, steps: 0, register: vec![[0; NF]; n], pulled: vec![[0; GASES]; n], dc: vec![[0; NF]; n],
             edge_tally: Tally::default(), touched: vec![false; bricks], why: Vec::new(), edges: Vec::new(), ghosts_of: vec![0; n], beside: vec![false; n],
@@ -2302,11 +2306,119 @@ impl Levels {
                 debug_assert!(!edge);
                 let mut d = Cell::default();
                 transport::carry_apply(&mut d, &f, e.dir as i64);
+                // A generated world: the coarse cell takes only what the
+                // face moves beyond its background exchange, as each coarse
+                // face does (`coarse_fluxes_into`); the background part
+                // comes from (or goes to) the climate store, the world
+                // around that the background stands for. Taking it all from
+                // the coarse cell, a window in a wind drew the cells beside
+                // it empty and blew the air out of the box (WO31 bug 19).
+                if let Some(b) = self.background_face(w, &e, steps) {
+                    let mut db = Cell::default();
+                    transport::carry_apply(&mut db, &b, e.dir as i64);
+                    for k in 0..GASES { d.gas[k] -= db.gas[k]; self.to_climate_gas[k] += db.gas[k].0 as i128 }
+                    d.energy -= db.energy;
+                    self.to_climate += db.energy.0 as i128;
+                }
                 booked.push((e.c as usize, d));
             }
             transport::advect_substep(w, cv, steps, &total, &air);
             for (c, d) in booked { self.book(c, &d) }
         }
+    }
+
+    /// A generated world: of the coarse cells beside the fine level (not
+    /// covered, a face to a covered one), the one whose air is furthest from
+    /// its background's mass: (its index, its air, its background air), µg.
+    /// What the fine level's faces book into them shows here (WO31 bug 19).
+    pub fn worst_beside_fine(&self) -> Option<(usize, i64, i64)> {
+        let g = self.gen.as_ref()?;
+        let mut worst: Option<(usize, i64, i64)> = None;
+        for c in 0..self.coarse.len() {
+            if self.covered(c) { continue }
+            let p = self.cxyz(c);
+            let beside = (0..6).any(|side| {
+                let (a, up) = (side / 2, side % 2 == 1);
+                let mut q = p.map(|v| v as i64);
+                q[a] += if up { 1 } else { -1 };
+                q.iter().all(|&v| v >= 0) && self.cidx_opt(q[0] as usize, q[1] as usize, q[2] as usize).is_some_and(|n| self.covered(n))
+            });
+            if !beside { continue }
+            let (air, bg): (i64, i64) = ((0..GASES).map(|k| self.coarse[c][k] + self.register[c][k]).sum(), (0..GASES).map(|k| g.bg[c][k]).sum());
+            if bg <= 0 { continue }
+            let off = |(_, a, b): (usize, i64, i64)| ((a - b) as i128 * 1_000 / b as i128).abs();
+            if worst.map_or(true, |w| off((c, air, bg)) > off(w)) { worst = Some((c, air, bg)) }
+        }
+        worst
+    }
+
+    /// A generated world: the background air of 10 cm cell (x, y, z) (its
+    /// coarse cell's, shared by the cell's gas room), as a cell holding only
+    /// that gas and its energy. `None` elsewhere.
+    pub fn background_air(&self, w: &World, x: usize, y: usize, z: usize) -> Option<Cell> {
+        let g = self.gen.as_ref()?;
+        let c = self.cidx_opt(x / R, y / R, z / R)?;
+        let i = w.try_idx(x, y, z)?;
+        let (room, total) = (w.cells[i].gas_volume_ml(&w.subs) as i128, self.geo[c].room as i128);
+        if total <= 0 { return None }
+        let mut d = Cell::default();
+        for k in 0..GASES { d.gas[k] = Mass((g.bg[c][k] as i128 * room / total) as i64) }
+        d.energy = Energy((g.bg[c][ENERGY] as i128 * room / total) as i64);
+        Some(d)
+    }
+
+    /// A generated world: what fine/coarse face `e` would move in a carrying
+    /// sub-step between the background air of its two cells (each its
+    /// coarse cell's, shared by its gas room) under the background's own
+    /// flow, as [`transport::advect_face`] moves the real air. `None`
+    /// elsewhere, or when nothing would move.
+    fn background_face(&self, w: &World, e: &Edge, steps: i64) -> Option<transport::Flux> {
+        let (g, bf) = (self.gen.as_ref()?, self.bg_flow.as_ref()?);
+        let (x, y, z, axis, dir) = (e.x as i64, e.y as i64, e.z as i64, e.axis as usize, e.dir as i64);
+        // The face's lower 10 cm cell; the face lies on a coarse cell's face (a brick's side).
+        let mut lo = [x, y, z];
+        if dir < 0 { lo[axis] -= 1 }
+        let r = R as i64;
+        let ub = bf.cell_face(lo[0].div_euclid(r), lo[1].div_euclid(r), lo[2].div_euclid(r), axis);
+        if ub == 0 { return None }
+        let bg_cell = |i: usize, c: usize| -> Cell {
+            let mut d = Cell::default();
+            let (room, total) = (w.cells[i].gas_volume_ml(&w.subs) as i128, self.geo[c].room as i128);
+            if total <= 0 { return d }
+            for k in 0..GASES { d.gas[k] = Mass((g.bg[c][k] as i128 * room / total) as i64) }
+            d.energy = Energy((g.bg[c][ENERGY] as i128 * room / total) as i64);
+            d
+        };
+        // (A resident brick is always one the levels cover: without its
+        // coarse cell this face would take the whole flux again, bug 19.)
+        let fc = self.cidx_opt(e.x as usize / R, e.y as usize / R, e.z as usize / R).expect("a fine cell outside the levels");
+        let (fine, ghost) = (bg_cell(e.fine as usize, fc), bg_cell(e.ghost as usize, e.c as usize));
+        let (lower, upper) = if dir > 0 { (fine, ghost) } else { (ghost, fine) };
+        // The background flow at any 10 cm face (its lower cell `q`), as a
+        // window's flow reads the coarse flow (`FlowEdge::cell_face`).
+        let bg_face = |q: [i64; 3], a: usize| -> i64 {
+            let c = q.map(|v| v.div_euclid(r));
+            let k = (q[a] + 1).rem_euclid(r);
+            if k == 0 { return bf.cell_face(c[0], c[1], c[2], a) }
+            let mut l = c;
+            l[a] -= 1;
+            (bf.cell_face(c[0], c[1], c[2], a) * k + bf.cell_face(l[0], l[1], l[2], a) * (r - k)) / r
+        };
+        // The donor's share scaled by what it sends out through all its
+        // faces under the background flow, as each coarse face scales its
+        // background exchange (`coarse_face`, by `total_bg`). Unscaled, a
+        // sheltered window under a strong background wind booked whole
+        // cells of background air a sub-step at a face that moved little.
+        let donor = if ub > 0 { lo } else { let mut q = lo; q[axis] += 1; q };
+        let mut total = 0u64;
+        for a in 0..3 { for d in [-1i64, 1] {
+            let mut q = donor;
+            if d < 0 { q[a] -= 1 }
+            let u = bg_face(q, a);
+            if (d > 0 && u > 0) || (d < 0 && u < 0) { total = total.saturating_add(transport::share_of_speed(u.abs(), steps)) }
+        }}
+        let share = transport::face_share(total, steps, ub);
+        Some(if ub > 0 { transport::carry_from(&lower, lower.gas_temperature(), share, 1) } else { transport::carry_from(&upper, upper.gas_temperature(), share, -1) })
     }
 
     /// After radiation (which runs over every brick, the ghosts as cells):
@@ -2608,6 +2720,7 @@ impl Levels {
     pub fn end_tick(&mut self, w: &mut World, books: &mut Books) {
         self.fine_cell_steps += (self.box_bricks() - self.coarse_bricks()) as u64 * BRICK_CELLS as u64;
         books.climate_thermal += core::mem::take(&mut self.to_climate);
+        for (k, g) in core::mem::take(&mut self.to_climate_gas).into_iter().enumerate() { books.climate_gas[k] += g }
         self.rose.clear();
         self.sub += 1;
         if self.sub < SUBCYCLE { return }
@@ -3931,7 +4044,7 @@ impl Levels {
         let slots = Slots::sparse(nb);
         let flow = CoarseFlow { n: nb, vel: Vec::new(), pressure: Vec::new(), wind: [0, 0], slots: std::sync::Arc::new(slots.clone()), exposure: CoarseExposure::default() };
         let lv = Levels {
-            slots, gen: Some(Box::default()), to_climate: 0, limiter_counts: [0; 2], bg_flow: Some(flow.clone()), rose: Vec::new(),
+            slots, gen: Some(Box::default()), to_climate: 0, to_climate_gas: [0; GASES], limiter_counts: [0; 2], bg_flow: Some(flow.clone()), rose: Vec::new(),
             p, nc, nb, coarse: Vec::new(), is_coarse: Vec::new(), age: Vec::new(), last_t: Vec::new(),
             flow, sub: 0, steps: 0, register: Vec::new(), pulled: Vec::new(), dc: Vec::new(),
             edge_tally: Tally::default(), touched: Vec::new(), why: Vec::new(), edges: Vec::new(), ghosts_of: Vec::new(), beside: Vec::new(),

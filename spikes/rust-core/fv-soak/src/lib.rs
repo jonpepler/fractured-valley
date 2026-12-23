@@ -40,6 +40,9 @@ pub mod bounds {
     /// the densest gas here, is 1.98 kg/m³ at 0 °C and 1 atm; the valley is
     /// open to the air, so nothing compresses gas far above that.
     pub const GAS_MAX_UG_PER_ML: i64 = 10_000;
+    /// Open air this close to its background's temperature (mK) must hold
+    /// its background's mass to within 10 % (`air_drift`).
+    pub const DRIFT_NEAR_MK: i64 = 5_000;
     /// Open air: at least 0.05 kg/m³ (50 mg a litre). The lightest gas a
     /// fire can make here, steam at 3 000 K and 1 atm, is 0.073; air that
     /// hot is 0.12. The valley is open to the sky, so anything thinner is
@@ -425,6 +428,20 @@ pub fn check(s: &Sandbox, opts: &Opts) -> Option<(String, String)> {
             if c.substance == fv_core::substance::NONE && c.water.0 == 0 && gas < bounds::OPEN_AIR_MIN_UG_PER_ML * c.gas_volume_ml(subs)
                 && fv_wasm::valley::fine(sim, fv_wasm::valley::key_of(at[0] as u16, at[1] as u16, at[2] as u16)) {
                 return Some(("gas_thin".into(), format!("open air at {:.3} g/l at {at:?} (normal air is 1.2), {:.1} °C, {c:?}", gas as f64 / 1e6, c.gas_temperature().celsius_f64())));
+            }
+            // A generated valley's fine open air near its background's
+            // temperature holds its background's mass to within 10 %: air
+            // moved in or out without its background's exchange (WO31 bug
+            // 19, a window in a wind blown a fifth empty) shows here at once.
+            if c.substance == fv_core::substance::NONE && c.water.0 == 0 && gas > 0
+                && fv_wasm::valley::fine(sim, fv_wasm::valley::key_of(at[0] as u16, at[1] as u16, at[2] as u16)) {
+                if let Some(b) = sim.levels.as_ref().and_then(|l| l.background_air(&sim.world, at[0], at[1], at[2])) {
+                    let bg: i64 = b.gas.iter().map(|m| m.0).sum();
+                    let near = (c.gas_temperature().0 - b.gas_temperature().0).abs() <= bounds::DRIFT_NEAR_MK;
+                    if near && bg > 0 && (gas * 20 < bg * 17 || gas * 20 > bg * 23) {
+                        return Some(("air_drift".into(), format!("open air at {:.1} % of its background ({gas} µg against {bg}) at {at:?}, {:.1} °C, {c:?}", gas as f64 * 100.0 / bg as f64, c.gas_temperature().celsius_f64())));
+                    }
+                }
             }
             if gas > 0 {
                 let ml = c.gas_volume_ml(subs);

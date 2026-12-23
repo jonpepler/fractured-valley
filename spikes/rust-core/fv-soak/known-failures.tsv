@@ -11,8 +11,6 @@ wet_wood_above_boiling_freezes_its_gas	temp_range	gas -273.	engine (flash of sup
 hot_stone_traps_its_flashed_vapour	gas_density	(stone)	engine (flash of superheated pore water)	repros/2026-12-22-edge-hot-box-gas-near-0K-after-grow	10	2026-12-22
 water_below_freezing_stays_liquid	water_unfrozen	below freezing|!(grass)|front: 0 }	engine (ruled 22:28: add freezing)	repros/2026-12-22-no-ice	11	2026-12-22
 dew_on_a_blade_with_a_hot_core	water_range	above the critical point|(grass)|solid: [Mass(0),	engine (bug 20's cause: the core can't cool)	repros/2026-12-23-water-in-glowing-char	18	2026-12-23
-valley_air_vanishes_when_wind_rises_on_a_fire	gas_thin	open air at 0.0	engine (valley airflow, levels)	repros/2026-12-23-valley-air-vanishes	19	2026-12-23
-valley_air_vanishes_when_wind_rises_with_no_fire	gas_thin	open air at 0.0	engine (valley airflow, levels)	repros/2026-12-23-valley-air-vanishes	19	2026-12-23
 small_tufts_have_no_surface	native-only	(matches no soak failure)	engine (bug 20: surface area rounded down to 0)	repros/2026-12-23-small-cells-have-no-surface	20	2026-12-23
 burning_stem_freezes_itself	temp_range	surface -|(kindling)|lit: true	engine (bug 15: a burning cell pays out more heat than it holds)	repros/2026-12-23-lit-edge-stem-cold	15	2026-12-23
 burning_tuft_core_freezes	water_unfrozen	below freezing|(grass)|lit: true	engine (bug 20: surface area rounded down to 0)	repros/2026-12-23-small-cells-have-no-surface	20	2026-12-23
