@@ -6,7 +6,9 @@
 //! back the same state to the bit, so a run restored from a checkpoint
 //! steps exactly as the original would have.
 //!
-//! ## Layout (version 11, the byte 'B': v10 with a build's `fat` after its
+//! ## Layout (version 12, the byte 'C': v11 with where the body goes in a
+//! climber's search, after its limb (which now runs to 8), and the limb it
+//! moved last, after its tabu holds. Version 11, 'B', was v10 with a build's `fat` after its
 //! mass, a body's `lean` after its frame, `gut_water` and `gut_heat` after
 //! its stomach,
 //! and the deaths' fat before their unplaced total. Version 10, 'A', was v9
@@ -26,7 +28,7 @@
 //! 2 was v1 plus a build's mass and plan, and a body's fore feet and gait)
 //!
 //! ```text
-//! "FVBB"                       magic: "FVB" + version byte b'B' (eleven)
+//! "FVBC"                       magic: "FVB" + version byte b'C' (twelve)
 //! u32 n, then n × Body          in list order
 //! u32 m, then m × ([i64;3] cell, i64 µN)   Bodies::loads, as is
 //! u32 k, then k × (u64 id, Outcome)        Bodies::pending, in order
@@ -44,7 +46,7 @@
 //! anywhere in the body's state fails to compile here until it is saved.
 
 use crate::body::*;
-use crate::climb::{Climbing, Grip, Hold, At, Phase, Search, Way};
+use crate::climb::{ONE as GRIP_ONE, Climbing, Grip, Hold, At, Phase, Search, Way};
 use crate::eat::{Eating, Taking};
 use crate::fly::{Flying, Stage as FStage};
 use crate::joint::{Joint, Role, Stage};
@@ -53,7 +55,7 @@ use crate::wild::{Posing, Posture, Pouncing, Stage as PStage};
 use crate::Bodies;
 
 /// The format's magic: "FVB" and the version.
-pub const MAGIC: &[u8; 4] = b"FVBB";
+pub const MAGIC: &[u8; 4] = b"FVBC";
 
 /// Every body and the loads, as bytes.
 pub fn encode(b: &Bodies) -> Vec<u8> {
@@ -321,12 +323,13 @@ fn put_phase(w: &mut W, p: &Phase) {
         }
         Phase::Mantle { t, start, end } => { w.u8(2); w.u32(*t); w.i64s(start); w.i64s(end) }
         Phase::Search(s) => {
-            let Search { t, stage, order, at: At { limb, holds }, ways, judged } = s;
+            let Search { t, stage, order, at: At { limb, place, holds }, ways, judged } = s;
             w.u8(3);
             w.u32(*t);
             w.u8(*stage);
             for l in order { w.u8(*l) }
             w.u8(*limb);
+            w.i64s(place);
             w.opt(holds, |w, v| { w.len(v.len()); for h in v { put_hold(w, h) } });
             w.len(ways.len());
             for Way { strain, limb, to, dur, mid, z1 } in ways {
@@ -348,7 +351,7 @@ fn put_cell_faces(w: &mut W, v: &[([i64; 3], u8)]) {
 }
 
 fn put_climbing(w: &mut W, c: &Climbing) {
-    let Climbing { goal, into, limbs, phase, grip, load, hand_force, floor_z, stuck, broken, rem_up, rem_down, best_z, tabu, felt } = c;
+    let Climbing { goal, into, limbs, phase, grip, load, hand_force, floor_z, stuck, broken, rem_up, rem_down, best_z, tabu, last, felt } = c;
     w.i64s(goal);
     w.i64s(into);
     for l in limbs { w.opt(l, put_hold) }
@@ -363,6 +366,7 @@ fn put_climbing(w: &mut W, c: &Climbing) {
     w.i128(*rem_down);
     w.i64(*best_z);
     put_cell_faces(w, tabu);
+    w.opt(last, |w, l| w.usize(*l));
     put_cell_faces(w, felt);
 }
 
@@ -571,7 +575,13 @@ fn get_hold(r: &mut R) -> Result<Hold, String> {
     Ok(Hold { cell: r.i64s()?, face: r.u8()?, at: r.i64s()?, desc: r.u8()? })
 }
 
-fn get_grip(r: &mut R) -> Result<Grip, String> { Ok(Grip { ma: r.i64()?, mf: r.i64()? }) }
+/// A grip's muscle shares: each 0 to 1 ([`GRIP_ONE`]), the two no more.
+fn get_grip(r: &mut R) -> Result<Grip, String> {
+    let g = Grip { ma: r.i64()?, mf: r.i64()? };
+    let one = 0..=GRIP_ONE;
+    if !one.contains(&g.ma) || !one.contains(&g.mf) || g.ma + g.mf > GRIP_ONE { return Err(format!("fv-body save: a grip of {g:?}")) }
+    Ok(g)
+}
 
 /// A move's three parts, ticks: no more than an hour each, so sums of them
 /// can't overflow.
@@ -603,7 +613,7 @@ fn get_phase(r: &mut R) -> Result<Phase, String> {
                 if (0..4).any(|l| !o.contains(&l)) { return Err(format!("fv-body save: search order {o:?} isn't each limb once")) }
                 o
             },
-            at: At { limb: r.tag("search limb", 4)?, holds: r.opt(|r| { let n = r.len()?; let mut v = Vec::with_capacity(n.min(1 << 12)); for _ in 0..n { v.push(get_hold(r)?) } Ok(v) })? },
+            at: At { limb: r.tag("search limb", 8)?, place: r.i64s()?, holds: r.opt(|r| { let n = r.len()?; let mut v = Vec::with_capacity(n.min(1 << 12)); for _ in 0..n { v.push(get_hold(r)?) } Ok(v) })? },
             ways: {
                 let n = r.len()?;
                 let mut v = Vec::with_capacity(n.min(1 << 12));
@@ -640,6 +650,7 @@ fn get_climbing(r: &mut R) -> Result<Climbing, String> {
         rem_down: r.i128()?,
         best_z: r.i64()?,
         tabu: get_cell_faces(r)?,
+        last: r.opt(|r| r.index("last limb", 4))?,
         felt: get_cell_faces(r)?,
     })
 }

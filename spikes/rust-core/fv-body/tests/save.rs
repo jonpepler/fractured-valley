@@ -213,9 +213,9 @@ fn climbing() -> Climbing {
         goal: [1, -2, 3], into: [1000, 0],
         limbs: [Some(hold(1)), Some(hold(2)), None, Some(hold(4))],
         phase: Phase::Move { limb: 2, from: Some(hold(3)), to: hold(5), t: 7, dur: [1, 72_000, 3], start: [8, 9, 10], mid: [11, 12], z1: 13 },
-        grip: [Grip { ma: 1 << 40, mf: -3 }, Grip { ma: 5, mf: 6 }],
+        grip: [Grip { ma: 1 << 20, mf: 3 }, Grip { ma: 5, mf: 6 }],
         load: [1, 2, 3, i64::MIN], hand_force: [9, 10], floor_z: 40_000, stuck: true,
-        broken: vec![([1, 2, 3], 4)], rem_up: i128::MAX, rem_down: -7, best_z: 99, tabu: vec![([5, 6, 7], 1)],
+        broken: vec![([1, 2, 3], 4)], rem_up: i128::MAX, rem_down: -7, best_z: 99, tabu: vec![([5, 6, 7], 1)], last: Some(3),
         felt: vec![([8, 9, 10], 2), ([-1, 0, 1], 4)],
     }
 }
@@ -261,7 +261,7 @@ fn every_variant_round_trips_exactly() {
     let c = climbing();
     for phase in [Phase::Idle { wait: 3 }, c.phase.clone(), Phase::Move { limb: 0, from: None, to: hold(6), t: 0, dur: [0; 3], start: [0; 3], mid: [0; 2], z1: 0 },
                   Phase::Mantle { t: 5, start: [1, 2, 3], end: [4, 5, 6] }, Phase::Search(climb::Search { order: [3, 2, 1, 0], ..Default::default() }),
-                  Phase::Search(climb::Search { t: 3, stage: 3, order: [2, 0, 3, 1], at: climb::At { limb: 3, holds: Some(vec![hold(9), hold(10)]) }, judged: 1, ways: vec![
+                  Phase::Search(climb::Search { t: 3, stage: 3, order: [2, 0, 3, 1], at: climb::At { limb: 3, place: [5, -6], holds: Some(vec![hold(9), hold(10)]) }, judged: 1, ways: vec![
                       climb::Way { strain: -5, limb: 3, to: hold(7), dur: [1, 2, 72_000], mid: [3, i64::MIN], z1: 4 },
                       climb::Way { strain: i64::MAX, limb: 0, to: hold(8), dur: [5, 6, 7], mid: [8, 9], z1: -10 }] })] {
         modes.push(Mode::Climb(Climbing { phase, ..c.clone() }));
@@ -343,7 +343,7 @@ fn bad_input_is_refused() {
     bs.list[0].active_sum = 0x0123_4567_89ab_cdef_0123;
     bs.list[1].asleep = true;
     let bytes = encode(&bs);
-    assert_eq!(&bytes[..4], b"FVBB");
+    assert_eq!(&bytes[..4], b"FVBC");
     // Every truncation.
     for n in 0..bytes.len() { assert!(decode(&bytes[..n]).is_err(), "{n} bytes") }
     // A trailing byte.
@@ -373,6 +373,14 @@ fn bad_input_is_refused() {
     let climb = |phase: Phase| { let mut one = Bodies::default(); let mut b = Body::new(1, Build::PERSON, 70 * KG, [0, 0, 0], STORE); b.mode = Mode::Climb(Climbing { phase, ..climbing() }); one.add(b); decode(&encode(&one)) };
     assert!(climb(Phase::Search(climb::Search { order: [0, 1, 2, 2], ..Default::default() })).unwrap_err().contains("search order"));
     assert!(climb(Phase::Move { limb: 0, from: None, to: hold(6), t: 0, dur: [u32::MAX, 1, 1], start: [0; 3], mid: [0; 2], z1: 0 }).unwrap_err().contains("ticks"));
+    // A grip more tired than tired out, or with less than nothing.
+    for g in [Grip { ma: 0, mf: climb::ONE + 1 }, Grip { ma: -1, mf: 0 }, Grip { ma: climb::ONE, mf: 1 }] {
+        let mut one = Bodies::default();
+        let mut b = Body::new(1, Build::PERSON, 70 * KG, [0, 0, 0], STORE);
+        b.mode = Mode::Climb(Climbing { grip: [Grip::default(), g], ..climbing() });
+        one.add(b);
+        assert!(decode(&encode(&one)).unwrap_err().contains("a grip of"), "{g:?}");
+    }
     // A taking hand out of range: a save of one taking body.
     let mut one = Bodies::default();
     let mut b = Body::new(1, Build::PERSON, 70 * KG, [0, 0, 0], STORE);
