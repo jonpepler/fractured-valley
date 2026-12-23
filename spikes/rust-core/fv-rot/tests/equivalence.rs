@@ -106,3 +106,31 @@ fn quiet_patches_stepping_every_32_minutes_rot_as_if_every_minute() {
         assert!((r - 1.0).abs() < 0.005, "{what}");
     }
 }
+
+/// Soil with nothing dead on it takes a skip in fortnights: over a year it
+/// comes to within 1 % of what days give, and it owes nothing after a skip.
+#[test]
+fn lone_soil_skips_in_fortnights_as_if_by_the_day() {
+    use fv_core::substance::SOIL;
+    let run = |by_day: bool| {
+        let t = celsius(12);
+        let mut w = World::new(4, 4, 4, 1, t);
+        for x in 0..4 { for y in 0..4 { w.set(x, y, 0, Cell::solid_of(SOIL, 1000, 200, t, &w.subs)) } }
+        let mut sim = Sim::new(w, Sky::NIGHT);
+        let mut rot = Rot::new();
+        rot.adopt_all(&sim);
+        // Fresh roots in half of it, which go faster than humus.
+        for x in 0..2 { for y in 0..4 { rot.set_live_volatile([x, y, 0], 4_000_000, &sim) } }
+        for x in 0..2 { for y in 0..4 { rot.set_live_volatile([x, y, 0], 0, &sim) } }
+        if by_day { for _ in 0..364 { rot.step(&mut sim, DAY_MS, book::Clock::Climate) } } else { for _ in 0..4 { rot.advance(&mut sim, 91 * DAY_MS) } }
+        assert_eq!((sim.energy_gap(), sim.mass_gap(), sim.first_impossible()), (0, 0, None));
+        rot.check(&sim).unwrap();
+        let now = rot.ends[rot.steps.wrapping_sub(1) as u8 as usize];
+        for (at, p) in &rot.patches { assert_eq!(rot.ends[p.last as usize], now, "{at:?} owes time") }
+        let n: i64 = rot.patches.keys().map(|&a| rot.soil_n(a)).sum();
+        (rot.respired.iter().sum::<i64>(), n)
+    };
+    let (a, b) = (run(true), run(false));
+    eprintln!("a year of lone soil, by the day and by fortnights: respired {} and {} µg, mineral N {} and {}", a.0, b.0, a.1, b.1);
+    assert!((a.0 - b.0).abs() * 100 <= a.0 && (a.1 - b.1).abs() * 100 <= a.1, "within 1 %");
+}

@@ -430,6 +430,12 @@ pub struct Rot {
     pub solid_changed: bool,
     /// Carcass cells that settled into the cell below.
     pub settled: u64,
+    /// [`Rot::adopt_surface`] was used: living ground isn't tracked, so what
+    /// has died since is looked for at each skip.
+    surface: bool,
+    /// Soil that never had anything growing on it, as generated (derived:
+    /// so each such cell is looked up once).
+    always_bare: std::collections::BTreeSet<[usize; 3]>,
     /// Water run out of carcasses into the ground (µg).
     pub seeped: i64,
     /// Dry organic matter gone to gas, by kind ([`Kind`] as index), and
@@ -539,6 +545,8 @@ impl Rot {
             reported: self.patches.get(&at).is_some_and(|q| q.flags & 2 != 0),
             away: self.patches.get(&at).is_some_and(|q| q.flags & AWAY != 0),
             larvae: self.patches.get(&at).filter(|q| q.kind == Kind::Flesh && kind == Kind::Flesh).map_or(larvae, |q| q.work().larvae) }));
+        // Its nitrogen and fluids go into the ground, so that's tracked too.
+        if kind != Kind::Soil && c.substance != GRASS { self.adopt_ground(sim, at) }
         true
     }
 
@@ -553,20 +561,101 @@ impl Rot {
         n
     }
 
-    /// [`Rot::adopt_all`], but of the soil only its top layer (cells with no
-    /// soil on them): what litter and carcasses rot into. For a generated
-    /// valley, where nine soil cells in ten lie deeper. Those are taken as
-    /// steady: what decays there is made good by roots, which nothing adds
-    /// to a cell rot tracks. Returns how many it took.
+    /// [`Rot::adopt_all`], but of the soil only what lies under or beside
+    /// dead matter: what it rots into. For a generated valley, where nearly
+    /// every cell of soil has only living grass on it. That soil is taken as
+    /// steady, as the deeper soil is: what decays there is made good by
+    /// roots, and in a cell rot tracks nothing would add it, so a valley
+    /// tracked whole would lose its humus year by year (and takes a hundred
+    /// times as long to skip through). Returns how many it took.
     pub fn adopt_surface(&mut self, sim: &Sim) -> usize {
-        let w = &sim.world;
-        let mut n = 0;
-        for z in 0..w.nz { for y in 0..w.ny { for x in 0..w.nx {
-            let at = [x, y, z];
-            if w.get(x, y, z).substance == SOIL && z + 1 < w.nz && w.get(x, y, z + 1).substance == SOIL { continue }
-            if !self.patches.contains_key(&at) && Self::dead_for_sure(sim, at) && self.adopt(sim, at) { n += 1 }
+        use fv_core::world::{BrickRef, Kept, World, B, BRICK_CELLS};
+        self.surface = true;
+        let (w, before) = (&sim.world, self.patches.len());
+        // Everything that can surely be dead but bare soil.
+        let table: Vec<bool> = (0..w.subs.len()).map(|s| s as u8 == LEAVES || subs::is_flesh(&w.subs, s as u8) || subs::is_food(&w.subs, s as u8)).collect();
+        let maybe = |c: &Cell| table.get(c.substance as usize).copied().unwrap_or(false);
+        // By bricks: most of a valley's are all one thing, or few, and hold
+        // none, which their list of cells says without looking at each.
+        for bz in 0..w.nz / B { for by in 0..w.ny / B { for bx in 0..w.nx / B {
+            let none = match w.brick_ref(bx, by, bz) {
+                BrickRef::Cells(cells) => !cells.iter().any(maybe),
+                BrickRef::Air(c) | BrickRef::Kept(Kept::Uniform(c)) => !maybe(c),
+                BrickRef::Kept(Kept::Palette { cells, .. }) => !cells.iter().any(maybe),
+                BrickRef::Kept(Kept::Mixed { base, cells }) => !maybe(base) && !cells.iter().any(|(_, c)| maybe(c)),
+            };
+            if none { continue }
+            for l in 0..BRICK_CELLS {
+                let (x, y, z) = World::local_xyz(l);
+                let at = [bx * B + x, by * B + y, bz * B + z];
+                if maybe(w.get(at[0], at[1], at[2])) && !self.patches.contains_key(&at) && Self::dead_for_sure(sim, at) { self.adopt(sim, at); }
+            }
         }}}
-        n
+        self.patches.len() - before
+    }
+
+    /// Tracks soil that has lost what grew on it: turf or a tree burnt away
+    /// or cleared, or soil laid bare by digging. No roots make good what
+    /// decays there any more, so its humus runs down. Only for a generated
+    /// valley (told by what grew there as it was generated), and only in the
+    /// bricks something has changed. [`Rot::advance`] does this itself once
+    /// [`Rot::adopt_surface`] has been called. Returns how many it took.
+    ///
+    /// Labelled gaps: the dead roots are taken as humus, which rots more
+    /// slowly than fresh roots do; soil that greens over again stays tracked.
+    pub fn adopt_laid_bare(&mut self, sim: &Sim) -> usize {
+        use fv_core::world::{BrickRef, GenSource, Kept, World, B, BRICK_CELLS};
+        let w = &sim.world;
+        let Some(src) = w.gen.as_ref() else { return 0 };
+        let src: &GenSource = src;
+        let before = self.patches.len();
+        // Living turf: at least a tenth of a full cell's tissue.
+        let turf = w.subs[GRASS as usize].full_mass.0 * w.subs[GRASS as usize].composition[VOLATILE] / 1_000 / 10;
+        let grows = |c: &Cell| c.substance == WOOD || c.substance == GRASS && c.solid[VOLATILE].0 >= turf;
+        let mut keys: std::collections::BTreeSet<[i32; 3]> = src.edits.keys().into_iter().map(|k| [k[0] - src.corner[0], k[1] - src.corner[1], k[2] - src.corner[2]]).collect();
+        keys.extend(w.index.keys.iter().copied());
+        for k in keys {
+            if (0..3).any(|a| k[a] < 0 || k[a] as usize >= [w.nx, w.ny, w.nz][a] / B) { continue }
+            let (bx, by, bz) = (k[0] as usize, k[1] as usize, k[2] as usize);
+            // All air or all rock, say: no soil to lay bare.
+            let soil = |c: &Cell| c.substance == SOIL;
+            if !match w.brick_ref(bx, by, bz) {
+                BrickRef::Cells(cells) => cells.iter().any(soil),
+                BrickRef::Air(c) | BrickRef::Kept(Kept::Uniform(c)) => soil(c),
+                BrickRef::Kept(Kept::Palette { cells, .. }) => cells.iter().any(soil),
+                BrickRef::Kept(Kept::Mixed { base, cells }) => soil(base) || cells.iter().any(|(_, c)| soil(c)),
+            } { continue }
+            // This brick and the one over it as generated, if asked for.
+            let mut made = [None, None];
+            for l in 0..BRICK_CELLS {
+                let (x, y, z) = World::local_xyz(l);
+                let at = [bx * B + x, by * B + y, bz * B + z];
+                if at[2] + 1 >= w.nz || !soil(w.get(at[0], at[1], at[2])) { continue }
+                let over = w.get(at[0], at[1], at[2] + 1);
+                if soil(over) || grows(over) || self.patches.contains_key(&at) || self.always_bare.contains(&at) { continue }
+                // What was there as generated?
+                let up = [k[0], k[1], k[2] + (z + 1 == B) as i32];
+                let g = &mut made[(z + 1 == B) as usize];
+                let was = *g.get_or_insert_with(|| src.gen.brick(src.gkey(up))).cell((((z + 1) % B) * B + y) * B + x);
+                if grows(&was) || soil(&was) { self.adopt(sim, at); } else { self.always_bare.insert(at); }
+            }
+        }
+        self.patches.len() - before
+    }
+
+    /// Tracks the soil a dead thing at `at` drains and rots into, if rot
+    /// doesn't yet: under it (through turf and leaves) and on its four sides.
+    fn adopt_ground(&mut self, sim: &Sim, at: [usize; 3]) {
+        let w = &sim.world;
+        if at[2] == 0 { return }
+        let g = book::ground_under(w, [at[0], at[1], at[2] - 1]);
+        if w.get(g[0], g[1], g[2]).substance != SOIL { return }
+        for (dx, dy) in [(0i64, 0i64), (-1, 0), (1, 0), (0, -1), (0, 1)] {
+            let (x, y) = (g[0] as i64 + dx, g[1] as i64 + dy);
+            if x < 0 || y < 0 || x >= w.nx as i64 || y >= w.ny as i64 { continue }
+            let q = [x as usize, y as usize, g[2]];
+            if w.get(q[0], q[1], q[2]).substance == SOIL && !self.patches.contains_key(&q) { self.adopt(sim, q); }
+        }
     }
 
     /// Whether a cell is surely dead matter, by the rules agreed with WO25
@@ -633,16 +722,42 @@ impl Rot {
     /// large, cells kept at their temperatures), in sub-steps no longer than
     /// a day and short enough that no pool loses more than `max_share`.
     pub fn advance(&mut self, sim: &mut Sim, ms: i64) {
+        // Ground burnt or dug since the last skip.
+        if self.surface { self.adopt_laid_bare(sim); }
         // In one go: a coarse brick is written back once, not every step.
         sim.edit_kept(|w, books| {
-            let mut left = ms;
+            // Soil with nothing dead on or beside it changes by about 1 % a
+            // month: it takes the time in steps of up to a fortnight, the
+            // last at the end, so it owes nothing after. (After a fire that
+            // is most of a valley's tracked ground.)
+            let near = self.fed_soil(w);
+            let (mut left, mut owed) = (ms, 0);
             while left > 0 {
                 let dt = left.min(self.max_dt()).min(DAY_MS).max(1);
-                self.step_in(w, books, dt, Clock::Climate);
                 left -= dt;
+                owed += dt;
+                let turn = left == 0 || owed + dt > LONE_SOIL_MS;
+                if turn { owed = 0 }
+                self.step_all(w, books, dt, Clock::Climate, false, (!turn).then_some(&near));
             }
         });
         if std::mem::take(&mut self.solid_changed) { sim.bodies.dirty = true }
+    }
+
+    /// The soil cells a dead thing rots into: under it (through turf) and
+    /// beside that.
+    fn fed_soil(&self, w: &World) -> std::collections::HashSet<[usize; 3]> {
+        let mut out = std::collections::HashSet::new();
+        for (at, p) in &self.patches {
+            if p.kind == Kind::Soil || at[2] == 0 { continue }
+            let g = book::ground_under(w, [at[0], at[1], at[2] - 1]);
+            out.insert(g);
+            for (dx, dy) in [(-1i64, 0i64), (1, 0), (0, -1), (0, 1)] {
+                let (x, y) = (g[0] as i64 + dx, g[1] as i64 + dy);
+                if x >= 0 && y >= 0 { out.insert([x as usize, y as usize, g[2]]); }
+            }
+        }
+        out
     }
 
     /// The longest step that keeps every rate's share under `max_share`
@@ -668,17 +783,18 @@ impl Rot {
     /// CPU phase slot hands a phase). On two levels, only inside
     /// `Sim::edit_kept`, which tells it which bricks are coarse (a CPU phase
     /// doesn't run on two levels).
-    pub fn step_in(&mut self, w: &mut World, books: &mut Books, dt: i64, clock: Clock) { self.step_all(w, books, dt, clock, false) }
+    pub fn step_in(&mut self, w: &mut World, books: &mut Books, dt: i64, clock: Clock) { self.step_all(w, books, dt, clock, false, None) }
 
     /// Brings every quiet patch up to now on `clock`: each takes the time
     /// it is owed, with no further time passing (for a report, a save, or
     /// before reading every cell's labels).
     pub fn catch_up(&mut self, sim: &mut Sim, clock: Clock) {
-        sim.edit_kept(|w, books| self.step_all(w, books, 0, clock, true));
+        sim.edit_kept(|w, books| self.step_all(w, books, 0, clock, true, None));
         if std::mem::take(&mut self.solid_changed) { sim.bodies.dirty = true }
     }
 
-    fn step_all(&mut self, w: &mut World, books: &mut Books, dt: i64, clock: Clock, all: bool) {
+    /// `only`: leave out soil that isn't in it this step (it owes the time).
+    fn step_all(&mut self, w: &mut World, books: &mut Books, dt: i64, clock: Clock, all: bool, only: Option<&std::collections::HashSet<[usize; 3]>>) {
         let prm = &self.params;
         let mut tally = Tally::default();
         let step = self.steps;
@@ -722,6 +838,7 @@ impl Rot {
         // took: they exchange N, fluids with the soil under them below.
         let mut due: Vec<([usize; 3], i64, i64, i64, Clock)> = Vec::new();
         self.patches.retain(|&at, p| {
+            if p.kind == Kind::Soil && p.flags & 1 == 0 && only.is_some_and(|n| !n.contains(&at)) && ends[p.last as usize] < now { return true }
             let (mut clock, mut woken) = (clock, false);
             if levels {
                 let was = p.flags & AWAY != 0;
@@ -900,6 +1017,9 @@ impl Rot {
         }
     }
 }
+
+/// The longest step soil with nothing dead on or beside it takes on a skip.
+const LONE_SOIL_MS: i64 = 14 * DAY_MS;
 
 /// The pile of a carcass's coat on the fur cover (a short deer-like coat).
 const COAT_PILE: u8 = 40;
@@ -1467,6 +1587,14 @@ impl Rot {
 
     /// Plant-available mineral N in a soil cell (µg N).
     pub fn soil_n(&self, at: [usize; 3]) -> i64 { self.patches.get(&at).map_or(0, |p| p.nh4 as i64 + p.no3 as i64) }
+
+    /// Mineral N in a soil cell as (ammonium, nitrate), µg, for the plants
+    /// (WO25: scorched by the one, fed by the other); None where rot tracks
+    /// no soil, which is ordinary ground, in balance ([`Rot::soil_n`] says 0
+    /// there).
+    pub fn soil_nitrogen(&self, at: [usize; 3]) -> Option<(i64, i64)> {
+        self.patches.get(&at).filter(|p| p.kind == Kind::Soil).map(|p| (p.nh4 as i64, p.no3 as i64))
+    }
 
     /// Takes up to `want` µg of mineral N out of the patch's labels (ammonium
     /// first). The caller moves the same mass out of the cell's

@@ -358,3 +358,31 @@ fn on_the_fast_clock_far_and_near_match_bit_for_bit() {
     for _ in 0..1_280 { rn.step(&mut near, 60_000, Clock::Local); rf.step(&mut far, 60_000, Clock::Local) }
     same(&state(&near, &rn, at), &state(&far, &rf, at), "far");
 }
+
+/// `adopt_surface` finds what looking at every cell finds, on a sparse
+/// valley and a plain box, and brings only the ground it needs.
+#[test]
+fn adopt_surface_finds_all_thats_dead_and_only_its_ground() {
+    let check = |sim: &Sim, what: &str| {
+        let mut rot = Rot::new();
+        rot.adopt_surface(sim);
+        let w = &sim.world;
+        let mut dead = 0;
+        for z in 0..w.nz { for y in 0..w.ny { for x in 0..w.nx {
+            let at = [x, y, z];
+            if w.get(x, y, z).substance != SOIL && Rot::dead_for_sure(sim, at) { dead += 1; assert!(rot.patches.contains_key(&at), "{what}: missed {at:?}") }
+        }}}
+        let soil = rot.patches.values().filter(|p| p.kind == Kind::Soil).count();
+        eprintln!("{what}: {dead} dead cells, {soil} of soil");
+        assert!(dead >= 12 && rot.patches.len() == dead + soil && soil > 0 && soil <= 5 * dead, "{what}");
+        for (k, p) in rot.patches.iter().filter(|(_, p)| p.kind == Kind::Soil) {
+            let _ = p;
+            let near = (-1i64..=1).flat_map(|a| (-1i64..=1).map(move |b| (a, b))).any(|(a, b)| (1..4).any(|u| rot.patches.get(&[(k[0] as i64 + a) as usize, (k[1] as i64 + b) as usize, k[2] + u]).is_some_and(|q| q.kind != Kind::Soil)));
+            assert!(near, "{what}: soil at {k:?} with nothing dead by it");
+        }
+    };
+    let (sim, _) = { let (s, at) = valley(); let mut s = s; s.enable_levels_gen(Params::default(), &[]); (s, at) };
+    check(&sim, "valley");
+    let (sim, _, _) = start(&bricks(valley().1));
+    check(&sim, "valley, part refined");
+}
