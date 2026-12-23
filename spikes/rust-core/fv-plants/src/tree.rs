@@ -58,8 +58,21 @@ pub const TREE_EVERY: u32 = 5;
 pub const LIGHT_EVERY: u32 = 30;
 /// Days between summer builds.
 pub const BUILD_EVERY: u32 = 15;
-/// Leaf-out when the air reaches this (milli-°C), in spring.
-pub const LEAF_OUT_MC: i64 = 8_000;
+/// Warmth from leaf-out until the leaves are 90 % grown, per mille of the
+/// warmth leaf-out took: 620 (Hubbard Brook Forest: budburst at 179 °C·days,
+/// 90 % of leaf expansion at 290, about 11 days apart).
+pub const UNFOLD_PERMILLE: i64 = 620;
+/// The least of its leaves a tree shows on the day they come out, per mille.
+pub const FIRST_LEAVES_PERMILLE: i64 = 200;
+/// The day of year species `sp`'s leaves come out ([`Species::leaf_out_dd`]).
+pub fn leaf_out_doy(sp: &Species) -> u32 { (0..182).find(|&d| degree_days(d) >= sp.leaf_out_dd).unwrap_or(182) }
+/// How far this spring's leaves have grown by `doy`, per mille.
+fn unfolded(sp: &Species, doy: u32) -> i64 {
+    let over = degree_days(doy) - sp.leaf_out_dd;
+    // 900 ‰ after UNFOLD_PERMILLE of the warmth leaf-out took.
+    let grown = over * 900 * 1_000 / (sp.leaf_out_dd * UNFOLD_PERMILLE).max(1);
+    grown.clamp(FIRST_LEAVES_PERMILLE, 1_000)
+}
 /// Leaf fall when the air drops below this after midsummer.
 pub const FALL_MC: i64 = 7_000;
 /// No structural growth below this.
@@ -336,6 +349,10 @@ pub struct Tree {
     /// [`Tree::npp_year`] at its last build, µg: what it made since is what
     /// the next build shares out.
     pub built_npp: i64,
+    /// The leaves this spring's store pays for, and how many of them are out
+    /// so far, per mille of a full crown (equal once all are).
+    pub leaf_aim: u16,
+    pub leaf_open: u16,
     /// Day of year the nodes' light was measured on (their `q` is scaled by
     /// the day's PAR against that day's until the next measurement).
     pub q_doy: u16,
@@ -718,7 +735,7 @@ impl Tree {
     pub fn encode(&self, out: &mut Vec<u8>) {
         let u16_ = |o: &mut Vec<u8>, v: u16| o.extend_from_slice(&v.to_le_bytes());
         let u32_ = |o: &mut Vec<u8>, v: u32| o.extend_from_slice(&v.to_le_bytes());
-        out.push(5); // format version
+        out.push(6); // format version
         out.push(self.species);
         u32_(out, self.id);
         out.extend_from_slice(&self.seed.to_le_bytes());
@@ -746,6 +763,8 @@ impl Tree {
         out.push(self.stress_years);
         u32_(out, self.stem_um);
         out.extend_from_slice(&self.built_npp.to_le_bytes());
+        u16_(out, self.leaf_aim);
+        u16_(out, self.leaf_open);
         u16_(out, self.nodes.len() as u16);
         for n in &self.nodes {
             u16_(out, n.parent);
@@ -766,7 +785,8 @@ impl Tree {
         let i64_ = |s: &[u8]| i64::from_le_bytes(s.try_into().unwrap());
         // Version 4 had no stem diameter or last build's income.
         let version = take!(1)[0];
-        if version != 4 && version != 5 { return None }
+        // (Version 5 had no leaf aim: its leaves are all out.)
+        if !(4..=6).contains(&version) { return None }
         let species = take!(1)[0];
         if species as usize >= SPECIES.len() { return None }
         let id = u32_(take!(4));
@@ -795,6 +815,7 @@ impl Tree {
         let stress_days = u32_(take!(4));
         let stress_years = take!(1)[0];
         let (stem_um, built_npp) = if version >= 5 { (u32_(take!(4)), i64_(take!(8))) } else { (0, npp_year) };
+        let (leaf_aim, leaf_open) = if version >= 6 { (u16_(take!(2)), u16_(take!(2))) } else { (0, 0) };
         let n = u16_(take!(2)) as usize;
         let mut nodes = Vec::with_capacity(n);
         for i in 0..n {
@@ -809,7 +830,7 @@ impl Tree {
             nodes.push(Node { parent, born, hops, dir, len, order, flags, low, rings, leaf_n, ring_skip, leaf_skip, q });
         }
         let apar_j = if leaves_on { nodes.iter().filter(|n| !n.dead()).map(|n| n.q as i64).sum() } else { 0 };
-        Some((Tree { species, id, seed, base, alive, death, age_days, year, nodes, roots, reserve, next_root, root_skip, pending, light_age, last_doy, leaves_on, flushed, checked, seeded, last_build, npp_year, stress_days, stress_years, stem_um, built_npp, q_doy, apar_j, stats: TreeStats::default() }, at))
+        Some((Tree { species, id, seed, base, alive, death, age_days, year, nodes, roots, reserve, next_root, root_skip, pending, light_age, last_doy, leaves_on, flushed, checked, seeded, last_build, npp_year, stress_days, stress_years, stem_um, built_npp, leaf_aim, leaf_open, q_doy, apar_j, stats: TreeStats::default() }, at))
     }
 }
 
@@ -1027,7 +1048,7 @@ pub fn plant_through(sim: &mut Sim, cols: &[Column], col_at: &[u32], x: usize, y
         nodes: vec![Node { parent: NIL, born: 0, hops: 0, dir: UP, len: 1, order: 0, flags: 0, low: 0, rings: 0, leaf_n: 0, ring_skip: 0, leaf_skip: 0, q: 0 }],
         roots: 0, reserve: 0, next_root: 0, root_skip: Vec::new(),
         pending: 0, light_age: u32::MAX / 2, last_doy: doy, leaves_on: (60..250).contains(&doy), flushed: 1, checked: 0, seeded: 0, last_build: 0,
-        npp_year: 0, stress_days: 0, stress_years: 0, stem_um: 0, built_npp: 0, q_doy: doy as u16, apar_j: 0, stats: TreeStats::default(),
+        npp_year: 0, stress_days: 0, stress_years: 0, stem_um: 0, built_npp: 0, leaf_aim: 0, leaf_open: 0, q_doy: doy as u16, apar_j: 0, stats: TreeStats::default(),
     };
     let twig = sp.seed / 4;
     let leaf = if t.leaves_on { sp.seed - twig } else { 0 };
@@ -1115,7 +1136,7 @@ pub fn step(sim: &mut Sim, t: &mut Tree, cols: &[Column], col_at: &[u32], doy: u
     if !t.alive { return (None, after) }
     let sp = t.species();
     if !due.steps { return (None, after) }
-    let Due { flush, fall, check, build, .. } = due;
+    let Due { flush, unfold, fall, check, build, .. } = due;
     let yr = t.year + 1;
     let d = t.pending as i64;
     t.pending = 0;
@@ -1124,7 +1145,7 @@ pub fn step(sim: &mut Sim, t: &mut Tree, cols: &[Column], col_at: &[u32], doy: u
     // ([`crate::flora::Flora`] refreshes due trees before stepping them).
     t.sync(&sim.world, &rc);
     let backup = t.clone();
-    let plan = make_plan(&sim.world, t, cols, col_at, rc, doy, flush, fall, check, build, held);
+    let plan = make_plan(&sim.world, t, cols, col_at, rc, doy, flush, unfold, fall, check, build, held);
     let cap = t.apar_on(doy) as i128 * d as i128 * 1_000_000;
     let r = clock_edit(sim, &plan.cells, cap, |w| exec(w, t, &plan, doy, d, rot_on, water));
     match r {
@@ -1274,20 +1295,21 @@ fn transpiration_need(t: &Tree, doy: u32, d: i64, rew: i64) -> (i64, i64) {
 
 /// What a tree does in the step that adds `days` days ending on `doy`.
 #[derive(Copy, Clone, Debug, Default)]
-struct Due { flush: bool, fall: bool, check: bool, build: bool, steps: bool }
+struct Due { flush: bool, unfold: bool, fall: bool, check: bool, build: bool, steps: bool }
 /// Works that out from the tree as it is before the step.
 fn due(t: &Tree, doy: u32, days: u32) -> Due {
     let mc = calendar::air_mc(doy);
     let yr = t.year + 1 + (doy < t.last_doy) as u16;
-    let flush = t.flushed != yr && (60..182).contains(&doy) && mc >= LEAF_OUT_MC;
+    let flush = t.flushed != yr && (60..182).contains(&doy) && degree_days(doy) >= t.species().leaf_out_dd;
+    let unfold = !flush && t.leaves_on && t.flushed == yr && t.leaf_open < t.leaf_aim;
     let fall = t.species().deciduous && t.leaves_on && doy >= 182 && mc < FALL_MC;
     let check = !flush && t.checked != yr && doy >= CHECK_DOY && t.leaves_on && t.flushed == yr;
-    let build = !flush && !check && t.leaves_on && t.flushed == yr && mc >= GROWTH_MC && doy <= LAST_BUILD_DOY && t.age_days + days >= t.last_build + BUILD_EVERY;
-    Due { flush, fall, check, build, steps: t.pending + days >= TREE_EVERY || flush || fall || check }
+    let build = !flush && !unfold && !check && t.leaves_on && t.flushed == yr && mc >= GROWTH_MC && doy <= LAST_BUILD_DOY && t.age_days + days >= t.last_build + BUILD_EVERY;
+    Due { flush, unfold, fall, check, build, steps: t.pending + days >= TREE_EVERY || flush || fall || check }
 }
 
 /// Whether the step that adds `days` days lays new tissue.
-pub fn builds(t: &Tree, doy: u32, days: u32) -> bool { let d = due(t, doy, days); t.alive && (d.flush || d.build) }
+pub fn builds(t: &Tree, doy: u32, days: u32) -> bool { let d = due(t, doy, days); t.alive && (d.flush || d.unfold || d.build) }
 
 /// The water a tree wants from each cell of its zone in the step [`step`]
 /// would take with `days` more days (µg), and its zone's relative
@@ -1300,7 +1322,7 @@ pub fn water_wants(w: &World, t: &Tree, cols: &[Column], col_at: &[u32], doy: u3
     let zone = water_zone(w, t, cols, col_at);
     let rew = crate::water::extractable_permille(w, &zone);
     let mut want = if t.leaves_on { transpiration_need(t, doy, (t.pending + days) as i64, rew).0 } else { 0 };
-    if due.flush || due.build {
+    if due.flush || due.unfold || due.build {
         for (c, kind) in t.tissue(w, &t.starts()) {
             let p = us(c);
             want += (moist_target(w, w.get(p[0], p[1], p[2]), kind) - w.get(p[0], p[1], p[2]).water.0).max(0);
@@ -1315,7 +1337,7 @@ fn moist_target(w: &World, cell: &Cell, kind: u8) -> i64 {
 }
 
 #[allow(clippy::too_many_arguments)]
-fn make_plan(w: &World, t: &mut Tree, cols: &[Column], col_at: &[u32], rc: Vec<[usize; 3]>, doy: u32, flush: bool, fall: bool, check: bool, build: bool, held: &[[i64; 3]]) -> Plan {
+fn make_plan(w: &World, t: &mut Tree, cols: &[Column], col_at: &[u32], rc: Vec<[usize; 3]>, doy: u32, flush: bool, unfold: bool, fall: bool, check: bool, build: bool, held: &[[i64; 3]]) -> Plan {
     let sp = t.species();
     let nx = w.nx;
     let mut plan = Plan { roots: rc, ..Plan::default() };
@@ -1335,7 +1357,7 @@ fn make_plan(w: &World, t: &mut Tree, cols: &[Column], col_at: &[u32], rc: Vec<[
         if let Some(c) = root_cell(w, cols, col_at, t.base, offs[k]) { plan.new_roots.push((c, k as u32)) }
         k += 1;
     }
-    let any = flush || fall || check || build;
+    let any = flush || unfold || fall || check || build;
     if flush { merge_chains(t) }
     let mut starts = t.starts();
     let mut own = if any { t.own_map(w, &starts) } else { Own::new() };
@@ -1381,7 +1403,23 @@ fn make_plan(w: &World, t: &mut Tree, cols: &[Column], col_at: &[u32], rc: Vec<[
             extend_plan(w, t, &mut own, &mut starts, &mut plan, cells);
         }
         let (l, _) = t.node_masses(w, &starts);
-        leaves_plan(w, t, &mut own, &starts, &mut plan, &l, scale, cap_leaf, sp.deciduous);
+        // Broad leaves grow out over the next weeks ([`unfolded`]); this
+        // step shows the first of them.
+        let first = if sp.deciduous { unfolded(sp, doy) } else { 1_000 };
+        leaves_plan(w, t, &mut own, &starts, &mut plan, &l, scale * first / 1_000, cap_leaf, sp.deciduous);
+        t.leaf_aim = if sp.deciduous { scale as u16 } else { 0 };
+        t.leaf_open = (t.leaf_aim as i64 * first / 1_000) as u16;
+    }
+    if unfold {
+        let now = (t.leaf_aim as i64 * unfolded(sp, doy) / 1_000) as u16;
+        if now > t.leaf_open {
+            // Each leafy node up to its share of what the spring pays for.
+            let (l, _) = t.node_masses(w, &starts);
+            let missing: Vec<i64> = (0..t.nodes.len()).map(|i| { let full = leaf_target(t, i); full - (full * now as i64 / 1_000 - l[i]).max(0) }).collect();
+            leaves_plan(w, t, &mut own, &starts, &mut plan, &missing, 1_000, cap_leaf, false);
+            t.leaf_open = now;
+            t.light_age = u32::MAX / 2; // more leaves to light
+        }
     }
     if build {
         t.last_build = t.age_days;
@@ -1429,7 +1467,7 @@ fn make_plan(w: &World, t: &mut Tree, cols: &[Column], col_at: &[u32], rc: Vec<[
             plan.root_add = root_first + root_need + rest - wood_add * 4 / 3;
         }
     }
-    if flush || build { for &(c, k) in &tissue_before { plan.moisten.push((c, k)) } for &(c, k, _) in &plan.adds { plan.moisten.push((c, k)) } }
+    if flush || unfold || build { for &(c, k) in &tissue_before { plan.moisten.push((c, k)) } for &(c, k, _) in &plan.adds { plan.moisten.push((c, k)) } }
     // Leaves no longer joined face to face to the stem (the twig they grew
     // on is gone) hang on nothing: they fall as litter.
     if any && !fall { drop_unjoined_leaves(w, t, &tissue_before, &mut plan) }
@@ -1926,7 +1964,7 @@ fn shed_plan(w: &World, t: &mut Tree, starts: &[[i64; 3]], plan: &mut Plan, doy:
     let rel = |i: usize| if lsub[i] > 0 { qsub[i] as i128 * 1_000_000 / lsub[i] as i128 } else { 0 };
     let rebuild_days = if sp.deciduous { 150 } else { 150 * sp.leafy_years as i64 };
     // The season so far: its days with leaves, and respiration over them.
-    let first = if sp.deciduous { (60..182).find(|&d| calendar::air_mc(d) >= LEAF_OUT_MC).unwrap_or(doy) } else { 1 };
+    let first = if sp.deciduous { leaf_out_doy(sp).min(doy) } else { 1 };
     let days = (doy as i64 - first as i64).max(1);
     let warmth: i64 = (first..doy).map(|d| q10_permille(calendar::air_mc(d))).sum();
     let mut shed = vec![false; n];
@@ -2341,7 +2379,10 @@ pub fn disperse(sim: &mut Sim, t: &mut Tree, cols: &[Column], col_at: &[u32], ba
 }
 
 /// Degree-days above 5 °C from 1 January to `doy` (the calendar's air).
-pub fn degree_days(doy: u32) -> i64 { (0..doy).map(|d| (calendar::air_mc(d) - 5_000).max(0)).sum::<i64>() / 1_000 }
+pub fn degree_days(doy: u32) -> i64 {
+    static SUM: OnceLock<Vec<i64>> = OnceLock::new();
+    SUM.get_or_init(|| { let mut n = 0; (0..=366).map(|d| { let was = n; n += (calendar::air_mc(d) - 5_000).max(0); was / 1_000 }).collect() })[doy.min(366) as usize]
+}
 
 /// Whether a seed of `sp` in top soil cell `cell` can germinate now: the
 /// ground cell above is free (grass, air, or leaf litter not in `owned`, the

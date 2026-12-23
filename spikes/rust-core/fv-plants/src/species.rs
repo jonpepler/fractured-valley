@@ -40,6 +40,9 @@ pub struct Species {
     /// Shoots carry leaves while younger than this many seasons (needle
     /// lifespan for evergreens).
     pub leafy_years: u16,
+    /// Leaves come out when this much warmth has built up since 1 January,
+    /// degree-days above 5 °C (`tree::degree_days`).
+    pub leaf_out_dd: i64,
     /// Light use efficiency, g dry matter per MJ absorbed PAR, ×10.
     pub lue_x10: i64,
     /// Grams of water transpired per gram of dry matter.
@@ -99,6 +102,9 @@ pub static SPECIES: [Species; 4] = [
         // Oak / beech: sympodial-ish, broad crown, mid–high shade tolerance.
         name: "oak", lambda: 125, angle: 0, buds: 1, grav_trunk: 12, grav_lateral: 2, photo: 6,
         max_order: 4, seg_len: 2, shoot_max: 8, deciduous: true, leafy_years: 5,
+        // 4 May in the temperate stand-in: beech, oak and ash, day 124 ± 5,
+        // Europe 1951–2016 (PEP725; Geng et al. 2020, Glob. Change Biol.).
+        leaf_out_dd: 137,
         lue_x10: 14, transpiration: 400, alloc: [77, 102, 77],
         leaf_per_cell: 1_500_000, clump_permille: 300, twig_per_cell: 1_000_000,
         shade_years: 3, starve_years: 4, max_age: 350, seed: 4 * UG, density_permille: 1_120,
@@ -112,6 +118,8 @@ pub static SPECIES: [Species; 4] = [
         // Birch: pioneer, fast leader, light crown, sheds shaded branches quickly.
         name: "birch", lambda: 140, angle: 0, buds: 1, grav_trunk: 10, grav_lateral: 1, photo: 7,
         max_order: 4, seg_len: 2, shoot_max: 8, deciduous: true, leafy_years: 4,
+        // 21 April: birch, alder and horse chestnut, day 111 ± 6 (same source).
+        leaf_out_dd: 68,
         lue_x10: 16, transpiration: 400, alloc: [90, 90, 76],
         leaf_per_cell: 1_200_000, clump_permille: 200, twig_per_cell: 800_000,
         shade_years: 1, starve_years: 2, max_age: 100, seed: 2 * UG, density_permille: 1_020,
@@ -126,6 +134,9 @@ pub static SPECIES: [Species; 4] = [
         // that droop, needles kept 5 years.
         name: "spruce", lambda: 155, angle: 1, buds: 2, grav_trunk: 14, grav_lateral: -1, photo: 3,
         max_order: 3, seg_len: 2, shoot_max: 6, deciduous: false, leafy_years: 6,
+        // 8 May: 4 days after oak, as at 107 German sites, 1980–2009 (PEP725;
+        // [U]: seen in a search extract only, doi:10.1007/s00484-013-0650-2).
+        leaf_out_dd: 163,
         lue_x10: 11, transpiration: 450, alloc: [64, 115, 77],
         leaf_per_cell: 2_500_000, clump_permille: 400, twig_per_cell: 1_000_000,
         shade_years: 4, starve_years: 4, max_age: 400, seed: 2 * UG, density_permille: 760,
@@ -139,6 +150,9 @@ pub static SPECIES: [Species; 4] = [
         // Hazel: shrub, weak apical control, many short decussate shoots.
         name: "hazel", lambda: 110, angle: 0, buds: 2, grav_trunk: 4, grav_lateral: 1, photo: 7,
         max_order: 3, seg_len: 1, shoot_max: 4, deciduous: true, leafy_years: 3,
+        // 15 April: 6 days before birch, as at Poznań, 1977–2007 (days 102.7
+        // and 108.9; Sparks et al. 2010, Int. J. Biometeorol. 55:447–453).
+        leaf_out_dd: 44,
         lue_x10: 12, transpiration: 450, alloc: [90, 70, 96],
         leaf_per_cell: 1_200_000, clump_permille: 300, twig_per_cell: 600_000,
         shade_years: 2, starve_years: 3, max_age: 50, seed: 3 * UG, density_permille: 1_100,

@@ -29,6 +29,10 @@ pub fn q(v: i64) -> u8 { (v.clamp(0, 255) as u8) & !7 }
 /// flush) at day 90, 48 (summer) by mid-June.
 pub fn season_green(doy: u32) -> i64 { if doy < 196 { ((doy as i64 - 90).max(0) * 48 / 75).min(48) } else { 48 } }
 
+/// The same for a tree's leaves, from the day its species leafs out: fresh
+/// green then, summer green eight weeks later.
+pub fn leaf_green(sp: &crate::species::Species, doy: u32) -> i64 { ((doy as i64 - crate::tree::leaf_out_doy(sp) as i64).max(0) * 48 / 56).min(48) }
+
 /// Autumn colour starts once the days are short (from 1 September) and the
 /// day's mean air is below 10 °C, and is full (hue 128) at leaf fall
 /// ([`crate::tree::FALL_MC`], 7 °C). In the temperate stand-in that is
@@ -67,7 +71,7 @@ pub fn leafy(flora: &Flora, sim: &Sim) -> Vec<Leafy> {
     let mc = flora.climate.day(doy).air_mc;
     for t in flora.trees.iter().filter(|t| t.alive) {
         let sp = t.species();
-        let hue = if !sp.deciduous { 40 } else if doy < 196 { green } else if doy >= AUTUMN_DOY && mc < AUTUMN_MC {
+        let hue = if !sp.deciduous { 40 } else if doy < 196 { leaf_green(sp, doy) } else if doy >= AUTUMN_DOY && mc < AUTUMN_MC {
             48 + ((AUTUMN_MC - mc) * 80 / (AUTUMN_MC - crate::tree::FALL_MC)).min(80)
         } else { 48 };
         let cap = (full_l * sp.clump_permille / 1_000).max(1);

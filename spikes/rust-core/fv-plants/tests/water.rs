@@ -187,6 +187,7 @@ fn an_oak_in_grass_on_shallow_soil_grows_less_but_not_to_a_stick() {
     // Note 67/87 and Forestry Commission Handbook 2, table 5). Known gap:
     // 20-year grass suppression on thin soil is extrapolated from those
     // 3-year trials.
+    // It also passes narrowly: 54 cells in grass against 51 (half of 102 bare).
     let (bare, grassy, deep) = std::thread::scope(|s| {
         let (a, b, c) = (s.spawn(|| oak_20(4, false)), s.spawn(|| oak_20(4, true)), s.spawn(|| oak_20(12, true)));
         (a.join().unwrap(), b.join().unwrap(), c.join().unwrap())

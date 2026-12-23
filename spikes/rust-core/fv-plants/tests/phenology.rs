@@ -3,9 +3,12 @@
 //! advance from temperate grassland data (standing dead ~15–35 % in summer;
 //! mostly dead by midwinter in a cold-winter climate).
 
+use fv_core::cell::Cell;
 use fv_core::rad::Sky;
 use fv_core::scene::valley;
 use fv_core::sim::Sim;
+use fv_core::substance::{SOIL, STONE};
+use fv_core::units::celsius;
 use fv_plants::flora::Flora;
 use fv_plants::grass;
 
@@ -68,4 +71,42 @@ fn a_summer_sward_carries_standing_dead() {
     let at = meadow_year();
     let jul = near(&at, 195);
     assert!((600..=880).contains(&jul), "summer sward carries standing dead: {jul} ‰ live");
+}
+
+/// Each species leafs out on its own measured date, and its crown fills
+/// over days, not at once. Dates: day 111 ± 6 for early trees (birch), 124 ±
+/// 5 for late ones (oak), Europe 1951–2016 (Geng et al. 2020, PEP725). From
+/// budburst to 90 % of leaf growth takes about 11 days at Hubbard Brook; the
+/// gate, fixed beforehand: dates within 5 days, 7–16 days to fill.
+#[test]
+fn birch_leafs_out_before_oak_and_crowns_fill_over_days() {
+    use fv_plants::species::{BIRCH, OAK};
+    let mut days = Vec::new();
+    for (species, date) in [(BIRCH, 111), (OAK, 124)] {
+        let g = fv_plants::nursery::grow_bare(species, 5, 1);
+        let mut w = fv_core::world::World::new(32, 32, 72, 3, celsius(8));
+        let subs = w.subs.clone();
+        for y in 0..32 { for x in 0..32 {
+            for z in 0..2 { w.set(x, y, z, Cell::solid_of(STONE, 1_000, 2, celsius(8), &subs)) }
+            for z in 2..10 { w.set(x, y, z, Cell::solid_of(SOIL, 1_000, 150, celsius(8), &subs)) }
+        }}
+        let mut sim = Sim::new(w, Sky::afternoon());
+        let mut f = Flora::new(&sim, 1, 60);
+        f.step_days = 1;
+        f.transplant(&mut sim, &g, 16, 16).expect("transplanted");
+        let mut leaves = Vec::new();
+        for _ in 60..175 { f.grow_days(&mut sim, 1); leaves.push(f.trees[0].leaf_mass(&sim.world)) }
+        assert_eq!((sim.energy_gap(), sim.mass_gap()), (0, 0));
+        assert_eq!(f.tally.undone, 0);
+        // The crown the spring makes: its leaves three weeks after leaf-out.
+        let out = leaves.iter().position(|&m| m > 0).expect("it leafs out");
+        let crown = leaves[(out + 21).min(leaves.len() - 1)];
+        let most = leaves.iter().position(|&m| m * 10 >= crown * 9).unwrap();
+        let (out_doy, fill) = (60 + out as i64, (most - out) as i64);
+        eprintln!("{}: out on day {out_doy} ({} g of {} g), 90 % after {fill} days", fv_plants::species::SPECIES[species as usize].name, leaves[out] / 1_000_000, crown / 1_000_000);
+        assert!((out_doy - date).abs() <= 5, "leafs out on day {out_doy}, measured {date}");
+        assert!((7..=16).contains(&fill), "90 % of its crown after {fill} days");
+        days.push(out_doy);
+    }
+    assert!((7..=21).contains(&(days[1] - days[0])), "oak one to three weeks after birch: {days:?}");
 }

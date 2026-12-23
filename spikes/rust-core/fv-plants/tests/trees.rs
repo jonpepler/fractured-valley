@@ -285,7 +285,7 @@ fn a_birch_stand_lifts_its_crowns() {
     // 2 733/ha at 17 (Aosaar, Mander, Varik et al. 2016, Silva Fennica
     // 50(4), article 1628, table 3), so about 7 of these 25.
     assert!((5.0..=10.0).contains(&alive) && starved > 0.0, "self-thinning: {alive:.1} of 25 alive, {starved:.1} starved");
-    // Known gap: this passes by 0.1 cell (23 Dec 2026: 12.3 vs 12.2), which
+    // Known gap: this passes by 0.1 cell (23 Dec 2026: 12.9 vs 12.8), which
     // isn't evidence that crowding lifts the crowns.
     assert!(stand > open, "stand crown base {stand:.1} cells vs open {open:.1}");
     // Shading in the stand sheds far more branches than in the open.
