@@ -210,3 +210,80 @@ pub fn check_mirror_fire(seed: u64) -> Result<(), String> {
     }
     Ok(())
 }
+
+/// How far a strip fire has gone: the furthest cell from the lit end that
+/// has lost over half its volatile matter (cells), how many such cells, and
+/// all the volatile matter burnt (mg).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Spread { pub reach: u16, pub cells: u16, pub mg: i64 }
+
+/// A strip of dry grass (`len` × `wide` cells, `moist` ‰ water) on open
+/// ground, lit across one end, with the wind (`wind` mm/s) blowing along
+/// it, seen twice ([`Twin`], but not Shift). Samples every `every` ticks.
+pub fn twin_strip(seed: u32, len: u16, wide: u16, moist: i64, wind: i64, ticks: u16, every: u16, twin: Twin) -> Result<(Vec<Spread>, Vec<Spread>), String> {
+    let along_y = twin == Twin::MirrorY;
+    let arm = |second: bool| -> Result<Vec<Spread>, String> {
+        let world_seed = if second && twin == Twin::Seed { seed as u64 ^ 0x5eed } else { seed as u64 };
+        let (long, short) = ((len as usize + 8).div_ceil(8) * 8, (wide as usize + 8).div_ceil(8) * 8);
+        let (nx, ny) = if along_y { (short, long) } else { (long, short) };
+        let mut w = fv_wasm::sandbox::flat(nx, ny, 16, world_seed);
+        let subs = w.subs.clone();
+        let flip = second && twin != Twin::Seed;
+        let side = (short - wide as usize) / 2;
+        // Cell i along the strip (from its lit end), j across it.
+        let at = |i: usize, j: usize| -> (usize, usize) {
+            let a = if flip { long - 1 - (4 + i) } else { 4 + i };
+            if along_y { (side + j, a) } else { (a, side + j) }
+        };
+        let dry = Cell::solid_of(GRASS, 1000, moist, Temperature(288_150), &subs);
+        let full = dry.solid[0].0;
+        for i in 0..len as usize { for j in 0..wide as usize {
+            let (x, y) = at(i, j);
+            let mut c = dry; c.bonds = w.get(x, y, 4).bonds;
+            w.set(x, y, 4, c);
+        } }
+        let axis = along_y as usize;
+        let mut sky = Sky::afternoon();
+        if flip { sky.sun_dir[axis] = -sky.sun_dir[axis] }
+        let mut sim = Sim::new(w, sky);
+        let v = if flip { -wind } else { wind };
+        sim.flow.wind_mean = if along_y { [0, v] } else { [v, 0] };
+        let mut s = Sandbox::from_sim(sim);
+        let mut out = vec![];
+        for t in 1..=ticks {
+            if t <= 20 { for j in 0..wide as usize { let (x, y) = at(0, j); s.heat(x as i32, y as i32, 4, 500); } }
+            s.step(1);
+            if t % every == 0 {
+                s.sim_mut().sync();
+                let w = &s.sim().world;
+                let mut r = Spread { reach: 0, cells: 0, mg: 0 };
+                for i in 0..len as usize { for j in 0..wide as usize {
+                    let (x, y) = at(i, j);
+                    let c = w.get(x, y, 4);
+                    let left = if c.substance == GRASS { c.solid[0].0 } else { 0 };
+                    r.mg += (full - left) / 1_000;
+                    if left * 2 < full { r.cells += 1; r.reach = r.reach.max(i as u16 + 1) }
+                } }
+                out.push(r);
+            }
+        }
+        Ok(out)
+    };
+    Ok((arm(false)?, arm(true)?))
+}
+
+/// A mirrored strip fire from a seed: a 3.2 m strip of 6 % grass in a 2 m/s
+/// wind for 20 s, in x or y in turn. Err when, from 10 s on, the fronts are
+/// over 3 cells apart or the burnt mass differs by over 15 %. (Two seeds of
+/// one strip differ by up to 2 cells and 12.8 %; mirrored pairs by up to 2
+/// cells and 5.3 %; a quarter of the wind halves the reach.)
+pub fn check_mirror_strip(seed: u64) -> Result<(), String> {
+    let tw = if seed / 8 % 2 == 0 { Twin::Mirror } else { Twin::MirrorY };
+    let (a, b) = twin_strip(seed as u32 + 1, 32, 3, 60, 2_000, 400, 100, tw)?;
+    for (k, (a, b)) in a.iter().zip(&b).enumerate().skip(1) {
+        if a.reach.abs_diff(b.reach) > 3 || (a.mg - b.mg).abs() * 100 > a.mg.max(b.mg) * 15 || a.reach.min(b.reach) < 2 {
+            return Err(format!("mirror strip {tw:?} seed {seed}, tick {}: {a:?}, its mirror {b:?}", (k + 1) * 100));
+        }
+    }
+    Ok(())
+}

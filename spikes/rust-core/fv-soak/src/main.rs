@@ -14,6 +14,7 @@
 //!   fv-soak meta FROM [TO] | 'meta-place …'  Placement metamorphic check (tick 0 vs later).
 //!   fv-soak twins A B [edge]  Shift, mirror and seed-control temperatures (a measurement, not a gate).
 //!   fv-soak twin-fires A B [ticks]  Mirrored kindling fires: mg burnt in each arm.
+//!   fv-soak twin-strip SEED LEN WIDE MOIST WIND TICKS EVERY seed|x|y  A strip fire and its twin: reach/cells/mg.
 //!   fv-soak shrink FILE     Shrink a failing scenario file; print the result.
 //!   fv-soak gen SEED [short|soak]  Print the scenario a seed makes.
 
@@ -52,6 +53,13 @@ fn main() {
                 Ok(o) => println!("ok: {} actions, {} ticks, final hash {:016x}, {:.1} s", sc.actions.len(), o.ticks, o.hashes.last().copied().unwrap_or(0), t.elapsed().as_secs_f64()),
                 Err(f) => { println!("FAIL {f:#?}"); std::process::exit(1) }
             }
+        }
+        "twin-strip" => {
+            // fv-soak twin-strip SEED LEN WIDE MOIST WIND TICKS EVERY seed|x|y
+            let n = |i: usize| args[i].parse::<i64>().unwrap();
+            let tw = match args[9].as_str() { "x" => meta::Twin::Mirror, "y" => meta::Twin::MirrorY, _ => meta::Twin::Seed };
+            let (a, b) = meta::twin_strip(n(2) as u32, n(3) as u16, n(4) as u16, n(5), n(6), n(7) as u16, n(8) as u16, tw).unwrap();
+            for (k, (a, b)) in a.iter().zip(&b).enumerate() { println!("{tw:?}\t{}\tt{}\t{}/{}/{}\t{}/{}/{}", n(2), (k as i64 + 1) * n(8), a.reach, a.cells, a.mg, b.reach, b.cells, b.mg) }
         }
         "twin-fires" => {
             // fv-soak twin-fires FROM TO [ticks]: kindling burnt (mg) in each arm.
@@ -162,6 +170,8 @@ fn soak(args: &[String], opts: Opts) {
         });
         // A mirrored fire on this seed too.
         let r = r.and_then(|o| meta::check_mirror_fire(seed).map(|_| o).map_err(|e| Failure { action: usize::MAX, tick: 0, kind: "meta_mirror".into(), detail: e }));
+        // And every eighth seed, a mirrored fire that spreads (about 25 s).
+        let r = r.and_then(|o| if seed % 8 != 0 { Ok(o) } else { meta::check_mirror_strip(seed).map(|_| o).map_err(|e| Failure { action: usize::MAX, tick: 0, kind: "meta_strip".into(), detail: e }) });
         let secs = t.elapsed().as_secs_f64();
         match r {
             Ok(o) => { writeln!(log, "{commit}\t{seed}\tok\t{}\t{}\t{secs:.2}", sc.actions.len(), o.ticks).unwrap(); }
