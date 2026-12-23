@@ -1378,6 +1378,7 @@ fn to_intent(sim: &Sim, a: &crate::body::Animal, act: Action, _s: &Sense) -> Int
                 let d = a.species().diet;
                 // The best tile of the patch for this food, and which tissue to bite there.
                 let mut best = (i64::MIN, a.x, a.y, Food::Tissue(0));
+                let (mut best_amt, mut richest) = (0i64, (0i64, a.x, a.y, Food::Tissue(0)));
                 for ty in py * PATCH..((py + 1) * PATCH).min(sim.valley.h) {
                     for tx in px * PATCH..((px + 1) * PATCH).min(sim.valley.w) {
                         let t = &sim.valley.tiles[sim.valley.idx(tx, ty)];
@@ -1400,8 +1401,19 @@ fn to_intent(sim: &Sim, a: &crate::body::Animal, act: Action, _s: &Sense) -> Int
                         // Prefer near tiles a little (a forager doesn't cross the patch for a crumb more).
                         let dd = tiles_apart(a.x, a.y, tx * TILE_CM + TILE_CM / 2, ty * TILE_CM + TILE_CM / 2);
                         let v = amt - dd * 64;
-                        if v > best.0 { best = (v, tx * TILE_CM + TILE_CM / 2, ty * TILE_CM + TILE_CM / 2, food); }
+                        if v > best.0 { best = (v, tx * TILE_CM + TILE_CM / 2, ty * TILE_CM + TILE_CM / 2, food); best_amt = amt; }
+                        if amt > richest.0 { richest = (amt, tx * TILE_CM + TILE_CM / 2, ty * TILE_CM + TILE_CM / 2, food); }
                     }
+                }
+                // (Never to a tile below the giving-up density while the patch has one above it, the
+                // one the senses judged the meal by: the nearness preference is in mg, 64 a tile, so a
+                // great tit, whose insect tiles hold a few hundred mg after the caterpillar peak, was
+                // sent to the empty tile underfoot past one 2–3 tiles off with 150 mg. Its senses read
+                // the patch as worth eating, it foraged the bare tile day and night with nothing to
+                // take, and starved from full fat in about 30 hours: most of the valley's great tit
+                // deaths, adults and fledglings alike, in June and July.)
+                if best_amt <= gud_kind(a.species(), fk) && richest.0 > gud_kind(a.species(), fk) {
+                    best = (richest.0, richest.1, richest.2, richest.3);
                 }
                 // (With patch foraging: the tile underfoot, if in this patch, is kept while it feeds
                 // at least `TILE_STAY_PM` of the best tile's rate, the theorem at the tile's grain:
