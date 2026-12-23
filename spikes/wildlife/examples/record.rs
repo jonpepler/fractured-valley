@@ -408,12 +408,11 @@ fn pose(f: &Figure, t_s: f32) -> Vec<[f32; 3]> {
         }
         Plan::Bird => {
             let mut j = vec![[0.0; 3]; bird::COUNT];
-            let fly = matches!(hint, Hint::Fly | Hint::Glide);
+            let fly = matches!(hint, Hint::Fly | Hint::Glide | Hint::Bound);
             let down = matches!(hint, Hint::Rest | Hint::Sleep);
             let stand = 0.32 * l * legs;
-            // In the air `at` is the bird itself (the producer sets its height); great tits fly in
-            // bounds, so it rises and falls a little with the wingbeat.
-            let hgt = if fly { 1.0 * (th * 0.25).sin() } else if down { 0.18 * l } else {
+            // In the air `at` is the bird itself (the producer sets its height).
+            let hgt = if fly { 0.0 } else if down { 0.18 * l } else {
                 stand + if matches!(hint, Hint::Walk | Hint::Hop) { 0.25 * l * (2.0 * th).sin().abs() } else { 0.0 }
             };
             j[bird::BODY] = w(0.0, 0.0, hgt);
@@ -431,7 +430,7 @@ fn pose(f: &Figure, t_s: f32) -> Vec<[f32; 3]> {
             for (wing, side) in [(bird::L_WING, 1.0f32), (bird::R_WING, -1.0)] {
                 let s0 = (0.05 * l, side * 0.12 * l, hgt + 0.06 * l);
                 j[wing[0]] = w(s0.0, s0.1, s0.2);
-                if fly {
+                if fly && hint != Hint::Bound {
                     let flap = if hint == Hint::Glide { 0.0 } else { th.sin() };
                     j[wing[1]] = w(0.0, side * 0.45 * l, hgt + 0.3 * l * flap);
                     j[wing[2]] = w(-0.1 * l, side * 0.8 * l, hgt + 0.55 * l * flap);
@@ -635,7 +634,7 @@ fn ground_z(g: &Ground, x: f32, y: f32) -> f32 {
 
 fn draw_scene(img: &mut Img, g: &Ground, cam: Cam, figs: &[Figure], t_s: f32) {
     draw_ground(img, g, cam);
-    for f in figs { draw_shadow(img, cam, f, if f.hint == Hint::Fly { ground_z(g, f.at[0], f.at[1]) } else { f.at[2] }) }
+    for f in figs { draw_shadow(img, cam, f, if matches!(f.hint, Hint::Fly | Hint::Bound) { ground_z(g, f.at[0], f.at[1]) } else { f.at[2] }) }
     for f in figs { draw_figure(img, cam, f, t_s) }
     img.outline();
 }
@@ -728,7 +727,9 @@ fn main() {
                 let d = walked.entry(f.id).or_default();
                 *d += step;
                 let stride = f.size * if matches!(f.hint, Hint::Run | Hint::Flee) { 1.6 } else if f.plan == Plan::Bird { 4.0 } else { 0.9 };
-                f.phase = if f.hint == Hint::Fly { (t_s * 18.0 * 256.0) as u32 as u8 } else { (*d / stride.max(0.1) * 256.0) as u32 as u8 };
+                f.phase = (*d / stride.max(0.1) * 256.0) as u32 as u8;
+                // On the wing: bursts of flapping with the wings folded between, each bird on its own time.
+                if f.hint == Hint::Fly { (f.hint, f.phase) = fv_draw::standin::flap_bound(f.id, t_s); }
                 figs.push(f);
             }
             // Far first doesn't matter (depth-tested), but the outline wants all drawn first.
@@ -962,7 +963,9 @@ mod minds {
                     let d = walked.entry(f.id).or_default();
                     *d += step;
                     let stride = f.size * if matches!(f.hint, Hint::Run | Hint::Flee) { 1.6 } else if f.plan == Plan::Bird { 4.0 } else { 0.9 };
-                    f.phase = if f.hint == Hint::Fly { (t_s * 18.0 * 256.0) as u32 as u8 } else { (*d / stride.max(0.1) * 256.0) as u32 as u8 };
+                    f.phase = (*d / stride.max(0.1) * 256.0) as u32 as u8;
+                    // On the wing: bursts of flapping with the wings folded between, each bird on its own time.
+                    if f.hint == Hint::Fly { (f.hint, f.phase) = fv_draw::standin::flap_bound(f.id, t_s); }
                     figs.push(f);
                 }
                 let fp = figs.iter().find(|f| f.id == follow as u64).map(|f| f.at);

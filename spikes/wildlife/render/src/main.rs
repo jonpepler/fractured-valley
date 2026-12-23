@@ -524,7 +524,9 @@ fn main() {
                 let d = walked.entry(f.id).or_default();
                 *d += step;
                 let stride = f.size * if matches!(f.hint, Hint::Run | Hint::Flee) { 1.6 } else if f.plan == Plan::Bird { 4.0 } else { 0.9 };
-                f.phase = if f.hint == Hint::Fly { (t_s * 18.0 * 256.0) as u32 as u8 } else { (*d / stride.max(0.1) * 256.0) as u32 as u8 };
+                f.phase = (*d / stride.max(0.1) * 256.0) as u32 as u8;
+                // On the wing: bursts of flapping with the wings folded between, each bird on its own time.
+                if f.hint == Hint::Fly { (f.hint, f.phase) = fv_draw::standin::flap_bound(f.id, t_s); }
                 figs.push(f);
             }
             if let Some(p) = figs.iter().find(|f| f.id == follow as u64) {
