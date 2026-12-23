@@ -292,3 +292,12 @@ step 3
 fn valley_air_vanishes_when_wind_rises_on_a_fire() {
     play("scene valley 8 47791\nheat lo3 lo13 1 500 60\nstep 5\nwind -375 -2512\nstep 40\n");
 }
+
+/// The same with no fire and no heat: three stones laid at air temperature
+/// (15 °C) make some of the valley fine, then the wind rises; ~45 ticks later
+/// real open-air cells are under 0.05 g/l. With nothing placed it doesn't
+/// happen, nor without the change of wind.
+#[test]
+fn valley_air_vanishes_when_wind_rises_with_no_fire() {
+    play("scene valley 8 47791\nput lo8 lo8 0 4x4x1 solid:1 15\nput lo20 lo12 0 4x4x1 solid:1 15\nput lo30 lo30 0 4x4x1 solid:1 15\nstep 60\nwind -375 -2512\nstep 55\n");
+}

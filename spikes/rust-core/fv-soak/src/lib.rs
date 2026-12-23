@@ -454,7 +454,7 @@ fn apply(s: &mut Sandbox, a: Action) {
 
 /// Play `sc` with no checks, showing the sandbox after every tick (for
 /// looking into a failure).
-pub fn watch(sc: &Scenario, mut f: impl FnMut(&Sandbox, u64)) {
+pub fn watch(sc: &Scenario, mut f: impl FnMut(&mut Sandbox, u64)) {
     let mut s = start(sc.scene).unwrap();
     for &a in &sc.actions {
         let (n, held) = match a {
@@ -469,7 +469,8 @@ pub fn watch(sc: &Scenario, mut f: impl FnMut(&Sandbox, u64)) {
         for _ in 0..n {
             if let Some((x, y, z, j)) = held { s.heat(x, y, z, j); }
             s.step(1);
-            f(&s, s.sim().world.tick);
+            let t = s.sim().world.tick;
+            f(&mut s, t);
         }
     }
 }
