@@ -38,7 +38,12 @@ jobs:
           workspaces: spikes/rust-core
       - name: harness tests
         working-directory: spikes/rust-core
-        run: cargo test --release -p fv-soak --test harness
+        # Every test file but repros.rs, which ci/soak/repros.sh runs below;
+        # found here, so a new one is never missed.
+        run: |
+          args=()
+          for f in fv-soak/tests/*.rs; do n=$(basename "$f" .rs); [ "$n" = repros ] || args+=(--test "$n"); done
+          cargo test --release -p fv-soak --lib --bins "${args[@]}"
       - name: repros (fails only on a failure not in fv-soak/known-failures.tsv)
         run: ci/soak/repros.sh
 
