@@ -1,0 +1,43 @@
+# Tests too slow for every push, every night. They are marked #[ignore], so
+# each is run here by its full name: ci/coverage/check.mjs looks for it, and
+# fails if a test is ignored and named nowhere (or on its list of gaps).
+# To add one: a line in `run` below, and its line out of ci/coverage/gaps.tsv.
+#   fv-wasm plants    WO25 (monthly valley light against weekly, two years of growth; ~1 min)
+#   fv-core reality   engine (a fire creeping through twigs at Rothermel's rate; ~20 min on a busy machine)
+name: slow-tests
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: '53 3 * * *'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: slow-tests
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  slow:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    defaults:
+      run:
+        working-directory: spikes/rust-core
+    steps:
+      - uses: actions/checkout@v4
+      - name: Rust (stable)
+        run: rustup toolchain install stable --profile minimal
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: spikes/rust-core
+          key: slow
+      - name: a valley's plants grow the same with sunlight measured monthly
+        run: cargo test --release -p fv-wasm --features bodies,rot,plants --test plants -- --exact --ignored monthly_valley_light_grows_within_five_percent_of_weekly
+      - name: a fire creeps through twigs at the measured rate
+        if: always()
+        run: cargo test --release -p fv-core --test reality -- --exact --ignored a_line_of_fire_creeps_through_twigs_at_rothermels_rate

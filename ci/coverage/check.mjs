@@ -122,11 +122,20 @@ const narrowed = c => {
   const words = c.line.slice(c.line.indexOf('cargo test') + 'cargo test'.length).split(/\s--(?:\s|$)|[;|&)]/)[0].trim().split(/\s+/)
   return words.filter((w, i) => w && !/^[-"'$]/.test(w) && !/[{}$]/.test(w) && !/^(?:-p|--package|--test|--features|--target|--example|--bin)$/.test(words[i - 1] ?? '') && !/^matrix\./.test(w))
 }
+/** Does it run only the tests named after ` -- ` (the ignored ones, or one exact name)? */
+const onlyNamed = c => / -- .*--(?:ignored|exact)\b/.test(c.line)
 /** Does `c` run `crate`'s unit tests (`test` undefined) or its test file? */
 const covers = (c, crate, test) => {
-  if (!inPackages(c, crate) || !gateOpen(c, test) || narrowed(c).length > 0) return false
+  if (!inPackages(c, crate) || !gateOpen(c, test) || narrowed(c).length > 0 || onlyNamed(c)) return false
   const loop = c.line.includes('args[@]') && /tests\/\*\.rs/.test(c.body)
   return loop ? inLoop(c, test) : inTargets(c, test)
+}
+
+/** Does `c` run the ignored test `name` of `file` by its full name? */
+const runsIgnored = (c, file, name) => {
+  const crate = crates.find(k => file.startsWith(`${k.dir}/tests/`))
+  const target = /--test[ =]([\w-]+)/.exec(c.line)?.[1]
+  return crate !== undefined && / -- .*--(?:include-)?ignored\b/.test(c.line) && inPackages(c, crate) && target === basename(file, '.rs') && c.line.split(/\s+/).includes(name)
 }
 
 const found = new Map() // what is missing → a note
@@ -142,7 +151,9 @@ for (const crate of crates) {
   }
 }
 for (const f of files.filter(f => f.endsWith('.rs') && !f.startsWith('ci/'))) {
-  for (const m of read(f).matchAll(/^\s*#\[ignore[^\n]*\n(?:\s*#\[[^\n]*\n|\s*\/\/[^\n]*\n)*\s*(?:pub )?fn (\w+)/gm)) found.set(`${f} ${m[1]}`, 'an ignored test')
+  for (const m of read(f).matchAll(/^\s*#\[ignore[^\n]*\n(?:\s*#\[[^\n]*\n|\s*\/\/[^\n]*\n)*\s*(?:pub )?fn (\w+)/gm)) {
+    if (!commands.some(c => runsIgnored(c, f, m[1]))) found.set(`${f} ${m[1]}`, 'an ignored test')
+  }
 }
 // What one job skips by name, another must run by that name.
 const packageOf = c => /(?:-p|--package)\s+([\w-]+)/.exec(c.line)?.[1] ?? c.dir
