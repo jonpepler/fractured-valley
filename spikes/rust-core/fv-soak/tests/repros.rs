@@ -545,3 +545,12 @@ wind 3345 -553
 step 61
 "#);
 }
+
+/// Bug 25 (host p2 seed 5000808): one stone slab laid in a generated valley,
+/// no wind and no fire. A grass cell under it, walled by soil on two sides,
+/// loses nine tenths of its air in 40 ticks and never gets it back; its water
+/// evaporates into the thin air and freezes. In a plain box it doesn't.
+#[test]
+fn covered_grass_loses_its_air() {
+    play("scene valley 8 206854\nput lo24 lo35 0 6x6x1 solid:1 30\nstep 110\n");
+}
