@@ -76,6 +76,7 @@ use super::bridge::{self, BridgeCfg, Mental, Round, Sched, Villager, CELL, GRID,
 use super::feed;
 use super::forage;
 use super::fixed::{dist, roll};
+use super::units::{dist_m, Metres};
 use super::sense::{Act, Do, Feed, Handle, Outcome, Stuff};
 use super::world::{self, What, World, DAY_S, HEARTH_M, SHELTER_M, TICK};
 use crate::graph::{lt, tag, Anchor};
@@ -517,7 +518,7 @@ pub struct Sim {
 pub struct Ext16 { pub eve: Vec<[u64; 2]> }
 /// Note 16: "at the hut" is within this many metres of it (the camp: hut, hearth and the ground
 /// round them; the predators' "by a fire" reach).
-pub const HUT_NEAR_M: i64 = 60;
+pub const HUT_NEAR_M: Metres = Metres(60);
 /// Note 16: which villages are seeded with a belief: half (rounded down), chosen by a hash of the
 /// seed and the village; `salt` tells the beliefs apart (each has its own half).
 pub fn belief_villages(seed: u64, nv: usize, salt: u64) -> Vec<bool> {
@@ -611,7 +612,7 @@ pub struct Ext8 { pub pool: Vec<Vec<(u64, u16, u32)>>, pub ver: Vec<u32>, pub da
 /// and the nut trees counted as the village's (within this many metres of its hut, about the
 /// storers' `bridge::STORE_REACH`).
 pub const STORE3_PER: i32 = 267;
-pub const STORE3_TREES_M: i64 = 5_000;
+pub const STORE3_TREES_M: Metres = Metres(5_000);
 /// Note 12 (`store4`, a labelled practice): the store's goal for each person of the village
 /// (larder units of 1.5 MJ: 0.75 GJ). R9B's pilots drew their larders at a median 3.6 MJ a person
 /// a day in winter (mean 3.7, upper quartile 4.4; 31 village-months with food left at both ends,
@@ -623,7 +624,7 @@ pub const STORE3_TREES_M: i64 = 5_000;
 pub const STORE4_PER: i32 = 500;
 /// `store4`: a village's nut trees are those within this many metres of its hut (`store3`: 5 km).
 /// Within 5 km, villages had 3 to 13 nut trees; within 8 km, 9 to 32.
-pub const STORE4_TREES_M: i64 = 8_000;
+pub const STORE4_TREES_M: Metres = Metres(8_000);
 
 /// Note 06: what the measures held for people whose slots were taken by newborns (so totals
 /// stay whole): meals, drinks, warm ticks, trips, bites, stranger pairs.
@@ -1010,7 +1011,7 @@ impl Sim {
         // (`store3`: each village's nut trees near home.)
         let vtrees: Vec<Vec<(u64, usize)>> = if s.sw.store3 { (0..nv).map(|k| {
             let hut = &w.places[w.huts[k].0];
-            let mut t: Vec<(u64, usize)> = (0..w.made0).filter(|&q| matches!(w.places[q].what, What::Plant(2)) && dist((w.places[q].x - hut.x) as i64, (w.places[q].y - hut.y) as i64) <= if s.sw.store4 { STORE4_TREES_M } else { STORE3_TREES_M }).map(|q| (w.places[q].key, q)).collect();
+            let mut t: Vec<(u64, usize)> = (0..w.made0).filter(|&q| matches!(w.places[q].what, What::Plant(2)) && dist_m((w.places[q].x - hut.x) as i64, (w.places[q].y - hut.y) as i64) <= if s.sw.store4 { STORE4_TREES_M } else { STORE3_TREES_M }).map(|q| (w.places[q].key, q)).collect();
             t.sort_unstable(); t
         }).collect() } else { vec![] };
         let x8 = if s.sw.store3 { Ext8 { pool: vec![vec![]; nv], ver: vec![0; nv], day: u32::MAX } } else { Ext8::default() };
@@ -1172,7 +1173,7 @@ let mut sim = Sim { spec: spec.clone(), setup: s, w, folk, meas, home, cost: Cos
             let v = self.home[i] as usize;
             let hut = &self.w.places[self.w.huts[v].0];
             x[v][0] += 1;
-            if dist((hut.x - b.x) as i64, (hut.y - b.y) as i64) <= HUT_NEAR_M { x[v][1] += 1; }
+            if dist_m((hut.x - b.x) as i64, (hut.y - b.y) as i64) <= HUT_NEAR_M { x[v][1] += 1; }
         }
     }
 
@@ -1259,9 +1260,9 @@ let mut sim = Sim { spec: spec.clone(), setup: s, w, folk, meas, home, cost: Cos
                 let q = &w.places[k];
                 let d = dist((q.x - b.x) as i64, (q.y - b.y) as i64);
                 match q.what {
-                    What::Hearth(_) if q.lit && d < HEARTH_M as i64 => { m.warm[i] += 1; use_(NEED_WARMTH, q.key, &mut m.uses[i]); }
+                    What::Hearth(_) if q.lit && Metres(d) < HEARTH_M => { m.warm[i] += 1; use_(NEED_WARMTH, q.key, &mut m.uses[i]); }
                     What::Hut(v) => {
-                        if b.asleep && d <= SHELTER_M as i64 { use_(NEED_SHELTER, q.key, &mut m.uses[i]); }
+                        if b.asleep && Metres(d) <= SHELTER_M { use_(NEED_SHELTER, q.key, &mut m.uses[i]); }
                         if self.home[i] != v && d <= 3_000 && m.visiting[i] != v as i32 { m.visiting[i] = v as i32; m.trips[i] += 1; }
                         if m.visiting[i] == v as i32 && d > 6_000 { m.visiting[i] = -1; }
                     }
@@ -1712,7 +1713,8 @@ pub fn par_mut<F: Fn(usize, &mut Villager) -> Option<Do> + Sync>(folk: &mut [Vil
 /// A felt position (felt seconds, in a mind's frame with home at `ORIGIN`) of a world point, for
 /// a body of this pace whose home is at `o`: founding knowledge.
 fn mental(o: (i32, i32), pace: i32, x: i32, y: i32) -> (i64, i64) {
-    (ORIGIN * CELL + (x - o.0) as i64 * 1000 / pace as i64, ORIGIN * CELL + (y - o.1) as i64 * 1000 / pace as i64)
+    // (Per axis, through the one world → mind conversion, `feed::felt`.)
+    (ORIGIN * CELL + super::feed::felt(Metres((x - o.0) as i64), pace).get(), ORIGIN * CELL + super::feed::felt(Metres((y - o.1) as i64), pace).get())
 }
 
 /// Knowledge of a place not founded under a word (far knowledge, or a parent's place passed to a
@@ -1746,15 +1748,15 @@ pub fn founding_walk(w: &World, seed: u64, uid: usize, o: (i32, i32), to: (i32, 
     for q in 0..w.made0 {
         let pl = &w.places[q];
         let keep = match pl.what { x if x.lasting() => WALK_KEEP[0], x if x.water() => WALK_KEEP[1], What::Plant(_) => WALK_KEEP[2], _ => continue };
-        let near = world::to_segment(pl.x, pl.y, o.0, o.1, to.0, to.1) <= WALK_SEE_M || dist((pl.x - to.0) as i64, (pl.y - to.1) as i64) <= VISIT_M;
+        let near = Metres(world::to_segment(pl.x, pl.y, o.0, o.1, to.0, to.1)) <= WALK_SEE_M || dist_m((pl.x - to.0) as i64, (pl.y - to.1) as i64) <= VISIT_M;
         if near && dist((pl.x - o.0) as i64, (pl.y - o.1) as i64) > 3_000 && hash(seed, uid as u64, pl.key, 0xfa2) % 1000 < keep { out.push((q, if pl.what.water() { Kind::Water } else { Kind::Berry })); }
     }
     out
 }
 /// `found2`: places this near the way to a neighbouring village (m) are seen on the founding walk,
 /// and those this near its hut; each kept (per mille) by kind: lasting water, other water, plants.
-pub const WALK_SEE_M: i64 = 300;
-pub const VISIT_M: i64 = 1_000;
+pub const WALK_SEE_M: Metres = Metres(300);
+pub const VISIT_M: Metres = Metres(1_000);
 pub const WALK_KEEP: [u64; 3] = [800, 500, 250];
 
 /// Note 06: how a newborn's founding differs from a founder's: its number (for its chances), its
@@ -1831,6 +1833,9 @@ fn found(w: &World, s: &Setup, seed: u64, i: usize, uid: usize, home: &[u8], sta
     let t = Temperament::seeded(seed ^ 0x5e7, uid as u32);
     let mut p = Person::new_in(sp, &fw, i, t, &f);
     p.m.geo.grid_w = GRID; p.m.geo.grid_h = GRID;
+    // (The units audit, A3: the place radius stays the people valley's `PLACE_RADIUS`, 6 cells: 6 m
+    // there, about 1.7 km in a wild mind's map, whose cell is about 290 m. Kept as it was: a fix is
+    // a mode part of its own.)
     for j in 0..n { if j != i && !same(j) { unseen(&mut p, j); } }
     let mut mental_st = Mental::new(faces.to_vec());
     // Far knowledge: now and then a place in a neighbouring village (year runs' chances), and a

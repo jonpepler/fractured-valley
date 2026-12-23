@@ -42,7 +42,7 @@ use super::world::{WalkTick, World, DAY_S, START};
 /// A person-day this long or longer (m) is kept whole (`LongDay`): the adult budget's ~30 km.
 pub const LONG_M: u32 = 30_000;
 /// A wanderer beyond this of every hut at night (m) is camped out (a village's range, `world::CHILD_RANGE`).
-pub const OUT_M: i64 = super::world::CHILD_RANGE;
+pub const OUT_M: i64 = super::world::CHILD_RANGE.get();
 
 /// A job's name, as the files write it.
 pub fn job_name(job: u8) -> &'static str {
@@ -229,7 +229,7 @@ impl Walks {
                 let d = w.huts.iter().map(|&(h, _)| { let q = &w.places[h]; super::fixed::dist((q.x - b.x) as i64, (q.y - b.y) as i64) }).min().unwrap_or(i64::MAX);
                 self.nights[0] += 1;
                 if d > OUT_M { self.nights[1] += 1; }
-                if d > super::world::SHELTER_M as i64 { self.nights[2] += 1; }
+                if d > super::world::SHELTER_M.get() { self.nights[2] += 1; }
             }
         }
         let now = day(w.t);

@@ -13,6 +13,7 @@
 use super::fixed::{self, bearing, cos, dist, roll, sin};
 use super::sense::{Act, Danger, Do, Handle, Outcome};
 use super::terrain::{Feat, Terrain, PATCH, STREAM_DRY};
+use super::units::{dist_m, FeltSecs, Metres};
 use crate::people::talk::Say;
 use crate::rng::{hash, StateHasher};
 use std::hash::{Hash, Hasher};
@@ -32,11 +33,11 @@ pub const LAT: i32 = 569;
 /// A smell block is this many patches square.
 pub const SMELL_B: i32 = 4;
 /// Reach for eating, drinking, washing, tending (m); arrival for a walk.
-pub const REACH: i32 = 25;
-pub const ARRIVE: i32 = 10;
+pub const REACH: Metres = Metres(25);
+pub const ARRIVE: Metres = Metres(10);
 /// Shelter of a hut, and the warmth of a hearth, reach this far (m).
-pub const SHELTER_M: i32 = 12;
-pub const HEARTH_M: i32 = 20;
+pub const SHELTER_M: Metres = Metres(12);
+pub const HEARTH_M: Metres = Metres(20);
 /// Wounds at which a body is down.
 pub const DOWN: u8 = 3;
 /// The short-term energy store's size (J): hunger reads how empty it is. Chosen so that hunger
@@ -737,12 +738,12 @@ pub const KEEP_D: i32 = 8 * 365;
 /// unaccompanied Hadza children of 5 to 10 gathered mostly within 200 m of camp, though with
 /// adults they went 5–6 km (Blurton Jones, Hawkes and Draper 1994, above). A kilometre is a
 /// generous "in sight of camp", and within it of a carer is "with an adult".
-pub const CHILD_RANGE: i64 = 1_000;
+pub const CHILD_RANGE: Metres = Metres(1_000);
 /// `near3`: a child under this age (days) is kept within `NEAR3_M` (m) of an adult, within sight
 /// and call (the lead's gate from WO21: a child of 3 to 5 is never alone more than about 100 m
 /// from an adult).
 pub const NEAR3_D: i32 = 6 * 365;
-pub const NEAR3_M: i64 = 100;
+pub const NEAR3_M: Metres = Metres(100);
 /// Note 10 (`range4`): a village's nearest lasting water (`What::lasting`) among the natural
 /// places, from the hut at (`hx`, `hy`), on the hut's piece of land when `land` labels them (ties
 /// by place number; `usize::MAX`: none).
@@ -754,7 +755,7 @@ pub fn village_water(tr: &Terrain, land: &[u32], places: &[Place], hx: i32, hy: 
 }
 /// Note 10 (`range5`): a child walked back to its village's water is let go within this many
 /// metres of it (twice `REACH`, so it can drink there).
-pub const WATER_STAND: i64 = 2 * REACH as i64;
+pub const WATER_STAND: Metres = REACH.mul_div(2, 1);
 /// Note 11 (`range6`): a child of 3 to 8 short of this much water, per mille of what would kill
 /// it (`DEAD_DRY` by its size), is brought to water by its keeper. A third of the way to death
 /// is about 5% of the body's weight lost: the WHO's "some dehydration" in children begins at about
@@ -776,7 +777,7 @@ pub const KID_HUNGRY_H: i64 = 240;
 /// mostly go with, stay nearer camp than men (Wood et al., "Gendered movement ecology and
 /// landscape use in Hadza hunter-gatherers", *Nature Human Behaviour* 5, 2021). Five kilometres
 /// is the owner's figure and within that range.
-pub const OLDER_RANGE: i64 = 5_000;
+pub const OLDER_RANGE: Metres = Metres(5_000);
 /// Note 11: added state (`range6`, `shore4`, `floor3`, `range7`; empty, hashing nothing and saved
 /// only when a mode uses them): counts in person-ticks of walks the range rules turned back and
 /// reported (`turned`), ticks very thirsty children were brought to water (`brought`), drinks, washes and arrivals at a lake's nearest place on my
@@ -810,7 +811,7 @@ pub const LEAN_H: i64 = 480;
 /// Note 15 (`shore5`): within this many metres of a lake's water, a drink or wash at that lake's
 /// place is done: as near as a lake's place (a shore patch's centre,
 /// half a patch from the water) stands to its water, and within reach of that.
-pub const SHORE5_M: i64 = PATCH as i64 / 2 + REACH as i64;
+pub const SHORE5_M: Metres = Metres(PATCH as i64 / 2 + REACH.get());
 /// Note 12 (`store4`): a load of nuts a storer carries home (kJ; about 2.4 kg of nuts, twice
 /// `NUT_LOAD`): with trees out to `sim::STORE4_TREES_M`, a trip is mostly walking, and foragers
 /// carry far more than 1.2 kg of nuts home (a basket or bag).
@@ -837,11 +838,11 @@ pub fn to_segment(x: i32, y: i32, ax: i32, ay: i32, bx: i32, by: i32) -> i64 {
 /// Note 09 (`range3`): only adults within this many metres of home keep children of 3 to 8 (with
 /// adults, Hadza children of 6 and over went 5–6 km from camp: Blurton Jones, Hawkes and Draper
 /// 1994, under `CHILD_RANGE`).
-pub const KEEP_HOME: i64 = 6_000;
+pub const KEEP_HOME: Metres = Metres(6_000);
 /// Note 09 (`range2`): a keeper gives a child water only while itself less than this short (ml).
 pub const KEEP_DRY: i32 = 1_000;
 /// Note 09 (`orphans`): a fetched child is picked up within this many metres of its new carer.
-pub const FETCH_PICK: i64 = 50;
+pub const FETCH_PICK: Metres = Metres(50);
 /// `orphans`: the fetcher yields to its own needs when this close (hours) to a lethal limit.
 pub const FETCH_YIELD_H: u16 = 24;
 /// `lakes2`: patches spare round a search for a way on the ground.
@@ -1180,7 +1181,7 @@ impl World {
         let c = self.ext3.carer[i];
         if c != NOBODY && self.bodies[c as usize].alive && self.adult(c as usize) { return c; }
         let (x, y, v) = (self.bodies[i].x, self.bodies[i].y, self.bodies[i].village);
-        let near = |j: usize| !self.sw.kin2 || self.sw.orphans || dist((self.bodies[j].x - x) as i64, (self.bodies[j].y - y) as i64) <= KIN_NEAR;
+        let near = |j: usize| !self.sw.kin2 || self.sw.orphans || dist_m((self.bodies[j].x - x) as i64, (self.bodies[j].y - y) as i64) <= KIN_NEAR;
         let fit = |j: usize| j != i && self.bodies[j].alive && !self.bodies[j].wanderer && self.bodies[j].village == v && self.adult(j) && near(j);
         let d = |j: usize| dist((self.bodies[j].x - x) as i64, (self.bodies[j].y - y) as i64);
         // (`orphans`: the nearest adult of the village, at any distance.)
@@ -1190,7 +1191,7 @@ impl World {
         let c = best.map_or(NOBODY, |j| j as u32);
         self.ext3.carer[i] = c;
         // (`orphans`: one not already by the child goes to fetch it.)
-        if self.sw.orphans { self.x9.fetch[i] = if c != NOBODY && d(c as usize) > FETCH_PICK { self.x9.fetches += 1; c } else { NOBODY }; }
+        if self.sw.orphans { self.x9.fetch[i] = if c != NOBODY && Metres(d(c as usize)) > FETCH_PICK { self.x9.fetches += 1; c } else { NOBODY }; }
         c
     }
     /// Care (`births`, a world rule): a child under `CARE_D` is carried by its carer (it is where
@@ -1207,7 +1208,7 @@ impl World {
             // is by it.)
             if self.sw.orphans && self.x9.fetch[i] != NOBODY {
                 let (b, cb) = (&self.bodies[i], &self.bodies[c]);
-                if self.x9.fetch[i] as usize != c || dist((cb.x - b.x) as i64, (cb.y - b.y) as i64) > FETCH_PICK { self.bodies[i].act = Act::Stay; continue; }
+                if self.x9.fetch[i] as usize != c || dist_m((cb.x - b.x) as i64, (cb.y - b.y) as i64) > FETCH_PICK { self.bodies[i].act = Act::Stay; continue; }
                 self.x9.fetch[i] = NOBODY; self.x9.fetched += 1;
             }
             let (cx, cy, asleep, slept_at, ccore) = (self.bodies[c].x, self.bodies[c].y, self.bodies[c].asleep, self.bodies[c].slept_at, self.bodies[c].core);
@@ -1265,7 +1266,7 @@ impl World {
             let carer = (c != NOBODY && (c as usize) < self.bodies.len() && self.bodies[c as usize].alive && !self.bodies[c as usize].wanderer && self.bodies[c as usize].village == b.village && self.adult(c as usize)).then_some(c as usize);
             let dc = carer.map_or(i64::MAX, |c| dist((self.bodies[c].x - b.x) as i64, (self.bodies[c].y - b.y) as i64));
             let near = dh.min(dc);
-            if self.x9.back[i] { if near <= CHILD_RANGE / 2 { self.x9.back[i] = false; } } else if near > CHILD_RANGE { self.x9.back[i] = true; }
+            if self.x9.back[i] { if Metres(near) <= CHILD_RANGE.mul_div(1, 2) { self.x9.back[i] = false; } } else if Metres(near) > CHILD_RANGE { self.x9.back[i] = true; }
             // (Asleep out there, it is woken and walked on: no child sleeps out alone.)
             if !self.x9.back[i] || matches!(b.act, Act::Flee { .. }) || b.down() { continue; }
             // (Walked back to its carer, the carer goes no faster than half the child's pace, as a
@@ -1286,12 +1287,12 @@ impl World {
         let b = &self.bodies[i];
         // (`range3`: only an adult within `KEEP_HOME` of home keeps a child.)
         let hut = self.huts.get(b.village as usize).map(|h| (self.places[h.0].x, self.places[h.0].y));
-        let by_home = |j: usize| !self.sw.range3 || hut.is_some_and(|(hx, hy)| dist((self.bodies[j].x - hx) as i64, (self.bodies[j].y - hy) as i64) <= KEEP_HOME);
+        let by_home = |j: usize| !self.sw.range3 || hut.is_some_and(|(hx, hy)| dist_m((self.bodies[j].x - hx) as i64, (self.bodies[j].y - hy) as i64) <= KEEP_HOME);
         let mu = self.ext3.mother[i];
         if mu != NOBODY {
             if let Some(m) = (0..self.bodies.len()).find(|&j| self.ext3.uid[j] == mu && self.bodies[j].alive && !self.bodies[j].wanderer && self.bodies[j].village == b.village && by_home(j)) {
                 let d = dist((self.bodies[m].x - b.x) as i64, (self.bodies[m].y - b.y) as i64);
-                if d <= CHILD_RANGE { return (m as u32, d); }
+                if Metres(d) <= CHILD_RANGE { return (m as u32, d); }
             }
         }
         (0..self.bodies.len()).filter(|&j| j != i && self.bodies[j].alive && !self.bodies[j].wanderer && self.bodies[j].village == b.village && self.adult(j) && by_home(j))
@@ -1323,11 +1324,11 @@ impl World {
             if self.sw.near3 && a < NEAR3_D {
                 let b = &self.bodies[i];
                 let near = (0..self.bodies.len()).filter(|&j| j != i && self.bodies[j].alive && !self.bodies[j].wanderer && self.bodies[j].village == b.village && self.adult(j))
-                    .map(|j| (dist((self.bodies[j].x - b.x) as i64, (self.bodies[j].y - b.y) as i64), j)).min();
+                    .map(|j| (dist_m((self.bodies[j].x - b.x) as i64, (self.bodies[j].y - b.y) as i64), j)).min();
                 if let Some((d, j)) = near {
                     // (That adult keeps it: its carer, the one it may walk to unseen, `can_walk_to`.)
                     self.ext3.carer[i] = j as u32;
-                    if self.x9.back[i] { if d <= NEAR3_M / 2 { self.x9.back[i] = false; } } else if d > NEAR3_M { self.x9.back[i] = true; }
+                    if self.x9.back[i] { if d <= NEAR3_M.mul_div(1, 2) { self.x9.back[i] = false; } } else if d > NEAR3_M { self.x9.back[i] = true; }
                     // (With the child, the adult goes no faster than it; waiting for it, half that.)
                     let back = self.x9.back[i] && !matches!(b.act, Act::Flee { .. }) && !b.down();
                     let cap = child_pace(self.bodies[i].pace, a) / if back { 2 } else { 1 };
@@ -1365,8 +1366,8 @@ impl World {
             let water = water.or(home_to);
             // (If the world refuses the walk there, it is let go as before, so it never stands frozen.)
             let refused = self.x9.run.get(i).is_some_and(|&r| r > 0);
-            let done = if (to_water || home_to.is_some()) && !refused { let q = water.unwrap(); dist((self.places[q].x - b.x) as i64, (self.places[q].y - b.y) as i64) <= WATER_STAND } else { near <= CHILD_RANGE / 2 };
-            if self.x9.back[i] { if done { self.x9.back[i] = false; } } else if near > CHILD_RANGE { self.x9.back[i] = true; }
+            let done = if (to_water || home_to.is_some()) && !refused { let q = water.unwrap(); dist_m((self.places[q].x - b.x) as i64, (self.places[q].y - b.y) as i64) <= WATER_STAND } else { Metres(near) <= CHILD_RANGE.mul_div(1, 2) };
+            if self.x9.back[i] { if done { self.x9.back[i] = false; } } else if Metres(near) > CHILD_RANGE { self.x9.back[i] = true; }
             if !self.x9.back[i] || matches!(b.act, Act::Flee { .. }) || b.down() { continue; }
             let to = if home { Handle(self.places[water.unwrap_or(hut)].key) } else {
                 let cap = child_pace(self.bodies[i].pace, a) / 2;
@@ -1419,7 +1420,7 @@ impl World {
         if k != NOBODY {
             let c = k as usize;
             let cb = &self.bodies[c];
-            if cb.alive && !cb.asleep && !cb.down() && !matches!(cb.act, Act::Flee { .. }) && dk <= CHILD_RANGE && self.life_hours(c) >= FETCH_YIELD_H {
+            if cb.alive && !cb.asleep && !cb.down() && !matches!(cb.act, Act::Flee { .. }) && Metres(dk) <= CHILD_RANGE && self.life_hours(c) >= FETCH_YIELD_H {
                 let cap = child_pace(self.bodies[i].pace, a);
                 self.pace_cap[c] = if self.pace_cap[c] == 0 { cap } else { self.pace_cap[c].min(cap) };
                 self.bodies[c].act = Act::WalkTo(h);
@@ -1444,7 +1445,7 @@ impl World {
         if k != NOBODY {
             let c = k as usize;
             let cb = &self.bodies[c];
-            if cb.alive && !cb.asleep && !cb.down() && !matches!(cb.act, Act::Flee { .. }) && dk <= CHILD_RANGE && self.life_hours(c) >= FETCH_YIELD_H {
+            if cb.alive && !cb.asleep && !cb.down() && !matches!(cb.act, Act::Flee { .. }) && Metres(dk) <= CHILD_RANGE && self.life_hours(c) >= FETCH_YIELD_H {
                 let cap = child_pace(self.bodies[i].pace, a);
                 self.pace_cap[c] = if self.pace_cap[c] == 0 { cap } else { self.pace_cap[c].min(cap) };
                 self.bodies[c].act = Act::WalkTo(h);
@@ -1467,7 +1468,7 @@ impl World {
         let tr = &self.terrain;
         let day = self.day();
         let mine = self.land.get(tr.patch_of(b.x, b.y)).copied().unwrap_or(NO_LAND);
-        (0..self.made0).filter(|&k| { let q = &self.places[k]; matches!(q.what, What::Plant(_)) && q.on && q.amount > 0 && day >= q.burnt && dist((q.x - hx) as i64, (q.y - hy) as i64) <= OLDER_RANGE })
+        (0..self.made0).filter(|&k| { let q = &self.places[k]; matches!(q.what, What::Plant(_)) && q.on && q.amount > 0 && day >= q.burnt && dist_m((q.x - hx) as i64, (q.y - hy) as i64) <= OLDER_RANGE })
             .filter(|&k| mine == NO_LAND || self.land.get(tr.patch_of(self.places[k].x, self.places[k].y)).copied() == Some(mine))
             .map(|k| (dist((self.places[k].x - b.x) as i64, (self.places[k].y - b.y) as i64), k)).min().map(|(_, k)| k)
     }
@@ -1518,7 +1519,7 @@ impl World {
             if self.bring_to_water(i, k, dk) { return; }
         }
         let b = &self.bodies[i];
-        if self.x9.back[i] { if dh <= CHILD_RANGE { self.x9.back[i] = false; } } else if dh > OLDER_RANGE { self.x9.back[i] = true; }
+        if self.x9.back[i] { if Metres(dh) <= CHILD_RANGE { self.x9.back[i] = false; } } else if Metres(dh) > OLDER_RANGE { self.x9.back[i] = true; }
         if !self.x9.back[i] || matches!(b.act, Act::Flee { .. }) || b.down() || self.very_thirsty(i) { return; }
         let to = Handle(self.places[hut].key);
         if self.sw.range6 { self.report_turned(i, to); }
@@ -1544,7 +1545,7 @@ impl World {
             if c == NOBODY || !self.bodies[c as usize].alive { continue; }
             let c = c as usize;
             let (b, cb) = (&self.bodies[i], &self.bodies[c]);
-            if dist((cb.x - b.x) as i64, (cb.y - b.y) as i64) > CHILD_RANGE { continue; }
+            if dist_m((cb.x - b.x) as i64, (cb.y - b.y) as i64) > CHILD_RANGE { continue; }
             let size = self.size(i);
             let room = (FED_CAP / 2 - b.fed).max(0).min(NURSE_J * size / 1000);
             // (`floor2`: keepers feed children down to a lower floor.)
@@ -2105,15 +2106,15 @@ impl World {
         // (`shore5`: a drink or wash at a lake's place, beside that lake: to the water here, and by
         // it, done.)
         let side = if self.sw.shore5 && self.sw.shore4 { self.lake_side(i) } else { None };
-        if let Some((_, _, d)) = side { if d <= SHORE5_M { self.at_shore[i] = true; return 0; } }
+        if let Some((_, _, d)) = side { if Metres(d) <= SHORE5_M { self.at_shore[i] = true; return 0; } }
         let b = &self.bodies[i];
         let (bx, by) = (b.x, b.y);
         let (goal, run): (Option<(i32, i32)>, bool) = match b.act {
             Act::Walk { bearing: br, secs } => { if secs == 0 { (None, false) } else { let (dx, dy) = fixed::along(br as i32, 10_000); (Some((bx + dx as i32, by + dy as i32)), false) } }
             Act::WalkTo(h) | Act::Eat(h) | Act::Drink(h) | Act::Wash(h) | Act::PickUp(h) | Act::LightFire(h) | Act::Tend(h) | Act::Strike(h) | Act::Shove(h) | Act::Attack(h) => {
                 // (WO23, `aggr`: a shove or blow at a person walks in to arm's reach, or weapon's.)
-                let near = if matches!(b.act, Act::WalkTo(_)) { ARRIVE } else if self.sw.aggr && matches!(b.act, Act::Strike(_) | Act::Shove(_) | Act::Attack(_)) && matches!(self.resolve(h), Some(Target::Body(_))) { touch_reach(matches!(b.act, Act::Attack(_))).0 as i32 } else { REACH - 5 };
-                match self.resolve(h) { Some(t) if self.can_walk_to(i, h, t) => { let (tx, ty) = self.target_xy(t); if dist((tx - bx) as i64, (ty - by) as i64) <= near as i64 { (None, false) } else { (Some((tx, ty)), false) } } _ => (None, false) }
+                let near = if matches!(b.act, Act::WalkTo(_)) { ARRIVE } else if self.sw.aggr && matches!(b.act, Act::Strike(_) | Act::Shove(_) | Act::Attack(_)) && matches!(self.resolve(h), Some(Target::Body(_))) { touch_reach(matches!(b.act, Act::Attack(_))) } else { REACH - Metres(5) };
+                match self.resolve(h) { Some(t) if self.can_walk_to(i, h, t) => { let (tx, ty) = self.target_xy(t); if dist_m((tx - bx) as i64, (ty - by) as i64) <= near { (None, false) } else { (Some((tx, ty)), false) } } _ => (None, false) }
             }
             Act::Flee { from, run } => { let (dx, dy) = fixed::along(from as i32 + 2048, 10_000); (Some((bx + dx as i32, by + dy as i32)), run) }
             _ => (None, false),
@@ -2131,7 +2132,7 @@ impl World {
         let d = dist(dx, dy).max(1);
         // (WO23, `aggr`: a shove or blow at a person stops at arm's or weapon's reach, as above.)
         let at_person = self.sw.aggr && matches!(b.act, Act::Strike(h) | Act::Shove(h) | Act::Attack(h) if matches!(self.resolve(h), Some(Target::Body(_))));
-        let near = if side.is_some() { SHORE5_M } else { match b.act { Act::WalkTo(_) => ARRIVE as i64, Act::Walk { .. } | Act::Flee { .. } => 0, Act::Attack(_) if at_person => WEAPON_REACH.0, Act::Strike(_) | Act::Shove(_) if at_person => ARM_REACH.0, _ => (REACH - 5) as i64 } };
+        let near = if side.is_some() { SHORE5_M } else { match b.act { Act::WalkTo(_) => ARRIVE, Act::Walk { .. } | Act::Flee { .. } => Metres(0), Act::Attack(_) if at_person => WEAPON_REACH, Act::Strike(_) | Act::Shove(_) if at_person => ARM_REACH, _ => REACH - Metres(5) } }.get();
         // Uphill is slower.
         let p0 = tr.patch_of(bx, by);
         let (ax, ay) = (bx as i64 + dx * step / d, by as i64 + dy * step / d);
@@ -2181,7 +2182,7 @@ impl World {
                     if let Some(q) = clear(0) { self.ext4.walk[i] = f; return self.moved_to(i, bx, by, q.0, q.1); }
                     // (`lakes3`: over the whole map, to where a walk on a bearing means to go.)
                     let found = if l3 {
-                        let (tx, ty) = match self.bodies[i].act { Act::Walk { bearing: br, secs } => { let (dx, dy) = fixed::along(br as i32, (secs as i64 * pace0 as i64 / 1000).clamp(PATCH as i64, 10_000)); (bx + dx as i32, by + dy as i32) } _ => (gx, gy) };
+                        let (tx, ty) = match self.bodies[i].act { Act::Walk { bearing: br, secs } => { let (dx, dy) = fixed::along(br as i32, super::feed::metres(FeltSecs(secs as i64), pace0).get().clamp(PATCH as i64, 10_000)); (bx + dx as i32, by + dy as i32) } _ => (gx, gy) };
                         way_round(&tr, &self.land, p0, tr.patch_of(tx, ty))
                     } else { land_path(&tr, p0, tr.patch_of(gx, gy)) };
                     match found {
@@ -2312,7 +2313,7 @@ impl World {
         let b = &self.bodies[i];
         let (bx, by) = (b.x, b.y);
         let (qx, qy) = (self.places[q].x, self.places[q].y);
-        let near = if matches!(b.act, Act::WalkTo(_)) { ARRIVE as i64 } else { (REACH - 5) as i64 };
+        let near = if matches!(b.act, Act::WalkTo(_)) { ARRIVE } else { REACH - Metres(5) }.get();
         let d = dist((qx - bx) as i64, (qy - by) as i64);
         if d <= near { self.at_shore[i] = true; return 0; }
         let st = step.min(d - near);
@@ -2374,7 +2375,7 @@ impl World {
     }
     /// WO23: is body `j` within touching reach of body `i` (a weapon's if `armed`)? Whole metres, inclusive.
     pub fn in_touch(&self, i: usize, j: usize, armed: bool) -> bool { let (a, b) = (&self.bodies[i], &self.bodies[j]); super::vital::within(a.x, a.y, b.x, b.y, touch_reach(armed)) }
-    fn within(&self, i: usize, t: Target, r: i32) -> bool { let b = &self.bodies[i]; let (x, y) = self.target_xy(t); dist((x - b.x) as i64, (y - b.y) as i64) <= r as i64 }
+    fn within(&self, i: usize, t: Target, r: Metres) -> bool { let b = &self.bodies[i]; let (x, y) = self.target_xy(t); dist_m((x - b.x) as i64, (y - b.y) as i64) <= r }
     /// Acts that take or give something, if the body is within reach.
     fn use_act(&mut self, i: usize) {
         let b = &self.bodies[i];
@@ -2389,12 +2390,12 @@ impl World {
                 // (`shore4`: by the nearest place of the lake I was sent to, the walk arrives.)
                 let shore = self.sw.shore4 && std::mem::take(&mut self.at_shore[i]);
                 if shore { self.x11.shore += 1; }
-                if let Some(t) = self.resolve(h) { if shore || self.within(i, t, ARRIVE + 2) { self.bodies[i].outcomes.push(Outcome::Arrived(h)); self.bodies[i].act = Act::Stay; } } return; }
+                if let Some(t) = self.resolve(h) { if shore || self.within(i, t, ARRIVE + Metres(2)) { self.bodies[i].outcomes.push(Outcome::Arrived(h)); self.bodies[i].act = Act::Stay; } } return; }
             Act::PutDown => {
                 // (`winter`) Nuts carried go into a larder within reach (as dried food), else are dropped.
                 if let Some(&nt) = self.ext3.nuts.get(i) { if nt > 0 {
                     let (bx, by) = (self.bodies[i].x, self.bodies[i].y);
-                    let ld = (self.made0..self.places.len()).find(|&k| matches!(self.places[k].what, What::Larder(_)) && dist((self.places[k].x - bx) as i64, (self.places[k].y - by) as i64) <= REACH as i64);
+                    let ld = (self.made0..self.places.len()).find(|&k| matches!(self.places[k].what, What::Larder(_)) && dist_m((self.places[k].x - bx) as i64, (self.places[k].y - by) as i64) <= REACH);
                     if let Some(k) = ld {
                         self.places[k].amount += nt; self.ext3.nuts_put += nt as i64;
                         if let What::Larder(v) = self.places[k].what { self.ext3.dried[v as usize] += nt as i64; }
@@ -2407,7 +2408,7 @@ impl World {
                 // (`hunters`) Meat carried goes into a larder within reach, else is dropped.
                 if let Some(&mt) = self.ext2.meat.get(i) { if mt > 0 {
                     let (bx, by) = (self.bodies[i].x, self.bodies[i].y);
-                    let ld = (self.made0..self.places.len()).find(|&k| matches!(self.places[k].what, What::Larder(_)) && dist((self.places[k].x - bx) as i64, (self.places[k].y - by) as i64) <= REACH as i64);
+                    let ld = (self.made0..self.places.len()).find(|&k| matches!(self.places[k].what, What::Larder(_)) && dist_m((self.places[k].x - bx) as i64, (self.places[k].y - by) as i64) <= REACH);
                     if let Some(k) = ld {
                         self.places[k].amount += mt; self.ext2.meat_put += mt as i64; self.bodies[i].outcomes.push(Outcome::Fed { h: Handle(self.places[k].key), g: mt });
                         // (`winter`: meat put in in autumn is dried or smoked.)
@@ -2420,7 +2421,7 @@ impl World {
                 // Water carried is poured into a store within reach, else spilt.
                 if let Some(&w) = self.ext.water.get(i) { if w > 0 {
                     let (bx, by) = (self.bodies[i].x, self.bodies[i].y);
-                    let st = (self.made0..self.places.len()).find(|&k| matches!(self.places[k].what, What::Store(_)) && dist((self.places[k].x - bx) as i64, (self.places[k].y - by) as i64) <= REACH as i64);
+                    let st = (self.made0..self.places.len()).find(|&k| matches!(self.places[k].what, What::Store(_)) && dist_m((self.places[k].x - bx) as i64, (self.places[k].y - by) as i64) <= REACH);
                     let room = st.map_or(0, |k| (self.places[k].cap - self.places[k].amount).max(0));
                     let into = w.min(room);
                     if let Some(k) = st { self.places[k].amount += into; self.bodies[i].outcomes.push(Outcome::Fed { h: Handle(self.places[k].key), g: into }); }
@@ -2435,7 +2436,7 @@ impl World {
         let Some(t) = self.resolve(h) else { self.bodies[i].outcomes.push(Outcome::Failed(h)); self.bodies[i].act = Act::Stay; return };
         // (WO23, `aggr`: a shove or a blow at a person needs arm's reach; a weapon a little more.)
         let at_person = self.sw.aggr && matches!(self.resolve(h), Some(Target::Body(_)));
-        let reach = if at_person { touch_reach(kind == 8).0 as i32 } else if kind == 6 || kind == 8 { 40 } else { REACH };
+        let reach = if at_person { touch_reach(kind == 8) } else if kind == 6 || kind == 8 { Metres(40) } else { REACH };
         // (`shore4`: by the nearest place of the lake I was sent to, I drink or wash from the lake there.)
         let shore = self.sw.shore4 && matches!(kind, 1 | 2) && std::mem::take(&mut self.at_shore[i]);
         if !shore && !self.within(i, t, reach) { return; }
@@ -2618,7 +2619,7 @@ impl World {
             let c = c as usize;
             let b = &self.bodies[i];
             let p = self.terrain.patch_of(b.x, b.y);
-            let sheltered = self.huts.iter().any(|&(h, _)| { let q = &self.places[h]; dist((q.x - b.x) as i64, (q.y - b.y) as i64) <= SHELTER_M as i64 });
+            let sheltered = self.huts.iter().any(|&(h, _)| { let q = &self.places[h]; dist_m((q.x - b.x) as i64, (q.y - b.y) as i64) <= SHELTER_M });
             let (air, wind) = if sheltered { (self.temp_dc(p) + 40, 0) } else { (self.temp_dc(p), self.wind_at(p, 0)) };
             let mut k = 3_500i64 * (1000 + wind as i64 * 8) / 1000 * (1000 + b.wet as i64 / 2) / 1000;
             if b.asleep { k = k * 8 / 10; }
@@ -2645,10 +2646,10 @@ impl World {
         let (bx, by) = (self.bodies[i].x, self.bodies[i].y);
         // (`kin2`: carrying a child costs what walking costs its weight.)
         let kid_w: i64 = if self.sw.kin2 && walked > 0 { (0..self.bodies.len()).filter(|&j| self.ext3.carer[j] == i as u32 && self.bodies[j].alive && self.carried(j)).map(|j| 280 * self.size(j) / 1000).sum() } else { 0 };
-        let sheltered = self.huts.iter().any(|&(h, _)| { let q = &self.places[h]; dist((q.x - bx) as i64, (q.y - by) as i64) <= SHELTER_M as i64 });
+        let sheltered = self.huts.iter().any(|&(h, _)| { let q = &self.places[h]; dist_m((q.x - bx) as i64, (q.y - by) as i64) <= SHELTER_M });
         let hearth_w: i64 = self.places[self.made0..].iter().filter(|q| matches!(q.what, What::Hearth(_)) && q.lit).map(|q| {
             let d = dist((q.x - bx) as i64, (q.y - by) as i64);
-            if d >= HEARTH_M as i64 { 0 } else { hearth_power(q) / 30 * (HEARTH_M as i64 - d) / HEARTH_M as i64 }
+            if Metres(d) >= HEARTH_M { 0 } else { hearth_power(q) / 30 * (HEARTH_M.get() - d) / HEARTH_M.get() }
         }).sum();
         let fire_w = self.bodies[i].danger.heat as i64 * 3 / 10;
         // (`unshield`: a held child's heat from its carer's body, and what she gives it.)
@@ -3051,10 +3052,10 @@ pub const SHOVE_PAIN: i32 = 60;
 /// Reach (metres, the world's unit) for a contest's touch: a shove or a fist blow at arm's length
 /// (1 m, the nearest whole metre to 0.7–0.8 m), and a blow with a club or a spear thrust (2 m). The
 /// body walks in to exactly that distance before acting.
-pub const ARM_REACH: super::vital::Metres = super::vital::Metres(1);
-pub const WEAPON_REACH: super::vital::Metres = super::vital::Metres(2);
+pub const ARM_REACH: Metres = Metres(1);
+pub const WEAPON_REACH: Metres = Metres(2);
 /// The reach for a touch at a person under `aggr`: a weapon's if `armed`, else arm's reach.
-pub fn touch_reach(armed: bool) -> super::vital::Metres { if armed { WEAPON_REACH } else { ARM_REACH } }
+pub fn touch_reach(armed: bool) -> Metres { if armed { WEAPON_REACH } else { ARM_REACH } }
 pub const BLOW_PAIN: i32 = 220;
 pub const BLOW_WOUND: i32 = 300;
 /// A blow with a weapon to hand (a club or spear; WO23's armed rung): a predator's strike's pain,
@@ -3264,7 +3265,7 @@ pub const WADE_WET: i32 = 250;
 pub const DEADWOOD_G: i32 = 15_000;
 /// Note 07 (`kin2`): a child's new carer is found within this many metres; a carried child's
 /// reserves are fed up to `KID_FAT_FULL` scaled by its size; carers keep `KID_FEED_FLOOR`.
-pub const KIN_NEAR: i64 = 2_000;
+pub const KIN_NEAR: Metres = Metres(2_000);
 pub const KID_FAT_FULL: i64 = 250_000_000;
 pub const KID_FEED_FLOOR: i64 = 120_000_000;
 /// Note 10 (`floor2`): the floor a keeper keeps while feeding a child of 3 to 8 (J): half

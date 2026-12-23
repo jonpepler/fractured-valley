@@ -26,6 +26,7 @@
 
 use super::fixed::{along, bearing, dist};
 use super::sense::*;
+use super::units::{dist_s, FeltSecs};
 use crate::mind::{Action, Seeing, Sense};
 use crate::people::api::{tod_of, Light, SENSED_LIGHT};
 use crate::people::person::Person;
@@ -382,23 +383,25 @@ pub struct BridgeCfg { pub sched: Sched, pub chores: bool,
     pub stage2: bool }
 /// `huntcap`: an idle hunter's walk out to a herd ground and home again is at most this long (felt
 /// seconds: 3 hours, about 11–13 km).
-pub const HUNT_ROUND_S: i64 = 3 * 3600;
+pub const HUNT_ROUND_S: FeltSecs = FeltSecs(3 * 3600);
 /// `woodnear`: a full load of wood (g), as much as a body carries.
 pub const WOOD_LOAD_G: u32 = 10_000;
 /// `wood2`: a day of a hearth's burning (kg: 80 g a 4-minute tick), below which a tender makes a
 /// dedicated wood run; three days of it, at or above which nobody adds to the stack; and the reach
-/// of "near camp" (m) for a tender's wood run, used first. (Two days, or a day and a half, kept
+/// of "near camp" for a tender's wood run, used first (felt seconds, compared in the mind's map:
+/// 1 000 felt s is about 1.15–1.35 km at a walker's pace; the units audit, A2). (Two days, or a day and a half, kept
 /// hearths lit more but made tenders walk more than T3-base4: the second addendum.)
 pub const WOOD2_DAY_KG: i32 = 29;
 pub const WOOD2_RUN_KG: i32 = WOOD2_DAY_KG;
 pub const WOOD2_FULL_KG: i32 = 3 * WOOD2_DAY_KG;
-pub const WOOD2_NEAR: i64 = 1_000;
-/// `wood2`: dead wood is "passed" on the way home if going by it adds at most this much (m) to the
-/// way.
-pub const WOOD2_DETOUR: i64 = 250;
-/// Note 15 (`carry2`): the village's own store is the known store within this many metres of home
-/// in the mind's map (stores stand at the hut).
-pub const HOME_STORE: i64 = 2 * CELL;
+pub const WOOD2_NEAR: FeltSecs = FeltSecs(1_000);
+/// `wood2`: dead wood is "passed" on the way home if going by it adds at most this much to the way
+/// (felt seconds in the mind's map: about 290–340 m at a walker's pace; the units audit, A2).
+pub const WOOD2_DETOUR: FeltSecs = FeltSecs(250);
+/// Note 15 (`carry2`): the village's own store is the known store within this many felt seconds of
+/// home in the mind's map (two cells: about 550–650 m at a walker's pace; stores stand at the hut;
+/// the units audit, A2).
+pub const HOME_STORE: FeltSecs = FeltSecs(2 * CELL);
 /// Note 12 (`floor4`): how much more pressing (needs, 0..1000) the other need must be to turn a
 /// desperate walk under way.
 pub const COURSE_MARGIN: i32 = 150;
@@ -629,7 +632,7 @@ pub const HARM_RISE: i32 = 200;
 /// `fear`: a flame is believed a thing of its own (the kinds table's otherwise unused moving kind,
 /// `Kind::Fox`, whose concept no other link touches) only this close (felt seconds of walking:
 /// 20 minutes, about 1.4 km); further off it stays unnamed, as before.
-pub const FLAME_NEAR_S: u32 = 1_200;
+pub const FLAME_NEAR_S: FeltSecs = FeltSecs(1_200);
 /// `fearnull`: a sight is "recent" for this many coarse ticks (a day).
 pub const RECENT_TICKS: u32 = 360;
 /// `fear` modes (`BridgeCfg::fear`).
@@ -638,7 +641,7 @@ pub const FEAR_NULL: u8 = 2;
 /// `refused`: a refused walk isn't tried again for this long (felt seconds: 6 hours).
 pub const REFUSED_S: u64 = 6 * 3600;
 /// `onway`: a thing this close (felt seconds of walking) is within reach without a walk.
-pub const NEAR_S: u32 = 30;
+pub const NEAR_S: FeltSecs = FeltSecs(30);
 /// Note 09: what a walking act is for: the thing (its handle), or a walk's bearing; 0 for an act
 /// that isn't a walk.
 /// Note 12 (`floor4`): `walk_key`, with a walk's bearing rounded to 1/32 of a turn.
@@ -998,7 +1001,7 @@ pub fn take_in_with(v: &mut Villager, f: &Feed, touch: bool, shore5: bool, flame
         for o in &f.outcomes {
             let h = match *o { Outcome::Arrived(h) | Outcome::Ate { h, .. } | Outcome::Drank { h, .. } | Outcome::Washed(h) | Outcome::Got { h, .. } | Outcome::Fed { h, .. } => h, _ => continue };
             let at_lake = shore5 && matches!(*o, Outcome::Drank { .. } | Outcome::Washed(_));
-            if let Some(k) = m.find(h) { let kn = &m.known[k]; if kn.fixed && kn.kind != NO_KIND && !(at_lake && lakelike(&kn.look) && !(kn.view && kn.secs <= NEAR_S)) { m.me = (kn.x, kn.y); } }
+            if let Some(k) = m.find(h) { let kn = &m.known[k]; if kn.fixed && kn.kind != NO_KIND && !(at_lake && lakelike(&kn.look) && !(kn.view && FeltSecs(kn.secs as i64) <= NEAR_S)) { m.me = (kn.x, kn.y); } }
         }
     }
     let me = m.me;
@@ -1010,7 +1013,7 @@ pub fn take_in_with(v: &mut Villager, f: &Feed, touch: bool, shore5: bool, flame
         match e {
             Sensed::Appeared { h, at, look } => {
                 let (dx, dy) = offset(*at);
-                let kind = if flames && look.stuff == Stuff::Flame && at.secs <= FLAME_NEAR_S { flame_kind() } else { believe(look) };
+                let kind = if flames && look.stuff == Stuff::Flame && FeltSecs(at.secs as i64) <= FLAME_NEAR_S { flame_kind() } else { believe(look) };
                 let fx = fixed(look);
                 let k = match m.known.binary_search_by_key(h, |k| k.h) { Ok(k) => k, Err(k) => { m.known.insert(k, Known::new(*h, me.0 + dx, me.1 + dy, kind, fx)); k } };
                 let kn = &mut m.known[k];
@@ -1023,7 +1026,7 @@ pub fn take_in_with(v: &mut Villager, f: &Feed, touch: bool, shore5: bool, flame
             Sensed::Moved { h, at } => {
                 let Some(k) = m.find(*h) else { continue };
                 let kn = &mut m.known[k];
-                if flames && kn.kind == NO_KIND && kn.look.stuff == Stuff::Flame && at.secs <= FLAME_NEAR_S { kn.kind = flame_kind(); call(W_SEEN, &mut why); }
+                if flames && kn.kind == NO_KIND && kn.look.stuff == Stuff::Flame && FeltSecs(at.secs as i64) <= FLAME_NEAR_S { kn.kind = flame_kind(); call(W_SEEN, &mut why); }
                 if !kn.fixed {
                     let (dx, dy) = offset(*at);
                     kn.x = me.0 + dx; kn.y = me.1 + dy;
@@ -1151,6 +1154,9 @@ fn write_scene(v: &mut Villager, f: &Feed, heard: Vec<Utterance>, touched: &[Han
     let want = ((-b.skin_w - 40) * 5).clamp(0, 1000) + ((36_500 - b.core_mc) / 2).max(0);
     let want = want.min(1000);
     for _ in 0..steps.min(8) { m.cold += (want - m.cold) / 4; }
+    // (The units audit, A3: `COMPANY_R` is 3 cells of the people valley's 1 m grid, "with me"; in a
+    // wild mind's map a cell is about 290 m, so this is "company" within about 870 m. Kept as it
+    // was: a fix is a mode part of its own.)
     let cr = crate::people::rhythms::COMPANY_R;
     let company = m.known.iter().any(|k| k.view && k.look.stuff == Stuff::Skin && k.look.posture != Posture::Lying && pw::d2(cell(k.x), cell(k.y), me.0, me.1) <= cr * cr);
     if let Some(r) = s.rhythms.as_mut() {
@@ -1257,19 +1263,19 @@ fn pull(v: &mut Villager, act: Act, f: &Feed, harm3: bool) -> Act {
         // (An act already for a believed source of a need past the cap, within reach, stands.)
         let ok = |g: Handle| order.iter().any(|&j| pull_source_ok(v, j, f, g));
         if let Act::WalkTo(g) | Act::Drink(g) | Act::Eat(g) = act { if ok(g) { v.ext16.going = 0; return act; } }
-        let a = match k { 0 => Act::Drink(hd), 1 => Act::Eat(hd), _ => if d <= NEAR_S as i64 { act } else { Act::WalkTo(hd) } };
+        let a = match k { 0 => Act::Drink(hd), 1 => Act::Eat(hd), _ => if FeltSecs(d) <= NEAR_S { act } else { Act::WalkTo(hd) } };
         v.ext16.going = walk_key(a);
         return a;
     }
     // (c)
-    let still = match act { Act::Walk { secs, .. } => secs == 0, Act::WalkTo(g) => v.mental.find(g).is_none_or(|i| dist(v.mental.known[i].x - v.mental.me.0, v.mental.known[i].y - v.mental.me.1) <= NEAR_S as i64), Act::Eat(g) | Act::Drink(g) => v.ext16.tried.iter().any(|t| t.0 == g.0), _ => true };
+    let still = match act { Act::Walk { secs, .. } => secs == 0, Act::WalkTo(g) => v.mental.find(g).is_none_or(|i| dist_s(v.mental.known[i].x - v.mental.me.0, v.mental.known[i].y - v.mental.me.1) <= NEAR_S), Act::Eat(g) | Act::Drink(g) => v.ext16.tried.iter().any(|t| t.0 == g.0), _ => true };
     // (Not for hunger: with nothing known in reach, a starving body rests.)
     let next = order.iter().copied().find(|&k| k != 1);
     // (`harm3`: a search under way for that need holds until it sees a source of it; only a drink
     // or meal in reach goes first (a flight, strike or brace already has).)
     let held = harm3 && next.is_some_and(|k| v.ext16.search.is_some_and(|x| x.need as usize == k) && !sees_source(v, k));
     if held {
-        let in_reach = match act { Act::Eat(g) | Act::Drink(g) => !v.ext16.tried.iter().any(|t| t.0 == g.0) && v.mental.find(g).is_some_and(|i| v.mental.known[i].view && v.mental.known[i].secs <= NEAR_S), _ => false };
+        let in_reach = match act { Act::Eat(g) | Act::Drink(g) => !v.ext16.tried.iter().any(|t| t.0 == g.0) && v.mental.find(g).is_some_and(|i| v.mental.known[i].view && FeltSecs(v.mental.known[i].secs as i64) <= NEAR_S), _ => false };
         if in_reach { v.pm[PM_ATE] += 1; v.ext16.going = 0; return act; }
         if !still { v.pm[PM_HELD] += 1; }
     } else if !still { v.ext16.going = 0; return act; }
@@ -1877,7 +1883,7 @@ fn hold_course(v: &Villager, act: Act, f: &Feed, five: bool, nearer: bool) -> Ac
     if let Act::Walk { secs: 0, .. } = x.going { return act; }
     let ended = f.outcomes.iter().any(|o| match *o { Outcome::Arrived(g) | Outcome::Ate { h: g, .. } | Outcome::Drank { h: g, .. } | Outcome::Failed(g) | Outcome::Refused(g) => g.0 == gk || g.0 == 0, _ => false });
     if ended { return act; }
-    if let Act::WalkTo(h) | Act::Eat(h) | Act::Drink(h) = act { if m.find(h).is_some_and(|k| m.known[k].view && m.known[k].secs <= NEAR_S) { return act; } }
+    if let Act::WalkTo(h) | Act::Eat(h) | Act::Drink(h) = act { if m.find(h).is_some_and(|k| m.known[k].view && FeltSecs(m.known[k].secs as i64) <= NEAR_S) { return act; } }
     if five && matches!(x.going, Act::Walk { .. }) && matches!(act, Act::WalkTo(_) | Act::Eat(_) | Act::Drink(_)) { return act; }
     let to_water = match x.going { Act::WalkTo(g) | Act::Eat(g) | Act::Drink(g) => m.find(g).is_some_and(|k| m.known[k].look.stuff == Stuff::Water || m.known[k].kind == Kind::Water.k()), _ => false };
     if nearer && nearer_same(v, act) { return act; }
@@ -1902,7 +1908,7 @@ fn on_way(v: &Villager, act: Act, f: &Feed, nearer: bool) -> Act {
     let ended = f.outcomes.iter().any(|o| match *o { Outcome::Arrived(g) | Outcome::Ate { h: g, .. } | Outcome::Drank { h: g, .. } | Outcome::Failed(g) | Outcome::Refused(g) => g.0 == gk || g.0 == 0, _ => false });
     if ended { return act; }
     let m = &v.mental;
-    let near = m.find(h).is_some_and(|k| m.known[k].view && m.known[k].secs <= NEAR_S);
+    let near = m.find(h).is_some_and(|k| m.known[k].view && FeltSecs(m.known[k].secs as i64) <= NEAR_S);
     if near { return act; }
     let to_water = match x.going { Act::WalkTo(g) | Act::Eat(g) | Act::Drink(g) => m.find(g).is_some_and(|k| m.known[k].look.stuff == Stuff::Water || m.known[k].kind == Kind::Water.k()), _ => false };
     if matches!(act, Act::Drink(_)) && m.needs[0] > m.needs[1] && !to_water { return act; }
@@ -1967,7 +1973,7 @@ fn tend_home(v: &mut Villager, act: Act, f: &Feed, yield5: bool, near: bool, woo
     if (f.light.level as i32) < DAYLIGHT || stack >= if wood2 { WOOD2_FULL_KG } else { HEARTH_GOAL } { return act; }
     let bare = &v.ext3.bare;
     let ok = |k: &Known| bare.binary_search_by_key(&k.h, |x| x.0).map_or(true, |q| day >= bare[q].1 + 3);
-    let wood = |k: &&Known| k.fixed && k.look.stuff == Stuff::Wood && k.look.size >= 4 && dist(k.x - home.0, k.y - home.1) <= STORE_REACH;
+    let wood = |k: &&Known| k.fixed && k.look.stuff == Stuff::Wood && k.look.size >= 4 && dist_s(k.x - home.0, k.y - home.1) <= STORE_REACH;
     // (`wood2`: wood in reach is taken while the stack is under a day's burning, or on the way home;
     // otherwise it would turn a walk elsewhere into a walk home.)
     let take = !wood2 || stack < WOOD2_RUN_KG || homeward(m, act);
@@ -1991,7 +1997,7 @@ fn tend_home(v: &mut Villager, act: Act, f: &Feed, yield5: bool, near: bool, woo
     // (`woodnear`: the stand with the shortest way there and home.)
     let cost = |k: &Known| if near { dist(k.x - me.0, k.y - me.1) + dist(k.x - home.0, k.y - home.1) } else { dist(k.x - me.0, k.y - me.1) };
     // (`wood2`: near camp first.)
-    let pick = |r: i64| m.known.iter().filter(wood).filter(|k| ok(k) && dist(k.x - home.0, k.y - home.1) <= r).min_by_key(|k| (cost(k), k.h)).map(|k| k.h);
+    let pick = |r: FeltSecs| m.known.iter().filter(wood).filter(|k| ok(k) && dist_s(k.x - home.0, k.y - home.1) <= r).min_by_key(|k| (cost(k), k.h)).map(|k| k.h);
     let got = if wood2 { pick(WOOD2_NEAR).or_else(|| pick(STORE_REACH)) } else { pick(STORE_REACH) };
     if let Some(h) = got {
         m.stats.chores += 1;
@@ -2050,7 +2056,7 @@ fn wood_home(v: &mut Villager, act: Act, f: &Feed, wood3: bool) -> Act {
     if !homeward || pressing || stack >= WOOD2_FULL_KG || (f.light.level as i32) < DAYLIGHT || from_home <= 2 * CELL { return act; }
     if !wood3 && (f.body.water_ml > 0 || f.body.meat_kj > 0 || f.body.nuts_kj > 0) { return act; }
     let detour = |k: &Known| dist(k.x - me.0, k.y - me.1) + dist(k.x - home.0, k.y - home.1) - from_home;
-    if let Some(k) = m.known.iter().filter(stand).filter(|k| detour(k) <= WOOD2_DETOUR).min_by_key(|k| (detour(k), k.h)) { m.stats.chores += 1; return Act::PickUp(k.h); }
+    if let Some(k) = m.known.iter().filter(stand).filter(|k| FeltSecs(detour(k)) <= WOOD2_DETOUR).min_by_key(|k| (detour(k), k.h)) { m.stats.chores += 1; return Act::PickUp(k.h); }
     act
 }
 
@@ -2088,7 +2094,7 @@ fn store_food7(v: &mut Villager, act: Act, f: &Feed, two: bool, three: bool, fou
         // mouthful home as soon as the mind's next think came.)
         if two && (f.body.nuts_kj as i32) < if four { STORE4_LOAD_KJ } else { NUT_LOAD_KJ } && (f.light.level as i32) >= DAYLIGHT {
             let home = (ORIGIN * CELL, ORIGIN * CELL);
-            if let Some(k) = m.known.iter().filter(|k| k.view && (k.secs as i64) <= 20 && k.fixed && k.look.stuff == Stuff::Leaf && k.look.size == 3 && k.look.fruit.is_some_and(|x| x > 0) && (dist(k.x - home.0, k.y - home.1) <= STORE_REACH || told_of(k.h))).min_by_key(|k| (k.secs, k.h)) {
+            if let Some(k) = m.known.iter().filter(|k| k.view && (k.secs as i64) <= 20 && k.fixed && k.look.stuff == Stuff::Leaf && k.look.size == 3 && k.look.fruit.is_some_and(|x| x > 0) && (dist_s(k.x - home.0, k.y - home.1) <= STORE_REACH || told_of(k.h))).min_by_key(|k| (k.secs, k.h)) {
                 m.stats.chores += 1;
                 return Act::PickUp(k.h);
             }
@@ -2104,7 +2110,7 @@ fn store_food7(v: &mut Villager, act: Act, f: &Feed, two: bool, three: bool, fou
     if m.known.iter().filter(larder).any(|k| k.look.fruit.is_some_and(|x| x as i32 + if two { k.look.water.unwrap_or(0) as i32 } else { 0 } >= goal)) { return act; }
     // (Nut trees within reach of home only: a day's gathering, and home by night.)
     let home = (ORIGIN * CELL, ORIGIN * CELL);
-    let tree = |k: &&Known| k.fixed && k.look.stuff == Stuff::Leaf && k.look.size == 3 && (dist(k.x - home.0, k.y - home.1) <= STORE_REACH || told_of(k.h));
+    let tree = |k: &&Known| k.fixed && k.look.stuff == Stuff::Leaf && k.look.size == 3 && (dist_s(k.x - home.0, k.y - home.1) <= STORE_REACH || told_of(k.h));
     if let Some(k) = m.known.iter().filter(|k| k.view && k.look.fruit.is_some_and(|x| x > 0)).filter(tree).min_by_key(|k| (k.secs, k.h)) {
         m.stats.chores += 1;
         return if (k.secs as i64) <= 20 { Act::PickUp(k.h) } else { Act::WalkTo(k.h) };
@@ -2140,7 +2146,7 @@ fn store_food7(v: &mut Villager, act: Act, f: &Feed, two: bool, three: bool, fou
 /// `winter`: the store aims at this many units of the larder's look (1.5 MJ each: 9 GJ), and
 /// uses nut trees within this many felt seconds' walk of home (about 5 km).
 pub const STORE_GOAL: i32 = 6_000;
-pub const STORE_REACH: i64 = 4_000;
+pub const STORE_REACH: FeltSecs = FeltSecs(4_000);
 /// `store2`: a full load of nuts (kJ), as the world's `NUT_LOAD` (the bridge names no world module).
 pub const NUT_LOAD_KJ: i32 = 30_000;
 /// `store4`: a storer's load, as the world's `STORE4_LOAD`.
@@ -2233,7 +2239,7 @@ fn carry_water(v: &mut Villager, act: Act, f: &Feed, yield5: bool, carry2: bool,
 /// (`made1`: or one I remember as a store, `made`.)
 fn home_store(m: &Mental, made: &[Handle]) -> Option<usize> {
     let home = (ORIGIN * CELL, ORIGIN * CELL);
-    m.known.iter().enumerate().filter(|(_, k)| storelike(k, made) && dist(k.x - home.0, k.y - home.1) <= HOME_STORE)
+    m.known.iter().enumerate().filter(|(_, k)| storelike(k, made) && dist_s(k.x - home.0, k.y - home.1) <= HOME_STORE)
         .min_by_key(|(_, k)| (dist(k.x - home.0, k.y - home.1), k.h)).map(|(j, _)| j)
 }
 
@@ -2265,12 +2271,12 @@ fn hunt_practice(v: &mut Villager, act: Act, f: &Feed, two: bool, three: bool, y
     if let Some(k) = m.known.iter().filter(|k| k.view && k.look.stuff == Stuff::Meat && k.look.fruit.is_some_and(|x| x > 0)).min_by_key(|k| (k.secs, k.h)) { m.stats.chores += 1; return if (k.secs as i64) <= 20 { Act::PickUp(k.h) } else { Act::WalkTo(k.h) }; }
     let herd = |k: &&Known| k.look.stuff == Stuff::Fur && !k.look.fangs;
     // A herd close enough to stalk: go for it. Farther off, it can't be run down: walk towards it.
-    if let Some(k) = m.known.iter().filter(|k| k.view && (k.secs as i64) <= STALK_SECS).filter(herd).min_by_key(|k| (k.secs, k.h)) { m.stats.chores += 1; return Act::Strike(k.h); }
+    if let Some(k) = m.known.iter().filter(|k| k.view && FeltSecs(k.secs as i64) <= STALK_SECS).filter(herd).min_by_key(|k| (k.secs, k.h)) { m.stats.chores += 1; return Act::Strike(k.h); }
     if act != Act::Stay { return act; }
     let me = m.me;
     // (`huntcap`: only ground whose round trip from home is within `HUNT_ROUND_S`.)
     let home = (ORIGIN * CELL, ORIGIN * CELL);
-    let within = |p: (i64, i64)| !cap || 2 * dist(p.0 - home.0, p.1 - home.1) <= HUNT_ROUND_S;
+    let within = |p: (i64, i64)| !cap || dist_s(p.0 - home.0, p.1 - home.1).mul_div(2, 1) <= HUNT_ROUND_S;
     let to = if let Some(k) = m.known.iter().filter(|k| k.view).filter(herd).filter(|k| within((k.x, k.y))).min_by_key(|k| (k.secs, k.h)) { (k.x, k.y) } else if four {
         // (`hunters4`: in the morning, today's ground, and there wait; in the afternoon, rest.)
         if !light_of(f).east { return act; }
@@ -2297,7 +2303,7 @@ fn hunt_practice(v: &mut Villager, act: Act, f: &Feed, two: bool, three: bool, y
 /// `hunters`: a hunter leaves the hunt for water at this felt thirst, and goes for a herd only
 /// within this many felt seconds' walk (about 600 m): a herd farther off can't be run down.
 pub const HUNT_THIRST: i32 = 600;
-pub const STALK_SECS: i64 = 500;
+pub const STALK_SECS: FeltSecs = FeltSecs(500);
 
 /// A wanderer's round (hand-written travel): after some days at a camp, set off by day for the
 /// next one, keeping to the mind's own choices only to eat, drink, flee or sleep on the way.

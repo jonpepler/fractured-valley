@@ -285,7 +285,7 @@ fn decision24_distance_rules_fire_just_inside_their_metres_and_not_beyond() {
     use fv_mind_lab::wild::vital::{by_hearth, Metres, FAR_M, HEARTH_NEAR_M, NEAR_M, NOTICE_M};
     use fv_mind_lab::wild::world::{World, REACH};
     // Positions are in metres (reach 25 m), and so are the ranges: rounds 1–6 read them as mm.
-    assert_eq!(REACH, 25);
+    assert_eq!(REACH.get(), 25);
     assert_eq!((NEAR_M, NOTICE_M, FAR_M, HEARTH_NEAR_M), (Metres(15), Metres(100), Metres(1_000), Metres(10)));
     let mut s = Sim::build(&Spec::new(&format!("{}+ill24+accid24", r12()), 3, 1));
     let w = &mut s.w;

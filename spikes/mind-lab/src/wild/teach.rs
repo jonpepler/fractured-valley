@@ -27,6 +27,7 @@
 
 use super::bridge::{cell, BridgeCfg, Known, NutNews, Villager, CELL, JOB_HUNTER, NO_KIND, ORIGIN, STORE_REACH, TOLD_DAYS};
 use super::fixed::dist;
+use super::units::{dist_s, FeltSecs};
 use super::forage::{self, find_known, today};
 use super::sense::*;
 use crate::people::talk::{band_dir, FoodTell, PlaceTell, Say};
@@ -45,16 +46,18 @@ pub const G_FOUNDED: u8 = 0;
 pub const G_SEEN: u8 = 1;
 pub const G_TOLD: u8 = 2;
 /// `nuttell`: a leafy tree within this many felt seconds of home is one of my village's nut trees
-/// (`store3`'s 5 km, in felt seconds).
-pub const NUT_REACH: i64 = STORE_REACH * 5 / 4;
+/// (`store3`'s 5 km, in felt seconds). (The units audit, A1: `STORE_REACH` is already the 5 km in
+/// felt seconds, so this is about 6.25 km; it looks as if the 5 000 m of `sim::STORE3_TREES_M` was
+/// carried over as felt seconds. Kept as it was: a fix is a mode part of its own.)
+pub const NUT_REACH: FeltSecs = STORE_REACH.mul_div(5, 4);
 /// At the hut: within this many felt seconds of home.
-pub const HOME_S: i64 = CELL;
+pub const HOME_S: FeltSecs = FeltSecs(CELL);
 /// One telling in this many felt seconds, at most.
 pub const TELL_GAP_S: u64 = 600;
 /// Tellings given, kept (so the same news isn't told twice to one person).
 pub const GIVEN_MAX: usize = 64;
 /// `herdtell`: a herd seen this close (felt seconds) to a ground I hold is at that ground.
-pub const GROUND_NEAR: i64 = 8 * CELL;
+pub const GROUND_NEAR: FeltSecs = FeltSecs(8 * CELL);
 /// `teach`: a child is told from this felt age (days).
 pub const TEACH_FROM: i32 = 3 * 365;
 /// Measures (`MentalExt11::ev`, drained by the run each tick; never read by a mind): nut news told,
@@ -80,7 +83,7 @@ pub const T_NAMES: [&str; NT] = ["nut told", "nut heard", "nut ungrounded", "nut
     "ground ungrounded", "ground seen", "taught", "taught heard"];
 
 fn home() -> (i64, i64) { (ORIGIN * CELL, ORIGIN * CELL) }
-fn at_home(v: &Villager) -> bool { let (h, me) = (home(), v.mental.me); dist(me.0 - h.0, me.1 - h.1) <= HOME_S }
+fn at_home(v: &Villager) -> bool { let (h, me) = (home(), v.mental.me); dist_s(me.0 - h.0, me.1 - h.1) <= HOME_S }
 
 /// Take in one feed (after `forage::sense`): my own nut sightings, herds seen, what was asked of me
 /// or told me, and told trees checked where they were said to be.
@@ -95,7 +98,7 @@ pub fn sense(v: &mut Villager, f: &Feed, cfg: &BridgeCfg) {
             if look.stuff != Stuff::Leaf || look.size != 3 { continue; }
             let Some(k) = find_known(v, h.0) else { continue };
             let kn = &v.mental.known[k];
-            if !kn.fixed || dist(kn.x - h0.0, kn.y - h0.1) > NUT_REACH { continue; }
+            if !kn.fixed || dist_s(kn.x - h0.0, kn.y - h0.1) > NUT_REACH { continue; }
             let (x, y) = (kn.x, kn.y);
             let x11 = &mut v.ext11;
             let n = NutNews { h: h.0, nuts: fr, day, x, y, src: NUT_OWN };
@@ -150,7 +153,7 @@ pub fn sense(v: &mut Villager, f: &Feed, cfg: &BridgeCfg) {
     if cfg.herdtell && v.mental.ext.job == JOB_HUNTER && v.ext2.grounds.len() < 2 {
         // A herd seen away from my grounds: a ground (learned).
         let seen = v.mental.known.iter().filter(|k| k.view && k.look.stuff == Stuff::Fur && !k.look.fangs).min_by_key(|k| (k.secs, k.h)).map(|k| (k.x, k.y));
-        if let Some(at) = seen { if !v.ext2.grounds.iter().any(|g| dist(g.0 - at.0, g.1 - at.1) <= GROUND_NEAR) { v.ext2.grounds.push(at); v.ext11.gsrc.push(G_SEEN); v.ext11.ev[T_G_SEEN] += 1; } }
+        if let Some(at) = seen { if !v.ext2.grounds.iter().any(|g| dist_s(g.0 - at.0, g.1 - at.1) <= GROUND_NEAR) { v.ext2.grounds.push(at); v.ext11.gsrc.push(G_SEEN); v.ext11.ev[T_G_SEEN] += 1; } }
     }
 }
 
@@ -172,7 +175,7 @@ fn hear_ground(v: &mut Villager, t: &PlaceTell) {
     if v.mental.ext.job != JOB_HUNTER || v.ext2.grounds.len() >= 2 { return; }
     let Some((x, y, _)) = forage::ground(v, 0, &t.refs) else { v.ext11.ev[T_G_UNGROUNDED] += 1; return };
     v.ext11.ev[T_G_HEARD] += 1;
-    if v.ext2.grounds.iter().any(|g| dist(g.0 - x, g.1 - y) <= GROUND_NEAR) { return; }
+    if v.ext2.grounds.iter().any(|g| dist_s(g.0 - x, g.1 - y) <= GROUND_NEAR) { return; }
     v.ext2.grounds.push((x, y)); v.ext11.gsrc.push(G_TOLD);
 }
 

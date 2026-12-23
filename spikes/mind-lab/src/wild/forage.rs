@@ -44,6 +44,7 @@
 
 use super::bridge::{cell, Known, MentalExt10, Patch, Villager, CELL, DAYLIGHT, HUNT_THIRST, JOB_CHILD, NO_KIND, ORIGIN};
 use super::fixed::{bearing, dist};
+use super::units::{dist_s, FeltSecs};
 use super::sense::*;
 use crate::people::talk::{band_dir, FoodTell, Say, BANDS, DIRS};
 use crate::people::world::Kind;
@@ -64,8 +65,8 @@ pub const LENS: usize = 16;
 pub const OVERHEAD_S: i64 = 600;
 /// A forage walk goes at most this far (felt seconds: 2 hours out, about 8 km), or 3 hours when
 /// hunger is desperate.
-pub const FORAGE_MAX_S: i64 = 2 * 3600;
-pub const FORAGE_MAX_DESPERATE_S: i64 = 3 * 3600;
+pub const FORAGE_MAX_S: FeltSecs = FeltSecs(2 * 3600);
+pub const FORAGE_MAX_DESPERATE_S: FeltSecs = FeltSecs(3 * 3600);
 /// Expected food counts for at most this much (kJ: a large meal).
 pub const E_CAP: i32 = 6_000;
 /// The guess for a leafy plant with nothing better to go on (kJ).
@@ -89,7 +90,7 @@ pub const TELL_MIN: i32 = 500;
 /// Landmarks used to describe a place: within this many cells of it.
 pub const REF_CELLS: i32 = 25;
 /// A plant is "by water" if water I know is within this many felt seconds of it.
-pub const WET_S: i64 = 2 * CELL;
+pub const WET_S: FeltSecs = FeltSecs(2 * CELL);
 
 /// `forage2`, `forage3`: what a second of walking costs the body (W), as the mind takes it: a
 /// belief, hand-copied from the body model's adult walking burn (`world::WALK_BURN_W`; a test
@@ -163,7 +164,7 @@ fn water_spots(v: &Villager) -> Vec<(i64, i64)> {
 fn class_of(k: &Known, wet: &[(i64, i64)]) -> u8 {
     let c = look_class(k);
     if c == 0 { return 0; }
-    let by = wet.iter().any(|w| dist(w.0 - k.x, w.1 - k.y) <= WET_S);
+    let by = wet.iter().any(|w| dist_s(w.0 - k.x, w.1 - k.y) <= WET_S);
     c * 2 - 1 + by as u8
 }
 
@@ -507,7 +508,7 @@ fn best(v: &Villager, guesses: bool, net: u8) -> Option<Cand> {
     let consider = |e: i32, r: u8, h: u64, at: (i64, i64), top: &mut Option<Cand>| {
         if e <= 0 { return; }
         let d = dist(at.0 - me.0, at.1 - me.1);
-        if d <= CELL / 2 || d > reach { return; }
+        if d <= CELL / 2 || FeltSecs(d) > reach { return; }
         let val = if net != NET_OFF {
             // (Home is where my map begins.)
             let back = if net == NET_BACK { d } else { dist(at.0 - ORIGIN * CELL, at.1 - ORIGIN * CELL) };

@@ -396,12 +396,13 @@ fn r_is_its_parts() { assert!(R.ends_with(R_PARTS) && R.starts_with("once+sight+
 fn minds_read_only_the_interface() {
     // The mind side names no world module: only `sense` (and the people layer it feeds).
     let src = include_str!("../src/wild/bridge.rs");
-    for bad in ["super::world", "super::terrain", "super::feed", "super::sim", "wild::world", "wild::terrain", "World as Truth"] {
+    // (The units audit: nor does it name `Metres`, the world's unit; its map is in `FeltSecs`.)
+    for bad in ["super::world", "super::terrain", "super::feed", "super::sim", "wild::world", "wild::terrain", "World as Truth", "Metres"] {
         assert!(!src.contains(bad), "the bridge reads {bad}");
     }
     // (`forage1`'s layer, on the mind side, likewise.)
     let src = include_str!("../src/wild/forage.rs");
-    for bad in ["super::world", "super::terrain", "super::feed", "super::sim", "wild::world", "wild::terrain", "World as Truth"] {
+    for bad in ["super::world", "super::terrain", "super::feed", "super::sim", "wild::world", "wild::terrain", "World as Truth", "Metres"] {
         assert!(!src.contains(bad), "the forage layer reads {bad}");
     }
     // Handles can't be read from outside the crate's interface (a private field).
@@ -1302,7 +1303,7 @@ fn a_child_walked_to_the_village_water_is_let_go_by_it() {
             if was_back && !w.x9.back[kid] { let b = &w.bodies[kid]; let_go = Some((((qx - b.x) as f64).hypot((qy - b.y) as f64)) as i64); break; }
         }
         let d = let_go.expect("walked back and let go within a day");
-        if by { assert!(d <= WATER_STAND, "{mode}: let go {d} m from the water"); } else { assert!(d > WATER_STAND, "{mode}: let go {d} m from the water"); }
+        if by { assert!(d <= WATER_STAND.get(), "{mode}: let go {d} m from the water"); } else { assert!(d > WATER_STAND.get(), "{mode}: let go {d} m from the water"); }
         assert_eq!(s.w.gaps().0, 0, "the energy books");
     }
 }
@@ -1361,16 +1362,16 @@ fn small_children_stay_by_an_adult_who_feeds_them() {
                 kids += 1;
                 let hut = &w.places[w.huts[b.village as usize].0];
                 let dd = |x: i32, y: i32| (((x - b.x) as f64).hypot((y - b.y) as f64)) as i64;
-                let near_home = |j: usize| !home || (((w.bodies[j].x - hut.x) as f64).hypot((w.bodies[j].y - hut.y) as f64)) as i64 <= KEEP_HOME;
+                let near_home = |j: usize| !home || (((w.bodies[j].x - hut.x) as f64).hypot((w.bodies[j].y - hut.y) as f64)) as i64 <= KEEP_HOME.get();
                 let d = (0..w.bodies.len()).filter(|&j| w.bodies[j].alive && !w.bodies[j].wanderer && w.bodies[j].village == b.village && w.adult(j) && near_home(j))
                     .map(|j| dd(w.bodies[j].x, w.bodies[j].y)).min().unwrap_or(i64::MAX);
                 // (R7D: a child whose keeper went beyond `KEEP_HOME` is walked home, so it is never
                 // farther from home than a keeper may be, and a little more.)
-                worst = worst.max(if home { if dd(hut.x, hut.y) <= KEEP_HOME + CHILD_RANGE { 0 } else { d.min(dd(hut.x, hut.y)) } } else { d });
+                worst = worst.max(if home { if dd(hut.x, hut.y) <= KEEP_HOME.get() + CHILD_RANGE.get() { 0 } else { d.min(dd(hut.x, hut.y)) } } else { d });
             }
         }
         assert!(kids > 100, "children of 3 to 8 seen {kids} times");
-        assert!(worst <= CHILD_RANGE + 600, "{mode}: a child of 3 to 8 was {worst} m from its anchors");
+        assert!(worst <= CHILD_RANGE.get() + 600, "{mode}: a child of 3 to 8 was {worst} m from its anchors");
         assert_eq!(s.w.birth_gap(), (0, 0), "keepers' books");
         assert_eq!(s.w.gaps().0, 0, "the energy books");
     }
@@ -1512,8 +1513,8 @@ fn small_children_walk_slower_and_stay_close() {
         }
     }
     assert!(kids > 100, "children of 3 to 8 seen {kids} times");
-    assert!(worst <= CHILD_RANGE + 600, "a child of 3 to 8 was {worst} m from home and carer");
-    assert!(s.w.x9.back_ticks > 0 || worst <= CHILD_RANGE, "children were brought back");
+    assert!(worst <= CHILD_RANGE.get() + 600, "a child of 3 to 8 was {worst} m from home and carer");
+    assert!(s.w.x9.back_ticks > 0 || worst <= CHILD_RANGE.get(), "children were brought back");
 }
 
 #[test]
@@ -1672,8 +1673,8 @@ fn a_turned_back_child_is_told_and_a_thirsty_one_brought_to_water() {
             break;
         }
         let d = let_go.expect("walked home and let go");
-        if r9 { assert!(told > 0 && s.w.x11.turned > 0, "told it was turned back"); assert!(d <= WATER_STAND + 30, "let go {d} m from the hut"); }
-        else { assert!(d > WATER_STAND + 30, "R8B: let go {d} m from the hut"); }
+        if r9 { assert!(told > 0 && s.w.x11.turned > 0, "told it was turned back"); assert!(d <= WATER_STAND.get() + 30, "let go {d} m from the hut"); }
+        else { assert!(d > WATER_STAND.get() + 30, "R8B: let go {d} m from the hut"); }
         assert_eq!(s.w.gaps(), (0, 0), "the books");
         if !r9 { continue; }
         // Very thirsty, 2 km out: brought to water, and drinks.
@@ -1702,7 +1703,7 @@ fn a_turned_back_child_is_told_and_a_thirsty_one_brought_to_water() {
             s.step(1, &o);
             let b = &s.w.bodies[old];
             back |= s.w.x9.back[old];
-            if back && !s.w.x9.back[old] { let d = (((ox - b.x) as f64).hypot((oy - b.y) as f64)) as i64; assert!(d <= CHILD_RANGE + 30, "let go {d} m out"); done = true; break; }
+            if back && !s.w.x9.back[old] { let d = (((ox - b.x) as f64).hypot((oy - b.y) as f64)) as i64; assert!(d <= CHILD_RANGE.get() + 30, "let go {d} m out"); done = true; break; }
         }
         assert!(done && s.w.x11.older > 0, "walked home");
         assert_eq!(s.w.gaps(), (0, 0), "the books");
@@ -2630,7 +2631,7 @@ fn followup_minds_know_places_only_by_telling_showing_and_learning() {
     for i in 0..3 {
         let o0 = { let q = &w.places[w.huts[w.bodies[i].village as usize].0]; (q.x, q.y) };
         let walk: Vec<usize> = (0..w.huts.len()).filter(|&v| v != w.bodies[i].village as usize).flat_map(|v| { let q = &w.places[w.huts[v].0]; fv_mind_lab::wild::sim::founding_walk(w, 3, i, o0, (q.x, q.y)) }).map(|x| x.0).collect();
-        for q in walk { let p = &w.places[q]; let near = (0..w.huts.len()).any(|v| { let h = &w.places[w.huts[v].0]; fv_mind_lab::wild::world::to_segment(p.x, p.y, o0.0, o0.1, h.x, h.y) <= fv_mind_lab::wild::sim::WALK_SEE_M || fv_mind_lab::wild::fixed::dist((p.x - h.x) as i64, (p.y - h.y) as i64) <= fv_mind_lab::wild::sim::VISIT_M }); assert!(near, "a founding-walk place off the walk"); }
+        for q in walk { let p = &w.places[q]; let near = (0..w.huts.len()).any(|v| { let h = &w.places[w.huts[v].0]; fv_mind_lab::wild::world::to_segment(p.x, p.y, o0.0, o0.1, h.x, h.y) <= fv_mind_lab::wild::sim::WALK_SEE_M.get() || fv_mind_lab::wild::fixed::dist((p.x - h.x) as i64, (p.y - h.y) as i64) <= fv_mind_lab::wild::sim::VISIT_M.get() }); assert!(near, "a founding-walk place off the walk"); }
     }
 }
 
@@ -2779,7 +2780,7 @@ fn store7_store_recruits_only_adults_whose_own_stock_needs_nothing() {
     use fv_mind_lab::wild::world::{What, DAY_S};
     let home_store = |known: &[Known]| -> Option<Option<u16>> {
         let home = (ORIGIN * CELL, ORIGIN * CELL);
-        known.iter().filter(|k| k.fixed && k.look.stuff == Stuff::Water && k.look.size == 0 && dist(k.x - home.0, k.y - home.1) <= HOME_STORE)
+        known.iter().filter(|k| k.fixed && k.look.stuff == Stuff::Water && k.look.size == 0 && dist(k.x - home.0, k.y - home.1) <= HOME_STORE.get())
             .min_by_key(|k| (dist(k.x - home.0, k.y - home.1), k.h)).map(|k| k.look.water)
     };
     let mut gathered = vec![];
@@ -2853,7 +2854,7 @@ fn made1_a_drained_store_stays_known_and_is_refilled() {
     use fv_mind_lab::wild::sense::{Handle, Stuff};
     use fv_mind_lab::wild::world::{What, DAY_S};
     let home = (ORIGIN * CELL, ORIGIN * CELL);
-    let near = |k: &Known| dist(k.x - home.0, k.y - home.1) <= HOME_STORE;
+    let near = |k: &Known| dist(k.x - home.0, k.y - home.1) <= HOME_STORE.get();
     let knows_store = |known: &[Known], made: &[Handle]| known.iter().any(|k| k.fixed && near(k) && ((k.look.stuff == Stuff::Water && k.look.size == 0) || made.binary_search(&k.h).is_ok()));
     let mut poured_free = vec![];
     for (mode, on) in [("T3-base8", false), ("T3-base9", true)] {
@@ -3516,13 +3517,13 @@ fn near3_a_small_child_is_kept_within_100_m_of_an_adult() {
             let d = (0..w.bodies.len()).filter(|&j| j != i && w.bodies[j].alive && !w.bodies[j].wanderer && w.bodies[j].village == b.village && w.adult(j))
                 .map(|j| fv_mind_lab::wild::fixed::dist((w.bodies[j].x - b.x) as i64, (w.bodies[j].y - b.y) as i64)).min().unwrap_or(0);
             worst = worst.max(d);
-            if d > NEAR3_M { away += 1; if prev[i] > NEAR3_M { assert!(matches!(b.act, Act::WalkTo(_) | Act::Eat(_) | Act::Drink(_)), "a child {d} m from every adult is walked back: {:?}", b.act); } }
+            if d > NEAR3_M.get() { away += 1; if prev[i] > NEAR3_M.get() { assert!(matches!(b.act, Act::WalkTo(_) | Act::Eat(_) | Act::Drink(_)), "a child {d} m from every adult is walked back: {:?}", b.act); } }
             prev[i] = d;
         }
     }
     assert!(kids > 0, "children of 3 to 5 in the small world");
-    assert!(worst < fv_mind_lab::wild::world::CHILD_RANGE / 2, "never far from an adult: {worst} m ({away} of {kids} ticks beyond {NEAR3_M} m)");
-    println!("near3: {away} of {kids} child-ticks beyond {NEAR3_M} m, the farthest {worst} m");
+    assert!(worst < fv_mind_lab::wild::world::CHILD_RANGE.get() / 2, "never far from an adult: {worst} m ({away} of {kids} ticks beyond {} m)", NEAR3_M.get());
+    println!("near3: {away} of {kids} child-ticks beyond {} m, the farthest {worst} m", NEAR3_M.get());
 }
 /// WO29 (`maphold`, `Config::map_hold`): map corrections without the flip-flop. Hashed when on;
 /// T3-base14 (T3-base13t + maphold) pinned. Entries are found by name, as others keep adding them.

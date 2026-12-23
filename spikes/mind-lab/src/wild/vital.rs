@@ -336,11 +336,10 @@ pub const DIARRHOEA_ML: i64 = 1_000;
 /// The share of a village (per mille) who notice a case and link it to its route (the sick one
 /// always does). A stand-in for who saw it, was told, or reasoned to it (22.11).
 pub const NOTICE_PM: i64 = 300;
-/// A distance in metres, the unit of the world's positions. Decision 24's ranges are `Metres`, and
-/// `within` is the only way to test one: the type has no arithmetic, so a range cannot be scaled
-/// by mistake (the 15 km contact range of rounds 1–6 was `NEAR_M * 1000` on metre positions).
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-pub struct Metres(pub i64);
+/// A distance in metres, the unit of the world's positions (`units::Metres`). Decision 24's ranges
+/// are `Metres`, tested with `within`: the type has no `*`, so a range cannot be scaled by mistake
+/// (the 15 km contact range of rounds 1–6 was `NEAR_M * 1000` on metre positions).
+pub use super::units::Metres;
 /// Are these two positions (metres) within `r` of each other (inclusive)?
 pub fn within(ax: i32, ay: i32, bx: i32, by: i32, r: Metres) -> bool { dist((ax - bx) as i64, (ay - by) as i64) <= r.0 }
 /// Contact: those within this distance of one who sheds, at the nightly reckoning, are exposed.
