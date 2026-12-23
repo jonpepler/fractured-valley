@@ -82,6 +82,11 @@
 //! takes its time down and up; the caption gives the centre of mass's drop,
 //! the resting rate and the cells the weight is on, from the sim.
 //!
+//! **death** (76 × 76 × 24, a soil meadow): a man, a woman, a roe, a fox
+//! and a hare stand, then die one after another at set ticks (nothing in the
+//! scene kills them), and lie as flesh in the shape of their bodies
+//! (`Bodies::die`), with fv-rot's coats on it.
+//!
 //! People in the new scenes move across the screen (along x − y) so their
 //! limbs are seen from the side.
 //!
@@ -178,6 +183,8 @@ fn scene() -> World {
 enum Step {
     Do(Act),
     Wait(u64),
+    /// Dies (`Bodies::die`).
+    Die,
     /// Until this body has been in a hug or a carry (another body started
     /// it) and is out of it again.
     AfterJoint,
@@ -222,6 +229,7 @@ fn drive(ps: &mut [Person], bodies: &mut Bodies, sim: &mut Sim, outcomes: &[(u64
         p.next += 1;
         match step {
             Step::Wait(n) => p.wait_until = tick + n,
+            Step::Die => p.next += 1, // (the walk-fall scene has none)
             Step::AfterJoint => {}
             Step::Do(act) => {
                 let r = bodies.act(p.id, act.clone(), sim);
@@ -727,6 +735,26 @@ fn bird_setup() -> Setup {
     }
 }
 
+/// Five bodies on a meadow that die one after another (module docs).
+fn death_setup() -> Setup {
+    let mut world = World::new(76, 76, 24, 7, celsius(15));
+    fv_rot::subs::add_local(&mut world.subs);
+    ground(&mut world, 4);
+    bond_all(&mut world, natural_bonds);
+    let z = um(4.0);
+    let (mut list, mut people) = (Vec::new(), Vec::new());
+    for (id, build, x, y, at) in [(1u64, Build::MAN, 22.5, 45.5, 40u64), (2, Build::WOMAN, 32.5, 55.5, 60), (3, Build::DEER, 45.5, 40.5, 80), (4, Build::FOX, 36.5, 28.5, 100), (5, Build::HARE, 52.5, 53.5, 120)] {
+        let mut b = Body::new(id, build, build.mass, [um(x), um(y), z], build.store_uj());
+        b.facing = if id == 2 { [1000, 0] } else { [707, -707] };
+        list.push(b);
+        people.push(person(id, vec![Step::Wait(at), Step::Die]));
+    }
+    Setup {
+        world, bodies: list, people, ticks: 180, centre: [38, 43, 5], native: (220, 132), legacy: false, sky: sky_behind_camera(),
+        stills: vec![("alive", Box::new(|bs: &Bodies| bs.list.len() == 5)), ("all-dead", Box::new(|bs: &Bodies| bs.list.is_empty()))],
+    }
+}
+
 /// The postures scene (module docs).
 fn postures_setup() -> Setup {
     use fv_body::rest::Stage;
@@ -819,7 +847,7 @@ fn idle(b: &Body) -> bool {
 /// Drive each person through its plan, a step whenever its body is idle
 /// (the new scenes). A hug or carry the partner isn't ready for is tried
 /// again shortly.
-fn drive_plans(ps: &mut [Person], bodies: &mut Bodies, sim: &mut Sim, outcomes: &[(u64, Outcome)], tick: u64, log: &mut Vec<String>) {
+fn drive_plans(ps: &mut [Person], bodies: &mut Bodies, sim: &mut Sim, outcomes: &[(u64, Outcome)], tick: u64, log: &mut Vec<String>, rot: &mut fv_rot::Rot) {
     for (id, o) in outcomes { log.push(format!("tick {tick}: body {id} {o:?}")) }
     for p in ps.iter_mut() {
         let Some(b) = bodies.list.iter().find(|b| b.id == p.id) else { continue };
@@ -828,6 +856,16 @@ fn drive_plans(ps: &mut [Person], bodies: &mut Bodies, sim: &mut Sim, outcomes: 
         match p.plan[p.next].clone() {
             Step::Wait(n) => { p.wait_until = tick + n; p.next += 1 }
             Step::AfterJoint => if p.joined { p.next += 1 },
+            Step::Die => {
+                let d = bodies.die(p.id, sim).expect("room to lie in, and flesh in the table");
+                for c in &d.flesh {
+                    let at = c.map(|v| v as usize);
+                    rot.adopt(sim, at);
+                    rot.set_coat(at, d.coat);
+                }
+                log.push(format!("tick {tick}: body {} dies: {} cells of flesh, fat's line {:.1} MJ, unplaced {:.1} kJ", p.id, d.flesh.len(), joules(d.die_fat_q) / 1e6, joules(d.die_unplaced_q) / 1e3));
+                p.next += 1;
+            }
             Step::Do(act) => {
                 let r = bodies.act(p.id, act.clone(), sim);
                 log.push(format!("tick {tick}: body {} {:?} → {:?}", p.id, act, r));
@@ -1109,12 +1147,14 @@ fn main() {
         "animals" => animals_setup(),
         "bird" => bird_setup(),
         "postures" => postures_setup(),
+        "death" => death_setup(),
         s => panic!("unknown scene {s:?} (walk-fall, climb, eat, hug, carry, animals)"),
     };
     let Setup { world, bodies: list, people: mut ps, ticks, centre, native, stills, legacy, sky } = setup;
     let ticks = a.ticks.unwrap_or(ticks);
     let mut sim = Sim::new(world, sky);
     let mut bodies = Bodies::default();
+    let mut rot = fv_rot::Rot::new();
     for b in list { bodies.add(b) }
     let mut log = Vec::new();
     let wall = a.scene == "climb-wall";
@@ -1127,7 +1167,7 @@ fn main() {
             let prev = climbs(&bodies);
             let o = bodies.step(&mut sim);
             if search { for (id, e) in search_events(&prev, &bodies, &o) { log.push(format!("tick {tick}: body {id} {e}")) } }
-            if legacy { drive(&mut ps, &mut bodies, &mut sim, &o, tick, &mut log) } else { drive_plans(&mut ps, &mut bodies, &mut sim, &o, tick, &mut log) }
+            if legacy { drive(&mut ps, &mut bodies, &mut sim, &o, tick, &mut log) } else { drive_plans(&mut ps, &mut bodies, &mut sim, &o, tick, &mut log, &mut rot) }
             for b in &bodies.list { assert_eq!(b.gap(), (0, 0), "body {} books at tick {tick}", b.id) }
             if search { buried += buried_points(&bodies, &sim.world, sim.world.tick, &mut first_buried) }
             if std::env::var("DUMP").map_or(false, |v| v.split(',').any(|t| t == tick.to_string())) {
@@ -1191,7 +1231,7 @@ fn main() {
                 }
             }
         }
-        if legacy { drive(&mut ps, &mut bodies, &mut sim, &o, tick, &mut log) } else { drive_plans(&mut ps, &mut bodies, &mut sim, &o, tick, &mut log) }
+        if legacy { drive(&mut ps, &mut bodies, &mut sim, &o, tick, &mut log) } else { drive_plans(&mut ps, &mut bodies, &mut sim, &o, tick, &mut log, &mut rot) }
         for b in &bodies.list { assert_eq!(b.gap(), (0, 0), "body {} books at tick {tick}", b.id) }
         let view = viewer.view_sim(&sim);
         if tick < 10 { continue } // the light settles
@@ -1216,7 +1256,7 @@ fn main() {
                 px
             } else {
                 // fv-render draws the figures and what their hands hold.
-                renderer.set_living(Living { tick: sim.world.tick, figures: figs, ..Default::default() });
+                renderer.set_living(Living { tick: sim.world.tick, figures: figs, covers: rot.covers(&sim), ..Default::default() });
                 let mut px = renderer.render(&view, &camera);
                 if wall {
                     mark_holds(&mut px, width, height, &proj, &bodies, &sim.world);
@@ -1232,6 +1272,8 @@ fn main() {
                     label(&mut px, width, height, &lines);
                 } else if search {
                     label(&mut px, width, height, &[SEARCH_CAPTION[0], SEARCH_CAPTION[1], &line2, &line3]);
+                } else if a.scene == "death" {
+                    label(&mut px, width, height, &["SIMULATED: bodies, and their flesh and where it lies (fv-body); coats (fv-rot)", "SCRIPTED: when each dies (nothing kills it). OVERLAID: text", &line2]);
                 } else if a.scene == "postures" {
                     let line3 = rest_state(&bodies);
                     label(&mut px, width, height, &[POSTURES_CAPTION[0], POSTURES_CAPTION[1], &line2, &line3]);

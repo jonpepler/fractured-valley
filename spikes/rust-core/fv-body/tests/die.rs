@@ -518,3 +518,55 @@ fn the_guts_contents_go_into_the_carcass() {
         tick_on(&mut sim, &mut bodies, 40, what);
     }
 }
+
+/// The dead seen from above: how many cells of flesh lie in each column.
+fn plan_of(d: &Death) -> (Vec<String>, [i64; 3]) {
+    let r = |k: usize| (d.flesh.iter().map(|c| c[k]).min().unwrap(), d.flesh.iter().map(|c| c[k]).max().unwrap());
+    let (x, y, z) = (r(0), r(1), r(2));
+    let rows = (y.0..=y.1).rev().map(|j| (x.0..=x.1).map(|i| match d.flesh.iter().filter(|c| c[0] == i && c[1] == j).count() { 0 => '.', n => char::from_digit(n as u32, 10).unwrap() }).collect()).collect();
+    (rows, [x.1 - x.0 + 1, y.1 - y.0 + 1, z.1 - z.0 + 1])
+}
+
+/// The dead lie as the bodies they were: as long as they were tall, a hand
+/// or two deep, with legs, arms, neck and head to be seen; in no more cells
+/// than their mass fills, all in one piece.
+#[test]
+fn the_dead_lie_in_the_shape_of_their_bodies() {
+    let [bedded, curled] = [fv_body::wild::Posture::Bedded, fv_body::wild::Posture::Curled].map(|posture| Mode::Posture(fv_body::wild::Posing { posture, t: 100, under: [None; 3] }));
+    for (what, build, mode, facing) in [
+        ("a man", Build::MAN, Mode::Stand, [1000, 0]), ("a woman turned", Build::WOMAN, Mode::Stand, [600, 800]),
+        ("a roe", Build::DEER, Mode::Stand, [1000, 0]), ("a bedded roe", Build::DEER, bedded, [1000, 0]),
+        ("a curled fox", Build::FOX, curled, [1000, 0]), ("a fox", Build::FOX, Mode::Stand, [1000, 0]), ("a hare", Build::HARE, Mode::Stand, [1000, 0]),
+    ] {
+        let mut sim = Sim::new(scene(true), Sky::NIGHT);
+        let mut bodies = Bodies::default();
+        let mut b = Body::new(1, build, build.mass, at(20, 12), STORE);
+        b.facing = facing;
+        b.mode = mode;
+        bodies.add(b);
+        let d = bodies.die(1, &mut sim).unwrap();
+        flesh_ok(&sim, &d, what);
+        let (rows, size) = plan_of(&d);
+        eprintln!("{what}: {} cells, {size:?}", d.flesh.len());
+        for r in &rows { eprintln!("    {r}") }
+        // In no more cells than its mass fills (`flesh_ok`), and one piece:
+        // every cell touches another (corners count).
+        let mut piece = vec![d.flesh[0]];
+        let mut i = 0;
+        while i < piece.len() {
+            let p = piece[i];
+            for c in &d.flesh { if !piece.contains(c) && (0..3).all(|k| (c[k] - p[k]).abs() <= 1) { piece.push(*c) } }
+            i += 1;
+        }
+        assert_eq!(piece.len(), d.flesh.len(), "{what}: all in one piece");
+        assert!(size[2] * CELL <= 250_000, "{what}: lies flat, not in a heap: {size:?}");
+        // Its longest way across, against the length it should lie: a person's
+        // height, an animal's trunk, neck and head.
+        let far = d.flesh.iter().flat_map(|a| d.flesh.iter().map(move |b| ((a[0] - b[0]).pow(2) + (a[1] - b[1]).pow(2)) as f64)).fold(0.0, f64::max).sqrt() * CELL as f64 / 1e6;
+        let long = match build.plan { Plan::Quadruped(q) => q.body + (build.height - build.leg).max(q.body / 4), _ => build.height } as f64 / 1e6;
+        eprintln!("    {far:.2} m across; the body is {long:.2} m");
+        // (Four cells of hare can't be as long as a hare.)
+        if !what.contains("curled") && d.flesh.len() > 6 { assert!((0.7 * long..1.25 * long).contains(&far), "{what}: {far} m of {long} m") }
+        tick_on(&mut sim, &mut bodies, 60, what);
+    }
+}

@@ -29,14 +29,27 @@
 //! ([`Death::coat`]); the caller hands it to `Rot::set_coat` for each cell
 //! (fv-body holds no `Rot`).
 //!
-//! ## Where it lies
+//! ## How it lies
 //!
-//! In air cells resting on support, over the body's lying footprint: an
-//! ellipse along its heading, its lying length by its width
-//! ([`lying_size`]), centred on its soles' column, filled one layer at a
-//! time (nearest the middle first) up to its lying thickness; if the
-//! footprint has no room left (walls, a ledge, water, a piece, another
-//! body, all of the space it takes up: [`space_of`]) it grows. Nothing goes
+//! As the body it was, not as a heap ([`lying_parts`]): trunk, head and
+//! limbs, each taking its share of the cells (a person's are Winter's
+//! segment masses, `rest`; an animal's an estimate) in the columns along its
+//! own line on the ground, as deep as it is thick. Every part has come down
+//! to rest: each cell goes on the ground or on flesh already there, so a
+//! body on a slope or a step lies along it.
+//!
+//! A person falls forward, its hips over where it stood, face down as
+//! `pose` draws one that fell; one sitting or lying on its back goes, or
+//! stays, back with its head behind it. A person who dies on a wall falls and
+//! lies along the wall's foot. A four-footed animal lies on its side, its neck out ahead, the
+//! fore legs together and the hind legs together, stretched out to one side
+//! (a lone 3 cm leg is far less than a 10 cm cell of flesh); one that was
+//! bedded or curled has them folded against it. A bird is one lump.
+//!
+//! What a part finds no room for (walls, a ledge, water, a piece, another
+//! body, all of the space it takes up: [`space_of`]), and what the hands
+//! held, goes as near the middle as it can: over an ellipse along the
+//! heading, a layer at a time, that grows. Nothing goes
 //! on a cell too light to bear it (under a fifth full, as `ground::solid`
 //! has it). The ground is the first solid under the soles,
 //! so a body that dies falling, climbing or carried comes to lie on the
@@ -222,6 +235,70 @@ pub fn lying_size(b: &Build) -> [i64; 3] {
     }
 }
 
+/// One part of a dead body on the ground: along the line `a` to `b` (µm
+/// ahead of the soles' point and to its left), `thick` µm deep, `share` ‰
+/// of the flesh.
+#[derive(Copy, Clone, Debug)]
+pub struct Part { pub a: [i64; 2], pub b: [i64; 2], pub thick: i64, pub share: i64 }
+
+/// How a dead body lies (module docs), biggest part first; the shares sum
+/// to 1000.
+pub fn lying_parts(b: &Body) -> Vec<Part> {
+    use crate::wild::Posture;
+    let h = b.build.height;
+    match b.build.plan {
+        Plan::Biped => {
+            // ‰ of its height from the hips; + is toward the head.
+            let back = matches!(&b.mode, Mode::Rest(r) if matches!(r.posture, Posture::Sit | Posture::Lie));
+            // On its back its hips are where it sat (`rest`: 15 cm behind).
+            let (dir, hips) = if back { (-1, b.build.scaled(-150_000)) } else { (1, 0) };
+            let part = |from: i64, to: i64, side: i64, thick: i64, share: i64| Part {
+                a: [hips + dir * from * h / 1000, side * h / 1000], b: [hips + dir * to * h / 1000, side * h / 1000], thick: thick * h / 1000, share,
+            };
+            // Winter's segment masses (`rest`), the two sides alike.
+            vec![
+                part(20, 270, 0, 120, 497),
+                part(-20, -245, 60, 90, 100), part(-20, -245, -60, 90, 100),
+                part(320, 450, 0, 110, 81),
+                part(-275, -500, 60, 60, 61), part(-275, -500, -60, 60, 61),
+                part(270, -80, 130, 50, 50), part(270, -80, -130, 50, 50),
+            ]
+        }
+        Plan::Quadruped(q) => {
+            let (hip, chest) = (-q.body / 2, q.body / 2);
+            let neck = (h - b.build.leg).max(q.body / 4);
+            let (leg, deep) = (b.build.leg, 3 * q.half_width);
+            let part = |a: [i64; 2], b: [i64; 2], thick: i64, share: i64| Part { a, b, thick, share };
+            // Shares [U]: a roe's legs with their muscle about a quarter.
+            let trunk = part([hip, 0], [chest, 0], deep, 620);
+            let folded = match &b.mode { Mode::Posture(p) => Some(p.posture), _ => None };
+            match folded {
+                // Nose round to the tail, the legs in the ring.
+                Some(Posture::Curled) => vec![trunk, part([hip, deep / 2], [0, deep / 2], deep / 2, 140), part([chest + deep / 2, deep / 2], [0, 3 * deep / 2], deep / 2, 130), part([chest, deep / 2], [0, deep / 2], deep / 2, 110)],
+                Some(Posture::Bedded | Posture::Crouch) => vec![trunk, part([hip, deep / 2], [0, deep / 2], deep / 2, 140), part([chest, 0], [chest + neck, 0], deep / 2, 130), part([chest, deep / 2], [0, deep / 2], deep / 2, 110)],
+                _ => vec![
+                    trunk,
+                    part([hip, deep / 2], [hip - leg / 4, deep / 2 + leg], deep / 3, 140),
+                    part([chest, 0], [chest + neck, -neck / 4], deep / 2, 130),
+                    part([chest, deep / 2], [chest + leg / 4, deep / 2 + leg], deep / 3, 110),
+                ],
+            }
+        }
+        Plan::Bird(w) => vec![Part { a: [-w.length / 2, 0], b: [w.length / 2, 0], thick: w.length / 3, share: 1000 }],
+    }
+}
+
+/// How many of `n` cells each part gets: its share, whole cells, the odd
+/// ones to the largest remainders (the bigger part first).
+fn quotas(parts: &[Part], n: i64) -> Vec<i64> {
+    let mut q: Vec<i64> = parts.iter().map(|p| n * p.share / 1000).collect();
+    let mut by: Vec<usize> = (0..parts.len()).collect();
+    by.sort_by_key(|&k| (-(n * parts[k].share % 1000), k));
+    let odd = n - q.iter().sum::<i64>();
+    for &k in by.iter().take(odd as usize) { q[k] += 1 }
+    q
+}
+
 /// The cells a living body takes up, for laying flesh clear of it: those
 /// whose centre is within half a cell of a box along its heading, on its
 /// soles' point. A person standing (or on a wall) 0.4 m each way and its
@@ -232,6 +309,8 @@ pub fn space_of(b: &Body) -> BTreeSet<[i64; 3]> {
     let size = lying_size(&b.build);
     let h = b.build.height;
     let (from, to, high) = match &b.mode {
+        // (A four-footed animal's head is out ahead of its shoulders.)
+        _ if matches!(b.build.plan, Plan::Quadruped(_)) => (-size[0] / 2, (size[0] / 2).max(size[0] / 4 + h - b.build.leg), h),
         _ if b.build.plan != Plan::Biped => (-size[0] / 2, size[0] / 2, h),
         Mode::Lie { .. } => (-h, h, h),
         Mode::Rest(r) => match r.posture.reach() {
@@ -322,6 +401,9 @@ fn held_cell(h: &Held, t: Temperature, subs: &[Substance]) -> (Cell, i128) {
     (c, heat - q_of_uj(uj))
 }
 
+/// A part's cells stay within this of its line, µm.
+const PART_WIDE: i64 = 300_000;
+
 /// Where the cells go: the plan, made before anything is written.
 struct Fill {
     /// The body's ground row (the first solid under its soles; −1: the
@@ -385,6 +467,60 @@ impl Fill {
         self.free(sim, c).then_some(c)
     }
 
+    /// Put one cell on column `k`, or retire it. `bears` as for `next`.
+    fn put_on(&mut self, sim: &Sim, k: usize, bears: bool) -> Option<[i64; 3]> {
+        match self.rest(sim, k) {
+            Some(c) => {
+                self.count[k] += 1;
+                self.top[k] = c[2];
+                if bears { self.taken.insert(c); } else { self.blocked.insert(c); self.dead[k] = true }
+                Some(c)
+            }
+            None => { self.dead[k] = true; None }
+        }
+    }
+
+    /// The cells of one part, `n` of them, as many as find room: in the
+    /// empty columns nearest its line, enough of them for its thickness,
+    /// layer on layer. Along the line first (from its `a` end: a limb is
+    /// joined to the trunk), then beside it, from the middle out; but always
+    /// touching flesh that lies there already, if it can. `along`:
+    /// each column's place ahead of and left of the soles' point, µm.
+    fn part(&mut self, sim: &Sim, p: &Part, n: i64, along: &[[i64; 2]]) -> Vec<[i64; 3]> {
+        let mut out = Vec::new();
+        if n <= 0 { return out }
+        let ab = [(p.b[0] - p.a[0]) as i128, (p.b[1] - p.a[1]) as i128];
+        let len2 = (ab[0] * ab[0] + ab[1] * ab[1]).max(1);
+        let mut near: Vec<(i64, i64, usize)> = (0..self.cols.len()).filter(|&k| !self.dead[k] && self.count[k] == 0).filter_map(|k| {
+            let v = [(along[k][0] - p.a[0]) as i128, (along[k][1] - p.a[1]) as i128];
+            // How far along the line (‰), and how far off it.
+            let t = ((v[0] * ab[0] + v[1] * ab[1]) * 1000 / len2).clamp(0, 1000);
+            let d = [v[0] - ab[0] * t / 1000, v[1] - ab[1] * t / 1000];
+            let off = isqrt(d[0] * d[0] + d[1] * d[1]) as i64;
+            // Bands of ¾ cell: the first is the columns the line runs over.
+            let band = off / (CELL * 3 / 4);
+            (off <= PART_WIDE + CELL).then_some((band, if band == 0 { t as i64 } else { (t as i64 - 500).abs() }, k))
+        }).collect();
+        near.sort();
+        // As many layers as it is thick, or fewer to reach its whole length.
+        let line = (near.iter().filter(|x| x.0 == 0).count() as i64).max(1);
+        let layers = ((p.thick + CELL / 2) / CELL).min((n + line - 1) / line).max(1);
+        let mut cols: Vec<usize> = Vec::new();
+        // The bottom layer: a column that can't take one gives way to the next.
+        while (cols.len() as i64) < (n + layers - 1) / layers {
+            // The next in order that joins what already lies there, if any does.
+            let joins = |k: usize| (0..self.cols.len()).any(|j| self.count[j] > 0 && (0..2).all(|i| (self.cols[j][i] - self.cols[k][i]).abs() <= 1));
+            if near.is_empty() { break }
+            let k = near.remove(near.iter().position(|x| joins(x.2)).unwrap_or(0)).2;
+            if let Some(c) = self.put_on(sim, k, true) { out.push(c); cols.push(k) }
+        }
+        for _ in 1..layers { for &k in &cols {
+            if out.len() as i64 == n { return out }
+            if !self.dead[k] { out.extend(self.put_on(sim, k, true)) }
+        } }
+        out
+    }
+
     /// The next cell, in fill order (module docs), or `None`: no room.
     /// Each try either places a cell or retires a column, so it ends.
     /// `bears`: whether what goes there is enough to rest on; if not,
@@ -395,15 +531,7 @@ impl Fill {
                 let k = self.next;
                 self.next += 1;
                 if self.dead[k] || self.count[k] != self.pass { continue }
-                match self.rest(sim, k) {
-                    Some(c) => {
-                        self.count[k] += 1;
-                        self.top[k] = c[2];
-                        if bears { self.taken.insert(c); } else { self.blocked.insert(c); self.dead[k] = true }
-                        return Some(c);
-                    }
-                    None => self.dead[k] = true,
-                }
+                if let Some(c) = self.put_on(sim, k, bears) { return Some(c) }
             }
             // A pass over the footprint is done: every live column holds
             // more than `pass` cells. The next layer, else grow, else stack.
@@ -446,7 +574,9 @@ impl Bodies {
         let size = lying_size(&b.build);
         let (len, wid, thick) = (cells_ceil(size[0]).max(1), cells_ceil(size[1]).max(1), cells_ceil(size[2]).max(1));
         let reach = len.max(wid) + cells_ceil(1_000_000);
-        let (fx, fy) = (b.facing[0] as i128, b.facing[1] as i128);
+        // On a wall: along its foot, not into it.
+        let facing = if matches!(b.mode, Mode::Climb(_)) { [-b.facing[1], b.facing[0]] } else { b.facing };
+        let (fx, fy) = (facing[0] as i128, facing[1] as i128);
         let mut cols: Vec<(i128, [i64; 2])> = Vec::new();
         for dy in -reach..=reach { for dx in -reach..=reach {
             let (x, y) = (c0[0] + dx, c0[1] + dy);
@@ -472,8 +602,16 @@ impl Bodies {
         let bears = |s: u8, solid: i64| solid * 5 >= subs[s as usize].full_mass.0;
         let mut order: Vec<bool> = flesh.iter().map(|f| bears(fid, f.0.iter().sum())).collect();
         order.extend(held.iter().map(|h| bears(h.substance, h.solid.iter().sum())));
+        // The parts first, of the cells that can be rested on; then the rest.
+        let sound = order.iter().take(flesh.len()).filter(|&&b| b).count();
+        let along: Vec<[i64; 2]> = plan.cols.iter().map(|c| {
+            let v = [(c[0] * CELL + CELL / 2 - b.pos[0]) as i128, (c[1] * CELL + CELL / 2 - b.pos[1]) as i128];
+            [((v[0] * fx + v[1] * fy) / 1000) as i64, ((v[1] * fx - v[0] * fy) / 1000) as i64]
+        }).collect();
+        let parts = lying_parts(b);
         let mut cells = Vec::with_capacity(n);
-        for b in order { cells.push(plan.next(sim, b).ok_or(Refused::NoRoom)?) }
+        for (p, q) in parts.iter().zip(quotas(&parts, sound as i64)) { cells.extend(plan.part(sim, p, q, &along)) }
+        for &b in &order[cells.len()..] { cells.push(plan.next(sim, b).ok_or(Refused::NoRoom)?) }
 
         // The joint act ends: the partner is let go.
         let mut b = self.list.remove(i);
