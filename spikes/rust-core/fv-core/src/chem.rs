@@ -858,12 +858,21 @@ fn react_inner(mut c: Cell, subs: &[Substance], t: &Tables, ambient: Temperature
         let excess = surface_cap(&c) * (ts - BOIL);
         let held = if skin_cap.0 > 0 { (c.water.0 as i128 * skin_cap.0 as i128 / c.solid_capacity(subs).0.max(1) as i128) as i64 } else { c.water.0 };
         let dm = Mass(((excess.0 as i128 * 1_000 / per_ng(&c, ts, c.solid_temperature(subs), true).max(1) as i128) as i64).min(held.max(1)).min(c.water.0));
+        // No more than the gas has room for at the temperature boiling
+        // leaves the surface at: above 100 °C the rest stays liquid under
+        // its vapour's pressure until the vapour leaves (wet wood or stone
+        // put in hot flashed it all into its pores at once; WO31).
+        let rests = |m: i64| { let mut d = c; evaporate(&mut d, subs, Mass(m), ts); d.gas[vap].0 <= t.saturated_at(d.surface_temperature(subs)).saturating_mul(ml) / 1_000 };
+        let dm = if rests(dm.0) { dm } else { Mass(largest(dm.0, rests)) };
         evaporate(&mut c, subs, dm, ts);
     }
     let tc = c.solid_temperature(subs);
     if c.water.0 > 0 && skin_cap.0 > 0 && tc > BOIL {
         let excess = c.core_capacity(subs) * (tc - BOIL);
         let dm = Mass(((excess.0 as i128 * 1_000 / per_ng(&c, tc, c.surface_temperature(subs), false).max(1) as i128) as i64).min(c.water.0));
+        // The same in the core, at the core's temperature after.
+        let rests = |m: i64| { let mut d = c; boil_from_core(&mut d, subs, Mass(m), tc); d.gas[vap].0 <= t.saturated_at(d.solid_temperature(subs)).saturating_mul(ml) / 1_000 };
+        let dm = if rests(dm.0) { dm } else { Mass(largest(dm.0, rests)) };
         boil_from_core(&mut c, subs, dm, tc);
     }
     let ts = c.surface_temperature(subs);

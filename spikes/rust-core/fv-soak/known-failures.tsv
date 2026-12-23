@@ -7,8 +7,6 @@
 # Every line has an owner, its bug's number and the date it was filed (lead,
 # 23 Dec): this list is not where bugs live. ci/soak/repros.sh prints the ages.
 # test	kind	detail contains	owner	repro (store research/soak-2026-12-22/)	bug (bugs.md)	filed
-wet_wood_above_boiling_freezes_its_gas	temp_range	gas -273.	engine (flash of superheated pore water)	repros/2026-12-22-edge-hot-box-gas-near-0K-after-grow	3	2026-12-22
-hot_stone_traps_its_flashed_vapour	gas_density	(stone)	engine (flash of superheated pore water)	repros/2026-12-22-edge-hot-box-gas-near-0K-after-grow	10	2026-12-22
 water_below_freezing_stays_liquid	water_unfrozen	below freezing|!(grass)|front: 0 }	engine (ruled 22:28: add freezing)	repros/2026-12-22-no-ice	11	2026-12-22
 small_tufts_have_no_surface	native-only	(matches no soak failure)	engine (bug 20: surface area rounded down to 0)	repros/2026-12-23-small-cells-have-no-surface	20	2026-12-23
 burning_stem_freezes_itself	temp_range	surface -|(kindling)|lit: true	engine (bug 15: a burning cell pays out more heat than it holds)	repros/2026-12-23-lit-edge-stem-cold	15	2026-12-23

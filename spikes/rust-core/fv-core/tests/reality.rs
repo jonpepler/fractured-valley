@@ -691,76 +691,94 @@ fn a_puddle_draws_the_latent_heat_of_its_temperature() {
     }
 }
 
-/// Wet wood, kindling and grass heated evenly to 130, 200 and 400 °C: in
-/// one tick of the reaction phase, a store hot enough to boil boils its
-/// water down to 100 °C and no lower (within 1 K), unless it runs out of
-/// water first (then it stays above 100); a store that doesn't boil keeps
-/// its temperature (within 1 K: only exchange with the gas moves it); and
-/// no store goes below 0 °C. (The surface layer and core share the solid's
-/// water; before this was booked between them, the store that boiled ended
-/// far below 100 °C and the other heated: grass at 400 °C left a core at
-/// −63 °C, a wet log's surface reached 635 °C.)
+/// The temperature at which water vapour saturates air at `ug_per_l`
+/// (µg/L), °C: the boiling point under that vapour's pressure (IF97 above
+/// 100 °C), found by stepping up the saturation table.
+fn saturation_c(ug_per_l: i64) -> f64 {
+    let t = fv_core::tables::tables();
+    let mut mk = 273_150;
+    while mk < 647_000 && t.saturated_at(Temperature(mk)) < ug_per_l { mk += 10 }
+    (mk - 273_150) as f64 / 1e3
+}
+
+/// The vapour in a cell's own air, µg/L.
+fn vapour_ug_per_l(c: &Cell, subs: &[Substance]) -> i64 {
+    c.gas[Gas::Vapour as usize].0 * 1_000 / c.gas_volume_ml(subs).max(1)
+}
+
+/// A wet piece of `sub` at `tc` °C on a soil ground 8³ in open air, under
+/// a moonless night (no heat comes in).
+fn wet_in_open_air(sub: u8, moist: i64, tc: i64) -> Sim {
+    let t = celsius(15);
+    let mut w = World::new(8, 8, 8, 1, t);
+    let subs = w.subs.clone();
+    for y in 0..8 { for x in 0..8 { for z in 0..4 { w.set(x, y, z, Cell::solid_of(SOIL, 1000, 150, t, &subs)) } } }
+    let mut c = Cell::solid_of(sub, 1000, moist, celsius(tc), &subs);
+    c.set_temperature(celsius(tc), &subs);
+    w.set(3, 3, 4, c);
+    Sim::new(w, Sky::NIGHT)
+}
+
+/// Wet fuel put in above boiling, in open air: its water boils only as fast
+/// as the vapour leaves (above 100 °C the rest stays liquid under its
+/// vapour's pressure), so it cools toward 100 °C over many ticks, as real
+/// logs hiss and steam for minutes. Every tick: a store above 100 °C does
+/// not boil below 99 °C; while wet and between 100 and 200 °C, with no
+/// heat coming in, the piece never warms (above 200 °C it chars, and that
+/// gives heat); the books are exact; and it dries. (These
+/// once held a single cell alone with nowhere for its vapour to go and
+/// required 100 °C in one tick: the whole excess flashed into a full
+/// solid's pores, an impossible state; lead 23 Dec. The sealed case is
+/// [`sealed_wet_wood_sits_at_saturation`].)
 #[test]
-fn wet_fuel_boils_down_to_100_c_and_no_further() {
+fn wet_fuel_boils_down_toward_100_c_as_its_vapour_leaves() {
     for (name, sub, moist) in [("wood", WOOD, 900), ("kindling", KINDLING, 300), ("grass", GRASS, 1_200)] {
         for tc in [130i64, 200, 400] {
-            let mut w = World::new(1, 1, 1, 1, celsius(15));
-            let subs = w.subs.clone();
-            let mut c = Cell::solid_of(sub, 1000, moist, celsius(tc), &subs);
-            c.set_temperature(celsius(tc), &subs);
-            w.set(0, 0, 0, c);
-            let a = *w.get(0, 0, 0);
-            fv_core::chem::react_in(&mut w, &fv_core::transport::Still);
-            let b = *w.get(0, 0, 0);
+            let mut sim = wet_in_open_air(sub, moist, tc);
+            let subs = sim.world.subs.clone();
             let k = |t: Temperature| (t.0 - 273_150) as f64 / 1e3;
-            let (s0, c0, s1, c1) = (k(a.surface_temperature(&subs)), k(a.solid_temperature(&subs)), k(b.surface_temperature(&subs)), k(b.solid_temperature(&subs)));
-            eprintln!("{name} at {tc} °C: surface {s0:.1} → {s1:.1} °C, core {c0:.1} → {c1:.1} °C; water {} → {} mg", a.water.0 / 1000, b.water.0 / 1000);
-            assert!(b.water.0 < a.water.0, "{name} at {tc} °C boils");
-            for (store, before, after) in [("surface", s0, s1), ("core", c0, c1)] {
-                assert!(after >= 0.0, "{name} at {tc} °C: the {store} at {after:.1} °C");
-                // A store boils if it's above 100 °C and it's the one water leaves from
-                // (fine fuel boils from its surface and core; an opaque log only from its core).
-                let boils = before > 100.0 && (store == "core" || !b.opaque(&subs));
-                if boils {
-                    assert!(after >= 99.0, "{name} at {tc} °C: the boiling {store} fell to {after:.1} °C");
-                    assert!(after <= 101.0 || b.water.0 == 0 || store == "surface", "{name} at {tc} °C: the {store} kept {after:.1} °C with water left");
-                } else {
-                    assert!((after - before).abs() <= 1.0, "{name} at {tc} °C: the {store}, not boiling, went {before:.1} → {after:.1} °C");
+            let water0 = sim.world.get(3, 3, 4).water.0;
+            for tick in 0..300 {
+                let a = *sim.world.get(3, 3, 4);
+                sim.step();
+                let b = *sim.world.get(3, 3, 4);
+                assert_eq!((sim.energy_gap(), sim.mass_gap()), (0, 0), "{name} at {tc} °C: books at tick {tick}");
+                let (s0, c0, s1, c1) = (k(a.surface_temperature(&subs)), k(a.solid_temperature(&subs)), k(b.surface_temperature(&subs)), k(b.solid_temperature(&subs)));
+                for (store, before, after) in [("surface", s0, s1), ("core", c0, c1)] {
+                    if before > 100.0 && a.water.0 > 0 { assert!(after >= 99.0, "{name} at {tc} °C, tick {tick}: the boiling {store} fell {before:.2} → {after:.2} °C"); }
+                }
+                if a.water.0 > 0 && s0.max(c0) > 100.0 && s0.max(c0) < 200.0 {
+                    assert!(s1.max(c1) <= s0.max(c0) + 0.01, "{name} at {tc} °C, tick {tick}: wet and boiling with no heat in, it warmed {:.2} → {:.2} °C", s0.max(c0), s1.max(c1));
                 }
             }
+            let b = sim.world.get(3, 3, 4);
+            eprintln!("{name} at {tc} °C: water {} → {} mg in 300 ticks, core {:.1} °C", water0 / 1000, b.water.0 / 1000, k(b.solid_temperature(&subs)));
+            assert!(b.water.0 < water0, "{name} at {tc} °C dries");
         }
     }
 }
 
-/// Kindling held wet and heated a little every tick: its surface and core
-/// stay at 100 °C (within 1 K) while it has water, then climb; every tick
-/// the cell's energy is exactly what it had plus the heat put in.
+/// Kindling held wet and heated a little every tick (20 J), in open air:
+/// while it has water its surface and core stay between 99 °C and the
+/// boiling point under its own pore vapour's pressure (+1 K), then, dry,
+/// climb; the books are exact every tick. (The last 10 mg excepted: a
+/// tick's 20 J boils about 9 mg, so the last of it can't take it all.)
 #[test]
 fn the_boiling_plateau_holds_until_the_water_is_gone() {
-    let mut w = World::new(1, 1, 1, 1, celsius(15));
-    let subs = w.subs.clone();
-    let mut c = Cell::solid_of(KINDLING, 1000, 300, celsius(100), &subs);
-    c.set_temperature(celsius(100), &subs);
-    w.set(0, 0, 0, c);
+    let mut sim = wet_in_open_air(KINDLING, 300, 100);
+    let subs = sim.world.subs.clone();
+    let k = |t: Temperature| (t.0 - 273_150) as f64 / 1e3;
     let (mut ticks, mut dry_at) = (0, None);
-    for t in 0..20_000 {
-        let a = *w.get(0, 0, 0);
-        // Heat both stores in proportion to their capacities, as if from all round.
-        let (cs, cc) = (a.skin_capacity(&subs).0, a.core_capacity(&subs).0);
-        let put = 20_000_000i64; // 20 J a tick
-        let to_skin = (put as i128 * cs as i128 / (cs + cc).max(1) as i128) as i64;
-        let mut h = a;
-        h.skin.0 += to_skin;
-        h.solid_energy.0 += put - to_skin;
-        w.set(0, 0, 0, h);
-        fv_core::chem::react_in(&mut w, &fv_core::transport::Still);
-        let b = *w.get(0, 0, 0);
-        assert_eq!(b.thermal().0, a.thermal().0 + put, "tick {t}: the books");
+    for t in 0..20_000u64 {
+        sim.schedule(Scheduled { tick: sim.world.tick, peer: 0, seq: 1, command: Command::Heat { x: 3, y: 3, z: 4, energy: joules(20) } });
+        sim.step();
+        assert_eq!((sim.energy_gap(), sim.mass_gap()), (0, 0), "tick {t}: the books");
+        let b = *sim.world.get(3, 3, 4);
         ticks = t;
-        let k = |t: Temperature| (t.0 - 273_150) as f64 / 1e3;
-        if b.water.0 > 0 && dry_at.is_none() {
+        if b.water.0 > 10_000 && dry_at.is_none() {
+            let top = saturation_c(vapour_ug_per_l(&b, &subs)).max(100.0) + 1.0;
             for (store, v) in [("surface", k(b.surface_temperature(&subs))), ("core", k(b.solid_temperature(&subs)))] {
-                assert!((v - 100.0).abs() <= 1.0, "tick {t}: the {store} at {v:.2} °C with {} mg of water left", b.water.0 / 1000);
+                assert!(v >= 99.0 && v <= top, "tick {t}: the {store} at {v:.2} °C with {} mg of water left (boils at up to {top:.2} °C)", b.water.0 / 1000);
             }
         }
         if b.water.0 == 0 && dry_at.is_none() { dry_at = Some(t) }
@@ -768,6 +786,34 @@ fn the_boiling_plateau_holds_until_the_water_is_gone() {
     }
     eprintln!("kindling dried after {:?} ticks of 20 J (ran {ticks})", dry_at);
     assert!(dry_at.is_some(), "the water was gone within the run");
+}
+
+/// Wet wood alone in a sealed cell (a 1-cell world, nothing moving): a
+/// pressure cooker. It boils until its vapour saturates the cell's air at
+/// the wood's temperature, and stops there: both stores sit within 1 K of
+/// the boiling point under that vapour's pressure (IF97), most of the water
+/// stays liquid, and the books are exact. (At up to 130 °C: from about
+/// 150 °C wood begins to char, and its heat is no longer only the water's.)
+#[test]
+fn sealed_wet_wood_sits_at_saturation() {
+    for tc in [110i64, 120, 130] {
+        let mut w = World::new(1, 1, 1, 1, celsius(15));
+        let subs = w.subs.clone();
+        let mut c = Cell::solid_of(WOOD, 1000, 900, celsius(tc), &subs);
+        c.set_temperature(celsius(tc), &subs);
+        w.set(0, 0, 0, c);
+        let a = *w.get(0, 0, 0);
+        fv_core::chem::react_in(&mut w, &fv_core::transport::Still);
+        let b = *w.get(0, 0, 0);
+        assert_eq!((b.thermal().0, b.solid), (a.thermal().0, a.solid), "{tc} °C: the books, and no charring");
+        let k = |t: Temperature| (t.0 - 273_150) as f64 / 1e3;
+        let sat = saturation_c(vapour_ug_per_l(&b, &subs));
+        eprintln!("sealed wood at {tc} °C: surface {:.2}, core {:.2} °C, its vapour boils at {sat:.2} °C; water {} → {} mg", k(b.surface_temperature(&subs)), k(b.solid_temperature(&subs)), a.water.0 / 1000, b.water.0 / 1000);
+        assert!(b.water.0 < a.water.0 && b.water.0 * 2 > a.water.0, "{tc} °C: some boils, most stays liquid");
+        for (store, v) in [("surface", k(b.surface_temperature(&subs))), ("core", k(b.solid_temperature(&subs)))] {
+            assert!((v - sat).abs() <= 1.0, "{tc} °C: the {store} at {v:.2} °C, its vapour boiling at {sat:.2} °C");
+        }
+    }
 }
 
 /// Moss holds 5–15× its dry mass in water (Proctor 2000; Glime ch. 7): a

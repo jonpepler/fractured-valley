@@ -42,11 +42,13 @@ fn no_figures_draws_the_campfire_as_before() {
     // dark purple), from b75d7cb18ddeb1f3; evaporation, dew and mist held
     // short of equilibrium (WO31 bugs 13, 14), from 251fe85074c54993; the
     // grass lit by the light arriving at it, not the share its blades
-    // caught (it drew a sixth too dark), from e6d33a71f1d9a93b.
+    // caught (it drew a sixth too dark), from e6d33a71f1d9a93b; wet wood
+    // above 100 °C steaming its water off as fast as the vapour leaves (not
+    // all at once), from bbf25dbbcac84c03.
     // The reference hash was taken on Mesa's software rasteriser; other
     // GPUs round differently.
     if gpu.contains("llvmpipe") {
-        assert_eq!(format!("{:016x}", fnv(&px)), "bbf25dbbcac84c03");
+        assert_eq!(format!("{:016x}", fnv(&px)), "c06de8fab7b466b3");
     } else {
         eprintln!("skipping the pixel hash on {gpu}");
     }

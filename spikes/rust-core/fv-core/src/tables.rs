@@ -28,8 +28,9 @@ pub struct Tables {
     pub gas_burn: Vec<Fraction>,
     /// Share of soot burnt per tick in fresh air (A = 1×10⁸ /s, E = 150 kJ/mol).
     pub soot_burn: Vec<Fraction>,
-    /// Water vapour a litre of gas holds when saturated, in µg
-    /// (Magnus formula; above boiling, effectively unlimited).
+    /// Water vapour a litre of gas holds when saturated, in µg (Magnus
+    /// formula to 100 °C, IAPWS-IF97 above; above the critical point,
+    /// effectively unlimited).
     pub saturated_ug_per_l: Vec<i64>,
     /// σ·T⁴ in µW per m², per kelvin.
     pub sigma_t4: Vec<i64>,
@@ -195,12 +196,32 @@ fn kappa_ir(t: f64, grey: &[f64], soot: &[f64]) -> f64 {
     SOOT_C * libm::pow(t / C2, SOOT_ALPHA) * if den > 0.0 { num / den } else { 0.0 }
 }
 
+/// Water's critical point, K.
+const CRITICAL_K: f64 = 647.096;
+
+/// Water's saturation pressure at `t` K (273.15–647.096), Pa: IAPWS-IF97's
+/// region 4 equation (Wagner et al. 2000). Above boiling, pore water in a
+/// hot solid stays liquid under the pressure of its own vapour (2.4 g/L at
+/// 150 °C, 32 g/L at 300 °C), as in a pressure cooker, and boils only as
+/// fast as the vapour leaves.
+fn if97_saturation_pa(t: f64) -> f64 {
+    const N: [f64; 10] = [0.116_705_214_527_67e4, -0.724_213_167_032_06e6, -0.170_738_469_400_92e2, 0.120_208_247_024_70e5, -0.323_255_503_223_33e7, 0.149_151_086_135_30e2, -0.482_326_573_615_91e4, 0.405_113_405_420_57e6, -0.238_555_575_678_49, 0.650_175_348_447_98e3];
+    let th = t + N[8] / (t - N[9]);
+    let a = th * th + N[0] * th + N[1];
+    let b = N[2] * th * th + N[3] * th + N[4];
+    let c = N[5] * th * th + N[6] * th + N[7];
+    libm::pow(2.0 * c / (-b + libm::sqrt(b * b - 4.0 * a * c)), 4.0) * 1e6
+}
+
 fn build() -> Tables {
     let saturated = (0..=MAX_K).map(|k| {
         let c = k as f64 - 273.15;
-        if c >= 100.0 { return i64::MAX / 4 }
-        let c = c.max(-60.0);
-        let p = 610.94 * libm::exp(17.625 * c / (c + 243.04)); // Pa
+        // Above water's critical point no liquid can be: unlimited.
+        if k as f64 > CRITICAL_K { return i64::MAX / 4 }
+        let p = if c >= 100.0 { if97_saturation_pa(k as f64) } else {
+            let c = c.max(-60.0);
+            610.94 * libm::exp(17.625 * c / (c + 243.04)) // Pa
+        };
         // ideal gas: ρ = p·M/(R·T), M = 18.015 g/mol → g/m³ = mg/L; ×1000 for µg/L
         (p * 18.015 / (R_GAS * (c + 273.15)) * 1000.0).round() as i64
     }).collect();
@@ -282,9 +303,10 @@ impl Tables {
         let k = k_index(t.0);
         let lo = self.saturated_ug_per_l[k];
         let hi = self.saturated_ug_per_l[(k + 1).min(MAX_K)];
-        // Not toward "unlimited" (from 100 °C up): between 373 K and the
-        // boiling point that would hand a surface at 99.9 °C room for ~10¹⁷
-        // µg of vapour a litre, a heat sink that pinned wet log faces there.
+        // Not toward "unlimited" (above the critical point): between 647 K
+        // and the next kelvin that would hand a surface room for ~10¹⁷ µg of
+        // vapour a litre, a heat sink (as it once pinned wet log faces at
+        // 99.9 °C, when the table ended at boiling).
         if hi >= i64::MAX / 8 { return lo }
         let frac = (t.0 - k as i64 * 1_000).clamp(0, 1_000);
         lo + ((hi - lo) as i128 * frac as i128 / 1_000) as i64

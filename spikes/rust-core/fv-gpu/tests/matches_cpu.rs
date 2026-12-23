@@ -562,3 +562,22 @@ fn a_living_lawn_transpires_the_same_by_day_and_night_with_one_submit_a_tick() {
         assert_eq!((b.energy_gap(), b.mass_gap()), (0, 0), "tick {t}: books");
     });
 }
+/// Wet wood and wet stone put in at 150 °C: boiling held to the vapour the
+/// pores have room for at the temperature it leaves (chem.rs; WO31's flash
+/// repros), the same on the GPU.
+#[test]
+fn hot_wet_wood_and_stone_boil_the_same_on_the_gpu() {
+    use fv_core::cell::Cell;
+    use fv_core::substance::*;
+    use fv_core::world::World;
+    for (what, water) in [(WOOD, 150), (STONE, 2)] {
+        compare_three_on(|| {
+            let t = celsius(15);
+            let mut w = World::new(8, 8, 8, 1, t);
+            let subs = w.subs.clone();
+            for y in 0..8 { for x in 0..8 { for z in 0..4 { w.set(x, y, z, Cell::solid_of(SOIL, 1000, 150, t, &subs)) } } }
+            w.set(3, 3, 3, Cell::solid_of(what, 1000, water, celsius(150), &subs));
+            Sim::new(w, Sky::afternoon())
+        }, 30, false);
+    }
+}

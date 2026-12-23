@@ -314,23 +314,27 @@ fn condense(x: ptr<function, C>, s: S, dm: I) {
 // water (`evap`) or the gas's vapour (else) with the vapour still on its
 // own side of saturation at the surface temperature the latent heat
 // leaves it at (WO31 bug 14).
-fn water_rests(x: C, s: S, ml: I, m: I, ts: I, evap: bool) -> bool {
+fn water_rests(x: C, s: S, ml: I, m: I, t: I, mode: u32) -> bool {
+    // mode 0: evaporating (or boiling) at the surface, `t` its temperature;
+    // 1: dew; 2: boiling in the core, `t` its temperature.
     var d = x;
-    if (evap) { evaporate(&d, s, m, ts); } else { condense(&d, s, m); }
-    let sat = divi(sat_mul(saturated_at(surface_temperature(d, s)), ml), 1000);
-    if (evap) { return le(d.gas[VAP], sat); }
-    return le(sat, d.gas[VAP]);
+    if (mode == 0u) { evaporate(&d, s, m, t); } else if (mode == 1u) { condense(&d, s, m); } else { boil_from_core(&d, s, m, t); }
+    var after = surface_temperature(d, s);
+    if (mode == 2u) { after = solid_temperature(d, s); }
+    let sat = divi(sat_mul(saturated_at(after), ml), 1000);
+    if (mode == 1u) { return le(sat, d.gas[VAP]); }
+    return le(d.gas[VAP], sat);
 }
 // chem.rs's `largest` over water_rests. The first try is `hi` itself, so a
 // step short of equilibrium costs one test; one call site keeps the
 // shader small.
-fn water_at_rest(x: C, s: S, ml: I, hi: I, ts: I, evap: bool) -> I {
+fn water_at_rest(x: C, s: S, ml: I, hi: I, t: I, mode: u32) -> I {
     var lo = I(0u, 0u);
     var h = mx(hi, I(0u, 0u));
     var mid = h;
     loop {
         if (!lt(lo, h)) { break; }
-        if (water_rests(x, s, ml, mid, ts, evap)) { lo = mid; } else { h = sub(mid, i_(1)); }
+        if (water_rests(x, s, ml, mid, t, mode)) { lo = mid; } else { h = sub(mid, i_(1)); }
         mid = add(lo, half_up(sub(h, lo)));
     }
     return lo;
@@ -454,14 +458,16 @@ fn react_inner(x: ptr<function, C>, s: S, ambient: I, reach: u32, wind: I) {
         if (gt0(skin_cap0)) { held = narrow(wdiv(mulw((*x).water, skin_cap0), widen(mx(solid_capacity(*x, s), i_(1))))); }
         let per = per_ng(*x, s, ts, solid_temperature(*x, s), true);
         let dm = mn(mn(narrow(wdiv(mulw(excess, i_(1000)), widen(mx(per, i_(1))))), mx(held, i_(1))), (*x).water);
-        evaporate(x, s, dm, ts);
+        // chem.rs: no more than the gas has room for at the temperature
+        // boiling leaves the surface at.
+        evaporate(x, s, water_at_rest(*x, s, ml, dm, ts, 0u), ts);
     }
     let tc = solid_temperature(*x, s);
     if (gt0((*x).water) && gt0(skin_cap0) && lt(i_(C_BOIL), tc)) {
         let excess = cap_t(core_capacity(*x, s), sub(tc, i_(C_BOIL)));
         let per = per_ng(*x, s, tc, surface_temperature(*x, s), false);
         let dm = mn(narrow(wdiv(mulw(excess, i_(1000)), widen(mx(per, i_(1))))), (*x).water);
-        boil_from_core(x, s, dm, tc);
+        boil_from_core(x, s, water_at_rest(*x, s, ml, dm, tc, 2u), tc);
     }
     ts = surface_temperature(*x, s);
     var sat = divi(sat_mul(saturated_at(ts), ml), 1000);
@@ -503,7 +509,7 @@ fn react_inner(x: ptr<function, C>, s: S, ambient: I, reach: u32, wind: I) {
     }
     // Never past equilibrium (chem.rs, WO31 bug 14).
     if (gt0(water_dm)) {
-        let m = water_at_rest(*x, s, ml, water_dm, ts, water_evap);
+        let m = water_at_rest(*x, s, ml, water_dm, ts, select(1u, 0u, water_evap));
         if (water_evap) { evaporate(x, s, m, ts); } else { condense(x, s, m); }
     }
     if ((*x).substance == 0u && iszero((*x).water) && iszero(solid_mass(*x)) && !iszero((*x).solid_energy)) {
