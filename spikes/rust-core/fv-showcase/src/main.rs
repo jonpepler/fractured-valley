@@ -504,9 +504,10 @@ fn wrap(text: &str, w: i32, k: i32) -> Vec<String> {
 }
 
 fn hand_over(flora: &Flora, rot: &mut Rot, sim: &Sim, last: &mut BTreeMap<[usize; 3], i64>) {
-    let now: BTreeMap<_, _> = flora.live_soil_cells(sim).into_iter().collect();
-    for (&c, _) in last.iter() { if !now.contains_key(&c) { rot.set_live(c, 0, sim) } }
-    for (&c, &m) in &now { rot.set_live(c, m, sim) }
+    // WO25's exact volatile figures for live roots and seeds (WO22's ask, 23 Dec).
+    let now: BTreeMap<_, _> = flora.live_soil_volatile(sim).into_iter().collect();
+    for (&c, _) in last.iter() { if !now.contains_key(&c) { rot.set_live_volatile(c, 0, sim) } }
+    for (&c, &m) in &now { rot.set_live_volatile(c, m, sim) }
     *last = now;
 }
 
@@ -753,9 +754,10 @@ fn main() {
             sim.sync();
             let mut lit = Sim::new(sim.world.clone(), sky);
             if a.weather { lit.flow.wind_mean = wx.wind_world_mm_s() }
-            // A low sun takes more ticks to settle (the lead's ruling, 21:37).
+            // A low sun gets one more tick to settle (the lead asked, 21:37; the
+            // December "diagonal" turned out to be the terrain's own shadow).
             let low = -sky.sun_dir[2] < 22_400 && sky.sun_w_m2 > 0;
-            let ticks = if low { a.light_ticks.max(6) } else { a.light_ticks };
+            let ticks = if low { a.light_ticks + 1 } else { a.light_ticks };
             for _ in 0..ticks { lit.step() }
             held_light = Some((period, lit, sky));
             lit_days += 1;
