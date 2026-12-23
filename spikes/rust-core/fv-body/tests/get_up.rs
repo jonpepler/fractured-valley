@@ -148,3 +148,31 @@ fn getting_up_after_a_fall_keeps_the_limbs_and_moves_smoothly() {
     assert!(lay && up, "it fell, lay and got up");
     eprintln!("after a fall: {} frames; fastest joint {:.2} units a tick; limbs within {:.1e}", watch.frames, watch.worst_jump, watch.worst_len);
 }
+
+/// Standing side-on beside a ledge at every height and distance, a person
+/// keeps their limbs' length: clear of the rock, a hand is moved aside, not
+/// flung away (it was once drawn 2.7 m off).
+#[test]
+fn a_person_standing_by_a_ledge_keeps_their_arms() {
+    let mut longest = 0f32;
+    for ledge in 6..20usize {
+        let mut w = common::world(16, 14, 40, 8, celsius(15));
+        let stone = Cell::solid_of(STONE, 1000, 2, celsius(15), &w.subs.clone());
+        for x in 0..16 { for y in 0..14 { for z in 0..4 { common::set(&mut w, x, y, z, stone) } } }
+        for x in 0..16 { for z in 4..36 { for y in 0..5 { common::set(&mut w, x, y, z, stone) } } common::set(&mut w, x, 5, ledge, stone) }
+        for away in 0..12i64 { for facing in [[1000, 0], [-1000, 0], [0, 1000], [0, -1000], [707, 707]] {
+            let mut b = Body::new(1, Build::PERSON, 70_000_000_000, [8 * common::DM, 6 * common::DM + 20_000 + away * 15_000, 4 * common::DM], 50_000_000_000);
+            b.facing = facing;
+            let free = pose::figures(std::slice::from_ref(&b), None, 5, 0.0).remove(0);
+            let f = pose::figures(std::slice::from_ref(&b), Some(&w), 5, 0.0).remove(0);
+            for &(p, q, ..) in f.plan.bones() {
+                if p == q { continue }
+                let l = |j: &[[f32; 3]]| (0..3).map(|k| (j[p][k] - j[q][k]).powi(2)).sum::<f32>().sqrt();
+                let k = l(&f.joints) / l(&free.joints);
+                longest = longest.max(k);
+                assert!(k < 1.2, "ledge {ledge}, {away}, {facing:?}: bone {p}-{q} drawn {k:.2} times its length");
+            }
+        } }
+    }
+    eprintln!("longest bone {longest:.2} times its length");
+}

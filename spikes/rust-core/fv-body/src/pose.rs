@@ -1788,6 +1788,10 @@ fn quad_figure(b: &Body, w: Option<&World>, q: &crate::body::Quad, tick: u64, fr
     f
 }
 
+/// How far a bone may be drawn out to keep a limb clear of the rock, times
+/// its length ([`clear_of_cells`]).
+const STRETCH: f32 = 1.15;
+
 /// Keeps every bone's centre line out of solid cells (render side, with a
 /// world): bone by bone from the body out (`fv_draw::Plan::bones` order),
 /// the deepest buried point along a bone is found (every ≤ ¼ unit) and the
@@ -1813,9 +1817,10 @@ pub fn clear_of_cells(j: &mut [V], plan: Plan, w: &World) {
         }
         best
     };
+    let was: Vec<f32> = plan.bones().iter().map(|&(a, c, ..)| len(sub(j[c], j[a]))).collect();
     for _ in 0..3 {
         let mut moved = false;
-        for &(a, c, _, _, _) in plan.bones() {
+        for (bone, &(a, c, _, _, _)) in plan.bones().iter().enumerate() {
             if a == c {
                 if solid(w, cell(j[a])) { if let Some((_, v)) = exit(j[a]) { j[a] = add(j[a], v); moved = true } }
                 continue;
@@ -1830,11 +1835,25 @@ pub fn clear_of_cells(j: &mut [V], plan: Plan, w: &World) {
                 let p = lerp(pa, pc, t);
                 if !solid(w, cell(p)) { continue }
                 if let Some((d, v)) = exit(p) {
+                    // (Near the bone's root the far joint would have to go
+                    // many times as far: it swings by twice at most.)
+                    let t = t.max(0.5);
                     let v = mul(v, 1.0 / t);
                     if worst.is_none_or(|x| d / t > x.0) { worst = Some((d / t, v)) }
                 }
             }
-            if let Some((_, v)) = worst { j[c] = add(j[c], v); moved = true }
+            if let Some((_, v)) = worst {
+                // The bone swings; it hardly stretches.
+                let to = sub(add(j[c], v), pa);
+                let most = was[bone] * STRETCH;
+                j[c] = add(pa, if len(to) > most { mul(to, most / len(to)) } else { to });
+                moved = true;
+            }
+        }
+        // A bone whose near end was moved on: its far end follows.
+        for (bone, &(a, c, ..)) in plan.bones().iter().enumerate() {
+            let to = sub(j[c], j[a]);
+            if a != c && moved && len(to) > was[bone] * STRETCH { j[c] = add(j[a], mul(to, was[bone] * STRETCH / len(to))) }
         }
         if !moved { break }
     }
