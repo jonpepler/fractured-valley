@@ -24,7 +24,7 @@
 //!
 //! Known gap: the frame doesn't get lighter as its fat is burnt (there is
 //! no breath to carry the mass away yet), so a starved body still weighs,
-//! and dies as, its full mass.
+//! and dies as, its full mass, the burnt part of it with no food energy.
 //!
 //! The energy changes only by what crosses the body's edge:
 //!
@@ -209,8 +209,8 @@ impl Build {
     ///   well-fed children today, for want of foragers' figures that young.
     /// - **From 3**, the Hadza's growth (Walker et al. 2006, Am J Hum Biol
     ///   18:295–311, Tables 2 and 3): so much a year to the take-off of
-    ///   the growth spurt (girls 10, boys 12), then evenly to adult size at
-    ///   18 (the spurt's peak is not drawn). Scaled to the valley's adults:
+    ///   the growth spurt (girls 10, boys 12), then evenly to adult size
+    ///   ([`Build::HADZA_WOMAN`], [`Build::HADZA_MAN`]) at 18 (the spurt's peak is not drawn). Scaled to the valley's adults:
     ///   by nothing at 3, in full at 18.
     /// - **Legs**, from the share of height that is sitting height: 0.67 at
     ///   birth, 0.57 at 4, 0.52 from 12 (Argentine references, Arch Argent
@@ -224,8 +224,10 @@ impl Build {
         // Half way through the year, in hundredths of a year.
         let t = (if age > 17 { 17 } else { age }) as i64 * 100 + 50;
         // (hundredths of a year, height mm, mass g).
-        const GIRL: [[i64; 3]; 7] = [[0, 491, 3_200], [50, 657, 7_300], [100, 740, 8_900], [200, 857, 11_500], [300, 951, 13_900], [1000, 951 + 7 * 52, 13_900 + 7 * 1_900], [1800, 1_500, 48_000]];
-        const BOY: [[i64; 3]; 7] = [[0, 499, 3_300], [50, 676, 7_900], [100, 757, 9_600], [200, 871, 12_200], [300, 961, 14_300], [1200, 961 + 9 * 47, 14_300 + 9 * 1_800], [1800, 1_600, 54_000]];
+        // (Adult size at the end is the Hadza's own, `HADZA_WOMAN` and
+        // `HADZA_MAN`: Pontzer's masses, Walker's heights.)
+        const GIRL: [[i64; 3]; 7] = [[0, 491, 3_200], [50, 657, 7_300], [100, 740, 8_900], [200, 857, 11_500], [300, 951, 13_900], [1000, 951 + 7 * 52, 13_900 + 7 * 1_900], [1800, Build::HADZA_WOMAN.height / 1_000, Build::HADZA_WOMAN.mass / 1_000_000]];
+        const BOY: [[i64; 3]; 7] = [[0, 499, 3_300], [50, 676, 7_900], [100, 757, 9_600], [200, 871, 12_200], [300, 961, 14_300], [1200, 961 + 9 * 47, 14_300 + 9 * 1_800], [1800, Build::HADZA_MAN.height / 1_000, Build::HADZA_MAN.mass / 1_000_000]];
         let (at, adult) = if woman { (GIRL, Build::WOMAN) } else { (BOY, Build::MAN) };
         let mut k = 1;
         while at[k][0] < t { k += 1 }
@@ -581,6 +583,9 @@ pub struct Body {
     /// What's in the stomach: mass, µg, and its food (chemical) energy, q.
     pub stomach_mass: i64,
     pub stomach: i128,
+    /// How much of what's in the stomach and mouth is the water it was
+    /// eaten with, µg.
+    pub gut_water: i64,
     /// The warmth of what's in the stomach and mouth, at 37 °C, q.
     pub gut_heat: i128,
     /// Accumulated harm, per mille of what kills.
@@ -624,7 +629,7 @@ impl std::fmt::Debug for Body {
         if self.build.plan != Plan::Biped || self.fore != [None, None] || self.gait != Gait::default() {
             d.field("fore", &self.fore).field("gait", &self.gait);
         }
-        d.field("active_sum", &self.active_sum).field("asleep", &self.asleep).field("lean", &self.lean).field("gut_heat", &self.gut_heat);
+        d.field("active_sum", &self.active_sum).field("asleep", &self.asleep).field("lean", &self.lean).field("gut_water", &self.gut_water).field("gut_heat", &self.gut_heat);
         d.finish()
     }
 }
@@ -636,7 +641,7 @@ impl Body {
     pub fn new(id: u64, build: Build, frame: i64, pos: [i64; 3], store_uj: i64) -> Body {
         let mut b = Body {
             id, build, frame, lean: frame - (store_uj / FAT_UJ_PER_UG).clamp(0, frame), pos, vel: [0; 3], facing: [1000, 0], mode: Mode::Stand, feet: [None, None], phase: 0, swing: 0,
-            hands: [None, None], store: q_of_uj(store_uj), heat: 0, stomach_mass: 0, stomach: 0, gut_heat: 0, harm: 0,
+            hands: [None, None], store: q_of_uj(store_uj), heat: 0, stomach_mass: 0, stomach: 0, gut_water: 0, gut_heat: 0, harm: 0,
             start_energy: 0, start_mass: 0, taken: 0, given: 0, taken_mass: 0, given_mass: 0, gravity_work: 0, starving: 0,
             fore: [None, None], gait: Gait::default(), active_sum: 0, asleep: false,
         };

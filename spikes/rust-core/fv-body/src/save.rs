@@ -7,7 +7,8 @@
 //! steps exactly as the original would have.
 //!
 //! ## Layout (version 11, the byte 'B': v10 with a build's `fat` after its
-//! mass, a body's `lean` after its frame and `gut_heat` after its stomach,
+//! mass, a body's `lean` after its frame, `gut_water` and `gut_heat` after
+//! its stomach,
 //! and the deaths' fat before their unplaced total. Version 10, 'A', was v9
 //! with a climber's search, climb phase tag 3. Version 9 was v8 with the next id and the deaths' total at the
 //! end. Version 8 was v7 with `who` in a build, after its mass: whose
@@ -114,7 +115,7 @@ impl W {
 
 fn put_body(w: &mut W, b: &Body) {
     let Body {
-        id, build, frame, lean, pos, vel, facing, mode, feet, phase, swing, hands, store, heat, stomach_mass, stomach, gut_heat, harm,
+        id, build, frame, lean, pos, vel, facing, mode, feet, phase, swing, hands, store, heat, stomach_mass, stomach, gut_water, gut_heat, harm,
         start_energy, start_mass, taken, given, taken_mass, given_mass, gravity_work, starving, fore, gait,
         active_sum, asleep,
     } = b;
@@ -134,6 +135,7 @@ fn put_body(w: &mut W, b: &Body) {
     w.i128(*heat);
     w.i64(*stomach_mass);
     w.i128(*stomach);
+    w.i64(*gut_water);
     w.i128(*gut_heat);
     w.u32(*harm);
     w.i128(*start_energy);
@@ -481,6 +483,7 @@ fn get_body(r: &mut R) -> Result<Body, String> {
         heat: r.i128()?,
         stomach_mass: r.i64()?,
         stomach: r.i128()?,
+        gut_water: r.i64()?,
         gut_heat: r.i128()?,
         harm: r.u32()?,
         start_energy: r.i128()?,

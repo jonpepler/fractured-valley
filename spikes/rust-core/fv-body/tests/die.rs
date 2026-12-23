@@ -463,22 +463,34 @@ fn a_living_bodys_tissue_is_the_flesh_it_becomes() {
 }
 
 /// The fat's line is its store less what its mass holds as flesh: a placed
-/// woman's is most of her fat's 416 MJ; one who starved to nothing left has
-/// a small one below zero (her frame is no lighter).
+/// woman's is most of her fat's 416 MJ. Starved to nothing left, or nearly,
+/// she makes no more flesh than her energy covers: the line is never below
+/// zero, and the world gains only what she had.
 #[test]
 fn the_fats_energy_is_a_named_line() {
-    for starved in [false, true] {
+    for (what, left) in [("a woman", 1000), ("a starving woman", 50), ("a starved woman", 0)] {
         let mut sim = Sim::new(scene(true), Sky::NIGHT);
         let mut bodies = Bodies::default();
         let id = bodies.place(20 * S as i64, 12 * S as i64, 4 * S as i64, Build::WOMAN, &sim.world);
-        if starved { let b = bodies.get_mut(id).unwrap(); b.given += b.store; b.store = 0 }
+        let b = bodies.get_mut(id).unwrap();
+        let burnt = b.store * (1000 - left) / 1000;
+        b.store -= burnt;
+        b.given += burnt;
         let b = bodies.list[0].clone();
         let d = bodies.die(id, &mut sim).unwrap();
-        let as_flesh = q_of_uj(die::tissue_chemical_uj(b.frame) - die::tissue_chemical_uj(b.lean));
-        assert_eq!(d.die_fat_q, b.store - as_flesh);
+        check(&sim, &bodies, what);
+        assert_eq!((d.mass, d.given), (b.mass(), b.energy()));
+        assert_eq!(d.handed_q + d.die_fat_q + d.die_unplaced_q, d.given);
+        small_rest(&d, what);
+        assert!(d.die_fat_q >= 0, "{what}: {} J", joules(d.die_fat_q));
         assert_eq!(bodies.died.fat_q, d.die_fat_q);
-        flesh_ok(&sim, &d, if starved { "a starved woman" } else { "a woman" });
-        check(&sim, &bodies, "dead");
+        // The food energy in the flesh is what she had, no more.
+        let had = die::tissue_chemical_uj(b.lean) as i128 + b.store / Q_PER_UJ;
+        assert!(d.chemical_uj <= had + 1_000, "{what}: {} µJ of {had}", d.chemical_uj);
+        if left < 100 { assert!(d.chemical_uj >= had - 1_000_000, "{what}: all of it, to a joule: {} of {had}", d.chemical_uj) }
+        let sum: i64 = d.flesh.iter().map(|&c| wet(&cell(&sim, c))).sum();
+        assert_eq!(sum, d.mass, "{what}: all of her to the µg");
+        tick_on(&mut sim, &mut bodies, 60, what);
     }
 }
 
@@ -487,7 +499,8 @@ fn the_fats_energy_is_a_named_line() {
 /// flesh could be.
 #[test]
 fn the_guts_contents_go_into_the_carcass() {
-    for (what, build, g, mj) in [("half digested", Build::MAN, 1_400, 10), ("all digested", Build::MAN, 1_400, 0), ("char", Build::MAN, 300, 9), ("a deer full of leaves", Build::DEER, 1_500, 12)] {
+    // (What, whose, grams in all, grams of it water, MJ.)
+    for (what, build, g, water, mj) in [("half digested", Build::MAN, 1_400, 700, 10), ("berries, all digested", Build::MAN, 1_000, 840, 0), ("char", Build::MAN, 300, 0, 9), ("a deer full of leaves", Build::DEER, 1_500, 700, 12)] {
         let mut sim = Sim::new(scene(true), Sky::NIGHT);
         let mut bodies = Bodies::default();
         let id = bodies.place(20 * S as i64, 12 * S as i64, 4 * S as i64, build, &sim.world);
@@ -495,8 +508,8 @@ fn the_guts_contents_go_into_the_carcass() {
         let (gut, uj) = (g * 1_000_000, mj * 1_000_000_000_000);
         b.stomach_mass = gut;
         b.stomach = q_of_uj(uj);
-        // (As if it had been water when it was eaten.)
-        b.gut_heat = q_of_uj(die::warmth_uj([0; 3], gut, die::FLESH_HEAT));
+        b.gut_water = water * 1_000_000;
+        b.gut_heat = q_of_uj(die::warmth_uj([gut - b.gut_water, 0, 0], b.gut_water, die::FLESH_HEAT));
         b.start_energy = b.energy();
         b.start_mass = b.mass();
         let (frame, before) = (b.frame, b.clone());
@@ -510,11 +523,13 @@ fn the_guts_contents_go_into_the_carcass() {
         assert!((chem - uj as i128).abs() < 1_000_000, "{what}: {chem} µJ of {uj}");
         let full = Cell::solid_of(flesh_id(&sim), 1000, die::FLESH_MOISTURE, BODY_T, &sim.world.subs);
         for &c in &d.flesh { let x = cell(&sim, c); assert!(x.solid_mass().0 <= full.solid_mass().0 && x.water.0 <= full.water.0, "{what}: no cell holds more than a full one") }
-        // Drier contents hold less warmth than the water they were counted as
-        // here: up to 1 kJ a gram.
+        // The water comes out as water, not ash.
+        let wet_flesh = die::flesh_parts(frame).1;
+        let water_out: i64 = d.flesh.iter().map(|&c| cell(&sim, c).water.0).sum();
+        assert_eq!(water_out, wet_flesh + water * 1_000_000, "{what}: its water to the µg");
         let drift = joules(d.die_unplaced_q) / 1e3;
         eprintln!("{what}: {} cells, the rest {drift:.1} kJ", d.flesh.len());
-        assert!(drift.abs() < g as f64, "{what}: {drift} kJ unplaced for {g} g in the gut");
+        assert!(drift.abs() < 0.4 * g as f64, "{what}: {drift} kJ unplaced for {g} g in the gut");
         tick_on(&mut sim, &mut bodies, 40, what);
     }
 }
@@ -575,4 +590,36 @@ fn the_dead_lie_in_the_shape_of_their_bodies() {
         if !what.contains("curled") && d.flesh.len() > 6 { assert!((0.7 * long..1.25 * long).contains(&far), "{what}: {far} m of {long} m") }
         tick_on(&mut sim, &mut bodies, 60, what);
     }
+}
+
+/// A person who dies half way up a wall falls and lies along its foot, on
+/// the ground and out of the stone, with every book exact.
+#[test]
+fn dying_on_a_wall_lies_at_its_foot() {
+    let mut w = scene(true);
+    let stone = Cell::solid_of(STONE, 1000, 2, celsius(15), &w.subs);
+    for z in 4..19 { for y in 0..24 { for x in 24..40 { common::set(&mut w, x, y, z, stone) } } }
+    for y in 0..24 { common::set(&mut w, 23, y, 10, stone) }
+    bond_all(&mut w, natural_bonds);
+    let mut sim = Sim::new(w, Sky::NIGHT);
+    let mut bodies = Bodies::default();
+    bodies.add(Body::new(1, Build::PERSON, 70 * KG, [24 * DM - 250_000, 12 * DM + CELL / 2, 4 * DM], STORE));
+    sim.step(); bodies.step(&mut sim);
+    assert_eq!(bodies.act(1, Act::ClimbTo { goal: [26 * DM, 12 * DM + CELL / 2, 19 * DM] }, &mut sim), None);
+    let mut up = false;
+    for _ in 0..600 {
+        sim.step(); bodies.step(&mut sim);
+        if matches!(bodies.list[0].mode, Mode::Climb(_)) && bodies.list[0].pos[2] > 7 * DM { up = true; break }
+    }
+    assert!(up, "off the ground: {:?}", bodies.list[0].pos);
+    let b = bodies.list[0].clone();
+    let d = bodies.die(1, &mut sim).expect("dies");
+    assert_eq!(d.given, b.energy() + potential(b.mass(), b.pos[2] - 4 * DM), "its height is heat");
+    check(&sim, &bodies, "dead at the wall");
+    flesh_ok(&sim, &d, "climber");
+    let (rows, size) = plan_of(&d);
+    for r in &rows { eprintln!("    {r}") }
+    assert!(size[1] > size[0], "along the wall: {size:?}");
+    assert!(d.flesh.iter().all(|c| c[2] < cells(7)), "on the ground");
+    tick_on(&mut sim, &mut bodies, 60, "climber");
 }

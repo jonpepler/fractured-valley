@@ -113,6 +113,7 @@ fn a_person_takes_food_from_a_cell_and_eats_it_all_with_exact_books() {
             if eat::chewing(e) { chew_ticks += 1 }
         }
         stomach_peak = stomach_peak.max(b.stomach);
+        assert!(b.heat >= 0, "a bite never leaves the body owing heat: {} q", b.heat);
         check(&sim, &bodies, tick);
         if ate.is_some() { break }
     }

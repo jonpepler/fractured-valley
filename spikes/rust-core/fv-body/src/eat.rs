@@ -452,7 +452,12 @@ fn bite(b: &mut Body, e: &mut Eating, subs: &[Substance]) {
     // body's heat (a cold meal chills; what's over warms it).
     let warm = q_of_uj(crate::die::warmth_uj(parts, water, s.specific_heat));
     b.gut_heat += warm;
+    b.gut_water += water;
     b.heat += heat - warm;
+    // What the body's spare heat can't cover is burnt from its store; with
+    // none, the bite stays cooler.
+    if b.heat < 0 { b.burn((-b.heat).min(b.store.max(0))) }
+    if b.heat < 0 { b.gut_heat += b.heat; b.heat = 0 }
     b.hands[e.hand] = if h.mass() == 0 { debug_assert_eq!(h.energy, 0); None } else { Some(h) };
     e.bites += 1;
     e.mass += mass;

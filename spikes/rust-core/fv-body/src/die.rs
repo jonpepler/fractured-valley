@@ -22,8 +22,14 @@
 //!
 //! What is in the stomach and mouth goes in too, with the food energy it
 //! still has ([`gut_parts`]): as much volatile matter as holds that energy,
-//! the rest of its mass water and mineral as flesh has them. It shares the
-//! part cell if there is room, else it takes a cell or more of its own.
+//! the water that was eaten with it, and the digested rest as mineral. It
+//! shares the part cell if there is room, else it takes a cell or more of
+//! its own.
+//!
+//! A starved body has burnt fat whose mass its frame still has. The store
+//! covers only so much flesh; the mass beyond that goes in with no food
+//! energy ([`spent_parts`]), mixed through all of the body, so a death never
+//! makes energy.
 //!
 //! Each cell's coat colour, for fv-rot's fur cover, is the figure's there
 //! ([`Death::coats`]): an animal's fur or feathers all over; a person's
@@ -82,9 +88,8 @@
 //! - **`die_fat`** ([`Death::die_fat_q`]), a named line: the food energy left
 //!   in its store beyond what its fat's mass holds as flesh. Fat is 39 MJ/kg
 //!   and flesh 4.3: until there is a fat substance that burns at a true rate,
-//!   the world has nowhere to put the difference. (Below zero for a body that
-//!   starved: the frame doesn't get lighter as its fat burns, so that mass is
-//!   written as flesh with energy the body no longer had.)
+//!   the world has nowhere to put the difference. Never below zero: nothing
+//!   (to a few µJ) for a body that starved.
 //! - **`die_unplaced`** ([`Death::die_unplaced_q`],
 //!   [`Death::die_unplaced_mass`]), the small rest: the metabolic heat it
 //!   hadn't yet given to the air, its motion and fall as heat, less the air
@@ -161,11 +166,12 @@ pub fn warmth_uj(solid: [i64; 3], water: i64, heat: SpecificHeat) -> i64 {
     (c * BODY_T).0
 }
 
-/// What `mass` µg of gut contents with `uj` µJ of food energy left becomes:
-/// solid parts and water, µg. Volatile matter to hold the energy (char for
-/// what is richer than that), and of the rest 1000 parts of mineral to
-/// [`FLESH_MOISTURE`] of water.
-pub fn gut_parts(mass: i64, uj: i64) -> ([i64; 3], i64) {
+/// What `mass` µg of gut contents with `uj` µJ of food energy left and
+/// `water` µg of the water they were eaten with becomes: solid parts and
+/// water, µg. Volatile matter to hold the energy (char for what is richer
+/// than that), the water, and mineral for the dry matter already digested
+/// (there is no breath or waste to carry it off yet).
+pub fn gut_parts(mass: i64, uj: i64, water: i64) -> ([i64; 3], i64) {
     let (hv, hc) = (FLESH_CHEMICAL.0 as i128, CHAR_CHEMICAL.0 as i128);
     let uj = uj.max(0) as i128;
     let all_v = mass as i128 * hv;
@@ -174,8 +180,33 @@ pub fn gut_parts(mass: i64, uj: i64) -> ([i64; 3], i64) {
         (mass - c, c)
     };
     let rest = mass - v - c;
-    let water = (rest as i128 * FLESH_MOISTURE as i128 / (1000 + FLESH_MOISTURE) as i128) as i64;
+    let water = water.clamp(0, rest);
     ([v, c, rest - water], water)
+}
+
+/// `mass` µg of burnt fat still in the frame, as water and mineral, µg: no
+/// food energy, in the shares that hold as much warmth as flesh does (69 %
+/// water), so none is made. A stand-in: really it left as breath and water.
+pub fn spent_parts(mass: i64) -> ([i64; 3], i64) {
+    let (s, w) = flesh_parts(mass);
+    let heat = |s: [i64; 3], w: i64| (s[VOLATILE] + s[MINERAL]) as i128 * FLESH_HEAT.0 as i128 + s[CHAR] as i128 * CHAR_SPECIFIC_HEAT.0 as i128 + w as i128 * WATER_SPECIFIC_HEAT.0 as i128;
+    let water = ((heat(s, w) - mass as i128 * FLESH_HEAT.0 as i128) / (WATER_SPECIFIC_HEAT.0 - FLESH_HEAT.0) as i128) as i64;
+    let water = water.clamp(0, mass);
+    ([0, 0, mass - water], water)
+}
+
+/// A frame of `frame` µg, `lean` of it lean, with `store_uj` µJ in store: how
+/// much of it is flesh, µg (the lean, and as much of the fat as the store's
+/// energy makes flesh of). The rest is [`spent_parts`].
+pub fn flesh_mass(frame: i64, lean: i64, store_uj: i64) -> i64 {
+    let fat = frame - lean;
+    let base = tissue_chemical_uj(lean);
+    let need = |k: i64| tissue_chemical_uj(lean + k) - base;
+    if need(fat) <= store_uj { return frame }
+    // The most fat the store covers.
+    let (mut lo, mut hi) = (0, fat);
+    while hi - lo > 1 { let mid = lo + (hi - lo) / 2; if need(mid) <= store_uj { lo = mid } else { hi = mid } }
+    lean + lo
 }
 
 /// Why a death was refused (nothing changed).
@@ -374,21 +405,31 @@ pub fn flesh_cell(id: u8, solid: [i64; 3], water: i64, t: Temperature, subs: &[S
     c
 }
 
-/// The cells `mass` µg of tissue and a gut make, parts and water each: full
-/// cells of tissue, then what's left with the gut's contents, in one cell or
-/// as many as they fill, evenly.
-fn carcass(id: u8, tissue: i64, gut: ([i64; 3], i64), subs: &[Substance]) -> Vec<([i64; 3], i64)> {
+/// The cells a body makes, parts and water each: full cells of flesh, then
+/// what's left with the gut's contents, in one cell or as many as they fill,
+/// evenly. `spent` µg of burnt fat are mixed evenly through the flesh, which
+/// then has no cell of the usual form.
+fn carcass(id: u8, flesh: i64, spent: i64, gut: ([i64; 3], i64), subs: &[Substance]) -> Vec<([i64; 3], i64)> {
     let cell = Cell::solid_of(id, 1000, FLESH_MOISTURE, BODY_T, subs);
     let (dry, wet) = (cell.solid_mass().0, cell.solid_mass().0 + cell.water.0);
-    let mut v = vec![(cell.solid.map(|m| m.0), cell.water.0); (tissue / wet) as usize];
-    let (mut s, mut w) = flesh_parts(tissue % wet);
-    for k in 0..3 { s[k] += gut.0[k] }
-    w += gut.1;
-    let solid: i64 = s.iter().sum();
-    let n = ((solid + dry - 1) / dry).max((w + cell.water.0 - 1) / cell.water.0);
-    let share = |v: i64, k: i64| v / n + (k < v % n) as i64;
-    for k in 0..n { v.push((s.map(|p| share(p, k)), share(w, k))) }
-    v
+    let mut v = Vec::new();
+    let mut fill = |s: [i64; 3], w: i64| {
+        let n = ((s.iter().sum::<i64>() + dry - 1) / dry).max((w + cell.water.0 - 1) / cell.water.0);
+        let share = |v: i64, k: i64| v / n + (k < v % n) as i64;
+        for k in 0..n { v.push((s.map(|p| share(p, k)), share(w, k))) }
+    };
+    let sum = |a: ([i64; 3], i64), b: ([i64; 3], i64)| ([a.0[0] + b.0[0], a.0[1] + b.0[1], a.0[2] + b.0[2]], a.1 + b.1);
+    if spent > 0 {
+        let (s, w) = sum(flesh_parts(flesh), spent_parts(spent));
+        fill(s, w);
+        fill(gut.0, gut.1);
+        return v;
+    }
+    let (s, w) = sum(flesh_parts(flesh % wet), gut);
+    fill(s, w);
+    let mut all = vec![(cell.solid.map(|m| m.0), cell.water.0); (flesh / wet) as usize];
+    all.extend(v);
+    all
 }
 
 /// A cell holding what a hand held, and the energy of it (q) left over
@@ -582,8 +623,9 @@ impl Bodies {
         let b = &self.list[i];
         let mouth = b.mouth();
         let mass = b.frame + b.stomach_mass + mouth.0;
-        let gut = gut_parts(b.stomach_mass + mouth.0, ((b.stomach + mouth.1) / Q_PER_UJ) as i64);
-        let flesh = carcass(fid, b.frame, gut, &subs);
+        let gut = gut_parts(b.stomach_mass + mouth.0, ((b.stomach + mouth.1) / Q_PER_UJ) as i64, b.gut_water);
+        let whole = flesh_mass(b.frame, b.lean, (b.store.max(0) / Q_PER_UJ) as i64);
+        let flesh = carcass(fid, whole, b.frame - whole, gut, &subs);
         let held: Vec<Held> = b.hands.iter().flatten().copied().collect();
         let n = flesh.len() + held.len();
 
@@ -720,13 +762,14 @@ impl Bodies {
         // energy beyond what flesh holds, and the rest.
         d.handed_q = d.world_uj * Q_PER_UJ;
         d.handed_mass = d.world_mass as i64;
-        d.die_fat_q = b.store - q_of_uj(tissue_chemical_uj(b.frame) - tissue_chemical_uj(b.lean));
+        d.die_fat_q = b.store - q_of_uj(tissue_chemical_uj(whole) - tissue_chemical_uj(b.lean));
         d.die_unplaced_q = e0 - d.handed_q - d.die_fat_q;
         d.die_unplaced_mass = m0 - d.handed_mass;
         b.store = 0;
         b.heat = 0;
         b.stomach = 0;
         b.stomach_mass = 0;
+        b.gut_water = 0;
         b.gut_heat = 0;
         b.frame = 0;
         b.lean = 0;
