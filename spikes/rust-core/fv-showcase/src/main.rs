@@ -724,7 +724,8 @@ fn main() {
         }
         // Frames outside --render FROM,TO only advance the slow clocks (to
         // resume a long film in pieces: the run is deterministic).
-        if f < a.render[0] || f >= a.render[1] {
+        // (In clip mode no time-lapse frame is drawn: the frames before the clip only advance the clocks.)
+        if f < a.render[0] || f >= a.render[1] || a.clip.is_some() {
             // FV_SCAN=1: say who of the village is near the hearth now (to pick clip times).
             if std::env::var("FV_SCAN").is_ok() { if let Some(c) = camp.as_ref() {
                 let door = [lay.hut[0] as f32 + 25.0, lay.hut[1] as f32 + 10.0];
