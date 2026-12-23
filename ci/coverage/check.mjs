@@ -79,10 +79,20 @@ const commands = files.filter(f => /^\.github\/workflows\/.*\.ya?ml$/.test(f)).f
   })
 })
 
+/** Is `dir` a member of the workspace at `root`, where `root` holds no package
+ *  of its own? A plain `cargo test` there runs every member. */
+const plainMember = (root, dir) => {
+  if (!files.includes(`${root}/Cargo.toml`)) return false
+  const toml = read(`${root}/Cargo.toml`)
+  if (/^\[package\]/m.test(toml) || /^default-members/m.test(toml)) return false
+  const members = [...(/^members\s*=\s*\[([^\]]*)\]/m.exec(toml)?.[1] ?? '').matchAll(/"([^"]+)"/g)].map(m => m[1])
+  return members.some(m => `${root}/${m}` === dir || (m.endsWith('/*') && `${root}/${m.slice(0, -2)}` === dirname(dir)))
+}
+
 /** Is `crate` among the packages `c` tests? */
 const inPackages = (c, crate) => {
   const packages = [...c.line.matchAll(/(?:-p|--package)\s+([\w-]+)/g)].map(m => m[1])
-  if (packages.length === 0) return c.dir === crate.dir
+  if (packages.length === 0) return c.dir === crate.dir || plainMember(c.dir, crate.dir)
   return packages.includes(crate.name) && workspaceOf(crate.dir) === workspaceOf(c.dir)
 }
 /** Does `c` turn on (or leave off) the feature this test file is gated on? */

@@ -7,6 +7,7 @@ spikes/brains-appetite	mind-lab.yml small-minds
 spikes/brains-talk	mind-lab.yml small-minds
 spikes/drainage	built-on-engine.yml test
 spikes/life-soak	soak.yml life
+spikes/matter-rs	built-on-engine.yml test
 spikes/mind-compaction	mind-lab.yml small-minds
 spikes/mind-lab	mind-lab.yml test
 spikes/mind-lab/gpu	mind-lab.yml small-minds
@@ -21,10 +22,15 @@ spikes/rust-core/fv-rot	rust-core.yml fv-rot
 spikes/rust-core/fv-sandbox	rust-core.yml run
 spikes/rust-core/fv-soak	repros.yml repros (ci/soak/repros.sh), soak.yml tests, soak.yml tests (ci/soak/repros.sh)
 spikes/rust-core/fv-wasm	rust-core.yml fv-rot, rust-core.yml run
+spikes/rust-core/fvm	rust-core.yml run
 spikes/rust-core/web/tests/determinism.mjs	rust-core.yml run
 spikes/rust-core/web/tests/peers.mjs	rust-core.yml run
 spikes/rust-core/web/tests/sandbox.mjs	rust-core.yml run
 spikes/rust-core/web/tests/threads.mjs	rust-core.yml run
+spikes/single-model/host	built-on-engine.yml test
 spikes/spread-kernels	mind-lab.yml small-minds
 spikes/thought-graph	mind-lab.yml small-minds
+spikes/units-rs	built-on-engine.yml test
+spikes/water	built-on-engine.yml test
 spikes/wildlife	wildlife.yml test
+spikes/world-scale	built-on-engine.yml test
