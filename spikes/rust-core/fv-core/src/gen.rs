@@ -1266,6 +1266,10 @@ pub struct Edits {
     /// The index as the store's `index.fvi` holds it (or is about to).
     disk: BTreeMap<RKey, Entry>,
     loaded: std::sync::RwLock<BTreeMap<RKey, std::sync::Arc<Region>>>,
+    /// Guards nothing: only serialises region file reads, so threads asking
+    /// for the same region at once read it once. A panic while reading
+    /// poisons it, which is ignored (there's no state behind it to spoil).
+    reading: std::sync::Mutex<()>,
     store: Option<std::path::PathBuf>,
     /// Files to delete once the index no longer names them.
     stale: Vec<String>,
@@ -1668,6 +1672,9 @@ impl Edits {
     fn region(&self, rk: RKey) -> Option<std::sync::Arc<Region>> {
         if let Some(r) = self.loaded.read().expect("regions").get(&rk) { return Some(r.clone()) }
         let e = self.index.get(&rk)?;
+        // Looked for again once reading is ours, so threads racing for it read its file once.
+        let _reading = self.reading.lock().unwrap_or_else(|p| p.into_inner());
+        if let Some(r) = self.loaded.read().expect("regions").get(&rk) { return Some(r.clone()) }
         let r = std::sync::Arc::new(self.read_file(rk, e));
         Some(self.loaded.write().expect("regions").entry(rk).or_insert(r).clone())
     }

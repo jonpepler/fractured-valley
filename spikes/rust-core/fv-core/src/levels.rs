@@ -1132,6 +1132,52 @@ pub const WHY_OTHER: u8 = 32;
 /// The coarse limiter's slot for a cell's sensible heat (after the gases).
 const SENSIBLE: usize = GASES;
 
+/// Below this many items the bookkeeping loops stay on the calling thread.
+#[cfg_attr(not(feature = "parallel"), allow(dead_code))]
+const PAR_MIN: usize = 256;
+
+/// `f(i)` for every `i` in `0..n`, in index order (on worker threads with
+/// the `parallel` feature: each item depends only on what `f` reads, so
+/// any split gives the same bits).
+fn per_index<T: Send>(n: usize, f: impl Fn(usize) -> T + Sync) -> Vec<T> {
+    #[cfg(feature = "parallel")]
+    {
+        use rayon::prelude::*;
+        if crate::world::parallel() && n >= PAR_MIN { return (0..n).into_par_iter().with_min_len(32).map(|i| f(i)).collect() }
+    }
+    (0..n).map(f).collect()
+}
+
+/// [`per_index`] for heavy items: on worker threads from `min` items.
+fn per_index_min<T: Send>(n: usize, min: usize, f: impl Fn(usize) -> T + Sync) -> Vec<T> {
+    #[cfg(feature = "parallel")]
+    {
+        use rayon::prelude::*;
+        if crate::world::parallel() && n >= min { return (0..n).into_par_iter().map(|i| f(i)).collect() }
+    }
+    let _ = min;
+    (0..n).map(f).collect()
+}
+
+/// `f(i, chunk)` for each `len`-long chunk of `v` (as `per_index`: each
+/// chunk is written only from what `f` reads).
+fn per_chunk<T: Send>(v: &mut [T], len: usize, f: impl Fn(usize, &mut [T]) + Sync) {
+    #[cfg(feature = "parallel")]
+    {
+        use rayon::prelude::*;
+        if crate::world::parallel() && v.len() / len >= 8 { v.par_chunks_mut(len).enumerate().for_each(|(i, c)| f(i, c)); return }
+    }
+    for (i, c) in v.chunks_mut(len).enumerate() { f(i, c) }
+}
+
+/// `a × b / c` of a gas or energy and a room (truncated toward 0), as the
+/// 128-bit sum gives it: in 64 bits when the product fits (the same quotient).
+#[inline]
+fn share_room(a: i64, b: i64, c: i64) -> i64 {
+    debug_assert!(c > 0, "share_room divides by a positive total");
+    match a.checked_mul(b) { Some(p) => p / c, None => (a as i128 * b as i128 / c as i128) as i64 }
+}
+
 /// What a coarse cell's gas holds as sensible heat (its energy less its
 /// vapour's latent heat), not below 0.
 fn sensible(f: &Fields) -> i64 {
@@ -1279,8 +1325,8 @@ impl Levels {
     pub fn fire_bricks(&self, w: &World) -> Vec<bool> {
         let subs = &w.subs;
         let hot = self.p.tags.hot_solid;
-        (0..w.bricks()).map(|b| w.cells[b * BRICK_CELLS..(b + 1) * BRICK_CELLS].iter().any(|c| c.lit || c.flame.0 != 0
-            || ((c.solid[VOLATILE].0 > 0 || c.solid[CHAR].0 > 0) && (c.surface_temperature(subs) >= hot || c.solid_temperature(subs) >= hot)))).collect()
+        per_index(w.bricks(), |b| w.cells[b * BRICK_CELLS..(b + 1) * BRICK_CELLS].iter().any(|c| c.lit || c.flame.0 != 0
+            || ((c.solid[VOLATILE].0 > 0 || c.solid[CHAR].0 > 0) && (c.surface_temperature(subs) >= hot || c.solid_temperature(subs) >= hot))))
     }
 
     /// Bricks within the fire reach ([`Levels::fire_reach`]) of a brick with
@@ -1435,7 +1481,7 @@ impl Levels {
     /// Every coarse cell's side (gas room, openness and drag from its children).
     pub fn sides(&self, w: &World) -> Vec<CSide> {
         let subs = &w.subs;
-        (0..self.coarse.len()).map(|c| {
+        per_index(self.coarse.len(), |c| {
             if self.p.sparse && !self.covered(c) {
                 let g = &self.geo[c];
                 return coarse_side(&self.coarse[c], g.room, g.permeable, g.drag, w.ambient);
@@ -1448,7 +1494,7 @@ impl Levels {
                 drag += crate::flow::bed_drag(cell, subs);
             }
             coarse_side(&self.coarse[c], room, perm, drag / KIDS as i64, w.ambient)
-        }).collect()
+        })
     }
 
     /// The children of coarse cell `c3` air is carried through, and those
@@ -1485,7 +1531,7 @@ impl Levels {
     /// little gas behind solid at 10 cm, not the cell's open air: through a
     /// wall the fine level trades only a seep, a room's coarse cell none.
     fn cell_faces_pores(&self, w: &World) -> (Vec<u64>, Vec<[i64; 6]>, Vec<[i64; 6]>) {
-        let (masks, body): (Vec<u64>, Vec<u64>) = (0..self.coarse.len()).map(|c| { let (o, p) = self.kid_open(w, c); (o, if o != 0 { o } else { p }) }).unzip();
+        let (masks, body): (Vec<u64>, Vec<u64>) = per_index(self.coarse.len(), |c| { let (o, p) = self.kid_open(w, c); (o, if o != 0 { o } else { p }) }).into_iter().unzip();
         let faces = self.face_counts(&masks);
         let gas16 = self.face_counts(&body);
         (masks, faces, gas16)
@@ -1497,7 +1543,7 @@ impl Levels {
         let n = self.coarse.len();
         let nc = self.nc;
         let bit = |l: [usize; 3]| l[0] + l[1] * R + l[2] * R * R;
-        (0..n).map(|c| {
+        per_index(n, |c| {
             let c3 = self.cxyz(c);
             let mut f = [0i64; 6];
             if masks[c] == 0 { return f }
@@ -1522,7 +1568,7 @@ impl Levels {
                 f[axis * 2 + (dir > 0) as usize] = cnt;
             }}
             f
-        }).collect()
+        })
     }
 
     /// The coarse flow's open area: per level brick (an 80 cm block), each
@@ -2082,26 +2128,35 @@ impl Levels {
     /// coarse cell's gas and gas energy shared by gas room.
     fn write_ghosts(&mut self, w: &mut World, sides: &[CSide]) {
         self.coarse_list = (0..w.bricks()).filter(|&b| self.is_coarse[self.g_of(w, b)]).collect();
-        self.saved.clear();
-        let subs = w.subs.clone();
-        for &b in &self.coarse_list.clone() {
-            let (ox, oy, oz) = w.brick_origin(b);
-            for l in 0..BRICK_CELLS {
-                let (lx, ly, lz) = World::local_xyz(l);
-                let (x, y, z) = (ox + lx, oy + ly, oz + lz);
-                let c = self.coarse_of(x, y, z);
-                let i = b * BRICK_CELLS + l;
-                let mut cell = w.cells[i];
-                let room = cell.gas_volume_ml(&subs) as i128;
-                let total = sides[c].room as i128;
-                for k in 0..GASES { cell.gas[k] = Mass(if total > 0 { (self.coarse[c][k] as i128 * room / total) as i64 } else { 0 }) }
-                cell.energy = Energy(if total > 0 { (self.coarse[c][ENERGY] as i128 * room / total) as i64 } else { 0 });
-                cell.flame = Energy::ZERO;
-                w.cells[i] = cell;
-                w.next[i] = cell;
-                self.saved.push(cell);
-            }
+        // Each ghost from its own cell and the coarse level only: worked
+        // out brick by brick into `saved` (on worker threads), then written.
+        let mut saved = core::mem::take(&mut self.saved);
+        saved.clear();
+        saved.resize(self.coarse_list.len() * BRICK_CELLS, w.outside_air);
+        {
+            let (lv, wr): (&Levels, &World) = (self, w);
+            per_chunk(&mut saved, BRICK_CELLS, |j, out| {
+                let b = lv.coarse_list[j];
+                let (ox, oy, oz) = wr.brick_origin(b);
+                for l in 0..BRICK_CELLS {
+                    let (lx, ly, lz) = World::local_xyz(l);
+                    let c = lv.coarse_of(ox + lx, oy + ly, oz + lz);
+                    let mut cell = wr.cells[b * BRICK_CELLS + l];
+                    let room = cell.gas_volume_ml(&wr.subs);
+                    let total = sides[c].room;
+                    for k in 0..GASES { cell.gas[k] = Mass(if total > 0 { share_room(lv.coarse[c][k], room, total) } else { 0 }) }
+                    cell.energy = Energy(if total > 0 { share_room(lv.coarse[c][ENERGY], room, total) } else { 0 });
+                    cell.flame = Energy::ZERO;
+                    out[l] = cell;
+                }
+            });
         }
+        for (j, &b) in self.coarse_list.iter().enumerate() {
+            let ghosts = &saved[j * BRICK_CELLS..(j + 1) * BRICK_CELLS];
+            w.cells[b * BRICK_CELLS..(b + 1) * BRICK_CELLS].copy_from_slice(ghosts);
+            w.next[b * BRICK_CELLS..(b + 1) * BRICK_CELLS].copy_from_slice(ghosts);
+        }
+        self.saved = saved;
         self.coarse_cell_steps += self.coarse.iter().enumerate().filter(|(c, _)| !self.covered(*c)).count() as u64;
     }
 
@@ -2929,7 +2984,10 @@ impl Levels {
                     if (0..3).all(|a| q[a] >= 0 && (q[a] as usize) < self.nb[a]) && self.slots.get(q).is_none() { add.insert((q[2], q[1], q[0])); }
                 }}}
             }
-            for (z, y, x) in add { self.track(w, [x, y, z]); want.push(true); }
+            let add: Vec<[i32; 3]> = add.into_iter().map(|(z, y, x)| [x, y, z]).collect();
+            // `track_all` appends a slot per key of `add`, in `add`'s order.
+            self.track_all(w, &add);
+            want.resize(want.len() + add.len(), true);
             n = self.slots.len();
         }
         self.regrids_changed += 1;
@@ -3509,15 +3567,15 @@ impl Levels {
                 // ghost made from the step's start gave the same heat again
                 // every tick (a drained cell's down below 0 K; derived from
                 // saved state, so a save carries on identically).
-                Some(c) => { let mut f = self.coarse[c]; f[ENERGY] += self.register[c][ENERGY]; (f, self.geo[c].room as i128) }
-                None => { let (f, g) = self.untracked_cell(w, c3); (f, g.room as i128) }
+                Some(c) => { let mut f = self.coarse[c]; f[ENERGY] += self.register[c][ENERGY]; (f, self.geo[c].room) }
+                None => { let (f, g) = self.untracked_cell(w, c3); (f, g.room) }
             };
             for dz in 0..R { for dy in 0..R { for dx in 0..R {
                 let l = ((cz * R + dz) * B + cy * R + dy) * B + cx * R + dx;
                 let mut cell = crate::world::kept_of(brick.cell(l));
-                let room = cell.gas_volume_ml(&w.subs) as i128;
-                for g in 0..GASES { cell.gas[g] = Mass(if total > 0 { (fields[g] as i128 * room / total) as i64 } else { 0 }) }
-                cell.energy = Energy(if total > 0 { (fields[ENERGY] as i128 * room / total) as i64 } else { 0 });
+                let room = cell.gas_volume_ml(&w.subs);
+                for g in 0..GASES { cell.gas[g] = Mass(if total > 0 { share_room(fields[g], room, total) } else { 0 }) }
+                cell.energy = Energy(if total > 0 { share_room(fields[ENERGY], room, total) } else { 0 });
                 out[l] = cell;
             }}}
         }}}
@@ -3665,7 +3723,6 @@ impl Levels {
     pub fn refresh_window(&self, w: &World, i: usize, cache: &mut Option<WindowBox>) {
         let key = (self.windows[i], self.steps, self.regrids_changed);
         let [lo, _] = self.windows[i];
-        let key_of = |ww: &World, s: usize| { let lk = ww.index.keys[s]; [lk[0] + lo[0], lk[1] + lo[1], lk[2] + lo[2]] };
         match cache {
             // A sparse box holds no light from decay: a pool brick that gained
             // a nuclear store since it was built rebuilds it (as a full box).
@@ -3674,41 +3731,147 @@ impl Levels {
                 ww.tick = w.tick;
                 ww.subs.clone_from(&w.subs); // any added since it was made
                 ww.tallies.iter_mut().for_each(|t| *t = Tally::default());
-                for s in 0..ww.bricks() {
-                    let k = key_of_k(lo, ww_key(&c.keys, s));
-                    let out = &mut ww.cells[s * BRICK_CELLS..(s + 1) * BRICK_CELLS];
-                    match w.index.slot(k) {
-                        Some(ws) => out.copy_from_slice(&w.cells[ws * BRICK_CELLS..(ws + 1) * BRICK_CELLS]),
-                        // The ghosts as the register has them now (`ghost_brick`).
-                        None => {
-                            self.ghost_brick(w, k, out);
-                            c.saved[c.at[s]..c.at[s] + BRICK_CELLS].copy_from_slice(out);
-                        }
-                    }
+                // The pool's bricks, and the ghosts as the register has them
+                // now (`ghost_brick`); each brick from the pool and the levels only.
+                let keys = &c.keys;
+                per_chunk(&mut ww.cells, BRICK_CELLS, |s, out| self.window_brick(w, key_of_k(lo, ww_key(keys, s)), out));
+                let cells = &ww.cells;
+                for s in 0..keys.len() {
+                    if w.index.slot(key_of_k(lo, ww_key(keys, s))).is_some() { continue }
+                    c.saved[c.at[s]..c.at[s] + BRICK_CELLS].copy_from_slice(&cells[s * BRICK_CELLS..(s + 1) * BRICK_CELLS]);
                 }
             }
             _ => {
-                // A sparse window's bricks follow its ghosts: built afresh.
-                let same_box = cache.as_ref().is_some_and(|c| c.key.0 == key.0 && c.world.index.full);
-                let mut ww = if same_box { let mut c = cache.take().unwrap(); c.world.tick = w.tick; c.world.subs.clone_from(&w.subs); c.world.tallies.iter_mut().for_each(|t| *t = Tally::default()); c.world } else { self.window_world(w, i) };
-                let mut saved = Vec::new();
-                let mut at = vec![usize::MAX; ww.bricks()];
-                for s in 0..ww.bricks() {
-                    let k = key_of(&ww, s);
-                    let out = &mut ww.cells[s * BRICK_CELLS..(s + 1) * BRICK_CELLS];
-                    match w.index.slot(k) {
-                        Some(ws) => out.copy_from_slice(&w.cells[ws * BRICK_CELLS..(ws + 1) * BRICK_CELLS]),
-                        None => {
-                            self.ghost_brick(w, k, out);
-                            at[s] = saved.len();
-                            saved.extend_from_slice(out);
-                        }
-                    }
-                }
-                let keys = ww.index.keys.clone();
-                *cache = Some(WindowBox { world: ww, keys, at, saved, key });
+                let old = cache.take();
+                *cache = Some(self.build_window(w, i, key, old));
             }
         }
+    }
+
+    /// The bricks a sparse window holds ([`Levels::window_world`]): the
+    /// pool's, and the coarse ghosts light meets something in, by local
+    /// key in key order; `None` where light from decay needs the full box.
+    /// (The ghosts are `ghost_brick`'s: their gas, solids and decay are
+    /// `ghost_cell`'s, all that decides.)
+    fn window_held(&self, w: &World, lo: [i32; 3], d: [usize; 3]) -> Option<Vec<[i32; 3]>> {
+        let nd = d[0] * d[1] * d[2];
+        let lk = |db: usize| [(db % d[0]) as i32, (db / d[0] % d[1]) as i32, (db / (d[0] * d[1])) as i32];
+        let flag = |buf: &mut Vec<Cell>, db: usize| -> (bool, bool) {
+            let k = key_of_k(lo, lk(db));
+            let cells: &[Cell] = match w.index.slot(k) { Some(ws) => &w.cells[ws * BRICK_CELLS..(ws + 1) * BRICK_CELLS], None => { self.ghost_brick(w, k, buf); buf } };
+            let ionising = cells.iter().any(|c| c.nuclear.0 != 0);
+            (w.index.slot(k).is_some() || !cells.iter().all(|c| crate::rad::clear_cell(c, &w.subs)), ionising)
+        };
+        let new_buf = || vec![w.outside_air; BRICK_CELLS];
+        #[allow(unused_labels)]
+        let flags: Vec<(bool, bool)> = 'f: {
+            #[cfg(feature = "parallel")]
+            {
+                use rayon::prelude::*;
+                if crate::world::parallel() && nd >= 8 { break 'f (0..nd).into_par_iter().with_min_len(4).map_init(new_buf, |b, db| flag(b, db)).collect() }
+            }
+            let mut b = new_buf();
+            (0..nd).map(|db| flag(&mut b, db)).collect()
+        };
+        if flags.iter().any(|f| f.1) { return None }
+        Some((0..nd).filter(|&db| flags[db].0).map(lk).collect())
+    }
+
+    /// Brick `k` of a window's box: the pool's cells, else its ghosts (`ghost_brick`).
+    #[inline]
+    fn window_brick(&self, w: &World, k: [i32; 3], out: &mut [Cell]) {
+        match w.index.slot(k) {
+            Some(ws) => out.copy_from_slice(&w.cells[ws * BRICK_CELLS..(ws + 1) * BRICK_CELLS]),
+            None => self.ghost_brick(w, k, out),
+        }
+    }
+
+    /// Window `i`'s box built again (the bricks [`Levels::window_world`]
+    /// holds, their cells as `refresh_window` writes them, bit for bit):
+    /// `old`'s box when it is a full one of the same box (kept, as
+    /// before), or a sparse one holding the same bricks (its cells
+    /// written over, the rest as a new pool's); else a new one.
+    fn build_window(&self, w: &World, i: usize, key: ([[i32; 3]; 2], u64, u64), old: Option<WindowBox>) -> WindowBox {
+        let [lo, hi] = self.windows[i];
+        let d: [usize; 3] = core::array::from_fn(|a| (hi[a] - lo[a] + 1) as usize);
+        let (old_key, old_world, mut keep_at, mut keep_saved) = match old {
+            Some(c) => (Some(c.key), Some(c.world), c.at, c.saved),
+            None => (None, None, Vec::new(), Vec::new()),
+        };
+        let mut ww = match old_world {
+            // A full box over the same window: kept (its cells written over below).
+            Some(mut ow) if old_key.is_some_and(|k| k.0 == key.0) && ow.index.full => {
+                ow.tick = w.tick;
+                ow.subs.clone_from(&w.subs); // any added since it was made
+                ow.tallies.iter_mut().for_each(|t| *t = Tally::default());
+                ow
+            }
+            old_world => match if self.dense_windows { None } else { self.window_held(w, lo, d) } {
+                None => {
+                    let mut ww = World::new(d[0] * B, d[1] * B, d[2] * B, w.seed, w.ambient);
+                    ww.tick = w.tick;
+                    ww.subs = w.subs.clone();
+                    // No next-cell buffer: radiation settles a window in place (`rad::settle`).
+                    ww.next = Vec::new();
+                    ww
+                }
+                Some(held) => {
+                    // A sparse box holding the same bricks lends its cells' allocation.
+                    let reuse = old_world.filter(|ow| !ow.index.full && [ow.bx, ow.by, ow.bz] == d && ow.seed == w.seed && ow.ambient == w.ambient && ow.gen.is_none() && ow.index.keys == held);
+                    let mut ww = match reuse {
+                        Some(ow) => ow,
+                        None => { let mut ww = World::new_pool(d[0] * B, d[1] * B, d[2] * B, w.seed, w.ambient); ww.cells = vec![ww.outside_air; held.len() * BRICK_CELLS]; ww }
+                    };
+                    // As `World::repool` leaves a new pool (every brick awake,
+                    // nothing skipped), without its second copy of the cells.
+                    let n = held.len();
+                    ww.subs.clone_from(&w.subs); // the box's own, with any added to it
+                    ww.index = crate::world::BrickIndex::build_in(held, [ww.bx, ww.by, ww.bz]);
+                    ww.tallies.clear();
+                    ww.tallies.resize(n, Tally::default());
+                    ww.skip.clear();
+                    ww.skip.resize(n, false);
+                    ww.skip_needed.clear();
+                    ww.skip_needed.resize(n, true);
+                    ww.needed_cells = Vec::new();
+                    ww.any_skip = false;
+                    ww.kept.clear();
+                    ww.sleep = crate::sleep::Sleep::new(n);
+                    ww.wake_all();
+                    ww.tick = w.tick;
+                    ww.next = Vec::new();
+                    // A new pool's body loads are empty (they are set and
+                    // cleared around each window's settle).
+                    ww.body_loads.clear();
+                    ww.body_loads_was.clear();
+                    // Cells written through set/get_mut: derived, and only the
+                    // main world's count is compared, so a window's starts at 0.
+                    ww.writes = 0;
+                    // Only the sim's own world collects kept edits or steps on two
+                    // levels; a window does neither.
+                    ww.kept_edits = None;
+                    ww.levelled = false;
+                    // Every field of `World` is named here, so one added later
+                    // fails to compile until it is reset above (or shown not to
+                    // need it): set by `new_pool` and matched by `reuse`, or
+                    // reset above.
+                    let World { nx: _, ny: _, nz: _, bx: _, by: _, bz: _, subs: _, cells, next: _, tallies: _, seed: _, tick: _, ambient: _, outside_air: _, index: _, sleep: _, skip: _, skip_needed: _, any_skip: _, needed_cells: _, kept: _, gen: _, body_loads: _, body_loads_was: _, writes: _, kept_edits: _, levelled: _ } = &ww;
+                    debug_assert_eq!(cells.len(), n * BRICK_CELLS, "a reused window pool has a cell per held brick");
+                    ww
+                }
+            },
+        };
+        let keys = ww.index.keys.clone();
+        per_chunk(&mut ww.cells, BRICK_CELLS, |s, out| self.window_brick(w, key_of_k(lo, keys[s]), out));
+        keep_at.clear();
+        keep_at.resize(keys.len(), usize::MAX);
+        keep_saved.clear();
+        for s in 0..keys.len() {
+            if w.index.slot(key_of_k(lo, keys[s])).is_some() { continue }
+            keep_at[s] = keep_saved.len();
+            keep_saved.extend_from_slice(&ww.cells[s * BRICK_CELLS..(s + 1) * BRICK_CELLS]);
+        }
+        WindowBox { world: ww, keys, at: keep_at, saved: keep_saved, key }
     }
 
     /// A coarse cell's background: the gas its children's kept solids hold
@@ -4147,17 +4310,46 @@ impl Levels {
     /// Covers brick `k` (not resident): a new level brick, coarse, its air
     /// the background. Returns its slot.
     pub fn track(&mut self, w: &World, k: [i32; 3]) -> usize {
+        let t = self.track_reads(w, k);
+        self.track_with(w, k, t, true)
+    }
+
+    /// [`Levels::track`] for each of `keys` in turn (what each reads of the
+    /// world worked out first, on worker threads: it reads only the world).
+    fn track_all(&mut self, w: &World, keys: &[[i32; 3]]) {
+        let reads = per_index_min(keys.len(), 4, |i| self.track_reads(w, keys[i]));
+        for (&k, t) in keys.iter().zip(reads) { self.track_with(w, k, t, false); }
+        if !keys.is_empty() { self.sync_flow_slots() }
+    }
+
+    /// What tracking brick `k` reads of the world (only the world): its
+    /// generated and kept totals, and each coarse cell's background air and [`Geo`].
+    fn track_reads(&self, w: &World, k: [i32; 3]) -> (Totals, Totals, [(Fields, Geo); CC]) {
+        let gw = w.gen.as_ref().expect("a generated world");
+        let gen_totals = gw.gen.brick(gw.gkey(k)).totals(&w.subs);
+        let kept = Levels::kept_totals_of(w, k);
+        let cells = core::array::from_fn(|j| {
+            let c3 = [k[0] as usize * CPB + j % CPB, k[1] as usize * CPB + j / CPB % CPB, k[2] as usize * CPB + j / (CPB * CPB)];
+            self.bg_geo(w, c3)
+        });
+        (gen_totals, kept, cells)
+    }
+
+    /// The flows' slots: the levels' (after bricks were tracked).
+    fn sync_flow_slots(&mut self) {
+        self.flow.slots = std::sync::Arc::new(self.slots.clone());
+        if let Some(bf) = self.bg_flow.as_mut() { bf.slots = self.flow.slots.clone() }
+    }
+
+    /// Covers brick `k` from what [`Levels::track_reads`] read (`sync`: the
+    /// flows' slots brought up to date too; else the caller does, once).
+    fn track_with(&mut self, w: &World, k: [i32; 3], (gen_totals, kept, cells): (Totals, Totals, [(Fields, Geo); CC]), sync: bool) -> usize {
         assert!(self.gen.is_some() && self.slots.get(k).is_none() && w.index.slot(k).is_none());
         let s = self.slots.push(k);
         self.is_coarse.push(true);
         self.age.push(u32::MAX / 2);
         self.touched.push(false);
-        let gw = w.gen.as_ref().expect("a generated world");
-        let gen_totals = gw.gen.brick(gw.gkey(k)).totals(&w.subs);
-        let kept = Levels::kept_totals_of(w, k);
-        for j in 0..CC {
-            let c3 = [k[0] as usize * CPB + j % CPB, k[1] as usize * CPB + j / CPB % CPB, k[2] as usize * CPB + j / (CPB * CPB)];
-            let (f, geo) = self.bg_geo(w, c3);
+        for (f, geo) in cells {
             self.coarse.push(f);
             self.last_t.push(coarse_side(&f, geo.room, geo.permeable, geo.drag, w.ambient).t);
             self.register.push([0; NF]);
@@ -4170,8 +4362,8 @@ impl Levels {
         }
         self.flow.vel.push([0; 3]);
         self.flow.pressure.push(0);
-        self.flow.slots = std::sync::Arc::new(self.slots.clone());
-        if let Some(bf) = self.bg_flow.as_mut() { bf.vel.push([0; 3]); bf.pressure.push(0); bf.slots = self.flow.slots.clone() }
+        if let Some(bf) = self.bg_flow.as_mut() { bf.vel.push([0; 3]); bf.pressure.push(0) }
+        if sync { self.sync_flow_slots() }
         let g = self.gen.as_mut().unwrap();
         g.gen_totals.push(gen_totals);
         g.kept_totals.push(kept);
@@ -4242,7 +4434,7 @@ impl Levels {
         assert_eq!(self.sub, 0);
         self.update_margin(w);
         let n = self.slots.len();
-        let quiet: Vec<bool> = (0..n).map(|s| self.quiet_brick(s, w.ambient)).collect();
+        let quiet: Vec<bool> = per_index(n, |s| self.quiet_brick(s, w.ambient));
         let mut add: std::collections::BTreeSet<(i32, i32, i32)> = Default::default();
         let mut drop = vec![false; n];
         let g = self.gen.as_ref().unwrap();
@@ -4275,7 +4467,8 @@ impl Levels {
             add_totals(&mut g.untracked, &d, 1);
             g.released += 1;
         }
-        for (z, y, x) in add { self.track(w, [x, y, z]); }
+        let add: Vec<[i32; 3]> = add.into_iter().map(|(z, y, x)| [x, y, z]).collect();
+        self.track_all(w, &add);
         let keep: Vec<bool> = (0..self.slots.len()).map(|s| s >= n || !drop[s]).collect();
         self.compact(&keep);
     }
@@ -4289,7 +4482,11 @@ impl Levels {
         let mut order: Vec<usize> = (0..self.slots.len()).filter(|&s| keep[s]).collect();
         order.sort_unstable_by_key(|&s| { let k = self.slots.keys[s]; (k[2], k[1], k[0]) });
         fn per<T: Clone>(v: &mut Vec<T>, order: &[usize]) { *v = order.iter().map(|&s| v[s].clone()).collect() }
-        fn per_c<T: Clone>(v: &mut Vec<T>, order: &[usize]) { *v = order.iter().flat_map(|&s| v[s * CC..(s + 1) * CC].to_vec()).collect() }
+        fn per_c<T: Clone>(v: &mut Vec<T>, order: &[usize]) {
+            let mut out = Vec::with_capacity(order.len() * CC);
+            for &s in order { out.extend_from_slice(&v[s * CC..(s + 1) * CC]) }
+            *v = out;
+        }
         let keys: Vec<[i32; 3]> = order.iter().map(|&s| self.slots.keys[s]).collect();
         // The first negative cell found keeps pointing at the same cell.
         if let Some((step, c)) = self.first_negative {
@@ -4346,7 +4543,8 @@ impl Levels {
                 if (0..3).all(|a| q[a] >= 0 && (q[a] as usize) < self.nb[a]) && self.slots.get(q).is_none() && w.index.slot(q).is_none() { add.insert((q[2], q[1], q[0])); }
             }}}
         }
-        for (z, y, x) in add { self.track(w, [x, y, z]); }
+        let add: Vec<[i32; 3]> = add.into_iter().map(|(z, y, x)| [x, y, z]).collect();
+        self.track_all(w, &add);
         let keep = vec![true; self.slots.len()];
         self.compact(&keep);
         let want: Vec<bool> = (0..self.slots.len()).map(|s| self.is_coarse[s] && !keys.contains(&self.slots.keys[s])).collect();
