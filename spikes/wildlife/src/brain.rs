@@ -651,6 +651,9 @@ impl MindBrain {
         c.harm1 = true; c.harm2 = true; c.integrate_window = true; c.sight_options = true;
         c.place_cap = place_cap(self.bounded);
         c.walk_once = self.walk_once; c.approach_own = self.approach_own;
+        // A goal on the cell the animal stands on is where it is, not a walk there, so a drowsy
+        // animal holding one sleeps (`Config::own_cell`; not saved, set again on load).
+        c.own_cell = true;
         m.every = EVERY[a.sp as usize];
         m.phase = (r >> 32) as u32 % m.every;
         let pos = self.minds.partition_point(|w| w.id < id);

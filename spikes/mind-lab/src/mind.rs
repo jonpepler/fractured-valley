@@ -411,6 +411,11 @@ pub struct Config {
     /// reflex fires only for a thing closing by its own motion (`Mind::closing_by_itself`), not
     /// one the body walks up to. Off by default; not saved (set from the spec).
     pub approach_own: bool,
+    /// WO26 (`own_cell`): a place or goal on the very cell the body stands on counts as the place it
+    /// is at. Two places can share a cell; the mind, at one, chose or kept to a walk to the other,
+    /// which is no walk: it never stayed (so never searched for food, where the world does that for
+    /// a staying mind) and never slept. Off by default; not saved.
+    pub own_cell: bool,
 }
 // Hashed field by field, as the derive did; stage 4's setting only when on (so minds that don't
 // use it keep their pinned hashes).
@@ -449,12 +454,13 @@ impl std::hash::Hash for Config {
         if self.map_hold { 0xa1u8.hash(h); }
         if self.walk_once { 0xa5u8.hash(h); }
         if self.approach_own { 0xa6u8.hash(h); }
+        if self.own_cell { 0xa7u8.hash(h); }
     }
 }
 /// Round 2 (9.6): the village's bug fix (`expect_at_edge`) is the default, and its model fixes
 /// (`food_contingent`, `felt_without_sources`, `habituate`) are the default provisionally.
 impl Default for Config { fn default() -> Self { Config { sleep_keep: 8, overlay_steps_of_4: false, stochastic_learning: true, own_fade: [0; lt::COUNT], comfort_gate: true, walk_cost: WALK_COST, hold_goal: true, focus: true, flee_from_all: false, prune_places: false, expect_at_edge: true, food_contingent: true, felt_without_sources: true, habituate: true,
-    needs_in_choice: false, courage_spread: true, novelty_keep: true, dormancy: true, protect_social: true, think_v2: think_v2_default(), integrate_window: true, sight_options: false, desperate: false, desperate_rest: false, empty_memory: false, judge_by_sight: false, dark_no_evidence: false, exhausted_sleeps: false, lethal_wakes: false, absence_by_sight: false, search_near: false, search_wanted: false, harm1: false, harm2: false, place_cap: 0, map_hold: false, walk_once: false, approach_own: false } } }
+    needs_in_choice: false, courage_spread: true, novelty_keep: true, dormancy: true, protect_social: true, think_v2: think_v2_default(), integrate_window: true, sight_options: false, desperate: false, desperate_rest: false, empty_memory: false, judge_by_sight: false, dark_no_evidence: false, exhausted_sleeps: false, lethal_wakes: false, absence_by_sight: false, search_near: false, search_wanted: false, harm1: false, harm2: false, place_cap: 0, map_hold: false, walk_once: false, approach_own: false, own_cell: false } } }
 impl Config {
     /// Round 1's rules (stage 5's village settings off, choice-time gating, stage 3's courage, the
     /// fixed sleep share, no dormancy, feelings consolidated): an ablation for comparisons.
@@ -2682,7 +2688,8 @@ impl<S: Store> Mind<S> {
                 return (Action::WalkTo { x: wp.0, y: wp.1 }, format!("search for the missing {} (puzzle {})", self.kinds[pz.kind as usize].name, pz.strength), scores);
             }
         }
-        let goal = goal_of(self.goal, here);
+        let on_me = |n: u32| self.cfg.own_cell && target(n) == (fx.x, fx.y);
+        let goal = goal_of(self.goal, here).filter(|&g| !on_me(g));
         let goal_score = goal.and_then(|g| scores.iter().find(|s| s.0 == g)).map(total);
         // A thing in sight that beats the best place (and a goal on the way, by the margin a goal
         // keeps): walk to it.
@@ -2702,11 +2709,12 @@ impl<S: Store> Mind<S> {
                 return (Action::WalkTo { x: tx, y: ty }, format!("desperate: walk to {} (score {})", name(b.0), total(&b)), scores);
             }
         } }
-        if let (Some(b), Some(h), false) = (best, here, keep_goal) { if b.0 == h {
+        let at = if best.is_some_and(|b| on_me(b.0)) { here.or(best.map(|b| b.0)) } else { here };
+        if let (Some(b), Some(h), false) = (best, at, keep_goal) { if b.0 == h || on_me(b.0) {
             let hi = self.place_nodes.iter().position(|&p| p == h);
-            let rests_here = percepts.iter().any(|p| self.kinds[p.kind as usize].shelter && p.place.is_some() && p.place == hi);
+            let rests_here = percepts.iter().any(|p| self.kinds[p.kind as usize].shelter && p.place.is_some() && (p.place == hi || p.place.is_some_and(|q| on_me(self.place_nodes[q]))));
             let calm = self.mods.arousal < 300 && self.mods.stress < 400;
-            let puzzled_here = self.puzzle.is_some_and(|pz| pz.strength >= SEARCH_AT && self.place_nodes[pz.place] == h);
+            let puzzled_here = self.puzzle.is_some_and(|pz| pz.strength >= SEARCH_AT && (self.place_nodes[pz.place] == h || on_me(self.place_nodes[pz.place])));
             if !self.skip_sleep && calm && !puzzled_here && self.mods.fatigue >= NAP_AT && ws.contains(&self.roles.rest) && rests_here && self.appetite(&fx) < WAKE_HUNGER {
                 return (Action::Sleep, format!("tired (fatigue {}), resting at {}: sleeps", self.mods.fatigue, name(h)), scores);
             }
