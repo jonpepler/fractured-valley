@@ -445,6 +445,12 @@ fn shown_glow(glow: vec3<f32>) -> vec3<f32> {
 
 fn flag(v: VOut, bit: i32) -> bool { return (v.cell.w & bit) != 0; }
 fn pattern(v: VOut) -> i32 { return (v.cell.w >> 8) & 0xff; }
+// Slope shading on natural ground's top (lib.rs `relief`, view only): a
+// factor near 1 in `mirror.w` of a dry, unwatered sprite, 0 for none.
+fn relief(v: VOut) -> f32 {
+    if flag(v, WET) || flag(v, WATER) || v.mirror.w <= 0.0 { return 1.0; }
+    return v.mirror.w;
+}
 
 // How a surface pattern changes the brightness of one pixel of a face.
 // p = pixel in the sprite, face = 0/1/2.
@@ -549,7 +555,7 @@ fn block_colour(v: VOut) -> vec4<f32> {
             let keep = select(select(0.0, 0.16, two), 0.42, one);
             if unit(hn) >= keep { discard; }
             let t = turf_px(v, q);
-            return vec4<f32>(t.rgb * shown(v.light.rgb) * t.a * select(1.18, 1.1, two), 1.0);
+            return vec4<f32>(t.rgb * shown(v.light.rgb) * t.a * select(1.18, 1.1, two) * relief(v), 1.0);
         }
     }
     if px.y < 0 || px.y > 3 || px.x < 0 || px.x > 3 { discard; }
@@ -593,7 +599,9 @@ fn block_colour(v: VOut) -> vec4<f32> {
         albedo = v.mirror.rgb;
         let blob = value_noise(vec2<f32>(q) / 3.0, 101);
         let tone = select(select(1.0, 1.12, blob > 0.62), 0.86, blob < 0.4);
-        shade = (1.0 - SOFT_DARK * (1.0 - FACE_SHADE[face])) * tone * mix(1.0, RAMP[h & 7u], 0.3);
+        // (With the top's slope shading, so a slope's risers don't stand
+        // out from its tops as lines.)
+        shade = (1.0 - SOFT_DARK * (1.0 - FACE_SHADE[face])) * tone * mix(1.0, RAMP[h & 7u], 0.3) * relief(v);
     }
     if face == 0 && flag(v, TOP_AO) { shade *= 0.88; }
     if face == 0 && !flag(v, TOP_AO) && flag(v, LEDGE) && p.y == 0 { shade *= 1.08; }
@@ -615,6 +623,7 @@ fn block_colour(v: VOut) -> vec4<f32> {
             if face == 0 && flag(v, TOP_AO) { shade *= 0.88; }
         }
     }
+    if face == 0 { shade *= relief(v); }
     var col = albedo * shown(v.light.rgb) * shade;
     if face == 0 && flag(v, WET) {
         // Under water the bed's texture is softened, and the surface mirrors
@@ -804,7 +813,7 @@ fn tuft_colour(v: VOut) -> vec4<f32> {
         let e = value_noise((qs + vec2<f32>(0.0, 1.0)) / 3.0, 101) - value_noise((qs - vec2<f32>(0.0, 1.0)) / 3.0, 101);
         shade = row * tone * (1.0 + clamp(e * 1.8, -0.14, 0.14)) * mix(1.0, RAMP[h & 7u], 0.3) * sheen;
     }
-    var col = albedo * shown(v.light.rgb) * shade;
+    var col = albedo * shown(v.light.rgb) * shade * relief(v);
     // Glowing blades: a fixed pattern averaging 1, brightness from the sim.
     let ember = unit(hash4(v.cell.x * 32 + p.x, v.cell.y + p.y, v.cell.z, 9));
     col += shown_glow(v.glow.rgb * (3.0 * ember * ember));

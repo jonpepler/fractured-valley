@@ -645,3 +645,45 @@ fn a_gentle_grass_step_draws_soft_and_a_stone_step_stays_crisp() {
     assert!(soil < 0.12, "a bare soil step draws soft: {soil:.3}");
     assert!(stone > 0.3, "a stone step keeps its edge: {stone:.3}");
 }
+
+/// Mean luminance of the middle of a 32 × 32 patch of turf on soil, its
+/// ground `fall`ing one cell every 6 along +x (−1: rising; 0: flat), all
+/// lit alike, so only the drawing's slope shading differs.
+fn slope_brightness(fall: i32) -> f64 {
+    use fv_core::cell::Cell;
+    use fv_core::substance::{GRASS, SOIL};
+    use fv_core::units::celsius;
+    use fv_core::world::World;
+    let t = celsius(15);
+    let mut w = World::new(32, 32, 20, 3, t);
+    let subs = w.subs.clone();
+    let (soil, grass) = (Cell::solid_of(SOIL, 1000, 150, t, &subs), Cell::solid_of(GRASS, 1000, 400, t, &subs));
+    for y in 0..32 { for x in 0..32 {
+        let h = (8 - fall * (x as i32 - 16) / 6) as usize;
+        for z in 0..h { w.set(x, y, z, soil) }
+        w.set(x, y, h, grass);
+    } }
+    let mut sim = Sim::new(w, Sky::afternoon());
+    let mut view = Viewer::new().view(&sim.world, &sim.light);
+    sim.step();
+    for c in &mut view.cells { c.light = [100.0; 3] }
+    let (pw, ph) = (160u32, 100u32);
+    let mut r = Renderer::new_headless(pw, ph).expect("a GPU adapter (try lavapipe, see the file header)");
+    r.exposure.fixed = Some(300.0);
+    let px = r.render(&view, &Camera { centre: [16, 16, 8], scale: 1 });
+    let region: Vec<[u8; 4]> = (ph / 2 - 15..ph / 2 + 15).flat_map(|y| (pw / 2 - 30..pw / 2 + 30).map(move |x| (y, x))).map(|(y, x)| { let i = ((y * pw + x) * 4) as usize; [px[i], px[i + 1], px[i + 2], px[i + 3]] }).collect();
+    mean_lum(&region)
+}
+
+#[test]
+fn gentle_slopes_shade_by_facing_and_flat_ground_does_not() {
+    // Natural ground's tops are shaded by their slope (view only): ground
+    // falling toward the view's light (−x, mostly: the screen's left) a little
+    // brighter, falling away a little darker; a modest, bounded difference.
+    let (toward, flat, away) = (slope_brightness(-1), slope_brightness(0), slope_brightness(1));
+    eprintln!("slope brightness: toward {toward:.1}, flat {flat:.1}, away {away:.1}");
+    let ratio = toward / away;
+    assert!(ratio > 1.1 && ratio < 1.45, "toward ÷ away {ratio:.3}");
+    assert!(toward > flat && flat > away);
+    assert!(toward / flat < 1.2 && flat / away < 1.25, "each side within bounds");
+}

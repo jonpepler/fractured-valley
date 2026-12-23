@@ -199,6 +199,103 @@ fn natural(substance: u8) -> bool {
     use fv_core::substance::{GRASS, LEAVES, SOIL};
     matches!(substance, SOIL | GRASS | LEAVES)
 }
+
+/// Slope shading on natural ground's tops (view only). Ground built of
+/// 10 cm steps has flat tops everywhere, so once its steps draw soft (see
+/// `SOFT_X`) a hill would read as a flat lawn. Its top faces are shaded by
+/// the slope of the ground around them instead: the heights of the columns
+/// nearby are compared over a window (about 3.5 m across), so a
+/// staircase reads as one smooth slope, and ground facing the light is a
+/// little brighter, ground facing away a little darker, up to
+/// ±`RELIEF_MAX`. The light is the view's own fixed one, from the screen's
+/// left and a little above, as the side faces' shading has it
+/// (`FACE_SHADE` in shader.wgsl: +x faces, turned away, darkest; +y faces
+/// lighter), whatever the sky: it is for reading the land's shape, like a
+/// map's hill shading, and so holds still as the sun moves; mostly from the
+/// side, so land falling toward the camera only darkens a little. Flat
+/// ground is unchanged. Near cells only: coarse blocks take none, and it
+/// fades out toward them (see `build`). The factor goes to the shader in
+/// `mirror.w` of a dry top (0: none).
+const RELIEF_TOWARD_LIGHT: [f32; 2] = [-0.949, 0.316];
+/// Brightness change per unit of slope (rise over run) toward the light,
+/// before the soft limit: a 1-in-8 slope, about 13 %.
+const RELIEF_GAIN: f32 = 1.2;
+const RELIEF_MAX: f32 = 0.15;
+/// Beside coarse blocks, it fades out over this many cells to the box's sides.
+const RELIEF_FADE_CELLS: f32 = 16.0;
+
+/// The slope shading factor (1 ± `RELIEF_MAX`) for every column of an
+/// `nx` × `ny` grid of ground heights (in cells; `i32::MIN` where there's no
+/// natural ground on top). The slope is the mean rise from column to
+/// column over a window, smoothed twice (boxes `RELIEF_BOXES` cells out
+/// from the centre, about 3.5 m across in all): wider than the treads of
+/// a gentle staircase, so it reads as one smooth slope. Rises of more than
+/// one cell are left out: a wall, pit or bank's hard edge, not the slope of
+/// the ground it stands on. Exactly 1 on flat ground.
+fn relief(heights: &[i32], nx: usize, ny: usize) -> Vec<f32> {
+    let mut out = vec![1.0f32; nx * ny];
+    if nx == 0 || ny == 0 { return out }
+    let mut g = [vec![0.0f64; nx * ny], vec![0.0f64; nx * ny]];
+    let mut m = [vec![0.0f64; nx * ny], vec![0.0f64; nx * ny]];
+    for y in 0..ny { for x in 0..nx {
+        let i = y * nx + x;
+        let h = heights[i];
+        if h == i32::MIN { continue }
+        for (a, (xn, yn)) in [(x + 1, y), (x, y + 1)].into_iter().enumerate() {
+            if xn >= nx || yn >= ny { continue }
+            let hn = heights[yn * nx + xn];
+            if hn == i32::MIN || (hn - h).abs() > 1 { continue }
+            g[a][i] = (hn - h) as f64;
+            m[a][i] = 1.0;
+        }
+    } }
+    for a in 0..2 {
+        for &r in &RELIEF_BOXES {
+            let (v, n) = box_mean(&g[a], &m[a], nx, ny, r);
+            g[a] = v;
+            m[a] = n.iter().map(|&c| if c > 0.0 { 1.0 } else { 0.0 }).collect();
+        }
+    }
+    for i in 0..nx * ny {
+        if heights[i] == i32::MIN { continue }
+        // Downhill toward the light faces it.
+        let facing = -(g[0][i] as f32 * RELIEF_TOWARD_LIGHT[0] + g[1][i] as f32 * RELIEF_TOWARD_LIGHT[1]);
+        out[i] = 1.0 + RELIEF_MAX * (RELIEF_GAIN * facing / RELIEF_MAX).tanh();
+    }
+    out
+}
+
+/// The slope's two smoothings: boxes this many cells out from the centre.
+const RELIEF_BOXES: [usize; 2] = [10, 7];
+
+/// The mean of `v` where `m` is 1, over the (2 `r` + 1)² box round each
+/// place (0 where none is), and how many there were.
+fn box_mean(v: &[f64], m: &[f64], nx: usize, ny: usize, r: usize) -> (Vec<f64>, Vec<f64>) {
+    // Along x, then along y, with running sums of value and count.
+    let pass = |src: &[f64], len: usize, stride: usize, lines: usize, step: usize| -> Vec<f64> {
+        let mut out = vec![0.0f64; src.len()];
+        for l in 0..lines {
+            let at = |k: usize| l * step + k * stride;
+            let mut sum = 0.0;
+            for k in 0..r.min(len) { sum += src[at(k)] }
+            for k in 0..len {
+                if k + r < len { sum += src[at(k + r)] }
+                if k > r { sum -= src[at(k - r - 1)] }
+                out[at(k)] = sum;
+            }
+        }
+        out
+    };
+    let vm: Vec<f64> = v.iter().zip(m).map(|(a, b)| a * b).collect();
+    let sum = pass(&pass(&vm, nx, 1, ny, nx), ny, nx, nx, 1);
+    let count = pass(&pass(m, nx, 1, ny, nx), ny, nx, nx, 1);
+    let mean = sum.iter().zip(&count).map(|(s, c)| if *c > 0.5 { s / c } else { 0.0 }).collect();
+    (mean, count)
+}
+
+/// A slope shading factor as `mirror.w` carries it: 0 for none (flat).
+fn relief_w(f: f32) -> f32 { if (f - 1.0).abs() < 1e-3 { 0.0 } else { f } }
+
 /// Cells with less than this left (of 255) are drawn smaller: 7/8 full,
 /// the shader's first step down.
 const SHRINK_BELOW: u8 = 224;
@@ -247,7 +344,8 @@ struct Sprite {
     glow: [f32; 4],
     /// Open water on the top face: the light its surface mirrors toward the
     /// camera (W/m² per band, as if it were light arriving); w = the
-    /// surface's reflectance.
+    /// surface's reflectance. (Dry: rgb = a gentle riser's colour, see
+    /// `SOFT_X`; w = natural ground's slope shading, see `relief`.)
     mirror: [f32; 4],
     /// Living things on this cell (WO28, view only; all 0 without wind or
     /// covers, which draws exactly what was drawn before):
@@ -1209,6 +1307,29 @@ impl Renderer {
             z > 0 && fx < nx && fy < ny && !solid(x, y, z + 1) && natural_at(x, y, z)
                 && !solid(fx, fy, z) && solid(fx, fy, z - 1) && natural_at(fx, fy, z - 1)
         };
+        // Slope shading (see `relief`): each column's natural ground top
+        // (the highest open top of soil, turf or litter, dry), and its factor.
+        let ground: Vec<i32> = {
+            let mut g = vec![i32::MIN; nx * ny];
+            for &(i, open) in &surfaces {
+                let c = &view.cells[i];
+                let (x, y, z) = (i % nx, i / nx % ny, i / (nx * ny));
+                let dry = z + 1 >= nz || view.cells[idx(x, y, z + 1)].water_mm <= 0.0;
+                if open[2] && c.kind == SOLID && natural(c.substance) && dry { g[y * nx + x] = g[y * nx + x].max(z as i32 + 1) }
+            }
+            g
+        };
+        let mut slope_shade = relief(&ground, nx, ny);
+        // Coarse blocks beside these cells take none (a kept group's blocks
+        // must draw as the same blocks in one list do, whatever their
+        // neighbours), so near the box's sides it fades out: no seam.
+        if !view.blocks.is_empty() || view.blocks_version != 0 || self.kept_blocks() {
+            for y in 0..ny { for x in 0..nx {
+                let edge = x.min(y).min(nx - 1 - x).min(ny - 1 - y) as f32;
+                let f = &mut slope_shade[y * nx + x];
+                *f = 1.0 + (*f - 1.0) * (edge / RELIEF_FADE_CELLS).min(1.0);
+            } }
+        }
         // Light by surface cell, to light a gentle riser as the turf on it.
         let light_at = |j: usize| surface_cells.binary_search(&j).ok().map(|k| surface_light[k]);
         for ((&(i, open), light), own_glow) in surfaces.iter().zip(&surface_light).zip(&surface_glow) {
@@ -1273,6 +1394,14 @@ impl Renderer {
                     mirror = albedo;
                 }
             }
+            // Slope shading on the ground's dry top, and on the turf or
+            // litter standing on it (a few cells up: not a tree's crown).
+            if water_mm <= 0.0 && natural(c.substance) {
+                let col = y * nx + x;
+                let top = ground[col];
+                let on_ground = if c.kind == SOLID { open[2] && z as i32 + 1 == top } else { top != i32::MIN && (top..top + 3).contains(&(z as i32)) };
+                if on_ground { reflect = relief_w(slope_shade[col]) }
+            }
             // A glowing solid shines from its open faces (0.01 m² each).
             let faces = open.iter().filter(|o| **o).count() as f32;
             let glow = own_glow.map(|w| w / (0.01 * faces));
@@ -1282,6 +1411,8 @@ impl Renderer {
                 // (w: 1 where open water mirrors the sky, not a bank.)
                 light: [light[0], light[1], light[2], open_sky],
                 glow: [glow[0], glow[1], glow[2], c.glow.iter().sum()],
+                // (w: the water's reflectance when wet; on dry natural
+                // ground, its slope shading, see `relief`.)
                 mirror: [mirror[0], mirror[1], mirror[2], reflect],
                 living: [if c.kind == POROUS { sway.as_ref().map_or(0, |d| d[i] as u32) } else { cover.coat }, plant.map_or(cover.faces[0], |l| pack_leafy(&l)), cover.faces[1], cover.faces[2]],
             };
@@ -2046,5 +2177,39 @@ mod percentile_tests {
                 assert_eq!(percentile_with(&a, &b, q).to_bits(), percentile(&all, q).to_bits(), "n {n} m {m} q {q}");
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod relief_tests {
+    use super::*;
+    #[test]
+    fn flat_ground_gets_no_slope_shading() {
+        // Flat ground, with holes (rock, walls) and edges: exactly 1, sent as none.
+        let (nx, ny) = (20, 14);
+        let h: Vec<i32> = (0..nx * ny).map(|i| if i % 7 == 3 { i32::MIN } else { 12 }).collect();
+        assert!(relief(&h, nx, ny).iter().all(|&f| f == 1.0 && relief_w(f) == 0.0));
+        // Flat ground beside a pit (a hard edge, not a slope): the same.
+        let pit: Vec<i32> = (0..nx * ny).map(|i| if (6..10).contains(&(i % nx)) && (4..9).contains(&(i / nx)) { 9 } else { 12 }).collect();
+        let f = relief(&pit, nx, ny);
+        assert!((0..nx * ny).filter(|i| pit[*i] == 12).all(|i| f[i] == 1.0));
+    }
+
+    #[test]
+    fn a_staircase_shades_as_a_smooth_bounded_slope() {
+        // Ground falling one cell every 8 toward the light (−x): a little
+        // brighter, the same all along (the steps don't show), within bounds;
+        // the mirror image a little darker.
+        let (nx, ny) = (96, 40);
+        let down = |x: usize| 20 - (95 - x as i32) / 8;
+        let toward: Vec<i32> = (0..nx * ny).map(|i| down(i % nx)).collect();
+        let away: Vec<i32> = (0..nx * ny).map(|i| down(95 - i % nx)).collect();
+        let (t, a) = (relief(&toward, nx, ny), relief(&away, nx, ny));
+        let inner = |v: &[f32]| (20..76).map(|x| v[20 * nx + x]).collect::<Vec<_>>();
+        let (ti, ai) = (inner(&t), inner(&a));
+        let spread = |v: &[f32]| v.iter().cloned().fold(f32::MIN, f32::max) - v.iter().cloned().fold(f32::MAX, f32::min);
+        assert!(ti.iter().all(|&f| f > 1.05 && f <= 1.0 + RELIEF_MAX), "{ti:?}");
+        assert!(ai.iter().all(|&f| f < 0.95 && f >= 1.0 - RELIEF_MAX), "{ai:?}");
+        assert!(spread(&ti) < 0.03 && spread(&ai) < 0.03, "smooth along the slope: {ti:?}");
     }
 }
