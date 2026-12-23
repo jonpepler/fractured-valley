@@ -25,9 +25,10 @@
 //! the rest of its mass water and mineral as flesh has them. It shares the
 //! part cell if there is room, else it takes a cell or more of its own.
 //!
-//! The carcass's coat colour, for fv-rot's fur cover, is the figure's
-//! ([`Death::coat`]); the caller hands it to `Rot::set_coat` for each cell
-//! (fv-body holds no `Rot`).
+//! Each cell's coat colour, for fv-rot's fur cover, is the figure's there
+//! ([`Death::coats`]): an animal's fur or feathers all over; a person's
+//! clothes, their hands and face skin and the back of their head hair. The
+//! caller hands them to `Rot::set_coat` (fv-body holds no `Rot`).
 //!
 //! ## How it lies
 //!
@@ -106,10 +107,11 @@
 //! fv-body holds no `Rot` and needs fv-rot only to test. The caller, after
 //! `die`, for each cell of [`Death::flesh`] in order: **first**
 //! `rot.adopt(&sim, at)`, **then** `rot.set_coat(at, coat)` (fv-rot clears
-//! coats on cells it doesn't track at its next step). If rot runs inside the
+//! coats on cells it doesn't track at its next step), with the cell's own
+//! from [`Death::coats`]. If rot runs inside the
 //! tick (`Rot::install`), take its shared lock between ticks to do this.
-//! The coat is the caller's (a roe's depends on the date); [`Death::coat`]
-//! is the figure's colour (`pose::coat`) as a default.
+//! The coat is the caller's to change (a roe's depends on the date);
+//! [`Death::coat`] is the colour of most of the body (`pose::coat`).
 
 use crate::body::*;
 use crate::units::*;
@@ -197,9 +199,12 @@ pub struct Death {
     /// The coat colour (sRGB) its figure was drawn in (`pose::coat`): a
     /// person's clothes, a quadruped's fur, a bird's feathers. fv-body
     /// holds no rot state, so the caller passes it to fv-rot for each
-    /// flesh cell after adopting it: `rot.set_coat(at, d.coat)` (WO28's
-    /// fur cover; fv-rot clears coats on cells it doesn't track).
+    /// flesh cell after adopting it (`coats` has each cell's; WO28's fur
+    /// cover; fv-rot clears coats on cells it doesn't track).
     pub coat: [u8; 3],
+    /// Each flesh cell's own coat, in the order of `flesh`: `coat`, but for
+    /// a person's skin and hair (module docs).
+    pub coats: Vec<[u8; 3]>,
     /// The cells the hands' matter was dropped into.
     pub dropped: Vec<[i64; 3]>,
     /// What became flesh, µg: frame, stomach and mouth (not what it held).
@@ -239,7 +244,21 @@ pub fn lying_size(b: &Build) -> [i64; 3] {
 /// ahead of the soles' point and to its left), `thick` µm deep, `share` ‰
 /// of the flesh.
 #[derive(Copy, Clone, Debug)]
-pub struct Part { pub a: [i64; 2], pub b: [i64; 2], pub thick: i64, pub share: i64 }
+pub struct Part { pub a: [i64; 2], pub b: [i64; 2], pub thick: i64, pub share: i64, pub wears: Wears }
+
+/// What a part has on.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum Wears {
+    /// The body's coat: fur, feathers, clothes.
+    Coat,
+    /// A sleeve, and a bare hand at the `b` end (the last quarter: hand 0.11
+    /// of the height, arm 0.44, Winter's segment lengths).
+    Sleeve,
+    /// A head lying face down: hair on top, skin below.
+    FaceDown,
+    /// A head on its back: a face, hair at the crown (the last quarter).
+    FaceUp,
+}
 
 /// How a dead body lies (module docs), biggest part first; the shares sum
 /// to 1000.
@@ -252,23 +271,23 @@ pub fn lying_parts(b: &Body) -> Vec<Part> {
             let back = matches!(&b.mode, Mode::Rest(r) if matches!(r.posture, Posture::Sit | Posture::Lie));
             // On its back its hips are where it sat (`rest`: 15 cm behind).
             let (dir, hips) = if back { (-1, b.build.scaled(-150_000)) } else { (1, 0) };
-            let part = |from: i64, to: i64, side: i64, thick: i64, share: i64| Part {
-                a: [hips + dir * from * h / 1000, side * h / 1000], b: [hips + dir * to * h / 1000, side * h / 1000], thick: thick * h / 1000, share,
+            let part = |from: i64, to: i64, side: i64, thick: i64, share: i64, wears: Wears| Part {
+                a: [hips + dir * from * h / 1000, side * h / 1000], b: [hips + dir * to * h / 1000, side * h / 1000], thick: thick * h / 1000, share, wears,
             };
             // Winter's segment masses (`rest`), the two sides alike.
             vec![
-                part(20, 270, 0, 120, 497),
-                part(-20, -245, 60, 90, 100), part(-20, -245, -60, 90, 100),
-                part(320, 450, 0, 110, 81),
-                part(-275, -500, 60, 60, 61), part(-275, -500, -60, 60, 61),
-                part(270, -80, 130, 50, 50), part(270, -80, -130, 50, 50),
+                part(20, 270, 0, 120, 497, Wears::Coat),
+                part(-20, -245, 60, 90, 100, Wears::Coat), part(-20, -245, -60, 90, 100, Wears::Coat),
+                part(320, 450, 0, 110, 81, if back { Wears::FaceUp } else { Wears::FaceDown }),
+                part(-275, -500, 60, 60, 61, Wears::Coat), part(-275, -500, -60, 60, 61, Wears::Coat),
+                part(270, -80, 130, 50, 50, Wears::Sleeve), part(270, -80, -130, 50, 50, Wears::Sleeve),
             ]
         }
         Plan::Quadruped(q) => {
             let (hip, chest) = (-q.body / 2, q.body / 2);
             let neck = (h - b.build.leg).max(q.body / 4);
             let (leg, deep) = (b.build.leg, 3 * q.half_width);
-            let part = |a: [i64; 2], b: [i64; 2], thick: i64, share: i64| Part { a, b, thick, share };
+            let part = |a: [i64; 2], b: [i64; 2], thick: i64, share: i64| Part { a, b, thick, share, wears: Wears::Coat };
             // Shares [U]: a roe's legs with their muscle about a quarter.
             let trunk = part([hip, 0], [chest, 0], deep, 620);
             let folded = match &b.mode { Mode::Posture(p) => Some(p.posture), _ => None };
@@ -284,7 +303,7 @@ pub fn lying_parts(b: &Body) -> Vec<Part> {
                 ],
             }
         }
-        Plan::Bird(w) => vec![Part { a: [-w.length / 2, 0], b: [w.length / 2, 0], thick: w.length / 3, share: 1000 }],
+        Plan::Bird(w) => vec![Part { a: [-w.length / 2, 0], b: [w.length / 2, 0], thick: w.length / 3, share: 1000, wears: Wears::Coat }],
     }
 }
 
@@ -485,13 +504,14 @@ impl Fill {
     /// layer on layer. Along the line first (from its `a` end: a limb is
     /// joined to the trunk), then beside it, from the middle out; but always
     /// touching flesh that lies there already, if it can. `along`:
-    /// each column's place ahead of and left of the soles' point, µm.
-    fn part(&mut self, sim: &Sim, p: &Part, n: i64, along: &[[i64; 2]]) -> Vec<[i64; 3]> {
+    /// each column's place ahead of and left of the soles' point, µm. With
+    /// each cell, how far along the line it is, ‰.
+    fn part(&mut self, sim: &Sim, p: &Part, n: i64, along: &[[i64; 2]]) -> Vec<([i64; 3], i64)> {
         let mut out = Vec::new();
         if n <= 0 { return out }
         let ab = [(p.b[0] - p.a[0]) as i128, (p.b[1] - p.a[1]) as i128];
         let len2 = (ab[0] * ab[0] + ab[1] * ab[1]).max(1);
-        let mut near: Vec<(i64, i64, usize)> = (0..self.cols.len()).filter(|&k| !self.dead[k] && self.count[k] == 0).filter_map(|k| {
+        let mut near: Vec<(i64, i64, usize, i64)> = (0..self.cols.len()).filter(|&k| !self.dead[k] && self.count[k] == 0).filter_map(|k| {
             let v = [(along[k][0] - p.a[0]) as i128, (along[k][1] - p.a[1]) as i128];
             // How far along the line (‰), and how far off it.
             let t = ((v[0] * ab[0] + v[1] * ab[1]) * 1000 / len2).clamp(0, 1000);
@@ -499,24 +519,24 @@ impl Fill {
             let off = isqrt(d[0] * d[0] + d[1] * d[1]) as i64;
             // Bands of ¾ cell: the first is the columns the line runs over.
             let band = off / (CELL * 3 / 4);
-            (off <= PART_WIDE + CELL).then_some((band, if band == 0 { t as i64 } else { (t as i64 - 500).abs() }, k))
+            (off <= PART_WIDE + CELL).then_some((band, if band == 0 { t as i64 } else { (t as i64 - 500).abs() }, k, t as i64))
         }).collect();
         near.sort();
         // As many layers as it is thick, or fewer to reach its whole length.
         let line = (near.iter().filter(|x| x.0 == 0).count() as i64).max(1);
         let layers = ((p.thick + CELL / 2) / CELL).min((n + line - 1) / line).max(1);
-        let mut cols: Vec<usize> = Vec::new();
+        let mut cols: Vec<(usize, i64)> = Vec::new();
         // The bottom layer: a column that can't take one gives way to the next.
         while (cols.len() as i64) < (n + layers - 1) / layers {
             // The next in order that joins what already lies there, if any does.
             let joins = |k: usize| (0..self.cols.len()).any(|j| self.count[j] > 0 && (0..2).all(|i| (self.cols[j][i] - self.cols[k][i]).abs() <= 1));
             if near.is_empty() { break }
-            let k = near.remove(near.iter().position(|x| joins(x.2)).unwrap_or(0)).2;
-            if let Some(c) = self.put_on(sim, k, true) { out.push(c); cols.push(k) }
+            let (_, _, k, t) = near.remove(near.iter().position(|x| joins(x.2)).unwrap_or(0));
+            if let Some(c) = self.put_on(sim, k, true) { out.push((c, t)); cols.push((k, t)) }
         }
-        for _ in 1..layers { for &k in &cols {
+        for _ in 1..layers { for &(k, t) in &cols {
             if out.len() as i64 == n { return out }
-            if !self.dead[k] { out.extend(self.put_on(sim, k, true)) }
+            if !self.dead[k] { out.extend(self.put_on(sim, k, true).map(|c| (c, t))) }
         } }
         out
     }
@@ -610,7 +630,25 @@ impl Bodies {
         }).collect();
         let parts = lying_parts(b);
         let mut cells = Vec::with_capacity(n);
-        for (p, q) in parts.iter().zip(quotas(&parts, sound as i64)) { cells.extend(plan.part(sim, p, q, &along)) }
+        let (coat, [skin, hair]) = (crate::pose::coat(b), crate::pose::skin_and_hair(b));
+        let mut coats = Vec::with_capacity(n);
+        for (p, q) in parts.iter().zip(quotas(&parts, sound as i64)) {
+            let laid = plan.part(sim, p, q, &along);
+            // (An arm of a few cells may not reach a hand's quarter: its last
+            // cell is the hand.)
+            let end = laid.iter().map(|x| x.1).max().unwrap_or(0).min(750);
+            for &(c, t) in &laid {
+                let top = !laid.iter().any(|o| o.0 == [c[0], c[1], c[2] + 1]);
+                coats.push(match p.wears {
+                    Wears::Coat => coat,
+                    Wears::Sleeve => if t >= end && end > 0 { skin } else { coat },
+                    Wears::FaceDown => if top { hair } else { skin },
+                    Wears::FaceUp => if t >= 750 { hair } else { skin },
+                });
+            }
+            cells.extend(laid.into_iter().map(|x| x.0));
+        }
+        coats.resize(flesh.len(), coat);
         for &b in &order[cells.len()..] { cells.push(plan.next(sim, b).ok_or(Refused::NoRoom)?) }
 
         // The joint act ends: the partner is let go.
@@ -644,7 +682,7 @@ impl Bodies {
         let e0 = b.energy();
         let m0 = b.mass();
         let (world_uj0, world_mass0) = (sim.books.commands, sim.books.commands_mass);
-        let mut d = Death { id, mass, given: e0, coat: crate::pose::coat(&b), ..Death::default() };
+        let mut d = Death { id, mass, given: e0, coat, coats, ..Death::default() };
 
         // Write a planned cell, booked as a `Put` is.
         let put = |sim: &mut Sim, c: [i64; 3], new: Cell| {

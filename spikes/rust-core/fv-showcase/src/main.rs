@@ -667,9 +667,9 @@ fn main() {
         let id = deer.place(x as i64, y as i64, gz as i64 + 1, fv_body::body::Build::DEER, &sim.world);
         let d = deer.die(id, &mut sim).expect("the roe's death was refused");
         let mut adopted = 0;
-        for c in &d.flesh {
+        for (c, coat) in d.flesh.iter().zip(&d.coats) {
             let at = [c[0] as usize, c[1] as usize, c[2] as usize];
-            if a.rot && rot.adopt(&sim, at) { rot.set_coat(at, d.coat); adopted += 1 }
+            if a.rot && rot.adopt(&sim, at) { rot.set_coat(at, *coat); adopted += 1 }
         }
         println!("roe: died as a body (fv-body die), {} flesh cells, {adopted} taken by rot", d.flesh.len());
     }

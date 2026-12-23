@@ -743,9 +743,9 @@ fn death_setup() -> Setup {
     bond_all(&mut world, natural_bonds);
     let z = um(4.0);
     let (mut list, mut people) = (Vec::new(), Vec::new());
-    for (id, build, x, y, at) in [(1u64, Build::MAN, 22.5, 45.5, 40u64), (2, Build::WOMAN, 32.5, 55.5, 60), (3, Build::DEER, 45.5, 40.5, 80), (4, Build::FOX, 36.5, 28.5, 100), (5, Build::HARE, 52.5, 53.5, 120)] {
+    for (id, build, x, y, at) in [(5u64, Build::MAN, 18.5, 42.5, 40u64), (7, Build::WOMAN, 36.5, 58.5, 60), (1, Build::DEER, 45.5, 40.5, 80), (2, Build::FOX, 36.5, 28.5, 100), (3, Build::HARE, 52.5, 53.5, 120)] {
         let mut b = Body::new(id, build, build.mass, [um(x), um(y), z], build.store_uj());
-        b.facing = if id == 2 { [1000, 0] } else { [707, -707] };
+        b.facing = if id == 7 { [1000, 0] } else { [707, -707] };
         list.push(b);
         people.push(person(id, vec![Step::Wait(at), Step::Die]));
     }
@@ -858,10 +858,10 @@ fn drive_plans(ps: &mut [Person], bodies: &mut Bodies, sim: &mut Sim, outcomes: 
             Step::AfterJoint => if p.joined { p.next += 1 },
             Step::Die => {
                 let d = bodies.die(p.id, sim).expect("room to lie in, and flesh in the table");
-                for c in &d.flesh {
+                for (c, coat) in d.flesh.iter().zip(&d.coats) {
                     let at = c.map(|v| v as usize);
                     rot.adopt(sim, at);
-                    rot.set_coat(at, d.coat);
+                    rot.set_coat(at, *coat);
                 }
                 log.push(format!("tick {tick}: body {} dies: {} cells of flesh, fat's line {:.1} MJ, unplaced {:.1} kJ", p.id, d.flesh.len(), joules(d.die_fat_q) / 1e6, joules(d.die_unplaced_q) / 1e3));
                 p.next += 1;
@@ -1273,7 +1273,7 @@ fn main() {
                 } else if search {
                     label(&mut px, width, height, &[SEARCH_CAPTION[0], SEARCH_CAPTION[1], &line2, &line3]);
                 } else if a.scene == "death" {
-                    label(&mut px, width, height, &["SIMULATED: bodies, and their flesh and where it lies (fv-body); coats (fv-rot)", "SCRIPTED: when each dies (nothing kills it). OVERLAID: text", &line2]);
+                    label(&mut px, width, height, &["SIMULATED: bodies, and their flesh and where it lies (fv-body); coats (fv-rot)", "SCRIPTED: when each dies (nothing kills it). OVERLAID: text", "NOT SHOWN: the fall. They lie down in one tick, dark until the light catches up", &line2]);
                 } else if a.scene == "postures" {
                     let line3 = rest_state(&bodies);
                     label(&mut px, width, height, &[POSTURES_CAPTION[0], POSTURES_CAPTION[1], &line2, &line3]);

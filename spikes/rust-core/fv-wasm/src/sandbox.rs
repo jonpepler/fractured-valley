@@ -665,10 +665,10 @@ impl Sandbox {
         #[cfg(feature = "plants")]
         if let Some(f) = self.flora.as_ref() { hand_over_live(f, r, &self.sim, &mut self.live_last) }
         let cell = |a: &[i64; 3]| [a[0] as usize, a[1] as usize, a[2] as usize];
-        for a in &d.flesh {
+        for (a, coat) in d.flesh.iter().zip(&d.coats) {
             let at = cell(a);
             r.adopt(&self.sim, at);
-            r.set_coat(at, d.coat);
+            r.set_coat(at, *coat);
         }
         // What their hands held, if it rots (adopt refuses what doesn't).
         for a in &d.dropped {

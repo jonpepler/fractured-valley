@@ -465,6 +465,10 @@ pub fn coat(b: &Body) -> [u8; 3] {
     }
 }
 
+/// A person's skin and hair, as their figure has them, for the bare parts of
+/// their carcass (`die`).
+pub fn skin_and_hair(b: &Body) -> [[u8; 3]; 2] { let c = colours(b.id); [c[0], c[2]] }
+
 /// Clothes, skin and hair vary by body so people tell apart (view only).
 fn colours(id: u64) -> [[u8; 3]; 7] {
     const CLOTH: [[u8; 3]; 5] = [[70, 95, 150], [160, 70, 55], [80, 125, 70], [175, 145, 70], [115, 80, 135]];

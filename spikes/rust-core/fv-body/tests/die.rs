@@ -549,6 +549,12 @@ fn the_dead_lie_in_the_shape_of_their_bodies() {
         let (rows, size) = plan_of(&d);
         eprintln!("{what}: {} cells, {size:?}", d.flesh.len());
         for r in &rows { eprintln!("    {r}") }
+        // An animal is its coat all over; a person's hands and head are bare,
+        // about a head and two hands of them, and the rest is clothes.
+        assert_eq!(d.coats.len(), d.flesh.len());
+        let bare = d.coats.iter().filter(|c| **c != d.coat).count() * 1000 / d.coats.len();
+        eprintln!("    bare: {bare} per mille");
+        if build.plan == Plan::Biped { assert!((95..180).contains(&bare), "{what}: {bare} per mille bare") } else { assert_eq!(bare, 0, "{what}: fur all over") }
         // In no more cells than its mass fills (`flesh_ok`), and one piece:
         // every cell touches another (corners count).
         let mut piece = vec![d.flesh[0]];
