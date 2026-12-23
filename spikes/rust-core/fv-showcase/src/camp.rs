@@ -27,6 +27,8 @@ pub struct Camp {
     pub mode: String,
     /// The village's hut in mind-lab metres.
     pub hut_m: (i32, i32),
+    /// The village's hearth, metres from its hut (mind-lab puts it 6 m east).
+    pub hearth_m: (i32, i32),
     /// Last position per person (for heading).
     last: Vec<(i32, i32)>,
     pub heading: Vec<f32>,
@@ -45,9 +47,11 @@ impl Camp {
         let s = Sim::build(&Spec::new(&mode, seed, days));
         let h = s.w.huts[0].0;
         let hut_m = (s.w.places[h].x, s.w.places[h].y);
+        let hh = s.w.huts[0].1;
+        let hearth_m = (s.w.places[hh].x - hut_m.0, s.w.places[hh].y - hut_m.1);
         let n = s.w.bodies.len();
         let last = s.w.bodies.iter().map(|b| (b.x, b.y)).collect();
-        Camp { s, mode, hut_m, last, heading: vec![0.0; n], threads: 1 }
+        Camp { s, mode, hut_m, hearth_m, last, heading: vec![0.0; n], threads: 1 }
     }
 
     /// Seconds since mind-lab's start.
