@@ -6,7 +6,9 @@
 //! back the same state to the bit, so a run restored from a checkpoint
 //! steps exactly as the original would have.
 //!
-//! ## Layout (version 7: v6 with a person's postures (WO24, `rest`):
+//! ## Layout (version 8: v7 with `who` in a build, after its mass: whose
+//! basal rate a person pays (tag 0–2, then an age in years for 1 and 2).
+//! Version 7 was v6 with a person's postures (WO24, `rest`):
 //! posture tags 5–8 (stoop, kneel, sit, lie) and mode tag 11,
 //! `Mode::Rest` and its `Resting`. Version 6 was v5 with a build's `height`, `step_up` and
 //! `step_down` in µm, not cells (the units audit A5: any cell size).
@@ -19,7 +21,7 @@
 //! 2 was v1 plus a build's mass and plan, and a body's fore feet and gait)
 //!
 //! ```text
-//! "FVB7"                       magic: "FVB" + version byte b'7'
+//! "FVB8"                       magic: "FVB" + version byte b'8'
 //! u32 n, then n × Body          in list order
 //! u32 m, then m × ([i64;3] cell, i64 µN)   Bodies::loads, as is
 //! u32 k, then k × (u64 id, Outcome)        Bodies::pending, in order
@@ -45,7 +47,7 @@ use crate::wild::{Posing, Posture, Pouncing, Stage as PStage};
 use crate::Bodies;
 
 /// The format's magic: "FVB" and the version.
-pub const MAGIC: &[u8; 4] = b"FVB7";
+pub const MAGIC: &[u8; 4] = b"FVB8";
 
 /// Every body and the loads, as bytes.
 pub fn encode(b: &Bodies) -> Vec<u8> {
@@ -202,8 +204,9 @@ fn put_pouncing(w: &mut W, p: &Pouncing) {
 }
 
 fn put_build(w: &mut W, b: &Build) {
-    let Build { height, leg, arm, step_up, step_down, mass, plan } = b;
+    let Build { height, leg, arm, step_up, step_down, mass, plan, who } = b;
     for v in [height, leg, arm, step_up, step_down, mass] { w.i64(*v) }
+    match who { Who::Reference => w.u8(0), Who::Woman { age } => { w.u8(1); w.u8(*age) } Who::Man { age } => { w.u8(2); w.u8(*age) } }
     match plan {
         Plan::Biped => w.u8(0),
         Plan::Quadruped(q) => {
@@ -463,6 +466,7 @@ fn get_body(r: &mut R) -> Result<Body, String> {
 
 fn get_build(r: &mut R) -> Result<Build, String> {
     let (height, leg, arm, step_up, step_down, mass) = (r.i64()?, r.i64()?, r.i64()?, r.i64()?, r.i64()?, r.i64()?);
+    let who = match r.tag("who", 2)? { 0 => Who::Reference, 1 => Who::Woman { age: r.u8()? }, _ => Who::Man { age: r.u8()? } };
     let plan = match r.tag("plan", 2)? {
         0 => Plan::Biped,
         2 => Plan::Bird(Wing {
@@ -478,7 +482,7 @@ fn get_build(r: &mut R) -> Result<Build, String> {
             Plan::Quadruped(Quad { body, half_width, ladder: Ladder { n, rungs }, fore_share: r.i64()?, max_hz: r.i64()? })
         }
     };
-    Ok(Build { height, leg, arm, step_up, step_down, mass, plan })
+    Ok(Build { height, leg, arm, step_up, step_down, mass, plan, who })
 }
 
 fn get_plant(r: &mut R) -> Result<Plant, String> { Ok(Plant { cell: r.i64s()?, at: r.i64s()? }) }

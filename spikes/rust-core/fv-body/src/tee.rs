@@ -13,12 +13,13 @@
 //!
 //! - **BMR** ([`bmr_q`]): a person by Henry (2005, Public Health Nutr
 //!   8:1133–1152), the Oxford equation for men 30–60 y, 14.2·kg + 593
-//!   kcal/day, on its frame mass (bodies have no sex or age yet), scaled so
+//!   kcal/day, on its frame mass, scaled so
 //!   the reference man (70 kg: 1 587 kcal/day = 6.64 MJ/day) is exactly
 //!   [`TEE9_BMR_MW`] = 76.9 W: Henry 2005 BMR for the reference 70 kg man,
 //!   the constant shared with mind-lab's tee9 (`TEE9_BMR_MW`). It is a
 //!   basal rate, not mind-lab's resting burn (a body also pays N' on top
-//!   of it). A quadruped keeps
+//!   of it). That is `Who::Reference`; a villager pays Henry's own
+//!   equation for their sex and age ([`person_bmr_q`]). A quadruped keeps
 //!   Kleiber's 3.39·M^0.75 W (`Body::basal_q`, unchanged).
 //! - **A**: everything the store paid this tick beyond `basal` — walking
 //!   and running (Minetti, grade included), a load's share of it, climbing
@@ -30,7 +31,11 @@
 //!   `Body::active_sum` = N·ā (q): `S += A − ⌊S/N⌋`, ā = ⌊S/N⌋. The low
 //!   part of S is the remainder, so nothing is lost tick to tick.
 //! - **N** (non-locomotor discretionary spending): [`N_AWAKE_PERMILLE`] of
-//!   BMR while awake, 0 asleep. Nothing makes a body sleep yet: the hook is
+//!   BMR while awake, 0 asleep. A calibration, not a measurement: with 16 h
+//!   awake a still day comes to 1 + 0.75 × 16/24 = 1.5 × BMR, inside the
+//!   sedentary band of FAO/WHO/UNU (2004, Human energy requirements, Table
+//!   5.3: PAL 1.40–1.69; Table 5.1's worked sedentary day, with 8 h asleep,
+//!   is 1.53, some walking included). Nothing makes a body sleep yet: the hook is
 //!   [`awake`] (`Body::asleep`, which nothing but a caller sets).
 //! - **Constraint**: `N' = N × max(0, 1000 − k·max(0, Ā − A0)/BMR)/1000`,
 //!   k = [`K_PERMILLE`], A0 = [`A0_PERMILLE`] of BMR, the per-mille factor
@@ -50,7 +55,8 @@ pub const TEE_TICKS: i128 = 24 * 3600 * 20;
 pub const TEE9_BMR_MW: i128 = 76_900;
 /// The reference man's frame, kg.
 pub const TEE9_REF_KG: i64 = 70;
-/// Non-locomotor discretionary spending while awake, ‰ of BMR.
+/// Non-locomotor discretionary spending while awake, ‰ of BMR: a calibration
+/// to a still day of 1.5 × BMR (FAO/WHO/UNU 2004; see the module docs).
 pub const N_AWAKE_PERMILLE: i128 = 750;
 /// Activity the body absorbs without cutting N, ‰ of BMR.
 pub const A0_PERMILLE: i128 = 500;
@@ -69,6 +75,34 @@ fn henry(frame: i64) -> i128 { 142 * frame.max(0) as i128 + 5_930_000_000_000 }
 /// exactly [`TEE9_BMR_MW`] (q = 76 900 × 2.5×10¹⁴ × henry(m)/henry(70 kg)).
 pub fn henry_q(frame: i64) -> i128 {
     TEE9_BMR_MW * Q_PER_MW_TICK * henry(frame) / henry(TEE9_REF_KG * 1_000_000_000)
+}
+
+/// Henry (2005), Oxford equations on weight alone, kcal/day: (slope in
+/// 10⁻² kcal/day per kg, intercept in 10⁻¹ kcal/day) for a woman or man of
+/// `age` years. Bands are the paper's (0–3, 3–10, 10–18, 18–30, 30–60,
+/// 60+), a birthday starting the next; the rate steps there, as published.
+pub fn henry_band(woman: bool, age: u8) -> (i128, i128) {
+    match (woman, age) {
+        (false, 0..=2) => (6100, -337), (false, 3..=9) => (2330, 5140), (false, 10..=17) => (1840, 5810),
+        (false, 18..=29) => (1600, 5450), (false, 30..=59) => (1420, 5930), (false, _) => (1350, 5140),
+        (true, 0..=2) => (5890, -231), (true, 3..=9) => (2010, 5070), (true, 10..=17) => (1110, 7610),
+        (true, 18..=29) => (1310, 5580), (true, 30..=59) => (974, 6940), (true, _) => (1010, 5690),
+    }
+}
+
+/// A person's BMR, q per tick, by who they are: the reference man's
+/// [`henry_q`], or Henry's own equation for a sex and age (1 kcal = 4 184 J)
+/// on a frame of `frame` µg.
+pub fn person_bmr_q(who: Who, frame: i64) -> i128 {
+    let (a, b) = match who {
+        Who::Reference => return henry_q(frame),
+        Who::Woman { age } => henry_band(true, age),
+        Who::Man { age } => henry_band(false, age),
+    };
+    // 10⁻¹¹ kcal/day: 10⁻² kcal/day per kg is 1 per µg in these units, and
+    // 10⁻¹ kcal/day is 10¹⁰. To q per tick: × 4 184 J × 5×10¹⁸ q/J ÷ 10¹¹.
+    let kcal = (a * frame.max(0) as i128 + b * 10_000_000_000).max(0);
+    kcal * 4_184 * 50_000_000 / TEE_TICKS
 }
 
 /// The body's BMR, q per tick: Henry for a person, Kleiber for a

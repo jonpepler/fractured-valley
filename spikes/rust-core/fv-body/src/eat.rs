@@ -171,7 +171,7 @@ pub fn log2_permille(x: i64, y: i64) -> i64 {
 
 /// Where the hand hangs before a reach, µm: under the shoulders, at
 /// [`HAND_Z`] above the soles.
-fn hand_home(b: &Body) -> [i64; 3] { [b.pos[0], b.pos[1], b.pos[2] + HAND_Z] }
+fn hand_home(b: &Body) -> [i64; 3] { [b.pos[0], b.pos[1], b.pos[2] + b.build.scaled(HAND_Z)] }
 
 /// The point of cell `c` nearest the hanging hand, µm: where the hand
 /// meets it (its near face).
@@ -186,8 +186,9 @@ pub fn reach_ticks(b: &Body, c: [i64; 3]) -> (u32, u32) {
     let d = [0, 1, 2].map(|k| (p[k] - h[k]) as i128);
     let dist = isqrt(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]) as i64;
     let fitts = FITTS_A_MS + FITTS_B_MS * log2_permille(dist + CELL, CELL) / 1000;
-    let low = (STOOP_FROM - (p[2] - b.pos[2])).clamp(0, STOOP_FROM);
-    let stoop = STOOP_MS * low / STOOP_FROM;
+    let from = b.build.scaled(STOOP_FROM);
+    let low = (from - (p[2] - b.pos[2])).clamp(0, from);
+    let stoop = STOOP_MS * low / from;
     let out = ((fitts + stoop + 25) / 50) as u32;
     (out.clamp(REACH_MIN, REACH_MAX), ((BACK_MS + stoop + 25) / 50) as u32)
 }
@@ -273,7 +274,7 @@ pub fn reach2(b: &Body, c: [i64; 3]) -> i128 {
     let gap = |p: i64, l: i64, h: i64| if p < l { l - p } else if p > h { p - h } else { 0 };
     let dx = gap(b.pos[0], lo[0], hi[0]) as i128;
     let dy = gap(b.pos[1], lo[1], hi[1]) as i128;
-    let (z0, z1) = (b.pos[2] + SHOULDER_LOW, b.pos[2] + SHOULDER_HIGH);
+    let (z0, z1) = (b.pos[2] + b.build.scaled(SHOULDER_LOW), b.pos[2] + b.build.scaled(SHOULDER_HIGH));
     let dz = (if z1 < lo[2] { lo[2] - z1 } else if z0 > hi[2] { z0 - hi[2] } else { 0 }) as i128;
     dx * dx + dy * dy + dz * dz
 }
@@ -302,7 +303,7 @@ fn piece(b: &Body, c: [i64; 3], sim: &Sim) -> Option<Piece> {
     let mass = parts.iter().sum::<i64>() + water;
     if mass <= 0 { return None }
     // Lifting it to the hand: muscle work at 25 % efficiency, to heat.
-    let lift = potential(mass, b.pos[2] + HAND_Z - (c[2] * CELL + CELL / 2));
+    let lift = potential(mass, b.pos[2] + b.build.scaled(HAND_Z) - (c[2] * CELL + CELL / 2));
     Some(Piece { parts, water, skin: share(cell.skin.0), core: share(cell.solid_energy.0), nuclear: share(cell.nuclear.0), chem, mass, lift })
 }
 

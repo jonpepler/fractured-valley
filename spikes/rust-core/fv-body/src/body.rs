@@ -143,9 +143,44 @@ pub struct Build {
     pub mass: i64,
     /// Two feet or four, and how the four move.
     pub plan: Plan,
+    /// Which of Henry's basal-rate equations a person pays by (`tee`).
+    /// Animals: [`Who::Reference`], unread.
+    pub who: Who,
 }
 impl Build {
-    pub const PERSON: Build = Build { height: 1_700_000, leg: 900_000, arm: 700_000, step_up: 400_000, step_down: 600_000, mass: 70_000_000_000, plan: Plan::Biped };
+    /// The reference man, 70 kg and 1.70 m: for tests and the bench. A
+    /// villager is [`Build::villager`].
+    pub const PERSON: Build = Build { height: 1_700_000, leg: 900_000, arm: 700_000, step_up: 400_000, step_down: 600_000, mass: 70_000_000_000, plan: Plan::Biped, who: Who::Reference };
+
+    /// The valley's adults, the default villager. PROVISIONAL, derived and
+    /// not measured: the mass for height and the women's share of the men's
+    /// stature of the Late Mesolithic Iron Gates people (Macintosh, Pinhasi
+    /// & Stock 2016, PLoS ONE 11:e0148468: men 171.15 cm, 70.47 kg; women
+    /// 157.46 cm, 55.08 kg; an unusually large people), at Mesolithic
+    /// Europe's mean male stature of ~164 cm (Cox et al. 2019, PNAS
+    /// 116:21484). See [`Build::HADZA_MAN`] for measured foragers. Hip
+    /// height and arm keep `PERSON`'s share of stature; the highest steps
+    /// are `PERSON`'s [U].
+    pub const MAN: Build = Build::person_of(1_640_000, 65_000_000_000, Who::Man { age: 30 });
+    pub const WOMAN: Build = Build::person_of(1_510_000, 51_000_000_000, Who::Woman { age: 30 });
+    /// Hadza foragers: mass, Pontzer et al. 2012 (PLoS ONE 7:e40503, Table
+    /// 1: 50.9 and 43.4 kg); stature, Walker et al. 2006 (Am J Hum Biol
+    /// 18:295–311, Table 3: 160 and 150 cm).
+    pub const HADZA_MAN: Build = Build::person_of(1_600_000, 50_900_000_000, Who::Man { age: 30 });
+    pub const HADZA_WOMAN: Build = Build::person_of(1_500_000, 43_400_000_000, Who::Woman { age: 30 });
+
+    /// An adult of the valley: [`Build::WOMAN`] or [`Build::MAN`], `age`
+    /// in years (it picks the basal-rate band only). Children have no build
+    /// yet: under 18, this is an adult's body.
+    pub const fn villager(woman: bool, age: u8) -> Build {
+        if woman { Build { who: Who::Woman { age }, ..Build::WOMAN } } else { Build { who: Who::Man { age }, ..Build::MAN } }
+    }
+
+    /// A person of `height` µm and `mass` µg with `PERSON`'s proportions.
+    const fn person_of(height: i64, mass: i64, who: Who) -> Build {
+        let p = Build::PERSON;
+        Build { height, leg: height * p.leg / p.height, arm: height * p.arm / p.height, mass, who, ..p }
+    }
     /// A roe deer (*Capreolus capreolus*): ~25 kg, 0.65–0.75 m at the
     /// shoulder, so a hip height of ~0.55 m; head and body ~1.1 m, hip to
     /// shoulder ~0.6 m. Walk → trot at Fr 0.4, trot → transverse gallop at
@@ -153,6 +188,7 @@ impl Build {
     pub const DEER: Build = Build {
         height: 1_000_000, leg: 550_000, arm: 0, step_up: 500_000, step_down: 800_000, mass: 25_000_000_000,
         plan: Plan::Quadruped(Quad { body: 600_000, half_width: 80_000, ladder: Ladder::three(GaitKind::Walk, 400, GaitKind::Transverse, 2_500), fore_share: 300, max_hz: 0 }),
+        who: Who::Reference,
     };
     /// A red fox (*Vulpes vulpes*): ~6 kg, 0.35–0.40 m at the shoulder (hip
     /// height ~0.3 m), head and body ~0.65 m, hip to shoulder ~0.35 m. Walk
@@ -160,6 +196,7 @@ impl Build {
     pub const FOX: Build = Build {
         height: 500_000, leg: 300_000, arm: 0, step_up: 300_000, step_down: 600_000, mass: 6_000_000_000,
         plan: Plan::Quadruped(Quad { body: 350_000, half_width: 50_000, ladder: Ladder::three(GaitKind::Walk, 350, GaitKind::Rotary, 2_500), fore_share: 300, max_hz: 0 }),
+        who: Who::Reference,
     };
     /// A brown hare (*Lepus europaeus*): 3.5 kg (8 hares, 3454 ± 500 g;
     /// Williams, Payne & Wilson 2007, J Anat 210:472–490). Very long hind
@@ -191,6 +228,7 @@ impl Build {
             ] },
             fore_share: 200, max_hz: 4_500,
         }),
+        who: Who::Reference,
     };
 
     /// A great tit (*Parus major*), WO26's small bird (see `fly` for the
@@ -205,7 +243,12 @@ impl Build {
             cruise: crate::units::mm_s(6_000), flap_mhz: 22_000, flap_ticks: 4, bound_ticks: 2,
             bmr_mw: 340, flight_x: 28,
         }),
+        who: Who::Reference,
     };
+
+    /// A length given on the 1.70 m reference person (a shoulder's height, a
+    /// posture's reach), on this one: in proportion to height.
+    pub const fn scaled(&self, of_person: i64) -> i64 { of_person * self.height / Build::PERSON.height }
 
     /// The cell rows its height needs clear above its support: ⌈height /
     /// cell⌉ (a part-cell of head still needs the cell open).
@@ -227,13 +270,25 @@ impl Build {
 /// `-- hash`) stay comparable. (Since `height` and the steps became µm,
 /// units audit A5, they print in µm: the hash changed once then, the
 /// state did not; printed in cells it was the same to the bit.)
+/// A person with a sex and age prints `mass` and `who` too.
 impl std::fmt::Debug for Build {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         let mut d = f.debug_struct("Build");
         d.field("height", &self.height).field("leg", &self.leg).field("arm", &self.arm).field("step_up", &self.step_up).field("step_down", &self.step_down);
         if self.plan != Plan::Biped { d.field("mass", &self.mass).field("plan", &self.plan); }
+        if self.who != Who::Reference { d.field("mass", &self.mass).field("who", &self.who); }
         d.finish()
     }
+}
+
+/// Whose basal rate a person pays (`tee::person_bmr_q`).
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum Who {
+    /// The reference man of tee9: 76.9 W at 70 kg.
+    Reference,
+    /// Henry's equation for the sex and the age in years.
+    Woman { age: u8 },
+    Man { age: u8 },
 }
 
 /// A body plan (as `fv_draw::Plan`, for the bodies that walk).
@@ -564,8 +619,8 @@ impl Body {
     /// Basal metabolic heat (BMR), q per tick: for a person Henry's (2005)
     /// equation on its frame mass, 76.9 W at 70 kg (Henry 2005 BMR for the
     /// reference 70 kg man, shared with mind-lab tee9 as `TEE9_BMR_MW`;
-    /// `tee::henry_q`; the
-    /// body also pays N', `tee`); a
+    /// `tee::henry_q`), or by its sex and age (`tee::person_bmr_q`); the
+    /// body also pays N' (`tee`). A
     /// quadruped by Kleiber's law, 3.39 W·kg^−0.75 × M^0.75 (Kleiber 1932;
     /// 70 kcal/day·kg^0.75), on its frame mass: a 25 kg deer 38 W, a 6 kg
     /// fox 13 W. Taken as the standing resting rate: a quadruped lying in a
@@ -574,7 +629,7 @@ impl Body {
     /// 1967), in proportion to its frame mass.
     pub fn basal_q(&self) -> i128 {
         match self.build.plan {
-            Plan::Biped => crate::tee::henry_q(self.frame),
+            Plan::Biped => crate::tee::person_bmr_q(self.build.who, self.frame),
             Plan::Bird(w) => {
                 let k = per_kg_tick_q(w.bmr_mw * 1_000_000_000 / self.build.mass.max(1), self.frame);
                 if crate::wild::lying_settled(self) { k * crate::wild::LYING_PERMILLE / 1000 } else { k }

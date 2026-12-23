@@ -170,7 +170,8 @@ impl Posture {
             _ => &[],
         }
     }
-    /// The stretch along the heading the body needs open, µm (from, to).
+    /// The stretch along the heading the body needs open, µm (from, to), on
+    /// the reference person ([`Build::scaled`] for another).
     pub fn reach(self) -> Option<(i64, i64)> {
         match self {
             Posture::Kneel => Some((-350_000, 200_000)),
@@ -214,7 +215,7 @@ fn support_at(b: &Body, w: &World, at: [i64; 2]) -> Option<[i64; 3]> {
 /// half cell along [`Posture::reach`], open in the soles' row and over a
 /// support within a stand's search.
 pub fn room(b: &Body, w: &World, p: Posture) -> bool {
-    let Some((a, z)) = p.reach() else { return true };
+    let Some((a, z)) = p.reach().map(|(a, z)| (b.build.scaled(a), b.build.scaled(z))) else { return true };
     let row = b.feet_cell()[2];
     let step = (CELL / 2).max(1);
     let mut s = a;
@@ -230,7 +231,7 @@ pub fn room(b: &Body, w: &World, p: Posture) -> bool {
 /// The support cells under posture `p`'s points.
 fn under_cells(b: &Body, w: &World, p: Posture) -> [Option<[i64; 3]>; 4] {
     let mut out = [None; 4];
-    for (k, &(along, _)) in p.points().iter().enumerate() { out[k] = support_at(b, w, ahead(b, along)) }
+    for (k, &(along, _)) in p.points().iter().enumerate() { out[k] = support_at(b, w, ahead(b, b.build.scaled(along))) }
     out
 }
 

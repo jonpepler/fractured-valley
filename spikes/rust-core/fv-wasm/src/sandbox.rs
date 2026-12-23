@@ -534,7 +534,9 @@ impl Sandbox {
     pub fn place_body(&mut self, x: i32, y: i32, z: i32, _plan: &str) -> u32 {
         self.sim.sync();
         let b = self.bodies.get_or_insert_with(fv_body::Bodies::default);
-        let id = b.place(x as i64, y as i64, z as i64, fv_body::body::Build::PERSON, &self.sim.world);
+        // The valley's adults, a woman and a man by turns.
+        let who = fv_body::body::Build::villager(b.list.len() % 2 == 0, 30);
+        let id = b.place(x as i64, y as i64, z as i64, who, &self.sim.world);
         self.last_body = Some(id);
         self.edits += 1;
         id as u32
