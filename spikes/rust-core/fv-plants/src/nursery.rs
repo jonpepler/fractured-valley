@@ -257,7 +257,20 @@ impl Grown {
         o
     }
 
-    /// Reads a tree written by [`Grown::encode`] (None if malformed).
+    /// [`Grown::decode`], saying why a file can't be read.
+    pub fn decode_why(b: &[u8]) -> Result<Grown, Unreadable> {
+        if b.len() < 4 || &b[..4] != MAGIC { return Err(Unreadable::NotATree) }
+        // The tree's version is its record's first byte, after the head.
+        match b.get(TREE_AT) {
+            Some(&v) if v > crate::tree::FORMAT => return Err(Unreadable::Newer(v)),
+            Some(&v) if v < crate::tree::FORMAT_OLDEST => return Err(Unreadable::Older(v)),
+            _ => {}
+        }
+        Grown::decode(b).ok_or(Unreadable::Damaged)
+    }
+
+    /// Reads a tree written by [`Grown::encode`] (None if it can't:
+    /// [`Grown::decode_why`] says why).
     pub fn decode(b: &[u8]) -> Option<Grown> {
         let mut r = Rd(b, 0);
         if r.take(4)? != MAGIC { return None }
@@ -278,6 +291,34 @@ impl Grown {
         for _ in 0..n { roots.push((r.i16()?, r.i16()?, r.u8()?, r.i64()?)) }
         if r.1 != b.len() { return None }
         Some(Grown { species, years, seed, doy, tree, cells, roots, stats })
+    }
+}
+
+/// Where a saved tree's record starts: magic, species, years, seed, day of
+/// year, six figures and the record's length ([`Grown::encode`]).
+const TREE_AT: usize = 4 + 1 + 4 + 8 + 4 + (4 + 4 + 4 * 8) + 4;
+
+/// Why a saved tree can't be read ([`Grown::decode_why`]).
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum Unreadable {
+    /// Not a saved tree at all.
+    NotATree,
+    /// Saved by a newer build than this one (its tree version).
+    Newer(u8),
+    /// Saved by a build too old for this one.
+    Older(u8),
+    /// The right version, but cut short or changed.
+    Damaged,
+}
+impl std::fmt::Display for Unreadable {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        let (from, to) = (crate::tree::FORMAT_OLDEST, crate::tree::FORMAT);
+        match self {
+            Unreadable::NotATree => write!(f, "not a saved tree"),
+            Unreadable::Newer(v) => write!(f, "saved by a newer build (tree version {v}; this build reads {from} to {to}): build with newer fv-plants"),
+            Unreadable::Older(v) => write!(f, "saved by an older build (tree version {v}; this build reads {from} to {to}): grow it again"),
+            Unreadable::Damaged => write!(f, "damaged: the file is cut short or changed"),
+        }
     }
 }
 

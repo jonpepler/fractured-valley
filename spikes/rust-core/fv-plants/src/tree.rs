@@ -384,6 +384,10 @@ fn leaf_target(t: &Tree, i: usize) -> i64 {
     t.nodes[i].len as i64 * sp.leaf_per_cell * seg_len(sp, t.nodes.len()) / sp.seg_len.max(1) as i64
 }
 
+/// The version [`Tree::encode`] writes, and the oldest [`Tree::decode`] reads.
+pub const FORMAT: u8 = 6;
+pub const FORMAT_OLDEST: u8 = 4;
+
 impl Tree {
     pub fn species(&self) -> &'static Species { &SPECIES[self.species as usize] }
     pub fn live_nodes(&self) -> usize { self.nodes.iter().filter(|n| !n.dead()).count()  }
@@ -755,7 +759,7 @@ impl Tree {
     pub fn encode(&self, out: &mut Vec<u8>) {
         let u16_ = |o: &mut Vec<u8>, v: u16| o.extend_from_slice(&v.to_le_bytes());
         let u32_ = |o: &mut Vec<u8>, v: u32| o.extend_from_slice(&v.to_le_bytes());
-        out.push(6); // format version
+        out.push(FORMAT);
         out.push(self.species);
         u32_(out, self.id);
         out.extend_from_slice(&self.seed.to_le_bytes());
@@ -806,7 +810,7 @@ impl Tree {
         // Version 4 had no stem diameter or last build's income.
         let version = take!(1)[0];
         // (Version 5 had no leaf aim: its leaves are all out.)
-        if !(4..=6).contains(&version) { return None }
+        if !(FORMAT_OLDEST..=FORMAT).contains(&version) { return None }
         let species = take!(1)[0];
         if species as usize >= SPECIES.len() { return None }
         let id = u32_(take!(4));

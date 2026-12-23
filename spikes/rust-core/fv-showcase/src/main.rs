@@ -619,7 +619,7 @@ fn main() {
     // edge, birches by the hut and across the meadow. Otherwise saplings.
     let mut grown_note = String::new();
     if let (true, Some(dir)) = (a.plants, a.trees.as_ref()) {
-        let load = |name: &str| fv_plants::nursery::Grown::decode(&std::fs::read(format!("{dir}/{name}")).unwrap_or_else(|e| panic!("read {dir}/{name}: {e}"))).unwrap_or_else(|| panic!("{name}: not a Grown file for this build"));
+        let load = |name: &str| fv_plants::nursery::Grown::decode_why(&std::fs::read(format!("{dir}/{name}")).unwrap_or_else(|e| panic!("read {dir}/{name}: {e}"))).unwrap_or_else(|e| panic!("{name}: {e}"));
         // WO25 lifts each tree twice: in midsummer (in leaf) and in late
         // winter (bare, to leaf out that spring). Start Nov to mid-Apr bare.
         let bare = if a.start_doy < 105 || a.start_doy >= 305 { "-bare" } else { "" };

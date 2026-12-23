@@ -143,6 +143,13 @@ fn grown_trees_save_and_are_deterministic() {
     let back = Grown::decode(&b).expect("decodes");
     assert_eq!(back.encode(), b, "round trip");
     assert!(Grown::decode(&b[..b.len() - 1]).is_none(), "a truncated save is refused");
+    // A file that can't be read says why.
+    use fv_plants::{nursery::Unreadable, tree};
+    let at = 4 + 1 + 4 + 8 + 4 + (4 + 4 + 4 * 8) + 4;
+    assert_eq!(b[at], tree::FORMAT, "where the tree's version is");
+    let with = |v: u8| { let mut c = b.clone(); c[at] = v; Grown::decode_why(&c).err() };
+    assert_eq!((with(tree::FORMAT), with(tree::FORMAT + 1), with(tree::FORMAT_OLDEST - 1)), (None, Some(Unreadable::Newer(tree::FORMAT + 1)), Some(Unreadable::Older(tree::FORMAT_OLDEST - 1))));
+    assert_eq!((Grown::decode_why(b"FVG").err(), Grown::decode_why(&b[..b.len() - 1]).err()), (Some(Unreadable::NotATree), Some(Unreadable::Damaged)));
     // Determinism on a short grow (two of them).
     let s = Instant::now();
     let a = nursery::grow(OAK, 1, 77).encode();
