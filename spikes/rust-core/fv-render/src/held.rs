@@ -203,7 +203,7 @@ fn shows(f: &Figure, kin: Kin, seen: Seen, grounded: bool, clock: f32) -> (Shows
         }
         (Kin::Fox, Strike) => (Shows::Pounce(FOX_POUNCE.iter().position(|p| phase < p.0).unwrap_or(FOX_POUNCE.len() - 1)), phase),
         _ if !grounded => (Shows::Body(0), phase),
-        (Kin::Hare | Kin::Fox | Kin::Fawn, Walk | Hop | Run | Flee) if seen != Seen::Side && match kin { Kin::Hare => HARE_END_ON, Kin::Fox => FOX_END_ON, _ => FAWN_END_ON }.contains(&f.size) => { let (i, p) = beat(2); (Shows::Stride(i), p) }
+        (Kin::Hare | Kin::Fox | Kin::Fawn, Walk | Hop | Run | Flee | Stalk) if seen != Seen::Side && match kin { Kin::Hare => HARE_END_ON, Kin::Fox => FOX_END_ON, _ => FAWN_END_ON }.contains(&f.size) => { let (i, p) = beat(2); (Shows::Stride(i), p) }
         (Kin::Hare, Alert) => (Shows::SitUp, phase),
         (Kin::Hare, Run | Flee) => { let (i, p) = beat(HARE_RUN.len()); (Shows::Run(i), p) }
         (Kin::Fox, Threat) => (Shows::Crouch, phase),
@@ -305,7 +305,11 @@ fn hold(view: &View, f: &Figure, look: FigureLook, min_px: f32, clock: f32) -> O
         Shows::Body(_) if f.joints.is_empty() => Vec::new(),
         Shows::Body(_) if grounded && speed > 0.0 && kin.build().is_some() => {
             let build = kin.build().map(|b| b.0.scaled(grown));
-            standin::pose_built(f.plan, at, a, f.size, f.hint, began, &f.shape, &build.unwrap(), &ground)
+            // On the level, then set on the ground as a key pose is: posed on
+            // each step of it, a trot uphill shimmers.
+            let mut j = standin::pose_built(f.plan, at, a, f.size, f.hint, began, &f.shape, &build.unwrap(), &|_, _| at[2]);
+            settle(&mut j, &ground, at, facing, false);
+            j
         }
         Shows::Body(_) => { g.facing = way; f.joints.iter().map(|j| add(*j, sub(at, f.at))).collect() }
         _ => Vec::new(),
@@ -429,7 +433,7 @@ mod tests {
     #[test]
     fn a_stride_has_a_set_number_of_poses_held_in_place() {
         let v = field();
-        for (make, hint, most) in [(hare as fn([f32; 3], Hint, f32) -> Figure, Hint::Flee, 6), (hare, Hint::Walk, 12), (fox, Hint::Run, 7), (fawn, Hint::Walk, 12), (fawn, Hint::Flee, 7)] {
+        for (make, hint, most) in [(hare as fn([f32; 3], Hint, f32) -> Figure, Hint::Flee, 6), (hare, Hint::Walk, 12), (fox, Hint::Run, 7), (fox, Hint::Stalk, 12), (fawn, Hint::Walk, 12), (fawn, Hint::Flee, 7)] {
             let base = make([8.0, 40.0, 5.0], hint, 0.0);
             let (speed, period) = standin::gait_shaped(base.plan, base.size, hint, &base.shape);
             let (mut poses, mut places, mut lag) = (HashSet::new(), HashSet::new(), 0.0f32);

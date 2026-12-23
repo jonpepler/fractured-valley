@@ -617,6 +617,44 @@ fn dots_at(at: [f32; 3], art: f32, dots: &[FigureDot]) -> impl Iterator<Item = (
     })
 }
 
+/// How far a fawn's spots stand off its trunk (cells): the least that keeps
+/// its own legs from hiding them.
+const PROUD: f32 = 0.45;
+
+/// Where a small held fawn's spots are: an art pixel each, none touching
+/// another, along its trunk (so thick) in two rows, on the grid and just
+/// proud of its near side, so that what stands in front of it hides them.
+fn spots(joints: &[[f32; 3]], thick: f32, art: f32) -> Vec<[f32; 3]> {
+    use fv_draw::quadruped as Q;
+    let on = |p: [f32; 3]| [2.0 * (p[0] - p[1]), p[0] + p[1] - 2.0 * p[2]];
+    let (a, b) = (joints[Q::HIPS], joints[Q::SHOULDERS]);
+    let grid = |v: f32| ((v + 2.0) / art - 0.5).round() * art + 0.5 * art - 2.0;
+    let (from, to) = (grid(on(a)[0]), grid(on(b)[0]));
+    let way = if to < from { -1.0 } else { 1.0 };
+    let wide = ((to - from).abs() / art).round() as i32;
+    // Along the camera's ray (1, 1, 1), out of the trunk: further the more
+    // end-on it is, and as far again as its near thigh and shoulder stand
+    // proud. (Each ball's own radius is part of that.)
+    let d: [f32; 3] = std::array::from_fn(|n| b[n] - a[n]);
+    let len = d.iter().map(|v| v * v).sum::<f32>().sqrt().max(1e-6);
+    let cos = (d[0] + d[1] + d[2]) / (len * 3f32.sqrt());
+    let out_by = (thick / (1.0 - cos * cos).sqrt().max(0.5) + PROUD - PERCHED_DOT * art).max(0.0) / 3f32.sqrt();
+    let mut out = Vec::new();
+    for (row, up) in crate::small_looks::SPOT_ROWS.into_iter().enumerate() { for col in 0..=wide + 1 {
+        if (col + crate::small_looks::SPOT_SET_OVER * row as i32).rem_euclid(crate::small_looks::SPOT_EVERY) != 0 { continue }
+        let k = if wide > 0 { (col as f32 / wide as f32).clamp(0.0, 1.0) } else { 0.5 };
+        // (By way of its middle: the back arches as it bounds.)
+        let (p, q, u) = if k < 0.5 { (a, joints[Q::MID], 2.0 * k) } else { (joints[Q::MID], b, 2.0 * k - 1.0) };
+        let p: [f32; 3] = std::array::from_fn(|n| p[n] + (q[n] - p[n]) * u);
+        let (x, y) = (from + way * col as f32 * art, grid(on(p)[1]) - up * art);
+        // To that pixel across the view, then toward the camera, which
+        // leaves it on the same one.
+        let (dx, dy) = ((x - on(p)[0]) * 0.25, (y - on(p)[1]) * 0.5);
+        out.push([p[0] + dx + out_by, p[1] - dx + out_by, p[2] - dy + out_by]);
+    } }
+    out
+}
+
 /// Whether a bird's wings are held out from its body (taking off, landing).
 fn wings_open(joints: &[[f32; 3]], fl: [f32; 2], size: f32) -> bool {
     use fv_draw::bird::{BODY, L_WING, R_WING};
@@ -1007,7 +1045,7 @@ pub(crate) fn bones(view: &View, figures: &[crate::held::Drawn], grade: &super::
                 let up = match f.hint {
                     Hint::Flee | Hint::Sleep | Hint::Swim => 0.35,
                     Hint::Rest => 1.0 - 1.45 * long,
-                    Hint::Alert | Hint::Display | Hint::Threat | Hint::Strike => 1.3,
+                    Hint::Alert | Hint::Display | Hint::Threat | Hint::Strike | Hint::Stalk => 1.3,
                     _ => 1.0,
                 };
                 let len = 0.07 * size * ears * (1.0 + 0.2 * long);
@@ -1085,6 +1123,10 @@ pub(crate) fn bones(view: &View, figures: &[crate::held::Drawn], grade: &super::
                     Toward::Back => [-fwd[0], -fwd[1], 0.0],
                     Toward::FwdDown => [fwd[0] * 0.6, fwd[1] * 0.6, -0.8],
                 };
+                if mark == Mark::Spots && drawn.small {
+                    if i == 0 { for at in spots(&joints, radii[0].0.max(radii[0].1).max(radii[1].0).max(radii[1].1), art) { push(&mut out, at, at, PERCHED_DOT * art, PERCHED_DOT * art, c, c, 0, [0.0; 4], [0.0; 3]) } }
+                    continue;
+                }
                 if mark == Mark::Spots {
                     // Each half of the trunk from its middle joint, so the
                     // pattern runs on across it.

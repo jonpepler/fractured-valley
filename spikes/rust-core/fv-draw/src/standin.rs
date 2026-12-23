@@ -216,6 +216,9 @@ fn gait_params(plan: Plan, s: f32, hint: Hint, shape: &Shape) -> Gait {
 
 fn gait_base(plan: Plan, s: f32, hint: Hint) -> Gait {
     match (plan, hint) {
+        // Creeping: a third of a body length a stride, most feet down (by eye).
+        (Plan::Quadruped, Hint::Stalk) => Gait { speed: 0.28 * s, period: 1.25, duty: 0.78, lift: 0.05 * s, lead: 0.02 * s },
+        (_, Hint::Stalk) => gait_base(plan, s, Hint::Walk),
         // A person: walking ~1.4 m/s at ~0.94 strides/s for 1.7 m.
         (Plan::Biped, Hint::Walk) => Gait { speed: 0.82 * s, period: 0.88 * s / (0.82 * s), duty: 0.62, lift: 0.03 * s, lead: -0.09 * s },
         // Running ~3.4 m/s, ~1.35 strides/s, with a flight phase.
@@ -397,7 +400,7 @@ pub fn pose(f: &Figure) -> Vec<[f32; 3]> {
 
 fn biped_pose(at: V3, heading: f32, h: f32, hint: Hint, phase: f32, shape: &Shape, ground: Ground) -> Vec<V3> {
     let fr = frame(heading);
-    let hint = match hint { Hint::Eat => Hint::Graze, Hint::Fly | Hint::Glide | Hint::Bound => Hint::Stand, h => h };
+    let hint = match hint { Hint::Eat => Hint::Graze, Hint::Fly | Hint::Glide | Hint::Bound => Hint::Stand, Hint::Stalk => Hint::Walk, h => h };
     let g = gait_params(Plan::Biped, h, hint, &Shape { legs: 100, ..*shape });
     let (thigh, shin, ankle) = (0.245 * h, 0.245 * h, 0.035 * h);
     let leg = thigh + shin;
@@ -725,6 +728,8 @@ fn quad_pose(at: V3, heading: f32, l: f32, hint: Hint, phase: f32, shape: &Shape
     let fr = frame(heading);
     let hint = match hint { Hint::Fly | Hint::Glide | Hint::Bound => Hint::Stand, Hint::Display | Hint::Threat | Hint::Strike => Hint::Alert, h => h };
     let g = gait_params(Plan::Quadruped, l, hint, shape);
+    let stalk = hint == Hint::Stalk;
+    let hint = if stalk { Hint::Walk } else { hint };
     // A build's legs are measured, so `shape.legs` does not stretch them
     // again (it would lift the hips off the measured height).
     let kl = if qb.is_some() { 1.0 } else { shape.legs.max(20) as f32 / 100.0 };
@@ -765,7 +770,7 @@ fn quad_pose(at: V3, heading: f32, l: f32, hint: Hint, phase: f32, shape: &Shape
     let stand_z = qb.map_or((0.16 + 0.40 * kl) * l, |q| q.hip_z * kl);
     // The shoulders' height over the hips'.
     let rise = qb.map_or(0.03 * l, |q| q.shoulder_z - q.hip_z);
-    let body_z = if lying { qb.map_or(0.2 * l, |q| q.lie_z) } else if swim { 0.05 * l } else { stand_z } + bob;
+    let body_z = if lying { qb.map_or(0.2 * l, |q| q.lie_z) } else if swim { 0.05 * l } else { stand_z } + bob - if stalk { 0.06 * l } else { 0.0 };
     let back = fr.at(at, -half, 0.0, 0.0);
     let front = fr.at(at, half, 0.0, 0.0);
     let hips = [back[0], back[1], gz(back) + body_z + pitch + 0.045 * l * gather];
@@ -822,8 +827,10 @@ fn quad_pose(at: V3, heading: f32, l: f32, hint: Hint, phase: f32, shape: &Shape
                 (neck, fr.at(neck, (0.05 + 0.05 * lower) * nl * kf + reach, 0.0, ((0.12 + 0.04 * raise) * (1.0 - lower) * ku - 0.3 * lower) * nl + nod))
             }
         };
+        // Stalking, the head goes level with the back, the nose a little down.
+        let (neck, head) = if stalk { (fr.at(shoulders, 0.1 * l, 0.0, 0.02 * l), fr.at(shoulders, 0.155 * l, 0.0, 0.035 * l)) } else { (neck, head) };
         let head = if lower > 0.0 { [head[0], head[1], head[2].max(gz(head) + 0.1 * l)] } else { head };
-        let snout_dir = norm([fr.fwd[0], fr.fwd[1], -0.75 - 2.0 * lower + 0.25 * raise]);
+        let snout_dir = norm([fr.fwd[0], fr.fwd[1], if stalk { -0.25 } else { -0.75 - 2.0 * lower + 0.25 * raise }]);
         j[quadruped::NECK] = neck;
         j[quadruped::HEAD] = head;
         j[quadruped::SNOUT] = add(head, mul(snout_dir, hl));
@@ -970,7 +977,7 @@ fn crouched_pose(at: V3, heading: f32, l: f32, hint: Hint, phase: f32, shape: &S
 // Birds.
 
 fn bird_pose(at: V3, heading: f32, s: f32, hint: Hint, phase: f32, shape: &Shape, ground: Ground) -> Vec<V3> {
-    let hint = match hint { Hint::Display | Hint::Threat | Hint::Strike => Hint::Alert, h => h };
+    let hint = match hint { Hint::Display | Hint::Threat | Hint::Strike => Hint::Alert, Hint::Stalk => Hint::Walk, h => h };
     let fr = frame(heading);
     let kl = shape.legs.max(20) as f32 / 100.0;
     let kn = shape.neck.max(20) as f32 / 100.0;
@@ -1401,13 +1408,24 @@ mod tests {
 
     #[test]
     fn hooves_do_not_slide() {
-        for hint in [Hint::Walk, Hint::Run, Hint::Flee] {
+        for hint in [Hint::Walk, Hint::Run, Hint::Flee, Hint::Stalk] {
             for k in [quadruped::FL[3], quadruped::BR[3]] {
                 let n = check_no_slide(|t| quadruped(1, [0.0, 0.0, 5.0], 1.0, t, hint, DEER).joints[k], 5.0 + 0.02 * 15.0, 3.0);
                 let duty = gait_params(Plan::Quadruped, 15.0, hint, &Shape::default()).duty;
                 assert!(n as f32 > 0.9 * duty * 600.0, "{hint:?}: a hoof was down for {n} of {} samples", (duty * 600.0) as i32);
             }
         }
+    }
+
+    #[test]
+    fn a_stalking_animal_goes_low_and_slow() {
+        let at = |hint| quadruped(1, [0.0, 0.0, 5.0], 0.0, 0.4, hint, DEER).joints;
+        let (walk, stalk) = (at(Hint::Walk), at(Hint::Stalk));
+        for k in [quadruped::HIPS, quadruped::SHOULDERS] { assert!(stalk[k][2] < walk[k][2] - 0.4) }
+        assert!((stalk[quadruped::HEAD][2] - stalk[quadruped::SHOULDERS][2]).abs() < 0.06 * 15.0);
+        assert!(gait(Plan::Quadruped, 15.0, Hint::Stalk).0 < 0.5 * gait(Plan::Quadruped, 15.0, Hint::Walk).0);
+        // A person has no stalk: it walks.
+        assert_eq!(pose_on(Plan::Biped, [0.0; 3], 0.0, 17.0, Hint::Stalk, 0.3, &|_, _| 0.0), pose_on(Plan::Biped, [0.0; 3], 0.0, 17.0, Hint::Walk, 0.3, &|_, _| 0.0));
     }
 
     #[test]

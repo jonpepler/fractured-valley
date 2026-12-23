@@ -402,3 +402,53 @@ fn a_moment_looks_the_same_jumped_to_as_played_to() {
         assert!(draw_at(&mut r, n) == played[n as usize], "tick {n}, jumped to");
     }
 }
+
+/// A small fawn's spots stay spots from every side, walking and running:
+/// single art pixels, at least two of them, on its body.
+#[test]
+fn a_small_fawns_spots_stay_apart() {
+    let (mut r, v, _) = renderer();
+    let shape = fv_draw::Shape { tail: 8, ears: 160, ..Default::default() };
+    for hint in [Hint::Stand, Hint::Walk, Hint::Run, Hint::Flee] { for turn in 0..16 { for p in 0..4 {
+        let a = turn as f32 * std::f32::consts::FRAC_PI_8;
+        // (Toward and away it is a picture, with none.)
+        if (a - std::f32::consts::FRAC_PI_4).sin().abs() < 0.5 { continue }
+        let at = [12.0 + 0.3 * p as f32, 12.0, 9.0];
+        let phase = p as f32 / 4.0;
+        let fawn = |spots: [u8; 3]| {
+            let joints = standin::pose_shaped(Plan::Quadruped, at, a, 6.0, hint, phase, &shape, &|_, _| at[2]);
+            Figure { id: 1, plan: Plan::Quadruped, at, joints, hint, phase: (phase * 256.0) as u8, size: 6.0, colours: [[30, 60, 200]; 7], facing: [a.cos(), a.sin()], shape, marks: vec![(Mark::Rump, [30, 60, 200]), (Mark::Spots, spots)], ..Figure::default() }
+        };
+        let (plain, spotted) = (draw(&mut r, &v, vec![fawn([30, 60, 200])]), draw(&mut r, &v, vec![fawn([240, 30, 30])]));
+        let on: Vec<bool> = spotted.chunks(4).map(|c| c[0] > 90 && c[0] > c[2]).collect();
+        let on: Vec<bool> = on.iter().zip(plain.chunks(4)).map(|(o, c)| *o && c[2] > c[0]).collect();
+        let n = on.iter().filter(|o| **o).count();
+        assert!(pieces(&on, 240) >= 2 && n == pieces(&on, 240) * 16, "{hint:?} turn {turn} phase {p}: {n} pixels in {} spots", pieces(&on, 240));
+    } } }
+}
+
+/// Something standing a cell in front of a small fawn hides its spots with
+/// the rest of it: a tree trunk, or its mother.
+#[test]
+fn a_small_fawns_spots_do_not_show_through_things() {
+    let shape = fv_draw::Shape { tail: 8, ears: 160, ..Default::default() };
+    for turn in 0..5 {
+        let (mut r, mut v, _) = renderer();
+        let a = -std::f32::consts::FRAC_PI_4 + (turn as f32 - 2.0) * 0.4;
+        let at = [10.5, 10.5, 5.0];
+        let joints = standin::pose_shaped(Plan::Quadruped, at, a, 6.0, Hint::Stand, 0.0, &shape, &|_, _| at[2]);
+        let fawn = Figure { id: 1, plan: Plan::Quadruped, at, joints, hint: Hint::Stand, size: 6.0, colours: [[30, 60, 200]; 7], facing: [a.cos(), a.sin()], shape, marks: vec![(Mark::Spots, [240, 30, 30]), (Mark::Rump, [30, 60, 200])], ..Figure::default() };
+        let red = |px: Vec<u8>| px.chunks(4).filter(|c| c[0] > 100 && c[0] as u32 > 2 * c[1] as u32 && c[0] > c[2]).count();
+        assert!(red(draw(&mut r, &v, vec![fawn.clone()])) >= 32, "turn {turn}: spots to hide");
+        // A wall a cell thick, a cell clear of its near side.
+        let (nx, ny) = (v.nx, v.ny);
+        let like = v.cells[(3 * ny + 20) * nx + 20];
+        let side = [-(a.sin()), a.cos()];
+        let side = if side[0] + side[1] < 0.0 { [-side[0], -side[1]] } else { side };
+        for z in 5..14 { for y in 0..ny { for x in 0..nx {
+            let off = (x as f32 + 0.5 - at[0]) * side[0] + (y as f32 + 0.5 - at[1]) * side[1];
+            if (2.2..3.3).contains(&off) { v.cells[(z * ny + y) * nx + x] = like }
+        } } }
+        assert_eq!(red(draw(&mut r, &v, vec![fawn])), 0, "turn {turn}: spots through a wall");
+    }
+}

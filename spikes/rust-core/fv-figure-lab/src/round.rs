@@ -19,7 +19,7 @@ const FPS: u32 = 30;
 const SQ: f32 = std::f32::consts::FRAC_1_SQRT_2;
 
 #[derive(Copy, Clone, PartialEq, Debug)]
-enum Do { Graze, Amble, SitUp, Run, Stand, Hop, Peck, Fly, Walk, Listen, Crouch, Pounce, Dig, Trot, Toward, Away, FlyToward, FlyAway, Gone }
+enum Do { Stalk, Graze, Amble, SitUp, Run, Stand, Hop, Peck, Fly, Walk, Listen, Crouch, Pounce, Dig, Trot, Toward, Away, FlyToward, FlyAway, Gone }
 use Do::*;
 
 /// Until when (s), doing what, moving to where (cells right, cells deep).
@@ -31,12 +31,12 @@ fn script(name: &str, slope: bool) -> (Vec<Leg>, [f32; 2]) {
         "fawn" if slope => (vec![Leg(3.0, Walk, [0.0, 0.0]), Leg(4.0, Listen, [0.0, 0.0]), Leg(5.6, Run, [21.0, 0.0]), Leg(5.9, Gone, [20.0, 0.0]), Leg(8.9, Trot, [-20.0, 0.0])], [-14.0, 0.0]),
         "fawn" => (vec![Leg(2.8, Walk, [-4.0, 0.0]), Leg(4.0, Graze, [-4.0, 0.0]), Leg(4.8, Listen, [-4.0, 0.0]), Leg(6.8, Trot, [21.0, 0.0]), Leg(7.1, Gone, [-17.0, -5.0]), Leg(9.1, Run, [17.0, 7.0]),
             Leg(9.4, Gone, [-4.0, 10.0]), Leg(12.4, Toward, [-4.0, -8.0]), Leg(12.7, Gone, [5.0, -8.0]), Leg(15.7, Away, [5.0, 10.0])], [-14.0, 0.0]),
-        _ if slope => (vec![Leg(2.2, Walk, [-6.0, 0.0]), Leg(2.8, Listen, [-6.0, 0.0]), Leg(3.3, Crouch, [-6.0, 0.0]), Leg(4.0, Pounce, [3.0, 0.0]), Leg(5.3, Dig, [3.0, 0.0]), Leg(6.9, Trot, [21.0, 0.0]), Leg(7.2, Gone, [20.0, 0.0]), Leg(10.4, Trot, [-20.0, 0.0])], [-14.0, 0.0]),
+        _ if slope => (vec![Leg(2.2, Stalk, [-6.0, 0.0]), Leg(2.8, Listen, [-6.0, 0.0]), Leg(3.3, Crouch, [-6.0, 0.0]), Leg(4.0, Pounce, [3.0, 0.0]), Leg(5.3, Dig, [3.0, 0.0]), Leg(6.9, Trot, [21.0, 0.0]), Leg(7.2, Gone, [20.0, 0.0]), Leg(10.4, Trot, [-20.0, 0.0])], [-14.0, 0.0]),
         "hare" => (vec![Leg(1.2, Graze, [-12.0, 2.0]), Leg(3.2, Amble, [-4.0, 2.0]), Leg(5.0, SitUp, [-4.0, 2.0]), Leg(6.5, Run, [21.0, 2.0]), Leg(6.8, Gone, [-17.0, -5.0]), Leg(8.8, Run, [17.0, 9.0]),
             Leg(9.1, Gone, [-4.0, 10.0]), Leg(12.1, Toward, [-4.0, -8.0]), Leg(12.9, SitUp, [-4.0, -8.0]), Leg(13.2, Gone, [5.0, -8.0]), Leg(16.2, Away, [5.0, 10.0])], [-12.0, 2.0]),
         "tit" => (vec![Leg(0.7, Stand, [-9.0, 0.0]), Leg(2.9, Hop, [-5.0, 0.0]), Leg(4.3, Peck, [-5.0, 0.0]), Leg(5.6, Fly, [9.0, 0.0]), Leg(6.4, Stand, [9.0, 0.0]), Leg(6.6, Gone, [-4.0, 7.0]),
             Leg(8.0, FlyToward, [-4.0, -8.0]), Leg(8.6, Stand, [-4.0, -8.0]), Leg(8.9, Gone, [5.0, -8.0]), Leg(10.3, FlyAway, [5.0, 7.0])], [-9.0, 0.0]),
-        _ => (vec![Leg(2.0, Walk, [-7.0, 0.0]), Leg(3.0, Listen, [-7.0, 0.0]), Leg(3.5, Crouch, [-7.0, 0.0]), Leg(4.2, Pounce, [3.0, 0.0]), Leg(5.5, Dig, [3.0, 0.0]), Leg(6.1, Listen, [3.0, 0.0]), Leg(8.1, Trot, [21.0, 0.0]),
+        _ => (vec![Leg(2.0, Stalk, [-7.0, 0.0]), Leg(3.0, Listen, [-7.0, 0.0]), Leg(3.5, Crouch, [-7.0, 0.0]), Leg(4.2, Pounce, [3.0, 0.0]), Leg(5.5, Dig, [3.0, 0.0]), Leg(6.1, Listen, [3.0, 0.0]), Leg(8.1, Trot, [21.0, 0.0]),
             Leg(8.4, Gone, [-4.0, 10.0]), Leg(11.4, Toward, [-4.0, -8.0]), Leg(11.7, Gone, [5.0, -8.0]), Leg(14.7, Away, [5.0, 10.0])], [-12.0, 0.0]),
     }
 }
@@ -62,6 +62,7 @@ fn hint_of(sp: u8, act: Do) -> Hint {
         Run | Pounce => Hint::Flee,
         Trot => Hint::Run,
         Toward | Away if sp == TIT_I => Hint::Hop,
+        Stalk => Hint::Stalk,
         Amble | Walk | Toward | Away | Gone => Hint::Walk,
     }
 }

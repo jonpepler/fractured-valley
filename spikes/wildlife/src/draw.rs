@@ -469,3 +469,98 @@ mod tests {
         assert_eq!((sh(buck), sh(doe), sh(kid)), (100, 0, 0));
     }
 }
+
+/// Vole a fox gets from one catch (mg dry): a field vole.
+const VOLE_MG: i64 = 7_500;
+/// Pounces that catch nothing, a tick of hunting voles, in ten thousand. Foxes catch on 18-73 % of
+/// their pounces (Červený et al. 2011); at this rate they do so on about 70 % where a fox eats a
+/// gram a tick, and 18 % where it catches one in 80 ticks.
+const MISSES: u64 = 600;
+/// How long each part takes on the screen (s), up to the end of it: creeping up, crouched, in the
+/// air, its nose in the grass.
+const MOUSING_S: [f32; 4] = [1.4, 1.9, 2.6, 3.9];
+/// The farthest a leap goes (cells).
+const LEAP_CELLS: f32 = 15.0;
+
+/// **An illustrated pounce**, for a view: the simulation tracks how much vole a fox eats, not each
+/// leap, so say so where it is shown. A fox hunting voles between two ticks (its figures at each,
+/// `prev` and `next`), `t` (0 … 1) of the way: where it is and what it is doing if it pounces in
+/// this tick, else `None` and it is drawn as usual. `eaten_mg`: what it ate of vole this tick
+/// (`Diag::voles_now`); on average one pounce lands for each vole's worth, and others miss
+/// ([`MISSES`]). `shown_s`: how long the view takes over a tick; a pounce is squeezed into a
+/// shorter one.
+///
+/// It depends on nothing but these, so a moment looks the same played to or jumped to. The figure
+/// comes without joints ([`joints`] poses it), and is on the ground: the renderer draws the leap.
+pub fn mousing(prev: &Figure, next: &Figure, tick: u32, eaten_mg: i64, shown_s: f32, t: f32) -> Option<Figure> {
+    // One draw a fox a tick: the caught, then the missed.
+    let mut r = (next.id ^ (tick as u64) << 32).wrapping_mul(0x9e37_79b9_7f4a_7c15);
+    r = (r ^ r >> 29).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+    let caught = (eaten_mg.clamp(0, VOLE_MG) * 10_000 / VOLE_MG) as u64;
+    if (r >> 32) % 10_000 >= caught + MISSES { return None }
+    let whole = MOUSING_S[3];
+    let k = (shown_s / whole).clamp(1e-3, 1.0);
+    // In the middle of the tick, walking up to it and away.
+    let s = (t.clamp(0.0, 1.0) * shown_s - 0.5 * (shown_s - whole * k)) / k;
+    if !(0.0..whole).contains(&s) && k >= 1.0 { return None }
+    let way = (next.at[0] - prev.at[0]).hypot(next.at[1] - prev.at[1]);
+    // How far along its way it is as the tick is walked evenly, before and after.
+    let even = |s: f32| ((s * k + 0.5 * (shown_s - whole * k)) / shown_s).clamp(0.0, 1.0);
+    let (from, to) = (even(0.0), even(whole));
+    let leap = if way > 0.0 { (LEAP_CELLS / way).min(to - from) } else { 0.0 };
+    let [creep, crouch, air, _] = MOUSING_S;
+    let (hint, phase, along) = if s < creep {
+        (Hint::Stalk, 0.0, from + (to - leap - from) * s / creep)
+    } else if s < crouch {
+        (Hint::Threat, 0.0, to - leap)
+    } else if s < air {
+        let u = (s - crouch) / (air - crouch);
+        (Hint::Strike, 0.5 * u, to - leap * (1.0 - u))
+    } else {
+        (Hint::Strike, (0.5 + 0.5 * (s - air) / (whole - air)).min(0.999), to)
+    };
+    let mut f = prev.lerp(next, along);
+    f.hint = hint;
+    if way > 0.1 { f.facing = [(next.at[0] - prev.at[0]) / way, (next.at[1] - prev.at[1]) / way] }
+    let (speed, period) = fv_draw::standin::gait_shaped(f.plan, f.size, hint, &f.shape);
+    f.phase = ((if speed > 0.0 { (along - from) * way / (speed * period) } else { phase }).fract() * 256.0) as u8;
+    f.joints.clear();
+    Some(f)
+}
+
+#[cfg(test)]
+mod mousing_tests {
+    use super::*;
+
+    fn fox(x: f32) -> Figure {
+        Figure { id: 41, plan: fv_draw::Plan::Quadruped, at: [x, 3.0, 5.0], hint: Hint::Walk, size: 6.8, shape: shape(FOX_I), facing: [1.0, 0.0], ..Figure::default() }
+    }
+
+    #[test]
+    fn pounces_land_as_often_as_voles_are_eaten_and_miss_as_often_as_foxes_do() {
+        let (a, b) = (fox(0.0), fox(30.0));
+        let share = |mg: i64| (0..20_000u32).filter(|&n| mousing(&a, &b, n, mg, 10.0, 0.5).is_some()).count() as f32 / 20_000.0;
+        let (none, full) = (share(0), share(1_000));
+        assert!((none - 0.06).abs() < 0.006, "{none}");
+        assert!((full - none - 1.0 / 7.5).abs() < 0.012, "{full}");
+    }
+
+    #[test]
+    fn a_pounce_creeps_crouches_leaps_and_lands_where_the_sim_has_it() {
+        for (way, shown) in [(30.0, 10.0), (30.0, 1.0), (4.0, 3.9), (0.0, 6.0), (400.0, 2.0)] {
+            let (a, b) = (fox(0.0), fox(way));
+            let tick = (0..).find(|&n| mousing(&a, &b, n, 1_000, shown, 0.5).is_some()).unwrap();
+            let walked = |t: f32| mousing(&a, &b, tick, 1_000, shown, t).map(|f| (f.hint, f.phase, f.at[0]));
+            let all: Vec<(f32, Hint, u8, f32)> = (0..=1000).filter_map(|n| walked(n as f32 / 1000.0).map(|w| (n as f32 / 1000.0, w.0, w.1, w.2))).collect();
+            let mut order: Vec<Hint> = all.iter().map(|w| w.1).collect();
+            order.dedup();
+            assert_eq!(order, [Hint::Stalk, Hint::Threat, Hint::Strike], "{way} cells in {shown} s");
+            // Never back, never a jump: from its evenly walked place, and to it.
+            for w in all.windows(2) { assert!(w[1].3 >= w[0].3 - 1e-3 && w[1].3 - w[0].3 <= 0.02 * way + 0.3, "{way} cells in {shown} s: {:?} {:?}", w[0], w[1]) }
+            for w in [all[0], *all.last().unwrap()] { assert!((w.3 - way * w.0).abs() < 0.02 * way + 0.01, "{way} in {shown}: {w:?}") }
+            // In the air in the first half of its phase, and down at the end.
+            let strikes: Vec<u8> = all.iter().filter(|w| w.1 == Hint::Strike).map(|w| w.2).collect();
+            assert!(strikes[0] < 10 && *strikes.last().unwrap() > 240 && strikes.windows(2).all(|p| p[1] >= p[0]));
+        }
+    }
+}

@@ -167,5 +167,11 @@ pub const FOX_TOWARD: [Pic; 2] = [&[".L.L.", ".BLB.", ".WKW.", ".BWB.", ".B.B.",
 pub const FOX_AWAY: [Pic; 2] = [&[".K.K.", ".BBB.", ".LLL.", ".DLD.", ".DWD.", ".K..."], &[".K.K.", ".BBB.", ".LLL.", ".DLD.", ".DWD.", "...K."]];
 pub const FAWN_TOWARD: [Pic; 2] = [&["L...L", ".LLL.", ".BLB.", "..K..", ".BBB.", ".LBL.", ".LBL.", ".B.B.", ".K.B.", "...K."], &["L...L", ".LLL.", ".BLB.", "..K..", ".BBB.", ".LBL.", ".LBL.", ".B.B.", ".B.K.", ".K..."]];
 pub const FAWN_AWAY: [Pic; 2] = [&["L...L", ".BBB.", ".BBB.", "..B..", ".LLL.", ".LRL.", ".RRR.", ".B.B.", ".K.B.", "...K."], &["L...L", ".BBB.", ".BBB.", "..B..", ".LLL.", ".LRL.", ".RRR.", ".B.B.", ".B.K.", ".K..."]];
+/// A small fawn's spots, one art pixel each: how far each row is above the
+/// trunk's middle line (art pixels), one in how many along a row, and how far
+/// each row is set over from the last.
+pub const SPOT_ROWS: [f32; 2] = [1.0, 0.0];
+pub const SPOT_EVERY: i32 = 4;
+pub const SPOT_SET_OVER: i32 = 2;
 /// How many art pixels up a hare is in each of its two.
 pub const HARE_BOB: [i32; 2] = [0, 1];
