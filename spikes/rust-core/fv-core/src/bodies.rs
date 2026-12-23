@@ -1351,7 +1351,7 @@ impl Bodies {
             let b = &self.physics.bodies[p.handle];
             let z = b.center_of_mass().z;
             let gw = (p.mass * G * (p.start_z - z) * 1e6).round() as i64;
-            let ke = (b.kinetic_energy() * 1e6).round() as i64;
+            let ke = (real_kinetic(b, p.mass) * 1e6).round() as i64;
             let (dgw, dke) = (gw - p.gravity_work, ke - p.kinetic);
             books.gravity_work += dgw as i128;
             heat_cells(&mut p.cells, dgw - dke);
@@ -1936,6 +1936,17 @@ fn lift_to_rest(w: &World, skip: &std::collections::BTreeSet<[usize; 3]>, pose: 
     let me = piece_boxes(&up, cells, false);
     if sleepers.iter().any(|o| depth_among(&me, o).over_um(REST_UM as u64)) { return None }
     Some(up)
+}
+
+/// A body's kinetic energy, J, at the piece's own mass (`mass`, kg). Its
+/// colliders are never lighter than 1 kg/m³ (Rapier needs a mass), so a
+/// piece of a microgram's speck moved as a gram: its motion took ~300 µJ a
+/// tick from heat its 1 µg couldn't hold (WO31 bug 17). Scaled where that
+/// floor makes the body more than 0.1 % heavier than its matter; elsewhere
+/// (the floor not reached) Rapier's own figure, unchanged.
+fn real_kinetic(b: &rapier3d::dynamics::RigidBody, mass: f32) -> f32 {
+    let (ke, m) = (b.kinetic_energy(), b.mass());
+    if m > mass * 1.001 && m > 0.0 { ke * (mass / m) } else { ke }
 }
 
 /// A piece's gravity work booked again where it lies now (after a move
