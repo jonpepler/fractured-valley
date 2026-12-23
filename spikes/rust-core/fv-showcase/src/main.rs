@@ -866,6 +866,25 @@ fn main() {
         renderer.sky_light_w_m2 = Some(sky.sky_w_m2 as f32);
         // WO25's own view of the plants: grass by live share, autumn leaves, litter.
         let leafy = if a.plants { fv_plants::foliage::leafy(&flora, &sim) } else { Vec::new() };
+        // FV_CANOPY=1: is a dark canopy its leaf colour or its light? Light
+        // arriving (green band, W/m²) at tree leaf cells, open (air above) or
+        // inside the crown, against the open grass tops; and the leaf look.
+        if std::env::var("FV_CANOPY").is_ok() {
+            let (vx, vy, vz) = (view.nx as i32, view.ny as i32, view.nz as i32);
+            let vat = |p: [i32; 3]| -> Option<&fv_core::view::ViewCell> { let q = [p[0] - view.at[0], p[1] - view.at[1], p[2] - view.at[2]]; (q[0] >= 0 && q[1] >= 0 && q[2] >= 0 && q[0] < vx && q[1] < vy && q[2] < vz).then(|| &view.cells[((q[2] * vy + q[1]) * vx + q[0]) as usize]) };
+            let (mut open, mut inner, mut grass) = ((0f64, 0usize, 0f64, 0f64), (0f64, 0usize), (0f64, 0usize));
+            for l in &leafy {
+                let g = (l.at[2] as usize) <= lay.ground[l.at[1] as usize * lay.n + l.at[0] as usize] + 2;
+                let Some(c) = vat(l.at) else { continue };
+                let above_air = vat([l.at[0], l.at[1], l.at[2] + 1]).map_or(true, |u| u.substance == NONE);
+                if g { if above_air { grass.0 += c.light[1] as f64; grass.1 += 1 } }
+                else if above_air { open.0 += c.light[1] as f64; open.1 += 1; open.2 += l.hue as f64; open.3 += l.fill as f64 }
+                else { inner.0 += c.light[1] as f64; inner.1 += 1 }
+            }
+            let m = |s: f64, n: usize| if n > 0 { s / n as f64 } else { 0.0 };
+            println!("canopy frame {f}: tree leaves open-topped {} cells, light {:.1} W/m², hue {:.0}, fill {:.0}; inside the crown {} cells, light {:.1}; open grass tops {} cells, light {:.1}; sky {:.0} + sun {:.0} W/m²",
+                open.1, m(open.0, open.1), m(open.2, open.1), m(open.3, open.1), inner.1, m(inner.0, inner.1), grass.1, m(grass.0, grass.1), sky.sky_w_m2, sky.sun_w_m2);
+        }
         let wind = if a.weather { let m = wx.wind_world_mm_s(); fv_draw::Wind { xy: [m[0] as f32 / 1000.0, m[1] as f32 / 1000.0], gust: 0.3 } } else { fv_draw::Wind::default() };
         renderer.set_living(Living { tick: f as u64, figures, covers, foliage: leafy, wind });
         let mut px = renderer.render(&view, &camera);
