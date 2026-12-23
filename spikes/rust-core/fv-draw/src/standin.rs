@@ -990,6 +990,7 @@ fn bird_pose(at: V3, heading: f32, s: f32, hint: Hint, phase: f32, shape: &Shape
         j[bird::TAIL] = fr.at(body, -0.5 * s * kt, 0.0, 0.0);
         // Small songbirds are short in the wing: a great tit 14 cm long spans
         // 22.5 to 25.5 cm, where a crow or a gull spans over twice its length.
+        // (Anatomy, so in every look, the old one too.)
         let big = ((s - 1.6) / 1.9).clamp(0.0, 1.0);
         let wide = 0.7 + 0.3 * big * big * (3.0 - 2.0 * big);
         for (side, ids) in [(1.0, bird::L_WING), (-1.0, bird::R_WING)] {

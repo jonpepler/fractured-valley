@@ -2504,7 +2504,9 @@ fn bird_figure(b: &Body, w: Option<&World>, g: &crate::body::Wing, tick: u64, fr
         facing: [fr.f[0], fr.f[1]],
         dead: if b.harm >= 1000 { 1 } else { 0 },
         shape: fv_draw::Shape::default(),
-        marks: vec![(fv_draw::Mark::Head, [0x14, 0x14, 0x18]), (fv_draw::Mark::Back, [0x7a, 0x8c, 0x3c]), (fv_draw::Mark::Wings, [0x5a, 0x6a, 0x78])],
+        marks: vec![(fv_draw::Mark::Head, [0x14, 0x14, 0x18]), (fv_draw::Mark::Back, [0x7a, 0x8c, 0x3c]), (fv_draw::Mark::Wings, [0x5a, 0x6a, 0x78]),
+                    // (The throat after the breast: its stripe runs down it.)
+                    (fv_draw::Mark::Breast, TIT_FEATHER), (fv_draw::Mark::Face, [0xf4, 0xf4, 0xf0]), (fv_draw::Mark::Throat, [0x14, 0x14, 0x18])],
         held: [None, None],
     }
 }

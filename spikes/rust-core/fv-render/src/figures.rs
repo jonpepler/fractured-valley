@@ -483,7 +483,8 @@ fn mark_patches(plan: Plan, mark: Mark) -> &'static [(usize, f32, f32, Toward, f
             Mark::Belly => &[(0, 0.0, 1.0, Down, 0.35), (1, 0.0, 1.0, Down, 0.35)],
             Mark::Back => &[(0, 0.0, 1.0, Up, 0.4), (1, 0.0, 1.0, Up, 0.4)],
             Mark::Rump => &[(0, -1.0, 0.2, Back, 0.25), (5, 0.0, 1.0, Any, 0.0)],
-            Mark::TailTip => &[(6, 0.4, 1.0, Any, 0.0)],
+            // (To past the end: the tail's round tip too.)
+            Mark::TailTip => &[(6, 0.4, 9.0, Any, 0.0)],
             Mark::Legs => &[(7, 0.3, 1.0, Any, 0.0), (8, 0.0, 1.0, Any, 0.0), (10, 0.3, 1.0, Any, 0.0), (11, 0.0, 1.0, Any, 0.0), (13, 0.3, 1.0, Any, 0.0), (14, 0.0, 1.0, Any, 0.0), (16, 0.3, 1.0, Any, 0.0), (17, 0.0, 1.0, Any, 0.0)],
             Mark::Wings | Mark::EarTips => &[],
             // The trunk's two bones, each from the middle out (see SPOTS).
@@ -530,7 +531,12 @@ fn trunk(plan: Plan, i: usize) -> bool {
 const MIN_TRUNK: f32 = 0.42;
 
 /// The same for a four-legged animal's legs.
-const MIN_LEG: f32 = 0.36;
+const MIN_LEG: f32 = 0.41;
+/// The same for legs in dark stockings: no thicker than it takes, or they
+/// run together ([`FAR_LEG`]).
+const MIN_STOCKING: f32 = 0.36;
+/// The same for a four-legged animal's neck and head, and a brush.
+const MIN_NECK: f32 = 0.41;
 /// How dark the fur is on the farther legs of an animal in dark stockings.
 const FAR_LEG: f32 = 0.5;
 /// The same for a hare's ears.
@@ -801,7 +807,10 @@ pub(crate) fn bones(view: &View, figures: &[Figure], grade: &super::Grade, surfa
             // Its legs likewise, once it is big enough to have room for them:
             // thinner, they came and went with where it stood, and left the
             // trunk hanging in the air.
-            if look != FigureLook::Current && quad && size > 3.5 && (7..=18).contains(&i) { ra = ra.max(MIN_LEG); rb = rb.max(MIN_LEG) }
+            if look != FigureLook::Current && quad && size > 3.0 && (7..=18).contains(&i) { let least = if stockings { MIN_STOCKING } else { MIN_LEG }; ra = ra.max(least); rb = rb.max(least) }
+            // And its neck and head, and a brush: thinner, a cub's or a kid's
+            // head and white tail tip came loose from its body.
+            if look != FigureLook::Current && quad && (matches!(i, 2..=4) || bushy && matches!(i, 5 | 6)) { ra = ra.max(MIN_NECK); rb = rb.max(MIN_NECK) }
             // Likewise a small bird's head, wings and tail; its beak, and its
             // legs tucked up in flight, would only be specks.
             if small_bird {

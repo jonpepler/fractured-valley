@@ -277,6 +277,12 @@ fn a_perched_songbird_looks_the_same_wherever_it_stands() {
             let count = |is: &dyn Fn(&[u8]) -> bool| px.chunks(4).zip(bare.chunks(4)).filter(|(a, b)| a != b && is(a)).count();
             let got = (count(&|c| c[0] < 40 && c[1] < 40 && c[2] < 40), count(&|c| c[2] > 150), count(&|c| c[0] > 140 && c[2] < 100));
             assert_eq!(got, (caps * 16, cheeks * 16, breast * 16), "at {at:?} facing {facing:?}");
+            // Standing on the ground, none of it sinks in: its lowest row
+            // shows whole, wherever the art pixels fall against its feet.
+            let at = [at[0], at[1], 5.0];
+            let px = draw(&mut r, &v, bird(at, facing));
+            let lit = px.chunks(4).zip(bare.chunks(4)).filter(|(a, b)| a != b && a[0] > 140 && a[2] < 100 && a[0] > a[1]).count();
+            assert_eq!(lit, breast * 16, "on the ground at {at:?} facing {facing:?}");
         }
     }
 }
@@ -331,4 +337,38 @@ fn a_foxs_black_legs_stay_apart() {
         most = most.max(patches(&black, 240).into_iter().max().unwrap_or(0) / 16);
     } }
     assert!(most <= 5, "a black block of {most} art pixels");
+}
+
+/// A fox cub's and a roe kid's head and tail stay on: each is one piece
+/// standing, walking and trotting, wherever it is.
+#[test]
+fn young_animals_hold_together() {
+    let (mut r, v, _) = renderer();
+    let mut worst = Vec::new();
+    // The species' measured builds and radii (spikes/wildlife `draw`), from
+    // about newborn size up.
+    let fox = standin::QuadBuild { shoulder_z: 2.8, hip_z: 2.8, half: 1.3, fore: [0.95, 1.0, 0.72], hind: [1.05, 1.1, 0.78], top_drop: 0.35, top_side: 0.34, neck: 5.5, neck_fwd: 2.8, neck_up: 0.85, head: 1.3, tail: 3.9, lie_z: 0.8 };
+    let roe = standin::QuadBuild { shoulder_z: 5.55, hip_z: 5.75, half: 2.05, fore: [1.45, 1.85, 1.7], hind: [1.9, 2.2, 1.9], top_drop: 0.5, top_side: 0.5, neck: 11.0, neck_fwd: 2.3, neck_up: 0.95, head: 1.9, tail: 0.25, lie_z: 1.45 };
+    let limbs = |mut v: Vec<(f32, f32)>, fore: [(f32, f32); 3], hind: [(f32, f32); 3]| { for _ in 0..2 { v.extend(fore) } for _ in 0..2 { v.extend(hind) } v };
+    let fox_r = limbs(vec![(0.8, 0.9), (0.9, 0.88), (0.55, 0.38), (0.36, 0.42), (0.42, 0.16), (0.38, 0.56), (0.56, 0.26)], [(0.3, 0.17), (0.13, 0.1), (0.1, 0.09)], [(0.45, 0.22), (0.16, 0.11), (0.1, 0.09)]);
+    let roe_r = limbs(vec![(1.2, 1.4), (1.4, 1.35), (0.75, 0.45), (0.42, 0.48), (0.5, 0.26), (0.18, 0.12), (0.12, 0.08)], [(0.5, 0.28), (0.24, 0.15), (0.13, 0.12)], [(0.72, 0.36), (0.3, 0.16), (0.14, 0.12)]);
+    let fox_s = fv_draw::Shape { tail: 190, ears: 0, bushy_tail: true, ..Default::default() };
+    let roe_s = fv_draw::Shape { tail: 8, ears: 0, ..Default::default() };
+    for (name, build, radii, shape, grown, k) in [0.3, 0.45, 0.72, 1.0].into_iter().flat_map(|k| [("fox", fox, &fox_r, fox_s, 6.8, k), ("roe", roe, &roe_r, roe_s, 11.5, k)]) {
+        r.set_figure_radii(2, Some(radii.iter().map(|&(a, b)| (a * k, b * k)).collect()));
+        let (mut apart, mut n) = (0, 0);
+        for hint in [Hint::Stand, Hint::Walk, Hint::Run] { for turn in 0..8 { for p in 0..5 {
+            let a = turn as f32 * std::f32::consts::FRAC_PI_4 - std::f32::consts::FRAC_PI_4;
+            // (Up clear of the grass; a colour nothing else has.)
+            let at = [12.0 + 0.171 * p as f32, 12.0 - 0.093 * p as f32, 9.0];
+            let joints = standin::pose_built(Plan::Quadruped, at, a, grown * k, hint, p as f32 / 5.0, &shape, &build.scaled(k), &|_, _| at[2]);
+            let f = Figure { id: 2, plan: Plan::Quadruped, at, joints, hint, size: grown * k, colours: [[240, 30, 240]; 7], facing: [a.cos(), a.sin()], shape, ..Figure::default() };
+            let px = draw(&mut r, &v, vec![f]);
+            let on: Vec<bool> = px.chunks(4).map(|c| c[0] > c[1].saturating_add(25) && c[2] > c[1].saturating_add(25)).collect();
+            if pieces(&on, 240) != 1 { apart += 1 }
+            n += 1;
+        } } }
+        worst.push((name, k, apart, n));
+    }
+    assert!(worst.iter().all(|w| w.2 == 0), "came apart (of how many): {worst:?}");
 }
