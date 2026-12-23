@@ -3,14 +3,15 @@
 //! day and at dusk: the same script and the same figures in all four, so
 //! only the renderer's part differs. Ends moving toward and away from the
 //! camera. `--slope N` (hare, cub, fawn): up and down a bank climbing one in N
-//! between two levels, cut through in front so its shape shows. Writes figure_lab-round-<animal>.mp4, -frames.png and prints each
+//! between two levels, cut through in front so its shape shows. `--rest` (any
+//! of them, and `roe` and `fox`, grown): lying up and asleep instead. Writes figure_lab-round-<animal>.mp4, -frames.png and prints each
 //! frame's measures by what the animal is doing.
 
 use crate::{blit, sky_of, text, write_png, GROUND};
 use fv_core::{cell::Cell, sim::Sim, substance::{GRASS, SOIL}, view::Viewer};
 use fv_draw::{standin, Figure, Hint, Living, Mark};
 use fv_render::{Camera, Renderer};
-use fv_wildlife::{coat::coat, draw, sim::{Sim as Wild, EPOCH}, species::{FOX_I, HARE_I, ROE_I, TIT_I}, units::DAY};
+use fv_wildlife::{coat::coat, draw, drivers::Grazer, sim::{Cause, Sim as Wild, EPOCH}, species::{FOX_I, HARE_I, ROE_I, TIT_I}, units::DAY};
 use std::io::Write;
 use std::process::{Command, Stdio};
 
@@ -19,13 +20,38 @@ const FPS: u32 = 30;
 const SQ: f32 = std::f32::consts::FRAC_1_SQRT_2;
 
 #[derive(Copy, Clone, PartialEq, Debug)]
-enum Do { Stalk, Graze, Amble, SitUp, Run, Stand, Hop, Peck, Fly, Walk, Listen, Crouch, Pounce, Dig, Trot, Toward, Away, FlyToward, FlyAway, Gone }
+enum Do { Dead, DeadWinter, Down, Up, Circle, Rest, Sleep, Stalk, Graze, Amble, SitUp, Run, Stand, Hop, Peck, Fly, Walk, Listen, Crouch, Pounce, Dig, Trot, Toward, Away, FlyToward, FlyAway, Gone }
 use Do::*;
 
 /// Until when (s), doing what, moving to where (cells right, cells deep).
 struct Leg(f32, Do, [f32; 2]);
 
-fn script(name: &str, slope: bool) -> (Vec<Leg>, [f32; 2]) {
+fn script(name: &str, slope: bool, rest: bool, dead: bool) -> (Vec<Leg>, [f32; 2]) {
+    // Dead until the valley clears it away: in July, for the grown in January
+    // too; then lying toward us and away.
+    if dead {
+        let w = if matches!(name, "fawn" | "cub") { 0.0 } else { 8.0 };
+        let mut legs = vec![Leg(8.0, Dead, [0.0, 0.0])];
+        if w > 0.0 { legs.push(Leg(8.0 + w, DeadWinter, [0.0, 0.0])) }
+        legs.extend([Leg(12.0 + w, Dead, [0.0, -0.01]), Leg(16.0 + w, Dead, [0.0, 0.0])]);
+        return (legs, [0.0, 0.0])
+    }
+    if rest {
+        // Stands, lies down, sleeps, wakes and gets up; then lies facing us,
+        // and facing away. (A step of a thousandth turns it.)
+        // A fox turns once round on the spot before it drops.
+        let mut legs = vec![Leg(1.0, Stand, [0.0, 0.0])];
+        let mut add = |long: f32, act: Do, to: [f32; 2]| { let t = legs.last().unwrap().0; legs.push(Leg(t + long, act, to)) };
+        let down = |add: &mut dyn FnMut(f32, Do, [f32; 2]), y: f32| {
+            if matches!(name, "fox" | "cub") { add(1.4, Circle, [0.0, y]) }
+            if name != "tit" { add(if matches!(name, "roe" | "fawn") { 1.5 } else { 0.5 }, Down, [0.0, y]) }
+        };
+        let up = |add: &mut dyn FnMut(f32, Do, [f32; 2]), y: f32| if name != "tit" { add(if matches!(name, "roe" | "fawn") { 1.1 } else { 0.4 }, Up, [0.0, y]) };
+        down(&mut add, 0.0); add(2.0, Rest, [0.0, 0.0]); add(2.5, Sleep, [0.0, 0.0]); add(1.0, Rest, [0.0, 0.0]); up(&mut add, 0.0); add(1.0, Stand, [0.0, 0.0]);
+        add(0.8, Stand, [0.0, -0.01]); down(&mut add, -0.02); add(1.5, Rest, [0.0, -0.03]); up(&mut add, -0.04); add(0.8, Stand, [0.0, -0.03]);
+        add(0.8, Stand, [0.0, -0.02]); down(&mut add, -0.01); add(1.5, Rest, [0.0, 0.0]); up(&mut add, 0.01); add(0.8, Stand, [0.0, 0.02]);
+        return (legs, [0.0, 0.0]);
+    }
     match name {
         "hare" if slope => (vec![Leg(0.8, Graze, [-14.0, 0.0]), Leg(3.0, Amble, [-5.0, 0.0]), Leg(4.2, SitUp, [-5.0, 0.0]), Leg(5.8, Run, [21.0, 0.0]), Leg(6.1, Gone, [20.0, 0.0]), Leg(8.5, Run, [-20.0, 0.0])], [-14.0, 0.0]),
         "fawn" if slope => (vec![Leg(3.0, Walk, [0.0, 0.0]), Leg(4.0, Listen, [0.0, 0.0]), Leg(5.6, Run, [21.0, 0.0]), Leg(5.9, Gone, [20.0, 0.0]), Leg(8.9, Trot, [-20.0, 0.0])], [-14.0, 0.0]),
@@ -55,6 +81,10 @@ fn now(legs: &[Leg], start: [f32; 2], t: f32) -> (Do, f32, f32, [f32; 2], [f32; 
 
 fn hint_of(sp: u8, act: Do) -> Hint {
     match act {
+        Down | Up => Hint::Settle,
+        Circle => Hint::Walk,
+        Rest | Dead | DeadWinter => Hint::Rest,
+        Sleep => Hint::Sleep,
         Graze | Peck | Dig => Hint::Graze,
         SitUp | Stand | Listen | Crouch => Hint::Alert,
         Hop => Hint::Hop,
@@ -66,6 +96,24 @@ fn hint_of(sp: u8, act: Do) -> Hint {
         Amble | Walk | Toward | Away | Gone => Hint::Walk,
     }
 }
+/// A carcass each day until the valley clears it away, nothing eating it.
+fn decay(sp: u8, doy: u32, age: u32) -> Vec<Figure> {
+    let mut wild = Wild::new(3, 10, 8);
+    wild.tick = EPOCH + (3 * 365 + doy) * DAY;
+    let ids: Vec<u32> = (0..10).map(|_| wild.place(sp, true, age, 4_000, 3_000)).collect();
+    let id = *ids.iter().find(|&&i| sp != FOX_I || coat(sp, doy, age, i).1.iter().any(|m| m.0 == Mark::TailTip)).unwrap();
+    wild.kill(id, Cause::Hunger, &mut Grazer);
+    let mut days = Vec::new();
+    while let Some(c) = wild.valley.carcasses.first() {
+        days.push(Figure { id: 1, ..draw::carcass_figure(&wild, c) });
+        wild.tick += DAY;
+        wild.valley.day(wild.year(), wild.doy());
+    }
+    days
+}
+/// The day it is on, `k` of the way through a leg: a second as it fell, then
+/// all of them, and a last second.
+fn day_of(days: &[Figure], k: f32) -> usize { (((k - 0.12) / 0.76).clamp(0.0, 1.0) * (days.len() - 1) as f32) as usize }
 fn flies(act: Do) -> bool { matches!(act, Fly | FlyToward | FlyAway) }
 
 /// What a caller hands the renderer. A pounce is `Strike` where poses are
@@ -84,6 +132,16 @@ fn figure(sp: u8, base: &Figure, legs: &[Leg], start: [f32; 2], t: f32, held: bo
     f.phase = ((if speed > 0.0 { gone / (speed * period) } else { s / period }).fract() * 256.0) as u8;
     f.at = at(mix(from, to, k));
     if flies(act) { f.at[2] += if act == Fly { 20.0 } else { 10.0 } * k * (1.0 - k); (f.hint, f.phase) = standin::flap_bound(1, s) }
+    if matches!(act, Down | Up) { f.phase = ((if act == Down { k } else { 1.0 - k }) * 255.0) as u8 }
+    if act == Circle {
+        // Round a ring less than its own length across, back to where it was.
+        let (a, r) = (std::f32::consts::TAU * k, 0.25 * f.size);
+        let (d, n) = (f.facing, [-f.facing[1], f.facing[0]]);
+        f.at = [f.at[0] + r * (d[0] * a.sin() + n[0] * (1.0 - a.cos())), f.at[1] + r * (d[1] * a.sin() + n[1] * (1.0 - a.cos())), f.at[2]];
+        f.facing = [d[0] * a.cos() + n[0] * a.sin(), d[1] * a.cos() + n[1] * a.sin()];
+        let (speed, period) = standin::gait_shaped(f.plan, f.size, f.hint, &f.shape);
+        f.phase = ((r * a / (speed * period)).fract() * 256.0) as u8;
+    }
     if held && act == Crouch { f.hint = Hint::Threat }
     if held && matches!(act, Pounce | Dig) { (f.hint, f.phase) = (Hint::Strike, (k * 128.0) as u8 + if act == Dig { 128 } else { 0 }) }
     let up = f.at[2] - height(f.at[0], f.at[1]);
@@ -185,11 +243,11 @@ impl Shape {
     fn count(&self, f: impl Fn(f32) -> bool) -> usize { self.on.iter().zip(&self.lum).filter(|(o, l)| **o && f(**l)).count() }
 }
 
-pub fn run(name: &str, out: &str, slope: Option<f32>) {
+pub fn run(name: &str, out: &str, slope: Option<f32>, rest: bool, dead: bool) {
     CLIMB.set(slope.map_or(0.0, |n| 1.0 / n)).unwrap();
     std::fs::create_dir_all(out).unwrap();
-    let (sp, title, doy, age): (u8, &str, u32, u32) = match name { "hare" => (HARE_I, "Brown hare", 181, 1_500), "tit" => (TIT_I, "Great tit", 181, 1_500), "cub" => (FOX_I, "Fox cub, 14 weeks", 173, 100), "fawn" => (ROE_I, "Roe fawn, 4 weeks", 180, 30), n => panic!("round is of hare, tit, cub or fawn, not {n}") };
-    let (legs, start) = script(name, slope.is_some());
+    let (sp, title, doy, age): (u8, &str, u32, u32) = match name { "hare" => (HARE_I, "Brown hare", 181, 1_500), "tit" => (TIT_I, "Great tit", 181, 1_500), "cub" => (FOX_I, "Fox cub, 14 weeks", 173, 100), "fox" => (FOX_I, "Red fox", 181, 1_500), "roe" => (ROE_I, "Roe doe", 181, 1_500), "fawn" => (ROE_I, "Roe fawn, 4 weeks", 180, 30), n => panic!("round is of hare, tit, cub or fawn, not {n}") };
+    let (legs, start) = script(name, slope.is_some(), rest, dead);
     let total = legs.last().unwrap().0;
     let mut wild = Wild::new(3, 10, 8);
     wild.tick = EPOCH + (3 * 365 + doy) * DAY;
@@ -198,6 +256,8 @@ pub fn run(name: &str, out: &str, slope: Option<f32>) {
     let mut base = draw::animal_figure(&wild, &wild.animals[wild.index_of(id).unwrap()]);
     base.id = 1;
     let radii = draw::radii(sp, draw::growth(sp, &base));
+    let rotting = if dead { [decay(sp, 190, age), decay(sp, 10, age)] } else { [vec![], vec![]] };
+    if dead { println!("{name} dead, by day: July {:?}; January {:?}", rotting[0].iter().map(|f| f.dead).collect::<Vec<_>>(), rotting[1].iter().map(|f| f.dead).collect::<Vec<_>>()) }
 
     // Trodden earth with tufts of grass on it, in a meadow.
     let t = fv_core::units::celsius(15);
@@ -239,7 +299,7 @@ pub fn run(name: &str, out: &str, slope: Option<f32>) {
 
     let (head, strip, foot, gap) = (28u32, 16u32, 100u32, 4u32);
     let (iw, ih) = (2 * pw + gap, (head + 2 * (strip + ph) + foot).next_multiple_of(2));
-    let tag = format!("{out}/figure_lab-round-{name}{}", if slope.is_some() { "-slope" } else { "" });
+    let tag = format!("{out}/figure_lab-round-{name}{}", if dead { "-dead" } else if rest { "-rest" } else if slope.is_some() { "-slope" } else { "" });
     let mut ff = Command::new("ffmpeg")
         .args(["-y", "-loglevel", "error", "-f", "rawvideo", "-pix_fmt", "rgba", "-s", &format!("{iw}x{ih}"), "-r", &FPS.to_string(), "-i", "-", "-c:v", "libx264", "-pix_fmt", "yuv420p", "-crf", "12", "-preset", "veryfast", "-movflags", "+faststart", &format!("{tag}.mp4")])
         .stdin(Stdio::piped()).spawn().expect("ffmpeg");
@@ -250,14 +310,17 @@ pub fn run(name: &str, out: &str, slope: Option<f32>) {
         let t = n as f32 / FPS as f32;
         let mut img = vec![0u8; (iw * ih * 4) as usize];
         for p in img.chunks_mut(4) { p.copy_from_slice(&[0x16, 0x14, 0x1a, 255]) }
-        let act = now(&legs, start, t).0;
-        let said = match act { SitUp => "sits up", Toward => "toward us", Away => "away from us", FlyToward => "flies toward us", FlyAway => "flies away", Gone => "", _ => "" };
+        let (act, since, long, ..) = now(&legs, start, t);
+        let gone = match act { Dead => &rotting[0], _ => &rotting[1] };
+        let day = if dead { format!("died in {}, day {} of {}", if act == Dead { "July" } else { "January" }, day_of(gone, since / long), gone.len() - 1) } else { String::new() };
+        let said = match act { Dead | DeadWinter => day.as_str(), Down => "lies down", Up => "gets up", Circle => "turns round", Rest => "lying up", Sleep => "asleep", SitUp => "sits up", Toward => "toward us", Away => "away from us", FlyToward => "flies toward us", FlyAway => "flies away", Gone => "", _ => "" };
         text(&mut img, iw, 8, 7, &format!("{title}: {}", if said.is_empty() { format!("{act:?}").to_lowercase() } else { said.into() }), 2, [0xf0, 0xe8, 0xd8]);
         for (row, (r, view, _, sky)) in lights.iter_mut().enumerate() { for (q, label) in ["smooth", "held"].iter().enumerate() {
             r.hold_poses = q == 1;
             r.time_offset_s = t;
             r.set_figure_radii(1, radii.clone());
-            let figs: Vec<Figure> = figure(sp, &base, &legs, start, t, q == 1).into_iter().collect();
+            let mut figs: Vec<Figure> = figure(sp, &base, &legs, start, t, q == 1).into_iter().collect();
+            if dead { for f in &mut figs { let d = &gone[day_of(gone, since / long)]; *f = Figure { at: f.at, facing: f.facing, joints: std::mem::take(&mut f.joints), ..d.clone() }; f.joints = draw::joints(sp, f, &height) } }
             // Its silhouette: the same figure in one colour nothing else has.
             let magenta = [240, 30, 240];
             // (Darker on the legs, or a fox isn't one.)
@@ -273,12 +336,12 @@ pub fn run(name: &str, out: &str, slope: Option<f32>) {
         } }
         let lines = [
             "SHOWN: the game's renderer at its opening zoom, not enlarged. What it does, when and where is SCRIPTED, the same in all four; still world, trodden earth, level or a made-up bank cut through in front.",
-            match name {
+            if dead { "Coat, size and how far gone it is each day from the wildlife sim, by its warmth and flies; sped up, nothing eating it; the meadow stays in summer. Held: hand-drawn, the coat drawn in to the bones. CHOSEN: legs always away from us, or it looks to be standing." } else if rest { "Coat and size from the wildlife sim. Smooth: the body as it lay before. Held: hand-drawn pictures after field photos of the species, each kept still, lying down and getting up in one to three posed steps; a sleeper is always drawn from the side. EXAGGERATED: head and ears a little large." } else { match name {
                 "hare" => "Size and coat from the wildlife sim (the measured fur made about twice as tawny, by eye). Held: poses kept about 1/12 s; sit-up and run in drawn poses, end-on views hand-drawn. EXAGGERATED: ears 1.4 times life with longer black tips, end-on views wider than life.",
                 "fawn" => "Coat and size from the wildlife sim. Held: its measured body, each pose kept about 1/12 s; end-on views hand-drawn. EXAGGERATED: end-on views wider than life.",
                 "tit" => "Size and coat from the wildlife sim. Held: hand-drawn pictures in flight and hopping, wingbeats slowed to be seen (real: about 22 a second, an estimate). EXAGGERATED: hops higher than life.",
                 _ => "Coat and size from the wildlife sim. Held: poses kept about 1/12 s; crouch, leap and dive in drawn poses (smooth has none, and bounds along the ground). End-on views hand-drawn. EXAGGERATED: body 1.15 times life in the leap, ears 1.1, end-on views wider; leap length and height are guesses.",
-            },
+            } },
             "Dusk is a low sun at a third of the day's exposure. Text overlaid.",
         ];
         let mut row = 0;

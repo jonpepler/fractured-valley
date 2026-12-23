@@ -600,12 +600,12 @@ const SMALL_BIRD: f32 = 4.0;
 const PERCHED_DOT: f32 = 0.25;
 
 /// One art pixel of a figure drawn as a picture (see [`crate::held`]): columns right of its `at` on the
-/// screen, rows up from its feet (0 the lowest), and its colour.
+/// screen, rows up from its feet (0 the lowest; below, nearer us), and its colour.
 #[derive(Copy, Clone, Debug, PartialEq)]
 pub(crate) struct FigureDot { pub col: i32, pub row: i32, pub rgb: [u8; 3] }
 
 /// Where such a figure's dots stand (see [`perched`] for the grid).
-fn dots_at(at: [f32; 3], art: f32, dots: &[FigureDot]) -> impl Iterator<Item = ([f32; 3], [u8; 3])> + '_ {
+pub(crate) fn dots_at(at: [f32; 3], art: f32, dots: &[FigureDot]) -> impl Iterator<Item = ([f32; 3], [u8; 3])> + '_ {
     let grid = move |v: f32| ((v + 2.0) / art - 0.5).round() * art + 0.5 * art - 2.0;
     let (sx, sy) = (grid(2.0 * (at[0] - at[1])), grid(at[0] + at[1] - 2.0 * at[2] - 0.5 * art));
     dots.iter().map(move |d| {
@@ -613,8 +613,20 @@ fn dots_at(at: [f32; 3], art: f32, dots: &[FigureDot]) -> impl Iterator<Item = (
         let ex = (wx - 2.0 * (at[0] - at[1])) * 0.25;
         // Upright at the feet: its height from the row, then onto the pixel.
         let z = (at[0] + at[1] - wy) * 0.5;
-        ([at[0] + ex, at[1] - ex, z], d.rgb)
+        // (Below the feet, along the ground toward us: a leg of one lying dead.)
+        let near = (at[2] + 0.5 * PERCHED_DOT * art - z).max(0.0) * if d.row < 0 { 1.0 } else { 0.0 };
+        ([at[0] + ex + near, at[1] - ex + near, z + near], d.rgb)
     })
+}
+
+/// `p` moved across the view onto its art pixel's middle, and toward the
+/// camera, on the same pixel, to stand just proud of a part so thick.
+fn on_grid(p: [f32; 3], art: f32, thick: f32) -> [f32; 3] {
+    let grid = |v: f32| ((v + 2.0) / art - 0.5).round() * art + 0.5 * art - 2.0;
+    let (x, y) = (2.0 * (p[0] - p[1]), p[0] + p[1] - 2.0 * p[2]);
+    let (dx, dy) = ((grid(x) - x) * 0.25, (grid(y) - y) * 0.5);
+    let out = (thick + 0.1 - PERCHED_DOT * art).max(0.0) / 3f32.sqrt();
+    [p[0] + dx + out, p[1] - dx + out, p[2] - dy + out]
 }
 
 /// How far a fawn's spots stand off its trunk (cells): the least that keeps
@@ -788,6 +800,8 @@ pub(crate) fn bones(view: &View, figures: &[crate::held::Drawn], grade: &super::
             Plan::Bird => Some((0.3 * size, 0.22 * size)),
             Plan::Fish => None,
         };
+        // (Of a dead animal, less the more of it is gone.)
+        let foot = foot.map(|(a, b)| if drawn.dots.is_some() { let k = 1.0 - f.dead as f32 / 255.0; (a * k, b * k) } else { (a, b) });
         // On the ground below whatever is in the air: a bird in flight, or
         // anything falling or leaping more than a hand clear of the ground
         // (a person dropping off a ledge reads as in front of its face, not
@@ -835,7 +849,11 @@ pub(crate) fn bones(view: &View, figures: &[crate::held::Drawn], grade: &super::
             });
         };
         if let Some(dots) = &drawn.dots {
-            for (at, rgb) in dots_at(f.at, art, dots) { let c = tone(rgb); push(&mut out, at, at, PERCHED_DOT * art, PERCHED_DOT * art, c, c, 0, [0.0; 4], [0.0; 3]) }
+            for (at, rgb) in dots_at(f.at, art, dots) {
+                // (One lying dead reaches along the ground, which may rise toward us.)
+                let at = if f.dead > 0 { crate::held::clear_of_ground(view, f.at, at) } else { at };
+                let c = if rgb == crate::small_looks::BONE { super::srgb_to_linear(grade.apply(rgb)) } else { tone(rgb) }; push(&mut out, at, at, PERCHED_DOT * art, PERCHED_DOT * art, c, c, 0, [0.0; 4], [0.0; 3])
+            }
             continue;
         }
         // (The same threshold as fv-draw's pose: from crouch 0.5 a hare is posed so.)
@@ -1123,6 +1141,12 @@ pub(crate) fn bones(view: &View, figures: &[crate::held::Drawn], grade: &super::
                     Toward::Back => [-fwd[0], -fwd[1], 0.0],
                     Toward::FwdDown => [fwd[0] * 0.6, fwd[1] * 0.6, -0.8],
                 };
+                if mark == Mark::TailTip && drawn.small && bushy {
+                    // One art pixel of it always in the light, over the rest: at
+                    // a slant the whole tip fell in its own shade.
+                    let at = on_grid(joints[fv_draw::quadruped::TAIL_TIP], art, radii[i].1);
+                    push(&mut out, at, at, PERCHED_DOT * art, PERCHED_DOT * art, c, c, 0, [0.0; 4], [0.0; 3]);
+                }
                 if mark == Mark::Spots && drawn.small {
                     if i == 0 { for at in spots(&joints, radii[0].0.max(radii[0].1).max(radii[1].0).max(radii[1].1), art) { push(&mut out, at, at, PERCHED_DOT * art, PERCHED_DOT * art, c, c, 0, [0.0; 4], [0.0; 3]) } }
                     continue;

@@ -24,6 +24,7 @@ mod zoom;
 mod flight;
 mod scene;
 mod round;
+mod rest;
 
 use fv_figure_lab::pose;
 use fv_figure_lab::species::*;
@@ -474,9 +475,13 @@ fn main() {
         let get = |k: &str, d: &str| args.iter().position(|a| a == k).map_or(d.to_string(), |i| args[i + 1].clone());
         return flight::run(&get("--out", "."), get("--slow", "1").parse().unwrap());
     }
+    if args.len() >= 3 && args[1] == "rest" {
+        let out = args.iter().position(|a| a == "--out").map_or(".".to_string(), |i| args[i + 1].clone());
+        return rest::turns(&args[2], &out, args.iter().any(|a| a == "--dead"));
+    }
     if args.len() >= 3 && args[1] == "round" {
         let get = |k: &str| args.iter().position(|a| a == k).map(|i| args[i + 1].clone());
-        return round::run(&args[2], &get("--out").unwrap_or(".".into()), get("--slope").map(|n| n.parse().unwrap()));
+        return round::run(&args[2], &get("--out").unwrap_or(".".into()), get("--slope").map(|n| n.parse().unwrap()), args.iter().any(|a| a == "--rest"), args.iter().any(|a| a == "--dead"));
     }
     if args.len() >= 3 && args[1] == "zoom" {
         if args[2] == "legs" { return zoom::legs(&args[4]) }

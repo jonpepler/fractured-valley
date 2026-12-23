@@ -527,6 +527,8 @@ fn main() {
                 f.phase = (*d / stride.max(0.1) * 256.0) as u32 as u8;
                 // On the wing: bursts of flapping with the wings folded between, each bird on its own time.
                 if f.hint == Hint::Fly { (f.hint, f.phase) = fv_draw::standin::flap_bound(f.id, t_s); }
+                // Lying down and getting up, between the ticks.
+                if let Some(d) = species.get(&f.id).and_then(|&sp| draw::settling(sp, p, n, a.fpt as f32 / a.fps as f32, t)) { f = d }
                 figs.push(f);
             }
             if let Some(p) = figs.iter().find(|f| f.id == follow as u64) {

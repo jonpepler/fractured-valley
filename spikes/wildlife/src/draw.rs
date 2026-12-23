@@ -19,7 +19,7 @@ use crate::coat::{coat, key};
 use crate::sim::{Sim, EPOCH};
 use crate::species::{Plan, ALL, FOX_I, HARE_I, ROE_I, TIT_I};
 use crate::units::*;
-use crate::world::{Carcass, Valley};
+use crate::world::{degree_days, Carcass, Valley, CARCASS_ADD};
 use fv_draw::standin::{pose_built, Ground, QuadBuild};
 use fv_draw::{Figure, Hint, Shape};
 
@@ -27,8 +27,6 @@ use fv_draw::{Figure, Hint, Shape};
 pub const CELL_CM: f32 = 10.0;
 /// Figure ids: animals keep their id; carcasses are offset so the two never meet.
 pub const CARCASS_ID: u64 = 1 << 32;
-/// A carcass fades from fresh (1) to long dead (255) over this many days.
-pub const DECAY_DAYS: u32 = 30;
 /// Above this ground speed (cm per tick) a bird is drawn flying, not hopping: 2 m/s.
 pub const BIRD_FLY_CM: i32 = 3_000;
 /// A bird in flight is drawn this high above the ground (cm), its own height picked from its id
@@ -261,11 +259,18 @@ pub fn animal_figure(sim: &Sim, a: &Animal) -> Figure {
     f
 }
 
-/// One dead figure for a carcass: lying down, its size from the lean left in it (shrinking as it
-/// is eaten), `dead` rising from 1 when fresh to 255 after [`DECAY_DAYS`].
+/// One dead figure for a carcass: lying down, as big as it was when it died, `dead` rising from 1
+/// when fresh to 255 by the valley's own clock for it: the warmth since (degree-days, of the
+/// [`CARCASS_ADD`] it lasts) or the soft tissue rotted or eaten, whichever is further on. So it goes
+/// in weeks in summer and months in winter. It loses its coat; it doesn't become a smaller animal.
 pub fn carcass_figure(sim: &Sim, c: &Carcass) -> Figure {
-    let age = sim.tick.saturating_sub(c.died);
-    let dead = 1 + (254 * age.min(DECAY_DAYS * DAY) as u64 / (DECAY_DAYS * DAY) as u64) as u8;
+    let day_of = |t: u32| t.saturating_sub(EPOCH) / DAY;
+    let warmth = 254 * degree_days(day_of(c.died), day_of(sim.tick)).min(CARCASS_ADD) / CARCASS_ADD;
+    // What is left of the tissue it died with, and so the lean it had then.
+    let (lean, soft) = (c.body.get(Sub::Lean), c.body.get(Sub::Lean) + c.body.get(Sub::Fat));
+    let start = c.start.max(soft).max(1);
+    let dead = 1 + warmth.max(254 * (start - soft) / start) as u8;
+    let lean_then = if soft > 0 { (lean as i128 * start as i128 / soft as i128) as i64 } else { start };
     let r = (c.id.wrapping_mul(2_654_435_761) >> 16) as f32 / 65_536.0 * std::f32::consts::TAU;
     // The coat, and a buck's antlers, it died with: by the day and its age then.
     let (doy, age_d) = (c.died.saturating_sub(EPOCH) / DAY % YEAR_D, c.died.saturating_sub(c.born) / DAY);
@@ -279,7 +284,7 @@ pub fn carcass_figure(sim: &Sim, c: &Carcass) -> Figure {
         joints: Vec::new(),
         hint: Hint::Rest,
         phase: 0,
-        size: size_cells(c.species, c.body.get(Sub::Lean)),
+        size: size_cells(c.species, lean_then),
         colours,
         facing: [r.cos(), r.sin()],
         dead,
@@ -351,6 +356,30 @@ mod tests {
         assert!(f[1].joints.is_empty());
         assert_eq!((species_of(&s, roe.id), species_of(&s, f[1].id)), (Some(ROE_I), Some(TIT_I)));
         assert!(f[0].shape.ears > 200);
+    }
+
+    /// Two weeks take a carcass much further in July than in January, at the size it died.
+    #[test]
+    fn a_carcass_goes_by_the_warmth() {
+        let after = |doy: u32| {
+            let mut s = Sim::new(3, 10, 8);
+            s.tick = EPOCH + (365 + doy) * DAY;
+            let id = s.place(ROE_I, true, 1_500, 4_000, 3_000);
+            let alive = animal_figure(&s, &s.animals[0]).size;
+            s.kill(id, crate::sim::Cause::Hunger, &mut Grazer);
+            let mut dead = vec![];
+            for _ in 0..14 {
+                let f = carcass_figure(&s, &s.valley.carcasses[0]);
+                assert!((f.size - alive).abs() < 0.2, "{} {alive}", f.size);
+                dead.push(f.dead);
+                s.tick += DAY;
+                s.valley.day(s.year(), s.doy());
+            }
+            assert!(dead[0] == 1 && dead.windows(2).all(|p| p[1] >= p[0]), "{dead:?}");
+            dead[13]
+        };
+        let (january, july) = (after(10), after(190));
+        assert!(january < 60 && july > 150, "{january} {july}");
     }
 
     /// A carcass keeps the coat, tail tip and antlers it died with as the year goes on, whatever its
@@ -526,6 +555,110 @@ pub fn mousing(prev: &Figure, next: &Figure, tick: u32, eaten_mg: i64, shown_s: 
     f.phase = ((if speed > 0.0 { (along - from) * way / (speed * period) } else { phase }).fract() * 256.0) as u8;
     f.joints.clear();
     Some(f)
+}
+
+/// How long (s, on the screen) an animal takes to lie down, and to get up, by species; and how long
+/// a fox turns on the spot before it drops. [U] all of these: by eye. Only a roe going down on its
+/// knees first is sourced; its rising hindquarters first is as cattle do [U].
+const SETTLE_S: [(f32, f32); 4] = [(1.5, 1.1), (0.5, 0.4), (0.5, 0.4), (0.0, 0.0)];
+const CIRCLE_S: f32 = 1.4;
+
+/// An animal of species `sp` that lies down or gets up between two ticks, for a view: `prev` and
+/// `next` are its figures at each, one lying and the other not, `t` (0 ... 1) how far between. It
+/// walks its way and then lies down at the end of it, or gets up and then sets off, in the time the
+/// view takes over a tick (`shown_s`; squeezed into a short one). `None` for any other pair, a bird,
+/// or a carcass. The simulation has no such moment, only the state before and after.
+///
+/// It depends on nothing but these. The figure comes without joints ([`joints`] poses it).
+pub fn settling(sp: u8, prev: &Figure, next: &Figure, shown_s: f32, t: f32) -> Option<Figure> {
+    let lies = |f: &Figure| matches!(f.hint, Hint::Rest | Hint::Sleep);
+    if lies(prev) == lies(next) || prev.dead > 0 || next.dead > 0 { return None }
+    let (down, up) = *SETTLE_S.get(sp as usize)?;
+    let going_down = lies(next);
+    let circle = if going_down && sp == FOX_I { CIRCLE_S } else { 0.0 };
+    let whole = circle + if going_down { down } else { up };
+    if whole <= 0.0 { return None }
+    // Never more than four fifths of the tick, so what it walks isn't a jump.
+    let k = (0.8 * shown_s / whole).clamp(1e-3, 1.0);
+    let (s, still) = (t.clamp(0.0, 1.0) * shown_s, whole * k);
+    let way = [next.at[0] - prev.at[0], next.at[1] - prev.at[1]];
+    let far = way[0].hypot(way[1]);
+    let walk = |along: f32, hint: Hint| {
+        let mut f = prev.lerp(next, along);
+        f.hint = hint;
+        if far > 0.1 { f.facing = [way[0] / far, way[1] / far] }
+        let (speed, period) = fv_draw::standin::gait_shaped(f.plan, f.size, hint, &f.shape);
+        if speed > 0.0 { f.phase = ((along * far / (speed * period)).fract() * 256.0) as u8 }
+        f
+    };
+    let mut f = if going_down {
+        let since = (s - (shown_s - still)) / k;
+        if since < 0.0 { walk(s / (shown_s - still), prev.hint) } else {
+            let mut f = next.clone();
+            if since < circle {
+                // Once round a ring half its length across, back to where it was.
+                let (a, r) = (std::f32::consts::TAU * since / circle, 0.25 * f.size);
+                let (d, n) = (f.facing, [-f.facing[1], f.facing[0]]);
+                for i in 0..2 { f.at[i] += r * (d[i] * a.sin() + n[i] * (1.0 - a.cos())) }
+                f.facing = [0, 1].map(|i| d[i] * a.cos() + n[i] * a.sin());
+                f.hint = Hint::Walk;
+                let (speed, period) = fv_draw::standin::gait_shaped(f.plan, f.size, f.hint, &f.shape);
+                f.phase = ((r * a / (speed * period)).fract() * 256.0) as u8;
+            } else {
+                f.hint = Hint::Settle;
+                f.phase = (((since - circle) / down).min(1.0) * 255.0) as u8;
+            }
+            f
+        }
+    } else if s < still {
+        let mut f = prev.clone();
+        f.hint = Hint::Settle;
+        f.phase = ((1.0 - s / still) * 255.0) as u8;
+        f
+    } else { walk((s - still) / (shown_s - still), next.hint) };
+    f.joints.clear();
+    Some(f)
+}
+
+#[cfg(test)]
+mod settling_tests {
+    use super::*;
+
+    fn at(sp: u8, x: f32, hint: Hint) -> Figure {
+        Figure { id: 5, plan: fv_draw::Plan::Quadruped, at: [x, 3.0, 5.0], hint, size: LENGTH_CM[sp as usize] / CELL_CM, shape: shape(sp), facing: [1.0, 0.0], ..Figure::default() }
+    }
+
+    #[test]
+    fn it_walks_there_then_lies_down_and_gets_up_then_goes() {
+        for sp in [ROE_I, HARE_I, FOX_I] { for (far, shown) in [(20.0, 10.0), (20.0, 1.0), (0.0, 6.0)] {
+            let run = |a: &Figure, b: &Figure| (0..=1000).map(|n| settling(sp, a, b, shown, n as f32 / 1000.0).unwrap()).collect::<Vec<_>>();
+            let (from, to) = (at(sp, 0.0, Hint::Walk), at(sp, far, Hint::Rest));
+            let down = run(&from, &to);
+            let falls: Vec<u8> = down.iter().filter(|f| f.hint == Hint::Settle).map(|f| f.phase).collect();
+            assert!(falls[0] < 20 && *falls.last().unwrap() > 235 && falls.windows(2).all(|p| p[1] >= p[0]), "{sp}: {falls:?}");
+            assert!(down.iter().filter(|f| f.hint == Hint::Settle).all(|f| (f.at[0] - far).abs() < 1e-3));
+            let up = run(&at(sp, 0.0, Hint::Sleep), &at(sp, far, Hint::Walk));
+            let rises: Vec<u8> = up.iter().take_while(|f| f.hint == Hint::Settle).map(|f| f.phase).collect();
+            assert!(rises[0] > 235 && *rises.last().unwrap() < 20 && up[0].at[0] == 0.0 && (up[1000].at[0] - far).abs() < 1e-3);
+            // No jump in place either way (a frame is a thousandth of the tick).
+            for way in [&down, &up] { for w in way.windows(2) { assert!((w[1].at[0] - w[0].at[0]).hypot(w[1].at[1] - w[0].at[1]) < 0.01 * far.max(1.0) + 0.05, "{sp} {far} in {shown}") } }
+        } }
+    }
+
+    #[test]
+    fn a_fox_turns_once_round_first() {
+        let (a, b) = (at(FOX_I, 0.0, Hint::Walk), at(FOX_I, 0.0, Hint::Sleep));
+        let turned: f32 = (0..1000).filter_map(|n| { let f = |n: i32| settling(FOX_I, &a, &b, 6.0, n as f32 / 1000.0).unwrap().facing; let (p, q) = (f(n), f(n + 1)); Some((p[0] * q[1] - p[1] * q[0]).asin()) }).sum();
+        assert!((turned.abs() - std::f32::consts::TAU).abs() < 0.05, "{turned}");
+    }
+
+    #[test]
+    fn only_a_change_between_lying_and_not_is_shown() {
+        let f = |h| at(ROE_I, 0.0, h);
+        for (a, b) in [(Hint::Walk, Hint::Graze), (Hint::Rest, Hint::Sleep), (Hint::Sleep, Hint::Sleep)] { assert!(settling(ROE_I, &f(a), &f(b), 5.0, 0.5).is_none()) }
+        assert!(settling(TIT_I, &f(Hint::Walk), &f(Hint::Sleep), 5.0, 0.5).is_none());
+        assert!(settling(ROE_I, &f(Hint::Walk), &Figure { dead: 1, ..f(Hint::Rest) }, 5.0, 0.5).is_none());
+    }
 }
 
 #[cfg(test)]

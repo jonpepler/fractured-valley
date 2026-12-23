@@ -12,3 +12,6 @@ on_the_fast_clock_far_and_near_match_bit_for_bit	fv-rot/tests/levels.rs	WO22 rot
 rain_on_dry_remains_wets_them_and_they_rot_on	fv-rot/tests/spoilage.rs	WO22 rot	filed 2026-12-23: rain reaching a carcass (the planet's rain, once it falls on the ground here)
 a_carcass_in_the_sun_rots_at_another_pace_than_one_in_the_shade	fv-rot/tests/spoilage.rs	WO22 rot	filed 2026-12-23, nothing planned: sunlight on the slow clock (shade there only means humid air)
 a_load_more_than_enough_breaks_the_plank_too	fv-body/tests/bridge.rs	engine	filed 2026-12-23: the structure check takes a sag over 1 cm for a mechanism and breaks nothing (found by WO24)
+a_sleeper_is_drawn_the_way_it_lies	fv-render/src/held.rs	WO30 figure looks	filed 2026-12-23: a sleeping animal is always drawn from the side, whichever way it lies (pictures from the front and back, or posed bodies that read)
+a_dead_animal_is_drawn_at_the_slant_it_lies	fv-render/src/held.rs	WO30 figure looks	filed 2026-12-23: a dead animal lying at a slant is drawn straight across the view (pictures at a slant)
+a_dead_animal_tilts_with_the_slope_it_lies_on	fv-render/src/held.rs	WO30 figure looks	filed 2026-12-23: a dead animal on a slope shows whole but lies level (pictures tilted a step)

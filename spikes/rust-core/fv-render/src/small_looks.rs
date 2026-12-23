@@ -133,14 +133,35 @@ const fn dig(up: f32) -> Key {
     }
 }
 pub const FOX_DIG: [Key; 2] = [dig(0.0), dig(0.5)];
+/// Lying down, step by step (getting up is the same backward), each until how
+/// far down: a roe goes down on its knees first, then its hindquarters; a fox
+/// and a hare lower themselves [U]. How far down each step is [U]. Then the
+/// picture of it lying.
+pub const ROE_SETTLES: [(f32, Key); 3] = [
+    (0.33, Key { spine: [[-2.05, 5.7], [0.0, 5.3], [2.0, 4.7], [3.2, 5.4], [3.9, 5.7], [5.3, 4.6]], tail: [[-3.0, 5.6], [-3.1, 5.4], [-3.2, 5.2]],
+        fore: [[2.0, 4.2], [1.6, 3.2], [2.7, 1.9], [2.0, 0.2]], hind: [[-2.0, 5.2], [-1.2, 3.9], [-2.6, 1.9], [-2.1, 0.1]], gap: 0.5, wide: 0.5 }),
+    (0.7, Key { spine: [[-2.05, 5.4], [0.1, 4.2], [2.1, 2.8], [3.2, 3.9], [3.7, 4.7], [5.2, 4.2]], tail: [[-3.0, 5.4], [-3.1, 5.2], [-3.2, 5.0]],
+        fore: [[2.1, 2.4], [1.7, 1.6], [2.9, 0.4], [1.4, 0.3]], hind: [[-2.0, 5.0], [-1.1, 3.6], [-2.6, 1.8], [-2.0, 0.1]], gap: 0.3, wide: 0.5 }),
+    (1.0, Key { spine: [[-2.0, 3.1], [0.0, 2.6], [2.0, 2.0], [2.8, 3.7], [3.1, 4.6], [4.6, 4.2]], tail: [[-2.9, 3.0], [-3.0, 2.8], [-3.1, 2.6]],
+        fore: [[2.0, 1.5], [1.6, 0.9], [2.8, 0.4], [1.4, 0.3]], hind: [[-1.9, 2.7], [-0.7, 2.0], [-2.2, 0.8], [-0.8, 0.2]], gap: 0.2, wide: 0.5 }),
+];
+pub const FOX_SETTLES: [(f32, Key); 2] = [
+    (0.5, FOX_CROUCH),
+    (1.0, Key { spine: [[-1.2, 1.4], [0.0, 1.35], [1.1, 1.3], [1.6, 2.0], [1.9, 2.4], [2.95, 2.1]], tail: [[-1.6, 1.2], [-2.5, 0.8], [-3.3, 0.6]],
+        fore: [[1.1, 1.0], [0.8, 0.6], [1.6, 0.3], [2.1, 0.1]], hind: [[-1.1, 1.1], [-0.2, 0.8], [-1.2, 0.3], [-0.4, 0.1]], gap: 0.2, wide: 0.34 }),
+];
+pub const HARE_SETTLES: [(f32, Key); 1] = [
+    (1.0, Key { spine: [[-0.8, 1.25], [-0.3, 1.7], [0.7, 1.25], [1.1, 1.6], [1.45, 1.95], [2.3, 1.7]], tail: [[-1.3, 1.0], [-1.5, 0.8], [-1.6, 0.6]],
+        fore: [[0.7, 0.9], [0.8, 0.5], [1.0, 0.2], [1.3, 0.1]], hind: [[-0.8, 1.0], [0.1, 0.7], [-1.0, 0.2], [0.3, 0.1]], gap: 0.0, wide: 0.25 }),
+];
 /// A pounce ([`fv_draw::Hint::Strike`]: phase 0 to 128 in the air, then
 /// landed, nosing in the grass): each picture, until when, times life, and how much higher (cells).
 pub const FOX_POUNCE: [(f32, &Key, f32, f32); 9] = [(0.07, &FOX_LEAP, LEAP, 0.0), (0.21, &FOX_LEAP, LEAP, 1.0), (0.37, &FOX_ARCH, LEAP, 0.0), (0.5, &FOX_DIVE, LEAP, 0.0), (0.64, &FOX_DIG[0], 1.0, 0.0), (0.69, &FOX_DIG[1], 1.0, 0.0), (0.83, &FOX_DIG[0], 1.0, 0.0), (0.88, &FOX_DIG[1], 1.0, 0.0), (1.0, &FOX_DIG[0], 1.0, 0.0)];
 
 /// A picture, an art pixel a letter, top row first. The letters: `.` nothing.
-/// Animals: `L` fur, `B` darker, `D` darkest, `e` the legs' colour, `K` a
+/// Animals: `L` fur, `H` lighter, `B` darker, `D` darkest, `e` the legs' colour, `K` a
 /// fox's legs' or a hare's ear tips', `W` the breast's or belly's,
-/// `R` the rump's. Songbirds, by their marks: `K` cap, `W` cheek, `Y` breast,
+/// `R` the rump's, `S` a fawn's spots', `A` the antlers' (where there are any), `O` bone. Songbirds, by their marks: `K` cap, `W` cheek, `Y` breast,
 /// `G` back, `b` wings and tail.
 pub type Pic = &'static [&'static str];
 
@@ -173,5 +194,109 @@ pub const FAWN_AWAY: [Pic; 2] = [&["L...L", ".BBB.", ".BBB.", "..B..", ".LLL.", 
 pub const SPOT_ROWS: [f32; 2] = [1.0, 0.0];
 pub const SPOT_EVERY: i32 = 4;
 pub const SPOT_SET_OVER: i32 = 2;
+/// Resting and asleep, from field photos (listed with the research, in the
+/// store's `rest-poses.md`): side-on facing right, then resting toward us and
+/// away. (A sleeper is a bundle with no way to it: always from the side.)
+/// With each, the lengths it fits.
+/// A roe bedded: on its brisket, legs folded under, neck and ears up; asleep,
+/// the neck bent back and the head along the flank.
+pub const ROE_LIES: std::ops::RangeInclusive<f32> = 8.5..=13.0;
+pub const ROE_REST: [Pic; 3] = [
+    &[".......A.A.", ".......L.L.", ".......LLL.", ".......LKBK", ".......LW..", "..LLLLLLL..", "RLLLLLLLB..", "BBDBBBDBD..", ".KKB..KKB.."],
+    &[".A...A.", "L.A.A.L", ".LLLLL.", ".KLLLK.", "..BKB..", "..WWW..", ".LLBLL.", "LLLBLLL", "BLLBLLB", ".KKDKK."],
+    &[".A...A.", "L.A.A.L", ".BBBBB.", "..BBB..", ".LLLLL.", "LLLLLLL", "LLRRRLL", "BRRRRRB", ".KBBBK."],
+];
+pub const ROE_SLEEP: Pic = &["......A.A..", "......L.L..", "..LLLLHHHL.", ".LLLLHHDHLL", "RLLLKHHHDLB", "RLLDWHHDDLB", ".BKDDDDBKKB"];
+pub const FAWN_LIES: std::ops::RangeInclusive<f32> = 4.3..=8.5;
+pub const FAWN_REST: [Pic; 3] = [
+    &["....L.L", "....LLK", "LSL.L..", "RLSLSB.", ".KBKBB."],
+    &["L...L", ".LLL.", "..K..", "BLLLB", "LSLSL", ".KBK."],
+    &["L...L", ".BBB.", "LSLSL", "LRRRL", ".KBK."],
+];
+pub const FAWN_SLEEP: Pic = &["...L.L.", ".LSHHL.", "RSKHHDS", ".KBDBKB"];
+/// A fox lying up, its brush round in front; asleep, curled in a ring, the
+/// haunch highest, the head on the brush.
+pub const FOX_LIES: std::ops::RangeInclusive<f32> = 4.3..=7.5;
+pub const FOX_REST: [Pic; 3] = [
+    &["......K.K.", "......LLL.", "......LWLK", ".LLLLLLWW.", "LLLLLLLLB.", "BBLLLLLBB.", ".LLLLWWKK."],
+    &[".L.L..", ".LLL..", ".WKW..", "BWWWB.", "LLLLLL", ".KBKWW"],
+    &[".K.K..", ".BBB..", "LLLLL.", "LLLLLL", "BLLLWW"],
+];
+pub const FOX_SLEEP: Pic = &[".LLL...", "LLLLL.L", "LLLDLLD", "BLLWLWB", ".BLLKWW"];
+/// A hare in its form: a long low loaf, highest at the haunches, the ears flat
+/// along the back; asleep, flatter, its chin down.
+pub const HARE_LIES: std::ops::RangeInclusive<f32> = 4.3..=7.0;
+pub const HARE_REST: [Pic; 3] = [&[".LL....", "LLLKeLL", "BLLLLKL", ".eBBBee"], &[".B.B.", "BLLLB", "LKLKL", ".eLe."], &[".KBK.", "BLLLB", "BLKLB"]];
+pub const HARE_SLEEP: Pic = &[".LLL...", "LLLKeeL", "BeBLLBB"];
+/// A leveret, and a cub in its first weeks: no more than a small lump.
+pub const LEVERET_LIES: std::ops::RangeInclusive<f32> = 0.0..=4.3;
+pub const LEVERET: Pic = &[".LL.", "LKeL"];
+pub const CUB_LIES: std::ops::RangeInclusive<f32> = 0.0..=4.3;
+pub const CUB: Pic = &[".LL.", "LLLB"];
+/// A songbird asleep: a fluffed ball, the head turned back and its bill in the
+/// shoulder feathers, the tail sticking out: side-on, toward us, away.
+pub const BIRD_SLEEP: [Pic; 3] = [&[".KKG.", "GWGYY", "bGYY."], &[".GKK.", "YYYYY", ".YYY."], &[".KK..", "GWGGG", ".bbb."]];
+/// Lying dead on its side, by how it is turned: across the view (its head to
+/// our right), toward us, away. The neck out ahead as `fv_body::die` lays a
+/// body, and the legs on the side away from us: laid toward us, it looks like
+/// one standing or crouching, and an animal falls on either side. (Drawn
+/// with them to its left in the last two; `held` turns those over for one
+/// with them to its right.) Each with the bones that
+/// show at the end.
+/// The coat's pixels go one by one as `Figure::dead` rises, the last at
+/// [`COAT_GONE`]; bones show from [`BONES_FROM`] on. (A caller with a rotting
+/// body under the picture stops before that.) How long each takes is [U].
+pub const COAT_GONE: u8 = 204;
+pub const BONES_FROM: u8 = 160;
+/// A month old: still stained [U]. (It bleaches over months, which `dead`,
+/// full at a month, doesn't tell.)
+pub const BONE: [u8; 3] = [0xa2, 0x8b, 0x6a];
+/// Each: where in it the trunk's middle lies (columns from its left, rows up
+/// from its lowest), it, and its bones.
+/// Each: where in it the trunk's middle lies (columns from its left, rows up
+/// from its lowest), it, and its bones.
+/// Each: where in it the trunk's middle lies (columns from its left, rows up
+/// from its lowest), it, and its bones.
+/// Each: where in it the trunk's middle lies (columns from its left, rows up
+/// from its lowest), it, and its bones.
+/// Each: where in it the trunk's middle lies (columns from its left, rows up
+/// from its lowest), it, and its bones.
+/// Each: where in it the trunk's middle lies (columns from its left, rows up
+/// from its lowest), it, and its bones.
+pub type Dead = [([i32; 2], Pic, Pic); 3];
+pub const ROE_DEAD: Dead = [
+    ([7, 1], &["K...........K.....", "LL.........LL.....", ".LL.......LL......", "..BBHHHHHBBB...A..", ".RLHHHHHHHLLL.LA..", ".RLLLLLLLLLLLLLLWK", "..LLLLLLLLLLL.....", "....BBBBBBB......."],
+        &["O...........O.....", ".O.........O......", "..O.......O.......", "...O.O.O.O........", "...OOOOOOOOO..O...", "............OOOOO.", "..................", ".................."]),
+    ([6, 7], &["......RR...", "KL..LLLLL..", ".LLLLLLLLB.", "....HLLLLB.", "....HHLLLB.", "....HLLLLB.", ".LLLLLLLLB.", "KL..LLLLL..", ".....LLLL..", "......LLLA.", "......LWL..", ".......K..."],
+        &["...........", "OO....O....", ".OOOOOO....", "....O.O....", "......O....", "....OOO....", ".OOOOOO....", "OO....O....", "......O....", ".......O...", "......OO...", ".......O..."]),
+    ([3, 3], &["....K......", "...LWL.....", "..ALLL.....", "..LLLL.....", ".LLLLL..LK.", "BLLLLLLLL..", "BLLLHH.....", "BLLLLH.....", "BLLLLLLLL..", ".LLLLL..LK.", "..RR......."],
+        &["....O......", "...OO......", "...OO......", "...O.......", "...O....OO.", "...OOOOOO..", "...O.......", "...OOO.....", "...OOOOOO..", "...O....OO.", "..........."]),
+];
+pub const FAWN_DEAD: Dead = [
+    ([4, 1], &["K......K..", ".BB..BB...", ".RSLHSLLLL", ".LLSLLSLLK", "..BLLB...."],
+        &["O......O..", ".O....O...", "..OOOOO.O.", ".......OO.", ".........."]),
+    ([3, 3], &["..RR..", "KBLSL.", "..SLLB", "..LSLB", "KBLLS.", "...LL.", "...LK."],
+        &["......", "OOOO..", "...O..", "...O..", "OOOO..", "...O..", "...OO."]),
+    ([2, 2], &["..KL..", ".LLL..", ".SLLBK", "BLLS..", "BLSL..", ".LLLBK", ".RR..."],
+        &["..OO..", "..O...", "..OOOO", "..O...", "..O...", "..OOOO", "......"]),
+];
+pub const FOX_DEAD: Dead = [
+    ([6, 1], &["..K......K...", "...BB..BB..L.", ".LLHHHHHLLLLL", "WLLLLLLLLLWWK", "...BBBBB....."],
+        &[".............", "....O.O.O....", "...OOOOOOO...", "OOO.......OOO", "............."]),
+    ([4, 4], &["....WW..", "....LL..", "KB.LLL..", "..BLLLB.", "...WLLB.", "..BLLLB.", "KB.LLL..", "...LWLL.", "....WK.."],
+        &["....O...", "....O...", "..OOO...", "....O...", "...OO...", "....O...", "..OOO...", "...OO...", "....O..."]),
+    ([3, 4], &["...KW...", "..LWLL..", "..LLL.BK", ".BLLLB..", ".BLLW...", ".BLLLB..", "..LLL.BK", "..LL....", "..WW...."],
+        &["...O....", "..OO....", "...OOO..", "...O....", "...OO...", "...O....", "...OOO..", "...O....", "...O...."]),
+];
+pub const HARE_DEAD: Dead = [
+    ([6, 1], &["e........ee..", "ee.e....e....", ".KLHHHHLLLLLK", "..LLLLLLLLeK.", "...BBBBB....."],
+        &["OOO..........", "O....O.O.....", ".OOOOOOOO.O..", "..........OO.", "............."]),
+    ([4, 3], &["...KL..", "ee.LLL.", ".eeLLLB", "...WLLB", "..eLLLB", ".ee.LL.", "...LLe.", "...K.K."],
+        &["O......", "OO..O..", ".OOOO..", "....O..", "...OO..", "..OOO..", "...OO..", "......."]),
+    ([2, 3], &[".K.K...", ".eLL...", ".LL.ee.", "BLLLe..", "BLLW...", "BLLLee.", ".LLL.ee", "..LK..."],
+        &[".......", "..OO...", "..OOO..", "..OO...", "..O....", "..OOOO.", ".....OO", "......."]),
+];
+pub const YOUNG_DEAD: Dead = [([1, 1], &["LLL.", "eLLK"], &["....", ".O.O"]); 3];
+pub const BIRD_DEAD: Dead = [([2, 1], &["bGGKK.", "bbYYWK"], &["......", "..OO.O"]); 3];
 /// How many art pixels up a hare is in each of its two.
 pub const HARE_BOB: [i32; 2] = [0, 1];

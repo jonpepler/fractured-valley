@@ -399,6 +399,8 @@ pub fn pose(f: &Figure) -> Vec<[f32; 3]> {
 // People.
 
 fn biped_pose(at: V3, heading: f32, h: f32, hint: Hint, phase: f32, shape: &Shape, ground: Ground) -> Vec<V3> {
+    // (No pose between: on its feet, then down.)
+    let hint = if hint == Hint::Settle { if phase < 0.5 { Hint::Stand } else { Hint::Rest } } else { hint };
     let fr = frame(heading);
     let hint = match hint { Hint::Eat => Hint::Graze, Hint::Fly | Hint::Glide | Hint::Bound => Hint::Stand, Hint::Stalk => Hint::Walk, h => h };
     let g = gait_params(Plan::Biped, h, hint, &Shape { legs: 100, ..*shape });
@@ -725,6 +727,8 @@ fn quad_leg(top: V3, foot: V3, fore: bool, l: f32, kl: f32, fr: &Frame, trail: f
 }
 
 fn quad_pose(at: V3, heading: f32, l: f32, hint: Hint, phase: f32, shape: &Shape, qb: Option<&QuadBuild>, ground: Ground) -> Vec<V3> {
+    // (No pose between: on its feet, then down.)
+    let hint = if hint == Hint::Settle { if phase < 0.5 { Hint::Stand } else { Hint::Rest } } else { hint };
     let fr = frame(heading);
     let hint = match hint { Hint::Fly | Hint::Glide | Hint::Bound => Hint::Stand, Hint::Display | Hint::Threat | Hint::Strike => Hint::Alert, h => h };
     let g = gait_params(Plan::Quadruped, l, hint, shape);
@@ -977,6 +981,8 @@ fn crouched_pose(at: V3, heading: f32, l: f32, hint: Hint, phase: f32, shape: &S
 // Birds.
 
 fn bird_pose(at: V3, heading: f32, s: f32, hint: Hint, phase: f32, shape: &Shape, ground: Ground) -> Vec<V3> {
+    // (No pose between: on its feet, then down.)
+    let hint = if hint == Hint::Settle { if phase < 0.5 { Hint::Stand } else { Hint::Rest } } else { hint };
     let hint = match hint { Hint::Display | Hint::Threat | Hint::Strike => Hint::Alert, Hint::Stalk => Hint::Walk, h => h };
     let fr = frame(heading);
     let kl = shape.legs.max(20) as f32 / 100.0;

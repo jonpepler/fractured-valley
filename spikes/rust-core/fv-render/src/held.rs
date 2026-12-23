@@ -53,14 +53,19 @@ enum Shows {
     Flight(usize, i32),
     /// A songbird's hop, side-on: crouched or not, some art pixels up.
     Hop(bool, i32),
+    /// Lying down, asleep or not.
+    Lie(bool),
+    /// A step of getting down to lie.
+    Settle(usize),
+    Dead,
 }
 
 #[derive(Copy, Clone, PartialEq)]
-enum Kin { Hare, Fox, Fawn, Songbird, Other }
+enum Kin { Hare, Fox, Roe, Songbird, Other }
 impl Kin {
     /// Its measured body, and the length that is for.
     fn build(self) -> Option<(standin::QuadBuild, f32)> {
-        match self { Kin::Hare => Some((HARE_BUILD, HARE)), Kin::Fox => Some((FOX_BUILD, FOX)), Kin::Fawn => Some((ROE_BUILD, ROE)), _ => None }
+        match self { Kin::Hare => Some((HARE_BUILD, HARE)), Kin::Fox => Some((FOX_BUILD, FOX)), Kin::Roe => Some((ROE_BUILD, ROE)), _ => None }
     }
 }
 
@@ -87,6 +92,16 @@ impl Key {
         }
         j
     }
+}
+
+/// `p` brought toward the camera, on the same pixel, until it is clear of the
+/// ground there: some way up a bank between us and a body at `base`.
+pub(crate) fn clear_of_ground(view: &View, base: [f32; 3], p: [f32; 3]) -> [f32; 3] {
+    let ground = Ground::new(view, base);
+    let clear = |q: &[f32; 3]| q[2] >= ground.at(q[0], q[1]);
+    if clear(&p) { return p }
+    // (And half a cell more: the ground is steps, felt here as a slope.)
+    (1..40).map(|n| p.map(|v| v + 0.25 * n as f32)).find(|q| q[2] > ground.at(q[0], q[1]) + 0.6).unwrap_or(p)
 }
 
 /// The ground round a figure standing at `base`, which is taken to be on it.
@@ -171,10 +186,57 @@ fn kin(f: &Figure, across: f32) -> Kin {
         // A brush and dark stockings.
         Plan::Quadruped if f.shape.bushy_tail && own(Mark::Legs).is_some_and(|c| 2 * sum(c) < sum(f.colours[Part::Fur as usize])) => Kin::Fox,
         // A pale rump, no brush.
-        Plan::Quadruped if !f.shape.bushy_tail && own(Mark::Rump).is_some() => Kin::Fawn,
+        Plan::Quadruped if !f.shape.bushy_tail && own(Mark::Rump).is_some() => Kin::Roe,
         Plan::Bird if (3.5..=4.5).contains(&across) => Kin::Songbird,
         _ => Kin::Other,
     }
+}
+
+/// An animal's pictures lying down: resting from the side, toward us and away;
+/// and asleep. None for one they don't fit.
+fn lies(kin: Kin, size: f32) -> Option<([Pic; 3], Pic)> {
+    let of = [(Kin::Hare, HARE_LIES, HARE_REST, HARE_SLEEP), (Kin::Fox, FOX_LIES, FOX_REST, FOX_SLEEP), (Kin::Roe, FAWN_LIES, FAWN_REST, FAWN_SLEEP), (Kin::Roe, ROE_LIES, ROE_REST, ROE_SLEEP), (Kin::Hare, LEVERET_LIES, [LEVERET; 3], LEVERET), (Kin::Fox, CUB_LIES, [CUB; 3], CUB)];
+    of.into_iter().find(|x| x.0 == kin && x.1.contains(&size)).map(|x| (x.2, x.3))
+}
+
+/// An animal lying dead, and its bones.
+fn dead(kin: Kin, size: f32) -> Option<Dead> {
+    match kin {
+        Kin::Roe if ROE_LIES.contains(&size) => Some(ROE_DEAD),
+        Kin::Roe if FAWN_LIES.contains(&size) => Some(FAWN_DEAD),
+        Kin::Fox if FOX_LIES.contains(&size) => Some(FOX_DEAD),
+        Kin::Hare if HARE_LIES.contains(&size) => Some(HARE_DEAD),
+        Kin::Fox | Kin::Hare if size < 4.3 => Some(YOUNG_DEAD),
+        Kin::Songbird => Some(BIRD_DEAD),
+        _ => None,
+    }
+}
+
+/// What is left of a dead animal's picture: its coat drawn in to its bones,
+/// the furthest from them first (roughly: in an order of its own), then the
+/// bones themselves where the last of it went.
+fn remains((middle, coat, bones): ([i32; 2], Pic, Pic), left: bool, f: &Figure) -> Vec<FigureDot> {
+    let own = |d: &FigureDot| { let h = (f.id ^ ((d.col as u64) << 40) ^ ((d.row as u64) << 52)).wrapping_mul(0x9e37_79b9_7f4a_7c15); ((h ^ h >> 31).wrapping_mul(0xbf58_476d_1ce4_e5b9) >> 56) as i32 };
+    let mut out = dots(coat, 0, left, f);
+    let bones = dots(bones, 0, left, f);
+    let off = |d: &FigureDot| bones.iter().map(|b| (b.col - d.col).pow(2) + (b.row - d.row).pow(2)).min().unwrap_or(0) as f32;
+    let far = out.iter().map(off).fold(1.0, f32::max).sqrt();
+    // When it goes, of 256: what lies over a bone in the last fifth.
+    let when = |d: &FigureDot| { let o = off(d); if o == 0.0 { 200 + own(d) * 55 / 255 } else { (150.0 * (1.0 - o.sqrt() / far)) as i32 + own(d) * 49 / 255 } };
+    // (The first day's 1 takes none.)
+    let gone = (f.dead as i32 - 1) * 256 / (COAT_GONE as i32 - 1);
+    out.retain(|d| when(d) >= gone);
+    let bare: Vec<_> = bones.iter().filter(|d| when(d) < gone).copied().collect();
+    out.extend(bare);
+    // Its trunk over where it lies.
+    let over = middle[0] - coat[0].len() as i32 / 2;
+    for d in &mut out { d.col -= if left { -over } else { over }; d.row -= middle[1] }
+    out
+}
+
+/// The steps by which it lies down.
+fn settles(kin: Kin) -> &'static [(f32, Key)] {
+    match kin { Kin::Roe => &ROE_SETTLES, Kin::Fox => &FOX_SETTLES, Kin::Hare => &HARE_SETTLES, _ => &[] }
 }
 
 fn seen(facing: [f32; 2]) -> Seen {
@@ -189,6 +251,7 @@ fn shows(f: &Figure, kin: Kin, seen: Seen, grounded: bool, clock: f32) -> (Shows
     let (speed, period) = standin::gait_shaped(f.plan, f.size, f.hint, &f.shape);
     // The beat of `n` equal ones it is in.
     let beat = |n: usize| { let n = n.max(1); let i = ((phase * n as f32) as usize).min(n - 1); (i, i as f32 / n as f32) };
+    if f.dead > 0 { return (Shows::Dead, phase) }
     match (kin, f.hint) {
         (Kin::Songbird, Fly | Flee | Bound | Glide) => {
             // Each bird keeps its own time.
@@ -203,7 +266,10 @@ fn shows(f: &Figure, kin: Kin, seen: Seen, grounded: bool, clock: f32) -> (Shows
         }
         (Kin::Fox, Strike) => (Shows::Pounce(FOX_POUNCE.iter().position(|p| phase < p.0).unwrap_or(FOX_POUNCE.len() - 1)), phase),
         _ if !grounded => (Shows::Body(0), phase),
-        (Kin::Hare | Kin::Fox | Kin::Fawn, Walk | Hop | Run | Flee | Stalk) if seen != Seen::Side && match kin { Kin::Hare => HARE_END_ON, Kin::Fox => FOX_END_ON, _ => FAWN_END_ON }.contains(&f.size) => { let (i, p) = beat(2); (Shows::Stride(i), p) }
+        (Kin::Songbird, Sleep) => (Shows::Lie(true), phase),
+        (_, Settle) if !settles(kin).is_empty() => (Shows::Settle(settles(kin).iter().position(|s| phase < s.0).unwrap_or(settles(kin).len() - 1)), phase),
+        (_, Rest | Sleep) if lies(kin, f.size).is_some() => (Shows::Lie(f.hint == Sleep), phase),
+        (Kin::Hare | Kin::Fox | Kin::Roe, Walk | Hop | Run | Flee | Stalk) if seen != Seen::Side && match kin { Kin::Hare => HARE_END_ON, Kin::Fox => FOX_END_ON, _ => FAWN_END_ON }.contains(&f.size) => { let (i, p) = beat(2); (Shows::Stride(i), p) }
         (Kin::Hare, Alert) => (Shows::SitUp, phase),
         (Kin::Hare, Run | Flee) => { let (i, p) = beat(HARE_RUN.len()); (Shows::Run(i), p) }
         (Kin::Fox, Threat) => (Shows::Crouch, phase),
@@ -232,9 +298,14 @@ fn dots(pic: Pic, up: i32, left: bool, f: &Figure) -> Vec<FigureDot> {
             b'G' => back,
             b'b' => own(Mark::Wings).unwrap_or(back),
             b'K' => own(if f.shape.bushy_tail { Mark::Legs } else { Mark::EarTips }).unwrap_or(BLACK),
+            b'O' => BONE,
             b'W' => own(Mark::Breast).or(own(Mark::Belly)).unwrap_or(WHITE),
             b'L' => fur,
             b'R' => own(Mark::Rump).unwrap_or(WHITE),
+            b'S' => own(Mark::Spots).unwrap_or(fur),
+            b'A' if f.shape.antlers >= 40 => f.colours[Part::Horn as usize],
+            b'A' => continue,
+            b'H' => shade(1.3),
             b'B' => shade(0.7),
             b'D' => shade(0.45),
             b'e' => own(Mark::Legs).unwrap_or(fur),
@@ -254,14 +325,16 @@ pub(crate) fn frame<'a>(view: &View, figures: &'a [Figure], look: FigureLook, mi
 
 /// This figure held, if it is one that is.
 fn hold(view: &View, f: &Figure, look: FigureLook, min_px: f32, clock: f32) -> Option<Drawn<'static>> {
-    if look == FigureLook::Current || !matches!(f.plan, Plan::Quadruped | Plan::Bird) || f.dead > 0 { return None }
+    if look == FigureLook::Current || !matches!(f.plan, Plan::Quadruped | Plan::Bird) { return None }
     let art = look.art();
     // (As `bones` draws the smallest up to four art pixels.)
     let least = if min_px > 0.0 { 4.0 } else { 0.0 };
     let true_across = f.size * PX_PER_CELL / art;
     let across = true_across.max(least);
     let fine = |p: &[f32; 3]| p.iter().all(|v| v.is_finite() && v.abs() < crate::figures::FAR);
-    if !(f.size > 0.0 && across < SMALL) || !fine(&f.at) || !f.joints.iter().all(fine) || !(f.joints.is_empty() || f.joints.len() == f.plan.joints()) { return None }
+    if f.dead > 0 && dead(kin(f, across), f.size).is_none() { return None }
+    let lying = (f.dead > 0 || matches!(f.hint, Hint::Rest | Hint::Sleep | Hint::Settle)) && kin(f, across) == Kin::Roe;
+    if !(f.size > 0.0 && (across < SMALL || lying)) || !fine(&f.at) || !f.joints.iter().all(fine) || !(f.joints.is_empty() || f.joints.len() == f.plan.joints()) { return None }
     let l = f.facing[0].hypot(f.facing[1]);
     let way = if l > 1e-6 { [f.facing[0] / l, f.facing[1] / l] } else { [1.0, 0.0] };
     // Turning, in steps.
@@ -301,6 +374,7 @@ fn hold(view: &View, f: &Figure, look: FigureLook, min_px: f32, clock: f32) -> O
         Shows::SitUp => key(&HARE_SIT_UP, 1.0, 0.0, Some(true)),
         Shows::Run(i) => key(&HARE_RUN[i], 1.0, 0.0, Some(false)),
         Shows::Crouch => key(&FOX_CROUCH, 1.0, 0.0, Some(false)),
+        Shows::Settle(i) => key(&settles(kin)[i].1, 1.0, 0.0, Some(false)),
         Shows::Pounce(i) => { let (end, k, times, up) = FOX_POUNCE[i]; key(k, times, up, (end > 0.5).then_some(false)) }
         Shows::Body(_) if f.joints.is_empty() => Vec::new(),
         Shows::Body(_) if grounded && speed > 0.0 && kin.build().is_some() => {
@@ -314,6 +388,8 @@ fn hold(view: &View, f: &Figure, look: FigureLook, min_px: f32, clock: f32) -> O
         Shows::Body(_) => { g.facing = way; f.joints.iter().map(|j| add(*j, sub(at, f.at))).collect() }
         _ => Vec::new(),
     };
+    // A picture from the side has its shadow lie that way too.
+    if matches!(shows, Shows::Dead if seen == Seen::Side) || matches!(shows, Shows::Lie(asleep) if asleep || seen == Seen::Side) { let k = std::f32::consts::FRAC_1_SQRT_2; g.facing = if facing[0] >= facing[1] { [k, -k] } else { [-k, k] } }
     dress(&mut g, kin, shows);
     let left = facing[0] < facing[1];
     let dots = match shows {
@@ -321,6 +397,17 @@ fn hold(view: &View, f: &Figure, look: FigureLook, min_px: f32, clock: f32) -> O
             let pics = match (kin, seen) { (Kin::Hare, Seen::Toward) => HARE_TOWARD, (Kin::Hare, _) => HARE_AWAY, (Kin::Fox, Seen::Toward) => FOX_TOWARD, (Kin::Fox, _) => FOX_AWAY, (_, Seen::Toward) => FAWN_TOWARD, _ => FAWN_AWAY };
             Some(dots(pics[i], if kin == Kin::Hare { HARE_BOB[i] } else { 0 }, false, &g))
         }
+        Shows::Lie(asleep) if kin != Kin::Songbird => lies(kin, f.size).map(|(rest, sleep)| {
+            let (pic, side) = if asleep { (sleep, true) } else { (rest[seen as usize], seen == Seen::Side) };
+            dots(pic, 0, left && side, &g)
+        }),
+        Shows::Dead => dead(kin, f.size).map(|turned| {
+            // Its legs on its left if that is away from us, or its right
+            // (by its own heading, not the step nearest: on the line between, right).
+            let left = way[0] < way[1] - 1e-6;
+            remains(turned[seen as usize], left == (seen == Seen::Side), &g)
+        }),
+        Shows::Lie(_) => Some(dots(BIRD_SLEEP[seen as usize], 0, left && seen == Seen::Side, &g)),
         Shows::Flight(i, up) => Some(dots(BIRD_FLIGHT[seen as usize][i], up, left && seen == Seen::Side, &g)),
         Shows::Hop(crouched, up) => Some(dots(if crouched { BIRD_CROUCH } else { BIRD_STAND }, up, left, &g)),
         Shows::Body(up) if up != 0 => {
@@ -342,7 +429,7 @@ fn dress(g: &mut Figure, kin: Kin, shows: Shows) {
         Kin::Hare => {
             g.shape.ears = (g.shape.ears as f32 * HARE_EARS).min(255.0) as u8;
             // (Its ears up, and no hunch.)
-            if shows == Shows::SitUp { g.hint = Hint::Display }
+            if matches!(shows, Shows::SitUp | Shows::Settle(_)) { g.hint = Hint::Display }
         }
         Kin::Fox => {
             g.shape.ears = g.shape.ears.max(FOX_EARS);
@@ -471,13 +558,15 @@ mod tests {
     }
 
     #[test]
-    fn a_falling_or_resting_body_is_drawn_as_it_is() {
+    fn a_falling_or_grazing_body_is_drawn_as_it_is() {
         let v = field();
         // Falling (fv-body calls it alert), it doesn't sit up in the air.
         let f = hare([20.0, 20.0, 12.0], Hint::Alert, 0.0);
         assert_eq!(pose_of(&frame(&v, &f, 0.0).0), pose_of(&f));
-        let f = hare([20.0, 20.0, 5.0], Hint::Rest, 0.0);
+        let f = hare([20.0, 20.0, 5.0], Hint::Graze, 0.0);
         assert_eq!(pose_of(&frame(&v, &f, 0.0).0), pose_of(&f));
+        // Nor does it lie down in the air.
+        assert!(frame(&v, &hare([20.0, 20.0, 12.0], Hint::Rest, 0.0), 0.0).1.is_none());
     }
 
     #[test]
@@ -538,6 +627,143 @@ mod tests {
     }
 
     #[test]
+    fn every_animal_has_a_picture_asleep_from_birth_to_full_size() {
+        let v = field();
+        let at = [20.0, 20.0, 5.0];
+        // (Newborn to grown, as the wildlife sim sizes them.)
+        for (f, from, to) in [(hare(at, Hint::Sleep, 0.0), 1.8, 5.8), (fox(at, Hint::Sleep, 0.0), 1.7, 6.8), (fawn(at, Hint::Sleep, 0.0), 4.5, 11.5), (tit(at, Hint::Sleep, 0.0), 1.4, 1.4)] {
+            for n in 0..=10 { for hint in [Hint::Rest, Hint::Sleep] {
+                if f.plan == Plan::Bird && hint == Hint::Rest { continue }
+                let size = from + (to - from) * n as f32 / 10.0;
+                let (g, dots) = frame(&v, &Figure { size, hint, ..f.clone() }, 0.0);
+                let dots = dots.unwrap_or_else(|| panic!("{:?} {size} cells long, {hint:?}: no picture", f.plan));
+                // About as wide as the body is long, and never a speck.
+                let wide = dots.iter().map(|d| d.col).max().unwrap() - dots.iter().map(|d| d.col).min().unwrap() + 1;
+                assert!(wide >= 4 && wide as f32 <= size * PX_PER_CELL / 2.0 * 1.15 + 3.0, "{size} cells long, {hint:?}: {wide} wide");
+                assert_eq!(g.at[2], 5.0);
+            } }
+        }
+    }
+
+    /// A known gap (fv-soak/known-gaps.tsv, WO30, 23 Dec 2026).
+    #[test]
+    #[should_panic(expected = "a sleeper facing us is drawn as one from the side")]
+    fn a_sleeper_is_drawn_the_way_it_lies() {
+        let v = field();
+        let k = 0.7071;
+        let asleep = |facing| frame(&v, &Figure { size: 11.5, facing, ..fawn([20.0, 20.0, 5.0], Hint::Sleep, 0.0) }, 0.0).1;
+        assert_ne!(asleep([k, k]), asleep([k, -k]), "a sleeper facing us is drawn as one from the side");
+    }
+
+    #[test]
+    fn a_roe_kneels_before_its_hindquarters_go_down() {
+        let v = field();
+        let steps: Vec<(f32, f32)> = [0.0, 0.5, 0.9].iter().map(|&down| {
+            let g = frame(&v, &Figure { size: 11.5, joints: vec![], phase: (down * 255.0) as u8, ..fawn([20.0, 20.0, 5.0], Hint::Settle, 0.0) }, 0.0).0;
+            (g.joints[Q::SHOULDERS][2], g.joints[Q::HIPS][2])
+        }).collect();
+        assert!(steps[1].0 < steps[0].0 - 1.0 && steps[1].1 > steps[0].1 - 0.6 && steps[2].1 < steps[1].1 - 1.5, "{steps:?}");
+    }
+
+    #[test]
+    fn a_dead_animal_loses_its_coat_and_then_shows_its_bones() {
+        let v = field();
+        let at = [20.0, 20.0, 5.0];
+        for f in [hare(at, Hint::Rest, 0.0), fox(at, Hint::Rest, 0.0), fawn(at, Hint::Rest, 0.0), Figure { size: 11.5, ..fawn(at, Hint::Rest, 0.0) }, tit(at, Hint::Rest, 0.0)] {
+            let look = |dead: u8| frame(&v, &Figure { dead, ..f.clone() }, 0.0).1.expect("a picture");
+            let coat = |d: &[FigureDot]| d.iter().filter(|d| d.rgb != BONE).count();
+            let left: Vec<usize> = (1..=255).map(|d| coat(&look(d))).collect();
+            // Whole on the first day; never comes back; all gone by the end.
+            assert!(left[0] >= 10 && left.windows(2).all(|p| p[1] <= p[0]), "{left:?}");
+            assert_eq!(left[COAT_GONE as usize - 1], 0);
+            assert_eq!(look(BONES_FROM - 1).len(), coat(&look(BONES_FROM - 1)));
+            assert!(look(255).len() >= 2 && coat(&look(255)) == 0);
+        }
+    }
+
+    #[test]
+    fn a_dead_animals_legs_lie_away_from_us() {
+        let v = field();
+        // Its hooves: black, and out from the trunk (its nose isn't).
+        let hooves = |a: f32| {
+            let f = Figure { dead: 1, facing: [a.cos(), a.sin()], size: 11.5, ..fawn([20.0, 20.0, 5.0], Hint::Rest, 0.0) };
+            frame(&v, &f, 0.0).1.unwrap().into_iter().filter(|d| d.rgb == BLACK).map(|d| (d.col, d.row)).collect::<Vec<_>>()
+        };
+        let turn = std::f32::consts::FRAC_PI_4;
+        // Across the view, either way: up the screen.
+        for a in [-turn, 3.0 * turn] { assert_eq!(hooves(a).iter().filter(|h| h.1 > 3).count(), 2, "{:?}", hooves(a)); }
+        // Toward us, a hair to each side.
+        let (right, left) = (hooves(turn - 0.02), hooves(turn + 0.02));
+        assert!(right.iter().filter(|h| h.0 > 3).count() == 2 && left.iter().filter(|h| h.0 < -3).count() == 2, "{right:?} {left:?}");
+        assert_eq!(hooves(turn), right);
+    }
+
+    #[test]
+    fn a_buck_keeps_its_antlers_lying_down() {
+        let v = field();
+        let horn = [90, 70, 50];
+        let count = |antlers: u8, hint| {
+            let mut f = Figure { size: 11.5, ..fawn([20.0, 20.0, 5.0], hint, 0.0) };
+            f.colours[Part::Horn as usize] = horn;
+            f.shape.antlers = antlers;
+            frame(&v, &f, 0.0).1.unwrap().iter().filter(|d| d.rgb == horn).count()
+        };
+        for hint in [Hint::Rest, Hint::Sleep] { assert_eq!((count(0, hint), count(100, hint)), (0, 2)) }
+    }
+
+    #[test]
+    fn a_dead_animal_shows_on_ground_that_rises_toward_us() {
+        let (v, h) = hill();
+        for a in 0..8 {
+            let a = a as f32 * std::f32::consts::FRAC_PI_4;
+            let f = Figure { dead: 1, facing: [a.cos(), a.sin()], size: 11.5, ..fawn([24.0, 24.0, h(24.0)], Hint::Rest, 0.0) };
+            let (g, dots) = frame(&v, &f, 0.0);
+            for (p, _) in crate::figures::dots_at(g.at, 2.0, &dots.unwrap()) {
+                let q = clear_of_ground(&v, g.at, p);
+                assert!(q[2] >= h(q[0]).round() - 1e-3, "heading {a}: {q:?} under {}", h(q[0]));
+                // On the same pixel.
+                assert!((q[0] - q[1] - p[0] + p[1]).abs() < 1e-3 && (q[0] + q[1] - 2.0 * q[2] - p[0] - p[1] + 2.0 * p[2]).abs() < 1e-3);
+            }
+        }
+    }
+
+    /// A known gap (fv-soak/known-gaps.tsv, WO30, 23 Dec 2026).
+    #[test]
+    #[should_panic(expected = "one lying at a slant is drawn as one straight across")]
+    fn a_dead_animal_is_drawn_at_the_slant_it_lies() {
+        let v = field();
+        let lies = |facing| frame(&v, &Figure { dead: 1, size: 11.5, facing, ..fawn([20.0, 20.0, 5.0], Hint::Rest, 0.0) }, 0.0).1;
+        assert_ne!(lies([1.0, 0.0]), lies([0.7071, -0.7071]), "one lying at a slant is drawn as one straight across");
+    }
+
+    /// A known gap (fv-soak/known-gaps.tsv, WO30, 23 Dec 2026).
+    #[test]
+    #[should_panic(expected = "one dead on a slope is drawn as on the level")]
+    fn a_dead_animal_tilts_with_the_slope_it_lies_on() {
+        let (v, h) = hill();
+        let lies = |v: &View, at: [f32; 3]| frame(v, &Figure { dead: 1, size: 11.5, facing: [0.7071, -0.7071], ..fawn(at, Hint::Rest, 0.0) }, 0.0).1;
+        assert_ne!(lies(&v, [24.0, 24.0, h(24.0)]), lies(&field(), [24.0, 24.0, 5.0]), "one dead on a slope is drawn as on the level");
+    }
+
+    /// Every row of a picture as long as the rest, in letters that are drawn.
+    #[test]
+    fn pictures_are_well_formed() {
+        let all: Vec<Pic> = [ROE_REST, FAWN_REST, FOX_REST, HARE_REST, BIRD_SLEEP].concat().into_iter()
+            .chain([ROE_SLEEP, FAWN_SLEEP, FOX_SLEEP, HARE_SLEEP, LEVERET, CUB, BIRD_STAND, BIRD_CROUCH]).chain(BIRD_FLIGHT.concat())
+            .chain([ROE_DEAD, FAWN_DEAD, FOX_DEAD, HARE_DEAD, YOUNG_DEAD, BIRD_DEAD].into_iter().flatten().map(|(_, coat, _)| coat))
+            .chain([HARE_TOWARD, HARE_AWAY, FOX_TOWARD, FOX_AWAY, FAWN_TOWARD, FAWN_AWAY].concat()).collect();
+        for pic in all {
+            assert!(pic.iter().all(|r| r.len() == pic[0].len()), "{pic:?}");
+            assert!(pic.iter().all(|r| r.bytes().all(|c| b".LHBDeKWRSAYGbO".contains(&c))), "{pic:?}");
+            assert!(pic.last().unwrap().bytes().any(|c| c != b'.'), "stands on its lowest row: {pic:?}");
+        }
+        // Bones on the same grid as the coat over them.
+        for (_, coat, bones) in [ROE_DEAD, FAWN_DEAD, FOX_DEAD, HARE_DEAD, YOUNG_DEAD, BIRD_DEAD].concat() {
+            assert!(bones.len() == coat.len() && bones.iter().all(|r| r.len() == coat[0].len() && r.bytes().all(|c| b".O".contains(&c))), "{bones:?}");
+        }
+    }
+
+    #[test]
     fn a_tit_beats_folds_and_hops_in_its_own_colours() {
         let v = field();
         let mut pics = HashSet::new();
@@ -564,12 +790,11 @@ mod tests {
     }
 
     #[test]
-    fn people_grown_deer_the_dead_and_the_smooth_look_are_left_alone() {
+    fn people_grown_deer_and_the_smooth_look_are_left_alone() {
         let v = field();
         let deer = Figure { size: 11.5, ..fawn([20.3, 20.1, 5.0], Hint::Walk, 0.3) };
         let person = Figure { plan: Plan::Biped, joints: vec![], ..hare([20.3, 20.1, 5.0], Hint::Walk, 0.3) };
-        let dead = Figure { dead: 1, ..hare([20.3, 20.1, 5.0], Hint::Rest, 0.0) };
-        for f in [deer, person, dead] { assert_eq!(frame(&v, &f, 0.0).0, f) }
+        for f in [deer, person] { assert_eq!(frame(&v, &f, 0.0).0, f) }
         let f = hare([20.3, 20.1, 5.0], Hint::Flee, 0.3);
         let d = super::frame(&v, std::slice::from_ref(&f), FigureLook::Current, 3.0, 0.0);
         assert!(*d[0].figure == f && !d[0].small);

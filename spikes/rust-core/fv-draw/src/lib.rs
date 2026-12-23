@@ -348,6 +348,9 @@ pub enum Hint {
     /// Creeping up on something: walking slowly and low, head level with the
     /// back (a four-legged hunter's). (Others: as [`Hint::Walk`].)
     Stalk,
+    /// Lying down or getting up: `phase` is how far down, 0 on its feet to 255
+    /// lying (falling as it gets up).
+    Settle,
 }
 
 /// How a grass or leaf cell looks as a plant.
@@ -485,7 +488,7 @@ macro_rules! codes {
 }
 
 codes!(Plan { Biped = 0, Quadruped = 1, Bird = 2, Fish = 3 });
-codes!(Hint { Stand = 0, Walk = 1, Run = 2, Graze = 3, Alert = 4, Rest = 5, Flee = 6, Fly = 7, Glide = 8, Hop = 9, Eat = 10, Sleep = 11, Swim = 12, Display = 13, Threat = 14, Strike = 15, Bound = 16, Stalk = 17 });
+codes!(Hint { Stand = 0, Walk = 1, Run = 2, Graze = 3, Alert = 4, Rest = 5, Flee = 6, Fly = 7, Glide = 8, Hop = 9, Eat = 10, Sleep = 11, Swim = 12, Display = 13, Threat = 14, Strike = 15, Bound = 16, Stalk = 17, Settle = 18 });
 codes!(Part { Skin = 0, Cloth = 1, Hair = 2, Fur = 3, Feather = 4, Scale = 5, Horn = 6 });
 codes!(Face { Top = 0, Bottom = 1, PlusX = 2, MinusX = 3, PlusY = 4, MinusY = 5 });
 // Growth by hand: `Fur` carries its coat, which the code leaves out
@@ -518,10 +521,10 @@ mod code_tests {
     #[test]
     fn codes_already_given_keep_their_meaning() {
         let hints: Vec<u8> = Hint::ALL.iter().map(|h| h.code()).collect();
-        assert_eq!(hints, (0..18).collect::<Vec<u8>>());
+        assert_eq!(hints, (0..19).collect::<Vec<u8>>());
         assert_eq!(&Hint::ALL[..13], &[Hint::Stand, Hint::Walk, Hint::Run, Hint::Graze, Hint::Alert, Hint::Rest, Hint::Flee, Hint::Fly, Hint::Glide, Hint::Hop, Hint::Eat, Hint::Sleep, Hint::Swim]);
         assert_eq!([Hint::Display.code(), Hint::Threat.code(), Hint::Strike.code()], [13, 14, 15]);
-        assert_eq!((Hint::Bound.code(), Hint::Stalk.code(), Mark::Wings.code(), Mark::Spots.code(), Mark::EarTips.code()), (16, 17, 9, 10, 11));
+        assert_eq!((Hint::Bound.code(), Hint::Stalk.code(), Hint::Settle.code(), Mark::Wings.code(), Mark::Spots.code(), Mark::EarTips.code()), (16, 17, 18, 9, 10, 11));
         assert_eq!([HeldShape::Lump.code(), HeldShape::Stick.code(), HeldShape::Body.code()], [0, 1, 2]);
     }
 }
