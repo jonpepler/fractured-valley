@@ -607,9 +607,15 @@ fn main() {
     // The whole patch, framed as record.rs's --focus world.
     // (or, with --centre, a close view of --view native pixels round that cell).
     let (native_w, native_h) = match a.centre { Some(_) => (a.view[0], a.view[1]), None => ((2 * (nx + ny) + 16) * 4 / 5, (nx + ny + nz + 24) * 4 / 5) };
-    let band = 44 * a.scale.max(1);
     // (A clip draws with its own renderer; the year one is then a token size.)
     let (width, height) = if a.clip.is_some() { (64, 64) } else { ((native_w as u32 * a.scale).next_multiple_of(2), (native_h as u32 * a.scale).next_multiple_of(2)) };
+    // The caption rule's sentence, fixed for the run, wrapped to the frame;
+    // the band under the picture holds the date line and all of it.
+    let who = match a.villagers.as_str() { "mind" => "village (mind-lab)", "script" => "SCRIPTED villagers", _ => "" };
+    let line = format!("sim: ground, light, plants (provisional grass phenology{grown_note}), rot, bodies (fv-body) | composited: {who}{}wildlife (WO26 lab; hare numbers await a fix) | *overlay", if who.is_empty() { "" } else { ", " });
+    let (kk, kk2) = (a.scale.max(1) as i32, (a.scale.max(1) as i32 * 2 / 3).max(1));
+    let rule = wrap(&line, width as i32 - 8 * kk, kk2);
+    let band = (14 * kk + 10 * kk2 * rule.len() as i32) as u32;
     let camera = match a.centre {
         Some([x, y]) => Camera { centre: [x as i32, y as i32, lay.g(x, y) as i32 + 6], scale: a.scale },
         None => Camera { centre: [nx as i32 / 2, ny as i32 / 2, lay.g(nx / 2, ny / 2) as i32 / 2], scale: a.scale },
@@ -802,11 +808,9 @@ fn main() {
         let cap = format!("{} {}  {:02}:{:02}  {:+.0}C  {wtxt}{}", dom, MONTHS[month(doy)], hour as u32, ((hour.fract()) * 60.0) as u32, air as f32 / 1000.0, if a.days_per_frame < 1.0 || a.light_every > 1 { format!("  (lit at {:02}:00{})", a.hour as u32, if a.light_every > 1 { format!(", light held {} days", a.light_every) } else { ", held for the day".into() }) } else { String::new() });
         c.text(4 * k, height as i32 + 3 * k, &cap, [235, 235, 235], k);
 // The caption rule: what is simulated, scripted, composited or overlaid.
-        let who = match a.villagers.as_str() { "mind" => "village (mind-lab)", "script" => "SCRIPTED villagers", _ => "" };
-        let line = format!("sim: ground, light, plants (provisional grass phenology{grown_note}), rot, bodies (fv-body) | composited: {who}{}wildlife (WO26 lab; hare numbers await a fix) | *overlay", if who.is_empty() { "" } else { ", " });
         // The caption rule: the whole sentence on screen, wrapped at its bars.
         let k2 = (k * 2 / 3).max(1);
-        for (i, part) in wrap(&line, width as i32 - 8 * k, k2).iter().enumerate() { c.text(4 * k, height as i32 + 13 * k + 10 * k2 * i as i32, part, [150, 150, 150], k2) }
+        for (i, part) in rule.iter().enumerate() { c.text(4 * k, height as i32 + 13 * k + 10 * k2 * i as i32, part, [150, 150, 150], k2) }
         video.stdin.as_mut().unwrap().write_all(&c.px).expect("write to ffmpeg");
         if f % still_every == 0 || f + 1 == a.frames {
             write_png(&format!("{}/{tag}-t{:04}-{}{}.png", a.out, f, dom, MONTHS[month(doy)]), width, height + band, &c.px);
