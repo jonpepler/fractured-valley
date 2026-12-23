@@ -586,12 +586,13 @@ fn main() {
     if let (true, Some(dir)) = (a.plants, a.trees.as_ref()) {
         let load = |name: &str| fv_plants::nursery::Grown::decode(&std::fs::read(format!("{dir}/{name}")).unwrap_or_else(|e| panic!("read {dir}/{name}: {e}"))).unwrap_or_else(|| panic!("{name}: not a Grown file for this build"));
         let (oak, birch) = (load(&format!("oak-{}y-s1.fvgrown", a.tree_years)), load(&format!("birch-{}y-s1.fvgrown", a.tree_years)));
-        let spots = [(0.10, 0.84, &oak), (0.22, 0.93, &oak), (0.06, 0.95, &oak), (0.86, 0.86, &birch), (0.62, 0.10, &birch)];
+        // (Crowns reach ~3 m, so trees stand at least that far inside the patch.)
+        let spots = [(0.10, 0.84, &oak), (0.26, 0.80, &oak), (0.14, 0.70, &oak), (0.86, 0.86, &birch), (0.58, 0.22, &birch), (0.80, 0.40, &birch)];
         let mut placed = 0;
         for &(fx, fy, g) in &spots {
             match flora.transplant_why(&mut sim, g, (a.size as f64 * fx) as usize, (a.size as f64 * fy) as usize) { Ok(_) => placed += 1, Err(e) => println!("transplant at ({fx}, {fy}) refused: {e:?}") }
         }
-        match flora.transplant_why(&mut sim, &birch, lay.hut[0].saturating_sub(10), lay.hut[1] + 30) { Ok(_) => placed += 1, Err(e) => println!("transplant by the hut refused: {e:?}") }
+        match flora.transplant_why(&mut sim, &birch, lay.hut[0].saturating_sub(24), lay.hut[1].saturating_sub(10)) { Ok(_) => placed += 1, Err(e) => println!("transplant by the hut refused: {e:?}") }
         grown_note = format!("; trees pre-grown {} years (provisional)", a.tree_years);
         println!("{placed} grown trees transplanted");
     } else if a.plants {
