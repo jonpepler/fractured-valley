@@ -22,7 +22,7 @@ on:
     - cron: '23 2 * * *'
   push:
     branches: [main]
-    paths: ['spikes/rust-core/fv-soak/**', 'ci/soak/**', '.github/workflows/soak.yml']
+    paths: ['spikes/rust-core/fv-soak/**', 'spikes/life-soak/**', 'ci/soak/**', '.github/workflows/soak.yml']
 
 env:
   CARGO_TERM_COLOR: always
@@ -101,3 +101,25 @@ jobs:
           node ../../ci/soak/wasm-hashes.mjs target/pkg-soak 0 "$n" short > wasm.tsv
           diff native.tsv wasm.tsv
           echo "native and wasm32 agree on $(wc -l < native.tsv) scenarios"
+
+  # Wildlife, with real minds, through its own Sim (not yet in the sandbox).
+  life:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup toolchain install stable --profile minimal
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: spikes/life-soak
+      - name: its own tests, then random runs (books, minds, save and load)
+        working-directory: spikes/life-soak
+        run: |
+          cargo test --release
+          cargo run --release -- soak $((GITHUB_RUN_NUMBER * 1000)) $([ "${{ github.event_name }}" = push ] && echo 3 || echo 20) ../../soak-out-life
+      - name: log and repros
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: soak-life-${{ github.run_id }}
+          path: soak-out-life
+          if-no-files-found: ignore

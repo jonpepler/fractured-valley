@@ -1,0 +1,14 @@
+[package]
+name = "fv-life-soak"
+version = "0.0.0"
+edition = "2021"
+publish = false
+description = "WO31: soak and fuzz the living things' own simulations (wildlife with minds) through their Sims"
+
+[dependencies]
+fv-wildlife = { path = "../wildlife" }
+
+[profile.release]
+debug = false
+
+[workspace]
