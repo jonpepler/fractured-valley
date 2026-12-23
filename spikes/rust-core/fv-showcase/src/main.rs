@@ -638,6 +638,7 @@ fn main() {
     let mut renderer = Renderer::new_headless(width, height).expect("GPU");
     renderer.set_figure_look(a.look);
     renderer.min_figure_px = 0.0;
+    renderer.exposure.adapt = true;
     let info = renderer.device().adapter_info();
     let look_name = match a.look { Look::Pixel => "B", Look::PixelBare => "B2", Look::PixelMin => "B3", Look::PixelMinBig => "B3plus", _ => "A" };
     let tag = format!("showcase_year_s{}_f{}_look{look_name}{}{}", a.size, a.frames, a.centre.map_or(String::new(), |c| format!("_at{}-{}", c[0], c[1])), if a.render == [0, u32::MAX] { String::new() } else { format!("_r{}-{}", a.render[0], a.render[1].min(a.frames)) });

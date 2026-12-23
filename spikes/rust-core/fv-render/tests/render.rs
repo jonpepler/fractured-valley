@@ -536,8 +536,12 @@ fn pond_views(sky: Sky, cliff: bool) -> (fv_core::view::View, fv_core::view::Vie
 /// `pond_views` drawn under `look` (the sky the colours follow) in a frame
 /// inside the field's diamond: the pond's pixels (those the water changes)
 /// and the rest (the grass), drawn with the water.
-fn pond_pixels(views: &(fv_core::view::View, fv_core::view::View), sky: Sky, look: Sky) -> (Vec<[u8; 4]>, Vec<[u8; 4]>) {
+fn pond_pixels(views: &(fv_core::view::View, fv_core::view::View), sky: Sky, look: Sky) -> (Vec<[u8; 4]>, Vec<[u8; 4]>) { pond_pixels_adapting(views, sky, look, false) }
+
+/// `pond_pixels`, the eye adapting to the night or not (`Exposure::adapt`).
+fn pond_pixels_adapting(views: &(fv_core::view::View, fv_core::view::View), sky: Sky, look: Sky, adapt: bool) -> (Vec<[u8; 4]>, Vec<[u8; 4]>) {
     let mut r = Renderer::new_headless(60, 28).expect("a GPU adapter (try lavapipe, see the file header)");
+    r.exposure.adapt = adapt;
     r.exposure.sky_w_m2 = Some((sky.sun_w_m2 + sky.sky_w_m2) as f32);
     r.sky_light_w_m2 = Some(sky.sky_w_m2 as f32);
     r.set_sky(&look);
@@ -686,4 +690,16 @@ fn gentle_slopes_shade_by_facing_and_flat_ground_does_not() {
     assert!(ratio > 1.1 && ratio < 1.45, "toward ÷ away {ratio:.3}");
     assert!(toward > flat && flat > away);
     assert!(toward / flat < 1.2 && flat / away < 1.25, "each side within bounds");
+}
+
+#[test]
+fn an_eye_adapted_to_the_night_keeps_the_ponds_rules() {
+    // With the eye adapting to the night, the pond still shows darker than
+    // the moonlit grass, and a moonless pond no brighter than its grass.
+    let (pond, field) = pond_pixels_adapting(&pond_views(Sky::moon(), false), Sky::moon(), Sky::moon(), true);
+    eprintln!("adapted: moonlit pond {:.1}, grass {:.1}", mean_lum(&pond), mean_lum(&field));
+    assert!(mean_lum(&pond) < 0.9 * mean_lum(&field), "a moonlit pond darker than its grass: {:.1} against {:.1}", mean_lum(&pond), mean_lum(&field));
+    let (pond, field) = pond_pixels_adapting(&pond_views(Sky::NIGHT, false), Sky::NIGHT, Sky::NIGHT, true);
+    eprintln!("adapted: moonless pond {:.1}, grass {:.1}", mean_lum(&pond), mean_lum(&field));
+    assert!(mean_lum(&pond) <= mean_lum(&field), "a moonless pond no brighter than its grass: {:.1} against {:.1}", mean_lum(&pond), mean_lum(&field));
 }

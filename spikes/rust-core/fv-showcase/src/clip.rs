@@ -142,6 +142,7 @@ pub fn run(w: &World, s: Spec) {
     let mut r = Renderer::new_headless(width, height).expect("GPU");
     r.set_figure_look(s.look);
     r.min_figure_px = 0.0;
+    r.exposure.adapt = true;
     r.set_sky(&s.sky);
     for (id, rad) in &s.radii {
         // Radii are keyed by the lab's ids; bodies take the actors' keys below.

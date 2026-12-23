@@ -93,11 +93,44 @@ pub struct Exposure {
     pub sky_w_m2: Option<f32>,
     /// Use this exposure instead of choosing one.
     pub fixed: Option<f32>,
+    /// Night adaptation (view only, off by default; the sim is untouched),
+    /// so a camp by moonlight, dusk or a fire still reads, dark and
+    /// blue-grey. When most of what is seen gets far less light than the
+    /// exposure (the moonlit ground round a fire), the tone curve below the
+    /// exposure flattens until the scene's middle surface (the median of
+    /// all those seen that get any of the sim's light, eased like the
+    /// exposure) shows about as a moonlit scene's does; the eye goes on
+    /// adapting below `min_w_m2`, down to the dimmest light that counts as
+    /// lit; and, as the sim's moon and dusk light arrive in sparse packets,
+    /// every surface under open sky is drawn with at least half what the
+    /// open sky gives a top on average (in the sky's colour, at most 2 % of
+    /// the exposure; none on a moonless night, none under a roof). The
+    /// exposure and anything at or above it (the fire's bright core, the
+    /// flames, bloom) are as without it; firelit ground below the exposure
+    /// goes through the flatter curve too, so a fire's light reaches
+    /// visibly farther. Night's colours still go by the light itself. By
+    /// day it changes nothing. [`Stats::adapted`] says when it lifts.
+    pub adapt: bool,
 }
 
 impl Default for Exposure {
-    fn default() -> Self { Exposure { percentile: 0.75, min_w_m2: 0.0003, adapt_seconds: 1.0, max_rate: 4.0, night_hold: 1.0, sky_w_m2: None, fixed: None } }
+    fn default() -> Self { Exposure { percentile: 0.75, min_w_m2: 0.0003, adapt_seconds: 1.0, max_rate: 4.0, night_hold: 1.0, sky_w_m2: None, fixed: None, adapt: false } }
 }
+
+/// Night adaptation ([`Exposure::adapt`]): the surface that stands for the
+/// scene's middle (a percentile of all those seen that get any light, so a
+/// fire's bright few don't count; how it shows is look.rs's), and the least
+/// exposure the eye goes down to (W/m²; `Exposure::min_w_m2` otherwise).
+const ADAPT_PERCENTILE: f32 = 0.5;
+const ADAPT_MIN_W_M2: f32 = LIT_MIN;
+/// The share of the open sky's mean light every surface under it gets at
+/// least, by night (`night_fill`), and the most that may be, as a share of
+/// the exposure.
+const ADAPT_FILL: f32 = 0.5;
+const ADAPT_FILL_MAX: f32 = 0.02;
+/// The night fill's colour: fv-core's skylight (red 15, green 17, blue 23
+/// of 55), as shares of the light.
+const SKY_BANDS: [f32; 3] = [15.0 / 55.0, 17.0 / 55.0, 23.0 / 55.0];
 
 /// Simulated seconds per tick (fv-core ticks are 50 ms).
 const TICK_SECONDS: f32 = 0.05;
@@ -397,6 +430,14 @@ struct Frame {
     /// Light on every visible top face that doesn't glow, lit or not, for
     /// telling day from night.
     top_light: Vec<f32>,
+    /// With night adaptation: the sim's light on every visible surface that
+    /// doesn't glow and gets any light at all, however little (the sim's
+    /// moonlit or twilit ground often gets less than counts as lit).
+    seen_light: Vec<f32>,
+    /// Their median, worked out once with the frame.
+    seen_middle: Option<f32>,
+    /// The night fill on a top under open sky (summed bands, W/m²).
+    night_fill: f32,
     /// The sky open water mirrors.
     sky: [f32; 3],
     /// The mean light on the seen surfaces (lights falling pieces and
@@ -429,6 +470,15 @@ pub struct Stats {
     /// CPU time spent making the dense cells' sprites this frame, µs (0 on
     /// the web, and when they were kept).
     pub sprite_cpu_us: f32,
+    /// Night adaptation ([`Exposure::adapt`]) lifted this frame's dim light
+    /// (for a caption's "exposure adapted").
+    pub adapted: bool,
+    /// The tone curve used below the exposure this frame: `light_curve`,
+    /// or less when adapted.
+    pub dim_curve: f32,
+    /// The least light (W/m², summed bands) a top under open sky is drawn
+    /// with by night when adapted (0: none, as on a moonless night).
+    pub night_fill: f32,
 }
 
 pub struct Renderer {
@@ -463,6 +513,8 @@ pub struct Renderer {
     /// The eased exposure and day-ness, and the tick they were set at.
     current_exposure: Option<f32>,
     current_day: f32,
+    /// The eased middle lit surface's light, for night adaptation.
+    current_middle: Option<f32>,
     last_tick: u64,
     pub exposure: Exposure,
     pub grade: Grade,
@@ -672,7 +724,7 @@ impl Renderer {
         Renderer {
             device, queue, width, height, out_format, globals, sprite_group, composite_layout,
             block_pipe, tuft_pipe, smoke_pipe, flame_pipe, composite_pipe, bloom_across_pipe, bloom_down_pipe,
-            native: None, instances: None, block_cache: None, block_groups: None, world_box: None, target: None, current_exposure: None, current_day: 1.0, last_tick: 0,
+            native: None, instances: None, block_cache: None, block_groups: None, world_box: None, target: None, current_exposure: None, current_day: 1.0, current_middle: None, last_tick: 0,
             exposure: Exposure::default(), grade: Grade::default(), light_curve: 0.6, sky_light_w_m2: None, stats: Stats::default(), living: fv_draw::Living::default(), time_offset_s: 0.0, figures, min_figure_px: 3.0, figure_look: FigureLook::default(), figure_radii: Default::default(), frame_key: None, frame_cache: None, uploaded: None,
             sky: Sky::afternoon(), sky_pipe,
         }
@@ -904,9 +956,13 @@ impl Renderer {
             Some(g) => g.chunks.values().filter(|c| c.solid + c.tufts > 0).map(|c| (c.buf.clone(), c.solid, c.tufts)).collect(),
             None => if view.blocks_version != 0 { self.block_cache.iter().map(|c| (c.buf.clone(), c.solid, c.tufts)).collect() } else { Vec::new() },
         };
-        let (exposure, day) = self.choose_exposure(&frame, view.tick, groups || view.blocks_version != 0);
+        let (exposure, day, middle) = self.choose_exposure(&frame, view.tick, groups || view.blocks_version != 0);
+        let look = look::look(&self.sky, camera.centre, frame.floor_z, exposure, self.light_curve, middle);
+        let dim_curve = look.dim_curve();
         let kept = chunks.iter().fold((0, 0), |a, c| (a.0 + c.1 as usize, a.1 + c.2 as usize));
-        self.stats = Stats { blocks: frame.blocks.len() + kept.0, tufts: frame.tufts.len() + kept.1, smoke: frame.smoke.len(), flames: frame.flames.len(), exposure, kept_sprites, sprite_cpu_us, ..Stats::default() };
+        // (Lifted: by a flatter curve, or by adapting below the usual floor.)
+        let adapted = self.exposure.adapt && (dim_curve < self.light_curve - 1e-3 || exposure < self.exposure.min_w_m2 * 0.99);
+        self.stats = Stats { blocks: frame.blocks.len() + kept.0, tufts: frame.tufts.len() + kept.1, smoke: frame.smoke.len(), flames: frame.flames.len(), exposure, kept_sprites, sprite_cpu_us, adapted, dim_curve, night_fill: frame.night_fill, ..Stats::default() };
 
         let native_size = [self.width.div_ceil(scale), self.height.div_ceil(scale)];
         self.ensure_native(native_size);
@@ -914,7 +970,6 @@ impl Renderer {
         let [cx, cy, cz] = camera.centre;
         let origin = [native_size[0] as i32 / 2 - 2 * (cx - cy) - 2, native_size[1] as i32 / 2 - (cx + cy - 2 * cz) - 2];
         let encode_srgb = !self.out_format.has_srgb_suffix();
-        let look = look::look(&self.sky, camera.centre, frame.floor_z, exposure);
         // The depth key (x + y + z of a sprite's nearest cell) spans the
         // dense cells and any blocks: a whole box gives 0 … nx + ny + nz.
         let (depth_off, depth_div) = {
@@ -1169,7 +1224,11 @@ impl Renderer {
     /// Exposure: a high percentile of the lit surfaces, never below the gain
     /// cap, held higher at night (`night_hold`), then eased toward over about
     /// a second of simulated time and limited in speed, like an eye.
-    fn choose_exposure(&mut self, frame: &Frame, tick: u64, kept: bool) -> (f32, f32) {
+    ///
+    /// With night adaptation ([`Exposure::adapt`]), also the light on the
+    /// scene's middle surface, eased like the exposure: how it shows is the
+    /// light pass's (look.rs).
+    fn choose_exposure(&mut self, frame: &Frame, tick: u64, kept: bool) -> (f32, f32, Option<f32>) {
         let e = self.exposure;
         // With kept blocks, their (sorted) light counts too: the same
         // percentiles as over all of it, without walking it each frame.
@@ -1184,26 +1243,39 @@ impl Renderer {
         // A sky of 200 W/m² or more is full day.
         let day_now = e.sky_w_m2.map_or(guess, |sky| (sky / 200.0).clamp(0.0, 1.0));
         let hold = e.night_hold + (1.0 - e.night_hold) * day_now;
-        let target = (key * hold).max(e.min_w_m2);
+        // (An eye adapting to the night goes on down to the dimmest light
+        // that counts as lit: the sim's moonlit ground is about that.)
+        let target = (key * hold).max(if e.adapt { e.min_w_m2.min(ADAPT_MIN_W_M2) } else { e.min_w_m2 });
+        let dt = tick.saturating_sub(self.last_tick).max(1) as f32 * TICK_SECONDS;
+        let k = 1.0 - (-dt / e.adapt_seconds.max(1e-3)).exp();
+        // Ease in log space, and never faster than `max_rate`.
+        let limit = e.max_rate.powf(dt);
+        let ease = |last: f32, target: f32| last * (target / last).powf(k).clamp(1.0 / limit, limit);
         let (exposure, day) = match self.current_exposure {
             None => (target, day_now),
-            Some(last) => {
-                let dt = tick.saturating_sub(self.last_tick).max(1) as f32 * TICK_SECONDS;
-                let k = 1.0 - (-dt / e.adapt_seconds.max(1e-3)).exp();
-                // Ease in log space, and never faster than `max_rate`.
-                let limit = e.max_rate.powf(dt);
-                let step = (target / last).powf(k).clamp(1.0 / limit, limit);
-                (last * step, self.current_day + (day_now - self.current_day) * k)
-            }
+            Some(last) => (ease(last, target), self.current_day + (day_now - self.current_day) * k),
         };
         self.current_exposure = Some(exposure);
         self.current_day = day;
         self.last_tick = tick;
-        (e.fixed.unwrap_or(exposure), day)
+        let exposure = e.fixed.unwrap_or(exposure);
+        let mut adapted = None;
+        if e.adapt {
+            // (The dense cells' own light; kept blocks', lit only, when
+            // there are none.)
+            let middle_now = frame.seen_middle.unwrap_or_else(|| percentile_with(&[], lit, ADAPT_PERCENTILE)).max(ADAPT_MIN_W_M2 * 1e-3);
+            let middle = self.current_middle.map_or(middle_now, |last| ease(last, middle_now));
+            self.current_middle = Some(middle);
+            adapted = Some(middle);
+        } else {
+            self.current_middle = None;
+        }
+        (exposure, day, adapted)
     }
 
     /// Walk the view and make this frame's sprites.
     fn build(&self, view: &View) -> Frame {
+        let adapt = self.exposure.adapt;
         let (nx, ny, nz) = (view.nx, view.ny, view.nz);
         let idx = |x: usize, y: usize, z: usize| (z * ny + y) * nx + x;
         // Does this neighbour block the view? Outside the box never does.
@@ -1245,6 +1317,19 @@ impl Renderer {
         let part = !view.blocks.is_empty() || view.blocks_version != 0 || view.at != [0; 3] || self.kept_blocks();
         let raw = despeckle(view, &surface_cells, raw, floor, part);
         let surface_light = smooth_colour(view, &surface_cells, raw, part);
+        // An eye adapting to the night: the moon's or the dusk sky's light
+        // reaches the sim's ground as a few packets here and there, most
+        // cells none at all; every surface open to the sky is drawn with at
+        // least a share of what that light averages (`night_fill`), in the
+        // sky's colour, never more than a small share of the exposure. What
+        // the sky can't reach (inside a hut) and a moonless night get none;
+        // the exposure and the middle go by the sim's light alone.
+        let (fill, roofs) = if adapt && (self.sky.moon_uw_m2 > 0 || self.sky.sky_w_m2 > 0) {
+            let roofs = roofs(view);
+            let cap = self.exposure.fixed.or(self.current_exposure).unwrap_or(self.exposure.min_w_m2) * ADAPT_FILL_MAX;
+            let fill = (ADAPT_FILL * look::nightness(&self.sky) * night_fill(view, &surface_cells, &surface_light, &roofs)).min(cap);
+            (SKY_BANDS.map(|b| b * fill), roofs)
+        } else { ([0.0; 3], Vec::new()) };
         let surface_glow = glow_split(view, &surface_cells);
         let gas_glow = glow_split(view, &gases);
         // Gas records only the light it caught, and thin gas catches a packet
@@ -1271,7 +1356,7 @@ impl Renderer {
         // into visible bands as fv-core's skylight is (red 15 %, green 17 %,
         // blue 23 % of it), else the scene's average light as a stand-in.
         let sky = match self.sky_light_w_m2 { Some(w) => [0.15 * w, 0.17 * w, 0.23 * w], None => mean_light };
-        let mut f = Frame { sky, mean_light, ..Frame::default() };
+        let mut f = Frame { sky, mean_light, night_fill: fill.iter().sum(), ..Frame::default() };
         f.surface_light = surface_cells.iter().copied().zip(surface_light.iter().copied()).collect();
         f.surface_light.sort_unstable_by_key(|p| p.0);
         // A whole box (no blocks, not offset): its far edges are cuts through
@@ -1405,11 +1490,15 @@ impl Renderer {
             // A glowing solid shines from its open faces (0.01 m² each).
             let faces = open.iter().filter(|o| **o).count() as f32;
             let glow = own_glow.map(|w| w / (0.01 * faces));
+            // How much of the sky this cell's open faces see, for the
+            // night fill: a top under open sky all, a side beside open sky
+            // half, anything roofed over none.
+            let sky_open = if roofs.is_empty() { 0.0 } else { sky_open(view, &roofs, [x, y, z], open) };
             let sprite = Sprite {
                 cell: [x as i32 + at[0], y as i32 + at[1], z as i32 + at[2], flags | pattern << 8],
                 albedo: [albedo[0], albedo[1], albedo[2], c.left as f32 / 255.0],
                 // (w: 1 where open water mirrors the sky, not a bank.)
-                light: [light[0], light[1], light[2], open_sky],
+                light: [light[0].max(fill[0] * sky_open), light[1].max(fill[1] * sky_open), light[2].max(fill[2] * sky_open), open_sky],
                 glow: [glow[0], glow[1], glow[2], c.glow.iter().sum()],
                 // (w: the water's reflectance when wet; on dry natural
                 // ground, its slope shading, see `relief`.)
@@ -1420,6 +1509,7 @@ impl Renderer {
             let self_lit = c.glow.iter().sum::<f32>() > SELF_LIT_W;
             if !self_lit && lsum > LIT_MIN { f.lit_light.push(lsum) }
             if !self_lit && open[2] { f.top_light.push(lsum) }
+            if adapt && !self_lit && lsum > 0.0 { f.seen_light.push(lsum) }
             if open[2] && c.kind == SOLID { let top = z as i32 + at[2] + 1; f.floor_z = Some(f.floor_z.map_or(top, |b| b.min(top))) }
             let list = if c.kind == POROUS { &mut f.tufts } else { &mut f.blocks };
             list.push(sprite);
@@ -1463,6 +1553,7 @@ impl Renderer {
         }
         // Smoke is blended, so draw it far to near (nearer = larger x + y + z).
         f.smoke.sort_by_key(|s| s.cell[0] + s.cell[1] + s.cell[2]);
+        if !f.seen_light.is_empty() { f.seen_middle = Some(percentile(&f.seen_light, ADAPT_PERCENTILE)) }
         f
     }
 }
@@ -1845,6 +1936,49 @@ fn remove_sorted(a: &[f32], gone: &[f32]) -> Vec<f32> {
 
 /// A view's coarse blocks kept on the GPU between frames ([`View::blocks_version`]).
 struct BlockCache { version: u64, foliage: u64, buf: wgpu::Buffer, solid: u32, tufts: u32, lit: Vec<f32>, top: Vec<f32> }
+
+/// The height above each column's highest solid cell (cells; x fastest):
+/// what stands at or above it is under open sky.
+fn roofs(view: &View) -> Vec<usize> {
+    let (nx, ny, nz) = (view.nx, view.ny, view.nz);
+    let mut r = vec![0; nx * ny];
+    for y in 0..ny { for x in 0..nx {
+        r[y * nx + x] = (0..nz).rev().find(|&z| view.cells[(z * ny + y) * nx + x].kind == SOLID).map_or(0, |z| z + 1);
+    }}
+    r
+}
+
+/// How much open sky the camera-side faces `open` of the cell `at` see: 1
+/// for a top under open sky, ½ for a side beside an open column, else 0.
+fn sky_open(view: &View, roofs: &[usize], at: [usize; 3], open: [bool; 3]) -> f32 {
+    let [x, y, z] = at;
+    // Past the box's edge the cell's own column stands in, so the world's
+    // cut sides (underground) see no sky.
+    let clear = |a: usize, b: usize| { let (a, b) = if a >= view.nx || b >= view.ny { (x, y) } else { (a, b) }; roofs[b * view.nx + a] <= z };
+    if open[2] && roofs[y * view.nx + x] <= z + 1 { 1.0 }
+    else if (open[0] && clear(x + 1, y)) || (open[1] && clear(x, y + 1)) { 0.5 }
+    else { 0.0 }
+}
+
+/// The light (summed bands) the open sky alone gives a top face: the mean
+/// over the tops under open sky, unlit ones counted (the sim's moonlight
+/// and dusk light come as sparse packets), in tiles of 8 × 8 columns, and
+/// the median of the tiles, so a fire's light, on a few, doesn't count.
+fn night_fill(view: &View, cells: &[usize], light: &[[f32; 3]], roofs: &[usize]) -> f32 {
+    const TILE: usize = 8;
+    let (tx, ty) = (view.nx.div_ceil(TILE), view.ny.div_ceil(TILE));
+    let mut tiles = vec![(0.0f32, 0u32); tx * ty];
+    for (&i, l) in cells.iter().zip(light) {
+        let c = &view.cells[i];
+        let (x, y, z) = (i % view.nx, i / view.nx % view.ny, i / (view.nx * view.ny));
+        if c.glow.iter().sum::<f32>() > SELF_LIT_W || roofs[y * view.nx + x] != z + 1 { continue }
+        let t = &mut tiles[(y / TILE) * tx + x / TILE];
+        t.0 += l.iter().sum::<f32>();
+        t.1 += 1;
+    }
+    let means: Vec<f32> = tiles.iter().filter(|t| t.1 >= (TILE * TILE / 4) as u32).map(|t| t.0 / t.1 as f32).collect();
+    percentile(&means, 0.5)
+}
 
 /// Clamp each listed cell's light to `SPECKLE_RATIO` × the mean of its listed
 /// neighbours, but never below `floor` (W/m²).

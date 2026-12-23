@@ -43,6 +43,9 @@ struct Look {
     // z = how much colour night vision takes out of a surface, w = the
     // moon's light (0 … 1 at full moon).
     nightp: vec4<f32>,
+    // x = the tone curve below the exposure: the renderer's own, or
+    // flatter for an eye adapted to the night (lib.rs `Exposure::adapt`).
+    adapt: vec4<f32>,
 };
 
 struct Globals {
@@ -110,7 +113,11 @@ fn shown(light: vec3<f32>) -> vec3<f32> {
     // Day and night alike: an eye adapted to firelight still sees the dim
     // ground a few metres off, compressed the way vision compresses
     // brightness (a power law, Stevens), not black.
-    let s = pow(l3 * g.inv_exposure, vec3<f32>(g.light_curve));
+    // An eye adapted to the night (when asked for) sees light below the
+    // exposure through a flatter curve, so the moonlit surroundings of a
+    // fire read; at and above the exposure nothing changes.
+    let x = l3 * g.inv_exposure;
+    let s = pow(x, select(vec3<f32>(g.light_curve), vec3<f32>(g.look.adapt.x), x < vec3<f32>(1.0)));
     let l = dot(s, LUMA);
     if l <= 0.0 { return s; }
     // Pixel art shades in steps, not smooth ramps.

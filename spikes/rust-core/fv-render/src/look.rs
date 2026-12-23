@@ -2,7 +2,9 @@
 //! of the sun and the shade, the sky behind the world, the haze and the
 //! night, for the shaders (light.wgsl). Brightness is untouched: the sim's
 //! light, through the exposure and the tone curve, as before; only its
-//! colour is graded. Nothing here writes to the simulation.
+//! colour is graded (unless the renderer is asked to adapt to the night:
+//! then the curve below the exposure flattens, see `adapted_curve`).
+//! Nothing here writes to the simulation.
 //!
 //! The colours are art-directed keyframes by the sun's height, linear
 //! between them (not physics): a warm, low sun and cool shade at dawn and
@@ -24,11 +26,14 @@ pub(crate) struct Look {
     hazep: [f32; 4],
     night: [f32; 4],
     nightp: [f32; 4],
+    adapt: [f32; 4],
 }
 
 impl Look {
     /// The sky's colour at the zenith (pre-tonemap linear).
     pub(crate) fn sky_top(&self) -> [f32; 3] { [self.sky_top[0], self.sky_top[1], self.sky_top[2]] }
+    /// The tone curve below the exposure.
+    pub(crate) fn dim_curve(&self) -> f32 { self.adapt[0] }
 }
 
 /// One keyframe: the sun's height (degrees), the sun's and the shade's
@@ -56,6 +61,12 @@ const NIGHT_BY_FIRE: u32 = 0x5a6aa8;
 const NIGHT_LOG10: f32 = -1.6;
 /// The exposure (log10 W/m²) above which the dark-adapted lift sets in.
 const LIFT_FROM_LOG10: f32 = -2.5;
+/// Night adaptation (lib.rs `Exposure::adapt`): what the scene's middle
+/// surface shows as at least, as a share of full brightness after night's
+/// dimming and lift (a moonlit scene's middle about shows so already), and
+/// the flattest the curve below the exposure may go.
+const ADAPT_KEY: f32 = 0.2;
+const ADAPT_MIN_CURVE: f32 = 0.2;
 /// Overcast: the sky's grey (zenith, horizon), and how much of the
 /// keyframes' colour is left under cloud.
 const CLOUD_TOP: u32 = 0x3a4252;
@@ -97,10 +108,20 @@ pub(crate) fn sun_elevation(sky: &Sky) -> f32 {
     (-d[2] / n).clamp(-1.0, 1.0).asin().to_degrees()
 }
 
+/// How much it is night for `sky`: no sun or skylight, 1; 20 W/m² or
+/// more, 0.
+pub(crate) fn nightness(sky: &Sky) -> f32 {
+    let daylight = (sky.sun_w_m2 + sky.sky_w_m2).max(0) as f32;
+    ((20f32.log10() - (daylight + 0.01).log10()) / 2.0).clamp(0.0, 1.0)
+}
+
 /// The look for `sky`, drawn from a camera centred on `centre` (cells),
 /// with the lowest ground seen at `floor_z` (cells; None: the centre's
-/// height), at `exposure` (W/m², summed bands, as chosen for the frame).
-pub(crate) fn look(sky: &Sky, centre: [i32; 3], floor_z: Option<i32>, exposure: f32) -> Look {
+/// height), at `exposure` (W/m², summed bands, as chosen for the frame),
+/// through the tone curve `curve`. With night adaptation, `middle` is the
+/// light (W/m²) on the scene's middle surface: below the exposure the curve
+/// flattens until that shows at least as [`ADAPT_KEY`].
+pub(crate) fn look(sky: &Sky, centre: [i32; 3], floor_z: Option<i32>, exposure: f32, curve: f32, middle: Option<f32>) -> Look {
     let elev = sun_elevation(sky);
     let i = KEYS.iter().rposition(|k| k.elev <= elev).unwrap_or(0).min(KEYS.len() - 2);
     let (a, b) = (&KEYS[i], &KEYS[i + 1]);
@@ -131,8 +152,7 @@ pub(crate) fn look(sky: &Sky, centre: [i32; 3], floor_z: Option<i32>, exposure: 
     // Night: how dark the sky is (no sun or skylight: 1; 20 W/m² or
     // more: 0) and, unless the eye has adapted to the dark already, the
     // dark-adapted lift on the dim surroundings.
-    let daylight = (sky.sun_w_m2 + sky.sky_w_m2).max(0) as f32;
-    let nightness = ((20f32.log10() - (daylight + 0.01).log10()) / 2.0).clamp(0.0, 1.0);
+    let nightness = nightness(sky);
     // (An eye adapted to moonlight, ~0.003 W/m², sees the moonlit ground
     // at full exposure already; one adapted to anything brighter, such as
     // a fire, gets the lift in full from ~0.01 W/m².)
@@ -158,7 +178,21 @@ pub(crate) fn look(sky: &Sky, centre: [i32; 3], floor_z: Option<i32>, exposure: 
         // (w: the moon's light, 0 … 1 at full moon: what a still
         // pond's sheen of the night sky goes by.)
         nightp: [nightness, lift, 0.75 - 0.075 * lift, (sky.moon_uw_m2 as f32 / 2_400.0).clamp(0.0, 1.0)],
+        adapt: [middle.map_or(curve, |l| adapted_curve(curve, l / exposure, nightness, lift)), 0.0, 0.0, 0.0],
     }
+}
+
+/// The tone curve below the exposure for a scene whose middle surface gets
+/// `ratio` × the exposure's light, `nightness` and `lift` as in `look`:
+/// `curve`, or flatter where that would show the middle, through night's
+/// dimming and lift (light.wgsl `shown`, for light deep in night vision),
+/// darker than [`ADAPT_KEY`]; by day always `curve`.
+fn adapted_curve(curve: f32, ratio: f32, nightness: f32, lift: f32) -> f32 {
+    if !(ratio > 0.0 && ratio < 1.0) || nightness <= 0.0 { return curve }
+    let night_gain = 1.0 + lift * nightness - 0.62 * nightness * (1.0 - 0.5 * lift);
+    let key = (ADAPT_KEY / night_gain).min(0.99);
+    let want = (key.ln() / ratio.ln()).clamp(ADAPT_MIN_CURVE, curve);
+    curve + (want - curve) * nightness
 }
 
 #[cfg(test)]
@@ -175,7 +209,7 @@ mod tests {
     #[test]
     fn colours_have_luminance_one() {
         for sky in [Sky::afternoon(), Sky::moon(), Sky { sun_w_m2: 200, sun_dir: [60_000, 0, -6_000], sky_w_m2: 20, ..Sky::NIGHT }] {
-            let l = look(&sky, [0; 3], None, 1.0);
+            let l = look(&sky, [0; 3], None, 1.0, 0.6, None);
             for c in [l.key, l.amb, l.night] { assert!((luma([c[0], c[1], c[2]]) - 1.0).abs() < 1e-4) }
         }
     }
