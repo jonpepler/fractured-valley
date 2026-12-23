@@ -201,6 +201,11 @@ pub struct Sandbox {
     /// The edit count the flora's columns were last fitted to.
     #[cfg(feature = "plants")]
     flora_edits: u64,
+    /// The plants' looks for drawing (`fv_plants::foliage::leafy`), made
+    /// again only when the plants grow or one is planted: a valley's list
+    /// is 100 k cells and 25 ms to make.
+    #[cfg(feature = "plants")]
+    leafy: Vec<fv_draw::Leafy>,
     /// The live soil matter last handed to rot (roots, reserves, seeds),
     /// by cell: rot leaves it alone.
     #[cfg(all(feature = "plants", feature = "rot"))]
@@ -232,7 +237,7 @@ impl Sandbox {
         #[cfg(all(target_arch = "wasm32", feature = "phase-timing"))]
         { let _ = fv_core::sim::CLOCK.set(browser_clock); }
         let seq_tick = sim.world.tick;
-        Sandbox { sim, viewer: Viewer::new(), seq: 0, seq_tick, phase_ms: [0.0; PHASES], edits: 0, valley: None, covers_sent: None, foliage_sent: None, books_cache: None, #[cfg(feature = "bodies")] bodies: None, #[cfg(feature = "bodies")] last_body: None, #[cfg(feature = "rot")] rot: None, #[cfg(feature = "plants")] flora: None, #[cfg(feature = "plants")] flora_edits: 0, #[cfg(all(feature = "plants", feature = "rot"))] live_last: Default::default() }
+        Sandbox { sim, viewer: Viewer::new(), seq: 0, seq_tick, phase_ms: [0.0; PHASES], edits: 0, valley: None, covers_sent: None, foliage_sent: None, books_cache: None, #[cfg(feature = "bodies")] bodies: None, #[cfg(feature = "bodies")] last_body: None, #[cfg(feature = "rot")] rot: None, #[cfg(feature = "plants")] flora: None, #[cfg(feature = "plants")] flora_edits: 0, #[cfg(feature = "plants")] leafy: Vec::new(), #[cfg(all(feature = "plants", feature = "rot"))] live_last: Default::default() }
     }
     pub fn sim(&self) -> &Sim { &self.sim }
     /// Rot and mould, once started (see [`Sandbox::advance_rot`]).
@@ -267,7 +272,7 @@ impl Sandbox {
         #[allow(unused_mut)]
         let mut foliage = Vec::new();
         #[cfg(feature = "plants")]
-        if let Some(f) = self.flora.as_ref() { foliage = fv_plants::foliage::leafy(f, &self.sim) }
+        { foliage = self.leafy.clone() }
         fv_draw::Living { tick: self.sim.world.tick, figures, covers, foliage, wind: fv_draw::Wind { xy: [w[0] as f32 / 1000.0, w[1] as f32 / 1000.0], gust: 0.0 }, ..Default::default() }
     }
 
@@ -483,11 +488,14 @@ impl Sandbox {
     /// the valley, not yet). Between ticks, from a click.
     #[cfg(feature = "plants")]
     pub fn plant(&mut self, x: i32, y: i32, _z: i32, kind: &str) -> u32 {
+        // Not yet in the valley: most of its bricks aren't resident, and a
+        // tree needs its soil column at 10 cm.
         if self.valley.is_some() || x < 0 || y < 0 { return 0 }
         let Some(species) = fv_plants::species::SPECIES.iter().position(|s| s.name == kind) else { return 0 };
         self.ready_flora();
         let flora = self.flora.as_mut().unwrap();
         let Some(k) = flora.plant_tree(&mut self.sim, x as usize, y as usize, species as u8) else { return 0 };
+        self.leafy = fv_plants::foliage::leafy(flora, &self.sim);
         self.edits += 1;
         k as u32 + 1
     }
@@ -498,6 +506,7 @@ impl Sandbox {
     /// wood the plants let go of starts rotting. False in the valley.
     #[cfg(feature = "plants")]
     pub fn grow_days(&mut self, days: u32) -> bool {
+        // Not yet in the valley (see `plant`).
         if self.valley.is_some() || days == 0 { return false }
         self.sim.sync();
         self.ready_flora();
@@ -512,6 +521,7 @@ impl Sandbox {
             hand_over_live(flora, r, &self.sim, &mut self.live_last);
             for at in flora.dead_wood_cells(&self.sim) { if !r.patches.contains_key(&at) { r.adopt(&self.sim, at); } }
         }
+        self.leafy = fv_plants::foliage::leafy(flora, &self.sim);
         self.edits += 1;
         true
     }
