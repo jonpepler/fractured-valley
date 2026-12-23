@@ -144,3 +144,82 @@ fn year_of_growth_over_a_hot_pocket_freezes_grass() {
 fn lit_edge_seedling_stem_goes_far_below_freezing() {
     play("scene ground 8 8 8 1\ngrow 91\ngrow 91\nplant hi30 hi1 birch\nheat lo0 hi1 0 250 5\nstep 14\n");
 }
+
+/// Engine (exchange overshoot on a tiny lit leaf; the lead groups it with
+/// 14, 15 and the hot remnants): soak seed 20 at 39f4d0f has an 83 mg
+/// lit LEAVES cell's surface at −158 °C (shrunk, store
+/// research/plants-2026-12-22/soak-repro-leaf-surface-cold); at d333b0a
+/// the same cell overshoots the other way, to 3 420 °C. Both fail the bound.
+#[test]
+fn lit_tiny_leaf_cell_overshoots() {
+    play(r#"
+fv-soak 1
+scene ground 24 32 8 706248
+plant hi0 lo1 spruce
+step 1
+step 5
+rot 7862400
+grow 91
+step 4
+plant lo22 lo0 hazel
+step 2
+heat hi34 lo28 0 500 20
+step 1
+step 20
+grow 91
+step 20
+step 2
+put hi27 lo0 1 1x3x3 solid:8 90
+step 2
+plant lo28 lo22 hazel
+step 5
+heat hi16 lo1 2 250 60
+heat hi0 hi29 0 500 1
+step 2
+step 3
+step 4
+step 2
+step 4
+wind -2633 2840
+step 1
+put hi33 lo33 -2 2x3x2 solid:3 15
+step 1
+step 3
+step 1
+step 3
+body hi12 hi0
+step 1
+step 20
+step 1
+step 5
+wind 362 -2094
+step 5
+rot 7862400
+grow 91
+step 1
+wind -1227 -644
+step 1
+body hi1 hi30
+step 1
+grow 1
+step 4
+rot 604800
+step 2
+rot 7862400
+rot 86400
+step 2
+rot 604800
+heat lo0 hi39 -1 400 5
+put lo0 hi0 0 2x2x3 solid:7 5
+step 3
+step 2
+wind -1681 -927
+step 1
+rot 31536000
+step 2
+body hi1 lo0
+step 1
+step 5
+heat hi0 hi0 0 400 20
+"#);
+}
