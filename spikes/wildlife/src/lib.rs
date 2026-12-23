@@ -7,6 +7,7 @@
 
 pub mod body;
 pub mod brain;
+pub mod coat;
 pub mod draw;
 pub mod drivers;
 pub mod measure;

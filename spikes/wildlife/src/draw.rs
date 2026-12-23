@@ -15,12 +15,13 @@
 //! ground should use the same function, so feet meet it).
 
 use crate::body::{Animal, Food, Intent};
-use crate::sim::Sim;
+use crate::coat::{coat, key};
+use crate::sim::{Sim, EPOCH};
 use crate::species::{Plan, ALL, FOX_I, HARE_I, ROE_I, TIT_I};
 use crate::units::*;
 use crate::world::{Carcass, Valley};
 use fv_draw::standin::{pose_built, Ground, QuadBuild};
-use fv_draw::{Figure, Hint, Mark, Shape};
+use fv_draw::{Figure, Hint, Shape};
 
 /// Centimetres per world cell.
 pub const CELL_CM: f32 = 10.0;
@@ -119,55 +120,6 @@ pub fn ground_cm(v: &Valley, x: f32, y: f32) -> f32 {
 /// Where a point of the valley is, in world cells, on the ground.
 pub fn at_cells(v: &Valley, x: i32, y: i32) -> [f32; 3] {
     [x as f32 / CELL_CM, y as f32 / CELL_CM, ground_cm(v, x as f32, y as f32) / CELL_CM]
-}
-
-/// Colours per [`fv_draw::Part`] (skin, cloth, hair, fur, feather, scale, horn), sRGB, for a
-/// species on a day of the year: the body's main colour and its hooves, claws, beak and legs
-/// (`horn`). Patches of other colours are [`marks`]. Slots a plan doesn't use keep
-/// `Figure::default()`'s colours.
-pub fn colours(sp: u8, doy: u32) -> [[u8; 3]; 7] {
-    let mut c = Figure::default().colours;
-    let (fur, feather, horn) = match sp {
-        // Roe: red-brown summer coat from about mid-May to September, grey-brown winter coat [U];
-        // dark hooves.
-        ROE_I => (if summer(doy) { [0x80, 0x5e, 0x44] } else { [0x8a, 0x7c, 0x6a] }, c[4], [0x2a, 0x24, 0x20]),
-        // Hare: brown, grizzled; dark claws. [U: no measured fur colour yet. Lead's ruling: change
-        // it only to a sourced value, never to make it easier to see.]
-        HARE_I => ([0x8c, 0x6a, 0x46], c[4], [0x3a, 0x30, 0x2a]),
-        // Fox: orange-red; dark claws (the black "stockings" are a mark).
-        FOX_I => ([0xc8, 0x62, 0x1e], c[4], [0x22, 0x1c, 0x1a]),
-        // Great tit: olive-green body (most of it is marked over), blue-grey legs and beak.
-        TIT_I => (c[3], [0x7a, 0x8c, 0x3c], [0x5c, 0x66, 0x74]),
-        _ => (c[3], c[4], c[6]),
-    };
-    (c[3], c[4], c[6]) = (fur, feather, horn);
-    c
-}
-
-/// The roe's summer coat: about mid-May to September [U].
-fn summer(doy: u32) -> bool { (135..275).contains(&doy) }
-
-/// Patches of other colours on a species, on a day of the year.
-pub fn marks(sp: u8, doy: u32) -> Vec<(Mark, [u8; 3])> {
-    const WHITE: [u8; 3] = [0xf2, 0xf0, 0xea];
-    const BLACK: [u8; 3] = [0x18, 0x16, 0x16];
-    match sp {
-        // Roe: the rump patch is buff and small in the summer coat and a large bright white
-        // "target" in winter (it is flared when alarmed); a black nose and muzzle.
-        ROE_I => vec![(Mark::Rump, if summer(doy) { [0xe0, 0xcc, 0xa4] } else { WHITE }), (Mark::Face, BLACK)],
-        // Hare: black ear tips (drawn as Head; fv-draw has no ear mark), white belly.
-        HARE_I => vec![(Mark::Belly, [0xee, 0xe8, 0xdc]), (Mark::TailTip, [0xf4, 0xf4, 0xf0])],
-        // Fox: white tail tip, throat and belly; black "stockings" on the legs.
-        FOX_I => vec![(Mark::TailTip, WHITE), (Mark::Throat, WHITE), (Mark::Belly, [0xec, 0xe6, 0xdc]), (Mark::Legs, [0x26, 0x1e, 0x1a])],
-        // Great tit: black cap and a black stripe down the throat and breast, white cheeks,
-        // yellow breast and belly, olive-green back, blue-grey wings.
-        TIT_I => vec![
-            (Mark::Head, [0x14, 0x14, 0x18]), (Mark::Throat, [0x14, 0x14, 0x18]), (Mark::Face, [0xf4, 0xf4, 0xf0]),
-            (Mark::Breast, [0xe4, 0xd0, 0x3c]), (Mark::Belly, [0xe8, 0xd8, 0x50]), (Mark::Back, [0x7a, 0x8c, 0x3c]),
-            (Mark::Wings, [0x6c, 0x7c, 0x92]),
-        ],
-        _ => Vec::new(),
-    }
 }
 
 /// What the measured [`BUILD`] leaves to fv-draw, as shares of its usual body of the plan (100):
@@ -289,6 +241,7 @@ pub fn animal_figure(sim: &Sim, a: &Animal) -> Figure {
     let hint = hint(a);
     let mut at = at_cells(&sim.valley, a.x, a.y);
     if hint == Hint::Fly { at[2] += fly_cm(a.id) / CELL_CM; }
+    let (colours, marks) = coat(a.sp, sim.doy(), a.age_d(sim.tick), key(a.born, a.female));
     let mut f = Figure {
         id: a.id as u64,
         plan: plan(a.sp),
@@ -297,11 +250,11 @@ pub fn animal_figure(sim: &Sim, a: &Animal) -> Figure {
         hint,
         phase: (a.phase >> 8) as u8,
         size: size_cells(a.sp, a.lean),
-        colours: colours(a.sp, sim.doy()),
+        colours,
         facing: facing_of(sim, a).unwrap_or_else(|| rest_facing(a)),
         dead: 0,
         shape: animal_shape(sim, a),
-        marks: marks(a.sp, sim.doy()),
+        marks,
         held: [None, None],
     };
     f.joints = joints(a.sp, &f, &ground_cells(&sim.valley));
@@ -314,6 +267,11 @@ pub fn carcass_figure(sim: &Sim, c: &Carcass) -> Figure {
     let age = sim.tick.saturating_sub(c.died);
     let dead = 1 + (254 * age.min(DECAY_DAYS * DAY) as u64 / (DECAY_DAYS * DAY) as u64) as u8;
     let r = (c.id.wrapping_mul(2_654_435_761) >> 16) as f32 / 65_536.0 * std::f32::consts::TAU;
+    // The coat, and a buck's antlers, it died with: by the day and its age then.
+    let (doy, age_d) = (c.died.saturating_sub(EPOCH) / DAY % YEAR_D, c.died.saturating_sub(c.born) / DAY);
+    let (colours, marks) = coat(c.species, doy, age_d, key(c.born, c.female));
+    let mut shape = shape(c.species);
+    if c.species == ROE_I && !c.female && age_d >= ALL[ROE_I as usize].mature_d { shape.antlers = roe_antlers(doy, age_d); }
     let mut f = Figure {
         id: CARCASS_ID | c.id as u64,
         plan: plan(c.species),
@@ -322,13 +280,11 @@ pub fn carcass_figure(sim: &Sim, c: &Carcass) -> Figure {
         hint: Hint::Rest,
         phase: 0,
         size: size_cells(c.species, c.body.get(Sub::Lean)),
-        colours: colours(c.species, sim.doy()),
+        colours,
         facing: [r.cos(), r.sin()],
         dead,
-        // (A carcass records its sex and birth (`Carcass::born`, `female`); its antlers and young
-        // coat are not drawn yet.)
-        shape: shape(c.species),
-        marks: marks(c.species, sim.doy()),
+        shape,
+        marks,
         held: [None, None],
     };
     f.joints = joints(c.species, &f, &ground_cells(&sim.valley));
@@ -365,6 +321,7 @@ pub fn carry_facing(sim: &Sim, prev: &[Figure], now: &mut [Figure]) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use fv_draw::Mark;
     use crate::drivers::Grazer;
 
     #[test]
@@ -394,6 +351,32 @@ mod tests {
         assert!(f[1].joints.is_empty());
         assert_eq!((species_of(&s, roe.id), species_of(&s, f[1].id)), (Some(ROE_I), Some(TIT_I)));
         assert!(f[0].shape.ears > 200);
+    }
+
+    /// A carcass keeps the coat, tail tip and antlers it died with as the year goes on, whatever its
+    /// own number: here in the middle of the roe's spring moult and the fox's, when a few days'
+    /// shift would show.
+    #[test]
+    fn a_carcass_keeps_the_coat_it_died_in() {
+        for doy in [135, 190, 262] {
+            let mut s = Sim::new(3, 10, 8);
+            s.tick = crate::sim::EPOCH + (365 + doy) * DAY;
+            // Carcasses' numbers run apart from the animals'.
+            let first = s.place(HARE_I, true, 900, 4_000, 3_000);
+            s.kill(first, crate::sim::Cause::Hunger, &mut Grazer);
+            let mut ids = vec![s.place(ROE_I, true, 30, 4_000, 3_000), s.place(ROE_I, false, 1_500, 4_200, 3_000)];
+            for k in 0..40 { ids.push(s.place(FOX_I, k % 2 == 0, 500 + 13 * k, 4_100, 3_000)); ids.push(s.place(ROE_I, k % 2 == 0, 800 + 13 * k, 4_100, 3_000)); }
+            let alive: Vec<Figure> = ids.iter().map(|&id| animal_figure(&s, &s.animals[s.index_of(id).unwrap()])).collect();
+            let from = s.valley.carcasses.len();
+            for &id in &ids { s.kill(id, crate::sim::Cause::Hunger, &mut Grazer); }
+            s.tick += 120 * DAY;
+            let dead: Vec<Figure> = s.valley.carcasses[from..].iter().map(|c| carcass_figure(&s, c)).collect();
+            assert_eq!(dead.len(), alive.len());
+            for (a, d) in alive.iter().zip(&dead) { assert_eq!((a.colours, &a.marks, a.shape), (d.colours, &d.marks, d.shape), "day {doy}") }
+            // The cases are there: foxes with and without the tip, coats at different stages.
+            let tips = alive.iter().filter(|f| f.shape.bushy_tail && f.marks.iter().any(|m| m.0 == Mark::TailTip)).count();
+            assert!((20..40).contains(&tips), "{tips}");
+        }
     }
 
     #[test]
