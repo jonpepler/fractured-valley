@@ -517,3 +517,31 @@ heat lo10 hi0 0 400 20
 heat hi1 hi20 0 400 60
 "#);
 }
+
+/// Bug 19, still open after fdc11a4 (soak seed 48): eight things built in a
+/// valley, then the wind goes to 5 m/s. The air drains far more slowly than
+/// it did, but it still goes: under 85 % of its background ~20 ticks after
+/// the change, and to 0.001 g/l by tick 140 (`--example drift`).
+#[test]
+fn builds_still_lose_air_after_the_wind_changes() {
+    play(r#"
+fv-soak 1
+scene valley 8 86189
+put lo54 lo51 0 1x1x5 solid:1 15
+put lo13 lo39 0 2x4x1 solid:1 30
+put lo44 lo36 0 3x4x1 solid:1 30
+step 7
+put lo23 lo55 0 2x5x1 solid:6 15
+step 1
+put lo69 lo40 0 1x1x3 solid:6 15
+put lo72 lo41 0 2x6x1 solid:2 15
+put lo11 lo53 0 6x5x1 solid:1 30
+put lo35 lo8 0 1x1x3 solid:1 15
+step 1
+step 20
+wind 3007 -3981
+step 62
+wind 3345 -553
+step 61
+"#);
+}
