@@ -46,7 +46,6 @@ fn gain_depends_only_on_key() {
 
 /// Every (type, tags, value) for 40 random modifier sets: about 350M oracle calls.
 #[test]
-#[ignore]
 fn gain_depends_only_on_key_exhaustive() {
     let mut r = Rng(1234);
     for _ in 0..40 {

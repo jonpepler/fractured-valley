@@ -4,13 +4,25 @@
 # runner: the slowest file alone, the next two together, and every other test file (found from
 # tests/ at run time, so a new file is picked up without editing this). A landing in mind-lab
 # counts once this workflow's run for its commit is green.
+#
+# "small minds" runs the release tests of the small mind crates beside it (thought-graph, which
+# mind-lab builds on, mind-compaction, spread-kernels, brains-appetite, brains-talk) and
+# mind-lab/gpu on Mesa's software Vulkan. spread-kernels/gpu is left out: it crashes in software
+# Vulkan (its own notes say so).
 name: mind-lab
 
 on:
   workflow_dispatch:
   push:
     branches: [main]
-    paths: ['spikes/mind-lab/**', '.github/workflows/mind-lab.yml']
+    paths:
+      - 'spikes/mind-lab/**'
+      - 'spikes/thought-graph/**'
+      - 'spikes/mind-compaction/**'
+      - 'spikes/spread-kernels/**'
+      - 'spikes/brains-appetite/**'
+      - 'spikes/brains-talk/**'
+      - '.github/workflows/mind-lab.yml'
 
 env:
   CARGO_TERM_COLOR: always
@@ -68,3 +80,45 @@ jobs:
           start=$(date +%s)
           cargo test --release --no-fail-fast "${args[@]}"
           echo "shard '${{ matrix.shard }}': $(( $(date +%s) - start )) s" | tee -a "$GITHUB_STEP_SUMMARY"
+
+  small-minds:
+    name: small minds
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: bash
+        working-directory: spikes
+    steps:
+      - uses: actions/checkout@v4
+      - name: Rust (stable)
+        run: rustup toolchain install stable --profile minimal
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            spikes/thought-graph
+            spikes/mind-compaction
+            spikes/spread-kernels
+            spikes/brains-appetite
+            spikes/brains-talk
+            spikes/mind-lab/gpu
+          shared-key: small-minds-release
+      # mind-lab/gpu skips itself without an adapter; FV_GPU_REQUIRED makes a missing one fail.
+      - name: Software Vulkan for mind-lab/gpu
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q mesa-vulkan-drivers
+          echo "VK_ICD_FILENAMES=/usr/share/vulkan/icd.d/lvp_icd.json" >> "$GITHUB_ENV"
+          echo "FV_GPU_REQUIRED=1" >> "$GITHUB_ENV"
+      - name: Tests
+        run: |
+          set -uo pipefail
+          failed=()
+          for d in thought-graph mind-compaction spread-kernels brains-appetite brains-talk mind-lab/gpu; do
+            echo "::group::$d"
+            start=$(date +%s)
+            (cd "$d" && cargo test --release --no-fail-fast) || failed+=("$d")
+            echo "::endgroup::"
+            echo "$d: $(( $(date +%s) - start )) s" | tee -a "$GITHUB_STEP_SUMMARY"
+          done
+          if [ ${#failed[@]} -gt 0 ]; then echo "failed: ${failed[*]}"; exit 1; fi
