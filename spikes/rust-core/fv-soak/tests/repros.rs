@@ -435,3 +435,11 @@ fn burning_tuft_core_freezes() {
 fn thick_landed_block_keeps_air_inside() {
     play("scene ground 16 16 16 1\nput lo6 lo6 2 3x3x3 solid:8 5\nstep 20\n");
 }
+
+/// Bug 12 again (soak CI seed 4500020 at a2891cf): ore two cells thick lands
+/// on grass and a cell in its bottom layer keeps a whole cell's air in 10 ml,
+/// though the grass right under it has room (996 ml).
+#[test]
+fn block_landed_on_grass_keeps_air_inside() {
+    play("scene ground 8 8 16 1\nput hi1 lo1 3 4x3x2 solid:9 900\nstep 15\n");
+}
