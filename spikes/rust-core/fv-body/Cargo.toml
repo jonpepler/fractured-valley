@@ -22,3 +22,5 @@ fv-render = { path = "../fv-render" }
 png = "0.17"
 # tests/die.rs: rot's flesh substance, and rot decaying a dead body.
 fv-rot = { path = "../fv-rot" }
+# tests/gpu.rs: bodies on a world whose state is kept on the GPU.
+fv-gpu = { path = "../fv-gpu" }

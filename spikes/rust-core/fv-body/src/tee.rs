@@ -81,6 +81,8 @@ pub fn henry_q(frame: i64) -> i128 {
 /// 10⁻² kcal/day per kg, intercept in 10⁻¹ kcal/day) for a woman or man of
 /// `age` years. Bands are the paper's (0–3, 3–10, 10–18, 18–30, 30–60,
 /// 60+), a birthday starting the next; the rate steps there, as published.
+/// These are the paper's kcal coefficients, a rounded conversion of its MJ
+/// ones (under 0.3 % apart); mind-lab uses the same ones.
 pub fn henry_band(woman: bool, age: u8) -> (i128, i128) {
     match (woman, age) {
         (false, 0..=2) => (6100, -337), (false, 3..=9) => (2330, 5140), (false, 10..=17) => (1840, 5810),

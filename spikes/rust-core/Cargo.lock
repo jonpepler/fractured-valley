@@ -319,6 +319,7 @@ version = "0.0.0"
 dependencies = [
  "fv-core",
  "fv-draw",
+ "fv-gpu",
  "fv-render",
  "fv-rot",
  "png",

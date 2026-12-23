@@ -92,17 +92,42 @@ pub struct Bodies {
     /// Outcomes of acts that a new act ended (`Interrupted`, and an eat's
     /// `Ate` so far), given out at the start of the next [`Bodies::step`].
     pub pending: Vec<(u64, Outcome)>,
+    /// The least id [`Bodies::place`] may give: past every id ever used, so
+    /// a dead body's is never given again.
+    pub next_id: u64,
+    /// What the dead left off the books (`die`).
+    pub died: Died,
+}
+
+/// The running total of deaths (`die`): how many, and the sum of their
+/// `die_unplaced` lines, what the bodies' books held that the world's
+/// didn't take (q, µg; either sign). Saved, so the books show where it
+/// went after a restore too.
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
+pub struct Died { pub deaths: u64, pub unplaced_q: i128, pub unplaced_mass: i128 }
+
+/// Bring the CPU's cells up to date when a GPU keeps them between ticks
+/// (`Sim::cells_hook`; nothing to do otherwise). Everything here that reads
+/// or writes cells between ticks calls it first: a stale cell read, then
+/// written back, would undo the GPU's ticks and put the books out.
+pub(crate) fn fresh_cells(sim: &mut Sim) {
+    if let Some(h) = sim.cells_hook.as_mut() { h(&mut sim.world, &mut sim.light, fv_core::sim::Need::Cells) }
 }
 
 impl Bodies {
-    pub fn add(&mut self, b: Body) { self.list.push(b); self.list.sort_by_key(|b| b.id) }
+    pub fn add(&mut self, b: Body) {
+        self.next_id = self.next_id.max(b.id.saturating_add(1));
+        self.list.push(b);
+        self.list.sort_by_key(|b| b.id);
+    }
 
     /// Place a new body of `build` (its `Build::mass`: a person 70 kg; 50 MJ
     /// of food energy in store) standing on
     /// the top of the solid under cell (x, y, z), or in the air there if
-    /// there's none (then it falls). Returns its id: one past the largest.
+    /// there's none (then it falls). Returns its id: one past the largest
+    /// ever used. (With the state kept on a GPU, `Sim::sync` first.)
     pub fn place(&mut self, x: i64, y: i64, z: i64, build: Build, w: &fv_core::world::World) -> u64 {
-        let id = self.list.iter().map(|b| b.id).max().unwrap_or(0) + 1;
+        let id = self.next_id.max(1).max(self.list.iter().map(|b| b.id + 1).max().unwrap_or(1));
         let sz = ground::support(w, x, y, z - 1, 0, z.max(0)).map(|s| s + 1).unwrap_or(z);
         let mut b = Body::new(id, build, build.mass, [x * CELL + CELL / 2, y * CELL + CELL / 2, sz * CELL], 50_000_000_000);
         if ground::solid(w, [x, y, sz - 1]) { walk::stand_feet(&mut b, w) } else { b.mode = Mode::Fall { from_z: b.pos[2] } }
@@ -126,6 +151,7 @@ impl Bodies {
     /// already holds the matter), reported by the next step.
     pub fn act(&mut self, id: u64, act: Act, sim: &mut Sim) -> Option<Outcome> {
         if let Act::WalkTo { speed, .. } = act { if speed <= 0 { return Some(Outcome::Refused) } }
+        fresh_cells(sim);
         // Four feet (and birds) don't climb, hug or carry (yet).
         let quad = |id: u64| self.list.iter().any(|b| b.id == id && b.build.plan != Plan::Biped);
         let four = |id: u64| self.list.iter().any(|b| b.id == id && b.build.quad().is_some());
@@ -243,6 +269,7 @@ impl Bodies {
     /// what each body was doing, in body order.
     pub fn step(&mut self, sim: &mut Sim) -> Vec<(u64, Outcome)> {
         let mut out = std::mem::take(&mut self.pending);
+        if !self.list.is_empty() { fresh_cells(sim) }
         let tick = sim.world.tick;
         // Each body's store after `basal`: what it falls by over the rest
         // of the tick (joint acts included) is the tick's activity A (`tee`).

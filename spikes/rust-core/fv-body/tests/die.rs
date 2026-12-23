@@ -353,3 +353,86 @@ fn a_death_round_trips_through_a_save() {
     assert_eq!((&back.list, &back.loads, &back.pending), (&bodies.list, &bodies.loads, &bodies.pending));
     assert_eq!(back.pending, vec![(1, Outcome::Interrupted)]);
 }
+
+/// The valley's own people (a woman of 51 kg, lying at rest when she dies)
+/// go the same way: all of her tissue as flesh, every book exact.
+#[test]
+fn a_villager_dies_lying_down() {
+    let mut sim = Sim::new(scene(true), Sky::NIGHT);
+    let mut bodies = Bodies::default();
+    let build = Build::villager(true, 30);
+    bodies.add(Body::new(1, build, build.mass, at(20, 12), STORE));
+    assert_eq!(bodies.act(1, Act::Posture(fv_body::wild::Posture::Lie), &mut sim), None);
+    let out = tick_on(&mut sim, &mut bodies, 120, "lying down");
+    assert!(out.contains(&(1, Outcome::Posed(fv_body::wild::Posture::Lie))), "{out:?}");
+    let given = bodies.list[0].energy();
+    let d = bodies.die(1, &mut sim, die::ALL).unwrap();
+    check(&sim, &bodies, "a villager's death");
+    flesh_ok(&sim, &d, "a villager");
+    assert_eq!((d.mass, d.flesh_mass, d.given), (51 * KG, 51 * KG, given));
+    assert!(bodies.list.is_empty() && bodies.loads.is_empty());
+    tick_on(&mut sim, &mut bodies, 60, "after a villager's death");
+}
+
+/// Shut in a stone shaft with no room for the flesh: refused, and the
+/// world, the bodies and the books are as they were.
+#[test]
+fn no_room_changes_nothing() {
+    let mut w = scene(true);
+    let stone = Cell::solid_of(STONE, 1000, 2, celsius(15), &w.subs);
+    for z in 4..20 { for y in 0..24 { for x in 0..40 { if (x, y) != (20, 12) { common::set(&mut w, x, y, z, stone) } } } }
+    bond_all(&mut w, natural_bonds);
+    let mut sim = Sim::new(w, Sky::NIGHT);
+    let mut bodies = Bodies::default();
+    bodies.add(Body::new(1, Build::PERSON, 70 * KG, at(20, 12), STORE));
+    bodies.step(&mut sim);
+    let (h, saved, books) = (sim.hash(), save::encode(&bodies), sim.books.clone());
+    assert_eq!(bodies.die(1, &mut sim, ALL), Err(Refused::NoRoom));
+    assert_eq!((sim.hash(), save::encode(&bodies)), (h, saved));
+    assert_eq!(sim.books, books);
+}
+
+/// The dead's ids aren't given again, and what their books couldn't place
+/// is kept as a running total, across a save.
+#[test]
+fn the_deaths_are_counted_and_their_ids_stay_theirs() {
+    let mut sim = Sim::new(scene(true), Sky::NIGHT);
+    let mut bodies = Bodies::default();
+    let (z, n) = (4 * S as i64, S as i64);
+    let a = bodies.place(8 * n, 12 * n, z, Build::MAN, &sim.world);
+    let b = bodies.place(30 * n, 12 * n, z, Build::HARE, &sim.world);
+    let d1 = bodies.die(b, &mut sim, ALL).unwrap();
+    let mut bodies = save::decode(&save::encode(&bodies)).unwrap();
+    let c = bodies.place(30 * n, 5 * n, z, Build::FOX, &sim.world);
+    assert!(c > b && b > a, "{a} {b} {c}");
+    let d2 = bodies.die(c, &mut sim, ALL).unwrap();
+    assert_eq!(bodies.died, Died { deaths: 2, unplaced_q: d1.die_unplaced_q + d2.die_unplaced_q, unplaced_mass: (d1.die_unplaced_mass + d2.die_unplaced_mass) as i128 });
+    let d3 = bodies.die(a, &mut sim, ALL).unwrap();
+    assert_eq!(bodies.died.deaths, 3);
+    assert_eq!(bodies.place(8 * n, 5 * n, z, Build::MAN, &sim.world), c + 1, "no one is left, and still a new id");
+    let _ = d3;
+    check(&sim, &bodies, "three deaths");
+}
+
+/// Flesh is laid clear of all of a deer standing by, legs, trunk and head.
+#[test]
+fn flesh_is_laid_clear_of_a_deer_standing_by() {
+    let mut sim = Sim::new(scene(true), Sky::NIGHT);
+    let mut bodies = Bodies::default();
+    bodies.add(Body::new(1, Build::PERSON, 70 * KG, at(20, 12), STORE));
+    bodies.add(Body::new(2, Build::DEER, Build::DEER.mass, at(26, 12), STORE));
+    sim.step(); bodies.step(&mut sim);
+    let deer = bodies.list[1].clone();
+    let space = die::space_of(&deer);
+    // The space holds the drawn deer: every joint of its figure is in it.
+    let fig = &bodies.figures(Some(&sim.world), 0, 0.0)[1];
+    for j in fig.joints.iter().take(fig.plan.joints()) {
+        let c = [j[0].floor() as i64, j[1].floor() as i64, j[2].floor() as i64];
+        let near = space.iter().any(|s| (0..3).all(|k| (s[k] - c[k]).abs() <= S as i64));
+        assert!(near, "joint {j:?} outside the deer's space");
+    }
+    let d = bodies.die(1, &mut sim, ALL).unwrap();
+    for c in d.flesh.iter().chain(&d.dropped) { assert!(!space.contains(c), "flesh at {c:?} in the deer") }
+    flesh_ok(&sim, &d, "beside a deer");
+    tick_on(&mut sim, &mut bodies, 40, "beside a deer");
+}

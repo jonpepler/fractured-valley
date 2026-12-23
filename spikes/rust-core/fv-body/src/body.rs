@@ -171,8 +171,10 @@ impl Build {
 
     /// An adult of the valley: [`Build::WOMAN`] or [`Build::MAN`], `age`
     /// in years (it picks the basal-rate band only). Children have no build
-    /// yet: under 18, this is an adult's body.
+    /// yet, and an adult's mass at a child's rate would be a third too much:
+    /// an age under 18 is taken as 18.
     pub const fn villager(woman: bool, age: u8) -> Build {
+        let age = if age < 18 { 18 } else { age };
         if woman { Build { who: Who::Woman { age }, ..Build::WOMAN } } else { Build { who: Who::Man { age }, ..Build::MAN } }
     }
 
@@ -270,6 +272,7 @@ impl Build {
 /// `-- hash`) stay comparable. (Since `height` and the steps became µm,
 /// units audit A5, they print in µm: the hash changed once then, the
 /// state did not; printed in cells it was the same to the bit.)
+///
 /// A person with a sex and age prints `mass` and `who` too.
 impl std::fmt::Debug for Build {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {

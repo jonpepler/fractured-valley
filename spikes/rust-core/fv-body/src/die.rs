@@ -36,7 +36,9 @@
 //! ([`lying_size`]), centred on its soles' column, filled one layer at a
 //! time (nearest the middle first) up to its lying thickness; if the
 //! footprint has no room left (walls, a ledge, water, a piece, another
-//! body's column) it grows. The ground is the first solid under the soles,
+//! body, all of the space it takes up: [`space_of`]) it grows. Nothing goes
+//! on a cell too light to bear it (under a fifth full, as `ground::solid`
+//! has it). The ground is the first solid under the soles,
 //! so a body that dies falling, climbing or carried comes to lie on the
 //! ground below. Only resident cells of the fine grid take flesh (not a
 //! coarse brick's: the levels refuse a `Put` there). The cells are planned
@@ -69,7 +71,9 @@
 //!   the tissue not written. Never hidden, never put into cells as heat.
 //!
 //! `handed + die_unplaced` is everything the body held (`Death::given`),
-//! so its books close exactly when it is removed.
+//! so its books close exactly when it is removed. The running total of
+//! every death's `die_unplaced` stays in the bodies' state, and its saves
+//! ([`Bodies::died`]).
 //!
 //! Before booking out: a body above its ground (falling, climbing,
 //! carried) falls the rest of the way (gravity's work on it booked on the
@@ -167,6 +171,41 @@ pub fn lying_size(b: &Build) -> [i64; 3] {
         Plan::Quadruped(q) => [2 * q.body, 4 * q.half_width, b.leg / 3],
         Plan::Bird(w) => [w.length, w.length / 3, w.length / 3],
     }
+}
+
+/// The cells a living body takes up, for laying flesh clear of it: those
+/// whose centre is within half a cell of a box along its heading, on its
+/// soles' point. A person standing (or on a wall) 0.4 m each way and its
+/// height; sitting, kneeling or lying, the stretch of the posture (`rest`)
+/// or, fallen, its length each way; a quadruped or a bird its
+/// [`lying_size`] and its height. With the cells its feet are in.
+pub fn space_of(b: &Body) -> BTreeSet<[i64; 3]> {
+    let size = lying_size(&b.build);
+    let h = b.build.height;
+    let (from, to, high) = match &b.mode {
+        _ if b.build.plan != Plan::Biped => (-size[0] / 2, size[0] / 2, h),
+        Mode::Lie { .. } => (-h, h, h),
+        Mode::Rest(r) => match r.posture.reach() {
+            Some((a, z)) => (b.build.scaled(a).min(-200_000), b.build.scaled(z).max(200_000), h),
+            None => (-200_000, 200_000, h),
+        },
+        _ => (-200_000, 200_000, h),
+    };
+    let (half, wide) = (CELL / 2, size[1] / 2);
+    let (fx, fy) = (b.facing[0] as i128, b.facing[1] as i128);
+    let r = cells_ceil(from.abs().max(to.abs()).max(wide)) + 1;
+    let c = cell_of(b.pos);
+    let mut out = BTreeSet::new();
+    for dy in -r..=r { for dx in -r..=r {
+        let x = ((c[0] + dx) * CELL + half - b.pos[0]) as i128;
+        let y = ((c[1] + dy) * CELL + half - b.pos[1]) as i128;
+        let along = ((x * fx + y * fy) / 1000) as i64;
+        let across = ((y * fx - x * fy) / 1000) as i64;
+        if along < from - half || along > to + half || across.abs() > wide + half { continue }
+        for z in c[2]..c[2] + cells_ceil(high) { out.insert([c[0] + dx, c[1] + dy, z]); }
+    } }
+    for p in b.plants() { out.insert([p.cell[0], p.cell[1], p.cell[2] + 1]); }
+    out
 }
 
 /// The wet mass of one full flesh cell, µg.
@@ -290,14 +329,21 @@ impl Fill {
 
     /// The next cell, in fill order (module docs), or `None`: no room.
     /// Each try either places a cell or retires a column, so it ends.
-    fn next(&mut self, sim: &Sim) -> Option<[i64; 3]> {
+    /// `bears`: whether what goes there is enough to rest on; if not,
+    /// nothing goes on it.
+    fn next(&mut self, sim: &Sim, bears: bool) -> Option<[i64; 3]> {
         loop {
             while self.next < self.fp {
                 let k = self.next;
                 self.next += 1;
                 if self.dead[k] || self.count[k] != self.pass { continue }
                 match self.rest(sim, k) {
-                    Some(c) => { self.count[k] += 1; self.top[k] = c[2]; self.taken.insert(c); return Some(c) }
+                    Some(c) => {
+                        self.count[k] += 1;
+                        self.top[k] = c[2];
+                        if bears { self.taken.insert(c); } else { self.blocked.insert(c); self.dead[k] = true }
+                        return Some(c);
+                    }
                     None => self.dead[k] = true,
                 }
             }
@@ -326,6 +372,7 @@ impl Bodies {
     pub fn die(&mut self, id: u64, sim: &mut Sim, flesh: u8) -> Result<Death, Refused> {
         let i = self.list.iter().position(|b| b.id == id).ok_or(Refused::NoBody)?;
         let fid = sim.world.subs.iter().position(|s| s.name == FLESH_NAME).ok_or(Refused::NoFlesh)? as u8;
+        crate::fresh_cells(sim);
         let subs = sim.world.subs.clone();
         let b = &self.list[i];
         let mouth = b.mouth();
@@ -357,12 +404,8 @@ impl Bodies {
         } }
         cols.sort();
         let cols: Vec<[i64; 2]> = cols.into_iter().map(|c| c.1).collect();
-        // Other bodies' columns: no cell goes where one stands.
-        let mut blocked = BTreeSet::new();
-        for o in self.list.iter().filter(|o| o.id != id) {
-            let c = o.feet_cell();
-            for z in c[2]..c[2] + o.build.rows() { blocked.insert([c[0], c[1], z]); }
-        }
+        // Other bodies' space: no cell goes into one.
+        let blocked: BTreeSet<[i64; 3]> = self.list.iter().filter(|o| o.id != id).flat_map(space_of).collect();
         let fp0 = ((n as i64 + thick - 1) / thick).max(1) as usize;
         let mut plan = Fill {
             ground: g, count: vec![0; cols.len()], top: vec![0; cols.len()], dead: vec![false; cols.len()],
@@ -370,8 +413,13 @@ impl Bodies {
             cols, taken: BTreeSet::new(), blocked,
             pieces: (!sim.bodies.pieces.is_empty()).then(|| sim.bodies.occupied(&sim.world)), pass: 0, next: 0,
         };
+        // Whether each cell to come can be rested on, in the order written.
+        let bears = |s: u8, solid: i64| solid * 5 >= subs[s as usize].full_mass.0;
+        let mut order = vec![true; whole as usize];
+        if part > 0 { order.push(bears(fid, flesh_cell(fid, part, BODY_T, &subs).solid_mass().0)) }
+        order.extend(held.iter().map(|h| bears(h.substance, h.solid.iter().sum())));
         let mut cells = Vec::with_capacity(n);
-        for _ in 0..n { cells.push(plan.next(sim).ok_or(Refused::NoRoom)?) }
+        for b in order { cells.push(plan.next(sim, b).ok_or(Refused::NoRoom)?) }
 
         // The joint act ends: the partner is let go.
         let mut b = self.list.remove(i);
@@ -457,6 +505,9 @@ impl Bodies {
         b.given += d.die_unplaced_q;
         b.given_mass += d.die_unplaced_mass;
         debug_assert_eq!(b.gap(), (0, 0), "a dead body's books close");
+        self.died.deaths += 1;
+        self.died.unplaced_q += d.die_unplaced_q;
+        self.died.unplaced_mass += d.die_unplaced_mass as i128;
         self.loads = crate::loads(&self.list);
         Ok(d)
     }

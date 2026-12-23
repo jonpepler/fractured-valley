@@ -6,7 +6,8 @@
 //! back the same state to the bit, so a run restored from a checkpoint
 //! steps exactly as the original would have.
 //!
-//! ## Layout (version 8: v7 with `who` in a build, after its mass: whose
+//! ## Layout (version 9: v8 with the next id and the deaths' total at the
+//! end. Version 8 was v7 with `who` in a build, after its mass: whose
 //! basal rate a person pays (tag 0–2, then an age in years for 1 and 2).
 //! Version 7 was v6 with a person's postures (WO24, `rest`):
 //! posture tags 5–8 (stoop, kneel, sit, lie) and mode tag 11,
@@ -21,10 +22,11 @@
 //! 2 was v1 plus a build's mass and plan, and a body's fore feet and gait)
 //!
 //! ```text
-//! "FVB8"                       magic: "FVB" + version byte b'8'
+//! "FVB9"                       magic: "FVB" + version byte b'9'
 //! u32 n, then n × Body          in list order
 //! u32 m, then m × ([i64;3] cell, i64 µN)   Bodies::loads, as is
 //! u32 k, then k × (u64 id, Outcome)        Bodies::pending, in order
+//! u64 next id, u64 deaths, i128 q, i128 µg  Bodies::next_id, Bodies::died
 //! ```
 //!
 //! A body is its fields in declaration order (see [`put_body`]). Integers
@@ -47,11 +49,12 @@ use crate::wild::{Posing, Posture, Pouncing, Stage as PStage};
 use crate::Bodies;
 
 /// The format's magic: "FVB" and the version.
-pub const MAGIC: &[u8; 4] = b"FVB8";
+pub const MAGIC: &[u8; 4] = b"FVB9";
 
 /// Every body and the loads, as bytes.
 pub fn encode(b: &Bodies) -> Vec<u8> {
-    let Bodies { list, loads, pending } = b;
+    let Bodies { list, loads, pending, next_id, died } = b;
+    let crate::Died { deaths, unplaced_q, unplaced_mass } = died;
     let mut w = W(Vec::with_capacity(16 + list.len() * 400));
     w.0.extend_from_slice(MAGIC);
     w.len(list.len());
@@ -60,6 +63,9 @@ pub fn encode(b: &Bodies) -> Vec<u8> {
     for (c, f) in loads { w.i64s(c); w.i64(*f) }
     w.len(pending.len());
     for (id, o) in pending { w.u64(*id); put_outcome(&mut w, o) }
+    w.u64(*next_id);
+    w.u64(*deaths);
+    for v in [unplaced_q, unplaced_mass] { w.i128(*v) }
     w.0
 }
 
@@ -79,8 +85,10 @@ pub fn decode(bytes: &[u8]) -> Result<Bodies, String> {
     let k = r.len()?;
     let mut pending = Vec::with_capacity(k.min(1 << 16));
     for _ in 0..k { pending.push((r.u64()?, get_outcome(&mut r)?)) }
+    let next_id = r.u64()?;
+    let died = crate::Died { deaths: r.u64()?, unplaced_q: r.i128()?, unplaced_mass: r.i128()? };
     if r.at != bytes.len() { return Err(format!("fv-body save: {} trailing bytes", bytes.len() - r.at)) }
-    Ok(Bodies { list, loads, pending })
+    Ok(Bodies { list, loads, pending, next_id, died })
 }
 
 // ── Writing ───────────────────────────────────────────────────────────────

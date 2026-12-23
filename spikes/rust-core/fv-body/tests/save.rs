@@ -340,7 +340,7 @@ fn bad_input_is_refused() {
     bs.list[0].active_sum = 0x0123_4567_89ab_cdef_0123;
     bs.list[1].asleep = true;
     let bytes = encode(&bs);
-    assert_eq!(&bytes[..4], b"FVB8");
+    assert_eq!(&bytes[..4], b"FVB9");
     // Every truncation.
     for n in 0..bytes.len() { assert!(decode(&bytes[..n]).is_err(), "{n} bytes") }
     // A trailing byte.
@@ -349,7 +349,7 @@ fn bad_input_is_refused() {
     assert!(decode(&long).unwrap_err().contains("trailing"));
     // A future version, and not a save at all.
     let mut v2 = bytes.clone();
-    v2[3] = b'9';
+    v2[3] = b':';
     assert!(decode(&v2).unwrap_err().contains("unknown version"));
     assert!(decode(b"FVR8....").is_err());
     // Every single byte flipped: refused or decoded, never a panic; and a
@@ -373,6 +373,12 @@ fn bad_input_is_refused() {
     one.add(b);
     let mut x = encode(&one);
     assert_eq!(x[mode_at], 7, "the take's mode tag");
+    // Who a person is: three tags (0 to 2), no fourth.
+    let mut y = x.clone();
+    let who_at = 4 + 4 + 8 + 6 * 8;
+    assert_eq!(y[who_at], 0, "the reference person's tag");
+    y[who_at] = 3;
+    assert!(decode(&y).unwrap_err().contains("bad who tag"));
     let hand_at = mode_at + 1 + 3 * 8;
     assert_eq!(x[hand_at], 1, "the taking hand");
     x[hand_at] = 2;
