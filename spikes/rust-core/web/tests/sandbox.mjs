@@ -110,15 +110,6 @@ try {
     const t0 = s.tick
     s = await until('person walking', s => s.tick >= t0 + 40, 60_000)
     check(await page.evaluate(() => window.sandbox.figures) === 1, 'person: still drawn after 40 ticks of walking')
-    // And dies (when this build has rot too): no longer drawn standing, and
-    // their body lies as flesh for rot; the gaps below still have to be 0.
-    if (await page.locator('#dies').isVisible()) {
-      const alive = s.edits
-      await page.click('#dies')
-      s = await until('person died', s => s.edits > alive, 20_000)
-      const gone = await page.waitForFunction(() => (window.sandbox.figures ?? 0) === 0, null, { timeout: 20_000 }).then(() => true, () => false)
-      check(s.edits > alive && gone, `person: died and lies as flesh (${await page.evaluate(() => window.sandbox.figures ?? 0)} figures standing)`)
-    }
     await page.click('button[data-tool="place"]')
   }
 
@@ -130,6 +121,18 @@ try {
     s = await until('tree planted', s => s.edits > planted, 20_000)
     check(s.edits > planted, 'plant: a seedling from a click')
     await page.click('button[data-tool="place"]')
+  }
+
+  // The person dies (when this build has people and rot): no longer drawn
+  // standing, and their body lies as flesh for rot; the gaps below still
+  // have to be 0. After the planting: a body now lies full length (WO24)
+  // and can cover the grass the tree's click aims at.
+  if (await page.locator('#dies').isVisible()) {
+    const alive = s.edits
+    await page.click('#dies')
+    s = await until('person died', s => s.edits > alive, 20_000)
+    const gone = await page.waitForFunction(() => (window.sandbox.figures ?? 0) === 0, null, { timeout: 20_000 }).then(() => true, () => false)
+    check(s.edits > alive && gone, `person: died and lies as flesh (${await page.evaluate(() => window.sandbox.figures ?? 0)} figures standing)`)
   }
 
   // Skip a season (when this build has rot or growth): the soil and litter
