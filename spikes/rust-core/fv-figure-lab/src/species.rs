@@ -71,8 +71,8 @@ pub fn kind(name: &str, old: bool) -> Kind {
         "hare" => Kind {
             name: "Brown hare", plan: Plan::Quadruped, size: 5.8,
             shape: Shape { legs: 100, neck: 70, tail: 50, ears: 230, antlers: 0, girth: 100, bushy_tail: false },
-            colours: [[0; 3], [0; 3], [0; 3], [0x9e, 0x84, 0x64], [0; 3], [0; 3], [0x3a, 0x30, 0x2a]],
-            marks: vec![(Mark::Belly, rgb(0xeee8dc)), (Mark::TailTip, rgb(0xf4f4f0))],
+            colours: [[0; 3], [0; 3], [0; 3], [0x7e, 0x6b, 0x61], [0; 3], [0; 3], [0x3a, 0x30, 0x2a]],
+            marks: vec![(Mark::Belly, rgb(0xe0dfdb)), (Mark::Rump, rgb(0x8f8277)), (Mark::TailTip, rgb(0x181616)), (Mark::EarTips, rgb(0x181616))],
             build: Some(QuadBuild { shoulder_z: 1.95, hip_z: 2.35, half: 1.35, fore: [0.6, 0.75, 0.45], hind: [0.95, 1.15, 1.2], top_drop: 0.3, top_side: 0.32, neck: 2.2, neck_fwd: 2.4, neck_up: 0.9, head: 1.0, tail: 0.55, lie_z: 0.65 }),
             radii: Some(quad_radii([(0.78, 0.72), (0.72, 0.62)], [(0.48, 0.38), (0.36, 0.4)], (0.4, 0.24), [(0.32, 0.32), (0.32, 0.26)],
                 [(0.17, 0.12), (0.1, 0.08), (0.08, 0.07)], [(0.4, 0.2), (0.16, 0.1), (0.1, 0.08)])),

@@ -681,6 +681,11 @@ fn quad_pose(at: V3, heading: f32, l: f32, hint: Hint, phase: f32, shape: &Shape
     let g = gait_params(Plan::Quadruped, l, hint, shape);
     let (kl, kn, kt) = (shape.legs.max(20) as f32 / 100.0, shape.neck.max(20) as f32 / 100.0, shape.tail as f32 / 100.0);
     let crouch = crouch(shape);
+    // A measured hare: as fv-draw poses it for the game.
+    if let (true, Some(b)) = (crouch >= 0.5, build()) {
+        let b = fv_draw::standin::QuadBuild { shoulder_z: b.shoulder_z, hip_z: b.hip_z, half: b.half, fore: b.fore, hind: b.hind, top_drop: b.top_drop, top_side: b.top_side, neck: b.neck, head: b.head, neck_fwd: b.neck_fwd, neck_up: b.neck_up, tail: b.tail, lie_z: b.lie_z };
+        return fv_draw::standin::pose_built(Plan::Quadruped, at, heading, l, hint, phase, shape, &b, ground);
+    }
     if crouch >= 0.5 && matches!(hint, Hint::Stand | Hint::Graze | Hint::Rest | Hint::Alert | Hint::Eat) {
         return crouched_pose(at, heading, l, hint, phase, shape, ground);
     }

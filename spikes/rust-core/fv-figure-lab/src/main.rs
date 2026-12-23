@@ -19,6 +19,9 @@
 //! only to settle its light.
 
 mod measure;
+mod coats;
+mod zoom;
+mod flight;
 mod scene;
 
 use fv_figure_lab::pose;
@@ -391,7 +394,7 @@ pub(crate) const LOOKS: &[(Look, &str)] = &[(Look::PixelBare, "B2 no outline, li
 /// What every frame says it shows (the owner's rule: say on screen what is
 /// simulated, what is scripted, what is composited).
 pub(crate) const CAPTION_REEL: [&str; 2] = [
-    "SHOWN: scripted poses for a style test, NOT simulated. Gaits: fv-draw stand-in; fall, eat, climb: poses made in this lab.",
+    "SHOWN: scripted poses for a style test, NOT simulated. Gaits: fv-draw's poses; fall, eat, climb: poses made in this lab.",
     "Ground: a still fv-core world drawn by the renderer. Each look rendered separately, panels tiled side by side; text overlaid.",
 ];
 pub(crate) const CAPTION_STILL: [&str; 2] = [
@@ -466,6 +469,18 @@ pub(crate) fn write_png(path: &str, w: u32, h: u32, px: &[u8]) {
 
 fn main() {
     let args: Vec<String> = std::env::args().collect();
+    if args.len() >= 2 && args[1] == "flight" {
+        let get = |k: &str, d: &str| args.iter().position(|a| a == k).map_or(d.to_string(), |i| args[i + 1].clone());
+        return flight::run(&get("--out", "."), get("--slow", "1").parse().unwrap());
+    }
+    if args.len() >= 3 && args[1] == "zoom" {
+        if args[2] == "legs" { return zoom::legs(&args[4]) }
+        if args[2] == "tit" { return zoom::tit(&args[4]) }
+        return zoom::run(&args[2], &args.iter().position(|a| a == "--out").map_or(".".to_string(), |i| args[i + 1].clone()));
+    }
+    if args.len() >= 3 && args[1] == "coats" {
+        return coats::run(&args[2], &args.iter().position(|a| a == "--out").map_or(".".to_string(), |i| args[i + 1].clone()));
+    }
     if args.len() >= 2 && args[1] == "scene" {
         let get = |k: &str, d: &str| args.iter().position(|a| a == k).map_or(d.to_string(), |i| args[i + 1].clone());
         return scene::run(&get("--out", "."), &get("--sky", "clear"), get("--scale", "4").parse().unwrap());
@@ -521,9 +536,18 @@ fn main() {
     let rows = looks.len().div_ceil(cols) as u32;
     let (lw, lh) = (pw * zoom, ph * zoom);
     let (strip, title) = (20, 30);
-    // Wide enough for the caption's lines (8 px a character).
-    let w = (lw * cols as u32).max(1010).next_multiple_of(2);
-    let h = (title + rows * (lh + strip) + CAPTION_H).next_multiple_of(2);
+    // The picture is as wide as its panels; the caption wraps to fit.
+    let w = (lw * cols as u32).max(480).next_multiple_of(2);
+    let said = if looks.len() > 1 { CAPTION_REEL.join(" ") } else { CAPTION_REEL.join(" ").replace("Each look rendered separately, panels tiled side by side; text", "Text") };
+    let mut lines = vec![String::new()];
+    for word in said.split(' ') {
+        if lines.last().unwrap().len() + 1 + word.len() > (w as usize - 12) / 8 { lines.push(String::new()) }
+        let l = lines.last_mut().unwrap();
+        if !l.is_empty() { l.push(' ') }
+        l.push_str(word);
+    }
+    let foot = 12 * lines.len() as u32 + 8;
+    let h = (title + rows * (lh + strip) + foot).next_multiple_of(2);
     let mut renderer = Renderer::new_headless(pw, ph).expect("GPU");
     renderer.set_sky(&sim.sky);
     renderer.exposure.sky_w_m2 = Some((sim.sky.sun_w_m2 + sim.sky.sky_w_m2) as f32);
@@ -612,7 +636,7 @@ fn main() {
                 if q + 1 == looks.len() { sheet_rows += 1 }
             }
         }
-        caption(&mut img, w, h, &CAPTION_REEL);
+        for (i, l) in lines.iter().enumerate() { text(&mut img, w, 6, h - foot + 5 + 12 * i as u32, l, 1, [0xf0, 0xd0, 0x80]) }
         ff.stdin.as_mut().unwrap().write_all(&img).expect("ffmpeg write");
     }
     drop(ff.stdin.take());

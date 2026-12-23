@@ -25,5 +25,9 @@ description = "WO30 lab: animation reels of people and animals drawn in several 
 fv-core = { path = "../fv-core" }
 fv-draw = { path = "../fv-draw" }
 fv-render = { path = "../fv-render" }
+# WO24's simulated bodies: the great tit's flight in `flight`.
+fv-body = { path = "../fv-body" }
+# WO26's wildlife: the coats, sizes and shapes the `coats` sheets draw.
+fv-wildlife = { path = "../../wildlife" }
 png = "0.17"
 font8x8 = { version = "0.3", default-features = false }

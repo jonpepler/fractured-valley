@@ -305,6 +305,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "fv-body"
+version = "0.0.0"
+dependencies = [
+ "fv-core",
+ "fv-draw",
+]
+
+[[package]]
 name = "fv-core"
 version = "0.0.0"
 dependencies = [
@@ -326,11 +334,17 @@ name = "fv-figure-lab"
 version = "0.0.0"
 dependencies = [
  "font8x8",
+ "fv-body",
  "fv-core",
  "fv-draw",
  "fv-render",
+ "fv-wildlife",
  "png",
 ]
+
+[[package]]
+name = "fv-mind-lab"
+version = "0.0.0"
 
 [[package]]
 name = "fv-render"
@@ -342,6 +356,14 @@ dependencies = [
  "fv-draw",
  "pollster",
  "wgpu",
+]
+
+[[package]]
+name = "fv-wildlife"
+version = "0.0.0"
+dependencies = [
+ "fv-draw",
+ "fv-mind-lab",
 ]
 
 [[package]]

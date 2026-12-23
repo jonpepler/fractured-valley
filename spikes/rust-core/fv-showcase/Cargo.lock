@@ -334,9 +334,11 @@ name = "fv-figure-lab"
 version = "0.0.0"
 dependencies = [
  "font8x8",
+ "fv-body",
  "fv-core",
  "fv-draw",
  "fv-render",
+ "fv-wildlife",
  "png",
 ]
 
