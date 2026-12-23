@@ -31,6 +31,9 @@ pub fn intercept_permille(c: &fv_core::cell::Cell, subs: &[Substance]) -> i64 {
     (absorb_table()[i] as u128 * 1_000 / Fraction::ONE.0 as u128) as i64
 }
 
+/// Engine ticks in a sim-hour (`fv_core::world::TICK`).
+const TICKS_PER_HOUR: u64 = (3_600_000 / fv_core::world::TICK.0) as u64;
+
 /// Tallies for comparison with the growth clock.
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
 pub struct LiveTally {
@@ -66,7 +69,15 @@ pub fn pulse(sim: &mut Sim, columns: &mut [Column], every: u64, tally: &mut Live
         let mc = (cell.gas_temperature().0 - 273_150) as i64;
         let ft = grass::f_temp(mc);
         let shoot = cell.solid_mass().0;
-        let live = col.live.min(shoot).max(0);
+        let mut live = col.live.min(shoot).max(0);
+        // Live tissue dying into standing dead (leaf turnover, cold,
+        // drought), as on the growth clock, booked once a sim-hour; turnover
+        // capped by the hour's new shoot growth at this pulse's light.
+        if sim.world.tick % TICKS_PER_HOUR < every {
+            let avail = grass::available_water(&sim.world, col, grass::ROOT_CELLS);
+            let pot_day = ((absorbed_uj / 1_000_000) as i64 * grass::LUE_X10 / 10 * ft / 1_000 * live / shoot.max(1) * (TICKS_PER_HOUR * 24 / every) as i64).min(avail.max(0) / grass::TRANSPIRATION_RATIO);
+            live -= grass::dying(live, mc, None, avail <= 0, 1, (pot_day - pot_day * grass::ROOT_PERMILLE / 1_000) * live.min(full) / full.max(1)) / 24;
+        }
         // Wilting: stomata close as the live tissue's water falls below half
         // of what it holds when turgid; growth scales down to nothing.
         let turgid = grass::water_for(shoot, live).max(1);

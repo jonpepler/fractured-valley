@@ -38,6 +38,62 @@ pub const DEAD_MOISTURE: i64 = 150;
 pub const SOIL_EVAP_UM: i64 = 700;
 /// Standing dead grass falling to the soil as thatch, per 100 000 a day.
 pub const THATCH_FALL_PER_100K: i64 = 1_500;
+/// Standing dead grass falling to the soil in warm weather (10 °C and up),
+/// per 100 000 a day: dead blades break and fall within weeks in summer
+/// (residence ~20 days), slowly in winter ([`THATCH_FALL_PER_100K`]).
+pub const THATCH_FALL_WARM_PER_100K: i64 = 5_000;
+/// Live leaf tissue dying in the growing season, per 100 000 a day: grass
+/// leaves live ~60 days (leaf lifespan 500–1 000 °C·d; Lemaire & Chapman
+/// 1996), so a summer sward carries ~20–30 % standing dead. A tiller keeps
+/// a roughly fixed number of live leaves, so once a sward is full an old
+/// leaf dies as a new one appears: turnover never outruns the new shoot growth the light, warmth
+/// and water allow ([`dying`]'s `new_shoot`), and a slow-growing sward
+/// keeps its leaves longer.
+pub const LEAF_TURNOVER_PER_100K: i64 = 1_667;
+/// Autumn senescence: extra live tissue dying per 100 000 a day for each
+/// hour the day is shorter than [`SENESCE_DAY_MIN`] after midsummer.
+pub const SENESCE_PER_HOUR_PER_100K: i64 = 1_000;
+/// Day length (minutes) below which autumn senescence begins.
+pub const SENESCE_DAY_MIN: i64 = 12 * 60;
+/// Drought dieback: live tissue dying per 100 000 a day while the root zone
+/// is at the wilting point.
+pub const DROUGHT_DIEBACK_PER_100K: i64 = 3_000;
+
+/// Day length at the calendar stand-in's 50° N, minutes, mid-month.
+/// **Labelled stand-in** until fv-core's Sky/day cycle gives day length.
+const DAY_MIN_50N: [i64; 12] = [500, 590, 710, 830, 925, 980, 955, 865, 750, 630, 530, 475];
+
+/// Day length on day of year `doy` at the stand-in latitude, minutes.
+pub fn day_minutes(doy: u32) -> i64 {
+    let d = (doy % 365) as i64 * 10;
+    let mid = |m: i64| 150 + m * 3_042 / 10;
+    let (m, a, b) = if d < mid(0) { (11, mid(11) - 3_650, mid(0)) } else {
+        let mut m = 0;
+        while m < 11 && mid(m + 1) <= d { m += 1 }
+        (m, mid(m), if m == 11 { mid(0) + 3_650 } else { mid(m + 1) })
+    };
+    let (va, vb) = (DAY_MIN_50N[m as usize], DAY_MIN_50N[((m + 1) % 12) as usize]);
+    va + (vb - va) * (d - a) / (b - a)
+}
+
+/// Live tissue dying this step (µg), before growth: leaf turnover in the
+/// growing season, cold senescence, autumn senescence as days shorten, and
+/// drought dieback. The dead tissue stays standing (straw) until it falls.
+/// `new_shoot`: the shoot growth (µg) the step's light, warmth and water
+/// would allow, which caps leaf turnover.
+pub fn dying(live: i64, mc: i64, doy: Option<u32>, dry_roots: bool, days: i64, new_shoot: i64) -> i64 {
+    let of = |per_100k: i64| (live as i128 * per_100k.min(100_000) as i128 * days as i128 / 100_000) as i64;
+    let mut gone = 0;
+    let mut per_100k = 0;
+    if mc < 5_000 { per_100k += 2_000 } else { gone += of(LEAF_TURNOVER_PER_100K).min(new_shoot.max(0)) }
+    if let Some(doy) = doy {
+        let short = SENESCE_DAY_MIN - day_minutes(doy);
+        if doy > 172 && short > 0 { per_100k += short * SENESCE_PER_HOUR_PER_100K / 60 }
+    }
+    if dry_roots { per_100k += DROUGHT_DIEBACK_PER_100K }
+    (gone + of(per_100k)).min(live)
+}
+
 /// Standing grass (live and dead) a cell may hold, in full cells' worth.
 pub const MAX_STANDING: i64 = 2;
 /// Fine roots dying into litter, per 100 000 a day (~1/yr, ecophysiology.md §7).
@@ -218,6 +274,12 @@ pub fn rain(w: &mut World, col: &Column, um: i64) -> Flows {
 /// `stand_ins`: run the labelled decay stand-ins (litter and root decay);
 /// off when WO22's rot runs, which then owns all decay.
 pub fn step_column(w: &mut World, col: &mut Column, day: calendar::Day, days: i64, stand_ins: bool) -> Flows {
+    step_column_on(w, col, day, None, days, stand_ins)
+}
+
+/// [`step_column`] on day of year `doy` (`None`: no day-length senescence,
+/// for constant-weather spans).
+pub fn step_column_on(w: &mut World, col: &mut Column, day: calendar::Day, doy: Option<u32>, days: i64, stand_ins: bool) -> Flows {
     let mut f = Flows::default();
     if col.soil == 0 { return f }
     let subs = w.subs.clone();
@@ -257,10 +319,18 @@ pub fn step_column(w: &mut World, col: &mut Column, day: calendar::Day, days: i6
     let cell = *w.get(g[0], g[1], g[2]);
     let mut live = col.live.min(tissue_room(&cell, &subs, GRASS)).max(0);
 
-    if mc < 5_000 {
-        // Senescence in the cold: live tissue dies back (~2 % a day).
-        live -= live * 20 * days / 1_000;
-    } else if live < full / 4 {
+    // Live tissue dies into standing dead (straw): leaf turnover, the cold,
+    // shortening autumn days, drought.
+    let avail0 = available_water(w, col, ROOT_CELLS);
+    let new_shoot = {
+        let shoot = w.get(gl[0], gl[1], gl[2]).solid_mass().0;
+        let pot = (col.par_j * days * live / shoot.max(1) * LUE_X10 / 10 * ft / 1_000).min(avail0.max(0) / TRANSPIRATION_RATIO);
+        // A sward still filling out (young tillers) loses few leaves; a full
+        // one replaces old leaves as fast as new ones come.
+        (pot - pot * ROOT_PERMILLE / 1_000) * live.min(full) / full.max(1)
+    };
+    live -= dying(live, mc, doy, avail0 <= 0, days, new_shoot);
+    if mc >= 5_000 && live < full / 4 && !doy.map_or(false, |d| d > 172 && day_minutes(d) < SENESCE_DAY_MIN) {
         // Spring: roots send reserves up into new shoots.
         let want = (REGROW_UG_PER_DAY * days).min(col.roots / 3);
         if want > 0 && move_tissue(w, top, g, GRASS, want) { live += want; col.roots -= want }
@@ -293,7 +363,8 @@ pub fn step_column(w: &mut World, col: &mut Column, day: calendar::Day, days: i6
     // A GRASS cell then holds live tissue and a short-lived standing dead part.
     let shoot = w.get(g[0], g[1], g[2]).solid_mass().0;
     let dead = (shoot - live).max(0);
-    let fall = dead * THATCH_FALL_PER_100K * days / 100_000;
+    let fall_rate = if mc >= 10_000 { THATCH_FALL_WARM_PER_100K } else if mc <= 5_000 { THATCH_FALL_PER_100K } else { THATCH_FALL_PER_100K + (THATCH_FALL_WARM_PER_100K - THATCH_FALL_PER_100K) * (mc - 5_000) / 5_000 };
+    let fall = (dead as i128 * fall_rate.min(100_000) as i128 * days as i128 / 100_000).min(dead as i128) as i64;
     if fall > 0 { let _ = move_tissue(w, g, top, GRASS, fall); }
     let shoot = w.get(g[0], g[1], g[2]).solid_mass().0;
     // A wisp of dead grass falls whole into the soil.

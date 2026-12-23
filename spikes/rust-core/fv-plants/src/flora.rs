@@ -133,7 +133,7 @@ impl Flora {
             let cells = col.cells(&sim.world);
             // Light cap: what the grass absorbed (J → µJ).
             let cap = col.par_j as i128 * days as i128 * 1_000_000;
-            match clock_edit(sim, &cells, cap, |w| grass::step_column(w, &mut col, weather, days as i64, stand_ins)) {
+            match clock_edit(sim, &cells, cap, |w| grass::step_column_on(w, &mut col, weather, Some(doy as u32), days as i64, stand_ins)) {
                 Ok(b) => { self.tally.stored += b.stored; self.tally.co2_in += b.flows.co2_in as i128; self.tally.vapour_out += b.flows.vapour_out as i128; self.columns[i] = col }
                 Err(e) => {
                     self.tally.undone += 1;
