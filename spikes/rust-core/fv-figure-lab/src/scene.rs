@@ -43,6 +43,9 @@ fn world(forest: bool) -> fv_core::world::World {
         let (dx, dy, dz) = (x as f32 - tx as f32 - 0.5, y as f32 - ty as f32 - 0.5, (z as f32 - 34.0) * 1.2);
         if dx * dx + dy * dy + dz * dz < 100.0 && (x * 31 + y * 17 + z * 7) % 4 != 0 { w.set(x, y, z, leaves) }
     } } }
+    // An open shelter: a wooden roof 2.2 m up on four posts, over (60–67, 28–35).
+    for &(px, py) in &[(60usize, 28usize), (66, 28), (60, 34), (66, 34)] { for z in 4..26 { w.set(px, py, z, wood) } }
+    for x in 59..68 { for y in 27..36 { w.set(x, y, 26, wood) } }
     if forest {
         // Woodland: trunks along the far side of the row and a canopy over it.
         // A wood's edge behind the row: trunks and a canopy over the hut's
@@ -62,7 +65,8 @@ pub fn run(out: &str, sky_name: &str, scale: u32) {
     let forest = sky_name == "shade";
     let (pw, ph) = (220 * scale, 150 * scale);
     let mut r = Renderer::new_headless(pw, ph).expect("GPU");
-    r.min_figure_px = 0.0;
+    // The renderer's own default (3 px; the art-pixel looks raise it to 4
+    // art pixels): what the game shows.
     let cam = Camera { centre: [36, 36, 14], scale };
     // The eye's exposure in clear daylight: dusk and shade are shown at it,
     // dimmer, rather than adapted back up to daylight brightness.
@@ -85,7 +89,7 @@ pub fn run(out: &str, sky_name: &str, scale: u32) {
     // Dusk at a third of the day's exposure, the wood's edge at a seventh: moody, not black.
     r.exposure.fixed = match sky_name { "dusk" => Some(day_exposure * 0.33), "shade" => Some(day_exposure * 0.15), _ => None };
     // In a row in front of the hut, facing across the screen.
-    let cast = [("human", Hint::Stand, 22.0, 42.0), ("child", Hint::Stand, 27.0, 44.0), ("roe", Hint::Alert, 34.0, 41.0), ("fox", Hint::Stand, 43.0, 44.0), ("hare", Hint::Alert, 50.0, 45.0), ("tit", Hint::Stand, 55.0, 46.0)];
+    let cast = [("human", Hint::Stand, 22.0, 42.0), ("child", Hint::Stand, 27.0, 44.0), ("roe", Hint::Alert, 34.0, 41.0), ("fox", Hint::Stand, 43.0, 44.0), ("hare", Hint::Alert, 50.0, 45.0), ("tit", Hint::Stand, 55.0, 46.0), ("human", Hint::Stand, 63.5, 31.5)];
     let heading = -std::f32::consts::PI / 4.0;
     let mut figs = Vec::new();
     for (i, &(name, hint, x, y)) in cast.iter().enumerate() {

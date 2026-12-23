@@ -444,6 +444,8 @@ pub(crate) fn sky_of(name: &str) -> Sky {
         "dusk" => Sky { sun_w_m2: 220, sun_dir: unit([0.35, -0.95, -0.15]), sky_w_m2: 25, ..Sky::NIGHT },
         // Overcast under trees: no direct sun, dim sky light.
         "shade" => Sky { sun_w_m2: 0, sky_w_m2: 60, clear: false, ..Sky::NIGHT },
+        // An overcast day: no direct sun, a bright cloud sky.
+        "overcast" => Sky { sun_w_m2: 0, sky_w_m2: 140, clear: false, ..Sky::NIGHT },
         s => panic!("--sky is clear, afternoon, dusk or shade, not {s}"),
     }
 }
