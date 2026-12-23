@@ -498,4 +498,60 @@ fn the_worlds_cut_sides_show_their_layers_not_black() {
     if let Ok(d) = std::env::var("FV_CUT_OUT") { eprintln!("night {:.1}", mean(&px, &m)); save(&format!("{d}/cut-test-night.png"), &px) }
     let nw = mean(&px, &m);
     assert!(nw < w * 0.6, "at night the cut is dimmer than by day: {nw:.1} against {w:.1}");
+
+fn a_moonlit_pond_keeps_a_faint_sheen_of_the_night_sky() {
+    // A pond in a grass field, under the full moon and in the afternoon
+    // sun, drawn with its water and with the water taken out of the
+    // snapshot: the pixels that change are the pond's surface. By moonlight
+    // the still water shows a faint sheen of the night sky (not black), yet
+    // stays darker than the moonlit grass round it; by day it reads as it
+    // always has, darker than the grass and blue.
+    use fv_core::cell::Cell;
+    use fv_core::substance::{GRASS, SOIL};
+    use fv_core::units::celsius;
+    use fv_core::world::World;
+    let lum = |p: &[u8]| p[0] as f64 * 0.2126 + p[1] as f64 * 0.7152 + p[2] as f64 * 0.0722;
+    let mut means = Vec::new();
+    for sky in [Sky::moon(), Sky::afternoon()] {
+        let t = celsius(15);
+        let mut w = World::new(32, 32, 8, 1, t);
+        let subs = w.subs.clone();
+        let soil = Cell::solid_of(SOIL, 1000, 300, t, &subs);
+        let grass = Cell::solid_of(GRASS, 1000, 400, t, &subs);
+        for y in 0..32 { for x in 0..32 {
+            let pond = (12..20).contains(&x) && (12..20).contains(&y);
+            for z in 0..if pond { 3 } else { 5 } { w.set(x, y, z, soil) }
+            if pond { for z in 3..5 { w.set(x, y, z, Cell::puddle_um(if z == 4 { 50_000 } else { 100_000 }, t, &subs)) } } else { w.set(x, y, 5, grass) }
+        }}
+        fv_core::scene::bond_all(&mut w, fv_core::scene::natural_bonds);
+        let mut sim = Sim::new(w, sky);
+        let mut viewer = Viewer::new();
+        for _ in 0..12 { sim.step(); viewer.view(&sim.world, &sim.light); }
+        let wet_view = viewer.view(&sim.world, &sim.light);
+        let mut dry_view = viewer.view(&sim.world, &sim.light);
+        dry_view.cells = wet_view.cells.clone();
+        for c in &mut dry_view.cells { c.water_mm = 0.0 }
+        // A frame inside the field's diamond: everything in it the water
+        // doesn't change is the grass.
+        let mut r = Renderer::new_headless(60, 28).expect("a GPU adapter (try lavapipe, see the file header)");
+        r.exposure.sky_w_m2 = Some((sky.sun_w_m2 + sky.sky_w_m2) as f32);
+        r.sky_light_w_m2 = Some(sky.sky_w_m2 as f32);
+        r.set_sky(&sky);
+        let camera = Camera { centre: [16, 16, 5], scale: 1 };
+        // (Drawn a few times, so the exposure settles.)
+        let (mut dry, mut wet) = (Vec::new(), Vec::new());
+        for _ in 0..8 { dry = r.render(&dry_view, &camera); wet = r.render(&wet_view, &camera); }
+        let (mut pond, mut field) = (Vec::new(), Vec::new());
+        for (a, b) in dry.chunks(4).zip(wet.chunks(4)) { if a != b { pond.push(lum(b)) } else { field.push(lum(b)) } }
+        assert!(pond.len() > 100 && field.len() > 400, "pond {} and grass {} pixels", pond.len(), field.len());
+        let mean = |v: &[f64]| v.iter().sum::<f64>() / v.len() as f64;
+        let bluish = dry.chunks(4).zip(wet.chunks(4)).filter(|(a, b)| a != b && b[2] as i32 > b[0] as i32).count();
+        means.push((mean(&pond), mean(&field), bluish * 10 > pond.len() * 7));
+    }
+    let [(moon_pond, moon_grass, _), (day_pond, day_grass, day_blue)] = means[..] else { unreachable!() };
+    eprintln!("moonlit pond {moon_pond:.1}, grass {moon_grass:.1}; by day pond {day_pond:.1}, grass {day_grass:.1}");
+    // (Without the sheen it showed at ~17, almost black.)
+    assert!(moon_pond > 22.0, "a moonlit pond keeps a faint sheen of the sky, not black: {moon_pond:.1}");
+    assert!(moon_pond < 0.9 * moon_grass, "but stays darker than the moonlit grass: {moon_pond:.1} against {moon_grass:.1}");
+    assert!(day_pond < day_grass && day_pond > 0.3 * day_grass && day_blue, "by day the pond is as it was: {day_pond:.1} against grass {day_grass:.1}");
 }

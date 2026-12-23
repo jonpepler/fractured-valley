@@ -663,10 +663,18 @@ fn water_px(v: VOut, p: vec2<i32>, q: vec2<i32>, face: i32, h: u32) -> vec3<f32>
         let sky = shown_mirror(v.mirror.rgb);
         let ripple = unit(hash4(v.cell.x * 16 + p.x + p.y * 4, v.cell.y, v.cell.z, i32(g.tick / 20u)));
         col += v.mirror.w * select(1.0, 3.0, ripple < 1.0 / 12.0) * sky;
+        // By moonlight the mirrored sky's light is next to nothing, and the
+        // pond would go black: the eye still sees the night sky in it, a
+        // faint sheen of the sky's colour low down (view only; none by day,
+        // nor for an eye adapted to a fire).
+        let night = g.look.nightp.x * (1.0 - 0.5 * g.look.nightp.y);
+        let sheen = night * g.look.sky_low.rgb;
+        col += select(0.3, 0.9, ripple < 1.0 / 12.0) * sheen;
         // Streaks: two pixels of a row catching the sky together, a few per
-        // cell's worth of surface, drifting about once a second.
+        // cell's worth of surface, drifting about once a second (a little
+        // brighter by night, catching the moon).
         let streak = unit(hash4(q.x >> 1u, q.y, 77, i32(g.tick / 20u) + (q.x >> 3u)));
-        if streak < 0.03 { col = col + 0.3 * sky + 0.05 * lit; }
+        if streak < 0.03 { col = col + 0.3 * sky + (0.05 + 0.15 * night) * lit + 0.8 * sheen; }
         let rim_x = flag(v, WET_RIM_X) && ((p.y == 0 && p.x == 1) || (p.y == 1 && p.x == 0));
         let rim_y = flag(v, WET_RIM_Y) && ((p.y == 0 && p.x == 2) || (p.y == 1 && p.x == 3));
         if rim_x || rim_y { col = col + 0.3 * sky + 0.22 * lit * vec3<f32>(0.85, 0.92, 1.0); }
