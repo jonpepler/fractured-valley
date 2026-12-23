@@ -117,7 +117,9 @@ try {
   if (await page.locator('button[data-tool="plant"]').isVisible()) {
     const planted = s.edits
     await page.click('button[data-tool="plant"]')
-    await page.mouse.click(mid.x + box.width / 6, mid.y + box.height / 10)
+    // (Up the picture: the person walked down it, and lies there. Nothing
+    // can be planted on a body.)
+    await page.mouse.click(mid.x + box.width / 6, mid.y - box.height / 10)
     s = await until('tree planted', s => s.edits > planted, 20_000)
     check(s.edits > planted, 'plant: a seedling from a click')
     await page.click('button[data-tool="place"]')
