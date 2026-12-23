@@ -124,11 +124,26 @@ pub fn gud_mg(sp: &species::Species) -> i64 { sp.bite_mg * 40 }
 /// a tenth of one), so a forager works through tiles and leaves one below a quarter bite.
 ///
 /// Voles (default foraging, intake by density in the body, `sim::VOLE_*`): a whole bite a tile
-/// (a fox then eats about a third of a full bite, `Sim::eat`) [U]. Rabbits: half the catch
-/// response's half-saturation (`sim::RABBIT_HALF_MG`), where a fox makes a kill in about four
-/// hours' hunting [U]: below it a fox stood on a hunted-out tile for a day, catching nothing.
+/// (a fox then eats about a third of a full bite, `Sim::eat`) [U]. Rabbits: `rabbit_gud`.
 pub fn gud_kind(sp: &species::Species, fk: usize) -> i64 {
-    match fk { 3 => sp.bite_mg, 8 => crate::sim::RABBIT_HALF_MG / 2, 4 | 7 => sp.bite_mg / 4, _ => gud_mg(sp) }
+    match fk { 3 => sp.bite_mg, 8 => rabbit_gud(sp), 4 | 7 => sp.bite_mg / 4, _ => gud_mg(sp) }
+}
+/// Hours a night a fox spends hunting [U: red foxes are active through most of the night and
+/// travel some 5–10 km a night (Doncaster & Macdonald 1997 [S]); 10 h].
+pub const HUNT_H_DAY: i64 = 10;
+/// **The rabbit density (mg a tile) below which hunting them doesn't pay** [D]: where kills,
+/// at the catch response (`sim::RABBIT_CATCH_PPM`, `sim::RABBIT_HALF_MG`), come just fast enough
+/// that a night's hunting (`HUNT_H_DAY`) pays the day's field metabolic rate in meat of a rabbit
+/// (`world::RABBIT_MG`, lean at 17 kJ/g, assimilated at `assim_meat`). For a fox: 198 g dry a day,
+/// a kill per 17.7 h of hunting, 235 per million a tick, 1.37 g of rabbit a tile (0.6 rabbits/ha).
+/// (It was half the half-saturation, 8.4 g a tile, a kill per 4 h, which no tile near a den
+/// held once hunted: foxes stopped taking rabbits from May to July and cubs starved.)
+pub fn rabbit_gud(sp: &species::Species) -> i64 {
+    let need_mg = sp.fmr_j_day * 1000 / (Sub::Lean.energy() * sp.assim_meat.max(1) / 1000);
+    let p_min = (need_mg as i128 * 1_000_000 / (crate::world::RABBIT_MG as i128 * HUNT_H_DAY as i128 * 3600 / TICK_S as i128)) as i64;
+    let p_max = crate::sim::RABBIT_CATCH_PPM as i64;
+    if p_min >= p_max { return i64::MAX / 4; }
+    crate::sim::RABBIT_HALF_MG * p_min / (p_max - p_min)
 }
 /// A carcass or cache is worth eating at while it holds two bites of meat [U]: at 40 bites, foxes
 /// left a 17 g piece of carcass, and forgot 40 g caches when they came back to them.
@@ -449,6 +464,17 @@ fn live_of(t: &crate::world::Tile, fk: usize) -> i64 {
 /// What a forager finds of food `fk` on a tile now: worms only while they are out (`worms_out`).
 #[inline]
 fn live_now(t: &crate::world::Tile, fk: usize, worms_out: bool) -> i64 { if fk == 7 && !worms_out { 0 } else { live_of(t, fk) } }
+/// **Whether a forager can reach patch food `fk` on tile `t`.** The insect field in scrub and wood
+/// is leaf-eating caterpillars in the canopy (`world::INSECT_K`), out of reach of a ground
+/// forager: a fox takes insects (beetles, crane flies, grasshoppers) on grassland only, meadow and
+/// open ground [U: in Britain foxes' invertebrate prey is mostly ground beetles and other surface
+/// insects (Macdonald 1987 [S, qualitative]); caterpillars feed in the canopy]. (Without it foxes
+/// fed on canopy caterpillars at a full bite from May to July, 72–91 % of their diet, ignored
+/// rabbits, and their cubs starved when the caterpillars pupated.)
+#[inline]
+pub fn reaches(sp: &species::Species, fk: usize, t: &crate::world::Tile) -> bool {
+    fk != 4 || sp.plan == species::Plan::Bird || matches!(t.hab, Habitat::Meadow | Habitat::Open)
+}
 /// Whether worms are out now on a short sward.
 fn worms_out_now(sim: &Sim) -> bool { sim.valley.worms_out(sim.day(), (sim.tick - crate::sim::EPOCH) % DAY * 24 / DAY) }
 
@@ -758,7 +784,7 @@ impl MindBrain {
                     let (pi, fk) = (((e.id - PATCH_BASE) / PATCH_STRIDE) as usize, ((e.id - PATCH_BASE) % PATCH_STRIDE) as usize);
                     let (ti, mg) = p.best[pi][fk];
                     let t = &sim.valley.tiles[ti as usize];
-                    let live = live_now(t, fk, fk != 7 || worms_out_now(sim));
+                    let live = if reaches(sp, fk, t) { live_now(t, fk, fk != 7 || worms_out_now(sim)) } else { 0 };
                     // (With patch foraging: what it finds there, `world::Searched`.)
                     let live = if sim.sw.patch_foraging { found_in_patch(sim, p, a, pi, fk) } else { live };
                     // (With patch foraging: and still worth the remembered average, `quit_by_mvt`.)
@@ -814,7 +840,8 @@ impl MindBrain {
                 let (ti, mg) = best[fk];
                 if mg <= 0 { continue; }
                 // Live amount on the best tile (the cache may be stale by up to a day).
-                let live = live_now(&tiles[ti as usize], fk, worms_out);
+                let t = &tiles[ti as usize];
+                let live = if reaches(sp, fk, t) { live_now(t, fk, worms_out) } else { 0 };
                 let available = live > gud_kind(sp, fk) * fear / 1000;
                 // A patch below the giving-up density is worth little: ranked after any worth eating
                 // (else thin fruit, weighted by its bulk, filled a fox's view and hid the voles).
@@ -844,7 +871,7 @@ impl MindBrain {
             if dark { break; }
             let (ti, mg) = p.best[hi][fk];
             if mg <= 0 { continue; }
-            let live = live_now(&tiles[ti as usize], fk, worms_out);
+            let live = if reaches(sp, fk, &tiles[ti as usize]) { live_now(&tiles[ti as usize], fk, worms_out) } else { 0 };
             let worth = if fr { worth_fr(a.sp, fk, live, diet[fk] as i64, tiles[ti as usize].hab, crate::world::month_of(sim.doy())) } else { 0 };
             here[n_here] = (worth, Seen { id: PATCH_BASE + (hi as u32) * PATCH_STRIDE + fk as u32, kind: kind_of_fk(fk), x: pcx, y: pcy, approaching: false, available: live > gud_kind(sp, fk) * fear / 1000 });
             n_here += 1;
@@ -1366,7 +1393,7 @@ fn to_intent(sim: &Sim, a: &crate::body::Animal, act: Action, _s: &Sense) -> Int
                             6 => (t.veg[5], Food::Tissue(5)),
                             7 => (Valley::worms_up(t), Food::Worms),
                             8 => (t.rabbits, Food::Rabbits),
-                            _ => (t.insects, Food::Insects),
+                            _ => (if reaches(a.species(), 4, t) { t.insects } else { 0 }, Food::Insects),
                         };
                         // (With patch foraging: by what it can find there, `world::Searched`.)
                         let amt = if sim.sw.patch_foraging { species::findable(amt, sim.valley.searched_at(sim.valley.idx(tx, ty), species::search_slot(a.sp, fk), sim.tick)) } else { amt };
@@ -1406,3 +1433,12 @@ fn to_intent(sim: &Sim, a: &crate::body::Animal, act: Action, _s: &Sense) -> Int
 
 #[allow(dead_code)]
 const _USE: (u8, u8, u8, u8, usize) = (ROE_I, HARE_I, FOX_I, TIT_I, NT);
+
+#[cfg(test)]
+mod rabbit_tests {
+    #[test]
+    fn rabbit_gud_pays_a_fox_s_day() {
+        let g = super::rabbit_gud(&crate::species::FOX);
+        assert!((1_300..1_450).contains(&g), "{g}");
+    }
+}

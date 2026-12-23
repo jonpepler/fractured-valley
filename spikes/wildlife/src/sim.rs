@@ -97,11 +97,13 @@ pub const DEN_CM: i64 = 20_000;
 pub const WORM_MG_TICK: i64 = 600;
 
 /// **Rabbit hunting (`Food::Rabbits`).** A fox hunting on the rabbit field makes a kill each tick
-/// with a chance by the rabbits on its tile, a Holling type II response: `RABBIT_CATCH_PPM` (per
-/// million a tick) × D / (D + `RABBIT_HALF_MG`), scaled by the hunter's lean share. At the edge
-/// capacity (15 rabbits/ha) that is a kill in about two hours' hunting [U: no British rate read;
-/// foxes stalk and rush rabbits feeding near cover, and most kills are of young rabbits in summer
-/// (Macdonald 1987 [S, qualitative])]. A kill is one rabbit's mass (`world::RABBIT_MG`, or what the
+/// with a chance by the rabbits on its tile (D, mg), a Holling type II rate per tick of
+/// searching: `RABBIT_CATCH_PPM` (per million a tick) × D / (D + `RABBIT_HALF_MG`), scaled by the
+/// hunter's lean share. A fox hunts on down to `brain::rabbit_gud` (1.4 g a tile, 0.6
+/// rabbits/ha), where a night's hunting just pays its day. At the edge capacity (15 rabbits/ha)
+/// that is a kill in about two hours' hunting [U: no British rate read; foxes stalk and rush
+/// rabbits feeding near cover, and most kills are of young rabbits in summer (Macdonald 1987 [S,
+/// qualitative])]. A kill is one rabbit's mass (`world::RABBIT_MG`, or what the
 /// tiles within `RABBIT_KILL_R` hold) taken from the field: 9 × 9 tiles, 0.52 ha, a rabbit's home
 /// range (0.3–0.7 ha [U, wildlifeonline]), since the field spreads each rabbit over its range.
 pub const RABBIT_CATCH_PPM: u64 = 3_125;
@@ -405,7 +407,13 @@ impl Sim {
                 let bite = if patch { bite } else { (bite * crate::species::intake_pm(sp_i, 3, reach) / 1000).max(1) };
                 let e = bite.min(reach); t.voles -= e; t.vole_taken += e; Mass::of(Sub::Lean, e)
             }
-            Food::Insects => { let t = self.valley.tile_at_mut(x, y); let e = bite.min(t.insects); t.insects -= e; Mass::of(Sub::Lean, e) }
+            Food::Insects => {
+                // (A ground forager reaches insects on grassland only, `brain::reaches`.)
+                let sp_ref = a.species();
+                let t = self.valley.tile_at_mut(x, y);
+                let e = if crate::brain::reaches(sp_ref, 4, t) { bite.min(t.insects) } else { 0 };
+                t.insects -= e; Mass::of(Sub::Lean, e)
+            }
             Food::Worms => {
                 // Only on a night they are up, one at a time (`WORM_MG_TICK`), from tonight's surface
                 // share of the tile.
@@ -458,13 +466,16 @@ impl Sim {
         let a = &self.animals[i];
         let sp = a.species();
         let (tx, ty) = self.valley.tile_of(a.x, a.y);
+        // (The density hunted is the tile's, as the mind judges it, `brain::rabbit_gud`: by the mean
+        // over a rabbit's range, a fox stood on a tile still worth hunting by its own count while
+        // the range around was hunted out, and both founding foxes of seed 3 starved by March.)
         let d = self.valley.tiles[self.valley.idx(tx, ty)].rabbits;
         if d <= 0 { return; }
+        let (w, h, r) = (self.valley.w, self.valley.h, RABBIT_KILL_R);
         let ppm = RABBIT_CATCH_PPM as i64 * d / (d + RABBIT_HALF_MG) * a.lean.min(sp.lean_mg) / sp.lean_mg.max(1);
         if (hash(self.seed, self.tick as u64, a.id as u64, 0x7ab4) % 1_000_000) as i64 >= ppm { return; }
         // The kill: one rabbit's mass from the tiles around (the tile itself first, then row order).
         let mut left = crate::world::RABBIT_MG;
-        let (w, h, r) = (self.valley.w, self.valley.h, RABBIT_KILL_R);
         let here = self.valley.idx(tx, ty);
         let e = left.min(self.valley.tiles[here].rabbits);
         { let t = &mut self.valley.tiles[here]; t.rabbits -= e; t.rabbit_taken += e; left -= e; }
