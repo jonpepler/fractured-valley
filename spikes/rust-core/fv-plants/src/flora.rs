@@ -253,6 +253,37 @@ impl Flora {
         live.into_iter().map(|(c, m)| { let cell = w.get(c[0], c[1], c[2]); (c, m.min(cell.solid[fv_core::cell::VOLATILE].0 + cell.solid[fv_core::cell::CHAR].0).max(0)) }).filter(|&(_, m)| m > 0).collect()
     }
 
+    /// As [`Flora::live_soil_cells`], but each cell's live matter as its
+    /// VOLATILE part (µg): tree roots, reserves and seeds at WOOD's make-up,
+    /// grass roots at GRASS's. Exact for cells that mix them (for rot's
+    /// `set_live_volatile`, WO22). Capped by the cell's own volatile.
+    pub fn live_soil_volatile(&self, sim: &Sim) -> Vec<([usize; 3], i64)> {
+        use fv_core::substance::{GRASS, WOOD};
+        let w = &sim.world;
+        let mut live: std::collections::BTreeMap<[usize; 3], i64> = Default::default();
+        for t in self.trees.iter().filter(|t| t.alive) {
+            for (c, m) in t.per_root_cell(w, &self.columns, &self.col_at) {
+                *live.entry(c).or_insert(0) += volatile_part(&w.subs, WOOD, m);
+            }
+        }
+        for s in &self.seeds {
+            let c = [s.cell[0] as usize, s.cell[1] as usize, s.cell[2] as usize];
+            *live.entry(c).or_insert(0) += volatile_part(&w.subs, WOOD, s.mass as i64);
+        }
+        for col in &self.columns {
+            if !col.has_grass(w) || col.soil == 0 { continue }
+            let top = col.soil_at(0);
+            let roots = col.roots.min(grass::tissue_room(w.get(top[0], top[1], top[2]), &w.subs, GRASS));
+            *live.entry(top).or_insert(0) += volatile_part(&w.subs, GRASS, roots);
+        }
+        live.into_iter().map(|(c, m)| (c, m.min(w.get(c[0], c[1], c[2]).solid[fv_core::cell::VOLATILE].0).max(0))).filter(|&(_, m)| m > 0).collect()
+    }
+
+    /// As [`Flora::grass_live_at`], as the live shoot's VOLATILE part (µg).
+    pub fn grass_volatile_at(&self, sim: &Sim, at: [usize; 3]) -> Option<i64> {
+        self.grass_live_at(sim, at).map(|m| volatile_part(&sim.world.subs, fv_core::substance::GRASS, m).min(sim.world.get(at[0], at[1], at[2]).solid[fv_core::cell::VOLATILE].0))
+    }
+
     /// Live shoot mass of the grass in cell `at` (µg), or None if `at`
     /// isn't a grass cell the flora tracks. Dead grass = the cell's dry mass
     /// less this (for rot, WO22).
@@ -385,4 +416,11 @@ impl Flora {
     pub fn live_grass_mass(&self, sim: &Sim) -> i64 {
         self.columns.iter().filter(|c| c.has_grass(&sim.world)).map(|c| c.live).sum()
     }
+}
+
+/// The VOLATILE part (µg) of `m` µg of dry tissue made of `sub`.
+pub fn volatile_part(subs: &[fv_core::substance::Substance], sub: u8, m: i64) -> i64 {
+    let c = subs[sub as usize].composition;
+    let total: i64 = c.iter().map(|&v| v as i64).sum();
+    (m as i128 * c[fv_core::cell::VOLATILE] as i128 / total.max(1) as i128) as i64
 }
