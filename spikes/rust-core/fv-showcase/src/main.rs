@@ -647,7 +647,9 @@ fn main() {
     let mut lit_days = 0u32;
     let mut done_days = 0.0f64;
     let still_every = (a.frames / a.stills.max(1)).max(1);
-    for f in 0..a.frames {
+    // A piece (--render FROM,TO) stops after its last frame; a clip after its frame.
+    let last = if a.clip.is_some() { a.clip_frame + 1 } else { a.render[1].min(a.frames) };
+    for f in 0..last {
         // Advance to this frame's day.
         let target = f as f64 * a.days_per_frame;
         let whole = (target.floor() - done_days.floor()) as u32;
