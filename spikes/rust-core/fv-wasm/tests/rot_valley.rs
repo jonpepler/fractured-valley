@@ -1,28 +1,27 @@
-//! Rot on the generated valley (a sparse, levels world): bricks the world
-//! keeps only as a frozen record (not resident at full detail) are left
-//! alone, as the engine leaves them, and the books stay exact.
+//! Rot on the generated valley (a sparse, levels world): its bricks are
+//! nearly all held at 40 cm, their solids only kept. Rot goes on in them,
+//! with the books exact.
 #![cfg(feature = "rot")]
 
 use fv_wasm::sandbox::Sandbox;
 
 #[test]
-fn rot_on_the_generated_valley_leaves_put_away_bricks_alone() {
+fn rot_goes_on_in_the_generated_valley_with_the_books_exact() {
     let mut s = Sandbox::generated_in(16, 3, 1000).unwrap();
     s.step(3);
     let sim = s.sim_mut();
-    let w = &sim.world;
-    let mut organic = 0;
-    for z in 0..w.nz { for y in 0..w.ny { for x in 0..w.nx {
-        if w.try_idx(x, y, z).is_some() && w.get(x, y, z).solid[fv_core::cell::VOLATILE].0 > 0 { organic += 1 }
-    }}}
     let mut rot = fv_rot::Rot::new();
-    let adopted = rot.adopt_all(sim);
-    // Only cells at full detail are taken in (dead matter only, so at most
-    // the resident cells holding organic matter).
-    assert!(adopted <= organic, "adopted {adopted}, resident organic cells {organic}");
+    let adopted = rot.adopt_surface(sim);
+    let columns = sim.world.nx * sim.world.ny;
+    assert!(adopted > columns / 2 && adopted < columns * 2, "about a cell a column: {adopted}");
+    let t = std::time::Instant::now();
     rot.advance(sim, 30 * fv_rot::kin::DAY_MS);
+    let took = t.elapsed();
     assert_eq!((sim.energy_gap(), sim.mass_gap()), (0, 0), "books exact");
     assert!(sim.first_impossible().is_none(), "{:?}", sim.first_impossible());
     rot.check(sim).unwrap();
-    eprintln!("valley: {organic} resident cells with organic matter, {adopted} adopted");
+    let respired: i64 = rot.respired.iter().sum();
+    eprintln!("valley: {adopted} cells, {} g respired in 30 days, took {took:?}", respired / 1_000_000);
+    assert!(respired > 0, "the topsoil rots");
+    for _ in 0..8 { sim.step(); assert_eq!((sim.energy_gap(), sim.mass_gap()), (0, 0), "the ticks after") }
 }

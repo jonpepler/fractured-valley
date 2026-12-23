@@ -292,6 +292,9 @@ pub struct Work {
     pub last: u8,
     pub eager: bool,
     pub reported: bool,
+    /// Its brick was on the coarse level at its last step, so the time it
+    /// is owed is on the slow clock.
+    pub away: bool,
     /// Flesh: the larvae's clock in degree-days × 2¹⁵ (stored as the
     /// patch's `larvae` byte, whole degree-days, and its otherwise unused
     /// `mould` as the fraction, so even minute steps advance it exactly).
@@ -304,6 +307,9 @@ pub struct Work {
     pub n_mid: i64,
 }
 
+/// [`Patch::flags`]: the patch's brick is on the coarse level ([`Work::away`]).
+pub const AWAY: u8 = 4;
+
 fn u(v: i64) -> u32 { debug_assert!((0..=u32::MAX as i64).contains(&v), "a label out of 32-bit range: {v}"); v.clamp(0, u32::MAX as i64) as u32 }
 
 impl Patch {
@@ -313,7 +319,7 @@ impl Patch {
             nh4: self.nh4 as i64, no3: self.no3 as i64, start: self.start as i64, n_short: self.n_short as i64, live_target: self.live_target as i64,
             load: self.load as i32,
             mould: if self.kind == Kind::Flesh { 0 } else { self.mould as i32 },
-            last: self.last, eager: self.flags & 1 != 0, reported: self.flags & 2 != 0,
+            last: self.last, eager: self.flags & 1 != 0, reported: self.flags & 2 != 0, away: self.flags & AWAY != 0,
             larvae: if self.kind == Kind::Flesh { (self.larvae as i64) << 15 | self.mould as i64 } else { 0 },
             gate: 0, n_mid: 0,
         }
@@ -324,7 +330,7 @@ impl Patch {
             kind: w.kind, pool: w.pool.map(u), n: [u(w.n[0]), u(w.n[1]), u(w.n[2]), u(w.n[3])], nh4: u(w.nh4), no3: u(w.no3), start: u(w.start),
             n_short: u(w.n_short), live_target: u(w.live_target), load: w.load.clamp(i16::MIN as i32, i16::MAX as i32) as i16,
             mould: if w.kind == Kind::Flesh { (w.larvae.clamp(0, (255 << 15) | 0x7FFF) & 0x7FFF) as i16 } else { w.mould.clamp(0, i16::MAX as i32) as i16 },
-            last: w.last, flags: w.eager as u8 | (w.reported as u8) << 1, larvae: if w.kind == Kind::Flesh { (w.larvae.clamp(0, 255 << 15) >> 15) as u8 } else { 0 },
+            last: w.last, flags: w.eager as u8 | (w.reported as u8) << 1 | if w.away { AWAY } else { 0 }, larvae: if w.kind == Kind::Flesh { (w.larvae.clamp(0, 255 << 15) >> 15) as u8 } else { 0 },
         }
     }
     pub fn organic(&self) -> i64 { self.pool.iter().map(|&v| v as i64).sum() }
@@ -457,8 +463,6 @@ impl Rot {
     /// Starts tracking the cell at `at` from what it holds now. Returns
     /// whether it holds anything decomposers can live on.
     pub fn adopt(&mut self, sim: &Sim, at: [usize; 3]) -> bool {
-        // A far brick of a sparse world is a frozen record: nothing rots there.
-        if !book::resident(&sim.world, at) { return false }
         let c = *sim.world.get(at[0], at[1], at[2]);
         let vol = c.solid[VOLATILE].0;
         if vol <= 0 { return false }
@@ -522,6 +526,7 @@ impl Rot {
             // step); one already tracked keeps what it is owed.
             last: self.patches.get(&at).map_or(self.steps.wrapping_sub(1) as u8, |p| p.last), eager: false,
             reported: self.patches.get(&at).is_some_and(|q| q.flags & 2 != 0),
+            away: self.patches.get(&at).is_some_and(|q| q.flags & AWAY != 0),
             larvae: self.patches.get(&at).filter(|q| q.kind == Kind::Flesh && kind == Kind::Flesh).map_or(0, |q| q.work().larvae) }));
         true
     }
@@ -533,6 +538,22 @@ impl Rot {
         let mut n = 0;
         for z in 0..w.nz { for y in 0..w.ny { for x in 0..w.nx {
             if Self::dead_for_sure(sim, [x, y, z]) && self.adopt(sim, [x, y, z]) { n += 1 }
+        }}}
+        n
+    }
+
+    /// [`Rot::adopt_all`], but of the soil only its top layer (cells with no
+    /// soil on them): what litter and carcasses rot into. For a generated
+    /// valley, where nine soil cells in ten lie deeper. Those are taken as
+    /// steady: what decays there is made good by roots, which nothing adds
+    /// to a cell rot tracks. Returns how many it took.
+    pub fn adopt_surface(&mut self, sim: &Sim) -> usize {
+        let w = &sim.world;
+        let mut n = 0;
+        for z in 0..w.nz { for y in 0..w.ny { for x in 0..w.nx {
+            let at = [x, y, z];
+            if w.get(x, y, z).substance == SOIL && z + 1 < w.nz && w.get(x, y, z + 1).substance == SOIL { continue }
+            if !self.patches.contains_key(&at) && Self::dead_for_sure(sim, at) && self.adopt(sim, at) { n += 1 }
         }}}
         n
     }
@@ -601,17 +622,21 @@ impl Rot {
     /// large, cells kept at their temperatures), in sub-steps no longer than
     /// a day and short enough that no pool loses more than `max_share`.
     pub fn advance(&mut self, sim: &mut Sim, ms: i64) {
-        let mut left = ms;
-        while left > 0 {
-            let dt = left.min(self.max_dt(sim)).min(DAY_MS).max(1);
-            self.step(sim, dt, Clock::Climate);
-            left -= dt;
-        }
+        // In one go: a coarse brick is written back once, not every step.
+        sim.edit_kept(|w, books| {
+            let mut left = ms;
+            while left > 0 {
+                let dt = left.min(self.max_dt()).min(DAY_MS).max(1);
+                self.step_in(w, books, dt, Clock::Climate);
+                left -= dt;
+            }
+        });
+        if std::mem::take(&mut self.solid_changed) { sim.bodies.dirty = true }
     }
 
     /// The longest step that keeps every rate's share under `max_share`
     /// at the warmest a decomposer works.
-    fn max_dt(&self, _sim: &Sim) -> i64 {
+    fn max_dt(&self) -> i64 {
         let p = &self.params;
         let fastest = [p.k_lit_m, p.k_nitrify, p.k_death, p.k_death_bloom, p.k_flesh, p.k_food, p.k_purge].iter().map(|k| k.0).max().unwrap_or(1).max(1);
         // At most 2× the 25 °C rate (35 °C plateau).
@@ -624,18 +649,23 @@ impl Rot {
 
     /// One step of `dt` ms over every patch.
     pub fn step(&mut self, sim: &mut Sim, dt: i64, clock: Clock) {
-        self.step_in(&mut sim.world, &mut sim.books, dt, clock);
+        sim.edit_kept(|w, books| self.step_in(w, books, dt, clock));
         if std::mem::take(&mut self.solid_changed) { sim.bodies.dirty = true }
     }
 
     /// [`Rot::step`] on a world and its books directly (what fv-core's
-    /// CPU phase slot hands a phase).
+    /// CPU phase slot hands a phase). On two levels, only inside
+    /// `Sim::edit_kept`, which tells it which bricks are coarse (a CPU phase
+    /// doesn't run on two levels).
     pub fn step_in(&mut self, w: &mut World, books: &mut Books, dt: i64, clock: Clock) { self.step_all(w, books, dt, clock, false) }
 
     /// Brings every quiet patch up to now on `clock`: each takes the time
     /// it is owed, with no further time passing (for a report, a save, or
     /// before reading every cell's labels).
-    pub fn catch_up(&mut self, w: &mut World, books: &mut Books, clock: Clock) { self.step_all(w, books, 0, clock, true) }
+    pub fn catch_up(&mut self, sim: &mut Sim, clock: Clock) {
+        sim.edit_kept(|w, books| self.step_all(w, books, 0, clock, true));
+        if std::mem::take(&mut self.solid_changed) { sim.bodies.dirty = true }
+    }
 
     fn step_all(&mut self, w: &mut World, books: &mut Books, dt: i64, clock: Clock, all: bool) {
         let prm = &self.params;
@@ -661,18 +691,42 @@ impl Rot {
         // Only on the fast clock, and not on the first step after the clock
         // changed (every patch catches up then, so owed time never crosses
         // from one clock's booking to the other's).
+        // On two levels, a patch whose brick is coarse (solids kept, no air
+        // of its own) goes by the slow clock whatever clock this is: its
+        // gases and heat go to the climate. On the fast clock its turn comes
+        // brick by brick (writing a brick back costs the same for one cell as
+        // for all), and the first step after its brick is refined settles
+        // what it is owed from its time away, still on the slow clock. Turns
+        // are at most 64 steps apart, so with a quiet patch's own 128 the
+        // ring of step ends reaches back far enough.
+        let levels = w.kept_edits.is_some() || w.any_skip || !w.index.full;
+        let away_every = {
+            let (cap, mut m) = (if levels && clock == Clock::Local { self.max_dt() } else { 0 }, 1u64);
+            while !all && m < 64 && m as i64 * 2 * dt.max(1) <= cap { m *= 2 }
+            m
+        };
         let lazy = if (clock == Clock::Local || prm.lazy_on_slow_clock) && same_clock && !all { lazy_every(prm, dt) } else { 1 };
         let mut rates: Vec<(i64, Rates)> = Vec::with_capacity(4);
         // Patches above the soil stepped this step, with the time they
         // took: they exchange N, fluids with the soil under them below.
-        let mut due: Vec<([usize; 3], i64, i64, i64)> = Vec::new();
+        let mut due: Vec<([usize; 3], i64, i64, i64, Clock)> = Vec::new();
         self.patches.retain(|&at, p| {
+            let (mut clock, mut woken) = (clock, false);
+            if levels {
+                let was = p.flags & AWAY != 0;
+                if w.at_10cm(at[0], at[1], at[2]) {
+                    if was { p.flags &= !AWAY; clock = Clock::Climate; woken = true }
+                } else {
+                    if !book::writable(w, at) { p.last = step as u8; return true }
+                    p.flags |= AWAY;
+                    clock = Clock::Climate;
+                    let brick = key(at.map(|v| v / fv_core::world::B));
+                    if away_every > 1 && step.wrapping_add(dither(brick, 0, 51) as u64) % away_every != 0 { return true }
+                    woken = true;
+                }
+            }
             let quiet = p.flags & 1 == 0 && !matches!(p.kind, Kind::Flesh | Kind::Food);
-            if quiet && lazy > 1 && (step.wrapping_add(dither(key(at), 0, 50) as u64) % lazy) != 0 { return true }
-            // A brick a sparse world has put away is frozen, rot and all
-            // (like the coarse world): the time it spends away isn't owed,
-            // and it carries on from when it's back.
-            if !book::resident(w, at) { p.last = step as u8; return true }
+            if !woken && quiet && lazy > 1 && (step.wrapping_add(dither(key(at), 0, 50) as u64) % lazy) != 0 { return true }
             let owed = (now - ends[p.last as usize]).max(0);
             let rt = match rates.iter().find(|(d, _)| *d == owed) {
                 Some((_, r)) => *r,
@@ -682,12 +736,12 @@ impl Rot {
             let keep = step_patch(prm, &rt, &mut tally, w, books, at, &mut q, owed, per, clock, step);
             q.last = step as u8;
             *p = Patch::store(&q);
-            if keep && q.kind != Kind::Soil { due.push((at, owed, q.gate, q.n_mid)) }
+            if keep && q.kind != Kind::Soil { due.push((at, owed, q.gate, q.n_mid, clock)) }
             keep
         });
         // Coats of carcass cells that are gone.
         if !self.coats.is_empty() { let patches = &self.patches; self.coats.retain(|at, _| patches.contains_key(at)) }
-        self.exchange(w, books, &due, clock, &mut tally);
+        self.exchange(w, books, &due, &mut tally);
         self.slump(w, books, clock);
         self.refused += tally.refused;
         self.humified += tally.humified;
@@ -722,6 +776,8 @@ impl Rot {
             let have = c.solid_mass().0;
             if room <= 0 || have <= 0 { continue }
             let (num, den) = if room >= have { (1, 1) } else { (room, have) };
+            // A coarse brick's cells have no air to take heat or fluid.
+            let clock = if w.at_10cm(at[0], at[1], at[2]) && w.at_10cm(below[0], below[1], below[2]) { clock } else { Clock::Climate };
             if !book::settle(w, books, at, below, num, den, clock) { continue }
             self.settled += 1;
             // Labels: the moved share goes down with the matter.
@@ -754,15 +810,14 @@ impl Rot {
         }
     }
 
-    fn exchange(&mut self, w: &mut World, books: &mut Books, due: &[([usize; 3], i64, i64, i64)], clock: Clock, tally: &mut Tally) {
+    fn exchange(&mut self, w: &mut World, books: &mut Books, due: &[([usize; 3], i64, i64, i64, Clock)], tally: &mut Tally) {
         let prm = &self.params;
-        for &(at, dt, gate, n_mid) in due {
+        for &(at, dt, gate, n_mid, clock) in due {
             let leach = Rate::of(prm.k_leach, dt);
             let purge_rate = Rate::of(prm.k_purge, dt);
             if at[2] == 0 { continue }
             let below = [at[0], at[1], at[2] - 1];
-            // Soil in a brick put away is frozen: nothing to exchange with.
-            if !book::resident(w, below) { continue }
+            if !book::writable(w, below) { continue }
             let Some(soil) = self.patches.get(&below) else { continue };
             if soil.kind != Kind::Soil { continue }
             let soil_n = soil.nh4 as i64 + soil.no3 as i64;
@@ -1432,7 +1487,7 @@ impl Rot {
         let Some(p) = self.patches.get(&at) else { return 0 };
         let want = want.max(0).min(p.pool[LIT_M] as i64 + p.pool[MIC] as i64);
         if want == 0 { return 0 }
-        let got = book::take_matter(&mut sim.world, &mut sim.books, at, want);
+        let got = sim.edit_kept(|w, books| book::take_matter(w, books, at, want));
         if let Some(p) = self.patches.get_mut(&at) { let c = *sim.world.get(at[0], at[1], at[2]); let mut q = p.work(); reconcile(&mut q, &c, &self.params); *p = Patch::store(&q) }
         got
     }

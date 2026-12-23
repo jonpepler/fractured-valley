@@ -626,6 +626,7 @@ pub fn import(bytes: &[u8]) -> Sim {
             e.coarse = lv.flow.clone();
             for o in e.others.iter_mut() { if let Some(oe) = o.edge.as_mut() { oe.coarse = lv.flow.clone() } }
         }
+        sim.world.levelled = true;
         sim.levels = Some(Box::new(lv));
     }
     // The cells pieces lie in that were open while they lay there: the open

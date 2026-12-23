@@ -308,6 +308,7 @@ impl Sim {
             lv.sparsify(&mut self.world);
             lv.update_window(&self.world, &mut self.flow, &mut self.light, &mut self.lights, self.bodies.in_flight());
         }
+        self.world.levelled = true;
         self.levels = Some(lv);
     }
 
@@ -320,6 +321,7 @@ impl Sim {
         let mut lv = Box::new(crate::levels::Levels::new_gen(&self.world, p));
         if !fine.is_empty() { lv.refine_keys(&mut self.world, &mut self.books, fine) }
         lv.update_window(&self.world, &mut self.flow, &mut self.light, &mut self.lights, self.bodies.in_flight());
+        self.world.levelled = true;
         self.levels = Some(lv);
         self.books = Books { start: self.totals(), ..Books::default() };
     }
@@ -647,6 +649,25 @@ impl Sim {
         self.levels = Some(lv);
         #[cfg(feature = "phase-timing")]
         { self.clock.ticks += 1; self.clock.cells = self.world.cells.len() }
+    }
+
+    /// Runs `f` with every cell's solid open to change, coarse bricks'
+    /// included, then writes the coarse ones back
+    /// ([`crate::levels::Levels::write_kept`]). Between ticks only. For
+    /// slow processes (rot) that go on in ground nobody is near. `f` must
+    /// leave gases alone in coarse bricks (their air is the coarse level's:
+    /// checked) and book what it changes itself. Without levels it just runs `f`.
+    pub fn edit_kept<T>(&mut self, f: impl FnOnce(&mut World, &mut Books) -> T) -> T {
+        if self.levels.is_none() { return f(&mut self.world, &mut self.books) }
+        assert!(self.world.kept_edits.is_none(), "edit_kept inside edit_kept");
+        let coarse = self.levels.as_ref().expect("levels").coarse_slots(&self.world);
+        self.world.kept_edits = Some(Box::new(crate::world::KeptEdits { coarse, ..Default::default() }));
+        let out = f(&mut self.world, &mut self.books);
+        let e = self.world.kept_edits.take().expect("still collecting");
+        if e.away.is_empty() && e.ghosts.is_empty() { return out }
+        // A window's copy of a brick that changed is out of date.
+        if self.levels.as_mut().expect("levels").write_kept(&mut self.world, &mut self.books, *e) { self.window_boxes.clear() }
+        out
     }
 
     /// Every store, in the grid and riding falling pieces.

@@ -109,7 +109,7 @@ fn quiet_patches_stepping_less_often_rot_the_same() {
         for _ in 0..4_050 { sim.step() }
         let mut r = rot.lock().unwrap();
         // Quiet patches still owe up to 31 steps: bring them up to now.
-        r.catch_up(&mut sim.world, &mut sim.books, fv_rot::book::Clock::Local);
+        r.catch_up(&mut sim, fv_rot::book::Clock::Local);
         exact(&sim, &r, &format!("lazy_max {lazy_max}"));
         let quiet: i64 = [Kind::Litter, Kind::Soil, Kind::Wood].iter().map(|&k| r.respired[k as usize]).sum();
         quiet

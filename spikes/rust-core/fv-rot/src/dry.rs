@@ -26,7 +26,7 @@
 use crate::spoil;
 use fv_core::cell::Cell;
 use fv_core::substance::{Gas, NONE};
-use fv_core::world::{Neighbour, World};
+use fv_core::world::World;
 
 /// Mass-transfer coefficient × a face's area, in µg per ms per (µg/L) of
 /// vapour-density difference, ×10⁹: h_m 4.05 × 10⁻³ m/s (still air near
@@ -44,32 +44,42 @@ const SKIN_PERMILLE: i128 = 300;
 /// matter, a puddle (open water) or a mirrored edge don't dry; the box's
 /// top, and a side open to the air, face the world's outside air.
 pub fn drive(w: &World, at: [usize; 3], surface: i64) -> i64 {
-    let mut sum = 0i64;
-    for axis in 0..3 { for dir in [-1i64, 1] {
-        let air = match w.neighbour(at[0], at[1], at[2], axis, dir) {
-            Neighbour::Inside(c) | Neighbour::Outside(c) => c,
-            Neighbour::Mirror => continue,
-        };
-        if air.substance != NONE || air.open_water() { continue }
-        let ml = air.gas_volume_ml(&w.subs);
-        if ml <= 0 { continue }
-        let rho = air.gas[Gas::Vapour as usize].0 * 1_000 / ml;
-        sum += (surface - rho).max(0);
-    }}
-    sum
+    faces(w, at).flatten().map(|rho| (surface - rho).max(0)).sum()
 }
 
 /// How many of a cell's faces are open to the air (as [`drive`] counts).
-pub fn open_faces(w: &World, at: [usize; 3]) -> i64 {
-    let mut n = 0;
-    for axis in 0..3 { for dir in [-1i64, 1] {
-        let air = match w.neighbour(at[0], at[1], at[2], axis, dir) {
-            Neighbour::Inside(c) | Neighbour::Outside(c) => c,
-            Neighbour::Mirror => continue,
-        };
-        if air.substance == NONE && !air.open_water() { n += 1 }
-    }}
-    n
+pub fn open_faces(w: &World, at: [usize; 3]) -> i64 { faces(w, at).count() as i64 }
+
+/// The cell's faces open to the air, each with the vapour its air holds,
+/// µg/L (None: a cell with no gas room, open but drying nothing).
+///
+/// In a world on two levels that air is the climate's background for the place,
+/// not what the cell happens to hold: the slow clock steps by hours to a
+/// day, and a coarse brick's cells hold no air of their own, so a carcass
+/// dries the same whichever level its brick is on.
+fn faces(w: &World, at: [usize; 3]) -> impl Iterator<Item = Option<i64>> + '_ {
+    let density = |c: &Cell| { let ml = c.gas_volume_ml(&w.subs); (ml > 0).then(|| c.gas[Gas::Vapour as usize].0 * 1_000 / ml) };
+    (0..3).flat_map(|axis| [(axis, -1i64), (axis, 1)]).filter_map(move |(axis, dir)| {
+        let mut n = at.map(|v| v as i64);
+        n[axis] += dir;
+        if n[0] < 0 || n[1] < 0 || n[2] < 0 || n[0] >= w.nx as i64 || n[1] >= w.ny as i64 || n[2] >= w.nz as i64 {
+            // As `World::neighbour`: ground goes on beyond the floor and
+            // beside a solid; elsewhere is the outside air.
+            let floor = axis == 2 && dir < 0;
+            let top = axis == 2 && dir > 0;
+            let open = top || (!floor && w.get(at[0], at[1], at[2]).permeable(&w.subs));
+            return open.then(|| density(&w.outside_air));
+        }
+        let q = n.map(|v| v as usize);
+        let c = w.get(q[0], q[1], q[2]);
+        if c.substance != NONE || c.open_water() { return None }
+        Some(match &w.gen {
+            Some(g) => density(&g.gen.quiet(c, n[2] + g.corner[2] as i64 * fv_core::world::B as i64)),
+            // Any other box on two levels: the outside air, for the same reason.
+            None if w.kept_edits.is_some() => density(&w.outside_air),
+            None => density(c),
+        })
+    })
 }
 
 /// Water (µg) a flesh cell loses to the air over `dt` ms: never more than

@@ -91,7 +91,7 @@ fn quiet_patches_stepping_every_32_minutes_rot_as_if_every_minute() {
         rot.params.lazy_on_slow_clock = true;
         rot.adopt_all(&sim);
         for _ in 0..365 * 24 * 60 { rot.step(&mut sim, 60_000, Clock::Climate) }
-        rot.catch_up(&mut sim.world, &mut sim.books, Clock::Climate);
+        rot.catch_up(&mut sim, Clock::Climate);
         assert_eq!(sim.energy_gap(), 0);
         assert_eq!(sim.mass_gap(), 0);
         rot.check(&sim).unwrap();

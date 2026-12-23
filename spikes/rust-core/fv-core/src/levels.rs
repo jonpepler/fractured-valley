@@ -3248,6 +3248,70 @@ impl Levels {
         }
     }
 
+    /// Writes changes to coarse bricks' solids back ([`crate::sim::Sim::edit_kept`]),
+    /// in key order, and what is worked out from them. The caller has booked
+    /// what it changed in the solids; the coarse air doesn't change. A
+    /// generated world's brick the levels don't cover has the background air
+    /// for its solids as they are: what that gains or loses with their pore
+    /// room is the climate's, and booked to it. Returns whether a window
+    /// holds one of the bricks.
+    pub fn write_kept(&mut self, w: &mut World, books: &mut Books, e: crate::world::KeptEdits) -> bool {
+        let windowed = {
+            let inside = |k: [i32; 3]| self.windows.iter().any(|[lo, hi]| (0..3).all(|a| k[a] >= lo[a] && k[a] <= hi[a]));
+            e.away.keys().any(|k| inside(*k)) || e.ghosts.keys().any(|&b| inside(w.index.keys[b]))
+        };
+        let mut away: Vec<_> = e.away.into_iter().collect();
+        away.sort_unstable_by_key(|(k, _)| (k[2], k[1], k[0]));
+        for (k, cells) in away {
+            let slot = self.slots.get(k);
+            let air = |lv: &Levels, w: &World| {
+                let mut t = Totals::default();
+                for j in 0..CC {
+                    let c3 = [k[0] as usize * CPB + j % CPB, k[1] as usize * CPB + j / CPB % CPB, k[2] as usize * CPB + j / (CPB * CPB)];
+                    fields_totals(&lv.bg_geo(w, c3).0, &mut t, 1);
+                }
+                t
+            };
+            let before = (w.gen.is_some() && slot.is_none()).then(|| (Levels::kept_totals_of(w, k), air(self, w)));
+            let mut all = match w.gen.as_ref() { Some(g) => g.kept(k).expand(), None => w.kept.get(&k).expect("a coarse brick without cells has kept solids").expand() };
+            for (l, c) in cells {
+                debug_assert!(!crate::world::impossible(&c, &w.subs), "an impossible solid for brick {k:?}: {c:?}");
+                all[l as usize] = c
+            }
+            match w.gen.as_mut() { Some(g) => g.record(k, &all), None => { w.kept.insert(k, crate::world::Kept::of(&all)); } }
+            match (slot, before) {
+                (Some(s), _) => { if w.gen.is_some() { self.note_kept_totals(w, s) } self.note_geo(w, s) }
+                (None, Some((solids, was))) => {
+                    let now = air(self, w);
+                    let solids_now = Levels::kept_totals_of(w, k);
+                    let u = &mut self.gen.as_mut().expect("generated").untracked;
+                    add_totals(u, &solids_now, 1);
+                    add_totals(u, &solids, -1);
+                    add_totals(u, &now, 1);
+                    add_totals(u, &was, -1);
+                    for g in 0..GASES { books.climate_gas[g] -= now.gas_mass[g] - was.gas_mass[g] }
+                    books.climate_thermal -= now.thermal - was.thermal;
+                }
+                (None, None) => unreachable!("a box's levels cover every brick"),
+            }
+        }
+        for (b, air) in e.ghosts {
+            let r = b * BRICK_CELLS..(b + 1) * BRICK_CELLS;
+            // Its air is the coarse level's: a change here would be booked
+            // by the caller and then lost.
+            assert!(w.cells[r.clone()].iter().zip(&air).all(|(c, a)| (c.gas, c.energy) == *a), "the air of a coarse brick isn't open to change (slot {b})");
+            // A coarse brick isn't stepped: its cells and scratch stay the same.
+            w.next[r.clone()].copy_from_slice(&w.cells[r.clone()]);
+            // Mid coarse step, radiation puts a ghost back as it was noted.
+            if let Ok(s) = self.coarse_list.binary_search(&b) { self.saved[s * BRICK_CELLS..(s + 1) * BRICK_CELLS].copy_from_slice(&w.cells[r]) }
+            if self.p.sparse { let g = self.g_of(w, b); self.note_geo(w, g) }
+        }
+        windowed
+    }
+
+    /// Which of the world's resident bricks (by slot) are coarse.
+    pub fn coarse_slots(&self, w: &World) -> Vec<bool> { (0..w.bricks()).map(|s| self.is_coarse[self.g_of(w, s)]).collect() }
+
     /// Makes the pool the bricks refined in `coarse`'s complement and the
     /// ring around them; bricks leaving it keep only their kept solids, and
     /// bricks joining it get theirs back (their gas is written as ghosts at
@@ -3493,6 +3557,7 @@ impl Levels {
             Some(c) if c.key == key && (c.world.index.full || !c.keys.iter().any(|k| w.index.slot(key_of_k(lo, *k)).is_some_and(|ws| w.cells[ws * BRICK_CELLS..(ws + 1) * BRICK_CELLS].iter().any(|x| x.nuclear.0 != 0)))) => {
                 let ww = &mut c.world;
                 ww.tick = w.tick;
+                ww.subs.clone_from(&w.subs); // any added since it was made
                 ww.tallies.iter_mut().for_each(|t| *t = Tally::default());
                 for s in 0..ww.bricks() {
                     let k = key_of_k(lo, ww_key(&c.keys, s));
@@ -3510,7 +3575,7 @@ impl Levels {
             _ => {
                 // A sparse window's bricks follow its ghosts: built afresh.
                 let same_box = cache.as_ref().is_some_and(|c| c.key.0 == key.0 && c.world.index.full);
-                let mut ww = if same_box { let mut c = cache.take().unwrap(); c.world.tick = w.tick; c.world.tallies.iter_mut().for_each(|t| *t = Tally::default()); c.world } else { self.window_world(w, i) };
+                let mut ww = if same_box { let mut c = cache.take().unwrap(); c.world.tick = w.tick; c.world.subs.clone_from(&w.subs); c.world.tallies.iter_mut().for_each(|t| *t = Tally::default()); c.world } else { self.window_world(w, i) };
                 let mut saved = Vec::new();
                 let mut at = vec![usize::MAX; ww.bricks()];
                 for s in 0..ww.bricks() {
@@ -3583,6 +3648,7 @@ impl Levels {
             if !ionising {
                 let at: std::collections::HashMap<[i32; 3], usize> = held.iter().enumerate().map(|(j, k)| (*k, j)).collect();
                 let mut ww = World::new_pool(d[0] * B, d[1] * B, d[2] * B, w.seed, w.ambient);
+                ww.subs = w.subs.clone(); // the box's own, with any added to it
                 ww.repool(held, |_, k| { let j = at[&k] * BRICK_CELLS; cells[j..j + BRICK_CELLS].to_vec() });
                 ww.tick = w.tick;
                 ww.next = Vec::new();
@@ -3591,6 +3657,7 @@ impl Levels {
         }
         let mut ww = World::new(d[0] * B, d[1] * B, d[2] * B, w.seed, w.ambient);
         ww.tick = w.tick;
+        ww.subs = w.subs.clone();
         for s in 0..ww.bricks() {
             let lk = ww.index.keys[s];
             let k = [lk[0] + lo[0], lk[1] + lo[1], lk[2] + lo[2]];

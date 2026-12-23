@@ -423,6 +423,26 @@ pub struct World {
     /// has no entry in `kept` is the generator's, with the edit log on top
     /// (`kept` stays empty). None: a box built cell by cell.
     pub gen: Option<Box<GenSource>>,
+    /// Edits to coarse bricks' solids being collected (see
+    /// [`crate::sim::Sim::edit_kept`]): `None` outside such a call.
+    pub kept_edits: Option<Box<KeptEdits>>,
+    /// Whether the sim steps this world on two levels (`Sim::levels`).
+    pub levelled: bool,
+}
+
+/// Changes to the solids of coarse bricks ([`crate::levels`]), collected
+/// between ticks and written back together by
+/// [`crate::levels::Levels::write_kept`].
+#[derive(Clone, Debug, Default)]
+pub struct KeptEdits {
+    /// Changed cells of bricks that hold no 10 cm cells: by brick, then by
+    /// place in the brick. Only what changed is held.
+    pub away: rustc_hash::FxHashMap<[i32; 3], rustc_hash::FxHashMap<u16, Cell>>,
+    /// Which resident bricks (by slot) are coarse.
+    pub coarse: Vec<bool>,
+    /// Slots of resident coarse bricks written to, each with its cells' air
+    /// (gases and their heat) as it was before: it mustn't change.
+    pub ghosts: std::collections::BTreeMap<usize, Vec<([Mass; crate::substance::GASES], Energy)>>,
 }
 
 /// Where a generated world's bricks come from when they aren't resident:
@@ -550,7 +570,7 @@ impl World {
             cells: vec![outside_air; n], next: vec![outside_air; n], tallies: vec![Tally::default(); index.len()],
             seed, tick: 0, ambient, outside_air, sleep,
             skip: vec![false; index.len()], skip_needed: vec![true; index.len()], any_skip: false, writes: 0, index,
-            kept: Default::default(), needed_cells: Vec::new(), gen: None, body_loads: Default::default(), body_loads_was: Default::default(),
+            kept: Default::default(), needed_cells: Vec::new(), gen: None, kept_edits: None, levelled: false, body_loads: Default::default(), body_loads_was: Default::default(),
         }
     }
 
@@ -564,7 +584,7 @@ impl World {
         World {
             nx: bx * B, ny: by * B, nz: bz * B, bx, by, bz, subs, cells: Vec::new(), next: Vec::new(), tallies: Vec::new(),
             seed, tick: 0, ambient, outside_air, sleep: crate::sleep::Sleep::new(0),
-            skip: Vec::new(), skip_needed: Vec::new(), any_skip: false, writes: 0, index, kept: Default::default(), needed_cells: Vec::new(), gen: None, body_loads: Default::default(), body_loads_was: Default::default(),
+            skip: Vec::new(), skip_needed: Vec::new(), any_skip: false, writes: 0, index, kept: Default::default(), needed_cells: Vec::new(), gen: None, kept_edits: None, levelled: false, body_loads: Default::default(), body_loads_was: Default::default(),
         }
     }
 
@@ -686,6 +706,7 @@ impl World {
     fn kept_at(&self, x: usize, y: usize, z: usize) -> &Cell {
         let key = [(x / B) as i32, (y / B) as i32, (z / B) as i32];
         let l = ((z % B) * B + y % B) * B + x % B;
+        if let Some(c) = self.kept_edits.as_ref().and_then(|e| e.away.get(&key)).and_then(|b| b.get(&(l as u16))) { return c }
         match self.kept.get(&key) {
             Some(k) => k.cell(l),
             None => match &self.gen { Some(g) => g.kept(key).cell(l), None => &self.outside_air },
@@ -769,8 +790,44 @@ impl World {
     }
     /// A cell to change. The change wakes its brick and the bricks around it
     /// at the start of the next phase that steps (see [`crate::sleep`]).
-    pub fn get_mut(&mut self, x: usize, y: usize, z: usize) -> &mut Cell { let i = self.idx(x, y, z); self.sleep.touch(i / BRICK_CELLS); self.writes += 1; &mut self.cells[i] }
-    pub fn set(&mut self, x: usize, y: usize, z: usize, c: Cell) { let i = self.idx(x, y, z); self.sleep.touch(i / BRICK_CELLS); self.writes += 1; self.cells[i] = c }
+    pub fn get_mut(&mut self, x: usize, y: usize, z: usize) -> &mut Cell { let i = self.idx(x, y, z); self.wrote(i / BRICK_CELLS); &mut self.cells[i] }
+    pub fn set(&mut self, x: usize, y: usize, z: usize, c: Cell) {
+        let Some(i) = self.try_idx(x, y, z) else { return self.set_away(x, y, z, c) };
+        self.wrote(i / BRICK_CELLS);
+        self.cells[i] = c
+    }
+    /// A cell of the resident brick in slot `b` is changing.
+    #[inline]
+    fn wrote(&mut self, b: usize) {
+        if let Some(e) = self.kept_edits.as_mut() { if e.coarse[b] { let cells = &self.cells; e.ghosts.entry(b).or_insert_with(|| cells[b * BRICK_CELLS..(b + 1) * BRICK_CELLS].iter().map(|c| (c.gas, c.energy)).collect()); } }
+        self.sleep.touch(b);
+        self.writes += 1;
+    }
+
+    /// Changes a cell of a brick that holds no 10 cm cells: only its solid
+    /// (its gas is on the coarse level), and only inside
+    /// [`crate::sim::Sim::edit_kept`].
+    #[cold]
+    fn set_away(&mut self, x: usize, y: usize, z: usize, c: Cell) {
+        let e = self.kept_edits.as_mut().expect("a cell of a brick that isn't resident is only changed inside Sim::edit_kept");
+        // Gas dropped here would be mass the caller had booked, lost.
+        assert!(kept_of(&c) == c, "a brick that isn't resident keeps no gas: {c:?}");
+        let l = ((z % B) * B + y % B) * B + x % B;
+        e.away.entry([(x / B) as i32, (y / B) as i32, (z / B) as i32]).or_default().insert(l as u16, c);
+        self.writes += 1;
+    }
+
+    /// Whether the cell's brick is stepped at 10 cm: resident, and not held
+    /// on the coarse level. A world doesn't know which of its bricks are
+    /// coarse outside [`crate::sim::Sim::edit_kept`], so with levels on it
+    /// can only be asked there.
+    #[inline]
+    pub fn at_10cm(&self, x: usize, y: usize, z: usize) -> bool {
+        self.try_idx(x, y, z).is_some_and(|i| match &self.kept_edits {
+            Some(e) => !e.coarse[i / BRICK_CELLS],
+            None => { assert!(!self.levelled, "which bricks are coarse is only known inside Sim::edit_kept"); true }
+        })
+    }
 
     /// The neighbour of (x, y, z) one step along `axis` (0, 1, 2) in direction
     /// `dir` (−1 or +1): a cell inside the box, or what stands just outside it.

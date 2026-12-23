@@ -62,5 +62,14 @@ pub fn add_local(subs: &mut Vec<Substance>) -> (u8, u8) {
     (id(subs, flesh()), id(subs, food()))
 }
 
+/// [`add_local`] for a world: a generated one's generator keeps its own
+/// copy of the table (it works out the air round a cell from it), so both
+/// get them.
+pub fn add_to_world(w: &mut fv_core::world::World) -> (u8, u8) {
+    let ids = add_local(&mut w.subs);
+    if let Some(g) = w.gen.as_mut() { g.gen.subs = w.subs.clone() }
+    ids
+}
+
 pub fn is_flesh(subs: &[Substance], id: u8) -> bool { subs.get(id as usize).map_or(false, |s| s.name == FLESH_NAME) }
 pub fn is_food(subs: &[Substance], id: u8) -> bool { subs.get(id as usize).map_or(false, |s| s.name == FOOD_NAME) }
