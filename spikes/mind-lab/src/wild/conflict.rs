@@ -152,7 +152,9 @@ pub const NONE_R: u8 = 255;
 /// A contest seen: who stood up to someone, when, the highest rung I saw them at, and whether I
 /// saw them go down or run off since.
 #[derive(Clone, Copy, Debug, Default, Hash, PartialEq, Eq)]
-pub struct Seen { pub j: u32, pub tick: u32, pub down: bool, pub top: u8, pub ran: bool }
+pub struct Seen { pub j: u32, pub tick: u32, pub down: bool, pub top: u8, pub ran: bool,
+    /// I have seen them strike (and weighed it: a kin's grudge, a sanction) in this contest.
+    pub struck: bool }
 
 /// The state `aggr` adds to a mind (empty, and hashing nothing, in other modes).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -218,6 +220,13 @@ pub fn norm(v: &Villager) -> i32 {
 }
 /// The grudge this mind holds against person `j` (its link to anger, 0 .. 1000; a measure, and for tests).
 pub fn grudge(v: &Villager, j: usize) -> i32 { match v.p.pnode.get(j) { Some(&n) if n != u32::MAX => weight(&v.p.m, n, v.p.ids.anger, lt::ASSOC), _ => 0 } }
+/// Set what this mind has learnt fighting brings, harm and gain, 0 .. 1000 each (tests and tools only).
+pub fn set_norm_parts(v: &mut Villager, harm: i32, gain: i32) {
+    let ids = v.p.ids;
+    for (t, w) in [(ids.danger, harm), (ids.food, gain)] {
+        match v.p.m.store.find(ids.fight, t, lt::ASSOC) { Some(k) => v.p.m.store.set_slow(k, w.clamp(0, 1000) as i16), None if w > 0 => strengthen(&mut v.p.m, ids.fight, t, lt::ASSOC, w.clamp(0, 1000), None), None => {} }
+    }
+}
 /// Set the grudge against `j` (tests and tools only: a mind learns its grudges).
 pub fn set_grudge(v: &mut Villager, j: usize, w: i32) {
     let Some(&n) = v.p.pnode.get(j) else { return };
@@ -296,10 +305,16 @@ pub fn sense(v: &mut Villager, f: &Feed, mode: u8, hunger: i32) {
     let fight_harm = (v.p.ids.fight, v.p.ids.danger);
     for o in os.iter().filter(|o| rung_seen(o.posture).is_some() && Some(o.j as u32) != mine && !hits.iter().any(|x| x.0 == o.h)) {
         let r = rung_seen(o.posture).unwrap_or(0);
-        if let Some(s) = v.ext_aggr.seen.iter_mut().find(|s| s.j == o.j as u32) { s.top = s.top.max(r); continue; }
-        v.ext_aggr.seen.push(Seen { j: o.j as u32, tick, down: false, top: r, ran: false });
-        v.ext_aggr.ev[EV_SEEN] += 1;
-        if o.posture != Posture::Striking { continue; }
+        // (A contest followed from its display on still has its strike weighed when it comes:
+        // once per contest seen, whenever in it the blow falls.)
+        let k = match v.ext_aggr.seen.iter().position(|s| s.j == o.j as u32) {
+            // (Still at it: the following lasts 40 ticks from the last sight of the contest, so a
+            // long contest is weighed and learnt from once, at its end, not every 40 ticks.)
+            Some(k) => { let s = &mut v.ext_aggr.seen[k]; s.top = s.top.max(r); s.tick = tick; k }
+            None => { v.ext_aggr.seen.push(Seen { j: o.j as u32, tick, down: false, top: r, ran: false, struck: false }); v.ext_aggr.ev[EV_SEEN] += 1; v.ext_aggr.seen.len() - 1 }
+        };
+        if o.posture != Posture::Striking || v.ext_aggr.seen[k].struck { continue; }
+        v.ext_aggr.seen[k].struck = true;
         // Someone striking beside one of mine (kin or close friend, the nearest to the striker):
         // a grudge against the striker, as if hurt myself but less (who struck whom is judged by
         // eye, and can be wrong).
@@ -325,7 +340,12 @@ pub fn sense(v: &mut Villager, f: &Feed, mode: u8, hunger: i32) {
     // (A contest under way keeps the mind thinking each tick: each round is its choice.)
     if v.ext_aggr.on { v.mental.wake = true; }
     for s in v.ext_aggr.seen.iter_mut() {
-        if let Some(o) = os.iter().find(|o| o.j as u32 == s.j) { if o.posture == Posture::Lying { s.down = true; } if o.posture == Posture::Running { s.ran = true; } }
+        if let Some(o) = os.iter().find(|o| o.j as u32 == s.j) {
+            if o.posture == Posture::Lying { s.down = true; } if o.posture == Posture::Running { s.ran = true; }
+            // (Seen back at rest, out of any contest posture: a strike in a fresh contest of theirs
+            // is weighed afresh.)
+            if matches!(o.posture, Posture::Still | Posture::Walking) { s.struck = false; }
+        }
     }
     // Done following: someone seen go down, or run off, after standing up to someone teaches that
     // fighting brings harm; one still there, that it pays (it got what it stood for, as far as I

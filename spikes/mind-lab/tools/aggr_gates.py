@@ -132,6 +132,18 @@ def parse_report(txt):
             o["death_line"] = True
             for name, a, ad in re.findall(r"(\w+) (\d+)/(\d+)", line.split(":", 2)[2]):
                 o["deaths"][name] = (int(a), int(ad))
+        m = re.match(r"world \(landed\): shoves (\d+) blows (\d+) \(armed (\d+)\) wounds (\d+) killed (\d+)", line)
+        if m:
+            o["w_shoves"], o["w_blows"], o["w_armed"], o["w_wounds"], o["w_kills"] = (int(x) for x in m.groups())
+        m = re.match(r"feuds \(pairs with 2\+ blows\): (\d+) ; length days median (\d+) max (\d+) ; largest circle (\d+) people across (\d+) villages ; circles (\d+)", line)
+        if m:
+            o["feuds"], o["feud_med"], o["feud_max"], o["circle_people"], o["circle_villages"], o["circles"] = (int(x) for x in m.groups())
+        m = re.match(r"grudges held \(living\): (\d+) at or over the challenge level, (\d+) at or over the ambush level", line)
+        if m:
+            o["grudges"], o["grudges_ambush"] = int(m.group(1)), int(m.group(2))
+        m = re.search(r"armed blows (\d+);.*ambushes (\d+)", line)
+        if m and line.startswith("acts chosen"):
+            o["armed_chosen"], o["ambushes"] = int(m.group(1)), int(m.group(2))
         m = re.match(r"violent deaths: killed outright (\d+) \+ fight wounds gone bad (\d+)", line)
         if m:
             o["kills"], o["gone_bad"] = int(m.group(1)), int(m.group(2))
@@ -253,6 +265,30 @@ def violent_section(runs, out):
         rate = 1e5 * K / PY
         out.append(f"Homicide: {K} / {PY:.0f} person-years (months.csv, alive × interval, up to each checkpoint) = **{rate:.1f} per 100k py** "
                    f"(exact Poisson 95% CI {1e5 * pl / PY:.1f}–{1e5 * ph / PY:.1f}). Target 40–100: {'in' if 40 <= rate <= 100 else 'out'}; range 20–150: **{'PASS' if 20 <= rate <= 150 else 'FAIL'}**.")
+    out.append("")
+
+
+def harm_section(runs, out):
+    """Blows, wounds and feuds per seed (lead, 23 Dec), and the steps from grudge to killing."""
+    out.append("## 1b. Blows, wounds and feuds\n")
+    out.append("| seed | person-years | blows /100 py | wounds /100 py | armed landed | feuds (2+ blows a pair) | feud length days (median / max) | largest circle (people / villages) | violent deaths |")
+    out.append("|---|---|---|---|---|---|---|---|---|")
+    bl, wo = [], []
+    for r in runs:
+        py = r["py"] or float("nan")
+        b, w = 100 * r.get("w_blows", 0) / py, 100 * r.get("w_wounds", 0) / py
+        bl.append(b); wo.append(w)
+        out.append(f"| {r['seed']} | {r['py']:.0f} | {b:.2f} | {w:.2f} | {r.get('w_armed', 0)} | {r.get('feuds', 'n/a')} | {r.get('feud_med', 'n/a')} / {r.get('feud_max', 'n/a')} | {r.get('circle_people', 'n/a')} / {r.get('circle_villages', 'n/a')} | {r['violent']} |")
+    if bl:
+        out.append("")
+        out.append(f"Spread across seeds: blows {min(bl):.2f}–{max(bl):.2f} per 100 py (mean {sum(bl) / len(bl):.2f}); wounds {min(wo):.2f}–{max(wo):.2f} (mean {sum(wo) / len(wo):.2f}).")
+    out.append("A feud's length runs from its first landed blow to its last (the first grudge isn't logged, so the true start is earlier).")
+    out.append("For comparison, a range rather than a target: violent deaths among foragers run from near 0 to several hundred per 100,000 a year (Keeley 1996), and most forager killings are personal rather than group raids (Fry & Söderberg 2013, Science).")
+    out.append("")
+    out.append("**From grudge to killing** (pooled; where the chain thins):")
+    keys = [("grudges", "grudges held at challenge level (living, at the end)"), ("grudges_ambush", "of them at ambush level"), ("ambushes", "ambushes begun"), ("armed_chosen", "armed blows chosen"), ("w_armed", "armed blows landed"), ("w_wounds", "wounds (all blows)"), ("w_kills", "killed outright")]
+    for k, label in keys:
+        out.append(f"- {label}: {sum(r.get(k, 0) for r in runs)}")
     out.append("")
 
 
@@ -397,6 +433,7 @@ def main():
             out.append(f"- {arm} seed {r['seed']}: `{r['dir']}` {day_note(r)}, checkpoint `{os.path.basename(r['ck'] or '-')}`{warn}{'; ' + extra if extra else ''}")
     out.append("")
     violent_section(aggr, out)
+    harm_section(aggr, out)
     ladder_section(aggr, out)
     norms_section([("aggr", aggr)] + ([("norm0", norm0)] if norm0 else []), out)
     if base:

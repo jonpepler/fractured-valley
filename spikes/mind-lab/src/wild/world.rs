@@ -794,7 +794,11 @@ pub struct Ext12 { pub larder: u64, pub plant: u64, pub none: u64, pub opened: u
 /// WO23 (`aggr`; empty, hashing nothing and saved only when on): blows landed between people,
 /// the wounds they gave, and the deaths.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
-pub struct ExtAggr { pub blows: u64, pub wounds: u64, pub kills: u64, pub shoves: u64, pub armed: u64 }
+pub struct ExtAggr { pub blows: u64, pub wounds: u64, pub kills: u64, pub shoves: u64, pub armed: u64,
+    /// Every blow that landed (a measure, for feuds: who, whose village, when): day, striker's and
+    /// struck's person ids (the slot's uid under `births`), their villages, and bits 1 armed,
+    /// 2 wound, 4 killed.
+    pub log: Vec<(u32, u32, u32, u8, u8, u8)> }
 /// Note 14 (`hstats`, a measure; empty, hashing nothing and saved only when on): per village (and
 /// a last entry for wanderers), person-ticks with felt hunger (the mind's) at or over
 /// `HUNGER_EXPOSED` and `HUNGER_SEVERE`, and with the body's energy (short-term store and
@@ -2053,13 +2057,19 @@ impl World {
         // (A measure, when on: the tick's walking and what it was for, before the acts are used.)
         if let Some(mut log) = self.walk_log.take() { self.log_walks(&mut log, &walked); self.walk_log = Some(log); }
         // Acts that use something, at the tick's end.
+        // (WO23, `aggr`: which bodies touch a person this tick, for the striking posture below:
+        // the outcomes `use_act` adds now, not ones still waiting from earlier ticks. The queue only
+        // grows within a step: it is cleared only when a feed is built (`feed.rs`), never trimmed
+        // from the front, so the length before `use_act` marks where this tick's entries begin.)
+        let out0: Vec<usize> = if self.sw.aggr { self.bodies.iter().map(|b| b.outcomes.len()).collect() } else { Vec::new() };
         for i in 0..self.bodies.len() { if self.bodies[i].alive { self.use_act(i); } }
+        let touched: Vec<bool> = (0..out0.len()).map(|i| self.bodies[i].outcomes.get(out0[i]..).unwrap_or(&[]).iter().any(|o| matches!(o, Outcome::Struck { h, .. } if matches!(self.resolve(*h), Some(Target::Body(_)))))).collect();
         // (`accid24`: the tick's accident exposure, by what each body is doing.)
         self.accid_tick();
         // (`unshield`: heat through held children's skin; `handover`: what each body spends.)
         if self.sw.unshield && self.sw.births { self.held_heat(); }
         if self.sw.handover { self.spent_now.clear(); self.spent_now.resize(self.bodies.len(), (0, 0)); }
-        for i in 0..self.bodies.len() { if self.bodies[i].alive { self.body_tick(i, walked[i]); } }
+        for i in 0..self.bodies.len() { if self.bodies[i].alive { self.body_tick(i, walked[i], touched.get(i).copied().unwrap_or(false)); } }
         if self.sw.births { self.care(); }
         if self.sw.range2 || self.sw.range3 { self.keep_fed(); }
         // (`lakes3`: walks refused this tick, and how many ticks running.)
@@ -2587,6 +2597,9 @@ impl World {
         if wound && !kill { self.ill_wound(j, super::vital::WS_VIOLENCE); }
         let by = self.handle_of_body(i); self.bodies[j].outcomes.push(Outcome::Hit { by, blow: true });
         self.x_aggr.blows += 1; if armed { self.x_aggr.armed += 1; } if wound { self.x_aggr.wounds += 1; } if kill { self.x_aggr.kills += 1; }
+        let uid = |w: &World, k: usize| if w.sw.births { w.ext3.uid[k] as u32 } else { k as u32 };
+        let e = (day, uid(self, i), uid(self, j), self.bodies[i].village, self.bodies[j].village, armed as u8 | (wound as u8) << 1 | (kill as u8) << 2);
+        self.x_aggr.log.push(e);
         true
     }
     fn add_carcass(&mut self, x: i32, y: i32, day: u32) {
@@ -2628,11 +2641,14 @@ impl World {
             self.held_w[i] += w; self.held_w[c] -= w * self.size(i) / 1000;
         }
     }
-    fn body_tick(&mut self, i: usize, walked: i64) {
+    fn body_tick(&mut self, i: usize, walked: i64, touched: bool) {
         // (WO23, `aggr`: is this body shoving or striking at a person?)
         // (Only within arm's reach of a living person: a body walking after someone, or unable to
         // reach them, isn't seen to strike.)
         let at_body = self.sw.aggr && match self.bodies[i].act { Act::Shove(h) | Act::Strike(h) | Act::Attack(h) => matches!(self.resolve(h), Some(Target::Body(j)) if self.bodies[j].alive && self.in_touch(i, j, matches!(self.bodies[i].act, Act::Attack(_)))), _ => false };
+        // (`touched`: a touch made this tick at a person. `use_act` has already set the act back to
+        // `Stay`, so the striking posture comes from the touch itself, for this tick only, and
+        // onlookers see the blow.)
         // (`births`: a child burns and loses water by its size; its water limit is by its size too.)
         let size = self.size(i);
         let sw = size.max(250);
@@ -2699,6 +2715,7 @@ impl World {
         if self.sw.aggr && b.posture != super::sense::Posture::Lying {
             match b.act { Act::Display(_) => b.posture = super::sense::Posture::Display, Act::Threaten(_) => b.posture = super::sense::Posture::Threat,
                 Act::Shove(_) | Act::Strike(_) | Act::Attack(_) if walked == 0 && at_body => b.posture = super::sense::Posture::Striking, _ => {} }
+            if touched { b.posture = super::sense::Posture::Striking; }
         }
         let day = (self.t / DAY_S) as u32;
         let cause = if b.core < DEAD_COLD { Some(Cause::Cold) } else if b.fat <= 0 { Some(Cause::Hunger) } else if b.dry as i64 >= DEAD_DRY as i64 * sw / 1000 { Some(Cause::Thirst) } else { None };

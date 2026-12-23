@@ -3412,6 +3412,14 @@ fn aggr_reach_is_one_metre_by_hand_and_two_armed() {
         assert_eq!(d, reach, "{what}: the body stops at its reach");
         // (The touch is made there: a shove always lands; a blow lands or misses by its roll.)
         assert!(struck, "{what} is made at {reach} m");
+        assert_eq!(w.x_aggr.log.len() as u64, w.x_aggr.blows, "every landed blow is in the feud log");
+        // (And onlookers can see it: the body shows the striking posture after the tick it struck.)
+        assert_eq!(w.bodies[a].posture, fv_mind_lab::wild::sense::Posture::Striking, "{what}: the blow is not shown");
+        // (For that tick only: a tick later, standing, it no longer shows.)
+        let mut none: Vec<Option<Do>> = (0..w.bodies.len()).map(|_| None).collect();
+        w.bodies[a].act = Act::Stay;
+        w.step(&mut none, &mut |_, _| None);
+        assert_ne!(w.bodies[a].posture, fv_mind_lab::wild::sense::Posture::Striking, "{what}: the blow still shown a tick later");
         if act == 0 { assert_eq!((w.x_aggr.shoves, w.x_aggr.blows), (before.0 + 1, before.1), "a shove lands at 1 m"); }
     }
 }
@@ -3694,6 +3702,119 @@ mod feud {
         assert!(checked >= 1, "no villager knows kin by sight in this run");
     }
 
+    /// The three routes a strike seen feeds (lead, 23 Dec: each its own test), each on a contest
+    /// followed from its display through the blow: the blow counts once, and a second sight of it
+    /// counts no more. `route` 0: a grudge against one who struck my kin; 1: harm learnt; 2: a sanction.
+    fn followed_then_struck(route: u8) -> usize {
+        use fv_mind_lab::wild::conflict::{set_norm_parts, K_SANCTION};
+        let mut checked = 0;
+        for v0 in folk().iter() {
+            let ps = people(v0);
+            let Some(&(qk, _, _)) = ps.iter().find(|p| v0.p.warmth(p.1) >= 500) else { continue };
+            let Some(&(qs, js, _)) = ps.iter().find(|p| p.0 != qk && v0.p.warmth(p.1) < 500) else { continue };
+            let mut v = v0.clone();
+            stage(&mut v, qs, Posture::Display, Some(qk));
+            let me = v.mental.me;
+            v.mental.known[qs].x = me.0 + 20; v.mental.known[qs].y = me.1;
+            v.mental.known[qk].x = me.0 + 22; v.mental.known[qk].y = me.1;
+            v.ext_aggr.seen.clear();
+            if route == 2 { set_norm_parts(&mut v, 800, 0); }
+            let measure = |v: &Villager| -> i32 { match route { 0 => grudge(v, js), 1 => fv_mind_lab::wild::conflict::norm_parts(v).0, _ => v.ext_aggr.ev[fv_mind_lab::wild::conflict::EV_START + K_SANCTION as usize] as i32 } };
+            // Followed from the display: no blow yet, so nothing counts.
+            sense(&mut v, &Feed::default(), AGGR_ON, 0);
+            let m0 = measure(&v);
+            v.ext_aggr.on = false;
+            // The blow falls.
+            v.mental.known[qs].look.posture = Posture::Striking;
+            sense(&mut v, &Feed::default(), AGGR_ON, 0);
+            let m1 = measure(&v);
+            assert!(m1 > m0, "route {route}: the blow in a followed contest counted nothing ({m0} -> {m1})");
+            if route == 2 { assert!(v.ext_aggr.on && v.ext_aggr.c.kind == K_SANCTION && v.ext_aggr.c.j == js as u32, "route 2: the sanction is against the striker"); }
+            // Seen again, still striking: no more.
+            v.ext_aggr.on = false;
+            sense(&mut v, &Feed::default(), AGGR_ON, 0);
+            assert_eq!(measure(&v), m1, "route {route}: the same blow counted twice");
+            checked += 1;
+            if checked >= 5 { break; }
+        }
+        checked
+    }
+    /// (Review, 23 Dec) A contest watched for more than `FOLLOW_TICKS` (40) is still one contest:
+    /// its blow is not weighed again when the following would have run out; and a fresh contest
+    /// by the same striker, after they were seen back at rest, is weighed afresh.
+    #[test]
+    fn a_long_watched_contest_counts_once_and_a_fresh_one_counts_again() {
+        let mut checked = 0;
+        for v0 in folk().iter() {
+            let ps = people(v0);
+            let Some(&(qk, _, _)) = ps.iter().find(|p| v0.p.warmth(p.1) >= 500) else { continue };
+            let Some(&(qs, js, _)) = ps.iter().find(|p| p.0 != qk && v0.p.warmth(p.1) < 500) else { continue };
+            let mut v = v0.clone();
+            stage(&mut v, qs, Posture::Striking, Some(qk));
+            let me = v.mental.me;
+            v.mental.known[qs].x = me.0 + 20; v.mental.known[qs].y = me.1;
+            v.mental.known[qk].x = me.0 + 22; v.mental.known[qk].y = me.1;
+            v.ext_aggr.seen.clear();
+            sense(&mut v, &Feed::default(), AGGR_ON, 0);
+            v.ext_aggr.on = false;
+            let g1 = grudge(&v, js);
+            // 50 ticks on, still striking (the entry first seen 50 ticks ago): no second count.
+            let now = v.mental.tick();
+            for s in v.ext_aggr.seen.iter_mut() { s.tick = now.saturating_sub(50); }
+            sense(&mut v, &Feed::default(), AGGR_ON, 0);
+            v.ext_aggr.on = false;
+            assert_eq!(grudge(&v, js), g1, "a long contest's blow weighed again after 40 ticks");
+            assert!(v.ext_aggr.seen.iter().any(|s| s.j == js as u32 && s.struck), "the following lapsed mid-contest");
+            // Back at rest, then a fresh contest's blow: it counts.
+            v.mental.known[qs].look.posture = Posture::Still;
+            sense(&mut v, &Feed::default(), AGGR_ON, 0);
+            v.mental.known[qs].look.posture = Posture::Striking;
+            sense(&mut v, &Feed::default(), AGGR_ON, 0);
+            assert!(grudge(&v, js) > g1, "a fresh contest by the same striker went uncounted");
+            checked += 1;
+            if checked >= 5 { break; }
+        }
+        assert!(checked >= 1);
+    }
+    #[test]
+    fn kin_grudge_counts_a_followed_blow_once() { assert!(followed_then_struck(0) >= 1); }
+    #[test]
+    fn harm_learning_counts_a_followed_blow_once() { assert!(followed_then_struck(1) >= 1); }
+    #[test]
+    fn sanction_counts_a_followed_blow_once() { assert!(followed_then_struck(2) >= 1); }
+
+    /// (c, 23 Dec) A strike seen in a contest already followed from its display still counts:
+    /// 0 kin-struck events and 0 sanctions in all 8 seeds came from weighing a strike only when
+    /// the striker was first seen.
+    #[test]
+    fn a_strike_in_a_contest_already_followed_still_counts() {
+        let mut checked = 0;
+        for v0 in folk().iter() {
+            let ps = people(v0);
+            let Some(&(qk, _, _)) = ps.iter().find(|p| v0.p.warmth(p.1) >= 500) else { continue };
+            let Some(&(qs, js, _)) = ps.iter().find(|p| p.0 != qk && v0.p.warmth(p.1) < 500) else { continue };
+            let mut v = v0.clone();
+            stage(&mut v, qs, Posture::Display, Some(qk));
+            let me = v.mental.me;
+            v.mental.known[qs].x = me.0 + 20; v.mental.known[qs].y = me.1;
+            v.mental.known[qk].x = me.0 + 22; v.mental.known[qk].y = me.1;
+            v.ext_aggr.seen.clear();
+            sense(&mut v, &Feed::default(), AGGR_ON, 0);
+            assert!(v.ext_aggr.seen.iter().any(|s| s.j == js as u32), "the display is followed");
+            let before = fv_mind_lab::wild::conflict::norm_parts(&v).0;
+            v.mental.known[qs].look.posture = Posture::Striking;
+            sense(&mut v, &Feed::default(), AGGR_ON, 0);
+            let after = fv_mind_lab::wild::conflict::norm_parts(&v).0;
+            assert!(after > before, "the strike in a followed contest taught nothing");
+            // (Once per contest: the same strike seen again teaches no more.)
+            sense(&mut v, &Feed::default(), AGGR_ON, 0);
+            assert_eq!(fv_mind_lab::wild::conflict::norm_parts(&v).0, after, "a strike weighed twice");
+            checked += 1;
+            if checked >= 5 { break; }
+        }
+        assert!(checked >= 1);
+    }
+
     /// (c) A display seen to fizzle teaches nothing; a contest pressed to a threat and still
     /// standing teaches that fighting pays.
     #[test]
@@ -3706,7 +3827,7 @@ mod feud {
                 let mut v = v0.clone();
                 stage(&mut v, qa, Posture::Still, None);
                 let now = v.mental.tick();
-                v.ext_aggr.seen = vec![Seen { j: ja as u32, tick: now.saturating_sub(1_000), down: false, top, ran: false }];
+                v.ext_aggr.seen = vec![Seen { j: ja as u32, tick: now.saturating_sub(1_000), down: false, top, ran: false, struck: false }];
                 let before = fv_mind_lab::wild::conflict::norm_parts(&v).1;
                 sense(&mut v, &Feed::default(), AGGR_ON, 0);
                 let after = fv_mind_lab::wild::conflict::norm_parts(&v).1;

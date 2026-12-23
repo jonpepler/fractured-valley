@@ -25,6 +25,33 @@ fn main() {
         println!("acts chosen (landed or not): threats {} shoves {} fist blows {} armed blows {}; of the blows, at a rival already down or asleep {}; blows felt {} (from someone known {}); contests seen {}; norm learning harm {} gain {}; kin seen struck {} ambushes {}; anger snaps at a person (each at most a contest's opening) {}; grudges eased by revenge taken {}",
             n[c::EV_THREATS], n[c::EV_SHOVES], n[c::EV_BLOWS], n[c::EV_ARMED], n[c::EV_ON_DOWN], n[c::EV_FELT], n[c::EV_BLAMED], n[c::EV_SEEN], n[c::EV_HARM], n[c::EV_GAIN], n[c::EV_KIN], n[c::EV_AMBUSH], n[c::EV_SNAP], n[c::EV_SATED]);
         println!("world (landed): shoves {} blows {} (armed {}) wounds {} killed {}", s.w.x_aggr.shoves, s.w.x_aggr.blows, s.w.x_aggr.armed, s.w.x_aggr.wounds, s.w.x_aggr.kills);
+        // Feuds (lead, 23 Dec): a feud is a pair with 2+ blows landed between them (either way);
+        // its length runs from the first blow to the last; the people joined by feuding pairs form
+        // a feud's circle, counted in people and in villages (the households it draws in).
+        {
+            use std::collections::{BTreeMap, BTreeSet};
+            let mut pairs: BTreeMap<(u32, u32), (u32, u32, u32)> = BTreeMap::new();
+            let mut village: BTreeMap<u32, u8> = BTreeMap::new();
+            for &(day, a, b, va, vb, _) in &s.w.x_aggr.log {
+                let k = (a.min(b), a.max(b));
+                let e = pairs.entry(k).or_insert((0, day, day));
+                e.0 += 1; e.1 = e.1.min(day); e.2 = e.2.max(day);
+                village.insert(a, va); village.insert(b, vb);
+            }
+            let feuds: Vec<((u32, u32), (u32, u32, u32))> = pairs.into_iter().filter(|(_, v)| v.0 >= 2).collect();
+            let mut lens: Vec<u32> = feuds.iter().map(|(_, v)| v.2 - v.1).collect();
+            lens.sort();
+            // Circles: union of feuding pairs.
+            let mut parent: BTreeMap<u32, u32> = BTreeMap::new();
+            fn find(p: &mut BTreeMap<u32, u32>, x: u32) -> u32 { let mut r = x; while let Some(&q) = p.get(&r) { if q == r { break; } r = q; } p.insert(x, r); r }
+            for ((a, b), _) in &feuds { parent.entry(*a).or_insert(*a); parent.entry(*b).or_insert(*b); let (ra, rb) = (find(&mut parent, *a), find(&mut parent, *b)); if ra != rb { parent.insert(ra.max(rb), ra.min(rb)); } }
+            let keys: Vec<u32> = parent.keys().copied().collect();
+            let mut circles: BTreeMap<u32, BTreeSet<u32>> = BTreeMap::new();
+            for k in keys { let r = find(&mut parent, k); circles.entry(r).or_default().insert(k); }
+            let (people, villages) = circles.values().map(|c| (c.len(), c.iter().filter_map(|p| village.get(p)).collect::<BTreeSet<_>>().len())).max().unwrap_or((0, 0));
+            let med = lens.get(lens.len() / 2).copied().unwrap_or(0);
+            println!("feuds (pairs with 2+ blows): {} ; length days median {} max {} ; largest circle {} people across {} villages ; circles {}", feuds.len(), med, lens.last().copied().unwrap_or(0), people, villages, circles.len());
+        }
         // Deaths by cause, all and adults (15+), from the run's death log.
         let off = s.w.day() - day;
         let mut by = std::collections::BTreeMap::<u8, (u64, u64)>::new();
