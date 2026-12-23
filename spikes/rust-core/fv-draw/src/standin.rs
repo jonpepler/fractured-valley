@@ -1543,26 +1543,35 @@ mod built_tests {
         assert!((0..300).any(|k| flap_bound(7, k as f32 * 1e-3).0 != flap_bound(8, k as f32 * 1e-3).0));
     }
 
-    /// Every quadruped joint of every hint at a few phases and shapes, as bits.
-    fn joints_hash(f: &dyn Fn(Hint, f32, &Shape) -> Vec<V3>) -> u64 {
-        let mut h: u64 = 1469598103934665603;
+    /// A number for each hint: every quadruped joint at a few phases and
+    /// shapes, added up with weights of its own. Not their bits: the
+    /// system's sine rounds its last digit otherwise from one Linux to the
+    /// next (found on ubuntu-26.04), and poses are only ever drawn.
+    fn joints_sums(f: &dyn Fn(Hint, f32, &Shape) -> Vec<V3>) -> Vec<f64> {
         let shapes = [Shape::default(), DEER_SHAPE, Shape { legs: 116, neck: 120, tail: 8, ears: 150, girth: 90, ..Shape::default() }, Shape { ears: 230, tail: 50, neck: 70, ..Shape::default() }, Shape { legs: 90, tail: 190, ears: 160, bushy_tail: true, ..Shape::default() }];
-        for shape in &shapes {
-            // (The hints there were when the hash was taken.)
-            for &hint in <Hint as crate::Code>::ALL.iter().filter(|h| crate::Code::code(**h) < 16) {
-                for k in 0..7 {
-                    for p in f(hint, k as f32 / 7.0, shape) { for v in p { for b in v.to_bits().to_le_bytes() { h = (h ^ b as u64).wrapping_mul(1099511628211) } } }
-                }
-            }
-        }
-        h
+        // (The hints there were when the numbers were taken.)
+        <Hint as crate::Code>::ALL.iter().filter(|h| crate::Code::code(**h) < 16).map(|&hint| {
+            let (mut n, mut sum) = (0u64, 0.0);
+            for shape in &shapes { for k in 0..7 { for p in f(hint, k as f32 / 7.0, shape) { for v in p {
+                n += 1;
+                let w = n.wrapping_mul(0x9e37_79b9_7f4a_7c15);
+                let w = (w ^ w >> 29).wrapping_mul(0xbf58_476d_1ce4_e5b9) >> 40;
+                sum += v as f64 * (if w & 1 == 0 { 1.0 } else { -1.0 }) * (0.5 + (w >> 1) as f64 / (1u64 << 23) as f64);
+            } } } }
+            sum
+        }).collect()
     }
 
     #[test]
     fn pose_shaped_is_unchanged() {
         let flat = |_: f32, _: f32| 2.0;
-        let h = joints_hash(&|hint, ph, shape| pose_shaped(Plan::Quadruped, [10.0, 12.0, 2.0], 0.7, 11.0, hint, ph, shape, &flat));
-        assert_eq!(format!("{h:016x}"), "ddd9ab53c59acec3");
+        let sums = |by: f32| joints_sums(&|hint, ph, shape| pose_shaped(Plan::Quadruped, [10.0, 12.0, 2.0], 0.7 + by, 11.0, hint, ph, shape, &flat));
+        let were: [f64; 16] = [400.8435, 394.2714, 402.8392, 414.4870, 401.8380, 391.7682, 423.5260, 400.8435, 400.8435, 392.9955, 408.2610, 371.8729, 335.8405, 401.8380, 401.8380, 401.8380];
+        let now = sums(0.0);
+        let same = |a: &[f64]| a.len() == were.len() && a.iter().zip(&were).all(|(a, b)| (a - b).abs() < 0.005);
+        assert!(same(&now), "{now:.4?}");
+        // A hundredth of a degree is noticed.
+        assert!(!same(&sums(2e-4)));
     }
 
     /// A roe's measurements (WO30, from research/figure-looks-2026-12-22).
