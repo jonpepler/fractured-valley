@@ -74,6 +74,8 @@ struct Args {
     look: Look,
     plants: bool,
     rot: bool,
+    /// The fallen roe: "body" (an fv-body deer that dies, `Bodies::die`) or "cells" (flesh cells laid by hand).
+    roe: String,
     wildlife: bool,
     /// mind (a mind-lab village, default), script (the stand-in) or off.
     villagers: String,
@@ -115,7 +117,7 @@ fn args() -> Args {
     let cmd = std::iter::once("fv-showcase".to_string()).chain(raw.iter().skip(1).cloned()).collect::<Vec<_>>().join(" ");
     let mut a = Args {
         mode: raw.get(1).cloned().unwrap_or_else(|| "year".into()), size: 256, nz: 64, seed: 7, frames: 100, days_per_frame: 3.65, start_doy: 79, hour: 12.0,
-        scale: 1, fps: 10, light_ticks: 4, relief: 30, look: Look::PixelBare, plants: true, rot: true, wildlife: true, villagers: "mind".into(), weather: true, stills: 4, light_every: 1, trees: None, tree_years: 10, clip: None, clip_frame: 0, clip_seconds: 10, clip_preroll: 200, clip_side: 128, clip_centre: None, render: [0, u32::MAX], wild_tiles: 63, wild_edge: true, wild_burn: 0, body_ticks: 24, centre: None, view: [320, 180],
+        scale: 1, fps: 10, light_ticks: 4, relief: 30, look: Look::PixelBare, plants: true, rot: true, wildlife: true, villagers: "mind".into(), weather: true, roe: "body".into(), stills: 4, light_every: 1, trees: None, tree_years: 10, clip: None, clip_frame: 0, clip_seconds: 10, clip_preroll: 200, clip_side: 128, clip_centre: None, render: [0, u32::MAX], wild_tiles: 63, wild_edge: true, wild_burn: 0, body_ticks: 24, centre: None, view: [320, 180],
         out: "render".into(), cmd,
     };
     let rest: Vec<String> = raw.iter().skip(2).cloned().collect();
@@ -152,6 +154,7 @@ fn args() -> Args {
             "--look" => a.look = match v { "A" => Look::Current, "B" => Look::Pixel, "B2" => Look::PixelBare, "B3" => Look::PixelMin, "B3+" => Look::PixelMinBig, _ => panic!("--look is A, B, B2, B3 or B3+") },
             "--plants" => a.plants = on(),
             "--rot" => a.rot = on(),
+            "--roe" => a.roe = v.to_string(),
             "--wildlife" => a.wildlife = on(),
             "--villagers" => a.villagers = match v { "mind" | "script" => v.into(), "0" | "off" => "off".into(), _ => panic!("--villagers is mind, script or off") },
             "--weather" => a.weather = on(),
@@ -299,13 +302,13 @@ fn build(a: &Args, wild: &WildSim) -> (World, Layout) {
         v
     };
     let gz = body.iter().map(|c| ground[(carcass[1] + c[1]) * n + carcass[0] + c[0]]).max().unwrap();
-    for c in &body {
+    if a.roe == "cells" { for c in &body {
         let (x, y) = (carcass[0] + c[0], carcass[1] + c[1]);
         // Fill any gap under it so it lies on the ground.
         for z in ground[y * n + x] + 1..=gz { w.set(x, y, z, soil) }
         w.set(x, y, gz + 1 + c[2], Cell::solid_of(flesh, 1000, 2_300, t, &subs));
     }
-    for c in &body { ground[(carcass[1] + c[1]) * n + carcass[0] + c[0]] = gz }
+    for c in &body { ground[(carcass[1] + c[1]) * n + carcass[0] + c[0]] = gz } }
     fv_core::scene::bond_all(&mut w, fv_core::scene::natural_bonds);
     let forage = vec![[n * 15 / 100, n * 20 / 100], [n * 55 / 100, n * 80 / 100], [n * 80 / 100, n * 60 / 100], [n * 45 / 100, n * 35 / 100]];
     (w, Layout { ground, n, off_cm, hut, hearth, carcass, forage })
@@ -632,6 +635,22 @@ fn main() {
     let mut rot = Rot::new();
     let mut live = BTreeMap::new();
     if a.rot { rot.adopt_all(&sim); if a.plants { hand_over(&flora, &mut rot, &sim, &mut live) } }
+    // The fallen roe as a death (WO24's `Bodies::die`): a roe body placed
+    // at the spot dies there, on the script (nothing in the world kills it),
+    // its tissue laid as flesh where it stood, wearing its coat for fv-rot.
+    if a.roe == "body" {
+        let mut deer = fv_body::Bodies::default();
+        let (x, y) = (lay.carcass[0] + 7, lay.carcass[1] + 3);
+        let gz = lay.ground[y * lay.n + x];
+        let id = deer.place(x as i64, y as i64, gz as i64 + 1, fv_body::body::Build::DEER, &sim.world);
+        let d = deer.die(id, &mut sim, fv_body::die::ALL).expect("the roe's death was refused");
+        let mut adopted = 0;
+        for c in &d.flesh {
+            let at = [c[0] as usize, c[1] as usize, c[2] as usize];
+            if a.rot && rot.adopt(&sim, at) { rot.set_coat(at, d.coat); adopted += 1 }
+        }
+        println!("roe: died as a body (fv-body die), {} flesh cells, {adopted} taken by rot", d.flesh.len());
+    }
     exact(&sim, &wild, "start");
 
     // The whole patch, framed as record.rs's --focus world.
@@ -642,7 +661,8 @@ fn main() {
     // The caption rule's sentence, fixed for the run, wrapped to the frame;
     // the band under the picture holds the date line and all of it.
     let who = match a.villagers.as_str() { "mind" => "village (mind-lab)", "script" => "SCRIPTED villagers", _ => "" };
-    let line = format!("sim: ground, light, plants{grown_note}, rot, bodies (fv-body) | composited: {who}{}wildlife (WO26 lab; some deaths a labelled stand-in for unmodelled predators) | *overlay", if who.is_empty() { "" } else { ", " });
+    let roe_note = if a.roe == "body" { " | scripted: the fallen roe's death (an fv-body deer that dies at the start; nothing kills it)" } else { " | placed by hand: the fallen roe (flesh cells)" };
+    let line = format!("sim: ground, light, plants{grown_note}, rot, bodies (fv-body) | composited: {who}{}wildlife (WO26 lab; some deaths a labelled stand-in for unmodelled predators){roe_note} | *overlay", if who.is_empty() { "" } else { ", " });
     let (kk, kk2) = (a.scale.max(1) as i32, (a.scale.max(1) as i32 * 2 / 3).max(1));
     let rule = wrap(&line, width as i32 - 8 * kk, kk2);
     let band = (14 * kk + 10 * kk2 * rule.len() as i32) as u32;
