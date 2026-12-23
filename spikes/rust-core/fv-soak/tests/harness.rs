@@ -89,3 +89,24 @@ fn some_soak_seeds_build_then_change_the_wind() {
     assert!((50..=110).contains(&n), "{n} of 1000 seeds build");
     assert_eq!((0..200).filter(|&k| build(&generate(k, Profile::SHORT))).count(), 0);
 }
+
+/// More load never makes a structure safer: 3,000 random ones. Only the
+/// filed bug's own form (bug 26: a rotten wood piece that sags over 1 cm
+/// isn't checked) is let by, through the known list.
+#[test]
+fn more_load_never_makes_a_structure_safer() {
+    use fv_soak::loads::*;
+    let known = fv_soak::known();
+    let mut broke = 0;
+    for seed in 0..3_000 {
+        match check(&Frame::random(seed)) {
+            Ok(Outcome::BreaksFrom(_)) => broke += 1,
+            Ok(_) => {}
+            Err(e) => {
+                let f = fv_soak::Failure { action: usize::MAX, tick: 0, kind: "meta_load".into(), detail: e };
+                assert!(fv_soak::known_match(&f, &known).is_some(), "seed {seed}: {}", f.detail);
+            }
+        }
+    }
+    assert!(broke > 1_000, "the weights break something: {broke}");
+}

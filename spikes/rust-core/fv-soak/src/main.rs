@@ -12,6 +12,7 @@
 //!   fv-soak hashes FILE     The hash after each action (native vs wasm32).
 //!   fv-soak seed-hashes A B [short]  Per-seed hash lists (ci/soak/wasm-hashes.mjs compares wasm32).
 //!   fv-soak meta FROM [TO] | 'meta-place …'  Placement metamorphic check (tick 0 vs later).
+//!   fv-soak loads A B     More load never makes a structure safer (seeds A to B).
 //!   fv-soak twins A B [edge]  Shift, mirror and seed-control temperatures (a measurement, not a gate).
 //!   fv-soak twin-fires A B [ticks]  Mirrored kindling fires: mg burnt in each arm.
 //!   fv-soak twin-strip SEED LEN WIDE MOIST WIND TICKS EVERY seed|x|y  A strip fire and its twin: reach/cells/mg.
@@ -107,6 +108,20 @@ fn main() {
             let n = |i: usize| args.get(i).and_then(|s| s.parse().ok()).expect("fv-soak seed-hashes FROM TO [short]");
             print!("{}", seed_hashes(n(2), n(3), args.get(4).map(String::as_str) == Some("short")));
         }
+        "loads" => {
+            let n = |i: usize| args.get(i).and_then(|s| s.parse::<u64>().ok()).expect("fv-soak loads FROM TO");
+            let (mut alone, mut never, mut breaks, mut bad) = (0, 0, 0, 0);
+            for seed in n(2)..n(3) {
+                match loads::check(&loads::Frame::random(seed)) {
+                    Ok(loads::Outcome::FallsAlone) => alone += 1,
+                    Ok(loads::Outcome::NeverBreaks) => never += 1,
+                    Ok(loads::Outcome::BreaksFrom(_)) => breaks += 1,
+                    Err(e) => { bad += 1; println!("seed {seed}: {e}") }
+                }
+            }
+            println!("{breaks} break and stay broken under more, {never} hold 1,024 kN, {alone} fall under their own weight, {bad} FAIL");
+            if bad > 0 { std::process::exit(1) }
+        }
         "meta" => {
             // fv-soak meta SEED..   or   fv-soak meta 'meta-place ...'
             let a = args.get(2).expect("fv-soak meta FROM [TO] | 'meta-place ...'");
@@ -178,6 +193,8 @@ fn soak(args: &[String], opts: Opts) {
         let r = r.and_then(|o| meta::check_mirror_fire(seed).map(|_| o).map_err(|e| Failure { action: usize::MAX, tick: 0, kind: "meta_mirror".into(), detail: e }));
         // And every eighth seed, a mirrored fire that spreads (about 25 s).
         let r = r.and_then(|o| if seed % 8 != 0 { Ok(o) } else { meta::check_mirror_strip(seed).map(|_| o).map_err(|e| Failure { action: usize::MAX, tick: 0, kind: "meta_strip".into(), detail: e }) });
+        // One random structure: more load must never make it safer.
+        let r = r.and_then(|o| loads::check(&loads::Frame::random(seed)).map(|_| o).map_err(|e| Failure { action: usize::MAX, tick: 0, kind: "meta_load".into(), detail: format!("loads {seed} {}: {e}", seed + 1) }));
         let secs = t.elapsed().as_secs_f64();
         match r {
             Ok(o) => { writeln!(log, "{commit}\t{seed}\tok\t{}\t{}\t{secs:.2}", sc.actions.len(), o.ticks).unwrap(); }
@@ -194,7 +211,7 @@ fn soak(args: &[String], opts: Opts) {
                 if f.kind.starts_with("meta") && seen.insert(s.clone()) {
                     let dir = out.join("repros").join(format!("{}-{s}-seed{seed}", date()));
                     std::fs::create_dir_all(&dir).unwrap();
-                    std::fs::write(dir.join("failure.txt"), format!("fractured-valley commit: {commit}\nseed: {seed}\n{f:#?}\n\nreplay: cargo run --release -p fv-soak -- meta '{}'\n", f.detail.split(':').next().unwrap_or(""))).unwrap();
+                    std::fs::write(dir.join("failure.txt"), format!("fractured-valley commit: {commit}\nseed: {seed}\n{f:#?}\n\nreplay: cargo run --release -p fv-soak -- {}\n", { let what = f.detail.split(':').next().unwrap_or(""); if f.kind == "meta_load" { what.to_string() } else { format!("meta '{what}'") } })).unwrap();
                 } else if seen.insert(s.clone()) {
                     let (small, g) = shrink(&sc, &f, &Opts { threads: if f.kind == "thread_hash" { 0 } else { 1 }, ..opts }, shrink_runs);
                     let dir = out.join("repros").join(format!("{}-{s}-seed{seed}", date()));

@@ -580,3 +580,13 @@ fn falling_speck_goes_below_no_heat() {
         assert!(sim.first_impossible().is_none(), "tick {tick}: {:?}", sim.first_impossible());
     }
 }
+
+/// Bug 26 (WO24's plank, then `fv-soak loads`): a table of rotten wood breaks
+/// under 256 kN on its top and stands under 512 kN. The structure check takes
+/// a piece that sags over 1 cm for a loose mechanism and breaks nothing in it.
+#[test]
+fn heavier_load_leaves_a_rotten_table_standing() {
+    use fv_soak::loads::*;
+    let f = Frame { shape: Shape::Table, substance: fv_core::substance::WOOD, span: 10, wide: 1, thick: 1, height: 4, sound: 300, at: [5, 0] };
+    assert_eq!(check(&f), Ok(Outcome::BreaksFrom(256)));
+}
