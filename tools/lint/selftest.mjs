@@ -10,7 +10,8 @@ const out = (() => {
   }
 })()
 const found = JSON.parse(out).diagnostics.filter(d => d.category === 'plugin').length
-if (found !== 4) {
+const PLANTED = 4
+if (found !== PLANTED) {
   console.error(`no-else plugin saw ${found} of 4 planted else clauses: the lint is blind`)
   process.exit(1)
 }

@@ -1,0 +1,22 @@
+# The soak's repro tests on every engine push, so a filed bug that comes back,
+# or a new one in those scenes, shows at once and not in the nightly soak.
+# (A push that touches fv-soak runs them in soak.yml.)
+name: repros
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ['spikes/rust-core/**', '!spikes/rust-core/fv-soak/**', '!spikes/rust-core/fv-render/**', '!spikes/rust-core/fv-figure-lab/**', '!spikes/rust-core/fv-showcase/**', '!spikes/rust-core/web/**', '.github/workflows/repros.yml']
+
+jobs:
+  repros:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup toolchain install stable --profile minimal
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: spikes/rust-core
+      - name: repros (fails only on a failure not in fv-soak/known-failures.tsv)
+        run: ci/soak/repros.sh

@@ -1,0 +1,82 @@
+# Tests that no CI job runs, and tests that are ignored, each with an owner
+# and the date it was listed (lead, 23 Dec 2026). ci/coverage/check.mjs fails
+# on anything not here, and on a line that is out of date: remove a line in
+# the commit that adds the job or settles the test.
+# what	owner	filed	what it is waiting for
+spikes/brains-appetite unit tests	mind-lab	2026-12-23	small minds job for mind-lab.yml
+spikes/brains-appetite/tests/scenario.rs	mind-lab	2026-12-23	small minds job for mind-lab.yml
+spikes/brains-talk/tests/talk.rs	mind-lab	2026-12-23	small minds job for mind-lab.yml
+spikes/drainage/tests/gate.rs	WO18 planet	2026-12-23	nightly job for what is built on the engine
+spikes/matter-rs unit tests	engine	2026-12-23	under a minute, any job
+spikes/mind-compaction/tests/lab.rs	mind-lab	2026-12-23	small minds job for mind-lab.yml
+spikes/mind-lab/gpu/tests/hand.rs	mind-lab	2026-12-23	small minds job for mind-lab.yml
+spikes/mind-lab/gpu/tests/village.rs	mind-lab	2026-12-23	small minds job for mind-lab.yml
+spikes/planet unit tests	WO18 planet	2026-12-23	nightly job for what is built on the engine
+spikes/planet/tests/books.rs	WO18 planet	2026-12-23	nightly job for what is built on the engine
+spikes/planet/tests/emissivity.rs	WO18 planet	2026-12-23	nightly job for what is built on the engine
+spikes/planet/tests/gpu_equal.rs	WO18 planet	2026-12-23	nightly job for what is built on the engine
+spikes/planet/tests/ice.rs	WO18 planet	2026-12-23	nightly job for what is built on the engine
+spikes/planet/tests/nesting.rs	WO18 planet	2026-12-23	nightly job for what is built on the engine
+spikes/planet/tests/rest.rs	WO18 planet	2026-12-23	nightly job for what is built on the engine
+spikes/planet/tests/threads.rs	WO18 planet	2026-12-23	nightly job for what is built on the engine
+spikes/rust-core/fv-body/tests/bridge.rs probe_breaking_load	WO24 bodies	2026-12-23	a tool, not a test: move it to examples/
+spikes/rust-core/fv-core/tests/gen_world.rs a_refined_patch_in_the_default_breeze	engine	2026-12-23	fails (window coupling): make it an expected failure
+spikes/rust-core/fv-core/tests/levels.rs explore_strip	engine	2026-12-23	a tool, not a test: move it to examples/
+spikes/rust-core/fv-core/tests/levels.rs row4_at_scale_long_strip	engine	2026-12-23	slow: a nightly job
+spikes/rust-core/fv-core/tests/levels.rs row4_at_scale_long_strip_on_the_sparse_pool	engine	2026-12-23	slow: a nightly job
+spikes/rust-core/fv-core/tests/reality.rs a_line_of_fire_creeps_through_twigs_at_rothermels_rate	engine	2026-12-23	passes now, its reason is out of date: un-ignore it
+spikes/rust-core/fv-core/tests/reality.rs the_plume_over_a_campfire_is_as_hot_as_mccaffrey_measured	engine	2026-12-23	fails (how it reads the fire): make it an expected failure
+spikes/rust-core/fv-figure-lab unit tests	WO30 figures	2026-12-23	a job in rust-core.yml: it is its own workspace
+spikes/rust-core/fv-plants/tests/phenology.rs a_summer_sward_carries_standing_dead	WO25 plants	2026-12-23	fails (foliage optics): make it an expected failure
+spikes/rust-core/fv-plants/tests/stand.rs engine_a_falling_speck_stays_possible	WO25 plants	2026-12-23	bug 17; fv-soak runs the same test now: delete this copy
+spikes/rust-core/fv-plants/tests/stand.rs engine_an_oak_stands_with_stock_strengths	WO25 plants	2026-12-23	fails (waits on the engine's strengths): make it an expected failure
+spikes/rust-core/fv-plants/tests/trees.rs a_birch_stand_lifts_its_crowns	WO25 plants	2026-12-23	slow: a nightly job
+spikes/rust-core/fv-plants/tests/trees.rs an_open_grown_oak_for_20_years	WO25 plants	2026-12-23	slow, passes: a nightly job
+spikes/rust-core/fv-plants/tests/trees.rs parents_seed_a_new_generation	WO25 plants	2026-12-23	slow, passes: a nightly job
+spikes/rust-core/fv-plants/tests/water.rs an_oak_in_grass_on_deep_soil_reaches_the_gated_height	WO25 plants	2026-12-23	slow, passes: a nightly job
+spikes/rust-core/fv-plants/tests/water.rs an_oak_in_grass_on_shallow_soil_grows_less_but_not_to_a_stick	WO25 plants	2026-12-23	slow, passes: a nightly job
+spikes/rust-core/fvm/tests/checked.rs	engine	2026-12-23	a step in rust-core.yml's run job, with and without soft
+spikes/rust-core/fvm/tests/soft_is_native.rs	engine	2026-12-23	a step in rust-core.yml's run job, with and without soft
+spikes/rust-core/fvm/tests/wide_div.rs	engine	2026-12-23	a step in rust-core.yml's run job, with and without soft
+spikes/rust-core/web/tests/memory.mjs	engine	2026-12-23	9 minutes: left out on purpose, wants a nightly or a reason
+spikes/rust-core/web/tests/speed.mjs	engine	2026-12-23	a speed measurement: decide whether it is a test
+spikes/single-model/host/tests/break_if.rs	engine	2026-12-23	nightly job for what is built on the engine
+spikes/single-model/host/tests/equal.rs	engine	2026-12-23	nightly job for what is built on the engine
+spikes/single-model/host/tests/ops.rs	engine	2026-12-23	nightly job for what is built on the engine
+spikes/spread-kernels/gpu/tests/gpu.rs	mind-lab	2026-12-23	small minds job for mind-lab.yml
+spikes/spread-kernels/tests/adapter.rs	mind-lab	2026-12-23	small minds job for mind-lab.yml
+spikes/spread-kernels/tests/adapter.rs gain_depends_only_on_key_exhaustive	mind-lab	2026-12-23	slow: a nightly job
+spikes/spread-kernels/tests/bounds.rs	mind-lab	2026-12-23	small minds job for mind-lab.yml
+spikes/spread-kernels/tests/determinism.rs	mind-lab	2026-12-23	small minds job for mind-lab.yml
+spikes/spread-kernels/tests/exact.rs	mind-lab	2026-12-23	small minds job for mind-lab.yml
+spikes/spread-kernels/tests/fast.rs	mind-lab	2026-12-23	small minds job for mind-lab.yml
+spikes/spread-kernels/tests/irregular.rs	mind-lab	2026-12-23	small minds job for mind-lab.yml
+spikes/spread-kernels/tests/model_vs_oracle.rs	mind-lab	2026-12-23	small minds job for mind-lab.yml
+spikes/thought-graph/tests/home_moves.rs	mind-lab	2026-12-23	small minds job for mind-lab.yml
+spikes/thought-graph/tests/outcomes.rs	mind-lab	2026-12-23	small minds job for mind-lab.yml
+spikes/thought-graph/tests/sleep_pressure.rs	mind-lab	2026-12-23	small minds job for mind-lab.yml
+spikes/units-rs unit tests	engine	2026-12-23	under a minute, any job
+spikes/units-rs/tests/refusals.rs	engine	2026-12-23	under a minute, any job
+spikes/water unit tests	engine	2026-12-23	nightly job for what is built on the engine
+spikes/water/tests/air3d.rs	engine	2026-12-23	nightly job for what is built on the engine
+spikes/water/tests/checkpoint.rs	engine	2026-12-23	nightly job for what is built on the engine
+spikes/water/tests/contraction.rs	engine	2026-12-23	nightly job for what is built on the engine
+spikes/water/tests/conv3d.rs	engine	2026-12-23	nightly job for what is built on the engine
+spikes/water/tests/graded.rs	engine	2026-12-23	nightly job for what is built on the engine
+spikes/water/tests/ground3d.rs	engine	2026-12-23	nightly job for what is built on the engine
+spikes/water/tests/ice.rs	engine	2026-12-23	nightly job for what is built on the engine
+spikes/water/tests/layers.rs	engine	2026-12-23	nightly job for what is built on the engine
+spikes/water/tests/mass_unit.rs	engine	2026-12-23	nightly job for what is built on the engine
+spikes/water/tests/nest3d.rs	engine	2026-12-23	nightly job for what is built on the engine
+spikes/water/tests/pools.rs	engine	2026-12-23	nightly job for what is built on the engine
+spikes/water/tests/press3d.rs	engine	2026-12-23	nightly job for what is built on the engine
+spikes/water/tests/pressure.rs	engine	2026-12-23	nightly job for what is built on the engine
+spikes/water/tests/sgs_cloud.rs	engine	2026-12-23	nightly job for what is built on the engine
+spikes/water/tests/shower.rs	engine	2026-12-23	nightly job for what is built on the engine
+spikes/water/tests/soil.rs	engine	2026-12-23	nightly job for what is built on the engine
+spikes/water/tests/subgrid.rs	engine	2026-12-23	nightly job for what is built on the engine
+spikes/water/tests/trig3d.rs	engine	2026-12-23	nightly job for what is built on the engine
+spikes/water/tests/water.rs	engine	2026-12-23	nightly job for what is built on the engine
+spikes/water/tests/wo15.rs	engine	2026-12-23	nightly job for what is built on the engine
+spikes/world-scale unit tests	engine	2026-12-23	nightly job for what is built on the engine
+spikes/world-scale/tests/spike_b.rs	engine	2026-12-23	nightly job for what is built on the engine

@@ -28,11 +28,13 @@ if (args.includes('--wasm')) {
   times[`wasm dead-tree ${m[2]} workers`] = Number(m[3])
 }
 
+/** Milliseconds a tick may take. */
+const TARGET_MS = { native: 25, wasm: 50 }
 const file = join(here, 'baseline.json')
 const all = existsSync(file) ? JSON.parse(readFileSync(file, 'utf8')) : {}
 if (args.includes('--record')) {
   all[machine] = { recorded: new Date().toISOString().slice(0, 10), msPerTick: times }
-  writeFileSync(file, JSON.stringify(all, null, 2) + '\n')
+  writeFileSync(file, `${JSON.stringify(all, null, 2)}\n`)
   console.log(`recorded the baseline for ${machine}`)
 }
 const base = all[machine]?.msPerTick
@@ -41,7 +43,9 @@ for (const [name, ms] of Object.entries(times)) {
   const was = base?.[name]
   const slow = was !== undefined && ms > 2 * was
   if (slow) failed = true
-  console.log(`${slow ? 'FAIL' : 'ok  '} ${name}: ${ms.toFixed(1)} ms/tick` + (was === undefined ? ' (no baseline)' : ` (baseline ${was.toFixed(1)}, ${(ms / was).toFixed(2)}×)`) + (ms <= (name.startsWith('wasm') ? 50 : 25) ? '' : '; over the target'))
+  const against = was === undefined ? '(no baseline)' : `(baseline ${was.toFixed(1)}, ${(ms / was).toFixed(2)}×)`
+  const target = name.startsWith('wasm') ? TARGET_MS.wasm : TARGET_MS.native
+  console.log(`${slow ? 'FAIL' : 'ok  '} ${name}: ${ms.toFixed(1)} ms/tick ${against}${ms <= target ? '' : '; over the target'}`)
 }
 if (!base) console.log(`no baseline for ${machine}: run with --record to make one`)
 process.exit(failed ? 1 : 0)

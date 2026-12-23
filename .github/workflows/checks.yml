@@ -1,0 +1,27 @@
+# Quick checks on every push, whatever changed: does some job run every test
+# (ci/coverage), and the lint of the CI scripts.
+name: checks
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+
+jobs:
+  checks:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Every test is run by some job, or is a known gap with an owner (ci/coverage/gaps.tsv)
+        run: node ci/coverage/check.mjs --list
+      - uses: pnpm/action-setup@v4
+        if: always()
+      - name: Lint, and that the lint can see
+        if: always()
+        run: |
+          pnpm install --frozen-lockfile
+          pnpm lint
+          pnpm lint:selftest
