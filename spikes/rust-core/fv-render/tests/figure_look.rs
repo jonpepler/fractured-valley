@@ -9,7 +9,7 @@ use fv_core::sim::Sim;
 use fv_core::substance::{GRASS, SOIL};
 use fv_core::view::Viewer;
 use fv_draw::standin::{self, DEER};
-use fv_draw::{Figure, Hint, Living, Plan};
+use fv_draw::{Figure, Hint, Living, Mark, Plan};
 use fv_render::{Camera, FigureLook, Renderer};
 
 fn fnv(px: &[u8]) -> u64 {
@@ -128,4 +128,120 @@ fn stills_for_review() {
         e.set_depth(png::BitDepth::Eight);
         e.write_header().unwrap().write_image_data(&px).unwrap();
     }
+}
+
+/// At dusk a figure's back catches the low sky, but not under a roof drawn
+/// as coarse blocks, whether they come in the view or as kept groups. (The
+/// roof is far overhead, out of the picture.)
+#[test]
+fn a_roof_of_coarse_blocks_keeps_the_dusk_glow_off() {
+    use fv_core::view::{Block, View, ViewCell, ALL_FACES, SOLID};
+    let (mut r, v, _) = renderer();
+    let mut sky = Sky::afternoon();
+    let flat = (((sky.sun_dir[0] as f64).powi(2) + (sky.sun_dir[1] as f64).powi(2)).sqrt() * 0.1) as i64;
+    sky.sun_dir[2] = -flat; // about 6° up
+    r.set_sky(&sky);
+    r.exposure.fixed = Some(300.0);
+    let slab = |x: i32| Block { at: [x, 0, 90], size: 24, faces: ALL_FACES, cell: ViewCell { kind: SOLID, ..ViewCell::default() }, tint: [1.0; 3] };
+    let with = |blocks: Vec<Block>| View { cells: v.cells.clone(), colours: v.colours.clone(), bodies: Vec::new(), haze: Vec::new(), blocks, ..v };
+    // Brightness of the pixels the figures cover.
+    let shine = |r: &mut Renderer, v: &View| {
+        let (bare, px) = (draw(r, v, Vec::new()), draw(r, v, cast()));
+        px.chunks(4).zip(bare.chunks(4)).filter(|(a, b)| a != b).map(|(a, _)| a[..3].iter().map(|c| *c as u64).sum::<u64>()).sum::<u64>()
+    };
+    // A slab off to one side and one overhead: both views are parts of a
+    // larger world, and only the cover differs.
+    let open = shine(&mut r, &with(vec![slab(200)]));
+    let roofed = shine(&mut r, &with(vec![slab(0)]));
+    assert!(roofed * 100 < open * 98, "open {open}, roofed {roofed}");
+    let bare = with(Vec::new());
+    r.set_block_group(7, vec![slab(200)]);
+    assert_eq!(shine(&mut r, &bare), open);
+    r.set_block_group(9, vec![slab(0)]);
+    assert_eq!(shine(&mut r, &bare), roofed);
+    // The roof goes, and the glow is back.
+    r.set_block_group(9, Vec::new());
+    assert_eq!(shine(&mut r, &bare), open);
+}
+
+/// A fawn's spots lighten some of its body, not all of it, in every look.
+#[test]
+fn spots_show_as_spots() {
+    let (mut r, v, _) = renderer();
+    let deer = |marks: Vec<(Mark, [u8; 3])>| vec![Figure { marks, ..standin::quadruped(2, [12.0, 12.0, 5.0], -0.8, 0.0, Hint::Stand, DEER) }];
+    for look in [FigureLook::Current, FigureLook::Pixel, FigureLook::PixelBare, FigureLook::PixelMin, FigureLook::PixelMinBig] {
+        r.set_figure_look(look);
+        let (none, bare, spotted) = (draw(&mut r, &v, Vec::new()), draw(&mut r, &v, deer(vec![])), draw(&mut r, &v, deer(vec![(Mark::Spots, [250, 240, 225])])));
+        let count = |a: &[u8], b: &[u8]| a.chunks(4).zip(b.chunks(4)).filter(|(a, b)| a != b).count();
+        let (body, spots) = (count(&bare, &none), count(&spotted, &bare));
+        assert!(spots * 30 > body && spots * 3 < body, "{look:?}: {spots} of {body} pixels");
+    }
+}
+
+/// A small animal's trunk (a leveret's) is one piece in the default look,
+/// wherever it stands against the art pixels.
+#[test]
+fn a_small_animal_holds_together() {
+    let (mut r, v, _) = renderer();
+    for k in 0..40 {
+        let at = [12.0 + k as f32 * 0.07, 12.0 - k as f32 * 0.043, 5.0];
+        let f = Figure { shape: fv_draw::Shape { ears: 0, ..Default::default() }, ..standin::quadruped(2, at, -0.8, 0.0, Hint::Stand, DEER) };
+        let small = Figure { size: 2.0, joints: Vec::new(), marks: Vec::new(), ..f };
+        // The trunk alone: every other bone too thin to show.
+        r.set_figure_radii(2, Some((0..19).map(|i| if i < 2 { (0.2, 0.2) } else { (1e-3, 1e-3) }).collect()));
+        let (bare, px) = (draw(&mut r, &v, Vec::new()), draw(&mut r, &v, vec![small]));
+        // Lit pixels that changed for the brighter or redder: the body, not its shadow.
+        let (w, h) = (240usize, 160usize);
+        let on: Vec<bool> = px.chunks(4).zip(bare.chunks(4)).map(|(a, b)| a[0] as i32 - a[1] as i32 > b[0] as i32 - b[1] as i32 + 12).collect();
+        // Its pieces of at least one art pixel (4 × 4 of the picture's).
+        let mut seen = vec![false; w * h];
+        let mut pieces = 0;
+        for start in 0..w * h {
+            if !on[start] || seen[start] { continue }
+            let (mut todo, mut size) = (vec![start], 0);
+            seen[start] = true;
+            while let Some(i) = todo.pop() {
+                size += 1;
+                let (x, y) = ((i % w) as i32, (i / w) as i32);
+                for dy in -1..=1 { for dx in -1..=1 {
+                    let (p, q) = (x + dx, y + dy);
+                    if p < 0 || q < 0 || p >= w as i32 || q >= h as i32 { continue }
+                    let j = q as usize * w + p as usize;
+                    if on[j] && !seen[j] { seen[j] = true; todo.push(j) }
+                } }
+            }
+            if size >= 16 { pieces += 1 }
+        }
+        assert_eq!(pieces, 1, "at {at:?}");
+    }
+}
+
+/// A songbird on the wing, black-headed: its head shows in all but the odd
+/// frame of its flight (38 of these 60 lacked it before small birds were
+/// drawn to fit the art pixels), and against the sky it takes no dark line.
+#[test]
+fn a_small_bird_in_flight_keeps_its_head_and_has_no_line() {
+    let (mut r, v, _) = renderer();
+    let bird = |at: [f32; 3], t: f32, marks: Vec<(Mark, [u8; 3])>| {
+        let (hint, phase) = standin::flap_bound(5, t);
+        let mut colours = Figure::default().colours;
+        colours[fv_draw::Part::Feather as usize] = [230, 200, 40];
+        vec![Figure { id: 5, plan: Plan::Bird, at, joints: Vec::new(), hint, phase, size: 1.4, colours, facing: [0.707, -0.707], marks, ..Figure::default() }]
+    };
+    let bare = draw(&mut r, &v, Vec::new());
+    let (mut headless, mut lined) = (0, 0);
+    for k in 0..60 {
+        let t = k as f32 * 0.0137;
+        // Over the grass.
+        let px = draw(&mut r, &v, bird([10.0 + k as f32 * 0.071, 14.0 - k as f32 * 0.053, 9.0], t, vec![(Mark::Head, [16, 16, 20])]));
+        let dark = px.chunks(4).zip(bare.chunks(4)).filter(|(a, b)| a != b && a[0] < 60 && a[1] < 60 && a[2] < 60).count();
+        if dark < 16 { headless += 1 }
+        // Against the sky: all yellow, so anything bluer than red is a line.
+        let px = draw(&mut r, &v, bird([4.0 + k as f32 * 0.03, 4.0, 14.0], t, Vec::new()));
+        let changed: Vec<_> = px.chunks(4).zip(bare.chunks(4)).filter(|(a, b)| a != b).map(|(a, _)| a).collect();
+        assert!(changed.len() >= 48, "drawn against the sky: {} pixels", changed.len());
+        lined += changed.iter().filter(|c| c[2] > c[0]).count();
+    }
+    assert!(headless <= 2, "no head in {headless} of 60 frames");
+    assert_eq!(lined, 0);
 }

@@ -72,6 +72,7 @@ const LOOK_PIXEL: u32 = 64u;   // art pixels of 2 × 2, three hue-shifted tones,
 const LOOK_NOLINE: u32 = 128u; // no outline; the edge facing the light lit instead
 const LOOK_MIN: u32 = 256u;    // two tones a colour
 const LOOK_BIG: u32 = 512u;    // art pixels of 3 × 3
+const SPOTS: u32 = 1024u;      // a mark in spots of mark_span.w cells, one in three
 const RIM_GLOW: f32 = 0.8;     // B2 at dusk: how much the low sky lights the body's outer edge
 
 // World point to native pixel (continuous).
@@ -196,6 +197,15 @@ fn fs_bone(v: VOut) -> FOut {
         let d = v.mark_dir.xyz;
         if along < v.mark_span.x || along > v.mark_span.y { discard; }
         if dot(d, d) > 0.0 && dot(n, d) < v.mark_span.z { discard; }
+        if (flags & SPOTS) != 0u {
+            // Along the body from `a`, and down its side from the spine:
+            // fixed to the coat, so the spots move with the animal.
+            let h = max(v.mark_span.w, 1e-3);
+            let u = floor(along * length(ba) / h + 0.5);
+            let w = floor(acos(clamp(n.z, -1.0, 1.0)) * v.a.w / h + 0.5);
+            // One in three along each row, each row set over from the last.
+            if (i32(abs(u)) + i32(w)) % 3 != 1 { discard; }
+        }
     }
     var albedo = v.albedo.rgb;
     let f3 = vec3<f32>(v.facing.xy, 0.0);
@@ -264,7 +274,9 @@ fn fs_bone(v: VOut) -> FOut {
         if along < 0.3 && abs(dot(n, left)) > 0.7 && n.z > 0.0 { col = col * 0.25; }
     }
     var out: FOut;
-    out.colour = vec4<f32>(hazed(col, key, p.z), 1.0);
+    // Alpha 0.5 for a look without a line: solid, but the final pass draws
+    // no line where it meets the sky either (only beside alpha over 0.5).
+    out.colour = vec4<f32>(hazed(col, key, p.z), select(1.0, 0.5, (flags & LOOK_NOLINE) != 0u));
     // Outline style (b): 0 the current 1 px line, 1 an art pixel's (2 px),
     // 2 none.
     var style = 0.0;

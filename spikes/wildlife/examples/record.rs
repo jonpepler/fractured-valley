@@ -567,7 +567,7 @@ fn draw_figure(img: &mut Img, cam: Cam, f: &Figure, t_s: f32) {
                         tube(img, cam, mix3(joints[leg[1]], joints[leg[2]], 0.3), joints[leg[2]], 0.026 * l, 0.024 * l, c, 0.01 * l);
                         tube(img, cam, joints[leg[2]], joints[leg[3]], 0.022 * l, 0.02 * l, c, 0.01 * l);
                     },
-                    Mark::Wings => {}
+                    Mark::Wings | Mark::Spots | Mark::EarTips => {}
                 }
             }
         }

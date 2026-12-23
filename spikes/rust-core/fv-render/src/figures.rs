@@ -14,7 +14,7 @@
 //! [`fv_draw::standin::pose`]. View only: nothing flows back.
 
 use bytemuck::{Pod, Zeroable};
-use fv_core::view::{View, AIR, POROUS};
+use fv_core::view::{Block, View, AIR, POROUS};
 use fv_draw::{Figure, Mark, Part, Plan};
 
 /// One bone as the GPU sees it (see `figures.wgsl`, `Bone`).
@@ -31,7 +31,8 @@ pub(crate) struct Bone {
     /// Facing xy, then the figure's left xy.
     facing: [f32; 4],
     /// A mark's patch (with PATCH): share along the bone from, to, and how
-    /// much the surface must face `patch_dir` (w 1 = on).
+    /// much the surface must face `patch_dir`; w = with SPOTS, their size
+    /// in cells (else unused).
     patch: [f32; 4],
     patch_dir: [f32; 4],
 }
@@ -46,6 +47,7 @@ const LOOK_PIXEL: u32 = 64;
 const LOOK_NOLINE: u32 = 128;
 const LOOK_MIN: u32 = 256;
 const LOOK_BIG: u32 = 512;
+const SPOTS: u32 = 1024;
 
 /// How figures are drawn (WO30). Proportions are the caller's (joints and
 /// [`crate::Renderer::set_figure_radii`]); this is only the drawing.
@@ -317,8 +319,8 @@ const FAR: f32 = 1.0e8;
 
 /// The light around a figure (W/m² per band): the mean light of the
 /// surfaces at the top of the columns within a couple of cells of where it
-/// stands (floats, for a swimmer), if it stands near any; else the
-/// scene's mean (a bird high up). Each surface's light is taken smoothed
+/// stands (floats, for a swimmer), or far below a bird in flight, if there
+/// are any; else the scene's mean. Each surface's light is taken smoothed
 /// (`surface`, by cell index, as the cells are drawn), else the cell's own.
 fn light_near(view: &View, surface: &[(usize, [f32; 3])], f: &Figure, joints: &[[f32; 3]], mean: [f32; 3]) -> [f32; 3] {
     let (nx, ny, nz) = (view.nx as i32, view.ny as i32, view.nz as i32);
@@ -328,13 +330,14 @@ fn light_near(view: &View, surface: &[(usize, [f32; 3])], f: &Figure, joints: &[
     let low = joints.iter().fold([f.at[0], f.at[1], f32::MAX], |m, p| if p[2] < m[2] { *p } else { m });
     let swims = f.hint == fv_draw::Hint::Swim || f.plan == Plan::Fish;
     let low = if low[2] == f32::MAX || swims { f.at } else { low };
+    let flies = in_flight(f);
     let c = [low[0].floor() as i32 - view.at[0], low[1].floor() as i32 - view.at[1], low[2].floor() as i32 - view.at[2]];
     let (mut sum, mut n) = ([0.0f32; 3], 0.0f32);
     for dy in -2..=2 { for dx in -2..=2 {
         let (x, y) = (c[0] + dx, c[1] + dy);
         if x < 0 || y < 0 || x >= nx || y >= ny { continue }
         // Down from a little above the feet to the first thing that isn't air.
-        for z in (c[2] - 4..=c[2] + 1).rev() {
+        for z in (if flies { 0 } else { c[2] - 4 }..=(c[2] + 1).min(nz - 1)).rev() {
             if z < 0 || z >= nz { continue }
             let i = ((z * ny + y) * nx + x) as usize;
             let cell = &view.cells[i];
@@ -349,33 +352,85 @@ fn light_near(view: &View, surface: &[(usize, [f32; 3])], f: &Figure, joints: &[
     if n == 0.0 { mean } else { sum.map(|v| v / n) }
 }
 
+/// How much light a cell of leaves or grass overhead lets by, for
+/// [`sky_open`].
+const TUFT_PASS: f32 = 0.6;
+
+/// Coarse blocks as cover overhead, for [`sky_open`]: where each is, how
+/// wide, and whether light passes partly through it; and the box they fill.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct Cover { blocks: Vec<([i32; 3], u8, bool)>, lo: [i32; 3], hi: [i32; 3] }
+
+impl Cover {
+    pub(crate) fn new<'a>(blocks: impl Iterator<Item = &'a Block>) -> Cover {
+        let mut c = Cover { blocks: Vec::new(), lo: [i32::MAX; 3], hi: [i32::MIN; 3] };
+        for b in blocks.filter(|b| b.cell.kind != AIR) {
+            for k in 0..3 { c.lo[k] = c.lo[k].min(b.at[k]); c.hi[k] = c.hi[k].max(b.at[k] + b.size as i32) }
+            c.blocks.push((b.at, b.size, b.cell.kind == POROUS));
+        }
+        c
+    }
+
+    /// The blocks of `covers` that reach into the columns `lo` … `hi`
+    /// (world cells, x and y): one list a frame for the figures in view,
+    /// so each figure doesn't walk the whole valley's blocks.
+    pub(crate) fn within<'a>(covers: impl Iterator<Item = &'a Cover>, lo: [i32; 2], hi: [i32; 2]) -> Cover {
+        let mut c = Cover { blocks: Vec::new(), lo: [i32::MAX; 3], hi: [i32::MIN; 3] };
+        for cv in covers {
+            if (0..2).any(|k| cv.lo[k] > hi[k] || cv.hi[k] < lo[k]) { continue }
+            for &(at, size, porous) in &cv.blocks {
+                let s = size as i32;
+                if (0..2).any(|k| at[k] > hi[k] || at[k] + s < lo[k]) { continue }
+                for k in 0..3 { c.lo[k] = c.lo[k].min(at[k]); c.hi[k] = c.hi[k].max(at[k] + s) }
+                c.blocks.push((at, size, porous));
+            }
+        }
+        c
+    }
+
+    /// Darken `pass` (the 3 × 3 columns round `c`, world cells) by what
+    /// lies over height `c[2]`: nothing passes a solid block wholly above
+    /// it (one it reaches into is the ground beside it), and each cell of
+    /// leaves above it passes [`TUFT_PASS`].
+    fn shade(&self, c: [i32; 3], pass: &mut [f32; 9]) {
+        if self.hi[2] <= c[2] || (0..2).any(|k| self.lo[k] > c[k] + 1 || self.hi[k] < c[k]) { return }
+        for &(at, size, porous) in &self.blocks {
+            let s = size as i32;
+            let over = at[2] + s - c[2].max(at[2]);
+            if over <= 0 || !porous && at[2] < c[2] || at[0] > c[0] + 1 || at[0] + s < c[0] || at[1] > c[1] + 1 || at[1] + s < c[1] { continue }
+            for (i, p) in pass.iter_mut().enumerate() {
+                let (x, y) = (c[0] - 1 + i as i32 % 3, c[1] - 1 + i as i32 / 3);
+                if (at[0]..at[0] + s).contains(&x) && (at[1]..at[1] + s).contains(&y) { *p *= if porous { TUFT_PASS.powi(over) } else { 0.0 } }
+            }
+        }
+    }
+}
+
 /// How much of the sky a figure sees, 0 … 1: the share of the 3 × 3
 /// columns over it, from its highest joint up, with nothing solid in them
-/// (each tuft of leaves or grass passing 60 %), times its own column's.
-/// The view's top counts as open sky; parts of the world drawn as coarse
-/// blocks aren't looked at.
-fn sky_open(view: &View, joints: &[[f32; 3]], at: [f32; 3]) -> f32 {
+/// (each cell of leaves or grass passing 60 %), times its own column's:
+/// the view's cells and the coarse blocks round them (`cover`). Where
+/// neither holds anything is open sky.
+fn sky_open(view: &View, cover: &[&Cover], joints: &[[f32; 3]], at: [f32; 3]) -> f32 {
     let (nx, ny, nz) = (view.nx as i32, view.ny as i32, view.nz as i32);
     let top = joints.iter().fold(at[2], |m, p| m.max(p[2]));
-    let c = [at[0].floor() as i32 - view.at[0], at[1].floor() as i32 - view.at[1], top.floor() as i32 + 1 - view.at[2]];
-    let (mut sum, mut n, mut centre) = (0.0f32, 0.0f32, 1.0f32);
-    for dy in -1..=1 { for dx in -1..=1 {
-        let (x, y) = (c[0] + dx, c[1] + dy);
+    let w = [at[0].floor() as i32, at[1].floor() as i32, top.floor() as i32 + 1];
+    let c: [i32; 3] = std::array::from_fn(|k| w[k] - view.at[k]);
+    let mut pass = [1.0f32; 9];
+    for (i, p) in pass.iter_mut().enumerate() {
+        let (x, y) = (c[0] - 1 + i as i32 % 3, c[1] - 1 + i as i32 / 3);
         if x < 0 || y < 0 || x >= nx || y >= ny { continue }
-        let mut pass = 1.0f32;
         for z in c[2].max(0)..nz {
             let kind = view.cells[((z * ny + y) * nx + x) as usize].kind;
-            if kind == POROUS { pass *= 0.6 } else if kind != AIR { pass = 0.0 }
-            if pass < 0.01 { pass = 0.0; break }
+            if kind == POROUS { *p *= TUFT_PASS } else if kind != AIR { *p = 0.0 }
+            if *p < 0.01 { *p = 0.0; break }
         }
-        if dx == 0 && dy == 0 { centre = pass }
-        sum += pass;
-        n += 1.0;
-    }}
+    }
+    for b in cover { b.shade(w, &mut pass) }
     // The figure's own column counts in full: one under a doorway's lintel
     // or an eave sees none of the open sky its neighbours do. (Under porous
     // cover the centre counts twice, so the glow fades faster under trees.)
-    centre * if n == 0.0 { 1.0 } else { sum / n }
+    pass[4] * pass.iter().sum::<f32>() / 9.0
 }
 
 /// How strongly a low sun's sky lights the figures' backs in the no-outline
@@ -401,6 +456,16 @@ fn ground_below(view: &View, p: [f32; 3], depth: i32) -> Option<f32> {
     (top - depth..=top).rev().filter(|&z| z >= 0).find(|&z| view.cells[((z * ny + y) * nx + x) as usize].kind != AIR).map(|z| (z + 1 + view.at[2]) as f32)
 }
 
+/// A fawn's spots: how wide each is, cells for every pixel an art pixel is
+/// wide (no finer than the art pixels can show).
+const SPOT_CELLS: f32 = 0.45;
+
+/// Whether a bird is on the wing.
+fn in_flight(f: &Figure) -> bool {
+    use fv_draw::Hint;
+    f.plan == Plan::Bird && matches!(f.hint, Hint::Fly | Hint::Glide | Hint::Bound | Hint::Flee)
+}
+
 /// Which way a patch faces, as seen from the body.
 #[derive(Copy, Clone)]
 enum Toward { Any, Up, Down, Fwd, Back, FwdDown }
@@ -420,7 +485,9 @@ fn mark_patches(plan: Plan, mark: Mark) -> &'static [(usize, f32, f32, Toward, f
             Mark::Rump => &[(0, -1.0, 0.2, Back, 0.25), (5, 0.0, 1.0, Any, 0.0)],
             Mark::TailTip => &[(6, 0.4, 1.0, Any, 0.0)],
             Mark::Legs => &[(7, 0.3, 1.0, Any, 0.0), (8, 0.0, 1.0, Any, 0.0), (10, 0.3, 1.0, Any, 0.0), (11, 0.0, 1.0, Any, 0.0), (13, 0.3, 1.0, Any, 0.0), (14, 0.0, 1.0, Any, 0.0), (16, 0.3, 1.0, Any, 0.0), (17, 0.0, 1.0, Any, 0.0)],
-            Mark::Wings => &[],
+            Mark::Wings | Mark::EarTips => &[],
+            // The trunk's two bones, each from the middle out (see SPOTS).
+            Mark::Spots => &[(0, -1.0, 2.0, Up, -0.2), (1, -1.0, 2.0, Up, -0.2)],
         },
         Plan::Bird => match mark {
             Mark::Head => &[(2, 0.4, 1.0, Any, 0.0)],
@@ -433,6 +500,7 @@ fn mark_patches(plan: Plan, mark: Mark) -> &'static [(usize, f32, f32, Toward, f
             Mark::TailTip => &[(4, 0.6, 1.0, Any, 0.0)],
             Mark::Legs => &[(9, 0.5, 1.0, Any, 0.0), (10, 0.0, 1.0, Any, 0.0), (11, 0.5, 1.0, Any, 0.0), (12, 0.0, 1.0, Any, 0.0)],
             Mark::Wings => &[(5, 0.0, 1.0, Any, 0.0), (6, 0.0, 1.0, Any, 0.0), (7, 0.0, 1.0, Any, 0.0), (8, 0.0, 1.0, Any, 0.0)],
+            Mark::Spots | Mark::EarTips => &[],
         },
         Plan::Biped => match mark {
             Mark::Head => &[(2, 0.0, 1.0, Any, 0.0)],
@@ -457,6 +525,24 @@ fn trunk(plan: Plan, i: usize) -> bool {
     match plan { Plan::Biped => i <= 1, Plan::Quadruped => i <= 2, Plan::Bird => i == 0 || i == 1 || i == 4, Plan::Fish => i <= 3 }
 }
 
+/// The thinnest an animal's trunk is drawn in the art-pixel looks (its
+/// radius, cells): about one art pixel deep.
+const MIN_TRUNK: f32 = 0.42;
+
+/// The same for a hare's ears.
+const MIN_EAR: f32 = 0.36;
+/// The same for a small bird's head: enough to always fill one art pixel.
+const MIN_HEAD: f32 = 0.5;
+/// The same for a small bird's wings.
+const MIN_WING: f32 = 0.34;
+/// A bird shorter than this (cells, as drawn) has parts thinner than an art
+/// pixel: every songbird. (A crow is 4.7 cells long.)
+const SMALL_BIRD: f32 = 4.0;
+
+/// Whether a head this thick (radius, cells) shows its eyes: in the
+/// art-pixel looks an eye would darken the whole of a smaller one.
+fn eyed(look: FigureLook, r: f32) -> bool { look == FigureLook::Current || r >= 0.25 }
+
 /// Native pixels across a figure of this size (a cell spans 2√2 px).
 const PX_PER_CELL: f32 = 2.83;
 
@@ -467,7 +553,7 @@ const PX_PER_CELL: f32 = 2.83;
 /// bird in flight). Figures smaller than `min_px` native pixels are drawn
 /// scaled up about their `at` to that size. Returns the bones and how many
 /// shadows lead them.
-pub(crate) fn bones(view: &View, figures: &[Figure], grade: &super::Grade, surface: &[(usize, [f32; 3])], mean_light: [f32; 3], dusk: f32, min_px: f32, look: FigureLook, radii_by_id: &std::collections::HashMap<u64, Vec<(f32, f32)>>) -> (Vec<Bone>, usize) {
+pub(crate) fn bones(view: &View, figures: &[Figure], grade: &super::Grade, surface: &[(usize, [f32; 3])], mean_light: [f32; 3], dusk: f32, cover: &[&Cover], min_px: f32, look: FigureLook, radii_by_id: &std::collections::HashMap<u64, Vec<(f32, f32)>>) -> (Vec<Bone>, usize) {
     let look_flags = look.flags();
     // In the art-pixel looks a body under 4 art pixels across is a speck (a
     // great tit is about 5 px at true size): such figures are drawn scaled
@@ -497,7 +583,7 @@ pub(crate) fn bones(view: &View, figures: &[Figure], grade: &super::Grade, surfa
         let size = base * k;
         let light = light_near(view, surface, f, joints, mean_light);
         // The low sky's glow on this figure (light.w), in the no-outline looks.
-        let glow = if look_flags & LOOK_NOLINE != 0 && dusk > 0.0 { dusk * sky_open(view, joints, f.at) } else { 0.0 };
+        let glow = if look_flags & LOOK_NOLINE != 0 && dusk > 0.0 { dusk * sky_open(view, cover, joints, f.at) } else { 0.0 };
         // Long dead: pallor, toward a grey-green.
         let pale = f.dead as f32 / 255.0 * 0.7;
         let tone = |rgb: [u8; 3]| {
@@ -510,7 +596,7 @@ pub(crate) fn bones(view: &View, figures: &[Figure], grade: &super::Grade, surfa
         let fl = { let l = (f.facing[0] * f.facing[0] + f.facing[1] * f.facing[1]).sqrt(); if l > 1e-6 { [f.facing[0] / l, f.facing[1] / l] } else { [1.0, 0.0] } };
         let facing = [fl[0], fl[1], -fl[1], fl[0]];
         let id = (n % 2000) as f32 + 1.0;
-        let flying = f.plan == Plan::Bird && matches!(f.hint, Hint::Fly | Hint::Glide | Hint::Flee);
+        let flying = in_flight(f);
         // A shadow under what stands on the ground; a faint one under a
         // bird in flight; none for a fish or a swimmer.
         let foot = match f.plan {
@@ -566,7 +652,24 @@ pub(crate) fn bones(view: &View, figures: &[Figure], grade: &super::Grade, surfa
                 patch_dir: [dir[0], dir[1], dir[2], 0.0],
             });
         };
+        let hunched = quad && crouch > 0.5 && matches!(f.hint, Hint::Stand | Hint::Graze | Hint::Rest | Hint::Alert | Hint::Eat);
         let bones = f.plan.bones();
+        let small_bird = look != FigureLook::Current && f.plan == Plan::Bird && size < SMALL_BIRD;
+        // A small bird's head held all but clear of its body, so an art pixel of
+        // it always shows (tucked in asleep, it stays where it is).
+        let raised: Vec<[f32; 3]>;
+        let joints: &[[f32; 3]] = if small_bird && f.hint != Hint::Sleep && joints.len() > fv_draw::bird::HEAD {
+            use fv_draw::bird::{BODY, HEAD, NECK};
+            let d: [f32; 3] = std::array::from_fn(|k| joints[HEAD][k] - joints[BODY][k]);
+            let l = d.iter().map(|v| v * v).sum::<f32>().sqrt();
+            let clear = bones[0].2 * size * girth + 0.8 * MIN_HEAD;
+            let mut v = joints.to_vec();
+            if l > 1e-3 && l < clear { for k in 0..3 { v[HEAD][k] = joints[BODY][k] + d[k] * clear / l } }
+            // One round ball: no length of neck in the head's colour.
+            v[NECK] = v[HEAD];
+            raised = v;
+            &raised
+        } else { joints };
         let mut radii: Vec<(f32, f32)> = Vec::with_capacity(bones.len());
         for (i, &(a, b, ra, rb, part)) in bones.iter().enumerate() {
             let mut flags = 0;
@@ -589,11 +692,29 @@ pub(crate) fn bones(view: &View, figures: &[Figure], grade: &super::Grade, surfa
                 rb *= kb;
             }
             // The caller's own radii for this figure (cells, as drawn).
-            if let Some(&(a, b)) = own.and_then(|r| r.get(i)) { ra = a * k; rb = b * k }
+            if let Some(&(a, b)) = own.and_then(|r| r.get(i)) {
+                // (Measured stretched out: a hare sitting hunched bunches the
+                // same body into some 60 % of the length, so its trunk and
+                // haunches are about 1 / √0.6 as thick.)
+                let full = if hunched && matches!(i, 0 | 1 | 13 | 16) { 1.3 } else { 1.0 };
+                ra = a * k * full;
+                rb = b * k * full;
+            }
             // The minimal looks draw limbs and head a little slimmer (also
             // a caller's own radii: part of the look, not the proportions).
             if look.minimal() && !trunk(f.plan, i) { ra *= 0.85; rb *= 0.85 }
+            // A small animal's trunk no thinner than an art pixel shows, or
+            // it falls between them and the head and rump come apart.
+            if look != FigureLook::Current && quad && i <= 1 { ra = ra.max(MIN_TRUNK); rb = rb.max(MIN_TRUNK) }
+            // Likewise a small bird's head, wings and tail; its beak, and its
+            // legs tucked up in flight, would only be specks.
+            if small_bird {
+                let least = match i { 0 => MIN_TRUNK, 2 => MIN_HEAD, 4 => 0.3, 5..=8 => MIN_WING, _ => 0.0 };
+                ra = ra.max(least);
+                rb = rb.max(least);
+            }
             radii.push((ra.max(floor), rb.max(floor)));
+            if small_bird && (i == 3 || flying && i >= 9) { continue }
             match (f.plan, i) {
                 // A person's head: a face toward `facing`, hair over the rest.
                 (Plan::Biped, 2) => { flags |= if look.minimal() { HAIR } else { EYES | HAIR }; alt = colour(Part::Hair) }
@@ -601,7 +722,7 @@ pub(crate) fn bones(view: &View, figures: &[Figure], grade: &super::Grade, surfa
                 (Plan::Biped, 7 | 9) => flags |= LOWER,
                 (Plan::Biped, 8 | 10) => { flags |= SHOES | LOWER; alt = colour(Part::Horn) }
                 // A quadruped's eyes on the sides of its head.
-                (Plan::Quadruped, 4) if !look.minimal() => flags |= SIDE_EYE,
+                (Plan::Quadruped, 4) if !look.minimal() && eyed(look, ra) => flags |= SIDE_EYE,
                 _ => {}
             }
             // A scut shows white: the belly's pale colour, unless the
@@ -708,6 +829,9 @@ pub(crate) fn bones(view: &View, figures: &[Figure], grade: &super::Grade, surfa
                     _ => 1.0,
                 };
                 let len = 0.07 * size * ears * (1.0 + 0.2 * long);
+                // (Not on ears shorter than an art pixel, a leveret's: the
+                // tips would be most of what shows of it.)
+                let ear_tips = f.marks.iter().find(|m| m.0 == Mark::EarTips && (look == FigureLook::Current || len >= 0.7)).map(|m| tone(m.1));
                 // Laid flat, they lie close together along the back.
                 let lay = if f.hint == Hint::Rest { long } else { 0.0 };
                 let (back, spread, wide) = (0.6 - 0.35 * long + 0.5 * lay, (0.4 - 0.22 * long) * (1.0 - 0.75 * lay), 0.024 + 0.008 * long);
@@ -715,7 +839,19 @@ pub(crate) fn bones(view: &View, figures: &[Figure], grade: &super::Grade, surfa
                     let base = at(h, 0.6 * rh, 0.3 * rh, side * 0.55 * rh);
                     let e = dir(up, back, side * spread);
                     let tip = [base[0] + e[0] * len, base[1] + e[1] * len, base[2] + e[2] * len];
-                    push(&mut out, base, tip, wide * size * ears.sqrt(), (0.01 + 0.008 * long) * size * ears.sqrt(), fur, fur, 0, [0.0; 4], [0.0; 3]);
+                    let (mut thick, mut thin) = (wide * size * ears.sqrt(), (0.01 + 0.008 * long) * size * ears.sqrt());
+                    // A hare's long ears no thinner than an art pixel shows.
+                    if look != FigureLook::Current && long > 0.5 && len >= 0.7 { thick = thick.max(MIN_EAR); thin = thin.max(MIN_EAR) }
+                    match ear_tips {
+                        // The last quarter in the tips' colour.
+                        Some(c) => {
+                            let part: [f32; 3] = std::array::from_fn(|k| base[k] + (tip[k] - base[k]) * 0.75);
+                            let r = thick + (thin - thick) * 0.75;
+                            push(&mut out, base, part, thick, r, fur, fur, 0, [0.0; 4], [0.0; 3]);
+                            push(&mut out, part, tip, r, thin, c, c, 0, [0.0; 4], [0.0; 3]);
+                        }
+                        None => push(&mut out, base, tip, thick, thin, fur, fur, 0, [0.0; 4], [0.0; 3]),
+                    }
                 }
             }
             let ant = f.shape.antlers as f32 / 100.0;
@@ -737,11 +873,21 @@ pub(crate) fn bones(view: &View, figures: &[Figure], grade: &super::Grade, surfa
         }
         // Marks: each a copy of the bones it lies on, drawing only its
         // patch, over the bone (same depth, drawn later, so it wins).
+        // A four-legged animal's belly shows from this height as a strip a
+        // fraction of a pixel deep: an art pixel would land on it only by
+        // chance, a pale block that comes and goes.
+        let no_belly = look != FigureLook::Current && quad;
         for &(mark, rgb) in &f.marks {
+            if no_belly && mark == Mark::Belly { continue }
+            // A small bird's head is one art pixel: all the head's colour,
+            // to its front, with no room for a face or throat of another.
+            if small_bird && matches!(mark, Mark::Face | Mark::Throat) { continue }
+            let whole = small_bird && mark == Mark::Head;
             let c = tone(rgb);
             for &(i, lo, hi, toward, thr) in mark_patches(f.plan, mark) {
                 let Some(&(a, b, _, _, _)) = bones.get(i) else { continue };
                 let (ra, rb) = radii[i];
+                let (lo, hi) = if whole { (0.0, 1.0) } else { (lo, hi) };
                 let dir = match toward {
                     Toward::Any => [0.0; 3],
                     Toward::Up => [0.0, 0.0, 1.0],
@@ -750,8 +896,15 @@ pub(crate) fn bones(view: &View, figures: &[Figure], grade: &super::Grade, surfa
                     Toward::Back => [-fwd[0], -fwd[1], 0.0],
                     Toward::FwdDown => [fwd[0] * 0.6, fwd[1] * 0.6, -0.8],
                 };
+                if mark == Mark::Spots {
+                    // Each half of the trunk from its middle joint, so the
+                    // pattern runs on across it.
+                    let (a, b, ra, rb) = if i == 0 { (b, a, rb, ra) } else { (a, b, ra, rb) };
+                    push(&mut out, joints[a], joints[b], ra, rb, c, c, PATCH | SPOTS, [lo, hi, thr, SPOT_CELLS * art], dir);
+                    continue;
+                }
                 // Along the bone from `a`; for a ball, everywhere.
-                push(&mut out, joints[a], joints[b], ra, rb, c, c, PATCH | if i == 4 && f.plan == Plan::Quadruped && !look.minimal() { SIDE_EYE } else { 0 } | if f.plan == Plan::Biped && i == 2 && !look.minimal() { EYES } else { 0 }, [lo, hi, thr, 1.0], dir);
+                push(&mut out, joints[a], joints[b], ra, rb, c, c, PATCH | if i == 4 && f.plan == Plan::Quadruped && !look.minimal() && eyed(look, ra) { SIDE_EYE } else { 0 } | if f.plan == Plan::Biped && i == 2 && !look.minimal() { EYES } else { 0 }, [lo, hi, thr, 1.0], dir);
             }
         }
     }
@@ -762,7 +915,35 @@ pub(crate) fn bones(view: &View, figures: &[Figure], grade: &super::Grade, surfa
 
 #[cfg(test)]
 mod tests {
-    use super::dusk_glow;
+    use super::*;
+    use fv_core::view::{ViewCell, ALL_FACES, SOLID};
+
+    /// Cover drawn as coarse blocks hides the sky as cells do.
+    #[test]
+    fn coarse_blocks_overhead_hide_the_sky() {
+        let cells = |n: usize| View { nx: n, ny: n, nz: n, cells: vec![ViewCell::default(); n * n * n], colours: vec![], tick: 0, bodies: vec![], at: [0; 3], blocks: vec![], blocks_version: 0, tint: None, haze: vec![] };
+        let block = |at: [i32; 3], size: u8, kind: u8| Block { at, size, faces: ALL_FACES, cell: ViewCell { kind, ..ViewCell::default() }, tint: [1.0; 3] };
+        // A figure 17 cells tall, past the dense cells: only blocks there.
+        let (at, joints) = ([42.5, 42.5, 8.0], [[42.5, 42.5, 25.0]]);
+        let open = |b: &[Block]| sky_open(&cells(8), &[&Cover::new(b.iter())], &joints, at);
+        assert_eq!(sky_open(&cells(8), &[], &joints, at), 1.0);
+        assert_eq!(open(&[]), 1.0);
+        // The ground it stands on, and a wall it stands beside.
+        assert_eq!(open(&[block([40, 40, 0], 8, SOLID)]), 1.0);
+        assert!((open(&[block([44, 40, 32], 4, SOLID)]) - 1.0).abs() < 1e-6);
+        // A roof over it, over one side of it, and a leafy crown.
+        assert_eq!(open(&[block([40, 40, 32], 8, SOLID)]), 0.0);
+        assert!((open(&[block([43, 40, 32], 4, SOLID)]) - 6.0 / 9.0).abs() < 1e-6);
+        let leaves = open(&[block([40, 40, 32], 4, POROUS)]);
+        assert!((leaves - 0.6f32.powi(8)).abs() < 0.01, "{leaves}");
+        // Two groups: either's roof counts.
+        let (far, roof) = (Cover::new([block([0, 0, 40], 8, SOLID)].iter()), Cover::new([block([40, 40, 40], 8, SOLID)].iter()));
+        assert_eq!(sky_open(&cells(8), &[&far, &roof], &joints, at), 0.0);
+        // The same roof as cells.
+        let mut v = cells(48);
+        for y in 40..48 { for x in 40..48 { v.cells[(32 * 48 + y) * 48 + x].kind = SOLID } }
+        assert_eq!(sky_open(&v, &[], &joints, at), 0.0);
+    }
 
     /// The low sky's glow on the figures: none by day or at night, full
     /// from just below the horizon to 10° up, and no dip in between.

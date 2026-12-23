@@ -818,6 +818,7 @@ impl Renderer {
         let was = self.kept_blocks();
         let g = self.block_groups.get_or_insert_with(BlockGroups::default);
         match block_extent(&blocks) { Some(e) => { g.extent.insert(group, e); } None => { g.extent.remove(&group); } }
+        if blocks.is_empty() { g.cover.remove(&group); } else { g.cover.insert(group, figures::Cover::new(blocks.iter())); }
         g.staged.insert(group, blocks);
         // Whether the view is part of a larger world goes into its sprites.
         if self.kept_blocks() != was { self.forget_frame() }
@@ -1028,7 +1029,19 @@ impl Renderer {
 
         #[cfg(not(target_arch = "wasm32"))]
         let clock = std::time::Instant::now();
-        let (bones, shadows) = figures::bones(view, &self.living.figures, &self.grade, &frame.surface_light, frame.mean_light, figures::dusk_glow(look::sun_elevation(&self.sky)), self.min_figure_px, self.figure_look, &self.figure_radii);
+        // What's drawn as coarse blocks shades the figures from a low sun's
+        // sky (looked at only when there is one).
+        let dusk = if self.living.figures.is_empty() { 0.0 } else { figures::dusk_glow(look::sun_elevation(&self.sky)) };
+        // Only the blocks over the view's own columns (and the ring round
+        // them) can shade a figure in it: gathered once a frame.
+        let (lo, hi) = ([view.at[0] - 1, view.at[1] - 1], [view.at[0] + view.nx as i32 + 1, view.at[1] + view.ny as i32 + 1]);
+        let near = (dusk > 0.0).then(|| if self.kept_blocks() {
+            figures::Cover::within(self.block_groups.as_ref().map(|g| g.cover.values()).into_iter().flatten(), lo, hi)
+        } else {
+            figures::Cover::within(std::iter::once(&figures::Cover::new(view.blocks.iter())), lo, hi)
+        });
+        let cover: Vec<&figures::Cover> = near.iter().collect();
+        let (bones, shadows) = figures::bones(view, &self.living.figures, &self.grade, &frame.surface_light, frame.mean_light, dusk, &cover, self.min_figure_px, self.figure_look, &self.figure_radii);
         self.stats.figures = self.living.figures.len();
         self.stats.bones = bones.len();
         #[cfg(not(target_arch = "wasm32"))]
@@ -1860,6 +1873,8 @@ struct BlockGroups {
     /// Each group's depth keys, lowest and highest (x + y + z, as
     /// `View::blocks` are counted), set as soon as it's set.
     extent: std::collections::BTreeMap<u32, (i32, i32)>,
+    /// Each group's blocks as cover over the figures, set with it.
+    cover: std::collections::BTreeMap<u32, figures::Cover>,
 }
 
 struct ChunkBuf { buf: wgpu::Buffer, solid: u32, tufts: u32 }

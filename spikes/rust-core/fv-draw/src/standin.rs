@@ -239,7 +239,7 @@ fn gait_base(plan: Plan, s: f32, hint: Hint) -> Gait {
         (Plan::Quadruped, _) => Gait::idle(6.0),
         // A crow: ~4 wingbeats a second at ~4 m/s; gliding a little slower.
         (Plan::Bird, Hint::Fly | Hint::Flee) => Gait { speed: 10.0 * s, period: 0.25, duty: 1.0, lift: 0.0, lead: 0.0 },
-        (Plan::Bird, Hint::Glide) => Gait { speed: 8.0 * s, period: 2.0, duty: 1.0, lift: 0.0, lead: 0.0 },
+        (Plan::Bird, Hint::Glide | Hint::Bound) => Gait { speed: 8.0 * s, period: 2.0, duty: 1.0, lift: 0.0, lead: 0.0 },
         // Walking on the ground, a short step each half second.
         (Plan::Bird, Hint::Walk | Hint::Run) => Gait { speed: 0.6 * s, period: 0.5, duty: 0.6, lift: 0.08 * s, lead: 0.0 },
         // Hopping, both feet together, a hop every ~0.35 s.
@@ -328,7 +328,12 @@ pub struct QuadBuild {
 }
 
 impl QuadBuild {
-    /// Whether every measurement can be posed: all finite, the heights,
+    /// The longest a measurement can be, cells (1 km): far past any body,
+    /// and small enough that posing it can't overflow.
+    pub const MOST: f32 = 1.0e4;
+
+    /// Whether every measurement can be posed: none over [`QuadBuild::MOST`]
+    /// (nor a NaN), the heights,
     /// body, leg bones, neck, head and carriage above 0, the leg offsets
     /// and tail 0 or more. [`pose_built`] poses a build that isn't as the
     /// stand-in does.
@@ -336,7 +341,8 @@ impl QuadBuild {
         let pos = [self.shoulder_z, self.hip_z, self.half, self.neck, self.head, self.neck_fwd, self.neck_up, self.lie_z];
         let pos = pos.iter().chain(self.fore.iter()).chain(self.hind.iter());
         let any = [self.top_drop, self.top_side, self.tail];
-        pos.into_iter().all(|v| v.is_finite() && *v > 0.0) && any.iter().all(|v| v.is_finite() && *v >= 0.0)
+        // (A NaN or an infinity is in neither range.)
+        pos.into_iter().all(|v| *v > 0.0 && *v <= Self::MOST) && any.iter().all(|v| (0.0..=Self::MOST).contains(v))
     }
 
     /// Every length × `k` (a young animal).
@@ -353,7 +359,8 @@ impl QuadBuild {
 
 /// [`pose_shaped`] with a four-legged body's real measurements (WO30): the
 /// same gaits and stances, on the body `build` describes. Other plans pose
-/// as [`pose_shaped`] does; so does a hare's or rabbit's sitting crouch.
+/// as [`pose_shaped`] does. A hare's or rabbit's sitting crouch is laid out
+/// by the body's length, not the build (a hare's own shape: hunched).
 ///
 /// The build's lengths are taken as measured: `shape.legs` does not stretch
 /// them. `size` still sets the gait's stride, bob and hoof, so pass the
@@ -390,7 +397,7 @@ pub fn pose(f: &Figure) -> Vec<[f32; 3]> {
 
 fn biped_pose(at: V3, heading: f32, h: f32, hint: Hint, phase: f32, shape: &Shape, ground: Ground) -> Vec<V3> {
     let fr = frame(heading);
-    let hint = match hint { Hint::Eat => Hint::Graze, Hint::Fly | Hint::Glide => Hint::Stand, h => h };
+    let hint = match hint { Hint::Eat => Hint::Graze, Hint::Fly | Hint::Glide | Hint::Bound => Hint::Stand, h => h };
     let g = gait_params(Plan::Biped, h, hint, &Shape { legs: 100, ..*shape });
     let (thigh, shin, ankle) = (0.245 * h, 0.245 * h, 0.035 * h);
     let leg = thigh + shin;
@@ -716,7 +723,7 @@ fn quad_leg(top: V3, foot: V3, fore: bool, l: f32, kl: f32, fr: &Frame, trail: f
 
 fn quad_pose(at: V3, heading: f32, l: f32, hint: Hint, phase: f32, shape: &Shape, qb: Option<&QuadBuild>, ground: Ground) -> Vec<V3> {
     let fr = frame(heading);
-    let hint = match hint { Hint::Fly | Hint::Glide => Hint::Stand, Hint::Display | Hint::Threat | Hint::Strike => Hint::Alert, h => h };
+    let hint = match hint { Hint::Fly | Hint::Glide | Hint::Bound => Hint::Stand, Hint::Display | Hint::Threat | Hint::Strike => Hint::Alert, h => h };
     let g = gait_params(Plan::Quadruped, l, hint, shape);
     // A build's legs are measured, so `shape.legs` does not stretch them
     // again (it would lift the hips off the measured height).
@@ -724,7 +731,7 @@ fn quad_pose(at: V3, heading: f32, l: f32, hint: Hint, phase: f32, shape: &Shape
     let (kn, kt) = (shape.neck.max(20) as f32 / 100.0, shape.tail as f32 / 100.0);
     let crouch = crouch(shape);
     if crouch >= 0.5 && matches!(hint, Hint::Stand | Hint::Graze | Hint::Rest | Hint::Alert | Hint::Eat) {
-        return crouched_pose(at, heading, l, hint, phase, shape, ground);
+        return crouched_pose(at, heading, l, hint, phase, shape, qb.is_some(), ground);
     }
     // A croucher's hind legs are long and its forelegs short.
     let (kf, kh) = (kl * (1.0 - 0.12 * crouch), kl * (1.0 + 0.3 * crouch));
@@ -761,6 +768,8 @@ fn quad_pose(at: V3, heading: f32, l: f32, hint: Hint, phase: f32, shape: &Shape
     let (nl, hl) = qb.map_or((l * kn, 0.13 * l), |q| (q.neck, q.head));
     let breath = if g.speed == 0.0 { 0.004 * l * (TAU * phase * 1.5).sin() } else { 0.0 };
     let mid = add(mix(hips, shoulders, 0.5), [0.0, 0.0, -0.01 * l + breath + if bounding { 0.02 * l * (TAU * phase).cos() } else { 0.0 }]);
+    // A measured hare ambles with its back arched.
+    let mid = if qb.is_some() && crouch >= 0.5 && matches!(hint, Hint::Walk | Hint::Hop) { add(mid, [0.0, 0.0, 0.06 * l]) } else { mid };
     j[quadruped::HIPS] = hips;
     j[quadruped::MID] = mid;
     j[quadruped::SHOULDERS] = shoulders;
@@ -873,7 +882,14 @@ fn quad_pose(at: V3, heading: f32, l: f32, hint: Hint, phase: f32, shape: &Shape
 /// down in front, the back arched, the short scut up. Grazing, the head
 /// drops to the grass; alert, it sits up taller; resting, it presses down
 /// into its form with the forefeet tucked.
-fn crouched_pose(at: V3, heading: f32, l: f32, hint: Hint, phase: f32, shape: &Shape, ground: Ground) -> Vec<V3> {
+///
+/// `measured` (a body with a [`QuadBuild`]): a brown hare's own sitting
+/// shape, a hunched oval with the rump as its highest part (~24 cm on a
+/// 58 cm hare, the shoulders ~20 and the head ~30: WO30's proportions.md,
+/// the store's research/figure-looks-2026-12-22), and pressed down into its
+/// form at rest. How far back each part sits is by eye [U].
+#[allow(clippy::too_many_arguments)]
+fn crouched_pose(at: V3, heading: f32, l: f32, hint: Hint, phase: f32, shape: &Shape, measured: bool, ground: Ground) -> Vec<V3> {
     let fr = frame(heading);
     let (kn, kt) = (shape.neck.max(20) as f32 / 100.0, shape.tail as f32 / 100.0);
     let gz = |p: V3| ground(p[0], p[1]);
@@ -890,6 +906,12 @@ fn crouched_pose(at: V3, heading: f32, l: f32, hint: Hint, phase: f32, shape: &S
     let shoulders = on(fr.at(at, sh_at * l, 0.0, 0.0), sh_z * l + breath);
     let arch = if rest { 0.05 } else { 0.08 };
     let mid = add(mix(hips, shoulders, 0.45), [0.0, 0.0, arch * l + breath]);
+    let (hips, mid, shoulders) = if measured {
+        // (Along the body, height), shares of its length.
+        let [h, m, s] = if rest { [(-0.13, 0.17), (-0.05, 0.235), (0.12, 0.12)] } else if alert { [(-0.14, 0.215), (-0.05, 0.285), (0.09, 0.27)] } else if low { [(-0.14, 0.24), (-0.04, 0.265), (0.13, 0.16)] } else { [(-0.14, 0.24), (-0.05, 0.28), (0.11, 0.19)] };
+        let p = |(x, z): (f32, f32)| on(fr.at(at, x * l, 0.0, 0.0), z * l + breath);
+        (p(h), p(m), p(s))
+    } else { (hips, mid, shoulders) };
     j[quadruped::HIPS] = hips;
     j[quadruped::MID] = mid;
     j[quadruped::SHOULDERS] = shoulders;
@@ -902,7 +924,10 @@ fn crouched_pose(at: V3, heading: f32, l: f32, hint: Hint, phase: f32, shape: &S
     } else {
         let up = if alert { 0.1 } else if rest { 0.03 } else { 0.07 };
         let neck = fr.at(shoulders, 0.06 * l * kn, 0.0, up * l * kn);
-        (neck, fr.at(neck, 0.06 * l, 0.0, 0.04 * l))
+        if measured {
+            let (nz, hz) = if rest { (0.02, 0.04) } else if alert { (0.1, 0.21) } else { (0.08, 0.19) };
+            (fr.at(shoulders, 0.07 * l, 0.0, nz * l), fr.at(shoulders, 0.15 * l, 0.0, hz * l))
+        } else { (neck, fr.at(neck, 0.06 * l, 0.0, 0.04 * l)) }
     };
     j[quadruped::NECK] = neck;
     j[quadruped::HEAD] = head;
@@ -946,13 +971,13 @@ fn bird_pose(at: V3, heading: f32, s: f32, hint: Hint, phase: f32, shape: &Shape
     let kn = shape.neck.max(20) as f32 / 100.0;
     let kt = shape.tail as f32 / 100.0;
     let mut j = vec![[0.0f32; 3]; bird::COUNT];
-    let flying = matches!(hint, Hint::Fly | Hint::Glide | Hint::Flee);
+    let flying = matches!(hint, Hint::Fly | Hint::Glide | Hint::Bound | Hint::Flee);
     if flying {
         // `at` is the body. Wings: shoulder, wrist, tip. Down-stroke with
         // the wing spread, up-stroke with the wrist folded in.
         let p = TAU * phase;
         let (flap, fold) = if hint == Hint::Glide { (0.12 + 0.04 * p.sin(), 0.0) } else { (0.2 + 0.85 * p.sin(), p.cos().max(0.0)) };
-        let body = add(at, [0.0, 0.0, if hint == Hint::Glide { 0.0 } else { -0.05 * s * p.sin() }]);
+        let body = add(at, [0.0, 0.0, if matches!(hint, Hint::Glide | Hint::Bound) { 0.0 } else { -0.05 * s * p.sin() }]);
         j[bird::BODY] = body;
         j[bird::NECK] = fr.at(body, 0.26 * s * kn, 0.0, 0.03 * s);
         j[bird::HEAD] = fr.at(body, 0.4 * s * kn, 0.0, 0.05 * s);
@@ -969,6 +994,12 @@ fn bird_pose(at: V3, heading: f32, s: f32, hint: Hint, phase: f32, shape: &Shape
             j[ids[0]] = sh;
             j[ids[1]] = wrist;
             j[ids[2]] = tip;
+            if hint == Hint::Bound {
+                // Folded along the body, the tips over the tail.
+                j[ids[0]] = fr.at(body, 0.08 * s, side * 0.12 * s, 0.06 * s);
+                j[ids[1]] = fr.at(body, 0.0, side * 0.14 * s, 0.0);
+                j[ids[2]] = fr.at(body, -0.42 * s, side * 0.08 * s, 0.0);
+            }
         }
         for (side, ids) in [(1.0, bird::L_LEG), (-1.0, bird::R_LEG)] {
             j[ids[0]] = fr.at(body, -0.12 * s, side * 0.05 * s, -0.12 * s);
@@ -1071,7 +1102,7 @@ pub fn moving_shaped_on(id: u64, plan: Plan, start: V3, heading: f32, t: f32, si
     let fr = frame(heading);
     let mut at = fr.at(start, speed * t, 0.0, 0.0);
     // Flying and swimming bodies keep their own height; the rest stand on the ground.
-    let afloat = (plan == Plan::Bird && matches!(hint, Hint::Fly | Hint::Glide | Hint::Flee)) || plan == Plan::Fish || hint == Hint::Swim;
+    let afloat = (plan == Plan::Bird && matches!(hint, Hint::Fly | Hint::Glide | Hint::Bound | Hint::Flee)) || plan == Plan::Fish || hint == Hint::Swim;
     if !afloat { at[2] = ground(at[0], at[1]) }
     let phase = t / period;
     let joints = pose_shaped(plan, at, heading, size, hint, phase, &shape, ground);
@@ -1105,6 +1136,22 @@ pub fn quadruped(id: u64, start: V3, heading: f32, t: f32, hint: Hint, colours: 
     let mut f = moving_shaped_on(id, Plan::Quadruped, start, heading, t, 15.0, hint, DEER_SHAPE, colours, &move |_, _| z);
     f.marks = DEER_MARKS.to_vec();
     f
+}
+
+/// A small songbird's flight at `t` seconds, for a caller that only knows
+/// it is flying: bursts of flapping with the wings folded between
+/// ([`Hint::Fly`] and its wingbeat phase, or [`Hint::Bound`]). 0.2 s
+/// flapping and 0.1 s folded, 22 beats a second, as fv-body's simulated
+/// great tit: zebra finches flap for 67 % of their flight (Tobalske et al.
+/// 1999, J Exp Biol 202: 1725); no figures were found for tits, and the
+/// beat is an estimate. Each bird (`id`) keeps its own time.
+pub fn flap_bound(id: u64, t: f32) -> (Hint, u8) {
+    const FLAP_S: f32 = 0.2;
+    const CYCLE_S: f32 = 0.3;
+    const BEATS_S: f32 = 22.0;
+    let own = (id.wrapping_mul(0x9e37_79b9_7f4a_7c15) >> 40) as f32 / (1u64 << 24) as f32;
+    let u = (t + own * CYCLE_S).rem_euclid(CYCLE_S);
+    if u < FLAP_S { (Hint::Fly, ((u * BEATS_S).fract() * 256.0) as u8) } else { (Hint::Bound, 0) }
 }
 
 /// A bird `size` cells long (4 for a crow) flying anticlockwise round a
@@ -1449,12 +1496,32 @@ mod tests {
 mod built_tests {
     use super::*;
 
+    /// A songbird flaps for two thirds of its flight, wings out, and folds
+    /// them for the rest; two birds aren't in step.
+    #[test]
+    fn a_songbird_flaps_and_folds_its_wings() {
+        let flat = |_: f32, _: f32| 0.0;
+        let span = |id: u64, t: f32| {
+            let (hint, phase) = flap_bound(id, t);
+            let j = pose_shaped(Plan::Bird, [0.0, 0.0, 20.0], 0.4, 1.4, hint, phase as f32 / 256.0, &Shape::default(), &flat);
+            let (l, r) = (j[bird::L_WING[2]], j[bird::R_WING[2]]);
+            (hint, ((l[0] - r[0]).powi(2) + (l[1] - r[1]).powi(2)).sqrt() / 1.4)
+        };
+        let at: Vec<_> = (0..3000).map(|k| span(7, k as f32 * 1e-3)).collect();
+        let flapping = at.iter().filter(|a| a.0 == Hint::Fly).count();
+        assert!((1980..2020).contains(&flapping), "{flapping}");
+        assert!(at.iter().all(|a| a.0 == Hint::Fly || a.0 == Hint::Bound && a.1 < 0.2));
+        assert!(at.iter().any(|a| a.1 > 1.8));
+        assert!((0..300).any(|k| flap_bound(7, k as f32 * 1e-3).0 != flap_bound(8, k as f32 * 1e-3).0));
+    }
+
     /// Every quadruped joint of every hint at a few phases and shapes, as bits.
     fn joints_hash(f: &dyn Fn(Hint, f32, &Shape) -> Vec<V3>) -> u64 {
         let mut h: u64 = 1469598103934665603;
         let shapes = [Shape::default(), DEER_SHAPE, Shape { legs: 116, neck: 120, tail: 8, ears: 150, girth: 90, ..Shape::default() }, Shape { ears: 230, tail: 50, neck: 70, ..Shape::default() }, Shape { legs: 90, tail: 190, ears: 160, bushy_tail: true, ..Shape::default() }];
         for shape in &shapes {
-            for &hint in <Hint as crate::Code>::ALL {
+            // (The hints there were when the hash was taken.)
+            for &hint in <Hint as crate::Code>::ALL.iter().filter(|h| crate::Code::code(**h) < 16) {
                 for k in 0..7 {
                     for p in f(hint, k as f32 / 7.0, shape) { for v in p { for b in v.to_bits().to_le_bytes() { h = (h ^ b as u64).wrapping_mul(1099511628211) } } }
                 }
@@ -1497,12 +1564,29 @@ mod built_tests {
         assert!((y[quadruped::SHOULDERS][2] - 2.0 - ROE.shoulder_z * 0.5).abs() < 0.01);
     }
 
+    /// A measured hare (WO30's figure lab, 58 cm) sits hunched, its rump
+    /// its highest part but the head, at its measured heights; at rest it
+    /// is lower. With no build the crouch is as it was (the hash above).
+    #[test]
+    fn a_measured_hare_sits_hunched() {
+        const HARE: QuadBuild = QuadBuild { shoulder_z: 1.95, hip_z: 2.35, half: 1.35, fore: [0.6, 0.75, 0.45], hind: [0.95, 1.15, 1.2], top_drop: 0.3, top_side: 0.32, neck: 2.2, neck_fwd: 2.4, neck_up: 0.9, head: 1.0, tail: 0.55, lie_z: 0.65 };
+        let shape = Shape { neck: 70, tail: 50, ears: 230, ..Shape::default() };
+        let flat = |_: f32, _: f32| 0.0;
+        let sit = |hint| pose_built(Plan::Quadruped, [0.0; 3], 0.0, 5.8, hint, 0.0, &shape, &HARE, &flat);
+        let j = sit(Hint::Stand);
+        // Tops, cm: each joint and the thickness fv-render draws there.
+        let (rump, withers, head) = ((j[quadruped::MID][2] + 0.72 * 1.3) * 10.0, (j[quadruped::SHOULDERS][2] + 0.62 * 1.3) * 10.0, (j[quadruped::HEAD][2] + 0.4) * 10.0);
+        assert!((22.0..28.0).contains(&rump) && (17.0..22.0).contains(&withers) && (26.0..33.0).contains(&head), "rump {rump}, withers {withers}, head {head}");
+        let r = sit(Hint::Rest);
+        assert!(r[quadruped::HEAD][2] < j[quadruped::HEAD][2] - 1.0 && r[quadruped::MID][2] < j[quadruped::MID][2]);
+    }
+
     #[test]
     fn a_build_that_cannot_be_posed_falls_back_to_the_stand_in() {
         let flat = |_: f32, _: f32| 2.0;
         assert!(ROE.is_valid() && ROE.scaled(0.4).is_valid());
         assert!(QuadBuild { tail: 0.0, top_drop: 0.0, ..ROE }.is_valid());
-        let bad = [QuadBuild { hip_z: f32::NAN, ..ROE }, QuadBuild { half: 0.0, ..ROE }, QuadBuild { fore: [1.45, -1.0, 1.7], ..ROE }, QuadBuild { tail: -0.1, ..ROE }, QuadBuild { neck_up: f32::INFINITY, ..ROE }, ROE.scaled(0.0)];
+        let bad = [QuadBuild { hip_z: f32::NAN, ..ROE }, QuadBuild { half: 0.0, ..ROE }, QuadBuild { fore: [1.45, -1.0, 1.7], ..ROE }, QuadBuild { tail: -0.1, ..ROE }, QuadBuild { neck_up: f32::INFINITY, ..ROE }, ROE.scaled(0.0), ROE.scaled(1e30), QuadBuild { neck: 1.1e4, ..ROE }];
         for b in &bad {
             assert!(!b.is_valid(), "{b:?}");
             for &hint in <Hint as crate::Code>::ALL {

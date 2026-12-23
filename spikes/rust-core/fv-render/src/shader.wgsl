@@ -1075,7 +1075,8 @@ fn fs_composite(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
     let p = vec2<i32>(floor(pos.xy)) / i32(g.scale);
     let c = textureLoad(native, p, 0);
     var rgb = tonemap(scene_at(p) + bloom(p));
-    // A dark outline where the world meets the backdrop (alpha 1 = solid).
+    // A dark outline where the world meets the backdrop (alpha 1 = solid;
+    // 0.5 = a figure drawn without a line, which takes none).
     let edge = c.a < 0.5 && max(max(coverage(p + vec2(1, 0)), coverage(p - vec2(1, 0))),
                                 max(coverage(p + vec2(0, 1)), coverage(p - vec2(0, 1)))) > 0.5;
     if edge { rgb = g.outline.rgb; }

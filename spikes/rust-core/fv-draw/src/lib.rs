@@ -296,9 +296,11 @@ impl Default for Shape {
     fn default() -> Self { Shape { legs: 100, neck: 100, tail: 100, ears: 100, antlers: 0, girth: 100, bushy_tail: false } }
 }
 
-/// Where a patch of another colour sits.
+/// Where a patch of another colour sits. [`Mark::Spots`] (four-legged
+/// bodies): spots over the back and flanks, as a fawn has.
+/// [`Mark::EarTips`]: the ends of the ears (a hare's black ones).
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
-pub enum Mark { Head, Face, Throat, Breast, Belly, Back, Rump, TailTip, Legs, Wings }
+pub enum Mark { Head, Face, Throat, Breast, Belly, Back, Rump, TailTip, Legs, Wings, Spots, EarTips }
 
 /// What a body is doing, for drawing it from a tiny state.
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Hash)]
@@ -336,6 +338,10 @@ pub enum Hint {
     /// A shove or swing toward the way it faces, once per `phase` cycle,
     /// with a short step in place: contact at mid-cycle (phase 128).
     Strike,
+    /// In the air with the wings folded to the body, between bursts of
+    /// flapping (small birds' bounding flight, [`standin::flap_bound`]).
+    /// (Animals other than birds: as [`Hint::Fly`].)
+    Bound,
 }
 
 /// How a grass or leaf cell looks as a plant.
@@ -473,7 +479,7 @@ macro_rules! codes {
 }
 
 codes!(Plan { Biped = 0, Quadruped = 1, Bird = 2, Fish = 3 });
-codes!(Hint { Stand = 0, Walk = 1, Run = 2, Graze = 3, Alert = 4, Rest = 5, Flee = 6, Fly = 7, Glide = 8, Hop = 9, Eat = 10, Sleep = 11, Swim = 12, Display = 13, Threat = 14, Strike = 15 });
+codes!(Hint { Stand = 0, Walk = 1, Run = 2, Graze = 3, Alert = 4, Rest = 5, Flee = 6, Fly = 7, Glide = 8, Hop = 9, Eat = 10, Sleep = 11, Swim = 12, Display = 13, Threat = 14, Strike = 15, Bound = 16 });
 codes!(Part { Skin = 0, Cloth = 1, Hair = 2, Fur = 3, Feather = 4, Scale = 5, Horn = 6 });
 codes!(Face { Top = 0, Bottom = 1, PlusX = 2, MinusX = 3, PlusY = 4, MinusY = 5 });
 // Growth by hand: `Fur` carries its coat, which the code leaves out
@@ -482,7 +488,7 @@ impl Code for Growth {
     const ALL: &'static [Self] = &[Growth::Moss, Growth::Lichen, Growth::Mould, Growth::Algae, Growth::Fur { coat: Growth::COAT }];
     fn code(self) -> u8 { match self { Growth::Moss => 0, Growth::Lichen => 1, Growth::Mould => 2, Growth::Algae => 3, Growth::Fur { .. } => 4 } }
 }
-codes!(Mark { Head = 0, Face = 1, Throat = 2, Breast = 3, Belly = 4, Back = 5, Rump = 6, TailTip = 7, Legs = 8, Wings = 9 });
+codes!(Mark { Head = 0, Face = 1, Throat = 2, Breast = 3, Belly = 4, Back = 5, Rump = 6, TailTip = 7, Legs = 8, Wings = 9, Spots = 10, EarTips = 11 });
 codes!(HeldShape { Lump = 0, Stick = 1, Body = 2 });
 
 #[cfg(test)]
@@ -506,9 +512,10 @@ mod code_tests {
     #[test]
     fn codes_already_given_keep_their_meaning() {
         let hints: Vec<u8> = Hint::ALL.iter().map(|h| h.code()).collect();
-        assert_eq!(hints, (0..16).collect::<Vec<u8>>());
+        assert_eq!(hints, (0..17).collect::<Vec<u8>>());
         assert_eq!(&Hint::ALL[..13], &[Hint::Stand, Hint::Walk, Hint::Run, Hint::Graze, Hint::Alert, Hint::Rest, Hint::Flee, Hint::Fly, Hint::Glide, Hint::Hop, Hint::Eat, Hint::Sleep, Hint::Swim]);
         assert_eq!([Hint::Display.code(), Hint::Threat.code(), Hint::Strike.code()], [13, 14, 15]);
+        assert_eq!((Hint::Bound.code(), Mark::Wings.code(), Mark::Spots.code(), Mark::EarTips.code()), (16, 9, 10, 11));
         assert_eq!([HeldShape::Lump.code(), HeldShape::Stick.code(), HeldShape::Body.code()], [0, 1, 2]);
     }
 }
