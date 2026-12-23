@@ -450,6 +450,8 @@ impl Rot {
     /// Starts tracking the cell at `at` from what it holds now. Returns
     /// whether it holds anything decomposers can live on.
     pub fn adopt(&mut self, sim: &Sim, at: [usize; 3]) -> bool {
+        // A far brick of a sparse world is a frozen record: nothing rots there.
+        if !book::resident(&sim.world, at) { return false }
         let c = *sim.world.get(at[0], at[1], at[2]);
         let vol = c.solid[VOLATILE].0;
         if vol <= 0 { return false }
@@ -636,6 +638,8 @@ impl Rot {
         let prev_end = self.ends[step.wrapping_sub(1) as u8 as usize];
         let now = prev_end + dt;
         self.ends[step as u8 as usize] = now;
+        // Whether the last step was on this clock (read before it's set).
+        let same_clock = self.last_clock == Some(clock);
         self.last_clock = Some(clock);
         if dt > 0 { self.last_dt = dt }
         let per = self.last_dt.max(1);
@@ -650,7 +654,6 @@ impl Rot {
         // Only on the fast clock, and not on the first step after the clock
         // changed (every patch catches up then, so owed time never crosses
         // from one clock's booking to the other's).
-        let same_clock = self.last_clock == Some(clock);
         let lazy = if (clock == Clock::Local || prm.lazy_on_slow_clock) && same_clock && !all { lazy_every(prm, dt) } else { 1 };
         let mut rates: Vec<(i64, Rates)> = Vec::with_capacity(4);
         // Patches above the soil stepped this step, with the time they
@@ -659,6 +662,10 @@ impl Rot {
         self.patches.retain(|&at, p| {
             let quiet = p.flags & 1 == 0 && !matches!(p.kind, Kind::Flesh | Kind::Food);
             if quiet && lazy > 1 && (step.wrapping_add(dither(key(at), 0, 50) as u64) % lazy) != 0 { return true }
+            // A brick a sparse world has put away is frozen, rot and all
+            // (like the coarse world): the time it spends away isn't owed,
+            // and it carries on from when it's back.
+            if !book::resident(w, at) { p.last = step as u8; return true }
             let owed = (now - ends[p.last as usize]).max(0);
             let rt = match rates.iter().find(|(d, _)| *d == owed) {
                 Some((_, r)) => *r,
@@ -742,6 +749,8 @@ impl Rot {
             let purge_rate = Rate::of(prm.k_purge, dt);
             if at[2] == 0 { continue }
             let below = [at[0], at[1], at[2] - 1];
+            // Soil in a brick put away is frozen: nothing to exchange with.
+            if !book::resident(w, below) { continue }
             let Some(soil) = self.patches.get(&below) else { continue };
             if soil.kind != Kind::Soil { continue }
             let soil_n = soil.nh4 as i64 + soil.no3 as i64;

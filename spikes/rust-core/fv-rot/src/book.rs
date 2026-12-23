@@ -195,6 +195,7 @@ fn shift_solid_heat(c: &mut Cell, e: i128) {
 /// carcass runs a degree or two cooler than the air whatever the step
 /// length. Booked to the climate.
 pub fn rewarm(w: &mut World, books: &mut Books, at: [usize; 3], faces: i64, dt: i64, t0: Temperature, latent: i128) {
+    if !resident(w, at) { return }
     let subs = &w.subs;
     let before = *w.get(at[0], at[1], at[2]);
     let cap = before.solid_capacity(subs).0 as i128; // nJ/K
@@ -224,6 +225,7 @@ pub fn rewarm(w: &mut World, books: &mut Books, at: [usize; 3], faces: i64, dt: 
 /// heat of evaporation, taken from the cell, booked to the climate. Returns whether it was
 /// booked (nothing changes if not).
 pub fn dry_off(w: &mut World, books: &mut Books, at: [usize; 3], dm: i64) -> Option<i128> {
+    if !resident(w, at) { return None }
     let subs = &w.subs;
     let before = *w.get(at[0], at[1], at[2]);
     if dm <= 0 || dm > before.water.0 { return None }
@@ -261,6 +263,7 @@ pub fn dry_off(w: &mut World, books: &mut Books, at: [usize; 3], dm: i64) -> Opt
 /// everything the engine models. On the fast clock it joins the cell's
 /// gas; on the slow clock, the air at large. Returns whether it was booked.
 pub fn volatilise(w: &mut World, books: &mut Books, at: [usize; 3], dn: i64, clock: Clock) -> bool {
+    if !resident(w, at) { return false }
     let subs = &w.subs;
     let before = *w.get(at[0], at[1], at[2]);
     if dn <= 0 || dn > before.solid[MINERAL].0 { return false }
@@ -313,6 +316,7 @@ pub fn keep_surface(before: &Cell, c: &mut Cell, subs: &[Substance]) {
 /// nothing, if the change is impossible (not enough organic or mineral
 /// matter, or not enough O₂ for a local step).
 pub fn edit(w: &mut World, books: &mut Books, at: [usize; 3], ch: Change, clock: Clock) -> Option<Booked> {
+    if !resident(w, at) { return None }
     let subs = &w.subs;
     let before = *w.get(at[0], at[1], at[2]);
     if ch.respired < 0 || ch.fermented < 0 { return None }
@@ -381,6 +385,7 @@ pub fn edit(w: &mut World, books: &mut Books, at: [usize; 3], ch: Change, clock:
 /// different heat capacity, so the energy that leaves over is placed in the
 /// solid (`Local`) or booked to the climate.
 pub fn convert(w: &mut World, books: &mut Books, at: [usize; 3], to: u8, clock: Clock) -> bool {
+    if !resident(w, at) { return false }
     let subs = &w.subs;
     let before = *w.get(at[0], at[1], at[2]);
     let t = temps_of(&before, subs, w.ambient);
@@ -407,6 +412,7 @@ pub fn convert(w: &mut World, books: &mut Books, at: [usize; 3], to: u8, clock: 
 /// command (`Books.commands`, `Books.commands_mass`), the way fv-core
 /// books matter a command places. Returns what was taken.
 pub fn take_matter(w: &mut World, books: &mut Books, at: [usize; 3], dm: i64) -> i64 {
+    if !resident(w, at) { return 0 }
     let subs = &w.subs;
     let before = *w.get(at[0], at[1], at[2]);
     let dm = dm.max(0).min(before.solid[VOLATILE].0);
@@ -438,6 +444,7 @@ pub fn take_matter(w: &mut World, books: &mut Books, at: [usize; 3], dm: i64) ->
 /// solid (`Local`) or given to the climate. Returns false, changing
 /// nothing, if either cell can't take it.
 pub fn move_mineral(w: &mut World, books: &mut Books, from: [usize; 3], to: [usize; 3], dm: i64, clock: Clock) -> bool {
+    if !resident(w, from) || !resident(w, to) { return false }
     if dm == 0 { return true }
     let (from, to, dm) = if dm < 0 { (to, from, -dm) } else { (from, to, dm) };
     let subs = &w.subs;
@@ -468,6 +475,7 @@ pub fn move_mineral(w: &mut World, books: &mut Books, from: [usize; 3], to: [usi
 /// moves as `move_mineral`'s does. Returns false, changing nothing, if
 /// either cell can't take it.
 pub fn move_organic(w: &mut World, from: [usize; 3], to: [usize; 3], dm: i64) -> bool {
+    if !resident(w, from) || !resident(w, to) { return false }
     if dm <= 0 { return true }
     let subs = &w.subs;
     let (a0, b0) = (*w.get(from[0], from[1], from[2]), *w.get(to[0], to[1], to[2]));
@@ -497,6 +505,7 @@ pub fn move_organic(w: &mut World, from: [usize; 3], to: [usize; 3], dm: i64) ->
 /// Returns false, changing nothing, if `to` can't hold it (more than a full
 /// cell of solid, or pores over-full) or the substances differ.
 pub fn settle(w: &mut World, books: &mut Books, from: [usize; 3], to: [usize; 3], num: i64, den: i64, clock: Clock) -> bool {
+    if !resident(w, from) || !resident(w, to) { return false }
     // The ground the fluid drains into is the cell under `to`, so `to` must
     // be the cell directly under `from`.
     debug_assert!(to[0] == from[0] && to[1] == from[1] && to[2] + 1 == from[2], "settle moves matter straight down");
@@ -531,7 +540,7 @@ pub fn settle(w: &mut World, books: &mut Books, from: [usize; 3], to: [usize; 3]
     if a.solid_mass().0 == 0 && a.water.0 > 0 && to[2] > 0 {
         let at = [to[0], to[1], to[2] - 1];
         let mut g = *w.get(at[0], at[1], at[2]);
-        if g.substance != NONE {
+        if g.substance != NONE && resident(w, at) {
             // Up to 65 % of its pores, the wettest the decomposers still
             // work at full rate (`kin::f_wet`, Linn & Doran 1984): the
             // ground soaks it up without being waterlogged.
@@ -598,3 +607,8 @@ pub fn settle(w: &mut World, books: &mut Books, from: [usize; 3], to: [usize; 3]
     }
     true
 }
+
+/// Whether the cell at `at` is in a resident brick. A sparse (levels)
+/// world keeps far bricks as a frozen record that can't be written: rot
+/// leaves those alone, as the engine does.
+pub fn resident(w: &World, at: [usize; 3]) -> bool { w.try_idx(at[0], at[1], at[2]).is_some() }
