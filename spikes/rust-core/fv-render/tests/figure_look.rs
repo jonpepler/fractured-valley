@@ -178,6 +178,34 @@ fn spots_show_as_spots() {
     }
 }
 
+/// How many separate pieces of at least one art pixel (4 × 4 of the
+/// picture's) `on` is in, on a picture `w` wide.
+fn pieces(on: &[bool], w: usize) -> usize { patches(on, w).into_iter().filter(|&n| n >= 16).count() }
+
+/// The size in pixels of each separate piece of `on`.
+fn patches(on: &[bool], w: usize) -> Vec<usize> {
+    let h = on.len() / w;
+    let mut seen = vec![false; w * h];
+    let mut pieces = Vec::new();
+    for start in 0..w * h {
+        if !on[start] || seen[start] { continue }
+        let (mut todo, mut size) = (vec![start], 0);
+        seen[start] = true;
+        while let Some(i) = todo.pop() {
+            size += 1;
+            let (x, y) = ((i % w) as i32, (i / w) as i32);
+            for dy in -1..=1 { for dx in -1..=1 {
+                let (p, q) = (x + dx, y + dy);
+                if p < 0 || q < 0 || p >= w as i32 || q >= h as i32 { continue }
+                let j = q as usize * w + p as usize;
+                if on[j] && !seen[j] { seen[j] = true; todo.push(j) }
+            } }
+        }
+        pieces.push(size);
+    }
+    pieces
+}
+
 /// A small animal's trunk (a leveret's) is one piece in the default look,
 /// wherever it stands against the art pixels.
 #[test]
@@ -191,28 +219,8 @@ fn a_small_animal_holds_together() {
         r.set_figure_radii(2, Some((0..19).map(|i| if i < 2 { (0.2, 0.2) } else { (1e-3, 1e-3) }).collect()));
         let (bare, px) = (draw(&mut r, &v, Vec::new()), draw(&mut r, &v, vec![small]));
         // Lit pixels that changed for the brighter or redder: the body, not its shadow.
-        let (w, h) = (240usize, 160usize);
         let on: Vec<bool> = px.chunks(4).zip(bare.chunks(4)).map(|(a, b)| a[0] as i32 - a[1] as i32 > b[0] as i32 - b[1] as i32 + 12).collect();
-        // Its pieces of at least one art pixel (4 × 4 of the picture's).
-        let mut seen = vec![false; w * h];
-        let mut pieces = 0;
-        for start in 0..w * h {
-            if !on[start] || seen[start] { continue }
-            let (mut todo, mut size) = (vec![start], 0);
-            seen[start] = true;
-            while let Some(i) = todo.pop() {
-                size += 1;
-                let (x, y) = ((i % w) as i32, (i / w) as i32);
-                for dy in -1..=1 { for dx in -1..=1 {
-                    let (p, q) = (x + dx, y + dy);
-                    if p < 0 || q < 0 || p >= w as i32 || q >= h as i32 { continue }
-                    let j = q as usize * w + p as usize;
-                    if on[j] && !seen[j] { seen[j] = true; todo.push(j) }
-                } }
-            }
-            if size >= 16 { pieces += 1 }
-        }
-        assert_eq!(pieces, 1, "at {at:?}");
+        assert_eq!(pieces(&on, 240), 1, "at {at:?}");
     }
 }
 
@@ -244,4 +252,83 @@ fn a_small_bird_in_flight_keeps_its_head_and_has_no_line() {
     }
     assert!(headless <= 2, "no head in {headless} of 60 frames");
     assert_eq!(lined, 0);
+}
+
+/// A perched great tit is the same few art pixels wherever it stands: side
+/// on, a cap two wide; facing us, cap, throat and stripe down the middle
+/// between white cheeks and a yellow breast. (An art pixel is 16 of these.)
+#[test]
+fn a_perched_songbird_looks_the_same_wherever_it_stands() {
+    let (mut r, v, _) = renderer();
+    let black = [16u8, 16, 20];
+    let bird = |at: [f32; 3], facing: [f32; 2]| {
+        let mut colours = Figure::default().colours;
+        colours[fv_draw::Part::Feather as usize] = [120, 140, 60];
+        let marks = vec![(Mark::Head, black), (Mark::Throat, black), (Mark::Face, [244, 244, 240]), (Mark::Breast, [230, 208, 40]), (Mark::Wings, [108, 124, 146])];
+        // (Phase 0: looking straight ahead.)
+        vec![Figure { id: 5, plan: Plan::Bird, at, joints: Vec::new(), hint: Hint::Stand, phase: 0, size: 1.4, colours, facing, marks, ..Figure::default() }]
+    };
+    let bare = draw(&mut r, &v, Vec::new());
+    for k in 0..40 {
+        // Up in the open, its shadow well below it.
+        let at = [10.0 + k as f32 * 0.071, 14.0 - k as f32 * 0.053, 10.0 + k as f32 * 0.037];
+        for (facing, caps, cheeks, breast) in [([0.707, -0.707], 2, 1, 1), ([0.707, 0.707], 3, 2, 2)] {
+            let px = draw(&mut r, &v, bird(at, facing));
+            let count = |is: &dyn Fn(&[u8]) -> bool| px.chunks(4).zip(bare.chunks(4)).filter(|(a, b)| a != b && is(a)).count();
+            let got = (count(&|c| c[0] < 40 && c[1] < 40 && c[2] < 40), count(&|c| c[2] > 150), count(&|c| c[0] > 140 && c[2] < 100));
+            assert_eq!(got, (caps * 16, cheeks * 16, breast * 16), "at {at:?} facing {facing:?}");
+        }
+    }
+}
+
+/// A deer's legs, thinner than an art pixel, don't come and go with where
+/// it stands.
+#[test]
+fn thin_legs_show_wherever_it_stands() {
+    let (mut r, v, _) = renderer();
+    let bare = draw(&mut r, &v, Vec::new());
+    // A roe's measured radii (spikes/wildlife `draw::radii`).
+    let mut radii = vec![(1.2, 1.4), (1.4, 1.35), (0.75, 0.45), (0.42, 0.48), (0.5, 0.26), (0.18, 0.12), (0.12, 0.08)];
+    for _ in 0..2 { radii.extend([(0.5, 0.28), (0.24, 0.15), (0.13, 0.12)]) }
+    for _ in 0..2 { radii.extend([(0.72, 0.36), (0.3, 0.16), (0.14, 0.12)]) }
+    r.set_figure_radii(2, Some(radii));
+    let loose: Vec<usize> = (0..40).map(|k| {
+        let at = [10.0 + k as f32 * 0.071, 14.0 - k as f32 * 0.053, 7.0];
+        let f = Figure { marks: Vec::new(), ..standin::quadruped(2, at, -0.785, 0.0, Hint::Stand, [[240; 3]; 7]) };
+        let px = draw(&mut r, &v, vec![f]);
+        // Lighter than the ground (its shadow is darker), from 4 cells above
+        // its feet down. That top row joined up: every leg hangs from it.
+        let top = (80.0 + 2.0 * (at[0] + at[1] - 2.0 * at[2] - 12.0) - 16.0) as usize;
+        let on: Vec<bool> = px.chunks(4).zip(bare.chunks(4)).enumerate().map(|(i, (a, b))| i / 240 == top || i / 240 > top && a[0] > b[0].saturating_add(20)).collect();
+        pieces(&on, 240) - 1
+    }).collect();
+    assert_eq!(loose, vec![0; 40], "a foot or a shin on its own");
+}
+
+/// A fox's black feet show as feet: through a stride and from every side
+/// they never run together into one black block under it.
+#[test]
+fn a_foxs_black_legs_stay_apart() {
+    let (mut r, v, _) = renderer();
+    let bare = draw(&mut r, &v, Vec::new());
+    // The fox's measured build and radii (spikes/wildlife `draw`).
+    let build = standin::QuadBuild { shoulder_z: 2.8, hip_z: 2.8, half: 1.3, fore: [0.95, 1.0, 0.72], hind: [1.05, 1.1, 0.78], top_drop: 0.35, top_side: 0.34, neck: 5.5, neck_fwd: 2.8, neck_up: 0.85, head: 1.3, tail: 3.9, lie_z: 0.8 };
+    let mut radii = vec![(0.8, 0.9), (0.9, 0.88), (0.55, 0.38), (0.36, 0.42), (0.42, 0.16), (0.38, 0.56), (0.56, 0.26)];
+    for _ in 0..2 { radii.extend([(0.3, 0.17), (0.13, 0.1), (0.1, 0.09)]) }
+    for _ in 0..2 { radii.extend([(0.45, 0.22), (0.16, 0.11), (0.1, 0.09)]) }
+    r.set_figure_radii(2, Some(radii));
+    let shape = fv_draw::Shape { tail: 190, ears: 190, bushy_tail: true, ..Default::default() };
+    let mut most = 0;
+    for k in 0..16 { for p in 0..10 {
+        let (a, phase, at) = (k as f32 * std::f32::consts::TAU / 16.0, p as f32 / 10.0, [12.0 + 0.07 * p as f32, 12.0, 8.0]);
+        let mut colours = Figure::default().colours;
+        colours[fv_draw::Part::Fur as usize] = [200, 98, 30];
+        colours[fv_draw::Part::Horn as usize] = [34, 28, 26];
+        let joints = standin::pose_built(Plan::Quadruped, at, a, 7.0, Hint::Walk, phase, &shape, &build, &|_, _| at[2]);
+        let f = Figure { id: 2, plan: Plan::Quadruped, at, joints, hint: Hint::Walk, size: 7.0, colours, facing: [a.cos(), a.sin()], marks: vec![(Mark::Legs, [28, 24, 22])], shape, ..Figure::default() };
+        let px = draw(&mut r, &v, vec![f]);
+        let black: Vec<bool> = px.chunks(4).zip(bare.chunks(4)).map(|(a, b)| a != b && a[..3].iter().all(|&c| c < 40)).collect();
+        most = most.max(patches(&black, 240).into_iter().max().unwrap_or(0) / 16);
+    } }
+    assert!(most <= 5, "a black block of {most} art pixels");
 }

@@ -319,8 +319,8 @@ const FAR: f32 = 1.0e8;
 
 /// The light around a figure (W/m² per band): the mean light of the
 /// surfaces at the top of the columns within a couple of cells of where it
-/// stands (floats, for a swimmer), or far below a bird in flight, if there
-/// are any; else the scene's mean. Each surface's light is taken smoothed
+/// stands (floats, for a swimmer), or however far below a bird in flight (in
+/// every look, `Current` too), if there are any; else the scene's mean. Each surface's light is taken smoothed
 /// (`surface`, by cell index, as the cells are drawn), else the cell's own.
 fn light_near(view: &View, surface: &[(usize, [f32; 3])], f: &Figure, joints: &[[f32; 3]], mean: [f32; 3]) -> [f32; 3] {
     let (nx, ny, nz) = (view.nx as i32, view.ny as i32, view.nz as i32);
@@ -529,6 +529,10 @@ fn trunk(plan: Plan, i: usize) -> bool {
 /// radius, cells): about one art pixel deep.
 const MIN_TRUNK: f32 = 0.42;
 
+/// The same for a four-legged animal's legs.
+const MIN_LEG: f32 = 0.36;
+/// How dark the fur is on the farther legs of an animal in dark stockings.
+const FAR_LEG: f32 = 0.5;
 /// The same for a hare's ears.
 const MIN_EAR: f32 = 0.36;
 /// The same for a small bird's head: enough to always fill one art pixel.
@@ -539,9 +543,72 @@ const MIN_WING: f32 = 0.34;
 /// pixel: every songbird. (A crow is 4.7 cells long.)
 const SMALL_BIRD: f32 = 4.0;
 
+/// The radius of each dot of a [`perched`] bird, as a share of an art pixel's
+/// width: covers its own art pixel's middle and no other's.
+const PERCHED_DOT: f32 = 0.25;
+
+/// Whether a bird's wings are held out from its body (taking off, landing).
+fn wings_open(joints: &[[f32; 3]], fl: [f32; 2], size: f32) -> bool {
+    use fv_draw::bird::{BODY, L_WING, R_WING};
+    [L_WING[2], R_WING[2]].iter().any(|&t| {
+        let d: [f32; 3] = std::array::from_fn(|k| joints[t][k] - joints[BODY][k]);
+        (d[1] * fl[0] - d[0] * fl[1]).abs() > 0.25 * size || d[2] > 0.3 * size
+    })
+}
+
+/// A songbird on its feet as a sprite of some three by three art pixels,
+/// a ball to each: upright, cap over cheek over breast, the wing and a
+/// short tail behind, a dark stripe down the front where there is a dark
+/// throat. The dots stand round the bird as its parts do, so the nearest
+/// shows from each side; which column each takes is rounded, and the whole
+/// is set on the art pixels' grid, so it looks the same wherever it stands.
+fn perched(joints: &[[f32; 3]], fl: [f32; 2], size: f32, art: f32, mark: &dyn Fn(Mark) -> Option<[f32; 3]>, feather: [f32; 3]) -> Vec<([f32; 3], [f32; 3])> {
+    use fv_draw::bird::{BEAK, BODY, HEAD, L_LEG, R_LEG};
+    let (body, head) = (joints[BODY], joints[HEAD]);
+    let foot = joints[L_LEG[1]][2].min(joints[R_LEG[1]][2]);
+    let cap = mark(Mark::Head).unwrap_or(feather);
+    let cheek = mark(Mark::Face).unwrap_or(cap);
+    let breast = mark(Mark::Breast).or(mark(Mark::Belly)).unwrap_or(feather);
+    let back = mark(Mark::Back).unwrap_or(feather);
+    let wing = mark(Mark::Wings).unwrap_or(back);
+    let stripe = mark(Mark::Throat);
+    // Where the head looks (it turns by itself).
+    let d = [joints[BEAK][0] - head[0], joints[BEAK][1] - head[1]];
+    let l = (d[0] * d[0] + d[1] * d[1]).sqrt();
+    let look = if l > 1e-3 { [d[0] / l, d[1] / l] } else { fl };
+    // Each part: which way it's measured, how far forward and left (halves
+    // of an art pixel, cells), which row up from the feet, its colour.
+    let mut parts: Vec<([f32; 2], f32, f32, f32, [f32; 3])> = Vec::new();
+    if head[2] - body[2] < 0.05 * size {
+        // Pecking: the back level, the head down in front.
+        parts.extend([(fl, 0.0, 0.0, 1.0, back), (fl, 0.6, 0.0, 1.0, back), (fl, 1.4, 0.0, 0.0, cap), (fl, 0.6, 0.0, 0.0, breast)]);
+    } else {
+        parts.extend([(look, 0.6, 0.0, 2.0, cap), (look, 0.1, 0.0, 2.0, cap), (look, 0.45, 0.6, 1.0, cheek), (look, 0.45, -0.6, 1.0, cheek), (fl, 0.0, 0.0, 1.0, back), (fl, -0.3, 0.6, 1.0, back), (fl, -0.3, -0.6, 1.0, back)]);
+        parts.extend([(fl, 0.5, 0.6, 0.0, breast), (fl, 0.5, -0.6, 0.0, breast), (fl, 0.45, 0.0, 0.0, stripe.unwrap_or(breast))]);
+        if let Some(c) = stripe { parts.push((look, 0.7, 0.0, 1.0, c)) }
+    }
+    parts.extend([(fl, -0.05, 0.6, 0.0, wing), (fl, -0.05, -0.6, 0.0, wing), (fl, -0.1, 0.0, 0.0, back), (fl, -0.7, 0.0, 0.0, wing)]);
+    // On the screen: (2(x - y), x + y - 2z), the art pixels' middles half an
+    // art pixel past the camera's origin, itself 2 px off (figures.wgsl).
+    let grid = |v: f32| ((v + 2.0) / art - 0.5).round() * art + 0.5 * art - 2.0;
+    let sx = grid(2.0 * (body[0] - body[1]));
+    let sy = grid(body[0] + body[1] - 2.0 * foot - 0.5 * art);
+    parts.into_iter().map(|(dir, f, l, row, c)| {
+        let half = 0.5 * art;
+        let (dx, dy) = ((dir[0] * f - dir[1] * l) * half, (dir[1] * f + dir[0] * l) * half);
+        let (x, y, z) = (body[0] + dx, body[1] + dy, foot + (row + 0.5) * half);
+        let (wx, wy) = (sx + (2.0 * (dx - dy) / art).round() * art, sy - row * art);
+        // Moved across the view onto its art pixel.
+        let ex = (wx - 2.0 * (x - y)) * 0.25;
+        ([x + ex, y - ex, z - (wy - (x + y - 2.0 * z)) * 0.5], c)
+    }).collect()
+}
+
 /// Whether a head this thick (radius, cells) shows its eyes: in the
 /// art-pixel looks an eye would darken the whole of a smaller one.
 fn eyed(look: FigureLook, r: f32) -> bool { look == FigureLook::Current || r >= 0.25 }
+
+fn luma(c: [f32; 3]) -> f32 { 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2] }
 
 /// Native pixels across a figure of this size (a cell spans 2√2 px).
 const PX_PER_CELL: f32 = 2.83;
@@ -652,9 +719,19 @@ pub(crate) fn bones(view: &View, figures: &[Figure], grade: &super::Grade, surfa
                 patch_dir: [dir[0], dir[1], dir[2], 0.0],
             });
         };
-        let hunched = quad && crouch > 0.5 && matches!(f.hint, Hint::Stand | Hint::Graze | Hint::Rest | Hint::Alert | Hint::Eat);
+        // (The same threshold as fv-draw's pose: from crouch 0.5 a hare is posed so.)
+        let gathered = quad && crouch >= 0.5 && matches!(f.hint, Hint::Walk | Hint::Hop | Hint::Run | Hint::Flee);
+        let hunched = quad && crouch >= 0.5 && matches!(f.hint, Hint::Stand | Hint::Graze | Hint::Rest | Hint::Alert | Hint::Eat);
         let bones = f.plan.bones();
         let small_bird = look != FigureLook::Current && f.plan == Plan::Bird && size < SMALL_BIRD;
+        // A songbird on its feet, drawn some four art pixels long: too few to
+        // leave to where a round body happens to fall on them.
+        let across = size * PX_PER_CELL / art;
+        if small_bird && !flying && !matches!(f.hint, Hint::Sleep | Hint::Swim) && (3.5..=4.5).contains(&across) && joints.len() == fv_draw::bird::COUNT && !wings_open(joints, fl, size) {
+            let mark = |m: Mark| f.marks.iter().find(|x| x.0 == m).map(|x| tone(x.1));
+            for (at, c) in perched(joints, fl, size, art, &mark, colour(Part::Feather)) { push(&mut out, at, at, PERCHED_DOT * art, PERCHED_DOT * art, c, c, 0, [0.0; 4], [0.0; 3]) }
+            continue;
+        }
         // A small bird's head held all but clear of its body, so an art pixel of
         // it always shows (tucked in asleep, it stays where it is).
         let raised: Vec<[f32; 3]>;
@@ -670,6 +747,20 @@ pub(crate) fn bones(view: &View, figures: &[Figure], grade: &super::Grade, surfa
             raised = v;
             &raised
         } else { joints };
+        // Whether bone `i` is of the farther leg of a pair with dark stockings
+        // (a fox's): in the art-pixel looks these fill the gaps between the
+        // near ones, four black legs in a block, so they take dark fur
+        // instead. Not seen from the front or back, where neither is farther.
+        let stockings = look != FigureLook::Current && quad && f.marks.iter().any(|m| m.0 == Mark::Legs && luma(tone(m.1)) < 0.3 * luma(colour(Part::Fur)));
+        let far_leg = |i: usize| {
+            if !stockings || !(7..=18).contains(&i) { return false }
+            let own = (i - 7) / 3;
+            let hip = |leg: usize| joints[bones[7 + 3 * leg].0];
+            let (p, q) = (hip(own), hip(own ^ 1));
+            let d: [f32; 3] = std::array::from_fn(|k| q[k] - p[k]);
+            let apart = d.iter().map(|v| v * v).sum::<f32>().sqrt();
+            d[0] + d[1] + d[2] > 0.5 * apart
+        };
         let mut radii: Vec<(f32, f32)> = Vec::with_capacity(bones.len());
         for (i, &(a, b, ra, rb, part)) in bones.iter().enumerate() {
             let mut flags = 0;
@@ -695,8 +786,9 @@ pub(crate) fn bones(view: &View, figures: &[Figure], grade: &super::Grade, surfa
             if let Some(&(a, b)) = own.and_then(|r| r.get(i)) {
                 // (Measured stretched out: a hare sitting hunched bunches the
                 // same body into some 60 % of the length, so its trunk and
-                // haunches are about 1 / √0.6 as thick.)
-                let full = if hunched && matches!(i, 0 | 1 | 13 | 16) { 1.3 } else { 1.0 };
+                // haunches are about 1 / √0.6 as thick; on the move it gathers
+                // to some 70 %.)
+                let full = if !matches!(i, 0 | 1 | 13 | 16) { 1.0 } else if hunched { 1.3 } else if gathered { 1.2 } else { 1.0 };
                 ra = a * k * full;
                 rb = b * k * full;
             }
@@ -706,6 +798,10 @@ pub(crate) fn bones(view: &View, figures: &[Figure], grade: &super::Grade, surfa
             // A small animal's trunk no thinner than an art pixel shows, or
             // it falls between them and the head and rump come apart.
             if look != FigureLook::Current && quad && i <= 1 { ra = ra.max(MIN_TRUNK); rb = rb.max(MIN_TRUNK) }
+            // Its legs likewise, once it is big enough to have room for them:
+            // thinner, they came and went with where it stood, and left the
+            // trunk hanging in the air.
+            if look != FigureLook::Current && quad && size > 3.5 && (7..=18).contains(&i) { ra = ra.max(MIN_LEG); rb = rb.max(MIN_LEG) }
             // Likewise a small bird's head, wings and tail; its beak, and its
             // legs tucked up in flight, would only be specks.
             if small_bird {
@@ -727,8 +823,10 @@ pub(crate) fn bones(view: &View, figures: &[Figure], grade: &super::Grade, surfa
             }
             // A scut shows white: the belly's pale colour, unless the
             // figure marks its tail itself.
+            let far = far_leg(i);
             let c = match f.marks.iter().find(|m| m.0 == Mark::Belly) {
                 Some(&(_, pale)) if scut && (i == 5 || i == 6) && !f.marks.iter().any(|m| m.0 == Mark::TailTip) => tone(pale),
+                _ if far => colour(Part::Fur).map(|v| v * FAR_LEG),
                 _ => colour(part),
             };
             push(&mut out, joints[a], joints[b], ra, rb, c, alt, flags, [0.0; 4], [0.0; 3]);
@@ -881,10 +979,12 @@ pub(crate) fn bones(view: &View, figures: &[Figure], grade: &super::Grade, surfa
             if no_belly && mark == Mark::Belly { continue }
             // A small bird's head is one art pixel: all the head's colour,
             // to its front, with no room for a face or throat of another.
-            if small_bird && matches!(mark, Mark::Face | Mark::Throat) { continue }
+            if small_bird && (matches!(mark, Mark::Face | Mark::Throat) || flying && mark == Mark::Legs) { continue }
             let whole = small_bird && mark == Mark::Head;
             let c = tone(rgb);
             for &(i, lo, hi, toward, thr) in mark_patches(f.plan, mark) {
+                if mark == Mark::Legs && stockings && (far_leg(i) || matches!(i, 7 | 10 | 13 | 16)) { continue }
+                let lo = if mark == Mark::Legs && stockings && matches!(i, 14 | 17) { 0.5 } else { lo };
                 let Some(&(a, b, _, _, _)) = bones.get(i) else { continue };
                 let (ra, rb) = radii[i];
                 let (lo, hi) = if whole { (0.0, 1.0) } else { (lo, hi) };

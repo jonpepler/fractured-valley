@@ -249,8 +249,8 @@ fn fs_bone(v: VOut) -> FOut {
         // times the light around the figure (brightness only, keeping the
         // body's hue), and the back, the more so toward its outer edge
         // (turned away from the camera, which looks along -(1, 1, 1)), takes
-        // the low sky's colour on the body's own, in quarter steps like the
-        // flat tones: fur catching a sunset, not a halo. All the
+        // the low sky's light on the body's own colour, in quarter steps like
+        // the flat tones: fur catching a sunset, not a halo. All the
         // no-outline looks (B2, B3, B3+).
         let low = v.light.w;
         if (flags & LOOK_NOLINE) != 0u && n.z > 0.4 && low > 0.0 {
@@ -260,7 +260,12 @@ fn fs_bone(v: VOut) -> FOut {
             let edge = 1.0 - smoothstep(0.15, 0.45, dot(n, vec3<f32>(0.57735)));
             let up = max(edge, 0.6 * smoothstep(0.4, 0.9, n.z));
             let glow = round(RIM_GLOW * low * up * 4.0) / 4.0;
-            col = col + albedo * g.look.sky_low.rgb * glow;
+            // As bright as the low sky, but only a little of its colour, and a
+            // little more at the outer edge: the back faces the whole sky,
+            // orange low down and blue above, and grey fur stays grey.
+            let low_sky = g.look.sky_low.rgb;
+            let sky = mix(vec3<f32>(dot(low_sky, LUMA)), low_sky, 0.1 + 0.3 * edge);
+            col = col + albedo * sky * glow;
         }
     }
     if (flags & EYES) != 0u {

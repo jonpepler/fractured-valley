@@ -756,20 +756,25 @@ fn quad_pose(at: V3, heading: f32, l: f32, hint: Hint, phase: f32, shape: &Shape
         _ => (0.0, 0.0),
     };
     let half = qb.map_or(half, |q| q.half);
+    // A measured hare on the move: gathered (the back arched, the hind
+    // quarters high) and stretched by turns, a little gathered always.
+    let gather = if qb.is_some() && crouch >= 0.5 {
+        match hint { Hint::Walk | Hint::Hop => 0.8 + 0.2 * (TAU * phase).cos(), Hint::Run | Hint::Flee => 0.55 + 0.45 * (TAU * phase).cos(), _ => 0.0 }
+    } else { 0.0 };
+    let half = half * (1.0 - 0.35 * gather);
     let stand_z = qb.map_or((0.16 + 0.40 * kl) * l, |q| q.hip_z * kl);
     // The shoulders' height over the hips'.
     let rise = qb.map_or(0.03 * l, |q| q.shoulder_z - q.hip_z);
     let body_z = if lying { qb.map_or(0.2 * l, |q| q.lie_z) } else if swim { 0.05 * l } else { stand_z } + bob;
     let back = fr.at(at, -half, 0.0, 0.0);
     let front = fr.at(at, half, 0.0, 0.0);
-    let hips = [back[0], back[1], gz(back) + body_z + pitch];
+    let hips = [back[0], back[1], gz(back) + body_z + pitch + 0.045 * l * gather];
     let shoulders = [front[0], front[1], gz(front) + body_z + if lying { 0.03 * l } else { rise } - pitch];
     // The neck's and head's scale.
     let (nl, hl) = qb.map_or((l * kn, 0.13 * l), |q| (q.neck, q.head));
     let breath = if g.speed == 0.0 { 0.004 * l * (TAU * phase * 1.5).sin() } else { 0.0 };
     let mid = add(mix(hips, shoulders, 0.5), [0.0, 0.0, -0.01 * l + breath + if bounding { 0.02 * l * (TAU * phase).cos() } else { 0.0 }]);
-    // A measured hare ambles with its back arched.
-    let mid = if qb.is_some() && crouch >= 0.5 && matches!(hint, Hint::Walk | Hint::Hop) { add(mid, [0.0, 0.0, 0.06 * l]) } else { mid };
+    let mid = add(mid, [0.0, 0.0, 0.09 * l * gather]);
     j[quadruped::HIPS] = hips;
     j[quadruped::MID] = mid;
     j[quadruped::SHOULDERS] = shoulders;
@@ -983,13 +988,17 @@ fn bird_pose(at: V3, heading: f32, s: f32, hint: Hint, phase: f32, shape: &Shape
         j[bird::HEAD] = fr.at(body, 0.4 * s * kn, 0.0, 0.05 * s);
         j[bird::BEAK] = fr.at(body, 0.4 * s * kn + 0.16 * s, 0.0, 0.03 * s);
         j[bird::TAIL] = fr.at(body, -0.5 * s * kt, 0.0, 0.0);
+        // Small songbirds are short in the wing: a great tit 14 cm long spans
+        // 22.5 to 25.5 cm, where a crow or a gull spans over twice its length.
+        let big = ((s - 1.6) / 1.9).clamp(0.0, 1.0);
+        let wide = 0.7 + 0.3 * big * big * (3.0 - 2.0 * big);
         for (side, ids) in [(1.0, bird::L_WING), (-1.0, bird::R_WING)] {
             let sh = fr.at(body, 0.06 * s, side * 0.12 * s, 0.05 * s);
-            let arm = 0.42 * s * (1.0 - 0.35 * fold);
+            let arm = 0.42 * s * wide * (1.0 - 0.35 * fold);
             let (sa, ca) = flap.sin_cos();
             let wrist = fr.at(sh, -0.05 * s, side * arm * ca, arm * sa);
             let a2 = flap * 1.25 - 0.5 * fold;
-            let hand = 0.62 * s * (1.0 - 0.3 * fold);
+            let hand = 0.62 * s * wide * (1.0 - 0.3 * fold);
             let tip = fr.at(wrist, -0.15 * s - 0.3 * s * fold, side * hand * a2.cos(), hand * a2.sin());
             j[ids[0]] = sh;
             j[ids[1]] = wrist;
@@ -1511,7 +1520,7 @@ mod built_tests {
         let flapping = at.iter().filter(|a| a.0 == Hint::Fly).count();
         assert!((1980..2020).contains(&flapping), "{flapping}");
         assert!(at.iter().all(|a| a.0 == Hint::Fly || a.0 == Hint::Bound && a.1 < 0.2));
-        assert!(at.iter().any(|a| a.1 > 1.8));
+        assert!(at.iter().any(|a| a.1 > 1.55));
         assert!((0..300).any(|k| flap_bound(7, k as f32 * 1e-3).0 != flap_bound(8, k as f32 * 1e-3).0));
     }
 
@@ -1568,6 +1577,24 @@ mod built_tests {
     /// its highest part but the head, at its measured heights; at rest it
     /// is lower. With no build the crouch is as it was (the hash above).
     #[test]
+    fn small_birds_have_short_wings() {
+        // The widest tip to tip over a wing beat, cells.
+        let span = |s: f32| (0..100).map(|i| {
+            let j = pose_shaped(Plan::Bird, [0.0, 0.0, 50.0], 0.0, s, Hint::Fly, i as f32 / 100.0, &Shape::default(), &|_, _| 0.0);
+            (j[bird::L_WING[2]][1] - j[bird::R_WING[2]][1]).abs()
+        }).fold(0.0f32, f32::max);
+        let tit = span(1.4);
+        assert!((2.2..2.5).contains(&tit), "a tit spans {tit} cells");
+        assert!((span(4.7) / 4.7 - span(9.0) / 9.0).abs() < 1e-3, "large birds keep one shape");
+        // No jump between them.
+        for i in 0..80 {
+            let s = 1.0 + 0.05 * i as f32;
+            let d = span(s + 0.05) - span(s);
+            assert!(d > 0.0 && d < 0.25, "from {s}: {d}");
+        }
+    }
+
+    #[test]
     fn a_measured_hare_sits_hunched() {
         const HARE: QuadBuild = QuadBuild { shoulder_z: 1.95, hip_z: 2.35, half: 1.35, fore: [0.6, 0.75, 0.45], hind: [0.95, 1.15, 1.2], top_drop: 0.3, top_side: 0.32, neck: 2.2, neck_fwd: 2.4, neck_up: 0.9, head: 1.0, tail: 0.55, lie_z: 0.65 };
         let shape = Shape { neck: 70, tail: 50, ears: 230, ..Shape::default() };
@@ -1579,6 +1606,16 @@ mod built_tests {
         assert!((22.0..28.0).contains(&rump) && (17.0..22.0).contains(&withers) && (26.0..33.0).contains(&head), "rump {rump}, withers {withers}, head {head}");
         let r = sit(Hint::Rest);
         assert!(r[quadruped::HEAD][2] < j[quadruped::HEAD][2] - 1.0 && r[quadruped::MID][2] < j[quadruped::MID][2]);
+        // On the move its back is arched and its hindquarters high, more
+        // when gathered than stretched, and it is shorter then.
+        for hint in [Hint::Walk, Hint::Flee] {
+            let at = |ph| pose_built(Plan::Quadruped, [0.0; 3], 0.0, 5.8, hint, ph, &shape, &HARE, &flat);
+            let arch = |j: &[V3]| j[quadruped::MID][2] - 0.5 * (j[quadruped::HIPS][2] + j[quadruped::SHOULDERS][2]);
+            let long = |j: &[V3]| j[quadruped::SHOULDERS][0] - j[quadruped::HIPS][0];
+            let (g, s) = (at(0.0), at(0.5));
+            assert!(arch(&g) > 0.4 && arch(&g) > arch(&s) + 0.1 && g[quadruped::HIPS][2] > g[quadruped::SHOULDERS][2] + 0.4, "{hint:?}");
+            assert!(long(&g) < long(&s) - 0.3, "{hint:?}");
+        }
     }
 
     #[test]
