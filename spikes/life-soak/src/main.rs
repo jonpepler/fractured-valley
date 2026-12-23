@@ -3,6 +3,7 @@
 //!
 //!   fv-life-soak soak FROM MINUTES OUTDIR   Random runs from seed FROM (or OUTDIR/checkpoint).
 //!   fv-life-soak run FILE                   Play one scenario file.
+//!                                           (LIFE_STATS=1: each day's sleepless animals, by id.)
 //!   fv-life-soak gen SEED                   Print the scenario a seed makes.
 //!   fv-life-soak shrink FILE                Cut a failing scenario down.
 //!   fv-life-soak people FROM MINUTES OUTDIR Villagers and their minds (see villagers.rs).
@@ -169,7 +170,11 @@ impl Sleep {
         let mut by = [(0usize, 0usize); ALL.len()];
         for a in &s.animals { if let Some(&(sp, slept)) = self.adults.get(&a.id) { by[sp as usize].0 += 1; by[sp as usize].1 += !slept as usize } }
         let day = (s.tick - start) / DAY;
-        if std::env::var_os("LIFE_STATS").is_some() { eprintln!("day {day}: adults, sleepless: {by:?}") }
+        if std::env::var_os("LIFE_STATS").is_some() {
+            let ids = |k: usize| s.animals.iter().filter(|a| matches!(self.adults.get(&a.id), Some(&(sp, false)) if sp as usize == k)).map(|a| a.id.to_string()).collect::<Vec<_>>().join(" ");
+            let each: Vec<String> = by.iter().enumerate().filter(|(_, (n, _))| *n > 0).map(|(k, (n, never))| format!("{} {never} of {n} never slept (ids {})", ALL[k].name, ids(k))).collect();
+            eprintln!("day {day}, ticks {} to {}: {}", self.day_start - start, s.tick - start, each.join("; "));
+        }
         self.day_start = s.tick;
         self.adults = s.animals.iter().filter(|a| a.age_d(s.tick) >= a.species().mature_d).map(|a| (a.id, (a.sp, false))).collect();
         if day <= SLEEP_SKIP_DAYS { return }
