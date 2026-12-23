@@ -446,7 +446,11 @@ pub(crate) fn sky_of(name: &str) -> Sky {
         "shade" => Sky { sun_w_m2: 0, sky_w_m2: 60, clear: false, ..Sky::NIGHT },
         // An overcast day: no direct sun, a bright cloud sky.
         "overcast" => Sky { sun_w_m2: 0, sky_w_m2: 140, clear: false, ..Sky::NIGHT },
-        s => panic!("--sky is clear, afternoon, dusk or shade, not {s}"),
+        // Civil twilight: the sun 3° below the horizon, only the sky's glow.
+        "twilight" => Sky { sun_w_m2: 0, sun_dir: unit([0.35, -0.95, 0.052]), sky_w_m2: 8, ..Sky::NIGHT },
+        // A moonless night; and one in the hut by its fire.
+        "night" | "hutfire" => Sky::NIGHT,
+        s => panic!("--sky is clear, afternoon, dusk, shade, overcast, twilight, night or hutfire, not {s}"),
     }
 }
 

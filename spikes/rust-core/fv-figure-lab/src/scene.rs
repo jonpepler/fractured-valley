@@ -12,8 +12,10 @@ use fv_draw::{Figure, Hint, Plan};
 use fv_render::{Camera, FigureLook, Renderer};
 
 const N: usize = 72;
+/// The hut's fire (\`hutfire\`): its corner, a few cells in from the door.
+const HEARTH: (usize, usize) = (24, 25);
 
-fn world(forest: bool) -> fv_core::world::World {
+fn world(forest: bool, hearth: bool) -> fv_core::world::World {
     let t = fv_core::units::celsius(15);
     let mut w = fv_core::world::World::new(N, N, 60, 7, t);
     let subs = w.subs.clone();
@@ -46,6 +48,15 @@ fn world(forest: bool) -> fv_core::world::World {
     // An open shelter: a wooden roof 2.2 m up on four posts, over (60–67, 28–35).
     for &(px, py) in &[(60usize, 28usize), (66, 28), (60, 34), (66, 34)] { for z in 4..26 { w.set(px, py, z, wood) } }
     for x in 59..68 { for y in 27..36 { w.set(x, y, 26, wood) } }
+    // A small fire inside the hut, just in from the door: kindling under
+    // wood, 40 cm square.
+    if hearth {
+        let kindling = Cell::solid_of(KINDLING, 1000, 80, t, &subs);
+        for x in HEARTH.0..HEARTH.0 + 4 { for y in HEARTH.1..HEARTH.1 + 4 {
+            w.set(x, y, 5, kindling);
+            w.set(x, y, 6, if (x + y) % 2 == 0 { kindling } else { wood });
+        } }
+    }
     if forest {
         // Woodland: trunks along the far side of the row and a canopy over it.
         // A wood's edge behind the row: trunks and a canopy over the hut's
@@ -71,7 +82,7 @@ pub fn run(out: &str, sky_name: &str, scale: u32) {
     // The eye's exposure in clear daylight: dusk and shade are shown at it,
     // dimmer, rather than adapted back up to daylight brightness.
     let day_exposure = {
-        let mut sim = Sim::new(world(false), sky_of("clear"));
+        let mut sim = Sim::new(world(false, false), sky_of("clear"));
         for _ in 0..10 { sim.step() }
         let view = Viewer::new().view_sim(&sim);
         r.set_sky(&sim.sky);
@@ -80,7 +91,19 @@ pub fn run(out: &str, sky_name: &str, scale: u32) {
         r.stats.exposure
     };
     let sky = sky_of(sky_name);
-    let mut sim = Sim::new(world(forest), sky);
+    let hearth = sky_name == "hutfire";
+    let mut sim = Sim::new(world(forest, hearth), sky);
+    if hearth {
+        // Lit with a torch at four points, then left to catch.
+        use fv_core::sim::{Command, Scheduled};
+        let mut seq = 0;
+        for tick in 0..40 { for &(dx, dy) in &[(0usize, 0usize), (2, 1), (1, 3), (3, 2)] {
+            let (x, y) = (HEARTH.0 + dx, HEARTH.1 + dy);
+            sim.schedule(Scheduled { tick, peer: 0, seq, command: Command::Heat { x: x as u16, y: y as u16, z: 5, energy: fv_core::units::joules(500) } });
+            seq += 1;
+        } }
+        for _ in 0..60 { sim.step() }
+    }
     for _ in 0..10 { sim.step() }
     let view = Viewer::new().view_sim(&sim);
     r.set_sky(&sim.sky);
@@ -90,6 +113,9 @@ pub fn run(out: &str, sky_name: &str, scale: u32) {
     r.exposure.fixed = match sky_name { "dusk" => Some(day_exposure * 0.33), "shade" => Some(day_exposure * 0.15), _ => None };
     // In a row in front of the hut, facing across the screen.
     let cast = [("human", Hint::Stand, 22.0, 42.0), ("child", Hint::Stand, 27.0, 44.0), ("roe", Hint::Alert, 34.0, 41.0), ("fox", Hint::Stand, 43.0, 44.0), ("hare", Hint::Alert, 50.0, 45.0), ("tit", Hint::Stand, 55.0, 46.0), ("human", Hint::Stand, 63.5, 31.5)];
+    // By the fire, a person in the hut's doorway (under its roof).
+    let mut cast = cast.to_vec();
+    if hearth { cast.push(("human", Hint::Stand, 23.5, 29.5)) }
     let heading = -std::f32::consts::PI / 4.0;
     let mut figs = Vec::new();
     for (i, &(name, hint, x, y)) in cast.iter().enumerate() {
@@ -104,6 +130,12 @@ pub fn run(out: &str, sky_name: &str, scale: u32) {
         figs.push(f);
     }
     let _ = Plan::Biped;
+    // Twilight and night: let the eye settle first, then hold it, so every
+    // panel is shown at the same exposure.
+    if matches!(sky_name, "twilight" | "night" | "hutfire") {
+        for _ in 0..150 { r.render(&view, &cam); }
+        r.exposure.fixed = Some(r.stats.exposure);
+    }
     let (strip, title) = (20, 30);
     let cols = LOOKS.len().min(3) as u32;
     let rows = (LOOKS.len() as u32).div_ceil(cols);
@@ -130,7 +162,7 @@ pub fn run(out: &str, sky_name: &str, scale: u32) {
 /// for checking a pose from a given angle. Writes figure_lab-still-….png.
 pub fn still(name: &str, hint: &str, heading_deg: f32, out: &str) {
     let hint = match hint { "rest" => Hint::Rest, "sleep" => Hint::Sleep, "stand" => Hint::Stand, "graze" => Hint::Graze, "alert" => Hint::Alert, h => panic!("hint {h}?") };
-    let mut sim = Sim::new(world(false), sky_of("clear"));
+    let mut sim = Sim::new(world(false, false), sky_of("clear"));
     for _ in 0..10 { sim.step() }
     let view = Viewer::new().view_sim(&sim);
     let scale = 6;
