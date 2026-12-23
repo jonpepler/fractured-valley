@@ -11,5 +11,6 @@ passed=$(echo "$out" | sed -n 's/^test \(.*\) \.\.\. ok$/\1/p' | sort -u)
 new=$(comm -23 <(echo "$failed" | grep .) <(echo "$known" | grep .))
 for t in $(comm -12 <(echo "$failed" | grep .) <(echo "$known" | grep .)); do echo "KNOWN (filed, still failing): $t"; done
 for t in $(comm -12 <(echo "$passed" | grep .) <(echo "$known" | grep .)); do echo "::warning::$t now passes: remove its line from fv-soak/known-failures.tsv"; done
+grep -v '^#' fv-soak/known-gaps.tsv | grep . | while IFS=$'\t' read -r t f o w; do echo "GAP (ignored test, $o): $t, waiting for $w"; done
 if [ -n "$new" ]; then for t in $new; do echo "::error::NEW failing repro test: $t"; done; exit 1; fi
 echo "repros: no new failures"

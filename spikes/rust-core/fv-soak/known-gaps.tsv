@@ -1,0 +1,6 @@
+# Known gaps: tests an owner has marked #[ignore] while a ruled fix is pending
+# (not soak failures; those are in known-failures.tsv). Reported on every CI
+# run so they aren't forgotten. Remove a line in the commit that un-ignores
+# its test. Paths are from spikes/rust-core.
+# test	file	owner	waiting for
+a_summer_sward_carries_standing_dead	fv-plants/tests/phenology.rs	WO25 plants	the foliage optics fix (lead ruling (a))
