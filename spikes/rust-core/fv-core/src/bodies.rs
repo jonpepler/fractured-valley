@@ -1948,14 +1948,34 @@ fn rebook_gravity(p: &mut Piece, z: f32, books: &mut Books) {
     p.gravity_work = gw;
 }
 
-/// Add (or, rarely, take) heat across a piece's cells in proportion to how
-/// many there are, exactly: the last cell takes the remainder.
+/// Add (or, rarely, take) heat across a piece's cells by mass, exactly: the
+/// last cell with mass takes the remainder. A piece with no mass at all gets
+/// it in its gas.
 fn heat_cells(cells: &mut [([i32; 3], Cell)], energy: i64) {
     if cells.is_empty() || energy == 0 { return }
-    let n = cells.len() as i64;
-    let each = energy / n;
-    for (_, c) in cells.iter_mut() { c.solid_energy += Energy(each) }
-    cells.last_mut().unwrap().1.solid_energy += Energy(energy - each * n);
+    // Into the solid it holds, by each cell's mass (solid and water), so
+    // they warm (or cool) alike. Not into a cell with none: an air cell in
+    // a falling tree took an equal share as solid heat it can't hold, and
+    // went to −0.28 J (WO31 bug 17). A piece with no solid at all: its air.
+    let mass = |c: &Cell| (c.solid_mass().0 + c.water.0).max(0) as i128;
+    let total: i128 = cells.iter().map(|(_, c)| mass(c)).sum();
+    if total == 0 {
+        let n = cells.len() as i64;
+        let each = energy / n;
+        for (_, c) in cells.iter_mut() { c.energy += Energy(each) }
+        cells.last_mut().unwrap().1.energy += Energy(energy - each * n);
+        return;
+    }
+    let (mut given, mut last) = (0i64, 0);
+    for (k, (_, c)) in cells.iter_mut().enumerate() {
+        let m = mass(c);
+        if m == 0 { continue }
+        let share = (energy as i128 * m / total) as i64;
+        c.solid_energy += Energy(share);
+        given += share;
+        last = k;
+    }
+    cells[last].1.solid_energy += Energy(energy - given);
 }
 
 /// Where a piece's cells lie in the grid at `pose` (box cells, rounded as
