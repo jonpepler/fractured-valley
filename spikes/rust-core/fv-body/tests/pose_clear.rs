@@ -5,6 +5,8 @@
 //! (by more than 0.1 cell, 1 cm, so a foot or hand resting on a face counts as
 //! outside). Run with `--nocapture` for the count per scene.
 
+mod common;
+use common::{cells, DM};
 use fv_body::body::*;
 use fv_body::units::*;
 use fv_body::*;
@@ -78,9 +80,9 @@ fn run(name: &str, w: World, mut bodies: Bodies, ticks: u64, mut drive: impl FnM
 fn person(id: u64, kg: i64, pos: [i64; 3]) -> Body { Body::new(id, Build::PERSON, kg * KG, pos, 50_000_000_000) }
 
 fn flat(nx: usize, ny: usize, nz: usize) -> World {
-    let mut w = World::new(nx, ny, nz, 7, celsius(15));
+    let mut w = common::world(nx, ny, nz, 7, celsius(15));
     let s = stone(&w);
-    for z in 0..4 { for y in 0..ny { for x in 0..nx { w.set(x, y, z, s) } } }
+    for z in 0..4 { for y in 0..ny { for x in 0..nx { common::set(&mut w, x, y, z, s) } } }
     w
 }
 
@@ -91,12 +93,12 @@ fn walk_fall() {
     let s = stone(&w);
     for x in 20..64usize {
         let top = (6 + 2 * ((x - 20) / 3)).min(29);
-        for z in 4..top { for y in 0..12 { w.set(x, y, z, s) } }
+        for z in 4..top { for y in 0..12 { common::set(&mut w, x, y, z, s) } }
     }
     bond_all(&mut w, natural_bonds);
     let mut bodies = Bodies::default();
-    bodies.add(person(1, 70, [5 * CELL + 50_000, 6 * CELL + 50_000, 4 * CELL]));
-    let goal = [74 * CELL, 6 * CELL + 50_000];
+    bodies.add(person(1, 70, [5 * DM + 50_000, 6 * DM + 50_000, 4 * DM]));
+    let goal = [74 * DM, 6 * DM + 50_000];
     let n = run("walk-fall", w, bodies, 420, |t, sim, b, last| {
         if t == 0 || last.iter().any(|o| o.1 == Outcome::Up) { b.act(1, Act::WalkTo { goal, speed: mm_s(1_400) }, sim); }
     });
@@ -109,13 +111,13 @@ fn climb() {
     let (nx, ny, nz) = (24, 12, 40);
     let mut w = flat(nx, ny, nz);
     let s = stone(&w);
-    for z in 4..30 { for y in 0..ny { for x in 18..nx { w.set(x, y, z, s) } } }
-    for z in (10..26).step_by(6) { for y in 0..ny { w.set(17, y, z, s) } }
+    for z in 4..30 { for y in 0..ny { for x in 18..nx { common::set(&mut w, x, y, z, s) } } }
+    for z in (10..26).step_by(6) { for y in 0..ny { common::set(&mut w, 17, y, z, s) } }
     bond_all(&mut w, natural_bonds);
     let mut bodies = Bodies::default();
-    bodies.add(person(1, 70, [18 * CELL - 250_000, 6 * CELL, 4 * CELL]));
+    bodies.add(person(1, 70, [18 * DM - 250_000, 6 * DM, 4 * DM]));
     let n = run("climb", w, bodies, 900, |t, sim, b, _| {
-        if t == 1 { b.act(1, Act::ClimbTo { goal: [20 * CELL + 50_000, 6 * CELL, 30 * CELL] }, sim); }
+        if t == 1 { b.act(1, Act::ClimbTo { goal: [20 * DM + 50_000, 6 * DM, 30 * DM] }, sim); }
     });
     assert_eq!(n, 0);
 }
@@ -124,8 +126,8 @@ fn climb() {
 #[test]
 fn hug() {
     let mut bodies = Bodies::default();
-    bodies.add(person(1, 70, [10 * CELL + 50_000, 6 * CELL + 50_000, 4 * CELL]));
-    bodies.add(person(2, 60, [14 * CELL + 50_000, 6 * CELL + 50_000, 4 * CELL]));
+    bodies.add(person(1, 70, [10 * DM + 50_000, 6 * DM + 50_000, 4 * DM]));
+    bodies.add(person(2, 60, [14 * DM + 50_000, 6 * DM + 50_000, 4 * DM]));
     let n = run("hug", flat(24, 12, 24), bodies, 160, |t, sim, b, last| {
         if t == 2 || last.iter().any(|o| o == &(1, Outcome::Hugged)) { b.act(1, Act::Hug { partner: 2 }, sim); }
     });
@@ -136,13 +138,13 @@ fn hug() {
 #[test]
 fn carry() {
     let mut bodies = Bodies::default();
-    bodies.add(person(1, 70, [10 * CELL + 50_000, 6 * CELL + 50_000, 4 * CELL]));
-    bodies.add(person(2, 60, [15 * CELL + 50_000, 6 * CELL + 50_000, 4 * CELL]));
+    bodies.add(person(1, 70, [10 * DM + 50_000, 6 * DM + 50_000, 4 * DM]));
+    bodies.add(person(2, 60, [15 * DM + 50_000, 6 * DM + 50_000, 4 * DM]));
     let n = run("carry", flat(40, 12, 24), bodies, 200, |t, sim, b, last| {
         if t == 2 { assert_eq!(b.act(1, Act::Carry { partner: 2 }, sim), None) }
         for (id, o) in last {
             match (*id, o) {
-                (1, Outcome::Lifted { .. }) => { b.act(1, Act::WalkTo { goal: [30 * CELL, 6 * CELL + 50_000], speed: mm_s(1_000) }, sim); }
+                (1, Outcome::Lifted { .. }) => { b.act(1, Act::WalkTo { goal: [30 * DM, 6 * DM + 50_000], speed: mm_s(1_000) }, sim); }
                 (1, Outcome::Arrived) => { b.act(1, Act::Stand, sim); }
                 _ => {}
             }
@@ -156,12 +158,12 @@ fn carry() {
 fn eat() {
     let mut w = flat(24, 12, 24);
     let subs = w.subs.clone();
-    w.set(10, 6, 4, Cell::solid_of(WOOD, 100, 120, celsius(15), &subs));
+    common::set(&mut w, 10, 6, 4, Cell::solid_of(WOOD, 100, 120, celsius(15), &subs));
     let mut bodies = Bodies::default();
-    bodies.add(person(1, 70, [9 * CELL + 50_000, 6 * CELL + 50_000, 4 * CELL]));
+    bodies.add(person(1, 70, [9 * DM + 50_000, 6 * DM + 50_000, 4 * DM]));
     // The reach down to the cell at its feet is drawn too (a stoop).
     let n = run("eat", w, bodies, 330, |t, sim, b, last| {
-        if t == 2 { assert_eq!(b.act(1, Act::Take { cell: [10, 6, 4], hand: 0 }, sim), None) }
+        if t == 2 { assert_eq!(b.act(1, Act::Take { cell: common::cell_of_dm([10, 6, 4]), hand: 0 }, sim), None) }
         if last.iter().any(|o| matches!(o.1, Outcome::Took { .. })) { assert_eq!(b.act(1, Act::Eat { hand: 0 }, sim), None) }
     });
     assert_eq!(n, 0);
@@ -170,21 +172,21 @@ fn eat() {
 /// A deer and a fox walk, trot and gallop over terraces.
 #[test]
 fn animals() {
-    let mut w = World::new(200, 12, 24, 7, celsius(15));
+    let mut w = common::world(200, 12, 24, 7, celsius(15));
     let s = stone(&w);
     for x in 0..200usize {
         let h = if x >= 20 { [1, 2, 3, 3, 4, 5, 4, 3, 2, 1][(x - 20) / 7 % 10] } else { 0 };
-        for y in 0..12 { for z in 0..4 + h { w.set(x, y, z, s) } }
+        for y in 0..12 { for z in 0..4 + h { common::set(&mut w, x, y, z, s) } }
     }
     let mut bodies = Bodies::default();
     let sim = Sim::new(w.clone(), Sky::NIGHT);
-    bodies.place(5, 3, 20, Build::DEER, &sim.world);
-    bodies.place(5, 8, 20, Build::FOX, &sim.world);
+    bodies.place(cells(5), cells(3), cells(20), Build::DEER, &sim.world);
+    bodies.place(cells(5), cells(8), cells(20), Build::FOX, &sim.world);
     let n = run("animals", w, bodies, 240, |t, sim, b, _| {
         let speed = [1_000, 2_500, 6_000][(t / 80) as usize % 3];
         if t % 80 == 0 {
-            b.act(1, Act::WalkTo { goal: [195 * CELL, 3 * CELL], speed: mm_s(speed) }, sim);
-            b.act(2, Act::WalkTo { goal: [195 * CELL, 8 * CELL], speed: mm_s(speed * 7 / 10) }, sim);
+            b.act(1, Act::WalkTo { goal: [195 * DM, 3 * DM], speed: mm_s(speed) }, sim);
+            b.act(2, Act::WalkTo { goal: [195 * DM, 8 * DM], speed: mm_s(speed * 7 / 10) }, sim);
         }
     });
     assert_eq!(n, 0);

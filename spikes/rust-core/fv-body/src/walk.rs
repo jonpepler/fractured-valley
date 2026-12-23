@@ -268,9 +268,14 @@ pub fn toward(a: [i64; 2], b: [i64; 2], len: i64) -> ([i64; 2], i64) {
     ([div(d[0] as i128 * len as i128, dist as i128) as i64, div(d[1] as i128 * len as i128, dist as i128) as i64], dist)
 }
 
+/// How far above or below the soles' support a standing foot finds its
+/// own, µm (10 cm), and a walking foot's next plant (20 cm).
+pub const STAND_SEARCH: i64 = 100_000;
+pub const STEP_SEARCH: i64 = 200_000;
+
 /// Plant both feet under a standing body, side by side across its heading.
-/// A foot with no support under it (within a row of the soles) isn't
-/// planted: the other carries the weight.
+/// A foot with no support under it (within [`STAND_SEARCH`] of the soles)
+/// isn't planted: the other carries the weight.
 pub fn stand_feet(b: &mut Body, w: &World) {
     if let Plan::Quadruped(q) = b.build.plan { return stand_quad(b, w, &q) }
     if let Plan::Bird(_) = b.build.plan { return crate::fly::stand_feet(b, w) }
@@ -279,7 +284,7 @@ pub fn stand_feet(b: &mut Body, w: &World) {
     for (k, s) in [(0usize, 1i64), (1, -1)] {
         let at = [b.pos[0] + side[0] * s * 100, b.pos[1] + side[1] * s * 100, b.pos[2]];
         let cell = cell_of([at[0], at[1], at[2] - 1]);
-        b.feet[k] = ground::support(w, cell[0], cell[1], c[2] - 1, 1, 1)
+        b.feet[k] = ground::support(w, cell[0], cell[1], c[2] - 1, cells_floor(STAND_SEARCH), cells_floor(STAND_SEARCH))
             .map(|z| Plant { cell: [cell[0], cell[1], z], at: [at[0], at[1], ground::top_um(z)] });
     }
 }
@@ -288,7 +293,7 @@ pub fn stand_feet(b: &mut Body, w: &World) {
 /// support there within a step of the soles' row.
 fn stand_quad(b: &mut Body, w: &World, q: &Quad) {
     let z = b.feet_cell()[2] - 1;
-    for k in 0..4 { let p = quad_plant(b, w, q, k, 0, z, 1, 1); b.set_foot(k, p) }
+    for k in 0..4 { let p = quad_plant(b, w, q, k, 0, z, cells_floor(STAND_SEARCH), cells_floor(STAND_SEARCH)); b.set_foot(k, p) }
 }
 
 /// Where quadruped foot `k` goes: under its hip (hind) or shoulder (fore),
@@ -361,7 +366,7 @@ pub fn step(b: &mut Body, w: &World, goal: [i64; 2], speed: i64) -> Option<Outco
     if dir != [0, 0] { b.facing = dir }
     let next = [here[0] + v[0], here[1] + v[1]];
     let z0 = b.feet_cell()[2] - 1;
-    let t = ground::trace(w, here, next, z0, b.build.step_up, b.build.step_down, b.build.height);
+    let t = ground::trace(w, here, next, z0, b.build.up_rows(), b.build.down_rows(), b.build.rows());
     // Move as far as the way allows (with this tick's velocity, booked).
     b.set_velocity_muscle([v[0], v[1], 0]);
     advance(b, w, t.to, t.z, speed);
@@ -421,7 +426,7 @@ pub fn biped_steps(b: &mut Body, w: &World, to: [i64; 2], z: i64, d: i64, half: 
         let s = if b.swing == 0 { 1 } else { -1 };
         let at = [to[0] + dir[0] * half / 2000 + side[0] * s * 100, to[1] + dir[1] * half / 2000 + side[1] * s * 100];
         let c = [at[0].div_euclid(CELL), at[1].div_euclid(CELL)];
-        b.feet[b.swing] = ground::support(w, c[0], c[1], z, 2, 2).map(|fz| Plant { cell: [c[0], c[1], fz], at: [at[0], at[1], ground::top_um(fz)] });
+        b.feet[b.swing] = ground::support(w, c[0], c[1], z, cells_floor(STEP_SEARCH), cells_floor(STEP_SEARCH)).map(|fz| Plant { cell: [c[0], c[1], fz], at: [at[0], at[1], ground::top_um(fz)] });
         b.swing ^= 1;
     }
 }
@@ -468,7 +473,7 @@ fn gait_quad(b: &mut Body, w: &World, q: &Quad, d: i64, z: i64, speed: i64) {
         let (u, now) = foot_phase(&b.gait, k);
         if now && (!was || b.foot(k).is_none()) {
             let ahead = div((duty / 2 - u) as i128 * stride as i128, GAIT_P as i128) as i64;
-            let p = quad_plant(b, w, q, k, ahead, z, b.build.step_up, b.build.step_down);
+            let p = quad_plant(b, w, q, k, ahead, z, b.build.up_rows(), b.build.down_rows());
             b.set_foot(k, p);
         }
     }

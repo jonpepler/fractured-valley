@@ -19,6 +19,8 @@
 //!                  animals (below)
 //!   --overlay      draw the figures with this example's interim overlay
 //!                  (below) instead of fv-render's own figures, to compare
+//!   --look b2      draw the figures in WO30's look B2 (no outline, lit
+//!                  rim: `fv_render::FigureLook::PixelBare`), at any size
 //!   --dry          run the scene without drawing it (no GPU, no video):
 //!                  prints what each body did, to tune a scene quickly
 //!
@@ -106,10 +108,10 @@ const NX: usize = 60;
 const NY: usize = 26;
 const NZ: usize = 40;
 
-struct Args { out: String, ticks: Option<u64>, sub: u32, fps: u32, scale: u32, stills: bool, scene: String, dry: bool, overlay: bool }
+struct Args { out: String, ticks: Option<u64>, sub: u32, fps: u32, scale: u32, stills: bool, scene: String, dry: bool, overlay: bool, b2: bool }
 
 fn args() -> Args {
-    let mut a = Args { out: String::new(), ticks: None, sub: 2, fps: 0, scale: 4, stills: true, scene: "walk-fall".into(), dry: false, overlay: false };
+    let mut a = Args { out: String::new(), ticks: None, sub: 2, fps: 0, scale: 4, stills: true, scene: "walk-fall".into(), dry: false, overlay: false, b2: false };
     let raw: Vec<String> = std::env::args().skip(1).collect();
     let mut i = 0;
     while i < raw.len() {
@@ -126,6 +128,7 @@ fn args() -> Args {
             "--sub" => a.sub = num().max(1) as u32,
             "--fps" => a.fps = num() as u32,
             "--scale" => a.scale = num().max(1) as u32,
+            "--look" => { assert_eq!(value, "b2", "--look takes b2"); a.b2 = true }
             _ => panic!("unknown option {key}"),
         }
         i += 2;
@@ -257,6 +260,15 @@ fn sky_behind_camera() -> Sky {
 }
 
 
+/// WO30's light for its round-4 reels: the sun behind the camera and
+/// high, so a climber's back (toward the camera) is lit: 750 W/m² from
+/// (−0.5, −0.45, −0.74) (Q16), sky 100 W/m².
+fn sky_back_lit() -> Sky {
+    let d = [-0.5f64, -0.45, -0.74];
+    let n = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt();
+    Sky { sun_w_m2: 750, sun_dir: d.map(|v| (v / n * 65_536.0) as i64), sky_w_m2: 100, ..Sky::NIGHT }
+}
+
 fn walk_to(x: f64, y: f64, v: i64) -> Step { Step::Do(Act::WalkTo { goal: [um(x), um(y)], speed: mm_s(v) }) }
 
 /// Stone ground `depth` cells deep under a soil top, over the whole box.
@@ -330,6 +342,164 @@ fn climb_setup(seed: u64) -> Setup {
             ("wet-slip", Box::new(|bs: &Bodies| matches!(bs.list[1].mode, Mode::Fall { .. }) && bs.list[1].vel[2] < -mm_s(1_500))),
         ],
     }
+}
+
+// ------------------------------------------------------------ climb-search
+
+/// The climb-search wall's face row, top (the coping's top) and size.
+const SEARCH_FACE: usize = 8;
+const SEARCH_TOP: usize = 34;
+const SEARCH_NX: usize = 44;
+/// The climb-search scene's world seed; `CLIMB_SEED` overrides it.
+const SEARCH_SEED: u64 = 1;
+
+/// An uneven wall to search on (`--scene climb-search`): stone 2.2 m high
+/// and 0.8 m thick, its face toward the camera, with a coping 10 cm proud
+/// along the top's front edge. Its face is uneven: a cell in three sticks
+/// out 10 cm (a ledge to stand or pull on, its own faces holds too) and
+/// one in eight is set back 10 cm, drawn from a hash of the cell. Patches
+/// of other matter: a course of brick, two courses of old lime mortar at
+/// foot height (its flakes break under a foot or a pull, or not, by their
+/// drawn thickness), a wooden beam, a band of packed soil (weak: its
+/// holds pull off), and damp patches (water above the
+/// stone's typical moisture, the film from damp to soaked,
+/// drawn per cell), so some holds look better than they grip.
+fn search_world(seed: u64) -> World {
+    use fv_core::rng::hash;
+    let (nx, ny, nz) = (SEARCH_NX, 20, 52);
+    let t = celsius(15);
+    let mut w = World::new(nx, ny, nz, seed, t);
+    let subs = w.subs.clone();
+    let cell = |sub: u8| Cell::solid_of(sub, 1000, if sub == SOIL { 150 } else { 2 }, t, &subs);
+    ground(&mut w, 4);
+    let f = SEARCH_FACE;
+    for x in 0..nx { for y in 0..f { for z in 4..SEARCH_TOP - if y + 1 < f { 1 } else { 0 } { w.set(x, y, z, cell(STONE)) } } }
+    let h = |x: usize, z: usize, salt: u64| hash(seed, x as u64, z as u64, salt);
+    // Damp patches (centre x, z, radius, cells): seeps, knobbly where the
+    // water has worn the stone (a cell in four sticks out there).
+    let damp = [(8i64, 11i64, 4i64), (21, 19, 5), (22, 11, 4), (35, 10, 4), (34, 22, 5), (9, 29, 3)];
+    let in_damp = |x: usize, z: usize| damp.iter().any(|&(cx, cz, r)| (x as i64 - cx).pow(2) + (z as i64 - cz).pow(2) <= r * r);
+    for x in 0..nx {
+        for z in 6..SEARCH_TOP - 3 {
+            let r = h(x, z, 1) % 24;
+            // Matter of this part of the face.
+            let sub = if (26..28).contains(&z) && (x / 6) % 2 == 0 { BRICK }
+                else if (z == 9 || z == 16) && (x / 5) % 2 == 0 { MORTAR }
+                else if z == 13 && (24..34).contains(&x) { WOOD }
+                else if (21..27).contains(&z) && (4..15).contains(&x) { SOIL }
+                else { STONE };
+            if r < 3 { w.set(x, f - 1, z, Cell::default()) }
+            else {
+                w.set(x, f - 1, z, cell(sub));
+                if r >= if in_damp(x, z) { 18 } else { 21 } && z + 1 < SEARCH_TOP - 3 { w.set(x, f, z, cell(sub)) }
+            }
+        }
+    }
+    // The damp patches' water: each cell its own film.
+    for &(cx, cz, rad) in &damp {
+        for x in 0..nx as i64 { for z in 4..SEARCH_TOP as i64 {
+            if (x - cx).pow(2) + (z - cz).pow(2) > rad * rad { continue }
+            for y in f as i64 - 3..=f as i64 {
+                let c = w.get_mut(x as usize, y as usize, z as usize);
+                if c.substance == NONE { continue }
+                let typical = c.solid_mass().0 as i128 * subs[c.substance as usize].typical_moisture as i128 / 1000;
+                let cap = c.water_capacity(&subs).0 as i128;
+                let film = 140 + (h(x as usize, z as usize, 2) % 116) as i128;
+                c.water.0 = (typical + (cap - typical).max(0) * film / 255) as i64;
+            }
+        } }
+    }
+    bond_all(&mut w, natural_bonds);
+    w
+}
+
+/// Three people of different builds, side by side on different parts of
+/// the uneven wall, each climbing to the top: their routes are their own
+/// planners' search over the holds in their reach.
+fn search_setup(seed: u64) -> Setup {
+    let world = search_world(seed);
+    let face = SEARCH_FACE as f64;
+    let small = Build { height: 1_550_000, leg: 800_000, arm: 630_000, ..Build::PERSON };
+    let tall = Build { height: 1_850_000, leg: 980_000, arm: 760_000, ..Build::PERSON };
+    let mut bodies = Vec::new();
+    let mut people = Vec::new();
+    for (id, x, start, build, kg) in [(1u64, 9.5, 10u64, Build::PERSON, 70), (2, 21.5, 16, small, 55), (3, 33.5, 22, tall, 85)] {
+        bodies.push(Body::new(id, build, kg * KG, [um(x), um(17.0), um(4.0)], 50_000_000_000));
+        let goal = [um(x), um(face - 1.0) - 50_000, um(SEARCH_TOP as f64)];
+        // A climber that comes off low tries again (on top, a climb is refused).
+        let climb = Step::Do(Act::ClimbTo { goal });
+        let plan = vec![Step::Wait(start), walk_to(x, face + 2.5, 1_000), Step::Wait(6), climb.clone(), Step::Wait(10), climb.clone(), Step::Wait(10), climb];
+        people.push(person(id, plan));
+    }
+    let (centre, native) = ([22, 10, 20], (150, 150));
+    Setup { world, bodies, people, ticks: 1400, centre, native, legacy: false, sky: sky_back_lit(), stills: Vec::new() }
+}
+
+/// Points of the figures (joints, and along each bone every 0.25 cell) at
+/// `tick` and half way on that are inside solid cells by more than 0.1
+/// cell, as `tests/pose_clear.rs` counts them; the first few described.
+fn buried_points(bodies: &Bodies, w: &World, tick: u64, first: &mut Vec<String>) -> usize {
+    let solid = |p: [f32; 3]| fv_body::ground::solid(w, [p[0].floor() as i64, p[1].floor() as i64, p[2].floor() as i64]);
+    let e = 0.1;
+    let buried = |p: [f32; 3]| solid(p) && [[e, 0.0, 0.0], [-e, 0.0, 0.0], [0.0, e, 0.0], [0.0, -e, 0.0], [0.0, 0.0, e], [0.0, 0.0, -e]].iter().all(|d| solid([p[0] + d[0], p[1] + d[1], p[2] + d[2]]));
+    let mut n = 0;
+    for frac in [0.0, 0.5] {
+        for (f, b) in bodies.figures(Some(w), tick, frac).iter().zip(&bodies.list) {
+            for &(a, c, _, _, _) in f.plan.bones() {
+                let (pa, pc) = (f.joints[a], f.joints[c]);
+                let len = ((pa[0] - pc[0]).powi(2) + (pa[1] - pc[1]).powi(2) + (pa[2] - pc[2]).powi(2)).sqrt();
+                let k = (len / 0.25).ceil().max(1.0) as usize;
+                for i in 0..=k {
+                    let t = i as f32 / k as f32;
+                    let p = [pa[0] + (pc[0] - pa[0]) * t, pa[1] + (pc[1] - pa[1]) * t, pa[2] + (pc[2] - pa[2]) * t];
+                    if buried(p) { n += 1; if first.len() < 100000 { first.push(format!("tick {tick}+{frac}: body {} {} bone {a}-{c} at {p:.2?}", b.id, mode_name(&b.mode))) } }
+                }
+                // A bone drawn far longer than any limb's is a pose fault too.
+                if len > 12.0 { n += 1; if first.len() < 8 { first.push(format!("tick {tick}+{frac}: body {} bone {a}-{c} {len:.1} cells long", b.id)) } }
+            }
+        }
+    }
+    n
+}
+
+/// What each climber did this tick that the search shows (for the log and
+/// the stills): a reach starting, a test starting, a rejection (slick or
+/// crumbled), a slip caught, a slipped foot back on a hold, a mantle.
+fn search_events(prev: &[Option<fv_body::climb::Climbing>], bodies: &Bodies, outcomes: &[(u64, Outcome)]) -> Vec<(u64, String)> {
+    use fv_body::climb::{self, Phase};
+    let mut ev = Vec::new();
+    for (b, p) in bodies.list.iter().zip(prev) {
+        let name = |l: usize| ["left hand", "right hand", "left foot", "right foot"][l];
+        for (id, o) in outcomes {
+            let Outcome::Slipped { caught } = o else { continue };
+            if *id != b.id { continue }
+            let now = if let Mode::Climb(c) = &b.mode { c.limbs } else { [None; 4] };
+            let lost: Vec<String> = match p {
+                Some(p) => (0..4).filter(|&l| p.limbs[l].is_some() && now[l].is_none()).map(|l| format!("{} off {:?} face {}", name(l), p.limbs[l].unwrap().cell, p.limbs[l].unwrap().face)).collect(),
+                None => Vec::new(),
+            };
+            let why = if lost.is_empty() { "the hold it was reaching for gave way".to_string() } else { lost.join(", ") };
+            ev.push((b.id, format!("slip ({}): {why}", if *caught { "caught" } else { "fell" })))
+        }
+        let Mode::Climb(c) = &b.mode else { continue };
+        if let Phase::Move { limb, t, dur, to, from, .. } = &c.phase {
+            if dur[0] > 0 && *t == dur[0] + dur[1] + 1 { ev.push((b.id, format!("reach {} to {:?} face {}", name(*limb), to.cell, to.face))) }
+            if let Some((l, 0, n)) = climb::testing(c) { ev.push((b.id, format!("test {} on {:?} face {} ({n} ticks)", name(l), to.cell, to.face))) }
+            let _ = from;
+        }
+        if let Some(p) = p {
+            // A test's last tick, and the hold not taken: rejected.
+            if let (Some((l, k, n)), Phase::Move { to, .. }) = (climb::testing(p), &p.phase) {
+                if k + 1 == n && c.limbs[l] != Some(*to) {
+                    let crumbled = p.broken.len() < c.broken.len();
+                    ev.push((b.id, format!("reject {} {:?} face {}: {}", name(l), to.cell, to.face, if crumbled { "crumbled" } else { "slick" })));
+                }
+            }
+            for l in 2..4 { if p.limbs[l].is_none() && c.limbs[l].is_some() && matches!(p.phase, Phase::Move { from: None, .. }) { ev.push((b.id, format!("recover {} onto {:?}", name(l), c.limbs[l].unwrap().cell))) } }
+            if matches!(c.phase, Phase::Mantle { t: 1, .. }) && !matches!(p.phase, Phase::Mantle { .. }) { ev.push((b.id, "mantle".to_string())) }
+        }
+    }
+    ev
 }
 
 const FOOD: [usize; 3] = [17, 11, 11];
@@ -753,10 +923,38 @@ fn draw_figures(px: &mut [u8], width: u32, height: u32, proj: &Proj, figs: &[Fig
     }
 }
 
-fn label(px: &mut Vec<u8>, width: u32, height: u32, lines: &[&str]) {
+fn label(px: &mut Vec<u8>, width: u32, height: u32, lines: &[&str]) { label_at(px, width, height, 6, lines) }
+
+/// The climb-search caption (the standing rule for the owner's renders:
+/// say what is simulated and what is drawn).
+const SEARCH_CAPTION: [&str; 2] = [
+    "Simulated by fv-body: holds found in the wall's cells, tested, rejected or used;",
+    "wet holds felt and rejected; slips from breaking holds; nothing scripted. Drawn by fv-render; caption overlaid.",
+];
+
+/// What a climber is doing, for the climb-search caption: read from its
+/// climb's phase (the sim's state), with the last event for colour.
+fn search_doing(b: &Body, last: &str) -> String {
+    use fv_body::climb::{self, Phase};
+    let name = |l: usize| ["left hand", "right hand", "left foot", "right foot"][l];
+    match &b.mode {
+        Mode::Climb(c) => match &c.phase {
+            Phase::Move { limb, t, dur, .. } if dur[0] > 0 && *t < dur[0] => format!("looking for a {} hold", name(*limb)),
+            Phase::Move { limb, t, dur, .. } if dur[0] > 0 && *t < dur[0] + dur[1] => format!("weight off the {}", name(*limb)),
+            Phase::Move { limb, dur, .. } if dur[0] == 0 => format!("{} back: hold rejected ({})", name(*limb), if last.contains("crumbled") { "it crumbled" } else { "too slick" }),
+            Phase::Move { limb, .. } => match climb::testing(c) { Some(_) => format!("testing with the {}", name(*limb)), None => format!("reaching with the {}", name(*limb)) },
+            Phase::Mantle { .. } => "mantling onto the top".into(),
+            Phase::Idle { .. } if c.limbs[2..].iter().any(|h| h.is_none()) => "a foot off: hanging on".into(),
+            Phase::Idle { .. } => "still".into(),
+        },
+        m => mode_name(m),
+    }
+}
+
+fn label_at(px: &mut Vec<u8>, width: u32, height: u32, top: i32, lines: &[&str]) {
     let mut c = fv_render::layers::Canvas { w: width, h: height, px: std::mem::take(px) };
     for (n, s) in lines.iter().enumerate() {
-        let y = 6 + n as i32 * 12;
+        let y = top + n as i32 * 12;
         let wpx = fv_render::layers::text_width(s, 1);
         c.rect(4, y - 2, wpx + 6, 12, [20, 20, 24]);
         c.text(7, y, s, [225, 225, 225], 1);
@@ -787,6 +985,7 @@ fn main() {
     let a = args();
     let setup = match a.scene.as_str() {
         "walk-fall" => walk_fall_setup(),
+        "climb-search" => search_setup(std::env::var("CLIMB_SEED").ok().and_then(|v| v.parse().ok()).unwrap_or(SEARCH_SEED)),
         "climb" => climb_setup(std::env::var("CLIMB_SEED").ok().and_then(|v| v.parse().ok()).unwrap_or(CLIMB_SEED)),
         "eat" => eat_setup(),
         "hug" => hug_setup(),
@@ -801,12 +1000,18 @@ fn main() {
     let mut bodies = Bodies::default();
     for b in list { bodies.add(b) }
     let mut log = Vec::new();
+    let search = a.scene == "climb-search";
+    let climbs = |bs: &Bodies| bs.list.iter().map(|b| if let Mode::Climb(c) = &b.mode { Some(c.clone()) } else { None }).collect::<Vec<_>>();
+    let (mut buried, mut first_buried) = (0usize, Vec::new());
     if a.dry {
         for tick in 0..ticks {
             sim.step();
+            let prev = climbs(&bodies);
             let o = bodies.step(&mut sim);
+            if search { for (id, e) in search_events(&prev, &bodies, &o) { log.push(format!("tick {tick}: body {id} {e}")) } }
             if legacy { drive(&mut ps, &mut bodies, &mut sim, &o, tick, &mut log) } else { drive_plans(&mut ps, &mut bodies, &mut sim, &o, tick, &mut log) }
             for b in &bodies.list { assert_eq!(b.gap(), (0, 0), "body {} books at tick {tick}", b.id) }
+            if search { buried += buried_points(&bodies, &sim.world, sim.world.tick, &mut first_buried) }
             if std::env::var("DUMP").map_or(false, |v| v.split(',').any(|t| t == tick.to_string())) {
                 let figs = pose::figures(&bodies.list, Some(&sim.world), sim.world.tick, 0.0);
                 for (f, b) in figs.iter().zip(&bodies.list) {
@@ -816,6 +1021,7 @@ fn main() {
             }
         }
         for l in &log { println!("{l}") }
+        if search { println!("figure points inside solids (as tests/pose_clear.rs counts them): {buried}"); for f in &first_buried { println!("  {f}") } }
         for b in &bodies.list { println!("body {} at {:?} µm, {}", b.id, b.pos, mode_name(&b.mode)) }
         println!("world books: energy gap {}, mass gap {}", sim.energy_gap(), sim.mass_gap());
         return;
@@ -826,6 +1032,8 @@ fn main() {
     renderer.exposure.sky_w_m2 = Some((sim.sky.sun_w_m2 + sim.sky.sky_w_m2) as f32);
     renderer.sky_light_w_m2 = Some(sim.sky.sky_w_m2 as f32);
     renderer.set_sky(&sim.sky);
+    // `--look b2`: WO30's chosen figure look (B2), drawn at any size.
+    if a.b2 { renderer.set_figure_look(fv_render::FigureLook::PixelBare); renderer.min_figure_px = 0.0 }
     let info = renderer.device().adapter_info();
     println!("image {width}×{height}, GPU: {} ({:?}), {} frames a tick at {} fps", info.name, info.backend, a.sub, a.fps);
     let mut viewer = Viewer::new();
@@ -839,11 +1047,32 @@ fn main() {
                "-c:v", "libx264", "-pix_fmt", "yuv420p", "-crf", "16", "-preset", "veryfast", &a.out])
         .stdin(Stdio::piped()).spawn().expect("start ffmpeg");
     let mut stills_left = stills;
+    // climb-search: stills of the search's events (the first of each kind,
+    // a few ticks after it starts), due at (tick, name).
+    let mut due: Vec<(u64, String)> = Vec::new();
+    let mut taken: Vec<&'static str> = Vec::new();
+    let mut doing: Vec<String> = vec![String::new(); bodies.list.len()];
     let mut frames = 0;
     let t0 = std::time::Instant::now();
     for tick in 0..ticks {
         sim.step();
+        let prev = climbs(&bodies);
         let o = bodies.step(&mut sim);
+        if search {
+            for (id, e) in search_events(&prev, &bodies, &o) {
+                log.push(format!("tick {tick}: body {id} {e}"));
+                if let Some(k) = bodies.list.iter().position(|b| b.id == id) { doing[k] = e.clone() }
+                // Which event, and how many ticks on its still is taken.
+                let kind = [("reach", "", "reach", 3), ("test", "", "test", 2), ("reject", "slick", "reject-slick", 2), ("reject", "crumbled", "reject-crumbled", 2),
+                            ("slip (caught): left foot", "", "slip", 1), ("slip (caught): right foot", "", "slip", 1), ("recover", "", "recover", 1), ("mantle", "", "mantle", 24), ("mantle", "", "on-top", 41)];
+                // A rejection's still: only one where the limb goes back to its old hold.
+                let back = bodies.list.iter().find(|b| b.id == id).is_some_and(|b| matches!(&b.mode, Mode::Climb(c) if fv_body::climb::rejecting(c)));
+                for (prefix, has, name, after) in kind {
+                    if prefix == "reject" && !back { continue }
+                    if e.starts_with(prefix) && e.contains(has) && !taken.contains(&name) { taken.push(name); due.push((tick + after, format!("{name}-body{id}"))) }
+                }
+            }
+        }
         if legacy { drive(&mut ps, &mut bodies, &mut sim, &o, tick, &mut log) } else { drive_plans(&mut ps, &mut bodies, &mut sim, &o, tick, &mut log) }
         for b in &bodies.list { assert_eq!(b.gap(), (0, 0), "body {} books at tick {tick}", b.id) }
         let view = viewer.view_sim(&sim);
@@ -851,7 +1080,8 @@ fn main() {
         // With the overlay, the terrain changes only per tick: render it
         // once (no figures), draw the figures over it `sub` times.
         let base = if a.overlay { renderer.set_living(Living::default()); Some(renderer.render(&view, &camera)) } else { None };
-        let still = if a.stills { stills_left.iter().position(|(_, f)| f(&bodies)) } else { None };
+        let mut still: Option<String> = if a.stills { stills_left.iter().position(|(_, f)| f(&bodies)).map(|k| stills_left[k].0.to_string()) } else { None };
+        if a.stills { if let Some(k) = due.iter().position(|d| d.0 == tick) { still = Some(due.remove(k).1) } }
         for s in 0..a.sub {
             let frac = s as f32 / a.sub as f32;
             let figs: Vec<Figure> = pose::figures(&bodies.list, Some(&sim.world), sim.world.tick, frac)
@@ -859,6 +1089,8 @@ fn main() {
             let extra = if a.overlay { held(&bodies, &figs) } else { Vec::new() };
             let modes: Vec<String> = bodies.list.iter().map(|b| format!("{}:{}", b.id, mode_name(&b.mode))).collect();
             let line2 = format!("t {:.2} s  {}", (tick as f32 + frac) * 0.05, modes.join(" "));
+            // climb-search: what each climber is doing, from the sim.
+            let line3 = bodies.list.iter().zip(&doing).map(|(b, d)| format!("{}: {}", b.id, search_doing(b, d))).collect::<Vec<_>>().join("  |  ");
             let mut px = if let Some(base) = &base {
                 let mut px = base.clone();
                 draw_figures(&mut px, width, height, &proj, &figs, extra, &sim.world);
@@ -868,20 +1100,29 @@ fn main() {
                 // fv-render draws the figures and what their hands hold.
                 renderer.set_living(Living { tick: sim.world.tick, figures: figs, ..Default::default() });
                 let mut px = renderer.render(&view, &camera);
-                let line1 = format!("fv-body record_body --scene {}: figures drawn by fv-render", a.scene);
-                label(&mut px, width, height, &[&line1, &line2]);
+                if search && a.b2 {
+                    // A narrow picture: each climber's line on its own.
+                    let mut lines = vec!["SHOWN: simulated by fv-body; text overlaid", line2.as_str()];
+                    lines.extend(line3.split("  |  "));
+                    label(&mut px, width, height, &lines);
+                } else if search {
+                    label(&mut px, width, height, &[SEARCH_CAPTION[0], SEARCH_CAPTION[1], &line2, &line3]);
+                } else {
+                    let line1 = format!("fv-body record_body --scene {}: figures drawn by fv-render", a.scene);
+                    label(&mut px, width, height, &[&line1, &line2]);
+                }
                 px
             };
             let px = &mut px;
             ff.stdin.as_mut().unwrap().write_all(px).expect("write to ffmpeg");
             frames += 1;
-            if s == 0 { if let Some(k) = still {
-                let path = format!("{stem}-t{tick:04}-{}.png", stills_left[k].0);
+            if s == 0 { if let Some(name) = &still {
+                let path = format!("{stem}-t{tick:04}-{name}.png");
                 write_png(&path, width, height, px);
                 println!("still {path}");
             }}
         }
-        if let Some(k) = still { let _ = stills_left.remove(k); }
+        if let Some(name) = still { stills_left.retain(|(n, _)| *n != name.as_str()); }
     }
     drop(ff.stdin.take());
     ff.wait().expect("ffmpeg");

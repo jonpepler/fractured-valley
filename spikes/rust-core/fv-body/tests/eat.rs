@@ -3,6 +3,8 @@
 //! the q, and the world's and the body's books stay exact every tick. A
 //! take is a reach out, a grasp and a return, timed by the reach's length.
 
+mod common;
+use common::{DM, S};
 use fv_body::body::*;
 use fv_body::eat::{self, Eating};
 use fv_body::units::*;
@@ -16,16 +18,23 @@ use fv_core::units::*;
 use fv_core::world::World;
 
 const KG: i64 = 1_000_000_000;
-const FOOD: [usize; 3] = [10, 6, 4];
-const ROCK: [usize; 3] = [9, 7, 4];
+/// The food's and the rock's cells: one cell each, at the low corner of
+/// their decimetre (the scene is laid out in decimetres, `common`).
+const FOOD: [usize; 3] = [10 * S, 6 * S, 4 * S];
+const ROCK: [usize; 3] = [9 * S, 7 * S, 4 * S];
+/// Cells to a cubic decimetre (a cell's matter is this share of a 10 cm
+/// cell's).
+const PER: i64 = (S * S * S) as i64;
+/// The body stands here: in line with the food's cell, a step short of it.
+const AT: [i64; 3] = [9 * DM + 50_000, 6 * DM + CELL / 2, 4 * DM];
 
-/// Stone ground 4 cells deep; a small piece of wood (the stand-in for
-/// food: fv-core has none yet) and a stone block on it.
+/// Stone ground 0.4 m deep; a small piece of wood (the stand-in for
+/// food: fv-core has none yet) and a stone block on it, a cell each.
 fn scene() -> World {
-    let mut w = World::new(20, 12, 24, 7, celsius(15));
+    let mut w = common::world(20, 12, 24, 7, celsius(15));
     let subs = w.subs.clone();
     let stone = Cell::solid_of(STONE, 1000, 2, celsius(15), &subs);
-    for z in 0..4 { for y in 0..12 { for x in 0..20 { w.set(x, y, z, stone) } } }
+    for z in 0..4 { for y in 0..12 { for x in 0..20 { common::set(&mut w, x, y, z, stone) } } }
     w.set(FOOD[0], FOOD[1], FOOD[2], Cell::solid_of(WOOD, 100, 120, celsius(15), &subs));
     w.set(ROCK[0], ROCK[1], ROCK[2], stone);
     bond_all(&mut w, natural_bonds);
@@ -44,7 +53,7 @@ fn cell_mass(sim: &Sim, c: [usize; 3]) -> i64 { let k = sim.world.get(c[0], c[1]
 fn a_person_takes_food_from_a_cell_and_eats_it_all_with_exact_books() {
     let mut sim = Sim::new(scene(), Sky::NIGHT);
     let mut bodies = Bodies::default();
-    bodies.add(Body::new(1, Build::PERSON, 70 * KG, [9 * CELL + 50_000, 6 * CELL + 50_000, 4 * CELL], 50_000_000_000));
+    bodies.add(Body::new(1, Build::PERSON, 70 * KG, AT, 50_000_000_000));
     let mut before = *sim.world.get(FOOD[0], FOOD[1], FOOD[2]);
     let mut took = None;
     let mut ate = None;
@@ -59,7 +68,7 @@ fn a_person_takes_food_from_a_cell_and_eats_it_all_with_exact_books() {
         sim.step();
         if tick == 5 {
             // Out of reach first: a cell across the box.
-            assert_eq!(bodies.act(1, Act::Take { cell: [18, 1, 4], hand: 0 }, &mut sim), Some(Outcome::Refused));
+            assert_eq!(bodies.act(1, Act::Take { cell: common::cell_of_dm([18, 1, 4]), hand: 0 }, &mut sim), Some(Outcome::Refused));
             assert_eq!(bodies.act(1, Act::Take { cell: FOOD.map(|v| v as i64), hand: 0 }, &mut sim), None);
             // Busy reaching: no eat (the hand is empty anyway), no second take.
             assert_eq!(bodies.act(1, Act::Eat { hand: 0 }, &mut sim), Some(Outcome::Refused));
@@ -99,7 +108,7 @@ fn a_person_takes_food_from_a_cell_and_eats_it_all_with_exact_books() {
     let food_mass = before.solid_mass().0 + before.water.0;
     let food_uj = before.chemical(&sim.world.subs).0;
     assert_eq!(took, Some(Outcome::Took { mass: food_mass }));
-    assert!((55_800_000..=56_200_000).contains(&food_mass), "{food_mass}");
+    assert!((55_800_000 / PER..=56_200_000 / PER).contains(&food_mass), "{food_mass}");
     assert_eq!(cell_mass(&sim, FOOD), 0, "the cell is empty");
     // The reach: the body turned to the cell (it stood facing +x, the cell
     // a step ahead and down at its feet), the hand went out over 0.5–0.9 s,
@@ -132,16 +141,18 @@ fn a_person_takes_food_from_a_cell_and_eats_it_all_with_exact_books() {
         bites += 1;
         expect += eat::BITE_AT as usize + eat::chew_ticks(WOOD, bite) as usize;
     }
-    assert!(bites == 7 || (bites == 8 && food_mass - 7 * eat::BITE < 1_000), "{bites} bites of {food_mass} µg");
+    let whole = ((56_000_000 / PER + eat::BITE - 1) / eat::BITE) as usize;
+    assert!(bites == whole || (bites == whole + 1 && food_mass - whole as i64 * eat::BITE < 1_000), "{bites} bites of {food_mass} µg");
     assert_eq!(eat::chew_ticks(WOOD, eat::BITE), 28 * 200 / 12);
     // (The eat starts in answer to `Took`, after that tick's step, so that
     // tick counts as eating; the last tick is back to standing.)
     assert_eq!(eat_ticks, expect);
-    assert!(chew_ticks > 6 * 400, "chewing most of the time: {chew_ticks} of {eat_ticks}");
+    assert!(chew_ticks > (whole - 1) * 400 && chew_ticks * 2 > eat_ticks, "chewing most of the time: {chew_ticks} of {eat_ticks}");
     // Digestion moves its food energy to the store at 200 W: the stomach
     // never held it all at once (digestion ran alongside), and the store
     // has gained what left it.
-    assert!(stomach_peak > 0 && stomach_peak < q_of_uj(food_uj));
+    // (One bite, a 5 cm cell's worth, is swallowed whole before any is digested.)
+    assert!(stomach_peak > 0 && (stomach_peak < q_of_uj(food_uj) || bites == 1));
     // The hand rises to the mouth over 0.7 s and back.
     // (The first entry is the eat's tick 0, the tick it started.)
     assert_eq!(at_mouth[0], 0);
@@ -156,7 +167,7 @@ fn a_person_takes_food_from_a_cell_and_eats_it_all_with_exact_books() {
 fn a_hand_takes_at_most_two_kilograms_and_stone_is_not_food() {
     let mut sim = Sim::new(scene(), Sky::NIGHT);
     let mut bodies = Bodies::default();
-    bodies.add(Body::new(1, Build::PERSON, 70 * KG, [9 * CELL + 50_000, 6 * CELL + 50_000, 4 * CELL], 50_000_000_000));
+    bodies.add(Body::new(1, Build::PERSON, 70 * KG, AT, 50_000_000_000));
     sim.step();
     assert_eq!(bodies.act(1, Act::Take { cell: ROCK.map(|v| v as i64), hand: 1 }, &mut sim), None);
     // The rock is behind and to the left: the body turns to it.
@@ -172,7 +183,8 @@ fn a_hand_takes_at_most_two_kilograms_and_stone_is_not_food() {
     }
     let [(1, Outcome::Took { mass })] = o[..] else { panic!("{o:?}") };
     assert!(bodies.list[0].facing[1] > 0 && bodies.list[0].facing[0] <= 0, "{:?}", bodies.list[0].facing);
-    assert!(mass <= eat::HAND_LOAD && mass > eat::HAND_LOAD - 10, "{mass}");
+    // A hand's load, or the whole block if it is less (a 5 cm cell of stone).
+    assert!(mass <= eat::HAND_LOAD && mass > eat::HAND_LOAD.min(rock) - 10, "{mass}");
     assert_eq!(after, rock - mass, "the rest stays in the cell");
     check(&sim, &bodies, 0);
     assert_eq!(bodies.list[0].mode, Mode::Stand);
@@ -182,7 +194,7 @@ fn a_hand_takes_at_most_two_kilograms_and_stone_is_not_food() {
     // Its weight is on the ground with the body's.
     let w: i64 = bodies.loads.iter().map(|l| l.1).sum();
     assert_eq!(w, bodies.list[0].weight_un());
-    assert!(bodies.list[0].weight_un() > (72 * KG as i128 * 980_665 / 100_000_000) as i64 - 10);
+    assert!(bodies.list[0].weight_un() > ((70 * KG + mass) as i128 * 980_665 / 100_000_000) as i64 - 10);
 }
 
 /// The reach's time grows with its length (Fitts), and a stoop for a low
@@ -190,10 +202,10 @@ fn a_hand_takes_at_most_two_kilograms_and_stone_is_not_food() {
 /// the feet two cells off slow; both within 0.5–0.9 s, the return ~0.5 s.
 #[test]
 fn a_reach_takes_longer_the_further_and_lower_it_goes() {
-    let b = Body::new(1, Build::PERSON, 70 * KG, [9 * CELL + 50_000, 6 * CELL + 50_000, 4 * CELL], 50_000_000_000);
-    let near_table = eat::reach_ticks(&b, [10, 6, 12]);
-    let far_table = eat::reach_ticks(&b, [13, 6, 12]);
-    let floor = eat::reach_ticks(&b, [11, 6, 4]);
+    let b = Body::new(1, Build::PERSON, 70 * KG, AT, 50_000_000_000);
+    let near_table = eat::reach_ticks(&b, common::cell_of_dm([10, 6, 12]));
+    let far_table = eat::reach_ticks(&b, common::cell_of_dm([13, 6, 12]));
+    let floor = eat::reach_ticks(&b, common::cell_of_dm([11, 6, 4]));
     eprintln!("table beside {near_table:?}, table 0.4 m off {far_table:?}, floor {floor:?} (ticks out, back)");
     assert!(near_table.0 < far_table.0 && far_table.0 < floor.0);
     assert!(near_table.0 >= eat::REACH_MIN && floor.0 <= eat::REACH_MAX);
@@ -212,7 +224,7 @@ fn a_take_cut_short_or_beaten_to_the_food_ends_in_an_outcome() {
     let start = || {
         let mut sim = Sim::new(scene(), Sky::NIGHT);
         let mut bodies = Bodies::default();
-        bodies.add(Body::new(1, Build::PERSON, 70 * KG, [9 * CELL + 50_000, 6 * CELL + 50_000, 4 * CELL], 50_000_000_000));
+        bodies.add(Body::new(1, Build::PERSON, 70 * KG, AT, 50_000_000_000));
         sim.step();
         assert_eq!(bodies.act(1, Act::Take { cell: FOOD.map(|v| v as i64), hand: 0 }, &mut sim), None);
         (sim, bodies)
@@ -230,7 +242,7 @@ fn a_take_cut_short_or_beaten_to_the_food_ends_in_an_outcome() {
     let (mut sim, mut bodies) = start();
     assert!(steps(&mut sim, &mut bodies, reach + 1).is_empty());
     let m = bodies.list[0].hands[0].unwrap().mass();
-    assert_eq!(bodies.act(1, Act::WalkTo { goal: [3 * CELL, 3 * CELL], speed: mm_s(1_000) }, &mut sim), None);
+    assert_eq!(bodies.act(1, Act::WalkTo { goal: [3 * DM, 3 * DM], speed: mm_s(1_000) }, &mut sim), None);
     assert_eq!(steps(&mut sim, &mut bodies, 1)[..2], [(1, Outcome::Interrupted), (1, Outcome::Took { mass: m })]);
     // Beaten to it: the cell is emptied mid-reach.
     let (mut sim, mut bodies) = start();

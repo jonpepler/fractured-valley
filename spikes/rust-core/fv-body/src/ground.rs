@@ -1,7 +1,7 @@
 //! What a body can find in the cells around it. The world labels nothing
 //! walkable (22.4): a body reads matter and decides.
 
-use crate::units::CELL;
+use crate::units::{cells_ceil, CELL};
 use fv_core::substance::NONE;
 use fv_core::world::World;
 
@@ -21,12 +21,17 @@ pub fn solid(w: &World, c: [i64; 3]) -> bool {
 /// Whether a body can occupy cell `c` (no solid in it; water is fine).
 pub fn open(w: &World, c: [i64; 3]) -> bool { !solid(w, c) }
 
+/// The room a standable support needs open over it, µm (a foot and an
+/// ankle, 20 cm), and in cells.
+pub const FOOT_ROOM: i64 = 200_000;
+pub const FOOT_ROWS: i64 = cells_ceil(FOOT_ROOM);
+
 /// The highest standable support under or near a foot at column (x, y):
-/// the top face of a solid cell with open cells above it, searched from
+/// the top face of a solid cell with [`FOOT_ROOM`] open above it, searched from
 /// `from_z` (a cell row) up `up` rows and down `down` rows, nearest first
 /// (ties go up). Returns the support cell's z.
 pub fn support(w: &World, x: i64, y: i64, from_z: i64, up: i64, down: i64) -> Option<i64> {
-    let stands = |z: i64| solid(w, [x, y, z]) && open(w, [x, y, z + 1]) && open(w, [x, y, z + 2]);
+    let stands = |z: i64| solid(w, [x, y, z]) && (1..=FOOT_ROWS).all(|k| open(w, [x, y, z + k]));
     for d in 0..=up.max(down) {
         if d <= up && stands(from_z + d) { return Some(from_z + d) }
         if d > 0 && d <= down && stands(from_z - d) { return Some(from_z - d) }
@@ -34,7 +39,7 @@ pub fn support(w: &World, x: i64, y: i64, from_z: i64, up: i64, down: i64) -> Op
     None
 }
 
-/// Whether a body `height` cells tall can stand with its feet on top of
+/// Whether a body `height` cells tall ([`crate::body::Build::rows`]) can stand with its feet on top of
 /// cell row `z` (the support) at column (x, y): its whole column open.
 pub fn clear(w: &World, x: i64, y: i64, z: i64, height: i64) -> bool {
     (1..=height).all(|k| open(w, [x, y, z + k]))
@@ -127,8 +132,8 @@ pub fn trace(w: &World, a: [i64; 2], b: [i64; 2], z0: i64, up: i64, down: i64, h
                 Some(s) if clear(w, c[0], c[1], s, height) => { z = s; None }
                 Some(_) => Some(Stop::Wall),
                 None => {
-                    let fz = z + 1;
-                    if solid(w, [c[0], c[1], fz]) || solid(w, [c[0], c[1], fz + 1]) { Some(Stop::Wall) } else { Some(Stop::Edge) }
+                    // Matter at the feet (within a foot's room): a wall.
+                    if (1..=FOOT_ROWS).any(|k| solid(w, [c[0], c[1], z + k])) { Some(Stop::Wall) } else { Some(Stop::Edge) }
                 }
             }
         };

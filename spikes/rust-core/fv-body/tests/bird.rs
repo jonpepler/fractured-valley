@@ -5,6 +5,8 @@
 //! solid cells and none while airborne, a save round-trip, and no figure
 //! point inside a solid.
 
+mod common;
+use common::{cells, DM, S};
 use fv_body::body::*;
 use fv_body::fly::{self, Stage};
 use fv_body::save::{decode, encode};
@@ -24,11 +26,11 @@ const STORE: i64 = 39_000_000;
 
 /// Stone 4 cells deep under a soil top (its top face at 0.4 m).
 fn ground(nx: usize, ny: usize, nz: usize) -> World {
-    let mut w = World::new(nx, ny, nz, 7, celsius(15));
+    let mut w = common::world(nx, ny, nz, 7, celsius(15));
     let subs = w.subs.clone();
     let stone = Cell::solid_of(STONE, 1000, 2, celsius(15), &subs);
     let soil = Cell::solid_of(SOIL, 1000, 150, celsius(15), &subs);
-    for x in 0..nx { for y in 0..ny { for z in 0..4 { w.set(x, y, z, if z == 3 { soil } else { stone }) } } }
+    for x in 0..nx { for y in 0..ny { for z in 0..4 { common::set(&mut w, x, y, z, if z == 3 { soil } else { stone }) } } }
     bond_all(&mut w, natural_bonds);
     w
 }
@@ -37,7 +39,7 @@ fn ground(nx: usize, ny: usize, nz: usize) -> World {
 fn wood(w: &mut World, cells: impl IntoIterator<Item = [usize; 3]>) {
     let subs = w.subs.clone();
     let c = Cell::solid_of(WOOD, 1000, 100, celsius(15), &subs);
-    for [x, y, z] in cells { w.set(x, y, z, c) }
+    for [x, y, z] in cells { common::set(w, x, y, z, c) }
     bond_all(w, natural_bonds);
 }
 
@@ -102,9 +104,9 @@ fn the_great_tits_numbers() {
     // People and quadrupeds: refused.
     let mut sim = Sim::new(ground(20, 20, 20), Sky::NIGHT);
     let mut bodies = Bodies::default();
-    let p = bodies.place(5, 5, 4, Build::PERSON, &sim.world);
-    let f = bodies.place(10, 10, 4, Build::FOX, &sim.world);
-    for id in [p, f] { assert_eq!(bodies.act(id, Act::FlyTo { goal: [8 * CELL, 5 * CELL, 4 * CELL] }, &mut sim), Some(Outcome::Refused)) }
+    let p = bodies.place(cells(5), cells(5), cells(4), Build::PERSON, &sim.world);
+    let f = bodies.place(cells(10), cells(10), cells(4), Build::FOX, &sim.world);
+    for id in [p, f] { assert_eq!(bodies.act(id, Act::FlyTo { goal: [8 * DM, 5 * DM, 4 * DM] }, &mut sim), Some(Outcome::Refused)) }
 }
 
 /// Hopping: both feet together, ~3 hops a second at 0.2 m/s; the feet
@@ -115,9 +117,9 @@ fn the_great_tits_numbers() {
 fn a_tit_hops_on_the_ground() {
     let mut sim = Sim::new(ground(40, 10, 20), Sky::NIGHT);
     let mut bodies = Bodies::default();
-    let id = tit(&mut bodies, [5 * CELL + 50_000, 5 * CELL + 50_000, 4 * CELL], &sim.world);
+    let id = tit(&mut bodies, [5 * DM + 50_000, 5 * DM + 50_000, 4 * DM], &sim.world);
     assert!(bodies.list[0].feet.iter().all(|f| f.is_some()));
-    let goal = [15 * CELL, 5 * CELL + 50_000];
+    let goal = [15 * DM, 5 * DM + 50_000];
     assert_eq!(bodies.act(id, Act::WalkTo { goal, speed: mm_s(200) }, &mut sim), None);
     let (mut airborne, mut grounded, mut total, mut plants) = (0, 0, 0i128, std::collections::BTreeSet::new());
     let mut arrived = None;
@@ -174,7 +176,8 @@ fn fly_to(sim: &mut Sim, bodies: &mut Bodies, goal: [i64; 3], ticks: u64) -> Run
                 for frac in [0.0, 0.2, 0.4, 0.6, 0.8] {
                     let fig = bodies.figures(Some(&sim.world), sim.world.tick, frac).remove(0);
                     let (l, rt) = (fig.joints[fv_draw::bird::L_WING[2]], fig.joints[fv_draw::bird::R_WING[2]]);
-                    let span = ((l[0] - rt[0]).powi(2) + (l[1] - rt[1]).powi(2) + (l[2] - rt[2]).powi(2)).sqrt();
+                    // In decimetres (the figure is in cells).
+                    let span = ((l[0] - rt[0]).powi(2) + (l[1] - rt[1]).powi(2) + (l[2] - rt[2]).powi(2)).sqrt() / S as f32;
                     if f.bound { assert!(span < 0.4, "folded: {span}") } else { r.spread = r.spread.max(span) }
                     assert!(matches!(fig.hint, fv_draw::Hint::Fly | fv_draw::Hint::Flee));
                 }
@@ -198,8 +201,8 @@ fn a_tit_flies_to_a_perch_5_m_away_and_lands_on_it() {
     wood(&mut w, (4..14).map(|z| [60, 6, z]));
     let mut sim = Sim::new(w, Sky::NIGHT);
     let mut bodies = Bodies::default();
-    tit(&mut bodies, [10 * CELL + 50_000, 6 * CELL + 50_000, 4 * CELL], &sim.world);
-    let goal = [60 * CELL + 50_000, 6 * CELL + 50_000, 14 * CELL];
+    tit(&mut bodies, [10 * DM + 50_000, 6 * DM + 50_000, 4 * DM], &sim.world);
+    let goal = [60 * DM + 50_000, 6 * DM + 50_000, 14 * DM];
     let store0 = bodies.list[0].store;
     let r = fly_to(&mut sim, &mut bodies, goal, 400);
     let b = &bodies.list[0];
@@ -211,12 +214,15 @@ fn a_tit_flies_to_a_perch_5_m_away_and_lands_on_it() {
     assert!(miss <= 30_000, "landed {miss} µm from the goal");
     assert!(r.outs.iter().all(|o| matches!(o.1, Outcome::Landed { .. })), "{:?}", r.outs);
     // On the post's top, standing, its weight on the post.
-    assert_eq!(b.pos[2], 14 * CELL);
-    assert_eq!(b.feet_cell(), [60, 6, 14]);
-    assert_eq!(bodies.loads, vec![([60, 6, 13], b.weight_un())]);
+    assert_eq!(b.pos[2], 14 * DM);
+    assert_eq!(b.feet_cell(), cell_of(goal));
+    // Its weight on the post's top cell (at 5 cm, the cells its two feet are on).
+    assert!(bodies.loads.iter().all(|l| l.0[2] == cell_of(goal)[2] - 1 && ground::solid(&sim.world, l.0)), "{:?}", bodies.loads);
+    assert_eq!(bodies.loads.iter().map(|l| l.1).sum::<i64>(), b.weight_un());
+    if CELL == DM { assert_eq!(bodies.loads, vec![(cell_of([goal[0], goal[1], goal[2] - 1]), b.weight_un())]) }
     // Push: ~3.9 body weights (starlings ~4, Earls 2000).
     assert!((350..=420).contains(&(r.push * 100 / b.weight_un())), "{}", r.push);
-    assert!(r.spread > 1.8 && r.spread <= 2.4, "wings spread {} cells (span 2.4)", r.spread);
+    assert!(r.spread > 1.8 && r.spread <= 2.4, "wings spread {} dm (span 2.4)", r.spread);
     // It flap-bounded (once it had its height: it climbs flapping), and
     // flew ≤ 6 m/s.
     assert!(r.bound >= 2, "{} bounding ticks", r.bound);
@@ -238,9 +244,9 @@ fn a_tit_flies_to_a_perch_5_m_away_and_lands_on_it() {
     let f = bodies.figures(Some(&sim.world), sim.world.tick, 0.0).remove(0);
     assert_eq!(f.hint, fv_draw::Hint::Alert);
     // And off again, back to the ground.
-    let r2 = fly_to(&mut sim, &mut bodies, [40 * CELL, 6 * CELL, 4 * CELL], 400);
+    let r2 = fly_to(&mut sim, &mut bodies, [40 * DM, 6 * DM, 4 * DM], 400);
     assert!(matches!(r2.outs.last(), Some((_, Outcome::Landed { miss })) if *miss < 30_000), "{:?}", r2.outs);
-    assert_eq!(bodies.list[0].pos[2], 4 * CELL);
+    assert_eq!(bodies.list[0].pos[2], 4 * DM);
 }
 
 /// A wall 1.5 m high across the way: the tit flies into it, the flight
@@ -251,15 +257,15 @@ fn a_tit_that_flies_into_a_wall_falls() {
     wood(&mut w, (0..12).flat_map(|y| (4..19).map(move |z| [30, y, z])));
     let mut sim = Sim::new(w, Sky::NIGHT);
     let mut bodies = Bodies::default();
-    tit(&mut bodies, [10 * CELL + 50_000, 6 * CELL + 50_000, 4 * CELL], &sim.world);
-    let goal = [50 * CELL, 6 * CELL + 50_000, 4 * CELL];
+    tit(&mut bodies, [10 * DM + 50_000, 6 * DM + 50_000, 4 * DM], &sim.world);
+    let goal = [50 * DM, 6 * DM + 50_000, 4 * DM];
     let r = fly_to(&mut sim, &mut bodies, goal, 400);
     eprintln!("{:?}", r.outs);
     assert!(matches!(r.outs.first(), Some((_, Outcome::Fell { .. }))), "{:?}", r.outs);
     assert!(!r.outs.iter().any(|o| matches!(o.1, Outcome::Landed { .. })));
     let b = &bodies.list[0];
-    assert!(b.pos[0] < 30 * CELL && b.pos[0] >= 29 * CELL, "at the wall's foot: {:?}", b.pos);
-    assert_eq!(b.pos[2], 4 * CELL);
+    assert!(b.pos[0] < 30 * DM && b.pos[0] >= 29 * DM, "at the wall's foot: {:?}", b.pos);
+    assert_eq!(b.pos[2], 4 * DM);
 }
 
 /// In the air it can be re-aimed but not asked to stand; a crouch before
@@ -268,22 +274,22 @@ fn a_tit_that_flies_into_a_wall_falls() {
 fn a_flight_is_re_aimed_in_the_air_and_a_crouch_is_interrupted() {
     let mut sim = Sim::new(ground(80, 12, 30), Sky::NIGHT);
     let mut bodies = Bodies::default();
-    tit(&mut bodies, [10 * CELL, 6 * CELL, 4 * CELL], &sim.world);
-    assert_eq!(bodies.act(1, Act::FlyTo { goal: [500 * CELL, 6 * CELL, 4 * CELL] }, &mut sim), Some(Outcome::Refused));
-    assert_eq!(bodies.act(1, Act::FlyTo { goal: [40 * CELL, 6 * CELL, 4 * CELL] }, &mut sim), None);
+    tit(&mut bodies, [10 * DM, 6 * DM, 4 * DM], &sim.world);
+    assert_eq!(bodies.act(1, Act::FlyTo { goal: [500 * DM, 6 * DM, 4 * DM] }, &mut sim), Some(Outcome::Refused));
+    assert_eq!(bodies.act(1, Act::FlyTo { goal: [40 * DM, 6 * DM, 4 * DM] }, &mut sim), None);
     assert!(tick(&mut sim, &mut bodies, 0).is_empty());
     assert_eq!(bodies.act(1, Act::Stand, &mut sim), Some(Outcome::Stopped));
     assert_eq!(tick(&mut sim, &mut bodies, 1), vec![(1, Outcome::Interrupted)]);
-    assert_eq!(bodies.act(1, Act::FlyTo { goal: [40 * CELL, 6 * CELL, 4 * CELL] }, &mut sim), None);
+    assert_eq!(bodies.act(1, Act::FlyTo { goal: [40 * DM, 6 * DM, 4 * DM] }, &mut sim), None);
     let mut t = 2;
     while !fly::airborne(&bodies.list[0]) { assert!(tick(&mut sim, &mut bodies, t).is_empty()); t += 1 }
     assert_eq!(bodies.act(1, Act::Stand, &mut sim), Some(Outcome::Refused));
-    assert_eq!(bodies.act(1, Act::FlyTo { goal: [20 * CELL, 9 * CELL, 4 * CELL] }, &mut sim), None);
+    assert_eq!(bodies.act(1, Act::FlyTo { goal: [20 * DM, 9 * DM, 4 * DM] }, &mut sim), None);
     let mut out = Vec::new();
     for _ in 0..200 { out.extend(tick(&mut sim, &mut bodies, t)); t += 1; if bodies.list[0].mode == Mode::Stand { break } }
     assert!(matches!(out[..], [(1, Outcome::Landed { miss })] if miss < 30_000), "{out:?}");
     let b = &bodies.list[0];
-    assert!((b.pos[0] - 20 * CELL).abs() < 30_000 && (b.pos[1] - 9 * CELL).abs() < 30_000, "{:?}", b.pos);
+    assert!((b.pos[0] - 20 * DM).abs() < 30_000 && (b.pos[1] - 9 * DM).abs() < 30_000, "{:?}", b.pos);
 }
 
 /// Level flight over 8 m of open ground: after the climb, flap 4 ticks,
@@ -293,8 +299,8 @@ fn a_flight_is_re_aimed_in_the_air_and_a_crouch_is_interrupted() {
 fn level_flight_flap_bounds() {
     let mut sim = Sim::new(ground(110, 12, 30), Sky::NIGHT);
     let mut bodies = Bodies::default();
-    tit(&mut bodies, [10 * CELL, 6 * CELL, 4 * CELL], &sim.world);
-    assert_eq!(bodies.act(1, Act::FlyTo { goal: [100 * CELL, 6 * CELL, 4 * CELL] }, &mut sim), None);
+    tit(&mut bodies, [10 * DM, 6 * DM, 4 * DM], &sim.world);
+    assert_eq!(bodies.act(1, Act::FlyTo { goal: [100 * DM, 6 * DM, 4 * DM] }, &mut sim), None);
     let (mut seq, mut zs, mut out) = (String::new(), Vec::new(), Vec::new());
     for t in 0..300 {
         out.extend(tick(&mut sim, &mut bodies, t));

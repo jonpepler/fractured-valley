@@ -174,6 +174,9 @@ pub const LAND_ABOVE: i64 = 20_000;
 pub const HUMP: i64 = 300_000;
 /// Each foot's distance out from the midline, µm.
 pub const HALF_WIDTH: i64 = 10_000;
+/// Climbing to the goal's height, it aims to have it this far short of
+/// the goal, horizontally, µm [U].
+pub const CLIMB_SHORT: i64 = 100_000;
 
 /// Whether `b` is in the air in a flight (no foot down).
 pub fn airborne(b: &Body) -> bool { matches!(&b.mode, Mode::Fly(f) if f.stage == Stage::Air) }
@@ -215,7 +218,7 @@ pub fn hops(b: &mut Body, w: &World, wing: &Wing, d: i64, z: i64) {
             let at = [b.pos[0] + (b.facing[0] * ahead + side[0] * s * HALF_WIDTH) / 1000,
                       b.pos[1] + (b.facing[1] * ahead + side[1] * s * HALF_WIDTH) / 1000];
             let c = [at[0].div_euclid(CELL), at[1].div_euclid(CELL)];
-            b.feet[k] = ground::support(w, c[0], c[1], z, b.build.step_up, b.build.step_down)
+            b.feet[k] = ground::support(w, c[0], c[1], z, b.build.up_rows(), b.build.down_rows())
                 .map(|fz| Plant { cell: [c[0], c[1], fz], at: [at[0], at[1], ground::top_um(fz)] });
         }
     }
@@ -326,9 +329,9 @@ fn air(b: &mut Body, w: &World, wing: &Wing, mut f: Flying) -> Option<Outcome> {
     } else {
         // Along: toward the goal at the speed it can still stop from, and
         // slowly enough to gain the height first (a steep climb is a slow
-        // one), a cell short of the goal.
+        // one), [`CLIMB_SHORT`] short of the goal.
         let mut want = wing.cruise.min(walk::sqrt_floor(2 * DEC as i128 * dh as i128) as i64);
-        if below > 0 { want = want.min(((dh - CELL).max(0) as i128 * VZ_UP as i128 / below as i128) as i64) }
+        if below > 0 { want = want.min(((dh - CLIMB_SHORT).max(0) as i128 * VZ_UP as i128 / below as i128) as i64) }
         let vh_des = if dh <= want { gxy } else { [(gxy[0] as i128 * want as i128 / dh as i128) as i64, (gxy[1] as i128 * want as i128 / dh as i128) as i64] };
         let vh = approach2([b.vel[0], b.vel[1]], vh_des, ACC);
         // Up and down: toward the path's height; over the goal, down.

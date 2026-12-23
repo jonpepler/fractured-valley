@@ -4,6 +4,8 @@
 //! solid cells and (still) summing exactly to the weight. Deer and foxes
 //! keep the gait choice and duty factors they had before ladders.
 
+mod common;
+use common::{cells, DM, S};
 use fv_body::body::*;
 use fv_body::save::{decode, encode};
 use fv_body::units::*;
@@ -22,13 +24,13 @@ use fv_core::world::World;
 /// Stone 4 cells deep under a soil top; from x = `step_x` on, a step
 /// `step_h` cells higher.
 fn ground(nx: usize, ny: usize, step_x: usize, step_h: usize) -> World {
-    let mut w = World::new(nx, ny, 24, 7, celsius(15));
+    let mut w = common::world(nx, ny, 24, 7, celsius(15));
     let subs = w.subs.clone();
     let stone = Cell::solid_of(STONE, 1000, 2, celsius(15), &subs);
     let soil = Cell::solid_of(SOIL, 1000, 150, celsius(15), &subs);
     for x in 0..nx {
         let h = 4 + if x >= step_x { step_h } else { 0 };
-        for y in 0..ny { for z in 0..h { w.set(x, y, z, if z + 1 == h { soil } else { stone }) } }
+        for y in 0..ny { for z in 0..h { common::set(&mut w, x, y, z, if z + 1 == h { soil } else { stone }) } }
     }
     bond_all(&mut w, natural_bonds);
     w
@@ -139,9 +141,9 @@ fn a_hare_hops_half_bounds_and_gallops_up_its_own_ladder() {
 fn a_running_hare_reaches_each_gaits_offsets_and_its_top_speed() {
     let mut sim = Sim::new(ground(1_100, 8, 10_000, 0), Sky::NIGHT);
     let mut bodies = Bodies::default();
-    let id = bodies.place(3, 4, 4, Build::HARE, &sim.world);
+    let id = bodies.place(cells(3), cells(4), cells(4), Build::HARE, &sim.world);
     assert_eq!(bodies.list[0].plants().count(), 4);
-    let goal = [1_090 * CELL, 4 * CELL + 50_000];
+    let goal = [1_090 * DM, 4 * DM + 50_000];
     let q = *Build::HARE.quad().unwrap();
     let mut reached = Vec::new();
     let stages = [(1_000, GaitKind::Hop), (2_500, GaitKind::HalfBound), (6_000, GaitKind::Rotary), (19_000, GaitKind::Rotary)];
@@ -180,10 +182,10 @@ fn each_posture_is_entered_held_and_left_with_exact_books_and_loads() {
         for p in Posture::ALL {
             let mut sim = Sim::new(ground(40, 20, 1_000, 0), Sky::NIGHT);
             let mut bodies = Bodies::default();
-            let id = bodies.place(12, 10, 4, build, &sim.world);
+            let id = bodies.place(cells(12), cells(10), cells(4), build, &sim.world);
             let mut t = 0;
             // Walking, then asked: the walk ends Interrupted, the posture Posed.
-            assert_eq!(bodies.act(id, Act::WalkTo { goal: [30 * CELL, 10 * CELL], speed: mm_s(800) }, &mut sim), None);
+            assert_eq!(bodies.act(id, Act::WalkTo { goal: [30 * DM, 10 * DM], speed: mm_s(800) }, &mut sim), None);
             for _ in 0..5 { tick(&mut sim, &mut bodies, t); t += 1 }
             assert_eq!(bodies.act(id, Act::Posture(p), &mut sim), None);
             let mut outs = Vec::new();
@@ -231,7 +233,7 @@ fn each_posture_is_entered_held_and_left_with_exact_books_and_loads() {
             assert_eq!(bodies.act(id, Act::Posture(p), &mut sim), None);
             tick(&mut sim, &mut bodies, t);
             t += 1;
-            let r = bodies.act(id, Act::WalkTo { goal: [5 * CELL, 10 * CELL], speed: mm_s(1_000) }, &mut sim);
+            let r = bodies.act(id, Act::WalkTo { goal: [5 * DM, 10 * DM], speed: mm_s(1_000) }, &mut sim);
             assert_eq!(r, None);
             let o = tick(&mut sim, &mut bodies, t);
             assert_eq!(o, vec![(id, Outcome::Interrupted)]);
@@ -244,9 +246,9 @@ fn each_posture_is_entered_held_and_left_with_exact_books_and_loads() {
 fn people_are_refused_postures_and_pounces() {
     let mut sim = Sim::new(ground(20, 20, 1_000, 0), Sky::NIGHT);
     let mut bodies = Bodies::default();
-    let id = bodies.place(5, 5, 4, Build::PERSON, &sim.world);
+    let id = bodies.place(cells(5), cells(5), cells(4), Build::PERSON, &sim.world);
     assert_eq!(bodies.act(id, Act::Posture(Posture::Bedded), &mut sim), Some(Outcome::Refused));
-    assert_eq!(bodies.act(id, Act::Pounce { target: [8 * CELL, 5 * CELL, 4 * CELL] }, &mut sim), Some(Outcome::Refused));
+    assert_eq!(bodies.act(id, Act::Pounce { target: [8 * DM, 5 * DM, 4 * DM] }, &mut sim), Some(Outcome::Refused));
 }
 
 /// A fox pounces at `target` from (5.5, 10.5) cells on `w`; returns the
@@ -255,7 +257,7 @@ fn people_are_refused_postures_and_pounces() {
 fn pounce(w: World, target: [i64; 3]) -> (Outcome, u64, Vec<[f32; 3]>) {
     let mut sim = Sim::new(w, Sky::NIGHT);
     let mut bodies = Bodies::default();
-    let id = bodies.place(5, 10, 4, Build::FOX, &sim.world);
+    let id = bodies.place(cells(5), cells(10), cells(4), Build::FOX, &sim.world);
     let store0 = bodies.list[0].store;
     assert_eq!(bodies.act(id, Act::Pounce { target }, &mut sim), None);
     let mut got = None;
@@ -271,7 +273,7 @@ fn pounce(w: World, target: [i64; 3]) -> (Outcome, u64, Vec<[f32; 3]>) {
             if !matches!(&b.mode, Mode::Pounce(p) if p.stage == Stage::Crouch) {
                 assert_eq!(bodies.act(id, Act::Stand, &mut sim), Some(Outcome::Refused));
             }
-            snouts.push(bodies.figures(Some(&sim.world), sim.world.tick, 0.0)[0].joints[fv_draw::quadruped::SNOUT]);
+            snouts.push(bodies.figures(Some(&sim.world), sim.world.tick, 0.0)[0].joints[fv_draw::quadruped::SNOUT].map(|v| v / S as f32)); // dm
         }
         for (_, o) in o {
             assert!(got.is_none(), "one outcome");
@@ -282,29 +284,29 @@ fn pounce(w: World, target: [i64; 3]) -> (Outcome, u64, Vec<[f32; 3]>) {
     let (o, t) = got.expect("landed");
     assert_eq!(bodies.list[0].mode, Mode::Stand, "standing again");
     assert_eq!(bodies.list[0].plants().count(), 4);
-    eprintln!("pounce at {target:?}: {o:?} after {t} ticks, apex {:.2} m, spent {:.1} J", (apex - 4 * CELL) as f64 / 1e6, fv_body::units::joules(store0 - bodies.list[0].store));
+    eprintln!("pounce at {target:?}: {o:?} after {t} ticks, apex {:.2} m, spent {:.1} J", (apex - 4 * DM) as f64 / 1e6, fv_body::units::joules(store0 - bodies.list[0].store));
     (o, t, snouts)
 }
 
 #[test]
 fn a_fox_pounces_on_a_reachable_target_and_lands_on_it() {
     // 1.5 m ahead: a high arc (~1 m), forefeet within a few cm.
-    let (o, t, _) = pounce(ground(60, 20, 1_000, 0), [23 * CELL + 30_000, 10 * CELL + 50_000, 4 * CELL]);
+    let (o, t, _) = pounce(ground(60, 20, 1_000, 0), [23 * DM + 30_000, 10 * DM + 50_000, 4 * DM]);
     let Outcome::Pounced { hit, miss } = o else { panic!("{o:?}") };
     assert!(hit && miss < 30_000, "miss {miss} µm");
     // Crouch 6, flight 2·√(2·1 m/g) = 0.9 s = 18 ticks.
     assert_eq!(t as u32, wild::CROUCH_TICKS + 18 - 1);
     // On a diagonal, 1 m, and onto a step 20 cm up.
-    let (o, _, _) = pounce(ground(60, 30, 1_000, 0), [12 * CELL, 17 * CELL, 4 * CELL]);
+    let (o, _, _) = pounce(ground(60, 30, 1_000, 0), [12 * DM, 17 * DM, 4 * DM]);
     assert!(matches!(o, Outcome::Pounced { hit: true, miss } if miss < 30_000), "{o:?}");
-    let (o, _, _) = pounce(ground(60, 20, 16, 2), [21 * CELL, 10 * CELL + 50_000, 6 * CELL]);
+    let (o, _, _) = pounce(ground(60, 20, 16, 2), [21 * DM, 10 * DM + 50_000, 6 * DM]);
     assert!(matches!(o, Outcome::Pounced { hit: true, miss } if miss < 30_000), "{o:?}");
 }
 
 #[test]
 fn a_fox_misses_a_target_out_of_reach() {
     // 5 m away: it leaps 2.5 m and comes down ~2.5 m short.
-    let (o, _, _) = pounce(ground(100, 20, 1_000, 0), [55 * CELL + 50_000, 10 * CELL + 50_000, 4 * CELL]);
+    let (o, _, _) = pounce(ground(100, 20, 1_000, 0), [55 * DM + 50_000, 10 * DM + 50_000, 4 * DM]);
     let Outcome::Pounced { hit, miss } = o else { panic!("{o:?}") };
     assert!(!hit && miss > 2_000_000, "miss {miss}");
 }
@@ -313,8 +315,8 @@ fn a_fox_misses_a_target_out_of_reach() {
 fn a_crouching_fox_can_be_called_off_and_a_tired_one_cannot_leap() {
     let mut sim = Sim::new(ground(60, 20, 1_000, 0), Sky::NIGHT);
     let mut bodies = Bodies::default();
-    let id = bodies.place(5, 10, 4, Build::FOX, &sim.world);
-    let target = [20 * CELL, 10 * CELL, 4 * CELL];
+    let id = bodies.place(cells(5), cells(10), cells(4), Build::FOX, &sim.world);
+    let target = [20 * DM, 10 * DM, 4 * DM];
     assert_eq!(bodies.act(id, Act::Pounce { target }, &mut sim), None);
     tick(&mut sim, &mut bodies, 0);
     assert_eq!(bodies.act(id, Act::Stand, &mut sim), Some(Outcome::Stopped));
@@ -335,7 +337,7 @@ fn a_crouching_fox_can_be_called_off_and_a_tired_one_cannot_leap() {
 #[test]
 fn postures_and_pounces_are_drawn_clear_of_the_ground() {
     let w = ground(60, 20, 1_000, 0);
-    let target = [23 * CELL + 30_000, 10 * CELL + 50_000, 4 * CELL];
+    let target = [23 * DM + 30_000, 10 * DM + 50_000, 4 * DM];
     let (_, _, snouts) = pounce(w.clone(), target);
     let top = snouts.iter().map(|s| s[2]).fold(0.0f32, f32::max);
     assert!(top > 4.0 + 10.0, "the snout over a metre up: {top}");
@@ -350,8 +352,8 @@ fn postures_and_pounces_are_drawn_clear_of_the_ground() {
         for p in Posture::ALL.map(Some).into_iter().chain([None]) {
             let mut sim = Sim::new(ground(60, 20, 1_000, 0), Sky::NIGHT);
             let mut bodies = Bodies::default();
-            let id = bodies.place(10, 10, 4, build, &sim.world);
-            let act = match p { Some(p) => Act::Posture(p), None => Act::Pounce { target: [24 * CELL, 13 * CELL, 4 * CELL] } };
+            let id = bodies.place(cells(10), cells(10), cells(4), build, &sim.world);
+            let act = match p { Some(p) => Act::Posture(p), None => Act::Pounce { target: [24 * DM, 13 * DM, 4 * DM] } };
             bodies.act(id, act, &mut sim);
             for t in 0..50u64 {
                 tick(&mut sim, &mut bodies, t);
@@ -381,7 +383,7 @@ fn postures_and_pounces_are_drawn_clear_of_the_ground() {
         }
     }
     // A hare looks like one.
-    let hare = Body::new(1, Build::HARE, 3_500_000_000, [CELL, CELL, 4 * CELL], 1_000_000);
+    let hare = Body::new(1, Build::HARE, 3_500_000_000, [DM, DM, 4 * DM], 1_000_000);
     let f = fv_body::pose::figure(&hare, 0, 0.0);
     assert_eq!(f.shape.ears, 250);
 }

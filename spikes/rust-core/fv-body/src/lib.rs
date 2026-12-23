@@ -344,24 +344,59 @@ fn support_check(b: &mut Body, w: &fv_core::world::World) -> Option<Outcome> {
     None
 }
 
-/// Add `uj` µJ to resident cell (x, y, z) (to its surface store: an air
-/// cell's gas, a solid's skin), waking its brick, and book it as command
-/// input. Not resident: false, nothing done.
+/// How a cell takes a body's heat ([`heat_route`]).
+#[derive(Copy, Clone, PartialEq, Eq)]
+enum Route {
+    /// Written into resident cell `i` at once.
+    Cell(usize),
+    /// Scheduled as a `Command::Heat` for the levels to route.
+    Levels,
+}
+
+/// How cell `c` takes heat, if it can (see [`heat_cell`]):
 ///
-/// A cell of a coarse brick (the generated valley's levels: its air is
-/// held at 40 cm, and its fine cells' gas is a copy the books don't count)
-/// takes it as a player's flame does: a `Command::Heat` for the next tick,
-/// which the levels put in its coarse cell and book in the step's command
-/// phase. Not now, between ticks: the coarse register is cleared when the
-/// next coarse step starts.
-fn heat_cell(sim: &mut Sim, c: [i64; 3], uj: i64) {
-    let Some(i) = sim.world.try_idx(c[0] as usize, c[1] as usize, c[2] as usize) else { return };
-    let b = fv_core::world::B as i64;
-    if sim.levels.as_ref().is_some_and(|l| l.is_coarse_key([(c[0] / b) as i32, (c[1] / b) as i32, (c[2] / b) as i32])) {
-        let command = fv_core::sim::Command::Heat { x: c[0] as u16, y: c[1] as u16, z: c[2] as u16, energy: fv_core::units::Energy(uj) };
-        sim.schedule(fv_core::sim::Scheduled { tick: sim.world.tick, peer: BODY_PEER, seq: 0, command });
-        return
+/// - a resident cell of a dense box, or of a refined brick: at once;
+/// - a cell of a coarse brick (the generated valley's levels: its air is
+///   held at 40 cm, and its fine cells' gas is a copy the books don't
+///   count), resident or not, if the levels track its brick or can (a
+///   generated world's levels track any brick on demand): through the
+///   levels;
+/// - anything else (outside the box; a dense box's brick not resident):
+///   it can't.
+fn heat_route(sim: &Sim, c: [i64; 3]) -> Option<Route> {
+    let w = &sim.world;
+    if !w.inside(c[0], c[1], c[2]) { return None }
+    let i = w.try_idx(c[0] as usize, c[1] as usize, c[2] as usize);
+    if let Some(l) = sim.levels.as_ref() {
+        let b = fv_core::world::B as i64;
+        let k = [(c[0] / b) as i32, (c[1] / b) as i32, (c[2] / b) as i32];
+        if l.is_coarse_key(k) && (i.is_some() || l.slot_of(k).is_some() || l.gen.is_some()) { return Some(Route::Levels) }
     }
+    i.map(Route::Cell)
+}
+
+/// Add `uj` µJ to cell `c` (to its surface store: an air cell's gas, a
+/// solid's skin), booked as command input. Only for a cell
+/// [`heat_route`] routes (the caller has checked).
+///
+/// A resident cell of a dense box or a refined brick is written at once,
+/// waking its brick. A cell of a coarse brick takes it as a player's flame
+/// does: a `Command::Heat` for the next tick, which the levels put in its
+/// coarse cell and book in the step's command phase (not now, between
+/// ticks: the coarse register is cleared when the next coarse step
+/// starts). That holds for a cell whose brick isn't resident too (a
+/// generated valley no one has touched around the body): the levels track
+/// it, and the air there is warmed.
+fn heat_cell(sim: &mut Sim, c: [i64; 3], uj: i64) {
+    let i = match heat_route(sim, c) {
+        Some(Route::Cell(i)) => i,
+        Some(Route::Levels) => {
+            let command = fv_core::sim::Command::Heat { x: c[0] as u16, y: c[1] as u16, z: c[2] as u16, energy: fv_core::units::Energy(uj) };
+            sim.schedule(fv_core::sim::Scheduled { tick: sim.world.tick, peer: BODY_PEER, seq: 0, command });
+            return
+        }
+        None => unreachable!("heat for a cell that can't take it"),
+    };
     let w = &mut sim.world;
     w.sleep.touch(i / fv_core::world::BRICK_CELLS);
     // As `World::get_mut` does, without cloning the substance table.
@@ -373,35 +408,44 @@ fn heat_cell(sim: &mut Sim, c: [i64; 3], uj: i64) {
 /// commands of the tick, in the order the bodies gave it.
 const BODY_PEER: u16 = u16::MAX;
 
-fn resident(w: &fv_core::world::World, c: [i64; 3]) -> bool {
-    w.inside(c[0], c[1], c[2]) && w.try_idx(c[0] as usize, c[1] as usize, c[2] as usize).is_some()
-}
+/// How far around its soles' column a body's heat reaches, µm (to the
+/// columns within it: 3×3 at 10 cm cells), and how high the air over a
+/// lying body it warms is.
+pub const HEAT_AROUND: i64 = 100_000;
+pub const LYING_HIGH: i64 = 300_000;
 
-/// The resident solid cells under the body: the 3×3 around its soles' column,
-/// one row down (what its feet, or its side when lying, press on).
-fn ground_cells(b: &Body, w: &fv_core::world::World) -> Vec<[i64; 3]> {
+/// The solid cells under the body that can take heat ([`heat_route`]): the columns within
+/// [`HEAT_AROUND`] of its soles' column, one row down (what its feet, or
+/// its side when lying, press on).
+fn ground_cells(b: &Body, sim: &Sim) -> Vec<[i64; 3]> {
+    let w = &sim.world;
     let c = b.feet_cell();
+    let r = cells_floor(HEAT_AROUND);
     let mut v = Vec::new();
-    for dy in -1..=1 { for dx in -1..=1 {
+    for dy in -r..=r { for dx in -r..=r {
         let g = [c[0] + dx, c[1] + dy, c[2] - 1];
-        if resident(w, g) && ground::solid(w, g) { v.push(g) }
+        if heat_route(sim, g).is_some() && ground::solid(w, g) { v.push(g) }
     } }
     v
 }
 
-/// The resident open air cells around the body: standing, the 3×3 columns
-/// around its soles' column from the soles to the top of its head; lying,
-/// a body's length along its heading, three wide and three high.
-fn air_cells(b: &Body, w: &fv_core::world::World) -> Vec<[i64; 3]> {
+/// The open air cells around the body that can take heat ([`heat_route`]): standing, the columns
+/// within [`HEAT_AROUND`] of its soles' column from the soles to the top of
+/// its head; lying, a body's length along its heading, as wide and
+/// [`LYING_HIGH`] high.
+fn air_cells(b: &Body, sim: &Sim) -> Vec<[i64; 3]> {
+    let w = &sim.world;
     let c = b.feet_cell();
+    let r = cells_floor(HEAT_AROUND);
     let (along, across, h) = if matches!(b.mode, Mode::Lie { .. }) {
-        let half = b.build.height / 2;
-        if b.facing[0].abs() >= b.facing[1].abs() { ([-half, half], [-1, 1], 3) } else { ([-1, 1], [-half, half], 3) }
-    } else { ([-1, 1], [-1, 1], b.build.height) };
+        let half = cells_floor(b.build.height / 2);
+        let high = cells_ceil(LYING_HIGH);
+        if b.facing[0].abs() >= b.facing[1].abs() { ([-half, half], [-r, r], high) } else { ([-r, r], [-half, half], high) }
+    } else { ([-r, r], [-r, r], b.build.rows()) };
     let mut v = Vec::new();
     for z in c[2]..c[2] + h { for dy in across[0]..=across[1] { for dx in along[0]..=along[1] {
         let a = [c[0] + dx, c[1] + dy, z];
-        if resident(w, a) && w.get(a[0] as usize, a[1] as usize, a[2] as usize).substance == fv_core::substance::NONE { v.push(a) }
+        if heat_route(sim, a).is_some() && w.get(a[0] as usize, a[1] as usize, a[2] as usize).substance == fv_core::substance::NONE { v.push(a) }
     } } }
     v
 }
@@ -427,8 +471,8 @@ fn give_heat(b: &mut Body, sim: &mut Sim) {
     let held = (b.heat / Q_PER_UJ) as i64;
     let uj = held.min(HEAT_UJ_BASE + held / HEAT_TAU);
     if uj <= 0 { return }
-    let air = air_cells(b, &sim.world);
-    let ground = if matches!(b.mode, Mode::Fall { .. } | Mode::Climb(_) | Mode::Joint(joint::Joint { role: joint::Role::Carried, .. })) || wild::flying(b) { Vec::new() } else { ground_cells(b, &sim.world) };
+    let air = air_cells(b, sim);
+    let ground = if matches!(b.mode, Mode::Fall { .. } | Mode::Climb(_) | Mode::Joint(joint::Joint { role: joint::Role::Carried, .. })) || wild::flying(b) { Vec::new() } else { ground_cells(b, sim) };
     let to_ground = if ground.is_empty() { 0 } else if air.is_empty() { uj } else { uj / GROUND_SHARE };
     spread(b, sim, &ground, to_ground);
     spread(b, sim, &air, uj - to_ground);
@@ -440,7 +484,7 @@ fn give_heat(b: &mut Body, sim: &mut Sim) {
 fn give_impact(b: &mut Body, sim: &mut Sim, q: i128) {
     if q <= 0 { return }
     let uj = (q * IMPACT_GROUND_PERMILLE / 1000 / Q_PER_UJ) as i64;
-    let cells = ground_cells(b, &sim.world);
+    let cells = ground_cells(b, sim);
     spread(b, sim, &cells, uj);
 }
 

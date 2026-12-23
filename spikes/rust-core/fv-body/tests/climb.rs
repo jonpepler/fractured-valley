@@ -322,8 +322,9 @@ fn solid_in_box(sim: &Sim) -> i128 {
 }
 
 /// A sheer soil bank: a side hold on soil shears out at c_u × area
-/// (R9 Q3: tens of newtons), far under a hand's load. Each time one
-/// crumbles its clod really breaks off: the wall loses that matter, the
+/// (R9 Q3: tens of newtons), far under a hand's load: it breaks under the
+/// hand weighting it, or under the hand testing it first (`climb::tested`).
+/// Each time one crumbles its clod really breaks off: the wall loses that matter, the
 /// clod falls (fv-core takes the loose cell as a piece), the solid matter
 /// in the box is the same every tick, and the books stay exact.
 #[test]
@@ -345,9 +346,14 @@ fn a_soil_walls_holds_break_off_and_fall() {
     let mut outcomes = Vec::new();
     let mut lost_at = None;
     let mut pieces = 0;
+    // Ticks at which a hold under test was pulled off (`climb::tested`).
+    let mut test_broke = Vec::new();
     for tick in 1..1500u64 {
+        let testing = matches!(&bodies.list[0].mode, Mode::Climb(c) if climb::testing(c).is_some_and(|(_, k, n)| k + 1 == n));
+        let broken0 = if let Mode::Climb(c) = &bodies.list[0].mode { c.broken.len() } else { 0 };
         sim.step();
         for (_, o) in bodies.step(&mut sim) { outcomes.push((tick, o)) }
+        if testing && matches!(&bodies.list[0].mode, Mode::Climb(c) if c.broken.len() > broken0) { test_broke.push(tick) }
         check(&sim, &bodies, tick);
         assert_eq!(solid_in_box(&sim), box0, "solid matter in the box at tick {tick}");
         if lost_at.is_none() && wall(&sim) < wall0 { lost_at = Some(tick) }
@@ -356,7 +362,9 @@ fn a_soil_walls_holds_break_off_and_fall() {
     }
     eprintln!("{outcomes:?}\nwall lost {} µg first at {lost_at:?}; up to {pieces} pieces", wall0 - wall(&sim));
     let t = lost_at.expect("a hold broke off");
-    assert!(outcomes.iter().any(|(k, o)| *k == t && matches!(o, Outcome::Slipped { .. })), "the climber's hold failed as it broke");
+    // It broke under a weighted hand or foot (a slip), or under a test's
+    // pull before it was weighted (a rejection).
+    assert!(test_broke.contains(&t) || outcomes.iter().any(|(k, o)| *k == t && matches!(o, Outcome::Slipped { .. })), "the climber's hold failed as it broke (tests broke at {test_broke:?})");
     assert!(pieces >= 1, "the clod fell as a piece");
 }
 
@@ -415,4 +423,94 @@ fn a_touched_hold_is_planned_with_its_true_friction() {
     });
     eprintln!("{checked} checks of left holds; {out:?}");
     assert!(checked > 0, "the climber left a hold it had been on");
+}
+
+/// A climb run tick by tick, noting each hold a limb tested and then did
+/// not take (rejected), with whether it crumbled; and calling `f` each tick.
+fn rejections(w: World, ticks: u64, mut f: impl FnMut(u64, &Sim, &Bodies)) -> (Vec<(u64, climb::Hold, bool)>, Vec<(u64, Outcome)>) {
+    let mut sim = Sim::new(w, Sky::NIGHT);
+    let mut bodies = Bodies::default();
+    bodies.add(Body::new(1, Build::PERSON, 70 * KG, [WALL as i64 * CELL - 250_000, 3 * CELL, 4 * CELL], 50_000_000_000));
+    sim.step();
+    bodies.step(&mut sim);
+    let goal = [(WALL as i64 + 2) * CELL + 50_000, 3 * CELL, TOP as i64 * CELL];
+    assert_eq!(bodies.act(1, Act::ClimbTo { goal }, &mut sim), None);
+    let (mut rejected, mut outcomes) = (Vec::new(), Vec::new());
+    for tick in 1..ticks {
+        let before = if let Mode::Climb(c) = &bodies.list[0].mode { Some(c.clone()) } else { None };
+        sim.step();
+        for (_, o) in bodies.step(&mut sim) { outcomes.push((tick, o)) }
+        check(&sim, &bodies, tick);
+        f(tick, &sim, &bodies);
+        let (Some(p), Mode::Climb(c)) = (&before, &bodies.list[0].mode) else { continue };
+        if let (Some((l, k, n)), climb::Phase::Move { to, .. }) = (climb::testing(p), &p.phase) {
+            // While it tests, the limb bears nothing: the hold isn't one of its contacts.
+            assert_eq!(p.limbs[l], None);
+            if k + 1 == n && c.limbs[l] != Some(*to) {
+                assert!(c.tabu.contains(&(to.cell, to.face)), "a rejected hold is tabu");
+                rejected.push((tick, *to, c.broken.contains(&(to.cell, to.face))));
+            }
+        }
+        if matches!(bodies.list[0].mode, Mode::Stand) && outcomes.iter().any(|(_, o)| matches!(o, Outcome::Climbed | Outcome::Refused | Outcome::Up)) { break }
+    }
+    (rejected, outcomes)
+}
+
+/// The search (`climb::tested`): a hand or foot tests a poor or doubtful
+/// hold before weighting it, and rejects it when it grips worse than it
+/// looked or pulls off. On dry stone the climber's eyes are right (no
+/// film to misjudge) and stone flakes hold a person, so nothing is
+/// rejected; on a soaked wall some hold is found slick by touch (its true
+/// friction under what was planned with); on a soil wall, holds pull off
+/// under the test and their flakes break off for real.
+#[test]
+fn a_climber_tests_holds_and_rejects_slick_or_loose_ones() {
+    let (mut wet, mut loose) = (0, 0);
+    for seed in 1..=4u64 {
+        let (dry, _) = rejections(scene(STONE, 2, 6, seed), 1500, |_, _, _| {});
+        assert!(dry.is_empty(), "seed {seed}: dry stone rejected {dry:?}");
+        let (soaked, _) = rejections(soak(scene(STONE, 2, 6, seed)), 1500, |_, _, _| {});
+        eprintln!("seed {seed} soaked: {soaked:?}");
+        for (tick, h, crumbled) in &soaked { if !crumbled { wet += 1; eprintln!("  tick {tick}: slick {:?} face {}", h.cell, h.face) } }
+        let (soil, _) = rejections(scene(SOIL, 150, 6, seed), 1500, |_, _, _| {});
+        eprintln!("seed {seed} soil: {soil:?}");
+        loose += soil.iter().filter(|r| r.2).count();
+    }
+    assert!(wet >= 1, "no soaked hold was found slick");
+    assert!(loose >= 1, "no soil hold pulled off under a test");
+}
+
+/// A mantle ends with the feet on the top: through the mantle the drawn
+/// soles never go above the top face by more than a step over the lip
+/// (20 cm), and at its last frame and the standing frame after it both
+/// feet stand on the top face (the foot joint a sole above it).
+#[test]
+fn a_mantle_ends_with_the_feet_on_the_top() {
+    use fv_draw::biped::{L_FOOT, R_FOOT};
+    let top = TOP as f32;
+    let sole = fv_body::pose::SOLE;
+    let (mut mantled, mut stood) = (0, false);
+    let (_, outcomes) = rejections(scene(STONE, 2, 6, 7), 3000, |tick, sim, bodies| {
+        let b = &bodies.list[0];
+        for frac in [0.0f32, 0.5, 0.99] {
+            let f = fv_body::pose::figure_in(b, Some(&sim.world), None, sim.world.tick, frac);
+            let feet = [f.joints[L_FOOT], f.joints[R_FOOT]];
+            match &b.mode {
+                Mode::Climb(c) => if let climb::Phase::Mantle { t, .. } = c.phase {
+                    mantled += 1;
+                    for p in feet { assert!(p[2] <= top + 2.0, "tick {tick}: a foot at {p:?} rises past the top"); }
+                    if t + 1 == climb::MANTLE_TICKS && frac > 0.9 {
+                        for p in feet { assert!((p[2] - (top + sole)).abs() < 0.05, "tick {tick}: last mantle frame, foot at {p:?}, top {top}") }
+                    }
+                },
+                Mode::Stand if b.pos[2] == TOP as i64 * CELL && !stood => {
+                    stood = true;
+                    for p in feet { assert!((p[2] - (top + sole)).abs() < 0.05, "tick {tick}: standing, foot at {p:?}") }
+                }
+                _ => {}
+            }
+        }
+    });
+    assert!(outcomes.iter().any(|(_, o)| *o == Outcome::Climbed), "{outcomes:?}");
+    assert!(mantled > 0 && stood);
 }

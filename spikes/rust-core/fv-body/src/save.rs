@@ -6,7 +6,9 @@
 //! back the same state to the bit, so a run restored from a checkpoint
 //! steps exactly as the original would have.
 //!
-//! ## Layout (version 5: v4 with birds (WO26): a build's plan tag 2,
+//! ## Layout (version 6: v5 with a build's `height`, `step_up` and
+//! `step_down` in µm, not cells (the units audit A5: any cell size).
+//! Version 5 was v4 with birds (WO26): a build's plan tag 2,
 //! `Plan::Bird` and its `Wing`; mode tag 10, `Mode::Fly`; outcome tag 17,
 //! `Landed`. Version 4 was v3 with a body's day mean of activity,
 //! `active_sum`, and `asleep`, after `gait` (`tee`). Version 3 was v2 with a quadruped's gait ladder and stride
@@ -15,7 +17,7 @@
 //! 2 was v1 plus a build's mass and plan, and a body's fore feet and gait)
 //!
 //! ```text
-//! "FVB5"                       magic: "FVB" + version byte b'5'
+//! "FVB6"                       magic: "FVB" + version byte b'6'
 //! u32 n, then n × Body          in list order
 //! u32 m, then m × ([i64;3] cell, i64 µN)   Bodies::loads, as is
 //! u32 k, then k × (u64 id, Outcome)        Bodies::pending, in order
@@ -40,7 +42,7 @@ use crate::wild::{Posing, Posture, Pouncing, Stage as PStage};
 use crate::Bodies;
 
 /// The format's magic: "FVB" and the version.
-pub const MAGIC: &[u8; 4] = b"FVB5";
+pub const MAGIC: &[u8; 4] = b"FVB6";
 
 /// Every body and the loads, as bytes.
 pub fn encode(b: &Bodies) -> Vec<u8> {

@@ -120,7 +120,8 @@ fn under_cells(b: &Body, w: &World) -> [Option<[i64; 3]>; 3] {
     for (k, along) in [-q.body / 2, 0, q.body / 2].into_iter().enumerate() {
         let at = [b.pos[0] + b.facing[0] * along / 1000, b.pos[1] + b.facing[1] * along / 1000];
         let c = [at[0].div_euclid(CELL), at[1].div_euclid(CELL)];
-        let cell = crate::ground::support(w, c[0], c[1], z, 1, 1).map(|fz| [c[0], c[1], fz]);
+        let r = cells_floor(walk::STAND_SEARCH);
+        let cell = crate::ground::support(w, c[0], c[1], z, r, r).map(|fz| [c[0], c[1], fz]);
         if cell.is_some() && !out[..k].contains(&cell) { out[k] = cell }
     }
     out

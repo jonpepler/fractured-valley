@@ -16,8 +16,19 @@ pub const Q_PER_UJ: i128 = 5_000_000_000_000;
 pub const G: i64 = 24_518;
 const _: () = assert!(G % 2 == 0);
 
-/// One cell, µm.
-pub const CELL: i64 = 100_000;
+/// One cell's edge, µm: fv-core's [`fv_core::substance::CELL_MM`] (10 cm,
+/// or 5 cm with the `cell-5cm` feature). Every size a body has is a length
+/// in µm; it becomes a count of cells only where a cell is looked up
+/// ([`cells_floor`], [`cells_ceil`]).
+pub const CELL: i64 = fv_core::substance::CELL_MM * 1_000;
+
+/// How many whole cells fit in `um` µm (⌊um / CELL⌋): for a limit a body
+/// may not exceed (a step up, a step down, how far it looks).
+pub const fn cells_floor(um: i64) -> i64 { um.div_euclid(CELL) }
+
+/// How many cells it takes to cover `um` µm (⌈um / CELL⌉): for room a body
+/// needs clear (its height, a foot's head room).
+pub const fn cells_ceil(um: i64) -> i64 { (um + CELL - 1).div_euclid(CELL) }
 
 /// µm per tick from mm/s.
 pub const fn mm_s(v: i64) -> i64 { v * 50 }

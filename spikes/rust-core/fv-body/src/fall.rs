@@ -23,6 +23,9 @@ use fv_core::world::World;
 /// 10–15 m (trauma registries; see research/bodies-animation-2026-12-22).
 pub const SAFE_SPEED: i64 = mm_s(6_000);
 pub const FATAL_SPEED: i64 = mm_s(15_000);
+/// How much of the body, from the soles up, a wall stops sideways in a
+/// fall, µm.
+pub const SIDE_HIT: i64 = 400_000;
 
 /// Harm, ‰, from impact speed `v` µm/tick: by kinetic energy per kg above
 /// the safe level, linear up to fatal.
@@ -41,7 +44,7 @@ pub fn step(b: &mut Body, w: &World, from_z: i64) -> Option<Outcome> {
     let here = [b.pos[0], b.pos[1]];
     let to = [here[0] + b.vel[0], here[1] + b.vel[1]];
     let fz = b.feet_cell()[2];
-    let rows = b.build.height.min(4);
+    let rows = b.build.rows().min(cells_ceil(SIDE_HIT));
     let cols = ground::columns(here, to);
     let mut stop = None;
     for k in 1..cols.len() {

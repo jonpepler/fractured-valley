@@ -5,6 +5,8 @@
 //! cells, sum exactly to the weight when standing and average it over a
 //! stride when moving, with half-sine peaks. People get load peaks too.
 
+mod common;
+use common::{cells, DM};
 use fv_body::body::*;
 use fv_body::units::*;
 use fv_body::walk::{self, foot_phase, GAIT_P};
@@ -26,14 +28,14 @@ const NY: usize = 10;
 /// (so steps of up to 2 cells, within a fox's step of 3). `rough: false`:
 /// flat.
 fn scene(rough: bool) -> World {
-    let mut w = World::new(NX, NY, 24, 7, celsius(15));
+    let mut w = common::world(NX, NY, 24, 7, celsius(15));
     let subs = w.subs.clone();
     let stone = Cell::solid_of(STONE, 1000, 2, celsius(15), &subs);
     let soil = Cell::solid_of(SOIL, 1000, 150, celsius(15), &subs);
     for x in 0..NX {
         // A deterministic up-and-down profile, 0 … 6 cells over the base.
         let h = if rough && x >= 20 { [1, 2, 3, 3, 4, 5, 4, 3, 2, 1][(x - 20) / 7 % 10] + (x % 5 == 0) as usize } else { 0 };
-        for y in 0..NY { for z in 0..4 + h { w.set(x, y, z, if z + 1 >= 4 + h { soil } else { stone }) } }
+        for y in 0..NY { for z in 0..4 + h { common::set(&mut w, x, y, z, if z + 1 >= 4 + h { soil } else { stone }) } }
     }
     bond_all(&mut w, natural_bonds);
     w
@@ -76,12 +78,12 @@ fn run(build: Build, w: World, speeds_mm_s: [i64; 3], ticks: u64) -> Seen {
     let q = *build.quad().unwrap();
     let mut sim = Sim::new(w, Sky::NIGHT);
     let mut bodies = Bodies::default();
-    let id = bodies.place(5, 6, 30, build, &sim.world);
+    let id = bodies.place(cells(5), cells(6), cells(30), build, &sim.world);
     bodies.list[0].store = q_of_uj(40_000_000_000);
     bodies.list[0].start_energy = bodies.list[0].energy();
     assert_eq!(bodies.list[0].feet_n(), 4);
     assert!(bodies.list[0].plants().count() == 4, "standing on four feet: {:?}", bodies.list[0]);
-    let goal = [400 * CELL, 6 * CELL + 50_000];
+    let goal = [400 * DM, 6 * DM + 50_000];
     let mut seen = Seen::default();
     let mut stance: [bool; 4] = std::array::from_fn(|k| foot_phase(&bodies.list[0].gait, k).1);
     // (ticks, Σ loads, top tick, gait, strides, (ticks, Σ) at the last wrap)
@@ -245,10 +247,10 @@ fn the_gait_switches_with_hysteresis_and_blends_its_offsets() {
     // the shorter way (RF 750 → 1000, not back to 0), and β likewise.
     let mut sim = Sim::new(scene(false), Sky::NIGHT);
     let mut bodies = Bodies::default();
-    let id = bodies.place(5, 6, 30, Build::DEER, &sim.world);
-    bodies.act(id, Act::WalkTo { goal: [400 * CELL, 6 * CELL], speed: mm_s(1_000) }, &mut sim);
+    let id = bodies.place(cells(5), cells(6), cells(30), Build::DEER, &sim.world);
+    bodies.act(id, Act::WalkTo { goal: [400 * DM, 6 * DM], speed: mm_s(1_000) }, &mut sim);
     for _ in 0..30 { clock(&mut sim); bodies.step(&mut sim); }
-    bodies.act(id, Act::WalkTo { goal: [400 * CELL, 6 * CELL], speed: mm_s(2_500) }, &mut sim);
+    bodies.act(id, Act::WalkTo { goal: [400 * DM, 6 * DM], speed: mm_s(2_500) }, &mut sim);
     let mut last = bodies.list[0].gait;
     let mut moved_rf = 0;
     for tick in 0..40 {
@@ -273,7 +275,7 @@ fn the_gait_switches_with_hysteresis_and_blends_its_offsets() {
 fn a_standing_animal_puts_its_weight_on_its_four_feet_exactly() {
     let mut sim = Sim::new(scene(false), Sky::NIGHT);
     let mut bodies = Bodies::default();
-    let id = bodies.place(10, 6, 30, Build::DEER, &sim.world);
+    let id = bodies.place(cells(10), cells(6), cells(30), Build::DEER, &sim.world);
     for tick in 0..30 {
         clock(&mut sim);
         bodies.step(&mut sim);
@@ -290,7 +292,7 @@ fn a_standing_animal_puts_its_weight_on_its_four_feet_exactly() {
     assert!((w - 37.9).abs() < 1.0, "{w} W");
     // Four feet don't climb or carry.
     assert_eq!(bodies.act(id, Act::ClimbTo { goal: [0, 0, 0] }, &mut sim), Some(Outcome::Refused));
-    let p = bodies.place(14, 6, 30, Build::PERSON, &sim.world);
+    let p = bodies.place(cells(14), cells(6), cells(30), Build::PERSON, &sim.world);
     assert_eq!(bodies.act(p, Act::Carry { partner: id }, &mut sim), Some(Outcome::Refused));
     // Its figure is a quadruped's.
     let f = &bodies.figures(Some(&sim.world), 30, 0.0)[0];
@@ -309,8 +311,8 @@ fn cost_of_transport_follows_taylor_heglund_and_maloiy() {
     // (3.9 kJ) plus the postural term (~20 W), over its basal heat.
     let mut sim = Sim::new(scene(false), Sky::NIGHT);
     let mut bodies = Bodies::default();
-    let id = bodies.place(5, 6, 30, Build::DEER, &sim.world);
-    bodies.act(id, Act::WalkTo { goal: [405 * CELL, 6 * CELL], speed: mm_s(2_500) }, &mut sim);
+    let id = bodies.place(cells(5), cells(6), cells(30), Build::DEER, &sim.world);
+    bodies.act(id, Act::WalkTo { goal: [405 * DM, 6 * DM], speed: mm_s(2_500) }, &mut sim);
     let s0 = bodies.list[0].store;
     let mut ticks = 0;
     loop {
@@ -329,10 +331,10 @@ fn cost_of_transport_follows_taylor_heglund_and_maloiy() {
 fn an_animal_restored_from_a_checkpoint_mid_gallop_steps_the_same() {
     let mut sim = Sim::new(scene(true), Sky::NIGHT);
     let mut bodies = Bodies::default();
-    let d = bodies.place(5, 4, 30, Build::DEER, &sim.world);
-    let f = bodies.place(5, 8, 30, Build::FOX, &sim.world);
-    bodies.act(d, Act::WalkTo { goal: [400 * CELL, 4 * CELL], speed: mm_s(7_000) }, &mut sim);
-    bodies.act(f, Act::WalkTo { goal: [400 * CELL, 8 * CELL], speed: mm_s(1_800) }, &mut sim);
+    let d = bodies.place(cells(5), cells(4), cells(30), Build::DEER, &sim.world);
+    let f = bodies.place(cells(5), cells(8), cells(30), Build::FOX, &sim.world);
+    bodies.act(d, Act::WalkTo { goal: [400 * DM, 4 * DM], speed: mm_s(7_000) }, &mut sim);
+    bodies.act(f, Act::WalkTo { goal: [400 * DM, 8 * DM], speed: mm_s(1_800) }, &mut sim);
     for _ in 0..40 { clock(&mut sim); bodies.step(&mut sim); }
     assert!(bodies.list[0].gait.kind == GaitKind::Transverse && bodies.list[1].gait.kind == GaitKind::Trot);
     let mut copy = fv_core::checkpoint::import(&fv_core::checkpoint::export(&sim));
@@ -354,12 +356,12 @@ fn an_animal_steps_off_a_drop_falls_lands_and_stands_on_four_feet() {
     let mut w = scene(false);
     // A ledge 1 m high (10 cells: past a fox's 6-cell step down) up to x = 30.
     let stone = Cell::solid_of(STONE, 1000, 2, celsius(15), &w.subs.clone());
-    for x in 0..30 { for y in 0..NY { for z in 4..14 { w.set(x, y, z, stone) } } }
+    for x in 0..30 { for y in 0..NY { for z in 4..14 { common::set(&mut w, x, y, z, stone) } } }
     bond_all(&mut w, natural_bonds);
     let mut sim = Sim::new(w, Sky::NIGHT);
     let mut bodies = Bodies::default();
-    let id = bodies.place(10, 6, 30, Build::FOX, &sim.world);
-    bodies.act(id, Act::WalkTo { goal: [50 * CELL, 6 * CELL], speed: mm_s(1_000) }, &mut sim);
+    let id = bodies.place(cells(10), cells(6), cells(30), Build::FOX, &sim.world);
+    bodies.act(id, Act::WalkTo { goal: [50 * DM, 6 * DM], speed: mm_s(1_000) }, &mut sim);
     let mut seen = Vec::new();
     for tick in 0..300 {
         clock(&mut sim);
@@ -372,7 +374,7 @@ fn an_animal_steps_off_a_drop_falls_lands_and_stands_on_four_feet() {
     assert!(seen.iter().any(|o| matches!(o, Outcome::Fell { .. })), "{seen:?}");
     assert_eq!(seen.last(), Some(&Outcome::Up), "{seen:?}");
     assert_eq!(bodies.list[0].plants().count(), 4);
-    assert_eq!(bodies.list[0].pos[2], 4 * CELL, "on the ground below");
+    assert_eq!(bodies.list[0].pos[2], 4 * DM, "on the ground below");
 }
 
 // ── People: load peaks ───────────────────────────────────────────────────
@@ -383,8 +385,8 @@ fn an_animal_steps_off_a_drop_falls_lands_and_stands_on_four_feet() {
 fn person(speed_mm_s: i64) -> (f64, f64, usize) {
     let mut sim = Sim::new(scene(false), Sky::NIGHT);
     let mut bodies = Bodies::default();
-    let id = bodies.place(5, 6, 30, Build::PERSON, &sim.world);
-    bodies.act(id, Act::WalkTo { goal: [400 * CELL, 6 * CELL + 50_000], speed: mm_s(speed_mm_s) }, &mut sim);
+    let id = bodies.place(cells(5), cells(6), cells(30), Build::PERSON, &sim.world);
+    bodies.act(id, Act::WalkTo { goal: [400 * DM, 6 * DM + 50_000], speed: mm_s(speed_mm_s) }, &mut sim);
     let (mut n, mut sum, mut top, mut flight, mut strides) = (0u64, 0i128, 0i64, 0usize, 0);
     let mut started = false;
     for tick in 0..400 {

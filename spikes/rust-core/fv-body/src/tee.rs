@@ -15,7 +15,10 @@
 //!   8:1133–1152), the Oxford equation for men 30–60 y, 14.2·kg + 593
 //!   kcal/day, on its frame mass (bodies have no sex or age yet), scaled so
 //!   the reference man (70 kg: 1 587 kcal/day = 6.64 MJ/day) is exactly
-//!   [`TEE9_BMR_MW`] = 76.9 W, mind-lab's figure. A quadruped keeps
+//!   [`TEE9_BMR_MW`] = 76.9 W: Henry 2005 BMR for the reference 70 kg man,
+//!   the constant shared with mind-lab's tee9 (`TEE9_BMR_MW`). It is a
+//!   basal rate, not mind-lab's resting burn (a body also pays N' on top
+//!   of it). A quadruped keeps
 //!   Kleiber's 3.39·M^0.75 W (`Body::basal_q`, unchanged).
 //! - **A**: everything the store paid this tick beyond `basal` — walking
 //!   and running (Minetti, grade included), a load's share of it, climbing

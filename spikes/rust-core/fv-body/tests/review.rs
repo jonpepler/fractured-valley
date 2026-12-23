@@ -4,6 +4,8 @@
 //! can't spend what they don't have, bodies that fall when the ground under
 //! them goes, integer square roots. Books exact every tick throughout.
 
+mod common;
+use common::{cells, DM, S};
 use fv_body::body::*;
 use fv_body::units::*;
 use fv_body::*;
@@ -31,14 +33,17 @@ fn stone(w: &World) -> Cell { Cell::solid_of(STONE, 1000, 2, celsius(15), &w.sub
 
 /// Stone ground 4 cells deep over `nx` × `ny`, `nz` high.
 fn flat(nx: usize, ny: usize, nz: usize) -> World {
-    let mut w = World::new(nx, ny, nz, 7, celsius(15));
+    let mut w = common::world(nx, ny, nz, 7, celsius(15));
     let s = stone(&w);
-    for z in 0..4 { for y in 0..ny { for x in 0..nx { w.set(x, y, z, s) } } }
+    for z in 0..4 { for y in 0..ny { for x in 0..nx { common::set(&mut w, x, y, z, s) } } }
     w
 }
 
 /// Dig out cells (x0..x1, y0..y1, z0..z1) by command (booked), this tick.
+/// Dig out decimetres `x` × `y` × `z` (every cell of them).
 fn dig(sim: &mut Sim, x: std::ops::Range<usize>, y: std::ops::Range<usize>, z: std::ops::Range<usize>) {
+    let s = |r: std::ops::Range<usize>| r.start * S..r.end * S;
+    let (x, y, z) = (s(x), s(y), s(z));
     let mut seq = 0;
     for zz in z { for yy in y.clone() { for xx in x.clone() {
         let command = Command::Put { x: xx as u16, y: yy as u16, z: zz as u16, fill: Fill::Air, t: celsius(15) };
@@ -65,22 +70,22 @@ fn a_runner_stops_at_a_thin_wall_at_any_speed() {
     for v in [5_000, 10_000] {
         let mut w = flat(48, 8, 40);
         let s = stone(&w);
-        for z in 4..30 { for y in 0..8 { w.set(20, y, z, s) } }
+        for z in 4..30 { for y in 0..8 { common::set(&mut w, 20, y, z, s) } }
         bond_all(&mut w, natural_bonds);
         let mut sim = Sim::new(w, Sky::NIGHT);
         let mut bodies = Bodies::default();
-        bodies.add(Body::new(1, Build::PERSON, 70 * KG, [490_000, 4 * CELL + 50_000, 4 * CELL], STORE));
-        assert_eq!(bodies.act(1, Act::WalkTo { goal: [40 * CELL, 4 * CELL + 50_000], speed: mm_s(v) }, &mut sim), None);
+        bodies.add(Body::new(1, Build::PERSON, 70 * KG, [490_000, 4 * DM + 50_000, 4 * DM], STORE));
+        assert_eq!(bodies.act(1, Act::WalkTo { goal: [40 * DM, 4 * DM + 50_000], speed: mm_s(v) }, &mut sim), None);
         let mut out = Vec::new();
         for _ in 0..60 {
             run(&mut sim, &mut bodies, 1, &mut out);
-            assert!(bodies.list[0].pos[0] < 20 * CELL, "{v} mm/s: in the wall at x = {}", bodies.list[0].pos[0]);
+            assert!(bodies.list[0].pos[0] < 20 * DM, "{v} mm/s: in the wall at x = {}", bodies.list[0].pos[0]);
         }
         let b = &bodies.list[0];
         eprintln!("{v} mm/s: stopped at x = {} {:?}", b.pos[0], out);
         assert!(out.iter().any(|o| o.2 == Outcome::Blocked), "{out:?}");
         assert!(!out.iter().any(|o| o.2 == Outcome::Arrived), "{out:?}");
-        assert!(b.pos[0] >= 19 * CELL, "it ran right up to the wall: {}", b.pos[0]);
+        assert!(b.pos[0] >= 19 * DM, "it ran right up to the wall: {}", b.pos[0]);
         assert_eq!(b.mode, Mode::Stand);
     }
 }
@@ -89,24 +94,24 @@ fn a_runner_stops_at_a_thin_wall_at_any_speed() {
 /// body falls, hits the wall's face, drops down it and lands short of it.
 #[test]
 fn a_runner_off_a_ledge_stops_at_the_wall_beyond() {
-    let mut w = World::new(48, 8, 60, 7, celsius(15));
+    let mut w = common::world(48, 8, 60, 7, celsius(15));
     let s = stone(&w);
-    for z in 0..4 { for y in 0..8 { for x in 0..48 { w.set(x, y, z, s) } } }
-    for z in 4..40 { for y in 0..8 { for x in 0..18 { w.set(x, y, z, s) } } }
-    for z in 4..40 { for y in 0..8 { w.set(21, y, z, s) } }
+    for z in 0..4 { for y in 0..8 { for x in 0..48 { common::set(&mut w, x, y, z, s) } } }
+    for z in 4..40 { for y in 0..8 { for x in 0..18 { common::set(&mut w, x, y, z, s) } } }
+    for z in 4..40 { for y in 0..8 { common::set(&mut w, 21, y, z, s) } }
     bond_all(&mut w, natural_bonds);
     let mut sim = Sim::new(w, Sky::NIGHT);
     let mut bodies = Bodies::default();
-    bodies.add(Body::new(1, Build::PERSON, 70 * KG, [1_590_000, 4 * CELL + 50_000, 40 * CELL], STORE));
-    bodies.act(1, Act::WalkTo { goal: [40 * CELL, 4 * CELL + 50_000], speed: mm_s(5_000) }, &mut sim);
+    bodies.add(Body::new(1, Build::PERSON, 70 * KG, [1_590_000, 4 * DM + 50_000, 40 * DM], STORE));
+    bodies.act(1, Act::WalkTo { goal: [40 * DM, 4 * DM + 50_000], speed: mm_s(5_000) }, &mut sim);
     let mut out = Vec::new();
     for _ in 0..80 {
         run(&mut sim, &mut bodies, 1, &mut out);
-        assert!(bodies.list[0].pos[0] < 21 * CELL, "through the wall: {}", bodies.list[0].pos[0]);
+        assert!(bodies.list[0].pos[0] < 21 * DM, "through the wall: {}", bodies.list[0].pos[0]);
     }
     eprintln!("{:?} {out:?}", bodies.list[0].pos);
     assert!(out.iter().any(|o| matches!(o.2, Outcome::Fell { .. })), "{out:?}");
-    assert_eq!(bodies.list[0].pos[2], 4 * CELL, "landed at the foot of the wall");
+    assert_eq!(bodies.list[0].pos[2], 4 * DM, "landed at the foot of the wall");
 }
 
 /// The box's sides are walls: a walk toward a goal outside the box stops
@@ -117,17 +122,17 @@ fn nobody_leaves_the_box() {
     bond_all(&mut w, natural_bonds);
     let mut sim = Sim::new(w, Sky::NIGHT);
     let mut bodies = Bodies::default();
-    bodies.add(Body::new(1, Build::PERSON, 70 * KG, [20 * CELL, 4 * CELL, 4 * CELL], STORE));
-    bodies.add(Body::new(2, Build::PERSON, 70 * KG, [4 * CELL, 4 * CELL, 4 * CELL], STORE));
-    bodies.act(1, Act::WalkTo { goal: [60 * CELL, 4 * CELL], speed: mm_s(9_000) }, &mut sim);
-    bodies.act(2, Act::WalkTo { goal: [4 * CELL, -30 * CELL], speed: mm_s(1_400) }, &mut sim);
+    bodies.add(Body::new(1, Build::PERSON, 70 * KG, [20 * DM, 4 * DM, 4 * DM], STORE));
+    bodies.add(Body::new(2, Build::PERSON, 70 * KG, [4 * DM, 4 * DM, 4 * DM], STORE));
+    bodies.act(1, Act::WalkTo { goal: [60 * DM, 4 * DM], speed: mm_s(9_000) }, &mut sim);
+    bodies.act(2, Act::WalkTo { goal: [4 * DM, -30 * DM], speed: mm_s(1_400) }, &mut sim);
     let mut out = Vec::new();
     for _ in 0..80 {
         run(&mut sim, &mut bodies, 1, &mut out);
-        for b in &bodies.list { assert!(b.pos[0] >= 0 && b.pos[0] < 24 * CELL && b.pos[1] >= 0 && b.pos[1] < 8 * CELL, "{:?}", b.pos) }
+        for b in &bodies.list { assert!(b.pos[0] >= 0 && b.pos[0] < 24 * DM && b.pos[1] >= 0 && b.pos[1] < 8 * DM, "{:?}", b.pos) }
     }
     assert_eq!(out.iter().filter(|o| o.2 == Outcome::Blocked).count(), 2, "{out:?}");
-    assert!(bodies.list.iter().all(|b| b.mode == Mode::Stand && b.pos[2] == 4 * CELL));
+    assert!(bodies.list.iter().all(|b| b.mode == Mode::Stand && b.pos[2] == 4 * DM));
 }
 
 /// A goal inside a wall, or under an overhang too low to stand under, is
@@ -136,23 +141,23 @@ fn nobody_leaves_the_box() {
 fn an_unreachable_goal_is_blocked_not_arrived() {
     let mut w = flat(24, 8, 30);
     let s = stone(&w);
-    for z in 4..30 { for y in 0..8 { w.set(12, y, z, s) } }
+    for z in 4..30 { for y in 0..8 { common::set(&mut w, 12, y, z, s) } }
     // An overhang 1 m up, out from the wall over x 9..12 (bonded to it).
-    for y in 5..8 { for x in 9..12 { w.set(x, y, 14, s) } }
+    for y in 5..8 { for x in 9..12 { common::set(&mut w, x, y, 14, s) } }
     bond_all(&mut w, natural_bonds);
     let mut sim = Sim::new(w, Sky::NIGHT);
     let mut bodies = Bodies::default();
-    bodies.add(Body::new(1, Build::PERSON, 70 * KG, [10 * CELL + 50_000, 4 * CELL, 4 * CELL], STORE));
-    bodies.add(Body::new(2, Build::PERSON, 70 * KG, [5 * CELL + 50_000, 6 * CELL, 4 * CELL], STORE));
+    bodies.add(Body::new(1, Build::PERSON, 70 * KG, [10 * DM + 50_000, 4 * DM, 4 * DM], STORE));
+    bodies.add(Body::new(2, Build::PERSON, 70 * KG, [5 * DM + 50_000, 6 * DM, 4 * DM], STORE));
     // Short of the wall, close enough to "arrive" in one tick before.
-    bodies.act(1, Act::WalkTo { goal: [12 * CELL + 50_000, 4 * CELL], speed: mm_s(5_000) }, &mut sim);
-    bodies.act(2, Act::WalkTo { goal: [10 * CELL + 50_000, 6 * CELL], speed: mm_s(1_400) }, &mut sim);
+    bodies.act(1, Act::WalkTo { goal: [12 * DM + 50_000, 4 * DM], speed: mm_s(5_000) }, &mut sim);
+    bodies.act(2, Act::WalkTo { goal: [10 * DM + 50_000, 6 * DM], speed: mm_s(1_400) }, &mut sim);
     let mut out = Vec::new();
     run(&mut sim, &mut bodies, 80, &mut out);
     eprintln!("{out:?}");
     assert!(!out.iter().any(|o| o.2 == Outcome::Arrived), "{out:?}");
     assert_eq!(out.iter().filter(|o| o.2 == Outcome::Blocked).count(), 2);
-    assert!(bodies.list[0].pos[0] < 12 * CELL && bodies.list[1].pos[0] < 9 * CELL);
+    assert!(bodies.list[0].pos[0] < 12 * DM && bodies.list[1].pos[0] < 9 * DM);
 }
 
 // ── 2. Heat ───────────────────────────────────────────────────────────────
@@ -161,7 +166,8 @@ fn an_unreachable_goal_is_blocked_not_arrived() {
 fn hottest_air(sim: &Sim, b: &Body) -> i64 {
     let c = b.feet_cell();
     let mut hot = i64::MIN;
-    for z in c[2]..c[2] + 20 { for y in c[1] - 2..=c[1] + 2 { for x in c[0] - 2..=c[0] + 2 {
+    let (up, side) = (cells(20), cells(2));
+    for z in c[2]..c[2] + up { for y in c[1] - side..=c[1] + side { for x in c[0] - side..=c[0] + side {
         if !sim.world.inside(x, y, z) { continue }
         let k = sim.world.get(x as usize, y as usize, z as usize);
         if k.substance != NONE { continue }
@@ -181,7 +187,7 @@ fn heat_leaves_a_body_gently_after_a_fall_and_standing() {
     bond_all(&mut w, natural_bonds);
     let mut sim = Sim::new(w, Sky::NIGHT);
     let mut bodies = Bodies::default();
-    let mut b = Body::new(1, Build::PERSON, 70 * KG, [10 * CELL + 50_000, 6 * CELL + 50_000, 39 * CELL], STORE);
+    let mut b = Body::new(1, Build::PERSON, 70 * KG, [10 * DM + 50_000, 6 * DM + 50_000, 39 * DM], STORE);
     b.mode = Mode::Fall { from_z: b.pos[2] };
     bodies.add(b);
     let mut out = Vec::new();
@@ -208,17 +214,17 @@ fn a_walk_at_no_speed_is_refused_and_a_crawl_still_arrives() {
     bond_all(&mut w, natural_bonds);
     let mut sim = Sim::new(w, Sky::NIGHT);
     let mut bodies = Bodies::default();
-    bodies.add(Body::new(1, Build::PERSON, 70 * KG, [5 * CELL + 50_000, 4 * CELL + 50_000, 4 * CELL], STORE));
+    bodies.add(Body::new(1, Build::PERSON, 70 * KG, [5 * DM + 50_000, 4 * DM + 50_000, 4 * DM], STORE));
     for speed in [0, -5] {
-        assert_eq!(bodies.act(1, Act::WalkTo { goal: [10 * CELL, 4 * CELL], speed }, &mut sim), Some(Outcome::Refused));
+        assert_eq!(bodies.act(1, Act::WalkTo { goal: [10 * DM, 4 * DM], speed }, &mut sim), Some(Outcome::Refused));
     }
     // 1 µm a tick on a diagonal: rounds to nothing along each axis, yet
     // it moves and gets there.
-    bodies.act(1, Act::WalkTo { goal: [5 * CELL + 50_030, 4 * CELL + 50_030], speed: 1 }, &mut sim);
+    bodies.act(1, Act::WalkTo { goal: [5 * DM + 50_030, 4 * DM + 50_030], speed: 1 }, &mut sim);
     let mut out = Vec::new();
     run(&mut sim, &mut bodies, 100, &mut out);
     assert_eq!(out.iter().map(|o| o.2.clone()).collect::<Vec<_>>(), vec![Outcome::Arrived]);
-    assert_eq!([bodies.list[0].pos[0], bodies.list[0].pos[1]], [5 * CELL + 50_030, 4 * CELL + 50_030]);
+    assert_eq!([bodies.list[0].pos[0], bodies.list[0].pos[1]], [5 * DM + 50_030, 4 * DM + 50_030]);
 }
 
 // ── 4. The store ──────────────────────────────────────────────────────────
@@ -232,23 +238,23 @@ fn a_body_with_an_empty_store_stops_exhausted_and_starves() {
     bond_all(&mut w, natural_bonds);
     let mut sim = Sim::new(w, Sky::NIGHT);
     let mut bodies = Bodies::default();
-    let mut b = Body::new(1, Build::PERSON, 70 * KG, [5 * CELL + 50_000, 4 * CELL + 50_000, 4 * CELL], 500_000_000);
+    let mut b = Body::new(1, Build::PERSON, 70 * KG, [5 * DM + 50_000, 4 * DM + 50_000, 4 * DM], 500_000_000);
     b.stomach = q_of_uj(100_000_000); // 100 J undigested
     b.start_energy = b.energy();
     bodies.add(b);
-    bodies.act(1, Act::WalkTo { goal: [45 * CELL, 4 * CELL + 50_000], speed: mm_s(1_400) }, &mut sim);
+    bodies.act(1, Act::WalkTo { goal: [45 * DM, 4 * DM + 50_000], speed: mm_s(1_400) }, &mut sim);
     let mut out = Vec::new();
     run(&mut sim, &mut bodies, 200, &mut out);
     eprintln!("{out:?}");
     let b = &bodies.list[0];
     assert!(out.iter().any(|o| o.2 == Outcome::Exhausted), "{out:?}");
     assert_eq!(b.mode, Mode::Stand);
-    assert!(b.pos[0] > 6 * CELL && b.pos[0] < 45 * CELL);
+    assert!(b.pos[0] > 6 * DM && b.pos[0] < 45 * DM);
     assert_eq!(b.vel, [0; 3]);
     assert!(b.starving > 0, "starving after the stomach ran out");
     assert_eq!((b.store, b.stomach), (0, 0));
     // Too weak to lift a stone (the lift is paid from the store).
-    assert!(matches!(bodies.act(1, Act::Take { cell: [b.feet_cell()[0] + 1, 4, 3], hand: 0 }, &mut sim), Some(Outcome::Refused)));
+    assert!(matches!(bodies.act(1, Act::Take { cell: [b.feet_cell()[0] + 1, cells(4), cells(4) - 1], hand: 0 }, &mut sim), Some(Outcome::Refused)));
 }
 
 // ── 5. Footing that goes ──────────────────────────────────────────────────
@@ -262,14 +268,14 @@ fn eaters_hugs_and_the_lying_fall_when_the_ground_goes() {
     bond_all(&mut w, natural_bonds);
     let mut sim = Sim::new(w, Sky::NIGHT);
     let mut bodies = Bodies::default();
-    let mut eater = Body::new(1, Build::PERSON, 70 * KG, [5 * CELL + 50_000, 5 * CELL + 50_000, 4 * CELL], STORE);
+    let mut eater = Body::new(1, Build::PERSON, 70 * KG, [5 * DM + 50_000, 5 * DM + 50_000, 4 * DM], STORE);
     eater.hands[0] = Some(Held { substance: WOOD, solid: [100_000_000, 0, 0], water: 0, energy: 0 });
     eater.start_energy = eater.energy();
     eater.start_mass = eater.mass();
     bodies.add(eater);
-    bodies.add(Body::new(2, Build::PERSON, 70 * KG, [15 * CELL + 50_000, 5 * CELL + 50_000, 4 * CELL], STORE));
-    bodies.add(Body::new(3, Build::PERSON, 60 * KG, [19 * CELL + 50_000, 5 * CELL + 50_000, 4 * CELL], STORE));
-    let mut lying = Body::new(4, Build::PERSON, 70 * KG, [25 * CELL + 50_000, 12 * CELL + 50_000, 4 * CELL], STORE);
+    bodies.add(Body::new(2, Build::PERSON, 70 * KG, [15 * DM + 50_000, 5 * DM + 50_000, 4 * DM], STORE));
+    bodies.add(Body::new(3, Build::PERSON, 60 * KG, [19 * DM + 50_000, 5 * DM + 50_000, 4 * DM], STORE));
+    let mut lying = Body::new(4, Build::PERSON, 70 * KG, [25 * DM + 50_000, 12 * DM + 50_000, 4 * DM], STORE);
     lying.mode = Mode::Lie { ticks: 10_000 };
     bodies.add(lying);
     let mut out = Vec::new();
@@ -294,7 +300,7 @@ fn eaters_hugs_and_the_lying_fall_when_the_ground_goes() {
     assert_eq!(got(3), vec![Outcome::Interrupted]);
     assert!(matches!(got(4)[0], Outcome::Fell { drop: 400_000, .. }), "{:?}", got(4));
     for b in &bodies.list { assert!(matches!(b.mode, Mode::Lie { .. } | Mode::Stand), "{:?}", b.mode) }
-    assert_eq!(bodies.list[2].pos[2], 4 * CELL, "the partner still stands on the ground");
+    assert_eq!(bodies.list[2].pos[2], 4 * DM, "the partner still stands on the ground");
 }
 
 /// The ground goes from under a carrier with a body on its shoulders: both
@@ -305,8 +311,8 @@ fn a_carrier_and_its_load_fall_together_when_the_ground_goes() {
     bond_all(&mut w, natural_bonds);
     let mut sim = Sim::new(w, Sky::NIGHT);
     let mut bodies = Bodies::default();
-    bodies.add(Body::new(1, Build::PERSON, 70 * KG, [10 * CELL + 50_000, 6 * CELL + 50_000, 4 * CELL], STORE));
-    bodies.add(Body::new(2, Build::PERSON, 60 * KG, [11 * CELL, 6 * CELL + 50_000, 4 * CELL], STORE));
+    bodies.add(Body::new(1, Build::PERSON, 70 * KG, [10 * DM + 50_000, 6 * DM + 50_000, 4 * DM], STORE));
+    bodies.add(Body::new(2, Build::PERSON, 60 * KG, [11 * DM, 6 * DM + 50_000, 4 * DM], STORE));
     let mut out = Vec::new();
     run(&mut sim, &mut bodies, 2, &mut out);
     assert_eq!(bodies.act(1, Act::Carry { partner: 2 }, &mut sim), None);
@@ -330,7 +336,7 @@ fn every_act_ends_in_an_outcome() {
     bond_all(&mut w, natural_bonds);
     let mut sim = Sim::new(w, Sky::NIGHT);
     let mut bodies = Bodies::default();
-    let mut b = Body::new(1, Build::PERSON, 70 * KG, [5 * CELL + 50_000, 6 * CELL + 50_000, 4 * CELL], STORE);
+    let mut b = Body::new(1, Build::PERSON, 70 * KG, [5 * DM + 50_000, 6 * DM + 50_000, 4 * DM], STORE);
     b.hands[1] = Some(Held { substance: LEAVES, solid: [50_000_000, 0, 0], water: 0, energy: 0 });
     b.start_energy = b.energy();
     b.start_mass = b.mass();
@@ -338,9 +344,9 @@ fn every_act_ends_in_an_outcome() {
     let mut out = Vec::new();
     run(&mut sim, &mut bodies, 1, &mut out);
     assert_eq!(bodies.act(1, Act::Stand, &mut sim), Some(Outcome::Stopped));
-    bodies.act(1, Act::WalkTo { goal: [25 * CELL, 6 * CELL], speed: mm_s(1_400) }, &mut sim);
+    bodies.act(1, Act::WalkTo { goal: [25 * DM, 6 * DM], speed: mm_s(1_400) }, &mut sim);
     run(&mut sim, &mut bodies, 5, &mut out);
-    bodies.act(1, Act::WalkTo { goal: [5 * CELL, 6 * CELL], speed: mm_s(1_400) }, &mut sim);
+    bodies.act(1, Act::WalkTo { goal: [5 * DM, 6 * DM], speed: mm_s(1_400) }, &mut sim);
     run(&mut sim, &mut bodies, 1, &mut out);
     assert_eq!(out.last().unwrap().2, Outcome::Interrupted);
     assert_eq!(bodies.act(1, Act::Stand, &mut sim), Some(Outcome::Stopped));
@@ -350,7 +356,7 @@ fn every_act_ends_in_an_outcome() {
     run(&mut sim, &mut bodies, 30, &mut out);
     let e = match &bodies.list[0].mode { Mode::Eat(e) => e.clone(), m => panic!("{m:?}") };
     assert!(fv_body::eat::chewing(&e) && e.mouth_mass == 8_000_000);
-    assert_eq!(bodies.act(1, Act::Take { cell: [6, 6, 3], hand: 0 }, &mut sim), Some(Outcome::Refused), "busy eating");
+    assert_eq!(bodies.act(1, Act::Take { cell: common::cell_of_dm([6, 6, 3]), hand: 0 }, &mut sim), Some(Outcome::Refused), "busy eating");
     assert_eq!(bodies.act(1, Act::Stand, &mut sim), Some(Outcome::Stopped));
     let n = out.len();
     run(&mut sim, &mut bodies, 1, &mut out);
@@ -370,21 +376,21 @@ fn every_act_ends_in_an_outcome() {
 fn loads_go_only_on_solid_cells_and_the_stance_foot() {
     let mut w = flat(24, 12, 30);
     let s = stone(&w);
-    for z in 4..10 { for y in 0..12 { for x in 0..10 { w.set(x, y, z, s) } } }
+    for z in 4..10 { for y in 0..12 { for x in 0..10 { common::set(&mut w, x, y, z, s) } } }
     bond_all(&mut w, natural_bonds);
     let mut sim = Sim::new(w, Sky::NIGHT);
     let mut bodies = Bodies::default();
     // Facing +y: the feet are 100 µm either side in x, across x = 10 cells.
-    let mut b = Body::new(1, Build::PERSON, 70 * KG, [10 * CELL - 50, 6 * CELL + 50_000, 10 * CELL], STORE);
+    let mut b = Body::new(1, Build::PERSON, 70 * KG, [10 * DM - 50, 6 * DM + 50_000, 10 * DM], STORE);
     b.facing = [0, 1000];
     bodies.add(b);
-    bodies.add(Body::new(2, Build::PERSON, 70 * KG, [12 * CELL, 2 * CELL, 4 * CELL], STORE));
-    bodies.act(2, Act::WalkTo { goal: [22 * CELL, 2 * CELL], speed: mm_s(1_400) }, &mut sim);
+    bodies.add(Body::new(2, Build::PERSON, 70 * KG, [12 * DM, 2 * DM, 4 * DM], STORE));
+    bodies.act(2, Act::WalkTo { goal: [22 * DM, 2 * DM], speed: mm_s(1_400) }, &mut sim);
     let mut out = Vec::new();
     for _ in 0..40 {
         run(&mut sim, &mut bodies, 1, &mut out);
         for (c, _) in &bodies.loads { assert!(fv_body::ground::solid(&sim.world, *c), "load on {c:?}") }
-        let walker: Vec<_> = bodies.loads.iter().filter(|l| l.0[2] == 3).collect();
+        let walker: Vec<_> = bodies.loads.iter().filter(|l| l.0[2] == cells(4) - 1).collect();
         // Walking: only feet in stance bear it (one, or two in double
         // support; lib.rs `loads`).
         if bodies.list[1].mode != Mode::Stand { assert!((1..=2).contains(&walker.len()), "stance feet: {walker:?}") }

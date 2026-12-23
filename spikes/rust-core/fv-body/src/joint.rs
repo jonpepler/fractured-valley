@@ -69,9 +69,9 @@ pub const LIFT_TICKS: i64 = 20;
 pub const CARRY_SPEED: i64 = mm_s(1_000);
 /// The heaviest body a carrier lifts, as ‰ of its own mass (DESIGN).
 pub const CARRY_MAX_PERMILLE: i64 = 1_200;
-/// Extra head room needed while carrying, cells (the carried body's head
+/// Extra head room needed while carrying, µm (the carried body's head
 /// and shoulders above the carrier's).
-pub const CARRY_HEADROOM: i64 = 3;
+pub const CARRY_HEADROOM: i64 = 300_000;
 
 /// LCDA backpack load factor (1 + 1.96·L^1.36), Q12, for L = load ÷ body
 /// mass from 0 to 100 % in 10 % steps (R9 report, `LCDA_LOAD_Q12`, [37]).
@@ -124,9 +124,9 @@ fn joint(partner: u64, start: u64, role: Role, anchor: [i64; 3], stage: Stage) -
 }
 
 /// Chest height above the soles, µm.
-fn chest(b: &Body) -> i64 { b.build.height * CELL * 72 / 100 }
+fn chest(b: &Body) -> i64 { b.build.height * 72 / 100 }
 /// Shoulder height above the soles, µm.
-fn shoulder(b: &Body) -> i64 { b.build.height * CELL * 82 / 100 }
+fn shoulder(b: &Body) -> i64 { b.build.height * 82 / 100 }
 
 fn index(list: &[Body], id: u64) -> Option<usize> { list.iter().position(|b| b.id == id) }
 
@@ -374,7 +374,7 @@ fn set_down(a: &Body, b: &mut Body, w: &World) {
     let here = [a.pos[0], a.pos[1]];
     let ahead = [a.pos[0] + a.facing[0] * 400, a.pos[1] + a.facing[1] * 400];
     let z = a.feet_cell()[2] - 1;
-    let t = ground::trace(w, here, ahead, z, 0, 0, b.build.height);
+    let t = ground::trace(w, here, ahead, z, 0, 0, b.build.rows());
     let to = if t.stop.is_none() && t.z == z { ahead } else { here };
     b.pos[0] = to[0];
     b.pos[1] = to[1];
@@ -392,7 +392,7 @@ fn carry_walk(a: &mut Body, b: &mut Body, j: &mut Joint, w: &World, goal: [i64; 
     let (v, dir, _, arrive) = walk::velocity(here, goal, speed);
     if dir != [0, 0] { a.facing = dir; b.facing = dir }
     let next = [here[0] + v[0], here[1] + v[1]];
-    let t = ground::trace(w, here, next, a.feet_cell()[2] - 1, a.build.step_up, a.build.step_down, a.build.height + CARRY_HEADROOM);
+    let t = ground::trace(w, here, next, a.feet_cell()[2] - 1, a.build.up_rows(), a.build.down_rows(), cells_ceil(a.build.height + CARRY_HEADROOM));
     move_both(a, b, [v[0], v[1], 0]);
     let to = t.to;
     let z = t.z;

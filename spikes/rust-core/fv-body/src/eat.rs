@@ -34,7 +34,7 @@
 //!
 //! Timing (Fitts 1954, in MacKenzie's 1992 Shannon form): the reach takes
 //! `a + b·log₂(D/W + 1)` with D the hand's travel from where it hangs to
-//! the cell's near face, W the cell (10 cm), a = 0.25 s and b = 0.15 s a
+//! the cell's near face, W the cell's edge (10 cm), a = 0.25 s and b = 0.15 s a
 //! bit ([`FITTS_A_MS`], [`FITTS_B_MS`]; ESTIMATE, in the range fitted to
 //! reach-to-grasp movements, whose times run ~0.5–1 s: Jeannerod 1984,
 //! Marteniuk et al. 1987); a target below the hips adds a stoop, up to

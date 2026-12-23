@@ -123,14 +123,16 @@ pub enum Outcome {
 /// The body's size and strength.
 #[derive(Copy, Clone, PartialEq, Eq)]
 pub struct Build {
-    /// Standing height, cells (a person: 17; a quadruped: to the top of
-    /// its head held up, the column it needs clear).
+    /// Standing height, µm (a person: 1.7 m; a quadruped: to the top of
+    /// its head held up, the column it needs clear). In cells:
+    /// [`Build::rows`].
     pub height: i64,
     /// Hip height, µm (a person: ~0.9 m). The `h` of the Froude number.
     pub leg: i64,
     /// Arm length shoulder to hand, µm (0: no hands that reach).
     pub arm: i64,
-    /// The highest step up, and the furthest step down, in cells.
+    /// The highest step up, and the furthest step down, µm (in cells:
+    /// [`Build::up_rows`], [`Build::down_rows`]).
     pub step_up: i64,
     pub step_down: i64,
     /// A typical body mass (the frame), µg: what [`crate::Bodies::place`]
@@ -140,20 +142,20 @@ pub struct Build {
     pub plan: Plan,
 }
 impl Build {
-    pub const PERSON: Build = Build { height: 17, leg: 900_000, arm: 700_000, step_up: 4, step_down: 6, mass: 70_000_000_000, plan: Plan::Biped };
+    pub const PERSON: Build = Build { height: 1_700_000, leg: 900_000, arm: 700_000, step_up: 400_000, step_down: 600_000, mass: 70_000_000_000, plan: Plan::Biped };
     /// A roe deer (*Capreolus capreolus*): ~25 kg, 0.65–0.75 m at the
     /// shoulder, so a hip height of ~0.55 m; head and body ~1.1 m, hip to
     /// shoulder ~0.6 m. Walk → trot at Fr 0.4, trot → transverse gallop at
     /// Fr 2.5 (locomotion-body-plans.md §1.2–1.3).
     pub const DEER: Build = Build {
-        height: 10, leg: 550_000, arm: 0, step_up: 5, step_down: 8, mass: 25_000_000_000,
+        height: 1_000_000, leg: 550_000, arm: 0, step_up: 500_000, step_down: 800_000, mass: 25_000_000_000,
         plan: Plan::Quadruped(Quad { body: 600_000, half_width: 80_000, ladder: Ladder::three(GaitKind::Walk, 400, GaitKind::Transverse, 2_500), fore_share: 300, max_hz: 0 }),
     };
     /// A red fox (*Vulpes vulpes*): ~6 kg, 0.35–0.40 m at the shoulder (hip
     /// height ~0.3 m), head and body ~0.65 m, hip to shoulder ~0.35 m. Walk
     /// → trot at Fr 0.35 (its cruising gait), trot → rotary gallop at 2.5.
     pub const FOX: Build = Build {
-        height: 5, leg: 300_000, arm: 0, step_up: 3, step_down: 6, mass: 6_000_000_000,
+        height: 500_000, leg: 300_000, arm: 0, step_up: 300_000, step_down: 600_000, mass: 6_000_000_000,
         plan: Plan::Quadruped(Quad { body: 350_000, half_width: 50_000, ladder: Ladder::three(GaitKind::Walk, 350, GaitKind::Rotary, 2_500), fore_share: 300, max_hz: 0 }),
     };
     /// A brown hare (*Lepus europaeus*): 3.5 kg (8 hares, 3454 ± 500 g;
@@ -175,7 +177,7 @@ impl Build {
     /// McMahon 1974), and gallop frequency barely rises with speed (Heglund
     /// & Taylor 1988), so speed comes from longer strides.
     pub const HARE: Build = Build {
-        height: 5, leg: 240_000, arm: 0, step_up: 3, step_down: 6, mass: 3_500_000_000,
+        height: 500_000, leg: 240_000, arm: 0, step_up: 300_000, step_down: 600_000, mass: 3_500_000_000,
         plan: Plan::Quadruped(Quad {
             body: 300_000, half_width: 45_000,
             ladder: Ladder { n: 3, rungs: [
@@ -190,17 +192,25 @@ impl Build {
 
     /// A great tit (*Parus major*), WO26's small bird (see `fly` for the
     /// sources): 18 g (BTO BirdFacts: 18 g, length 14 cm, wingspan
-    /// 22.5–25.5 cm); one cell tall standing (~7 cm [U]); hip height ~3 cm
-    /// (tarsus ~2 cm, the tibiotarsus folded above it [U]); no hands; hops
-    /// up one cell (10 cm) and down three [U].
+    /// 22.5–25.5 cm); 10 cm of column clear standing (~7 cm tall [U]); hip
+    /// height ~3 cm (tarsus ~2 cm, the tibiotarsus folded above it [U]); no
+    /// hands; hops up 10 cm and down 30 cm [U].
     pub const GREAT_TIT: Build = Build {
-        height: 1, leg: 30_000, arm: 0, step_up: 1, step_down: 3, mass: 18_000_000,
+        height: 100_000, leg: 30_000, arm: 0, step_up: 100_000, step_down: 300_000, mass: 18_000_000,
         plan: Plan::Bird(Wing {
             length: 140_000, span: 240_000, hop: 60_000, hop_duty: 400,
             cruise: crate::units::mm_s(6_000), flap_mhz: 22_000, flap_ticks: 4, bound_ticks: 2,
             bmr_mw: 340, flight_x: 28,
         }),
     };
+
+    /// The cell rows its height needs clear above its support: ⌈height /
+    /// cell⌉ (a part-cell of head still needs the cell open).
+    pub const fn rows(&self) -> i64 { cells_ceil(self.height) }
+    /// The most rows it steps up, and down: ⌊step / cell⌋ (never more than
+    /// the step).
+    pub const fn up_rows(&self) -> i64 { cells_floor(self.step_up) }
+    pub const fn down_rows(&self) -> i64 { cells_floor(self.step_down) }
 
     /// How many feet: 2 or 4.
     pub fn feet(&self) -> usize { match self.plan { Plan::Biped | Plan::Bird(_) => 2, Plan::Quadruped(_) => 4 } }
@@ -211,7 +221,9 @@ impl Build {
 /// Prints as the derived `Debug` would, except that a biped leaves out
 /// `mass` and `plan`: a person's build prints exactly as it did before
 /// quadrupeds, so result hashes taken over `{:?}` (examples/bench.rs
-/// `-- hash`) stay comparable.
+/// `-- hash`) stay comparable. (Since `height` and the steps became µm,
+/// units audit A5, they print in µm: the hash changed once then, the
+/// state did not; printed in cells it was the same to the bit.)
 impl std::fmt::Debug for Build {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         let mut d = f.debug_struct("Build");
@@ -547,7 +559,9 @@ impl Body {
     pub fn lift_feet(&mut self) { self.feet = [None, None]; self.fore = [None, None] }
 
     /// Basal metabolic heat (BMR), q per tick: for a person Henry's (2005)
-    /// equation on its frame mass, 76.9 W at 70 kg (`tee::henry_q`; the
+    /// equation on its frame mass, 76.9 W at 70 kg (Henry 2005 BMR for the
+    /// reference 70 kg man, shared with mind-lab tee9 as `TEE9_BMR_MW`;
+    /// `tee::henry_q`; the
     /// body also pays N', `tee`); a
     /// quadruped by Kleiber's law, 3.39 W·kg^−0.75 × M^0.75 (Kleiber 1932;
     /// 70 kcal/day·kg^0.75), on its frame mass: a 25 kg deer 38 W, a 6 kg
