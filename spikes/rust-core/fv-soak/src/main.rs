@@ -3,7 +3,7 @@
 //!   fv-soak soak --out DIR [--from N] [--minutes M] [--profile short|soak] [--no-threads] [--shrink-runs R]
 //!       Generate and play scenarios from seed N on (or from DIR/checkpoint),
 //!       until M minutes pass. Each failure is shrunk and written to
-//!       DIR/repros/<slug>/ (scenario.txt, shrunk.txt, failure.txt, test.rs);
+//!       DIR/repros/<date>-<slug>-seed<N>/ (scenario.txt, shrunk.txt, failure.txt, test.rs);
 //!       DIR/log.tsv gets one line per scenario. Resumes from DIR/checkpoint.
 //!       --interior-plants: trees 3+ cells from the edges (while the edge-stem
 //!       bug is open; logged in the profile).
@@ -32,7 +32,11 @@ fn slug(f: &Failure) -> String {
     // The invariant plus what broke it, e.g. impossible-wood or temp_range-gas.
     let what = f.detail.split(|c: char| !c.is_ascii_alphanumeric()).find(|w| ["WOOD", "GRASS", "SOIL", "STONE", "LEAVES", "gas", "solid", "surface", "Cell", "Coarse", "Piece"].contains(w)).unwrap_or("x");
     let what = if f.kind == "panic" { f.detail.split(|c: char| !c.is_ascii_alphabetic()).filter(|w| w.len() > 2).take(3).collect::<Vec<_>>().join("-") } else { what.to_lowercase() };
-    format!("{}-{}", f.kind, what.to_lowercase()).replace('_', "-")
+    // The substance ("(leaves)") and the sign of a temperature tell apart
+    // failures of one check that have different causes.
+    let sub = f.detail.split_once('(').and_then(|(_, r)| r.split_once(')')).map(|(n, _)| n).filter(|n| n.len() < 20 && f.kind.ends_with("range")).unwrap_or("");
+    let cold = if f.kind == "temp_range" && f.detail.contains(&format!("{what} -")) { "cold" } else { "" };
+    [f.kind.as_str(), &what.to_lowercase(), sub, cold].iter().filter(|p| !p.is_empty()).map(|p| p.replace(['_', ' '], "-")).collect::<Vec<_>>().join("-")
 }
 
 fn main() {
@@ -153,7 +157,9 @@ fn soak(args: &[String], opts: Opts) {
     let mut log = std::fs::OpenOptions::new().create(true).append(true).open(out.join("log.tsv")).unwrap();
     use std::io::Write;
     let mut seen = std::collections::BTreeSet::new();
-    for e in std::fs::read_dir(out.join("repros")).unwrap().flatten() { seen.insert(e.file_name().to_string_lossy().split_once('-').map(|x| x.1.to_string()).unwrap_or_default()); }
+// One repro per kind of failure per round (`slug`: the check, what broke
+    // it, hot or cold); later seeds of a kind are logged only. Folders carry
+    // the seed, so no repro ever overwrites another.
     let (mut n, mut fails, mut known_hits) = (0u64, 0u64, 0u64);
     let known = known();
     let mut seed = from;
@@ -185,15 +191,13 @@ fn soak(args: &[String], opts: Opts) {
                 let s = slug(&f);
                 writeln!(log, "{commit}\t{seed}\tFAIL {}\t{}\t{}\t{secs:.2}\t{}", f.kind, sc.actions.len(), sc.ticks(), f.detail.chars().take(200).collect::<String>().replace(['\t', '\n'], " ")).unwrap();
                 eprintln!("seed {seed}: {} {}", f.kind, f.detail.chars().take(200).collect::<String>());
-                // One repro per kind of failure per run directory; later
-                // seeds of the same kind are logged only.
                 if f.kind.starts_with("meta") && seen.insert(s.clone()) {
-                    let dir = out.join("repros").join(format!("{}-{s}", date()));
+                    let dir = out.join("repros").join(format!("{}-{s}-seed{seed}", date()));
                     std::fs::create_dir_all(&dir).unwrap();
                     std::fs::write(dir.join("failure.txt"), format!("fractured-valley commit: {commit}\nseed: {seed}\n{f:#?}\n\nreplay: cargo run --release -p fv-soak -- meta '{}'\n", f.detail.split(':').next().unwrap_or(""))).unwrap();
                 } else if seen.insert(s.clone()) {
                     let (small, g) = shrink(&sc, &f, &Opts { threads: if f.kind == "thread_hash" { 0 } else { 1 }, ..opts }, shrink_runs);
-                    let dir = out.join("repros").join(format!("{}-{s}", date()));
+                    let dir = out.join("repros").join(format!("{}-{s}-seed{seed}", date()));
                     std::fs::create_dir_all(&dir).unwrap();
                     std::fs::write(dir.join("scenario.txt"), sc.to_text()).unwrap();
                     std::fs::write(dir.join("shrunk.txt"), small.to_text()).unwrap();

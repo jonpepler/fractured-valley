@@ -255,3 +255,31 @@ step 13
 fn glowing_char_keeps_liquid_water() {
     play("scene ground 16 16 8 680413\nwind 639 -2149\ngrow 91\ngrow 91\ngrow 91\ngrow 91\nstep 12\nheat hi11 lo14 0 500 20\nstep 80\n");
 }
+
+/// Engine, bug 14's cause (evaporation draining a tiny cell's surface), with
+/// no fire: a 6.6 mg leaf cell holding 5.9 mg of water is at −260 °C three
+/// ticks after a growth skip. Host p2 seed 5000159 at 51ce878. (Bug 14's own
+/// repro stopped reaching the fault at d333b0a.)
+#[test]
+fn tiny_wet_leaf_freezes_itself() {
+    play(r#"
+fv-soak 1
+scene ground 16 32 8 858621
+heat lo0 lo0 1 500 5
+step 4
+grow 30
+step 2
+grow 7
+step 2
+grow 91
+step 5
+step 4
+step 3
+plant hi1 hi24 birch
+step 4
+grow 91
+grow 91
+grow 91
+step 3
+"#);
+}

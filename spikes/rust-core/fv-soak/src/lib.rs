@@ -542,17 +542,22 @@ fn smaller_scenes(s: Scene) -> Vec<Scene> {
     v
 }
 
+/// The longest one shrink may take: a slow valley scenario (a minute a play)
+/// would otherwise hold up new seeds for hours. What it has by then is kept.
+pub const SHRINK_TIME: std::time::Duration = std::time::Duration::from_secs(600);
+
 /// Cut `sc` (which fails as `f`) down: drop actions (delta debugging over
 /// the list, Zeller & Hildebrandt 2002), then shrink each action, then the
 /// box, until nothing smaller still fails the same way. Stops early after
-/// `budget` runs.
+/// `budget` runs or [`SHRINK_TIME`].
 pub fn shrink(sc: &Scenario, f: &Failure, opts: &Opts, budget: usize) -> (Scenario, Failure) {
     let kind = f.kind.clone();
     let mut best = sc.clone();
     let mut fail = f.clone();
     let mut runs = 0usize;
+    let began = std::time::Instant::now();
     let tryit = |cand: Scenario, best: &mut Scenario, fail: &mut Failure, runs: &mut usize| -> bool {
-        if *runs >= budget { return false }
+        if *runs >= budget || began.elapsed() > SHRINK_TIME { return false }
         *runs += 1;
         if let Some(g) = same(&cand, &kind, opts) { *best = cand; *fail = g; true } else { false }
     };
@@ -597,7 +602,7 @@ pub fn shrink(sc: &Scenario, f: &Failure, opts: &Opts, budget: usize) -> (Scenar
             c.actions.truncate(fail.action + 1);
             tryit(c, &mut best, &mut fail, &mut runs);
         }
-        if best == before || runs >= budget { break }
+        if best == before || runs >= budget || began.elapsed() > SHRINK_TIME { break }
     }
     (best, fail)
 }

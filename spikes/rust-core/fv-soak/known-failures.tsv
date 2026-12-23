@@ -16,3 +16,4 @@ lit_edge_seedling_stem_goes_far_below_freezing	temp_range	surface -|(kindling)	e
 lit_tiny_leaf_cell_overshoots	temp_range	surface -|(leaves)|lit: true	engine (exchange overshoot on tiny lit cells)	repros/2026-12-23-lit-leaf-cold
 falling_air_cell_keeps_a_negative_remainder	impossible	Piece {|substance: 0,|solid_energy: Energy(-	engine (falling pieces)	repros/2026-12-23-falling-air-cell-negative
 glowing_char_keeps_liquid_water	water_range	above the critical point|(grass)|solid: [Mass(0),	engine (evaporation, with bug 13)	repros/2026-12-23-water-in-glowing-char
+tiny_wet_leaf_freezes_itself	temp_range	surface -|(leaves)|lit: false	engine (bug 14: evaporation on tiny cells)	runs/host-p2/repros/2026-12-23-temp-range-surface-seed5000159
