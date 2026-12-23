@@ -137,3 +137,62 @@ fn rot_started_by_a_death_leaves_live_roots_alone() {
         assert_eq!(rot.patches.get(&at).map(|p| p.work().pool[fv_rot::LIVE]), Some(m), "{at:?} labelled live");
     }
 }
+
+/// In the generated valley (WO25's two-level planting): a tree planted on
+/// 40 cm ground comes once the engine has refined it, and grows over a
+/// skipped season with the books exact.
+#[test]
+fn a_tree_planted_in_the_valley_grows_over_a_season() {
+    let mut s = Sandbox::generated(16, 7).unwrap();
+    s.step(2);
+    let (x, y) = (s.sim().world.nx as i32 / 2, s.sim().world.ny as i32 / 2);
+    let r = s.plant(x, y, 0, "oak");
+    assert!(r > 0, "planted, or waiting for the ground ({r})");
+    let mut ticks = 0;
+    while s.flora().map_or(0, |f| f.trees.len()) == 0 {
+        s.step(1); ticks += 1;
+        check(&s, "waiting for the ground");
+        assert!(ticks < 64, "the tree came within a few coarse steps");
+    }
+    let t0 = std::time::Instant::now();
+    assert!(s.grow_days(91));
+    eprintln!("valley 16 m: planted after {ticks} ticks; 91 days grown in {:?}", t0.elapsed());
+    check(&s, "a season on");
+    assert!(s.flora().unwrap().trees.iter().any(|t| t.alive), "the tree lives");
+    for _ in 0..5 { s.step(1); check(&s, "ticks after") }
+}
+
+/// In the valley rot tracks only dead things and the ground round them, so
+/// the live label goes only to cells it takes; a death next to a tree takes
+/// the ground round the body, roots and all, and those roots are labelled
+/// live at once and never rot.
+#[cfg(all(feature = "rot", feature = "bodies"))]
+#[test]
+fn a_death_beside_a_valley_tree_leaves_its_roots_alone() {
+    let mut s = Sandbox::generated(16, 7).unwrap();
+    s.step(2);
+    let (x, y) = (s.sim().world.nx as i32 / 2, s.sim().world.ny as i32 / 2);
+    assert!(s.plant(x, y, 0, "oak") > 0);
+    for _ in 0..64 { s.step(1); if s.flora().map_or(0, |f| f.trees.len()) > 0 { break } }
+    assert!(s.grow_days(60));
+    check(&s, "the oak grown");
+    s.place_body(x + 2, y, s.sim().world.nz as i32 - 1, "person");
+    for _ in 0..10 { s.step(1); }
+    assert!(s.body_dies());
+    for _ in 0..64 { s.step(1); check(&s, "dying"); if s.living_now().figures.is_empty() { break } }
+    assert!(s.living_now().figures.is_empty(), "the death came");
+    for _ in 0..20 { s.step(1); check(&s, "rotting") }
+    assert!(s.advance_rot(30.0 * 86_400.0));
+    check(&s, "a month on");
+    let live = s.flora().unwrap().live_soil_volatile(s.sim());
+    let rot = s.rot().unwrap();
+    let mut taken = 0;
+    for &(at, m) in &live {
+        let Some(p) = rot.patches.get(&at) else { continue };
+        taken += 1;
+        let held = s.sim().world.get(at[0], at[1], at[2]).solid[fv_core::cell::VOLATILE].0;
+        assert!(held >= m, "cell {at:?} holds {held} µg organic, under its live {m}");
+        assert_eq!(p.work().pool[fv_rot::LIVE], m, "{at:?} labelled live");
+    }
+    eprintln!("live root cells rot took: {taken} of {}", live.len());
+}

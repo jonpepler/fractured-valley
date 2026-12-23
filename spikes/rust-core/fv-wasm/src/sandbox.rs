@@ -210,6 +210,10 @@ pub struct Sandbox {
     /// The edit count the flora's columns were last fitted to.
     #[cfg(feature = "plants")]
     flora_edits: u64,
+    /// In the valley, plantings waiting for their ground to be refined
+    /// (cell x, y, species, ticks waited): tried again after each tick.
+    #[cfg(feature = "plants")]
+    planting: Vec<(usize, usize, u8, u32)>,
     /// The plants' looks for drawing (`fv_plants::foliage::leafy`), made
     /// again only when the plants grow or one is planted: a valley's list
     /// is 100 k cells and 25 ms to make.
@@ -246,7 +250,7 @@ impl Sandbox {
         #[cfg(all(target_arch = "wasm32", feature = "phase-timing"))]
         { let _ = fv_core::sim::CLOCK.set(browser_clock); }
         let seq_tick = sim.world.tick;
-        Sandbox { sim, viewer: Viewer::new(), seq: 0, seq_tick, phase_ms: [0.0; PHASES], edits: 0, valley: None, covers_sent: None, foliage_sent: None, books_cache: None, #[cfg(feature = "bodies")] bodies: None, #[cfg(feature = "bodies")] last_body: None, #[cfg(all(feature = "bodies", feature = "rot"))] dying: Vec::new(), #[cfg(feature = "rot")] rot: None, #[cfg(feature = "rot")] rot_edits: Vec::new(), #[cfg(feature = "plants")] flora: None, #[cfg(feature = "plants")] flora_edits: 0, #[cfg(feature = "plants")] leafy: Vec::new(), #[cfg(all(feature = "plants", feature = "rot"))] live_last: Default::default() }
+        Sandbox { sim, viewer: Viewer::new(), seq: 0, seq_tick, phase_ms: [0.0; PHASES], edits: 0, valley: None, covers_sent: None, foliage_sent: None, books_cache: None, #[cfg(feature = "bodies")] bodies: None, #[cfg(feature = "bodies")] last_body: None, #[cfg(all(feature = "bodies", feature = "rot"))] dying: Vec::new(), #[cfg(feature = "rot")] rot: None, #[cfg(feature = "rot")] rot_edits: Vec::new(), #[cfg(feature = "plants")] flora: None, #[cfg(feature = "plants")] flora_edits: 0, #[cfg(feature = "plants")] planting: Vec::new(), #[cfg(feature = "plants")] leafy: Vec::new(), #[cfg(all(feature = "plants", feature = "rot"))] live_last: Default::default() }
     }
     pub fn sim(&self) -> &Sim { &self.sim }
     /// Rot and mould, once started (see [`Sandbox::advance_rot`]).
@@ -260,7 +264,15 @@ impl Sandbox {
     #[cfg(feature = "plants")]
     fn ready_flora(&mut self) {
         let edits = self.edits;
-        if self.flora.is_none() { self.flora = Some(new_flora(&self.sim)); self.flora_edits = edits }
+        if self.flora.is_none() {
+            let mut f = new_flora(&self.sim);
+            // The valley's refined ground has many grass cells, and light is
+            // what costs (a season after a fire: 5.1 s native at 7 days, 0.5 s
+            // at 30, 16 m): measured monthly there, as WO25 advises.
+            if self.valley.is_some() { f.light_every = 30 }
+            self.flora = Some(f);
+            self.flora_edits = edits
+        }
         if self.flora_edits != edits { self.flora.as_mut().unwrap().refresh_columns(&self.sim); self.flora_edits = edits }
     }
     /// The living things to draw now (see [`Sandbox::living`]). Nothing makes
@@ -309,16 +321,23 @@ impl Sandbox {
             if *seen != self.edits { if self.valley.is_none() { adopt_new(r, &self.sim) } *seen = self.edits }
             if self.valley.is_some() && !self.rot_edits.is_empty() {
                 let sim = &self.sim;
+                let before = r.patches.len();
                 self.rot_edits.retain(|&at| {
                     if !crate::valley::fine(sim, crate::valley::key_of(at[0] as u16, at[1] as u16, at[2] as u16)) { return true }
                     if !r.patches.contains_key(&at) && fv_rot::Rot::dead_for_sure(sim, at) { r.adopt(sim, at); }
                     false
                 });
+                // Adopting takes the ground round what was put, which may
+                // hold live roots: label them before rot steps.
+                #[cfg(feature = "plants")]
+                if r.patches.len() > before { if let Some(f) = self.flora.as_ref() { hand_over_live(f, r, sim, &mut self.live_last) } }
             }
             r.after_tick(&mut self.sim);
         }
         #[cfg(all(feature = "bodies", feature = "rot"))]
         if !self.dying.is_empty() { self.finish_dying() }
+        #[cfg(feature = "plants")]
+        if !self.planting.is_empty() { self.finish_planting() }
         self.sim.writes_are_physics();
     }
     /// Forget which covers the screen has (a new screen).
@@ -513,31 +532,66 @@ impl Sandbox {
 
     /// A seedling of `kind` (a species' name) on the ground column under
     /// cell (x, y). Its id + 1, or 0 when it can't grow there (no soil, or
-    /// the valley, not yet). Between ticks, from a click.
+    /// something in the way). In the valley, where its ground is still at
+    /// 40 cm and the engine is mid-step, the planting waits for the next
+    /// boundary (WO25's `plant_tree_why`, `NoPlant::Later`) and comes on a
+    /// tick soon after: then this says `u32::MAX`. Between ticks, from a
+    /// click.
     #[cfg(feature = "plants")]
     pub fn plant(&mut self, x: i32, y: i32, _z: i32, kind: &str) -> u32 {
-        // Not yet in the valley: most of its bricks aren't resident, and a
-        // tree needs its soil column at 10 cm.
-        if self.valley.is_some() || x < 0 || y < 0 { return 0 }
+        if x < 0 || y < 0 { return 0 }
         let Some(species) = fv_plants::species::SPECIES.iter().position(|s| s.name == kind) else { return 0 };
+        match self.plant_now(x as usize, y as usize, species as u8) {
+            Ok(k) => k as u32 + 1,
+            Err(fv_plants::flora::NoPlant::Later) => { self.planting.push((x as usize, y as usize, species as u8, 0)); u32::MAX }
+            Err(_) => 0,
+        }
+    }
+
+    #[cfg(feature = "plants")]
+    fn plant_now(&mut self, x: usize, y: usize, species: u8) -> Result<usize, fv_plants::flora::NoPlant> {
         self.ready_flora();
         let flora = self.flora.as_mut().unwrap();
-        let Some(k) = flora.plant_tree(&mut self.sim, x as usize, y as usize, species as u8) else { return 0 };
+        let k = flora.plant_tree_why(&mut self.sim, x, y, species)?;
         self.leafy = fv_plants::foliage::leafy(flora, &self.sim);
         self.edits += 1;
-        k as u32 + 1
+        Ok(k)
+    }
+
+    /// Valley plantings waiting for their ground: tried after each tick;
+    /// dropped once planted or refused for good, or after 64 ticks.
+    #[cfg(feature = "plants")]
+    fn finish_planting(&mut self) {
+        for (x, y, sp, waited) in core::mem::take(&mut self.planting) {
+            if let Err(fv_plants::flora::NoPlant::Later) = self.plant_now(x, y, sp) {
+                if waited < 64 { self.planting.push((x, y, sp, waited + 1)) }
+            }
+        }
     }
 
     /// Grow the plants `days` days on the slow clock (the fine physics held):
     /// grass and trees take up light, water and air, all booked. Starts
     /// the flora on the first call. With rot on, rot owns decay, and dead
-    /// wood the plants let go of starts rotting. False in the valley.
+    /// wood the plants let go of starts rotting. In the valley the trees'
+    /// ground is first brought back to 10 cm (WO25's `hold_ground`), which
+    /// the engine does only between coarse steps: the world runs a tick or
+    /// two for that if need be. Grass on 40 cm ground waits (not yet).
     #[cfg(feature = "plants")]
     pub fn grow_days(&mut self, days: u32) -> bool {
-        // Not yet in the valley (see `plant`).
-        if self.valley.is_some() || days == 0 { return false }
+        if days == 0 { return false }
         self.sim.sync();
         self.ready_flora();
+        if self.valley.is_some() {
+            let mut ticks = 0;
+            while self.flora.as_ref().unwrap().hold_ground(&mut self.sim) == fv_plants::ground::Ground::Later {
+                if ticks == 64 { return false }
+                self.release();
+                self.tick_once();
+                ticks += 1;
+            }
+            // Edits held for those bricks may have landed in the ticks.
+            self.ready_flora();
+        }
         let flora = self.flora.as_mut().unwrap();
         #[cfg(feature = "rot")]
         { flora.rot_on = self.rot.is_some(); }
@@ -546,8 +600,10 @@ impl Sandbox {
         // tell rot which soil matter is alive, and hand it the dead wood.
         #[cfg(feature = "rot")]
         if let Some((r, _)) = self.rot.as_mut() {
-            hand_over_live(flora, r, &self.sim, &mut self.live_last);
+            // Dead wood first: adopting it takes the ground round it, which
+            // may hold live roots, and the labelling then covers those too.
             for at in flora.dead_wood_cells(&self.sim) { if !r.patches.contains_key(&at) { r.adopt(&self.sim, at); } }
+            hand_over_live(flora, r, &self.sim, &mut self.live_last);
         }
         self.leafy = fv_plants::foliage::leafy(flora, &self.sim);
         self.edits += 1;
@@ -661,9 +717,6 @@ impl Sandbox {
         let valley = self.valley.is_some();
         let (r, seen) = self.rot.get_or_insert_with(|| (fv_rot::Rot::new(), u64::MAX));
         take_dead(r, seen, edits, valley, &self.sim);
-        // The plants' live soil matter is never rotted (as in advance_rot).
-        #[cfg(feature = "plants")]
-        if let Some(f) = self.flora.as_ref() { hand_over_live(f, r, &self.sim, &mut self.live_last) }
         let cell = |a: &[i64; 3]| [a[0] as usize, a[1] as usize, a[2] as usize];
         for (a, coat) in d.flesh.iter().zip(&d.coats) {
             let at = cell(a);
@@ -675,6 +728,11 @@ impl Sandbox {
             let at = cell(a);
             if !r.patches.contains_key(&at) { r.adopt(&self.sim, at); }
         }
+        // The plants' live soil matter is never rotted (as in advance_rot):
+        // labelled after every adoption, which takes the ground round a body
+        // too (roots in it).
+        #[cfg(feature = "plants")]
+        if let Some(f) = self.flora.as_ref() { hand_over_live(f, r, &self.sim, &mut self.live_last) }
         self.edits += 1;
         // The count from before this edit, as advance_rot keeps it, so the
         // next tick looks once more for dead matter commands left there.
@@ -714,6 +772,9 @@ impl Sandbox {
         let (r, seen) = self.rot.get_or_insert_with(|| (fv_rot::Rot::new(), u64::MAX));
         take_dead(r, seen, edits, valley, &self.sim);
         *seen = edits;
+        // In the valley `advance` first takes ground laid bare (burnt, dug);
+        // take it here instead, so the labelling below covers it too.
+        if valley { r.adopt_laid_bare(&self.sim); }
         // The plants' live soil matter is never rotted.
         #[cfg(feature = "plants")]
         if let Some(f) = self.flora.as_ref() { hand_over_live(f, r, &self.sim, &mut self.live_last) }
@@ -856,6 +917,13 @@ fn hand_over_live(flora: &fv_plants::flora::Flora, rot: &mut fv_rot::Rot, sim: &
     // Standing grass too (WO22, e73e637): rot keeps its live share and
     // rots the dead rest; a grass cell no longer live gets 0 (all dead).
     for (at, _) in flora.grass_cells(sim) { if let Some(v) = flora.grass_volatile_at(sim, at) { now.insert(at, v); } }
+    // On two levels only the cells rot already tracks are labelled: a label
+    // adopts a cell, and the whole meadow's living soil adopted is slow and
+    // wrong (WO22: rot tracks dead things and the ground round them there).
+    // So every path that adopts calls this after its adoptions: advance_rot
+    // (after taking ground laid bare), a death, grow_days (after dead wood)
+    // and a tick that adopted a tool's edit.
+    if sim.levels.is_some() { now.retain(|at, _| rot.patches.contains_key(at)) }
     for c in last.keys() { if !now.contains_key(c) { rot.set_live_volatile(*c, 0, sim) } }
     for (&c, &v) in &now { rot.set_live_volatile(c, v, sim) }
     *last = now;
