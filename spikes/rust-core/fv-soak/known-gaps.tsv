@@ -7,6 +7,7 @@
 # spikes/rust-core.
 # test	file	owner	waiting for
 a_summer_sward_carries_standing_dead	fv-plants/tests/phenology.rs	WO25 plants	the foliage optics fix (lead ruling (a))
+engine_an_oak_stands_with_stock_strengths	fv-plants/tests/stand.rs	WO25 plants	filed 2026-12-23: stronger KINDLING and LEAVES rows in the substance table, which come with the foliage optics fix
 on_the_fast_clock_far_and_near_match_bit_for_bit	fv-rot/tests/levels.rs	WO22 rot	filed 2026-12-23, nothing planned: on the fast clock far rot is within about 1 % of near, exact on the slow clock
 rain_on_dry_remains_wets_them_and_they_rot_on	fv-rot/tests/spoilage.rs	WO22 rot	filed 2026-12-23: rain reaching a carcass (the planet's rain, once it falls on the ground here)
 a_carcass_in_the_sun_rots_at_another_pace_than_one_in_the_shade	fv-rot/tests/spoilage.rs	WO22 rot	filed 2026-12-23, nothing planned: sunlight on the slow clock (shade there only means humid air)

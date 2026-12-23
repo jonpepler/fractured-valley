@@ -1,9 +1,9 @@
 //! Soil water is shared by demand between grass and trees, and trees reach
 //! the deep soil grass can't.
 //!
-//! Tolerances are fixed in advance. The 20-year gates are `#[ignore]`d
-//! (tens of minutes each): `cargo test --release -p fv-plants --test water
-//! -- --ignored --nocapture`.
+//! Tolerances are fixed in advance. The 20-year gates are in `slow` (tens of
+//! minutes each): `cargo test --release -p fv-plants --test water slow::
+//! -- --nocapture`.
 
 use fv_core::cell::Cell;
 use fv_core::rad::Sky;
@@ -172,45 +172,50 @@ fn oak_20_of(soil: usize, grass: bool, k: u64) -> Vec<i64> {
     h
 }
 
-#[test]
-#[ignore]
-fn an_oak_in_grass_on_deep_soil_reaches_the_gated_height() {
-    // Gate (fixed in advance): 7–13 m at 20 years, as the open-grown oak
-    // without grass (tests/trees.rs).
-    let h = oak_20(12, true);
-    assert!((70..=130).contains(&h[19]), "oak in grass on deep soil at 20 years: {} cells (7–13 m)", h[19]);
-}
+/// Slow gates (minutes each): pushes skip them (`-- --skip slow::`), CI runs
+/// them every night (`plants-gates.yml`), and they're run before a landing
+/// that changes growth (`cargo test --release -p fv-plants slow::`).
+mod slow {
+    use super::*;
 
-#[test]
-#[ignore]
-fn an_oak_in_grass_on_shallow_soil_grows_less_but_not_to_a_stick() {
-    // Gate (fixed in advance): on 4 cells of soil, in grass, at 20 years:
-    // shorter than on deep soil in grass, and at least half the height of
-    // the same oak on the same soil without grass.
-    // At 20 years the stem is 39 % as thick in grass as without. Oaks in
-    // two British trials stood at 38 % (Davies 1987, Arboriculture Research
-    // Note 67/87 and Forestry Commission Handbook 2, table 5). Known gap:
-    // 20-year grass suppression on thin soil is extrapolated from those
-    // 3-year trials.
-    // Means of 8 trees: heights come in top shoots of 8 cells, so one tree
-    // is decided by luck (46 to 64 cells in grass, 23 Dec 2026; means 54.8
-    // against 100.0 bare).
-    let next = std::sync::atomic::AtomicU64::new(0);
-    let done = std::sync::Mutex::new(Vec::new());
-    std::thread::scope(|s| for _ in 0..4 { s.spawn(|| loop {
-        let k = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        if k >= 16 { break }
-        let h = oak_20_of(4, k % 2 == 1, k / 2)[19];
-        done.lock().unwrap().push((k % 2 == 1, h));
-    }); });
-    let done = done.into_inner().unwrap();
-    let mean = |g: bool| done.iter().filter(|d| d.0 == g).map(|d| d.1).sum::<i64>() as f64 / 8.0;
-    for g in [false, true] {
-        let h = done.iter().filter(|d| d.0 == g).map(|d| d.1);
-        eprintln!("shallow, grass {g}: {} to {} cells", h.clone().min().unwrap(), h.max().unwrap());
+    #[test]
+    fn an_oak_in_grass_on_deep_soil_reaches_the_gated_height() {
+        // Gate (fixed in advance): 7–13 m at 20 years, as the open-grown oak
+        // without grass (tests/trees.rs).
+        let h = oak_20(12, true);
+        assert!((70..=130).contains(&h[19]), "oak in grass on deep soil at 20 years: {} cells (7–13 m)", h[19]);
     }
-    let (bare, grassy, deep) = (mean(false), mean(true), oak_20(12, true)[19] as f64);
-    eprintln!("at 20 years: shallow bare {bare:.1} cells, shallow in grass {grassy:.1} (means of 8), deep in grass {deep}");
-    assert!(grassy < deep, "shallow soil grows less: {grassy:.1} vs {deep} cells");
-    assert!(grassy * 2.0 >= bare, "within 50 % of the no-grass height: {grassy:.1} vs {bare:.1} cells");
+
+    #[test]
+    fn an_oak_in_grass_on_shallow_soil_grows_less_but_not_to_a_stick() {
+        // Gate (fixed in advance): on 4 cells of soil, in grass, at 20 years:
+        // shorter than on deep soil in grass, and at least half the height of
+        // the same oak on the same soil without grass.
+        // At 20 years the stem is 39 % as thick in grass as without. Oaks in
+        // two British trials stood at 38 % (Davies 1987, Arboriculture Research
+        // Note 67/87 and Forestry Commission Handbook 2, table 5). Known gap:
+        // 20-year grass suppression on thin soil is extrapolated from those
+        // 3-year trials.
+        // Means of 8 trees: heights come in top shoots of 8 cells, so one tree
+        // is decided by luck (46 to 64 cells in grass, 23 Dec 2026; means 54.8
+        // against 100.0 bare).
+        let next = std::sync::atomic::AtomicU64::new(0);
+        let done = std::sync::Mutex::new(Vec::new());
+        std::thread::scope(|s| for _ in 0..4 { s.spawn(|| loop {
+            let k = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            if k >= 16 { break }
+            let h = oak_20_of(4, k % 2 == 1, k / 2)[19];
+            done.lock().unwrap().push((k % 2 == 1, h));
+        }); });
+        let done = done.into_inner().unwrap();
+        let mean = |g: bool| done.iter().filter(|d| d.0 == g).map(|d| d.1).sum::<i64>() as f64 / 8.0;
+        for g in [false, true] {
+            let h = done.iter().filter(|d| d.0 == g).map(|d| d.1);
+            eprintln!("shallow, grass {g}: {} to {} cells", h.clone().min().unwrap(), h.max().unwrap());
+        }
+        let (bare, grassy, deep) = (mean(false), mean(true), oak_20(12, true)[19] as f64);
+        eprintln!("at 20 years: shallow bare {bare:.1} cells, shallow in grass {grassy:.1} (means of 8), deep in grass {deep}");
+        assert!(grassy < deep, "shallow soil grows less: {grassy:.1} vs {deep} cells");
+        assert!(grassy * 2.0 >= bare, "within 50 % of the no-grass height: {grassy:.1} vs {bare:.1} cells");
+    }
 }

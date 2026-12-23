@@ -14,13 +14,13 @@
 //! that resting contacts already get, so crushing doesn't change) nothing
 //! breaks, worst bond at 0.77 of its strength; at 50 / 20 kPa, 0.31. Until
 //! the engine's rows change, these tests set 50 / 20 kPa in their own world
-//! ([`living_strength`]); the stock-strength test is ignored.
+//! ([`living_strength`]); the stock-strength test is a known gap.
 
 use fv_core::cell::Cell;
 use fv_core::rad::Sky;
 use fv_core::sim::Sim;
 use fv_core::substance::*;
-use fv_core::units::{celsius, Mass};
+use fv_core::units::celsius;
 use fv_core::world::World;
 use fv_plants::flora::Flora;
 use fv_plants::nursery;
@@ -84,9 +84,10 @@ fn an_oak_grown_in_place_stands_for_200_ticks() {
     stands(&mut sim, &f, "oak grown in place", 200);
 }
 
-/// The same with the engine's own strength rows: fails until they change.
+/// The same with the engine's own strength rows. Known gap: they are too
+/// weak for living twigs and leaves, so the tree falls (fv-soak/known-gaps.tsv).
 #[test]
-#[ignore]
+#[should_panic(expected = "pieces fell")]
 fn engine_an_oak_stands_with_stock_strengths() {
     let mut sim = flat(32, 58, false);
     let mut f = Flora::new(&sim, 1, 100);
@@ -108,29 +109,3 @@ fn a_transplanted_oak_stands_for_200_ticks() {
     stands(&mut sim, &f, "transplanted oak", 200);
 }
 
-/// The engine's falling pieces with a speck of matter in them: a full wood
-/// cell bonded to a twig cell holding 1 µg of mineral and nothing else
-/// (what the tree code left by rounding before 22 Dec). Unsupported, the
-/// pair falls as one piece; the speck's core heat store goes negative in a
-/// few ticks. An engine matter (fv-core `bodies`), reported, not fixed here.
-#[test]
-#[ignore]
-fn engine_a_falling_speck_stays_possible() {
-    let mut w = World::new(8, 8, 12, 1, celsius(12));
-    let subs = w.subs.clone();
-    let stone = Cell::solid_of(STONE, 1_000, 2, celsius(12), &subs);
-    for y in 0..8 { for x in 0..8 { w.set(x, y, 0, stone) } }
-    let mut wood = Cell::solid_of(WOOD, 1_000, 120, celsius(12), &subs);
-    wood.bonds = fv_core::cell::BOND_X;
-    let mut speck = Cell::air(celsius(12), &subs);
-    speck.substance = KINDLING;
-    speck.solid = [Mass(0), Mass(0), Mass(1)];
-    speck.set_temperature(celsius(12), &subs);
-    w.set(3, 4, 8, wood);
-    w.set(4, 4, 8, speck);
-    let mut sim = Sim::new(w, Sky::afternoon());
-    for k in 0..60 {
-        sim.step();
-        assert!(sim.first_impossible().is_none(), "tick {k}: {:?} (pieces {})", sim.first_impossible(), sim.bodies.pieces.len());
-    }
-}

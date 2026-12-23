@@ -101,7 +101,7 @@ fn a_meadow_browns_in_autumn_and_is_straw_in_midwinter() {
 /// light it should: with today's GRASS optics it takes in ~5× too little, so
 /// leaf turnover is held to its slow new growth (~7 % standing dead).
 #[test]
-#[ignore = "known gap: grass absorbs ~5x too little light; owner WO25; fix: foliage optics"]
+#[should_panic(expected = "summer sward carries standing dead")] // Known gap: see fv-soak/known-gaps.tsv.
 fn a_summer_sward_carries_standing_dead() {
     let at = meadow_year();
     let jul = near(&at, 195);

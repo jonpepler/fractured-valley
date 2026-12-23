@@ -1,0 +1,34 @@
+# The plants' slow gates, every night: trees grown for 20 to 30 years, alone,
+# crowded and in grass (the tests in fv-plants' `slow` modules). Too long for
+# every push, which skips them (rust-core.yml).
+name: plants-gates
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: '37 3 * * *'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: plants-gates
+  cancel-in-progress: true
+
+jobs:
+  gates:
+    runs-on: ubuntu-latest
+    timeout-minutes: 300
+    steps:
+      - uses: actions/checkout@v4
+      - name: Rust (stable)
+        run: rustup toolchain install stable --profile minimal
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: spikes/rust-core
+          key: plants
+      - name: slow gates
+        working-directory: spikes/rust-core
+        # Each gate uses every core itself.
+        run: |
+          cargo test --release -p fv-plants --no-fail-fast slow:: -- --nocapture --test-threads=1

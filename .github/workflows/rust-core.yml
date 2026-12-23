@@ -278,8 +278,8 @@ jobs:
         run: cargo test --release -p fv-body
 
   # The plants (WO25, fv-plants): grass, moss and trees grow, die, burn and
-  # save with every book exact. Its slow tests (trees grown for 20 years) are
-  # marked `ignored` and are run by hand before a landing.
+  # save with every book exact. Its slow gates (trees grown for 20 years, the
+  # tests in `slow`) run every night: plants-gates.yml.
   fv-plants:
     strategy:
       fail-fast: false
@@ -299,7 +299,8 @@ jobs:
           key: plants
       - name: fv-plants tests
         working-directory: spikes/rust-core
-        run: cargo test --release -p fv-plants
+        run: |
+          cargo test --release -p fv-plants -- --skip slow::
 
   # Rot and mould (WO22, fv-rot): dead things, food and soil rot at the
   # measured pace with every book exact, near and far, and in the browser's

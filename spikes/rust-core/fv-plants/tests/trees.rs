@@ -4,8 +4,8 @@
 //! Leaf light is the engine's own radiation (ruling R2, plan A), measured
 //! on a copy of the world: ~3.5 s a call on a 24×24×64 world, scaling with
 //! the world. The default tests are small; the decades-long plausibility
-//! runs are `#[ignore]`d: `cargo test --release -p fv-plants --test trees
-//! -- --ignored --nocapture` (tens of minutes each).
+//! runs are in `slow`: `cargo test --release -p fv-plants --test trees slow::
+//! -- --nocapture` (tens of minutes each).
 
 use fv_core::cell::Cell;
 use fv_core::rad::Sky;
@@ -127,31 +127,6 @@ fn trunk_has_no_neck(sim: &Sim, t: &Tree) {
     for (k, &m) in by_height.iter().enumerate() {
         assert!(m * 10 >= by_height[12] * 7, "the trunk holds {m} µg {} cm up and {} at 1.3 m", k * 10, by_height[12]);
     }
-}
-
-/// Open-grown oak at 20 years, gated against real growth:
-/// - stem: Forestry Commission Information Note 12 (White 1998, "Estimating
-///   the age of large and veteran trees in Britain"), Table 1a: common and
-///   sessile oak in core development (to ~70–100 years) lay rings of 4 mm a
-///   year open-grown on a good sheltered site (5 mm ideal, 3.5 mm average
-///   parkland), i.e. 7–10 mm of diameter a year (girth ≈ 2.5 cm/yr): dbh
-///   100–200 mm at 20 years, allowing a few years of establishment.
-/// - height: 7–13 m at 20 years (the lead's band, 8–12 m, ± a cell row).
-#[test]
-#[ignore]
-fn an_open_grown_oak_for_20_years() {
-    let (sim, flora, secs) = open_tree(OAK, 20, START);
-    let t = &flora.trees[0];
-    let (h, d, ram, enc) = (t.height_cells(&sim.world), t.stem_diameter_mm(&sim.world, 13), t.memory_bytes(), encoded(t));
-    let base = grass_only(48, 128, 20);
-    eprintln!("open oak: {:.1} s for 20 years ({:.1} s of it grass alone): trees {:.2} ms per tree-day; undone {}", secs, base, (secs - base) * 1e3 / (20.0 * 365.0), flora.tally.undone);
-    eprintln!("GATE open oak at 20: dbh {d} mm (FC IN 12: 100–200), height {h} cells (70–130), {ram} B RAM, {enc} B encoded");
-    assert_eq!(flora.tally.undone, 0);
-    assert!(t.alive);
-    assert!((100..=200).contains(&d), "dbh at 20 years: {d} mm (FC IN 12 open-grown oak: 100–200 mm)");
-    assert!((70..=130).contains(&h), "height at 20 years: {h} cells (7–13 m)");
-    trunk_has_no_neck(&sim, t);
-    assert!(ram <= 20 * 1024 && enc <= 20 * 1024, "memory: {ram} B in RAM, {enc} B encoded");
 }
 
 #[test]
@@ -277,77 +252,6 @@ fn open_birch(from: u64) -> (i64, u32) {
     (t.crown_base_cells(&sim.world), t.stats.shed_branches)
 }
 
-/// Crowded birches thin themselves and carry their crowns higher than open
-/// ones. Averages over 8 seeds: a single plot of 25 with a few survivors
-/// passes or fails by luck (on 8 seeds one by one, 4 passed, 23 Dec 2026).
-#[test]
-#[ignore]
-fn a_birch_stand_lifts_its_crowns() {
-    const SEEDS: [u64; 8] = [9, 1, 2, 3, 4, 5, 6, 7];
-    let next = std::sync::atomic::AtomicUsize::new(0);
-    let done = std::sync::Mutex::new(Vec::new());
-    std::thread::scope(|s| for _ in 0..4 { s.spawn(|| loop {
-        let k = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        let Some(&seed) = SEEDS.get(k) else { break };
-        let r = (seed, birch_stand(seed), open_birch(seed * 1_000));
-        eprintln!("seed {}: alive {} starved {} inner crown bases {:?} shed {}; open crown base {} shed {}", r.0, r.1.0, r.1.1, r.1.2, r.1.3, r.2.0, r.2.1);
-        done.lock().unwrap().push(r);
-    }); });
-    let r = done.into_inner().unwrap();
-    let n = r.len() as f64;
-    let mean = |f: &dyn Fn(&(u64, (usize, usize, Vec<i64>, u32), (i64, u32))) -> f64| r.iter().map(f).sum::<f64>() / n;
-    let (alive, starved) = (mean(&|x| x.1.0 as f64), mean(&|x| x.1.1 as f64));
-    let bases: Vec<i64> = r.iter().flat_map(|x| x.1.2.iter().copied()).collect();
-    let stand = bases.iter().sum::<i64>() as f64 / bases.len().max(1) as f64;
-    let open = mean(&|x| x.2.0 as f64);
-    let (shed, open_shed) = (mean(&|x| x.1.3 as f64), mean(&|x| x.2.1 as f64));
-    eprintln!("GATE birch stand, means of 8: alive {alive:.1} of 25 (5–10), starved {starved:.1}; crown base {stand:.1} cells vs open {open:.1}; branches shed {shed:.0} vs {open_shed:.1}");
-    // Self-thinning: 2 000–4 000 stems/ha at 20 years. A natural silver
-    // birch stand on former farmland went from 11 600/ha at 8 years to
-    // 2 733/ha at 17 (Aosaar, Mander, Varik et al. 2016, Silva Fennica
-    // 50(4), article 1628, table 3), so about 7 of these 25.
-    assert!((5.0..=10.0).contains(&alive) && starved > 0.0, "self-thinning: {alive:.1} of 25 alive, {starved:.1} starved");
-    // Known gap: this passes by 0.1 cell (23 Dec 2026: 12.9 vs 12.8), which
-    // isn't evidence that crowding lifts the crowns.
-    assert!(stand > open, "stand crown base {stand:.1} cells vs open {open:.1}");
-    // Shading in the stand sheds far more branches than in the open.
-    assert!(shed > 4.0 * open_shed.max(1.0), "stand sheds {shed:.0}, open {open_shed:.1}");
-}
-
-#[test]
-#[ignore]
-fn parents_seed_a_new_generation() {
-    let mut sim = flat(48, 128);
-    let mut flora = Flora::new(&sim, 21, START);
-    affordable(&mut flora);
-    for &(x, y, s) in &[(12, 12, HAZEL), (36, 36, HAZEL), (12, 36, OAK), (36, 12, BIRCH), (24, 24, HAZEL)] { flora.plant_tree(&mut sim, x, y, s).expect("planted"); }
-    let start = Instant::now();
-    flora.grow_days(&mut sim, 100);
-    for y in 0..30 {
-        flora.grow_days(&mut sim, 365);
-        exact(&sim, &format!("regeneration year {y}"));
-        if (y + 1) % 5 == 0 {
-            let alive = flora.trees.iter().filter(|t| t.alive).count();
-            let bank: i64 = flora.seeds.iter().map(|s| s.mass as i64).sum();
-            eprintln!("regeneration y{}: trees {} alive of {}, recruits {}, seed bank {} cohorts {:.1} g, germination tries [up, blocked, dry, dark, unplantable] {:?}", y + 1, alive, flora.trees.len(), flora.recruits, flora.seeds.len(), bank as f64 / 1e6, flora.germ_tally);
-        }
-    }
-    let secs = start.elapsed().as_secs_f64();
-    let tree_days: f64 = flora.trees.iter().map(|t| t.age_days as f64).sum();
-    eprintln!("regeneration: {:.1} s for {:.0} tree-days ({:.3} ms per tree-day incl. grass); seed set {:.1} g", secs, tree_days, secs * 1e3 / tree_days, flora.trees.iter().map(|t| t.stats.seed_set).sum::<i64>() as f64 / 1e6);
-    for t in flora.trees.iter().take(4) { eprintln!("parent: {}", describe(t, &sim, &flora)) }
-    assert!(flora.recruits >= 3, "seedlings appear");
-    // Wood nobody living owns is offered to the rotters.
-    let dead = flora.dead_wood_cells(&sim);
-    eprintln!("regeneration: {} dead-wood cells for the rotters", dead.len());
-    assert!(dead.iter().all(|c| matches!(sim.world.get(c[0], c[1], c[2]).substance, WOOD | KINDLING)));
-    if flora.trees.iter().any(|t| !t.alive && t.wood_mass(&sim.world) > 0) { assert!(!dead.is_empty()) }
-    let mut b = Vec::new();
-    tree::encode_seeds(&flora.seeds, &mut b);
-    let (back, used) = tree::decode_seeds(&b).unwrap();
-    assert_eq!((back, used), (flora.seeds.clone(), b.len()));
-}
-
 #[test]
 fn growth_is_deterministic_and_saves() {
     let run = || {
@@ -405,4 +309,104 @@ fn with_rot_on_roots_are_left_to_the_rotters() {
     t.encode(&mut b);
     let (back, _) = Tree::decode(&b).unwrap();
     assert_eq!((back.roots, back.reserve), (t.roots, t.reserve));
+}
+
+/// Slow gates (minutes each): pushes skip them (`-- --skip slow::`), CI runs
+/// them every night (`plants-gates.yml`), and they're run before a landing
+/// that changes growth (`cargo test --release -p fv-plants slow::`).
+mod slow {
+    use super::*;
+
+    /// Open-grown oak at 20 years, gated against real growth:
+    /// - stem: Forestry Commission Information Note 12 (White 1998, "Estimating
+    ///   the age of large and veteran trees in Britain"), Table 1a: common and
+    ///   sessile oak in core development (to ~70–100 years) lay rings of 4 mm a
+    ///   year open-grown on a good sheltered site (5 mm ideal, 3.5 mm average
+    ///   parkland), i.e. 7–10 mm of diameter a year (girth ≈ 2.5 cm/yr): dbh
+    ///   100–200 mm at 20 years, allowing a few years of establishment.
+    /// - height: 7–13 m at 20 years (the lead's band, 8–12 m, ± a cell row).
+    #[test]
+    fn an_open_grown_oak_for_20_years() {
+        let (sim, flora, secs) = open_tree(OAK, 20, START);
+        let t = &flora.trees[0];
+        let (h, d, ram, enc) = (t.height_cells(&sim.world), t.stem_diameter_mm(&sim.world, 13), t.memory_bytes(), encoded(t));
+        let base = grass_only(48, 128, 20);
+        eprintln!("open oak: {:.1} s for 20 years ({:.1} s of it grass alone): trees {:.2} ms per tree-day; undone {}", secs, base, (secs - base) * 1e3 / (20.0 * 365.0), flora.tally.undone);
+        eprintln!("GATE open oak at 20: dbh {d} mm (FC IN 12: 100–200), height {h} cells (70–130), {ram} B RAM, {enc} B encoded");
+        assert_eq!(flora.tally.undone, 0);
+        assert!(t.alive);
+        assert!((100..=200).contains(&d), "dbh at 20 years: {d} mm (FC IN 12 open-grown oak: 100–200 mm)");
+        assert!((70..=130).contains(&h), "height at 20 years: {h} cells (7–13 m)");
+        trunk_has_no_neck(&sim, t);
+        assert!(ram <= 20 * 1024 && enc <= 20 * 1024, "memory: {ram} B in RAM, {enc} B encoded");
+    }
+
+    /// Crowded birches thin themselves and carry their crowns higher than open
+    /// ones. Averages over 8 seeds: a single plot of 25 with a few survivors
+    /// passes or fails by luck (on 8 seeds one by one, 4 passed, 23 Dec 2026).
+    #[test]
+    fn a_birch_stand_lifts_its_crowns() {
+        const SEEDS: [u64; 8] = [9, 1, 2, 3, 4, 5, 6, 7];
+        let next = std::sync::atomic::AtomicUsize::new(0);
+        let done = std::sync::Mutex::new(Vec::new());
+        std::thread::scope(|s| for _ in 0..4 { s.spawn(|| loop {
+            let k = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            let Some(&seed) = SEEDS.get(k) else { break };
+            let r = (seed, birch_stand(seed), open_birch(seed * 1_000));
+            eprintln!("seed {}: alive {} starved {} inner crown bases {:?} shed {}; open crown base {} shed {}", r.0, r.1.0, r.1.1, r.1.2, r.1.3, r.2.0, r.2.1);
+            done.lock().unwrap().push(r);
+        }); });
+        let r = done.into_inner().unwrap();
+        let n = r.len() as f64;
+        let mean = |f: &dyn Fn(&(u64, (usize, usize, Vec<i64>, u32), (i64, u32))) -> f64| r.iter().map(f).sum::<f64>() / n;
+        let (alive, starved) = (mean(&|x| x.1.0 as f64), mean(&|x| x.1.1 as f64));
+        let bases: Vec<i64> = r.iter().flat_map(|x| x.1.2.iter().copied()).collect();
+        let stand = bases.iter().sum::<i64>() as f64 / bases.len().max(1) as f64;
+        let open = mean(&|x| x.2.0 as f64);
+        let (shed, open_shed) = (mean(&|x| x.1.3 as f64), mean(&|x| x.2.1 as f64));
+        eprintln!("GATE birch stand, means of 8: alive {alive:.1} of 25 (5–10), starved {starved:.1}; crown base {stand:.1} cells vs open {open:.1}; branches shed {shed:.0} vs {open_shed:.1}");
+        // Self-thinning: 2 000–4 000 stems/ha at 20 years. A natural silver
+        // birch stand on former farmland went from 11 600/ha at 8 years to
+        // 2 733/ha at 17 (Aosaar, Mander, Varik et al. 2016, Silva Fennica
+        // 50(4), article 1628, table 3), so about 7 of these 25.
+        assert!((5.0..=10.0).contains(&alive) && starved > 0.0, "self-thinning: {alive:.1} of 25 alive, {starved:.1} starved");
+        // Known gap: this passes by 0.1 cell (23 Dec 2026: 12.9 vs 12.8), which
+        // isn't evidence that crowding lifts the crowns.
+        assert!(stand > open, "stand crown base {stand:.1} cells vs open {open:.1}");
+        // Shading in the stand sheds far more branches than in the open.
+        assert!(shed > 4.0 * open_shed.max(1.0), "stand sheds {shed:.0}, open {open_shed:.1}");
+    }
+
+    #[test]
+    fn parents_seed_a_new_generation() {
+        let mut sim = flat(48, 128);
+        let mut flora = Flora::new(&sim, 21, START);
+        affordable(&mut flora);
+        for &(x, y, s) in &[(12, 12, HAZEL), (36, 36, HAZEL), (12, 36, OAK), (36, 12, BIRCH), (24, 24, HAZEL)] { flora.plant_tree(&mut sim, x, y, s).expect("planted"); }
+        let start = Instant::now();
+        flora.grow_days(&mut sim, 100);
+        for y in 0..30 {
+            flora.grow_days(&mut sim, 365);
+            exact(&sim, &format!("regeneration year {y}"));
+            if (y + 1) % 5 == 0 {
+                let alive = flora.trees.iter().filter(|t| t.alive).count();
+                let bank: i64 = flora.seeds.iter().map(|s| s.mass as i64).sum();
+                eprintln!("regeneration y{}: trees {} alive of {}, recruits {}, seed bank {} cohorts {:.1} g, germination tries [up, blocked, dry, dark, unplantable] {:?}", y + 1, alive, flora.trees.len(), flora.recruits, flora.seeds.len(), bank as f64 / 1e6, flora.germ_tally);
+            }
+        }
+        let secs = start.elapsed().as_secs_f64();
+        let tree_days: f64 = flora.trees.iter().map(|t| t.age_days as f64).sum();
+        eprintln!("regeneration: {:.1} s for {:.0} tree-days ({:.3} ms per tree-day incl. grass); seed set {:.1} g", secs, tree_days, secs * 1e3 / tree_days, flora.trees.iter().map(|t| t.stats.seed_set).sum::<i64>() as f64 / 1e6);
+        for t in flora.trees.iter().take(4) { eprintln!("parent: {}", describe(t, &sim, &flora)) }
+        assert!(flora.recruits >= 3, "seedlings appear");
+        // Wood nobody living owns is offered to the rotters.
+        let dead = flora.dead_wood_cells(&sim);
+        eprintln!("regeneration: {} dead-wood cells for the rotters", dead.len());
+        assert!(dead.iter().all(|c| matches!(sim.world.get(c[0], c[1], c[2]).substance, WOOD | KINDLING)));
+        if flora.trees.iter().any(|t| !t.alive && t.wood_mass(&sim.world) > 0) { assert!(!dead.is_empty()) }
+        let mut b = Vec::new();
+        tree::encode_seeds(&flora.seeds, &mut b);
+        let (back, used) = tree::decode_seeds(&b).unwrap();
+        assert_eq!((back, used), (flora.seeds.clone(), b.len()));
+    }
 }
