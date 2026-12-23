@@ -229,7 +229,7 @@ pub struct Death {
 /// height thick; a bird its length by a third of it.
 pub fn lying_size(b: &Build) -> [i64; 3] {
     match b.plan {
-        Plan::Biped => [b.height, 400_000, 200_000],
+        Plan::Biped => [b.height, b.sized(400_000), b.sized(200_000)],
         Plan::Quadruped(q) => [2 * q.body, 4 * q.half_width, b.leg / 3],
         Plan::Bird(w) => [w.length, w.length / 3, w.length / 3],
     }

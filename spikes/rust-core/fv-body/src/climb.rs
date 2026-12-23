@@ -697,7 +697,7 @@ fn body_pos(b: &Body, fr: &Frame, limbs: &[Option<Hold>; 4]) -> Option<[i64; 3]>
     if n == 0 { return None }
     let s = hands.iter().chain(feet.iter()).map(|&p| fr.s(p)).sum::<i64>().div_euclid(n);
     let mean_o = |v: &Vec<[i64; 3]>| v.iter().map(|&p| fr.o(p)).sum::<i64>().div_euclid(v.len() as i64);
-    let o = if feet.is_empty() { mean_o(&hands) + HANG_OFF } else if hands.is_empty() { mean_o(&feet) } else { mean_o(&feet).max(mean_o(&hands) + COM_OFF) };
+    let o = if feet.is_empty() { mean_o(&hands) + b.build.sized(HANG_OFF) } else if hands.is_empty() { mean_o(&feet) } else { mean_o(&feet).max(mean_o(&hands) + b.build.sized(COM_OFF)) };
     let z = if feet.is_empty() {
         hands.iter().map(|p| p[2]).sum::<i64>().div_euclid(hands.len() as i64) - shoulder_h(b) - b.build.arm
     } else { feet.iter().map(|p| p[2]).min().unwrap() };
@@ -707,12 +707,12 @@ fn body_pos(b: &Body, fr: &Frame, limbs: &[Option<Hold>; 4]) -> Option<[i64; 3]>
 
 /// The point a limb reaches from (shoulder or hip) with the body at `pos`.
 fn root(b: &Body, fr: &Frame, limb: usize, pos: [i64; 3]) -> [i64; 3] {
-    let (h, wdt) = if limb < 2 { (shoulder_h(b), SHOULDER_W) } else { (b.build.leg, HIP_W) };
+    let (h, wdt) = if limb < 2 { (shoulder_h(b), b.build.sized(SHOULDER_W)) } else { (b.build.leg, b.build.sized(HIP_W)) };
     let side = if limb % 2 == 0 { wdt } else { -wdt };
     add(add(pos, [0, 0, h]), scale(fr.left, side))
 }
 
-fn reach(b: &Body, limb: usize) -> i64 { if limb < 2 { b.build.arm + 50_000 } else { b.build.leg + 100_000 } }
+fn reach(b: &Body, limb: usize) -> i64 { if limb < 2 { b.build.arm + b.build.sized(50_000) } else { b.build.leg + b.build.sized(100_000) } }
 
 fn reaches(b: &Body, fr: &Frame, limb: usize, pos: [i64; 3], at: [i64; 3]) -> bool {
     let r = reach(b, limb) as i128;
@@ -841,7 +841,7 @@ fn split_on(b: &Body, c: &Climbing, w: &World, limbs: &[Option<Hold>; 4], pos: [
         let fo = feet.iter().map(|&l| fr.o(at(l))).sum::<i64>().div_euclid(n_f);
         let hz = hands.iter().map(|&l| at(l)[2]).sum::<i64>().div_euclid(n_h);
         let fz = feet.iter().map(|&l| at(l)[2]).sum::<i64>().div_euclid(n_f);
-        ((fr.o(com) - fo) as i128, (fo - ho) as i128, (hz - fz).max(200_000) as i128)
+        ((fr.o(com) - fo) as i128, (fo - ho) as i128, (hz - fz).max(b.build.sized(200_000)) as i128)
     });
     let pull_at = |v: i128| lever.map_or(0, |(tip, arm, dz)| ((wt_i * tip + v * arm) / dz).max(0));
     // What the feet can carry down, given the pull that presses them on.
@@ -963,11 +963,11 @@ fn candidates(b: &Body, c: &Climbing, w: &World, fr: &Frame, limb: usize, pos: [
     let rc = reach(b, limb) / CELL + 1;
     let rcell = cell_of(r0);
     let cur = c.limbs[limb];
-    let base = match cur { Some(h) => h.at[2], None => if foot { pos[2] } else { pos[2] + shoulder_h(b) - HAND_BELOW_SHOULDER } };
+    let base = match cur { Some(h) => h.at[2], None => if foot { pos[2] } else { pos[2] + shoulder_h(b) - b.build.sized(HAND_BELOW_SHOULDER) } };
     let side = if limb % 2 == 0 { 1 } else { -1 };
     let body_s = fr.s(pos);
     let goal_bias = (fr.s(c.goal) - body_s).clamp(-100_000, 100_000);
-    let ideal_s = body_s + side * if foot { 120_000 } else { 200_000 } + goal_bias;
+    let ideal_s = body_s + side * b.build.sized(if foot { 120_000 } else { 200_000 }) + goal_bias;
     let partner = c.limbs[limb ^ 1];
     let out_face = fr.out_face();
     let mut found: Vec<(i64, Hold)> = Vec::new();
@@ -984,7 +984,7 @@ fn candidates(b: &Body, c: &Climbing, w: &World, fr: &Frame, limb: usize, pos: [
                     if cur.map_or(false, |o| same_place((o.cell, o.face), (cell, face))) { continue }
                     if foot {
                         if face != 4 && !h.smooth() && h.depth() < 2 { continue }
-                        if h.at[2] > pos[2] + b.build.leg - 200_000 { continue }
+                        if h.at[2] > pos[2] + b.build.leg - b.build.sized(200_000) { continue }
                     } else {
                         if hand_quality(&h) == 0 { continue }
                         if h.at[2] < pos[2] + b.build.leg { continue }
@@ -1266,7 +1266,7 @@ fn mantle(b: &Body, c: &Climbing, w: &World) -> Option<Phase> {
     for cell in [add(l.cell, into), l.cell, add(r.cell, into), r.cell] {
         let z = cell[2];
         let top = ground::top_um(z);
-        if top < c.goal[2] - TOP_SLACK || top > b.pos[2] + shoulder_h(b) + 300_000 { continue }
+        if top < c.goal[2] - TOP_SLACK || top > b.pos[2] + shoulder_h(b) + b.build.sized(300_000) { continue }
         if ground::solid(w, cell) && ground::clear(w, cell[0], cell[1], z, b.build.rows()) {
             let end = [cell[0] * CELL + CELL / 2, cell[1] * CELL + CELL / 2, top];
             return Some(Phase::Mantle { t: 0, start: b.pos, end });

@@ -193,13 +193,68 @@ impl Build {
     pub const HADZA_MAN: Build = Build::person_of(1_600_000, 50_900_000_000, Who::Man { age: 30 });
     pub const HADZA_WOMAN: Build = Build::person_of(1_500_000, 43_400_000_000, Who::Woman { age: 30 });
 
-    /// An adult of the valley: [`Build::WOMAN`] or [`Build::MAN`], `age`
-    /// in years (it picks the basal-rate band only). Children have no build
-    /// yet, and an adult's mass at a child's rate would be a third too much:
-    /// an age under 18 is taken as 18.
+    /// A person of the valley, `age` in whole years: an adult is
+    /// [`Build::WOMAN`] or [`Build::MAN`] (the age picks the basal-rate band
+    /// only), one under 18 a child's build ([`Build::child`]).
     pub const fn villager(woman: bool, age: u8) -> Build {
-        let age = if age < 18 { 18 } else { age };
+        if age < 18 { return Build::child(woman, age) }
         if woman { Build { who: Who::Woman { age }, ..Build::WOMAN } } else { Build { who: Who::Man { age }, ..Build::MAN } }
+    }
+
+    /// A girl or boy of the valley, `age` 0 to 17, as they are half way
+    /// through that year. PROVISIONAL, put together from three sources:
+    ///
+    /// - **To 3 years**, the median of the WHO Child Growth Standards
+    ///   (field tables: weight, length to 2 y, height after). A stand-in:
+    ///   well-fed children today, for want of foragers' figures that young.
+    /// - **From 3**, the Hadza's growth (Walker et al. 2006, Am J Hum Biol
+    ///   18:295–311, Tables 2 and 3): so much a year to the take-off of
+    ///   the growth spurt (girls 10, boys 12), then evenly to adult size at
+    ///   18 (the spurt's peak is not drawn). Scaled to the valley's adults:
+    ///   by nothing at 3, in full at 18.
+    /// - **Legs**, from the share of height that is sitting height: 0.67 at
+    ///   birth, 0.57 at 4, 0.52 from 12 (Argentine references, Arch Argent
+    ///   Pediatr 2017;115(3), as its abstract gives them), the hip's height
+    ///   the rest and the 5 % by which `PERSON`'s hip is above it.
+    ///
+    /// Steps up and down keep `PERSON`'s share of the leg [U], arms its
+    /// share of the height [U]. Fat 15 % [U], going to the adult's share
+    /// from 10 to 18.
+    pub const fn child(woman: bool, age: u8) -> Build {
+        // Half way through the year, in hundredths of a year.
+        let t = (if age > 17 { 17 } else { age }) as i64 * 100 + 50;
+        // (hundredths of a year, height mm, mass g).
+        const GIRL: [[i64; 3]; 7] = [[0, 491, 3_200], [50, 657, 7_300], [100, 740, 8_900], [200, 857, 11_500], [300, 951, 13_900], [1000, 951 + 7 * 52, 13_900 + 7 * 1_900], [1800, 1_500, 48_000]];
+        const BOY: [[i64; 3]; 7] = [[0, 499, 3_300], [50, 676, 7_900], [100, 757, 9_600], [200, 871, 12_200], [300, 961, 14_300], [1200, 961 + 9 * 47, 14_300 + 9 * 1_800], [1800, 1_600, 54_000]];
+        let (at, adult) = if woman { (GIRL, Build::WOMAN) } else { (BOY, Build::MAN) };
+        let mut k = 1;
+        while at[k][0] < t { k += 1 }
+        let (a, b) = (at[k - 1], at[k]);
+        let d = [t - a[0], b[0] - a[0]];
+        // µm and mg.
+        let height = 1_000 * a[1] + 1_000 * (b[1] - a[1]) * d[0] / d[1];
+        let mass = 1_000 * a[2] + 1_000 * (b[2] - a[2]) * d[0] / d[1];
+        // The valley's adults against the Hadza's, growing in from 3 to 18.
+        let grown = if t > 300 { t - 300 } else { 0 };
+        let height = height + height * (adult.height / 1_000 - at[6][1]) / at[6][1] * grown / 1_500;
+        let mass = (mass + mass * (adult.mass / 1_000_000 - at[6][2]) / at[6][2] * grown / 1_500) * 1_000;
+        // Sitting height, ‰ of height.
+        let sit = if t < 400 { 670 - 100 * t / 400 } else if t < 1200 { 570 - 50 * (t - 400) / 800 } else { 520 };
+        let leg = height / 1000 * (1050 - sit);
+        let fat = if t < 1000 { 150 } else { 150 + ((if woman { WOMAN_FAT } else { MAN_FAT }) - 150) * (t - 1000) / 800 };
+        let p = Build::PERSON;
+        Build {
+            height, leg, arm: height * p.arm / p.height, step_up: leg * p.step_up / p.leg, step_down: leg * p.step_down / p.leg,
+            mass, fat: mass / 1000 * fat, who: if woman { Who::Woman { age } } else { Who::Man { age } }, ..p
+        }
+    }
+
+    /// A length that goes with a body's size (how wide its shoulders are,
+    /// how far off it a hold can be), given for an adult: on a child in
+    /// proportion to height, on anyone of 1.5 m or more as given.
+    pub const fn sized(&self, of_adult: i64) -> i64 {
+        const FULL: i64 = 1_500_000;
+        if self.height >= FULL { of_adult } else { of_adult * self.height / FULL }
     }
 
     /// A person of `height` µm and `mass` µg with `PERSON`'s proportions.

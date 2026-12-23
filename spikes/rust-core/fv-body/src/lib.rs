@@ -151,6 +151,10 @@ impl Bodies {
     /// already holds the matter), reported by the next step.
     pub fn act(&mut self, id: u64, act: Act, sim: &mut Sim) -> Option<Outcome> {
         if let Act::WalkTo { speed, .. } = act { if speed <= 0 { return Some(Outcome::Refused) } }
+        // A baby doesn't walk yet, nor climb or carry (WHO's median for walking
+        // alone is 12 months).
+        let baby = |id: u64| self.list.iter().any(|b| b.id == id && matches!(b.build.who, Who::Woman { age: 0 } | Who::Man { age: 0 }));
+        if matches!(act, Act::WalkTo { .. } | Act::ClimbTo { .. } | Act::Carry { .. }) && baby(id) { return Some(Outcome::Refused) }
         fresh_cells(sim);
         // Four feet (and birds) don't climb, hug or carry (yet).
         let quad = |id: u64| self.list.iter().any(|b| b.id == id && b.build.plan != Plan::Biped);

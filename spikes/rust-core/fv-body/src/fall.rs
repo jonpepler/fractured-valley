@@ -44,7 +44,7 @@ pub fn step(b: &mut Body, w: &World, from_z: i64) -> Option<Outcome> {
     let here = [b.pos[0], b.pos[1]];
     let to = [here[0] + b.vel[0], here[1] + b.vel[1]];
     let fz = b.feet_cell()[2];
-    let rows = b.build.rows().min(cells_ceil(SIDE_HIT));
+    let rows = b.build.rows().min(cells_ceil(b.build.sized(SIDE_HIT)));
     let cols = ground::columns(here, to);
     let mut stop = None;
     for k in 1..cols.len() {

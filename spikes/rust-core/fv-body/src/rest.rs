@@ -263,7 +263,7 @@ pub fn start(b: &mut Body, w: &World, p: Posture) -> Option<Outcome> {
 }
 
 /// Whether cell `c` is at the feet of a standing body (module docs).
-pub fn at_feet(b: &Body, c: [i64; 3]) -> bool { (c[2] + 1) * CELL - b.pos[2] <= FLOOR_HIGH }
+pub fn at_feet(b: &Body, c: [i64; 3]) -> bool { (c[2] + 1) * CELL - b.pos[2] <= b.build.sized(FLOOR_HIGH) }
 
 /// A take at the feet by a standing person (module docs): judged and
 /// turned to as `eat::take`, then it kneels first. No room to kneel: the
