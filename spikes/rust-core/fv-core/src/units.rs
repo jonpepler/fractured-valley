@@ -25,24 +25,11 @@
 use core::ops::{Add, AddAssign, Div, Mul, Neg, Sub, SubAssign};
 
 /// `n / d` for 128-bit integers, rounding toward zero: exactly what `n / d`
-/// gives, but done in 64 bits when both fit, as they almost always do.
-/// (A 128-bit division is a slow library call, above all in WebAssembly.)
-#[inline]
-pub fn div_i128(n: i128, d: i128) -> i128 {
-    if let (Ok(a), Ok(b)) = (i64::try_from(n), i64::try_from(d)) {
-        if b != 0 && !(a == i64::MIN && b == -1) { return (a / b) as i128 }
-    }
-    n / d
-}
-
-/// The unsigned twin of [`div_i128`].
-#[inline]
-pub fn div_u128(n: u128, d: u128) -> u128 {
-    if let (Ok(a), Ok(b)) = (u64::try_from(n), u64::try_from(d)) {
-        if b != 0 { return (a / b) as u128 }
-    }
-    n / d
-}
+/// gives, but in 64 bits when both fit, as they almost always do, and with
+/// one 128 ÷ 64-bit divide when only the quotient and `d` fit. (A 128-bit
+/// division is a slow library call, above all in WebAssembly.) The shared
+/// integer crate's, so fv-core and `phys` divide alike.
+pub use phys::fvm::native::{div_i128, div_u128};
 
 /// Whether `a × b` surely fits in an i64: the operands' sizes in bits sum
 /// to at most 63.

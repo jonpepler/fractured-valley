@@ -309,19 +309,6 @@ impl Flow {
         (0..n).map(at).collect()
     }
 
-    /// `f(i)` for each `i` in `ids`, in order (on worker threads with the
-    /// `parallel` feature, as `per_block`).
-    fn per_index(&self, ids: &[usize], f: &(dyn Fn(usize) -> i64 + Sync)) -> Vec<i64> {
-        #[cfg(feature = "parallel")]
-        {
-            use rayon::prelude::*;
-            if crate::world::parallel() && ids.len() >= PAR_MIN {
-                return ids.par_iter().with_min_len(64).map(|&i| f(i)).collect();
-            }
-        }
-        ids.iter().map(|&i| f(i)).collect()
-    }
-
     /// Every block's (x, y, z), in block order.
     fn coordinates(&self) -> Vec<[u16; 3]> {
         let mut out = Vec::with_capacity(self.cx * self.cy * self.cz);
@@ -567,7 +554,10 @@ impl Flow {
             }
             if cnt > 0 { (sum - div[i] * 1_000 * PRESSURE_UNIT) / cnt } else { p[i] }
         };
-        red_black_sor(&mut p, &colours, PRESSURE_ROUNDS, &gs, &|ids, f| self.per_index(ids, f));
+        // One update buffer for every half-round of both solves this tick
+        // (allocation only: never kept, compared or hashed).
+        let mut upd = Vec::new();
+        red_black_sor_into(&mut p, &colours, PRESSURE_ROUNDS, &gs, &mut upd);
         {
             // The residual of each open block's equation: (Σ k·p_j − div) − Σk · p_i.
             let resid = |i: usize, p: &[i64]| -> i64 {
@@ -586,10 +576,10 @@ impl Flow {
                 }
                 (sum - div[i] * 1_000 * PRESSURE_UNIT) - cnt * p[i]
             };
-            let r: Vec<i64> = (0..p.len()).map(|i| if open[i] { resid(i, &p) } else { 0 }).collect();
+            let r: Vec<i64> = self.per_block(&xyz, |i, _, _, _| if open[i] { resid(i, &p) } else { 0 });
             let e = self.agg.correct(&r);
             for i in 0..p.len() { if open[i] { p[i] += e[i] } }
-            red_black_sor(&mut p, &colours, 1, &gs, &|ids, f| self.per_index(ids, f));
+            red_black_sor_into(&mut p, &colours, 1, &gs, &mut upd);
         }
         // Subtract the pressure gradient across interior open faces.
         self.vel = self.per_block(&xyz, |i, x, y, z| {
@@ -846,8 +836,10 @@ impl FaceTable {
 /// colour gives the same bits), over-relaxed by ω = 7/4 in integers:
 /// p + (gs − p)·7/4, truncating toward zero. Blocks in neither colour
 /// (closed) keep their value. `map(ids, f)`: `f` over `ids`, in order
-/// (on worker threads if it likes). One copy for every level's flow (the
-/// 10 cm flow, the coarse flow; fv-gpu's `flow_pressure` is its port).
+/// (on worker threads if it likes). The coarse flow uses this; the 10 cm
+/// flow uses its twin [`red_black_sor_into`], the same arithmetic with a
+/// reused buffer. A change to either must be made to both, and to
+/// fv-gpu's `flow_pressure` (their port).
 /// (Ten Jacobi rounds left a wind switched on over still air 0.5 % off its
 /// background for several ticks: issue #36.)
 pub fn red_black_sor(p: &mut [i64], colours: &[Vec<usize>; 2], rounds: usize, gs: &(dyn Fn(usize, &[i64]) -> i64 + Sync), map: &dyn Fn(&[usize], &(dyn Fn(usize) -> i64 + Sync)) -> Vec<i64>) {
@@ -857,6 +849,82 @@ pub fn red_black_sor(p: &mut [i64], colours: &[Vec<usize>; 2], rounds: usize, gs
         let upd = map(ids, &|i| q[i] + (gs(i, q) - q[i]) * OVER_RELAX / 4);
         for (k, &i) in ids.iter().enumerate() { p[i] = upd[k] }
     }
+}
+
+/// [`red_black_sor`]'s twin for the 10 cm flow (a change to either must be
+/// made to both, and to fv-gpu's `flow_pressure`), the same bits: each half-round
+/// still works out every update of its colour from the `p` the half-round
+/// started with (into `upd`, a buffer kept across half-rounds and calls),
+/// and only then writes them, so a block reads only the other colour's
+/// values from the previous half-round. With the `parallel` feature both
+/// passes run on worker threads in a few large chunks (fewer hand-offs
+/// than one hand-off per 64 blocks), and the write is a scatter over the colour's
+/// indices, each written at most once.
+fn red_black_sor_into(p: &mut [i64], colours: &[Vec<usize>; 2], rounds: usize, gs: &(dyn Fn(usize, &[i64]) -> i64 + Sync), upd: &mut Vec<i64>) {
+    // Each colour strictly increasing and in range (as `colours_of` builds
+    // them): no index twice, so the parallel scatter below writes each
+    // element of `p` at most once. Checked in release too: it is what makes
+    // the scatter sound, and costs one pass per call against 2 × rounds.
+    for ids in colours {
+        assert!(ids.windows(2).all(|w| w[0] < w[1]) && ids.last().is_none_or(|&l| l < p.len()), "red_black_sor_into: a colour not strictly increasing or out of range");
+    }
+    debug_assert!(disjoint_sorted(&colours[0], &colours[1]), "red_black_sor_into: the colours overlap");
+    for round in 0..2 * rounds {
+        let ids = &colours[round % 2];
+        let n = ids.len();
+        upd.clear();
+        upd.resize(n, 0);
+        {
+            let q: &[i64] = p;
+            let f = |i: usize| q[i] + (gs(i, q) - q[i]) * OVER_RELAX / 4;
+            #[cfg(feature = "parallel")]
+            if crate::world::parallel() && n >= PAR_MIN {
+                use rayon::prelude::*;
+                let c = sor_chunk(n);
+                upd.par_chunks_mut(c).zip(ids.par_chunks(c)).for_each(|(u, ids)| for (o, &i) in u.iter_mut().zip(ids) { *o = f(i) });
+                // Scatter: chunk k of `ids` and of `upd` together; indices
+                // are distinct (asserted above), so no element of `p` is
+                // written by two chunks, and nothing reads `p` meanwhile.
+                let dst = SyncPtr(p.as_mut_ptr());
+                ids.par_chunks(c).zip(upd.par_chunks(c)).for_each(|(ids, u)| {
+                    let d = dst.get();
+                    // SAFETY: every `i` < p.len() (asserted above) and each
+                    // is written by exactly one chunk (strictly increasing).
+                    for (&i, &v) in ids.iter().zip(u) { unsafe { *d.add(i) = v } }
+                });
+                continue;
+            }
+            for (o, &i) in upd.iter_mut().zip(ids) { *o = f(i) }
+        }
+        for (&i, &v) in ids.iter().zip(upd.iter()) { p[i] = v }
+    }
+}
+
+/// Chunk length for [`red_black_sor_into`]'s passes: about four chunks per
+/// worker (so faster cores can take up a slow one's share), at least 4096.
+#[cfg(feature = "parallel")]
+fn sor_chunk(n: usize) -> usize { n.div_ceil(4 * rayon::current_num_threads().max(1)).max(4096) }
+
+/// A raw pointer handed to worker threads for [`red_black_sor_into`]'s
+/// scatter (each thread writes its own, disjoint, elements).
+#[cfg(feature = "parallel")]
+#[derive(Clone, Copy)]
+struct SyncPtr(*mut i64);
+#[cfg(feature = "parallel")]
+unsafe impl Send for SyncPtr {}
+#[cfg(feature = "parallel")]
+unsafe impl Sync for SyncPtr {}
+#[cfg(feature = "parallel")]
+impl SyncPtr { fn get(self) -> *mut i64 { self.0 } }
+
+/// Whether two strictly increasing lists share no element.
+fn disjoint_sorted(a: &[usize], b: &[usize]) -> bool {
+    let (mut i, mut j) = (0, 0);
+    while i < a.len() && j < b.len() {
+        if a[i] == b[j] { return false }
+        if a[i] < b[j] { i += 1 } else { j += 1 }
+    }
+    true
 }
 
 /// Exposure to the wind, of [`EXPOSE_ONE`]: 1 in air open to the wind,
@@ -933,7 +1001,11 @@ pub fn exposure_from(seed: &[u8], open: &[bool], area: &[[i64; 6]], reach: usize
 /// The open blocks of each colour for [`red_black_sor`], in block order:
 /// red (x + y + z even), black.
 pub fn colours_of(xyz: &[[u16; 3]], open: &[bool]) -> [Vec<usize>; 2] {
-    core::array::from_fn(|c| (0..xyz.len()).filter(|&i| open[i] && (xyz[i][0] as usize + xyz[i][1] as usize + xyz[i][2] as usize) % 2 == c).collect())
+    // Each colour is a filter of 0..len (strictly increasing, no index
+    // twice), by the parity of x + y + z: no block is in both.
+    let c: [Vec<usize>; 2] = core::array::from_fn(|c| (0..xyz.len()).filter(|&i| open[i] && (xyz[i][0] as usize + xyz[i][1] as usize + xyz[i][2] as usize) % 2 == c).collect());
+    debug_assert!(c.iter().all(|ids| ids.windows(2).all(|w| w[0] < w[1])) && disjoint_sorted(&c[0], &c[1]), "colours_of: a colour repeats a block or the colours overlap");
+    c
 }
 
 /// A block's faces (−x, +x, −y, +y, −z, +z): how many of their FR² cell

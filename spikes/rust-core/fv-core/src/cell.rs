@@ -114,20 +114,32 @@ impl Cell {
     /// (twigs, grass) the share Rothermel's effective heating number gives,
     /// exp(−138/σ) with σ in 1/ft: about half of 6 mm twigs, nearly all of a
     /// grass blade (Rothermel 1972).
-    pub fn skin_capacity(&self, subs: &[Substance]) -> HeatCapacity {
-        if self.opaque(subs) { return HeatCapacity(self.solid_capacity(subs).0 * SKIN_PERMILLE / 1000) }
+    pub fn skin_capacity(&self, subs: &[Substance]) -> HeatCapacity { self.skin_given(subs, self.opaque(subs), || self.solid_capacity(subs)) }
+
+    /// [`Cell::skin_capacity`], given whether the cell is opaque and (only
+    /// worked out when needed) its solid's capacity: callers that already
+    /// have them don't work them out twice.
+    #[inline]
+    fn skin_given(&self, subs: &[Substance], opaque: bool, solid: impl FnOnce() -> HeatCapacity) -> HeatCapacity {
+        if opaque { return HeatCapacity(solid().0 * SKIN_PERMILLE / 1000) }
         let sigma = subs[self.substance as usize].surface_per_volume;
         if sigma <= 0 || self.solid_mass().0 == 0 { return HeatCapacity::ZERO }
         let e = crate::tables::tables().heating_permille[(sigma as usize).min(crate::tables::MAX_SIGMA)];
-        HeatCapacity(self.solid_capacity(subs).0 * e / 1000)
+        HeatCapacity(solid().0 * e / 1000)
     }
 
     /// Heat capacity of the solid below the surface layer.
-    pub fn core_capacity(&self, subs: &[Substance]) -> HeatCapacity { self.solid_capacity(subs) - self.skin_capacity(subs) }
+    pub fn core_capacity(&self, subs: &[Substance]) -> HeatCapacity {
+        let solid = self.solid_capacity(subs);
+        solid - self.skin_given(subs, self.opaque(subs), || solid)
+    }
 
     /// The temperature of an opaque cell's surface (its solid's, for airy cells).
-    pub fn surface_temperature(&self, subs: &[Substance]) -> Temperature {
-        let c = self.skin_capacity(subs);
+    pub fn surface_temperature(&self, subs: &[Substance]) -> Temperature { self.surface_given(subs, self.opaque(subs)) }
+
+    #[inline]
+    fn surface_given(&self, subs: &[Substance], opaque: bool) -> Temperature {
+        let c = self.skin_given(subs, opaque, || self.solid_capacity(subs));
         if c.0 <= 0 { return self.solid_temperature(subs) }
         self.skin / c
     }
@@ -148,9 +160,12 @@ impl Cell {
     /// The temperature that matters to the outside: an opaque cell's
     /// surface is its solid; an airy cell is mostly its gas.
     pub fn temperature(&self, subs: &[Substance]) -> Temperature {
-        if self.opaque(subs) { return self.surface_temperature(subs) }
-        if self.gas_capacity().0 == 0 { return self.solid_temperature(subs) }
-        self.gas_temperature()
+        if self.opaque(subs) { return self.surface_given(subs, true) }
+        // `gas_temperature`, with the gas's capacity worked out once.
+        let c = self.gas_capacity();
+        if c.0 == 0 { return self.solid_temperature(subs) }
+        if c.0 < 0 { return Temperature(0) }
+        (self.energy - self.latent()) / c
     }
 
     /// All thermal energy (gas, solid core and surface).
@@ -272,5 +287,56 @@ impl Cell {
         c.nuclear = Mass(mass) * s.nuclear;
         c.set_temperature(t, subs);
         c
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The helpers as first written (each working everything out afresh).
+    fn skin_ref(c: &Cell, subs: &[Substance]) -> HeatCapacity {
+        if c.opaque(subs) { return HeatCapacity(c.solid_capacity(subs).0 * SKIN_PERMILLE / 1000) }
+        let sigma = subs[c.substance as usize].surface_per_volume;
+        if sigma <= 0 || c.solid_mass().0 == 0 { return HeatCapacity::ZERO }
+        let e = crate::tables::tables().heating_permille[(sigma as usize).min(crate::tables::MAX_SIGMA)];
+        HeatCapacity(c.solid_capacity(subs).0 * e / 1000)
+    }
+    fn solid_t_ref(c: &Cell, subs: &[Substance]) -> Temperature {
+        let cc = c.solid_capacity(subs) - skin_ref(c, subs);
+        if cc.0 <= 0 { return c.gas_temperature() }
+        c.solid_energy / cc
+    }
+    fn t_ref(c: &Cell, subs: &[Substance]) -> Temperature {
+        if c.opaque(subs) {
+            let k = skin_ref(c, subs);
+            return if k.0 <= 0 { solid_t_ref(c, subs) } else { c.skin / k };
+        }
+        if c.gas_capacity().0 == 0 { return solid_t_ref(c, subs) }
+        c.gas_temperature()
+    }
+
+    #[test]
+    fn derived_quantities_match_the_plain_formulas() {
+        let subs = table();
+        let mut r = 0x2545_f491_4f6c_dd1du64;
+        let mut next = move |m: u64| { r ^= r << 13; r ^= r >> 7; r ^= r << 17; if m == 0 { r } else { r % m } };
+        for _ in 0..200_000 {
+            let s = next(subs.len() as u64) as u8;
+            let share = [0, 1, 50, 500, 1000, 1500][next(6) as usize];
+            let mut c = Cell::solid_of(s, share, next(400) as i64, Temperature(next(3_000_000) as i64), &subs);
+            if next(4) == 0 { c.gas = [Mass::ZERO; GASES] }
+            if next(4) == 0 { c.solid[next(3) as usize] = Mass::ZERO }
+            if next(8) == 0 { c.water = Mass(next(2_000_000_000) as i64) }
+            c.energy = Energy(next(1 << 50) as i64 - (1 << 40));
+            c.solid_energy = Energy(next(1 << 52) as i64);
+            c.skin = Energy(next(1 << 50) as i64);
+            assert_eq!(c.skin_capacity(&subs), skin_ref(&c, &subs));
+            assert_eq!(c.core_capacity(&subs), c.solid_capacity(&subs) - skin_ref(&c, &subs));
+            assert_eq!(c.solid_temperature(&subs), solid_t_ref(&c, &subs));
+            assert_eq!(c.temperature(&subs), t_ref(&c, &subs));
+            let sk = skin_ref(&c, &subs);
+            assert_eq!(c.surface_temperature(&subs), if sk.0 <= 0 { solid_t_ref(&c, &subs) } else { c.skin / sk });
+        }
     }
 }

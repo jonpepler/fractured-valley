@@ -68,13 +68,72 @@ fn wmul(a: i64, b: i64) -> i128 {
 /// a × b / d1 / d2, each step truncating.
 #[inline] pub fn mul_div2(a: I, b: I, d1: I, d2: I) -> I { I(div128(div128(wmul(a.0, b.0), d1.0 as i128), d2.0 as i128) as i64) }
 
-/// fv-core's `div_i128`: 64-bit division when both fit (same result).
 #[inline]
-fn div128(n: i128, d: i128) -> i128 {
+fn div128(n: i128, d: i128) -> i128 { div_i128(n, d) }
+
+/// `n / d` for 128-bit integers, rounding toward zero: exactly what `n / d`
+/// gives (and panicking where it panics), but without the slow 128-bit
+/// library division whenever the quotient fits in 64 bits and `d` does:
+/// a plain 64-bit divide when `n` fits too, else one 128 ÷ 64-bit divide
+/// of the magnitudes. (fv-core's `units::div_i128` is this one.)
+#[inline]
+pub fn div_i128(n: i128, d: i128) -> i128 {
     if let (Ok(a), Ok(b)) = (i64::try_from(n), i64::try_from(d)) {
         if b != 0 && !(a == i64::MIN && b == -1) { return (a / b) as i128 }
+    } else if let Ok(b) = i64::try_from(d) {
+        // |n| / |d| truncates, so the quotient toward zero is that with the
+        // sign of n·d (as i128's `/`). `wide_div_u64` declines unless
+        // |n| < |d|·2⁶⁴, so the magnitude fits in a u64 and its negation in
+        // an i128; n = i128::MIN (|n| = 2¹²⁷) always declines.
+        if let Some(q) = wide_div_u64(n.unsigned_abs(), b.unsigned_abs()) {
+            return if (n < 0) != (b < 0) { -(q as i128) } else { q as i128 };
+        }
     }
     n / d
+}
+
+/// The unsigned twin of [`div_i128`].
+#[inline]
+pub fn div_u128(n: u128, d: u128) -> u128 {
+    if let Ok(b) = u64::try_from(d) {
+        if let Ok(a) = u64::try_from(n) {
+            if b != 0 { return (a / b) as u128 }
+        } else if let Some(q) = wide_div_u64(n, b) { return q as u128 }
+    }
+    n / d
+}
+
+/// `n / d` (truncating) when the quotient surely fits in a u64 (the high
+/// half of `n` is below `d`, so `d` isn't zero), else None. On x86-64 one
+/// `div` instruction (128 ÷ 64 bits); elsewhere, for `d` < 2³², two 64-bit
+/// divides by 32-bit digits (schoolbook long division in base 2³²).
+#[inline]
+pub fn wide_div_u64(n: u128, d: u64) -> Option<u64> {
+    let (hi, lo) = ((n >> 64) as u64, n as u64);
+    if hi >= d { return None }
+    #[cfg(target_arch = "x86_64")]
+    {
+        let q: u64;
+        // SAFETY: hi < d, so d ≠ 0 and the quotient fits in 64 bits: `div`
+        // can't fault. It reads rdx:rax and writes the quotient to rax and
+        // the remainder to rdx; it touches no memory or stack.
+        unsafe { core::arch::asm!("div {d}", d = in(reg) d, inout("rax") lo => q, inout("rdx") hi => _, options(pure, nomem, nostack)) }
+        Some(q)
+    }
+    #[cfg(not(target_arch = "x86_64"))]
+    { if d >> 32 != 0 { None } else { Some(long_div_by_u32(hi, lo, d)) } }
+}
+
+/// `(hi·2⁶⁴ + lo) / d` for `hi < d < 2³²`: schoolbook long division in
+/// base 2³², two 64-bit divides (each partial dividend is below d·2³² ≤ 2⁶⁴).
+/// [`wide_div_u64`]'s way off x86-64; public so x86-64's tests check it too.
+#[inline]
+pub fn long_div_by_u32(hi: u64, lo: u64, d: u64) -> u64 {
+    debug_assert!(hi < d && d >> 32 == 0);
+    let a = hi << 32 | lo >> 32;
+    let (q1, r1) = (a / d, a % d);
+    let b = r1 << 32 | (lo & 0xffff_ffff);
+    q1 << 32 | b / d
 }
 
 /// Exact ⌊√v⌋ for v ≥ 0, in integers.

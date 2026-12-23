@@ -219,7 +219,26 @@ pub fn settle_full(w: &mut World, fixed: Option<&dyn Fn(usize, usize, usize) -> 
         stacks.push(cells);
     }}}
     let mut report = Report::default();
-    for cells in &stacks { solve_piece(w, cells, &grounded, &mut report) }
+    // Each stack is solved on its own (it reads the world, writes only its
+    // own report), so stacks may run on the pool; their reports are joined
+    // in stack order, exactly as one after another.
+    {
+        let wr: &World = w;
+        let solve = |cells: &Vec<[usize; 3]>| { let mut r = Report::default(); solve_piece(wr, cells, &grounded, &mut r); r };
+        #[cfg(feature = "parallel")]
+        let parts: Vec<Report> = if crate::world::parallel() && stacks.len() > 1 { use rayon::prelude::*; stacks.par_iter().map(solve).collect() } else { stacks.iter().map(solve).collect() };
+        #[cfg(not(feature = "parallel"))]
+        let parts: Vec<Report> = stacks.iter().map(solve).collect();
+        for r in parts {
+            // Every field named, so one that solve_piece starts writing
+            // can't be dropped here unnoticed.
+            let Report { broke, loose, unheld, propped, worst, crushed, record_only } = r;
+            debug_assert!(loose.is_empty() && unheld.is_empty() && propped == 0 && record_only == 0, "solve_piece wrote a Report field the join doesn't carry");
+            report.broke.extend(broke);
+            report.crushed.extend(crushed);
+            report.worst = report.worst.max(worst);
+        }
+    }
     // A bond between two cells of coarse bricks doesn't break: their kept
     // solids don't change while coarse (a brick without cells has nowhere
     // to keep the change). One into the ring, from a refined cell, may.
