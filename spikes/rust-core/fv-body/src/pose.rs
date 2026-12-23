@@ -46,6 +46,15 @@
 //! - **Joint**: a hug puts both hands on the partner's back; a carrier
 //!   holds the carried body over its shoulder (walking if it walks); the
 //!   carried body drapes over the shoulder, head down behind.
+//! - **Rest** (`rest`, a person's postures): stoop (`posture` at 0.7, the
+//!   head tipped; `Hint::Graze`), kneel on both knees, shins flat behind,
+//!   trunk upright, hands on the thighs (`Hint::Rest`), sit on the ground,
+//!   legs out forward, hands on the ground behind the hips (`Hint::Rest`),
+//!   lie on the back along the heading, legs forward, head behind
+//!   (`Hint::Sleep`). Getting down blends from standing (or the posture
+//!   it came from) on a minimum-jerk curve over the sim's ticks; getting
+//!   up from a kneel, a sit or lying goes through a one-knee kneel. A take
+//!   from the kneel reaches out from the kneeling shoulder as `take` does.
 //! - **Climb**: facing the wall, hands and feet on their holds
 //!   (`climb::points`), the pelvis out from the wall over the contacts.
 //! - **Quadrupeds** (`Plan::Quadruped`, [`quad_figure`]): the 25 joints of
@@ -335,6 +344,7 @@ fn biped_figure(b: &Body, w: Option<&World>, partner: Option<&Body>, tick: u64, 
         Mode::Climb(c) => (climb(b, w, &r, fr, t, c), Hint::Stand, 0),
         Mode::Eat(e) => (eat(b, &r, fr, t, frac, e), Hint::Graze, 0),
         Mode::Take(k) => (take(b, &r, t, frac, k), Hint::Stand, 0),
+        Mode::Rest(rs) => (rest(b, &r, fr, t, frac, rs), rest_hint(rs), 0),
         // Quadrupeds only (`Bodies::act` refuses them for people).
         Mode::Posture(_) | Mode::Pounce(_) | Mode::Fly(_) => (stand(b, &r, fr, t), Hint::Stand, 0),
         Mode::Joint(j) => joint(b, w, &r, fr, t, frac, j, partner.filter(|p| p.id == j.partner)),
@@ -604,6 +614,169 @@ fn kneel(b: &Body, r: &Rig, fr: Frame) -> Pose {
 fn get_up(bl: &Body, b: &Body, r: &Rig, lf: Frame, fr: Frame, t: f32, up: f32) -> Pose {
     let up = up.clamp(0.0, 1.0);
     if up < 0.5 { lie(bl, r, lf, t).blend(&kneel(bl, r, lf), min_jerk(up * 2.0)) } else { kneel(bl, r, lf).blend(&stand(b, r, fr, t), min_jerk(up * 2.0 - 1.0)) }
+}
+
+/// The drawn hint for a person's posture (`fv_draw`'s stand-ins: graze is
+/// the biped's stoop, rest its sit, sleep lying).
+fn rest_hint(rs: &crate::rest::Resting) -> Hint {
+    use crate::wild::Posture as P;
+    let p = if rs.stage == crate::rest::Stage::Rise { None } else { Some(rs.posture) };
+    match p { Some(P::Stoop) => Hint::Graze, Some(P::Kneel | P::Sit) => Hint::Rest, Some(P::Lie) => Hint::Sleep, _ => Hint::Stand }
+}
+
+/// A person's posture at full (`None`: standing).
+fn rest_full(b: &Body, r: &Rig, fr: Frame, t: f32, p: Option<crate::wild::Posture>) -> Pose {
+    use crate::wild::Posture as P;
+    match p {
+        Some(P::Stoop) => posture(b, r, fr, t, 0.7, 0.3),
+        Some(P::Kneel) => kneel_both(b, r, fr, t, 0.0),
+        Some(P::Sit) => sit(b, r, fr, t),
+        Some(P::Lie) => lie_back(b, r, fr, t),
+        _ => stand(b, r, fr, t),
+    }
+}
+
+/// A person in a posture or getting into or out of one (module docs).
+fn rest(b: &Body, r: &Rig, fr: Frame, t: f32, frac: f32, rs: &crate::rest::Resting) -> Pose {
+    use crate::rest::Stage;
+    use crate::wild::Posture as P;
+    let u = ((rs.t as f32 + frac) / rs.n.max(1) as f32).clamp(0.0, 1.0);
+    match rs.stage {
+        Stage::Settle => rest_full(b, r, fr, t, rs.from).blend(&rest_full(b, r, fr, t, Some(rs.posture)), min_jerk(u)),
+        Stage::Hold => {
+            match rs.take.as_ref().filter(|tk| tk.tick < tk.total()) {
+                // Leaning down from the kneel as the hand goes out.
+                Some(tk) => { let u = take_u(tk, frac); let mut p = kneel_both(b, r, fr, t, u); reach_from(&mut p, b, r, fr, u, frac, tk); p }
+                None => rest_full(b, r, fr, t, Some(rs.posture)),
+            }
+        }
+        Stage::Rise => {
+            let from = rest_full(b, r, fr, t, Some(rs.posture));
+            if matches!(rs.posture, P::Stoop) { return from.blend(&stand(b, r, fr, t), min_jerk(u)) }
+            let mid = kneel(b, r, fr);
+            if u < 0.5 { from.blend(&mid, min_jerk(u * 2.0)) } else { mid.blend(&stand(b, r, fr, t), min_jerk(u * 2.0 - 1.0)) }
+        }
+    }
+}
+
+/// Kneeling on both knees a little ahead of the soles' point, the shins
+/// and feet flat on the ground behind, the trunk upright and a little
+/// forward, the hands on the thighs (a hand that holds something carries
+/// it at the belly). `down` (0 … 1) leans the trunk forward toward the
+/// ground in front (a take from the kneel), the hips back a little.
+fn kneel_both(b: &Body, r: &Rig, fr: Frame, t: f32, down: f32) -> Pose {
+    let g = units(b.pos);
+    let breath = 0.04 * (TAU * t / BREATH).sin();
+    let mut p = Pose::new();
+    let knee_mid = comb(&[(g, 1.0), (fr.f, 1.5), (UP, 0.5)]);
+    let d = down.clamp(0.0, 1.0);
+    let pelvis = comb(&[(knee_mid, 1.0), (UP, r.thigh * (0.97 - 0.12 * d)), (fr.f, -0.4 - 0.8 * d)]);
+    let lean = 0.12 + 0.95 * d;
+    let torso = norm(comb(&[(UP, lean.cos()), (fr.f, lean.sin())]));
+    p.upper(r, pelvis, torso, fr, 0.0, breath, norm(add(UP, mul(fr.f, 0.25))));
+    p.hips(r, fr, 0.0);
+    for k in 0..2 {
+        let s = side(k);
+        let knee = add(knee_mid, mul(fr.l, s * r.hips));
+        let foot = comb(&[(knee, 1.0), (fr.f, -r.shin * 0.98), (UP, -0.1)]);
+        p.leg(r, k, foot, comb(&[(fr.f, 1.0), (UP, -1.0)]));
+    }
+    for k in 0..2 {
+        let s = side(k);
+        // On the thigh; leaning down, to the ground beside the knees.
+        let thigh = comb(&[(lerp(p.hip(k), p.0[if k == 0 { L_KNEE } else { R_KNEE }], 0.6), 1.0), (UP, 0.9), (fr.l, s * 0.3)]);
+        let floor = comb(&[(knee_mid, 1.0), (fr.f, 1.2), (fr.l, s * 1.4), (UP, -0.1)]);
+        let hand = if b.hands[k].is_some() { carry_hand(&p, r, fr, k) } else { lerp(thigh, floor, d) };
+        p.arm(r, k, hand, norm(lerp(comb(&[(fr.f, -1.0), (fr.l, s * 0.6)]), comb(&[(fr.l, s), (UP, 0.3), (fr.f, -0.2)]), d)));
+    }
+    p
+}
+
+/// Sitting on the ground behind the soles' point, legs out forward along
+/// the ground, the trunk upright, leaning back a little onto the hands,
+/// which are on the ground behind the hips.
+fn sit(b: &Body, r: &Rig, fr: Frame, t: f32) -> Pose {
+    let g = units(b.pos);
+    let breath = 0.04 * (TAU * t / BREATH).sin();
+    let mut p = Pose::new();
+    let pelvis = comb(&[(g, 1.0), (fr.f, -1.5), (UP, 1.0)]);
+    let lean = -0.2f32;
+    let torso = norm(comb(&[(UP, lean.cos()), (fr.f, lean.sin())]));
+    p.upper(r, pelvis, torso, fr, 0.0, breath, norm(add(UP, mul(fr.f, 0.35))));
+    p.hips(r, fr, 0.0);
+    for k in 0..2 {
+        let s = side(k);
+        let mut foot = comb(&[(p.hip(k), 1.0), (fr.f, r.leg_reach() * 0.96), (fr.l, s * 0.3)]);
+        foot[2] = g[2] + 0.45;
+        p.leg(r, k, foot, comb(&[(UP, 1.0), (fr.l, s * 0.2)]));
+    }
+    for k in 0..2 {
+        let s = side(k);
+        let hand = if b.hands[k].is_some() {
+            comb(&[(p.hip(k), 1.0), (fr.f, 2.5), (UP, 1.5)])
+        } else {
+            let mut h = comb(&[(p.hip(k), 1.0), (fr.f, -1.6), (fr.l, s * 1.4)]);
+            h[2] = g[2] + 0.4;
+            h
+        };
+        p.arm(r, k, hand, comb(&[(fr.f, -1.0), (fr.l, s * 0.5)]));
+    }
+    p
+}
+
+/// Lying on the back along the heading where it sat: the pelvis behind
+/// the soles' point, the head further behind, legs forward on the ground,
+/// arms along the sides; breathing slowly.
+fn lie_back(b: &Body, r: &Rig, fr: Frame, t: f32) -> Pose {
+    let g = units(b.pos);
+    let breath = 0.05 * (TAU * t / (BREATH * 1.3)).sin();
+    let mut p = Pose::new();
+    let pelvis = comb(&[(g, 1.0), (fr.f, -1.5), (UP, 0.9)]);
+    let back = Frame { f: mul(fr.f, -1.0), l: mul(fr.l, -1.0) };
+    let torso = norm(add(back.f, mul(UP, 0.04)));
+    p.upper(r, pelvis, torso, back, 0.0, 0.0, norm(add(back.f, mul(UP, 0.25))));
+    p.0[CHEST][2] += breath;
+    // `upper` put the left shoulder on the back frame's left: swap so the
+    // left arm is on the body's left (lying face up, left is still `fr.l`).
+    p.0.swap(L_SHOULDER, R_SHOULDER);
+    p.hips(r, fr, 0.0);
+    for k in 0..2 {
+        let s = side(k);
+        let mut foot = comb(&[(p.hip(k), 1.0), (fr.f, r.leg_reach() * 0.97), (fr.l, s * 0.4)]);
+        foot[2] = g[2] + 0.45;
+        p.leg(r, k, foot, comb(&[(UP, 1.0), (fr.l, s * 0.3)]));
+    }
+    for k in 0..2 {
+        let s = side(k);
+        let mut hand = comb(&[(p.shoulder(k), 1.0), (fr.f, r.arm_reach() * 0.85), (fr.l, s * 0.5)]);
+        hand[2] = g[2] + 0.4;
+        p.arm(r, k, hand, comb(&[(fr.l, s), (UP, 0.2)]));
+    }
+    p
+}
+
+/// How far out a take's hand is, 0 … 1 (as [`take`] draws it).
+fn take_u(tk: &crate::eat::Taking, frac: f32) -> f32 {
+    let tt = tk.tick as f32 + frac;
+    let (n, g, back) = (tk.reach as f32, crate::eat::GRASP as f32, tk.back.max(1) as f32);
+    if tt <= n { min_jerk(tt / n) } else if tt <= n + g { 1.0 } else { 1.0 - min_jerk((tt - n - g) / back) }
+}
+
+/// A take from the kneel: the hand out from the kneeling shoulder to the
+/// cell's near face, `u` of the way (as [`take`]), and back.
+fn reach_from(p: &mut Pose, b: &Body, r: &Rig, fr: Frame, u: f32, frac: f32, tk: &crate::eat::Taking) {
+    let n = tk.reach as f32;
+    let tt = tk.tick as f32 + frac;
+    let k = tk.hand.min(1);
+    let s = side(k);
+    let sh = p.shoulder(k);
+    let lo = units([tk.cell[0] * CELL, tk.cell[1] * CELL, tk.cell[2] * CELL]);
+    let near = [0, 1, 2].map(|i| sh[i].clamp(lo[i], lo[i] + 1.0 / K));
+    let target = add(near, mul(norm(sub(sh, near)), 0.3));
+    let carrying = tt > n && b.hands[k].is_some();
+    let home = if carrying { carry_hand(p, r, fr, k) } else { p.0[if k == 0 { L_HAND } else { R_HAND }] };
+    let pole = norm(lerp(comb(&[(fr.f, -1.0), (fr.l, s * 0.4)]), comb(&[(UP, -0.4), (fr.l, s * 0.9), (fr.f, -0.3)]), u));
+    p.arm(r, k, lerp(home, target, u), pole);
 }
 
 /// The way a lying body lies, given the world: of its facing and the eight
@@ -1324,6 +1497,8 @@ fn quad_figure(b: &Body, w: Option<&World>, q: &crate::body::Quad, tick: u64, fr
                     look.head = Some(lerp3(h0, [ring(40.0, 0.95, 0.0), ring(85.0, 0.8, -0.05), ring(120.0, 0.75, -0.1)], k));
                     look.tail = Some(lerp3(t0, [ring(195.0, 1.1, 0.05), ring(150.0, 1.25, 0.12), ring(105.0, 1.2, 0.15)], k));
                 }
+                // A person's postures (`rest`): never a quadruped's (`Bodies::act` refuses them).
+                P::Stoop | P::Kneel | P::Sit | P::Lie => {}
             }
         }
         Mode::Pounce(p) => {
@@ -1595,7 +1770,7 @@ pub struct Smoother {
 struct Track { id: u64, kind: u8, last: Vec<V>, offset: Vec<V>, since: f32, over: f32 }
 
 fn kind(m: &Mode) -> u8 {
-    match m { Mode::Stand => 0, Mode::Walk { .. } => 1, Mode::Fall { .. } => 2, Mode::Lie { .. } => 3, Mode::Climb(_) => 4, Mode::Joint(_) => 5, Mode::Eat(_) => 6, Mode::Take(_) => 7, Mode::Posture(_) => 8, Mode::Pounce(_) => 9, Mode::Fly(_) => 10 }
+    match m { Mode::Stand => 0, Mode::Walk { .. } => 1, Mode::Fall { .. } => 2, Mode::Lie { .. } => 3, Mode::Climb(_) => 4, Mode::Joint(_) => 5, Mode::Eat(_) => 6, Mode::Take(_) => 7, Mode::Posture(_) => 8, Mode::Pounce(_) => 9, Mode::Fly(_) => 10, Mode::Rest(_) => 11 }
 }
 
 /// How long a blend from one mode kind to another takes, ticks.
@@ -2059,6 +2234,7 @@ fn bird_figure(b: &Body, w: Option<&World>, g: &crate::body::Wing, tick: u64, fr
                     P::Graze => { hint = Hint::Graze; let c = (t / 12.0).fract(); peck = k * if c < 0.3 { (c / 0.3 * PI).sin() } else { 0.0 } }
                     P::Bedded | P::Crouch => { hint = Hint::Rest; low = k }
                     P::Curled => { hint = Hint::Sleep; low = k; sleep = k > 0.5 }
+                    P::Stoop | P::Kneel | P::Sit | P::Lie => {}
                 }
             }
             Mode::Lie { .. } => { hint = Hint::Rest; low = 1.2 }

@@ -15,8 +15,8 @@
 //!                  for slow motion
 //!   --scale N      screen pixels per sprite pixel, default 4
 //!   --no-stills    write no PNG stills
-//!   --scene NAME   walk-fall (the default), climb, eat, hug, carry or
-//!                  animals (below)
+//!   --scene NAME   walk-fall (the default), climb, eat, hug, carry,
+//!                  animals, bird or postures (below)
 //!   --overlay      draw the figures with this example's interim overlay
 //!                  (below) instead of fv-render's own figures, to compare
 //!   --look b2      draw the figures in WO30's look B2 (no outline, lit
@@ -73,6 +73,14 @@
 //! 2.5 m to the top of a wooden post 1.2 m high and lands on it
 //! (`Act::FlyTo`), sits alert there, and flies back down to the ground.
 //! A tit is 1.4 cells long: run it with `--scale 8` or so.
+//!
+//! **postures** (36 × 36 × 24, a soil meadow; WO24's `rest`): a person
+//! stoops (`Act::Posture(Stoop)`), takes a stone at its feet (`Act::Take`:
+//! it kneels on both knees first, reaches out from the kneel, and stands
+//! up with it), walks on 1.5 m, sits on the ground (`Sit`), lies back
+//! (`Lie`) and gets up (`Stand`, through a one-knee kneel). Each posture
+//! takes its time down and up; the caption gives the centre of mass's drop,
+//! the resting rate and the cells the weight is on, from the sim.
 //!
 //! People in the new scenes move across the screen (along x − y) so their
 //! limbs are seen from the side.
@@ -674,6 +682,61 @@ fn bird_setup() -> Setup {
     }
 }
 
+/// The postures scene (module docs).
+fn postures_setup() -> Setup {
+    use fv_body::rest::Stage;
+    use fv_body::wild::Posture;
+    let mut world = World::new(36, 36, 24, 7, celsius(15));
+    ground(&mut world, 4);
+    // A stone at the feet, 0.28 m ahead: half a cell of stone (1.3 kg, so
+    // the hand takes it all).
+    let subs = world.subs.clone();
+    world.set(12, 23, 4, Cell::solid_of(STONE, 500, 2, celsius(15), &subs));
+    bond_all(&mut world, natural_bonds);
+    let z = um(4.0);
+    let mut b = Body::new(1, Build::PERSON, 70 * KG, [um(10.5), um(25.5), z], 50_000_000_000);
+    b.facing = [707, -707];
+    let posture = |p: Posture| Step::Do(Act::Posture(p));
+    let people = vec![person(1, vec![
+        Step::Wait(10), posture(Posture::Stoop), Step::Wait(20), Step::Do(Act::Take { cell: [12, 23, 4], hand: 0 }), Step::Wait(10),
+        walk_to(21.5, 14.5, 1_100), Step::Wait(6), posture(Posture::Sit), Step::Wait(30), posture(Posture::Lie), Step::Wait(40), Step::Do(Act::Stand),
+    ])];
+    let rest = |f: fn(&fv_body::rest::Resting) -> bool| move |bs: &Bodies| matches!(&bs.list[0].mode, Mode::Rest(r) if f(r));
+    Setup {
+        world, bodies: vec![b], people, ticks: 370, centre: [17, 19, 5], native: (130, 84), legacy: false, sky: sky_behind_camera(),
+        stills: vec![
+            ("stoop", Box::new(rest(|r| r.posture == Posture::Stoop && r.settled()))),
+            ("kneel-down", Box::new(rest(|r| r.posture == Posture::Kneel && r.stage == Stage::Settle && r.t * 2 == r.n))),
+            ("kneel-reach", Box::new(rest(|r| r.settled() && r.take.as_ref().is_some_and(|t| t.tick == t.reach)))),
+            ("kneel-up", Box::new(rest(|r| r.posture == Posture::Kneel && r.stage == Stage::Rise && r.t * 2 == r.n))),
+            ("carry-walk", Box::new(|bs: &Bodies| matches!(bs.list[0].mode, Mode::Walk { .. }) && bs.list[0].pos[0] > um(15.0))),
+            ("sit-down", Box::new(rest(|r| r.posture == Posture::Sit && r.stage == Stage::Settle && r.t * 2 == r.n))),
+            ("sit", Box::new(rest(|r| r.posture == Posture::Sit && r.settled()))),
+            ("lie", Box::new(rest(|r| r.posture == Posture::Lie && r.settled()))),
+            ("get-up", Box::new(rest(|r| r.posture == Posture::Lie && r.stage == Stage::Rise && r.t == r.n / 4))),
+            ("get-up-kneel", Box::new(rest(|r| r.posture == Posture::Lie && r.stage == Stage::Rise && r.t * 2 == r.n))),
+            ("get-up-stand", Box::new(rest(|r| r.posture == Posture::Lie && r.stage == Stage::Rise && r.t == r.n * 4 / 5))),
+            ("arrived", Box::new(|bs: &Bodies| bs.list[0].mode == Mode::Stand && bs.list[0].pos[0] > um(20.0))),
+        ],
+    }
+}
+
+/// The postures caption (the standing rule: say what is simulated and
+/// what is drawn).
+const POSTURES_CAPTION: [&str; 2] = [
+    "Simulated by fv-body: postures and their timing, centre-of-mass drop (gravity's work),",
+    "resting rate, weight on ground cells, the take. Pose from that state, drawn by fv-render.",
+];
+
+/// What a resting body's sim state says, for the postures caption.
+fn rest_state(bs: &Bodies) -> String {
+    let b = &bs.list[0];
+    let low = if let Mode::Rest(r) = &b.mode { r.low } else { 0 };
+    let cells = bs.loads.len();
+    let rate = fv_body::rest::rate_permille(b);
+    format!("centre of mass down {} cm  resting rate {} per mille of standing  weight on {cells} cell{}", low / 10_000, rate, if cells == 1 { "" } else { "s" })
+}
+
 fn walk_fall_setup() -> Setup {
     let (bodies, people) = people();
     Setup {
@@ -702,6 +765,7 @@ fn idle(b: &Body) -> bool {
     match &b.mode {
         Mode::Stand => true,
         Mode::Posture(p) => p.settled(),
+        Mode::Rest(r) => r.settled() && r.take.is_none(),
         Mode::Joint(j) => j.role == fv_body::joint::Role::Carrier && j.stage == fv_body::joint::Stage::Hold && j.goal.is_none(),
         _ => false,
     }
@@ -976,6 +1040,11 @@ fn mode_name(m: &Mode) -> String {
         Mode::Fall { .. } => "fall".into(), Mode::Lie { ticks } => if (*ticks as f32) < pose::GET_UP { "get-up".into() } else { "lie".into() },
         Mode::Climb(_) => "climb".into(), Mode::Eat(_) => "eat".into(), Mode::Take(_) => "take".into(), Mode::Joint(j) => format!("{:?}", j.role).to_lowercase(),
         Mode::Posture(p) => format!("{:?}", p.posture).to_lowercase(),
+        Mode::Rest(r) => match r.stage {
+            fv_body::rest::Stage::Settle => format!("{:?}-down", r.posture).to_lowercase(),
+            fv_body::rest::Stage::Hold => if r.take.is_some() { "kneel-take".into() } else { format!("{:?}", r.posture).to_lowercase() },
+            fv_body::rest::Stage::Rise => "get-up".into(),
+        },
         Mode::Pounce(p) => format!("pounce-{:?}", p.stage).to_lowercase(),
         Mode::Fly(f) => if f.stage == fv_body::fly::Stage::Air && f.bound { "fly-bound".into() } else { format!("fly-{:?}", f.stage).to_lowercase() },
     }
@@ -992,6 +1061,7 @@ fn main() {
         "carry" => carry_setup(),
         "animals" => animals_setup(),
         "bird" => bird_setup(),
+        "postures" => postures_setup(),
         s => panic!("unknown scene {s:?} (walk-fall, climb, eat, hug, carry, animals)"),
     };
     let Setup { world, bodies: list, people: mut ps, ticks, centre, native, stills, legacy, sky } = setup;
@@ -1107,6 +1177,9 @@ fn main() {
                     label(&mut px, width, height, &lines);
                 } else if search {
                     label(&mut px, width, height, &[SEARCH_CAPTION[0], SEARCH_CAPTION[1], &line2, &line3]);
+                } else if a.scene == "postures" {
+                    let line3 = rest_state(&bodies);
+                    label(&mut px, width, height, &[POSTURES_CAPTION[0], POSTURES_CAPTION[1], &line2, &line3]);
                 } else {
                     let line1 = format!("fv-body record_body --scene {}: figures drawn by fv-render", a.scene);
                     label(&mut px, width, height, &[&line1, &line2]);

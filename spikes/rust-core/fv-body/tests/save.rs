@@ -120,6 +120,10 @@ impl Seen {
                 Mode::Joint(j) => match j.role { Role::Hug => self.hug = true, Role::Carrier => self.carrier = true, Role::Carried => self.carried = true },
                 // Quadrupeds' (tests/wildlife.rs runs them through a save).
                 Mode::Posture(_) | Mode::Pounce(_) | Mode::Fly(_) => {}
+                // The eater's food is at its feet: it kneels to take it
+                // (`rest`; tests/posture.rs runs the other postures through
+                // a save).
+                Mode::Rest(r) => if r.take.as_ref().is_some_and(|t| t.took > 0) { self.take_mid = true },
             }
             if b.hands.iter().any(|h| h.is_some()) { self.held = true }
         }
@@ -129,7 +133,8 @@ impl Seen {
     fn busy(bs: &Bodies) -> bool {
         let m = |id: u64| &bs.list.iter().find(|b| b.id == id).unwrap().mode;
         matches!(m(CLIMBER), Mode::Climb(Climbing { phase: Phase::Move { .. }, .. }))
-            && (matches!(m(EATER), Mode::Eat(e) if e.bites > 0 && e.tick > 0) || matches!(m(EATER), Mode::Take(t) if t.took > 0 && t.tick < t.total() - 2))
+            && (matches!(m(EATER), Mode::Eat(e) if e.bites > 0 && e.tick > 0) || matches!(m(EATER), Mode::Take(t) if t.took > 0 && t.tick < t.total() - 2)
+                || matches!(m(EATER), Mode::Rest(r) if r.take.as_ref().is_some_and(|t| t.took > 0 && t.tick < t.total() - 2)))
             && matches!(m(CARRIER), Mode::Joint(j) if j.stage == Stage::Hold && j.goal.is_some())
             && matches!(m(WALKER), Mode::Walk { .. })
     }
@@ -228,6 +233,17 @@ fn every_variant_round_trips_exactly() {
     for (k, stage) in [fv_body::wild::Stage::Crouch, fv_body::wild::Stage::Flight, fv_body::wild::Stage::Land].into_iter().enumerate() {
         modes.push(Mode::Pounce(fv_body::wild::Pouncing { target: [1, -2, i64::MAX], stage, t: k as u32, n: u32::MAX, from_z: -9 }));
     }
+    // A person's postures (WO24, `rest`).
+    for (k, p) in fv_body::wild::Posture::PERSON.into_iter().enumerate() {
+        use fv_body::rest::{Resting, Stage as RS, Then};
+        let stage = [RS::Settle, RS::Hold, RS::Rise, RS::Hold][k];
+        modes.push(Mode::Rest(Resting {
+            posture: p, from: [None, Some(fv_body::wild::Posture::Sit)][k % 2], stage, t: k as u32, n: u32::MAX - k as u32, low0: -(k as i64), low: i64::MAX - k as i64,
+            under: [Some([1, -2, 3]), None, Some([i64::MIN, 0, k as i64]), None],
+            then: if k % 2 == 0 { Then::Stand } else { Then::Walk { goal: [i64::MIN, k as i64], speed: 7 } },
+            take: if k >= 2 { Some(taking()) } else { None }, up_after: k == 3,
+        }));
+    }
     // Flights (birds, WO26).
     for (k, stage) in [fv_body::fly::Stage::Crouch, fv_body::fly::Stage::Push, fv_body::fly::Stage::Air, fv_body::fly::Stage::Land].into_iter().enumerate() {
         modes.push(Mode::Fly(fv_body::fly::Flying { goal: [i64::MIN, 2, -3], stage, t: u32::MAX - k as u32, bound: k % 2 == 1, from_z: -(k as i64) }));
@@ -280,6 +296,7 @@ fn every_variant_round_trips_exactly() {
         (16, Outcome::Posed(fv_body::wild::Posture::Curled)), (17, Outcome::Posed(fv_body::wild::Posture::Alert)),
         (18, Outcome::Pounced { hit: true, miss: 0 }), (19, Outcome::Pounced { hit: false, miss: i64::MIN }),
         (20, Outcome::Landed { miss: i64::MAX }),
+        (21, Outcome::Posed(fv_body::wild::Posture::Lie)), (22, Outcome::Posed(fv_body::wild::Posture::Stoop)),
     ];
     let bytes = encode(&bs);
     let back = decode(&bytes).unwrap();
@@ -313,7 +330,7 @@ fn bad_input_is_refused() {
     bs.list[0].active_sum = 0x0123_4567_89ab_cdef_0123;
     bs.list[1].asleep = true;
     let bytes = encode(&bs);
-    assert_eq!(&bytes[..4], b"FVB6");
+    assert_eq!(&bytes[..4], b"FVB7");
     // Every truncation.
     for n in 0..bytes.len() { assert!(decode(&bytes[..n]).is_err(), "{n} bytes") }
     // A trailing byte.
@@ -322,7 +339,7 @@ fn bad_input_is_refused() {
     assert!(decode(&long).unwrap_err().contains("trailing"));
     // A future version, and not a save at all.
     let mut v2 = bytes.clone();
-    v2[3] = b'7';
+    v2[3] = b'8';
     assert!(decode(&v2).unwrap_err().contains("unknown version"));
     assert!(decode(b"FVR8....").is_err());
     // Every single byte flipped: refused or decoded, never a panic; and a
@@ -337,7 +354,7 @@ fn bad_input_is_refused() {
     let mode_at = 4 + 4 + 8 + 6 * 8 + 1 + 8 + 3 * 8 * 2 + 2 * 8;
     let mut x = bytes.clone();
     assert_eq!(x[mode_at], 4, "the first body's mode tag (climb)");
-    x[mode_at] = 11;
+    x[mode_at] = 12;
     assert!(decode(&x).unwrap_err().contains("bad mode tag"));
     // A taking hand out of range: a save of one taking body.
     let mut one = Bodies::default();

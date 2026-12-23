@@ -374,6 +374,7 @@ fn postures_and_pounces_are_drawn_clear_of_the_ground() {
                         (Some(Posture::Alert), _) => fv_draw::Hint::Alert,
                         (Some(Posture::Bedded | Posture::Crouch), _) => fv_draw::Hint::Rest,
                         (Some(Posture::Curled), _) => fv_draw::Hint::Sleep,
+                        (Some(Posture::Stoop | Posture::Kneel | Posture::Sit | Posture::Lie), _) => unreachable!("a person's posture"),
                         (None, Mode::Pounce(q)) if q.stage == Stage::Crouch => fv_draw::Hint::Alert,
                         (None, _) => fv_draw::Hint::Strike,
                     };

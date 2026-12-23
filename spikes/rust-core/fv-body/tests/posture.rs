@@ -1,0 +1,456 @@
+//! A person's postures (WO24, `rest`): stoop, kneel, sit and lie through
+//! `Act::Posture`. Their weight goes on the right cells and sums to the
+//! weight; getting down, holding and getting up keep every book exact (the
+//! centre of mass's fall and rise booked as gravity's work); the resting
+//! cost orders stoop > stand > kneel ≈ sit > lie; a take at the feet
+//! kneels first; a save mid-posture restores to the bit; and the drawn
+//! figure stays out of the stone. Scenes are laid out in decimetres
+//! (`common`), so they hold at any cell size.
+
+mod common;
+use common::{cells, DM};
+use fv_body::body::*;
+use fv_body::rest::{self, Stage};
+use fv_body::units::*;
+use fv_body::wild::Posture;
+use fv_body::*;
+use fv_core::cell::Cell;
+use fv_core::rad::Sky;
+use fv_core::scene::{bond_all, natural_bonds};
+use fv_core::sim::Sim;
+use fv_core::substance::*;
+use fv_core::units::celsius;
+use fv_core::world::World;
+
+const KG: i64 = 1_000_000_000;
+/// The person stands here, facing +x, in an open field.
+const AT: [i64; 3] = [12 * DM + 50_000, 6 * DM + 50_000, 4 * DM];
+
+/// Stone ground 0.4 m deep, 4 m × 1.2 m, open above.
+fn field() -> World {
+    let mut w = common::world(40, 12, 24, 7, celsius(15));
+    let stone = Cell::solid_of(STONE, 1000, 2, celsius(15), &w.subs.clone());
+    for z in 0..4 { for y in 0..12 { for x in 0..40 { common::set(&mut w, x, y, z, stone) } } }
+    bond_all(&mut w, natural_bonds);
+    w
+}
+
+/// The field with a small stone (one cell) on the ground a quarter metre
+/// ahead of the person's soles.
+fn field_with_stone() -> (World, [i64; 3]) {
+    let mut w = field();
+    let c = common::cell_of_dm([15, 6, 4]);
+    let stone = Cell::solid_of(STONE, 1000, 2, celsius(15), &w.subs.clone());
+    w.set(c[0] as usize, c[1] as usize, c[2] as usize, stone);
+    bond_all(&mut w, natural_bonds);
+    (w, c)
+}
+
+fn person() -> Bodies {
+    let mut b = Bodies::default();
+    b.add(Body::new(1, Build::PERSON, 70 * KG, AT, 50_000_000_000));
+    b
+}
+
+fn check(sim: &Sim, bodies: &Bodies, tick: u64) {
+    assert_eq!((sim.energy_gap(), sim.mass_gap()), (0, 0), "world books at tick {tick}");
+    assert!(sim.first_impossible().is_none(), "impossible at tick {tick}");
+    for b in &bodies.list { assert_eq!(b.gap(), (0, 0), "body {} books at tick {tick}", b.id) }
+}
+
+/// One tick: the world, then the bodies; the books checked.
+fn tick(sim: &mut Sim, bodies: &mut Bodies, t: u64) -> Vec<(u64, Outcome)> {
+    bodies.write_loads(&mut sim.world);
+    sim.step();
+    let o = bodies.step(sim);
+    check(sim, bodies, t);
+    o
+}
+
+fn load_sum(bodies: &Bodies) -> i64 { bodies.loads.iter().map(|l| l.1).sum() }
+
+/// Run until `want` comes out (at most `n` ticks), checking the loads sum
+/// to the weight every tick.
+fn until(sim: &mut Sim, bodies: &mut Bodies, t: &mut u64, n: u64, want: impl Fn(&Outcome) -> bool) -> Vec<(u64, Outcome)> {
+    let mut all = Vec::new();
+    for _ in 0..n {
+        let o = tick(sim, bodies, *t);
+        *t += 1;
+        assert_eq!(load_sum(bodies), bodies.list[0].weight_un(), "loads at tick {t}");
+        let done = o.iter().any(|x| want(&x.1));
+        all.extend(o);
+        if done { return all }
+    }
+    panic!("not reached in {n} ticks: {all:?} mode {:?}", bodies.list[0].mode)
+}
+
+/// Each posture's weight is on the cells the posture rests on and sums to
+/// exactly the weight, every tick of getting down, holding and getting up.
+#[test]
+fn each_postures_loads_sum_to_the_weight() {
+    for p in Posture::PERSON {
+        let mut sim = Sim::new(field(), Sky::NIGHT);
+        let mut bodies = person();
+        let mut t = 0;
+        tick(&mut sim, &mut bodies, t);
+        assert_eq!(bodies.act(1, Act::Posture(p), &mut sim), None, "{p:?}");
+        let got = until(&mut sim, &mut bodies, &mut t, 200, |o| *o == Outcome::Posed(p));
+        let down = t;
+        for _ in 0..10 { tick(&mut sim, &mut bodies, t); t += 1 }
+        let w = bodies.list[0].weight_un();
+        assert_eq!(load_sum(&bodies), w, "{p:?}");
+        let ground = cells(4) - 1;
+        assert!(bodies.loads.iter().all(|l| l.0[2] == ground), "{p:?} on the ground's top cells: {:?}", bodies.loads);
+        let b = &bodies.list[0];
+        let along = |c: &[i64; 3]| (c[0] * CELL + CELL / 2 - b.pos[0]) / 1000;
+        let feet: Vec<[i64; 3]> = b.plants().map(|f| f.cell).collect();
+        let spots: Vec<i64> = bodies.loads.iter().map(|l| along(&l.0)).collect();
+        eprintln!("{p:?}: down in {down} ticks ({got:?}); loads {:?} (mm ahead of the soles {spots:?}); weight {w}", bodies.loads);
+        match p {
+            // On the feet only.
+            Posture::Stoop => assert!(bodies.loads.iter().all(|l| feet.contains(&l.0)), "{:?} {feet:?}", bodies.loads),
+            // Knees ahead of the soles, the feet behind.
+            Posture::Kneel => {
+                assert!(spots.iter().any(|&s| s > 50) && spots.iter().any(|&s| s < -200), "{spots:?}");
+                let knees = bodies.loads.iter().filter(|l| along(&l.0) > 50).map(|l| l.1).sum::<i64>();
+                assert!(knees * 10 >= w * 8, "most on the knees: {knees} of {w}");
+            }
+            // Buttocks behind, heels well ahead.
+            Posture::Sit => {
+                assert!(spots.iter().any(|&s| s < -50) && spots.iter().any(|&s| s > 600), "{spots:?}");
+                let seat = bodies.loads.iter().filter(|l| along(&l.0) < 0).map(|l| l.1).sum::<i64>();
+                assert!(seat * 10 >= w * 8, "most on the buttocks: {seat} of {w}");
+            }
+            // The whole length, head to heels.
+            Posture::Lie => assert!(spots.iter().any(|&s| s < -700) && spots.iter().any(|&s| s > 600) && spots.len() >= 4, "{spots:?}"),
+            _ => unreachable!(),
+        }
+        // Up again: on the feet, summing to the weight throughout.
+        assert_eq!(bodies.act(1, Act::Stand, &mut sim), None);
+        until(&mut sim, &mut bodies, &mut t, 200, |o| *o == Outcome::Up);
+        assert_eq!(bodies.list[0].mode, Mode::Stand);
+        assert!(bodies.loads.iter().all(|l| bodies.list[0].plants().any(|f| f.cell == l.0)));
+    }
+}
+
+/// Down, hold, up: every book exact each tick (checked in `tick`); the
+/// centre's fall booked as gravity's work, exactly the drop's potential
+/// energy, and all of it given back by the rise; getting down and up take
+/// time.
+#[test]
+fn energy_books_are_exact_through_down_hold_and_up() {
+    for p in Posture::PERSON {
+        let mut sim = Sim::new(field(), Sky::NIGHT);
+        let mut bodies = person();
+        let mut t = 0;
+        tick(&mut sim, &mut bodies, t);
+        let g0 = bodies.list[0].gravity_work;
+        let drop = rest::drop(&bodies.list[0], p);
+        bodies.act(1, Act::Posture(p), &mut sim);
+        let t0 = t;
+        let mut lows = vec![];
+        for _ in 0..200 {
+            let o = tick(&mut sim, &mut bodies, t);
+            t += 1;
+            if let Mode::Rest(r) = &bodies.list[0].mode { lows.push(r.low) }
+            if o.iter().any(|o| o.1 == Outcome::Posed(p)) { break }
+        }
+        assert_eq!(t - t0, p.down_ticks() as u64, "{p:?} takes its time down");
+        assert!(lows.windows(2).all(|w| w[1] >= w[0]), "the centre goes down steadily");
+        let m = bodies.list[0].mass();
+        assert_eq!(bodies.list[0].gravity_work - g0, potential(m, drop), "{p:?}: the drop's potential energy, booked");
+        for _ in 0..40 { tick(&mut sim, &mut bodies, t); t += 1 }
+        assert_eq!(bodies.list[0].gravity_work - g0, potential(m, drop), "holding moves nothing");
+        let store = bodies.list[0].store;
+        bodies.act(1, Act::Stand, &mut sim);
+        let t1 = t;
+        until(&mut sim, &mut bodies, &mut t, 200, |o| *o == Outcome::Up);
+        assert_eq!(t - t1, p.up_ticks() as u64, "{p:?} takes its time up");
+        assert_eq!(bodies.list[0].gravity_work, g0, "{p:?}: the rise gives back exactly the drop");
+        // The rise cost the store at least four times the work (25 %).
+        let basal = (t - t1) as i128 * fv_body::tee::resting_q(&bodies.list[0]);
+        assert!(store - bodies.list[0].store >= 4 * potential(m, drop) + basal - basal / 10, "{p:?}");
+    }
+}
+
+/// The settled resting rate: stoop > stand > kneel ≈ sit > lie, and the
+/// store falls accordingly over a minute.
+#[test]
+fn resting_cost_is_ordered_stoop_stand_kneel_sit_lie() {
+    let mut rate = std::collections::BTreeMap::new();
+    let mut spent = std::collections::BTreeMap::new();
+    for p in [None, Some(Posture::Stoop), Some(Posture::Kneel), Some(Posture::Sit), Some(Posture::Lie)] {
+        let mut sim = Sim::new(field(), Sky::NIGHT);
+        let mut bodies = person();
+        let mut t = 0;
+        tick(&mut sim, &mut bodies, t);
+        if let Some(p) = p {
+            bodies.act(1, Act::Posture(p), &mut sim);
+            until(&mut sim, &mut bodies, &mut t, 200, |o| *o == Outcome::Posed(p));
+        }
+        let q = fv_body::tee::resting_q(&bodies.list[0]);
+        let s0 = bodies.list[0].store;
+        for _ in 0..1200 { tick(&mut sim, &mut bodies, t); t += 1 }
+        let name = format!("{p:?}");
+        eprintln!("{name}: resting {} mW, store spent over a minute {} J", fv_body::tee::mw(q), joules(s0 - bodies.list[0].store));
+        rate.insert(name.clone(), q);
+        spent.insert(name, s0 - bodies.list[0].store);
+    }
+    for m in [&rate, &spent] {
+        let g = |k: &str| m[k];
+        let (stoop, stand, kneel, sit, lie) = (g("Some(Stoop)"), g("None"), g("Some(Kneel)"), g("Some(Sit)"), g("Some(Lie)"));
+        assert!(stoop > stand && stand > kneel && stand > sit && kneel > lie && sit > lie, "{m:?}");
+        assert!((kneel - sit).abs() * 50 < sit, "kneel ≈ sit (within 2 %): {kneel} {sit}");
+        // Standing is unchanged by the postures (Henry BMR + N').
+        let b = &person().list[0];
+        assert_eq!(rate["None"], fv_body::tee::bmr_q(b) + fv_body::tee::n_q(b));
+    }
+}
+
+/// A take of a stone at the feet: it kneels, takes it from the kneel, and
+/// stands; `Took` once on its feet. Books exact; the stone's mass moved to
+/// the hand to the µg.
+#[test]
+fn a_take_at_the_feet_kneels_first() {
+    let (w, stone) = field_with_stone();
+    let mut sim = Sim::new(w, Sky::NIGHT);
+    let mut bodies = person();
+    let mut t = 0;
+    tick(&mut sim, &mut bodies, t);
+    let mass0 = { let k = sim.world.get(stone[0] as usize, stone[1] as usize, stone[2] as usize); k.solid_mass().0 + k.water.0 };
+    assert_eq!(bodies.act(1, Act::Take { cell: stone, hand: 0 }, &mut sim), None);
+    assert!(matches!(&bodies.list[0].mode, Mode::Rest(r) if r.posture == Posture::Kneel && r.stage == Stage::Settle && r.take.is_some()), "{:?}", bodies.list[0].mode);
+    // Busy: no other posture, no eat.
+    assert_eq!(bodies.act(1, Act::Posture(Posture::Sit), &mut sim), Some(Outcome::Refused));
+    let (mut knelt, mut reached, mut took) = (None, None, None);
+    for _ in 0..300 {
+        let o = tick(&mut sim, &mut bodies, t);
+        t += 1;
+        assert_eq!(load_sum(&bodies), bodies.list[0].weight_un());
+        match &bodies.list[0].mode {
+            Mode::Rest(r) if r.stage == Stage::Hold && knelt.is_none() => knelt = Some(t),
+            Mode::Rest(r) if r.stage == Stage::Hold && bodies.list[0].hands[0].is_some() && reached.is_none() => {
+                // Kneeling with the stone in hand: on the knees.
+                assert!(bodies.loads.len() >= 2, "{:?}", bodies.loads);
+                reached = Some(t);
+            }
+            _ => {}
+        }
+        if let Some(x) = o.iter().find(|o| matches!(o.1, Outcome::Took { .. })) { took = Some((t, x.1.clone())); break }
+    }
+    let (knelt, reached, (at, o)) = (knelt.expect("knelt"), reached.expect("took it kneeling"), took.expect("took"));
+    eprintln!("knelt at {knelt}, stone in hand at {reached}, {o:?} at {at}");
+    assert!(knelt < reached && reached < at);
+    assert_eq!(knelt, Posture::Kneel.down_ticks() as u64);
+    let b = &bodies.list[0];
+    assert_eq!(b.mode, Mode::Stand, "standing again");
+    let Outcome::Took { mass } = o else { unreachable!() };
+    assert_eq!(b.hands[0].unwrap().mass(), mass);
+    let left = { let k = sim.world.get(stone[0] as usize, stone[1] as usize, stone[2] as usize); k.solid_mass().0 + k.water.0 };
+    // (Less a little dew dried off the stone meanwhile: the world's mass
+    // books, checked every tick, hold that exactly.)
+    assert!(left + mass <= mass0 && left + mass > mass0 - 10_000, "{left} + {mass} of {mass0}");
+    assert_eq!(load_sum(&bodies), b.weight_un());
+    // Kneeling already: it takes from the kneel and stays down.
+    let (w, stone) = field_with_stone();
+    let mut sim = Sim::new(w, Sky::NIGHT);
+    let mut bodies = person();
+    let mut t = 0;
+    tick(&mut sim, &mut bodies, t);
+    bodies.act(1, Act::Posture(Posture::Kneel), &mut sim);
+    until(&mut sim, &mut bodies, &mut t, 100, |o| *o == Outcome::Posed(Posture::Kneel));
+    assert_eq!(bodies.act(1, Act::Take { cell: stone, hand: 1 }, &mut sim), None);
+    until(&mut sim, &mut bodies, &mut t, 100, |o| matches!(o, Outcome::Took { .. }));
+    assert!(matches!(&bodies.list[0].mode, Mode::Rest(r) if r.settled() && r.posture == Posture::Kneel && r.take.is_none()));
+    assert!(bodies.list[0].hands[1].is_some());
+}
+
+/// Out of a posture: a walk first stands (taking time, booked), then
+/// walks; a quadruped's posture is refused to a person and a person's to a
+/// quadruped; no room to sit or lie: refused.
+#[test]
+fn moving_out_of_a_posture_stands_up_first() {
+    let mut sim = Sim::new(field(), Sky::NIGHT);
+    let mut bodies = person();
+    let mut t = 0;
+    tick(&mut sim, &mut bodies, t);
+    assert_eq!(bodies.act(1, Act::Posture(Posture::Bedded), &mut sim), Some(Outcome::Refused));
+    bodies.act(1, Act::Posture(Posture::Sit), &mut sim);
+    until(&mut sim, &mut bodies, &mut t, 100, |o| *o == Outcome::Posed(Posture::Sit));
+    // Sit → lie goes straight down; lie → sit straight up.
+    bodies.act(1, Act::Posture(Posture::Lie), &mut sim);
+    let t0 = t;
+    until(&mut sim, &mut bodies, &mut t, 100, |o| *o == Outcome::Posed(Posture::Lie));
+    assert!(t - t0 < Posture::Lie.down_ticks() as u64);
+    assert_eq!(bodies.act(1, Act::Hug { partner: 2 }, &mut sim), Some(Outcome::Refused));
+    let goal = [20 * DM, 6 * DM + 50_000];
+    assert_eq!(bodies.act(1, Act::WalkTo { goal, speed: mm_s(1_200) }, &mut sim), None);
+    let t1 = t;
+    let x0 = bodies.list[0].pos[0];
+    let mut walked = None;
+    for _ in 0..400 {
+        let o = tick(&mut sim, &mut bodies, t);
+        t += 1;
+        if walked.is_none() && matches!(bodies.list[0].mode, Mode::Walk { .. }) { walked = Some(t) }
+        if walked.is_none() { assert_eq!(bodies.list[0].pos[0], x0, "no walking while getting up") }
+        if o.iter().any(|o| o.1 == Outcome::Arrived) { break }
+    }
+    assert_eq!(walked.expect("walked") - t1, Posture::Lie.up_ticks() as u64);
+    assert_eq!([bodies.list[0].pos[0], bodies.list[0].pos[1]], goal);
+    // A deer can't kneel.
+    let mut deer = Bodies::default();
+    let id = deer.place(5 * common::S as i64, 3 * common::S as i64, cells(4), Build::DEER, &sim.world);
+    assert_eq!(deer.act(id, Act::Posture(Posture::Kneel), &mut sim), Some(Outcome::Refused));
+    // A wall 0.4 m ahead: no room to sit or lie; kneeling and stooping fit.
+    let mut w = field();
+    let stone = Cell::solid_of(STONE, 1000, 2, celsius(15), &w.subs.clone());
+    for z in 4..10 { for y in 0..12 { common::set(&mut w, 16, y, z, stone) } }
+    bond_all(&mut w, natural_bonds);
+    let mut sim = Sim::new(w, Sky::NIGHT);
+    let mut bodies = person();
+    tick(&mut sim, &mut bodies, 0);
+    assert_eq!(bodies.act(1, Act::Posture(Posture::Sit), &mut sim), Some(Outcome::Refused));
+    assert_eq!(bodies.act(1, Act::Posture(Posture::Lie), &mut sim), Some(Outcome::Refused));
+    assert_eq!(bodies.list[0].mode, Mode::Stand);
+    assert_eq!(bodies.act(1, Act::Posture(Posture::Kneel), &mut sim), None);
+}
+
+/// A save mid-posture (getting down, kneeling with a take under way,
+/// lying settled, getting up) restores to the bit: the restored copy steps
+/// exactly as the original.
+#[test]
+fn a_save_mid_posture_keeps_the_hash() {
+    let script = |t: u64, sim: &mut Sim, b: &mut Bodies| match t {
+        2 => { b.act(1, Act::Take { cell: common::cell_of_dm([15, 6, 4]), hand: 0 }, sim); }
+        95 => { b.act(1, Act::WalkTo { goal: [28 * DM, 6 * DM + 50_000], speed: mm_s(1_200) }, sim); }
+        130 => { assert_eq!(b.act(1, Act::Posture(Posture::Sit), sim), None); }
+        200 => { b.act(1, Act::Posture(Posture::Lie), sim); }
+        300 => { b.act(1, Act::Stand, sim); }
+        _ => {}
+    };
+    let hash = |b: &Bodies| { use std::hash::{Hash, Hasher}; let mut h = std::collections::hash_map::DefaultHasher::new(); format!("{:?}", b.list).hash(&mut h); h.finish() };
+    for cut in [10u64, 30, 40, 160, 260, 320] {
+        let mut a = (Sim::new(field_with_stone().0, Sky::NIGHT), person());
+        let mut b = (Sim::new(field_with_stone().0, Sky::NIGHT), person());
+        let mut seen = Vec::new();
+        for t in 0..420u64 {
+            if t == cut {
+                seen.push(format!("{:?}", a.1.list[0].mode).chars().take(60).collect::<String>());
+                b.1 = fv_body::save::decode(&fv_body::save::encode(&a.1)).unwrap();
+                assert_eq!(hash(&a.1), hash(&b.1));
+            }
+            for s in [&mut a, &mut b] {
+                script(t, &mut s.0, &mut s.1);
+                tick(&mut s.0, &mut s.1, t);
+            }
+            assert_eq!(hash(&a.1), hash(&b.1), "cut {cut}, tick {t}");
+        }
+        eprintln!("cut at {cut}: {seen:?}");
+        assert!(matches!(a.1.list[0].mode, Mode::Stand));
+    }
+    // The modes those cuts land in.
+    let mut s = (Sim::new(field_with_stone().0, Sky::NIGHT), person());
+    let mut kinds = Vec::new();
+    for t in 0..321u64 {
+        script(t, &mut s.0, &mut s.1);
+        tick(&mut s.0, &mut s.1, t);
+        if [10, 30, 40, 160, 260, 320].contains(&(t + 1)) {
+            if let Mode::Rest(r) = &s.1.list[0].mode { kinds.push((r.posture, r.stage, r.take.as_ref().map(|k| k.tick))) } else { kinds.push((Posture::Graze, Stage::Hold, None)) }
+        }
+    }
+    eprintln!("{kinds:?}");
+    assert!(kinds.iter().any(|k| k.1 == Stage::Settle) && kinds.iter().any(|k| k.1 == Stage::Rise) && kinds.iter().any(|k| k.2.is_some_and(|x| x > 0)));
+}
+
+// ── No buried figure points ───────────────────────────────────────────────
+
+/// Whether `p` (cells) is inside solid matter by more than 0.1 cell (as
+/// tests/pose_clear.rs).
+fn buried(w: &World, p: [f32; 3]) -> bool {
+    let e = 0.1;
+    let at = |d: [f32; 3]| ground::solid(w, [(p[0] + d[0]).floor() as i64, (p[1] + d[1]).floor() as i64, (p[2] + d[2]).floor() as i64]);
+    at([0.0; 3]) && [[e, 0.0, 0.0], [-e, 0.0, 0.0], [0.0, e, 0.0], [0.0, -e, 0.0], [0.0, 0.0, e], [0.0, 0.0, -e]].iter().all(|d| at(*d))
+}
+
+fn buried_points(bodies: &Bodies, w: &World, tick: u64, first: &mut Vec<String>) -> usize {
+    let mut n = 0;
+    for frac in [0.0, 0.5] {
+        for (f, b) in bodies.figures(Some(w), tick, frac).iter().zip(&bodies.list) {
+            for &(a, c, _, _, _) in f.plan.bones() {
+                let (pa, pc) = (f.joints[a], f.joints[c]);
+                let len = ((pa[0] - pc[0]).powi(2) + (pa[1] - pc[1]).powi(2) + (pa[2] - pc[2]).powi(2)).sqrt();
+                let k = (len / 0.25).ceil().max(1.0) as usize;
+                for i in 0..=k {
+                    let t = i as f32 / k as f32;
+                    let p = [pa[0] + (pc[0] - pa[0]) * t, pa[1] + (pc[1] - pa[1]) * t, pa[2] + (pc[2] - pa[2]) * t];
+                    if buried(w, p) {
+                        n += 1;
+                        if first.len() < 6 { first.push(format!("tick {tick}+{frac}: {:?} bone {a}-{c} at {p:.2?}", b.mode)) }
+                    }
+                }
+            }
+            // The drawn pose is low where the sim says: the pelvis near the
+            // ground sitting or lying, high stooping.
+            if let Mode::Rest(r) = &b.mode {
+                if r.settled() && frac == 0.0 {
+                    let pelvis = f.joints[fv_draw::biped::PELVIS][2] - (b.pos[2] as f32 / CELL as f32);
+                    let dm = pelvis * CELL as f32 / DM as f32;
+                    let want = match r.posture { Posture::Stoop => 5.0..8.5, Posture::Kneel => 3.5..6.0, Posture::Sit | Posture::Lie => 0.3..1.6, _ => 0.0..0.0 };
+                    assert!(want.contains(&dm), "{:?}: pelvis {dm} dm up", r.posture);
+                }
+            }
+        }
+    }
+    n
+}
+
+/// Stoop, kneel to take a stone, stand, walk on, sit, lie, kneel and get
+/// up, in the open and with a wall just past the sitting feet: no joint or bone point is ever inside the
+/// stone, at each tick and half way to the next.
+#[test]
+fn no_figure_point_is_buried() {
+    for wall in [false, true] {
+        let (mut w, stone) = field_with_stone();
+        if wall {
+            let s = Cell::solid_of(STONE, 1000, 2, celsius(15), &w.subs.clone());
+            for z in 4..12 { for y in 0..12 { common::set(&mut w, 37, y, z, s) } }
+        }
+        let mut sim = Sim::new(w, Sky::NIGHT);
+        let mut bodies = person();
+        let mut first = Vec::new();
+        let mut n = 0;
+        let mut t = 0;
+        let mut seen = std::collections::BTreeSet::new();
+        let mut plan: Vec<(Act, fn(&Outcome) -> bool)> = vec![
+            (Act::Posture(Posture::Stoop), |o| *o == Outcome::Posed(Posture::Stoop)),
+            (Act::Take { cell: stone, hand: 0 }, |o| matches!(o, Outcome::Took { .. })),
+            (Act::WalkTo { goal: [28 * DM, 6 * DM + 50_000], speed: mm_s(1_000) }, |o| *o == Outcome::Arrived),
+            (Act::Posture(Posture::Sit), |o| *o == Outcome::Posed(Posture::Sit)),
+            (Act::Posture(Posture::Lie), |o| *o == Outcome::Posed(Posture::Lie)),
+            (Act::Posture(Posture::Kneel), |o| *o == Outcome::Posed(Posture::Kneel)),
+            (Act::Stand, |o| *o == Outcome::Up),
+        ];
+        plan.reverse();
+        let mut wait = 5;
+        let mut want: Option<fn(&Outcome) -> bool> = None;
+        while t < 2000 {
+            if want.is_none() {
+                if wait > 0 { wait -= 1 } else if let Some((a, w)) = plan.pop() {
+                    let r = bodies.act(1, a.clone(), &mut sim);
+                    assert!(r.is_none() || r == Some(Outcome::Stopped), "{a:?}: {r:?}");
+                    want = Some(w);
+                } else { break }
+            }
+            let o = tick(&mut sim, &mut bodies, t);
+            t += 1;
+            n += buried_points(&bodies, &sim.world, sim.world.tick, &mut first);
+            if let Mode::Rest(r) = &bodies.list[0].mode { seen.insert(format!("{:?} {:?}", r.posture, r.stage)); }
+            if let Some(w) = want { if o.iter().any(|o| w(&o.1)) { want = None; wait = 15 } }
+        }
+        eprintln!("wall {wall}: {n} buried points over {t} ticks; {seen:?}");
+        for f in &first { eprintln!("  {f}") }
+        assert!(plan.is_empty() && want.is_none(), "the whole plan ran (wall {wall}): {} left", plan.len());
+        assert_eq!(n, 0);
+    }
+}
+

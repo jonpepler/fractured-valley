@@ -20,6 +20,7 @@ pub mod fly;
 pub mod ground;
 pub mod joint;
 pub mod pose;
+pub mod rest;
 pub mod save;
 pub mod tee;
 pub mod units;
@@ -62,10 +63,12 @@ pub enum Act {
     Carry { partner: u64 },
     Eat { hand: usize },
     /// Reach for the cell at `cell` and take matter from it into `hand`
-    /// (`eat`: `Took` when the hand is back).
+    /// (`eat`: `Took` when the hand is back). A person kneels first for a
+    /// cell at its feet, and stands up after (`rest`: `Took` once up).
     Take { cell: [i64; 3], hand: usize },
-    /// A quadruped settles into a still posture (`wild`): `Posed` when
-    /// settled. People: `Refused`.
+    /// A quadruped settles into a still posture (`wild`), a person into
+    /// one of theirs (`wild::Posture::PERSON`: stoop, kneel, sit, lie;
+    /// `rest`): `Posed` when settled. Another's posture: `Refused`.
     Posture(wild::Posture),
     /// A quadruped crouches and leaps at `target` (µm, on the ground's
     /// top), forefeet first (`wild`): `Pounced` on landing. People:
@@ -129,7 +132,7 @@ impl Bodies {
         match act {
             Act::ClimbTo { .. } if quad(id) => return Some(Outcome::Refused),
             Act::Hug { partner } | Act::Carry { partner } if quad(id) || quad(partner) => return Some(Outcome::Refused),
-            Act::Posture(_) if !quad(id) => return Some(Outcome::Refused),
+            Act::Posture(p) if quad(id) == p.person() => return Some(Outcome::Refused),
             Act::Pounce { .. } if !four(id) => return Some(Outcome::Refused),
             Act::FlyTo { .. } if !bird(id) => return Some(Outcome::Refused),
             _ => {}
@@ -150,6 +153,8 @@ impl Bodies {
         }
         // A body in a hug or a carry answers through the joint act.
         if matches!(b.mode, Mode::Joint(_)) { return joint::act(&mut self.list, id, &act, &sim.world, &mut self.pending) }
+        // A person resting gets down, up, or takes from the kneel (`rest`).
+        if matches!(b.mode, Mode::Rest(_)) { return rest::act(b, &act, sim, pending) }
         // A climber can only re-aim, step off or let go.
         if matches!(b.mode, Mode::Climb(_)) {
             return match act {
@@ -199,10 +204,12 @@ impl Bodies {
             Act::WalkTo { goal, speed } => { b.mode = Mode::Walk { goal, speed }; None }
             Act::ClimbTo { goal } => climb::start(b, &sim.world, goal),
             Act::LetGo => Some(Outcome::Refused),
+            Act::Take { cell, hand } if b.build.plan == Plan::Biped && rest::at_feet(b, cell) => rest::take_kneeling(b, cell, hand, sim),
             Act::Take { cell, hand } => eat::take(b, cell, hand, sim),
             Act::Eat { hand } => eat::start(b, hand, &sim.world.subs),
             Act::Hug { partner } => joint::hug(&mut self.list, id, partner, sim.world.tick),
             Act::Carry { partner } => joint::carry(&mut self.list, id, partner, sim.world.tick),
+            Act::Posture(p) if p.person() => rest::start(b, &sim.world, p),
             Act::Posture(p) => wild::start(b, &sim.world, p),
             Act::Pounce { target } => wild::pounce(b, &sim.world, target),
             Act::FlyTo { goal } => fly::start(b, &sim.world, goal),
@@ -279,6 +286,7 @@ impl Bodies {
                 // Joint acts run below, a pair at a time.
                 Mode::Joint(_) => None,
                 Mode::Posture(_) => wild::step(b, &sim.world),
+                Mode::Rest(_) => rest::step(b, sim),
                 Mode::Pounce(_) => wild::pounce_step(b, &sim.world),
                 Mode::Fly(_) => fly::step(b, &sim.world),
             };
@@ -437,7 +445,7 @@ fn air_cells(b: &Body, sim: &Sim) -> Vec<[i64; 3]> {
     let w = &sim.world;
     let c = b.feet_cell();
     let r = cells_floor(HEAT_AROUND);
-    let (along, across, h) = if matches!(b.mode, Mode::Lie { .. }) {
+    let (along, across, h) = if matches!(b.mode, Mode::Lie { .. }) || rest::lying(b) {
         let half = cells_floor(b.build.height / 2);
         let high = cells_ceil(LYING_HIGH);
         if b.facing[0].abs() >= b.facing[1].abs() { ([-half, half], [-r, r], high) } else { ([-r, r], [-half, half], high) }
@@ -511,7 +519,9 @@ fn give_impact(b: &mut Body, sim: &mut Sim, q: i128) {
 ///   no plant (over a gap) gives its share to the planted stance foot
 ///   bearing most; with none, to the cell under the soles.
 /// - **Lying** in a settled posture (`wild`): its weight over the cells
-///   under its body, evenly, to the µN.
+///   under its body, evenly, to the µN. A person settled kneeling, sitting
+///   or lying (`rest`): over the cells under its knees, shins, feet,
+///   buttocks, back or head by their shares, to the µN.
 /// - Falling, carried and leaping bodies book nothing; a climber books its holds
 ///   (`climb::loads`).
 ///
@@ -537,6 +547,8 @@ pub fn loads(list: &[Body]) -> Vec<([i64; 3], i64)> {
         let moving = b.vel[0] != 0 || b.vel[1] != 0;
         // Lying settled: the weight on the ground under the body (`wild`).
         if let Mode::Posture(p) = &b.mode { if p.posture.lying() && p.settled() { wild::lying_loads(p, w, under, &mut v); continue } }
+        // A person kneeling, sitting or lying settled: on the ground under it (`rest`).
+        if let Mode::Rest(r) = &b.mode { if rest::loads(r, w, under, &mut v) { continue } }
         let c = walk::contacts(b);
         if !moving {
             let feet: Vec<(Plant, i64)> = (0..4).filter_map(|k| c.plants[k].map(|p| (p, c.share[k]))).collect();

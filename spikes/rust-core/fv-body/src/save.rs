@@ -6,7 +6,9 @@
 //! back the same state to the bit, so a run restored from a checkpoint
 //! steps exactly as the original would have.
 //!
-//! ## Layout (version 6: v5 with a build's `height`, `step_up` and
+//! ## Layout (version 7: v6 with a person's postures (WO24, `rest`):
+//! posture tags 5–8 (stoop, kneel, sit, lie) and mode tag 11,
+//! `Mode::Rest` and its `Resting`. Version 6 was v5 with a build's `height`, `step_up` and
 //! `step_down` in µm, not cells (the units audit A5: any cell size).
 //! Version 5 was v4 with birds (WO26): a build's plan tag 2,
 //! `Plan::Bird` and its `Wing`; mode tag 10, `Mode::Fly`; outcome tag 17,
@@ -17,7 +19,7 @@
 //! 2 was v1 plus a build's mass and plan, and a body's fore feet and gait)
 //!
 //! ```text
-//! "FVB6"                       magic: "FVB" + version byte b'6'
+//! "FVB7"                       magic: "FVB" + version byte b'7'
 //! u32 n, then n × Body          in list order
 //! u32 m, then m × ([i64;3] cell, i64 µN)   Bodies::loads, as is
 //! u32 k, then k × (u64 id, Outcome)        Bodies::pending, in order
@@ -38,11 +40,12 @@ use crate::climb::{Climbing, Grip, Hold, Phase};
 use crate::eat::{Eating, Taking};
 use crate::fly::{Flying, Stage as FStage};
 use crate::joint::{Joint, Role, Stage};
+use crate::rest::{Resting, Stage as RStage, Then};
 use crate::wild::{Posing, Posture, Pouncing, Stage as PStage};
 use crate::Bodies;
 
 /// The format's magic: "FVB" and the version.
-pub const MAGIC: &[u8; 4] = b"FVB6";
+pub const MAGIC: &[u8; 4] = b"FVB7";
 
 /// Every body and the loads, as bytes.
 pub fn encode(b: &Bodies) -> Vec<u8> {
@@ -154,7 +157,32 @@ const GAITS: [GaitKind; 9] = [
 ];
 
 fn posture_tag(p: Posture) -> u8 {
-    match p { Posture::Graze => 0, Posture::Bedded => 1, Posture::Curled => 2, Posture::Crouch => 3, Posture::Alert => 4 }
+    match p {
+        Posture::Graze => 0, Posture::Bedded => 1, Posture::Curled => 2, Posture::Crouch => 3, Posture::Alert => 4,
+        Posture::Stoop => 5, Posture::Kneel => 6, Posture::Sit => 7, Posture::Lie => 8,
+    }
+}
+
+const POSTURES: [Posture; 9] = [
+    Posture::Graze, Posture::Bedded, Posture::Curled, Posture::Crouch, Posture::Alert, Posture::Stoop, Posture::Kneel, Posture::Sit, Posture::Lie,
+];
+
+fn put_resting(w: &mut W, r: &Resting) {
+    let Resting { posture, from, stage, t, n, low0, low, under, then, take, up_after } = r;
+    w.u8(posture_tag(*posture));
+    w.opt(from, |w, p| w.u8(posture_tag(*p)));
+    w.u8(match stage { RStage::Settle => 0, RStage::Hold => 1, RStage::Rise => 2 });
+    w.u32(*t);
+    w.u32(*n);
+    w.i64(*low0);
+    w.i64(*low);
+    for c in under { w.opt(c, |w, c| w.i64s(c)) }
+    match then {
+        Then::Stand => w.u8(0),
+        Then::Walk { goal, speed } => { w.u8(1); w.i64s(goal); w.i64(*speed) }
+    }
+    w.opt(take, put_taking);
+    w.bool(*up_after);
 }
 
 fn put_posing(w: &mut W, p: &Posing) {
@@ -241,6 +269,7 @@ fn put_mode(w: &mut W, m: &Mode) {
         Mode::Posture(p) => { w.u8(8); put_posing(w, p) }
         Mode::Pounce(p) => { w.u8(9); put_pouncing(w, p) }
         Mode::Fly(f) => { w.u8(10); put_flying(w, f) }
+        Mode::Rest(r) => { w.u8(11); put_resting(w, r) }
     }
 }
 
@@ -459,7 +488,7 @@ fn get_held(r: &mut R) -> Result<Held, String> {
 }
 
 fn get_mode(r: &mut R) -> Result<Mode, String> {
-    Ok(match r.tag("mode", 10)? {
+    Ok(match r.tag("mode", 11)? {
         0 => Mode::Stand,
         1 => Mode::Walk { goal: r.i64s()?, speed: r.i64()? },
         2 => Mode::Fall { from_z: r.i64()? },
@@ -469,6 +498,19 @@ fn get_mode(r: &mut R) -> Result<Mode, String> {
         6 => Mode::Eat(get_eating(r)?),
         7 => Mode::Take(get_taking(r)?),
         8 => Mode::Posture(Posing { posture: get_posture(r)?, t: r.u32()?, under: [r.opt(|r| r.i64s())?, r.opt(|r| r.i64s())?, r.opt(|r| r.i64s())?] }),
+        11 => Mode::Rest(Resting {
+            posture: get_posture(r)?,
+            from: r.opt(get_posture)?,
+            stage: match r.tag("rest stage", 2)? { 0 => RStage::Settle, 1 => RStage::Hold, _ => RStage::Rise },
+            t: r.u32()?,
+            n: r.u32()?,
+            low0: r.i64()?,
+            low: r.i64()?,
+            under: [r.opt(|r| r.i64s())?, r.opt(|r| r.i64s())?, r.opt(|r| r.i64s())?, r.opt(|r| r.i64s())?],
+            then: match r.tag("rest then", 1)? { 0 => Then::Stand, _ => Then::Walk { goal: r.i64s()?, speed: r.i64()? } },
+            take: r.opt(get_taking)?,
+            up_after: r.bool()?,
+        }),
         10 => Mode::Fly(Flying {
             goal: r.i64s()?,
             stage: match r.tag("flight stage", 3)? { 0 => FStage::Crouch, 1 => FStage::Push, 2 => FStage::Air, _ => FStage::Land },
@@ -482,7 +524,7 @@ fn get_mode(r: &mut R) -> Result<Mode, String> {
     })
 }
 
-fn get_posture(r: &mut R) -> Result<Posture, String> { Ok(Posture::ALL[r.tag("posture", 4)? as usize]) }
+fn get_posture(r: &mut R) -> Result<Posture, String> { Ok(POSTURES[r.tag("posture", 8)? as usize]) }
 
 fn get_hold(r: &mut R) -> Result<Hold, String> {
     Ok(Hold { cell: r.i64s()?, face: r.u8()?, at: r.i64s()?, desc: r.u8()? })

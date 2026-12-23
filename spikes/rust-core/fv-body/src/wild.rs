@@ -72,18 +72,20 @@ use crate::units::*;
 use crate::walk;
 use fv_core::world::World;
 
-/// A still posture (module docs).
+/// A still posture (module docs). The last four are a person's (`rest`):
+/// a quadruped is refused them, and a person the first five.
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
-pub enum Posture { Graze, Bedded, Curled, Crouch, Alert }
+pub enum Posture { Graze, Bedded, Curled, Crouch, Alert, Stoop, Kneel, Sit, Lie }
 
 impl Posture {
+    /// Every quadruped posture (a person's: `Posture::PERSON`, `rest`).
     pub const ALL: [Posture; 5] = [Posture::Graze, Posture::Bedded, Posture::Curled, Posture::Crouch, Posture::Alert];
     /// Lying on the ground (bedded, curled, crouched), as against standing.
     pub fn lying(self) -> bool { matches!(self, Posture::Bedded | Posture::Curled | Posture::Crouch) }
     /// Ticks to settle into it: lying down ~1.5 s [U], a crouch 0.3 s,
     /// head down to graze 0.5 s, head up alert 0.2 s.
     pub fn settle_ticks(self) -> u32 {
-        match self { Posture::Graze => 10, Posture::Bedded | Posture::Curled => 30, Posture::Crouch => 6, Posture::Alert => 4 }
+        match self { Posture::Graze => 10, Posture::Bedded | Posture::Curled => 30, Posture::Crouch => 6, Posture::Alert => 4, p => p.down_ticks() }
     }
     /// How far the body's centre goes down, ‰ of hip height [U].
     pub fn drop_permille(self) -> i64 { match self { Posture::Bedded | Posture::Curled => 450, Posture::Crouch => 350, _ => 0 } }

@@ -49,6 +49,9 @@ pub enum Mode {
     /// A quadruped's still posture: grazing, bedded, curled, crouched or
     /// alert (see `wild`).
     Posture(crate::wild::Posing),
+    /// A person's posture: stooping, kneeling, sitting or lying, or getting
+    /// down into or up out of one (see `rest`).
+    Rest(crate::rest::Resting),
     /// A quadruped's pounce: crouch, leap, land (see `wild`).
     Pounce(crate::wild::Pouncing),
     /// A bird's flight: crouch, leg push, flap-bounding flight, landing
@@ -99,7 +102,7 @@ pub enum Outcome {
     /// Landed after falling `drop` µm, hit at `speed` µm/tick; `harm` per
     /// mille of what would kill.
     Fell { drop: i64, speed: i64, harm: u32 },
-    /// Back on its feet after lying.
+    /// Back on its feet after lying, or after a posture (`rest`).
     Up,
     Climbed,
     Hugged,
@@ -109,8 +112,8 @@ pub enum Outcome {
     /// Lifted another body (`mass` µg) and holds it, ready to carry.
     Lifted { mass: i64 },
     Refused,
-    /// A quadruped has settled into the posture it was asked for
-    /// (`Act::Posture`).
+    /// A quadruped or a person has settled into the posture it was asked
+    /// for (`Act::Posture`).
     Posed(crate::wild::Posture),
     /// A pounce has landed: the forefeet came down `miss` µm from the
     /// target (3D); `hit` if within `wild::HIT_RADIUS`.

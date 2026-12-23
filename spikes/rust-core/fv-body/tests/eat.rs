@@ -6,7 +6,8 @@
 mod common;
 use common::{DM, S};
 use fv_body::body::*;
-use fv_body::eat::{self, Eating};
+use fv_body::eat::{self, Eating, Taking};
+use fv_body::wild::Posture;
 use fv_body::units::*;
 use fv_body::*;
 use fv_core::cell::{Cell, CHAR, VOLATILE};
@@ -47,6 +48,16 @@ fn check(sim: &Sim, bodies: &Bodies, tick: u64) {
     for b in &bodies.list { assert_eq!(b.gap(), (0, 0), "body {} books at tick {tick}", b.id) }
 }
 
+/// The take under way: a stooping take (`Mode::Take`), or, for food at
+/// the feet, the take from the kneel it kneels for first (`rest`; `kneeling`
+/// only once knelt).
+fn take_of(m: &Mode, any: bool) -> Option<&Taking> {
+    match m { Mode::Take(t) => Some(t), Mode::Rest(r) if any || r.settled() => r.take.as_ref().filter(|t| t.tick < t.total()), _ => None }
+}
+
+/// Ticks to kneel for a take at the feet, and to stand up after it.
+fn kneel_ticks() -> (u64, u64) { (Posture::Kneel.down_ticks() as u64, Posture::Kneel.up_ticks() as u64) }
+
 fn cell_mass(sim: &Sim, c: [usize; 3]) -> i64 { let k = sim.world.get(c[0], c[1], c[2]); k.solid_mass().0 + k.water.0 }
 
 #[test]
@@ -73,10 +84,11 @@ fn a_person_takes_food_from_a_cell_and_eats_it_all_with_exact_books() {
             // Busy reaching: no eat (the hand is empty anyway), no second take.
             assert_eq!(bodies.act(1, Act::Eat { hand: 0 }, &mut sim), Some(Outcome::Refused));
             assert_eq!(bodies.act(1, Act::Take { cell: FOOD.map(|v| v as i64), hand: 1 }, &mut sim), Some(Outcome::Refused));
-            let Mode::Take(t) = &bodies.list[0].mode else { panic!("not taking") };
+            // Food at the feet: it kneels first (`rest`), the take waiting.
+            let Some(t) = take_of(&bodies.list[0].mode, true) else { panic!("not taking") };
             taking = Some(t.clone());
         }
-        if let Mode::Take(t) = &bodies.list[0].mode {
+        if let Some(t) = take_of(&bodies.list[0].mode, false) {
             out.push(t.out());
             // The cell as it is just before the hand closes on it (some of
             // its water has dried off since the start).
@@ -97,7 +109,7 @@ fn a_person_takes_food_from_a_cell_and_eats_it_all_with_exact_books() {
         let b = &bodies.list[0];
         if let Mode::Eat(e) = &b.mode {
             eat_ticks += 1;
-            if tick < 60 { at_mouth.push(eat::hand_at_mouth(e)) }
+            if tick < took_at + 60 { at_mouth.push(eat::hand_at_mouth(e)) }
             if eat::chewing(e) { chew_ticks += 1 }
         }
         stomach_peak = stomach_peak.max(b.stomach);
@@ -111,13 +123,15 @@ fn a_person_takes_food_from_a_cell_and_eats_it_all_with_exact_books() {
     assert!((55_800_000 / PER..=56_200_000 / PER).contains(&food_mass), "{food_mass}");
     assert_eq!(cell_mass(&sim, FOOD), 0, "the cell is empty");
     // The reach: the body turned to the cell (it stood facing +x, the cell
-    // a step ahead and down at its feet), the hand went out over 0.5–0.9 s,
-    // closed on it for 0.2 s, came back; `Took` when the hand was home.
+    // a step ahead and down at its feet), knelt (the food is at its feet),
+    // the hand went out over 0.5–0.9 s, closed on it for 0.2 s, came back,
+    // and it stood up; `Took` when it was on its feet.
     let t = taking.unwrap();
     eprintln!("take: out {} ticks, back {} ticks; contact tick {contact}, took at {took_at}; hand out {out:?}", t.reach, t.back);
     assert!((eat::REACH_MIN..=eat::REACH_MAX).contains(&t.reach));
-    assert_eq!(contact, 4 + t.reach as u64); // acted at tick 5, before its step
-    assert_eq!(took_at, 4 + t.total() as u64);
+    let (down, up) = kneel_ticks();
+    assert_eq!(contact, 4 + down + t.reach as u64); // acted at tick 5, before its step
+    assert_eq!(took_at, 4 + down + t.total() as u64 + up);
     assert_eq!(out[0], 0);
     assert_eq!(out[t.reach as usize], 1000);
     assert!(out.windows(2).take(t.reach as usize).all(|w| w[1] >= w[0]), "out, steadily");
@@ -230,17 +244,21 @@ fn a_take_cut_short_or_beaten_to_the_food_ends_in_an_outcome() {
         (sim, bodies)
     };
     let steps = |sim: &mut Sim, bodies: &mut Bodies, n: u64| { let mut v = Vec::new(); for t in 0..n { sim.step(); v.extend(bodies.step(sim)); check(sim, bodies, t) } v };
-    let reach = match &start().1.list[0].mode { Mode::Take(t) => t.reach as u64, m => panic!("{m:?}") };
+    // The food is at the feet: it kneels first (`rest`), and a take cut
+    // short stands up again (`Up` once on its feet).
+    let reach = match take_of(&start().1.list[0].mode, true) { Some(t) => t.reach as u64, None => panic!("not taking") };
+    let (down, up) = kneel_ticks();
     // Before contact.
     let (mut sim, mut bodies) = start();
     let food = cell_mass(&sim, FOOD);
-    assert!(steps(&mut sim, &mut bodies, reach - 2).is_empty());
-    assert_eq!(bodies.act(1, Act::Stand, &mut sim), Some(Outcome::Stopped));
+    assert!(steps(&mut sim, &mut bodies, down + reach - 2).is_empty());
+    assert_eq!(bodies.act(1, Act::Stand, &mut sim), None);
     assert_eq!(steps(&mut sim, &mut bodies, 1), vec![(1, Outcome::Interrupted)]);
+    assert_eq!(steps(&mut sim, &mut bodies, up), vec![(1, Outcome::Up)]);
     assert!(bodies.list[0].hands[0].is_none() && cell_mass(&sim, FOOD) > food - 100_000);
     // After contact.
     let (mut sim, mut bodies) = start();
-    assert!(steps(&mut sim, &mut bodies, reach + 1).is_empty());
+    assert!(steps(&mut sim, &mut bodies, down + reach + 1).is_empty());
     let m = bodies.list[0].hands[0].unwrap().mass();
     assert_eq!(bodies.act(1, Act::WalkTo { goal: [3 * DM, 3 * DM], speed: mm_s(1_000) }, &mut sim), None);
     assert_eq!(steps(&mut sim, &mut bodies, 1)[..2], [(1, Outcome::Interrupted), (1, Outcome::Took { mass: m })]);
@@ -261,7 +279,7 @@ fn a_take_cut_short_or_beaten_to_the_food_ends_in_an_outcome() {
     }
     sim.books.commands -= uj as i128;
     sim.books.commands_mass -= mass as i128;
-    let o = steps(&mut sim, &mut bodies, 60);
+    let o = steps(&mut sim, &mut bodies, 140);
     assert_eq!(o, vec![(1, Outcome::Refused)]);
     assert!(bodies.list[0].hands[0].is_none());
     assert_eq!(bodies.list[0].mode, Mode::Stand);

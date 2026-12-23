@@ -104,8 +104,14 @@ pub fn n_q(b: &Body) -> i128 { n_full_q(b) * n_factor_permille(b) / 1000 }
 /// tick, never cut. The hook: none exist in fv-body yet.
 pub fn protected_q(_b: &Body) -> i128 { 0 }
 
-/// What `basal` takes from the store each tick: BMR + N' + protected.
-pub fn resting_q(b: &Body) -> i128 { bmr_q(b) + n_q(b) + protected_q(b) }
+/// What `basal` takes from the store each tick: BMR + N' + protected, the
+/// first two scaled by a person's settled posture (`rest::rate_permille`,
+/// ‰ of standing: 1000 standing, so unchanged there).
+pub fn resting_q(b: &Body) -> i128 {
+    let k = crate::rest::rate_permille(b);
+    let r = bmr_q(b) + n_q(b);
+    (if k == 1000 { r } else { r * k / 1000 }) + protected_q(b)
+}
 
 /// Fold this tick's activity `a` (q, ≥ 0) into Ā: `S += A − ⌊S/N⌋`.
 pub fn fold(b: &mut Body, a: i128) {
