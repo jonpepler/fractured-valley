@@ -617,7 +617,7 @@ fn main() {
     // The caption rule's sentence, fixed for the run, wrapped to the frame;
     // the band under the picture holds the date line and all of it.
     let who = match a.villagers.as_str() { "mind" => "village (mind-lab)", "script" => "SCRIPTED villagers", _ => "" };
-    let line = format!("sim: ground, light, plants (provisional grass phenology{grown_note}), rot, bodies (fv-body) | composited: {who}{}wildlife (WO26 lab; hare numbers await a fix) | *overlay", if who.is_empty() { "" } else { ", " });
+    let line = format!("sim: ground, light, plants (provisional grass phenology{grown_note}), rot, bodies (fv-body) | composited: {who}{}wildlife (WO26 lab; some deaths a labelled stand-in for unmodelled predators) | *overlay", if who.is_empty() { "" } else { ", " });
     let (kk, kk2) = (a.scale.max(1) as i32, (a.scale.max(1) as i32 * 2 / 3).max(1));
     let rule = wrap(&line, width as i32 - 8 * kk, kk2);
     let band = (14 * kk + 10 * kk2 * rule.len() as i32) as u32;
