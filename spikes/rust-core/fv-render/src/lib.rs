@@ -1195,7 +1195,7 @@ impl Renderer {
             if let Some(t) = view.tint { albedo = [albedo[0] * t[0], albedo[1] * t[1], albedo[2] * t[2]] }
             // Open water lying on this top face (all of it in the column above).
             let water_mm = if open[2] && c.kind == SOLID { (z + 1..nz).map(|k| view.cells[idx(x, y, k)].water_mm).take_while(|&d| d > 0.0).sum::<f32>() } else { 0.0 };
-            let (mut flags, mut reflect, mut mirror) = (flags, 0.0, [0.0f32; 3]);
+            let (mut flags, mut reflect, mut mirror, mut open_sky) = (flags, 0.0, [0.0f32; 3], 0.0);
             // Deeper than half a cell, the water stands in the cells above
             // the bed: its surface is drawn there (below).
             // (Water that isn't a finite depth is skipped; none rises past the box.)
@@ -1207,7 +1207,7 @@ impl Renderer {
                 let (wet, r) = wet_surface(albedo, water_mm);
                 albedo = wet;
                 reflect = r;
-                mirror = mirrored(view, &colours, [x, y, z], sky);
+                (mirror, open_sky) = mirrored(view, &colours, [x, y, z], sky);
                 flags |= WET;
                 // The far shore: a bright rim where the water meets dry
                 // ground behind it (−x, −y), so a puddle's edge reads.
@@ -1221,7 +1221,8 @@ impl Renderer {
             let sprite = Sprite {
                 cell: [x as i32 + at[0], y as i32 + at[1], z as i32 + at[2], flags | pattern << 8],
                 albedo: [albedo[0], albedo[1], albedo[2], c.left as f32 / 255.0],
-                light: [light[0], light[1], light[2], 0.0],
+                // (w: 1 where open water mirrors the sky, not a bank.)
+                light: [light[0], light[1], light[2], open_sky],
                 glow: [glow[0], glow[1], glow[2], c.glow.iter().sum()],
                 mirror: [mirror[0], mirror[1], mirror[2], reflect],
                 living: [if c.kind == POROUS { sway.as_ref().map_or(0, |d| d[i] as u32) } else { cover.coat }, plant.map_or(cover.faces[0], |l| pack_leafy(&l)), cover.faces[1], cover.faces[2]],
@@ -1434,12 +1435,14 @@ fn block_sprites(blocks: &[Block], colours: &[[f32; 3]], char_lin: [f32; 3], ash
             mirror = sky;
             flags |= WET;
         }
+        // (A block's water is taken to mirror the sky: light.w 1.)
+        let open_sky = if flags & WET != 0 { 1.0 } else { 0.0 };
         let faces = open.iter().filter(|o| **o).count().max(1) as f32;
         let glow = c.glow.map(|w| w / (0.01 * faces));
         let sprite = Sprite {
             cell: [b.at[0], b.at[1], b.at[2], flags | pattern << 8 | (b.size.max(1) as i32) << 16],
             albedo: [albedo[0], albedo[1], albedo[2], c.left as f32 / 255.0],
-            light: [c.light[0], c.light[1], c.light[2], 0.0],
+            light: [c.light[0], c.light[1], c.light[2], open_sky],
             glow: [glow[0], glow[1], glow[2], c.glow.iter().sum()],
             mirror: [mirror[0], mirror[1], mirror[2], reflect],
             // A tuft block is as full as its plants on average (a solid's
@@ -1771,21 +1774,21 @@ fn gas_sprites(c: &ViewCell, xyz: [i32; 3], light: [f32; 3], f: &mut Frame) {
 /// camera looks down at atan(½) from +x, +y, so the mirrored ray leaves the
 /// surface rising at atan(½) toward −x, −y. Followed through the grid, it
 /// either meets a solid (whose lit colour it shows) or leaves the box (the
-/// sky's).
-fn mirrored(view: &View, colours: &[[f32; 3]], at: [usize; 3], sky: [f32; 3]) -> [f32; 3] {
+/// sky's), and whether it is the sky (1) or not (0).
+fn mirrored(view: &View, colours: &[[f32; 3]], at: [usize; 3], sky: [f32; 3]) -> ([f32; 3], f32) {
     let (nx, ny, nz) = (view.nx as f32, view.ny as f32, view.nz as f32);
     let d = [-0.632_f32, -0.632, 0.447]; // (−1, −1, ½·√2) normalised
     let mut p = [at[0] as f32 + 0.5, at[1] as f32 + 0.5, at[2] as f32 + 1.01];
     for _ in 0..400 {
         for k in 0..3 { p[k] += d[k] * 0.25 }
-        if p[0] < 0.0 || p[1] < 0.0 || p[0] >= nx || p[1] >= ny || p[2] >= nz { return sky }
+        if p[0] < 0.0 || p[1] < 0.0 || p[0] >= nx || p[1] >= ny || p[2] >= nz { return (sky, 1.0) }
         let c = &view.cells[((p[2] as usize) * view.ny + p[1] as usize) * view.nx + p[0] as usize];
         if c.kind == SOLID {
             let col = colours.get(c.substance as usize).copied().unwrap_or([0.0; 3]);
-            return std::array::from_fn(|k| col[k] * c.light[k]);
+            return (std::array::from_fn(|k| col[k] * c.light[k]), 0.0);
         }
     }
-    sky
+    (sky, 1.0)
 }
 
 /// Sprites for standing water `water_mm` deep over the bed cell `bed`
@@ -1826,7 +1829,7 @@ fn water_column(view: &View, colours: &[[f32; 3]], bed: [usize; 3], rise: usize,
         let mut flags = WATER | ((top - z).min(7) as i32) << WATER_DEPTH_SHIFT;
         if sides[0] { flags |= OPEN_X }
         if sides[1] { flags |= OPEN_Y }
-        let mut mirror = [0.0f32; 4];
+        let (mut mirror, mut open_sky) = ([0.0f32; 4], 0.0);
         if surface {
             flags |= OPEN_Z | WET;
             // The far shore: the bank rising behind the water (−x, −y).
@@ -1835,13 +1838,15 @@ fn water_column(view: &View, colours: &[[f32; 3]], bed: [usize; 3], rise: usize,
             if y > 0 && bank(x, y - 1) { flags |= WET_RIM_Y }
             // What it mirrors: the sky low down (atan ½ up, brighter than
             // the dome's average that `sky` is), or a bank in the way.
-            let m = mirrored(view, colours, [x, y, z], sky.map(|v| v * HORIZON_SKY));
+            let (m, seen) = mirrored(view, colours, [x, y, z], sky.map(|v| v * HORIZON_SKY));
             mirror = [m[0], m[1], m[2], fresnel(VIEW_INCIDENCE)];
+            open_sky = seen;
         }
         out.push(Sprite {
             cell: [x as i32 + at[0], y as i32 + at[1], z as i32 + at[2], flags],
             albedo: [body[0], body[1], body[2], 1.0],
-            light: [light[0], light[1], light[2], 0.0],
+            // (w: 1 where the surface mirrors the sky, not a bank.)
+            light: [light[0], light[1], light[2], open_sky],
             glow: [seen[0], seen[1], seen[2], if surface { shows } else { 0.0 }],
             mirror,
             living: [0; 4],

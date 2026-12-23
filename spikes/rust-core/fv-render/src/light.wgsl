@@ -40,7 +40,8 @@ struct Look {
     night: vec4<f32>,
     // x = how much it is night (0 … 1, from the sky), y = the
     // dark-adapted lift (0 … 2, none when the exposure is a night's),
-    // z = how much colour night vision takes out of a surface.
+    // z = how much colour night vision takes out of a surface, w = the
+    // moon's light (0 … 1 at full moon).
     nightp: vec4<f32>,
 };
 
