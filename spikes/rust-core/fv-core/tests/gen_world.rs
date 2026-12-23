@@ -60,6 +60,37 @@ fn valley_with(n: i32, fire: bool, p: Params, edits: impl Fn(&Generator, [i64; 3
     (sim, p)
 }
 
+/// A box `n` × `n` bricks round the grass fire's place with three fires,
+/// 4 × 4 cells heated for 60 ticks each: at the place and `gap` cells
+/// either side of it along y, on the ground there. Far enough apart (more
+/// than the fire reach and the merge distance each side), they are three
+/// windows by design.
+fn valley_three_fires(n: i32, gap: i64, p: Params) -> (Sim, Vec<[i32; 3]>) {
+    let g = gen();
+    let f = grass(&g);
+    let (fx, fy) = ((f[0] / 8) as i32, (f[1] / 8) as i32);
+    let (x0, y0) = (fx - n / 2, fy - n / 2);
+    let (mut lo, mut hi) = (i32::MAX, i32::MIN);
+    for by in y0..y0 + n { for bx in x0..x0 + n { let (a, b) = g.column_span(bx, by); lo = lo.min(a); hi = hi.max(b) } }
+    let corner = [x0, y0, lo];
+    let size = [n as usize, n as usize, (hi - lo + 3) as usize];
+    let w = g.pool(Edits::new(), corner, size, (g.params().floor_z / 8) as i32);
+    let mut sim = Sim::new(w, Sky::afternoon());
+    let (mut fine, mut seq, mut fires) = (Vec::new(), 0, Vec::new());
+    for dy in [-gap, 0, gap] {
+        let (x, y) = (f[0], f[1] + dy);
+        let at = [x - corner[0] as i64 * 8, y - corner[1] as i64 * 8, g.height(x, y) + 1 - corner[2] as i64 * 8].map(|v| v as usize);
+        for t in 0..60 { for ey in 0..4 { for ex in 0..4 {
+            seq += 1;
+            sim.schedule(Scheduled { tick: t, peer: 0, seq, command: Command::Heat { x: (at[0] + ex) as u16, y: (at[1] + ey) as u16, z: at[2] as u16, energy: joules(400) } });
+        }}}
+        for ey in 0..4 { for ex in 0..4 { let k = [((at[0] + ex) / B) as i32, ((at[1] + ey) / B) as i32, (at[2] / B) as i32]; if !fine.contains(&k) { fine.push(k) } } }
+        fires.push([(at[0] / B) as i32, (at[1] / B) as i32, (at[2] / B) as i32]);
+    }
+    sim.enable_levels_gen(p, &fine);
+    (sim, fires)
+}
+
 fn check(sim: &Sim, t: u64) {
     assert_eq!((sim.energy_gap(), sim.mass_gap()), (0, 0), "books at tick {t}");
     assert_eq!(sim.first_impossible(), None, "impossible at tick {t} (grid, coarse or pieces)");
@@ -1028,6 +1059,53 @@ fn split_windows_are_exact_deterministic_and_saved() {
         }
     }
     assert_eq!(saves, 2, "saved twice with split windows");
+}
+
+/// Three fires far apart split three ways by design (the single fire's
+/// split above is two windows, a third marginal): three windows from the
+/// first ticks, each fire in its own, the resident bricks each in exactly
+/// one; each fire burns; the books exact; the same bits on one thread and
+/// in any brick order. (Their bricks lie well past the windows' merge
+/// distance, so the three windows come from where the fires are; what is
+/// tested is that three windows at once keep everything exact.)
+#[test]
+fn three_fires_far_apart_are_three_windows() {
+    let ticks = 40;
+    let run = |order: Order, threads: usize| {
+        fv_core::world::THREADS.store(threads, core::sync::atomic::Ordering::Relaxed);
+        let (mut sim, fires) = valley_three_fires(20, 64, Params { split: 99, order, ..Params::default() });
+        let (mut hashes, mut fewest, mut counts, mut lit) = (Vec::new(), usize::MAX, Vec::new(), [false; 3]);
+        for t in 0..ticks {
+            sim.step();
+            check(&sim, t);
+            hashes.push(sim.hash());
+            let l = sim.levels.as_ref().unwrap();
+            let wins = l.clusters(&sim.world);
+            counts.push(wins.len());
+            let burning = l.fire_bricks(&sim.world);
+            for (i, k) in fires.iter().enumerate() {
+                if let Some(b) = sim.world.index.keys.iter().position(|q| q == k) { lit[i] |= burning[b] }
+            }
+            if t >= 5 {
+                fewest = fewest.min(wins.len());
+                let home: Vec<usize> = fires.iter().map(|k| wins.iter().position(|b| (0..3).all(|a| k[a] >= b[0][a] && k[a] <= b[1][a])).expect("a fire in a window")).collect();
+                assert!(home[0] != home[1] && home[1] != home[2] && home[0] != home[2], "tick {t}: the fires share a window ({home:?})");
+            }
+            for k in &sim.world.index.keys {
+                let n = wins.iter().filter(|b| (0..3).all(|a| k[a] >= b[0][a] && k[a] <= b[1][a])).count();
+                assert_eq!(n, 1, "tick {t}: resident brick {k:?} in {n} windows");
+            }
+        }
+        fv_core::world::THREADS.store(0, core::sync::atomic::Ordering::Relaxed);
+        eprintln!("three fires: windows by tick {counts:?}");
+        assert_eq!(lit, [true; 3], "each of the three fires burns");
+        (hashes, fewest)
+    };
+    let (a, fewest) = run(Order::Canonical, 0);
+    assert!(fewest >= 3, "three fires far apart: at least three windows from tick 5 (at fewest {fewest})");
+    assert_eq!(run(Order::Canonical, 1).0, a, "single-threaded");
+    assert_eq!(run(Order::Reverse, 0).0, a, "reverse brick order");
+    assert_eq!(run(Order::Shuffled(9), 0).0, a, "shuffled brick order");
 }
 
 /// Split windows never meet at a plane a bond crosses (the structure check
