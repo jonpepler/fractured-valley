@@ -3,17 +3,26 @@
 //!
 //! A seed picks a small village's rule set (the lab's own R12, with a random
 //! choice of the ways to die, and of fighting), then a list of steps, fires
-//! lit beside the hut, dry windy weather, and saves. Checked every few ticks:
+//! lit beside the hut, dry windy weather, and saves. One in three is a hard
+//! run: people are brought to the edge of famine, thirst, cold, wounds, burns
+//! and old age, and the world's own rules kill them. Checked every few ticks:
 //! each living body's energy and water books are exact, its stores are not
 //! negative, and it is inside the map. At the end the same run is played
 //! again never saved, on another number of threads and with the people taken
 //! in another order: the lab promises the same world, to the bit.
 use fv_mind_lab::wild::save::{load, save};
 use fv_mind_lab::wild::sim::{Sim, Spec, FIXES10B, FIXES15, FIXES4, FIXES5, FIXES6, FIXES7, FIXES8, FIXES9D, R_PARTS};
+use fv_mind_lab::wild::world::{Cause, DEAD_BURN, DEAD_COLD, DEAD_DRY, DOWN, TICK};
 use std::time::Instant;
 
 #[derive(Clone, Copy, Debug)]
-enum Act { Step(u32), Fire(i64, i64), Dry(u32), Reload }
+enum Act {
+    Step(u32), Fire(i64, i64), Dry(u32), Reload,
+    /// Bring a person (or, 255, everyone) to the edge of a death; the world
+    /// does the rest. 0 famine, 1 thirst, 2 cold, 3 wounds and a pack beside
+    /// them, 4 burns, 5 old age.
+    Edge(u8, u8),
+}
 #[derive(Clone, Debug)]
 struct Run { mode: String, seed: u64, acts: Vec<Act> }
 
@@ -36,8 +45,21 @@ fn generate(seed: u64) -> Run {
     // One in six lives two months, saved three times on the way, so people
     // are born and die.
     if seed % 6 == 5 {
-        let day = (86_400 / fv_mind_lab::wild::world::TICK) as u32;
+        let day = (86_400 / TICK) as u32;
         acts = vec![Act::Step(20 * day), Act::Reload, Act::Step(20 * day), Act::Reload, Act::Fire(150, 0), Act::Step(day), Act::Reload, Act::Step(19 * day)];
+    }
+    // One in three is a hard run: people brought to the edge of every kind of
+    // death, one by one or the whole village, with saves in between.
+    if seed % 3 == 1 {
+        let day = (86_400 / TICK) as u32;
+        acts = vec![Act::Step(60)];
+        for _ in 0..r.range(3, 8) {
+            let who = if r.range(0, 5) == 0 { 255 } else { r.range(0, 23) as u8 };
+            acts.push(Act::Edge(r.range(0, 5) as u8, who));
+            acts.push(Act::Step(r.pick(&[1, 30, day / 2])));
+            if r.range(0, 1) == 0 { acts.push(Act::Reload) }
+        }
+        acts.push(Act::Step(2 * day));
     }
     Run { mode, seed: r.range(1, 1 << 16), acts }
 }
@@ -46,6 +68,7 @@ fn check(s: &Sim) -> Option<String> {
     for (i, b) in s.w.bodies.iter().enumerate().filter(|(_, b)| b.alive) {
         if b.energy_gap() != 0 { return Some(format!("person {i}: energy gap {} J", b.energy_gap())) }
         if b.water_gap() != 0 { return Some(format!("person {i}: water gap {} ml", b.water_gap())) }
+        if let Some(d) = b.died { return Some(format!("person {i}: alive, but died {d:?}")) }
         if b.fed < 0 || b.fat < 0 { return Some(format!("person {i}: negative store, fed {} fat {}", b.fed, b.fat)) }
     }
     None
@@ -73,6 +96,26 @@ fn play(run: &Run, threads: usize, reversed: bool, reloads: bool) -> Result<(u64
                 let p = s.w.terrain.patch_of(hut.x + dx as i32, hut.y + dy as i32) as u32;
                 s.w.ignite(p); fires += 1;
             }
+            Act::Edge(kind, who) => {
+                for i in 0..s.w.bodies.len() {
+                    if !s.w.bodies[i].alive || (who != 255 && i != who as usize) { continue }
+                    let (x, y) = (s.w.bodies[i].x, s.w.bodies[i].y);
+                    let b = &mut s.w.bodies[i];
+                    match kind {
+                        // The starting books move with the stores, so a gap is the world's own.
+                        0 => { let d = b.fat - 1 - b.fat / 1_000; b.fat -= d; b.e0 -= d; let f = b.fed; b.fed = 0; b.e0 -= f }
+                        1 => { let d = DEAD_DRY as i64 - 30 - b.dry as i64; if d > 0 { b.dry = (b.dry as i64 + d) as _; b.w0 += d } }
+                        // (Past the edge: in the lab's starting season anyone nearer warms up.)
+                        2 => b.core = DEAD_COLD - 2_000,
+                        3 => { b.wounds = DOWN; if let Some(p) = s.w.packs.first_mut() { p.x = x; p.y = y; p.hunger = 1_000; p.calm_until = 0 } }
+                        4 => b.burn = DEAD_BURN - 1,
+                        _ => if let Some(l) = s.w.ext3.life.get_mut(i) { *l = 1 },
+                    }
+                }
+                if kind == 0 { for m in s.w.ext2.meat.iter_mut() { *m = 0 } }
+                if kind == 2 { s.w.weather.snap = 8 }
+                if kind == 4 { fires += 1; let b = &s.w.bodies[who as usize % s.w.bodies.len()]; let p = s.w.terrain.patch_of(b.x, b.y) as u32; s.w.ignite(p); }
+            }
             Act::Reload => if reloads {
                 let h = s.state_hash();
                 let l = load(&save(&mut s, &[])).map_err(|e| format!("load: {e}"))?;
@@ -83,7 +126,10 @@ fn play(run: &Run, threads: usize, reversed: bool, reloads: bool) -> Result<(u64
         if let Some(e) = check(&s) { return Err(format!("books: tick {ticks}: {e}")) }
     }
     let alive = s.w.bodies.iter().filter(|b| b.alive).count();
-    let stats = format!("{ticks} ticks, {} slots, {alive} alive, {} born, {} died, {fires} fires lit, eaten {} MJ, drunk {} l", s.people(), s.w.ext3.births.len(), s.w.ext3.deaths.len(), s.w.bodies.iter().map(|b| b.eaten).sum::<i64>() / 1_000_000, s.w.bodies.iter().map(|b| b.drunk).sum::<i64>() / 1_000);
+    let mut by = [0u32; Cause::N];
+    for (_, c, _) in s.deaths() { by[c] += 1 }
+    let ways: Vec<String> = Cause::ALL.iter().zip(by).filter(|(_, n)| *n > 0).map(|(c, n)| format!("{c:?} {n}")).collect();
+    let stats = format!("{ticks} ticks, {} slots, {alive} alive, {} born, died [{}], {fires} fires lit, eaten {} MJ, drunk {} l", s.people(), s.w.ext3.births.len(), ways.join(" "), s.w.bodies.iter().map(|b| b.eaten).sum::<i64>() / 1_000_000, s.w.bodies.iter().map(|b| b.drunk).sum::<i64>() / 1_000);
     Ok((s.state_hash(), stats))
 }
 
@@ -131,6 +177,21 @@ pub fn soak(a: &[String]) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    /// The pushes really kill, each in its own way, and the books hold.
+    #[test]
+    fn each_edge_kills_in_its_own_way() {
+        for (kind, cause) in [(0u8, "Hunger"), (1, "Thirst"), (2, "Cold"), (3, "Predator"), (4, "Fire"), (5, "Old")] {
+            let mut died = String::new();
+            for seed in 1..=24 {
+                // (Packs keep off people in company: one person at a time.)
+                let who = if kind == 3 { (seed % 15) as u8 } else { 255 };
+                let run = Run { mode: r12(), seed, acts: vec![Act::Step(60 + 15 * seed as u32), Act::Edge(kind, who), Act::Step(30), Act::Reload, Act::Step(400)] };
+                died += &verdict(&run).unwrap();
+                if died.contains(cause) { break }
+            }
+            assert!(died.contains(cause), "{cause}: {died}");
+        }
+    }
     fn village() -> Sim { let mut s = Sim::build(&Spec::new(&r12(), 5, 30)); let o: Vec<usize> = (0..s.people()).collect(); for _ in 0..100 { s.step(1, &o) } assert_eq!(check(&s), None); s }
     /// Each book check fires on a fault put in by hand.
     #[test]
