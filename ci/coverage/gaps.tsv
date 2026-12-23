@@ -20,3 +20,4 @@ spikes/rust-core/fv-core/tests/reality.rs the_plume_over_a_campfire_is_as_hot_as
 spikes/rust-core/web/tests/memory.mjs	engine	2026-12-23	9 minutes: left out on purpose, wants a nightly or a reason
 spikes/rust-core/web/tests/speed.mjs	engine	2026-12-23	a speed measurement: decide whether it is a test
 spikes/spread-kernels/gpu/tests/gpu.rs	mind-lab	2026-12-23	small minds job for mind-lab.yml
+spikes/rust-core/fv-wasm/tests/plants.rs monthly_valley_light_grows_within_five_percent_of_weekly	WO25 plants	2026-12-23	slow (two valley years of growth): goes in the nightly slow-test job WO31 is building (lead, 23 Dec)
