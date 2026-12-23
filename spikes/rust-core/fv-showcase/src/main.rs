@@ -78,6 +78,9 @@ struct Args {
     villagers: String,
     weather: bool,
     stills: u32,
+    /// WO25's pre-grown trees: the folder of .fvgrown files, and their age in years.
+    trees: Option<String>,
+    tree_years: u32,
     /// A real-time clip instead of the time-lapse: its name (morning, night, storm),
     /// the time-lapse frame it starts at, seconds filmed, ticks before filming,
     /// and the side of the camp window (cells).
@@ -107,7 +110,7 @@ fn args() -> Args {
     let cmd = std::iter::once("fv-showcase".to_string()).chain(raw.iter().skip(1).cloned()).collect::<Vec<_>>().join(" ");
     let mut a = Args {
         mode: raw.get(1).cloned().unwrap_or_else(|| "year".into()), size: 256, nz: 64, seed: 7, frames: 100, days_per_frame: 3.65, start_doy: 79, hour: 12.0,
-        scale: 1, fps: 10, light_ticks: 4, relief: 30, look: Look::PixelBare, plants: true, rot: true, wildlife: true, villagers: "mind".into(), weather: true, stills: 4, clip: None, clip_frame: 0, clip_seconds: 10, clip_preroll: 200, clip_side: 128, render: [0, u32::MAX], wild_tiles: 63, wild_edge: true, wild_burn: 0, body_ticks: 24, centre: None, view: [320, 180],
+        scale: 1, fps: 10, light_ticks: 4, relief: 30, look: Look::PixelBare, plants: true, rot: true, wildlife: true, villagers: "mind".into(), weather: true, stills: 4, trees: None, tree_years: 10, clip: None, clip_frame: 0, clip_seconds: 10, clip_preroll: 200, clip_side: 128, render: [0, u32::MAX], wild_tiles: 63, wild_edge: true, wild_burn: 0, body_ticks: 24, centre: None, view: [320, 180],
         out: "render".into(), cmd,
     };
     let rest: Vec<String> = raw.iter().skip(2).cloned().collect();
@@ -128,6 +131,8 @@ fn args() -> Args {
             "--relief" => a.relief = v.parse().unwrap(),
             "--stills" => a.stills = v.parse().unwrap(),
             "--clip" => a.clip = Some(v.into()),
+            "--trees" => a.trees = Some(v.into()),
+            "--tree-years" => a.tree_years = v.parse().unwrap(),
             "--clip-frame" => a.clip_frame = v.parse().unwrap(),
             "--clip-seconds" => a.clip_seconds = v.parse().unwrap(),
             "--clip-preroll" => a.clip_preroll = v.parse().unwrap(),
@@ -566,8 +571,23 @@ fn main() {
     flora.light_every = 7;
     flora.tree_light_every = 30;
     flora.light_ticks = 4;
+    // With --trees DIR: grown trees from WO25's nursery (Grown files), placed
+    // with Flora::transplant, booked as matter brought in: oaks at the wood
+    // edge, birches by the hut and across the meadow. Otherwise saplings.
+    let mut grown_note = String::new();
+    if let (true, Some(dir)) = (a.plants, a.trees.as_ref()) {
+        let load = |name: &str| fv_plants::nursery::Grown::decode(&std::fs::read(format!("{dir}/{name}")).unwrap_or_else(|e| panic!("read {dir}/{name}: {e}"))).unwrap_or_else(|| panic!("{name}: not a Grown file for this build"));
+        let (oak, birch) = (load(&format!("oak-{}y-s1.fvgrown", a.tree_years)), load(&format!("birch-{}y-s1.fvgrown", a.tree_years)));
+        let spots = [(0.10, 0.84, &oak), (0.22, 0.93, &oak), (0.06, 0.95, &oak), (0.86, 0.86, &birch), (0.62, 0.10, &birch)];
+        let mut placed = 0;
+        for &(fx, fy, g) in &spots {
+            match flora.transplant_why(&mut sim, g, (a.size as f64 * fx) as usize, (a.size as f64 * fy) as usize) { Ok(_) => placed += 1, Err(e) => println!("transplant at ({fx}, {fy}) refused: {e:?}") }
+        }
+        match flora.transplant_why(&mut sim, &birch, lay.hut[0].saturating_sub(10), lay.hut[1] + 30) { Ok(_) => placed += 1, Err(e) => println!("transplant by the hut refused: {e:?}") }
+        grown_note = format!("; trees pre-grown {} years (provisional)", a.tree_years);
+        println!("{placed} grown trees transplanted");
+    } else if a.plants {
     // Saplings: two oaks and three birches, and a birch by the hut.
-    if a.plants {
         for &(fx, fy, sp) in &[(0.12, 0.85, fv_plants::species::OAK), (0.2, 0.92, fv_plants::species::OAK), (0.85, 0.85, fv_plants::species::BIRCH), (0.9, 0.7, fv_plants::species::BIRCH), (0.62, 0.12, fv_plants::species::BIRCH)] {
             flora.plant_tree(&mut sim, (a.size as f64 * fx) as usize, (a.size as f64 * fy) as usize, sp);
         }
@@ -774,7 +794,7 @@ fn main() {
         c.text(4 * k, height as i32 + 3 * k, &cap, [235, 235, 235], k);
 // The caption rule: what is simulated, scripted, composited or overlaid.
         let who = match a.villagers.as_str() { "mind" => "village (mind-lab)", "script" => "SCRIPTED villagers", _ => "" };
-        let line = format!("sim: ground, light, plants, rot, bodies (fv-body) | composited: {who}{}wildlife (WO26 lab; hare numbers await a fix) | *overlay", if who.is_empty() { "" } else { ", " });
+        let line = format!("sim: ground, light, plants (provisional grass phenology{grown_note}), rot, bodies (fv-body) | composited: {who}{}wildlife (WO26 lab; hare numbers await a fix) | *overlay", if who.is_empty() { "" } else { ", " });
         // The caption rule: the whole sentence on screen, wrapped at its bars.
         let k2 = (k * 2 / 3).max(1);
         for (i, part) in wrap(&line, width as i32 - 8 * k, k2).iter().enumerate() { c.text(4 * k, height as i32 + 13 * k + 10 * k2 * i as i32, part, [150, 150, 150], k2) }
