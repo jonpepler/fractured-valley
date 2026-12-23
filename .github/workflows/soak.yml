@@ -102,7 +102,8 @@ jobs:
           diff native.tsv wasm.tsv
           echo "native and wasm32 agree on $(wc -l < native.tsv) scenarios"
 
-  # Wildlife, with real minds, through its own Sim (not yet in the sandbox).
+  # Wildlife and villagers, with real minds, through their own Sims (not yet
+  # in the sandbox).
   life:
     runs-on: ubuntu-latest
     steps:
@@ -116,6 +117,10 @@ jobs:
         run: |
           cargo test --release
           cargo run --release -- soak $((GITHUB_RUN_NUMBER * 1000)) $([ "${{ github.event_name }}" = push ] && echo 3 || echo 20) ../../soak-out-life
+      - name: villagers and their minds
+        if: always()
+        working-directory: spikes/life-soak
+        run: cargo run --release -- people $((GITHUB_RUN_NUMBER * 1000)) $([ "${{ github.event_name }}" = push ] && echo 3 || echo 20) ../../soak-out-life
       - name: log and repros
         if: always()
         uses: actions/upload-artifact@v4

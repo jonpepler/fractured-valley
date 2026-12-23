@@ -5,11 +5,14 @@
 //!   fv-life-soak run FILE                   Play one scenario file.
 //!   fv-life-soak gen SEED                   Print the scenario a seed makes.
 //!   fv-life-soak shrink FILE                Cut a failing scenario down.
+//!   fv-life-soak people FROM MINUTES OUTDIR Villagers and their minds (see villagers.rs).
+//!   fv-life-soak people one SEED            One villagers run, with what it did.
 //!
 //! Checked after every tick (every 97th in the long spring runs): the mass and energy books exact, nothing
 //! negative, ids unique and in order, and one mind per animal. Checked at the
 //! end: the same run saved and loaded at each `reload` line hashes the same
 //! (world and minds) as the run that never stopped.
+mod villagers;
 use fv_wildlife::brain::MindBrain;
 use fv_wildlife::save::{load_run, minds_hash, save_run};
 use fv_wildlife::sim::{Brain, Cause, Sim};
@@ -255,6 +258,7 @@ fn main() {
             println!("life soak: {n} runs, {ticks} checked ticks in passing runs, {bad} failing, next seed {seed}");
             if bad > 0 { std::process::exit(1) }
         }
+        Some("people") => villagers::soak(&a[2..]),
         _ => { eprintln!("usage: fv-life-soak soak|run|gen|shrink (see src/main.rs)"); std::process::exit(2) }
     }
 }

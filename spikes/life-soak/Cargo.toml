@@ -7,6 +7,7 @@ description = "WO31: soak and fuzz the living things' own simulations (wildlife 
 
 [dependencies]
 fv-wildlife = { path = "../wildlife" }
+fv-mind-lab = { path = "../mind-lab" }
 
 [profile.release]
 debug = false
