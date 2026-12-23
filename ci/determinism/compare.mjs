@@ -12,7 +12,8 @@ for (const r of runs) {
   const pixels = r.pixelHash === undefined || ref.pixelHash === undefined || r.pixelHash === ref.pixelHash
   const same = firstDiff < 0 && r.hashes.length === ref.hashes.length && pixels
   if (!same) ok = false
-  const where = firstDiff >= 0 ? `no: differs from check ${firstDiff}` : !pixels ? 'no: pixels differ' : 'yes'
+  const otherwise = pixels ? 'yes' : 'no: pixels differ'
+  const where = firstDiff >= 0 ? `no: differs from check ${firstDiff}` : otherwise
   rows.push(`| ${r.platform} | ${r.browser} ${r.version ?? ''} | ${r.hashes.at(-1)} | ${r.pixelHash ?? 'n/a'} | ${r.msPerTick.toFixed(2)} | ${where} |`)
 }
 console.log(rows.join('\n'))

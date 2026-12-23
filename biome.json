@@ -2,11 +2,8 @@
 	"$schema": "https://biomejs.dev/schemas/2.6.9/schema.json",
 	"files": {
 		"includes": [
-			"spikes/voxel-sandbox/src/**",
-			"spikes/voxel-sandbox/test/**",
-			"spikes/voxel-sandbox/scripts/**",
 			"ci/**",
-			"tools/lint/fixtures/**"
+			"tools/lint/**"
 		]
 	},
 	"formatter": {

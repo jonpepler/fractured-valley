@@ -4,10 +4,8 @@
   "type": "module",
   "packageManager": "pnpm@10.28.0",
   "scripts": {
-    "dev": "pnpm --filter voxel-sandbox dev",
-    "test": "pnpm -r test",
-    "typecheck": "pnpm -r typecheck",
-    "lint": "biome lint",
+    "lint": "biome lint ci tools/lint/selftest.mjs",
+    "coverage": "node ci/coverage/check.mjs",
     "lint:selftest": "node tools/lint/selftest.mjs"
   },
   "devDependencies": {
