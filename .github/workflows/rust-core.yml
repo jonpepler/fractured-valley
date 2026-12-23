@@ -250,6 +250,30 @@ jobs:
         working-directory: spikes/rust-core
         run: cargo test --release -p fv-body
 
+  # The plants (WO25, fv-plants): grass, moss and trees grow, die, burn and
+  # save with every book exact. Its slow tests (trees grown for 20 years) are
+  # marked `ignored` and are run by hand before a landing.
+  fv-plants:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: ${{ fromJSON(github.event_name == 'push' && '["ubuntu-latest"]' || '["ubuntu-latest", "macos-latest", "windows-latest"]') }}
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - name: Rust (stable)
+        run: rustup toolchain install stable --profile minimal
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: spikes/rust-core
+          key: plants
+      - name: fv-plants tests
+        working-directory: spikes/rust-core
+        run: cargo test --release -p fv-plants
+
   # Every machine's native and browser hashes must also agree with each other.
   compare:
     needs: run
