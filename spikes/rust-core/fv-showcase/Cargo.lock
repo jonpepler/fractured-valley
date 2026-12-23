@@ -385,8 +385,20 @@ dependencies = [
  "fv-plants",
  "fv-render",
  "fv-rot",
+ "fv-wasm",
  "fv-wildlife",
  "png",
+]
+
+[[package]]
+name = "fv-wasm"
+version = "0.0.0"
+dependencies = [
+ "fv-body",
+ "fv-core",
+ "fv-draw",
+ "fv-rot",
+ "wasm-bindgen",
 ]
 
 [[package]]

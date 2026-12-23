@@ -30,6 +30,7 @@
 mod bodies;
 mod camp;
 mod clip;
+mod dies;
 mod weather;
 
 use fv_core::cell::Cell;
@@ -576,7 +577,12 @@ fn write_png(path: &str, w: u32, h: u32, px: &[u8]) {
 
 fn main() {
     let a = args();
-    assert_eq!(a.mode, "year", "only `year` (the time-lapse) so far; the real-time clips come next");
+    if a.mode == "dies" {
+        let look_name = match a.look { Look::Pixel => "B", Look::PixelBare => "B2", Look::PixelMin => "B3", Look::PixelMinBig => "B3plus", _ => "A" };
+        dies::run(&dies::Spec { out: a.out.clone(), scale: a.scale, look: a.look, look_name: look_name.into(), side: a.size.min(96), nz: a.nz.min(48), seed: a.seed });
+        return;
+    }
+    assert_eq!(a.mode, "year", "modes: `year` (the time-lapse and its real-time clips) and `dies`");
     std::fs::create_dir_all(&a.out).expect("make output directory");
     let started = Instant::now();
 

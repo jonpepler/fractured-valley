@@ -27,6 +27,7 @@ fv-render = { path = "../fv-render" }
 fv-wildlife = { path = "../../wildlife" }
 # mind-lab: the weather rule's constants and hash.
 fv-mind-lab = { path = "../../mind-lab" }
+fv-wasm = { path = "../fv-wasm", features = ["bodies", "rot"] }
 png = "0.17"
 
 [profile.release]
