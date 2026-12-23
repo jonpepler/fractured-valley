@@ -14,7 +14,7 @@
 //! [`fv_draw::standin::pose`]. View only: nothing flows back.
 
 use bytemuck::{Pod, Zeroable};
-use fv_core::view::{View, AIR};
+use fv_core::view::{View, AIR, POROUS};
 use fv_draw::{Figure, Mark, Part, Plan};
 
 /// One bone as the GPU sees it (see `figures.wgsl`, `Bone`).
@@ -353,6 +353,39 @@ fn light_near(view: &View, surface: &[(usize, [f32; 3])], f: &Figure, joints: &[
 /// within `depth` cells, if the view holds it.
 /// How far above the ground (cells) a figure counts as in the air, its
 /// shadow then on the ground below it.
+/// How much of the sky a figure sees, 0 … 1: the share of the 3 × 3
+/// columns over it, from its highest joint up, with nothing solid in them
+/// (each tuft of leaves or grass passing 60 %). The view's top counts as
+/// open sky; parts of the world drawn as coarse blocks aren't looked at.
+fn sky_open(view: &View, joints: &[[f32; 3]], at: [f32; 3]) -> f32 {
+    let (nx, ny, nz) = (view.nx as i32, view.ny as i32, view.nz as i32);
+    let top = joints.iter().fold(at[2], |m, p| m.max(p[2]));
+    let c = [at[0].floor() as i32 - view.at[0], at[1].floor() as i32 - view.at[1], top.floor() as i32 + 1 - view.at[2]];
+    let (mut sum, mut n) = (0.0f32, 0.0f32);
+    for dy in -1..=1 { for dx in -1..=1 {
+        let (x, y) = (c[0] + dx, c[1] + dy);
+        if x < 0 || y < 0 || x >= nx || y >= ny { continue }
+        let mut pass = 1.0f32;
+        for z in c[2].max(0)..nz {
+            let kind = view.cells[((z * ny + y) * nx + x) as usize].kind;
+            if kind == POROUS { pass *= 0.6 } else if kind != AIR { pass = 0.0 }
+            if pass < 0.01 { pass = 0.0; break }
+        }
+        sum += pass;
+        n += 1.0;
+    }}
+    if n == 0.0 { 1.0 } else { sum / n }
+}
+
+/// How strongly a low sun's sky lights the figures' backs in the no-outline
+/// looks, 0 … 1, from the sun's height (degrees): from the end of civil
+/// twilight (−6°), full from −2° to 10°, gone by 25°. None by day or at
+/// night (night readability is the night exposure's job).
+pub(crate) fn dusk_glow(elev: f32) -> f32 {
+    let s = |a: f32, b: f32, x: f32| { let t = ((x - a) / (b - a)).clamp(0.0, 1.0); t * t * (3.0 - 2.0 * t) };
+    s(-6.0, -2.0, elev) * (1.0 - s(10.0, 25.0, elev))
+}
+
 const AIRBORNE_CELLS: f32 = 1.5;
 
 fn ground_below(view: &View, p: [f32; 3], depth: i32) -> Option<f32> {
@@ -429,8 +462,14 @@ const PX_PER_CELL: f32 = 2.83;
 /// bird in flight). Figures smaller than `min_px` native pixels are drawn
 /// scaled up about their `at` to that size. Returns the bones and how many
 /// shadows lead them.
-pub(crate) fn bones(view: &View, figures: &[Figure], grade: &super::Grade, surface: &[(usize, [f32; 3])], mean_light: [f32; 3], min_px: f32, look: FigureLook, radii_by_id: &std::collections::HashMap<u64, Vec<(f32, f32)>>) -> (Vec<Bone>, usize) {
+pub(crate) fn bones(view: &View, figures: &[Figure], grade: &super::Grade, surface: &[(usize, [f32; 3])], mean_light: [f32; 3], dusk: f32, min_px: f32, look: FigureLook, radii_by_id: &std::collections::HashMap<u64, Vec<(f32, f32)>>) -> (Vec<Bone>, usize) {
     let look_flags = look.flags();
+    // In the art-pixel looks a body under 4 art pixels across is a speck (a
+    // great tit is about 5 px at true size): such figures are drawn scaled
+    // up to that, about where they stand. A caller who asked for true size
+    // (`min_figure_px` 0) gets true size.
+    let art = match look { FigureLook::Current => 1.0, FigureLook::PixelMinBig => 3.0, _ => 2.0 };
+    let min_px = if min_px > 0.0 && look != FigureLook::Current { min_px.max(4.0 * art) } else { min_px };
     use fv_draw::Hint;
     let mut out = Vec::new();
     let mut shadows = Vec::new();
@@ -452,6 +491,8 @@ pub(crate) fn bones(view: &View, figures: &[Figure], grade: &super::Grade, surfa
         if !joints.iter().all(sane) { continue }
         let size = base * k;
         let light = light_near(view, surface, f, joints, mean_light);
+        // The low sky's glow on this figure (light.w), in the no-outline looks.
+        let glow = if look_flags & LOOK_NOLINE != 0 && dusk > 0.0 { dusk * sky_open(view, joints, f.at) } else { 0.0 };
         // Long dead: pallor, toward a grey-green.
         let pale = f.dead as f32 / 255.0 * 0.7;
         let tone = |rgb: [u8; 3]| {
@@ -514,7 +555,7 @@ pub(crate) fn bones(view: &View, figures: &[Figure], grade: &super::Grade, surfa
                 b: [pb[0], pb[1], pb[2], rb],
                 albedo: [c[0], c[1], c[2], (flags | look_flags) as f32],
                 alt: [alt[0], alt[1], alt[2], id],
-                light: [light[0], light[1], light[2], 0.0],
+                light: [light[0], light[1], light[2], glow],
                 facing,
                 patch,
                 patch_dir: [dir[0], dir[1], dir[2], 0.0],
@@ -712,4 +753,21 @@ pub(crate) fn bones(view: &View, figures: &[Figure], grade: &super::Grade, surfa
     let n = shadows.len();
     shadows.extend(out);
     (shadows, n)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::dusk_glow;
+
+    /// The low sky's glow on the figures: none by day or at night, full
+    /// from just below the horizon to 10° up, and no dip in between.
+    #[test]
+    fn dusk_glow_is_for_a_low_sun_only() {
+        for e in [-18.0, -6.0, 25.0, 41.3, 90.0] { assert_eq!(dusk_glow(e), 0.0, "{e}°") }
+        for e in [-2.0, 0.0, 5.0, 8.5, 10.0] { assert_eq!(dusk_glow(e), 1.0, "{e}°") }
+        assert!(dusk_glow(-3.0) > 0.5);
+        let mut last = 0.0;
+        for i in -60..=-20 { let g = dusk_glow(i as f32 / 10.0); assert!(g >= last); last = g }
+        for i in 100..=250 { let g = dusk_glow(i as f32 / 10.0); assert!(g <= last); last = g }
+    }
 }

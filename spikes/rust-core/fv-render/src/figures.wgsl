@@ -72,6 +72,7 @@ const LOOK_PIXEL: u32 = 64u;   // art pixels of 2 × 2, three hue-shifted tones,
 const LOOK_NOLINE: u32 = 128u; // no outline; the edge facing the light lit instead
 const LOOK_MIN: u32 = 256u;    // two tones a colour
 const LOOK_BIG: u32 = 512u;    // art pixels of 3 × 3
+const RIM_GLOW: f32 = 0.8;     // B2 at dusk: how much the low sky lights the body's outer edge
 
 // World point to native pixel (continuous).
 fn project(w: vec3<f32>) -> vec2<f32> {
@@ -230,6 +231,27 @@ fn fs_bone(v: VOut) -> FOut {
         else { col = lit * 0.55 * cool; }
         // No outline: the edge that faces the light catches it.
         if (flags & LOOK_NOLINE) != 0u && l > 0.86 { col = lit * 1.3 * warm; }
+        // ...and when the sun is low (from the end of civil twilight to
+        // about 10° up, gone by 25°), the low sky's glow lights the back:
+        // light.w, how strong that is here (figures.rs `dusk_glow`, times
+        // how much sky the figure sees: none under a roof or in a hut; none
+        // by day or at night). The top faces are lit as if by up to 1.5
+        // times the light around the figure (brightness only, keeping the
+        // body's hue), and the back, the more so toward its outer edge
+        // (turned away from the camera, which looks along -(1, 1, 1)), takes
+        // the low sky's colour on the body's own, in quarter steps like the
+        // flat tones: fur catching a sunset, not a halo. All the
+        // no-outline looks (B2, B3, B3+).
+        let low = v.light.w;
+        if (flags & LOOK_NOLINE) != 0u && n.z > 0.4 && low > 0.0 {
+            let want = dot(albedo * shown_mirror(v.light.rgb * (1.0 + 0.5 * low)), LUMA);
+            let have = dot(col, LUMA);
+            if want > have && have > 0.0 { col = col * (want / have); }
+            let edge = 1.0 - smoothstep(0.15, 0.45, dot(n, vec3<f32>(0.57735)));
+            let up = max(edge, 0.6 * smoothstep(0.4, 0.9, n.z));
+            let glow = round(RIM_GLOW * low * up * 4.0) / 4.0;
+            col = col + albedo * g.look.sky_low.rgb * glow;
+        }
     }
     if (flags & EYES) != 0u {
         let toward = dot(n, f3);

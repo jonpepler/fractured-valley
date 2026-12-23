@@ -973,7 +973,7 @@ impl Renderer {
 
         #[cfg(not(target_arch = "wasm32"))]
         let clock = std::time::Instant::now();
-        let (bones, shadows) = figures::bones(view, &self.living.figures, &self.grade, &frame.surface_light, frame.mean_light, self.min_figure_px, self.figure_look, &self.figure_radii);
+        let (bones, shadows) = figures::bones(view, &self.living.figures, &self.grade, &frame.surface_light, frame.mean_light, figures::dusk_glow(look::sun_elevation(&self.sky)), self.min_figure_px, self.figure_look, &self.figure_radii);
         self.stats.figures = self.living.figures.len();
         self.stats.bones = bones.len();
         #[cfg(not(target_arch = "wasm32"))]
