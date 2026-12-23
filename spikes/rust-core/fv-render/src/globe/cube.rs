@@ -234,13 +234,14 @@ impl CubePlanet {
 /// | 2 | version (1) |
 /// | 2 | N, cells per face edge |
 /// | 4 | day (f32, days since the start; the sun's place comes from it) |
-/// | 4 | flags: bit 0 = precipitation present, bit 1 = lights present |
+/// | 4 | flags: bit 0 = precipitation present, bit 1 = lights present, bit 2 = downscaling columns present |
 /// | 6N² × 2 | height, i16 metres above sea level |
 /// | 6N² × 1 | surface, u8 ([`Surface`] code) |
 /// | 6N² × 1 | temperature, i8 °C (clamped to −128..127) |
 /// | 6N² × 1 | cloud, u8 (cover × 255) |
 /// | 6N² × 2 | precipitation, u16 (0.01 mm/day), if flagged |
 /// | 6N² × 1 | lights, u8 (× 255), if flagged |
+/// | 6N² × 3 | downscaling, if bit 2: three arrays in turn, lapse rate u8 (0.1 K/km), lower-layer wind east i8 (m/s), lower-layer wind north i8 (m/s); read past, not used yet |
 ///
 /// Every array is in [`Grid::index`] order: face 0–5, then j (rows, along
 /// v), then i (along u). A run writes one file per saved day; the static
@@ -276,7 +277,7 @@ pub mod file {
         let flags = u32::from_le_bytes(b[12..16].try_into().unwrap());
         let grid = Grid::new(n);
         let k = grid.cells();
-        let want = 16 + k * 5 + if flags & 1 != 0 { 2 * k } else { 0 } + if flags & 2 != 0 { k } else { 0 };
+        let want = 16 + k * 5 + if flags & 1 != 0 { 2 * k } else { 0 } + if flags & 2 != 0 { k } else { 0 } + if flags & 4 != 0 { 3 * k } else { 0 };
         if b.len() != want { return Err(format!("{} bytes, expected {want} for N = {n}", b.len())) }
         let mut p = CubePlanet::new(grid);
         let mut at = 16;

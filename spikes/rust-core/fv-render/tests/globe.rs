@@ -150,4 +150,12 @@ fn fvcube_file_round_trip() {
         assert!((q.temperature[i] - p.temperature[i]).abs() <= 0.5 + 1e-4);
     }
     assert!(file::read(&bytes[..100]).is_err());
+    // WO18c's downscaling columns (flag bit 2: lapse rate and the lower
+    // layer's wind, 3 bytes a cell after the lights) are read past.
+    let mut more = bytes.clone();
+    more[12] |= 4;
+    more.extend(std::iter::repeat(7u8).take(3 * p.grid.cells()));
+    let (r, day) = file::read(&more).unwrap();
+    assert_eq!((day, &r.surface, &r.lights), (12.5, &q.surface, &q.lights));
+    assert!(file::read(&more[..more.len() - 1]).is_err());
 }
