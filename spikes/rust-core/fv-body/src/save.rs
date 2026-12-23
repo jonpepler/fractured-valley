@@ -22,7 +22,7 @@
 //! 2 was v1 plus a build's mass and plan, and a body's fore feet and gait)
 //!
 //! ```text
-//! "FVB9"                       magic: "FVB" + version byte b'9'
+//! "FVBA"                       magic: "FVB" + version byte b'A' (ten)
 //! u32 n, then n × Body          in list order
 //! u32 m, then m × ([i64;3] cell, i64 µN)   Bodies::loads, as is
 //! u32 k, then k × (u64 id, Outcome)        Bodies::pending, in order
@@ -40,7 +40,7 @@
 //! anywhere in the body's state fails to compile here until it is saved.
 
 use crate::body::*;
-use crate::climb::{Climbing, Grip, Hold, Phase};
+use crate::climb::{Climbing, Grip, Hold, At, Phase, Search, Way};
 use crate::eat::{Eating, Taking};
 use crate::fly::{Flying, Stage as FStage};
 use crate::joint::{Joint, Role, Stage};
@@ -49,7 +49,7 @@ use crate::wild::{Posing, Posture, Pouncing, Stage as PStage};
 use crate::Bodies;
 
 /// The format's magic: "FVB" and the version.
-pub const MAGIC: &[u8; 4] = b"FVB9";
+pub const MAGIC: &[u8; 4] = b"FVBA";
 
 /// Every body and the loads, as bytes.
 pub fn encode(b: &Bodies) -> Vec<u8> {
@@ -313,6 +313,25 @@ fn put_phase(w: &mut W, p: &Phase) {
             w.i64(*z1);
         }
         Phase::Mantle { t, start, end } => { w.u8(2); w.u32(*t); w.i64s(start); w.i64s(end) }
+        Phase::Search(s) => {
+            let Search { t, stage, order, at: At { limb, holds }, ways, judged } = s;
+            w.u8(3);
+            w.u32(*t);
+            w.u8(*stage);
+            for l in order { w.u8(*l) }
+            w.u8(*limb);
+            w.opt(holds, |w, v| { w.len(v.len()); for h in v { put_hold(w, h) } });
+            w.len(ways.len());
+            for Way { strain, limb, to, dur, mid, z1 } in ways {
+                w.i64(*strain);
+                w.usize(*limb);
+                put_hold(w, to);
+                for d in dur { w.u32(*d) }
+                w.i64s(mid);
+                w.i64(*z1);
+            }
+            w.u32(*judged);
+        }
     }
 }
 
@@ -544,20 +563,47 @@ fn get_hold(r: &mut R) -> Result<Hold, String> {
 
 fn get_grip(r: &mut R) -> Result<Grip, String> { Ok(Grip { ma: r.i64()?, mf: r.i64()? }) }
 
+/// A move's three parts, ticks: no more than an hour each, so sums of them
+/// can't overflow.
+fn get_dur(r: &mut R) -> Result<[u32; 3], String> {
+    let d = [r.u32()?, r.u32()?, r.u32()?];
+    if d.iter().any(|&v| v > 72_000) { return Err(format!("fv-body save: a move of {d:?} ticks")) }
+    Ok(d)
+}
+
 fn get_phase(r: &mut R) -> Result<Phase, String> {
-    Ok(match r.tag("climb phase", 2)? {
+    Ok(match r.tag("climb phase", 3)? {
         0 => Phase::Idle { wait: r.u32()? },
         1 => Phase::Move {
             limb: r.index("limb", 4)?,
             from: r.opt(get_hold)?,
             to: get_hold(r)?,
             t: r.u32()?,
-            dur: [r.u32()?, r.u32()?, r.u32()?],
+            dur: get_dur(r)?,
             start: r.i64s()?,
             mid: r.i64s()?,
             z1: r.i64()?,
         },
-        _ => Phase::Mantle { t: r.u32()?, start: r.i64s()?, end: r.i64s()? },
+        2 => Phase::Mantle { t: r.u32()?, start: r.i64s()?, end: r.i64s()? },
+        _ => Phase::Search(Search {
+            t: r.u32()?,
+            stage: r.tag("search stage", 3)?,
+            order: {
+                let o = [r.tag("limb", 3)?, r.tag("limb", 3)?, r.tag("limb", 3)?, r.tag("limb", 3)?];
+                if (0..4).any(|l| !o.contains(&l)) { return Err(format!("fv-body save: search order {o:?} isn't each limb once")) }
+                o
+            },
+            at: At { limb: r.tag("search limb", 4)?, holds: r.opt(|r| { let n = r.len()?; let mut v = Vec::with_capacity(n.min(1 << 12)); for _ in 0..n { v.push(get_hold(r)?) } Ok(v) })? },
+            ways: {
+                let n = r.len()?;
+                let mut v = Vec::with_capacity(n.min(1 << 12));
+                for _ in 0..n {
+                    v.push(Way { strain: r.i64()?, limb: r.index("limb", 4)?, to: get_hold(r)?, dur: get_dur(r)?, mid: r.i64s()?, z1: r.i64()? })
+                }
+                v
+            },
+            judged: r.u32()?,
+        }),
     })
 }
 

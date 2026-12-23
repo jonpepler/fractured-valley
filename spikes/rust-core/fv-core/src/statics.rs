@@ -92,7 +92,12 @@ fn wrench(at: P3, com: P3, f: [BigInt; 3]) -> [BigInt; 6] {
 /// Whether contacts `contacts` (each pushing on the piece, with its
 /// friction coefficient as a fraction) can hold a piece of weight `weight` (µN) with its centre of mass at
 /// `com` (µm), with `loads` on it too.
-pub fn held(contacts: &[(Contact, (i64, i64))], com: P3, weight: i128, loads: &[Load]) -> bool {
+pub fn held(contacts: &[(Contact, (i64, i64))], com: P3, weight: i128, loads: &[Load]) -> bool { held_counted(contacts, com, weight, loads).0 }
+
+/// [`held`], and how much work it was: the numbers worked out, pivots ×
+/// tableau size. The same on every machine, so a caller that asks many
+/// times in a tick can stop at a set amount.
+pub fn held_counted(contacts: &[(Contact, (i64, i64))], com: P3, weight: i128, loads: &[Load]) -> (bool, u32) {
     // What the contacts must supply: the weight, up, at the centre of mass;
     // less the loads.
     let mut need: [BigInt; 6] = [BigInt::zero(), BigInt::zero(), big(weight), BigInt::zero(), BigInt::zero(), BigInt::zero()];
@@ -100,7 +105,7 @@ pub fn held(contacts: &[(Contact, (i64, i64))], com: P3, weight: i128, loads: &[
         let w = wrench(l.at, com, l.force.map(big));
         for i in 0..6 { need[i] -= &w[i] }
     }
-    if need.iter().all(|v| v.is_zero()) { return true }
+    if need.iter().all(|v| v.is_zero()) { return (true, 0) }
     let mut cols: Vec<[BigInt; 6]> = Vec::new();
     for (c, mu) in contacts {
         for g in pyramid(c.normal, *mu) {
@@ -127,7 +132,8 @@ fn num_integer_gcd(a: &BigInt, b: &BigInt) -> BigInt {
 /// Whether some non-negative mix of the columns `cols` sums to `need`:
 /// phase one of the simplex, on an integer tableau pivoted fraction-free
 /// (each entry its value times the last pivot), by Bland's rule.
-fn feasible(cols: &[[BigInt; 6]], need: &[BigInt; 6]) -> bool {
+/// Also the numbers worked out: pivots × the tableau's size.
+fn feasible(cols: &[[BigInt; 6]], need: &[BigInt; 6]) -> (bool, u32) {
     let (m, n) = (6usize, cols.len());
     // Rows: each equation (signed so its right side isn't negative), then
     // the objective. Columns: the contacts' directions, one artificial per
@@ -145,6 +151,7 @@ fn feasible(cols: &[[BigInt; 6]], need: &[BigInt; 6]) -> bool {
     let mut basis: Vec<usize> = (n..n + m).collect();
     let mut d = BigInt::one();
     let rhs = width - 1;
+    let mut pivots = 0;
     for _ in 0..100_000 {
         let Some(s) = (0..rhs).find(|&j| t[m][j].is_positive()) else { break };
         // The leaving row: least ratio rhs / entry over positive entries;
@@ -174,8 +181,9 @@ fn feasible(cols: &[[BigInt; 6]], need: &[BigInt; 6]) -> bool {
         }
         d = p;
         basis[r] = s;
+        pivots += 1;
     }
-    t[m][rhs].is_zero()
+    (t[m][rhs].is_zero(), pivots * (width * (m + 1)) as u32)
 }
 
 #[cfg(test)]

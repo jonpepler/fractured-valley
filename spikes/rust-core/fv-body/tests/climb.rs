@@ -201,22 +201,27 @@ fn a_climber_can_step_off_low_or_let_go_high() {
     assert_eq!(bodies.list[0].pos[2], FLOOR);
 }
 
-/// Stone with ledges for 2 m, then a sheer iron wall bonded onto it (no
-/// ledges: the stone's ledges above 2 m are cut off): the climber gets up
-/// the stone and is stuck. It says `Blocked` each time it re-plans and
-/// fails, no more often than every 20 ticks. (The iron is bonded to the
-/// stone so that it stays put: unbonded, the engine dropped the whole iron
-/// block as a falling piece at 10 cm cells on its first structure tick,
-/// and kept it at 5 cm.)
-#[test]
-fn a_stuck_climber_says_blocked_again_and_again() {
+/// Stone with ledges for 1.8 m, then a sheer iron wall bonded onto it (no
+/// ledges: the stone's ledges above 1.8 m are cut off): a dead end at any
+/// cell size. (The iron is bonded to the stone so that it stays put:
+/// unbonded, the engine dropped the whole iron block as a falling piece at
+/// 10 cm cells on its first structure tick, and kept it at 5 cm.)
+fn iron_capped() -> World {
     let mut w = scene(STONE, 2, 6, 7);
     let subs = w.subs.clone();
     let iron = Cell::solid_of(IRON, 1000, 0, celsius(15), &subs);
     let air = Cell::air(celsius(15), &subs);
-    for z in c(24)..c(TOP) { for y in 0..w.ny { for x in c(WALL - 1)..w.nx { if x >= c(WALL) { w.set(x, y, z, iron) } else { w.set(x, y, z, air) } } } }
+    for z in c(22)..c(TOP) { for y in 0..w.ny { for x in c(WALL - 1)..w.nx { if x >= c(WALL) { w.set(x, y, z, iron) } else { w.set(x, y, z, air) } } } }
     bond_all(&mut w, |a, b| natural_bonds(a, b) || (a, b) == (IRON, STONE) || (a, b) == (STONE, IRON));
-    let (out, _) = on_wall(w, 1500, |_, _, _, _| {});
+    w
+}
+
+/// Under the iron the climber gets up the stone and is stuck. It says
+/// `Blocked` each time it re-plans and fails, no more often than every 20
+/// ticks.
+#[test]
+fn a_stuck_climber_says_blocked_again_and_again() {
+    let (out, _) = on_wall(iron_capped(), 1500, |_, _, _, _| {});
     let blocked: Vec<u64> = out.iter().filter(|o| o.1 == Outcome::Blocked).map(|o| o.0).collect();
     eprintln!("{out:?}");
     assert!(blocked.len() >= 2, "{out:?}");
@@ -244,7 +249,7 @@ fn a_stuck_climber_says_blocked_again_and_again() {
 /// least four soaked slips, so one or two unlucky slips can't pass it.
 #[test]
 fn a_wet_wall_fails_where_the_dry_one_holds() {
-    let (mut dry_up, mut wet_up) = (0, 0);
+    let (mut dry_up, mut wet_up, mut dry_falls) = (0, 0, 0);
     // Moves and slips (caught or not), dry and soaked, over the seeds.
     let slips = |r: &Run| r.outcomes.iter().filter(|(_, o)| matches!(o, Outcome::Slipped { .. })).count() as u32;
     let (mut dm, mut ds, mut wm, mut ws) = (0u32, 0u32, 0u32, 0u32);
@@ -257,11 +262,13 @@ fn a_wet_wall_fails_where_the_dry_one_holds() {
         (dm, ds, wm, ws) = (dm + dry.moves, ds + slips(&dry), wm + wet.moves, ws + slips(&wet));
         let up = |r: &Run| r.outcomes.iter().find(|(_, o)| *o == Outcome::Climbed).map(|o| o.0);
         dry_up += up(&dry).is_some() as u32;
+        dry_falls += dry.outcomes.iter().filter(|(_, o)| *o == Outcome::Slipped { caught: false }).count();
         wet_up += up(&wet).is_some() as u32;
         if let (Some(d), Some(w)) = (up(&dry), up(&wet)) { assert!(4 * w >= 5 * d, "seed {seed}: wet {w} ticks vs dry {d}") }
     }
     eprintln!("all seeds: dry {ds} slips in {dm} moves ({:.3}), soaked {ws} in {wm} ({:.3})", ds as f64 / dm as f64, ws as f64 / wm as f64);
     assert_eq!(dry_up, 8, "every dry wall goes");
+    assert_eq!(dry_falls, 0, "no one falls off a dry wall: a climber foresees its hands tiring");
     assert!(wet_up < 8, "{wet_up} of 8 soaked walls went");
     let (dry_rate, wet_rate) = (ds as f64 / dm.max(1) as f64, ws as f64 / wm.max(1) as f64);
     assert!(ws >= 4 && wet_rate >= dry_rate + 0.04, "slips a move: dry {dry_rate:.3}, soaked {wet_rate:.3}");
@@ -411,7 +418,11 @@ fn people_misjudge_wet_holds_each_their_own_way() {
 #[test]
 fn a_touched_hold_is_planned_with_its_true_friction() {
     let mut checked = 0;
-    let (out, _) = on_wall(soak(scene(STONE, 2, 6, 3)), 900, |_, sim, bodies, _| {
+    // On a soaked wall many climbers come off before they leave a hold they
+    // have felt; over a few walls some climber gets past one.
+    for seed in 1..=4u64 {
+    let before = checked;
+    let (out, _) = on_wall(soak(scene(STONE, 2, 6, seed)), 900, |_, sim, bodies, _| {
         let b = &bodies.list[0];
         let Mode::Climb(c) = &b.mode else { return };
         let w = &sim.world;
@@ -433,8 +444,9 @@ fn a_touched_hold_is_planned_with_its_true_friction() {
             assert!(climb::mu_planned(w, b.id, c, &h, false) > climb::mu_q6(w, &h, false));
         }
     });
-    eprintln!("{checked} checks of left holds; {out:?}");
-    assert!(checked > 0, "the climber left a hold it had been on");
+    eprintln!("seed {seed}: {} checks of left holds; {out:?}", checked - before);
+    }
+    assert!(checked > 0, "some climber left a hold it had been on");
 }
 
 /// A climb run tick by tick, noting each hold a limb tested and then did
@@ -527,4 +539,161 @@ fn a_mantle_ends_with_the_feet_on_the_top() {
     });
     assert!(outcomes.iter().any(|(_, o)| *o == Outcome::Climbed), "{outcomes:?}");
     assert!(mantled > 0 && stood);
+}
+
+/// A climber standing on a ledge that sticks out past its hands: what the
+/// hands must pull is what tips it out about its feet, W × (centre of mass −
+/// feet) ÷ (hands' height over the feet), not as if they bore its whole
+/// weight; and a second foot, however poor its hold, never asks more of a
+/// hand than the climber has when one foot alone would not.
+#[test]
+fn the_hands_pull_only_what_tips_the_body_about_its_feet() {
+    let w = scene(STONE, 2, 6, 3);
+    let mut sim = Sim::new(w, Sky::NIGHT);
+    let mut bodies = Bodies::default();
+    bodies.add(Body::new(1, Build::PERSON, 70 * KG, [WALL as i64 * DM - 250_000, 3 * DM, FLOOR], 50_000_000_000));
+    sim.step();
+    bodies.step(&mut sim);
+    bodies.act(1, Act::ClimbTo { goal: [(WALL as i64 + 2) * DM + 50_000, 3 * DM, TOP as i64 * DM] }, &mut sim);
+    let b = bodies.list[0].clone();
+    let Mode::Climb(c) = &b.mode else { panic!("not climbing") };
+    let (wall, ledge) = (WALL as i64, WALL as i64 - 1);
+    // Incut jugs for the hands (depth 7, angle 0, an edge), so no load is
+    // needed on them to pull; the feet flat on the ledge.
+    let hold = |x: i64, y: i64, z: i64, face: u8, at: [i64; 3], desc: u8| Some(climb::Hold { cell: common::cell_of_dm([x, y, z]), face, at, desc });
+    let (z, up) = (10 * DM + DM, 900_000);
+    let hand = |y: i64| hold(wall, y, 19, 1, [wall * DM, y * DM + DM / 2, z + up], 7 | 1 << 5);
+    let foot = |y: i64| hold(ledge, y, 10, 4, [ledge * DM + 25_000, y * DM + DM / 2, z], 7 | 1 << 3 | 1 << 5);
+    let com_out = 150_000;
+    let pos = [wall * DM - com_out, 3 * DM, z];
+    let s = climb::split(&b, c, &sim.world, &[hand(4), hand(1), foot(3), foot(2)], pos, false, false);
+    assert!(s.ok);
+    let want = b.weight_un() as i128 * (com_out - 75_000) as i128 / up as i128 / 2;
+    assert_eq!(s.vert[0] + s.vert[1], 0, "the ledge bears the weight");
+    for h in s.hand { assert!((h as i128 - want).abs() <= 2, "a hand pulls {h} µN, not {want}") }
+
+    // Weak hands (12 mm edges) over one good foot: it holds. A second foot
+    // up on a smooth face, higher, changes nothing for the worse.
+    let edge = |y: i64| hold(wall, y, 19, 1, [wall * DM, y * DM + DM / 2, z + up], 2 | 1 << 3 | 1 << 5);
+    let smear = hold(wall, 3, 17, 1, [wall * DM, 3 * DM + DM / 2, z + 700_000], 1 << 3);
+    let one = climb::split(&b, c, &sim.world, &[edge(4), edge(1), None, foot(2)], pos, false, false);
+    let two = climb::split(&b, c, &sim.world, &[edge(4), edge(1), smear, foot(2)], pos, false, false);
+    assert!(one.ok, "{one:?}");
+    assert!(two.ok, "{two:?}");
+}
+
+/// A climber in a dead end looks around for longer than a tick, some of the
+/// holds at a time (`climb::WORK_PER_TICK`): it hangs still meanwhile, and
+/// the world and the body saved at any stage of the search go on just as the
+/// first ones do, to the bit, through the whole tick.
+#[test]
+fn a_long_look_for_a_way_up_takes_a_few_ticks_and_survives_a_save() {
+    let mut sim = Sim::new(iron_capped(), Sky::NIGHT);
+    let mut bodies = Bodies::default();
+    bodies.add(Body::new(1, Build::PERSON, 70 * KG, [WALL as i64 * DM - 250_000, 3 * DM, FLOOR], 50_000_000_000));
+    sim.step();
+    bodies.step(&mut sim);
+    assert_eq!(bodies.act(1, Act::ClimbTo { goal: [(WALL as i64 + 2) * DM + 50_000, 3 * DM, TOP as i64 * DM] }, &mut sim), None);
+    // Saved at the first of each: looking for a way out, and judging what
+    // could follow one, some judged already.
+    let point = |s: &climb::Search| match (s.stage, s.judged) { (3, 1..) => 3, (3, 0) => 2, (2, _) => 1, _ => 0 };
+    let mut copies: Vec<(usize, u64, Sim, Bodies)> = Vec::new();
+    let mut seen = [false; 4];
+    let (mut long, mut longest, mut still) = (0, 0, None);
+    for tick in 1..700 {
+        sim.step();
+        let out = bodies.step(&mut sim);
+        check(&sim, &bodies, tick);
+        for (p, at, s, b) in copies.iter_mut() {
+            s.step();
+            assert_eq!(b.step(s), out, "outcomes at tick {tick}, saved at {at} (point {p})");
+            assert_eq!(s.hash(), sim.hash(), "world at tick {tick}, saved at {at} (point {p})");
+            assert_eq!(save::encode(b), save::encode(&bodies), "body at tick {tick}, saved at {at} (point {p})");
+        }
+        copies.retain(|c| tick < c.1 + 60);
+        let b = &bodies.list[0];
+        let Mode::Climb(c) = &b.mode else { break };
+        if let climb::Phase::Search(s) = &c.phase {
+            if long > 0 { assert_eq!(still, Some(b.pos), "still while it looks") }
+            (long, still) = (long + 1, Some(b.pos));
+            longest = longest.max(long);
+            let p = point(s);
+            if !seen[p] {
+                seen[p] = true;
+                let world = fv_core::checkpoint::import(&fv_core::checkpoint::export(&sim));
+                let back = save::decode(&save::encode(&bodies)).expect("a save reads back");
+                assert_eq!(back.list, bodies.list);
+                copies.push((p, tick, world, back));
+            }
+        } else { long = 0 }
+    }
+    eprintln!("the longest look {longest} ticks; saved at points {seen:?}");
+    assert!(seen[1] && seen[3], "saved while looking for ways out, and with some judged: {seen:?}");
+    // Two seconds at most at 10 cm (5 cm cells have four times the holds).
+    assert!(longest < if cells(1) > 1 { 160 } else { 40 }, "{longest} ticks");
+}
+
+/// Walls unlike the ones the planner's numbers were set on (`scene`): `kind`
+/// 0 an overhang (each 0.5 m of height leans 10 cm further out, 11°, over a
+/// lip 10 cm deep), 1 rubble (every 10 cm block of the face stands out 0, 10
+/// or 20 cm), 2 single knobs (sheer, one 10 cm block for each 0.4 × 0.4 m, in a
+/// random place), 3 a slab (10 cm back for each 0.2 m up, 63°, with no ledge
+/// but the steps). Dry stone, 3 m.
+fn other_wall(kind: usize, seed: u64) -> World {
+    let (nx, ny, nz) = (24, 6, 53);
+    let mut w = common::world(nx, ny, nz, seed, celsius(15));
+    let subs = w.subs.clone();
+    let stone = Cell::solid_of(STONE, 1000, 2, celsius(15), &subs);
+    for z in 0..4 { for y in 0..ny { for x in 0..nx { common::set(&mut w, x, y, z, stone) } } }
+    let pick = |a: usize, b: usize, n: u64| (fv_core::rng::hash(seed, a as u64, b as u64, 0x77616c6c) % n) as usize;
+    for z in 4..TOP { for y in 0..ny {
+        let up = z - 4;
+        let face = match kind {
+            // (The overhang leans out from 0.6 m further in, so there is room to stand under it.)
+            0 => 12 - up / 5,
+            1 => WALL + 2 - pick(z, y, 3),
+            2 => WALL + 1 - ((up % 4, y % 3) == (pick(up / 4, y / 3, 4), pick(up / 4 + 100, y / 3, 3))) as usize,
+            _ => WALL + up / 2,
+        };
+        for x in face..nx { common::set(&mut w, x, y, z, stone) }
+    } }
+    bond_all(&mut w, natural_bonds);
+    w
+}
+
+/// Climbing walls it was never tuned on (`other_wall`), eight of each. How
+/// many it climbs is a finding, printed, not a promise; what holds on every
+/// one is that the books are exact and it comes to an end or keeps to the wall.
+#[test]
+fn it_tries_walls_of_other_kinds() {
+    let seeds: Vec<u64> = match std::env::var("SEEDS") { Ok(s) => s.split(',').map(|v| v.parse().unwrap()).collect(), _ => vec![1] };
+    for kind in 0..4 {
+        for &seed in &seeds {
+            let foot = if kind == 0 { 12 } else { WALL } as i64;
+            let mut sim = Sim::new(other_wall(kind, seed), Sky::NIGHT);
+            let mut bodies = Bodies::default();
+            bodies.add(Body::new(1, Build::PERSON, 70 * KG, [foot * DM - 350_000, 3 * DM, FLOOR], 50_000_000_000));
+            sim.step();
+            bodies.step(&mut sim);
+            let goal = [[9, 9, 9, 21][kind] * DM + 50_000, 3 * DM, TOP as i64 * DM];
+            let first = bodies.act(1, Act::ClimbTo { goal }, &mut sim);
+            let (mut best, mut worst, mut end, mut falls, mut slips) = (0, 0.0f64, format!("{first:?}"), Vec::new(), 0);
+            for tick in 1..1600 {
+                sim.step();
+                let t = std::time::Instant::now();
+                let out = bodies.step(&mut sim);
+                worst = worst.max(t.elapsed().as_secs_f64() * 1e3);
+                check(&sim, &bodies, tick);
+                best = best.max(bodies.list[0].pos[2] - FLOOR);
+                for (_, o) in out { match o {
+                    Outcome::Fell { drop, harm, .. } => falls.push((drop / 10_000, harm)),
+                    Outcome::Slipped { caught: true } => slips += 1,
+                    Outcome::Slipped { .. } => {}
+                    o => if !end.contains(&format!("{o:?}")) { end = format!("{end} {o:?}@{tick}") }
+                } }
+                if !matches!(bodies.list[0].mode, Mode::Climb(_)) { break }
+            }
+            println!("W {} {seed}: {end}; best {} cm; falls (cm, harm) {falls:?}; caught slips {slips}; worst tick {worst:.0} ms", ["overhang", "rubble", "knobs", "slab"][kind], best / 10_000);
+        }
+    }
 }

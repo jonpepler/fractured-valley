@@ -94,6 +94,11 @@
 //! weight goes onto it: a slip (`Slipped { caught: true }` if the other
 //! three hold).
 //!
+//! A climber in a dead end weighs every hold in reach, and the move after
+//! each: too much for one tick, so it hangs still and looks for a few
+//! ([`Phase::Search`], [`WORK_PER_TICK`]), and that time comes off the
+//! look of the move it settles on.
+//!
 //! ## How long a move takes
 //!
 //! Kozma & Pontzer (2021, J Exp Biol 224 jeb234567) timed twelve
@@ -187,7 +192,7 @@ use crate::body::*;
 use crate::ground;
 use crate::units::*;
 use fv_core::rng::hash;
-use fv_core::statics::held;
+use fv_core::statics::held_counted;
 use fv_core::substance::*;
 use fv_core::support::Contact;
 use fv_core::world::World;
@@ -214,6 +219,9 @@ pub const FITTS_A: i64 = 4;
 pub const FITTS_B_Q8: i64 = 768;
 /// Ticks to mantle onto the top (2 s; ESTIMATE).
 pub const MANTLE_TICKS: u32 = 40;
+/// Ways out of a dead end a climber reads one move past ([`search`]). Set by
+/// trial on tests/climb.rs's walls, not measured in people.
+pub const LOOKAHEAD: usize = 64;
 /// Holds tried per limb.
 pub const K: usize = 6;
 /// Testing a hold before weighting it ([`test_ticks`]): at least this many
@@ -299,6 +307,50 @@ pub enum Phase {
     Move { limb: usize, from: Option<Hold>, to: Hold, t: u32, dur: [u32; 3], start: [i64; 3], mid: [i64; 2], z1: i64 },
     /// Pulling up and over onto the top, from `start` to `end` (soles).
     Mantle { t: u32, start: [i64; 3], end: [i64; 3] },
+    /// Holding still, looking for the next move: a search too long for one
+    /// tick goes on where it left off ([`WORK_PER_TICK`]).
+    Search(Search),
+}
+
+/// A look for the next move, partway ([`Phase::Search`]).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Search {
+    /// Ticks spent looking already (they come off the move's own look).
+    pub t: u32,
+    /// 0, 1: for a move up by [`GAINS`]; 2: for any way out of a dead end;
+    /// 3: for the way out that a move up can follow.
+    pub stage: u8,
+    /// The limbs in the order they are tried.
+    pub order: [u8; 4],
+    /// Where the stage has got to.
+    pub at: At,
+    /// The ways out found so far; in stage 3 easiest first.
+    pub ways: Vec<Way>,
+    /// Ways out looked past already (stage 3).
+    pub judged: u32,
+}
+
+/// Where a search has got to among the limbs and their holds.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct At {
+    /// The limb: its place in the order, 0 to 4 (all done).
+    pub limb: u8,
+    /// Its holds still to be weighed, best last; none if they haven't been
+    /// looked for yet. Kept, not looked up again: the order they came in
+    /// changes as the hands tire.
+    pub holds: Option<Vec<Hold>>,
+}
+
+/// A way out of a dead end: `limb` to hold `to`, the body to `mid`, `z1`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Way {
+    /// What the stance it makes asks of the harder-worked hand, Q30.
+    pub strain: i64,
+    pub limb: usize,
+    pub to: Hold,
+    pub dur: [u32; 3],
+    pub mid: [i64; 2],
+    pub z1: i64,
 }
 
 /// A climb in progress.
@@ -363,7 +415,20 @@ pub fn same_place(a: ([i64; 3], u8), b: ([i64; 3], u8)) -> bool {
 
 /// Moves that don't gain height, to get out of a dead end, before the
 /// climber gives up (Refused on the ground, Blocked on the wall).
+/// Set by trial on tests/climb.rs's walls: how long people try isn't measured.
 pub const MAX_REPOSITION: usize = 12;
+/// How much a climber's search does in a tick before it stops till the
+/// next, the climber holding still meanwhile. Everything it does counts, in
+/// numbers worked out by the exact friction check
+/// (`fv_core::statics::held_counted`), about 0.16 µs each: 10 ms. Most plans
+/// fit in one tick. Chosen for the worst tick (about 20 ms with the tick's
+/// own check), not from how fast people look.
+pub const WORK_PER_TICK: i64 = 60_000;
+/// What one load split without the friction check counts for (0.3 µs).
+const SPLIT_WORK: i64 = 2;
+/// Looking a limb's reach over: one for this many cells of it (15 µs for
+/// the 5 000 to 12 000 of a 10 cm world), and two for each hold found.
+const SCAN_CELLS: i64 = 100;
 /// A stuck climber re-plans (and says `Blocked` again) every this many ticks.
 pub const BLOCKED_EVERY: u32 = 20;
 
@@ -698,6 +763,8 @@ pub struct Split {
     pub fail: Option<usize>,
     /// Whether the failure is a hold crumbling.
     pub crumbled: bool,
+    /// Whether it is a hand asked for more than it has now.
+    pub tired: bool,
     /// Downward load per limb, µN (sums to the weight).
     pub vert: [i64; 4],
     /// Each hand's load, µN.
@@ -706,9 +773,15 @@ pub struct Split {
     pub tl: [i64; 2],
     /// The hands' share of the weight, ‰.
     pub share: i64,
+    /// What the exact friction check cost (`fv_core::statics::held_counted`).
+    pub work: u32,
 }
 
 const ONE: i64 = 1 << 30;
+/// Rounds to settle the hands' pull against their load ([`split`]).
+/// (Settles to under 1 % on incut hands. On flat hands it may still be
+/// moving: the pull is then what the last round gives, never unbounded.)
+const PULL_ROUNDS: u32 = 8;
 
 /// A hand's full capacity (no fatigue), µN.
 fn hand_cap(weight: i64, h: &Hold) -> i64 { (weight as i128 * H_MAX_PERMILLE as i128 / 1000 * hand_quality(h) as i128 / 65_536) as i64 }
@@ -718,7 +791,34 @@ fn hand_cap(weight: i64, h: &Hold) -> i64 { (weight as i128 * H_MAX_PERMILLE as 
 /// friction); otherwise a plan (the friction the climber believes, [`mu_seen`]).
 /// `lp`: run the exact friction check (a plan skips it where a subset of
 /// the contacts already passed: more contacts never hold less).
+///
+/// Two feet share their load evenly; if that asks more of a hand than it
+/// has, the climber keeps its weight on one of them (the left first) when
+/// that asks less: a foot put on a poor hold never makes a stance worse.
 pub fn split(b: &Body, c: &Climbing, w: &World, limbs: &[Option<Hold>; 4], pos: [i64; 3], exec: bool, lp: bool) -> Split {
+    let even = split_on(b, c, w, limbs, pos, exec, lp);
+    let hand_gives = !even.ok && !even.crumbled && matches!(even.fail, Some(LH | RH)) && even.tired;
+    if !hand_gives || limbs[LF].is_none() || limbs[RF].is_none() { return even }
+    for off in [RF, LF] {
+        let mut on_one = *limbs;
+        on_one[off] = None;
+        let mut s = split_on(b, c, w, &on_one, pos, exec, false);
+        if !s.ok { continue }
+        // All four still press on the rock, for the friction check.
+        let mu_of = |h: &Hold, foot: bool| if exec { mu_q6(w, h, foot) } else { mu_planned(w, b.id, c, h, foot) };
+        let (holds, work) = if lp { held_counted(&contacts(&Frame::new(c.into), limbs, &mu_of), add(pos, [0, 0, com_h(b)]), b.weight_un() as i128, &[]) } else { (true, 0) };
+        s.work = work;
+        if !holds {
+            s.ok = false;
+            s.fail = (0..4).filter(|&l| limbs[l].is_some()).min_by_key(|&l| (mu_of(&limbs[l].unwrap(), l >= 2), l));
+        }
+        return s;
+    }
+    even
+}
+
+/// [`split`] with the feet sharing their load evenly.
+fn split_on(b: &Body, c: &Climbing, w: &World, limbs: &[Option<Hold>; 4], pos: [i64; 3], exec: bool, lp: bool) -> Split {
     let fr = Frame::new(c.into);
     let wt = b.weight_un();
     let wt_i = wt as i128;
@@ -730,43 +830,54 @@ pub fn split(b: &Body, c: &Climbing, w: &World, limbs: &[Option<Hold>; 4], pos: 
     if hands.is_empty() && feet.is_empty() { return out }
     let com = add(pos, [0, 0, com_h(b)]);
     let at = |l: usize| limbs[l].unwrap().at;
-    // The hands' outward pull, from moments about the feet.
-    let mut pull: i128 = 0;
-    if !hands.is_empty() && !feet.is_empty() {
+    // The hands' outward pull, from moments about the feet: the weight tips
+    // the body out by how far its centre is out from the feet; what the
+    // hands carry down (`v`) is carried further in than the feet, and adds
+    // that arm: P·dz = W·(com − feet) + v·(feet − hands).
+    let lever = (!hands.is_empty() && !feet.is_empty()).then(|| {
         let n_h = hands.len() as i64;
         let n_f = feet.len() as i64;
         let ho = hands.iter().map(|&l| fr.o(at(l))).sum::<i64>().div_euclid(n_h);
+        let fo = feet.iter().map(|&l| fr.o(at(l))).sum::<i64>().div_euclid(n_f);
         let hz = hands.iter().map(|&l| at(l)[2]).sum::<i64>().div_euclid(n_h);
         let fz = feet.iter().map(|&l| at(l)[2]).sum::<i64>().div_euclid(n_f);
-        let d = (fr.o(com) - ho).max(0) as i128;
-        let dz = (hz - fz).max(200_000) as i128;
-        pull = wt_i * d / dz;
-    }
-    // What the feet can carry down.
-    let mut cap_f: Vec<i128> = Vec::new();
-    for &l in &feet {
+        ((fr.o(com) - fo) as i128, (fo - ho) as i128, (hz - fz).max(200_000) as i128)
+    });
+    let pull_at = |v: i128| lever.map_or(0, |(tip, arm, dz)| ((wt_i * tip + v * arm) / dz).max(0));
+    // What the feet can carry down, given the pull that presses them on.
+    let caps = |pull: i128| -> Vec<i128> { feet.iter().map(|&l| {
         let h = limbs[l].unwrap();
-        let cap = if h.face == 4 { wt_i } else if h.smooth() || h.depth() < 2 {
+        if h.face == 4 { wt_i } else if h.smooth() || h.depth() < 2 {
             mu_of(&h, true) as i128 * pull / (64 * feet.len() as i128)
         } else {
             wt_i * (2 * D_UNTRAINED[h.depth() as usize]).min(256) as i128 * angle_factor(h.angle(), h.depth()) as i128 / 65_536
-        };
-        cap_f.push(cap);
+        }
+    }).collect() };
+    // A hand that isn't incut makes its pull by friction: it needs that
+    // much load down on it.
+    let flat: Vec<usize> = hands.iter().copied().filter(|&l| { let h = limbs[l].unwrap(); h.face == 4 || h.angle() != 0 || h.smooth() }).collect();
+    let flat_mu = flat.iter().map(|&l| mu_of(&limbs[l].unwrap(), false)).min().unwrap_or(1).max(1) as i128;
+    // The hands' load down for a pull: what the feet can't take, or the
+    // flat hands' need if that is more.
+    let down = |pull: i128, sum_f: i128| -> i128 {
+        let v = if hands.is_empty() { 0 } else if feet.is_empty() { wt_i } else { wt_i - sum_f.min(wt_i) };
+        if flat.is_empty() || pull <= 0 { return v }
+        v.max((pull * 64 * flat.len() as i128 / (flat_mu * hands.len() as i128)).min(wt_i))
+    };
+    // The two depend on each other: a few rounds, from nothing on the hands.
+    let mut v_h = 0;
+    let mut pull = pull_at(0);
+    for _ in 0..PULL_ROUNDS {
+        v_h = down(pull, caps(pull).iter().sum());
+        pull = pull_at(v_h);
     }
+    let cap_f = caps(pull);
     let sum_f: i128 = cap_f.iter().sum();
+    v_h = v_h.max(down(pull, sum_f));
     if hands.is_empty() && sum_f < wt_i {
         // The feet can't take it all and there are no hands.
         out.fail = (0..feet.len()).min_by_key(|&k| (cap_f[k], feet[k])).map(|k| feet[k]);
         return out;
-    }
-    let mut v_h = if hands.is_empty() { 0 } else if feet.is_empty() { wt_i } else { wt_i - sum_f.min(wt_i) };
-    // A hand that isn't incut makes its pull by friction: it needs that
-    // much load down on it.
-    let flat: Vec<usize> = hands.iter().copied().filter(|&l| { let h = limbs[l].unwrap(); h.face == 4 || h.angle() != 0 || h.smooth() }).collect();
-    if !flat.is_empty() && pull > 0 {
-        let mu = flat.iter().map(|&l| mu_of(&limbs[l].unwrap(), false)).min().unwrap().max(1) as i128;
-        let need = pull * 64 * flat.len() as i128 / (mu * hands.len() as i128);
-        v_h = v_h.max(need.min(wt_i));
     }
     let v_f = wt_i - v_h;
     // Downward loads, split evenly (the first limb takes the remainder).
@@ -801,9 +912,11 @@ pub fn split(b: &Body, c: &Climbing, w: &World, limbs: &[Option<Hold>; 4], pos: 
             if worst.map_or(true, |(s, _)| strain > s) { worst = Some((strain, l)) }
         }
     }
-    if let Some((_, l)) = worst { out.fail = Some(l); return out }
+    if let Some((_, l)) = worst { out.fail = Some(l); out.tired = true; return out }
     // The exact friction check.
-    if lp && !held(&contacts(&fr, limbs, &mu_of), com, wt_i, &[]) {
+    let (holds, work) = if lp { held_counted(&contacts(&fr, limbs, &mu_of), com, wt_i, &[]) } else { (true, 0) };
+    out.work = work;
+    if !holds {
         out.fail = (0..4).filter(|&l| limbs[l].is_some()).min_by_key(|&l| (mu_of(&limbs[l].unwrap(), l >= 2), l));
         return out;
     }
@@ -841,7 +954,9 @@ pub fn start(b: &mut Body, w: &World, goal: [i64; 3]) -> Option<Outcome> {
 
 // ── Planning ──────────────────────────────────────────────────────────────
 
-/// The best holds for `limb` in its reach from `pos`, best first (at most K).
+/// The best holds for `limb` in its reach from `pos` that gain at least
+/// `min_gain` µm, best first: at most K, or all of them when the gain may be
+/// negative (a way out of a dead end).
 fn candidates(b: &Body, c: &Climbing, w: &World, fr: &Frame, limb: usize, pos: [i64; 3], min_gain: i64) -> Vec<Hold> {
     let foot = limb >= 2;
     let r0 = root(b, fr, limb, pos);
@@ -895,56 +1010,170 @@ fn candidates(b: &Body, c: &Climbing, w: &World, fr: &Frame, limb: usize, pos: [
         }
     }
     found.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cell.cmp(&b.1.cell)).then(a.1.face.cmp(&b.1.face)));
-    found.truncate(K);
+    // Going up, the best few; out of a dead end, every one: the hold that
+    // gets it out may score badly (a ledge lower down, beside the other foot).
+    if min_gain >= 0 { found.truncate(K) }
     found.into_iter().map(|(_, h)| h).collect()
 }
 
-/// The next move, if any limb has one.
-fn plan(b: &Body, c: &Climbing, w: &World) -> Option<Phase> {
+/// Where a search has got to at the end of a tick.
+enum Found { Move(Phase), Nothing, More(Search) }
+
+/// Look for the next move, going on from `s` for as much work as
+/// a tick allows ([`WORK_PER_TICK`]).
+///
+/// The next move is one up by 20 cm or more, else by 10 cm. Else (a dead
+/// end) any other hold not let go of already, a few times before giving up.
+/// Every hold in reach is weighed, by what the stance it makes asks of the
+/// hands (moments about the feet, [`split`]); of the [`LOOKAHEAD`] easiest,
+/// the first that a move up can follow is taken (the climber reads one move
+/// past it), else the easiest.
+/// (R2 Q8: a greedy search one move deep dead-ends; this is its escape.)
+fn search(b: &Body, c: &Climbing, w: &World, mut s: Search) -> Found {
+    let mut left = WORK_PER_TICK;
+    if s.t == 0 {
+        // Empty limbs first, then the lowest relative to where each belongs.
+        let mut order: Vec<(i64, usize)> = (0..4).map(|l| match c.limbs[l] {
+            None => (i64::MIN, l),
+            Some(h) => (h.at[2] - b.pos[2] - if l < 2 { shoulder_h(b) } else { 0 }, l),
+        }).collect();
+        order.sort();
+        s.order = std::array::from_fn(|i| order[i].1 as u8);
+    }
+    s.t += 1;
+    let phase = |s: &Search, y: Way| {
+        // The time spent looking is part of the move's look.
+        let look = (y.dur[0] + 1).saturating_sub(s.t).max(1);
+        Phase::Move { limb: y.limb, from: c.limbs[y.limb], to: y.to, t: 0, dur: [look, y.dur[1], y.dur[2]], start: b.pos, mid: y.mid, z1: y.z1 }
+    };
+    let mut found = Vec::new();
+    while s.stage < 2 {
+        let gain = GAINS[s.stage as usize];
+        let limbs = s.order.map(|l| (l as usize, gain));
+        let done = moves(b, c, w, &limbs, &mut s.at, &mut left, true, &mut found);
+        if let Some(y) = found.pop() { return Found::Move(phase(&s, y)) }
+        if !done { return Found::More(s) }
+        (s.stage, s.at) = (s.stage + 1, At::default());
+        if s.stage < 2 { continue }
+        if c.tabu.len() >= MAX_REPOSITION { return Found::Nothing }
+        // Out of a dead end with tiring hands, move a hand first (to a better
+        // hold, see `candidates`): shuffling feet while the hands pump helps
+        // nothing.
+        if c.grip[0].mf.max(c.grip[1].mf) > ONE / 32 { s.order.sort_by_key(|&l| l >= 2) }
+    }
+    if s.stage == 2 {
+        // Every way out, the stances that ask least of the hands first.
+        let limbs = s.order.map(|l| (l as usize, ANY_GAIN));
+        if !moves(b, c, w, &limbs, &mut s.at, &mut left, false, &mut s.ways) { return Found::More(s) }
+        s.ways.sort_by_key(|y| y.strain);
+        (s.stage, s.at) = (3, At::default());
+    }
+    while (s.judged as usize) < s.ways.len().min(LOOKAHEAD) {
+        let y = &s.ways[s.judged as usize];
+        let from = c.limbs[y.limb];
+        let (mut after, mut on) = (b.clone(), c.clone());
+        after.pos = [y.mid[0], y.mid[1], y.z1];
+        on.limbs[y.limb] = Some(y.to);
+        if let Some(f) = from { on.tabu.push((f.cell, f.face)) }
+        // Another limb up; or this one, past where it is now (not only back).
+        let back = from.map_or(0, |f| (f.at[2] - y.to.at[2]).max(0)) + TABU_GAIN;
+        let mut limbs = [(y.limb, back); 4];
+        for (k, l) in (0..4).filter(|&l| l != y.limb).enumerate() { limbs[k] = (l, TABU_GAIN) }
+        let done = moves(&after, &on, w, &limbs, &mut s.at, &mut left, true, &mut found);
+        if !found.is_empty() {
+            // (It was found some ticks ago: the hands have tired since.)
+            if lasts(b, c, w, y.limb, &y.to, y.mid, y.z1, y.dur).is_some() { let y = y.clone(); return Found::Move(phase(&s, y)) }
+            found.clear();
+            (s.judged, s.at) = (s.judged + 1, At::default());
+            continue;
+        }
+        if !done { return Found::More(s) }
+        (s.judged, s.at) = (s.judged + 1, At::default());
+    }
+    // Nothing leads up: the easiest that the hands, as they are now, can do.
+    match s.ways.iter().position(|y| lasts(b, c, w, y.limb, &y.to, y.mid, y.z1, y.dur).is_some()) {
+        Some(k) => { let y = s.ways.swap_remove(k); Found::Move(phase(&s, y)) }
+        None => Found::Nothing,
+    }
+}
+
+/// Whether the hands, as tired as they are now, last through a move of
+/// `limb` to `to` (they tire while it is off) and hold the stance it ends
+/// in: if so, what that stance asks of the harder-worked hand, Q30.
+fn lasts(b: &Body, c: &Climbing, w: &World, limb: usize, to: &Hold, mid: [i64; 2], z1: i64, dur: [u32; 3]) -> Option<i64> {
+    let at = [mid[0], mid[1], z1];
+    let (mut s3, mut s4) = (c.limbs, c.limbs);
+    s3[limb] = None;
+    s4[limb] = Some(*to);
+    let four = split(b, c, w, &s4, at, false, false);
+    if !four.ok { return None }
+    let three = split(b, c, w, &s3, at, false, false);
+    let mut after = c.clone();
+    for k in 0..2 { for _ in 0..dur.iter().sum::<u32>() { grip_step(&mut after.grip[k], three.tl[k], three.tl[k] == 0) } }
+    (split(b, &after, w, &s3, at, false, false).ok && split(b, &after, w, &s4, at, false, false).ok).then_some(four.tl[0].max(four.tl[1]))
+}
+
+/// Moves that the climber believes will hold, limb by limb (each with the
+/// least it must gain, µm), best hold first, added to `out`; only the first
+/// if `one`. It goes on from `at` and stops when no work is `left` (all of
+/// it counts: looking over the reach, every hold, every split and friction
+/// check): then false, and `at` is where to go on. It always gets at least
+/// one hold further, so a tick's work is at most [`WORK_PER_TICK`] and one
+/// look and one hold more.
+fn moves(b: &Body, c: &Climbing, w: &World, limbs: &[(usize, i64); 4], at: &mut At, left: &mut i64, one: bool, out: &mut Vec<Way>) -> bool {
     let fr = Frame::new(c.into);
     let pos = b.pos;
-    // Empty limbs first, then the lowest relative to where each belongs.
-    let mut order: Vec<(i64, usize)> = (0..4).map(|l| match c.limbs[l] {
-        None => (i64::MIN, l),
-        Some(h) => (h.at[2] - pos[2] - if l < 2 { shoulder_h(b) } else { 0 }, l),
-    }).collect();
-    order.sort();
-    // Up by 20 cm or more, else 10 cm; else (a dead end) any other hold
-    // not let go of already, a few times before giving up (R2 Q8: greedy
-    // depth-1 search can dead-end; this is its cheap escape).
-    let mut gains = GAINS.to_vec();
-    if c.tabu.len() < MAX_REPOSITION { gains.push(ANY_GAIN) }
-    // Out of a dead end with tiring hands, move a hand first (to a better
-    // hold, see `candidates`): shuffling feet while the hands pump helps
-    // nothing.
-    let tired = c.grip[0].mf.max(c.grip[1].mf) > ONE / 32;
-    let mut hands_first = order.clone();
-    if tired { hands_first.sort_by_key(|&(z, l)| (l >= 2, z, l)) }
-    for min_gain in gains {
-        let order = if min_gain < 0 { &hands_first } else { &order };
-        for &(_, limb) in order {
-            let mut s3 = c.limbs;
-            s3[limb] = None;
-            let Some(p3) = body_pos(b, &fr, &s3) else { continue };
-            let mid = [p3[0], p3[1]];
-            let at_z0 = [mid[0], mid[1], pos[2]];
-            if !(0..4).all(|l| s3[l].map_or(true, |h| reaches(b, &fr, l, at_z0, h.at))) { continue }
-            if !split(b, c, w, &s3, at_z0, false, true).ok { continue }
-            for h in candidates(b, c, w, &fr, limb, at_z0, min_gain) {
-                let mut s4 = s3;
-                s4[limb] = Some(h);
-                let Some(p4) = body_pos(b, &fr, &s4) else { continue };
-                let z1 = p4[2];
-                let at_z1 = [mid[0], mid[1], z1];
-                if !(0..4).all(|l| s4[l].map_or(true, |h| reaches(b, &fr, l, at_z1, h.at))) { continue }
-                if z1 != pos[2] && !split(b, c, w, &s3, at_z1, false, true).ok { continue }
-                if !split(b, c, w, &s4, at_z1, false, false).ok { continue }
-                let dur = durations(b, c, w, &fr, limb, c.limbs[limb], &h, pos, mid, z1);
-                return Some(Phase::Move { limb, from: c.limbs[limb], to: h, t: 0, dur, start: pos, mid, z1 });
-            }
+    // (Something done this tick already, here or by a call before.)
+    let mut further = *left < WORK_PER_TICK;
+    while let Some(&(limb, min_gain)) = limbs.get(at.limb as usize) {
+        if *left <= 0 && further { return false }
+        let mut s3 = c.limbs;
+        s3[limb] = None;
+        // Off this limb: does the body stay on the other three?
+        let off = || {
+            let p3 = body_pos(b, &fr, &s3)?;
+            let at_z0 = [p3[0], p3[1], pos[2]];
+            (0..4).all(|l| s3[l].map_or(true, |h| reaches(b, &fr, l, at_z0, h.at))).then_some(at_z0)
+        };
+        let Some(at_z0) = off() else { *at = At { limb: at.limb + 1, holds: None }; continue };
+        let mid = [at_z0[0], at_z0[1]];
+        if at.holds.is_none() {
+            let three = split(b, c, w, &s3, at_z0, false, true);
+            *left -= SPLIT_WORK + three.work as i64;
+            if !three.ok { *at = At { limb: at.limb + 1, holds: None }; further = true; continue }
+            let mut holds = candidates(b, c, w, &fr, limb, at_z0, min_gain);
+            *left -= (2 * (reach(b, limb) / CELL + 1) + 1).pow(3) / SCAN_CELLS + 2 * holds.len() as i64;
+            holds.reverse();
+            at.holds = Some(holds);
         }
+        while let Some(h) = at.holds.as_mut().and_then(|v| v.pop()) {
+            if *left <= 0 && further { at.holds.as_mut().unwrap().push(h); return false }
+            further = true;
+            *left -= 1;
+            // (It may have gone since it was found.)
+            if !ground::solid(w, h.cell) { continue }
+            let mut s4 = s3;
+            s4[limb] = Some(h);
+            let Some(p4) = body_pos(b, &fr, &s4) else { continue };
+            let z1 = p4[2];
+            let at_z1 = [mid[0], mid[1], z1];
+            if !(0..4).all(|l| s4[l].map_or(true, |h| reaches(b, &fr, l, at_z1, h.at))) { continue }
+            // Four splits, and the hands' tiring a tick at a time.
+            let dur = durations(b, c, w, &fr, limb, c.limbs[limb], &h, pos, mid, z1);
+            *left -= 4 * SPLIT_WORK + dur.iter().sum::<u32>() as i64 / 16;
+            let Some(strain) = lasts(b, c, w, limb, &h, mid, z1, dur) else { continue };
+            // The exact friction check last: it costs the most by far.
+            if z1 != pos[2] {
+                let up = split(b, c, w, &s3, at_z1, false, true);
+                *left -= SPLIT_WORK + up.work as i64;
+                if !up.ok { continue }
+            }
+            out.push(Way { strain, limb, to: h, dur, mid, z1 });
+            if one { return true }
+        }
+        *at = At { limb: at.limb + 1, holds: None };
     }
-    None
+    true
 }
 
 /// ⌊log2(x)⌋ in Q8 (x ≥ 1), integer: the whole part from the bit length,
@@ -1200,26 +1429,39 @@ fn crumbled(e: &Split, limbs: &[Option<Hold>; 4]) -> Option<Hold> { if e.crumble
 fn step_inner(b: &mut Body, w: &World, flakes: &mut Vec<Hold>) -> Option<Outcome> {
     let Mode::Climb(mut c) = std::mem::replace(&mut b.mode, Mode::Stand) else { return None };
     let mut out = None;
-    if let Phase::Idle { wait } = c.phase {
-        if wait > 0 {
-            c.phase = Phase::Idle { wait: wait - 1 };
-        } else if let Some(m) = mantle(b, &c, w) {
-            c.phase = m;
-        } else if let Some(m) = plan(b, &c, w) {
-            if let Phase::Move { from: Some(f), to, .. } = &m {
-                if to.at[2] < f.at[2] + TABU_GAIN { c.tabu.push((f.cell, f.face)) }
+    let looking = match &mut c.phase {
+        Phase::Idle { wait: 0 } => Some(Search::default()),
+        Phase::Idle { wait } => { *wait -= 1; None }
+        Phase::Search(s) => Some(std::mem::take(s)),
+        _ => None,
+    };
+    if let Some(s) = looking {
+        // (A search leaves the climber as it was: a mantle is there at its
+        // start or not at all.)
+        let over = if s.t == 0 { mantle(b, &c, w) } else { None };
+        match over.map_or_else(|| search(b, &c, w, s), Found::Move) {
+            // (A way found some ticks ago may have gone since: look again.)
+            Found::Move(Phase::Move { to, .. }) if !ground::solid(w, to.cell) => c.phase = Phase::Idle { wait: 0 },
+            Found::Move(m) => {
+                if let Phase::Move { from: Some(f), to, .. } = &m {
+                    // (Once stuck, every hold let go of until it gains height.)
+                    if to.at[2] < f.at[2] + TABU_GAIN || !c.tabu.is_empty() { c.tabu.push((f.cell, f.face)) }
+                }
+                if matches!(m, Phase::Move { .. }) { c.stuck = false }
+                c.phase = m;
             }
-            c.phase = m;
-            c.stuck = false;
-        } else if b.pos[2] <= c.floor_z {
-            // Never left the ground: the wall can't be climbed from here.
-            b.mode = Mode::Stand;
-            crate::walk::stand_feet(b, w);
-            return Some(Outcome::Refused);
-        } else {
-            c.stuck = true;
-            out = Some(Outcome::Blocked);
-            c.phase = Phase::Idle { wait: BLOCKED_EVERY - 1 };
+            Found::More(s) => c.phase = Phase::Search(s),
+            Found::Nothing if b.pos[2] <= c.floor_z => {
+                // Never left the ground: the wall can't be climbed from here.
+                b.mode = Mode::Stand;
+                crate::walk::stand_feet(b, w);
+                return Some(Outcome::Refused);
+            }
+            Found::Nothing => {
+                c.stuck = true;
+                out = Some(Outcome::Blocked);
+                c.phase = Phase::Idle { wait: BLOCKED_EVERY - 1 };
+            }
         }
     }
     // Motion.
@@ -1271,7 +1513,7 @@ fn step_inner(b: &mut Body, w: &World, flakes: &mut Vec<Hold>) -> Option<Outcome
             move_to(b, &mut c, [lerp(start[0], end[0], k, n), lerp(start[1], end[1], k, n), lerp(start[2], end[2], k, n)]);
             if t + 1 == MANTLE_TICKS { done = true } else { c.phase = Phase::Mantle { t: t + 1, start, end } }
         }
-        Phase::Idle { .. } => {}
+        Phase::Idle { .. } | Phase::Search(_) => {}
     }
     if b.pos[2] > c.best_z { c.best_z = b.pos[2]; c.tabu.clear() }
     if done {
@@ -1289,10 +1531,12 @@ fn step_inner(b: &mut Body, w: &World, flakes: &mut Vec<Hold>) -> Option<Outcome
             lost = true;
         }
     }
-    if let Phase::Move { to, .. } = &c.phase { if !ground::solid(w, to.cell) { c.phase = Phase::Idle { wait: 0 }; lost = true } }
+    // The hold it was going to has gone: it never bore anything, so the
+    // climber stays on the others and looks again.
+    if let Phase::Move { to, .. } = &c.phase { if !ground::solid(w, to.cell) { c.phase = Phase::Idle { wait: 0 } } }
     if matches!(c.phase, Phase::Mantle { .. }) && c.limbs[LH].is_none() && c.limbs[RH].is_none() { c.phase = Phase::Idle { wait: 0 } }
     if lost {
-        if matches!(c.phase, Phase::Move { .. }) { c.phase = Phase::Idle { wait: 0 } }
+        if matches!(c.phase, Phase::Move { .. } | Phase::Search(_)) { c.phase = Phase::Idle { wait: 0 } }
         let caught = catch(b, &mut c, w);
         flakes.extend(crumbled(&caught, &c.limbs));
         if caught.ok {
@@ -1318,7 +1562,7 @@ fn step_inner(b: &mut Body, w: &World, flakes: &mut Vec<Hold>) -> Option<Outcome
         c.limbs[l] = None;
         if l >= 2 { b.feet[l - 2] = None }
         // A move under way is abandoned (its limb stays off).
-        if matches!(c.phase, Phase::Move { .. }) { c.phase = Phase::Idle { wait: 0 } }
+        if matches!(c.phase, Phase::Move { .. } | Phase::Search(_)) { c.phase = Phase::Idle { wait: 0 } }
         let caught = catch(b, &mut c, w);
         flakes.extend(crumbled(&caught, &c.limbs));
         if caught.ok {
