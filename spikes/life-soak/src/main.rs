@@ -11,12 +11,14 @@
 //! Checked after every tick (every 97th in the long spring runs): the mass and energy books exact, nothing
 //! negative, ids unique and in order, and one mind per animal. Checked at the
 //! end: the same run saved and loaded at each `reload` line hashes the same
-//! (world and minds) as the run that never stopped.
+//! (world and minds) as the run that never stopped. After each day: every
+//! kind of animal sleeps (see `Sleep`).
 mod villagers;
+use fv_wildlife::body::Intent;
 use fv_wildlife::brain::MindBrain;
 use fv_wildlife::save::{load_run, minds_hash, save_run};
 use fv_wildlife::sim::{Brain, Cause, Sim};
-use fv_wildlife::species::ALL;
+use fv_wildlife::species::{ALL, HARE_I, ROE_I, TIT_I};
 use fv_wildlife::units::DAY;
 use std::fmt::Write as _;
 use std::time::Instant;
@@ -73,6 +75,16 @@ fn generate(seed: u64) -> Sc {
         };
         acts.push(a);
         if r.range(0, 1) == 0 { acts.push(Act::Step(r.pick(&[1, 5, 60]))) }
+    }
+    // One in twenty: a crowd of grown animals in the same valley for 16 days
+    // from 1 January, enough of each kind for the sleep check ([`Sleep`]).
+    if seed % 20 == 9 {
+        acts.clear();
+        for (sp, n) in [(ROE_I, 14), (HARE_I, 20), (TIT_I, 16)] {
+            for k in 0..n { let (x, y) = (r.range(0, 1000) as u16, r.range(0, 1000) as u16); acts.push(Act::Place(sp, k % 2 == 0, ALL[sp as usize].mature_d + 100, x, y)) }
+        }
+        acts.push(Act::Step(16 * DAY));
+        return Sc { w: 40, h: 40, seed: r.range(1, 1 << 20), open_edge: false, foraging: r.range(0, 1) == 0, acts }
     }
     // One in twenty: 0.1 km² with grown founders of both sexes, hares most of
     // all, from 1 January to mid-April: long enough for hares to breed (from
@@ -136,6 +148,51 @@ fn check(s: &Sim, b: &MindBrain) -> Option<(&'static str, String)> {
     None
 }
 
+/// WO26's sleep check: a kind of animal fails when more than a tenth of its
+/// adults that were there for a whole day never slept in it. The run's first
+/// ten days don't count (minds are still learning the place), nor groups
+/// under ten (one animal would be enough to trip it).
+#[derive(Default)]
+struct Sleep { day_start: u32, start: Option<u32>, adults: std::collections::BTreeMap<u32, (u8, bool)>,
+    /// The first failing day of each kind, told at the run's end: one kind
+    /// failing neither hides another nor cuts the run's other checks short.
+    found: std::collections::BTreeMap<usize, String> }
+const SLEEP_SKIP_DAYS: u32 = 10;
+const SLEEP_GROUP: usize = 10;
+impl Sleep {
+    /// Called after every tick.
+    fn tick(&mut self, s: &Sim) {
+        let start = *self.start.get_or_insert(s.tick);
+        for a in &s.animals { if matches!(a.intent, Intent::Sleep) { if let Some(e) = self.adults.get_mut(&a.id) { e.1 = true } } }
+        if s.tick - self.day_start < DAY && !self.adults.is_empty() { return }
+        // A day is over: who was grown at its start, is still here, and slept?
+        let mut by = [(0usize, 0usize); ALL.len()];
+        for a in &s.animals { if let Some(&(sp, slept)) = self.adults.get(&a.id) { by[sp as usize].0 += 1; by[sp as usize].1 += !slept as usize } }
+        let day = (s.tick - start) / DAY;
+        if std::env::var_os("LIFE_STATS").is_some() { eprintln!("day {day}: adults, sleepless: {by:?}") }
+        self.day_start = s.tick;
+        self.adults = s.animals.iter().filter(|a| a.age_d(s.tick) >= a.species().mature_d).map(|a| (a.id, (a.sp, false))).collect();
+        if day <= SLEEP_SKIP_DAYS { return }
+        for (sp, (n, never)) in by.iter().enumerate() {
+            if *n >= SLEEP_GROUP && never * 10 > *n { self.found.entry(sp).or_insert_with(|| format!("day {day}: {never} of {n} grown {} never slept", ALL[sp].name)); }
+        }
+    }
+    fn fault(&self) -> Option<(&'static str, String)> { (!self.found.is_empty()).then(|| ("sleepless", self.found.values().cloned().collect::<Vec<_>>().join("; "))) }
+}
+
+/// Filed bugs the soak still hits (`known-failures.tsv`, the same rules as
+/// fv-soak's): reported each run, but only a failure not listed fails it.
+/// Columns: kind, text the detail contains, owner, bug number, date filed.
+fn known() -> Vec<[&'static str; 5]> {
+    include_str!("../known-failures.tsv").lines().filter(|l| !l.starts_with('#') && !l.trim().is_empty())
+        .map(|l| l.split('\t').collect::<Vec<_>>().try_into().unwrap_or_else(|_| panic!("known-failures.tsv: not five columns: {l}"))).collect()
+}
+
+/// The filed bugs that cover all of `f` (a sleep failure can name several kinds of animal).
+fn known_match(f: &Fail, list: &[[&'static str; 5]]) -> Option<Vec<[&'static str; 5]>> {
+    f.detail.split("; ").map(|part| list.iter().find(|k| k[0] == f.kind && part.contains(k[1])).copied()).collect()
+}
+
 /// [`check`] into `found`; true when something failed.
 fn let_check(s: &Sim, b: &MindBrain, found: &mut Option<(&'static str, String)>) -> bool { *found = check(s, b); found.is_some() }
 
@@ -148,6 +205,7 @@ fn play(sc: &Sc, reloads: bool) -> Result<(u64, u64, u32), Fail> {
         let mut b = MindBrain::new();
         let start = s.tick;
         let mut found = None;
+        let mut sleep = Sleep::default();
         for (i, a) in sc.acts.iter().enumerate() {
             at.set((i, s.tick - start));
             let fail = |s: &Sim, (k, d): (&str, String)| Fail { kind: k.into(), act: i, tick: s.tick - start, detail: d };
@@ -161,6 +219,7 @@ fn play(sc: &Sc, reloads: bool) -> Result<(u64, u64, u32), Fail> {
                     s.step(&mut b);
                     at.set((i, s.tick - start));
                     if (!sc.long() || s.tick % 97 == 0) && let_check(&s, &b, &mut found) { return Err(fail(&s, found.take().unwrap())) }
+                    sleep.tick(&s);
                 },
                 Act::Kill(k, c) => if !s.animals.is_empty() {
                     let id = s.animals[k as usize % s.animals.len()].id;
@@ -175,6 +234,7 @@ fn play(sc: &Sc, reloads: bool) -> Result<(u64, u64, u32), Fail> {
             }
             if let Some(f) = check(&s, &b) { return Err(fail(&s, f)) }
         }
+        if let Some((k, d)) = sleep.fault() { return Err(Fail { kind: k.into(), act: sc.acts.len() - 1, tick: s.tick - start, detail: d }) }
         if std::env::var_os("LIFE_STATS").is_some() { eprintln!("alive {} births {:?} deaths {:?} arrived {:?} left {:?} carcasses {} thinks {}", s.animals.len(), s.stats.births, s.stats.deaths, s.stats.arrived, s.stats.left, s.valley.carcasses.len(), b.thinks) }
         Ok((s.state_hash(), minds_hash(&b), s.tick - start))
     }));
@@ -236,12 +296,19 @@ fn main() {
             std::panic::set_hook(Box::new(|_| {}));
             use std::io::Write;
             let mut log = std::fs::OpenOptions::new().create(true).append(true).open(out.join("log.tsv")).unwrap();
-            let (mut n, mut bad, mut ticks) = (0, 0, 0u64);
+            let (mut n, mut bad, mut old, mut ticks) = (0, 0, 0, 0u64);
+            let known = known();
             let mut seen = std::collections::BTreeSet::new();
             while t0.elapsed().as_secs_f64() < mins * 60.0 {
                 let sc = generate(seed); let t = Instant::now(); let v = verdict(&sc); let secs = t.elapsed().as_secs_f64();
                 match v {
                     Ok(k) => { ticks += k as u64; writeln!(log, "{seed}\tok\t{k}\t{secs:.2}").unwrap() }
+                    Err(f) if known_match(&f, &known).is_some() => {
+                        let k = known_match(&f, &known).unwrap()[0];
+                        old += 1;
+                        writeln!(log, "{seed}\tKNOWN bug {} ({}, filed {})\t{}\t{secs:.2}\t{}", k[3], k[2], k[4], f.tick, f.detail).unwrap();
+                        println!("seed {seed}: KNOWN bug {} ({}, filed {}): {}", k[3], k[2], k[4], f.detail);
+                    }
                     Err(f) => {
                         bad += 1;
                         writeln!(log, "{seed}\tFAIL {}\t{}\t{secs:.2}\t{}", f.kind, f.tick, f.detail.replace(['\t', '\n'], " ")).unwrap();
@@ -255,7 +322,7 @@ fn main() {
                 }
                 n += 1; seed += 1; std::fs::write(&ck, seed.to_string()).unwrap();
             }
-            println!("life soak: {n} runs, {ticks} checked ticks in passing runs, {bad} failing, next seed {seed}");
+            println!("life soak: {n} runs, {ticks} checked ticks in passing runs, {bad} failing, {old} known, next seed {seed}");
             if bad > 0 { std::process::exit(1) }
         }
         Some("people") => villagers::soak(&a[2..]),
@@ -284,6 +351,42 @@ mod tests {
         let (mut s, b) = world(); let f = s.animals[0].fat + 1; s.animals[0].fat -= f; s.animals[1].fat += f; assert_eq!(kind(&s, &b), "impossible");
         let (s, mut b) = world(); b.minds.pop(); assert_eq!(kind(&s, &b), "minds");
         let (mut s, b) = world(); s.animals.swap(0, 1); assert_eq!(kind(&s, &b), "ids");
+    }
+
+    /// Grown hares that never sleep are caught from day 11, not before; a
+    /// tenth awake, or a group of nine, is let through.
+    #[test]
+    fn the_sleep_check_can_fail() {
+        let days = |n: usize, awake: usize, day: u32| {
+            let mut s = Sim::new(3, 20, 20);
+            for k in 0..n { s.place(HARE_I, k % 2 == 0, ALL[HARE_I as usize].mature_d + 50, 5_000, 5_000); }
+            let mut sl = Sleep::default();
+            let start = s.tick;
+            for d in 0..=day {
+                // The day's first tick, then one with everyone else asleep.
+                s.tick = start + d * DAY;
+                for a in &mut s.animals { a.intent = Intent::Rest }
+                sl.tick(&s);
+                for a in s.animals.iter_mut().skip(awake) { a.intent = Intent::Sleep }
+                s.tick += 1;
+                sl.tick(&s);
+            }
+            sl.fault().map(|f| f.0)
+        };
+        assert_eq!(days(20, 3, 11), Some("sleepless"));
+        assert_eq!(days(20, 3, 10), None);
+        assert_eq!(days(20, 2, 11), None);
+        assert_eq!(days(9, 9, 11), None);
+        // A known kind of animal doesn't cover for another.
+        let f = |d: &str| Fail { kind: "sleepless".into(), act: 0, tick: 0, detail: d.into() };
+        let list = [["sleepless", "grown roe deer never slept", "o", "1", "2026-12-23"]];
+        assert!(known_match(&f("day 11: 4 of 14 grown roe deer never slept"), &list).is_some());
+        assert!(known_match(&f("day 11: 4 of 14 grown roe deer never slept; day 12: 9 of 20 grown brown hare never slept"), &list).is_none());
+    }
+
+    #[test]
+    fn every_known_failure_has_an_owner_a_bug_and_a_date() {
+        for k in known() { assert!(k.iter().all(|c| !c.is_empty()) && k[3].parse::<u32>().is_ok() && k[4].len() == 10, "{k:?}") }
     }
 
     #[test]
