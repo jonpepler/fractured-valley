@@ -181,7 +181,7 @@ pub fn run(w: &World, s: Spec) {
         img[..px.len()].copy_from_slice(&px);
         for p in img[px.len()..].chunks_mut(4) { p.copy_from_slice(&[14, 14, 18, 255]) }
         let mut c = fv_render::layers::Canvas { w: width, h: height + band, px: img };
-        c.text(4 * k, height as i32 + 3 * k, &format!("{}  +{:.2} s", s.caption, f as f32 / 20.0), [235, 235, 235], k);
+        c.text(4 * k, height as i32 + 3 * k, &format!("{}  +{:.2} s{}", s.caption, f as f32 / 20.0, if r.stats.adapted { "  exposure adapted" } else { "" }), [235, 235, 235], k);
         for (i, part) in rule.iter().enumerate() { c.text(4 * k, height as i32 + 13 * k + 10 * k2 * i as i32, part, [150, 150, 150], k2) }
         video.stdin.as_mut().unwrap().write_all(&c.px).expect("ffmpeg");
         if f == 0 || f == frames / 2 || f + 1 == frames { crate::write_png(&format!("{}/{}-t{:04}.png", s.out, s.name, f), width, height + band, &c.px) }
