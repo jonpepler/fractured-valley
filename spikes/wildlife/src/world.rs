@@ -232,6 +232,8 @@ pub struct Carcass {
     pub id: u32, pub x: i32, pub y: i32, pub species: u8, pub died: u32, pub body: Mass,
     /// Soft tissue (fat and lean, mg) at death: what the blowfly larvae's rate is a share of.
     pub start: i64,
+    /// When it was born (tick) and whether it was female, so a dead kid or buck looks its age and sex.
+    pub born: u32, pub female: bool,
 }
 
 /// **A food cache** (a scatter hoard): meat a fox has buried at a spot, booked matter like a
@@ -687,10 +689,10 @@ impl Valley {
         id
     }
 
-    pub fn add_carcass(&mut self, x: i32, y: i32, species: u8, died: u32, body: Mass) -> u32 {
+    pub fn add_carcass(&mut self, x: i32, y: i32, species: u8, born: u32, female: bool, died: u32, body: Mass) -> u32 {
         let id = self.next_carcass; self.next_carcass += 1;
         let start = body.get(Sub::Fat) + body.get(Sub::Lean);
-        self.carcasses.push(Carcass { id, x, y, species, died, body, start });
+        self.carcasses.push(Carcass { id, x, y, species, died, body, start, born, female });
         id
     }
 }

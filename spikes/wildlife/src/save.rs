@@ -27,7 +27,7 @@
 //!   (both version 7) `i64`, dung `4 × i64`, litter
 //!   `4 × i64` (a `Mass` is its four substances in `Sub` order); carcass count `u32` and each
 //!   carcass: id `u32`, x, y `i32`, species `u8`, died `u32`, body `4 × i64`, soft tissue at death
-//!   `i64` (version 7); next carcass id
+//!   `i64` (version 7), born `u32` and female `bool` (version 9); next carcass id
 //!   `u32`; (version 7) cache count `u32` and each cache: id `u32`, x, y `i32`, owner `u32`, food
 //!   class `u8`, made `u32`, body `4 × i64`; next cache id `u32`; air `i64`; books: sun in, heat out `i64`, edge in, edge out `4 × i64` each, mass0,
 //!   energy0 `i64`; (version 4) searched count `u32` (0, or one per tile) and each: shares
@@ -61,7 +61,7 @@ use crate::units::{Mass, SUBS};
 use crate::world::{Books, Cache, Carcass, Habitat, Searched, Tile, Valley, HABITATS, NT};
 
 pub const MAGIC: &[u8; 8] = b"FVWILDK1";
-pub const VERSION: u32 = 8;
+pub const VERSION: u32 = 9;
 
 /// A section beyond the world's own: a four-byte tag and its payload.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -214,8 +214,9 @@ fn valley_part(w: &mut Vec<u8>, v: &Valley) {
     }
     put_u32(w, carcasses.len() as u32);
     for c in carcasses {
-        let Carcass { id, x, y, species, died, body, start } = c;
+        let Carcass { id, x, y, species, died, body, start, born, female } = c;
         put_u32(w, *id); put_i32(w, *x); put_i32(w, *y); put_u8(w, *species); put_u32(w, *died); put_mass(w, body); put_i64(w, *start);
+        put_u32(w, *born); put_u8(w, *female as u8);
     }
     put_u32(w, *next_carcass);
     put_u32(w, caches.len() as u32);
@@ -305,7 +306,7 @@ fn read_valley(r: &mut Reader) -> Result<Valley, String> {
         tiles.push(Tile { hab, z, veg, reserve, voles, insects, worms, worms_taken, vole_taken, rabbits, rabbit_taken, dung, litter });
     }
     let nc = r.u32()?;
-    if nc as usize > r.left() / 57 { return Err("carcasses run past the section".into()); }
+    if nc as usize > r.left() / 62 { return Err("carcasses run past the section".into()); }
     let mut carcasses = Vec::with_capacity(nc as usize);
     for _ in 0..nc {
         let (id, x, y) = (r.u32()?, r.i32()?, r.i32()?);
@@ -313,7 +314,9 @@ fn read_valley(r: &mut Reader) -> Result<Valley, String> {
         let died = r.u32()?;
         let body = r.mass()?;
         let start = r.i64()?;
-        carcasses.push(Carcass { id, x, y, species, died, body, start });
+        let born = r.u32()?;
+        let female = r.bool()?;
+        carcasses.push(Carcass { id, x, y, species, died, body, start, born, female });
     }
     let next_carcass = r.u32()?;
     let ncache = r.u32()?;

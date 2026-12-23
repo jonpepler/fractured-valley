@@ -852,7 +852,7 @@ impl Sim {
         } else {
             let t = self.tick;
             let body = m.take_all();
-            self.valley.add_carcass(a.x, a.y, a.sp, t, body);
+            self.valley.add_carcass(a.x, a.y, a.sp, a.born, a.female, t, body);
         }
         let by = match cause { Cause::Hunger => 0, Cause::Age => 1, Cause::Killed => 2, Cause::Left | Cause::Other => 3 };
         if cause != Cause::Left { self.diag.life.push(LifeEvent { day: self.day(), id, sp: a.sp, age_d: a.age_d(self.tick), cause: Some(cause) }); }

@@ -325,7 +325,8 @@ pub fn carcass_figure(sim: &Sim, c: &Carcass) -> Figure {
         colours: colours(c.species, sim.doy()),
         facing: [r.cos(), r.sin()],
         dead,
-        // A carcass doesn't record its sex or age, so a dead buck is drawn without antlers.
+        // (A carcass records its sex and birth (`Carcass::born`, `female`); its antlers and young
+        // coat are not drawn yet.)
         shape: shape(c.species),
         marks: marks(c.species, sim.doy()),
         held: [None, None],
