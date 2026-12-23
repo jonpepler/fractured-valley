@@ -240,9 +240,14 @@ self.onmessage = async ({ data }: MessageEvent<ToWorker>) => {
             for (const [k, v] of due) {
               const f = rec[k] as (n: number) => unknown
               if (k !== 'advance_rot') { f.call(sim, v); continue }
-              for (let d = 0; d < data.days; d += 7) {
+              // Past ~50 000 tracked cells (after a big fire) each call's own
+              // cost dominates: 30 days a call then (WO22).
+              const cells = () => typeof rec.rot_cells === 'function' ? (rec.rot_cells as () => number).call(sim) : 0
+              for (let d = 0; d < data.days;) {
                 post({ type: 'skip-progress', days: d, of: data.days })
-                if (!f.call(sim, Math.min(7, data.days - d) * 86_400)) break
+                const step = Math.min(cells() > 50_000 ? 30 : 7, data.days - d)
+                if (!f.call(sim, step * 86_400)) break
+                d += step
               }
             }
           } finally { busy = false }

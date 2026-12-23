@@ -699,6 +699,12 @@ impl Sandbox {
     /// matter decays, soil takes up what it leaves. Starts rot on the first
     /// call, and from then on every tick rots too (in the valley, the
     /// ground's top layer: see `take_dead`). False for nothing to skip. Between ticks, from a button.
+    /// How many cells rot tracks (0 before it starts): the page sizes its
+    /// skip steps by it (WO22: past ~50 000, each call's own cost
+    /// dominates, so fewer, longer calls). View only.
+    #[cfg(feature = "rot")]
+    pub fn rot_cells(&self) -> u32 { self.rot.as_ref().map_or(0, |r| r.0.patches.len() as u32) }
+
     #[cfg(feature = "rot")]
     pub fn advance_rot(&mut self, seconds: f64) -> bool {
         if !(seconds > 0.0) { return false }
