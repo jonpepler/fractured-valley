@@ -98,7 +98,12 @@ fn ground_burnt_or_dug_bare_is_tracked_at_the_next_skip() {
         over.substance == GRASS && over.solid[VOLATILE].0 * share >= full.full_mass.0 * full.composition[VOLATILE] / 1_000
     });
     let grew: Vec<(usize, usize)> = (0..nx).flat_map(|x| (0..ny).map(move |y| (x, y))).filter(|&(x, y)| green(&s, x, y, 5)).collect();
-    for t in 0..160 { if t < 60 { s.heat(x as i32, y as i32, g as i32, 2_000); } s.step(1); }
+    // (Until enough of it has gone, however fast fire spreads.)
+    for t in 0..600 {
+        if t < 60 { s.heat(x as i32, y as i32, g as i32, 2_000); }
+        s.step(1);
+        if t % 40 == 39 && grew.iter().filter(|&&(x, y)| !green(&s, x, y, 20)).count() >= 12 { break }
+    }
     let burnt: Vec<[usize; 3]> = grew.iter().filter(|&&(x, y)| !green(&s, x, y, 20)).filter_map(|&(x, y)| Some([x, y, top(&s, x, y, SOIL)?])).collect();
     // And dig a hole in the far corner: turf and a cell of soil out.
     let (hx, hy) = (12, 12);
