@@ -1,0 +1,38 @@
+# Spikes built on the engine (fv-core) but outside its workspace: an engine
+# change can break them without touching their folders, so they run every
+# night as well as when their own folder changes. One matrix entry per
+# folder; each owner adds its own (WO31's CI audit, lead ruling 23 Dec).
+#   spikes/drainage  WO16b terrain (drainage-first terrain; ~3 min build, ~1.5 min tests)
+name: built-on-engine
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: '23 3 * * *'
+  push:
+    branches: [main]
+    paths: ['spikes/drainage/**', '.github/workflows/built-on-engine.yml']
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        folder: [spikes/drainage]
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - name: Rust (stable)
+        run: rustup toolchain install stable --profile minimal
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: ${{ matrix.folder }}
+      - name: Tests
+        working-directory: ${{ matrix.folder }}
+        run: cargo test --release

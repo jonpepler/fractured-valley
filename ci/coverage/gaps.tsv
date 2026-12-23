@@ -3,7 +3,6 @@
 # on anything not here, and on a line that is out of date: remove a line in
 # the commit that adds the job or settles the test.
 # what	owner	filed	what it is waiting for
-spikes/drainage/tests/gate.rs	WO16b terrain	2026-12-23	nightly job for what is built on the engine
 spikes/matter-rs unit tests	engine	2026-12-23	under a minute, any job
 spikes/planet unit tests	WO18 planet	2026-12-23	pending planet landing: the job comes in the push that replaces this package (lead, 23 Dec)
 spikes/planet/tests/books.rs	WO18 planet	2026-12-23	pending planet landing: the job comes in the push that replaces this package (lead, 23 Dec)
