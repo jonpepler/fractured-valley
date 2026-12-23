@@ -783,7 +783,7 @@ fn main() {
             let w8 = (a.weather && wx.wet).then(|| fv_render::weather::Weather { kind: if snow { fv_render::weather::Kind::Snow } else { fv_render::weather::Kind::Rain }, rate_mm_h: 0.5 + wx.rain as f32 / 1000.0 * 8.0, wind_mm_s: [m[0] as f32, m[1] as f32], cloud_permille: wx.cloud.clamp(0, 1000) as u16, flash: None });
             let dom = doy - MONTH_START[month(doy)] + 1;
             let look_name = match a.look { Look::Pixel => "B", Look::PixelBare => "B2", Look::PixelMin => "B3", Look::PixelMinBig => "B3plus", _ => "A" };
-            let cap2 = format!("real time, a {:.1} m window of the year's world | sim: ground, light, air, fire, bodies (fv-body) | composited: village (mind-lab), wildlife (WO26 lab) | *overlay", a.clip_side.min(a.size) as f32 / 10.0);
+            let cap2 = format!("real time, a {:.1} m window of the year's world | sim: ground, light, air, fire, bodies (fv-body) | composited: village (mind-lab), wildlife (WO26 lab) | view: at night the fire's simulated light is pooled by distance round it (fv-render, energy kept) | *overlay", a.clip_side.min(a.size) as f32 / 10.0);
             clip::run(&sim.world, clip::Spec {
                 name: format!("showcase_clip_{name}_d{day}_h{:02}_look{look_name}", hour as u32), out: a.out.clone(), corner, side, sky, wind_mm_s: m, weather: w8,
                 light: if fire { light } else { Vec::new() }, preroll: a.clip_preroll, seconds: a.clip_seconds, scale: a.scale, view: a.view, centre, look: a.look, radii, actors,
