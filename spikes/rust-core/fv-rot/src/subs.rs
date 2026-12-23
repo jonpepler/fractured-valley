@@ -14,6 +14,11 @@ pub const FLESH_NAME: &str = "flesh";
 pub const FOOD_NAME: &str = "food";
 pub const REMAINS_NAME: &str = "remains";
 pub const BONE_NAME: &str = "bone";
+pub const FAT_NAME: &str = "fat";
+pub const OLD_FAT_NAME: &str = "old fat";
+/// Water in fresh body fat, g a kg dry (13 % of the tissue; adipose tissue
+/// holds about 10 to 30 %).
+pub const FAT_WATER: i64 = 150;
 
 const fn f(v: u64) -> Fraction { Fraction(v * (1 << 32) / 1000) }
 
@@ -35,7 +40,7 @@ pub fn flesh() -> Substance {
     Substance {
         name: FLESH_NAME, full_mass: per_cell(grams(300)), porosity: f(720), permeable: false, surface_per_volume: 60,
         composition: [785, 60, 155], typical_moisture: 2_300, specific_heat: j_per_kg_k(2_000), conductivity: 450,
-        volatile_chemical: kj_per_kg(15_600),
+        volatile_chemical: kj_per_kg(15_600), vapour_burn: [0, 0],
         optics: Optics { albedo: [f(350), f(450), f(220), f(200)], emissivity: f(950), ionising_cm2_per_g: 60 },
         strength: Strength { tensile_kpa: 200, compressive_kpa: 100, stiffness_mpa: 1 },
         nuclear: kj_per_kg(0), decay_per_tick: 0, penetrating: Fraction::ZERO, colour: [150, 62, 58],
@@ -76,16 +81,56 @@ pub fn food() -> Substance {
     Substance {
         name: FOOD_NAME, full_mass: per_cell(grams(250)), porosity: f(800), permeable: false, surface_per_volume: 60,
         composition: [900, 80, 20], typical_moisture: 600, specific_heat: j_per_kg_k(1_600), conductivity: 200,
-        volatile_chemical: kj_per_kg(15_600),
+        volatile_chemical: kj_per_kg(15_600), vapour_burn: [0, 0],
         optics: Optics { albedo: [f(500), f(650), f(520), f(330)], emissivity: f(900), ionising_cm2_per_g: 60 },
         strength: Strength { tensile_kpa: 50, compressive_kpa: 50, stiffness_mpa: 1 },
         nuclear: kj_per_kg(0), decay_per_tick: 0, penetrating: Fraction::ZERO, colour: [214, 178, 120],
     }
 }
 
+/// Body fat (adipose tissue), by dry mass. As its chief fat we take
+/// tripalmitin, C₅₁H₉₈O₆ (807.3 g/mol):
+///
+///   C₅₁H₉₈O₆ + 72.5 O₂ → 51 CO₂ + 49 H₂O
+///
+/// so a gram burns with 2.873 g of O₂ to 2.780 g of CO₂ and 1.093 g of
+/// water, and gives 39.15 kJ (heat of combustion 31 606 kJ/mol, water as
+/// liquid: NIST Chemistry WebBook, C555442, from Freedman, Bagby et al.
+/// 1989).
+/// The one burnable gas holds 16 MJ/kg and takes 1.355 g of O₂, so
+/// `vapour_burn` is what's left: 2.873 − 1.355 = 1.518 of O₂ taken, and
+/// 2.780 − 2.355 × 0.753 = 1.007 of CO₂ given, as the fat turns to gas.
+///
+/// Adipose tissue is ~80 % fat, ~15 % water and ~3 % protein (Martin et
+/// al. 1994, J Appl Physiol) at ~0.92 g/mL: ~800 g dry and ~120 g of water
+/// a litre here. It burns in the air beside it (`chem::beside`).
+///
+/// Labelled gaps: fat doesn't melt, run or drip, and fat dripping into a
+/// flame doesn't flare; with no oxygen beside it, it gives off no vapour.
+pub fn fat() -> Substance {
+    Substance {
+        name: FAT_NAME, full_mass: per_cell(grams(800)), porosity: f(180), permeable: false, surface_per_volume: 60,
+        composition: [980, 10, 10], typical_moisture: FAT_WATER, specific_heat: j_per_kg_k(2_000), conductivity: 200,
+        volatile_chemical: kj_per_kg(39_150), vapour_burn: [1_518, 1_007],
+        optics: Optics { albedo: [f(600), f(750), f(550), f(250)], emissivity: f(950), ionising_cm2_per_g: 60 },
+        strength: Strength { tensile_kpa: 50, compressive_kpa: 50, stiffness_mpa: 1 },
+        nuclear: kj_per_kg(0), decay_per_tick: 0, penetrating: Fraction::ZERO, colour: [226, 204, 148],
+    }
+}
+
+/// Fat once most of it has rotted: dark, greasy brown. [`fat`] in mass, heat,
+/// water and burning, so a cell turns into it with none of those changing.
+/// (It can't become [`remains`]: a gram of that holds less than half the
+/// energy.) Its `composition` is for drawing only, as `remains`' is. Fat
+/// has no bone in it, so it never turns pale.
+pub fn old_fat() -> Substance {
+    Substance { name: OLD_FAT_NAME, colour: [92, 70, 40], composition: [450, 550, 0],
+        optics: Optics { albedo: [f(140), f(450), f(110), f(60)], ..fat().optics }, ..fat() }
+}
+
 /// Appends any of rot's local substances the table lacks (flesh, food,
-/// remains, bone, in that order); returns
-/// (flesh id, food id).
+/// remains, bone, fat and old fat, in that order); returns (flesh id, food id).
+/// [`id_of`] finds the others.
 pub fn add_local(subs: &mut Vec<Substance>) -> (u8, u8) {
     let id = |subs: &mut Vec<Substance>, s: Substance| -> u8 {
         if let Some(i) = subs.iter().position(|x| x.name == s.name) { return i as u8 }
@@ -96,6 +141,8 @@ pub fn add_local(subs: &mut Vec<Substance>) -> (u8, u8) {
     let ids = (id(subs, flesh()), id(subs, food()));
     id(subs, remains());
     id(subs, bone());
+    id(subs, fat());
+    id(subs, old_fat());
     ids
 }
 
@@ -110,9 +157,15 @@ pub fn add_to_world(w: &mut fv_core::world::World) -> (u8, u8) {
 
 /// A carcass's cell, however far gone: flesh, [`remains`] or [`bone`].
 pub fn is_flesh(subs: &[Substance], id: u8) -> bool { subs.get(id as usize).map_or(false, |s| matches!(s.name, FLESH_NAME | REMAINS_NAME | BONE_NAME)) }
-/// [`remains`] or [`bone`].
-pub fn is_old(subs: &[Substance], id: u8) -> bool { subs.get(id as usize).map_or(false, |s| matches!(s.name, REMAINS_NAME | BONE_NAME)) }
+/// [`remains`], [`bone`] or [`old_fat`].
+pub fn is_old(subs: &[Substance], id: u8) -> bool { subs.get(id as usize).map_or(false, |s| matches!(s.name, REMAINS_NAME | BONE_NAME | OLD_FAT_NAME)) }
 pub fn is_bone(subs: &[Substance], id: u8) -> bool { subs.get(id as usize).map_or(false, |s| s.name == BONE_NAME) }
 /// The id of one of rot's substances by name, once [`add_local`] has run.
 pub fn id_of(subs: &[Substance], name: &str) -> Option<u8> { subs.iter().position(|s| s.name == name).map(|i| i as u8) }
 pub fn is_food(subs: &[Substance], id: u8) -> bool { subs.get(id as usize).map_or(false, |s| s.name == FOOD_NAME) }
+/// [`fat`] or [`old_fat`].
+pub fn is_fat(subs: &[Substance], id: u8) -> bool { subs.get(id as usize).map_or(false, |s| matches!(s.name, FAT_NAME | OLD_FAT_NAME)) }
+/// Fat's id, once [`add_local`] has run.
+pub fn fat_id(subs: &[Substance]) -> Option<u8> { subs.iter().position(|s| s.name == FAT_NAME).map(|i| i as u8) }
+/// A body's tissue: flesh or fat. Both rot as a carcass does.
+pub fn is_tissue(subs: &[Substance], id: u8) -> bool { is_flesh(subs, id) || is_fat(subs, id) }

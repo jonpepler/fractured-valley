@@ -161,6 +161,14 @@ pub struct Substance {
     /// turned to gas) burns. Lower than the gas's own by the heat it takes
     /// to give the gas off, so pyrolysis costs heat.
     pub volatile_chemical: SpecificEnergy,
+    /// For matter richer than the one burnable gas can carry (fat: 39 MJ/kg
+    /// against 16): the oxygen taken and carbon dioxide given, per mille of
+    /// the volatile part's mass, as it turns to gas. The energy the gas can't
+    /// hold is released there and then, so a kilogram gives its own heat and
+    /// uses its own oxygen in all; what's taken and not given back as CO₂ is
+    /// given as water vapour (`chem::beside`). [0, 0] for wood and
+    /// everything like it.
+    pub vapour_burn: [i64; 2],
     pub optics: Optics,
     pub strength: Strength,
     /// Decay energy still to come, per mass, and the decay rate per tick in
@@ -197,6 +205,7 @@ pub fn table() -> Vec<Substance> {
             name: "nothing", full_mass: Mass(0), porosity: Fraction::ONE, permeable: true, surface_per_volume: 0,
             composition: [0, 0, 0], typical_moisture: 0, specific_heat: j_per_kg_k(0), conductivity: 0,
             volatile_chemical: kj_per_kg(0),
+            vapour_burn: [0, 0],
             optics: Optics { albedo: [Fraction::ZERO; 4], emissivity: Fraction::ZERO, ionising_cm2_per_g: 0 },
             strength: organic, nuclear: kj_per_kg(0), decay_per_tick: 0, penetrating: Fraction::ZERO, colour: [0, 0, 0],
         },
@@ -204,6 +213,7 @@ pub fn table() -> Vec<Substance> {
             name: "stone", full_mass: per_cell(grams(2_650)), porosity: f(10), permeable: false, surface_per_volume: 60,
             composition: [0, 0, 1000], typical_moisture: 2, specific_heat: j_per_kg_k(790), conductivity: 2_800,
             volatile_chemical: kj_per_kg(0),
+            vapour_burn: [0, 0],
             optics: Optics { albedo: [f(300), f(420), f(390), f(330)], emissivity: f(900), ionising_cm2_per_g: 60 },
             strength: Strength { tensile_kpa: 7_000, compressive_kpa: 130_000, stiffness_mpa: 50_000 },
             nuclear: kj_per_kg(0), decay_per_tick: 0, penetrating: Fraction::ZERO, colour: [168, 155, 124],
@@ -212,6 +222,7 @@ pub fn table() -> Vec<Substance> {
             name: "soil", full_mass: per_cell(grams(1_400)), porosity: f(450), permeable: false, surface_per_volume: 60,
             composition: [40, 20, 940], typical_moisture: 150, specific_heat: j_per_kg_k(800), conductivity: 600,
             volatile_chemical: kj_per_kg(15_600),
+            vapour_burn: [0, 0],
             optics: Optics { albedo: [f(250), f(200), f(160), f(120)], emissivity: f(930), ionising_cm2_per_g: 60 },
             strength: Strength { tensile_kpa: 15, compressive_kpa: 200, stiffness_mpa: 20 },
             nuclear: kj_per_kg(0), decay_per_tick: 0, penetrating: Fraction::ZERO, colour: [102, 81, 63],
@@ -221,6 +232,7 @@ pub fn table() -> Vec<Substance> {
             name: "grass", full_mass: per_cell(grams(5)), porosity: f(996), permeable: true, surface_per_volume: 11_500,
             composition: [760, 200, 40], typical_moisture: 1_200, specific_heat: j_per_kg_k(1_700), conductivity: 150,
             volatile_chemical: kj_per_kg(15_600),
+            vapour_burn: [0, 0],
             optics: Optics { albedo: [f(500), f(180), f(330), f(90)], emissivity: f(950), ionising_cm2_per_g: 60 },
             strength: organic, nuclear: kj_per_kg(0), decay_per_tick: 0, penetrating: Fraction::ZERO, colour: [110, 150, 60],
         },
@@ -229,6 +241,7 @@ pub fn table() -> Vec<Substance> {
             name: "leaves", full_mass: per_cell(grams(3)), porosity: f(997), permeable: true, surface_per_volume: 6_000,
             composition: [760, 200, 40], typical_moisture: 1_400, specific_heat: j_per_kg_k(1_700), conductivity: 150,
             volatile_chemical: kj_per_kg(15_600),
+            vapour_burn: [0, 0],
             optics: Optics { albedo: [f(450), f(120), f(300), f(70)], emissivity: f(950), ionising_cm2_per_g: 60 },
             strength: Strength { tensile_kpa: 2, compressive_kpa: 2, stiffness_mpa: 1 },
             nuclear: kj_per_kg(0), decay_per_tick: 0, penetrating: Fraction::ZERO, colour: [72, 110, 52],
@@ -237,6 +250,7 @@ pub fn table() -> Vec<Substance> {
             name: "wood", full_mass: per_cell(grams(500)), porosity: f(600), permeable: false, surface_per_volume: 60,
             composition: [800, 180, 20], typical_moisture: 900, specific_heat: j_per_kg_k(1_700), conductivity: 150,
             volatile_chemical: kj_per_kg(15_600),
+            vapour_burn: [0, 0],
             optics: Optics { albedo: [f(400), f(450), f(300), f(190)], emissivity: f(900), ionising_cm2_per_g: 60 },
             strength: Strength { tensile_kpa: 40_000, compressive_kpa: 30_000, stiffness_mpa: 10_000 },
             nuclear: kj_per_kg(0), decay_per_tick: 0, penetrating: Fraction::ZERO, colour: [110, 76, 46],
@@ -245,6 +259,7 @@ pub fn table() -> Vec<Substance> {
             name: "brick", full_mass: per_cell(grams(1_900)), porosity: f(250), permeable: false, surface_per_volume: 60,
             composition: [0, 0, 1000], typical_moisture: 10, specific_heat: j_per_kg_k(840), conductivity: 700,
             volatile_chemical: kj_per_kg(0),
+            vapour_burn: [0, 0],
             optics: Optics { albedo: [f(350), f(520), f(300), f(230)], emissivity: f(930), ionising_cm2_per_g: 60 },
             strength: Strength { tensile_kpa: 3_000, compressive_kpa: 20_000, stiffness_mpa: 15_000 },
             nuclear: kj_per_kg(0), decay_per_tick: 0, penetrating: Fraction::ZERO, colour: [160, 96, 72],
@@ -254,6 +269,7 @@ pub fn table() -> Vec<Substance> {
             name: "mortar", full_mass: per_cell(grams(1_700)), porosity: f(300), permeable: false, surface_per_volume: 60,
             composition: [0, 0, 1000], typical_moisture: 20, specific_heat: j_per_kg_k(900), conductivity: 800,
             volatile_chemical: kj_per_kg(0),
+            vapour_burn: [0, 0],
             optics: Optics { albedo: [f(400), f(560), f(540), f(500)], emissivity: f(920), ionising_cm2_per_g: 60 },
             strength: Strength { tensile_kpa: 400, compressive_kpa: 5_000, stiffness_mpa: 5_000 },
             nuclear: kj_per_kg(0), decay_per_tick: 0, penetrating: Fraction::ZERO, colour: [196, 190, 176],
@@ -262,6 +278,7 @@ pub fn table() -> Vec<Substance> {
             name: "iron", full_mass: per_cell(grams(7_870)), porosity: Fraction::ZERO, permeable: false, surface_per_volume: 60,
             composition: [0, 0, 1000], typical_moisture: 0, specific_heat: j_per_kg_k(450), conductivity: 50_000,
             volatile_chemical: kj_per_kg(0),
+            vapour_burn: [0, 0],
             optics: Optics { albedo: [f(700), f(560), f(560), f(560)], emissivity: f(300), ionising_cm2_per_g: 60 },
             strength: Strength { tensile_kpa: 350_000, compressive_kpa: 350_000, stiffness_mpa: 200_000 },
             nuclear: kj_per_kg(0), decay_per_tick: 0, penetrating: Fraction::ZERO, colour: [140, 146, 154],
@@ -274,6 +291,7 @@ pub fn table() -> Vec<Substance> {
             name: "radioactive ore", full_mass: per_cell(grams(2_900)), porosity: f(10), permeable: false, surface_per_volume: 60,
             composition: [0, 0, 1000], typical_moisture: 0, specific_heat: j_per_kg_k(700), conductivity: 2_500,
             volatile_chemical: kj_per_kg(0),
+            vapour_burn: [0, 0],
             optics: Optics { albedo: [f(250), f(300), f(330), f(250)], emissivity: f(900), ionising_cm2_per_g: 70 },
             strength: Strength { tensile_kpa: 7_000, compressive_kpa: 130_000, stiffness_mpa: 50_000 },
             nuclear: kj_per_kg(160_000_000),
@@ -287,6 +305,7 @@ pub fn table() -> Vec<Substance> {
             name: "kindling", full_mass: per_cell(grams(50)), porosity: f(960), permeable: true, surface_per_volume: 700,
             composition: [800, 180, 20], typical_moisture: 100, specific_heat: j_per_kg_k(1_700), conductivity: 150,
             volatile_chemical: kj_per_kg(15_600),
+            vapour_burn: [0, 0],
             optics: Optics { albedo: [f(400), f(420), f(300), f(190)], emissivity: f(900), ionising_cm2_per_g: 60 },
             strength: Strength { tensile_kpa: 5, compressive_kpa: 5, stiffness_mpa: 1 },
             nuclear: kj_per_kg(0), decay_per_tick: 0, penetrating: Fraction::ZERO, colour: [128, 92, 56],
@@ -318,6 +337,7 @@ pub fn table() -> Vec<Substance> {
             name: "moss", full_mass: per_cell(grams(30)), porosity: f(970), permeable: true, surface_per_volume: 20_000,
             composition: [760, 200, 40], typical_moisture: 8_000, specific_heat: j_per_kg_k(1_700), conductivity: 150,
             volatile_chemical: kj_per_kg(15_600),
+            vapour_burn: [0, 0],
             optics: Optics { albedo: [f(350), f(90), f(180), f(40)], emissivity: f(950), ionising_cm2_per_g: 60 },
             strength: Strength { tensile_kpa: 2, compressive_kpa: 2, stiffness_mpa: 1 },
             nuclear: kj_per_kg(0), decay_per_tick: 0, penetrating: Fraction::ZERO, colour: [61, 87, 40],

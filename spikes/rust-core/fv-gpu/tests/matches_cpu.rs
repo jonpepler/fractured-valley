@@ -3,6 +3,7 @@
 //! note) where there's no GPU adapter at all; on a machine without a GPU,
 //! Mesa's lavapipe will do:
 //! `VK_ICD_FILENAMES=/usr/share/vulkan/icd.d/lvp_icd.json cargo test --release -p fv-gpu`
+use fv_core::cell::Cell;
 use fv_core::rad::Sky;
 use fv_core::scene::{campfire, valley};
 use fv_core::sim::{Command, Scheduled, Sim};
@@ -217,6 +218,70 @@ fn a_lit_valley_is_the_same_with_three_phases_on_the_gpu() {
         for t in 0..40 { sim.schedule(Scheduled { tick: t, peer: 0, seq: 0, command: Command::Heat { x: cx as u16, y: cy as u16, z: gz, energy: joules(250) } }) }
         sim
     }, 60, false);
+}
+
+/// A campfire with body fat over it: the one substance that takes oxygen,
+/// and gives heat, as it turns to gas (`Substance::vapour_burn`).
+fn burning_fat() -> Sim {
+    let f = campfire(24, 16);
+    let mut w = f.world;
+    fv_rot::subs::add_local(&mut w.subs);
+    let id = fv_rot::subs::fat_id(&w.subs).unwrap();
+    let mut c = Cell::solid_of(id, 1000, 150, celsius(15), &w.subs);
+    let (cx, cy, _) = f.fire;
+    for (i, (x, y)) in [(1, 1), (2, 1), (1, 2), (2, 2)].into_iter().enumerate() {
+        // Already hot, each differently, so they burn from the first tick.
+        c.set_temperature(celsius(350 + 150 * i as i64), &w.subs);
+        w.set(cx + x, cy + y, 6, c);
+    }
+    let mut sim = Sim::new(w, Sky::afternoon());
+    for t in 0..30 { for (i, &(x, y, z)) in f.torch.iter().enumerate() { sim.schedule(Scheduled { tick: t, peer: 0, seq: i as u32, command: Command::Heat { x: x as u16, y: y as u16, z: z as u16, energy: joules(2_000) } }) } }
+    sim
+}
+
+#[test]
+fn burning_fat_is_the_same_on_the_gpu() {
+    let mut sim = burning_fat();
+    let id = fv_rot::subs::fat_id(&sim.world.subs).unwrap();
+    let fat = |s: &Sim| s.world.cells.iter().filter(|c| c.substance == id).map(|c| c.solid[0].0).sum::<i64>();
+    let before = fat(&sim);
+    for _ in 0..60 { sim.step() }
+    assert!(before - fat(&sim) > 100_000, "the fat didn't burn: {} µg", before - fat(&sim));
+    compare_phases(burning_fat, 60, true, true)
+}
+
+/// The reaction alone, with hot fat at a brick's face, and with every list
+/// of the bricks that hold it, right or out of date: the same cells.
+#[test]
+fn fat_at_a_brick_face_and_a_list_out_of_date_burn_the_same_on_the_gpu() {
+    let make = |listed: Vec<usize>| {
+        let mut w = fv_core::world::World::new(24, 16, 8, 1, celsius(20));
+        fv_rot::subs::add_local(&mut w.subs);
+        let mut c = Cell::solid_of(fv_rot::subs::fat_id(&w.subs).unwrap(), 1000, 150, celsius(20), &w.subs);
+        for (x, y, t) in [(8, 4, 700), (15, 7, 500), (20, 4, 900)] { c.set_temperature(celsius(t), &w.subs); w.set(x, y, 4, c) }
+        w.fat_bricks = listed;
+        w
+    };
+    let whole = fv_core::chem::bricks_with_fat(&make(vec![]));
+    assert_eq!(whole, [1, 2]);
+    let still = fv_core::transport::Still;
+    let w = make(vec![]);
+    let mut g = match fv_gpu::pool::PoolDiffusion::with_mode(&w, fv_gpu::pool::shuffled(w.bricks(), 7), fv_gpu::pool::Mode::Scratch, true) {
+        Ok(g) => g,
+        Err(e) => { no_gpu(e); return }
+    };
+    for listed in [whole, vec![], vec![0], vec![1], vec![2], vec![5]] {
+        let mut cpu = make(listed.clone());
+        let mut gpu = cpu.clone();
+        let start = cpu.cells.clone();
+        for t in 0..10 {
+            fv_core::chem::react_in(&mut cpu, &still);
+            g.react(&mut gpu, &still);
+            assert!(cpu.cells == gpu.cells, "listed {listed:?}: reaction {t} differs");
+        }
+        let burnt = cpu.cells.iter().zip(&start).filter(|(a, b)| a.solid[0] < b.solid[0]).count();
+        assert_eq!(burnt > 0, !listed.is_empty(), "listed {listed:?}: {burnt} cells of fat burnt");
+    }
 }
 
 #[test]

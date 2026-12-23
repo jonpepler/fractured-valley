@@ -98,7 +98,7 @@ pub fn water_lost(w: &World, at: [usize; 3], c: &Cell, skin: i64, dt: i64, max_s
     if dry <= 0 || c.water.0 <= 0 || dt <= 0 { return 0 }
     let t = c.solid_temperature(&w.subs);
     let sat = fv_core::tables::tables().saturated_at(t);
-    let aw = spoil::water_activity((c.water.0 as i128 * 1_000 / dry as i128) as i64);
+    let aw = spoil::water_activity(spoil::moisture(c, &w.subs));
     let surface = (sat as i128 * aw as i128 / 1_000) as i64;
     let diff = drive(w, at, surface) as i128;
     if diff <= 0 { return 0 }

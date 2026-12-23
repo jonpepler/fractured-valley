@@ -428,6 +428,10 @@ pub struct World {
     pub kept_edits: Option<Box<KeptEdits>>,
     /// Whether the sim steps this world on two levels (`Sim::levels`).
     pub levelled: bool,
+    /// The bricks (by slot) holding fat, where the reaction looks for it
+    /// burning ([`crate::chem::beside`]). Derived: the sim lists them at the
+    /// start of a tick.
+    pub fat_bricks: Vec<usize>,
 }
 
 /// Changes to the solids of coarse bricks ([`crate::levels`]), collected
@@ -570,7 +574,7 @@ impl World {
             cells: vec![outside_air; n], next: vec![outside_air; n], tallies: vec![Tally::default(); index.len()],
             seed, tick: 0, ambient, outside_air, sleep,
             skip: vec![false; index.len()], skip_needed: vec![true; index.len()], any_skip: false, writes: 0, index,
-            kept: Default::default(), needed_cells: Vec::new(), gen: None, kept_edits: None, levelled: false, body_loads: Default::default(), body_loads_was: Default::default(),
+            kept: Default::default(), needed_cells: Vec::new(), gen: None, kept_edits: None, levelled: false, fat_bricks: Vec::new(), body_loads: Default::default(), body_loads_was: Default::default(),
         }
     }
 
@@ -584,7 +588,7 @@ impl World {
         World {
             nx: bx * B, ny: by * B, nz: bz * B, bx, by, bz, subs, cells: Vec::new(), next: Vec::new(), tallies: Vec::new(),
             seed, tick: 0, ambient, outside_air, sleep: crate::sleep::Sleep::new(0),
-            skip: Vec::new(), skip_needed: Vec::new(), any_skip: false, writes: 0, index, kept: Default::default(), needed_cells: Vec::new(), gen: None, kept_edits: None, levelled: false, body_loads: Default::default(), body_loads_was: Default::default(),
+            skip: Vec::new(), skip_needed: Vec::new(), any_skip: false, writes: 0, index, kept: Default::default(), needed_cells: Vec::new(), gen: None, kept_edits: None, levelled: false, fat_bricks: Vec::new(), body_loads: Default::default(), body_loads_was: Default::default(),
         }
     }
 

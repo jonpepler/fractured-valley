@@ -88,11 +88,17 @@ pub struct Params {
     /// excluded carcasses keep ≥ 50 % at 300 ADD; Payne 1965, Simmons et al.
     /// 2010). Fitted in `calibration.rs`.
     pub k_flesh: PerYear,
+    /// The fat in body fat, with air: enzymes must split it first, and it
+    /// has no nitrogen for the microbes to grow on, so slower than flesh
+    /// [approx: no measured rate for a carcass found].
+    pub k_fat: PerYear,
     /// A food store's matter once mould has bloomed, at 25 °C.
     pub k_food: PerYear,
     /// C:N of soft tissue (protein C:N ≈ 3.2; with fat ≈ 4) and of bread or
     /// cooked grain (~2 % N: ≈ 25).
     pub cn_flesh: i64,
+    /// Adipose tissue is ~3 % protein: ~5.6 g of N a kg dry.
+    pub cn_fat: i64,
     pub cn_food: i64,
     /// Humus (RothC HUM 0.02 yr⁻¹ at ~9 °C).
     pub k_som: PerYear,
@@ -208,8 +214,10 @@ impl Default for Params {
             k_wood: per_year_milli(150),
             k_som: per_year_milli(55),
             k_flesh: per_year_milli(20000),
+            k_fat: per_year_milli(5000),
             k_food: per_year_milli(5_000),
             cn_flesh: 4,
+            cn_fat: 86,
             cn_food: 25,
             k_death: per_year_milli(1_800),
             k_death_bloom: per_year_milli(36_500),
@@ -489,7 +497,7 @@ impl Rot {
             LEAVES | GRASS => Kind::Litter,
             WOOD | KINDLING => Kind::Wood,
             SOIL => Kind::Soil,
-            s if subs::is_flesh(table, s) => Kind::Flesh,
+            s if subs::is_tissue(table, s) => Kind::Flesh,
             s if subs::is_food(table, s) => Kind::Food,
             _ => return false,
         };
@@ -519,17 +527,21 @@ impl Rot {
                 // No two stores start alike: each cell's starting count is
                 // spread by up to half a decade, seeded from where it is.
                 load = sp.start + (dither(key(at), 0, 9) % (spoil::LN10 as u32 / 2)) as i32;
-                let cn = if kind == Kind::Flesh { p.cn_flesh } else { p.cn_food };
+                let fat = subs::is_fat(table, c.substance);
+                let cn = if fat { p.cn_fat } else if kind == Kind::Flesh { p.cn_flesh } else { p.cn_food };
                 let mic = (vol * p.mic_seed / 1_000).max(1).min(vol);
                 pool[MIC] = mic;
-                pool[LIT_M] = vol - mic;
+                // Fat's cells and fibres rot as flesh does; the fat itself
+                // more slowly (`k_fat`), and it holds no nitrogen.
+                pool[LIT_S] = if fat { (vol - mic) * 960 / 1_000 } else { 0 };
+                pool[LIT_M] = vol - mic - pool[LIT_S];
                 n[MIC] = n_of_dry(mic, p.cn_mic).min(n_of_dry(vol, cn));
                 n[LIT_M] = n_of_dry(vol, cn) - n[MIC];
                 // Remains or bone found lying there (a save, a scene): its
                 // char part, which rot doesn't touch, says how much soft
                 // tissue it had, so it isn't taken for fresh.
                 if subs::is_old(table, c.substance) {
-                    let [v0, c0, _] = subs::flesh().composition;
+                    let [v0, c0, _] = if fat { subs::fat() } else { subs::flesh() }.composition;
                     start = vol.max((c.solid[CHAR].0 as i128 * v0 as i128 / c0 as i128) as i64);
                     load = sp.max;
                     larvae = (LARVAE_LEAVE << 15) + 1;
@@ -582,7 +594,7 @@ impl Rot {
         self.surface = true;
         let (w, before) = (&sim.world, self.patches.len());
         // Everything that can surely be dead but bare soil.
-        let table: Vec<bool> = (0..w.subs.len()).map(|s| s as u8 == LEAVES || subs::is_flesh(&w.subs, s as u8) || subs::is_food(&w.subs, s as u8)).collect();
+        let table: Vec<bool> = (0..w.subs.len()).map(|s| s as u8 == LEAVES || subs::is_tissue(&w.subs, s as u8) || subs::is_food(&w.subs, s as u8)).collect();
         let maybe = |c: &Cell| table.get(c.substance as usize).copied().unwrap_or(false);
         // By bricks: most of a valley's are all one thing, or few, and hold
         // none, which their list of cells says without looking at each.
@@ -683,7 +695,7 @@ impl Rot {
                 below.solid_mass().0 > 0 && !matches!(below.substance, NONE | LEAVES | GRASS | WOOD | KINDLING)
             }
             WOOD | KINDLING | GRASS => false,
-            s => subs::is_flesh(&w.subs, s) || subs::is_food(&w.subs, s),
+            s => subs::is_tissue(&w.subs, s) || subs::is_food(&w.subs, s),
         }
     }
 
@@ -1081,12 +1093,12 @@ struct Tally { refused: u64, humified: u64, respired: [i64; KINDS], fermented: [
 
 /// Every rate over one step, worked out once (see [`kin::Rate`]).
 #[derive(Copy, Clone)]
-struct Rates { lit_m: Rate, lit_s: Rate, wood: Rate, som: Rate, death: Rate, death_bloom: Rate, flesh: Rate, food: Rate, nitrify: Rate, leach: Rate, nh3_flesh: Rate, nh3_soil: Rate }
+struct Rates { lit_m: Rate, lit_s: Rate, wood: Rate, som: Rate, death: Rate, death_bloom: Rate, flesh: Rate, fat: Rate, food: Rate, nitrify: Rate, leach: Rate, nh3_flesh: Rate, nh3_soil: Rate }
 
 impl Rates {
     fn new(p: &Params, dt: i64) -> Rates {
         let r = |k| Rate::of(k, dt);
-        Rates { lit_m: r(p.k_lit_m), lit_s: r(p.k_lit_s), wood: r(p.k_wood), som: r(p.k_som), death: r(p.k_death), death_bloom: r(p.k_death_bloom), flesh: r(p.k_flesh), food: r(p.k_food), nitrify: r(p.k_nitrify), leach: r(p.k_leach), nh3_flesh: r(p.k_nh3_flesh), nh3_soil: r(p.k_nh3_soil) }
+        Rates { lit_m: r(p.k_lit_m), lit_s: r(p.k_lit_s), wood: r(p.k_wood), som: r(p.k_som), death: r(p.k_death), death_bloom: r(p.k_death_bloom), flesh: r(p.k_flesh), fat: r(p.k_fat), food: r(p.k_food), nitrify: r(p.k_nitrify), leach: r(p.k_leach), nh3_flesh: r(p.k_nh3_flesh), nh3_soil: r(p.k_nh3_soil) }
     }
 }
 
@@ -1160,7 +1172,7 @@ fn eat(tally: &mut Tally, w: &mut World, books: &mut Books, at: [usize; 3], p: &
         let c = w.get(at[0], at[1], at[2]);
         // The O₂ here, as if topped up over the time owed (as the microbes'
         // step allows).
-        eat = eat.min((book::respirable(c.gas[Gas::Oxygen as usize].0) as i128 * dt as i128 / per.max(1) as i128) as i64);
+        eat = eat.min((book::respirable(c.gas[Gas::Oxygen as usize].0, book::balance(&w.subs[c.substance as usize])) as i128 * dt as i128 / per.max(1) as i128) as i64);
     }
     if eat <= 0 { return }
     // From the microbes and fast litter first, then the rest, each pool's
@@ -1213,7 +1225,7 @@ const BEETLES_COLD: i64 = 10_000;
 fn beetles(prm: &Params, tally: &mut Tally, w: &mut World, books: &mut Books, at: [usize; 3], p: &mut Work, dt: i64, per: i64, clock: Clock, coin_b: u32) {
     if p.load < spoil::FLESH.spoiled { return }
     let c = *w.get(at[0], at[1], at[2]);
-    let moist = (c.water.0 as i128 * 1_000 / c.solid_mass().0.max(1) as i128) as i64;
+    let moist = spoil::moisture(&c, &w.subs);
     let dry = ((BEETLES_DRY.1 - moist) * ONE / (BEETLES_DRY.1 - BEETLES_DRY.0)).clamp(0, ONE);
     // Under hide and in among the bones, at the air's warmth or the body's.
     let t = mean_solid_temperature(&c, &w.subs).0.max(w.ambient.0) - celsius(0).0;
@@ -1245,8 +1257,14 @@ fn lazy_every(p: &Params, dt: i64) -> u64 {
 fn look(w: &mut World, books: &mut Books, at: [usize; 3], p: &Work, clock: Clock) {
     if p.kind != Kind::Flesh || p.load < spoil::FLESH.spoiled || p.start <= 0 { return }
     let c = *w.get(at[0], at[1], at[2]);
-    if !subs::is_flesh(&w.subs, c.substance) { return }
+    if !subs::is_tissue(&w.subs, c.substance) { return }
     let left = (c.solid[VOLATILE].0 as i128 * 1_000 / p.start as i128) as i64;
+    // Fat darkens as it goes, with no hide to turn to leather and no bone.
+    if subs::is_fat(&w.subs, c.substance) {
+        if left >= spoil::DARK_BELOW { return }
+        if let Some(to) = subs::id_of(&w.subs, subs::OLD_FAT_NAME) { if to != c.substance { book::convert(w, books, at, to, clock); } }
+        return
+    }
     let dry = c.water.0 as i128 * 1_000 <= c.solid_mass().0 as i128 * spoil::LEATHER_BELOW as i128;
     let fresh = w.subs[c.substance as usize].name == subs::FLESH_NAME;
     let name = if left < spoil::BONE_BELOW { subs::BONE_NAME } else if !fresh || dry || left < spoil::DARK_BELOW { subs::REMAINS_NAME } else { return };
@@ -1267,7 +1285,7 @@ fn step_patch(prm: &Params, rt: &Rates, tally: &mut Tally, w: &mut World, books:
             // of the step before (from the count's growth at this step's
             // temperature and wetness), not as if intact all day.
             let skin = if p.kind == Kind::Flesh {
-                let fw0 = spoil::f_water(spoil::FLESH, &c);
+                let fw0 = spoil::f_water(spoil::FLESH, &c, &w.subs);
                 spoil::share_before(spoil::FLESH, p.load, spoil::FLESH.spoiled, mean_solid_temperature(&c, &w.subs), fw0, dt)
             } else { 0 };
             // Evaporative cooling and the air warming it back (lead's
@@ -1308,7 +1326,7 @@ fn step_patch(prm: &Params, rt: &Rates, tally: &mut Tally, w: &mut World, books:
             Kind::Wood => f_wood_moisture(&c),
             Kind::Litter => f_litter_moisture(&dead),
             Kind::Soil => f_wet(wfps(&c, subs)),
-            Kind::Flesh | Kind::Food => spoil::f_water(spoil::guild(p.kind), &c),
+            Kind::Flesh | Kind::Food => spoil::f_water(spoil::guild(p.kind), &c, subs),
         };
         // Visible mould on wood and litter (VTT index): from the surface's
         // own temperature and wetness, whatever the decay is doing.
@@ -1338,7 +1356,7 @@ fn step_patch(prm: &Params, rt: &Rates, tally: &mut Tally, w: &mut World, books:
         // Oxygen: on the fast clock, the aerobic share runs at the O₂ the
         // cell has; what lacks O₂ ferments at `anaerobic` of the rate.
         let fo = if clock == Clock::Local { f_oxygen(&c, subs) } else { ONE };
-        let an = if clock == Clock::Local { mul(prm.anaerobic, ONE - fo) } else { 0 };
+        let an = if clock == Clock::Local && book::ferments(&subs[c.substance as usize]) { mul(prm.anaerobic, ONE - fo) } else { 0 };
         let env = mul(mul(ft, fw), fo + an);
         let aer_share = if fo + an > 0 { fo * ONE / (fo + an) } else { 0 };
         if env <= 0 {
@@ -1365,7 +1383,7 @@ fn step_patch(prm: &Params, rt: &Rates, tally: &mut Tally, w: &mut World, books:
             _ => mul(env, sat),
         };
 
-        let k_s = if p.kind == Kind::Wood { rt.wood } else { rt.lit_s };
+        let k_s = if p.kind == Kind::Wood { rt.wood } else if subs::is_fat(subs, c.substance) { rt.fat } else { rt.lit_s };
         let k_m = match p.kind { Kind::Flesh => rt.flesh, Kind::Food => rt.food, _ => rt.lit_m };
         let dk = key(at);
         let mut d = [0i64; POOLS];
@@ -1395,7 +1413,7 @@ fn step_patch(prm: &Params, rt: &Rates, tally: &mut Tally, w: &mut World, books:
             // The O₂ here now, as if topped up each step over the time owed
             // (it seeps in from the air between steps): a quiet patch's
             // catch-up isn't starved for lack of what would have reached it.
-            let can = (book::respirable(c.gas[Gas::Oxygen as usize].0) as i128 * dt as i128 / per.max(1) as i128) as i64;
+            let can = (book::respirable(c.gas[Gas::Oxygen as usize].0, book::balance(&w.subs[c.substance as usize])) as i128 * dt as i128 / per.max(1) as i128) as i64;
             if aerobic(fluxes.respired) > can {
                 p.eager = true;
                 let r = aerobic(fluxes.respired).max(1);
@@ -1697,7 +1715,7 @@ impl Rot {
     /// returned amount; see `take_matter`).
     pub fn rot_take(&mut self, sim: &mut Sim, at: [usize; 3], want: i64) -> i64 {
         let Some(p) = self.patches.get(&at) else { return 0 };
-        let want = want.max(0).min(p.pool[LIT_M] as i64 + p.pool[MIC] as i64);
+        let want = want.max(0).min(p.pool[LIT_M] as i64 + p.pool[LIT_S] as i64 + p.pool[MIC] as i64);
         if want == 0 { return 0 }
         let got = sim.edit_kept(|w, books| book::take_matter(w, books, at, want));
         if let Some(p) = self.patches.get_mut(&at) { let c = *sim.world.get(at[0], at[1], at[2]); let mut q = p.work(); reconcile(&mut q, &c, &self.params); *p = Patch::store(&q) }
@@ -1725,8 +1743,7 @@ impl Rot {
             // hair), its colour, and how matted it is by the flesh's water.
             if p.kind == Kind::Flesh {
                 let c = w.get(at[0], at[1], at[2]);
-                let dry = c.solid_mass().0.max(1) as i128;
-                let mc = (c.water.0.max(0) as i128 * 1_000 / dry) as i64; // ‰ of dry mass
+                let mc = spoil::moisture(c, &w.subs);
                 if p.start <= 0 { continue }
                 let left = ((p.organic() - p.pool[LIVE]) as i128 * 1_000 / p.start as i128) as i64;
                 // Hide that dries (2.3 g/g fresh → 0.3 g/g leathery) keeps its

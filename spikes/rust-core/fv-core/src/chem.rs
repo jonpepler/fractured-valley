@@ -129,7 +129,8 @@ pub fn surface_h(sigma: i64, t_gas: Temperature, ambient: Temperature) -> i64 {
     ((SURFACE_H_PER_SIGMA as u128 * nusselt + (1 << 32)) >> 33) as i64
 }
 
-/// The reaction step in still air.
+/// The reaction step in still air. (Called by itself, not by the sim's tick:
+/// fat burns only if `World::fat_bricks` was set first, [`bricks_with_fat`].)
 pub fn react(world: &mut World) { react_in(world, &crate::transport::Still) }
 
 /// The reaction step, with the air moving as `vel` says (the sim passes
@@ -137,11 +138,14 @@ pub fn react(world: &mut World) { react_in(world, &crate::transport::Still) }
 pub fn react_in(world: &mut World, vel: &dyn crate::transport::FaceVelocity) {
     let t = tables();
     let lit = flame_reach(world);
+    let near = bricks_near_fat(world);
+    let burning = bricks_burning_fat(world, &near, t);
     world.run_phase(|w, b, out, _tally| {
         let base = b * BRICK_CELLS;
         let (ox, oy, oz) = w.brick_origin(b);
+        let burns = burning.get(b).copied().unwrap_or(false);
         for l in 0..BRICK_CELLS {
-            let c = w.cells[base + l];
+            let c = if burns { burn_faces(w, &near, b, l, t) } else { w.cells[base + l] };
             let wind = if c.open_water() {
                 let (lx, ly, lz) = World::local_xyz(l);
                 wind_over(w, vel, (ox + lx) as i64, (oy + ly) as i64, (oz + lz) as i64)
@@ -510,6 +514,151 @@ fn flame_holds(c: &Cell, subs: &[Substance], pilot: bool) -> (bool, i64, Tempera
     (holds, could, anchored)
 }
 
+/// What a cell shows its neighbours for fat burning at a face
+/// ([`face_burn`]), from its state as the reaction starts.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum Beside {
+    /// Neither.
+    Closed,
+    /// Hot fat: the vapour (µg) each open face can give off this tick, its
+    /// surface temperature (mK, at most [`BESIDE_MAX_K`]) and its substance.
+    Fat { offer: i64, ts: i64, substance: u8 },
+    /// Open air: a twelfth of its oxygen (µg), half of it over six faces, so
+    /// however many burn, it never runs out and the gas has some to burn with.
+    Air { o2: i64 },
+}
+/// 16 000 K, in mK: the temperature is packed in 24 bits on the GPU.
+pub const BESIDE_MAX_K: i64 = 16_000_000;
+
+/// Matter richer than the burnable gas can carry (`Substance::vapour_burn`:
+/// fat) burns in the air beside it. Its vapour comes off each open face as
+/// fast as hot matter gives off gas anywhere ([`pyrolysis_rate`], whose
+/// limit for a dense solid is one face charring), paid for by its surface,
+/// and goes straight into the open air there. In that air the part of its
+/// energy the gas can't hold is released, with the oxygen that takes; the
+/// rest is burnable gas, which burns as any other does.
+///
+/// In the cell itself it couldn't burn: a litre of fat has room for a few
+/// milligrams of oxygen, a hundredth of what its surface burns in a tick.
+///
+/// What crosses a face depends only on the two cells it joins, as they were
+/// before the reaction, so each side works out the same amount by itself
+/// ([`face_burn`]), in any order, on the CPU or the GPU.
+///
+/// Labelled gaps: the most a face gives off is wood's charring speed on
+/// fat's density, not a measured rate for fat; where no open air touches
+/// it, or that air has no oxygen, it gives off nothing (real fat boils off
+/// regardless, and flares further away); it doesn't melt, run or drip; and
+/// once lit it burns on by itself, as a log does here, where real body fat
+/// goes out without a wick or heat from outside (DeHaan et al. 1999).
+pub fn beside(c: &Cell, subs: &[Substance], t: &Tables) -> Beside {
+    let s = &subs[c.substance as usize];
+    if s.vapour_burn[0] > 0 && c.solid[VOLATILE].0 > 0 {
+        let ts = c.surface_temperature(subs).0.clamp(0, BESIDE_MAX_K);
+        // The surface pays the leaving matter's own heat (rounded up).
+        let pay = (s.specific_heat.0 * ts + 999_999) / 1_000_000;
+        let offer = pyrolysis_rate(c, subs, t).0.min(surface_now(c, subs).max(0) / pay.max(1) / 6).min(c.solid[VOLATILE].0 / 6);
+        return if offer > 0 { Beside::Fat { offer, ts, substance: c.substance } } else { Beside::Closed };
+    }
+    if c.has_solid() || !c.permeable(subs) || c.gas[Gas::Oxygen as usize].0 < 12 { return Beside::Closed }
+    Beside::Air { o2: c.gas[Gas::Oxygen as usize].0 / 12 }
+}
+
+/// The vapour (µg) that crosses the face between fat offering `offer` and
+/// air with `o2` for it.
+#[inline]
+pub fn face_burn(offer: i64, o2: i64, s: &Substance) -> i64 { offer.min(o2 * 1_000 / s.vapour_burn[0]) }
+
+/// Cell `l` of brick `b` once this tick's fat vapour has crossed its faces.
+/// `near`: the bricks where fat may burn ([`bricks_near_fat`]). A face into
+/// any other is left alone, here and on its other side, so the books close
+/// and the GPU agrees whatever the list says, even one out of date.
+pub fn burn_faces(w: &World, near: &[bool], b: usize, l: usize, t: &Tables) -> Cell {
+    let mut c = w.cells[b * BRICK_CELLS + l];
+    let subs = &w.subs;
+    let me = beside(&c, subs, t);
+    if me == Beside::Closed { return c }
+    let (ox, oy, oz) = w.brick_origin(b);
+    let (lx, ly, lz) = World::local_xyz(l);
+    let core_before = { let mut d = c; d.water = Mass(0); d.core_capacity(subs) };
+    let mut lost = 0;
+    for k in 0..6 {
+        let mut q = [(ox + lx) as i64, (oy + ly) as i64, (oz + lz) as i64];
+        q[k / 2] += if k % 2 == 0 { -1 } else { 1 };
+        if !w.inside(q[0], q[1], q[2]) { continue }
+        let Some(j) = w.try_idx(q[0] as usize, q[1] as usize, q[2] as usize) else { continue };
+        // Both sides or neither: a brick this phase doesn't step, or doesn't
+        // look for fat in, can't take its part.
+        if !near[j / BRICK_CELLS] || !w.sleep.is_awake(j / BRICK_CELLS) || (w.any_skip && w.skip[j / BRICK_CELLS]) { continue }
+        match (me, beside(&w.cells[j], subs, t)) {
+            (Beside::Fat { offer, ts, substance }, Beside::Air { o2 }) => {
+                let s = &subs[substance as usize];
+                let m = face_burn(offer, o2, s);
+                lost += m;
+                c.solid[VOLATILE].0 -= m;
+                *c.surface_store(subs) -= Mass(m) * s.specific_heat * Temperature(ts);
+            }
+            (Beside::Air { o2 }, Beside::Fat { offer, ts, substance }) => {
+                let s = &subs[substance as usize];
+                let m = face_burn(offer, o2, s);
+                let (used, made) = (m * s.vapour_burn[0] / 1_000, m * s.vapour_burn[1] / 1_000);
+                c.gas[Gas::Oxygen as usize].0 -= used;
+                c.gas[Gas::CarbonDioxide as usize].0 += made;
+                c.gas[Gas::Vapour as usize].0 += used - made;
+                c.gas[Gas::Fuel as usize].0 += m;
+                c.energy += Mass(m) * s.specific_heat * Temperature(ts) + (Mass(m) * s.volatile_chemical - Mass(m) * GAS_CHEMICAL[Gas::Fuel as usize]);
+            }
+            _ => {}
+        }
+    }
+    if lost > 0 {
+        // As `react_cell`: the core gives up the heat of what it no longer
+        // holds to the surface, at the temperature it had before it shrank.
+        let core_after = { let mut d = c; d.water = Mass(0); d.core_capacity(subs) };
+        if core_after < core_before && c.core_capacity(subs).0 > 0 {
+            let shed = core_before - core_after;
+            let moved = shed * (c.solid_energy / (c.core_capacity(subs) + shed));
+            c.solid_energy -= moved;
+            *c.surface_store(subs) += moved;
+        }
+    }
+    c
+}
+
+/// The bricks (by slot) that hold fat, for [`World::fat_bricks`].
+pub fn bricks_with_fat(w: &World) -> Vec<usize> {
+    let rich: [bool; 256] = core::array::from_fn(|k| w.subs.get(k).is_some_and(|s| s.vapour_burn[0] > 0));
+    w.brick_ids().filter(|&b| w.cells[b * BRICK_CELLS..(b + 1) * BRICK_CELLS].iter().any(|c| rich[c.substance as usize])).collect()
+}
+
+/// Per brick: whether [`World::fat_bricks`] lists it or one touching it, the
+/// only bricks where fat burns, on the CPU and the GPU. Empty: nowhere.
+pub fn bricks_near_fat(w: &World) -> Vec<bool> {
+    if w.fat_bricks.is_empty() { return Vec::new() }
+    let mut near = vec![false; w.bricks()];
+    for &b in &w.fat_bricks { near[b] = true; beside_brick(w, b, |n| near[n] = true) }
+    near
+}
+
+fn beside_brick(w: &World, b: usize, mut each: impl FnMut(usize)) {
+    for k in crate::world::FACE_STEPS { let n = w.index.neighbours[b][k]; if n != crate::world::NO_SLOT { each(n as usize) } }
+}
+
+/// Of those, the ones [`burn_faces`] could change now: with fat hot enough
+/// to give off vapour in it or in one touching it. Empty (the usual case:
+/// cold corpses, or none): nothing to do. Only saves work.
+fn bricks_burning_fat(w: &World, near: &[bool], t: &Tables) -> Vec<bool> {
+    let mut burns = Vec::new();
+    for b in (0..near.len()).filter(|&b| near[b]) {
+        let hot = w.cells[b * BRICK_CELLS..(b + 1) * BRICK_CELLS].iter().any(|c| w.subs[c.substance as usize].vapour_burn[0] > 0 && matches!(beside(c, &w.subs, t), Beside::Fat { .. }));
+        if !hot { continue }
+        if burns.is_empty() { burns = vec![false; near.len()] }
+        burns[b] = true;
+        beside_brick(w, b, |n| burns[n] |= near[n]);
+    }
+    burns
+}
+
 /// Heat a cell's flame will release this tick, from its state now: the fuel
 /// and air that mix in a tick, if a flame holds (zero otherwise). `reach`
 /// is the size of the eddies a reaching flame stirs with, mm, or zero if
@@ -766,7 +915,8 @@ fn react_inner(mut c: Cell, subs: &[Substance], t: &Tables, ambient: Temperature
     // dense wood chars inward ~1.5 mm a minute from an exposed face
     // (fire-exposed charring rates, e.g. Eurocode 5: 0.65–1 mm/min standard,
     // faster in intense fires), so a 10 cm log burns for most of an hour.
-    if c.solid[VOLATILE].0 > 0 {
+    // (Fat burns beside its cell, not in it: `beside`.)
+    if c.solid[VOLATILE].0 > 0 && s.vapour_burn[0] == 0 {
         // No more than the surface's store can pay for, as `evaporate`: each
         // µg leaving takes its heat c·ts (rounded up here) and the chemical
         // energy the gas holds beyond the solid's, from the surface. Without

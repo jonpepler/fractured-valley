@@ -57,14 +57,14 @@ struct C {
     energy: I, solid_energy: I, skin: I, nuclear: I, flame: I,
 }
 // A substance's fields that the reaction reads.
-struct S { full_mass: I, porosity: I, permeable: bool, sigma: I, comp_vol: I, sh: I, conductivity: I, volatile_chemical: I }
+struct S { full_mass: I, porosity: I, permeable: bool, sigma: I, comp_vol: I, sh: I, conductivity: I, volatile_chemical: I, burn_o2: i32, burn_co2: i32 }
 
 fn tw(o: u32) -> I { return I(table[o], table[o + 1u]); }
 fn subst(id: u32) -> S {
     let o = P.outside + 20u + SS + id * SUB_WORDS;
     var s: S;
     s.full_mass = tw(o); s.porosity = tw(o + 2u); s.permeable = table[o + 4u] != 0u; s.sigma = tw(o + 5u);
-    s.comp_vol = tw(o + 7u); s.sh = tw(o + 9u); s.conductivity = tw(o + 11u); s.volatile_chemical = tw(o + 13u);
+    s.comp_vol = tw(o + 7u); s.sh = tw(o + 9u); s.conductivity = tw(o + 11u); s.volatile_chemical = tw(o + 13u); s.burn_o2 = i32(table[o + 15u] & 0xffffu); s.burn_co2 = i32(table[o + 15u] >> 16u);
     return s;
 }
 fn rate(base: u32, k: u32) -> I { return tw(base + 2u * k); }
@@ -522,7 +522,8 @@ fn react_inner(x: ptr<function, C>, s: S, ambient: I, reach: u32, wind: I) {
     let ks = k_index(ts);
 
     // Pyrolysis.
-    if (gt0((*x).solid[VOLATILE])) {
+    // (Fat burns beside its cell: burn_faces.)
+    if (gt0((*x).solid[VOLATILE]) && s.burn_o2 == 0) {
         // chem.rs: no more than the surface's store can pay for, c·ts
         // (rounded up) and the gas's chemical energy beyond the solid's a µg.
         let w = surface_store(*x, s);
@@ -651,12 +652,100 @@ fn wind_over(c: u32) -> I {
     return isqrt(I(sq, 0u));
 }
 
+// ── fat burning in the air beside it (chem::beside, face_burn, burn_faces) ──
+// Before the reaction, each cell's side of it, from the state the reaction
+// reads (it writes the solids in place, so neighbours can't read those then):
+// acc word 2: fat's offer per face, or a twelfth of open air's oxygen, µg;
+// word 3: 0 closed, 0xffffffff open air, else fat: its surface temperature
+// (mK, 24 bits) and its substance (the top 8). The control word after the
+// flow's is set if any fat is hot: cold corpses cost the reaction one look
+// at it a cell. Only run while fat may be
+// anywhere; the reaction is told by RP.pad0. After that word, one per slot:
+// whether fat may burn there (chem::bricks_near_fat); elsewhere every cell
+// is closed.
+const BESIDE_AIR: u32 = 0xffffffffu;
+@compute @workgroup_size(64)
+fn beside_main(@builtin(global_invocation_id) id: vec3<u32>) {
+    let c = cell_of(id);
+    if (c >= P.slots * 512u) { return; }
+    if (atomicLoad(&acc[ctl(CTL_FLAGS + 4u + c / 512u)]) == 0u) {
+        atomicStore(&acc[6u * c + 3u], 0u);
+        return;
+    }
+    var a = 0u; var kind = 0u;
+    // Most cells are neither, and open air needs only its solids, its water
+    // and its oxygen: the whole cell is read only for fat.
+    let id_sub = state[sg(c, 0u)] & 0xffu;
+    let s = subst(id_sub);
+    if (s.burn_o2 > 0 && gt0(I(state[sg(c, 2u)], state[sg(c, 3u)]))) {
+        let x = load(c);
+        let ts = mn(mx(surface_temperature(x, s), I(0u, 0u)), i_(16000000));
+        let w = surface_store(x, s);
+        var held = x.energy;
+        if (w == 0u) { held = x.skin; } else if (w == 1u) { held = x.solid_energy; }
+        let pay = mx(div(add(mul(s.sh, ts), i_(999999)), i_(1000000)), i_(1));
+        let offer = mn(mn(pyrolysis_rate(x, s), divi(div(mx(held, I(0u, 0u)), pay), 6)), divi(x.solid[VOLATILE], 6));
+        if (gt0(offer)) { a = offer.x; kind = ts.x | (x.substance << 24u); atomicStore(&acc[ctl(CTL_FLAGS + 3u)], 1u); }
+    } else {
+        // (No solid and no water: open, so air can blow through it.)
+        var held = 0u;
+        for (var f = 2u; f < 10u; f++) { held |= state[sg(c, f)]; }
+        if (held == 0u) {
+            let o = gas_at(P.in_copy, c, O2);
+            if (!lt(o, i_(12))) { a = divi(o, 12).x; kind = BESIDE_AIR; }
+        }
+    }
+    atomicStore(&acc[6u * c + 2u], a);
+    atomicStore(&acc[6u * c + 3u], kind);
+}
+
+fn burn_faces(c: u32, x: ptr<function, C>, own: S) {
+    let kind = atomicLoad(&acc[6u * c + 3u]);
+    if (kind == 0u) { return; }
+    let mine = atomicLoad(&acc[6u * c + 2u]);
+    let core_before = dry_core(*x, own);
+    var lost = false;
+    for (var f = 0u; f < 6u; f++) {
+        let n = step(c, f / 2u, (f & 1u) == 1u, false);
+        if (n == OUT || n == NONE) { continue; }
+        let k = atomicLoad(&acc[6u * n + 3u]);
+        if (k == 0u || (k == BESIDE_AIR) == (kind == BESIDE_AIR)) { continue; }
+        let theirs = atomicLoad(&acc[6u * n + 2u]);
+        if (kind != BESIDE_AIR) {
+            let m = mn(I(mine, 0u), divi(muli(I(theirs, 0u), 1000), own.burn_o2));
+            (*x).solid[VOLATILE] = sub((*x).solid[VOLATILE], m);
+            add_surface(x, own, neg_(cap_t(mul(m, own.sh), I(kind & 0xffffffu, 0u))));
+            lost = lost || gt0(m);
+        } else {
+            let s = subst(k >> 24u);
+            let m = mn(I(theirs, 0u), divi(muli(I(mine, 0u), 1000), s.burn_o2));
+            let used = divi(muli(m, s.burn_o2), 1000);
+            let made = divi(muli(m, s.burn_co2), 1000);
+            (*x).gas[O2] = sub((*x).gas[O2], used);
+            (*x).gas[CO2] = add((*x).gas[CO2], made);
+            (*x).gas[VAP] = add((*x).gas[VAP], sub(used, made));
+            (*x).gas[FUEL] = add((*x).gas[FUEL], m);
+            (*x).energy = add((*x).energy, add(cap_t(mul(m, s.sh), I(k & 0xffffffu, 0u)), sub(mul(m, s.volatile_chemical), muli(m, C_GAS_CHEM_FUEL))));
+        }
+    }
+    if (lost) {
+        let core_after = dry_core(*x, own);
+        if (lt(core_after, core_before) && gt0(core_capacity(*x, own))) {
+            let shed = sub(core_before, core_after);
+            let moved = cap_t(shed, e_over_c((*x).solid_energy, add(core_capacity(*x, own), shed)));
+            (*x).solid_energy = sub((*x).solid_energy, moved);
+            add_surface(x, own, moved);
+        }
+    }
+}
+
 @compute @workgroup_size(64)
 fn react_main(@builtin(global_invocation_id) id: vec3<u32>) {
     let c = cell_of(id);
     if (c >= P.slots * 512u) { return; }
     var x = load(c);
     let s = subst(x.substance);
+    if (RP.pad0 != 0u && atomicLoad(&acc[ctl(CTL_FLAGS + 3u)]) != 0u) { burn_faces(c, &x, s); }
     if (!inert_air(x, s)) {
         var wind = I(0u, 0u);
         if (open_water(x)) { wind = wind_over(c); }

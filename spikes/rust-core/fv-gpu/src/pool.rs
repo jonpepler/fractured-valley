@@ -128,7 +128,7 @@ pub struct PoolDiffusion {
     pub device: wgpu::Device,
     pub queue: wgpu::Queue,
     pub adapter_info: wgpu::AdapterInfo,
-    pipelines: [wgpu::ComputePipeline; 41],
+    pipelines: [wgpu::ComputePipeline; 42],
     bind_group: wgpu::BindGroup,
     /// Every job's parameter blocks (bindings 0, 9 and 10, dynamic offsets).
     jobs: wgpu::Buffer,
@@ -218,8 +218,9 @@ impl PoolDiffusion {
         let table = buf("table", table_len + agg_words + cells / 8, U::STORAGE | U::COPY_DST);
         // Atomic scratch for the flame patches: 6 words a cell.
         // Then the control words: round flags, the carrying sub-steps, and
-        // the blocks whose open cells changed (at the tick's start and end).
-        let aux = buf("acc", cells * 6 + CTL_FLAGS + 3, U::STORAGE | U::COPY_DST | U::COPY_SRC);
+        // the blocks whose open cells changed (at the tick's start and end),
+        // whether any fat is hot, and per slot whether fat may burn there.
+        let aux = buf("acc", cells * 6 + CTL_FLAGS + 4 + slots, U::STORAGE | U::COPY_DST | U::COPY_SRC);
         let lim = buf("limits", cells * 2, U::STORAGE | U::COPY_SRC);
         // The face scratch also holds the flow's block arrays (41 words per
         // block), each block's residual (2) and the coarse correction's
@@ -248,7 +249,7 @@ impl PoolDiffusion {
         let names = ["limits_pass", "apply_pass", "faces_scratch", "limits_scratch", "apply_scratch", "carry_prepare", "carry_apply", "carry_prepare2", "carry_faces", "carry_apply2", "react_main",
             "flow_gather", "flow_carried", "flow_forced", "flow_div", "flow_pressure", "flow_project", "sides_main", "reach_init", "reach_round", "brick_hash_main",
             "label_init", "label_round", "release_sum", "dstar_root", "eddy_scale", "flow_vel", "cfl_steps", "fill_settle", "flow_mask", "flow_area", "flow_balance", "flow_expose_init", "flow_expose_round",
-            "agg_r0", "agg_restrict", "agg_sor", "agg_resid", "agg_prolong", "agg_apply", "agg_changed"];
+            "agg_r0", "agg_restrict", "agg_sor", "agg_resid", "agg_prolong", "agg_apply", "agg_changed", "beside_main"];
         let pipelines = names.map(|e| device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor { label: Some(e), layout: Some(&layout), module: &module, entry_point: Some(e), compilation_options: Default::default(), cache: None }));
         let bge: Vec<wgpu::BindGroupEntry> = (0..11).map(|b| wgpu::BindGroupEntry { binding: b as u32, resource: if uni(b as u32) {
             wgpu::BindingResource::Buffer(wgpu::BufferBinding { buffer: all[b], offset: 0, size: std::num::NonZeroU64::new(64) })
@@ -293,6 +294,10 @@ impl PoolDiffusion {
             p64(&mut words, s.full_mass.0); p64(&mut words, s.porosity.0 as i64); words.push(s.permeable as u32);
             p64(&mut words, s.surface_per_volume); p64(&mut words, s.composition[0]); p64(&mut words, s.specific_heat.0);
             p64(&mut words, s.conductivity); p64(&mut words, s.volatile_chemical.0);
+            // Fat's oxygen and CO₂ as it turns to gas, ‰ (16 bits each).
+            let [take, give] = s.vapour_burn;
+            assert!((0..1 << 16).contains(&take) && (0..1 << 16).contains(&give), "vapour_burn fits 16 bits");
+            words.push(take as u32 | (give as u32) << 16);
             words.resize(start + SUB_WORDS, 0);
         }
         let t = fv_core::tables::tables();
@@ -473,9 +478,14 @@ impl PoolDiffusion {
     /// Runs kernels in order, each with its own parameters, in one submit,
     /// waited for (its time is one entry of `kernel_ms`).
     fn run(&mut self, jobs: &[(usize, [u32; 16])]) {
-        let t0 = Instant::now();
         let items: Vec<Item> = jobs.iter().map(|&(k, p)| Item::Run(self.job(k, p))).collect();
-        self.submit(&items);
+        self.run_items(&items)
+    }
+
+    /// [`PoolDiffusion::run`] for items already made.
+    fn run_items(&mut self, items: &[Item]) {
+        let t0 = Instant::now();
+        self.submit(items);
         self.device.poll(wgpu::PollType::wait_indefinitely()).expect("GPU poll");
         self.kernel_ms.push(ms(t0));
     }
@@ -620,6 +630,23 @@ impl PoolDiffusion {
         self.queue.write_buffer(&self.tallies, (self.slots * 8 * 16 * 4) as u64, bytemuck::cast_slice(&[0u32]));
         self.wait();
         t.upload += ms(t0);
+    }
+
+    /// The reaction, and before it, where fat may be anywhere
+    /// (`World::fat_bricks`), what each cell shows its neighbours for it.
+    fn react_items(&self, w: &World, p: [u32; 16]) -> Vec<Item> {
+        let near = fv_core::chem::bricks_near_fat(w);
+        let fat = !near.is_empty();
+        if fat {
+            let mut flags = vec![0u32; self.slots];
+            for (b, &n) in near.iter().enumerate() { flags[self.slot_of[b]] = n as u32 }
+            self.queue.write_buffer(&self.aux, ((self.ctl() + CTL_FLAGS + 4) * 4) as u64, bytemuck::cast_slice(&flags));
+        }
+        let mut react = self.job(10, p);
+        react.rp[10] = fat as u32;
+        let mut items = if fat { vec![Item::Clear(Buf::Acc, self.ctl() + CTL_FLAGS + 3, 1), Item::Run(self.job(41, p))] } else { Vec::new() };
+        items.push(Item::Run(react));
+        items
     }
 
     /// `chem::flame_reach` on the GPU, from copy `copy`: seeds, then rounds of
@@ -998,7 +1025,8 @@ impl PoolDiffusion {
         };
         self.reach(w, cur, &mut t);
         let p = self.params(w, cur, 1, false);
-        self.run(&[(10, p)]);
+        let items = self.react_items(w, p);
+        self.run_items(&items);
         t.compute = self.kernel_ms.iter().sum();
         self.read_back(w, 1 - cur, &mut t, false, true);
         self.newest = Some(1 - cur);
@@ -1067,7 +1095,7 @@ impl PoolDiffusion {
         }
         // The reaction: the flame reach again, then react (cur → 1 − cur).
         self.reach_items(w, cur, 2 * r, &mut items);
-        items.push(Item::Run(self.job(10, self.params(w, cur, 1, false))));
+        items.extend(self.react_items(w, self.params(w, cur, 1, false)));
         // The open cells the tick leaves, checked against the key (`agg_after_tick`).
         self.agg_check_items(w, flow, 1 - cur, true, &mut items);
         (items, 1 - cur)

@@ -21,6 +21,8 @@ pollster = "0.4"
 fv-core = { path = "../fv-core" }
 # examples/bench: the valley's crib scene, and CPU thread pools of each size.
 fv-wasm = { path = "../fv-wasm" }
+# tests: body fat, whose gas comes off with some of it already burnt.
+fv-rot = { path = "../fv-rot" }
 rayon = "1.10"
 
 # On Windows (Direct3D 12), the shaders are compiled with DXC built in: the

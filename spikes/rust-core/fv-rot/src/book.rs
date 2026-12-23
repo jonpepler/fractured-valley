@@ -47,15 +47,38 @@ impl Gases {
 }
 
 /// Respiring `dm` µg of organic matter: `dm + o2 == co2 + vapour` exactly.
-pub fn respiration(dm: i64) -> Gases { respiration_with(dm, 1 << 31) }
+pub fn respiration(dm: i64) -> Gases { respiration_with(dm, 1 << 31, WOODY) }
+
+/// How a substance's organic matter burns, fast or slow: the O₂ a gram
+/// takes in all, and CO₂'s share of what comes of it (‰).
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub struct Balance { pub o2: i64, pub co2_share: i64 }
+
+/// Wood's, and all else at 15.6 MJ/kg.
+pub const WOODY: Balance = Balance { o2: O2_PER_FUEL, co2_share: CO2_SHARE };
+
+/// `s`'s own: what it takes as it turns to gas (`Substance::vapour_burn`)
+/// and what the gas takes after, together.
+pub fn balance(s: &Substance) -> Balance {
+    let [take, co2] = s.vapour_burn;
+    if take == 0 { return WOODY }
+    let o2 = take + O2_PER_FUEL;
+    let co2 = co2 + (1_000 + O2_PER_FUEL) * CO2_SHARE / 1_000;
+    Balance { o2, co2_share: (co2 * 1_000 + (1_000 + o2) / 2) / (1_000 + o2) }
+}
+
+/// Whether `s`'s organic matter rots to gas without oxygen. Fat doesn't,
+/// here: kept from air it lasts, as grave wax (adipocere) does for years.
+/// (Labelled: real bacteria turn it to that wax first, and slowly to gas.)
+pub fn ferments(s: &Substance) -> bool { s.vapour_burn[0] == 0 }
 
 /// [`respiration`] with its splits rounded by a seeded coin (see
 /// `kin::round`) rather than floored: a few µg at a time, flooring would
 /// shortchange CO₂ in favour of vapour.
-pub fn respiration_with(dm: i64, coin: u32) -> Gases {
-    let o2 = crate::kin::round((dm * O2_PER_FUEL) as i128, 1_000, coin) as i64;
+pub fn respiration_with(dm: i64, coin: u32, b: Balance) -> Gases {
+    let o2 = crate::kin::round((dm * b.o2) as i128, 1_000, coin) as i64;
     let products = dm + o2;
-    let co2 = crate::kin::round((products * CO2_SHARE) as i128, 1_000, coin.rotate_left(16)) as i64;
+    let co2 = crate::kin::round((products * b.co2_share) as i128, 1_000, coin.rotate_left(16)) as i64;
     Gases { o2, co2, vapour: products - co2, fuel: 0 }
 }
 
@@ -80,7 +103,7 @@ pub fn fermentation_with(dm: i64, coin: u32) -> Gases {
 /// The largest dm whose respiration the O₂ `o2` µg can feed.
 /// (One µg less than the exact share, since the O₂ split is rounded by a
 /// coin and may round up.)
-pub fn respirable(o2: i64) -> i64 { if o2 <= 0 { 0 } else { (o2 * 1_000 / O2_PER_FUEL - 1).max(0) } }
+pub fn respirable(o2: i64, b: Balance) -> i64 { if o2 <= 0 { 0 } else { (o2 * 1_000 / b.o2 - 1).max(0) } }
 
 /// A mass change to one cell, as the rot step asks for it.
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
@@ -124,7 +147,7 @@ pub fn set_temps(c: &mut Cell, subs: &[Substance], t: Temps) {
     c.solid_energy = c.core_capacity(subs) * t.core;
 }
 
-fn energy_of(c: &Cell, subs: &[Substance]) -> i128 {
+pub fn energy_of(c: &Cell, subs: &[Substance]) -> i128 {
     let mut t = Totals::default();
     t.add(c, subs);
     t.energy()
@@ -323,9 +346,10 @@ pub fn edit(w: &mut World, books: &mut Books, at: [usize; 3], ch: Change, clock:
     let to_gas = ch.respired + ch.fermented;
     let organic_out = to_gas + ch.mineralised;
     if organic_out > before.solid[VOLATILE].0 || -ch.mineralised > before.solid[MINERAL].0 { return None }
-    let g = respiration_with(ch.respired, ch.coin).add(fermentation_with(ch.fermented, ch.coin.rotate_left(8)));
-    if clock == Clock::Local && g.o2 > before.gas[Gas::Oxygen as usize].0 { return None }
     let s = &subs[before.substance as usize];
+    if ch.fermented > 0 && !ferments(s) { return None }
+    let g = respiration_with(ch.respired, ch.coin, balance(s)).add(fermentation_with(ch.fermented, ch.coin.rotate_left(8)));
+    if clock == Clock::Local && g.o2 > before.gas[Gas::Oxygen as usize].0 { return None }
 
     // Energy, as direct transfers (each exact; no store is recomputed):
     // - the chemical energy that goes (`heat`, a higher heating value)
@@ -484,8 +508,11 @@ pub fn ground_under(w: &World, at: [usize; 3]) -> [usize; 3] {
 
 /// The water (µg) a carcass's remains can hold: soft tissue as much as when
 /// fresh (2.6 g a gram; 2.3 over the whole body), bone and char 0.3 g a gram.
-pub fn tissue_holds(c: &Cell) -> i64 {
-    c.solid[VOLATILE].0 / 10 * 26 + (c.solid[CHAR].0 + c.solid[MINERAL].0) / 10 * 3
+/// Fat, too, as much as when fresh (`subs::fat`): 150 g to its 980 g of fat a kg.
+pub fn tissue_holds(c: &Cell, subs: &[Substance]) -> i64 {
+    let v = c.solid[VOLATILE].0;
+    let soft = if crate::subs::is_fat(subs, c.substance) { v * crate::subs::FAT_WATER / 980 } else { v / 10 * 26 };
+    soft + (c.solid[CHAR].0 + c.solid[MINERAL].0) / 10 * 3
 }
 
 /// How full of water the soil's pores may be for a carcass to drain into it,
@@ -503,7 +530,7 @@ const SEEP_TO: i64 = 620;
 pub fn seep(w: &mut World, at: [usize; 3]) -> i64 {
     if at[2] == 0 || !writable(w, at) { return 0 }
     let mut a = *w.get(at[0], at[1], at[2]);
-    if a.water.0 <= tissue_holds(&a) || a.solid_mass().0 <= 0 { return 0 }
+    if a.water.0 <= tissue_holds(&a, &w.subs) || a.solid_mass().0 <= 0 { return 0 }
     let under = ground_under(w, [at[0], at[1], at[2] - 1]);
     let mut out = 0;
     // Straight down, then, as that fills, into the soil beside it.
@@ -511,7 +538,7 @@ pub fn seep(w: &mut World, at: [usize; 3]) -> i64 {
         let (x, y) = (under[0] as i64 + dx, under[1] as i64 + dy);
         if x < 0 || y < 0 || x >= w.nx as i64 || y >= w.ny as i64 { continue }
         for deep in 0..4.min(under[2] + 1) {
-            let over = a.water.0 - tissue_holds(&a);
+            let over = a.water.0 - tissue_holds(&a, &w.subs);
             if over <= 0 { return out }
             let g = [x as usize, y as usize, under[2] - deep];
             let mut b = *w.get(g[0], g[1], g[2]);

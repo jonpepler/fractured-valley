@@ -348,6 +348,7 @@ version = "0.0.0"
 dependencies = [
  "bytemuck",
  "fv-core",
+ "fv-rot",
  "fv-wasm",
  "pollster",
  "rayon",

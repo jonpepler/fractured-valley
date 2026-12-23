@@ -21,6 +21,9 @@ they are defined, in `src/lib.rs` (`Params`), and checked in
 | Purge fluid draining from a carcass (`k_purge`) | 6 a year at full bloom | [approx] | Carter et al. 2007: a large share of the soft tissue enters the soil |
 | Wettest soil a carcass drains into (`DRAIN_TO`, `SEEP_TO`) | 65 % and 62 % of the pores | [approx] | Decomposers still work at full rate there (Linn & Doran 1984) |
 | Soft tissue left when it is drawn as bone (`BONE_BELOW`) | 6 % | [U] | A choice of look: chemistry and rates don't change at it |
+| Body fat rotting (`k_fat`) | 5 a year at 25 °C, with air (flesh: 20) | [U] | No measured rate for a carcass found. Slower than flesh because it must be split first and has almost no nitrogen; none rots without oxygen |
+| Water in fresh body fat (`FAT_WATER`) | 150 g a kg dry (13 % of the tissue) | [approx] | Fat tissue holds about 10 to 30 % water |
+| Nitrogen in fat tissue (`cn_fat`) | about 5.6 g a kg dry | [approx] | Fat tissue is about 3 % protein (Martin et al. 1994) |
 | Microbial death in a bloom (`k_death_bloom`) | about 0.1 a day | [approx] | Blooms turn over in days, not a year |
 | Mineral nitrogen leaching (`k_leach`) | about 0.1 a day at full wetness | [approx] | To be checked against field drainage once rain falls here |
 | Nitrogen fungi draw up (`draw_up`) | all of last step's shortfall | [approx] | Frey et al. 2000 show the transport, not this rate |
@@ -38,4 +41,11 @@ Each has a test expected to fail, listed in `fv-soak/known-gaps.tsv`.
 - **No sun on the slow clock.** Sun and shade make no difference to a carcass
   over days; "shade" only means more humid air.
 - **No rain on a carcass.** One that has dried out stays dry.
+- **Fat burns on without a wick.** Once lit, body fat keeps burning by itself.
+  Real body fat goes out without a wick (cloth, charred wood) or heat from
+  outside.
+- **Fat needs air beside it to burn.** It gives off no vapour without oxygen,
+  so fat dripping into flames doesn't flare. It doesn't melt, run or drip
+  either.
+- **Old fat never becomes soil.** The last wisp of it lies there for good.
 - **On the fast clock** far-off rot is within about 1 % of near, not exact.

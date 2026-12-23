@@ -118,6 +118,32 @@ fn a_campfire_at_night_is_the_same_with_the_whole_tick_in_one_submit() {
     }
 }
 
+/// Hot body fat over the fire, burning in the air beside it (`chem::beside`),
+/// with the state kept on the GPU: nothing comes back for it between syncs.
+#[test]
+fn burning_fat_is_the_same_with_the_state_kept_on_the_gpu() {
+    use fv_core::cell::{Cell, VOLATILE};
+    let make = || {
+        let f = campfire(24, 16);
+        let mut w = f.world;
+        fv_rot::subs::add_local(&mut w.subs);
+        let id = fv_rot::subs::fat_id(&w.subs).unwrap();
+        let mut c = Cell::solid_of(id, 1000, 150, celsius(15), &w.subs);
+        for (i, (x, y)) in [(1, 1), (2, 1), (1, 2), (2, 2)].into_iter().enumerate() {
+            c.set_temperature(celsius(350 + 150 * i as i64), &w.subs);
+            w.set(f.fire.0 + x, f.fire.1 + y, 6, c);
+        }
+        let mut sim = Sim::new(w, Sky::afternoon());
+        torch(&mut sim, &f.torch, 30, joules(2_000));
+        sim
+    };
+    let fat = |s: &Sim| { let id = fv_rot::subs::fat_id(&s.world.subs).unwrap(); s.world.cells.iter().filter(|c| c.substance == id).map(|c| c.solid[VOLATILE].0).sum::<i64>() };
+    let before = fat(&make());
+    if let Some((sim, _)) = compare(make, Run { ticks: 40, resident: true, sync_every: 13, ..RUN }) {
+        assert!(before - fat(&sim) > 100_000, "the fat didn't burn: {} µg", before - fat(&sim));
+    }
+}
+
 #[test]
 fn a_lit_valley_in_wind_is_the_same_with_the_whole_tick_in_one_submit() { compare(lit_valley_in_wind, Run { ticks: 30, ..RUN }); }
 

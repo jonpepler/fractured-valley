@@ -141,6 +141,8 @@ pub struct Sim {
     /// This tick's: cells were written between ticks or by its commands
     /// (not by its own phases), so the steady light is traced afresh.
     edited: bool,
+    /// What `World::fat_bricks` was listed for ([`find_fat`]). Derived.
+    fat_listed: Option<(u64, u64, usize)>,
     pub sky: Sky,
     pub queue: Vec<Scheduled>,
     /// Air motion sub-steps per tick (each can carry one cell's worth).
@@ -276,13 +278,24 @@ fn now_ns() -> u128 {
 #[cfg(not(feature = "phase-timing"))]
 macro_rules! timed { ($s:expr, $k:expr, $e:expr) => {{ let _ = $k; $e }} }
 
+/// Lists again where fat is (`World::fat_bricks`) if cells were written (only
+/// a write puts fat anywhere: this tick's commands, a death, a piece
+/// landing) or the pool holds other bricks. Nothing to do without fat in
+/// the table.
+fn find_fat(w: &mut World, listed: &mut Option<(u64, u64, usize)>) {
+    if w.subs.iter().all(|s| s.vapour_burn[0] == 0) { return }
+    let pool = { use std::hash::{Hash, Hasher}; let mut h = rustc_hash::FxHasher::default(); w.index.keys.hash(&mut h); h.finish() };
+    let now = Some((w.writes, pool, w.subs.len()));
+    if *listed != now { *listed = now; w.fat_bricks = chem::bricks_with_fat(w) }
+}
+
 impl Sim {
     pub fn new(world: World, sky: Sky) -> Sim {
         let flow = Flow::new(&world);
         let books = Books::open(&world);
         let light = Light::new(world.cells.len());
         #[allow(unused_mut)]
-        let mut sim = Sim { world, flow, books, light, sky, queue: Vec::new(), advect_steps: crate::flow::ADVECT_STEPS, diffuse_hook: None, advect_hook: None, react_hook: None, level_hook: None, flow_hook: None, tick_hook: None, radiate_hook: None, tick_all_hook: None, cells_hook: None, bodies: Bodies::new(), structure_every: 10, radiation: Radiation::default(), flames: None, #[cfg(feature = "phase-timing")] clock: PhaseClock::default(), levels: None, cpu_phase: None, lights: Vec::new(), window_boxes: Vec::new(), writes_seen: 0, edited: false, ext: Default::default() };
+        let mut sim = Sim { world, flow, books, light, sky, queue: Vec::new(), advect_steps: crate::flow::ADVECT_STEPS, diffuse_hook: None, advect_hook: None, react_hook: None, level_hook: None, flow_hook: None, tick_hook: None, radiate_hook: None, tick_all_hook: None, cells_hook: None, bodies: Bodies::new(), structure_every: 10, radiation: Radiation::default(), flames: None, #[cfg(feature = "phase-timing")] clock: PhaseClock::default(), levels: None, cpu_phase: None, lights: Vec::new(), window_boxes: Vec::new(), writes_seen: 0, edited: false, fat_listed: None, ext: Default::default() };
         // Experiment: two-resolution wind, when the run asks for it.
         #[cfg(feature = "wind-two-res")]
         if let Some(r) = crate::wind2::requested() { crate::wind2::install(&mut sim, r) }
@@ -432,6 +445,7 @@ impl Sim {
         w.begin_body_loads(None);
         // Whatever the commands (or edits since the last tick) touched wakes.
         w.sleep_after_commands();
+        find_fat(w, &mut self.fat_listed);
         // Cells changed from outside the tick: trace the steady light afresh.
         if self.edited { self.light.steady = None; for l in self.lights.iter_mut() { l.steady = None } }
     }
@@ -538,6 +552,7 @@ impl Sim {
         // Bodies' loads: only on refined cells (the levels refine no brick for one).
         { let l: &crate::levels::Levels = &lv; let b = crate::world::B; w.begin_body_loads(Some(&|p: [usize; 3]| l.is_coarse_key([(p[0] / b) as i32, (p[1] / b) as i32, (p[2] / b) as i32]))); }
         w.sleep_after_commands();
+        find_fat(w, &mut self.fat_listed);
         // Cells changed from outside the tick: trace the steady light afresh.
         if self.edited { self.light.steady = None; for l in self.lights.iter_mut() { l.steady = None } }
         timed!(self, 0, match self.level_hook.as_mut() { Some(h) => h.diffuse(&mut lv, w, &self.flow), None => lv.diffuse(w, &self.flow) });

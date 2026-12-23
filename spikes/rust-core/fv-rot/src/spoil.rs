@@ -22,6 +22,8 @@ use crate::kin::ONE;
 use crate::Kind;
 use crate::Stage;
 use fv_core::cell::Cell;
+use fv_core::substance::Substance;
+use crate::subs;
 use fv_core::units::*;
 
 /// ln(10) in 1/256 units.
@@ -84,11 +86,24 @@ pub fn water_activity(mc_permille: i64) -> i64 {
     990
 }
 
-/// The gamma factor for water, Q16.
-pub fn f_water(g: Guild, c: &Cell) -> i64 {
+/// The dry matter a cell's water is held by. Fat itself takes up none:
+/// adipose tissue's water is in its cells and fibres, ~1/20 of its dry
+/// mass, which are as wet as flesh.
+pub fn wettable(c: &Cell, subs: &[Substance]) -> i64 {
     let dry = c.solid_mass().0;
-    if dry <= 0 { return 0 }
-    let aw = water_activity((c.water.0 as i128 * 1_000 / dry as i128) as i64);
+    if subs::is_fat(subs, c.substance) { dry / 20 } else { dry }
+}
+
+/// The water a cell's tissue holds, ‰ of the dry matter that takes it up
+/// ([`wettable`]).
+pub fn moisture(c: &Cell, subs: &[Substance]) -> i64 {
+    (c.water.0.max(0) as i128 * 1_000 / wettable(c, subs).max(1) as i128).min(i64::MAX as i128) as i64
+}
+
+/// The gamma factor for water, Q16.
+pub fn f_water(g: Guild, c: &Cell, subs: &[Substance]) -> i64 {
+    if c.solid_mass().0 <= 0 { return 0 }
+    let aw = water_activity(moisture(c, subs));
     ((aw - g.aw_min).max(0) * ONE / (1_000 - g.aw_min).max(1)).min(ONE)
 }
 
