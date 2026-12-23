@@ -65,3 +65,20 @@ fn a_person_who_dies_lies_as_flesh_and_rots() {
     assert!(s.advance_rot(86_400.0 * 3.0));
     check(&s, "three days on");
 }
+
+/// In the generated valley, rot is on, but a body lies only on ground
+/// held at 10 cm: on ground still at 40 cm the death is refused for now,
+/// with nothing changed (the person stands on, the books exact).
+#[cfg(feature = "rot")]
+#[test]
+fn a_death_on_coarse_valley_ground_is_refused_with_nothing_changed() {
+    let mut s = Sandbox::generated(16, 7).unwrap();
+    s.step(2);
+    let (x, y) = (s.sim().world.nx as i32 / 2, s.sim().world.ny as i32 / 2);
+    s.place_body(x, y, s.sim().world.nz as i32 - 1, "person");
+    for _ in 0..10 { s.step(1); check(&s, "standing") }
+    let before = (s.hash(), s.living_now().figures.len());
+    assert!(!s.body_dies(), "refused on 40 cm ground");
+    assert_eq!((s.hash(), s.living_now().figures.len()), before, "nothing changed");
+    for _ in 0..5 { s.step(1); check(&s, "after") }
+}

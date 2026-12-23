@@ -196,6 +196,15 @@ try {
   check(vpng.length > 5000, `valley: drawn (${vpng.length} bytes)`)
   if (out) writeFileSync(join(out, `sandbox-valley-${engine}.png`), vpng)
   console.log(`  valley: tick ${s.tick}, ${JSON.stringify(s.levels)}, phases ${JSON.stringify(s.phases)}`)
+  // Skip a season in the valley too (when this build has rot): the ground's
+  // top layer rots, at 10 cm and 40 cm alike, and the books stay exact.
+  if (await page.locator('#skipSeason').isVisible()) {
+    const skipped = s.edits, t0 = Date.now()
+    await page.click('#skipSeason')
+    s = await until('valley: season skipped', s => s.edits > skipped, 300_000)
+    s = await until('valley: books after the skip', s => s.books_tick === s.tick && s.edits > skipped, 60_000)
+    check(s.energy_gap === '0' && s.mass_gap === '0' && s.first_impossible === null, `valley: a season skipped in ${Date.now() - t0} ms, gaps ${s.energy_gap}/${s.mass_gap}, impossible ${s.first_impossible}`)
+  }
 
   // The benchmark, headless and quick.
   // Wait only for the navigation to start: the page runs the benchmark as

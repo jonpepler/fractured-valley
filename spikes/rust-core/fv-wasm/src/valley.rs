@@ -302,7 +302,12 @@ pub fn build_in(metres: u32, seed: u64, dryness: i64) -> (Sim, Valley) {
     let mut spans = Vec::with_capacity((n * n) as usize);
     for by in y0..y0 + n { for bx in x0..x0 + n { let (a, b) = g.column_span(bx, by); spans.push((a, b)); lo = lo.min(a); hi = hi.max(b) } }
     let size = [n as usize, n as usize, (hi - lo + 3) as usize];
-    let w = g.pool(Edits::new(), [x0, y0, lo], size, (g.params().floor_z / B as i64) as i32);
+    #[allow(unused_mut)]
+    let mut w = g.pool(Edits::new(), [x0, y0, lo], size, (g.params().floor_z / B as i64) as i32);
+    // Rot's own substances (flesh, food) join the table now, before the
+    // view's water takes the next id: added later, they would take water's.
+    #[cfg(feature = "rot")]
+    fv_rot::subs::add_to_world(&mut w);
     let water = w.subs.len() as u8;
     let sky = Sky::afternoon();
     let mut sim = Sim::new(w, sky);

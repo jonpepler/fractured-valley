@@ -195,6 +195,11 @@ pub struct Sandbox {
     /// tick. With the edit count it last took in new dead matter at.
     #[cfg(feature = "rot")]
     rot: Option<(fv_rot::Rot, u64)>,
+    /// In the valley, cells a tool's edit wrote (and the cell under each),
+    /// for rot to take once their brick is at 10 cm and the edit has landed
+    /// (a scan of the whole valley per edit would cost a quarter second).
+    #[cfg(feature = "rot")]
+    rot_edits: Vec<[usize; 3]>,
     /// Plants (WO25), from the first tree planted or day grown.
     #[cfg(feature = "plants")]
     flora: Option<fv_plants::flora::Flora>,
@@ -237,7 +242,7 @@ impl Sandbox {
         #[cfg(all(target_arch = "wasm32", feature = "phase-timing"))]
         { let _ = fv_core::sim::CLOCK.set(browser_clock); }
         let seq_tick = sim.world.tick;
-        Sandbox { sim, viewer: Viewer::new(), seq: 0, seq_tick, phase_ms: [0.0; PHASES], edits: 0, valley: None, covers_sent: None, foliage_sent: None, books_cache: None, #[cfg(feature = "bodies")] bodies: None, #[cfg(feature = "bodies")] last_body: None, #[cfg(feature = "rot")] rot: None, #[cfg(feature = "plants")] flora: None, #[cfg(feature = "plants")] flora_edits: 0, #[cfg(feature = "plants")] leafy: Vec::new(), #[cfg(all(feature = "plants", feature = "rot"))] live_last: Default::default() }
+        Sandbox { sim, viewer: Viewer::new(), seq: 0, seq_tick, phase_ms: [0.0; PHASES], edits: 0, valley: None, covers_sent: None, foliage_sent: None, books_cache: None, #[cfg(feature = "bodies")] bodies: None, #[cfg(feature = "bodies")] last_body: None, #[cfg(feature = "rot")] rot: None, #[cfg(feature = "rot")] rot_edits: Vec::new(), #[cfg(feature = "plants")] flora: None, #[cfg(feature = "plants")] flora_edits: 0, #[cfg(feature = "plants")] leafy: Vec::new(), #[cfg(all(feature = "plants", feature = "rot"))] live_last: Default::default() }
     }
     pub fn sim(&self) -> &Sim { &self.sim }
     /// Rot and mould, once started (see [`Sandbox::advance_rot`]).
@@ -295,7 +300,17 @@ impl Sandbox {
         if let Some((r, seen)) = self.rot.as_mut() {
             // Dead matter placed since (an edit lands on the tick after it's
             // made): start rotting it too.
-            if *seen != self.edits { adopt_new(r, &self.sim); *seen = self.edits }
+            // (Not in the valley: a scan of every cell there costs a
+            // quarter of a second; its ground was taken when rot started.)
+            if *seen != self.edits { if self.valley.is_none() { adopt_new(r, &self.sim) } *seen = self.edits }
+            if self.valley.is_some() && !self.rot_edits.is_empty() {
+                let sim = &self.sim;
+                self.rot_edits.retain(|&at| {
+                    if !crate::valley::fine(sim, crate::valley::key_of(at[0] as u16, at[1] as u16, at[2] as u16)) { return true }
+                    if !r.patches.contains_key(&at) && fv_rot::Rot::dead_for_sure(sim, at) { r.adopt(sim, at); }
+                    false
+                });
+            }
             r.after_tick(&mut self.sim);
         }
         self.sim.writes_are_physics();
@@ -334,6 +349,13 @@ impl Sandbox {
     }
 
     fn schedule(&mut self, command: Command) {
+        #[cfg(feature = "rot")]
+        // (Before rot starts, its first scan takes what's there.)
+        if let (Some(_), Some(_), Command::Put { x, y, z, .. }) = (self.valley.as_ref(), self.rot.as_ref(), command) {
+            let at = [x as usize, y as usize, z as usize];
+            self.rot_edits.push(at);
+            if at[2] > 0 { self.rot_edits.push([at[0], at[1], at[2] - 1]) }
+        }
         let tick = self.sim.world.tick;
         if tick != self.seq_tick { self.seq_tick = tick; self.seq = 0 }
         self.sim.schedule(Scheduled { tick, peer: 0, seq: self.seq, command });
@@ -557,20 +579,30 @@ impl Sandbox {
     /// takes it from there, on the ticks and on the skip-ahead button.
     /// Rot's local substances (`flesh`, `food`) join the end of the
     /// world's substance table on the first try; nothing else moves.
-    /// False if there's no one, in the valley (rot isn't there yet), or if
-    /// the death is refused (no room), with the world and the person as
-    /// they were. Between ticks, from a button.
+    /// In the valley the body lies only on ground held at 10 cm: on ground
+    /// still at 40 cm the death is refused for now (no room), until a way
+    /// to refine the bricks under it lands (as planting waits for, WO25).
+    /// False if there's no one, or if the death is refused, with the world
+    /// and the person as they were. Between ticks, from a button.
     #[cfg(all(feature = "bodies", feature = "rot"))]
     pub fn body_dies(&mut self) -> bool {
-        if self.valley.is_some() { return false }
-        let (Some(id), Some(b)) = (self.last_body, self.bodies.as_mut()) else { return false };
+        let Some(id) = self.last_body else { return false };
         self.sim.sync();
-        fv_rot::subs::add_local(&mut self.sim.world.subs);
-        let Ok(d) = b.die(id, &mut self.sim, 255) else { return false };
-        self.last_body = b.list.last().map(|b| b.id);
+        self.die_now(id).is_ok()
+    }
+
+    /// Body `id` dies now (see `body_dies`), or the reason it can't.
+    #[cfg(all(feature = "bodies", feature = "rot"))]
+    fn die_now(&mut self, id: u64) -> Result<(), fv_body::die::Refused> {
+        let Some(b) = self.bodies.as_mut() else { return Err(fv_body::die::Refused::NoBody) };
+        // (The valley has them from the start: see `valley::build_in`.)
+        fv_rot::subs::add_to_world(&mut self.sim.world);
+        let d = b.die(id, &mut self.sim, 255)?;
+        if self.last_body == Some(id) { self.last_body = b.list.last().map(|b| b.id) }
         let edits = self.edits;
+        let valley = self.valley.is_some();
         let (r, seen) = self.rot.get_or_insert_with(|| (fv_rot::Rot::new(), u64::MAX));
-        if *seen != edits { adopt_new(r, &self.sim) }
+        take_dead(r, seen, edits, valley, &self.sim);
         // The plants' live soil matter is never rotted (as in advance_rot).
         #[cfg(feature = "plants")]
         if let Some(f) = self.flora.as_ref() { hand_over_live(f, r, &self.sim, &mut self.live_last) }
@@ -589,7 +621,7 @@ impl Sandbox {
         // The count from before this edit, as advance_rot keeps it, so the
         // next tick looks once more for dead matter commands left there.
         *seen = edits;
-        true
+        Ok(())
     }
 
     /// The living things to draw now, as bytes for the screen
@@ -607,15 +639,17 @@ impl Sandbox {
 
     /// Skip `seconds` ahead for rot and mould (WO22's slow clock): dead
     /// matter decays, soil takes up what it leaves. Starts rot on the first
-    /// call, and from then on every tick rots too. False in the valley
-    /// (not yet) or for nothing to skip. Between ticks, from a button.
+    /// call, and from then on every tick rots too (in the valley, the
+    /// ground's top layer: see `take_dead`). False for nothing to skip. Between ticks, from a button.
     #[cfg(feature = "rot")]
     pub fn advance_rot(&mut self, seconds: f64) -> bool {
-        if self.valley.is_some() || !(seconds > 0.0) { return false }
+        if !(seconds > 0.0) { return false }
         self.sim.sync();
         let edits = self.edits;
+        let valley = self.valley.is_some();
         let (r, seen) = self.rot.get_or_insert_with(|| (fv_rot::Rot::new(), u64::MAX));
-        if *seen != edits { adopt_new(r, &self.sim); *seen = edits }
+        take_dead(r, seen, edits, valley, &self.sim);
+        *seen = edits;
         // The plants' live soil matter is never rotted.
         #[cfg(feature = "plants")]
         if let Some(f) = self.flora.as_ref() { hand_over_live(f, r, &self.sim, &mut self.live_last) }
@@ -709,6 +743,19 @@ pub(crate) fn now_ms() -> f64 {
         static START: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
         START.get_or_init(std::time::Instant::now).elapsed().as_secs_f64() * 1e3
     }
+}
+
+/// Rot takes the dead matter it doesn't have yet. In a box, every cell
+/// that is surely dead, once per edit. In the valley, only when rot starts,
+/// and only the ground's top layer (WO22's `adopt_surface`): the soil deeper
+/// down is taken as steady, and a scan of the whole valley costs a quarter
+/// of a second; later dead matter there is adopted where it's made: a
+/// body's flesh at its death, a tool's edit on the tick after it lands
+/// (`rot_edits`).
+#[cfg(feature = "rot")]
+fn take_dead(r: &mut fv_rot::Rot, seen: &u64, edits: u64, valley: bool, sim: &Sim) {
+    if valley { if *seen == u64::MAX { r.adopt_surface(sim); } }
+    else if *seen != edits { adopt_new(r, sim) }
 }
 
 /// Start rotting the dead matter rot doesn't track yet (as
