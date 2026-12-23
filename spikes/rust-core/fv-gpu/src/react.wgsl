@@ -453,7 +453,14 @@ fn react_inner(x: ptr<function, C>, s: S, ambient: I, reach: u32, wind: I) {
 
     // Pyrolysis.
     if (gt0((*x).solid[VOLATILE])) {
-        let dm = pyrolysis_rate(*x, s);
+        // chem.rs: no more than the surface's store can pay for, c·ts
+        // (rounded up) and the gas's chemical energy beyond the solid's a µg.
+        let w = surface_store(*x, s);
+        var store = (*x).energy;
+        if (w == 0u) { store = (*x).skin; } else if (w == 1u) { store = (*x).solid_energy; }
+        let pay = add(mx(sub(i_(C_GAS_CHEM_FUEL), s.volatile_chemical), I(0u, 0u)), div(add(mul(mx(ts, I(0u, 0u)), s.sh), i_(999999)), i_(1000000)));
+        var dm = pyrolysis_rate(*x, s);
+        if (gt0(pay)) { dm = mn(dm, div(mx(store, I(0u, 0u)), pay)); }
         if (gt0(dm)) {
             solid_to_gas(x, s, dm, s.sh, ts);
             (*x).solid[VOLATILE] = sub((*x).solid[VOLATILE], dm);

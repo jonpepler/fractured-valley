@@ -418,6 +418,11 @@ fn boil_from_core(c: &mut Cell, subs: &[Substance], dm: Mass, t: Temperature) {
 /// vapour's sensible heat (as steam) and its latent heat come out of the
 /// solid's store and go into the gas's. The water's own extra heat capacity
 /// stays with the solid.
+/// What the surface store ([`Cell::surface_store`]) holds now, µJ.
+fn surface_now(c: &Cell, subs: &[Substance]) -> i64 {
+    if c.skin_capacity(subs).0 > 0 { c.skin.0 } else if c.has_solid() { c.solid_energy.0 } else { c.energy.0 }
+}
+
 fn evaporate(c: &mut Cell, subs: &[Substance], dm: Mass, ts: Temperature) {
     // No more than the surface's store can pay for: each µg takes its
     // vapour's heat c_v·ts and the latent L₀ from it (here rounded up, so
@@ -426,9 +431,9 @@ fn evaporate(c: &mut Cell, subs: &[Substance], dm: Mass, ts: Temperature) {
     // wet tuft's surface holds (its rate is set by the room in the cell's
     // air, not by the tuft's size), and that costs about twice the heat the
     // surface holds above 0 K: ~3.7 J a gram of water against ~1.8 J.
-    let store = if c.skin_capacity(subs).0 > 0 { c.skin } else if c.has_solid() { c.solid_energy } else { c.energy };
+    let store = surface_now(c, subs);
     let pay = LATENT_HEAT_VAPOUR.0 + (GAS_SPECIFIC_HEAT[Gas::Vapour as usize].0 * ts.0.max(0) + 999_999) / 1_000_000;
-    let dm = dm.min(Mass(store.0.max(0) / pay));
+    let dm = dm.min(Mass(store.max(0) / pay));
     if dm.0 <= 0 { return }
     water_moves(c, subs, dm, true);
     let e = (dm * GAS_SPECIFIC_HEAT[Gas::Vapour as usize]) * ts + dm * LATENT_HEAT_VAPOUR;
@@ -722,7 +727,14 @@ fn react_inner(mut c: Cell, subs: &[Substance], t: &Tables, ambient: Temperature
     // (fire-exposed charring rates, e.g. Eurocode 5: 0.65–1 mm/min standard,
     // faster in intense fires), so a 10 cm log burns for most of an hour.
     if c.solid[VOLATILE].0 > 0 {
-        let dm = pyrolysis_rate(&c, subs, t);
+        // No more than the surface's store can pay for, as `evaporate`: each
+        // µg leaving takes its heat c·ts (rounded up here) and the chemical
+        // energy the gas holds beyond the solid's, from the surface. Without
+        // this a small dry cell (a twig, a stem of a few grams, whose surface
+        // layer holds a few mJ) heated in sunlight went below 0 K in the tick
+        // it lit: the rate is set by the fuel bed, not by what its surface holds.
+        let pay = (GAS_CHEMICAL[Gas::Fuel as usize].0 - s.volatile_chemical.0).max(0) + (s.specific_heat.0 * ts.0.max(0) + 999_999) / 1_000_000;
+        let dm = if pay > 0 { pyrolysis_rate(&c, subs, t).min(Mass(surface_now(&c, subs).max(0) / pay)) } else { pyrolysis_rate(&c, subs, t) };
         if dm.0 > 0 {
             solid_to_gas(&mut c, subs, dm, s.specific_heat, ts);
             c.solid[VOLATILE] -= dm;
