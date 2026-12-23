@@ -73,6 +73,7 @@ const WATER: i32 = 67108864;      // 1 << 26: a cell of standing water (see `wat
 const SHRINK: i32 = 1073741824;   // 1 << 30: partly gone, drawn smaller (see `SHRUNK`)
 const SOFT_X: i32 = 134217728;    // 1 << 27: the +x face is a gentle step's riser (not on water)
 const SOFT_Y: i32 = 268435456;    // 1 << 28: … the +y face
+const FIRE_NEAR_SHIFT: u32 = 12u; // bits 12–15: how far within a fire's reach, 0 … 15 (its light keeps its warmth by night)
 
 // Which face each pixel of the 4×4 sprite belongs to: -1 none, 0 top, 1 left, 2 right.
 const FACE = array<i32, 16>(
@@ -122,7 +123,7 @@ const RAMP = array<f32, 8>(0.80, 0.87, 0.93, 0.97, 1.0, 1.03, 1.08, 1.14);
 // neutral daylight (linear).
 const SECTION_FILL: f32 = 0.25;
 
-// Surface patterns (bits 8..15 of the flags), chosen per substance in lib.rs.
+// Surface patterns (bits 8..11 of the flags), chosen per substance in lib.rs.
 const PLAIN: i32 = 0;
 const STONE: i32 = 1;
 const WOOD: i32 = 2;
@@ -444,7 +445,7 @@ fn shown_glow(glow: vec3<f32>) -> vec3<f32> {
 }
 
 fn flag(v: VOut, bit: i32) -> bool { return (v.cell.w & bit) != 0; }
-fn pattern(v: VOut) -> i32 { return (v.cell.w >> 8) & 0xff; }
+fn pattern(v: VOut) -> i32 { return (v.cell.w >> 8) & 0xf; }
 // Slope shading on natural ground's top (lib.rs `relief`, view only): a
 // factor near 1 in `mirror.w` of a dry, unwatered sprite, 0 for none.
 fn relief(v: VOut) -> f32 {
@@ -876,6 +877,7 @@ fn surface_key(v: VOut) -> f32 {
 @fragment
 fn fs_block(v: VOut) -> SpriteOut {
     var out: SpriteOut;
+    fire_near = f32((v.cell.w >> FIRE_NEAR_SHIFT) & 15) / 15.0;
     out.colour = block_colour(v);
     let key = surface_key(v);
     out.colour = vec4<f32>(hazed(out.colour.rgb, key, f32(v.cell.z + size_of(v.cell.w))), out.colour.a);
@@ -887,6 +889,7 @@ fn fs_block(v: VOut) -> SpriteOut {
 @fragment
 fn fs_tuft(v: VOut) -> SpriteOut {
     var out: SpriteOut;
+    fire_near = f32((v.cell.w >> FIRE_NEAR_SHIFT) & 15) / 15.0;
     out.colour = tuft_colour(v);
     let c = vec3<f32>(v.cell.xyz) + vec3<f32>(0.5 * f32(size_of(v.cell.w)));
     out.colour = vec4<f32>(hazed(out.colour.rgb, c.x + c.y + c.z, c.z), out.colour.a);

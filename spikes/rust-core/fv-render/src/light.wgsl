@@ -44,7 +44,8 @@ struct Look {
     // moon's light (0 … 1 at full moon).
     nightp: vec4<f32>,
     // x = the tone curve below the exposure: the renderer's own, or
-    // flatter for an eye adapted to the night (lib.rs `Exposure::adapt`).
+    // flatter for an eye adapted to the night (lib.rs `Exposure::adapt`);
+    // y = 1 when so adapted (firelight then keeps its colour).
     adapt: vec4<f32>,
 };
 
@@ -90,6 +91,13 @@ const LUMA = vec3<f32>(0.2126, 0.7152, 0.0722);
 // and of its 5778 K sunlight, as (red − blue) / sum.
 const T_SKY: f32 = -0.145;
 const T_SUN: f32 = -0.02;
+// Light this much warmer than the sun's (the sim's firelight) keeps its
+// colour to an eye adapted to the night.
+const T_FIRE: f32 = 0.3;
+// The warmest firelight shows (as `dev`): a wood fire's, about 1,900 K,
+// amber; its packets are one band each, so a few red ones alone would
+// show it redder than any flame (to an eye adapted to the night).
+const DEV_FIRE: f32 = 0.7;
 
 // How much of the open sky the face being drawn sees: 1 for a top face,
 // about half for a side (set by the caller before `shown`).
@@ -97,6 +105,10 @@ var<private> sky_seen: f32 = 1.0;
 // How far toward night vision the light `shown` last gave is (0 … 1),
 // for `hazed` to take the colour out of what it lit.
 var<private> night_seen: f32 = 0.0;
+// How far within a fire's reach what is being drawn is, 0 … 1 (lib.rs
+// `FIRE_NEAR_SHIFT`; set by the caller before `shown`): only there does
+// the sim's warm light keep its colour by night.
+var<private> fire_near: f32 = 0.0;
 
 // A colour of luminance 1 along the warm (t > 0) – cool (t < 0) axis.
 fn warmth(t: f32) -> vec3<f32> {
@@ -130,7 +142,8 @@ fn shown(light: vec3<f32>) -> vec3<f32> {
     // only in light beyond the sky's (firelight, the sun): in a face lit
     // by the sky alone, it is the noise of a few packets too.
     let dev = max((l3.r - l3.b) / sum - mix(T_SKY, T_SUN, k), -0.1);
-    var c = mix(lk.amb.rgb, lk.key.rgb, k) * warmth(lk.key.w * k * dev);
+    let dev_seen = min(dev, mix(dev, DEV_FIRE, lk.adapt.y * fire_near));
+    var c = mix(lk.amb.rgb, lk.key.rgb, k) * warmth(lk.key.w * k * dev_seen);
     c = c / dot(c, LUMA);
     // Night: dim light turns cool, and `hazed` takes most of the colour
     // out of the surface too, as rod vision does. An eye adapted to the
@@ -139,12 +152,32 @@ fn shown(light: vec3<f32>) -> vec3<f32> {
     // to a fire lifts the dim surroundings and sees them bluer (the
     // firelit middle keeps its exposure).
     let m = lk.nightp.x * clamp((lk.night.w - log2(sum) * 0.30103) / 1.3, 0.0, 1.0);
-    night_seen = m;
+    // An eye adapted to the night (lib.rs `Exposure::adapt`) sees the
+    // fire's light on the ground and on people by it in its colour, as the
+    // sim made it (no redder than `DEV_FIRE`), as it sees colour in dim
+    // light (Purkinje): full near the exposure, paling as it dims, and
+    // night's blue-grey by a thousandth of it. Only its colour: it is
+    // lifted as any dim light.
+    let seen_bright = smoothstep(-3.0, -0.5, log2(sum * g.inv_exposure) * 0.30103);
+    let fire_lit = lk.adapt.y * fire_near * clamp(dev / T_FIRE, 0.0, 1.0);
+    c = mix(c, vec3<f32>(1.0), fire_lit * (1.0 - seen_bright) * 0.6);
+    let mc = m * (1.0 - fire_lit * seen_bright);
+    night_seen = mc;
     let lift = lk.nightp.y;
     let fire = 0.5 * lift;
-    c = mix(c, mix(lk.night.rgb, vec3<f32>(1.0), fire), m * mix(0.5, 1.0, fire));
+    c = mix(c, mix(lk.night.rgb, vec3<f32>(1.0), fire), mc * mix(0.5, 1.0, fire));
     c = c / dot(c, LUMA);
-    return snapped * c * (1.0 + lift * m - 0.62 * m * (1.0 - 0.5 * lift));
+    let gain = 1.0 + lift * m - 0.62 * m * (1.0 - 0.5 * lift);
+    // To an eye adapted to the night the lift never takes dim light past
+    // what shows at the exposure: it eases off toward full brightness
+    // (l·g / (1 + l·(g − 1)): as lifted where dim, full at the exposure),
+    // so firelight a metre or two out keeps its falloff instead of all
+    // showing at full. Only within a fire's reach: moonlit ground far
+    // from any fire is lifted as before.
+    if lk.adapt.y > 0.0 && gain > 1.0 && fire_near > 0.0 {
+        return c * mix(snapped * gain, snapped * gain / (1.0 + snapped * (gain - 1.0)), fire_near);
+    }
+    return snapped * c * gain;
 }
 
 // The last touches to a lit surface at depth key `key` and height `z`

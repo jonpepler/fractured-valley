@@ -47,6 +47,8 @@ struct Bone {
     // surface must face `mark_dir` (z).
     @location(6) mark_span: vec4<f32>,
     @location(7) mark_dir: vec4<f32>,
+    // Toward the fire lighting it (xyz), and the fire's share of its light (w).
+    @location(8) fire: vec4<f32>,
 };
 
 struct VOut {
@@ -59,6 +61,7 @@ struct VOut {
     @location(5) @interpolate(flat) facing: vec4<f32>,
     @location(6) @interpolate(flat) mark_span: vec4<f32>,
     @location(7) @interpolate(flat) mark_dir: vec4<f32>,
+    @location(8) @interpolate(flat) fire: vec4<f32>,
 };
 
 const EYES: u32 = 1u;     // a face with eyes toward `facing` (a person's head)
@@ -74,6 +77,17 @@ const LOOK_MIN: u32 = 256u;    // two tones a colour
 const LOOK_BIG: u32 = 512u;    // art pixels of 3 × 3
 const SPOTS: u32 = 1024u;      // a mark in spots of mark_span.w cells, one in three
 const RIM_GLOW: f32 = 0.8;     // B2 at dusk: how much the low sky lights the body's outer edge
+// Firelight on a figure: the share on a face turned away from the fire and
+// on one turned straight to it, of the light on the ground at its feet.
+// That ground, a metre or two from a fire whose flames stand a few tens of
+// centimetres high, takes the fire's light at a grazing angle; a face
+// turned square to it takes about three times as much.
+const FIRE_BACK: f32 = 0.35;
+const FIRE_FRONT: f32 = 2.6;
+// A fire is no point: its flames and the ground lit round it light faces a
+// little past side-on too, so a figure with its back to the camera shows a
+// warm edge (how far past side-on, as a share of a right angle).
+const FIRE_WRAP: f32 = 0.3;
 
 // World point to native pixel (continuous).
 fn project(w: vec3<f32>) -> vec2<f32> {
@@ -106,6 +120,7 @@ fn vs_bone(@builtin(vertex_index) vi: u32, bone: Bone) -> VOut {
     out.facing = bone.facing;
     out.mark_span = bone.mark_span;
     out.mark_dir = bone.mark_dir;
+    out.fire = bone.fire;
     return out;
 }
 
@@ -226,12 +241,17 @@ fn fs_bone(v: VOut) -> FOut {
     shade = max(0.45, round(shade * 4.0) / 4.0);
     // Lit as a cell's face turned the same way is (top 1, sides about half).
     sky_seen = 0.5 + 0.5 * max(n.z, 0.0);
-    var col = albedo * shown(v.light.rgb) * shade;
+    // Firelight comes from the fire: the side facing it takes more of the
+    // fire's share of the light, the side away less (figures.rs `fire_toward`).
+    fire_near = select(0.0, 1.0, v.fire.w > 0.0);
+    let facing_fire = clamp((dot(n, v.fire.xyz) + FIRE_WRAP) / (1.0 + FIRE_WRAP), 0.0, 1.0);
+    let fl = v.light.rgb * (1.0 - v.fire.w + v.fire.w * (FIRE_BACK + (FIRE_FRONT - FIRE_BACK) * facing_fire));
+    var col = albedo * shown(fl) * shade;
     if (flags & LOOK_PIXEL) != 0u {
         // Three tones a colour (two in the minimal look), hue-shifted: lit
         // warmer, shade cooler; no gradient.
         let l = dot(n, KEY);
-        let lit = albedo * shown(v.light.rgb);
+        let lit = albedo * shown(fl);
         let warm = vec3<f32>(1.06, 1.0, 0.9);
         let cool = vec3<f32>(0.88, 0.95, 1.12);
         if (flags & LOOK_MIN) != 0u {

@@ -35,6 +35,9 @@ pub(crate) struct Bone {
     /// in cells (else unused).
     patch: [f32; 4],
     patch_dir: [f32; 4],
+    /// Toward the fire lighting it (xyz, unit), and how much of its light
+    /// is the fire's (w, 0 … 1).
+    fire: [f32; 4],
 }
 
 const EYES: u32 = 1;
@@ -137,7 +140,7 @@ impl Figures {
         });
         let pl = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: None, bind_group_layouts: &[Some(&layout)], immediate_size: 0 });
         let opl = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: None, bind_group_layouts: &[Some(&outline_layout)], immediate_size: 0 });
-        let attrs = wgpu::vertex_attr_array![0 => Float32x4, 1 => Float32x4, 2 => Float32x4, 3 => Float32x4, 4 => Float32x4, 5 => Float32x4, 6 => Float32x4, 7 => Float32x4];
+        let attrs = wgpu::vertex_attr_array![0 => Float32x4, 1 => Float32x4, 2 => Float32x4, 3 => Float32x4, 4 => Float32x4, 5 => Float32x4, 6 => Float32x4, 7 => Float32x4, 8 => Float32x4];
         let depth = Some(wgpu::DepthStencilState {
             format: super::DEPTH_FORMAT,
             depth_write_enabled: Some(true),
@@ -408,6 +411,47 @@ impl Cover {
     }
 }
 
+/// The most glowing columns that light one figure (`fire_toward`).
+const FIRE_LIGHTS: usize = 16;
+
+/// Firelight (WO28): by night, the glowing columns (`fires`, the nearest
+/// `FIRE_LIGHTS`) within `super::FIRE_REACH` of a figure light the side
+/// of it facing them. How much light reaches the
+/// figure is the ground's round it (`light`, the sim's); the fire's share
+/// of it is its warm part (as light.wgsl's `T_FIRE` counts it), taken in
+/// the colour the fire itself glows (its packets are one band each, so the
+/// few on the ground nearby give a noisy colour; the glow's split is the
+/// same physics, averaged, as `glow_split` takes it). Gives the way to the
+/// fire (xyz, weighted by glow over distance squared) and that share (w),
+/// and the light with its fire part so coloured. By day, or far from a
+/// fire, nothing changes.
+fn fire_toward(fires: &[([f32; 3], [f32; 3])], joints: &[[f32; 3]], light: [f32; 3]) -> ([f32; 4], [f32; 3]) {
+    if fires.is_empty() || joints.is_empty() { return ([0.0; 4], light) }
+    let sum: f32 = light.iter().sum();
+    if sum <= 0.0 { return ([0.0; 4], light) }
+    let share = (((light[0] - light[2]) / sum + 0.02) / 0.3).clamp(0.0, 1.0);
+    if share <= 0.0 { return ([0.0; 4], light) }
+    let n = joints.len() as f32;
+    let mid: [f32; 3] = std::array::from_fn(|k| joints.iter().map(|p| p[k]).sum::<f32>() / n);
+    let reach = super::FIRE_REACH as f32;
+    // The nearest `FIRE_LIGHTS` glowing columns within reach (a forest fire
+    // has thousands; the nearest light a figure's side).
+    let mut near: Vec<([f32; 3], f32, &[f32; 3])> = fires.iter().filter_map(|(p, glow)| {
+        let v: [f32; 3] = std::array::from_fn(|k| p[k] - mid[k]);
+        (v[0].abs() <= reach && v[1].abs() <= reach).then(|| (v, (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).max(1.0), glow))
+    }).collect();
+    if near.len() > FIRE_LIGHTS { near.select_nth_unstable_by(FIRE_LIGHTS, |a, b| a.1.total_cmp(&b.1)); near.truncate(FIRE_LIGHTS) }
+    let (mut d, mut colour) = ([0.0f32; 3], [0.0f32; 3]);
+    for (v, r2, glow) in near {
+        let w: f32 = glow.iter().sum::<f32>() / r2;
+        for k in 0..3 { d[k] += w * v[k] / r2.sqrt(); colour[k] += glow[k] / r2 }
+    }
+    let (l, c) = ((d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt(), colour.iter().sum::<f32>());
+    if !(l > 0.0 && c > 0.0) { return ([0.0; 4], light) }
+    let light = std::array::from_fn(|k| light[k] * (1.0 - share) + sum * share * colour[k] / c);
+    ([d[0] / l, d[1] / l, d[2] / l, share], light)
+}
+
 /// How much of the sky a figure sees, 0 … 1: the share of the 3 × 3
 /// columns over it, from its highest joint up, with nothing solid in them
 /// (each cell of leaves or grass passing 60 %), times its own column's:
@@ -646,7 +690,7 @@ pub(crate) const PX_PER_CELL: f32 = 2.83;
 /// bird in flight). Figures smaller than `min_px` native pixels are drawn
 /// scaled up about their `at` to that size. Returns the bones and how many
 /// shadows lead them.
-pub(crate) fn bones(view: &View, figures: &[crate::held::Drawn], grade: &super::Grade, surface: &[(usize, [f32; 3])], mean_light: [f32; 3], dusk: f32, cover: &[&Cover], min_px: f32, look: FigureLook, radii_by_id: &std::collections::HashMap<u64, Vec<(f32, f32)>>) -> (Vec<Bone>, usize) {
+pub(crate) fn bones(view: &View, figures: &[crate::held::Drawn], grade: &super::Grade, surface: &[(usize, [f32; 3])], mean_light: [f32; 3], fill: [f32; 3], fires: &[([f32; 3], [f32; 3])], dusk: f32, cover: &[&Cover], min_px: f32, look: FigureLook, radii_by_id: &std::collections::HashMap<u64, Vec<(f32, f32)>>) -> (Vec<Bone>, usize) {
     let look_flags = look.flags();
     // In the art-pixel looks a body under 4 art pixels across is a speck (a
     // great tit is about 5 px at true size): such figures are drawn scaled
@@ -675,9 +719,14 @@ pub(crate) fn bones(view: &View, figures: &[crate::held::Drawn], grade: &super::
         let joints: &[[f32; 3]] = if k > 1.0 { scaled = joints.iter().map(|p| std::array::from_fn(|i| f.at[i] + (p[i] - f.at[i]) * k)).collect(); &scaled } else { joints };
         if !joints.iter().all(sane) { continue }
         let size = base * k;
-        let light = light_near(view, surface, f, joints, mean_light);
+        let near = light_near(view, surface, f, joints, mean_light);
+        // How much open sky it sees: for the night fill (as the ground under
+        // open sky gets it, none under a roof) and the low sky's glow.
+        let open = if fill != [0.0; 3] || dusk > 0.0 { sky_open(view, cover, joints, f.at) } else { 0.0 };
+        let light: [f32; 3] = std::array::from_fn(|k| near[k].max(fill[k] * open));
+        let (fire, light) = fire_toward(&fires, joints, light);
         // The low sky's glow on this figure (light.w), in the no-outline looks.
-        let glow = if look_flags & LOOK_NOLINE != 0 && dusk > 0.0 { dusk * sky_open(view, cover, joints, f.at) } else { 0.0 };
+        let glow = if look_flags & LOOK_NOLINE != 0 && dusk > 0.0 { dusk * open } else { 0.0 };
         // Long dead: pallor, toward a grey-green.
         let pale = f.dead as f32 / 255.0 * 0.7;
         let tone = |rgb: [u8; 3]| {
@@ -711,7 +760,7 @@ pub(crate) fn bones(view: &View, figures: &[crate::held::Drawn], grade: &super::
         if let (Some((along, across)), Some(gz)) = (foot, ground) {
             let r = along.max(across);
             let (core, edge) = if airborne { (0.72, 0.86) } else { (0.5, 0.72) };
-            shadows.push(Bone { a: [f.at[0], f.at[1], gz, along], b: [f.at[0], f.at[1], gz, across.min(r)], albedo: [core, edge, 0.0, 0.0], alt: [0.0; 4], light: [0.0; 4], facing, patch: [0.0; 4], patch_dir: [0.0; 4] });
+            shadows.push(Bone { a: [f.at[0], f.at[1], gz, along], b: [f.at[0], f.at[1], gz, across.min(r)], albedo: [core, edge, 0.0, 0.0], alt: [0.0; 4], light: [0.0; 4], facing, patch: [0.0; 4], patch_dir: [0.0; 4], fire: [0.0; 4] });
         }
         let girth = f.shape.girth.max(20) as f32 / 100.0;
         let bushy = f.shape.bushy_tail && f.plan == Plan::Quadruped;
@@ -744,6 +793,7 @@ pub(crate) fn bones(view: &View, figures: &[crate::held::Drawn], grade: &super::
                 facing,
                 patch,
                 patch_dir: [dir[0], dir[1], dir[2], 0.0],
+                fire,
             });
         };
         if let Some(dots) = &drawn.dots {

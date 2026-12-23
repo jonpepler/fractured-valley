@@ -85,7 +85,12 @@ fn an_eye_adapted_to_the_night_sees_the_camp_dark_and_blue_grey() {
         // Not the fire: what isn't bright in the plain picture.
         let rest: Vec<usize> = world.iter().copied().filter(|&i| lum(&off[i]) < 60.0).collect();
         let mean = |px: &[[u8; 4]]| rest.iter().map(|&i| lum(&px[i])).sum::<f64>() / rest.len() as f64;
-        let colour = |px: &[[u8; 4]]| { let lit: Vec<&usize> = rest.iter().filter(|&&i| lum(&px[i]) > 8.0).collect(); lit.iter().map(|&&i| sat(&px[i])).sum::<f64>() / lit.len().max(1) as f64 };
+        // What the moon lights, that is: within the fire's reach (5 m; the
+        // whole 4 m box here) its light keeps its warmth by night, so the
+        // warm pixels are left out there; that nothing warm shows past the
+        // reach is `a_campfire_lights_the_ground_round_it_warm_at_night`'s.
+        let moonlit = |i: usize| !fire || on[i][0] <= on[i][2];
+        let colour = |px: &[[u8; 4]]| { let lit: Vec<&usize> = rest.iter().filter(|&&i| lum(&px[i]) > 8.0 && moonlit(i)).collect(); lit.iter().map(|&&i| sat(&px[i])).sum::<f64>() / lit.len().max(1) as f64 };
         eprintln!("fire {fire}: day {day_mean:.1}; night off {:.1} (colour {:.2}), adapted {:.1} (colour {:.2}), flag {adapted}", mean(&off), colour(&off), mean(&on), colour(&on));
         assert!(mean(&on) >= mean(&off), "adapting never darkens");
         assert!(mean(&on) > 15.0 && mean(&on) > 2.0 * mean(&off), "the camp reads by night: {:.1} against {:.1} unadapted", mean(&on), mean(&off));
@@ -159,4 +164,119 @@ fn the_night_fill_stays_out_of_a_shelter_and_off_a_moonless_night() {
     assert_eq!(stats.night_fill, 0.0, "no fill on a moonless night");
     let black = camp(Sky::NIGHT, false, true);
     assert_eq!(draw(&black, Sky::NIGHT, true).0, draw(&black, Sky::NIGHT, false).0, "nothing lit: adapting changes nothing");
+}
+
+/// A copy of `v` (View isn't Clone).
+fn copy(v: &fv_core::view::View) -> fv_core::view::View {
+    fv_core::view::View { nx: v.nx, ny: v.ny, nz: v.nz, cells: v.cells.clone(), colours: v.colours.clone(), tick: v.tick, bodies: v.bodies.clone(), at: v.at, blocks: v.blocks.clone(), blocks_version: v.blocks_version, tint: v.tint, haze: v.haze.clone() }
+}
+
+#[test]
+fn a_campfire_lights_the_ground_round_it_warm_at_night() {
+    // A box big enough for ground 8 m from the fire (its corners).
+    const B: usize = 120;
+    let f = fv_core::scene::campfire(B, 16);
+    let sky = Sky::moon();
+    let mut sim = Sim::new(f.world, sky);
+    for t in 0..40 { for (i, p) in f.torch.iter().enumerate() { sim.schedule(Scheduled { tick: t, peer: 0, seq: i as u32, command: Command::Heat { x: p.0 as u16, y: p.1 as u16, z: p.2 as u16, energy: fv_core::units::joules(1500) } }) } }
+    let mut viewer = Viewer::new();
+    for _ in 0..160 { sim.step() }
+    let mut v = viewer.view_sim(&sim);
+    for _ in 0..12 { sim.step(); v = viewer.view_sim(&sim) }
+    // The fire's middle, and the ground's top (the grass, z 4) by distance.
+    let (fx, fy) = (f.fire.0 as f32 + 2.0, f.fire.1 as f32 + 2.0);
+    let ring = |lo: f32, hi: f32| -> Vec<usize> {
+        (0..B * B).filter_map(|c| {
+            let (x, y) = (c % B, c / B);
+            let d = ((x as f32 + 0.5 - fx).powi(2) + (y as f32 + 0.5 - fy).powi(2)).sqrt() / 10.0;
+            let i = (4 * B + y) * B + x;
+            (d >= lo && d < hi && v.cells[i].kind != fv_core::view::AIR && v.cells[i + B * B].kind == fv_core::view::AIR && v.cells[i].glow == [0.0; 3]).then_some(i)
+        }).collect()
+    };
+    // Each ring's pixels: those that change when its ground alone is drawn
+    // as stone, in even daylight.
+    let cam = Camera { centre: [B as i32 / 2, B as i32 / 2, 4], scale: 1 };
+    let (w, h) = (520, 320);
+    let pixels = |cells: &[usize]| -> Vec<usize> {
+        let even = |stone: bool| {
+            let mut d = copy(&v);
+            for c in d.cells.iter_mut() { c.light = [40.0; 3]; c.glow = [0.0; 3]; c.soot = 0.0; c.mist = 0.0 }
+            if stone { for &i in cells { d.cells[i].substance = fv_core::substance::STONE } }
+            let mut r = Renderer::new_headless(w, h).unwrap();
+            r.set_sky(&Sky::afternoon());
+            r.exposure.fixed = Some(100.0);
+            r.render(&d, &cam)
+        };
+        let (a, b) = (even(false), even(true));
+        (0..a.len() / 4).filter(|&p| a[4 * p..4 * p + 4] != b[4 * p..4 * p + 4]).collect()
+    };
+    let (near, far, beyond) = (pixels(&ring(1.0, 3.0)), pixels(&ring(7.5, 8.5)), pixels(&ring(5.5, 8.5)));
+    assert!(near.len() > 500 && far.len() > 500, "both rings show: {} and {} pixels", near.len(), far.len());
+    let mut r = Renderer::new_headless(w, h).unwrap();
+    r.set_sky(&sky);
+    r.exposure.adapt = true;
+    let mut px = Vec::new();
+    for _ in 0..3 { px = r.render(&v, &cam) }
+    if let Ok(d) = std::env::var("FV_ADAPT_OUT") {
+        let file = std::io::BufWriter::new(std::fs::File::create(format!("{d}/firelight-ring.png")).unwrap());
+        let mut enc = png::Encoder::new(file, w, h);
+        enc.set_color(png::ColorType::Rgba);
+        enc.set_depth(png::BitDepth::Eight);
+        enc.write_header().and_then(|mut e| e.write_image_data(&px)).unwrap();
+    }
+    let mean = |set: &[usize], c: usize| set.iter().map(|&p| px[4 * p + c] as f64).sum::<f64>() / set.len() as f64;
+    let l = |set: &[usize]| 0.2126 * mean(set, 0) + 0.7152 * mean(set, 1) + 0.0722 * mean(set, 2);
+    eprintln!("ground 1–3 m from the fire: r {:.1} g {:.1} b {:.1} (lum {:.1}); 8 m: r {:.1} g {:.1} b {:.1} (lum {:.1})",
+              mean(&near, 0), mean(&near, 1), mean(&near, 2), l(&near), mean(&far, 0), mean(&far, 1), mean(&far, 2), l(&far));
+    assert!(mean(&near, 0) > mean(&near, 2), "the firelit ground is warm: red {:.1}, blue {:.1}", mean(&near, 0), mean(&near, 2));
+    assert!(l(&near) > l(&far), "and brighter than the moonlit ground 8 m off: {:.1} against {:.1}", l(&near), l(&far));
+    // Past the fire's reach (5 m) the ground is moonlit only: no warm cast.
+    let warm = beyond.iter().filter(|&&p| px[4 * p] > px[4 * p + 2]).count();
+    eprintln!("ground 5.5–8.5 m from the fire: {warm} warm pixels of {}", beyond.len());
+    assert!(warm * 20 < beyond.len(), "no warm cast past the fire's reach: {warm} of {}", beyond.len());
+    // A person 1.4 m from the fire, facing it (and half the camera), in
+    // grey: lit warm too, as the ground they stand on.
+    let person = fv_draw::standin::stand(1, [fx - 14.0, fy + 2.0, 5.0], 0.0, 0.5, [[160; 3]; 7]);
+    r.set_living(fv_draw::Living { figures: vec![person], ..Default::default() });
+    let mut lit = Vec::new();
+    for _ in 0..2 { lit = r.render(&v, &cam) }
+    let body: Vec<usize> = (0..px.len() / 4).filter(|&p| px[4 * p..4 * p + 4] != lit[4 * p..4 * p + 4]).collect();
+    let fig = |c: usize| body.iter().map(|&p| lit[4 * p + c] as f64).sum::<f64>() / body.len().max(1) as f64;
+    eprintln!("a person by the fire: r {:.1} g {:.1} b {:.1} ({} pixels)", fig(0), fig(1), fig(2), body.len());
+    assert!(body.len() > 20 && fig(0) > fig(2), "a person by the fire is lit warm: red {:.1}, blue {:.1}", fig(0), fig(2));
+}
+
+#[test]
+fn a_person_in_the_open_reads_under_the_moon_as_the_ground_does() {
+    let v = camp(Sky::moon(), false, false);
+    let mut r = Renderer::new_headless(W, H).unwrap();
+    r.set_sky(&Sky::moon());
+    r.exposure.adapt = true;
+    let cam = Camera { centre: [N as i32 / 2 - 3, N as i32 / 2 + 3, 4], scale: 2 };
+    let mut draw = |figures: Vec<fv_draw::Figure>| { r.set_living(fv_draw::Living { figures, ..Default::default() }); let mut px = Vec::new(); for _ in 0..3 { px = r.render(&v, &cam) } px };
+    let bare = draw(Vec::new());
+    // Dressed in the grass's own colour, so only the light differs.
+    let grass = v.colours[fv_core::substance::GRASS as usize];
+    let person = fv_draw::standin::stand(1, [26.0, 28.0, 5.0], 0.3, 0.5, [grass; 7]);
+    let with = draw(vec![person]);
+    let n = (W * H) as usize;
+    let same = |p: usize| bare[4 * p..4 * p + 4] == with[4 * p..4 * p + 4];
+    let body: Vec<usize> = (0..n).filter(|&p| !same(p)).collect();
+    assert!(body.len() > 20, "the person shows: {} pixels", body.len());
+    // The open ground beside the person: unchanged pixels within 12 px.
+    let (xs, ys) = (body.iter().map(|&p| p % W as usize), body.iter().map(|&p| p / W as usize));
+    let (x0, x1, y0, y1) = (xs.clone().min().unwrap().saturating_sub(12), xs.max().unwrap() + 12, ys.clone().min().unwrap().saturating_sub(12), ys.max().unwrap() + 12);
+    let ground: Vec<usize> = (0..n).filter(|&p| { let (x, y) = (p % W as usize, p / W as usize); x >= x0 && x <= x1 && y >= y0 && y <= y1 && same(p) }).collect();
+    let l = |px: &[u8], set: &[usize]| set.iter().map(|&p| 0.2126 * px[4 * p] as f64 + 0.7152 * px[4 * p + 1] as f64 + 0.0722 * px[4 * p + 2] as f64).sum::<f64>() / set.len() as f64;
+    // By day, the same person against the same ground: a body's sides
+    // shade as a cell's side faces do, so even in the grass's colour it
+    // reads a little darker than the tops round it.
+    let day = camp(Sky::afternoon(), false, false);
+    let mut d = Renderer::new_headless(W, H).unwrap();
+    d.set_sky(&Sky::afternoon());
+    d.set_living(fv_draw::Living { figures: vec![fv_draw::standin::stand(1, [26.0, 28.0, 5.0], 0.3, 0.5, [grass; 7])], ..Default::default() });
+    let lit = d.render(&day, &cam);
+    let (night, by_day) = (l(&with, &body) / l(&with, &ground), l(&lit, &body) / l(&lit, &ground));
+    eprintln!("a person in the grass's colour against the ground beside: by moonlight {:.1} against {:.1} ({night:.2}); by day {:.1} against {:.1} ({by_day:.2})", l(&with, &body), l(&with, &ground), l(&lit, &body), l(&lit, &ground));
+    assert!(night >= 0.95 * by_day, "a person under the open moonlit sky is lit as the ground beside: {night:.2} of it, {by_day:.2} by day");
 }

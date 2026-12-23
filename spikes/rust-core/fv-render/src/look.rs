@@ -178,7 +178,8 @@ pub(crate) fn look(sky: &Sky, centre: [i32; 3], floor_z: Option<i32>, exposure: 
         // (w: the moon's light, 0 … 1 at full moon: what a still
         // pond's sheen of the night sky goes by.)
         nightp: [nightness, lift, 0.75 - 0.075 * lift, (sky.moon_uw_m2 as f32 / 2_400.0).clamp(0.0, 1.0)],
-        adapt: [middle.map_or(curve, |l| adapted_curve(curve, l / exposure, nightness, lift)), 0.0, 0.0, 0.0],
+        // (y: 1 when adapting, so the sim's firelight keeps its colour.)
+        adapt: [middle.map_or(curve, |l| adapted_curve(curve, l / exposure, nightness, lift)), middle.map_or(0.0, |_| 1.0), 0.0, 0.0],
     }
 }
 
