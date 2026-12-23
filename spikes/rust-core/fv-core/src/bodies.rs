@@ -367,6 +367,9 @@ pub struct Bodies {
     /// Pieces that would have slipped down 1 cm into solid matter, and
     /// stayed instead (a run statistic).
     pub stayed: u64,
+    /// Pieces turned about what they stand on, leaning past friction with
+    /// no other way to move (a run statistic).
+    pub tipped_on_foot: u64,
     /// Pieces fallen asleep with their collider more than 1 mm into the
     /// ground (the grid's opaque cells, not `unheld`), and the most any
     /// was, µm (run statistics; exact separating axes). Debug builds
@@ -450,7 +453,7 @@ impl Bodies {
         let mut physics = PhysicsWorld::new();
         physics.gravity = Vector::new(0.0, 0.0, -G);
         physics.integration_parameters.dt = 0.05 / SUBSTEPS as f32; physics.integration_parameters.max_ccd_substeps = CCD_SUBSTEPS;
-        Bodies { physics, pieces: Vec::new(), ground: None, settled: Vec::new(), unheld: Default::default(), lain_in: Default::default(), rereleased: 0, suspects: Vec::new(), propped: 0, record_only: 0, wakes: 0, dirty: false, rebuilds: 0, ground_cells: Default::default(), ground_changes: 0, no_exchange: Default::default(), clamps: 0, max_clamp: 0, left: 0, forced: 0, taken_for_test: Default::default(), displaced: 0, max_displace: 0, snaps: 0, slept: 0, heat_snaps: 0, unfit_slept: 0, lifted: 0, far_slept: 0, max_square_move_um: 0, slept_leaning: 0, far_unheld: 0, stayed: 0, slept_in_ground: 0, max_sleep_depth_um: 0, max_sleep_pair_um: 0, chain_wakes: 0, dominant: 0, pushed_out: 0, max_push_um: 0, push_capped: 0, push_cap: PUSH_CAP, restored: 0, detaching: Default::default(), restore_delay_max: 0, restore_turn_max: 0.0, settled_at: Default::default(), water_displaced: 0, gas_displaced: 0, heat_snap_failed: 0, heat_reach2: 0, slept_unheld: 0, left_cells: Default::default(), next_id: 0, max_snap: 0.0, tipped: 0 }
+        Bodies { physics, pieces: Vec::new(), ground: None, settled: Vec::new(), unheld: Default::default(), lain_in: Default::default(), rereleased: 0, suspects: Vec::new(), propped: 0, record_only: 0, wakes: 0, dirty: false, rebuilds: 0, ground_cells: Default::default(), ground_changes: 0, no_exchange: Default::default(), clamps: 0, max_clamp: 0, left: 0, forced: 0, taken_for_test: Default::default(), displaced: 0, max_displace: 0, snaps: 0, slept: 0, heat_snaps: 0, unfit_slept: 0, lifted: 0, far_slept: 0, max_square_move_um: 0, slept_leaning: 0, far_unheld: 0, stayed: 0, tipped_on_foot: 0, slept_in_ground: 0, max_sleep_depth_um: 0, max_sleep_pair_um: 0, chain_wakes: 0, dominant: 0, pushed_out: 0, max_push_um: 0, push_capped: 0, push_cap: PUSH_CAP, restored: 0, detaching: Default::default(), restore_delay_max: 0, restore_turn_max: 0.0, settled_at: Default::default(), water_displaced: 0, gas_displaced: 0, heat_snap_failed: 0, heat_reach2: 0, slept_unheld: 0, left_cells: Default::default(), next_id: 0, max_snap: 0.0, tipped: 0 }
     }
 
     /// The cells pieces lie in, falling or asleep (each cell's centre, on
@@ -1413,7 +1416,34 @@ impl Bodies {
                         // it stays.
                         None => {
                             let down = Pose::from_parts(pose.translation - Vector::new(0.0, 0.0, 0.01), pose.rotation);
-                            if overlaps_solid(w, &solid_r, &pose, &down, &p.cells, &own_at) || presses_into(&pose, &down, &p.cells, &bodies_near) { self.stayed += 1; pose } else { down }
+                            if overlaps_solid(w, &solid_r, &pose, &down, &p.cells, &own_at) || presses_into(&pose, &down, &p.cells, &bodies_near) {
+                                // Its foot on something and its side leaning
+                                // on something that can't hold it by friction
+                                // (the statics check said so): it turns
+                                // about what it stands on, the way it
+                                // overhangs that alone.
+                                // (Contacts pushing mostly up, nz² > nx² + ny²:
+                                // not the lean against a block's top edge.)
+                                let up = |n: &[i128; 3]| n[2] > 0 && n[2] * n[2] > n[0] * n[0] + n[1] * n[1];
+                                let contacts = holding_contacts(w, &self.unheld, &pose, &p.cells, &others);
+                                let under: Vec<crate::support::P3> = contacts.iter().filter(|(c, _)| up(&c.normal)).map(|(c, _)| c.at).collect();
+                                // Else its foot slides out: 1 cm level, away from
+                                // what it leans on (its contacts' normals point
+                                // into the piece).
+                                let away = contacts.iter().filter(|(c, _)| !up(&c.normal)).fold([0f64; 2], |a, (c, _)| [a[0] + c.normal[0] as f64, a[1] + c.normal[1] as f64]);
+                                let len = (away[0] * away[0] + away[1] * away[1]).sqrt();
+                                let slid = (len > 0.0).then(|| Pose::from_parts(pose.translation + Vector::new((0.01 * away[0] / len) as f32, (0.01 * away[1] / len) as f32, 0.0), pose.rotation));
+                                let turned = exact_tip(&crate::support::hull(&under), com).map(|(pivot, axis)| {
+                                    let q = Rotation::from_scaled_axis(axis * TIP_STEP);
+                                    Pose::from_parts(q * (pose.translation - pivot) + pivot, q * pose.rotation)
+                                });
+                                // Turned, or slid, but not into what it leans on or stands in.
+                                let free = |t: &Pose| !overlaps_solid(w, &solid_r, &pose, t, &p.cells, &own_at) && !presses_into(&pose, t, &p.cells, &bodies_near);
+                                match turned.filter(|t| free(t)).or_else(|| slid.filter(|t| free(t))) {
+                                    Some(t) => { p.turned_from = Some(pose.rotation); self.tipped_on_foot += 1; t }
+                                    None => { self.stayed += 1; pose }
+                                }
+                            } else { down }
                         }
                     };
                     let b = &mut self.physics.bodies[p.handle];

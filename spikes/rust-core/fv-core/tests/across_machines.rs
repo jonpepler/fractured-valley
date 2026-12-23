@@ -121,8 +121,10 @@ fn a_scripted_collapse_gives_the_same_bits_on_every_machine() {
 /// afresh and the windows' ghosts took their coarse cell's heat as booked so
 /// far this coarse step; and for the background's own coarse flow, which the
 /// 40 cm level nets each face with, and the limiter not scaling a drained
-/// cell's inflow by its own budget: was 0x1d62_1de0_8952_bc38.)
-const VALLEY_FIRE: u64 = 0xbc10_647c_b942_a89c;
+/// cell's inflow by its own budget: was 0x1d62_1de0_8952_bc38; and for
+/// evaporation, dew and mist held short of equilibrium at the temperature
+/// they leave (WO31 bugs 13 and 14): was 0xbc10_647c_b942_a89c.)
+const VALLEY_FIRE: u64 = 0x2e8f_f567_338e_0a6b;
 
 #[test]
 fn a_valley_fire_on_split_windows_gives_the_same_bits_on_every_machine() {

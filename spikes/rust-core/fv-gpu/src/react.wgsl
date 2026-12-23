@@ -176,6 +176,32 @@ fn sat_mul(a: I, b: I) -> I {
     if (s.x == w.x && s.y == w.y && s.z == w.z && s.w == w.w) { return w.xy; }
     return select(I(0xffffffffu, 0x7fffffffu), I(0u, 0x80000000u), wisneg(w));
 }
+// ⌈n / 2⌉ for 0 ≤ n < i64::MAX, by a shift: a division here would put
+// its own loops inside the search's, which cost the shader compiler
+// gigabytes.
+fn half_up(n: I) -> I { let m = add(n, i_(1)); return I((m.x >> 1u) | (m.y << 31u), m.y >> 1u); }
+// chem.rs's `largest` for the mist: the most vapour (`to_drops`) or drops
+// (else) that can change phase, up to `hi`, with the gas still on its own
+// side of saturation at the temperature the latent heat leaves it at.
+fn mist_ok(x: C, ml: I, m: I, to_drops: bool) -> bool {
+    var d = x;
+    if (to_drops) { d.gas[VAP] = sub(d.gas[VAP], m); d.gas[DROPS] = add(d.gas[DROPS], m); }
+    else { d.gas[VAP] = add(d.gas[VAP], m); d.gas[DROPS] = sub(d.gas[DROPS], m); }
+    let sat = divi(sat_mul(saturated_at(gas_temp(d)), ml), 1000);
+    if (to_drops) { return le(sat, d.gas[VAP]); }
+    return le(d.gas[VAP], sat);
+}
+fn mist_at_rest(x: C, ml: I, hi: I, to_drops: bool) -> I {
+    var lo = I(0u, 0u);
+    var h = mx(hi, I(0u, 0u));
+    var mid = h;
+    loop {
+        if (!lt(lo, h)) { break; }
+        if (mist_ok(x, ml, mid, to_drops)) { lo = mid; } else { h = sub(mid, i_(1)); }
+        mid = add(lo, half_up(sub(h, lo)));
+    }
+    return lo;
+}
 fn surface_h(sigma: I, t_gas: I, ambient: I) -> I {
     if (!gt0(sigma)) { return i_(C_SURFACE_H_PER_SIGMA); }
     let v = mx(buoyant_churn(t_gas, ambient), I(0u, 0u));
@@ -266,6 +292,31 @@ fn condense(x: ptr<function, C>, s: S, dm: I) {
     (*x).water = add((*x).water, dm);
     (*x).energy = sub((*x).energy, e);
     add_surface(x, s, e);
+}
+// chem.rs's evaporation and dew at rest: `m` µg leaves the surface's
+// water (`evap`) or the gas's vapour (else) with the vapour still on its
+// own side of saturation at the surface temperature the latent heat
+// leaves it at (WO31 bug 14).
+fn water_rests(x: C, s: S, ml: I, m: I, ts: I, evap: bool) -> bool {
+    var d = x;
+    if (evap) { evaporate(&d, s, m, ts); } else { condense(&d, s, m); }
+    let sat = divi(sat_mul(saturated_at(surface_temperature(d, s)), ml), 1000);
+    if (evap) { return le(d.gas[VAP], sat); }
+    return le(sat, d.gas[VAP]);
+}
+// chem.rs's `largest` over water_rests. The first try is `hi` itself, so a
+// step short of equilibrium costs one test; one call site keeps the
+// shader small.
+fn water_at_rest(x: C, s: S, ml: I, hi: I, ts: I, evap: bool) -> I {
+    var lo = I(0u, 0u);
+    var h = mx(hi, I(0u, 0u));
+    var mid = h;
+    loop {
+        if (!lt(lo, h)) { break; }
+        if (water_rests(x, s, ml, mid, ts, evap)) { lo = mid; } else { h = sub(mid, i_(1)); }
+        mid = add(lo, half_up(sub(h, lo)));
+    }
+    return lo;
 }
 fn pyrolysis_rate(x: C, s: S) -> I {
     if (!gt0(x.solid[VOLATILE])) { return I(0u, 0u); }
@@ -397,6 +448,8 @@ fn react_inner(x: ptr<function, C>, s: S, ambient: I, reach: u32, wind: I) {
     }
     ts = surface_temperature(*x, s);
     var sat = divi(sat_mul(saturated_at(ts), ml), 1000);
+    var water_dm = I(0u, 0u);
+    var water_evap = false;
     if (gt0((*x).water) && lt(ts, i_(C_BOIL)) && lt((*x).gas[VAP], sat)) {
         let room = sub(sat, (*x).gas[VAP]);
         let speed = mx(mn(s.sigma, i_(C_FINE_SIGMA)), i_(1));
@@ -411,8 +464,8 @@ fn react_inner(x: ptr<function, C>, s: S, ambient: I, reach: u32, wind: I) {
         } else {
             dm = narrow(wdiv(mulw(room, speed), widen(i_(C_FINE_SIGMA * 4))));
         }
-        dm = mn(mn(dm, held), (*x).water);
-        evaporate(x, s, dm, ts);
+        water_dm = mn(mn(dm, held), (*x).water);
+        water_evap = true;
     } else if (lt(ts, i_(C_BOIL)) && lt(sat, (*x).gas[VAP]) && (open_water(*x) || gt0(solid_mass(*x)))) {
         let excess = sub((*x).gas[VAP], sat);
         let speed = mx(mn(s.sigma, i_(C_FINE_SIGMA)), i_(1));
@@ -428,7 +481,12 @@ fn react_inner(x: ptr<function, C>, s: S, ambient: I, reach: u32, wind: I) {
         // for (fv-core's Cell::water_capacity: 1 g a mL of what the solid
         // leaves free).
         let room = mx(sub(muli(sub(i_(C_CELL_VOLUME_ML), share_of(solid_share(*x, s), C_CELL_VOLUME_ML)), 1000000), (*x).water), I(0u, 0u));
-        condense(x, s, mn(mn(dm, excess), room));
+        water_dm = mn(mn(dm, excess), room);
+    }
+    // Never past equilibrium (chem.rs, WO31 bug 14).
+    if (gt0(water_dm)) {
+        let m = water_at_rest(*x, s, ml, water_dm, ts, water_evap);
+        if (water_evap) { evaporate(x, s, m, ts); } else { condense(x, s, m); }
     }
     if ((*x).substance == 0u && iszero((*x).water) && iszero(solid_mass(*x)) && !iszero((*x).solid_energy)) {
         (*x).energy = add((*x).energy, (*x).solid_energy);
@@ -436,17 +494,29 @@ fn react_inner(x: ptr<function, C>, s: S, ambient: I, reach: u32, wind: I) {
     }
     sat = divi(sat_mul(saturated_at(gas_temp(*x)), ml), 1000);
     let surface_takes = (open_water(*x) || gt0(solid_mass(*x))) && le(ts, gas_temp(*x));
+    // chem::react_cell: half way to the excess, never past equilibrium.
+    // The CPU's two steps can't both run in one tick: forming mist moves
+    // at most half the excess, so the vapour stays above the starting
+    // saturation the drops' step compares with. One call site keeps the
+    // shader small.
+    var mist_hi = I(0u, 0u);
+    var mist_half = I(0u, 0u);
+    var to_drops = false;
     if (lt(sat, (*x).gas[VAP]) && !surface_takes) {
-        let dm = divi(sub((*x).gas[VAP], sat), 2);
+        mist_hi = sub((*x).gas[VAP], sat);
+        mist_half = divi(mist_hi, 2);
+        to_drops = true;
+    } else if (gt0((*x).gas[DROPS]) && lt((*x).gas[VAP], sat)) {
+        // No more than the gas's sensible heat pays for.
+        let pays = divi(mx(sub((*x).energy, latent(*x)), I(0u, 0u)), C_LATENT);
+        mist_hi = mn((*x).gas[DROPS], pays);
+        mist_half = mn(divi(sub(sat, (*x).gas[VAP]), 2), mist_hi);
+    }
+    if (gt0(mist_half)) {
+        var dm = mn(mist_half, mist_at_rest(*x, ml, mist_hi, to_drops));
+        if (!to_drops) { dm = neg_(dm); }
         (*x).gas[VAP] = sub((*x).gas[VAP], dm);
         (*x).gas[DROPS] = add((*x).gas[DROPS], dm);
-    }
-    if (gt0((*x).gas[DROPS]) && lt((*x).gas[VAP], sat)) {
-        // chem::react_cell: no more than the gas's sensible heat pays for.
-        let pays = divi(mx(sub((*x).energy, latent(*x)), I(0u, 0u)), C_LATENT);
-        let dm = mn(mn(divi(sub(sat, (*x).gas[VAP]), 2), (*x).gas[DROPS]), pays);
-        (*x).gas[DROPS] = sub((*x).gas[DROPS], dm);
-        (*x).gas[VAP] = add((*x).gas[VAP], dm);
     }
     ts = surface_temperature(*x, s);
     let ks = k_index(ts);

@@ -73,3 +73,27 @@ fn a_save_between_an_edit_and_the_next_tick_carries_on_identically() {
         assert_eq!(back.hash(), sim.hash(), "tick {k} after the import");
     }
 }
+
+/// A hook that stands in for physics (rot, the people) marks its writes as
+/// the world's own (`Sim::writes_are_physics`); a player's `Put` on the
+/// next tick still makes the steady light trace afresh (lead, 23 Dec).
+#[test]
+fn a_put_after_writes_marked_as_physics_still_retraces() {
+    use fv_core::rad::STEADY_PARTS;
+    use fv_core::sim::{Command, Fill, Scheduled};
+    let mut sim = Sim::new(ground(16, 8), Sky::afternoon());
+    for _ in 0..6 { sim.step() }
+    // A hook's write, marked as physics: the next tick keeps the cadence.
+    let subs = sim.world.subs.clone();
+    let soil = Cell::solid_of(SOIL, 1000, 150, celsius(15), &subs);
+    sim.world.set(1, 1, 3, soil);
+    sim.writes_are_physics();
+    sim.step();
+    let st = sim.light.steady.as_deref().unwrap();
+    assert!((0..STEADY_PARTS).any(|p| st.traced[p] != sim.world.tick - 1), "a write marked as physics keeps the parts taking turns");
+    // A player's Put this tick: every part traced afresh.
+    sim.schedule(Scheduled { tick: sim.world.tick, peer: 0, seq: 1, command: Command::Put { x: 8, y: 8, z: 6, fill: Fill::Solid { substance: STONE, moisture: 2, bonds: 0 }, t: celsius(15) } });
+    sim.step();
+    let st = sim.light.steady.as_deref().unwrap();
+    for p in 0..STEADY_PARTS { assert_eq!(st.traced[p], sim.world.tick - 1, "part {p} traced on the tick of the Put") }
+}

@@ -383,3 +383,51 @@ fn lit_valley_in_wind() -> Sim {
     for t in 0..40 { sim.schedule(Scheduled { tick: t, peer: 0, seq: 0, command: Command::Heat { x: cx as u16, y: cy as u16, z: gz, energy: joules(250) } }) }
     sim
 }
+
+/// Wet leaves buried at 99 °C in the ground scene: mist forms and clears in
+/// their pores, each step held short of equilibrium (chem.rs `largest`,
+/// WO31 bug 13), the same on the GPU.
+#[test]
+fn mist_in_wet_leaves_near_boiling_is_the_same_on_the_gpu() {
+    use fv_core::cell::Cell;
+    use fv_core::substance::*;
+    use fv_core::world::World;
+    compare_three_on(|| {
+        let (nx, ny, nz) = (8, 16, 8);
+        let mut w = World::new(nx, ny, nz, 1, celsius(15));
+        let subs = w.subs.clone();
+        let t = celsius(15);
+        let (stone, soil, grass) = (Cell::solid_of(STONE, 1000, 2, t, &subs), Cell::solid_of(SOIL, 1000, 150, t, &subs), Cell::solid_of(GRASS, 1000, 900, t, &subs));
+        for y in 0..ny { for x in 0..nx {
+            for z in 0..4 { w.set(x, y, z, if z < 2 { stone } else { soil }) }
+            w.set(x, y, 4, grass);
+        }}
+        for y in 8..12 { for x in 1..4 { w.set(x, y, 2, Cell::solid_of(LEAVES, 1000, 1_400, celsius(99), &subs)) } }
+        fv_core::scene::bond_all(&mut w, fv_core::scene::natural_bonds);
+        Sim::new(w, Sky::afternoon())
+    }, 70, false);
+}
+
+/// A wet 66 mg tuft in a sealed 49 °C pocket: evaporation held short of
+/// equilibrium at the surface temperature it leaves (chem.rs `largest`,
+/// WO31 bug 14), the same on the GPU.
+#[test]
+fn a_wet_tuft_drying_in_a_hot_pocket_is_the_same_on_the_gpu() {
+    use fv_core::cell::Cell;
+    use fv_core::substance::*;
+    use fv_core::world::World;
+    compare_three_on(|| {
+        let t = celsius(15);
+        let mut w = World::new(8, 8, 8, 1, t);
+        let subs = w.subs.clone();
+        for y in 0..8 { for x in 0..8 { for z in 0..4 { w.set(x, y, z, Cell::solid_of(SOIL, 1000, 150, t, &subs)) } } }
+        let hot = Temperature(celsius(49).0 + 100);
+        let mut c = Cell::air(hot, &subs);
+        c.substance = GRASS;
+        c.solid = [Mass(50142), Mass(13191), Mass(2652)];
+        c.water = Mass(27892);
+        c.set_temperature(hot, &subs);
+        w.set(3, 3, 3, c);
+        Sim::new(w, Sky::afternoon())
+    }, 30, false);
+}

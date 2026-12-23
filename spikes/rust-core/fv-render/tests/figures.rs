@@ -39,11 +39,12 @@ fn no_figures_draws_the_campfire_as_before() {
     // light pass (WO28), which changes every pixel, and the fire made to
     // burn (1500 J a tick: 250 J never lit it), from df489b9f97497f43; the
     // box's cut sides drawn as a section in the ground's own colours (not
-    // dark purple), from b75d7cb18ddeb1f3.
+    // dark purple), from b75d7cb18ddeb1f3; evaporation, dew and mist held
+    // short of equilibrium (WO31 bugs 13, 14), from 251fe85074c54993.
     // The reference hash was taken on Mesa's software rasteriser; other
     // GPUs round differently.
     if gpu.contains("llvmpipe") {
-        assert_eq!(format!("{:016x}", fnv(&px)), "251fe85074c54993");
+        assert_eq!(format!("{:016x}", fnv(&px)), "e6d33a71f1d9a93b");
     } else {
         eprintln!("skipping the pixel hash on {gpu}");
     }

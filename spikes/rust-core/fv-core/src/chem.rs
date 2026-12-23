@@ -414,15 +414,26 @@ fn boil_from_core(c: &mut Cell, subs: &[Substance], dm: Mass, t: Temperature) {
     c.energy += e;
 }
 
-/// Water leaves the solid as vapour at the surface's temperature: the
-/// vapour's sensible heat (as steam) and its latent heat come out of the
-/// solid's store and go into the gas's. The water's own extra heat capacity
-/// stays with the solid.
+/// The largest `m` in `0..=hi` for which `ok(m)` holds, given that it holds
+/// for every value below one where it holds (and for 0): by bisection.
+fn largest(hi: i64, ok: impl Fn(i64) -> bool) -> i64 {
+    let (mut lo, mut hi) = (0, hi.max(0));
+    while lo < hi {
+        let mid = lo + (hi - lo + 1) / 2;
+        if ok(mid) { lo = mid } else { hi = mid - 1 }
+    }
+    lo
+}
+
 /// What the surface store ([`Cell::surface_store`]) holds now, µJ.
 fn surface_now(c: &Cell, subs: &[Substance]) -> i64 {
     if c.skin_capacity(subs).0 > 0 { c.skin.0 } else if c.has_solid() { c.solid_energy.0 } else { c.energy.0 }
 }
 
+/// Water leaves the solid as vapour at the surface's temperature: the
+/// vapour's sensible heat (as steam) and its latent heat come out of the
+/// solid's store and go into the gas's. The water's own extra heat capacity
+/// stays with the solid.
 fn evaporate(c: &mut Cell, subs: &[Substance], dm: Mass, ts: Temperature) {
     // No more than the surface's store can pay for: each µg takes its
     // vapour's heat c_v·ts and the latent L₀ from it (here rounded up, so
@@ -670,6 +681,12 @@ fn react_inner(mut c: Cell, subs: &[Substance], t: &Tables, ambient: Temperature
         } else {
             Mass((room as i128 * speed as i128 / (FINE_SIGMA as i128 * 4)) as i64)
         }.min(held).min(c.water);
+        // Never past equilibrium: evaporating cools the surface, and a
+        // cooler surface holds less vapour. The room above is the surface's
+        // at its starting temperature; a wet 66 mg tuft in hot dry air took
+        // so much in one tick that its surface fell to −254 °C (WO31 bug 14).
+        let rests = |m: i64| { let mut d = c; evaporate(&mut d, subs, Mass(m), ts); d.gas[vap].0 <= t.saturated_at(d.surface_temperature(subs)).saturating_mul(ml) / 1_000 };
+        let dm = if rests(dm.0) { dm } else { Mass(largest(dm.0, rests)) };
         evaporate(&mut c, subs, dm, ts);
     } else if ts < BOIL && c.gas[vap].0 > sat && (c.open_water() || c.solid_mass().0 > 0) {
         // Dew, the same law run backwards: a surface colder than the air's
@@ -688,6 +705,10 @@ fn react_inner(mut c: Cell, subs: &[Substance], t: &Tables, ambient: Temperature
         // No more than the pores (or, for open water, the cell) have room
         // for: a pore can't hold more water than its volume.
         let dm = dm.min(Mass((c.water_capacity(subs).0 - c.water.0).max(0)));
+        // Never past equilibrium: dew gives its latent heat to the surface,
+        // and a warmer surface holds more vapour.
+        let rests = |m: i64| { let mut d = c; condense(&mut d, subs, Mass(m)); d.gas[vap].0 >= t.saturated_at(d.surface_temperature(subs)).saturating_mul(ml) / 1_000 };
+        let dm = if rests(dm.0) { dm } else { Mass(largest(dm.0, rests)) };
         condense(&mut c, subs, dm);
     }
     // Open water that has all gone leaves its last heat in the air.
@@ -699,10 +720,21 @@ fn react_inner(mut c: Cell, subs: &[Substance], t: &Tables, ambient: Temperature
     // smoke); drops in unsaturated air evaporate. Both stay in the gas.
     // Among surfaces no warmer than the air (grass blades at night), the
     // vapour condenses on them first, as dew (above), and no mist forms.
-    let sat = t.saturated_at(c.gas_temperature()).saturating_mul(ml) / 1_000;
+    // Each step goes half way to the excess at the gas's temperature, but
+    // never past equilibrium: the latent heat the drops give up warms the
+    // gas (so it holds more vapour), and drops evaporating cool it (so it
+    // holds less). Halves of the excess at the starting temperature alone
+    // overshot it every tick, cold then warm, and took buried wet leaves'
+    // gas to −102 °C (WO31 bug 13).
+    let sat_of = |c: &Cell| t.saturated_at(c.gas_temperature()).saturating_mul(ml) / 1_000;
+    // `m` µg of vapour into drops (negative: drops into vapour).
+    let mist = |c: &Cell, m: i64| { let mut d = *c; d.gas[vap] -= Mass(m); d.gas[drops] += Mass(m); d };
+    let sat = sat_of(&c);
     let surface_takes = (c.open_water() || c.solid_mass().0 > 0) && ts <= c.gas_temperature();
     if c.gas[vap].0 > sat && !surface_takes {
-        let dm = Mass((c.gas[vap].0 - sat) / 2);
+        let half = (c.gas[vap].0 - sat) / 2;
+        let ok = |m: i64| { let d = mist(&c, m); d.gas[vap].0 >= sat_of(&d) };
+        let dm = Mass(if ok(half) { half } else { largest(half, ok) });
         c.gas[vap] -= dm;
         c.gas[drops] += dm;
     }
@@ -710,7 +742,10 @@ fn react_inner(mut c: Cell, subs: &[Substance], t: &Tables, ambient: Temperature
         // Evaporating drops take their latent heat from the gas: no more
         // than its sensible heat pays for (the gas at most down to 0 K).
         let pays = (c.energy - c.latent()).0.max(0) / (Mass(1) * LATENT_HEAT_VAPOUR).0;
-        let dm = Mass(((sat - c.gas[vap].0) / 2).min(c.gas[drops].0).min(pays));
+        let most = c.gas[drops].0.min(pays);
+        let half = ((sat - c.gas[vap].0) / 2).min(most);
+        let ok = |m: i64| { let d = mist(&c, -m); d.gas[vap].0 <= sat_of(&d) };
+        let dm = Mass(if ok(half) { half } else { largest(half, ok) });
         c.gas[drops] -= dm;
         c.gas[vap] += dm;
     }
