@@ -119,5 +119,6 @@ fn golden_session_hash_with_or_without_timing() {
 /// all its open inner faces, so the air differs. Re-pinned again when the
 /// tools' edits began to make the next tick trace the steady light afresh
 /// (`Sim::writes_seen`) instead of depositing the cells' old light: was
-/// d321f070e6775e7e.)
-const GOLDEN: &str = "a6f697de275ba33e";
+/// d321f070e6775e7e. And when a landed cell kept only what its pores hold
+/// of the air (WO31 bug 12): was a6f697de275ba33e.)
+const GOLDEN: &str = "c1c04013192b88b7";

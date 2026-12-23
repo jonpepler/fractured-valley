@@ -9,9 +9,7 @@ ignite_tool_overheats_a_leaf	temp_range	surface |!surface -|lit: true|front: 655
 wet_wood_above_boiling_freezes_its_gas	temp_range	gas -273.	engine (flash of superheated pore water)	repros/2026-12-22-edge-hot-box-gas-near-0K-after-grow
 hot_stone_traps_its_flashed_vapour	gas_density	(stone)	engine (flash of superheated pore water)	repros/2026-12-22-edge-hot-box-gas-near-0K-after-grow
 water_below_freezing_stays_liquid	water_unfrozen	below freezing|!(grass)	engine (ruled 22:28: add freezing)	repros/2026-12-22-no-ice
-landed_block_keeps_air_in_no_pore_space	gas_density	µg of gas in 0 ml	engine (falling pieces)	repros/2026-12-22-landed-block-air
 wet_leaves_near_boiling_freeze_their_gas	temp_range	gas -|(leaves)	engine (evaporation)	repros/2026-12-22-wet-leaves-gas-cold
-landed_block_keeps_air_in_no_pore_space	gas_density	of gas in 10 ml|(radioactive ore)	engine (falling pieces)	repros/2026-12-22-landed-block-air
 lit_edge_seedling_stem_goes_far_below_freezing	temp_range	surface -|(kindling)	engine (small fuel, after 8be3006)	repros/2026-12-23-lit-edge-stem-cold
 lit_tiny_leaf_cell_overshoots	temp_range	surface -|(leaves)|lit: true	engine (exchange overshoot on tiny lit cells)	repros/2026-12-23-lit-leaf-cold
 falling_air_cell_keeps_a_negative_remainder	impossible	Piece {|substance: 0,|solid_energy: Energy(-	engine (falling pieces)	repros/2026-12-23-falling-air-cell-negative

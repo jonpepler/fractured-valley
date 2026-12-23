@@ -2026,6 +2026,51 @@ fn displace(w: &World, at: &[([usize; 3], Cell)], taken: &std::collections::BTre
         *gas_added.entry(r).or_default() -= moves.iter().map(|m| m.1).sum::<i64>();
         gas_moves.push((r, moves));
     }
+    // The air where a cell settles: the piece's pores (less their water)
+    // hold it at most at the open air's density, and the rest moves on the
+    // same way: up to the open air's density first, then twice it, then
+    // into the nearest open cell whatever it holds (the flow moves it on).
+    // A cell with no pore room (iron, stone) keeps none: it used to keep a
+    // whole cell's air, 1.2 g in 0 ml (WO31 bug 12). With no open cell in
+    // reach at all (shut in), what's left stays, as before.
+    for (k, (q, c)) in at.iter().enumerate() {
+        let there = w.get(q[0], q[1], q[2]);
+        let moved: i64 = out[k].iter().map(|d| d.1).sum();
+        let water = (c.water.0 + there.water.0 - moved).max(0);
+        let room = CELL_VOLUME_ML - (water / 1_000_000).min(CELL_VOLUME_ML) - c.solid_share(&w.subs).of(CELL_VOLUME_ML);
+        let keep = (bg * room.max(0) as i128 / CELL_VOLUME_ML as i128) as i64;
+        let mut excess = (c.gas_mass().0 + there.gas_mass().0 - keep).max(0);
+        if excess == 0 { continue }
+        let mut moves: Vec<([usize; 3], i64)> = Vec::new();
+        for times in [1i128, 2, i128::MAX] {
+            let mut seen = std::collections::BTreeSet::from([*q]);
+            let mut front = vec![*q];
+            for _ in 0..DISPLACE_REACH {
+                if excess == 0 { break }
+                let mut next = Vec::new();
+                for f in &front {
+                    for d in [[0i64, 0, 1], [-1, 0, 0], [1, 0, 0], [0, -1, 0], [0, 1, 0]] {
+                        let t = [f[0] as i64 + d[0], f[1] as i64 + d[1], f[2] as i64 + d[2]];
+                        if !w.inside(t[0], t[1], t[2]) { continue }
+                        let t = t.map(|v| v as usize);
+                        if !seen.insert(t) || !open(t) { continue }
+                        let have = w.get(t[0], t[1], t[2]).gas_mass().0 + gas_added.get(&t).copied().unwrap_or(0);
+                        let most = if times == i128::MAX { i64::MAX } else { (times * bg * room_ml(t, water_of(t, &added)).max(0) as i128 / CELL_VOLUME_ML as i128) as i64 };
+                        let take = (most.saturating_sub(have)).clamp(0, excess);
+                        if take > 0 {
+                            match moves.iter_mut().find(|m| m.0 == t) { Some(m) => m.1 += take, None => moves.push((t, take)) }
+                            *gas_added.entry(t).or_default() += take;
+                            excess -= take;
+                        }
+                        next.push(t);
+                    }
+                }
+                front = next;
+            }
+            if excess == 0 { break }
+        }
+        if !moves.is_empty() { gas_moves.push((*q, moves)) }
+    }
     Some((out, gas_moves))
 }
 

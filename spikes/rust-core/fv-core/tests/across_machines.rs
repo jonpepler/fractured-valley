@@ -82,7 +82,10 @@ const LOOSE: u64 = 0xee68_2399_9aa5_b261;
 // through all its open inner faces in proportion to their area, not along
 // a tree of them, so the air around the post differs; the loose pieces
 // don't. Without it the hash is unchanged.)
-const LANDED: u64 = 0x9346_b636_53ce_ec81;
+// (Re-pinned when a landed cell kept only what its pores hold of the air,
+// the rest moving on as squeezed air does (WO31 bug 12): was
+// 0x9346_b636_53ce_ec81. The loose pieces don't change.)
+const LANDED: u64 = 0x2bcd_9acf_2b38_be99;
 
 #[test]
 fn a_scripted_collapse_gives_the_same_bits_on_every_machine() {
