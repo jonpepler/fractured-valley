@@ -433,7 +433,12 @@ fn village_actors(camp: &camp::Camp, lay: &Layout, seed: u64) -> (Vec<bodies::Ac
             Doing::Sit => bodies::Want::Pose(Posture::Sit),
             Doing::Sleep => bodies::Want::Pose(Posture::Lie),
         };
-        v.push(bodies::Actor { key: 1_000 + p.idx as u64, build: fv_body::body::Build::PERSON, at: [x, y], heading: p.heading, want, colours: Some(earthy(seed ^ (p.idx as u64 * 7919))), marks: Vec::new() });
+        // WO24's villager builds (dc2fe0a): a woman or a man of Stone Age size, by
+        // the mind's own sex and age; where mind-lab keeps no sex (no `births`),
+        // one from the person's id, said in the design note.
+        let woman = p.woman.unwrap_or(fv_core::rng::hash(seed, p.idx as u64, 0x5e8, 1) % 2 == 0);
+        let age = p.age_y.unwrap_or(30).clamp(16, 80) as u8;
+        v.push(bodies::Actor { key: 1_000 + p.idx as u64, build: fv_body::body::Build::villager(woman, age), at: [x, y], heading: p.heading, want, colours: Some(earthy(seed ^ (p.idx as u64 * 7919))), marks: Vec::new() });
     }
     (v, inside, away, left)
 }

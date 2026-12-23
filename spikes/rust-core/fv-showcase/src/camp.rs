@@ -37,7 +37,9 @@ pub struct Camp {
 
 /// What a person is doing, for drawing.
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Person { pub idx: usize, pub x_m: f32, pub y_m: f32, pub heading: f32, pub doing: Doing }
+pub struct Person { pub idx: usize, pub x_m: f32, pub y_m: f32, pub heading: f32, pub doing: Doing,
+    /// Sex and age in years, where mind-lab keeps them (its `births` part); else None.
+    pub woman: Option<bool>, pub age_y: Option<u32> }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Doing { Walk, Run, Gather, Stand, Sit, Sleep }
 
@@ -85,7 +87,10 @@ impl Camp {
                     _ => Doing::Stand,
                 }
             };
-            Person { idx: i, x_m: (b.x - self.hut_m.0) as f32, y_m: (b.y - self.hut_m.1) as f32, heading: self.heading.get(i).copied().unwrap_or(0.0), doing }
+            let w = &self.s.w;
+            let woman = w.ext3.female.get(i).copied();
+            let age_y = (woman.is_some()).then(|| (w.age(i).max(0) / 365) as u32);
+            Person { idx: i, x_m: (b.x - self.hut_m.0) as f32, y_m: (b.y - self.hut_m.1) as f32, heading: self.heading.get(i).copied().unwrap_or(0.0), doing, woman, age_y }
         }).collect()
     }
 
