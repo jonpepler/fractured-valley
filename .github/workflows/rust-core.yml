@@ -200,6 +200,9 @@ jobs:
       - name: fv-gpu tests (the GPU path equals the CPU every tick)
         working-directory: spikes/rust-core
         run: cargo test --release -p fv-gpu
+      - name: Bodies on a world kept on the GPU (fv-body equals the CPU)
+        working-directory: spikes/rust-core
+        run: cargo test --release -p fv-body --test gpu -- --nocapture
 
   # fv-core's five longest test files, in two shards beside `run` (they
   # took ~40 of its 65 min one after another): every test still runs on
