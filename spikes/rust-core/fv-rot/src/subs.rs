@@ -12,15 +12,21 @@ use fv_core::units::*;
 
 pub const FLESH_NAME: &str = "flesh";
 pub const FOOD_NAME: &str = "food";
+pub const REMAINS_NAME: &str = "remains";
+pub const BONE_NAME: &str = "bone";
 
 const fn f(v: u64) -> Fraction { Fraction(v * (1 << 32) / 1000) }
 
-/// Soft tissue of a carcass, by dry mass. A mammal's body is ~60–65 %
-/// water, ~16–18 % protein, ~12–20 % fat, ~5–6 % mineral (decomposition
-/// note §4); with bone folded in (WO26), its dry matter is ~70 % protein
-/// and fat, the rest mineral and char-forming. Dry matter ~300 g in a full
-/// litre, the water (≈ 700 g) in its pores, so little gas room: a carcass
-/// goes short of O₂ inside, as real ones do.
+/// A carcass, by dry mass. A mammal's body is ~60–65 % water, ~16–18 %
+/// protein, ~12–20 % fat, ~5–6 % mineral (decomposition note §4), with its
+/// bone folded in (WO26). Dry matter ~300 g in a full litre, the water
+/// (≈ 700 g) in its pores, so little gas room: a carcass goes short of O₂
+/// inside, as real ones do.
+///
+/// Soft tissue rots away and bone stays: the char and mineral parts, set so
+/// what's left weighs ~7.5 % of the fresh body. That is bone itself, 5.5 kg
+/// of a 73 kg man (ICRP Publication 89's reference value); his whole
+/// skeleton, 10.5 kg, counts the marrow and gristle, which rot.
 ///
 /// Labelled gap: its volatile part is given the engine's organic heating
 /// value (15.6 MJ/kg) so burning and rot share fv-core's one stoichiometry;
@@ -28,12 +34,39 @@ const fn f(v: u64) -> Fraction { Fraction(v * (1 << 32) / 1000) }
 pub fn flesh() -> Substance {
     Substance {
         name: FLESH_NAME, full_mass: per_cell(grams(300)), porosity: f(720), permeable: false, surface_per_volume: 60,
-        composition: [880, 60, 60], typical_moisture: 2_300, specific_heat: j_per_kg_k(2_000), conductivity: 450,
+        composition: [785, 60, 155], typical_moisture: 2_300, specific_heat: j_per_kg_k(2_000), conductivity: 450,
         volatile_chemical: kj_per_kg(15_600),
         optics: Optics { albedo: [f(350), f(450), f(220), f(200)], emissivity: f(950), ionising_cm2_per_g: 60 },
         strength: Strength { tensile_kpa: 200, compressive_kpa: 100, stiffness_mpa: 1 },
         nuclear: kj_per_kg(0), decay_per_tick: 0, penetrating: Fraction::ZERO, colour: [150, 62, 58],
     }
+}
+
+/// Flesh once it has dried to leather or mostly rotted away: dark brown,
+/// nearly black. [`flesh`] in mass, heat, water and heating value, so a cell
+/// turns into it (`Rot`) with none of those changing, and settles onto it.
+///
+/// Its `composition` isn't what a cell of it holds (rot has left each with
+/// its own share): it is what drawing and strength are measured from. Soft
+/// tissue gone to rot must not be drawn as burnt (`view` can't tell the two
+/// apart), so it counts as charred only once there is less of it than rot
+/// leaves in any remains. The strengths are set so that a cell a quarter
+/// left holds as much as flesh or as remains (`tests/spoilage.rs`).
+pub fn remains() -> Substance {
+    Substance { name: REMAINS_NAME, colour: [62, 44, 34], composition: [450, 550, 0],
+        strength: Strength { tensile_kpa: 117, compressive_kpa: 58, stiffness_mpa: 1 },
+        optics: Optics { albedo: [f(80), f(250), f(60), f(45)], ..flesh().optics }, ..flesh() }
+}
+
+/// What's left when the soft tissue has gone: bone, pale. Flesh in mass,
+/// heat and water as [`remains`] is (labelled gap: at 10 cm a cell of
+/// scattered bone is mostly air, so it is weak, and it is drawn as a whole
+/// cell). With no soft tissue in its `composition` it is never drawn
+/// charred, and what little is left on it hardly burns.
+pub fn bone() -> Substance {
+    Substance { name: BONE_NAME, colour: [214, 203, 178], composition: [0, 500, 500],
+        strength: Strength { tensile_kpa: 40, compressive_kpa: 20, stiffness_mpa: 1 },
+        optics: Optics { albedo: [f(620), f(600), f(560), f(420)], ..flesh().optics }, ..flesh() }
 }
 
 /// A store of bread or cooked grain: dry matter ~250 g a litre (a loaf is
@@ -50,7 +83,8 @@ pub fn food() -> Substance {
     }
 }
 
-/// Appends any of rot's local substances the table lacks; returns
+/// Appends any of rot's local substances the table lacks (flesh, food,
+/// remains, bone, in that order); returns
 /// (flesh id, food id).
 pub fn add_local(subs: &mut Vec<Substance>) -> (u8, u8) {
     let id = |subs: &mut Vec<Substance>, s: Substance| -> u8 {
@@ -59,7 +93,10 @@ pub fn add_local(subs: &mut Vec<Substance>) -> (u8, u8) {
         assert!(subs.len() <= 256, "substance ids are a byte");
         (subs.len() - 1) as u8
     };
-    (id(subs, flesh()), id(subs, food()))
+    let ids = (id(subs, flesh()), id(subs, food()));
+    id(subs, remains());
+    id(subs, bone());
+    ids
 }
 
 /// [`add_local`] for a world: a generated one's generator keeps its own
@@ -71,5 +108,11 @@ pub fn add_to_world(w: &mut fv_core::world::World) -> (u8, u8) {
     ids
 }
 
-pub fn is_flesh(subs: &[Substance], id: u8) -> bool { subs.get(id as usize).map_or(false, |s| s.name == FLESH_NAME) }
+/// A carcass's cell, however far gone: flesh, [`remains`] or [`bone`].
+pub fn is_flesh(subs: &[Substance], id: u8) -> bool { subs.get(id as usize).map_or(false, |s| matches!(s.name, FLESH_NAME | REMAINS_NAME | BONE_NAME)) }
+/// [`remains`] or [`bone`].
+pub fn is_old(subs: &[Substance], id: u8) -> bool { subs.get(id as usize).map_or(false, |s| matches!(s.name, REMAINS_NAME | BONE_NAME)) }
+pub fn is_bone(subs: &[Substance], id: u8) -> bool { subs.get(id as usize).map_or(false, |s| s.name == BONE_NAME) }
+/// The id of one of rot's substances by name, once [`add_local`] has run.
+pub fn id_of(subs: &[Substance], name: &str) -> Option<u8> { subs.iter().position(|s| s.name == name).map(|i| i as u8) }
 pub fn is_food(subs: &[Substance], id: u8) -> bool { subs.get(id as usize).map_or(false, |s| s.name == FOOD_NAME) }

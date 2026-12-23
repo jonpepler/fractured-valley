@@ -472,15 +472,210 @@ fn a_fresh_carcass_shows_its_coat_and_loses_it_as_it_rots() {
     let f0 = fur(&rot, &sim);
     assert_eq!(f0.len(), 2 * 4, "top and three open sides of each of the two cells");
     assert!(f0.iter().all(|c| c.amount == 255 && c.face != Face::Bottom && c.growth == Growth::Fur { coat: Growth::COAT }));
-    assert!(f0.iter().all(|c| c.wet > 200), "fresh tissue mats the coat");
+    assert!(f0.iter().all(|c| c.wet == 0), "a fresh coat is dry, however wet the flesh under it");
     // The animal's own coat colour.
     rot.set_coat([2, 2, 2], [90, 70, 50]);
     assert!(fur(&rot, &sim).iter().any(|c| c.at == [2, 2, 2] && c.growth == Growth::Fur { coat: [90, 70, 50] }));
+    // A week on, the body's own fluids have fouled what coat is left.
+    for _ in 0..7 { rot.advance(&mut sim, DAY_MS) }
+    assert!(fur(&rot, &sim).iter().any(|c| c.wet > 100), "a rotting carcass's coat is matted");
     // A fortnight at 20 °C with insects: the coat has slipped to patches.
-    for _ in 0..14 { rot.advance(&mut sim, DAY_MS) }
+    for _ in 0..7 { rot.advance(&mut sim, DAY_MS) }
     assert_eq!((sim.energy_gap(), sim.mass_gap()), (0, 0));
     let f1 = fur(&rot, &sim);
     let mean = f1.iter().map(|c| c.amount as i64).sum::<i64>() / f1.len().max(1) as i64;
     eprintln!("coat after 14 days at 20 °C: {} faces, mean amount {mean}", f1.len());
     assert!(mean < 200, "the coat has slipped as the carcass rotted ({mean})");
+}
+
+/// Two cells of carcass, one on the other, lying on `under` (over soil).
+fn lying_on(under: u8) -> (Sim, Rot) {
+    use fv_core::substance::SOIL;
+    let t = celsius(15);
+    let mut w = World::new(7, 7, 10, 1, t);
+    let (flesh, _) = subs::add_local(&mut w.subs);
+    for x in 0..7 { for y in 0..7 {
+        for z in 0..5 { w.set(x, y, z, Cell::solid_of(SOIL, 1000, 100, t, &w.subs)) }
+        if under != SOIL { w.set(x, y, 5, Cell::solid_of(under, 1000, 300, t, &w.subs)) }
+    } }
+    let z = if under == SOIL { 5 } else { 6 };
+    for k in 0..2 { w.set(3, 3, z + k, Cell::solid_of(flesh, 1000, 2_300, t, &w.subs)) }
+    let sim = Sim::new(w, Sky::NIGHT);
+    let mut rot = Rot::new();
+    rot.adopt_all(&sim);
+    (sim, rot)
+}
+
+fn body(sim: &Sim) -> Vec<Cell> { sim.world.cells.iter().filter(|c| subs::is_flesh(&sim.world.subs, c.substance)).copied().collect() }
+
+#[test]
+fn a_carcass_on_turf_drains_into_the_soil_as_one_on_bare_soil_does() {
+    use fv_core::cell::VOLATILE;
+    use fv_core::substance::{GRASS, SOIL};
+    let run = |under: u8| {
+        let (mut sim, mut rot) = lying_on(under);
+        let soil = |sim: &Sim| (0..5).map(|z| sim.world.get(3, 3, z).water.0).sum::<i64>();
+        let wet0 = soil(&sim);
+        rot.advance(&mut sim, 30 * DAY_MS);
+        assert_eq!((sim.energy_gap(), sim.mass_gap(), sim.first_impossible()), (0, 0, None));
+        rot.check(&sim).unwrap();
+        let n: i64 = rot.patches.iter().filter(|(k, p)| p.kind == Kind::Soil && k[2] == 4).map(|(_, p)| { let p = p.work(); p.nh4 + p.no3 }).sum();
+        let fullest = (0..5usize).flat_map(|z| (0..49usize).map(move |k| [k % 7, k / 7, z])).map(|p| { let c = sim.world.get(p[0], p[1], p[2]); c.water.0 * 1_000 / c.water_capacity(&sim.world.subs).0 }).max().unwrap();
+        eprintln!("fullest soil: {fullest} ‰ of its pores");
+        assert!(fullest <= book::DRAIN_TO, "{fullest} ‰: wetter than decomposers like");
+        (body(&sim).iter().map(|c| c.solid[VOLATILE].0).sum::<i64>(), n, soil(&sim) - wet0)
+    };
+    let (bare, turf) = (run(SOIL), run(GRASS));
+    eprintln!("30 days at 15 °C, soft tissue left, mineral N in the soil, water run into it (µg): on soil {bare:?}, on turf {turf:?}");
+    assert!((bare.0 - turf.0).abs() * 100 < bare.0 * 5, "rots alike");
+    assert!(turf.1 * 100 > bare.1 * 80, "and feeds the soil");
+    assert!(bare.2 > 0 && turf.2 > 0, "its water runs into the ground");
+}
+
+#[test]
+fn remains_darken_then_dry_to_leather_or_if_kept_damp_come_down_to_pale_bone() {
+    use fv_core::cell::VOLATILE;
+    use fv_core::substance::GRASS;
+    for damp in [false, true] {
+        let (mut sim, mut rot) = lying_on(GRASS);
+        // No rain falls in a box: "damp" is remains that don't dry.
+        rot.params.carcass_drying = !damp;
+        let start: i64 = body(&sim).iter().map(|c| c.solid[VOLATILE].0).sum();
+        let mut seen = Vec::new();
+        for day in 1..=540 {
+            rot.advance(&mut sim, DAY_MS);
+            for c in body(&sim) {
+                let x = sim.world.subs[c.substance as usize].name;
+                if !seen.contains(&x) { eprintln!("damp {damp}: {x} from day {day}"); seen.push(x) }
+            }
+            if day == 3 { assert_eq!(seen, [subs::FLESH_NAME], "still fresh to look at") }
+            if day % 30 == 0 { assert_eq!((sim.energy_gap(), sim.mass_gap(), sim.first_impossible()), (0, 0, None), "day {day}") }
+        }
+        rot.check(&sim).unwrap();
+        let left = body(&sim).iter().map(|c| c.solid[VOLATILE].0).sum::<i64>() * 1_000 / start;
+        let most = body(&sim).iter().map(|c| c.water.0 * 1_000 / c.solid_mass().0).max().unwrap();
+        eprintln!("damp {damp}: {left} ‰ of the soft tissue left, water at most {most} ‰ of dry");
+        let coats = rot.covers(&sim).iter().filter(|c| matches!(c.growth, fv_draw::Growth::Fur { .. })).count();
+        if damp {
+            assert_eq!(seen, [subs::FLESH_NAME, subs::REMAINS_NAME, subs::BONE_NAME], "in that order");
+            assert_eq!(coats, 0, "no coat on bone");
+            // Drawn pale: rotted away, not burnt.
+            let view = fv_core::view::Viewer::new().view_sim(&sim);
+            assert!(view.cells.iter().filter(|c| subs::is_bone(&sim.world.subs, c.substance)).all(|c| c.char == 0), "bone isn't drawn charred");
+            assert!(most < 800, "bone lets the water go: {most} ‰");
+        } else {
+            assert_eq!(seen, [subs::FLESH_NAME, subs::REMAINS_NAME]);
+            assert!(left > 60 && most < 300, "too dry to rot on");
+        }
+    }
+}
+
+/// The labelled gap: rain wets the ground and plants, not a carcass, so
+/// remains that have dried to leather stay leather however wet the year.
+#[test]
+#[ignore = "rain doesn't reach a carcass"]
+fn rain_on_dry_remains_wets_them_and_they_rot_on() {
+    let (mut sim, mut rot) = lying_on(fv_core::substance::GRASS);
+    rot.advance(&mut sim, 540 * DAY_MS);
+    assert!(body(&sim).iter().all(|c| sim.world.subs[c.substance as usize].name == subs::BONE_NAME), "a temperate year and a half leaves bone");
+}
+
+/// Bone is what's left of a body: ~7.5 % of it, fresh (ICRP 89's reference
+/// man: 5.5 kg of bone in 73).
+#[test]
+fn bone_is_a_bodys_right_share() {
+    let (mut sim, mut rot) = lying_on(fv_core::substance::GRASS);
+    let weight = |sim: &Sim| body(sim).iter().map(|c| c.solid_mass().0 + c.water.0).sum::<i64>();
+    let whole = weight(&sim);
+    // Kept damp to the bone, then left to dry.
+    rot.params.carcass_drying = false;
+    rot.advance(&mut sim, 540 * DAY_MS);
+    rot.params.carcass_drying = true;
+    rot.advance(&mut sim, 60 * DAY_MS);
+    let pm = weight(&sim) * 1_000 / whole;
+    eprintln!("what's left weighs {pm} ‰ of the fresh body");
+    assert!((60..=90).contains(&pm), "{pm} ‰");
+    assert!(body(&sim).iter().all(|c| subs::is_bone(&sim.world.subs, c.substance)));
+}
+
+/// A flesh-shaped cell with `left` ‰ of its soft tissue, as `sub`.
+fn part(sub: &str, left: i64, w: &World) -> Cell {
+    let id = subs::id_of(&w.subs, sub).unwrap();
+    let mut c = Cell::solid_of(subs::id_of(&w.subs, subs::FLESH_NAME).unwrap(), 1000, 0, w.ambient, &w.subs);
+    c.solid[0] = Mass(c.solid[0].0 * left / 1_000);
+    c.substance = id;
+    c.set_temperature(w.ambient, &w.subs);
+    c
+}
+
+#[test]
+fn a_change_of_look_changes_neither_strength_nor_how_burnt_it_is_drawn() {
+    let mut w = World::new(4, 4, 4, 1, celsius(15));
+    subs::add_local(&mut w.subs);
+    let kpa = |c: &Cell| c.integrity_permille(&w.subs) * w.subs[c.substance as usize].strength.compressive_kpa as i64 / 1_000;
+    for (a, b, left) in [(subs::FLESH_NAME, subs::REMAINS_NAME, 250), (subs::REMAINS_NAME, subs::BONE_NAME, 60)] {
+        let (x, y) = (kpa(&part(a, left, &w)), kpa(&part(b, left, &w)));
+        eprintln!("{a} to {b} at {left} ‰ left: {x} to {y} kPa");
+        assert!((x - y).abs() <= 1 + x / 5, "{a} to {b}: {x} to {y} kPa");
+    }
+    // Never too weak for the few cells of carcass that can lie on one.
+    for (s, left) in [(subs::REMAINS_NAME, 60), (subs::BONE_NAME, 0)] { assert!(kpa(&part(s, left, &w)) >= 5, "{s}") }
+    // Rot takes soft tissue down to 60 ‰: not drawn as burnt on the way.
+    for left in [1_000, 250, 100, 60] {
+        let mut v = w.clone();
+        v.set(1, 1, 1, part(subs::REMAINS_NAME, left, &w));
+        let sim = Sim::new(v, Sky::NIGHT);
+        let view = fv_core::view::Viewer::new().view_sim(&sim);
+        let id = subs::id_of(&sim.world.subs, subs::REMAINS_NAME).unwrap();
+        let ch = view.cells.iter().find(|c| c.substance == id).unwrap().char;
+        assert!(ch <= 5, "{left} ‰ left: drawn {ch}/255 charred");
+    }
+}
+
+#[test]
+fn remains_that_slump_onto_bone_are_dark_again_and_found_remains_arent_fresh() {
+    let t = celsius(15);
+    let mut w = World::new(5, 5, 8, 1, t);
+    subs::add_local(&mut w.subs);
+    for x in 0..5 { for y in 0..5 { for z in 0..2 { w.set(x, y, z, Cell::solid_of(fv_core::substance::SOIL, 1000, 100, t, &w.subs)) } } }
+    let (b, r) = (part(subs::BONE_NAME, 30, &w), part(subs::REMAINS_NAME, 700, &w));
+    w.set(2, 2, 2, b);
+    w.set(2, 2, 3, r);
+    let mut sim = Sim::new(w, Sky::NIGHT);
+    let mut rot = Rot::new();
+    rot.adopt_all(&sim);
+    // Found lying there: judged by its bone and char, not taken for fresh.
+    let left = |rot: &Rot, z| rot.rot_state([2, 2, z]).unwrap().left_permille;
+    assert!((25..=35).contains(&left(&rot, 2)) && (690..=710).contains(&left(&rot, 3)), "{} {}", left(&rot, 2), left(&rot, 3));
+    let furs = |rot: &Rot, sim: &Sim| rot.covers(sim).into_iter().filter(|c| matches!(c.growth, fv_draw::Growth::Fur { .. })).collect::<Vec<_>>();
+    assert!(furs(&rot, &sim).iter().all(|c| c.amount < 255), "no whole coat on old remains");
+    rot.advance(&mut sim, DAY_MS);
+    assert!(rot.settled > 0, "slumped");
+    let c = sim.world.get(2, 2, 2);
+    assert_eq!(sim.world.subs[c.substance as usize].name, subs::REMAINS_NAME, "soft tissue on it again");
+    assert_eq!((sim.energy_gap(), sim.mass_gap(), sim.first_impossible()), (0, 0, None));
+}
+
+/// A dead thing indoors dries into the room's air, not the weather's.
+#[test]
+fn under_a_roof_a_carcass_dries_by_the_rooms_own_air() {
+    use fv_core::substance::{Gas, STONE};
+    let run = |roof: bool| {
+        let t = celsius(20);
+        let mut w = World::new(5, 5, 6, 1, t);
+        let (flesh, _) = subs::add_local(&mut w.subs);
+        let subs = w.subs.clone();
+        // The room's air is as damp as it gets.
+        for c in w.cells.iter_mut() { c.gas[Gas::Vapour as usize] = Mass(fv_core::tables::tables().saturated_at(t)); c.set_temperature(t, &subs) }
+        if roof { for x in 0..5 { for y in 0..5 { w.set(x, y, 5, Cell::solid_of(STONE, 1000, 0, t, &subs)) } } }
+        w.set(2, 2, 2, Cell::solid_of(flesh, 1000, 2_300, t, &subs));
+        let mut sim = Sim::new(w, Sky::NIGHT);
+        let mut rot = Rot::new();
+        rot.adopt(&sim, [2, 2, 2]);
+        rot.advance(&mut sim, 3 * DAY_MS);
+        rot.dried
+    };
+    let (inside, outside) = (run(true), run(false));
+    eprintln!("dried in 3 days: {inside} µg in a damp room, {outside} in the open");
+    assert!(outside > 0 && inside * 10 < outside);
 }

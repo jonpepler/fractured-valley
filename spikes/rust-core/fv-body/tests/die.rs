@@ -70,7 +70,7 @@ fn flesh_ok(sim: &Sim, d: &Death, what: &str) {
             // The part cell: the same form to the µg.
             let dry = x.solid_mass().0;
             assert_eq!(dry, ((wet(&x) as i128 * 1000) / 3300) as i64, "{what}: part cell's dry mass");
-            assert!((x.solid[0].0 - dry * 880 / 1000).abs() <= 1 && (x.solid[1].0 - dry * 60 / 1000).abs() <= 1, "{what}: part cell 880/60/60: {:?}", x.solid);
+            assert!((x.solid[0].0 - dry * 785 / 1000).abs() <= 1 && (x.solid[1].0 - dry * 60 / 1000).abs() <= 1, "{what}: part cell 785/60/155: {:?}", x.solid);
         }
         sum += wet(&x);
         // Resting on support: the cell under it is solid (or flesh).
@@ -125,8 +125,8 @@ fn a_person_dies_standing_and_lies_as_flesh_with_exact_books() {
     let chem: i128 = d.flesh.iter().map(|&c| cell(&sim, c).chemical(&sim.world.subs).0 as i128).sum();
     assert_eq!(chem, d.chemical_uj, "the flesh's chemical energy is fv-core's count of its matter");
     // The dry matter is 300/990 of the wet (21.2 kg): 15.6 MJ/kg on its
-    // 880 ‰ volatile part and fv-core's char 32.8 MJ/kg on its 60 ‰: 333 MJ.
-    assert!((chem - 332_945_000_000_000).abs() < 1_000_000_000_000, "{chem} µJ");
+    // 785 ‰ volatile part and fv-core's char 32.8 MJ/kg on its 60 ‰: 301.5 MJ.
+    assert!((chem - 301_509_000_000_000).abs() < 1_000_000_000_000, "{chem} µJ");
     flesh_ok(&sim, &d, "person");
     // It lies along its heading (+x), about as long as it was tall.
     let xs: Vec<i64> = d.flesh.iter().map(|c| c[0]).collect();

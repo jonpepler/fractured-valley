@@ -470,6 +470,74 @@ pub fn move_mineral(w: &mut World, books: &mut Books, from: [usize; 3], to: [usi
     true
 }
 
+/// The ground a carcass's fluids reach from the cell at `at`, just under
+/// it: that cell, or, where it is turf or fallen leaves (thin, open matter
+/// they run through), the first cell below that isn't, at most two down.
+pub fn ground_under(w: &World, at: [usize; 3]) -> [usize; 3] {
+    let mut g = at;
+    for _ in 0..2 {
+        if g[2] == 0 || !matches!(w.get(g[0], g[1], g[2]).substance, GRASS | LEAVES) { break }
+        g[2] -= 1;
+    }
+    g
+}
+
+/// The water (µg) a carcass's remains can hold: soft tissue as much as when
+/// fresh (2.6 g a gram; 2.3 over the whole body), bone and char 0.3 g a gram.
+pub fn tissue_holds(c: &Cell) -> i64 {
+    c.solid[VOLATILE].0 / 10 * 26 + (c.solid[CHAR].0 + c.solid[MINERAL].0) / 10 * 3
+}
+
+/// How full of water the soil's pores may be for a carcass to drain into it,
+/// ‰: the wettest decomposers still work at full rate (`kin::f_wet`, Linn &
+/// Doran 1984).
+pub const DRAIN_TO: i64 = 650;
+/// How full its running fluid leaves them ([`seep`]): a little less, since
+/// the matter that drains after it takes up some of the pores.
+const SEEP_TO: i64 = 620;
+
+/// Water the remains at `at` can no longer hold ([`tissue_holds`]) runs out
+/// of them, through turf and leaves, into the soil under them, and
+/// beside that once it is full: each cell down to four deep, up to 62 % of its pores (`SEEP_TO`).
+/// What the soil has no room for stays. Each cell keeps its share of heat.
+pub fn seep(w: &mut World, at: [usize; 3]) -> i64 {
+    if at[2] == 0 || !writable(w, at) { return 0 }
+    let mut a = *w.get(at[0], at[1], at[2]);
+    if a.water.0 <= tissue_holds(&a) || a.solid_mass().0 <= 0 { return 0 }
+    let under = ground_under(w, [at[0], at[1], at[2] - 1]);
+    let mut out = 0;
+    // Straight down, then, as that fills, into the soil beside it.
+    for (dx, dy) in [(0i64, 0i64), (-1, 0), (1, 0), (0, -1), (0, 1)] {
+        let (x, y) = (under[0] as i64 + dx, under[1] as i64 + dy);
+        if x < 0 || y < 0 || x >= w.nx as i64 || y >= w.ny as i64 { continue }
+        for deep in 0..4.min(under[2] + 1) {
+            let over = a.water.0 - tissue_holds(&a);
+            if over <= 0 { return out }
+            let g = [x as usize, y as usize, under[2] - deep];
+            let mut b = *w.get(g[0], g[1], g[2]);
+            if b.substance != SOIL || !writable(w, g) { break }
+            let subs = &w.subs;
+            let dm = over.min((b.water_capacity(subs).0 * SEEP_TO / 1000 - b.water.0).max(0));
+            if dm <= 0 { continue }
+            let (a0, b0) = (a, b);
+            let cap0 = a.solid_capacity(subs).0 as i128;
+            let e = a.skin.0 as i128 + a.solid_energy.0 as i128;
+            a.water.0 -= dm;
+            b.water.0 += dm;
+            let heat = if cap0 > 0 { (e * (cap0 - a.solid_capacity(subs).0 as i128) / cap0).min(e) } else { 0 };
+            shift_solid_heat(&mut a, -heat);
+            shift_solid_heat(&mut b, heat);
+            keep_surface(&a0, &mut a, subs);
+            keep_surface(&b0, &mut b, subs);
+            if fv_core::world::impossible(&a, subs) || fv_core::world::impossible(&b, subs) { return out }
+            w.set(at[0], at[1], at[2], a);
+            w.set(g[0], g[1], g[2], b);
+            out += dm;
+        }
+    }
+    out
+}
+
 /// Moves `dm` µg of organic matter (volatile) from the cell at `from` to the
 /// cell at `to`: a carcass's purge fluids draining into the soil. Its
 /// chemical energy moves with it, so both substances must hold organic
@@ -508,13 +576,19 @@ pub fn move_organic(w: &mut World, from: [usize; 3], to: [usize; 3], dm: i64) ->
 /// cell of solid, or pores over-full) or the substances differ.
 pub fn settle(w: &mut World, books: &mut Books, from: [usize; 3], to: [usize; 3], num: i64, den: i64, clock: Clock) -> bool {
     if !writable(w, from) || !writable(w, to) { return false }
-    // The ground the fluid drains into is the cell under `to`, so `to` must
+    // The ground the fluid drains into lies under `to`, so `to` must
     // be the cell directly under `from`.
     debug_assert!(to[0] == from[0] && to[1] == from[1] && to[2] + 1 == from[2], "settle moves matter straight down");
     if num <= 0 || den <= 0 { return true }
     let subs = &w.subs;
     let (a0, b0) = (*w.get(from[0], from[1], from[2]), *w.get(to[0], to[1], to[2]));
-    if a0.substance != b0.substance || a0.substance == NONE { return false }
+    if a0.substance == NONE || b0.substance == NONE { return false }
+    // Flesh settles onto its own dried remains or bone, which hold matter,
+    // heat and water alike; the lower cell stays what it is.
+    if a0.substance != b0.substance {
+        let (sa, sb) = (&subs[a0.substance as usize], &subs[b0.substance as usize]);
+        if (sa.volatile_chemical, sa.specific_heat, sa.full_mass, sa.porosity) != (sb.volatile_chemical, sb.specific_heat, sb.full_mass, sb.porosity) { return false }
+    }
     let all = num >= den;
     let part = |v: i64| if all { v } else { (v as i128 * num as i128 / den as i128) as i64 };
     let mv = [part(a0.solid[VOLATILE].0), part(a0.solid[CHAR].0), part(a0.solid[MINERAL].0)];
@@ -540,7 +614,7 @@ pub fn settle(w: &mut World, books: &mut Books, from: [usize; 3], to: [usize; 3]
     // fluid never leaves a slumping cell behind it.
     let mut ground = None;
     if a.solid_mass().0 == 0 && a.water.0 > 0 && to[2] > 0 {
-        let at = [to[0], to[1], to[2] - 1];
+        let at = ground_under(w, [to[0], to[1], to[2] - 1]);
         let mut g = *w.get(at[0], at[1], at[2]);
         if g.substance != NONE && writable(w, at) {
             // Up to 65 % of its pores, the wettest the decomposers still

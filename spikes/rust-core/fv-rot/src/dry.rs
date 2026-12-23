@@ -53,10 +53,11 @@ pub fn open_faces(w: &World, at: [usize; 3]) -> i64 { faces(w, at).count() as i6
 /// The cell's faces open to the air, each with the vapour its air holds,
 /// µg/L (None: a cell with no gas room, open but drying nothing).
 ///
-/// In a world on two levels that air is the climate's background for the place,
-/// not what the cell happens to hold: the slow clock steps by hours to a
-/// day, and a coarse brick's cells hold no air of their own, so a carcass
-/// dries the same whichever level its brick is on.
+/// That air is the climate's background for the place, not what the cell
+/// happens to hold: the slow clock steps by hours to a day, in which the
+/// air there changes many times over, while the box's own stands still (the
+/// damp a carcass gave off just before would keep it wet for a year). In a
+/// box without levels, a cell with a roof over it keeps the room's own air.
 fn faces(w: &World, at: [usize; 3]) -> impl Iterator<Item = Option<i64>> + '_ {
     let density = |c: &Cell| { let ml = c.gas_volume_ml(&w.subs); (ml > 0).then(|| c.gas[Gas::Vapour as usize].0 * 1_000 / ml) };
     (0..3).flat_map(|axis| [(axis, -1i64), (axis, 1)]).filter_map(move |(axis, dir)| {
@@ -75,12 +76,16 @@ fn faces(w: &World, at: [usize; 3]) -> impl Iterator<Item = Option<i64>> + '_ {
         if c.substance != NONE || c.open_water() { return None }
         Some(match &w.gen {
             Some(g) => density(&g.gen.quiet(c, n[2] + g.corner[2] as i64 * fv_core::world::B as i64)),
-            // Any other box on two levels: the outside air, for the same reason.
-            None if w.kept_edits.is_some() => density(&w.outside_air),
+            None if w.kept_edits.is_some() || open_above(w, q) => density(&w.outside_air),
+            // Under a roof: the room's own air.
             None => density(c),
         })
     })
 }
+
+/// Whether nothing but air (or what air blows through) stands over a cell,
+/// up to the box's top.
+fn open_above(w: &World, q: [usize; 3]) -> bool { (q[2] + 1..w.nz).all(|z| w.get(q[0], q[1], z).permeable(&w.subs)) }
 
 /// Water (µg) a flesh cell loses to the air over `dt` ms: never more than
 /// `max_share` (Q16) of what it holds. (Above ~35 °C with most faces open

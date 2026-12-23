@@ -5,3 +5,4 @@
 # test	file	owner	waiting for
 a_summer_sward_carries_standing_dead	fv-plants/tests/phenology.rs	WO25 plants	the foliage optics fix (lead ruling (a))
 on_the_fast_clock_far_and_near_match_bit_for_bit	fv-rot/tests/levels.rs	WO22 rot	nothing planned: on the fast clock far rot is within about 1 % of near, exact on the slow clock
+rain_on_dry_remains_wets_them_and_they_rot_on	fv-rot/tests/spoilage.rs	WO22 rot	rain reaching a carcass (the planet's rain, once it falls on the ground here)

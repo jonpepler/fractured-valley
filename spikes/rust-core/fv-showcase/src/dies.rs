@@ -76,7 +76,8 @@ pub fn run(s: &Spec) {
     let mut flesh0 = 0usize;
     let flesh_cells = |sb: &Sandbox| {
         let w = &sb.sim().world;
-        match w.subs.iter().position(|x| x.name == "flesh") { Some(f) => w.cells.iter().filter(|c| c.substance == f as u8).count(), None => 0 }
+        // (However far gone: flesh, dark remains or bone.)
+        w.cells.iter().filter(|c| fv_rot::subs::is_flesh(&w.subs, c.substance)).count()
     };
     let (mut t_sim, mut t_draw) = (0.0, 0.0);
     for (f, part) in plan.iter().enumerate() {
@@ -113,10 +114,8 @@ pub fn run(s: &Spec) {
         };
         c.text(4 * k, height as i32 + 3 * k, &when, [235, 235, 235], k);
         for (i, part) in rule.iter().enumerate() { c.text(4 * k, height as i32 + 13 * k + 10 * k2 * i as i32, part, [150, 150, 150], k2) }
-        // Once the soft tissue has gone, what's left is dry remains and bone,
-        // which fv-rot keeps as its flesh substance and fv-render draws as
-        // flesh until WO22's bone look lands: said on the picture.
-        if skipped >= 20.0 * DAY { c.text(4 * k, 4 * k, "left: dry remains and bone (drawn as flesh for now)", [235, 235, 235], k2) }
+        // What fv-rot has turned the flesh into by then: said on the picture.
+        if skipped >= 20.0 * DAY { c.text(4 * k, 4 * k, "left: dried remains (dark), bone (pale), scraps of clothes", [235, 235, 235], k2) }
         video.stdin.as_mut().unwrap().write_all(&c.px).expect("ffmpeg");
         if [0, death_at + 30, 200, 300, plan.len() - 1].contains(&f) {
             crate::write_png(&format!("{}/{name}-t{f:04}.png", s.out), width, height + band, &c.px);

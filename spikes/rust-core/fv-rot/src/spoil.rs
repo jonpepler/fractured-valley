@@ -177,6 +177,14 @@ pub fn stage(g: Guild, load: i32, left_permille: i64) -> Stage {
     }
 }
 
+/// A carcass's cell is drawn as bone once less than this of its soft tissue
+/// is left (the start of [`Stage::Dry`]), and as dark remains from the start
+/// of [`Stage::Advanced`], or sooner if it has dried to leather: water under
+/// 0.6 g a gram dry (fresh: 2.3).
+pub const BONE_BELOW: i64 = 60;
+pub const DARK_BELOW: i64 = 250;
+pub const LEATHER_BELOW: i64 = 600;
+
 /// The first visible spot of mould on food: 1 mm across (radius 0.5 mm,
 /// in 0.1 mm).
 pub const FIRST_SPOT: i32 = 5;

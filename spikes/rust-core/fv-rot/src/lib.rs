@@ -430,6 +430,8 @@ pub struct Rot {
     pub solid_changed: bool,
     /// Carcass cells that settled into the cell below.
     pub settled: u64,
+    /// Water run out of carcasses into the ground (µg).
+    pub seeped: i64,
     /// Dry organic matter gone to gas, by kind ([`Kind`] as index), and
     /// the part of it fermented without O₂ (µg).
     pub respired: [i64; KINDS],
@@ -476,7 +478,7 @@ impl Rot {
             s if subs::is_food(table, s) => Kind::Food,
             _ => return false,
         };
-        let mut load = 0;
+        let (mut load, mut start, mut larvae) = (0, vol, 0);
         let mut pool = [0i64; POOLS];
         let mut n = [0i64; POOLS];
         let (mut nh4, mut no3) = (0, 0);
@@ -508,6 +510,15 @@ impl Rot {
                 pool[LIT_M] = vol - mic;
                 n[MIC] = n_of_dry(mic, p.cn_mic).min(n_of_dry(vol, cn));
                 n[LIT_M] = n_of_dry(vol, cn) - n[MIC];
+                // Remains or bone found lying there (a save, a scene): its
+                // char part, which rot doesn't touch, says how much soft
+                // tissue it had, so it isn't taken for fresh.
+                if subs::is_old(table, c.substance) {
+                    let [v0, c0, _] = subs::flesh().composition;
+                    start = vol.max((c.solid[CHAR].0 as i128 * v0 as i128 / c0 as i128) as i64);
+                    load = sp.max;
+                    larvae = (LARVAE_LEAVE << 15) + 1;
+                }
             }
             Kind::Soil => {
                 // Microbes ~2 % of soil organic C (Anderson & Domsch 1989).
@@ -521,13 +532,13 @@ impl Rot {
                 no3 = (soil_kg_milli * 10).min(c.solid[MINERAL].0 / 4);
             }
         }
-        self.patches.insert(at, Patch::store(&Work { kind, pool, n, nh4, no3, start: vol, load, n_short: 0, live_target: 0, mould: 0, gate: 0, n_mid: 0,
+        self.patches.insert(at, Patch::store(&Work { kind, pool, n, nh4, no3, start, load, n_short: 0, live_target: 0, mould: 0, gate: 0, n_mid: 0,
             // A new patch owes no time yet (counted from the end of the last
             // step); one already tracked keeps what it is owed.
             last: self.patches.get(&at).map_or(self.steps.wrapping_sub(1) as u8, |p| p.last), eager: false,
             reported: self.patches.get(&at).is_some_and(|q| q.flags & 2 != 0),
             away: self.patches.get(&at).is_some_and(|q| q.flags & AWAY != 0),
-            larvae: self.patches.get(&at).filter(|q| q.kind == Kind::Flesh && kind == Kind::Flesh).map_or(0, |q| q.work().larvae) }));
+            larvae: self.patches.get(&at).filter(|q| q.kind == Kind::Flesh && kind == Kind::Flesh).map_or(larvae, |q| q.work().larvae) }));
         true
     }
 
@@ -743,6 +754,8 @@ impl Rot {
         if !self.coats.is_empty() { let patches = &self.patches; self.coats.retain(|at, _| patches.contains_key(at)) }
         self.exchange(w, books, &due, &mut tally);
         self.slump(w, books, clock);
+        // Fluid the rotted remains no longer hold runs out into the ground.
+        for (&at, _) in self.patches.iter().filter(|(_, p)| p.kind == Kind::Flesh) { self.seeped += book::seep(w, at); }
         self.refused += tally.refused;
         self.humified += tally.humified;
         for k in 0..KINDS { self.respired[k] += tally.respired[k]; self.fermented[k] += tally.fermented[k] }
@@ -797,6 +810,7 @@ impl Rot {
             // Rounding per pool can leave a few µg between labels and matter.
             reconcile(&mut q, w.get(below[0], below[1], below[2]), &self.params);
             reconcile(&mut p, w.get(at[0], at[1], at[2]), &self.params);
+            look(w, books, below, &q, clock);
             self.patches.insert(below, Patch::store(&q));
             // The coat goes down with the remains, where the cell below has none.
             if let Some(&coat) = self.coats.get(&at) { self.coats.entry(below).or_insert(coat); }
@@ -816,7 +830,9 @@ impl Rot {
             let leach = Rate::of(prm.k_leach, dt);
             let purge_rate = Rate::of(prm.k_purge, dt);
             if at[2] == 0 { continue }
-            let below = [at[0], at[1], at[2] - 1];
+            let mut below = [at[0], at[1], at[2] - 1];
+            // A carcass lying on turf or leaves drains through them.
+            if self.patches[&at].kind == Kind::Flesh { below = book::ground_under(w, below) }
             if !book::writable(w, below) { continue }
             let Some(soil) = self.patches.get(&below) else { continue };
             if soil.kind != Kind::Soil { continue }
@@ -1058,6 +1074,21 @@ fn lazy_every(p: &Params, dt: i64) -> u64 {
     m
 }
 
+/// A carcass's cell darkens as it dries to leather or its soft tissue goes,
+/// and is bone once nearly all has: the same matter, another look. Worked
+/// out afresh each time, so bone that remains slump onto is dark again; only
+/// fresh flesh's look never comes back.
+fn look(w: &mut World, books: &mut Books, at: [usize; 3], p: &Work, clock: Clock) {
+    if p.kind != Kind::Flesh || p.load < spoil::FLESH.spoiled || p.start <= 0 { return }
+    let c = *w.get(at[0], at[1], at[2]);
+    if !subs::is_flesh(&w.subs, c.substance) { return }
+    let left = (c.solid[VOLATILE].0 as i128 * 1_000 / p.start as i128) as i64;
+    let dry = c.water.0 as i128 * 1_000 <= c.solid_mass().0 as i128 * spoil::LEATHER_BELOW as i128;
+    let fresh = w.subs[c.substance as usize].name == subs::FLESH_NAME;
+    let name = if left < spoil::BONE_BELOW { subs::BONE_NAME } else if !fresh || dry || left < spoil::DARK_BELOW { subs::REMAINS_NAME } else { return };
+    if let Some(to) = subs::id_of(&w.subs, name) { if to != c.substance { book::convert(w, books, at, to, clock); } }
+}
+
 /// Steps one patch over `dt` (the time it is owed; `per` is this step's own
 /// length). Returns whether it is still worth tracking.
 #[allow(clippy::too_many_arguments)]
@@ -1130,7 +1161,9 @@ fn step_patch(prm: &Params, rt: &Rates, tally: &mut Tally, w: &mut World, books:
             // The gate averaged over the step's growth, not the step-end
             // count (see `spoil::bloom_over`).
             gate = spoil::bloom_over(g, load0, p.load);
-            p.gate = gate;
+            // What drains out is fluid: all of the gate while the tissue is
+            // as wet as fresh flesh, none once it has dried to leather.
+            p.gate = mul(gate, (fw * 9 / 8).min(ONE));
             // Food: once mould is visible, its colonies spread outward
             // (`mould` holds their radius in 0.1 mm).
             if p.kind == Kind::Food && p.load >= g.spoiled {
@@ -1144,7 +1177,7 @@ fn step_patch(prm: &Params, rt: &Rates, tally: &mut Tally, w: &mut World, books:
         let an = if clock == Clock::Local { mul(prm.anaerobic, ONE - fo) } else { 0 };
         let env = mul(mul(ft, fw), fo + an);
         let aer_share = if fo + an > 0 { fo * ONE / (fo + an) } else { 0 };
-        if env <= 0 { p.eager = false; return true }
+        if env <= 0 { p.eager = false; look(w, books, at, p, clock); return true }
         // Colonisation (humus in soil is always colonised).
         let lit = p.litter().max(1);
         // Biomass-saturated decay, D = k·S·B/(B + K_B) with K_B a share of
@@ -1305,6 +1338,7 @@ fn step_patch(prm: &Params, rt: &Rates, tally: &mut Tally, w: &mut World, books:
                 }
             }
         }
+        look(w, books, at, p, clock);
         p.n_mid = (n_start + p.nh4 + p.no3) / 2;
         true
     }
@@ -1521,8 +1555,13 @@ impl Rot {
                 // hair as it mummifies: up to half its coat, by how dry.
                 let kept = (2_300 - mc).clamp(0, 2_000) / 4;
                 let amount = (spoil::fur(left) as i64).max(kept * 255 / 1_000).clamp(0, 255) as u8;
-                if amount == 0 { continue }
-                let wet = ((mc - 300).clamp(0, 2_000) * 255 / 2_000) as u8;
+                if amount == 0 || subs::is_bone(&w.subs, c.substance) { continue }
+                // A fresh coat is dry, however wet the flesh under it: it's
+                // fouled by the body's own fluids once that breaks down,
+                // fully by the time a quarter has gone. (Labelled gap: rain
+                // on a carcass doesn't wet it.)
+                let fouled = ((1_000 - left) * 4).clamp(0, 1_000);
+                let wet = ((mc - 300).clamp(0, 2_000) * 255 / 2_000 * fouled / 1_000) as u8;
                 let coat = self.coats.get(at).copied().unwrap_or(Growth::COAT);
                 for (face, d) in faces {
                     if open(at, d) { out.push(Cover { at: [at[0] as i32, at[1] as i32, at[2] as i32], face, growth: Growth::Fur { coat }, amount, depth: COAT_PILE, wet }) }

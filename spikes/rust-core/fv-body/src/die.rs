@@ -5,14 +5,14 @@
 //!
 //! fv-rot's carcass tissue is its local substance `flesh`
 //! (`fv_rot::subs::flesh`: 300 g of dry matter in a full litre, by dry mass
-//! 880 ‰ volatile, 60 ‰ char, 60 ‰ mineral, 15.6 MJ/kg on the volatile
+//! 785 ‰ volatile, 60 ‰ char, 155 ‰ mineral, 15.6 MJ/kg on the volatile
 //! part), appended to a scene's own `World.subs` by
 //! `fv_rot::subs::add_local` and recognised **by name** ([`FLESH_NAME`]),
 //! never by id. Every carcass fv-rot's tests, examples and the showcase
 //! place is `Cell::solid_of(flesh, 1000, 2_300, t, subs)`: a full cell, its
 //! water 2 300 ‰ of its dry mass. [`Bodies::die`] writes exactly that, and
 //! one part cell of the same form for the remainder (to the µg: its dry
-//! mass ⌊wet × 1000 / 3300⌋, split 880/60/60 with the rounding in the
+//! mass ⌊wet × 1000 / 3300⌋, split 785/60/155 with the rounding in the
 //! mineral, the rest water). fv-body doesn't depend on fv-rot: a world
 //! without `flesh` in its table can't take a carcass, and the death is
 //! refused ([`Refused::NoFlesh`]).
