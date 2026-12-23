@@ -1,8 +1,11 @@
-# Known gaps: tests an owner has marked #[ignore] while a ruled fix is pending
-# (not soak failures; those are in known-failures.tsv). Reported on every CI
-# run so they aren't forgotten. Remove a line in the commit that un-ignores
-# its test. Paths are from spikes/rust-core.
+# Known gaps: tests of what isn't there yet, expected to fail (not soak
+# failures; those are in known-failures.tsv). Best marked
+# #[should_panic(expected = "...")]: then CI runs them, and notices if one
+# starts passing or fails for another reason (lead, 23 Dec). #[ignore] is for
+# one too slow or too broken to run. Reported on every CI run so they aren't
+# forgotten. Remove a line in the commit that closes its gap. Paths are from
+# spikes/rust-core.
 # test	file	owner	waiting for
 a_summer_sward_carries_standing_dead	fv-plants/tests/phenology.rs	WO25 plants	the foliage optics fix (lead ruling (a))
-on_the_fast_clock_far_and_near_match_bit_for_bit	fv-rot/tests/levels.rs	WO22 rot	nothing planned: on the fast clock far rot is within about 1 % of near, exact on the slow clock
-rain_on_dry_remains_wets_them_and_they_rot_on	fv-rot/tests/spoilage.rs	WO22 rot	rain reaching a carcass (the planet's rain, once it falls on the ground here)
+on_the_fast_clock_far_and_near_match_bit_for_bit	fv-rot/tests/levels.rs	WO22 rot	filed 2026-12-23, nothing planned: on the fast clock far rot is within about 1 % of near, exact on the slow clock
+rain_on_dry_remains_wets_them_and_they_rot_on	fv-rot/tests/spoilage.rs	WO22 rot	filed 2026-12-23: rain reaching a carcass (the planet's rain, once it falls on the ground here)

@@ -573,7 +573,7 @@ fn remains_darken_then_dry_to_leather_or_if_kept_damp_come_down_to_pale_bone() {
 /// The labelled gap: rain wets the ground and plants, not a carcass, so
 /// remains that have dried to leather stay leather however wet the year.
 #[test]
-#[ignore = "rain doesn't reach a carcass"]
+#[should_panic(expected = "a temperate year and a half leaves bone")] // known-gaps.tsv
 fn rain_on_dry_remains_wets_them_and_they_rot_on() {
     let (mut sim, mut rot) = lying_on(fv_core::substance::GRASS);
     rot.advance(&mut sim, 540 * DAY_MS);

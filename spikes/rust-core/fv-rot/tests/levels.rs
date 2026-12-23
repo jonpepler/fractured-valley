@@ -350,13 +350,16 @@ fn a_substance_added_while_a_fire_burns_reaches_the_fires_window() {
 /// climate's air, a near one every step with its own, so they agree to
 /// about 1 % (`on_the_fast_clock_…`), not bit for bit as on the slow clock.
 #[test]
-#[ignore = "on the fast clock a far carcass keeps within about 1 % of a near one, not bit for bit"]
+#[should_panic(expected = "far and near differ on the fast clock")] // known-gaps.tsv
 fn on_the_fast_clock_far_and_near_match_bit_for_bit() {
     let (_, at) = valley();
     let (mut near, mut rn, _) = start(&bricks(at));
     let (mut far, mut rf, _) = start(&[]);
     for _ in 0..1_280 { rn.step(&mut near, 60_000, Clock::Local); rf.step(&mut far, 60_000, Clock::Local) }
-    same(&state(&near, &rn, at), &state(&far, &rf, at), "far");
+    // (Both still sound, so a crash or a broken book isn't taken for the gap.)
+    exact(&near, "near");
+    exact(&far, "far");
+    assert!(state(&near, &rn, at) == state(&far, &rf, at), "far and near differ on the fast clock");
 }
 
 /// `adopt_surface` finds what looking at every cell finds, on a sparse

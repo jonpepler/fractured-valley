@@ -56,17 +56,17 @@ fn known_failure_patterns_need_all_pieces_and_honour_not() {
     assert!(known_match(&f("energy_gap", "surface 3289.0 °C, lit: true"), &list).is_none());
 }
 
-/// Each known gap names a test that exists and is still ignored; once it is
-/// un-ignored its line must go.
+/// Each known gap names a test that exists and is still expected to fail (or
+/// ignored); once it isn't, its line must go.
 #[test]
-fn every_known_gap_names_an_ignored_test() {
+fn every_known_gap_names_a_test_expected_to_fail() {
     for l in include_str!("../known-gaps.tsv").lines().filter(|l| !l.starts_with('#') && !l.trim().is_empty()) {
         let c: Vec<&str> = l.split('\t').collect();
         assert_eq!(c.len(), 4, "known-gaps.tsv: {l}");
         let src = std::fs::read_to_string(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("..").join(c[1])).unwrap();
         let at = src.find(&format!("fn {}()", c[0])).unwrap_or_else(|| panic!("no test {} in {}", c[0], c[1]));
         let attrs = src[..at].rsplit("\n\n").next().unwrap();
-        assert!(attrs.contains("#[ignore"), "{} is no longer ignored: remove its line from known-gaps.tsv", c[0]);
+        assert!(attrs.contains("#[ignore") || attrs.contains("#[should_panic(expected"), "{} is no longer expected to fail: remove its line from known-gaps.tsv", c[0]);
     }
 }
 
