@@ -372,6 +372,7 @@ fn postures_and_pounces_are_drawn_clear_of_the_ground() {
                     let want = match (p, &bodies.list[0].mode) {
                         (_, Mode::Stand) => fv_draw::Hint::Stand,
                         (Some(Posture::Graze), _) => fv_draw::Hint::Graze,
+                        (Some(Posture::Bedded | Posture::Curled), Mode::Posture(q)) if !q.settled() => fv_draw::Hint::Stand,
                         (Some(Posture::Alert), _) => fv_draw::Hint::Alert,
                         (Some(Posture::Bedded | Posture::Crouch), _) => fv_draw::Hint::Rest,
                         (Some(Posture::Curled), _) => fv_draw::Hint::Sleep,
@@ -388,4 +389,40 @@ fn postures_and_pounces_are_drawn_clear_of_the_ground() {
     let hare = Body::new(1, Build::HARE, 3_500_000_000, [DM, DM, 4 * DM], 1_000_000);
     let f = fv_body::pose::figure(&hare, 0, 0.0);
     assert_eq!(f.shape.ears, 250);
+}
+
+/// A roe lies down front end first (the head low, onto its knees, then the
+/// hindquarters) and gets up rump first, drawn as it goes: no joint jumps,
+/// and its front and back are down when they should be.
+#[test]
+fn a_roe_lies_down_front_first_and_rises_rump_first() {
+    use fv_draw::quadruped as J;
+    let mut sim = Sim::new(ground(60, 20, 1_000, 0), Sky::NIGHT);
+    let mut bodies = Bodies::default();
+    let id = bodies.place(cells(10), cells(10), cells(4), Build::DEER, &sim.world);
+    let mut smooth = fv_body::pose::Smoother::default();
+    // Hips, shoulders and snout over the ground in ‰ of the leg, each tick.
+    let mut seen = Vec::new();
+    let mut last: Option<Vec<[f32; 3]>> = None;
+    for t in 0..90u64 {
+        if t == 5 { bodies.act(id, Act::Posture(Posture::Bedded), &mut sim); }
+        if t == 55 { bodies.act(id, Act::Stand, &mut sim); }
+        tick(&mut sim, &mut bodies, t);
+        let b = &bodies.list[0];
+        let f = smooth.apply(b, sim.world.tick, 0.0, fv_body::pose::figure(b, sim.world.tick, 0.0));
+        let up = |k: usize| ((f.joints[k][2] * CELL as f32 - 4.0 * DM as f32) * 1000.0 / Build::DEER.leg as f32) as i64;
+        seen.push([up(J::HIPS), up(J::SHOULDERS), up(J::SNOUT)]);
+        if let Some(l) = &last {
+            let most = f.joints.iter().zip(l).map(|(a, b)| (0..3).map(|k| (a[k] - b[k]).powi(2)).sum::<f32>().sqrt() * CELL as f32 / 1000.0).fold(0.0, f32::max);
+            assert!(most < 160.0, "tick {t}: a joint moves {most} mm in a tick");
+        }
+        last = Some(f.joints);
+    }
+    for (t, s) in seen.iter().enumerate().step_by(3) { eprintln!("tick {t}: hips {} shoulders {} snout {}", s[0], s[1], s[2]) }
+    // On its knees with its rump up, 0.75 s in; both down at 1.5 s.
+    assert!(seen[19][1] < 650 && seen[19][0] > 850 && seen[19][2] < 700, "kneeling: {:?}", seen[19]);
+    assert!(seen[40][0] < 420 && seen[40][1] < 420, "down: {:?}", seen[40]);
+    // Rump up, still on its knees; then up.
+    assert!((56..70).any(|t| seen[t][0] > 750 && seen[t][1] < 550), "rump first");
+    assert!(seen[85][0] > 950 && seen[85][1] > 950, "up: {:?}", seen[85]);
 }

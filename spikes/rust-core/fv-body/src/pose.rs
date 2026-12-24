@@ -53,7 +53,7 @@
 //!   trunk upright, hands on the thighs (`Hint::Rest`), sit on the ground,
 //!   legs out forward, hands on the ground behind the hips (`Hint::Rest`),
 //!   lie on the back along the heading, legs forward, head behind
-//!   (`Hint::Sleep`). Getting down blends from standing (or the posture
+//!   (`Hint::Sleep` once down). Getting down blends from standing (or the posture
 //!   it came from) on a minimum-jerk curve over the sim's ticks; getting
 //!   up from a kneel goes through a one-knee kneel; from lying on the
 //!   back it sits up onto the hands with the knees drawn up (`propped`),
@@ -77,11 +77,12 @@
 //!   drops to graze while eating; the tail hangs and sways.
 //! - **Postures** (`wild`): each blends in over its settle time. Graze:
 //!   the snout down to the ground in front, nibbling (`Hint::Graze`).
-//!   Alert: neck up, head level (`Hint::Alert`). Bedded: body down, legs
-//!   folded under, neck up (`Hint::Rest`). Crouch: pressed lower still,
+//!   Alert: neck up, head level (`Hint::Alert`). Bedded: down front end
+//!   first, the nose low, onto its knees, then the hindquarters; legs
+//!   folded under, neck up (`Hint::Rest` once down); up again rump first ([`Smoother`]). Crouch: pressed lower still,
 //!   head low and forward (`Hint::Rest`). Curled: the spine round a ring
 //!   on the ground, head to the hind legs, tail over the nose
-//!   (`Hint::Sleep`).
+//!   (`Hint::Sleep` once down).
 //! - **Pounce**: the crouch lowers the body, head high, eyes on the spot
 //!   (`Hint::Alert`); in the air the body lies along its path (pitched at
 //!   most 50°), forelegs reaching forward and down, hind legs trailing,
@@ -1586,6 +1587,8 @@ struct Look {
     flex: f32,
     nod: f32,
     lie: f32,
+    /// How far down the hindquarters are, if not as far as the front.
+    haunch: Option<f32>,
     /// Hips and shoulders.
     spine: Option<(V, V)>,
     /// Neck, head, snout.
@@ -1711,8 +1714,21 @@ fn quad_figure(b: &Body, w: Option<&World>, q: &crate::body::Quad, tick: u64, fr
                     look.head = Some(lerp3(quad_head(&r, fr, sp.1, &sp, &look), [n, h, s], k));
                 }
                 P::Bedded | P::Crouch => {
-                    hint = Hint::Rest;
+                    // (Resting once it is down: a picture of a resting animal
+                    // is its look lying still.)
+                    if p.posture == P::Crouch || p.settled() { hint = Hint::Rest }
                     look.lie = if p.posture == P::Crouch { 0.85 } else { 1.0 } * k;
+                    // A roe goes down front end first: the nose to the
+                    // ground, onto its knees, then the hindquarters.
+                    let (mut k, mut nose) = (k, 0.0);
+                    if p.posture == P::Bedded {
+                        let at = ((p.t as f32 + frac) / p.posture.settle_ticks() as f32).min(1.0);
+                        let from = |a: f32, z: f32| min_jerk(((at - a) / (z - a)).clamp(0.0, 1.0));
+                        look.lie = from(0.12, 0.6);
+                        look.haunch = Some(from(0.45, 1.0));
+                        nose = from(0.0, 0.35) * (1.0 - from(0.5, 1.0));
+                        k = from(0.5, 1.0);
+                    }
                     let sp = quad_spine(b, &r, fr, g0, &feet, &look);
                     let tuck = if p.posture == P::Crouch {
                         // Pressed flat, head low and forward along the ground.
@@ -1725,12 +1741,14 @@ fn quad_figure(b: &Body, w: Option<&World>, q: &crate::body::Quad, tick: u64, fr
                         let h = add(n, mul(norm(comb(&[(fr.f, 1.0), (UP, 0.05)])), r.head));
                         [n, h, add(h, mul(norm(comb(&[(fr.f, 1.0), (UP, -0.35)])), r.snout))]
                     };
-                    let stand = Look { lie: 0.0, ..look };
+                    let stand = Look { lie: 0.0, haunch: None, ..look };
                     let sp0 = quad_spine(b, &r, fr, g0, &feet, &stand);
-                    look.head = Some(lerp3(quad_head(&r, fr, sp0.1, &sp0, &stand), tuck, k));
+                    let head = lerp3(quad_head(&r, fr, sp0.1, &sp0, &stand), tuck, k);
+                    // (Low, not down to graze: two thirds of the way.)
+                    look.head = Some(lerp3(head, head_down(&r, fr, sp.1, ground, None), nose * 0.65));
                 }
                 P::Curled => {
-                    hint = Hint::Sleep;
+                    if p.settled() { hint = Hint::Sleep }
                     look.lie = k;
                     let stand = Look::default();
                     let sp0 = quad_spine(b, &r, fr, g0, &feet, &stand);
@@ -1906,11 +1924,11 @@ fn quad_spine(b: &Body, r: &QRig, fr: Frame, g0: V, feet: &[V; 4], look: &Look) 
     let falling = matches!(b.mode, Mode::Fall { .. });
     let gz = |a: usize, c: usize| if falling { g0[2] } else { feet[a][2].min(feet[c][2]) };
     let (flex, bob) = (look.flex, look.bob);
-    let height = r.leg * (1.0 - 0.62 * look.lie);
+    let height = |lie: f32| r.leg * (1.0 - 0.62 * lie);
     let hips = comb(&[(g0, 1.0), (fr.f, -0.5 * r.body * flex.cos())]);
-    let hips = [hips[0], hips[1], gz(LH, RH) + height * 0.98 + bob - r.body * 0.5 * flex.sin()];
+    let hips = [hips[0], hips[1], gz(LH, RH) + height(look.haunch.unwrap_or(look.lie)) * 0.98 + bob - r.body * 0.5 * flex.sin()];
     let shoulders = comb(&[(g0, 1.0), (fr.f, 0.5 * r.body * flex.cos())]);
-    let shoulders = [shoulders[0], shoulders[1], gz(LF, RF) + height * 0.97 + bob + r.body * 0.5 * flex.sin()];
+    let shoulders = [shoulders[0], shoulders[1], gz(LF, RF) + height(look.lie) * 0.97 + bob + r.body * 0.5 * flex.sin()];
     (hips, shoulders)
 }
 
@@ -1944,8 +1962,6 @@ fn quad_tail(r: &QRig, fr: Frame, hips: V, sp: &(V, V), t: f32) -> [V; 3] {
 #[allow(clippy::too_many_arguments)]
 fn quad_assemble(b: &Body, r: &QRig, fr: Frame, g0: V, feet: [V; 4], look: &Look, hint: Hint, phase: u8, t: f32) -> Figure {
     use fv_draw::quadruped as J;
-    let lie = look.lie;
-    let height = r.leg * (1.0 - 0.62 * lie);
     let sp = quad_spine(b, r, fr, g0, &feet, look);
     let (hips, shoulders) = sp;
     let flying = look.spine.is_some() && crate::wild::flying(b);
@@ -1971,6 +1987,8 @@ fn quad_assemble(b: &Body, r: &QRig, fr: Frame, g0: V, feet: [V; 4], look: &Look
         let [upper, lower, cannon] = if fore { r.fore } else { r.hind };
         let top = tops(k);
         let mut foot = add(feet[k], mul(UP, QSOLE));
+        let lie = if fore { look.lie } else { look.haunch.unwrap_or(look.lie) };
+        let height = r.leg * (1.0 - 0.62 * lie);
         if lie > 0.0 {
             // Folded under the body.
             let tuck = comb(&[(top, 1.0), (UP, -height * 0.9), (fr.f, if fore { 0.2 } else { -0.1 } * r.body)]);
@@ -2037,11 +2055,29 @@ pub struct Smoother {
 }
 
 #[derive(Debug, Clone)]
-struct Track { id: u64, kind: u8, last: Vec<V>, offset: Vec<V>, since: f32, over: f32 }
+struct Track {
+    id: u64, kind: u8, last: Vec<V>, offset: Vec<V>, since: f32, over: f32,
+    /// A four-footed animal getting up: rump first.
+    rising: bool,
+}
+
+/// When a joint of an animal getting up rises, in the blend, 0 … 1: the
+/// hindquarters first, then the front, the head last of all. [U] for a roe:
+/// cattle get up so, and no measurement of deer was found.
+fn rise(joint: usize) -> (f32, f32) {
+    use fv_draw::quadruped as J;
+    let of = |leg: [usize; 4]| leg.contains(&joint);
+    if [J::HIPS, J::TAIL_ROOT, J::TAIL_MID, J::TAIL_TIP].contains(&joint) || of(J::BL) || of(J::BR) { (0.0, 0.6) }
+    else if joint == J::MID { (0.2, 0.8) }
+    else { (0.4, 1.0) }
+}
 
 fn kind(m: &Mode) -> u8 {
     match m { Mode::Stand => 0, Mode::Walk { .. } => 1, Mode::Fall { .. } => 2, Mode::Lie { .. } => 3, Mode::Climb(_) => 4, Mode::Joint(_) => 5, Mode::Eat(_) => 6, Mode::Take(_) => 7, Mode::Posture(_) => 8, Mode::Pounce(_) => 9, Mode::Fly(_) => 10, Mode::Rest(_) => 11, Mode::Collapse(_) => 12 }
 }
+
+/// An animal getting up to stand, ticks (1.1 s) [U].
+const GET_UP_QUAD: f32 = 22.0;
 
 /// How long a blend from one mode kind to another takes, ticks.
 fn blend_ticks(from: u8, to: u8) -> f32 {
@@ -2062,17 +2098,27 @@ impl Smoother {
         let k = kind(&b.mode);
         let n = fig.joints.len();
         match self.bodies.iter_mut().find(|s| s.id == b.id) {
-            None => self.bodies.push(Track { id: b.id, kind: k, last: fig.joints.clone(), offset: vec![[0.0; 3]; n], since: t, over: 1.0 }),
+            None => self.bodies.push(Track { id: b.id, kind: k, last: fig.joints.clone(), offset: vec![[0.0; 3]; n], since: t, over: 1.0, rising: false }),
             Some(s) => {
                 if s.kind != k && s.last.len() == n {
                     // Blend from what was last drawn (itself maybe mid-blend).
                     s.offset = s.last.iter().zip(&fig.joints).map(|(a, b)| sub(*a, *b)).collect();
                     s.over = blend_ticks(s.kind, k);
+                    // From lying, not from grazing: its hips have a way to
+                    // go. Slower to stand than to be off.
+                    let hips = fv_draw::quadruped::HIPS;
+                    s.rising = s.kind == 8 && k <= 1 && matches!(b.build.plan, crate::body::Plan::Quadruped(_)) && -s.offset[hips][2] > 0.3 * b.build.leg as f32 / CELL as f32;
+                    if s.rising { s.over = if k == 0 { GET_UP_QUAD } else { 12.0 } }
                     s.since = t;
                     s.kind = k;
                 }
-                let w = 1.0 - min_jerk((t - s.since) / s.over);
-                if w > 0.0 { for (j, o) in fig.joints.iter_mut().zip(&s.offset) { *j = add(*j, mul(*o, w)) } }
+                let at = (t - s.since) / s.over;
+                if at < 1.0 {
+                    for (n, (j, o)) in fig.joints.iter_mut().zip(&s.offset).enumerate() {
+                        let (a, z) = if s.rising { rise(n) } else { (0.0, 1.0) };
+                        *j = add(*j, mul(*o, 1.0 - min_jerk(((at - a) / (z - a)).clamp(0.0, 1.0))))
+                    }
+                }
                 s.last = fig.joints.clone();
             }
         }

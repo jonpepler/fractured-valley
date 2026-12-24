@@ -16,7 +16,7 @@
 //!   --scale N      screen pixels per sprite pixel, default 4
 //!   --no-stills    write no PNG stills
 //!   --scene NAME   walk-fall (the default), climb, climb-wall, eat, hug, carry,
-//!                  animals, bird or postures (below)
+//!                  animals, bird, roe or postures (below)
 //!   --overlay      draw the figures with this example's interim overlay
 //!                  (below) instead of fv-render's own figures, to compare
 //!   --look b2      draw the figures in WO30's look B2 (no outline, lit
@@ -761,6 +761,29 @@ fn death_setup() -> Setup {
 
 /// Three people whose muscles let go: in the open, facing a wall, and at the
 /// edge of a metre-high block (module docs).
+/// Two roe lie down and get up: one to stand, one to be off at once.
+fn roe_setup() -> Setup {
+    use fv_body::wild::Posture;
+    let mut world = World::new(60, 60, 24, 7, celsius(15));
+    ground(&mut world, 4);
+    bond_all(&mut world, natural_bonds);
+    let list: Vec<Body> = [(1u64, 22.0, 34.0), (2, 34.0, 26.0)].into_iter().map(|(id, x, y)| {
+        let mut b = Body::new(id, Build::DEER, 25 * KG, [um(x), um(y), um(4.0)], 50_000_000_000);
+        b.facing = [707, -707];
+        b
+    }).collect();
+    let bed = || Step::Do(Act::Posture(Posture::Bedded));
+    let people = vec![
+        person(1, vec![Step::Wait(12), bed(), Step::Wait(30), Step::Do(Act::Stand), Step::Wait(40)]),
+        person(2, vec![Step::Wait(24), bed(), Step::Wait(40), walk_to(48.0, 12.0, 1_500)]),
+    ];
+    let bedding = |k: usize, t: u32| move |bs: &Bodies| matches!(&bs.list[k].mode, Mode::Posture(p) if p.t == t);
+    Setup {
+        world, bodies: list, people, ticks: 140, centre: [30, 30, 5], native: (160, 96), legacy: false, sky: sky_behind_camera(),
+        stills: vec![("knees", Box::new(bedding(0, 16))), ("down", Box::new(bedding(0, 29)))],
+    }
+}
+
 fn collapse_setup() -> Setup {
     let mut world = World::new(60, 60, 32, std::env::var("CLIMB_SEED").ok().and_then(|v| v.parse().ok()).unwrap_or(7), celsius(15));
     fv_rot::subs::add_local(&mut world.subs);
@@ -1189,6 +1212,7 @@ fn main() {
         "postures" => postures_setup(),
         "death" => death_setup(),
         "collapse" => collapse_setup(),
+        "roe" => roe_setup(),
         s => panic!("unknown scene {s:?} (walk-fall, climb, eat, hug, carry, animals)"),
     };
     let Setup { world, bodies: list, people: mut ps, ticks, centre, native, stills, legacy, sky } = setup;
@@ -1317,6 +1341,8 @@ fn main() {
                     label(&mut px, width, height, &["SIMULATED: bodies, and their flesh and where it lies (fv-body); coats (fv-rot)", "SCRIPTED: when each dies (nothing kills it). OVERLAID: text", "NOT SHOWN: the animals' fall (one tick). Flesh is dark until the light catches up", &line2]);
                 } else if a.scene == "collapse" {
                     label(&mut px, width, height, &["SIMULATED: how they come down, where they stop, their flesh (fv-body)", "SCRIPTED: when each dies (nothing kills it). DRAWN ONLY: the arms. OVERLAID: text", "Flesh is dark until the light catches up", &line2]);
+                } else if a.scene == "roe" {
+                    label(&mut px, width, height, &["SIMULATED: when each is down, its weight on the ground (fv-body)", "DRAWN ONLY: the order it goes down and gets up in. SCRIPTED: when", &line2]);
                 } else if a.scene == "postures" {
                     let line3 = rest_state(&bodies);
                     label(&mut px, width, height, &[POSTURES_CAPTION[0], POSTURES_CAPTION[1], &line2, &line3]);
