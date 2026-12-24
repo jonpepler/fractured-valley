@@ -322,38 +322,67 @@ const HELD_MAX: f32 = 3.0;
 
 pub(crate) const FAR: f32 = 1.0e8;
 
+/// Joints this close above the lowest (cells, 10 cm each) count as low
+/// for [`light_near`]: a standing figure's feet only, but every hand, knee
+/// and foot of one lying in a heap.
+const LOW_BAND: f32 = 2.0;
+
 /// The light around a figure (W/m² per band): the mean light of the
 /// surfaces at the top of the columns within a couple of cells of where it
 /// stands (floats, for a swimmer), or however far below a bird in flight (in
 /// every look, `Current` too), if there are any; else the scene's mean. Each surface's light is taken smoothed
 /// (`surface`, by cell index, as the cells are drawn), else the cell's own.
+/// Where it stands is every joint within [`LOW_BAND`] of the lowest, each
+/// column round them counted once: so one lying down, whose lowest joint
+/// swaps from frame to frame among near-equal ones, takes steady light.
 fn light_near(view: &View, surface: &[(usize, [f32; 3])], f: &Figure, joints: &[[f32; 3]], mean: [f32; 3]) -> [f32; 3] {
     let (nx, ny, nz) = (view.nx as i32, view.ny as i32, view.nz as i32);
-    // The lowest joint: the feet, or the body of a bird. A swimmer's legs
+    // The lowest joints: the feet, or the body of a bird. A swimmer's legs
     // hang down in the water: from where it floats instead (a fish's
     // middle, a swimmer's at the surface).
-    let low = joints.iter().fold([f.at[0], f.at[1], f32::MAX], |m, p| if p[2] < m[2] { *p } else { m });
+    let low = joints.iter().fold(f32::MAX, |m, p| m.min(p[2]));
     let swims = f.hint == fv_draw::Hint::Swim || f.plan == Plan::Fish;
-    let low = if low[2] == f32::MAX || swims { f.at } else { low };
     let flies = in_flight(f);
-    let c = [low[0].floor() as i32 - view.at[0], low[1].floor() as i32 - view.at[1], low[2].floor() as i32 - view.at[2]];
+    let cell = |p: &[f32; 3]| [p[0].floor() as i32 - view.at[0], p[1].floor() as i32 - view.at[1], p[2].floor() as i32 - view.at[2]];
+    // The cells the low joints are in, each once, weighted by how low:
+    // fully within a cell of the lowest, fading to nothing at LOW_BAND, so
+    // a joint rising out of the band (a stride's lifted foot) leaves the
+    // mean gradually, not all at once.
+    let mut feet: Vec<([i32; 3], f32)> = Vec::new();
+    let mut weigh = |list: &mut Vec<([i32; 3], f32)>, c: [i32; 3], w: f32| match list.iter_mut().find(|e| e.0 == c) {
+        Some(e) => e.1 = e.1.max(w),
+        None => list.push((c, w)),
+    };
+    if low == f32::MAX || swims { weigh(&mut feet, cell(&f.at), 1.0) } else {
+        for p in joints {
+            let w = ((low + LOW_BAND - p[2]) / (LOW_BAND - 1.0)).clamp(0.0, 1.0);
+            if w > 0.0 { weigh(&mut feet, cell(p), w) }
+        }
+    }
+    // The columns round them, each once at its highest weight, scanned
+    // from a little above the highest of them to a little below the lowest.
+    let (zlo, zhi) = feet.iter().fold((i32::MAX, i32::MIN), |(a, b), (c, _)| (a.min(c[2]), b.max(c[2])));
+    let mut columns: Vec<([i32; 2], f32)> = Vec::new();
+    for &(c, w) in &feet { for dy in -2..=2 { for dx in -2..=2 {
+        let col = [c[0] + dx, c[1] + dy];
+        match columns.iter_mut().find(|e| e.0 == col) { Some(e) => e.1 = e.1.max(w), None => columns.push((col, w)) }
+    }}}
     let (mut sum, mut n) = ([0.0f32; 3], 0.0f32);
-    for dy in -2..=2 { for dx in -2..=2 {
-        let (x, y) = (c[0] + dx, c[1] + dy);
+    for &([x, y], w) in &columns {
         if x < 0 || y < 0 || x >= nx || y >= ny { continue }
         // Down from a little above the feet to the first thing that isn't air.
-        for z in (if flies { 0 } else { c[2] - 4 }..=(c[2] + 1).min(nz - 1)).rev() {
+        for z in (if flies { 0 } else { zlo - 4 }..=(zhi + 1).min(nz - 1)).rev() {
             if z < 0 || z >= nz { continue }
             let i = ((z * ny + y) * nx + x) as usize;
             let cell = &view.cells[i];
             if cell.kind != AIR {
                 let light = surface.binary_search_by_key(&i, |p| p.0).map_or(cell.light, |k| surface[k].1);
-                for k in 0..3 { sum[k] += light[k] }
-                n += 1.0;
+                for k in 0..3 { sum[k] += light[k] * w }
+                n += w;
                 break;
             }
         }
-    }}
+    }
     if n == 0.0 { mean } else { sum.map(|v| v / n) }
 }
 
@@ -1364,6 +1393,43 @@ mod tests {
         // 2 m below the edge, out from it.
         let ledge = [([6.5, 4.5, 230.0], [1.0, 0.45, 0.1])];
         assert!(fire_toward(&v, &ledge, &joints, light).0[3] > 0.5);
+    }
+
+    /// One lying in a heap by a wall takes steady light: its lowest joint
+    /// swaps between a hand by the wall's foot and a foot a few cells
+    /// out, a few millimetres apart, and the light it takes barely moves.
+    /// (Taken round the lowest joint alone, it went from 0.6 by the wall
+    /// to 1.0 away from it.)
+    #[test]
+    fn one_lying_by_a_wall_takes_steady_light() {
+        let (n, nz) = (20usize, 10usize);
+        let mut v = View { nx: n, ny: n, nz, cells: vec![ViewCell::default(); n * n * nz], colours: vec![], tick: 0, bodies: vec![], at: [0; 3], blocks: vec![], blocks_version: 0, tint: None, haze: vec![] };
+        // Lit ground to z 3; a wall, dark inside, over x < 2 to z 9.
+        for z in 0..nz { for y in 0..n { for x in 0..n {
+            let c = &mut v.cells[(z * n + y) * n + x];
+            if z < 3 { c.kind = SOLID; c.light = if z == 2 { [1.0; 3] } else { [0.0; 3] } }
+            else if x < 2 { c.kind = SOLID }
+        }}}
+        let f = Figure { hint: fv_draw::Hint::Rest, ..Figure::default() };
+        // A hand at the wall's foot, a foot out from it, and the rest of
+        // the heap a little higher, between them.
+        let heap = |hand: f32, foot: f32| [[2.5, 10.5, hand], [7.5, 10.5, foot], [4.5, 10.5, 3.6], [5.5, 10.6, 4.2], [3.5, 10.4, 4.6]];
+        let by_wall = light_near(&v, &[], &f, &heap(3.000, 3.004), [0.5; 3]);
+        let away = light_near(&v, &[], &f, &heap(3.004, 3.000), [0.5; 3]);
+        assert!((by_wall[0] - away[0]).abs() < 0.02, "by the wall {by_wall:?}, away {away:?}");
+        // Standing (one foot well below the rest): its foot's columns only.
+        let standing = [[7.5, 10.5, 3.0], [7.5, 10.5, 8.0], [7.5, 10.5, 12.0]];
+        assert_eq!(light_near(&v, &[], &f, &standing, [0.5; 3]), [1.0; 3]);
+        // A hand by the wall rising out of the band, a little at a time
+        // (the rest of the body away from it): the light changes smoothly,
+        // with no step as it crosses LOW_BAND.
+        let rising = |h: f32| light_near(&v, &[], &f, &[[2.5, 10.5, 3.0 + h], [9.5, 10.5, 3.0], [9.5, 12.5, 3.2]], [0.5; 3])[0];
+        let mut last = rising(0.0);
+        for k in 1..=60 {
+            let now = rising(k as f32 * 0.05);
+            assert!((now - last).abs() < 0.06, "the hand {:.2} cells up: {last:.3} to {now:.3}", k as f32 * 0.05);
+            last = now;
+        }
     }
 
     /// The low sky's glow on the figures: none by day or at night, full
