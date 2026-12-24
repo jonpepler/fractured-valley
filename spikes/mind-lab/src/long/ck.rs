@@ -33,32 +33,16 @@ pub struct Cx {
     /// so a save never holds the whole file. `spilled` counts what was handed on.
     spill: Option<Box<dyn FnMut(&[u8])>>,
     pub spilled: u64,
-    /// The body's form (`FORM_DENSE` or `FORM`): how expectation rows and the study counters
-    /// are written, or were written in the file being read. A file format's loader sets it from
-    /// the file's version.
-    pub form: u32,
 }
-
-/// The first body form: every expectation row dense (all its cells, zeros too), and the habit
-/// studies' counters inside each mind's chains. `Cx::writer` and `Cx::reader` keep it, so the
-/// buffers other formats build with them (the wildlife spike's saves, the village checkpoints
-/// of `long::checkpoint`) are unchanged.
-pub const FORM_DENSE: u32 = 1;
-/// The second form (stand-in world checkpoints from `wild::save` version 3): an expectation row
-/// is its width, then only its non-zero cells, and the study counters follow the chains only
-/// for a mind whose run keeps them (a flag, then the counters).
-pub const FORM: u32 = 2;
 
 /// Bytes a streaming writer holds before handing them on.
 pub const SPILL: usize = 1 << 16;
 
 impl Cx {
-    pub fn writer() -> Cx { Cx { reading: false, buf: Vec::new(), pos: 0, end: 0, err: None, descs: vec![], desc_ix: HashMap::new(), spill: None, spilled: 0, form: FORM_DENSE } }
+    pub fn writer() -> Cx { Cx { reading: false, buf: Vec::new(), pos: 0, end: 0, err: None, descs: vec![], desc_ix: HashMap::new(), spill: None, spilled: 0 } }
     /// A writer that hands its bytes to `f` as it goes (`finish` hands on the rest).
     pub fn streaming(f: Box<dyn FnMut(&[u8])>) -> Cx { Cx { spill: Some(f), ..Cx::writer() } }
-    pub fn reader(buf: Vec<u8>) -> Cx { let end = buf.len(); Cx { reading: true, buf, pos: 0, end, err: None, descs: vec![], desc_ix: HashMap::new(), spill: None, spilled: 0, form: FORM_DENSE } }
-    /// This writer or reader, in body form `form`.
-    pub fn in_form(mut self, form: u32) -> Cx { self.form = form; self }
+    pub fn reader(buf: Vec<u8>) -> Cx { let end = buf.len(); Cx { reading: true, buf, pos: 0, end, err: None, descs: vec![], desc_ix: HashMap::new(), spill: None, spilled: 0 } }
     /// A reader over `buf[from..to]` (the body of a whole file, without copying it out).
     pub fn reader_in(buf: Vec<u8>, from: usize, to: usize) -> Cx { let mut c = Cx::reader(buf); c.pos = from; c.end = to; c }
     pub fn fail(&mut self, why: &str) { if self.err.is_none() { self.err = Some(format!("{why} (at byte {})", self.pos)); } }
@@ -377,34 +361,8 @@ fresh!(crate::mind::Consol { last_units, total_units, idle_ticks, replays, moved
 fresh!(crate::mind::Puzzle { place, kind, strength, since });
 fresh!(crate::mind::Percept { entity, kind, x, y, place, approaching, node, expected, error, moved });
 impl Ck for crate::mind::Row {
-    // `FORM_DENSE`: as the dense `Vec<i16>` it was: its length, then every value (zeros too).
-    // `FORM`: its width, the count of non-zero cells, then each one's key (as the gap from the
-    // previous key) and value.
+    // As the dense `Vec<i16>` it was: its length, then every value (zeros too).
     fn ck(&mut self, c: &mut Cx) {
-        if c.form >= FORM {
-            if !c.reading {
-                c.v(self.len() as i64); c.v(self.held() as i64);
-                let mut last = -1i64;
-                for k in 0..self.len() { let x = self[k]; if x != 0 { c.v(k as i64 - last - 1); c.v(x as i64); last = k as i64; } }
-                return;
-            }
-            let w = c.v(0);
-            let n = c.len(0);
-            if c.bad() { return; }
-            if !(0..=u16::MAX as i64).contains(&w) { c.fail("an expectation row too wide"); return; }
-            if n as i64 > w { c.fail("an expectation row with more cells than its width"); return; }
-            *self = crate::mind::Row::zeros(w as usize);
-            let mut last = -1i64;
-            for _ in 0..n {
-                let gap = c.v(0); let mut x = 0i16; x.ck(c);
-                if c.bad() { return; }
-                let k = last + 1 + gap;
-                if gap < 0 || k >= w { c.fail("an expectation cell out of order or past the row"); return; }
-                if x == 0 { c.fail("a zero expectation cell in a sparse row"); return; }
-                self.set(k as usize, x); last = k;
-            }
-            return;
-        }
         let n = c.len(self.len());
         if !c.reading { for k in 0..n { c.v(self[k] as i64); } return; }
         if c.bad() { return; }
@@ -564,33 +522,19 @@ fresh!(crate::people::chains::Ep { start, ctx, chain, drives, absent, from, from
 fresh!(crate::people::chains::Tally { p, target, who, n, good, first, last });
 
 fresh!(crate::people::grow::Grow { dn, ctx, hit, out, out_any, all, made, units, billed, billed_rec, null_key });
-// The habit studies' counters (measures only, never hashed or read by a mind). `FORM_DENSE`: they
-// sit where they sat in the mind, a blank set for a mind that holds none (so those files are
-// unchanged). `FORM`: after the chains, only for a mind that holds them (a flag, then the
-// counters). A run that keeps them outside its minds puts them back before a save
-// (`wild::Sim::studies_in`); one that doesn't keep them saves none.
+// (The study counters sit in the file where they sat in the mind, so files are unchanged; a mind
+// whose study is held outside it has it put back before a save, `wild::Sim::studies_in`.)
 impl Ck for crate::people::chains::Chains {
     fn ck(&mut self, c: &mut Cx) {
-        let form = c.form;
-        if c.reading && form < FORM && self.study.is_none() { self.study = Some(Box::default()); }
+        if c.reading && self.study.is_none() { self.study = Some(Box::default()); }
         let mut none = crate::people::chains::Study::default();
         let crate::people::chains::Chains { cur, done, back, table, body, stats, rbody, ext_on, grow, study, out: _, held_out: _ } = self;
-        let mut has = study.is_some();
-        let st: &mut crate::people::chains::Study = match study.as_deref_mut() { Some(b) => b, None => &mut none };
-        let mut skip = crate::people::chains::Study::default();
-        // (In `FORM`, the counters' old places are left out.)
-        let inline: &mut crate::people::chains::Study = if form < FORM { st } else { &mut skip };
+        let st: &mut crate::people::chains::Study = match study { Some(b) => b, None => &mut none };
         cur.ck(c); done.ck(c); back.ck(c); table.ck(c); body.ck(c);
         let crate::people::chains::ChainStats { eps, dropped, units, max_day_bytes, day_bytes_sum, days, ctx, ctx_good, generic_rep5, toward_in, pairs_in, toward_out, pairs_out } = stats;
-        eps.ck(c); dropped.ck(c); units.ck(c); max_day_bytes.ck(c); day_bytes_sum.ck(c); days.ck(c); ctx.ck(c); ctx_good.ck(c);
-        if form < FORM { inline.months.ck(c); } generic_rep5.ck(c); if form < FORM { inline.full.ck(c); }
+        eps.ck(c); dropped.ck(c); units.ck(c); max_day_bytes.ck(c); day_bytes_sum.ck(c); days.ck(c); ctx.ck(c); ctx_good.ck(c); st.months.ck(c); generic_rep5.ck(c); st.full.ck(c);
         toward_in.ck(c); pairs_in.ck(c); toward_out.ck(c); pairs_out.ck(c);
-        rbody.ck(c); ext_on.ck(c); grow.ck(c);
-        if form < FORM { inline.tod_full.ck(c); return; }
-        has.ck(c);
-        if !has { if c.reading { *study = None; } return; }
-        let st = study.get_or_insert_with(Box::default);
-        st.months.ck(c); st.full.ck(c); st.tod_full.ck(c);
+        rbody.ck(c); ext_on.ck(c); grow.ck(c); st.tod_full.ck(c);
     }
     fn blank() -> Option<Self> { Some(crate::people::chains::Chains::new()) }
 }

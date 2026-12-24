@@ -548,7 +548,7 @@ checkpoint bytes are as before (the hash is not redefined; sparse forms feed it 
 |---|---|
 | `Sim::measure` | Looks only at huts and hearths among the made places (an index kept as places are added), not every carcass for every body every tick. `measure_full` runs the old loop, for checking. |
 | S1 | `wild::save::save_to` / `save_file` write a checkpoint as a stream (a sizing pass, then 64 kB at a time, the check computed as it goes); `load_owned` reads the body in place. The harness uses both. |
-| S2 | The habit studies' counters (`chains::Study`: the exact table, the months, the uncapped tallies) are out of the mind's record: a stand-in run keeps them per slot (`Sim::study`), takes each night's choices after every tick, and puts them back where the file always held them for a save. Mode part `nostudy` keeps none. (24 Dec: that recorder is now off unless a tool asks for it; see "Saves that stop growing" below.) |
+| S2 | The habit studies' counters (`chains::Study`: the exact table, the months, the uncapped tallies) are out of the mind's record: a stand-in run keeps them per slot (`Sim::study`), takes each night's choices after every tick, and puts them back where the file always held them for a save. Mode part `nostudy` keeps none. |
 | S3 | Expectation rows (`mind::Row`), live and dormant, hold only their non-zero values. |
 | S4 | Models of others (`tom::Models`) hold only the ones touched; an untouched model reads as `UNTOUCHED`. |
 | S5 | `Mind::trim` gives back vector slack once a night; think-cache patches are allocated to size. |
@@ -707,33 +707,3 @@ Tests: `tests/sleep_debt.rs`, a fox mind with `rest_here`, debt fed as WO26 coun
 - waking: the nap ends on the first think with debt + drowsiness under `WAKE_AT` (by day at 366; at night only
   when drowsiness falls at dawn, 380).
 `hashes::sleep_debt_runs` (off and on) are among the hashes built for wasm32.
-## Saves that stop growing (stand-in world, `wild::save` version 3)
-
-From `save-growth-trace.md` in the store (T3-base17 + `pcap24`, seed 1: the file grew 6.14 MB from
-day 60 to day 480, 55 % of it the habit studies' counters). Two changes; neither changes what a mind
-does, any hash or any pin, and the mode string is the same:
-
-- **The study counters** (`chains::Study`, measures only: never hashed, never read by a mind) are
-  kept by a lab-side recorder outside the minds (`Sim::study`), and it is **off unless a tool
-  turns it on** with `Sim::record_studies()` after `build` (or loads with
-  `wild::save::load_studies`). Off, a run holds none, its minds pass none on, and its saves carry
-  none. On, a save carries them after each mind's chains and its load goes on recording. No tool
-  reads the stand-in world's counters today; the village-year examples (`habits_s1`, `habits_year`,
-  `habits_s3`, `habits_s3_year`) read theirs from their minds, as before (`people::sim` runs and
-  `long::checkpoint` files are unchanged, so their pinned file bytes stand).
-- **Expectation rows are saved sparse**: `long::ck::FORM` writes a row's width, its count of
-  non-zero cells, then each one's key (as a gap) and value; `FORM_DENSE` is the old form. `Cx::writer`
-  and `Cx::reader` stay in `FORM_DENSE` (the wildlife spike's saves and the village checkpoints are
-  unchanged); `wild::save` version 3 uses `FORM`. **Version 2 files still load** (read dense, their
-  counters dropped unless `load_studies`), and `save_version(.., 2)` still writes them byte for byte
-  as earlier builds did. Other versions are refused ("format version N, this build reads 2 to 3").
-
-T3-base17 + `pcap24`, seed 1, the run's own checkpoints re-saved: day 240 25.66 MB to 19.03 MB, day
-480 28.33 MB to 20.14 MB (growth from 240 to 480: 2.68 MB to 1.12 MB; with the counters kept,
-version 3 is 22.33 and 24.97 MB). What still grows is the minds' known things and forage patches,
-which have no cap yet. Tests: `tests/save_size.rs` (the recorder off and on gives the same hashes;
-a resumed run follows the unbroken run's hash day by day; version 2 files load and run on; sparse
-rows round-trip and bad ones are refused; the small `pcap8` village over 480 days stays under
-0.9 MB, its expectation rows stay bounded, and it grows from day 240 to 480 less than half as much
-as with the counters: 0.79 to 0.85 MB, against 1.02 to 1.17 MB); `hashes::save_runs` (a version 3 file's bytes and
-its resumed run) are pinned and among the hashes built for wasm32.
