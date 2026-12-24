@@ -109,6 +109,10 @@ pub fn replay_lit(w: &World, cells: &[[usize; 3]], beams: &[Beam], ticks_per_bea
         slot[i] as usize
     }).collect();
     let plan = schedule(w.tick, ticks, scatter);
+    // The direct light on plan A's own schedule, whatever `scatter` is:
+    // cheap beside the scattering, and side beams start at a fresh point
+    // of their face each trace, so one trace a part leaves their stripes.
+    let direct_plan = schedule(w.tick, ticks, Scatter::Exact);
     let one = |b: &Beam| -> Vec<i64> {
         let mut out = vec![0i64; cells.len()];
         let n = crate::calendar::isqrt(b.dir[0] * b.dir[0] + b.dir[1] * b.dir[1] + b.dir[2] * b.dir[2]);
@@ -116,9 +120,12 @@ pub fn replay_lit(w: &World, cells: &[[usize; 3]], beams: &[Beam], ticks_per_bea
         let travel = b.dir.map(|v| -v * ONE / n);
         let mut sum = vec![0i64; uniq.len()];
         let mut r = Run { w, optic: &optic, slot: &slot, sum: &mut sum, ws: 0 };
-        // The direct light is the same in every trace: walked once, counted
-        // on every counted tick (each reads one trace of every part).
-        for src in sources(w, travel, crate::light::MEASURE_SUN_W_M2, None, 0) { r.direct(&src, ticks as i64) }
+        // The direct light of each part-trace read, by its weight: side
+        // beams start at a fresh point of their face each trace
+        // (`rad::side_sun`), so it isn't the same in every trace.
+        for s in direct_plan.iter().filter(|s| s.direct > 0) {
+            for src in sources(w, travel, crate::light::MEASURE_SUN_W_M2, Some(s.part), s.tick) { r.direct(&src, s.direct) }
+        }
         // The scattered light of each part-trace read, by its weight.
         for s in plan.iter().filter(|s| s.scatter > 0) {
             r.ws = s.scatter;
@@ -214,8 +221,10 @@ pub fn sources(w: &World, travel: [i64; 3], sun_w_m2: i64, part: Option<usize>, 
             let (x, y) = if axis == 0 { (edge, o) } else { (o, edge) };
             if part.is_some_and(|p| rad::steady_part(x, y, z) != p) { continue }
             if w.get(x, y, z).opaque(&w.subs) { continue }
-            let stream = Stream(hash(w.seed, tick, w.dense_index(x, y, z) as u64, 0x5ce + axis as u64));
-            let mut pos = [x as i64 * ONE + ONE / 2, y as i64 * ONE + ONE / 2, z as i64 * ONE + ONE / 2];
+            // From a point on the face picked afresh each tick (`rad::side_sun`).
+            let mut stream = Stream(hash(w.seed, tick, w.dense_index(x, y, z) as u64, 0x5ce + axis as u64));
+            let mut pos = [x as i64 * ONE, y as i64 * ONE, z as i64 * ONE];
+            for k in 0..3 { if k != axis { pos[k] += stream.below(ONE as u64) as i64 } }
             pos[axis] = if toward > 0 { 1 } else { n_axis as i64 * ONE - 2 };
             out.push(Source { pos, dir: travel, energy: e, seed: stream.0 });
         }}
@@ -400,13 +409,15 @@ impl Run<'_> {
         e[0] = 0;
         let mut cell = pos.map(|v| v.div_euclid(ONE));
         let mut n = 0;
-        while n < MAX_STEPS {
+        // As far as a straight line crosses the box (`rad::trace_beam`).
+        let cap = MAX_STEPS.max(self.w.nx + self.w.ny + self.w.nz);
+        while n < cap {
             n += 1;
             if e.iter().all(|&v| v == 0) { return }
             if !self.inside(cell) { return }
             let i = self.held(cell);
             let (clear_brick, clear) = (self.optic.clear_brick[i / BRICK_CELLS], self.optic.cell[i] & CLEAR != 0);
-            let (t_exit, exit_axis, lo, hi) = step_box(clear_brick, cell, pos, dir, n + BRICK_STEP_MOST <= MAX_STEPS);
+            let (t_exit, exit_axis, lo, hi) = step_box(clear_brick, cell, pos, dir, n + BRICK_STEP_MOST <= cap);
             if !clear {
                 for b in 1..4 {
                     if e[b] == 0 { continue }
@@ -442,14 +453,16 @@ impl Run<'_> {
         let mut stream = Stream(src.seed);
         let mut cell = pos.map(|v| v.div_euclid(ONE));
         let mut n = 0;
-        while n < MAX_STEPS {
+        // As far as a straight line crosses the box (`rad::trace_beam`).
+        let cap = MAX_STEPS.max(self.w.nx + self.w.ny + self.w.nz);
+        while n < cap {
             n += 1;
             // Once no visible light is left, nothing more it scatters is visible.
             if e[1] == 0 && e[2] == 0 && e[3] == 0 { return }
             if !self.inside(cell) { return }
             let i = self.held(cell);
             let (clear_brick, clear) = (self.optic.clear_brick[i / BRICK_CELLS], self.optic.cell[i] & CLEAR != 0);
-            let (t_exit, exit_axis, lo, hi) = step_box(clear_brick, cell, pos, dir, n + BRICK_STEP_MOST <= MAX_STEPS);
+            let (t_exit, exit_axis, lo, hi) = step_box(clear_brick, cell, pos, dir, n + BRICK_STEP_MOST <= cap);
             if !clear {
                 for b in 0..4 {
                     if e[b] == 0 { continue }
