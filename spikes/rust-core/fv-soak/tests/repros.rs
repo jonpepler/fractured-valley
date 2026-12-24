@@ -670,3 +670,52 @@ fn landed_stone_keeps_air_inside() {
 fn stone_past_the_critical_point_flashes_its_pore_water() {
     play("scene ground 8 8 8 1\nstep 1\nput lo4 lo4 3 1x1x1 solid:1 900\nstep 1\n");
 }
+
+/// Bug 30 (host p2 seed 5002240, long hidden under bug 19's line): in a closed
+/// room whose air starts 15 °C warmer than its walls, the bottom layer of air
+/// is gone within a second and never comes back: in a stone room it holds
+/// 7 to 11 mg a cell under others with 1,200, all at 15 °C.
+fn a_warm_room_evens_out(sub: u8) {
+    use fv_core::{cell::Cell, rad::Sky, sim::Sim, substance::*, units::*, world::World};
+    let (t, warm) = (celsius(15), celsius(30));
+    let mut w = World::new(16, 16, 14, 1, t);
+    let subs = w.subs.clone();
+    for y in 0..16 { for x in 0..16 { w.set(x, y, 0, Cell::solid_of(STONE, 1_000, 2, t, &subs)) } }
+    let inside = |x: usize, y: usize, z: usize| (2..5).contains(&z) && (5..10).contains(&y) && (5..10).contains(&x);
+    for z in 1..6 { for y in 4..11 { for x in 4..11 {
+        w.set(x, y, z, if inside(x, y, z) { Cell::air(warm, &subs) } else { Cell::solid_of(sub, 1_000, 2, t, &subs) });
+    }}}
+    let mut sim = Sim::new(w, Sky::NIGHT);
+    for _ in 0..600 { sim.step(); }
+    assert_eq!((sim.energy_gap(), sim.mass_gap()), (0, 0), "books");
+    let mut air = Vec::new();
+    for z in 2..5 { for y in 5..10 { for x in 5..10 { let c = sim.world.get(x, y, z); air.push((c.gas_mass().0 / 1_000, c.gas_temperature().celsius_f64().round() as i64, [x, y, z])) } } }
+    let (least, most) = (*air.iter().min().unwrap(), *air.iter().max().unwrap());
+    let mean = air.iter().map(|a| a.0).sum::<i64>() / air.len() as i64;
+    assert!(least.0 * 100 >= mean * 85 && most.0 * 100 <= mean * 115, "30 s on: least {least:?}, most {most:?} (mg, °C, where), mean {mean} mg");
+}
+
+#[test]
+fn a_warm_stone_room_keeps_its_air_even() { a_warm_room_evens_out(fv_core::substance::STONE) }
+
+#[test]
+fn a_warm_wooden_room_keeps_its_air_even() { a_warm_room_evens_out(fv_core::substance::WOOD) }
+
+/// Bug 30 underground: a pocket of air at 30 °C under the turf loses four
+/// fifths of its air in 75 s and stays so. At 15 °C it is fine.
+#[test]
+fn a_warm_burrow_keeps_its_air() {
+    play("scene ground 16 16 8 1\nput lo5 lo5 -2 4x3x1 air 30\nstep 300\n");
+}
+
+/// Bug 31 (WO22, 24 Dec): a generated world with no levels can be saved, but
+/// loading it panics: the bytes are shorter than what the loader reads.
+#[test]
+fn a_generated_world_without_levels_saves_and_loads() {
+    use fv_core::{checkpoint, gen::{Edits, Generator, Params as GenParams}, rad::Sky, sim::Sim};
+    let g = Generator::new(7, GenParams::default());
+    let w = g.pool(Edits::new(), [(g.params().valley_x / 8) as i32, 20, 0], [6, 6, 8], (g.params().floor_z / 8) as i32);
+    let sim = Sim::new(w, Sky::afternoon());
+    let back = checkpoint::import(&checkpoint::export(&sim));
+    assert_eq!(back.hash(), sim.hash());
+}

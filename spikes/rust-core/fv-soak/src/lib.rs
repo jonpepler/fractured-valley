@@ -449,7 +449,10 @@ pub fn check(s: &Sandbox, opts: &Opts) -> Option<(String, String)> {
             // copies nothing keeps up to date.)
             if c.substance == fv_core::substance::NONE && c.water.0 == 0 && gas < bounds::OPEN_AIR_MIN_UG_PER_ML * c.gas_volume_ml(subs)
                 && fv_wasm::valley::fine(sim, fv_wasm::valley::key_of(at[0] as u16, at[1] as u16, at[2] as u16)) {
-                return Some(("gas_thin".into(), format!("open air at {:.3} g/l at {at:?} (normal air is 1.2), {:.1} °C, {c:?}", gas as f64 / 1e6, c.gas_temperature().celsius_f64())));
+                // Where, so a filed bug of one place can't hide another's.
+                let place = if sim.levels.is_some() { "valley" } else { "box" };
+                let roof = (at[2] + 1..w.nz).any(|z| w.try_idx(at[0], at[1], z).is_some_and(|i| w.cells[i].solid_mass().0 > 0));
+                return Some(("gas_thin".into(), format!("air at {:.3} g/l at {at:?} in a {place}, {} (normal air is 1.2), {:.1} °C, {c:?}", gas as f64 / 1e6, if roof { "under cover" } else { "open sky" }, c.gas_temperature().celsius_f64())));
             }
             // A generated valley's fine open air near its background's
             // temperature holds its background's mass to within 10 %: air
