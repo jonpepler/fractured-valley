@@ -69,6 +69,8 @@ pub enum Mode {
     /// A bird's flight: crouch, leg push, flap-bounding flight, landing
     /// (see `fly`).
     Fly(crate::fly::Flying),
+    /// Coming down as it dies, its muscles gone (see `collapse`).
+    Collapse(crate::collapse::Collapse),
 }
 
 /// Where a foot is planted: the support cell and the point on its top face,
@@ -133,6 +135,9 @@ pub enum Outcome {
     /// A bird's flight (`Act::FlyTo`) has come down on a top face, `miss`
     /// µm (3D) from the goal (see `fly`).
     Landed { miss: i64 },
+    /// A dying body has come down and lies still ([`crate::Bodies::collapse`]):
+    /// the caller's to turn into flesh ([`crate::Bodies::die`]).
+    Collapsed,
 }
 
 /// Fat's food energy, µJ/µg: 39 MJ/kg.

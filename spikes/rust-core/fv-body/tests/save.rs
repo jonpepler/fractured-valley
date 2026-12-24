@@ -129,7 +129,8 @@ impl Seen {
                 Mode::Take(t) => if t.took > 0 { self.take_mid = true },
                 Mode::Joint(j) => match j.role { Role::Hug => self.hug = true, Role::Carrier => self.carrier = true, Role::Carried => self.carried = true },
                 // Quadrupeds' (tests/wildlife.rs runs them through a save).
-                Mode::Posture(_) | Mode::Pounce(_) | Mode::Fly(_) => {}
+                // (And the dying: tests/collapse.rs.)
+                Mode::Posture(_) | Mode::Pounce(_) | Mode::Fly(_) | Mode::Collapse(_) => {}
                 // The eater's food is at its feet: it kneels to take it
                 // (`rest`; tests/posture.rs runs the other postures through
                 // a save).
@@ -258,6 +259,8 @@ fn every_variant_round_trips_exactly() {
     for (k, stage) in [fv_body::fly::Stage::Crouch, fv_body::fly::Stage::Push, fv_body::fly::Stage::Air, fv_body::fly::Stage::Land].into_iter().enumerate() {
         modes.push(Mode::Fly(fv_body::fly::Flying { goal: [i64::MIN, 2, -3], stage, t: u32::MAX - k as u32, bound: k % 2 == 1, from_z: -(k as i64) }));
     }
+    let joints = |a: i64| std::array::from_fn(|k| [a * k as i64, i64::MIN + a, -a]);
+    modes.push(Mode::Collapse(fv_body::collapse::Collapse { t: 7, still: u32::MAX, at: joints(3), was: joints(5), from: joints(-9) }));
     let c = climbing();
     for phase in [Phase::Idle { wait: 3 }, c.phase.clone(), Phase::Move { limb: 0, from: None, to: hold(6), t: 0, dur: [0; 3], start: [0; 3], mid: [0; 2], z1: 0 },
                   Phase::Mantle { t: 5, start: [1, 2, 3], end: [4, 5, 6] }, Phase::Search(climb::Search { order: [3, 2, 1, 0], ..Default::default() }),
@@ -308,7 +311,7 @@ fn every_variant_round_trips_exactly() {
         (13, Outcome::Ate { mass: i64::MIN, energy: 5 }), (14, Outcome::Took { mass: 6 }), (15, Outcome::Lifted { mass: 7 }), (u64::MAX, Outcome::Refused),
         (16, Outcome::Posed(fv_body::wild::Posture::Curled)), (17, Outcome::Posed(fv_body::wild::Posture::Alert)),
         (18, Outcome::Pounced { hit: true, miss: 0 }), (19, Outcome::Pounced { hit: false, miss: i64::MIN }),
-        (20, Outcome::Landed { miss: i64::MAX }),
+        (20, Outcome::Landed { miss: i64::MAX }), (21, Outcome::Collapsed),
         (21, Outcome::Posed(fv_body::wild::Posture::Lie)), (22, Outcome::Posed(fv_body::wild::Posture::Stoop)),
     ];
     let bytes = encode(&bs);
@@ -343,7 +346,7 @@ fn bad_input_is_refused() {
     bs.list[0].active_sum = 0x0123_4567_89ab_cdef_0123;
     bs.list[1].asleep = true;
     let bytes = encode(&bs);
-    assert_eq!(&bytes[..4], b"FVBD");
+    assert_eq!(&bytes[..4], b"FVBE");
     // Every truncation.
     for n in 0..bytes.len() { assert!(decode(&bytes[..n]).is_err(), "{n} bytes") }
     // A trailing byte.
@@ -367,7 +370,7 @@ fn bad_input_is_refused() {
     let mode_at = 4 + 4 + 8 + 7 * 8 + 2 + 2 * 8 + 3 * 8 * 2 + 2 * 8;
     let mut x = bytes.clone();
     assert_eq!(x[mode_at], 4, "the first body's mode tag (climb)");
-    x[mode_at] = 12;
+    x[mode_at] = 13;
     assert!(decode(&x).unwrap_err().contains("bad mode tag"));
     // A search's order with a limb twice, and a move that would overflow.
     let climb = |phase: Phase| { let mut one = Bodies::default(); let mut b = Body::new(1, Build::PERSON, 70 * KG, [0, 0, 0], STORE); b.mode = Mode::Climb(Climbing { phase, ..climbing() }); one.add(b); decode(&encode(&one)) };

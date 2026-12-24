@@ -87,6 +87,10 @@
 //! scene kills them), and lie as flesh in the shape of their bodies
 //! (`Bodies::die`), with fv-rot's coats on it.
 //!
+//! **collapse** (60 × 60 × 32): three people die at set ticks, in the open,
+//! facing a wall and at an edge: their muscles let go and they come down
+//! (`Bodies::collapse`), then lie as flesh where they came to rest.
+//!
 //! People in the new scenes move across the screen (along x − y) so their
 //! limbs are seen from the side.
 //!
@@ -755,6 +759,35 @@ fn death_setup() -> Setup {
     }
 }
 
+/// Three people whose muscles let go: in the open, facing a wall, and at the
+/// edge of a metre-high block (module docs).
+fn collapse_setup() -> Setup {
+    let mut world = World::new(60, 60, 32, std::env::var("CLIMB_SEED").ok().and_then(|v| v.parse().ok()).unwrap_or(7), celsius(15));
+    fv_rot::subs::add_local(&mut world.subs);
+    ground(&mut world, 4);
+    let stone = Cell::solid_of(STONE, 1000, 2, celsius(15), &world.subs.clone());
+    for y in 0..60usize { for x in 0..60usize {
+        // Across the picture is x − y: a wall ahead of the one, an edge ahead
+        // of the other.
+        let (u, v) = (x as i64 - y as i64, x as i64 + y as i64);
+        if (7..=9).contains(&u) && (52..=68).contains(&v) { for z in 4..24 { world.set(x, y, z, stone) } }
+        if (20..=30).contains(&u) && (46..=72).contains(&v) { for z in 4..14 { world.set(x, y, z, stone) } }
+    } }
+    bond_all(&mut world, natural_bonds);
+    let (mut list, mut people) = (Vec::new(), Vec::new());
+    for (id, build, x, y, z, at) in [(5u64, Build::MAN, 20.5, 39.5, 4.0, 30u64), (7, Build::WOMAN, 32.5, 29.5, 4.0, 60), (9, Build::MAN, 44.5, 15.5, 14.0, 90)] {
+        let mut b = Body::new(id, build, build.mass, [um(x), um(y), um(z)], build.store_uj());
+        b.facing = [707, -707];
+        list.push(b);
+        people.push(person(id, vec![Step::Wait(at), Step::Die]));
+    }
+    let on = |id: u64, t: u32| move |bs: &Bodies| bs.list.iter().any(|b| b.id == id && matches!(&b.mode, Mode::Collapse(c) if c.t == t));
+    Setup {
+        world, bodies: list, people, ticks: 190, centre: [33, 28, 9], native: (200, 130), legacy: false, sky: sky_behind_camera(),
+        stills: vec![("knees", Box::new(on(5, 8))), ("folding", Box::new(on(5, 14))), ("wall", Box::new(on(7, 14))), ("edge", Box::new(on(9, 14))), ("all-dead", Box::new(|bs: &Bodies| bs.list.is_empty()))],
+    }
+}
+
 /// The postures scene (module docs).
 fn postures_setup() -> Setup {
     use fv_body::rest::Stage;
@@ -852,10 +885,16 @@ fn drive_plans(ps: &mut [Person], bodies: &mut Bodies, sim: &mut Sim, outcomes: 
     for p in ps.iter_mut() {
         let Some(b) = bodies.list.iter().find(|b| b.id == p.id) else { continue };
         if matches!(b.mode, Mode::Joint(_)) { p.joined = true }
-        if tick < p.wait_until || p.next >= p.plan.len() || !idle(b) { continue }
+        if tick < p.wait_until || p.next >= p.plan.len() || !(idle(b) || fv_body::collapse::down(b)) { continue }
+        let falls = !fv_body::collapse::down(b);
         match p.plan[p.next].clone() {
             Step::Wait(n) => { p.wait_until = tick + n; p.next += 1 }
             Step::AfterJoint => if p.joined { p.next += 1 },
+            // The muscles let go; once it lies still, flesh.
+            Step::Die if falls => {
+                assert!(bodies.collapse(p.id, sim));
+                log.push(format!("tick {tick}: body {} dies: its muscles let go", p.id));
+            }
             Step::Die => {
                 let d = bodies.die(p.id, sim).expect("room to lie in, and flesh in the table");
                 for (c, coat) in d.flesh.iter().zip(&d.coats) {
@@ -863,7 +902,7 @@ fn drive_plans(ps: &mut [Person], bodies: &mut Bodies, sim: &mut Sim, outcomes: 
                     rot.adopt(sim, at);
                     rot.set_coat(at, *coat);
                 }
-                log.push(format!("tick {tick}: body {} dies: {} cells of flesh, fat's line {:.1} MJ, unplaced {:.1} kJ", p.id, d.flesh.len(), joules(d.die_fat_q) / 1e6, joules(d.die_unplaced_q) / 1e3));
+                log.push(format!("tick {tick}: body {} lies still: {} cells of flesh, fat's line {:.1} MJ, unplaced {:.1} kJ", p.id, d.flesh.len(), joules(d.die_fat_q) / 1e6, joules(d.die_unplaced_q) / 1e3));
                 p.next += 1;
             }
             Step::Do(act) => {
@@ -1129,6 +1168,7 @@ fn mode_name(m: &Mode) -> String {
             fv_body::rest::Stage::Hold => if r.take.is_some() { "kneel-take".into() } else { format!("{:?}", r.posture).to_lowercase() },
             fv_body::rest::Stage::Rise => "get-up".into(),
         },
+        Mode::Collapse(c) => if fv_body::collapse::down(&Body { mode: Mode::Collapse(c.clone()), ..Body::new(0, Build::PERSON, 1, [0; 3], 0) }) { "still".into() } else { "collapsing".into() },
         Mode::Pounce(p) => format!("pounce-{:?}", p.stage).to_lowercase(),
         Mode::Fly(f) => if f.stage == fv_body::fly::Stage::Air && f.bound { "fly-bound".into() } else { format!("fly-{:?}", f.stage).to_lowercase() },
     }
@@ -1148,6 +1188,7 @@ fn main() {
         "bird" => bird_setup(),
         "postures" => postures_setup(),
         "death" => death_setup(),
+        "collapse" => collapse_setup(),
         s => panic!("unknown scene {s:?} (walk-fall, climb, eat, hug, carry, animals)"),
     };
     let Setup { world, bodies: list, people: mut ps, ticks, centre, native, stills, legacy, sky } = setup;
@@ -1273,7 +1314,9 @@ fn main() {
                 } else if search {
                     label(&mut px, width, height, &[SEARCH_CAPTION[0], SEARCH_CAPTION[1], &line2, &line3]);
                 } else if a.scene == "death" {
-                    label(&mut px, width, height, &["SIMULATED: bodies, and their flesh and where it lies (fv-body); coats (fv-rot)", "SCRIPTED: when each dies (nothing kills it). OVERLAID: text", "NOT SHOWN: the fall. They lie down in one tick, dark until the light catches up", &line2]);
+                    label(&mut px, width, height, &["SIMULATED: bodies, and their flesh and where it lies (fv-body); coats (fv-rot)", "SCRIPTED: when each dies (nothing kills it). OVERLAID: text", "NOT SHOWN: the animals' fall (one tick). Flesh is dark until the light catches up", &line2]);
+                } else if a.scene == "collapse" {
+                    label(&mut px, width, height, &["SIMULATED: how they come down, where they stop, their flesh (fv-body)", "SCRIPTED: when each dies (nothing kills it). DRAWN ONLY: the arms. OVERLAID: text", "Flesh is dark until the light catches up", &line2]);
                 } else if a.scene == "postures" {
                     let line3 = rest_state(&bodies);
                     label(&mut px, width, height, &[POSTURES_CAPTION[0], POSTURES_CAPTION[1], &line2, &line3]);

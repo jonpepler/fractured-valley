@@ -127,6 +127,8 @@ fn rot_started_by_a_death_leaves_live_roots_alone() {
     s.place_body(3, 3, 19, "person");
     s.step(5);
     assert!(s.body_dies());
+    for _ in 0..80 { s.step(1); if s.rot().is_some() { break } }
+    assert!(s.rot().is_some(), "they came down and lie as flesh");
     let live = s.flora().unwrap().live_soil_volatile(s.sim());
     assert!(!live.is_empty(), "the grass and the oak have roots");
     for _ in 0..20 { s.step(1); check(&s, "ticks after the death") }

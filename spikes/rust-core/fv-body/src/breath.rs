@@ -134,6 +134,8 @@ pub fn mouth_at(b: &Body) -> [i64; 3] {
     let h = b.build.height;
     let upright = (h / 10, h * 9 / 10);
     let (ahead, up) = match (&b.build.plan, &b.mode) {
+        // Coming down: where its head is.
+        (_, Mode::Collapse(c)) => return c.at[crate::collapse::HEAD],
         // Fallen, face down, the head ahead (as `die::lying_parts` has it).
         (Plan::Biped, Mode::Lie { .. }) => (h * 385 / 1000, h * 6 / 100),
         (Plan::Biped, Mode::Rest(r)) if r.settled() => match r.posture {

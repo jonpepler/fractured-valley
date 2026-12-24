@@ -85,14 +85,17 @@ pub fn run(s: &Spec) {
         if f == death_at {
             assert!(sb.body_dies(), "the death was refused");
             check(&sb, "the death");
-            flesh0 = flesh_cells(&sb);
-            println!("dies: frame {f}, {flesh0} flesh cells");
         }
         match *part {
             Part::Live => { sb.step(1); live_ticks += 1 }
             Part::Skip(sec) => { assert!(sb.advance_rot(sec), "rot skip refused"); skipped += sec; sb.step(1); live_ticks += 1 }
         }
         check(&sb, "frame");
+        // (They come down first: a second or two.)
+        if f >= death_at && flesh0 == 0 {
+            flesh0 = flesh_cells(&sb);
+            if flesh0 > 0 { println!("dies: frame {f}, {flesh0} flesh cells") }
+        }
         let view = viewer.view_sim(sb.sim());
         t_sim += t.elapsed().as_secs_f64();
         let t = std::time::Instant::now();

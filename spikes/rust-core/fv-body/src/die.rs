@@ -37,7 +37,9 @@
 //!
 //! ## How it lies
 //!
-//! As the body it was, not as a heap ([`lying_parts`]): trunk, head and
+//! Where it came down, if it did (`collapse`): along its joints, at the
+//! heights they lie at (what hung over an edge falls the rest of the way). Else as the
+//! body it was, not as a heap ([`lying_parts`]): trunk, head and
 //! limbs, each taking its share of the cells (a person's are Winter's
 //! segment masses, `rest`; an animal's an estimate) in the columns along its
 //! own line on the ground, as deep as it is thick. Every part has come down
@@ -102,9 +104,9 @@
 //! running totals of both named lines stay in the bodies' state, and its
 //! saves ([`Bodies::died`]).
 //!
-//! Before booking out: a body above its ground (falling, climbing,
-//! carried) falls the rest of the way (gravity's work on it booked on the
-//! body as heat), and its motion becomes heat. A held piece's chemical and
+//! Before booking out: gravity's work from where its weight was to where its
+//! flesh lies (down a step or the rest of a fall, or up a bank) is booked on
+//! the body, as heat, and its motion becomes heat. A held piece's chemical and
 //! decay energy go with its matter, its warmth into the cell's solid; what
 //! its energy holds beyond those is the body's heat.
 //!
@@ -121,7 +123,7 @@
 
 use crate::body::*;
 use crate::units::*;
-use crate::{breath, eat, ground, heat_route, walk, Bodies, Route};
+use crate::{breath, eat, ground, heat_route, Bodies, Route};
 use fv_core::cell::{Cell, CHAR, MINERAL, VOLATILE};
 use fv_core::ledger::Totals;
 use fv_core::sim::Sim;
@@ -312,7 +314,16 @@ pub fn lying_size(b: &Build) -> [i64; 3] {
 /// ahead of the soles' point and to its left), `thick` µm deep, `share` ‰
 /// of the flesh.
 #[derive(Copy, Clone, Debug)]
-pub struct Part { pub a: [i64; 2], pub b: [i64; 2], pub thick: i64, pub share: i64, pub wears: Wears }
+pub struct Part {
+    pub a: [i64; 2],
+    pub b: [i64; 2],
+    pub thick: i64,
+    pub share: i64,
+    pub wears: Wears,
+    /// The heights it lies at, at `a` and `b`, µm, if it came down there
+    /// (`collapse`); else it goes on the body's ground.
+    pub low: Option<[i64; 2]>,
+}
 
 /// What a part has on.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -334,13 +345,33 @@ pub fn lying_parts(b: &Body) -> Vec<Part> {
     use crate::wild::Posture;
     let h = b.build.height;
     match b.build.plan {
+        // Where its joints came to rest (`collapse`).
+        Plan::Biped if matches!(b.mode, Mode::Collapse(_)) => {
+            use crate::collapse::{self, beside, ANKLE, CHEST, HEAD, HIP, KNEE};
+            let Mode::Collapse(c) = &b.mode else { unreachable!() };
+            let at = c.at.map(|p| beside(b, p));
+            // Between two joints, a part to each side, `from` to `to` ‰ along.
+            let part = |i: usize, j: usize, [from, to]: [i64; 2], side: i64, thick: i64, share: i64, wears: Wears| {
+                let on = |t: i64| [at[i][0] + (at[j][0] - at[i][0]) * t / 1000, at[i][1] + (at[j][1] - at[i][1]) * t / 1000 + side * h / 1000];
+                let low = collapse::lowest(b, c, [i, j]);
+                let low = [from, to].map(|t| low[0] + (low[1] - low[0]) * t.clamp(0, 1000) / 1000);
+                Part { a: on(from), b: on(to), thick: thick * h / 1000, share, wears, low: Some(low) }
+            };
+            vec![
+                part(HIP, CHEST, [60, 940], 0, 120, 497, Wears::Coat),
+                part(HIP, KNEE, [80, 1000], 60, 90, 100, Wears::Coat), part(HIP, KNEE, [80, 1000], -60, 90, 100, Wears::Coat),
+                part(CHEST, HEAD, [300, 1350], 0, 110, 81, Wears::FaceDown),
+                part(KNEE, ANKLE, [120, 1050], 60, 60, 61, Wears::Coat), part(KNEE, ANKLE, [120, 1050], -60, 60, 61, Wears::Coat),
+                part(CHEST, HIP, [60, 1220], 130, 50, 50, Wears::Sleeve), part(CHEST, HIP, [60, 1220], -130, 50, 50, Wears::Sleeve),
+            ]
+        }
         Plan::Biped => {
             // ‰ of its height from the hips; + is toward the head.
             let back = how(b) == How::OnBack;
             // On its back its hips are where it sat (`rest`: 15 cm behind).
             let (dir, hips) = if back { (-1, b.build.scaled(-150_000)) } else { (1, 0) };
             let part = |from: i64, to: i64, side: i64, thick: i64, share: i64, wears: Wears| Part {
-                a: [hips + dir * from * h / 1000, side * h / 1000], b: [hips + dir * to * h / 1000, side * h / 1000], thick: thick * h / 1000, share, wears,
+                a: [hips + dir * from * h / 1000, side * h / 1000], b: [hips + dir * to * h / 1000, side * h / 1000], thick: thick * h / 1000, share, wears, low: None,
             };
             // Winter's segment masses (`rest`), the two sides alike.
             vec![
@@ -355,7 +386,7 @@ pub fn lying_parts(b: &Body) -> Vec<Part> {
             let (hip, chest) = (-q.body / 2, q.body / 2);
             let neck = (h - b.build.leg).max(q.body / 4);
             let (leg, deep) = (b.build.leg, 3 * q.half_width);
-            let part = |a: [i64; 2], b: [i64; 2], thick: i64, share: i64| Part { a, b, thick, share, wears: Wears::Coat };
+            let part = |a: [i64; 2], b: [i64; 2], thick: i64, share: i64| Part { a, b, thick, share, wears: Wears::Coat, low: None };
             // Shares [U]: a roe's legs with their muscle about a quarter.
             let trunk = part([hip, 0], [chest, 0], deep, 620);
             let folded = match &b.mode { Mode::Posture(p) => Some(p.posture), _ => None };
@@ -374,7 +405,7 @@ pub fn lying_parts(b: &Body) -> Vec<Part> {
                 }
             }
         }
-        Plan::Bird(w) => vec![Part { a: [-w.length / 2, 0], b: [w.length / 2, 0], thick: w.length / 3, share: 1000, wears: Wears::Coat }],
+        Plan::Bird(w) => vec![Part { a: [-w.length / 2, 0], b: [w.length / 2, 0], thick: w.length / 3, share: 1000, wears: Wears::Coat, low: None }],
     }
 }
 
@@ -402,7 +433,7 @@ pub fn space_of(b: &Body) -> BTreeSet<[i64; 3]> {
         // (A four-footed animal's head is out ahead of its shoulders.)
         _ if matches!(b.build.plan, Plan::Quadruped(_)) => (-size[0] / 2, (size[0] / 2).max(size[0] / 4 + h - b.build.leg), h),
         _ if b.build.plan != Plan::Biped => (-size[0] / 2, size[0] / 2, h),
-        Mode::Lie { .. } => (-h, h, h),
+        Mode::Lie { .. } | Mode::Collapse(_) => (-h, h, h),
         Mode::Rest(r) => match r.posture.reach() {
             Some((a, z)) => (b.build.scaled(a).min(-200_000), b.build.scaled(z).max(200_000), h),
             None => (-200_000, 200_000, h),
@@ -502,6 +533,8 @@ struct Fill {
     /// The body's ground row (the first solid under its soles; −1: the
     /// box's floor).
     ground: i64,
+    /// Each column's own, where a part came to rest at another height.
+    own: Vec<Option<i64>>,
     /// Footprint columns, in fill order.
     cols: Vec<[i64; 2]>,
     /// Cells placed so far in each column, and the top one.
@@ -541,20 +574,21 @@ impl Fill {
 
     /// The cell column `k` takes next, if any: on its own last cell, or
     /// the air cell resting on support nearest the body's ground (up to
-    /// `up` rows above it, `down` below).
+    /// `up` rows above it, `down` below; below where a part came to rest,
+    /// as far as there is nothing: what hung there falls).
     fn rest(&self, sim: &Sim, k: usize) -> Option<[i64; 3]> {
         let [x, y] = self.cols[k];
         if self.count[k] > 0 {
             let c = [x, y, self.top[k] + 1];
             return self.free(sim, c).then_some(c);
         }
-        let mut z = self.ground + 1;
+        let mut z = self.own[k].unwrap_or(self.ground) + 1;
         if self.solid(sim, [x, y, z]) {
             let mut n = 0;
             while self.solid(sim, [x, y, z]) { z += 1; n += 1; if n > self.up { return None } }
         } else {
             let mut n = 0;
-            while !self.solid(sim, [x, y, z - 1]) { z -= 1; n += 1; if n > self.down { return None } }
+            while !self.solid(sim, [x, y, z - 1]) { z -= 1; n += 1; if n > self.down && self.own[k].is_none() { return None } }
         }
         let c = [x, y, z];
         self.free(sim, c).then_some(c)
@@ -606,6 +640,7 @@ impl Fill {
             let joins = |k: usize| (0..self.cols.len()).any(|j| self.count[j] > 0 && (0..2).all(|i| (self.cols[j][i] - self.cols[k][i]).abs() <= 1));
             if near.is_empty() { break }
             let (_, _, k, t) = near.remove(near.iter().position(|x| joins(x.2)).unwrap_or(0));
+            self.own[k] = p.low.map(|[a, b]| (a + (b - a) * t / 1000).div_euclid(CELL) - 1);
             if let Some(c) = self.put_on(sim, k, true) { out.push((c, t)); cols.push((k, t)) }
         }
         for _ in 1..layers { for &(k, t) in &cols {
@@ -688,7 +723,7 @@ impl Bodies {
         let blocked: BTreeSet<[i64; 3]> = self.list.iter().filter(|o| o.id != id).flat_map(space_of).collect();
         let fp0 = ((n as i64 + thick - 1) / thick).max(1) as usize;
         let mut plan = Fill {
-            ground: g, count: vec![0; cols.len()], top: vec![0; cols.len()], dead: vec![false; cols.len()],
+            ground: g, own: vec![None; cols.len()], count: vec![0; cols.len()], top: vec![0; cols.len()], dead: vec![false; cols.len()],
             fp: fp0.min(cols.len()), grow: (fp0 / 2).max(1), layers: thick, up: b.build.up_rows().max(1), down: b.build.down_rows().max(1),
             cols, taken: BTreeSet::new(), blocked,
             pieces: (!sim.bodies.pieces.is_empty()).then(|| sim.bodies.occupied(&sim.world)), pass: 0, next: 0,
@@ -730,42 +765,39 @@ impl Bodies {
 
         // The joint act ends: the partner is let go.
         let mut b = self.list.remove(i);
-        let w = &sim.world;
-        for p in self.list.iter_mut() {
-            let Mode::Joint(j) = &p.mode else { continue };
-            if j.partner != id { continue }
-            match j.role {
-                crate::joint::Role::Carried => {
-                    // Down off the dead carrier's shoulder: on its feet if
-                    // there is ground under it, else it falls.
-                    let c = p.feet_cell();
-                    if ground::solid(w, [c[0], c[1], c[2] - 1]) { walk::stop(p, w) } else { p.feet = [None, None]; p.mode = Mode::Fall { from_z: p.pos[2] } }
-                }
-                _ => walk::stop(p, w),
-            }
-            self.pending.push((p.id, Outcome::Interrupted));
-        }
-        self.pending.retain(|o| o.0 != id);
+        self.let_go(id, &sim.world);
 
-        // Height and motion to heat (inside the body).
-        let drop = b.pos[2] - ground::top_um(g);
-        if drop > 0 {
-            let wk = potential(b.mass(), drop);
-            b.gravity_work += wk;
-            b.heat += wk;
-        }
+        // Its motion to heat (inside the body).
         b.heat += kinetic(b.mass(), b.vel);
         b.vel = [0; 3];
-        let given = b.energy();
+        let had = b.energy();
         // Its last breath.
         let m = b.mass();
         let air = crate::air_cells(&b, sim);
         breath::breathe(&mut b, sim, &air);
-        let e0 = b.energy();
+        let breath_q = had - b.energy();
         let m0 = b.mass();
+        // Gravity's work, to heat: how far its weight
+        // comes down to where its flesh lies, or is lifted: from its joints'
+        // own, if it came down on them; else as if it lay on flat ground
+        // under it, and each cell went from there to its column's.
+        let (mut all, mut high) = (0i128, 0i128);
+        for ((s, w), c) in flesh.iter().zip(&cells) {
+            let m = (s.iter().sum::<i64>() + w) as i128;
+            let at = if matches!(b.mode, Mode::Collapse(_)) { c[2] * CELL + CELL / 2 } else {
+                cells[..flesh.len()].iter().filter(|o| o[0] == c[0] && o[1] == c[1]).map(|o| o[2]).min().unwrap() * CELL
+            };
+            all += m;
+            high += m * at as i128;
+        }
+        let now = match &b.mode { Mode::Collapse(c) => crate::collapse::com(&c.at) / 1000, _ => b.pos[2] };
+        let wk = potential(m, now - (high / all.max(1)) as i64);
+        b.gravity_work += wk;
+        b.heat += wk;
+        let e0 = b.energy();
         let mass = b.frame + b.stomach_mass + b.mouth().0;
         let (world_uj0, world_mass0) = (sim.books.commands, sim.books.commands_mass);
-        let mut d = Death { id, mass, given, breath_q: given - e0, breath_mass: m - m0, coat, coats, lies, ..Death::default() };
+        let mut d = Death { id, mass, given: e0 + breath_q, breath_q, breath_mass: m - m0, coat, coats, lies, ..Death::default() };
 
         // Write a planned cell, booked as a `Put` is.
         let put = |sim: &mut Sim, c: [i64; 3], new: Cell| {

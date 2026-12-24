@@ -14,6 +14,7 @@
 
 pub mod body;
 pub mod breath;
+pub mod collapse;
 pub mod climb;
 pub mod die;
 pub mod eat;
@@ -171,7 +172,7 @@ impl Bodies {
         }
         let pending = &mut self.pending;
         let b = self.list.iter_mut().find(|b| b.id == id)?;
-        if matches!(b.mode, Mode::Fall { .. } | Mode::Lie { .. }) { return Some(Outcome::Refused) }
+        if matches!(b.mode, Mode::Fall { .. } | Mode::Lie { .. } | Mode::Collapse(_)) { return Some(Outcome::Refused) }
         // In the air, or landing, a pounce runs its course.
         if matches!(&b.mode, Mode::Pounce(p) if p.stage != wild::Stage::Crouch) { return Some(Outcome::Refused) }
         // Pushing off or in the air, a bird can only re-aim.
@@ -252,6 +253,39 @@ impl Bodies {
         r
     }
 
+    /// Body `id` starts to die: its muscles let go, and it comes down
+    /// (`collapse`). A hug or a carry it is in ends. [`Outcome::Collapsed`]
+    /// comes when it lies still, for the caller to call [`Bodies::die`];
+    /// at the next step for one that lies down already, and for animals and
+    /// birds, which don't fall yet. `false` if there is no such body or it
+    /// is coming down already.
+    pub fn collapse(&mut self, id: u64, sim: &Sim) -> bool {
+        let Some(i) = self.list.iter().position(|b| b.id == id) else { return false };
+        if matches!(self.list[i].mode, Mode::Collapse(_)) { return false }
+        self.let_go(id, &sim.world);
+        if !collapse::start(&mut self.list[i], &sim.world, sim.world.tick) { self.pending.push((id, Outcome::Collapsed)) }
+        true
+    }
+
+    /// Ends the joint act of `id`'s partner, as `id` dies.
+    fn let_go(&mut self, id: u64, w: &fv_core::world::World) {
+        for p in self.list.iter_mut() {
+            let Mode::Joint(j) = &p.mode else { continue };
+            if j.partner != id { continue }
+            match j.role {
+                joint::Role::Carried => {
+                    // Down off the dead carrier's shoulder: on its feet if
+                    // there is ground under it, else it falls.
+                    let c = p.feet_cell();
+                    if ground::solid(w, [c[0], c[1], c[2] - 1]) { walk::stop(p, w) } else { p.feet = [None, None]; p.mode = Mode::Fall { from_z: p.pos[2] } }
+                }
+                _ => walk::stop(p, w),
+            }
+            self.pending.push((p.id, Outcome::Interrupted));
+        }
+        self.pending.retain(|o| o.0 != id);
+    }
+
     /// Writes the bodies' weight on the cells under them into
     /// `world.body_loads` for the next `Sim::step`'s structure check,
     /// rebuilt from the bodies' own state (so a copy imported from a
@@ -326,6 +360,7 @@ impl Bodies {
                 Mode::Rest(_) => rest::step(b, sim),
                 Mode::Pounce(_) => wild::pounce_step(b, &sim.world),
                 Mode::Fly(_) => fly::step(b, &sim.world),
+                Mode::Collapse(_) => collapse::step(b, &sim.world),
             };
             let o = match snap {
                 Some(s) if b.store < 0 => {
@@ -570,6 +605,7 @@ pub fn loads(list: &[Body]) -> Vec<([i64; 3], i64)> {
     let mut v: Vec<([i64; 3], i64)> = Vec::new();
     for b in list {
         if matches!(b.mode, Mode::Fall { .. }) || joint::carried(b) || wild::flying(b) { continue }
+        if matches!(b.mode, Mode::Collapse(_)) { collapse::loads(b, b.weight_un(), &mut v); continue }
         // A climber's weight is on its holds (climb::loads).
         if let Mode::Climb(c) = &b.mode { v.extend(climb::loads(c)); continue }
         let w = b.weight_un() + joint::borne(list, b);
@@ -618,7 +654,7 @@ pub fn loads(list: &[Body]) -> Vec<([i64; 3], i64)> {
 /// whole weight on the cell under its soles, every tick. `None` while it
 /// falls, is carried or climbs.
 pub fn far_load(list: &[Body], b: &Body) -> Option<([i64; 3], i64)> {
-    if matches!(b.mode, Mode::Fall { .. } | Mode::Climb(_)) || joint::carried(b) || wild::flying(b) { return None }
+    if matches!(b.mode, Mode::Fall { .. } | Mode::Climb(_) | Mode::Collapse(_)) || joint::carried(b) || wild::flying(b) { return None }
     let c = b.feet_cell();
     Some(([c[0], c[1], c[2] - 1], b.weight_un() + joint::borne(list, b)))
 }

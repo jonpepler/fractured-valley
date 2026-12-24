@@ -395,6 +395,11 @@ fn biped_figure(b: &Body, w: Option<&World>, partner: Option<&Body>, tick: u64, 
             if let Some(w) = w { out_of_solids(&mut p, w, r.height); p.fix_limbs(&r) }
             (p, Hint::Rest, 0)
         }
+        Mode::Collapse(c) => {
+            let mut p = collapse(b, &r, fr, frac, c);
+            if let Some(w) = w { out_of_solids(&mut p, w, r.height); p.fix_limbs(&r) }
+            (p, Hint::Rest, 0)
+        }
         Mode::Climb(c) => (climb(b, w, &r, fr, t, c), Hint::Stand, 0),
         Mode::Eat(e) => (eat(b, &r, fr, t, frac, e), Hint::Graze, 0),
         Mode::Take(k) => (take(b, &r, t, frac, k), Hint::Stand, 0),
@@ -625,6 +630,37 @@ fn fall(b: &Body, r: &Rig, fr: Frame, t: f32, frac: f32) -> Pose {
         let kick = (t * 1.1 + if k == 0 { 0.0 } else { PI }).sin();
         let foot = comb(&[(pose.hip(k), 1.0), (UP, -r.leg_reach() * 0.75), (fr.f, 1.4 * kick + 0.6), (fr.l, s * 0.4)]);
         pose.leg(r, k, foot, add(fr.f, mul(fr.l, s * 0.2)));
+    }
+    pose
+}
+
+/// Coming down as it dies (`collapse`): through its joints, between where
+/// they were a tick ago and now, the two legs and shoulders side by side. The
+/// arms hang, and trail on the ground when it gets there.
+fn collapse(b: &Body, r: &Rig, fr: Frame, frac: f32, c: &crate::collapse::Collapse) -> Pose {
+    use crate::collapse::{ANKLE, CHEST as TOP, HEAD as CROWN, HIP, KNEE};
+    let at = |k: usize| lerp(units(c.from[k]), units(c.at[k]), frac.clamp(0.0, 1.0));
+    let mut pose = Pose::new();
+    let trunk = norm(sub(at(TOP), at(HIP)));
+    // It turns as it goes: its front is the way the trunk leans.
+    let fr = frame_dir(add([trunk[0], trunk[1], 0.0], mul(fr.f, 0.15)));
+    pose.upper(r, at(HIP), trunk, fr, 0.0, 0.0, norm(sub(at(CROWN), at(TOP))));
+    pose.hips(r, fr, 0.0);
+    let ground = b.pos[2] as f32 / UNIT as f32 + 0.4;
+    for k in 0..2 {
+        let s = side(k);
+        let out = mul(fr.l, s * r.hips * 1.3);
+        // The knee where the chain has it, a little out.
+        let mid = mul(add(at(HIP), at(ANKLE)), 0.5);
+        let pole = add(add(sub(at(KNEE), mid), mul(fr.f, 0.05)), mul(fr.l, s * 0.3));
+        pose.leg(r, k, add(at(ANKLE), out), pole);
+        let sh = pose.shoulder(k);
+        let reach = r.arm_reach() * (0.93 - 0.2 * trunk[0].hypot(trunk[1]));
+        let fall = (sh[2] - ground).clamp(0.0, reach);
+        let along = (reach * reach - fall * fall).max(0.0).sqrt();
+        let (ahead, aside) = if k == 0 { (0.87, 0.5) } else { (-0.8, 0.6) };
+        let hand = comb(&[(sh, 1.0), (UP, -fall), (fr.f, along * ahead), (fr.l, s * along * aside)]);
+        pose.arm(r, k, hand, comb(&[(fr.l, s), (fr.f, -0.3)]));
     }
     pose
 }
@@ -2004,7 +2040,7 @@ pub struct Smoother {
 struct Track { id: u64, kind: u8, last: Vec<V>, offset: Vec<V>, since: f32, over: f32 }
 
 fn kind(m: &Mode) -> u8 {
-    match m { Mode::Stand => 0, Mode::Walk { .. } => 1, Mode::Fall { .. } => 2, Mode::Lie { .. } => 3, Mode::Climb(_) => 4, Mode::Joint(_) => 5, Mode::Eat(_) => 6, Mode::Take(_) => 7, Mode::Posture(_) => 8, Mode::Pounce(_) => 9, Mode::Fly(_) => 10, Mode::Rest(_) => 11 }
+    match m { Mode::Stand => 0, Mode::Walk { .. } => 1, Mode::Fall { .. } => 2, Mode::Lie { .. } => 3, Mode::Climb(_) => 4, Mode::Joint(_) => 5, Mode::Eat(_) => 6, Mode::Take(_) => 7, Mode::Posture(_) => 8, Mode::Pounce(_) => 9, Mode::Fly(_) => 10, Mode::Rest(_) => 11, Mode::Collapse(_) => 12 }
 }
 
 /// How long a blend from one mode kind to another takes, ticks.

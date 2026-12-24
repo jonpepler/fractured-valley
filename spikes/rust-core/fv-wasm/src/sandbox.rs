@@ -320,7 +320,12 @@ impl Sandbox {
         }
         self.sim.step();
         #[cfg(feature = "bodies")]
-        if let Some(b) = self.bodies.as_mut() { b.step(&mut self.sim); }
+        if let Some(b) = self.bodies.as_mut() {
+            let _came = b.step(&mut self.sim);
+            // Whoever has come down, dying, lies as flesh next (below).
+            #[cfg(feature = "rot")]
+            self.dying.extend(_came.into_iter().filter(|o| o.1 == fv_body::body::Outcome::Collapsed).map(|o| (o.0, 0)));
+        }
         #[cfg(feature = "rot")]
         if let Some((r, seen)) = self.rot.as_mut() {
             // Dead matter placed since (an edit lands on the tick after it's
@@ -588,6 +593,8 @@ impl Sandbox {
     #[cfg(feature = "plants")]
     pub fn grow_days(&mut self, days: u32) -> bool {
         if days == 0 { return false }
+        #[cfg(all(feature = "bodies", feature = "rot"))]
+        self.land();
         self.sim.sync();
         self.ready_flora();
         if self.valley.is_some() {
@@ -645,36 +652,26 @@ impl Sandbox {
         !matches!(b.act(id, fv_body::Act::WalkTo { goal, speed }, &mut self.sim), Some(fv_body::body::Outcome::Refused))
     }
 
-    /// The person placed last dies (WO24's `Bodies::die`): their body lies
-    /// as flesh where they stood, its coat their clothes, and rot (WO22)
-    /// takes it from there, on the ticks and on the skip-ahead button.
-    /// Rot's local substances (`flesh`, `food`) join the end of the
-    /// world's substance table on the first try; nothing else moves.
-    /// In the valley the body lies only on ground held at 10 cm: where
-    /// that is still at 40 cm, the bricks round them are refined first
-    /// (the engine's `Levels::refine_at_boundary`), at once if the levels
-    /// are between coarse steps, else after a tick or two; the death comes
-    /// then (several can wait at once), and this says true meanwhile. False
-    /// if there's no one, or if the death is refused for good (no room even
-    /// at 10 cm), with the world and the person as they were. Between
-    /// ticks, from a button.
+    /// The person placed last dies: their muscles let go and they come down
+    /// (WO24's `Bodies::collapse`, a second or two of ticks), and then their
+    /// body lies as flesh where it came to rest (`Bodies::die`), its coat
+    /// their clothes, and rot (WO22) takes it from there, on the ticks and
+    /// on the skip-ahead button. Rot's local substances (`flesh`, `food`)
+    /// join the end of the world's substance table on the first death;
+    /// nothing else moves. In the valley the body lies only on ground held
+    /// at 10 cm: where that is still at 40 cm, the bricks round them are
+    /// refined first (the engine's `Levels::refine_at_boundary`), which
+    /// takes a tick or two more. Several can die at once. False if there's
+    /// no one left to. If there is no room for the flesh even at 10 cm they
+    /// lie there undecayed, still drawn. Between ticks, from a button.
     #[cfg(all(feature = "bodies", feature = "rot"))]
     pub fn body_dies(&mut self) -> bool {
-        let Some(id) = self.last_body else { return false };
-        if self.dying.iter().any(|&(d, _)| d == id) { return true }
+        let (Some(id), Some(b)) = (self.last_body, self.bodies.as_mut()) else { return false };
         self.sim.sync();
-        match self.die_now(id) {
-            Ok(()) => true,
-            Err(fv_body::die::Refused::NoRoom) if self.valley.is_some() => match self.refine_for(id) {
-                // Refined now: the death comes now, or not at all.
-                Some(true) => self.die_now(id).is_ok(),
-                // The ground round them is already at 10 cm: no room there.
-                Some(false) => false,
-                // Mid-step: after a tick or two.
-                None => { self.dying.push((id, 0)); true }
-            },
-            Err(_) => false,
-        }
+        let begun = b.collapse(id, &self.sim);
+        // The next one asked is the one placed before.
+        self.last_body = b.list.iter().rev().find(|b| b.id != id && !matches!(b.mode, fv_body::body::Mode::Collapse(_))).map(|b| b.id);
+        begun
     }
 
     /// Asks the engine to refine the coarse bricks round body `id` (its
@@ -700,16 +697,32 @@ impl Sandbox {
         if lv.refine_at_boundary(world, books, &keys) { Some(true) } else { None }
     }
 
-    /// Valley deaths waiting for their ground: after each tick, ask again;
-    /// once refined, the death comes (or is refused for good); given up
-    /// after 64 ticks with no boundary.
+    /// Before a skip ahead: whoever is dying comes down first and lies as
+    /// flesh (a second or two of ticks), so no one hangs in the air for a
+    /// month.
+    #[cfg(all(feature = "bodies", feature = "rot"))]
+    fn land(&mut self) {
+        // (The longest fall, and the longest wait for the valley's ground.)
+        for _ in 0..fv_body::collapse::LONGEST + 70 {
+            let falling = self.bodies.as_ref().is_some_and(|b| b.list.iter().any(|b| matches!(b.mode, fv_body::body::Mode::Collapse(_)) && !fv_body::collapse::down(b)));
+            if !falling && self.dying.is_empty() { return }
+            self.release();
+            self.tick_once();
+        }
+    }
+
+    /// Whoever has come down lies as flesh now. In the valley the ground may
+    /// have to be refined for that first: asked again after each tick until
+    /// a coarse step's boundary; given up after 64 ticks with none, or if
+    /// there is no room even at 10 cm.
     #[cfg(all(feature = "bodies", feature = "rot"))]
     fn finish_dying(&mut self) {
         for (id, waited) in core::mem::take(&mut self.dying) {
+            if self.die_now(id) != Err(fv_body::die::Refused::NoRoom) || self.valley.is_none() { continue }
             match self.refine_for(id) {
-                Some(_) => { let _ = self.die_now(id); }
+                Some(true) => { let _ = self.die_now(id); }
                 None if waited < 64 => self.dying.push((id, waited + 1)),
-                None => {}
+                _ => {}
             }
         }
     }
@@ -721,7 +734,6 @@ impl Sandbox {
         // (The valley has them from the start: see `valley::build_in`.)
         fv_rot::subs::add_to_world(&mut self.sim.world);
         let d = b.die(id, &mut self.sim)?;
-        if self.last_body == Some(id) { self.last_body = b.list.last().map(|b| b.id) }
         let edits = self.edits;
         let valley = self.valley.is_some();
         let (r, seen) = self.rot.get_or_insert_with(|| (fv_rot::Rot::new(), u64::MAX));
@@ -775,6 +787,8 @@ impl Sandbox {
     #[cfg(feature = "rot")]
     pub fn advance_rot(&mut self, seconds: f64) -> bool {
         if !(seconds > 0.0) { return false }
+        #[cfg(feature = "bodies")]
+        self.land();
         self.sim.sync();
         // The plants' calendar gives the rain, so it starts with rot, and
         // the two count their days from the same one.

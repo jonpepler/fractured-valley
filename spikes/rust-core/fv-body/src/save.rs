@@ -6,7 +6,8 @@
 //! back the same state to the bit, so a run restored from a checkpoint
 //! steps exactly as the original would have.
 //!
-//! ## Layout (version 13, the byte 'D': v12 with `gut_ash`, `absorbed` and
+//! ## Layout (version 14, the byte 'E': v13 with the collapse, mode 12, and
+//! its outcome, 18. Version 13, 'D', was v12 with `gut_ash`, `absorbed` and
 //! `absorbed_q` after a body's `gut_heat`, and an eater's `mouth_dry` after
 //! its `mouth`. Version 12, 'C', was v11 with where the body goes in a
 //! climber's search, after its limb (which now runs to 8), and the limb it
@@ -30,7 +31,7 @@
 //! 2 was v1 plus a build's mass and plan, and a body's fore feet and gait)
 //!
 //! ```text
-//! "FVBD"                       magic: "FVB" + version byte b'D' (thirteen)
+//! "FVBE"                       magic: "FVB" + version byte b'E' (fourteen)
 //! u32 n, then n × Body          in list order
 //! u32 m, then m × ([i64;3] cell, i64 µN)   Bodies::loads, as is
 //! u32 k, then k × (u64 id, Outcome)        Bodies::pending, in order
@@ -48,6 +49,7 @@
 //! anywhere in the body's state fails to compile here until it is saved.
 
 use crate::body::*;
+use crate::collapse::{Collapse, JOINTS};
 use crate::climb::{ONE as GRIP_ONE, Climbing, Grip, Hold, At, Phase, Search, Way};
 use crate::eat::{Eating, Taking};
 use crate::fly::{Flying, Stage as FStage};
@@ -57,7 +59,7 @@ use crate::wild::{Posing, Posture, Pouncing, Stage as PStage};
 use crate::Bodies;
 
 /// The format's magic: "FVB" and the version.
-pub const MAGIC: &[u8; 4] = b"FVBD";
+pub const MAGIC: &[u8; 4] = b"FVBE";
 
 /// Every body and the loads, as bytes.
 pub fn encode(b: &Bodies) -> Vec<u8> {
@@ -295,6 +297,12 @@ fn put_mode(w: &mut W, m: &Mode) {
         Mode::Pounce(p) => { w.u8(9); put_pouncing(w, p) }
         Mode::Fly(f) => { w.u8(10); put_flying(w, f) }
         Mode::Rest(r) => { w.u8(11); put_resting(w, r) }
+        Mode::Collapse(Collapse { t, still, at, was, from }) => {
+            w.u8(12);
+            w.u32(*t);
+            w.u32(*still);
+            for v in [at, was, from] { for p in v { w.i64s(p) } }
+        }
     }
 }
 
@@ -433,6 +441,7 @@ fn put_outcome(w: &mut W, o: &Outcome) {
         Outcome::Posed(p) => { w.u8(15); w.u8(posture_tag(*p)) }
         Outcome::Pounced { hit, miss } => { w.u8(16); w.bool(*hit); w.i64(*miss) }
         Outcome::Landed { miss } => { w.u8(17); w.i64(*miss) }
+        Outcome::Collapsed => w.u8(18),
     }
 }
 
@@ -542,7 +551,7 @@ fn get_held(r: &mut R) -> Result<Held, String> {
 }
 
 fn get_mode(r: &mut R) -> Result<Mode, String> {
-    Ok(match r.tag("mode", 11)? {
+    Ok(match r.tag("mode", 12)? {
         0 => Mode::Stand,
         1 => Mode::Walk { goal: r.i64s()?, speed: r.i64()? },
         2 => Mode::Fall { from_z: r.i64()? },
@@ -552,6 +561,13 @@ fn get_mode(r: &mut R) -> Result<Mode, String> {
         6 => Mode::Eat(get_eating(r)?),
         7 => Mode::Take(get_taking(r)?),
         8 => Mode::Posture(Posing { posture: get_posture(r)?, t: r.u32()?, under: [r.opt(|r| r.i64s())?, r.opt(|r| r.i64s())?, r.opt(|r| r.i64s())?] }),
+        12 => {
+            let (t, still) = (r.u32()?, r.u32()?);
+            let mut three = [[[0i64; 3]; JOINTS]; 3];
+            for v in three.iter_mut() { for p in v.iter_mut() { *p = r.i64s()? } }
+            let [at, was, from] = three;
+            Mode::Collapse(Collapse { t, still, at, was, from })
+        }
         11 => Mode::Rest(Resting {
             posture: get_posture(r)?,
             from: r.opt(get_posture)?,
@@ -706,7 +722,7 @@ fn get_taking(r: &mut R) -> Result<Taking, String> {
 }
 
 fn get_outcome(r: &mut R) -> Result<Outcome, String> {
-    Ok(match r.tag("outcome", 17)? {
+    Ok(match r.tag("outcome", 18)? {
         0 => Outcome::Arrived,
         1 => Outcome::Stopped,
         2 => Outcome::Interrupted,
@@ -724,6 +740,7 @@ fn get_outcome(r: &mut R) -> Result<Outcome, String> {
         14 => Outcome::Refused,
         15 => Outcome::Posed(get_posture(r)?),
         16 => Outcome::Pounced { hit: r.bool()?, miss: r.i64()? },
-        _ => Outcome::Landed { miss: r.i64()? },
+        17 => Outcome::Landed { miss: r.i64()? },
+        _ => Outcome::Collapsed,
     })
 }

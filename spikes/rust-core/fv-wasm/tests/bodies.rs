@@ -53,8 +53,11 @@ fn a_person_who_dies_lies_as_flesh_and_rots() {
     for _ in 0..20 { s.step(1); check(&s, "standing") }
     assert!(s.body_dies());
     check(&s, "the death");
-    assert!(s.living_now().figures.is_empty(), "no longer drawn standing");
+    assert_eq!(s.living_now().figures.len(), 1, "drawn coming down");
     assert!(!s.body_dies(), "no one left to die");
+    let mut ticks = 0;
+    while !s.living_now().figures.is_empty() { s.step(1); ticks += 1; check(&s, "coming down"); assert!(ticks < 80) }
+    assert!(ticks > 10, "not at once: {ticks} ticks");
     let subs = &s.sim().world.subs;
     let flesh = subs.iter().position(|x| x.name == "flesh").expect("flesh joined the table") as u8;
     let n = s.sim().world.cells.iter().filter(|c| c.substance == flesh).count();
@@ -108,7 +111,7 @@ fn a_person_dies_in_the_valley_once_the_ground_is_refined() {
     while !s.living_now().figures.is_empty() {
         s.step(1); ticks += 1;
         check(&s, "waiting for the ground");
-        assert!(ticks < 64, "the death came within a few coarse steps");
+        assert!(ticks < 120, "the death came within a few coarse steps of coming down");
     }
     let flesh = s.sim().world.subs.iter().position(|x| x.name == "flesh").unwrap() as u8;
     let n = s.rot().expect("rot started").patches.keys().filter(|at| s.sim().world.get(at[0], at[1], at[2]).substance == flesh).count();
@@ -133,9 +136,9 @@ fn two_deaths_in_the_valley_both_come_in_the_shape_of_a_body() {
     assert!(s.body_dies(), "the second placed dies (or waits)");
     // `body_dies` takes the person placed last; after them, the other.
     let mut ticks = 0;
-    while s.living_now().figures.len() > 1 { s.step(1); ticks += 1; check(&s, "first death"); assert!(ticks < 64) }
+    while s.living_now().figures.len() > 1 { s.step(1); ticks += 1; check(&s, "first death"); assert!(ticks < 120) }
     assert!(s.body_dies(), "then the first placed");
-    while !s.living_now().figures.is_empty() { s.step(1); ticks += 1; check(&s, "second death"); assert!(ticks < 128) }
+    while !s.living_now().figures.is_empty() { s.step(1); ticks += 1; check(&s, "second death"); assert!(ticks < 240) }
     let flesh = s.sim().world.subs.iter().position(|x| x.name == "flesh").unwrap() as u8;
     let cells: Vec<[usize; 3]> = s.rot().unwrap().patches.keys().copied().filter(|at| s.sim().world.get(at[0], at[1], at[2]).substance == flesh).collect();
     for half in [cells.iter().filter(|c| (c[0] as i32) < nx / 2).collect::<Vec<_>>(), cells.iter().filter(|c| (c[0] as i32) >= nx / 2).collect()] {
