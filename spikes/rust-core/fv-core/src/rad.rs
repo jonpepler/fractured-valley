@@ -519,8 +519,14 @@ pub(crate) fn emitters(c: &Cell, subs: &[Substance], faces: i64, ambient: Temper
         out.push(Emitter { area_q16: ONE as i128, t, albedo, from_gas: false, most: solid_most / 2, soot: false, water: 1 });
         out.push(Emitter { area_q16: ONE as i128, t, albedo, from_gas: false, most: solid_most / 2, soot: false, water: -1 });
     } else if c.has_solid() {
-        // 4κV = σ·share·L³ = σ·share·L faces (L in m: 0.1 at 10 cm).
-        out.push(Emitter { area_q16: div_i128(div_i128(s.surface_per_volume as i128 * share, one) * ONE as i128 * CELL_MM as i128, 1_000).min(cap), t: c.surface_temperature(subs), albedo: solid_albedo, from_gas: false, most: solid_most, soot: false, water: 0 });
+        // 4κV = σ·share·L³ = σ·share·L faces (L in m: 0.1 at 10 cm). Not
+        // capped at a black cube's six: emission starts throughout the cell
+        // and the walk takes back what doesn't get out, so what leaves is
+        // never more than its faces' worth; the full 4κV is what balances
+        // the κ it absorbs with (`band_kappa`, uncapped). Capped, a cell
+        // thicker than six faces (moss at 60, dense grass) took in more than
+        // it gave and warmed itself (WO25, 24 Dec).
+        out.push(Emitter { area_q16: div_i128(div_i128(s.surface_per_volume as i128 * share, one) * ONE as i128 * CELL_MM as i128, 1_000), t: c.surface_temperature(subs), albedo: solid_albedo, from_gas: false, most: solid_most, soot: false, water: 0 });
     }
     let tg = c.gas_temperature();
     // Soot: 4κV = 4 × (1 per m per mg/L) × mg/V × V = 0.004 m² per mg,

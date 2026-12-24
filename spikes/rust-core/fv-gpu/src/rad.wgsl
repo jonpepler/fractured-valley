@@ -540,7 +540,7 @@ fn emit_cell(i: u32, p: vec3<i32>, x: C, s: S, opq: bool) {
                 from_solid = add(from_solid, emitter(p, i_(ONEQ), t, walb, halfm, false, 2u, water_depth_q16(x), &st, &glow));
                 from_solid = add(from_solid, emitter(p, i_(ONEQ), t, walb, halfm, false, 3u, 0, &st, &glow));
             } else if (has_solid(x)) {
-                let area = mn(divi(mul(div(mul(s.spv, solid_share(x, s)), ONE_F), i_(ONEQ * C_CELL_MM)), 1000), cap);
+                let area = divi(mul(div(mul(s.spv, solid_share(x, s)), ONE_F), i_(ONEQ * C_CELL_MM)), 1000); // not capped: rad.rs `emitters`
                 from_solid = add(from_solid, emitter(p, area, surface_temperature(x, s), s.alb, solid_most, false, 0u, 0, &st, &glow));
             }
             let tg = gas_temp(x);
