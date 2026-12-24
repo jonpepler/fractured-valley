@@ -134,12 +134,11 @@ fn the_plank_breaks_between_six_and_eight_kilonewtons() {
     assert!(breaks_under(8) && breaks_under(12), "and breaks under twelve");
 }
 
-/// Known gap (23 Dec 2026, owner the engine worker): from 16 kN up it doesn't
-/// break at all. fv-core's structure check (`structure::solve_piece`) takes a
-/// piece that sags over 1 cm for a loose mechanism and breaks nothing in it;
-/// 14 kN sags just less than that, 16 kN more.
+/// And under far more, it breaks too. (From 16 kN up it once didn't break at
+/// all: the structure check took any piece sagging over 1 cm for a loose
+/// mechanism and broke nothing in it, held up as the plank is. WO31 bug 26,
+/// found by WO24.)
 #[test]
-#[should_panic(expected = "holds under a load that is more than enough")]
 fn a_load_more_than_enough_breaks_the_plank_too() {
     for kn in [16, 40] { assert!(breaks_under(kn), "holds under a load that is more than enough: {kn} kN") }
 }

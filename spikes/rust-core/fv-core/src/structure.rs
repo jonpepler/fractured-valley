@@ -399,6 +399,9 @@ fn solve_piece(w: &World, cells: &[[usize; 3]], grounded: &[bool], report: &mut 
     // A contact (resting, unbonded) only pushes: it carries compression along
     // the vertical and nothing else.
     let mut links: Vec<Vec<(Option<usize>, usize, Bond, bool)>> = vec![Vec::new(); cells.len()];
+    // Per link: a fixed contact from above (ground resting on the cell, not
+    // under it): it presses only when the cell is pushed up into it.
+    let mut from_above: Vec<Vec<bool>> = vec![Vec::new(); cells.len()];
     let mut faces: Vec<(usize, Option<usize>, usize, [usize; 3], Bond)> = Vec::new();
     // Resting contacts: (upper cell, lower cell if it's in the piece, lower cell's place, properties).
     let mut contacts: Vec<(usize, Option<usize>, [usize; 3], Bond)> = Vec::new();
@@ -411,6 +414,7 @@ fn solve_piece(w: &World, cells: &[[usize; 3]], grounded: &[bool], report: &mut 
             if other.is_none() && !fixed { continue }
             let b = bond(w.get(p[0], p[1], p[2]), w.get(q[0], q[1], q[2]), &w.subs);
             links[i].push((other, axis, b, false));
+            from_above[i].push(false);
             // Record each face once: from its lower cell.
             let lower = if dir > 0 { *p } else { q };
             if dir > 0 || other.is_none() { faces.push((i, other, axis, lower, b)) }
@@ -423,6 +427,7 @@ fn solve_piece(w: &World, cells: &[[usize; 3]], grounded: &[bool], report: &mut 
             b.compression = f64::INFINITY;
             b.stiffness = b.stiffness.max(GRANULAR_MPA * 1e6 * AREA / LENGTH);
             links[i].push((None, 2, b, true));
+            from_above[i].push(false);
         }
         // Resting on what's below, and being rested on from above.
         for dz in [-1i64, 1] {
@@ -444,6 +449,7 @@ fn solve_piece(w: &World, cells: &[[usize; 3]], grounded: &[bool], report: &mut 
             b.stiffness = b.stiffness.max(GRANULAR_MPA * 1e6 * AREA / LENGTH);
             if dz < 0 { contacts.push((i, other, q, b)) }
             links[i].push((other, 2, b, true));
+            from_above[i].push(dz > 0 && other.is_none());
         }
     }
     // Matter that's burnt away holds nothing: its bonds are gone and it
@@ -473,6 +479,10 @@ fn solve_piece(w: &World, cells: &[[usize; 3]], grounded: &[bool], report: &mut 
     let n = cells.len();
     let mut active: Vec<Vec<bool>> = links.iter().map(|l| vec![true; l.len()]).collect();
     let mut uz = vec![0.0f64; n];
+    // Whether the last solve converged, and the links it was solved with
+    // (contacts let go after it may still be flipping when the passes run out).
+    let mut converged = false;
+    let mut solved_with = active.clone();
     for _ in 0..4 {
         let k_of = |i: usize, li: usize| -> f64 {
             let (_, axis, b, _) = links[i][li];
@@ -528,8 +538,9 @@ fn solve_piece(w: &World, cells: &[[usize; 3]], grounded: &[bool], report: &mut 
         let mut rz: f64 = (0..n).map(|i| r[i] * z[i]).sum();
         let bb: f64 = bvec.iter().map(|v| v * v).sum::<f64>().max(1e-30);
         let mut ap = vec![0.0; n];
+        let mut solved = false;
         for _ in 0..(4 * n + 200) {
-            if rr <= bb * 1e-20 { break }
+            if rr <= bb * 1e-20 { solved = true; break }
             apply(&p, &mut ap);
             let pap: f64 = (0..n).map(|i| p[i] * ap[i]).sum();
             if pap <= 0.0 { break }
@@ -542,13 +553,16 @@ fn solve_piece(w: &World, cells: &[[usize; 3]], grounded: &[bool], report: &mut 
             rz = rz2;
             for i in 0..n { p[i] = z[i] + beta * p[i] }
         }
+        if !solved && rr <= bb * 1e-20 { solved = true }
+        converged = solved;
+        solved_with.clone_from(&active);
         uz = x;
         // Let go of contacts that are pulling (the cell above lifted off).
         let mut changed = false;
         for i in 0..n {
             for (li, &(other, _, _, contact)) in links[i].iter().enumerate() {
                 if !contact { continue }
-                let above = other.map_or(true, |j| cells[j][2] < cells[i][2]);
+                let above = other.map_or(!from_above[i][li], |j| cells[j][2] < cells[i][2]);
                 let uo = other.map_or(0.0, |j| uz[j]);
                 let gap = if above { uz[i] - uo } else { uo - uz[i] };
                 let pressed = gap <= 0.0;
@@ -560,9 +574,28 @@ fn solve_piece(w: &World, cells: &[[usize; 3]], grounded: &[bool], report: &mut 
     let u: Vec<[f64; 3]> = uz.iter().map(|z| [0.0, 0.0, *z]).collect();
     // A piece with nothing holding part of it up is a mechanism, not a
     // structure: its "displacement" runs away. Don't break bonds on the
-    // strength of that; whether it falls is decided by what holds it.
+    // strength of that; whether it falls is decided by what holds it. A
+    // piece whose every cell is held, through the links still pressing or
+    // bonded, to a support is a structure however far it sags: a beam
+    // loaded past its strength sags far, and its bonds are what give (a
+    // rotten table under 256 kN stood: WO31 bug 26).
+    // (Links are listed at both ends; a broken one, under 1 N, holds nothing.)
+    let holds = |i: usize, li: usize| solved_with[i][li] && links[i][li].2.tension >= 1.0 && links[i][li].2.compression >= 1.0;
+    let held_everywhere = {
+        let mut held = vec![false; n];
+        let mut queue: Vec<usize> = (0..n).filter(|&i| (0..links[i].len()).any(|li| links[i][li].0.is_none() && holds(i, li))).collect();
+        for &i in &queue { held[i] = true }
+        while let Some(i) = queue.pop() {
+            for li in 0..links[i].len() {
+                let Some(j) = links[i][li].0 else { continue };
+                if !held[j] && holds(i, li) { held[j] = true; queue.push(j) }
+            }
+        }
+        held.iter().all(|&h| h)
+    };
     let sagging = uz.iter().fold(0.0f64, |m, z| m.max(z.abs()));
-    if !(sagging < 0.01) { return }
+    if !(sagging < 0.01) && !(held_everywhere && converged) { return }
+    if !sagging.is_finite() { return }
     if std::env::var("FV_DEBUG_STRUCT").is_ok() {
         // Force balance check: the axial force across each horizontal layer of
         // bonds should equal the weight above it.

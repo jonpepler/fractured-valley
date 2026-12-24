@@ -25,7 +25,6 @@ a_falling_wisp_brings_no_air_down_with_it	air_drift	open air very dense at 	engi
 builds_still_lose_air_after_the_wind_changes	gas_thin	air at 0.0|in a valley	engine (bug 19: air drains from fine cells in a wind)	repros/2026-12-23-valley-air-vanishes	19	2026-12-23
 covered_grass_loses_its_air	water_unfrozen	below freezing|(grass), in thin air|lit: false|front: 0 }	engine (bug 25: covered grass in a valley loses its air)	repros/2026-12-23-covered-grass-loses-air	25	2026-12-23
 small_tufts_have_no_surface	meta_place	 1000: |: grass at tick	engine (bug 20: surface area rounded down to 0)	repros/2026-12-23-small-cells-have-no-surface	20	2026-12-23
-heavier_load_leaves_a_rotten_table_standing	meta_load	substance: 5|its bonds weren't checked|!sound: 1000	engine (bug 26: a piece that sags over 1 cm isn't checked)	repros/2026-12-23-heavier-load-holds	26	2026-12-23
 landed_stone_keeps_air_inside	gas_density	of gas in 10 ml|(stone), mostly air	engine (bug 12: air left in landed blocks)	repros/2026-12-22-landed-block-air	12	2026-12-22
 stone_past_the_critical_point_flashes_its_pore_water	gas_density	(stone), steam past saturation	engine (bug 10: no limit on steam above 374 °C)	repros/2026-12-22-edge-hot-box-gas-near-0K-after-grow	10	2026-12-22
 a_warm_burrow_keeps_its_air	gas_thin	air at 0.0|in a box, under cover	engine (bug 30: a sealed room loses its air through its walls)	repros/2026-12-24-warm-room-loses-air	30	2026-12-24
