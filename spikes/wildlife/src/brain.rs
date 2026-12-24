@@ -842,7 +842,10 @@ impl MindBrain {
         self.felt_h = hours;
         // (Exhausted, it does not feel hunger, short of the last day before starving: the mind eats what is
         // in reach before it sleeps, and a deer on poor grazing always has some in reach.)
-        if spent && hours >= ml::LETHAL_HOURS as i64 { hunger = 0; }
+        // (A last day that eating stretches out ends at `SLEEP_DEBT_MAX`: hares with no fat left grazed for two
+        // days and more without a stop, life soak seed 99014.)
+        let worn = up >= SLEEP_DEBT_MAX || matches!(a.intent, Intent::Sleep) && up >= SLEEP_DEBT_MAX - DAY / 6;
+        if spent && (worn || hours >= ml::LETHAL_HOURS as i64) { hunger = 0; }
         else if hours < HARM_H { hunger = (1000 + (HARM_H - hours.max(0)) * 1000 / HARM_H) as i32; }
         let body = Body { x: pcx, y: pcy, hunger, pain: a.wounds as i32 * 333, asleep: false, drowsy, hunger2: 0, rh: [0; 3] };
         let mut seen = std::mem::take(&mut self.seen_buf);
@@ -1193,6 +1196,8 @@ pub const FLIGHT_CM: [i32; 4] = [6_000, 3_500, 0, 500];
 /// (soak bug 21), and foxes hunted 24 hours a day.
 pub const SLEEP_DEBT_FULL: u32 = DAY * 20 / 24;
 pub const SLEEP_DEBT_WAKE: u32 = DAY * 16 / 24;
+/// Up for 30 h, an animal sleeps even in its last day before starving, about 2 h at a time (till the debt is 4 h less) [U].
+pub const SLEEP_DEBT_MAX: u32 = DAY * 30 / 24;
 /// The stress (0-1000) that marks an animal frightened lately: it naps where it is, not on a walk to
 /// cover [U: low; stress is near 0 in an animal nothing has frightened for some hours].
 const SHAKEN: i32 = 100;

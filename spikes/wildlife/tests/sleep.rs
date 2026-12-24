@@ -64,6 +64,33 @@ fn uneasy_hares_still_sleep() {
     assert!(h.len() == 6 && h.iter().all(|&h| h >= 3), "{h:?}");
 }
 
+/// Kept with no fat and on the edge of starving, hares still sleep some of every day (life soak seed 99014: they grazed
+/// for two days and more without a stop).
+#[test]
+fn starving_hares_still_sleep() {
+    let mut s = Sim::new(5, 40, 40);
+    for j in 0..6 { s.place(HARE_I, j % 2 == 0, 400, 6_000 + j as i32 * 3_000, 16_000); }
+    s.close_books();
+    let mut b = MindBrain::new();
+    b.adopt(&s);
+    let lean = s.animals[0].species().lean_mg * 78 / 100;
+    let (mut slept, mut starving, mut ticks): (BTreeMap<u32, u32>, u64, u64) = Default::default();
+    for t in 0..6 * DAY {
+        // (Held there by hand, outside the books, which this test does not check.)
+        for a in &mut s.animals { a.fat = 0; a.lean = lean; }
+        s.step(&mut b);
+        if t < 2 * DAY { continue; }
+        for x in &s.animals {
+            *slept.entry(x.id).or_default() += matches!(x.intent, Intent::Sleep) as u32;
+            starving += (fv_wildlife::brain::felt_hours(x) < 24) as u64; ticks += 1;
+        }
+    }
+    let h: Vec<u32> = slept.values().map(|t| t * 24 / DAY / 4).collect();
+    println!("hours asleep a day, on the edge of starving {} % of the time: {h:?}", starving * 100 / ticks);
+    assert!(starving * 10 > ticks * 9, "not starving enough to test it");
+    assert!(h.len() == 6 && h.iter().all(|&h| h >= 2), "{h:?}");
+}
+
 fn all_sleep(seed: u64, size: i32, who: &[(u8, u32)], patch: bool) { all_sleep_in(seed, size, who, patch, |_| ()) }
 
 fn all_sleep_in(seed: u64, size: i32, who: &[(u8, u32)], patch: bool, change: impl Fn(&mut Sim)) {
