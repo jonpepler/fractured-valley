@@ -207,6 +207,9 @@ pub fn hint(a: &Animal) -> Hint {
         Intent::Rest => Hint::Rest,
         Intent::Alert => Hint::Alert,
         Intent::Forage { food: Food::Carcass(_), .. } => if a.moved > 0 && !bird { Hint::Walk } else { Hint::Eat },
+        // Hunting rabbits: creeping low while it moves, still and watching when it stops. (Rabbits are
+        // counted, not drawn, so there is none to be seen in front of it.)
+        Intent::Forage { food: Food::Rabbits, .. } => if a.moved > 50 { Hint::Stalk } else { Hint::Stand },
         // Grazing is head-down in place; a forager moving more than half a metre this tick is
         // walking between bites.
         Intent::Forage { .. } => if bird && a.moved > 0 { Hint::Hop } else if a.moved > 50 { Hint::Walk } else { Hint::Graze },
@@ -439,6 +442,11 @@ mod tests {
         assert_eq!(hint(&s.animals[fi]), Hint::Eat);
         let f = animal_figure(&s, &s.animals[fi]);
         assert!(f.shape.bushy_tail && f.marks.iter().any(|m| m.0 == Mark::TailTip));
+        // Hunting rabbits: a creep, and no grazing when it stops.
+        s.animals[fi].intent = Intent::Forage { x: 3_000, y: 3_000, food: Food::Rabbits };
+        assert_eq!(hint(&s.animals[fi]), Hint::Stand);
+        s.animals[fi].moved = 400;
+        assert_eq!(hint(&s.animals[fi]), Hint::Stalk);
     }
 
     /// The withers (the spine's joint plus the back's radius) over the ground, cm, of an adult
