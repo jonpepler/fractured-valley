@@ -60,9 +60,11 @@ fn the_current_look_draws_figures_as_before() {
     // cfb45ca), on Mesa's software rasteriser; other GPUs round differently.
     // The box's cut sides drawn as a section, not dark purple, moved it
     // from f0558d645112ef2b; the grass lit by the light arriving at it, not
-    // the share its blades caught, from 5c8d30b4045c157b.
+    // the share its blades caught, from 5c8d30b4045c157b; side sunbeams
+    // starting at a fresh point of their face each tick, from
+    // c2b39d5cdb113523.
     if gpu.contains("llvmpipe") {
-        assert_eq!(format!("{:016x}", fnv(&default)), "c2b39d5cdb113523");
+        assert_eq!(format!("{:016x}", fnv(&default)), "bb5b8b0d1c73ecc3");
     } else {
         eprintln!("skipping the pixel hash on {gpu}");
     }

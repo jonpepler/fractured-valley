@@ -44,8 +44,11 @@ fn fnv(b: &[u8]) -> u64 { b.iter().fold(0xcbf2_9ce4_8422_2325u64, |h, &x| (h ^ x
 
 /// Pinned from the tree before the extension slot existed (`small()`'s
 /// hash and its checkpoint's bytes): an empty slot moves neither.
-const SMALL_HASH: u64 = 0x7836_e766_75e1_08c0;
-const SMALL_EXPORT: u64 = 0x635a_4e40_a793_e7cc;
+/// (Re-pinned for the signed pressure excess, bug 30, which changes the warm
+/// pocket's air, and side sunbeams starting at a fresh point of their face
+/// each tick: was 0x7836_e766_75e1_08c0 and 0x635a_4e40_a793_e7cc.)
+const SMALL_HASH: u64 = 0x4551_ac34_6d15_cc65;
+const SMALL_EXPORT: u64 = 0xe4d3_402c_dc64_2ee6;
 
 #[test]
 fn an_empty_slot_leaves_the_hash_and_the_checkpoint_as_they_were() {
