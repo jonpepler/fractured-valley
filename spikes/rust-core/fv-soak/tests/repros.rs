@@ -602,8 +602,9 @@ fn heavier_load_leaves_a_rotten_table_standing() {
 /// lands, the water's heat goes all to the tuft's core and none to its
 /// surface, which for grass is nearly all of it: core about 7,000 °C, surface
 /// near no heat at all. Together they hold the right heat.
-#[test]
-fn grass_landing_in_water_keeps_its_heat_spread() {
+/// Leaves do the same (host p6 seed 6100106), and there the heat then leaves as
+/// gas at 3,800 °C.
+fn landing_in_water_keeps_its_heat_spread(sub: u8) {
     use fv_core::{cell::Cell, rad::Sky, sim::Sim, substance::*, units::*, world::World};
     let t = celsius(15);
     let mut w = World::new(8, 8, 12, 1, t);
@@ -615,7 +616,7 @@ fn grass_landing_in_water_keeps_its_heat_spread() {
     pool.water = Mass(1_000_000_000);
     pool.set_temperature(t, &subs);
     for (x, y) in [(3, 3), (4, 3), (3, 4), (4, 4)] { w.set(x, y, 2, pool) }
-    let mut tuft = Cell::solid_of(GRASS, 1_000, 100, t, &subs);
+    let mut tuft = Cell::solid_of(sub, 1_000, 100, t, &subs);
     w.set(3, 4, 6, tuft);
     tuft.bonds = fv_core::cell::BOND_Y;
     w.set(3, 3, 6, tuft);
@@ -625,13 +626,19 @@ fn grass_landing_in_water_keeps_its_heat_spread() {
         sim.step();
         assert_eq!((sim.energy_gap(), sim.mass_gap()), (0, 0), "books at tick {tick}");
         let c = sim.world.get(3, 3, 2);
-        if c.substance != GRASS { continue }
+        if c.substance != sub { continue }
         landed = true;
         let (core, skin) = (c.solid_temperature(&sim.world.subs), c.surface_temperature(&sim.world.subs));
         assert!((core.0 - t.0).abs() < 20_000 && (skin.0 - t.0).abs() < 20_000, "tick {tick}: core {} K, surface {} K, water {} g", core.0 / 1_000, skin.0 / 1_000, c.water.0 / 1_000_000);
     }
     assert!(landed, "the tuft fell into the pool");
 }
+
+#[test]
+fn grass_landing_in_water_keeps_its_heat_spread() { landing_in_water_keeps_its_heat_spread(fv_core::substance::GRASS) }
+
+#[test]
+fn leaves_landing_in_water_keep_their_heat_spread() { landing_in_water_keeps_its_heat_spread(fv_core::substance::LEAVES) }
 
 /// Bug 28 (host p2 seed 5001664): a wisp of grass falling through still air
 /// lands with about a litre of air it carried down, and pushes it into the
