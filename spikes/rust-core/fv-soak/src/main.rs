@@ -185,7 +185,10 @@ fn soak(args: &[String], opts: Opts) {
     while t0.elapsed().as_secs_f64() < minutes * 60.0 {
         let sc = generate(seed, prof);
         let t = Instant::now();
-        let r = if threads { run_both(&sc, &opts) } else { run(&sc, &opts) };
+        // Frost is known and common: the other checks still run, and it's
+        // reported only when nothing else fails.
+        let mut frost = None;
+        let r = if threads { run_both_past_frost(&sc, &opts) } else { run_past_frost(&sc, &opts) }.map(|(o, f)| { frost = f; o });
         // The placement metamorphic check (tick 0 vs later) on this seed too.
         let r = r.and_then(|o| match meta::check_placement(&meta::gen_placement(seed)) {
             Ok(()) => Ok(o),
@@ -197,6 +200,7 @@ fn soak(args: &[String], opts: Opts) {
         let r = r.and_then(|o| if seed % 8 != 0 { Ok(o) } else { meta::check_mirror_strip(seed).map(|_| o).map_err(|e| Failure { action: usize::MAX, tick: 0, kind: "meta_strip".into(), detail: e }) });
         // One random structure: more load must never make it safer.
         let r = r.and_then(|o| loads::check(&loads::Frame::random(seed)).map(|_| o).map_err(|e| Failure { action: usize::MAX, tick: 0, kind: "meta_load".into(), detail: format!("loads {seed} {}: {e}", seed + 1) }));
+        let r = r.and_then(|o| frost.take().map_or(Ok(o), Err));
         let secs = t.elapsed().as_secs_f64();
         match r {
             Ok(o) => { writeln!(log, "{commit}\t{seed}\tok\t{}\t{}\t{secs:.2}", sc.actions.len(), o.ticks).unwrap(); }

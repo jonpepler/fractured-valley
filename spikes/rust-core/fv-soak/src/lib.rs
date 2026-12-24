@@ -60,6 +60,8 @@ pub mod bounds {
     /// Open air this close to its background's temperature (mK) must hold
     /// its background's mass to within 10 % (`air_drift`).
     pub const DRIFT_NEAR_MK: i64 = 5_000;
+    /// Half of normal air (1.2 g/l): below it a cell has lost air, not just cooled.
+    pub const THIN_UG_PER_ML: i64 = 600;
     /// Open air: at least 0.05 kg/m³ (50 mg a litre). The lightest gas a
     /// fire can make here, steam at 3 000 K and 1 atm, is 0.073; air that
     /// hot is 0.12. The valley is open to the sky, so anything thinner is
@@ -402,6 +404,15 @@ pub fn bad_float_text(s: &str) -> Option<usize> {
 
 /// Every invariant on the sandbox as it is now. None when all hold.
 pub fn check(s: &Sandbox, opts: &Opts) -> Option<(String, String)> {
+    let mut frost = None;
+    check_past_frost(s, opts, &mut frost).or(frost)
+}
+
+/// [`check`], but still water that has only cooled below freezing (unlit, in
+/// normal air: bug 11, the engine has no ice) is put in `frost`, the first
+/// one kept, and everything else is still checked. Winter reaches it so often
+/// that stopping there would leave the rest of the run unseen.
+pub fn check_past_frost(s: &Sandbox, opts: &Opts, frost: &mut Option<(String, String)>) -> Option<(String, String)> {
     let sim = s.sim();
     let eg = sim.energy_gap();
     if eg != 0 { return Some(("energy_gap".into(), format!("energy_gap {eg} µJ"))) }
@@ -443,7 +454,15 @@ pub fn check(s: &Sandbox, opts: &Opts) -> Option<(String, String)> {
                 // The water shares the solid's (or a puddle's own) store.
                 let t = c.solid_temperature(subs).0;
                 if t > bounds::WATER_MAX_MK { return Some(("water_range".into(), format!("liquid water at {:.1} °C (above the critical point) at {at:?}, substance {} ({}), {c:?}", (t - 273_150) as f64 / 1e3, c.substance, subs[c.substance as usize].name))) }
-                if t < bounds::WATER_MIN_MK { return Some(("water_unfrozen".into(), format!("liquid water at {:.1} °C (below freezing; the engine has no ice) at {at:?}, substance {} ({}), {c:?}", (t - 273_150) as f64 / 1e3, c.substance, subs[c.substance as usize].name))) }
+                if t < bounds::WATER_MIN_MK {
+                    // Its air too, so a cell that has lost its air can't hide
+                    // among those that are only cold, nor they behind it.
+                    let ml = c.gas_volume_ml(subs);
+                    let thin = ml > 0 && gas < bounds::THIN_UG_PER_ML * ml;
+                    let f = ("water_unfrozen".into(), format!("liquid water at {:.1} °C (below freezing; the engine has no ice) at {at:?}, substance {} ({}), in {} air, {c:?}", (t - 273_150) as f64 / 1e3, c.substance, subs[c.substance as usize].name, if thin { "thin" } else { "normal" }));
+                    if thin || c.lit || c.front != 0 { return Some(f) }
+                    frost.get_or_insert(f);
+                }
             }
             // (Real cells only: under a valley's coarse levels the fine cells are
             // copies nothing keeps up to date.)
@@ -598,13 +617,28 @@ impl Steam {
 
 /// Play `sc` with every check on. A panic is caught and reported as one.
 pub fn run(sc: &Scenario, opts: &Opts) -> Result<Outcome, Failure> {
+    let (o, frost) = run_past_frost(sc, opts)?;
+    frost.map_or(Ok(o), Err)
+}
+
+/// [`run`], carrying on past frost ([`check_past_frost`]) and handing back the
+/// first of it with the outcome.
+pub fn run_past_frost(sc: &Scenario, opts: &Opts) -> Result<(Outcome, Option<Failure>), Failure> {
     fv_core::world::THREADS.store(opts.threads, core::sync::atomic::Ordering::Relaxed);
     let tick = std::cell::Cell::new(0u64);
     let action = std::cell::Cell::new(usize::MAX);
-    let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| -> Result<Outcome, Failure> {
+    let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| -> Result<(Outcome, Option<Failure>), Failure> {
         let fail = |action: usize, tick: u64, (kind, detail): (String, String)| Failure { action, tick, kind, detail };
         let mut s = start(sc.scene).map_err(|d| fail(usize::MAX, 0, ("scene".into(), d)))?;
-        if let Some(f) = check(&s, opts) { return Err(fail(usize::MAX, 0, f)) }
+        // The first frost, and where it was.
+        let mut frost: Option<Failure> = None;
+        let mut look = |s: &Sandbox, i: usize| {
+            let mut cold = None;
+            let f = check_past_frost(s, opts, &mut cold);
+            if let (None, Some(c)) = (&frost, cold) { frost = Some(fail(i, s.sim().world.tick, c)) }
+            f
+        };
+        if let Some(f) = look(&s, usize::MAX) { return Err(fail(usize::MAX, 0, f)) }
         let mut hashes = Vec::with_capacity(sc.actions.len());
         let mut ticks = 0;
         let mut steam = Steam::default();
@@ -623,16 +657,16 @@ pub fn run(sc: &Scenario, opts: &Opts) -> Result<Outcome, Failure> {
                     ticks += 1;
                     tick.set(s.sim().world.tick);
                     if opts.every_tick || k + 1 == n {
-                        if let Some(f) = check(&s, opts).or_else(|| steam.check(&s, false)) { return Err(fail(i, s.sim().world.tick, f)) }
+                        if let Some(f) = look(&s, i).or_else(|| steam.check(&s, false)) { return Err(fail(i, s.sim().world.tick, f)) }
                     }
                 }
             } else {
                 apply(&mut s, a);
-                if let Some(f) = check(&s, opts).or_else(|| steam.check(&s, true)) { return Err(fail(i, s.sim().world.tick, f)) }
+                if let Some(f) = look(&s, i).or_else(|| steam.check(&s, true)) { return Err(fail(i, s.sim().world.tick, f)) }
             }
             hashes.push(s.sim().hash());
         }
-        Ok(Outcome { hashes, ticks })
+        Ok((Outcome { hashes, ticks }, frost))
     }));
     match r {
         Ok(r) => r,
@@ -646,13 +680,19 @@ pub fn run(sc: &Scenario, opts: &Opts) -> Result<Outcome, Failure> {
 /// [`run`] on one thread and on all, and the hashes compared after every
 /// action. Natively only (the browser build compares against these).
 pub fn run_both(sc: &Scenario, opts: &Opts) -> Result<Outcome, Failure> {
-    let one = run(sc, &Opts { threads: 1, ..*opts })?;
-    if !cfg!(feature = "parallel") { return Ok(one) }
-    let all = run(sc, &Opts { threads: 0, ..*opts })?;
+    let (o, frost) = run_both_past_frost(sc, opts)?;
+    frost.map_or(Ok(o), Err)
+}
+
+/// [`run_both`], carrying on past frost as [`run_past_frost`] does.
+pub fn run_both_past_frost(sc: &Scenario, opts: &Opts) -> Result<(Outcome, Option<Failure>), Failure> {
+    let (one, frost) = run_past_frost(sc, &Opts { threads: 1, ..*opts })?;
+    if !cfg!(feature = "parallel") { return Ok((one, frost)) }
+    let (all, _) = run_past_frost(sc, &Opts { threads: 0, ..*opts })?;
     if let Some(i) = one.hashes.iter().zip(&all.hashes).position(|(a, b)| a != b) {
         return Err(Failure { action: i, tick: 0, kind: "thread_hash".into(), detail: format!("1 thread {:016x}, all {:016x}", one.hashes[i], all.hashes[i]) });
     }
-    Ok(all)
+    Ok((all, frost))
 }
 
 // ---------------------------------------------------------------- shrinker

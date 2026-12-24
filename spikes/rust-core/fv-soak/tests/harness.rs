@@ -193,3 +193,38 @@ fn steam_in_dry_pores_only_vents() {
     assert_eq!(next(&mut s, 250_001, 0), Some("steam_rises".into()));
     assert_eq!(seen.check(&s, true), None, "nothing is compared after an edit");
 }
+
+/// Frost doesn't stop a run, isn't lost, and hides nothing: a fault in another
+/// cell, a cell that has lost its air, or a burning one is reported first.
+#[test]
+fn frost_is_reported_last_and_hides_nothing() {
+    use fv_core::{cell::Cell, substance::*, units::*};
+    let look = |air: i64, lit: bool, steam: i64| {
+        let mut s = start(Scene::Ground { nx: 8, ny: 8, nz: 8, seed: 1 }).unwrap();
+        let subs = s.sim().world.subs.clone();
+        let mut c = Cell::solid_of(GRASS, 1_000, 300, celsius(-3), &subs);
+        for g in &mut c.gas { g.0 = g.0 * air / 100 }
+        c.set_temperature(celsius(-3), &subs);
+        c.lit = lit;
+        s.sim_mut().world.set(2, 2, 1, c);
+        // Later in the walk than the frost.
+        let mut c = Cell::solid_of(STONE, 1_000, 0, celsius(15), &subs);
+        c.gas[Gas::Vapour as usize].0 += steam;
+        c.set_temperature(celsius(15), &subs);
+        s.sim_mut().world.set(5, 5, 1, c);
+        s.sim_mut().books = fv_core::ledger::Books::open(&s.sim().world);
+        let mut frost = None;
+        let found = check_past_frost(&s, &Opts::default(), &mut frost).map(|f| f.0);
+        (found, frost.is_some(), check(&s, &Opts::default()).map(|f| f.0))
+    };
+    let (ice, dense) = (Some("water_unfrozen".to_string()), Some("gas_density".to_string()));
+    assert_eq!(look(100, false, 0), (None, true, ice.clone()), "only cold");
+    assert_eq!(look(20, false, 0), (ice.clone(), false, ice.clone()), "it has lost its air");
+    assert_eq!(look(100, true, 0), (ice.clone(), false, ice.clone()), "it's burning");
+    assert_eq!(look(100, false, 900_000), (dense.clone(), true, dense), "another fault behind it");
+    // And a whole run carries on to its end, then reports it.
+    let sc = Scenario::parse("fv-soak 1\nscene ground 8 8 8 1\nput lo3 lo3 1 1x1x1 solid:3 -20\nstep 1\nstep 5\n").unwrap();
+    let (o, frost) = run_past_frost(&sc, &Opts::default()).unwrap();
+    assert_eq!((o.ticks, frost.map(|f| f.kind)), (6, ice.clone()));
+    assert_eq!(run(&sc, &Opts::default()).err().map(|f| f.kind), ice);
+}

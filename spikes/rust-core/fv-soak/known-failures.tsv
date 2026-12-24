@@ -7,7 +7,8 @@
 # Every line has an owner, its bug's number and the date it was filed (lead,
 # 23 Dec): this list is not where bugs live. ci/soak/repros.sh prints the ages.
 # test	kind	detail contains	owner	repro (store research/soak-2026-12-22/)	bug (bugs.md)	filed
-water_below_freezing_stays_liquid	water_unfrozen	below freezing|!(grass)|front: 0 }	engine (ruled 22:28: add freezing)	repros/2026-12-22-no-ice	11	2026-12-22
+water_below_freezing_stays_liquid	water_unfrozen	below freezing|in normal air|lit: false|front: 0 }	engine (ruled 22:28: add freezing)	repros/2026-12-22-no-ice	11	2026-12-22
+winter_grass_holds_water_below_freezing	native-only	(matches no soak failure)	engine (ruled 22:28: add freezing)	repros/2026-12-22-no-ice	11	2026-12-24
 small_tufts_have_no_surface	native-only	(matches no soak failure)	engine (bug 20: surface area rounded down to 0)	repros/2026-12-23-small-cells-have-no-surface	20	2026-12-23
 burning_stem_freezes_itself	temp_range	surface -|(kindling)|lit: true	engine (bug 15: a burning cell pays out more heat than it holds)	repros/2026-12-23-lit-edge-stem-cold	15	2026-12-23
 burning_tuft_core_freezes	water_unfrozen	below freezing|(grass)|lit: true	engine (bug 20: surface area rounded down to 0)	repros/2026-12-23-small-cells-have-no-surface	20	2026-12-23
@@ -22,7 +23,7 @@ builds_still_lose_air_after_the_wind_changes	air_drift	open air thin at 	engine 
 builds_still_lose_air_after_the_wind_changes	air_drift	open air dense at 	engine (bug 19: air drains from fine cells in a wind)	repros/2026-12-23-valley-air-vanishes	19	2026-12-23
 a_falling_wisp_brings_no_air_down_with_it	air_drift	open air very dense at 	engine (bug 28: a falling piece brings a cell of air down with it)	repros/2026-12-24-falling-piece-carries-air	28	2026-12-24
 builds_still_lose_air_after_the_wind_changes	gas_thin	air at 0.0|in a valley	engine (bug 19: air drains from fine cells in a wind)	repros/2026-12-23-valley-air-vanishes	19	2026-12-23
-covered_grass_loses_its_air	water_unfrozen	below freezing|(grass)|lit: false|front: 0 }	engine (bug 25: covered grass in a valley loses its air)	repros/2026-12-23-covered-grass-loses-air	25	2026-12-23
+covered_grass_loses_its_air	water_unfrozen	below freezing|(grass), in thin air|lit: false|front: 0 }	engine (bug 25: covered grass in a valley loses its air)	repros/2026-12-23-covered-grass-loses-air	25	2026-12-23
 small_tufts_have_no_surface	meta_place	 1000: |: grass at tick	engine (bug 20: surface area rounded down to 0)	repros/2026-12-23-small-cells-have-no-surface	20	2026-12-23
 heavier_load_leaves_a_rotten_table_standing	meta_load	substance: 5|its bonds weren't checked|!sound: 1000	engine (bug 26: a piece that sags over 1 cm isn't checked)	repros/2026-12-23-heavier-load-holds	26	2026-12-23
 grass_landing_in_water_keeps_its_heat_spread	temp_range	solid |(grass), its heat in the wrong part	engine (bug 27: a piece landing in water puts all its heat in the core)	repros/2026-12-24-grass-lands-in-water	27	2026-12-24

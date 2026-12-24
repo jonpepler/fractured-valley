@@ -114,6 +114,13 @@ fn water_below_freezing_stays_liquid() {
     play("scene ground 8 8 8 1\nput lo3 lo3 1 1x1x1 solid:3 -20\nstep 1\n");
 }
 
+/// The same reached by plain winter grass, since skipped days bring the ground
+/// to the season (0168021): left at 0.5 °C, it's below freezing 4 s later.
+#[test]
+fn winter_grass_holds_water_below_freezing() {
+    play("scene ground 8 8 8 1\ngrow 91\ngrow 91\nrot 7862400\ngrow 91\nstep 86\n");
+}
+
 /// Engine (falling pieces): a bonded 2×2×3 iron block placed in the air
 /// falls; where it lands, a cell with no pore space keeps 1.2 g of air
 /// (a whole cell's). Stone too; one cell or brick doesn't. At 795d825.
