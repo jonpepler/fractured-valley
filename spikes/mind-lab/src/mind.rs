@@ -399,6 +399,15 @@ pub struct Config {
     /// Not saved in checkpoints (like `desperate`): whoever turns it on sets it again from the
     /// run's spec when a run is loaded.
     pub place_cap: u16,
+    /// `place_cap_hard` (WO26, `pcap` in a stand-in world's mode): with `place_cap` set, the cap
+    /// holds. The mind's own places, awake or dormant, never number more than the cap: to learn a
+    /// new one past it, the one worth least (`Mind::place_worth`; a dormant place is worth nothing,
+    /// the oldest goes first) is forgotten and its node and index serve the new place
+    /// (`Mind::make_room_hard`). Kept whatever their worth: the place underfoot, home (or the
+    /// den), the intent's and the walk's target, the puzzle's place, a place a plan expects
+    /// something at, and a place the mind has a word for or a habit stores. Off (the default): the
+    /// soft cap of `make_room_for_place`, every pin unchanged. Not saved (set from the spec).
+    pub place_cap_hard: bool,
     /// WO29 (phase 2, `maphold`): a villager's map correction holds a place that already sits on
     /// a landmark of its kind, else moves it to the nearest (`Person::correct_map_hold`). Off by
     /// default.
@@ -422,6 +431,18 @@ pub struct Config {
     /// procedure or the layer reporting back), not at its waking pace. `None` (the default): the
     /// old rule, every mode and pin unchanged. Not saved (set from the spec, as `own_cell`).
     pub sleep_pace: Option<u16>,
+    /// Decision 25 (`rest_here`): rest's place is here. Tiredness cues rest (`fatigue` WANTS
+    /// `rest`); with this on, rest on the mind lends its pull, scaled by tiredness
+    /// (`act(rest) × fatigue / 1000`), to the place the body stands at (or its own cell, when it
+    /// stands at no known place), and resting there counts without a shelter in sight. So "rest
+    /// here" competes in `choose` with every other place, a far den or camp included at its cost of
+    /// distance, and the tireder the mind the more it weighs: sleep away from home comes to beat a
+    /// long walk. The other conditions of sleeping (calm, not puzzled here, `NAP_AT`, no need past
+    /// `WAKE_HUNGER`) are unchanged; how the spot feels (`felt_in`) scales it, so a spot that feels
+    /// bad (exposed, cold) weighs against it. For any species (people and WO26's animals). Off by
+    /// default (every mode and pin unchanged); not saved (set from the spec, as `own_cell`); hashed
+    /// as `0xb0` when on. The store's `research/mind-lab/seednight-sleepless-trace.md`.
+    pub rest_here: bool,
 }
 // Hashed field by field, as the derive did; stage 4's setting only when on (so minds that don't
 // use it keep their pinned hashes).
@@ -457,17 +478,19 @@ impl std::hash::Hash for Config {
         if self.harm1 { 0x94u8.hash(h); }
         if self.harm2 { 0x95u8.hash(h); }
         if self.place_cap != 0 { 0xa2u8.hash(h); self.place_cap.hash(h); }
+        if self.place_cap_hard { 0xb1u8.hash(h); }
         if self.map_hold { 0xa1u8.hash(h); }
         if self.walk_once { 0xa5u8.hash(h); }
         if self.approach_own { 0xa6u8.hash(h); }
         if self.own_cell { 0xa7u8.hash(h); }
         if let Some(n) = self.sleep_pace { 0xa8u8.hash(h); n.hash(h); }
+        if self.rest_here { 0xb0u8.hash(h); }
     }
 }
 /// Round 2 (9.6): the village's bug fix (`expect_at_edge`) is the default, and its model fixes
 /// (`food_contingent`, `felt_without_sources`, `habituate`) are the default provisionally.
 impl Default for Config { fn default() -> Self { Config { sleep_keep: 8, overlay_steps_of_4: false, stochastic_learning: true, own_fade: [0; lt::COUNT], comfort_gate: true, walk_cost: WALK_COST, hold_goal: true, focus: true, flee_from_all: false, prune_places: false, expect_at_edge: true, food_contingent: true, felt_without_sources: true, habituate: true,
-    needs_in_choice: false, courage_spread: true, novelty_keep: true, dormancy: true, protect_social: true, think_v2: think_v2_default(), integrate_window: true, sight_options: false, desperate: false, desperate_rest: false, empty_memory: false, judge_by_sight: false, dark_no_evidence: false, exhausted_sleeps: false, lethal_wakes: false, absence_by_sight: false, search_near: false, search_wanted: false, harm1: false, harm2: false, place_cap: 0, map_hold: false, walk_once: false, approach_own: false, own_cell: false, sleep_pace: None } } }
+    needs_in_choice: false, courage_spread: true, novelty_keep: true, dormancy: true, protect_social: true, think_v2: think_v2_default(), integrate_window: true, sight_options: false, desperate: false, desperate_rest: false, empty_memory: false, judge_by_sight: false, dark_no_evidence: false, exhausted_sleeps: false, lethal_wakes: false, absence_by_sight: false, search_near: false, search_wanted: false, harm1: false, harm2: false, place_cap: 0, place_cap_hard: false, map_hold: false, walk_once: false, approach_own: false, own_cell: false, sleep_pace: None, rest_here: false } } }
 impl Config {
     /// Round 1's rules (stage 5's village settings off, choice-time gating, stage 3's courage, the
     /// fixed sleep share, no dormancy, feelings consolidated): an ablation for comparisons.
@@ -918,6 +941,9 @@ pub struct Mind<S: Store = Runtime> {
     pub fast: Fast,
     /// (Cost only) `backlog`'s memo; not state.
     pub ep_memo: EpMemo,
+    /// (`Config::place_cap_hard`) Where the body stood at the last think: the place underfoot is
+    /// kept when room is made. Transient: not hashed or saved.
+    pub at: Option<(i32, i32)>,
 }
 
 /// `Seeing::covers`: half a cell's diagonal, in thousandths of a cell.
@@ -1159,7 +1185,7 @@ impl<S: Store> Mind<S> {
             trace: false, last: Report::default(), learn: true, pin_arousal: None, pin_mood: None, skip_sleep: false, temperament,
             idle_consolidation: true, consol: Consol::default(), puzzle: None, search_wp: None, search_n: 0, napping: false, nap_last: [0; 3], volatility: vec![0; nk],
             feelings: sp.feelings.clone(), young_from: 0, nights: 0, held: Held::default(), charges: false, plan: PlanState::default(), food2: vec![], familiar: vec![0; nk], spent: vec![], place_seen: vec![], pruned: (0, 0),
-            every: 1, phase: 0, last_think: None, buffered: vec![], cont: None, dt: 1, day_novelty: 0, social: vec![], rel_to: vec![], cold: vec![], dormancy: (0, 0), named: vec![], stored_nodes: vec![], glance_body: vec![], depth_cut: 0, small: None, full_when_engaged: false, procs: ProcState::default(), charged: 0, found_empty: vec![], seeing: Seeing::default(), life_h: u16::MAX, fast: Fast::default(), ep_memo: EpMemo::default(),
+            every: 1, phase: 0, last_think: None, buffered: vec![], cont: None, dt: 1, day_novelty: 0, social: vec![], rel_to: vec![], cold: vec![], dormancy: (0, 0), named: vec![], stored_nodes: vec![], glance_body: vec![], depth_cut: 0, small: None, full_when_engaged: false, procs: ProcState::default(), charged: 0, found_empty: vec![], seeing: Seeing::default(), life_h: u16::MAX, fast: Fast::default(), ep_memo: EpMemo::default(), at: None,
         };
         m.young_from = m.store.len() as u32;
         m.store.set_near(Some(sp.near_weight));
@@ -1188,7 +1214,7 @@ impl<S: Store> Mind<S> {
             prev_pain: self.prev_pain, trace: self.trace, last: self.last.clone(), learn: self.learn, pin_arousal: self.pin_arousal, pin_mood: self.pin_mood, skip_sleep: self.skip_sleep,
             temperament: self.temperament, idle_consolidation: self.idle_consolidation, consol: self.consol, puzzle: self.puzzle, search_wp: self.search_wp, search_n: self.search_n,
             napping: self.napping, nap_last: self.nap_last, volatility: self.volatility.clone(), feelings: self.feelings.clone(), young_from: self.young_from, nights: self.nights, held: self.held.clone(), charges: self.charges, plan: self.plan.clone(), food2: self.food2.clone(), familiar: self.familiar.clone(), spent: self.spent.clone(), place_seen: self.place_seen.clone(), pruned: self.pruned,
-            every: self.every, phase: self.phase, last_think: self.last_think, buffered: self.buffered.clone(), cont: self.cont, dt: self.dt, day_novelty: self.day_novelty, social: self.social.clone(), rel_to: self.rel_to.clone(), cold: self.cold.clone(), dormancy: self.dormancy, named: self.named.clone(), stored_nodes: self.stored_nodes.clone(), glance_body: self.glance_body.clone(), depth_cut: self.depth_cut, small: self.small.clone(), full_when_engaged: self.full_when_engaged, procs: self.procs.clone(), charged: self.charged, found_empty: self.found_empty.clone(), seeing: self.seeing.clone(), life_h: self.life_h, fast: self.fast, ep_memo: EpMemo::default() }
+            every: self.every, phase: self.phase, last_think: self.last_think, buffered: self.buffered.clone(), cont: self.cont, dt: self.dt, day_novelty: self.day_novelty, social: self.social.clone(), rel_to: self.rel_to.clone(), cold: self.cold.clone(), dormancy: self.dormancy, named: self.named.clone(), stored_nodes: self.stored_nodes.clone(), glance_body: self.glance_body.clone(), depth_cut: self.depth_cut, small: self.small.clone(), full_when_engaged: self.full_when_engaged, procs: self.procs.clone(), charged: self.charged, found_empty: self.found_empty.clone(), seeing: self.seeing.clone(), life_h: self.life_h, fast: self.fast, ep_memo: EpMemo::default(), at: self.at }
     }
 
     /// A hash of everything the mind holds (form-independent).
@@ -1473,7 +1499,8 @@ impl<S: Store> Mind<S> {
         // Round 2 (9.8): a dormant place here comes back instead (being told of it, reading of it,
         // planning around it, or seeing a landmark there is a cue to it).
         if let Some(pi) = self.revive_place_at(x, y) { return pi; }
-        if self.cfg.place_cap > 0 { self.make_room_for_place(x, y); }
+        if self.cfg.place_cap > 0 && self.cfg.place_cap_hard { if let Some(pi) = self.make_room_hard(x, y, near) { return pi; } }
+        else if self.cfg.place_cap > 0 { self.make_room_for_place(x, y); }
         let pn = self.store.add_node(name, 0, tag::PLACE, Some(Anchor::Place { x: x as i16, y: y as i16 }), self.who);
         for c in self.feelings.clone() { self.store.add_link(pn, c, lt::FEELS, 0, 0); self.store.add_link(c, pn, lt::FEELS, 0, 0); }
         let pi = self.place_nodes.len();
@@ -1512,6 +1539,110 @@ impl<S: Store> Mind<S> {
             }).min_by_key(|&pi| (weight(pi), pi)) else { return };
             self.freeze(self.place_nodes[pi]);
             over -= 1;
+        }
+    }
+    /// `Config::place_cap_hard`: what a learnt place is worth to the mind, for keeping it. Its
+    /// expected gain (what it expects there, per mille: a thing that answers a need, edible or a
+    /// shelter, in full, another landmark at a quarter; and the place's own value if above 0), net
+    /// of distance from `from` (home) as choice discounts a place, `walk_cost / (walk_cost + d)`,
+    /// and decayed by the nights since it was last in sight (confirmed or visited) the same way,
+    /// `PRUNE_NIGHTS / (PRUNE_NIGHTS + nights)`. Integers only.
+    pub fn place_worth(&self, pi: usize, from: (i32, i32)) -> i64 {
+        let pn = self.place_nodes[pi];
+        let row = &self.expect[pi];
+        let mut gain = self.store.val(pn).max(0) as i64;
+        for (k, ki) in self.kinds.iter().enumerate() {
+            if !(ki.landmark || ki.edible || ki.shelter) { continue; }
+            let e = row.get(key(k as u8, false)).copied().unwrap_or(0).max(0) as i64;
+            gain += if ki.edible || ki.shelter { e } else { e / 4 };
+        }
+        let (px, py) = self.place_xy(pi);
+        let wc = self.cfg.walk_cost.max(1) as i64;
+        let far = wc * 1000 / (wc + dist(px, py, from.0, from.1) as i64);
+        let age = self.nights.saturating_sub(self.place_seen.get(pi).copied().unwrap_or(self.nights)) as i64;
+        let fresh = PRUNE_NIGHTS as i64 * 1000 / (PRUNE_NIGHTS as i64 + age);
+        gain * far / 1000 * fresh / 1000
+    }
+    /// `Config::place_cap_hard`: make room for a new place at `(x, y)` so the mind's own places
+    /// (`>= young_from`), awake and dormant, stay within `place_cap`. While they fill it, the one
+    /// worth least is forgotten: a dormant place first (the longest dormant; it has no live link,
+    /// so it is worth nothing), else the awake place with the least `place_worth` (from home), ties
+    /// to the one longest out of sight, then the lower index. Never forgotten: the place underfoot
+    /// (`Mind::at`) or at `(x, y)`, home, the intent's or the walk's target, the puzzle's place, a
+    /// place a plan expects something at, a place with a word (`named`), a habit's (`stored_nodes`)
+    /// or someone's node. Home here is the learnt place of the highest own value (the den, the
+    /// camp). A forgotten place keeps its node and index, unlearnt and unlinked; the
+    /// new place takes the first such (anchored at `(x, y)`, linked as `add_place` links): its
+    /// index, or `None` when there is no such node and room (the caller adds one). With every place
+    /// kept, nothing is forgotten and the caller adds one over the cap.
+    pub fn make_room_hard(&mut self, x: i32, y: i32, near: Option<&[usize]>) -> Option<usize> {
+        let cap = self.cfg.place_cap as usize;
+        let own = |m: &Self, pi: usize| m.place_nodes[pi] >= m.young_from;
+        let held = |m: &Self| (0..m.place_nodes.len()).filter(|&pi| own(m, pi) && (m.place_learnt(pi) || m.is_cold(m.place_nodes[pi]))).count();
+        let mut protect: Option<(Vec<usize>, (i32, i32))> = None;
+        while held(self) >= cap.max(1) {
+            let cold = self.cold.iter().filter(|d| d.place.is_some() && d.node >= self.young_from).min_by_key(|d| (d.since, d.node)).and_then(|d| d.place.map(|p| p as usize));
+            let v = match cold {
+                Some(pi) => pi,
+                None => {
+                    let (keep, home) = protect.get_or_insert_with(|| {
+                        // (Home: the learnt place of the highest own value, ties to the lower
+                        // index: the den or the camp founding gave its value. `Mind::home`, what a
+                        // tired mind imagines, cost over half the forager's thinking here.)
+                        let h = (0..self.place_nodes.len()).filter(|&pi| self.place_learnt(pi)).max_by_key(|&pi| (self.store.val(self.place_nodes[pi]), std::cmp::Reverse(pi)));
+                        let mut k: Vec<usize> = [self.place_index_at(x, y), self.at.and_then(|(ax, ay)| self.place_index_at(ax, ay)), h].into_iter().flatten().collect();
+                        if let Some(pz) = self.puzzle { k.push(pz.place); }
+                        (k, h.map_or((x, y), |pi| self.place_xy(pi)))
+                    }).clone();
+                    let Some(pi) = (0..self.place_nodes.len()).filter(|&pi| {
+                        let pn = self.place_nodes[pi];
+                        own(self, pi) && self.place_learnt(pi) && !keep.contains(&pi) && self.held.intent != Some(pn) && self.goal != Some(pn)
+                            && !self.plan.expects.iter().any(|e| e.node == pn || e.intent == pn)
+                            && !self.is_social(pn) && self.named.binary_search(&pn).is_err() && self.stored_nodes.binary_search(&pn).is_err()
+                    }).min_by_key(|&pi| (self.place_worth(pi, home), self.place_seen.get(pi).copied().unwrap_or(self.nights), pi)) else { break };
+                    pi
+                }
+            };
+            self.forget_place(v);
+        }
+        let pi = (0..self.place_nodes.len()).find(|&pi| own(self, pi) && !self.place_learnt(pi) && !self.is_cold(self.place_nodes[pi]))?;
+        let pn = self.place_nodes[pi];
+        self.store.set_anchor(pn, Anchor::Place { x: x as i16, y: y as i16 });
+        for c in self.feelings.clone() { self.store.add_link(pn, c, lt::FEELS, 0, 0); self.store.add_link(c, pn, lt::FEELS, 0, 0); }
+        self.expect[pi] = Row::zeros(self.kinds.len() * 2);
+        if self.place_seen.len() <= pi { self.place_seen.resize(pi + 1, self.nights); }
+        self.place_seen[pi] = self.nights;
+        let others: Vec<usize> = match near { Some(v) => v.iter().copied().filter(|&q| q != pi).collect(), None => (0..self.place_nodes.len()).filter(|&q| q != pi && self.place_learnt(q)).collect() };
+        for qi in others { self.link_near(pi, qi); }
+        Some(pi)
+    }
+    /// `Config::place_cap_hard`: forget a place of the mind's own for good: its links of the
+    /// mind's own (or its dormant record) go, with any dormant record's links to it; its value and
+    /// expectations are zeroed and its anchor set to "unlearnt". The node and its index stay, for
+    /// the next new place.
+    fn forget_place(&mut self, pi: usize) {
+        let pn = self.place_nodes[pi];
+        if let Ok(i) = self.cold.binary_search_by_key(&pn, |d| d.node) { self.cold.remove(i); } else {
+            let mut keys = vec![];
+            let bd = self.store.base_degree(pn);
+            for l in self.store.links_vec(pn).into_iter().skip(bd) { keys.push(l.key); }
+            for u in self.store.own_sources() {
+                if u == pn { continue; }
+                let bd = self.store.base_degree(u);
+                for l in self.store.links_vec(u).into_iter().skip(bd) { if l.to == pn { keys.push(l.key); } }
+            }
+            keys.sort_unstable(); keys.dedup();
+            for k in keys.into_iter().rev() { self.store.remove_link(k); }
+            self.store.set_val(pn, 0);
+            self.store.set_anchor(pn, Anchor::Place { x: self.unlearnt, y: self.unlearnt });
+        }
+        self.expect[pi] = Row::zeros(self.kinds.len() * 2);
+        self.spent.retain(|&s| s != pn);
+        for i in 0..self.cold.len() {
+            let mut c = self.cold[i].thaw();
+            let n = c.out.len() + c.inl.len();
+            c.out.retain(|l| l.0 != pn); c.inl.retain(|l| l.0 != pn);
+            if c.out.len() + c.inl.len() != n { let d = &self.cold[i]; self.cold[i] = Dormant::new(d.node, d.anchor, d.place, d.since, &c); }
         }
     }
     /// Link two learnt places by their real distance (both ways), or reweigh the link if it exists.
@@ -1853,6 +1984,7 @@ impl<S: Store> Mind<S> {
         // every tick), and takes in what was sensed meanwhile.
         let dt = if self.every > 1 || self.cfg.sleep_pace.is_some() { self.last_think.map_or(1, |t| s0.tick.saturating_sub(t)).clamp(1, MAX_DT) } else { 1 };
         self.dt = dt; self.last_think = Some(s0.tick);
+        self.at = Some((s0.body.x, s0.body.y));
         self.procs.wake = false;
         let buffered = std::mem::take(&mut self.buffered);
         let merged;
@@ -2651,10 +2783,15 @@ impl<S: Store> Mind<S> {
         // object at a candidate, with a floor under its score.
         let floors = if self.cfg.desperate { self.desperate_floors(s, &|n| act(n), top) } else { vec![] };
         for &(p, _, _) in &floors { cands.push(p); }
+        // (`Config::rest_here`: rest's place is here. Rest on the mind lends the place underfoot its
+        // pull, by tiredness; that place is a candidate whether or not it is on the mind.)
+        let rest_pull = if self.cfg.rest_here && ws.contains(&self.roles.rest) { (act(self.roles.rest) as i64 * self.mods.fatigue.clamp(0, 1000) as i64 / 1000) as i32 } else { 0 };
+        if rest_pull > 0 { if let Some(h) = here { cands.push(h); } }
         cands.sort_unstable(); cands.dedup();
         let mut scores = vec![];
         for &p in &cands {
             let mut a = act(p) + seen_pull.iter().filter(|x| x.0 == p).map(|x| x.1).max().unwrap_or(0);
+            if Some(p) == here { a += rest_pull; }
             for &n in ws { if n != p && f.tags(n) & tag::ANCHORED != 0 && f.tags(n) & tag::PLACE == 0 && f.val(n) > 0 && self.place_of(n) == Some(p) {
                 a += if f.tags(n) & tag::REST != 0 { act(n) * if old { self.mods.fatigue } else { Self::salience(act(n), top) as i32 } / 1000 } else { act(n) };
             } }
@@ -2750,10 +2887,20 @@ impl<S: Store> Mind<S> {
                 return (Action::WalkTo { x: tx, y: ty }, format!("desperate: walk to {} (score {})", name(b.0), total(&b)), scores);
             }
         } }
+        // (`Config::rest_here`, standing at no known place: rest here is the body's own cell, felt as
+        // rest itself feels; it competes with the best place (and a goal, at its margin).)
+        if rest_pull > 0 && here.is_none() && !self.skip_sleep {
+            let r = (rest_pull as i64 * self.felt_in(f, self.roles.rest, &self.mods, &|n| act(n), top).max(0) as i64 / 1000) as i32;
+            let calm = self.mods.arousal < 300 && self.mods.stress < 400;
+            let beats = best.is_none_or(|b| r > total(&b)) && goal_score.is_none_or(|gs| (r as i64) * 1000 >= gs as i64 * (1000 + SWITCH_MARGIN) as i64);
+            if r >= WALK_AT && beats && calm && self.puzzle.is_none_or(|pz| pz.strength < SEARCH_AT) && self.mods.fatigue >= NAP_AT && self.appetite(&fx) < WAKE_HUNGER {
+                return (Action::Sleep, format!("tired (fatigue {}), rest here (score {r}): sleeps", self.mods.fatigue), scores);
+            }
+        }
         let at = if best.is_some_and(|b| on_me(b.0)) { here.or(best.map(|b| b.0)) } else { here };
         if let (Some(b), Some(h), false) = (best, at, keep_goal) { if b.0 == h || on_me(b.0) {
             let hi = self.place_nodes.iter().position(|&p| p == h);
-            let rests_here = percepts.iter().any(|p| self.kinds[p.kind as usize].shelter && p.place.is_some() && (p.place == hi || p.place.is_some_and(|q| on_me(self.place_nodes[q]))));
+            let rests_here = rest_pull > 0 || percepts.iter().any(|p| self.kinds[p.kind as usize].shelter && p.place.is_some() && (p.place == hi || p.place.is_some_and(|q| on_me(self.place_nodes[q]))));
             let calm = self.mods.arousal < 300 && self.mods.stress < 400;
             let puzzled_here = self.puzzle.is_some_and(|pz| pz.strength >= SEARCH_AT && (self.place_nodes[pz.place] == h || on_me(self.place_nodes[pz.place])));
             if !self.skip_sleep && calm && !puzzled_here && self.mods.fatigue >= NAP_AT && ws.contains(&self.roles.rest) && rests_here && self.appetite(&fx) < WAKE_HUNGER {

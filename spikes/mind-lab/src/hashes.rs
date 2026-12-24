@@ -438,3 +438,87 @@ pub fn sleep_pace_runs() -> Vec<(&'static str, u64)> {
         ("sleep pace: the same, pace 48", run(Some(48))),
     ]
 }
+
+/// `mind::Config::place_cap_hard` (WO26): **the forager**, a mind that grows its own places, as
+/// WO26's animals do: the fox's species without its spare slots, walking a 240 × 240 field of 900
+/// berry bushes (every 8 cells) in rows 10 cells apart (its sight), 1,500 cells a day, then a
+/// night; hungry every 400 ticks. The body keeps to its rows whatever the mind chooses (this is a
+/// test of what it remembers), so it sees new bushes all day and learns a place at each, with
+/// food expected there: the case that the soft cap (`make_room_for_place`) cannot hold.
+pub mod forager {
+    use crate::mind::{Mind, Seen, Sense, Body, Temperament};
+    use crate::store::Runtime;
+    pub const FIELD: i32 = 240;
+    pub const STEP: i32 = 8;
+    pub const ROW: i32 = 10;
+    pub const DAY_TICKS: u32 = 1500;
+    /// A forager mind: no cap (`cap` 0), the soft cap, or the hard cap (`hard`).
+    pub fn mind(cap: u16, hard: bool) -> Mind<Runtime> {
+        let w = crate::fox::world::World::valley(crate::fox::scenarios::SEED);
+        let mut fox = crate::fox::found::species(&w);
+        let n = fox.species.place_nodes.len() - fox.species.spare_places;
+        fox.species.place_nodes.truncate(n);
+        fox.species.spare_places = 0;
+        let mut m = Mind::new(&fox.species, Temperament::MEDIUM, 0xf0a9);
+        m.cfg.place_cap = cap;
+        m.cfg.place_cap_hard = hard;
+        m
+    }
+    /// Where the body is at step `g` of its walk: along a row, then back along the next.
+    pub fn at(g: u32) -> (i32, i32) {
+        let rows = (FIELD / ROW) as u32;
+        let (r, x) = ((g / FIELD as u32) % rows, (g % FIELD as u32) as i32);
+        (if r % 2 == 0 { x } else { FIELD - 1 - x }, 5 + r as i32 * ROW)
+    }
+    /// What the body senses at tick `t` (step `g` of the walk).
+    pub fn sense(t: u32, g: u32) -> Sense {
+        let (x, y) = at(g);
+        let s = crate::fox::world::SIGHT;
+        let mut seen = vec![];
+        for j in 0..FIELD / STEP { for i in 0..FIELD / STEP {
+            let (bx, by) = (4 + i * STEP, 4 + j * STEP);
+            if (bx - x) * (bx - x) + (by - y) * (by - y) <= s * s { seen.push(Seen { id: 1000 + (j * (FIELD / STEP) + i) as u32, kind: crate::fox::world::Kind::Berry.k(), x: bx, y: by, approaching: false, available: true }); }
+        } }
+        Sense { tick: t, seed: crate::fox::scenarios::SEED, body: Body { x, y, hunger: ((t % 400) * 3).min(1000) as i32, pain: 0, asleep: false, drowsy: 0, hunger2: 0, rh: [0; 3] }, seen, cues: vec![], alarms: vec![], smell: vec![] }
+    }
+    /// Live day `d` (its ticks, then its night); `each` is called after every tick.
+    pub fn day(m: &mut Mind<Runtime>, d: u32, each: &mut dyn FnMut(&Mind<Runtime>)) {
+        let t0 = d * (DAY_TICKS + 1);
+        for k in 0..DAY_TICKS { let s = sense(t0 + k, d * DAY_TICKS + k); m.live(&s); each(m); }
+        let s = sense(t0 + DAY_TICKS, d * DAY_TICKS + DAY_TICKS - 1);
+        m.night(&s);
+        each(m);
+    }
+    /// The mind's own places: (awake, dormant).
+    pub fn own_places(m: &Mind<Runtime>) -> (usize, usize) {
+        let own = |pi: usize| m.place_nodes[pi] >= m.young_from;
+        ((0..m.place_nodes.len()).filter(|&pi| own(pi) && m.place_learnt(pi)).count(), (0..m.place_nodes.len()).filter(|&pi| own(pi) && m.is_cold(m.place_nodes[pi])).count())
+    }
+}
+
+/// `mind::Config::place_cap_hard` (WO26): the forager over 6 days with no cap, the soft cap of
+/// 24 and the hard cap of 24; the mind's hash with its own places. Native and wasm32 must agree.
+pub fn place_cap_runs() -> Vec<(&'static str, u64)> {
+    use std::hash::{Hash, Hasher};
+    let run = |cap: u16, hard: bool| {
+        let mut m = forager::mind(cap, hard);
+        for d in 0..6 { forager::day(&mut m, d, &mut |_| {}); }
+        let mut h = crate::rng::StateHasher::new(0xb0);
+        let (live, cold) = forager::own_places(&m);
+        m.hash(&mut h); (live as u64, cold as u64, m.place_nodes.len() as u64).hash(&mut h);
+        h.finish()
+    };
+    let village = |pcap: &str| { let mut s = crate::wild::sim::Sim::build(&crate::wild::sim::Spec::new(&format!("{}{pcap}", place_cap_village()), 3, 1)); s.run_days(1, 1); s.state_hash() };
+    vec![
+        ("place cap: the forager, 6 days, no cap", run(0, false)),
+        ("place cap: the same, the soft cap of 24", run(24, false)),
+        ("place cap: the same, the hard cap of 24", run(24, true)),
+        ("place cap: stand-in world, trial arm T3-base14 small (two villages of 8 and a wanderer), a day, no cap (seed 3)", village("")),
+        ("place cap: the same, pcap8 (seed 3)", village("+pcap8")),
+    ]
+}
+/// The stand-in world's small T3-base14 (as in `wild_runs`), for the place cap's village runs.
+pub fn place_cap_village() -> String {
+    use crate::wild::sim::*;
+    format!("once+sight+rh0+cons+free+grow+chores+small+v2+p8+w1+{R_PARTS}+{FIXES4}+{FIXES5}+arousal2+{FIXES6}+{FIXES7}+{FIXES8}+{FIXES9D}+{FIXES10B}+{FIXES15}+cap24+bfast+{WALK2}+{FORAGE1}+{FOLLOW1}+words2+store6+words3+store7+made1+{VITAL1}+{HARM1}+{HARM2}+{HARM3}+{FORAGE3}+{MAPHOLD}")
+}

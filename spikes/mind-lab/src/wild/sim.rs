@@ -148,7 +148,11 @@ pub struct Setup { pub cfg: S5Config, pub sight: bool, pub model: bool, pub brid
     /// its kind, else move it to the nearest.
     pub maphold: bool,
     /// WO29 (`walkonce`, `mind::Config::walk_once`; `approachown`, `mind::Config::approach_own`).
-    pub walkonce: bool, pub approachown: bool }
+    pub walkonce: bool, pub approachown: bool,
+    /// WO26 (`pcap<N>`, `mind::Config::place_cap` with `place_cap_hard`): each villager's mind
+    /// holds at most N places of its own, awake or dormant, the one worth least forgotten to learn
+    /// another (`Mind::make_room_hard`). 0 (no part): no cap.
+    pub pcap: u16 }
 /// Seeded know-how (12.36), each a mode part. **Mind content** (beliefs at founding):
 /// - `knowwater`: everyone knows the village's water, and its well or store (with `wells`);
 /// - `knowfood`: everyone knows all the village's food places (25 nearest plant patches);
@@ -201,7 +205,7 @@ impl Setup {
     pub fn of(mode: &str) -> Setup {
         let mut y = YearSetup::new(0, 1);
         y.apply_mode(mode);
-        let mut s = Setup { cfg: y.cfg, sight: y.sight, model: y.model, bridge: BridgeCfg::default(), map: world::MAP, vcap: 10, per: None, wanderers: None, sw: world::Switches::default(), desperate: false, nostudy: false, rest: false, empty: false, judge: false, dark: false, rest2: false, fedsplit: false, rest3: false, cap: 0, know: Know::default(), bfire: false, bfasting: false, fast2: false, fast_from: FAST_FROM, fast3: false, mix: false, fast4: false, seen2: false, search2: false, want2: false, found2: false, maphold: false, walkonce: false, approachown: false };
+        let mut s = Setup { cfg: y.cfg, sight: y.sight, model: y.model, bridge: BridgeCfg::default(), map: world::MAP, vcap: 10, per: None, wanderers: None, sw: world::Switches::default(), desperate: false, nostudy: false, rest: false, empty: false, judge: false, dark: false, rest2: false, fedsplit: false, rest3: false, cap: 0, know: Know::default(), bfire: false, bfasting: false, fast2: false, fast_from: FAST_FROM, fast3: false, mix: false, fast4: false, seen2: false, search2: false, want2: false, found2: false, maphold: false, walkonce: false, approachown: false, pcap: 0 };
         for part in mode.split('+') {
             let num = |p: &str| p[1..].parse::<usize>().ok();
             match part {
@@ -335,6 +339,7 @@ impl Setup {
                 "stage2" => s.bridge.stage2 = true,
                 _ if part.strip_prefix("fastfrom").is_some_and(|x| x.parse::<u16>().is_ok_and(|d| d < 365)) => s.fast_from = part[8..].parse().unwrap(),
                 _ if part.strip_prefix("cap").is_some_and(|x| x.parse::<usize>().is_ok()) => s.cap = part[3..].parse().unwrap(),
+                _ if part.strip_prefix("pcap").is_some_and(|x| x.parse::<u16>().is_ok_and(|n| n > 0)) => s.pcap = part[4..].parse().unwrap(),
                 "lakes" => s.sw.lakes = true,
                 "touch" => s.bridge.touch = true,
                 "fire2" => s.sw.fire2 = true,
@@ -1888,6 +1893,9 @@ fn found(w: &World, s: &Setup, seed: u64, i: usize, uid: usize, home: &[u8], sta
     p.m.cfg.map_hold = s.maphold;
     p.m.cfg.walk_once = s.walkonce;
     p.m.cfg.approach_own = s.approachown;
+    // (`pcap<N>`: set after founding, so the cap first bites on the next place learnt, which
+    // brings the mind down to it.)
+    if s.pcap > 0 { p.m.cfg.place_cap = s.pcap; p.m.cfg.place_cap_hard = true; }
     // Note 03, `jobs`: a job by place in the village (fetching villages have two carriers in five).
     // (`ages`: a founder still a child has no job yet; adults take jobs in turn.)
     let job = if let Some(o) = over { o.job } else if s.sw.ages && !wanderer && !w.adult(i) { bridge::JOB_CHILD } else if !s.know.jobs || wanderer { bridge::JOB_NONE } else {

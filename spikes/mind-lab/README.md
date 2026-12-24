@@ -583,3 +583,82 @@ reports asleep (`Body::asleep: true`) keeps the old rule (it thinks every tick a
 a caller turns the pace on by setting `cfg.sleep_pace = Some(n)` on each mind (not saved: set it
 again after a load, as `own_cell`) and keeps passing `asleep: false`. Tests: `tests/sleep_pace.rs`;
 the pace-on run is among the hashes built for wasm32 (`hashes::sleep_pace_runs`).
+
+## Rest here (`Config::rest_here`, decision 25, for people and WO26)
+
+A mind slept only at a place with a shelter in sight (`choose`'s "resting at ... sleeps": `rests_here`), so a tired
+mind away from its den or hut stood awake all night. In the stand-in world that was hidden by the night rule (sleep
+where you stand, a rule outside the mind); without it, 64 % of adult nights were sleepless (store
+`research/mind-lab/seednight-sleepless-trace.md`). `rest_here: bool` (default `false`: every mode, pin and hash
+unchanged) gives rest a place, "here":
+- rest on the mind (fatigue WANTS rest) lends `act(rest) × fatigue / 1000` to the place underfoot's activation,
+  and that place is a candidate, so "rest here" competes with every place, a far den included at its cost of
+  distance, and weighs more the tireder the mind;
+- resting there counts without a shelter in sight;
+- at no known place, rest here is the body's own cell, felt as rest feels, and must beat the best place (and a
+  held goal by `SWITCH_MARGIN`).
+
+Sleep's other conditions are unchanged: calm, not searching here, `NAP_AT`, `WAKE_HUNGER`. Waking is unchanged: a
+nap ends when fatigue falls under `WAKE_AT`. How the spot feels scales the score, so a place's bad feeling weighs
+against resting there. No rule says "if nothing else, sleep".
+
+It does not reach the eat branch: food in reach at `EAT_AT` is still eaten before any choice of place or sleep. Nor
+does it reach the calm bar (`stress < 400`) or `WAKE_HUNGER`. Hashed in `Config` as `0xb0` when on. Not saved: a
+caller sets `cfg.rest_here = true` on each mind, again after a load, as `own_cell`. Tests: `tests/rest_here.rs`, a
+fox mind:
+- tired far from the den, at a known place without shelter: it rests there (off: it walks to the den);
+- tired in open ground: it rests on its own cell;
+- two cells from the den: it goes to the den;
+- under `NAP_AT`: it keeps going;
+- once resting: no step-and-back.
+
+## The place cap that holds (`Config::place_cap_hard`, for WO26)
+
+`Config::place_cap` (WO29) is soft: past the cap, `make_room_for_place` puts the least-used place
+to sleep, but never one where something is expected (`IGNORE_BELOW` or more), and for an animal
+that forages that is almost every place. WO26's animals held 200–250 places each (one 1,052)
+against a cap of 24. `place_cap_hard: bool` (default `false`: the soft rule, every mode, pin and
+hash unchanged) makes it hold: with `place_cap` set, the mind's own places (those learnt in its
+life, `>= young_from`), awake and dormant, never number more than the cap.
+
+To learn a new place with the cap full (`Mind::make_room_hard`, from `add_place`):
+
+- a dormant place goes first, the longest dormant (it has no live link: it is worth nothing);
+- else the awake place worth least, `Mind::place_worth`, all integers: its **expected gain** (the
+  expectations at it, per mille: a thing that answers a need, edible or a shelter, in full, another
+  landmark at a quarter, plus the place's own value above 0), **net of distance** from home as
+  choice discounts a place, `walk_cost / (walk_cost + d)`, and **decayed** by the nights since it
+  was last in sight (seen, visited or confirmed), `PRUNE_NIGHTS / (PRUNE_NIGHTS + nights)`; ties
+  to the one longest out of sight, then the lower index;
+- never forgotten: the place underfoot (`Mind::at`, where the body stood at the last think) or at
+  the new cell, home (the learnt place of the highest own value: the den, the camp), the intent's
+  and the walk's target, the puzzle's place, a place a plan expects something at, and a place with
+  a word (`named`), a habit's (`stored_nodes`) or someone's node (references held outside the
+  graph). With every place kept, a new one is added over the cap.
+
+The place is **forgotten**, not frozen: its links of the mind's own (or its dormant record) go,
+with any dormant record's links to it, and the new place takes its node and index. So the mind's
+place list, its loops over it and its saved size stay flat, where cold storage would grow by a
+record a place. A revived dormant place keeps the count (dormant to awake). Not saved in
+checkpoints: set it again from the spec, as `place_cap`.
+
+**Villagers:** the stand-in world's mode part `pcap<N>` sets `place_cap = N` and the hard cap for
+every villager (founders after founding, newborns at birth): e.g. `T3-base17+pcap24`. Hashed in
+each mind's `Config` (tag `0xb1`, after `place_cap`'s `0xa2`), only when on.
+
+**WO26 sets** `cfg.place_cap = 24; cfg.place_cap_hard = true;` on each bounded mind
+(`brain::place_cap`), and again after a load.
+
+**The forager** (`hashes::forager`): a fox without spare slots walking a field of 900 berry
+bushes, learning a place at each, food expected at all. `--example pcap_bench` (µs per think and
+the saved mind, no cap, soft and hard cap of 24); tests `tests/place_cap.rs` (the cap holds over 12
+days, the soft cap doesn't, the save stays flat, the places worth most are kept, underfoot and
+home kept, villagers under `pcap8` never over 8); `hashes::place_cap_runs` (forager and small
+village, cap off and on) are among the hashes built for wasm32.
+
+**The loops over `place_nodes`** (`place_index_at`, `absences`, `learn_expectations`, `ended`,
+`choose`'s `here`, `go_dormant`) already skip unlearnt places, or match none (a dormant place's
+anchor is "unlearnt"). Measured on the uncapped forager at 889 places (callgrind, 4 days), they
+are under 4 % of its instructions; its cost is spreading and `felt_in` over the places' links (the
+`NEAR` links grow with the square of the places). With the hard cap the list holds the founding
+places plus the cap (forgotten nodes are reused), so no loop was changed.
