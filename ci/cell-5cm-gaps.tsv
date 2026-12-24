@@ -1,3 +1,10 @@
 # Tests that fail with 5 cm cells, and why. Read by ci/cell-5cm.mjs. Each needs
 # an owner and a date; take the line out in the commit that fixes it.
 # crate	test	owner	date	why
+fv-body	a_crowd_on_the_plank_breaks_it_and_falls	engine	2026-12-24	bug 50: a rotten plank holds over twice the load it should
+fv-body	a_load_in_a_sparse_window_acts_as_in_a_plain_box	engine	2026-12-24	bug 50: a rotten plank holds over twice the load it should
+fv-body	a_load_more_than_enough_breaks_the_plank_too	engine	2026-12-24	bug 50: a rotten plank holds over twice the load it should
+fv-body	books_exact_through_a_break_under_load	engine	2026-12-24	bug 50: a rotten plank holds over twice the load it should
+fv-body	checkpoint_mid_walk_keeps_the_hash	engine	2026-12-24	bug 50: a rotten plank holds over twice the load it should
+fv-body	on_two_levels_the_crowd_breaks_the_plank	engine	2026-12-24	bug 50: a rotten plank holds over twice the load it should
+fv-body	the_plank_breaks_between_six_and_eight_kilonewtons	engine	2026-12-24	bug 50: a rotten plank holds over twice the load it should

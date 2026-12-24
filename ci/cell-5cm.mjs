@@ -12,7 +12,7 @@ import { spawnSync } from 'node:child_process'
 import { appendFileSync, readFileSync } from 'node:fs'
 
 /** Crates whose known gaps are all named, so a new failure is an error. */
-const GATED = []
+const GATED = ['fv-body']
 
 const [name, ...more] = process.argv.slice(2)
 if (!name) { console.error('which crate?'); process.exit(2) }
