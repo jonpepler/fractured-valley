@@ -34,12 +34,36 @@ pub fn intercept_permille(c: &fv_core::cell::Cell, subs: &[Substance]) -> i64 {
 /// Engine ticks in a sim-hour (`fv_core::world::TICK`).
 const TICKS_PER_HOUR: u64 = (3_600_000 / fv_core::world::TICK.0) as u64;
 
+/// The least dry matter a pulse lays, µg: 25 µg of grass is 19 volatile,
+/// 5 char and 1 mineral, its composition exactly. A pulse's light makes some
+/// 8 µg in a cell. Laid as it came, rounded down at every step, that lost a
+/// sixth of the growth and left the new grass and roots about a fifth
+/// mineral.
+const GRAIN: i64 = 25;
+
+/// Dry matter from `uj` µJ of absorbed light, millionths of a µg: LUE 2.5 µg/J
+/// × warmth (‰) × the live share of the shoot × how open its stomata are (‰).
+fn grown_pg(uj: i128, ft: i64, live: i64, shoot: i64, status: i64) -> i128 {
+    uj * grass::LUE_X10 as i128 * ft as i128 * status as i128 / 10_000_000 * live as i128 / shoot.max(1) as i128
+}
+
+/// Two fractions of 2³² for the `n`th pulse at (x, y) that fill the unit
+/// square evenly as `n` runs (the R2 sequence: steps of 1/ρ and 1/ρ², ρ the
+/// plastic number), from a start of each column's own. Rounding by them adds
+/// up to the true amount over a few pulses, with nothing to keep or save.
+fn turns(x: u16, y: u16, n: u64) -> [u64; 2] {
+    let h = fv_core::rng::hash(0x6a17, 0, x as u64, y as u64);
+    [(h >> 32).wrapping_add(n.wrapping_mul(3_242_174_889)) & 0xffff_ffff, (h & 0xffff_ffff).wrapping_add(n.wrapping_mul(2_447_445_414)) & 0xffff_ffff]
+}
+/// `amount` in whole grains of `grain`, rounded up if `turn` says so.
+fn grains(amount: i128, grain: i128, turn: u64) -> i64 { ((amount.max(0) + (grain * turn as i128 >> 32)) / grain) as i64 }
+
 /// Tallies for comparison with the growth clock.
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
 pub struct LiveTally {
     pub pulses: u64,
-    /// PAR absorbed by grass, J (as sampled).
-    pub absorbed_j: i128,
+    /// PAR absorbed by grass, µJ (as sampled).
+    pub absorbed_uj: i128,
     /// Dry matter fixed, µg.
     pub fixed: i128,
     /// Water moved from soil into grass cells (sap flow), µg.
@@ -67,7 +91,7 @@ pub fn pulse(sim: &mut Sim, columns: &mut [Column], every: u64, tally: &mut Live
         // Visible light arriving this tick (µJ), intercepted and absorbed, × the interval.
         let inc: i64 = sim.light.incident[gi].iter().sum();
         let absorbed_uj = inc as i128 * intercept_permille(&cell, &subs) as i128 / 1_000 * ab as i128 / 1_000 * every as i128;
-        tally.absorbed_j += absorbed_uj / 1_000_000;
+        tally.absorbed_uj += absorbed_uj;
         let mc = (cell.gas_temperature().0 - 273_150) as i64;
         let ft = grass::f_temp(mc);
         let shoot = cell.solid_mass().0;
@@ -77,15 +101,16 @@ pub fn pulse(sim: &mut Sim, columns: &mut [Column], every: u64, tally: &mut Live
         // capped by the hour's new shoot growth at this pulse's light.
         if sim.world.tick % TICKS_PER_HOUR < every {
             let avail = grass::available_water(&sim.world, col, grass::ROOT_CELLS);
-            let pot_day = ((absorbed_uj / 1_000_000) as i64 * grass::LUE_X10 / 10 * ft / 1_000 * live / shoot.max(1) * (TICKS_PER_HOUR * 24 / every) as i64).min(avail.max(0) / grass::TRANSPIRATION_RATIO);
+            let pot_day = ((grown_pg(absorbed_uj, ft, live, shoot, 1_000) * (TICKS_PER_HOUR * 24 / every) as i128 / 1_000_000) as i64).min(avail.max(0) / grass::TRANSPIRATION_RATIO);
             live -= grass::dying(live, mc, None, avail <= 0, 1, (pot_day - pot_day * grass::ROOT_PERMILLE / 1_000) * live.min(full) / full.max(1)) / 24;
         }
         // Wilting: stomata close as the live tissue's water falls below half
         // of what it holds when turgid; growth scales down to nothing.
         let turgid = grass::water_for(shoot, live).max(1);
         let status = (cell.water.0 * 2_000 / turgid).clamp(0, 1_000);
-        // µg = J × (µg/J): LUE 2.5 g/MJ.
-        let mut npp = (absorbed_uj / 1_000_000) as i64 * grass::LUE_X10 / 10 * ft / 1_000 * live / shoot.max(1) * status / 1_000;
+        // What this pulse's light makes, in whole grains (see [`GRAIN`]).
+        let turn = turns(col.x, col.y, sim.world.tick / every);
+        let mut npp = grains(grown_pg(absorbed_uj, ft, live, shoot, status), GRAIN as i128 * 1_000_000, turn[0]) * GRAIN;
         let room_live = (full - live).max(0);
         let room_total = (grass::MAX_STANDING * full - shoot).max(0);
         npp = npp.min(room_live.min(room_total) * 1_000 / (1_000 - grass::ROOT_PERMILLE));
@@ -96,7 +121,8 @@ pub fn pulse(sim: &mut Sim, columns: &mut [Column], every: u64, tally: &mut Live
         let co2_per = fixation(1_000).co2_in; // per mg of organic
         let organic_share = { let c = subs[GRASS as usize].composition; c[VOLATILE] + c[CHAR] };
         let max_by_co2 = co2_have * 1_000 / co2_per.max(1) * 1_000 / organic_share;
-        npp = npp.min(max_by_co2);
+        npp = npp.min(max_by_co2).max(0) / GRAIN * GRAIN;
+        let root = grains((npp * grass::ROOT_PERMILLE) as i128, GRAIN as i128 * 1_000, turn[1]) * GRAIN;
         let cells: Vec<[usize; 3]> = { let mut v: Vec<[usize; 3]> = (0..col.soil as usize).map(|k| col.soil_at(k)).collect(); v.push(g); v };
         let payer = cells.len() - 1;
         let c0 = *col;
@@ -105,9 +131,8 @@ pub fn pulse(sim: &mut Sim, columns: &mut [Column], every: u64, tally: &mut Live
         let mut sap = 0i64;
         let r = live_edit(sim, &cells, payer, |w| {
             if npp > 0 {
-                let root = npp * grass::ROOT_PERMILLE / 1_000;
-                let sh = npp - root;
-                for (at, m) in [(g, sh), (top, root)] {
+                for (at, m) in [(g, npp - root), (top, root)] {
+                    if m == 0 { continue }
                     if let Some(fl) = add_tissue(w, at, GRASS, m, top, top) {
                         if at == top { root_added += m }
                         // The air side of fixation happens in the grass cell.
@@ -120,7 +145,7 @@ pub fn pulse(sim: &mut Sim, columns: &mut [Column], every: u64, tally: &mut Live
             }
             // Sap flow: keep live tissue wet (the engine evaporates it).
             let c = *w.get(g[0], g[1], g[2]);
-            let want = grass::water_for(c.solid_mass().0, live + fixed - fixed * grass::ROOT_PERMILLE / 1_000) - c.water.0;
+            let want = grass::water_for(c.solid_mass().0, live + fixed - root_added) - c.water.0;
             if want > 0 {
                 let got = grass::take_water_pub(w, &c0, grass::ROOT_CELLS, want);
                 w.get_mut(g[0], g[1], g[2]).water.0 += got;
@@ -129,7 +154,7 @@ pub fn pulse(sim: &mut Sim, columns: &mut [Column], every: u64, tally: &mut Live
             Flows::default()
         });
         match r {
-            Ok(_) => { tally.fixed += fixed as i128; tally.sap += sap as i128; col.roots += root_added; col.live = (live + fixed - fixed * grass::ROOT_PERMILLE / 1_000).min(sim.world.get(g[0], g[1], g[2]).solid_mass().0) }
+            Ok(_) => { tally.fixed += fixed as i128; tally.sap += sap as i128; col.roots += root_added; col.live = (live + fixed - root_added).min(sim.world.get(g[0], g[1], g[2]).solid_mass().0) }
             Err(_) => tally.undone += 1,
         }
         col.mark_living(&mut sim.world);

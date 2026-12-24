@@ -81,3 +81,37 @@ fn a_live_pulse_brings_the_grass_no_heat_but_the_waters() {
     }
     assert!(drank > 200 && quiet > 200, "{drank} drinks, {quiet} soil cells left alone");
 }
+
+/// What the live clock grows is what the light it caught can make, however
+/// often it pulses, and of grass's own composition. (Each pulse makes a few
+/// µg, and rounded down at every step they came to a sixth too little at a
+/// pulse every 200 ticks and to nothing at one every 20; what did grow was
+/// about a fifth mineral.)
+#[test]
+fn live_growth_is_what_its_light_makes_however_often_it_pulses() {
+    let t = celsius(18);
+    for every in [20, 200] {
+        let mut w = World::new(8, 8, 12, 11, t);
+        let subs = w.subs.clone();
+        for y in 0..8 { for x in 0..8 {
+            for z in 0..5 { w.set(x, y, z, Cell::solid_of(SOIL, 1_000, 200, t, &subs)) }
+            w.set(x, y, 5, Cell::solid_of(GRASS, 400, 1_200, t, &subs));
+        }}
+        let mut sim = Sim::new(w, Sky::afternoon());
+        let mut f = Flora::new(&sim, 7, 170);
+        let shoots = |s: &Sim| (0..64).fold([0i64; 3], |a, i| { let c = s.world.get(i % 8, i / 8, 5); [0, 1, 2].map(|k| a[k] + c.solid[k].0) });
+        for _ in 0..100 { sim.step() }
+        let before = shoots(&sim);
+        let mut tally = fv_plants::live::LiveTally::default();
+        for _ in 0..2_000 { fv_plants::live::pulse(&mut sim, &mut f.columns, every, &mut tally); sim.step() }
+        assert_eq!((sim.energy_gap(), sim.mass_gap()), (0, 0));
+        // 2.5 µg a J at 18 °C, wet and all alive.
+        let could = tally.absorbed_uj as f64 * 2.5 / 1e6;
+        let share = tally.fixed as f64 / could;
+        eprintln!("a pulse every {every} ticks: {} µg from {could:.0} the light could make", tally.fixed);
+        assert!((0.95..=1.03).contains(&share), "a pulse every {every} ticks grew {share:.3} of what its light makes");
+        let now = shoots(&sim);
+        let new = [0, 1, 2].map(|k| now[k] - before[k]);
+        assert!(new[2] > 0 && [new[0], new[1]] == [new[2] * 19, new[2] * 5], "new grass is {new:?} µg volatile, char and mineral");
+    }
+}
