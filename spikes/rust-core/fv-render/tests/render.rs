@@ -1006,6 +1006,23 @@ fn the_ground_under_a_bare_crown_is_darker_turf() {
 /// middle of it as (mean luminance step between neighbouring pixels, sRGB
 /// 0–255; mean saturation, HSV 0–1; mean luminance).
 fn meadow_patch(look: Option<(u8, u8, u8)>) -> (f64, f64, f64) {
+    let (px, pw, ph) = meadow_pixels(look);
+    let at = |x: u32, y: u32| { let i = ((y * pw + x) * 4) as usize; [px[i] as f64, px[i + 1] as f64, px[i + 2] as f64] };
+    let lum = |c: [f64; 3]| c[0] * 0.2126 + c[1] * 0.7152 + c[2] * 0.0722;
+    let (mut step, mut sat, mut l, mut n) = (0.0, 0.0, 0.0, 0.0);
+    for y in ph / 2 - 15..ph / 2 + 15 { for x in pw / 2 - 30..pw / 2 + 30 {
+        let c = at(x, y);
+        let (hi, lo) = (c[0].max(c[1]).max(c[2]), c[0].min(c[1]).min(c[2]));
+        step += ((lum(c) - lum(at(x + 1, y))).abs() + (lum(c) - lum(at(x, y + 1))).abs()) / 2.0;
+        sat += if hi > 0.0 { (hi - lo) / hi } else { 0.0 };
+        l += lum(c);
+        n += 1.0;
+    } }
+    (step / n, sat / n, l / n)
+}
+
+/// The meadow of `meadow_patch`, drawn: its RGBA pixels, width, height.
+fn meadow_pixels(look: Option<(u8, u8, u8)>) -> (Vec<u8>, u32, u32) {
     use fv_core::cell::Cell;
     use fv_core::substance::{GRASS, SOIL};
     use fv_core::units::celsius;
@@ -1031,18 +1048,7 @@ fn meadow_patch(look: Option<(u8, u8, u8)>) -> (f64, f64, f64) {
         r.set_living(Living { foliage, ..Living::default() });
     }
     let px = r.render(&view, &Camera { centre: [16, 16, 5], scale: 1 });
-    let at = |x: u32, y: u32| { let i = ((y * pw + x) * 4) as usize; [px[i] as f64, px[i + 1] as f64, px[i + 2] as f64] };
-    let lum = |c: [f64; 3]| c[0] * 0.2126 + c[1] * 0.7152 + c[2] * 0.0722;
-    let (mut step, mut sat, mut l, mut n) = (0.0, 0.0, 0.0, 0.0);
-    for y in ph / 2 - 15..ph / 2 + 15 { for x in pw / 2 - 30..pw / 2 + 30 {
-        let c = at(x, y);
-        let (hi, lo) = (c[0].max(c[1]).max(c[2]), c[0].min(c[1]).min(c[2]));
-        step += ((lum(c) - lum(at(x + 1, y))).abs() + (lum(c) - lum(at(x, y + 1))).abs()) / 2.0;
-        sat += if hi > 0.0 { (hi - lo) / hi } else { 0.0 };
-        l += lum(c);
-        n += 1.0;
-    } }
-    (step / n, sat / n, l / n)
+    (px, pw, ph)
 }
 
 #[test]
@@ -1063,4 +1069,20 @@ fn a_late_march_meadow_draws_as_calm_straw_and_summer_stays_green() {
     eprintln!("summer turf: step {step:.2}, saturation {sat:.3}, luminance {lum:.1} (no plant looks: {plain_sat:.3}, {plain_lum:.1})");
     assert!(sat > 0.6 && (sat - plain_sat).abs() < 0.03, "summer grass stays green: saturation {sat:.3}");
     assert!(step > 4.0, "and lively: step {step:.2}");
+    // Straw still partly alive (hue 200): new shoots among it, a muted
+    // green in small tufts of a few pixels, not single bright specks.
+    let (px, pw, ph) = meadow_pixels(Some((200, 60, 110)));
+    let green = |x: u32, y: u32| { let i = ((y * pw + x) * 4) as usize; let (r, g, b) = (px[i] as f64, px[i + 1] as f64, px[i + 2] as f64); g > r * 1.05 && g > b * 1.3 };
+    let (mut shoots, mut tufted, mut n) = (0, 0, 0);
+    for y in ph / 2 - 15..ph / 2 + 15 { for x in pw / 2 - 30..pw / 2 + 30 {
+        n += 1;
+        if !green(x, y) { continue }
+        shoots += 1;
+        if green(x - 1, y) || green(x + 1, y) || green(x, y - 1) || green(x, y + 1) { tufted += 1 }
+    } }
+    let share = shoots as f64 / n as f64;
+    let clustered = tufted as f64 / shoots.max(1) as f64;
+    eprintln!("part-live straw: shoots on {share:.3} of pixels, {clustered:.2} of them beside another");
+    assert!(share > 0.01, "no new shoots: {share:.3} of pixels");
+    assert!(clustered > 0.7, "shoots are single specks: only {clustered:.2} beside another");
 }

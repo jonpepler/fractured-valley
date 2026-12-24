@@ -734,9 +734,12 @@ fn water_px(v: VOut, p: vec2<i32>, q: vec2<i32>, face: i32, h: u32) -> vec3<f32>
 const THATCH: f32 = 1.0;
 const THATCH_SHADE: f32 = 0.82;
 // The share of a part-live grass cell's upper blades drawn as new shoots
-// (at its `shoots`, lib.rs), and their green (linear: sRGB 124, 176, 62).
+// (at its `shoots`, lib.rs), and their muted March green (linear: sRGB
+// 104, 138, 64). They come up in small tufts: 2 × 2 pixel blocks
+// (world-anchored, so they run across cells) less one corner.
 const SHOOTS: f32 = 0.35;
-const SHOOT_GREEN = vec3<f32>(0.202, 0.434, 0.048);
+const SHOOT_GREEN: vec3<f32> = vec3<f32>(0.138, 0.254, 0.051);
+const SHOOT_TUFT: f32 = 0.75;
 
 // Grass and leaves: a sparse tuft of blades, so what's under it shows through.
 fn tuft_colour(v: VOut) -> vec4<f32> {
@@ -843,8 +846,14 @@ fn tuft_colour(v: VOut) -> vec4<f32> {
     // Grass past its summer still partly alive: a few of its upper blades
     // are the new season's green shoots among the straw.
     let shoots = select(0.0, f32((v.living.y >> 16u) & 0xffu) / 255.0, (v.living.y >> 24u) == 0xffu && !leaves);
-    if !thatch && p.y <= 1 && unit(hash4(v.cell.x * 32 + p.x + (p.y + 1) * 4, v.cell.y, v.cell.z, 61)) < SHOOTS * shoots {
-        albedo = mix(albedo, SHOOT_GREEN, 0.8);
+    // (Picked per 2 × 2 block of pixels, one corner of it left out, so
+    // they read as small tufts, not single bright specks; as many on
+    // the whole.)
+    let sb = vec2<i32>(floor(vec2<f32>(qn) / 2.0));
+    let sh = hash4(sb.x, sb.y, 61, 7);
+    let corner = (qn.x - 2 * sb.x) + 2 * (qn.y - 2 * sb.y);
+    if !thatch && p.y <= 1 && i32(sh & 3u) != corner && unit(sh >> 8u) < SHOOTS * shoots / SHOOT_TUFT {
+        albedo = mix(albedo, SHOOT_GREEN, 0.85);
     }
     var col = albedo * shown(v.light.rgb) * shade * relief(v);
     // Glowing blades: a fixed pattern averaging 1, brightness from the sim.

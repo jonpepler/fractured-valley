@@ -1729,9 +1729,9 @@ fn leafy_colour(base: [f32; 3], substance: u8, l: &fv_draw::Leafy, grade: &Grade
     let autumn = if grass { lin([182, 162, 100]) } else {
         lin(match h % 7 { 0 | 1 | 2 => [206, 166, 44], 3 | 4 => [206, 112, 36], 5 => [170, 56, 34], _ => [150, 150, 52] })
     };
-    // (Grass: tawny in autumn, then a dull buff, last year's bleached
-    // straw, not yellow.)
-    let dead = lin(if grass { [172, 160, 128] } else { [112, 80, 50] });
+    // (Grass: tawny in autumn, then a pale wheat buff, last year's
+    // bleached straw, not yellow.)
+    let dead = lin(if grass { [190, 170, 118] } else { [112, 80, 50] });
     let hue = (l.hue as f32 + ((h >> 8) % 29) as f32 - 14.0).clamp(0.0, 255.0);
     let c = if hue < 48.0 { mix(spring, base, hue / 48.0) } else if hue < 128.0 { mix(base, autumn, (hue - 48.0) / 80.0) } else { mix(autumn, dead, (hue - 128.0) / 127.0) };
     let s = l.stress as f32 / 255.0;
