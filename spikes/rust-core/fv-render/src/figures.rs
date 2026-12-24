@@ -14,7 +14,7 @@
 //! [`fv_draw::standin::pose`]. View only: nothing flows back.
 
 use bytemuck::{Pod, Zeroable};
-use fv_core::view::{Block, View, AIR, POROUS};
+use fv_core::view::{Block, View, AIR, POROUS, SOLID};
 use fv_draw::{Figure, Mark, Part, Plan};
 
 /// One bone as the GPU sees it (see `figures.wgsl`, `Bone`).
@@ -424,8 +424,10 @@ const FIRE_LIGHTS: usize = 16;
 /// same physics, averaged, as `glow_split` takes it). Gives the way to the
 /// fire (xyz, weighted by glow over distance squared) and that share (w),
 /// and the light with its fire part so coloured. By day, or far from a
-/// fire, nothing changes.
-fn fire_toward(fires: &[([f32; 3], [f32; 3])], joints: &[[f32; 3]], light: [f32; 3]) -> ([f32; 4], [f32; 3]) {
+/// fire, nothing changes. A fire the figure can't see (`fire_seen`: a
+/// wall or a roof between them) lights no side of it, and the fire's share
+/// shrinks by the part of its light so hidden.
+fn fire_toward(view: &View, fires: &[([f32; 3], [f32; 3])], joints: &[[f32; 3]], light: [f32; 3]) -> ([f32; 4], [f32; 3]) {
     if fires.is_empty() || joints.is_empty() { return ([0.0; 4], light) }
     let sum: f32 = light.iter().sum();
     if sum <= 0.0 { return ([0.0; 4], light) }
@@ -441,15 +443,78 @@ fn fire_toward(fires: &[([f32; 3], [f32; 3])], joints: &[[f32; 3]], light: [f32;
         (v[0].abs() <= reach && v[1].abs() <= reach).then(|| (v, (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).max(1.0), glow))
     }).collect();
     if near.len() > FIRE_LIGHTS { near.select_nth_unstable_by(FIRE_LIGHTS, |a, b| a.1.total_cmp(&b.1)); near.truncate(FIRE_LIGHTS) }
-    let (mut d, mut colour) = ([0.0f32; 3], [0.0f32; 3]);
+    // Seen from the chest: halfway from the joints' middle to the highest.
+    let top = joints.iter().fold(mid[2], |m, p| m.max(p[2]));
+    let chest = [mid[0], mid[1], 0.5 * (mid[2] + top)];
+    let (mut d, mut colour, mut all, mut seen) = ([0.0f32; 3], [0.0f32; 3], 0.0f32, 0.0f32);
     for (v, r2, glow) in near {
         let w: f32 = glow.iter().sum::<f32>() / r2;
-        for k in 0..3 { d[k] += w * v[k] / r2.sqrt(); colour[k] += glow[k] / r2 }
+        all += w;
+        let s = fire_seen(view, [mid[0] + v[0], mid[1] + v[1], mid[2] + v[2]], chest);
+        if s <= 0.0 { continue }
+        seen += w * s;
+        for k in 0..3 { d[k] += s * w * v[k] / r2.sqrt(); colour[k] += s * glow[k] / r2 }
     }
     let (l, c) = ((d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt(), colour.iter().sum::<f32>());
-    if !(l > 0.0 && c > 0.0) { return ([0.0; 4], light) }
+    if !(l > 0.0 && c > 0.0 && all > 0.0) { return ([0.0; 4], light) }
+    let share = share * (seen / all).min(1.0);
     let light = std::array::from_fn(|k| light[k] * (1.0 - share) + sum * share * colour[k] / c);
     ([d[0] / l, d[1] / l, d[2] / l, share], light)
+}
+
+/// How much of a fire (its glowing column's light at `from`, world cells)
+/// a figure's chest (`to`) sees, 0 … 1: rays from the glow and from 0.4
+/// and 0.8 m above it (the flames), each walked cell by cell through the
+/// view (a DDA) and stopped by a solid cell. What is within
+/// `super::FIRE_NEAR_CLEAR` of the fire (its own logs and hearth stones),
+/// a glowing cell, the chest's own cell and anything outside the view
+/// don't block, nor do leaves and grass. Each ray is walked on its own: an
+/// eave can hide the flames' top while the glow below it is seen.
+fn fire_seen(view: &View, from: [f32; 3], to: [f32; 3]) -> f32 {
+    let at = view.at.map(|v| v as f32);
+    let to = [to[0] - at[0], to[1] - at[1], to[2] - at[2]];
+    let mut seen = 0.0;
+    for up in [8.0, 4.0, 0.0] {
+        let from = [from[0] - at[0], from[1] - at[1], from[2] - at[2] + up];
+        if clear_line(view, from, to, super::FIRE_NEAR_CLEAR) { seen += 1.0 / 3.0 }
+    }
+    seen
+}
+
+/// Whether nothing solid lies on the straight line `from` → `to` (view
+/// cells), the cells it crosses walked in order (Amanatides–Woo), the
+/// first `skip` cells' length of it and the last cell not counted. Bounded
+/// by the cells crossed (at most the three spans' sum).
+fn clear_line(view: &View, from: [f32; 3], to: [f32; 3], skip: f32) -> bool {
+    let n = [view.nx as i32, view.ny as i32, view.nz as i32];
+    let dir: [f32; 3] = std::array::from_fn(|k| to[k] - from[k]);
+    let len = (dir[0] * dir[0] + dir[1] * dir[1] + dir[2] * dir[2]).sqrt();
+    if !(len.is_finite() && len > 0.0) || len > 4.0 * super::FIRE_REACH as f32 { return true }
+    let mut c: [i32; 3] = std::array::from_fn(|k| from[k].floor() as i32);
+    let end: [i32; 3] = std::array::from_fn(|k| to[k].floor() as i32);
+    let step: [i32; 3] = std::array::from_fn(|k| if dir[k] > 0.0 { 1 } else { -1 });
+    // Along the line (0 … 1): where it next crosses a cell wall on each
+    // axis, and how far apart those crossings are.
+    let delta: [f32; 3] = std::array::from_fn(|k| if dir[k] != 0.0 { (1.0 / dir[k]).abs() } else { f32::INFINITY });
+    let mut next: [f32; 3] = std::array::from_fn(|k| {
+        if dir[k] == 0.0 { return f32::INFINITY }
+        let wall = if dir[k] > 0.0 { c[k] as f32 + 1.0 } else { c[k] as f32 };
+        (wall - from[k]) / dir[k]
+    });
+    let near = skip / len;
+    let cells = (0..3).map(|k| (end[k] - c[k]).abs()).sum::<i32>();
+    for _ in 0..cells {
+        // Into the next cell.
+        let k = if next[0] <= next[1] && next[0] <= next[2] { 0 } else if next[1] <= next[2] { 1 } else { 2 };
+        let t = next[k];
+        c[k] += step[k];
+        next[k] += delta[k];
+        if c == end || t > 1.0 { break }
+        if t < near || (0..3).any(|k| c[k] < 0 || c[k] >= n[k]) { continue }
+        let cell = &view.cells[((c[2] * n[1] + c[1]) * n[0] + c[0]) as usize];
+        if cell.kind == SOLID && cell.glow.iter().sum::<f32>() <= super::SELF_LIT_W { return false }
+    }
+    true
 }
 
 /// How much of the sky a figure sees, 0 … 1: the share of the 3 × 3
@@ -774,7 +839,7 @@ pub(crate) fn bones(view: &View, figures: &[crate::held::Drawn], grade: &super::
         // open sky gets it, none under a roof) and the low sky's glow.
         let open = if fill != [0.0; 3] || dusk > 0.0 { sky_open(view, cover, joints, f.at) } else { 0.0 };
         let light: [f32; 3] = std::array::from_fn(|k| near[k].max(fill[k] * open));
-        let (fire, light) = fire_toward(&fires, joints, light);
+        let (fire, light) = fire_toward(view, &fires, joints, light);
         // The low sky's glow on this figure (light.w), in the no-outline looks.
         let glow = if look_flags & LOOK_NOLINE != 0 && dusk > 0.0 { dusk * open } else { 0.0 };
         // Long dead: pallor, toward a grey-green.
@@ -1198,6 +1263,46 @@ mod tests {
         let mut v = cells(48);
         for y in 40..48 { for x in 40..48 { v.cells[(32 * 48 + y) * 48 + x].kind = SOLID } }
         assert_eq!(sky_open(&v, &[], &joints, at), 0.0);
+    }
+
+    /// A figure the fire can't see takes no warm side from it: a fire, a
+    /// wall one cell thick and a figure behind it (the ground round it
+    /// warm all the same) gets no highlight; without the wall it does; a
+    /// low wall hiding the glow but not the flames over it lets part
+    /// through; and the fire's own hearth stones hide nothing.
+    #[test]
+    fn a_wall_between_figure_and_fire_hides_its_warm_side() {
+        let (n, nz, at) = (40usize, 24usize, [100, 200, 0]);
+        let ground = || {
+            let mut v = View { nx: n, ny: n, nz, cells: vec![ViewCell::default(); n * n * nz], colours: vec![], tick: 0, bodies: vec![], at, blocks: vec![], blocks_version: 0, tint: None, haze: vec![] };
+            for z in 0..3 { for y in 0..n { for x in 0..n { v.cells[(z * n + y) * n + x].kind = SOLID } } }
+            v
+        };
+        let wall = |v: &mut View, x: usize, top: usize| { for z in 3..top { for y in 0..n { v.cells[(z * n + y) * n + x].kind = SOLID } } };
+        // The fire's glowing column (world cells) 1 m from a person standing
+        // 1.7 m tall; the ground's light round them warm.
+        let fires = [([at[0] as f32 + 5.5, at[1] as f32 + 20.5, 3.5], [1.0, 0.45, 0.1])];
+        let joints = [[115.5, 220.5, 3.0], [115.5, 220.5, 11.0], [115.6, 220.4, 20.0]];
+        let light = [1.0, 0.7, 0.4];
+        let open = ground();
+        let (lit, warm) = fire_toward(&open, &fires, &joints, light);
+        assert!(lit[3] > 0.9 && lit[0] < -0.7, "in the open it faces the fire: {lit:?}");
+        assert!(warm[2] < light[2]);
+        let mut walled = ground();
+        wall(&mut walled, 10, 21);
+        assert_eq!(fire_toward(&walled, &fires, &joints, light), ([0.0; 4], light), "behind the wall: no warm side");
+        let mut low = ground();
+        wall(&mut low, 10, 10);
+        let (part, _) = fire_toward(&low, &fires, &joints, light);
+        assert!(part[3] > 0.2 && part[3] < lit[3] - 0.2, "a low wall hides part: {} of {}", part[3], lit[3]);
+        let mut hearth = ground();
+        for x in [4, 7] { for z in 3..5 { hearth.cells[(z * n + 20) * n + x].kind = SOLID } }
+        assert_eq!(fire_toward(&hearth, &fires, &joints, light), (lit, warm), "the hearth's own stones");
+        // The other way round, and out past the view's edge: still lit.
+        let back = [[at[0] as f32 + 5.5, at[1] as f32 + 20.5, 3.5], [at[0] as f32 + 15.5, at[1] as f32 + 20.5, 20.0]];
+        assert_eq!(fire_seen(&open, back[1], back[0]), 1.0);
+        assert_eq!(fire_seen(&walled, back[1], back[0]), 0.0);
+        assert_eq!(fire_seen(&open, [at[0] as f32 - 20.5, at[1] as f32 + 20.5, 3.5], back[1]), 1.0);
     }
 
     /// The low sky's glow on the figures: none by day or at night, full

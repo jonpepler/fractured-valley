@@ -242,7 +242,8 @@ fn fs_bone(v: VOut) -> FOut {
     // Lit as a cell's face turned the same way is (top 1, sides about half).
     sky_seen = 0.5 + 0.5 * max(n.z, 0.0);
     // Firelight comes from the fire: the side facing it takes more of the
-    // fire's share of the light, the side away less (figures.rs `fire_toward`).
+    // fire's share of the light, the side away less (figures.rs `fire_toward`;
+    // a fire it can't see, behind a wall or a roof, gives it none).
     fire_near = select(0.0, 1.0, v.fire.w > 0.0);
     let facing_fire = clamp((dot(n, v.fire.xyz) + FIRE_WRAP) / (1.0 + FIRE_WRAP), 0.0, 1.0);
     let fl = v.light.rgb * (1.0 - v.fire.w + v.fire.w * (FIRE_BACK + (FIRE_FRONT - FIRE_BACK) * facing_fire));
