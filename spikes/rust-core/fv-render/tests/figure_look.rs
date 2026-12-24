@@ -434,6 +434,28 @@ fn food_in_a_foxs_mouth_shows() {
     }
 }
 
+/// What tells a flying bird from a hopping one: its shadow on the ground
+/// under it, apart from it, as wide as the bird and fainter the higher it is.
+#[test]
+fn a_small_bird_in_flight_has_a_shadow_that_shows() {
+    let (mut r, v, _) = renderer();
+    let none = draw(&mut r, &v, vec![]);
+    let mut shadow = |up: f32| {
+        let f = Figure { id: 1, plan: Plan::Bird, at: [12.0, 12.0, 5.0 + up], hint: Hint::Fly, size: 1.4, facing: [0.7071, -0.7071], ..Figure::default() };
+        let px = draw(&mut r, &v, vec![f]);
+        // Ground a good deal darker than bare, and no other colour (the
+        // bird's own pixels change the balance of the three).
+        let dark: Vec<f32> = px.chunks(4).zip(none.chunks(4)).filter_map(|(a, b)| {
+            let k = [0, 1, 2].map(|i| a[i] as f32 / b[i].max(1) as f32);
+            (k[0] < 0.93 && k.iter().all(|x| (x - k[0]).abs() < 0.06)).then_some(k[0])
+        }).collect();
+        (dark.len() / 4, dark.iter().sum::<f32>() / dark.len().max(1) as f32)
+    };
+    let (low, high) = (shadow(3.0), shadow(9.0));
+    assert!(low.0 >= 3 && low.1 < 0.82, "{low:?}");
+    assert!(high.1 > low.1 + 0.01, "{low:?} {high:?}");
+}
+
 /// Over the body's own cells a dead animal's picture sinks away: little by
 /// little, and at the last it is next to nothing, so where it ends doesn't show.
 #[test]

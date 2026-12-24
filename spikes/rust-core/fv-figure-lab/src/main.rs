@@ -479,7 +479,10 @@ fn main() {
     }
     if args.len() >= 3 && args[1] == "motion" {
         if args[2] == "feet" { return motion::feet() }
-        if args[2] == "film" { return motion::film(&args.iter().position(|a| a == "--out").map_or(".".to_string(), |i| args[i + 1].clone())) }
+        if args[2] == "film" {
+            let get = |k: &str| args.iter().position(|a| a == k).map(|i| args[i + 1].as_str());
+            return motion::film(get("--out").unwrap_or("."), get("--only"));
+        }
         return motion::run(&args[2], &args.iter().position(|a| a == "--out").map_or(".".to_string(), |i| args[i + 1].clone()));
     }
     if args.len() >= 3 && args[1] == "carcass" {

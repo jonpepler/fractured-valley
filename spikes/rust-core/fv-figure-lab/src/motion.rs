@@ -172,8 +172,8 @@ pub fn feet() {
 
 const FPS: u32 = 30;
 
-/// `motion film`.
-pub fn film(out: &str) {
+/// `motion film [--only MOVE]`.
+pub fn film(out: &str, only: Option<&str>) {
     std::fs::create_dir_all(out).unwrap();
     // (What it's called, how wide the picture is, how many times over, and
     // how long it takes to come and go, s.)
@@ -183,6 +183,7 @@ pub fn film(out: &str) {
         ("tit-hop", "Great tit, hopping, 0.5 m/s", Build::GREAT_TIT, TIT_I, Go::Walk(500), 480, 1, 24),
         ("tit-flight", "Great tit, flying", Build::GREAT_TIT, TIT_I, Go::Fly, 960, 4, 5),
     ] {
+        if only.is_some_and(|o| o != file) { continue }
         const SPAN: usize = 120;
         let (scale, high, foot) = (4u32, 300u32, 84u32);
         let mut field = Sim::new(world(SPAN, SPAN, 28), sky_of("clear"));
@@ -207,6 +208,8 @@ pub fn film(out: &str) {
         let edge = wide as f32 / 2.0 + 12.0 * scale as f32;
         let frames: Vec<_> = moments(seconds * FPS as usize, build, &go, [1, -1], 0, 1.0 / FPS as f32).into_iter().filter(|(f, ..)| far(f).abs() < edge).collect();
         assert!(far(&frames[0].0) < 8.0 * scale as f32 - wide as f32 / 2.0 && far(&frames.last().unwrap().0) > wide as f32 / 2.0 - 8.0 * scale as f32, "{file}: it doesn't cross the whole view");
+        let up: Vec<f32> = frames.iter().filter(|(f, ..)| far(f).abs() < wide as f32 / 2.0).map(|(f, ..)| (f.at[2] - GROUND) * 10.0).collect();
+        let up = (up.iter().copied().fold(f32::MAX, f32::min), up.iter().copied().fold(0.0, f32::max));
         let mut one = Vec::new();
         for (f, tick, frac) in frames {
             let mut f = f;
@@ -218,7 +221,11 @@ pub fn film(out: &str) {
             text(&mut img, iw, 6, 7, title, 2, [0xf0, 0xe8, 0xd8]);
             blit(&mut img, iw, &px, wide, high, (iw - wide) / 2, 28);
             for (n, l) in ["SIMULATED: the body and its moves. SCRIPTED: where it goes.", "HAND-DRAWN: the game's pictures, in step with the body.",
-                if sp == HARE_I { "EXAGGERATED: ears. Its body is drawn shorter than life." } else { "EXAGGERATED: its size, about twice life; a hop's height." }].iter().enumerate() { text(&mut img, iw, 6, 28 + high + 8 + 24 * n as u32, l, 2, [0xf0, 0xd0, 0x80]) }
+                &match file {
+                    "tit-hop" => "EXAGGERATED: its size, about twice life; a hop's height.".to_string(),
+                    "tit-flight" => format!("{:.0} to {:.0} cm up. EXAGGERATED: it and its shadow, twice life.", up.0, up.1),
+                    _ => "EXAGGERATED: ears. Its body is drawn shorter than life.".to_string(),
+                }].iter().enumerate() { text(&mut img, iw, 6, 28 + high + 8 + 24 * n as u32, l, 2, [0xf0, 0xd0, 0x80]) }
             one.push(img);
         }
         use std::io::Write;

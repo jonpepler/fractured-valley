@@ -600,6 +600,8 @@ pub(crate) fn dusk_glow(elev: f32) -> f32 {
 /// How far above the ground (cells) a figure counts as in the air, its
 /// shadow then on the ground below it.
 pub(crate) const AIRBORNE_CELLS: f32 = 1.5;
+/// How high a small bird flies (cells) when its shadow is as faint as it gets.
+const BIRD_SHADOW_GONE: f32 = 40.0;
 
 /// The top of the first thing below `p` that isn't air (z, world cells),
 /// within `depth` cells, if the view holds it.
@@ -930,11 +932,15 @@ pub(crate) fn bones(view: &View, figures: &[crate::held::Drawn], grade: &super::
         let airborne = flying || below.is_some_and(|g| f.at[2] - g > AIRBORNE_CELLS);
         let ground = if airborne { below } else { Some(f.at[2]) };
         if let (Some((along, across)), Some(gz)) = (foot, ground) {
+            // (A small bird's is as large as it is drawn, twice life, and the
+            // darker the lower it flies: it is what tells flying from hopping.)
+            let bird = drawn.small && airborne && f.plan == Plan::Bird;
+            let (along, across) = if bird { (2.0 * along, 2.0 * across) } else { (along, across) };
             let r = along.max(across);
             // (Under a small animal held in mid-leap, darker than life: it is
             // what tells how high it is.)
             let leaping = drawn.small && quad_clear(joints, f.at[2]);
-            let (core, edge) = if leaping { (0.32, 0.55) } else if airborne { (0.72, 0.86) } else { (0.5, 0.72) };
+            let (core, edge) = if leaping { (0.32, 0.55) } else if bird { let k = ((f.at[2] - gz) / BIRD_SHADOW_GONE).clamp(0.0, 1.0); (0.45 + 0.35 * k, 0.62 + 0.28 * k) } else if airborne { (0.72, 0.86) } else { (0.5, 0.72) };
             shadows.push(Bone { a: [f.at[0], f.at[1], gz, along], b: [f.at[0], f.at[1], gz, across.min(r)], albedo: [core, edge, 0.0, 0.0], alt: [0.0; 4], light: [0.0; 4], facing, patch: [0.0; 4], patch_dir: [0.0; 4], fire: [0.0; 4] });
         }
         let girth = f.shape.girth.max(20) as f32 / 100.0;
