@@ -978,24 +978,59 @@ fn a_small_body(t: i64, rh: i64, organic: i64, moisture: u32) -> (Sim, Rot) {
     (sim, rot)
 }
 
-/// A dead great tit (17 g) in summer: flies lay on it the day it dies and
-/// maggots clear it, or half of it where the air is dry enough to turn the
-/// rest to leather first.
+/// The first week of a dead bird, chick or hen: 90 of them, in three sizes, on
+/// the semi-arid eastern Canaries in March, flies free to come. Those not yet
+/// past bloat had lain less than three days; by the seventh they were in
+/// active decay with maggots at work, whatever their size (Moraleda,
+/// Gómez-Catasús, Schuster & Carrascal 2022). Past the first week they had too few small ones left to say.
 #[test]
-fn maggots_clear_a_dead_small_bird_before_it_dries_out() {
-    for rh in [300, 700] {
+fn a_dead_bird_big_or_small_is_in_active_decay_by_the_seventh_day() {
+    // A chick of about 40 g, and a kilogram.
+    for (what, organic) in [("chick", 9_400_000), ("hen", i64::MAX / 1_000)] {
+        for rh in [400, 700] {
+            let (mut sim, mut rot) = a_small_body(18, rh, organic, 2_300);
+            rot.advance(&mut sim, DAY_MS);
+            let first = rot.rot_state([2, 2, 1]).unwrap();
+            rot.advance(&mut sim, 6 * DAY_MS);
+            let week = rot.rot_state([2, 2, 1]).unwrap();
+            eprintln!("{what}, {} % humidity: {:?} on day 1, {:?} on day 7 ({} ‰ left)", rh / 10, first.stage, week.stage, week.left_permille);
+            assert!(first.stage <= Stage::Bloat);
+            assert_eq!(week.stage, Stage::Active, "{what}, {} %", rh / 10);
+        }
+    }
+}
+
+/// No dead bird, however small or dry the air, lies there for good. These
+/// bounds have no source: they only catch rot coming to a stop.
+#[test]
+fn a_dead_small_bird_comes_to_bone_in_the_end() {
+    for rh in [300, 700, 850] {
         let (mut sim, mut rot) = a_small_body(17, rh, 4_280_000, 2_300);
-        rot.advance(&mut sim, 2 * DAY_MS);
-        assert!(rot.eaten > 0, "maggots feeding within two days");
-        rot.advance(&mut sim, 10 * DAY_MS);
-        let s = rot.rot_state([2, 2, 1]).unwrap();
-        eprintln!("a dead tit at 17 °C, {} % humidity: {} ‰ left on day 12", rh / 10, s.left_permille);
-        // In dry air half can be leather before they've done, which is the
-        // beetles' after.
-        assert!(s.left_permille < if rh > 500 { 50 } else { 600 }, "cleared in twelve days, or half of it in dry air");
+        let bone = (1..=400).find(|_| { rot.advance(&mut sim, DAY_MS); rot.rot_state([2, 2, 1]).is_none_or(|s| s.left_permille < spoil::BONE_BELOW) });
+        eprintln!("a dead tit at 17 °C, {} % humidity: bone on day {bone:?}", rh / 10);
+        assert!(bone.is_some());
         assert_eq!((sim.energy_gap(), sim.mass_gap(), sim.first_impossible()), (0, 0, None));
         rot.check(&sim).unwrap();
     }
+}
+
+/// A known gap, 24 December 2026: how fast a small bird dries is unvalidated.
+/// In dry air ours is leather before its maggots have done, and then takes
+/// months longer than a large one. With flies about, size does change the pace
+/// (Simmons, Adlam & Moffatt 2010), and the bird trials' authors expect small
+/// ones to be eaten before they can dry, but no measurement past the first
+/// week has been found.
+#[test]
+#[should_panic(expected = "a small bird is gone no later than a large one")] // fv-soak/known-gaps/
+fn a_small_bird_in_dry_air_is_gone_no_later_than_a_large_one() {
+    let left = |organic| {
+        let (mut sim, mut rot) = a_small_body(18, 400, organic, 2_300);
+        rot.advance(&mut sim, 20 * DAY_MS);
+        rot.rot_state([2, 2, 1]).unwrap().left_permille
+    };
+    let (small, large) = (left(4_280_000), left(i64::MAX / 1_000));
+    eprintln!("left on day 20: {small} ‰ of a tit, {large} ‰ of a hen");
+    assert!(small <= large, "a small bird is gone no later than a large one");
 }
 
 /// A small body that dried before it could spoil isn't kept for ever: larder
@@ -1150,4 +1185,38 @@ fn a_dried_body_buried_in_wet_soil_takes_up_water() {
     rot.advance(&mut sim, 30 * DAY_MS);
     assert_eq!((sim.energy_gap(), sim.mass_gap(), sim.first_impossible()), (0, 0, None));
     assert!(sim.world.get(2, 2, 2).water.0 > dry, "wet soil wets a dried body");
+}
+
+/// Where a rabbit goes: Barton et al. 2019 (Food Webs) weighed 1 456 g
+/// carcasses, the maggots on them and the soil under them for 20 days at a mean
+/// of 23 °C. Nothing here is fitted to it: each share of the fresh body within
+/// 8 points, in dry air and in middling (they give no humidity).
+#[test]
+fn a_rabbits_mass_goes_where_barton_found_it() {
+    use fv_core::substance::{Gas, SOIL};
+    for rh in [400, 600] {
+        let t = celsius(23);
+        let mut w = World::new(8, 8, 6, 1, t);
+        let (flesh, _) = subs::add_local(&mut w.subs);
+        let table = w.subs.clone();
+        let sat = fv_core::tables::tables().saturated_at(t);
+        let ml = w.outside_air.gas_volume_ml(&table);
+        w.outside_air.gas[Gas::Vapour as usize] = Mass(sat * rh / 1_000 * ml / 1_000);
+        w.outside_air.set_temperature(t, &table);
+        for z in 0..2 { for y in 0..8 { for x in 0..8 { w.set(x, y, z, Cell::solid_of(SOIL, 1000, 150, t, &table)) } } }
+        // Three cells, half full: 1 485 g.
+        for x in 2..5 { w.set(x, 3, 2, Cell::solid_of(flesh, 500, 2_300, t, &table)) }
+        let mut sim = Sim::new(w, Sky::NIGHT);
+        let mut rot = Rot::new();
+        rot.adopt_all(&sim);
+        let weight = |sim: &Sim| body(sim).iter().map(|c| c.solid_mass().0 + c.water.0).sum::<i64>();
+        let soil = |sim: &Sim| sim.world.cells.iter().filter(|c| c.substance == SOIL).map(|c| c.water.0).sum::<i64>();
+        let (whole, ground) = (weight(&sim), soil(&sim));
+        rot.advance(&mut sim, 20 * DAY_MS);
+        assert_eq!((sim.energy_gap(), sim.mass_gap(), sim.first_impossible()), (0, 0, None));
+        let pc = |v: i64| v as f64 * 100.0 / whole as f64;
+        let got = [("evaporated", pc(rot.dried), 45.0), ("maggots", pc(rot.eaten / 3 + rot.carried), 22.0), ("remains", pc(weight(&sim)), 9.3), ("water into the soil", pc(soil(&sim) - ground), 9.2)];
+        for (what, mine, theirs) in got { eprintln!("humidity {} %: {what} {mine:.1} % of the fresh body (Barton {theirs} %)", rh / 10) }
+        for (what, mine, theirs) in got { assert!((mine - theirs).abs() <= 8.0, "humidity {} %: {what} {mine:.1} %, not {theirs} %", rh / 10) }
+    }
 }

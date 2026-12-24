@@ -493,8 +493,10 @@ pub struct Rot {
     pub dried: i64,
     /// N gone to the air as ammonia (µg N).
     pub volatilised: i64,
-    /// Soft tissue eaten by the blowfly larvae stand-in (µg).
+    /// Soft tissue eaten by the blowfly larvae stand-in (µg), and the water
+    /// that left with them.
     pub eaten: i64,
+    pub carried: i64,
     /// Time (ms) since rot started at the end of each of the last 256
     /// steps (indexed by step modulo 256): what a patch stepped less often
     /// is owed when its turn comes.
@@ -1005,6 +1007,7 @@ impl Rot {
         self.dried += tally.dried;
         self.volatilised += tally.volatilised;
         self.eaten += tally.eaten;
+        self.carried += tally.carried;
         self.steps += 1;
     }
 }
@@ -1195,7 +1198,7 @@ fn move_n(p: &mut Work, d: i64) {
 }
 
 #[derive(Default)]
-struct Tally { refused: u64, humified: u64, respired: [i64; KINDS], fermented: [i64; KINDS], dried: i64, volatilised: i64, eaten: i64 }
+struct Tally { refused: u64, humified: u64, respired: [i64; KINDS], fermented: [i64; KINDS], dried: i64, volatilised: i64, eaten: i64, carried: i64 }
 
 /// Every rate over one step, worked out once (see [`kin::Rate`]).
 #[derive(Copy, Clone)]
@@ -1230,6 +1233,10 @@ fn hump_mean(l0: i64, l1: i64, dd: i64) -> i64 {
 /// above 9 °C since the eggs (~11 days at 20 °C, ~240 ADD; Woolf, Simmons &
 /// Singh 2016: migration at 237–267 ADD).
 const LARVAE_LEAVE: i64 = 120;
+
+/// Water in a grown maggot, ‰ of its dry mass: 218.7 g in 322.2 g of them,
+/// 68 % (Barton et al. 2019). It is the carcass's, and leaves with them.
+const LARVAE_WATER: i64 = 2_125;
 
 /// The least soft tissue a brood eats as if there were of it, µg: one fly's
 /// clutch, however small the body. About 110 to 200 eggs, whose maggots are reared on
@@ -1289,14 +1296,14 @@ fn larvae(prm: &Params, tally: &mut Tally, w: &mut World, books: &mut Books, at:
     // on a mummified body that rain has wetted included.
     want = (want as i128 * wet as i128 / ONE as i128) as i64;
     if p.later { want = want * prm.later_brood / 1_000 }
-    eat(tally, w, books, at, p, want.min(soft), dt, per, clock, coin_b);
+    eat(tally, w, books, at, p, want.min(soft), LARVAE_WATER, dt, per, clock, coin_b);
 }
 
 /// Insects eat `most` µg of a carcass patch's soft tissue, as far as the O₂
 /// here lets them respire it: a third leaves as insects, the rest is
 /// respired, its N left as ammonium.
 #[allow(clippy::too_many_arguments)]
-fn eat(tally: &mut Tally, w: &mut World, books: &mut Books, at: [usize; 3], p: &mut Work, most: i64, dt: i64, per: i64, clock: Clock, coin_b: u32) {
+fn eat(tally: &mut Tally, w: &mut World, books: &mut Books, at: [usize; 3], p: &mut Work, most: i64, water: i64, dt: i64, per: i64, clock: Clock, coin_b: u32) {
     let mut eat = most;
     if clock == Clock::Local {
         let c = w.get(at[0], at[1], at[2]);
@@ -1332,7 +1339,9 @@ fn eat(tally: &mut Tally, w: &mut World, books: &mut Books, at: [usize; 3], p: &
     // The respiring first (it can refuse; taking the larvae away can't,
     // once it has gone through), so a refusal leaves everything as it was.
     if book::edit(w, books, at, ch, clock).is_none() { tally.refused += 1; return }
-    let gone = book::take_matter(w, books, at, body);
+    // (With the water they are made of, or what there is of it.)
+    let (gone, wet) = book::take_wet(w, books, at, body, body * water / 1_000);
+    tally.carried += wet;
     debug_assert_eq!(gone, body, "the larvae leave with what they built");
     for k in [MIC, LIT_M, LIT_S] { p.pool[k] -= d[k]; p.n[k] -= n[k] }
     p.nh4 += n_out;
@@ -1369,7 +1378,8 @@ fn beetles(prm: &Params, tally: &mut Tally, w: &mut World, books: &mut Books, at
     if dry == 0 || warm == 0 || soft <= 0 { return }
     let den = 1_000 * ONE as i128 * 15_000 * DAY_MS as i128;
     let want = kin::round(p.start as i128 * prm.beetle_rate as i128 * dry as i128 * warm as i128 * dt as i128, den, coin_b.rotate_left(5)) as i64;
-    eat(tally, w, books, at, p, want.min(soft), dt, per, clock, coin_b);
+    // (Beetles find next to no water in what they eat, and make their own.)
+    eat(tally, w, books, at, p, want.min(soft), 0, dt, per, clock, coin_b);
 }
 
 /// How many fast-clock steps a quiet patch may let pass between its own

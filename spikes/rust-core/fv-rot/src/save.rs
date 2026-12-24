@@ -65,7 +65,7 @@ pub fn encode(rot: &Rot, sim: &Sim) -> Vec<u8> {
     let Rot {
         params, patches, refused, humified, steps, solid_changed, settled, surface, always_bare, seeped, wetted, watered, days, day_ms,
         tops: _, // Worked out again.
-        respired, fermented, dried, volatilised, eaten, ends, last_clock, last_dt, coats,
+        respired, fermented, dried, volatilised, eaten, carried, ends, last_clock, last_dt, coats,
     } = rot;
     let mut w = W(Vec::with_capacity(4_096 + patches.len() * 80));
     w.0.extend_from_slice(MAGIC);
@@ -92,7 +92,7 @@ pub fn encode(rot: &Rot, sim: &Sim) -> Vec<u8> {
     }
     w.i64(*day_ms);
     for v in respired.iter().chain(fermented) { w.i64(*v) }
-    for v in [dried, volatilised, eaten] { w.i64(*v) }
+    for v in [dried, volatilised, eaten, carried] { w.i64(*v) }
     w.len(ends.len());
     for v in ends { w.i64(*v) }
     w.u8(match last_clock { None => 0, Some(Clock::Local) => 1, Some(Clock::Climate) => 2 });
@@ -142,7 +142,7 @@ pub fn decode(bytes: &[u8], sim: &Sim) -> Result<Rot, String> {
     rot.day_ms = r.i64()?;
     for k in 0..KINDS { rot.respired[k] = r.i64()? }
     for k in 0..KINDS { rot.fermented[k] = r.i64()? }
-    (rot.dried, rot.volatilised, rot.eaten) = (r.i64()?, r.i64()?, r.i64()?);
+    (rot.dried, rot.volatilised, rot.eaten, rot.carried) = (r.i64()?, r.i64()?, r.i64()?, r.i64()?);
     let n = r.len()?;
     // None before the first step, then one for each of the last 256.
     if n != 0 && n != 256 { return Err(format!("fv-rot save: {n} step times, not 256")) }
@@ -176,12 +176,12 @@ impl Rot {
         }
         let Rot {
             params, patches, refused, humified, steps, solid_changed, settled, surface, always_bare, seeped, wetted, watered, days, day_ms, tops: _,
-            respired, fermented, dried, volatilised, eaten, ends, last_clock, last_dt, coats,
+            respired, fermented, dried, volatilised, eaten, carried, ends, last_clock, last_dt, coats,
         } = self;
         let mut h = Fnv(0xcbf2_9ce4_8422_2325);
-        let all: [&dyn std::fmt::Debug; 23] = [
+        let all: [&dyn std::fmt::Debug; 24] = [
             params, patches, refused, humified, steps, solid_changed, settled, surface, always_bare, seeped, wetted, watered, days, day_ms,
-            respired, fermented, dried, volatilised, eaten, ends, last_clock, last_dt, coats,
+            respired, fermented, dried, volatilised, eaten, carried, ends, last_clock, last_dt, coats,
         ];
         for v in all { write!(h, "{v:?};").expect("hashing never fails") }
         h.0

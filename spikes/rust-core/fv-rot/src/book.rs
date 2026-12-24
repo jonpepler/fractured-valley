@@ -430,12 +430,17 @@ pub fn convert(w: &mut World, books: &mut Books, at: [usize; 3], to: u8, clock: 
 /// every joule it carried (chemical and sensible) leave the world as a
 /// command (`Books.commands`, `Books.commands_mass`), the way fv-core
 /// books matter a command places. Returns what was taken.
-pub fn take_matter(w: &mut World, books: &mut Books, at: [usize; 3], dm: i64) -> i64 {
-    if !writable(w, at) { return 0 }
+pub fn take_matter(w: &mut World, books: &mut Books, at: [usize; 3], dm: i64) -> i64 { take_wet(w, books, at, dm, 0).0 }
+
+/// [`take_matter`], with up to `water` µg of the cell's water, as an eater
+/// that holds some takes it. Returns what was taken of each.
+pub fn take_wet(w: &mut World, books: &mut Books, at: [usize; 3], dm: i64, water: i64) -> (i64, i64) {
+    if !writable(w, at) { return (0, 0) }
     let subs = &w.subs;
     let before = *w.get(at[0], at[1], at[2]);
     let dm = dm.max(0).min(before.solid[VOLATILE].0);
-    if dm == 0 { return 0 }
+    let water = water.max(0).min(before.water.0);
+    if dm == 0 && water == 0 { return (0, 0) }
     // The matter takes its share of the solid's heat, by heat capacity, so
     // the cell keeps its temperatures exactly (no round trip through a
     // temperature, which lost up to a millikelvin a call: a carcass eaten a
@@ -444,16 +449,17 @@ pub fn take_matter(w: &mut World, books: &mut Books, at: [usize; 3], dm: i64) ->
     let cap0 = c.solid_capacity(subs).0 as i128;
     let e = (c.skin.0 + c.solid_energy.0) as i128;
     c.solid[VOLATILE].0 -= dm;
+    c.water.0 -= water;
     let cap1 = c.solid_capacity(subs).0 as i128;
     let heat = if cap0 > 0 { (e * (cap0 - cap1) / cap0).min(e) } else { 0 };
     shift_solid_heat(&mut c, -heat);
     keep_surface(&before, &mut c, subs);
-    if fv_core::world::impossible(&c, subs) { return 0 }
+    if fv_core::world::impossible(&c, subs) { return (0, 0) }
     let de = energy_of(&c, subs) - energy_of(&before, subs);
     books.commands += de;
-    books.commands_mass -= dm as i128;
+    books.commands_mass -= (dm + water) as i128;
     w.set(at[0], at[1], at[2], c);
-    dm
+    (dm, water)
 }
 
 /// Moves `dm` µg of mineral matter (mineral N carried in it) from the cell

@@ -23,7 +23,8 @@ they are defined, in `src/lib.rs` (`Params`), and checked in
 | How fast water passes through it (`Hide::through_20`) | 0.144 × 10⁻¹⁰ m²/s at 20 °C | sourced | Pork loin in air at 50 % humidity, 10 to 30 °C (Palmia, Pecoraro & Ferri 1993) |
 | Coldest that flies lay (10 °C) | 10 °C | sourced | *Calliphora vicina* still laid at 10 °C; two other species stopped at 16 and 17.5 °C (Ody, Bulling & Barnes 2017). The maggots grow as *Lucilia sericata*'s do (above 9 °C), so the stand-in is two flies in one. **Known gap:** in cool weather real *Calliphora* maggots would grow faster; to be put right when the field clock is next fitted |
 | Driest that flies lay on (`BEETLES_DRY`, lower end) | 400 g of water a kg dry; none on leather | [approx], the number [U] | On du Toit et al.'s stalled pigs, once the tissue dried again after 10 mm of water, "flies no longer deposited eggs". Reviews say the same of dry and mummified bodies (Obafunwa, Roe & Higley 2025; seen in summary, not in full), with rare exceptions. A donor's body that mummified over winter was first laid on 115 days on, after spring rain had partly wetted it (Owings et al. 2022, read in full). No measured moisture limit found |
-| Least a brood of maggots eats (`CLUTCH`) | As if from 7.5 g of dry soft tissue | [U] | One fly's clutch, about 110 to 200 eggs, at ~120 mg of fresh liver a maggot (what one rearing study supplied, not a measured appetite). So a tit is cleared in 6 days at 25 °C and 11 at 17 °C |
+| Least a brood of maggots eats (`CLUTCH`) | As if from 7.5 g of dry soft tissue | [U] | One fly's clutch, about 110 to 200 eggs, at ~120 mg of fresh liver a maggot (what one rearing study supplied, not a measured appetite). So a tit at 17 °C is cleared in 10 days in air at 85 % humidity, three quarters of it at 70 %, and under half at 30 % (the rest turns to leather, for the beetles). How fast a small bird dries is a known gap: nothing measured past the first week was found |
+| Water that maggots leave with (`LARVAE_WATER`) | 68 % of their weight | sourced | Barton et al. 2019: 218.7 g in 322.2 g of maggots |
 | Skin of a small body (`fv_core::hide::own_skin`) | Volume to the 2/3 by itself, to the 1/2 for a limb | [approx] | Shape alone: about 40 cm² for a 17 g bird |
 | Purge fluid draining from a carcass (`k_purge`) | 6 a year at full bloom | [approx] | Carter et al. 2007: a large share of the soft tissue enters the soil |
 | Wettest soil a carcass drains into (`DRAIN_TO`, `SEEP_TO`) | 65 % and 62 % of the pores | [approx] | Decomposers still work at full rate there (Linn & Doran 1984) |
@@ -98,3 +99,28 @@ says otherwise.
 - **A wooden roof doesn't keep rain off,** a body or the grass: a plank can't
   be told from a branch yet. Stone and soil do.
 - **On the fast clock** far-off rot is within about 1 % of near, not exact.
+
+## Checked against, not fitted to
+
+**A rabbit's budget** (Barton et al. 2019, Food Webs): 1 456 g carcasses with
+flies on grassland near Canberra, 20 days at a mean of 23 °C. Shares of the
+fresh body, against 1 485 g here at a steady 23 °C. They give no humidity.
+
+| | Barton | Here, 40 % humidity | Here, 60 % |
+|---|---|---|---|
+| Evaporated | 45 % | 47 % | 39 % |
+| Maggots, fresh weight | 22 % at their peak (day 4) | 16 % in all | 16 % in all |
+| Remains | 9 % | 16 % | 15 % |
+| Water into the soil | 9 % | 7 % | 15 % |
+
+The test `a_rabbits_mass_goes_where_barton_found_it` holds each within 8
+points. Remains are the furthest off.
+
+**A dead bird's first week** (Moraleda, Gómez-Catasús, Schuster & Carrascal
+2022, Scientific Reports 12:16188): 90 chicks, pigeons, quail and hens on
+Lanzarote and Fuerteventura in March. Fresh or bloated for under three days;
+in active decay, full of maggots, by the seventh, whatever the size. Here a
+40 g chick and a kilogram of hen at 18 °C, in air at 40 and 70 % humidity, are
+all in active decay on day 7, with 55 to 61 % of their soft tissue left
+(`a_dead_bird_big_or_small_is_in_active_decay_by_the_seventh_day`). Too few
+small ones lasted beyond that week for the study to say more.
