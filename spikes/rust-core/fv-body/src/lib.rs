@@ -334,7 +334,7 @@ impl Bodies {
             // The breath before anything it does this tick, so what it does
             // is done at the weight it then has; and before its skin sheds
             // heat, which the breath carries off too (`give_heat`, below).
-            if tick % HEAT_EVERY == 0 { let air = air_cells(b, sim); breath::breathe(b, sim, &air) }
+            if tick % HEAT_EVERY == 0 { breath::take_up_water(b); let air = air_cells(b, sim); breath::breathe(b, sim, &air) }
             marks.push(b.store);
             // Walking and climbing are paid tick by tick: a tick the store
             // can't pay for doesn't happen (see below).

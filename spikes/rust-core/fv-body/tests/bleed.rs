@@ -285,3 +285,49 @@ fn blood_runs_round_walls_and_down_drops() {
     }
     assert!(sides.iter().all(|&n| n > 4), "{sides:?}");
 }
+
+/// Water he drinks makes up what he bled: half of it in his body in 12
+/// minutes, all of it in two hours, and no more than he was short of. One who
+/// hasn't bled keeps it in his stomach.
+#[test]
+fn a_drink_makes_up_the_water_he_lost() {
+    let mut sim = scene(|_, _| SOIL);
+    let mut bodies = one(Build::MAN, Build::MAN.mass, 20);
+    bodies.add(Body::new(2, Build::MAN, Build::MAN.mass, [30 * DM, 12 * DM, 4 * DM], STORE));
+    bodies.bleed(1, 2 * KG, &mut sim).unwrap();
+    let short = bodies.list[0].thirst;
+    let drink = 300_000_000;
+    assert!(short > drink);
+    let q = q_of_uj(fv_body::die::warmth_uj([0; 3], drink, fv_body::die::FLESH_HEAT));
+    for b in bodies.list.iter_mut() {
+        b.gut_water += drink;
+        b.stomach_mass += drink;
+        b.gut_heat += q;
+        b.taken += q;
+        b.taken_mass += drink;
+    }
+    // (The world's clock only: nothing here needs its physics.)
+    let mut run = |bodies: &mut Bodies, minutes: u64| for _ in 0..minutes * 1_200 { sim.world.tick += 1; bodies.step(&mut sim); };
+    run(&mut bodies, 12);
+    let left = bodies.list[0].gut_water;
+    assert!((drink * 48 / 100..drink * 52 / 100).contains(&left), "{left} of {drink} left after 12 minutes");
+    assert_eq!(bodies.list[0].thirst, short - (drink - left));
+    run(&mut bodies, 108);
+    assert!(bodies.list[0].gut_water < drink / 500);
+    assert_eq!(bodies.list[0].thirst, short - drink + bodies.list[0].gut_water);
+    assert_eq!((bodies.list[1].gut_water, bodies.list[1].thirst), (drink, 0));
+    check(&sim, &bodies, "drunk");
+    // Barely short of it, he takes only what he lacks.
+    let b = &mut bodies.list[0];
+    let lack = b.thirst;
+    b.gut_water += 2 * lack;
+    b.stomach_mass += 2 * lack;
+    b.taken_mass += 2 * lack;
+    let q = q_of_uj(fv_body::die::warmth_uj([0; 3], 2 * lack, fv_body::die::FLESH_HEAT));
+    b.gut_heat += q;
+    b.taken += q;
+    for _ in 0..240 * 1_200 { sim.world.tick += 1; bodies.step(&mut sim); }
+    assert_eq!(bodies.list[0].thirst, 0);
+    assert!(bodies.list[0].gut_water >= lack);
+    check(&sim, &bodies, "no more than he lacked");
+}

@@ -15,8 +15,8 @@
 //! has less mineral than muscle and bone together.
 //!
 //! That is more water than its tissue has (70 %), so whoever bleeds is short
-//! of water after ([`Body::thirst`]): a third of what was lost. Gap: nothing
-//! makes it up yet, as water drunk stays in the gut (`breath`).
+//! of water after ([`Body::thirst`]): a third of what was lost. Water in
+//! its stomach makes it up (`breath::take_up_water`).
 //!
 //! ## Where
 //!

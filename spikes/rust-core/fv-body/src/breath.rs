@@ -44,9 +44,13 @@
 //! outside air (tests/breath.rs,
 //! `over_coarse_air_the_breath_stays_around_the_body`).
 //!
-//! Other gaps: a body short of oxygen doesn't suffocate; water drunk or
-//! eaten, and what can't be digested, stay in the gut (no waste), and a
-//! body loses no other water by breath or sweat; a starving body burns no
+//! Water it is short of ([`Body::thirst`]) comes from what is in its stomach,
+//! drunk or eaten ([`take_up_water`]).
+//!
+//! Other gaps: a body short of oxygen doesn't suffocate; water it isn't short
+//! of, and what can't be digested, stay in the gut (no waste), and a
+//! body loses no other water by breath or sweat, so only the wounded are ever
+//! short of it; a starving body burns no
 //! lean tissue.
 
 use crate::body::*;
@@ -113,6 +117,37 @@ pub fn digest(b: &mut Body, d: i128) {
     b.store += d;
     b.absorbed += m;
     b.absorbed_q += d;
+}
+
+/// The share of the stomach's water that a body short of it takes up in a
+/// second, ppm: half in 12 minutes. Péronnet, Mignault, du Souich et al. 2012
+/// (Eur. J. Appl. Physiol. 112:2213-2222) measured 11 to 13 for 300 mL of
+/// water in 36 people. [approx] The same for every kind of body.
+pub const DRINK_PPM: i64 = 962;
+
+/// Water from the stomach (not the mouth) into the tissue that is short of it,
+/// once every [`crate::HEAT_EVERY`] ticks. It takes its warmth along; its
+/// mass stays the body's.
+pub fn take_up_water(b: &mut Body) {
+    let in_mouth = match &b.mode { Mode::Eat(e) => e.mouth_mass - e.mouth_dry, _ => 0 };
+    let there = (b.gut_water - in_mouth).max(0);
+    // (Rounded up, so the last of it goes too.)
+    let m = ((there as i128 * DRINK_PPM as i128 * crate::HEAT_EVERY as i128 / 20 + 999_999) / 1_000_000).min(b.thirst as i128) as i64;
+    if m <= 0 { return }
+    // The tissue holds it at 37 °C. That warmth is mostly what it had in the
+    // stomach; one starved, whose stomach, heat and store together can't make it
+    // up, leaves the water where it is, or its heat would go below nothing.
+    let need = q_of_uj(crate::die::warmth_uj([0; 3], m, crate::die::FLESH_HEAT));
+    if need > b.gut_heat.max(0) + b.heat + b.store.max(0) { return }
+    let was = b.tissue_q();
+    b.gut_water -= m;
+    b.stomach_mass -= m;
+    b.thirst -= m;
+    b.frame += m;
+    let warm = need.min(b.gut_heat.max(0));
+    b.gut_heat -= warm;
+    b.heat += was - b.tissue_q() + warm;
+    if b.heat < 0 { b.burn((-b.heat).min(b.store.max(0))) }
 }
 
 /// The gases of `burnt` µg of fat and `rest` µg of food's leavings: oxygen
