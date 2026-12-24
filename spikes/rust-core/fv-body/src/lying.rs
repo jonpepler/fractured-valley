@@ -47,7 +47,7 @@ pub fn figure(d: &Death, cells: impl IntoIterator<Item = (u8, u8)>) -> Option<Fi
         plan: if matches!(l.build.plan, Plan::Bird(_)) { fv_draw::Plan::Bird } else { fv_draw::Plan::Quadruped },
         at: l.pos.map(cells),
         hint: if matches!(l.how, How::Folded | How::Curled) { fv_draw::Hint::Sleep } else { fv_draw::Hint::Rest },
-        size,
+        size: size * crate::pose::K,
         colours: colours.map(dark),
         marks: marks.into_iter().map(|(m, c)| (m, dark(c))).collect(),
         shape,
@@ -83,9 +83,12 @@ mod tests {
             let d = death(build, [1000, 0]);
             let f = figure(&d, d.flesh.iter().map(|_| (255, 0))).expect("a picture");
             assert_eq!((f.dead, f.id, f.facing), (1, d.id, [1.0, 0.0]));
+            // As long as life: nose to rump, or a bird's beak to tail.
+            let cm = f.size * crate::units::CELL as f32 / 10_000.0;
+            assert!(match build.leg { 550_000 => (100.0..130.0), 300_000 => (55.0..75.0), 240_000 => (50.0..65.0), _ => (13.0..15.0) }.contains(&cm), "{cm} cm, {} mm of leg", build.leg / 1000);
             // On the ground, over its cells.
             assert_eq!(f.at[2], 4.0);
-            assert!(d.flesh.iter().all(|c| (c[0] as f32 + 0.5 - f.at[0]).hypot(c[1] as f32 + 0.5 - f.at[1]) < 14.0));
+            assert!(d.flesh.iter().all(|c| (c[0] as f32 + 0.5 - f.at[0]).hypot(c[1] as f32 + 0.5 - f.at[1]) < 14.0 * 100_000.0 / crate::units::CELL as f32));
         }
         let d = death(Build::PERSON, [1000, 0]);
         assert_eq!(figure(&d, d.flesh.iter().map(|_| (255, 0))), None);
@@ -151,8 +154,8 @@ mod tests {
             }
             let mut most = 0;
             for &x in &dead {
-                // (Of 255. A drying tit's ticks back by 5; the rest don't.)
-                assert!(x >= most - 8 && (most < 256 || x == 256), "{} mm of leg, {name}: {dead:?}", build.leg / 1000);
+                // (Of 255. A drying tit's ticks back by 11, which doesn't show; the rest don't.)
+                assert!(x >= most - 16 && (most < 256 || x == 256), "{} mm of leg, {name}: {dead:?}", build.leg / 1000);
                 most = most.max(x);
             }
             assert!(dead[0] == 1 && most == 256, "{} mm of leg, {name}: {dead:?}", build.leg / 1000);

@@ -485,14 +485,14 @@ pub const FOX_FUR: [u8; 3] = [176, 92, 42];
 pub const ROE_FUR: [u8; 3] = [138, 98, 62];
 pub const TIT_FEATHER: [u8; 3] = [0xe4, 0xd0, 0x3c];
 
-/// An animal's size (cells), colours, marks and shape, as its figures have
+/// An animal's size (units: times [`K`] for cells), colours, marks and shape, as its figures have
 /// them; `None` for a person.
 pub fn animal_look(b: &Build) -> Option<(f32, [[u8; 3]; 7], Vec<(fv_draw::Mark, [u8; 3])>, fv_draw::Shape)> {
     let q = match &b.plan {
         crate::body::Plan::Biped => return None,
         // A great tit: yellow below, black cap, olive back, blue-grey wings
         // (fv-render's living example's TIT).
-        crate::body::Plan::Bird(w) => return Some((w.length as f32 / CELL as f32, [[0; 3], [0; 3], [0; 3], [0; 3], TIT_FEATHER, [0; 3], [0x5c, 0x66, 0x74]],
+        crate::body::Plan::Bird(w) => return Some((w.length as f32 / UNIT as f32, [[0; 3], [0; 3], [0; 3], [0; 3], TIT_FEATHER, [0; 3], [0x5c, 0x66, 0x74]],
             vec![(fv_draw::Mark::Head, [0x14, 0x14, 0x18]), (fv_draw::Mark::Back, [0x7a, 0x8c, 0x3c]), (fv_draw::Mark::Wings, [0x5a, 0x6a, 0x78]),
                     // (The throat after the breast: its stripe runs down it.)
                     (fv_draw::Mark::Breast, TIT_FEATHER), (fv_draw::Mark::Face, [0xf4, 0xf4, 0xf0]), (fv_draw::Mark::Throat, [0x14, 0x14, 0x18])], fv_draw::Shape::default())),
