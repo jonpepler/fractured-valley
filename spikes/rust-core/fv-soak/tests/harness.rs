@@ -362,3 +362,20 @@ fn a_saved_world_plays_on_the_same() {
     assert!(f.0 == "reload" && f.1.contains("world "), "{f:?}");
 }
 
+/// Some of the soak's seeds drop people, never the short profile's (their
+/// scenarios are as they were), and among them are falls that draw blood.
+#[test]
+fn some_soak_seeds_drop_people_and_draw_blood() {
+    let falls = |s: &Scenario| matches!(s.scene, Scene::Ground { nz: 96, .. });
+    let seeds: Vec<u64> = (0..1000).filter(|&k| falls(&generate(k, Profile::SOAK))).collect();
+    assert!((25..=75).contains(&seeds.len()), "{} of 1000 seeds", seeds.len());
+    assert_eq!((0..200).filter(|&k| falls(&generate(k, Profile::SHORT))).count(), 0);
+    let mut pours = 0;
+    for &k in &seeds[..2] {
+        let (o, _) = run_past_frost(&generate(k, Profile::SOAK), &Opts { floats: false, ..Opts::default() }).unwrap_or_else(|f| panic!("seed {k}: {f:?}"));
+        eprintln!("seed {k}: {:?}, reloaded {}", o.spills, o.reloaded);
+        pours += o.spills.pours;
+    }
+    assert!(pours > 0, "nobody bled");
+}
+

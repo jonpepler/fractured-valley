@@ -253,6 +253,34 @@ pub fn side_cells(s: Scene) -> (u16, u16) {
 /// How many of the long soak's scenarios are a player building ([`generate_build`]).
 pub const BUILDS_PER_MILLE: u64 = 80;
 
+/// How many seeds in a thousand drop people (WO24's wounds, 24 Dec).
+const FALLS_PER_MILLE: u64 = 50;
+
+/// People fall 1 to 8 m, bleed, and get up or don't. Someone put down in the
+/// air lands on the ground at once, so each stands on a stone tower that is
+/// then taken away.
+fn generate_falls(r: &mut Rng) -> Scenario {
+    let side = r.pick(&[16u16, 16, 24]);
+    let scene = Scene::Ground { nx: side, ny: side, nz: 96, seed: r.range(1, 1 << 20) as u32 };
+    let mut actions = Vec::new();
+    if r.chance(300) { actions.push(Action::Grow(r.pick(&[30, 91, 365]))) }
+    for _ in 0..r.range(1, 3) {
+        let (x, y, high) = (r.range(0, side as i64 - 3) as u16, r.range(0, side as i64 - 3) as u16, r.range(10, 80));
+        let at = |off: u16| Pos { hi: false, off };
+        // From the box's floor, or it would be a loose block.
+        actions.push(Action::Put { x: at(x), y: at(y), dz: -6, size: [3, 3, high as u8 + 6], fill: Fill::Solid(1), temp_c: 15 });
+        actions.push(Action::Step(2));
+        actions.push(Action::Body { x: at(x + 1), y: at(y + 1) });
+        actions.push(Action::Step(r.range(1, 5) as u32));
+        // (The ground is now the tower's top.)
+        actions.push(Action::Put { x: at(x), y: at(y), dz: 1 - high as i8, size: [3, 3, high as u8], fill: Fill::Air, temp_c: 15 });
+        actions.push(Action::Step(r.pick(&[30, 60, 200])));
+        if r.chance(400) { actions.push(Action::Walk { x: pos(r), y: pos(r), run: r.chance(300) }) }
+    }
+    actions.push(Action::Step(r.pick(&[200, 400, 800])));
+    Scenario { scene, actions }
+}
+
 /// A player building on a sunny afternoon (lead, 23 Dec, after bug 19): slabs,
 /// walls and posts laid on the ground of a generated valley with no fire, time
 /// for the sun to warm the grass round them, then the wind changes a few times.
@@ -285,6 +313,8 @@ pub fn generate(seed: u64, prof: Profile) -> Scenario {
     // Its own stream, so the other seeds' scenarios are as they always were.
     let mut b = Rng::new(seed ^ 0xb01d_0000);
     if prof.valley_per_mille > 0 && b.chance(BUILDS_PER_MILLE) { return generate_build(&mut b) }
+    let mut b = Rng::new(seed ^ 0xfa11_0000);
+    if prof.valley_per_mille > 0 && b.chance(FALLS_PER_MILLE) { return generate_falls(&mut b) }
     let mut r = Rng::new(seed);
     let sides: Vec<u16> = [8u16, 16, 24, 32, 48].into_iter().filter(|&s| s <= prof.max_side).collect();
     let scene = if r.chance(prof.valley_per_mille) {
