@@ -1151,13 +1151,28 @@ impl Sandbox {
         self.stats_with(self.books_cache.as_deref().unwrap_or(""))
     }
 
+    /// What goes into [`Sandbox::digest`], part by part, so two peers whose
+    /// digests differ can see where: "world … own … bodies … plants … rot".
+    fn digest_parts(&self) -> String {
+        let fnv = |b: &[u8]| b.iter().fold(0xcbf2_9ce4_8422_2325u64, |h, x| (h ^ *x as u64).wrapping_mul(0x0100_0000_01b3));
+        #[allow(unused_mut)]
+        let mut s = format!("world {} own {}", crate::hex(self.sim.hash()), crate::hex(fnv(&self.own_state())));
+        #[cfg(feature = "bodies")]
+        s.push_str(&format!(" bodies {}", crate::hex(self.bodies.as_ref().map_or(0, |b| b.digest()))));
+        #[cfg(feature = "plants")]
+        s.push_str(&format!(" plants {}", crate::hex(self.flora.as_ref().map_or(0, |f| f.digest()))));
+        #[cfg(feature = "rot")]
+        s.push_str(&format!(" rot {}", crate::hex(self.rot.as_ref().map_or(0, |(r, _)| r.digest()))));
+        s
+    }
+
     /// The costly part of the stats, as JSON fields.
     fn books_json(&self) -> String {
         let t = self.sim.totals();
         let imp = self.sim.first_impossible().map(|i| { let s = format!("{i:?}"); s.chars().take(160).collect::<String>() });
         format!(
-            "\"books_tick\":{},\"hash\":\"{}\",\"digest\":\"{}\",\"energy_gap\":\"{}\",\"mass_gap\":\"{}\",\"first_impossible\":{}",
-            self.sim.world.tick, crate::hex(self.sim.hash()), crate::hex(self.digest()), self.sim.books.energy_gap(&t), self.sim.books.mass_gap(&t),
+            "\"books_tick\":{},\"hash\":\"{}\",\"digest\":\"{}\",\"digest_parts\":\"{}\",\"energy_gap\":\"{}\",\"mass_gap\":\"{}\",\"first_impossible\":{}",
+            self.sim.world.tick, crate::hex(self.sim.hash()), crate::hex(self.digest()), self.digest_parts(), self.sim.books.energy_gap(&t), self.sim.books.mass_gap(&t),
             match imp { Some(s) => format!("{:?}", s), None => "null".into() },
         )
     }

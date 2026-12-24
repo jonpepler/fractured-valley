@@ -76,7 +76,7 @@ async function join(name, url, edits, setup = [], later = []) {
     }
     const t = h.tick + k + 1
     const [a, b] = [await until(host, `${name}: host tick ${t}`, s => s.tick === t && s.books_tick === t, 120_000), await until(joiner, `${name}: joiner tick ${t}`, s => s.tick === t && s.books_tick === t, 120_000)]
-    if (a.digest !== b.digest) { check(false, `${name}: digests differ ${k + 1} ticks after the join: ${a.digest} / ${b.digest}`); break }
+    if (a.digest !== b.digest) { check(false, `${name}: digests differ ${k + 1} ticks after the join: ${a.digest} / ${b.digest}`); console.log(`  host:   ${a.digest_parts}\n  joiner: ${b.digest_parts}`); break }
     if (a.energy_gap !== '0' || a.mass_gap !== '0' || b.energy_gap !== '0' || b.mass_gap !== '0') { check(false, `${name}: books at tick ${t}`); break }
     same++
   }
