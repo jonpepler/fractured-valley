@@ -281,6 +281,16 @@ fn seen(facing: [f32; 2]) -> Seen {
     if to > END_ON { Seen::Toward } else if -to > END_ON { Seen::Away } else { Seen::Side }
 }
 
+/// Whether a flying bird's own wings are folded to its body; None for one
+/// sent without joints.
+fn folded(f: &Figure) -> Option<bool> {
+    use fv_draw::bird as B;
+    let j = (f.joints.len() == B::COUNT).then_some(&f.joints)?;
+    let along = |p: [f32; 3]| p[0] * f.facing[0] + p[1] * f.facing[1];
+    let out = |tip: usize| { let d = sub(j[tip], j[B::BODY]); let a = along(d); (d[0] * d[0] + d[1] * d[1] + d[2] * d[2] - a * a).max(0.0).sqrt() };
+    Some(out(B::L_WING[2]).max(out(B::R_WING[2])) < 0.2 * f.size)
+}
+
 /// What to draw, and the phase at which its beat began (cycles).
 fn shows(f: &Figure, kin: Kin, seen: Seen, grounded: bool, clock: f32) -> (Shows, f32) {
     use Hint::*;
@@ -293,13 +303,20 @@ fn shows(f: &Figure, kin: Kin, seen: Seen, grounded: bool, clock: f32) -> (Shows
         (Kin::Songbird, Fly | Flee | Bound | Glide) => {
             // Each bird keeps its own time.
             let b = ((clock * BEAT + 1e-3).floor() as i64 as u64).wrapping_add(f.id.wrapping_mul(0x9e37_79b9_7f4a_7c15) >> 40);
-            let (pic, up) = if f.hint == Glide { (1, 0) } else { BIRD_BURST[(b % BIRD_BURST.len() as u64) as usize] };
+            let (pic, up) = match folded(f) {
+                _ if f.hint == Glide => (1, 0),
+                // A body's own wings and its own rise and fall. (From the side,
+                // wings down hang a row below the body: the body stays where it is.)
+                Some(true) => (2, 0),
+                Some(false) => ((b % 2) as usize, if seen == Seen::Side { -((b % 2) as i32) } else { 0 }),
+                None => BIRD_BURST[(b % BIRD_BURST.len() as u64) as usize],
+            };
             (Shows::Flight(pic, up), phase)
         }
         (Kin::Songbird, Hop) if grounded => {
             let i = BIRD_HOP.iter().position(|h| phase < h.0).unwrap_or(BIRD_HOP.len() - 1);
             let (_, crouched, up) = BIRD_HOP[i];
-            (if seen == Seen::Side { Shows::Hop(crouched, up) } else { Shows::Body(up) }, if i == 0 { 0.0 } else { BIRD_HOP[i - 1].0 })
+            (if seen == Seen::Side { Shows::Hop(crouched, up) } else { Shows::Body(up) }, if phase < BIRD_PUSH { 0.0 } else { BIRD_PUSH })
         }
         (Kin::Fox, Strike) => (Shows::Pounce(FOX_POUNCE.iter().position(|p| phase < p.0).unwrap_or(FOX_POUNCE.len() - 1)), phase),
         _ if !grounded => (Shows::Body(0), phase),
@@ -308,7 +325,10 @@ fn shows(f: &Figure, kin: Kin, seen: Seen, grounded: bool, clock: f32) -> (Shows
         (_, Rest | Sleep) if lies(kin, f.size).is_some() => (Shows::Lie(f.hint == Sleep), phase),
         (Kin::Hare | Kin::Fox | Kin::Roe, Walk | Hop | Run | Flee | Stalk) if seen != Seen::Side && match kin { Kin::Hare => HARE_END_ON, Kin::Fox => FOX_END_ON, _ => FAWN_END_ON }.contains(&f.size) => { let (i, p) = beat(2); (Shows::Stride(i), p) }
         (Kin::Hare, Alert) => (Shows::SitUp, phase),
-        (Kin::Hare, Run | Flee) => { let (i, p) = beat(HARE_RUN.len()); (Shows::Run(i), p) }
+        (Kin::Hare, Run | Flee) => {
+            let i = HARE_RUN.iter().position(|h| phase < h.0).unwrap_or(HARE_RUN.len() - 1);
+            (Shows::Run(i), if i == 0 { 0.0 } else { HARE_RUN[i - 1].0 })
+        }
         (Kin::Fox, Threat) => (Shows::Crouch, phase),
         // Its pose at the beat is known for a measured body, or one posed by
         // the renderer. A whole number of them to a stride, near enough BEAT
@@ -411,7 +431,7 @@ fn hold(view: &View, f: &Figure, look: FigureLook, min_px: f32, clock: f32) -> O
     g.phase = (began * 256.0).round() as u8;
     g.joints = match shows {
         Shows::SitUp => key(&HARE_SIT_UP, 1.0, 0.0, Some(true)),
-        Shows::Run(i) => key(&HARE_RUN[i], 1.0, 0.0, Some(false)),
+        Shows::Run(i) => key(&HARE_RUN[i].1, HARE_RUN_SIZE, 0.0, Some(false)),
         Shows::Crouch => key(&FOX_CROUCH, 1.0, 0.0, Some(false)),
         Shows::Settle(i) => key(&settles(kin)[i].1, 1.0, 0.0, Some(false)),
         Shows::Pounce(i) => {
@@ -941,14 +961,54 @@ mod tests {
         }
         assert_eq!(pics.len(), 3);
         let lift = |k: f32| frame(&v, &tit([20.0, 20.0, 5.0], Hint::Hop, k), 3.0).1.unwrap().iter().map(|d| d.row).min().unwrap();
-        assert_eq!([0.1, 0.4, 0.6].map(|k| lift(k)), [0, 2, 0]);
+        // Its feet are down for the first half, as fv-draw's are.
+        assert_eq!([0.1, 0.4, 0.6, 0.9].map(|k| lift(k)), [0, 0, 1, 1]);
         // Hopping toward us it is a body: up in the air, its `at` on the ground for its shadow.
-        let mut f = tit([20.0, 20.0, 5.0], Hint::Hop, 0.4);
+        let mut f = tit([20.0, 20.0, 5.0], Hint::Hop, 0.7);
         f.facing = [0.7071, 0.7071];
         let g = frame(&v, &f, 3.0).0;
         assert!(g.at[2] == 5.0 && g.joints.iter().all(|j| j[2] > 5.4), "{:?}", g.joints);
         // Perched, the renderer's own way with it.
         assert!(frame(&v, &tit([20.0, 20.0, 5.0], Hint::Stand, 0.0), 4.0).1.is_none());
+    }
+
+    /// A body flies its own way: its picture folds its wings when it does, and
+    /// adds no rise of its own.
+    #[test]
+    fn a_flying_body_folds_its_wings_when_it_does() {
+        use fv_draw::bird as B;
+        let v = field();
+        for facing in [[0.7071, -0.7071], [0.7071, 0.7071], [-0.7071, -0.7071]] {
+            let look = |tip: [f32; 2], clock: f32| {
+                let mut f = tit([20.0, 20.0, 12.0], Hint::Fly, 0.0);
+                (f.facing, f.joints) = (facing, vec![f.at; B::COUNT]);
+                for (side, w) in [(1.0, B::L_WING), (-1.0, B::R_WING)] { f.joints[w[2]] = [20.0 - side * facing[1] * tip[0], 20.0 + side * facing[0] * tip[0], 12.0 + tip[1]] }
+                super::frame(&v, std::slice::from_ref(&f), FigureLook::default(), 3.0, clock).remove(0).dots.expect("a picture")
+            };
+            let beats = |tip| (0..12).map(|b| look(tip, (b as f32 + 0.5) / BEAT)).collect::<Vec<_>>();
+            let (folded, up, down) = (beats([0.1, 0.0]), beats([0.2, 0.9]), beats([0.9, -0.3]));
+            assert!(folded.iter().all(|p| *p == folded[0]));
+            // Beating, whichever way the wings are just then: two pictures, never the folded one.
+            assert_eq!(up, down);
+            assert!(up[0] != up[1] && (0..12).all(|b| up[b] == up[b % 2] && up[b] != folded[0]));
+            let cap = |p: &[FigureDot]| p.iter().filter(|d| d.rgb == [20, 20, 24]).map(|d| d.row).max();
+            if facing[1] == -facing[0] { assert!([&up[0], &up[1]].iter().all(|p| cap(p) == cap(&folded[0])), "its head bobs") }
+        }
+    }
+
+    /// Its hind feet are down while fv-body's are (0 to about 0.3 of the
+    /// stride), then its forefeet (about 0.6 to 0.85), and none between.
+    #[test]
+    fn a_running_hares_feet_land_in_turn() {
+        let v = field();
+        let up = |phase: f32| {
+            let j = frame(&v, &hare([20.0, 20.0, 5.0], Hint::Run, phase), 0.0).0.joints;
+            let low = |l: [[usize; 4]; 2]| j[l[0][3]][2].min(j[l[1][3]][2]) - 5.0;
+            [low([Q::BL, Q::BR]), low([Q::FL, Q::FR])]
+        };
+        assert!(up(0.1)[0] < 0.3 && up(0.1)[1] > 1.0, "{:?}", up(0.1));
+        assert!(up(0.35).iter().all(|&z| z > 1.0), "{:?}", up(0.35));
+        assert!(up(0.65)[1] < 0.3 && up(0.65)[0] > 1.0, "{:?}", up(0.65));
     }
 
     #[test]

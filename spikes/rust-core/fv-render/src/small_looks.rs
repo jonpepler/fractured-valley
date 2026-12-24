@@ -90,20 +90,25 @@ const fn run(spine: [[f32; 2]; 6], fore: [[f32; 2]; 4], hind: [[f32; 2]; 4], gap
 /// after the other), folding until the hind feet land ahead of where the
 /// forefeet left the ground, then reaching out long and low. The fold is
 /// described for dogs' double-suspension gallop; for a hare it is taken to
-/// be the same.
-pub const HARE_RUN: [Key; 6] = [
-    // Gathered in the air, back arched, hind feet passing the forefeet.
-    run([[-1.0, 2.6], [-0.1, 3.5], [0.9, 2.7], [1.3, 2.9], [1.6, 3.1], [2.5, 2.7]], [[0.8, 2.3], [0.5, 1.6], [0.0, 1.2], [-0.5, 1.0]], [[-0.9, 2.2], [0.4, 2.2], [0.3, 1.2], [1.6, 0.6]], 0.6),
+/// be the same. Each: until when in the stride, from the hind feet landing;
+/// timed by when fv-body's running hare has which feet down.
+pub const HARE_RUN: [(f32, Key); 6] = [
     // Hind feet down, driving; the front rising.
-    run([[-1.0, 2.2], [0.1, 2.9], [1.2, 2.9], [1.7, 3.2], [2.0, 3.4], [2.9, 3.1]], [[1.1, 2.5], [1.3, 1.9], [1.9, 1.7], [2.3, 1.6]], [[-0.9, 1.9], [0.0, 1.4], [-0.6, 0.7], [0.3, 0.1]], 0.5),
-    // Stretched out, long and low, all feet off the ground: about one and
-    // a half times as long as crouched, the body as deep as ever.
-    run([[-1.3, 2.3], [0.0, 2.6], [1.2, 2.5], [1.65, 2.75], [1.9, 2.9], [2.7, 2.6]], [[1.2, 2.0], [1.6, 1.5], [2.1, 1.3], [2.5, 1.2]], [[-1.3, 1.9], [-1.6, 1.4], [-2.1, 1.3], [-2.6, 1.2]], 0.4),
-    run([[-1.3, 2.6], [0.0, 2.6], [1.2, 2.2], [1.65, 2.4], [1.9, 2.5], [2.7, 2.2]], [[1.2, 1.7], [1.6, 1.0], [2.0, 0.6], [2.3, 0.2]], [[-1.3, 2.2], [-1.6, 1.7], [-2.1, 1.6], [-2.5, 1.7]], 0.6),
+    (0.25, run([[-1.0, 2.2], [0.1, 2.9], [1.2, 2.9], [1.7, 3.2], [2.0, 3.4], [2.9, 3.1]], [[1.1, 2.5], [1.3, 1.9], [1.9, 1.7], [2.3, 1.6]], [[-0.9, 1.9], [0.0, 1.4], [-0.6, 0.7], [0.3, 0.1]], 0.5)),
+    // Stretched out, long and low, all feet off the ground: about 1.6 times
+    // as long as crouched, the body as deep as ever. (Its trunk shorter than
+    // life's: any longer it reads as a bar.)
+    (0.42, run([[-1.05, 2.3], [0.0, 2.6], [0.85, 2.5], [1.3, 2.75], [1.55, 2.9], [2.35, 2.6]], [[0.85, 2.0], [1.25, 1.5], [1.75, 1.3], [2.15, 1.2]], [[-1.05, 1.9], [-1.35, 1.4], [-1.85, 1.3], [-2.35, 1.2]], 0.4)),
+    (0.58, run([[-1.05, 2.6], [0.0, 2.6], [0.85, 2.2], [1.3, 2.4], [1.55, 2.5], [2.35, 2.2]], [[0.85, 1.7], [1.25, 1.0], [1.65, 0.6], [1.95, 0.2]], [[-1.05, 2.2], [-1.35, 1.7], [-1.85, 1.6], [-2.25, 1.7]], 0.6)),
     // Forefeet down, the body passing over them.
-    run([[-1.4, 3.0], [-0.1, 2.9], [1.1, 2.3], [1.5, 2.7], [1.8, 2.95], [2.65, 2.6]], [[1.2, 1.7], [1.2, 1.0], [1.3, 0.5], [1.3, 0.0]], [[-1.4, 2.6], [-1.5, 1.9], [-2.4, 1.7], [-2.6, 1.2]], 0.9),
-    run([[-1.1, 2.9], [-0.1, 3.2], [1.0, 2.3], [1.4, 2.4], [1.7, 2.6], [2.6, 2.2]], [[1.0, 1.9], [0.8, 1.2], [0.5, 0.6], [0.2, 0.1]], [[-1.0, 2.5], [-0.3, 2.0], [-0.9, 1.4], [0.2, 0.9]], 0.6),
+    (0.72, run([[-1.15, 3.0], [-0.1, 2.9], [0.9, 2.3], [1.3, 2.7], [1.6, 2.95], [2.45, 2.6]], [[1.0, 1.7], [1.0, 1.0], [1.1, 0.5], [1.1, 0.0]], [[-1.15, 2.6], [-1.25, 1.9], [-2.15, 1.7], [-2.35, 1.2]], 0.9)),
+    (0.86, run([[-1.1, 2.9], [-0.1, 3.2], [1.0, 2.3], [1.4, 2.4], [1.7, 2.6], [2.6, 2.2]], [[1.0, 1.9], [0.8, 1.2], [0.5, 0.6], [0.2, 0.1]], [[-1.0, 2.5], [-0.3, 2.0], [-0.9, 1.4], [0.2, 0.9]], 0.6)),
+    // Gathered in the air, back arched, hind feet passing the forefeet.
+    (1.00, run([[-1.0, 2.6], [-0.1, 3.5], [0.9, 2.7], [1.3, 2.9], [1.6, 3.1], [2.5, 2.7]], [[0.8, 2.3], [0.5, 1.6], [0.0, 1.2], [-0.5, 1.0]], [[-0.9, 2.2], [0.4, 2.2], [0.3, 1.2], [1.6, 0.6]], 0.6)),
 ];
+
+/// How much larger than written they are drawn.
+pub const HARE_RUN_SIZE: f32 = 1.2;
 
 /// A fox about to pounce: crouched and gathered.
 pub const FOX_CROUCH: Key = Key {
@@ -187,7 +192,10 @@ pub const BIRD_FLIGHT: [[Pic; 3]; 3] = [
 /// art pixels up, as in bounding flight.
 pub const BIRD_BURST: [(usize, i32); 9] = [(0, 0), (1, 0), (0, 1), (1, 1), (0, 2), (1, 2), (2, 1), (2, 1), (2, 0)];
 /// A hop: until when in its cycle, crouched or not, and how many art pixels up.
-pub const BIRD_HOP: [(f32, bool, i32); 4] = [(0.2, true, 0), (0.5, false, 2), (0.7, true, 0), (1.0, false, 0)];
+/// Its feet are down for the first half ([`BIRD_PUSH`]), as fv-body's and
+/// fv-draw's are. EXAGGERATED: an art pixel up is 10 cm, a hop some 4.
+pub const BIRD_HOP: [(f32, bool, i32); 3] = [(0.3, false, 0), (BIRD_PUSH, true, 0), (1.0, false, 1)];
+pub const BIRD_PUSH: f32 = 0.48;
 
 /// The hare, the fox and the fawn toward us and away, two pictures a stride: too narrow,
 /// foreshortened, to read as bodies.
