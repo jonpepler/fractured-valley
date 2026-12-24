@@ -97,6 +97,13 @@ fn field_error(a: &Sim, r: &Sim, f: usize) -> (i64, i64) {
     (if s == 0 { 0 } else { (d * 1_000_000 / s) as i64 }, m)
 }
 
+/// The plume's downwind end, in 40 cm cells: the furthest coarse cell (x)
+/// whose soot is at least 0.01 mg per litre of its 64 L (0 if none).
+fn plume_end(sim: &Sim) -> usize {
+    let nc0 = sim.world.nx / R;
+    coarse_sums(sim).iter().enumerate().filter(|(_, f)| f[SOOT] >= 10 * 64).map(|(c, _)| c % nc0 + 1).max().unwrap_or(0)
+}
+
 /// Gas temperature error at 40 cm, mK: (max, mean).
 fn temp_error(a: &Sim, r: &Sim) -> (i64, i64) {
     let (ca, cr) = (coarse_sums(a), coarse_sums(r));
@@ -643,6 +650,11 @@ fn coarse_starts_at(sim: &Sim) -> Option<i32> {
 /// coarse step's end).
 fn strip_row4(s: Strip, name: &str, min_share: f64) { strip_row4_with(s, name, min_share, false) }
 
+/// The long strips' bar: the least coarse share falls to nothing once the
+/// fire and its plume fill the strip (as all 10 cm runs show them: they
+/// reach its far end by 25 s), so the coarse share is held on average.
+const LONG_MEAN_SHARE: f64 = 0.2;
+
 /// [`strip_row4`], with the levels on the sparse pool or not.
 fn strip_row4_with(s: Strip, name: &str, min_share: f64, sparse: bool) {
     let ring = std::env::var("RING").ok().and_then(|v| v.parse().ok()).unwrap_or(1);
@@ -681,7 +693,7 @@ fn strip_row4_with(s: Strip, name: &str, min_share: f64, sparse: bool) {
         if t % 100 == 0 {
             let (l1, _) = field_error(&amr, &fine, SOOT);
             let (tmax, tmean) = temp_error(&amr, &fine);
-            errs.push((t, l1, tmax, tmean));
+            errs.push((t, l1, tmax, tmean, plume_end(&amr), plume_end(&fine)));
         }
     }
     let cs_a = cell_steps(&amr, s.ticks);
@@ -714,15 +726,25 @@ fn strip_row4_with(s: Strip, name: &str, min_share: f64, sparse: bool) {
     for (t, ff, af, fx, n, from) in &timeline {
         eprintln!("{name}, t {:>2} s: ground front x = {ff} (10 cm) / {af} (AMR) cells; fire up to brick x = {fx:?}; coarse {n:>3} of {nb} ({:>2.0} %), from brick x = {from:?}", t / 20, *n as f64 / nb as f64 * 100.0);
     }
-    for (t, l1, tmax, tmean) in &errs { eprintln!("{name}, t {:>2} s: soot L1 {:.1} %, gas temperature error at 40 cm max {:.1} K mean {:.2} K", t / 20, *l1 as f64 / 1e4, *tmax as f64 / 1e3, *tmean as f64 / 1e3) }
+    for (t, l1, tmax, tmean, pa, pf) in &errs { eprintln!("{name}, t {:>2} s: soot L1 {:.1} %, gas temperature error at 40 cm max {:.1} K mean {:.2} K, plume to {:.1} m (all 10 cm {:.1} m)", t / 20, *l1 as f64 / 1e4, *tmax as f64 / 1e3, *tmean as f64 / 1e3, *pa as f64 * 0.4, *pf as f64 * 0.4) }
     eprintln!("{name}: all 10 cm burns {} grass cells (front x = {}), AMR {amr_lit} (missed {missed}, AMR on {} ticks after); delay mean {mean:.2} ticks (range {lo}…{hi}); coarse share mean {:.0} %, least {:.0} % ({coarse_min} of {nb}); cost {:.3}× cell-steps ({cs_a} vs {cs_f}), {amr_ms:.0} ms vs {fine_ms:.0} ms all-10 cm",
         fb.lit(), fb.front(), t - s.ticks, coarse_mean / nb as f64 * 100.0, coarse_min as f64 / nb as f64 * 100.0, cs_a as f64 / cs_f as f64);
     assert!(fb.lit() >= Strip::NY * 16, "the reference fire runs well along the strip: {} cells", fb.lit());
     assert_eq!(missed, 0, "every cell the all-10 cm fire burns, the AMR fire burns");
     assert!(mean.abs() <= 8.0 && lo >= -48 && hi <= 48, "spike B's envelope: delays {mean} ({lo}…{hi}) ticks");
     assert!(coarse_min as f64 >= min_share * nb as f64, "a coarse share all along: least {coarse_min} of {nb} bricks");
-    // Refinement ran ahead: the coarse region retreated before the fire.
-    let (from0, from1) = (timeline[0].5.unwrap(), timeline.last().unwrap().5.unwrap());
+    if min_share == 0.0 && s.ticks >= 1_000 { assert!(coarse_mean >= LONG_MEAN_SHARE * nb as f64, "a coarse share on average: {:.0} %", coarse_mean / nb as f64 * 100.0) }
+    // What the levels may cost the smoke, as it looks: soot at 40 cm within
+    // 6 % (L1) of the all-10 cm run's, and the plume's downwind end within
+    // 8 % of its (to 0.01 mg/L soot).
+    for (t, l1, _, _, pa, pf) in &errs {
+        assert!(*l1 <= 60_000, "{name}, t {} s: soot L1 {:.1} % (at most 6 %)", t / 20, *l1 as f64 / 1e4);
+        assert!((*pa as i64 - *pf as i64).abs() * 100 <= 8 * *pf as i64, "{name}, t {} s: plume to {:.1} m, all 10 cm {:.1} m (within 8 %)", t / 20, *pa as f64 * 0.4, *pf as f64 * 0.4);
+    }
+    // Refinement ran ahead: the coarse region retreated before the fire (as
+    // far as it went: on the long strips none is left once the plume
+    // fills it).
+    let (from0, from1) = (timeline[0].5.unwrap(), timeline.iter().filter_map(|t| t.5).max().unwrap());
     assert!(from1 >= from0 + 4, "refinement runs ahead of the fire: coarse from brick {from0} to {from1}");
     assert!(cs_a < cs_f, "the levels save cell-steps");
 }
@@ -743,12 +765,18 @@ fn row4_at_scale_refinement_runs_ahead_of_a_grass_fire_with_coarse_left_over() {
 /// Row 4 at scale's strip (see above).
 const ROW4_STRIP: Strip = Strip { nx: 256, nz: 16, wind: 1_000, ticks: 240, coarse_from: 2 };
 
-/// The same on a 25.6 m strip for 50 s (about 3.5 min in release): bricks
-/// behind the fire go coarse again, about 60 % coarse on average.
+/// The same on a 25.6 m strip for 50 s (about 5 min in release): bricks
+/// behind the fire go coarse again. The fire runs the strip at about
+/// 0.16 m/s in its 1 m/s wind (Cheney, Gould and Catchpole 1998 allow
+/// 0.08–0.75 m/s for it, by which height the wind is taken at, and a fire a
+/// strip wide runs slower: Cheney and Gould 1995), and its plume reaches
+/// the far end by 25 s, so the whole strip is refined for a while and the
+/// bar is the coarse share on average ([`LONG_MEAN_SHARE`]; about 26 %).
+/// Before issue #36's faster wind, at least 31 % stayed coarse throughout.
 #[test]
 #[ignore]
 fn row4_at_scale_long_strip() {
-    strip_row4(Strip { nx: 256, nz: 16, wind: 1_000, ticks: 1_000, coarse_from: 2 }, "row 4, 25.6 m", 0.2);
+    strip_row4(Strip { nx: 256, nz: 16, wind: 1_000, ticks: 1_000, coarse_from: 2 }, "row 4, 25.6 m", 0.0);
 }
 
 /// Any strip: NX, NZ (cells), WIND (mm/s), TICKS, FROM (brick x), SPARSE
@@ -903,7 +931,7 @@ fn row4_at_scale_on_the_sparse_pool() {
 #[test]
 #[ignore]
 fn row4_at_scale_long_strip_on_the_sparse_pool() {
-    strip_row4_with(Strip { nx: 256, nz: 16, wind: 1_000, ticks: 1_000, coarse_from: 2 }, "row 4, 25.6 m, sparse pool", 0.2, true);
+    strip_row4_with(Strip { nx: 256, nz: 16, wind: 1_000, ticks: 1_000, coarse_from: 2 }, "row 4, 25.6 m, sparse pool", 0.0, true);
 }
 
 // ───────────────────────────────────────────── commands that change nothing

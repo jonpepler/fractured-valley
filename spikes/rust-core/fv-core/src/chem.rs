@@ -236,11 +236,40 @@ fn wind_over(w: &World, vel: &dyn crate::transport::FaceVelocity, x: i64, y: i64
     crate::tables::isqrt((u * u + v * v) as u64) as i64
 }
 
+/// The lower flammability limit of the engine's fuel gas, µg per litre of
+/// mixture. Lean limits sit at a nearly constant heat of combustion per
+/// volume of mixture, about 1.9 MJ/m³ (the Burgess–Wheeler rule; Zabetakis
+/// 1965, USBM Bulletin 627), so at the fuel gas's 16 MJ/kg
+/// ([`GAS_CHEMICAL`]) the limit is 1.9 / 16 kg/m³ ≈ 119 g/m³. Le Chatelier's
+/// rule on a CO-rich pyrolysis gas (CO 12.5 %, H₂ 4.0 %, CH₄ 5.0 % by
+/// volume; Coward and Jones 1952, USBM Bulletin 503) gives about 110 g/m³.
+pub const LFL_UG_PER_L: i64 = 119_000;
+
+/// The thinnest sheet of mixture that can carry a flame, mm: the quenching
+/// distance, about 2 mm for hydrocarbons and CO (Lewis and von Elbe,
+/// *Combustion, Flames and Explosions of Gases*, 3rd ed. 1987).
+pub const QUENCH_MM: i64 = 2;
+
+/// Whether a cell's fuel gas could hold a flame sheet: its mean fuel gas
+/// (µg a litre of the cell's gas) is at least the lower flammability limit
+/// times the share of the cell the thinnest flame sheet fills
+/// (`QUENCH_MM` / `CELL_MM`: 2 % at 10 cm, about 2 400 µg/L), and it has
+/// oxygen. Below it, a trace of fuel gas (a plume's, far downwind) carries
+/// no flame: the flame's reach doesn't run through it, and the levels don't
+/// count it as fire.
+#[inline]
+pub fn flammable(c: &Cell, subs: &[Substance]) -> bool {
+    let ml = c.gas_volume_ml(subs);
+    ml > 0 && c.gas[Gas::Oxygen as usize].0 > 0
+        && c.gas[Gas::Fuel as usize].0 as i128 * 1_000 * CELL_MM as i128 >= (LFL_UG_PER_L * QUENCH_MM) as i128 * ml as i128
+}
+
 /// Which cells' gas a flame can reach this tick, and the size of the eddies
 /// that stir its fuel and air there, mm (zero: no flame reaches it).
 ///
-/// Reach: gas holding both fuel and oxygen, joined through such gas to
-/// something that lights it (hot gas or a hot fuel surface, see [`lights`]).
+/// Reach: gas that could hold a flame ([`flammable`]: fuel enough, and
+/// oxygen), joined through such gas to a cell with fuel gas that lights
+/// ([`flame_seed`]: hot gas or a hot fuel surface, see [`lights`]).
 /// A flame is anchored to burning fuel and runs through the flammable gas
 /// around it: a 10 cm cell's average says nothing of the flame sheet inside
 /// it, and FDS has no ignition temperature for gas by default (its only test
@@ -260,9 +289,8 @@ fn wind_over(w: &World, vel: &dyn crate::transport::FaceVelocity, x: i64, y: i64
 /// length, and unburnt fuel the reach runs through (a grass bed holds traces
 /// of fuel gas) adds next to no thickness.
 pub fn flame_reach(world: &World) -> Vec<u32> {
-    let (o2, fuel) = (Gas::Oxygen as usize, Gas::Fuel as usize);
     let n = world.cells.len();
-    let burnable = |c: &Cell| c.gas[fuel].0 > 0 && c.gas[o2].0 > 0;
+    let burnable = |c: &Cell| flammable(c, &world.subs);
     let mut lit = vec![false; n];
     let mut queue = Vec::new();
     for i in 0..n {

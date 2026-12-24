@@ -44,11 +44,13 @@ fn no_figures_draws_the_campfire_as_before() {
     // grass lit by the light arriving at it, not the share its blades
     // caught (it drew a sixth too dark), from e6d33a71f1d9a93b; wet wood
     // above 100 °C steaming its water off as fast as the vapour leaves (not
-    // all at once), from bbf25dbbcac84c03.
+    // all at once), from bbf25dbbcac84c03; a flame reaching only fuel gas
+    // that could hold a flame sheet (`chem::flammable`: no far-off lit
+    // specks), from c06de8fab7b466b3.
     // The reference hash was taken on Mesa's software rasteriser; other
     // GPUs round differently.
     if gpu.contains("llvmpipe") {
-        assert_eq!(format!("{:016x}", fnv(&px)), "c06de8fab7b466b3");
+        assert_eq!(format!("{:016x}", fnv(&px)), "3000fed5b2ee5a63");
     } else {
         eprintln!("skipping the pixel hash on {gpu}");
     }

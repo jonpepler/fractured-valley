@@ -10,6 +10,10 @@ const W: u32 = 320;
 const H: u32 = 200;
 /// The box's side: big enough for moonlit ground round the fire's light.
 const N: usize = 40;
+/// How much brighter the fire's ring draws than the moonlit ground past it, adapted.
+const RING_OVER_NIGHT: f64 = 1.2;
+/// The most the moonlit ground past the fire draws (mean luminance), adapted.
+const NIGHT_CEILING: f64 = 45.0;
 
 /// The open shelter's floor: stone walls on its −x and −y sides and a
 /// roof, open toward the camera (+x, +y), away from the fire.
@@ -93,9 +97,28 @@ fn an_eye_adapted_to_the_night_sees_the_camp_dark_and_blue_grey() {
         let colour = |px: &[[u8; 4]]| { let lit: Vec<&usize> = rest.iter().filter(|&&i| lum(&px[i]) > 8.0 && moonlit(i)).collect(); lit.iter().map(|&&i| sat(&px[i])).sum::<f64>() / lit.len().max(1) as f64 };
         eprintln!("fire {fire}: day {day_mean:.1}; night off {:.1} (colour {:.2}), adapted {:.1} (colour {:.2}), flag {adapted}", mean(&off), colour(&off), mean(&on), colour(&on));
         assert!(mean(&on) >= mean(&off), "adapting never darkens");
-        assert!(mean(&on) > 15.0 && mean(&on) > 2.0 * mean(&off), "the camp reads by night: {:.1} against {:.1} unadapted", mean(&on), mean(&off));
+        assert!(mean(&on) > 15.0, "the camp reads by night: {:.1}", mean(&on));
+        if !fire {
+            // By the moon alone the plain picture is near black: adapting lifts it.
+            assert!(mean(&on) < 0.5 * day_mean, "but stays far darker than day: {:.1} against {day_mean:.1}", mean(&on));
+            assert!(mean(&on) > 2.0 * mean(&off), "the moonlit camp reads by night: {:.1} against {:.1} unadapted", mean(&on), mean(&off));
+        } else {
+            // By the fire, the plain picture's ground is as light as its
+            // fire left it (charring and smouldering round about, or not):
+            // what reads is the fire's ring against the moonlit ground past
+            // it, and the night past it staying dark. (No share of day here,
+            // the lead's ruling, 24 Dec 2026: in a box 4 m across the fire
+            // lights most of what's seen, so that grew with how much of its
+            // light the grass catches, not with how light the night is.)
+            let ring: Vec<usize> = rest.iter().copied().filter(|&i| !moonlit(i) && lum(&on[i]) > 8.0).collect();
+            let night: Vec<usize> = rest.iter().copied().filter(|&i| moonlit(i)).collect();
+            let m = |set: &[usize]| set.iter().map(|&i| lum(&on[i])).sum::<f64>() / set.len().max(1) as f64;
+            let (ring_m, night_m) = (m(&ring), m(&night));
+            eprintln!("fire on, adapted: ring {ring_m:.1} ({} px), moonlit ground {night_m:.1} ({} px)", ring.len(), night.len());
+            assert!(ring.len() > 200 && ring_m > RING_OVER_NIGHT * night_m, "the fire's ring reads against the night: {ring_m:.1} against {night_m:.1}");
+            assert!(night_m < NIGHT_CEILING, "and the night past it stays dark: {night_m:.1}");
+        }
         assert!(adapted, "the flag says so");
-        assert!(mean(&on) < 0.5 * day_mean, "but stays far darker than day: {:.1} against {day_mean:.1}", mean(&on));
         assert!(colour(&on) < 0.45, "and nearly colourless: {:.2}", colour(&on));
         if fire {
             // The fire's middle keeps its look: what was bright stays as it was.

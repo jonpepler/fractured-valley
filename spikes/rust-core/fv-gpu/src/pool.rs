@@ -14,9 +14,16 @@ use fv_core::transport::{side, sides, FaceVelocity};
 use fv_core::world::{World, B, BRICK_CELLS};
 use std::time::Instant;
 
-pub fn pool_shader_source() -> String { constants() + &react_constants() + include_str!("common.wgsl") + include_str!("pool.wgsl") + include_str!("react.wgsl") + include_str!("flow.wgsl") }
+pub fn pool_shader_source() -> String { constants() + &react_constants() + &flammable_constants() + include_str!("common.wgsl") + include_str!("pool.wgsl") + include_str!("react.wgsl") + include_str!("flow.wgsl") }
 
 /// The reaction's constants (fv-core's chem, cell and substance), as WGSL.
+/// `fv_core::chem::flammable` as one comparison: fuel µg × PER_UG ≥ gas mL × PER_ML.
+fn flammable_constants() -> String {
+    use fv_core::chem as ch;
+    let c = |v: i64| i32::try_from(v).expect("constant fits in i32");
+    format!("const C_FLAMMABLE_PER_UG: i32 = {};\nconst C_FLAMMABLE_PER_ML: i32 = {};\n", c(1_000 * fv_core::substance::CELL_MM), c(ch::LFL_UG_PER_L * ch::QUENCH_MM))
+}
+
 fn react_constants() -> String {
     use fv_core::chem as ch;
     use fv_core::substance as su;

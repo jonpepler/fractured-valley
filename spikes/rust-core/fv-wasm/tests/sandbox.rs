@@ -124,5 +124,6 @@ fn golden_session_hash_with_or_without_timing() {
 /// dew and mist were held short of equilibrium (WO31 bugs 13, 14): was
 /// c1c04013192b88b7. And when a held torch stopped at the flame's 1 500 K
 /// and a shrinking core kept its temperature (WO31 bugs 6, 16): was
-/// c8b4e11f5f49d8df.)
-const GOLDEN: &str = "9bbcb6c30fd903ed";
+/// c8b4e11f5f49d8df. And when a flame reached only fuel gas that could hold
+/// a flame sheet (`chem::flammable`): was 9bbcb6c30fd903ed.)
+const GOLDEN: &str = "cd1b7cba67db9054";

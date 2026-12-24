@@ -881,7 +881,12 @@ fn sides_main(@builtin(global_invocation_id) id: vec3<u32>) {
 // propagates within itself to a standstill in workgroup memory, and flags
 // (per workgroup, in `tallies`) whether anything in it changed.
 
-fn burnable(x: C) -> bool { return gt0(x.gas[FUEL]) && gt0(x.gas[O2]); }
+// fv_core::chem::flammable: fuel gas at least the lower flammability limit
+// times the thinnest flame sheet's share of the cell, and oxygen.
+fn burnable(x: C, s: S) -> bool {
+    let ml = gas_volume_ml(x, s);
+    return gt0(ml) && gt0(x.gas[O2]) && !lt(muli(x.gas[FUEL], C_FLAMMABLE_PER_UG), muli(ml, C_FLAMMABLE_PER_ML));
+}
 fn lights(x: C, s: S) -> bool {
     return x.lit
         || (x.front > 0u && gt0(x.solid[VOLATILE]) && fine_fuel(x, s))
@@ -895,8 +900,10 @@ fn reach_init(@builtin(global_invocation_id) id: vec3<u32>) {
     if (c >= P.slots * 512u) { return; }
     let x = load(c);
     let s = subst(x.substance);
-    let b = burnable(x);
-    let v = select(0u, 1u, b && lights(x, s)) | select(0u, 2u, b && permeable(x, s));
+    // Seeds as fv_core::chem::flame_seed (any fuel gas, lit); the fill runs
+    // only through gas that could hold a flame (`burnable`).
+    let seed = gt0(x.gas[FUEL]) && gt0(x.gas[O2]) && lights(x, s);
+    let v = select(0u, 1u, seed) | select(0u, 2u, burnable(x, s) && permeable(x, s));
     limits[2u * c] = v;
     limits[2u * c + 1u] = v;
 }

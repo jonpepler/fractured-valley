@@ -132,8 +132,11 @@ fn a_scripted_collapse_gives_the_same_bits_on_every_machine() {
 /// living grass's and leaves' stomata holding their tissue water back: was
 /// 0x5572_cc47_a4d3_b8c9; and for wet solids above 100 °C boiling only as
 /// fast as their vapour leaves, its saturation from the steam tables
-/// (WO31's flashing wood and stone): was 0xfefe_770f_6d04_979f.)
-const VALLEY_FIRE: u64 = 0xf053_061b_5234_4dd0;
+/// (WO31's flashing wood and stone): was 0xfefe_770f_6d04_979f; and for
+/// a flame reaching, and the levels counting as fire, only fuel gas that
+/// could hold a flame sheet (`chem::flammable`; the long strip's faint
+/// plume): was 0xf053_061b_5234_4dd0.)
+const VALLEY_FIRE: u64 = 0x9c8f_d5f4_6dff_bd89;
 
 #[test]
 fn a_valley_fire_on_split_windows_gives_the_same_bits_on_every_machine() {

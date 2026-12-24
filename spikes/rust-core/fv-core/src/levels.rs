@@ -81,9 +81,9 @@
 //! # Regrid (from the previous state, bricks in key order)
 //!
 //! A brick is *tagged* (wanted at 10 cm) when, at the regrid:
-//! - it is refined and holds an active fire: a lit cell, a cell the flame
-//!   reaches with fuel gas over [`Tags::fuel_gas`] (the reach alone runs
-//!   through a whole smoky plume), or volatile or char hotter
+//! - it is refined and holds an active fire: a lit cell, a cell whose fuel
+//!   gas could hold a flame ([`crate::chem::flammable`]: a plume's trace of
+//!   fuel gas, far downwind, can't), or volatile or char hotter
 //!   than [`Tags::hot_solid`] (ignition), or a bond (bonded solids never go
 //!   coarse: structure and falling bodies work at 10 cm only);
 //! - the gas temperature or soot across its own cells spreads more than
@@ -140,8 +140,6 @@ pub struct Tags {
     pub t_spread: i64,
     /// Soot spread, µg per litre of gas room.
     pub soot_spread: i64,
-    /// Fuel gas over this many µg per litre is a reaction going on.
-    pub fuel_gas: i64,
     /// A coarse cell holding fuel solid that warmed this much since the last regrid (and is [`RISE_ABOVE_AMBIENT`] above the ambient), mK.
     pub rise: i64,
     /// Solid fuel at or above this surface (or core) temperature stays fine.
@@ -149,7 +147,7 @@ pub struct Tags {
 }
 
 impl Default for Tags {
-    fn default() -> Tags { Tags { t_spread: 10_000, soot_spread: 2_000, fuel_gas: 100, rise: 1_000, hot_solid: crate::chem::IGNITION } }
+    fn default() -> Tags { Tags { t_spread: 10_000, soot_spread: 2_000, rise: 1_000, hot_solid: crate::chem::IGNITION } }
 }
 
 /// The order bricks are visited in by the regrid and the level edge (the
@@ -2837,7 +2835,6 @@ impl Levels {
         let subs = &w.subs;
         let t = self.p.tags;
         let sides = self.sides(w);
-        let reach = crate::chem::flame_reach(w);
         let mut tag = vec![false; nbk];
         let mut why = vec![0u8; nbk];
         let mut pinned = vec![false; nbk];
@@ -2856,15 +2853,14 @@ impl Levels {
                 let cells = &w.cells[s * BRICK_CELLS..(s + 1) * BRICK_CELLS];
                 let (mut tmin, mut tmax, mut smin, mut smax) = (i64::MAX, i64::MIN, i64::MAX, i64::MIN);
                 let rigid = self.p.sparse && self.rigid_ground(w, s);
-                for (l, c) in cells.iter().enumerate() {
+                for c in cells.iter() {
                     if c.bonds != 0 && !rigid { pinned[b] = true }
                     let room = c.gas_volume_ml(subs);
                     let fuel_solid = c.solid[VOLATILE].0 > 0 || c.solid[CHAR].0 > 0;
-                    // The flame's reach runs through any gas holding a trace of
-                    // fuel joined to a flame (a whole smoky plume): it counts
-                    // where there is fuel gas enough to burn.
-                    let fuel_gas = density(c.gas[Gas::Fuel as usize].0, room) > t.fuel_gas;
-                    if c.lit || c.flame.0 != 0 || (reach[s * BRICK_CELLS + l] > 0 && fuel_gas) || fuel_gas
+                    // Fuel gas enough to hold a flame sheet (not a plume's
+                    // trace, far downwind).
+                    let fuel_gas = crate::chem::flammable(c, subs);
+                    if c.lit || c.flame.0 != 0 || fuel_gas
                         || (fuel_solid && (c.surface_temperature(subs) >= t.hot_solid || c.solid_temperature(subs) >= t.hot_solid)) {
                         tag[b] = true;
                         why[b] |= WHY_FLAME;
@@ -3226,7 +3222,8 @@ impl Levels {
         let mut put = |v: i64| out.extend_from_slice(&v.to_le_bytes());
         let p = &self.p;
         put(p.reflux as i64); put(p.regrid_every as i64); put(p.keep as i64); put(p.buffer as i64);
-        for v in [p.tags.t_spread, p.tags.soot_spread, p.tags.fuel_gas, p.tags.rise, p.tags.hot_solid.0] { put(v) }
+        // (The third was the fuel-gas tag, now `chem::flammable`: kept as 0.)
+        for v in [p.tags.t_spread, p.tags.soot_spread, 0, p.tags.rise, p.tags.hot_solid.0] { put(v) }
         match &p.fixed { None => put(-1), Some(f) => { put(f.len() as i64); for &v in f { put(v as i64) } } }
         match p.order { Order::Canonical => { put(0); put(0) } Order::Reverse => { put(1); put(0) } Order::Shuffled(s) => { put(2); put(s as i64) } }
         put(self.sub as i64); put(self.steps as i64);
@@ -3268,7 +3265,8 @@ impl Levels {
         let regrid_every = get() as u64;
         let keep = get() as u32;
         let buffer = get() as i32;
-        let tags = Tags { t_spread: get(), soot_spread: get(), fuel_gas: get(), rise: get(), hot_solid: Temperature(get()) };
+        let (t_spread, soot_spread, _was_fuel_gas, rise, hot) = (get(), get(), get(), get(), get());
+        let tags = Tags { t_spread, soot_spread, rise, hot_solid: Temperature(hot) };
         let fixed = match get() { -1 => None, n => Some((0..n).map(|_| get() != 0).collect()) };
         let order = match (get(), get()) { (0, _) => Order::Canonical, (1, _) => Order::Reverse, (_, s) => Order::Shuffled(s as u64) };
         let p = Params { reflux, regrid_every, keep, buffer, tags, fixed, order, sparse: false, ring: 1, tol: DEFAULT_TOL, split: 0 };
@@ -4698,7 +4696,8 @@ impl Levels {
         let regrid_every = get() as u64;
         let keep = get() as u32;
         let buffer = get() as i32;
-        let tags = Tags { t_spread: get(), soot_spread: get(), fuel_gas: get(), rise: get(), hot_solid: Temperature(get()) };
+        let (t_spread, soot_spread, _was_fuel_gas, rise, hot) = (get(), get(), get(), get(), get());
+        let tags = Tags { t_spread, soot_spread, rise, hot_solid: Temperature(hot) };
         let fixed = match get() { -1 => None, n => Some((0..n).map(|_| get() != 0).collect()) };
         let order = match (get(), get()) { (0, _) => Order::Canonical, (1, _) => Order::Reverse, (_, s) => Order::Shuffled(s as u64) };
         let sub = get() as u64;
