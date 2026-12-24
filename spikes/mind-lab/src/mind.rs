@@ -414,9 +414,10 @@ pub struct Config {
     /// holds. The mind's own places, awake or dormant, never number more than the cap: to learn a
     /// new one past it, the one worth least (`Mind::place_worth`; a dormant place is worth nothing,
     /// the oldest goes first) is forgotten and its node and index serve the new place
-    /// (`Mind::make_room_hard`). Kept whatever their worth: the place underfoot, home (or the
-    /// den), the intent's and the walk's target, the puzzle's place, a place a plan expects
-    /// something at, and a place the mind has a word for or a habit stores. Off (the default): the
+    /// (`Mind::make_room_hard`). Kept whatever their worth: the place underfoot, every place in
+    /// sight of it, home (or the den), the intent's and the walk's target, the puzzle's place, a
+    /// place a plan expects something at, and a place the mind has a word for or a habit stores
+    /// (so past the cap by at most the places in sight, while the body stands among them). Off (the default): the
     /// soft cap of `make_room_for_place`, every pin unchanged. Not saved (set from the spec).
     pub place_cap_hard: bool,
     /// WO29 (phase 2, `maphold`): a villager's map correction holds a place that already sits on
@@ -1631,7 +1632,8 @@ impl<S: Store> Mind<S> {
     /// worth least is forgotten: a dormant place first (the longest dormant; it has no live link,
     /// so it is worth nothing), else the awake place with the least `place_worth` (from home), ties
     /// to the one longest out of sight, then the lower index. Never forgotten: the place underfoot
-    /// (`Mind::at`) or at `(x, y)`, home, the intent's or the walk's target, the puzzle's place, a
+    /// (`Mind::at`), any place in sight of it (`Geometry::sight`, as `learn_expectations` reads
+    /// sight) or the place at `(x, y)`, home, the intent's or the walk's target, the puzzle's place, a
     /// place a plan expects something at, a place with a word (`named`), a habit's (`stored_nodes`)
     /// or someone's node. Home here is the learnt place of the highest own value (the den, the
     /// camp). A forgotten place keeps its node and index, unlearnt and unlinked; the
@@ -1655,6 +1657,15 @@ impl<S: Store> Mind<S> {
                         let h = (0..self.place_nodes.len()).filter(|&pi| self.place_learnt(pi)).max_by_key(|&pi| (self.store.val(self.place_nodes[pi]), std::cmp::Reverse(pi)));
                         let mut k: Vec<usize> = [self.place_index_at(x, y), self.at.and_then(|(ax, ay)| self.place_index_at(ax, ay)), h].into_iter().flatten().collect();
                         if let Some(pz) = self.puzzle { k.push(pz.place); }
+                        // (Working memory: a place whose ground is in sight from where the body
+                        // stands, as `learn_expectations` reads sight, is learning from this very
+                        // look. Forgetting it made the next landmark seen re-learn it from nothing
+                        // on every look: two foods in sight with one place to spare took turns
+                        // forgetting each other, so each surprised the mind at full error forever.)
+                        if let Some((ax, ay)) = self.at {
+                            let s2 = self.geo.sight * self.geo.sight;
+                            k.extend((0..self.place_nodes.len()).filter(|&pi| own(self, pi) && self.place_learnt(pi) && { let (px, py) = self.place_xy(pi); d2(ax, ay, px, py) <= s2 }));
+                        }
                         (k, h.map_or((x, y), |pi| self.place_xy(pi)))
                     }).clone();
                     let Some(pi) = (0..self.place_nodes.len()).filter(|&pi| {

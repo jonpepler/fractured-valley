@@ -88,7 +88,8 @@ fn underfoot_and_home_are_kept() {
     let berry = key(Kind::Berry.k(), false);
     let mut m = forager::mind(2, true);
     let a = m.add_place("a", 30, 30, None);
-    let b = m.add_place("b", 40, 30, None);
+    // (b out of sight from a, 12 cells off: a place in sight is kept too, `in_sight_is_kept`.)
+    let b = m.add_place("b", 42, 30, None);
     m.expect[b].set(berry, 900);
     m.at = Some((30, 30));
     let c = m.add_place("c", 50, 30, None);
@@ -147,4 +148,76 @@ fn the_hash_runs_repeat_and_differ() {
     for (x, y) in a.iter().zip(&b) { println!("{:#018x}  {}", x.1, x.0); assert_eq!(x.1, y.1, "{}", x.0); }
     assert_ne!(a[1].1, a[2].1);
     assert_ne!(a[3].1, a[4].1);
+}
+
+/// The ring of eight bushes round (100, 100), 8–9 cells off: all in sight (10), each its own place
+/// (6), none underfoot. Far from the forager's rows, so the mind knows none of them.
+const RING: [(i32, i32); 8] = [(108, 100), (106, 106), (100, 108), (94, 106), (92, 100), (94, 94), (100, 92), (106, 94)];
+fn ring_sense(t: u32, at: (i32, i32), hunger: i32) -> fv_mind_lab::mind::Sense {
+    use fv_mind_lab::mind::{Body, Seen, Sense};
+    let seen = RING.iter().enumerate().filter(|(_, b)| (b.0 - at.0).pow(2) + (b.1 - at.1).pow(2) <= 100)
+        .map(|(i, b)| Seen { id: 5000 + i as u32, kind: Kind::Berry.k(), x: b.0, y: b.1, approaching: false, available: true }).collect();
+    Sense { tick: t, seed: fv_mind_lab::fox::scenarios::SEED, body: Body { x: at.0, y: at.1, hunger, pain: 0, asleep: false, drowsy: 0, hunger2: 0, rh: [0; 3], debt: 0 }, seen, cues: vec![], alarms: vec![], smell: vec![] }
+}
+/// A mind with every place of its cap (24) taken stands where it sees a patch of eight bushes it
+/// knows nothing of, on none of them, for 300 looks; then, hungry, it may walk and eat (each
+/// bush feeds it). Returns (looks after the 32nd with a bush at full surprise, meals, most own
+/// places held).
+fn ring_run(hard: bool) -> (u32, u32, usize) {
+    let mut m = forager::mind(24, hard);
+    forager::day(&mut m, 0, &mut |_| {});
+    assert_eq!(held(&m), if hard { 24 } else { held(&m) });
+    let t0 = forager::DAY_TICKS + 1;
+    let (mut repeat, mut meals, mut most) = (0, 0, 0);
+    for k in 0..300 {
+        m.live(&ring_sense(t0 + k, (100, 100), 0));
+        most = most.max(held(&m));
+        if k >= 32 && m.last.percepts.iter().any(|p| p.error >= 1000) { repeat += 1; }
+    }
+    let (mut at, mut hunger) = ((100, 100), 0);
+    for k in 300..1500 {
+        hunger = (hunger + 3).min(1000);
+        match m.live(&ring_sense(t0 + k, at, hunger)) {
+            fv_mind_lab::mind::Action::WalkTo { x, y } => { at.0 += (x - at.0).signum(); at.1 += (y - at.1).signum(); }
+            fv_mind_lab::mind::Action::Eat { entity } if RING.get((entity as usize).wrapping_sub(5000)).is_some_and(|b| (b.0 - at.0).abs().max((b.1 - at.1).abs()) <= 1) => { meals += 1; hunger = 0; }
+            _ => {}
+        }
+        most = most.max(held(&m));
+    }
+    (repeat, meals, most)
+}
+
+/// WO26's starving deer, in the mind lab: with the cap full, two foods in sight with no place to
+/// spare took turns forgetting each other on every look (`make_room_hard` forgot the place just
+/// learnt for the next one), so each was seen at expected 0, error 1000, forever, and the stress
+/// of it kept the animal from eating. A place whose ground is in sight is now kept: the patch's
+/// places stay, learn from each look, and the surprise wears off as it would with no cap.
+#[test]
+fn in_sight_is_kept_so_a_seen_patch_stops_surprising_and_feeds() {
+    let (repeat, meals, most) = ring_run(true);
+    let (repeat0, meals0, _) = ring_run(false);
+    println!("hard cap 24: {repeat} of 268 looks with a bush at full surprise, {meals} meals, most own places {most}; soft cap: {repeat0}, {meals0} meals");
+    assert_eq!(repeat, 0, "a bush seen at full surprise on {repeat} looks after the 32nd");
+    assert!(meals >= 3, "{meals} meals");
+    // Eight places in sight are kept: the cap holds, with them, at 24.
+    assert!(most <= 24, "the mind held {most} places of its own");
+}
+
+/// A place in sight from where the body stands is kept, whatever its worth; with every place in
+/// sight, none is forgotten and the new one goes over the cap.
+#[test]
+fn in_sight_is_kept() {
+    let mut m = forager::mind(2, true);
+    let a = m.add_place("a", 20, 30, None);
+    let b = m.add_place("b", 36, 30, None);
+    m.expect[a].set(key(Kind::Berry.k(), false), 900);
+    m.at = Some((40, 30));
+    let c = m.add_place("c", 46, 30, None);
+    assert_eq!(c, a, "b, worth nothing, is in sight (4 cells off): a, worth more, 20 off, goes");
+    assert!(m.place_learnt(b));
+    m.at = Some((41, 30));
+    let nodes = m.place_nodes.len();
+    let d = m.add_place("d", 25, 30, None);
+    assert!(m.place_learnt(b) && m.place_learnt(c) && m.place_learnt(d));
+    assert_eq!((m.place_nodes.len(), held(&m)), (nodes + 1, 3), "both in sight: one over the cap");
 }
