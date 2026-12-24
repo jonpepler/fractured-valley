@@ -259,3 +259,102 @@ fn its_flesh_lies_at_the_height_it_came_to_rest() {
         }
     }
 }
+
+/// Drawn, not simulated: slack arms. They hang while the shoulders are high;
+/// on the ground one lies up past the head and one back along the side,
+/// never both straight out; and in the open no hand or elbow leaps on the way.
+#[test]
+fn the_arms_lie_slack() {
+    use fv_draw::biped as J;
+    let edge = |x: usize, _: usize, z: usize| x < 28 && z < 14;
+    for (what, x, z) in [("in the open", 20 * DM, FLOOR), ("at an edge", 27 * DM + 60_000, 14 * DM)] { for seed in 1..=3 {
+        let mut sim = scene(seed, |x, y, z| what == "at an edge" && edge(x, y, z));
+        let mut bodies = person(Build::MAN, x, 20 * DM + 50_000, z, [707, -707]);
+        sim.step();
+        bodies.step(&mut sim);
+        assert!(bodies.collapse(1, &sim));
+        let cm = |f: &fv_draw::Figure, k: usize| f.joints[k].map(|v| v * CELL as f32 / 10_000.0);
+        let mut smooth = fv_body::pose::Smoother::default();
+        let (mut last, mut most) = (None::<fv_draw::Figure>, 0.0f32);
+        loop {
+            sim.step();
+            let out = bodies.step(&mut sim);
+            let fig = smooth.apply(&bodies.list[0], Some(&sim.world), sim.world.tick, 0.0, bodies.figures(Some(&sim.world), sim.world.tick, 0.0).remove(0));
+            if let Some(l) = &last {
+                // Beside how far the shoulder went.
+                for (sh, k) in [(J::L_SHOULDER, J::L_HAND), (J::R_SHOULDER, J::R_HAND), (J::L_SHOULDER, J::L_ELBOW), (J::R_SHOULDER, J::R_ELBOW)] {
+                    let d = |k: usize| (0..3).map(|i| (cm(&fig, k)[i] - cm(l, k)[i]).powi(2)).sum::<f32>().sqrt();
+                    most = most.max(d(k) - d(sh));
+                }
+            }
+            last = Some(fig);
+            if out.contains(&(1, Outcome::Collapsed)) { break }
+        }
+        let f = last.unwrap();
+        let (h, c) = (cm(&f, J::PELVIS), cm(&f, J::CHEST));
+        let n = (c[0] - h[0]).hypot(c[1] - h[1]);
+        let t = [(c[0] - h[0]) / n, (c[1] - h[1]) / n];
+        // Along the trunk from the pelvis, out from it, and up.
+        let rel = |k: usize| { let p = cm(&f, k); let v = [p[0] - h[0], p[1] - h[1]]; [v[0] * t[0] + v[1] * t[1], (v[1] * t[0] - v[0] * t[1]).abs(), p[2] - 40.0] };
+        let [le, lh, re, rh, sh] = [J::L_ELBOW, J::L_HAND, J::R_ELBOW, J::R_HAND, J::R_SHOULDER].map(rel);
+        eprintln!("{what} {seed}: left elbow {le:.0?} hand {lh:.0?}, right elbow {re:.0?} hand {rh:.0?}; most {most:.0} cm a tick");
+        // (By the block an arm swings aside to where there is room.)
+        if what == "in the open" {
+            assert!(lh[0] > le[0] + 15.0 && le[1] < 42.0 && lh[1] < 42.0, "the left hand is up past the head");
+            assert!(rh[0] < sh[0] - 40.0 && rh[1] < 40.0 && re[1] < 42.0, "the right arm is along the side");
+        }
+        for p in [le, lh, re, rh] { assert!(p[2] < 15.0, "on the ground") }
+        // (Over the edge, a hand still on the block is dragged off it as its
+        // shoulder drops past, and swings to its other side: at most
+        // twice an arm's length, seen once in a fall.)
+        assert!(most < if what == "in the open" { 20.0 } else { 130.0 }, "{most} cm in a tick");
+    } }
+}
+
+/// Whoever falls against a wall, into a corner or a slot, behind a post or
+/// over an edge: no hand or elbow is ever drawn inside anything solid, on a
+/// tick or between two, and at the end each hand lies on something or hangs.
+#[test]
+fn no_hand_is_drawn_in_a_wall() {
+    use fv_draw::biped as J;
+    let wall = |x: usize, _: usize, z: usize| x >= 28 && z < 26;
+    let corner = |x: usize, y: usize, z: usize| (x >= 28 || y >= 22) && z < 26;
+    let slot = |x: usize, y: usize, z: usize| (!(23..=27).contains(&x) || !(17..=22).contains(&y)) && z < 26;
+    let post = |x: usize, y: usize, z: usize| x == 30 && y == 20 && z < 20;
+    let edge = |x: usize, _: usize, z: usize| x < 28 && z < 14;
+    type More<'a> = &'a dyn Fn(usize, usize, usize) -> bool;
+    let places: [(&str, More, i64, i64); 5] = [("a wall", &wall, 25 * DM + 50_000, FLOOR), ("a corner", &corner, 25 * DM + 50_000, FLOOR), ("a slot", &slot, 25 * DM + 50_000, FLOOR),
+        ("a post", &post, 26 * DM + 50_000, FLOOR), ("an edge", &edge, 27 * DM + 60_000, 14 * DM)];
+    for (what, more, x, z) in places { for (seed, facing) in [(1, [1000, 0]), (2, [707, 707]), (3, [0, 1000]), (4, [-1000, 0]), (5, [600, -800])] {
+        let mut sim = scene(seed, more);
+        let mut bodies = person(Build::MAN, x, 20 * DM + 50_000, z, facing);
+        sim.step();
+        bodies.step(&mut sim);
+        assert!(bodies.collapse(1, &sim));
+        let mut smooth = fv_body::pose::Smoother::default();
+        for t in 0..LONGEST {
+            sim.step();
+            let out = bodies.step(&mut sim);
+            for frac in [0.0, 0.5] {
+                let w = Some(&sim.world);
+                let plain = bodies.figures(w, sim.world.tick, frac).remove(0);
+                let eased = smooth.apply(&bodies.list[0], w, sim.world.tick, frac, plain.clone());
+                for (f, how) in [(&plain, "as posed"), (&eased, "eased")] { for (n, k) in [("left elbow", J::L_ELBOW), ("left hand", J::L_HAND), ("right elbow", J::R_ELBOW), ("right hand", J::R_HAND)] {
+                    let c = f.joints[k].map(|v| v.floor() as i64);
+                    assert!(!ground::solid(&sim.world, c), "{what}, facing {facing:?}, tick {t} + {frac}, {how}: the {n} is in {c:?}");
+                } }
+                if out.contains(&(1, Outcome::Collapsed)) {
+                    for k in [J::L_HAND, J::R_HAND] {
+                        let p = eased.joints[k];
+                        let under = (0..=cells(2)).any(|d| ground::solid(&sim.world, [p[0].floor() as i64, p[1].floor() as i64, p[2].floor() as i64 - d as i64]));
+                        // Or it hangs straight down, its shoulder still high.
+                        let sh = eased.joints[if k == J::L_HAND { J::L_SHOULDER } else { J::R_SHOULDER }];
+                        let hangs = (p[0] - sh[0]).hypot(p[1] - sh[1]) * (CELL as f32) < 1.5 * DM as f32 && (sh[2] - p[2]) * CELL as f32 > 5.0 * DM as f32;
+                        assert!(under || hangs, "{what}, facing {facing:?}: a hand lies on something or hangs: {p:?}, its shoulder at {sh:?}");
+                    }
+                }
+            }
+            if out.contains(&(1, Outcome::Collapsed)) { break }
+        }
+    } }
+}

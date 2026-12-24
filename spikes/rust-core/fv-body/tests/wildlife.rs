@@ -409,7 +409,7 @@ fn a_roe_lies_down_front_first_and_rises_rump_first() {
         if t == 55 { bodies.act(id, Act::Stand, &mut sim); }
         tick(&mut sim, &mut bodies, t);
         let b = &bodies.list[0];
-        let f = smooth.apply(b, sim.world.tick, 0.0, fv_body::pose::figure(b, sim.world.tick, 0.0));
+        let f = smooth.apply(b, Some(&sim.world), sim.world.tick, 0.0, fv_body::pose::figure(b, sim.world.tick, 0.0));
         let up = |k: usize| ((f.joints[k][2] * CELL as f32 - 4.0 * DM as f32) * 1000.0 / Build::DEER.leg as f32) as i64;
         seen.push([up(J::HIPS), up(J::SHOULDERS), up(J::SNOUT)]);
         if let Some(l) = &last {

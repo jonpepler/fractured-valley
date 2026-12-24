@@ -1308,7 +1308,7 @@ fn main() {
         for s in 0..a.sub {
             let frac = s as f32 / a.sub as f32;
             let figs: Vec<Figure> = pose::figures(&bodies.list, Some(&sim.world), sim.world.tick, frac)
-                .into_iter().zip(&bodies.list).map(|(f, b)| smoother.apply(b, sim.world.tick, frac, f)).collect();
+                .into_iter().zip(&bodies.list).map(|(f, b)| smoother.apply(b, Some(&sim.world), sim.world.tick, frac, f)).collect();
             let extra = if a.overlay { held(&bodies, &figs) } else { Vec::new() };
             let modes: Vec<String> = bodies.list.iter().map(|b| format!("{}:{}", b.id, mode_name(&b.mode))).collect();
             let line2 = format!("t {:.2} s  {}", (tick as f32 + frac) * 0.05, modes.join(" "));
