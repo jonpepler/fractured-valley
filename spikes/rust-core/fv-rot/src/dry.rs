@@ -38,6 +38,36 @@ const PER_FACE_E9: i128 = 405 * fv_core::substance::FACE_MM2 as i128 / 100;
 /// Intact skin's share of a bare surface's evaporation, per mille.
 const SKIN_PERMILLE: i128 = 300;
 
+/// How fast water moves through drying meat at 20 °C, 10⁻¹⁵ m²/s: pork loin
+/// in air at 50 % humidity gave 0.08 to 0.26 × 10⁻¹⁰ m²/s from 10 to 30 °C
+/// (Palmia, Pecoraro & Ferri 1993), with 21 to 28 kJ/mol unsalted.
+const THROUGH_20: i128 = 14_400;
+/// That against 20 °C, per mille, every 10 °C from 0 to 40 (25 kJ/mol).
+const THROUGH_T: [i64; 5] = [470, 695, 1_000, 1_403, 1_926];
+/// The outside layer that seals as a carcass dries, mm, once dried right out:
+/// fitted to the Du Toit gate [U]. At 1 a body stalled for 80 days stays
+/// stalled and 10 mm of rain sets it going again, as Du Toit et al. 2024 saw.
+/// A pig's skin is about 2 mm, but at 2 the dry one goes on losing (0.7
+/// points in 12 days), and at 3 bodies kept from insects no longer turn to
+/// leather.
+const CRUST_MM: i128 = 1;
+/// The water in fresh flesh, ‰ of its dry mass: no crust yet.
+const FRESH: i64 = 2_300;
+
+/// The most water (µg) that comes up through a carcass cell's drying outside
+/// to one face in `dt` ms: diffusion across a crust that grows as the cell
+/// dries, from nothing when fresh to [`CRUST_MM`], so drying starts at the
+/// air's pace and ends at the hide's.
+fn through_crust(c: &Cell, t: fv_core::units::Temperature, subs: &[fv_core::substance::Substance], dt: i64) -> i128 {
+    let crust = (FRESH - spoil::moisture(c, subs)).max(1) as i128; // ‰ of the full crust
+    let mc = (t.0 - 273_150).clamp(0, 39_999);
+    let (i, f) = ((mc / 10_000) as usize, mc % 10_000);
+    let warm = (THROUGH_T[i] + (THROUGH_T[i + 1] - THROUGH_T[i]) * f / 10_000) as i128;
+    // Water held over a cell's depth (0.1 m) and a crust of `CRUST_MM` mm:
+    // share a face = D·dt / (0.1 m × crust) = D[10⁻¹⁵]·dt[ms]·10⁻¹⁴ / mm.
+    c.water.0 as i128 * THROUGH_20 * warm * dt as i128 / (100_000_000_000_000 * CRUST_MM * crust.min(FRESH as i128) * 1_000 / FRESH as i128)
+}
+
 /// The vapour-density drive (µg/L) summed over a cell's faces open to the
 /// air, for a surface at `surface` µg/L: each open face counts its own
 /// air's deficit (none where the air is wetter). Faces against solid
@@ -109,6 +139,12 @@ pub fn water_lost(w: &World, at: [usize; 3], c: &Cell, skin: i64, dt: i64, max_s
     let mut e = PER_FACE_E9 * diff * dt as i128 / 1_000_000_000;
     let skin = skin.clamp(0, 1 << 16) as i128;
     e = e * ((1_000 << 16) - (1_000 - SKIN_PERMILLE) * skin) / (1_000 << 16);
+    // Out through the crust, then off into the air: one after the other.
+    // (Food has no hide: bread dries at the air's pace.)
+    if crate::subs::is_tissue(&w.subs, c.substance) {
+        let out = through_crust(c, t, &w.subs, dt) * open_faces(w, at) as i128;
+        e = if e > 0 && out > 0 { e * out / (e + out) } else { 0 };
+    }
     let cap = c.water.0 as i128 * max_share as i128 >> 16;
     e.min(cap).max(0) as i64
 }

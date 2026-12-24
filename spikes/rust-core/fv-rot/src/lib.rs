@@ -180,6 +180,12 @@ pub struct Params {
     pub insects: bool,
     /// Per mille of the starting soft tissue a day at 25 °C, at the peak.
     pub larvae_rate: i64,
+    /// Flies come back to a carcass that dried out once rain has wetted it
+    /// again and the air is warm enough to lay in: dried, stalled pigs given
+    /// about 10 mm of water were colonised again (Du Toit et al. 2024). How
+    /// much such a brood eats, per mille of the first's appetite [U]: no
+    /// figure found, but there is little left and it is poor food.
+    pub later_brood: i64,
     /// Larder beetles (dermestids) eat what the larvae leave once it has
     /// dried, the same labelled stand-in, on with [`Params::insects`]: per
     /// mille of the starting soft tissue a day at 25 °C, none at 10 °C. [U]:
@@ -240,6 +246,7 @@ impl Default for Params {
             carcass_drying: true,
             insects: true,
             larvae_rate: 125,
+            later_brood: 200,
             beetle_rate: 4,
             flesh_step: 6 * 3_600_000,
             food_drying: false,
@@ -316,6 +323,10 @@ pub struct Work {
     /// patch's `larvae` byte, whole degree-days, and its otherwise unused
     /// `mould` as the fraction, so even minute steps advance it exactly).
     pub larvae: i64,
+    /// Flesh: dried out since flies last laid on it, so that if rain wets
+    /// it they come again; and whether the brood on it is such a later one.
+    pub dried: bool,
+    pub later: bool,
     /// Flesh and food: the bloom gate averaged over this step (Q16), for the
     /// purge in [`Rot::exchange`] after it. Not stored.
     pub gate: i64,
@@ -326,6 +337,10 @@ pub struct Work {
 
 /// [`Patch::flags`]: the patch's brick is on the coarse level ([`Work::away`]).
 pub const AWAY: u8 = 4;
+/// Flesh: it has dried since flies last laid on it ([`Work::dried`]).
+const DRIED: u8 = 8;
+/// Flesh: the brood on it is a later one ([`Work::later`]).
+const LATER: u8 = 16;
 
 fn u(v: i64) -> u32 { debug_assert!((0..=u32::MAX as i64).contains(&v), "a label out of 32-bit range: {v}"); v.clamp(0, u32::MAX as i64) as u32 }
 
@@ -338,6 +353,7 @@ impl Patch {
             mould: if self.kind == Kind::Flesh { 0 } else { self.mould as i32 },
             last: self.last, eager: self.flags & 1 != 0, reported: self.flags & 2 != 0, away: self.flags & AWAY != 0,
             larvae: if self.kind == Kind::Flesh { (self.larvae as i64) << 15 | self.mould as i64 } else { 0 },
+            dried: self.flags & DRIED != 0, later: self.flags & LATER != 0,
             gate: 0, n_mid: 0,
         }
     }
@@ -347,7 +363,7 @@ impl Patch {
             kind: w.kind, pool: w.pool.map(u), n: [u(w.n[0]), u(w.n[1]), u(w.n[2]), u(w.n[3])], nh4: u(w.nh4), no3: u(w.no3), start: u(w.start),
             n_short: u(w.n_short), live_target: u(w.live_target), load: w.load.clamp(i16::MIN as i32, i16::MAX as i32) as i16,
             mould: if w.kind == Kind::Flesh { (w.larvae.clamp(0, (255 << 15) | 0x7FFF) & 0x7FFF) as i16 } else { w.mould.clamp(0, i16::MAX as i32) as i16 },
-            last: w.last, flags: w.eager as u8 | (w.reported as u8) << 1 | if w.away { AWAY } else { 0 }, larvae: if w.kind == Kind::Flesh { (w.larvae.clamp(0, 255 << 15) >> 15) as u8 } else { 0 },
+            last: w.last, flags: w.eager as u8 | (w.reported as u8) << 1 | if w.away { AWAY } else { 0 } | if w.dried { DRIED } else { 0 } | if w.later { LATER } else { 0 }, larvae: if w.kind == Kind::Flesh { (w.larvae.clamp(0, 255 << 15) >> 15) as u8 } else { 0 },
         }
     }
     pub fn organic(&self) -> i64 { self.pool.iter().map(|&v| v as i64).sum() }
@@ -582,6 +598,8 @@ impl Rot {
             last: self.patches.get(&at).map_or(self.steps.wrapping_sub(1) as u8, |p| p.last), eager: false,
             reported: self.patches.get(&at).is_some_and(|q| q.flags & 2 != 0),
             away: self.patches.get(&at).is_some_and(|q| q.flags & AWAY != 0),
+            dried: self.patches.get(&at).is_some_and(|q| q.kind == Kind::Flesh && q.flags & DRIED != 0),
+            later: self.patches.get(&at).is_some_and(|q| q.kind == Kind::Flesh && q.flags & LATER != 0),
             larvae: self.patches.get(&at).filter(|q| q.kind == Kind::Flesh && kind == Kind::Flesh).map_or(larvae, |q| q.work().larvae) }));
         // Its nitrogen and fluids go into the ground, so that's tracked too.
         if kind != Kind::Soil && c.substance != GRASS { self.adopt_ground(sim, at) }
@@ -589,12 +607,16 @@ impl Rot {
     }
 
     /// Adopts every cell in the world that is surely dead matter
-    /// ([`Rot::dead_for_sure`]).
+    /// ([`Rot::dead_for_sure`]) and isn't tracked yet, so it can be called
+    /// again as things die: what is rotting already goes on from where it is.
+    /// Returns how many it took. ([`Rot::adopt`] by itself starts a cell
+    /// afresh.)
     pub fn adopt_all(&mut self, sim: &Sim) -> usize {
         let w = &sim.world;
         let mut n = 0;
         for z in 0..w.nz { for y in 0..w.ny { for x in 0..w.nx {
-            if Self::dead_for_sure(sim, [x, y, z]) && self.adopt(sim, [x, y, z]) { n += 1 }
+            let at = [x, y, z];
+            if !self.patches.contains_key(&at) && Self::dead_for_sure(sim, at) && self.adopt(sim, at) { n += 1 }
         }}}
         n
     }
@@ -1215,7 +1237,8 @@ const LARVAE_LEAVE: i64 = 120;
 /// advances their clock and has them eat and respire soft tissue.
 #[allow(clippy::too_many_arguments)]
 fn larvae(prm: &Params, tally: &mut Tally, w: &mut World, books: &mut Books, at: [usize; 3], p: &mut Work, t: Temperature, dt: i64, per: i64, clock: Clock, coin_b: u32) {
-    // Eggs: laid once the air is 10 °C or more (by day; a day is within a
+    // Eggs: laid once the air is 10 °C or more, where Calliphora vicina
+    // still lays (Ody, Bulling & Barnes 2017; by day; a day is within a
     // slow step, and the fast clock catches the first warm step).
     const DD: i64 = 1 << 15;
     // The larvae's temperature: the air's at least (a wet carcass's surface
@@ -1223,10 +1246,23 @@ fn larvae(prm: &Params, tally: &mut Tally, w: &mut World, books: &mut Books, at:
     // heats itself 10 °C or more above it: Turner & Howard 1992).
     let air = w.ambient;
     let t = Temperature(t.0.max(air.0));
+    // How wet it is for them: all they can eat while it is as wet as they
+    // left it to the beetles, none once it is the beetles'.
+    let wet = ONE - beetles_dry(w.get(at[0], at[1], at[2]), &w.subs);
+    if p.larvae >= LARVAE_LEAVE * DD {
+        if wet == 0 { p.dried = true }
+        // Dried and wetted again, as 10 mm of rain does: the next flies' to
+        // lay on. (What they can eat still goes by how wet it stays.)
+        if !p.dried || wet == 0 || air.0 < celsius(10).0 { return }
+        (p.larvae, p.dried, p.later) = (0, false, true);
+    }
     if p.larvae == 0 {
         // Laid at the start of the first step the air is warm enough;
         // their clock runs from there (so a long step loses none of it).
-        if air.0 < celsius(10).0 { return }
+        // Not on leather: flies are reported to pass over dried bodies, and
+        // one mummified through a winter was first laid on after the spring
+        // rains (README). How dry is too dry is [U]: as for the beetles.
+        if wet == 0 || air.0 < celsius(10).0 { return }
         p.larvae = 1;
     }
     // Their clock: degree-days above 9 °C (Lucilia sericata's lower
@@ -1242,9 +1278,13 @@ fn larvae(prm: &Params, tally: &mut Tally, w: &mut World, books: &mut Books, at:
     let h = hump_mean(l0, l1, DD);
     let temp = ((t.0 - celsius(9).0).max(0) as i128 * ONE as i128 / 16_000) as i64;
     let soft = p.pool[LIT_M] + p.pool[LIT_S] + p.pool[MIC];
-    if soft <= 0 || h == 0 || temp == 0 { return }
-    let want = (p.start as i128 * prm.larvae_rate as i128 * h as i128 * temp as i128 * dt as i128
+    if soft <= 0 || h == 0 || temp == 0 || wet == 0 { return }
+    let mut want = (p.start as i128 * prm.larvae_rate as i128 * h as i128 * temp as i128 * dt as i128
         / (1_000 * ONE as i128 * ONE as i128 * DAY_MS as i128)) as i64;
+    // Any brood eats less the nearer its flesh is to leather, the first one
+    // on a mummified body that rain has wetted included.
+    want = (want as i128 * wet as i128 / ONE as i128) as i64;
+    if p.later { want = want * prm.later_brood / 1_000 }
     eat(tally, w, books, at, p, want.min(soft), dt, per, clock, coin_b);
 }
 
@@ -1304,15 +1344,20 @@ const BEETLES_DRY: (i64, i64) = (400, 800);
 /// stand more cold.
 const BEETLES_COLD: i64 = 10_000;
 
+/// How far a carcass cell is the beetles' (Q16): all dry, none still wet.
+fn beetles_dry(c: &Cell, subs: &[Substance]) -> i64 {
+    ((BEETLES_DRY.1 - spoil::moisture(c, subs)) * ONE / (BEETLES_DRY.1 - BEETLES_DRY.0)).clamp(0, ONE)
+}
+
 /// The larder-beetle stand-in ([`Params::insects`]) on one carcass patch:
 /// they eat dried soft tissue, never bone. The same shares as the larvae: a
 /// third leaves as beetles, the rest is respired, its N left as ammonium.
 #[allow(clippy::too_many_arguments)]
 fn beetles(prm: &Params, tally: &mut Tally, w: &mut World, books: &mut Books, at: [usize; 3], p: &mut Work, dt: i64, per: i64, clock: Clock, coin_b: u32) {
-    if p.load < spoil::FLESH.spoiled { return }
     let c = *w.get(at[0], at[1], at[2]);
-    let moist = spoil::moisture(&c, &w.subs);
-    let dry = ((BEETLES_DRY.1 - moist) * ONE / (BEETLES_DRY.1 - BEETLES_DRY.0)).clamp(0, ONE);
+    // Dried is what matters, not spoiled: one that dried before it could
+    // spoil is theirs too.
+    let dry = beetles_dry(&c, &w.subs);
     // Under hide and in among the bones, at the air's warmth or the body's.
     let t = mean_solid_temperature(&c, &w.subs).0.max(w.ambient.0) - celsius(0).0;
     let warm = (t - BEETLES_COLD).clamp(0, 25_000);
@@ -1341,9 +1386,11 @@ fn lazy_every(p: &Params, dt: i64) -> u64 {
 /// out afresh each time, so bone that remains slump onto is dark again; only
 /// fresh flesh's look never comes back.
 fn look(w: &mut World, books: &mut Books, at: [usize; 3], p: &Work, clock: Clock) {
-    if p.kind != Kind::Flesh || p.load < spoil::FLESH.spoiled || p.start <= 0 { return }
+    if p.kind != Kind::Flesh || p.start <= 0 { return }
     let c = *w.get(at[0], at[1], at[2]);
     if !subs::is_tissue(&w.subs, c.substance) { return }
+    // Fresh until it spoils, or dries right out before it can.
+    if p.load < spoil::FLESH.spoiled && beetles_dry(&c, &w.subs) < ONE { return }
     let left = (c.solid[VOLATILE].0 as i128 * 1_000 / p.start as i128) as i64;
     // Fat darkens as it goes, with no hide to turn to leather and no bone.
     if subs::is_fat(&w.subs, c.substance) {
@@ -1446,7 +1493,9 @@ fn step_patch(prm: &Params, rt: &Rates, tally: &mut Tally, w: &mut World, books:
         let env = mul(mul(ft, fw), fo + an);
         let aer_share = if fo + an > 0 { fo * ONE / (fo + an) } else { 0 };
         if env <= 0 {
-            // Too dry for microbes: the beetles' turn.
+            // Too dry for microbes: the beetles' turn (and any maggots grow
+            // up and go).
+            if p.kind == Kind::Flesh && prm.insects { larvae(prm, tally, w, books, at, p, t, dt, per, clock, dither(key(at), step, 37)) }
             if p.kind == Kind::Flesh && prm.insects { beetles(prm, tally, w, books, at, p, dt, per, clock, dither(key(at), step, 38)) }
             p.eager = false; look(w, books, at, p, clock);
             return true

@@ -14,10 +14,15 @@ they are defined, in `src/lib.rs` (`Params`), and checked in
 
 | What | Value | Mark | Basis |
 |---|---|---|---|
-| Larder beetles' feeding rate (`beetle_rate`) | 4 ‰ of the starting soft tissue a day at 25 °C | [U] | Fitted, not measured. Target given by the lead (for Megyesi et al. 2005): an open carcass comes to bone at 1,300 degree-days above 0 °C, a third either way (870 to 1,730). Gives 1,095, 1,220 and 1,200 at 15, 20 and 25 °C in air at 50 % humidity. The band is for open, drier air only |
-| Coldest the beetles feed (`BEETLES_COLD`) | 10 °C | [U] | Estimate. The tropical hide beetle stops breeding at 15 °C (Richardson & Goff 2001); temperate ones stand more cold. In air that is always 10 °C a carcass stays leather for good |
+| Larder beetles' feeding rate (`beetle_rate`) | 4 ‰ of the starting soft tissue a day at 25 °C | [U] | Fitted, not measured. Target given by the lead (for Megyesi et al. 2005): an open carcass comes to bone at 1,300 degree-days above 0 °C, a third either way (870 to 1,730). Gives 1,035, 1,260 and 1,300 at 15, 20 and 25 °C in air at 50 % humidity. The band is for open, drier air only |
+| Coldest the beetles feed (`BEETLES_COLD`) | 10 °C | [U] | Estimate. The tropical hide beetle stops breeding at 15 °C (Richardson & Goff 2001); temperate ones stand more cold. In air that is always 8 °C a carcass stays leather for good (at 10 °C flies still lay, and finish it) |
 | Dryness the beetles need (`BEETLES_DRY`) | All they can eat at 400 g of water a kg dry or less, nothing at 800 | [U] | Set to begin where the larvae leave off |
 | Blowfly larvae (`larvae_rate`) | 125 ‰ a day at 25 °C, at the peak | [U] | Fitted to Payne 1965: open carrion 90 % gone in about 6 days at 25 °C |
+| Flies coming back to a dried body that rain wets (`later_brood`) | A brood with a fifth of the first's appetite | [U] | That they come back: Du Toit et al. 2024. No size found, and it matters: in the twelve days after 10 mm of rain a stalled pig-sized body loses 1.4 % of the soft tissue it first had without them, and 4.2, 5.6 and 7.3 % with a tenth, a fifth and two fifths |
+| How thick the outside seals as a body dries (`CRUST_MM`) | 1 mm, once dried right out | Fitted to the Du Toit gate [U] | A pig's skin is about 2 mm. Set where a dried body stays stalled and 10 mm of rain restarts it, as in that study. At 2 mm it goes on losing a little (0.7 points in 12 days); at 3 mm bodies without insects no longer turn to leather |
+| How fast water passes through it (`THROUGH_20`) | 0.144 × 10⁻¹⁰ m²/s at 20 °C | sourced | Pork loin in air at 50 % humidity, 10 to 30 °C (Palmia, Pecoraro & Ferri 1993) |
+| Coldest that flies lay (10 °C) | 10 °C | sourced | *Calliphora vicina* still laid at 10 °C; two other species stopped at 16 and 17.5 °C (Ody, Bulling & Barnes 2017). The maggots grow as *Lucilia sericata*'s do (above 9 °C), so the stand-in is two flies in one: in cool weather real *Calliphora* maggots would grow faster |
+| Driest that flies lay on (`BEETLES_DRY`, lower end) | 400 g of water a kg dry; none on leather | [approx], the number [U] | On du Toit et al.'s stalled pigs, once the tissue dried again after 10 mm of water, "flies no longer deposited eggs". Reviews say the same of dry and mummified bodies (Obafunwa, Roe & Higley 2025; seen in summary, not in full), with rare exceptions. A donor's body that mummified over winter was first laid on 115 days on, after spring rain had partly wetted it (Owings et al. 2022, read in full). No measured moisture limit found |
 | Purge fluid draining from a carcass (`k_purge`) | 6 a year at full bloom | [approx] | Carter et al. 2007: a large share of the soft tissue enters the soil |
 | Wettest soil a carcass drains into (`DRAIN_TO`, `SEEP_TO`) | 65 % and 62 % of the pores | [approx] | Decomposers still work at full rate there (Linn & Doran 1984) |
 | Soft tissue left when it is drawn as bone (`BONE_BELOW`) | 6 % | [U] | A choice of look: chemistry and rates don't change at it |
@@ -50,15 +55,16 @@ small body (one 10 cm column, two cells high):
 
 | Died in | No insects, no rain | No insects, rain | Insects and rain |
 |---|---|---|---|
-| January | stays leather | bone in 422 days | bone in 192 days |
-| April | stays leather | bone in 356 days | bone in 58 days |
-| July | stays leather | bone in 288 days | bone in 79 days |
-| October | stays leather | bone in 314 days | bone in 212 days |
+| January | stays leather | bone in 268 days | bone in 140 days |
+| April | stays leather | bone in 242 days | bone in 58 days |
+| July | stays leather | bone in 261 days | bone in 77 days |
+| October | stays leather | bone in 271 days | bone in 211 days |
 
-The air has to be damp as well: held at 15 °C and 50 % humidity, the same rain
-dries off too fast, and the body stays leather. (The browser's
-weather is still the plants' calendar: a smooth year, 80 % humidity and an even
-2.2 mm of rain a day.)
+(The browser's weather is still the plants' calendar: a smooth year, 80 %
+humidity and an even 2.2 mm of rain a day.)
+
+Drying starts at the air's pace and ends at the hide's: the outside seals as it
+dries, so what is wet inside, or wetted by rain, stays wet for days to weeks.
 
 An experiment agrees that water restarts it: pigs that had dried out and
 stalled began to rot again after about a 10 mm rainstorm's worth of water,
@@ -77,8 +83,6 @@ says otherwise.
 
 - **No sun on the slow clock.** Sun and shade make no difference to a carcass
   over days; "shade" only means more humid air.
-- **Blowflies don't come back.** Their maggots feed once, while a body is
-  fresh. In that experiment they returned to the rewetted pigs. (No test yet.)
 - **No ice.** Wet ground and bodies stop at 0.5 °C on a skipped frosty day. A
   body then dries as a frozen one would, but microbes that work near freezing
   don't quite stop. (Test: `moist_ground_freezes`, in fv-core.)

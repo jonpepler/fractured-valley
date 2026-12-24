@@ -834,16 +834,16 @@ fn in_open_air_beetles_bring_dried_remains_to_bone_on_the_field_clock() {
 }
 
 /// The cool end and a damp, shady place. Somewhere that never gets above
-/// 10 °C dries a carcass to leather and keeps it: too dry for microbes, too
+/// 8 °C dries a carcass to leather and keeps it: too dry for microbes, too
 /// cold for insects (a real place at 10 °C on average has its summers). In
 /// damp shade (90 % humidity) it stays wet enough for microbes to go on, and
 /// comes to bone sooner than in the open. (Shade means humid air and nothing
 /// else: the slow clock has no sun, see the next test.)
 #[test]
 fn a_carcass_mummifies_in_lasting_cold_and_rots_away_in_damp_shade() {
-    let (cold, left) = to_bone(10, 500, true, 400);
+    let (cold, left) = to_bone(8, 500, true, 400);
     let last = left.last().unwrap().1;
-    assert!(cold.is_none() && (150..=350).contains(&last), "10 °C: bone {cold:?}, {last} ‰ left");
+    assert!(cold.is_none() && (200..=400).contains(&last), "8 °C: bone {cold:?}, {last} ‰ left");
     let shade = to_bone(15, 900, true, 200).0.expect("bone in damp shade");
     let open = to_bone(15, 500, true, 200).0.expect("bone in the open");
     assert!(shade < open, "day {shade} in damp shade, day {open} in the open");
@@ -857,4 +857,179 @@ fn a_carcass_in_the_sun_rots_at_another_pace_than_one_in_the_shade() {
     let sun = Sky { sun_w_m2: 800, sky_w_m2: 100, ..Sky::NIGHT };
     let (lit, shaded) = (to_bone_under(sun, 15, 500, true, 80).1, to_bone(15, 500, true, 80).1);
     assert_ne!(lit, shaded, "the sun warms and dries a carcass");
+}
+
+/// A pig-sized body dried out and stalled for 80 days (18 °C, 45 % humidity,
+/// a dry Highveld season; beetles kept off, to see the flies alone), then
+/// `mm` of rain in a day and twelve days at `t` °C: soft tissue left (‰)
+/// before and after, what maggots ate since (µg), and whether flies are back.
+fn rewetted(mm: i64, t: i64, later_brood: i64) -> (i64, i64, i64, bool) {
+    let c = celsius(18);
+    let mut w = World::new(16, 16, 8, 1, c);
+    let (flesh, _) = subs::add_local(&mut w.subs);
+    for x in 0..16 { for y in 0..16 { for z in 0..3 { w.set(x, y, z, Cell::solid_of(fv_core::substance::SOIL, 1000, 100, c, &w.subs)) } } }
+    for x in 4..10 { for y in 4..7 { for z in 3..5 { w.set(x, y, z, Cell::solid_of(flesh, 1000, 2_300, c, &w.subs)) } } }
+    let mut sim = Sim::new(w, Sky::NIGHT);
+    let mut rot = Rot::new();
+    rot.adopt_all(&sim);
+    (rot.params.beetle_rate, rot.params.later_brood) = (0, later_brood);
+    let soft = |sim: &Sim| body(sim).iter().map(|c| c.solid[0].0).sum::<i64>();
+    let whole = soft(&sim);
+    let day = |t: i64, um: i64| fv_weather::Day { air_mc: t * 1_000, rain_um: um, rel_humidity_permille: 450, ..Default::default() };
+    rot.weather_ahead((0..80).map(|_| day(18, 0)));
+    rot.advance(&mut sim, 80 * DAY_MS);
+    let (stalled, eaten) = (soft(&sim), rot.eaten);
+    rot.weather_ahead((0..12).map(|d| day(t, if d == 0 { mm * 1_000 } else { 0 })));
+    rot.advance(&mut sim, 12 * DAY_MS);
+    assert_eq!((sim.energy_gap(), sim.mass_gap(), sim.first_impossible()), (0, 0, None));
+    rot.check(&sim).unwrap();
+    let back = rot.patches.values().any(|p| p.kind == Kind::Flesh && p.work().later);
+    let out = (stalled * 1_000 / whole, soft(&sim) * 1_000 / whole, rot.eaten - eaten, back);
+    eprintln!("{mm} mm at {t} °C: {} ‰ left when stalled, {} ‰ twelve days on, {} g eaten, flies back {}", out.0, out.1, out.2 / 1_000_000, out.3);
+    out
+}
+
+/// Du Toit et al. 2024: pigs dried out and stalled had flies back, and
+/// rotted on, within days of about 10 mm of water; kept dry they stayed as
+/// they were.
+#[test]
+fn rain_sets_a_dried_stalled_body_rotting_again_and_flies_come_back() {
+    let (dry, storm, cold) = (rewetted(0, 18, 200), rewetted(10, 18, 200), rewetted(10, 8, 200));
+    assert!(!dry.3 && dry.2 == 0 && dry.0 - dry.1 <= 3, "kept dry: no flies, and it stays as it was");
+    assert!(storm.3 && storm.2 > 0, "10 mm brings the flies back");
+    assert!(storm.0 - storm.1 > 20, "and it rots on");
+    assert!(!cold.3 && cold.2 == 0, "too cold for them to lay");
+    // Without them it goes on by its microbes alone, more slowly. How big a
+    // brood it is [U] matters: printed.
+    let of = |brood| { let r = rewetted(10, 18, brood); r.0 - r.1 };
+    let (none, half, whole, double) = (of(0), of(100), of(200), of(400));
+    eprintln!("gone in the twelve days: {none} ‰ with no later brood, {half} / {whole} / {double} with one of 100 / 200 / 400 ‰");
+    assert!(none > 5 && none < half && half <= whole && whole <= double);
+}
+
+/// Flies don't lay on leather, only on what is wet enough for their young
+/// (`README.md`). A body that dried out through a long cold, dry season is
+/// left alone when it warms, until rain wets it, as a donor's body in
+/// Tennessee was: mummified over winter, first laid on 115 days after it was
+/// put out, when spring rain had partly wetted it.
+#[test]
+fn flies_leave_a_body_mummified_in_the_cold_until_rain_wets_it() {
+    let run = |mm: i64| {
+        let c = celsius(8);
+        let mut w = World::new(16, 16, 8, 1, c);
+        let (flesh, _) = subs::add_local(&mut w.subs);
+        for x in 0..16 { for y in 0..16 { for z in 0..3 { w.set(x, y, z, Cell::solid_of(fv_core::substance::SOIL, 1000, 100, c, &w.subs)) } } }
+        for x in 4..10 { for y in 4..7 { for z in 3..5 { w.set(x, y, z, Cell::solid_of(flesh, 1000, 2_300, c, &w.subs)) } } }
+        let mut sim = Sim::new(w, Sky::NIGHT);
+        let mut rot = Rot::new();
+        rot.adopt_all(&sim);
+        rot.params.beetle_rate = 0;
+        let day = |t: i64, um: i64| fv_weather::Day { air_mc: t * 1_000, rain_um: um, rel_humidity_permille: 450, ..Default::default() };
+        rot.weather_ahead((0..300).map(|_| day(8, 0)));
+        rot.advance(&mut sim, 300 * DAY_MS);
+        assert_eq!(rot.eaten, 0, "too cold for flies");
+        let wettest = body(&sim).iter().map(|c| spoil::moisture(c, &sim.world.subs)).max().unwrap();
+        let soft = |sim: &Sim| body(sim).iter().map(|c| c.solid[0].0).sum::<i64>();
+        let before = soft(&sim);
+        rot.weather_ahead((0..20).map(|d| day(18, if d == 0 { mm * 1_000 } else { 0 })));
+        rot.advance(&mut sim, 20 * DAY_MS);
+        assert_eq!((sim.energy_gap(), sim.mass_gap(), sim.first_impossible()), (0, 0, None));
+        rot.check(&sim).unwrap();
+        eprintln!("mummified at 8 °C (wettest cell {wettest} ‰), then 18 °C with {mm} mm: {} g eaten, {} ‰ of what was left gone", rot.eaten / 1_000_000, 1_000 - soft(&sim) * 1_000 / before);
+        rot.eaten
+    };
+    assert_eq!(run(0), 0, "none on leather");
+    assert!(run(10) > 0, "rain brings them");
+}
+
+/// One cell of carcass on soil under open sky, `organic` µg of soft tissue
+/// (as much as a cell holds, at most) with `moisture` ‰ of water, in air at `rh` ‰: what lies there and its rot.
+fn a_small_body(t: i64, rh: i64, organic: i64, moisture: u32) -> (Sim, Rot) {
+    use fv_core::substance::Gas;
+    let mut w = World::new(5, 5, 4, 1, celsius(t));
+    let (flesh, _) = subs::add_local(&mut w.subs);
+    let table = w.subs.clone();
+    let sat = fv_core::tables::tables().saturated_at(celsius(t));
+    let ml = w.outside_air.gas_volume_ml(&table);
+    w.outside_air.gas[Gas::Vapour as usize] = Mass(sat * rh / 1_000 * ml / 1_000);
+    w.outside_air.set_temperature(celsius(t), &table);
+    for y in 0..5 { for x in 0..5 { w.set(x, y, 0, Cell::solid_of(fv_core::substance::SOIL, 1000, 250, celsius(t), &table)) } }
+    let full = Cell::solid_of(flesh, 1000, moisture as _, celsius(t), &table).solid[fv_core::cell::VOLATILE].0;
+    w.set(2, 2, 1, Cell::solid_of(flesh, (organic as i128 * 1_000 / full as i128).min(1_000) as _, moisture as _, celsius(t), &table));
+    let sim = Sim::new(w, Sky::NIGHT);
+    let mut rot = Rot::new();
+    rot.adopt_all(&sim);
+    (sim, rot)
+}
+
+/// A dead great tit (17 g) in summer: flies lay on it the day it dies and
+/// maggots clear most of it before it can dry to leather.
+#[test]
+fn maggots_clear_a_dead_small_bird_before_it_dries_out() {
+    for rh in [300, 700] {
+        let (mut sim, mut rot) = a_small_body(17, rh, 4_280_000, 2_300);
+        rot.advance(&mut sim, 2 * DAY_MS);
+        assert!(rot.eaten > 0, "maggots feeding within two days");
+        rot.advance(&mut sim, 10 * DAY_MS);
+        let s = rot.rot_state([2, 2, 1]).unwrap();
+        eprintln!("a dead tit at 17 °C, {} % humidity: {} ‰ left on day 12", rh / 10, s.left_permille);
+        assert!(s.left_permille < 400, "most of it gone in twelve days");
+        assert_eq!((sim.energy_gap(), sim.mass_gap(), sim.first_impossible()), (0, 0, None));
+        rot.check(&sim).unwrap();
+    }
+}
+
+/// A small body that dried before it could spoil isn't kept for ever: larder
+/// beetles eat it as they do any dried meat, and it darkens to leather.
+#[test]
+fn beetles_take_a_body_that_dried_before_it_spoiled() {
+    let (mut sim, mut rot) = a_small_body(20, 500, 4_280_000, 300);
+    rot.advance(&mut sim, DAY_MS);
+    assert_eq!(sim.world.subs[sim.world.get(2, 2, 1).substance as usize].name, subs::REMAINS_NAME, "leather to look at");
+    rot.advance(&mut sim, 99 * DAY_MS);
+    let s = rot.rot_state([2, 2, 1]).unwrap();
+    eprintln!("dried before it spoiled: {} ‰ left on day 100", s.left_permille);
+    assert!(!s.spoiled && s.left_permille < 850);
+    assert_eq!((sim.energy_gap(), sim.mass_gap(), sim.first_impossible()), (0, 0, None));
+    rot.check(&sim).unwrap();
+}
+
+/// `adopt_all` can be called again as things die: what is already rotting
+/// goes on from where it was.
+#[test]
+fn adopting_everything_again_each_day_changes_nothing() {
+    let run = |again: bool| {
+        let (mut sim, mut rot) = a_small_body(17, 700, 200_000_000, 2_300);
+        for _ in 0..15 {
+            rot.advance(&mut sim, DAY_MS);
+            if again { assert_eq!(rot.adopt_all(&sim), 0, "nothing new") }
+        }
+        (rot.rot_state([2, 2, 1]).unwrap(), *sim.world.get(2, 2, 1))
+    };
+    let once = run(false);
+    assert!(once.0.left_permille < 900 && once.0.spoiled);
+    assert_eq!(run(true), once);
+}
+
+/// Water a full cell of part-dried carcass loses in a quarter of an hour at
+/// 17 °C and 50 % humidity (µg), played tick by tick or skipped.
+fn dried_in_a_quarter_hour(tick_by_tick: bool) -> i64 {
+    let (mut sim, mut rot) = a_small_body(17, 500, i64::MAX / 1_000, 1_000);
+    let air = sim.world.outside_air;
+    for z in 1..4 { for y in 0..5 { for x in 0..5 { if [x, y, z] != [2, 2, 1] { sim.world.set(x, y, z, air) } } } }
+    let mut sim = Sim::new(sim.world.clone(), Sky::NIGHT);
+    let wet = sim.world.get(2, 2, 1).water.0;
+    if tick_by_tick { for _ in 0..15 * 60 * 20 { sim.step(); rot.after_tick(&mut sim) } } else { rot.advance(&mut sim, 15 * 60_000) }
+    assert_eq!((sim.energy_gap(), sim.mass_gap(), sim.first_impossible()), (0, 0, None));
+    wet - sim.world.get(2, 2, 1).water.0
+}
+
+/// A known gap, 24 December 2026: played at full speed the engine dries a
+/// carcass by a rule of its own, several times slower than skipped time does.
+#[test]
+#[should_panic(expected = "a carcass dries as fast played as skipped")] // fv-soak/known-gaps/
+fn a_carcass_dries_alike_played_and_skipped() {
+    let (played, skipped) = (dried_in_a_quarter_hour(true), dried_in_a_quarter_hour(false));
+    eprintln!("dried in a quarter hour: played {} mg, skipped {} mg", played / 1_000, skipped / 1_000);
+    assert!((played - skipped).abs() * 100 <= skipped * 15, "a carcass dries as fast played as skipped");
 }
