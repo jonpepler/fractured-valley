@@ -40,8 +40,9 @@ instances that share one graph. Numbers and method: [`results/results.md`](resul
    exact by construction. 1.2-1.5x cheaper than exact-pruned, top-8 overlap ~98.5%, relative L1
    ~0.6%, downstream argmax differs on ~0.2-0.3% of steps.
 7. **GPU**: track B as a WGSL integer compute shader (one invocation per instance). Bit-identical
-   to the CPU kernel on llvmpipe (wgpu GL backend). No real GPU here; lavapipe (Vulkan) crashes
-   in its JIT on this shader. The exact track does not fit a GPU well: `gain` is a black box
+   to the CPU kernel on llvmpipe (wgpu GL backend) and on lavapipe (Vulkan, CI's driver). No
+   real GPU here. Lavapipe used to crash on this shader: see the note at the top of `main` in
+   `gpu/src/redef.wgsl`. The exact track does not fit a GPU well: `gain` is a black box
    (the host would have to ship a 64k-entry table per instance per step) and the exact
    arithmetic needs 64-bit integers, which WGSL does not have.
 8. **WASM**: all kernels hash identically natively and as wasm32-wasip1 under node (~1.7x slower).

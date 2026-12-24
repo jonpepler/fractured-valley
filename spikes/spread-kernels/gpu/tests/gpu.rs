@@ -1,6 +1,6 @@
 //! The GPU kernel equals the CPU redefined kernel (every tick's output and the final states),
 //! on whatever adapter is present; fails when there is none (ci/gpu/need.rs). On this machine: llvmpipe via
-//! the GL backend (`WGPU_BACKEND=gl`); lavapipe's Vulkan driver crashes in its shader JIT.
+//! lavapipe (Mesa's software Vulkan, as in CI) or the GL backend (`WGPU_BACKEND=gl`).
 #[path = "../../../../ci/gpu/need.rs"] mod need_gpu;
 use mc::spread::Params;
 #[test]

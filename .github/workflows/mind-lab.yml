@@ -6,9 +6,8 @@
 # counts once this workflow's run for its commit is green.
 #
 # "small minds" runs the release tests of the small mind crates beside it (thought-graph, which
-# mind-lab builds on, mind-compaction, spread-kernels, brains-appetite, brains-talk) and
-# mind-lab/gpu on Mesa's software Vulkan. spread-kernels/gpu is left out: it crashes in software
-# Vulkan (its own notes say so).
+# mind-lab builds on, mind-compaction, spread-kernels, brains-appetite, brains-talk), and
+# mind-lab/gpu and spread-kernels/gpu on Mesa's software Vulkan.
 name: mind-lab
 
 on:
@@ -103,9 +102,10 @@ jobs:
             spikes/brains-appetite
             spikes/brains-talk
             spikes/mind-lab/gpu
+            spikes/spread-kernels/gpu
           shared-key: small-minds-release
-      # mind-lab/gpu needs an adapter, and fails without one (ci/gpu/need.rs).
-      - name: Software Vulkan for mind-lab/gpu
+      # The GPU crates need an adapter, and fail without one (ci/gpu/need.rs).
+      - name: Software Vulkan for the GPU crates
         run: |
           sudo apt-get update -q
           sudo apt-get install -y -q mesa-vulkan-drivers
@@ -114,7 +114,7 @@ jobs:
         run: |
           set -uo pipefail
           failed=()
-          for d in thought-graph mind-compaction spread-kernels brains-appetite brains-talk mind-lab/gpu; do
+          for d in thought-graph mind-compaction spread-kernels brains-appetite brains-talk mind-lab/gpu spread-kernels/gpu; do
             echo "::group::$d"
             start=$(date +%s)
             (cd "$d" && cargo test --release --no-fail-fast) || failed+=("$d")

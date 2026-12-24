@@ -121,6 +121,12 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
     if (li >= p.count) { return; }
     let inst = li; // buffers are per chunk
     base = li * SCR;
+    // Every buffer's length is read here, before any loop. Besides catching a host sizing bug, this
+    // keeps lavapipe (Mesa 25.2) from crashing: without a use of `scr` up here it computes the
+    // buffer's address inside slot()'s loop, then treats it as differing per invocation and loads
+    // it from a null pointer when that code runs with every invocation masked off (segfault).
+    if (base + SCR > arrayLength(&scr) || (inst + 1u) * ST > arrayLength(&st) || (inst + 1u) * IN > arrayLength(&inp)
+        || (inst + 1u) * OUT > arrayLength(&outb) || (inst + 1u) * 8u > arrayLength(&ib) || 5u > arrayLength(&sh)) { return; }
     nused = 0u; ntouched = 0u; overflow = 0u;
     let h = inst * 8u;
     let base_n = ib[h]; let rb = ib[h + 1u]; let pb = ib[h + 2u]; let ob = ib[h + 3u]; let xb = ib[h + 4u]; let ovb = ib[h + 5u]; let exb = ib[h + 6u];

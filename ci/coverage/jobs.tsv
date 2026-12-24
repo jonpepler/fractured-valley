@@ -30,6 +30,7 @@ spikes/rust-core/web/tests/sandbox.mjs	rust-core.yml run
 spikes/rust-core/web/tests/threads.mjs	rust-core.yml run
 spikes/single-model/host	built-on-engine.yml test
 spikes/spread-kernels	mind-lab.yml small-minds
+spikes/spread-kernels/gpu	mind-lab.yml small-minds
 spikes/thought-graph	mind-lab.yml small-minds
 spikes/units-rs	built-on-engine.yml test
 spikes/water	built-on-engine.yml test
