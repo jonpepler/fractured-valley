@@ -828,3 +828,12 @@ fn a_day_passes_over_grass_put_down_in_a_valley() {
 fn the_last_of_a_boiling_puddle_keeps_no_extra_heat() {
     play("fv-soak 1\nscene ground 8 8 8 1\nput lo0 lo1 -1 3x2x3 water:1000 15\nheat hi24 lo1 1 500 100\n");
 }
+
+/// Bug 36 (host p7 seed 6500086): stone put into the ground at 300 °C pushes
+/// steam into the 15 °C stone under it, where it stays as steam: 21 g/L after a
+/// second, some 1,600 times what saturated air holds there, instead of
+/// condensing. The hot stone itself keeps to saturation (bug 10's fix).
+#[test]
+fn steam_let_into_cool_stone_condenses() {
+    play("fv-soak 1\nscene ground 8 8 8 1\nput lo17 hi27 -2 1x1x1 solid:1 300\nstep 20\n");
+}

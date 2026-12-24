@@ -501,7 +501,7 @@ pub fn check_past_frost(s: &Sandbox, opts: &Opts, frost: &mut Option<(String, St
                 let fits = ml > 0 && (gas / ml <= most || ((gas - steam) / ml <= most && steam / ml <= sealed));
                 if !fits {
                     // What it is, so a filed bug of one kind can't hide another's.
-                    let what = if steam * 2 < gas { "mostly air" } else { "steam past saturation" };
+                    let what = if steam * 2 < gas { "mostly air" } else if t > bounds::WATER_MAX_MK as f64 / 1e3 - 273.15 { "steam past saturation, above 374 °C" } else { "steam past saturation, below 374 °C" };
                     return Some(("gas_density".into(), format!("{gas} µg of gas in {ml} ml at {at:?}, substance {} ({}), {what}, {c:?}", c.substance, subs[c.substance as usize].name)));
                 }
             }
