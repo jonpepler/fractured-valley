@@ -467,6 +467,7 @@ fn hold(view: &View, f: &Figure, look: FigureLook, min_px: f32, clock: f32) -> O
             let pics = match (kin, seen) { (Kin::Hare, Seen::Toward) => HARE_TOWARD, (Kin::Hare, _) => HARE_AWAY, (Kin::Fox, Seen::Toward) => FOX_TOWARD, (Kin::Fox, _) => FOX_AWAY, (_, Seen::Toward) => FAWN_TOWARD, _ => FAWN_AWAY };
             let mut out = dots(pics[i], if kin == Kin::Hare { HARE_BOB[i] } else { 0 }, false, &g);
             // What a fox has in its mouth, under its muzzle (from behind it hides it).
+            // (On the same side whichever way it faces: the picture is the same both ways round.)
             if let (Kin::Fox, Seen::Toward, Some(food @ fv_draw::Held { shape: fv_draw::HeldShape::Lump, .. })) = (kin, seen, &f.held[0].as_ref().filter(|h| h.size.is_finite() && h.size > 0.0)) {
                 for &(col, down) in &IN_MOUTH[..in_mouth(food.size, art)] {
                     let (col, row) = (-col, pics[i].len() as i32 - 1 - FOX_MUZZLE - down);
@@ -481,7 +482,7 @@ fn hold(view: &View, f: &Figure, look: FigureLook, min_px: f32, clock: f32) -> O
         Shows::Dead if f.hint == Hint::Sleep => lies(kin, f.size).map(|[_, sleep]| {
             let (sleep, left) = (sleep[seen as usize], left && seen == Seen::Side);
             let pic: ([i32; 2], Pic, Pic) = ([sleep[0].len() as i32 / 2, 1], sleep, &[]);
-            if f.phase == fv_draw::OVER_ITS_BODY { return sinking(pic, left, &g) }
+            if f.over_its_body { return sinking(pic, left, &g) }
             let mut out = remains(pic, left, &g);
             out.retain(|d| d.rgb != BONE);
             out
@@ -490,7 +491,7 @@ fn hold(view: &View, f: &Figure, look: FigureLook, min_px: f32, clock: f32) -> O
             // Its legs on its left if that is away from us, or its right
             // (by its own heading, not the step nearest: on the line between, right).
             let left = way[0] < way[1] - 1e-6;
-            let how = if f.phase == fv_draw::OVER_ITS_BODY { sinking } else { remains };
+            let how = if f.over_its_body { sinking } else { remains };
             let mut out = how(turned[seen as usize], left == (seen == Seen::Side), &g);
             // From the side it leans the way it lies: down the screen or up
             // it, and with the ground.
@@ -564,12 +565,14 @@ mod tests {
         Viewer::new().view_sim(&Sim::new(w, Sky::afternoon()))
     }
     /// The same rising one in three along +x, 8 high in the middle.
-    fn hill() -> (View, impl Fn(f32) -> f32) {
+    fn hill() -> (View, impl Fn(f32) -> f32) { slope(1.0 / 3.0) }
+    /// The same rising that much a cell, and no lower than one cell or higher than 20.
+    fn slope(rise: f32) -> (View, impl Fn(f32) -> f32) {
         use fv_core::{cell::Cell, rad::Sky, sim::Sim, substance::SOIL, view::Viewer, world::World};
         let t = fv_core::units::celsius(15);
         let mut w = World::new(48, 48, 24, 3, t);
         let soil = Cell::solid_of(SOIL, 1000, 150, t, &w.subs.clone());
-        let h = |x: f32| 8.0 + (x - 24.0) / 3.0;
+        let h = move |x: f32| (8.0 + (x - 24.0) * rise).clamp(1.0, 20.0);
         for y in 0..48 { for x in 0..48 { for z in 0..(h(x as f32 + 0.5).round() as usize).max(1) { w.set(x, y, z, soil) } } }
         (Viewer::new().view_sim(&Sim::new(w, Sky::afternoon())), h)
     }
@@ -895,6 +898,51 @@ mod tests {
         let (v, h) = hill();
         let up = lean(&flat, at, -quarter) - lean(&v, [24.0, 24.0, h(24.0)], -quarter);
         assert!((0.1..0.35).contains(&up), "{up}");
+    }
+
+    /// However steep the ground, and at the edge of what the view holds, it
+    /// stays in one piece and no higher or lower than the ground takes it.
+    #[test]
+    fn a_dead_animal_stays_in_one_piece_on_steep_ground_and_at_the_edge() {
+        let quarter = std::f32::consts::FRAC_PI_4;
+        let look = |v: &View, at: [f32; 3], a: f32| frame(v, &Figure { dead: 1, size: 11.5, facing: [a.cos(), a.sin()], ..fawn(at, Hint::Rest, 0.0) }, 0.0).1.unwrap();
+        let pieces = |d: &[FigureDot]| {
+            let mut left: Vec<(i32, i32)> = d.iter().map(|p| (p.col, p.row)).collect();
+            let mut n = 0;
+            while let Some(p) = left.pop() {
+                n += 1;
+                let mut edge = vec![p];
+                while let Some(p) = edge.pop() { left.retain(|q| { let near = (q.0 - p.0).abs() <= 1 && (q.1 - p.1).abs() <= 2; if near { edge.push(*q) } !near }) }
+            }
+            n
+        };
+        let tall = |d: &[FigureDot]| d.iter().map(|p| p.row).max().unwrap() - d.iter().map(|p| p.row).min().unwrap();
+        let flat = field();
+        for n in 0..8 {
+            let a = n as f32 * quarter + 0.05;
+            let level = look(&flat, [24.0, 24.0, 5.0], a);
+            for rise in [0.5, 1.0, 2.0, -2.0] {
+                let (v, h) = slope(rise);
+                let d = look(&v, [24.0, 24.0, h(24.0).floor()], a);
+                assert_eq!(pieces(&d), pieces(&level), "rising {rise}, heading {a}");
+                assert_eq!(d.len(), level.len());
+                // (At most a row a column, either way from the middle.)
+                assert!(tall(&d) <= tall(&level) + 18, "rising {rise}, heading {a}: {} rows, {} on the level", tall(&d), tall(&level));
+            }
+            for at in [[1.0, 24.0, 5.0], [47.0, 24.0, 5.0], [24.0, 1.0, 5.0], [47.0, 47.0, 5.0], [0.1, 0.1, 5.0]] { assert_eq!(pieces(&look(&flat, at, a)), pieces(&level), "at the edge, {at:?}, heading {a}") }
+        }
+    }
+
+    /// Only food, and some of it, is in a fox's mouth coming toward us: not a stick.
+    #[test]
+    fn a_fox_coming_toward_us_has_only_food_in_its_mouth() {
+        use fv_draw::{Held, HeldShape::*};
+        let v = field();
+        let look = |held| frame(&v, &Figure { held: [held, None], facing: [0.7071, 0.7071], ..fox([20.0, 20.0, 5.0], Hint::Walk, 0.1) }, 0.0).1.expect("a picture");
+        let with = |shape, size| look(Some(Held { size, colour: [30, 60, 240], shape }));
+        let none = look(None);
+        for (shape, size) in [(Stick, 5.0), (Body, 5.0), (Lump, 0.0), (Lump, f32::NAN)] { assert_eq!(with(shape, size), none) }
+        assert_ne!(with(Lump, 1.5), none);
     }
 
     /// A leg in a wall too tall to be ground stays there, hidden; one in a low

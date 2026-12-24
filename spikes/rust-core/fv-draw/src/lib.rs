@@ -225,6 +225,10 @@ pub struct Figure {
     pub facing: [f32; 2],
     /// 0 alive … 255 long dead (pallor, then the body's cells take over).
     pub dead: u8,
+    /// A dead animal's picture over the body's own cells: as `dead` rises it
+    /// sinks into them, ends first, down to nothing at 255, and shows no
+    /// bones (the cells have theirs).
+    pub over_its_body: bool,
     /// Proportions beyond size, so species of one plan differ in shape.
     pub shape: Shape,
     /// Patches of another colour (a fox's white tail tip, a roe's rump).
@@ -244,11 +248,6 @@ pub struct Held {
     pub colour: [u8; 3],
     pub shape: HeldShape,
 }
-
-/// [`Figure::phase`] of a dead animal drawn over the body's own cells: as
-/// `dead` rises it sinks into them, ends first, down to nothing at 255, and
-/// shows no bones (the cells have theirs).
-pub const OVER_ITS_BODY: u8 = 255;
 
 /// How a [`Held`] thing is drawn.
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
@@ -274,6 +273,7 @@ impl Default for Figure {
             colours: [[200, 160, 130], [90, 110, 150], [60, 40, 30], [120, 90, 60], [150, 140, 120], [120, 130, 110], [60, 50, 40]],
             facing: [1.0, 0.0],
             dead: 0,
+            over_its_body: false,
             shape: Shape::default(),
             marks: Vec::new(),
             held: [None, None],

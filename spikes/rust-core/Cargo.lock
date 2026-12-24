@@ -322,6 +322,7 @@ dependencies = [
  "fv-gpu",
  "fv-render",
  "fv-rot",
+ "fv-weather",
  "png",
 ]
 

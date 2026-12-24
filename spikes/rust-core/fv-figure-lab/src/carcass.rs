@@ -37,7 +37,7 @@ pub fn run(name: &str, out: &str) {
         let mut r = Renderer::new_headless(pw, ph).expect("GPU");
         r.set_sky(&sim.sky);
         let cam = Camera { centre: [24, 24, 6], scale: SCALE };
-        let (mut done, mut before) = (0, 0);
+        let mut done = 0;
         for (col, day) in QUARTERS.into_iter().enumerate() {
             if day > done { rot.advance(&mut sim, (day - done) * DAY_MS / 4); done = day }
             sim.step();
@@ -46,9 +46,8 @@ pub fn run(name: &str, out: &str) {
                 let fur = rot.rot_state(c.map(|v| v as usize)).map_or(0, |s| s.fur);
                 (fur, covers.iter().find(|v| v.at == c.map(|v| v as i32)).map_or(0, |v| v.wet))
             }).collect::<Vec<_>>();
-            let picture = if before == 255 { None } else { lying::figure(&d, state.iter().copied(), before) };
+            let picture = lying::figure(&d, state.iter().copied());
             println!("  day {}: gone {:?}, fur and wet {:?}", day as f32 / 4.0, picture.as_ref().map(|f| f.dead), &state[..state.len().min(4)]);
-            before = picture.as_ref().map_or(255, |f| f.dead);
             let v = Viewer::new().view_sim(&sim);
             for row in 0..2 {
                 let shown = row > 0 && picture.is_some();

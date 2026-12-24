@@ -441,7 +441,7 @@ fn a_dead_animals_picture_sinks_into_its_body() {
     let (mut r, v, _) = renderer();
     let fur = [138, 98, 62];
     let look = |r: &mut Renderer, dead: Option<u8>| {
-        let f = |dead| Figure { id: 1, plan: Plan::Quadruped, at: [12.0, 12.0, 5.0], hint: Hint::Rest, size: 13.0, colours: [fur; 7], facing: [0.7071, -0.7071], dead, phase: fv_draw::OVER_ITS_BODY, marks: vec![(Mark::Rump, [235, 230, 220])], ..Figure::default() };
+        let f = |dead| Figure { id: 1, plan: Plan::Quadruped, at: [12.0, 12.0, 5.0], hint: Hint::Rest, size: 13.0, colours: [fur; 7], facing: [0.7071, -0.7071], dead, over_its_body: true, marks: vec![(Mark::Rump, [235, 230, 220])], ..Figure::default() };
         draw(r, &v, dead.map(f).into_iter().collect())
     };
     let none = look(&mut r, None);
