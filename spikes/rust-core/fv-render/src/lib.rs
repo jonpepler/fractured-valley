@@ -1602,7 +1602,7 @@ impl Renderer {
                 // (w: the water's reflectance when wet; on dry natural
                 // ground, its slope shading, see `relief`.)
                 mirror: [mirror[0], mirror[1], mirror[2], reflect],
-                living: [if c.kind == POROUS { sway.as_ref().map_or(0, |d| d[i] as u32) } else { cover.coat }, plant.map_or(cover.faces[0], |l| pack_leafy(&l)), cover.faces[1], cover.faces[2]],
+                living: [if c.kind == POROUS { sway.as_ref().map_or(0, |d| d[i] as u32) } else { cover.coat }, plant.map_or(cover.faces[0], |l| pack_leafy(&l, c.substance)), cover.faces[1], cover.faces[2]],
             };
             let lsum: f32 = (light.iter().sum::<f32>() - unmetered).max(0.0);
             let self_lit = c.glow.iter().sum::<f32>() > SELF_LIT_W;
@@ -1695,8 +1695,20 @@ fn sway_heights(view: &View) -> Vec<u8> {
 
 /// A plant cell packed for the shader (tufts only, in `living.y`, where a
 /// solid's top-face cover goes): fill (bits 0–7), drought stress (8–15),
-/// and bits 24–31 all set to say it's there (a cover's growth code there is 1–4). Hue is applied on the CPU (`leafy_colour`).
-fn pack_leafy(l: &fv_draw::Leafy) -> u32 { l.fill as u32 | (l.stress as u32) << 8 | 0xff << 24 }
+/// new green shoots (16–23: grass past its summer, by how much of it still
+/// lives, see `shoots`), and bits 24–31 all set to say it's there (a
+/// cover's growth code there is 1–4). Hue is applied on the CPU (`leafy_colour`).
+fn pack_leafy(l: &fv_draw::Leafy, substance: u8) -> u32 {
+    l.fill as u32 | (l.stress as u32) << 8 | shoots(l, substance) << 16 | 0xff << 24
+}
+
+/// How many of a grass cell's blades past summer (hue 128 → 250 as its
+/// live share falls) are drawn as fresh green shoots among the straw,
+/// 0 … 255: none in fully dead grass (and none in leaves).
+fn shoots(l: &fv_draw::Leafy, substance: u8) -> u32 {
+    if substance != fv_core::substance::GRASS || l.hue < 128 { return 0 }
+    (250u32.saturating_sub(l.hue as u32) * 255 / 122).min(255)
+}
 
 /// A grass or leaf cell's colour (linear) as a plant: `base` (the
 /// substance's own, graded) is its summer green.
@@ -1714,17 +1726,21 @@ fn leafy_colour(base: [f32; 3], substance: u8, l: &fv_draw::Leafy, grade: &Grade
     let mix = |a: [f32; 3], b: [f32; 3], t: f32| -> [f32; 3] { std::array::from_fn(|k| a[k] + (b[k] - a[k]) * t.clamp(0.0, 1.0)) };
     let grass = substance == fv_core::substance::GRASS;
     let spring = lin(if grass { [124, 176, 62] } else { [118, 168, 58] });
-    let autumn = if grass { lin([186, 164, 82]) } else {
+    let autumn = if grass { lin([182, 162, 100]) } else {
         lin(match h % 7 { 0 | 1 | 2 => [206, 166, 44], 3 | 4 => [206, 112, 36], 5 => [170, 56, 34], _ => [150, 150, 52] })
     };
-    let dead = lin(if grass { [184, 158, 96] } else { [112, 80, 50] });
+    // (Grass: tawny in autumn, then a dull buff, last year's bleached
+    // straw, not yellow.)
+    let dead = lin(if grass { [172, 160, 128] } else { [112, 80, 50] });
     let hue = (l.hue as f32 + ((h >> 8) % 29) as f32 - 14.0).clamp(0.0, 255.0);
     let c = if hue < 48.0 { mix(spring, base, hue / 48.0) } else if hue < 128.0 { mix(base, autumn, (hue - 48.0) / 80.0) } else { mix(autumn, dead, (hue - 128.0) / 127.0) };
     let s = l.stress as f32 / 255.0;
     let grey = (c[0] * 0.2126 + c[1] * 0.7152 + c[2] * 0.0722) * 0.95;
     // Drought: towards a dull olive-tan (chlorophyll fading, the leaf's
     // pale underside showing as it curls), a little darker.
-    let dull = mix(c, [grey * 1.15, grey, grey * 0.6], 0.6 * s);
+    // (Grass: toward a paler, greyer tan; dry straw isn't olive.)
+    let tan = if grass { [grey * 1.08, grey, grey * 0.8] } else { [grey * 1.15, grey, grey * 0.6] };
+    let dull = mix(c, tan, 0.6 * s);
     dull.map(|v| v * (1.0 - 0.1 * s))
 }
 
@@ -1827,7 +1843,7 @@ fn block_sprites(blocks: &[Block], colours: &[[f32; 3]], char_lin: [f32; 3], ash
             // A tuft block is as full as its plants on average (a solid's
             // `living.y` is its top's cover, so solids get colour only).
             living: match (&plant, c.kind == POROUS) {
-                (Some(p), true) => [0, pack_leafy(&p.mean()), 0, 0],
+                (Some(p), true) => [0, pack_leafy(&p.mean(), c.substance), 0, 0],
                 // A solid's fill goes in `living.x` above its low byte
                 // (the sway's, which a solid never has).
                 (Some(p), false) => { let m = p.mean(); [(m.fill as u32) << 8 | (m.stress as u32) << 16 | 0xff << 24, 0, 0, 0] }

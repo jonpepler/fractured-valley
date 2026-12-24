@@ -1000,3 +1000,67 @@ fn the_ground_under_a_bare_crown_is_darker_turf() {
     assert!(sw <= lw, "shaded turf warmer than sunlit: red − blue {sw:.1} against {lw:.1}");
     assert!(sl < ll, "shaded turf darker: {sl:.1} against {ll:.1}");
 }
+
+/// A flat 32 × 32 meadow of turf on soil in the afternoon sun, its grass as plants (`hue`, `stress`, `fill`,
+/// see `fv_draw::Leafy`), drawn at native scale with a fixed exposure; the
+/// middle of it as (mean luminance step between neighbouring pixels, sRGB
+/// 0–255; mean saturation, HSV 0–1; mean luminance).
+fn meadow_patch(look: Option<(u8, u8, u8)>) -> (f64, f64, f64) {
+    use fv_core::cell::Cell;
+    use fv_core::substance::{GRASS, SOIL};
+    use fv_core::units::celsius;
+    use fv_core::world::World;
+    use fv_draw::{Leafy, Living};
+    let t = celsius(8);
+    let mut w = World::new(32, 32, 12, 3, t);
+    let subs = w.subs.clone();
+    let soil = Cell::solid_of(SOIL, 1000, 150, t, &subs);
+    for y in 0..32 { for x in 0..32 {
+        for z in 0..5 { w.set(x, y, z, soil) }
+        w.set(x, y, 5, Cell::solid_of(GRASS, 1000, 400, t, &subs));
+    } }
+    let mut sim = Sim::new(w, Sky::afternoon());
+    let mut viewer = Viewer::new();
+    for _ in 0..6 { sim.step(); viewer.view(&sim.world, &sim.light); }
+    let view = viewer.view(&sim.world, &sim.light);
+    let (pw, ph) = (160u32, 100u32);
+    let mut r = Renderer::new_headless(pw, ph).expect("a GPU adapter (try lavapipe, see the file header)");
+    r.exposure.fixed = Some(300.0);
+    if let Some((hue, stress, fill)) = look {
+        let foliage = (0..32).flat_map(|x| (0..32).map(move |y| Leafy { at: [x, y, 5], hue, stress, fill })).collect();
+        r.set_living(Living { foliage, ..Living::default() });
+    }
+    let px = r.render(&view, &Camera { centre: [16, 16, 5], scale: 1 });
+    let at = |x: u32, y: u32| { let i = ((y * pw + x) * 4) as usize; [px[i] as f64, px[i + 1] as f64, px[i + 2] as f64] };
+    let lum = |c: [f64; 3]| c[0] * 0.2126 + c[1] * 0.7152 + c[2] * 0.0722;
+    let (mut step, mut sat, mut l, mut n) = (0.0, 0.0, 0.0, 0.0);
+    for y in ph / 2 - 15..ph / 2 + 15 { for x in pw / 2 - 30..pw / 2 + 30 {
+        let c = at(x, y);
+        let (hi, lo) = (c[0].max(c[1]).max(c[2]), c[0].min(c[1]).min(c[2]));
+        step += ((lum(c) - lum(at(x + 1, y))).abs() + (lum(c) - lum(at(x, y + 1))).abs()) / 2.0;
+        sat += if hi > 0.0 { (hi - lo) / hi } else { 0.0 };
+        l += lum(c);
+        n += 1.0;
+    } }
+    (step / n, sat / n, l / n)
+}
+
+#[test]
+fn a_late_march_meadow_draws_as_calm_straw_and_summer_stays_green() {
+    // Last year's dead grass, thinned over the winter (fill 110 of 255, dry
+    // and a little live: hue 240), on dark soil: a calm, dull buff field,
+    // not a saturated yellow-on-black-brown checker at pixel scale (each
+    // thinned blade's gap showing the soil: before, steps 15.8 between
+    // neighbouring pixels and saturation 0.54). Summer turf stays green
+    // and lively.
+    let (step, sat, lum) = meadow_patch(Some((240, 160, 110)));
+    eprintln!("late March straw on soil: step {step:.2}, saturation {sat:.3}, luminance {lum:.1}");
+    assert!(step < 10.0, "neighbouring pixels differ by {step:.2} on average: a noisy checker");
+    assert!(step / lum < 0.16, "contrast {:.3} of its brightness", step / lum);
+    assert!(sat < 0.45, "saturation {sat:.3}: yellow, not dull straw");
+    let (step, sat, lum) = meadow_patch(Some((48, 0, 255)));
+    let (_, plain_sat, plain_lum) = meadow_patch(None);
+    eprintln!("summer turf: step {step:.2}, saturation {sat:.3}, luminance {lum:.1} (no plant looks: {plain_sat:.3}, {plain_lum:.1})");
+    assert!(sat > 0.6 && (sat - plain_sat).abs() < 0.03, "summer grass stays green: saturation {sat:.3}");
+    assert!(step > 4.0, "and lively: step {step:.2}");
+}

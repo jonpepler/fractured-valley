@@ -729,6 +729,15 @@ fn water_px(v: VOut, p: vec2<i32>, q: vec2<i32>, face: i32, h: u32) -> vec3<f32>
     return col;
 }
 
+// How far past a thinned grass cell's blades its matted layer reaches
+// (against its fill), and how dark that layer draws.
+const THATCH: f32 = 1.0;
+const THATCH_SHADE: f32 = 0.82;
+// The share of a part-live grass cell's upper blades drawn as new shoots
+// (at its `shoots`, lib.rs), and their green (linear: sRGB 124, 176, 62).
+const SHOOTS: f32 = 0.35;
+const SHOOT_GREEN = vec3<f32>(0.202, 0.434, 0.048);
+
 // Grass and leaves: a sparse tuft of blades, so what's under it shows through.
 fn tuft_colour(v: VOut) -> vec4<f32> {
     var p = sprite_px(vec2<i32>(floor(v.pos.xy)) - v.anchor, size_of(v.cell.w));
@@ -791,11 +800,20 @@ fn tuft_colour(v: VOut) -> vec4<f32> {
     // fill (less when drought curls it), thinned in clumps that run on from
     // cell to cell (world-anchored), so a sparse crown shows the sky
     // through gaps and sparse grass shows the soil.
+    // Grass: between its standing blades lies the matted layer of
+    // flattened ones (more of it the fuller the turf), drawn a little
+    // darker and flat, so a half-thinned meadow isn't a checker of blades
+    // and dark soil; only where little is left does the soil show.
+    var thatch = false;
     if (v.living.y >> 24u) == 0xffu {
         let fill = f32(v.living.y & 0xffu) / 255.0 * (1.0 - 0.3 * f32((v.living.y >> 8u) & 0xffu) / 255.0);
         let q = vec2<f32>(vec2<i32>(floor(v.pos.xy)) - g.origin);
         let n = value_noise(q / 2.5, 95) * 0.7 + unit(h >> 16u) * 0.3;
-        if fill < 1.0 && n > 0.12 + 0.76 * fill { discard; }
+        let cut = 0.12 + 0.76 * fill;
+        if fill < 1.0 && n > cut {
+            if leaves || p.y < 0 || n > cut + THATCH * fill { discard; }
+            thatch = true;
+        }
     }
     // Tips catch the light; lower blades sit in the tuft's shade.
     var row_shade = array<f32, 5>(1.18, 1.06, 0.96, 0.80, 0.72);
@@ -820,6 +838,13 @@ fn tuft_colour(v: VOut) -> vec4<f32> {
         if blob > 0.62 { tone = 1.12; albedo *= vec3<f32>(1.06, 1.03, 0.9); }
         let e = value_noise((qs + vec2<f32>(0.0, 1.0)) / 3.0, 101) - value_noise((qs - vec2<f32>(0.0, 1.0)) / 3.0, 101);
         shade = row * tone * (1.0 + clamp(e * 1.8, -0.14, 0.14)) * mix(1.0, RAMP[h & 7u], 0.3) * sheen;
+    }
+    if thatch { shade = THATCH_SHADE * mix(1.0, RAMP[h & 7u], 0.15); }
+    // Grass past its summer still partly alive: a few of its upper blades
+    // are the new season's green shoots among the straw.
+    let shoots = select(0.0, f32((v.living.y >> 16u) & 0xffu) / 255.0, (v.living.y >> 24u) == 0xffu && !leaves);
+    if !thatch && p.y <= 1 && unit(hash4(v.cell.x * 32 + p.x + (p.y + 1) * 4, v.cell.y, v.cell.z, 61)) < SHOOTS * shoots {
+        albedo = mix(albedo, SHOOT_GREEN, 0.8);
     }
     var col = albedo * shown(v.light.rgb) * shade * relief(v);
     // Glowing blades: a fixed pattern averaging 1, brightness from the sim.
