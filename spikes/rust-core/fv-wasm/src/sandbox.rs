@@ -266,7 +266,7 @@ impl Sandbox {
     /// The sandbox's own state that shapes the future (not the drawing's
     /// caches), as `SBX1` bytes. Version 1.
     fn own_state(&self) -> Vec<u8> {
-        let mut o = vec![1u8];
+        let mut o = vec![2u8, Self::parts()];
         match self.valley_args {
             None => o.push(0),
             Some((m, seed, dry)) => { o.push(1); o.extend_from_slice(&m.to_le_bytes()); o.extend_from_slice(&seed.to_le_bytes()); o.extend_from_slice(&dry.to_le_bytes()); }
@@ -274,22 +274,43 @@ impl Sandbox {
         o.extend_from_slice(&self.seq.to_le_bytes());
         o.extend_from_slice(&self.seq_tick.to_le_bytes());
         o.extend_from_slice(&self.edits.to_le_bytes());
+        #[cfg(feature = "bodies")]
+        { o.push(self.last_body.is_some() as u8); o.extend_from_slice(&self.last_body.unwrap_or(0).to_le_bytes()); }
+        #[cfg(all(feature = "bodies", feature = "rot"))]
+        {
+            o.extend_from_slice(&(self.dying.len() as u32).to_le_bytes());
+            for &(id, w) in &self.dying { o.extend_from_slice(&id.to_le_bytes()); o.extend_from_slice(&w.to_le_bytes()); }
+        }
+        #[cfg(feature = "plants")]
+        {
+            o.extend_from_slice(&self.flora_edits.to_le_bytes());
+            o.extend_from_slice(&(self.planting.len() as u32).to_le_bytes());
+            for &(x, y, sp, w) in &self.planting { o.extend_from_slice(&(x as u32).to_le_bytes()); o.extend_from_slice(&(y as u32).to_le_bytes()); o.push(sp); o.extend_from_slice(&w.to_le_bytes()); }
+        }
+        #[cfg(all(feature = "plants", feature = "rot"))]
+        o.extend_from_slice(&self.rain_day.to_le_bytes());
         o
     }
+
+    /// Which optional parts this build has (bits: people, rot, plants): a
+    /// save holds the demo's state for exactly these, so only a build with
+    /// the same reads it.
+    fn parts() -> u8 { (cfg!(feature = "bodies") as u8) | (cfg!(feature = "rot") as u8) << 1 | (cfg!(feature = "plants") as u8) << 2 }
 
     /// [`Sandbox::save`] with its reason as text (tests, examples).
     pub fn save_bytes(&mut self) -> Result<Vec<u8>, String> {
         self.sim.sync();
         if self.valley.as_ref().is_some_and(|v| !v.pending.is_empty()) { return Err("an edit is waiting for its ground: save after the next tick".into()) }
-        #[cfg(feature = "bodies")]
-        if self.bodies.is_some() { return Err("people can't be saved yet (WO24)".into()) }
         #[cfg(feature = "rot")]
-        if self.rot.is_some() { return Err("rot can't be saved yet (WO22)".into()) }
+        if self.rot.is_some() { return Err("rot can't be saved yet (WO22's save is in review)".into()) }
         #[cfg(feature = "plants")]
-        if self.flora.is_some() { return Err("plants can't be saved yet (WO25)".into()) }
+        if let Some(f) = self.flora.as_ref() { fv_plants::save::put(&mut self.sim, f)? }
+        #[cfg(feature = "bodies")]
+        if let Some(b) = self.bodies.as_ref() { fv_body::save::put(&mut self.sim, b) }
         self.sim.ext.insert(SBX_TAG, self.own_state());
         let out = fv_core::checkpoint::try_export(&self.sim).map_err(|e| format!("can't save now: {e:?}"));
-        self.sim.ext.remove(&SBX_TAG);
+        // Out of the slot again: while there, they're part of the world's hash.
+        for t in [SBX_TAG, fv_core::ext_tags::BODIES, fv_core::ext_tags::PLANTS] { self.sim.ext.remove(&t); }
         out
     }
 
@@ -299,10 +320,10 @@ impl Sandbox {
         if bytes.len() < 4 || !READS.iter().any(|m| bytes[..4] == m[..]) { return Err("not a sandbox save".into()) }
         let mut sim = fv_core::checkpoint::import(bytes);
         let own = sim.ext.remove(&SBX_TAG).ok_or("not a sandbox save (no sandbox state in it)")?;
-        if !sim.ext.is_empty() { return Err(format!("this build can't read the save's parts {:?}", sim.ext.keys().collect::<Vec<_>>())) }
         let mut r = own.as_slice();
         let mut take = |n: usize| -> Result<&[u8], String> { if r.len() < n { return Err("a sandbox save cut short".into()) } let (a, b) = r.split_at(n); r = b; Ok(a) };
-        if take(1)?[0] != 1 { return Err("a sandbox save of another version".into()) }
+        if take(1)?[0] != 2 { return Err("a sandbox save of another version".into()) }
+        if take(1)?[0] != Self::parts() { return Err("a sandbox save from a build with other parts (people, rot, plants)".into()) }
         let u32_ = |b: &[u8]| u32::from_le_bytes(b.try_into().unwrap());
         let u64_ = |b: &[u8]| u64::from_le_bytes(b.try_into().unwrap());
         let valley_args = match take(1)?[0] {
@@ -311,7 +332,30 @@ impl Sandbox {
             _ => return Err("a sandbox save with a bad valley flag".into()),
         };
         let (seq, seq_tick, edits) = (u32_(take(4)?), u64_(take(8)?), u64_(take(8)?));
+        #[cfg(feature = "bodies")]
+        let last_body = { let has = take(1)?[0]; let id = u64_(take(8)?); match has { 0 => None, 1 => Some(id), _ => return Err("a sandbox save with a bad person flag".into()) } };
+        #[cfg(all(feature = "bodies", feature = "rot"))]
+        let dying = {
+            let n = u32_(take(4)?) as usize;
+            if n > own.len() / 12 { return Err("a sandbox save with too many deaths waiting".into()) }
+            (0..n).map(|_| Ok((u64_(take(8)?), u32_(take(4)?)))).collect::<Result<Vec<_>, String>>()?
+        };
+        #[cfg(feature = "plants")]
+        let (flora_edits, planting) = {
+            let fe = u64_(take(8)?);
+            let n = u32_(take(4)?) as usize;
+            if n > own.len() / 13 { return Err("a sandbox save with too many plantings waiting".into()) }
+            let p = (0..n).map(|_| Ok((u32_(take(4)?) as usize, u32_(take(4)?) as usize, take(1)?[0], u32_(take(4)?)))).collect::<Result<Vec<_>, String>>()?;
+            (fe, p)
+        };
+        #[cfg(all(feature = "plants", feature = "rot"))]
+        let rain_day = u64_(take(8)?);
         if !r.is_empty() { return Err("trailing bytes in a sandbox save".into()) }
+        #[cfg(feature = "bodies")]
+        let bodies = fv_body::save::take(&mut sim)?;
+        #[cfg(feature = "plants")]
+        let flora = fv_plants::save::take(&mut sim)?;
+        if !sim.ext.is_empty() { return Err(format!("this build can't read the save's parts {:?}", sim.ext.keys().map(|k| String::from_utf8_lossy(&k.to_le_bytes()).into_owned()).collect::<Vec<_>>())) }
         let mut s = Sandbox::from_sim(sim);
         if let Some((m, seed, dry)) = valley_args {
             // The valley's drawing, made again (its state is the world's).
@@ -320,6 +364,17 @@ impl Sandbox {
             s.valley_args = valley_args;
         }
         (s.seq, s.seq_tick, s.edits) = (seq, seq_tick, edits);
+        #[cfg(feature = "bodies")]
+        { s.bodies = bodies; s.last_body = last_body; }
+        #[cfg(all(feature = "bodies", feature = "rot"))]
+        { s.dying = dying; }
+        #[cfg(feature = "plants")]
+        {
+            if let Some(f) = flora.as_ref() { s.leafy = fv_plants::foliage::leafy(f, &s.sim) }
+            (s.flora, s.flora_edits, s.planting) = (flora, flora_edits, planting);
+        }
+        #[cfg(all(feature = "plants", feature = "rot"))]
+        { s.rain_day = rain_day; }
         Ok(s)
     }
 
@@ -327,7 +382,15 @@ impl Sandbox {
     pub fn digest(&self) -> u64 {
         // FNV-1a over the engine's hash and the sandbox's own state.
         let mut h: u64 = 0xcbf2_9ce4_8422_2325;
-        for b in self.sim.hash().to_le_bytes().iter().chain(self.own_state().iter()) { h = (h ^ *b as u64).wrapping_mul(0x0100_0000_01b3) }
+        // FNV-1a over the engine's hash, the sandbox's own state and each
+        // part's digest of its live state (so state a save misses shows).
+        #[allow(unused_mut)]
+        let mut parts: Vec<u64> = vec![self.sim.hash()];
+        #[cfg(feature = "bodies")]
+        parts.push(self.bodies.as_ref().map_or(0, |b| b.digest()));
+        #[cfg(feature = "plants")]
+        parts.push(self.flora.as_ref().map_or(0, |f| f.digest()));
+        for b in parts.iter().flat_map(|p| p.to_le_bytes()).chain(self.own_state()) { h = (h ^ b as u64).wrapping_mul(0x0100_0000_01b3) }
         h
     }
     /// Rot and mould, once started (see [`Sandbox::advance_rot`]).

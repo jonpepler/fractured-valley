@@ -32,13 +32,16 @@ const ready = async page => {
   throw new Error('page never cross-origin isolated')
 }
 
-async function join(name, url, edits) {
+async function join(name, url, edits, setup = []) {
   const host = await browser.newPage({ viewport: { width: 800, height: 500 } })
   const joiner = await browser.newPage({ viewport: { width: 800, height: 500 } })
   for (const p of [host, joiner]) p.on('pageerror', e => fails.push(`${name}: page error: ${e.message}`))
   await host.goto(`${server.url}index.html?autostart=1&threads=2&webgl=1&frames=manual&${url}`)
   await ready(host)
-  await until(host, `${name}: host running`, s => s.tick >= 8, 300_000)
+  await until(host, `${name}: host running`, s => s.tick >= 3, 300_000)
+  // People and plants placed before the save (when this build has them).
+  for (const m of setup) await host.evaluate(m => window.sandbox.post(m), m)
+  await until(host, `${name}: host running`, s => s.tick >= 8 && s.edits >= setup.length, 300_000)
   await host.evaluate(() => window.sandbox.post({ type: 'run', paused: true, speed: 1 }))
   // The save: tried again after a tick while something waits for its ground.
   let saved
@@ -80,6 +83,10 @@ try {
     : k >= 8 && k < 16 ? [{ type: 'hold', at: [5, 5, 7], joules: 400, waterUm: 0, brush: 0 }]
     : k === 16 ? [{ type: 'hold', at: null, joules: 0, waterUm: 0, brush: 0 }] : [])
   await join('valley', 'scene=generated&metres=16&seed=7', () => [])
+  // A person walking and a young oak (WO24's and WO25's saves).
+  await join('people and plants', 'scene=ground&size=24,24,20&seed=4', k =>
+    k === 3 ? [{ type: 'walk', at: [18, 6, 5], run: false }] : k === 12 ? [{ type: 'grow', days: 20 }] : [],
+    [{ type: 'living', what: 'plant', at: [12, 12, 5], kind: 'oak' }, { type: 'living', what: 'body', at: [4, 4, 19], kind: 'person' }])
 } catch (e) { fails.push(String(e)); console.log(`FAIL ${e}`) }
 await browser.close(); server.stop()
 if (fails.length) { console.log(`${fails.length} failed`); process.exit(1) }
