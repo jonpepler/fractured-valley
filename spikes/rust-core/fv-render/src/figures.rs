@@ -371,11 +371,18 @@ fn light_near(view: &View, surface: &[(usize, [f32; 3])], f: &Figure, joints: &[
     for &([x, y], w) in &columns {
         if x < 0 || y < 0 || x >= nx || y >= ny { continue }
         // Down from a little above the feet to the first thing that isn't air.
-        for z in (if flies { 0 } else { zlo - 4 }..=(zhi + 1).min(nz - 1)).rev() {
+        let top = (zhi + 1).min(nz - 1);
+        let at = |z: i32| ((z * ny + y) * nx + x) as usize;
+        for z in (if flies { 0 } else { zlo - 4 }..=top).rev() {
             if z < 0 || z >= nz { continue }
-            let i = ((z * ny + y) * nx + x) as usize;
-            let cell = &view.cells[i];
+            let cell = &view.cells[at(z)];
             if cell.kind != AIR {
+                // Begun inside something (a block a body hangs beside, its
+                // feet below the block's top; a wall beside one standing):
+                // this is its unlit inside, not a surface the body is on,
+                // so the column says nothing.
+                if z == top && zhi + 1 < nz { break }
+                let i = at(z);
                 let light = surface.binary_search_by_key(&i, |p| p.0).map_or(cell.light, |k| surface[k].1);
                 for k in 0..3 { sum[k] += light[k] * w }
                 n += w;
@@ -1430,6 +1437,28 @@ mod tests {
             assert!((now - last).abs() < 0.06, "the hand {:.2} cells up: {last:.3} to {now:.3}", k as f32 * 0.05);
             last = now;
         }
+    }
+
+    /// WO24: a body going over a block's edge, its lowest joints hanging in
+    /// the air against the block's side, below its top: the columns round
+    /// them begin inside the block, and its unlit inside isn't the light
+    /// it is in (it drew nearly black, the ground round it lit).
+    #[test]
+    fn one_hanging_off_a_block_is_not_lit_by_its_inside() {
+        let (n, nz) = (20usize, 16usize);
+        let mut v = View { nx: n, ny: n, nz, cells: vec![ViewCell::default(); n * n * nz], colours: vec![], tick: 0, bodies: vec![], at: [0; 3], blocks: vec![], blocks_version: 0, tint: None, haze: vec![] };
+        // Lit ground to z 3; a 1 m block over x < 10 to z 12, its top lit,
+        // its inside dark.
+        for z in 0..nz { for y in 0..n { for x in 0..n {
+            let c = &mut v.cells[(z * n + y) * n + x];
+            if z < 3 { c.kind = SOLID; c.light = if z == 2 { [1.0; 3] } else { [0.0; 3] } }
+            else if x < 10 && z <= 12 { c.kind = SOLID; c.light = if z == 12 { [1.0; 3] } else { [0.0; 3] } }
+        }}}
+        let f = Figure { hint: fv_draw::Hint::Rest, ..Figure::default() };
+        // Hips on the block's edge, legs hanging down its side.
+        let hanging = [[9.6, 10.5, 13.0], [10.3, 10.5, 10.0], [10.4, 10.5, 9.6], [10.3, 11.0, 9.7]];
+        let l = light_near(&v, &[], &f, &hanging, [0.8; 3]);
+        assert!(l[0] > 0.5, "hanging off the block: {l:?}");
     }
 
     /// The low sky's glow on the figures: none by day or at night, full
