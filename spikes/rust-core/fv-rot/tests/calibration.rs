@@ -398,3 +398,106 @@ fn only_the_dead_grass_that_lies_rots() {
     assert!((alone - with_straw).abs() <= 1, "straw beside it changes nothing");
     assert!(alone > 5 && dry <= alone / 5);
 }
+
+/// A cell of soil at `tc` °C with `blood` µg of dry blood just soaked in, rot
+/// told of it or not, and tracking the cell before (with 1 g of roots) or not.
+/// (The blood is in place of as much mineral, the books opened after.)
+fn bloodied(tc: i64, blood: i64, known: bool, told: bool) -> (Sim, Rot) {
+    let t = celsius(tc);
+    let mut w = World::new(3, 3, 3, 1, t);
+    w.set(1, 1, 1, Cell::solid_of(SOIL, 1000, 250, t, &w.subs));
+    let mut sim = Sim::new(w, Sky::NIGHT);
+    let mut rot = Rot::new();
+    if known { rot.adopt_all(&sim); rot.set_live_volatile([1, 1, 1], 1_000_000, &sim) }
+    let mut c = *sim.world.get(1, 1, 1);
+    c.solid[fv_core::cell::VOLATILE].0 += blood;
+    c.solid[fv_core::cell::MINERAL].0 -= blood;
+    c.set_temperature(t, &sim.world.subs);
+    sim.world.set(1, 1, 1, c);
+    let sim = Sim::new(sim.world.clone(), Sky::NIGHT);
+    if told { assert!(rot.add_soft(&sim, [1, 1, 1], blood)) } else { rot.adopt_all(&sim); }
+    rot.check(&sim).unwrap();
+    (sim, rot)
+}
+
+/// Blood in soil less the same soil without it, after `days` at `tc` °C: the
+/// carbon breathed out as CO₂ and the nitrogen released, ‰ of the blood's.
+fn from_blood(tc: i64, days: i64) -> (i64, i64) {
+    let blood = 6_000_000i64; // about half a per cent of the soil
+    let run = |b: i64| {
+        let (mut sim, mut rot) = bloodied(tc, b, false, b > 0);
+        let co2 = fv_core::substance::Gas::CarbonDioxide as usize;
+        let held = |s: &Sim| s.books.climate_gas[co2] + s.world.cells.iter().map(|c| c.gas[co2].0 as i128).sum::<i128>();
+        let was = held(&sim);
+        rot.advance(&mut sim, days * DAY_MS);
+        rot.check(&sim).unwrap();
+        assert_eq!((sim.energy_gap(), sim.mass_gap(), sim.first_impossible()), (0, 0, None));
+        let (ammonium, nitrate) = rot.soil_nitrogen([1, 1, 1]).unwrap();
+        (((held(&sim) - was) * 12 / 44) as i64, ammonium + nitrate + rot.volatilised)
+    };
+    let (with, bare) = (run(blood), run(0));
+    let carbon = blood * 484 / 1_000;
+    ((with.0 - bare.0) * 1_000 / carbon, (with.1 - bare.1) * 1_000 / (carbon / 3))
+}
+
+/// Blood in soil against blood meal in the laboratory: in 8 weeks 66 % of its
+/// nitrogen is released, the mean over 10 to 25 °C; over four such products
+/// it was 56 % at 10 °C and 66 % at 25 (Hartz & Johnstone 2006). Nothing here
+/// was fitted to it. The tenth allowed either side is our own margin, not
+/// their spread: this checks that ours stays where it was found, not that it
+/// lies within their error.
+#[test]
+fn blood_in_soil_gives_up_its_nitrogen_as_blood_meal_does() {
+    let released: Vec<i64> = [10, 15, 20, 25].iter().map(|&tc| from_blood(tc, 56).1).collect();
+    let mean = released.iter().sum::<i64>() / 4;
+    eprintln!("blood's nitrogen released in 8 weeks at 10, 15, 20, 25 °C: {released:?} ‰, {mean} on average (blood meal 660)");
+    assert!((mean - 660).abs() <= 100 && (released[0] - 560).abs() <= 100 && (released[3] - 660).abs() <= 100);
+}
+
+/// A month in one go or day by day: soil with blood in it doesn't take the
+/// long steps bare soil does.
+#[test]
+fn blood_rots_alike_in_long_steps_and_short() {
+    let (mut sim, mut rot) = bloodied(20, 6_000_000, false, true);
+    let (mut once, mut once_rot) = bloodied(20, 6_000_000, false, true);
+    let vol = |s: &Sim| s.world.get(1, 1, 1).solid[fv_core::cell::VOLATILE].0;
+    let was = vol(&sim);
+    for _ in 0..28 { rot.advance(&mut sim, DAY_MS) }
+    once_rot.advance(&mut once, 28 * DAY_MS);
+    eprintln!("gone in 28 days: {} µg by the day, {} in one go", was - vol(&sim), was - vol(&once));
+    assert!((vol(&sim) - vol(&once)).abs() * 100 <= was - vol(&sim), "within 1 %");
+}
+
+/// A known gap, 24 December 2026: in 4 weeks at 20 °C 9 to 24 % of the carbon
+/// of animal residues in soil is breathed out, about 16 % of blood meal's
+/// (Mondini and others, 19th World Congress of Soil Science); ours gives off
+/// more. Our microbes keep the same share of whatever they eat; on protein
+/// they, or the soil, must hold on to more.
+#[test]
+#[should_panic(expected = "no more carbon than the liveliest residue")] // fv-soak/known-gaps/
+fn blood_in_soil_breathes_out_no_more_carbon_than_animal_meal() {
+    let breathed = from_blood(20, 28).0;
+    eprintln!("carbon breathed out in 4 weeks at 20 °C: {breathed} ‰ (90 to 240)");
+    assert!((90..=240).contains(&breathed), "no more carbon than the liveliest residue: {breathed}");
+}
+
+/// Whether rot knew the cell before or not it takes blood for what it is, not
+/// for the roots or the litter it might have been.
+#[test]
+fn blood_is_not_taken_for_roots_or_grass() {
+    let blood = 20_000_000i64; // about 100 ml of it
+    let after = |known: bool, told: bool| {
+        let (mut sim, mut rot) = bloodied(15, blood, known, told);
+        if known && told { assert_eq!(rot.live([1, 1, 1]), 1_000_000, "not roots") }
+        let was = sim.world.get(1, 1, 1).solid[fv_core::cell::VOLATILE].0;
+        rot.advance(&mut sim, 30 * DAY_MS);
+        rot.check(&sim).unwrap();
+        (was - sim.world.get(1, 1, 1).solid[fv_core::cell::VOLATILE].0) / 1_000
+    };
+    let (new, known, untold) = (after(false, true), after(true, true), after(false, false));
+    eprintln!("of 20 g of dry blood, mg gone in 30 days at 15 °C: {new} in new soil, {known} where rot was, {untold} if not told");
+    assert!((new - known).abs() < new / 20 && new > 10 * untold);
+    let t = celsius(15);
+    let stone = { let mut w = World::new(1, 1, 1, 1, t); w.set(0, 0, 0, Cell::solid_of(fv_core::substance::STONE, 1000, 0, t, &w.subs)); Sim::new(w, Sky::NIGHT) };
+    assert!(!Rot::new().add_soft(&stone, [0, 0, 0], blood), "nothing rots on stone");
+}

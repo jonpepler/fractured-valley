@@ -90,6 +90,8 @@ pub fn step_share(k: PerYear, f: i64, dt_ms: i64) -> i64 {
 struct Tables {
     /// Decomposer temperature response by whole kelvin from 200 K, Q16.
     t_soil: Vec<i64>,
+    /// The same for protein in soil ([`f_temp_protein`]).
+    t_protein: Vec<i64>,
     /// Ammonia's volatility by whole kelvin from 200 K and pH in hundredths
     /// from 5.00 (`PH_N` steps of 0.05), Q16 (see [`f_nh3`]).
     nh3: Vec<i64>,
@@ -113,12 +115,13 @@ fn tables() -> &'static Tables {
                 nh3[k * PH_N + j] = (nh3_volatility(tk, ph) * ONE as f64).round() as i64;
             }
         }
-        let mut t_soil = vec![0; TN];
+        let (mut t_soil, mut t_protein) = (vec![0; TN], vec![0; TN]);
         for (i, v) in t_soil.iter_mut().enumerate() {
             let c = (T0 + i as i64) as f64 - 273.15;
             *v = (soil_temperature_response(c) * ONE as f64).round() as i64;
+            t_protein[i] = (protein_temperature_response(c) * ONE as f64).round() as i64;
         }
-        Tables { t_soil, nh3, expm: (0..=EXPM_N).map(|i| ((1.0 - libm::exp(-(i as f64) / 256.0)) * 4_294_967_296.0).round() as u64).collect() }
+        Tables { t_soil, t_protein, nh3, expm: (0..=EXPM_N).map(|i| ((1.0 - libm::exp(-(i as f64) / 256.0)) * 4_294_967_296.0).round() as u64).collect() }
     })
 }
 
@@ -137,6 +140,20 @@ pub fn soil_temperature_response(c: f64) -> f64 {
     let fade_in = ((c + 5.0) / 5.0).min(1.0);
     let fade_out = if c <= 40.0 { 1.0 } else { ((55.0 - c) / 15.0).max(0.0) };
     q * fade_in * fade_out
+}
+
+/// How fast protein in soil is broken down against temperature, 1 at 25 °C.
+/// It changes far less with warmth than decomposers' breathing does: binding
+/// to the soil's minerals holds it back (Noll, Zhang, Zheng, Hu & Wanek 2019,
+/// Soil Biol. Biochem. 133:37: Q₁₀ of 0.8–1.1 in forest, 1.2–1.4 in pasture
+/// and 1.6–2.2 in cropland soils between 5 and 25 °C, and 1.53 for the
+/// enzymes). Q₁₀ 1.5 here [approx], held to what microbes stand at the ends
+/// as [`soil_temperature_response`] is.
+pub fn protein_temperature_response(c: f64) -> f64 {
+    let within = c.clamp(0.0, 35.0);
+    // (That curve against itself held in the same range: its fades alone.)
+    let fades = soil_temperature_response(c) / (libm::exp(308.56 * (1.0 / 56.02 - 1.0 / (c.clamp(-5.0, 35.0) + 273.15 - 227.13))) / libm::exp(308.56 * (1.0 / 56.02 - 1.0 / (298.15 - 227.13))));
+    libm::pow(1.5, (within - 25.0) / 10.0) * fades
 }
 
 /// How readily ammonium in a moist surface escapes as ammonia, relative to
@@ -195,6 +212,13 @@ pub fn f_temp(t: Temperature) -> i64 {
     let k = t.whole_kelvin() - T0;
     if k < 0 { return 0 }
     tables().t_soil[(k as usize).min(TN - 1)]
+}
+
+/// [`protein_temperature_response`] at temperature `t`, Q16.
+pub fn f_temp_protein(t: Temperature) -> i64 {
+    let k = t.whole_kelvin() - T0;
+    if k < 0 { return 0 }
+    tables().t_protein[(k as usize).min(TN - 1)]
 }
 
 /// Decomposer activity against how wet the matter is, Q16, from the water

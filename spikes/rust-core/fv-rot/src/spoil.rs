@@ -23,7 +23,6 @@ use crate::Kind;
 use crate::Stage;
 use fv_core::cell::Cell;
 use fv_core::substance::Substance;
-use crate::subs;
 use fv_core::units::*;
 
 /// ln(10) in 1/256 units.

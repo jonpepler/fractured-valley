@@ -461,6 +461,19 @@ pub fn metabolic_share(lignin_pm: i64, cn: i64) -> i64 {
     (850 - 18 * l_over_n_x1000 / 1_000).clamp(0, 850)
 }
 
+/// Carbon to nitrogen of blood, by mass: nearly all of its dry matter is
+/// protein, 16 % nitrogen (Jones's 6.25), at this model's 48.4 % carbon.
+const SOFT_CN: i64 = 3;
+
+/// How much of a pool of `dry` µg holding `n` µg of nitrogen is protein: none
+/// at the richness of dead microbes (C:N `cn_mic`), all at [`SOFT_CN`], in a
+/// straight line between, as a mixture of the two.
+fn protein(dry: i64, n: i64, cn_mic: i64) -> i64 {
+    let (poor, all) = (n_of_dry(dry, cn_mic), n_of_dry(dry, SOFT_CN));
+    if n <= poor || all <= poor { return 0 }
+    (dry as i128 * (n - poor).min(all - poor) as i128 / (all - poor) as i128) as i64
+}
+
 /// Rot shared with the engine's CPU phase (see [`Rot::install`]).
 pub type Shared = std::sync::Arc<std::sync::Mutex<Rot>>;
 
@@ -540,8 +553,10 @@ impl Rot {
 
     /// Starts tracking the cell at `at` from what it holds now. Returns
     /// whether it holds anything decomposers can live on.
-    pub fn adopt(&mut self, sim: &Sim, at: [usize; 3]) -> bool {
-        let c = *sim.world.get(at[0], at[1], at[2]);
+    pub fn adopt(&mut self, sim: &Sim, at: [usize; 3]) -> bool { self.adopt_as(sim, at, *sim.world.get(at[0], at[1], at[2])) }
+
+    /// [`Rot::adopt`], taking the cell to hold `c`.
+    fn adopt_as(&mut self, sim: &Sim, at: [usize; 3], c: Cell) -> bool {
         let vol = c.solid[VOLATILE].0;
         if vol <= 0 { return false }
         let p = &self.params;
@@ -939,7 +954,8 @@ impl Rot {
         if std::mem::take(&mut self.solid_changed) { sim.bodies.dirty = true }
     }
 
-    /// `only`: leave out soil that isn't in it this step (it owes the time).
+    /// `only`: leave out soil that isn't in it this step (it owes the time),
+    /// unless it holds protein, whose rot is too fast for long steps.
     fn step_all(&mut self, w: &mut World, books: &mut Books, dt: i64, clock: Clock, all: bool, only: Option<&std::collections::HashSet<[usize; 3]>>) {
         let prm = &self.params;
         let mut tally = Tally::default();
@@ -985,7 +1001,7 @@ impl Rot {
         let mut due: Vec<([usize; 3], i64, i64, i64, Clock)> = Vec::new();
         let mut flesh_gone = false;
         self.patches.retain(|&at, p| {
-            if p.kind == Kind::Soil && p.flags & 1 == 0 && only.is_some_and(|n| !n.contains(&at)) && ends[p.last as usize] < now { return true }
+            if p.kind == Kind::Soil && p.flags & 1 == 0 && only.is_some_and(|n| !n.contains(&at)) && ends[p.last as usize] < now && protein(p.pool[LIT_M] as i64, p.n[LIT_M] as i64, prm.cn_mic) == 0 { return true }
             let (mut clock, mut woken) = (clock, false);
             if levels {
                 let was = p.flags & AWAY != 0;
@@ -1572,7 +1588,12 @@ fn step_patch(prm: &Params, rt: &Rates, tally: &mut Tally, w: &mut World, books:
         let k_m = match p.kind { Kind::Flesh => rt.flesh, Kind::Food => rt.food, _ => rt.lit_m };
         let dk = key(at);
         let mut d = [0i64; POOLS];
-        d[LIT_M] = decay_at(p.pool[LIT_M], k_m, f_lit, dither(dk, step, 0));
+        // In soil and litter, protein (lost blood) goes at flesh's rate,
+        // and less by how warm it is (`kin::f_temp_protein`); what
+        // is no richer in nitrogen than dead microbes, at the litter's.
+        let soft = if matches!(p.kind, Kind::Soil | Kind::Litter) { protein(p.pool[LIT_M], p.n[LIT_M], prm.cn_mic) } else { 0 };
+        d[LIT_M] = decay_at(p.pool[LIT_M] - soft, k_m, f_lit, dither(dk, step, 0));
+        if soft > 0 { d[LIT_M] += decay_at(soft, rt.flesh, (f_lit as i128 * kin::f_temp_protein(t) as i128 / ft as i128) as i64, dither(dk, step, 41)) }
         d[LIT_S] = decay_at(p.pool[LIT_S], k_s, f_lit, dither(dk, step, 1));
         d[SOM] = decay_at(p.pool[SOM], rt.som, env, dither(dk, step, 2));
         let k_d = if matches!(p.kind, Kind::Flesh | Kind::Food) { rt.death_bloom } else { rt.death };
@@ -1925,6 +1946,29 @@ impl Rot {
     /// rotting here (WO26 `rot_deposit`: the matter is the caller's to put
     /// in the cell as `flesh` or `food`; this only starts the labels).
     pub fn rot_deposit(&mut self, sim: &Sim, at: [usize; 3]) -> bool { self.adopt(sim, at) }
+
+    /// Tells rot that `volatile_ug` of what a cell now holds is soft animal
+    /// matter just put in it (lost blood soaking into soil: WO24), so it
+    /// rots as that and not as grass litter: in the quick pool, with
+    /// protein's nitrogen. The matter is the caller's to put in the cell and
+    /// book; call this straight after, before rot's next step. False, and
+    /// nothing done, where nothing rots (stone, brick, air).
+    pub fn add_soft(&mut self, sim: &Sim, at: [usize; 3], volatile_ug: i64) -> bool {
+        let c = *sim.world.get(at[0], at[1], at[2]);
+        // A cell new to rot is taken on as it was before this came.
+        let mut before = c;
+        before.solid[VOLATILE].0 = (c.solid[VOLATILE].0 - volatile_ug.max(0)).max(1);
+        if !self.patches.contains_key(&at) && !self.adopt_as(sim, at, before) { return false }
+        let Some(stored) = self.patches.get_mut(&at) else { return false };
+        let mut p = stored.work();
+        // Only as much as really is new.
+        let new = volatile_ug.clamp(0, (c.solid[VOLATILE].0 - p.organic()).max(0));
+        p.pool[LIT_M] += new;
+        p.n[LIT_M] += n_of_dry(new, SOFT_CN);
+        reconcile(&mut p, &c, &self.params);
+        *stored = Patch::store(&p);
+        true
+    }
 
     /// Takes up to `want` µg of a carcass's or store's organic matter for an
     /// eater (scavenger, villager): moves it out of the cell into the
