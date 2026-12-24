@@ -360,7 +360,7 @@ fn a_lawn_whose_sky_goes_dark_is_the_same_with_the_state_kept_on_the_gpu() {
         Sim::new(w, Sky::afternoon())
     };
     let (mut a, mut b) = (make(), make());
-    let pool = match PoolDiffusion::with_mode(&b.world, shuffled(b.world.bricks(), 23), Mode::Scratch, true) { Ok(p) => p, Err(e) => { no_gpu(e); return } };
+    let Some(pool) = need_gpu::need(PoolDiffusion::with_mode(&b.world, shuffled(b.world.bricks(), 23), Mode::Scratch, true)) else { return };
     let mut g = GpuTick::new(&b.world, pool);
     g.resident = true;
     let _g = g.install(&mut b);

@@ -527,9 +527,9 @@ fn day_then_night(a: &mut Sim, b: &mut Sim, ticks: usize, mut check: impl FnMut(
 fn a_living_lawn_transpires_the_same_by_day_and_night_with_three_phases_on_the_gpu() {
     let (mut cpu, mut gpu) = (lawn_day_and_night(), lawn_day_and_night());
     let n = gpu.world.bricks();
-    let g = match fv_gpu::pool::PoolDiffusion::with_mode(&gpu.world, fv_gpu::pool::shuffled(n, 11), fv_gpu::pool::Mode::Scratch, true) {
-        Ok(g) => Arc::new(Mutex::new(g)),
-        Err(e) => { no_gpu(e); return }
+    let g = match need_gpu::need(fv_gpu::pool::PoolDiffusion::with_mode(&gpu.world, fv_gpu::pool::shuffled(n, 11), fv_gpu::pool::Mode::Scratch, true)) {
+        Some(g) => Arc::new(Mutex::new(g)),
+        None => return,
     };
     let (g2, g3) = (g.clone(), g.clone());
     gpu.diffuse_hook = Some(Box::new(move |w, flow| g.lock().unwrap().diffuse(w, flow)));
@@ -551,9 +551,9 @@ fn a_living_lawn_transpires_the_same_by_day_and_night_with_three_phases_on_the_g
 fn a_living_lawn_transpires_the_same_by_day_and_night_with_one_submit_a_tick() {
     let (mut a, mut b) = (lawn_day_and_night(), lawn_day_and_night());
     let n = b.world.bricks();
-    let g = match fv_gpu::pool::PoolDiffusion::with_mode(&b.world, fv_gpu::pool::shuffled(n, 23), fv_gpu::pool::Mode::Scratch, true) {
-        Ok(g) => Arc::new(Mutex::new(g)),
-        Err(e) => { no_gpu(e); return }
+    let g = match need_gpu::need(fv_gpu::pool::PoolDiffusion::with_mode(&b.world, fv_gpu::pool::shuffled(n, 23), fv_gpu::pool::Mode::Scratch, true)) {
+        Some(g) => Arc::new(Mutex::new(g)),
+        None => return,
     };
     b.tick_hook = Some(Box::new(move |w, flow, max| { g.lock().unwrap().tick(w, flow, max); }));
     day_then_night(&mut a, &mut b, 60, |t, a, b| {
