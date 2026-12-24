@@ -615,6 +615,36 @@ impl Steam {
     }
 }
 
+/// The functions the last panic came through, for its report.
+static PANICKED_IN: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+
+/// Keeps panics quiet (they are caught and reported as failures) and notes the
+/// project's own functions they came through, innermost first, so a filed
+/// panic can't hide another with the same message.
+pub fn note_panics() {
+    std::panic::set_hook(Box::new(|_| {
+        let trace = std::backtrace::Backtrace::force_capture().to_string();
+        if let Ok(mut p) = PANICKED_IN.lock() { *p = panicked_in(&trace) }
+    }));
+}
+
+/// The first five of the project's functions in a backtrace, outside the soak.
+pub fn panicked_in(trace: &str) -> Option<String> {
+    let mut names: Vec<String> = Vec::new();
+    for l in trace.lines() {
+        let l = l.trim_start();
+        // "12: <fv_core::world::World>::wrote" or "fv_core::x::f::h0123abcd".
+        let Some((n, f)) = l.split_once(": ") else { continue };
+        if n.is_empty() || !n.bytes().all(|b| b.is_ascii_digit()) || !f.contains("fv_") || f.contains("fv_soak") { continue }
+        let f = f.split("::h").next().unwrap_or(f).replace(['<', '>'], "");
+        let short: Vec<&str> = f.rsplit("::").take(2).collect();
+        let name = short.into_iter().rev().collect::<Vec<_>>().join("::");
+        if names.last() != Some(&name) { names.push(name) }
+        if names.len() == 5 { break }
+    }
+    (!names.is_empty()).then(|| names.join(" < "))
+}
+
 /// Play `sc` with every check on. A panic is caught and reported as one.
 pub fn run(sc: &Scenario, opts: &Opts) -> Result<Outcome, Failure> {
     let (o, frost) = run_past_frost(sc, opts)?;
@@ -672,7 +702,8 @@ pub fn run_past_frost(sc: &Scenario, opts: &Opts) -> Result<(Outcome, Option<Fai
         Ok(r) => r,
         Err(p) => {
             let msg = p.downcast_ref::<String>().cloned().or_else(|| p.downcast_ref::<&str>().map(|s| s.to_string())).unwrap_or_default();
-            Err(Failure { action: action.get(), tick: tick.get(), kind: "panic".into(), detail: msg })
+            let from = PANICKED_IN.lock().ok().and_then(|mut p| p.take()).map(|p| format!(", in {p}")).unwrap_or_default();
+            Err(Failure { action: action.get(), tick: tick.get(), kind: "panic".into(), detail: msg + &from })
         }
     }
 }

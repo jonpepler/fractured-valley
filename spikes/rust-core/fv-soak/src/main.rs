@@ -51,6 +51,7 @@ fn main() {
             print!("{}", generate(seed, p).to_text());
         }
         "run" => {
+            note_panics();
             let sc = Scenario::parse(&std::fs::read_to_string(args.get(2).expect("file")).unwrap()).unwrap();
             let t = Instant::now();
             let r = if args.iter().any(|a| a == "--threads") { run_both(&sc, &opts) } else { run(&sc, &opts) };
@@ -144,6 +145,7 @@ fn main() {
             }
         }
         "shrink" => {
+            note_panics();
             let sc = Scenario::parse(&std::fs::read_to_string(args.get(2).expect("file")).unwrap()).unwrap();
             let f = run_both(&sc, &opts).expect_err("the scenario passes; nothing to shrink");
             let (s, g) = shrink(&sc, &f, &opts, 400);
@@ -181,7 +183,7 @@ fn soak(args: &[String], opts: Opts) {
     let known = known();
     let mut seed = from;
     // Quiet panics: they're caught and reported as failures.
-    std::panic::set_hook(Box::new(|_| {}));
+    note_panics();
     while t0.elapsed().as_secs_f64() < minutes * 60.0 {
         let sc = generate(seed, prof);
         let t = Instant::now();

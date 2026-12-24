@@ -228,3 +228,11 @@ fn frost_is_reported_last_and_hides_nothing() {
     assert_eq!((o.ticks, frost.map(|f| f.kind)), (6, ice.clone()));
     assert_eq!(run(&sc, &Opts::default()).err().map(|f| f.kind), ice);
 }
+
+/// A panic's report names the project's functions it came through.
+#[test]
+fn a_panic_says_where_it_came_from() {
+    let trace = "   0: __rustc::rust_begin_unwind\n   1: core::panicking::panic_fmt\n   3: <fv_core::world::World>::wrote\n             at ./src/world.rs:814:20\n   4: fv_plants::flora::Flora::mark_living::h0123456789abcdef\n   5: <fv_wasm::sandbox::Sandbox>::grow_days\n   6: fv_soak::run_past_frost\n   7: fv_soak::main\n";
+    assert_eq!(panicked_in(trace).as_deref(), Some("World::wrote < Flora::mark_living < Sandbox::grow_days"));
+    assert_eq!(panicked_in("   0: core::panicking::panic_fmt\n"), None);
+}

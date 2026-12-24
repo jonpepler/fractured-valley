@@ -810,3 +810,12 @@ fn thin_wood_keeps_a_steady_surface() {
     assert_eq!((sim.energy_gap(), sim.mass_gap()), (0, 0), "books");
     assert!(low > -5.0 && high < 25.0, "in 30 s its surface ranged from {low:.1} to {high:.1} °C");
 }
+
+/// Bug 34 (nightly soak seed 72, 24 Dec), WO25: placed grass isn't alive, so
+/// the day's marking writes to it; by then its brick is held coarsely and
+/// isn't resident, and the write is out of bounds. In the browser that ends
+/// the page. Since b1abab7 (`Column::mark_living`).
+#[test]
+fn a_day_passes_over_grass_put_down_in_a_valley() {
+    play("fv-soak 1\nscene valley 8 93255\nput lo37 lo31 -1 1x1x1 solid:3 5\nstep 39\ngrow 1\n");
+}
