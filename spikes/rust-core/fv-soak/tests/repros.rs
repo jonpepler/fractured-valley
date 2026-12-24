@@ -819,3 +819,12 @@ fn thin_wood_keeps_a_steady_surface() {
 fn a_day_passes_over_grass_put_down_in_a_valley() {
     play("fv-soak 1\nscene valley 8 93255\nput lo37 lo31 -1 1x1x1 solid:3 5\nstep 39\ngrow 1\n");
 }
+
+/// Bug 35 (host p8 seed 6300148): a heated puddle boils down to its last
+/// microgram, which keeps the heat of the 52 mg that has just boiled off:
+/// 8.6 J, which reads as 2,000,000 °C. It passes to the air in three ticks.
+/// Rare: none of 120 other heated puddles did it.
+#[test]
+fn the_last_of_a_boiling_puddle_keeps_no_extra_heat() {
+    play("fv-soak 1\nscene ground 8 8 8 1\nput lo0 lo1 -1 3x2x3 water:1000 15\nheat hi24 lo1 1 500 100\n");
+}

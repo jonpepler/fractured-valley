@@ -36,3 +36,4 @@ a_block_that_keeps_landing_packs_in_air	gas_density	(soil), mostly air	engine (b
 air_stays_level_when_a_planted_birch_wakes_the_valley	native-only	(matches no soak failure)	engine (bug 19: air thins when coarse bricks turn fine)	runs/host-p2/repros/2026-12-24-air-thin-planted-birch-seed5002324	19	2026-12-24
 thin_wood_keeps_a_steady_surface	native-only	(matches no soak failure)	engine (bug 33: a thin cell's surface layer holds almost no heat)	(in the test)	33	2026-12-24
 a_day_passes_over_grass_put_down_in_a_valley	panic	the index is 4294967295|World::wrote < Flora::mark_living	WO25 (bug 34: marks grass living in a brick that is not resident)	repros/2026-12-24-skip-a-day-crash	34	2026-12-24
+the_last_of_a_boiling_puddle_keeps_no_extra_heat	water_range	substance 0 |water: Mass(1),	engine (bug 35: the last microgram of a puddle keeps its heat)	runs/host-p8/repros/2026-12-24-water-range-cell-seed6300148	35	2026-12-24
