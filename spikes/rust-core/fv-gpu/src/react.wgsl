@@ -449,68 +449,79 @@ fn react_inner(x: ptr<function, C>, s: S, ambient: I, reach: u32, wind: I) {
     if (!gt0(ml)) { return; }
 
     // Water.
+    // chem.rs's three steps toward equilibrium, in its order: boiling at the
+    // surface, boiling in the core, then evaporation or dew at the surface
+    // as it is after them. Each step works out what it would move and the
+    // one call of water_at_rest caps it: one call site keeps the shader
+    // small (three inlined copies took lavapipe's compiler ~2 GB more).
     var ts = surface_temperature(*x, s);
     let skin_cap0 = skin_capacity(*x, s);
-    if (gt0((*x).water) && lt(i_(C_BOIL), ts) && !opaque(*x, s)) {
-        var scap = skin_capacity(*x, s); if (!gt0(scap)) { scap = solid_capacity(*x, s); }
-        let excess = cap_t(scap, sub(ts, i_(C_BOIL)));
-        var held = (*x).water;
-        if (gt0(skin_cap0)) { held = narrow(wdiv(mulw((*x).water, skin_cap0), widen(mx(solid_capacity(*x, s), i_(1))))); }
-        let per = per_ng(*x, s, ts, solid_temperature(*x, s), true);
-        let dm = mn(mn(narrow(wdiv(mulw(excess, i_(1000)), widen(mx(per, i_(1))))), mx(held, i_(1))), (*x).water);
-        // chem.rs: no more than the gas has room for at the temperature
-        // boiling leaves the surface at.
-        evaporate(x, s, water_at_rest(*x, s, ml, dm, ts, 0u), ts);
-    }
-    let tc = solid_temperature(*x, s);
-    if (gt0((*x).water) && gt0(skin_cap0) && lt(i_(C_BOIL), tc)) {
-        let excess = cap_t(core_capacity(*x, s), sub(tc, i_(C_BOIL)));
-        let per = per_ng(*x, s, tc, surface_temperature(*x, s), false);
-        let dm = mn(narrow(wdiv(mulw(excess, i_(1000)), widen(mx(per, i_(1))))), (*x).water);
-        boil_from_core(x, s, water_at_rest(*x, s, ml, dm, tc, 2u), tc);
-    }
-    ts = surface_temperature(*x, s);
-    var sat = divi(sat_mul(saturated_at(ts), ml), 1000);
-    var water_dm = I(0u, 0u);
-    var water_evap = false;
-    if (gt0((*x).water) && lt(ts, i_(C_BOIL)) && lt((*x).gas[VAP], sat)) {
-        let room = sub(sat, (*x).gas[VAP]);
-        let speed = mx(mn(s.sigma, i_(C_FINE_SIGMA)), i_(1));
-        let skin_cap = skin_capacity(*x, s);
-        var held = (*x).water;
-        if (gt0(skin_cap)) { held = mx(narrow(wdiv(mulw((*x).water, skin_cap), widen(mx(solid_capacity(*x, s), i_(1))))), i_(1)); }
-        var dm = I(0u, 0u);
-        if (open_water(*x)) {
-            let air = narrow(wdiv(mulw((*x).gas[VAP], i_(1000)), widen(ml)));
-            let sat_l = saturated_at(ts);
-            dm = mn(narrow(wdiv(wadd(mulw(mx(sub(sat_l, air), I(0u, 0u)), water_swept_ul(wind)), widen(i_(500000))), widen(i_(1000000)))), room);
-        } else {
-            dm = narrow(wdiv(mulw(room, speed), widen(i_(C_FINE_SIGMA * 4))));
-            if ((*x).living && gt0(s.tissue)) { dm = transpiration(*x, s, ts, ml, dm); }
+    var sat = I(0u, 0u);
+    for (var step = 0u; step < 3u; step++) {
+        var want = I(0u, 0u);
+        var mode = 0u;
+        var t = ts;
+        if (step == 0u) {
+        if (gt0((*x).water) && lt(i_(C_BOIL), ts) && !opaque(*x, s)) {
+            var scap = skin_capacity(*x, s); if (!gt0(scap)) { scap = solid_capacity(*x, s); }
+            let excess = cap_t(scap, sub(ts, i_(C_BOIL)));
+            var held = (*x).water;
+            if (gt0(skin_cap0)) { held = narrow(wdiv(mulw((*x).water, skin_cap0), widen(mx(solid_capacity(*x, s), i_(1))))); }
+            let per = per_ng(*x, s, ts, solid_temperature(*x, s), true);
+            let dm = mn(mn(narrow(wdiv(mulw(excess, i_(1000)), widen(mx(per, i_(1))))), mx(held, i_(1))), (*x).water);
+            want = dm; mode = 0u; t = ts;
         }
-        water_dm = mn(mn(dm, held), (*x).water);
-        water_evap = true;
-    } else if (lt(ts, i_(C_BOIL)) && lt(sat, (*x).gas[VAP]) && (open_water(*x) || gt0(solid_mass(*x)))) {
-        let excess = sub((*x).gas[VAP], sat);
-        let speed = mx(mn(s.sigma, i_(C_FINE_SIGMA)), i_(1));
-        var dm = I(0u, 0u);
-        if (open_water(*x)) {
-            let air = narrow(wdiv(mulw((*x).gas[VAP], i_(1000)), widen(ml)));
-            let sat_l = saturated_at(ts);
-            dm = narrow(wdiv(wadd(mulw(mx(sub(air, sat_l), I(0u, 0u)), water_swept_ul(wind)), widen(i_(500000))), widen(i_(1000000))));
-        } else {
-            dm = narrow(wdiv(mulw(excess, speed), widen(i_(C_FINE_SIGMA * 4))));
+        } else if (step == 1u) {
+        let tc = solid_temperature(*x, s);
+        if (gt0((*x).water) && gt0(skin_cap0) && lt(i_(C_BOIL), tc)) {
+            let excess = cap_t(core_capacity(*x, s), sub(tc, i_(C_BOIL)));
+            let per = per_ng(*x, s, tc, surface_temperature(*x, s), false);
+            let dm = mn(narrow(wdiv(mulw(excess, i_(1000)), widen(mx(per, i_(1))))), (*x).water);
+            want = dm; mode = 2u; t = tc;
         }
-        // No more than the pores (or, for open water, the cell) have room
-        // for (fv-core's Cell::water_capacity: 1 g a mL of what the solid
-        // leaves free).
-        let room = mx(sub(muli(sub(i_(C_CELL_VOLUME_ML), share_of(solid_share(*x, s), C_CELL_VOLUME_ML)), 1000000), (*x).water), I(0u, 0u));
-        water_dm = mn(mn(dm, excess), room);
-    }
-    // Never past equilibrium (chem.rs, WO31 bug 14).
-    if (gt0(water_dm)) {
-        let m = water_at_rest(*x, s, ml, water_dm, ts, select(1u, 0u, water_evap));
-        if (water_evap) { evaporate(x, s, m, ts); } else { condense(x, s, m); }
+        } else {
+            ts = surface_temperature(*x, s);
+            t = ts;
+            sat = divi(sat_mul(saturated_at(ts), ml), 1000);
+        if (gt0((*x).water) && lt(ts, i_(C_BOIL)) && lt((*x).gas[VAP], sat)) {
+            let room = sub(sat, (*x).gas[VAP]);
+            let speed = mx(mn(s.sigma, i_(C_FINE_SIGMA)), i_(1));
+            let skin_cap = skin_capacity(*x, s);
+            var held = (*x).water;
+            if (gt0(skin_cap)) { held = mx(narrow(wdiv(mulw((*x).water, skin_cap), widen(mx(solid_capacity(*x, s), i_(1))))), i_(1)); }
+            var dm = I(0u, 0u);
+            if (open_water(*x)) {
+                let air = narrow(wdiv(mulw((*x).gas[VAP], i_(1000)), widen(ml)));
+                let sat_l = saturated_at(ts);
+                dm = mn(narrow(wdiv(wadd(mulw(mx(sub(sat_l, air), I(0u, 0u)), water_swept_ul(wind)), widen(i_(500000))), widen(i_(1000000)))), room);
+            } else {
+                dm = narrow(wdiv(mulw(room, speed), widen(i_(C_FINE_SIGMA * 4))));
+                if ((*x).living && gt0(s.tissue)) { dm = transpiration(*x, s, ts, ml, dm); }
+            }
+            want = mn(mn(dm, held), (*x).water); mode = 0u;
+        } else if (lt(ts, i_(C_BOIL)) && lt(sat, (*x).gas[VAP]) && (open_water(*x) || gt0(solid_mass(*x)))) {
+            let excess = sub((*x).gas[VAP], sat);
+            let speed = mx(mn(s.sigma, i_(C_FINE_SIGMA)), i_(1));
+            var dm = I(0u, 0u);
+            if (open_water(*x)) {
+                let air = narrow(wdiv(mulw((*x).gas[VAP], i_(1000)), widen(ml)));
+                let sat_l = saturated_at(ts);
+                dm = narrow(wdiv(wadd(mulw(mx(sub(air, sat_l), I(0u, 0u)), water_swept_ul(wind)), widen(i_(500000))), widen(i_(1000000))));
+            } else {
+                dm = narrow(wdiv(mulw(excess, speed), widen(i_(C_FINE_SIGMA * 4))));
+            }
+            // No more than the pores (or, for open water, the cell) have room
+            // for (fv-core's Cell::water_capacity: 1 g a mL of what the solid
+            // leaves free).
+            let room = mx(sub(muli(sub(i_(C_CELL_VOLUME_ML), share_of(solid_share(*x, s), C_CELL_VOLUME_ML)), 1000000), (*x).water), I(0u, 0u));
+            want = mn(mn(dm, excess), room); mode = 1u;
+        }
+        }
+        // Never past equilibrium (chem.rs, WO31 bugs 14 and the flash).
+        if (gt0(want)) {
+            let m = water_at_rest(*x, s, ml, want, t, mode);
+            if (mode == 0u) { evaporate(x, s, m, t); } else if (mode == 1u) { condense(x, s, m); } else { boil_from_core(x, s, m, t); }
+        }
     }
     if ((*x).substance == 0u && iszero((*x).water) && iszero(solid_mass(*x)) && !iszero((*x).solid_energy)) {
         (*x).energy = add((*x).energy, (*x).solid_energy);
