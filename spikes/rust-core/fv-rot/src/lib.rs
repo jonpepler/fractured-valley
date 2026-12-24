@@ -1239,10 +1239,12 @@ const LARVAE_LEAVE: i64 = 120;
 const LARVAE_WATER: i64 = 2_125;
 
 /// The least soft tissue a brood eats as if there were of it, µg: one fly's
-/// clutch, however small the body. About 110 to 200 eggs, whose maggots are reared on
-/// ~120 mg of fresh liver each, so 13 to 24 g fresh, ~5 g dry; a brood
-/// eats two thirds of what it lies on before it leaves, so ~7.5 g [U].
-const CLUTCH: i64 = 7_500_000;
+/// batch of eggs, however small the body. 150 to 200 eggs, each to become a
+/// 104 mg maggot, 32 % dry, that has eaten three times what it is made of: 17.5 g
+/// of dry tissue. A brood eats two thirds of what it lies on before it leaves,
+/// so 26 g. A mouse or a small bird is far less than that: its maggots
+/// are crowded and eat it all, as Putman 1977 found.
+const CLUTCH: i64 = 26_000_000;
 
 /// The blowfly larvae stand-in ([`Params::insects`]) on one flesh patch:
 /// advances their clock and has them eat and respire soft tissue.

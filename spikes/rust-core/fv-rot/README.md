@@ -16,14 +16,14 @@ they are defined, in `src/lib.rs` (`Params`), and checked in
 |---|---|---|---|
 | Larder beetles' feeding rate (`beetle_rate`) | 4 ‰ of the starting soft tissue a day at 25 °C | [U] | Fitted, not measured. Target given by the lead (for Megyesi et al. 2005): an open carcass comes to bone at 1,300 degree-days above 0 °C, a third either way (870 to 1,730). Gives 1,035, 1,260 and 1,300 at 15, 20 and 25 °C in air at 50 % humidity. The band is for open, drier air only |
 | Coldest the beetles feed (`BEETLES_COLD`) | 10 °C | [U] | Estimate. The tropical hide beetle stops breeding at 15 °C (Richardson & Goff 2001); temperate ones stand more cold. In air that is always 8 °C a carcass stays leather for good (at 10 °C flies still lay, and finish it) |
-| Dryness the beetles need (`BEETLES_DRY`) | All they can eat at 400 g of water a kg dry or less, nothing at 800 | [U] | Set to begin where the larvae leave off |
+| Dryness the beetles need (`BEETLES_DRY`) | All they can eat at 400 g of water a kg dry or less, nothing at 800 | [U] | Set to begin where the larvae leave off. The one thing that decides how a body of about 100 g ends in dry air (189 to 420 ‰ left on day 20 as the pair goes from 200 and 400 to 600 and 1,000); the measured checks here all hold throughout |
 | Blowfly larvae (`larvae_rate`) | 125 ‰ a day at 25 °C, at the peak | [U] | Fitted to Payne 1965: open carrion 90 % gone in about 6 days at 25 °C |
 | Flies coming back to a dried body that rain wets (`later_brood`) | A brood with a fifth of the first's appetite | [U] | That they come back: Du Toit et al. 2024. No size found, and it matters: in the twelve days after 10 mm of rain a stalled pig-sized body loses 1.4 % of the soft tissue it first had without them, and 4.2, 5.6 and 7.3 % with a tenth, a fifth and two fifths |
 | How thick the outside seals as a body dries (`Hide::crust_um`) | 1 mm, once dried right out | Fitted to the Du Toit gate [U] | A pig's skin is about 2 mm. Set where a dried body stays stalled and 10 mm of rain restarts it, as in that study. At 2 mm it goes on losing a little (0.7 points in 12 days); at 3 mm bodies without insects no longer turn to leather |
 | How fast water passes through it (`Hide::through_20`) | 0.144 × 10⁻¹⁰ m²/s at 20 °C | sourced | Pork loin in air at 50 % humidity, 10 to 30 °C (Palmia, Pecoraro & Ferri 1993) |
 | Coldest that flies lay (10 °C) | 10 °C | sourced | *Calliphora vicina* still laid at 10 °C; two other species stopped at 16 and 17.5 °C (Ody, Bulling & Barnes 2017). The maggots grow as *Lucilia sericata*'s do (above 9 °C), so the stand-in is two flies in one. **Known gap:** in cool weather real *Calliphora* maggots would grow faster; to be put right when the field clock is next fitted |
 | Driest that flies lay on (`BEETLES_DRY`, lower end) | 400 g of water a kg dry; none on leather | [approx], the number [U] | On du Toit et al.'s stalled pigs, once the tissue dried again after 10 mm of water, "flies no longer deposited eggs". Reviews say the same of dry and mummified bodies (Obafunwa, Roe & Higley 2025; seen in summary, not in full), with rare exceptions. A donor's body that mummified over winter was first laid on 115 days on, after spring rain had partly wetted it (Owings et al. 2022, read in full). No measured moisture limit found |
-| Least a brood of maggots eats (`CLUTCH`) | As if from 7.5 g of dry soft tissue | [U] | One fly's clutch, about 110 to 200 eggs, at ~120 mg of fresh liver a maggot (what one rearing study supplied, not a measured appetite). So a tit at 17 °C is cleared in 10 days in air at 85 % humidity, three quarters of it at 70 %, and under half at 30 % (the rest turns to leather, for the beetles). How fast a small bird dries is a known gap: nothing measured past the first week was found |
+| Least a brood of maggots eats (`CLUTCH`) | As if from 26 g of dry soft tissue | [approx] | Built from parts, not fitted: one batch of 150 to 200 eggs; a grown *Calliphora vicina* maggot of 104 mg (a mean from one preservation study); 32 % of it dry; the model's third of what it eats kept; two thirds of a body eaten by a brood. The egg count and the maggot's weight were read in search summaries, not in the papers. A count agrees: 1 140 mice of 20 to 30 g, each left out for a day near Frankfurt, held 218 111 grown maggots, 191 each (Scientific Reports 2025, s41598-025-90522-1, read). More than a mouse or small bird holds, so its maggots eat it all. Around 100 g is a known gap: how many flies lay on a body of a given size isn't known to us |
 | Water that maggots leave with (`LARVAE_WATER`) | 68 % of their weight | sourced | Barton et al. 2019: 218.7 g in 322.2 g of maggots |
 | Skin of a small body (`fv_core::hide::own_skin`) | Volume to the 2/3 by itself, to the 1/2 for a limb | [approx] | Shape alone: about 40 cm² for a 17 g bird |
 | Purge fluid draining from a carcass (`k_purge`) | 6 a year at full bloom | [approx] | Carter et al. 2007: a large share of the soft tissue enters the soil |
@@ -116,11 +116,18 @@ fresh body, against 1 485 g here at a steady 23 °C. They give no humidity.
 The test `a_rabbits_mass_goes_where_barton_found_it` holds each within 8
 points. Remains are the furthest off.
 
+**A dead mouse in summer** (Putman 1977, J. Anim. Ecol. 46:853-866, abstract):
+rodents left out in England in summer and autumn were found by flies at once
+and reduced to "a residue of bones and hair" within 7 to 8 days, their maggots
+crowded and short of food. Here, at 16 °C and 75 % humidity, 20 g is bone on
+day 6 and 30 g on day 8 (`maggots_clear_a_dead_mouse_in_about_a_week`).
+
 **A dead bird's first week** (Moraleda, Gómez-Catasús, Schuster & Carrascal
 2022, Scientific Reports 12:16188): 90 chicks, pigeons, quail and hens on
-Lanzarote and Fuerteventura in March. Fresh or bloated for under three days;
-in active decay, full of maggots, by the seventh, whatever the size. Here a
-40 g chick and a kilogram of hen at 18 °C, in air at 40 and 70 % humidity, are
-all in active decay on day 7, with 55 to 61 % of their soft tissue left
-(`a_dead_bird_big_or_small_is_in_active_decay_by_the_seventh_day`). Too few
-small ones lasted beyond that week for the study to say more.
+Lanzarote and Fuerteventura in March. Fresh or bloated for under three days; by
+the seventh their soft tissue was going, but on average not gone, whatever the
+size. Here bodies of 60 g, 80 g and 1 kg at 18 °C, at 40 and 70 % humidity,
+have 29 to 57 % of it left on day 7
+(`a_dead_bird_big_or_small_is_past_bloat_and_not_yet_bone_in_a_week`). Their
+chicks are given only as under 100 g, and had been frozen; ours of 40 g is
+bone on day 7, about a day sooner than theirs.
