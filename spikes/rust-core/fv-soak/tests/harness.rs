@@ -80,7 +80,10 @@ fn every_known_gap_names_a_test_expected_to_fail() {
         let src = std::fs::read_to_string(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("..").join(&c[1])).unwrap();
         let at = src.find(&format!("fn {}()", c[0])).unwrap_or_else(|| panic!("no test {} in {}", c[0], c[1]));
         let attrs = src[..at].rsplit("\n\n").next().unwrap();
-        assert!(attrs.contains("#[ignore") || attrs.contains("#[should_panic(expected"), "{} is no longer expected to fail: remove its line from known-gaps/{file}", c[0]);
+        // (One that takes the whole process down can't be marked: it is on the
+        // coverage check's list of files no CI job runs instead.)
+        let no_job = c[1].strip_prefix("../").is_some_and(|f| include_str!("../../../../ci/coverage/gaps.tsv").lines().any(|l| l.starts_with(&format!("spikes/{f}\t"))));
+        assert!(no_job || attrs.contains("#[ignore") || attrs.contains("#[should_panic(expected"), "{} is no longer expected to fail: remove its line from known-gaps/{file}", c[0]);
         assert_eq!(gaps.iter().filter(|(_, o)| o[0] == c[0] && o[1] == c[1]).count(), 1, "{} is listed twice", c[0]);
     }
     for w in gaps.windows(2).filter(|w| w[0].0 == w[1].0) {

@@ -11,6 +11,7 @@ conflict; the soak's tests and CI read them all as one list.
 
 Best marked `#[should_panic(expected = "...")]`: then CI runs the test, and
 notices if it starts passing or fails for another reason. `#[ignore]` is for
-one too slow or too broken to run. CI prints every line on each run, so none
+one too slow or too broken to run. A test that crashes the whole process can
+be neither: list its file in `ci/coverage/gaps.tsv` as well. CI prints every line on each run, so none
 is forgotten. `every_known_gap_names_a_test_expected_to_fail` in
 `tests/harness.rs` checks the files.

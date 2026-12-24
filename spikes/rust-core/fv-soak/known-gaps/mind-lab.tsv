@@ -1,0 +1,3 @@
+# mind-lab's known gaps (README.md here).
+# test	file	owner	waiting for
+gpu_matches_cpu_redef	../spread-kernels/gpu/tests/gpu.rs	mind-lab	filed 2026-12-24 (lead): crashes on software Vulkan (segmentation fault in lavapipe), so no CI job checks this GPU path; it may be a real fault in the shader
