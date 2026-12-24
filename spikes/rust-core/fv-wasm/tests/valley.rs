@@ -173,3 +173,37 @@ fn refined_ground_is_lit_like_the_quiet_land() {
     }
     assert!(checked >= 2, "too few refined tops to check");
 }
+
+/// A never-edited brick draws its sparse tufts as thin as the generator
+/// made them, as a refined brick draws them: each drawn porous cell's
+/// `sparse` is 255 less its solid against a full cell's, read from the
+/// cell, not one value for every sparse code. (The generator's only
+/// sparse tuft now is cured grass at half a cell, which the old fixed
+/// value, 128, happened to match; a bare crown's twigs at a twentieth
+/// would have drawn as a full tuft.)
+#[test]
+fn untouched_bricks_draw_sparse_tufts_as_thin_as_they_are() {
+    use fv_wasm::valley::{DETAIL_10CM, IS_POROUS};
+    let (sim, mut v) = fv_wasm::valley::build(16, 7);
+    v.set_detail(DETAIL_10CM);
+    v.view(&sim);
+    while v.unsummarised() > 0 { v.fill(&sim, 1e9) }
+    let w = &sim.world;
+    let g = w.gen.as_ref().unwrap();
+    let nb = v.nb;
+    let (mut checked, mut thin) = (0, std::collections::BTreeSet::new());
+    for (b, at, d) in v.current() {
+        let b = b as usize;
+        let k = [(b % nb[0]) as i32, (b / nb[0] % nb[1]) as i32, (b / (nb[0] * nb[1])) as i32];
+        if at != DETAIL_10CM || d.faces & IS_POROUS == 0 || w.index.slot(k).is_some() { continue }
+        let c = *g.cells(k).cell(d.l as usize);
+        let s = &w.subs[c.substance as usize];
+        if c.solid_mass().0 * 4 >= s.full_mass.0 * 3 { continue }
+        let want = 255 - (c.solid_mass().0 * 255 / s.full_mass.0).clamp(0, 255) as u8;
+        assert!((d.sparse as i32 - want as i32).abs() <= 1, "brick {k:?} cell {}: substance {} sparse {} (its cell says {want})", d.l, c.substance, d.sparse);
+        checked += 1;
+        thin.insert(d.sparse);
+    }
+    eprintln!("{checked} sparse tufts of untouched bricks checked, sparse values {thin:?}");
+    assert!(checked > 0, "no sparse tufts drawn");
+}

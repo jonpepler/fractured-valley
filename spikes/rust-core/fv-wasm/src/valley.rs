@@ -707,14 +707,16 @@ impl Valley {
                 debug_assert_eq!(code_of(&c, subs), codes[l]);
                 if solid(codes[l]) { debug_assert_eq!(char_left(&c, subs).0, 0, "a generated cell is fresh"); debug_assert_eq!(char_left(&c, subs).1, 255, "a generated cell is whole") }
             });
+            // How sparse each sparse porous cell is (a bare crown's twigs at
+            // a twentieth of a full cell thin as much as when refined), read
+            // from the generator's cells, only for a brick that has one.
+            let sparse_of: Option<Vec<u8>> = codes.iter().any(|&me| porous(me) && me & SPARSE_CODE != 0)
+                .then(|| self.with_cells(sim, ki, |cells| (0..BRICK_CELLS).map(|l| if porous(codes[l]) { char_left(&cells(l), subs).2 } else { 0 }).collect()));
             let mut out = Vec::new();
             for (l, &me) in codes.iter().enumerate() {
                 if !solid(me) { continue }
                 let (x, y, z) = (o[0] + (l % B) as i64, o[1] + (l / B % B) as i64, o[2] + (l / (B * B)) as i64);
-                // (How sparse its code says: a sparse porous one held under
-                // three quarters of a full cell, taken as half, which a tuft
-                // draws full; see fv-render's `shown_left`.)
-                let sparse = if porous(me) && me & SPARSE_CODE != 0 { 128 } else { 0 };
+                let sparse = sparse_of.as_ref().map_or(0, |s| s[l]);
                 if let Some(d) = self.draw_cell(sim, x, y, z, me, (0, 255, sparse)) { out.push(Drawn { l: l as u16, ..d }) }
             }
             return out;
