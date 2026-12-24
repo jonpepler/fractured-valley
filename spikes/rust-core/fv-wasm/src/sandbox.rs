@@ -18,6 +18,33 @@ use wasm_bindgen::prelude::*;
 /// The sandbox's own part of a save, in the checkpoint's extension slot.
 const SBX_TAG: u32 = u32::from_le_bytes(*b"SBX1");
 
+/// A sandbox save around the engine's checkpoint: `FVSB`, version 1 (u8),
+/// the checkpoint's length (u64) and its FNV-1a digest (u64), then the
+/// checkpoint. Read back only whole and unchanged: any byte changed or cut
+/// is refused before the checkpoint is read (each step of FNV-1a is a
+/// bijection of its state, so a change in any one byte always shows).
+fn frame(c: &[u8]) -> Vec<u8> {
+    let mut o = Vec::with_capacity(c.len() + 21);
+    o.extend_from_slice(b"FVSB");
+    o.push(1);
+    o.extend_from_slice(&(c.len() as u64).to_le_bytes());
+    o.extend_from_slice(&fnv(c).to_le_bytes());
+    o.extend_from_slice(c);
+    o
+}
+
+fn unframe(b: &[u8]) -> Result<&[u8], String> {
+    if b.len() < 21 || &b[..4] != b"FVSB" { return Err("not a sandbox save".into()) }
+    if b[4] != 1 { return Err("a sandbox save of another version".into()) }
+    let n = u64::from_le_bytes(b[5..13].try_into().unwrap());
+    let c = &b[21..];
+    if n != c.len() as u64 { return Err(format!("a sandbox save of {} bytes where {n} were saved", c.len())) }
+    if fnv(c) != u64::from_le_bytes(b[13..21].try_into().unwrap()) { return Err("a sandbox save changed since it was saved".into()) }
+    Ok(c)
+}
+
+fn fnv(b: &[u8]) -> u64 { b.iter().fold(0xcbf2_9ce4_8422_2325u64, |h, &x| (h ^ x as u64).wrapping_mul(0x0100_0000_01b3)) }
+
 /// A flat patch: stone, soil, then grass on top (the ground at z = 5), any
 /// size, under the afternoon sun.
 pub fn flat(nx: usize, ny: usize, nz: usize, seed: u64) -> World {
@@ -311,11 +338,12 @@ impl Sandbox {
         let out = fv_core::checkpoint::try_export(&self.sim).map_err(|e| format!("can't save now: {e:?}"));
         // Out of the slot again: while there, they're part of the world's hash.
         for t in [SBX_TAG, fv_core::ext_tags::BODIES, fv_core::ext_tags::PLANTS] { self.sim.ext.remove(&t); }
-        out
+        out.map(|c| frame(&c))
     }
 
     /// [`Sandbox::load`] with its reason as text (tests, examples).
     pub fn load_bytes(bytes: &[u8]) -> Result<Sandbox, String> {
+        let bytes = unframe(bytes)?;
         const READS: [&[u8; 4]; 4] = [b"FVRB", b"FVRA", b"FVS8", b"FVS7"];
         if bytes.len() < 4 || !READS.iter().any(|m| bytes[..4] == m[..]) { return Err("not a sandbox save".into()) }
         let mut sim = fv_core::checkpoint::import(bytes);

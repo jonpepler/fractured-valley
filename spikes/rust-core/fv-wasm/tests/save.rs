@@ -62,8 +62,36 @@ fn what_isnt_a_sandbox_save_is_refused() {
     let mut a = Sandbox::new("ground", 16, 16, 16, 1).unwrap();
     a.step(1);
     let plain = fv_core::checkpoint::export(a.sim());
-    let e = Sandbox::load_bytes(&plain).err().expect("refused");
-    assert!(e.contains("no sandbox state"), "{e}");
+    assert!(Sandbox::load_bytes(&plain).is_err(), "an engine checkpoint isn't a sandbox save");
+}
+
+/// A save cut short or changed anywhere is refused, never read (lead, 24
+/// Dec: a peer mustn't crash another with a bad save): every length short
+/// of whole, and bytes all through it flipped three ways.
+#[test]
+fn a_save_cut_or_changed_anywhere_is_refused() {
+    let mut a = Sandbox::new("ground", 16, 16, 16, 5).unwrap();
+    a.step(3);
+    let good = a.save_bytes().unwrap();
+    assert!(Sandbox::load_bytes(&good).is_ok());
+    let mut refused = 0;
+    for n in 0..good.len() { assert!(Sandbox::load_bytes(&good[..n]).is_err(), "cut to {n} of {} bytes", good.len()); refused += 1 }
+    // Every byte of the frame's header, and a spread of 3 000 through the
+    // rest (each check reads the whole save).
+    let mut bad = good.clone();
+    let step = (good.len() / 3_000).max(1);
+    for i in (0..21).chain((21..good.len()).step_by(step)) {
+        for x in [0x01u8, 0x80, 0xFF] {
+            bad[i] ^= x;
+            assert!(Sandbox::load_bytes(&bad).is_err(), "byte {i} flipped by {x:#04x}");
+            bad[i] ^= x;
+            refused += 1;
+        }
+    }
+    let mut long = good.clone();
+    long.push(0);
+    assert!(Sandbox::load_bytes(&long).is_err(), "a byte too many");
+    eprintln!("{refused} bad saves refused ({} bytes)", good.len());
 }
 
 /// People (WO24) and plants (WO25): saved mid-walk with a young oak, the
