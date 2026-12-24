@@ -33,6 +33,10 @@ pub const MAGIC: &[u8; 8] = b"FVWILDCK";
 /// uses it (`Setup::uses4`, known from the spec before the state is read), so version 2 files of
 /// every earlier mode are unchanged.
 pub const VERSION: u32 = 2;
+/// The layout of WO23's contest state (`aggr`), written at its head. Before it (ef8d32d–c188ffd)
+/// there was none; 0xa66e_0002 adds graded wounds (`fv-wounds`, held as its own versioned bytes),
+/// `downed` and `held`.
+pub const AGGR_LAYOUT: u64 = 0xa66e_0002;
 
 impl Ck for Handle {
     fn ck(&mut self, c: &mut Cx) { self.0.ck(c); }
@@ -161,7 +165,7 @@ fresh!(super::conflict::Contest { j, h, kind, stake, mine, theirs, rounds, all, 
 fresh!(super::conflict::Seen { j, tick, down, top, ran, struck });
 fresh!(super::conflict::MentalExtAggr { conf, day, c, on, record, away, away_from, pain0, seen, ev });
 fresh!(super::sim::ExtA { n });
-fresh!(super::world::ExtAggr { blows, wounds, kills, shoves, armed, log, wd, downed, last_wound });
+fresh!(super::world::ExtAggr { blows, wounds, kills, shoves, armed, log, wd, downed, held, last_wound });
 // (`fv-wounds` keeps its own versioned layout; a checkpoint holds it as bytes.)
 impl Ck for fv_wounds::Wounds {
     fn ck(&mut self, c: &mut Cx) {
@@ -236,7 +240,13 @@ impl Ck for Sim {
         // `wood3`'s added state, only for a mode that uses it.
         if self.setup.bridge.wood3 { self.xwd3.ck(c); for v in self.folk.iter_mut() { v.ext17.ck(c); } }
         // (WO23: contests, only with `aggr`.)
-        if self.setup.uses_aggr() { self.xa.ck(c); self.w.x_aggr.ck(c); for v in self.folk.iter_mut() { v.ext_aggr.ck(c); } }
+        if self.setup.uses_aggr() {
+            // (Its own layout version first, so a checkpoint from an older WO23 build is refused by
+            // name, not by a hash that disagrees.)
+            let mut v = AGGR_LAYOUT; v.ck(c);
+            if c.reading && v != AGGR_LAYOUT { c.fail(&format!("WO23 contest state layout {v:#x}; this build reads {AGGR_LAYOUT:#x}")); return; }
+            self.xa.ck(c); self.w.x_aggr.ck(c); for v in self.folk.iter_mut() { v.ext_aggr.ck(c); }
+        }
         // (`larder8`'s and `stage2`'s added state, each only for a mode that uses it.)
         if self.setup.bridge.larder8 { self.xl8.ck(c); }
         if self.setup.bridge.stage2 { self.xs2.ck(c); }

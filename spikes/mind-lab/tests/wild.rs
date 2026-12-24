@@ -3851,13 +3851,13 @@ fn graded_wounds_bleed_out_or_clot_in_the_world() {
     let folk: Vec<usize> = (0..w.bodies.len()).filter(|&i| w.bodies[i].alive && !w.bodies[i].wanderer).collect();
     let (a, b) = (folk[0], folk[1]);
     let n = w.bodies.len();
-    w.x_aggr.wd.resize(n, Default::default()); w.x_aggr.downed.resize(n, false); w.x_aggr.last_wound.resize(n, u32::MAX);
+    w.grow_wd();
     // A logged blow on `a`, then its wound: a cut neck vessel (coin 0).
     w.x_aggr.log.push((0, a as u32, a as u32, 0, 0, 3)); w.x_aggr.blows += 1;
     w.x_aggr.last_wound[a] = 0;
-    assert!(w.x_aggr.wd[a].add(WC::Blade, Site::Neck, Depth::Deep, 0, 0).vessel);
+    assert!(w.x_aggr.wd[a].add(WC::Blade, Site::Neck, Depth::Deep, 0, 0, 60_000).vessel);
     // `b`: a deep belly wound without a cut vessel (coin 999).
-    assert!(!w.x_aggr.wd[b].add(WC::Blade, Site::Abdomen, Depth::Deep, 0, 999).vessel);
+    assert!(!w.x_aggr.wd[b].add(WC::Blade, Site::Abdomen, Depth::Deep, 0, 999, 60_000).vessel);
     let kills0 = w.x_aggr.kills;
     let mut dos: Vec<Option<Do>> = (0..n).map(|_| None).collect();
     let mut a_died_at = None;
@@ -3866,6 +3866,8 @@ fn graded_wounds_bleed_out_or_clot_in_the_world() {
         if a_died_at.is_none() && !w.bodies[a].alive { a_died_at = Some(t); }
     }
     let t = a_died_at.expect("a cut neck vessel kills");
+    // (Consistency with fv-wounds: a cut vessel at 300 mL/min [U], scaled to 60 kg, passes half
+    // of 4.2 L in about 8 minutes, inside 4 ticks of 4 minutes; not a source.)
     assert!(t <= 4, "within minutes: tick {t}");
     assert_eq!(w.bodies[a].died.map(|d| d.1), Some(fv_mind_lab::wild::world::Cause::Violence));
     assert_eq!(w.x_aggr.kills, kills0 + 1);
@@ -3905,6 +3907,78 @@ fn aggr_null_arm_stand_offs_end_by_attrition() {
     };
     let new: Vec<_> = (0..200).map(|s| stand(true, s)).collect();
     let old_stuck = (0..200).filter(|&s| stand(false, s).is_none()).count();
+    // (A stability bound, not a source: display's cost per round, 40 a round on a stake of at most
+    // 1000, ends any stand-off by 25 rounds; 30 leaves room for the roll's noise.)
     assert!(new.iter().all(|r| matches!(r, Some(n) if *n <= 30)), "every null stand-off ends within 30 rounds: {new:?}");
     assert!(old_stuck > 0, "the old rule left some stand-offs running (here {old_stuck} of 200)");
+}
+
+/// WO23 review of c188ffd (HIGH): a body that graded wounds keep down stays down. A night's sleep
+/// and `heal2` each take a wound off the `wounds` count; before, that let a body down from a deep
+/// head wound or heavy blood loss get up after one sleep. And when it is back up, only what
+/// holding it down added comes off, so a predator's wound it already had stays (before, getting
+/// up took `DOWN` off, wiping it).
+#[test]
+fn graded_wounds_keep_a_body_down_through_sleep_and_leave_other_wounds_when_it_rises() {
+    use fv_wounds::{Cause as WC, Depth, Site};
+    use fv_mind_lab::wild::sense::Do;
+    use fv_mind_lab::wild::world::DOWN;
+    let mut s = Sim::build(&Spec::new(&format!("{}+aggr", r12_modes()[0]), 3, 1));
+    let w = &mut s.w;
+    w.sw.heal2 = true;
+    let folk: Vec<usize> = (0..w.bodies.len()).filter(|&i| w.bodies[i].alive && !w.bodies[i].wanderer).collect();
+    let (a, b) = (folk[0], folk[1]);
+    let n = w.bodies.len();
+    w.grow_wd();
+    // `a`: a deep head wound (a club; coin 999, no cut vessel) knocks it out; kept fresh here so it
+    // stays down for 3 days. It already had a predator's wound.
+    w.bodies[a].wounds = 1;
+    assert!(!w.x_aggr.wd[a].add(WC::Blunt, Site::Head, Depth::Deep, 0, 999, 60_000).vessel);
+    let mut dos: Vec<Option<Do>> = (0..n).map(|_| None).collect();
+    // (No minds run here, so it is put to sleep by hand: a night's sleep heals a wound 5 hours in.)
+    for t in 0..(3 * 360) {
+        if t == 10 { w.bodies[a].asleep = true; w.bodies[a].slept_at = w.t; }
+        w.x_aggr.wd[a].list[0].healed_s = 0;
+        w.step(&mut dos, &mut |_, _| None);
+        assert!(w.bodies[a].down(), "still down at tick {t} (wounds {}, held {})", w.bodies[a].wounds, w.x_aggr.held[a]);
+    }
+    // Held: the 2 that put it down, then one back for the night's sleep and one for each day's
+    // heal2 (2 or 3 day starts in 3 days).
+    assert!(w.x_aggr.held[a] >= DOWN - 1 + 3, "a sleep and heal2 took wounds off and holding it down put them back (held {})", w.x_aggr.held[a]);
+    // `b`: down from the same wound with a predator's wound beside it, then nearly past knocked out:
+    // it rises within a few ticks, with its predator's wound still on it. (No sleep heals meanwhile.)
+    w.bodies[b].wounds = 1;
+    w.x_aggr.wd[b].add(WC::Blunt, Site::Head, Depth::Deep, 0, 999, 60_000);
+    w.step(&mut dos, &mut |_, _| None);
+    assert!(w.bodies[b].down() && w.x_aggr.downed[b]);
+    w.x_aggr.wd[b].list[0].age_s = 5 * 86_400;
+    w.x_aggr.wd[b].list[0].healed_s = 42 * 86_400 * fv_wounds::KNOCKED_OUT as u32 / 1000 - 4 * 240;
+    for _ in 0..20 { w.bodies[b].slept_at = 0; w.step(&mut dos, &mut |_, _| None); }
+    assert!(!w.x_aggr.downed[b] && !w.bodies[b].down(), "up again once it comes to");
+    assert_eq!(w.bodies[b].wounds, 1, "with the predator's wound it already had");
+    assert_eq!(w.x_aggr.held[b], 0);
+}
+
+/// WO23 review of the c188ffd fixes: a fighting world's checkpoint keeps its graded wounds and who
+/// is held down (`wd`, `downed`, `held`, under its own layout version), and the resumed run goes on
+/// exactly as the unbroken one.
+#[test]
+fn aggr_checkpoint_keeps_wounds_and_who_is_held_down() {
+    use fv_wounds::{Cause as WC, Depth, Site};
+    let mut a = Sim::build(&Spec::new(&format!("{}+aggr", r12_modes()[0]), 3, 6));
+    a.run_days(1, 1);
+    let folk: Vec<usize> = (0..a.w.bodies.len()).filter(|&i| a.w.bodies[i].alive && !a.w.bodies[i].wanderer).collect();
+    let (i, j) = (folk[0], folk[1]);
+    a.w.grow_wd();
+    // `i` knocked out by a deep head wound, with a predator's wound beside it (held down by 2);
+    // `j` with a fresh cut.
+    a.w.x_aggr.wd[i].add(WC::Blunt, Site::Head, Depth::Deep, 1, 999, 60_000);
+    a.w.bodies[i].wounds = fv_mind_lab::wild::world::DOWN; a.w.x_aggr.downed[i] = true; a.w.x_aggr.held[i] = 2;
+    a.w.x_aggr.wd[j].add(WC::Blade, Site::Leg, Depth::Cut, 1, 999, 60_000);
+    let bytes = fv_mind_lab::wild::save::save(&mut a, &[]);
+    let mut b = fv_mind_lab::wild::save::load(&bytes).expect("loads").sim;
+    assert_eq!(b.w.x_aggr, a.w.x_aggr, "the wounds, who is down and what holds them come back");
+    a.run_days(2, 1);
+    b.run_days(2, 1);
+    assert_eq!(a.state_hash(), b.state_hash(), "and the resumed run goes on as the unbroken one");
 }

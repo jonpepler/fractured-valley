@@ -2,6 +2,7 @@
 name = "fv-wounds"
 version = "0.0.0"
 edition = "2021"
+rust-version = "1.84"
 publish = false
 description = "Wounds for every body (WO23): a wound's cause, site and depth; bleeding, clotting, blood lost and made good, healing and the weakness it leaves. Integer-only, no dependencies"
 

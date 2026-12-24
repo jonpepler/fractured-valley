@@ -543,6 +543,10 @@ pub fn act(v: &mut Villager, f: &Feed, mode: u8, act0: Act, say: Option<Speech>,
     v.ext_aggr.c.down = 0;
     let theirs = rung_seen(o.posture).map_or(c.theirs, |r| if c.theirs == NONE_R { r } else { r.max(c.theirs) });
     let fed = f.body.fed as i32;
+    // (What a mind feels of its own state: pain, which every blow raises, being down, and hunger.
+    // The weakness graded wounds leave (`fv-wounds`) is not felt as such, on purpose for now: the
+    // body is weaker in the world (`World::strength`), but the mind only learns it by losing. A
+    // known gap, listed in the gate, until the feed carries it.)
     let condition = (1000 - f.body.pain as i32 / 2 - f.body.wounds as i32 * 250).clamp(0, 1000) * (500 + fed.min(1000) / 2) / 1000;
     let allies = os.iter().filter(|a| a.j != o.j && reach(a) <= NEAR && v.p.pnode[a.j] != u32::MAX && v.p.warmth(a.j) >= 300).count() as i32;
     let own = Ability { size: 1000, condition, allies, confidence: v.ext_aggr.conf };
