@@ -197,14 +197,13 @@ fn a_death_beside_a_valley_tree_leaves_its_roots_alone() {
     eprintln!("live root cells rot took: {taken} of {}", live.len());
 }
 
-/// Known gap (lead, 23 Dec; owner WO25): the valley measures plant light
-/// monthly (`light_every` 30) to keep a season's skip quick. This checks a
-/// year of a valley oak's and the grass's growth against weekly light: it
-/// should move biomass by under 5 %. Slow (two years of growth), so run by
-/// hand: `cargo test --release -p fv-wasm --features bodies,rot,plants
-/// --test plants -- --ignored monthly`.
+/// The valley measures plant light monthly (`light_every` 30) to keep a
+/// season's skip quick. Over a year that should move a young oak's and the
+/// grass's growth by under 5 % against weekly light (24 Dec: 0.7 % and
+/// 0.01 %). The oak is a seedling throughout (about 11 g), so this says
+/// nothing of grown crowns. Run every night (`slow-tests.yml`).
 #[test]
-#[ignore = "slow: two valley years of growth; WO25 to rule on monthly valley light"]
+#[ignore = "slow: two valley years of growth; run nightly by slow-tests.yml"]
 fn monthly_valley_light_grows_within_five_percent_of_weekly() {
     let grow = |every: u32| {
         let mut s = Sandbox::generated(16, 7).unwrap();
@@ -212,7 +211,7 @@ fn monthly_valley_light_grows_within_five_percent_of_weekly() {
         let (x, y) = (s.sim().world.nx as i32 / 2, s.sim().world.ny as i32 / 2);
         assert!(s.plant(x, y, 0, "oak") > 0);
         for _ in 0..64 { s.step(1); if s.flora().map_or(0, |f| f.trees.len()) > 0 { break } }
-        s.flora_mut().unwrap().light_every = every;
+        { let f = s.flora_mut().unwrap(); f.light_every = every; f.tree_light_every = every; }
         for _ in 0..4 { assert!(s.grow_days(91)); }
         check(&s, "a year on");
         let f = s.flora().unwrap();

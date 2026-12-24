@@ -2,4 +2,3 @@
 # test	file	owner	waiting for
 a_summer_sward_carries_standing_dead	fv-plants/tests/phenology.rs	WO25 plants	the foliage optics fix (lead ruling (a))
 engine_an_oak_stands_with_stock_strengths	fv-plants/tests/stand.rs	WO25 plants	filed 2026-12-23: stronger KINDLING and LEAVES rows in the substance table, which come with the foliage optics fix
-monthly_valley_light_grows_within_five_percent_of_weekly	fv-wasm/tests/plants.rs	WO25 plants	filed 2026-12-23 (lead): the valley measures plant light monthly for speed; WO25 to compare a year at weekly and monthly light (grass agreed to 0.005 % on 16 m; the tree part waits on valley oaks growing at all)
