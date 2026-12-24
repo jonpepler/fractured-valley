@@ -37,6 +37,9 @@ pub struct Cx {
     /// are written, or were written in the file being read. A file format's loader sets it from
     /// the file's version.
     pub form: u32,
+    /// `mind::Config::sleep_debt` of the mind being written or read: its senses carry
+    /// `Body::debt` (set by `Mind`'s own description around its fields).
+    pub debt: bool,
 }
 
 /// The first body form: every expectation row dense (all its cells, zeros too), and the habit
@@ -53,10 +56,10 @@ pub const FORM: u32 = 2;
 pub const SPILL: usize = 1 << 16;
 
 impl Cx {
-    pub fn writer() -> Cx { Cx { reading: false, buf: Vec::new(), pos: 0, end: 0, err: None, descs: vec![], desc_ix: HashMap::new(), spill: None, spilled: 0, form: FORM_DENSE } }
+    pub fn writer() -> Cx { Cx { reading: false, buf: Vec::new(), pos: 0, end: 0, err: None, descs: vec![], desc_ix: HashMap::new(), spill: None, spilled: 0, form: FORM_DENSE, debt: false } }
     /// A writer that hands its bytes to `f` as it goes (`finish` hands on the rest).
     pub fn streaming(f: Box<dyn FnMut(&[u8])>) -> Cx { Cx { spill: Some(f), ..Cx::writer() } }
-    pub fn reader(buf: Vec<u8>) -> Cx { let end = buf.len(); Cx { reading: true, buf, pos: 0, end, err: None, descs: vec![], desc_ix: HashMap::new(), spill: None, spilled: 0, form: FORM_DENSE } }
+    pub fn reader(buf: Vec<u8>) -> Cx { let end = buf.len(); Cx { reading: true, buf, pos: 0, end, err: None, descs: vec![], desc_ix: HashMap::new(), spill: None, spilled: 0, form: FORM_DENSE, debt: false } }
     /// This writer or reader, in body form `form`.
     pub fn in_form(mut self, form: u32) -> Cx { self.form = form; self }
     /// A reader over `buf[from..to]` (the body of a whole file, without copying it out).
@@ -239,12 +242,23 @@ macro_rules! fresh { ($($t:ident)::+ { $($f:ident),* $(,)? }) => {
     }
 } }
 /// A type read into place: every field is listed, either written or skipped (kept as built).
-macro_rules! inplace { ($($t:ident)::+ { $($f:ident),* $(,)? } skip { $($s:ident),* $(,)? }) => {
-    impl $crate::long::ck::Ck for $($t)::+ {
-        fn ck(&mut self, c: &mut $crate::long::ck::Cx) { let $($t)::+ { $($f,)* $($s: _,)* } = self; $( $f.ck(c); )* }
-        fn blank() -> Option<Self> { None }
-    }
-} }
+/// `around |me, c| { before } { after }` runs code before and after the fields (a setting known
+/// from the build that decides what follows).
+macro_rules! inplace {
+    ($($t:ident)::+ { $($f:ident),* $(,)? } skip { $($s:ident),* $(,)? }) => {
+        $crate::long::ck::inplace!($($t)::+ { $($f),* } skip { $($s),* } around |_me, _c| {} {});
+    };
+    ($($t:ident)::+ { $($f:ident),* $(,)? } skip { $($s:ident),* $(,)? } around |$me:ident, $c:ident| $before:block $after:block) => {
+        impl $crate::long::ck::Ck for $($t)::+ {
+            fn ck(&mut self, c: &mut $crate::long::ck::Cx) {
+                { let $me = &mut *self; let $c = &mut *c; $before }
+                { let $($t)::+ { $($f,)* $($s: _,)* } = &mut *self; $( $f.ck(c); )* }
+                { let $me = self; let $c = c; $after }
+            }
+            fn blank() -> Option<Self> { None }
+        }
+    };
+}
 /// An enum of unit variants, by its variants in order.
 macro_rules! units { ($t:path [$($v:ident),* $(,)?]) => {
     impl $crate::long::ck::Ck for $t {
@@ -364,13 +378,14 @@ fresh!(crate::mind::Expect { intent, node, x, y, tol, pace, hidden, from, until,
 fresh!(crate::mind::PlanState { expects, broken, breaches });
 fresh!(crate::mind::Offer { node, x, y });
 fresh!(crate::mind::ProcState { offers, running, wake, no_context });
-// (`Body::debt` isn't in the file: the layer sets it every tick, and every earlier layer has 0, so
-// the file format and its pinned hashes stand.)
+// (`Body::debt` is in the file only for a mind with `Config::sleep_debt`, a setting known from the
+// build before its state is read (`Cx::debt`, set by `Mind`'s description): the senses it buffers
+// between thinks carry it. Every other file is as before, its version and pinned hashes too.)
 impl Ck for crate::mind::Body {
-    fn ck(&mut self, c: &mut Cx) { let crate::mind::Body { x, y, hunger, pain, asleep, drowsy, hunger2, rh, debt: _, lying } = self; x.ck(c); y.ck(c); hunger.ck(c); pain.ck(c);
+    fn ck(&mut self, c: &mut Cx) { let crate::mind::Body { x, y, hunger, pain, asleep, drowsy, hunger2, rh, debt, lying } = self; x.ck(c); y.ck(c); hunger.ck(c); pain.ck(c);
         // (`lying` rides as `asleep`'s second bit, so files without it are byte for byte as before.)
         let v = c.v(*asleep as i64 | (*lying as i64) << 1); if c.reading { if !(0..=3).contains(&v) { c.fail("a flag not 0 to 3"); } *asleep = v & 1 != 0; *lying = v & 2 != 0; }
-        drowsy.ck(c); hunger2.ck(c); rh.ck(c); }
+        drowsy.ck(c); hunger2.ck(c); rh.ck(c); if c.debt { debt.ck(c); } }
     fn blank() -> Option<Self> { Some(crate::mind::Body { x: Ck::blank()?, y: Ck::blank()?, hunger: Ck::blank()?, pain: Ck::blank()?, asleep: Ck::blank()?, drowsy: Ck::blank()?, hunger2: Ck::blank()?, rh: Ck::blank()?, debt: 0, lying: false }) }
 }
 fresh!(crate::mind::Seen { id, kind, x, y, approaching, available });
@@ -435,7 +450,11 @@ inplace!(crate::mind::Mind {
     prev_pain, trace, last, learn, pin_arousal, pin_mood, skip_sleep, temperament, idle_consolidation, consol, puzzle, search_wp, search_n, napping,
     volatility, feelings, young_from, nights, held, charges, plan, food2, familiar, spent, place_seen, pruned, every, phase, last_think, buffered,
     cont, dt, day_novelty, social, rel_to, cold, dormancy, named, stored_nodes, glance_body, depth_cut, small, full_when_engaged, procs, charged,
-} skip { roles, kinds, near_weight, found_empty, seeing, life_h, fast, ep_memo, nap_last, eat_nogain, nogain_last, at });
+} skip { roles, kinds, near_weight, found_empty, seeing, life_h, fast, ep_memo, nap_last, eat_nogain, nogain_last, at }
+// (`Config::sleep_debt`, set from the build: the debt in the buffered senses, then the count of
+// eating that gained nothing (`eat_nogain`, `nogain_last`), after every other field, so the files
+// of minds without it are unchanged. `Cx::debt` is put back for whatever holds the mind.)
+around |m, c| { c.debt = m.cfg.sleep_debt; } { if m.cfg.sleep_debt { m.eat_nogain.ck(c); m.nogain_last.ck(c); } c.debt = false; });
 // (`found_empty` is only in use with `Config::empty_memory`, which only the stand-in world turns
 // on; its checkpoints save it, `wild::save`. Village checkpoints keep their format.)
 

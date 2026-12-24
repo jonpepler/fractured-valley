@@ -673,39 +673,74 @@ nap end). `sleep_debt: bool` (default `false`: every mode, pin and hash unchange
 instead, each change a drive against a drive, with no fallback:
 - **`Body::debt: i32`** (0..1000), new: the body's true tiredness, the homeostatic half of the two-process model
   (Borbély 1982), rising while awake and falling while asleep, as the layer counts it. `Body::drowsy` stays the
-  circadian half. Hashed only when not 0; not in checkpoints (the layer sets it every tick). 0 for every other
-  layer.
+  circadian half. Hashed only when not 0; in checkpoints only with the switch on (the senses a mind buffers
+  carry it). 0 for every other layer.
 - **Fatigue** is `clamp(max(pressure, debt) + drowsy - DEBT_DROWSY_MID, 0, 1000)` (`Mind::fatigue_of`;
   `DEBT_DROWSY_MID` 500 [U]; off: `max(pressure, drowsy)`). The thresholds move with the hour (Daan, Beersma &
   Borbély 1984): sleep comes at `NAP_AT`, and the nap's own rule ends it under `WAKE_AT`, so waking follows the
-  debt as it is slept off, sooner by day than at night. No body rule ends a nap.
-- **Eating competes with rest:** food in reach is eaten only while its need beats `fatigue × REST_OVER_FOOD / 1000`
-  (1000 [U]) or is desperate (`DESPERATE_AT`); otherwise the bite is skipped and rest competes in `choose`.
+  debt as it is slept off, sooner by day than at night. No body rule ends a nap. (Tried and not kept: ending a
+  nap on the debt alone, the hour's drowsiness only delaying it. WO26's debt is paid two ticks for one, hours
+  before dawn, so great tits woke in the dark: asleep 56 % of the dark against the 80 % its `tests/sleep.rs`
+  asks. A rested deer in its drowsy hours sleeps on unless a need wakes it, below.)
+- **Eating competes with rest:** while rest is on offer (`Mind::rest_offered`: napping, or fatigue at `NAP_AT`,
+  calm and not kept from sleep; rest on the mind and no need pressing), food in reach is eaten, and food in sight
+  walked to, only while its need beats `fatigue × REST_OVER_FOOD / 1000` (1000 [U]) or is desperate
+  (`DESPERATE_AT`); otherwise rest competes in `choose`. With no rest to take, the need eats (no dead band
+  between the need and `NAP_AT`).
 - **Calm rises with tiredness** (`Mind::calm_for_sleep`): `arousal < 300 + fatigue/4 && stress < 400 + fatigue/2`
   [U]; fleeing still comes first.
 - **Hunger's pull fades when eating gains nothing** (`Mind::faded`, `hunger_drive`): `Mind::eat_nogain` counts the
-  ticks of eating since the appetite last fell; the drive the eat branch, `can_eat` and the `WAKE_HUNGER` gates
-  read is scaled by `1000 - eat_nogain × 1000 / NOGAIN_TICKS` (480 ticks, 2 h at WO26's 15 s [U]). It resets when
-  the appetite falls and at waking. Not saved (as `nap_last`); hashed with the switch on.
+  ticks of eating since the appetite last fell; while rest is on offer, the drive the eat branch, sight,
+  `can_eat`, the moods (`Mods::hunger`, so places that answer it pull less) and the `WAKE_HUNGER` gates read is
+  scaled by `1000 - eat_nogain × 1000 / NOGAIN_TICKS` (480 ticks, 2 h at WO26's 15 s [U]). A mind with no rest
+  to take feels its need in full. It resets when the appetite falls and at waking. `harm1` compares the needs
+  unfaded (the fade weighs a need against rest, not against the other need). Saved with the switch on;
+  hashed with it on.
+- **Asleep, a need is weighed as awake** (`Mind::wakes_for_food`): with something edible in sight, a need at
+  `EAT_AT` or more wakes the nap if it is desperate or beats `fatigue × REST_OVER_FOOD / 1000` by the margin a
+  running choice keeps (`SWITCH_MARGIN`), the bite's own weighing; `WAKE_HUNGER` no longer wakes it on its own.
+  A deer a fifth fat (hunger 550-650) wakes to feed instead of sleeping 6 h on end.
+- **A need presses only towards food the senses offer** (`Mind::pressed`, `wakes_for_food`): with nothing
+  edible in sight, no need wakes a nap or keeps the mind from one. In the dark a great tit sees no food, so
+  hunger doesn't wake it at 04:00 to fly about; it wakes at dawn.
 
-Hashed in `Config` as `0xb2` when on. Not saved: set `cfg.sleep_debt = true` on each mind, again after a load.
+WO26's trial (store `wip/wildlife-ten`, 24 Dec) found these faults in the first version (51298a0): food too
+tired to bite was walked to on the spot; a need under fatigue but below `NAP_AT` could neither eat nor sleep;
+past the old cap `harm1` set the faded need against the raw one and stopped eating; and hunger faded whatever
+the fatigue, so rested deer stopped eating for good (7 of 8 starved in 16 days, seed 2).
+
+Hashed in `Config` as `0xb2` when on. The switch isn't saved: set `cfg.sleep_debt = true` on each mind before a
+load reads into it, as for `rest_here`. With it on, a checkpoint holds `Body::debt` in each buffered sense and
+`eat_nogain`, `nogain_last` after the mind's other fields (`long::ck`, `Cx::debt`); files of minds without it,
+and the format version, are unchanged.
 
 **WO26 sets** `cfg.rest_here = true; cfg.sleep_debt = true;` and each tick
 `body.debt = (awake × 1000 / SLEEP_DEBT_FULL).min(1000)` from its `awake` count (a tick for each tick awake, two
 back for each asleep), with `body.drowsy` the hour's curve as now. It can then drop `spent`/`worn` (drowsiness 1000,
 hunger 0), roosting's put-to-sleep and the nap-end rule. With `sleep_pace`, a paced nap notices the debt's fall at
-its next heartbeat (`nap_wake` reads the faded appetite, not the debt).
+its next heartbeat (`nap_wake` reads the faded appetite, not the debt; with nothing edible in its cheap sense,
+hunger is weighed at the paced think).
+
+**WO26, before turning it on:** set `cfg.sleep_debt` before a saved mind is read (`save::read_brain` sets it
+after `mind_ck`; with the switch on, the mind's own description now holds the debt and the count, so WO26's own
+copies of them can go).
 
 Tests: `tests/sleep_debt.rs`, a fox mind with `rest_here`, debt fed as WO26 counts it, on against off:
-- food always in reach (hunger 400, fatigue 900): off eats every tick; on sleeps at once, wakes as the debt falls,
-  then eats;
-- fed in the dark: on sleeps in one long bout (350 of 400 ticks, woken by hunger at `WAKE_HUNGER`), not feeding
-  bouts; off bites first; in open ground with no cover it sleeps on its own cell;
+- food always in reach (hunger 400, fatigue 900): off eats every tick; on sleeps at once, wakes as hunger comes
+  to beat tiredness (117 ticks), then eats;
+- fed in the dark: on sleeps 398 of 400 ticks (bouts 200, 124, 74), not feeding bouts; off bites first; in open
+  ground with no cover it sleeps on its own cell;
 - steady stress 467, the dog in sight: off 0 ticks a day; on 150 a day (3 h is 50);
-- starving with no gain (hunger 950, `life_h` 10): off eats 600 of 600 ticks; on eats 178, then sleeps 381;
+- starving with no gain (hunger 950, `life_h` 10): off eats 600 of 600 ticks; on eats 178, then sleeps;
 - no step-and-back once resting;
-- waking: the nap ends on the first think with debt + drowsiness under `WAKE_AT` (by day at 366; at night only
-  when drowsiness falls at dawn, 380).
+- waking: the nap ends on the first think with debt + drowsiness under `WAKE_AT` (by day; at night only when
+  drowsiness falls at dawn, 380; by day at 366);
+- WO26's faults, each failing on 51298a0: food too tired to bite isn't walked to (`sight_options`); a need under
+  fatigue below `NAP_AT` eats; past the old cap (`harm1`) it eats on until the fade lets rest win; rested, with
+  eating gaining nothing for 700 ticks, it eats every tick, its felt hunger unfaded, and tired, its felt hunger
+  fades; hungry (950) in the dark with no food in sight it sleeps, by food it eats; a
+  rested, hungry deer (hunger 450, drowsiness 650) wakes to eat with debt left, and with no food in sight sleeps
+  on; a mind thinking every 4 ticks, saved and loaded mid-fade, ends as the unbroken run.
 `hashes::sleep_debt_runs` (off and on) are among the hashes built for wasm32.
 ## Saves that stop growing (stand-in world, `wild::save` version 3)
 
