@@ -485,7 +485,7 @@ fn a_living_bodys_tissue_is_the_flesh_it_becomes() {
         let b = bodies.get_mut(id).unwrap().clone();
         assert_eq!(b.build.fat, b.frame / 1000 * fat);
         assert_eq!((b.lean, b.store), (b.frame - b.build.fat, q_of_uj(b.build.fat * FAT_UJ_PER_UG)));
-        assert_eq!(b.energy(), b.store + q_of_uj(die::tissue_chemical_uj(b.lean) + die::tissue_warmth_uj(&b.build, b.lean, b.build.fat)));
+        assert_eq!(b.energy(), b.store + q_of_uj(die::tissue_chemical_uj(b.lean) + die::tissue_warmth_uj(&b.build, b.lean, b.build.fat, 0)));
         eprintln!("{} kg: {:.0} MJ of fat, {:.0} MJ of lean tissue", b.frame / KG, joules(b.store) / 1e6, die::tissue_chemical_uj(b.lean) as f64 / 1e12);
     }
 }

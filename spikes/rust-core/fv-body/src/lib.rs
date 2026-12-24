@@ -12,6 +12,7 @@
 //! The sim never reads a pose: [`pose`] draws one from the body state, for
 //! the renderer only (`fv_draw::Figure`).
 
+pub mod bleed;
 pub mod body;
 pub mod breath;
 pub mod collapse;
@@ -100,6 +101,10 @@ pub struct Bodies {
     pub next_id: u64,
     /// What the dead left off the books (`die`).
     pub died: Died,
+    /// What living bodies' blood and urine held that the soil can't at the right
+    /// temperature, q (`bleed`): they gave this and what the world's books
+    /// took. Saved.
+    pub soaked_q: i128,
 }
 
 /// The running total of deaths (`die`): how many, the fat's food energy the

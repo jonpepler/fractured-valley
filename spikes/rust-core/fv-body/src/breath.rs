@@ -85,7 +85,7 @@ pub struct Due {
 /// What is due: the fat brought back in step with the store, from the food
 /// digested since the last breath. Never makes fat from nothing.
 pub fn due(b: &Body) -> Due {
-    let had = b.frame - b.lean;
+    let had = b.fat();
     let fat = ((b.store.max(0) / Q_PER_UJ) / FAT_UJ_PER_UG as i128).min((had + b.absorbed) as i128) as i64;
     let made = fat - had;
     let out = b.absorbed - made;
@@ -175,7 +175,7 @@ pub(crate) fn breathe(b: &mut Body, sim: &mut Sim, air: &[[i64; 3]]) {
     let inside = |b: &Body| b.tissue_q() + kinetic(b.mass(), b.vel);
     let was = inside(b);
     b.stomach_mass -= absorbed;
-    b.frame = b.lean + d.fat;
+    b.frame = b.lean - b.thirst + d.fat;
     // The food's warmth goes with it (as volatile matter's), and all the
     // warmth and motion that leave the body's stores are its heat.
     let warm = q_of_uj(crate::die::warmth_uj([absorbed, 0, 0], 0, crate::die::FLESH_HEAT)).min(b.gut_heat.max(0));

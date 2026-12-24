@@ -597,6 +597,9 @@ pub struct Body {
     /// How much of what's in the stomach and mouth is mineral, µg: it can't
     /// be digested.
     pub gut_ash: i64,
+    /// Water its lean tissue is short of, µg: what it lost in blood beyond
+    /// that tissue's own (`bleed`). `lean` counts the tissue as if it had it.
+    pub thirst: i64,
     /// Of `stomach_mass`, what has been digested since the last breath, µg,
     /// and the food energy it gave the store, q (`breath`).
     pub absorbed: i64,
@@ -644,6 +647,7 @@ impl std::fmt::Debug for Body {
         }
         d.field("active_sum", &self.active_sum).field("asleep", &self.asleep).field("lean", &self.lean).field("gut_water", &self.gut_water).field("gut_heat", &self.gut_heat)
             .field("gut_ash", &self.gut_ash).field("absorbed", &self.absorbed).field("absorbed_q", &self.absorbed_q);
+        if self.thirst != 0 { d.field("thirst", &self.thirst); }
         d.finish()
     }
 }
@@ -655,7 +659,7 @@ impl Body {
     pub fn new(id: u64, build: Build, frame: i64, pos: [i64; 3], store_uj: i64) -> Body {
         let mut b = Body {
             id, build, frame, lean: frame - (store_uj / FAT_UJ_PER_UG).clamp(0, frame), pos, vel: [0; 3], facing: [1000, 0], mode: Mode::Stand, feet: [None, None], phase: 0, swing: 0,
-            hands: [None, None], store: q_of_uj(store_uj), heat: 0, stomach_mass: 0, stomach: 0, gut_water: 0, gut_heat: 0, gut_ash: 0, absorbed: 0, absorbed_q: 0, harm: 0,
+            hands: [None, None], store: q_of_uj(store_uj), heat: 0, stomach_mass: 0, stomach: 0, gut_water: 0, gut_heat: 0, gut_ash: 0, thirst: 0, absorbed: 0, absorbed_q: 0, harm: 0,
             start_energy: 0, start_mass: 0, taken: 0, given: 0, taken_mass: 0, given_mass: 0, gravity_work: 0, starving: 0,
             fore: [None, None], gait: Gait::default(), active_sum: 0, asleep: false,
         };
@@ -679,11 +683,14 @@ impl Body {
         self.store + self.tissue_q() + self.heat + self.stomach + self.gut_heat + self.mouth().1 + self.hands.iter().flatten().map(|h| h.energy).sum::<i128>() + kinetic(self.mass(), self.vel)
     }
 
+    /// Its fat, µg: what of its frame isn't lean tissue.
+    pub fn fat(&self) -> i64 { self.frame + self.thirst - self.lean }
+
     /// The frame's own energy, q: its lean tissue's chemical energy, and
     /// the warmth of all of it at 37 °C (`die::tissue_chemical_uj`,
     /// `die::tissue_warmth_uj`). Only its fat's share changes while the body lives.
     pub fn tissue_q(&self) -> i128 {
-        q_of_uj(crate::die::tissue_chemical_uj(self.lean)) + q_of_uj(crate::die::tissue_warmth_uj(&self.build, self.lean, self.frame - self.lean))
+        q_of_uj(crate::die::tissue_chemical_uj(self.lean)) + q_of_uj(crate::die::tissue_warmth_uj(&self.build, self.lean, self.fat(), self.thirst))
     }
 
     /// (energy gap q, mass gap µg): both zero, always.
@@ -697,7 +704,7 @@ impl Body {
     /// one at the end of its fat still pays for its last steps.
     pub fn first_impossible(&self) -> Option<&'static str> {
         let (m, e) = self.mouth();
-        [("frame", self.frame as i128), ("lean tissue", self.lean as i128), ("fat", (self.frame - self.lean) as i128), ("heat", self.heat), ("stomach", self.stomach_mass as i128), ("food energy in the stomach", self.stomach),
+        [("frame", self.frame as i128), ("lean tissue", self.lean as i128), ("fat", self.fat() as i128), ("thirst", self.thirst as i128), ("water in its tissue", (crate::die::flesh_parts(self.lean).1 - self.thirst) as i128), ("heat", self.heat), ("stomach", self.stomach_mass as i128), ("food energy in the stomach", self.stomach),
          ("water in the gut", self.gut_water as i128), ("ash in the gut", self.gut_ash as i128), ("warmth of the gut", self.gut_heat), ("food absorbed", self.absorbed as i128), ("mouth", m as i128), ("food energy in the mouth", e)]
             .into_iter().find(|x| x.1 < 0).map(|x| x.0)
             .or_else(|| self.hands.iter().flatten().any(|h| h.water < 0 || h.energy < 0 || h.solid.iter().any(|&v| v < 0)).then_some("hands"))

@@ -181,11 +181,19 @@ pub const FAT_LEAST: i64 = 10 * (CELL / 1_000) * (CELL / 1_000) * (CELL / 1_000)
 /// Whether this kind of body has too little fat for that at its usual mass:
 /// it is part of its flesh always (module docs), as long as its `lean` tissue
 /// has the water to make way for `fat` ([`fits`]).
-pub fn mixes(b: &Build, lean: i64, fat: i64) -> bool { b.fat < FAT_LEAST && fits(lean, fat) }
+pub fn mixes(b: &Build, lean: i64, fat: i64, thirst: i64) -> bool { b.fat < FAT_LEAST && fits(lean, fat, thirst) }
 /// Whether `fat` µg of fat can be mixed into `lean` µg of tissue: 1.51 g of
 /// its water makes way for each gram ([`mixed`]), so up to 31 % of a body.
 /// Fatter, its fat lies in cells of its own.
-fn fits(lean: i64, fat: i64) -> bool { mixed(lean, fat).1 >= 0 }
+fn fits(lean: i64, fat: i64, thirst: i64) -> bool { mixed(lean, fat).1 >= thirst }
+
+/// The water in a body's tissue once it is short of `thirst`, µg: less than
+/// none, if it can't be that short. Tissue its fat is mixed into has less, so
+/// one of a kind that mixes ([`mixes`]) at `now`'s thirst stays so: its warmth
+/// never jumps as it dries.
+pub(crate) fn water_left(b: &Build, lean: i64, fat: i64, thirst: i64, now: i64) -> i64 {
+    (if mixes(b, lean, fat, now) { mixed(lean, fat).1 } else { flesh_parts(lean).1 }) - thirst
+}
 
 /// `lean` µg of tissue with `fat` µg of fat mixed into it: solid parts and
 /// water, µg. The fat is the volatile matter that holds its energy (to a µg of
@@ -198,10 +206,11 @@ fn mixed(lean: i64, fat: i64) -> ([i64; 3], i64) {
 
 /// The warmth of a body's `lean` µg of tissue and `fat` µg of fat at
 /// [`BODY_T`], µJ, from absolute zero as fv-core counts it: as it lies dead.
-/// (Fat's heat capacity is flesh's dry matter's.)
-pub fn tissue_warmth_uj(b: &Build, lean: i64, fat: i64) -> i64 {
-    let (s, w) = if mixes(b, lean, fat) { mixed(lean, fat) } else { let ([v, c, m], w) = flesh_parts(lean); ([v + fat, c, m], w) };
-    warmth_uj(s, w, FLESH_HEAT)
+/// (Fat's heat capacity is flesh's dry matter's.) `thirst`: what its lean
+/// tissue is short of water.
+pub fn tissue_warmth_uj(b: &Build, lean: i64, fat: i64, thirst: i64) -> i64 {
+    let (s, w) = if mixes(b, lean, fat, thirst) { mixed(lean, fat) } else { let ([v, c, m], w) = flesh_parts(lean); ([v + fat, c, m], w) };
+    warmth_uj(s, w - thirst, FLESH_HEAT)
 }
 
 /// The warmth at [`BODY_T`] of matter with these parts, µJ.
@@ -750,17 +759,21 @@ impl Bodies {
         // (As it will be after its last breath, below.)
         let fat = breath::due(b).fat;
         let gut = gut_parts(b.stomach_mass - b.absorbed + mouth.0, ((b.stomach + mouth.1) / Q_PER_UJ) as i64, b.gut_water);
-        let fats = if fits(b.lean, fat) && (b.build.fat < FAT_LEAST || fat < FAT_LEAST) { Vec::new() } else { fatty(fat_id, fat, &subs) };
+        let mut fats = if fits(b.lean, fat, b.thirst) && (b.build.fat < FAT_LEAST || fat < FAT_LEAST) { Vec::new() } else { fatty(fat_id, fat, &subs) };
         let (mut lean, mut water) = flesh_parts(b.lean);
+        // (Its fat is as much drier as the rest of it.)
+        for f in &mut fats { f.1 = (f.1 as i128 * (water - b.thirst).max(0) as i128 / water.max(1) as i128) as i64 }
         let mut warmth = 0;
         // What its food energy is in the world, beyond its lean tissue's.
         let mut fat_uj = fat * FAT_UJ_PER_UG;
+        water -= b.thirst;
         if fats.is_empty() {
             let v = lean[VOLATILE];
             (lean, water) = mixed(b.lean, fat);
+            water -= b.thirst;
             fat_uj = (lean[VOLATILE] - v) * FLESH_CHEMICAL.0;
             // The warmth it had alive that this holds no more.
-            warmth = tissue_warmth_uj(&b.build, b.lean, fat) - warmth_uj(lean, water, FLESH_HEAT);
+            warmth = tissue_warmth_uj(&b.build, b.lean, fat, b.thirst) - warmth_uj(lean, water, FLESH_HEAT);
         }
         let flesh = carcass(fid, (lean, water - fats.iter().map(|f| f.1).sum::<i64>()), gut, &subs);
         // All of it, what can be rested on first.
@@ -977,6 +990,7 @@ impl Bodies {
         b.gut_ash = 0;
         b.frame = 0;
         b.lean = 0;
+        b.thirst = 0;
         b.mode = Mode::Stand;
         debug_assert_eq!((b.energy(), b.mass()), (0, 0));
         b.given += d.handed_q;
