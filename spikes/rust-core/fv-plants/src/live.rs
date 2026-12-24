@@ -47,13 +47,14 @@ fn grown_pg(uj: i128, ft: i64, live: i64, shoot: i64, status: i64) -> i128 {
     uj * grass::LUE_X10 as i128 * ft as i128 * status as i128 / 10_000_000 * live as i128 / shoot.max(1) as i128
 }
 
-/// Two fractions of 2³² for the `n`th pulse at (x, y) that fill the unit
-/// square evenly as `n` runs (the R2 sequence: steps of 1/ρ and 1/ρ², ρ the
-/// plastic number), from a start of each column's own. Rounding by them adds
-/// up to the true amount over a few pulses, with nothing to keep or save.
+/// Two fractions of 2³² for the `n`th pulse at (x, y), to round by. Over any
+/// 8 × 8 columns the first takes 64 evenly spread values (ordered dithering,
+/// Bayer 1973), so what a patch grows at one pulse adds up right; over the
+/// pulses at one column the two fill the unit square evenly (the R2 sequence:
+/// steps of 1/ρ and 1/ρ², ρ the plastic number). Nothing to keep or save.
 fn turns(x: u16, y: u16, n: u64) -> [u64; 2] {
-    let h = fv_core::rng::hash(0x6a17, 0, x as u64, y as u64);
-    [(h >> 32).wrapping_add(n.wrapping_mul(3_242_174_889)) & 0xffff_ffff, (h & 0xffff_ffff).wrapping_add(n.wrapping_mul(2_447_445_414)) & 0xffff_ffff]
+    let rank = |x: u16, y: u16| (0..3).fold(0u64, |v, k| v << 2 | ((x ^ y) as u64 >> k & 1) << 1 | y as u64 >> k & 1);
+    [(rank(x, y) << 26).wrapping_add(n.wrapping_mul(3_242_174_889)) & 0xffff_ffff, (rank(y, x) << 26).wrapping_add(n.wrapping_mul(2_447_445_414)) & 0xffff_ffff]
 }
 /// `amount` in whole grains of `grain`, rounded up if `turn` says so.
 fn grains(amount: i128, grain: i128, turn: u64) -> i64 { ((amount.max(0) + (grain * turn as i128 >> 32)) / grain) as i64 }

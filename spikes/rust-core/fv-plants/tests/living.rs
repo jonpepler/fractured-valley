@@ -103,13 +103,16 @@ fn live_growth_is_what_its_light_makes_however_often_it_pulses() {
         for _ in 0..100 { sim.step() }
         let before = shoots(&sim);
         let mut tally = fv_plants::live::LiveTally::default();
-        for _ in 0..2_000 { fv_plants::live::pulse(&mut sim, &mut f.columns, every, &mut tally); sim.step() }
+        for _ in 0..6_000 { fv_plants::live::pulse(&mut sim, &mut f.columns, every, &mut tally); sim.step() }
         assert_eq!((sim.energy_gap(), sim.mass_gap()), (0, 0));
         // 2.5 µg a J at 18 °C, wet and all alive.
         let could = tally.absorbed_uj as f64 * 2.5 / 1e6;
         let share = tally.fixed as f64 / could;
         eprintln!("a pulse every {every} ticks: {} µg from {could:.0} the light could make", tally.fixed);
-        assert!((0.95..=1.03).contains(&share), "a pulse every {every} ticks grew {share:.3} of what its light makes");
+        // Some 750 grains of 25 µg. A column's light jitters from tick to tick,
+        // so rounding to grains leaves about ±2.3 of them a pulse either way:
+        // 13 over 30 pulses, 1.7 %. Three times that is allowed.
+        assert!((0.95..=1.05).contains(&share), "a pulse every {every} ticks grew {share:.3} of what its light makes");
         let now = shoots(&sim);
         let new = [0, 1, 2].map(|k| now[k] - before[k]);
         assert!(new[2] > 0 && [new[0], new[1]] == [new[2] * 19, new[2] * 5], "new grass is {new:?} µg volatile, char and mineral");
