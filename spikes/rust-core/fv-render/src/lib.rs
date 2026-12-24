@@ -517,6 +517,9 @@ pub struct Stats {
     /// The least light (W/m², summed bands) a top under open sky is drawn
     /// with by night when adapted (0: none, as on a moonless night).
     pub night_fill: f32,
+    /// The low sky's colour this frame, as the shaders get it (before the
+    /// tone curve): what figures' backs catch at dusk.
+    pub low_sky: [f32; 3],
 }
 
 pub struct Renderer {
@@ -1005,7 +1008,7 @@ impl Renderer {
         let kept = chunks.iter().fold((0, 0), |a, c| (a.0 + c.1 as usize, a.1 + c.2 as usize));
         // (Lifted: by a flatter curve, or by adapting below the usual floor.)
         let adapted = self.exposure.adapt && (dim_curve < self.light_curve - 1e-3 || exposure < self.exposure.min_w_m2 * 0.99);
-        self.stats = Stats { blocks: frame.blocks.len() + kept.0, tufts: frame.tufts.len() + kept.1, smoke: frame.smoke.len(), flames: frame.flames.len(), exposure, kept_sprites, sprite_cpu_us, adapted, dim_curve, night_fill: frame.night_fill, ..Stats::default() };
+        self.stats = Stats { blocks: frame.blocks.len() + kept.0, tufts: frame.tufts.len() + kept.1, smoke: frame.smoke.len(), flames: frame.flames.len(), exposure, kept_sprites, sprite_cpu_us, adapted, dim_curve, night_fill: frame.night_fill, low_sky: look.low_sky(), ..Stats::default() };
 
         let native_size = [self.width.div_ceil(scale), self.height.div_ceil(scale)];
         self.ensure_native(native_size);

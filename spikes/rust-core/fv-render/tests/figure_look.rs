@@ -516,3 +516,101 @@ fn a_small_fawns_spots_do_not_show_through_things() {
         assert_eq!(red(draw(&mut r, &v, vec![fawn])), 0, "turn {turn} {hint:?} {phase}: spots through a wall");
     }
 }
+
+/// A pixel back to the light the shaders gave it, before the tone curve:
+/// sRGB decoded, then shader.wgsl's `tonemap` undone.
+fn untoned(p: &[u8]) -> [f32; 3] {
+    let tone = |c: f32| { let x = c * 0.9; ((x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14)).clamp(0.0, 1.0) };
+    std::array::from_fn(|k| {
+        let s = p[k] as f32 / 255.0;
+        let y = if s <= 0.04045 { s / 12.92 } else { ((s + 0.055) / 1.055).powf(2.4) };
+        let (mut lo, mut hi) = (0.0f32, 20.0f32);
+        for _ in 0..40 { let m = 0.5 * (lo + hi); if tone(m) < y { lo = m } else { hi = m } }
+        0.5 * (lo + hi)
+    })
+}
+
+/// A colour's hue (degrees, 0 red, 30 orange, 60 yellow) and saturation (0 grey … 1).
+fn hue_sat(c: [f32; 3]) -> (f32, f32) {
+    let (hi, lo) = (c[0].max(c[1]).max(c[2]), c[0].min(c[1]).min(c[2]));
+    if hi <= 0.0 || hi == lo { return (0.0, 0.0) }
+    let d = hi - lo;
+    let h = if hi == c[0] { 60.0 * ((c[1] - c[2]) / d) } else if hi == c[1] { 60.0 * ((c[2] - c[0]) / d + 2.0) } else { 60.0 * ((c[0] - c[1]) / d + 4.0) };
+    ((h + 360.0) % 360.0, d / hi)
+}
+
+/// Dusk, the sun 8.5° up (fv-figure-lab's `dusk`), at a fixed exposure.
+/// Each pixel the figures cover, drawn under open sky and under a roof far
+/// overhead (which keeps the low sky's glow off), as 8-bit sRGB, open
+/// first; and the low sky's colour (before the tone curve).
+fn dusk_rim(figures: Vec<Figure>) -> (Vec<([u8; 3], [u8; 3])>, [f32; 3]) {
+    use fv_core::view::{Block, View, ViewCell, ALL_FACES, SOLID};
+    let (mut r, v, _) = renderer();
+    let unit = |d: [f64; 3]| { let n = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt(); d.map(|c| (c / n * 65536.0) as i64) };
+    r.set_sky(&Sky { sun_w_m2: 220, sun_dir: unit([0.35, -0.95, -0.15]), sky_w_m2: 25, ..Sky::NIGHT });
+    r.exposure.fixed = Some(300.0);
+    let slab = |x: i32| Block { at: [x, 0, 90], size: 24, faces: ALL_FACES, cell: ViewCell { kind: SOLID, ..ViewCell::default() }, tint: [1.0; 3] };
+    let v = View { bodies: Vec::new(), haze: Vec::new(), blocks: Vec::new(), ..v };
+    r.set_block_group(7, vec![slab(200)]);
+    let bare = draw(&mut r, &v, Vec::new());
+    let lit = draw(&mut r, &v, figures.clone());
+    let low_sky = r.stats.low_sky;
+    r.set_block_group(9, vec![slab(0)]);
+    let dark = draw(&mut r, &v, figures);
+    let px = (0..bare.len() / 4).filter(|&i| bare[i * 4..i * 4 + 3] != lit[i * 4..i * 4 + 3])
+        .map(|i| (std::array::from_fn(|k| lit[i * 4 + k]), std::array::from_fn(|k| dark[i * 4 + k]))).collect();
+    (px, low_sky)
+}
+
+/// At dusk the outer edge of a figure's back takes the low sky's own warm
+/// colour, like the sunset sky: the look the owner chose (patch 2c). A grey
+/// deer, so the colour is the light's: the most strongly lit quarter of the
+/// pixels the rim lights (its outer edge), what the rim adds there, before
+/// the tone curve. Measured on lavapipe with 2c's shader line: hue 13.1°,
+/// saturation 0.781 (the low sky itself 12.0°, 0.797); each must stay
+/// within 10 % of that. (With 10 % of the sky's colour on top and 40 % at
+/// the edge, as before, the edge was 19.5°, 0.245: nearly grey.)
+#[test]
+fn at_dusk_a_backs_outer_edge_is_warm_like_the_low_sky() {
+    let deer = standin::quadruped(2, [10.0, 8.0, 5.0], 0.3, 1.0, Hint::Stand, [[150, 150, 150]; 7]);
+    let (px, low_sky) = dusk_rim(vec![deer]);
+    let mut added: Vec<[f32; 3]> = px.iter().map(|(a, b)| { let (a, b) = (untoned(a), untoned(b)); std::array::from_fn(|k| a[k] - b[k]) }).collect();
+    let lum = |c: &[f32; 3]| 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2];
+    added.retain(|c| lum(c) > 0.0);
+    added.sort_by(|a, b| lum(b).total_cmp(&lum(a)));
+    let edge = &added[..added.len().div_ceil(4)];
+    let mean: [f32; 3] = std::array::from_fn(|k| edge.iter().map(|c| c[k]).sum::<f32>() / edge.len() as f32);
+    let ((h, s), (sky_h, sky_s)) = (hue_sat(mean), hue_sat(low_sky));
+    eprintln!("dusk rim, outer edge ({} of {} lit pixels): adds hue {h:.1}°, saturation {s:.3}; low sky hue {sky_h:.1}°, saturation {sky_s:.3}", edge.len(), added.len());
+    assert!(added.len() >= 20, "the rim lights the deer's back: {} pixels", added.len());
+    const HUE_2C: f32 = 13.1;
+    const SAT_2C: f32 = 0.781;
+    // (Hue to 4°: a tenth of 13° would be under the quarter-step glow's
+    // grain on another GPU. The grey glow before was 19.5°.)
+    assert!((h - HUE_2C).abs() <= 4.0, "edge hue {h:.1}° against 2c's {HUE_2C}° (the low sky's {sky_h:.1}°)");
+    assert!((s - SAT_2C).abs() <= 0.1 * SAT_2C, "edge saturation {s:.3} against 2c's {SAT_2C} (the low sky's {sky_s:.3})");
+}
+
+/// ...and a grey-brown hare's top fur gets no redder than in the look the
+/// owner chose (patch 2c), whose warm hare is part of it. Red over green
+/// where the rim lights it, measured on lavapipe: 1.960 with 2c's shader
+/// line, so at most 1.960 + 0.05. (The coat, 7e6b61, is 1.18 and a red
+/// fox's, c8621e, 2.04; with the rim kept off the low sun alone makes it
+/// 1.708, and the nearly neutral glow before made it 1.603.)
+#[test]
+fn at_dusk_a_grey_brown_hares_back_is_no_redder_than_the_chosen_look() {
+    let shape = fv_draw::Shape { tail: 50, ears: 230, neck: 70, ..Default::default() };
+    let coat = [[0; 3], [0; 3], [0; 3], [0x7e, 0x6b, 0x61], [0; 3], [0; 3], [0x3a, 0x30, 0x2a]];
+    let hare = standin::moving_shaped_on(1, Plan::Quadruped, [10.0, 10.0, 5.0], 0.3, 0.0, 5.8, Hint::Alert, shape, coat, &|_, _| 5.0);
+    let (px, _) = dusk_rim(vec![hare]);
+    let lit: Vec<_> = px.iter().filter(|(a, b)| a != b).collect();
+    let rg = |c: &[u8; 3]| c[0] as f32 / (c[1] as f32).max(1.0);
+    let mean = |f: &dyn Fn(&([u8; 3], [u8; 3])) -> f32| lit.iter().map(|p| f(p)).sum::<f32>() / lit.len().max(1) as f32;
+    let (open, roofed) = (mean(&|p| rg(&p.0)), mean(&|p| rg(&p.1)));
+    let worst = lit.iter().map(|p| rg(&p.0)).fold(0.0f32, f32::max);
+    eprintln!("dusk hare back ({} rim-lit pixels): red/green {open:.3} lit by the low sky ({worst:.3} at most), {roofed:.3} without", lit.len());
+    assert!(lit.len() >= 4, "the rim lights the hare's back: {} pixels", lit.len());
+    const RED_GREEN_2C: f32 = 1.960;
+    assert!(open > roofed, "the low sky warms the hare's back: red/green {open:.3}, {roofed:.3} without the rim");
+    assert!(open <= RED_GREEN_2C + 0.05, "the hare's back redder than 2c's: red/green {open:.3} against {RED_GREEN_2C} ({roofed:.3} without the rim)");
+}

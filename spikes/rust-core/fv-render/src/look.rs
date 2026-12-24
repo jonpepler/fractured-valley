@@ -34,6 +34,8 @@ impl Look {
     pub(crate) fn sky_top(&self) -> [f32; 3] { [self.sky_top[0], self.sky_top[1], self.sky_top[2]] }
     /// The tone curve below the exposure.
     pub(crate) fn dim_curve(&self) -> f32 { self.adapt[0] }
+    /// The low sky's colour (before the tone curve).
+    pub(crate) fn low_sky(&self) -> [f32; 3] { [self.sky_low[0], self.sky_low[1], self.sky_low[2]] }
 }
 
 /// One keyframe: the sun's height (degrees), the sun's and the shade's
