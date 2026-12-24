@@ -1055,7 +1055,12 @@ fn main() {
                 let fid = w.subs.iter().position(|x| x.name == "flesh").map(|i| i as u8);
                 let (mut n, mut ug) = (0usize, 0i64);
                 if let Some(fid) = fid { for c in &w.cells { if c.substance == fid { n += 1; ug += c.solid_mass().0 } } }
-                format!("flesh cells {n} ({} g)", ug / 1_000_000)
+                // The hut: wood cells left in its box, and their mass.
+                let (mut hn, mut hg) = (0usize, 0i64);
+                for z in 0..w.nz { for y in lay.hut[1]..lay.hut[1] + 20 { for x in lay.hut[0]..lay.hut[0] + 24 {
+                    let c = w.get(x, y, z); if c.substance == WOOD { hn += 1; hg += c.solid_mass().0 }
+                }}}
+                format!("flesh cells {n} ({} g), hut wood cells {hn} ({} kg)", ug / 1_000_000, hg / 1_000_000_000)
             };
             println!("frame {f:4} day {day:3} {cap} | trees {} grass {} g (live {live_pm} ‰), {camp_note} | {roe_note} | rot patches {}, roe/hare/fox {}/{}/{} (lab: births {:?} deaths {:?} left {:?}) | {:.0} s", flora.trees.len(), flora.grass_mass(&sim) / 1_000_000,
                      rot.patches.len(), wild.count(ROE_I), wild.count(HARE_I), wild.count(FOX_I), wild.stats.births, wild.stats.deaths, wild.stats.left, started.elapsed().as_secs_f64());

@@ -214,6 +214,7 @@ pub fn run(w: &World, s: Spec) {
         r.set_living(fv_draw::Living { tick: sim.world.tick, figures: bodies.figures(Some(&sim.world), sim.world.tick, 0.0), foliage: s.foliage.clone(), ..Default::default() });
         for _ in 0..60 { let _ = r.render(&v0, &cam); }
     }
+    let mut smoother = fv_body::pose::Smoother::default();
     for f in 0..frames {
         let t = Instant::now();
         for _ in 0..s.speed { step(&mut sim, &mut bodies) }
@@ -221,7 +222,9 @@ pub fn run(w: &World, s: Spec) {
         if !s.light.is_empty() { for (a, r) in acc.iter_mut().zip(rings(&sim, hx, hy, &RADII)) { a.0 += r.0; a.1 += r.1 } }
         t_sim += t.elapsed().as_secs_f64();
         let t = Instant::now();
-        let mut figs = bodies.figures(Some(&sim.world), sim.world.tick, 0.0);
+        // Each blended from how it was last drawn, so none jumps from act to act.
+        let mut figs: Vec<_> = bodies.figures(Some(&sim.world), sim.world.tick, 0.0).into_iter().zip(&bodies.list)
+            .map(|(fig, b)| smoother.apply(b, Some(&sim.world), sim.world.tick, 0.0, fig)).collect();
         for (fig, (_, a)) in figs.iter_mut().zip(&ids) {
             fig.id = a.key;
             if let Some(c) = a.colours { fig.colours = c }
