@@ -21,7 +21,7 @@
 //! it came. Other small animals that come with joints are only set on the grid:
 //! their pose at the beat can't be known here.
 
-use crate::figures::{ground_below, FigureDot, FigureLook, AIRBORNE_CELLS, PX_PER_CELL};
+use crate::figures::{ground_below, FigureDot, FigureLook, AIRBORNE_CELLS, FAR_BELOW, K, PX_PER_CELL};
 use crate::small_looks::*;
 use fv_core::view::{View, AIR, POROUS};
 use fv_draw::{quadruped as Q, standin, Figure, Hint, Mark, Part, Plan};
@@ -110,7 +110,7 @@ pub(crate) fn clear_of_ground(view: &View, base: [f32; 3], p: [f32; 3]) -> [f32;
         let (x, y) = (q[0].floor() as i32, q[1].floor() as i32);
         match ground.top(x, y) { Some(top) => q[2] >= top, None => q[2] >= base[2] || !ground.solid(x, y, base[2].floor() as i32) }
     };
-    (0..100).map(|n| p.map(|v| v + 0.1 * n as f32)).find(clear).unwrap_or(p)
+    (0..100).map(|n| p.map(|v| v + 0.1 * K * n as f32)).find(clear).unwrap_or(p)
 }
 
 /// The ground round a figure standing at `base`, which is taken to be on it.
@@ -205,14 +205,14 @@ fn kin(f: &Figure, across: f32) -> Kin {
     }
 }
 
-/// An animal's pictures lying down: resting from the side, toward us and away;
+/// (Its `size` in 10 cm.) An animal's pictures lying down: resting from the side, toward us and away;
 /// and asleep. None for one they don't fit.
 fn lies(kin: Kin, size: f32) -> Option<[[Pic; 3]; 2]> {
     let of = [(Kin::Hare, HARE_LIES, HARE_REST, HARE_SLEEP), (Kin::Fox, FOX_LIES, FOX_REST, FOX_SLEEP), (Kin::Roe, FAWN_LIES, FAWN_REST, FAWN_SLEEP), (Kin::Roe, ROE_LIES, ROE_REST, ROE_SLEEP), (Kin::Hare, LEVERET_LIES, [LEVERET; 3], [LEVERET; 3]), (Kin::Fox, CUB_LIES, [CUB; 3], [CUB; 3])];
     of.into_iter().find(|x| x.0 == kin && x.1.contains(&size)).map(|x| [x.2, x.3])
 }
 
-/// An animal lying dead, and its bones.
+/// An animal so long (10 cm) lying dead, and its bones.
 fn dead(kin: Kin, size: f32) -> Option<Dead> {
     match kin {
         Kin::Roe if ROE_LIES.contains(&size) => Some(ROE_DEAD),
@@ -322,8 +322,8 @@ fn shows(f: &Figure, kin: Kin, seen: Seen, grounded: bool, clock: f32) -> (Shows
         _ if !grounded => (Shows::Body(0), phase),
         (Kin::Songbird, Sleep) => (Shows::Lie(true), phase),
         (_, Settle) if !settles(kin).is_empty() => (Shows::Settle(settles(kin).iter().position(|s| phase < s.0).unwrap_or(settles(kin).len() - 1)), phase),
-        (_, Rest | Sleep) if lies(kin, f.size).is_some() => (Shows::Lie(f.hint == Sleep), phase),
-        (Kin::Hare | Kin::Fox | Kin::Roe, Walk | Hop | Run | Flee | Stalk) if seen != Seen::Side && match kin { Kin::Hare => HARE_END_ON, Kin::Fox => FOX_END_ON, _ => FAWN_END_ON }.contains(&f.size) => { let (i, p) = beat(2); (Shows::Stride(i), p) }
+        (_, Rest | Sleep) if lies(kin, f.size / K).is_some() => (Shows::Lie(f.hint == Sleep), phase),
+        (Kin::Hare | Kin::Fox | Kin::Roe, Walk | Hop | Run | Flee | Stalk) if seen != Seen::Side && match kin { Kin::Hare => HARE_END_ON, Kin::Fox => FOX_END_ON, _ => FAWN_END_ON }.contains(&(f.size / K)) => { let (i, p) = beat(2); (Shows::Stride(i), p) }
         (Kin::Hare, Alert) => (Shows::SitUp, phase),
         (Kin::Hare, Run | Flee) => {
             let i = HARE_RUN.iter().position(|h| phase < h.0).unwrap_or(HARE_RUN.len() - 1);
@@ -389,7 +389,7 @@ fn hold(view: &View, f: &Figure, look: FigureLook, min_px: f32, clock: f32) -> O
     let true_across = f.size * PX_PER_CELL / art;
     let across = true_across.max(least);
     let fine = |p: &[f32; 3]| p.iter().all(|v| v.is_finite() && v.abs() < crate::figures::FAR);
-    if f.dead > 0 && dead(kin(f, across), f.size).is_none() { return None }
+    if f.dead > 0 && dead(kin(f, across), f.size / K).is_none() { return None }
     let lying = (f.dead > 0 || matches!(f.hint, Hint::Rest | Hint::Sleep | Hint::Settle)) && kin(f, across) == Kin::Roe;
     if !(f.size > 0.0 && (across < SMALL || lying)) || !fine(&f.at) || !f.joints.iter().all(fine) || !(f.joints.is_empty() || f.joints.len() == f.plan.joints()) { return None }
     let l = f.facing[0].hypot(f.facing[1]);
@@ -400,7 +400,7 @@ fn hold(view: &View, f: &Figure, look: FigureLook, min_px: f32, clock: f32) -> O
     let facing = [a.cos(), a.sin()];
 
     let kin = kin(f, across);
-    let below = ground_below(view, f.at, 200);
+    let below = ground_below(view, f.at, FAR_BELOW);
     let grounded = below.is_none_or(|g| f.at[2] - g <= AIRBORNE_CELLS);
     // Lying or dead in the air (carried, falling) it isn't lying on anything.
     if !grounded && (lying || f.dead > 0) { return None }
@@ -477,9 +477,9 @@ fn hold(view: &View, f: &Figure, look: FigureLook, min_px: f32, clock: f32) -> O
             }
             Some(out)
         }
-        Shows::Lie(asleep) if kin != Kin::Songbird => lies(kin, f.size).map(|of| dots(of[asleep as usize][seen as usize], 0, left && seen == Seen::Side, &g)),
+        Shows::Lie(asleep) if kin != Kin::Songbird => lies(kin, f.size / K).map(|of| dots(of[asleep as usize][seen as usize], 0, left && seen == Seen::Side, &g)),
         // One that died curled up or bedded lies as it slept.
-        Shows::Dead if f.hint == Hint::Sleep => lies(kin, f.size).map(|[_, sleep]| {
+        Shows::Dead if f.hint == Hint::Sleep => lies(kin, f.size / K).map(|[_, sleep]| {
             let (sleep, left) = (sleep[seen as usize], left && seen == Seen::Side);
             let pic: ([i32; 2], Pic, Pic) = ([sleep[0].len() as i32 / 2, 1], sleep, &[]);
             if f.over_its_body { return sinking(pic, left, &g) }
@@ -487,7 +487,7 @@ fn hold(view: &View, f: &Figure, look: FigureLook, min_px: f32, clock: f32) -> O
             out.retain(|d| d.rgb != BONE);
             out
         }),
-        Shows::Dead => dead(kin, f.size).map(|turned| {
+        Shows::Dead => dead(kin, f.size / K).map(|turned| {
             // Its legs on its left if that is away from us, or its right
             // (by its own heading, not the step nearest: on the line between, right).
             let left = way[0] < way[1] - 1e-6;

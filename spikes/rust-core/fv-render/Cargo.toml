@@ -5,6 +5,11 @@ edition.workspace = true
 publish.workspace = true
 description = "Spike: a wgpu pixel-art renderer for fv-core views"
 
+[features]
+# 5 cm cells (fv-core's): a figure's lengths are lengths, so it is drawn as
+# long, in twice as many pixels.
+cell-5cm = ["fv-core/cell-5cm"]
+
 [dependencies]
 # The simulation, without its thread pool, so this crate also builds for the web.
 fv-core = { path = "../fv-core", default-features = false }

@@ -83,10 +83,15 @@ impl FigureLook {
             FigureLook::PixelMinBig => LOOK_PIXEL | LOOK_NOLINE | LOOK_MIN | LOOK_BIG,
         }
     }
-    /// How many native pixels across an art pixel is.
-    pub(crate) fn art(self) -> f32 { match self { FigureLook::Current => 1.0, FigureLook::PixelMinBig => 3.0, _ => 2.0 } }
+    /// How many native pixels across an art pixel is: as many centimetres of
+    /// animal whatever a cell is, so a picture is as long as what it is of.
+    pub(crate) fn art(self) -> f32 { match self { FigureLook::Current => 1.0, FigureLook::PixelMinBig => 3.0 * K, _ => 2.0 * K } }
     fn minimal(self) -> bool { matches!(self, FigureLook::PixelMin | FigureLook::PixelMinBig) }
 }
+
+/// Cells to 10 cm: 1, or 2 at 5 cm cells. Lengths of figures here, in
+/// [`crate::held`] and in [`crate::small_looks`] are in 10 cm, times this for cells.
+pub(crate) const K: f32 = 100.0 / fv_core::substance::CELL_MM as f32;
 
 const MASK_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
 /// A shadow multiplies what's drawn there (colour) and leaves alpha.
@@ -119,7 +124,11 @@ struct Targets {
 
 impl Figures {
     pub(crate) fn new(device: &wgpu::Device, globals: &wgpu::Buffer) -> Figures {
-        let module = device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("figures"), source: wgpu::ShaderSource::Wgsl(concat!(include_str!("light.wgsl"), include_str!("figures.wgsl")).into()) });
+        // (The shader's own K, for this cell size.)
+        let (code, k) = (concat!(include_str!("light.wgsl"), include_str!("figures.wgsl")), "const K: f32 = 1.0;");
+        assert_eq!(code.matches(k).count(), 1, "figures.wgsl no longer says `{k}`");
+        let code = code.replace(k, &format!("const K: f32 = {K:?};"));
+        let module = device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("figures"), source: wgpu::ShaderSource::Wgsl(code.into()) });
         let uniform_entry = wgpu::BindGroupLayoutEntry {
             binding: 0,
             visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
@@ -322,13 +331,13 @@ const HELD_MAX: f32 = 3.0;
 
 pub(crate) const FAR: f32 = 1.0e8;
 
-/// Joints this close above the lowest (cells, 10 cm each) count as low
+/// Joints this close above the lowest (20 cm, in cells) count as low
 /// for [`light_near`]: a standing figure's feet only, but every hand, knee
 /// and foot of one lying in a heap.
-const LOW_BAND: f32 = 2.0;
+const LOW_BAND: f32 = 2.0 * K;
 
 /// The light around a figure (W/m² per band): the mean light of the
-/// surfaces at the top of the columns within a couple of cells of where it
+/// surfaces at the top of the columns within 20 cm or so of where it
 /// stands (floats, for a swimmer), or however far below a bird in flight (in
 /// every look, `Current` too), if there are any; else the scene's mean. Each surface's light is taken smoothed
 /// (`surface`, by cell index, as the cells are drawn), else the cell's own.
@@ -345,7 +354,7 @@ fn light_near(view: &View, surface: &[(usize, [f32; 3])], f: &Figure, joints: &[
     let flies = in_flight(f);
     let cell = |p: &[f32; 3]| [p[0].floor() as i32 - view.at[0], p[1].floor() as i32 - view.at[1], p[2].floor() as i32 - view.at[2]];
     // The cells the low joints are in, each once, weighted by how low:
-    // fully within a cell of the lowest, fading to nothing at LOW_BAND, so
+    // fully within 10 cm of the lowest, fading to nothing at LOW_BAND, so
     // a joint rising out of the band (a stride's lifted foot) leaves the
     // mean gradually, not all at once.
     let mut feet: Vec<([i32; 3], f32)> = Vec::new();
@@ -355,7 +364,7 @@ fn light_near(view: &View, surface: &[(usize, [f32; 3])], f: &Figure, joints: &[
     };
     if low == f32::MAX || swims { weigh(&mut feet, cell(&f.at), 1.0) } else {
         for p in joints {
-            let w = ((low + LOW_BAND - p[2]) / (LOW_BAND - 1.0)).clamp(0.0, 1.0);
+            let w = ((low + LOW_BAND - p[2]) / (LOW_BAND - K)).clamp(0.0, 1.0);
             if w > 0.0 { weigh(&mut feet, cell(p), w) }
         }
     }
@@ -363,7 +372,8 @@ fn light_near(view: &View, surface: &[(usize, [f32; 3])], f: &Figure, joints: &[
     // from a little above the highest of them to a little below the lowest.
     let (zlo, zhi) = feet.iter().fold((i32::MAX, i32::MIN), |(a, b), (c, _)| (a.min(c[2]), b.max(c[2])));
     let mut columns: Vec<([i32; 2], f32)> = Vec::new();
-    for &(c, w) in &feet { for dy in -2..=2 { for dx in -2..=2 {
+    let (round, k) = (2 * K as i32, K as i32);
+    for &(c, w) in &feet { for dy in -round..=round { for dx in -round..=round {
         let col = [c[0] + dx, c[1] + dy];
         match columns.iter_mut().find(|e| e.0 == col) { Some(e) => e.1 = e.1.max(w), None => columns.push((col, w)) }
     }}}
@@ -371,9 +381,9 @@ fn light_near(view: &View, surface: &[(usize, [f32; 3])], f: &Figure, joints: &[
     for &([x, y], w) in &columns {
         if x < 0 || y < 0 || x >= nx || y >= ny { continue }
         // Down from a little above the feet to the first thing that isn't air.
-        let top = (zhi + 1).min(nz - 1);
+        let top = (zhi + k).min(nz - 1);
         let at = |z: i32| ((z * ny + y) * nx + x) as usize;
-        for z in (if flies { 0 } else { zlo - 4 }..=top).rev() {
+        for z in (if flies { 0 } else { zlo - 4 * k }..=top).rev() {
             if z < 0 || z >= nz { continue }
             let cell = &view.cells[at(z)];
             if cell.kind != AIR {
@@ -381,7 +391,7 @@ fn light_near(view: &View, surface: &[(usize, [f32; 3])], f: &Figure, joints: &[
                 // feet below the block's top; a wall beside one standing):
                 // this is its unlit inside, not a surface the body is on,
                 // so the column says nothing.
-                if z == top && zhi + 1 < nz { break }
+                if z == top && zhi + k < nz { break }
                 let i = at(z);
                 let light = surface.binary_search_by_key(&i, |p| p.0).map_or(cell.light, |k| surface[k].1);
                 for k in 0..3 { sum[k] += light[k] * w }
@@ -597,11 +607,15 @@ pub(crate) fn dusk_glow(elev: f32) -> f32 {
     s(-6.0, -2.0, elev) * (1.0 - s(10.0, 25.0, elev))
 }
 
+/// How far down the ground below something in the air is looked for (20 m,
+/// in cells).
+pub(crate) const FAR_BELOW: i32 = 200 * K as i32;
+
 /// How far above the ground (cells) a figure counts as in the air, its
 /// shadow then on the ground below it.
-pub(crate) const AIRBORNE_CELLS: f32 = 1.5;
+pub(crate) const AIRBORNE_CELLS: f32 = 1.5 * K;
 /// How high a small bird flies (cells) when its shadow is as faint as it gets.
-const BIRD_SHADOW_GONE: f32 = 40.0;
+const BIRD_SHADOW_GONE: f32 = 40.0 * K;
 
 /// The top of the first thing below `p` that isn't air (z, world cells),
 /// within `depth` cells, if the view holds it.
@@ -685,26 +699,26 @@ fn trunk(plan: Plan, i: usize) -> bool {
 
 /// The thinnest an animal's trunk is drawn in the art-pixel looks (its
 /// radius, cells): about one art pixel deep.
-const MIN_TRUNK: f32 = 0.42;
+const MIN_TRUNK: f32 = 0.42 * K;
 
 /// The same for a four-legged animal's legs.
-const MIN_LEG: f32 = 0.41;
+const MIN_LEG: f32 = 0.41 * K;
 /// The same for legs in dark stockings: no thicker than it takes, or they
 /// run together ([`FAR_LEG`]).
-const MIN_STOCKING: f32 = 0.36;
+const MIN_STOCKING: f32 = 0.36 * K;
 /// The same for a four-legged animal's neck and head, and a brush.
-const MIN_NECK: f32 = 0.41;
+const MIN_NECK: f32 = 0.41 * K;
 /// How dark the fur is on the farther legs of an animal in dark stockings.
 const FAR_LEG: f32 = 0.5;
 /// The same for a hare's ears.
-const MIN_EAR: f32 = 0.36;
+const MIN_EAR: f32 = 0.36 * K;
 /// The same for a small bird's head: enough to always fill one art pixel.
-const MIN_HEAD: f32 = 0.5;
+const MIN_HEAD: f32 = 0.5 * K;
 /// The same for a small bird's wings.
-const MIN_WING: f32 = 0.34;
+const MIN_WING: f32 = 0.34 * K;
 /// A bird shorter than this (cells, as drawn) has parts thinner than an art
 /// pixel: every songbird. (A crow is 4.7 cells long.)
-const SMALL_BIRD: f32 = 4.0;
+const SMALL_BIRD: f32 = 4.0 * K;
 
 /// The radius of each dot of a [`perched`] bird, as a share of an art pixel's
 /// width: covers its own art pixel's middle and no other's.
@@ -742,7 +756,7 @@ fn on_grid(p: [f32; 3], art: f32, thick: f32) -> [f32; 3] {
 
 /// How far a fawn's spots stand off its trunk (cells): the least that keeps
 /// its own legs from hiding them.
-const PROUD: f32 = 0.45;
+const PROUD: f32 = 0.45 * K;
 
 /// Where a small held fawn's spots are: an art pixel each, none touching
 /// another, along its trunk (so thick) in two rows, on the grid and just
@@ -843,11 +857,11 @@ fn perched(joints: &[[f32; 3]], fl: [f32; 2], size: f32, art: f32, mark: &dyn Fn
 }
 
 /// Whether every joint of a posed body is well clear of the ground it leapt from.
-fn quad_clear(joints: &[[f32; 3]], ground: f32) -> bool { !joints.is_empty() && joints.iter().all(|j| j[2] > ground + 1.0) }
+fn quad_clear(joints: &[[f32; 3]], ground: f32) -> bool { !joints.is_empty() && joints.iter().all(|j| j[2] > ground + K) }
 
 /// Whether a head this thick (radius, cells) shows its eyes: in the
 /// art-pixel looks an eye would darken the whole of a smaller one.
-fn eyed(look: FigureLook, r: f32) -> bool { look == FigureLook::Current || r >= 0.25 }
+fn eyed(look: FigureLook, r: f32) -> bool { look == FigureLook::Current || r >= 0.25 * K }
 
 fn luma(c: [f32; 3]) -> f32 { 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2] }
 
@@ -928,7 +942,7 @@ pub(crate) fn bones(view: &View, figures: &[crate::held::Drawn], grade: &super::
         // anything falling or leaping more than a hand clear of the ground
         // (a person dropping off a ledge reads as in front of its face, not
         // in it). What stands on the ground has its shadow where it stands.
-        let below = if foot.is_some() { ground_below(view, f.at, 200) } else { None };
+        let below = if foot.is_some() { ground_below(view, f.at, FAR_BELOW) } else { None };
         let airborne = flying || below.is_some_and(|g| f.at[2] - g > AIRBORNE_CELLS);
         let ground = if airborne { below } else { Some(f.at[2]) };
         if let (Some((along, across)), Some(gz)) = (foot, ground) {
@@ -961,7 +975,7 @@ pub(crate) fn bones(view: &View, figures: &[crate::held::Drawn], grade: &super::
         let fwd = [fl[0], fl[1], 0.0];
         // 3 × 3 art pixels: nothing thinner than about one of them, or thin
         // legs, tails, ears and shoes break into specks.
-        let floor = if look == FigureLook::PixelMinBig { 0.45 } else { 0.0 };
+        let floor = if look == FigureLook::PixelMinBig { 0.45 * K } else { 0.0 };
         let own = if radii_by_id.is_empty() { None } else { radii_by_id.get(&f.id) };
         let push = |out: &mut Vec<Bone>, pa: [f32; 3], pb: [f32; 3], ra: f32, rb: f32, c: [f32; 3], alt: [f32; 3], flags: u32, patch: [f32; 4], dir: [f32; 3]| {
             let (ra, rb) = (ra.max(floor), rb.max(floor));
@@ -1067,14 +1081,14 @@ pub(crate) fn bones(view: &View, figures: &[crate::held::Drawn], grade: &super::
             // Its legs likewise, once it is big enough to have room for them:
             // thinner, they came and went with where it stood, and left the
             // trunk hanging in the air.
-            if look != FigureLook::Current && quad && size > 3.0 && (7..=18).contains(&i) { let least = if stockings { MIN_STOCKING } else { MIN_LEG }; ra = ra.max(least); rb = rb.max(least) }
+            if look != FigureLook::Current && quad && size > 3.0 * K && (7..=18).contains(&i) { let least = if stockings { MIN_STOCKING } else { MIN_LEG }; ra = ra.max(least); rb = rb.max(least) }
             // And its neck and head, and a brush: thinner, a cub's or a kid's
             // head and white tail tip came loose from its body.
             if look != FigureLook::Current && quad && (matches!(i, 2..=4) || bushy && matches!(i, 5 | 6)) { ra = ra.max(MIN_NECK); rb = rb.max(MIN_NECK) }
             // Likewise a small bird's head, wings and tail; its beak, and its
             // legs tucked up in flight, would only be specks.
             if small_bird {
-                let least = match i { 0 => MIN_TRUNK, 2 => MIN_HEAD, 4 => 0.3, 5..=8 => MIN_WING, _ => 0.0 };
+                let least = match i { 0 => MIN_TRUNK, 2 => MIN_HEAD, 4 => 0.3 * K, 5..=8 => MIN_WING, _ => 0.0 };
                 ra = ra.max(least);
                 rb = rb.max(least);
             }
@@ -1226,7 +1240,7 @@ pub(crate) fn bones(view: &View, figures: &[crate::held::Drawn], grade: &super::
                 let len = 0.07 * size * ears * (1.0 + 0.2 * long);
                 // (Not on ears shorter than an art pixel, a leveret's: the
                 // tips would be most of what shows of it.)
-                let ear_tips = f.marks.iter().find(|m| m.0 == Mark::EarTips && (look == FigureLook::Current || len >= 0.7)).map(|m| tone(m.1));
+                let ear_tips = f.marks.iter().find(|m| m.0 == Mark::EarTips && (look == FigureLook::Current || len >= 0.7 * K)).map(|m| tone(m.1));
                 // Laid flat, they lie close together along the back.
                 let lay = if f.hint == Hint::Rest { long } else { 0.0 };
                 let (back, spread, wide) = (0.6 - 0.35 * long + 0.5 * lay, (0.4 - 0.22 * long) * (1.0 - 0.75 * lay), 0.024 + 0.008 * long);
@@ -1236,7 +1250,7 @@ pub(crate) fn bones(view: &View, figures: &[crate::held::Drawn], grade: &super::
                     let tip = [base[0] + e[0] * len, base[1] + e[1] * len, base[2] + e[2] * len];
                     let (mut thick, mut thin) = (wide * size * ears.sqrt(), (0.01 + 0.008 * long) * size * ears.sqrt());
                     // A hare's long ears no thinner than an art pixel shows.
-                    if look != FigureLook::Current && long > 0.5 && len >= 0.7 { thick = thick.max(MIN_EAR); thin = thin.max(MIN_EAR) }
+                    if look != FigureLook::Current && long > 0.5 && len >= 0.7 * K { thick = thick.max(MIN_EAR); thin = thin.max(MIN_EAR) }
                     match ear_tips {
                         // The last quarter in the tips' colour; of a small held
                         // hare's, nearly half, so one always shows.

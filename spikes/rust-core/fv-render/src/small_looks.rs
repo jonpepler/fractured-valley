@@ -7,6 +7,7 @@
 //! the art pixels' grid, and the poses are drawn to read at that size.
 //! Sizes and gaits: the store's `research/figure-looks-2026-12-22`.
 
+use crate::figures::K;
 use fv_draw::standin::QuadBuild;
 
 /// Poses a second.
@@ -23,20 +24,20 @@ pub const END_ON: f32 = 0.9;
 pub const TILT: f32 = 1.0;
 /// How far up or down ground is looked for (cells); and what is still ground
 /// and not a wall or a drop: a step this high, and this much more a cell away.
-pub const REACH: i32 = 5;
-pub const STEP: f32 = 1.2;
+pub const REACH: i32 = 5 * K as i32;
+pub const STEP: f32 = 1.2 * K;
 pub const STEEP: f32 = 0.4;
 /// Water this deep (mm) is drawn as ground, not waded through.
 pub const WADE_MM: f32 = 50.0;
 /// How far ahead and behind the ground is felt for its slope (cells).
-pub const FEEL: f32 = 4.0;
+pub const FEEL: f32 = 4.0 * K;
 /// The ground is in steps of a cell: a foot or body this near it (cells, half
 /// an art pixel) stays where it is, or a run uphill shimmers with every step.
-pub const SLACK: f32 = 0.5;
+pub const SLACK: f32 = 0.5 * K;
 /// How far off the ground a head is at least (cells).
-pub const NOSE: f32 = 0.2;
+pub const NOSE: f32 = 0.2 * K;
 
-/// Adult lengths, nose to rump (cells), that the key poses are drawn for, and
+/// Adult lengths, nose to rump (10 cm), that the key poses are drawn for, and
 /// the lengths their end-on pictures fit.
 pub const HARE: f32 = 5.8;
 pub const FOX: f32 = 6.8;

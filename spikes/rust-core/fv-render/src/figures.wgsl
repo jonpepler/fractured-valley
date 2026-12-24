@@ -75,6 +75,7 @@ const LOOK_PIXEL: u32 = 64u;   // art pixels of 2 × 2, three hue-shifted tones,
 const LOOK_NOLINE: u32 = 128u; // no outline; the edge facing the light lit instead
 const LOOK_MIN: u32 = 256u;    // two tones a colour
 const LOOK_BIG: u32 = 512u;    // art pixels of 3 × 3
+const K: f32 = 1.0;            // cells to 10 cm (figures.rs sets it): an art pixel is as many times that
 const SPOTS: u32 = 1024u;      // a mark in spots of mark_span.w cells, one in three
 const RIM_GLOW: f32 = 0.8;     // B2 at dusk: how much the low sky lights the body's outer edge
 // Firelight on a figure: the share on a face turned away from the fire and
@@ -103,7 +104,7 @@ fn vs_bone(@builtin(vertex_index) vi: u32, bone: Bone) -> VOut {
     let pa = project(bone.a.xyz);
     let pb = project(bone.b.xyz);
     // (Two pixels more in the art-pixel looks, whose blocks reach past it.)
-    let margin = select(1.0, 3.0, (u32(bone.albedo.w + 0.5) & LOOK_PIXEL) != 0u);
+    let margin = select(1.0, 1.0 + 2.0 * K, (u32(bone.albedo.w + 0.5) & LOOK_PIXEL) != 0u);
     let ra = vec2<f32>(2.8285 * bone.a.w, 2.4495 * bone.a.w) + vec2<f32>(margin);
     let rb = vec2<f32>(2.8285 * bone.b.w, 2.4495 * bone.b.w) + vec2<f32>(margin);
     let lo = floor(min(pa - ra, pb - rb));
@@ -188,8 +189,8 @@ fn fs_bone(v: VOut) -> FOut {
     // camera's origin, so they move with the world as the view pans.
     var at = v.pos.xy;
     let o = vec2<f32>(g.origin);
-    if (flags & LOOK_BIG) != 0u { at = floor((at - o) / 3.0) * 3.0 + o + vec2<f32>(1.5); }
-    else if (flags & LOOK_PIXEL) != 0u { at = floor((at - o) * 0.5) * 2.0 + o + vec2<f32>(1.0); }
+    if (flags & LOOK_BIG) != 0u { at = floor((at - o) / (3.0 * K)) * 3.0 * K + o + vec2<f32>(1.5 * K); }
+    else if (flags & LOOK_PIXEL) != 0u { at = floor((at - o) / (2.0 * K)) * 2.0 * K + o + vec2<f32>(K); }
     // This pixel's centre, relative to the camera, as a world line.
     let s = at - vec2<f32>(g.origin) - vec2<f32>(2.0);
     let w0 = vec3<f32>((s.x * 0.5 + s.y) * 0.5, (s.y - s.x * 0.5) * 0.5, 0.0);
@@ -356,10 +357,10 @@ fn mask_at(p: vec2<i32>) -> vec4<f32> {
 
 // A limb this many cells (of depth key) in front of what's behind it gets
 // a line along its edge.
-const LIMB_STEP: f32 = 2.5;
+const LIMB_STEP: f32 = 2.5 * K;
 // How far (cells of depth key) a block face may stand in front of the
 // figure beside it and still take its outline.
-const OUTLINE_SLACK: f32 = 1.5;
+const OUTLINE_SLACK: f32 = 1.5 * K;
 
 struct OOut {
     @location(0) colour: vec4<f32>,
@@ -377,16 +378,21 @@ fn fs_outline(@builtin(position) pos: vec4<f32>) -> OOut {
         if k == 1 { d = vec2<i32>(-1, 0); }
         if k == 2 { d = vec2<i32>(0, 1); }
         if k == 3 { d = vec2<i32>(0, -1); }
-        let m = mask_at(p + d);
-        // A figure drawn in an art-pixel look takes its line an art pixel
-        // wide, outside it only: one pixel farther out too.
-        let m2 = mask_at(p + 2 * d);
-        if here.r <= 0.0 && m.r <= 0.0 && m2.r > 0.0 && m2.b > 0.5 && m2.b < 1.5 { best = max(best, m2.g); }
-        // Looks drawn without a line take none.
-        if m.r <= 0.0 || m.b > 1.5 { continue; }
-        // Outside a figure, or on a farther part of one (another figure,
-        // or its own body behind a limb).
-        if here.r <= 0.0 || m.g > here.g + step { best = max(best, m.g); }
+        // The line is K pixels wide (one, at 10 cm cells). A figure drawn in
+        // an art-pixel look takes its line an art pixel wide, twice that,
+        // outside it only.
+        for (var n = 1; n <= 2 * i32(K); n += 1) {
+            let m = mask_at(p + n * d);
+            if m.r <= 0.0 { continue; }
+            let near = n <= i32(K);
+            // Outside a figure, or on a farther part of one (another figure,
+            // or its own body behind a limb). Looks drawn without a line
+            // take none.
+            let edge = (here.r <= 0.0 && (near || m.b > 0.5)) || (near && m.g > here.g + step);
+            if m.b < 1.5 && edge { best = max(best, m.g); }
+            // (From outside, the nearest is what this pixel is beside.)
+            if here.r <= 0.0 { break; }
+        }
     }
     if best < 0.0 { discard; }
     // Not over a block face well in front of the figure beside it (one

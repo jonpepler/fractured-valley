@@ -224,6 +224,10 @@ jobs:
       - name: fv-render and fv-draw tests (pictures, figures, light)
         working-directory: spikes/rust-core
         run: cargo test --release -p fv-render -p fv-draw --lib --tests
+      # Animals as long as they are at 5 cm cells too (nothing else here is run at 5 cm).
+      - name: fv-render animal lengths at 5 cm cells
+        working-directory: spikes/rust-core
+        run: cargo test --release -p fv-render --features cell-5cm --test cell_size
 
   # fv-gpu's tests (the GPU path equals the CPU every tick), beside `run`
   # on the same machines: every test still runs on every push.
