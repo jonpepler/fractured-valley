@@ -676,6 +676,9 @@ fn react_inner(x: ptr<function, C>, s: S, ambient: I, reach: u32, wind: I) {
             (*x).energy = add((*x).energy, muli(dm, C_GAS_CHEM_SOOT));
         }
     }
+    // chem::react_inner: a fine-fuel front with no flame here and none
+    // reaching is out (WO31 bug 48).
+    if ((*x).front > 0u && !(*x).lit && reach == 0u) { (*x).front = 0u; }
 }
 // A 128-bit value times a small non-negative i64 (< 2³¹), exactly.
 fn wmul_small(a: W, b: I) -> W {

@@ -9,11 +9,9 @@
 # test	kind	detail contains	owner	repro (store research/soak-2026-12-22/)	bug (bugs.md)	filed
 water_below_freezing_stays_liquid	water_unfrozen	below freezing|in normal air|lit: false|front: 0 }	engine (ruled 22:28: add freezing)	repros/2026-12-22-no-ice	11	2026-12-22
 winter_grass_holds_water_below_freezing	native-only	(matches no soak failure)	engine (ruled 22:28: add freezing)	repros/2026-12-22-no-ice	11	2026-12-24
-burning_stem_freezes_itself	temp_range	surface -|(kindling)|lit: true	engine (bug 15: a burning cell pays out more heat than it holds)	repros/2026-12-23-lit-edge-stem-cold	15	2026-12-23
 thick_landed_block_keeps_air_inside	gas_density	µg of gas in 0 ml|(iron)	engine (bug 12: a landed block's shut-in cells)	repros/2026-12-22-landed-block-air	12	2026-12-22
 block_landed_on_grass_keeps_air_inside	gas_density	of gas in 10 ml|(radioactive ore)	engine (bug 12: air left in landed blocks)	repros/2026-12-22-landed-block-air	12	2026-12-22
 block_landed_on_grass_keeps_air_inside	gas_density	of gas in 250 ml|(brick)	engine (bug 12: air left in landed blocks)	repros/2026-12-22-landed-block-air	12	2026-12-22
-burning_stem_freezes_itself	water_unfrozen	below freezing|(kindling)|!front: 0 }	engine (bug 15: a burning cell pays out more heat than it holds)	repros/2026-12-23-lit-edge-stem-cold	15	2026-12-23
 builds_still_lose_air_after_the_wind_changes	air_drift	open air thin at 	engine (bug 19: valley air thins in one place and piles up in another)	repros/2026-12-23-valley-air-vanishes	19	2026-12-23
 builds_still_lose_air_after_the_wind_changes	air_drift	open air dense at 	engine (bug 19: valley air thins in one place and piles up in another)	repros/2026-12-23-valley-air-vanishes	19	2026-12-23
 a_falling_wisp_brings_no_air_down_with_it	air_drift	open air very dense at 	engine (bug 28: a falling piece brings a cell of air down with it)	repros/2026-12-24-falling-piece-carries-air	28	2026-12-24
@@ -29,8 +27,6 @@ the_last_of_a_boiling_puddle_keeps_no_extra_heat	water_range	substance 0 |water:
 a_wall_in_the_wind_leaves_coarse_air_above_zero	impossible	Coarse(|coarse cell holding	engine (bug 37: a coarse cell in a wind is drained below zero)	runs/host-p8/repros/2026-12-24-impossible-coarse-seed6300368	37	2026-12-24
 air_over_standing_water_stays_normal	gas_density	substance 0 (nothing), mostly air|solid: [Mass(0), Mass(0), Mass(0)], water: Mass(9	engine (bug 38: air is pressed into the last space over standing water)	runs/host-p4/repros/2026-12-24-gas-density-gas-seed7100722	38	2026-12-24
 stone_air_stays_cool_when_its_ground_turns_fine	temp_range	gas |(stone), pore air in a valley	engine (bug 47: air in stone is heated when its ground turns fine)	runs/host-p8/repros/2026-12-24-temp-range-gas-stone-seed6300789	47	2026-12-24
-grass_stops_burning_when_its_flame_goes_out	water_unfrozen	below freezing|(grass)|, flame out	engine (bug 48: a cell keeps gasifying after its flame is out)	(in the test)	48	2026-12-24
-grass_stops_burning_when_its_flame_goes_out	water_unfrozen	below freezing|(leaves)|, flame out	engine (bug 48: a cell keeps gasifying after its flame is out)	(in the test)	48	2026-12-24
 fallen_grass_does_not_rest_inside_other_grass	deep_sleep	fell asleep |into another	engine (bug 46: a piece that can't fit sleeps inside another; due 26 Dec)	runs/host-p2/repros/2026-12-24-deep-sleep-x-seed5003557	46	2026-12-24
 a_hot_sleeping_piece_finds_room_to_burn	deep_sleep	no room to square up	engine (bug 46: a piece that can't fit sleeps inside another; due 26 Dec)	runs/host-p8/repros/2026-12-24-deep-sleep-x-seed6301050	46	2026-12-24
 a_hot_sleeping_piece_finds_room_to_burn	deep_sleep	a sleeping piece is 	engine (bug 46: a piece that can't fit sleeps inside another; due 26 Dec)	runs/host-p8/repros/2026-12-24-deep-sleep-x-seed6301050	46	2026-12-24

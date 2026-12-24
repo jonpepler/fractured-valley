@@ -1179,5 +1179,13 @@ fn react_inner(mut c: Cell, subs: &[Substance], t: &Tables, ambient: Temperature
             c.energy += Mass(dm) * GAS_CHEMICAL[soot];
         }
     }
+    // A fine-fuel front is fuel burning: with no flame in the cell this
+    // tick and none reaching it, it is out. It caught where the heat held
+    // could light it (`advance_front`) and catches again there next tick
+    // while that heat is held; without this, a front gasified its share at
+    // the burning rate whatever its temperature, for as long as the fuel
+    // lasted (WO31 bug 48: a tuft at 7 °C lost 1.8 g in 12 s with no flame,
+    // and in frost its own heat paid for it until it froze).
+    if c.front > 0 && !c.lit && reach == 0 { c.front = 0 }
     c
 }
