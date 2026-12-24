@@ -257,7 +257,8 @@ fn build(a: &Args, wild: &WildSim) -> (World, Layout) {
         top * (1.0 - sy) + bot * sy
     };
     // A pond in a hollow on the meadow's low side: 1.8 m across, 40 cm deep.
-    let pond = [n * 72 / 100, n * 70 / 100];
+    // South-west of the hearth, clear of where mind-lab's people stand.
+    let pond = [n * 52 / 100, n * 78 / 100];
     let pond_r = 9.0f32;
     let in_pond = |x: usize, y: usize| { let (dx, dy) = (x as f32 - pond[0] as f32, (y as f32 - pond[1] as f32) * 1.3); (dx * dx + dy * dy).sqrt() < pond_r + 3.0 * noise(x, y, 0x90d, 4.0) };
     let pond_top = (0..n * n).filter(|&i| in_pond(i % n, i / n)).map(|i| ground[i]).min().unwrap_or(base);
@@ -763,7 +764,7 @@ fn main() {
     // the band under the picture holds the date line and all of it.
     let who = match a.villagers.as_str() { "mind" => "village (mind-lab)", "script" => "SCRIPTED villagers", _ => "" };
     let roe_note = if a.roe == "body" { " | scripted: the fallen roe's death (an fv-body deer that dies at the start; nothing kills it)" } else { " | placed by hand: the fallen roe (flesh cells)" };
-    let rot_note = if a.rot { " | rot at each step's mean daily air (fv-plants' calendar); no day swing, humidity or rain" } else { "" };
+    let rot_note = if a.rot { " | rot at each day's mean temperature, humidity and rain (fv-plants' calendar); no day and night swing" } else { "" };
     let line = format!("sim: ground, light, plants{grown_note}, rot, bodies (fv-body) | composited: {who}{}wildlife (WO26 lab; some deaths a labelled stand-in for unmodelled predators){roe_note}{rot_note} | *overlay", if who.is_empty() { "" } else { ", " });
     let (kk, kk2) = (a.scale.max(1) as i32, (a.scale.max(1) as i32 * 2 / 3).max(1));
     let rule = wrap(&line, width as i32 - 8 * kk, kk2);
@@ -800,6 +801,7 @@ fn main() {
         let target = f as f64 * a.days_per_frame;
         let whole = (target.floor() - done_days.floor()) as u32;
         if whole > 0 {
+            let first_day = flora.day;
             if a.plants {
                 let t = Instant::now();
                 flora.grow_days(&mut sim, whole);
@@ -808,12 +810,9 @@ fn main() {
             }
             if a.rot {
                 let t = Instant::now();
-                // Rot warms dead matter to the world's ambient at least, and
-                // the year world isn't ticked, so ambient follows the plants'
-                // daily mean air (seam: one temperature per step, no day swing).
-                let d0 = a.start_doy as u64 + done_days.floor() as u64;
-                let mean_mc = (0..whole as u64).map(|k| flora.climate.day(((d0 + k) % 365) as u32).air_mc).sum::<i64>() / whole.max(1) as i64;
-                sim.world.ambient = fv_core::units::Temperature(celsius(0).0 + mean_mc);
+                // Rot lives the same days the plants grew through: each day's
+                // mean air, humidity and rain (WO22's weather in skips).
+                rot.weather_ahead((first_day..first_day + whole as u64).map(|d| flora.weather_on_day(d)));
                 rot.advance(&mut sim, whole as i64 * fv_rot::kin::DAY_MS);
                 // New dead matter only: re-adopting a tracked cell restarts its rot
                 // (WO22). Same as fv-wasm's adopt_new.
