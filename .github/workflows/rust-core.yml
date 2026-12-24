@@ -65,18 +65,6 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 22
-      - name: fv-wasm tests (a tick in parts == Sim::step; the sandbox's tools are booked)
-        working-directory: spikes/rust-core
-        run: |
-          cargo test --release -p fv-wasm
-          # Phase timing reads the wall clock and must not change the world:
-          # the same golden hash with it on (the browser builds have it on).
-          cargo test --release -p fv-wasm --features phase-timing --test sandbox golden
-          # People, rot and plants (the browser builds have them on): booked, repeatable.
-          cargo test --release -p fv-wasm --features bodies,rot,plants --test bodies --test rot --test plants --test sandbox --test save
-          # The valley and split-tick tests with them on too, as the browser
-          # runs them (named: --all-features would turn on the nightly threads build).
-          cargo test --release -p fv-wasm --features bodies,rot,plants --lib --test valley --test split
       - name: Build the WebAssembly and the pages
         working-directory: spikes/rust-core/web
         run: |
@@ -139,6 +127,37 @@ jobs:
           name: rust-core-results-${{ matrix.os }}
           path: results
 
+  # fv-wasm's tests, beside `run` since 24 Dec: they were over half of it.
+  fv-wasm:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: ${{ fromJSON(github.event_name == 'push' && '["ubuntu-latest"]' || '["ubuntu-latest", "macos-latest", "windows-latest"]') }}
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - name: Rust (stable)
+        run: rustup toolchain install stable --profile minimal
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: spikes/rust-core
+          key: wasm-native
+      - name: fv-wasm tests (a tick in parts == Sim::step; the sandbox's tools are booked)
+        working-directory: spikes/rust-core
+        run: |
+          cargo test --release -p fv-wasm
+          # Phase timing reads the wall clock and must not change the world:
+          # the same golden hash with it on (the browser builds have it on).
+          cargo test --release -p fv-wasm --features phase-timing --test sandbox golden
+          # People, rot and plants (the browser builds have them on): booked, repeatable.
+          cargo test --release -p fv-wasm --features bodies,rot,plants --test bodies --test rot --test plants --test sandbox --test save
+          # The valley and split-tick tests with them on too, as the browser
+          # runs them (named: --all-features would turn on the nightly threads build).
+          cargo test --release -p fv-wasm --features bodies,rot,plants --lib --test valley --test split
+
   # fv-core's other tests, and the integer maths under it (fvm). Beside `run`
   # since 24 Dec: together they took 43 min, the longest job of a push.
   fv-core:
@@ -158,10 +177,15 @@ jobs:
         with:
           workspaces: spikes/rust-core
           key: core
+      # The examples hold no tests of their own. As tests they took ten minutes:
+      # explore_strip borrows tests/levels.rs, and ran all of it a second time.
+      - name: fv-core's examples still compile
+        working-directory: spikes/rust-core
+        run: cargo check -p fv-core --examples
       # fv-core's five longest test files run in the fv-core-heavy job,
       # beside this one; this runs every other test (the library's, the
-      # examples', the docs', and each other file in tests/, found here so
-      # a new one is never missed).
+      # docs', and each other file in tests/, found here so a new one is
+      # never missed).
       - name: fv-core tests (all but the five longest, which fv-core-heavy runs)
         working-directory: spikes/rust-core
         run: |
@@ -169,7 +193,7 @@ jobs:
           args=()
           for f in fv-core/tests/*.rs; do n=$(basename "$f" .rs); case "$heavy" in *" $n "*) ;; *) args+=(--test "$n");; esac; done
           echo "test files here: ${args[*]}"
-          cargo test --release -p fv-core --lib --bins --examples "${args[@]}"
+          cargo test --release -p fv-core --lib --bins "${args[@]}"
           cargo test --release -p fv-core --doc
       - name: fvm tests (the integer maths, native and the software 128-bit fallback)
         working-directory: spikes/rust-core
@@ -208,6 +232,7 @@ jobs:
       fail-fast: false
       matrix:
         os: ${{ fromJSON(github.event_name == 'push' && '["ubuntu-latest"]' || '["ubuntu-latest", "macos-latest", "windows-latest"]') }}
+        part: [ticks, rest] # matches_cpu is half of it
     timeout-minutes: 240
     runs-on: ${{ matrix.os }}
     defaults:
@@ -271,12 +296,25 @@ jobs:
           sudo apt-get install -y -q mesa-vulkan-drivers
           echo "VK_ICD_FILENAMES=/usr/share/vulkan/icd.d/lvp_icd.json" >> "$GITHUB_ENV"
       - name: fv-gpu tests (the GPU path equals the CPU every tick)
+        if: matrix.part == 'ticks'
         working-directory: spikes/rust-core
         # Two tests at a time: each runs the whole engine on software Vulkan,
         # and four took 13.6 GB (24 Dec: the runner, which has 16, was shut
         # down in the middle of them).
-        run: cargo test --release -p fv-gpu -- --test-threads=2
+        run: cargo test --release -p fv-gpu --test matches_cpu -- --test-threads=2
+      - name: fv-gpu tests (every other test, found here so a new one is never missed)
+        if: matrix.part == 'rest'
+        working-directory: spikes/rust-core
+        run: |
+          heavy=" matches_cpu "
+          args=()
+          for f in fv-gpu/tests/*.rs; do n=$(basename "$f" .rs); case "$heavy" in *" $n "*) ;; *) args+=(--test "$n");; esac; done
+          echo "test files here: ${args[*]}"
+          cargo test --release -p fv-gpu --lib "${args[@]}" -- --test-threads=2
+          cargo test --release -p fv-gpu --doc
+          cargo check -p fv-gpu --examples
       - name: Bodies on a world kept on the GPU (fv-body equals the CPU)
+        if: matrix.part == 'rest'
         working-directory: spikes/rust-core
         run: cargo test --release -p fv-body --test gpu a_person_walks_and_dies_the_same_with_the_state_kept_on_the_gpu -- --nocapture
 
@@ -313,6 +351,7 @@ jobs:
       fail-fast: false
       matrix:
         os: ${{ fromJSON(github.event_name == 'push' && '["ubuntu-latest"]' || '["ubuntu-latest", "windows-latest"]') }}
+        part: [long, rest]
     runs-on: ${{ matrix.os }}
     defaults:
       run:
@@ -327,9 +366,21 @@ jobs:
           key: body
       # Its GPU test needs a graphics adapter and fails without one: it runs in
       # the fv-gpu job, which has one.
-      - name: fv-body tests
+      - name: fv-body tests (the three longest files)
+        if: matrix.part == 'long'
         working-directory: spikes/rust-core
-        run: cargo test --release -p fv-body -- --skip a_person_walks_and_dies_the_same_with_the_state_kept_on_the_gpu
+        run: cargo test --release -p fv-body --test climb --test collapse --test posture
+      - name: fv-body tests (every other test, found here so a new one is never missed)
+        if: matrix.part == 'rest'
+        working-directory: spikes/rust-core
+        run: |
+          heavy=" climb collapse posture "
+          args=()
+          for f in fv-body/tests/*.rs; do n=$(basename "$f" .rs); case "$heavy" in *" $n "*) ;; *) args+=(--test "$n");; esac; done
+          echo "test files here: ${args[*]}"
+          cargo test --release -p fv-body --lib "${args[@]}" -- --skip a_person_walks_and_dies_the_same_with_the_state_kept_on_the_gpu
+          cargo test --release -p fv-body --doc
+          cargo check -p fv-body --examples
 
   # The plants (WO25, fv-plants): grass, moss and trees grow, die, burn and
   # save with every book exact. Its slow gates (trees grown for 20 years, the
