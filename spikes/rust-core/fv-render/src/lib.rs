@@ -250,6 +250,10 @@ const SHRINK: i32 = 1 << 30;
 /// aren't water, where those bits are a water cell's depth.
 const SOFT_X: i32 = 1 << 27;
 const SOFT_Y: i32 = 1 << 28;
+/// A tuft of twigs (kindling or wood, no plant look: a bare crown's), thin
+/// as it grows, not turf eaten or rotted almost away: its corner pixels
+/// stay, as they are most of what shows of it (see `tuft_colour`).
+const GROWN_THIN: i32 = 1 << 29;
 /// How far within a fire's reach (`FireField::weight`, 0 … 15 in bits
 /// 12–15; patterns take bits 8–11): there the sim's firelight keeps its
 /// warmth to an eye adapted to the night (light.wgsl `shown`).
@@ -1590,7 +1594,7 @@ impl Renderer {
             // half, anything roofed over none.
             let sky_open = if roofs.is_empty() { 0.0 } else { sky_open(view, &roofs, [x, y, z], open) };
             let sprite = Sprite {
-                cell: [x as i32 + at[0], y as i32 + at[1], z as i32 + at[2], flags | pattern << 8 | fires.as_ref().map_or(0, |f| (f.weight(y * nx + x) * 15.0).round() as i32) << FIRE_NEAR_SHIFT],
+                cell: [x as i32 + at[0], y as i32 + at[1], z as i32 + at[2], flags | pattern << 8 | fires.as_ref().map_or(0, |f| (f.weight(y * nx + x) * 15.0).round() as i32) << FIRE_NEAR_SHIFT | if plant.is_none() && matches!(c.substance, fv_core::substance::KINDLING | fv_core::substance::WOOD) { GROWN_THIN } else { 0 }],
                 albedo: [albedo[0], albedo[1], albedo[2], shown_left(c, plant.is_some())],
                 // (w: 1 where open water mirrors the sky, not a bank.)
                 light: [light[0].max(fill[0] * sky_open), light[1].max(fill[1] * sky_open), light[2].max(fill[2] * sky_open), open_sky],

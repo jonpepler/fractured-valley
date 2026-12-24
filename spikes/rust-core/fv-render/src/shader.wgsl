@@ -73,6 +73,7 @@ const WATER: i32 = 67108864;      // 1 << 26: a cell of standing water (see `wat
 const SHRINK: i32 = 1073741824;   // 1 << 30: partly gone, drawn smaller (see `SHRUNK`)
 const SOFT_X: i32 = 134217728;    // 1 << 27: the +x face is a gentle step's riser (not on water)
 const SOFT_Y: i32 = 268435456;    // 1 << 28: … the +y face
+const GROWN_THIN: i32 = 536870912; // 1 << 29: thin as it grows (twigs), not going (see lib.rs)
 const FIRE_NEAR_SHIFT: u32 = 12u; // bits 12–15: how far within a fire's reach, 0 … 15 (its light keeps its warmth by night)
 
 // Which face each pixel of the 4×4 sprite belongs to: -1 none, 0 top, 1 left, 2 right.
@@ -773,7 +774,10 @@ fn tuft_colour(v: VOut) -> vec4<f32> {
         keep = turf[p.y + 1] * min(1.0, v.albedo.w * 2.0);
         // (Thinned as the rest is: turf almost gone is a few blades, not
         // a carpet of its corners.)
-        if p.y == 0 && (p.x == 0 || p.x == 3) { keep = 0.62 * min(1.0, v.albedo.w * 2.0); }
+        // (Twigs, thin as they grow, keep them: they are most of what
+        // shows of a bare crown.)
+        let grown = (v.cell.w & GROWN_THIN) != 0;
+        if p.y == 0 && (p.x == 0 || p.x == 3) { keep = 0.62 * select(min(1.0, v.albedo.w * 2.0), 1.0, grown); }
         gap = value_noise(qs / 2.0, 103) * 0.6 + r * 0.4;
     }
     // On a gentle step's top (lib.rs `SOFT_X`/`SOFT_Y`): the ground drops a
