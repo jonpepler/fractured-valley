@@ -137,9 +137,9 @@ fn through_crust(h: &Hide, c: &Cell, t: Temperature, subs: &[Substance], dt: i64
     let mc = (t.0 - 273_150).clamp(0, 39_999);
     let (i, f) = ((mc / 10_000) as usize, mc % 10_000);
     let warm = (THROUGH_T[i] + (THROUGH_T[i + 1] - THROUGH_T[i]) * f / 10_000) as i128;
-    // Water held over a cell's depth (0.1 m) and a crust of `um` µm:
-    // share a face = D·dt / (0.1 m × crust) = D[10⁻¹⁵]·dt[ms]·10⁻¹¹ / µm.
-    (c.water.0 as i128 * h.through_20 as i128 * warm * dt as i128 / (100_000_000 * h.crust_um as i128) * h.fresh as i128 / crust << 16) / 1_000_000
+    // Water held over a cell's depth and a crust of `um` µm: share a face =
+    // D·dt / (depth × crust) = D[10⁻¹⁵]·dt[ms]·10⁻⁹ / (mm·µm).
+    (c.water.0 as i128 * h.through_20 as i128 * warm * dt as i128 / (1_000_000 * CELL_MM as i128 * h.crust_um as i128) * h.fresh as i128 / crust << 16) / 1_000_000
 }
 
 /// The cell's faces open to the air, each with the vapour its air holds,
@@ -393,6 +393,25 @@ pub fn keep_surface(before: &Cell, c: &mut Cell, subs: &[Substance]) {
 
 #[cfg(test)]
 mod tests {
+    /// What comes through a dried crust follows Fick's law whatever the size
+    /// of a cell (10 cm, or 5 with `cell-5cm`): D × water a volume ÷ crust,
+    /// over the face.
+    #[test]
+    fn a_crust_lets_through_the_same_a_face_area_at_any_cell_size() {
+        use crate::{cell::Cell, substance::*, units::*};
+        let mut subs = table().to_vec();
+        let hide = Hide { whole_skin: 300, through_20: 14_400, crust_um: 1_000, fresh: 2_300, wettable: 1_000, char_part: 60 };
+        subs[SOIL as usize].hide = hide;
+        let mut c = Cell::solid_of(SOIL, 1000, 0, celsius(20), &subs);
+        c.water = Mass(c.solid_mass().0 / 2); // 500 ‰: 1 800 of 2 300 dried
+        let hour = 3_600_000i64;
+        let got = super::through_crust(&hide, &c, celsius(20), &subs, hour) as f64 / 65_536.0;
+        let edge = CELL_MM as f64 / 1e3; // m
+        let crust = 1e-3 * 1_800.0 / 2_300.0; // m
+        let fick = 14_400.0 * 1e-15 * (c.water.0 as f64 / edge.powi(3)) / crust * edge.powi(2) * 3_600.0;
+        assert!((got / fick - 1.0).abs() < 1e-3, "{got} µg, not {fick}");
+    }
+
     /// Hides are dried on a tick after the structure check, for which a GPU's
     /// cells were read back anyway: never a readback of their own.
     #[test]
