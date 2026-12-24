@@ -417,9 +417,7 @@ impl Sandbox {
         let mut l = self.living_now();
         #[cfg(feature = "bodies")]
         if let Some(b) = self.bodies.as_ref() {
-            let (w, tick) = (&self.sim.world, self.sim.world.tick);
-            l.figures = std::mem::take(&mut l.figures).into_iter().zip(&b.list).map(|(f, b)| self.smoother.apply(b, Some(w), tick, 0.0, f)).collect();
-            self.smoother.retain(&b.list.iter().map(|b| b.id).collect::<Vec<_>>());
+            l.figures = self.smoother.smooth(std::mem::take(&mut l.figures), &b.list, Some(&self.sim.world), self.sim.world.tick, 0.0);
         }
         l
     }

@@ -1307,8 +1307,7 @@ fn main() {
         if a.stills { if let Some(k) = due.iter().position(|d| d.0 == tick) { still = Some(due.remove(k).1) } }
         for s in 0..a.sub {
             let frac = s as f32 / a.sub as f32;
-            let figs: Vec<Figure> = pose::figures(&bodies.list, Some(&sim.world), sim.world.tick, frac)
-                .into_iter().zip(&bodies.list).map(|(f, b)| smoother.apply(b, Some(&sim.world), sim.world.tick, frac, f)).collect();
+            let figs: Vec<Figure> = smoother.figures(&bodies.list, Some(&sim.world), sim.world.tick, frac);
             let extra = if a.overlay { held(&bodies, &figs) } else { Vec::new() };
             let modes: Vec<String> = bodies.list.iter().map(|b| format!("{}:{}", b.id, mode_name(&b.mode))).collect();
             let line2 = format!("t {:.2} s  {}", (tick as f32 + frac) * 0.05, modes.join(" "));

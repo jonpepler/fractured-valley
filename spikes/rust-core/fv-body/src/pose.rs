@@ -115,6 +115,7 @@ fn sub(a: V, b: V) -> V { [a[0] - b[0], a[1] - b[1], a[2] - b[2]] }
 fn mul(a: V, s: f32) -> V { [a[0] * s, a[1] * s, a[2] * s] }
 fn dot(a: V, b: V) -> f32 { a[0] * b[0] + a[1] * b[1] + a[2] * b[2] }
 fn len(a: V) -> f32 { dot(a, a).sqrt() }
+fn cross(a: V, b: V) -> V { [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]] }
 fn norm(a: V) -> V { let l = len(a); if l < 1e-6 { [0.0, 0.0, 1.0] } else { mul(a, 1.0 / l) } }
 fn lerp(a: V, b: V, t: f32) -> V { add(a, mul(sub(b, a), t)) }
 /// A sum of scaled vectors.
@@ -265,23 +266,28 @@ impl Pose {
         self.0[h] = e;
     }
 
-    /// [`Pose::arm`], the elbow turned about the line from shoulder to hand as
-    /// little as keeps both bones out of what is solid in `w` (or as `pole`
-    /// has it, if nothing does).
+    /// [`Pose::arm`], the elbow turned about the line from shoulder to hand to
+    /// where both bones are out of what is solid in `w` (or as `pole` has it,
+    /// if nowhere is): a slack elbow drops, so where it is lowest, unless that
+    /// is a long way round.
     fn arm_clear(&mut self, r: &Rig, k: usize, hand: V, pole: V, w: Option<&World>) {
         self.arm(r, k, hand, pole);
         let Some(w) = w else { return };
+        let mut best: Option<(f32, V)> = None;
         let (sh, el, h) = if k == 0 { (L_SHOULDER, L_ELBOW, L_HAND) } else { (R_SHOULDER, R_ELBOW, R_HAND) };
         let axis = norm(sub(hand, self.0[sh]));
         for turn in [0.0f32, 0.5, -0.5, 1.0, -1.0, 1.5, -1.5, 2.0, -2.0, 2.5, -2.5, 3.1] {
             // (Rodrigues.)
             let (si, co) = turn.sin_cos();
-            let cross = [axis[1] * pole[2] - axis[2] * pole[1], axis[2] * pole[0] - axis[0] * pole[2], axis[0] * pole[1] - axis[1] * pole[0]];
             let along = axis[0] * pole[0] + axis[1] * pole[1] + axis[2] * pole[2];
-            self.arm(r, k, hand, comb(&[(pole, co), (cross, si), (axis, along * (1.0 - co))]));
-            if !buried(w, self.0[sh], self.0[el], self.0[h]) { return }
+            self.arm(r, k, hand, comb(&[(pole, co), (cross(axis, pole), si), (axis, along * (1.0 - co))]));
+            if buried(w, self.0[sh], self.0[el], self.0[h]) { continue }
+            if turn == 0.0 { return }
+            let score = self.0[el][2] + 0.3 * turn.abs();
+            if best.is_none_or(|b| score < b.0) { best = Some((score, self.0[el])) }
         }
         self.arm(r, k, hand, pole);
+        if let Some((_, e)) = best { self.0[el] = e }
     }
 
     fn shoulder(&self, k: usize) -> V { self.0[if k == 0 { L_SHOULDER } else { R_SHOULDER }] }
@@ -678,7 +684,12 @@ fn collapse(b: &Body, w: Option<&World>, r: &Rig, fr: Frame, frac: f32, c: &crat
         // ground to hang to, and what is left of them lies on it, close by
         // the body: the left bent up beside the head, the right back along
         // the side.
-        let sh = pose.shoulder(k);
+        // (A shoulder that would be in the corner of a block it lies over comes
+        // out of it first, as [`out_of_solids`] would have it after: over it
+        // or beside it, whichever is nearer.)
+        let mut sh = pose.shoulder(k);
+        if let Some(w) = w { sh = out_by_the_nearest(w, sh) }
+        pose.0[if k == 0 { L_SHOULDER } else { R_SHOULDER }] = sh;
         let reach = r.arm_reach() * 0.97;
         let (most, ahead, aside) = if k == 0 { (0.93, 0.96, 0.27) } else { (0.98, -0.99, 0.1) };
         let dir = norm(comb(&[(fr.f, ahead), (fr.l, s * aside)]));
@@ -691,9 +702,13 @@ fn collapse(b: &Body, w: Option<&World>, r: &Rig, fr: Frame, frac: f32, c: &crat
 
 /// Whether an arm from `sh` by `el` to `hand` passes through anything solid,
 /// or lies within half a centimetre of it from above (a hand is thicker).
-fn buried(w: &World, sh: V, el: V, hand: V) -> bool {
+fn buried(w: &World, sh: V, el: V, hand: V) -> bool { depth(w, sh, el, hand) > 0 }
+
+/// How much of an arm is: its elbow and hand count for more than all the
+/// points along its bones.
+fn depth(w: &World, sh: V, el: V, hand: V) -> usize {
     let solid = |p: V| crate::ground::solid(w, cell_at(p)) || crate::ground::solid(w, cell_at([p[0], p[1], p[2] - 0.05]));
-    [el, hand].into_iter().chain((0..8).flat_map(|i| { let t = i as f32 / 8.0; [lerp(sh, el, t), lerp(el, hand, t)] })).any(solid)
+    100 * [el, hand].into_iter().filter(|&p| solid(p)).count() + (0..8).flat_map(|i| { let t = i as f32 / 8.0; [lerp(sh, el, t), lerp(el, hand, t)] }).filter(|&p| solid(p)).count()
 }
 
 /// Where the hand of a slack arm comes to rest: as far out along `dir`
@@ -1148,6 +1163,23 @@ fn joint_radii(size: f32) -> [f32; COUNT] {
         r[b] = r[b].max(rb * size);
     }
     r
+}
+
+/// `p`, or the nearest place out of what is solid there: beside it, or on top
+/// of it with 6 cm over it, up to 4 units off.
+fn out_by_the_nearest(w: &World, p: V) -> V {
+    let c = cell_at(p);
+    if !crate::ground::solid(w, c) { return p }
+    let mut best: Option<(f32, V)> = None;
+    for (ax, dir) in [(2, 1i64), (0, -1), (0, 1), (1, -1), (1, 1)] {
+        let Some(k) = (1..=span(4)).find(|&k| { let mut n = c; n[ax] += dir * k; crate::ground::open(w, n) }) else { continue };
+        let face = (c[ax] + if dir > 0 { k } else { 1 - k }) as f32 / K;
+        let mut q = p;
+        q[ax] = face + dir as f32 * if ax == 2 { 0.6 } else { 0.02 };
+        let far = (q[ax] - p[ax]).abs();
+        if best.is_none_or(|b| far < b.0) { best = Some((far, q)) }
+    }
+    best.map_or(p, |b| b.1)
 }
 
 /// Keeps a lying body's joints out of the cells (render side): each joint
@@ -2168,10 +2200,17 @@ fn blend_ticks(from: u8, to: u8) -> f32 {
     }
 }
 
+/// The most a slack arm's elbow or hand moves in a tick beside its shoulder,
+/// units: 25 cm (5 m/s, a loose arm swinging down) [U].
+const ARM_MOST: f32 = 2.5;
+
 /// A slack arm follows where it would lie or hang ([`collapse`]) as fast as a
 /// loose weight would, not at once: about a third of the way a tick [U]. From
 /// how it was last drawn, `dt` ticks ago; its bones keep their lengths. It
-/// doesn't go into anything solid (of `w`) on the way.
+/// doesn't go into anything solid (of `w`) on the way, and neither elbow nor
+/// hand moves more than [`ARM_MOST`] a tick beside its shoulder: where the way
+/// is shut (a hand on a block whose shoulder drops past the edge) it slides
+/// round to where it's going, by the nearest clear way.
 fn trail(j: &mut [V], last: &[V], dt: f32, w: Option<&World>) {
     // (A finished figure is in cells.)
     let units_of = |p: V| mul(p, 1.0 / K);
@@ -2187,11 +2226,44 @@ fn trail(j: &mut [V], last: &[V], dt: f32, w: Option<&World>) {
             let e1 = add(j[sh], e);
             (e1, add(e1, mul(dir(sub(h, e), was[1]), fore)))
         };
-        // As far as is clear about there; else it hangs on what it touches;
-        // else (the body has moved it into that) all the way to where it is laid.
-        let tries = [1.0f32, 1.3, 1.6, 0.75, 0.5, 0.25, 0.0].map(|k| (ease * k).min(1.0));
-        let to = tries.into_iter().chain([0.7, 0.85, 1.0]).map(at).find(|&(e, h)| w.is_none_or(|w| !buried(w, units_of(j[sh]), units_of(e), units_of(h))));
-        if let Some((e, h)) = to { (j[el], j[hand]) = (e, h) }
+        // As far as is clear about there; else round about.
+        let (e0, h0) = (sub(last[el], last[sh]), sub(last[hand], last[sh]));
+        let most = ARM_MOST * K * dt.max(0.0);
+        // (Or in the room: one lying still while its shoulder drops isn't quick.)
+        let step = |p: V, k: usize| len(sub(sub(p, j[sh]), sub(last[k], last[sh]))).min(len(sub(p, last[k])));
+        let near = |(e, h): (V, V)| step(e, el).max(step(h, hand)) <= most;
+        let inside = |(e, h): (V, V)| w.map_or(0, |w| depth(w, units_of(j[sh]), units_of(e), units_of(h)));
+        let tries = [1.0f32, 1.3, 1.6, 0.75, 0.5].map(|k| (ease * k).min(1.0));
+        let to = tries.into_iter().map(at).find(|&p| near(p) && inside(p) == 0).unwrap_or_else(|| {
+            // Round where each bone pointed, and round where it points if its
+            // far end stays where it was in the room.
+            let ways = |v: V, l: f32| {
+                let p = norm(cross(v, if v[2].abs() < 0.9 { UP } else { [1.0, 0.0, 0.0] }));
+                let q = cross(v, p);
+                let mut out = vec![v];
+                for turn in [0.25, 0.5, 0.75, 1.0].map(|k| k * most / l) { for i in 0..8 {
+                    let (s, c) = (i as f32 * TAU / 8.0).sin_cos();
+                    out.push(comb(&[(v, turn.cos()), (p, turn.sin() * c), (q, turn.sin() * s)]));
+                } }
+                out
+            };
+            let (ge, gh) = (sub(j[el], j[sh]), sub(j[hand], j[sh]));
+            let here = dir(sub(last[el], j[sh]), was[0]);
+            let uppers = [ways(dir(e0, was[0]), upper), ways(here, upper)].concat();
+            let fores = [ways(dir(sub(h0, e0), was[1]), fore), ways(dir(sub(last[hand], add(j[sh], mul(here, upper))), was[1]), fore)].concat();
+            let mut best: Option<((usize, f32), (V, V))> = None;
+            for u in uppers { for f in &fores {
+                let (e, h) = (mul(u, upper), add(mul(u, upper), mul(*f, fore)));
+                let p = (add(j[sh], e), add(j[sh], h));
+                if !near(p) { continue }
+                let off = len(sub(h, gh)) + 0.5 * len(sub(e, ge));
+                if best.as_ref().is_some_and(|b| b.0.0 == 0 && off >= b.0.1) { continue }
+                let score = (inside(p), off);
+                if best.as_ref().is_none_or(|b| score < b.0) { best = Some((score, p)) }
+            } }
+            best.map_or_else(|| at(0.0), |b| b.1)
+        });
+        (j[el], j[hand]) = to;
     }
 }
 
@@ -2231,6 +2303,20 @@ impl Smoother {
             }
         }
         fig
+    }
+
+    /// Every body as the screen shows it, `frac` of the way to the next tick:
+    /// [`figures`], each blended from how it was last drawn. What draws bodies
+    /// in motion calls this, once a drawn frame, in time order.
+    pub fn figures(&mut self, list: &[Body], w: Option<&World>, tick: u64, frac: f32) -> Vec<Figure> {
+        self.smooth(figures(list, w, tick, frac), list, w, tick, frac)
+    }
+
+    /// The same for the poses of `list` already worked out ([`figures`]).
+    pub fn smooth(&mut self, figs: Vec<Figure>, list: &[Body], w: Option<&World>, tick: u64, frac: f32) -> Vec<Figure> {
+        let out = figs.into_iter().zip(list).map(|(f, b)| self.apply(b, w, tick, frac, f)).collect();
+        self.retain(&list.iter().map(|b| b.id).collect::<Vec<_>>());
+        out
     }
 
     /// Forget bodies that are gone.

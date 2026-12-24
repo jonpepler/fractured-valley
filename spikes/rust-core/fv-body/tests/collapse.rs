@@ -304,10 +304,9 @@ fn the_arms_lie_slack() {
             assert!(rh[0] < sh[0] - 40.0 && rh[1] < 40.0 && re[1] < 42.0, "the right arm is along the side");
         }
         for p in [le, lh, re, rh] { assert!(p[2] < 15.0, "on the ground") }
-        // (Over the edge, a hand still on the block is dragged off it as its
-        // shoulder drops past, and swings to its other side: at most
-        // twice an arm's length, seen once in a fall.)
-        assert!(most < if what == "in the open" { 20.0 } else { 130.0 }, "{most} cm in a tick");
+        // Over the edge too, where a hand still on the block is dragged off
+        // it as its shoulder drops past.
+        assert!(most < if what == "in the open" { 20.0 } else { 30.0 }, "{most} cm in a tick");
     } }
 }
 
@@ -332,6 +331,7 @@ fn no_hand_is_drawn_in_a_wall() {
         bodies.step(&mut sim);
         assert!(bodies.collapse(1, &sim));
         let mut smooth = fv_body::pose::Smoother::default();
+        let mut last: Option<fv_draw::Figure> = None;
         for t in 0..LONGEST {
             sim.step();
             let out = bodies.step(&mut sim);
@@ -343,7 +343,20 @@ fn no_hand_is_drawn_in_a_wall() {
                     let c = f.joints[k].map(|v| v.floor() as i64);
                     assert!(!ground::solid(&sim.world, c), "{what}, facing {facing:?}, tick {t} + {frac}, {how}: the {n} is in {c:?}");
                 } }
+                // Nor does either flick across: at most 30 cm a tick beside
+                // its shoulder.
+                if let Some(l) = &last {
+                    let d = |k: usize| (0..3).map(|i| (eased.joints[k][i] - l.joints[k][i]).powi(2)).sum::<f32>().sqrt() * CELL as f32 / 10_000.0;
+                    for (sh, k) in [(J::L_SHOULDER, J::L_HAND), (J::R_SHOULDER, J::R_HAND), (J::L_SHOULDER, J::L_ELBOW), (J::R_SHOULDER, J::R_ELBOW)] {
+                        let by = (d(k) - d(sh)) * 2.0;
+                        assert!(by < 30.0, "{what}, facing {facing:?}, tick {t} + {frac}: joint {k} moves {by} cm a tick beside its shoulder");
+                    }
+                }
+                last = Some(eased.clone());
                 if out.contains(&(1, Outcome::Collapsed)) {
+                    for (sh, el) in [(J::L_SHOULDER, J::L_ELBOW), (J::R_SHOULDER, J::R_ELBOW)] {
+                        assert!((eased.joints[el][2] - eased.joints[sh][2]) * (CELL as f32) < 1.5 * DM as f32, "{what}, facing {facing:?}: an elbow stands up in the air");
+                    }
                     for k in [J::L_HAND, J::R_HAND] {
                         let p = eased.joints[k];
                         let under = (0..=cells(2)).any(|d| ground::solid(&sim.world, [p[0].floor() as i64, p[1].floor() as i64, p[2].floor() as i64 - d as i64]));

@@ -223,8 +223,7 @@ pub fn run(w: &World, s: Spec) {
         t_sim += t.elapsed().as_secs_f64();
         let t = Instant::now();
         // Each blended from how it was last drawn, so none jumps from act to act.
-        let mut figs: Vec<_> = bodies.figures(Some(&sim.world), sim.world.tick, 0.0).into_iter().zip(&bodies.list)
-            .map(|(fig, b)| smoother.apply(b, Some(&sim.world), sim.world.tick, 0.0, fig)).collect();
+        let mut figs = smoother.figures(&bodies.list, Some(&sim.world), sim.world.tick, 0.0);
         for (fig, (_, a)) in figs.iter_mut().zip(&ids) {
             fig.id = a.key;
             if let Some(c) = a.colours { fig.colours = c }
