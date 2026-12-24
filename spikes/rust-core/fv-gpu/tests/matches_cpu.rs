@@ -581,3 +581,30 @@ fn hot_wet_wood_and_stone_boil_the_same_on_the_gpu() {
         }, 30, false);
     }
 }
+
+/// Flesh, whose water the reaction leaves to its hide (`fv_core::hide`): cool it
+/// loses a little once a second, at 120 °C it boils, the same on the GPU.
+#[test]
+fn flesh_keeps_its_water_until_it_boils_the_same_on_the_gpu() {
+    use fv_core::cell::Cell;
+    use fv_core::substance::*;
+    use fv_core::world::World;
+    let scene = || {
+        let t = celsius(15);
+        let mut w = World::new(8, 8, 8, 1, t);
+        let (flesh, _) = fv_rot::subs::add_local(&mut w.subs);
+        let subs = w.subs.clone();
+        for y in 0..8 { for x in 0..8 { for z in 0..4 { w.set(x, y, z, Cell::solid_of(SOIL, 1000, 150, t, &subs)) } } }
+        // Whole and thin (air passes a cell under a twentieth full), cool and hot.
+        for (x, full, c) in [(1, 1000, 30), (3, 18, 30), (5, 1000, 120), (6, 18, 97)] { w.set(x, 3, 4, Cell::solid_of(flesh, full, 2_300, celsius(c), &subs)) }
+        Sim::new(w, Sky::afternoon())
+    };
+    let mut sim = scene();
+    let water = |s: &Sim, x: usize| s.world.get(x, 3, 4).water.0;
+    let before = [1, 3, 5].map(|x| water(&sim, x));
+    for _ in 0..30 { sim.step() }
+    let after = [1, 3, 5].map(|x| water(&sim, x));
+    assert!((0..2).all(|k| after[k] < before[k] && (before[k] - after[k]) * 1_000 < before[k]), "cool flesh dries slowly");
+    assert!((before[2] - after[2]) > 20 * (before[0] - after[0]), "hot flesh boils");
+    compare_three_on(scene, 30, false);
+}

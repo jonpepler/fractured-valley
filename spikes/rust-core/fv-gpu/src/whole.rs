@@ -253,6 +253,9 @@ impl GpuTick {
         }
     }
 
+    /// How many bricks the CPU's copy of is out of date.
+    pub fn stale_bricks(&self) -> usize { if self.on_gpu.is_none() { 0 } else { self.fresh.iter().filter(|f| !**f).count() } }
+
     /// Brings the CPU's copy up to date (`Sim::cells_hook`).
     pub fn sync(&mut self, w: &mut World, light: &mut Light, need: Need) {
         if !self.resident { return }

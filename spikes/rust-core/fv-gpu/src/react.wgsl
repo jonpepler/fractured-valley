@@ -52,7 +52,7 @@ const ONE_F: I = I(0u, 1u); // Fraction::ONE
 
 // A cell, as react_cell sees it.
 struct C {
-    substance: u32, bonds: u32, front: u32, lit: bool, living: bool,
+    substance: u32, bonds: u32, front: u32, lit: bool, living: bool, hide_marks: u32,
     solid: array<I, 3>, water: I, gas: array<I, 7>,
     energy: I, solid_energy: I, skin: I, nuclear: I, flame: I,
 }
@@ -60,13 +60,13 @@ struct C {
 // stomata: a living leaf's stomatal conductance at the world's daylight now,
 // µm/s (chem::stomatal_um_s, worked out by the host); tissue: the water its
 // stomata hold back, ‰ of dry mass (typical_moisture; zero: no stomata).
-struct S { full_mass: I, porosity: I, permeable: bool, sigma: I, comp_vol: I, sh: I, conductivity: I, volatile_chemical: I, burn_o2: i32, burn_co2: i32, stomata: I, tissue: I }
+struct S { full_mass: I, porosity: I, permeable: bool, sigma: I, comp_vol: I, sh: I, conductivity: I, volatile_chemical: I, burn_o2: i32, burn_co2: i32, stomata: I, tissue: I, hide: bool }
 
 fn tw(o: u32) -> I { return I(table[o], table[o + 1u]); }
 fn subst(id: u32) -> S {
     let o = P.outside + 20u + SS + id * SUB_WORDS;
     var s: S;
-    s.full_mass = tw(o); s.porosity = tw(o + 2u); s.permeable = table[o + 4u] != 0u; s.sigma = tw(o + 5u);
+    s.full_mass = tw(o); s.porosity = tw(o + 2u); s.permeable = (table[o + 4u] & 1u) != 0u; s.hide = (table[o + 4u] & 2u) != 0u; s.sigma = tw(o + 5u);
     s.comp_vol = tw(o + 7u); s.sh = tw(o + 9u); s.conductivity = tw(o + 11u); s.volatile_chemical = tw(o + 13u); s.burn_o2 = i32(table[o + 15u] & 0xffffu); s.burn_co2 = i32(table[o + 15u] >> 16u);
     s.stomata = I(table[o + 16u], 0u); s.tissue = I(table[o + 17u], 0u);
     return s;
@@ -82,9 +82,9 @@ fn load(c: u32) -> C {
     var x: C;
     let mbits = state[sg(c, 0u)];
     x.substance = mbits & 0xffu; x.bonds = (mbits >> 8u) & 0xffu; x.front = mbits >> 16u;
-    // The marks byte (cell.rs LIT_BIT, LIVING_BIT).
+    // The marks byte (cell.rs LIT_BIT, LIVING_BIT, then SLIPPED_BIT and STEAMED_BIT together).
     let marks = state[sg(c, 1u)];
-    x.lit = (marks & 1u) != 0u; x.living = (marks & 2u) != 0u;
+    x.lit = (marks & 1u) != 0u; x.living = (marks & 2u) != 0u; x.hide_marks = marks & 12u;
     for (var j = 0u; j < 3u; j++) { x.solid[j] = I(state[sg(c, 2u + 2u * j)], state[sg(c, 3u + 2u * j)]); }
     x.water = I(state[sg(c, 8u)], state[sg(c, 9u)]);
     x.nuclear = I(state[sg(c, 10u)], state[sg(c, 11u)]);
@@ -95,7 +95,7 @@ fn load(c: u32) -> C {
 }
 fn store(c: u32, x: C) {
     state[sg(c, 0u)] = x.substance | (x.bonds << 8u) | (x.front << 16u);
-    state[sg(c, 1u)] = select(0u, 1u, x.lit) | select(0u, 2u, x.living);
+    state[sg(c, 1u)] = select(0u, 1u, x.lit) | select(0u, 2u, x.living) | x.hide_marks;
     for (var j = 0u; j < 3u; j++) { state[sg(c, 2u + 2u * j)] = x.solid[j].x; state[sg(c, 3u + 2u * j)] = x.solid[j].y; }
     state[sg(c, 8u)] = x.water.x; state[sg(c, 9u)] = x.water.y;
     state[sg(c, 10u)] = x.nuclear.x; state[sg(c, 11u)] = x.nuclear.y;
@@ -483,7 +483,7 @@ fn react_inner(x: ptr<function, C>, s: S, ambient: I, reach: u32, wind: I) {
             ts = surface_temperature(*x, s);
             t = ts;
             sat = divi(sat_mul(saturated_at(ts), ml), 1000);
-        if (gt0((*x).water) && lt(ts, i_(C_BOIL)) && lt((*x).gas[VAP], sat)) {
+        if (gt0((*x).water) && lt(ts, i_(C_BOIL)) && lt((*x).gas[VAP], sat) && !(s.hide && !open_water(*x))) {
             let room = sub(sat, (*x).gas[VAP]);
             let speed = mx(mn(s.sigma, i_(C_FINE_SIGMA)), i_(1));
             let skin_cap = skin_capacity(*x, s);
@@ -520,6 +520,7 @@ fn react_inner(x: ptr<function, C>, s: S, ambient: I, reach: u32, wind: I) {
         // Never past equilibrium (chem.rs, WO31 bugs 14 and the flash).
         if (gt0(want)) {
             let m = water_at_rest(*x, s, ml, want, t, mode);
+            if (s.hide && step < 2u && gt0(m)) { (*x).hide_marks |= 8u; }
             if (mode == 0u) { evaporate(x, s, m, t); } else if (mode == 1u) { condense(x, s, m); } else { boil_from_core(x, s, m, t); }
         }
     }
@@ -968,7 +969,7 @@ fn brick_hash_main(@builtin(global_invocation_id) id: vec3<u32>) {
     var h = mix64(I(b, 0u));
     for (var l = 0u; l < 512u; l++) {
         let x = load(slot * 512u + l);
-        h = hstep(h, I(x.substance | (x.bonds << 8u) | ((select(0u, 1u, x.lit) | select(0u, 2u, x.living)) << 16u) | (x.front << 24u), x.front >> 8u));
+        h = hstep(h, I(x.substance | (x.bonds << 8u) | ((select(0u, 1u, x.lit) | select(0u, 2u, x.living) | x.hide_marks) << 16u) | (x.front << 24u), x.front >> 8u));
         for (var j = 0u; j < 3u; j++) { h = hstep(h, x.solid[j]); }
         h = hstep(h, x.water);
         for (var k = 0u; k < 7u; k++) { h = hstep(h, x.gas[k]); }

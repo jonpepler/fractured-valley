@@ -26,6 +26,7 @@ use fv_core::ledger::Totals;
 use fv_core::ledger::Books;
 use fv_core::weather::WET_MIN;
 use fv_core::world::World;
+pub use fv_core::hide::{dry_into, keep_surface, shift_solid_heat};
 use fv_core::substance::*;
 use fv_core::units::*;
 
@@ -194,23 +195,8 @@ pub fn sensible(c: &Cell, subs: &[Substance], dm: i64, sh: i64) -> i64 {
     (e as i128 * part.min(cap as i128) / cap as i128).min(e as i128) as i64
 }
 
-/// Adds `e` µJ (negative: takes) to a cell's solid, shared between its
-/// surface layer and its core in proportion to the heat each holds, so their
-/// temperatures stay together (both into the core if the solid is cold to
-/// absolute zero, which can't happen in a live world).
-fn shift_solid_heat(c: &mut Cell, e: i128) {
-    let (skin, core) = (c.skin.0, c.solid_energy.0);
-    let total = skin + core;
-    // The surface's share in Q20, 64-bit (close is enough: e is split
-    // exactly between the two whatever the share).
-    let share = if total <= 0 { 0 } else if total < (1 << 43) { (skin << 20) / total } else { skin / (total >> 20).max(1) };
-    let to_skin = (e * share.clamp(0, 1 << 20) as i128) >> 20;
-    c.skin.0 += to_skin as i64;
-    c.solid_energy.0 += (e - to_skin) as i64;
-}
-
 /// The air at large warming a carcass cell back over `dt` ms on the slow
-/// clock, through its `faces` open to the air, after [`dry_off`] took
+/// clock, through its faces open to the air (`skin` thousandths of a face), after [`dry_off`] took
 /// `latent` µJ of evaporative cooling from it this step (`t0`: its solid's
 /// temperature before). Cooling and warming are solved together, exactly:
 /// the cell relaxes toward the temperature where the air's warming
@@ -218,14 +204,14 @@ fn shift_solid_heat(c: &mut Cell, e: i128) {
 /// coefficient of 5 W m⁻² K⁻¹ (still air near the ground), so a wet
 /// carcass runs a degree or two cooler than the air whatever the step
 /// length. Booked to the climate.
-pub fn rewarm(w: &mut World, books: &mut Books, at: [usize; 3], faces: i64, dt: i64, t0: Temperature, latent: i128) {
+pub fn rewarm(w: &mut World, books: &mut Books, at: [usize; 3], skin: i64, dt: i64, t0: Temperature, latent: i128) {
     if !writable(w, at) { return }
     let subs = &w.subs;
     let before = *w.get(at[0], at[1], at[2]);
     let cap = before.solid_capacity(subs).0 as i128; // nJ/K
-    if cap <= 0 || faces <= 0 || dt <= 0 { return }
+    if cap <= 0 || skin <= 0 || dt <= 0 { return }
     // h·A = 5 W/K/m² × FACE_MM2 mm² per face = 5·FACE_MM2 nJ/(ms·K).
-    let ha = 5 * FACE_MM2 as i128 * faces as i128;
+    let ha = 5 * FACE_MM2 as i128 * skin as i128 / 1_000;
     // T_eq (mK) = T_air − (latent/dt) / hA: latent µJ = 1e3 nJ.
     let mut t_eq = w.ambient.0 as i128 - latent * 1_000 * 1_000 / (dt as i128 * ha);
     // No ice yet: what holds water stops just above freezing.
@@ -299,40 +285,10 @@ pub fn rain_on(w: &mut World, books: &mut Books, top: [usize; 3], dm: i64) -> (i
     (took, dm - left - took)
 }
 
-/// Water (`dm` µg) drying off a cell to the air at large on the slow clock,
-/// with its share of the solid's heat (by heat capacity) and the latent
-/// heat of evaporation, taken from the cell, booked to the climate. Returns whether it was
-/// booked (nothing changes if not).
+/// [`dry_into`] the air at large, where rot may write.
 pub fn dry_off(w: &mut World, books: &mut Books, at: [usize; 3], dm: i64) -> Option<i128> {
     if !writable(w, at) { return None }
-    let subs = &w.subs;
-    let before = *w.get(at[0], at[1], at[2]);
-    if dm <= 0 || dm > before.water.0 { return None }
-    let mut c = before;
-    let cap0 = c.solid_capacity(subs).0 as i128;
-    let e = (c.skin.0 + c.solid_energy.0) as i128;
-    c.water.0 -= dm;
-    let cap1 = c.solid_capacity(subs).0 as i128;
-    let heat = if cap0 > 0 { (e * (cap0 - cap1) / cap0).min(e) } else { 0 };
-    shift_solid_heat(&mut c, -heat);
-    // Evaporative cooling: the cell gives up the latent heat, which the
-    // vapour carries to the air at large ([`rewarm`] then lets the air warm
-    // the cell back toward its temperature, so a wet carcass runs cooler
-    // than the air, as one does).
-    // L(T) = L₀ − (c_w − c_v)·T (substance.rs): with the water's own
-    // sensible heat already moved out above, the vapour's energy is L₀ +
-    // c_v·T, so the cell gives up L₀ − (c_w − c_v)·T on top.
-    let t = before.solid_temperature(subs).0 as i128; // mK
-    let dc = (Mass(dm) * SpecificHeat(WATER_SPECIFIC_HEAT.0 - GAS_SPECIFIC_HEAT[Gas::Vapour as usize].0)).0 as i128; // nJ/K
-    let latent = (Mass(dm) * LATENT_HEAT_VAPOUR).0 as i128 - dc * t / 1_000_000;
-    if (c.skin.0 + c.solid_energy.0) as i128 <= latent { return None }
-    shift_solid_heat(&mut c, -latent);
-    keep_surface(&before, &mut c, subs);
-    if fv_core::world::impossible(&c, subs) { return None }
-    books.climate_gas[Gas::Vapour as usize] += dm as i128;
-    books.climate_thermal += heat + latent;
-    w.set(at[0], at[1], at[2], c);
-    Some(latent)
+    dry_into(w, books, at, dm, None)
 }
 
 /// Ammonium (`dn` µg of N, part of the cell's `solid[MINERAL]`) escaping
@@ -368,25 +324,6 @@ pub fn volatilise(w: &mut World, books: &mut Books, at: [usize; 3], dn: i64, clo
     }
     w.set(at[0], at[1], at[2], c);
     true
-}
-
-/// A cell whose solid crosses the engine's 5 % line changes how its
-/// surface layer is sized (an opaque solid's outer tenth against a porous
-/// one's Rothermel share): left alone, the surface heat it held would sit in
-/// a layer a fraction of the size and read thousands of degrees (and
-/// ignite). When the sizing changes, the solid's heat is shared out again
-/// so surface and core are at one temperature.
-pub fn keep_surface(before: &Cell, c: &mut Cell, subs: &[Substance]) {
-    if c.substance == NONE { return }
-    let (cap, skin_cap) = (c.solid_capacity(subs).0 as i128, c.skin_capacity(subs).0 as i128);
-    // Also a cell whose solid is all gone but which still holds water: its
-    // surface layer has no capacity left, so heat there would be orphaned.
-    let orphaned = skin_cap == 0 && c.skin.0 != 0;
-    if !orphaned && before.opaque(subs) == c.opaque(subs) { return }
-    let total = c.skin.0 as i128 + c.solid_energy.0 as i128;
-    let skin = if cap > 0 { total * skin_cap.min(cap) / cap } else { 0 };
-    c.skin.0 = skin as i64;
-    c.solid_energy.0 = (total - skin) as i64;
 }
 
 /// Applies `ch` to the cell at `at` and books it (module docs).

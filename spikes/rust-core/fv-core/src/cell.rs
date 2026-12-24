@@ -69,6 +69,13 @@ pub struct Cell {
     /// nothing of life, so off unless told, and lost when the tissue falls.
     /// Kept in the same saved byte as `lit` ([`Cell::marks`]).
     pub living: bool,
+    /// The skin of the body here has slipped, so it no longer holds water in
+    /// (see [`crate::hide`]). Set by whoever rots it (fv-rot). Kept in the
+    /// marks byte too.
+    pub slipped: bool,
+    /// The reaction has boiled water from the hide here since hides were last
+    /// dried ([`crate::hide`]). Kept in the marks byte too.
+    pub steamed: bool,
     /// How far a flame front has worked into this cell's fine fuel, out of
     /// `FRONT_FULL` (zero: untouched; full: all of it reached). A 10 cm tuft doesn't
     /// catch at once: flame touching one side lights it a few cm at a time,
@@ -82,15 +89,17 @@ pub const FRONT_FULL: u16 = u16::MAX;
 /// The bits of a cell's saved marks byte ([`Cell::marks`]).
 pub const LIT_BIT: u8 = 1;
 pub const LIVING_BIT: u8 = 2;
+pub const SLIPPED_BIT: u8 = 4;
+pub const STEAMED_BIT: u8 = 8;
 
 impl Cell {
     /// Its yes-or-no marks as one byte, for saves, hashes and fv-gpu:
-    /// [`LIT_BIT`], [`LIVING_BIT`].
+    /// [`LIT_BIT`], [`LIVING_BIT`], [`SLIPPED_BIT`], [`STEAMED_BIT`].
     #[inline]
-    pub fn marks(&self) -> u8 { self.lit as u8 * LIT_BIT | self.living as u8 * LIVING_BIT }
+    pub fn marks(&self) -> u8 { self.lit as u8 * LIT_BIT | self.living as u8 * LIVING_BIT | self.slipped as u8 * SLIPPED_BIT | self.steamed as u8 * STEAMED_BIT }
     /// Sets them from such a byte.
     #[inline]
-    pub fn set_marks(&mut self, m: u8) { self.lit = m & LIT_BIT != 0; self.living = m & LIVING_BIT != 0 }
+    pub fn set_marks(&mut self, m: u8) { self.lit = m & LIT_BIT != 0; self.living = m & LIVING_BIT != 0; self.slipped = m & SLIPPED_BIT != 0; self.steamed = m & STEAMED_BIT != 0 }
     pub fn solid_mass(&self) -> Mass { self.solid[0] + self.solid[1] + self.solid[2] }
     pub fn gas_mass(&self) -> Mass { self.gas.iter().copied().sum() }
     pub fn has_solid(&self) -> bool { self.solid_mass().0 > 0 || self.water.0 > 0 }

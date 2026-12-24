@@ -11,6 +11,7 @@ pub mod ext_tags;
 pub mod field;
 pub mod flow;
 pub mod gen;
+pub mod hide;
 pub mod ledger;
 pub mod levels;
 pub mod rad;

@@ -71,34 +71,7 @@ pub const FOOD: Guild = Guild {
 
 pub fn guild(kind: Kind) -> Guild { if kind == Kind::Food { FOOD } else { FLESH } }
 
-/// Water activity from moisture (water per dry mass, per mille), a generic
-/// sorption isotherm for starchy and protein foods [approx: dry grain at
-/// 14 % ≈ 0.65, fresh bread at ~60 % of dry mass ≈ 0.96, flesh at ≥ 200 %
-/// ≈ 0.99].
-pub fn water_activity(mc_permille: i64) -> i64 {
-    let pts: [(i64, i64); 7] = [(0, 0), (100, 500), (140, 650), (200, 800), (300, 900), (600, 960), (2_000, 990)];
-    let m = mc_permille.max(0);
-    for k in 1..pts.len() {
-        let (x0, y0) = pts[k - 1];
-        let (x1, y1) = pts[k];
-        if m <= x1 { return y0 + (y1 - y0) * (m - x0) / (x1 - x0) }
-    }
-    990
-}
-
-/// The dry matter a cell's water is held by. Fat itself takes up none:
-/// adipose tissue's water is in its cells and fibres, ~1/20 of its dry
-/// mass, which are as wet as flesh.
-pub fn wettable(c: &Cell, subs: &[Substance]) -> i64 {
-    let dry = c.solid_mass().0;
-    if subs::is_fat(subs, c.substance) { dry / 20 } else { dry }
-}
-
-/// The water a cell's tissue holds, ‰ of the dry matter that takes it up
-/// ([`wettable`]).
-pub fn moisture(c: &Cell, subs: &[Substance]) -> i64 {
-    (c.water.0.max(0) as i128 * 1_000 / wettable(c, subs).max(1) as i128).min(i64::MAX as i128) as i64
-}
+pub use fv_core::hide::{moisture, water_activity};
 
 /// The gamma factor for water, Q16.
 pub fn f_water(g: Guild, c: &Cell, subs: &[Substance]) -> i64 {

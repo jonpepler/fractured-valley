@@ -185,6 +185,34 @@ pub struct Substance {
     /// (see [`Stomata`]); [`Stomata::NONE`] for everything else, whose
     /// water evaporates as from a wet surface.
     pub stomata: Stomata,
+    /// The skin or hide water leaves a body's tissue through, instead of
+    /// evaporating as from a wet surface (see [`Hide`] and [`crate::hide`]);
+    /// [`Hide::NONE`] for everything that isn't a body.
+    pub hide: Hide,
+}
+
+/// What holds the water in a body ([`crate::hide`]). fv-rot's flesh and fat
+/// have one, and nothing of the engine's own.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub struct Hide {
+    /// A whole skin's share of a bare surface's evaporation, per mille.
+    pub whole_skin: i64,
+    /// How fast water moves through it as it dries, at 20 °C, 10⁻¹⁵ m²/s.
+    pub through_20: i64,
+    /// The outside layer that seals as it dries, µm, once dried right out.
+    pub crust_um: i64,
+    /// The water of the fresh tissue, ‰ of what holds it: no crust yet.
+    pub fresh: i64,
+    /// The share of its dry matter that takes up water, per mille.
+    pub wettable: i64,
+    /// The char-forming (bone) part of a fresh full cell, ‰ of its dry
+    /// matter: what neither rots nor dries, so it tells how full a cell was.
+    pub char_part: i64,
+}
+impl Hide {
+    /// Not a body's tissue.
+    pub const NONE: Hide = Hide { whole_skin: 0, through_20: 0, crust_um: 0, fresh: 0, wettable: 0, char_part: 0 };
+    pub fn present(&self) -> bool { self.crust_um > 0 }
 }
 
 /// How freely a living leaf lets the water in its tissue out as vapour: a
@@ -267,6 +295,7 @@ pub fn table() -> Vec<Substance> {
             optics: Optics { albedo: [Fraction::ZERO; 4], emissivity: Fraction::ZERO, ionising_cm2_per_g: 0 },
             strength: organic, nuclear: kj_per_kg(0), decay_per_tick: 0, penetrating: Fraction::ZERO, colour: [0, 0, 0],
             stomata: Stomata::NONE,
+            hide: Hide::NONE,
         },
         Substance {
             name: "stone", full_mass: per_cell(grams(2_650)), porosity: f(10), permeable: false, surface_per_volume: 60,
@@ -277,6 +306,7 @@ pub fn table() -> Vec<Substance> {
             strength: Strength { tensile_kpa: 7_000, compressive_kpa: 130_000, stiffness_mpa: 50_000 },
             nuclear: kj_per_kg(0), decay_per_tick: 0, penetrating: Fraction::ZERO, colour: [168, 155, 124],
             stomata: Stomata::NONE,
+            hide: Hide::NONE,
         },
         Substance {
             name: "soil", full_mass: per_cell(grams(1_400)), porosity: f(450), permeable: false, surface_per_volume: 60,
@@ -287,6 +317,7 @@ pub fn table() -> Vec<Substance> {
             strength: Strength { tensile_kpa: 15, compressive_kpa: 200, stiffness_mpa: 20 },
             nuclear: kj_per_kg(0), decay_per_tick: 0, penetrating: Fraction::ZERO, colour: [102, 81, 63],
             stomata: Stomata::NONE,
+            hide: Hide::NONE,
         },
         Substance {
             // Grass blades: ~0.5 kg/m² of fuel over 10 cm of height.
@@ -297,6 +328,7 @@ pub fn table() -> Vec<Substance> {
             optics: Optics { albedo: [f(500), f(180), f(330), f(90)], emissivity: f(950), ionising_cm2_per_g: 60 },
             strength: organic, nuclear: kj_per_kg(0), decay_per_tick: 0, penetrating: Fraction::ZERO, colour: [110, 150, 60],
             stomata: GRASS_STOMATA,
+            hide: Hide::NONE,
         },
         Substance {
             // Leaves in a crown: ~3 kg/m³ of foliage.
@@ -308,6 +340,7 @@ pub fn table() -> Vec<Substance> {
             strength: Strength { tensile_kpa: 2, compressive_kpa: 2, stiffness_mpa: 1 },
             nuclear: kj_per_kg(0), decay_per_tick: 0, penetrating: Fraction::ZERO, colour: [72, 110, 52],
             stomata: LEAF_STOMATA,
+            hide: Hide::NONE,
         },
         Substance {
             name: "wood", full_mass: per_cell(grams(500)), porosity: f(600), permeable: false, surface_per_volume: 60,
@@ -318,6 +351,7 @@ pub fn table() -> Vec<Substance> {
             strength: Strength { tensile_kpa: 40_000, compressive_kpa: 30_000, stiffness_mpa: 10_000 },
             nuclear: kj_per_kg(0), decay_per_tick: 0, penetrating: Fraction::ZERO, colour: [110, 76, 46],
             stomata: Stomata::NONE,
+            hide: Hide::NONE,
         },
         Substance {
             name: "brick", full_mass: per_cell(grams(1_900)), porosity: f(250), permeable: false, surface_per_volume: 60,
@@ -328,6 +362,7 @@ pub fn table() -> Vec<Substance> {
             strength: Strength { tensile_kpa: 3_000, compressive_kpa: 20_000, stiffness_mpa: 15_000 },
             nuclear: kj_per_kg(0), decay_per_tick: 0, penetrating: Fraction::ZERO, colour: [160, 96, 72],
             stomata: Stomata::NONE,
+            hide: Hide::NONE,
         },
         Substance {
             // Lime mortar: weak in tension, so masonry breaks along its joints.
@@ -339,6 +374,7 @@ pub fn table() -> Vec<Substance> {
             strength: Strength { tensile_kpa: 400, compressive_kpa: 5_000, stiffness_mpa: 5_000 },
             nuclear: kj_per_kg(0), decay_per_tick: 0, penetrating: Fraction::ZERO, colour: [196, 190, 176],
             stomata: Stomata::NONE,
+            hide: Hide::NONE,
         },
         Substance {
             name: "iron", full_mass: per_cell(grams(7_870)), porosity: Fraction::ZERO, permeable: false, surface_per_volume: 60,
@@ -349,6 +385,7 @@ pub fn table() -> Vec<Substance> {
             strength: Strength { tensile_kpa: 350_000, compressive_kpa: 350_000, stiffness_mpa: 200_000 },
             nuclear: kj_per_kg(0), decay_per_tick: 0, penetrating: Fraction::ZERO, colour: [140, 146, 154],
             stomata: Stomata::NONE,
+            hide: Hide::NONE,
         },
         Substance {
             // Demo substance: a rock rich in a heat-giving radioisotope, at
@@ -366,6 +403,7 @@ pub fn table() -> Vec<Substance> {
             decay_per_tick: 230_584_300,
             penetrating: f(200), colour: [96, 110, 90],
             stomata: Stomata::NONE,
+            hide: Hide::NONE,
         },
         Substance {
             // Dry twigs and sticks (~6 mm across, σ = 4/d ≈ 700 /m), loosely
@@ -378,6 +416,7 @@ pub fn table() -> Vec<Substance> {
             strength: Strength { tensile_kpa: 5, compressive_kpa: 5, stiffness_mpa: 1 },
             nuclear: kj_per_kg(0), decay_per_tick: 0, penetrating: Fraction::ZERO, colour: [128, 92, 56],
             stomata: Stomata::NONE,
+            hide: Hide::NONE,
         },
         Substance {
             // A moss mat or cushion (feather mosses, *Hypnum*, *Sphagnum* tops).
@@ -406,6 +445,7 @@ pub fn table() -> Vec<Substance> {
             name: "moss", full_mass: per_cell(grams(30)), porosity: f(970), permeable: true, surface_per_volume: 20_000,
             // Moss has no stomata: its water follows the air.
             stomata: Stomata::NONE,
+            hide: Hide::NONE,
             composition: [760, 200, 40], typical_moisture: 8_000, specific_heat: j_per_kg_k(1_700), conductivity: 150,
             volatile_chemical: kj_per_kg(15_600),
             vapour_burn: [0, 0],

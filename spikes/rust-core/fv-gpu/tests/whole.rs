@@ -408,3 +408,43 @@ fn the_ticks_after_a_skipped_winter_are_the_same_on_the_gpu() {
     }
     assert_eq!((a.energy_gap(), a.mass_gap()), (0, 0));
 }
+
+/// A body drying with the state kept on the GPU: the same as on the CPU, and
+/// no brick has to be read back for it (hides dry on the tick after the
+/// structure check has read them all).
+#[test]
+fn a_body_dries_the_same_with_the_state_kept_on_the_gpu() {
+    use fv_core::cell::Cell;
+    let make = || {
+        let mut w = campfire(24, 16).world;
+        let (flesh, _) = fv_rot::subs::add_local(&mut w.subs);
+        let subs = w.subs.clone();
+        let z = (0..w.nz).rev().find(|&z| w.get(4, 4, z).has_solid()).unwrap() + 1;
+        for x in 3..7 { for y in 3..5 { w.set(x, y, z, Cell::solid_of(flesh, 1000, 2_300, celsius(30), &subs)) } }
+        Sim::new(w, Sky::afternoon())
+    };
+    let (mut a, mut b) = (make(), make());
+    let n = b.world.bricks();
+    let Some(pool) = need_gpu::need(PoolDiffusion::with_mode(&b.world, shuffled(n, 23), Mode::Scratch, true)) else { return };
+    let mut g = GpuTick::new(&b.world, pool);
+    g.resident = true;
+    let g = g.install(&mut b);
+    let water = |s: &Sim| s.world.cells.iter().filter(|c| s.world.subs[c.substance as usize].hide.present()).map(|c| c.water.0).sum::<i64>();
+    let wet = water(&a);
+    let mut read = 0;
+    for t in 0..64u64 {
+        if fv_core::hide::due(t) { read += g.lock().unwrap().stale_bricks() }
+        a.step();
+        b.step();
+        assert_eq!(a.books, b.books, "tick {t}: books differ");
+        if t % 9 == 8 {
+            b.sync();
+            assert!(a.world.cells == b.world.cells, "tick {t}: cells differ");
+        }
+    }
+    b.sync();
+    assert_eq!(a.hash(), b.hash());
+    assert!(water(&a) < wet, "it dried");
+    assert_eq!(read, 0, "nothing read back for it");
+    assert_eq!((a.energy_gap(), a.mass_gap()), (0, 0));
+}

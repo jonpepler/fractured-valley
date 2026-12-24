@@ -9,19 +9,34 @@ use fv_core::world::World;
 use fv_rot::kin::DAY_MS;
 use fv_rot::*;
 
+/// Air at the climate's temperature that holds all the water it can, so that
+/// nothing dries in it.
+fn damp_air(sim: &mut Sim) {
+    let t = sim.world.ambient;
+    let w = &mut sim.world;
+    let sat = fv_core::tables::tables().saturated_at(t);
+    let ml = w.outside_air.gas_volume_ml(&w.subs);
+    w.outside_air.gas[fv_core::substance::Gas::Vapour as usize] = Mass(sat * ml / 1_000);
+    w.outside_air.set_temperature(t, &w.subs);
+}
+
 /// A single cell of flesh or food held at `t_c`, on the slow clock.
 fn held(flesh: bool, moisture: i64, t_c: i64) -> (Sim, Rot) {
     let mut w = World::new(4, 4, 4, 1, celsius(t_c));
     let (fl, fo) = subs::add_local(&mut w.subs);
     let s = if flesh { fl } else { fo };
     w.set(1, 1, 1, Cell::solid_of(s, 1000, moisture, celsius(t_c), &w.subs));
+    let mut sim = Sim::new(w, Sky::NIGHT);
+    damp_air(&mut sim);
+    let air = sim.world.outside_air;
+    let mut w = sim.world.clone();
+    for z in 0..4 { for y in 0..4 { for x in 0..4 { if [x, y, z] != [1, 1, 1] { w.set(x, y, z, air) } } } }
     let sim = Sim::new(w, Sky::NIGHT);
     let mut rot = Rot::new();
     // The spoilage and decay clocks on their own: a lone 10 cm cube in the
     // air has six faces drying (a carcass's surface to volume is far
     // smaller), and the curves these test are for tissue that stays moist
-    // (wrapped meat; insect-excluded decay before it dries).
-    rot.params.carcass_drying = false;
+    // (wrapped meat; insect-excluded decay before it dries): the air is damp.
     rot.params.food_drying = false;
     // Microbes alone: no insects (the curves are insect-excluded).
     rot.params.insects = false;
@@ -217,7 +232,7 @@ fn a_rotting_carcass_slumps_height_first_and_books_it() {
     let mut sim = Sim::new(w, Sky::NIGHT);
     let mut rot = Rot::new();
     // The slump's mechanics (a two-cell column dries too fast to rot that far).
-    rot.params.carcass_drying = false;
+    damp_air(&mut sim);
     rot.adopt_all(&sim);
     let ground0 = sim.world.get(2, 2, 0).water.0;
     for k in 0..12 {
@@ -538,8 +553,8 @@ fn remains_darken_then_dry_to_leather_or_if_kept_damp_come_down_to_pale_bone() {
     use fv_core::substance::GRASS;
     for damp in [false, true] {
         let (mut sim, mut rot) = lying_on(GRASS);
-        // No rain falls in a box: "damp" is remains that don't dry.
-        rot.params.carcass_drying = !damp;
+        // No rain falls in a box: "damp" is remains in air that dries nothing.
+        if damp { damp_air(&mut sim) }
         // The dry one out of insects' reach, or beetles would finish it.
         rot.params.insects = damp;
         let start: i64 = body(&sim).iter().map(|c| c.solid[VOLATILE].0).sum();
@@ -691,9 +706,10 @@ fn bone_is_a_bodys_right_share() {
     let weight = |sim: &Sim| body(sim).iter().map(|c| c.solid_mass().0 + c.water.0).sum::<i64>();
     let whole = weight(&sim);
     // Kept damp to the bone, then left to dry.
-    rot.params.carcass_drying = false;
+    let dry = sim.world.outside_air;
+    damp_air(&mut sim);
     rot.advance(&mut sim, 540 * DAY_MS);
-    rot.params.carcass_drying = true;
+    sim.world.outside_air = dry;
     rot.advance(&mut sim, 60 * DAY_MS);
     let pm = weight(&sim) * 1_000 / whole;
     eprintln!("what's left weighs {pm} ‰ of the fresh body");
@@ -963,7 +979,8 @@ fn a_small_body(t: i64, rh: i64, organic: i64, moisture: u32) -> (Sim, Rot) {
 }
 
 /// A dead great tit (17 g) in summer: flies lay on it the day it dies and
-/// maggots clear most of it before it can dry to leather.
+/// maggots clear it, or half of it where the air is dry enough to turn the
+/// rest to leather first.
 #[test]
 fn maggots_clear_a_dead_small_bird_before_it_dries_out() {
     for rh in [300, 700] {
@@ -973,7 +990,9 @@ fn maggots_clear_a_dead_small_bird_before_it_dries_out() {
         rot.advance(&mut sim, 10 * DAY_MS);
         let s = rot.rot_state([2, 2, 1]).unwrap();
         eprintln!("a dead tit at 17 °C, {} % humidity: {} ‰ left on day 12", rh / 10, s.left_permille);
-        assert!(s.left_permille < 400, "most of it gone in twelve days");
+        // In dry air half can be leather before they've done, which is the
+        // beetles' after.
+        assert!(s.left_permille < if rh > 500 { 50 } else { 600 }, "cleared in twelve days, or half of it in dry air");
         assert_eq!((sim.energy_gap(), sim.mass_gap(), sim.first_impossible()), (0, 0, None));
         rot.check(&sim).unwrap();
     }
@@ -1011,10 +1030,10 @@ fn adopting_everything_again_each_day_changes_nothing() {
     assert_eq!(run(true), once);
 }
 
-/// Water a full cell of part-dried carcass loses in a quarter of an hour at
-/// 17 °C and 50 % humidity (µg), played tick by tick or skipped.
-fn dried_in_a_quarter_hour(tick_by_tick: bool) -> i64 {
-    let (mut sim, mut rot) = a_small_body(17, 500, i64::MAX / 1_000, 1_000);
+/// Water one cell of carcass loses in a quarter of an hour at 17 °C and 50 %
+/// humidity (µg), played tick by tick or skipped.
+fn dried_in_a_quarter_hour(tick_by_tick: bool, organic: i64, moisture: u32) -> i64 {
+    let (mut sim, mut rot) = a_small_body(17, 500, organic, moisture);
     let air = sim.world.outside_air;
     for z in 1..4 { for y in 0..5 { for x in 0..5 { if [x, y, z] != [2, 2, 1] { sim.world.set(x, y, z, air) } } } }
     let mut sim = Sim::new(sim.world.clone(), Sky::NIGHT);
@@ -1024,12 +1043,111 @@ fn dried_in_a_quarter_hour(tick_by_tick: bool) -> i64 {
     wet - sim.world.get(2, 2, 1).water.0
 }
 
-/// A known gap, 24 December 2026: played at full speed the engine dries a
-/// carcass by a rule of its own, several times slower than skipped time does.
+/// One rule dries a carcass at any speed: the engine leaves its water alone
+/// below boiling (`fv_core::hide`).
 #[test]
-#[should_panic(expected = "a carcass dries as fast played as skipped")] // fv-soak/known-gaps/
 fn a_carcass_dries_alike_played_and_skipped() {
-    let (played, skipped) = (dried_in_a_quarter_hour(true), dried_in_a_quarter_hour(false));
-    eprintln!("dried in a quarter hour: played {} mg, skipped {} mg", played / 1_000, skipped / 1_000);
-    assert!((played - skipped).abs() * 100 <= skipped * 15, "a carcass dries as fast played as skipped");
+    // A full cell, part dried; a bird-sized body, fresh; and a cell a tenth
+    // full (just enough to stop the air), which the engine warms less well
+    // than the slow clock does, so that it dries more slowly played.
+    for (organic, moisture, within) in [(i64::MAX / 1_000, 1_000, 7), (4_280_000, 2_300, 7), (23_550_000, 2_300, 16)] {
+        let (played, skipped) = (dried_in_a_quarter_hour(true, organic, moisture), dried_in_a_quarter_hour(false, organic, moisture));
+        eprintln!("dried in a quarter hour: played {} mg, skipped {} mg", played / 1_000, skipped / 1_000);
+        assert!((played - skipped).abs() * 100 <= skipped * within, "a carcass dries as fast played as skipped");
+    }
+}
+
+/// Below boiling fv-rot dries a carcass, at boiling the engine boils it. A
+/// cell put in at a temperature either side of 100 °C loses the same as it
+/// comes to 100 °C from either side: above, only what its heat beyond boiling
+/// pays for comes on top (so the loss bends there, and doesn't jump).
+#[test]
+fn a_heated_carcass_goes_from_drying_to_boiling_without_a_break() {
+    let lost = |mc: i64| {
+        let (sim, mut rot) = a_small_body(17, 500, i64::MAX / 1_000, 2_300);
+        let mut w = sim.world.clone();
+        let mut c = *w.get(2, 2, 1);
+        c.set_temperature(Temperature(273_150 + mc), &w.subs);
+        w.set(2, 2, 1, c);
+        let mut sim = Sim::new(w, Sky::NIGHT);
+        for _ in 0..60 * 20 { sim.step(); rot.after_tick(&mut sim) }
+        assert_eq!((sim.energy_gap(), sim.mass_gap(), sim.first_impossible()), (0, 0, None));
+        let beyond = c.solid_capacity(&sim.world.subs).0 as f64 * (mc - 100_000).max(0) as f64 / 1e6; // µJ
+        let now = sim.world.get(2, 2, 1);
+        ((c.water.0 - now.water.0) as f64 / 1e6, beyond / 2_257.0 / 1e6, now.solid_temperature(&sim.world.subs).0 - 273_150)
+    };
+    let at = [96_000, 98_000, 99_000, 99_900, 100_100, 101_000, 102_000, 104_000];
+    let got = at.map(lost);
+    for (t, (l, flash, end)) in at.iter().zip(&got) { eprintln!("from {:.1} °C, a minute on: {l:.3} g gone, {flash:.3} g of it by its heat beyond boiling; now {:.2} °C", *t as f64 / 1e3, *end as f64 / 1e3) }
+    assert!(got.windows(2).all(|w| w[1].0 > w[0].0), "hotter loses more");
+    let (under, over) = (got[3].0, got[4].0 - got[4].1);
+    assert!((over / under - 1.0).abs() < 0.03, "the two rules meet at 100 °C: {under:.3} g under, {over:.3} g over it");
+}
+
+/// With no rot at all a body dries just the same: the engine does it itself
+/// (as in the sandbox before anyone skips ahead).
+#[test]
+fn a_body_dries_the_same_with_no_rot_running() {
+    for (organic, moisture) in [(i64::MAX / 1_000, 1_000), (4_280_000, 2_300)] {
+        let run = |with: bool| {
+            let (sim, mut rot) = a_small_body(17, 500, organic, moisture);
+            let mut sim = Sim::new(sim.world.clone(), Sky::NIGHT);
+            let wet = sim.world.get(2, 2, 1).water.0;
+            for _ in 0..5 * 60 * 20 { sim.step(); if with { rot.after_tick(&mut sim) } }
+            assert_eq!((sim.energy_gap(), sim.mass_gap(), sim.first_impossible()), (0, 0, None));
+            wet - sim.world.get(2, 2, 1).water.0
+        };
+        let (with, without) = (run(true), run(false));
+        eprintln!("dried in five minutes: {} mg with rot, {} mg without", with / 1_000, without / 1_000);
+        assert!(without > 0 && (with - without).abs() * 100 <= with, "the same, rot or no rot");
+    }
+}
+
+/// A thin piece whose surface is held over 100 °C while its inside is cooler:
+/// it boils and doesn't dry as well, so it loses what boiling alone takes.
+#[test]
+fn a_piece_boiling_at_its_surface_isnt_dried_as_well() {
+    let lost = |sealed: bool| {
+        let (sim, _) = a_small_body(17, 500, 4_280_000, 2_300);
+        let mut w = sim.world.clone();
+        // Sealed: a hide that lets nothing through, so only boiling is left.
+        if sealed { for s in w.subs.iter_mut() { s.hide.through_20 = 0 } }
+        let mut sim = Sim::new(w, Sky::NIGHT);
+        let wet = sim.world.get(2, 2, 1).water.0;
+        for _ in 0..60 * 20 {
+            let mut c = *sim.world.get(2, 2, 1);
+            let (skin, core) = (c.skin_capacity(&sim.world.subs), c.core_capacity(&sim.world.subs));
+            c.skin = skin * Temperature(273_150 + 104_000);
+            c.solid_energy = core * Temperature(273_150 + 90_000);
+            sim.world.set(2, 2, 1, c);
+            sim.step();
+        }
+        wet - sim.world.get(2, 2, 1).water.0
+    };
+    let (both, boiling) = (lost(false), lost(true));
+    eprintln!("a minute with its surface at 104 °C: {} mg gone, {} mg by boiling alone", both / 1_000, boiling / 1_000);
+    assert!(boiling > 0 && (both - boiling).abs() * 100 <= boiling * 3);
+}
+
+/// A known gap, 24 December 2026: water drains from a buried body into the
+/// soil below it, but none ever passes from soil to body, so one that dried
+/// before it was buried stays dry in wet ground. Real buried bodies follow
+/// the soil's water (Carter, Yellowlees & Tibbett 2010); no measured rate for
+/// the exchange has been found.
+#[test]
+#[should_panic(expected = "wet soil wets a dried body")] // fv-soak/known-gaps/
+fn a_dried_body_buried_in_wet_soil_takes_up_water() {
+    use fv_core::substance::SOIL;
+    let t = celsius(10);
+    let mut w = World::new(5, 5, 5, 1, t);
+    let (flesh, _) = subs::add_local(&mut w.subs);
+    for z in 0..5 { for y in 0..5 { for x in 0..5 { w.set(x, y, z, Cell::solid_of(SOIL, 1000, 300, t, &w.subs)) } } }
+    w.set(2, 2, 2, Cell::solid_of(flesh, 1000, 200, t, &w.subs));
+    let mut sim = Sim::new(w, Sky::NIGHT);
+    let mut rot = Rot::new();
+    rot.adopt_all(&sim);
+    let dry = sim.world.get(2, 2, 2).water.0;
+    rot.advance(&mut sim, 30 * DAY_MS);
+    assert_eq!((sim.energy_gap(), sim.mass_gap(), sim.first_impossible()), (0, 0, None));
+    assert!(sim.world.get(2, 2, 2).water.0 > dry, "wet soil wets a dried body");
 }

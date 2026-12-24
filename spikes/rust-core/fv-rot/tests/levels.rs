@@ -389,3 +389,19 @@ fn adopt_surface_finds_all_thats_dead_and_only_its_ground() {
     let (sim, _, _) = start(&bricks(valley().1));
     check(&sim, "valley, part refined");
 }
+
+/// A known gap, 24 December 2026: with nobody near, a body's ground is held
+/// at 40 cm, with no air of its own in its cells, and there the engine dries
+/// nothing. Only rot, where it runs, dries a body there.
+#[test]
+#[should_panic(expected = "a body far from anyone dries without rot")] // fv-soak/known-gaps/
+fn a_body_in_ground_held_at_40_cm_dries_without_rot() {
+    let (mut sim, at) = valley();
+    sim.enable_levels_gen(Params::default(), &[]);
+    let water = |sim: &Sim| near(at).into_iter().map(|p| *sim.world.get(p[0], p[1], p[2])).filter(|c| subs::is_tissue(&sim.world.subs, c.substance)).map(|c| c.water.0).sum::<i64>();
+    let wet = water(&sim);
+    assert!(wet > 0);
+    for _ in 0..60 { sim.step() }
+    exact(&sim, "three seconds on");
+    assert!(water(&sim) < wet, "a body far from anyone dries without rot");
+}

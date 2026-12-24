@@ -679,10 +679,7 @@ pub fn burn_faces(w: &World, near: &[bool], b: usize, l: usize, t: &Tables) -> C
 }
 
 /// The bricks (by slot) that hold fat, for [`World::fat_bricks`].
-pub fn bricks_with_fat(w: &World) -> Vec<usize> {
-    let rich: [bool; 256] = core::array::from_fn(|k| w.subs.get(k).is_some_and(|s| s.vapour_burn[0] > 0));
-    w.brick_ids().filter(|&b| w.cells[b * BRICK_CELLS..(b + 1) * BRICK_CELLS].iter().any(|c| rich[c.substance as usize])).collect()
-}
+pub fn bricks_with_fat(w: &World) -> Vec<usize> { crate::hide::fat_and_hides(w).0 }
 
 /// Per brick: whether [`World::fat_bricks`] lists it or one touching it, the
 /// only bricks where fat burns, on the CPU and the GPU. Empty: nowhere.
@@ -865,6 +862,7 @@ fn react_inner(mut c: Cell, subs: &[Substance], t: &Tables, ambient: Temperature
         let rests = |m: i64| { let mut d = c; evaporate(&mut d, subs, Mass(m), ts); d.gas[vap].0 <= t.saturated_at(d.surface_temperature(subs)).saturating_mul(ml) / 1_000 };
         let dm = if rests(dm.0) { dm } else { Mass(largest(dm.0, rests)) };
         evaporate(&mut c, subs, dm, ts);
+        c.steamed |= s.hide.present() && dm.0 > 0;
     }
     let tc = c.solid_temperature(subs);
     if c.water.0 > 0 && skin_cap.0 > 0 && tc > BOIL {
@@ -874,6 +872,7 @@ fn react_inner(mut c: Cell, subs: &[Substance], t: &Tables, ambient: Temperature
         let rests = |m: i64| { let mut d = c; boil_from_core(&mut d, subs, Mass(m), tc); d.gas[vap].0 <= t.saturated_at(d.solid_temperature(subs)).saturating_mul(ml) / 1_000 };
         let dm = if rests(dm.0) { dm } else { Mass(largest(dm.0, rests)) };
         boil_from_core(&mut c, subs, dm, tc);
+        c.steamed |= s.hide.present() && dm.0 > 0;
     }
     let ts = c.surface_temperature(subs);
     // Below boiling, water evaporates while the vapour the wet surface holds
@@ -882,7 +881,7 @@ fn react_inner(mut c: Cell, subs: &[Substance], t: &Tables, ambient: Temperature
     // stomata hold its tissue water back (`transpiration`).
     let sat = t.saturated_at(ts).saturating_mul(ml) / 1_000;
     // (At or above boiling, the boiling step above has already done this.)
-    if c.water.0 > 0 && ts < BOIL && c.gas[vap].0 < sat {
+    if c.water.0 > 0 && ts < BOIL && c.gas[vap].0 < sat && !(s.hide.present() && !c.open_water()) {
         let room = sat - c.gas[vap].0;
         let speed = s.surface_per_volume.min(FINE_SIGMA).max(1);
         // Only the water the surface layer holds can leave from it.

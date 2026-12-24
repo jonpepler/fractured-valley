@@ -336,7 +336,7 @@ impl PoolDiffusion {
         rp[0] = words.len() as u32;
         for s in &w.subs {
             let start = words.len();
-            p64(&mut words, s.full_mass.0); p64(&mut words, s.porosity.0 as i64); words.push(s.permeable as u32);
+            p64(&mut words, s.full_mass.0); p64(&mut words, s.porosity.0 as i64); words.push(s.permeable as u32 | (s.hide.present() as u32) << 1);
             p64(&mut words, s.surface_per_volume); p64(&mut words, s.composition[0]); p64(&mut words, s.specific_heat.0);
             p64(&mut words, s.conductivity); p64(&mut words, s.volatile_chemical.0);
             // Fat's oxygen and CO₂ as it turns to gas, ‰ (16 bits each).

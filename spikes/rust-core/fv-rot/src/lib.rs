@@ -16,7 +16,6 @@
 //! (the fast clock), or [`Rot::advance`] to skip ahead (the slow clock).
 
 pub mod book;
-pub mod dry;
 pub mod kin;
 pub mod mould;
 pub mod spoil;
@@ -24,6 +23,7 @@ pub mod subs;
 
 use book::{Change, Clock};
 use fv_core::cell::*;
+use fv_core::hide;
 use fv_core::ledger::Books;
 use fv_core::sim::Sim;
 use fv_core::world::World;
@@ -164,8 +164,6 @@ pub struct Params {
     /// step brings every cell up to date; on only to test that lazy
     /// stepping is exact, free of the fast clock's O₂ and gas exchange).
     pub lazy_on_slow_clock: bool,
-    /// Carcasses dry in the air on the slow clock ([`dry`]).
-    pub carcass_drying: bool,
     /// Blowfly larvae eat a carcass's soft tissue: a labelled stand-in
     /// until the insect layer (WO26) supplies them through `rot_take`, when
     /// this is switched off. Eggs are laid once the air is 10 °C or more;
@@ -196,7 +194,7 @@ pub struct Params {
     pub beetle_rate: i64,
     /// Longest slow-clock sub-step while any carcass is tracked (ms).
     pub flesh_step: i64,
-    /// Food left open to the air dries too on the slow clock ([`dry`], no
+    /// Food left open to the air dries too on the slow clock ([`fv_core::hide`], no
     /// skin). Off by default: a store's food is wrapped or covered, and a
     /// loaf's crust slows drying far more than this bare-surface model
     /// allows (on, a 10 cm loaf dries too fast to mould at all, against
@@ -243,7 +241,6 @@ impl Default for Params {
             slump_below: 850,
             lazy_max: 32,
             lazy_on_slow_clock: false,
-            carcass_drying: true,
             insects: true,
             larvae_rate: 125,
             later_brood: 200,
@@ -1233,6 +1230,12 @@ fn hump_mean(l0: i64, l1: i64, dd: i64) -> i64 {
 /// Singh 2016: migration at 237–267 ADD).
 const LARVAE_LEAVE: i64 = 120;
 
+/// The least soft tissue a brood eats as if there were of it, µg: one fly's
+/// clutch, however small the body. About 110 to 200 eggs, whose maggots are reared on
+/// ~120 mg of fresh liver each, so 13 to 24 g fresh, ~5 g dry; a brood
+/// eats two thirds of what it lies on before it leaves, so ~7.5 g [U].
+const CLUTCH: i64 = 7_500_000;
+
 /// The blowfly larvae stand-in ([`Params::insects`]) on one flesh patch:
 /// advances their clock and has them eat and respire soft tissue.
 #[allow(clippy::too_many_arguments)]
@@ -1279,7 +1282,7 @@ fn larvae(prm: &Params, tally: &mut Tally, w: &mut World, books: &mut Books, at:
     let temp = ((t.0 - celsius(9).0).max(0) as i128 * ONE as i128 / 16_000) as i64;
     let soft = p.pool[LIT_M] + p.pool[LIT_S] + p.pool[MIC];
     if soft <= 0 || h == 0 || temp == 0 || wet == 0 { return }
-    let mut want = (p.start as i128 * prm.larvae_rate as i128 * h as i128 * temp as i128 * dt as i128
+    let mut want = (p.start.max(CLUTCH) as i128 * prm.larvae_rate as i128 * h as i128 * temp as i128 * dt as i128
         / (1_000 * ONE as i128 * ONE as i128 * DAY_MS as i128)) as i64;
     // Any brood eats less the nearer its flesh is to leather, the first one
     // on a mummified body that rain has wetted included.
@@ -1404,30 +1407,37 @@ fn look(w: &mut World, books: &mut Books, at: [usize; 3], p: &Work, clock: Clock
     if let Some(to) = subs::id_of(&w.subs, name) { if to != c.substance { book::convert(w, books, at, to, clock); } }
 }
 
+/// The share of a step (Q16) a carcass's skin is still whole. The skin slips
+/// when the count reaches spoiled: on a long step that may be partway
+/// through, so it dries at the blend for the share of the step before (from
+/// the count's growth at this step's temperature and wetness), not as if
+/// intact all day.
+fn skin_share(p: &Work, c: &Cell, subs: &[Substance], dt: i64) -> i64 {
+    if p.kind != Kind::Flesh { return 0 }
+    let fw = spoil::f_water(spoil::FLESH, c, subs);
+    spoil::share_before(spoil::FLESH, p.load, spoil::FLESH.spoiled, mean_solid_temperature(c, subs), fw, dt)
+}
+
 /// Steps one patch over `dt` (the time it is owed; `per` is this step's own
 /// length). Returns whether it is still worth tracking.
 #[allow(clippy::too_many_arguments)]
 fn step_patch(prm: &Params, rt: &Rates, tally: &mut Tally, w: &mut World, books: &mut Books, at: [usize; 3], p: &mut Work, dt: i64, per: i64, clock: Clock, step: u64) -> bool {
     {
-        // A carcass or food dries on the slow clock (the engine dries it on the fast).
-        let drying = match p.kind { Kind::Flesh => prm.carcass_drying, Kind::Food => prm.food_drying, _ => false };
+        // A carcass or food dries on the slow clock. Tick by tick the engine
+        // dries it itself, a carcass by the same rule (`fv_core::hide`), rot or
+        // no rot; all it needs to be told is when the skin has slipped (below).
+        let drying = match p.kind { Kind::Flesh => true, Kind::Food => prm.food_drying, _ => false };
         if drying && clock == Clock::Climate {
             let c = *w.get(at[0], at[1], at[2]);
-            // The skin slips when the count reaches spoiled: on a long step
-            // that may be partway through, so dry at the blend for the share
-            // of the step before (from the count's growth at this step's
-            // temperature and wetness), not as if intact all day.
-            let skin = if p.kind == Kind::Flesh {
-                let fw0 = spoil::f_water(spoil::FLESH, &c, &w.subs);
-                spoil::share_before(spoil::FLESH, p.load, spoil::FLESH.spoiled, mean_solid_temperature(&c, &w.subs), fw0, dt)
-            } else { 0 };
+            let skin = skin_share(p, &c, &w.subs, dt);
             // Evaporative cooling and the air warming it back (lead's
             // ruling, 22 Dec): a wet carcass settles a little cooler than the
             // air. Evaporation falls as the surface cools, so the two are
             // stepped together in sub-steps short enough to follow that
             // feedback (x·(1 + s) ≤ 1 with s ≤ 5, the slope of evaporative
             // cooling against the air's warming), whatever the step length.
-            let faces = dry::open_faces(w, at);
+            let faces = hide::open_faces(w, at);
+            let own = hide::own_skin(w, at);
             let cap = c.solid_capacity(&w.subs).0.max(1) as i128;
             let x = dt as i128 * 5 * fv_core::substance::FACE_MM2 as i128 * faces as i128 / cap; // dt/τ
             let n = (x * 6 + 1).clamp(1, 64) as i64;
@@ -1436,10 +1446,10 @@ fn step_patch(prm: &Params, rt: &Rates, tally: &mut Tally, w: &mut World, books:
                 let sub = dt * (k + 1) / n - done;
                 done += sub;
                 let c = *w.get(at[0], at[1], at[2]);
-                let dm = dry::water_lost(w, at, &c, skin, sub, prm.max_share);
+                let dm = hide::water_lost(w, at, skin, sub, prm.max_share);
                 let t0 = c.solid_temperature(&w.subs);
                 let latent = if dm > 0 { book::dry_off(w, books, at, dm).map(|l| { tally.dried += dm; l }).unwrap_or(0) } else { 0 };
-                book::rewarm(w, books, at, faces, sub, t0, latent);
+                book::rewarm(w, books, at, faces * own.0, sub, t0, latent);
             }
         }
         let c = *w.get(at[0], at[1], at[2]);
@@ -1486,6 +1496,11 @@ fn step_patch(prm: &Params, rt: &Rates, tally: &mut Tally, w: &mut World, books:
                 p.mould = spoil::spread(p.mould, t, fw, dt, dither(key(at), step, 8));
             }
         }
+        if p.kind == Kind::Flesh && p.load >= spoil::FLESH.spoiled && !c.slipped && book::writable(w, at) {
+            let c = Cell { slipped: true, ..*w.get(at[0], at[1], at[2]) };
+            w.set(at[0], at[1], at[2], c);
+        }
+        let subs = &w.subs;
         // Oxygen: on the fast clock, the aerobic share runs at the O₂ the
         // cell has; what lacks O₂ ferments at `anaerobic` of the rate.
         let fo = if clock == Clock::Local { f_oxygen(&c, subs) } else { ONE };

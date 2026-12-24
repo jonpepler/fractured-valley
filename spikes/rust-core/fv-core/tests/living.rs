@@ -2,7 +2,7 @@
 //! travels with saves and hashes, and the engine's physics doesn't read it.
 
 use fv_core::checkpoint;
-use fv_core::cell::{Cell, LIT_BIT, LIVING_BIT};
+use fv_core::cell::{Cell, LIT_BIT, LIVING_BIT, SLIPPED_BIT, STEAMED_BIT};
 use fv_core::rad::Sky;
 use fv_core::scene::valley;
 use fv_core::sim::{Command, Scheduled, Sim};
@@ -22,10 +22,10 @@ fn burning(living: bool) -> Sim {
 
 #[test]
 fn marks_pack_both_ways() {
-    for m in 0..4u8 {
+    for m in 0..16u8 {
         let mut c = Cell::default();
         c.set_marks(m);
-        assert_eq!((c.lit, c.living, c.marks()), (m & LIT_BIT != 0, m & LIVING_BIT != 0, m));
+        assert_eq!((c.lit, c.living, c.slipped, c.steamed, c.marks()), (m & LIT_BIT != 0, m & LIVING_BIT != 0, m & SLIPPED_BIT != 0, m & STEAMED_BIT != 0, m));
     }
 }
 

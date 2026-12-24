@@ -282,10 +282,17 @@ fn held(id_of: impl Fn(&[Substance]) -> u8, days: i64) -> (Sim, Rot) {
     subs::add_local(&mut w.subs);
     let id = id_of(&w.subs);
     let m = w.subs[id as usize].typical_moisture as i64;
+    // Air that holds all the water it can, so nothing dries.
+    let sat = fv_core::tables::tables().saturated_at(celsius(20));
+    let ml = w.outside_air.gas_volume_ml(&w.subs);
+    w.outside_air.gas[fv_core::substance::Gas::Vapour as usize] = Mass(sat * ml / 1_000);
+    w.outside_air.set_temperature(celsius(20), &w.subs);
+    let air = w.outside_air;
+    for z in 0..4 { for y in 0..4 { for x in 0..4 { w.set(x, y, z, air) } } }
     w.set(1, 1, 1, Cell::solid_of(id, 1000, m, celsius(20), &w.subs));
     let mut sim = Sim::new(w, Sky::NIGHT);
     let mut rot = Rot::new();
-    (rot.params.carcass_drying, rot.params.insects) = (false, false);
+    rot.params.insects = false;
     assert!(rot.adopt(&sim, [1, 1, 1]), "fat rots like the rest of a carcass");
     rot.advance(&mut sim, days * DAY_MS);
     assert_eq!((sim.energy_gap(), sim.mass_gap(), sim.first_impossible()), (0, 0, None));

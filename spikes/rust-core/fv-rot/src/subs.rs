@@ -22,6 +22,24 @@ pub const FAT_WATER: i64 = 150;
 
 const fn f(v: u64) -> Fraction { Fraction(v * (1 << 32) / 1000) }
 
+/// Skin and hide. Intact skin lets through 0.3 of what a bare wet surface
+/// gives off.
+///
+/// Water moves through drying meat at 0.144 × 10⁻¹⁰ m²/s at 20 °C: pork loin
+/// in air at 50 % humidity gave 0.08 to 0.26 × 10⁻¹⁰ m²/s from 10 to 30 °C
+/// (Palmia, Pecoraro & Ferri 1993).
+///
+/// The outside layer that seals as a carcass dries, 1 mm once dried right out,
+/// is fitted to the Du Toit gate [U]. At 1 a body stalled for 80 days stays
+/// stalled and 10 mm of rain sets it going again, as Du Toit et al. 2024 saw.
+/// A pig's skin is about 2 mm, but at 2 the dry one goes on losing (0.7
+/// points in 12 days), and at 3 bodies kept from insects no longer turn to
+/// leather.
+const FLESH_HIDE: Hide = Hide { whole_skin: 300, through_20: 14_400, crust_um: 1_000, fresh: 2_300, wettable: 1_000, char_part: 60 };
+/// Fat itself takes up no water: adipose tissue's is in its cells and
+/// fibres, ~1/20 of its dry mass, which are as wet as flesh.
+const FAT_HIDE: Hide = Hide { wettable: 50, char_part: 10, ..FLESH_HIDE };
+
 /// A carcass, by dry mass. A mammal's body is ~60–65 % water, ~16–18 %
 /// protein, ~12–20 % fat, ~5–6 % mineral (decomposition note §4), with its
 /// bone folded in (WO26). Dry matter ~300 g in a full litre, the water
@@ -44,7 +62,7 @@ pub fn flesh() -> Substance {
         optics: Optics { albedo: [f(350), f(450), f(220), f(200)], emissivity: f(950), ionising_cm2_per_g: 60 },
         strength: Strength { tensile_kpa: 200, compressive_kpa: 100, stiffness_mpa: 1 },
         nuclear: kj_per_kg(0), decay_per_tick: 0, penetrating: Fraction::ZERO, colour: [150, 62, 58],
-        stomata: Stomata::NONE,
+        stomata: Stomata::NONE, hide: FLESH_HIDE,
     }
 }
 
@@ -86,7 +104,7 @@ pub fn food() -> Substance {
         optics: Optics { albedo: [f(500), f(650), f(520), f(330)], emissivity: f(900), ionising_cm2_per_g: 60 },
         strength: Strength { tensile_kpa: 50, compressive_kpa: 50, stiffness_mpa: 1 },
         nuclear: kj_per_kg(0), decay_per_tick: 0, penetrating: Fraction::ZERO, colour: [214, 178, 120],
-        stomata: Stomata::NONE,
+        stomata: Stomata::NONE, hide: Hide::NONE,
     }
 }
 
@@ -114,7 +132,7 @@ pub fn fat() -> Substance {
         name: FAT_NAME, full_mass: per_cell(grams(800)), porosity: f(180), permeable: false, surface_per_volume: 60,
         composition: [980, 10, 10], typical_moisture: FAT_WATER, specific_heat: j_per_kg_k(2_000), conductivity: 200,
         volatile_chemical: kj_per_kg(39_150), vapour_burn: [1_518, 1_007],
-        stomata: Stomata::NONE,
+        stomata: Stomata::NONE, hide: FAT_HIDE,
         optics: Optics { albedo: [f(600), f(750), f(550), f(250)], emissivity: f(950), ionising_cm2_per_g: 60 },
         strength: Strength { tensile_kpa: 50, compressive_kpa: 50, stiffness_mpa: 1 },
         nuclear: kj_per_kg(0), decay_per_tick: 0, penetrating: Fraction::ZERO, colour: [226, 204, 148],

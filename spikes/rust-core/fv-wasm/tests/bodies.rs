@@ -206,3 +206,30 @@ fn no_one_jumps_on_the_screen() {
     eprintln!("the most a joint moves in a tick, cells: {:.2} bare, {:.2} on the screen", most[0], most[1]);
     assert!(most[1] < 3.0 && most[1] < most[0], "{most:?}");
 }
+
+/// A body dries from the moment it lies there, before anyone skips ahead: in
+/// the box, and in the valley (on two levels).
+#[cfg(feature = "rot")]
+#[test]
+fn a_body_dries_before_any_skip() {
+    let boxed = Sandbox::new("ground", 24, 24, 24, 3).unwrap();
+    let valley = Sandbox::generated_in(8, 3, 1000).unwrap();
+    for (what, mut s, at) in [("box", boxed, (12, 12, 23)), ("valley", valley, (40, 40, 400))] {
+        s.step(2);
+        s.place_body(at.0, at.1, at.2, "person");
+        s.step(20);
+        assert!(s.body_dies(), "{what}");
+        let flesh = |s: &Sandbox| {
+            let w = &s.sim().world;
+            w.brick_ids().flat_map(|b| &w.cells[b * 512..(b + 1) * 512]).filter(|c| w.subs[c.substance as usize].hide.present()).map(|c| c.water.0).sum::<i64>()
+        };
+        let mut ticks = 0;
+        while flesh(&s) == 0 || !s.living_now().figures.is_empty() { s.step(1); ticks += 1; assert!(ticks < 400, "{what}: lies as flesh") }
+        let wet = flesh(&s);
+        s.step(10 * 20);
+        let lost = wet - flesh(&s);
+        check(&s, what);
+        eprintln!("{what}: a body of {} kg of water lost {:.2} g in ten seconds", wet / 1_000_000_000, lost as f64 / 1e6);
+        assert!(lost > 0, "{what}: it dries");
+    }
+}
