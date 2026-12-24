@@ -737,3 +737,17 @@ body lo2 lo22
 heat hi0 hi1 0 500 200
 "#);
 }
+
+/// Bug 19 (host p2 seed 5002324), with no wind, heat or building: plant one
+/// birch and wait. The air round it drifts for 71 ticks while only two bricks
+/// are simulated finely; on the tick when 46 more turn fine it drops from
+/// 92 % to 75 % of normal, and it takes half a second to recover.
+#[test]
+fn air_stays_level_when_a_planted_birch_wakes_the_valley() {
+    play(r#"
+fv-soak 1
+scene valley 16 944141
+plant hi32 lo1 birch
+step 145
+"#);
+}
