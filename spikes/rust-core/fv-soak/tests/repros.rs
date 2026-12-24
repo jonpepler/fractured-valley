@@ -845,3 +845,35 @@ fn steam_let_into_cool_stone_condenses() {
 fn a_wall_in_the_wind_leaves_coarse_air_above_zero() {
     play("fv-soak 1\nscene valley 8 339312\nput lo70 lo34 0 1x6x4 solid:5 15\nstep 1\nwind 3383 2284\nstep 35\n");
 }
+
+/// Not an engine bug: the case that corrected the rule for steam in dry pores
+/// (`Steam`, lead 24 Dec 11:41). Host p4 seed 7100599: stone put into the ground
+/// at 300 °C; one cell boils dry and takes steam from the wet stone beside it.
+#[test]
+fn dry_stone_may_take_steam_from_wet_stone() {
+    play(r#"
+fv-soak 1
+scene ground 8 24 16 539368
+step 2
+grow 91
+step 1
+grow 91
+step 3
+step 5
+grow 91
+step 5
+grow 91
+step 5
+step 1
+step 2
+step 1
+plant hi39 lo1 spruce
+step 1
+step 2
+step 5
+step 20
+step 5
+put hi17 lo0 -2 1x3x3 solid:1 300
+heat hi30 lo1 2 250 100
+"#);
+}

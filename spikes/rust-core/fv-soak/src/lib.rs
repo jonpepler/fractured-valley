@@ -582,11 +582,17 @@ pub fn watch(sc: &Scenario, mut f: impl FnMut(&mut Sandbox, u64)) {
     }
 }
 
-/// Steam above the plain gas limit in the pores of a dry solid only vents: from
-/// one tick to the next it stays level or falls, never rises (lead, 24 Dec).
-/// Remembers each cell with more than half the limit, and what it was.
+/// Steam above the plain gas limit in the pores of a dry solid comes only from
+/// its neighbours: from one tick to the next it never passes the densest steam
+/// that it or a cell touching it held (lead, 24 Dec 11:41). The first rule, that
+/// it never rises, was too strict: at host p4's seed 7100599 a stone cell that
+/// had boiled dry, 295 °C, went from 9.1 to 10.8 g/L because wet stone beside it
+/// held 31. The saturation limit in [`check`] holds as well.
+/// Remembers each cell with more than half the limit: what it is, its steam in
+/// µg/ml, and whether it was dry. (A cell not remembered held less than half
+/// the limit, so it can't account for steam above it.)
 #[derive(Default)]
-pub struct Steam(std::collections::BTreeMap<[usize; 3], (u8, i64, bool)>);
+pub struct Steam(std::collections::BTreeMap<[usize; 3], (u8, f64, bool)>);
 impl Steam {
     /// Called after every tick, and with `fresh` after anything else changed
     /// the world (nothing is compared then).
@@ -597,18 +603,26 @@ impl Steam {
         for (b, brick) in w.cells.chunks(fv_core::world::BRICK_CELLS).enumerate() {
             for (l, c) in brick.iter().enumerate() {
                 let steam = c.gas[fv_core::substance::Gas::Vapour as usize].0;
-                if steam == 0 || c.solid_mass().0 == 0 { continue }
+                if steam == 0 { continue }
                 let ml = c.gas_volume_ml(&w.subs);
                 if ml <= 0 || steam / ml <= bounds::GAS_MAX_UG_PER_ML / 2 { continue }
                 let ((ox, oy, oz), (x, y, z)) = (w.brick_origin(b), fv_core::world::World::local_xyz(l));
                 let at = [ox + x, oy + y, oz + z];
-                let dry = c.water.0 == 0;
+                let held = steam as f64 / ml as f64;
+                let dry = c.water.0 == 0 && c.solid_mass().0 > 0;
                 if let Some(&(sub, before, was_dry)) = self.0.get(&at) {
-                    if !fresh && found.is_none() && dry && was_dry && sub == c.substance && steam > before && steam / ml > bounds::GAS_MAX_UG_PER_ML {
-                        found = Some(("steam_rises".into(), format!("steam in dry pores rose from {before} to {steam} µg in {ml} ml at {at:?}, substance {} ({}), {c:?}", c.substance, w.subs[c.substance as usize].name)));
+                    if !fresh && found.is_none() && dry && was_dry && sub == c.substance && steam / ml > bounds::GAS_MAX_UG_PER_ML {
+                        let beside = (0..6).filter_map(|f| {
+                            let mut n = at;
+                            n[f / 2] = if f % 2 == 0 { n[f / 2].checked_sub(1)? } else { n[f / 2] + 1 };
+                            self.0.get(&n).map(|n| n.1)
+                        }).fold(0.0, f64::max);
+                        if held > before.max(beside) {
+                            found = Some(("steam_rises".into(), format!("steam in dry pores rose from {before:.0} to {held:.0} µg/ml, past the densest beside it ({beside:.0}), at {at:?}, substance {} ({}), {c:?}", c.substance, w.subs[c.substance as usize].name)));
+                        }
                     }
                 }
-                now.insert(at, (c.substance, steam, dry));
+                now.insert(at, (c.substance, held, dry));
             }
         }
         self.0 = now;

@@ -170,27 +170,40 @@ fn the_gas_limit_only_gives_way_to_steam_in_pores() {
     assert_eq!(play(200, 5_000_000, Gas::Vapour, 460_000), dense, "too dense for 200 °C");
 }
 
-/// Steam in dry pores may stay level or fall, never rise.
+/// Steam in dry pores never passes the densest steam it or a cell touching it
+/// held the tick before (lead, 24 Dec). It may rise below that: at host p4's
+/// seed 7100599 a stone cell that had boiled dry was fed by wet stone holding
+/// three times as much, which the first rule ("never rises") wrongly failed.
 #[test]
-fn steam_in_dry_pores_only_vents() {
+fn steam_in_dry_pores_comes_only_from_its_neighbours() {
     use fv_core::{cell::Cell, substance::*, units::*};
     let mut s = start(Scene::Ground { nx: 8, ny: 8, nz: 8, seed: 1 }).unwrap();
     let subs = s.sim().world.subs.clone();
-    let mut set = |s: &mut fv_wasm::sandbox::Sandbox, steam: i64, water: i64| {
-        let mut c = Cell::solid_of(STONE, 1_000, 0, celsius(300), &subs);
-        c.water = Mass(water);
-        c.gas = Default::default();
-        c.gas[Gas::Vapour as usize] = Mass(steam);
-        s.sim_mut().world.set(4, 4, 1, c);
+    // Steam in µg in the cell looked at (10 ml of pores) and in the one beside it.
+    let mut set = |s: &mut fv_wasm::sandbox::Sandbox, steam: i64, water: i64, beside: i64| {
+        for (x, steam, water) in [(4, steam, water), (5, beside, 9)] {
+            let mut c = Cell::solid_of(STONE, 1_000, 0, celsius(300), &subs);
+            c.water = Mass(water);
+            c.gas = Default::default();
+            c.gas[Gas::Vapour as usize] = Mass(steam);
+            s.sim_mut().world.set(x, 4, 1, c);
+        }
     };
     let mut seen = Steam::default();
-    let mut next = |s: &mut fv_wasm::sandbox::Sandbox, steam, water| { set(s, steam, water); seen.check(s, false).map(|f| f.0) };
-    assert_eq!(next(&mut s, 200_000, 9), None);
-    assert_eq!(next(&mut s, 300_000, 9), None, "water boiling");
-    assert_eq!(next(&mut s, 310_000, 0), None, "the last of it boiled this tick");
-    assert_eq!(next(&mut s, 310_000, 0), None, "level");
-    assert_eq!(next(&mut s, 250_000, 0), None, "venting");
-    assert_eq!(next(&mut s, 250_001, 0), Some("steam_rises".into()));
+    let mut next = |s: &mut fv_wasm::sandbox::Sandbox, steam, water, beside| { set(s, steam, water, beside); seen.check(s, false).map(|f| f.0) };
+    let rises = Some("steam_rises".to_string());
+    assert_eq!(next(&mut s, 200_000, 9, 0), None);
+    assert_eq!(next(&mut s, 300_000, 9, 0), None, "water boiling");
+    assert_eq!(next(&mut s, 310_000, 0, 0), None, "the last of it boiled this tick");
+    assert_eq!(next(&mut s, 310_000, 0, 0), None, "level");
+    assert_eq!(next(&mut s, 250_000, 0, 0), None, "venting");
+    assert_eq!(next(&mut s, 250_001, 0, 0), rises, "from nowhere");
+    assert_eq!(next(&mut s, 200_000, 0, 300_000), None, "venting again, beside denser steam");
+    assert_eq!(next(&mut s, 290_000, 0, 300_000), None, "fed by its neighbour");
+    assert_eq!(next(&mut s, 300_001, 0, 290_000), rises, "past every neighbour");
+    assert_eq!(next(&mut s, 250_000, 0, 290_000), None);
+    assert_eq!(next(&mut s, 280_000, 0, 250_000), None, "its neighbour held more the tick before");
+    assert_eq!(next(&mut s, 281_000, 0, 400_000), rises, "what the neighbour gained this tick doesn't count");
     assert_eq!(seen.check(&s, true), None, "nothing is compared after an edit");
 }
 
