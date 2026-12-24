@@ -264,7 +264,7 @@ pub const UNSEEN_REACH: usize = 8;
 /// porous cells round it that the light does meet: the mean of those
 /// among its 26 neighbours, a cell further each pass (those lit a pass
 /// before counting), up to [`UNSEEN_REACH`] cells; one with none so near
-/// keeps its own. A bare crown's thinnest twigs are then lit as the twigs
+/// keeps its own, as if it caught [`UNSEEN_LONE_CATCH`]. A bare crown's thinnest twigs are then lit as the twigs
 /// beside them, not drawn black. `cells` and `unseen` are a box of `dims`
 /// (x fastest). View only.
 pub fn light_unseen(cells: &mut [ViewCell], dims: [usize; 3], unseen: &[bool]) {
@@ -290,7 +290,19 @@ pub fn light_unseen(cells: &mut [ViewCell], dims: [usize; 3], unseen: &[bool]) {
         if lit.is_empty() { break }
         for (o, l) in lit { cells[o].light = l; known[o] = true }
     }
+    // One with no light met so near (a lone twig, a crown in the dark)
+    // keeps its own, but divided by the old floor (0.05), not CATCH_MIN:
+    // all its bands are under the floor, so `arriving` divided by exactly
+    // CATCH_MIN, and a lone packet through the drops in its air would
+    // otherwise be drawn a hundred times over, as a glare.
+    for o in 0..cells.len() {
+        if unseen[o] && !known[o] && cells[o].kind == POROUS { cells[o].light = cells[o].light.map(|v| v * (CATCH_MIN / UNSEEN_LONE_CATCH)) }
+    }
 }
+
+/// What a thin twig [`light_unseen`] finds no light near is taken to
+/// catch: the floor [`porous_catch`] had before 0.01.
+pub const UNSEEN_LONE_CATCH: f32 = 0.05;
 
 fn view_cell(c: &Cell, subs: &[Substance], light: [f32; 3], glow: [f32; 3]) -> ViewCell {
     let s = &subs[c.substance as usize];
@@ -528,6 +540,14 @@ mod tests {
         for x in 1..=UNSEEN_REACH { assert_eq!(cells[x].light, [3.0, 4.0, 5.0], "thin twig {x} cells out") }
         assert_eq!(cells[UNSEEN_REACH + 1].light, [0.0; 3], "beyond the reach");
         assert_eq!((cells[0].light, cells[n - 1].light), ([3.0, 4.0, 5.0], [0.0; 3]));
+        // A lone thin twig, no light met near it, with a packet through the
+        // drops in its air: drawn as the old floor took it (÷0.05), not a
+        // hundred times over (÷0.01).
+        let lone = [thin];
+        let mut cells = vec![view_cell(&thin, &subs, [0.1, 0.1, 0.1], [0.0; 3])];
+        let raw = cells[0].light;
+        light_unseen(&mut cells, [1, 1, 1], &lone.map(|c| unseen_by_light(&c, &subs)));
+        for k in 0..3 { assert!((cells[0].light[k] - 0.1 / UNSEEN_LONE_CATCH).abs() < 1e-4 && cells[0].light[k] < raw[k], "lone twig band {k}: {:?} from {raw:?}", cells[0].light) }
     }
 
     /// A sparse porous cell (a bare crown's twigs, a crown's leaves) reads
