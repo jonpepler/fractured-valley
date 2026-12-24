@@ -9,4 +9,3 @@ description = "Spike: dimension-checked fixed-point quantities for the simulatio
 typenum = "1.17"
 
 [dev-dependencies]
-trybuild = "1"
