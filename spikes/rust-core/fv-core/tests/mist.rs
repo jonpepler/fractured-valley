@@ -30,3 +30,37 @@ fn mist_evaporation_never_chills_gas_below_absolute_zero() {
     let mass = |c: &Cell| c.gas[Gas::Vapour as usize].0 + c.gas[Gas::Droplets as usize].0;
     assert_eq!(mass(&after), mass(&c), "water is neither made nor lost");
 }
+
+/// Mist among grass blades settles on them (WO25: on a clear night the air
+/// in a full grass cell cools to the blades and its damp turns to mist
+/// there). Drops fall at their Stokes speed (~3 mm/s) onto the quarter of the
+/// blades' surface that faces up: a tuft holding its mist in saturated air
+/// loses some of it to the blades each tick, as water on them, at about that
+/// rate; the water and the heat are kept exactly; mist in open air settles on
+/// nothing.
+#[test]
+fn mist_among_blades_settles_on_them_as_water() {
+    let subs = table();
+    let t = celsius(8);
+    let sat = |c: &Cell| tables().saturated_at(t).saturating_mul(c.gas_volume_ml(&subs)) / 1_000;
+    let wet = |base: Cell| {
+        let mut c = base;
+        c.gas[Gas::Vapour as usize] = Mass(sat(&c));
+        c.gas[Gas::Droplets as usize] = Mass(2_000);
+        c.set_temperature(t, &subs);
+        c
+    };
+    let tuft = wet(Cell::solid_of(GRASS, 1_000, 1_200, t, &subs));
+    let water = |c: &Cell| c.gas[Gas::Vapour as usize].0 + c.gas[Gas::Droplets as usize].0 + c.water.0;
+    let after = react_cell(tuft, &subs, tables(), t, 0, 0, 0);
+    let settled = tuft.gas[Gas::Droplets as usize].0 - after.gas[Gas::Droplets as usize].0;
+    assert_eq!(water(&after), water(&tuft), "water is neither made nor lost");
+    assert_eq!(after.thermal().0, tuft.thermal().0, "nor heat");
+    // The rate: drops × v × (A/4) × tick / V.
+    let want = 2_000.0 * 3e-3 * (tuft.inner_surface_mm2(&subs) as f64 * 1e-6 / 4.0) * 0.05 / (tuft.gas_volume_ml(&subs) as f64 * 1e-6);
+    eprintln!("a full tuft's mist: {settled} µg of 2 000 settled in a tick (expected ~{want:.0})");
+    assert!(settled > 0 && (settled as f64 - want).abs() <= 0.1 * want + 1.0, "{settled} µg settled, not ~{want:.0}");
+    let air = wet(Cell::air(t, &subs));
+    let after = react_cell(air, &subs, tables(), t, 0, 0, 0);
+    assert_eq!(after.gas[Gas::Droplets as usize], air.gas[Gas::Droplets as usize], "open air: nothing to settle on");
+}

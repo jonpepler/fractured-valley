@@ -608,3 +608,26 @@ fn flesh_keeps_its_water_until_it_boils_the_same_on_the_gpu() {
     assert!((before[2] - after[2]) > 20 * (before[0] - after[0]), "hot flesh boils");
     compare_three_on(scene, 30, false);
 }
+
+/// Mist in a lawn on a still night, settling on the blades as water
+/// (chem.rs `DROP_FALL_UM_S`): the same on the GPU, bit for bit.
+#[test]
+fn mist_among_grass_settles_the_same_on_the_gpu() {
+    use fv_core::cell::Cell;
+    use fv_core::substance::*;
+    use fv_core::world::World;
+    compare_three_on(|| {
+        let t = celsius(8);
+        let mut w = World::new(8, 8, 8, 1, t);
+        let subs = w.subs.clone();
+        for y in 0..8 { for x in 0..8 {
+            for z in 0..3 { w.set(x, y, z, Cell::solid_of(SOIL, 1000, 200, t, &subs)) }
+            let mut g = Cell::solid_of(GRASS, 1000, 1_200, t, &subs);
+            g.gas[Gas::Vapour as usize] = Mass(fv_core::tables::tables().saturated_at(t) * g.gas_volume_ml(&subs) / 1_000);
+            g.gas[Gas::Droplets as usize] = Mass(2_000 + 100 * x as i64);
+            g.set_temperature(t, &subs);
+            w.set(x, y, 3, g);
+        }}
+        Sim::new(w, Sky::NIGHT)
+    }, 30, false);
+}

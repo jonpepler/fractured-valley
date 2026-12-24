@@ -106,6 +106,14 @@ fn water_swept_ul(wind_mm_s: i64) -> i64 {
     let h_m_um_s = water_surface_h(wind_mm_s) * 1_000 / 1_077; // mW → W ×1000, ÷ 1 077 J/(m³·K)
     h_m_um_s * FACE_MM2 * TICK.0 / 1_000_000
 }
+/// How fast mist drops fall through still air, µm/s: a drop 10 µm across at
+/// its Stokes speed, v = 2ρ_w·g·r² / (9μ) = 2 × 1 000 × 9.81 × (5 µm)² /
+/// (9 × 1.8×10⁻⁵ Pa·s) ≈ 3 mm/s. [Estimate: measured radiation fog shows a
+/// secondary peak of true fog drops around 10 µm across, most particles
+/// counted being smaller damp aerosol (Boutle et al. 2018, Atmos. Chem.
+/// Phys., fig. 9b); drops twice as wide would settle four times as fast.]
+pub const DROP_FALL_UM_S: i64 = 3_000;
+
 /// A water surface fills a cell's floor, mm².
 const WATER_SURFACE_MM2: i64 = FACE_MM2;
 
@@ -996,6 +1004,25 @@ fn react_inner(mut c: Cell, subs: &[Substance], t: &Tables, ambient: Temperature
         let dm = Mass(if ok(half) { half } else { largest(half, ok) });
         c.gas[drops] -= dm;
         c.gas[vap] += dm;
+    }
+    // Drops among blades or twigs settle on them: at their fall speed onto
+    // the quarter of the surface that faces up, as dew would have formed
+    // there (WO25: in a full grass cell on a clear night the air cools to
+    // the blades and its vapour turns to mist among them, not dew on them).
+    // They join the solid's water with their heat, no latent: they are
+    // liquid already.
+    if c.gas[drops].0 > 0 && c.solid_mass().0 > 0 && c.permeable(subs) {
+        let up = c.inner_surface_mm2(subs) / 4;
+        let dm = (c.gas[drops].0 as i128 * DROP_FALL_UM_S as i128 * up as i128 * TICK.0 as i128 / (ml.max(1) as i128 * 1_000_000_000)) as i64;
+        let dm = dm.min(c.gas[drops].0).min((c.water_capacity(subs).0 - c.water.0).max(0));
+        if dm > 0 {
+            water_moves(&mut c, subs, Mass(-dm), true);
+            let e = (Mass(dm) * GAS_SPECIFIC_HEAT[drops]) * c.gas_temperature();
+            c.gas[drops] -= Mass(dm);
+            c.water += Mass(dm);
+            c.energy -= e;
+            *c.surface_store(subs) += e;
+        }
     }
     // Burning happens at the surface: an opaque cell's outer layer.
     let ts = c.surface_temperature(subs);

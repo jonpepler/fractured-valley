@@ -554,6 +554,22 @@ fn react_inner(x: ptr<function, C>, s: S, ambient: I, reach: u32, wind: I) {
         (*x).gas[VAP] = sub((*x).gas[VAP], dm);
         (*x).gas[DROPS] = add((*x).gas[DROPS], dm);
     }
+    // chem.rs: drops among blades settle on them (DROP_FALL_UM_S).
+    if (gt0((*x).gas[DROPS]) && gt0(solid_mass(*x)) && permeable(*x, s)) {
+        let up = divi(inner_surface_mm2(*x, s), 4);
+        let num = wmul_small(mulw(muli((*x).gas[DROPS], C_DROP_FALL_UM_S), up), i_(C_TICK));
+        var dm = narrow(wdiv(num, mulw(mx(ml, i_(1)), i_(1000000000))));
+        let room = mx(sub(muli(sub(i_(C_CELL_VOLUME_ML), share_of(solid_share(*x, s), C_CELL_VOLUME_ML)), 1000000), (*x).water), I(0u, 0u));
+        dm = mn(mn(dm, (*x).gas[DROPS]), room);
+        if (gt0(dm)) {
+            water_moves(x, s, neg_(dm), true);
+            let e = cap_t(muli(dm, C_GAS_SH[DROPS]), gas_temp(*x));
+            (*x).gas[DROPS] = sub((*x).gas[DROPS], dm);
+            (*x).water = add((*x).water, dm);
+            (*x).energy = sub((*x).energy, e);
+            add_surface(x, s, e);
+        }
+    }
     ts = surface_temperature(*x, s);
     let ks = k_index(ts);
 
