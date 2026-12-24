@@ -180,6 +180,8 @@ fn soak(args: &[String], opts: Opts) {
     // it, hot or cold); later seeds of a kind are logged only. Folders carry
     // the seed, so no repro ever overwrites another.
     let (mut n, mut fails, mut known_hits) = (0u64, 0u64, 0u64);
+    let mut spills = Spills::default();
+    let (mut passed, mut reloaded) = (0u64, 0u64);
     let known = known();
     let mut seed = from;
     // Quiet panics: they're caught and reported as failures.
@@ -205,7 +207,7 @@ fn soak(args: &[String], opts: Opts) {
         let r = r.and_then(|o| frost.take().map_or(Ok(o), Err));
         let secs = t.elapsed().as_secs_f64();
         match r {
-            Ok(o) => { writeln!(log, "{commit}\t{seed}\tok\t{}\t{}\t{secs:.2}", sc.actions.len(), o.ticks).unwrap(); }
+            Ok(o) => { spills = spills.plus(o.spills); passed += 1; reloaded += o.reloaded as u64; writeln!(log, "{commit}\t{seed}\tok\t{}\t{}\t{secs:.2}", sc.actions.len(), o.ticks).unwrap(); }
             Err(f) if known_match(&f, &known).is_some() => {
                 let k = known_match(&f, &known).unwrap();
                 known_hits += 1;
@@ -242,6 +244,10 @@ fn soak(args: &[String], opts: Opts) {
     }
     let hours = t0.elapsed().as_secs_f64() / 3600.0;
     println!("soak: {n} scenarios from seed {from} (next {seed}), {fails} new failures, {known_hits} known (known-failures.tsv), {hours:.3} soak-hours, commit {commit}");
+    // In the runs that passed; J, and mg for the mass.
+    let j = |q: i128| q as f64 / fv_body::units::Q_PER_UJ as f64 / 1e6;
+    println!("reload: {reloaded} of the {passed} that passed were saved, loaded and played on the same (the rest couldn't be saved just then)");
+    println!("bodies: {} pours, {:.3} J into the soil's line; {} deaths, {:.3} J of fat, {:.3} J and {:.3} mg unplaced", spills.pours, j(spills.soaked_q), spills.died.deaths, j(spills.died.fat_q), j(spills.died.unplaced_q), spills.died.unplaced_mass as f64 / 1e3);
     writeln!(std::fs::OpenOptions::new().create(true).append(true).open(out.join("hours.tsv")).unwrap(), "{commit}\t{from}\t{seed}\t{n}\t{fails}\t{hours:.4}\t{known_hits}").unwrap();
     if fails > 0 && args.iter().any(|a| a == "--fail") { std::process::exit(1) }
 }

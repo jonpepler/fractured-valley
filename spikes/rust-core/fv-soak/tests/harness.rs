@@ -301,3 +301,64 @@ fn shrinking_keeps_to_one_form_of_deep_sleep() {
     assert_eq!(asleep("10.8", 1), asleep("40.0", 2));
     assert_eq!(of("temp_range", "gas 4000.0 °C at [1, 2, 3]"), of("temp_range", "surface -120.0 °C at [4, 5, 6]"), "other kinds as before");
 }
+
+/// What bodies leave on lines of their own moves only when one bled, emptied
+/// its bladder or died (WO24; lead's ask, 24 Dec).
+#[test]
+fn bodies_lines_move_only_with_their_counts() {
+    let q = fv_body::units::Q_PER_UJ;
+    let mut b = fv_body::Bodies { pours: 1, soaked_q: 100 * q, ..Default::default() };
+    let mut seen = Spills::default();
+    let mut next = |b: &fv_body::Bodies| { let before = seen; let r = seen.check(Some(b)).map(|f| f.1.split(':').next().unwrap().to_string()); if r.is_some() { seen = before } r };
+    assert_eq!(next(&b), None, "a pour");
+    assert_eq!(next(&b), None, "nothing");
+    b.soaked_q += 1;
+    assert_eq!(next(&b).as_deref(), Some("heat went into the soil's line with nobody bleeding"));
+    b.pours = 3;
+    b.soaked_q = 98 * q;
+    assert_eq!(next(&b), None, "rounding, 1 µJ a pour");
+    b.pours = 4;
+    b.soaked_q -= q + 1;
+    assert_eq!(next(&b).as_deref(), Some("the soil's line gave heat back"));
+    b.soaked_q = 98 * q;
+    b.died = fv_body::Died { deaths: 1, fat_q: 5, unplaced_q: -3, unplaced_mass: 2 };
+    assert_eq!(next(&b), None, "a death");
+    for f in [(|d: &mut fv_body::Died| d.fat_q += 1) as fn(&mut fv_body::Died), |d| d.unplaced_q -= 1, |d| d.unplaced_mass += 1] {
+        let mut c = b.clone();
+        f(&mut c.died);
+        assert_eq!(next(&c).as_deref(), Some("the deaths' lines moved with nobody dying"));
+    }
+    b.pours = 3;
+    assert_eq!(next(&b).as_deref(), Some("a count went down"));
+}
+
+/// A living body off its own books is found.
+#[test]
+fn a_body_off_its_books_is_found() {
+    let mut s = start(Scene::Ground { nx: 16, ny: 16, nz: 24, seed: 1 }).unwrap();
+    s.place_body(8, 8, s.ground(8, 8) + 1, "person");
+    s.step(5);
+    let mut b = s.bodies().unwrap().clone();
+    assert_eq!(Spills::default().check(Some(&b)), None);
+    b.list[0].given += 1;
+    assert_eq!(Spills::default().check(Some(&b)).map(|f| f.0).as_deref(), Some("body_gap"));
+}
+
+/// A world with a person and a plant plays on the same from its save; one with
+/// a change the save doesn't have is found.
+#[test]
+fn a_saved_world_plays_on_the_same() {
+    let world = || {
+        let mut s = start(Scene::Ground { nx: 16, ny: 16, nz: 24, seed: 1 }).unwrap();
+        s.plant(12, 12, 0, "oak");
+        s.place_body(4, 4, s.ground(4, 4) + 1, "person");
+        s.step(20);
+        s
+    };
+    assert_eq!(check_reload(&mut world()), Ok(true));
+    let mut other = world();
+    other.heat(8, 8, other.ground(8, 8), 1);
+    let f = stays_the_same(&mut world(), &mut other).expect("one joule more is a difference");
+    assert!(f.0 == "reload" && f.1.contains("world "), "{f:?}");
+}
+

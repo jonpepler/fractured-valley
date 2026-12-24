@@ -384,7 +384,7 @@ impl Default for Opts { fn default() -> Opts { Opts { every_tick: true, floats: 
 
 /// What a passing run leaves: the hash after every action, ticks run.
 #[derive(Clone, Debug)]
-pub struct Outcome { pub hashes: Vec<u64>, pub ticks: u64 }
+pub struct Outcome { pub hashes: Vec<u64>, pub ticks: u64, pub spills: Spills, pub reloaded: bool }
 
 fn finite3(v: &[f32; 3]) -> bool { v.iter().all(|x| x.is_finite()) }
 
@@ -686,6 +686,70 @@ impl Landing {
     }
 }
 
+/// What the bodies have put on lines of their own (WO24; lead's ask, 24 Dec):
+/// heat their blood and urine held that the soil can't (`Bodies::soaked_q`),
+/// and what the dead left off the books (`Bodies::died`). Each may move only
+/// when a body has bled or emptied its bladder, or died; and each living
+/// body's own books must be exact.
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
+pub struct Spills { pub pours: u64, pub soaked_q: i128, pub died: fv_body::Died }
+impl Spills {
+    pub fn of(b: &fv_body::Bodies) -> Spills { Spills { pours: b.pours, soaked_q: b.soaked_q, died: b.died } }
+    /// Called after every tick and every action, with the last call's result.
+    pub fn check(&mut self, b: Option<&fv_body::Bodies>) -> Option<(String, String)> {
+        let b = b?;
+        if let Some(x) = b.list.iter().find(|x| x.gap() != (0, 0)) { return Some(("body_gap".into(), format!("body {} is off its books by {:?} (q, µg)", x.id, x.gap()))) }
+        let (was, now) = (std::mem::replace(self, Spills::of(b)), Spills::of(b));
+        let bad = |what: String| Some(("body_spill".into(), format!("{what}: {was:?}, then {now:?}")));
+        if now.pours < was.pours || now.died.deaths < was.died.deaths { return bad("a count went down".into()) }
+        let poured = (now.pours - was.pours) as i128;
+        if poured == 0 && now.soaked_q != was.soaked_q { return bad("heat went into the soil's line with nobody bleeding".into()) }
+        // (It rises, but for rounding: up to 1 µJ a pour.)
+        if now.soaked_q < was.soaked_q - poured * fv_body::units::Q_PER_UJ { return bad("the soil's line gave heat back".into()) }
+        if now.died.deaths == was.died.deaths && now.died != was.died { return bad("the deaths' lines moved with nobody dying".into()) }
+        None
+    }
+    /// The two sides' sums (over a round).
+    pub fn plus(self, o: Spills) -> Spills {
+        let (a, b) = (self.died, o.died);
+        Spills { pours: self.pours + o.pours, soaked_q: self.soaked_q + o.soaked_q, died: fv_body::Died { deaths: a.deaths + b.deaths, fat_q: a.fat_q + b.fat_q, unplaced_q: a.unplaced_q + b.unplaced_q, unplaced_mass: a.unplaced_mass + b.unplaced_mass } }
+    }
+}
+
+/// Ticks a run is played on after its end, beside a copy saved and loaded.
+const RELOAD_TICKS: u32 = 8;
+
+/// The world saved and loaded is the same world, and stays so: equal digests
+/// at the load and for some ticks after, the person placed last sent walking on
+/// the way, as a player joining late would see (bug 49). A world that can't be
+/// saved just then (a piece in the air, an edit waiting for its ground) is
+/// tried again after a tick, a few times, and then let be.
+/// Whether it was, or what's wrong.
+pub fn check_reload(s: &mut Sandbox) -> Result<bool, (String, String)> {
+    let mut bytes = None;
+    for _ in 0..10 {
+        match s.save_bytes() { Ok(b) => { bytes = Some(b); break } Err(_) => { s.step(1); } }
+    }
+    let Some(bytes) = bytes else { return Ok(false) };
+    let mut l = match Sandbox::load_bytes(&bytes) { Ok(l) => l, Err(e) => return Err(("reload".into(), format!("its own save doesn't load: {e}"))) };
+    stays_the_same(s, &mut l).map_or(Ok(true), Err)
+}
+
+/// [`check_reload`] for a world `a` and what should be a copy of it.
+pub fn stays_the_same(a: &mut Sandbox, b: &mut Sandbox) -> Option<(String, String)> {
+    // Which part differs (the join test prints the same words).
+    let parts = |s: &Sandbox| s.stats().split_once("\"digest_parts\":\"").and_then(|(_, r)| r.split_once('"')).map_or(String::new(), |(p, _)| p.to_string());
+    let differ = |a: &Sandbox, b: &Sandbox, when: String| (a.digest() != b.digest()).then(|| ("reload".to_string(), format!("{when}: {} | loaded: {}", parts(a), parts(b))));
+    if let Some(f) = differ(a, b, "differs at the load".into()) { return Some(f) }
+    for k in 1..=RELOAD_TICKS {
+        if k == RELOAD_TICKS / 2 { let (x, y) = (a.walk_to(2, 2, false), b.walk_to(2, 2, false)); if x != y { return Some(("reload".into(), format!("told to walk: {x}, loaded: {y}"))) } }
+        a.step(1);
+        b.step(1);
+        if let Some(f) = differ(a, b, format!("differs {k} ticks after the load")) { return Some(f) }
+    }
+    None
+}
+
 /// The functions the last panic came through, for its report.
 static PANICKED_IN: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
 
@@ -744,6 +808,7 @@ pub fn run_past_frost(sc: &Scenario, opts: &Opts) -> Result<(Outcome, Option<Fai
         let mut ticks = 0;
         let mut steam = Steam::default();
         let mut landing = Landing::default();
+        let mut spills = Spills::default();
         for (i, &a) in sc.actions.iter().enumerate() {
             action.set(i);
             let held = if let Action::Heat { x, y, dz, joules, .. } = a {
@@ -759,16 +824,18 @@ pub fn run_past_frost(sc: &Scenario, opts: &Opts) -> Result<(Outcome, Option<Fai
                     ticks += 1;
                     tick.set(s.sim().world.tick);
                     if opts.every_tick || k + 1 == n {
-                        if let Some(f) = look(&s, i).or_else(|| steam.check(&s, false)).or_else(|| landing.check(&s)) { return Err(fail(i, s.sim().world.tick, f)) }
+                        if let Some(f) = look(&s, i).or_else(|| steam.check(&s, false)).or_else(|| landing.check(&s)).or_else(|| spills.check(s.bodies())) { return Err(fail(i, s.sim().world.tick, f)) }
                     }
                 }
             } else {
                 apply(&mut s, a);
-                if let Some(f) = look(&s, i).or_else(|| steam.check(&s, true)).or_else(|| landing.check(&s)) { return Err(fail(i, s.sim().world.tick, f)) }
+                if let Some(f) = look(&s, i).or_else(|| steam.check(&s, true)).or_else(|| landing.check(&s)).or_else(|| spills.check(s.bodies())) { return Err(fail(i, s.sim().world.tick, f)) }
             }
             hashes.push(s.sim().hash());
         }
-        Ok((Outcome { hashes, ticks }, frost))
+        // (Not for bare hash lists, which compare builds.)
+        let reloaded = opts.every_tick && check_reload(&mut s).map_err(|f| fail(sc.actions.len().saturating_sub(1), s.sim().world.tick, f))?;
+        Ok((Outcome { hashes, ticks, spills, reloaded }, frost))
     }));
     match r {
         Ok(r) => r,
