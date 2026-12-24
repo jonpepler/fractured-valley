@@ -221,6 +221,10 @@ pub struct Sandbox {
     /// People (WO24), once one is placed; stepped after every tick.
     #[cfg(feature = "bodies")]
     bodies: Option<fv_body::Bodies>,
+    /// Blends each body's picture from act to act, so none jumps (an animal
+    /// gets up rump first, slack arms trail). View only: not saved.
+    #[cfg(feature = "bodies")]
+    smoother: fv_body::pose::Smoother,
     /// The person placed last: the one "walk here" sends.
     #[cfg(feature = "bodies")]
     last_body: Option<u64>,
@@ -286,7 +290,7 @@ impl Sandbox {
         #[cfg(all(target_arch = "wasm32", feature = "phase-timing"))]
         { let _ = fv_core::sim::CLOCK.set(browser_clock); }
         let seq_tick = sim.world.tick;
-        Sandbox { sim, viewer: Viewer::new(), seq: 0, seq_tick, phase_ms: [0.0; PHASES], edits: 0, valley: None, valley_args: None, covers_sent: None, foliage_sent: None, books_cache: None, #[cfg(feature = "bodies")] bodies: None, #[cfg(feature = "bodies")] last_body: None, #[cfg(all(feature = "bodies", feature = "rot"))] dying: Vec::new(), #[cfg(feature = "rot")] rot: None, #[cfg(feature = "rot")] rot_edits: Vec::new(), #[cfg(feature = "plants")] flora: None, #[cfg(feature = "plants")] flora_edits: 0, #[cfg(feature = "plants")] planting: Vec::new(), #[cfg(feature = "plants")] leafy: Vec::new(), #[cfg(all(feature = "plants", feature = "rot"))] live_last: Default::default(), #[cfg(all(feature = "plants", feature = "rot"))] rain_day: 0 }
+        Sandbox { sim, viewer: Viewer::new(), seq: 0, seq_tick, phase_ms: [0.0; PHASES], edits: 0, valley: None, valley_args: None, covers_sent: None, foliage_sent: None, books_cache: None, #[cfg(feature = "bodies")] bodies: None, #[cfg(feature = "bodies")] smoother: Default::default(), #[cfg(feature = "bodies")] last_body: None, #[cfg(all(feature = "bodies", feature = "rot"))] dying: Vec::new(), #[cfg(feature = "rot")] rot: None, #[cfg(feature = "rot")] rot_edits: Vec::new(), #[cfg(feature = "plants")] flora: None, #[cfg(feature = "plants")] flora_edits: 0, #[cfg(feature = "plants")] planting: Vec::new(), #[cfg(feature = "plants")] leafy: Vec::new(), #[cfg(all(feature = "plants", feature = "rot"))] live_last: Default::default(), #[cfg(all(feature = "plants", feature = "rot"))] rain_day: 0 }
     }
     pub fn sim(&self) -> &Sim { &self.sim }
 
@@ -406,11 +410,26 @@ impl Sandbox {
         Ok(s)
     }
 
+    /// [`Sandbox::living_now`] as the screen shows it: each body blended from
+    /// how it was last drawn. Once a drawn frame, in time order.
+    pub fn living_drawn(&mut self) -> fv_draw::Living {
+        #[allow(unused_mut)]
+        let mut l = self.living_now();
+        #[cfg(feature = "bodies")]
+        if let Some(b) = self.bodies.as_ref() {
+            let (w, tick) = (&self.sim.world, self.sim.world.tick);
+            l.figures = std::mem::take(&mut l.figures).into_iter().zip(&b.list).map(|(f, b)| self.smoother.apply(b, Some(w), tick, 0.0, f)).collect();
+            self.smoother.retain(&b.list.iter().map(|b| b.id).collect::<Vec<_>>());
+        }
+        l
+    }
+
     /// See [`Sandbox::state_digest`]. Every field of the sandbox is named
     /// here (no `..`): a new one doesn't compile until it is either in the
     /// digest (and so in the save) or marked as the drawing's alone.
     pub fn digest(&self) -> u64 {
         let Sandbox {
+            #[cfg(feature = "bodies")] smoother: _, // the screen's
             sim, seq: _, seq_tick: _, edits: _, valley_args: _, // in own_state
             valley,
             // The drawing's alone, worked out again after a load.
@@ -976,7 +995,7 @@ impl Sandbox {
     /// the wind near the ground. Covers go only when they changed since
     /// the last call. View only.
     pub fn living(&mut self) -> Vec<u8> {
-        let l = self.living_now();
+        let l = self.living_drawn();
         let covers = self.covers_sent.as_ref() != Some(&l.covers);
         if covers { self.covers_sent = Some(l.covers.clone()) }
         let foliage = self.foliage_sent.as_ref() != Some(&l.foliage);

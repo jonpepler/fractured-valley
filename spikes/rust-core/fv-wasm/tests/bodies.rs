@@ -144,3 +144,28 @@ fn two_deaths_in_the_valley_both_come_in_the_shape_of_a_body() {
         assert!(hi > lo, "lies in layers, not one sheet: rows {lo}..={hi}");
     }
 }
+
+/// On the screen no one jumps from one act to the next: setting off, and
+/// coming down dying, no joint leaps in a tick, where the bare poses do.
+#[cfg(feature = "rot")]
+#[test]
+fn no_one_jumps_on_the_screen() {
+    let mut s = Sandbox::new("ground", 24, 24, 24, 3).unwrap();
+    s.place_body(8, 12, 23, "person");
+    let mut last: Option<[Vec<[f32; 3]>; 2]> = None;
+    let mut most = [0.0f32; 2];
+    for t in 0..70 {
+        if t == 10 { assert!(s.walk_to(16, 12, false)) }
+        if t == 30 { assert!(s.body_dies()) }
+        s.step(1);
+        let (bare, drawn) = (s.living_now(), s.living_drawn());
+        if drawn.figures.is_empty() { break }
+        let now = [bare, drawn].map(|l| l.figures[0].joints.clone());
+        if let Some(l) = &last {
+            for k in 0..2 { for (a, b) in now[k].iter().zip(&l[k]) { most[k] = most[k].max((0..3).map(|i| (a[i] - b[i]).powi(2)).sum::<f32>().sqrt()) } }
+        }
+        last = Some(now);
+    }
+    eprintln!("the most a joint moves in a tick, cells: {:.2} bare, {:.2} on the screen", most[0], most[1]);
+    assert!(most[1] < 3.0 && most[1] < most[0], "{most:?}");
+}
