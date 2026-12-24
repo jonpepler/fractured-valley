@@ -241,6 +241,24 @@ pub fn run(w: &World, s: Spec) {
                 let e = w.get(x, y, z);
                 if e.lit { n += 1; sum += g; top = top.max(g); if g > 0.005 { over += 1 } hot = hot.max(e.gas_temperature().celsius_f64()); kinds[(c.kind as usize).min(3)] += 1; subs_lit.entry(e.substance).and_modify(|k| *k += 1).or_insert(1); zs.entry(z).and_modify(|k: &mut (usize, f32, f64)| { k.0 += 1; k.1 += g; k.2 = k.2.max(e.gas_temperature().celsius_f64()) }).or_insert((1, g, e.gas_temperature().celsius_f64())); if f == 0 && n <= 6 { println!("light trace: lit cell {x},{y},{z} substance {} kind {} glow {g:.4} W gas {:.0} C", e.substance, c.kind, e.gas_temperature().celsius_f64()) } }
             }
+            // The burning fuel cells themselves, and the hottest gas over the
+            // hearth's footprint (its kindling and logs, a cell beyond) level by level.
+            let subs = w.subs.clone();
+            for (i, c) in view.cells.iter().enumerate() {
+                let (x, y, z) = (i % view.nx, (i / view.nx) % view.ny, i / (view.nx * view.ny));
+                let e = w.get(x, y, z);
+                if e.lit && c.kind != fv_core::view::AIR { println!("light trace: frame {f}: burning fuel {x},{y},{z} substance {} glow {:.3} W gas {:.0} C skin {:.0} C core {:.0} C fuel gas {} mg soot {} µg", e.substance, c.glow.iter().sum::<f32>(), e.gas_temperature().celsius_f64(), e.surface_temperature(&subs).celsius_f64(), e.solid_temperature(&subs).celsius_f64(), e.gas[fv_core::substance::Gas::Fuel as usize].0 / 1000, e.gas[fv_core::substance::Gas::Soot as usize].0) }
+            }
+            let (x0, x1) = (s.light.iter().map(|c| c[0]).min().unwrap_or(0) - s.corner[0] - 1, s.light.iter().map(|c| c[0]).max().unwrap_or(0) - s.corner[0] + 1);
+            let (y0, y1) = (s.light.iter().map(|c| c[1]).min().unwrap_or(0) - s.corner[1] - 1, s.light.iter().map(|c| c[1]).max().unwrap_or(0) - s.corner[1] + 1);
+            let zlow = s.light.iter().map(|c| c[2]).min().unwrap_or(0);
+            let mut levels = Vec::new();
+            for z in zlow..(zlow + 10).min(w.nz) {
+                let mut best = (-273.0f64, 0, 0);
+                for y in y0..=y1 { for x in x0..=x1 { let t = w.get(x, y, z).gas_temperature().celsius_f64(); if t > best.0 { best = (t, x, y) } } }
+                levels.push(format!("z{z} {:.0} C at {},{}", best.0, best.1, best.2));
+            }
+            println!("light trace: frame {f}: hottest gas over the hearth ({x0}..{x1}, {y0}..{y1}) by level: {}", levels.join("; "));
             println!("light trace: frame {f}: lit cells by height z: (count, glow W, hottest gas C) {zs:?}");
             println!("light trace: frame {f}: lit cells by view kind [air, solid, porous, other] {kinds:?}; by substance {subs_lit:?}");
             println!("light trace: frame {f}: {n} lit cells, glow sum {sum:.4} W, most {top:.4} W, {over} lit over 0.005 W ({all_over} cells of any kind), hottest lit gas {hot:.0} C");

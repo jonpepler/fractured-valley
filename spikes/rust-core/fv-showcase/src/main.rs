@@ -305,7 +305,8 @@ fn build(a: &Args, wild: &WildSim) -> (World, Layout) {
         // the lean limit WO27's 7f4eb9c asks of a flame, so it never lit.
         else if r2 <= 4 { w.set(x, y, cz, Cell::solid_of(KINDLING, 1000, 80, t, &subs)) }
     }}
-    for dx in -2i64..=2 { w.set((cx + dx) as usize, cy as usize, cz + 1, dry) }
+    // (FV_NO_LOGS=1 leaves the logs off the kindling: a check of whether they cap its plume.)
+    if std::env::var("FV_NO_LOGS").is_err() { for dx in -2i64..=2 { w.set((cx + dx) as usize, cy as usize, cz + 1, dry) } }
     // The fallen roe deer, lying on its side: a torso 80 × 30 cm and 20 cm
     // high, neck and head, and four legs out to one side (WO22's flesh
     // cells; ~30 kg, a full cell being ~1 kg of tissue and water).
