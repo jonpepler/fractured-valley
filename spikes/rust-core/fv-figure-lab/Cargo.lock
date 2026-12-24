@@ -338,6 +338,7 @@ dependencies = [
  "fv-core",
  "fv-draw",
  "fv-render",
+ "fv-rot",
  "fv-wildlife",
  "png",
 ]
@@ -356,6 +357,15 @@ dependencies = [
  "fv-draw",
  "pollster",
  "wgpu",
+]
+
+[[package]]
+name = "fv-rot"
+version = "0.0.0"
+dependencies = [
+ "fv-core",
+ "fv-draw",
+ "libm",
 ]
 
 [[package]]

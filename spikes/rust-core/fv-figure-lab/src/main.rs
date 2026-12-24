@@ -25,6 +25,7 @@ mod flight;
 mod scene;
 mod round;
 mod rest;
+mod carcass;
 
 use fv_figure_lab::pose;
 use fv_figure_lab::species::*;
@@ -474,6 +475,10 @@ fn main() {
     if args.len() >= 2 && args[1] == "flight" {
         let get = |k: &str, d: &str| args.iter().position(|a| a == k).map_or(d.to_string(), |i| args[i + 1].clone());
         return flight::run(&get("--out", "."), get("--slow", "1").parse().unwrap());
+    }
+    if args.len() >= 3 && args[1] == "carcass" {
+        let out = args.iter().position(|a| a == "--out").map_or(".".to_string(), |i| args[i + 1].clone());
+        return carcass::run(&args[2], &out);
     }
     if args.len() >= 3 && args[1] == "rest" {
         let out = args.iter().position(|a| a == "--out").map_or(".".to_string(), |i| args[i + 1].clone());

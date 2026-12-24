@@ -244,6 +244,11 @@ pub struct Held {
     pub shape: HeldShape,
 }
 
+/// [`Figure::phase`] of a dead animal drawn over the body's own cells: as
+/// `dead` rises it sinks into them, ends first, down to nothing at 255, and
+/// shows no bones (the cells have theirs).
+pub const OVER_ITS_BODY: u8 = 255;
+
 /// How a [`Held`] thing is drawn.
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
 pub enum HeldShape {

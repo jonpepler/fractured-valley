@@ -897,7 +897,8 @@ pub(crate) fn bones(view: &View, figures: &[crate::held::Drawn], grade: &super::
         // The low sky's glow on this figure (light.w), in the no-outline looks.
         let glow = if look_flags & LOOK_NOLINE != 0 && dusk > 0.0 { dusk * open } else { 0.0 };
         // Long dead: pallor, toward a grey-green.
-        let pale = f.dead as f32 / 255.0 * 0.7;
+        // (Not over its own body, whose coat fouls instead.)
+        let pale = if drawn.dots.is_some() && f.phase == fv_draw::OVER_ITS_BODY { 0.0 } else { f.dead as f32 / 255.0 * 0.7 };
         let tone = |rgb: [u8; 3]| {
             let c = super::srgb_to_linear(grade.apply(rgb));
             let l = 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2];

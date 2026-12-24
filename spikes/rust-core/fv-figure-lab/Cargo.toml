@@ -27,6 +27,8 @@ fv-draw = { path = "../fv-draw" }
 fv-render = { path = "../fv-render" }
 # WO24's simulated bodies: the great tit's flight in `flight`.
 fv-body = { path = "../fv-body" }
+# WO22's rot: how a body lies as it goes, in `carcass`.
+fv-rot = { path = "../fv-rot" }
 # WO26's wildlife: the coats, sizes and shapes the `coats` sheets draw.
 fv-wildlife = { path = "../../wildlife" }
 png = "0.17"

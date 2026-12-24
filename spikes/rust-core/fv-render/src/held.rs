@@ -244,6 +244,30 @@ fn remains((middle, coat, bones): ([i32; 2], Pic, Pic), left: bool, f: &Figure) 
     out
 }
 
+/// The same over the body's own cells: it sinks into them. Its ends go first
+/// (roughly: in an order of its own), what stands up settles, and its colours
+/// come to its coat's in the shade, as its cells wear it.
+fn sinking((middle, coat, _): ([i32; 2], Pic, Pic), left: bool, f: &Figure) -> Vec<FigureDot> {
+    let gone = (f.dead - 1) as f32 / 254.0;
+    let (wide, high) = (coat[0].len() as f32 / 2.0, coat.len() as f32 / 2.0);
+    let over = middle[0] - coat[0].len() as i32 / 2;
+    let shade = f.colours[if f.plan == Plan::Bird { Part::Feather } else { Part::Fur } as usize].map(|v| v as f32 * 0.72);
+    let mut out = Vec::new();
+    for mut d in dots(coat, 0, left, f) {
+        d.col -= if left { -over } else { over };
+        d.row -= middle[1];
+        let own = (f.id ^ ((d.col as u64) << 40) ^ ((d.row as u64) << 52)).wrapping_mul(0x9e37_79b9_7f4a_7c15);
+        let own = ((own ^ own >> 31).wrapping_mul(0xbf58_476d_1ce4_e5b9) >> 56) as f32 / 255.0;
+        let out_by = ((d.col as f32 / wide).powi(2) + (d.row as f32 / high).powi(2)).sqrt().min(1.0);
+        if gone > 0.0 && 0.75 * (1.0 - out_by) + 0.24 * own < gone { continue }
+        d.row = if d.row > 0 { (d.row as f32 * (1.0 - 0.4 * gone)).round() as i32 } else { d.row };
+        d.rgb = std::array::from_fn(|k| (d.rgb[k] as f32 + (shade[k] - d.rgb[k] as f32) * (1.5 * gone).min(1.0)) as u8);
+        out.retain(|o: &FigureDot| (o.col, o.row) != (d.col, d.row));
+        out.push(d);
+    }
+    out
+}
+
 /// The steps by which it lies down.
 fn settles(kin: Kin) -> &'static [(f32, Key)] {
     match kin { Kin::Roe => &ROE_SETTLES, Kin::Fox => &FOX_SETTLES, Kin::Hare => &HARE_SETTLES, _ => &[] }
@@ -421,11 +445,37 @@ fn hold(view: &View, f: &Figure, look: FigureLook, min_px: f32, clock: f32) -> O
             let (pic, side) = if asleep { (sleep, true) } else { (rest[seen as usize], seen == Seen::Side) };
             dots(pic, 0, left && side, &g)
         }),
+        // One that died curled up or bedded lies as it slept.
+        Shows::Dead if f.hint == Hint::Sleep => lies(kin, f.size).map(|(_, sleep)| {
+            let pic: ([i32; 2], Pic, Pic) = ([sleep[0].len() as i32 / 2, 1], sleep, &[]);
+            if f.phase == fv_draw::OVER_ITS_BODY { return sinking(pic, left, &g) }
+            let mut out = remains(pic, left, &g);
+            out.retain(|d| d.rgb != BONE);
+            out
+        }),
         Shows::Dead => dead(kin, f.size).map(|turned| {
             // Its legs on its left if that is away from us, or its right
             // (by its own heading, not the step nearest: on the line between, right).
             let left = way[0] < way[1] - 1e-6;
-            remains(turned[seen as usize], left == (seen == Seen::Side), &g)
+            let how = if f.phase == fv_draw::OVER_ITS_BODY { sinking } else { remains };
+            let mut out = how(turned[seen as usize], left == (seen == Seen::Side), &g);
+            // From the side it leans the way it lies: down the screen or up
+            // it, and with the ground.
+            if seen == Seen::Side {
+                let across = 2.0 * (way[0] - way[1]);
+                let down = |col: i32| {
+                    let s = (col as f32 * art / across).clamp(-0.7 * f.size, 0.7 * f.size);
+                    let rise = ground(base[0] + way[0] * s, base[1] + way[1] * s) - ground(base[0], base[1]);
+                    ((s * (way[0] + way[1]) - 2.0 * rise) / art).round() as i32
+                };
+                // From the middle out, a row a column at most, or it comes
+                // apart on steep and broken ground.
+                let far = out.iter().map(|d| d.col.abs()).max().unwrap_or(0);
+                let side = |sign: i32| (1..=far).scan(0, |at, n| { *at += (down(sign * n) - *at).clamp(-1, 1); Some(*at) }).collect::<Vec<i32>>();
+                let (behind, ahead) = (side(-1), side(1));
+                for d in &mut out { if d.col != 0 { d.row -= if d.col < 0 { behind[-d.col as usize - 1] } else { ahead[d.col as usize - 1] } } }
+            }
+            out
         }),
         Shows::Lie(_) => Some(dots(BIRD_SLEEP[seen as usize], 0, left && seen == Seen::Side, &g)),
         Shows::Flight(i, up) => Some(dots(BIRD_FLIGHT[seen as usize][i], up, left && seen == Seen::Side, &g)),
@@ -730,6 +780,21 @@ mod tests {
     }
 
     #[test]
+    fn one_that_died_asleep_lies_curled_and_shows_no_bones() {
+        let v = field();
+        let at = [20.0, 20.0, 5.0];
+        for f in [Figure { size: 11.5, ..fawn(at, Hint::Sleep, 0.0) }, fox(at, Hint::Sleep, 0.0), hare(at, Hint::Sleep, 0.0)] {
+            let look = |dead: u8, hint: Hint| frame(&v, &Figure { dead, hint, ..f.clone() }, 0.0).1.expect("a picture");
+            // Whole on the first day, as many art pixels as asleep, and not stretched out.
+            assert_eq!(look(1, Hint::Sleep).len(), look(0, Hint::Sleep).len());
+            assert_ne!(look(1, Hint::Sleep), look(1, Hint::Rest));
+            let left: Vec<usize> = (1..=255).map(|d| look(d, Hint::Sleep).len()).collect();
+            assert!(left.windows(2).all(|p| p[1] <= p[0]) && left[254] == 0, "{left:?}");
+            assert!((1..=255).all(|d| look(d, Hint::Sleep).iter().all(|p| p.rgb != BONE)));
+        }
+    }
+
+    #[test]
     fn one_lying_or_dead_in_the_air_is_drawn_as_it_came() {
         let v = field();
         for (hint, dead) in [(Hint::Rest, 0), (Hint::Sleep, 0), (Hint::Rest, 1)] {
@@ -772,22 +837,29 @@ mod tests {
         }
     }
 
-    /// A known gap (fv-soak/known-gaps/, WO30, 23 Dec 2026).
+    /// It leans the way it lies: head down the screen or up it, by as much as
+    /// its trunk does, and on a slope with the ground.
     #[test]
-    #[should_panic(expected = "one lying at a slant is drawn as one straight across")]
-    fn a_dead_animal_is_drawn_at_the_slant_it_lies() {
-        let v = field();
-        let lies = |facing| frame(&v, &Figure { dead: 1, size: 11.5, facing, ..fawn([20.0, 20.0, 5.0], Hint::Rest, 0.0) }, 0.0).1.expect("a picture");
-        assert_ne!(lies([1.0, 0.0]), lies([0.7071, -0.7071]), "one lying at a slant is drawn as one straight across");
-    }
-
-    /// A known gap (fv-soak/known-gaps/, WO30, 23 Dec 2026).
-    #[test]
-    #[should_panic(expected = "one dead on a slope is drawn as on the level")]
-    fn a_dead_animal_tilts_with_the_slope_it_lies_on() {
+    fn a_dead_animal_leans_as_it_lies() {
+        let lean = |v: &View, at: [f32; 3], a: f32| {
+            let d = frame(v, &Figure { dead: 1, size: 11.5, facing: [a.cos(), a.sin()], ..fawn(at, Hint::Rest, 0.0) }, 0.0).1.unwrap();
+            // Down the screen per art pixel to the right, over its trunk's middle rows.
+            let row = |to: std::ops::RangeInclusive<i32>| { let r: Vec<i32> = d.iter().filter(|p| to.contains(&p.col)).map(|p| p.row).collect(); r.iter().min().map(|&m| m as f32).unwrap() };
+            (row(-4..=-3) - row(3..=4)) / 7.0
+        };
+        let (flat, at) = (field(), [24.0, 24.0, 5.0]);
+        let quarter = std::f32::consts::FRAC_PI_4;
+        assert!(lean(&flat, at, -quarter).abs() < 0.15);
+        // Along +x: right and down, a cell across for half a cell down; along
+        // -y: right and up; and the other way round the same lines.
+        for (a, want) in [(0.0, 0.5), (-2.0 * quarter, -0.5), (4.0 * quarter, 0.5), (2.0 * quarter, -0.5)] {
+            assert!((lean(&flat, at, a) - want).abs() < 0.25, "heading {a}: {}", lean(&flat, at, a));
+        }
+        // Up a slope of one in three to the right: a third of 1.41 cells up
+        // for each 2.83 native pixels across.
         let (v, h) = hill();
-        let lies = |v: &View, at: [f32; 3]| frame(v, &Figure { dead: 1, size: 11.5, facing: [0.7071, -0.7071], ..fawn(at, Hint::Rest, 0.0) }, 0.0).1.expect("a picture");
-        assert_ne!(lies(&v, [24.0, 24.0, h(24.0)]), lies(&field(), [24.0, 24.0, 5.0]), "one dead on a slope is drawn as on the level");
+        let up = lean(&flat, at, -quarter) - lean(&v, [24.0, 24.0, h(24.0)], -quarter);
+        assert!((0.1..0.35).contains(&up), "{up}");
     }
 
     /// A leg in a wall too tall to be ground stays there, hidden; one in a low

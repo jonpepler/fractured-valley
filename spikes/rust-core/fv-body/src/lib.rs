@@ -22,6 +22,7 @@ pub mod fall;
 pub mod fly;
 pub mod ground;
 pub mod joint;
+pub mod lying;
 pub mod pose;
 pub mod rest;
 pub mod save;

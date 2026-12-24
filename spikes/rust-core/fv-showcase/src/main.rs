@@ -728,6 +728,7 @@ fn main() {
     // The fallen roe as a death (WO24's `Bodies::die`): a roe body placed
     // at the spot dies there, on the script (nothing in the world kills it),
     // its tissue laid as flesh where it stood, wearing its coat for fv-rot.
+    let mut fallen: Option<(fv_body::die::Death, u8)> = None;
     if a.roe == "body" {
         let mut deer = fv_body::Bodies::default();
         let (x, y) = (lay.carcass[0] + 7, lay.carcass[1] + 3);
@@ -740,6 +741,7 @@ fn main() {
             if a.rot && rot.adopt(&sim, at) { rot.set_coat(at, *coat); adopted += 1 }
         }
         println!("roe: died as a body (fv-body die), {} flesh cells, {adopted} taken by rot", d.flesh.len());
+        fallen = Some((d, 0));
     }
     exact(&sim, &wild, "start");
     // FV_COLUMN=X,Y: print the substances up each column within 3 cells of
@@ -763,7 +765,7 @@ fn main() {
     // The caption rule's sentence, fixed for the run, wrapped to the frame;
     // the band under the picture holds the date line and all of it.
     let who = match a.villagers.as_str() { "mind" => "village (mind-lab)", "script" => "SCRIPTED villagers", _ => "" };
-    let roe_note = if a.roe == "body" { " | scripted: the fallen roe's death (an fv-body deer that dies at the start; nothing kills it)" } else { " | placed by hand: the fallen roe (flesh cells)" };
+    let roe_note = if a.roe == "body" { " | scripted: the fallen roe's death (an fv-body deer that dies at the start; nothing kills it), its first days a hand-drawn picture over its cells" } else { " | placed by hand: the fallen roe (flesh cells)" };
     let rot_note = if a.rot { " | rot at each day's mean temperature, humidity and rain (fv-plants' calendar); no day and night swing" } else { "" };
     let line = format!("sim: ground, light, plants{grown_note}, rot, bodies (fv-body) | composited: {who}{}wildlife (WO26 lab; some deaths a labelled stand-in for unmodelled predators){roe_note}{rot_note} | *overlay", if who.is_empty() { "" } else { ", " });
     let (kk, kk2) = (a.scale.max(1) as i32, (a.scale.max(1) as i32 * 2 / 3).max(1));
@@ -992,6 +994,14 @@ fn main() {
         let clip = clipped(&figures, &sim.world);
         if clip > 0 { clips += clip; println!("frame {f}: {clip} figure(s) clipping solid matter") }
         let covers = if a.rot { rot.covers(&sim) } else { Vec::new() };
+        // The fallen roe's picture over its cells, while it can be told (WO30).
+        if let Some((d, before)) = fallen.as_mut().filter(|_| a.rot) {
+            let state: Vec<(u8, u8)> = d.flesh.iter().map(|c| (rot.rot_state(c.map(|v| v as usize)).map_or(0, |s| s.fur), covers.iter().find(|v| v.at == c.map(|v| v as i32)).map_or(0, |v| v.wet))).collect();
+            match fv_body::lying::figure(d, state, *before) {
+                Some(f) => { *before = f.dead; figures.push(f) }
+                None => fallen = None,
+            }
+        }
         renderer.set_sky(&sky);
         renderer.exposure.sky_w_m2 = Some((sky.sun_w_m2 + sky.sky_w_m2) as f32);
         renderer.sky_light_w_m2 = Some(sky.sky_w_m2 as f32);

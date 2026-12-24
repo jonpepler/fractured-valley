@@ -411,6 +411,28 @@ fn a_moment_looks_the_same_jumped_to_as_played_to() {
     }
 }
 
+/// Over the body's own cells a dead animal's picture sinks away: little by
+/// little, and at the last it is next to nothing, so where it ends doesn't show.
+#[test]
+fn a_dead_animals_picture_sinks_into_its_body() {
+    let (mut r, v, _) = renderer();
+    let fur = [138, 98, 62];
+    let look = |r: &mut Renderer, dead: Option<u8>| {
+        let f = |dead| Figure { id: 1, plan: Plan::Quadruped, at: [12.0, 12.0, 5.0], hint: Hint::Rest, size: 13.0, colours: [fur; 7], facing: [0.7071, -0.7071], dead, phase: fv_draw::OVER_ITS_BODY, marks: vec![(Mark::Rump, [235, 230, 220])], ..Figure::default() };
+        draw(r, &v, dead.map(f).into_iter().collect())
+    };
+    let none = look(&mut r, None);
+    // The mean difference of colour over the picture's own box (of 255).
+    let whole = look(&mut r, Some(1));
+    let on: Vec<usize> = whole.chunks(4).zip(none.chunks(4)).enumerate().filter(|(_, (a, b))| a != b).map(|(i, _)| i).collect();
+    let off = |a: &[u8], b: &[u8]| on.iter().map(|&i| (0..3).map(|k| a[4 * i + k].abs_diff(b[4 * i + k]) as f32).sum::<f32>() / 3.0).sum::<f32>() / on.len() as f32;
+    let frames: Vec<Vec<u8>> = (1..=254).step_by(11).chain([254]).map(|d| look(&mut r, Some(d))).collect();
+    let steps: Vec<f32> = frames.windows(2).map(|p| off(&p[1], &p[0])).collect();
+    let (first, last) = (off(&whole, &none), off(frames.last().unwrap(), &none));
+    assert!(first > 15.0 && last < 0.05 * first, "whole {first}, at the last {last}");
+    assert!(steps.iter().all(|&s| s < 0.2 * first), "{first}: {steps:?}");
+}
+
 /// A small fawn's spots stay spots from every side, walking and running:
 /// single art pixels, two of them or more, every one on its body.
 #[test]
