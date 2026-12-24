@@ -19,7 +19,7 @@ permissions:
 
 concurrency:
   group: cell-5cm
-  cancel-in-progress: true
+  cancel-in-progress: false
 
 env:
   CARGO_TERM_COLOR: never # ci/cell-5cm.mjs reads the output
@@ -39,7 +39,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: spikes/rust-core
-          key: cell-5cm
+          key: cell-5cm-${{ matrix.crate }} # each its own: a crate passed over would save an empty one
       - name: Software Vulkan (some tests draw or run on a graphics adapter)
         run: |
           sudo apt-get update -q
