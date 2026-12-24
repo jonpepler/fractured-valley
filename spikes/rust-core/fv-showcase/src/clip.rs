@@ -232,13 +232,15 @@ pub fn run(w: &World, s: Spec) {
         if std::env::var("FV_LIGHT_TRACE").is_ok() && f % 20 == 0 {
             let w = &sim.world;
             let (mut n, mut sum, mut top, mut over, mut hot, mut all_over) = (0, 0.0f32, 0.0f32, 0, -273.0f64, 0);
+            let (mut kinds, mut subs_lit) = ([0usize; 4], std::collections::BTreeMap::<u8, usize>::new());
             for (i, c) in view.cells.iter().enumerate() {
                 let g: f32 = c.glow.iter().sum();
                 if g > 0.005 { all_over += 1 }
                 let (x, y, z) = (i % view.nx, (i / view.nx) % view.ny, i / (view.nx * view.ny));
                 let e = w.get(x, y, z);
-                if e.lit { n += 1; sum += g; top = top.max(g); if g > 0.005 { over += 1 } hot = hot.max(e.gas_temperature().celsius_f64()) }
+                if e.lit { n += 1; sum += g; top = top.max(g); if g > 0.005 { over += 1 } hot = hot.max(e.gas_temperature().celsius_f64()); kinds[(c.kind as usize).min(3)] += 1; subs_lit.entry(e.substance).and_modify(|k| *k += 1).or_insert(1); if f == 0 && n <= 6 { println!("light trace: lit cell {x},{y},{z} substance {} kind {} glow {g:.4} W gas {:.0} C", e.substance, c.kind, e.gas_temperature().celsius_f64()) } }
             }
+            println!("light trace: frame {f}: lit cells by view kind [air, solid, porous, other] {kinds:?}; by substance {subs_lit:?}");
             println!("light trace: frame {f}: {n} lit cells, glow sum {sum:.4} W, most {top:.4} W, {over} lit over 0.005 W ({all_over} cells of any kind), hottest lit gas {hot:.0} C");
         }
         if !s.light.is_empty() { for (a, r) in acc.iter_mut().zip(rings(&sim, hx, hy, &RADII)) { a.0 += r.0; a.1 += r.1 } }
