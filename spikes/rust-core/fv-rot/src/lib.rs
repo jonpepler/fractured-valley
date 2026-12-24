@@ -278,7 +278,9 @@ pub struct Patch {
     /// (µg; [`Rot::set_live`]).
     pub live_target: u32,
     /// Flesh and food: the spoilage organisms' count, ln(cells per g) in
-    /// 1/256 units (see [`spoil`]). Zero for litter and soil.
+    /// 1/256 units (see [`spoil`]). Zero for litter and soil, but for grass
+    /// with [`STANDS`] set: with `larvae`, how much of `pool[LIVE]` is straw
+    /// ([`straw_share`]).
     pub load: i16,
     /// Wood and litter: the VTT mould index × 256 (see [`mould`]).
     pub mould: i16,
@@ -309,6 +311,9 @@ pub struct Work {
     pub start: i64,
     pub n_short: i64,
     pub live_target: i64,
+    /// Grass: how much of `pool[LIVE]` is dead and standing: kept from rot as
+    /// live tissue is, but air-dry (µg; [`Rot::set_grass`]).
+    pub standing: i64,
     pub load: i32,
     pub mould: i32,
     pub last: u8,
@@ -339,6 +344,13 @@ pub const AWAY: u8 = 4;
 const DRIED: u8 = 8;
 /// Flesh: the brood on it is a later one ([`Work::later`]).
 const LATER: u8 = 16;
+/// Grass: some of it stands dead ([`Work::standing`], kept by [`straw_share`]).
+const STANDS: u8 = 32;
+
+/// What of `kept` µg is `straw`, in 1/2²⁴, for a patch's 24 bits that grass
+/// has no other use for: exact to the µg for up to 8 g (a full cell of grass holds about 5) ([`straw_of`]).
+fn straw_share(straw: i64, kept: i64) -> u32 { ((((straw as i128) << 24) + kept as i128 / 2) / kept.max(1) as i128).clamp(0, (1 << 24) - 1) as u32 }
+fn straw_of(share: u32, kept: i64) -> i64 { ((kept as i128 * share as i128 + (1 << 23)) >> 24) as i64 }
 
 fn u(v: i64) -> u32 { debug_assert!((0..=u32::MAX as i64).contains(&v), "a label out of 32-bit range: {v}"); v.clamp(0, u32::MAX as i64) as u32 }
 
@@ -346,8 +358,8 @@ impl Patch {
     pub fn work(&self) -> Work {
         Work {
             kind: self.kind, pool: self.pool.map(|v| v as i64), n: [self.n[0] as i64, self.n[1] as i64, self.n[2] as i64, self.n[3] as i64, 0],
-            nh4: self.nh4 as i64, no3: self.no3 as i64, start: self.start as i64, n_short: self.n_short as i64, live_target: self.live_target as i64,
-            load: self.load as i32,
+            nh4: self.nh4 as i64, no3: self.no3 as i64, start: self.start as i64, standing: if self.flags & STANDS != 0 { straw_of((self.larvae as u32) << 16 | self.load as u16 as u32, self.pool[LIVE] as i64) } else { 0 }, n_short: self.n_short as i64, live_target: self.live_target as i64,
+            load: if self.flags & STANDS != 0 { 0 } else { self.load as i32 },
             mould: if self.kind == Kind::Flesh { 0 } else { self.mould as i32 },
             last: self.last, eager: self.flags & 1 != 0, reported: self.flags & 2 != 0, away: self.flags & AWAY != 0,
             larvae: if self.kind == Kind::Flesh { (self.larvae as i64) << 15 | self.mould as i64 } else { 0 },
@@ -357,11 +369,12 @@ impl Patch {
     }
     pub fn store(w: &Work) -> Patch {
         debug_assert_eq!(w.n[LIVE], 0, "live tissue's N is the plant layer's, not a label here");
+        let straw = (w.kind == Kind::Litter && w.standing > 0).then(|| straw_share(w.standing, w.pool[LIVE]));
         Patch {
             kind: w.kind, pool: w.pool.map(u), n: [u(w.n[0]), u(w.n[1]), u(w.n[2]), u(w.n[3])], nh4: u(w.nh4), no3: u(w.no3), start: u(w.start),
-            n_short: u(w.n_short), live_target: u(w.live_target), load: w.load.clamp(i16::MIN as i32, i16::MAX as i32) as i16,
+            n_short: u(w.n_short), live_target: u(w.live_target), load: straw.map_or(w.load.clamp(i16::MIN as i32, i16::MAX as i32) as i16, |s| s as u16 as i16),
             mould: if w.kind == Kind::Flesh { (w.larvae.clamp(0, (255 << 15) | 0x7FFF) & 0x7FFF) as i16 } else { w.mould.clamp(0, i16::MAX as i32) as i16 },
-            last: w.last, flags: w.eager as u8 | (w.reported as u8) << 1 | if w.away { AWAY } else { 0 } | if w.dried { DRIED } else { 0 } | if w.later { LATER } else { 0 }, larvae: if w.kind == Kind::Flesh { (w.larvae.clamp(0, 255 << 15) >> 15) as u8 } else { 0 },
+            last: w.last, flags: w.eager as u8 | (w.reported as u8) << 1 | if w.away { AWAY } else { 0 } | if w.dried { DRIED } else { 0 } | if w.later { LATER } else { 0 } | if straw.is_some() { STANDS } else { 0 }, larvae: if w.kind == Kind::Flesh { (w.larvae.clamp(0, 255 << 15) >> 15) as u8 } else { straw.map_or(0, |s| (s >> 16) as u8) },
         }
     }
     pub fn organic(&self) -> i64 { self.pool.iter().map(|&v| v as i64).sum() }
@@ -410,25 +423,33 @@ pub fn dead_share(c: &Cell) -> i64 {
     ((dry - live) as i128 * kin::ONE as i128 / dry as i128) as i64
 }
 
-/// The cell as its dead matter alone sees it: `live` µg of live tissue's
-/// volatile part taken out, with the rest of that tissue and the water it
-/// holds (1 200 ‰ of its dry mass, as [`dead_share`]), so the dead share's wetness isn't the living grass's.
+/// Water in dead grass still standing, ‰ of its dry mass: air-dry [U]. It is
+/// what the plants (fv-plants) keep such grass at, and has to agree with them.
+const STANDING_WATER: i128 = 120;
+
+/// The cell as its rotting matter alone sees it: `live` µg of the volatile
+/// part of what is kept from rot taken out, with the rest of that tissue and
+/// the water it holds, so the dead share's wetness isn't the living grass's:
+/// 1 200 ‰ of its dry mass in live tissue (as [`dead_share`]), and
+/// [`STANDING_WATER`] in the `standing` µg of it that are dead.
 /// With no dead organic matter left (all of it live), it reads dry: there
 /// is nothing dead to be wet.
-fn dead_view(c: &Cell, live: i64, subs: &[Substance]) -> Cell {
+fn dead_view(c: &Cell, p: &Work, subs: &[Substance]) -> Cell {
     let mut d = *c;
-    let live = live.min(d.solid[VOLATILE].0).max(0);
+    let live = p.pool[LIVE].min(d.solid[VOLATILE].0).max(0);
+    let standing = p.standing.clamp(0, live);
     if live > 0 && live == d.solid[VOLATILE].0 { d.water.0 = 0; return d }
     // The live pool is the tissue's volatile part: its char and mineral
     // parts (grass's make-up, WO25's) and its water go with it.
     let [v, ch, mn] = subs[GRASS as usize].composition;
     let v = v.max(1);
-    let part = |k: i64| (live as i128 * k as i128 / v as i128) as i64;
+    let of = |what: i64, k: i64| (what as i128 * k as i128 / v as i128) as i64;
+    let part = |k: i64| of(live, k);
     d.solid[VOLATILE].0 -= live;
     d.solid[CHAR].0 -= part(ch).min(d.solid[CHAR].0.max(0));
     d.solid[MINERAL].0 -= part(mn).min(d.solid[MINERAL].0.max(0));
-    let tissue = part(v + ch + mn);
-    d.water.0 -= (tissue as i128 * 1_200 / 1_000).min(d.water.0.max(0) as i128) as i64;
+    let (green, straw) = (of(live - standing, v + ch + mn), of(standing, v + ch + mn));
+    d.water.0 -= ((green as i128 * 1_200 + straw as i128 * STANDING_WATER) / 1_000).min(d.water.0.max(0) as i128) as i64;
     d
 }
 
@@ -592,7 +613,7 @@ impl Rot {
             }
         }
         if kind == Kind::Flesh { self.tops = None }
-        self.patches.insert(at, Patch::store(&Work { kind, pool, n, nh4, no3, start, load, n_short: 0, live_target: 0, mould: 0, gate: 0, n_mid: 0,
+        self.patches.insert(at, Patch::store(&Work { kind, pool, n, nh4, no3, start, load, n_short: 0, live_target: 0, standing: 0, mould: 0, gate: 0, n_mid: 0,
             // A new patch owes no time yet (counted from the end of the last
             // step); one already tracked keeps what it is owed.
             last: self.patches.get(&at).map_or(self.steps.wrapping_sub(1) as u8, |p| p.last), eager: false,
@@ -1087,7 +1108,7 @@ impl Rot {
             let mut p = self.patches[&at].work();
             let c = *w.get(at[0], at[1], at[2]);
             // Standing grass: water held in live blades doesn't percolate.
-            let wet = match p.kind { Kind::Wood => kin::f_wood_moisture(&c), Kind::Litter => kin::f_litter_moisture(&dead_view(&c, p.pool[LIVE], &w.subs)), _ => ONE };
+            let wet = match p.kind { Kind::Wood => kin::f_wood_moisture(&c), Kind::Litter => kin::f_litter_moisture(&dead_view(&c, &p, &w.subs)), _ => ONE };
             // Drains the step's mean mineral N (`step_patch`), not the step-end pool.
             let down = decay_at(n_mid.clamp(0, p.nh4 + p.no3), leach, wet, dither(key(at), self.steps, 5));
             let up = (p.n_short as i128 * prm.draw_up as i128 / 1_000).min(soil_n as i128 / 10) as i64;
@@ -1478,7 +1499,7 @@ fn step_patch(prm: &Params, rt: &Rates, tally: &mut Tally, w: &mut World, books:
         let ft = f_temp(t);
         // Standing grass: the live share holds its own water (WO25's
         // 1 200 ‰), so the dead share's wetness is what's left over it.
-        let dead = if p.kind == Kind::Litter && p.pool[LIVE] > 0 { dead_view(&c, p.pool[LIVE], subs) } else { c };
+        let dead = if p.kind == Kind::Litter && p.pool[LIVE] > 0 { dead_view(&c, p, subs) } else { c };
         let fw = match p.kind {
             Kind::Wood => f_wood_moisture(&c),
             Kind::Litter => f_litter_moisture(&dead),
@@ -1752,7 +1773,38 @@ impl Rot {
     /// [`Rot::set_live`] for live tissue of the given composition (parts per
     /// thousand [volatile, char, mineral], as `Substance::composition`).
     pub fn set_live_as(&mut self, at: [usize; 3], tissue_ug: i64, composition: [i64; 3], sim: &Sim) {
-        let live_ug = (tissue_ug.max(0) as i128 * composition[0].clamp(0, 1_000) as i128 / 1_000) as i64;
+        let live = (tissue_ug.max(0) as i128 * composition[0].clamp(0, 1_000) as i128 / 1_000) as i64;
+        self.keep(at, live, None, sim)
+    }
+
+    /// Tells rot about a grass cell: `live_ug` of live grass and `lying_ug` of
+    /// dead grass lying on the ground, dry tissue mass as the plants report
+    /// it (grass's make-up). Whatever else is there stands dead: straw, held
+    /// off the ground and air-dry, which rot leaves alone as it does the
+    /// living, counting only its own water with it. Dew and the damp of the
+    /// soil on what lies are the caller's to put in the cell.
+    ///
+    /// Takes the place of [`Rot::set_live`] for that cell, and like it wants
+    /// calling straight after the plants move matter. Both figures come in
+    /// one call so that grass that has just died goes straight to the
+    /// standing, and only what falls joins the litter. After rot has had
+    /// its share, [`Rot::lying`] says what is left.
+    pub fn set_grass(&mut self, at: [usize; 3], live_ug: i64, lying_ug: i64, sim: &Sim) {
+        let v = sim.world.subs[GRASS as usize].composition[0].clamp(0, 1_000) as i128;
+        let of = |dry: i64| (dry.max(0) as i128 * v / 1_000) as i64;
+        self.keep(at, of(live_ug), Some(of(lying_ug)), sim)
+    }
+
+    /// Dead grass lying in a cell (µg of dry tissue, as [`Rot::set_grass`]
+    /// takes it): what it was last told, less what has rotted since.
+    pub fn lying(&self, at: [usize; 3], sim: &Sim) -> i64 {
+        let v = sim.world.subs[GRASS as usize].composition[0].max(1) as i128;
+        self.patches.get(&at).filter(|p| p.kind == Kind::Litter).map_or(0, |p| { let p = p.work(); ((p.organic() - p.pool[LIVE]) as i128 * 1_000 / v) as i64 })
+    }
+
+    /// Labels `live_ug` (volatile part) of a cell live, and with `lying` all
+    /// the rest but that much as standing dead.
+    fn keep(&mut self, at: [usize; 3], live_ug: i64, lying: Option<i64>, sim: &Sim) {
         // A cell not yet tracked is adopted here. Either way the live tissue
         // already in it is labelled live at once, so roots that grew before
         // this call (or before rot came along) don't rot.
@@ -1762,12 +1814,15 @@ impl Rot {
         // tree's wood must not start to rot, and nothing live needs no patch.
         if fresh {
             let c = sim.world.get(at[0], at[1], at[2]);
-            if live_ug <= 0 || !(c.substance == SOIL || c.substance == GRASS) || !self.adopt(sim, at) { return }
+            if (live_ug <= 0 && lying.is_none()) || !(c.substance == SOIL || c.substance == GRASS) || !self.adopt(sim, at) { return }
         }
-        let live_ug = live_ug.min(sim.world.get(at[0], at[1], at[2]).solid[VOLATILE].0);
+        let vol = sim.world.get(at[0], at[1], at[2]).solid[VOLATILE].0;
+        let live_ug = live_ug.min(vol);
         let Some(stored) = self.patches.get_mut(&at) else { return };
         let mut p = stored.work();
-        p.live_target = live_ug.max(0);
+        // (A cell of soil has none standing. Told nothing, what stood stands.)
+        p.standing = match lying { Some(l) if p.kind == Kind::Litter => (vol - live_ug - l).max(0), Some(_) => 0, None => p.standing.min(vol - live_ug) };
+        p.live_target = live_ug.max(0) + p.standing;
         p.reported = true;
         // Matter added since the last step is filed first (filling the live
         // pool up to the new figure), as the step would.
@@ -1815,7 +1870,7 @@ impl Rot {
     /// plant layer last reported, less what has since left the cell. With
     /// rot on, the soil's own humus decays slowly, so "organic matter above
     /// the soil's base share" undercounts roots; this is the figure to read.
-    pub fn live(&self, at: [usize; 3]) -> i64 { self.patches.get(&at).map_or(0, |p| p.work().pool[LIVE] as i64) }
+    pub fn live(&self, at: [usize; 3]) -> i64 { self.patches.get(&at).map_or(0, |p| { let p = p.work(); p.pool[LIVE] - p.standing }) }
 
     /// Plant-available mineral N in a soil cell (µg N).
     pub fn soil_n(&self, at: [usize; 3]) -> i64 { self.patches.get(&at).map_or(0, |p| p.nh4 as i64 + p.no3 as i64) }
@@ -1944,7 +1999,7 @@ impl Rot {
             };
             if amount == 0 { continue }
             let c = w.get(at[0], at[1], at[2]);
-            let wet = (mould::moisture(&dead_view(c, p.pool[LIVE], &w.subs)) * 255 / 1_500).clamp(0, 255) as u8;
+            let wet = (mould::moisture(&dead_view(c, &p, &w.subs)) * 255 / 1_500).clamp(0, 255) as u8;
             for (face, d) in faces {
                 if open(at, d) {
                     // Wood and litter: the shaded, wet underside grows most,
@@ -2061,6 +2116,11 @@ impl Fluxes {
 /// difference is shared over the pools in proportion, the last taking the
 /// remainder; new matter of the cell's own kind joins the litter.
 fn reconcile(p: &mut Work, c: &Cell, prm: &Params) {
+    refile(p, c, prm);
+    // (A fire can take what was kept from rot too.)
+    p.standing = p.standing.min(p.pool[LIVE]);
+}
+fn refile(p: &mut Work, c: &Cell, prm: &Params) {
     clamp_mineral_n(p, c);
     let vol = c.solid[VOLATILE].0;
     let org = p.organic();
@@ -2130,7 +2190,8 @@ fn reconcile(p: &mut Work, c: &Cell, prm: &Params) {
         p.n[k] -= nt;
         taken += t;
     }
-    // Any remainder left by a pool that ran dry comes from the largest.
+    // Any remainder left by a pool that ran dry comes from the largest; out
+    // of what is kept from rot, the straw goes first, and the living last.
     let mut short = take - taken;
     while short > 0 {
         let k = (0..POOLS).max_by_key(|&k| p.pool[k]).unwrap();
@@ -2139,6 +2200,11 @@ fn reconcile(p: &mut Work, c: &Cell, prm: &Params) {
         p.pool[k] -= t;
         short -= t;
         if p.n[k] > p.pool[k] { p.n[k] = p.pool[k] }
+        if k == LIVE {
+            let straw = t.min(p.standing);
+            p.standing -= straw;
+            p.live_target = (p.live_target - straw).max(0);
+        }
     }
 }
 
@@ -2152,5 +2218,21 @@ fn clamp_mineral_n(p: &mut Work, c: &Cell) {
         let a = over.min(p.no3);
         p.no3 -= a;
         p.nh4 -= over - a;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Straw kept as a share of a patch's 24 spare bits comes back to the µg.
+    #[test]
+    fn straw_comes_back_from_its_share_to_the_microgram() {
+        for kept in [1i64, 3, 1_000, 3_799_999, 8_388_607] {
+            for k in 0..=1_000 {
+                let straw = (kept as i128 * k / 1_000) as i64;
+                assert_eq!(straw_of(straw_share(straw, kept), kept), straw, "{straw} of {kept}");
+            }
+        }
     }
 }

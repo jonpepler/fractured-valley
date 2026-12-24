@@ -318,3 +318,83 @@ fn a_cold_snap_inside_a_fortnight_slows_the_soil() {
     let share = (mild - snap) as f64 / (mild - cold) as f64;
     assert!((0.2..0.4).contains(&share), "{share:.2} of the way");
 }
+
+/// Grass eaten or burnt between the plants' reports: what is lying goes
+/// first, then the straw, then the living, and rot's figures never come to
+/// more than is there.
+#[test]
+fn grass_taken_from_a_cell_leaves_no_more_than_is_there() {
+    let t = celsius(10);
+    let mut w = World::new(3, 3, 3, 1, t);
+    w.set(1, 1, 0, Cell::solid_of(SOIL, 1000, 250, t, &w.subs));
+    w.set(1, 1, 1, Cell::solid_of(GRASS, 1000, 500, t, &w.subs));
+    let vol = |s: &Sim| s.world.get(1, 1, 1).solid[fv_core::cell::VOLATILE].0;
+    let sim = Sim::new(w, Sky::NIGHT);
+    let (all, v) = (vol(&sim), sim.world.subs[GRASS as usize].composition[0]);
+    let dry = |volatile: i64| volatile * 1_000 / v;
+    for gone in [100, 300, 600, 900] {
+        let mut sim = Sim::new(sim.world.clone(), Sky::NIGHT);
+        let mut rot = Rot::new();
+        // A quarter lying, a quarter alive, the rest standing dead.
+        rot.set_grass([1, 1, 1], dry(all / 4), dry(all / 4), &sim);
+        let mut c = *sim.world.get(1, 1, 1);
+        c.solid[fv_core::cell::VOLATILE].0 -= all * gone / 1_000;
+        c.set_temperature(t, &sim.world.subs);
+        sim.world.set(1, 1, 1, c);
+        let mut sim = Sim::new(sim.world.clone(), Sky::NIGHT);
+        rot.advance(&mut sim, 60_000);
+        rot.check(&sim).unwrap();
+        let (left, lying, live) = (vol(&sim), rot.lying([1, 1, 1], &sim) * v / 1_000, rot.live([1, 1, 1]));
+        eprintln!("{gone} ‰ of the grass taken: {left} µg left, {lying} lying, {live} alive");
+        assert!(lying >= 0 && live >= 0 && lying + live <= left + 2);
+        assert!((lying - (all / 4 - all * gone / 1_000).max(0)).abs() <= all / 1_000, "what lay went first");
+        assert!((live - (all / 4).min(left)).abs() <= all / 1_000, "the living went last: {live} of {left}");
+    }
+}
+
+/// Straw standing dead is kept as the living grass is; only what lies rots,
+/// by its own wetness, and rot says what is left of it.
+#[test]
+fn only_the_dead_grass_that_lies_rots() {
+    let t = celsius(10);
+    let v = 760i64;
+    // Dry tissue in the cell: `live` + `standing` + `lying`, µg; the lying
+    // part at `damp` ‰ of water.
+    let run = |standing: i64, damp: i64| {
+        let (live, lying) = (1_500_000i64, 3_000_000i64);
+        let dry = live + standing + lying;
+        let mut w = World::new(4, 4, 4, 1, t);
+        w.set(1, 1, 0, Cell::solid_of(SOIL, 1000, 250, t, &w.subs));
+        let full = Cell::solid_of(GRASS, 1000, 0, t, &w.subs).solid_mass().0;
+        let water = (live * 1_200 + standing * 120 + lying * damp) / 1_000;
+        let mut c = Cell::solid_of(GRASS, 1000, water * 1_000 / dry, t, &w.subs);
+        for k in 0..c.solid.len() { c.solid[k].0 = (c.solid[k].0 as i128 * dry as i128 / full as i128) as i64 }
+        c.water.0 = water;
+        c.set_temperature(t, &w.subs);
+        w.set(1, 1, 1, c);
+        let mut sim = Sim::new(w, Sky::NIGHT);
+        let mut rot = Rot::new();
+        rot.set_grass([1, 1, 1], live, lying, &sim);
+        assert!((rot.live([1, 1, 1]) - live * v / 1_000).abs() <= 1);
+        assert!((rot.lying([1, 1, 1], &sim) - lying).abs() <= 2, "{}", rot.lying([1, 1, 1], &sim));
+        rot.check(&sim).unwrap();
+        let vol = |sim: &Sim| sim.world.get(1, 1, 1).solid[fv_core::cell::VOLATILE].0;
+        let was = vol(&sim);
+        assert_eq!(rot.rot_state([1, 1, 1]).unwrap().left_permille, lying * 1_000 / dry, "straw doesn't hide how much there was at first");
+        rot.advance(&mut sim, 30 * DAY_MS);
+        rot.check(&sim).unwrap();
+        assert_eq!((sim.energy_gap(), sim.mass_gap(), sim.first_impossible()), (0, 0, None));
+        let (left, gone) = (rot.lying([1, 1, 1], &sim), was - vol(&sim));
+        assert!(((lying - left) * v / 1_000 - gone).abs() <= 4, "all that went, went from what lay");
+        assert!((rot.live([1, 1, 1]) - live * v / 1_000).abs() <= 1, "the living is kept");
+        // Half of what stood falls: it joins what lies.
+        rot.set_grass([1, 1, 1], live, left + standing / 2, &sim);
+        assert!((rot.lying([1, 1, 1], &sim) - left - standing / 2).abs() <= 2);
+        rot.check(&sim).unwrap();
+        (lying - left) * 10_000 / lying / 30
+    };
+    let (alone, with_straw, dry) = (run(0, 1_000), run(4_000_000, 1_000), run(4_000_000, 150));
+    eprintln!("lying grass at 10 °C loses {alone} (no straw) and {with_straw} (beside straw) hundredths of a per cent a day damp, {dry} air-dry");
+    assert!((alone - with_straw).abs() <= 1, "straw beside it changes nothing");
+    assert!(alone > 5 && dry <= alone / 5);
+}
