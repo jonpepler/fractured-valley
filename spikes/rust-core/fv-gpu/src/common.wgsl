@@ -350,7 +350,7 @@ fn diffuse_face(lo: u32, a: Side, hi: u32, b: Side, speed: I, axis: u32) -> Flux
         }
     }
 
-    if (both_gas && (gt0(a.excess) || gt0(b.excess))) {
+    if (both_gas && (!iszero(a.excess) || !iszero(b.excess))) {
         let both_solid = !a.permeable && !b.permeable;
         let vol = mn(a.gas_ml, b.gas_ml);
         let over = wsub(wdiv(mulw(a.excess, vol), widen(a.gas_ml)), wdiv(mulw(b.excess, vol), widen(b.gas_ml)));

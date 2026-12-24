@@ -877,9 +877,10 @@ fn sides_main(@builtin(global_invocation_id) id: vec3<u32>) {
     if (fine_fuel(x, s) && lt(t_skin, i_(C_IGNITION))) { reached = divi(muli(i_(i32(x.front)), 1000), 65535); }
     var gm = I(0u, 0u);
     for (var j = 0u; j < 7u; j++) { gm = add(gm, x.gas[j]); }
-    // gas mass − fits, or 0 where nothing fits (t = 0: i64::MAX).
+    // gas mass − fits, signed (short of it draws: transport::side_ref), or
+    // 0 at 0 K (fits is i64::MAX there).
     var over = I(0u, 0u);
-    if (lt(fits, gm)) { over = sub(gm, fits); }
+    if (gt0(t)) { over = sub(gm, fits); }
     let half = muli(k, 2 * C_CELL_MM);
     let cap_cond = select(core_capacity(x, s), gas_capacity(x), !wet && perm);
     put_side(c, array<I, 14>(t, t_cond, t_skin, gas_ml, half, over, flame_t, flame_heat, flame_fill, fuel_g, reached, water_g, cap_cond, skin_capacity(x, s)),

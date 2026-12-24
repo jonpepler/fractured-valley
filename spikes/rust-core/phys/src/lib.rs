@@ -188,7 +188,7 @@ pub fn diffuse_face(lo: &[I; GASES], a: &Side, hi: &[I; GASES], b: &Side, ambien
     // overpressure. The higher side pushes toward the lower, an eighth of the
     // difference over the smaller volume per tick. Into or between solid
     // pores it's a slow seep.
-    if both_gas && (gt0(a.excess) || gt0(b.excess)) {
+    if both_gas && (!iszero(a.excess) || !iszero(b.excess)) {
         let both_solid = !a.permeable && !b.permeable;
         let vol = min(a.gas_ml, b.gas_ml);
         let over = wsub(wdiv(mulw(a.excess, vol), widen(a.gas_ml)), wdiv(mulw(b.excess, vol), widen(b.gas_ml)));

@@ -201,7 +201,11 @@ pub fn side_ref(c: &Cell, subs: &[Substance], ambient: Temperature, fresh: i64, 
         // k × face / half an edge = k·L²/(L/2) = 2·k·L: k [mW/(m·K)] × L [mm]
         // is µW/K (200·k at 10 cm).
         half: Conductance(k * 2 * CELL_MM),
-        excess: Mass((c.gas_mass().0 - fits).max(0)),
+        // Signed: a cell short of what fits draws as one over it pushes. (Only
+        // the excess pushing, never the shortfall drawing, was a valve: gas
+        // churned in a warm closed room went out through its walls' pores
+        // and never came back, 89 g to 4 g in 30 s: WO31 bug 30.)
+        excess: Mass(if t.0 > 0 { c.gas_mass().0 - fits } else { 0 }),
         ambient,
         cap_cond: if !wet && c.permeable(subs) { c.gas_capacity().0 } else { c.core_capacity(subs).0 },
         cap_skin: c.skin_capacity(subs).0,
