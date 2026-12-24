@@ -101,6 +101,7 @@ fn an_eye_adapted_to_the_night_sees_the_camp_dark_and_blue_grey() {
             // The fire's middle keeps its look: what was bright stays as it was.
             let bright: Vec<usize> = world.iter().copied().filter(|&i| lum(&off[i]) >= 160.0).collect();
             let same = bright.iter().filter(|&&i| (lum(&on[i]) - lum(&off[i])).abs() < 12.0).count();
+            eprintln!("the firelit middle: {same} of {} within 12 of unadapted", bright.len());
             assert!(same * 10 >= bright.len() * 9, "the firelit middle keeps its look: {same} of {}", bright.len());
         }
     }
@@ -279,4 +280,75 @@ fn a_person_in_the_open_reads_under_the_moon_as_the_ground_does() {
     let (night, by_day) = (l(&with, &body) / l(&with, &ground), l(&lit, &body) / l(&lit, &ground));
     eprintln!("a person in the grass's colour against the ground beside: by moonlight {:.1} against {:.1} ({night:.2}); by day {:.1} against {:.1} ({by_day:.2})", l(&with, &body), l(&with, &ground), l(&lit, &body), l(&lit, &ground));
     assert!(night >= 0.95 * by_day, "a person under the open moonlit sky is lit as the ground beside: {night:.2} of it, {by_day:.2} by day");
+}
+
+#[test]
+fn a_campfires_ground_pool_holds_its_warm_hue_and_does_not_clip_to_white() {
+    // The firelit, eye-adapted camp: the ground round the fire is many times
+    // the exposure, and should roll off as a warm highlight, not white.
+    let v = camp(Sky::moon(), true, false);
+    let (px, _) = draw(&v, Sky::moon(), true);
+    // The grass top (z 4) within 1.6 m of the fire's middle, not burning.
+    let fire = fv_core::scene::campfire(N, 16).fire;
+    let (fx, fy) = (fire.0 as f32 + 2.0, fire.1 as f32 + 2.0);
+    let cells: Vec<usize> = (0..N * N).filter_map(|c| {
+        let (x, y) = (c % N, c / N);
+        let d = ((x as f32 + 0.5 - fx).powi(2) + (y as f32 + 0.5 - fy).powi(2)).sqrt() / 10.0;
+        let i = (4 * N + y) * N + x;
+        (d < 1.6 && v.cells[i].kind != fv_core::view::AIR && v.cells[i + N * N].kind == fv_core::view::AIR && v.cells[i].glow == [0.0; 3]).then_some(i)
+    }).collect();
+    // Their pixels: those that change when they alone are drawn as stone.
+    let mut day = camp(Sky::afternoon(), false, false);
+    let (grass, _) = draw(&day, Sky::afternoon(), false);
+    for &i in &cells { day.cells[i].substance = fv_core::substance::STONE }
+    let (stone, _) = draw(&day, Sky::afternoon(), false);
+    let mut ring: Vec<usize> = (0..px.len()).filter(|&i| grass[i] != stone[i]).collect();
+    assert!(ring.len() > 200, "the ground round the fire shows: {} pixels", ring.len());
+    let white = ring.iter().filter(|&&i| px[i][..3] == [255, 255, 255]).count();
+    // The brightest tenth of them.
+    ring.sort_by(|&a, &b| lum(&px[b]).total_cmp(&lum(&px[a])));
+    let top = &ring[..ring.len() / 10];
+    let mean = |c: usize| top.iter().map(|&i| px[i][c] as f64).sum::<f64>() / top.len() as f64;
+    let (r, g, b) = (mean(0), mean(1), mean(2));
+    eprintln!("ground pool: {} pixels, {white} white; brightest tenth r {r:.1} g {g:.1} b {b:.1} (b/r {:.2})", ring.len(), b / r);
+    assert!(r > g && g > b, "the brightest firelit ground is warm: r {r:.1} g {g:.1} b {b:.1}");
+    assert!(b / r < 0.6, "and holds its hue: blue {:.2} of red", b / r);
+    assert!(white * 50 <= ring.len(), "and hardly any of it clips to white: {white} of {}", ring.len());
+    // Never pink: in the firelit ground blue never passes green (the
+    // moonlit ground in the wall's shade at the ring's edge is blue-grey,
+    // as it should be), and bright red keeps green near.
+    let pink = ring.iter().filter(|&&i| lum(&px[i]) > 100.0 && px[i][2] > px[i][1]).count();
+    let red = ring.iter().filter(|&&i| px[i][0] > 200 && (px[i][1] as f64) < 0.6 * px[i][0] as f64).count();
+    let bright = top.iter().map(|&i| lum(&px[i])).sum::<f64>() / top.len() as f64;
+    eprintln!("ground pool: {pink} firelit with blue over green, {red} bright red with green under 0.6 of it; brightest tenth lum {bright:.1}");
+    assert_eq!(pink, 0, "no firelit ground with more blue than green");
+    assert_eq!(red, 0, "no bright firelit ground gone red-pink (green under 0.6 of red)");
+    // Nor peach: bright firelit ground has a hue of 32° or more (orange to
+    // yellow), (G − B) ≥ 0.533 (R − B).
+    let hue = |p: &[u8; 4]| { let (r, g, b) = (p[0] as f64, p[1] as f64, p[2] as f64); if r > b { 60.0 * (g - b) / (r - b) } else { 0.0 } };
+    let peach: Vec<f64> = ring.iter().filter(|&&i| px[i][0] > 200 && px[i][0] > px[i][2]).map(|&i| hue(&px[i])).filter(|&h| h < 32.0).collect();
+    eprintln!("ground pool: {} bright pixels under 32° of hue, lowest {:.1}°", peach.len(), peach.iter().copied().fold(60.0, f64::min));
+    assert!(peach.is_empty(), "no peach: {} bright firelit pixels under 32° of hue, lowest {:.1}°", peach.len(), peach.iter().copied().fold(60.0, f64::min));
+    // Still a bright pool: the brightest tenth showed at luminance 245.4
+    // when it clipped to white.
+    assert!(bright >= 0.85 * 245.4, "and reads as bright as before: {bright:.1} against 245.4");
+    // And it falls off smoothly: no dark ring just past the brightest, the
+    // mean of each quarter-metre band of ground never rises going out.
+    let band = |lo: f32, hi: f32| -> Vec<usize> {
+        let cells: Vec<usize> = (0..N * N).filter_map(|c| {
+            let (x, y) = (c % N, c / N);
+            let d = ((x as f32 + 0.5 - fx).powi(2) + (y as f32 + 0.5 - fy).powi(2)).sqrt() / 10.0;
+            let i = (4 * N + y) * N + x;
+            (d >= lo && d < hi && v.cells[i].kind != fv_core::view::AIR && v.cells[i + N * N].kind == fv_core::view::AIR && v.cells[i].glow == [0.0; 3]).then_some(i)
+        }).collect();
+        let mut d = camp(Sky::afternoon(), false, false);
+        for &i in &cells { d.cells[i].substance = fv_core::substance::STONE }
+        let (stone, _) = draw(&d, Sky::afternoon(), false);
+        (0..px.len()).filter(|&i| grass[i] != stone[i]).collect()
+    };
+    let means: Vec<(f32, f64, usize)> = (1..8).map(|k| k as f32 * 0.25).map(|lo| { let b = band(lo, lo + 0.25); (lo, b.iter().map(|&i| lum(&px[i])).sum::<f64>() / b.len().max(1) as f64, b.len()) }).collect();
+    eprintln!("ground by distance (m, mean lum, pixels): {:?}", means.iter().map(|&(d, l, n)| (d, (l * 10.0).round() / 10.0, n)).collect::<Vec<_>>());
+    for w in means.windows(2) {
+        assert!(w[1].1 <= w[0].1 + 0.5, "the pool falls off going out: {:.1} at {} m, {:.1} at {} m", w[0].1, w[0].0, w[1].1, w[1].0);
+    }
 }

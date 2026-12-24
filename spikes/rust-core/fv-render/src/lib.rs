@@ -16,9 +16,10 @@
 //! 4. Blur what is far brighter than the exposure into a bloom image, at
 //!    native size (two 11-tap blurs, across then down).
 //! 5. Scale the native image up by a whole number, add the bloom, tone-map
-//!    it with a filmic curve (the fire's core clips to white while the
-//!    surroundings keep their shading) and draw a dark outline where the
-//!    world meets the sky.
+//!    it with a filmic curve (by day the fire's core clips to white while
+//!    the surroundings keep their shading; by night a firelit highlight
+//!    rolls off in its own hue) and draw a dark outline where the world
+//!    meets the sky.
 //!
 //! Living things (WO28, [`Renderer::set_living`]): with wind, grass and leaf
 //! tufts sway by whole pixels (more the farther they stand from solid
@@ -911,6 +912,80 @@ impl Renderer {
         let target = self.target.clone().expect("render() needs a headless renderer");
         let out = target.create_view(&Default::default());
         self.draw(view, camera, &out);
+        self.read_back(&target)
+    }
+
+    /// The final pass's tone curve alone (for tests): each of `hdr`
+    /// (linear light, 1 = the exposure) as it shows under `sky`'s night,
+    /// RGBA8, through the same composite pass as a frame, with no flames
+    /// and no bloom. At most this renderer's width of them.
+    #[doc(hidden)]
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn tone_probe(&mut self, hdr: &[[f32; 3]], sky: &Sky) -> Vec<[u8; 4]> {
+        assert!(hdr.len() <= self.width as usize, "at most {} samples", self.width);
+        let target = self.target.clone().expect("tone_probe() needs a headless renderer");
+        let size = wgpu::Extent3d { width: self.width, height: self.height, depth_or_array_layers: 1 };
+        let texture = |label| self.device.create_texture(&wgpu::TextureDescriptor {
+            label: Some(label), size, mip_level_count: 1, sample_count: 1, dimension: wgpu::TextureDimension::D2,
+            format: NATIVE_FORMAT, usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST, view_formats: &[],
+            texture_binding_view_dimension: None,
+        });
+        let (colour, flames, bloom) = (texture("probe colour"), texture("probe flames"), texture("probe bloom"));
+        // f16 by truncation (monotonic), every row the same, alpha 1.
+        let half = |v: f32| -> u16 {
+            let b = v.max(0.0).to_bits();
+            let e = ((b >> 23) & 0xff) as i32 - 127 + 15;
+            if e <= 0 { 0 } else if e >= 31 { 0x7bff } else { ((e as u32) << 10 | (b >> 13) & 0x3ff) as u16 }
+        };
+        let mut row: Vec<u16> = Vec::with_capacity(4 * self.width as usize);
+        for i in 0..self.width as usize { let c = hdr.get(i).copied().unwrap_or([0.0; 3]); row.extend([half(c[0]), half(c[1]), half(c[2]), half(1.0)]) }
+        let data: Vec<u16> = (0..self.height).flat_map(|_| row.iter().copied()).collect();
+        let zeros = vec![0u16; data.len()];
+        let layout = wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(8 * self.width), rows_per_image: Some(self.height) };
+        for (t, d) in [(&colour, &data), (&flames, &zeros), (&bloom, &zeros)] {
+            self.queue.write_texture(wgpu::TexelCopyTextureInfo { texture: t, mip_level: 0, origin: wgpu::Origin3d::ZERO, aspect: wgpu::TextureAspect::All }, bytemuck::cast_slice(d), layout, size);
+        }
+        let look = look::look(sky, [0; 3], None, 1.0, self.light_curve, None);
+        let globals = Globals {
+            origin: [0; 2], native_size: [self.width, self.height], out_size: [self.width, self.height], scale: 1, tick: 0,
+            inv_exposure: 1.0, day: 1.0 - look::nightness(sky), depth_div: 1.0, encode_srgb: !self.out_format.has_srgb_suffix() as u32,
+            outline: [0.0; 4], light_curve: self.light_curve, depth_off: 0.0, section: [0; 2], wind: [0.0; 4], look,
+        };
+        self.queue.write_buffer(&self.globals, 0, bytemuck::bytes_of(&globals));
+        let views = [&colour, &flames, &bloom].map(|t| t.create_view(&Default::default()));
+        let group = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("tone probe"),
+            layout: &self.composite_layout,
+            entries: &[
+                wgpu::BindGroupEntry { binding: 0, resource: self.globals.as_entire_binding() },
+                wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(&views[0]) },
+                wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::TextureView(&views[1]) },
+                wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::TextureView(&views[2]) },
+            ],
+        });
+        let out = target.create_view(&Default::default());
+        let mut enc = self.device.create_command_encoder(&Default::default());
+        {
+            let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("tone probe"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &out, depth_slice: None, resolve_target: None,
+                    ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::BLACK), store: wgpu::StoreOp::Store },
+                })],
+                depth_stencil_attachment: None, timestamp_writes: None, occlusion_query_set: None, multiview_mask: None,
+            });
+            pass.set_pipeline(&self.composite_pipe);
+            pass.set_bind_group(0, &group, &[]);
+            pass.draw(0..3, 0..1);
+        }
+        self.queue.submit([enc.finish()]);
+        let px = self.read_back(&target);
+        (0..hdr.len()).map(|i| [px[4 * i], px[4 * i + 1], px[4 * i + 2], px[4 * i + 3]]).collect()
+    }
+
+    /// The headless target's pixels: RGBA8, rows top to bottom.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn read_back(&self, target: &wgpu::Texture) -> Vec<u8> {
         // Copy out, with rows padded to the GPU's 256-byte alignment.
         let row = self.width * 4;
         let padded = row.div_ceil(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT) * wgpu::COPY_BYTES_PER_ROW_ALIGNMENT;
@@ -922,7 +997,7 @@ impl Renderer {
         });
         let mut enc = self.device.create_command_encoder(&Default::default());
         enc.copy_texture_to_buffer(
-            wgpu::TexelCopyTextureInfo { texture: &target, mip_level: 0, origin: wgpu::Origin3d::ZERO, aspect: wgpu::TextureAspect::All },
+            wgpu::TexelCopyTextureInfo { texture: target, mip_level: 0, origin: wgpu::Origin3d::ZERO, aspect: wgpu::TextureAspect::All },
             wgpu::TexelCopyBufferInfo { buffer: &buffer, layout: wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(padded), rows_per_image: Some(self.height) } },
             wgpu::Extent3d { width: self.width, height: self.height, depth_or_array_layers: 1 },
         );

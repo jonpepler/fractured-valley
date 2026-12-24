@@ -986,7 +986,12 @@ fn fs_flame(v: VOut) -> @location(0) vec4<f32> {
     let f = n - up / reach;
     if f < 0.05 { discard; }
     let w = clamp(f * 2.2, 0.0, 1.6);
-    return vec4<f32>(v.glow.rgb * g.inv_exposure * w, 0.0);
+    // By night: the sim's glow in a flame's thin edge is a few one-band
+    // packets, and can come out bluer than green (red and blue: rose over
+    // the firelit ground); it shows no bluer than half its green, as a wood
+    // fire's light is. By day (nightness 0) as the sim gave it.
+    let glow = vec3<f32>(v.glow.r, v.glow.g, mix(v.glow.b, min(v.glow.b, 0.5 * v.glow.g), g.look.nightp.x));
+    return vec4<f32>(glow * g.inv_exposure * w, 0.0);
 }
 
 // The sky behind the world, drawn first into the native image (alpha 0:
@@ -1042,9 +1047,56 @@ fn vs_full(@builtin(vertex_index) vi: u32) -> @builtin(position) vec4<f32> {
 // keeps the darks dark, near-linear midtones, and a long shoulder, so a lit
 // surface at the exposure shows bright but not white, and the fire, many
 // times brighter, rolls off to yellow-white without the rest losing shape.
+fn aces(x: vec3<f32>) -> vec3<f32> {
+    return clamp((x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14), vec3<f32>(0.0), vec3<f32>(1.0));
+}
+
+// By night, the curve per channel squashed a firelit highlight's channels
+// together as they neared the top: a campfire and the ground round it, a
+// few to a hundred times the exposure, showed paper-white. Above HUE_FROM
+// the brightest channel alone goes through the curve, and the colour is
+// the one the curve per channel gave at HUE_FROM, eased toward white as
+// the light climbs: each channel by k ^ (1 + HUE_RANK (1 − its share)), so
+// a larger share eases sooner (orange goes to pale warm yellow, then
+// cream, never quite white) and no channel overtakes another. And where
+// red leads and green is over blue (firelight, and red bloom over cool
+// moonlit ground at a pool's edge), green is kept to at least HUE_WARM of
+// the way from blue to red as shown (a hue of 36°), so the highlight goes
+// orange-yellow, not peach: bright red-orange shifts toward yellow, as it
+// does to the eye. Every channel only rises as the light does, and at
+// HUE_FROM it all meets the curve per channel exactly. By day (nightness
+// 0) nothing changes.
+const HUE_FROM: f32 = 1.0;
+// The easing reaches HUE_MOST over HUE_STOPS stops above HUE_FROM.
+const HUE_STOPS: f32 = 6.0;
+const HUE_MOST: f32 = 0.85;
+const HUE_RANK: f32 = 2.0;
+// The warm floor, as a share of red over blue in sRGB-like terms (about
+// gamma 2.2), in full HUE_WARM_STOPS stops above HUE_FROM; it applies as
+// far as green is over blue, fully from HUE_WARM_GAP of the share.
+const HUE_WARM: f32 = 0.6;
+const HUE_WARM_STOPS: f32 = 2.0;
+const HUE_WARM_GAP: f32 = 0.05;
+const HUE_GAMMA: f32 = 2.2;
+
 fn tonemap(c: vec3<f32>) -> vec3<f32> {
     let x = c * 0.9;
-    return clamp((x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14), vec3<f32>(0.0), vec3<f32>(1.0));
+    let per_channel = aces(x);
+    let night = g.look.nightp.x;
+    let m = max(max(x.r, x.g), x.b);
+    if night <= 0.0 || m <= HUE_FROM { return per_channel; }
+    let start = aces(x * (HUE_FROM / m)) / aces(vec3<f32>(HUE_FROM)).r;
+    let up = log2(m / HUE_FROM);
+    let k = max(HUE_MOST * smoothstep(0.0, 1.0, up / HUE_STOPS), 1e-6);
+    let eased = mix(start, vec3<f32>(1.0), pow(vec3<f32>(k), vec3<f32>(1.0) + HUE_RANK * (vec3<f32>(1.0) - start)));
+    var held = aces(vec3<f32>(m)).r * eased;
+    let shown = pow(held, vec3<f32>(1.0 / HUE_GAMMA));
+    // (Green over blue in the light itself: the curve's toe, in `start`,
+    // narrows the gap, so a flame's edge, red with a little blue, reads
+    // there as rose.)
+    let q = smoothstep(0.0, 1.0, up / HUE_WARM_STOPS) * clamp((x.g - x.b) / (m * HUE_WARM_GAP), 0.0, 1.0);
+    held.g = max(held.g, q * pow(max(shown.b + HUE_WARM * (shown.r - shown.b), 0.0), HUE_GAMMA));
+    return mix(per_channel, held, night);
 }
 
 // Bloom: light far above the exposure spills into the pixels around it, as
