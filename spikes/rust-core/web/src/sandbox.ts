@@ -18,6 +18,7 @@ type Screen = {
   backend(): string; resize(w: number, h: number): void; push_view(b: Uint8Array): void; push_living(b: Uint8Array): void; clear(): void
   draw(t: number, turns: number, cx: number, cy: number, cz: number, scale: number): boolean
   pick(px: number, py: number): Int32Array; stats(): string; set_tint(on: boolean): void
+  hold_done(on: boolean): void; outstanding(): number
 }
 
 declare global { interface Window { sandbox?: unknown; benchResult?: unknown; error?: string } }
@@ -115,6 +116,10 @@ api.load = (bytes: ArrayBuffer) => {
  * (`drawn` counts frames) before taking a screenshot. */
 api.setManualFrames = (on: boolean) => { manualFrames = on }
 api.frameCost = () => frameCost
+/** For tests (bug 52): hold back the GPU's "done"s, as a frame that takes
+ * as long as it's held would, and how many frames are still in flight. */
+api.holdDone = (on: boolean) => screen?.hold_done(on)
+api.outstanding = () => screen?.outstanding() ?? 0
 const detailOf = () => (params.get('detail') !== null ? +params.get('detail')! : multOf() >= 4 ? 4 : 1)
 /** What the screen shows, as last told the worker (zoomed in, only that is
  * drawn at 10 cm): centre, turns, native image size. */

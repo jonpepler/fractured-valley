@@ -213,3 +213,71 @@ fn a_valley_frame_comes_back_field_for_field() {
     let b = encode(w, nb, &v, Some(&patch));
     assert!(decode_frame(&b[..b.len() - 1]).is_err());
 }
+
+// ---- bug 52: a slow frame is waited for, not drawn over ---------------------
+
+/// The page's frames, ~60 a second for `ms`, against a GPU that does one
+/// frame at a time, each taking `frame_ms` (or never finishing, from
+/// `stuck` on). `lost_at`: the context is lost then. `rule` says whether
+/// to start a frame: (outstanding, lost, ms since the last submission).
+/// The times (ms) frames were started.
+fn run(rule: impl Fn(u32, bool, f64) -> bool, frame_ms: f64, ms: f64, stuck: Option<f64>, lost_at: Option<f64>) -> Vec<f64> {
+    let (mut started, mut ends) = (Vec::new(), std::collections::VecDeque::<f64>::new());
+    let (mut last, mut lost) = (f64::NEG_INFINITY, false);
+    let mut now = 0.0;
+    while now <= ms {
+        while ends.front().is_some_and(|&e| e <= now) { ends.pop_front(); }
+        if lost_at.is_some_and(|l| now >= l) && !lost { lost = true; ends.clear() }
+        if rule(ends.len() as u32, lost, now - last) {
+            started.push(now);
+            last = now;
+            let gpu_free = ends.back().copied().unwrap_or(now).max(now);
+            ends.push_back(if stuck.is_some_and(|s| now >= s) { f64::INFINITY } else { gpu_free + frame_ms });
+        }
+        now += 1000.0 / 60.0;
+    }
+    started
+}
+
+/// The screen's rule (fv_sandbox::frame_gate).
+fn gate(outstanding: u32, lost: bool, since: f64) -> bool { frame_gate(outstanding, lost, since) != FrameGate::Wait }
+
+/// Frames of 1.5 s and 6.5 s (a software GPU's valley): each next frame
+/// starts only once the last is done, never on top of it.
+#[test]
+fn a_slow_frame_is_waited_for() {
+    for frame_ms in [1500.0, 6500.0] {
+        let started = run(gate, frame_ms, 30_000.0, None, None);
+        for w in started.windows(2) { assert!(w[1] - w[0] >= frame_ms, "{frame_ms} ms frames: one started {} ms after the last", w[1] - w[0]) }
+        assert!(started.len() as f64 >= 30_000.0 / frame_ms - 1.0, "{frame_ms} ms frames: only {} drawn", started.len());
+    }
+}
+
+/// A frame whose "done" takes 25 s: across those 25 s, one more frame at
+/// most (the backstop, after 10 s), never a pile.
+#[test]
+fn a_25_s_frame_lets_one_more_start_at_most() {
+    let started = run(gate, 25_000.0, 25_000.0, None, None);
+    assert!(started.len() <= 2, "{} frames started in 25 s: {started:?}", started.len());
+    // Stuck for good: still no more than two outstanding.
+    let started = run(gate, 16.0, 120_000.0, Some(0.0), None);
+    assert!(started.len() <= 2, "{} frames started on a stuck GPU: {started:?}", started.len());
+}
+
+/// The context lost with a frame in flight: no more waiting for its
+/// "done"; the next frame may go (and the screen reports the loss).
+#[test]
+fn a_lost_context_stops_the_wait() {
+    let started = run(gate, f64::INFINITY, 4000.0, None, Some(2000.0));
+    assert_eq!(started.first(), Some(&0.0));
+    assert!(started[1] >= 2000.0 && started[1] < 2020.0, "the first frame after the loss came at {} ms: {started:?}", started[1]);
+}
+
+/// A frame's "done" comes at 6.5 s: the next frame starts at once after it,
+/// and none before.
+#[test]
+fn done_lets_the_next_frame_draw() {
+    let started = run(gate, 6500.0, 6600.0, None, None);
+    assert_eq!(started.len(), 2, "{started:?}");
+    assert!(started[1] >= 6500.0 && started[1] < 6520.0, "{started:?}");
+}

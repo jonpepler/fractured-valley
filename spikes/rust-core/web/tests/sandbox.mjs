@@ -57,6 +57,50 @@ async function shot(page) {
   return png
 }
 
+// Bug 52: a frame whose "done" is slow is waited for, however long, not
+// drawn over (the screen once gave up after a second and drew another on
+// top, once a second). The page holds the "done"s back, as a slow GPU would.
+async function slowFrame(page, label) {
+  const frames = () => page.evaluate(() => ({ n: window.sandbox.drawn ?? 0, out: window.sandbox.outstanding() }))
+  await page.evaluate(() => window.sandbox.holdDone(true))
+  await page.waitForTimeout(500)
+  const a = await frames()
+  await page.waitForTimeout(3000)
+  const b = await frames()
+  await page.evaluate(() => window.sandbox.holdDone(false))
+  const resumed = await page.waitForFunction(n => (window.sandbox.drawn ?? 0) > n, b.n, { timeout: 10_000, polling: 50 }).then(() => true, () => false)
+  check(b.n === a.n && b.out === 1 && resumed, `${label}: a frame held 3 s in flight is waited for (${b.n - a.n} drawn on top, ${b.out} in flight), and frames go on once it's done (${resumed})`)
+}
+
+// The tab hidden, then shown: frames come again within a few seconds, so
+// no frame stays in flight for good. Another page is brought in front
+// and the page is told it's hidden, as a browser would. (Headless Chromium
+// goes on giving the page animation frames meanwhile: neither that nor
+// freezing it through the DevTools protocol stopped them.)
+async function hideShow(page, label) {
+  const drawn = () => page.evaluate(() => window.sandbox.drawn ?? 0)
+  const other = await page.context().newPage()
+  await other.bringToFront()
+  await page.evaluate(() => {
+    Object.defineProperty(document, 'visibilityState', { value: 'hidden', configurable: true })
+    Object.defineProperty(document, 'hidden', { value: true, configurable: true })
+    document.dispatchEvent(new Event('visibilitychange'))
+  })
+  const n0 = await drawn()
+  await page.waitForTimeout(3000)
+  const n1 = await drawn()
+  await other.close()
+  await page.bringToFront()
+  await page.evaluate(() => {
+    delete document.visibilityState
+    delete document.hidden
+    document.dispatchEvent(new Event('visibilitychange'))
+  })
+  const t0 = Date.now()
+  const back = await page.waitForFunction(n => (window.sandbox.drawn ?? 0) > n + 2, n1, { timeout: 5_000, polling: 50 }).then(() => true, () => false)
+  check(back, `${label}: frames again ${Date.now() - t0} ms after the tab was shown (${n1 - n0} drawn while hidden, ${await page.evaluate(() => window.sandbox.outstanding())} in flight)`)
+}
+
 const out = process.argv.includes('--out') ? process.argv[process.argv.indexOf('--out') + 1] : null
 const server = process.env.SANDBOX_URL ? { url: process.env.SANDBOX_URL, stop() {} } : await serve(4183)
 const fails = []
@@ -64,7 +108,7 @@ const check = (ok, what) => { console.log(`${ok ? 'PASS' : 'FAIL'} ${what}`); if
 
 const engine = process.env.BROWSER ?? 'chromium'
 const browser = engine === 'chromium' ? await pw.chromium.launch({ args: ['--enable-unsafe-swiftshader', '--use-angle=swiftshader', '--ignore-gpu-blocklist'] }) : await pw[engine].launch()
-const page = await browser.newPage({ viewport: { width: 1100, height: 700 } })
+const page = await (await browser.newContext({ viewport: { width: 1100, height: 700 } })).newPage()
 const errors = []
 page.on('pageerror', e => { errors.push(e.message); console.error(`page: ${e.message}`) })
 page.on('console', m => { if (m.type() === 'error') console.log(`  console: ${m.text()}`) })
@@ -186,6 +230,28 @@ try {
   const png = await shot(page)
   check(png.length > 5000, `canvas drawn (${png.length} bytes of PNG)`)
   if (out) { mkdirSync(out, { recursive: true }); writeFileSync(join(out, 'sandbox.png'), png) }
+  await slowFrame(page, 'WebGL2')
+  await hideShow(page, 'WebGL2')
+
+  // The default path (WebGPU where the browser has it; headless Chromium
+  // falls back to WebGL2): hidden and shown, then its context lost. A lost
+  // context ends the wait for its frame and is reported on the page.
+  await page.goto(`${server.url}index.html?autostart=1&scene=ground&size=24,24,16&threads=2&speed=1`)
+  await until('default path: first view', s => s.tick >= 1, 120_000)
+  await page.waitForFunction(() => (window.sandbox.drawn ?? 0) > 2, null, { timeout: 60_000, polling: 50 })
+  const dflt = await page.evaluate(() => window.sandbox.backend)
+  await hideShow(page, `default path (${dflt})`)
+  const lost = await page.evaluate(() => {
+    const gl = document.getElementById('screen').getContext('webgl2')
+    const ext = gl?.getExtension('WEBGL_lose_context')
+    if (!ext) return false
+    ext.loseContext()
+    return true
+  })
+  if (lost) {
+    const told = await page.waitForFunction(() => /lost/.test(window.error ?? ''), null, { timeout: 10_000, polling: 50 }).then(() => true, () => false)
+    check(told && await page.evaluate(() => window.sandbox.outstanding()) === 0, `default path: a lost context ends the wait and is shown (${await page.evaluate(() => window.error)})`)
+  } else console.log(`  default path (${dflt}): no WebGL2 context to lose`)
 
   // The generated valley on two levels: a flame held where the canvas's
   // middle points refines the bricks round it; the books stay exact.

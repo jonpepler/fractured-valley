@@ -1,9 +1,11 @@
 //! The page-facing screen (WebAssembly only).
 
 use crate::living::{compose_living, decode_living};
-use crate::{compose_world, decode_frame, pick, turn_xy, unturn_dir, unturn_xy, Blocks};
+use crate::{compose_world, decode_frame, frame_gate, pick, turn_xy, unturn_dir, unturn_xy, Blocks, FrameGate};
 use fv_core::view::View;
 use fv_render::{Camera, Renderer};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering::Relaxed};
+use std::sync::{Arc, Mutex};
 use wasm_bindgen::prelude::*;
 
 #[wasm_bindgen]
@@ -14,6 +16,34 @@ extern "C" {
 }
 
 fn err(e: impl std::fmt::Display) -> JsError { JsError::new(&e.to_string()) }
+
+/// The frames in flight, shared with the GPU's callbacks.
+#[derive(Default)]
+struct Frames {
+    /// Frames submitted whose "done" hasn't come (at most two: see
+    /// `frame_gate`).
+    outstanding: AtomicU32,
+    /// The device (WebGPU) or context (WebGL2) was lost, and why.
+    lost: AtomicBool,
+    why: Mutex<String>,
+    /// For tests (`hold_done`): "done"s that came while held back.
+    hold: AtomicBool,
+    held: AtomicU32,
+}
+
+impl Frames {
+    fn done(&self) {
+        if self.hold.load(Relaxed) { self.held.fetch_add(1, Relaxed); return }
+        let _ = self.outstanding.fetch_update(Relaxed, Relaxed, |n| n.checked_sub(1));
+    }
+    /// Lost for good: nothing in flight will say "done", so stop waiting.
+    fn lose(&self, why: String) {
+        if let Ok(mut w) = self.why.lock() { if w.is_empty() { *w = why } }
+        self.lost.store(true, Relaxed);
+        self.outstanding.store(0, Relaxed);
+        self.held.store(0, Relaxed);
+    }
+}
 
 #[wasm_bindgen]
 pub struct Screen {
@@ -46,11 +76,13 @@ pub struct Screen {
     /// The sky the world is lit by, as the worker last sent it (for the
     /// renderer's light, WO28's lighting pass).
     sky: Option<fv_core::rad::Sky>,
-    /// The last frame's GPU work is still running (and since when, ms):
-    /// a new frame waits for it, so frames never queue up behind a slow
-    /// GPU and hold up the page.
-    in_flight: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    /// The frames whose GPU work is still running, and when the last was
+    /// submitted (ms): a new frame waits for them (`frame_gate`), so frames
+    /// never queue up behind a slow GPU and hold up the page.
+    frames: Arc<Frames>,
     submitted_at: f64,
+    /// The loss has been reported to the page (once).
+    lost_told: bool,
 }
 
 /// Open a screen on a canvas: WebGPU when the browser can, else WebGL2.
@@ -63,6 +95,14 @@ pub async fn open_screen(canvas: web_sys::HtmlCanvasElement, webgl_only: bool) -
     let mut desc = wgpu::InstanceDescriptor::new_without_display_handle();
     desc.backends = if webgl_only { wgpu::Backends::GL } else { wgpu::Backends::BROWSER_WEBGPU | wgpu::Backends::GL };
     let instance = wgpu::util::new_instance_with_webgpu_detection(desc).await;
+    let frames = Arc::new(Frames::default());
+    // WebGL2: wgpu's GL backend never says its context was lost, so the
+    // canvas does (the event comes for a WebGL context only).
+    let lost = frames.clone();
+    let on_lost = Closure::<dyn FnMut()>::new(move || lost.lose("the WebGL context was lost".into()));
+    let target: &web_sys::EventTarget = canvas.as_ref();
+    target.add_event_listener_with_callback("webglcontextlost", on_lost.as_ref().unchecked_ref()).map_err(|e| err(format!("{e:?}")))?;
+    on_lost.forget();
     let surface = instance.create_surface(wgpu::SurfaceTarget::Canvas(canvas)).map_err(err)?;
     let adapter = instance.request_adapter(&wgpu::RequestAdapterOptions {
         power_preference: wgpu::PowerPreference::HighPerformance,
@@ -74,6 +114,9 @@ pub async fn open_screen(canvas: web_sys::HtmlCanvasElement, webgl_only: bool) -
     let backend = format!("{:?}", info.backend);
     let limits = if info.backend == wgpu::Backend::Gl { wgpu::Limits::downlevel_webgl2_defaults() } else { wgpu::Limits::downlevel_defaults() }.using_resolution(adapter.limits());
     let (device, queue) = adapter.request_device(&wgpu::DeviceDescriptor { label: Some("fv-sandbox"), required_limits: limits, ..Default::default() }).await.map_err(|e| err(format!("no GPU device: {e}")))?;
+    // WebGPU: the device's own "lost" (and wgpu's, on any backend).
+    let lost = frames.clone();
+    device.set_device_lost_callback(move |reason, message| lost.lose(format!("the GPU device was lost ({reason:?}): {message}")));
     let mut config = surface.get_default_config(&adapter, w, h).ok_or_else(|| err("the canvas can't be drawn on"))?;
     // fv-render encodes sRGB itself when the target isn't an sRGB format;
     // either works. Keep the browser's preferred format.
@@ -82,7 +125,7 @@ pub async fn open_screen(canvas: web_sys::HtmlCanvasElement, webgl_only: bool) -
     if !caps.alpha_modes.contains(&config.alpha_mode) { config.alpha_mode = caps.alpha_modes[0] }
     surface.configure(&device, &config);
     let renderer = Renderer::new(device.clone(), queue.clone(), w, h, config.format);
-    Ok(Screen { surface, config, device, queue, renderer, backend, prev: None, next: None, world: [1; 3], blocks: Blocks::default(), blocks_drawn: None, tint: false, last: None, living_prev: None, living_next: None, view_seq: 0, drawn_key: None, sky: None, in_flight: Default::default(), submitted_at: 0.0 })
+    Ok(Screen { surface, config, device, queue, renderer, backend, prev: None, next: None, world: [1; 3], blocks: Blocks::default(), blocks_drawn: None, tint: false, last: None, living_prev: None, living_next: None, view_seq: 0, drawn_key: None, sky: None, frames, submitted_at: 0.0, lost_told: false })
 }
 
 #[wasm_bindgen]
@@ -152,15 +195,28 @@ impl Screen {
 
     /// Draw `t` of the way from the last tick's view to this tick's,
     /// turned `turns` quarter turns, centred on world cell (cx, cy, cz),
-    /// each sprite pixel `scale` screen pixels. Returns the ms it took.
-    /// Draw a frame; false when none was drawn (nothing to draw yet, or the
-    /// GPU still busy with the last frame: at most one frame is in flight,
-    /// so a slow GPU never builds a queue that starves the page's input).
+    /// each sprite pixel `scale` screen pixels.
+    ///
+    /// True when a frame was drawn; false when none was: nothing to draw
+    /// yet, or the GPU still on the last frame. A frame waits for the last
+    /// one's "done" however long it takes (6.5 s on a software GPU), so a
+    /// slow GPU never builds a queue that starves the page's input. Only a
+    /// frame still in flight 10 s after it was submitted lets one more start
+    /// beside it, once: never more than two are outstanding (bug 52).
+    ///
+    /// An error once the device (WebGPU) or context (WebGL2) is lost, the
+    /// first time only (the page shows it; nothing is drawn after).
     pub fn draw(&mut self, t: f32, turns: u8, cx: i32, cy: i32, cz: i32, scale: u32) -> Result<bool, JsError> {
-        use std::sync::atomic::Ordering::Relaxed;
+        // GL's "done"s come only from a poll (WebGPU's on their own).
         let _ = self.device.poll(wgpu::PollType::Poll);
-        // A frame whose "done" never comes (a lost context) waits a second.
-        if self.in_flight.load(Relaxed) && perf_now() - self.submitted_at < 1000.0 { return Ok(false) }
+        let lost = self.frames.lost.load(Relaxed);
+        let gate = frame_gate(self.frames.outstanding.load(Relaxed), lost, perf_now() - self.submitted_at);
+        if gate == FrameGate::Wait { return Ok(false) }
+        if lost {
+            if self.lost_told { return Ok(false) }
+            self.lost_told = true;
+            return Err(err(self.frames.why.lock().map(|w| w.clone()).unwrap_or_default()));
+        }
         let Some(next) = self.next.as_ref() else { return Ok(false) };
         // A world's first view comes before any tick: no light has been
         // worked out yet, and the eye (fv-render's exposure) would adapt
@@ -210,10 +266,12 @@ impl Screen {
         // The sky the world is lit by (WO28's colours follow the sun).
         if let Some(sky) = self.sky.as_ref() { self.renderer.set_sky(sky) }
         self.renderer.draw(&v, &Camera { centre, scale }, &target);
-        self.in_flight.store(true, Relaxed);
+        self.frames.outstanding.fetch_add(1, Relaxed);
+        // Said once for each stuck frame: the next can't fire until a "done".
+        if gate == FrameGate::Backstop { web_sys::console::warn_1(&format!("screen: a frame still in flight after {:.0} ms; one more started beside it", perf_now() - self.submitted_at).into()) }
         self.submitted_at = perf_now();
-        let done = self.in_flight.clone();
-        self.queue.on_submitted_work_done(move || done.store(false, Relaxed));
+        let frames = self.frames.clone();
+        self.queue.on_submitted_work_done(move || frames.done());
         self.queue.present(frame);
         let native = [self.config.width.div_ceil(scale), self.config.height.div_ceil(scale)];
         self.last = Some((v, native, centre, scale, turns));
@@ -240,6 +298,16 @@ impl Screen {
         let (n, nz) = match face { 0 => ((0, 0), 1), 1 => (unturn_dir(0, 1, *turns), 0), _ => (unturn_dir(1, 0, *turns), 0) };
         vec![x as i32, y as i32, c[2], n.0, n.1, nz]
     }
+
+    /// For tests: hold back the GPU's "done"s (a frame that seems to take
+    /// as long as it's held), or let those held through.
+    pub fn hold_done(&mut self, on: bool) {
+        self.frames.hold.store(on, Relaxed);
+        if !on { for _ in 0..self.frames.held.swap(0, Relaxed) { self.frames.done() } }
+    }
+
+    /// For tests: frames submitted whose "done" hasn't come.
+    pub fn outstanding(&self) -> u32 { self.frames.outstanding.load(Relaxed) }
 
     /// The renderer's counts from the last frame, as JSON.
     pub fn stats(&self) -> String {

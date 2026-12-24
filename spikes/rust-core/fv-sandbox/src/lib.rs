@@ -484,6 +484,32 @@ pub fn pick(view: &View, native: [u32; 2], centre: [i32; 3], p: [i32; 2]) -> Opt
     best.map(|b| (b.1, b.2))
 }
 
+/// How long a frame may stay in flight before the backstop lets one more
+/// frame start beside it (ms, counted from the stuck frame's submission).
+pub const BACKSTOP_MS: f64 = 10_000.0;
+
+/// What the screen may do about a new frame (bug 52).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FrameGate {
+    /// Start a frame: none is in flight, or the GPU was really lost.
+    Draw,
+    /// A frame is still in flight: wait for its "done", however long the
+    /// GPU takes (a software GPU can take seconds a frame).
+    Wait,
+    /// The frame in flight has taken past [`BACKSTOP_MS`]: start one more
+    /// beside it, once. Never more than two frames are outstanding.
+    Backstop,
+}
+
+/// Whether to start a frame now, given the frames submitted whose "done"
+/// hasn't come (`outstanding`), whether the device or context was lost,
+/// and the ms since the last frame was submitted.
+pub fn frame_gate(outstanding: u32, lost: bool, since_submit_ms: f64) -> FrameGate {
+    if lost || outstanding == 0 { FrameGate::Draw }
+    else if outstanding == 1 && since_submit_ms >= BACKSTOP_MS { FrameGate::Backstop }
+    else { FrameGate::Wait }
+}
+
 #[cfg(target_arch = "wasm32")]
 mod web;
 #[cfg(target_arch = "wasm32")]
