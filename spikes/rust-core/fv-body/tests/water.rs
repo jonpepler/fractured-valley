@@ -231,6 +231,7 @@ fn it_can_choose_when() {
     let b = &bodies.list[0];
     assert_eq!((b.mode.clone(), b.bladder, b.urea, b.urge(), b.gap()), (Mode::Stand, 0, 0, 0, (0, 0)));
     assert_eq!(bodies.wetted.iter().map(|w| w.water).sum::<i64>(), m);
+    assert!(bodies.pours == 1 && bodies.soaked_q > 0, "{} {}", bodies.pours, bodies.soaked_q);
     let n: i64 = bodies.wetted.iter().map(|w| w.nitrogen).sum();
     assert!((699_500..=699_700).contains(&n), "1.5 g of urea is 0.7 g of nitrogen: {n}");
     assert_eq!((sim.energy_gap(), sim.mass_gap()), (0, 0));

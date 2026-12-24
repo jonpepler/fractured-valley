@@ -212,6 +212,10 @@ fn soil_and_blood_mix_to_the_right_temperature() {
     assert!((joules(bodies.soaked_q) - beyond).abs() < beyond / 100.0, "{} J, by hand {beyond}", joules(bodies.soaked_q));
     // The body gave what the world took and that line, exactly.
     assert_eq!(bodies.list[0].given - given, (sim.books.commands - commands) * Q_PER_UJ + bodies.soaked_q);
+    // A pour is counted, and asking for nothing isn't one.
+    assert_eq!(bodies.pours, 1);
+    bodies.bleed(1, 0, &mut sim);
+    assert_eq!(bodies.pours, 1);
     check(&sim, &bodies, "mixed");
 }
 

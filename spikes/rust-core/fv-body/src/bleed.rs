@@ -130,6 +130,7 @@ impl Bodies {
             out.mass += take;
             left -= take;
         }
+        self.pours += (out.mass > 0) as u64;
         Some(out)
     }
 }

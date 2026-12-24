@@ -526,6 +526,10 @@ impl Sandbox {
         let _ = live_last;
         h
     }
+    /// The living bodies and their books (the soak reads these).
+    #[cfg(feature = "bodies")]
+    pub fn bodies(&self) -> Option<&fv_body::Bodies> { self.bodies.as_ref() }
+
     /// Rot and mould, once started (see [`Sandbox::advance_rot`]).
     #[cfg(feature = "rot")]
     pub fn rot(&self) -> Option<&fv_rot::Rot> { self.rot.as_ref().map(|r| &r.0) }

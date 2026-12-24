@@ -106,7 +106,7 @@ pub fn made(b: &Body) -> i64 {
 
 /// One [`crate::HEAT_EVERY`]'s urine into the bladder, and out of it when it
 /// can hold no more.
-pub(crate) fn kidneys(b: &mut Body, sim: &mut Sim, wetted: &mut Vec<Wetted>, soaked: &mut i128) {
+pub(crate) fn kidneys(b: &mut Body, sim: &mut Sim, wetted: &mut Vec<Wetted>, soaked: &mut i128, pours: &mut u64) {
     let m = made(b).min(crate::die::water_left(&b.build, b.lean, b.fat(), b.thirst, b.thirst)).max(0);
     // (Its warmth goes with it, to the last bit: `Body::warm_q`.)
     b.thirst += m;
@@ -119,7 +119,7 @@ pub(crate) fn kidneys(b: &mut Body, sim: &mut Sim, wetted: &mut Vec<Wetted>, soa
     let urge = b.urge();
     // To be replaced: a mind's choice (module docs).
     let no_mind_yet = urge >= 1000 && can(b) && !b.asleep;
-    if urge >= HOLDS || no_mind_yet { empty(b, sim, wetted, soaked) }
+    if urge >= HOLDS || no_mind_yet { empty(b, sim, wetted, soaked, pours) }
 }
 
 /// `ug` µg of urea made of its lean tissue: as much dry matter, and the water it
@@ -151,17 +151,17 @@ fn can(b: &Body) -> bool { matches!(b.mode, Mode::Stand | Mode::Posture(_) | Mod
 
 /// [`crate::Act::Relieve`]: what is in its bladder, out at once. It goes on with
 /// what it was doing.
-pub(crate) fn relieve(b: &mut Body, sim: &mut Sim, wetted: &mut Vec<Wetted>, soaked: &mut i128) -> Outcome {
+pub(crate) fn relieve(b: &mut Body, sim: &mut Sim, wetted: &mut Vec<Wetted>, soaked: &mut i128, pours: &mut u64) -> Outcome {
     if !can(b) { return Outcome::Refused }
     crate::fresh_cells(sim);
     let had = b.bladder;
-    empty(b, sim, wetted, soaked);
+    empty(b, sim, wetted, soaked, pours);
     if b.bladder == had { Outcome::Refused } else { Outcome::Relieved { mass: had - b.bladder } }
 }
 
 /// The bladder into the soil under it, as much as fits.
-fn empty(b: &mut Body, sim: &mut Sim, wetted: &mut Vec<Wetted>, soaked: &mut i128) {
-    let from = b.pos;
+fn empty(b: &mut Body, sim: &mut Sim, wetted: &mut Vec<Wetted>, soaked: &mut i128, pours: &mut u64) {
+    let (from, had) = (b.pos, b.bladder);
     for at in crate::bleed::runs(sim, from, b.id) {
         if b.bladder == 0 { break }
         let c = sim.world.get(at[0] as usize, at[1] as usize, at[2] as usize);
@@ -173,4 +173,5 @@ fn empty(b: &mut Body, sim: &mut Sim, wetted: &mut Vec<Wetted>, soaked: &mut i12
         *soaked += beyond;
         wetted.push(Wetted { at, water: m, nitrogen: u * 1000 / UREA_OF_N });
     }
+    *pours += (b.bladder < had) as u64;
 }

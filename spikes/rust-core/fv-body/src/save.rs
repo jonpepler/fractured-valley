@@ -12,7 +12,8 @@
 //! Between them, whoever drives the bodies keeps what [`crate::Bodies::step`]
 //! last gave it: outcomes are given out once.
 //!
-//! ## Layout (version 19, the byte 'J': as v18 with a body's `bladder`,
+//! ## Layout (version 20, the byte 'K': as v19 with
+//! `Bodies::pours` after `soaked_q`. Version 19, 'J', was v18 with a body's `bladder`,
 //! `urea` and `urea_owed` after its `thirst`, `Bodies::wetted` at the end, and outcome 20. Version 18, 'I', was v17 with `Bodies::dries` at the end. Version 17, 'H', was v16 with drinking, mode
 //! 13, and its outcome, 19. Version 16, 'G', was v15 with a body's `thirst`
 //! after its `gut_ash`, and `Bodies::soaked_q` after the deaths. Version 15, 'F', was v14, but fat counts its own energy
@@ -41,12 +42,12 @@
 //! 2 was v1 plus a build's mass and plan, and a body's fore feet and gait)
 //!
 //! ```text
-//! "FVBJ"                       magic: "FVB" + version byte b'J' (nineteen)
+//! "FVBK"                       magic: "FVB" + version byte b'K' (twenty)
 //! u32 n, then n × Body          in list order
 //! u32 m, then m × ([i64;3] cell, i64 µN)   Bodies::loads, as is
 //! u32 k, then k × (u64 id, Outcome)        Bodies::pending, in order
 //! u64 next id, u64 deaths, i128 q, i128 q, i128 µg  Bodies::next_id, Bodies::died
-//! i128 q                                   Bodies::soaked_q
+//! i128 q, u64                              Bodies::soaked_q, Bodies::pours
 //! u8 0 or 1                                Bodies::dries
 //! u32 w, then w × ([i64;3] cell, i64 µg, i64 µg)  Bodies::wetted
 //! ```
@@ -75,11 +76,11 @@ use fv_core::ext_tags::BODIES;
 use fv_core::sim::Sim;
 
 /// The format's magic: "FVB" and the version.
-pub const MAGIC: &[u8; 4] = b"FVBJ";
+pub const MAGIC: &[u8; 4] = b"FVBK";
 
 /// Every body and the loads, as bytes.
 pub fn encode(b: &Bodies) -> Vec<u8> {
-    let Bodies { list, loads, pending, next_id, died, soaked_q, dries, wetted } = b;
+    let Bodies { list, loads, pending, next_id, died, soaked_q, pours, dries, wetted } = b;
     let crate::Died { deaths, fat_q, unplaced_q, unplaced_mass } = died;
     let mut w = W(Vec::with_capacity(16 + list.len() * 400));
     w.0.extend_from_slice(MAGIC);
@@ -92,6 +93,7 @@ pub fn encode(b: &Bodies) -> Vec<u8> {
     w.u64(*next_id);
     w.u64(*deaths);
     for v in [fat_q, unplaced_q, unplaced_mass, soaked_q] { w.i128(*v) }
+    w.u64(*pours);
     w.bool(*dries);
     w.len(wetted.len());
     for x in wetted { w.i64s(&x.at); w.i64(x.water); w.i64(x.nitrogen) }
@@ -117,12 +119,13 @@ pub fn decode(bytes: &[u8]) -> Result<Bodies, String> {
     let next_id = r.u64()?;
     let died = crate::Died { deaths: r.u64()?, fat_q: r.i128()?, unplaced_q: r.i128()?, unplaced_mass: r.i128()? };
     let soaked_q = r.i128()?;
+    let pours = r.u64()?;
     let dries = r.bool()?;
     let n = r.len()?;
     let mut wetted = Vec::with_capacity(n.min(1 << 12));
     for _ in 0..n { wetted.push(crate::urine::Wetted { at: r.i64s()?, water: r.i64()?, nitrogen: r.i64()? }) }
     if r.at != bytes.len() { return Err(format!("fv-body save: {} trailing bytes", bytes.len() - r.at)) }
-    Ok(Bodies { list, loads, pending, next_id, died, soaked_q, dries, wetted })
+    Ok(Bodies { list, loads, pending, next_id, died, soaked_q, pours, dries, wetted })
 }
 
 /// Put the bodies in the world's extension slot, for its next checkpoint.
