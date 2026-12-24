@@ -76,7 +76,8 @@ const until = async (what, f, timeout = 300_000) => {
     // "unreachable") is a failure, not a slow start: say so at once rather
     // than waiting out the timeout.
     if (errors.length) throw new Error(`${what}: the page crashed: ${errors[0]}`)
-    if (s && f(s)) return s
+    // Each step's time, so a slowdown shows in the CI log.
+    if (s && f(s)) { console.log(`  step ${what}: ${Date.now() - t0} ms (tick ${s.tick})`); return s }
     if (Date.now() - t0 > timeout) throw new Error(`${what}: timed out (last stats ${JSON.stringify(s)})`)
     await page.waitForTimeout(100)
   }
