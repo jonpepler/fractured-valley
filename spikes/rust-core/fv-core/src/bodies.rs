@@ -1048,6 +1048,16 @@ impl Bodies {
         crate::statics::held(&contacts, com, (p.mass as f64 * G as f64 * 1e6).round() as i128, loads)
     }
 
+    /// How many pieces lie in each cell (as [`Self::occupied`], counted),
+    /// or None while `lain_in` is empty ([`Self::new_matter`] is then
+    /// empty, whoever lies where).
+    fn lying(&self, w: &World) -> Option<std::collections::HashMap<[usize; 3], u32>> {
+        if self.lain_in.is_empty() { return None }
+        let mut m = std::collections::HashMap::new();
+        for p in &self.pieces { for (q, _) in cells_at(w, self.physics.bodies[p.handle].position(), &p.cells) { *m.entry(q).or_insert(0) += 1 } }
+        Some(m)
+    }
+
     /// A moving piece the solver (or a tip or slip) left more than
     /// `PUSH_UM` into the ground (a light piece under a heavy one at
     /// impact; #54) is moved back out: by its depth (or twice it, at most
@@ -1056,12 +1066,17 @@ impl Bodies {
     /// (exact separating axes), else the least deep; up to 4 moves while
     /// each is shallower. The ground is Rapier's (not unheld cells, nor
     /// new matter in a cell a piece lies in). The move is booked as
-    /// any is (gravity work, paid from its cells' heat).
-    fn push_out(&mut self, w: &World, i: usize) {
+    /// any is (gravity work, paid from its cells' heat). `lying` is
+    /// [`Self::lying`], kept up here as piece `i` moves, so a loop over
+    /// every piece doesn't gather every piece's cells for each.
+    fn push_out(&mut self, w: &World, i: usize, lying: &mut Option<std::collections::HashMap<[usize; 3], u32>>) {
         if self.pieces[i].asleep.is_some() || self.pieces[i].pushes >= self.push_cap { return }
         // What counts as ground is Rapier's: not unheld cells, nor matter
-        // new in a cell a piece lies in (`rebuild_ground`).
-        let mut skip = self.new_matter(w);
+        // new in a cell a piece lies in (`rebuild_ground`; `new_matter`).
+        let mut skip: std::collections::BTreeSet<[usize; 3]> = match lying.as_ref() {
+            None => Default::default(),
+            Some(m) => self.lain_in.iter().copied().filter(|q| m.contains_key(q) && { let c = w.get(q[0], q[1], q[2]); c.substance != NONE && c.opaque(&w.subs) }).collect(),
+        };
         skip.extend(self.unheld.iter().copied());
         let pose = *self.physics.bodies[self.pieces[i].handle].position();
         let d = depth_in_solid(w, &skip, &pose, &self.pieces[i].cells, false);
@@ -1103,6 +1118,10 @@ impl Bodies {
         // Moved only if that leaves it less deep in the ground and the
         // sleeping pieces together than it was.
         if best.0 < start {
+            if let Some(m) = lying.as_mut() {
+                for (q, _) in cells_at(w, &pose, &cells) { if let Some(n) = m.get_mut(&q) { *n -= 1; if *n == 0 { m.remove(&q); } } }
+                for (q, _) in cells_at(w, &best.1, &cells) { *m.entry(q).or_insert(0) += 1 }
+            }
             self.physics.bodies[self.pieces[i].handle].set_position(best.1, true);
             self.pieces[i].pushes += 1;
             if self.pieces[i].pushes == self.push_cap { self.push_capped += 1 }
@@ -1314,7 +1333,7 @@ impl Bodies {
             if under_heavy { self.dominant += 1 }
         }
         for _ in 0..SUBSTEPS { self.physics.step() }
-        for i in 0..self.pieces.len() { self.push_out(w, i) }
+        { let mut lying = self.lying(w); for i in 0..self.pieces.len() { self.push_out(w, i, &mut lying) } }
         // A piece moving, coming to rest, sleeping or settling within a cell
         // of a settled piece takes away its resting pose (`RestPose`).
         if self.settled.iter().any(|r| r.rest.is_some()) {
@@ -1506,7 +1525,7 @@ impl Bodies {
         }
         for i in slept_now { let mut piece = self.pieces.remove(i); self.rebody(&mut piece); self.pieces.insert(i, piece) }
         // A tip or slip can turn a corner into the ground: out again.
-        for i in turned_now { self.push_out(w, i) }
+        { let mut lying = if turned_now.is_empty() { None } else { self.lying(w) }; for i in turned_now { self.push_out(w, i, &mut lying) } }
         // Pieces at rest settle this step, one after another (in reverse
         // order of letting go), each around the cells the earlier ones took:
         // no physics step comes between, so none is left with ground inside it.
