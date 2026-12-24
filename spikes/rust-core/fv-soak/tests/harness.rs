@@ -56,17 +56,36 @@ fn known_failure_patterns_need_all_pieces_and_honour_not() {
     assert!(known_match(&f("energy_gap", "surface 3289.0 °C, lit: true"), &list).is_none());
 }
 
+/// Every line of `known-gaps/*.tsv`, one file per owner, with its file's name.
+fn known_gaps() -> Vec<(String, Vec<String>)> {
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("known-gaps");
+    let mut files: Vec<_> = std::fs::read_dir(dir).unwrap().map(|e| e.unwrap().path()).filter(|p| p.extension().is_some_and(|x| x == "tsv")).collect();
+    files.sort();
+    files.iter().flat_map(|p| {
+        let name = p.file_name().unwrap().to_string_lossy().into_owned();
+        std::fs::read_to_string(p).unwrap().lines().filter(|l| !l.starts_with('#') && !l.trim().is_empty())
+            .map(|l| (name.clone(), l.split('\t').map(String::from).collect())).collect::<Vec<_>>()
+    }).collect()
+}
+
 /// Each known gap names a test that exists and is still expected to fail (or
-/// ignored); once it isn't, its line must go.
+/// ignored); once it isn't, its line must go. Each owner's file holds its
+/// lines only, sorted, and no gap is in two.
 #[test]
 fn every_known_gap_names_a_test_expected_to_fail() {
-    for l in include_str!("../known-gaps.tsv").lines().filter(|l| !l.starts_with('#') && !l.trim().is_empty()) {
-        let c: Vec<&str> = l.split('\t').collect();
-        assert_eq!(c.len(), 4, "known-gaps.tsv: {l}");
-        let src = std::fs::read_to_string(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("..").join(c[1])).unwrap();
+    let gaps = known_gaps();
+    assert!(!std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("known-gaps.tsv").exists(), "known-gaps.tsv is now one file per owner: known-gaps/README.md");
+    for (file, c) in &gaps {
+        assert_eq!(c.len(), 4, "known-gaps/{file}: {c:?}");
+        let src = std::fs::read_to_string(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("..").join(&c[1])).unwrap();
         let at = src.find(&format!("fn {}()", c[0])).unwrap_or_else(|| panic!("no test {} in {}", c[0], c[1]));
         let attrs = src[..at].rsplit("\n\n").next().unwrap();
-        assert!(attrs.contains("#[ignore") || attrs.contains("#[should_panic(expected"), "{} is no longer expected to fail: remove its line from known-gaps.tsv", c[0]);
+        assert!(attrs.contains("#[ignore") || attrs.contains("#[should_panic(expected"), "{} is no longer expected to fail: remove its line from known-gaps/{file}", c[0]);
+        assert_eq!(gaps.iter().filter(|(_, o)| o[0] == c[0] && o[1] == c[1]).count(), 1, "{} is listed twice", c[0]);
+    }
+    for w in gaps.windows(2).filter(|w| w[0].0 == w[1].0) {
+        assert_eq!(w[0].1[2], w[1].1[2], "known-gaps/{} holds two owners' lines", w[0].0);
+        assert!(w[0].1[0] < w[1].1[0], "known-gaps/{}: keep it sorted by test name ({} goes before {})", w[0].0, w[1].1[0], w[0].1[0]);
     }
 }
 

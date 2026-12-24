@@ -350,7 +350,7 @@ fn a_substance_added_while_a_fire_burns_reaches_the_fires_window() {
 /// climate's air, a near one every step with its own, so they agree to
 /// about 1 % (`on_the_fast_clock_…`), not bit for bit as on the slow clock.
 #[test]
-#[should_panic(expected = "far and near differ on the fast clock")] // known-gaps.tsv
+#[should_panic(expected = "far and near differ on the fast clock")] // fv-soak/known-gaps/
 fn on_the_fast_clock_far_and_near_match_bit_for_bit() {
     let (_, at) = valley();
     let (mut near, mut rn, _) = start(&bricks(at));

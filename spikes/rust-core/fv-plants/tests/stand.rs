@@ -85,7 +85,7 @@ fn an_oak_grown_in_place_stands_for_200_ticks() {
 }
 
 /// The same with the engine's own strength rows. Known gap: they are too
-/// weak for living twigs and leaves, so the tree falls (fv-soak/known-gaps.tsv).
+/// weak for living twigs and leaves, so the tree falls (fv-soak/known-gaps/).
 #[test]
 #[should_panic(expected = "pieces fell")]
 fn engine_an_oak_stands_with_stock_strengths() {

@@ -36,7 +36,7 @@ wood gas, with the right energy but not the right molecules.
 
 ## Known gaps
 
-Each has a test expected to fail, listed in `fv-soak/known-gaps.tsv`.
+Each has a test expected to fail, listed in `fv-soak/known-gaps/`.
 
 - **No sun on the slow clock.** Sun and shade make no difference to a carcass
   over days; "shade" only means more humid air.

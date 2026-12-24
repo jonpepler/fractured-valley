@@ -192,7 +192,7 @@ fn a_fat_brick_missing_from_the_list_never_breaks_the_books() {
 /// The labelled gap (`chem::beside`): real fat boils off with no
 /// oxygen, and flares where its vapour or its drips meet a flame.
 #[test]
-#[should_panic(expected = "hot fat with no oxygen gives off vapour")] // known-gaps.tsv
+#[should_panic(expected = "hot fat with no oxygen gives off vapour")] // fv-soak/known-gaps/
 fn hot_fat_gives_off_vapour_with_no_oxygen() {
     let (mut w, _) = hot(450, 0);
     burn(&mut w);
@@ -251,7 +251,7 @@ fn fat_over_a_campfire_burns_at_a_real_rate_and_the_books_close() {
 /// 20 s and left. Real body fat goes out without a wick (cloth, charred
 /// wood) or heat from outside (DeHaan et al. 1999); here it burns on.
 #[test]
-#[should_panic(expected = "lit fat with no wick or heat from outside goes out")] // known-gaps.tsv
+#[should_panic(expected = "lit fat with no wick or heat from outside goes out")] // fv-soak/known-gaps/
 fn lit_fat_left_alone_goes_out_without_a_wick() {
     let t = celsius(15);
     let mut w = World::new(16, 16, 16, 1, t);
@@ -335,7 +335,7 @@ fn rotted_fat_turns_dark_and_the_books_close() {
 /// A labelled gap: what fat leaves (its fibres and minerals, a fiftieth of
 /// it) stays lying as a wisp of old fat, and never goes into the soil under it.
 #[test]
-#[should_panic(expected = "what's left of old fat goes into the soil")] // known-gaps.tsv
+#[should_panic(expected = "what's left of old fat goes into the soil")] // fv-soak/known-gaps/
 fn old_fat_ends_up_in_the_soil() {
     let mut w = World::new(4, 4, 4, 1, celsius(20));
     subs::add_local(&mut w.subs);

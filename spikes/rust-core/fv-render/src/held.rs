@@ -645,7 +645,7 @@ mod tests {
         }
     }
 
-    /// A known gap (fv-soak/known-gaps.tsv, WO30, 23 Dec 2026).
+    /// A known gap (fv-soak/known-gaps/, WO30, 23 Dec 2026).
     #[test]
     #[should_panic(expected = "a sleeper facing us is drawn as one from the side")]
     fn a_sleeper_is_drawn_the_way_it_lies() {
@@ -727,7 +727,7 @@ mod tests {
         }
     }
 
-    /// A known gap (fv-soak/known-gaps.tsv, WO30, 23 Dec 2026).
+    /// A known gap (fv-soak/known-gaps/, WO30, 23 Dec 2026).
     #[test]
     #[should_panic(expected = "one lying at a slant is drawn as one straight across")]
     fn a_dead_animal_is_drawn_at_the_slant_it_lies() {
@@ -736,7 +736,7 @@ mod tests {
         assert_ne!(lies([1.0, 0.0]), lies([0.7071, -0.7071]), "one lying at a slant is drawn as one straight across");
     }
 
-    /// A known gap (fv-soak/known-gaps.tsv, WO30, 23 Dec 2026).
+    /// A known gap (fv-soak/known-gaps/, WO30, 23 Dec 2026).
     #[test]
     #[should_panic(expected = "one dead on a slope is drawn as on the level")]
     fn a_dead_animal_tilts_with_the_slope_it_lies_on() {

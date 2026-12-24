@@ -575,7 +575,7 @@ fn remains_darken_then_dry_to_leather_or_if_kept_damp_come_down_to_pale_bone() {
 /// The labelled gap: rain wets the ground and plants, not a carcass, so
 /// remains that have dried to leather stay leather however wet the year.
 #[test]
-#[should_panic(expected = "a temperate year and a half leaves bone")] // known-gaps.tsv
+#[should_panic(expected = "a temperate year and a half leaves bone")] // fv-soak/known-gaps/
 fn rain_on_dry_remains_wets_them_and_they_rot_on() {
     let (mut sim, mut rot) = lying_on(fv_core::substance::GRASS);
     // (Insects kept away, so that only rain could bring it to bone: the
@@ -754,7 +754,7 @@ fn a_carcass_mummifies_in_lasting_cold_and_rots_away_in_damp_shade() {
 /// A known gap: the slow clock has no sun, so a carcass in full sun and one
 /// in the shade warm, dry and rot alike.
 #[test]
-#[should_panic(expected = "the sun warms and dries a carcass")] // known-gaps.tsv
+#[should_panic(expected = "the sun warms and dries a carcass")] // fv-soak/known-gaps/
 fn a_carcass_in_the_sun_rots_at_another_pace_than_one_in_the_shade() {
     let sun = Sky { sun_w_m2: 800, sky_w_m2: 100, ..Sky::NIGHT };
     let (lit, shaded) = (to_bone_under(sun, 15, 500, true, 80).1, to_bone(15, 500, true, 80).1);

@@ -1,0 +1,3 @@
+# WO24 bodies's known gaps (README.md here).
+# test	file	owner	waiting for
+most_ledged_overhangs_are_climbed	fv-body/tests/climb.rs	WO24 bodies	filed 2026-12-23: hands read only one move ahead; hangs from small edges on ledged overhangs
