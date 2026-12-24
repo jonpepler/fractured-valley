@@ -693,7 +693,7 @@ fn main() {
         let (oak, birch) = (load(&format!("oak-{}y-s1{bare}.fvgrown", a.tree_years)), load(&format!("birch-{}y-s1{bare}.fvgrown", a.tree_years)));
         println!("trees: {}y{bare}", a.tree_years);
         // (Crowns reach ~3 m, so trees stand at least that far inside the patch.)
-        let spots = [(0.10, 0.84, &oak), (0.26, 0.80, &oak), (0.14, 0.70, &oak), (0.86, 0.86, &birch), (0.58, 0.22, &birch), (0.80, 0.40, &birch)];
+        let spots = [(0.10, 0.84, &oak), (0.26, 0.80, &oak), (0.14, 0.70, &oak), (0.92, 0.60, &birch), (0.58, 0.22, &birch), (0.80, 0.40, &birch)];
         let mut placed = 0;
         // A spot whose roots would meet stone or a neighbour's roots is
         // refused; then the tree is tried up to 60 cm aside.
