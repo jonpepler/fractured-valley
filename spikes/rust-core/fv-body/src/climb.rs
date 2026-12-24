@@ -586,27 +586,30 @@ fn thickness_mm(w: &World, cell: [i64; 3], face: u8, class: Class) -> i64 {
     lo + b * (hi - lo) / 255
 }
 
+/// The width of a side-face hold a hand loads, mm: 80, or the face's
+/// width if a cell is narrower.
+pub const HOLD_W_MM: i64 = if CELL_MM < 80 { CELL_MM } else { 80 };
+
 /// The force a hold breaks at, µN (R9 Q3): a side-face flake is a
 /// cantilever, breaking at σ·w·t²/(6·arm), w 80 mm ([`HOLD_W_MM`]: no
 /// wider than the cell's face). The load sits at half
 /// the hold's depth (arm d/2), and the bending strength is taken as 1.5 ×
 /// the direct tensile strength (R9: tensile is conservative by 1.5–2×).
 /// Soil shears at c_u × w × 30 mm. Top faces (whole cells) don't crumble
-/// here.
-/// The width of a side-face hold a hand loads, mm: 80, or the face's
-/// width if a cell is narrower.
-pub const HOLD_W_MM: i64 = if CELL_MM < 80 { CELL_MM } else { 80 };
-
+/// here. A substance's strength is a full cell's: one part gone (a bush's
+/// few twigs, half-burnt wood) has that much less, as in the structure
+/// check (`fv_core::structure::bond`).
 fn break_force(w: &World, h: &Hold) -> i64 {
     if h.face == 4 || h.smooth() || h.depth() == 0 { return i64::MAX }
     let c = w.get(h.cell[0] as usize, h.cell[1] as usize, h.cell[2] as usize);
     let class = class_of(c.substance);
     let sigma = w.subs[c.substance as usize].strength.tensile_kpa as i128;
-    if class == Class::Soil || class == Class::Grass { return (sigma * 1000 * HOLD_W_MM as i128 * 30).min(i64::MAX as i128) as i64 }
+    let left = |full: i128| (full * c.integrity_permille(&w.subs) as i128 / 1000).min(i64::MAX as i128) as i64;
+    if class == Class::Soil || class == Class::Grass { return left(sigma * 1000 * HOLD_W_MM as i128 * 30) }
     let t = thickness_mm(w, h.cell, h.face, class) as i128;
     let d = DEPTH_MM[h.depth() as usize] as i128;
     // σ·1.5 · w · t² / (6 · d/2) = σ · w · t² / (2d).
-    (sigma * 1000 * HOLD_W_MM as i128 * t * t / (2 * d)).min(i64::MAX as i128) as i64
+    left(sigma * 1000 * HOLD_W_MM as i128 * t * t / (2 * d))
 }
 
 /// A face's water film, 0..=255: open water outside it, or the cell's
@@ -1850,5 +1853,31 @@ mod tests {
         assert_eq!(shares(9, [None, Some(4)]), [0, 9]);
         assert_eq!(shares(9, [Some(0), Some(0)]), [5, 4]);
         assert_eq!(shares(9, [None, None]), [0, 0]);
+    }
+
+    /// A cell of twigs (or anything else) a third full holds a third as much.
+    #[test]
+    fn a_part_full_cell_is_as_much_weaker_a_hold() {
+        use fv_core::cell::Cell;
+        let mut w = World::new(8, 8, 8, 1, fv_core::units::celsius(15));
+        let subs = w.subs.clone();
+        for sub in [KINDLING, WOOD, SOIL, STONE] {
+            // A side face with an edge to pull on.
+            let cell = (0..8).flat_map(|z| (0..8).map(move |y| [3i64, y, z])).find(|&c| {
+                w.set(3, c[1] as usize, c[2] as usize, Cell::solid_of(sub, 1000, 0, fv_core::units::celsius(15), &subs));
+                let h = Hold { cell: c, face: 0, at: [0; 3], desc: descriptor(&w, c, 0) };
+                h.depth() > 0 && !h.smooth()
+            }).expect("an edge on one of 64 faces");
+            let hold = Hold { cell, face: 0, at: [0; 3], desc: descriptor(&w, cell, 0) };
+            let full = break_force(&w, &hold);
+            assert!(full > 0 && full < i64::MAX, "{sub}");
+            for fill in [500, 333, 200] {
+                let c = Cell::solid_of(sub, fill, 0, fv_core::units::celsius(15), &subs);
+                w.set(cell[0] as usize, cell[1] as usize, cell[2] as usize, c);
+                let part = break_force(&w, &hold) as i128;
+                let want = full as i128 * fill as i128 / 1000;
+                assert!((part - want).abs() * 200 <= full as i128, "{sub} at {fill} per mille: {part} of {full}");
+            }
+        }
     }
 }
