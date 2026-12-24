@@ -790,13 +790,14 @@ impl Tree {
         u16_(out, self.leaf_aim);
         u16_(out, self.leaf_open);
         u16_(out, self.nodes.len() as u16);
-        for n in &self.nodes {
-            u16_(out, n.parent);
-            u16_(out, n.born);
-            out.extend_from_slice(&[n.hops, n.dir, n.len, n.order, n.flags, n.low, n.rings, n.leaf_n]);
-            u32_(out, n.ring_skip);
-            u32_(out, n.leaf_skip);
-            u32_(out, n.q);
+        // (Taken apart whole, so a new field fails to compile until it is here.)
+        for &Node { parent, born, hops, dir, len, order, flags, low, rings, leaf_n, ring_skip, leaf_skip, q } in &self.nodes {
+            u16_(out, parent);
+            u16_(out, born);
+            out.extend_from_slice(&[hops, dir, len, order, flags, low, rings, leaf_n]);
+            u32_(out, ring_skip);
+            u32_(out, leaf_skip);
+            u32_(out, q);
         }
     }
 
@@ -816,8 +817,9 @@ impl Tree {
         let id = u32_(take!(4));
         let seed = u64::from_le_bytes(take!(8).try_into().ok()?);
         let base = [u16_(take!(2)), u16_(take!(2)), u16_(take!(2))];
-        let alive = take!(1)[0] != 0;
-        let death = match take!(1)[0] { 0 => None, 1 => Some(Death::Background), _ => Some(Death::Starvation) };
+        // (Only what `encode` writes: a damaged flag mustn't pass as a good one.)
+        let alive = match take!(1)[0] { 0 => false, 1 => true, _ => return None };
+        let death = match take!(1)[0] { 0 => None, 1 => Some(Death::Background), 2 => Some(Death::Starvation), _ => return None };
         let age_days = u32_(take!(4));
         let year = u16_(take!(2));
         let roots = i64_(take!(8));
@@ -830,7 +832,7 @@ impl Tree {
         let light_age = u32_(take!(4));
         let q_doy = u16_(take!(2));
         let last_doy = u16_(take!(2)) as u32;
-        let leaves_on = take!(1)[0] != 0;
+        let leaves_on = match take!(1)[0] { 0 => false, 1 => true, _ => return None };
         let flushed = u16_(take!(2));
         let checked = u16_(take!(2));
         let seeded = u16_(take!(2));

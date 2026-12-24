@@ -141,16 +141,16 @@ fn damaged_saves_are_refused() {
     // Any one byte wrong: refused, or read as something else; never a panic,
     // and never read as the same flora.
     let (mut refused, mut other) = (0, 0);
-    for k in 0..4_000usize {
-        let at = k * b.len() / 4_000;
+    let trees = b.len() - 2_000; // (Every bit of the last trees' bytes, one of each other byte's.)
+    for (at, bit) in (0..trees).map(|at| (at, at % 8)).chain((trees..b.len()).flat_map(|at| (0..8).map(move |bit| (at, bit)))) {
         let mut c = b.clone();
-        c[at] ^= 1 << (k % 8);
+        c[at] ^= 1 << bit;
         match read(c) {
             Err(_) => refused += 1,
-            Ok(g) => { assert_ne!(g.unwrap().digest(), f.digest(), "byte {at} of {} changed unseen", b.len()); other += 1 }
+            Ok(g) => { assert_ne!(g.unwrap().digest(), f.digest(), "bit {bit} of byte {at} of {} changed unseen", b.len()); other += 1 }
         }
     }
-    eprintln!("of 4000 one-bit changes, {refused} refused and {other} read as a different flora");
+    eprintln!("of {} one-bit changes, {refused} refused and {other} read as a different flora", refused + other);
     // A world of another size.
     let mut small = Sim::new(World::new(16, 16, 48, 11, celsius(12)), Sky::afternoon());
     small.ext.insert(PLANTS, b);
