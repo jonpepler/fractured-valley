@@ -259,6 +259,7 @@ fn by_average(sim: &Sim, a: &crate::body::Animal) -> bool { sim.sw.patch_foragin
 /// animals and valleys, and has no direction). By the patches' numbers, every great tit went to the one furthest north and west, seed
 /// being worth the same wherever there is enough of it: with foraging by rate, the 80 of a full valley moved 220 m that way on average
 /// in 18 days, and crowded into two thirds of the ground.
+/// (For the nearest cover the "animal" is the patch stood on, worked out once: animals on one patch go to the same wood.)
 fn own_order(seed: u64, animal: u32, thing: u32) -> (u64, u32) { (hash(seed, animal as u64, thing as u64, 0x71e5), thing) }
 
 /// Remember feeding at patch `pi` at rate `x` (`Wild::fed`): a running value per patch, the
@@ -509,15 +510,16 @@ impl Patches {
         let r = LANDMARK_CM / (TILE_CM * PATCH);
         for i in 0..n {
             let (px, py) = (i as i32 % pw, i as i32 / pw);
-            let mut best: Option<(i32, u32)> = None;
+            // (Woods equally near: in an order of this patch's own, `own_order`. By number, the northernmost was always taken.)
+            let mut best: Option<(i32, (u64, u32))> = None;
             for qy in (py - r).max(0)..=(py + r).min(ph - 1) {
                 for qx in (px - r).max(0)..=(px + r).min(pw - 1) {
                     let q = (qy * pw + qx) as usize;
                     let d = (qx - px).abs().max((qy - py).abs());
-                    if p.cover[q] >= 600 && best.is_none_or(|b| (d, q as u32) < b) { best = Some((d, q as u32)); }
+                    if p.cover[q] >= 600 && best.is_none_or(|b| d < b.0 || (d == b.0 && own_order(sim.seed, i as u32, q as u32) < b.1)) { best = Some((d, own_order(sim.seed, i as u32, q as u32))); }
                 }
             }
-            p.far_cover[i] = best.map(|b| b.1);
+            p.far_cover[i] = best.map(|b| b.1.1);
         }
         p
     }
@@ -1024,7 +1026,7 @@ impl MindBrain {
         }
         for (_, e) in &here[..n_here] { seen.push(*e); }
         for (_, s) in &top[..n_top] { seen.push(*s); }
-        // Cover: the nearest patch with cover ≥ 600 in sight (by distance, then patch index); with
+        // Cover: the nearest patch with cover ≥ 600 in sight (by distance, then by `own_order`); with
         // none within `r`, the nearest within `LANDMARK_CM`, a wood or thicket standing out far
         // beyond the sight that finds food or spots an animal. While `r` is within `LANDMARK_CM`
         // both are the precomputed nearest within `LANDMARK_CM` (`far_cover`, the same order).
@@ -1034,7 +1036,8 @@ impl MindBrain {
                 for px in (pcx - r).max(0)..=(pcx + r).min(p.pw - 1) {
                     let pi = (py * p.pw + px) as usize;
                     let dpx = (px - pcx).abs().max((py - pcy).abs());
-                    if p.cover[pi] >= 600 && cover_best.as_ref().is_none_or(|(d, _)| dpx < *d) {
+                    let before = |d: i32, e: &Seen| dpx < d || (dpx == d && own_order(sim.seed, hi as u32, pi as u32) < own_order(sim.seed, hi as u32, (e.y * p.pw + e.x) as u32));
+                    if p.cover[pi] >= 600 && cover_best.as_ref().is_none_or(|(d, e)| before(*d, e)) {
                         cover_best = Some((dpx, Seen { id: PATCH_BASE + (pi as u32) * PATCH_STRIDE + COVER_SLOT, kind: kind::COVER, x: px, y: py, approaching: false, available: false }));
                     }
                 }
@@ -1643,6 +1646,8 @@ fn to_intent(sim: &Sim, a: &crate::body::Animal, act: Action, _s: &Sense) -> Int
                 // The best tile of the patch for this food, and which tissue to bite there.
                 let mut best = (i64::MIN, a.x, a.y, Food::Tissue(0));
                 let (mut best_amt, mut richest) = (0i64, (0i64, a.x, a.y, Food::Tissue(0)));
+                let (mut best_at, mut rich_at): (Option<u32>, Option<u32>) = (None, None);
+                let first = |old: Option<u32>, new: u32| old.is_some_and(|o| own_order(sim.seed, a.id, new) < own_order(sim.seed, a.id, o));
                 for ty in py * PATCH..((py + 1) * PATCH).min(sim.valley.h) {
                     for tx in px * PATCH..((px + 1) * PATCH).min(sim.valley.w) {
                         let t = &sim.valley.tiles[sim.valley.idx(tx, ty)];
@@ -1666,8 +1671,10 @@ fn to_intent(sim: &Sim, a: &crate::body::Animal, act: Action, _s: &Sense) -> Int
                         // Prefer near tiles a little (a forager doesn't cross the patch for a crumb more).
                         let dd = tiles_apart(a.x, a.y, tx * TILE_CM + TILE_CM / 2, ty * TILE_CM + TILE_CM / 2);
                         let v = amt - dd * 64;
-                        if v > best.0 { best = (v, tx * TILE_CM + TILE_CM / 2, ty * TILE_CM + TILE_CM / 2, food); best_amt = amt; }
-                        if amt > richest.0 { richest = (amt, tx * TILE_CM + TILE_CM / 2, ty * TILE_CM + TILE_CM / 2, food); }
+                        // (Tiles as good as each other: in the animal's own order, not the first in rows.)
+                        let at = sim.valley.idx(tx, ty) as u32;
+                        if v > best.0 || (v == best.0 && first(best_at, at)) { best_at = Some(at); best = (v, tx * TILE_CM + TILE_CM / 2, ty * TILE_CM + TILE_CM / 2, food); best_amt = amt; }
+                        if amt > richest.0 || (amt == richest.0 && first(rich_at, at)) { rich_at = Some(at); richest = (amt, tx * TILE_CM + TILE_CM / 2, ty * TILE_CM + TILE_CM / 2, food); }
                     }
                 }
                 // (Never to a tile below the giving-up density while the patch has one above it, the
@@ -1719,5 +1726,65 @@ mod rabbit_tests {
         assert!((4_000..4_200).contains(&g), "{g}");
         let v = super::vole_gud(&crate::species::FOX);
         assert!((400..430).contains(&v), "{v}");
+    }
+}
+
+#[cfg(test)]
+mod tie_tests {
+    use super::*;
+    /// Of woods equally near, no side is favoured. (The northernmost was always taken: on average 20 to 35 m north of the middle of
+    /// the tied ones.)
+    #[test]
+    fn equally_near_cover_is_taken_on_any_side() {
+        let (mut n, mut dx, mut dy) = (0i64, 0f64, 0f64);
+        for seed in 1..=4 {
+            let p = Patches::new(&Sim::new(seed, 200, 200));
+            for i in 0..p.cover.len() {
+                let Some(c) = p.far_cover[i] else { continue };
+                let at = |q: usize| (q as i32 % p.pw, q as i32 / p.pw);
+                let ((x, y), (cx, cy)) = (at(i), at(c as usize));
+                let d = |q: usize| (at(q).0 - x).abs().max((at(q).1 - y).abs());
+                let tied: Vec<usize> = (0..p.cover.len()).filter(|&q| p.cover[q] >= 600 && d(q) <= d(c as usize)).collect();
+                assert!(tied.iter().all(|&q| d(q) == d(c as usize)), "not the nearest");
+                if tied.len() < 2 { continue; }
+                n += 1;
+                let m = tied.len() as f64;
+                dx += cx as f64 - tied.iter().map(|&q| at(q).0 as f64).sum::<f64>() / m;
+                dy += cy as f64 - tied.iter().map(|&q| at(q).1 as f64).sum::<f64>() / m;
+            }
+        }
+        let side = (PATCH * TILE_CM / 100) as f64;
+        println!("{n} patches with a tie; taken {:.1} m east and {:.1} m south of the middle on average", dx * side / n as f64, dy * side / n as f64);
+        assert!(n > 500 && (dx * side / n as f64).abs() < 5. && (dy * side / n as f64).abs() < 5.);
+    }
+    /// On ground that is the same everywhere, where animals bite has no side. (It was the first tile in rows, to the north-west, so one
+    /// corner of a patch was eaten first.)
+    #[test]
+    fn bites_in_an_even_patch_fall_on_any_side() {
+        let mut s = Sim::new(3, 40, 40);
+        for t in &mut s.valley.tiles { *t = even(t); }
+        // (Deer standing all over one patch, evenly: 18 by 18. In the middle of a tile there is no tie.)
+        let at = |k: i32| 16 * TILE_CM + (2 * k + 1) * PATCH * TILE_CM / 36;
+        for k in 0..324 { s.place(ROE_I, k % 2 == 0, 700, at(k % 18), at(k / 18)); }
+        s.close_books();
+        let mut b = MindBrain::new();
+        b.adopt(&s);
+        b.index(&s);
+        let entity = PATCH_BASE + ((16 / PATCH * b.patches.as_ref().unwrap().pw + 16 / PATCH) as u32) * PATCH_STRIDE;
+        let (mut dx, mut dy, mut n) = (0f64, 0f64, 0f64);
+        for i in 0..s.animals.len() {
+            let sense = b.sense(&s, i, i);
+            let a = &s.animals[i];
+            let Intent::Forage { x, y, .. } = to_intent(&s, a, Action::Eat { entity }, &sense) else { panic!("does not eat") };
+            dx += (x - a.x) as f64 / 100.; dy += (y - a.y) as f64 / 100.; n += 1.;
+        }
+        println!("{n} bites, {:.1} m east and {:.1} m south of the animal on average", dx / n, dy / n);
+        assert!(n == 324. && (dx / n).abs() < 1.3 && (dy / n).abs() < 1.3, "{:.1} m, {:.1} m", dx / n, dy / n);
+    }
+    fn even(t: &crate::world::Tile) -> crate::world::Tile {
+        let mut t = t.clone();
+        t.hab = crate::world::Habitat::Open;
+        t.veg = [50_000, 0, 0, 0, 0, 0];
+        t
     }
 }
