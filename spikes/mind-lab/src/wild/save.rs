@@ -31,8 +31,15 @@ pub const MAGIC: &[u8; 8] = b"FVWILDCK";
 /// (`world::Ext`, `bridge::MentalExt`). Note 04's added state (`world::Ext2`, each villager's
 /// `bridge::MentalExt2` and its mind's `found_empty`) follows the measures, only for a mode that
 /// uses it (`Setup::uses4`, known from the spec before the state is read), so version 2 files of
-/// every earlier mode are unchanged.
-pub const VERSION: u32 = 2;
+/// every earlier mode are unchanged. 3 (24 Dec): the body in `long::ck::FORM`: expectation rows
+/// sparse (only their non-zero cells), and the habit studies' counters only for a run that
+/// records them (`Sim::record_studies`), after each mind's chains. Version 2 files still load
+/// (read in `long::ck::FORM_DENSE`; their counters are dropped unless the loader asks for them).
+pub const VERSION: u32 = 3;
+/// The oldest version this build reads.
+pub const VERSION_OLDEST: u32 = 2;
+/// The body form of a file version.
+fn form_of(ver: u32) -> u32 { if ver >= 3 { crate::long::ck::FORM } else { crate::long::ck::FORM_DENSE } }
 
 impl Ck for Handle {
     fn ck(&mut self, c: &mut Cx) { self.0.ck(c); }
@@ -280,10 +287,20 @@ fn body(s: &mut Sim, extra: &[i64], c: &mut Cx) {
 /// length, and the check starts from the total), then into `out`, `SPILL` bytes at a time. No
 /// tick runs in between, so both passes write the same state. Returns the writer and the bytes
 /// written.
-pub fn save_to<W: std::io::Write + 'static>(s: &mut Sim, extra: &[i64], out: W) -> std::io::Result<(W, u64)> {
+pub fn save_to<W: std::io::Write + 'static>(s: &mut Sim, extra: &[i64], out: W) -> std::io::Result<(W, u64)> { save_to_version(s, extra, out, VERSION) }
+
+/// `save`, in an older version this build still reads (`VERSION_OLDEST`..=`VERSION`): a version 2
+/// file is the one earlier builds wrote, byte for byte (with the counters of a run that records
+/// them, else a blank set for each mind). For tests and for handing a file to an older build.
+pub fn save_version(s: &mut Sim, extra: &[i64], ver: u32) -> Vec<u8> {
+    assert!((VERSION_OLDEST..=VERSION).contains(&ver), "format version {ver} isn't written by this build");
+    save_to_version(s, extra, Vec::new(), ver).expect("writing to memory").0
+}
+
+fn save_to_version<W: std::io::Write + 'static>(s: &mut Sim, extra: &[i64], out: W, ver: u32) -> std::io::Result<(W, u64)> {
     use std::cell::RefCell;
     use std::rc::Rc;
-    let mut sizing = Cx::streaming(Box::new(|_| {}));
+    let mut sizing = Cx::streaming(Box::new(|_| {})).in_form(form_of(ver));
     body(s, extra, &mut sizing);
     let n = sizing.spilled;
     drop(sizing);
@@ -297,10 +314,10 @@ pub fn save_to<W: std::io::Write + 'static>(s: &mut Sim, extra: &[i64], out: W) 
         if k.2.is_none() { if let Err(e) = k.0.write_all(b) { k.2 = Some(e); } }
     };
     let mut head = Vec::with_capacity(20);
-    head.extend_from_slice(MAGIC); head.extend_from_slice(&VERSION.to_le_bytes()); head.extend_from_slice(&n.to_le_bytes());
+    head.extend_from_slice(MAGIC); head.extend_from_slice(&ver.to_le_bytes()); head.extend_from_slice(&n.to_le_bytes());
     put(&sink, &head);
     let k2 = sink.clone();
-    let mut c = Cx::streaming(Box::new(move |b: &[u8]| put(&k2, b)));
+    let mut c = Cx::streaming(Box::new(move |b: &[u8]| put(&k2, b))).in_form(form_of(ver));
     body(s, extra, &mut c);
     let got = c.spilled;
     drop(c);
@@ -338,19 +355,27 @@ impl std::fmt::Display for Refused { fn fmt(&self, f: &mut std::fmt::Formatter<'
 
 pub fn load(b: &[u8]) -> Result<Loaded, Refused> { load_owned(b.to_vec()) }
 
-/// `load`, taking the file (its body is read in place, not copied out).
-pub fn load_owned(b: Vec<u8>) -> Result<Loaded, Refused> {
+/// `load`, taking the file (its body is read in place, not copied out). A file that carries the
+/// study counters (a run that recorded them) goes on recording them.
+pub fn load_owned(b: Vec<u8>) -> Result<Loaded, Refused> { load_with(b, false) }
+
+/// `load_owned`, with the study recorder on (`Sim::record_studies`) whatever the file: the
+/// counters it carries (a version 2 file's always) are kept, and counting goes on from there.
+pub fn load_studies(b: Vec<u8>) -> Result<Loaded, Refused> { load_with(b, true) }
+
+fn load_with(b: Vec<u8>, studies: bool) -> Result<Loaded, Refused> {
     let no = |s: &str| Err(Refused(s.to_string()));
     if b.len() < 36 { return no("shorter than a header"); }
     if &b[..8] != MAGIC { return no("not a stand-in world checkpoint"); }
     let ver = u32::from_le_bytes(b[8..12].try_into().unwrap());
-    if ver != VERSION { return Err(Refused(format!("format version {ver}, this build reads {VERSION}"))); }
+    if !(VERSION_OLDEST..=VERSION).contains(&ver) { return Err(Refused(format!("format version {ver}, this build reads {VERSION_OLDEST} to {VERSION}"))); }
     let n = u64::from_le_bytes(b[12..20].try_into().unwrap());
     if n != (b.len() - 36) as u64 { return Err(Refused(format!("body of {} bytes where the header says {n} (truncated or padded)", b.len() as i64 - 36))); }
     let end = b.len() - 8;
     if check(&b[..end]) != u64::from_le_bytes(b[end..].try_into().unwrap()) { return no("its check doesn't match (corrupted)"); }
     let hash = u64::from_le_bytes(b[end - 8..end].try_into().unwrap());
-    let mut c = Cx::reader_in(b, 20, end - 8);
+    let form = form_of(ver);
+    let mut c = Cx::reader_in(b, 20, end - 8).in_form(form);
     let mut spec = Spec::new("", 0, 0);
     spec_ck(&mut spec, &mut c);
     if c.bad() { return Err(Refused(format!("the spec doesn't read: {}", c.error().unwrap_or("")))); }
@@ -359,6 +384,10 @@ pub fn load_owned(b: Vec<u8>) -> Result<Loaded, Refused> {
     let built = std::panic::catch_unwind(|| Sim::build(&spec));
     let Ok(mut sim) = built else { return no("its spec doesn't build") };
     sim.ck(&mut c);
+    // (The recorder: on if asked, or if this file's run recorded; `FORM_DENSE` files hold
+    // counters for every mind, recorded or not, so only the asking counts for them.)
+    let recorded = form >= crate::long::ck::FORM && sim.folk.iter().any(|v| v.p.s5.as_ref().and_then(|x| x.chains.as_ref()).is_some_and(|c| c.study.is_some()));
+    sim.studies_on = studies || recorded;
     sim.studies_out();
     let mut extra: Vec<i64> = vec![]; extra.ck(&mut c);
     if c.bad() { return Err(Refused(format!("the state doesn't read: {}", c.error().unwrap_or("")))); }

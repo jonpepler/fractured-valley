@@ -508,9 +508,13 @@ pub struct Sim {
     /// Measure the old way, every made place for every body (the check that the indexed way gives
     /// the same measures). Never saved or hashed.
     pub measure_full: bool,
-    /// The habit studies' counters, one per slot, held outside the minds (R4 S2; see
-    /// `studies_out`). Never hashed; saved inside each mind's record, where they always were.
+    /// The habit studies' counters, one per slot: a lab-side recorder outside the minds (R4 S2;
+    /// see `studies_out`). Measures only: never hashed or read by a mind. Off unless a tool asks
+    /// for them (`record_studies`), so a run holds and saves none; when on, a save carries them
+    /// after each mind's chains (`long::ck::FORM`) and a load of that save keeps recording.
     pub study: Vec<Option<Box<crate::people::chains::Study>>>,
+    /// The recorder `study` is on (`record_studies`). Not part of the mode: never hashed.
+    pub studies_on: bool,
     /// Distance walked per person-day, and walks to water (`walks::Walks`): a measure held by the
     /// run, as `study` is; never saved, hashed or read by a mind. `None` with `nostudy`.
     pub walks: Option<Box<super::walks::Walks>>,
@@ -1020,7 +1024,7 @@ impl Sim {
             t.sort_unstable(); t
         }).collect() } else { vec![] };
         let x8 = if s.sw.store3 { Ext8 { pool: vec![vec![]; nv], ver: vec![0; nv], day: u32::MAX } } else { Ext8::default() };
-let mut sim = Sim { spec: spec.clone(), setup: s, w, folk, meas, home, cost: Cost::default(), sizes, gen: Gen::default(), x8, vtrees, x13: world::Ext13::default(), x16: Ext16::default(), x17: Ext17::default(), xf: ExtF::default(), xt: ExtT::default(), xw: ExtW::default(), xw3: ExtW3::default(), xs7: ExtS7::default(), xm1: ExtM1::default(), xwd3: ExtWd3::default(), xa: ExtA::default(), xl8: ExtL8::default(), xs2: ExtS2::default(), warm_places: (vec![], 0), measure_full: false, study: vec![], walks: None };
+let mut sim = Sim { spec: spec.clone(), setup: s, w, folk, meas, home, cost: Cost::default(), sizes, gen: Gen::default(), x8, vtrees, x13: world::Ext13::default(), x16: Ext16::default(), x17: Ext17::default(), xf: ExtF::default(), xt: ExtT::default(), xw: ExtW::default(), xw3: ExtW3::default(), xs7: ExtS7::default(), xm1: ExtM1::default(), xwd3: ExtWd3::default(), xa: ExtA::default(), xl8: ExtL8::default(), xs2: ExtS2::default(), warm_places: (vec![], 0), measure_full: false, study: vec![], studies_on: false, walks: None };
         sim.studies_out();
         if !sim.setup.nostudy { sim.walks = Some(Box::default()); sim.w.walk_log = Some(vec![]); }
         sim
@@ -1033,19 +1037,24 @@ let mut sim = Sim { spec: spec.clone(), setup: s, w, folk, meas, home, cost: Cos
             if let Some(c) = v.p.s5.as_mut().and_then(|x| x.chains.as_mut()) { if c.study.is_none() { c.study = self.study.get_mut(i).and_then(|x| x.take()); } }
         }
     }
-    /// Take the study counters out of the minds (R4 S2): the run keeps them, one per slot, and
-    /// takes each night's choices from the minds after every tick; with `nostudy`, it keeps none.
+    /// Take the study counters out of the minds (R4 S2). With the recorder on (`record_studies`),
+    /// the run keeps them, one per slot, and takes each night's choices from the minds after
+    /// every tick; off (as built), or with `nostudy`, it keeps none and the minds pass on none.
     pub fn studies_out(&mut self) {
         if self.study.len() < self.folk.len() { self.study.resize_with(self.folk.len(), || None); }
-        let keep = !self.setup.nostudy;
+        let keep = self.studies_on && !self.setup.nostudy;
         for (i, v) in self.folk.iter_mut().enumerate() {
             if let Some(c) = v.p.s5.as_mut().and_then(|x| x.chains.as_mut()) {
                 let st = c.study.take();
                 c.held_out = keep;
-                if keep && st.is_some() { self.study[i] = st; }
+                if keep { if st.is_some() { self.study[i] = st; } else if self.study[i].is_none() { self.study[i] = Some(Box::default()); } }
             }
         }
     }
+    /// Turn the study recorder on (for a tool that reads the counters): from now on each mind's
+    /// nights are counted into `study`. Call it right after `build` (or a load) to count from
+    /// there. It changes nothing a mind does and no hash; the run's saves then carry the counters.
+    pub fn record_studies(&mut self) { self.studies_on = true; self.studies_out(); }
     /// After a tick: each mind's nights waiting for its study, into the study the run keeps (each
     /// slot's own, so the order of minds can't matter).
     fn take_studies(&mut self) {
@@ -1445,7 +1454,7 @@ impl Sim {
         if self.setup.bridge.teach || self.setup.bridge.words2 { let d = forage::today(&self.folk[mother]) as i32; let face = self.w.bodies[slot].face; self.folk[mother].ext11.kids.push((face, d, 0)); }
         // (Its study: a new one, held outside it as the others are.)
         if let Some(x) = self.study.get_mut(slot) { *x = None; }
-        let keep = !self.setup.nostudy;
+        let keep = self.studies_on && !self.setup.nostudy;
         if let Some(c) = self.folk[slot].p.s5.as_mut().and_then(|x| x.chains.as_mut()) { let st = c.study.take(); c.held_out = keep; if keep && slot < self.study.len() { self.study[slot] = st; } }
         // Everyone else forgets whoever had the slot, and knows the newborn's face: its village
         // as one of their own (as warmly as they feel towards its mother), the rest as a stranger.

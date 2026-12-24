@@ -517,6 +517,23 @@ pub fn place_cap_runs() -> Vec<(&'static str, u64)> {
         ("place cap: the same, pcap8 (seed 3)", village("+pcap8")),
     ]
 }
+/// Stand-in world saves (`wild::save` version 3: sparse expectation rows, no study counters): the
+/// bytes of the small village under `pcap8` saved after 2 days, and that file loaded and run a
+/// day more. Native and wasm32 must agree on both.
+pub fn save_runs() -> Vec<(&'static str, u64)> {
+    let mut s = crate::wild::sim::Sim::build(&crate::wild::sim::Spec::new(&format!("{}+pcap8", place_cap_village()), 3, 3));
+    s.run_days(2, 1);
+    let b = crate::wild::save::save(&mut s, &[7, -7]);
+    let mut h = crate::rng::StateHasher::new(0x5a7e);
+    std::hash::Hasher::write(&mut h, &b);
+    let bytes = std::hash::Hasher::finish(&h);
+    let mut l = crate::wild::save::load(&b).expect("the save loads").sim;
+    l.run_days(1, 1);
+    vec![
+        ("save: the file of the small village under pcap8 after 2 days (seed 3, version 3)", bytes),
+        ("save: that file loaded and run a day more", l.state_hash()),
+    ]
+}
 /// The stand-in world's small T3-base14 (as in `wild_runs`), for the place cap's village runs.
 pub fn place_cap_village() -> String {
     use crate::wild::sim::*;
