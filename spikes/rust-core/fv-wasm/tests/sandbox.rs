@@ -125,5 +125,9 @@ fn golden_session_hash_with_or_without_timing() {
 /// c1c04013192b88b7. And when a held torch stopped at the flame's 1 500 K
 /// and a shrinking core kept its temperature (WO31 bugs 6, 16): was
 /// c8b4e11f5f49d8df. And when a flame reached only fuel gas that could hold
-/// a flame sheet (`chem::flammable`): was 9bbcb6c30fd903ed.)
-const GOLDEN: &str = "cd1b7cba67db9054";
+/// a flame sheet (`chem::flammable`): was 9bbcb6c30fd903ed. And, together,
+/// when the inner surface was worked out to the cubic millimetre (WO31 bugs
+/// 18, 20), mist among blades settled on them, the pressure excess was
+/// signed (bug 30) and side sunbeams started at a fresh point each tick:
+/// was cd1b7cba67db9054.)
+const GOLDEN: &str = "9b4bb47745bc809b";

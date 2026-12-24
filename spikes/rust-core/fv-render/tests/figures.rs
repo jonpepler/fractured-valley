@@ -46,11 +46,14 @@ fn no_figures_draws_the_campfire_as_before() {
     // above 100 °C steaming its water off as fast as the vapour leaves (not
     // all at once), from bbf25dbbcac84c03; a flame reaching only fuel gas
     // that could hold a flame sheet (`chem::flammable`: no far-off lit
-    // specks), from c06de8fab7b466b3.
+    // specks), from c06de8fab7b466b3; and, together, the inner surface
+    // worked out to the cubic millimetre (WO31 bugs 18, 20), mist among
+    // blades settling on them, the signed pressure excess (bug 30) and side
+    // sunbeams from a fresh point each tick, from 3000fed5b2ee5a63.
     // The reference hash was taken on Mesa's software rasteriser; other
     // GPUs round differently.
     if gpu.contains("llvmpipe") {
-        assert_eq!(format!("{:016x}", fnv(&px)), "3000fed5b2ee5a63");
+        assert_eq!(format!("{:016x}", fnv(&px)), "6db9ae78f45d10ab");
     } else {
         eprintln!("skipping the pixel hash on {gpu}");
     }

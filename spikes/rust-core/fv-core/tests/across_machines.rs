@@ -137,8 +137,12 @@ fn a_scripted_collapse_gives_the_same_bits_on_every_machine() {
 /// (WO31's flashing wood and stone): was 0xfefe_770f_6d04_979f; and for
 /// a flame reaching, and the levels counting as fire, only fuel gas that
 /// could hold a flame sheet (`chem::flammable`; the long strip's faint
-/// plume): was 0xf053_061b_5234_4dd0.)
-const VALLEY_FIRE: u64 = 0x9c8f_d5f4_6dff_bd89;
+/// plume): was 0xf053_061b_5234_4dd0; and, together, for the inner surface
+/// worked out to the cubic millimetre (WO31 bugs 18 and 20), mist among
+/// blades settling on them, the signed pressure excess (bug 30) and side
+/// sunbeams starting at a fresh point of their face each tick: was
+/// 0x9c8f_d5f4_6dff_bd89.)
+const VALLEY_FIRE: u64 = 0x57e6_976c_30ea_2100;
 
 #[test]
 fn a_valley_fire_on_split_windows_gives_the_same_bits_on_every_machine() {
