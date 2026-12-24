@@ -89,6 +89,16 @@ pub fn set_temps(c: &mut Cell, subs: &[Substance], t: Temps) {
     c.solid_energy = c.core_capacity(subs) * t.core;
 }
 
+/// Gives a changed cell the heat of what it gained or lost at `t`, the
+/// temperatures it had as `was`. Unlike [`set_temps`] it keeps the part of a
+/// millikelvin that `t` can't say, so a cell that didn't change keeps its
+/// heat to the µJ.
+fn keep_temps(c: &mut Cell, was: &Cell, subs: &[Substance], t: Temps) {
+    c.energy = Energy(was.energy.0 + (c.gas_capacity() * t.gas).0 - (was.gas_capacity() * t.gas).0 + c.latent().0 - was.latent().0);
+    c.skin = Energy(was.skin.0 + (c.skin_capacity(subs) * t.skin).0 - (was.skin_capacity(subs) * t.skin).0);
+    c.solid_energy = Energy(was.solid_energy.0 + (c.core_capacity(subs) * t.core).0 - (was.core_capacity(subs) * t.core).0);
+}
+
 /// What a booked step did, for tallies.
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
 pub struct Booked {
@@ -278,7 +288,10 @@ pub fn live_edit(sim: &mut Sim, at: &[[usize; 3]], payer: usize, step: impl FnOn
     assert_eq!(flows, Flows::default(), "a live-clock step must not exchange with the climate");
     for (k, &i) in idx.iter().enumerate() {
         let t = temps_of(&saved[k], &subs, ambient);
-        set_temps(&mut sim.world.cells[i], &subs, t);
+        // (Not `set_temps`: many times a minute, the fraction of a millikelvin
+        // it drops in each soil cell would add up to a flow of heat into the
+        // grass, which pays or gets the difference.)
+        keep_temps(&mut sim.world.cells[i], &saved[k], &subs, t);
     }
     let now: Vec<Cell> = idx.iter().map(|&i| sim.world.cells[i]).collect();
     let after = totals(&now, &subs);

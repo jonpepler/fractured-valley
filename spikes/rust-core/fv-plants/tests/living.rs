@@ -41,3 +41,43 @@ fn green_grass_and_a_living_crown_are_marked_and_straw_and_litter_are_not() {
     f.mark_living(&mut sim);
     assert_eq!(count(&sim, LEAVES, true), 0);
 }
+
+/// A pulse of the live clock moves water up into the grass, with that water's
+/// heat and no more. (Until 24 December 2026 it also rounded each soil cell
+/// down to a whole millikelvin and gave the grass the rest: about 3 J a
+/// pulse, which dried it several times too fast.)
+#[test]
+fn a_live_pulse_brings_the_grass_no_heat_but_the_waters() {
+    let t = celsius(16);
+    let mut w = World::new(8, 8, 16, 11, t);
+    let subs = w.subs.clone();
+    for y in 0..8 { for x in 0..8 {
+        for z in 0..2 { w.set(x, y, z, Cell::solid_of(STONE, 1_000, 2, t, &subs)) }
+        for z in 2..10 { w.set(x, y, z, Cell::solid_of(SOIL, 1_000, 200, t, &subs)) }
+        w.set(x, y, 10, Cell::solid_of(GRASS, 436, 1_000, t, &subs));
+    }}
+    let mut sim = Sim::new(w, Sky::NIGHT);
+    let mut f = Flora::new(&sim, 7, 170);
+    // Off the round numbers it starts at.
+    for _ in 0..40 { sim.step() }
+    let mut tally = fv_plants::live::LiveTally::default();
+    let (mut drank, mut quiet) = (0, 0);
+    for _ in 0..20 {
+        let before = sim.world.cells.clone();
+        fv_plants::live::pulse(&mut sim, &mut f.columns, 1, &mut tally);
+        assert_eq!((sim.energy_gap(), sim.mass_gap()), (0, 0));
+        for (i, (a, b)) in before.iter().zip(&sim.world.cells).enumerate() {
+            let heat = (b.energy.0 + b.skin.0 + b.solid_energy.0 - b.latent().0) - (a.energy.0 + a.skin.0 + a.solid_energy.0 - a.latent().0);
+            let water = b.water.0 - a.water.0;
+            if a.substance == SOIL && water == 0 { assert_eq!(heat, 0, "soil cell {i} gave no water and {} \u{b5}J", -heat); quiet += 1 }
+            if a.substance == GRASS && water > 0 {
+                // Water carries 4.18 J/(g K) above absolute zero, wherever it goes.
+                let carried = water as f64 * 4.18 * 289.0;
+                assert!((heat as f64 - carried).abs() <= carried * 0.03 + 2_000.0, "{water} \u{b5}g of water brought grass cell {i} {heat} \u{b5}J, not about {carried:.0}");
+                drank += 1;
+            }
+        }
+        sim.step();
+    }
+    assert!(drank > 200 && quiet > 200, "{drank} drinks, {quiet} soil cells left alone");
+}
