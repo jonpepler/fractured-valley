@@ -16,7 +16,8 @@
 //! after its gait's `step`, and `duty_was` after its `duty`. Version 21, 'L', was v20 with a body's
 //! wounds (a length and `fv-wounds`'s own bytes), `bleeds`, `unbled` and `faint` after its
 //! `urea_owed`, and outcome 21. Version 20, 'K', was v19 with
-//! `Bodies::pours` after `soaked_q`. Version 19, 'J', was v18 with a body's `bladder`,
+//! `Bodies::pours` after `soaked_q` (and, from 24 Dec 2026, urea where
+//! `Bodies::wetted` had had its nitrogen: that should have been a version). Version 19, 'J', was v18 with a body's `bladder`,
 //! `urea` and `urea_owed` after its `thirst`, `Bodies::wetted` at the end, and outcome 20. Version 18, 'I', was v17 with `Bodies::dries` at the end. Version 17, 'H', was v16 with drinking, mode
 //! 13, and its outcome, 19. Version 16, 'G', was v15 with a body's `thirst`
 //! after its `gut_ash`, and `Bodies::soaked_q` after the deaths. Version 15, 'F', was v14, but fat counts its own energy

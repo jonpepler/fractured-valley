@@ -232,7 +232,9 @@ fn soil_holds_the_warmth_of_blood() {
 }
 
 /// On the valley's grass it goes into the soil right under the body, and no
-/// higher than its feet; more of it runs downhill.
+/// higher than its feet; more of it runs downhill. How far it runs is a check
+/// that the rule holds, not of real blood: [`REACH`] is a guess \[U\], and no
+/// measurement of how far blood spreads over grass was found.
 #[test]
 fn blood_soaks_through_grass_and_never_runs_up() {
     let v = fv_core::scene::valley(7, (96 * K) as usize, (40 * K) as usize, 600);

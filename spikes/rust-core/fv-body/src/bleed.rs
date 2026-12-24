@@ -72,7 +72,8 @@ pub fn parts(drops: i64) -> ([i64; 3], i64, i64) {
 /// Soil takes it up to this share of what its pores hold, ‰ (as fv-rot's
 /// carcass fluid: `book::SEEP_TO`).
 pub const SOAK_TO: i64 = 620;
-/// How far it runs to find soil, µm.
+/// How far it runs to find soil, µm \[U\]: no measurement of how far blood
+/// spreads over grass or bare ground was found (known gap, 24 Dec 2026).
 pub const REACH: i64 = 1_500_000;
 /// How far under a body its blood falls to the ground, µm.
 const FALLS: i64 = 20_000_000;
