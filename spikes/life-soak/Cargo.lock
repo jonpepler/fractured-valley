@@ -17,6 +17,9 @@ dependencies = [
 [[package]]
 name = "fv-mind-lab"
 version = "0.0.0"
+dependencies = [
+ "fv-wounds",
+]
 
 [[package]]
 name = "fv-wildlife"
@@ -25,3 +28,7 @@ dependencies = [
  "fv-draw",
  "fv-mind-lab",
 ]
+
+[[package]]
+name = "fv-wounds"
+version = "0.0.0"
