@@ -1,5 +1,6 @@
 //! The shared phase gives fv-core's bits on every face, on the CPU (both
 //! arithmetics) and, through rust-gpu → naga → WGSL, on the GPU.
+#[path = "../../../../ci/gpu/need.rs"] mod need_gpu;
 use host::*;
 
 #[test]
@@ -37,7 +38,7 @@ fn every_face_matches_fv_core_on_the_cpu() {
 
 #[test]
 fn every_face_matches_fv_core_on_the_gpu() {
-    let g = match gpu() { Ok(g) => g, Err(e) => { if std::env::var_os("FV_GPU_REQUIRED").is_some() { panic!("{e}") } eprintln!("skipped: {e}"); return } };
+    let Some(g) = need_gpu::need(gpu()) else { return };
     let wgsl = spirv_to_wgsl(&std::fs::read(spv_path()).expect("kernels.spv")).unwrap();
     for d in [campfire_data(), valley_data()] {
         assert_eq!(differing(&d, &g.run(&wgsl, &d, 1).out), 0, "{}: rust-gpu's", d.name);

@@ -22,6 +22,7 @@ on:
       - 'spikes/spread-kernels/**'
       - 'spikes/brains-appetite/**'
       - 'spikes/brains-talk/**'
+      - 'ci/gpu/**'
       - '.github/workflows/mind-lab.yml'
 
 env:
@@ -103,13 +104,12 @@ jobs:
             spikes/brains-talk
             spikes/mind-lab/gpu
           shared-key: small-minds-release
-      # mind-lab/gpu skips itself without an adapter; FV_GPU_REQUIRED makes a missing one fail.
+      # mind-lab/gpu needs an adapter, and fails without one (ci/gpu/need.rs).
       - name: Software Vulkan for mind-lab/gpu
         run: |
           sudo apt-get update -q
           sudo apt-get install -y -q mesa-vulkan-drivers
           echo "VK_ICD_FILENAMES=/usr/share/vulkan/icd.d/lvp_icd.json" >> "$GITHUB_ENV"
-          echo "FV_GPU_REQUIRED=1" >> "$GITHUB_ENV"
       - name: Tests
         run: |
           set -uo pipefail

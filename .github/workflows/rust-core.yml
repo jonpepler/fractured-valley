@@ -19,7 +19,7 @@ on:
   push:
     branches: [main]
     # fv-soak (WO31's soak tester) has its own workflow, soak.yml.
-    paths: ['spikes/rust-core/**', '!spikes/rust-core/fv-soak/**', '.github/workflows/rust-core.yml']
+    paths: ['spikes/rust-core/**', '!spikes/rust-core/fv-soak/**', 'ci/gpu/**', '.github/workflows/rust-core.yml']
 
 env:
   CARGO_TERM_COLOR: always
@@ -227,7 +227,6 @@ jobs:
           echo "VK_DRIVER_FILES=$(cygpath -w "$icd")" >> "$GITHUB_ENV"
           echo "VK_ICD_FILENAMES=$(cygpath -w "$icd")" >> "$GITHUB_ENV"
           echo "WGPU_BACKEND=vulkan" >> "$GITHUB_ENV"
-          echo "FV_GPU_REQUIRED=1" >> "$GITHUB_ENV"
       - name: The GPU path finds the software Vulkan (Windows)
         if: runner.os == 'Windows'
         working-directory: spikes/rust-core
@@ -235,9 +234,9 @@ jobs:
           VK_LOADER_DEBUG: error,warn,driver
         run: cargo test --release -p fv-gpu --test matches_cpu a_tick_whose_flame_reach_overruns_is_run_again_exactly -- --nocapture
       # The GPU path (fv-gpu) must equal the CPU bit for bit. On Linux it runs
-      # on Mesa's lavapipe (software Vulkan) and must not be skipped; on the
-      # full check's macOS runner it runs on that machine's GPU (Metal) where
-      # there is one. If this fails after a change to fv-core, port the change
+      # on Mesa's lavapipe (software Vulkan); on the full check's macOS runner
+      # it runs on that machine's GPU (Metal). Without an adapter these tests
+      # fail (ci/gpu/need.rs). If this fails after a change to fv-core, port the change
       # to fv-gpu's shaders.
       - name: Software Vulkan for the GPU path (Linux)
         if: runner.os == 'Linux'
@@ -245,13 +244,12 @@ jobs:
           sudo apt-get update -q
           sudo apt-get install -y -q mesa-vulkan-drivers
           echo "VK_ICD_FILENAMES=/usr/share/vulkan/icd.d/lvp_icd.json" >> "$GITHUB_ENV"
-          echo "FV_GPU_REQUIRED=1" >> "$GITHUB_ENV"
       - name: fv-gpu tests (the GPU path equals the CPU every tick)
         working-directory: spikes/rust-core
         run: cargo test --release -p fv-gpu
       - name: Bodies on a world kept on the GPU (fv-body equals the CPU)
         working-directory: spikes/rust-core
-        run: cargo test --release -p fv-body --test gpu -- --nocapture
+        run: cargo test --release -p fv-body --test gpu a_person_walks_and_dies_the_same_with_the_state_kept_on_the_gpu -- --nocapture
 
   # fv-core's five longest test files, in two shards beside `run` (they
   # took ~40 of its 65 min one after another): every test still runs on
@@ -298,9 +296,11 @@ jobs:
         with:
           workspaces: spikes/rust-core
           key: body
+      # Its GPU test needs a graphics adapter and fails without one: it runs in
+      # the fv-gpu job, which has one.
       - name: fv-body tests
         working-directory: spikes/rust-core
-        run: cargo test --release -p fv-body
+        run: cargo test --release -p fv-body -- --skip a_person_walks_and_dies_the_same_with_the_state_kept_on_the_gpu
 
   # The plants (WO25, fv-plants): grass, moss and trees grow, die, burn and
   # save with every book exact. Its slow gates (trees grown for 20 years, the

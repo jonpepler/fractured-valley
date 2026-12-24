@@ -1,8 +1,9 @@
 //! The GPU diffusion phase, put in the sim in place of the CPU's, gives the
-//! same world every tick: the same hash and exact books. Skipped (with a
-//! note) where there's no GPU adapter at all; on a machine without a GPU,
-//! Mesa's lavapipe will do:
+//! same world every tick: the same hash and exact books. Fails where
+//! there's no GPU adapter at all (ci/gpu/need.rs); on a machine without a
+//! GPU, Mesa's lavapipe will do:
 //! `VK_ICD_FILENAMES=/usr/share/vulkan/icd.d/lvp_icd.json cargo test --release -p fv-gpu`
+#[path = "../../../../ci/gpu/need.rs"] mod need_gpu;
 use fv_core::cell::Cell;
 use fv_core::rad::Sky;
 use fv_core::scene::{campfire, valley};
@@ -11,18 +12,13 @@ use fv_core::units::*;
 use fv_gpu::GpuDiffusion;
 use std::sync::{Arc, Mutex};
 
-/// No adapter: skip, unless FV_GPU_REQUIRED is set (CI), where it fails.
-fn no_gpu(e: String) {
-    if std::env::var_os("FV_GPU_REQUIRED").is_some() { panic!("FV_GPU_REQUIRED, but {e}") }
-    eprintln!("skipped: {e}");
-}
 
 fn compare(make: impl Fn() -> Sim, ticks: usize, burning: bool) {
     let mut cpu = make();
     let mut gpu = make();
-    let g = match GpuDiffusion::new(&gpu.world) {
-        Ok(g) => Arc::new(Mutex::new(g)),
-        Err(e) => { no_gpu(e); return }
+    let g = match need_gpu::need(GpuDiffusion::new(&gpu.world)) {
+        Some(g) => Arc::new(Mutex::new(g)),
+        None => return,
     };
     gpu.diffuse_hook = Some(Box::new(move |w, flow| g.lock().unwrap().diffuse(w, flow)));
     for t in 0..ticks {
@@ -66,9 +62,9 @@ fn compare_pool(make: impl Fn() -> Sim, ticks: usize, mode: fv_gpu::pool::Mode, 
     let mut gpu = make();
     let n = gpu.world.bricks();
     let slot_of = if own_slots { gpu.world.index.keys.iter().map(|&k| gpu.world.index.slot(k).unwrap()).collect() } else { fv_gpu::pool::shuffled(n, 99) };
-    let g = match fv_gpu::pool::PoolDiffusion::with_mode(&gpu.world, slot_of, mode, compact) {
-        Ok(g) => Arc::new(Mutex::new(g)),
-        Err(e) => { no_gpu(e); return }
+    let g = match need_gpu::need(fv_gpu::pool::PoolDiffusion::with_mode(&gpu.world, slot_of, mode, compact)) {
+        Some(g) => Arc::new(Mutex::new(g)),
+        None => return,
     };
     gpu.diffuse_hook = Some(Box::new(move |w, flow| g.lock().unwrap().diffuse(w, flow)));
     for t in 0..ticks {
@@ -103,9 +99,9 @@ fn compare_resident(make: impl Fn() -> Sim, ticks: usize, burning: bool) {
     let mut cpu = make();
     let mut gpu = make();
     let n = gpu.world.bricks();
-    let g = match fv_gpu::pool::PoolDiffusion::with_mode(&gpu.world, fv_gpu::pool::shuffled(n, 5), fv_gpu::pool::Mode::Scratch, true) {
-        Ok(g) => Arc::new(Mutex::new(g)),
-        Err(e) => { no_gpu(e); return }
+    let g = match need_gpu::need(fv_gpu::pool::PoolDiffusion::with_mode(&gpu.world, fv_gpu::pool::shuffled(n, 5), fv_gpu::pool::Mode::Scratch, true)) {
+        Some(g) => Arc::new(Mutex::new(g)),
+        None => return,
     };
     let g2 = g.clone();
     gpu.diffuse_hook = Some(Box::new(move |w, flow| g.lock().unwrap().diffuse(w, flow)));
@@ -153,9 +149,9 @@ fn compare_phases_lazy(make: impl Fn() -> Sim, ticks: usize, burning: bool, with
     let mut cpu = make();
     let mut gpu = make();
     let n = gpu.world.bricks();
-    let g = match fv_gpu::pool::PoolDiffusion::with_mode(&gpu.world, fv_gpu::pool::shuffled(n, 11), fv_gpu::pool::Mode::Scratch, true) {
-        Ok(mut g) => { g.lazy = lazy; Arc::new(Mutex::new(g)) }
-        Err(e) => { no_gpu(e); return }
+    let g = match need_gpu::need(fv_gpu::pool::PoolDiffusion::with_mode(&gpu.world, fv_gpu::pool::shuffled(n, 11), fv_gpu::pool::Mode::Scratch, true)) {
+        Some(mut g) => { g.lazy = lazy; Arc::new(Mutex::new(g)) },
+        None => return,
     };
     let (g2, g3, g4) = (g.clone(), g.clone(), g.clone());
     if with_flow { gpu.flow_hook = Some(Box::new(move |w, flow| g4.lock().unwrap().flow_step(w, flow))) }
@@ -266,9 +262,9 @@ fn fat_at_a_brick_face_and_a_list_out_of_date_burn_the_same_on_the_gpu() {
     assert_eq!(whole, [1, 2]);
     let still = fv_core::transport::Still;
     let w = make(vec![]);
-    let mut g = match fv_gpu::pool::PoolDiffusion::with_mode(&w, fv_gpu::pool::shuffled(w.bricks(), 7), fv_gpu::pool::Mode::Scratch, true) {
-        Ok(g) => g,
-        Err(e) => { no_gpu(e); return }
+    let mut g = match need_gpu::need(fv_gpu::pool::PoolDiffusion::with_mode(&w, fv_gpu::pool::shuffled(w.bricks(), 7), fv_gpu::pool::Mode::Scratch, true)) {
+        Some(g) => g,
+        None => return,
     };
     for listed in [whole, vec![], vec![0], vec![1], vec![2], vec![5]] {
         let mut cpu = make(listed.clone());
@@ -296,9 +292,9 @@ fn a_windy_puddle_is_the_same_with_the_flow_on_the_gpu_too() { compare_phases(pu
 fn the_flame_reach_fill_is_the_same_on_the_gpu() {
     let mut sim = burning_campfire();
     let n = sim.world.bricks();
-    let mut g = match fv_gpu::pool::PoolDiffusion::with_mode(&sim.world, fv_gpu::pool::shuffled(n, 13), fv_gpu::pool::Mode::Scratch, true) {
-        Ok(g) => g,
-        Err(e) => { no_gpu(e); return }
+    let mut g = match need_gpu::need(fv_gpu::pool::PoolDiffusion::with_mode(&sim.world, fv_gpu::pool::shuffled(n, 13), fv_gpu::pool::Mode::Scratch, true)) {
+        Some(g) => g,
+        None => return,
     };
     let mut reached = 0;
     for t in 0..60 {
@@ -319,9 +315,9 @@ fn a_campfire_burns_the_same_with_the_state_read_back_once_a_tick() { compare_ph
 fn brick_hashes_are_the_same_on_the_gpu() {
     let mut sim = burning_campfire();
     let n = sim.world.bricks();
-    let g = match fv_gpu::pool::PoolDiffusion::with_mode(&sim.world, fv_gpu::pool::shuffled(n, 17), fv_gpu::pool::Mode::Scratch, true) {
-        Ok(g) => Arc::new(Mutex::new(g)),
-        Err(e) => { no_gpu(e); return }
+    let g = match need_gpu::need(fv_gpu::pool::PoolDiffusion::with_mode(&sim.world, fv_gpu::pool::shuffled(n, 17), fv_gpu::pool::Mode::Scratch, true)) {
+        Some(g) => Arc::new(Mutex::new(g)),
+        None => return,
     };
     let checked = Arc::new(Mutex::new(0usize));
     let (g2, c2) = (g.clone(), checked.clone());
@@ -360,9 +356,9 @@ fn burner_50kw() -> Sim {
 fn a_burners_flame_eddies_are_the_same_on_the_gpu() {
     let mut sim = burner_50kw();
     let n = sim.world.bricks();
-    let mut g = match fv_gpu::pool::PoolDiffusion::with_mode(&sim.world, fv_gpu::pool::shuffled(n, 19), fv_gpu::pool::Mode::Scratch, true) {
-        Ok(g) => g,
-        Err(e) => { no_gpu(e); return }
+    let mut g = match need_gpu::need(fv_gpu::pool::PoolDiffusion::with_mode(&sim.world, fv_gpu::pool::shuffled(n, 19), fv_gpu::pool::Mode::Scratch, true)) {
+        Some(g) => g,
+        None => return,
     };
     let mut big = 0;
     for t in 0..80 {
@@ -387,9 +383,9 @@ fn compare_ticks(scene: fn() -> Sim, ticks: u64) -> u32 { compare_ticks_with(sce
 fn compare_ticks_with(scene: fn() -> Sim, ticks: u64, rounds: u32) -> u32 {
     let (mut a, mut b) = (scene(), scene());
     let n = b.world.bricks();
-    let g = match fv_gpu::pool::PoolDiffusion::with_mode(&b.world, fv_gpu::pool::shuffled(n, 23), fv_gpu::pool::Mode::Scratch, true) {
-        Ok(mut g) => { g.tick_rounds = rounds; Arc::new(Mutex::new(g)) }
-        Err(e) => { no_gpu(e); return 0 }
+    let g = match need_gpu::need(fv_gpu::pool::PoolDiffusion::with_mode(&b.world, fv_gpu::pool::shuffled(n, 23), fv_gpu::pool::Mode::Scratch, true)) {
+        Some(mut g) => { g.tick_rounds = rounds; Arc::new(Mutex::new(g)) },
+        None => return 0,
     };
     let log = Arc::new(Mutex::new((0u64, 0u32)));
     let (g2, l2) = (g.clone(), log.clone());
@@ -410,7 +406,7 @@ fn compare_ticks_with(scene: fn() -> Sim, ticks: u64, rounds: u32) -> u32 {
     }
     let (held, steps) = *log.lock().unwrap();
     if rounds == fv_gpu::pool::TICK_ROUNDS { assert_eq!(held, ticks, "ticks that held in one submit") }
-    else if std::env::var("FV_GPU_REQUIRED").is_ok() { assert!(held < ticks, "with {rounds} round(s) a fill should overrun") }
+    else if !need_gpu::optional() { assert!(held < ticks, "with {rounds} round(s) a fill should overrun") }
     steps
 }
 
@@ -435,7 +431,7 @@ fn a_burner_is_the_same_with_one_submit_a_tick() { compare_ticks(burner_50kw, 80
 #[test]
 fn a_lit_valley_in_wind_is_the_same_with_one_submit_a_tick() {
     let steps = compare_ticks(lit_valley_in_wind, 40);
-    if std::env::var("FV_GPU_REQUIRED").is_ok() { assert_eq!(steps, 2, "the wind should need two carrying sub-steps") }
+    if !need_gpu::optional() { assert_eq!(steps, 2, "the wind should need two carrying sub-steps") }
 }
 
 /// The lit valley in a strong wind (wind_mean, so the flow keeps it).

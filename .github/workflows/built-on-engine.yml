@@ -16,7 +16,7 @@ on:
     - cron: '23 3 * * *'
   push:
     branches: [main]
-    paths: ['spikes/drainage/**', 'spikes/water/**', 'spikes/world-scale/**', 'spikes/single-model/**', 'spikes/units-rs/**', 'spikes/matter-rs/**', '.github/workflows/built-on-engine.yml']
+    paths: ['spikes/drainage/**', 'spikes/water/**', 'spikes/world-scale/**', 'spikes/single-model/**', 'spikes/units-rs/**', 'spikes/matter-rs/**', 'ci/gpu/**', '.github/workflows/built-on-engine.yml']
 
 env:
   CARGO_TERM_COLOR: always
@@ -38,6 +38,13 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: ${{ matrix.folder }}
+      # single-model checks its shaders on a GPU too, and fails without one.
+      - name: Software Vulkan (single-model)
+        if: matrix.folder == 'spikes/single-model'
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q mesa-vulkan-drivers
+          echo "VK_ICD_FILENAMES=/usr/share/vulkan/icd.d/lvp_icd.json" >> "$GITHUB_ENV"
       - name: Tests
         working-directory: ${{ matrix.folder }}
         run: cargo test --release

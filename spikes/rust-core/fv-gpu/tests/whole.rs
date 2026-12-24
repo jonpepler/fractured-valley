@@ -9,6 +9,7 @@
 //! the steady cache (every part) is compared whenever the light is.
 //!
 //! `VK_ICD_FILENAMES=/usr/share/vulkan/icd.d/lvp_icd.json cargo test --release -p fv-gpu --test whole`
+#[path = "../../../../ci/gpu/need.rs"] mod need_gpu;
 use fv_core::cell::{Cell, CHAR, VOLATILE};
 use fv_core::rad::{Light, Sky};
 use fv_core::scene::{bond_all, campfire, natural_bonds, valley};
@@ -19,10 +20,6 @@ use fv_core::world::World;
 use fv_gpu::pool::{shuffled, Mode, PoolDiffusion};
 use fv_gpu::whole::GpuTick;
 
-fn no_gpu(e: String) {
-    if std::env::var_os("FV_GPU_REQUIRED").is_some() { panic!("FV_GPU_REQUIRED, but {e}") }
-    eprintln!("skipped: {e}");
-}
 
 fn same_light(t: u64, cpu: &Light, gpu: &Light) {
     let first = |a: &[[i64; 3]], b: &[[i64; 3]]| (0..a.len()).find(|&i| a[i] != b[i]);
@@ -45,7 +42,7 @@ const RUN: Run = Run { ticks: 40, resident: false, sync_every: 1, rounds: None, 
 fn compare(make: impl Fn() -> Sim, r: Run) -> Option<(Sim, [u64; 2])> {
     let (mut a, mut b) = (make(), make());
     let n = b.world.bricks();
-    let pool = match PoolDiffusion::with_mode(&b.world, shuffled(n, 23), Mode::Scratch, true) { Ok(p) => p, Err(e) => { no_gpu(e); return None } };
+    let pool = need_gpu::need(PoolDiffusion::with_mode(&b.world, shuffled(n, 23), Mode::Scratch, true))?;
     let mut g = GpuTick::new(&b.world, pool);
     g.resident = r.resident;
     if let Some(k) = r.rounds { g.pool.tick_rounds = k }
@@ -152,7 +149,7 @@ fn a_lit_valley_in_wind_is_the_same_with_the_whole_tick_in_one_submit() { compar
 #[test]
 fn a_whole_tick_whose_flame_reach_overruns_is_run_again_exactly() {
     if let Some((_, reruns)) = compare(campfire_by_day, Run { ticks: 30, rounds: Some(1), ..RUN }) {
-        if std::env::var("FV_GPU_REQUIRED").is_ok() { assert!(reruns[0] > 0, "with one round a fill should overrun") }
+        if !need_gpu::optional() { assert!(reruns[0] > 0, "with one round a fill should overrun") }
     }
 }
 
@@ -182,7 +179,7 @@ fn a_lit_valley_in_wind_is_the_same_with_the_state_kept_on_the_gpu() { compare(l
 #[test]
 fn a_resident_tick_whose_flame_reach_overruns_is_run_again_exactly() {
     if let Some((_, reruns)) = compare(campfire_by_day, Run { ticks: 30, resident: true, sync_every: 6, rounds: Some(1), ..RUN }) {
-        if std::env::var("FV_GPU_REQUIRED").is_ok() { assert!(reruns[0] > 0, "with one round a fill should overrun") }
+        if !need_gpu::optional() { assert!(reruns[0] > 0, "with one round a fill should overrun") }
     }
 }
 
@@ -255,7 +252,7 @@ fn a_falling_post_is_the_same_with_the_state_kept_on_the_gpu() {
     let (mut a, mut b) = (post(), post());
     for t in 0..start { burn_foot(&mut a, t); a.step(); burn_foot(&mut b, t); b.step() }
     let n = b.world.bricks();
-    let pool = match PoolDiffusion::with_mode(&b.world, shuffled(n, 5), Mode::Scratch, true) { Ok(p) => p, Err(e) => return no_gpu(e) };
+    let Some(pool) = need_gpu::need(PoolDiffusion::with_mode(&b.world, shuffled(n, 5), Mode::Scratch, true)) else { return };
     let mut g = GpuTick::new(&b.world, pool);
     g.resident = true;
     let g = g.install(&mut b);
@@ -308,7 +305,7 @@ fn a_checkpoint_taken_mid_round_resumes_exactly_with_the_state_kept_on_the_gpu()
     let mut b = fv_core::checkpoint::import(&fv_core::checkpoint::export(&a));
     assert_eq!(a.hash(), b.hash(), "the checkpoint holds the whole state");
     let n = b.world.bricks();
-    let pool = match PoolDiffusion::with_mode(&b.world, shuffled(n, 23), Mode::Scratch, true) { Ok(p) => p, Err(e) => return no_gpu(e) };
+    let Some(pool) = need_gpu::need(PoolDiffusion::with_mode(&b.world, shuffled(n, 23), Mode::Scratch, true)) else { return };
     let mut g = GpuTick::new(&b.world, pool);
     g.resident = true;
     let _g = g.install(&mut b);

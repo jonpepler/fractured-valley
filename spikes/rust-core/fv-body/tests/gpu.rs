@@ -4,8 +4,9 @@
 //! bit as on the CPU, books exact. fv-body brings the CPU's cells up to
 //! date before it reads or writes them; without that it would act on stale
 //! cells and send them back over the GPU's.
-//! Skipped with no GPU, unless FV_GPU_REQUIRED is set.
+//! Fails with no GPU (ci/gpu/need.rs).
 
+#[path = "../../../../ci/gpu/need.rs"] mod need_gpu;
 mod common;
 use common::{DM, S};
 use fv_body::body::*;
@@ -48,10 +49,7 @@ fn act(t: u64, sim: &mut Sim, b: &mut Bodies) {
 fn a_person_walks_and_dies_the_same_with_the_state_kept_on_the_gpu() {
     let (mut a, mut b) = (scene(), scene());
     let n = b.world.bricks();
-    let pool = match PoolDiffusion::with_mode(&b.world, shuffled(n, 23), PoolMode::Scratch, true) {
-        Ok(p) => p,
-        Err(e) => { assert!(std::env::var("FV_GPU_REQUIRED").is_err(), "FV_GPU_REQUIRED is set but there is no GPU: {e}"); eprintln!("SKIPPED: no GPU ({e})"); return }
-    };
+    let Some(pool) = need_gpu::need(PoolDiffusion::with_mode(&b.world, shuffled(n, 23), PoolMode::Scratch, true)) else { return };
     let mut g = GpuTick::new(&b.world, pool);
     g.resident = true;
     g.install(&mut b);

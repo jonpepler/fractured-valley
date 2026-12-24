@@ -1,4 +1,5 @@
 //! The GPU equals the CPU on hand-made and random graphs (incl. focus, courage, caps, budget).
+#[path = "../../../../ci/gpu/need.rs"] mod need_gpu;
 use fv_mind_lab::graph::{lt, tag, Builder};
 use fv_mind_lab::rng::hash;
 use fv_mind_lab::store::{Base, Runtime};
@@ -8,7 +9,9 @@ use fv_mind_lab_gpu::{Gpu, Job};
 use std::sync::Arc;
 
 fn gpu() -> Option<Gpu> {
-    match Gpu::new() { Ok(g) => { eprintln!("adapter: {} ({:?})", g.info.name, g.info.backend); Some(g) } Err(e) => { if std::env::var_os("FV_GPU_REQUIRED").is_some() { panic!("{e}") } eprintln!("skipped: {e}"); None } }
+    let g = need_gpu::need(Gpu::new())?;
+    eprintln!("adapter: {} ({:?})", g.info.name, g.info.backend);
+    Some(g)
 }
 
 fn random(seed: u64, n: u32, deg: u32) -> Builder {

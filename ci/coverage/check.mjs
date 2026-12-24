@@ -176,11 +176,23 @@ const misplaced = [...runBy].filter(([, by]) => by.size > 0).flatMap(([what, by]
   return wanted.get(what) === inWords(by) ? [] : [`${what} is run by ${inWords(by)}, but jobs.tsv says ${wanted.get(what)}. If a job lost its steps, put them back; if you moved them on purpose, change the line`]
 }).concat([...wanted.keys()].filter(w => !(runBy.get(w)?.size > 0)).map(w => `${w} is run by no job, but jobs.tsv says ${wanted.get(w)}`))
 
+// A GPU test must fail without a GPU, never pass unchecked (ci/gpu/need.rs):
+// no other way out in a test, and no opt-out in CI.
+const says = /println!\("(?!skipping the pixel hash)[^"]*(?:skipp|SKIPP|no adapter|no GPU)/
+const onGpu = /\b(?:wgpu|gpu|Gpu|GPU|adapter)/
+const takes = /\w*(?:Gpu|Diffusion|Radiation)::(?:new|with_\w+)\(/
+const silent = [
+  ...files.filter(f => /^spikes\/.*\.rs$/.test(f) && count(f) > 0).flatMap(f => read(f).split('\n').flatMap((l, i) =>
+    /FV_GPU_REQUIRED/.test(l) || (says.test(l) && onGpu.test(read(f))) || (f.includes('/tests/') && takes.test(l) && !/need_gpu::need\(|\.expect\(|\.unwrap(?:_or_else)?\(/.test(l))
+      ? [`${f}:${i + 1} may pass without a GPU: take the adapter through ci/gpu/need.rs`] : [])),
+  ...files.filter(f => /^\.github\/workflows\//.test(f) && /FV_ALLOW_NO_GPU|FV_GPU_REQUIRED/.test(code(read(f)))).map(f => `${f} sets FV_ALLOW_NO_GPU (or the old FV_GPU_REQUIRED): GPU tests need a GPU in CI`)
+]
+
 const gaps = new Map(read('ci/coverage/gaps.tsv').split('\n').filter(l => l && !l.startsWith('#')).map(l => { const [what, owner, filed, why] = l.split('\t'); return [what, { owner, filed, why, line: l }] }))
 let bad = 0
 const fail = text => { bad++; console.log(`::error::${text}`) }
 if (process.argv.includes('--jobs')) console.log([...runBy].filter(([, by]) => by.size > 0).map(([w, by]) => `${w}\t${inWords(by)}`).sort().join('\n'))
-for (const m of misplaced) fail(m)
+for (const m of [...misplaced, ...silent]) fail(m)
 if (process.argv.includes('--list')) console.log(list.sort().join('\n'))
 const wrong = (what, g) => {
   if (!g.owner || !/^\d{4}-\d\d-\d\d$/.test(g.filed ?? '') || !g.why) return `gaps.tsv: needs an owner, a date and a reason: ${g.line}`

@@ -1,10 +1,11 @@
 //! The GPU kernel equals the CPU redefined kernel (every tick's output and the final states),
-//! on whatever adapter is present; skipped when there is none. On this machine: llvmpipe via
+//! on whatever adapter is present; fails when there is none (ci/gpu/need.rs). On this machine: llvmpipe via
 //! the GL backend (`WGPU_BACKEND=gl`); lavapipe's Vulkan driver crashes in its shader JIT.
+#[path = "../../../../ci/gpu/need.rs"] mod need_gpu;
 use mc::spread::Params;
 #[test]
 fn gpu_matches_cpu_redef() {
-    let Some(g) = fv_spread_kernels_gpu::Gpu::new() else { eprintln!("no adapter: skipped"); return; };
+    let Some(g) = need_gpu::need(fv_spread_kernels_gpu::Gpu::new().ok_or("no GPU adapter")) else { return };
     let p = Params::default();
     for (n, m, chunk) in [(5000usize, 70usize, 64usize), (20_000, 200, 4096)] {
         let sp = sk::harness::species(n, 3);

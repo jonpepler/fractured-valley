@@ -10,6 +10,7 @@
 //! traced, three in passes of their own) is checked too.
 //!
 //! `VK_ICD_FILENAMES=/usr/share/vulkan/icd.d/lvp_icd.json cargo test --release -p fv-gpu --test radiation`
+#[path = "../../../../ci/gpu/need.rs"] mod need_gpu;
 use fv_core::cell::Cell;
 use fv_core::rad::{Light, Sky, STEADY_EVERY, STEADY_PARTS};
 use fv_core::scene::{campfire, valley};
@@ -20,10 +21,6 @@ use fv_core::world::World;
 use fv_gpu::rad::GpuRadiation;
 use std::sync::{Arc, Mutex};
 
-fn no_gpu(e: String) {
-    if std::env::var_os("FV_GPU_REQUIRED").is_some() { panic!("FV_GPU_REQUIRED, but {e}") }
-    eprintln!("skipped: {e}");
-}
 
 fn same_light(t: usize, cpu: &Light, gpu: &Light) {
     let first = |a: &[[i64; 3]], b: &[[i64; 3]]| (0..a.len()).find(|&i| a[i] != b[i]);
@@ -49,9 +46,9 @@ fn same_light(t: usize, cpu: &Light, gpu: &Light) {
 fn compare_from(make: impl Fn() -> Sim, ticks: usize, from: usize) -> Option<Sim> {
     let mut cpu = make();
     let mut gpu = make();
-    let g = match GpuRadiation::new(&gpu.world) {
-        Ok(g) => Arc::new(Mutex::new(g)),
-        Err(e) => { no_gpu(e); return None }
+    let g = match need_gpu::need(GpuRadiation::new(&gpu.world)) {
+        Some(g) => Arc::new(Mutex::new(g)),
+        None => return None,
     };
     // Ticks that traced every part (no cache yet), ticks per part traced, packets emitted.
     let mut stats = (0, [0; STEADY_PARTS], 0usize);
@@ -121,7 +118,7 @@ fn a_checkpoint_taken_mid_round_resumes_exactly_on_the_gpu() {
     assert_eq!(cpu.light.steady, first.light.steady, "the cache comes back from the checkpoint");
     assert_eq!(cpu.hash(), first.hash(), "the same state");
     let mut gpu = fv_core::checkpoint::import(&bytes);
-    let g = match GpuRadiation::new(&gpu.world) { Ok(g) => g, Err(e) => return no_gpu(e) };
+    let Some(g) = need_gpu::need(GpuRadiation::new(&gpu.world)) else { return };
     let g = Arc::new(Mutex::new(g));
     let g2 = g.clone();
     gpu.radiate_hook = Some(Box::new(move |w, sky, light| g2.lock().unwrap().radiate(w, sky, light)));
@@ -226,7 +223,7 @@ fn puddles_in_mist_under_the_moon_are_the_same_on_the_gpu() {
 fn too_few_packet_slots_grow_and_give_the_same_result() {
     let mut cpu = campfire_at_night();
     let mut gpu = campfire_at_night();
-    let mut g = match GpuRadiation::new(&gpu.world) { Ok(g) => g, Err(e) => return no_gpu(e) };
+    let Some(mut g) = need_gpu::need(GpuRadiation::new(&gpu.world)) else { return };
     g.capacity = [8, 8, 2];
     // (The first tick traces every part, three in passes of their own, each
     // checked against the slots.)
@@ -252,7 +249,7 @@ fn beam_scatters_are_the_same_whatever_the_pool() {
     for k in [0, 100] {
         let mut cpu = Sim::new(valley(7, 32, 32, 60).world, Sky::afternoon());
         let mut gpu = Sim::new(valley(7, 32, 32, 60).world, Sky::afternoon());
-        let mut g = match GpuRadiation::new(&gpu.world) { Ok(g) => g, Err(e) => return no_gpu(e) };
+        let Some(mut g) = need_gpu::need(GpuRadiation::new(&gpu.world)) else { return };
         g.set_scatter_capacity(k);
         let g = Arc::new(Mutex::new(g));
         let g2 = g.clone();

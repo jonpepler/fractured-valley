@@ -1,5 +1,6 @@
 //! A village's every think, replayed on the GPU and compared with the CPU (3 days here; the
 //! long runs are `cargo run --release --bin village-check -- 40`).
+#[path = "../../../../ci/gpu/need.rs"] mod need_gpu;
 use fv_mind_lab::think2;
 use fv_mind_lab::village::runs::{run, Setup};
 use fv_mind_lab_gpu::{Gpu, Replay};
@@ -9,7 +10,8 @@ use std::rc::Rc;
 #[test]
 fn every_think_of_a_village_matches() {
     std::env::set_var("FV_THINK", "v2");
-    let g: &'static Gpu = match Gpu::new() { Ok(g) => Box::leak(Box::new(g)), Err(e) => { if std::env::var_os("FV_GPU_REQUIRED").is_some() { panic!("{e}") } eprintln!("skipped: {e}"); return } };
+    let Some(g) = need_gpu::need(Gpu::new()) else { return };
+    let g: &'static Gpu = Box::leak(Box::new(g));
     for (seed, every) in [(3u64, 1u32), (4, 4)] {
         let rp = Rc::new(RefCell::new(Replay::new(g)));
         let r2 = rp.clone();
