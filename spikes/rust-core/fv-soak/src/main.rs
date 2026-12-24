@@ -159,8 +159,10 @@ fn soak(args: &[String], opts: Opts) {
     let out = std::path::PathBuf::from(arg(args, "--out").expect("--out DIR"));
     std::fs::create_dir_all(out.join("repros")).unwrap();
     let ckpt = out.join("checkpoint");
-    let from: u64 = arg(args, "--from").and_then(|s| s.parse().ok())
-        .or_else(|| std::fs::read_to_string(&ckpt).ok().and_then(|s| s.trim().parse().ok())).unwrap_or(0);
+    // Whichever is later, so repeating the same command carries on from the
+    // checkpoint and never replays its seeds (use `gen` and `run` for that).
+    let saved: Option<u64> = std::fs::read_to_string(&ckpt).ok().and_then(|s| s.trim().parse().ok());
+    let from = arg(args, "--from").and_then(|s| s.parse().ok()).max(saved).unwrap_or(0);
     let minutes: f64 = arg(args, "--minutes").and_then(|s| s.parse().ok()).unwrap_or(5.0);
     let mut prof = if arg(args, "--profile").as_deref() == Some("short") { Profile::SHORT } else { Profile::SOAK };
     prof.interior_plants = args.iter().any(|a| a == "--interior-plants");
