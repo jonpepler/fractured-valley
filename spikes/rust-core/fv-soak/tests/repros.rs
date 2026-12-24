@@ -879,3 +879,31 @@ put hi17 lo0 -2 1x3x3 solid:1 300
 heat hi30 lo1 2 250 100
 "#);
 }
+
+/// Bug 38 (host p4 seed 7100722): in water standing with open air at its sides,
+/// the air left above it in its cell is pressed ever denser: 5 ml over 995 g of
+/// water holds 30 g/L after one tick and 117 g/L after a second (normal: 1.2).
+/// About half a gram goes in however little room there is. In a pool with solid
+/// sides it stays normal. Older than e5b88fe.
+#[test]
+fn air_over_standing_water_stays_normal() {
+    use fv_core::{cell::Cell, rad::Sky, sim::Sim, substance::*, units::*, world::World};
+    let t = celsius(15);
+    let mut w = World::new(8, 8, 10, 1, t);
+    let subs = w.subs.clone();
+    for y in 0..8 { for x in 0..8 { for z in 0..2 { w.set(x, y, z, Cell::solid_of(STONE, 1_000, 2, t, &subs)) } } }
+    let mut c = Cell::air(t, &subs);
+    c.water = Mass(995_000_000);
+    let ml = c.gas_volume_ml(&subs);
+    for g in &mut c.gas { g.0 = g.0 * ml / 1_000 }
+    c.set_temperature(t, &subs);
+    w.set(3, 3, 2, c);
+    let mut sim = Sim::new(w, Sky::NIGHT);
+    for tick in 1..=100 {
+        sim.step();
+        assert_eq!((sim.energy_gap(), sim.mass_gap()), (0, 0), "books at tick {tick}");
+        let c = sim.world.get(3, 3, 2);
+        let per_ml = c.gas_mass().0 / c.gas_volume_ml(&subs).max(1);
+        assert!(per_ml < 2_400, "tick {tick}: {per_ml} µg of air a ml over the water, normally 1,200");
+    }
+}

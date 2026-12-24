@@ -38,3 +38,4 @@ air_stays_level_when_a_planted_birch_wakes_the_valley	native-only	(matches no so
 thin_wood_keeps_a_steady_surface	native-only	(matches no soak failure)	engine (bug 33: a thin cell's surface layer holds almost no heat)	(in the test)	33	2026-12-24
 the_last_of_a_boiling_puddle_keeps_no_extra_heat	water_range	substance 0 |water: Mass(1),	engine (bug 35: the last microgram of a puddle keeps its heat)	runs/host-p8/repros/2026-12-24-water-range-cell-seed6300148	35	2026-12-24
 a_wall_in_the_wind_leaves_coarse_air_above_zero	impossible	Coarse(|coarse cell holding	engine (bug 37: a coarse cell in a wind is drained below zero)	runs/host-p8/repros/2026-12-24-impossible-coarse-seed6300368	37	2026-12-24
+air_over_standing_water_stays_normal	gas_density	substance 0 (nothing), mostly air|solid: [Mass(0), Mass(0), Mass(0)], water: Mass(9	engine (bug 38: air is pressed into the last space over standing water)	runs/host-p4/repros/2026-12-24-gas-density-gas-seed7100722	38	2026-12-24
