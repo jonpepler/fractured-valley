@@ -56,7 +56,7 @@ pub fn run(s: &Spec) {
     let (k, k2) = (s.scale as i32, (s.scale as i32 * 2 / 3).max(1));
     let view_px = [240u32, 150u32];
     let (width, height) = ((view_px[0] * s.scale).next_multiple_of(2), (view_px[1] * s.scale).next_multiple_of(2));
-    let rule_text = "sim: ground, light, air (fv-core), the body (fv-body), its death as flesh (fv-body die), rot and mould (fv-rot) | scripted: the moment of death (a button in WO19's sandbox; no cause is modelled) | skipped: in a skip only rot runs, then one engine tick; air, ground, plants and light are not stepped through the gap | fixed afternoon sky";
+    let rule_text = "sim: ground, light, air (fv-core), the body (fv-body), its death as flesh (fv-body die), rot and mould (fv-rot) | scripted: the moment of death (a button in WO19's sandbox; no cause is modelled) | skipped: in a skip only rot runs, then one engine tick; air, ground, plants and light are not stepped through the gap, and rot runs at the temperature the skip started | insects: feeding rates, not drawn | fixed afternoon sky";
     let rule = crate::wrap(rule_text, width as i32 - 8 * k, k2);
     let band = ((14 * k + rule.len() as i32 * 10 * k2) as u32).next_multiple_of(2);
     let mut r = Renderer::new_headless(width, height).expect("GPU");

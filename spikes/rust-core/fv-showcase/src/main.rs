@@ -643,7 +643,7 @@ fn main() {
         }
         match flora.transplant_why(&mut sim, &birch, lay.hut[0].saturating_sub(24), lay.hut[1].saturating_sub(10)) { Ok(_) => placed += 1, Err(e) => println!("transplant by the hut refused: {e:?}") }
         grown_note = format!(" (trees pre-grown {} years, {})", a.tree_years, a.trees_note);
-        println!("{placed} grown trees transplanted");
+        println!("{placed} grown trees transplanted at {:?}; hearth {:?}", flora.trees.iter().map(|t| (t.base[0], t.base[1])).collect::<Vec<_>>(), lay.hearth);
     } else if a.plants {
     // Saplings: two oaks and three birches, and a birch by the hut.
         for &(fx, fy, sp) in &[(0.12, 0.85, fv_plants::species::OAK), (0.2, 0.92, fv_plants::species::OAK), (0.85, 0.85, fv_plants::species::BIRCH), (0.9, 0.7, fv_plants::species::BIRCH), (0.62, 0.12, fv_plants::species::BIRCH)] {
@@ -811,7 +811,7 @@ fn main() {
                 let door = [lay.hut[0] as f32 + 25.0, lay.hut[1] as f32 + 10.0];
                 let _ = door;
                 let (hx, hy) = (c.hearth_m.0 as f32, c.hearth_m.1 as f32);
-                let near: Vec<String> = c.people().iter().filter_map(|p| { let d = ((p.x_m - hx).powi(2) + (p.y_m - hy).powi(2)).sqrt(); (d < 8.0).then(|| format!("{}:{:?}@{d:.0}m", p.idx, p.doing)) }).collect();
+                let near: Vec<String> = c.people().iter().filter_map(|p| { let d = ((p.x_m - hx).powi(2) + (p.y_m - hy).powi(2)).sqrt(); (d < 8.0).then(|| format!("{}:{:?}@{d:.1}m({:+.1},{:+.1})", p.idx, p.doing, p.x_m - hx, p.y_m - hy)) }).collect();
                 println!("scan frame {f} day {day} {:02}:{:02}: {} within 8 m of mind-lab's hearth {}", hour as u32, (hour.fract() * 60.0) as u32, near.len(), near.join(" "));
             } }
             if f % 10 == 0 {

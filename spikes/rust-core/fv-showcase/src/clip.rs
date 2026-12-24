@@ -126,10 +126,13 @@ pub fn run(w: &World, s: Spec) {
         }
     }
     sim.flames = Some(vec![]);
-    let t = Instant::now();
-    for _ in 0..s.preroll { step(&mut sim, &mut bodies) }
-    let preroll_s = t.elapsed().as_secs_f64();
     let burning = |w: &World| { let mut n = 0; for z in 0..w.nz { for y in 0..w.ny { for x in 0..w.nx { if w.get(x, y, z).lit { n += 1 } } } } n };
+    let t = Instant::now();
+    for k in 0..s.preroll {
+        step(&mut sim, &mut bodies);
+        if k % 25 == 24 { println!("clip: preroll tick {} of {}, {} cells burning, {:.0} s", k + 1, s.preroll, burning(&sim.world), t.elapsed().as_secs_f64()) }
+    }
+    let preroll_s = t.elapsed().as_secs_f64();
     println!("clip: 3 of {} kindling cells heated; {} cells burning after the preroll", s.light.len(), burning(&sim.world));
     {
         // Soot in the burning cells (the flame's light comes from soot): the engine worker's ask.
@@ -172,6 +175,13 @@ pub fn run(w: &World, s: Spec) {
     let nl = s.light.len().max(1) as f32;
     let (hx, hy) = (s.light.iter().map(|c| c[0] as f32).sum::<f32>() / nl - s.corner[0] as f32, s.light.iter().map(|c| c[1] as f32).sum::<f32>() / nl - s.corner[1] as f32);
     let mut acc = vec![(0i64, 0i64); RADII.len()];
+    // The eye's adaptation run on the first picture for 3 s of frames before
+    // filming, so the clip starts settled (view only: the sim isn't stepped).
+    {
+        let v0 = viewer.view_sim(&sim);
+        r.set_living(fv_draw::Living { tick: sim.world.tick, figures: bodies.figures(Some(&sim.world), sim.world.tick, 0.0), foliage: s.foliage.clone(), ..Default::default() });
+        for _ in 0..60 { let _ = r.render(&v0, &cam); }
+    }
     for f in 0..frames {
         let t = Instant::now();
         step(&mut sim, &mut bodies);
