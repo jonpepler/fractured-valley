@@ -784,7 +784,8 @@ fn main() {
             let dom = doy - MONTH_START[month(doy)] + 1;
             let look_name = match a.look { Look::Pixel => "B", Look::PixelBare => "B2", Look::PixelMin => "B3", Look::PixelMinBig => "B3plus", _ => "A" };
             let night_note = if hour < 6.0 || hour >= 19.0 { " | view: at night the fire's simulated light is pooled by distance round it (fv-render, energy kept)" } else { "" };
-            let cap2 = format!("real time, a {:.1} m window of the year's world | sim: ground, light, air, fire, plants (as the year left them; not grown in the clip), bodies (fv-body) | composited: village (mind-lab), wildlife (WO26 lab){night_note} | *overlay", a.clip_side.min(a.size) as f32 / 10.0);
+            let twig_note = if std::env::var("FV_TWIG_FIX").is_ok() { " | twig and leaf strengths: WO25's pending values, not on main" } else { "" };
+            let cap2 = format!("real time, a {:.1} m window of the year's world | sim: ground, light, air, fire, plants (as the year left them; not grown in the clip), bodies (fv-body) | composited: village (mind-lab), wildlife (WO26 lab){night_note}{twig_note} | *overlay", a.clip_side.min(a.size) as f32 / 10.0);
             // WO25's look for the plants in the window (grass by live share,
             // the season's leaves), moved into window cells.
             let foliage: Vec<fv_draw::Leafy> = if a.plants { fv_plants::foliage::leafy(&flora, &sim).into_iter().filter_map(|mut l| {

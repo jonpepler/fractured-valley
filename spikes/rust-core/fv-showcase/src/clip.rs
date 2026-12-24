@@ -79,6 +79,24 @@ pub fn run(w: &World, s: Spec) {
     }}}
     let mut sim = Sim::new(b, s.sky);
     sim.flow.wind_mean = s.wind_mm_s;
+    // FV_CHECKPOINT=FILE: save the window as cut, before bodies and the fire
+    // (fv-core checkpoint), for profiling; FV_CHECKPOINT_ONLY=1 stops there.
+    if let Ok(path) = std::env::var("FV_CHECKPOINT") {
+        std::fs::write(&path, fv_core::checkpoint::export(&sim)).expect("write checkpoint");
+        println!("clip: window checkpoint at tick {} written to {path}", sim.world.tick);
+        if std::env::var("FV_CHECKPOINT_ONLY").is_ok() { return }
+    }
+    // FV_TWIG_FIX=1: WO25's pending twig and leaf strengths (their leaf-light
+    // patch, not on main), so a grown birch doesn't fall to bits on the first
+    // ticks. Changes physics in the window: captioned when on.
+    if std::env::var("FV_TWIG_FIX").is_ok() {
+        for (sub, kpa) in [(fv_core::substance::KINDLING, 30), (fv_core::substance::LEAVES, 20)] {
+            let r = &mut sim.world.subs[sub as usize].strength;
+            r.tensile_kpa = kpa;
+            r.compressive_kpa = kpa;
+        }
+        println!("clip: twig and leaf strengths set to WO25's pending values (30, 20 kPa)");
+    }
     let mut bodies = Bodies::default();
     let (cx, cy) = (s.corner[0] as f32, s.corner[1] as f32);
     let mut ids = Vec::new();
