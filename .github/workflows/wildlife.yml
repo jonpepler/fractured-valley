@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
   push:
     branches: [main]
-    paths: ['spikes/wildlife/**', 'spikes/mind-lab/src/**', 'spikes/mind-lab/Cargo.*', 'spikes/rust-core/fv-draw/**', '.github/workflows/wildlife.yml']
+    paths: ['spikes/wildlife/**', 'spikes/mind-lab/src/**', 'spikes/mind-lab/Cargo.*', 'spikes/rust-core/fv-draw/**', 'spikes/rust-core/fv-wounds/**', '.github/workflows/wildlife.yml']
 
 env:
   CARGO_TERM_COLOR: always

@@ -408,8 +408,12 @@ jobs:
       - name: The plants' weather through it
         working-directory: spikes/rust-core
         run: cargo test --release -p fv-plants --test climate
+      # The wound rule (WO23, fv-wounds): small and dependency-free, so it rides here.
+      - name: fv-wounds tests
+        working-directory: spikes/rust-core
+        run: cargo test --release -p fv-wounds
 
-  # The four crates above on macOS, one after another. GitHub has few Macs:
+  # The four crates above (and fv-wounds) on macOS, one after another. GitHub has few Macs:
   # with a job each, the last three waited 45 minutes for one and were dropped
   # (24 Dec). Their commands must match the four jobs'.
   small-crates-mac:
@@ -433,6 +437,7 @@ jobs:
           cargo test --release -p fv-rot || failed+=(fv-rot)
           cargo test --release -p fv-wasm --features bodies,rot --test rot_valley -- --nocapture || failed+=(rot_valley)
           cargo test --release -p fv-weather -- --nocapture || failed+=(fv-weather)
+          cargo test --release -p fv-wounds || failed+=(fv-wounds)
           if [ ${#failed[@]} -gt 0 ]; then echo "failed: ${failed[*]}"; exit 1; fi
 
   # Every machine's native and browser hashes must also agree with each other.

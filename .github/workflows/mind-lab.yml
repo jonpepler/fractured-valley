@@ -21,6 +21,7 @@ on:
       - 'spikes/spread-kernels/**'
       - 'spikes/brains-appetite/**'
       - 'spikes/brains-talk/**'
+      - 'spikes/rust-core/fv-wounds/**'
       - 'ci/gpu/**'
       - '.github/workflows/mind-lab.yml'
 
