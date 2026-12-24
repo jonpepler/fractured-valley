@@ -74,15 +74,15 @@ pub fn fill_of(kind: &str, substance: u8, bonds: u8, um: u32) -> Result<Fill, St
 /// The compact view a worker sends the page each tick (little-endian):
 ///
 /// ```text
-/// "FVV2", nx, ny, nz (u32), tick (u64)
+/// "FVV3", nx, ny, nz (u32), tick (u64)
 /// colours: count (u32), then rgb bytes
 /// every cell, x fastest, in runs: count of runs (u32), then per run kind
 ///   (u8), substance (u8), length (LEB128)
 /// seen cells: count (u32), then per cell the gap from the last one's index
-///   (LEB128; the first counts from −1), char (u8), left (u8), and the
+///   (LEB128; the first counts from −1), char, left, sparse (u8), and the
 ///   ten numbers below
 /// pieces: count (u32), then position[3] (f32), kind, substance, char,
-///   left (u8), and the ten numbers
+///   left, sparse (u8), and the ten numbers
 /// the ten numbers: light[3], glow[3] (W/m², u16 on a log scale, see
 ///   `quant::light_q`), soot, mist, temp_c, water_mm (IEEE half floats)
 /// ```
@@ -93,7 +93,7 @@ pub fn fill_of(kind: &str, substance: u8, bonds: u8, um: u32) -> Result<Fill, St
 pub mod view_wire {
     use super::*;
 
-    pub const MAGIC: &[u8; 4] = b"FVV2";
+    pub const MAGIC: &[u8; 4] = b"FVV3";
 
     fn floats(o: &mut Vec<u8>, c: &fv_core::view::ViewCell) {
         for &v in c.light.iter().chain(&c.glow) { o.extend_from_slice(&crate::quant::light_q(v).to_le_bytes()) }
@@ -147,7 +147,7 @@ pub mod view_wire {
             let c = &v.cells[i];
             leb(&mut o, (i as i64 - last - 1) as u32);
             last = i as i64;
-            o.extend_from_slice(&[c.char, c.left]);
+            o.extend_from_slice(&[c.char, c.left, c.sparse]);
             floats(&mut o, c);
             count += 1;
         }}}
@@ -155,7 +155,7 @@ pub mod view_wire {
         o.extend_from_slice(&(v.bodies.len() as u32).to_le_bytes());
         for (p, c) in &v.bodies {
             for f in p { o.extend_from_slice(&f.to_le_bytes()) }
-            o.extend_from_slice(&[c.kind, c.substance, c.char, c.left]);
+            o.extend_from_slice(&[c.kind, c.substance, c.char, c.left, c.sparse]);
             floats(&mut o, c);
         }
         o

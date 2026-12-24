@@ -703,3 +703,135 @@ fn an_eye_adapted_to_the_night_keeps_the_ponds_rules() {
     eprintln!("adapted: moonless pond {:.1}, grass {:.1}", mean_lum(&pond), mean_lum(&field));
     assert!(mean_lum(&pond) <= mean_lum(&field), "a moonless pond no brighter than its grass: {:.1} against {:.1}", mean_lum(&pond), mean_lum(&field));
 }
+
+/// A crown 3.4 m deep of leaves as sparse as a grown tree's (230 ‰ of a
+/// full cell, WO25's oaks and birches) on five stems in a grass field, under
+/// the midday sun of `sun_dir`. Returns the light the view gives, green
+/// band, averaged over a few ticks: the crown's top cells, its cells under
+/// 3 m of leaves, and the open grass tops.
+fn crown_light(sun_dir: [i64; 3]) -> (f32, f32, f32) {
+    use fv_core::cell::Cell;
+    use fv_core::substance::{GRASS, LEAVES, SOIL, WOOD};
+    use fv_core::units::celsius;
+    use fv_core::view::{cell_view, POROUS};
+    use fv_core::world::World;
+    let t = celsius(18);
+    let (n, nz) = (28, 46);
+    let mut w = World::new(n, n, nz, 1, t);
+    let subs = w.subs.clone();
+    let soil = Cell::solid_of(SOIL, 1000, 150, t, &subs);
+    let grass = Cell::solid_of(GRASS, 1000, 900, t, &subs);
+    let leaves = Cell::solid_of(LEAVES, 230, 1400, t, &subs);
+    let wood = Cell::solid_of(WOOD, 1000, 600, t, &subs);
+    for y in 0..n { for x in 0..n { for z in 0..3 { w.set(x, y, z, soil) } w.set(x, y, 3, grass) } }
+    for z in 0..10 { for (x, y) in [(9, 9), (18, 9), (9, 18), (18, 18), (14, 14)] { w.set(x, y, z, wood) } }
+    for z in 10..44 { for y in 8..20 { for x in 8..20 { w.set(x, y, z, leaves) } } }
+    // (The stem rooted in the soil: the crown stays up.)
+    fv_core::scene::bond_all(&mut w, |a, b| fv_core::scene::natural_bonds(a, b) || (a.min(b), a.max(b)) == (SOIL.min(WOOD), SOIL.max(WOOD)));
+    let sky = Sky { sun_w_m2: 700, sun_dir, sky_w_m2: 90, ..Sky::NIGHT };
+    let mut sim = Sim::new(w, sky);
+    let (mut top, mut deep, mut open) = ((0.0, 0), (0.0, 0), (0.0, 0));
+    for _ in 0..3 {
+        sim.step();
+        let w = &sim.world;
+        let at = |x: usize, y: usize, z: usize| cell_view(w, &sim.light, w.idx(x, y, z));
+        for y in 11..17 { for x in 11..17 {
+            let (c, d) = (at(x, y, 43), at(x, y, 13));
+            assert_eq!((c.kind, d.kind), (POROUS, POROUS));
+            top.0 += c.light[1]; top.1 += 1;
+            deep.0 += d.light[1]; deep.1 += 1;
+        } }
+        // Grass well away from the crown and its shadow.
+        for y in 0..4 { for x in 0..4 { open.0 += at(x, y, 3).light[1]; open.1 += 1 } }
+    }
+    let m = |s: (f32, usize)| s.0 / s.1 as f32;
+    (m(top), m(deep), m(open))
+}
+
+#[test]
+fn a_sunlit_crown_top_is_lit_as_the_grass_and_its_inside_darker() {
+    // WO32: a summer crown drew near black. The sim records, for a cell
+    // light passes into, only what its leaves caught (a sparse crown a
+    // tenth of what crosses it), so its top read a quarter of the grass's.
+    // The view now gives a porous cell the light arriving at it, as a
+    // solid's. Leaves and grass have similar albedos (green 0.12, 0.18),
+    // so lit alike they draw alike.
+    let (top, deep, open) = crown_light([0, 0, -65_536]);
+    eprintln!("overhead sun, green W/m²: crown top {top:.2}, under 3 m of leaves {deep:.2}, open grass {open:.2}");
+    assert!(top > 0.0 && open > 0.0);
+    assert!((top / open - 1.0).abs() < 0.3, "a sunlit crown top within 30 % of open grass: {top:.2} against {open:.2}");
+    assert!(deep < 0.5 * top, "under 3 m of leaves clearly darker: {deep:.2} against the top's {top:.2}");
+}
+
+/// A bare winter crown (twigs at 40 ‰ of a full cell, as WO25's grown oaks
+/// hold: whole, not burnt) draws as a see-through dither: a 1 m ball of
+/// them leaves nearly half its screen box (corners included) and a fifth
+/// of its own outline showing the sky and ground behind. A crown of full
+/// leaves hides its outline, and so does a grown tree's sparse leaf crown
+/// with its plant look (`Leafy`: thinned by its fill, here full).
+#[test]
+fn a_bare_crown_shows_what_is_behind_it() {
+    use fv_core::cell::Cell;
+    use fv_core::substance::{KINDLING, LEAVES, STONE};
+    use fv_core::units::celsius;
+    use fv_core::view::POROUS;
+    use fv_core::world::World;
+    use fv_draw::{Leafy, Living};
+    let (n, nz) = (24, 22);
+    let lit = [60.0, 58.0, 52.0];
+    // A stone slab, and a ball of `crown` 1 m across (as a young grown
+    // oak's) floating over it (not stepped:
+    // the view is taken as it stands, lit evenly).
+    let scene = |crown: Option<(u8, i64)>| {
+        let t = celsius(6);
+        let mut w = World::new(n, n, nz, 1, t);
+        let subs = w.subs.clone();
+        let stone = Cell::solid_of(STONE, 1000, 2, t, &subs);
+        for y in 0..n { for x in 0..n { w.set(x, y, 0, stone) } }
+        let mut held = Vec::new();
+        if let Some((sub, permille)) = crown {
+            let c = Cell::solid_of(sub, permille, 400, t, &subs);
+            assert!(!c.opaque(&subs), "{sub} at {permille} ‰ is porous");
+            for z in 0..nz { for y in 0..n { for x in 0..n {
+                let d = [x as f64 - 11.5, y as f64 - 11.5, z as f64 - 13.0];
+                if d[0] * d[0] + d[1] * d[1] + d[2] * d[2] <= 25.0 { w.set(x, y, z, c); held.push([x as i32, y as i32, z as i32]) }
+            } } }
+        }
+        let sim = Sim::new(w, Sky::NIGHT);
+        let mut view = Viewer::new().view(&sim.world, &sim.light);
+        for c in view.cells.iter_mut() { c.light = lit }
+        if crown.is_some() { assert!(view.cells.iter().any(|c| c.kind == POROUS)) }
+        (view, held)
+    };
+    let mut r = Renderer::new_headless(96, 96).expect("a GPU adapter (try lavapipe, see the file header)");
+    r.exposure.fixed = Some(60.0);
+    let camera = Camera { centre: [12, 12, 8], scale: 1 };
+    let mut draw = |crown: Option<(u8, i64)>, plant: bool| {
+        let (view, held) = scene(crown);
+        let foliage = if plant { held.iter().map(|&at| Leafy { at, hue: 48, stress: 0, fill: 255 }).collect() } else { Vec::new() };
+        r.set_living(Living { foliage, ..Living::default() });
+        r.render(&view, &camera)
+    };
+    let empty = draw(None, false);
+    let full = draw(Some((LEAVES, 1000)), false);
+    let px = |img: &[u8], i: usize| [img[4 * i], img[4 * i + 1], img[4 * i + 2]];
+    // The crown's screen box: where full leaves change the picture.
+    let w = 96usize;
+    let changed: Vec<usize> = (0..empty.len() / 4).filter(|&i| px(&empty, i) != px(&full, i)).collect();
+    let (x0, x1) = (changed.iter().map(|i| i % w).min().unwrap(), changed.iter().map(|i| i % w).max().unwrap());
+    let (y0, y1) = (changed.iter().map(|i| i / w).min().unwrap(), changed.iter().map(|i| i / w).max().unwrap());
+    let boxed: Vec<usize> = (y0..=y1).flat_map(|y| (x0..=x1).map(move |x| y * w + x)).collect();
+    assert!(boxed.len() > 300, "crown box {}×{}", x1 - x0 + 1, y1 - y0 + 1);
+    let behind = |img: &[u8]| boxed.iter().filter(|&&i| px(img, i) == px(&empty, i)).count() as f32 / boxed.len() as f32;
+    // And of the crown itself (where full leaves hide what's behind).
+    let through = |img: &[u8]| changed.iter().filter(|&&i| px(img, i) == px(&empty, i)).count() as f32 / changed.len() as f32;
+    let bare = draw(Some((KINDLING, 40)), false);
+    let leafy = draw(Some((LEAVES, 275)), true);
+    let (b, f, l) = (behind(&bare), behind(&full), behind(&leafy));
+    let (bt, lt) = (through(&bare), through(&leafy));
+    eprintln!("share of the crown's box showing what's behind: bare twigs {b:.2}, full leaves {f:.2}, grown leaves with their look {l:.2}; of the crown itself: bare {bt:.2}, grown leaves {lt:.2}");
+    assert!(b >= 0.45 && b > f + 0.15, "a bare crown hides too much: {b:.2} of its box shows through (full leaves {f:.2})");
+    assert!(bt >= 0.2, "a bare crown hides too much of what's behind it: {bt:.2}");
+    assert!(f < 0.35, "full leaves show through: {f:.2}");
+    assert!(lt < 0.05, "a grown leaf crown with its fill full shows through: {lt:.2}");
+}

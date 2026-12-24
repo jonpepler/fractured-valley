@@ -758,7 +758,8 @@ fn tuft_colour(v: VOut) -> vec4<f32> {
     // line up from cell to cell as dotted columns.)
     if leaves && p.y == 0 && (p.x == 0 || p.x == 3) && r > 0.5 * cover[1] { discard; }
     var keep = cover[p.y + 1];
-    // Burnt down to almost nothing: thinner still.
+    // Sparse (a bare crown's twigs: albedo.w is its solid against a full
+    // cell's, lib.rs `shown_left`) or burnt down to almost nothing: thinner.
     keep *= min(1.0, v.albedo.w * 2.0);
     // Grass reads as turf: clumps with a few shadowed gaps, not every
     // pixel on its own. Its gaps follow a smooth noise anchored to the

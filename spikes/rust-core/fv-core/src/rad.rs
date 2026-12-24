@@ -701,6 +701,14 @@ fn band_kappa(c: &Cell, subs: &[Substance], band: usize, kelvin: usize) -> (i64,
     (k_solid, k_soot, k_drop)
 }
 
+/// View only: a cell's attenuation of visible band `band` (1 red, 2 green,
+/// 3 blue) per metre, Q16, by all it holds that light meets (its solid,
+/// soot and drops), as [`band_kappa`] has them. Never read by the simulation.
+pub fn visible_kappa(c: &Cell, subs: &[Substance], band: usize) -> i64 {
+    let (k_solid, k_soot, k_drop) = band_kappa(c, subs, band, SUN_K as usize);
+    k_solid + k_soot + k_drop
+}
+
 /// What a cell does to a band as light passes through it: attenuation per
 /// metre (Q16), and if it interacts, what it met and the albedo of that.
 /// `kelvin`: the temperature of the light's source (soot's infrared κ).

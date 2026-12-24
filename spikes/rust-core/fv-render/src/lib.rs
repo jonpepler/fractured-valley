@@ -393,7 +393,8 @@ const POND_SHALLOW: [f32; 3] = [0.045, 0.095, 0.085];
 struct Sprite {
     /// x, y, z and flags (bits 0–7 see above; bits 8–15 the surface pattern).
     cell: [i32; 4],
-    /// Linear colour; w = how much solid is left (blocks, tufts) or the
+    /// Linear colour; w = how much solid is there to draw (blocks: left;
+    /// tufts: against a full cell, see `shown_left`) or the
     /// optical depth (smoke).
     albedo: [f32; 4],
     /// Light arriving, W/m² per band.
@@ -1425,7 +1426,10 @@ impl Renderer {
             let sum: f32 = mean_light.iter().sum();
             if sum > 0.0 { mean_light.map(|v| v / sum) } else { [1.0 / 3.0; 3] }
         };
-        let caught = smooth(view, &gases, gases.iter().map(|&i| [view.cells[i].light.iter().sum(); 3]).collect(), GAS_SMOOTH_PASSES, false);
+        // (Smoke in grass or leaves: the view gives that cell the light
+        // arriving at it, so its gas's catch is that light times its share.)
+        let caught_at = |i: usize| { let c = &view.cells[i]; let l: f32 = c.light.iter().sum(); if c.kind == POROUS { l * (1.0 - (-gas_tau_sim(c)).exp()) } else { l } };
+        let caught = smooth(view, &gases, gases.iter().map(|&i| [caught_at(i); 3]).collect(), GAS_SMOOTH_PASSES, false);
         let share = smooth(view, &gases, gases.iter().map(|&i| [1.0 - (-gas_tau_sim(&view.cells[i])).exp(); 3]).collect(), GAS_SMOOTH_PASSES, false);
         let gas_light: Vec<[f32; 3]> = caught.iter().zip(&share).map(|(c, s)| scene_tint.map(|t| t * c[0] / s[0].max(0.02))).collect();
 
@@ -1573,7 +1577,7 @@ impl Renderer {
             let sky_open = if roofs.is_empty() { 0.0 } else { sky_open(view, &roofs, [x, y, z], open) };
             let sprite = Sprite {
                 cell: [x as i32 + at[0], y as i32 + at[1], z as i32 + at[2], flags | pattern << 8 | fires.as_ref().map_or(0, |f| (f.weight(y * nx + x) * 15.0).round() as i32) << FIRE_NEAR_SHIFT],
-                albedo: [albedo[0], albedo[1], albedo[2], c.left as f32 / 255.0],
+                albedo: [albedo[0], albedo[1], albedo[2], shown_left(c, plant.is_some())],
                 // (w: 1 where open water mirrors the sky, not a bank.)
                 light: [light[0].max(fill[0] * sky_open), light[1].max(fill[1] * sky_open), light[2].max(fill[2] * sky_open), open_sky],
                 glow: [glow[0], glow[1], glow[2], c.glow.iter().sum()],
@@ -1601,7 +1605,7 @@ impl Renderer {
             let glow = c.glow.map(|w| w / 0.03);
             let sprite = Sprite {
                 cell: [xyz[0], xyz[1], xyz[2], OPEN_X | OPEN_Y | OPEN_Z | pattern << 8],
-                albedo: [albedo[0], albedo[1], albedo[2], c.left as f32 / 255.0],
+                albedo: [albedo[0], albedo[1], albedo[2], shown_left(c, false)],
                 light: [mean_light[0], mean_light[1], mean_light[2], 0.0],
                 glow: [glow[0], glow[1], glow[2], c.glow.iter().sum()],
                 mirror: [0.0; 4],
@@ -1798,7 +1802,7 @@ fn block_sprites(blocks: &[Block], colours: &[[f32; 3]], char_lin: [f32; 3], ash
         let glow = c.glow.map(|w| w / (0.01 * faces));
         let sprite = Sprite {
             cell: [b.at[0], b.at[1], b.at[2], flags | pattern << 8 | (b.size.max(1) as i32) << 16],
-            albedo: [albedo[0], albedo[1], albedo[2], c.left as f32 / 255.0],
+            albedo: [albedo[0], albedo[1], albedo[2], shown_left(c, plant.is_some())],
             light: [c.light[0], c.light[1], c.light[2], open_sky],
             glow: [glow[0], glow[1], glow[2], c.glow.iter().sum()],
             mirror: [mirror[0], mirror[1], mirror[2], reflect],
@@ -2503,6 +2507,20 @@ fn wet_surface(dry: [f32; 3], depth_mm: f32) -> ([f32; 3], f32) {
         dry[k] + (wet - dry[k]) * film
     });
     (colour, r * film)
+}
+
+/// A sprite's `albedo.w`: how much of the cell is there to draw, 0 … 1.
+/// A solid: what's left of it (`left`: it shrinks as it burns). A tuft
+/// (grass, leaves, twigs): as full as its solid against a full cell's
+/// (`sparse`), so a bare winter crown of twigs (a twentieth of a full
+/// cell) draws as a see-through dither, burning or not; its colour greys
+/// to ash only by `left` (what it held when whole), see `surface_colour`.
+/// A plant cell (`plant`: a `Leafy` look) is thinned by its own fill in
+/// the shader (its mass against its species' crown fill), so here only
+/// by what has burnt.
+fn shown_left(c: &ViewCell, plant: bool) -> f32 {
+    let left = c.left as f32 / 255.0;
+    if c.kind != POROUS || plant { left } else { left.min(1.0 - c.sparse as f32 / 255.0) }
 }
 
 /// A solid's colour as it is now: darkened as it chars, greying to ash as it

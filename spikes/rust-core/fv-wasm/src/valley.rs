@@ -96,7 +96,7 @@ const UNKNOWN: u8 = u8::MAX;
 /// substance, how charred and how much is left (as [`ViewCell`]), the light
 /// on it ([`light_q`]) and the open water on its top (tenths of a mm).
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
-pub struct Drawn { pub l: u16, pub faces: u16, pub substance: u8, pub char: u8, pub left: u8, pub light: [u16; 3], pub water: u16 }
+pub struct Drawn { pub l: u16, pub faces: u16, pub substance: u8, pub char: u8, pub left: u8, pub sparse: u8, pub light: [u16; 3], pub water: u16 }
 
 /// Light (W/m²) to 16 bits: 2048 steps a doubling from 1/1024 W/m² (0:
 /// none), so a drawn cell's light compares exactly.
@@ -141,42 +141,45 @@ impl QuietLight {
     /// The light on a cell: `sun_cos` the sum over its open faces of how
     /// square each is to the sun, `sun_through` the share of sunlight that
     /// gets to it, `sky_through` the share of the sky above it it sees,
-    /// `catch` how much of what arrives a cell of its substance catches.
-    pub fn light(&self, sun_cos: f32, sun_through: f32, sky_through: f32, catch: f32) -> [f32; 3] {
-        [0, 1, 2].map(|b| catch * (self.sun[b] * (sun_cos * sun_through + BOUNCE) + self.sky[b] * SKY_OPEN * sky_through))
+    /// `tuft` [`TUFT`] for grass or leaves (the light arriving at a tuft, as
+    /// fv-core's view gives it), else 1.
+    pub fn light(&self, sun_cos: f32, sun_through: f32, sky_through: f32, tuft: f32) -> [f32; 3] {
+        [0, 1, 2].map(|b| tuft * (self.sun[b] * (sun_cos * sun_through + BOUNCE) + self.sky[b] * SKY_OPEN * sky_through))
     }
 }
 
 /// How much light gets through a cell of porous `substance` (grass, leaves).
 fn porous_through(substance: u8) -> f32 { match substance { GRASS => 0.6, LEAVES => 0.78, _ => 0.7 } }
 /// How deep a sparse porous cell (half a cell's fuel, as a dry season's
-/// cured grass) is for light, in full cells: fit to the simulation (as a
-/// full cell, the view lit cured grass tops ×1.39; as half, the soil
-/// beside them ×1.29).
+/// cured grass) is for light, in full cells, for what it lets through:
+/// fit to the simulation (as a full cell, the soil beside cured grass was
+/// lit ×1.29 too dark).
 const SPARSE_DEPTH: f32 = 0.6;
+/// The light arriving at a tuft (grass, leaves), as fv-core's view gives it
+/// (`fv_core::view::arriving`), against the quiet light on an open top:
+/// fit to the simulation (`light_check`, `seam_check`: with 1 the quiet
+/// tufts read 0.75 to 0.86 of the simulation's, kind by kind). Above 1: a
+/// tuft lets light in through its sides too, and the view takes its path
+/// through a cell as 1.5 edges (`fv_core::view::CATCH_PATH`).
+const TUFT: f32 = 1.25;
 /// What a porous cell's code lets through: its substance's, through
 /// [`SPARSE_DEPTH`] of it if sparse.
 fn through_of(k: Code) -> f32 { let t = porous_through(k & SUBSTANCE_BITS); if k & SPARSE_CODE != 0 { t.powf(SPARSE_DEPTH) } else { t } }
-/// The catch of a cell's code: [`catch_of`], and for a sparse porous cell
-/// the share of it that its depth takes.
-fn catch_code(k: Code) -> f32 {
-    let c = catch_of(k & SUBSTANCE_BITS, porous(k));
-    if porous(k) && k & SPARSE_CODE != 0 { let t = porous_through(k & SUBSTANCE_BITS); c * (1.0 - t.powf(SPARSE_DEPTH)) / (1.0 - t) } else { c }
-}
-/// How much of the light arriving a cell of `substance` catches (leaves
-/// fill a cell sparsely).
-fn catch_of(substance: u8, porous: bool) -> f32 { if porous && substance == LEAVES { 0.6 } else { 1.0 } }
 
-/// How charred a cell is and how much of its solid is left, 0 … 255 (as
-/// fv-core's view has them).
-fn char_left(c: &Cell, subs: &[Substance]) -> (u8, u8) {
+/// How charred a cell is, how much of its solid is left and how sparse it
+/// is, 0 … 255 (as fv-core's view has them: `ViewCell::char`, `left`,
+/// `sparse`).
+fn char_left(c: &Cell, subs: &[Substance]) -> (u8, u8, u8) {
     let s = &subs[c.substance as usize];
     // Against the cell as it was whole (a sparse one, as cured grass, held less).
     let whole = s.full_mass.0 * whole_permille(c, subs) / 1000;
     let full_volatile = whole * s.composition[VOLATILE] / 1000;
     let char = if full_volatile > 0 { (255 - c.solid[VOLATILE].0 * 255 / full_volatile).clamp(0, 255) as u8 } else { 0 };
-    let left = if whole > 0 { ((c.solid[VOLATILE].0 + c.solid[CHAR].0 + c.solid[MINERAL].0) * 255 / whole).clamp(0, 255) as u8 } else { 0 };
-    (char, left)
+    let solid = c.solid[VOLATILE].0 + c.solid[CHAR].0 + c.solid[MINERAL].0;
+    let left = if whole > 0 { (solid * 255 / whole).clamp(0, 255) as u8 } else { 0 };
+    // Against a full cell, for a porous one (what its tuft is thinned by).
+    let sparse = if !c.opaque(subs) && c.solid_mass().0 > 0 && s.full_mass.0 > 0 { 255 - (solid * 255 / s.full_mass.0).clamp(0, 255) as u8 } else { 0 };
+    (char, left, sparse)
 }
 
 /// How much of a full cell of its substance a cell held when whole, per
@@ -702,13 +705,17 @@ impl Valley {
             self.with_cells(sim, ki, |cells| for l in 0..BRICK_CELLS {
                 let c = cells(l);
                 debug_assert_eq!(code_of(&c, subs), codes[l]);
-                if solid(codes[l]) { debug_assert_eq!(char_left(&c, subs), (0, 255), "a generated cell is whole") }
+                if solid(codes[l]) { debug_assert_eq!(char_left(&c, subs).0, 0, "a generated cell is fresh"); debug_assert_eq!(char_left(&c, subs).1, 255, "a generated cell is whole") }
             });
             let mut out = Vec::new();
             for (l, &me) in codes.iter().enumerate() {
                 if !solid(me) { continue }
                 let (x, y, z) = (o[0] + (l % B) as i64, o[1] + (l / B % B) as i64, o[2] + (l / (B * B)) as i64);
-                if let Some(d) = self.draw_cell(sim, x, y, z, me, (0, 255)) { out.push(Drawn { l: l as u16, ..d }) }
+                // (How sparse its code says: a sparse porous one held under
+                // three quarters of a full cell, taken as half, which a tuft
+                // draws full; see fv-render's `shown_left`.)
+                let sparse = if porous(me) && me & SPARSE_CODE != 0 { 128 } else { 0 };
+                if let Some(d) = self.draw_cell(sim, x, y, z, me, (0, 255, sparse)) { out.push(Drawn { l: l as u16, ..d }) }
             }
             return out;
         }
@@ -727,7 +734,7 @@ impl Valley {
 
     /// Box cell (x, y, z), solid or porous (code `me`), drawn: `None` if
     /// no side or top is open.
-    fn draw_cell(&self, sim: &Sim, x: i64, y: i64, z: i64, me: Code, (char, left): (u8, u8)) -> Option<Drawn> {
+    fn draw_cell(&self, sim: &Sim, x: i64, y: i64, z: i64, me: Code, (char, left, sparse): (u8, u8, u8)) -> Option<Drawn> {
         let at = |dx: i64, dy: i64, dz: i64| self.code(sim, x + dx, y + dy, z + dz);
         let mut faces = open_faces(&|a, b, c| self.code(sim, a, b, c), x, y, z);
         if faces == 0 { return None }
@@ -745,7 +752,7 @@ impl Valley {
         }
         let (light, sky) = self.light_at(sim, x, y, z, faces, me);
         if sky >= 0.999 { faces |= SKY }
-        Some(Drawn { l: 0, faces, substance: me & SUBSTANCE_BITS, char, left, light: light.map(light_q), water: (water_mm * 10.0).min(65535.0) as u16 })
+        Some(Drawn { l: 0, faces, substance: me & SUBSTANCE_BITS, char, left, sparse, light: light.map(light_q), water: (water_mm * 10.0).min(65535.0) as u16 })
     }
 
     /// The quiet light on box cell (x, y, z) with open `faces`, and how
@@ -761,7 +768,7 @@ impl Valley {
             for (n, cos) in sun_faces(d, faces) { sun += cos * self.through(sim, x, y, z, n, d) }
         }
         let sky = if faces & OPEN_PZ != 0 { self.through(sim, x, y, z, [0, 0, 1], [0.0, 0.0, 1.0]) } else { 0.0 };
-        (self.light.light(sun, 1.0, sky, catch_code(me)), sky)
+        (self.light.light(sun, 1.0, sky, if porous(me) { TUFT } else { 1.0 }), sky)
     }
 
     /// Brick `b`'s 40 cm blocks that show (not air, an open side or top:
@@ -810,8 +817,8 @@ impl Valley {
             let sun = if cos > 0.0 && d[2] > 0.0 { through(d) } else { 0.0 };
             let sky = if faces & OPEN_PZ != 0 { through([0.0, 0.0, 1.0]) } else { 0.0 };
             if sky >= 0.999 { faces |= SKY }
-            let light = self.light.light(cos, sun, sky, catch_of(lk.substance, lk.kind == POROUS));
-            out.push(Drawn { l: q as u16, faces, substance: lk.substance, char: 0, left: 255, light: light.map(light_q), water: 0 });
+            let light = self.light.light(cos, sun, sky, if lk.kind == POROUS { TUFT } else { 1.0 });
+            out.push(Drawn { l: q as u16, faces, substance: lk.substance, char: 0, left: 255, sparse: 0, light: light.map(light_q), water: 0 });
         }
         out
     }
@@ -974,7 +981,9 @@ impl Valley {
                 let Some(i) = w.try_idx(gx, gy, gz) else { continue };
                 let mut c = cell_view(w, &no_light, i);
                 let wl = window_light(gx, gy, gz);
-                if let Some((l, g)) = wl { c.light = l; c.glow = g }
+                // (The simulation's record as the view gives it: a tuft
+                // lit by what arrives at it, as `cell_view` does.)
+                if let Some((l, g)) = wl { c.light = fv_core::view::arriving(&w.cells[i], &w.subs, l); c.glow = g }
                 if c.kind != AIR {
                     if self.detail == DETAIL_40CM { c.kind = AIR }
                     // A refined cell outside the simulation's light windows
@@ -1144,21 +1153,21 @@ fn sun_faces(d: [f32; 3], faces: u16) -> Vec<([i64; 3], f32)> {
 /// drawing now (empty: it draws nothing).
 pub struct Patch { pub detail: u8, pub reset: bool, pub bricks: Vec<(u32, u8, Vec<Drawn>)> }
 
-/// Bytes for the screen: `"FVV4"`, the box's size in cells and in bricks
+/// Bytes for the screen: `"FVV5"`, the box's size in cells and in bricks
 /// (u32 ×3 each), the 10 cm part's corner (i32 ×3) and body (as
 /// [`crate::sandbox::view_wire`]), the haze (its count, u32, and per cell
 /// its place u16 ×3, soot and mist f32 ×2, light u16 ×3), then 0 for no
 /// change, or 1, the detail
 /// (u8), reset (u8), the number of changed bricks (u32), and per brick its
 /// index (u32), level (u8), count (u32) and per drawn cell or block: `l`
-/// and `faces` (u16 ×2), substance, char and left (u8 ×3), light (u16 ×3),
-/// water (u16); 15 bytes.
+/// and `faces` (u16 ×2), substance, char, left and sparse (u8 ×4), light
+/// (u16 ×3), water (u16); 16 bytes.
 pub fn encode(world: &World, nb: [usize; 3], v: &View, patch: Option<&Patch>) -> Vec<u8> {
     let body = crate::sandbox::view_wire::encode(v);
-    let drawn: usize = patch.map_or(0, |p| p.bricks.iter().map(|b| 9 + b.2.len() * 15).sum());
+    let drawn: usize = patch.map_or(0, |p| p.bricks.iter().map(|b| 9 + b.2.len() * 16).sum());
     // A power of two: see `Valley::view`.
     let mut o = Vec::with_capacity((64 + body.len() + v.haze.len() * 20 + drawn).next_power_of_two());
-    o.extend_from_slice(b"FVV4");
+    o.extend_from_slice(b"FVV5");
     for d in [world.nx, world.ny, world.nz, nb[0], nb[1], nb[2]] { o.extend_from_slice(&(d as u32).to_le_bytes()) }
     for a in v.at { o.extend_from_slice(&a.to_le_bytes()) }
     o.extend_from_slice(&body);
@@ -1182,7 +1191,7 @@ pub fn encode(world: &World, nb: [usize; 3], v: &View, patch: Option<&Patch>) ->
                 for d in ds {
                     o.extend_from_slice(&d.l.to_le_bytes());
                     o.extend_from_slice(&d.faces.to_le_bytes());
-                    o.extend_from_slice(&[d.substance, d.char, d.left]);
+                    o.extend_from_slice(&[d.substance, d.char, d.left, d.sparse]);
                     for q in d.light { o.extend_from_slice(&q.to_le_bytes()) }
                     o.extend_from_slice(&d.water.to_le_bytes());
                 }

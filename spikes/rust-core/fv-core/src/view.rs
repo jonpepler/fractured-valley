@@ -33,10 +33,22 @@ pub struct ViewCell {
     pub substance: u8,
     /// How charred, 0 (fresh) … 255 (all its burnable gas gone).
     pub char: u8,
-    /// How much of the solid is left, 0 … 255 (burnt to ash: small).
+    /// How much of the solid is left, 0 … 255 (burnt to ash: small); for a
+    /// porous cell, of what it held when whole (a sparse crown or young
+    /// grass reads 255 until it burns).
     pub left: u8,
+    /// How far a porous cell falls short of a full cell of its substance:
+    /// 255 − its solid against a full cell's, 0 … 255 (a sparse crown of
+    /// twigs: most of 255). What the renderer thins a tuft by, so a bare
+    /// winter crown shows what's behind it; `left` says only whether it
+    /// burnt. 0 for a full cell, a solid or air (a view that leaves it out
+    /// draws its tufts as full as `left` says).
+    pub sparse: u8,
     /// Visible light arriving, per band [red, green, blue], in watts per
-    /// square metre of face (packets: smoothed, see the module notes).
+    /// square metre of face (packets: smoothed, see the module notes). A
+    /// porous cell (grass, leaves) is lit by what arrives at it, as a
+    /// solid there would be, not by the share of it that its blades or
+    /// leaves catch (see [`arriving`]).
     pub light: [f32; 3],
     /// Visible light given off this tick, per band, in watts per cell.
     pub glow: [f32; 3],
@@ -177,14 +189,74 @@ pub fn cell_view(w: &World, light: &Light, i: usize) -> ViewCell {
     view_cell(&w.cells[i], &w.subs, l.map(|v| v as f32 * TO_W_M2), g.map(|v| v as f32 * TO_W))
 }
 
+/// The least share of the light crossing a porous cell it is taken to
+/// catch. A cell this thin (grass at a thirtieth of a full cell, leaves
+/// at a fifteenth, or less) is lit by at most 20× what it caught, so a lone packet
+/// in it isn't drawn as a glare; the renderer also clamps each cell's
+/// light to a few times its neighbours' (`despeckle`) before it smooths
+/// it, meters the exposure or fills the night with it.
+pub const CATCH_MIN: f32 = 0.05;
+
+/// The mean path light takes through a porous cell, in cell edges, for
+/// [`porous_catch`]. Light crossing a layer of grass or leaves straight
+/// down travels one edge; the sun at 41° (fv-core's afternoon) 1.5; the
+/// sky's diffuse light 2 on average. 1.5 lights a layer of thin cells
+/// within about a third of what reaches an open top there (sun overhead:
+/// a third dark; a sun 30° up, or the sky's light: a third bright), and a thick one
+/// (full grass catches 68 % of the light through one edge) closer. The
+/// view doesn't know the sky, so it is one number.
+pub const CATCH_PATH: f64 = 1.5;
+
+/// The share of the light crossing a porous cell that the cell meets, per
+/// visible band [red, green, blue]: 1 − e^(−κ × [`CATCH_PATH`] edges), with
+/// κ all it holds that light meets (solid, soot and drops) from fv-core's
+/// own [`crate::rad::visible_kappa`], at least [`CATCH_MIN`]. (Open water
+/// lies only in cells with no solid, never in a porous one.)
+pub fn porous_catch(c: &Cell, subs: &[Substance]) -> [f32; 3] {
+    let path_m = CATCH_PATH * crate::substance::CELL_MM as f64 / 1000.0;
+    [1, 2, 3].map(|b| {
+        let tau = crate::rad::visible_kappa(c, subs, b) as f64 / 65_536.0 * path_m;
+        ((1.0 - (-tau).exp()) as f32).max(CATCH_MIN)
+    })
+}
+
+/// The view's light on cell `c` from the light the simulation recorded in
+/// it (W/m² of face, per visible band). fv-core's radiation records, for a
+/// cell light passes into (grass, leaves), only the light that met
+/// something inside it; for a solid one, all that reached its faces. A
+/// sparse crown catches a tenth of what crosses a cell, so drawn by that
+/// it shows near black under the sun (WO32: 14 Jun noon, crown tops
+/// 0.8 W/m² against open grass 3.3). So a porous cell is given what
+/// arrives at it, its record divided by [`porous_catch`], as a solid is
+/// lit; what it lets through still darkens the cells below. Anything else
+/// as it is. Every view of the simulation's light goes through this.
+pub fn arriving(c: &Cell, subs: &[Substance], recorded: [f32; 3]) -> [f32; 3] {
+    if c.substance == NONE || c.solid_mass().0 == 0 || c.opaque(subs) { return recorded }
+    let k = porous_catch(c, subs);
+    [0, 1, 2].map(|b| recorded[b] / k[b])
+}
+
 fn view_cell(c: &Cell, subs: &[Substance], light: [f32; 3], glow: [f32; 3]) -> ViewCell {
     let s = &subs[c.substance as usize];
     let kind = if c.substance == NONE || c.solid_mass().0 == 0 { AIR } else if c.opaque(subs) { SOLID } else { POROUS };
+    let light = arriving(c, subs, light);
     let char = char_shown(c, s);
-    let left = if s.full_mass.0 > 0 { ((c.solid[VOLATILE].0 + c.solid[CHAR].0 + c.solid[MINERAL].0) * 255 / s.full_mass.0).clamp(0, 255) as u8 } else { 0 };
+    // What's left of the solid, against the cell as it was whole: a sparse
+    // porous one (a grown crown holds about a quarter of a full cell's
+    // leaves, young grass less) against what it held, read from its
+    // mineral as `char_shown` does, so it isn't drawn as burnt to ash.
+    // How thin it draws is `sparse`'s (or, for a plant, its own fill,
+    // fv-draw's `Leafy`).
+    let whole = if kind == POROUS && s.composition[MINERAL] > 0 && c.solid[MINERAL].0 > 0 {
+        (c.solid[MINERAL].0 as i128 * 1000 / s.composition[MINERAL] as i128).min(s.full_mass.0 as i128) as i64
+    } else { s.full_mass.0 };
+    let solid = (c.solid[VOLATILE].0 + c.solid[CHAR].0 + c.solid[MINERAL].0) as i128;
+    let left = if whole > 0 { (solid * 255 / whole as i128).clamp(0, 255) as u8 } else { 0 };
+    // How sparse it is, against a full cell (what it is drawn as dense as).
+    let sparse = if kind == POROUS && s.full_mass.0 > 0 { 255 - (solid * 255 / s.full_mass.0 as i128).clamp(0, 255) as u8 } else { 0 };
     let ml = c.gas_volume_ml(subs).max(1) as f32;
     ViewCell {
-        kind, substance: c.substance, char, left, light, glow,
+        kind, substance: c.substance, char, left, sparse, light, glow,
         soot: c.gas[Gas::Soot as usize].0 as f32 / 1000.0 / ml * 1000.0,
         mist: c.gas[Gas::Droplets as usize].0 as f32 / 1000.0 / ml * 1000.0,
         temp_c: c.temperature(subs).celsius_f64() as f32,
@@ -377,6 +449,33 @@ mod tests {
         }
         assert_eq!(char_shown(&cell_of(STONE, [0, 0, 1000]), &subs[STONE as usize]), 0);
         assert_eq!(char_shown(&cell_of(GRASS, [0, 0, 0]), &subs[GRASS as usize]), 0);
+    }
+
+    /// A sparse porous cell (a bare crown's twigs, a crown's leaves) reads
+    /// as whole (`left`) but as sparse as it is against a full cell
+    /// (`sparse`); burning it down thins both; a solid isn't sparse.
+    #[test]
+    fn sparse_cells_read_whole_but_thin() {
+        use crate::substance::{KINDLING, LEAVES, STONE};
+        let subs = crate::substance::table();
+        for (sub, fill) in [(KINDLING, 40), (LEAVES, 230), (LEAVES, 1000)] {
+            let s = &subs[sub as usize];
+            let [v0, c0, m0] = s.composition;
+            let full = s.full_mass.0 * fill / 1000;
+            let c = cell_of(sub, [full * v0 / 1000, full * c0 / 1000, full * m0 / 1000]);
+            assert!(!c.opaque(&subs), "{sub} at {fill} is porous");
+            let v = view_cell(&c, &subs, [0.0; 3], [0.0; 3]);
+            assert_eq!(v.kind, POROUS);
+            assert!(v.left >= 254, "{sub} at {fill}: left {}", v.left);
+            let dense = 255 - v.sparse as i64;
+            assert!((dense - fill * 255 / 1000).abs() <= 1, "{sub} at {fill}: sparse {}", v.sparse);
+            // Half its volatile burnt away: less left, sparser still.
+            let burnt = cell_of(sub, [full * v0 / 2000, full * c0 / 1000, full * m0 / 1000]);
+            let b = view_cell(&burnt, &subs, [0.0; 3], [0.0; 3]);
+            assert!(b.left < v.left - 60 && b.sparse > v.sparse, "{sub} at {fill} burnt: left {} sparse {}", b.left, b.sparse);
+        }
+        let stone = view_cell(&cell_of(STONE, subs[STONE as usize].composition.map(|p| subs[STONE as usize].full_mass.0 * p / 1000)), &subs, [0.0; 3], [0.0; 3]);
+        assert_eq!((stone.kind, stone.sparse), (SOLID, 0));
     }
     use crate::rad::{Radiation, Sky};
     use crate::sim::{Command, Scheduled, Sim};

@@ -8,7 +8,7 @@ use fv_wasm::sandbox::{view_wire, Sandbox};
 /// The wire keeps light to 0.04 % (log steps of 2^(1/2048)) and the rest
 /// as half floats (to 1 part in 2048, or 6e-8 near zero).
 fn close(a: &fv_core::view::ViewCell, b: &fv_core::view::ViewCell) {
-    assert_eq!((a.kind, a.substance, a.char, a.left), (b.kind, b.substance, b.char, b.left));
+    assert_eq!((a.kind, a.substance, a.char, a.left, a.sparse), (b.kind, b.substance, b.char, b.left, b.sparse));
     let near = |x: f32, y: f32, rel: f32| (x - y).abs() <= (y.abs() * rel).max(6.0e-8) || (y < 1.0 / 1024.0 && x == 0.0);
     for k in 0..3 {
         assert!(near(a.light[k], b.light[k], 4e-4), "light {:?} vs {:?}", a.light, b.light);
@@ -149,7 +149,7 @@ fn pick_finds_a_block() {
 #[test]
 fn a_bad_view_is_refused_cheaply() {
     let head = |nx: u32, ny: u32, nz: u32| {
-        let mut b = b"FVV2".to_vec();
+        let mut b = b"FVV3".to_vec();
         for d in [nx, ny, nz] { b.extend_from_slice(&d.to_le_bytes()) }
         b.extend_from_slice(&7u64.to_le_bytes());
         b.extend_from_slice(&0u32.to_le_bytes());

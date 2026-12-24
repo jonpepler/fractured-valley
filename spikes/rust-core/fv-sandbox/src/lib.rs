@@ -15,7 +15,7 @@ pub mod living;
 
 use fv_core::view::{Block, View, ViewCell, AIR, FACE_TOP_SHADED, FACE_X, FACE_Y, FACE_Z, POROUS, SOLID};
 
-pub const MAGIC: &[u8; 4] = b"FVV2";
+pub const MAGIC: &[u8; 4] = b"FVV3";
 
 struct Reader<'a> { b: &'a [u8], at: usize }
 impl Reader<'_> {
@@ -88,18 +88,16 @@ fn body(r: &mut Reader, parts: bool) -> Result<View, String> {
         if i >= n as i64 { return Err("seen cell out of range".into()) }
         last = i;
         let i = i as usize;
-        let h = r.take(2)?;
-        let (ch, left) = (h[0], h[1]);
+        let h = r.take(3)?;
         let c = &mut cells[i];
-        c.char = ch;
-        c.left = left;
+        (c.char, c.left, c.sparse) = (h[0], h[1], h[2]);
         r.floats(c)?;
     }
     let mut bodies = Vec::new();
     for _ in 0..r.u32()? {
         let p = [r.f32()?, r.f32()?, r.f32()?];
-        let h = r.take(4)?;
-        let mut c = ViewCell { kind: h[0], substance: h[1], char: h[2], left: h[3], ..ViewCell::default() };
+        let h = r.take(5)?;
+        let mut c = ViewCell { kind: h[0], substance: h[1], char: h[2], left: h[3], sparse: h[4], ..ViewCell::default() };
         r.floats(&mut c)?;
         bodies.push((p, c));
     }
@@ -109,10 +107,10 @@ fn body(r: &mut Reader, parts: bool) -> Result<View, String> {
 /// One drawn cell (10 cm: `l` its index in its brick, x fastest) or block
 /// (40 cm: `l` which eighth of its brick) as a valley frame carries it:
 /// its faces in the world's frame (`fv_wasm::valley::OPEN_PX` …),
-/// substance, char, what's left, the light on it (W/m² per band) and the
-/// open water on its top (mm).
+/// substance, char, what's left, how sparse (as [`ViewCell`]'s), the light
+/// on it (W/m² per band) and the open water on its top (mm).
 #[derive(Copy, Clone, Debug, PartialEq)]
-pub struct PatchItem { pub l: u16, pub faces: u16, pub substance: u8, pub char: u8, pub left: u8, pub light: [f32; 3], pub water_mm: f32 }
+pub struct PatchItem { pub l: u16, pub faces: u16, pub substance: u8, pub char: u8, pub left: u8, pub sparse: u8, pub light: [f32; 3], pub water_mm: f32 }
 
 /// [`PatchItem::faces`] bits (as fv-wasm's valley sets them).
 pub const OPEN_PX: u16 = 1;
@@ -165,7 +163,7 @@ pub fn of_half(h: u16) -> f32 {
     f32::from_bits(bits)
 }
 
-/// A frame from either form: `"FVV2"` (a whole box) or `"FVV4"` (a valley:
+/// A frame from either form: `"FVV3"` (a whole box) or `"FVV5"` (a valley:
 /// world size in cells and bricks, the 10 cm part's corner and body, what
 /// changed of its drawing).
 pub fn decode_frame(b: &[u8]) -> Result<Frame, String> {
@@ -174,7 +172,7 @@ pub fn decode_frame(b: &[u8]) -> Result<Frame, String> {
         return Ok(Frame { world: [v.nx, v.ny, v.nz], bricks: [0; 3], view: v, patch: None });
     }
     let mut r = Reader { b, at: 0 };
-    if r.take(4)? != b"FVV4" { return Err("not a sandbox view".into()) }
+    if r.take(4)? != b"FVV5" { return Err("not a sandbox view".into()) }
     let world = [r.u32()? as usize, r.u32()? as usize, r.u32()? as usize];
     let bricks = [r.u32()? as usize, r.u32()? as usize, r.u32()? as usize];
     let at = [r.u32()? as i32, r.u32()? as i32, r.u32()? as i32];
@@ -206,12 +204,12 @@ pub fn decode_frame(b: &[u8]) -> Result<Frame, String> {
                 if m > per { return Err("too many drawn in a brick".into()) }
                 let mut ds = Vec::with_capacity(m);
                 for _ in 0..m {
-                    let h = r.take(15)?;
+                    let h = r.take(16)?;
                     let u = |i: usize| u16::from_le_bytes([h[i], h[i + 1]]);
                     let (l, faces) = (u(0), u(2));
                     if l as usize >= per { return Err("drawn outside its brick".into()) }
                     if (h[4] as usize) >= view.colours.len() { return Err("drawn of an unknown substance".into()) }
-                    ds.push(PatchItem { l, faces, substance: h[4], char: h[5], left: h[6], light: [light_of(u(7)), light_of(u(9)), light_of(u(11))], water_mm: u(13) as f32 / 10.0 });
+                    ds.push(PatchItem { l, faces, substance: h[4], char: h[5], left: h[6], sparse: h[7], light: [light_of(u(8)), light_of(u(10)), light_of(u(12))], water_mm: u(14) as f32 / 10.0 });
                 }
                 out.push((id, level, ds));
             }
@@ -306,7 +304,7 @@ impl Blocks {
                 let (x, y) = turn_box(at[0], at[1], s, s, world, r);
                 let kind = if d.faces & IS_POROUS != 0 { POROUS } else { SOLID };
                 let water_mm = if d.faces & IS_WET != 0 { d.water_mm } else { 0.0 };
-                let cell = ViewCell { kind, substance: d.substance, char: d.char, left: d.left, light: d.light, water_mm, ..ViewCell::default() };
+                let cell = ViewCell { kind, substance: d.substance, char: d.char, left: d.left, sparse: d.sparse, light: d.light, water_mm, ..ViewCell::default() };
                 out.push(Block { at: [x, y, at[2]], size: s as u8, faces, cell, tint: t });
             }
         }
