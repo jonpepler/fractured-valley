@@ -255,6 +255,12 @@ fn fox_ranges(sim: &Sim, a: &crate::body::Animal) -> bool {
 /// Whether this animal leaves a patch by its remembered average.
 fn by_average(sim: &Sim, a: &crate::body::Animal) -> bool { sim.sw.patch_foraging || fox_ranges(sim, a) }
 
+/// Which of two things that look equally good an animal goes to: an order of its own (no meaning but that it differs between
+/// animals and valleys, and has no direction). By the patches' numbers, every great tit went to the one furthest north and west, seed
+/// being worth the same wherever there is enough of it: with foraging by rate, the 80 of a full valley moved 220 m that way on average
+/// in 18 days, and crowded into two thirds of the ground.
+fn own_order(seed: u64, animal: u32, thing: u32) -> (u64, u32) { (hash(seed, animal as u64, thing as u64, 0x71e5), thing) }
+
 /// Remember feeding at patch `pi` at rate `x` (`Wild::fed`): a running value per patch, the
 /// least worth forgotten when full.
 fn note_fed(w: &mut Wild, pi: u32, x: i64) {
@@ -933,7 +939,7 @@ impl MindBrain {
         // The best few food patches in sight by what this species wants of them, plus the patch
         // underfoot; nearest cover; water.
         // (Kept as the best 4 so far, best first: the same as sorting every candidate by score
-        // down, then id up, and taking 4, in whatever order the candidates come.)
+        // down, then by `own_order`, and taking 4, in whatever order the candidates come.)
         let mut top: [(i64, Seen); 4] = [(i64::MIN, Seen { id: u32::MAX, kind: 0, x: 0, y: 0, approaching: false, available: false }); 4];
         let mut n_top = 0usize;
         // (Perf: the foods this species eats, once; the patch underfoot first, then rings outward,
@@ -969,10 +975,10 @@ impl MindBrain {
                 let score = if fr { div_small(worth_fr(a.sp, fk, live, diet[fk], tiles[ti as usize].hab, crate::world::month_of(sim.doy())), 1 + dpx) } else { div_small(live * diet[fk], 1 + dpx) };
                 let score = score / if available { 1 } else { 16 };
                 let id = PATCH_BASE + (pi as u32) * PATCH_STRIDE + fk as u32;
-                // Best first: score down, then id up.
-                if *n_top == 4 && !(score > top[3].0 || (score == top[3].0 && id < top[3].1.id)) { continue; }
+                // Best first: score down; patches that look the same, in an order of the animal's own (`own_order`).
+                if *n_top == 4 && !(score > top[3].0 || (score == top[3].0 && own_order(sim.seed, a.id, id) < own_order(sim.seed, a.id, top[3].1.id))) { continue; }
                 let c = (score, Seen { id, kind: kind_of_fk(fk), x: px, y: py, approaching: false, available });
-                let better = |a: &(i64, Seen), b: &(i64, Seen)| a.0 > b.0 || (a.0 == b.0 && a.1.id < b.1.id);
+                let better = |p: &(i64, Seen), q: &(i64, Seen)| p.0 > q.0 || (p.0 == q.0 && own_order(sim.seed, a.id, p.1.id) < own_order(sim.seed, a.id, q.1.id));
                 let mut j = (*n_top).min(3);
                 while j > 0 && better(&c, &top[j - 1]) { top[j] = top[j - 1]; j -= 1; }
                 top[j] = c;
