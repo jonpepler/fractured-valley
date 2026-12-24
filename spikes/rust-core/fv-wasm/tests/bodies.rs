@@ -119,6 +119,43 @@ fn a_person_dies_in_the_valley_once_the_ground_is_refined() {
     check(&s, "a week on");
 }
 
+/// A body turned to flesh is drawn as lit in its first view as in the next
+/// ones, before any light of the simulation's has reached it: on ground just
+/// refined for it, and on ground refined long before (where the simulation's
+/// own light is what is drawn).
+#[cfg(feature = "rot")]
+#[test]
+fn the_dead_in_the_valley_are_never_drawn_black() {
+    let mut s = Sandbox::generated(16, 7).unwrap();
+    s.step(2);
+    let (x, y, top) = (s.sim().world.nx as i32 / 2, s.sim().world.ny as i32 / 2, s.sim().world.nz as i32 - 1);
+    let mut before: Vec<[usize; 3]> = Vec::new();
+    for (who, x) in [("the first", x), ("the second, beside them", x - 12)] {
+        s.place_body(x, y, top, "person");
+        s.step(10);
+        assert!(s.body_dies(), "{who}");
+        let mut ticks = 0;
+        while !s.living_now().figures.is_empty() { s.step(1); ticks += 1; assert!(ticks < 120, "{who}") }
+        let subs = s.sim().world.subs.clone();
+        let lies: Vec<[usize; 3]> = s.rot().unwrap().patches.keys().copied().filter(|at| fv_rot::subs::is_flesh(&subs, s.sim().world.get(at[0], at[1], at[2]).substance) && !before.contains(at)).collect();
+        assert!(lies.len() > 10, "{who}: {}", lies.len());
+        let mut light = Vec::new();
+        for _ in 0..6 {
+            let v = s.valley_view().unwrap();
+            // Its uppermost cells.
+            let up: Vec<f32> = lies.iter().filter(|c| !lies.contains(&[c[0], c[1], c[2] + 1])).map(|c| {
+                let [a, b, z] = [0, 1, 2].map(|k| c[k] - v.at[k] as usize);
+                v.cells[(z * v.ny + b) * v.nx + a].light.iter().sum()
+            }).collect();
+            light.push(up.iter().sum::<f32>() / up.len() as f32);
+            s.step(1);
+        }
+        eprintln!("{who}: {light:.0?} W/m², view by view");
+        for l in &light { assert!(*l > 0.5 * light[5] && *l < 2.0 * light[5], "{who}: {light:?}") }
+        before.extend(lies);
+    }
+}
+
 /// Two people in the valley die one after the other before the ground is
 /// ready: both deaths come (neither is lost), each lies in layers rather
 /// than one flattened sheet, and the books stay exact.

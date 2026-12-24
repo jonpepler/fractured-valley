@@ -557,10 +557,15 @@ impl Sandbox {
             r.after_tick(&mut self.sim);
         }
         #[cfg(all(feature = "bodies", feature = "rot"))]
-        if !self.dying.is_empty() { self.finish_dying() }
+        let laid = !self.dying.is_empty() && self.finish_dying();
+        #[cfg(not(all(feature = "bodies", feature = "rot")))]
+        let laid = false;
         #[cfg(feature = "plants")]
         if !self.planting.is_empty() { self.finish_planting() }
-        self.sim.writes_are_physics();
+        // (But a body laid down counts as an edit, as a stone put there does:
+        // the steady light is traced afresh for it, or it would come up out
+        // of the dark a quarter at a time over four ticks.)
+        if !laid { self.sim.writes_are_physics() }
     }
     /// Forget which covers the screen has (a new screen).
     pub fn resend_covers(&mut self) { self.covers_sent = None; self.foliage_sent = None }
@@ -941,17 +946,21 @@ impl Sandbox {
     /// Whoever has come down lies as flesh now. In the valley the ground may
     /// have to be refined for that first: asked again after each tick until
     /// a coarse step's boundary; given up after 64 ticks with none, or if
-    /// there is no room even at 10 cm.
+    /// there is no room even at 10 cm. Whether any was laid down.
     #[cfg(all(feature = "bodies", feature = "rot"))]
-    fn finish_dying(&mut self) {
+    fn finish_dying(&mut self) -> bool {
+        let mut laid = false;
         for (id, waited) in core::mem::take(&mut self.dying) {
-            if self.die_now(id) != Err(fv_body::die::Refused::NoRoom) || self.valley.is_none() { continue }
+            let died = self.die_now(id);
+            laid |= died.is_ok();
+            if died != Err(fv_body::die::Refused::NoRoom) || self.valley.is_none() { continue }
             match self.refine_for(id) {
-                Some(true) => { let _ = self.die_now(id); }
+                Some(true) => laid |= self.die_now(id).is_ok(),
                 None if waited < 64 => self.dying.push((id, waited + 1)),
                 _ => {}
             }
         }
+        laid
     }
 
     /// Body `id` dies now (see `body_dies`), or the reason it can't.

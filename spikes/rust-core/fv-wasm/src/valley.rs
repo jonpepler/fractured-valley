@@ -979,6 +979,8 @@ impl Valley {
             Some((l.map(|v| v as f32 * TO_W_M2), g.map(|v| v as f32 * TO_W)))
         };
         let no_light = fv_core::rad::Light::new(0);
+        // Something put there since the last tick, not lit yet.
+        let fresh = sim.steady_stale();
         if any {
             for z in 0..dims[2] { for y in 0..dims[1] { for x in 0..dims[0] {
                 let (gx, gy, gz) = (at[0] + x, at[1] + y, at[2] + z);
@@ -992,8 +994,12 @@ impl Valley {
                 if c.kind != AIR {
                     if self.detail == DETAIL_40CM { c.kind = AIR }
                     // A refined cell outside the simulation's light windows
-                    // (it lights only those): the quiet land's light.
-                    else if wl.is_none() {
+                    // (it lights only those), or one no light at all has
+                    // reached yet (a body turned to flesh would be drawn black
+                    // for a tick; what is buried has no open face): the quiet
+                    // land's light. (A twig light all but never meets has
+                    // `light_unseen`.)
+                    else if wl.is_none_or(|(l, _)| fresh && l == [0.0; 3]) && !unseen[(z * dims[1] + y) * dims[0] + x] {
                         let me = code_of(&w.cells[i], &w.subs);
                         let (x, y, z) = (gx as i64, gy as i64, gz as i64);
                         let faces = open_faces(&|a, b, c| self.code(sim, a, b, c), x, y, z);
