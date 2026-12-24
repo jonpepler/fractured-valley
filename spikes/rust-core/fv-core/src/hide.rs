@@ -67,6 +67,11 @@ const PER_FACE_E9: i128 = 405 * FACE_MM2 as i128 / 100;
 /// from 0 to 40 (25 kJ/mol: Palmia, Pecoraro & Ferri 1993's 21 to 28).
 const THROUGH_T: [i64; 5] = [470, 695, 1_000, 1_403, 1_926];
 
+/// Room a gram of dry tissue takes, mm³: 1.3 g/ml [approx], a little under
+/// protein's own, generally taken as 1.35 (Fischer, Polikarpov & Craievich
+/// 2004, Protein Sci. 13:2825), for the fat and salts in it.
+const DRIED_MM3_A_G: i128 = 770;
+
 /// Whose air a step dries into.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum Air {
@@ -101,6 +106,26 @@ pub fn moisture(c: &Cell, subs: &[Substance]) -> i64 {
     let h = subs[c.substance as usize].hide;
     let takes = if h.present() { c.solid_mass().0 as i128 * h.wettable as i128 / 1_000 } else { c.solid_mass().0 as i128 };
     (c.water.0.max(0) as i128 * 1_000 / takes.max(1)).min(i64::MAX as i128) as i64
+}
+
+/// The water of the tissue inside a drying body, ‰ as [`moisture`]: what lies
+/// under the layer that has dried ([`through_crust`]), which is all of it
+/// when fresh. Water falls evenly across that layer, from the inside's to
+/// next to none at the skin, so the layer holds half as much a gram as the
+/// inside does; a body all layer is twice as wet at its middle as on the
+/// whole. A large body is nearly all inside, a small one mostly layer.
+pub fn moisture_inside(w: &World, at: [usize; 3]) -> i64 {
+    let c = w.get(at[0], at[1], at[2]);
+    let h = &w.subs[c.substance as usize].hide;
+    let mean = moisture(c, &w.subs);
+    let dry = c.solid_mass().0 as i128;
+    if !h.present() || dry <= 0 { return mean }
+    let deep = h.crust_um as i128 * (h.fresh - mean).clamp(0, h.fresh) as i128 / h.fresh as i128; // µm
+    let area = own_skin(w, at).0 as i128 * open_faces(w, at) as i128 * FACE_MM2 as i128 / 1_000; // mm²
+    // A gram of the layer's dry matter takes up its own room and its water's.
+    let room = DRIED_MM3_A_G + c.water.0.max(0) as i128 * 1_000 / dry / 2; // mm³/g
+    let layer = (area * deep * 1_000 / room).min(dry); // µg: mm² × µm = 10⁻³ mm³
+    (mean as i128 * 2 * dry / (2 * dry - layer)) as i64
 }
 
 /// The most water (µg, Q16) that comes up through a drying hide to one face

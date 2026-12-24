@@ -3,7 +3,7 @@
 a_body_in_ground_held_at_40_cm_dries_without_rot	fv-rot/tests/levels.rs	WO22 rot	filed 2026-12-24: air for the engine to dry a body by where nobody is near (its ground held at 40 cm); rot, where it runs, does it there
 a_carcass_in_the_sun_rots_at_another_pace_than_one_in_the_shade	fv-rot/tests/spoilage.rs	WO22 rot	filed 2026-12-23, nothing planned: sunlight on the slow clock (shade there only means humid air)
 a_dried_body_buried_in_wet_soil_takes_up_water	fv-rot/tests/spoilage.rs	WO22 rot	filed 2026-12-24: a sourced rate for water passing from soil to a buried body (Carter, Yellowlees & Tibbett 2010 show that soil water matters, not how fast it passes)
-a_middling_bird_in_dry_air_is_gone_no_later_than_a_large_one	fv-rot/tests/spoilage.rs	WO22 rot	filed 2026-12-24: maggots stop by a body's mean moisture, not that of the wet inside they feed in (a body of about 100 g dries under it by day 8)
+a_middling_bird_in_dry_air_is_gone_no_later_than_a_large_one	fv-rot/tests/spoilage.rs	WO22 rot	filed 2026-12-24: the last fifth of a body of about 100 to 500 g dries in dry air before the maggots are done with it (216 ‰ left of 120 g on day 20, 162 ‰ of a kilogram)
 hot_fat_gives_off_vapour_with_no_oxygen	fv-rot/tests/fat.rs	WO22 rot	filed 2026-12-23, nothing planned: fat needs air beside it to give off vapour, so fat dripping into flames doesn't flare
 lit_fat_left_alone_goes_out_without_a_wick	fv-rot/tests/fat.rs	WO22 rot	filed 2026-12-23, nothing planned: once lit, body fat burns on by itself, where real fat goes out without a wick or heat from outside
 moist_ground_freezes	fv-core/tests/weather.rs	WO22 rot	filed 2026-12-24: the engine's ice; until then a skipped day's weather stops wet ground at 0.5 °C

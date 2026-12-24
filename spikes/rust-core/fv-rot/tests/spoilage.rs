@@ -1062,11 +1062,25 @@ fn a_small_bird_in_dry_air_is_gone_no_later_than_a_large_one() {
     assert!(tit <= hen && chick <= hen, "a small bird is gone no later than a large one");
 }
 
-/// A known gap, 24 December 2026: around 100 g the order still turns over in
-/// dry air. Such a body is eaten as fast as a large one until about day 8,
-/// when its mean moisture falls under what our maggots stop at
-/// (`BEETLES_DRY`), though a body dries from the outside in and they feed in
-/// the wet inside. No measured limit for blowflies is known to us.
+/// The wet inside of a drying body: next to nothing wetter than the whole in
+/// a full cell, up to twice as wet in a body that is nearly all dried layer.
+#[test]
+fn a_small_body_stays_wetter_inside_than_on_the_whole() {
+    use fv_core::hide::{moisture, moisture_inside};
+    let share = |grams: i64, wet: u32| {
+        let (sim, _) = a_small_body(18, 400, grams * 235_500, wet);
+        moisture_inside(&sim.world, [2, 2, 1]) * 1_000 / moisture(sim.world.get(2, 2, 1), &sim.world.subs)
+    };
+    assert_eq!(share(120, 2_300), 1_000, "fresh: no dried layer yet");
+    let (tit, quail, hen) = (share(18, 600), share(120, 600), share(1_000, 600));
+    eprintln!("at 600 g of water a kg dry, the inside is {tit} / {quail} / {hen} ‰ of that for 18, 120 and 1 000 g");
+    assert!(hen > 1_000 && hen < quail && quail < tit && tit <= 2_000);
+}
+
+/// A known gap, 24 December 2026: in dry air bodies of about 100 to 500 g end
+/// a little slower than a large one. All are eaten alike to a third left (by
+/// day 11), but the last of a smaller one dries before the maggots are done,
+/// and beetles take months over it.
 #[test]
 #[should_panic(expected = "a quail is gone no later than a hen")] // fv-soak/known-gaps/
 fn a_middling_bird_in_dry_air_is_gone_no_later_than_a_large_one() {

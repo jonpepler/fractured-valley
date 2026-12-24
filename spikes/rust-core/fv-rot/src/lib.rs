@@ -1295,7 +1295,9 @@ fn larvae(prm: &Params, tally: &mut Tally, w: &mut World, books: &mut Books, at:
     let mut want = (p.start.max(CLUTCH) as i128 * prm.larvae_rate as i128 * h as i128 * temp as i128 * dt as i128
         / (1_000 * ONE as i128 * ONE as i128 * DAY_MS as i128)) as i64;
     // Any brood eats less the nearer its flesh is to leather, the first one
-    // on a mummified body that rain has wetted included.
+    // on a mummified body that rain has wetted included: the flesh inside,
+    // where they feed, not the skin that dries over them.
+    let wet = ONE - dry_enough(hide::moisture_inside(w, at));
     want = (want as i128 * wet as i128 / ONE as i128) as i64;
     if p.later { want = want * prm.later_brood / 1_000 }
     eat(tally, w, books, at, p, want.min(soft), LARVAE_WATER, dt, per, clock, coin_b);
@@ -1360,9 +1362,8 @@ const BEETLES_DRY: (i64, i64) = (400, 800);
 const BEETLES_COLD: i64 = 10_000;
 
 /// How far a carcass cell is the beetles' (Q16): all dry, none still wet.
-fn beetles_dry(c: &Cell, subs: &[Substance]) -> i64 {
-    ((BEETLES_DRY.1 - spoil::moisture(c, subs)) * ONE / (BEETLES_DRY.1 - BEETLES_DRY.0)).clamp(0, ONE)
-}
+fn beetles_dry(c: &Cell, subs: &[Substance]) -> i64 { dry_enough(spoil::moisture(c, subs)) }
+fn dry_enough(moisture: i64) -> i64 { ((BEETLES_DRY.1 - moisture) * ONE / (BEETLES_DRY.1 - BEETLES_DRY.0)).clamp(0, ONE) }
 
 /// The larder-beetle stand-in ([`Params::insects`]) on one carcass patch:
 /// they eat dried soft tissue, never bone. The same shares as the larvae: a
