@@ -36,7 +36,14 @@
 //!   back down at 80 %.
 //!   A switch keeps the phase and moves each foot's offset toward the new
 //!   gait's by at most [`OFFSET_STEP`] a tick, the shorter way round the
-//!   circle, and β toward the new gait's by [`DUTY_STEP`]: no pop.
+//!   circle, and β toward the new gait's by [`DUTY_STEP`]: no pop. No foot
+//!   goes back in its stride for it, and each keeps how far it went on
+//!   itself (`Gait::went`) and what β was: what its load is booked over, and
+//!   whether it came down.
+//!   Gaps: a tick in which the stride goes on by nothing while β still
+//!   shifts loads no foot for it (rare); a person's β changing in
+//!   mid-stance isn't counted so (`biped_gait` keeps no β of before; a
+//!   bird's never changes).
 //! - **β** by rung and Fr ([`duty_for`]): deer and fox walk 0.8 → 0.6 at
 //!   the trot switch; trot 0.6 → 0.35 at the gallop switch; gallop 0.38 →
 //!   0.2 at three times it (WO26's ranges; Humphreys et al. 2023 Table I).
@@ -198,12 +205,12 @@ pub fn foot_phase(g: &Gait, k: usize) -> (i64, bool) {
     (u, u < g.duty)
 }
 
-/// `a` moved toward `b` round the [`GAIT_P`] circle by at most `step`, the
-/// shorter way (ties go forward).
-fn toward_circ(a: i64, b: i64, step: i64) -> i64 {
+/// `a` moved toward `b` round the [`GAIT_P`] circle by at most `back` or
+/// `on`, the shorter way (ties go forward).
+fn toward_circ(a: i64, b: i64, back: i64, on: i64) -> i64 {
     let d = (b - a).rem_euclid(GAIT_P);
     let d = if d > GAIT_P / 2 { d - GAIT_P } else { d };
-    (a + d.clamp(-step, step)).rem_euclid(GAIT_P)
+    (a + d.clamp(-back, on)).rem_euclid(GAIT_P)
 }
 
 /// Linear interpolation in a table of values at masses 2^(k/4 − 6) kg,
@@ -445,11 +452,12 @@ pub fn biped_gait(b: &Body) -> Gait {
     let lead = (div(b.phase as i128 * GAIT_P as i128, cyc) as i64).rem_euclid(GAIT_P);
     // The stance foot is `lead` in; the left foot is it, or half a stride on.
     let cycle = if b.swing ^ 1 == 0 { lead } else { (lead + GAIT_P / 2).rem_euclid(GAIT_P) };
+    let step = (div(v as i128 * GAIT_P as i128, cyc) as i64).min(GAIT_P);
+    let duty = biped_duty(speed, b.build.leg) * (GAIT_P / 1000);
     Gait {
-        kind: GaitKind::Walk, cycle,
-        step: (div(v as i128 * GAIT_P as i128, cyc) as i64).min(GAIT_P),
+        kind: GaitKind::Walk, cycle, step, went: [step; 4],
         offsets: [0, 0, GAIT_P / 2, GAIT_P / 2],
-        duty: biped_duty(speed, b.build.leg) * (GAIT_P / 1000),
+        duty, duty_was: duty,
     }
 }
 
@@ -457,21 +465,30 @@ pub fn biped_gait(b: &Body) -> Gait {
 /// support row `z` (module docs): gait chosen and blended, phase advanced,
 /// each foot whose stance starts planted.
 fn gait_quad(b: &mut Body, w: &World, q: &Quad, d: i64, z: i64, speed: i64) {
-    let was: [bool; 4] = std::array::from_fn(|k| foot_phase(&b.gait, k).1);
     let fr = froude_permille(speed, b.build.leg);
     let stride = stride_for(q, speed, b.build.leg).max(1);
     let g = &mut b.gait;
     g.kind = choose_gait(q, g.kind, fr);
-    let target = g.kind.offsets();
-    for k in 0..4 { g.offsets[k] = toward_circ(g.offsets[k], target[k] * (GAIT_P / 1000), OFFSET_STEP) }
-    g.duty += (duty_for(q, g.kind, fr) - g.duty).clamp(-DUTY_STEP, DUTY_STEP);
     let adv = div(d as i128 * GAIT_P as i128, stride as i128) as i64;
+    let target = g.kind.offsets();
+    for k in 0..4 {
+        // Later by no more than it goes on this tick: no foot goes back.
+        let was = g.offsets[k];
+        g.offsets[k] = toward_circ(was, target[k] * (GAIT_P / 1000), OFFSET_STEP, OFFSET_STEP.min(adv));
+        let later = (g.offsets[k] - was).rem_euclid(GAIT_P);
+        let later = if later > GAIT_P / 2 { later - GAIT_P } else { later };
+        g.went[k] = (adv - later).clamp(0, GAIT_P);
+    }
+    g.duty_was = g.duty;
+    g.duty += (duty_for(q, g.kind, fr) - g.duty).clamp(-DUTY_STEP, DUTY_STEP);
     g.step = adv.min(GAIT_P);
     g.cycle = (g.cycle + adv).rem_euclid(GAIT_P);
     let duty = g.duty;
-    for (k, was) in was.into_iter().enumerate() {
+    for k in 0..4 {
         let (u, now) = foot_phase(&b.gait, k);
-        if now && (!was || b.foot(k).is_none()) {
+        // It came down since the last tick (at a gallop, perhaps down and up
+        // again: its push goes where it was down), or stands on nothing yet.
+        if u < b.gait.went[k] || now && b.foot(k).is_none() {
             let ahead = div((duty / 2 - u) as i128 * stride as i128, GAIT_P as i128) as i64;
             let p = quad_plant(b, w, q, k, ahead, z, b.build.up_rows(), b.build.down_rows());
             b.set_foot(k, p);
@@ -482,10 +499,10 @@ fn gait_quad(b: &mut Body, w: &World, q: &Quad, d: i64, z: i64, speed: i64) {
 /// Where each foot is in its stride, for the loads (`crate::loads`) and
 /// the pose: feet in gait order ([`LH`], [`LF`], [`RH`], [`RF`]; a biped's
 /// left foot is 0 and right 2, 1 and 3 empty), each with its plant, stride
-/// phase `u` and weight share ‰, and the body's duty factor and last
-/// tick's stretch of stride, in [`GAIT_P`] units.
+/// phase `u`, weight share ‰ and how far it `went` on last tick, and the
+/// body's duty factor, now and before the tick, and last tick's stretch of stride, in [`GAIT_P`] units.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
-pub struct Contacts { pub plants: [Option<Plant>; 4], pub u: [i64; 4], pub share: [i64; 4], pub duty: i64, pub step: i64 }
+pub struct Contacts { pub plants: [Option<Plant>; 4], pub u: [i64; 4], pub share: [i64; 4], pub went: [i64; 4], pub duty: i64, pub duty_was: i64, pub step: i64 }
 
 /// A person's duty factor at speed `v` µm/tick (‰): walking 0.70 slow →
 /// 0.55 at the run switch (Alexander 1989), running 0.40 → 0.25 by Fr 3
@@ -507,7 +524,7 @@ pub fn contacts(b: &Body) -> Contacts {
                 plants: [b.foot(LH), b.foot(LF), b.foot(RH), b.foot(RF)],
                 u: std::array::from_fn(|k| foot_phase(g, k).0),
                 share: [hind, fore, hind, fore],
-                duty: g.duty, step: g.step,
+                went: g.went, duty: g.duty, duty_was: g.duty_was, step: g.step,
             }
         }
         // A bird hops: both feet together, half the weight each.
@@ -517,7 +534,7 @@ pub fn contacts(b: &Body) -> Contacts {
                 plants: [b.feet[0], None, b.feet[1], None],
                 u: std::array::from_fn(|k| foot_phase(g, k).0),
                 share: [500, 0, 500, 0],
-                duty: g.duty, step: g.step,
+                went: g.went, duty: g.duty, duty_was: g.duty_was, step: g.step,
             }
         }
         Plan::Biped => {
@@ -526,7 +543,7 @@ pub fn contacts(b: &Body) -> Contacts {
                 plants: [b.feet[0], None, b.feet[1], None],
                 u: std::array::from_fn(|k| foot_phase(&g, k).0),
                 share: [500, 0, 500, 0],
-                duty: g.duty, step: g.step,
+                went: g.went, duty: g.duty, duty_was: g.duty_was, step: g.step,
             }
         }
     }

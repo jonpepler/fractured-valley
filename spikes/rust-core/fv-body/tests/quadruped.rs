@@ -162,7 +162,7 @@ fn run(build: Build, w: World, speeds_mm_s: [i64; 3], ticks: u64) -> Seen {
             // The largest foot's force over its share of the weight.
             let c = walk::contacts(b);
             for k in 0..4 {
-                let f = stance_force(wt + 0, c.share[k], c.u[k], c.duty, c.step);
+                let f = stance_force(wt, &c, k);
                 let r = (f as i128 * 1_000_000 / (wt as i128 * c.share[k] as i128)) as i64;
                 if r > peak.0 { peak = (r, c.duty / 1000) }
             }
@@ -430,4 +430,92 @@ fn people_load_the_ground_in_half_sine_peaks_averaging_their_weight() {
     assert!((mean - 1.0).abs() < 0.03, "run mean {mean}");
     assert!(peak > 2.0 && peak < 3.0, "run peak {peak} (2.0–2.9 BW)");
     assert!(flight > 0, "a run has flight");
+}
+
+/// Drawn between ticks, no foot of a moving animal or person goes back: one
+/// that lands partway through a tick is drawn where it lands, not where it
+/// stood a stride ago (a hare's went back 30 cm for up to a tick).
+#[test]
+fn no_foot_jumps_back_between_ticks() {
+    use fv_draw::{biped, quadruped as Q};
+    for (what, build, speeds) in [("a hare", Build::HARE, [800, 2_500, 6_000]), ("a fox", Build::FOX, [900, 2_500, 6_000]), ("a roe", Build::DEER, [1_000, 3_000, 8_000]), ("a man", Build::MAN, [1_000, 1_500, 3_500])] {
+        let feet: Vec<usize> = if build.quad().is_some() { vec![Q::BL[3], Q::BR[3], Q::FL[3], Q::FR[3]] } else { vec![biped::L_FOOT, biped::R_FOOT] };
+        for v in speeds {
+            let mut sim = Sim::new(scene(false), Sky::NIGHT);
+            let mut bodies = Bodies::default();
+            bodies.add(Body::new(1, build, build.mass, [5 * DM, 5 * DM, 4 * DM], build.store_uj()));
+            bodies.act(1, Act::WalkTo { goal: [410 * DM, 5 * DM], speed: mm_s(v) }, &mut sim);
+            let (mut last, mut back, mut on) = (None::<Vec<f32>>, 0.0f32, 0.0f32);
+            for t in 0..80 {
+                clock(&mut sim);
+                bodies.step(&mut sim);
+                // Nor does it weigh on where it stood a stride ago: every load
+                // is within half a body and a stride's stance of it.
+                if t > 40 { if let Some(q) = build.quad() {
+                    let far = bodies.loads.iter().map(|(c, _)| (c[0] * CELL + CELL / 2 - bodies.list[0].pos[0]).abs()).max().unwrap_or(0);
+                    let g = &bodies.list[0].gait;
+                    let near = q.body / 2 + walk::stride_for(q, mm_s(v), build.leg) * (g.duty / 2 + g.step) / GAIT_P + CELL;
+                    assert!(far <= near, "{what} at {v} mm/s, tick {t}: weighs on a cell {far} µm off, {near} at most");
+                } }
+                for q in 0..4 {
+                    let f = bodies.figures(Some(&sim.world), sim.world.tick, q as f32 / 4.0).remove(0);
+                    let x: Vec<f32> = feet.iter().map(|&k| f.joints[k][0] * CELL as f32 / 10_000.0).collect();
+                    // (It finds its stride first.)
+                    if let (Some(l), true) = (&last, t > 40) { for (a, b) in x.iter().zip(l) { back = back.max(b - a); on = on.max(a - b) } }
+                    last = Some(x);
+                }
+            }
+            // How far it goes itself in a quarter tick, cm.
+            let own = v as f32 / 800.0;
+            eprintln!("{what} at {v} mm/s: a foot goes {back:.1} cm back, {on:.1} cm on in a quarter tick; the body {own:.1}");
+            assert!(back < 3.0, "{what} at {v} mm/s: a foot jumps {back} cm back");
+        }
+    }
+}
+
+/// Through every change of gait, each time a foot comes down it is planted
+/// once, further on than before, and loaded once with its share of a stride's
+/// weight; and no foot goes back in its stride.
+#[test]
+fn a_change_of_gait_plants_and_loads_each_foot_once() {
+    for (what, build, speeds) in [("a roe", Build::DEER, [1_000, 2_500, 8_000, 2_500, 1_000]), ("a fox", Build::FOX, [900, 2_000, 7_000, 2_000, 900]), ("a hare", Build::HARE, [600, 3_000, 9_000, 3_000, 600])] {
+        let mut sim = Sim::new(scene(false), Sky::NIGHT);
+        let mut bodies = Bodies::default();
+        let id = bodies.place(cells(5), cells(6), cells(30), build, &sim.world);
+        let mut last = bodies.list[0].clone();
+        // Each foot's load since it came down, in shares of a stride's weight.
+        let mut carried = [None::<f64>; 4];
+        let (mut least, mut most, mut downs, mut blended) = (f64::MAX, 0f64, 0, 0);
+        for v in speeds {
+            bodies.act(id, Act::WalkTo { goal: [600 * DM, 6 * DM], speed: mm_s(v) }, &mut sim);
+            for tick in 0..40 {
+                clock(&mut sim);
+                bodies.step(&mut sim);
+                let b = bodies.list[0].clone();
+                assert!(matches!(b.mode, Mode::Walk { .. }), "{what} at {v} mm/s, tick {tick}: {:?}", b.mode);
+                let c = walk::contacts(&b);
+                let blending = b.gait.offsets != last.gait.offsets;
+                blended += blending as u32;
+                for k in 0..4 {
+                    let (was, u) = (foot_phase(&last.gait, k).0, c.u[k]);
+                    assert_eq!((u - was).rem_euclid(GAIT_P), c.went[k] % GAIT_P, "{what}, foot {k}: what it went on by, tick {tick}");
+                    let (from, at) = (last.foot(k).unwrap(), b.foot(k).unwrap());
+                    if u < c.went[k] {
+                        assert!(at.at[0] > from.at[0], "{what} at {v} mm/s, tick {tick}: foot {k} came down {} µm back", from.at[0] - at.at[0]);
+                        if let Some(l) = carried[k] { least = least.min(l); most = most.max(l); downs += 1 }
+                        carried[k] = Some(0.0);
+                    } else {
+                        assert_eq!(at, from, "{what} at {v} mm/s, tick {tick}: foot {k} moved without coming down");
+                    }
+                    if let Some(l) = carried[k].as_mut() {
+                        *l += stance_force(1_000_000_000, &c, k) as f64 / 1e9 * c.step as f64 / GAIT_P as f64 / (c.share[k] as f64 / 1000.0);
+                    }
+                }
+                last = b;
+            }
+        }
+        eprintln!("{what}: {downs} footfalls, {blended} ticks changing gait, each loaded {least:.3} to {most:.3} of its share");
+        assert!(downs > 40 && blended > 20);
+        assert!(least > 0.97 && most < 1.03, "{what}: a footfall was loaded {least:.3} to {most:.3} of its share");
+    }
 }

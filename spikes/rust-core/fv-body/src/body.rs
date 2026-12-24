@@ -551,17 +551,22 @@ pub struct Gait {
     /// How far `cycle` moved last tick (for the loads: each tick books the
     /// stance force over the stretch of stride it covered).
     pub step: i64,
+    /// How far each foot itself went on in its stride last tick: `step`, but
+    /// for how far its offset moved in a change of gait. Never back.
+    pub went: [i64; 4],
     /// Each foot's offset now, in `GAIT_P` units ([`LH`] … order): moved
     /// toward `kind`'s by a bounded step a tick, so a switch never pops.
     pub offsets: [i64; 4],
     /// Duty factor β now, in `GAIT_P` units.
     pub duty: i64,
+    /// And before the last tick.
+    pub duty_was: i64,
 }
 
 impl Default for Gait {
     fn default() -> Gait {
         let o = GaitKind::Walk.offsets();
-        Gait { kind: GaitKind::Walk, cycle: 0, step: 0, offsets: [o[0] * 1000, o[1] * 1000, o[2] * 1000, o[3] * 1000], duty: 800_000 }
+        Gait { kind: GaitKind::Walk, cycle: 0, step: 0, went: [0; 4], offsets: [o[0] * 1000, o[1] * 1000, o[2] * 1000, o[3] * 1000], duty: 800_000, duty_was: 800_000 }
     }
 }
 

@@ -706,7 +706,7 @@ pub fn loads(list: &[Body]) -> Vec<([i64; 3], i64)> {
             continue;
         }
         let mut force = [0i64; 4];
-        for k in 0..4 { force[k] = stance_force(w, c.share[k], c.u[k], c.duty, c.step) }
+        for k in 0..4 { force[k] = stance_force(w, &c, k) }
         let lost: i64 = (0..4).filter(|&k| c.plants[k].is_none()).map(|k| force[k]).sum();
         let mut best: Option<usize> = None;
         for k in 0..4 {
@@ -748,13 +748,18 @@ pub fn cos_pi(x: i64, span: i64) -> i64 {
     at(i) + (at(i + 1) - at(i)) * f / 1024
 }
 
-/// A stance foot's mean force over the last tick, µN (see [`loads`]):
-/// weight `w` µN, `share` ‰, stride phase `u` now, duty factor `duty`, and
-/// the tick's stretch of stride `step` (all in `walk::GAIT_P` units).
-pub fn stance_force(w: i64, share: i64, u: i64, duty: i64, step: i64) -> i64 {
-    if step <= 0 || duty <= 0 || share <= 0 { return 0 }
-    let (a, b) = ((u - step).clamp(0, duty), u.clamp(0, duty));
-    if b <= a { return 0 }
-    let dc = (cos_pi(a, duty) - cos_pi(b, duty)) as i128;
-    (w as i128 * share as i128 * dc * walk::GAIT_P as i128 / (2_000 * step as i128 * (1 << 20))) as i64
+/// Foot `k`'s mean force over the last tick, µN (see [`loads`]), for a body of
+/// weight `w` µN: the half-sine of its stance over the stretch of it that went
+/// by in the tick. That runs from where the foot was, at the duty factor of
+/// then, to where it is, so over a stance the ticks meet end to end and the
+/// foot is loaded once with its share of a stride's weight, in a change of gait
+/// too.
+pub fn stance_force(w: i64, c: &walk::Contacts, k: usize) -> i64 {
+    let (share, step) = (c.share[k], c.step);
+    if step <= 0 || c.duty <= 0 || share <= 0 { return 0 }
+    // (One that came down in the tick starts from its landing.)
+    let a = cos_pi((c.u[k] - c.went[k]).max(0), c.duty_was);
+    let b = cos_pi(c.u[k], c.duty);
+    if b >= a { return 0 }
+    (w as i128 * share as i128 * (a - b) as i128 * walk::GAIT_P as i128 / (2_000 * step as i128 * (1 << 20))) as i64
 }

@@ -12,7 +12,8 @@
 //! Between them, whoever drives the bodies keeps what [`crate::Bodies::step`]
 //! last gave it: outcomes are given out once.
 //!
-//! ## Layout (version 21, the byte 'L': as v20 with a body's
+//! ## Layout (version 22, the byte 'M': as v21 with how far each foot `went`
+//! after its gait's `step`, and `duty_was` after its `duty`. Version 21, 'L', was v20 with a body's
 //! wounds (a length and `fv-wounds`'s own bytes), `bleeds`, `unbled` and `faint` after its
 //! `urea_owed`, and outcome 21. Version 20, 'K', was v19 with
 //! `Bodies::pours` after `soaked_q`. Version 19, 'J', was v18 with a body's `bladder`,
@@ -44,7 +45,7 @@
 //! 2 was v1 plus a build's mass and plan, and a body's fore feet and gait)
 //!
 //! ```text
-//! "FVBL"                       magic: "FVB" + version byte b'L' (twenty-one)
+//! "FVBM"                       magic: "FVB" + version byte b'M' (twenty-two)
 //! u32 n, then n × Body          in list order
 //! u32 m, then m × ([i64;3] cell, i64 µN)   Bodies::loads, as is
 //! u32 k, then k × (u64 id, Outcome)        Bodies::pending, in order
@@ -79,7 +80,7 @@ use fv_core::ext_tags::BODIES;
 use fv_core::sim::Sim;
 
 /// The format's magic: "FVB" and the version.
-pub const MAGIC: &[u8; 4] = b"FVBL";
+pub const MAGIC: &[u8; 4] = b"FVBM";
 
 /// Every body and the loads, as bytes.
 pub fn encode(b: &Bodies) -> Vec<u8> {
@@ -241,12 +242,14 @@ fn put_body(w: &mut W, b: &Body) {
 }
 
 fn put_gait(w: &mut W, g: &Gait) {
-    let Gait { kind, cycle, step, offsets, duty } = g;
+    let Gait { kind, cycle, step, went, offsets, duty, duty_was } = g;
     w.u8(gait_tag(*kind));
     w.i64(*cycle);
     w.i64(*step);
+    w.i64s(went);
     w.i64s(offsets);
     w.i64(*duty);
+    w.i64(*duty_was);
 }
 
 fn gait_tag(k: GaitKind) -> u8 {
@@ -616,7 +619,7 @@ fn get_body(r: &mut R) -> Result<Body, String> {
         gravity_work: r.i128()?,
         starving: r.u64()?,
         fore: [r.opt(get_plant)?, r.opt(get_plant)?],
-        gait: Gait { kind: GAITS[r.tag("gait", 8)? as usize], cycle: r.i64()?, step: r.i64()?, offsets: r.i64s()?, duty: r.i64()? },
+        gait: Gait { kind: GAITS[r.tag("gait", 8)? as usize], cycle: r.i64()?, step: r.i64()?, went: r.i64s()?, offsets: r.i64s()?, duty: r.i64()?, duty_was: r.i64()? },
         active_sum: r.i128()?,
         asleep: r.bool()?,
     })

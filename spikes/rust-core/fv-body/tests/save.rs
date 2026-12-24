@@ -298,13 +298,13 @@ fn every_variant_round_trips_exactly() {
         let q = Quad { body: 1, half_width: -2, ladder, fore_share: 300 + k as i64, max_hz: k as i64 * 1000 };
         let mut b = Body::new(200 + k as u64, Build { plan: Plan::Quadruped(q), ..Build::DEER }, 25 * KG, [k as i64, 2, 3], STORE);
         b.fore = [Some(Plant { cell: [1, 2, k as i64], at: [4, 5, 6] }), None];
-        b.gait = Gait { kind: gaits[8 - k], cycle: k as i64 * 1000, step: -1, offsets: [1, 2, 3, i64::MIN], duty: 600_000 };
+        b.gait = Gait { kind: gaits[8 - k], cycle: k as i64 * 1000, step: -1, went: [4, 5, -6, i64::MAX], offsets: [1, 2, 3, i64::MIN], duty: 600_000, duty_was: -7 };
         bs.add(b);
     }
     // A bird, with odd wings.
     let mut b = Body::new(300, Build::GREAT_TIT, 18 * KG / 1000, [1, 2, 3], STORE);
     if let Plan::Bird(w) = &mut b.build.plan { w.flap_ticks = u32::MAX; w.bound_ticks = 0; w.flight_x = i64::MIN }
-    b.gait = Gait { kind: GaitKind::Hop, cycle: 7, step: 8, offsets: [0; 4], duty: 400_000 };
+    b.gait = Gait { kind: GaitKind::Hop, cycle: 7, step: 8, went: [8; 4], offsets: [0; 4], duty: 400_000, duty_was: 9 };
     bs.add(b);
     bs.loads = vec![([1, 2, 3], 4), ([-5, 6, 7], i64::MAX)];
     bs.pending = vec![
@@ -349,7 +349,7 @@ fn bad_input_is_refused() {
     bs.list[0].active_sum = 0x0123_4567_89ab_cdef_0123;
     bs.list[1].asleep = true;
     let bytes = encode(&bs);
-    assert_eq!(&bytes[..4], b"FVBL");
+    assert_eq!(&bytes[..4], b"FVBM");
     // Every truncation.
     for n in 0..bytes.len() { assert!(decode(&bytes[..n]).is_err(), "{n} bytes") }
     // A trailing byte.
@@ -531,6 +531,8 @@ fn the_digest_sees_every_field() {
     with(&|b| b.list[0].fore[1] = p);
     with(&|b| b.list[0].feet[1] = p);
     with(&|b| b.list[0].gait.step = 1);
+    with(&|b| b.list[0].gait.went[3] = 1);
+    with(&|b| b.list[0].gait.duty_was = 1);
     with(&|b| b.list[0].gait.cycle = 1);
     with(&|b| b.list[0].vel[2] = -1);
     with(&|b| b.list[0].swing = 1);

@@ -1827,13 +1827,20 @@ fn quad_figure(b: &Body, w: Option<&World>, q: &crate::body::Quad, tick: u64, fr
                 let u = (cyc - g.offsets[k] as f32 / pf).rem_euclid(1.0);
                 let top = top_xy(k);
                 let ground = |p: V| { let mut p = p; p[2] = ground_z(w, b, p); p };
-                let planted = b.foot(k).map(|p| units(p.at));
+                // Where it stands, or lifted from: not where it stands once it
+                // has come down since the tick (it is planted at the next).
+                let landed = u < duty && !crate::walk::foot_phase(g, k).1;
+                let planted = b.foot(k).filter(|_| !landed).map(|p| units(p.at));
                 feet[k] = if u < duty {
                     planted.unwrap_or_else(|| ground(comb(&[(top, 1.0), (fr.f, (duty * 0.5 - u) * stride)])))
                 } else {
                     // Swing: from where it lifted to where it will land.
                     let sw = (u - duty) / (1.0 - duty);
-                    let from = planted.unwrap_or_else(|| ground(comb(&[(top, 1.0), (fr.f, -duty * 0.5 * stride)])));
+                    // (At a gallop a foot can come down and lift again between
+                    // two ticks, and is planted nowhere: then it lifted from
+                    // where it would have, not from a stride before.)
+                    let lifted = comb(&[(top, 1.0), (fr.f, -(duty * 0.5 + u - duty) * stride)]);
+                    let from = planted.filter(|p| dot(sub(*p, lifted), fr.f) > -0.5 * stride).unwrap_or_else(|| ground(lifted));
                     let to = ground(comb(&[(top, 1.0), (fr.f, ((1.0 - sw) * (1.0 - duty) + duty * 0.5) * stride)]));
                     let mut p = lerp(from, to, smooth(sw));
                     p[2] = from[2] + (to[2] - from[2]) * smooth(sw * 1.4 - 0.2) + (if run { 0.3 } else { 0.2 }) * r.leg * (PI * sw).sin();

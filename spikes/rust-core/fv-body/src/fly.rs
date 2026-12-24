@@ -205,10 +205,12 @@ pub fn hops(b: &mut Body, w: &World, wing: &Wing, d: i64, z: i64) {
     g.kind = GaitKind::Hop;
     g.offsets = [0; 4];
     g.duty = wing.hop_duty * (GAIT_P / 1000);
+    g.duty_was = g.duty;
     let was = foot_phase(g, 0).1;
     let adv = d as i128 * GAIT_P as i128 / wing.hop.max(1) as i128;
     let adv = adv.min(i64::MAX as i128) as i64;
     g.step = adv.min(GAIT_P);
+    g.went = [g.step; 4];
     g.cycle = (g.cycle + adv).rem_euclid(GAIT_P);
     let (u, now) = foot_phase(&b.gait, 0);
     if now && (!was || b.feet.iter().any(|f| f.is_none())) {
