@@ -625,3 +625,32 @@ fn grass_landing_in_water_keeps_its_heat_spread() {
     }
     assert!(landed, "the tuft fell into the pool");
 }
+
+/// Bug 28 (host p2 seed 5001664): a wisp of grass falling through still air
+/// lands with about a litre of air it carried down, and pushes it into the
+/// open cell beside it: twice the air there for a tick, gone in about ten.
+#[test]
+fn a_falling_wisp_brings_no_air_down_with_it() {
+    use fv_core::{cell::Cell, rad::Sky, sim::Sim, substance::*, units::*, world::World};
+    let t = celsius(15);
+    let mut w = World::new(8, 8, 12, 1, t);
+    let subs = w.subs.clone();
+    for y in 0..8 { for x in 0..8 { w.set(x, y, 0, Cell::solid_of(STONE, 1_000, 2, t, &subs)) } }
+    let mut wisp = Cell::solid_of(GRASS, 10, 100, t, &subs);
+    w.set(3, 4, 6, wisp);
+    wisp.bonds = fv_core::cell::BOND_Y;
+    w.set(3, 3, 6, wisp);
+    let mut sim = Sim::new(w, Sky::NIGHT);
+    let still = sim.world.get(0, 0, 8).gas_mass().0;
+    let mut landed = false;
+    for tick in 1..=60 {
+        sim.step();
+        landed |= sim.world.get(3, 3, 1).substance == GRASS;
+        for z in 1..12 { for y in 0..8 { for x in 0..8 {
+            let c = sim.world.get(x, y, z);
+            let pct = c.gas_mass().0 * 100 / still;
+            assert!(c.substance != NONE || (85..=115).contains(&pct), "tick {tick}: the air at {:?} is at {pct} % (landed: {landed})", [x, y, z]);
+        }}}
+    }
+    assert!(landed, "the wisp fell to the floor");
+}

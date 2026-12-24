@@ -440,7 +440,9 @@ pub fn check(s: &Sandbox, opts: &Opts) -> Option<(String, String)> {
                     let bg: i64 = b.gas.iter().map(|m| m.0).sum();
                     let near = (c.gas_temperature().0 - b.gas_temperature().0).abs() <= bounds::DRIFT_NEAR_MK;
                     if near && bg > 0 && (gas * 20 < bg * 17 || gas * 20 > bg * 23) {
-                        return Some(("air_drift".into(), format!("open air at {:.1} % of its background ({gas} µg against {bg}) at {at:?}, {:.1} °C, {c:?}", gas as f64 * 100.0 / bg as f64, c.gas_temperature().celsius_f64())));
+                        // Which way, so a filed bug of one kind can't hide another's.
+                        let how = if gas < bg { "thin" } else if gas * 2 < bg * 3 { "dense" } else { "very dense" };
+                        return Some(("air_drift".into(), format!("open air {how} at {:.1} % of its background ({gas} µg against {bg}) at {at:?}, {:.1} °C, {c:?}", gas as f64 * 100.0 / bg as f64, c.gas_temperature().celsius_f64())));
                     }
                 }
             }
