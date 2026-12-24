@@ -6,25 +6,25 @@
 # (4 Web Workers behind the coi-serviceworker, on a header-less server) and
 # the two-page peers test.
 #
-# Every push, and every night: Linux only (cheap, and catches most mistakes).
-# Full check (Linux, Apple Silicon macOS, Windows): run it by hand from the
-# Actions tab ("Run workflow"), and once a month as a checkpoint. macOS
-# minutes cost ~10x Linux on a private repo; on a public repo all are free.
+# Every push: Linux only (quick, and catches most mistakes).
+# Full check (Linux, Apple Silicon macOS, Windows): every night, and by hand
+# from the Actions tab ("Run workflow"). The same world on every machine is a
+# promise of this project, so it isn't left longer (lead, 24 Dec). It takes
+# about three hours; the minutes are free, as the repository is public.
 name: rust-core
 
 on:
   workflow_dispatch:
   schedule:
-    - cron: '17 4 * * *' # every night, Linux: everything, whatever was pushed
-    - cron: '41 4 1 * *' # every month, all three systems
+    - cron: '17 4 * * *' # everything, on all three systems, whatever was pushed
   push:
     branches: [main]
     # fv-soak (WO31's soak tester) has its own workflow, soak.yml.
     paths: ['spikes/rust-core/**', '!spikes/rust-core/fv-soak/**', 'ci/gpu/**', '.github/workflows/rust-core.yml']
 
 # Pushes come faster than this runs. One push run goes at a time and always
-# finishes; of those waiting, only the newest is kept. Runs by hand, the
-# nightly ones and the monthly full check get a group each, so nothing replaces or cancels them.
+# finishes; of those waiting, only the newest is kept. Runs by hand
+# and the nightly full check get a group each, so nothing replaces or cancels them.
 # A commit counts as green when the first finished run on a commit that
 # contains it is green; `node ci/range.mjs rust-core` lists the commits between the
 # last green run and a red one (lead, 24 Dec).
@@ -44,7 +44,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: ${{ fromJSON((github.event_name == 'push' || github.event.schedule == '17 4 * * *') && '["ubuntu-latest"]' || '["ubuntu-latest", "macos-latest", "windows-latest"]') }}
+        os: ${{ fromJSON(github.event_name == 'push' && '["ubuntu-latest"]' || '["ubuntu-latest", "macos-latest", "windows-latest"]') }}
     runs-on: ${{ matrix.os }}
     defaults:
       run:
@@ -139,7 +139,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: ${{ fromJSON((github.event_name == 'push' || github.event.schedule == '17 4 * * *') && '["ubuntu-latest"]' || '["ubuntu-latest", "macos-latest", "windows-latest"]') }}
+        os: ${{ fromJSON(github.event_name == 'push' && '["ubuntu-latest"]' || '["ubuntu-latest", "macos-latest", "windows-latest"]') }}
     runs-on: ${{ matrix.os }}
     defaults:
       run:
@@ -201,7 +201,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: ${{ fromJSON((github.event_name == 'push' || github.event.schedule == '17 4 * * *') && '["ubuntu-latest"]' || '["ubuntu-latest", "macos-latest", "windows-latest"]') }}
+        os: ${{ fromJSON(github.event_name == 'push' && '["ubuntu-latest"]' || '["ubuntu-latest", "macos-latest", "windows-latest"]') }}
+    timeout-minutes: 240
     runs-on: ${{ matrix.os }}
     defaults:
       run:
@@ -265,7 +266,10 @@ jobs:
           echo "VK_ICD_FILENAMES=/usr/share/vulkan/icd.d/lvp_icd.json" >> "$GITHUB_ENV"
       - name: fv-gpu tests (the GPU path equals the CPU every tick)
         working-directory: spikes/rust-core
-        run: cargo test --release -p fv-gpu
+        # Two tests at a time: each runs the whole engine on software Vulkan,
+        # and four took 13.6 GB (24 Dec: the runner, which has 16, was shut
+        # down in the middle of them).
+        run: cargo test --release -p fv-gpu -- --test-threads=2
       - name: Bodies on a world kept on the GPU (fv-body equals the CPU)
         working-directory: spikes/rust-core
         run: cargo test --release -p fv-body --test gpu a_person_walks_and_dies_the_same_with_the_state_kept_on_the_gpu -- --nocapture
@@ -277,7 +281,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: ${{ fromJSON((github.event_name == 'push' || github.event.schedule == '17 4 * * *') && '["ubuntu-latest"]' || '["ubuntu-latest", "macos-latest", "windows-latest"]') }}
+        os: ${{ fromJSON(github.event_name == 'push' && '["ubuntu-latest"]' || '["ubuntu-latest", "macos-latest", "windows-latest"]') }}
         shard: ['--test levels --test drift --test reality', '--test gen_world --test falls']
     runs-on: ${{ matrix.os }}
     defaults:
@@ -302,7 +306,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: ${{ fromJSON((github.event_name == 'push' || github.event.schedule == '17 4 * * *') && '["ubuntu-latest"]' || '["ubuntu-latest", "macos-latest", "windows-latest"]') }}
+        os: ${{ fromJSON(github.event_name == 'push' && '["ubuntu-latest"]' || '["ubuntu-latest", "windows-latest"]') }}
     runs-on: ${{ matrix.os }}
     defaults:
       run:
@@ -328,7 +332,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: ${{ fromJSON((github.event_name == 'push' || github.event.schedule == '17 4 * * *') && '["ubuntu-latest"]' || '["ubuntu-latest", "macos-latest", "windows-latest"]') }}
+        os: ${{ fromJSON(github.event_name == 'push' && '["ubuntu-latest"]' || '["ubuntu-latest", "windows-latest"]') }}
     runs-on: ${{ matrix.os }}
     defaults:
       run:
@@ -353,7 +357,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: ${{ fromJSON((github.event_name == 'push' || github.event.schedule == '17 4 * * *') && '["ubuntu-latest"]' || '["ubuntu-latest", "macos-latest", "windows-latest"]') }}
+        os: ${{ fromJSON(github.event_name == 'push' && '["ubuntu-latest"]' || '["ubuntu-latest", "windows-latest"]') }}
     runs-on: ${{ matrix.os }}
     defaults:
       run:
@@ -379,7 +383,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: ${{ fromJSON((github.event_name == 'push' || github.event.schedule == '17 4 * * *') && '["ubuntu-latest"]' || '["ubuntu-latest", "macos-latest", "windows-latest"]') }}
+        os: ${{ fromJSON(github.event_name == 'push' && '["ubuntu-latest"]' || '["ubuntu-latest", "windows-latest"]') }}
     runs-on: ${{ matrix.os }}
     defaults:
       run:
@@ -398,6 +402,32 @@ jobs:
       - name: The plants' weather through it
         working-directory: spikes/rust-core
         run: cargo test --release -p fv-plants --test climate
+
+  # The four crates above on macOS, one after another. GitHub has few Macs:
+  # with a job each, the last three waited 45 minutes for one and were dropped
+  # (24 Dec). Their commands must match the four jobs'.
+  small-crates-mac:
+    if: github.event_name != 'push'
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Rust (stable)
+        run: rustup toolchain install stable --profile minimal
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: spikes/rust-core
+          key: small-mac
+      - name: fv-body, fv-plants, fv-rot and fv-weather tests
+        working-directory: spikes/rust-core
+        shell: bash
+        run: |
+          failed=()
+          cargo test --release -p fv-body -- --skip a_person_walks_and_dies_the_same_with_the_state_kept_on_the_gpu || failed+=(fv-body)
+          cargo test --release -p fv-plants -- --skip slow:: || failed+=(fv-plants)
+          cargo test --release -p fv-rot || failed+=(fv-rot)
+          cargo test --release -p fv-wasm --features bodies,rot --test rot_valley -- --nocapture || failed+=(rot_valley)
+          cargo test --release -p fv-weather -- --nocapture || failed+=(fv-weather)
+          if [ ${#failed[@]} -gt 0 ]; then echo "failed: ${failed[*]}"; exit 1; fi
 
   # Every machine's native and browser hashes must also agree with each other.
   # A push runs on one machine, so there `run` compares its own as its last
