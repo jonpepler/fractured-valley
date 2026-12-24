@@ -300,7 +300,10 @@ fn build(a: &Args, wild: &WildSim) -> (World, Layout) {
         let (x, y) = ((cx + dx) as usize, (cy + dy) as usize);
         // (FV_NO_RING=1 leaves the ring stones out: the engine worker's test of whether they shade the flames.)
         if (10..=20).contains(&r2) { if std::env::var("FV_NO_RING").is_err() { w.set(x, y, cz, stone) } }
-        else if r2 <= 4 { w.set(x, y, cz, Cell::solid_of(WOOD, 1000, 100, t, &subs)) }
+        // Kindling, as fv-core's campfire probe lays it (moisture 80). Until
+        // 24 Dec this was solid wood: held to a flame its gas never reached
+        // the lean limit WO27's 7f4eb9c asks of a flame, so it never lit.
+        else if r2 <= 4 { w.set(x, y, cz, Cell::solid_of(KINDLING, 1000, 80, t, &subs)) }
     }}
     for dx in -2i64..=2 { w.set((cx + dx) as usize, cy as usize, cz + 1, dry) }
     // The fallen roe deer, lying on its side: a torso 80 × 30 cm and 20 cm
@@ -893,7 +896,7 @@ fn main() {
             let mut light = Vec::new();
             for z in 0..sim.world.nz { for dy in 0..7 { for dx in 0..7 {
                 let (x, y) = (lay.hearth[0] + dx - 3, lay.hearth[1] + dy - 3);
-                if sim.world.get(x, y, z).substance == WOOD { light.push([x, y, z]) }
+                if matches!(sim.world.get(x, y, z).substance, WOOD | KINDLING) { light.push([x, y, z]) }
             }}}
             let fire = name != "storm";
             let m = wx.wind_world_mm_s();

@@ -161,6 +161,14 @@ pub fn run(w: &World, s: Spec) {
     let t = Instant::now();
     for k in 0..s.preroll {
         step(&mut sim, &mut bodies);
+        if std::env::var("FV_LIGHT_TRACE").is_ok() && (k < 120 && k % 10 == 0 || k % 25 == 24) {
+            let subs = sim.world.subs.clone();
+            for c in bottom.iter().take(3) {
+                let (x, y) = (c[0] - s.corner[0], c[1] - s.corner[1]);
+                let e = sim.world.get(x, y, c[2]);
+                println!("light trace: tick {k} cell {x},{y},{} sub {} water {} mg solid {:?} skin {:.0} C solid {:.0} C gas {:.0} C lit {}", c[2], e.substance, e.water.0 / 1000, e.solid, (e.surface_temperature(&subs).0 - 273_150) as f64 / 1000.0, (e.solid_temperature(&subs).0 - 273_150) as f64 / 1000.0, (e.gas_temperature().0 - 273_150) as f64 / 1000.0, e.lit);
+            }
+        }
         if k % 25 == 24 { println!("clip: preroll tick {} of {}, {} cells burning, {:.0} s", k + 1, s.preroll, burning(&sim.world), t.elapsed().as_secs_f64()) }
     }
     let preroll_s = t.elapsed().as_secs_f64();
