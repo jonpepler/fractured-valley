@@ -1030,3 +1030,30 @@ fn a_pile_presses_no_piece_deeper_into_a_resting_one() {
     fv_soak::watch(&sc, |s, t| if bad.is_none() { bad = landing.check(s).map(|f| (t, f.1)) });
     assert_eq!(bad, None);
 }
+
+/// Bug 59 (24 Dec, found while testing WO24's cure for taking from coarse
+/// ground): a cell of loose soil is dug out of ground held coarse. The one above
+/// it falls, and is in the world twice: 0.7 g of air goes missing in the tick it
+/// breaks off, and in the next there are 1.54 kg too much. With the ground held
+/// fine, the books stay exact.
+#[test]
+fn soil_that_falls_from_coarse_ground_is_not_doubled() {
+    use fv_core::{cell::Cell, levels::Params, rad::Sky, sim::Sim, substance::SOIL, units::{celsius, Energy, Mass}, world::World};
+    let mut w = World::new(16, 16, 24, 7, celsius(15));
+    let soil = Cell::solid_of(SOIL, 1000, 100, celsius(15), &w.subs.clone());
+    for z in 0..5 { for y in 0..16 { for x in 0..16 { w.set(x, y, z, soil) } } }
+    let mut sim = Sim::new(w, Sky::NIGHT);
+    let bricks = sim.world.bricks();
+    sim.enable_levels(Params::default(), &vec![true; bricks]);
+    for _ in 0..5 { sim.step() }
+    // Its gas is left as it was: the coarse level's.
+    let was = *sim.world.get(8, 8, 3);
+    let hole = Cell { substance: 0, solid: [Mass(0); 3], water: Mass(0), skin: Energy(0), solid_energy: Energy(0), ..was };
+    sim.edit_kept(|w, _| w.set(8, 8, 3, hole));
+    sim.bodies.dirty = true;
+    let chem = was.chemical(&sim.world.subs).0 - hole.chemical(&sim.world.subs).0;
+    sim.books.commands -= (was.skin.0 + was.solid_energy.0 + chem) as i128;
+    sim.books.commands_mass -= (was.solid_mass().0 + was.water.0) as i128;
+    assert_eq!((sim.energy_gap(), sim.mass_gap()), (0, 0), "dug out, and booked");
+    for t in 0..60 { sim.step(); assert_eq!((sim.energy_gap(), sim.mass_gap()), (0, 0), "{t} ticks after"); }
+}
