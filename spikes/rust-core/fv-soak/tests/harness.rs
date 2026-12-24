@@ -143,10 +143,10 @@ fn saturated_steam_matches_the_steam_tables() {
     assert_eq!((bounds::saturated_steam_ug_per_ml(375.0), bounds::saturated_steam_ug_per_ml(-1.0)), (0.0, 0.0));
 }
 
-/// Gas squeezed past the limit is still found: steam past saturation in wet
-/// stone, the same steam in dry stone, and air at any temperature.
+/// Gas squeezed past the limit is still found: steam past saturation in
+/// stone, wet or dry, and air at any temperature.
 #[test]
-fn the_gas_limit_only_gives_way_to_steam_over_water() {
+fn the_gas_limit_only_gives_way_to_steam_in_pores() {
     use fv_core::{cell::Cell, substance::*, units::*};
     let play = |t: i64, water: i64, gas: Gas, ug: i64| {
         let mut s = start(Scene::Ground { nx: 8, ny: 8, nz: 8, seed: 1 }).unwrap();
@@ -163,7 +163,33 @@ fn the_gas_limit_only_gives_way_to_steam_over_water() {
     let dense = Some("gas_density".to_string());
     assert_eq!(play(300, 5_000_000, Gas::Vapour, 460_000), None, "saturated steam over water, 46 g/L");
     assert_eq!(play(300, 5_000_000, Gas::Vapour, 500_000), dense, "past saturation");
-    assert_eq!(play(300, 0, Gas::Vapour, 460_000), dense, "no water to be sealed in with");
+    assert_eq!(play(300, 0, Gas::Vapour, 460_000), None, "the same, its last water just gone");
+    assert_eq!(play(300, 0, Gas::Vapour, 500_000), dense, "past saturation, dry");
+    assert_eq!(play(900, 0, Gas::Vapour, 5_300_000), dense, "past the critical point (bug 10)");
     assert_eq!(play(300, 5_000_000, Gas::Nitrogen, 460_000), dense, "air, not steam");
     assert_eq!(play(200, 5_000_000, Gas::Vapour, 460_000), dense, "too dense for 200 °C");
+}
+
+/// Steam in dry pores may stay level or fall, never rise.
+#[test]
+fn steam_in_dry_pores_only_vents() {
+    use fv_core::{cell::Cell, substance::*, units::*};
+    let mut s = start(Scene::Ground { nx: 8, ny: 8, nz: 8, seed: 1 }).unwrap();
+    let subs = s.sim().world.subs.clone();
+    let mut set = |s: &mut fv_wasm::sandbox::Sandbox, steam: i64, water: i64| {
+        let mut c = Cell::solid_of(STONE, 1_000, 0, celsius(300), &subs);
+        c.water = Mass(water);
+        c.gas = Default::default();
+        c.gas[Gas::Vapour as usize] = Mass(steam);
+        s.sim_mut().world.set(4, 4, 1, c);
+    };
+    let mut seen = Steam::default();
+    let mut next = |s: &mut fv_wasm::sandbox::Sandbox, steam, water| { set(s, steam, water); seen.check(s, false).map(|f| f.0) };
+    assert_eq!(next(&mut s, 200_000, 9), None);
+    assert_eq!(next(&mut s, 300_000, 9), None, "water boiling");
+    assert_eq!(next(&mut s, 310_000, 0), None, "the last of it boiled this tick");
+    assert_eq!(next(&mut s, 310_000, 0), None, "level");
+    assert_eq!(next(&mut s, 250_000, 0), None, "venting");
+    assert_eq!(next(&mut s, 250_001, 0), Some("steam_rises".into()));
+    assert_eq!(seen.check(&s, true), None, "nothing is compared after an edit");
 }

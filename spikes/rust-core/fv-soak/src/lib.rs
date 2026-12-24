@@ -41,9 +41,10 @@ pub mod bounds {
     /// the densest gas here, is 1.98 kg/m³ at 0 °C and 1 atm; the valley is
     /// open to the air, so nothing compresses gas far above that.
     pub const GAS_MAX_UG_PER_ML: i64 = 10_000;
-    /// Steam sealed in with liquid water in a solid's pores may reach real
-    /// saturation, as in a pressure cooker (lead's ruling, 24 Dec), and a
-    /// little over, for the engine's rounding: 3 %.
+    /// Steam in a solid's pores may reach real saturation, as in a pressure
+    /// cooker, with liquid water there or just after the last has boiled
+    /// (lead's rulings, 24 Dec), and a little over, for the engine's
+    /// rounding: 3 %. Once dry it may only vent ([`super::Steam`]).
     pub const STEAM_MARGIN: f64 = 1.03;
     /// Saturated steam's density at `c` °C, µg per ml. Wagner & Pruß's
     /// equation for the steam tables (J. Phys. Chem. Ref. Data 22, 783, 1993;
@@ -465,17 +466,15 @@ pub fn check(s: &Sandbox, opts: &Opts) -> Option<(String, String)> {
                 let ml = c.gas_volume_ml(subs);
                 let steam = c.gas[fv_core::substance::Gas::Vapour as usize].0;
                 let most = bounds::GAS_MAX_UG_PER_ML;
-                // Steam sealed in with the water of a wet solid: up to
-                // saturation at the cell's own temperature. Its other gases,
-                // and all gas anywhere else, keep the plain limit.
-                let wet = c.solid_mass().0 > 0 && c.water.0 > 0;
+                // Steam in a solid's pores: up to saturation at the cell's own
+                // temperature. Its other gases, and all gas anywhere else,
+                // keep the plain limit.
                 let t = c.solid_temperature(subs).max(c.surface_temperature(subs)).celsius_f64();
-                let saturated = (bounds::saturated_steam_ug_per_ml(t) * bounds::STEAM_MARGIN) as i64;
-                let sealed = if wet { saturated } else { 0 };
+                let sealed = if c.solid_mass().0 > 0 { (bounds::saturated_steam_ug_per_ml(t) * bounds::STEAM_MARGIN) as i64 } else { 0 };
                 let fits = ml > 0 && (gas / ml <= most || ((gas - steam) / ml <= most && steam / ml <= sealed));
                 if !fits {
                     // What it is, so a filed bug of one kind can't hide another's.
-                    let what = if steam * 2 < gas { "mostly air" } else if ml > 0 && steam / ml <= saturated { "steam below saturation but no water left" } else { "steam past saturation" };
+                    let what = if steam * 2 < gas { "mostly air" } else { "steam past saturation" };
                     return Some(("gas_density".into(), format!("{gas} µg of gas in {ml} ml at {at:?}, substance {} ({}), {what}, {c:?}", c.substance, subs[c.substance as usize].name)));
                 }
             }
@@ -555,6 +554,40 @@ pub fn watch(sc: &Scenario, mut f: impl FnMut(&mut Sandbox, u64)) {
     }
 }
 
+/// Steam above the plain gas limit in the pores of a dry solid only vents: from
+/// one tick to the next it stays level or falls, never rises (lead, 24 Dec).
+/// Remembers each cell with more than half the limit, and what it was.
+#[derive(Default)]
+pub struct Steam(std::collections::BTreeMap<[usize; 3], (u8, i64, bool)>);
+impl Steam {
+    /// Called after every tick, and with `fresh` after anything else changed
+    /// the world (nothing is compared then).
+    pub fn check(&mut self, s: &Sandbox, fresh: bool) -> Option<(String, String)> {
+        let w = &s.sim().world;
+        let mut now = std::collections::BTreeMap::new();
+        let mut found = None;
+        for (b, brick) in w.cells.chunks(fv_core::world::BRICK_CELLS).enumerate() {
+            for (l, c) in brick.iter().enumerate() {
+                let steam = c.gas[fv_core::substance::Gas::Vapour as usize].0;
+                if steam == 0 || c.solid_mass().0 == 0 { continue }
+                let ml = c.gas_volume_ml(&w.subs);
+                if ml <= 0 || steam / ml <= bounds::GAS_MAX_UG_PER_ML / 2 { continue }
+                let ((ox, oy, oz), (x, y, z)) = (w.brick_origin(b), fv_core::world::World::local_xyz(l));
+                let at = [ox + x, oy + y, oz + z];
+                let dry = c.water.0 == 0;
+                if let Some(&(sub, before, was_dry)) = self.0.get(&at) {
+                    if !fresh && found.is_none() && dry && was_dry && sub == c.substance && steam > before && steam / ml > bounds::GAS_MAX_UG_PER_ML {
+                        found = Some(("steam_rises".into(), format!("steam in dry pores rose from {before} to {steam} µg in {ml} ml at {at:?}, substance {} ({}), {c:?}", c.substance, w.subs[c.substance as usize].name)));
+                    }
+                }
+                now.insert(at, (c.substance, steam, dry));
+            }
+        }
+        self.0 = now;
+        found
+    }
+}
+
 /// Play `sc` with every check on. A panic is caught and reported as one.
 pub fn run(sc: &Scenario, opts: &Opts) -> Result<Outcome, Failure> {
     fv_core::world::THREADS.store(opts.threads, core::sync::atomic::Ordering::Relaxed);
@@ -566,6 +599,7 @@ pub fn run(sc: &Scenario, opts: &Opts) -> Result<Outcome, Failure> {
         if let Some(f) = check(&s, opts) { return Err(fail(usize::MAX, 0, f)) }
         let mut hashes = Vec::with_capacity(sc.actions.len());
         let mut ticks = 0;
+        let mut steam = Steam::default();
         for (i, &a) in sc.actions.iter().enumerate() {
             action.set(i);
             let held = if let Action::Heat { x, y, dz, joules, .. } = a {
@@ -581,12 +615,12 @@ pub fn run(sc: &Scenario, opts: &Opts) -> Result<Outcome, Failure> {
                     ticks += 1;
                     tick.set(s.sim().world.tick);
                     if opts.every_tick || k + 1 == n {
-                        if let Some(f) = check(&s, opts) { return Err(fail(i, s.sim().world.tick, f)) }
+                        if let Some(f) = check(&s, opts).or_else(|| steam.check(&s, false)) { return Err(fail(i, s.sim().world.tick, f)) }
                     }
                 }
             } else {
                 apply(&mut s, a);
-                if let Some(f) = check(&s, opts) { return Err(fail(i, s.sim().world.tick, f)) }
+                if let Some(f) = check(&s, opts).or_else(|| steam.check(&s, true)) { return Err(fail(i, s.sim().world.tick, f)) }
             }
             hashes.push(s.sim().hash());
         }
