@@ -236,7 +236,8 @@ struct Water {
     raw: std::sync::Mutex<Kept<i64, RawBlock>>,
     /// The river's rows per block.
     rivers: std::sync::Mutex<Kept<i64, Vec<RiverRow>>>,
-    lakes: std::sync::Mutex<Kept<(i64, i64), LakeTile>>,
+    /// Only what the lake lookups read of each tile (see [`LakeTops`]).
+    lakes: std::sync::Mutex<Kept<(i64, i64), LakeTops>>,
 }
 
 /// A block of rows before the backwater: each row's bed (µm) and the
@@ -293,7 +294,7 @@ pub const LAKE_SAMPLE: i64 = 4;
 /// Rows of the river worked out (and kept) together.
 pub const RIVER_BLOCK: i64 = 4_096;
 /// Lake tiles and river blocks kept per seed and parameters (a lake tile of
-/// 1 km with its fill and ground is 26 MB).
+/// 1 km keeps 13 MB: its water tops, not its fill and ground).
 const LAKE_TILES_KEPT: usize = 4;
 const RIVER_BLOCKS_KEPT: usize = 48;
 
@@ -336,7 +337,9 @@ impl LakeTile {
 
     fn top_of(&self, k: usize) -> i64 { if self.fill[k] > self.ground[k] { self.fill[k] as i64 - 1 } else { i64::MIN } }
 
-    /// The highest [`LakeTile::lake_top`] over columns x0..=x1, y0..=y1 (of this tile).
+    /// The highest [`LakeTile::lake_top`] over columns x0..=x1, y0..=y1 (of
+    /// this tile): what [`LakeTops`] gives the generator (and is tested against).
+    #[cfg(test)]
     fn lake_top_max(&self, x0: i64, y0: i64, x1: i64, y1: i64) -> i64 {
         let (i0, j0) = ((x0 - self.x0).div_euclid(LAKE_SAMPLE).max(0), (y0 - self.y0).div_euclid(LAKE_SAMPLE).max(0));
         let (i1, j1) = ((x1 - self.x0).div_euclid(LAKE_SAMPLE).min(self.nx as i64 - 1), (y1 - self.y0).div_euclid(LAKE_SAMPLE).min(self.ny as i64 - 1));
@@ -348,6 +351,41 @@ impl LakeTile {
     /// The samples: (corner x, corner y, columns, rows) in cells and
     /// samples, and per sample its water's top and ground's top (cells).
     pub fn samples(&self) -> (i64, i64, usize, usize, &[i16], &[i16]) { (self.x0, self.y0, self.nx, self.ny, &self.fill, &self.ground) }
+
+    /// What the lookups read of this tile, in half the memory.
+    fn tops(&self) -> LakeTops {
+        let top = self.fill.iter().zip(&self.ground).map(|(&f, &g)| if f > g { f } else { LakeTops::DRY }).collect();
+        LakeTops { x0: self.x0, y0: self.y0, nx: self.nx, ny: self.ny, top }
+    }
+}
+
+/// A lake tile as the generator keeps it: per sample only the water's top
+/// where it is under water ([`LakeTops::DRY`] where it's dry), so its
+/// lookups give exactly [`LakeTile`]'s in half the memory. (Under water,
+/// the fill is above the ground, so never [`LakeTops::DRY`] itself.)
+struct LakeTops { x0: i64, y0: i64, nx: usize, ny: usize, top: Vec<i16> }
+
+impl LakeTops {
+    const DRY: i16 = i16::MIN;
+
+    fn sample(&self, x: i64, y: i64) -> Option<usize> {
+        let (i, j) = ((x - self.x0).div_euclid(LAKE_SAMPLE), (y - self.y0).div_euclid(LAKE_SAMPLE));
+        (i >= 0 && j >= 0 && (i as usize) < self.nx && (j as usize) < self.ny).then(|| j as usize * self.nx + i as usize)
+    }
+
+    /// As [`LakeTile::lake_top`].
+    fn lake_top(&self, x: i64, y: i64) -> i64 { self.sample(x, y).map_or(i64::MIN, |k| self.top_of(k)) }
+
+    fn top_of(&self, k: usize) -> i64 { let t = self.top[k]; if t != LakeTops::DRY { t as i64 - 1 } else { i64::MIN } }
+
+    /// The highest [`LakeTops::lake_top`] over columns x0..=x1, y0..=y1 (of this tile).
+    fn lake_top_max(&self, x0: i64, y0: i64, x1: i64, y1: i64) -> i64 {
+        let (i0, j0) = ((x0 - self.x0).div_euclid(LAKE_SAMPLE).max(0), (y0 - self.y0).div_euclid(LAKE_SAMPLE).max(0));
+        let (i1, j1) = ((x1 - self.x0).div_euclid(LAKE_SAMPLE).min(self.nx as i64 - 1), (y1 - self.y0).div_euclid(LAKE_SAMPLE).min(self.ny as i64 - 1));
+        let mut m = i64::MIN;
+        for j in j0..=j1 { for i in i0..=i1 { m = m.max(self.top_of(j as usize * self.nx + i as usize)) } }
+        m
+    }
 }
 
 /// The conveyance of water standing at `surface_um` over strips 10 cm wide
@@ -781,24 +819,33 @@ impl Generator {
     }
 
     /// The lake tile holding column (x, y): the grid's tile, filled over it
-    /// and its margin (worked out on first use; a few are kept).
-    pub fn lake_tile(&self, x: i64, y: i64) -> std::sync::Arc<LakeTile> {
+    /// and its margin (worked out afresh: what the lookups read of it is
+    /// kept instead, see [`LakeTops`]).
+    pub fn lake_tile(&self, x: i64, y: i64) -> LakeTile {
         let t = self.params.lake_tile;
         let key = (x.div_euclid(t), y.div_euclid(t));
-        kept(&self.water.lakes, key, || self.lake_fill(key.0 * t, key.1 * t, (key.0 + 1) * t, (key.1 + 1) * t, self.params.tile_margin))
+        self.lake_fill(key.0 * t, key.1 * t, (key.0 + 1) * t, (key.1 + 1) * t, self.params.tile_margin)
+    }
+
+    /// The lookups' part of the lake tile holding column (x, y) (worked out
+    /// on first use; a few are kept).
+    fn lake_tops(&self, x: i64, y: i64) -> std::sync::Arc<LakeTops> {
+        let t = self.params.lake_tile;
+        let key = (x.div_euclid(t), y.div_euclid(t));
+        kept(&self.water.lakes, key, || self.lake_tile(x, y).tops())
     }
 
     /// `f` of the lake tile holding (x, y), through a per-thread shortcut
     /// to the last one.
-    fn with_lake_tile<R>(&self, x: i64, y: i64, f: impl FnOnce(&LakeTile) -> R) -> R {
+    fn with_lake_tile<R>(&self, x: i64, y: i64, f: impl FnOnce(&LakeTops) -> R) -> R {
         use std::cell::RefCell;
-        thread_local! { static LAST: RefCell<Option<(u64, (i64, i64), std::sync::Arc<LakeTile>)>> = const { RefCell::new(None) }; }
+        thread_local! { static LAST: RefCell<Option<(u64, (i64, i64), std::sync::Arc<LakeTops>)>> = const { RefCell::new(None) }; }
         let t = self.params.lake_tile;
         let key = (x.div_euclid(t), y.div_euclid(t));
         let id = self.water.id;
         LAST.with(|l| {
             let hit = matches!(&*l.borrow(), Some(e) if e.0 == id && e.1 == key);
-            if !hit { let tile = self.lake_tile(x, y); *l.borrow_mut() = Some((id, key, tile)) }
+            if !hit { let tile = self.lake_tops(x, y); *l.borrow_mut() = Some((id, key, tile)) }
             f(&l.borrow().as_ref().unwrap().2)
         })
     }
@@ -824,6 +871,9 @@ impl Generator {
                 let top = i16::try_from(h + 1).expect("ground within i16 cells");
                 // The river's water stands at its level; beyond the rim the
                 // plateau drains (see `Water`).
+                // (Fills are taken from these, so they fit too; a lake tile and
+                // its kept tops store each exactly.)
+                debug_assert!(across >= p.river_half_width || i16::try_from(r.top).is_ok(), "the river's water at {} cells is beyond what a lake tile stores", r.top);
                 let seed = if across < p.river_half_width { r.top as i16 } else if across >= p.half_width { top } else { i16::MIN };
                 (top, seed)
             }).collect()
@@ -2306,5 +2356,47 @@ impl Save {
         h.u64(self.edits.hash());
         h.u64(self.coarse.hash());
         h.finish()
+    }
+}
+
+#[cfg(test)]
+mod lake_tops_tests {
+    use super::*;
+
+    /// The kept lookups ([`LakeTops`]) give exactly the full tile's, for
+    /// every sample and for rectangles across tiles, whatever order the
+    /// tiles are first asked for in.
+    #[test]
+    fn the_kept_lake_lookups_match_the_full_tiles() {
+        let mut wet = 0;
+        for seed in [1u64, 7, 42] {
+            let params = Params { lake_tile: 1_024, tile_margin: 256, ..Params::default() };
+            let t = params.lake_tile;
+            let full: Vec<LakeTile> = [(0i64, 0i64), (1, 0), (0, 1), (1, 1)].iter().map(|&(i, j)| Generator::new(seed, params.clone()).lake_tile(i * t, j * t)).collect();
+            let tile = |i: i64, j: i64| &full[(j * 2 + i) as usize];
+            for order in [[(0i64, 0i64), (1, 0), (0, 1), (1, 1)], [(1, 1), (0, 1), (1, 0), (0, 0)]] {
+                let g = Generator::new(seed, params.clone());
+                for (i, j) in order {
+                    let full = tile(i, j);
+                    for y in (j * t..(j + 1) * t).step_by(3) {
+                        for x in (i * t..(i + 1) * t).step_by(3) {
+                            let want = full.lake_top(x, y);
+                            assert_eq!(g.lake_top(x, y), want, "seed {seed}, column ({x}, {y})");
+                            if want != i64::MIN { wet += 1 }
+                        }
+                    }
+                }
+                // Rectangles inside one tile and across the four.
+                for k in 0..200i64 {
+                    let h = |a: i64| { let z = (seed ^ (k as u64) << 8 ^ (a as u64) << 20).wrapping_mul(0x9E37_79B9_7F4A_7C15); ((z >> 29) % (2 * t as u64)) as i64 };
+                    let (x0, y0) = (h(0), h(1));
+                    let (x1, y1) = ((x0 + h(2) / 4).min(2 * t - 1), (y0 + h(3) / 4).min(2 * t - 1));
+                    let mut want = i64::MIN;
+                    for jj in y0.div_euclid(t)..=y1.div_euclid(t) { for ii in x0.div_euclid(t)..=x1.div_euclid(t) { want = want.max(tile(ii, jj).lake_top_max(x0, y0, x1, y1)) } }
+                    assert_eq!(g.lake_top_max(x0, y0, x1, y1), want, "seed {seed}, ({x0}, {y0})..({x1}, {y1})");
+                }
+            }
+        }
+        assert!(wet > 0, "no lake anywhere: the test checks only dry ground");
     }
 }

@@ -300,7 +300,8 @@ fn main() {
             let mut groups: std::collections::BTreeMap<(i64, i64), Vec<usize>> = Default::default();
             for k in 0..n * n { let (x, y) = (x0 + (k % n) as i64 * SAMPLE + 2, y0 + (k / n) as i64 * SAMPLE + 2); groups.entry((y.div_euclid(lt), x.div_euclid(lt))).or_default().push(k) }
             for (_, ks) in groups {
-                let _ = gen.lake_tile(x0 + (ks[0] % n) as i64 * SAMPLE + 2, y0 + (ks[0] / n) as i64 * SAMPLE + 2);
+                // Fill the tile once (kept), before the threads read it.
+                let _ = gen.lake_top(x0 + (ks[0] % n) as i64 * SAMPLE + 2, y0 + (ks[0] / n) as i64 * SAMPLE + 2);
                 let vals: Vec<(i64, i64)> = ks.par_iter().map(|&k| { let (x, y) = (x0 + (k % n) as i64 * SAMPLE + 2, y0 + (k / n) as i64 * SAMPLE + 2); (gen.height(x, y), gen.water_top(x, y)) }).collect();
                 for (k, v) in ks.into_iter().zip(vals) { cols[k] = v }
             }
