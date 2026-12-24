@@ -1,0 +1,6 @@
+[package]
+name = "fv-weather"
+version = "0.0.0"
+edition.workspace = true
+publish.workspace = true
+description = "One weather for plants, rot and wildlife: the climate interface and a real station's 21 years"

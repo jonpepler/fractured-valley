@@ -1,0 +1,72 @@
+# fv-weather
+
+One weather for the whole valley. Plants, rot and wildlife all read the same
+day from here, so a wet day for the grass is a wet day for the fox. The
+planet's own climate takes its place later, behind the same interface.
+
+- `Climate` and `Day`: the interface, copied from the planet worker (keep in
+  step, see `src/planet.rs`).
+- `Lyneham::on(day)`: 21 real years, 1962 to 1982, at RAF Lyneham in
+  Wiltshire (51.50 N, 1.99 W, 145 m). Source: GHCN-Daily station UKE00102158,
+  doi 10.7289/V5D21VHZ. Reading a day is a table lookup, so summing a week is
+  cheap.
+- `light`: sunshine by the month, moved here from the plants' calendar.
+
+No dependencies, and integers only.
+
+## The calendar
+
+Day 0 is 1 January 1962. Every year has 365 days: the readings of the five
+29 Februaries are dropped, rain included, and later days keep their dates.
+After 7,665 days it starts again.
+
+## Measured, filled in or estimated
+
+| What | Where it comes from |
+|---|---|
+| Rain and snow together | Measured, none missing |
+| Lowest and highest temperature | Measured. 153 lows and 141 highs were missing: a straight line between the days either side (never more than 3 in a row), flagged by `Lyneham::filled` |
+| Snow lying | Measured. 3 depths were missing: the day before's, flagged. All three have bare ground either side |
+| Crust on the snow | Worked out from the temperatures by WO26, copied as it is |
+| Mean temperature | Halfway between lowest and highest |
+
+## Assumptions
+
+Owner of every row: WO22, but the last (WO25).
+
+| What | Value | Mark | Basis |
+|---|---|---|---|
+| Rain or snow (`SNOW_BELOW_MC`) | All of a day's fall is snow when the mean is below 1 °C | [U] | The station gives one total |
+| Humidity | The night's lowest temperature is the dew point | [U] | FAO-56 (Allen et al. 1998), for when humidity wasn't recorded |
+| Sunshine | By the month, whatever the day's weather | stand-in | German climate normals: not in the station's record |
+
+### How good is the humidity estimate?
+
+FAO-56 divides the dew point's vapour pressure by the average of saturation
+at the day's lowest and highest temperature. Here it is divided by saturation
+at the mean temperature, which gives a slightly higher humidity (78 % instead
+of 76 %) and lets a reader get the dew point's vapour back.
+
+Checked against dew points measured at Lyneham itself in 1973 to 1982 (NOAA
+Global Summary of the Day, station 03740, 3,562 days in common):
+
+| | Measured | Estimated |
+|---|---|---|
+| Mean humidity | 82 % | 78 % |
+| April to August | 76 to 77 % | 74 to 75 % |
+| October to February | 87 to 89 % | 80 to 81 % |
+
+So it is about 4 points too dry over the year, close in summer, and 6 to 8
+points too dry in autumn and winter, when the dew point is about 1 °C above
+the night's low. Single days are rough: typically 11 points out.
+
+## Known gaps
+
+- **Sunshine is a monthly table, not the station.** A wet day is as bright as
+  a dry one. It has a test expected to fail, listed in
+  `fv-soak/known-gaps/`.
+- **No wind.**
+- Dew point and wind were measured at Lyneham from 1973 (the same NOAA
+  record), but not in this crate's first 11 years, so neither is used yet.
+- Plants and rot don't read this yet, nor does the wildlife. Each switches
+  with its own check of what changes.

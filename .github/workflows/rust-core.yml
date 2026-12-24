@@ -354,6 +354,32 @@ jobs:
         working-directory: spikes/rust-core
         run: cargo test --release -p fv-wasm --features bodies,rot --test rot_valley -- --nocapture
 
+  # The shared weather (WO22, fv-weather): the station's record, its gaps and
+  # its calendar, and the plants still reading their own weather through it.
+  fv-weather:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: ${{ fromJSON(github.event_name == 'push' && '["ubuntu-latest"]' || '["ubuntu-latest", "macos-latest", "windows-latest"]') }}
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - name: Rust (stable)
+        run: rustup toolchain install stable --profile minimal
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: spikes/rust-core
+          key: weather
+      - name: fv-weather tests
+        working-directory: spikes/rust-core
+        run: cargo test --release -p fv-weather -- --nocapture
+      - name: The plants' weather through it
+        working-directory: spikes/rust-core
+        run: cargo test --release -p fv-plants --test climate
+
   # Every machine's native and browser hashes must also agree with each other.
   compare:
     needs: run

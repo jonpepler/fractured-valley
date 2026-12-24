@@ -1,11 +1,12 @@
-//! The planet's climate interface, for plants.
+//! The planet's climate interface.
 //!
 //! **Copied** from the planet worker's `fractured-valley-store/wip/planet/cube/climate.rs`
 //! (the `Day` struct, the `Climate` trait, `turn_of` and `sun_dir`) and the fixed-point
 //! helpers it uses from `wip/planet/cube/fv3/fixed.rs` (`md`, `dv`, `sincos`, `isqrt128`,
-//! `Q30`), store commit fd2ec08, verbatim apart from this header and the `fixed` module wrapper.
+//! `Q30`), store commit fd2ec08, verbatim apart from this header, the `fixed` module wrapper and
+//! `Day`'s last two fields (snow lying and crust, for the wildlife).
 //! It **must stay in step** with those files: when the planet's interface changes, copy it again.
-//! (fv-plants does not depend on the planet crate, which lives in the store, not this repo.)
+//! (This crate does not depend on the planet crate, which lives in the store, not this repo.)
 //!
 //! Note: `isqrt128` seeds its search with an f64 square root; the loops after it make the
 //! result the exact integer root whatever the seed, so the answer is deterministic.
@@ -116,6 +117,10 @@ pub struct Day {
     pub rain_um: i64,
     pub snow_um: i64,
     pub rel_humidity_permille: i64,
+    /// Snow lying on the ground that morning, cm (`snow_um` is what falls, as water).
+    pub snow_lying_cm: i64,
+    /// Whether the lying snow has thawed and frozen again since it fell.
+    pub crust: bool,
 }
 
 /// The interface other systems use.

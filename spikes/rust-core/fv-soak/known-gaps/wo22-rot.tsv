@@ -6,3 +6,4 @@ lit_fat_left_alone_goes_out_without_a_wick	fv-rot/tests/fat.rs	WO22 rot	filed 20
 old_fat_ends_up_in_the_soil	fv-rot/tests/fat.rs	WO22 rot	filed 2026-12-23, nothing planned: the last wisp of rotted fat lies on the ground for good, never becoming soil
 on_the_fast_clock_far_and_near_match_bit_for_bit	fv-rot/tests/levels.rs	WO22 rot	filed 2026-12-23, nothing planned: on the fast clock far rot is within about 1 % of near, exact on the slow clock
 rain_on_dry_remains_wets_them_and_they_rot_on	fv-rot/tests/spoilage.rs	WO22 rot	filed 2026-12-23: rain reaching a carcass (the planet's rain, once it falls on the ground here)
+wet_days_are_duller_than_dry_ones	fv-weather/tests/lyneham.rs	WO22 rot	filed 2026-12-23: sunshine is a monthly table, not the station's (FAO-56 could estimate it from the day's range; WO25's to choose)

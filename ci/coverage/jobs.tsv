@@ -16,12 +16,13 @@ spikes/rust-core/fv-core	rust-core.yml fv-core-heavy, rust-core.yml run
 spikes/rust-core/fv-draw	rust-core.yml fv-render
 spikes/rust-core/fv-figure-lab	rust-core.yml fv-figure-lab
 spikes/rust-core/fv-gpu	rust-core.yml fv-gpu
-spikes/rust-core/fv-plants	rust-core.yml fv-plants
+spikes/rust-core/fv-plants	rust-core.yml fv-plants, rust-core.yml fv-weather
 spikes/rust-core/fv-render	rust-core.yml fv-render
 spikes/rust-core/fv-rot	rust-core.yml fv-rot
 spikes/rust-core/fv-sandbox	rust-core.yml run
 spikes/rust-core/fv-soak	repros.yml repros (ci/soak/repros.sh), soak.yml tests, soak.yml tests (ci/soak/repros.sh)
 spikes/rust-core/fv-wasm	rust-core.yml fv-rot, rust-core.yml run
+spikes/rust-core/fv-weather	rust-core.yml fv-weather
 spikes/rust-core/fvm	rust-core.yml run
 spikes/rust-core/web/tests/determinism.mjs	rust-core.yml run
 spikes/rust-core/web/tests/peers.mjs	rust-core.yml run

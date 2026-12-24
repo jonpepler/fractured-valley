@@ -362,6 +362,7 @@ dependencies = [
  "fv-core",
  "fv-draw",
  "fv-render",
+ "fv-weather",
 ]
 
 [[package]]
@@ -424,6 +425,10 @@ dependencies = [
  "wasm-bindgen",
  "wasm-bindgen-rayon",
 ]
+
+[[package]]
+name = "fv-weather"
+version = "0.0.0"
 
 [[package]]
 name = "fvm"

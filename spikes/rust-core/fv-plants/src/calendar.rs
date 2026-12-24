@@ -11,46 +11,29 @@
 
 use crate::planet;
 use fv_core::rad::trig_q16;
+use fv_weather::light::monthly;
 use std::sync::Arc;
 
-pub const DAYS_PER_YEAR: u32 = 365;
+pub use fv_weather::DAYS_PER_YEAR;
 /// Q16 one.
 pub const ONE: i64 = 1 << 16;
 
-/// Mean daily global radiation on the horizontal, kJ/m²/day, mid-month.
-const GLOBAL_KJ: [i64; 12] = [2_400, 4_600, 8_300, 13_000, 16_500, 18_000, 17_600, 14_700, 10_200, 5_900, 2_900, 1_900];
 /// Mean air temperature, milli-°C, mid-month.
 const AIR_MC: [i64; 12] = [500, 1_200, 4_600, 8_700, 13_200, 16_200, 18_200, 17_700, 13_900, 9_400, 4_700, 1_600];
 /// Rain, µm per day (2.2 mm/day ≈ 800 mm a year).
 pub const RAIN_UM_PER_DAY: i64 = 2_200;
 /// PAR share of global radiation, per mille (McCree 1972: ~0.48 of solar energy).
 pub const PAR_PERMILLE: i64 = 480;
-/// Diffuse share of global radiation, per mille (central Europe, annual mean ~0.55).
-pub const DIFFUSE_PERMILLE: i64 = 550;
+pub use fv_weather::light::DIFFUSE_PERMILLE;
 /// sin and cos of the latitude, 50° N, Q16.
 pub const SIN_LAT: i64 = 50_203;
 pub const COS_LAT: i64 = 42_126;
 /// sin of the Earth's tilt, 23.44°, Q16.
 pub const SIN_TILT: i64 = 26_070;
 
-/// A month's value linearly interpolated to `doy` (0 = 1 Jan), from mid-month points.
-fn monthly(t: &[i64; 12], doy: u32) -> i64 {
-    // Mid-month points at 15 + 30.42·m days; work in tenths of a day.
-    let mid = |m: i64| 150 + m * 3_042 / 10;
-    let d = (doy % DAYS_PER_YEAR) as i64 * 10;
-    let (m, a, b) = if d < mid(0) { (11, mid(11) - 3_650, mid(0)) } else {
-        let mut m = 0;
-        while m < 11 && mid(m + 1) <= d { m += 1 }
-        (m, mid(m), if m == 11 { mid(0) + 3_650 } else { mid(m + 1) })
-    };
-    let (va, vb) = (t[m as usize], t[((m + 1) % 12) as usize]);
-    va + (vb - va) * (d - a) / (b - a)
-}
-
 /// The day's mean air temperature in milli-°C.
 pub fn air_mc(doy: u32) -> i64 { monthly(&AIR_MC, doy) }
-/// The day's global radiation on the horizontal, J/m².
-pub fn global_j(doy: u32) -> i64 { monthly(&GLOBAL_KJ, doy) * 1_000 }
+pub use fv_weather::light::global_j;
 /// The day's PAR on the horizontal, J/m².
 pub fn par_j(doy: u32) -> i64 { global_j(doy) * PAR_PERMILLE / 1_000 }
 
@@ -240,7 +223,7 @@ impl planet::Climate for Climate {
             Climate::Constant(d) => (d.air_mc, d.rain_um, global_j(doy32), DIFFUSE_PERMILLE),
             Climate::Planet(p) => return p.source.day(year, doy, lat_udeg, lon_udeg),
         };
-        planet::Day { air_mc: air, min_mc: air, max_mc: air, global_j: global, diffuse_permille: diffuse, rain_um: rain, snow_um: 0, rel_humidity_permille: RH_PERMILLE }
+        planet::Day { air_mc: air, min_mc: air, max_mc: air, global_j: global, diffuse_permille: diffuse, rain_um: rain, snow_um: 0, rel_humidity_permille: RH_PERMILLE, snow_lying_cm: 0, crust: false }
     }
 
     fn sun_dir(&self, doy: u16, hour_1024: i64, lat_udeg: i64) -> [i64; 3] {

@@ -7,6 +7,8 @@ description = "Spike (WO25): plants, trees, moss and lichen grown as booked engi
 
 [dependencies]
 fv-core = { path = "../fv-core" }
+# The shared weather: plain data, no dependencies.
+fv-weather = { path = "../fv-weather" }
 # What plants look like to a renderer (WO28 foliage): plain data, no dependencies.
 fv-draw = { path = "../fv-draw" }
 
