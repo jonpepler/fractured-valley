@@ -50,7 +50,7 @@
 //! Other gaps: a body short of oxygen doesn't suffocate; water it isn't short
 //! of, and what can't be digested, stay in the gut (no waste), and a
 //! body loses no other water by breath or sweat, so only the wounded are ever
-//! short of it; a starving body burns no
+//! short of it (`water` has the rest of the day's loss, off by default); a starving body burns no
 //! lean tissue.
 
 use crate::body::*;
@@ -203,7 +203,8 @@ pub fn mouth_at(b: &Body) -> [i64; 3] {
 }
 
 /// The body breathes out what is [`due`], into `air` (its open air cells).
-pub(crate) fn breathe(b: &mut Body, sim: &mut Sim, air: &[[i64; 3]]) {
+/// Returns the fat burnt, µg.
+pub(crate) fn breathe(b: &mut Body, sim: &mut Sim, air: &[[i64; 3]]) -> i64 {
     let d = due(b);
     let absorbed = std::mem::take(&mut b.absorbed);
     b.absorbed_q = 0;
@@ -259,6 +260,7 @@ pub(crate) fn breathe(b: &mut Body, sim: &mut Sim, air: &[[i64; 3]]) {
     // goes at the next breath); with nothing left to burn its gut cools.
     if b.heat < 0 { b.burn((-b.heat).min(b.store.max(0))) }
     if b.heat < 0 { b.gut_heat += b.heat; b.heat = 0 }
+    d.burnt
 }
 
 /// The heat the oxygen brings in at the air's `t`, and what the gases take

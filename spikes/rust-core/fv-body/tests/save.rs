@@ -349,7 +349,7 @@ fn bad_input_is_refused() {
     bs.list[0].active_sum = 0x0123_4567_89ab_cdef_0123;
     bs.list[1].asleep = true;
     let bytes = encode(&bs);
-    assert_eq!(&bytes[..4], b"FVBH");
+    assert_eq!(&bytes[..4], b"FVBI");
     // Every truncation.
     for n in 0..bytes.len() { assert!(decode(&bytes[..n]).is_err(), "{n} bytes") }
     // A trailing byte.
@@ -512,6 +512,8 @@ fn the_digest_sees_every_field() {
     let mut with = |f: &dyn Fn(&mut Bodies)| { let mut c = bs.clone(); f(&mut c); let d = c.digest(); assert!(!seen.contains(&d)); seen.push(d) };
     let p = Some(Plant { cell: [1, 2, 3], at: [4, 5, 6] });
     with(&|b| b.next_id += 1);
+    with(&|b| b.dries = true);
+    with(&|b| b.list[0].thirst = 1);
     with(&|b| b.loads.push(([1, 2, 3], 4)));
     with(&|b| b.pending.push((1, Outcome::Up)));
     with(&|b| b.died.deaths = 1);

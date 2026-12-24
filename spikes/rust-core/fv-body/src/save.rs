@@ -12,7 +12,8 @@
 //! Between them, whoever drives the bodies keeps what [`crate::Bodies::step`]
 //! last gave it: outcomes are given out once.
 //!
-//! ## Layout (version 17, the byte 'H': as v16 with drinking, mode
+//! ## Layout (version 18, the byte 'I': as v17 with
+//! `Bodies::dries` at the end. Version 17, 'H', was v16 with drinking, mode
 //! 13, and its outcome, 19. Version 16, 'G', was v15 with a body's `thirst`
 //! after its `gut_ash`, and `Bodies::soaked_q` after the deaths. Version 15, 'F', was v14, but fat counts its own energy
 //! and warmth (39.15 MJ/kg), so an older body's books wouldn't close.
@@ -40,12 +41,13 @@
 //! 2 was v1 plus a build's mass and plan, and a body's fore feet and gait)
 //!
 //! ```text
-//! "FVBH"                       magic: "FVB" + version byte b'H' (seventeen)
+//! "FVBI"                       magic: "FVB" + version byte b'I' (eighteen)
 //! u32 n, then n × Body          in list order
 //! u32 m, then m × ([i64;3] cell, i64 µN)   Bodies::loads, as is
 //! u32 k, then k × (u64 id, Outcome)        Bodies::pending, in order
 //! u64 next id, u64 deaths, i128 q, i128 q, i128 µg  Bodies::next_id, Bodies::died
 //! i128 q                                   Bodies::soaked_q
+//! u8 0 or 1                                Bodies::dries
 //! ```
 //!
 //! A body is its fields in declaration order (see [`put_body`]). Integers
@@ -72,11 +74,11 @@ use fv_core::ext_tags::BODIES;
 use fv_core::sim::Sim;
 
 /// The format's magic: "FVB" and the version.
-pub const MAGIC: &[u8; 4] = b"FVBH";
+pub const MAGIC: &[u8; 4] = b"FVBI";
 
 /// Every body and the loads, as bytes.
 pub fn encode(b: &Bodies) -> Vec<u8> {
-    let Bodies { list, loads, pending, next_id, died, soaked_q } = b;
+    let Bodies { list, loads, pending, next_id, died, soaked_q, dries } = b;
     let crate::Died { deaths, fat_q, unplaced_q, unplaced_mass } = died;
     let mut w = W(Vec::with_capacity(16 + list.len() * 400));
     w.0.extend_from_slice(MAGIC);
@@ -89,6 +91,7 @@ pub fn encode(b: &Bodies) -> Vec<u8> {
     w.u64(*next_id);
     w.u64(*deaths);
     for v in [fat_q, unplaced_q, unplaced_mass, soaked_q] { w.i128(*v) }
+    w.bool(*dries);
     w.0
 }
 
@@ -111,8 +114,9 @@ pub fn decode(bytes: &[u8]) -> Result<Bodies, String> {
     let next_id = r.u64()?;
     let died = crate::Died { deaths: r.u64()?, fat_q: r.i128()?, unplaced_q: r.i128()?, unplaced_mass: r.i128()? };
     let soaked_q = r.i128()?;
+    let dries = r.bool()?;
     if r.at != bytes.len() { return Err(format!("fv-body save: {} trailing bytes", bytes.len() - r.at)) }
-    Ok(Bodies { list, loads, pending, next_id, died, soaked_q })
+    Ok(Bodies { list, loads, pending, next_id, died, soaked_q, dries })
 }
 
 /// Put the bodies in the world's extension slot, for its next checkpoint.

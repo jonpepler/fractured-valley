@@ -4,6 +4,7 @@
 # To add one: a line in `run` below, and its line out of ci/coverage/gaps.tsv.
 #   fv-wasm plants    WO25 (monthly valley light against weekly, two years of growth; ~1 min)
 #   fv-core reality   engine (a fire creeping through twigs at Rothermel's rate; ~20 min on a busy machine)
+#   fv-body water     WO24 (the water five kinds of body lose in a minute; ~5 to 10 min)
 name: slow-tests
 
 on:
@@ -41,3 +42,6 @@ jobs:
       - name: a fire creeps through twigs at the measured rate
         if: always()
         run: cargo test --release -p fv-core --test reality -- --exact --ignored a_line_of_fire_creeps_through_twigs_at_rothermels_rate
+      - name: bodies lose water only with the switch on
+        if: always()
+        run: cargo test --release -p fv-body --test water -- --exact --ignored only_with_the_switch_on_for_a_minute

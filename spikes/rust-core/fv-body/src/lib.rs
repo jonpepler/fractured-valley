@@ -31,6 +31,7 @@ pub mod save;
 pub mod tee;
 pub mod units;
 pub mod walk;
+pub mod water;
 pub mod wild;
 
 use body::*;
@@ -110,6 +111,9 @@ pub struct Bodies {
     /// temperature, q (`bleed`): they gave this and what the world's books
     /// took. Saved.
     pub soaked_q: i128,
+    /// Whether bodies lose water all day (`water`). Off until their minds can
+    /// choose to drink.
+    pub dries: bool,
 }
 
 /// The running total of deaths (`die`): how many, the fat's food energy the
@@ -346,7 +350,7 @@ impl Bodies {
             // The breath before anything it does this tick, so what it does
             // is done at the weight it then has; and before its skin sheds
             // heat, which the breath carries off too (`give_heat`, below).
-            if tick % HEAT_EVERY == 0 { breath::take_up_water(b); let air = air_cells(b, sim); breath::breathe(b, sim, &air) }
+            if tick % HEAT_EVERY == 0 { breath::take_up_water(b); let air = air_cells(b, sim); let burnt = breath::breathe(b, sim, &air); if self.dries { water::lose(b, sim, burnt, &air) } }
             marks.push(b.store);
             // Walking and climbing are paid tick by tick: a tick the store
             // can't pay for doesn't happen (see below).
