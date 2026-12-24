@@ -7,6 +7,8 @@ description = "Spike (WO22): decomposers, rot, spoilage and the soil's carbon an
 
 [dependencies]
 fv-core = { path = "../fv-core" }
+# The days it rots through (plain data, no dependencies).
+fv-weather = { path = "../fv-weather" }
 fv-draw = { path = "../fv-draw" }
 libm = "0.2"
 
@@ -15,5 +17,3 @@ libm = "0.2"
 fv-render = { path = "../fv-render" }
 # The plant layer (WO25) says which soil matter is alive.
 fv-plants = { path = "../fv-plants" }
-# Real weather to rot in.
-fv-weather = { path = "../fv-weather" }

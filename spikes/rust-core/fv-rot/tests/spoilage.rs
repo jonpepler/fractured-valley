@@ -572,24 +572,6 @@ fn remains_darken_then_dry_to_leather_or_if_kept_damp_come_down_to_pale_bone() {
     }
 }
 
-/// A day's weather outside: the air's temperature and humidity, and the
-/// ground and the body at the air's temperature (a skip holds them: the
-/// change is booked as done from outside).
-fn weather(sim: &mut Sim, day: &fv_weather::Day) {
-    use fv_core::substance::Gas;
-    let t = Temperature(celsius(0).0 + day.air_mc);
-    let subs = sim.world.subs.clone();
-    let sat = fv_core::tables::tables().saturated_at(t);
-    let w = &mut sim.world;
-    w.ambient = t;
-    let ml = w.outside_air.gas_volume_ml(&subs);
-    w.outside_air.gas[Gas::Vapour as usize] = Mass(sat * day.rel_humidity_permille / 1_000 * ml / 1_000);
-    w.outside_air.set_temperature(t, &subs);
-    let was = fv_core::ledger::Totals::of(w).energy();
-    for c in w.cells.iter_mut().filter(|c| c.has_solid()) { c.set_temperature(t, &subs) }
-    sim.books.commands += fv_core::ledger::Totals::of(&sim.world).energy() - was;
-}
-
 /// Rain wets a carcass, so remains that dried to leather rot on. In real
 /// weather, day by day (RAF Lyneham, Wiltshire, from January 1962: measured
 /// rain and temperature; humidity from the night's lowest temperature, set to
@@ -603,15 +585,14 @@ fn rain_on_dry_remains_wets_them_and_they_rot_on() {
     use fv_weather::Lyneham;
     let run = |died: u32, rain: bool| {
         let (mut sim, _) = lying_on(fv_core::substance::GRASS);
-        weather(&mut sim, &Lyneham::on(died));
         let mut rot = Rot::new();
         rot.adopt_all(&sim);
         rot.params.insects = false;
         let mut bone = None;
         for d in 0..730 {
-            let day = Lyneham::on(died + d);
-            weather(&mut sim, &day);
-            if rain { rot.rain_ahead([day.rain_um + day.snow_um]) }
+            let mut day = Lyneham::on(died + d);
+            if !rain { (day.rain_um, day.snow_um) = (0, 0) }
+            rot.weather_ahead([day]);
             rot.advance(&mut sim, DAY_MS);
             if bone.is_none() && body(&sim).iter().all(|c| subs::is_bone(&sim.world.subs, c.substance)) { bone = Some(d + 1) }
         }

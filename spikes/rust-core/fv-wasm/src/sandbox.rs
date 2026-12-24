@@ -256,7 +256,7 @@ pub struct Sandbox {
     /// by cell: rot leaves it alone.
     #[cfg(all(feature = "plants", feature = "rot"))]
     live_last: std::collections::BTreeMap<[usize; 3], i64>,
-    /// The next day of the plants' calendar whose rain rot hasn't had yet.
+    /// The next day of the plants' calendar whose weather rot hasn't had yet.
     #[cfg(all(feature = "plants", feature = "rot"))]
     rain_day: u64,
 }
@@ -450,7 +450,7 @@ impl Sandbox {
     /// Rot and mould, once started (see [`Sandbox::advance_rot`]).
     #[cfg(feature = "rot")]
     pub fn rot(&self) -> Option<&fv_rot::Rot> { self.rot.as_ref().map(|r| &r.0) }
-    /// The day of the plants' calendar rot's rain has reached.
+    /// The day of the plants' calendar rot's weather has reached.
     #[cfg(all(feature = "plants", feature = "rot"))]
     pub fn rain_day(&self) -> u64 { self.rain_day }
     /// The plants, once started (see [`Sandbox::grow_days`]).
@@ -1016,7 +1016,9 @@ impl Sandbox {
         #[cfg(feature = "plants")]
         if let Some(f) = self.flora.as_ref() { hand_over_live(f, r, &self.sim, &mut self.live_last) }
         let ms = (seconds * 1000.0) as i64;
-        // The plants' rain, day by day, on what lies on the ground (WO25's
+        // The plants' weather, day by day: the ground comes to each day's
+        // temperature (not in the valley yet), and its rain falls on what
+        // lies there (WO25's
         // columns leave it to rot there; the rest of the ground gets the same
         // days' rain when the plants grow through them). The page skips rot,
         // then plants, so rot reads on from its own last day, and never lags
@@ -1024,8 +1026,8 @@ impl Sandbox {
         #[cfg(feature = "plants")]
         if let Some(f) = self.flora.as_ref() {
             self.rain_day = self.rain_day.max(f.day);
-            while r.rain_lasts() < ms {
-                r.rain_ahead([f.rain_on_day(self.rain_day)]);
+            while r.days_last() < ms {
+                r.weather_ahead([f.weather_on_day(self.rain_day)]);
                 self.rain_day += 1;
             }
         }

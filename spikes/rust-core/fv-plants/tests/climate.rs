@@ -1,6 +1,11 @@
 //! The flora's weather through the planet's climate interface ([`fv_plants::planet::Climate`]).
 
 use fv_plants::calendar::{self, Climate, ONE};
+use fv_core::rad::Sky;
+use fv_core::sim::Sim;
+use fv_core::units::celsius;
+use fv_core::world::World;
+use fv_plants::flora::Flora;
 use fv_plants::planet;
 
 const DAYS: [u32; 8] = [0, 31, 79, 120, 172, 200, 266, 355];
@@ -119,4 +124,22 @@ fn a_weeks_step_adds_up_its_rain() {
     assert_eq!(c.mean_of(0, 103, 7).rain_um * 7, 21_000);
     assert_eq!(c.mean_of(0, 104, 7).rain_um, 0);
     assert_eq!(Climate::Temperate.mean_of(0, 100, 7), Climate::Temperate.day(100), "the even drizzle is as it was");
+}
+
+/// A climate that tells where and when it was asked about.
+struct Where;
+impl planet::Climate for Where {
+    fn day(&self, year: u32, doy: u16, lat_udeg: i64, lon_udeg: i64) -> planet::Day {
+        planet::Day { air_mc: lat_udeg, rain_um: lon_udeg, snow_um: (year * 1_000 + doy as u32) as i64, ..Default::default() }
+    }
+}
+
+/// The weather handed to rot is the flora's own place's, from its first day.
+#[test]
+fn the_floras_weather_is_its_own_places() {
+    let sim = Sim::new(World::new(8, 8, 8, 1, celsius(15)), Sky::NIGHT);
+    let mut f = Flora::new(&sim, 1, 300);
+    f.climate = Climate::planet(Box::new(Where), 12_000_000, -7_000_000);
+    let d = f.weather_on_day(100);
+    assert_eq!((d.air_mc, d.rain_um, d.snow_um), (12_000_000, -7_000_000, 1_035));
 }

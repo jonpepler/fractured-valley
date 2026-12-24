@@ -96,7 +96,11 @@ fn open_above(w: &World, q: [usize; 3]) -> bool { (q[2] + 1..w.nz).all(|z| w.get
 pub fn water_lost(w: &World, at: [usize; 3], c: &Cell, skin: i64, dt: i64, max_share: i64) -> i64 {
     let dry = c.solid_mass().0;
     if dry <= 0 || c.water.0 <= 0 || dt <= 0 { return 0 }
-    let t = c.solid_temperature(&w.subs);
+    // On a freezing day a wet cell is held just above freezing for want of
+    // ice (`fv_core::weather::WET_MIN`); it dries as the frozen surface at
+    // the air's temperature that it stands for, not as a warm one.
+    let mut t = c.solid_temperature(&w.subs);
+    if w.ambient < fv_core::weather::WET_MIN { t = t.min(w.ambient) }
     let sat = fv_core::tables::tables().saturated_at(t);
     let aw = spoil::water_activity(spoil::moisture(c, &w.subs));
     let surface = (sat as i128 * aw as i128 / 1_000) as i64;

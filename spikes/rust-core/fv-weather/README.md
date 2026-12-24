@@ -67,5 +67,5 @@ measured one.
   `fv-soak/known-gaps/`.
 - **No wind.** It was measured at Lyneham from 1973 (the same NOAA record), so
   a monthly mean can be added when something needs it.
-- Plants and rot don't read this yet, nor does the wildlife. Each switches
-  with its own check of what changes.
+- Rot can read it (`Rot::weather_ahead`), but no scene or page uses it yet, nor
+  do plants or the wildlife. Each switches with its own check of what changes.

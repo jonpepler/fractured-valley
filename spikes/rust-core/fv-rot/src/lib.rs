@@ -429,6 +429,11 @@ pub fn metabolic_share(lignin_pm: i64, cn: i64) -> i64 {
 /// Rot shared with the engine's CPU phase (see [`Rot::install`]).
 pub type Shared = std::sync::Arc<std::sync::Mutex<Rot>>;
 
+/// A day still to come: its rain (µm), and its mean temperature and
+/// humidity (‰) if those are given.
+#[derive(Copy, Clone, Debug)]
+struct Ahead { rain_um: i64, air: Option<(Temperature, i64)> }
+
 /// The decomposers: a sparse table of active cells. Iterated in coordinate
 /// order, so a run is deterministic.
 #[derive(Clone, Debug, Default)]
@@ -458,10 +463,10 @@ pub struct Rot {
     /// Rain taken up by carcasses, and by the soil under them (µg).
     pub wetted: i64,
     pub watered: i64,
-    /// Rain still to fall, µm a day, and how far into the first of those
-    /// days it is (ms). See [`Rot::rain_ahead`].
-    rain: std::collections::VecDeque<i64>,
-    rained_ms: i64,
+    /// The weather given for the days to come, and how far into the first of
+    /// them it is (ms). See [`Rot::weather_ahead`].
+    days: std::collections::VecDeque<Ahead>,
+    day_ms: i64,
     /// The topmost carcass cell of each column, for rain: worked out again
     /// when a carcass cell comes or goes, and at each [`Rot::advance`]
     /// (`patches` can be changed from outside between them). Derived.
@@ -758,49 +763,73 @@ impl Rot {
         self.tops = None;
         // Ground burnt or dug since the last skip.
         if self.surface { self.adopt_laid_bare(sim); }
-        // In one go: a coarse brick is written back once, not every step.
-        sim.edit_kept(|w, books| {
-            // Soil with nothing dead on or beside it changes by about 1 % a
-            // month: it takes the time in steps of up to a fortnight, the
-            // last at the end, so it owes nothing after. (After a fire that
-            // is most of a valley's tracked ground.)
-            let near = self.fed_soil(w);
-            let (mut left, mut owed) = (ms, 0);
-            while left > 0 {
-                let mut dt = left.min(self.max_dt()).min(DAY_MS).max(1);
-                // No step runs from one day's rain into the next's.
-                if !self.rain.is_empty() { dt = dt.min(DAY_MS - self.rained_ms) }
-                left -= dt;
-                self.rain_falls(w, books, dt);
-                owed += dt;
-                let turn = left == 0 || owed + dt > LONE_SOIL_MS;
-                if turn { owed = 0 }
-                self.step_all(w, books, dt, Clock::Climate, false, (!turn).then_some(&near));
+        let (mut left, mut owed) = (ms, 0);
+        while left > 0 {
+            // A day whose weather is known starts with it: the air, the
+            // ground and the body come to that day's temperature. (Not in a
+            // valley on two levels yet: there it only rains.)
+            let mut span = left;
+            let daily = sim.levels.is_none() && self.days.iter().any(|d| d.air.is_some());
+            if daily {
+                span = left.min(DAY_MS - self.day_ms);
+                if self.day_ms == 0 { if let Some((air, humidity)) = self.days.front().and_then(|d| d.air) {
+                    let sat = fv_core::tables::tables().saturated_at(air);
+                    sim.relax_to_weather(air, (sat as i128 * humidity as i128 / 1_000) as i64, DAY_MS);
+                } }
             }
-        });
+            left -= span;
+            // In one go: a coarse brick is written back once, not every step.
+            sim.edit_kept(|w, books| {
+                // Soil with nothing dead on or beside it changes by about 1 % a
+                // month: it takes the time in steps of up to a fortnight, the
+                // last at the end, so it owes nothing after. (After a fire that
+                // is most of a valley's tracked ground.) Through days of their
+                // own weather it steps daily: a cold snap counts as one.
+                let near = self.fed_soil(w);
+                while span > 0 {
+                    let mut dt = span.min(self.max_dt()).min(DAY_MS).max(1);
+                    // No step runs from one day's weather into the next's.
+                    if !self.days.is_empty() { dt = dt.min(DAY_MS - self.day_ms) }
+                    span -= dt;
+                    self.rain_falls(w, books, dt);
+                    owed += dt;
+                    let turn = (left == 0 || daily) && span == 0 || owed + dt > LONE_SOIL_MS;
+                    if turn { owed = 0 }
+                    self.step_all(w, books, dt, Clock::Climate, false, (!turn).then_some(&near));
+                }
+            });
+        }
         if std::mem::take(&mut self.solid_changed) { sim.bodies.dirty = true }
     }
 
     /// The rain to come, µm a day, from the start of the next
     /// [`Rot::advance`]: it falls on the carcasses under open sky or
-    /// trees, day by day as they rot. The plant layer waters the rest of the ground
-    /// (WO25's `Flora::rain_on_day` gives the figures); with nothing given,
-    /// none falls.
-    pub fn rain_ahead(&mut self, um_a_day: impl IntoIterator<Item = i64>) { self.rain.extend(um_a_day) }
+    /// trees, day by day as they rot. The plant layer waters the rest of the
+    /// ground; with nothing given, none falls. Nothing else changes: the
+    /// world keeps its temperature (see [`Rot::weather_ahead`]).
+    pub fn rain_ahead(&mut self, um_a_day: impl IntoIterator<Item = i64>) { self.days.extend(um_a_day.into_iter().map(|rain_um| Ahead { rain_um, air: None })) }
 
-    /// How long the rain given so far lasts, ms from the start of the next
+    /// The days to come, from the start of the next [`Rot::advance`]: as
+    /// [`Rot::rain_ahead`], and each day the air, the ground and everything
+    /// lying on it come to that day's mean temperature and humidity
+    /// (`Sim::relax_to_weather`). Snow counts as rain (no snowpack yet).
+    pub fn weather_ahead(&mut self, days: impl IntoIterator<Item = fv_weather::Day>) {
+        self.days.extend(days.into_iter().map(|d| Ahead { rain_um: d.rain_um + d.snow_um, air: Some((Temperature(celsius(0).0 + d.air_mc), d.rel_humidity_permille)) }))
+    }
+
+    /// How long the days given so far last, ms from the start of the next
     /// [`Rot::advance`].
-    pub fn rain_lasts(&self) -> i64 { self.rain.len() as i64 * DAY_MS - self.rained_ms }
+    pub fn days_last(&self) -> i64 { self.days.len() as i64 * DAY_MS - self.day_ms }
 
     /// The rain of the next `dt` ms (within one day) on every carcass.
     fn rain_falls(&mut self, w: &mut World, books: &mut Books, dt: i64) {
-        let Some(&um) = self.rain.front() else { return };
+        let Some(&Ahead { rain_um: um, .. }) = self.days.front() else { return };
         // µm on a cell's face is µg a mm²; the day's shared out by time, so
         // that it adds up to the µg however it's stepped.
         let by = |ms: i64| (um as i128 * FACE_MM2 as i128 * ms as i128 / DAY_MS as i128) as i64;
-        let dm = by(self.rained_ms + dt) - by(self.rained_ms);
-        self.rained_ms += dt;
-        if self.rained_ms >= DAY_MS { self.rained_ms = 0; self.rain.pop_front(); }
+        let dm = by(self.day_ms + dt) - by(self.day_ms);
+        self.day_ms += dt;
+        if self.day_ms >= DAY_MS { self.day_ms = 0; self.days.pop_front(); }
         if dm <= 0 { return }
         let tops = self.tops.take().unwrap_or_else(|| {
             let mut tops: std::collections::BTreeMap<(usize, usize), usize> = Default::default();

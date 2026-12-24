@@ -379,3 +379,32 @@ fn a_lawn_whose_sky_goes_dark_is_the_same_with_the_state_kept_on_the_gpu() {
     }
     assert_eq!((b.energy_gap(), b.mass_gap()), (0, 0));
 }
+
+/// Days skipped mid-run change every cell and the air outside
+/// (`Sim::relax_to_weather`): the GPU goes on from them as the CPU does.
+#[test]
+fn the_ticks_after_a_skipped_winter_are_the_same_on_the_gpu() {
+    let make = || Sim::new(campfire(24, 16).world, Sky::afternoon());
+    let (mut a, mut b) = (make(), make());
+    let n = b.world.bricks();
+    let Some(pool) = need_gpu::need(PoolDiffusion::with_mode(&b.world, shuffled(n, 23), Mode::Scratch, true)) else { return };
+    let mut g = GpuTick::new(&b.world, pool);
+    g.resident = true;
+    let _g = g.install(&mut b);
+    for t in 0..36u64 {
+        if t == 12 || t == 24 {
+            let (air, humid) = if t == 12 { (celsius(2), 950) } else { (celsius(24), 500) };
+            let v = fv_core::tables::tables().saturated_at(air) * humid / 1_000;
+            for s in [&mut a, &mut b] { for _ in 0..3 { assert!(s.relax_to_weather(air, v, 86_400_000)) } }
+        }
+        a.step();
+        b.step();
+        assert_eq!(a.books, b.books, "tick {t}: books differ");
+        if t % 6 == 5 {
+            b.sync();
+            assert!(a.world.cells == b.world.cells, "tick {t}: cells differ");
+            assert_eq!(a.hash(), b.hash(), "tick {t}: hashes differ");
+        }
+    }
+    assert_eq!((a.energy_gap(), a.mass_gap()), (0, 0));
+}

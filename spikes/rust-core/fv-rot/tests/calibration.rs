@@ -292,3 +292,29 @@ fn standing_dead_grass_is_as_dry_as_its_own_water_says() {
     assert!(dry * 5 < wet, "air-dry standing dead grass rots far slower than wet");
     assert!(dry < 30, "air-dry dead grass barely rots ({dry} ‰)");
 }
+
+/// Bare soil far from anything dead takes long steps through a skip, but not
+/// past its own weather: a cold snap inside a fortnight shows, and slows it
+/// by no more than its days would.
+#[test]
+fn a_cold_snap_inside_a_fortnight_slows_the_soil() {
+    let gone = |snap: std::ops::Range<i64>| {
+        let mut w = World::new(8, 8, 8, 1, celsius(15));
+        for x in 0..8 { for y in 0..8 { for z in 0..4 { w.set(x, y, z, Cell::solid_of(SOIL, 1000, 250, celsius(15), &w.subs)) } } }
+        let mut sim = Sim::new(w, Sky::NIGHT);
+        let mut rot = Rot::new();
+        rot.adopt_all(&sim);
+        rot.weather_ahead((0..14).map(|d| fv_weather::Day { air_mc: if snap.contains(&d) { 1_000 } else { 15_000 }, rel_humidity_permille: 800, ..Default::default() }));
+        rot.advance(&mut sim, 14 * DAY_MS);
+        rot.check(&sim).unwrap();
+        assert_eq!((sim.energy_gap(), sim.mass_gap(), sim.first_impossible()), (0, 0, None));
+        rot.respired[Kind::Soil as usize]
+    };
+    let (mild, snap, cold) = (gone(0..0), gone(5..9), gone(0..14));
+    eprintln!("a fortnight's soil respiration: {mild} µg mild, {snap} with four cold days, {cold} cold throughout");
+    assert!(snap < mild * 9 / 10, "the cold snap shows");
+    // Four days of fourteen (the ground lags a little): between a fifth and
+    // two fifths of the way to a cold fortnight.
+    let share = (mild - snap) as f64 / (mild - cold) as f64;
+    assert!((0.2..0.4).contains(&share), "{share:.2} of the way");
+}

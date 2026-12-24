@@ -24,6 +24,7 @@ use fv_core::cell::*;
 use fv_core::chem::{CO2_SHARE, O2_PER_FUEL};
 use fv_core::ledger::Totals;
 use fv_core::ledger::Books;
+use fv_core::weather::WET_MIN;
 use fv_core::world::World;
 use fv_core::substance::*;
 use fv_core::units::*;
@@ -226,7 +227,9 @@ pub fn rewarm(w: &mut World, books: &mut Books, at: [usize; 3], faces: i64, dt: 
     // h·A = 5 W/K/m² × FACE_MM2 mm² per face = 5·FACE_MM2 nJ/(ms·K).
     let ha = 5 * FACE_MM2 as i128 * faces as i128;
     // T_eq (mK) = T_air − (latent/dt) / hA: latent µJ = 1e3 nJ.
-    let t_eq = w.ambient.0 as i128 - latent * 1_000 * 1_000 / (dt as i128 * ha);
+    let mut t_eq = w.ambient.0 as i128 - latent * 1_000 * 1_000 / (dt as i128 * ha);
+    // No ice yet: what holds water stops just above freezing.
+    if before.water.0 > 0 { t_eq = t_eq.max((WET_MIN.0 as i128).min(t0.0 as i128)) }
     let x_q32 = ((dt as i128 * ha) << 32) / cap;
     let share = crate::kin::one_minus_exp_q32(x_q32) as i128;
     // The cell's energy should change by C·(T_eq − t0)·share over the step;
@@ -251,7 +254,7 @@ fn soak(w: &mut World, books: &mut Books, at: [usize; 3], dm: i64) -> i64 {
     let subs = &w.subs;
     let before = *w.get(at[0], at[1], at[2]);
     let mut c = before;
-    let heat = (Mass(dm) * WATER_SPECIFIC_HEAT * w.ambient).0 as i128;
+    let heat = (Mass(dm) * WATER_SPECIFIC_HEAT * w.ambient.max(WET_MIN)).0 as i128;
     c.water.0 += dm;
     shift_solid_heat(&mut c, heat);
     keep_surface(&before, &mut c, subs);

@@ -128,6 +128,9 @@ pub struct PoolDiffusion {
     /// The daylight (`World::daylight_w_m2`) the substances' stomatal
     /// conductances in `table` were worked out for.
     daylight: i64,
+    /// The outside air `table` was last written with (a skipped day's
+    /// weather changes it: `fv_core::weather`).
+    outside: (fv_core::units::Temperature, fv_core::cell::Cell),
     pub device: wgpu::Device,
     pub queue: wgpu::Queue,
     pub adapter_info: wgpu::AdapterInfo,
@@ -258,7 +261,7 @@ impl PoolDiffusion {
             wgpu::BindingResource::Buffer(wgpu::BufferBinding { buffer: all[b], offset: 0, size: std::num::NonZeroU64::new(64) })
         } else { all[b].as_entire_binding() } }).collect();
         let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor { label: Some("pool"), layout: &bgl, entries: &bge });
-        let mut p = PoolDiffusion { device, queue, adapter_info: info, pipelines, bind_group, jobs, flow_in, state, sides: sides_b, vel, table, tallies, limits: lim.clone(), faces, read, slot_of, slots, copy_words, mode, compact, last: Timings::default(), kernel_ms: Vec::new(), resident: None, carry_once: true, aux, fp: [0; 16], gpu_sides: true, rp: [0; 16], reach_rounds: 0, lazy: false, newest: None, last_steps: 0, tick_rounds: TICK_ROUNDS, agg_base: table_len, agg_words, agg_key: Vec::new(), agg_known: false, agg_events: [0; 3], daylight: 0 };
+        let mut p = PoolDiffusion { device, queue, adapter_info: info, pipelines, bind_group, jobs, flow_in, state, sides: sides_b, vel, table, tallies, limits: lim.clone(), faces, read, slot_of, slots, copy_words, mode, compact, last: Timings::default(), kernel_ms: Vec::new(), resident: None, carry_once: true, aux, fp: [0; 16], gpu_sides: true, rp: [0; 16], reach_rounds: 0, lazy: false, newest: None, last_steps: 0, tick_rounds: TICK_ROUNDS, agg_base: table_len, agg_words, agg_key: Vec::new(), agg_known: false, agg_events: [0; 3], daylight: 0, outside: (fv_core::units::Temperature(0), Default::default()) };
         p.write_table(w);
         Ok(p)
     }
@@ -272,6 +275,25 @@ impl PoolDiffusion {
         self.queue.write_buffer(&self.table, 0, bytemuck::cast_slice(&words));
         self.rp = rp;
         self.daylight = w.daylight_w_m2;
+        self.outside = (w.ambient, w.outside_air);
+    }
+
+    /// What `table` holds that the world can change between ticks: the
+    /// daylight's conductances and the air outside.
+    pub(crate) fn sync_outside(&mut self, w: &World) {
+        self.sync_daylight(w);
+        let now = (w.ambient, w.outside_air);
+        if now == self.outside { return }
+        self.queue.write_buffer(&self.table, (self.slots * 26 * 4) as u64, bytemuck::cast_slice(&Self::outside_words(w)));
+        self.outside = now;
+    }
+
+    /// The outside cell as every kernel reads it: the cell, then its side.
+    fn outside_words(w: &World) -> Vec<u32> {
+        let mut words = Vec::new();
+        crate::pack_cell(&mut words, &w.outside_air);
+        pack_side(&mut words, &side(&w.outside_air, &w.subs, w.ambient));
+        words
     }
 
     /// Each substance's stomatal conductance in `table` (its word 15) for
@@ -308,8 +330,7 @@ impl PoolDiffusion {
             }
         }
         let mut words = t;
-        crate::pack_cell(&mut words, &w.outside_air);
-        pack_side(&mut words, &side(&w.outside_air, &w.subs, w.ambient));
+        words.extend(Self::outside_words(w));
         let p64 = |v: &mut Vec<u32>, x: i64| { v.push(x as u32); v.push((x as u64 >> 32) as u32) };
         let mut rp = [0u32; 16];
         rp[0] = words.len() as u32;
@@ -637,6 +658,7 @@ impl PoolDiffusion {
 
     /// Uploads the state (into copy 0) and the sides.
     pub(crate) fn upload(&mut self, w: &World, t: &mut Timings) {
+        self.sync_outside(w);
         let t0 = Instant::now();
         let state = self.pack_state(w);
         let solid = self.pack_solid(w);
@@ -1053,7 +1075,7 @@ impl PoolDiffusion {
             _ => { self.upload(w, &mut t); self.upload_vel(w, vel, &mut t); 0 }
         };
         self.reach(w, cur, &mut t);
-        self.sync_daylight(w);
+        self.sync_outside(w);
         let p = self.params(w, cur, 1, false);
         let items = self.react_items(w, p);
         self.run_items(&items);
@@ -1083,7 +1105,7 @@ impl PoolDiffusion {
         assert!(self.carry_once && self.gpu_sides, "the tick carries each face once and works out the sides here");
         assert!(max_steps >= 1 && max_steps < 0x8000, "carrying sub-steps");
         // (Written to the table ahead of the submit these items go into.)
-        self.sync_daylight(w);
+        self.sync_outside(w);
         let (ctl, nb) = (self.ctl(), flow.vel.len());
         let r = self.tick_rounds as usize;
         assert!(4 * r <= CTL_FLAGS, "tick_rounds");

@@ -360,6 +360,13 @@ fn export_now(sim: &Sim) -> Vec<u8> {
         w.u64(new.len() as u64);
         for q in &new { for v in q { w.u64(*v as u64) } }
     }
+    // The air outside, once a day's weather has set it (`crate::weather`): its
+    // humidity isn't the ambient temperature's to say. Without, a checkpoint
+    // is as it always was.
+    if wd.outside_air != Cell::air(wd.ambient, &wd.subs) {
+        w.0.extend_from_slice(b"AIR1");
+        put_cell(&mut w, &wd.outside_air);
+    }
     // The extension slot (`Sim::ext`), if anything is in it: each entry's
     // tag, length and bytes, as they are. Before the levels: `LVL1` must be
     // last (`Levels::import` reads to the end).
@@ -596,6 +603,10 @@ pub fn import(bytes: &[u8]) -> Sim {
     // step, sleeping pieces or not.
     sim.bodies.dirty = true;
     // The extension slot, kept as it is, tags this build doesn't know too.
+    if r.1 + 4 <= bytes.len() && &bytes[r.1..r.1 + 4] == b"AIR1" {
+        r.1 += 4;
+        sim.world.outside_air = get_cell(&mut r);
+    }
     if r.1 + 4 <= bytes.len() && &bytes[r.1..r.1 + 4] == b"EXT1" {
         r.1 += 4;
         let n = r.u64() as usize;

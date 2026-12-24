@@ -86,7 +86,7 @@ fn rain_falls_on_a_body_lying_in_the_open() {
         check(&s, "and of plants");
         let r = s.rot().unwrap();
         wet.push(r.wetted + r.watered);
-        assert_eq!(r.rain_lasts(), 0, "given its days and no more");
+        assert_eq!(r.days_last(), 0, "given its days and no more");
         assert_eq!(s.rain_day(), s.flora().unwrap().day, "the body and the plants have had the same days");
     }
     eprintln!("rain on the body and into the soil under it: {:?} kg", wet.iter().map(|w| w / 1_000_000_000).collect::<Vec<_>>());

@@ -35,24 +35,36 @@ Stand-ins: the larvae and beetles are rates, not animals, until the insect
 layer supplies them. Gas from rot without oxygen is booked as the engine's
 wood gas, with the right energy but not the right molecules.
 
-## Rain
+## Weather
 
-Rain falls day by day on carcasses under open sky or trees, from the plants' weather
-(`Rot::rain_ahead`, `Flora::rain_on_day`); the plants water all other ground.
+Days skipped have their own weather (`Rot::weather_ahead`, from the plants'
+calendar: `Flora::weather_on_day`). Each day the air, the ground and whatever
+lies on it come to that day's mean temperature and humidity, deeper soil late
+and less (`fv_core::weather`), and its rain falls on carcasses under open sky
+or trees; the plants water all other ground. Not yet in a valley: there it
+rains, but a skip keeps one temperature.
+
 In real weather it decides whether a body without insects ever comes to bone.
 Lyneham's daily rain, temperature and humidity (`fv-weather`, from 1962), a
 small body (one 10 cm column, two cells high):
 
 | Died in | No insects, no rain | No insects, rain | Insects and rain |
 |---|---|---|---|
-| January | stays leather | bone in 373 days | bone in 152 days |
+| January | stays leather | bone in 422 days | bone in 192 days |
 | April | stays leather | bone in 356 days | bone in 58 days |
-| July | stays leather | bone in 291 days | bone in 79 days |
-| October | stays leather | bone in 321 days | bone in 214 days |
+| July | stays leather | bone in 288 days | bone in 79 days |
+| October | stays leather | bone in 314 days | bone in 212 days |
 
 The air has to be damp as well: held at 15 °C and 50 % humidity, the same rain
-dries off too fast, and the body stays leather. (The browser still holds one
-temperature and humidity through a skip, and rains an even 2.2 mm a day.)
+dries off too fast, and the body stays leather. (The browser's
+weather is still the plants' calendar: a smooth year, 80 % humidity and an even
+2.2 mm of rain a day.)
+
+An experiment agrees that water restarts it: pigs that had dried out and
+stalled began to rot again after about a 10 mm rainstorm's worth of water,
+while those kept dry mostly stayed as they were (Du Toit et al. 2024, *J.
+Forensic Sci.* 69: 1407-1420; twelve pigs in South Africa). It gives no figure
+for how much water goes in, so that stays a guess above.
 
 One column's rain can fall twice, or not at all, for the rest of a skip in
 which the body on it rots away or a new one falls: the plants look for bare
@@ -60,10 +72,16 @@ ground only when a skip starts. The books stay exact.
 
 ## Known gaps
 
-Each has a test expected to fail, listed in `fv-soak/known-gaps/`.
+Each has a test expected to fail, listed in `fv-soak/known-gaps/`, unless it
+says otherwise.
 
 - **No sun on the slow clock.** Sun and shade make no difference to a carcass
   over days; "shade" only means more humid air.
+- **Blowflies don't come back.** Their maggots feed once, while a body is
+  fresh. In that experiment they returned to the rewetted pigs. (No test yet.)
+- **No ice.** Wet ground and bodies stop at 0.5 °C on a skipped frosty day. A
+  body then dries as a frozen one would, but microbes that work near freezing
+  don't quite stop. (Test: `moist_ground_freezes`, in fv-core.)
 - **Fat burns on without a wick.** Once lit, body fat keeps burning by itself.
   Real body fat goes out without a wick (cloth, charred wood) or heat from
   outside.
