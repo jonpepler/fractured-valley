@@ -68,6 +68,9 @@ let booksAt = -Infinity
 /** Something changed the world since the books were last worked out. */
 let booksDirty = true
 let stepOnce = false
+// How this worker got its ticks (in the stats, so a test that sees a page
+// a tick ahead can tell whether it was sent a step too many or ran free).
+const counts = { steps: 0, stepped: 0, ran: 0, grown: 0 }
 let hold: { at: [number, number, number]; joules: number; waterUm: number; brush: number } | null = null
 let busy = false
 /** When the next tick is due (ms, performance.now()). */
@@ -113,7 +116,8 @@ function send(ticks: number, ms: number, behind: boolean) {
   // running; while paused the last ones stay exact.
   const full = booksDirty || !paused && ticks > 0 && now - booksAt >= BOOKS_MS
   if (full) { booksAt = now; booksDirty = false }
-  post({ type: 'tick', view: buf, living, stats: sim.stats_every(full), msPerTick: ms, ticks, behind, memoryMB: fv ? fv.memory_bytes() / 1e6 : 0 }, [buf, living])
+  const stats = JSON.stringify({ ...JSON.parse(sim.stats_every(full)), worker: { ...counts, paused, speed } })
+  post({ type: 'tick', view: buf, living, stats, msPerTick: ms, ticks, behind, memoryMB: fv ? fv.memory_bytes() / 1e6 : 0 }, [buf, living])
 }
 
 function applyHold() {
@@ -144,6 +148,7 @@ function loop() {
     booksDirty = true
     applyHold()
     const ms = sim.step(1)
+    counts.stepped++
     send(1, ms, false)
   } else if (!paused && now >= due) {
     // Catch up at most a few ticks per batch; if still behind, let the
@@ -159,7 +164,7 @@ function loop() {
     let ms = 0, n = 0
     const t0 = performance.now()
     while (n < wanted) {
-      applyHold(); ms += sim.step(1); n++
+      applyHold(); ms += sim.step(1); n++; counts.ran++
       if (fast && performance.now() - t0 > FAST_BATCH_MS) break
     }
     // Behind: more than 4 ticks late (a fast batch: more than a batch late).
@@ -223,7 +228,7 @@ self.onmessage = async ({ data }: MessageEvent<ToWorker>) => {
       }
       // Pausing or resuming sends the books worked out afresh at once.
       case 'run': paused = data.paused; speed = data.speed; due = performance.now(); booksDirty = true; send(0, 0, false); break
-      case 'step': stepOnce = true; break
+      case 'step': stepOnce = true; counts.steps++; break
       case 'focus': sim?.set_focus(data.x, data.y); break
       case 'detail': sim?.set_detail(data.cells); break
       case 'screen': sim?.set_screen(data.at[0], data.at[1], data.at[2], data.turns, data.size[0], data.size[1]); break
@@ -262,6 +267,7 @@ self.onmessage = async ({ data }: MessageEvent<ToWorker>) => {
         const steps: [string, number][] = [['advance_rot', data.days * 86_400], ['grow_days', data.days], ['step_ecology', data.days]]
         const due = steps.filter(([k]) => typeof rec[k] === 'function')
         if (due.length) {
+          counts.grown++
           busy = true
           try {
             for (const [k, v] of due) {

@@ -77,7 +77,9 @@ async function join(name, url, edits, setup = [], later = []) {
       await p.evaluate(() => window.sandbox.post({ type: 'step' }))
     }
     const t = h.tick + k + 1
-    const [a, b] = [await until(host, `${name}: host tick ${t}`, s => s.tick === t && s.books_tick === t, 120_000), await until(joiner, `${name}: joiner tick ${t}`, s => s.tick === t && s.books_tick === t, 120_000)]
+    // (On a timeout, both pages' stats: which one is off, and how its worker got its ticks.)
+    const both = async e => { throw new Error(`${e.message}\n  host now:   ${JSON.stringify(await stats(host))}\n  joiner now: ${JSON.stringify(await stats(joiner))}`) }
+    const [a, b] = [await until(host, `${name}: host tick ${t}`, s => s.tick === t && s.books_tick === t, 120_000).catch(both), await until(joiner, `${name}: joiner tick ${t}`, s => s.tick === t && s.books_tick === t, 120_000).catch(both)]
     if (a.digest !== b.digest) { check(false, `${name}: digests differ ${k + 1} ticks after the join: ${a.digest} / ${b.digest}`); console.log(`  host:   ${a.digest_parts}\n  joiner: ${b.digest_parts}`); break }
     if (a.energy_gap !== '0' || a.mass_gap !== '0' || b.energy_gap !== '0' || b.mass_gap !== '0') { check(false, `${name}: books at tick ${t}`); break }
     same++
