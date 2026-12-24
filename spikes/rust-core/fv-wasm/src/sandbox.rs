@@ -378,19 +378,45 @@ impl Sandbox {
         Ok(s)
     }
 
-    /// See [`Sandbox::state_digest`].
+    /// See [`Sandbox::state_digest`]. Every field of the sandbox is named
+    /// here (no `..`): a new one doesn't compile until it is either in the
+    /// digest (and so in the save) or marked as the drawing's alone.
     pub fn digest(&self) -> u64 {
-        // FNV-1a over the engine's hash and the sandbox's own state.
-        let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+        let Sandbox {
+            sim, seq: _, seq_tick: _, edits: _, valley_args: _, // in own_state
+            valley,
+            // The drawing's alone, worked out again after a load.
+            viewer: _, phase_ms: _, covers_sent: _, foliage_sent: _, books_cache: _,
+            #[cfg(feature = "bodies")] bodies,
+            #[cfg(feature = "bodies")] last_body: _, // in own_state
+            #[cfg(all(feature = "bodies", feature = "rot"))] dying: _, // in own_state
+            #[cfg(feature = "rot")] rot,
+            #[cfg(feature = "rot")] rot_edits,
+            #[cfg(feature = "plants")] flora,
+            #[cfg(feature = "plants")] flora_edits: _, // in own_state
+            #[cfg(feature = "plants")] planting: _, // in own_state
+            #[cfg(feature = "plants")] leafy: _, // the drawing's, from the flora
+            #[cfg(all(feature = "plants", feature = "rot"))] live_last,
+            #[cfg(all(feature = "plants", feature = "rot"))] rain_day: _, // in own_state
+        } = self;
         // FNV-1a over the engine's hash, the sandbox's own state and each
         // part's digest of its live state (so state a save misses shows).
-        #[allow(unused_mut)]
-        let mut parts: Vec<u64> = vec![self.sim.hash()];
+        let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+        let mut eat = |b: &[u8]| for x in b { h = (h ^ *x as u64).wrapping_mul(0x0100_0000_01b3) };
+        eat(&sim.hash().to_le_bytes());
+        eat(&self.own_state());
+        // Edits held for their ground (a save waits until there are none).
+        eat(format!("{:?}", valley.as_ref().map(|v| &v.pending)).as_bytes());
         #[cfg(feature = "bodies")]
-        parts.push(self.bodies.as_ref().map_or(0, |b| b.digest()));
+        eat(&bodies.as_ref().map_or(0, |b| b.digest()).to_le_bytes());
         #[cfg(feature = "plants")]
-        parts.push(self.flora.as_ref().map_or(0, |f| f.digest()));
-        for b in parts.iter().flat_map(|p| p.to_le_bytes()).chain(self.own_state()) { h = (h ^ b as u64).wrapping_mul(0x0100_0000_01b3) }
+        eat(&flora.as_ref().map_or(0, |f| f.digest()).to_le_bytes());
+        // Rot (not saved yet: a save with it is refused): what it tracks, and
+        // the sandbox's side of it.
+        #[cfg(feature = "rot")]
+        { eat(format!("{:?}", rot.as_ref().map(|(r, seen)| (r.patches.len(), seen))).as_bytes()); eat(format!("{rot_edits:?}").as_bytes()); }
+        #[cfg(all(feature = "plants", feature = "rot"))]
+        eat(format!("{live_last:?}").as_bytes());
         h
     }
     /// Rot and mould, once started (see [`Sandbox::advance_rot`]).
