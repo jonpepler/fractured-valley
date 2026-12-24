@@ -227,6 +227,20 @@ pub fn run(w: &World, s: Spec) {
         let t = Instant::now();
         for _ in 0..s.speed { step(&mut sim, &mut bodies) }
         let view = viewer.view_sim(&sim);
+        // FV_LIGHT_TRACE: each burning cell's own visible glow, which fv-render
+        // draws a flame from above 0.005 W (WO28).
+        if std::env::var("FV_LIGHT_TRACE").is_ok() && f % 20 == 0 {
+            let w = &sim.world;
+            let (mut n, mut sum, mut top, mut over, mut hot, mut all_over) = (0, 0.0f32, 0.0f32, 0, -273.0f64, 0);
+            for (i, c) in view.cells.iter().enumerate() {
+                let g: f32 = c.glow.iter().sum();
+                if g > 0.005 { all_over += 1 }
+                let (x, y, z) = (i % view.nx, (i / view.nx) % view.ny, i / (view.nx * view.ny));
+                let e = w.get(x, y, z);
+                if e.lit { n += 1; sum += g; top = top.max(g); if g > 0.005 { over += 1 } hot = hot.max(e.gas_temperature().celsius_f64()) }
+            }
+            println!("light trace: frame {f}: {n} lit cells, glow sum {sum:.4} W, most {top:.4} W, {over} lit over 0.005 W ({all_over} cells of any kind), hottest lit gas {hot:.0} C");
+        }
         if !s.light.is_empty() { for (a, r) in acc.iter_mut().zip(rings(&sim, hx, hy, &RADII)) { a.0 += r.0; a.1 += r.1 } }
         t_sim += t.elapsed().as_secs_f64();
         let t = Instant::now();
