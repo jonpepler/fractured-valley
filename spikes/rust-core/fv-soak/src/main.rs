@@ -207,7 +207,9 @@ fn soak(args: &[String], opts: Opts) {
             Err(f) if known_match(&f, &known).is_some() => {
                 let k = known_match(&f, &known).unwrap();
                 known_hits += 1;
-                writeln!(log, "{commit}\t{seed}\tKNOWN {} ({})\t{}\t{}\t{secs:.2}", k.test, k.owner, sc.actions.len(), sc.ticks()).unwrap();
+                // With what failed, so a hit that doesn't fit its bug can be seen.
+                let what = f.detail.chars().take(600).collect::<String>().replace(['\t', '\n'], " ");
+                writeln!(log, "{commit}\t{seed}\tKNOWN {} ({})\t{}\t{}\t{secs:.2}\t{} at tick {}: {what}", k.test, k.owner, sc.actions.len(), sc.ticks(), f.kind, f.tick).unwrap();
             }
             Err(f) => {
                 fails += 1;
