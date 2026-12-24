@@ -482,7 +482,7 @@ pub fn check_past_frost(s: &Sandbox, opts: &Opts, frost: &mut Option<(String, St
                     let shared = what != "gas" && all.0 > 0 && (0.0..=100.0).contains(&((c.solid_energy + c.skin) / all).celsius_f64());
                     let split = if shared { ", its heat in the wrong part" } else { "" };
                     // Air in a valley's ground, so bug 47 can't hide a box's.
-                    let split = if what == "gas" && c.solid_mass().0 > 0 && sim.levels.is_some() { ", pore air in a valley" } else { split };
+                    let split = if what == "gas" && c.solid_mass().0 > 0 && sim.levels.is_some() { ", pore air in a valley" } else if what != "gas" && c.inner_surface_mm2(subs) == 0 { ", with no surface area" } else { split };
                     return Some(("temp_range".into(), format!("{what} {:.1} °C at {at:?}, substance {} ({}){split}, {c:?}", t.celsius_f64(), c.substance, subs[c.substance as usize].name)));
                 }
             }
@@ -777,7 +777,10 @@ pub fn check_reload(s: &mut Sandbox) -> Result<bool, (String, String)> {
 pub fn stays_the_same(a: &mut Sandbox, b: &mut Sandbox) -> Option<(String, String)> {
     // Which part differs (the join test prints the same words).
     let parts = |s: &Sandbox| s.stats().split_once("\"digest_parts\":\"").and_then(|(_, r)| r.split_once('"')).map_or(String::new(), |(p, _)| p.to_string());
-    let differ = |a: &Sandbox, b: &Sandbox, when: String| (a.digest() != b.digest()).then(|| ("reload".to_string(), format!("{when}: {} | loaded: {}", parts(a), parts(b))));
+    // In words, so a filed bug of one part can't hide another's.
+    let which = |a: &str, b: &str| { let (a, b): (Vec<&str>, Vec<&str>) = (a.split(' ').collect(), b.split(' ').collect()); a.chunks(2).zip(b.chunks(2)).filter(|(x, y)| x != y).map(|(x, _)| x[0].to_string()).collect::<Vec<_>>().join("+") };
+    let place = |s: &Sandbox| if s.sim().levels.is_some() { "valley" } else { "box" };
+    let differ = |a: &Sandbox, b: &Sandbox, when: String| (a.digest() != b.digest()).then(|| { let (x, y) = (parts(a), parts(b)); ("reload".to_string(), format!("{when} in its {} (a {}): {x} | loaded: {y}", which(&x, &y), place(a))) });
     if let Some(f) = differ(a, b, "differs at the load".into()) { return Some(f) }
     for k in 1..=RELOAD_TICKS {
         if k == RELOAD_TICKS / 2 { let (x, y) = (a.walk_to(2, 2, false), b.walk_to(2, 2, false)); if x != y { return Some(("reload".into(), format!("told to walk: {x}, loaded: {y}"))) } }

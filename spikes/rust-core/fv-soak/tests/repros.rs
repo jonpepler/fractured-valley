@@ -980,3 +980,22 @@ fn fallen_grass_does_not_rest_inside_other_grass() {
 fn a_hot_sleeping_piece_finds_room_to_burn() {
     play("scene ground 8 8 16 1\nput hi39 lo0 2 3x4x2 solid:4 15\nheat hi12 hi37 2 500 50\nput hi22 hi30 3 3x2x3 solid:2 90\nheat lo29 lo32 2 400 25\n");
 }
+
+/// Bug 54 (host p2 seed 5003699, host p8 seed 6301241): a valley with a tree,
+/// saved just after a month's growth, plays on differently once loaded. The
+/// levels keep each coarse cell's background air for the solids it held
+/// (`GenLevels::bg`); growth changes the solids and the running world keeps the
+/// old figures, while the loaded one works them out afresh.
+#[test]
+fn a_valley_saved_after_growth_plays_on_the_same() {
+    play("scene valley 8 347527\nplant lo16 hi39 birch\ngrow 1\nstep 1\ngrow 30\n");
+}
+
+/// Bug 20 once more (host p10 seed 6601107): the last 9 mg of a burnt tuft has
+/// no surface area, so the 104 °C air round it can't warm it; its last trace of
+/// water dries and takes its surface to −106 °C. (It isn't bug 48: with cold
+/// grass kept from burning on, it freezes just the same.)
+#[test]
+fn a_burnt_scrap_of_grass_stays_warm_in_warm_air() {
+    play("scene valley 16 335386\ngrow 7\nstep 20\nstep 3\nstep 20\nstep 2\nheat hi0 lo0 2 250 200\ngrow 91\nheat hi0 lo1 0 500 1\n");
+}

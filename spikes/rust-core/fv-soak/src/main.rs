@@ -56,7 +56,7 @@ fn main() {
             let t = Instant::now();
             let r = if args.iter().any(|a| a == "--threads") { run_both(&sc, &opts) } else { run(&sc, &opts) };
             match r {
-                Ok(o) => println!("ok: {} actions, {} ticks, final hash {:016x}, {:.1} s", sc.actions.len(), o.ticks, o.hashes.last().copied().unwrap_or(0), t.elapsed().as_secs_f64()),
+                Ok(o) => println!("ok: {} actions, {} ticks, final hash {:016x}, {:.1} s, {}", sc.actions.len(), o.ticks, o.hashes.last().copied().unwrap_or(0), t.elapsed().as_secs_f64(), if o.reloaded { "saved, loaded and played on the same" } else { "couldn't be saved just then: reload not checked" }),
                 Err(f) => { println!("FAIL {f:#?}"); std::process::exit(1) }
             }
         }
