@@ -26,3 +26,4 @@ covered_grass_loses_its_air	water_unfrozen	below freezing|(grass)|lit: false|fro
 small_tufts_have_no_surface	meta_place	 1000: |: grass at tick	engine (bug 20: surface area rounded down to 0)	repros/2026-12-23-small-cells-have-no-surface	20	2026-12-23
 falling_speck_goes_below_no_heat	impossible	Piece {|substance: 10,|solid_energy: Energy(-	engine (bug 17: specks in falling pieces go below no heat)	repros/2026-12-23-falling-air-cell-negative	17	2026-12-23
 heavier_load_leaves_a_rotten_table_standing	meta_load	substance: 5|its bonds weren't checked|!sound: 1000	engine (bug 26: a piece that sags over 1 cm isn't checked)	repros/2026-12-23-heavier-load-holds	26	2026-12-23
+grass_landing_in_water_keeps_its_heat_spread	temp_range	solid |(grass)|gas: [Mass(0), Mass(0), Mass(0), Mass(0), Mass(0), Mass(0), Mass(0)]|lit: false	engine (bug 27: a piece landing in water puts all its heat in the core)	repros/2026-12-24-grass-lands-in-water	27	2026-12-24
