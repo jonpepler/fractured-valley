@@ -1843,8 +1843,16 @@ impl Bodies {
             for g in 0..c.gas.len() { c.gas[g] += there.gas[g] }
             c.water.0 += there.water.0 - out;
             c.energy += there.energy;
-            c.solid_energy.0 += there.solid_energy.0 - se_out;
-            c.skin.0 += there.skin.0 - sk_out;
+            // The water it took in joins its surface and core as their
+            // capacities share it (`Cell::skin_capacity`: a fixed share of
+            // the solid's, water and all), at the water's own temperature.
+            // (All into the core, a tuft landing in a pool had a core near
+            // 7 000 °C and a surface near no heat at all: WO31 bug 27.)
+            let e_in = (there.solid_energy.0 - se_out) as i128 + (there.skin.0 - sk_out) as i128;
+            let (cs, cc) = (c.skin_capacity(&w.subs).0.max(0) as i128, c.core_capacity(&w.subs).0.max(0) as i128);
+            let to_skin = if cs + cc > 0 { (e_in * cs / (cs + cc)) as i64 } else { 0 };
+            c.skin.0 += to_skin;
+            c.solid_energy.0 += e_in as i64 - to_skin;
             c.nuclear += there.nuclear;
             c.flame += there.flame;
             c.bonds = 0;
