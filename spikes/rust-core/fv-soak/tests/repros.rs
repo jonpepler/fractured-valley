@@ -1017,3 +1017,16 @@ fn blood_can_run_onto_ground_that_is_not_loaded() {
 fn air_a_sinking_tuft_brings_down_does_not_go_into_full_water() {
     play("scene valley 12 184323\nput hi1 hi0 3 3x3x2 solid:3 5\nstep 40\n");
 }
+
+/// Bug 58 (host b13 seed 6700978; this case found by a search on main): a piece
+/// may be over 10 mm into a sleeping one while it lands, as long as that
+/// shrinks every tick (lead, 24 Dec). Pressed by others coming down on it, a
+/// cell of iron goes in deeper instead. (Only the landing is checked:
+/// bug 12's air in iron comes first in a full check.)
+#[test]
+fn a_pile_presses_no_piece_deeper_into_a_resting_one() {
+    let sc = fv_soak::Scenario::parse("fv-soak 1\nscene ground 16 16 24 20533\nput lo6 lo5 2 1x1x1 solid:8 15\nstep 6\nput lo8 lo5 9 1x1x1 solid:7 15\nput lo7 lo3 6 1x3x2 solid:1 15\nput lo9 lo4 11 2x2x2 solid:5 15\nstep 60\n").unwrap();
+    let (mut landing, mut bad) = (fv_soak::Landing::default(), None);
+    fv_soak::watch(&sc, |s, t| if bad.is_none() { bad = landing.check(s).map(|f| (t, f.1)) });
+    assert_eq!(bad, None);
+}
