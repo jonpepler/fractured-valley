@@ -231,3 +231,50 @@ fn a_seedling_grows_where_tall_dead_grass_stood() {
     assert!(t.wood_mass(&sim.world) > wood, "and lays wood");
     assert!(left * 2 < before, "the tall straw falls");
 }
+
+/// Marking what is alive reaches plants on ground no 10 cm cells are held
+/// for: grass put down by hand there, and a tree that died, whose ground the
+/// engine lets go (WO31 bug 34: both were written to out of bounds, which
+/// ended the browser's page).
+#[test]
+fn plants_on_ground_let_go_are_marked_living_or_dead() {
+    let mut sim = generated(10, 5, 1_000, 0);
+    for _ in 0..3 { sim.step() }
+    let mut flora = Flora::new(&sim, 3, 170);
+    // Grass where a column has none marked: as if just put down.
+    let i = flora.columns.iter().position(|c| c.has_grass(&sim.world) && c.live > 0 && { let g = c.grass_at(); sim.world.try_idx(g[0], g[1], g[2]).is_none() }).expect("grass on ground let go");
+    let g = flora.columns[i].grass_at();
+    let was = *sim.world.get(g[0], g[1], g[2]);
+    flora.columns[i].live = was.solid_mass().0;
+    sim.edit_kept(|w, _| w.set(g[0], g[1], g[2], fv_core::cell::Cell { living: false, ..was }));
+    flora.mark_living(&mut sim);
+    assert!(sim.world.get(g[0], g[1], g[2]).living, "live grass is marked");
+    flora.columns[i].live = 0;
+    flora.mark_living(&mut sim);
+    assert!(!sim.world.get(g[0], g[1], g[2]).living, "and straw isn't");
+    // A leafy place of a dead tree, up where nothing is held.
+    let (x, y) = (sim.world.nx / 2, sim.world.ny / 2);
+    let k = (0..64).find_map(|_| match flora.plant_tree_why(&mut sim, x, y, 0) { Ok(k) => Some(k), Err(_) => { sim.step(); None } }).expect("a seedling");
+    let mut t = flora.trees[k].clone();
+    let away = (0..sim.world.nx).step_by(B).find(|&x| { let c = flora.columns[flora.col_at[y * sim.world.nx + x] as usize].grass_at(); sim.world.try_idx(c[0], c[1], c[2]).is_none() }).expect("ground let go");
+    let b = flora.columns[flora.col_at[y * sim.world.nx + away] as usize];
+    t.base = b.soil_at(0).map(|v| v as u16);
+    t.alive = false;
+    assert!(t.claimed_cells(&sim.world).iter().any(|&i| i >= sim.world.cells.len()), "it reaches past what is held");
+    // Leaves marked living in the air round its foot, on some of its places.
+    let leaf = fv_core::world::kept_of(&fv_core::cell::Cell { living: true, ..fv_core::cell::Cell::solid_of(fv_core::substance::LEAVES, 100, 1_000, fv_core::units::celsius(12), &sim.world.subs) });
+    let mut put = Vec::new();
+    sim.edit_kept(|w, _| for z in 1..5 { for y in b.y as usize - 1..b.y as usize + 2 { for x in (b.x as usize).max(1) - 1..b.x as usize + 2 {
+        let p = [x, y, b.top as usize + z];
+        if !w.get(p[0], p[1], p[2]).has_solid() { w.set(p[0], p[1], p[2], leaf); put.push(p) }
+    }}});
+    let gaps = (sim.energy_gap(), sim.mass_gap());
+    flora.trees[k] = t;
+    flora.mark_living(&mut sim);
+    let dead = put.iter().filter(|p| !sim.world.get(p[0], p[1], p[2]).living).count();
+    eprintln!("{dead} of {} leaf cells are the dead tree's", put.len());
+    assert!(dead > 0 && dead < put.len(), "its own leaves are marked dead, no others");
+    assert_eq!((sim.energy_gap(), sim.mass_gap()), gaps, "marking moves no matter");
+    // And days pass over it all.
+    flora.grow_days(&mut sim, 2);
+}

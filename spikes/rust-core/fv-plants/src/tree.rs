@@ -2466,9 +2466,19 @@ pub fn can_germinate(w: &World, cell: [usize; 3], sp: &Species, owned: &std::col
 pub enum Germ { Yes, Blocked, Dry, Dark }
 
 /// Marks the leaf cells a tree holds as living, or dead if it is
-/// (`Cell::living`; see [`crate::flora::Flora::mark_living`]).
+/// (`Cell::living`; see [`crate::flora::Flora::mark_living`]). Its places may
+/// be in bricks the world holds no cells of (a dead tree's ground isn't held
+/// at 10 cm), so only inside `Sim::edit_kept`.
 pub fn mark_living(w: &mut World, t: &Tree) {
-    for i in t.claimed_cells(w) { if w.cells[i].substance == LEAVES { w.cells[i].living = t.alive } }
+    for p in t.footprint(w, &t.starts()).1.into_iter().flatten().map(|(c, _)| us(c)) {
+        let c = *w.get(p[0], p[1], p[2]);
+        if c.substance != LEAVES || c.living == t.alive { continue }
+        match w.try_idx(p[0], p[1], p[2]) {
+            // (Moves no matter: the brick sleeps on.)
+            Some(i) if w.at_10cm(p[0], p[1], p[2]) => w.cells[i].living = t.alive,
+            _ => w.set(p[0], p[1], p[2], fv_core::cell::Cell { living: t.alive, ..c }),
+        }
+    }
 }
 
 /// Records a tree as one standing structure in the engine's bonds (the

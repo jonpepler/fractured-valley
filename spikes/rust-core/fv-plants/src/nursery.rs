@@ -500,7 +500,7 @@ impl Flora {
         tree.sync(&sim.world, &want);
         // It stands: bonded and anchored on its roots, as it grew.
         crate::tree::bond_structure(&mut sim.world, &tree, &self.columns, &self.col_at);
-        crate::tree::mark_living(&mut sim.world, &tree);
+        sim.edit_kept(|w, _| crate::tree::mark_living(w, &tree));
         self.trees.push(tree);
         Ok(id)
     }

@@ -155,11 +155,14 @@ impl Flora {
     /// Done with [`Flora::bond_trees`]; [`crate::live::pulse`] keeps the
     /// grass's up to date on the live clock. Changes no matter.
     pub fn mark_living(&self, sim: &mut Sim) {
-        let w = &mut sim.world;
-        for c in &self.columns { c.mark_living(w) }
-        for c in w.cells.iter_mut() { if c.living && c.substance == NONE { c.living = false } }
-        // The dead ones first: a living tree may hold a cell a dead one did.
-        for alive in [false, true] { for t in self.trees.iter().filter(|t| t.alive == alive) { crate::tree::mark_living(w, t) } }
+        // (Grass put down by hand, or a dead tree, may stand on ground the
+        // engine holds at 40 cm: `edit_kept` takes changes there too.)
+        sim.edit_kept(|w, _| {
+            for c in &self.columns { c.mark_living(w) }
+            for c in w.cells.iter_mut() { if c.living && c.substance == NONE { c.living = false } }
+            // The dead ones first: a living tree may hold a cell a dead one did.
+            for alive in [false, true] { for t in self.trees.iter().filter(|t| t.alive == alive) { crate::tree::mark_living(w, t) } }
+        })
     }
 
     /// Has the engine hold the ground of every living tree at 10 cm (a
@@ -532,7 +535,7 @@ impl Flora {
         let doy = self.doy();
         let t = crate::tree::plant(sim, &self.columns, &self.col_at, x, y, species, id, seed, doy).ok_or(NoPlant::NoRoom)?;
         crate::tree::bond_structure(&mut sim.world, &t, &self.columns, &self.col_at);
-        crate::tree::mark_living(&mut sim.world, &t);
+        sim.edit_kept(|w, _| crate::tree::mark_living(w, &t));
         self.next_id += 1;
         self.trees.push(t);
         Ok(self.trees.len() - 1)
