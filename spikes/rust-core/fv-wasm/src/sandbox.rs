@@ -949,8 +949,8 @@ impl Sandbox {
         let t = self.sim.totals();
         let imp = self.sim.first_impossible().map(|i| { let s = format!("{i:?}"); s.chars().take(160).collect::<String>() });
         format!(
-            "\"books_tick\":{},\"hash\":\"{}\",\"energy_gap\":\"{}\",\"mass_gap\":\"{}\",\"first_impossible\":{}",
-            self.sim.world.tick, crate::hex(self.sim.hash()), self.sim.books.energy_gap(&t), self.sim.books.mass_gap(&t),
+            "\"books_tick\":{},\"hash\":\"{}\",\"digest\":\"{}\",\"energy_gap\":\"{}\",\"mass_gap\":\"{}\",\"first_impossible\":{}",
+            self.sim.world.tick, crate::hex(self.sim.hash()), crate::hex(self.digest()), self.sim.books.energy_gap(&t), self.sim.books.mass_gap(&t),
             match imp { Some(s) => format!("{:?}", s), None => "null".into() },
         )
     }

@@ -27,6 +27,9 @@ export type ToWorker =
   | { type: 'die' }
   | { type: 'grow'; days: number }
   | { type: 'step' }
+  // Save the world (Sandbox::save), or start from a save (a peer joining late).
+  | { type: 'save' }
+  | { type: 'load'; bytes: ArrayBuffer; threads: number }
   | { type: 'put'; box: [number, number, number, number, number, number]; kind: 'solid' | 'air' | 'water'; substance: number; bonded: boolean; um: number; tempC: number }
   | { type: 'hold'; at: [number, number, number] | null; joules: number; waterUm: number; brush: number }
   | { type: 'bench'; options: BenchOptions }
@@ -39,6 +42,8 @@ export type FromWorker =
   | { type: 'world'; size: [number, number, number]; ground: number; living: LivingCaps }
   | { type: 'tick'; view: ArrayBuffer; living: ArrayBuffer; stats: string; msPerTick: number; ticks: number; behind: boolean; memoryMB: number }
   | { type: 'bench-progress'; line: string }
+  // A save's bytes, or why it can't be saved now (try again after a tick).
+  | { type: 'saved'; bytes: ArrayBuffer | null; error: string }
   // How far a skip ahead has got (days of `of`), for the page's buttons.
   | { type: 'skip-progress'; days: number; of: number }
   | { type: 'bench-done'; text: string; json: unknown }
@@ -189,6 +194,28 @@ self.onmessage = async ({ data }: MessageEvent<ToWorker>) => {
         sim = data.scene === 'generated' ? fv.Sandbox.generated(x, data.seed) : new fv.Sandbox(data.scene, x, y, z, data.seed)
         const size = Array.from(sim.size()) as [number, number, number]
         post({ type: 'world', size, ground: sim.ground(size[0] >> 1, size[1] >> 1), living: livingCaps(sim) })
+        due = performance.now()
+        booksDirty = true
+        send(0, 0, false)
+        break
+      }
+      case 'save': {
+        if (!sim) { post({ type: 'saved', bytes: null, error: 'no world' }); break }
+        try {
+          const b = sim.save()
+          const bytes = b.buffer.slice(b.byteOffset, b.byteOffset + b.byteLength) as ArrayBuffer
+          post({ type: 'saved', bytes, error: '' }, [bytes])
+        } catch (e) { post({ type: 'saved', bytes: null, error: String(e) }) }
+        break
+      }
+      case 'load': {
+        if (!fv) await init(data.threads)
+        sim?.free()
+        sim = null
+        const loaded = fv.Sandbox.load(new Uint8Array(data.bytes))
+        sim = loaded
+        const size = Array.from(loaded.size()) as [number, number, number]
+        post({ type: 'world', size, ground: loaded.ground(size[0] >> 1, size[1] >> 1), living: livingCaps(loaded) })
         due = performance.now()
         booksDirty = true
         send(0, 0, false)

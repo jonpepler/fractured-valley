@@ -1,0 +1,86 @@
+// node tests/sandbox-join.mjs [chromium|webkit]
+// A peer joining late (lead, 24 Dec): two sandbox pages in one browser. The
+// host runs a world, saves it (Sandbox::save) and the joiner starts from
+// those bytes (Sandbox::load). Then both step in lockstep, the same edits
+// sent to each, and their state digests (the engine's hash and every
+// part's state) must be equal every tick. A box with a fire, then the
+// generated valley.
+import { pw, serve } from './lib.mjs'
+
+const engine = process.argv[2] ?? 'chromium'
+const server = await serve(4187)
+const browser = engine === 'chromium' ? await pw.chromium.launch({ args: ['--enable-unsafe-swiftshader', '--use-angle=swiftshader', '--ignore-gpu-blocklist'] }) : await pw[engine].launch()
+const fails = []
+const check = (ok, what) => { console.log(`${ok ? 'PASS' : 'FAIL'} ${what}`); if (!ok) fails.push(what) }
+const stats = page => page.evaluate(() => window.sandbox?.stats ?? null).catch(() => null)
+const until = async (page, what, f, timeout = 300_000) => {
+  const t0 = Date.now()
+  for (;;) {
+    const s = await stats(page)
+    if (s && f(s)) { console.log(`  step ${what}: ${Date.now() - t0} ms (tick ${s.tick})`); return s }
+    if (Date.now() - t0 > timeout) throw new Error(`${what}: timed out (last stats ${JSON.stringify(s)})`)
+    await page.waitForTimeout(50)
+  }
+}
+const ready = async page => {
+  // The first load reloads itself once the service worker is in.
+  for (let i = 0; i < 600; i++) {
+    const ok = await page.evaluate(() => crossOriginIsolated && !!window.sandbox?.load).catch(() => false)
+    if (ok) return
+    await page.waitForTimeout(100)
+  }
+  throw new Error('page never cross-origin isolated')
+}
+
+async function join(name, url, edits) {
+  const host = await browser.newPage({ viewport: { width: 800, height: 500 } })
+  const joiner = await browser.newPage({ viewport: { width: 800, height: 500 } })
+  for (const p of [host, joiner]) p.on('pageerror', e => fails.push(`${name}: page error: ${e.message}`))
+  await host.goto(`${server.url}index.html?autostart=1&threads=2&webgl=1&frames=manual&${url}`)
+  await ready(host)
+  await until(host, `${name}: host running`, s => s.tick >= 8, 300_000)
+  await host.evaluate(() => window.sandbox.post({ type: 'run', paused: true, speed: 1 }))
+  // The save: tried again after a tick while something waits for its ground.
+  let saved
+  for (let k = 0; k < 40; k++) {
+    saved = await host.evaluate(async () => { const r = await window.sandbox.save(); return { bytes: r.bytes ? Array.from(new Uint8Array(r.bytes)) : null, error: r.error } })
+    if (saved.bytes) break
+    console.log(`  ${name}: save waits (${saved.error})`)
+    const t = (await stats(host)).tick
+    await host.evaluate(() => window.sandbox.post({ type: 'step' }))
+    await until(host, `${name}: host one more tick`, s => s.tick > t, 60_000)
+  }
+  check(!!saved.bytes, `${name}: saved (${saved.bytes?.length ?? 0} bytes)`)
+  const h = await until(host, `${name}: host books`, s => s.books_tick === s.tick, 60_000)
+  await joiner.goto(`${server.url}index.html?threads=2&webgl=1&frames=manual`)
+  await ready(joiner)
+  await joiner.evaluate(bytes => window.sandbox.load(new Uint8Array(bytes).buffer), saved.bytes)
+  await joiner.evaluate(() => window.sandbox.post({ type: 'run', paused: true, speed: 1 }))
+  const j = await until(joiner, `${name}: joiner loaded`, s => s.tick === h.tick && s.books_tick === s.tick, 300_000)
+  check(j.digest === h.digest, `${name}: joiner's digest at the load ${j.digest} = host's ${h.digest}`)
+  let same = 0
+  for (let k = 0; k < 30; k++) {
+    for (const p of [host, joiner]) {
+      for (const m of edits(k)) await p.evaluate(m => window.sandbox.post(m), m)
+      await p.evaluate(() => window.sandbox.post({ type: 'step' }))
+    }
+    const t = h.tick + k + 1
+    const [a, b] = [await until(host, `${name}: host tick ${t}`, s => s.tick === t && s.books_tick === t, 120_000), await until(joiner, `${name}: joiner tick ${t}`, s => s.tick === t && s.books_tick === t, 120_000)]
+    if (a.digest !== b.digest) { check(false, `${name}: digests differ ${k + 1} ticks after the join: ${a.digest} / ${b.digest}`); break }
+    if (a.energy_gap !== '0' || a.mass_gap !== '0' || b.energy_gap !== '0' || b.mass_gap !== '0') { check(false, `${name}: books at tick ${t}`); break }
+    same++
+  }
+  check(same === 30, `${name}: the same digest for 30 ticks after the join, edits and all (${same})`)
+  await host.close(); await joiner.close()
+}
+
+try {
+  await join('campfire', 'scene=campfire&size=24,24,16&seed=3', k =>
+    k === 4 ? [{ type: 'put', box: [4, 4, 6, 5, 5, 7], kind: 'solid', substance: 3, bonded: true, um: 0, tempC: 15 }]
+    : k >= 8 && k < 16 ? [{ type: 'hold', at: [5, 5, 7], joules: 400, waterUm: 0, brush: 0 }]
+    : k === 16 ? [{ type: 'hold', at: null, joules: 0, waterUm: 0, brush: 0 }] : [])
+  await join('valley', 'scene=generated&metres=16&seed=7', () => [])
+} catch (e) { fails.push(String(e)); console.log(`FAIL ${e}`) }
+await browser.close(); server.stop()
+if (fails.length) { console.log(`${fails.length} failed`); process.exit(1) }
+console.log('all passed')

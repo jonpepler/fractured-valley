@@ -96,6 +96,12 @@ jobs:
         if: runner.os == 'Linux'
         working-directory: spikes/rust-core/web
         run: node tests/peers.mjs
+      - name: Sandbox late join (save, load in a second page, 30 ticks in lockstep with equal digests; Chromium and WebKit)
+        if: runner.os == 'Linux'
+        working-directory: spikes/rust-core/web
+        run: |
+          node tests/sandbox-join.mjs
+          node tests/sandbox-join.mjs webkit
       - name: Sandbox smoke test (place, ignite, 100 ticks, gaps 0; the generated valley; quick benchmark; Chromium and WebKit)
         if: runner.os == 'Linux'
         working-directory: spikes/rust-core/web

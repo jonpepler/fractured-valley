@@ -98,6 +98,16 @@ let frameCost = 0, drawnAt = 0, drewLast = false
 // Back from a hidden tab: the gap isn't a frame's cost.
 document.addEventListener('visibilitychange', () => { drewLast = false })
 api.requestDraw = () => { drawWanted = true }
+/** Save the world: its bytes, or why not now (Sandbox::save). */
+let saveWaiting: ((r: { bytes: ArrayBuffer | null; error: string }) => void) | null = null
+api.save = () => new Promise<{ bytes: ArrayBuffer | null; error: string }>(res => { saveWaiting = res; send({ type: 'save' }) })
+/** Start from a save's bytes instead of a new world (a peer joining late). */
+api.load = (bytes: ArrayBuffer) => {
+  if (!worker) startWorker()
+  error = ''
+  const m: ToWorker = { type: 'load', bytes, threads: +$<HTMLInputElement>('threads').value }
+  worker.postMessage(m, [bytes])
+}
 /** Draw only when asked from now on (or again every frame): a test can
  * stop the drawing, ask for one frame and wait for it to be drawn
  * (`drawn` counts frames) before taking a screenshot. */
@@ -226,6 +236,7 @@ function startWorker() {
         Object.assign(api, { stats, backend: screen?.backend(), build: ready?.build, threads: ready?.threads, why: ready?.why, memoryMB: data.memoryMB })
         break
       case 'bench-progress': $('benchStatus').textContent = data.line; break
+      case 'saved': { const r = saveWaiting; saveWaiting = null; r?.(data); break }
       case 'skip-progress': {
         // The skip buttons show how far a skip has got, and wait meanwhile.
         const going = data.days < data.of
