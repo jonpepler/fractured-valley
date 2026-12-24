@@ -12,8 +12,9 @@
 //! Between them, whoever drives the bodies keeps what [`crate::Bodies::step`]
 //! last gave it: outcomes are given out once.
 //!
-//! ## Layout (version 16, the byte 'G': as v15 with a body's
-//! `thirst` after its `gut_ash`, and `Bodies::soaked_q` after the deaths. Version 15, 'F', was v14, but fat counts its own energy
+//! ## Layout (version 17, the byte 'H': as v16 with drinking, mode
+//! 13, and its outcome, 19. Version 16, 'G', was v15 with a body's `thirst`
+//! after its `gut_ash`, and `Bodies::soaked_q` after the deaths. Version 15, 'F', was v14, but fat counts its own energy
 //! and warmth (39.15 MJ/kg), so an older body's books wouldn't close.
 //! Version 14, 'E', was v13 with the collapse, mode 12, and its outcome, 18. Version 13, 'D', was v12 with `gut_ash`, `absorbed` and
 //! `absorbed_q` after a body's `gut_heat`, and an eater's `mouth_dry` after
@@ -39,7 +40,7 @@
 //! 2 was v1 plus a build's mass and plan, and a body's fore feet and gait)
 //!
 //! ```text
-//! "FVBG"                       magic: "FVB" + version byte b'G' (sixteen)
+//! "FVBH"                       magic: "FVB" + version byte b'H' (seventeen)
 //! u32 n, then n × Body          in list order
 //! u32 m, then m × ([i64;3] cell, i64 µN)   Bodies::loads, as is
 //! u32 k, then k × (u64 id, Outcome)        Bodies::pending, in order
@@ -60,6 +61,7 @@
 use crate::body::*;
 use crate::collapse::{Collapse, JOINTS};
 use crate::climb::{ONE as GRIP_ONE, Climbing, Grip, Hold, At, Phase, Search, Way};
+use crate::drink::{Drinking, Stage as DStage};
 use crate::eat::{Eating, Taking};
 use crate::fly::{Flying, Stage as FStage};
 use crate::joint::{Joint, Role, Stage};
@@ -70,7 +72,7 @@ use fv_core::ext_tags::BODIES;
 use fv_core::sim::Sim;
 
 /// The format's magic: "FVB" and the version.
-pub const MAGIC: &[u8; 4] = b"FVBG";
+pub const MAGIC: &[u8; 4] = b"FVBH";
 
 /// Every body and the loads, as bytes.
 pub fn encode(b: &Bodies) -> Vec<u8> {
@@ -349,6 +351,15 @@ fn put_mode(w: &mut W, m: &Mode) {
         Mode::Pounce(p) => { w.u8(9); put_pouncing(w, p) }
         Mode::Fly(f) => { w.u8(10); put_flying(w, f) }
         Mode::Rest(r) => { w.u8(11); put_resting(w, r) }
+        Mode::Drink(Drinking { cell, want, mass, t, down, stage }) => {
+            w.u8(13);
+            w.i64s(cell);
+            w.i64(*want);
+            w.i64(*mass);
+            w.u32(*t);
+            w.u32(*down);
+            w.u8(match stage { DStage::Down => 0, DStage::Drink => 1, DStage::Up => 2 });
+        }
         Mode::Collapse(Collapse { t, still, at, was, from }) => {
             w.u8(12);
             w.u32(*t);
@@ -494,6 +505,7 @@ fn put_outcome(w: &mut W, o: &Outcome) {
         Outcome::Pounced { hit, miss } => { w.u8(16); w.bool(*hit); w.i64(*miss) }
         Outcome::Landed { miss } => { w.u8(17); w.i64(*miss) }
         Outcome::Collapsed => w.u8(18),
+        Outcome::Drank { mass } => { w.u8(19); w.i64(*mass) }
     }
 }
 
@@ -604,7 +616,7 @@ fn get_held(r: &mut R) -> Result<Held, String> {
 }
 
 fn get_mode(r: &mut R) -> Result<Mode, String> {
-    Ok(match r.tag("mode", 12)? {
+    Ok(match r.tag("mode", 13)? {
         0 => Mode::Stand,
         1 => Mode::Walk { goal: r.i64s()?, speed: r.i64()? },
         2 => Mode::Fall { from_z: r.i64()? },
@@ -614,6 +626,10 @@ fn get_mode(r: &mut R) -> Result<Mode, String> {
         6 => Mode::Eat(get_eating(r)?),
         7 => Mode::Take(get_taking(r)?),
         8 => Mode::Posture(Posing { posture: get_posture(r)?, t: r.u32()?, under: [r.opt(|r| r.i64s())?, r.opt(|r| r.i64s())?, r.opt(|r| r.i64s())?] }),
+        13 => Mode::Drink(Drinking {
+            cell: r.i64s()?, want: r.i64()?, mass: r.i64()?, t: r.u32()?, down: r.u32()?,
+            stage: match r.tag("drink stage", 2)? { 0 => DStage::Down, 1 => DStage::Drink, _ => DStage::Up },
+        }),
         12 => {
             let (t, still) = (r.u32()?, r.u32()?);
             let mut three = [[[0i64; 3]; JOINTS]; 3];
@@ -775,7 +791,7 @@ fn get_taking(r: &mut R) -> Result<Taking, String> {
 }
 
 fn get_outcome(r: &mut R) -> Result<Outcome, String> {
-    Ok(match r.tag("outcome", 18)? {
+    Ok(match r.tag("outcome", 19)? {
         0 => Outcome::Arrived,
         1 => Outcome::Stopped,
         2 => Outcome::Interrupted,
@@ -794,6 +810,7 @@ fn get_outcome(r: &mut R) -> Result<Outcome, String> {
         15 => Outcome::Posed(get_posture(r)?),
         16 => Outcome::Pounced { hit: r.bool()?, miss: r.i64()? },
         17 => Outcome::Landed { miss: r.i64()? },
-        _ => Outcome::Collapsed,
+        18 => Outcome::Collapsed,
+        _ => Outcome::Drank { mass: r.i64()? },
     })
 }

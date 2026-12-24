@@ -45,7 +45,7 @@
 //! `over_coarse_air_the_breath_stays_around_the_body`).
 //!
 //! Water it is short of ([`Body::thirst`]) comes from what is in its stomach,
-//! drunk or eaten ([`take_up_water`]).
+//! drunk (`drink`) or eaten ([`take_up_water`]).
 //!
 //! Other gaps: a body short of oxygen doesn't suffocate; water it isn't short
 //! of, and what can't be digested, stay in the gut (no waste), and a

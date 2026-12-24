@@ -428,6 +428,7 @@ fn biped_figure(b: &Body, w: Option<&World>, partner: Option<&Body>, tick: u64, 
         }
         Mode::Climb(c) => (climb(b, w, &r, fr, t, c), Hint::Stand, 0),
         Mode::Eat(e) => (eat(b, &r, fr, t, frac, e), Hint::Graze, 0),
+        Mode::Drink(d) => (drink(b, &r, fr, t, frac, d), Hint::Graze, 0),
         Mode::Take(k) => (take(b, &r, t, frac, k), Hint::Stand, 0),
         Mode::Rest(rs) => (rest(b, &r, fr, t, frac, rs), rest_hint(rs), 0),
         // Quadrupeds only (`Bodies::act` refuses them for people).
@@ -1499,6 +1500,22 @@ fn eat(b: &Body, r: &Rig, fr: Frame, t: f32, frac: f32, e: &crate::eat::Eating) 
     pose
 }
 
+/// Drinking (`drink`): kneeling at the water, both hands cupped, down into it
+/// and up to the mouth every other mouthful.
+fn drink(b: &Body, r: &Rig, fr: Frame, t: f32, frac: f32, d: &crate::drink::Drinking) -> Pose {
+    let mut p = stand(b, r, fr, t).blend_rigid(&kneel_both(b, r, fr, t, 0.6), min_jerk(d.low(frac)), r);
+    if d.stage != crate::drink::Stage::Drink { return p }
+    let up = 0.5 - 0.5 * (TAU * (d.t as f32 + frac) / (2 * crate::drink::GULP) as f32).cos();
+    let mouth = comb(&[(p.0[HEAD], 1.0), (fr.f, 1.1), (UP, -0.6)]);
+    let c = units([d.cell[0] * CELL + CELL / 2, d.cell[1] * CELL + CELL / 2, d.cell[2] * CELL + CELL / 2]);
+    for k in 0..2 {
+        let s = side(k);
+        let hand = add(lerp(c, mouth, up), mul(fr.l, s * 0.4));
+        p.arm(r, k, hand, comb(&[(fr.l, s), (UP, -0.5), (fr.f, -0.3)]));
+    }
+    p
+}
+
 /// Taking (`eat::Taking`): the body turns to the cell over `eat::TURN`
 /// ticks; the hand goes out to the cell's near face on a minimum-jerk path
 /// (the body stooping, hips back and knees bent, as far as the target
@@ -1822,6 +1839,15 @@ fn quad_figure(b: &Body, w: Option<&World>, q: &crate::body::Quad, tick: u64, fr
             let up = 1.0 - (*ticks as f32 - frac) / GET_UP;
             look.lie = 1.0 - min_jerk(up.clamp(0.0, 1.0));
             for k in 0..4 { feet[k] = planted(k) }
+        }
+        Mode::Drink(d) => {
+            // Head down to the water, the snout working a little in it.
+            hint = Hint::Graze;
+            for k in 0..4 { feet[k] = planted(k) }
+            let sp = quad_spine(b, &r, fr, g0, &feet, &look);
+            let mut hd = head_down(&r, fr, sp.1, d.cell[2] as f32 / K, None);
+            hd[2][2] += 0.03 * (t * 1.9).sin();
+            look.head = Some(lerp3(quad_head(&r, fr, sp.1, &sp, &look), hd, min_jerk(d.low(frac))));
         }
         Mode::Eat(_) => {
             hint = Hint::Graze;
@@ -2201,7 +2227,7 @@ fn rise(joint: usize) -> (f32, f32) {
 }
 
 fn kind(m: &Mode) -> u8 {
-    match m { Mode::Stand => 0, Mode::Walk { .. } => 1, Mode::Fall { .. } => 2, Mode::Lie { .. } => 3, Mode::Climb(_) => 4, Mode::Joint(_) => 5, Mode::Eat(_) => 6, Mode::Take(_) => 7, Mode::Posture(_) => 8, Mode::Pounce(_) => 9, Mode::Fly(_) => 10, Mode::Rest(_) => 11, Mode::Collapse(_) => 12 }
+    match m { Mode::Stand => 0, Mode::Walk { .. } => 1, Mode::Fall { .. } => 2, Mode::Lie { .. } => 3, Mode::Climb(_) => 4, Mode::Joint(_) => 5, Mode::Eat(_) => 6, Mode::Take(_) => 7, Mode::Posture(_) => 8, Mode::Pounce(_) => 9, Mode::Fly(_) => 10, Mode::Rest(_) => 11, Mode::Collapse(_) => 12, Mode::Drink(_) => 13 }
 }
 
 /// An animal getting up to stand, ticks (1.1 s) [U].

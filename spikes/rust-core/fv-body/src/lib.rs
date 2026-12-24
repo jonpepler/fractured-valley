@@ -18,6 +18,7 @@ pub mod breath;
 pub mod collapse;
 pub mod climb;
 pub mod die;
+pub mod drink;
 pub mod eat;
 pub mod fall;
 pub mod fly;
@@ -71,6 +72,10 @@ pub enum Act {
     /// (`eat`: `Took` when the hand is back). A person kneels first for a
     /// cell at its feet, and stands up after (`rest`: `Took` once up).
     Take { cell: [i64; 3], hand: usize },
+    /// Drink up to `mass` µg from the open water in `cell`, which must be in
+    /// reach (`drink`): `Drank` once it is up again. Only a mind's choice
+    /// should call this.
+    Drink { cell: [i64; 3], mass: i64 },
     /// A quadruped settles into a still posture (`wild`), a person into
     /// one of theirs (`wild::Posture::PERSON`: stoop, kneel, sit, lie;
     /// `rest`): `Posed` when settled. Another's posture: `Refused`.
@@ -227,8 +232,9 @@ impl Bodies {
         let was_walk = matches!(b.mode, Mode::Walk { .. });
         let was_eat = matches!(b.mode, Mode::Eat(_));
         let was_take = matches!(b.mode, Mode::Take(_));
-        // Only standing still or a new walk replaces an eat or a take.
-        if (was_eat || was_take) && !matches!(act, Act::Stand | Act::WalkTo { .. }) { return Some(Outcome::Refused) }
+        let was_drink = matches!(b.mode, Mode::Drink(_));
+        // Only standing still or a new walk replaces an eat, a take or a drink.
+        if (was_eat || was_take || was_drink) && !matches!(act, Act::Stand | Act::WalkTo { .. }) { return Some(Outcome::Refused) }
         if was_eat {
             pending.push((id, Outcome::Interrupted));
             if let Some(o) = eat::stop(b) { pending.push((id, o)) }
@@ -237,6 +243,11 @@ impl Bodies {
             // The hand comes back at once, with whatever it holds.
             pending.push((id, Outcome::Interrupted));
             if let Some(o) = eat::stop_take(b) { pending.push((id, o)) }
+            b.mode = Mode::Stand;
+        }
+        if was_drink {
+            pending.push((id, Outcome::Interrupted));
+            if let Some(o) = drink::stop(b) { pending.push((id, o)) }
             b.mode = Mode::Stand;
         }
         // A posture or a crouch the new act replaces (a lying body gets up).
@@ -254,6 +265,7 @@ impl Bodies {
             Act::LetGo => Some(Outcome::Refused),
             Act::Take { cell, hand } if b.build.plan == Plan::Biped && rest::at_feet(b, cell) => rest::take_kneeling(b, cell, hand, sim),
             Act::Take { cell, hand } => eat::take(b, cell, hand, sim),
+            Act::Drink { cell, mass } => drink::start(b, cell, mass, sim),
             Act::Eat { hand } => eat::start(b, hand, &sim.world.subs),
             Act::Hug { partner } => joint::hug(&mut self.list, id, partner, sim.world.tick),
             Act::Carry { partner } => joint::carry(&mut self.list, id, partner, sim.world.tick),
@@ -367,6 +379,15 @@ impl Bodies {
                         b.lift_feet();
                         b.mode = Mode::Fall { from_z: b.pos[2] };
                         took
+                    }
+                }
+                Mode::Drink(d) => {
+                    if supported(b, &sim.world) { drink::step(b, d, sim) } else {
+                        out.push((b.id, Outcome::Interrupted));
+                        let had = drink::stop(b);
+                        b.lift_feet();
+                        b.mode = Mode::Fall { from_z: b.pos[2] };
+                        had
                     }
                 }
                 // Joint acts run below, a pair at a time.

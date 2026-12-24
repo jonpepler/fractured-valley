@@ -71,6 +71,8 @@ pub enum Mode {
     Fly(crate::fly::Flying),
     /// Coming down as it dies, its muscles gone (see `collapse`).
     Collapse(crate::collapse::Collapse),
+    /// Drinking from open water (see `drink`).
+    Drink(crate::drink::Drinking),
 }
 
 /// Where a foot is planted: the support cell and the point on its top face,
@@ -123,6 +125,8 @@ pub enum Outcome {
     /// Ate `mass` µg holding `energy` µJ of food energy.
     Ate { mass: i64, energy: i64 },
     Took { mass: i64 },
+    /// Drank `mass` µg of water (`Act::Drink`).
+    Drank { mass: i64 },
     /// Lifted another body (`mass` µg) and holds it, ready to carry.
     Lifted { mass: i64 },
     Refused,

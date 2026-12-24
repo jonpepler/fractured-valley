@@ -1184,7 +1184,7 @@ fn mode_name(m: &Mode) -> String {
     match m {
         Mode::Stand => "stand".into(), Mode::Walk { speed, .. } => if *speed >= walk::run_speed(Build::PERSON.leg) { "run".into() } else { "walk".into() },
         Mode::Fall { .. } => "fall".into(), Mode::Lie { ticks } => if (*ticks as f32) < pose::GET_UP { "get-up".into() } else { "lie".into() },
-        Mode::Climb(_) => "climb".into(), Mode::Eat(_) => "eat".into(), Mode::Take(_) => "take".into(), Mode::Joint(j) => format!("{:?}", j.role).to_lowercase(),
+        Mode::Climb(_) => "climb".into(), Mode::Eat(_) => "eat".into(), Mode::Take(_) => "take".into(), Mode::Drink(_) => "drink".into(), Mode::Joint(j) => format!("{:?}", j.role).to_lowercase(),
         Mode::Posture(p) => format!("{:?}", p.posture).to_lowercase(),
         Mode::Rest(r) => match r.stage {
             fv_body::rest::Stage::Settle => format!("{:?}-down", r.posture).to_lowercase(),
