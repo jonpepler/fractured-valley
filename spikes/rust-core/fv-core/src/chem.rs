@@ -431,6 +431,13 @@ pub fn ignite_energy(c: &Cell, subs: &[Substance], ambient: Temperature) -> i64 
 /// front never goes back (what has caught keeps burning).
 pub fn advance_front(c: &mut Cell, subs: &[Substance], ambient: Temperature) {
     if c.front >= FRONT_FULL || !fine_fuel(c, subs) || c.solid[VOLATILE].0 <= 0 { return }
+    if let Some(share) = front_held(c, subs, ambient) { c.front = c.front.max(share) }
+}
+
+/// The share of a fine-fuel cell the heat its surface holds could bring to
+/// ignition, if that is at least the thinnest slab that can catch (see
+/// [`advance_front`]); `None` below it.
+fn front_held(c: &Cell, subs: &[Substance], ambient: Temperature) -> Option<u16> {
     let skin = c.skin_capacity(subs);
     let held = (c.skin - skin * ambient).0.max(0);
     let need = ignite_energy(c, subs, ambient);
@@ -442,7 +449,7 @@ pub fn advance_front(c: &mut Cell, subs: &[Substance], ambient: Temperature) {
     let beta_sigma = (s.surface_per_volume as i128 * (1_000_000_000 - s.porosity.0 as i128 * 1_000_000_000 / (1u128 << 32) as i128) / 1_000_000_000).max(1);
     let slab = (FRONT_FULL as i128 * 1_000 / (beta_sigma * CELL_MM as i128)).min(FRONT_FULL as i128);
     let share = (held as i128 * FRONT_FULL as i128 / need as i128).min(FRONT_FULL as i128);
-    if share >= slab { c.front = c.front.max(share as u16) }
+    (share >= slab).then_some(share as u16)
 }
 
 /// Whether a cell can light burnable gas: its gas is past ignition, or it
@@ -796,6 +803,7 @@ pub fn react_cell(c: Cell, subs: &[Substance], t: &Tables, ambient: Temperature,
 fn react_inner(mut c: Cell, subs: &[Substance], t: &Tables, ambient: Temperature, reach: u32, wind: i64, daylight: i64) -> Cell {
     let pilot = reach > 0;
     // Whether a flame burns here this tick is decided below, afresh.
+    let was_lit = c.lit;
     c.lit = false;
     advance_front(&mut c, subs, ambient);
     let ml = c.gas_volume_ml(subs);
@@ -1180,12 +1188,13 @@ fn react_inner(mut c: Cell, subs: &[Substance], t: &Tables, ambient: Temperature
         }
     }
     // A fine-fuel front is fuel burning: with no flame in the cell this
-    // tick and none reaching it, it is out. It caught where the heat held
-    // could light it (`advance_front`) and catches again there next tick
-    // while that heat is held; without this, a front gasified its share at
-    // the burning rate whatever its temperature, for as long as the fuel
-    // lasted (WO31 bug 48: a tuft at 7 °C lost 1.8 g in 12 s with no flame,
-    // and in frost its own heat paid for it until it froze).
-    if c.front > 0 && !c.lit && reach == 0 { c.front = 0 }
+    // tick or the last, none reaching it, and no longer the heat held that
+    // could light it (`advance_front`'s rule), it is out. (Holding that heat,
+    // it stays: a front is a pilot for the gas around it, and a heated tuft
+    // whose gas hasn't lit yet must keep lighting it.) Without this, a front
+    // gasified its share at the burning rate whatever its temperature, for as
+    // long as the fuel lasted (WO31 bug 48: a tuft at 7 °C lost 1.8 g in 12 s
+    // with no flame, and in frost its own heat paid for it until it froze).
+    if c.front > 0 && !c.lit && !was_lit && reach == 0 && fine_fuel(&c, subs) && c.solid[VOLATILE].0 > 0 && front_held(&c, subs, ambient).is_none() { c.front = 0 }
     c
 }

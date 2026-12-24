@@ -247,15 +247,21 @@ fn ignite_energy(x: C, s: S, ambient: I) -> I {
 }
 fn advance_front(x: ptr<function, C>, s: S, ambient: I) {
     if ((*x).front >= 65535u || !fine_fuel(*x, s) || !gt0((*x).solid[VOLATILE])) { return; }
-    let skin = skin_capacity(*x, s);
-    let held = mx(sub((*x).skin, cap_t(skin, ambient)), I(0u, 0u));
-    let need = ignite_energy(*x, s, ambient);
+    let share = front_held(*x, s, ambient);
+    if (share >= 0) { (*x).front = max((*x).front, u32(share)); }
+}
+// chem::front_held: the share the surface's heat could light, -1 below the slab.
+fn front_held(x: C, s: S, ambient: I) -> i32 {
+    let skin = skin_capacity(x, s);
+    let held = mx(sub(x.skin, cap_t(skin, ambient)), I(0u, 0u));
+    let need = ignite_energy(x, s, ambient);
     // β·σ: σ × (10⁹ − porosity·10⁹/2³²) / 10⁹, at least 1.
     let solid_part = sub(i_(1000000000), narrow(wdiv(mulw(s.porosity, i_(1000000000)), W(0u, 1u, 0u, 0u))));
     let beta_sigma = mx(narrow(wdiv(mulw(s.sigma, solid_part), widen(i_(1000000000)))), i_(1));
     let slab = mn(narrow(wdiv(widen(i_(65535 * 1000)), mulw(beta_sigma, i_(C_CELL_MM)))), i_(65535));
     let share = mn(narrow(wdiv(mulw(held, i_(65535)), widen(need))), i_(65535));
-    if (!lt(share, slab)) { (*x).front = max((*x).front, share.x); }
+    if (lt(share, slab)) { return -1; }
+    return i32(share.x);
 }
 fn fresh_o2(ml: I) -> I { return divi(muli(ml, C_FRESH_O2), C_CELL_VOLUME_ML); }
 fn solid_to_gas(x: ptr<function, C>, s: S, m: I, sh: I, t: I) {
@@ -404,6 +410,7 @@ fn per_ng(x: C, s: S, t: I, t_o: I, skin: bool) -> I {
 fn dry_core(x: C, s: S) -> I { var d = x; d.water = I(0u, 0u); return core_capacity(d, s); }
 fn react_inner(x: ptr<function, C>, s: S, ambient: I, reach: u32, wind: I) {
     let pilot = reach > 0u;
+    let was_lit = (*x).lit;
     (*x).lit = false;
     advance_front(x, s, ambient);
     let ml = gas_volume_ml(*x, s);
@@ -676,9 +683,10 @@ fn react_inner(x: ptr<function, C>, s: S, ambient: I, reach: u32, wind: I) {
             (*x).energy = add((*x).energy, muli(dm, C_GAS_CHEM_SOOT));
         }
     }
-    // chem::react_inner: a fine-fuel front with no flame here and none
-    // reaching is out (WO31 bug 48).
-    if ((*x).front > 0u && !(*x).lit && reach == 0u) { (*x).front = 0u; }
+    // chem::react_inner: a fine-fuel front with no flame here this tick or
+    // the last, none reaching, and no longer the heat to light it, is out
+    // (WO31 bug 48).
+    if ((*x).front > 0u && !(*x).lit && !was_lit && reach == 0u && fine_fuel(*x, s) && gt0((*x).solid[VOLATILE]) && front_held(*x, s, ambient) < 0) { (*x).front = 0u; }
 }
 // A 128-bit value times a small non-negative i64 (< 2³¹), exactly.
 fn wmul_small(a: W, b: I) -> W {
