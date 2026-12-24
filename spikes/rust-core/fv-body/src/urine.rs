@@ -42,9 +42,10 @@
 //!
 //! The urea is matter in the soil cell, counted there as mineral (soil has no
 //! better place for it, and rot counts ammonium in that).
-//! [`crate::Bodies::wetted`] says how much nitrogen is in it. The caller takes
-//! those after each step and tells fv-rot, which has it as ammonium: urea
-//! turns to that in soil within days.
+//! [`crate::Bodies::wetted`] says how much there is. The caller takes those after
+//! each step and tells fv-rot, which will break it down to ammonium and carbon
+//! dioxide (`add_urea`, WO22's, to come; until then, its nitrogen is 1000/2144
+//! of it).
 //!
 //! Gaps: no salts; urea's own energy (10.5 kJ/g burnt) isn't lost, and lean
 //! tissue lost to hunger doesn't grow back; one who has drunk more than it needed
@@ -81,9 +82,9 @@ const UREA_OF_N: i64 = 2_144;
 /// own tissue: a day \[U\].
 pub const OWES: i64 = 86_400;
 
-/// Urine's nitrogen in one soil cell, µg, for fv-rot (module docs).
+/// Urine in one soil cell, µg: for fv-rot (module docs).
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
-pub struct Wetted { pub at: [i64; 3], pub water: i64, pub nitrogen: i64 }
+pub struct Wetted { pub at: [i64; 3], pub water: i64, pub urea: i64 }
 
 /// The nitrogen its kidneys clear in one [`crate::HEAT_EVERY`] ticks, ng.
 pub fn nitrogen(b: &Body) -> i64 {
@@ -171,7 +172,7 @@ fn empty(b: &mut Body, sim: &mut Sim, wetted: &mut Vec<Wetted>, soaked: &mut i12
         let u = (b.urea as i128 * m as i128 / b.bladder as i128) as i64;
         let Some(beyond) = crate::bleed::put(b, sim, at, [0, 0, u], m, from[2], &|b, s| { b.bladder -= s * m; b.urea -= s * u }) else { continue };
         *soaked += beyond;
-        wetted.push(Wetted { at, water: m, nitrogen: u * 1000 / UREA_OF_N });
+        wetted.push(Wetted { at, water: m, urea: u });
     }
     *pours += (b.bladder < had) as u64;
 }

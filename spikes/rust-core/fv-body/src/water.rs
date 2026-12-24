@@ -31,9 +31,9 @@
 //!
 //! As a breath's: the vapour goes into the air cells round the body, else to
 //! the air outside, with its warmth and latent heat from the body's heat.
-//!
-//! Known gap: a starved body, without that heat, doesn't dry. It should, with
-//! what is short from the air round it.
+//! A starved body, which hasn't that heat, dries all the same: the air round it
+//! gives what is short, and cools. [approx] Really its own flesh would cool too;
+//! known gap: a body has no temperature.
 //!
 //! Gaps: animals neither sweat nor pant, so one at work or in the heat loses too
 //! little (a roe in summer burns more to keep warm below 17 °C, 0.26 W/kg^¾ for
@@ -148,30 +148,27 @@ pub(crate) fn lose(b: &mut Body, sim: &mut Sim, burnt: i64, air: &[[i64; 3]]) {
 }
 
 /// `m` µg of its tissue's water (never more than it has) to vapour in `cells`,
-/// or the air outside, booked. Returns the heat it took, µJ.
+/// or the air outside, booked. Its heat pays; what a starved body hasn't got,
+/// the air gives, which cools. Returns what the body gave, µJ.
 fn evaporate(b: &mut Body, sim: &mut Sim, cells: &[usize], m: i64) -> i64 {
     let v = Gas::Vapour as usize;
     let m = m.min(crate::die::water_left(&b.build, b.lean, b.fat(), b.thirst, b.thirst)).max(0);
-    // (Each part's heat rounds down, so this is no less than it takes.) One
-    // starved, without the heat to dry with, doesn't.
-    if m == 0 || b.heat + b.store.max(0) < q_of_uj(heat(m)) { return 0 }
+    if m == 0 { return 0 }
     let was = b.warm_q() + kinetic(b.mass(), b.vel);
     b.thirst += m;
     b.frame -= m;
     b.heat += was - b.warm_q() - kinetic(b.mass(), b.vel);
+    let uj = heat(m).min(((b.heat + b.store.max(0)) / Q_PER_UJ) as i64).max(0);
+    // Shared out evenly, the first a µg or µJ more.
     let n = cells.len() as i64;
-    let mut uj = 0;
+    let share = |all: i64, k: usize| all / n + ((k as i64) < all % n) as i64;
     for (k, &i) in cells.iter().enumerate() {
-        let part = m / n + if (k as i64) < m % n { 1 } else { 0 };
-        if part == 0 { continue }
         sim.world.sleep.touch(i / fv_core::world::BRICK_CELLS);
         let c = &mut sim.world.cells[i];
-        c.gas[v].0 += part;
-        c.energy.0 += heat(part);
-        uj += heat(part);
+        c.gas[v].0 += share(m, k);
+        c.energy.0 += share(uj, k);
     }
     if cells.is_empty() {
-        uj = heat(m);
         sim.books.climate_gas[v] += m as i128;
         sim.books.climate_thermal += uj as i128;
     }

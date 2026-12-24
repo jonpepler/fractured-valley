@@ -232,8 +232,7 @@ fn it_can_choose_when() {
     assert_eq!((b.mode.clone(), b.bladder, b.urea, b.urge(), b.gap()), (Mode::Stand, 0, 0, 0, (0, 0)));
     assert_eq!(bodies.wetted.iter().map(|w| w.water).sum::<i64>(), m);
     assert!(bodies.pours == 1 && bodies.soaked_q > 0, "{} {}", bodies.pours, bodies.soaked_q);
-    let n: i64 = bodies.wetted.iter().map(|w| w.nitrogen).sum();
-    assert!((699_500..=699_700).contains(&n), "1.5 g of urea is 0.7 g of nitrogen: {n}");
+    assert_eq!(bodies.wetted.iter().map(|w| w.urea).sum::<i64>(), 1_500_000);
     assert_eq!((sim.energy_gap(), sim.mass_gap()), (0, 0));
 
     bodies.dries = true;
@@ -322,7 +321,52 @@ fn the_starving_dry_out_possibly() {
             if t % 200 == 199 { bodies.act(1, Act::Relieve, &mut sim); }
         }
         let b = &bodies.list[0];
+        // And it does dry.
+        let skin = water::lost(b, 0, i64::MAX / 2_000_000).1 * 115;
+        let cleared = urine::made(b) * 121;
+        assert!(skin > 0 && b.thirst > skin + cleared * 9 / 10, "{} µg, {skin} through its skin and {cleared} as urine", b.thirst);
         assert!(b.gut_heat >= 0 && b.starving > 0, "{}", b.gut_heat);
         assert_eq!((sim.energy_gap(), sim.mass_gap()), (0, 0));
     }
+}
+
+/// Two minutes in a closed stone hut hardly bigger than he is, with nothing to burn:
+/// all the heat his drying takes is the air's. The world steps, and its air is
+/// as still as it gets there. No cell of it freezes or comes to hold what it
+/// can't, and the books are exact.
+#[test]
+fn a_starving_man_dries_in_a_closed_hut() { in_a_closed_hut(2) }
+
+/// The same for an hour, every night.
+#[test]
+#[ignore = "an hour of ticks: slow-tests.yml"]
+fn a_starving_man_dries_for_an_hour_in_a_closed_hut() { in_a_closed_hut(60) }
+
+fn in_a_closed_hut(minutes: u64) {
+    let mut w = common::world(12, 12, 26, 7, celsius(10));
+    let stone = Cell::solid_of(STONE, 1000, 2, celsius(10), &w.subs);
+    for z in 0..26 { for y in 0..12 { for x in 0..12 {
+        if z < 3 || z > 22 || [x, y].iter().any(|&v| v == 0 || v == 11) { common::set(&mut w, x, y, z, stone) }
+    } } }
+    bond_all(&mut w, natural_bonds);
+    let mut sim = Sim::new(w, Sky::NIGHT);
+    let mut bodies = Bodies::default();
+    bodies.add(Body::new(1, Build::MAN, Build::MAN.mass, [6 * DM + CELL / 2, 6 * DM + CELL / 2, 3 * DM], 0));
+    bodies.dries = true;
+    let mut least = i64::MAX;
+    for t in 0..minutes * 1_200 {
+        sim.step();
+        bodies.step(&mut sim);
+        if t % 200 == 0 {
+            let b = &bodies.list[0];
+            assert!(sim.first_impossible().is_none(), "{t}: {:?}", sim.first_impossible());
+            assert_eq!((sim.energy_gap(), sim.mass_gap(), b.gap(), b.first_impossible()), (0, 0, (0, 0), None), "{t}");
+            least = least.min(sim.world.cells.iter().filter(|c| c.gas[Gas::Nitrogen as usize].0 > 0 && c.solid_mass().0 == 0).map(|c| c.gas_temperature().0).min().unwrap());
+            if t % 6_000 == 0 { eprintln!("{} min: coldest yet {:.2} C", t / 1_200, least as f64 / 1000.0 - 273.15) }
+        }
+    }
+    let b = &bodies.list[0];
+    eprintln!("the coldest air was {:.2} C, from 10; he is {:.1} g drier", least as f64 / 1000.0 - 273.15, b.thirst as f64 / 1e6);
+    assert!(least > celsius(0).0, "{least} mK");
+    assert!(b.thirst > minutes as i64 * 200_000);
 }

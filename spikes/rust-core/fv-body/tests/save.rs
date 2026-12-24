@@ -517,7 +517,7 @@ fn the_digest_sees_every_field() {
     with(&|b| b.list[0].bladder = 1);
     with(&|b| b.list[0].urea = 1);
     with(&|b| b.list[0].urea_owed = 1);
-    with(&|b| b.wetted.push(urine::Wetted { at: [1, 2, 3], water: 4, nitrogen: 5 }));
+    with(&|b| b.wetted.push(urine::Wetted { at: [1, 2, 3], water: 4, urea: 5 }));
     with(&|b| b.loads.push(([1, 2, 3], 4)));
     with(&|b| b.pending.push((1, Outcome::Up)));
     with(&|b| b.died.deaths = 1);

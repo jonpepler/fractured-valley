@@ -96,7 +96,7 @@ pub fn encode(b: &Bodies) -> Vec<u8> {
     w.u64(*pours);
     w.bool(*dries);
     w.len(wetted.len());
-    for x in wetted { w.i64s(&x.at); w.i64(x.water); w.i64(x.nitrogen) }
+    for x in wetted { w.i64s(&x.at); w.i64(x.water); w.i64(x.urea) }
     w.0
 }
 
@@ -123,7 +123,7 @@ pub fn decode(bytes: &[u8]) -> Result<Bodies, String> {
     let dries = r.bool()?;
     let n = r.len()?;
     let mut wetted = Vec::with_capacity(n.min(1 << 12));
-    for _ in 0..n { wetted.push(crate::urine::Wetted { at: r.i64s()?, water: r.i64()?, nitrogen: r.i64()? }) }
+    for _ in 0..n { wetted.push(crate::urine::Wetted { at: r.i64s()?, water: r.i64()?, urea: r.i64()? }) }
     if r.at != bytes.len() { return Err(format!("fv-body save: {} trailing bytes", bytes.len() - r.at)) }
     Ok(Bodies { list, loads, pending, next_id, died, soaked_q, pours, dries, wetted })
 }
