@@ -133,6 +133,7 @@ jobs:
       fail-fast: false
       matrix:
         os: ${{ fromJSON(github.event_name == 'push' && '["ubuntu-latest"]' || '["ubuntu-latest", "macos-latest", "windows-latest"]') }}
+        part: [plain, living] # without and with people, rot and plants
     runs-on: ${{ matrix.os }}
     defaults:
       run:
@@ -146,13 +147,18 @@ jobs:
           workspaces: spikes/rust-core
           key: wasm-native
       - name: fv-wasm tests (a tick in parts == Sim::step; the sandbox's tools are booked)
+        if: matrix.part == 'plain'
         working-directory: spikes/rust-core
         run: |
           cargo test --release -p fv-wasm
           # Phase timing reads the wall clock and must not change the world:
           # the same golden hash with it on (the browser builds have it on).
           cargo test --release -p fv-wasm --features phase-timing --test sandbox golden
-          # People, rot and plants (the browser builds have them on): booked, repeatable.
+      - name: fv-wasm tests with people, rot and plants (the browser builds have them on)
+        if: matrix.part == 'living'
+        working-directory: spikes/rust-core
+        run: |
+          # Booked, repeatable.
           cargo test --release -p fv-wasm --features bodies,rot,plants --test bodies --test rot --test plants --test sandbox --test save
           # The valley and split-tick tests with them on too, as the browser
           # runs them (named: --all-features would turn on the nightly threads build).
@@ -322,7 +328,7 @@ jobs:
         working-directory: spikes/rust-core
         run: cargo test --release -p fv-body --test gpu a_person_walks_and_dies_the_same_with_the_state_kept_on_the_gpu -- --nocapture
 
-  # fv-core's five longest test files, in two shards beside `fv-core` (they
+  # fv-core's five longest test files, in three shards beside `fv-core` (they
   # took ~40 of its 65 min one after another): every test still runs on
   # every push. The `heavy` list in `fv-core` must name the same five.
   fv-core-heavy:
@@ -330,7 +336,7 @@ jobs:
       fail-fast: false
       matrix:
         os: ${{ fromJSON(github.event_name == 'push' && '["ubuntu-latest"]' || '["ubuntu-latest", "macos-latest", "windows-latest"]') }}
-        shard: ['--test levels --test drift --test reality', '--test gen_world --test falls']
+        shard: ['--test levels', '--test drift --test reality', '--test gen_world --test falls']
     runs-on: ${{ matrix.os }}
     defaults:
       run:
