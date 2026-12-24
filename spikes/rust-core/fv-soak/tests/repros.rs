@@ -840,10 +840,12 @@ fn steam_let_into_cool_stone_condenses() {
 
 /// Bug 37 (host p8 seed 6300368): in a 4 m/s wind a coarse cell beside a wooden
 /// wall loses about 9 g of its 24 g of air at each coarse step and gets none
-/// back, until its water vapour goes below zero. Perhaps bug 19's cause.
+/// back, until its water vapour goes below zero. Only that is checked here:
+/// bug 19's thin air can come first in the same scene.
 #[test]
 fn a_wall_in_the_wind_leaves_coarse_air_above_zero() {
-    play("fv-soak 1\nscene valley 8 339312\nput lo70 lo34 0 1x6x4 solid:5 15\nstep 1\nwind 3383 2284\nstep 35\n");
+    let sc = fv_soak::Scenario::parse("fv-soak 1\nscene valley 8 339312\nput lo70 lo34 0 1x6x4 solid:5 15\nstep 1\nwind 3383 2284\nstep 60\n").unwrap();
+    fv_soak::watch(&sc, |s, tick| assert!(s.sim().first_impossible().is_none(), "tick {tick}: {:?}", s.sim().first_impossible()));
 }
 
 /// Not an engine bug: the case that corrected the rule for steam in dry pores
