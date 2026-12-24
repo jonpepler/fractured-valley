@@ -127,6 +127,10 @@ pub const ALL_FACES: u8 = FACE_X | FACE_Y | FACE_Z;
 /// Keeps the smoothed light between frames (view only).
 pub struct Viewer {
     light: Vec<[f32; 3]>,
+    /// Which cells held no solid at the last view (a cell that has one since
+    /// has no light of its own to average yet: [`Viewer::seed`]). Empty
+    /// before the first.
+    air: Vec<bool>,
     /// Running average of the visible light emitted, W, for packets.
     emitted: f32,
     /// Share of the new tick blended into the running average of packet
@@ -135,12 +139,12 @@ pub struct Viewer {
 }
 
 impl Viewer {
-    pub fn new() -> Viewer { Viewer { light: Vec::new(), emitted: 0.0, blend: 0.1 } }
+    pub fn new() -> Viewer { Viewer { light: Vec::new(), air: Vec::new(), emitted: 0.0, blend: 0.1 } }
 
     /// Build a snapshot of the world and the light it made this tick.
     pub fn view(&mut self, w: &World, light: &Light) -> View {
         let n = w.nx * w.ny * w.nz;
-        if self.light.len() != n { self.light = vec![[0.0; 3]; n]; self.emitted = 0.0 }
+        if self.light.len() != n { self.light = vec![[0.0; 3]; n]; self.air.clear(); self.emitted = 0.0 }
         // µJ per tick on one face → W/m²: ×10⁻⁶ / 0.05 s / face (0.002 at 10 cm)
         const TO_W_M2: f32 = 2e-5 * 1e6 / crate::substance::FACE_MM2 as f32;
         // µJ per tick → W: ×10⁻⁶ / 0.05 s = ×2×10⁻⁵
@@ -153,18 +157,73 @@ impl Viewer {
         let now: f32 = light.glow.iter().map(|g| (g[0] + g[1] + g[2]) as f32 * TO_W).sum();
         self.emitted += (now - self.emitted) * b;
         let flicker = if exact || self.emitted <= 0.0 { 1.0 } else { (now / self.emitted).clamp(0.25, 4.0) };
+        // (Exact light too is recorded only from the tick after a cell
+        // turns to matter: a view before it is seeded alike.)
+        let new = self.seed(w);
         for z in 0..w.nz { for y in 0..w.ny { for x in 0..w.nx {
             let i = w.idx(x, y, z);
             let o = (z * w.ny + y) * w.nx + x;
             let c = &w.cells[i];
             let l = light.incident[i];
             let g = light.glow[i];
+            // A new one with nothing lit beside it: this tick's, whole. One
+            // lit as its neighbours keeps that for its first view (no light
+            // may have reached it yet).
+            let b = match new.get(&o) { Some(true) => 0.0, Some(false) => 1.0, None => b };
             for k in 0..3 { self.light[o][k] += (l[k] as f32 * TO_W_M2 - self.light[o][k]) * b }
             cells[o] = view_cell(c, &w.subs, self.light[o].map(|v| v * flicker), g.map(|v| v as f32 * TO_W));
         }}}
         let unseen: Vec<bool> = (0..n).map(|o| { let (x, y, z) = (o % w.nx, o / w.nx % w.ny, o / (w.nx * w.ny)); unseen_by_light(&w.cells[w.idx(x, y, z)], &w.subs) }).collect();
         light_unseen(&mut cells, [w.nx, w.ny, w.nz], &unseen);
         View { nx: w.nx, ny: w.ny, nz: w.nz, cells, colours: w.subs.iter().map(|s| s.colour).collect(), tick: w.tick, bodies: Vec::new(), at: [0; 3], blocks: Vec::new(), blocks_version: 0, tint: None, haze: Vec::new() }
+    }
+
+    /// Light for the cells that have turned from air to matter since the last
+    /// view (a body come to lie, a stone put down): their average would climb
+    /// from the air's, near nothing, and they would flash dark. So each
+    /// starts from what arrives at the lit matter beside it: the mean of its
+    /// 26 neighbours that were matter before, or that were given light here
+    /// just before it (from the ground up). Which cells are new, and whether
+    /// any light was found for each.
+    fn seed(&mut self, w: &World) -> std::collections::BTreeMap<usize, bool> {
+        let n = self.light.len();
+        let known = self.air.len() == n;
+        let mut new = std::collections::BTreeMap::new();
+        if !known { self.air = vec![true; n] }
+        for z in 0..w.nz { for y in 0..w.ny { for x in 0..w.nx {
+            let o = (z * w.ny + y) * w.nx + x;
+            let c = &w.cells[w.idx(x, y, z)];
+            let air = c.substance == NONE || c.solid_mass().0 == 0;
+            if known && self.air[o] && !air { new.insert(o, false); }
+            // (One not yet come to in this pass still says what it was.)
+            if !new.contains_key(&o) { self.air[o] = air }
+        }}}
+        for o in new.keys().copied().collect::<Vec<_>>() {
+            let (x, y, z) = (o % w.nx, o / w.nx % w.ny, o / (w.nx * w.ny));
+            let (mut sum, mut m) = ([0.0f32; 3], 0);
+            for c in z.saturating_sub(1)..(z + 2).min(w.nz) { for b in y.saturating_sub(1)..(y + 2).min(w.ny) { for a in x.saturating_sub(1)..(x + 2).min(w.nx) {
+                let j = (c * w.ny + b) * w.nx + a;
+                if self.air[j] || j == o { continue }
+                // (A twig too thin for the light to meet records nothing
+                // worth reading: `arriving` would scale a stray packet in
+                // it a hundredfold.)
+                let nb = &w.cells[w.idx(a, b, c)];
+                if unseen_by_light(nb, &w.subs) { continue }
+                let l = arriving(nb, &w.subs, self.light[j]);
+                // (Matter buried in matter is dark, and says nothing.)
+                if l.iter().sum::<f32>() <= 0.0 { continue }
+                for k in 0..3 { sum[k] += l[k] }
+                m += 1;
+            }}}
+            self.air[o] = false;
+            if m == 0 { continue }
+            let c = &w.cells[w.idx(x, y, z)];
+            // As the simulation would record it: a porous cell its catch.
+            let catch = if c.opaque(&w.subs) { [1.0; 3] } else { porous_catch(c, &w.subs) };
+            self.light[o] = std::array::from_fn(|k| sum[k] / m as f32 * catch[k]);
+            new.insert(o, true);
+        }
+        new
     }
 
     /// The same, with the pieces that are falling.
@@ -548,6 +607,39 @@ mod tests {
         let raw = cells[0].light;
         light_unseen(&mut cells, [1, 1, 1], &lone.map(|c| unseen_by_light(&c, &subs)));
         for k in 0..3 { assert!((cells[0].light[k] - 0.1 / UNSEEN_LONE_CATCH).abs() < 1e-4 && cells[0].light[k] < raw[k], "lone twig band {k}: {:?} from {raw:?}", cells[0].light) }
+    }
+
+    /// What turns from air to matter (flesh or stone put on lit ground, two
+    /// deep; a tuft of grass) is drawn as lit as what is round it from its
+    /// first view, before any light has reached it, and doesn't dip after; a
+    /// whole world's first view is as it was.
+    #[test]
+    fn new_matter_does_not_flash_dark() {
+        use crate::rad::Sky;
+        use crate::sim::Sim;
+        use crate::substance::{GRASS, SOIL, STONE};
+        let t = crate::units::celsius(15);
+        for (what, sub) in [("stone", STONE), ("wood, as flesh is", crate::substance::WOOD), ("grass", GRASS)] {
+            let mut w = World::new(24, 24, 16, 7, t);
+            let subs = w.subs.clone();
+            let soil = Cell::solid_of(SOIL, 1000, 150, t, &subs);
+            for y in 0..24 { for x in 0..24 { for z in 0..4 { w.set(x, y, z, soil) } } }
+            let mut sim = Sim::new(w, Sky::afternoon());
+            let mut v = Viewer::new();
+            for _ in 0..60 { sim.step(); v.view_sim(&sim); }
+            let sum = |c: &ViewCell| c.light.iter().sum::<f32>();
+            let at = |v: &View, x: usize, y: usize, z: usize| v.cells[(z * 24 + y) * 24 + x];
+            let ground = { let s = v.view_sim(&sim); (4..20).map(|x| sum(&at(&s, x, 4, 3))).sum::<f32>() / 16.0 };
+            let deep = if sub == GRASS { 1 } else { 2 };
+            for z in 4..4 + deep { for y in 10..14 { for x in 10..14 { sim.place(x, y, z, Cell::solid_of(sub, 1000, 100, t, &subs)).unwrap(); } } }
+            let top = 3 + deep;
+            for frame in 0..60 {
+                let s = v.view_sim(&sim);
+                let lit = (0..16).map(|k| sum(&at(&s, 10 + k % 4, 10 + k / 4, top))).sum::<f32>() / 16.0;
+                assert!(lit > 0.5 * ground && lit < 2.0 * ground, "{what}, view {frame}: {lit} W/m² on ground at {ground}");
+                sim.step();
+            }
+        }
     }
 
     /// A sparse porous cell (a bare crown's twigs, a crown's leaves) reads
