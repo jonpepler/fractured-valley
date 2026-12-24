@@ -3,5 +3,4 @@
 a_refined_patch_in_the_default_breeze	fv-core/tests/gen_world.rs	engine	filed 2026-12-23: the fine-flow window coupling item (refined windows carry the breeze)
 burning_twigs_and_their_embers_stay_at_real_temperatures	fv-core/tests/reality.rs	engine	filed 2026-12-24: σ 2b–2d's char and h·A recalibration (one ember 1 009 °C against 1 000 since bug 20's fix)
 soil_holds_the_warmth_of_blood	fv-body/tests/bleed.rs	engine	filed 2026-12-24: soil's organic matter at 1.92 J/g K and mineral 0.75 (de Vries 1963), with the drying fix
-stone_on_a_burnt_frame_falls_the_same_on_the_sparse_pool	fv-core/tests/falls.rs	engine	filed 2026-12-24, due 2026-12-26: #54, crossed posts heated in one batch (an overlapping pair settled together, after freezing)
 the_plume_over_a_campfire_is_as_hot_as_mccaffrey_measured	fv-core/tests/reality.rs	engine	filed 2026-12-23: a decision on the window it reads the fire over (steady 85-120 s passes)
