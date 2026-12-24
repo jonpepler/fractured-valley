@@ -5,13 +5,18 @@
 //! choice of the ways to die, and of fighting), then a list of steps, fires
 //! lit beside the hut, dry windy weather, and saves. One in three is a hard
 //! run: people are brought to the edge of famine, thirst, cold, wounds, burns
-//! and old age, and the world's own rules kill them. Checked every few ticks:
+//! and old age, and the world's own rules kill them. Five in six can fight
+//! (WO23's `aggr`, sometimes with threats only, or without learnt norms), and
+//! some of those become a feud: everyone quick to anger, with a grudge against
+//! everyone they know. Then every blow is logged, the counts agree with the
+//! deaths, and nobody is touched where only threats are allowed. Checked every few ticks:
 //! each living body's energy and water books are exact, its stores are not
 //! negative, and it is inside the map. At the end the same run is played
 //! again never saved, on another number of threads and with the people taken
 //! in another order: the lab promises the same world, to the bit.
+use fv_mind_lab::wild::conflict::set_grudge;
 use fv_mind_lab::wild::save::{load, save};
-use fv_mind_lab::wild::sim::{Sim, Spec, FIXES10B, FIXES15, FIXES4, FIXES5, FIXES6, FIXES7, FIXES8, FIXES9D, R_PARTS};
+use fv_mind_lab::wild::sim::{trial3, Sim, Spec, FIXES10B, FIXES15, FIXES4, FIXES5, FIXES6, FIXES7, FIXES8, FIXES9D, R_PARTS};
 use fv_mind_lab::wild::world::{Cause, DEAD_BURN, DEAD_COLD, DEAD_DRY, DOWN, TICK};
 use std::time::Instant;
 
@@ -22,6 +27,8 @@ enum Act {
     /// does the rest. 0 famine, 1 thirst, 2 cold, 3 wounds and a pack beside
     /// them, 4 burns, 5 old age.
     Edge(u8, u8),
+    /// Everyone quick to anger, with a full grudge against everyone they know.
+    Feud,
 }
 #[derive(Clone, Debug)]
 struct Run { mode: String, seed: u64, acts: Vec<Act> }
@@ -61,7 +68,28 @@ fn generate(seed: u64) -> Run {
         }
         acts.push(Act::Step(2 * day));
     }
-    Run { mode, seed: r.range(1, 1 << 16), acts }
+    let village = r.range(1, 1 << 16);
+    // Fighting (WO23, 24 Dec): on the small rule set, or, in a short run, its
+    // own trial arm (ten times the people).
+    let ticks: u32 = acts.iter().map(|a| if let Act::Step(n) | Act::Dry(n) = a { *n } else { 0 }).sum();
+    let fight = r.pick(&["", "aggr", "aggr", "aggr", "aggrnull", "aggrnorm0"]);
+    if !fight.is_empty() {
+        if r.range(0, 1) == 0 && ticks < 1_500 { mode = mode.replacen(&r12(), &trial3(&format!("T3-{fight}")).unwrap(), 1) } else { mode += "+"; mode += fight }
+        if r.range(0, 1) == 0 { acts.insert(1.min(acts.len()), Act::Feud) }
+    }
+    Run { mode, seed: village, acts }
+}
+
+/// The fighting's own counts, against its log and the deaths.
+fn check_fights(s: &Sim, null: bool) -> Option<String> {
+    let a = &s.w.x_aggr;
+    let bits = |b: u8| a.log.iter().filter(|e| e.5 & b != 0).count() as u64;
+    let died = s.deaths().iter().filter(|(_, c, _)| matches!(Cause::ALL[*c], Cause::Violence)).count() as u64;
+    if null && (a.shoves, a.blows, a.armed, a.wounds, a.kills) != (0, 0, 0, 0, 0) { return Some(format!("only threats allowed, but {} shoves, {} blows, {} kills", a.shoves, a.blows, a.kills)) }
+    if a.log.len() as u64 != a.blows { return Some(format!("{} blows, {} in the log", a.blows, a.log.len())) }
+    if (bits(1), bits(2), bits(4)) != (a.armed, a.wounds, a.kills) { return Some(format!("the log has {} armed, {} wounds, {} kills; the counts {}, {}, {}", bits(1), bits(2), bits(4), a.armed, a.wounds, a.kills)) }
+    if a.kills != died { return Some(format!("{} kills, {died} deaths by violence", a.kills)) }
+    None
 }
 
 fn check(s: &Sim) -> Option<String> {
@@ -78,6 +106,7 @@ fn play(run: &Run, threads: usize, reversed: bool, reloads: bool) -> Result<(u64
     let mut s = Sim::build(&Spec::new(&run.mode, run.seed, 90));
     let order = |s: &Sim| -> Vec<usize> { let mut o: Vec<usize> = (0..s.people()).collect(); if reversed { o.reverse() } o };
     let (mut ticks, mut fires) = (0u32, 0);
+    let null = run.mode.split('+').any(|p| p == "aggrnull");
     let step = |s: &mut Sim, n: u32, dry: bool, ticks: &mut u32| -> Result<(), String> {
         let o = order(s);
         for _ in 0..n {
@@ -96,6 +125,10 @@ fn play(run: &Run, threads: usize, reversed: bool, reloads: bool) -> Result<(u64
                 let p = s.w.terrain.patch_of(hut.x + dx as i32, hut.y + dy as i32) as u32;
                 s.w.ignite(p); fires += 1;
             }
+            Act::Feud => for v in s.folk.iter_mut() {
+                v.p.m.temperament.aggression = 1_000;
+                for j in v.mental.faces.iter().map(|f| f.1 as usize).filter(|j| *j != v.p.i).collect::<Vec<_>>() { set_grudge(v, j, 1_000) }
+            },
             Act::Edge(kind, who) => {
                 for i in 0..s.w.bodies.len() {
                     if !s.w.bodies[i].alive || (who != 255 && i != who as usize) { continue }
@@ -124,12 +157,13 @@ fn play(run: &Run, threads: usize, reversed: bool, reloads: bool) -> Result<(u64
             },
         }
         if let Some(e) = check(&s) { return Err(format!("books: tick {ticks}: {e}")) }
+        if let Some(e) = check_fights(&s, null) { return Err(format!("fights: tick {ticks}: {e}")) }
     }
     let alive = s.w.bodies.iter().filter(|b| b.alive).count();
     let mut by = [0u32; Cause::N];
     for (_, c, _) in s.deaths() { by[c] += 1 }
     let ways: Vec<String> = Cause::ALL.iter().zip(by).filter(|(_, n)| *n > 0).map(|(c, n)| format!("{c:?} {n}")).collect();
-    let stats = format!("{ticks} ticks, {} slots, {alive} alive, {} born, died [{}], {fires} fires lit, eaten {} MJ, drunk {} l", s.people(), s.w.ext3.births.len(), ways.join(" "), s.w.bodies.iter().map(|b| b.eaten).sum::<i64>() / 1_000_000, s.w.bodies.iter().map(|b| b.drunk).sum::<i64>() / 1_000);
+    let stats = format!("{ticks} ticks, {} slots, {alive} alive, {} born, died [{}], {fires} fires lit, {} shoves, {} blows ({} armed), eaten {} MJ, drunk {} l", s.people(), s.w.ext3.births.len(), ways.join(" "), s.w.x_aggr.shoves, s.w.x_aggr.blows, s.w.x_aggr.armed, s.w.bodies.iter().map(|b| b.eaten).sum::<i64>() / 1_000_000, s.w.bodies.iter().map(|b| b.drunk).sum::<i64>() / 1_000);
     Ok((s.state_hash(), stats))
 }
 
@@ -200,5 +234,32 @@ mod tests {
         assert!(bad(&|s, i| s.w.bodies[i].eaten += 1).contains("energy gap"));
         assert!(bad(&|s, i| s.w.bodies[i].drunk += 1).contains("water gap"));
         assert!(bad(&|s, i| { let b = &mut s.w.bodies[i]; let n = b.fed + 1; b.fed -= n; b.fat += n; }).contains("negative store"));
+    }
+    /// A feud draws blood; with threats only it never does; and the check on
+    /// the counts fires on each fault put in by hand.
+    #[test]
+    fn a_feud_kills_only_where_blows_are_allowed_and_its_check_can_fail() {
+        let feud = |part: &str, seed: u64| {
+            let mut s = Sim::build(&Spec::new(&format!("{}+{part}", r12()), seed, 30));
+            let o: Vec<usize> = (0..s.people()).collect();
+            for _ in 0..60 { s.step(1, &o) }
+            for v in s.folk.iter_mut() {
+                v.p.m.temperament.aggression = 1_000;
+                for j in v.mental.faces.iter().map(|f| f.1 as usize).filter(|j| *j != v.p.i).collect::<Vec<_>>() { set_grudge(v, j, 1_000) }
+            }
+            for _ in 0..700 { s.step(1, &o) }
+            s
+        };
+        assert_eq!((1..=4).filter_map(|k| check_fights(&feud("aggrnull", k), true)).next(), None);
+        let mut s = (1..=12).map(|k| feud("aggr", k)).find(|s| s.w.x_aggr.kills > 0).expect("a feud in twelve villages kills somebody");
+        assert_eq!(check_fights(&s, false), None);
+        assert!(check_fights(&s, true).unwrap().contains("only threats allowed"));
+        s.w.x_aggr.kills += 1;
+        assert!(check_fights(&s, false).unwrap().contains("in the log") || check_fights(&s, false).unwrap().contains("the log has"));
+        s.w.x_aggr.kills -= 1;
+        s.w.x_aggr.log.pop();
+        assert!(check_fights(&s, false).unwrap().contains("in the log"));
+        s.w.x_aggr = Default::default();
+        assert!(check_fights(&s, false).unwrap().contains("deaths by violence"));
     }
 }
