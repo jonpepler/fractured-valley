@@ -280,7 +280,7 @@ fn build() -> Tables {
             (1.204 * 1005.0 * 293.15 * libm::sqrt(9.81) * libm::pow(d, 2.5) * 1e6).round() as i64
         }).collect(),
         surface_g: {
-            let mut sigmas: Vec<i64> = crate::substance::table().iter().map(|s| s.surface_per_volume).filter(|&s| s > 0).collect();
+            let mut sigmas: Vec<i64> = crate::substance::table().iter().map(|s| s.surface_per_volume).filter(|&s| s > 0).chain(LOCAL_SIGMAS.iter().copied()).collect();
             sigmas.sort();
             sigmas.dedup();
             sigmas.into_iter().map(|sigma| {
@@ -312,6 +312,11 @@ impl Tables {
         lo + ((hi - lo) as i128 * frac as i128 / 1_000) as i64
     }
 }
+
+/// σ (open face per volume, /m) of substances a valley adds of its own,
+/// beyond the built-in table's, that need a `surface_g` row: a 3 mm film
+/// of blood (WO24) is 2 200.
+pub const LOCAL_SIGMAS: &[i64] = &[2_200];
 
 impl Tables {
     /// The `surface_g` row for a substance's σ.
