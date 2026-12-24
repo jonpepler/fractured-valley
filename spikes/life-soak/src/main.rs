@@ -19,7 +19,7 @@ use fv_wildlife::body::Intent;
 use fv_wildlife::brain::MindBrain;
 use fv_wildlife::save::{load_run, minds_hash, save_run};
 use fv_wildlife::sim::{Brain, Cause, Sim};
-use fv_wildlife::species::{ALL, HARE_I, ROE_I, TIT_I};
+use fv_wildlife::species::{ALL, FOX_I, HARE_I, ROE_I, TIT_I};
 use fv_wildlife::units::DAY;
 use std::fmt::Write as _;
 use std::time::Instant;
@@ -35,7 +35,9 @@ enum Act {
     Reload,
 }
 #[derive(Clone, Debug, PartialEq)]
-struct Sc { w: i32, h: i32, seed: u64, open_edge: bool, foraging: bool, acts: Vec<Act> }
+struct Sc { w: i32, h: i32, seed: u64, open_edge: bool, foraging: bool,
+    /// The recorded winters' snow (`climate::Winter::Lyneham`); off, as by default, when false.
+    snow: bool, acts: Vec<Act> }
 
 const CAUSES: [Cause; 5] = [Cause::Hunger, Cause::Age, Cause::Killed, Cause::Left, Cause::Other];
 
@@ -94,7 +96,7 @@ fn generate(seed: u64) -> Sc {
         // Every third crowd: a valley with no wood and hardly any scrub, where
         // an animal that only sleeps in cover never sleeps (WO26, 23 Dec).
         let valley = if seed % 120 == 49 { TREELESS } else { r.range(1, 1 << 20) };
-        return Sc { w: side, h: side, seed: valley, open_edge: false, foraging: r.range(0, 1) == 0, acts }
+        return Sc { w: side, h: side, seed: valley, open_edge: false, foraging: r.range(0, 1) == 0, snow: false, acts }
     }
     // One in twenty: 0.1 km² with grown founders of both sexes, hares most of
     // all, from 1 January to mid-April: long enough for hares to breed (from
@@ -107,16 +109,30 @@ fn generate(seed: u64) -> Sc {
         }
         for d in [35, 35, 34] { acts.push(Act::Step(d * DAY)); acts.push(Act::Reload); acts.push(Act::Kill(r.range(0, 60) as u16, 2)) }
         acts.push(Act::Step(DAY));
-        return Sc { w: 40, h: 40, seed: r.range(1, 1 << 20), open_edge: r.range(0, 1) == 0, foraging: r.range(0, 1) == 0, acts }
+        return Sc { w: 40, h: 40, seed: r.range(1, 1 << 20), open_edge: r.range(0, 1) == 0, foraging: r.range(0, 1) == 0, snow: false, acts }
     }
-    Sc { w: r.pick(&side), h: r.pick(&side), seed: r.range(1, 1 << 20), open_edge: r.range(0, 1) == 0, foraging: r.range(0, 1) == 0, acts }
+    // One in twenty: the hard winter of 1962/63 (WO26, 24 Dec). The valley
+    // stands empty until the end of December, then grown animals of every kind live
+    // through 17 to 21 days of its deep snow (days 360 to 412), with saves on the
+    // way: the books, resuming and sleep must hold in snow too.
+    if seed % 20 == 14 {
+        acts.clear();
+        acts.push(Act::Step(r.range(355, 368) as u32 * DAY));
+        for (sp, n) in [(FOX_I, 2), (ROE_I, 12), (HARE_I, 14), (TIT_I, 12)] {
+            for k in 0..n { let (x, y) = (r.range(0, 1000) as u16, r.range(0, 1000) as u16); acts.push(Act::Place(sp, k % 2 == 0, ALL[sp as usize].mature_d + 100, x, y)) }
+        }
+        for _ in 0..4 { acts.push(Act::Step(4 * DAY + r.range(0, DAY as u64) as u32)); acts.push(Act::Reload) }
+        acts.push(Act::Step(DAY));
+        return Sc { w: 40, h: 40, seed: r.range(1, 1 << 20), open_edge: false, foraging: r.range(0, 1) == 0, snow: true, acts }
+    }
+    Sc { w: r.pick(&side), h: r.pick(&side), seed: r.range(1, 1 << 20), open_edge: r.range(0, 1) == 0, foraging: r.range(0, 1) == 0, snow: false, acts }
 }
 
 impl Sc {
-    /// A long run: check every 97th tick only.
-    fn long(&self) -> bool { self.acts.iter().map(|a| if let Act::Step(n) = a { *n } else { 0 }).sum::<u32>() > 60 * DAY }
+    /// A long run (not counting an empty valley): check every 97th tick only.
+    fn long(&self) -> bool { self.acts.iter().skip_while(|a| !matches!(a, Act::Place(..))).map(|a| if let Act::Step(n) = a { *n } else { 0 }).sum::<u32>() > 60 * DAY }
     fn text(&self) -> String {
-        let mut s = format!("valley {} {} {} {} {}\n", self.w, self.h, self.seed, self.open_edge as u8, self.foraging as u8);
+        let mut s = format!("valley {} {} {} {} {}{}\n", self.w, self.h, self.seed, self.open_edge as u8, self.foraging as u8, if self.snow { " 1" } else { "" });
         for a in &self.acts {
             match a {
                 Act::Place(sp, f, age, x, y) => writeln!(s, "place {sp} {} {age} {x} {y}", *f as u8),
@@ -132,7 +148,7 @@ impl Sc {
         for l in t.lines().map(|l| l.split('#').next().unwrap().trim()).filter(|l| !l.is_empty()) {
             let w: Vec<&str> = l.split_whitespace().collect();
             let n = |i: usize| w.get(i).and_then(|v| v.parse::<u64>().ok()).ok_or_else(|| format!("bad line: {l}"));
-            if w[0] == "valley" { sc = Some(Sc { w: n(1)? as i32, h: n(2)? as i32, seed: n(3)?, open_edge: n(4)? == 1, foraging: n(5)? == 1, acts: vec![] }); continue }
+            if w[0] == "valley" { sc = Some(Sc { w: n(1)? as i32, h: n(2)? as i32, seed: n(3)?, open_edge: n(4)? == 1, foraging: n(5)? == 1, snow: w.len() > 6 && n(6)? == 1, acts: vec![] }); continue }
             sc.as_mut().ok_or("no valley line")?.acts.push(match w[0] {
                 "place" => Act::Place(n(1)? as u8, n(2)? == 1, n(3)? as u32, n(4)? as u16, n(5)? as u16),
                 "step" => Act::Step(n(1)? as u32),
@@ -159,8 +175,8 @@ fn check(s: &Sim, b: &MindBrain) -> Option<(&'static str, String)> {
 }
 
 /// WO26's sleep check: a kind of animal fails when more than a tenth of its
-/// adults that were there for a whole day never slept in it. The run's first
-/// ten days don't count (minds are still learning the place), nor groups
+/// adults that were there for a whole day never slept in it. The first ten
+/// days with animals don't count (minds are still learning the place), nor groups
 /// under ten (one animal would be enough to trip it).
 #[derive(Default)]
 struct Sleep { day_start: u32, start: Option<u32>, adults: std::collections::BTreeMap<u32, (u8, bool)>,
@@ -172,6 +188,7 @@ const SLEEP_GROUP: usize = 10;
 impl Sleep {
     /// Called after every tick.
     fn tick(&mut self, s: &Sim) {
+        if self.start.is_none() && s.animals.is_empty() { return }
         let start = *self.start.get_or_insert(s.tick);
         for a in &s.animals { if matches!(a.intent, Intent::Sleep) { if let Some(e) = self.adults.get_mut(&a.id) { e.1 = true } } }
         if s.tick - self.day_start < DAY && !self.adults.is_empty() { return }
@@ -219,6 +236,7 @@ fn play(sc: &Sc, reloads: bool) -> Result<(u64, u64, u32), Fail> {
         let mut s = Sim::new(sc.seed, sc.w, sc.h);
         s.sw.open_edge = sc.open_edge;
         s.sw.patch_foraging = sc.foraging;
+        if sc.snow { s.sw.winter = fv_wildlife::climate::Winter::Lyneham }
         let mut b = MindBrain::new();
         let start = s.tick;
         let mut found = None;
