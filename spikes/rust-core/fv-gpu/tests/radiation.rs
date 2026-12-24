@@ -175,6 +175,26 @@ fn dew_under_a_clear_night_sky_is_the_same_on_the_gpu() {
     }, 40);
 }
 
+/// Moss on soil under a clear night sky: matter with far more surface than a
+/// black cube's six faces, whose own packets it mostly stops itself.
+#[test]
+fn moss_under_a_clear_night_sky_is_the_same_on_the_gpu() {
+    let chilled = compare(|| {
+        let air = celsius(15);
+        let mut w = World::new(16, 16, 16, 9, air);
+        let subs = w.subs.clone();
+        let (soil, moss) = (Cell::solid_of(SOIL, 1000, 150, air, &subs), Cell::solid_of(MOSS, 1000, 8_000, air, &subs));
+        for y in 0..16 { for x in 0..16 { for z in 0..4 { w.set(x, y, z, soil) } w.set(x, y, 4, moss) } }
+        let mut sim = Sim::new(w, Sky { clear: true, ..Sky::NIGHT });
+        sim.flow.wind_mean = [0, 0];
+        sim
+    }, 40);
+    if let Some(sim) = chilled {
+        let t = sim.world.get(8, 8, 4).surface_temperature(&sim.world.subs);
+        assert!(t < celsius(15), "the moss cools: {:.2} °C", t.0 as f64 / 1e3 - 273.15);
+    }
+}
+
 /// A radioactive rock on stone: ionising packets, decay heat, dose.
 #[test]
 fn a_radioactive_rock_is_the_same_on_the_gpu() {

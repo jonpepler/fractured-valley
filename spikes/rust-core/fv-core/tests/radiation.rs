@@ -294,6 +294,59 @@ fn soot_in_a_closed_box_at_one_temperature_neither_gains_nor_loses_in_any_band()
     }
 }
 
+/// The same closed box for airy solids: a bed of `sub` across its floor, all
+/// at one temperature. Returns the bed's net gain as a share of what a black
+/// floor there would send up.
+fn bed_balance(sub: u8, change: impl Fn(&mut Substance), runs: u64) -> f64 {
+    use fv_core::rad::{radiate, Light};
+    let t = Temperature(600_000);
+    let mut w = sooty_oven(t, 0);
+    change(&mut w.subs[sub as usize]);
+    let bed = Cell::solid_of(sub, 1_000, 0, t, &w.subs);
+    for y in 1..7 { for x in 1..7 { w.set(x, y, 1, bed) } }
+    let heat = |w: &World| -> i128 { (1..7).flat_map(|y| (1..7).map(move |x| (x, y))).map(|(x, y)| w.get(x, y, 1).thermal().0 as i128).sum() };
+    let mut gain = 0;
+    for run in 0..runs {
+        let mut w = w.clone();
+        w.tick = run;
+        let before = heat(&w);
+        let mut light = Light::new(w.cells.len());
+        radiate(&mut w, &Sky::NIGHT, &mut light);
+        gain += heat(&w) - before;
+    }
+    // σT⁴ (µW/m²) × 36 faces × 0.01 m² × 0.05 s a tick.
+    gain as f64 / (fv_core::tables::tables().sigma_t4[600] as f64 * 36.0 * 0.01 * 0.05 * runs as f64)
+}
+
+/// However much surface an airy solid has, it sends as much as it takes in:
+/// its emission starts all through the cell, and what the rest of the cell
+/// stops of it is absorbed again as any light is. (It was held to a black
+/// cube's six faces, so matter with more surface than that warmed itself:
+/// moss kept 2.1 times what a black floor sends. 24 Dec.)
+///
+/// Over 6 000 runs the packets are 2 to 4 % short here, from two small biases
+/// of the walk: a packet that bounces off a blade goes on from where it came
+/// into the cell, not from the blade (1 to 3 %), and the absorption table is
+/// read rounding down (0.7 %). With neither they balance within 0.3 %.
+/// Known gap: the field (`Radiation::Field`) still warms beds this dense.
+#[test]
+fn a_dense_bed_at_one_temperature_neither_gains_nor_loses() {
+    let as_is = |_: &mut Substance| {};
+    let real_blades = |s: &mut Substance| s.porosity = Fraction(Fraction::ONE.0 / 1_000 * 988);
+    let beds: Vec<(&str, f64)> = std::thread::scope(|s| {
+        let runs = 2_000; // noise about ±0.01
+        let h = [
+            ("kindling", s.spawn(move || bed_balance(KINDLING, as_is, runs))),
+            ("grass", s.spawn(move || bed_balance(GRASS, as_is, runs))),
+            ("grass with 138 m² of surface a m³", s.spawn(move || bed_balance(GRASS, real_blades, runs))),
+            ("moss", s.spawn(move || bed_balance(MOSS, as_is, runs))),
+        ];
+        h.into_iter().map(|(what, h)| (what, h.join().unwrap())).collect()
+    });
+    for (what, gain) in &beds { eprintln!("{what}: gains {gain:+.4} of what a black floor sends") }
+    for (what, gain) in beds { assert!(gain.abs() < 0.08, "{what} gains {gain:+.4} of what a black floor sends") }
+}
+
 /// The steady sources (sky, sun, the surroundings through the box's sides)
 /// are split into parts by where they enter the box; each tick traces one
 /// part afresh and deposits all of them. The first tick has no cache and
