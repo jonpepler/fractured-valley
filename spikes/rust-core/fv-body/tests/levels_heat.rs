@@ -10,7 +10,7 @@ use fv_body::Bodies;
 use fv_core::cell::Cell;
 use fv_core::rad::Sky;
 use fv_core::sim::Sim;
-use fv_core::substance::STONE;
+use fv_core::substance::{SOIL, STONE};
 use fv_core::units::celsius;
 use fv_core::world::World;
 
@@ -92,4 +92,54 @@ fn a_walker_in_an_untouched_valley_sheds_its_heat() {
     // (~34 kJ over this minute, and rising).
     assert!(made > 25_000_000_000 * Q_PER_UJ, "it walked: {} J made", made / Q_PER_UJ / 1_000_000);
     assert!(peak < 18_000_000_000 * Q_PER_UJ, "held heat stays bounded: peak {} J of {} J made", peak / Q_PER_UJ / 1_000_000, made / Q_PER_UJ / 1_000_000);
+}
+
+/// Blood and urine soak into ground nobody is near enough for it to be loaded, or
+/// held coarse, as into any other, and stay there; the books exact. (It crashed the
+/// first: bug 55. Written into the second as into a fine brick, it could be lost.)
+#[test]
+fn blood_and_urine_soak_into_ground_far_from_anybody() {
+    let coarse = || {
+        let mut w = World::new(32, 32, 24, 7, celsius(15));
+        let soil = Cell::solid_of(SOIL, 1000, 100, celsius(15), &w.subs.clone());
+        for z in 0..4 { for y in 0..32 { for x in 0..32 { w.set(x, y, z, soil) } } }
+        let mut sim = Sim::new(w, Sky::NIGHT);
+        let bricks = sim.world.bricks();
+        sim.enable_levels(fv_core::levels::Params { regrid_every: 0, ..Default::default() }, &vec![true; bricks]);
+        (sim, 16, 16)
+    };
+    let far = || { let s = valley(16, 1_023_932); let (x, y) = (s.world.nx / 2, s.world.ny / 2); (s, x, y) };
+    for (what, (mut sim, x, y)) in [("coarse", coarse()), ("not loaded", far())] {
+        let top = (0..sim.world.nz).rev().find(|&z| fv_body::ground::solid(&sim.world, [x as i64, y as i64, z as i64])).unwrap();
+        let mut bodies = Bodies::default();
+        let id = bodies.place(x as i64, y as i64, top as i64 + 1, Build::PERSON, &sim.world);
+        // At every point of a coarse step, and after it.
+        let mut put = std::collections::BTreeMap::new();
+        for t in 0..60 {
+            bodies.write_loads(&mut sim.world);
+            sim.step();
+            bodies.step(&mut sim);
+            if t < 40 && t % 5 == 0 {
+                if t == 0 { let loaded = sim.world.try_idx(x, y, top - 1).is_some(); assert_eq!(loaded, what == "coarse", "{what}"); }
+                let before: i64 = bodies.list[0].mass();
+                let bled = bodies.bleed(id, 100_000_000, &mut sim).unwrap();
+                assert_eq!(bled.mass, 100_000_000, "{what}: all of it found soil");
+                assert_eq!(before - bodies.list[0].mass(), bled.mass, "{what}");
+                let b = &mut bodies.list[0];
+                (b.thirst, b.frame, b.bladder) = (b.thirst + 200_000_000, b.frame - 200_000_000, b.bladder + 200_000_000);
+                let had = bodies.list[0].bladder;
+                assert!(matches!(bodies.act(id, fv_body::Act::Relieve, &mut sim), Some(fv_body::body::Outcome::Relieved { mass }) if mass == had), "{what}: urine");
+                for c in bled.cells { *put.entry(c.at).or_insert(0) += c.volatile; }
+            }
+            assert_eq!((sim.energy_gap(), sim.mass_gap()), (0, 0), "{what}: books at tick {t}");
+            assert_eq!(bodies.list[0].gap(), (0, 0), "{what}: its books at tick {t}");
+            assert_eq!(sim.first_impossible(), None, "{what}, tick {t}");
+        }
+        // Still there, after 20 ticks more.
+        let fresh = if what == "coarse" { coarse().0 } else { far().0 };
+        for (c, v) in put {
+            let at = |s: &Sim| s.world.get(c[0] as usize, c[1] as usize, c[2] as usize).solid[0].0;
+            assert_eq!(at(&sim) - at(&fresh), v, "{what}: what soaked into {c:?}");
+        }
+    }
 }

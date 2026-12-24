@@ -34,6 +34,8 @@
 //! Vries 1963, Thermal properties of soils, in van Wijk's Physics of Plant
 //! Environment), which would take most of that; the core has 0.8 for both.
 //!
+//! It soaks into ground too far off to be loaded at full detail too ([`write`]).
+//!
 //! Known gap: it goes through a puddle or a pool to the soil under it, not into
 //! the water.
 //!
@@ -192,6 +194,19 @@ pub(crate) fn runs(sim: &Sim, at: [i64; 3], id: u64) -> Vec<[i64; 3]> {
     out
 }
 
+/// Writes soil cell `at`, whose gas is as it was, wherever it is: also in ground
+/// too far from anybody to be loaded at full detail, whose solids the world keeps
+/// all the same ([`Sim::edit_kept`]). `false`, with nothing written, where a fallen
+/// piece lies in it (as [`Sim::place`]).
+fn write(sim: &mut Sim, at: [i64; 3], new: Cell) -> bool {
+    let (x, y, z) = (at[0] as usize, at[1] as usize, at[2] as usize);
+    if sim.levels.is_none() { return sim.place(x, y, z, new).is_ok() }
+    if !sim.bodies.pieces.is_empty() && (sim.bodies.occupied(&sim.world).contains(&[x, y, z]) || sim.bodies.reaches([x, y, z])) { return false }
+    sim.edit_kept(|w, _| w.set(x, y, z, new));
+    sim.bodies.dirty = true;
+    true
+}
+
 /// Matter from the body (`solid` and `water`, µg) into the soil cell `at`, from
 /// height `from`, both sides booked; `leave(b, 1)` takes it from the body, and
 /// `leave(b, -1)` puts it back. Returns the warmth it held beyond what the
@@ -216,7 +231,7 @@ pub(crate) fn put(b: &mut Body, sim: &mut Sim, at: [i64; 3], solid: [i64; 3], wa
     let to_skin = (heat as i128 * skin / (skin + core).max(1)) as i64;
     new.skin.0 += to_skin;
     new.solid_energy.0 += heat - to_skin;
-    if sim.place(x, y, z, new).is_err() { leave(b, -1); return None }
+    if !write(sim, at, new) { leave(b, -1); return None }
     let given = chem + heat;
     // All its tissue held of it that the cell doesn't now, to the last bit, so
     // that nobody's heat pays for the rounding.
