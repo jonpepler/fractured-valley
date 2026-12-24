@@ -307,7 +307,7 @@ fn light_reflected_by_a_wall_beyond_clear_bricks_is_the_same_on_the_gpu() {
 }
 
 /// A low sun (7°, on the diagonal) over a wide flat patch: side beams start at
-/// a fresh point on their face each tick and cross more than 200 cells
+/// a point of their own on their face and cross more than 200 cells
 /// before they meet the ground (rad::trace_beam's cap is the box's span).
 #[test]
 fn low_sun_over_a_wide_patch_is_the_same_on_the_gpu() {

@@ -1183,19 +1183,39 @@ fn side_moon(w: &World, sky: &Sky, x: usize, y: usize, z: usize, axis: usize, be
     e.iter().sum()
 }
 
+/// Where a side beam sets out on the face of cell (x, y, z) across `axis`
+/// (see [`side_sun`]): R2's point n of the face, n counting its cells.
+pub fn side_spot(w: &World, x: usize, y: usize, z: usize, axis: usize) -> [i64; 3] {
+    let (o, other) = if axis == 0 { (y, w.ny) } else { (x, w.nx) };
+    let n = (z * other + o) as u64;
+    // 1/g and 1/g² for g the plastic number, Q16.
+    let a = ((n * 49_473 + 32_768) & 0xffff) as i64;
+    let b = ((n * 37_345 + 32_768) & 0xffff) as i64;
+    let mut pos = [x as i64 * ONE, y as i64 * ONE, z as i64 * ONE];
+    let (lat, up) = if axis == 0 { (1, 2) } else { (0, 2) };
+    pos[lat] += a;
+    pos[up] += b;
+    pos
+}
+
 /// Direct sunlight entering through a side face of the box (an open-air
 /// cell on the sunward edge): W/m² × face × the sun's angle to that face.
 fn side_sun(w: &World, sky: &Sky, x: usize, y: usize, z: usize, axis: usize, beams: &mut Vec<Beam>) -> i64 {
     if sky.sun_w_m2 == 0 { return 0 }
-    let mut stream = Stream(hash(w.seed, w.tick, w.dense_index(x, y, z) as u64, 0x5ce + axis as u64));
+    let stream = Stream(hash(w.seed, w.tick, w.dense_index(x, y, z) as u64, 0x5ce + axis as u64));
     let cos = sky.sun_dir[axis].abs();
     let e_total = (Power(sky.sun_w_m2 * FACE_MM2 * cos / ONE) * TICK).0;
-    // From a point on the face picked afresh each tick, not its centre: a
-    // low sun carries each side beam far across the ground, and beams from
-    // the centres all landed on the same few lines, leaving the ground
-    // between them dark (stripes 6 cells apart at 7°).
-    let mut pos = [x as i64 * ONE, y as i64 * ONE, z as i64 * ONE];
-    for k in 0..3 { if k != axis { pos[k] += stream.below(ONE as u64) as i64 } }
+    // From a point of its own on the face, not its centre: a low sun carries
+    // each side beam far across the ground, and beams from the centres all
+    // landed on the same few lines, leaving the ground between them dark
+    // (stripes 6 cells apart at 7°). The points are the face's for good, not
+    // picked afresh each tick (then the light on a cell changed from tick to
+    // tick, and plants that read it once in 200 ticks grew 4 % too much:
+    // fv-plants `living`), and spread evenly over the face, not at random
+    // (random points left 32-cell blocks of ground 6 % apart): R2, the
+    // plastic number's low-discrepancy sequence (Roberts 2018), over the
+    // face cells in order.
+    let mut pos = side_spot(w, x, y, z, axis);
     pos[axis] = if sky.sun_dir[axis] > 0 { 1 } else { [w.nx, w.ny][axis] as i64 * ONE - 2 };
     let e = tables().bands[5_778].map(|share| Fraction(share).of(e_total).max(0));
     if e.iter().all(|&e| e == 0) { return 0 }

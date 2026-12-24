@@ -221,10 +221,9 @@ pub fn sources(w: &World, travel: [i64; 3], sun_w_m2: i64, part: Option<usize>, 
             let (x, y) = if axis == 0 { (edge, o) } else { (o, edge) };
             if part.is_some_and(|p| rad::steady_part(x, y, z) != p) { continue }
             if w.get(x, y, z).opaque(&w.subs) { continue }
-            // From a point on the face picked afresh each tick (`rad::side_sun`).
-            let mut stream = Stream(hash(w.seed, tick, w.dense_index(x, y, z) as u64, 0x5ce + axis as u64));
-            let mut pos = [x as i64 * ONE, y as i64 * ONE, z as i64 * ONE];
-            for k in 0..3 { if k != axis { pos[k] += stream.below(ONE as u64) as i64 } }
+            // From R2's point of the face, the same every tick (`rad::side_spot`).
+            let stream = Stream(hash(w.seed, tick, w.dense_index(x, y, z) as u64, 0x5ce + axis as u64));
+            let mut pos = rad::side_spot(w, x, y, z, axis);
             pos[axis] = if toward > 0 { 1 } else { n_axis as i64 * ONE - 2 };
             out.push(Source { pos, dir: travel, energy: e, seed: stream.0 });
         }}

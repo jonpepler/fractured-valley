@@ -141,8 +141,9 @@ fn a_scripted_collapse_gives_the_same_bits_on_every_machine() {
 /// worked out to the cubic millimetre (WO31 bugs 18 and 20), mist among
 /// blades settling on them, the signed pressure excess (bug 30) and side
 /// sunbeams starting at a fresh point of their face each tick: was
-/// 0x9c8f_d5f4_6dff_bd89.)
-const VALLEY_FIRE: u64 = 0x57e6_976c_30ea_2100;
+/// 0x9c8f_d5f4_6dff_bd89; and for side sunbeams setting out from the same evenly spread point of their face every tick (R2), not a new one each tick: was
+/// 0x57e6_976c_30ea_2100.)
+const VALLEY_FIRE: u64 = 0xbd3e_e96a_9c49_11b2;
 
 #[test]
 fn a_valley_fire_on_split_windows_gives_the_same_bits_on_every_machine() {
