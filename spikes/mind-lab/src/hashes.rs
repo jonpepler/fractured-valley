@@ -396,3 +396,45 @@ pub fn wild_runs() -> Vec<(&'static str, u64)> {
         ("stand-in world, the walking fixes: trial arm T3-base14 (T3-base13t with maphold), the same (seed 3)", run(&format!("once+sight+rh0+cons+free+grow+chores+small+v2+p8+w1+{}+{}+{}+arousal2+{}+{}+{}+{}+{}+{}+cap24+bfast+{}", crate::wild::sim::R_PARTS, crate::wild::sim::FIXES4, crate::wild::sim::FIXES5, crate::wild::sim::FIXES6, crate::wild::sim::FIXES7, crate::wild::sim::FIXES8, crate::wild::sim::FIXES9D, crate::wild::sim::FIXES10B, crate::wild::sim::FIXES15, format!("{}+{}+{}+words2+store6+words3+store7+made1+{}+{}+{}+{}+{}+{}", crate::wild::sim::WALK2, crate::wild::sim::FORAGE1, crate::wild::sim::FOLLOW1, crate::wild::sim::VITAL1, crate::wild::sim::HARM1, crate::wild::sim::HARM2, crate::wild::sim::HARM3, crate::wild::sim::FORAGE3, crate::wild::sim::MAPHOLD)))),
     ]
 }
+
+/// `mind::Config::sleep_pace` (WO26): a drowsy fox thinking every 8 ticks naps on its burrow's
+/// cell for 600 ticks, hurt at tick 150, the dog in sight at 300–304, dawn at 450; the mind's hash
+/// with its count of thinks, pace off and on (48). Native and wasm32 must agree (`determinism.rs`).
+pub fn sleep_pace_runs() -> Vec<(&'static str, u64)> {
+    use crate::fox::world::{Kind, Place, World};
+    use crate::mind::{Seen, Temperament};
+    use std::hash::{Hash, Hasher};
+    let run = |pace: Option<u16>| {
+        let mut w = World::valley(crate::fox::scenarios::SEED);
+        w.places.insert(1, Place { name: "hollow", x: 8, y: 31, home: false });
+        let fox = std::sync::Arc::new(crate::fox::found::species(&w));
+        let mut s = crate::fox::sim::Sim::with_fox(crate::fox::scenarios::SEED, Temperament::MEDIUM, fox);
+        s.w = w;
+        s.m.cfg.own_cell = true;
+        s.m.cfg.sleep_pace = pace;
+        s.m.every = 8;
+        s.m.phase = 0;
+        s.w.foxes[0].x = 8; s.w.foxes[0].y = 31;
+        s.w.foxes[0].hunger = 0;
+        let mut sense = s.w.sense(0);
+        sense.body.drowsy = 1000;
+        sense.seen.retain(|e| e.kind != Kind::Dog.k());
+        let mut thinks = 0u32;
+        for t in 0..600 {
+            let mut x = sense.clone();
+            x.tick = t;
+            if t >= 150 { x.body.pain = 300; }
+            if (300..305).contains(&t) { x.seen.push(Seen { id: 1, kind: Kind::Dog.k(), x: 13, y: 31, approaching: false, available: false }); }
+            if t >= 450 { x.body.drowsy = 0; }
+            s.m.live(&x);
+            if s.m.last_think == Some(t) { thinks += 1; }
+        }
+        let mut h = crate::rng::StateHasher::new(0x5e);
+        s.m.hash(&mut h); thinks.hash(&mut h);
+        h.finish()
+    };
+    vec![
+        ("sleep pace: a fox napping 600 ticks, thinking every 8, pace off", run(None)),
+        ("sleep pace: the same, pace 48", run(Some(48))),
+    ]
+}

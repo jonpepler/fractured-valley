@@ -560,3 +560,26 @@ Checks: `tests/memory_fuzz.rs` (differential fuzzing of each structure against i
 and of whole minds on both forms through dormancy, wakes, anchor moves and saves); a shadow build
 (`--features shadow`) keeps the old flat list of own links beside the new one and asserts every
 read agrees. Write-up: `research/mind-lab/memory-stages-1-2.md` in the store.
+
+## Sleep pace (`Config::sleep_pace`, for WO26)
+
+A mind that naps by its own rules (it chose `Sleep`, `Mind::napping`) used to think at its waking
+pace: a great tit thinking every 8 ticks spent a quarter of its thinks asleep. `sleep_pace:
+Option<u16>` (default `None`, the old rule: every mode, pin and hash unchanged) sets a slower pace
+for naps only. With `Some(n)`, a napping mind thinks (`Mind::due`) only:
+
+- on its heartbeat, every `n` ticks (clamped to 1..=`MAX_DT`, 64: a think's sleep consolidation
+  counts the ticks since the last one, up to `MAX_DT`, so a night consolidates as much);
+- on a reflex (`Mind::reflex`): pain rising, a creature (hunter or prey) in sight, anything
+  coming at the body from within 2 cells;
+- on a crossing (`Mind::nap_wake`), against what it felt at its last think (`Mind::nap_last`):
+  drowsiness falling below `WAKE_AT` (dawn), hunger or thirst (`hunger2`) rising to
+  `WAKE_HUNGER`, cold (`Body::rh[0]`) rising to `WAKE_HUNGER`, and, with the appetite at
+  `WAKE_HUNGER`, lethal need or harm (`lethal_near`, `harmed`), which end an exhausted sleep;
+- when a procedure or the caller reports back (`procs.wake`, as WO26's layer does on waking it).
+
+The think itself is unchanged: the nap's own rules decide whether it wakes. A body the caller
+reports asleep (`Body::asleep: true`) keeps the old rule (it thinks every tick and only sleeps), so
+a caller turns the pace on by setting `cfg.sleep_pace = Some(n)` on each mind (not saved: set it
+again after a load, as `own_cell`) and keeps passing `asleep: false`. Tests: `tests/sleep_pace.rs`;
+the pace-on run is among the hashes built for wasm32 (`hashes::sleep_pace_runs`).

@@ -416,6 +416,12 @@ pub struct Config {
     /// which is no walk: it never stayed (so never searched for food, where the world does that for
     /// a staying mind) and never slept. Off by default; not saved.
     pub own_cell: bool,
+    /// WO26 (`sleep_pace`): a napping mind's think interval. `Some(n)`: while the mind naps
+    /// (`napping`, its chosen action `Sleep`), it thinks only every `n` ticks (the heartbeat, at
+    /// most `MAX_DT`) or when something could wake it (`Mind::nap_wake`, `Mind::reflex`, a
+    /// procedure or the layer reporting back), not at its waking pace. `None` (the default): the
+    /// old rule, every mode and pin unchanged. Not saved (set from the spec, as `own_cell`).
+    pub sleep_pace: Option<u16>,
 }
 // Hashed field by field, as the derive did; stage 4's setting only when on (so minds that don't
 // use it keep their pinned hashes).
@@ -455,12 +461,13 @@ impl std::hash::Hash for Config {
         if self.walk_once { 0xa5u8.hash(h); }
         if self.approach_own { 0xa6u8.hash(h); }
         if self.own_cell { 0xa7u8.hash(h); }
+        if let Some(n) = self.sleep_pace { 0xa8u8.hash(h); n.hash(h); }
     }
 }
 /// Round 2 (9.6): the village's bug fix (`expect_at_edge`) is the default, and its model fixes
 /// (`food_contingent`, `felt_without_sources`, `habituate`) are the default provisionally.
 impl Default for Config { fn default() -> Self { Config { sleep_keep: 8, overlay_steps_of_4: false, stochastic_learning: true, own_fade: [0; lt::COUNT], comfort_gate: true, walk_cost: WALK_COST, hold_goal: true, focus: true, flee_from_all: false, prune_places: false, expect_at_edge: true, food_contingent: true, felt_without_sources: true, habituate: true,
-    needs_in_choice: false, courage_spread: true, novelty_keep: true, dormancy: true, protect_social: true, think_v2: think_v2_default(), integrate_window: true, sight_options: false, desperate: false, desperate_rest: false, empty_memory: false, judge_by_sight: false, dark_no_evidence: false, exhausted_sleeps: false, lethal_wakes: false, absence_by_sight: false, search_near: false, search_wanted: false, harm1: false, harm2: false, place_cap: 0, map_hold: false, walk_once: false, approach_own: false, own_cell: false } } }
+    needs_in_choice: false, courage_spread: true, novelty_keep: true, dormancy: true, protect_social: true, think_v2: think_v2_default(), integrate_window: true, sight_options: false, desperate: false, desperate_rest: false, empty_memory: false, judge_by_sight: false, dark_no_evidence: false, exhausted_sleeps: false, lethal_wakes: false, absence_by_sight: false, search_near: false, search_wanted: false, harm1: false, harm2: false, place_cap: 0, map_hold: false, walk_once: false, approach_own: false, own_cell: false, sleep_pace: None } } }
 impl Config {
     /// Round 1's rules (stage 5's village settings off, choice-time gating, stage 3's courage, the
     /// fixed sleep share, no dormancy, feelings consolidated): an ablation for comparisons.
@@ -812,6 +819,10 @@ pub struct Mind<S: Store = Runtime> {
     pub search_wp: Option<(i32, i32)>,
     pub search_n: u32,
     pub napping: bool,
+    /// `Config::sleep_pace`: what the body felt at the last think (drowsiness, appetite, cold), so
+    /// a paced nap can tell when one of them crosses a waking threshold between thinks. Not saved,
+    /// and hashed only with the pace on.
+    pub nap_last: [i32; 3],
     /// Learnt volatility per kind (0..1000).
     pub volatility: Vec<i16>,
     pub feelings: Vec<u32>,
@@ -1087,6 +1098,7 @@ impl<S: Store> Hash for Mind<S> {
         self.place_nodes.hash(h); self.entity_nodes.hash(h); self.entity_kinds.hash(h); self.young_from.hash(h); self.nights.hash(h); self.held.hash(h); self.charges.hash(h);
         if self.plan != PlanState::default() { self.plan.hash(h); }
         if self.cfg.habituate { self.familiar.hash(h); }
+        if self.cfg.sleep_pace.is_some() { self.nap_last.hash(h); }
         if !self.spent.is_empty() { self.spent.hash(h); }
         if self.cfg.prune_places { self.place_seen.hash(h); self.pruned.hash(h); }
         // Round 2's state, where it is in use.
@@ -1145,7 +1157,7 @@ impl<S: Store> Mind<S> {
             place_nodes: sp.place_nodes.clone(), entity_nodes: sp.entity_nodes.clone(), entity_kinds: sp.entity_kinds.clone(),
             expect: vec![Row::zeros(nk * 2); sp.place_nodes.len()], episodes: vec![], goal: None, flee_left: 0, flee_from: (0, 0), prev_pain: 0,
             trace: false, last: Report::default(), learn: true, pin_arousal: None, pin_mood: None, skip_sleep: false, temperament,
-            idle_consolidation: true, consol: Consol::default(), puzzle: None, search_wp: None, search_n: 0, napping: false, volatility: vec![0; nk],
+            idle_consolidation: true, consol: Consol::default(), puzzle: None, search_wp: None, search_n: 0, napping: false, nap_last: [0; 3], volatility: vec![0; nk],
             feelings: sp.feelings.clone(), young_from: 0, nights: 0, held: Held::default(), charges: false, plan: PlanState::default(), food2: vec![], familiar: vec![0; nk], spent: vec![], place_seen: vec![], pruned: (0, 0),
             every: 1, phase: 0, last_think: None, buffered: vec![], cont: None, dt: 1, day_novelty: 0, social: vec![], rel_to: vec![], cold: vec![], dormancy: (0, 0), named: vec![], stored_nodes: vec![], glance_body: vec![], depth_cut: 0, small: None, full_when_engaged: false, procs: ProcState::default(), charged: 0, found_empty: vec![], seeing: Seeing::default(), life_h: u16::MAX, fast: Fast::default(), ep_memo: EpMemo::default(),
         };
@@ -1175,7 +1187,7 @@ impl<S: Store> Mind<S> {
             entity_kinds: self.entity_kinds.clone(), expect: self.expect.clone(), episodes: self.episodes.clone(), goal: self.goal, flee_left: self.flee_left, flee_from: self.flee_from,
             prev_pain: self.prev_pain, trace: self.trace, last: self.last.clone(), learn: self.learn, pin_arousal: self.pin_arousal, pin_mood: self.pin_mood, skip_sleep: self.skip_sleep,
             temperament: self.temperament, idle_consolidation: self.idle_consolidation, consol: self.consol, puzzle: self.puzzle, search_wp: self.search_wp, search_n: self.search_n,
-            napping: self.napping, volatility: self.volatility.clone(), feelings: self.feelings.clone(), young_from: self.young_from, nights: self.nights, held: self.held.clone(), charges: self.charges, plan: self.plan.clone(), food2: self.food2.clone(), familiar: self.familiar.clone(), spent: self.spent.clone(), place_seen: self.place_seen.clone(), pruned: self.pruned,
+            napping: self.napping, nap_last: self.nap_last, volatility: self.volatility.clone(), feelings: self.feelings.clone(), young_from: self.young_from, nights: self.nights, held: self.held.clone(), charges: self.charges, plan: self.plan.clone(), food2: self.food2.clone(), familiar: self.familiar.clone(), spent: self.spent.clone(), place_seen: self.place_seen.clone(), pruned: self.pruned,
             every: self.every, phase: self.phase, last_think: self.last_think, buffered: self.buffered.clone(), cont: self.cont, dt: self.dt, day_novelty: self.day_novelty, social: self.social.clone(), rel_to: self.rel_to.clone(), cold: self.cold.clone(), dormancy: self.dormancy, named: self.named.clone(), stored_nodes: self.stored_nodes.clone(), glance_body: self.glance_body.clone(), depth_cut: self.depth_cut, small: self.small.clone(), full_when_engaged: self.full_when_engaged, procs: self.procs.clone(), charged: self.charged, found_empty: self.found_empty.clone(), seeing: self.seeing.clone(), life_h: self.life_h, fast: self.fast, ep_memo: EpMemo::default() }
     }
 
@@ -1709,12 +1721,40 @@ impl<S: Store> Mind<S> {
     /// Is a think due this tick: thinking every tick, asleep, nothing chosen yet, this mind's turn
     /// (`(tick + phase) % every == 0`), or a reflex interrupts (`reflex`).
     pub fn due(&self, s: &Sense) -> bool {
+        if let Some(n) = self.nap_pace(s) {
+            return (s.tick + self.phase) % n == 0 || self.reflex(s) || self.nap_wake(s) || self.procs.wake;
+        }
         self.every <= 1 || s.body.asleep || self.cont.is_none() || (s.tick + self.phase) % self.every == 0 || self.reflex(s)
             || (self.full_when_engaged && self.held.intent.is_some())
             // (With a small brain, an ended procedure is the small brain's to answer.)
             || (self.small.as_ref().is_none_or(|sm| sm.shadow) && self.ended(s))
             // (Stage 4: a procedure reported back.)
             || self.procs.wake
+    }
+    /// `Config::sleep_pace` (WO26): the heartbeat of a paced nap, if this mind is in one: the pace
+    /// is set, the mind napping by its own rules (`napping`, its action `Sleep`; a body the caller
+    /// reports asleep, `Body::asleep`, keeps the old rule). Never 0, at most `MAX_DT` (a think's
+    /// sleep consolidation counts at most `MAX_DT` ticks).
+    pub fn nap_pace(&self, s: &Sense) -> Option<u32> {
+        match self.cfg.sleep_pace {
+            Some(n) if self.napping && !s.body.asleep && matches!(self.cont, Some(Action::Sleep)) => Some((n as u32).clamp(1, MAX_DT)),
+            _ => None,
+        }
+    }
+    /// `Config::sleep_pace`: the wake triggers of a paced nap read from the body alone, beyond
+    /// `reflex` (pain rising, a creature in sight, something coming at the body). Each fires on the
+    /// tick a signal crosses the line the nap's own waking rules (`step_with`) use, against what
+    /// was felt at the last think (`nap_last`): drowsiness falling below `WAKE_AT` (dawn); hunger or
+    /// the second appetite (thirst) rising to `WAKE_HUNGER`; cold (`Body::rh[0]`) rising to
+    /// `WAKE_HUNGER`; and, with the appetite at `WAKE_HUNGER`, whatever ends exhausted sleep
+    /// (`lethal_near`, `harmed`), on which the think wakes it.
+    pub fn nap_wake(&self, s: &Sense) -> bool {
+        let b = &s.body;
+        let [drowsy0, app0, cold0] = self.nap_last;
+        let app = self.appetite(b);
+        (b.drowsy < WAKE_AT && drowsy0 >= WAKE_AT)
+            || (app >= WAKE_HUNGER && (app0 < WAKE_HUNGER || self.lethal_near() || self.harmed(b)))
+            || (b.rh[0] >= WAKE_HUNGER && cold0 < WAKE_HUNGER)
     }
     /// Stage 3 of round 2 (9.1's "a procedure reports back"): what the body was doing between
     /// thinks has ended, so the mind thinks now rather than standing idle until its turn: a walk
@@ -1811,7 +1851,7 @@ impl<S: Store> Mind<S> {
     fn step_with(&mut self, s0: &Sense, st: &mut Activation) -> Action {
         // Round 2 (9.5): a think integrates the ticks since the last one (`dt`, 1 when thinking
         // every tick), and takes in what was sensed meanwhile.
-        let dt = if self.every > 1 { self.last_think.map_or(1, |t| s0.tick.saturating_sub(t)).clamp(1, MAX_DT) } else { 1 };
+        let dt = if self.every > 1 || self.cfg.sleep_pace.is_some() { self.last_think.map_or(1, |t| s0.tick.saturating_sub(t)).clamp(1, MAX_DT) } else { 1 };
         self.dt = dt; self.last_think = Some(s0.tick);
         self.procs.wake = false;
         let buffered = std::mem::take(&mut self.buffered);
@@ -1823,6 +1863,7 @@ impl<S: Store> Mind<S> {
             merged = m; &merged
         };
         let fx = s.body;
+        if self.cfg.sleep_pace.is_some() { self.nap_last = [fx.drowsy, self.appetite(&fx), fx.rh[0]]; }
         // (`harm1`: the moods read the old scale, capped.)
         let cap = if self.cfg.harm1 { 1000 } else { i32::MAX };
         self.mods.hunger = fx.hunger.min(cap);
