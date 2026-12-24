@@ -139,6 +139,11 @@ jobs:
           mkdir -p fv-gpu/web/data
           SCENE=campfire cargo run --release -p fv-gpu --example dump_phase -- fv-gpu/web/data
           QUERY='?reps=1' NODE_PATH=web/node_modules node fv-gpu/web/test.cjs
+      - name: Every result here agrees (the compare job does this across machines)
+        if: ${{ !cancelled() && github.event_name == 'push' }}
+        run: |
+          set -o pipefail
+          node ci/determinism/compare.mjs results | tee -a "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -391,9 +396,12 @@ jobs:
         run: cargo test --release -p fv-plants --test climate
 
   # Every machine's native and browser hashes must also agree with each other.
+  # A push runs on one machine, so there `run` compares its own as its last
+  # step: this job used to wait up to 46 minutes for a runner, holding the
+  # whole run (and now the next one) open.
   compare:
     needs: run
-    if: always()
+    if: ${{ !cancelled() && github.event_name != 'push' }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -401,4 +409,5 @@ jobs:
         with:
           path: results
       - name: Compare
+        shell: bash # with pipefail: without it, tee hides a mismatch
         run: node ci/determinism/compare.mjs results | tee -a "$GITHUB_STEP_SUMMARY"
