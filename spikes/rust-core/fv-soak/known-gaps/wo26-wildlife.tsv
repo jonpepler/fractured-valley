@@ -1,0 +1,4 @@
+# WO26 wildlife's known gaps (README.md here).
+# test	file	owner	waiting for
+roe_deer_are_as_active_as_measured_in_early_summer	../wildlife/tests/roe_activity.rs	WO26 wildlife	filed 2026-12-24, due 2026-12-27: need and digestibility by season (Drozdz & Osiecki 1973), a sourced bite rate; then the fawning and territory drive, apart
+roe_deer_are_as_active_as_measured_in_february	../wildlife/tests/roe_activity.rs	WO26 wildlife	filed 2026-12-24, due 2026-12-27: need and digestibility by season (Drozdz & Osiecki 1973), a sourced bite rate
