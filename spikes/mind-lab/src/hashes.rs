@@ -479,7 +479,7 @@ pub mod forager {
             let (bx, by) = (4 + i * STEP, 4 + j * STEP);
             if (bx - x) * (bx - x) + (by - y) * (by - y) <= s * s { seen.push(Seen { id: 1000 + (j * (FIELD / STEP) + i) as u32, kind: crate::fox::world::Kind::Berry.k(), x: bx, y: by, approaching: false, available: true }); }
         } }
-        Sense { tick: t, seed: crate::fox::scenarios::SEED, body: Body { x, y, hunger: ((t % 400) * 3).min(1000) as i32, pain: 0, asleep: false, drowsy: 0, hunger2: 0, rh: [0; 3] }, seen, cues: vec![], alarms: vec![], smell: vec![] }
+        Sense { tick: t, seed: crate::fox::scenarios::SEED, body: Body { x, y, hunger: ((t % 400) * 3).min(1000) as i32, pain: 0, asleep: false, drowsy: 0, hunger2: 0, rh: [0; 3], debt: 0 }, seen, cues: vec![], alarms: vec![], smell: vec![] }
     }
     /// Live day `d` (its ticks, then its night); `each` is called after every tick.
     pub fn day(m: &mut Mind<Runtime>, d: u32, each: &mut dyn FnMut(&Mind<Runtime>)) {
@@ -521,4 +521,44 @@ pub fn place_cap_runs() -> Vec<(&'static str, u64)> {
 pub fn place_cap_village() -> String {
     use crate::wild::sim::*;
     format!("once+sight+rh0+cons+free+grow+chores+small+v2+p8+w1+{R_PARTS}+{FIXES4}+{FIXES5}+arousal2+{FIXES6}+{FIXES7}+{FIXES8}+{FIXES9D}+{FIXES10B}+{FIXES15}+cap24+bfast+{WALK2}+{FORAGE1}+{FOLLOW1}+words2+store6+words3+store7+made1+{VITAL1}+{HARM1}+{HARM2}+{HARM3}+{FORAGE3}+{MAPHOLD}")
+}
+
+/// `mind::Config::sleep_debt` (decision 25): a fox with `rest_here` at the berry bush, its body's
+/// debt counted as WO26's layer counts it (a tick for each tick awake, two back for each asleep,
+/// per mille of 400), for 800 ticks of a 400-tick day (drowsy 900 by night, 100 by day): hunger
+/// held at 950 with nothing gained by eating, then at 400 with food always in reach; and under
+/// steady stress 467 with the dog in sight. The world's and mind's hashes, off and on. Native and
+/// wasm32 must agree (`determinism.rs`).
+pub fn sleep_debt_runs() -> Vec<(&'static str, u64)> {
+    use crate::fox::world::Kind;
+    use crate::mind::Action;
+    use std::hash::{Hash, Hasher};
+    let run = |on: bool, at: (i32, i32), stress: Option<i32>| {
+        let mut s = crate::fox::sim::Sim::new(crate::fox::scenarios::SEED);
+        s.m.cfg.rest_here = true;
+        s.m.cfg.sleep_debt = on;
+        s.m.held.pin_stress = stress;
+        s.w.foxes[0].x = at.0; s.w.foxes[0].y = at.1;
+        let mut awake = 400i32;
+        for t in 0..800u32 {
+            s.w.foxes[0].hunger = if stress.is_some() { 0 } else if t < 400 { 950 } else { 400 };
+            for e in s.w.entities.iter_mut().filter(|e| e.kind == Kind::Berry) { e.servings = 6; }
+            s.w.pre_step();
+            let mut x = s.w.sense(0);
+            x.body.drowsy = if t % 400 >= 250 { 900 } else { 100 };
+            x.body.debt = if on { (awake * 1000 / 400).min(1000) } else { 0 };
+            let a = s.m.live(&x);
+            s.w.post_step(&[a]);
+            awake = if matches!(a, Action::Sleep) { (awake - 2).max(0) } else { (awake + 1).min(800) };
+        }
+        let mut h = crate::rng::StateHasher::new(0x5d);
+        s.m.hash(&mut h); s.w.hash_into(&mut h); awake.hash(&mut h);
+        h.finish()
+    };
+    vec![
+        ("sleep debt: a fox at the berry bush, starving with no gain then fed, 800 ticks, off", run(false, (52, 8), None)),
+        ("sleep debt: the same, on", run(true, (52, 8), None)),
+        ("sleep debt: stress 467 with the dog in sight, 800 ticks, off", run(false, (33, 10), Some(467))),
+        ("sleep debt: the same, on", run(true, (33, 10), Some(467))),
+    ]
 }

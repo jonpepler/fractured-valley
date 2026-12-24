@@ -662,3 +662,48 @@ anchor is "unlearnt"). Measured on the uncapped forager at 889 places (callgrind
 are under 4 % of its instructions; its cost is spreading and `felt_in` over the places' links (the
 `NEAR` links grow with the square of the places). With the hard cap the list holds the founding
 places plus the cap (forgotten nodes are reused), so no loop was changed.
+
+## Sleep debt (`Config::sleep_debt`, decision 25, for WO26)
+
+`rest_here` gave rest a place, but three of WO26's soak cases stayed awake (store
+`research/mind-lab/sleep-debt-design.md`): a roe with food always in reach grazed day and night; an animal under
+steady stress 467 with a wary thing in sight never slept; a starving hare whose eating gained nothing never lay
+down (6bab609). WO26 kept them going with body rules (tired overrides the senses, roosting's put-to-sleep, its own
+nap end). `sleep_debt: bool` (default `false`: every mode, pin and hash unchanged) weighs tiredness in the mind
+instead, each change a drive against a drive, with no fallback:
+- **`Body::debt: i32`** (0..1000), new: the body's true tiredness, the homeostatic half of the two-process model
+  (Borbély 1982), rising while awake and falling while asleep, as the layer counts it. `Body::drowsy` stays the
+  circadian half. Hashed only when not 0; not in checkpoints (the layer sets it every tick). 0 for every other
+  layer.
+- **Fatigue** is `clamp(max(pressure, debt) + drowsy - DEBT_DROWSY_MID, 0, 1000)` (`Mind::fatigue_of`;
+  `DEBT_DROWSY_MID` 500 [U]; off: `max(pressure, drowsy)`). The thresholds move with the hour (Daan, Beersma &
+  Borbély 1984): sleep comes at `NAP_AT`, and the nap's own rule ends it under `WAKE_AT`, so waking follows the
+  debt as it is slept off, sooner by day than at night. No body rule ends a nap.
+- **Eating competes with rest:** food in reach is eaten only while its need beats `fatigue × REST_OVER_FOOD / 1000`
+  (1000 [U]) or is desperate (`DESPERATE_AT`); otherwise the bite is skipped and rest competes in `choose`.
+- **Calm rises with tiredness** (`Mind::calm_for_sleep`): `arousal < 300 + fatigue/4 && stress < 400 + fatigue/2`
+  [U]; fleeing still comes first.
+- **Hunger's pull fades when eating gains nothing** (`Mind::faded`, `hunger_drive`): `Mind::eat_nogain` counts the
+  ticks of eating since the appetite last fell; the drive the eat branch, `can_eat` and the `WAKE_HUNGER` gates
+  read is scaled by `1000 - eat_nogain × 1000 / NOGAIN_TICKS` (480 ticks, 2 h at WO26's 15 s [U]). It resets when
+  the appetite falls and at waking. Not saved (as `nap_last`); hashed with the switch on.
+
+Hashed in `Config` as `0xb2` when on. Not saved: set `cfg.sleep_debt = true` on each mind, again after a load.
+
+**WO26 sets** `cfg.rest_here = true; cfg.sleep_debt = true;` and each tick
+`body.debt = (awake × 1000 / SLEEP_DEBT_FULL).min(1000)` from its `awake` count (a tick for each tick awake, two
+back for each asleep), with `body.drowsy` the hour's curve as now. It can then drop `spent`/`worn` (drowsiness 1000,
+hunger 0), roosting's put-to-sleep and the nap-end rule. With `sleep_pace`, a paced nap notices the debt's fall at
+its next heartbeat (`nap_wake` reads the faded appetite, not the debt).
+
+Tests: `tests/sleep_debt.rs`, a fox mind with `rest_here`, debt fed as WO26 counts it, on against off:
+- food always in reach (hunger 400, fatigue 900): off eats every tick; on sleeps at once, wakes as the debt falls,
+  then eats;
+- fed in the dark: on sleeps in one long bout (350 of 400 ticks, woken by hunger at `WAKE_HUNGER`), not feeding
+  bouts; off bites first; in open ground with no cover it sleeps on its own cell;
+- steady stress 467, the dog in sight: off 0 ticks a day; on 150 a day (3 h is 50);
+- starving with no gain (hunger 950, `life_h` 10): off eats 600 of 600 ticks; on eats 178, then sleeps 381;
+- no step-and-back once resting;
+- waking: the nap ends on the first think with debt + drowsiness under `WAKE_AT` (by day at 366; at night only
+  when drowsiness falls at dawn, 380).
+`hashes::sleep_debt_runs` (off and on) are among the hashes built for wasm32.

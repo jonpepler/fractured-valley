@@ -340,7 +340,7 @@ fresh!(crate::think::Params { hops, frontier, hop_decay, persist, carry_spread, 
 fresh!(crate::think::Hop { frontier, flows });
 // (`desperate` is a setting a run's spec gives, rebuilt before a load reads into place; it isn't
 // in the file, so the file format and its pinned hashes stand.)
-inplace!(crate::mind::Config { sleep_keep, overlay_steps_of_4, stochastic_learning, own_fade, comfort_gate, walk_cost, hold_goal, focus, flee_from_all, prune_places, expect_at_edge, food_contingent, felt_without_sources, habituate, needs_in_choice, courage_spread, novelty_keep, dormancy, protect_social, think_v2, integrate_window, sight_options } skip { desperate, desperate_rest, empty_memory, judge_by_sight, dark_no_evidence, exhausted_sleeps, lethal_wakes, absence_by_sight, search_near, search_wanted, harm1, harm2, place_cap, place_cap_hard, map_hold, walk_once, approach_own, own_cell, sleep_pace, rest_here });
+inplace!(crate::mind::Config { sleep_keep, overlay_steps_of_4, stochastic_learning, own_fade, comfort_gate, walk_cost, hold_goal, focus, flee_from_all, prune_places, expect_at_edge, food_contingent, felt_without_sources, habituate, needs_in_choice, courage_spread, novelty_keep, dormancy, protect_social, think_v2, integrate_window, sight_options } skip { desperate, desperate_rest, empty_memory, judge_by_sight, dark_no_evidence, exhausted_sleeps, lethal_wakes, absence_by_sight, search_near, search_wanted, harm1, harm2, place_cap, place_cap_hard, map_hold, walk_once, approach_own, own_cell, sleep_pace, rest_here, sleep_debt });
 fresh!(crate::mind::Geometry { sight, place_radius, grid_w, grid_h });
 fresh!(crate::mind::Temperament { reactivity, aggression });
 fresh!(crate::mind::Held { intent, lapse, dropped, boost, alarm, response, pin_stress, last_scores, calling });
@@ -348,7 +348,12 @@ fresh!(crate::mind::Expect { intent, node, x, y, tol, pace, hidden, from, until,
 fresh!(crate::mind::PlanState { expects, broken, breaches });
 fresh!(crate::mind::Offer { node, x, y });
 fresh!(crate::mind::ProcState { offers, running, wake, no_context });
-fresh!(crate::mind::Body { x, y, hunger, pain, asleep, drowsy, hunger2, rh });
+// (`Body::debt` isn't in the file: the layer sets it every tick, and every earlier layer has 0, so
+// the file format and its pinned hashes stand.)
+impl Ck for crate::mind::Body {
+    fn ck(&mut self, c: &mut Cx) { let crate::mind::Body { x, y, hunger, pain, asleep, drowsy, hunger2, rh, debt: _ } = self; x.ck(c); y.ck(c); hunger.ck(c); pain.ck(c); asleep.ck(c); drowsy.ck(c); hunger2.ck(c); rh.ck(c); }
+    fn blank() -> Option<Self> { Some(crate::mind::Body { x: Ck::blank()?, y: Ck::blank()?, hunger: Ck::blank()?, pain: Ck::blank()?, asleep: Ck::blank()?, drowsy: Ck::blank()?, hunger2: Ck::blank()?, rh: Ck::blank()?, debt: 0 }) }
+}
 fresh!(crate::mind::Seen { id, kind, x, y, approaching, available });
 fresh!(crate::mind::Sense { tick, seed, body, seen, cues, alarms, smell });
 fresh!(crate::mind::Episode { tick, place, ws, valence, arousal });
@@ -385,7 +390,7 @@ inplace!(crate::mind::Mind {
     prev_pain, trace, last, learn, pin_arousal, pin_mood, skip_sleep, temperament, idle_consolidation, consol, puzzle, search_wp, search_n, napping,
     volatility, feelings, young_from, nights, held, charges, plan, food2, familiar, spent, place_seen, pruned, every, phase, last_think, buffered,
     cont, dt, day_novelty, social, rel_to, cold, dormancy, named, stored_nodes, glance_body, depth_cut, small, full_when_engaged, procs, charged,
-} skip { roles, kinds, near_weight, found_empty, seeing, life_h, fast, ep_memo, nap_last, at });
+} skip { roles, kinds, near_weight, found_empty, seeing, life_h, fast, ep_memo, nap_last, eat_nogain, nogain_last, at });
 // (`found_empty` is only in use with `Config::empty_memory`, which only the stand-in world turns
 // on; its checkpoints save it, `wild::save`. Village checkpoints keep their format.)
 

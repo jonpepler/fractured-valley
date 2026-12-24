@@ -115,6 +115,17 @@ pub const FAST_FADE_EVERY: u32 = 32;
 pub const NAP_AT: i32 = 500;
 pub const WAKE_AT: i32 = 100;
 pub const WAKE_HUNGER: i32 = 900;
+/// `Config::sleep_debt`: the circadian half (`Body::drowsy`) adds to the homeostatic half (the
+/// deeper of `pressure` and `Body::debt`) about this midpoint: `fatigue = S + drowsy - 500`
+/// (Daan, Beersma & Borbely 1984: the thresholds move with the hour). [U] (not fitted).
+pub const DEBT_DROWSY_MID: i32 = 500;
+/// `Config::sleep_debt`: a thing in reach is eaten only while its need beats tiredness scaled by
+/// this (per mille): `need > fatigue x REST_OVER_FOOD / 1000`, or the need is desperate. [U]
+pub const REST_OVER_FOOD: i32 = 1000;
+/// `Config::sleep_debt`: hunger's pull on eating (and on the `WAKE_HUNGER` gates) fades to
+/// nothing over this many ticks of eating with no fall in hunger (`Mind::eat_nogain`): about 2 h
+/// at WO26's 15 s tick. [U]
+pub const NOGAIN_TICKS: u32 = 480;
 /// Score a surprising, not-bad thing in sight adds to its place, per mille of its error.
 pub const NOVELTY_PULL: i32 = 600;
 /// A fading link of the mind's own below this slow weight (with no fast trace) is forgotten
@@ -443,6 +454,22 @@ pub struct Config {
     /// default (every mode and pin unchanged); not saved (set from the spec, as `own_cell`); hashed
     /// as `0xb0` when on. The store's `research/mind-lab/seednight-sleepless-trace.md`.
     pub rest_here: bool,
+    /// Decision 25 (`sleep_debt`, store `research/mind-lab/sleep-debt-design.md`): tiredness is
+    /// weighed in the mind against the drives that kept WO26's animals up, replacing its body
+    /// rules (tired overrides the senses, roosting's put-to-sleep, the nap-end rule). With it on:
+    /// - **fatigue** is the two-process sum: `clamp(max(pressure, Body::debt) + drowsy -
+    ///   DEBT_DROWSY_MID, 0, 1000)` (off: `max(pressure, drowsy)`). Sleep comes on at `NAP_AT` and
+    ///   ends under `WAKE_AT` by the nap's own rule, so waking follows the debt and the hour;
+    /// - **eating competes with rest**: a thing in reach is eaten only while its need beats
+    ///   `fatigue x REST_OVER_FOOD / 1000`, or is desperate; otherwise `choose` runs and rest
+    ///   competes there;
+    /// - **calm rises with tiredness**: `arousal < 300 + fatigue/4 && stress < 400 + fatigue/2`;
+    /// - **hunger's pull fades when eating gains nothing**: `Mind::eat_nogain` ticks of eating
+    ///   with no fall in hunger scale the drive the eat branch and the `WAKE_HUNGER` gates read,
+    ///   to nothing at `NOGAIN_TICKS`; it resets when hunger falls and at waking.
+    /// No fallback: each is a drive weighed against another. Off by default (every mode and pin
+    /// unchanged); not saved (set from the spec, as `rest_here`); hashed as `0xb2` when on.
+    pub sleep_debt: bool,
 }
 // Hashed field by field, as the derive did; stage 4's setting only when on (so minds that don't
 // use it keep their pinned hashes).
@@ -485,12 +512,13 @@ impl std::hash::Hash for Config {
         if self.own_cell { 0xa7u8.hash(h); }
         if let Some(n) = self.sleep_pace { 0xa8u8.hash(h); n.hash(h); }
         if self.rest_here { 0xb0u8.hash(h); }
+        if self.sleep_debt { 0xb2u8.hash(h); }
     }
 }
 /// Round 2 (9.6): the village's bug fix (`expect_at_edge`) is the default, and its model fixes
 /// (`food_contingent`, `felt_without_sources`, `habituate`) are the default provisionally.
 impl Default for Config { fn default() -> Self { Config { sleep_keep: 8, overlay_steps_of_4: false, stochastic_learning: true, own_fade: [0; lt::COUNT], comfort_gate: true, walk_cost: WALK_COST, hold_goal: true, focus: true, flee_from_all: false, prune_places: false, expect_at_edge: true, food_contingent: true, felt_without_sources: true, habituate: true,
-    needs_in_choice: false, courage_spread: true, novelty_keep: true, dormancy: true, protect_social: true, think_v2: think_v2_default(), integrate_window: true, sight_options: false, desperate: false, desperate_rest: false, empty_memory: false, judge_by_sight: false, dark_no_evidence: false, exhausted_sleeps: false, lethal_wakes: false, absence_by_sight: false, search_near: false, search_wanted: false, harm1: false, harm2: false, place_cap: 0, place_cap_hard: false, map_hold: false, walk_once: false, approach_own: false, own_cell: false, sleep_pace: None, rest_here: false } } }
+    needs_in_choice: false, courage_spread: true, novelty_keep: true, dormancy: true, protect_social: true, think_v2: think_v2_default(), integrate_window: true, sight_options: false, desperate: false, desperate_rest: false, empty_memory: false, judge_by_sight: false, dark_no_evidence: false, exhausted_sleeps: false, lethal_wakes: false, absence_by_sight: false, search_near: false, search_wanted: false, harm1: false, harm2: false, place_cap: 0, place_cap_hard: false, map_hold: false, walk_once: false, approach_own: false, own_cell: false, sleep_pace: None, rest_here: false, sleep_debt: false } } }
 impl Config {
     /// Round 1's rules (stage 5's village settings off, choice-time gating, stage 3's courage, the
     /// fixed sleep share, no dormancy, feelings consolidated): an ablation for comparisons.
@@ -678,11 +706,18 @@ pub struct Body { pub x: i32, pub y: i32, pub hunger: i32, pub pain: i32, pub as
     pub hunger2: i32 ,
     /// Habits S3 (12.8, review L1): the body's own rhythm levels (cold, lonely, dirty), sensed as
     /// hunger is; 0 without rhythms. Hashed only when not all 0, so earlier hashes stand.
-    pub rh: [i32; 3] }
+    pub rh: [i32; 3],
+    /// `Config::sleep_debt`: the body's true tiredness (0..1000), the homeostatic half of the
+    /// two-process model (Borbely 1982): it rises while awake and falls while asleep, as the layer
+    /// that feeds the mind counts it (WO26: its `awake` ticks, per mille of `SLEEP_DEBT_FULL`).
+    /// `drowsy` stays the circadian half. 0 for every earlier layer. Hashed only when not 0, so
+    /// earlier hashes stand; not in checkpoints (the layer sets it every tick, as it sets `drowsy`).
+    pub debt: i32 }
 impl std::hash::Hash for Body {
     fn hash<H: Hasher>(&self, h: &mut H) {
         self.x.hash(h); self.y.hash(h); self.hunger.hash(h); self.pain.hash(h); self.asleep.hash(h); self.drowsy.hash(h); self.hunger2.hash(h);
         if self.rh != [0; 3] { self.rh.hash(h); }
+        if self.debt != 0 { 0xdeu8.hash(h); self.debt.hash(h); }
     }
 }
 /// A thing in sight: its kind (an index into the species' kinds), where, whether it came closer.
@@ -846,6 +881,11 @@ pub struct Mind<S: Store = Runtime> {
     /// a paced nap can tell when one of them crosses a waking threshold between thinks. Not saved,
     /// and hashed only with the pace on.
     pub nap_last: [i32; 3],
+    /// `Config::sleep_debt`: ticks of eating since the appetite last fell (`eat_nogain`), and the
+    /// appetite at the last think (`nogain_last`), so the mind learns that eating doesn't help now.
+    /// Not saved (as `nap_last`); hashed only with `sleep_debt` on.
+    pub eat_nogain: u32,
+    pub nogain_last: i32,
     /// Learnt volatility per kind (0..1000).
     pub volatility: Vec<i16>,
     pub feelings: Vec<u32>,
@@ -1125,6 +1165,7 @@ impl<S: Store> Hash for Mind<S> {
         if self.plan != PlanState::default() { self.plan.hash(h); }
         if self.cfg.habituate { self.familiar.hash(h); }
         if self.cfg.sleep_pace.is_some() { self.nap_last.hash(h); }
+        if self.cfg.sleep_debt { self.eat_nogain.hash(h); self.nogain_last.hash(h); }
         if !self.spent.is_empty() { self.spent.hash(h); }
         if self.cfg.prune_places { self.place_seen.hash(h); self.pruned.hash(h); }
         // Round 2's state, where it is in use.
@@ -1183,7 +1224,7 @@ impl<S: Store> Mind<S> {
             place_nodes: sp.place_nodes.clone(), entity_nodes: sp.entity_nodes.clone(), entity_kinds: sp.entity_kinds.clone(),
             expect: vec![Row::zeros(nk * 2); sp.place_nodes.len()], episodes: vec![], goal: None, flee_left: 0, flee_from: (0, 0), prev_pain: 0,
             trace: false, last: Report::default(), learn: true, pin_arousal: None, pin_mood: None, skip_sleep: false, temperament,
-            idle_consolidation: true, consol: Consol::default(), puzzle: None, search_wp: None, search_n: 0, napping: false, nap_last: [0; 3], volatility: vec![0; nk],
+            idle_consolidation: true, consol: Consol::default(), puzzle: None, search_wp: None, search_n: 0, napping: false, nap_last: [0; 3], eat_nogain: 0, nogain_last: 0, volatility: vec![0; nk],
             feelings: sp.feelings.clone(), young_from: 0, nights: 0, held: Held::default(), charges: false, plan: PlanState::default(), food2: vec![], familiar: vec![0; nk], spent: vec![], place_seen: vec![], pruned: (0, 0),
             every: 1, phase: 0, last_think: None, buffered: vec![], cont: None, dt: 1, day_novelty: 0, social: vec![], rel_to: vec![], cold: vec![], dormancy: (0, 0), named: vec![], stored_nodes: vec![], glance_body: vec![], depth_cut: 0, small: None, full_when_engaged: false, procs: ProcState::default(), charged: 0, found_empty: vec![], seeing: Seeing::default(), life_h: u16::MAX, fast: Fast::default(), ep_memo: EpMemo::default(), at: None,
         };
@@ -1213,7 +1254,7 @@ impl<S: Store> Mind<S> {
             entity_kinds: self.entity_kinds.clone(), expect: self.expect.clone(), episodes: self.episodes.clone(), goal: self.goal, flee_left: self.flee_left, flee_from: self.flee_from,
             prev_pain: self.prev_pain, trace: self.trace, last: self.last.clone(), learn: self.learn, pin_arousal: self.pin_arousal, pin_mood: self.pin_mood, skip_sleep: self.skip_sleep,
             temperament: self.temperament, idle_consolidation: self.idle_consolidation, consol: self.consol, puzzle: self.puzzle, search_wp: self.search_wp, search_n: self.search_n,
-            napping: self.napping, nap_last: self.nap_last, volatility: self.volatility.clone(), feelings: self.feelings.clone(), young_from: self.young_from, nights: self.nights, held: self.held.clone(), charges: self.charges, plan: self.plan.clone(), food2: self.food2.clone(), familiar: self.familiar.clone(), spent: self.spent.clone(), place_seen: self.place_seen.clone(), pruned: self.pruned,
+            napping: self.napping, nap_last: self.nap_last, eat_nogain: self.eat_nogain, nogain_last: self.nogain_last, volatility: self.volatility.clone(), feelings: self.feelings.clone(), young_from: self.young_from, nights: self.nights, held: self.held.clone(), charges: self.charges, plan: self.plan.clone(), food2: self.food2.clone(), familiar: self.familiar.clone(), spent: self.spent.clone(), place_seen: self.place_seen.clone(), pruned: self.pruned,
             every: self.every, phase: self.phase, last_think: self.last_think, buffered: self.buffered.clone(), cont: self.cont, dt: self.dt, day_novelty: self.day_novelty, social: self.social.clone(), rel_to: self.rel_to.clone(), cold: self.cold.clone(), dormancy: self.dormancy, named: self.named.clone(), stored_nodes: self.stored_nodes.clone(), glance_body: self.glance_body.clone(), depth_cut: self.depth_cut, small: self.small.clone(), full_when_engaged: self.full_when_engaged, procs: self.procs.clone(), charged: self.charged, found_empty: self.found_empty.clone(), seeing: self.seeing.clone(), life_h: self.life_h, fast: self.fast, ep_memo: EpMemo::default(), at: self.at }
     }
 
@@ -1316,6 +1357,28 @@ impl<S: Store> Mind<S> {
         } else { Some(things.iter().find(|t| t.0 == pi).map_or((px, py), |t| (t.2, t.3))) }
     }
     pub fn appetite(&self, b: &Body) -> i32 { if self.roles.hunger2 == u32::MAX { b.hunger } else { b.hunger.max(b.hunger2) } }
+    /// `Config::sleep_debt`: what is left of a need's pull once eating has gained nothing for
+    /// `eat_nogain` ticks (all of it at 0, none at `NOGAIN_TICKS`). Off: the need itself.
+    pub fn faded(&self, need: i32) -> i32 {
+        if !self.cfg.sleep_debt || self.eat_nogain == 0 { return need; }
+        let keep = (1000 - self.eat_nogain.min(NOGAIN_TICKS) as i64 * 1000 / NOGAIN_TICKS as i64).max(0);
+        (need as i64 * keep / 1000) as i32
+    }
+    /// The appetite as the eat branch and the `WAKE_HUNGER` gates weigh it (`faded`).
+    pub fn hunger_drive(&self, b: &Body) -> i32 { self.faded(self.appetite(b)) }
+    /// Fatigue from the mind's own backlog pressure `pr` and the body: with `Config::sleep_debt`,
+    /// the deeper of the two homeostatic measures (`pr`, `Body::debt`) plus the hour's drowsiness
+    /// about `DEBT_DROWSY_MID`, clamped to 0..1000; off, the larger of `pr` and drowsiness.
+    pub fn fatigue_of(&self, pr: i32, b: &Body) -> i32 {
+        if self.cfg.sleep_debt { (pr.max(b.debt) + b.drowsy - DEBT_DROWSY_MID).clamp(0, 1000) } else { pr.max(b.drowsy) }
+    }
+    /// Calm enough to sleep: arousal under 300 and stress under 400; with `Config::sleep_debt`
+    /// both bars rise with tiredness (`+ fatigue/4`, `+ fatigue/2`, [U]), so a tired mind sleeps
+    /// under moderate steady stress but not when frightened (fleeing comes first).
+    pub fn calm_for_sleep(&self) -> bool {
+        let f = if self.cfg.sleep_debt { self.mods.fatigue.clamp(0, 1000) } else { 0 };
+        self.mods.arousal < 300 + f / 4 && self.mods.stress < 400 + f / 2
+    }
     /// Stage 5: the drive a food-tagged node answers: the second appetite for the second food (its
     /// concept, and the things the mind knows as instances of it), the first for everything else.
     fn food_drive(&self, n: u32, m: &Mods) -> i32 { if self.roles.food2 != u32::MAX && (n == self.roles.food2 || self.food2.binary_search(&n).is_ok()) { m.hunger2 } else { m.hunger } }
@@ -1882,7 +1945,7 @@ impl<S: Store> Mind<S> {
     pub fn nap_wake(&self, s: &Sense) -> bool {
         let b = &s.body;
         let [drowsy0, app0, cold0] = self.nap_last;
-        let app = self.appetite(b);
+        let app = self.hunger_drive(b);
         (b.drowsy < WAKE_AT && drowsy0 >= WAKE_AT)
             || (app >= WAKE_HUNGER && (app0 < WAKE_HUNGER || self.lethal_near() || self.harmed(b)))
             || (b.rh[0] >= WAKE_HUNGER && cold0 < WAKE_HUNGER)
@@ -1976,7 +2039,7 @@ impl<S: Store> Mind<S> {
     /// Stage 3 of round 2: the body's precondition for a bite, checked every tick from the senses.
     pub fn can_eat(&self, s: &Sense, entity: u32) -> bool {
         s.seen.iter().any(|e| e.id == entity && e.available && self.kinds.get(e.kind as usize).is_some_and(|k| k.edible)
-            && (e.x - s.body.x).abs().max((e.y - s.body.y).abs()) <= 1 && self.need_for(&s.body, e.kind) >= EAT_AT)
+            && (e.x - s.body.x).abs().max((e.y - s.body.y).abs()) <= 1 && self.faded(self.need_for(&s.body, e.kind)) >= EAT_AT)
     }
 
     fn step_with(&mut self, s0: &Sense, st: &mut Activation) -> Action {
@@ -1995,7 +2058,13 @@ impl<S: Store> Mind<S> {
             merged = m; &merged
         };
         let fx = s.body;
-        if self.cfg.sleep_pace.is_some() { self.nap_last = [fx.drowsy, self.appetite(&fx), fx.rh[0]]; }
+        // (`Config::sleep_debt`: eating that gained nothing since the last think counts on.)
+        if self.cfg.sleep_debt {
+            let app = self.appetite(&fx);
+            if app < self.nogain_last { self.eat_nogain = 0; } else if matches!(self.cont, Some(Action::Eat { .. })) { self.eat_nogain = self.eat_nogain.saturating_add(dt); }
+            self.nogain_last = app;
+        }
+        if self.cfg.sleep_pace.is_some() { self.nap_last = [fx.drowsy, self.hunger_drive(&fx), fx.rh[0]]; }
         // (`harm1`: the moods read the old scale, capped.)
         let cap = if self.cfg.harm1 { 1000 } else { i32::MAX };
         self.mods.hunger = fx.hunger.min(cap);
@@ -2010,17 +2079,17 @@ impl<S: Store> Mind<S> {
         self.consol.forced = if b > BACKLOG_CAP && self.learn { self.compact(b) } else { 0 };
         // (Stage 5: the backlog just read, unless compaction changed it.)
         let pr = if self.consol.forced > 0 { self.pressure() } else { (b * 1000 / BACKLOG_CAP).clamp(0, 1000) as i32 };
-        self.mods.fatigue = pr.max(fx.drowsy);
+        self.mods.fatigue = self.fatigue_of(pr, &fx);
         if fx.asleep { rep.action = Some(Action::Sleep); rep.why = "asleep".into(); rep.backlog = self.backlog(); self.last = rep; return Action::Sleep; }
         // Round 2 (9.8): standing somewhere it knows no place, at a dormant place: revisiting is a cue.
         if self.learn && !self.cold.is_empty() && self.place_index_at(fx.x, fx.y).is_none() { self.revive_place_at(fx.x, fx.y); }
         if self.napping {
             let exhausted = self.cfg.exhausted_sleeps && self.mods.fatigue >= REST_YIELD_FULL && !self.lethal_near() && !self.harmed(&fx);
-            let woken = self.perceive(s).iter().any(|p| p.error >= IGNORE_BELOW) || fx.pain > self.prev_pain || (self.appetite(&fx) >= WAKE_HUNGER && !exhausted);
-            if woken || self.mods.fatigue < WAKE_AT { self.napping = false; } else {
+            let woken = self.perceive(s).iter().any(|p| p.error >= IGNORE_BELOW) || fx.pain > self.prev_pain || (self.hunger_drive(&fx) >= WAKE_HUNGER && !exhausted);
+            if woken || self.mods.fatigue < WAKE_AT { self.napping = false; if self.cfg.sleep_debt { self.eat_nogain = 0; } } else {
                 self.consol.last_units = 0;
                 self.consolidate(SLEEP_BUDGET * dt as i64, true);
-                self.mods.fatigue = self.pressure().max(fx.drowsy);
+                self.mods.fatigue = self.fatigue_of(self.pressure(), &fx);
                 self.mods.arousal -= self.mods.arousal / 10; self.mods.stress -= self.mods.stress / 20;
                 st.damp(900);
                 rep.action = Some(Action::Sleep); rep.why = format!("napping (fatigue {})", self.mods.fatigue);
@@ -2728,14 +2797,17 @@ impl<S: Store> Mind<S> {
                 return (Action::Flee { from_x: x, from_y: y, speed }, format!("danger {danger} on my mind (bar {flee_at}), from {}", name(n)), vec![]);
             }
         }
-        if self.appetite(&fx) >= EAT_AT {
+        if self.hunger_drive(&fx) >= EAT_AT {
             let seen = |id: u32| s.seen.iter().find(|e| e.id == id).is_some_and(|e| e.available);
             for p in percepts {
                 // (Stage 5: with two appetites, what is wanted is this thing's own concept, so a
                 // thirsty person by a berry bush doesn't eat because water is on its mind.)
                 let wanted = if self.roles.hunger2 == u32::MAX { ws.contains(&self.roles.food) } else { ws.contains(&self.concept(p.kind)) };
                 // (And the need is this thing's: water for thirst, food for hunger.)
-                let need = self.need_for(&fx, p.kind);
+                let need = self.faded(self.need_for(&fx, p.kind));
+                // (`Config::sleep_debt`: the need has to beat tiredness, or be desperate; else
+                // the bite is skipped and rest competes in the choice below.)
+                if self.cfg.sleep_debt && need < DESPERATE_AT && (need as i64) * 1000 <= self.mods.fatigue.max(0) as i64 * REST_OVER_FOOD as i64 { continue; }
                 // (`harm1`: not while the other need is past the old cap and greater: the need
                 // nearer a lethal limit goes first.)
                 if self.cfg.harm1 && self.appetite(&fx) > 1000 && need < self.appetite(&fx) { continue; }
@@ -2891,9 +2963,9 @@ impl<S: Store> Mind<S> {
         // rest itself feels; it competes with the best place (and a goal, at its margin).)
         if rest_pull > 0 && here.is_none() && !self.skip_sleep {
             let r = (rest_pull as i64 * self.felt_in(f, self.roles.rest, &self.mods, &|n| act(n), top).max(0) as i64 / 1000) as i32;
-            let calm = self.mods.arousal < 300 && self.mods.stress < 400;
+            let calm = self.calm_for_sleep();
             let beats = best.is_none_or(|b| r > total(&b)) && goal_score.is_none_or(|gs| (r as i64) * 1000 >= gs as i64 * (1000 + SWITCH_MARGIN) as i64);
-            if r >= WALK_AT && beats && calm && self.puzzle.is_none_or(|pz| pz.strength < SEARCH_AT) && self.mods.fatigue >= NAP_AT && self.appetite(&fx) < WAKE_HUNGER {
+            if r >= WALK_AT && beats && calm && self.puzzle.is_none_or(|pz| pz.strength < SEARCH_AT) && self.mods.fatigue >= NAP_AT && self.hunger_drive(&fx) < WAKE_HUNGER {
                 return (Action::Sleep, format!("tired (fatigue {}), rest here (score {r}): sleeps", self.mods.fatigue), scores);
             }
         }
@@ -2901,9 +2973,9 @@ impl<S: Store> Mind<S> {
         if let (Some(b), Some(h), false) = (best, at, keep_goal) { if b.0 == h || on_me(b.0) {
             let hi = self.place_nodes.iter().position(|&p| p == h);
             let rests_here = rest_pull > 0 || percepts.iter().any(|p| self.kinds[p.kind as usize].shelter && p.place.is_some() && (p.place == hi || p.place.is_some_and(|q| on_me(self.place_nodes[q]))));
-            let calm = self.mods.arousal < 300 && self.mods.stress < 400;
+            let calm = self.calm_for_sleep();
             let puzzled_here = self.puzzle.is_some_and(|pz| pz.strength >= SEARCH_AT && (self.place_nodes[pz.place] == h || on_me(self.place_nodes[pz.place])));
-            if !self.skip_sleep && calm && !puzzled_here && self.mods.fatigue >= NAP_AT && ws.contains(&self.roles.rest) && rests_here && self.appetite(&fx) < WAKE_HUNGER {
+            if !self.skip_sleep && calm && !puzzled_here && self.mods.fatigue >= NAP_AT && ws.contains(&self.roles.rest) && rests_here && self.hunger_drive(&fx) < WAKE_HUNGER {
                 return (Action::Sleep, format!("tired (fatigue {}), resting at {}: sleeps", self.mods.fatigue, name(h)), scores);
             }
             return (Action::Stay, format!("stay at {} (score {})", name(h), total(&b)), scores);
