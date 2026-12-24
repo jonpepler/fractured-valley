@@ -1,4 +1,5 @@
 # engine's known gaps (README.md here).
 # test	file	owner	waiting for
 a_refined_patch_in_the_default_breeze	fv-core/tests/gen_world.rs	engine	filed 2026-12-23: the fine-flow window coupling item (refined windows carry the breeze)
+soil_holds_the_warmth_of_blood	fv-body/tests/bleed.rs	engine	filed 2026-12-24: soil's organic matter at 1.92 J/g K and mineral 0.75 (de Vries 1963), with the drying fix
 the_plume_over_a_campfire_is_as_hot_as_mccaffrey_measured	fv-core/tests/reality.rs	engine	filed 2026-12-23: a decision on the window it reads the fire over (steady 85-120 s passes)

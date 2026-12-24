@@ -451,6 +451,8 @@ pub fn check_past_frost(s: &Sandbox, opts: &Opts, frost: &mut Option<(String, St
                     let all = c.solid_capacity(subs);
                     let shared = what != "gas" && all.0 > 0 && (0.0..=100.0).contains(&((c.solid_energy + c.skin) / all).celsius_f64());
                     let split = if shared { ", its heat in the wrong part" } else { "" };
+                    // Air in a valley's ground, so bug 47 can't hide a box's.
+                    let split = if what == "gas" && c.solid_mass().0 > 0 && sim.levels.is_some() { ", pore air in a valley" } else { split };
                     return Some(("temp_range".into(), format!("{what} {:.1} °C at {at:?}, substance {} ({}){split}, {c:?}", t.celsius_f64(), c.substance, subs[c.substance as usize].name)));
                 }
             }
@@ -458,7 +460,9 @@ pub fn check_past_frost(s: &Sandbox, opts: &Opts, frost: &mut Option<(String, St
             if c.water.0 > 0 {
                 // The water shares the solid's (or a puddle's own) store.
                 let t = c.solid_temperature(subs).0;
-                if t > bounds::WATER_MAX_MK { return Some(("water_range".into(), format!("liquid water at {:.1} °C (above the critical point) at {at:?}, substance {} ({}), {c:?}", (t - 273_150) as f64 / 1e3, c.substance, subs[c.substance as usize].name))) }
+                if t > bounds::WATER_MAX_MK { return Some(("water_range".into(), format!("liquid water at {:.1} °C (above the critical point) at {at:?}, substance {} ({}){}, {c:?}", (t - 273_150) as f64 / 1e3, c.substance, subs[c.substance as usize].name,
+                    // Too little matter for any surface to be counted (bug 20).
+                    if solid > 0 && c.inner_surface_mm2(subs) == 0 { ", with no surface area" } else { "" }))) }
                 if t < bounds::WATER_MIN_MK {
                     // Its air too, so a cell that has lost its air can't hide
                     // among those that are only cold, nor they behind it.

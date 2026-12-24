@@ -907,3 +907,19 @@ fn air_over_standing_water_stays_normal() {
         assert!(per_ml < 2_400, "tick {tick}: {per_ml} µg of air a ml over the water, normally 1,200");
     }
 }
+
+/// Bug 47 (host p8 seed 6300789): nothing burns and nothing hotter than 30 °C
+/// is put down, yet the air in a stone block's pores is at 127 °C the tick its
+/// ground turns from coarse to fine, and one cell's is at 4,467 °C the next.
+#[test]
+fn stone_air_stays_cool_when_its_ground_turns_fine() {
+    play("scene valley 8 666643\nput lo50 lo13 0 1x4x2 solid:1 15\nput lo22 lo67 0 6x1x2 solid:6 15\nput lo70 lo43 0 2x2x1 solid:1 15\nput lo69 lo68 0 5x5x1 solid:1 30\nstep 6\nput lo35 lo8 0 1x3x4 solid:6 15\nput lo18 lo12 0 6x6x1 solid:2 15\nput lo5 lo21 0 3x5x1 solid:5 15\nstep 160\n");
+}
+
+/// Bug 20 again, with some of the grass still unburnt (host p9 seed 6900180,
+/// host p8 seed 6335034): half a gram of glowing grass has no surface area, so
+/// its core, over 374 °C, still holds liquid water.
+#[test]
+fn half_burnt_grass_keeps_liquid_water() {
+    play("scene ground 8 8 8 497754\ngrow 1\ngrow 30\ngrow 91\ngrow 91\ngrow 91\nwind -1237 -1849\ngrow 30\nheat lo1 hi1 0 500 20\nheat hi1 lo1 1 400 60\n");
+}
