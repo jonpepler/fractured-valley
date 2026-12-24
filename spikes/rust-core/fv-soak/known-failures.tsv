@@ -19,10 +19,10 @@ burning_tuft_core_freezes	water_unfrozen	below freezing|(leaves)|!front: 0 }	eng
 small_tufts_have_no_surface	meta_place	 1000: |: leaves at tick	engine (bug 20: surface area rounded down to 0)	repros/2026-12-23-small-cells-have-no-surface	20	2026-12-23
 burning_stem_freezes_itself	water_unfrozen	below freezing|(kindling)|!front: 0 }	engine (bug 15: a burning cell pays out more heat than it holds)	repros/2026-12-23-lit-edge-stem-cold	15	2026-12-23
 glowing_char_keeps_liquid_water	water_range	above the critical point|(grass)|solid: [Mass(0),	engine (bug 20: surface area rounded down to 0)	repros/2026-12-23-water-in-glowing-char	20	2026-12-23
-builds_still_lose_air_after_the_wind_changes	air_drift	open air thin at 	engine (bug 19: air drains from fine cells in a wind)	repros/2026-12-23-valley-air-vanishes	19	2026-12-23
-builds_still_lose_air_after_the_wind_changes	air_drift	open air dense at 	engine (bug 19: air drains from fine cells in a wind)	repros/2026-12-23-valley-air-vanishes	19	2026-12-23
+builds_still_lose_air_after_the_wind_changes	air_drift	open air thin at 	engine (bug 19: valley air thins in one place and piles up in another)	repros/2026-12-23-valley-air-vanishes	19	2026-12-23
+builds_still_lose_air_after_the_wind_changes	air_drift	open air dense at 	engine (bug 19: valley air thins in one place and piles up in another)	repros/2026-12-23-valley-air-vanishes	19	2026-12-23
 a_falling_wisp_brings_no_air_down_with_it	air_drift	open air very dense at 	engine (bug 28: a falling piece brings a cell of air down with it)	repros/2026-12-24-falling-piece-carries-air	28	2026-12-24
-builds_still_lose_air_after_the_wind_changes	gas_thin	air at 0.0|in a valley	engine (bug 19: air drains from fine cells in a wind)	repros/2026-12-23-valley-air-vanishes	19	2026-12-23
+builds_still_lose_air_after_the_wind_changes	gas_thin	air at 0.0|in a valley	engine (bug 19: valley air thins in one place and piles up in another)	repros/2026-12-23-valley-air-vanishes	19	2026-12-23
 covered_grass_loses_its_air	water_unfrozen	below freezing|(grass), in thin air|lit: false|front: 0 }	engine (bug 25: covered grass in a valley loses its air)	repros/2026-12-23-covered-grass-loses-air	25	2026-12-23
 small_tufts_have_no_surface	meta_place	 1000: |: grass at tick	engine (bug 20: surface area rounded down to 0)	repros/2026-12-23-small-cells-have-no-surface	20	2026-12-23
 landed_stone_keeps_air_inside	gas_density	of gas in 10 ml|(stone), mostly air	engine (bug 12: air left in landed blocks)	repros/2026-12-22-landed-block-air	12	2026-12-22
