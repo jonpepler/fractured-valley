@@ -719,3 +719,21 @@ fn a_generated_world_without_levels_saves_and_loads() {
     let back = checkpoint::import(&checkpoint::export(&sim));
     assert_eq!(back.hash(), sim.hash());
 }
+
+/// Bug 32 (host p4 seed 7100173): a fallen block of soil never comes to rest.
+/// It settles, lifts off and settles again, and each time it lands the cell in
+/// its middle keeps more air: 0.5 g at first, 4.9 g after 200 ticks.
+#[test]
+fn a_block_that_keeps_landing_packs_in_air() {
+    play(r#"
+fv-soak 1
+scene campfire 24 16 294587
+step 1
+put lo1 hi0 2 3x2x3 solid:2 15
+put lo0 hi1 1 4x1x3 solid:9 15
+step 1
+grow 7
+body lo2 lo22
+heat hi0 hi1 0 500 200
+"#);
+}

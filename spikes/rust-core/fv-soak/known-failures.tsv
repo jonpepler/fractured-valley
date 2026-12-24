@@ -32,3 +32,4 @@ a_warm_burrow_keeps_its_air	gas_thin	air at 0.0|in a box, under cover	engine (bu
 a_warm_stone_room_keeps_its_air_even	native-only	(matches no soak failure)	engine (bug 30: the lowest air in a warm closed space vanishes)	repros/2026-12-24-warm-room-loses-air	30	2026-12-24
 a_warm_wooden_room_keeps_its_air_even	native-only	(matches no soak failure)	engine (bug 30: the lowest air in a warm closed space vanishes)	repros/2026-12-24-warm-room-loses-air	30	2026-12-24
 a_generated_world_without_levels_saves_and_loads	native-only	(matches no soak failure)	engine (bug 31: a generated world without levels saves but does not load)	(in the test)	31	2026-12-24
+a_block_that_keeps_landing_packs_in_air	gas_density	(soil), mostly air	engine (bug 32: a block that never rests gains air at each landing)	runs/host-p4/repros/2026-12-24-gas-density-gas-seed7100173	32	2026-12-24
