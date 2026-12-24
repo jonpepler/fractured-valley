@@ -1,0 +1,49 @@
+# The game's cells are 10 cm; the engine can also be built with 5 cm ones
+# (the `cell-5cm` feature). Every night this builds and tests each crate that
+# has the feature that way, so a mistake that only shows at 5 cm is seen.
+# Report-only for now (lead, 24 Dec): the run's summary lists what fails, and
+# the job stays green. ci/cell-5cm.mjs says how a crate becomes a gate.
+name: cell-5cm
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: '41 2 * * *'
+  push:
+    branches: [main]
+    # Only its own files, to show that it works.
+    paths: ['ci/cell-5cm*', '.github/workflows/cell-5cm.yml']
+
+permissions:
+  contents: read
+
+concurrency:
+  group: cell-5cm
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: never # ci/cell-5cm.mjs reads the output
+
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        crate: [fv-body, fv-rot, fv-render]
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@v4
+      - name: Rust (stable)
+        run: rustup toolchain install stable --profile minimal
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: spikes/rust-core
+          key: cell-5cm
+      - name: Software Vulkan (some tests draw or run on a graphics adapter)
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q mesa-vulkan-drivers
+          echo "VK_ICD_FILENAMES=/usr/share/vulkan/icd.d/lvp_icd.json" >> "$GITHUB_ENV"
+      - name: Test at 5 cm
+        run: node ci/cell-5cm.mjs ${{ matrix.crate }} --lib --tests
