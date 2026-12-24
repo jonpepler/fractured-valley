@@ -305,3 +305,20 @@ fn light_reflected_by_a_wall_beyond_clear_bricks_is_the_same_on_the_gpu() {
     };
     compare(make, 9);
 }
+
+/// A low sun (7°, on the diagonal) over a wide flat patch: side beams start at
+/// a fresh point on their face each tick and cross more than 200 cells
+/// before they meet the ground (rad::trace_beam's cap is the box's span).
+#[test]
+fn low_sun_over_a_wide_patch_is_the_same_on_the_gpu() {
+    compare(|| {
+        let mut w = World::new(112, 112, 20, 9, celsius(15));
+        let subs = w.subs.clone();
+        let soil = Cell::solid_of(SOIL, 1000, 150, celsius(15), &subs);
+        for y in 0..112 { for x in 0..112 { for z in 0..3 { w.set(x, y, z, soil) } } }
+        let e = 7f64.to_radians();
+        let d = [e.cos() / 2f64.sqrt(), e.cos() / 2f64.sqrt(), -e.sin()];
+        let sun_dir = d.map(|c| (c * 65536.0) as i64);
+        Sim::new(w, Sky { sun_w_m2: 900, sun_dir, sky_w_m2: 0, ..Sky::NIGHT })
+    }, 3 * STEADY_PARTS);
+}

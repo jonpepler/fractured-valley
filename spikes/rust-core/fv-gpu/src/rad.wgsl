@@ -669,11 +669,14 @@ fn side_pos(p: vec3<i32>, axis: u32, toward: i32) -> vec3<i32> {
 // rad::side_sun.
 fn side_sun(i: u32, p: vec3<i32>, axis: u32) -> I {
     if (iszero(wc(W_SUNW))) { return ZERO; }
-    let st = hash4(wc(W_SEED), wc(W_TICK), I(i, 0u), I(0x5ceu + axis, 0u));
+    var st = hash4(wc(W_SEED), wc(W_TICK), I(i, 0u), I(0x5ceu + axis, 0u));
     let e = wc4(W_SIDESUN + 4u * axis);
     let sd = wdir(W_SUNDIR);
     if (iszero(e[0]) && iszero(e[1]) && iszero(e[2]) && iszero(e[3])) { return ZERO; }
-    push_beam(side_pos(p, axis, sd[axis]), sd, e, R_SUN_K, st);
+    // From a point on the face picked afresh each tick (rad::side_sun).
+    var pos = side_pos(p, axis, sd[axis]);
+    for (var k = 0u; k < 3u; k++) { if (k != axis) { pos[k] = p[k] * ONEQ + i32(belowu(&st, u32(ONEQ))); } }
+    push_beam(pos, sd, e, R_SUN_K, st);
     return sum4(e);
 }
 // rad::side_moon.
@@ -1051,11 +1054,13 @@ fn trace_beam(brick: u32, pos0: vec3<i32>, dir: vec3<i32>, e0: array<I, 4>, kelv
     var cell = vec3<i32>(pos.x >> 16u, pos.y >> 16u, pos.z >> 16u);
     var opt = 0u;
     if (inside(cell)) { opt = opt_at(idx(cell)); }
-    for (var n = 0u; n < R_STEPS; n++) {
+    // As rad.rs trace_beam: a straight beam crosses at most nx + ny + nz cells.
+    let beam_steps = max(R_STEPS, U.nx + U.ny + U.nz);
+    for (var n = 0u; n < beam_steps; n++) {
         if (iszero(e[0]) && iszero(e[1]) && iszero(e[2]) && iszero(e[3])) { return; }
         if (!inside(cell)) { escaped(1u, brick, sum4(e)); return; }
         let i = idx(cell);
-        let bx = step_box(i, cell, pos, dir, n + 1u + BRICK_STEP_MOST <= R_STEPS);
+        let bx = step_box(i, cell, pos, dir, n + 1u + BRICK_STEP_MOST <= beam_steps);
         let t_exit = bx.t; let exit_axis = bx.axis;
         if ((opt & OPT_CLEAR) == 0u) {
             let c = load(i); let s = subst(c.sub);

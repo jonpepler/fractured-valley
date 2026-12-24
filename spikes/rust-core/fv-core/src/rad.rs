@@ -487,7 +487,8 @@ impl IntoIterator for Emitters {
 /// blades (σ·share/4 per metre), soot (counted at κ_ref = 1 per metre per
 /// mg/L, its Planck mean at 1 400 K; [`Emitter::energy`] scales it to its
 /// own temperature) and water drops
-/// (0.15 per metre per mg/L), none more than a black cube (six faces).
+/// (0.15 per metre per mg/L). Soot and drops are capped at a black cube's
+/// six faces; blades aren't (dense moss emits as much as it absorbs).
 pub(crate) fn emitters(c: &Cell, subs: &[Substance], faces: i64, ambient: Temperature) -> Emitters {
     let s = &subs[c.substance as usize];
     // What the surface store and the gas hold above the surroundings, halved
@@ -979,14 +980,18 @@ fn trace_beam(w: &World, optic: &Optics, beam: &Beam, dep: &Deposits, tally: &mu
     };
     // Cells crossed so far (a brick-wide step counts every cell it crosses).
     let mut n = 0;
-    while n < MAX_STEPS {
+    // A straight beam crosses at most nx + ny + nz cells of the box: with
+    // packets' cap (200) a low sun's beams stopped short of the far ground in
+    // a big box and left it dark (WO28, 24 Dec).
+    let cap = MAX_STEPS.max(w.nx + w.ny + w.nz);
+    while n < cap {
         n += 1;
         if e.iter().all(|&v| v == 0) { return }
         walk.steps += 1;
         if !w.inside(cell[0], cell[1], cell[2]) { tally.radiation_out += e.iter().sum::<i64>(); return }
         let at = held(w, cell);
         let (clear_brick, clear) = clear_at(optic, at);
-        let (t_exit, exit_axis, lo, hi) = step_box(clear_brick, cell, pos, dir, n + BRICK_STEP_MOST <= MAX_STEPS);
+        let (t_exit, exit_axis, lo, hi) = step_box(clear_brick, cell, pos, dir, n + BRICK_STEP_MOST <= cap);
         if !clear {
             let i = at.expect("a cell that isn't clear is held");
             walk.busy += 1;
@@ -1182,10 +1187,15 @@ fn side_moon(w: &World, sky: &Sky, x: usize, y: usize, z: usize, axis: usize, be
 /// cell on the sunward edge): W/m² × face × the sun's angle to that face.
 fn side_sun(w: &World, sky: &Sky, x: usize, y: usize, z: usize, axis: usize, beams: &mut Vec<Beam>) -> i64 {
     if sky.sun_w_m2 == 0 { return 0 }
-    let stream = Stream(hash(w.seed, w.tick, w.dense_index(x, y, z) as u64, 0x5ce + axis as u64));
+    let mut stream = Stream(hash(w.seed, w.tick, w.dense_index(x, y, z) as u64, 0x5ce + axis as u64));
     let cos = sky.sun_dir[axis].abs();
     let e_total = (Power(sky.sun_w_m2 * FACE_MM2 * cos / ONE) * TICK).0;
-    let mut pos = [x as i64 * ONE + ONE / 2, y as i64 * ONE + ONE / 2, z as i64 * ONE + ONE / 2];
+    // From a point on the face picked afresh each tick, not its centre: a
+    // low sun carries each side beam far across the ground, and beams from
+    // the centres all landed on the same few lines, leaving the ground
+    // between them dark (stripes 6 cells apart at 7°).
+    let mut pos = [x as i64 * ONE, y as i64 * ONE, z as i64 * ONE];
+    for k in 0..3 { if k != axis { pos[k] += stream.below(ONE as u64) as i64 } }
     pos[axis] = if sky.sun_dir[axis] > 0 { 1 } else { [w.nx, w.ny][axis] as i64 * ONE - 2 };
     let e = tables().bands[5_778].map(|share| Fraction(share).of(e_total).max(0));
     if e.iter().all(|&e| e == 0) { return 0 }

@@ -485,3 +485,38 @@ fn a_cell_full_of_any_substance_has_room_for_its_decay_energy() {
         assert!(full * 8 <= i64::MAX as i128, "{}: {} µJ per cell", s.name, full);
     }
 }
+
+/// Low sun across a wide open patch: the beam walks many cells before it
+/// meets the ground, and it must reach the ground everywhere, not stop on
+/// the way and leave its light as heat in the air. Mean sunlight on the
+/// ground in each 32-cell block stays within 5 % of the patch's mean.
+#[test]
+fn low_sun_lights_a_wide_flat_patch_evenly() {
+    for elevation_deg in [7.0f64, 18.0] {
+        let w = ground(128, 24, 3);
+        let e = elevation_deg.to_radians();
+        let (h, v) = (e.cos() / 2f64.sqrt(), -e.sin());
+        let d = [h, h, v];
+        let n = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt();
+        let sun_dir = d.map(|c| (c / n * 65536.0) as i64);
+        let mut sim = Sim::new(w, Sky { sun_w_m2: 900, sun_dir, sky_w_m2: 0, ..Sky::NIGHT });
+        // The sky is traced in parts, one part a tick; side beams start at a
+        // fresh point each round: the light summed over 16 rounds.
+        let mut sum = vec![0i64; 128 * 128];
+        for _ in 0..16 * fv_core::rad::STEADY_PARTS {
+            sim.step();
+            assert_eq!(sim.energy_gap(), 0);
+            let w = &sim.world;
+            for y in 0..128 { for x in 0..128 { let l = sim.light.incident[w.idx(x, y, 2)]; sum[y * 128 + x] += l[0] + l[1] + l[2] } }
+        }
+        let lit = |x: usize, y: usize| sum[y * 128 + x];
+        let blocks: Vec<i64> = (0..4).flat_map(|by| (0..4).map(move |bx| (bx, by)))
+            .map(|(bx, by)| (0..32).flat_map(|y| (0..32).map(move |x| (x, y))).map(|(x, y)| lit(bx * 32 + x, by * 32 + y)).sum())
+            .collect();
+        let mean = blocks.iter().sum::<i64>() / blocks.len() as i64;
+        assert!(mean > 0, "sun at {elevation_deg}° reached the ground");
+        for (i, b) in blocks.iter().enumerate() {
+            assert!((b - mean).abs() * 20 <= mean, "sun at {elevation_deg}°: block {i} got {b}, the patch's mean {mean}; all {blocks:?}");
+        }
+    }
+}
