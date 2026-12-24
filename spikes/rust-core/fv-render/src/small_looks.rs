@@ -211,11 +211,11 @@ pub const SPOT_SET_OVER: i32 = 2;
 /// the neck bent back and the head along the flank.
 pub const ROE_LIES: std::ops::RangeInclusive<f32> = 8.5..=13.0;
 pub const ROE_REST: [Pic; 3] = [
-    &[".......A.A.", ".......L.L.", ".......LLL.", ".......LKBK", ".......LW..", "..LLLLLLL..", "RLLLLLLLB..", "BBDBBBDBD..", ".KKB..KKB.."],
+    &[".........A.A.", ".........L.L.", ".........LLL.", ".........LKBK", ".........LW..", "..LLLLLLLLLL.", ".LLLLLLLLLLB.", "RLLLLLLLLLLB.", "BBDBBBBBDBBD.", ".KKB...KKBK.."],
     &[".A...A.", "L.A.A.L", ".LLLLL.", ".KLLLK.", "..BKB..", "..WWW..", ".LLBLL.", "LLLBLLL", "BLLBLLB", ".KKDKK."],
     &[".A...A.", "L.A.A.L", ".BBBBB.", "..BBB..", ".LLLLL.", "LLLLLLL", "LLRRRLL", "BRRRRRB", ".KBBBK."],
 ];
-pub const ROE_SLEEP: Pic = &["......A.A..", "......L.L..", "..LLLLHHHL.", ".LLLLHHDHLL", "RLLLKHHHDLB", "RLLDWHHDDLB", ".BKDDDDBKKB"];
+pub const ROE_SLEEP: Pic = &[".......A.A..", ".......L.L..", "..LLLLLHHHL.", ".LLLLLHHDHLL", "RLLLLKHHHDLB", "RLLLDWHHDDLB", ".BKKDDDDBKKB"];
 pub const FAWN_LIES: std::ops::RangeInclusive<f32> = 4.3..=8.5;
 pub const FAWN_REST: [Pic; 3] = [
     &["....L.L", "....LLK", "LSL.L..", "RLSLSB.", ".KBKBB."],
@@ -260,16 +260,6 @@ pub const BONES_FROM: u8 = 160;
 /// A month old: still stained [U]. (It bleaches over months, which `dead`,
 /// full at a month, doesn't tell.)
 pub const BONE: [u8; 3] = [0xa2, 0x8b, 0x6a];
-/// Each: where in it the trunk's middle lies (columns from its left, rows up
-/// from its lowest), it, and its bones.
-/// Each: where in it the trunk's middle lies (columns from its left, rows up
-/// from its lowest), it, and its bones.
-/// Each: where in it the trunk's middle lies (columns from its left, rows up
-/// from its lowest), it, and its bones.
-/// Each: where in it the trunk's middle lies (columns from its left, rows up
-/// from its lowest), it, and its bones.
-/// Each: where in it the trunk's middle lies (columns from its left, rows up
-/// from its lowest), it, and its bones.
 /// Each: where in it the trunk's middle lies (columns from its left, rows up
 /// from its lowest), it, and its bones.
 pub type Dead = [([i32; 2], Pic, Pic); 3];

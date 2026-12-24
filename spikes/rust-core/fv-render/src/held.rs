@@ -902,9 +902,11 @@ mod tests {
             assert!(pic.iter().all(|r| r.bytes().all(|c| b".LHBDeKWRSAYGbO".contains(&c))), "{pic:?}");
             assert!(pic.last().unwrap().bytes().any(|c| c != b'.'), "stands on its lowest row: {pic:?}");
         }
-        // Bones on the same grid as the coat over them.
+        // Bones on the same grid as the coat over them, and under it (but for a few at its edges).
         for (_, coat, bones) in [ROE_DEAD, FAWN_DEAD, FOX_DEAD, HARE_DEAD, YOUNG_DEAD, BIRD_DEAD].concat() {
             assert!(bones.len() == coat.len() && bones.iter().all(|r| r.len() == coat[0].len() && r.bytes().all(|c| b".O".contains(&c))), "{bones:?}");
+            let bare = coat.iter().zip(bones).map(|(c, b)| c.bytes().zip(b.bytes()).filter(|&(c, b)| b == b'O' && c == b'.').count()).sum::<usize>();
+            assert!(bare <= 4, "{bare} of its bones have no coat over them: {coat:?}");
         }
     }
 
