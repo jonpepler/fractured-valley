@@ -953,3 +953,12 @@ fn grass_stops_burning_when_its_flame_goes_out() {
         }
     }
 }
+
+/// Bug 30 with no room or burrow (host p8 seed 6320281): three cells of leaves
+/// at 5 °C, buried two cells deep in 15 °C ground, lose all but a few mg of
+/// their air in six seconds, and their water then freezes. Put in at the
+/// ground's own temperature, they keep it.
+#[test]
+fn buried_leaves_keep_their_air() {
+    play("scene ground 8 8 8 1\nput hi6 hi1 -2 3x1x1 solid:4 5\nstep 154\n");
+}

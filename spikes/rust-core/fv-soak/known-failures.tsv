@@ -43,3 +43,4 @@ half_burnt_grass_keeps_liquid_water	water_range	above the critical point|(grass)
 stone_air_stays_cool_when_its_ground_turns_fine	temp_range	gas |(stone), pore air in a valley	engine (bug 47: air in stone is heated when its ground turns fine)	runs/host-p8/repros/2026-12-24-temp-range-gas-stone-seed6300789	47	2026-12-24
 grass_stops_burning_when_its_flame_goes_out	water_unfrozen	below freezing|(grass)|, flame out	engine (bug 48: a cell keeps gasifying after its flame is out)	(in the test)	48	2026-12-24
 grass_stops_burning_when_its_flame_goes_out	water_unfrozen	below freezing|(leaves)|, flame out	engine (bug 48: a cell keeps gasifying after its flame is out)	(in the test)	48	2026-12-24
+buried_leaves_keep_their_air	water_unfrozen	below freezing|(leaves), in thin air|lit: false|front: 0 }	engine (bug 30: a sealed room loses its air through its walls)	runs/host-p8/repros/2026-12-24-water-unfrozen-cell-seed6320281	30	2026-12-24
