@@ -74,7 +74,14 @@ pub const RABBIT_CLS: u8 = 9;
 #[derive(Clone, Copy, Debug)]
 pub struct LifeEvent { pub day: u32, pub id: u32, pub sp: u8, pub age_d: u32, pub cause: Option<Cause> }
 
+/// Which young birds each mother has in the nest or just out of it, so a parent finds its own without
+/// looking through every animal (with 950 chicks that was a twentieth of the busy hours). Worked out from the
+/// animals each day and at each hatching: never saved nor hashed.
+#[derive(Clone, Debug, Default)]
+pub struct Broods { by_mother: Vec<(u32, u32)>, known: bool }
+
 pub struct Sim {
+    pub broods: Broods,
     pub seed: u64,
     pub tick: u32,
     pub valley: Valley,
@@ -84,6 +91,12 @@ pub struct Sim {
     pub sw: Switches,
     pub diag: Diag,
 }
+
+/// Great tits hatch over a month: the sum of two draws of 0 to this many days after `birth_from_d` (30 April), so
+/// about 15 May, most within a week either way. British first clutches are begun on 26 April on average, 10 April to
+/// 17 May (BTO BirdFacts [S]); eight eggs a day apart and 13 days' sitting later is 16 May [D]. That spread is of all
+/// Britain over many years; one wood in one year is narrower [U: by how much]. (All hatched on 30 April.)
+pub const LAY_SPREAD_D: u64 = 15;
 
 /// Den-raising species (`species::dens`): for this many days the cubs keep to the earth on milk alone,
 /// the vixen coming back to suckle them (`brain::visit_young`) and the dog fox feeding her; from
@@ -261,7 +274,7 @@ pub fn edge_arrivals_milli(e: &Edge, w: i32, h: i32) -> i64 {
 impl Sim {
     pub fn new(seed: u64, w: i32, h: i32) -> Sim {
         let valley = Valley::new(seed, w, h);
-        let mut s = Sim { seed, tick: EPOCH, valley, animals: vec![], next_id: 0, stats: Stats::default(), sw: Switches::default(), diag: Diag::default() };
+        let mut s = Sim { broods: Broods::default(), seed, tick: EPOCH, valley, animals: vec![], next_id: 0, stats: Stats::default(), sw: Switches::default(), diag: Diag::default() };
         s.close_books();
         s
     }
@@ -333,7 +346,16 @@ impl Sim {
     pub fn set_snow(&mut self) { self.valley.snow = crate::climate::snow_on(self.sw.winter, self.day()); }
 
     /// One tick.
+    /// `Broods`, afresh.
+    fn count_broods(&mut self) {
+        let tick = self.tick;
+        self.broods.by_mother = self.animals.iter().filter(|a| a.species().plan == crate::species::Plan::Bird && a.age_d(tick) <= a.species().wean_d).filter_map(|a| Some((a.mother?, a.id))).collect();
+        self.broods.by_mother.sort_unstable();
+        self.broods.known = true;
+    }
+
     pub fn step(&mut self, brain: &mut dyn Brain) {
+        if !self.broods.known || (self.tick - EPOCH) % DAY == 0 { self.count_broods(); }
         if (self.tick - EPOCH) % DAY == 0 {
             let (y, d) = (self.year(), self.doy());
             self.set_snow();
@@ -730,6 +752,8 @@ impl Sim {
             let young = body::newborn(id, sp, female, tick, x, y, mid, lean_each, fat_each);
             p.0[Sub::Lean as usize] -= lean_each; p.0[Sub::Fat as usize] -= fat_each;
             self.animals.push(young);
+            let at = self.broods.by_mother.partition_point(|&x| x < (mid, id));
+            self.broods.by_mother.insert(at, (mid, id));
             self.stats.births[sp as usize] += 1;
             self.diag.life.push(LifeEvent { day: self.day(), id, sp, age_d: 0, cause: None });
             let _ = k;
@@ -791,7 +815,15 @@ impl Sim {
         let mut best: Option<(i64, u32, usize)> = None;
         // (Each counted once: a vixen comes up again for every cub in her den days.)
         let (mut room, mut counted) = (0i64, Vec::new());
-        for (j, b) in self.animals.iter().enumerate() {
+        // (A bird's own young only, from `Broods`; a den-raiser looks at every fox.)
+        let own = if !den && self.broods.known {
+            let v = &self.broods.by_mother;
+            let from = v.partition_point(|x| x.0 < a.id);
+            Some(v[from..].iter().take_while(|x| x.0 == a.id).filter_map(|x| self.index_of(x.1)))
+        } else { None };
+        let all = if own.is_none() { 0..self.animals.len() } else { 0..0 };
+        for j in own.into_iter().flatten().chain(all) {
+            let b = &self.animals[j];
             if b.sp != a.sp { continue; }
             // The dog fox: a vixen near her time (`LATE_PREG_D`).
             if sire && b.sp == a.sp && b.female && b.preg_n > 0 && b.preg_due <= self.tick + LATE_PREG_D * DAY {
@@ -903,6 +935,11 @@ impl Sim {
         let due = doy + sp.gestation_d;
         let due_doy = due % YEAR_D;
         if !(sp.birth_from_d..=sp.birth_to_d).contains(&due_doy) { return false; }
+        // (Birds don't all lay at once: each hen has her own day each year, `LAY_SPREAD_D`.)
+        if sp.plan == crate::species::Plan::Bird {
+            let h = hash(self.seed, year as u64, a.id as u64, 0x1a7d);
+            if due_doy < sp.birth_from_d + (h % (LAY_SPREAD_D + 1)) as u32 + ((h >> 32) % (LAY_SPREAD_D + 1)) as u32 { return false; }
+        }
         if a.fat * 1000 < sp.fat_max_mg * sp.breed_fat { return false; }
         let (x, y, s) = (a.x, a.y, a.sp);
         let male = self.animals.iter().any(|b| b.sp == s && !b.female && b.mature(tick) && dist(b.x, b.y, x, y) <= MATE_CM[s as usize]);

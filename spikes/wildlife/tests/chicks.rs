@@ -4,8 +4,8 @@
 //!
 //! **The first four days are judged closely:** that is where the fault was, and what a chick burns and its
 //! parents bring decide it. Later losses hang on that year's caterpillars and on the fledglings' own
-//! foraging, which are for the long runs' young-survival figures, so by day 170, some weeks out of the
-//! nest, the test only asks that a third are left.
+//! foraging, which are for the long runs' young-survival figures, so the test only asks
+//! that half leave the nest. Broods hatch on days of their own (`sim::LAY_SPREAD_D`).
 use fv_wildlife::brain::MindBrain;
 use fv_wildlife::sim::Sim;
 use fv_wildlife::species::*;
@@ -22,15 +22,13 @@ fn chicks_live_through_their_first_nights() {
     s.close_books();
     let mut b = MindBrain::new();
     b.adopt(&s);
-    let (mut born, mut at3) = (0, 0);
-    while s.day() < 170 {
-        s.step(&mut b);
-        born = s.diag.life.iter().filter(|e| e.sp == TIT_I && e.cause.is_none()).count();
-        if s.day() == 124 { at3 = s.animals.iter().filter(|a| a.sp == TIT_I && a.age_d(s.tick) < 100).count(); }
-    }
-    let ages: Vec<u32> = s.diag.life.iter().filter(|e| e.sp == TIT_I && e.cause.is_some()).map(|e| e.age_d).collect();
-    println!("born {born}, alive at day 124 {at3}, at 170 {}, ages at death {ages:?}", s.count(TIT_I) - 10);
-    assert!(born > 0 && at3 * 10 >= born * 8, "{at3} of {born} chicks lived four days");
-    let left = s.count(TIT_I).saturating_sub(10);
-    assert!(left * 3 >= born, "{left} of {born} left at day 170");
+    while s.day() < 180 { s.step(&mut b); }
+    let chicks: Vec<(u32, u32)> = s.diag.life.iter().filter(|e| e.sp == TIT_I && e.cause.is_none()).map(|e| (e.id, e.day)).collect();
+    let died: Vec<(u32, u32)> = s.diag.life.iter().filter(|e| e.sp == TIT_I && e.cause.is_some() && chicks.iter().any(|c| c.0 == e.id)).map(|e| (e.id, e.age_d)).collect();
+    let (born, lost4, lost_in_nest) = (chicks.len(), died.iter().filter(|d| d.1 < 4).count(), died.iter().filter(|d| d.1 < 19).count());
+    let mut days: Vec<u32> = chicks.iter().map(|c| c.1).collect(); days.dedup();
+    println!("born {born} on days {days:?}; died {lost4} in four days, {lost_in_nest} in the nest, {} by day 180", died.len());
+    assert!(born > 0 && lost4 * 10 <= born * 2, "{lost4} of {born} chicks died within four days");
+    assert!(lost_in_nest * 2 <= born, "{lost_in_nest} of {born} died in the nest");
+    assert!(days.len() > 1 && days.iter().all(|d| (120..=151).contains(d)), "hatched on {days:?}");
 }

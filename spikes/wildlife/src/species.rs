@@ -87,15 +87,31 @@ pub struct Species {
 }
 
 /// **What each species burns asleep, lying up and up and about**, per mille of its field rate
-/// (`fmr_j_day`), walking apart. For roe, hare and tit a fifth is saved asleep [U]; their field rates
-/// already hold their moving about, so they pay for some of it twice [labelled gap]. A fox as measured:
+/// (`fmr_j_day`), walking apart.
+///
+/// **Roe** of 25 kg: lying down and fed, 5.37 MJ a day: 466-496 kJ a kg^0.75 all year in ten does over two years
+/// (Mauget et al. 1997, *Can. J. Zool.* 75 [S, abstract]); Weiner 1977 (*Acta Theriol.* 22: 3-24 [S, read]) agrees: fasting
+/// 91 kcal a kg^0.75 in winter and 99 in summer, fed 25-30 % more. On its feet 1.1 kcal a kg^0.75 an hour more
+/// (Weiner): 6.60. With ten hours up [U] and 5 km walked [U] a day comes to 6.36 [D]; no measured day of a wild roe was
+/// found with its figure. (It paid 8.15 MJ awake, by a formula for all mammals, and its walking on top.)
+///
+/// **Hare** of 3.8 kg: at rest 990 kJ a day, 0.54 ml of oxygen a g an hour in five adults from southern France
+/// (Kronfeld & Shkolnik 1996 [S, second-hand]). A whole day twice that, 1,980: free snowshoe hares burned 2.04 times
+/// their resting rate in winter and 1.94 in autumn (doubly labelled water, Yukon: Sheriff et al. 2009, *Can. J. Zool.*
+/// 87 [S, abstract]); none measured in brown hares. Up eleven hours [U], less 5 km of walking [U]: 1,440 per mille [D].
+///
+/// **Great tit**: 75 kJ holds its flying (`cot_mj_cm` is 0). At night 0.68 W, 59 kJ a day (five females with young,
+/// Netherlands [S, abstract]): 790 per mille. By day while feeding young it should burn more: 77-95 kJ a day measured
+/// [labelled gap].
+///
+/// **Fox** as measured:
 /// free foxes burned 2,328 kJ a day (males, 5.6 kg) and 1,681 (females, 5.4 kg), moving about included
 /// (doubly labelled water, autumn, New South Wales: Winstanley et al. 2003, *Mammal Rev.* 33 [S,
 /// abstract]): 2,140 for 6 kg by mass^0.75 [D]. At rest 907 kJ a day at 4.05 kg (Klir & Heath 1992, in
 /// Careau et al. 2007, *J. Mammal.* 88: 394-400 [S]): 1,220 for 6 kg [D], 570 per mille. What is left,
 /// less 5 km of walking, over ten hours up (`brain::HUNT_H_DAY`, itself [U]): 1,380 per mille [D]. (It paid 2,860 a
 /// day, by a formula for all mammals, awake at rest and hunting alike, and its walking on top.)
-pub const BURN_PM: [[i64; 3]; 4] = [[800, 1000, 1000], [800, 1000, 1000], [570, 570, 1380], [800, 1000, 1000]];
+pub const BURN_PM: [[i64; 3]; 4] = [[844, 844, 1038], [500, 500, 1440], [570, 570, 1380], [790, 1000, 1000]];
 
 impl Species {
     /// Burn per tick (mJ) of a body with `lean` mg of lean, resting: FMR × (lean/adult)^0.75,
@@ -114,14 +130,14 @@ impl Species {
     }
 }
 
-/// Roe deer, *Capreolus capreolus*. 25 kg [U]; FMR 4.82·M(g)^0.734 = 8150 kJ/d [D, Nagy 1999 S];
+/// Roe deer, *Capreolus capreolus*. 25 kg [U]; a day 6360 kJ [D] (`BURN_PM`);
 /// COT 10.7·25^−0.316 = 3.84 J/(kg·m) → 96 J/m [D]; a concentrate-selector browser; one litter of
 /// 1–3 (usually 2) in mid-May to June after delayed implantation [U]; mature at 14 months [U];
 /// lives to about 15 years [U]; top speed 60 km/h [V, Hirt 2017].
 pub const ROE: Species = Species {
     name: "roe deer", plan: Plan::Quadruped, mass_g: 25_000,
     lean_mg: 6_250_000, fat_min_mg: 500_000, fat_max_mg: 3_000_000, starve_lean: 750,
-    fmr_j_day: 8_150_000, cot_mj_cm: 960, assim_plant: 600, assim_meat: 0,
+    fmr_j_day: 6_360_000, cot_mj_cm: 960, assim_plant: 600, assim_meat: 0,
     gut_mg: 1_200_000, bite_mg: 800, gut_half_ticks: 2_400,
     diet: Diet { grass: 300, browse: 700, shoot: 800, bark: 100, seed: 600, voles: 0, insects: 0, worms: 0, rabbits: 0, fruit: 200, carrion: 0, prey: [0; 4] },
     walk_cm: 1_500, forage_cm: 300, run_cm: 22_500, sight_cm: 30_000, hear_cm: 30_000,
@@ -129,7 +145,7 @@ pub const ROE: Species = Species {
     born_lean_mg: 375_000, born_fat_mg: 30_000, wean_d: 90, breed_fat: 400, territorial: false, social: false,
 };
 
-/// Brown hare, *Lepus europaeus*. 3.8 kg [U]; FMR 2050 kJ/d [D]; COT 7.1 J/(kg·m) → 27 J/m [D];
+/// Brown hare, *Lepus europaeus*. 3.8 kg [U]; FMR 1980 kJ/d [D] (`BURN_PM`); COT 7.1 J/(kg·m) → 27 J/m [D];
 /// a grazer; up to 4 litters a year, 42 days' gestation [U]; mature at 7–8 months [U]; top speed
 /// 70 km/h [V, Hirt 2017].
 ///
@@ -143,7 +159,7 @@ pub const ROE: Species = Species {
 pub const HARE: Species = Species {
     name: "brown hare", plan: Plan::Quadruped, mass_g: 3_800,
     lean_mg: 950_000, fat_min_mg: 40_000, fat_max_mg: 380_000, starve_lean: 750,
-    fmr_j_day: 2_050_000, cot_mj_cm: 270, assim_plant: 550, assim_meat: 0,
+    fmr_j_day: 1_980_000, cot_mj_cm: 270, assim_plant: 550, assim_meat: 0,
     gut_mg: 150_000, bite_mg: 200, gut_half_ticks: 600,
     diet: Diet { grass: 900, browse: 100, shoot: 400, bark: 300, seed: 500, voles: 0, insects: 0, worms: 0, rabbits: 0, fruit: 0, carrion: 0, prey: [0; 4] },
     walk_cm: 1_500, forage_cm: 200, run_cm: 27_000, sight_cm: 20_000, hear_cm: 30_000,
@@ -323,7 +339,7 @@ pub fn findable(d: i64, searched: i64) -> i64 { d.max(0) * (1000 - searched.clam
 /// (hypothermia, wet springs) and disease kill animals the sim has no agent for. Each animal dies
 /// of them (`sim::Cause::Other`, its body left as a carcass for scavengers) with a daily chance by
 /// species and age class, drawn once a day by a hash (deterministic): per million a day, for ages
-/// below `BG_AGE_D[sp][0]` days, below `BG_AGE_D[sp][1]`, and older. The rates are field rates of
+/// below each of `BG_AGE_D[sp]`'s days in turn, and older. The rates are field rates of
 /// all deaths **less the red fox's share**, since the valley's foxes kill for themselves.
 ///
 /// Brown hare (sources: store `research/wildlife-2026-12-22/hare-demography-sources.md`):
@@ -357,11 +373,20 @@ pub fn findable(d: i64, searched: i64) -> i64 { d.max(0) * (1000 - searched.clam
 /// rate, all young lived to spring and 2.3-3.1 foxes a km² wintered, against 0.2-2.2 by landscape in
 /// rural Britain (Webbon et al. 2004 [S, abstract]).)
 ///
-/// Great tit, once out of the nest: sparrowhawks, which the valley doesn't have, killed 22-42 % of
-/// each segment of the tit population a year in Wytham Wood (Geer, Oxford thesis [V, abstract]); the
-/// middle, 32 % a year, is 1,057 ppm a day [D]. Hawks alone, so hunger, which is modelled, isn't
-/// counted twice; with it, adults should lose about half a year (Blakey & Perrins 1999 [V]). They
-/// take most at fledging, which this doesn't show. To be removed if hawks are added.
+/// Great tit, by age after hatching:
+/// - 19 to 39 days, the 20 out of the nest with its parents: 31,700 [D]: 47 % of 342 marked young great and
+///   coal tits died in that time, mostly to predators (Naef-Daenzer, Widmer & Nuber 2001, *J. Anim. Ecol.* 70:
+///   730-738 [S, abstract]). They lost 5-10 % a day in the first four; here the rate is even [labelled];
+/// - then to a year: 2,970 [D]: 0.38 survive their first year by British ringing recoveries (BTO BirdFacts [S]),
+///   which do not count a bird that moved away as dead. Taken from 39 days on [U: the age it starts at is not
+///   given]. The two together leave 0.20 of fledglings alive at a year; of 5,192 ringed as nestlings in Spain
+///   0.152 were found again, some of the rest having moved (2016, *Ecol. Evol.*, doi 10.1002/ece3.2192 [S, abstract]);
+/// - older: 1,640 [D]: 0.542 of adults survive a year (BTO [S]).
+///
+/// All causes, less the hunger the valley shows by itself (0.04 a bird a year from 19 to 39 days, 0.00 to a year,
+/// about 0.01 after: runs fox24, 16 valleys). (It was 1,057 at every age, sparrowhawks alone: three quarters of the
+/// young lived to spring, and breeding tits trebled in a year.) Whole nests lost to weasels and
+/// woodpeckers are left out [labelled gap].
 ///
 /// Roe deer. What foxes and hunger, both modelled, leave over:
 /// - fawns to 8 weeks: starvation, chill, disease and accidents take about 10 % of newborn ungulates
@@ -373,8 +398,8 @@ pub fn findable(d: i64, searched: i64) -> i64 { d.max(0) * (1000 - searched.clam
 ///   weeks to a year the adult rate stands in [U]. Radio-collared roe near Białowieża survived at
 ///   0.77 as adults and 0.53 as young, but nearly half those deaths were poaching (2017, *Mammal
 ///   Res.*, doi:10.1007/s13364-017-0308-2 [V]), which the valley doesn't have.
-pub const BG_DEATH_PPM: [[u32; 3]; 4] = [[1_880, 366, 366], [22_900, 4_100, 1_260], [1_213, 1_213, 1_496], [0, 1_057, 1_057]];
-pub const BG_AGE_D: [[u32; 2]; 4] = [[56, 365], [30, 120], [60, 365], [19, 365]];
+pub const BG_DEATH_PPM: [[u32; 4]; 4] = [[1_880, 366, 366, 366], [22_900, 4_100, 1_260, 1_260], [1_213, 1_213, 1_496, 1_496], [0, 31_700, 2_970, 1_640]];
+pub const BG_AGE_D: [[u32; 3]; 4] = [[56, 365, 365], [30, 120, 120], [60, 365, 365], [19, 39, 365]];
 /// **Protein (lead's ruling, 23 Dec).** What a body must take in each day to hold its own tissue,
 /// digestible protein (mg) for an adult, in proportion to its lean:
 /// - roe 5,900: 85 mg apparently digestible N/kg^0.75, adult bucks in metabolism cages [S, summary];
@@ -401,7 +426,7 @@ pub const LEAN_PROTEIN_UG: i64 = 750;
 #[inline]
 pub fn bg_death_ppm(sp: u8, age_d: u32) -> u32 {
     let (r, a) = (&BG_DEATH_PPM[sp as usize], &BG_AGE_D[sp as usize]);
-    if age_d < a[0] { r[0] } else if age_d < a[1] { r[1] } else { r[2] }
+    r[a.iter().position(|&d| age_d < d).unwrap_or(3)]
 }
 
 /// **Hiding young (hare and roe: a leveret lies up in its form, a fawn in its bed).** A young

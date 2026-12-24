@@ -869,7 +869,9 @@ impl MindBrain {
             let smelt = d <= scent_cm(b.sp) && ALL[a.sp as usize].diet.prey[b.sp as usize] > 0 && hiding_young(b, sim.tick);
             // (A fawn in its bed is not seen, only smelt, unless its mother is with it to suckle it.)
             if (d as i64 > reach || bedded(sim, b) && b.mother != Some(a.id)) && !smelt { continue; }
-            let approaching = prev.iter().any(|&(id, pd)| id == b.id && d + 50 < pd);
+            // (A great tit in a flock always has some other tit coming nearer; it is no alarm. The mind thinks at once
+            // when a thing approaches, and tits thought 2.5 times as often as their pace, 98 % of it for flock mates.)
+            let approaching = !(a.sp == TIT_I && b.sp == TIT_I) && prev.iter().any(|&(id, pd)| id == b.id && d + 50 < pd);
             let (bx, by) = sim.valley.tile_of(b.x, b.y);
             let (bx, by) = (bx / PATCH, by / PATCH);
             // (Only prey it could kill: `Sim::catch` refuses prey over twice its live mass, so an

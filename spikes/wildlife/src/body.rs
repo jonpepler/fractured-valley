@@ -269,26 +269,35 @@ pub fn newborn(id: u32, sp: u8, female: bool, tick: u32, x: i32, y: i32, mother:
 #[cfg(test)]
 mod burn_tests {
     use super::*;
-    use crate::species::{BURN_PM, FOX, FOX_I};
+    use crate::species::{ALL, BURN_PM, FOX_I, HARE_I, ROE_I};
 
-    /// A fox's day, 14 h asleep or lying up and 10 h up with 5 km walked, costs what free foxes burned
-    /// (`species::BURN_PM`), within a tenth.
-    #[test]
-    fn a_fox_s_day_costs_what_was_measured() {
-        let mut a = newborn(1, FOX_I, true, 0, 0, 0, 0, FOX.lean_mg, FOX.fat_max_mg);
+    /// A day at `up` hours on its feet, with 5 km walked in them, and the rest asleep or lying up: kJ.
+    fn day_kj(sp: u8, up: i64) -> i64 {
+        let s = &ALL[sp as usize];
+        let mut a = newborn(1, sp, true, 0, 0, 0, 0, s.lean_mg, s.fat_max_mg);
         a.mother = None;
         let e0 = a.mass().energy();
         let mut heat = 0;
-        let (day, up) = (DAY as i64, DAY as i64 * 10 / 24);
+        let (day, up) = (DAY as i64, DAY as i64 * up / 24);
         for t in 0..day {
             a.intent = if t < day - up { if t % 2 == 0 { Intent::Sleep } else { Intent::Rest } } else { Intent::Walk { x: 0, y: 0 } };
             let mut f = Flows::default();
-            metabolise(&mut a, FOX.wean_d * DAY * 10 + t as u32, if t < day - up { 0 } else { 500_000 / up }, &mut f);
+            metabolise(&mut a, s.wean_d * DAY * 10 + t as u32, if t < day - up { 0 } else { 500_000 / up }, &mut f);
             heat += f.heat;
         }
-        let kj = heat / 1_000_000;
         assert_eq!(e0 - a.mass().energy(), heat);
-        assert!((1_926..=2_354).contains(&kj), "{kj} kJ");
-        assert_eq!(FOX.fmr_j_day * BURN_PM[2][0] / 1_000_000, 1_219);
+        heat / 1_000_000
+    }
+
+    /// Each one's day costs what was measured, or built from measured parts, within a tenth, moving about
+    /// included; and lying up all day costs its measured resting rate (`species::BURN_PM`).
+    #[test]
+    fn a_day_costs_what_was_measured() {
+        for (sp, up, day, rest) in [(ROE_I, 10, 6_360, 5_370), (HARE_I, 11, 1_980, 990), (FOX_I, 10, 2_140, 1_220)] {
+            let (kj, at_rest) = (day_kj(sp, up), ALL[sp as usize].fmr_j_day * BURN_PM[sp as usize][1] / 1_000_000);
+            println!("{}: {kj} kJ a day of {day}, {at_rest} at rest of {rest}", ALL[sp as usize].name);
+            assert!((kj - day).abs() * 10 <= day, "{} {kj} kJ", ALL[sp as usize].name);
+            assert!((at_rest - rest).abs() * 100 <= rest, "{at_rest} kJ at rest");
+        }
     }
 }

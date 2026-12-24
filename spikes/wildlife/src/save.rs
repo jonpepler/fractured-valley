@@ -170,7 +170,7 @@ pub fn load_with(bytes: &[u8]) -> Result<(Sim, Vec<Section>), String> {
     let stats = read_stats(&mut s)?;
     s.end("STAT")?;
 
-    let mut sim = Sim { seed, tick, valley, animals, next_id, stats, sw, diag: Default::default() };
+    let mut sim = Sim { broods: Default::default(), seed, tick, valley, animals, next_id, stats, sw, diag: Default::default() };
     // (The day's snow is set at midnight: a file saved on the stroke holds yesterday's until then.)
     sim.set_snow();
     if sim.state_hash() != hash { return Err("state hash mismatch after loading".into()); }
