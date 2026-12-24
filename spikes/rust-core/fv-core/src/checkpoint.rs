@@ -53,6 +53,12 @@ fn put_cell(w: &mut W, c: &Cell) {
     w.i64(c.nuclear.0);
 }
 
+/// Stops a load, saying why, at a cell of a substance the table hasn't got
+/// (a save holds only its number), before anything looks it up.
+pub(crate) fn check_known(c: &Cell, subs: &[crate::substance::Substance]) {
+    assert!((c.substance as usize) < subs.len(), "this save holds substance {}, and only {} are known: pass the other crates' substances to `import_with`", c.substance, subs.len());
+}
+
 fn get_cell(r: &mut R) -> Cell {
     let (substance, bonds, marks) = (r.u8(), r.u8(), r.u8());
     let mut n = Cell { substance, bonds, front: u16::from_le_bytes([r.u8(), r.u8()]), ..Cell::default() };
@@ -394,7 +400,13 @@ fn export_now(sim: &Sim) -> Vec<u8> {
     w.0
 }
 
-pub fn import(bytes: &[u8]) -> Sim {
+/// The world a checkpoint holds, if it has only the engine's own substances.
+pub fn import(bytes: &[u8]) -> Sim { import_with(bytes, &[]) }
+
+/// [`import`], for a world whose table had `more` substances added after the
+/// engine's own, in that order (a checkpoint holds only their numbers): a
+/// cell of one can't be read back without it.
+pub fn import_with(bytes: &[u8], more: &[crate::substance::Substance]) -> Sim {
     assert!(&bytes[..4] != b"FVS1", "an FVS1 checkpoint (a sparse pool from before generated worlds): this build reads FVS7, FVS8, FVRA and FVRB only");
     assert!(&bytes[..4] != b"FVS2", "an FVS2 checkpoint (an edit log from before edit regions): this build reads FVS7, FVS8, FVRA and FVRB only");
     assert!(&bytes[..4] != b"FVS3" && &bytes[..4] != b"FVR6", "an FVS3 or FVR6 checkpoint (its flow from before issue #36's pressure units): this build reads FVS7, FVS8, FVRA and FVRB only");
@@ -411,6 +423,7 @@ pub fn import(bytes: &[u8]) -> Sim {
     let ambient = Temperature(r.i64());
     let mut world = if sparse { World::new_pool(nx, ny, nz, seed, ambient) } else { World::new(nx, ny, nz, seed, ambient) };
     world.tick = tick;
+    world.subs.extend_from_slice(more);
     let sky = Sky { sun_w_m2: r.i64(), sun_dir: [r.i64(), r.i64(), r.i64()], sky_w_m2: r.i64(), moon_uw_m2: r.i64(), moon_dir: [r.i64(), r.i64(), r.i64()], clear: r.u8() != 0 };
     let advect_steps = r.i64();
     let mut flow = Flow::new(&world);
@@ -455,6 +468,7 @@ pub fn import(bytes: &[u8]) -> Sim {
                     2 => Fill::Water { um: r.u64() as u32 },
                     _ => panic!("unknown fill"),
                 };
+                if let Fill::Solid { substance, .. } = fill { check_known(&Cell { substance, ..Cell::default() }, &world.subs) }
                 Command::Put { x, y, z, fill, t }
             }
         };
@@ -471,12 +485,13 @@ pub fn import(bytes: &[u8]) -> Sim {
         if r.u8() == 1 {
             let corner = [r.i64() as i32, r.i64() as i32, r.i64() as i32];
             let n = r.u64() as usize;
-            let save = crate::gen::Save::import(&bytes[r.1..r.1 + n]);
+            let save = crate::gen::Save::import_with(&bytes[r.1..r.1 + n], more);
             r.1 += n;
             let n = r.u64() as usize;
             let res = crate::gen::Edits::import(&save.gen, &bytes[r.1..r.1 + n]);
             r.1 += n;
             world = save.gen.pool(save.edits, corner, [world.bx, world.by, world.bz], 0);
+            world.subs.extend_from_slice(more);
             world.ambient = ambient;
             world.outside_air = Cell::air(ambient, &world.subs);
             world.seed = seed;
@@ -487,6 +502,7 @@ pub fn import(bytes: &[u8]) -> Sim {
             record = Some(save.coarse);
         } else {
         let cells: Vec<Cell> = (0..keys.len() * crate::world::BRICK_CELLS).map(|_| get_cell(&mut r)).collect();
+        for c in &cells { check_known(c, &world.subs) }
         let mut chunks = cells.chunks(crate::world::BRICK_CELLS);
         world.repool(keys, |_, _| chunks.next().expect("a resident brick's cells").to_vec());
         use crate::world::Kept;
@@ -507,11 +523,17 @@ pub fn import(bytes: &[u8]) -> Sim {
                 }
                 t => panic!("unknown kept tag {t}"),
             };
+            match &kept {
+                Kept::Uniform(c) => check_known(c, &world.subs),
+                Kept::Palette { cells, .. } => for c in cells { check_known(c, &world.subs) },
+                Kept::Mixed { base, cells } => for c in cells.iter().map(|(_, c)| c).chain([base]) { check_known(c, &world.subs) },
+            }
             world.kept.insert(k, kept);
         }
         }
     } else {
         for c in world.cells.iter_mut() { *c = get_cell(&mut r) }
+        for c in &world.cells { check_known(c, &world.subs) }
         (light_cells, light_bricks) = (world.cells.len(), world.bricks());
     }
     let light = get_light(&mut r, light_cells, light_bricks);
@@ -579,6 +601,7 @@ pub fn import(bytes: &[u8]) -> Sim {
             let (tips, heat_blocked) = (t as u32, t >> 32 != 0);
             let k = r.u64() as usize;
             let cells: Vec<([i32; 3], Cell)> = (0..k).map(|_| { let off = [r.i64() as i32, r.i64() as i32, r.i64() as i32]; (off, get_cell(&mut r)) }).collect();
+            for (_, c) in &cells { check_known(c, &sim.world.subs) }
             let map = (0..k).map(|_| [r.u64() as usize, r.u64() as usize, r.u64() as usize]).collect();
             let ns = r.u64() as usize;
             let support = (0..ns).map(|_| ([r.u64() as usize, r.u64() as usize, r.u64() as usize], r.u8(), r.i64())).collect();

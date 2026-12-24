@@ -18,6 +18,7 @@
 pub mod book;
 pub mod kin;
 pub mod mould;
+pub mod save;
 pub mod spoil;
 pub mod subs;
 

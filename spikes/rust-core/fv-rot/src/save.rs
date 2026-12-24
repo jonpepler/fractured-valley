@@ -1,0 +1,337 @@
+//! Save and load rot exactly, as bytes, in the engine's shared checkpoint
+//! slot (`Sim::ext`, tag `MICROBES`).
+//!
+//! A checkpoint holds the cells; what rot knows about them (how far each has
+//! gone, its maggots, the time it is owed, the weather to come) is only here.
+//! Without it a loaded body would start dying again from the first day.
+//!
+//! - **To save:** [`put`], then `fv_core::checkpoint::export`.
+//! - **To load:** `fv_core::checkpoint::import_with(bytes, &subs::local())`,
+//!   which gives the world flesh and the rest of rot's substances back (a
+//!   checkpoint holds only their numbers), then [`take`].
+//!
+//! Loaded, a run goes on to the bit as the saved one would have.
+//!
+//! ## Layout (version 1, the byte 'A')
+//!
+//! ```text
+//! "FVMA"                           magic: "FVM" + the version byte
+//! u8                               1 if rot's figures match the cells
+//! u32 n, then n × (u8 id, u8 length, name)  rot's substances in the world's table
+//! the parameters                   in declaration order
+//! u32 n, then n × ([u32;3] cell, patch)     in cell order
+//! the rest of `Rot`                in declaration order
+//! u64                              a checksum of all before it
+//! ```
+//!
+//! Integers, little-endian, at their own width; `bool`s and tags one byte. A `Vec` or a
+//! map is a u32 length, then its items in order. Everything written is taken
+//! apart exhaustively, so a new field anywhere fails to compile here until it is
+//! saved (then raise the version). Loading refuses, and never panics on, a
+//! version it doesn't know, a bad tag, short input or bytes left over.
+
+use crate::book::Clock;
+use crate::kin::PerYear;
+use crate::{subs, Ahead, Kind, Params, Patch, Rot, KINDS, NPOOLS, POOLS};
+use fv_core::ext_tags::MICROBES;
+use fv_core::sim::Sim;
+use fv_core::substance::Substance;
+use fv_core::units::Temperature;
+
+/// The format's magic: "FVM" and the version.
+pub const MAGIC: &[u8; 4] = b"FVMA";
+
+/// Puts rot's state in the world's extension slot, for its next checkpoint.
+/// (It is part of `Sim::hash` while it lies there: [`take`] clears it.)
+pub fn put(sim: &mut Sim, rot: &Rot) { let b = encode(rot, sim); sim.ext.insert(MICROBES, b); }
+
+/// Rot as a loaded world's extension slot holds it, taken out of there; None
+/// if it was saved without any. It is out of there even if it can't be read,
+/// so that what one player refused isn't hashed or saved again.
+pub fn take(sim: &mut Sim) -> Result<Option<Rot>, String> {
+    let Some(b) = sim.ext.remove(&MICROBES) else { return Ok(None) };
+    decode(&b, sim).map(Some)
+}
+
+fn checksum(bytes: &[u8]) -> u64 { bytes.iter().fold(0xcbf2_9ce4_8422_2325, |h, b| (h ^ *b as u64).wrapping_mul(0x100_0000_01b3)) }
+
+fn local(table: &[Substance]) -> impl Iterator<Item = (usize, &'static str)> + '_ {
+    let names = subs::local().map(|s| s.name);
+    table.iter().enumerate().filter_map(move |(i, s)| names.iter().find(|n| **n == s.name).map(|n| (i, *n)))
+}
+
+/// Rot as bytes, with the world it is in.
+pub fn encode(rot: &Rot, sim: &Sim) -> Vec<u8> {
+    let Rot {
+        params, patches, refused, humified, steps, solid_changed, settled, surface, always_bare, seeped, wetted, watered, days, day_ms,
+        tops: _, // Worked out again.
+        respired, fermented, dried, volatilised, eaten, ends, last_clock, last_dt, coats,
+    } = rot;
+    let mut w = W(Vec::with_capacity(4_096 + patches.len() * 80));
+    w.0.extend_from_slice(MAGIC);
+    // Whether its figures match the cells now. They needn't: between two of
+    // its steps anyone may edit a cell, and rot takes that in at its next.
+    w.bool(rot.check(sim).is_ok());
+    let names: Vec<_> = local(&sim.world.subs).collect();
+    w.len(names.len());
+    for (i, name) in names { w.u8(i as u8); w.u8(name.len() as u8); w.0.extend_from_slice(name.as_bytes()) }
+    put_params(&mut w, params);
+    w.len(patches.len());
+    for (at, p) in patches { w.cell(at); put_patch(&mut w, p) }
+    for v in [refused, humified, steps, settled] { w.u64(*v) }
+    w.bool(*solid_changed);
+    w.bool(*surface);
+    w.len(always_bare.len());
+    for at in always_bare { w.cell(at) }
+    for v in [seeped, wetted, watered] { w.i64(*v) }
+    w.len(days.len());
+    for Ahead { rain_um, air } in days {
+        w.i64(*rain_um);
+        w.bool(air.is_some());
+        if let Some((t, rh)) = air { w.i64(t.0); w.i64(*rh) }
+    }
+    w.i64(*day_ms);
+    for v in respired.iter().chain(fermented) { w.i64(*v) }
+    for v in [dried, volatilised, eaten] { w.i64(*v) }
+    w.len(ends.len());
+    for v in ends { w.i64(*v) }
+    w.u8(match last_clock { None => 0, Some(Clock::Local) => 1, Some(Clock::Climate) => 2 });
+    w.i64(*last_dt);
+    w.len(coats.len());
+    for (at, c) in coats { w.cell(at); w.0.extend_from_slice(c) }
+    let sum = checksum(&w.0);
+    w.u64(sum);
+    w.0
+}
+
+/// Rot saved by [`encode`], for the world it was saved with. Refuses any
+/// input it didn't write.
+pub fn decode(bytes: &[u8], sim: &Sim) -> Result<Rot, String> {
+    if bytes.len() < 4 || &bytes[..3] != b"FVM" { return Err("fv-rot save: not a rot save (no FVM magic)".into()) }
+    if bytes[3] != MAGIC[3] { return Err(format!("fv-rot save: unknown version {:?} (this build reads {:?})", bytes[3] as char, MAGIC[3] as char)) }
+    if bytes.len() < 12 { return Err("fv-rot save: ends early".into()) }
+    let (bytes, sum) = bytes.split_at(bytes.len() - 8);
+    if checksum(bytes) != u64::from_le_bytes(sum.try_into().unwrap()) { return Err("fv-rot save: damaged (its checksum doesn't match)".into()) }
+    let world = &sim.world;
+    let mut r = R { b: bytes, at: 4 };
+    let matched = r.bool()?;
+    for _ in 0..r.len()? {
+        let (id, n) = (r.u8()? as usize, r.u8()? as usize);
+        let name = r.bytes(n)?;
+        if world.subs.get(id).map(|s| s.name.as_bytes()) != Some(name) {
+            return Err(format!("fv-rot save: substance {id} should be {:?}: load the checkpoint with `import_with(bytes, &subs::local())`", String::from_utf8_lossy(name)));
+        }
+    }
+    let size = [world.nx, world.ny, world.nz];
+    let mut rot = Rot { params: get_params(&mut r)?, ..Rot::default() };
+    for _ in 0..r.len()? {
+        let at = r.cell(size)?;
+        let p = get_patch(&mut r)?;
+        if (0..NPOOLS).any(|k| p.n[k] > p.pool[k]) { return Err(format!("fv-rot save: at {at:?} a pool holds more nitrogen than matter")) }
+        rot.patches.insert(at, p);
+    }
+    (rot.refused, rot.humified, rot.steps, rot.settled) = (r.u64()?, r.u64()?, r.u64()?, r.u64()?);
+    (rot.solid_changed, rot.surface) = (r.bool()?, r.bool()?);
+    for _ in 0..r.len()? { let at = r.cell(size)?; rot.always_bare.insert(at); }
+    (rot.seeped, rot.wetted, rot.watered) = (r.i64()?, r.i64()?, r.i64()?);
+    for _ in 0..r.len()? {
+        let rain_um = r.i64()?;
+        let air = if r.bool()? { Some((Temperature(r.i64()?), r.i64()?)) } else { None };
+        rot.days.push_back(Ahead { rain_um, air });
+    }
+    rot.day_ms = r.i64()?;
+    for k in 0..KINDS { rot.respired[k] = r.i64()? }
+    for k in 0..KINDS { rot.fermented[k] = r.i64()? }
+    (rot.dried, rot.volatilised, rot.eaten) = (r.i64()?, r.i64()?, r.i64()?);
+    let n = r.len()?;
+    // None before the first step, then one for each of the last 256.
+    if n != 0 && n != 256 { return Err(format!("fv-rot save: {n} step times, not 256")) }
+    for _ in 0..n { rot.ends.push(r.i64()?) }
+    rot.last_clock = match r.tag("clock", 2)? { 0 => None, 1 => Some(Clock::Local), _ => Some(Clock::Climate) };
+    rot.last_dt = r.i64()?;
+    for _ in 0..r.len()? {
+        let at = r.cell(size)?;
+        rot.coats.insert(at, r.take()?);
+    }
+    if r.at != bytes.len() { return Err(format!("fv-rot save: {} bytes left over", bytes.len() - r.at)) }
+    // It matched its cells when saved, so it must now.
+    if matched { rot.check(sim).map_err(|e| format!("fv-rot save: not this world's: {e}"))? }
+    Ok(rot)
+}
+
+impl Rot {
+    /// A digest of all of rot's state, from the state itself and not from
+    /// what [`encode`] writes: if a save missed something, a loaded run's
+    /// digest would differ from the unbroken one's. (Only [`Rot`]'s cache
+    /// of topmost cells is left out: it is worked out again.) The same on
+    /// every machine; it may change from one version to the next.
+    pub fn digest(&self) -> u64 {
+        use std::fmt::Write;
+        struct Fnv(u64);
+        impl Write for Fnv {
+            fn write_str(&mut self, s: &str) -> std::fmt::Result {
+                for b in s.bytes() { self.0 = (self.0 ^ b as u64).wrapping_mul(0x100_0000_01b3) }
+                Ok(())
+            }
+        }
+        let Rot {
+            params, patches, refused, humified, steps, solid_changed, settled, surface, always_bare, seeped, wetted, watered, days, day_ms, tops: _,
+            respired, fermented, dried, volatilised, eaten, ends, last_clock, last_dt, coats,
+        } = self;
+        let mut h = Fnv(0xcbf2_9ce4_8422_2325);
+        let all: [&dyn std::fmt::Debug; 23] = [
+            params, patches, refused, humified, steps, solid_changed, settled, surface, always_bare, seeped, wetted, watered, days, day_ms,
+            respired, fermented, dried, volatilised, eaten, ends, last_clock, last_dt, coats,
+        ];
+        for v in all { write!(h, "{v:?};").expect("hashing never fails") }
+        h.0
+    }
+}
+
+const KIND: [Kind; KINDS] = [Kind::Litter, Kind::Wood, Kind::Soil, Kind::Flesh, Kind::Food];
+
+fn put_patch(w: &mut W, p: &Patch) {
+    let Patch { kind, pool, n, nh4, no3, start, n_short, live_target, load, mould, last, flags, larvae } = p;
+    w.u8(*kind as u8);
+    for v in pool.iter().chain(n).chain([nh4, no3, start, n_short, live_target]) { w.u32(*v) }
+    for v in [load, mould] { w.0.extend_from_slice(&v.to_le_bytes()) }
+    for v in [last, flags, larvae] { w.u8(*v) }
+}
+
+fn get_patch(r: &mut R) -> Result<Patch, String> {
+    let kind = KIND[r.tag("kind", KINDS as u8 - 1)? as usize];
+    let (mut pool, mut n) = ([0u32; POOLS], [0u32; NPOOLS]);
+    for v in pool.iter_mut().chain(n.iter_mut()) { *v = r.u32()? }
+    Ok(Patch {
+        kind, pool, n, nh4: r.u32()?, no3: r.u32()?, start: r.u32()?, n_short: r.u32()?, live_target: r.u32()?,
+        load: i16::from_le_bytes(r.take()?), mould: i16::from_le_bytes(r.take()?), last: r.u8()?, flags: r.u8()?, larvae: r.u8()?,
+    })
+}
+
+fn put_params(w: &mut W, p: &Params) {
+    let Params {
+        k_lit_m, k_lit_s, k_wood, k_flesh, k_fat, k_food, cn_flesh, cn_fat, cn_food, k_som, k_death, k_death_bloom, k_nitrify, cue, cn_mic,
+        cn_som, mic_half, mic_seed, death_to_som, humified_below, anaerobic, k_leach, k_purge, k_nh3_flesh, k_nh3_soil, slump_below,
+        lazy_max, lazy_on_slow_clock, insects, larvae_rate, later_brood, beetle_rate, flesh_step, food_drying, draw_up,
+        every, max_share,
+    } = p;
+    w.i64(k_lit_m.0);
+    w.i64(k_lit_s.0);
+    w.i64(k_wood.0);
+    w.i64(k_flesh.0);
+    w.i64(k_fat.0);
+    w.i64(k_food.0);
+    w.i64(*cn_flesh);
+    w.i64(*cn_fat);
+    w.i64(*cn_food);
+    w.i64(k_som.0);
+    w.i64(k_death.0);
+    w.i64(k_death_bloom.0);
+    w.i64(k_nitrify.0);
+    for v in cue { w.i64(*v) }
+    w.i64(*cn_mic);
+    w.i64(*cn_som);
+    w.i64(*mic_half);
+    w.i64(*mic_seed);
+    w.i64(*death_to_som);
+    w.i64(*humified_below);
+    w.i64(*anaerobic);
+    w.i64(k_leach.0);
+    w.i64(k_purge.0);
+    w.i64(k_nh3_flesh.0);
+    w.i64(k_nh3_soil.0);
+    w.i64(*slump_below);
+    w.u64(*lazy_max);
+    w.bool(*lazy_on_slow_clock);
+    w.bool(*insects);
+    w.i64(*larvae_rate);
+    w.i64(*later_brood);
+    w.i64(*beetle_rate);
+    w.i64(*flesh_step);
+    w.bool(*food_drying);
+    w.i64(*draw_up);
+    w.u64(*every);
+    w.i64(*max_share);
+}
+
+fn get_params(r: &mut R) -> Result<Params, String> {
+    Ok(Params {
+        k_lit_m: PerYear(r.i64()?),
+        k_lit_s: PerYear(r.i64()?),
+        k_wood: PerYear(r.i64()?),
+        k_flesh: PerYear(r.i64()?),
+        k_fat: PerYear(r.i64()?),
+        k_food: PerYear(r.i64()?),
+        cn_flesh: r.i64()?,
+        cn_fat: r.i64()?,
+        cn_food: r.i64()?,
+        k_som: PerYear(r.i64()?),
+        k_death: PerYear(r.i64()?),
+        k_death_bloom: PerYear(r.i64()?),
+        k_nitrify: PerYear(r.i64()?),
+        cue: [r.i64()?, r.i64()?, r.i64()?],
+        cn_mic: r.i64()?,
+        cn_som: r.i64()?,
+        mic_half: r.i64()?,
+        mic_seed: r.i64()?,
+        death_to_som: r.i64()?,
+        humified_below: r.i64()?,
+        anaerobic: r.i64()?,
+        k_leach: PerYear(r.i64()?),
+        k_purge: PerYear(r.i64()?),
+        k_nh3_flesh: PerYear(r.i64()?),
+        k_nh3_soil: PerYear(r.i64()?),
+        slump_below: r.i64()?,
+        lazy_max: r.u64()?,
+        lazy_on_slow_clock: r.bool()?,
+        insects: r.bool()?,
+        larvae_rate: r.i64()?,
+        later_brood: r.i64()?,
+        beetle_rate: r.i64()?,
+        flesh_step: r.i64()?,
+        food_drying: r.bool()?,
+        draw_up: r.i64()?,
+        every: r.u64()?,
+        max_share: r.i64()?,
+    })
+}
+
+// ── Bytes ─────────────────────────────────────────────────────────────────
+
+struct W(Vec<u8>);
+impl W {
+    fn u8(&mut self, v: u8) { self.0.push(v) }
+    fn u32(&mut self, v: u32) { self.0.extend_from_slice(&v.to_le_bytes()) }
+    fn u64(&mut self, v: u64) { self.0.extend_from_slice(&v.to_le_bytes()) }
+    fn i64(&mut self, v: i64) { self.0.extend_from_slice(&v.to_le_bytes()) }
+    fn bool(&mut self, v: bool) { self.u8(v as u8) }
+    fn len(&mut self, n: usize) { self.u32(u32::try_from(n).expect("fewer than 2³² items")) }
+    fn cell(&mut self, at: &[usize; 3]) { for v in at { self.u32(u32::try_from(*v).expect("a cell's place fits 32 bits")) } }
+}
+
+struct R<'a> { b: &'a [u8], at: usize }
+impl<'a> R<'a> {
+    fn bytes(&mut self, n: usize) -> Result<&'a [u8], String> {
+        let end = self.at.checked_add(n).filter(|&e| e <= self.b.len()).ok_or_else(|| format!("fv-rot save: ends early (need {n} bytes at {})", self.at))?;
+        let v = &self.b[self.at..end];
+        self.at = end;
+        Ok(v)
+    }
+    fn take<const N: usize>(&mut self) -> Result<[u8; N], String> { Ok(self.bytes(N)?.try_into().unwrap()) }
+    fn u8(&mut self) -> Result<u8, String> { Ok(self.take::<1>()?[0]) }
+    fn u32(&mut self) -> Result<u32, String> { Ok(u32::from_le_bytes(self.take()?)) }
+    fn u64(&mut self) -> Result<u64, String> { Ok(u64::from_le_bytes(self.take()?)) }
+    fn i64(&mut self) -> Result<i64, String> { Ok(i64::from_le_bytes(self.take()?)) }
+    fn len(&mut self) -> Result<usize, String> { Ok(self.u32()? as usize) }
+    fn tag(&mut self, what: &str, max: u8) -> Result<u8, String> {
+        let t = self.u8()?;
+        if t > max { return Err(format!("fv-rot save: bad {what} tag {t} at {}", self.at - 1)) }
+        Ok(t)
+    }
+    fn bool(&mut self) -> Result<bool, String> { Ok(self.tag("bool", 1)? == 1) }
+    fn cell(&mut self, size: [usize; 3]) -> Result<[usize; 3], String> {
+        let at = [self.u32()? as usize, self.u32()? as usize, self.u32()? as usize];
+        if (0..3).any(|k| at[k] >= size[k]) { return Err(format!("fv-rot save: cell {at:?} is outside the world {size:?}")) }
+        Ok(at)
+    }
+}

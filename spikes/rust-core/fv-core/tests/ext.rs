@@ -9,7 +9,7 @@ use fv_core::ext_tags;
 use fv_core::gen::{Edits, Generator, Params as GenParams};
 use fv_core::levels::Params;
 use fv_core::rad::Sky;
-use fv_core::sim::Sim;
+use fv_core::sim::{Command, Fill, Scheduled, Sim};
 use fv_core::substance::*;
 use fv_core::units::*;
 use fv_core::world::World;
@@ -133,4 +133,61 @@ fn a_generated_world_s_save_keeps_the_slot() {
 fn the_registered_tags_are_distinct() {
     let all = ext_tags::ALL;
     for i in 0..all.len() { for j in i + 1..all.len() { assert_ne!(all[i], all[j]) } }
+}
+
+/// A substance of another crate's (flesh, say) lying in a generated valley
+/// comes back from a checkpoint: loading it used to crash,
+/// because a checkpoint holds only a substance's number.
+#[test]
+fn a_generated_valley_with_another_crates_substance_in_it_loads() {
+    let mut g = Generator::new(7, GenParams::default());
+    let extra = Substance { name: "another crate's", ..g.subs[STONE as usize].clone() };
+    g.subs.push(extra.clone());
+    let id = (g.subs.len() - 1) as u8;
+    let (x, y) = (g.params().valley_x + 30, 160);
+    let h = g.height(x, y);
+    let n = 6;
+    let (bx, by) = (x.div_euclid(8) as i32 - n / 2, y.div_euclid(8) as i32 - n / 2);
+    let spans: Vec<(i32, i32)> = (0..n * n).map(|k| g.column_span(bx + k % n, by + k / n)).collect();
+    let (lo, hi) = (spans.iter().map(|s| s.0).min().unwrap(), spans.iter().map(|s| s.1).max().unwrap());
+    let mut e = Edits::new();
+    let c = g.quiet(&Cell::solid_of(id, 1000, 2, g.params().climate.ground, &g.subs), h + 1);
+    e.set(&g, x, y, h + 1, c);
+    let mut w = g.pool(e, [bx, by, lo], [n as usize, n as usize, (hi - lo + 3) as usize], (g.params().floor_z / 8) as i32);
+    w.subs.push(extra.clone());
+    let mut sim = Sim::new(w, Sky::afternoon());
+    sim.enable_levels_gen(Params::default(), &[]);
+    let mut back = checkpoint::import_with(&checkpoint::export(&sim), std::slice::from_ref(&extra));
+    assert_eq!(back.world.subs[id as usize].name, extra.name);
+    assert_eq!(back.hash(), sim.hash());
+    for _ in 0..5 { sim.step(); back.step() }
+    assert_eq!(back.hash(), sim.hash(), "five ticks on");
+    assert_eq!((back.energy_gap(), back.mass_gap()), (0, 0));
+    let bytes = checkpoint::export(&sim);
+    let why = std::panic::catch_unwind(|| checkpoint::import(&bytes)).err().expect("refused without it");
+    assert!(why.downcast_ref::<String>().expect("a reason").contains("import_with"));
+}
+
+/// Loaded without that substance, it says so.
+#[test]
+fn a_save_with_a_substance_not_passed_says_which() {
+    let mut w = World::new(8, 8, 8, 3, celsius(15));
+    let extra = Substance { name: "another crate's", ..w.subs[STONE as usize].clone() };
+    w.subs.push(extra.clone());
+    let id = (w.subs.len() - 1) as u8;
+    let table = w.subs.clone();
+    w.set(3, 3, 0, Cell::solid_of(id, 1000, 2, celsius(15), &table));
+    let sim = Sim::new(w, Sky::afternoon());
+    let bytes = checkpoint::export(&sim);
+    assert_eq!(checkpoint::import_with(&bytes, &[extra]).hash(), sim.hash());
+    let why = std::panic::catch_unwind(|| checkpoint::import(&bytes)).err().expect("refused");
+    let why = why.downcast_ref::<String>().expect("a reason");
+    assert!(why.contains(&format!("holds substance {id}")) && why.contains("import_with"), "{why}");
+    // Waiting in a command, too.
+    let mut sim = small();
+    let command = Command::Put { x: 3, y: 3, z: 8, fill: Fill::Solid { substance: id, moisture: 0, bonds: 0 }, t: celsius(15) };
+    sim.schedule(Scheduled { tick: 1_000, peer: 0, seq: 0, command });
+    let bytes = checkpoint::export(&sim);
+    let why = std::panic::catch_unwind(|| checkpoint::import(&bytes)).err().expect("refused");
+    assert!(why.downcast_ref::<String>().expect("a reason").contains("import_with"));
 }

@@ -1,0 +1,202 @@
+//! Saving and loading rot (`fv_rot::save`): a run loaded half way goes on to
+//! the bit as the unbroken one.
+
+use fv_core::cell::Cell;
+use fv_core::checkpoint;
+use fv_core::rad::Sky;
+use fv_core::sim::Sim;
+use fv_core::substance::{GRASS, LEAVES, SOIL, WOOD};
+use fv_core::units::celsius;
+use fv_core::world::World;
+use fv_rot::kin::DAY_MS;
+use fv_rot::{save, subs, Rot};
+
+/// A body with fat on it, a loaf, a log and leaves on soil, all rotting.
+fn scene() -> (Sim, Rot) {
+    let t = celsius(17);
+    let mut w = World::new(10, 9, 6, 7, t);
+    let (flesh, food) = subs::add_to_world(&mut w);
+    let fat = subs::fat_id(&w.subs).unwrap();
+    let table = w.subs.clone();
+    for y in 0..w.ny { for x in 0..w.nx { w.set(x, y, 0, Cell::solid_of(SOIL, 1000, 250, t, &table)) } }
+    for x in 3..6 { for y in 3..5 { for z in 1..3 { w.set(x, y, z, Cell::solid_of(flesh, 1000, 2_300, t, &table)) } } }
+    w.set(6, 3, 1, Cell::solid_of(fat, 1000, subs::FAT_WATER as _, t, &table));
+    w.set(1, 1, 1, Cell::solid_of(food, 1000, 600, t, &table));
+    w.set(8, 7, 1, Cell::solid_of(WOOD, 1000, 600, t, &table));
+    w.set(1, 7, 1, Cell::solid_of(LEAVES, 1000, 1_500, t, &table));
+    w.set(3, 7, 1, Cell::solid_of(GRASS, 1000, 900, t, &table));
+    let sim = Sim::new(w, Sky::NIGHT);
+    let mut rot = Rot::new();
+    rot.params.later_brood = 300; // Not the default, so it must be saved.
+    rot.adopt_all(&sim);
+    rot.adopt(&sim, [8, 7, 1]);
+    rot.set_coat([3, 3, 2], [90, 60, 40]);
+    (sim, rot)
+}
+
+/// Saves both to bytes and loads them again, as the browser or a joining
+/// player would.
+fn through_bytes(mut sim: Sim, rot: Rot) -> (Sim, Rot) {
+    save::put(&mut sim, &rot);
+    let bytes = checkpoint::export(&sim);
+    drop((sim, rot));
+    let mut sim = checkpoint::import_with(&bytes, &subs::local());
+    let rot = save::take(&mut sim).expect("reads").expect("was saved");
+    assert!(sim.ext.is_empty(), "taken out");
+    (sim, rot)
+}
+
+fn same(a: &(Sim, Rot), b: &(Sim, Rot), when: &str) {
+    assert_eq!(a.0.world.hash(), b.0.world.hash(), "{when}: the world");
+    assert_eq!((a.0.energy_gap(), a.0.mass_gap()), (0, 0), "{when}: books");
+    assert_eq!((b.0.energy_gap(), b.0.mass_gap()), (0, 0), "{when}: books, loaded");
+    assert_eq!(a.0.hash(), b.0.hash(), "{when}: the whole state");
+    assert_eq!(save::encode(&a.1, &a.0), save::encode(&b.1, &b.0), "{when}: rot");
+    assert_eq!(a.1.digest(), b.1.digest(), "{when}: rot's digest");
+    b.1.check(&b.0).unwrap();
+}
+
+/// Skipping, in real weather, with days of it still to come at the save.
+#[test]
+fn rot_saved_half_way_through_a_skip_goes_on_as_if_unbroken() {
+    let on = |(sim, rot): &mut (Sim, Rot), days: i64| rot.advance(sim, days * DAY_MS);
+    let start = || { let mut s = scene(); s.1.weather_ahead((130..160).map(fv_weather::Lyneham::on)); s };
+    let (mut whole, mut broken) = (start(), start());
+    for part in [0, 3, 9, 13] {
+        on(&mut whole, part);
+        on(&mut broken, part);
+        // (Within a day, too.)
+        whole.1.advance(&mut whole.0, DAY_MS / 3);
+        broken.1.advance(&mut broken.0, DAY_MS / 3);
+        broken = through_bytes(broken.0, broken.1);
+        same(&whole, &broken, &format!("after {part} more days"));
+    }
+    assert!(whole.1.eaten > 0 && whole.1.wetted > 0, "flies and rain were part of it");
+}
+
+/// Played, and from played to skipped: what quiet patches are owed is kept.
+#[test]
+fn rot_saved_between_ticks_goes_on_as_if_unbroken() {
+    let play = |(sim, rot): &mut (Sim, Rot), ticks: usize| for _ in 0..ticks { sim.step(); rot.after_tick(sim) };
+    let start = || { let mut s = scene(); s.1.params.every = 20; s };
+    let (mut whole, mut broken) = (start(), start());
+    for ticks in [50, 331, 170] {
+        play(&mut whole, ticks);
+        play(&mut broken, ticks);
+        broken = through_bytes(broken.0, broken.1);
+        same(&whole, &broken, &format!("{ticks} ticks on"));
+    }
+    whole.1.advance(&mut whole.0, 2 * DAY_MS);
+    broken.1.advance(&mut broken.0, 2 * DAY_MS);
+    same(&whole, &broken, "skipped after");
+}
+
+#[test]
+fn a_save_that_isnt_whole_is_refused_not_crashed_on() {
+    let (mut sim, mut rot) = scene();
+    rot.weather_ahead((0..5).map(fv_weather::Lyneham::on));
+    rot.advance(&mut sim, DAY_MS);
+    let good = save::encode(&rot, &sim);
+    assert!(save::decode(&good, &sim).is_ok());
+    for n in 0..good.len() { assert!(save::decode(&good[..n], &sim).is_err(), "cut at {n}") }
+    let mut long = good.clone();
+    long.push(0);
+    assert!(save::decode(&long, &sim).is_err());
+    let mut newer = good.clone();
+    newer[3] = b'Z';
+    assert!(save::decode(&newer, &sim).unwrap_err().contains("version"));
+    // Any byte changed is refused, by its checksum; and one put right again
+    // (by someone meaning harm) never crashes.
+    let summed = |mut b: Vec<u8>| { let n = b.len() - 8; let h = b[..n].iter().fold(0xcbf2_9ce4_8422_2325u64, |h, x| (h ^ *x as u64).wrapping_mul(0x100_0000_01b3)); b[n..].copy_from_slice(&h.to_le_bytes()); b };
+    assert_eq!(summed(good.clone()), good);
+    for i in 0..good.len() {
+        let mut b = good.clone();
+        b[i] ^= 0xFF;
+        assert!(save::decode(&b, &sim).is_err(), "byte {i}");
+        let _ = save::decode(&summed(b), &sim);
+    }
+    // A patch's matter changed, its checksum right: it isn't this world's.
+    let mut off = rot.clone();
+    off.patches.values_mut().next().unwrap().pool[0] += 1;
+    let mut b = save::encode(&off, &sim);
+    assert_eq!(b[4], 0, "saved as not matching");
+    b[4] = 1;
+    assert!(save::decode(&summed(b), &sim).unwrap_err().contains("not this world's"));
+    // A world without rot's substances.
+    let plain = Sim::new(World::new(10, 9, 6, 7, celsius(17)), Sky::NIGHT);
+    assert!(save::decode(&good, &plain).unwrap_err().contains("import_with"));
+    // One saved without rot.
+    assert!(save::take(&mut Sim::new(World::new(4, 4, 4, 1, celsius(17)), Sky::NIGHT)).unwrap().is_none());
+}
+
+/// The digest sees a change anywhere: each number in a patch, the totals,
+/// the weather to come, the settings.
+#[test]
+fn the_digest_follows_every_part() {
+    let (mut sim, mut rot) = scene();
+    rot.weather_ahead((0..5).map(fv_weather::Lyneham::on));
+    rot.advance(&mut sim, DAY_MS);
+    let was = rot.digest();
+    assert_eq!(rot.clone().digest(), was);
+    let changes: [fn(&mut Rot); 10] = [
+        |r| r.patches.values_mut().next().unwrap().pool[0] += 1,
+        |r| r.patches.values_mut().last().unwrap().flags ^= 8,
+        |r| r.patches.values_mut().last().unwrap().larvae ^= 1,
+        |r| { r.patches.pop_first(); },
+        |r| r.params.beetle_rate += 1,
+        |r| r.eaten += 1,
+        |r| r.steps += 1,
+        |r| r.ends[7] += 1,
+        |r| r.rain_ahead([0]),
+        |r| r.set_coat([3, 3, 2], [90, 60, 41]),
+    ];
+    for (k, change) in changes.iter().enumerate() {
+        let mut r = rot.clone();
+        change(&mut r);
+        assert_ne!(r.digest(), was, "change {k}");
+    }
+}
+
+/// A refused save leaves nothing of itself in the world: it hashes, and saves
+/// again, as if it had none.
+#[test]
+fn a_refused_save_is_gone_from_the_world() {
+    let (mut sim, rot) = scene();
+    let without = sim.hash();
+    save::put(&mut sim, &rot);
+    assert_ne!(sim.hash(), without);
+    sim.ext.get_mut(&fv_core::ext_tags::MICROBES).unwrap()[40] ^= 1;
+    assert!(save::take(&mut sim).is_err());
+    assert!(!sim.ext.contains_key(&fv_core::ext_tags::MICROBES));
+    assert_eq!(sim.hash(), without);
+}
+
+/// Saved just after someone dug into it, before rot has taken that in: still a
+/// good save, and it goes on as the unbroken run does.
+#[test]
+fn a_save_made_just_after_an_edit_loads() {
+    let play = |(sim, rot): &mut (Sim, Rot), ticks: usize| for _ in 0..ticks { sim.step(); rot.after_tick(sim) };
+    let start = || { let mut s = scene(); s.1.params.every = 20; play(&mut s, 45); s };
+    let dig = |(sim, _): &mut (Sim, Rot)| {
+        // Half a body cell's matter moved to the one beside it.
+        let (mut a, mut b) = (*sim.world.get(3, 3, 1), *sim.world.get(4, 3, 1));
+        let m = a.solid[0].0 / 4;
+        a.solid[0].0 -= m;
+        b.solid[0].0 += m;
+        sim.world.set(3, 3, 1, a);
+        sim.world.set(4, 3, 1, b);
+    };
+    let (mut whole, mut broken) = (start(), start());
+    dig(&mut whole);
+    dig(&mut broken);
+    assert!(broken.1.check(&broken.0).is_err(), "rot hasn't seen it yet");
+    save::put(&mut broken.0, &broken.1);
+    let bytes = checkpoint::export(&broken.0);
+    let mut sim = checkpoint::import_with(&bytes, &subs::local());
+    let rot = save::take(&mut sim).unwrap().unwrap();
+    broken = (sim, rot);
+    play(&mut whole, 100);
+    play(&mut broken, 100);
+    assert_eq!(whole.0.world.hash(), broken.0.world.hash());
+    assert_eq!(whole.1.digest(), broken.1.digest());
+}

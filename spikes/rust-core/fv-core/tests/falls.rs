@@ -590,6 +590,31 @@ fn new_matter_under_a_sleeping_piece_goes_through_a_checkpoint() {
     eprintln!("new matter under a sleeping piece through a checkpoint: {:?}; same bits for 30 ticks", sim.bodies.new_matter(&sim.world));
 }
 
+/// A sleeping piece made of another crate's substance (a part of a body, say):
+/// a checkpoint loaded without that substance says so, and with it comes back
+/// the same.
+#[test]
+fn a_sleeping_piece_of_a_substance_not_passed_says_which() {
+    let (mut sim, _) = leaning_plank(STONE, STONE, 30.0);
+    let mut tick = 0;
+    while !(sim.bodies.pieces.iter().any(|p| p.asleep.is_some()) && !sim.bodies.in_flight()) {
+        step(&mut sim);
+        tick += 1;
+        assert!(tick < 1_000, "a piece fell asleep");
+    }
+    let extra = Substance { name: "another crate's", ..sim.world.subs[STONE as usize].clone() };
+    sim.world.subs.push(extra.clone());
+    let id = (sim.world.subs.len() - 1) as u8;
+    let piece = sim.bodies.pieces.iter_mut().find(|p| p.asleep.is_some()).unwrap();
+    for (_, c) in piece.cells.iter_mut() { c.substance = id }
+    assert!(sim.world.cells.iter().all(|c| c.substance != id), "only in the piece");
+    let bytes = fv_core::checkpoint::export(&sim);
+    assert_eq!(fv_core::checkpoint::import_with(&bytes, &[extra]).hash(), sim.hash());
+    let why = std::panic::catch_unwind(|| fv_core::checkpoint::import(&bytes)).err().expect("refused");
+    let why = why.downcast_ref::<String>().expect("a reason");
+    assert!(why.contains(&format!("holds substance {id}")) && why.contains("import_with"), "{why}");
+}
+
 /// A checkpoint on the tick a piece settles into the grid, with new matter
 /// under a sleeping piece: the same bits straight after import (the cells
 /// pieces lie in are tracked at the end of each step, so a piece just

@@ -149,6 +149,9 @@ pub fn old_fat() -> Substance {
         optics: Optics { albedo: [f(140), f(450), f(110), f(60)], ..fat().optics }, ..fat() }
 }
 
+/// Rot's local substances, in the order [`add_local`] appends them.
+pub fn local() -> [Substance; 6] { [flesh(), food(), remains(), bone(), fat(), old_fat()] }
+
 /// Appends any of rot's local substances the table lacks (flesh, food,
 /// remains, bone, fat and old fat, in that order); returns (flesh id, food id).
 /// [`id_of`] finds the others.
@@ -159,12 +162,8 @@ pub fn add_local(subs: &mut Vec<Substance>) -> (u8, u8) {
         assert!(subs.len() <= 256, "substance ids are a byte");
         (subs.len() - 1) as u8
     };
-    let ids = (id(subs, flesh()), id(subs, food()));
-    id(subs, remains());
-    id(subs, bone());
-    id(subs, fat());
-    id(subs, old_fat());
-    ids
+    let [flesh, food, ..] = local().map(|s| id(subs, s));
+    (flesh, food)
 }
 
 /// [`add_local`] for a world: a generated one's generator keeps its own

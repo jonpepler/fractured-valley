@@ -390,6 +390,38 @@ fn adopt_surface_finds_all_thats_dead_and_only_its_ground() {
     check(&sim, "valley, part refined");
 }
 
+/// A generated valley on two levels, saved with rot half way and loaded:
+/// it goes on to the bit, a carcass at 10 cm and one kept at 40 cm alike.
+#[test]
+fn rot_in_a_generated_valley_saved_and_loaded_goes_on_as_if_unbroken() {
+    for fine in [vec![], bricks(valley().1)] {
+        let run = |broken: bool| {
+            let (mut sim, mut rot, at) = start(&fine);
+            let mut seen = Vec::new();
+            for days in [2, 6] {
+                rot.advance(&mut sim, days * DAY_MS);
+                if !fine.is_empty() { for _ in 0..40 { sim.step(); rot.after_tick(&mut sim) } }
+                if broken {
+                    save::put(&mut sim, &rot);
+                    let bytes = fv_core::checkpoint::export(&sim);
+                    sim = fv_core::checkpoint::import_with(&bytes, &subs::local());
+                    rot = save::take(&mut sim).unwrap().unwrap();
+                }
+                exact(&sim, "loaded");
+                rot.check(&sim).unwrap();
+                seen.push((sim.hash(), (save::encode(&rot, &sim), rot.digest()), near(at).into_iter().map(|p| *sim.world.get(p[0], p[1], p[2])).collect::<Vec<_>>()));
+            }
+            seen
+        };
+        let (whole, broken) = (run(false), run(true));
+        for (k, (a, b)) in whole.iter().zip(&broken).enumerate() {
+            assert!(a.1 == b.1, "{} fine bricks, part {k}: rot", fine.len());
+            assert!(a.2 == b.2, "{} fine bricks, part {k}: the cells near it", fine.len());
+            assert_eq!(a.0, b.0, "{} fine bricks, part {k}: the whole state", fine.len());
+        }
+    }
+}
+
 /// A known gap, 24 December 2026: with nobody near, a body's ground is held
 /// at 40 cm, with no air of its own in its cells, and there the engine dries
 /// nothing. Only rot, where it runs, dries a body there.

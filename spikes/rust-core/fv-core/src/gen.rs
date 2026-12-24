@@ -1499,7 +1499,9 @@ fn unpack(gen: &Generator, key: [i32; 3], g: &GenBrick, bytes: &[u8]) -> BTreeMa
                 let c = if form == FORM_NEW {
                     let mut f = [0i64; FIELDS];
                     for (i, v) in f.iter_mut().enumerate() { if ENTRY & 1 << i != 0 { *v = r.zig() } }
-                    let c = gen.quiet(&from_fields(&f), z);
+                    let c = from_fields(&f);
+                    crate::checkpoint::check_known(&c, &gen.subs);
+                    let c = gen.quiet(&c, z);
                     palette.push(c);
                     c
                 } else { palette[r.var() as usize] };
@@ -1512,6 +1514,7 @@ fn unpack(gen: &Generator, key: [i32; 3], g: &GenBrick, bytes: &[u8]) -> BTreeMa
                 let mut f = fields(g.cell(l as usize));
                 for (i, v) in f.iter_mut().enumerate() { if mask & 1 << i != 0 { *v = v.wrapping_add(r.zig()) } }
                 let c = from_fields(&f);
+                crate::checkpoint::check_known(&c, &gen.subs);
                 if form == FORM_QUIET { gen.quiet(&c, z) } else { c }
             }
             _ => {
@@ -2336,14 +2339,19 @@ impl Save {
         out
     }
 
-    pub fn import(bytes: &[u8]) -> Save {
+    pub fn import(bytes: &[u8]) -> Save { Save::import_with(bytes, &[]) }
+
+    /// [`Save::import`], for a world with `more` substances after the engine's
+    /// own (`checkpoint::import_with`).
+    pub fn import_with(bytes: &[u8], more: &[Substance]) -> Save {
         let mut r = Rd(bytes, 0);
         assert!(bytes.get(..4) != Some(b"FVG1"), "an FVG1 save (a world from before water at rest: the same seed now makes other ground): this build reads FVG2 only");
         r.tag(b"FVG2");
         let seed = r.var();
         let n = r.var() as usize;
         let words: Vec<i64> = (0..n).map(|_| r.zig()).collect();
-        let gen = Generator::new(seed, Params::from_words(&words));
+        let mut gen = Generator::new(seed, Params::from_words(&words));
+        gen.subs.extend_from_slice(more);
         let edits = Edits::read(&gen, &mut r);
         let coarse = Coarse::read(&mut r);
         assert_eq!(r.1, bytes.len(), "trailing bytes in a save");
