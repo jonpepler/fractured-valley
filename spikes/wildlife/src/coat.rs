@@ -37,11 +37,6 @@ fn ramp(x: f32, from: f32, to: f32) -> f32 { ((x - from) / (to - from)).clamp(0.
 /// A number fixed for the animal, 0 … 1; `salt` for a different one.
 fn own(id: u32, salt: u32) -> f32 { ((id ^ salt).wrapping_mul(2_654_435_761) >> 16) as f32 / 65_536.0 }
 
-/// What tells an animal's coat from another's: the tick it was born and its sex, which its carcass
-/// keeps (a carcass has a number of its own, not the animal's), so the coat it dies in stays its
-/// own. Littermates of one sex share it.
-pub fn key(born: u32, female: bool) -> u32 { born.wrapping_mul(2).wrapping_add(female as u32) }
-
 /// How much of the winter coat an animal wears (1 = all): gone over the `spring` moult's days,
 /// back over the `autumn` one's, both shifted by its own few days.
 fn winter(doy: u32, id: u32, spring: (f32, f32), autumn: (f32, f32)) -> f32 {
@@ -50,7 +45,7 @@ fn winter(doy: u32, id: u32, spring: (f32, f32), autumn: (f32, f32)) -> f32 {
 }
 
 /// The colours (per [`fv_draw::Part`]) and patches of species `sp`'s coat on day `doy` of the
-/// year, for an animal `age_d` days old. `id` ([`key`]) makes individuals differ by a few days (and
+/// year, for an animal `age_d` days old. `id` (`Animal::id`, which its carcass keeps) makes individuals differ by a few days (and
 /// one fox in six lack the white tail tip).
 pub fn coat(sp: u8, doy: u32, age_d: u32, id: u32) -> ([Rgb; 7], Vec<(Mark, Rgb)>) {
     let mut c = Figure::default().colours;

@@ -340,6 +340,14 @@ fn a_foxs_black_legs_stay_apart() {
     assert!(most <= 5, "a black block of {most} art pixels");
 }
 
+/// A grown roe's measured build and radii (spikes/wildlife `draw`).
+fn roe() -> (standin::QuadBuild, Vec<(f32, f32)>) {
+    let limbs = |mut v: Vec<(f32, f32)>, fore: [(f32, f32); 3], hind: [(f32, f32); 3]| { for _ in 0..2 { v.extend(fore) } for _ in 0..2 { v.extend(hind) } v };
+    let build = standin::QuadBuild { shoulder_z: 5.55, hip_z: 5.75, half: 2.05, fore: [1.45, 1.85, 1.7], hind: [1.9, 2.2, 1.9], top_drop: 0.5, top_side: 0.5, neck: 11.0, neck_fwd: 2.3, neck_up: 0.95, head: 1.9, tail: 0.25, lie_z: 1.45 };
+    let radii = limbs(vec![(1.2, 1.4), (1.4, 1.35), (0.75, 0.45), (0.42, 0.48), (0.5, 0.26), (0.18, 0.12), (0.12, 0.08)], [(0.5, 0.28), (0.24, 0.15), (0.13, 0.12)], [(0.72, 0.36), (0.3, 0.16), (0.14, 0.12)]);
+    (build, radii)
+}
+
 /// A fox cub's and a roe kid's head and tail stay on: each is one piece
 /// standing, walking and trotting, wherever it is.
 #[test]
@@ -349,10 +357,9 @@ fn young_animals_hold_together() {
     // The species' measured builds and radii (spikes/wildlife `draw`), from
     // about newborn size up.
     let fox = standin::QuadBuild { shoulder_z: 2.8, hip_z: 2.8, half: 1.3, fore: [0.95, 1.0, 0.72], hind: [1.05, 1.1, 0.78], top_drop: 0.35, top_side: 0.34, neck: 5.5, neck_fwd: 2.8, neck_up: 0.85, head: 1.3, tail: 3.9, lie_z: 0.8 };
-    let roe = standin::QuadBuild { shoulder_z: 5.55, hip_z: 5.75, half: 2.05, fore: [1.45, 1.85, 1.7], hind: [1.9, 2.2, 1.9], top_drop: 0.5, top_side: 0.5, neck: 11.0, neck_fwd: 2.3, neck_up: 0.95, head: 1.9, tail: 0.25, lie_z: 1.45 };
     let limbs = |mut v: Vec<(f32, f32)>, fore: [(f32, f32); 3], hind: [(f32, f32); 3]| { for _ in 0..2 { v.extend(fore) } for _ in 0..2 { v.extend(hind) } v };
     let fox_r = limbs(vec![(0.8, 0.9), (0.9, 0.88), (0.55, 0.38), (0.36, 0.42), (0.42, 0.16), (0.38, 0.56), (0.56, 0.26)], [(0.3, 0.17), (0.13, 0.1), (0.1, 0.09)], [(0.45, 0.22), (0.16, 0.11), (0.1, 0.09)]);
-    let roe_r = limbs(vec![(1.2, 1.4), (1.4, 1.35), (0.75, 0.45), (0.42, 0.48), (0.5, 0.26), (0.18, 0.12), (0.12, 0.08)], [(0.5, 0.28), (0.24, 0.15), (0.13, 0.12)], [(0.72, 0.36), (0.3, 0.16), (0.14, 0.12)]);
+    let (roe, roe_r) = roe();
     let fox_s = fv_draw::Shape { tail: 190, ears: 0, bushy_tail: true, ..Default::default() };
     let roe_s = fv_draw::Shape { tail: 8, ears: 0, ..Default::default() };
     for (name, build, radii, shape, grown, k) in [0.3, 0.45, 0.72, 1.0].into_iter().flat_map(|k| [("fox", fox, &fox_r, fox_s, 6.8, k), ("roe", roe, &roe_r, roe_s, 11.5, k)]) {
@@ -405,27 +412,37 @@ fn a_moment_looks_the_same_jumped_to_as_played_to() {
 }
 
 /// A small fawn's spots stay spots from every side, walking and running:
-/// single art pixels, at least two of them, on its body.
+/// single art pixels, two of them or more, every one on its body.
 #[test]
 fn a_small_fawns_spots_stay_apart() {
     let (mut r, v, _) = renderer();
     let shape = fv_draw::Shape { tail: 8, ears: 160, ..Default::default() };
-    for hint in [Hint::Stand, Hint::Walk, Hint::Run, Hint::Flee] { for turn in 0..16 { for p in 0..4 {
+    // The stand-in's plump body, then the roe's measured one (as in
+    // `young_animals_hold_together`), at three ages.
+    for (size, measured) in [(4.6, false), (6.0, false), (7.5, false), (4.6, true), (6.0, true), (7.5, true)] {
+        let (build, radii) = roe();
+        let k = size / 11.5;
+        r.set_figure_radii(1, measured.then(|| radii.iter().map(|&(a, b)| (a * k, b * k)).collect()));
+        for hint in [Hint::Stand, Hint::Walk, Hint::Run, Hint::Flee] { for turn in 0..16 { for p in 0..4 {
         let a = turn as f32 * std::f32::consts::FRAC_PI_8;
         // (Toward and away it is a picture, with none.)
         if (a - std::f32::consts::FRAC_PI_4).sin().abs() < 0.5 { continue }
         let at = [12.0 + 0.3 * p as f32, 12.0, 9.0];
         let phase = p as f32 / 4.0;
         let fawn = |spots: [u8; 3]| {
-            let joints = standin::pose_shaped(Plan::Quadruped, at, a, 6.0, hint, phase, &shape, &|_, _| at[2]);
-            Figure { id: 1, plan: Plan::Quadruped, at, joints, hint, phase: (phase * 256.0) as u8, size: 6.0, colours: [[30, 60, 200]; 7], facing: [a.cos(), a.sin()], shape, marks: vec![(Mark::Rump, [30, 60, 200]), (Mark::Spots, spots)], ..Figure::default() }
+            let joints = if measured { standin::pose_built(Plan::Quadruped, at, a, size, hint, phase, &shape, &build.scaled(k), &|_, _| at[2]) } else { standin::pose_shaped(Plan::Quadruped, at, a, size, hint, phase, &shape, &|_, _| at[2]) };
+            Figure { id: 1, plan: Plan::Quadruped, at, joints, hint, phase: (phase * 256.0) as u8, size, colours: [[30, 60, 200]; 7], facing: [a.cos(), a.sin()], shape, marks: vec![(Mark::Rump, [30, 60, 200]), (Mark::Spots, spots)], ..Figure::default() }
         };
         let (plain, spotted) = (draw(&mut r, &v, vec![fawn([30, 60, 200])]), draw(&mut r, &v, vec![fawn([240, 30, 30])]));
-        let on: Vec<bool> = spotted.chunks(4).map(|c| c[0] > 90 && c[0] > c[2]).collect();
-        let on: Vec<bool> = on.iter().zip(plain.chunks(4)).map(|(o, c)| *o && c[2] > c[0]).collect();
+        // What the spots changed: all of it must have been body.
+        let on: Vec<bool> = spotted.chunks(4).zip(plain.chunks(4)).map(|(s, p)| s != p && s[0] > 90 && s[0] > s[2]).collect();
+        let off = on.iter().zip(plain.chunks(4)).filter(|(o, c)| **o && c[2] <= c[0]).count();
+        assert_eq!(off, 0, "size {size} (measured: {measured}) {hint:?} turn {turn} phase {p}: spots off its body");
         let n = on.iter().filter(|o| **o).count();
-        assert!(pieces(&on, 240) >= 2 && n == pieces(&on, 240) * 16, "{hint:?} turn {turn} phase {p}: {n} pixels in {} spots", pieces(&on, 240));
-    } } }
+        // (A newborn bolting at a slant shows one for half its stride.)
+        let least = if size < 5.0 && hint == Hint::Flee { 1 } else { 2 };
+        assert!(pieces(&on, 240) >= least && n == pieces(&on, 240) * 16, "size {size} (measured: {measured}) {hint:?} turn {turn} phase {p}: {n} pixels in {} spots", pieces(&on, 240));
+    } } } }
 }
 
 /// Something standing a cell in front of a small fawn hides its spots with
@@ -433,14 +450,15 @@ fn a_small_fawns_spots_stay_apart() {
 #[test]
 fn a_small_fawns_spots_do_not_show_through_things() {
     let shape = fv_draw::Shape { tail: 8, ears: 160, ..Default::default() };
-    for turn in 0..5 {
+    // Standing, and at four moments of a bound.
+    for (turn, hint, phase) in (0..5).flat_map(|t| [(t, Hint::Stand, 0.0), (t, Hint::Flee, 0.0), (t, Hint::Flee, 0.25), (t, Hint::Flee, 0.5), (t, Hint::Flee, 0.75)]) {
         let (mut r, mut v, _) = renderer();
         let a = -std::f32::consts::FRAC_PI_4 + (turn as f32 - 2.0) * 0.4;
         let at = [10.5, 10.5, 5.0];
-        let joints = standin::pose_shaped(Plan::Quadruped, at, a, 6.0, Hint::Stand, 0.0, &shape, &|_, _| at[2]);
-        let fawn = Figure { id: 1, plan: Plan::Quadruped, at, joints, hint: Hint::Stand, size: 6.0, colours: [[30, 60, 200]; 7], facing: [a.cos(), a.sin()], shape, marks: vec![(Mark::Spots, [240, 30, 30]), (Mark::Rump, [30, 60, 200])], ..Figure::default() };
+        let joints = standin::pose_shaped(Plan::Quadruped, at, a, 6.0, hint, phase, &shape, &|_, _| at[2]);
+        let fawn = Figure { id: 1, plan: Plan::Quadruped, at, joints, hint, phase: (phase * 256.0) as u8, size: 6.0, colours: [[30, 60, 200]; 7], facing: [a.cos(), a.sin()], shape, marks: vec![(Mark::Spots, [240, 30, 30]), (Mark::Rump, [30, 60, 200])], ..Figure::default() };
         let red = |px: Vec<u8>| px.chunks(4).filter(|c| c[0] > 100 && c[0] as u32 > 2 * c[1] as u32 && c[0] > c[2]).count();
-        assert!(red(draw(&mut r, &v, vec![fawn.clone()])) >= 32, "turn {turn}: spots to hide");
+        assert!(red(draw(&mut r, &v, vec![fawn.clone()])) >= 32, "turn {turn} {hint:?} {phase}: spots to hide");
         // A wall a cell thick, a cell clear of its near side.
         let (nx, ny) = (v.nx, v.ny);
         let like = v.cells[(3 * ny + 20) * nx + 20];
@@ -450,6 +468,6 @@ fn a_small_fawns_spots_do_not_show_through_things() {
             let off = (x as f32 + 0.5 - at[0]) * side[0] + (y as f32 + 0.5 - at[1]) * side[1];
             if (2.2..3.3).contains(&off) { v.cells[(z * ny + y) * nx + x] = like }
         } } }
-        assert_eq!(red(draw(&mut r, &v, vec![fawn])), 0, "turn {turn}: spots through a wall");
+        assert_eq!(red(draw(&mut r, &v, vec![fawn])), 0, "turn {turn} {hint:?} {phase}: spots through a wall");
     }
 }

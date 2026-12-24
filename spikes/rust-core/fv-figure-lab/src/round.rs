@@ -9,13 +9,15 @@
 
 use crate::{blit, sky_of, text, write_png, GROUND};
 use fv_core::{cell::Cell, sim::Sim, substance::{GRASS, SOIL}, view::Viewer};
-use fv_draw::{standin, Figure, Hint, Living, Mark};
+use fv_draw::{standin, Figure, Leafy, Hint, Living, Mark};
 use fv_render::{Camera, Renderer};
 use fv_wildlife::{coat::coat, draw, drivers::Grazer, sim::{Cause, Sim as Wild, EPOCH}, species::{FOX_I, HARE_I, ROE_I, TIT_I}, units::DAY};
 use std::io::Write;
 use std::process::{Command, Stdio};
 
 const SCALE: u32 = 4;
+/// Per mille of a meadow alive in mid-January (fv-plants' `phenology` test).
+const JANUARY_LIVE: u32 = 54;
 const FPS: u32 = 30;
 const SQ: f32 = std::f32::consts::FRAC_1_SQRT_2;
 
@@ -277,6 +279,11 @@ pub fn run(name: &str, out: &str, slope: Option<f32>, rest: bool, dead: bool) {
         let tuft = (x.wrapping_mul(73) ^ y.wrapping_mul(151)).rem_euclid(23) == 0 && (d + 1).abs() > 3 && (x - y + 6).abs() > 3 && (x - y - 7).abs() > 3;
         if !(-17..=17).contains(&d) || tuft { w.set(x as usize, y as usize, top, grass) }
     } }
+    // January's grass: that much alive, as WO25's plants have it (hue as in
+    // `fv_plants::foliage::leafy`).
+    let winter: Vec<Leafy> = (0..80).flat_map(|y| (0..80).map(move |x| (x, y))).flat_map(|(x, y)| (0..32).map(move |z| (x, y, z)))
+        .filter(|&(x, y, z)| w.get(x, y, z).substance == GRASS)
+        .map(|(x, y, z)| Leafy { at: [x as i32, y as i32, z as i32], hue: ((250 * (1000 - JANUARY_LIVE) / 1000) as u8) & !7, stress: 0, fill: 255 }).collect();
     let (pw, ph) = (100 * SCALE, 48 * SCALE);
     let cam = Camera { centre: [40, 40, height(40.0, 40.0) as i32 + 3], scale: SCALE };
     let mut day = 1.0;
@@ -311,6 +318,7 @@ pub fn run(name: &str, out: &str, slope: Option<f32>, rest: bool, dead: bool) {
         let mut img = vec![0u8; (iw * ih * 4) as usize];
         for p in img.chunks_mut(4) { p.copy_from_slice(&[0x16, 0x14, 0x1a, 255]) }
         let (act, since, long, ..) = now(&legs, start, t);
+        let foliage = if act == DeadWinter { winter.clone() } else { vec![] };
         let gone = match act { Dead => &rotting[0], _ => &rotting[1] };
         let day = if dead { format!("died in {}, day {} of {}", if act == Dead { "July" } else { "January" }, day_of(gone, since / long), gone.len() - 1) } else { String::new() };
         let said = match act { Dead | DeadWinter => day.as_str(), Down => "lies down", Up => "gets up", Circle => "turns round", Rest => "lying up", Sleep => "asleep", SitUp => "sits up", Toward => "toward us", Away => "away from us", FlyToward => "flies toward us", FlyAway => "flies away", Gone => "", _ => "" };
@@ -325,9 +333,9 @@ pub fn run(name: &str, out: &str, slope: Option<f32>, rest: bool, dead: bool) {
             let magenta = [240, 30, 240];
             // (Darker on the legs, or a fox isn't one.)
             let one = |f: &Figure| Figure { colours: [magenta; 7], marks: f.marks.iter().map(|m| m.0).chain([Mark::Breast, Mark::EarTips]).map(|m| (m, if m == Mark::Legs { [90, 8, 90] } else { magenta })).collect(), ..f.clone() };
-            r.set_living(Living { figures: figs.iter().map(one).collect(), ..Living::default() });
+            r.set_living(Living { figures: figs.iter().map(one).collect(), foliage: foliage.clone(), ..Living::default() });
             let mask = r.render(view, &cam);
-            r.set_living(Living { figures: figs.clone(), ..Living::default() });
+            r.set_living(Living { figures: figs.clone(), foliage: foliage.clone(), ..Living::default() });
             let px = r.render(view, &cam);
             if !figs.is_empty() { stats[row][q].push((act, silhouette_in(&px, &mask, pw))) }
             let (x, y) = (q as u32 * (pw + gap), head + row as u32 * (strip + ph));
@@ -336,7 +344,7 @@ pub fn run(name: &str, out: &str, slope: Option<f32>, rest: bool, dead: bool) {
         } }
         let lines = [
             "SHOWN: the game's renderer at its opening zoom, not enlarged. What it does, when and where is SCRIPTED, the same in all four; still world, trodden earth, level or a made-up bank cut through in front.",
-            if dead { "Coat, size and how far gone it is each day from the wildlife sim, by its warmth and flies; sped up, nothing eating it; the meadow stays in summer. Held: hand-drawn, the coat drawn in to the bones. CHOSEN: legs always away from us, or it looks to be standing." } else if rest { "Coat and size from the wildlife sim. Smooth: the body as it lay before. Held: hand-drawn pictures after field photos of the species, each kept still, lying down and getting up in one to three posed steps; a sleeper is always drawn from the side. EXAGGERATED: head and ears a little large." } else { match name {
+            if dead { "Coat, size and decay each day from the wildlife sim, by its warmth and flies; sped up, nothing eating it. January's grass is mostly straw, as in the plant sim; earth and light are July's. Held: hand-drawn. CHOSEN: legs always away from us, or it looks to be standing." } else if rest { "Coat and size from the wildlife sim. Smooth: the body as it lay before. Held: hand-drawn pictures after field photos of the species, each kept still, lying down and getting up in one to three posed steps; a sleeper is always drawn from the side. EXAGGERATED: head and ears a little large." } else { match name {
                 "hare" => "Size and coat from the wildlife sim (the measured fur made about twice as tawny, by eye). Held: poses kept about 1/12 s; sit-up and run in drawn poses, end-on views hand-drawn. EXAGGERATED: ears 1.4 times life with longer black tips, end-on views wider than life.",
                 "fawn" => "Coat and size from the wildlife sim. Held: its measured body, each pose kept about 1/12 s; end-on views hand-drawn. EXAGGERATED: end-on views wider than life.",
                 "tit" => "Size and coat from the wildlife sim. Held: hand-drawn pictures in flight and hopping, wingbeats slowed to be seen (real: about 22 a second, an estimate). EXAGGERATED: hops higher than life.",

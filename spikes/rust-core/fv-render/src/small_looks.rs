@@ -120,6 +120,11 @@ pub const FOX_ARCH: Key = Key {
     spine: [[-1.2, 4.6], [-0.1, 5.9], [1.0, 5.7], [1.5, 6.3], [1.85, 6.6], [2.85, 6.0]], tail: [[-1.5, 4.5], [-2.5, 3.7], [-3.3, 2.7]],
     fore: [[1.0, 5.2], [1.1, 4.3], [1.7, 3.9], [2.1, 3.6]], hind: [[-1.1, 4.2], [-0.4, 3.5], [-1.2, 3.0], [-0.9, 2.5]], gap: 0.4, wide: 0.34,
 };
+/// Tipping over: rump and tail coming up, nose going down.
+pub const FOX_TIP: Key = Key {
+    spine: [[-1.2, 5.6], [-0.1, 5.7], [0.9, 4.8], [1.4, 4.7], [1.7, 4.5], [2.5, 3.7]], tail: [[-1.5, 5.7], [-2.5, 6.0], [-3.6, 6.2]],
+    fore: [[0.9, 4.4], [1.2, 3.6], [1.8, 3.3], [2.2, 2.9]], hind: [[-1.2, 5.2], [-1.0, 4.2], [-1.8, 3.8], [-2.0, 3.2]], gap: 0.4, wide: 0.34,
+};
 /// Diving, tail up.
 pub const FOX_DIVE: Key = Key {
     spine: [[-0.9, 4.9], [0.0, 3.8], [0.8, 2.6], [1.2, 1.9], [1.35, 1.55], [1.75, 0.7]], tail: [[-1.1, 5.2], [-1.7, 6.4], [-2.1, 7.7]],
@@ -155,8 +160,12 @@ pub const HARE_SETTLES: [(f32, Key); 1] = [
         fore: [[0.7, 0.9], [0.8, 0.5], [1.0, 0.2], [1.3, 0.1]], hind: [[-0.8, 1.0], [0.1, 0.7], [-1.0, 0.2], [0.3, 0.1]], gap: 0.0, wide: 0.25 }),
 ];
 /// A pounce ([`fv_draw::Hint::Strike`]: phase 0 to 128 in the air, then
-/// landed, nosing in the grass): each picture, until when, times life, and how much higher (cells).
-pub const FOX_POUNCE: [(f32, &Key, f32, f32); 9] = [(0.07, &FOX_LEAP, LEAP, 0.0), (0.21, &FOX_LEAP, LEAP, 1.0), (0.37, &FOX_ARCH, LEAP, 0.0), (0.5, &FOX_DIVE, LEAP, 0.0), (0.64, &FOX_DIG[0], 1.0, 0.0), (0.69, &FOX_DIG[1], 1.0, 0.0), (0.83, &FOX_DIG[0], 1.0, 0.0), (0.88, &FOX_DIG[1], 1.0, 0.0), (1.0, &FOX_DIG[0], 1.0, 0.0)];
+/// landed, nosing in the grass): each picture, until when, times life.
+pub const FOX_POUNCE: [(f32, &Key, f32); 11] = [(0.05, &FOX_LEAP, LEAP), (0.19, &FOX_LEAP, LEAP), (0.3, &FOX_ARCH, LEAP), (0.38, &FOX_TIP, LEAP), (0.45, &FOX_DIVE, LEAP), (0.5, &FOX_DIVE, LEAP), (0.64, &FOX_DIG[0], 1.0), (0.69, &FOX_DIG[1], 1.0), (0.83, &FOX_DIG[0], 1.0), (0.88, &FOX_DIG[1], 1.0), (1.0, &FOX_DIG[0], 1.0)];
+/// How high the leap goes at its top (cells), over a straight line from take-off
+/// to landing. EXAGGERATED: foxes filmed diving into snow rose 50 to 60 cm
+/// (Yuk et al. 2024, PNAS, doi 10.1073/pnas.2321179121).
+pub const LEAP_HIGH: f32 = 6.5;
 
 /// A picture, an art pixel a letter, top row first. The letters: `.` nothing.
 /// Animals: `L` fur, `H` lighter, `B` darker, `D` darkest, `e` the legs' colour, `K` a

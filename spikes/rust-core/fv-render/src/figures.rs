@@ -723,9 +723,15 @@ fn spots(joints: &[[f32; 3]], thick: f32, art: f32) -> Vec<[f32; 3]> {
     let d: [f32; 3] = std::array::from_fn(|n| b[n] - a[n]);
     let len = d.iter().map(|v| v * v).sum::<f32>().sqrt().max(1e-6);
     let cos = (d[0] + d[1] + d[2]) / (len * 3f32.sqrt());
-    let out_by = (thick / (1.0 - cos * cos).sqrt().max(0.5) + PROUD - PERCHED_DOT * art).max(0.0) / 3f32.sqrt();
     let mut out = Vec::new();
-    for (row, up) in crate::small_looks::SPOT_ROWS.into_iter().enumerate() { for col in 0..=wide + 1 {
+    for (row, up) in crate::small_looks::SPOT_ROWS.into_iter().enumerate() {
+        // The round trunk is less thick a row up from its middle line (a
+        // native pixel up is 1/√6 of a cell across the view).
+        let over = up * art / 6f32.sqrt();
+        let here = (thick * thick - over * over).max(0.0).sqrt();
+        let out_by = (here / (1.0 - cos * cos).sqrt().max(0.5) + PROUD - PERCHED_DOT * art).max(0.0) / 3f32.sqrt();
+        // (One past the shoulder is its chest still: a newborn has no room for two else.)
+        for col in 0..=wide + 1 {
         if (col + crate::small_looks::SPOT_SET_OVER * row as i32).rem_euclid(crate::small_looks::SPOT_EVERY) != 0 { continue }
         let k = if wide > 0 { (col as f32 / wide as f32).clamp(0.0, 1.0) } else { 0.5 };
         // (By way of its middle: the back arches as it bounds.)
@@ -736,7 +742,8 @@ fn spots(joints: &[[f32; 3]], thick: f32, art: f32) -> Vec<[f32; 3]> {
         // leaves it on the same one.
         let (dx, dy) = ((x - on(p)[0]) * 0.25, (y - on(p)[1]) * 0.5);
         out.push([p[0] + dx + out_by, p[1] - dx + out_by, p[2] - dy + out_by]);
-    } }
+        }
+    }
     out
 }
 
@@ -796,6 +803,9 @@ fn perched(joints: &[[f32; 3]], fl: [f32; 2], size: f32, art: f32, mark: &dyn Fn
         ([x + ex, y - ex, z - (wy - (x + y - 2.0 * z)) * 0.5], c)
     }).collect()
 }
+
+/// Whether every joint of a posed body is well clear of the ground it leapt from.
+fn quad_clear(joints: &[[f32; 3]], ground: f32) -> bool { !joints.is_empty() && joints.iter().all(|j| j[2] > ground + 1.0) }
 
 /// Whether a head this thick (radius, cells) shows its eyes: in the
 /// art-pixel looks an eye would darken the whole of a smaller one.
@@ -884,7 +894,10 @@ pub(crate) fn bones(view: &View, figures: &[crate::held::Drawn], grade: &super::
         let ground = if airborne { below } else { Some(f.at[2]) };
         if let (Some((along, across)), Some(gz)) = (foot, ground) {
             let r = along.max(across);
-            let (core, edge) = if airborne { (0.72, 0.86) } else { (0.5, 0.72) };
+            // (Under a small animal held in mid-leap, darker than life: it is
+            // what tells how high it is.)
+            let leaping = drawn.small && quad_clear(joints, f.at[2]);
+            let (core, edge) = if leaping { (0.32, 0.55) } else if airborne { (0.72, 0.86) } else { (0.5, 0.72) };
             shadows.push(Bone { a: [f.at[0], f.at[1], gz, along], b: [f.at[0], f.at[1], gz, across.min(r)], albedo: [core, edge, 0.0, 0.0], alt: [0.0; 4], light: [0.0; 4], facing, patch: [0.0; 4], patch_dir: [0.0; 4], fire: [0.0; 4] });
         }
         let girth = f.shape.girth.max(20) as f32 / 100.0;

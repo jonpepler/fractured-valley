@@ -98,10 +98,12 @@ impl Key {
 /// ground there: some way up a bank between us and a body at `base`.
 pub(crate) fn clear_of_ground(view: &View, base: [f32; 3], p: [f32; 3]) -> [f32; 3] {
     let ground = Ground::new(view, base);
-    let clear = |q: &[f32; 3]| q[2] >= ground.at(q[0], q[1]);
-    if clear(&p) { return p }
-    // (And half a cell more: the ground is steps, felt here as a slope.)
-    (1..40).map(|n| p.map(|v| v + 0.25 * n as f32)).find(|q| q[2] > ground.at(q[0], q[1]) + 0.6).unwrap_or(p)
+    // The first clear point: no further, or it would come in front of what
+    // stands on the bank. The ground's own steps, not the slope they make.
+    // (Where that can't be told, inside a wall or over a drop, the height it lies
+    // at will do: what is in a wall stays in it, and doesn't come out in front.)
+    let clear = |q: &[f32; 3]| q[2] >= ground.top(q[0].floor() as i32, q[1].floor() as i32).unwrap_or(base[2]);
+    (0..100).map(|n| p.map(|v| v + 0.1 * n as f32)).find(clear).unwrap_or(p)
 }
 
 /// The ground round a figure standing at `base`, which is taken to be on it.
@@ -345,6 +347,8 @@ fn hold(view: &View, f: &Figure, look: FigureLook, min_px: f32, clock: f32) -> O
     let kin = kin(f, across);
     let below = ground_below(view, f.at, 200);
     let grounded = below.is_none_or(|g| f.at[2] - g <= AIRBORNE_CELLS);
+    // Lying or dead in the air (carried, falling) it isn't lying on anything.
+    if !grounded && (lying || f.dead > 0) { return None }
     let seen = seen(facing);
     let (shows, began) = shows(f, kin, seen, grounded, clock);
     let (speed, period) = standin::gait_shaped(f.plan, f.size, f.hint, &f.shape);
@@ -375,7 +379,15 @@ fn hold(view: &View, f: &Figure, look: FigureLook, min_px: f32, clock: f32) -> O
         Shows::Run(i) => key(&HARE_RUN[i], 1.0, 0.0, Some(false)),
         Shows::Crouch => key(&FOX_CROUCH, 1.0, 0.0, Some(false)),
         Shows::Settle(i) => key(&settles(kin)[i].1, 1.0, 0.0, Some(false)),
-        Shows::Pounce(i) => { let (end, k, times, up) = FOX_POUNCE[i]; key(k, times, up, (end > 0.5).then_some(false)) }
+        Shows::Pounce(i) => {
+            let (end, k, times) = FOX_POUNCE[i];
+            // Its middle goes up and over in an arc, whatever its pose; the
+            // first pose is still pushing off.
+            let middle = |k: &Key| k.spine[1][1] * LEAP;
+            let u = (began * 2.0).min(1.0);
+            let arc = middle(&FOX_LEAP) * (1.0 - u) + middle(&FOX_DIVE) * u + 4.0 * LEAP_HIGH * u * (1.0 - u);
+            key(k, times, if i == 0 || end > 0.5 { 0.0 } else { (arc - middle(k)).max(0.0) }, (end > 0.5).then_some(false))
+        }
         Shows::Body(_) if f.joints.is_empty() => Vec::new(),
         Shows::Body(_) if grounded && speed > 0.0 && kin.build().is_some() => {
             let build = kin.build().map(|b| b.0.scaled(grown));
@@ -439,7 +451,7 @@ fn dress(g: &mut Figure, kin: Kin, shows: Shows) {
             lack(Mark::Breast, FOX_BIB);
             for m in &mut g.marks { if m.0 == Mark::TailTip && m.1[1] > 200 { m.1 = FOX_TAIL_TIP } }
             // Ears pricked till the dive.
-            g.hint = match shows { Shows::Crouch => Hint::Alert, Shows::Pounce(i) if i < 3 => Hint::Display, Shows::Pounce(3) => Hint::Flee, Shows::Pounce(_) => Hint::Graze, _ => g.hint };
+            g.hint = match shows { Shows::Crouch => Hint::Alert, Shows::Pounce(i) if i < 3 => Hint::Display, Shows::Pounce(3..=5) => Hint::Flee, Shows::Pounce(_) => Hint::Graze, _ => g.hint };
         }
         _ => {}
     }
@@ -573,22 +585,23 @@ mod tests {
     fn feet_follow_the_ground_and_the_body_tilts_with_it() {
         let (v, h) = hill();
         let flat = field();
-        for turn in 0..8 { for i in 0..6 {
+        // A key pose (a hare's run), and the body's own gaits: a walk and a trot.
+        for (who, hint) in [("hare", Hint::Flee), ("fawn", Hint::Walk), ("fawn", Hint::Run), ("fox", Hint::Run)] { for turn in 0..8 { for i in 0..6 {
             let a = turn as f32 * std::f32::consts::FRAC_PI_4 + 0.2;
             let (x, dir) = (20.0 + 1.37 * i as f32, [a.cos(), a.sin()]);
-            let make = |z: f32| { let mut f = hare([x, 24.0, z], Hint::Flee, (i as f32 + 0.5) / 6.0); f.facing = dir; f };
+            let make = |z: f32| { let (at, p) = ([x, 24.0, z], (i as f32 + 0.5) / 6.0); let mut f = match who { "hare" => hare(at, hint, p), "fawn" => fawn(at, hint, p), _ => fox(at, hint, p) }; f.facing = dir; if who != "hare" { f.joints = standin::pose(&f) } f };
             let (level, sloped) = (frame(&flat, &make(5.0), 0.0), frame(&v, &make(h(x)), 0.0));
             // (End on it is a picture.)
             if level.1.is_some() { continue }
             let (level, sloped) = (level.0, sloped.0);
             for foot in [Q::FL[3], Q::FR[3], Q::BL[3], Q::BR[3]] {
                 let (over, off) = (level.joints[foot][2] - 5.0, sloped.joints[foot][2] - h(sloped.joints[foot][0]));
-                assert!((over - off).abs() < SLACK + 0.3, "turn {turn} pose {i}: a foot {off} over the slope, {over} over the level");
+                assert!((over - off).abs() < SLACK + 0.3, "{who} {hint:?} turn {turn} pose {i}: a foot {off} over the slope, {over} over the level");
             }
             let pitch = |g: &Figure| { let (p, q) = (g.joints[Q::HIPS], g.joints[Q::SHOULDERS]); (q[2] - p[2]) / (q[0] - p[0]).hypot(q[1] - p[1]) };
             let tilt = pitch(&sloped) - pitch(&level);
-            assert!((tilt - dir[0] / 3.0).abs() < 0.1, "turn {turn} pose {i}: tilted {tilt} on a slope of {}", dir[0] / 3.0);
-        } }
+            assert!((tilt - dir[0] / 3.0).abs() < 0.1, "{who} {hint:?} turn {turn} pose {i}: tilted {tilt} on a slope of {}", dir[0] / 3.0);
+        } } }
         // Nosing in the grass uphill, its nose isn't buried.
         for x in [16.0, 17.1, 18.3, 19.4, 20.2] {
             let mut f = fox([x, 24.0, h(x)], Hint::Strike, 0.6);
@@ -624,6 +637,16 @@ mod tests {
             top(&g)
         }).collect();
         assert!(tops[2] > tops[0] && tops[3] < tops[2] && tops[4] < tops[3], "{tops:?}");
+        // Up and over: feet well off the ground at the top, one rise, one fall.
+        let middle: Vec<f32> = (0..=50).map(|n| frame(&v, &fox([20.0, 20.0, 5.0], Hint::Strike, n as f32 / 101.0), 0.0).0.joints[Q::MID][2]).collect();
+        let top = middle.iter().cloned().fold(0.0, f32::max);
+        let at = middle.iter().position(|&m| m == top).unwrap();
+        assert!((12..38).contains(&at) && middle[..at].windows(2).all(|p| p[1] >= p[0] - 0.01) && middle[at..].windows(2).all(|p| p[1] <= p[0] + 0.01), "{middle:?}");
+        let g = frame(&v, &fox([20.0, 20.0, 5.0], Hint::Strike, 0.25), 0.0).0;
+        assert!([Q::FL[3], Q::FR[3], Q::BL[3], Q::BR[3]].iter().all(|&f| g.joints[f][2] > 5.0 + 4.5));
+        // Lands nose and forefeet first.
+        let g = frame(&v, &fox([20.0, 20.0, 5.0], Hint::Strike, 0.49), 0.0).0;
+        assert!(g.joints[Q::SNOUT][2] < g.joints[Q::HIPS][2] - 3.0);
     }
 
     #[test]
@@ -651,7 +674,7 @@ mod tests {
     fn a_sleeper_is_drawn_the_way_it_lies() {
         let v = field();
         let k = 0.7071;
-        let asleep = |facing| frame(&v, &Figure { size: 11.5, facing, ..fawn([20.0, 20.0, 5.0], Hint::Sleep, 0.0) }, 0.0).1;
+        let asleep = |facing| frame(&v, &Figure { size: 11.5, facing, ..fawn([20.0, 20.0, 5.0], Hint::Sleep, 0.0) }, 0.0).1.expect("a picture");
         assert_ne!(asleep([k, k]), asleep([k, -k]), "a sleeper facing us is drawn as one from the side");
     }
 
@@ -699,6 +722,17 @@ mod tests {
     }
 
     #[test]
+    fn one_lying_or_dead_in_the_air_is_drawn_as_it_came() {
+        let v = field();
+        for (hint, dead) in [(Hint::Rest, 0), (Hint::Sleep, 0), (Hint::Rest, 1)] {
+            let at = |z: f32| Figure { size: 11.5, dead, ..fawn([20.0, 20.0, z], hint, 0.0) };
+            assert!(frame(&v, &at(5.0), 0.0).1.is_some());
+            let (g, dots) = frame(&v, &at(9.0), 0.0);
+            assert!(dots.is_none() && g == at(9.0), "{hint:?} {dead}");
+        }
+    }
+
+    #[test]
     fn a_buck_keeps_its_antlers_lying_down() {
         let v = field();
         let horn = [90, 70, 50];
@@ -720,7 +754,10 @@ mod tests {
             let (g, dots) = frame(&v, &f, 0.0);
             for (p, _) in crate::figures::dots_at(g.at, 2.0, &dots.unwrap()) {
                 let q = clear_of_ground(&v, g.at, p);
-                assert!(q[2] >= h(q[0]).round() - 1e-3, "heading {a}: {q:?} under {}", h(q[0]));
+                let top = h(q[0].floor() + 0.5).round();
+                assert!(q[2] >= top - 1e-3, "heading {a}: {q:?} under {top}");
+                // And no further than it must.
+                assert!(q == p || q[2] < top + 0.2 || h(q[0].floor() - 0.5).round() < top, "heading {a}: {q:?} well over {top}");
                 // On the same pixel.
                 assert!((q[0] - q[1] - p[0] + p[1]).abs() < 1e-3 && (q[0] + q[1] - 2.0 * q[2] - p[0] - p[1] + 2.0 * p[2]).abs() < 1e-3);
             }
@@ -732,7 +769,7 @@ mod tests {
     #[should_panic(expected = "one lying at a slant is drawn as one straight across")]
     fn a_dead_animal_is_drawn_at_the_slant_it_lies() {
         let v = field();
-        let lies = |facing| frame(&v, &Figure { dead: 1, size: 11.5, facing, ..fawn([20.0, 20.0, 5.0], Hint::Rest, 0.0) }, 0.0).1;
+        let lies = |facing| frame(&v, &Figure { dead: 1, size: 11.5, facing, ..fawn([20.0, 20.0, 5.0], Hint::Rest, 0.0) }, 0.0).1.expect("a picture");
         assert_ne!(lies([1.0, 0.0]), lies([0.7071, -0.7071]), "one lying at a slant is drawn as one straight across");
     }
 
@@ -741,8 +778,32 @@ mod tests {
     #[should_panic(expected = "one dead on a slope is drawn as on the level")]
     fn a_dead_animal_tilts_with_the_slope_it_lies_on() {
         let (v, h) = hill();
-        let lies = |v: &View, at: [f32; 3]| frame(v, &Figure { dead: 1, size: 11.5, facing: [0.7071, -0.7071], ..fawn(at, Hint::Rest, 0.0) }, 0.0).1;
+        let lies = |v: &View, at: [f32; 3]| frame(v, &Figure { dead: 1, size: 11.5, facing: [0.7071, -0.7071], ..fawn(at, Hint::Rest, 0.0) }, 0.0).1.expect("a picture");
         assert_ne!(lies(&v, [24.0, 24.0, h(24.0)]), lies(&field(), [24.0, 24.0, 5.0]), "one dead on a slope is drawn as on the level");
+    }
+
+    /// A leg in a wall too tall to be ground stays there, hidden; one in a low
+    /// step comes up on it.
+    #[test]
+    fn a_dead_animals_legs_do_not_come_out_through_a_wall() {
+        let base = [20.5, 20.5, 5.0];
+        let with = |high: usize| {
+            let mut v = field();
+            for y in 0..v.ny { for x in 23..25 { for z in 5..5 + high { let i = (z * v.ny + y) * v.nx + x; v.cells[i].kind = fv_core::view::SOLID } } }
+            v
+        };
+        let tall = with(REACH as usize + 3);
+        let p = [23.4, 20.6, 5.2];
+        assert_eq!(clear_of_ground(&with(0), base, p), p);
+        assert_eq!(clear_of_ground(&tall, base, p), p);
+        let q = clear_of_ground(&with(1), base, p);
+        assert!((6.0..6.11).contains(&q[2]) && (q[0] - q[1] - p[0] + p[1]).abs() < 1e-3, "{q:?}");
+        // In the wall and lower than the body lies: up to its height, still in it.
+        let q = clear_of_ground(&tall, base, [23.4, 20.6, 4.5]);
+        assert!((5.0..5.11).contains(&q[2]) && q[0] < 25.0, "{q:?}");
+        // Off the edge of the view.
+        let out = [-3.0, 20.6, 5.2];
+        assert_eq!(clear_of_ground(&field(), base, out), out);
     }
 
     /// Every row of a picture as long as the rest, in letters that are drawn.

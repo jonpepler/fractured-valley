@@ -8,7 +8,7 @@
 //!   VK_ICD_FILENAMES=/usr/share/vulkan/icd.d/lvp_icd.json \
 //!   cargo run --release --bin render_minds -- --minds RUN.bin --at T --follow ID --scene NAME
 //!       [--seconds N] [--fps N] [--frames-per-tick N] [--scale N] [--size WxH] [--title TEXT]
-//!       [--wind M/S] [--out FILE]
+//!       [--wind M/S] [--again] [--out FILE]
 //!
 //! (from `spikes/wildlife/render`, its own crate so the wildlife library's tests never build wgpu).
 //!
@@ -36,6 +36,9 @@
 //! (`fv_wildlife::draw::joints`, fv-draw's `pose_built`) on the flat ground, with their own limb
 //! thickness (`draw::radii`, given to `Renderer::set_figure_radii`); the great tit is posed by the
 //! renderer.
+//!
+//! **A pounce** (a fox hunting voles, illustrated: `draw::mousing`): the camera moves over to where
+//! it will leap and holds still; `--again` shows the leap once more at half speed, labelled.
 //!
 //! **`--lineup`:** no run is loaded. A still of an adult roe doe, vixen and hare side by side on
 //! a stand-in meadow, standing (back row) and mid-stride walking (front row), labelled with the
@@ -70,12 +73,15 @@ const WARM: usize = 10;
 
 struct Args {
     minds: String, at: u32, follow: u32, scene: String, seconds: u32, fps: u32, fpt: u32, scale: u32,
-    size: (u32, u32), title: String, out: Option<String>, wind: f32, cmd: String, lineup: bool,
+    size: (u32, u32), title: String, out: Option<String>, wind: f32, cmd: String, lineup: bool, again: bool,
 }
+
+/// Over a pounce shown once more.
+const AGAIN: &str = "AGAIN, AT HALF SPEED";
 
 fn args() -> Args {
     let mut a = Args { minds: String::new(), at: 0, follow: u32::MAX, scene: "scene".into(), seconds: 12, fps: 10, fpt: 6, scale: 3,
-        size: (960, 540), title: String::new(), out: None, wind: 1.5, cmd: String::new(), lineup: false };
+        size: (960, 540), title: String::new(), out: None, wind: 1.5, cmd: String::new(), lineup: false, again: false };
     let raw: Vec<String> = std::env::args().skip(1).collect();
     a.cmd = format!("cargo run --release --bin render_minds -- {}", raw.iter().map(|s| if s.contains(' ') { format!("'{s}'") } else { s.clone() }).collect::<Vec<_>>().join(" "));
     let mut i = 0;
@@ -94,6 +100,7 @@ fn args() -> Args {
             "--title" => a.title = v,
             "--out" => a.out = Some(v),
             "--wind" => a.wind = v.parse().expect("--wind M/S"),
+            "--again" => { a.again = true; i += 1; continue }
             "--lineup" => { a.lineup = true; i += 1; continue }
             k => panic!("unknown option {k}"),
         }
@@ -500,14 +507,40 @@ fn main() {
             lines.push(ass_esc(&format!("Other (red): {}: {}", who(&sim, o), intent_text(&sim, oi))));
             lines.push(ass_esc(&format!("    {}", mind_text(&sim, &brain, o))));
         }
+        // Foxes hunting voles this tick, and how much each ate: the view draws them pounces.
+        let mousers: HashMap<u64, i64> = draw::mousers(&sim).into_iter().map(|(id, mg)| (id as u64, mg)).collect();
+        if !mousers.is_empty() {
+            lines.push(ass_esc("Pounces are illustrated: the simulation tracks how much vole the fox eats, not each leap."));
+            lines.push(ass_esc("No voles are drawn. The leap is higher and its shadow darker than life (filmed foxes rise about half a metre)."));
+        }
         let text = lines.join("\\N");
         let fi = sim.index_of(follow);
         log.push(format!("tick {} {:02}:{:02} | {} | {} | {}", sim.tick, secs / 3600, secs / 60 % 60, fi.map(|i| intent_text(&sim, i)).unwrap_or("gone".into()),
                          next.iter().find(|f| f.id == follow as u64).map(|f| format!("{:?}", f.hint)).unwrap_or_default(), mind_text(&sim, &brain, follow)));
         let f0 = frame;
-        for j in 0..a.fpt {
+        // The followed fox's pounce in this tick: when it crouches, leaves the ground and lands. The
+        // camera holds still from the crouch on, on the middle of the leap, and with `--again` the
+        // leap is shown once more at half speed.
+        let shown_s = a.fpt as f32 / a.fps as f32;
+        let pounce = mousers.get(&(follow as u64)).and_then(|&mg| {
+            let (p, n) = (cur.iter().find(|f| f.id == follow as u64)?, next.iter().find(|f| f.id == follow as u64)?);
+            let at: Vec<(f32, Figure)> = (0..a.fpt * 4).filter_map(|j| { let t = j as f32 / (a.fpt * 4) as f32; Some((t, draw::mousing(p, n, tick0, mg, shown_s, t)?)) }).collect();
+            let first = |h: Hint, from: u8| at.iter().find(|x| x.1.hint == h && x.1.phase >= from);
+            let (crouch, up, down) = (first(Hint::Threat, 0)?, first(Hint::Strike, 0)?, first(Hint::Strike, 128)?);
+            Some((crouch.0, up.0, down.0, at.last()?.0, // (A few cells up the picture, to leave room over it.)
+                [0, 1].map(|k| 0.5 * (up.1.at[k] + down.1.at[k]) - 5.0)))
+        });
+        let mut moments: Vec<(f32, bool)> = (0..a.fpt).map(|j| (j as f32 / a.fpt as f32, false)).collect();
+        if let (true, Some((_, up, down, end, _))) = (a.again, pounce) {
+            let (from, to) = (up - 0.4 / shown_s, (down + 0.6 / shown_s).min(end));
+            let step = 0.5 / a.fpt as f32;
+            let slow = (0..((to - from) / step) as u32).map(|j| (from + j as f32 * step, true));
+            let i = moments.iter().position(|m| m.0 > end).unwrap_or(moments.len());
+            moments.splice(i..i, slow.collect::<Vec<_>>());
+        }
+        for (t, again) in moments {
             if frame >= frames { break }
-            let t = j as f32 / a.fpt as f32;
+            if again { match events.last_mut() { Some(e) if e.1 == frame && e.2 == AGAIN => e.1 += 1, _ => events.push((frame, frame + 1, AGAIN.into())) } }
             let t_s = frame as f32 / a.fps as f32;
             // Blend between ticks, as record --minds does: positions lerped, facing turned over
             // the first third of the tick, gait phase from the distance walked.
@@ -528,10 +561,18 @@ fn main() {
                 // On the wing: bursts of flapping with the wings folded between, each bird on its own time.
                 if f.hint == Hint::Fly { (f.hint, f.phase) = fv_draw::standin::flap_bound(f.id, t_s); }
                 // Lying down and getting up, between the ticks.
-                if let Some(d) = species.get(&f.id).and_then(|&sp| draw::settling(sp, p, n, a.fpt as f32 / a.fps as f32, t)) { f = d }
+                if let Some(d) = species.get(&f.id).and_then(|&sp| draw::settling(sp, p, n, shown_s, t)) { f = d }
+                // A fox hunting voles: creeping up and pouncing (illustrated, as the caption says).
+                else if let Some(d) = mousers.get(&f.id).and_then(|&mg| draw::mousing(p, n, tick0, mg, shown_s, t)) { f = d }
                 figs.push(f);
             }
-            if let Some(p) = figs.iter().find(|f| f.id == follow as u64) {
+            if let Some((crouch, .., aim)) = pounce.filter(|p| t <= p.3) {
+                // Over to where it will leap while it creeps up, and then still.
+                let creeping = t >= crouch - draw::MOUSING_S[0] / shown_s;
+                if t >= crouch { centre = aim }
+                else if creeping { let k = ((t - crouch) * shown_s / draw::MOUSING_S[0] + 1.0).clamp(0.0, 1.0); for i in 0..2 { centre[i] += (aim[i] - centre[i]) * (0.05 + 0.3 * k) } }
+                else if let Some(p) = figs.iter().find(|f| f.id == follow as u64) { for i in 0..2 { centre[i] += (p.at[i] - centre[i]) * 0.35 } }
+            } else if let Some(p) = figs.iter().find(|f| f.id == follow as u64) {
                 // Eased, but never more than 16 cells behind (a fox's rush covers ~75 m a tick).
                 for k in 0..2 { centre[k] += (p.at[k] - centre[k]) * 0.35 }
                 let (dx, dy) = (p.at[0] - centre[0], p.at[1] - centre[1]);
@@ -565,7 +606,8 @@ fn main() {
             let origin = [(nw / 2.0).floor() - 2.0 * (cam.centre[0] - cam.centre[1]) as f32 - 2.0, (nh / 2.0).floor() - (cam.centre[0] + cam.centre[1] - 2 * cam.centre[2]) as f32 - 2.0];
             for (id, col) in [(Some(follow), [255, 216, 12]), (oth, [242, 20, 12])] {
                 let Some(id) = id else { continue };
-                if let Some(f) = local.iter().find(|f| f.id == id as u64) {
+                // (None on one in mid-leap: it would hang where its feet were.)
+                if let Some(f) = local.iter().find(|f| f.id == id as u64 && f.hint != Hint::Strike) {
                     let z = f.at[2] + f.size * if f.plan == Plan::Bird { 0.6 } else { 0.75 };
                     let x = (origin[0] + 2.0 * (f.at[0] - f.at[1]) + 2.0) * a.scale as f32;
                     let y = (origin[1] + f.at[0] + f.at[1] - 2.0 * z + 2.0) * a.scale as f32;
@@ -584,9 +626,10 @@ fn main() {
     // The text, burnt in.
     let mut s = format!("[Script Info]\nScriptType: v4.00+\nPlayResX: {vw}\nPlayResY: {vh}\nWrapStyle: 0\n\n[V4+ Styles]\nFormat: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding\n");
     s += "Style: Top,DejaVu Sans,14,&H00FFFFFF,&H000000FF,&H70000000,&H70000000,0,0,0,0,100,100,0,0,3,3,0,7,8,8,6,1\n";
+    s += "Style: Again,DejaVu Sans,30,&H0040D8FF,&H000000FF,&H70000000,&H70000000,1,0,0,0,100,100,0,0,3,3,0,2,8,8,70,1\n";
     s += "Style: Cmd,DejaVu Sans Mono,10,&H00E0E0E0,&H000000FF,&H70000000,&H70000000,0,0,0,0,100,100,0,0,3,2,0,1,8,8,6,1\n";
     s += "\n[Events]\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n";
-    for (f0, f1, t) in &events { s += &format!("Dialogue: 0,{},{},Top,,0,0,0,,{t}\n", ass_time(*f0, a.fps), ass_time(*f1, a.fps)); }
+    for (f0, f1, t) in &events { s += &format!("Dialogue: 0,{},{},{},,0,0,0,,{t}\n", ass_time(*f0, a.fps), ass_time(*f1, a.fps), if t == AGAIN { "Again" } else { "Top" }); }
     s += &format!("Dialogue: 0,{},{},Cmd,,0,0,0,,{}\n", ass_time(0, a.fps), ass_time(frame, a.fps), ass_esc(&format!("{} (spikes/wildlife/render)\nanimals driven by their own minds (fv_wildlife::brain::MindBrain); drawn by fv-render (WO28) on flat stand-in ground from the tile habitats; trunks cut at 1.5 m, bushes and grass placed from the habitat, not the sim", a.cmd)));
     std::fs::write(&ass, s).unwrap();
     let st = Command::new("ffmpeg").args(["-y", "-loglevel", "error", "-i", &tmp, "-vf", &format!("ass={ass}"), "-c:v", "libx264", "-pix_fmt", "yuv420p", "-crf", "20", "-preset", "veryfast", &out]).status().expect("ffmpeg (text)");

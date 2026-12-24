@@ -9,8 +9,10 @@
 //! intents during it), `hare-graze` (a hare grazing grass by day), `roe-edge` (a roe deer
 //! browsing in scrub or wood within 16 m of open ground or meadow, by day), `tit-roost` (a tit
 //! going to sleep in cover between 17:00 and 23:00, the run counted back over the ticks before it),
+//! `pounce` (each tick in which a view draws a fox pouncing on a vole, `draw::mousing`),
 //! `tit-feed` (a tit with nestlings foraging insects, by day; chick feeds counted).
 use fv_wildlife::body::{Food, Intent};
+use fv_draw::Figure;
 use fv_wildlife::brain::{MindBrain, NESTLING_D};
 use fv_wildlife::save::load_run;
 use fv_wildlife::sim::{Sim, EPOCH};
@@ -63,7 +65,18 @@ fn main() {
     let mut prev_sleep: HashMap<u32, bool> = HashMap::new();
     while s.doy() < to {
         let guts: Vec<(u32, Option<u32>, i64)> = s.animals.iter().filter(|c| c.sp == TIT_I && c.age_d(s.tick) < NESTLING_D).map(|c| (c.id, c.mother, c.gut.total())).collect();
+        let tick0 = s.tick;
+        let from: HashMap<u32, (i32, i32, Figure)> = s.animals.iter().filter(|c| c.sp == FOX_I).map(|c| (c.id, (c.x, c.y, fv_wildlife::draw::animal_figure(&s, c)))).collect();
         s.step(&mut b);
+        for (id, mg) in fv_wildlife::draw::mousers(&s) {
+            let an = &s.animals[s.index_of(id).unwrap()];
+            let Some((x, y, was)) = from.get(&id) else { continue };
+            let (dx, dy) = ((an.x - x) as f32, (an.y - y) as f32);
+            let f = fv_wildlife::draw::animal_figure(&s, an);
+            if fv_wildlife::draw::mousing(was, &f, tick0, mg, 12.0, 0.5).is_some() {
+                done.push(Run { scene: "pounce", id, sp: FOX_I, start: tick0, len: 1, moved: 0, extra: format!("ate {mg} mg, on {:?}, went {} m, {}", s.valley.tile_at(an.x, an.y).hab, dx.hypot(dy).round() / 100.0, if (dx - dy).abs() > 2.0 * (dx + dy).abs() { "across the view" } else { "toward or away" }), why: why(&b, id), other: None });
+            }
+        }
         // Chick feeds this tick, by parent.
         for (cid, m, g0) in &guts {
             if let (Some(m), Some(ci)) = (m, s.index_of(*cid)) { if s.animals[ci].gut.total() > *g0 + 5 { *feeds.entry(*m).or_default() += 1 } }
@@ -103,11 +116,11 @@ fn main() {
         open.retain(|id, r| { let keep = seen.contains(id); if !keep { done.push(r.clone()) } keep });
     }
     done.extend(open.into_values());
-    for scene in ["fox-voles", "chase", "hare-graze", "roe-edge", "roe-forage", "tit-roost", "tit-feed"] {
+    for scene in ["fox-voles", "pounce", "chase", "hare-graze", "roe-edge", "roe-forage", "tit-roost", "tit-feed"] {
         let mut v: Vec<&Run> = done.iter().filter(|r| r.scene == scene).collect();
         v.sort_by_key(|r| std::cmp::Reverse(if scene == "chase" { r.len * 10 + r.extra.matches("Flee").count() as u32 * 20 } else { r.moved * 2 + r.len }));
         println!("== {scene}: {} runs", v.len());
-        for r in v.iter().take(8) {
+        for r in v.iter().take(if scene == "pounce" { 60 } else { 8 }) {
             let d = (r.start - EPOCH) / DAY % YEAR_D;
             let e: String = r.extra.chars().take(160).collect();
             println!("  start tick {} (doy {d} {}) id {} {} len {} moved {} | {e} | why: {}", r.start, clock(r.start), r.id, ALL[r.sp as usize].name, r.len, r.moved, r.why);

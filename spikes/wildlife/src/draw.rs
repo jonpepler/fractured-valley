@@ -15,7 +15,7 @@
 //! ground should use the same function, so feet meet it).
 
 use crate::body::{Animal, Food, Intent};
-use crate::coat::{coat, key};
+use crate::coat::coat;
 use crate::sim::{Sim, EPOCH};
 use crate::species::{Plan, ALL, FOX_I, HARE_I, ROE_I, TIT_I};
 use crate::units::*;
@@ -239,7 +239,7 @@ pub fn animal_figure(sim: &Sim, a: &Animal) -> Figure {
     let hint = hint(a);
     let mut at = at_cells(&sim.valley, a.x, a.y);
     if hint == Hint::Fly { at[2] += fly_cm(a.id) / CELL_CM; }
-    let (colours, marks) = coat(a.sp, sim.doy(), a.age_d(sim.tick), key(a.born, a.female));
+    let (colours, marks) = coat(a.sp, sim.doy(), a.age_d(sim.tick), a.id);
     let mut f = Figure {
         id: a.id as u64,
         plan: plan(a.sp),
@@ -274,7 +274,7 @@ pub fn carcass_figure(sim: &Sim, c: &Carcass) -> Figure {
     let r = (c.id.wrapping_mul(2_654_435_761) >> 16) as f32 / 65_536.0 * std::f32::consts::TAU;
     // The coat, and a buck's antlers, it died with: by the day and its age then.
     let (doy, age_d) = (c.died.saturating_sub(EPOCH) / DAY % YEAR_D, c.died.saturating_sub(c.born) / DAY);
-    let (colours, marks) = coat(c.species, doy, age_d, key(c.born, c.female));
+    let (colours, marks) = coat(c.species, doy, age_d, c.animal);
     let mut shape = shape(c.species);
     if c.species == ROE_I && !c.female && age_d >= ALL[ROE_I as usize].mature_d { shape.antlers = roe_antlers(doy, age_d); }
     let mut f = Figure {
@@ -507,9 +507,9 @@ const VOLE_MG: i64 = 7_500;
 const MISSES: u64 = 600;
 /// How long each part takes on the screen (s), up to the end of it: creeping up, crouched, in the
 /// air, its nose in the grass.
-const MOUSING_S: [f32; 4] = [1.4, 1.9, 2.6, 3.9];
+pub const MOUSING_S: [f32; 4] = [1.4, 1.9, 2.8, 4.1];
 /// The farthest a leap goes (cells).
-const LEAP_CELLS: f32 = 15.0;
+const LEAP_CELLS: f32 = 18.0;
 
 /// **An illustrated pounce**, for a view: the simulation tracks how much vole a fox eats, not each
 /// leap, so say so where it is shown. A fox hunting voles between two ticks (its figures at each,
@@ -522,6 +522,8 @@ const LEAP_CELLS: f32 = 15.0;
 /// It depends on nothing but these, so a moment looks the same played to or jumped to. The figure
 /// comes without joints ([`joints`] poses it), and is on the ground: the renderer draws the leap.
 pub fn mousing(prev: &Figure, next: &Figure, tick: u32, eaten_mg: i64, shown_s: f32, t: f32) -> Option<Figure> {
+    // (One that is getting up, or lying down after, has no time to: [`settling`].)
+    if [prev, next].iter().any(|f| matches!(f.hint, Hint::Rest | Hint::Sleep)) { return None }
     // One draw a fox a tick: the caught, then the missed.
     let mut r = (next.id ^ (tick as u64) << 32).wrapping_mul(0x9e37_79b9_7f4a_7c15);
     r = (r ^ r >> 29).wrapping_mul(0xbf58_476d_1ce4_e5b9);
@@ -555,6 +557,13 @@ pub fn mousing(prev: &Figure, next: &Figure, tick: u32, eaten_mg: i64, shown_s: 
     f.phase = ((if speed > 0.0 { (along - from) * way / (speed * period) } else { phase }).fract() * 256.0) as u8;
     f.joints.clear();
     Some(f)
+}
+
+/// The foxes that hunted voles in the tick just stepped, and how much vole (mg) each ate in it: the
+/// ones [`mousing`] is for.
+pub fn mousers(sim: &Sim) -> Vec<(u32, i64)> {
+    sim.animals.iter().filter(|a| a.sp == FOX_I && matches!(a.intent, Intent::Forage { food: Food::Voles, .. }))
+        .map(|a| (a.id, sim.diag.voles_now.iter().filter(|v| v.0 == a.id).map(|v| v.1).sum())).collect()
 }
 
 /// How long (s, on the screen) an animal takes to lie down, and to get up, by species; and how long
