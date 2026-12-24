@@ -923,3 +923,33 @@ fn stone_air_stays_cool_when_its_ground_turns_fine() {
 fn half_burnt_grass_keeps_liquid_water() {
     play("scene ground 8 8 8 497754\ngrow 1\ngrow 30\ngrow 91\ngrow 91\ngrow 91\nwind -1237 -1849\ngrow 30\nheat lo1 hi1 0 500 20\nheat hi1 lo1 1 400 60\n");
 }
+
+/// Bug 48 (host p7 seeds 6500444 and 6200733): grass a flame touched for a
+/// third of a second, in a breeze that puts it out, goes on turning to gas at
+/// the full rate of burning, with no flame and its surface as cool as the air,
+/// until it is gone (1.8 g over 12 s). The heat that takes comes out of the
+/// tuft, so on a cold day it freezes.
+#[test]
+fn grass_stops_burning_when_its_flame_goes_out() {
+    let mut s = fv_soak::start(fv_soak::Scene::Ground { nx: 16, ny: 16, nz: 12, seed: 1 }).unwrap();
+    for _ in 0..4 { s.grow_days(91); }
+    s.set_wind(1500, 0);
+    let z = s.ground(8, 8).max(0);
+    // Each cell's ticks in a row, and µg lost, with no flame and nothing over 50 °C.
+    let mut cold = std::collections::BTreeMap::<usize, (u32, i64)>::new();
+    for t in 0..306 {
+        if t < 6 { s.heat(8, 8, z, 500); }
+        let before: Vec<i64> = s.sim().world.cells.iter().map(|c| c.solid_mass().0).collect();
+        s.step(1);
+        let w = &s.sim().world;
+        for (i, c) in w.cells.iter().enumerate() {
+            let lost = before[i] - c.solid_mass().0;
+            let hot = c.surface_temperature(&w.subs).celsius_f64().max(c.gas_temperature().celsius_f64()) > 50.0;
+            if c.front == 0 || c.flame.0 > 0 || hot || lost <= 0 { cold.remove(&i); continue }
+            let e = cold.entry(i).or_default();
+            *e = (e.0 + 1, e.1 + lost);
+            // (Two seconds is ample for the last of the heat to leave.)
+            assert!(e.0 <= 40, "tick {t}: cell {i} has lost {} mg in {} ticks with its flame out, its surface at {:.1} °C", e.1 / 1000, e.0, c.surface_temperature(&w.subs).celsius_f64());
+        }
+    }
+}

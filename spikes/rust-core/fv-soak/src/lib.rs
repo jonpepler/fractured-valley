@@ -468,7 +468,10 @@ pub fn check_past_frost(s: &Sandbox, opts: &Opts, frost: &mut Option<(String, St
                     // among those that are only cold, nor they behind it.
                     let ml = c.gas_volume_ml(subs);
                     let thin = ml > 0 && gas < bounds::THIN_UG_PER_ML * ml;
-                    let f = ("water_unfrozen".into(), format!("liquid water at {:.1} °C (below freezing; the engine has no ice) at {at:?}, substance {} ({}), in {} air, {c:?}", (t - 273_150) as f64 / 1e3, c.substance, subs[c.substance as usize].name, if thin { "thin" } else { "normal" }));
+                    let f: (String, String) = ("water_unfrozen".into(), format!("liquid water at {:.1} °C (below freezing; the engine has no ice) at {at:?}, substance {} ({}), in {} air, {c:?}", (t - 273_150) as f64 / 1e3, c.substance, subs[c.substance as usize].name, if thin { "thin" } else { "normal" }));
+                    // Alight in name only: its flame is out and it still gasifies (bug 48; a
+                    // cell too small to have a surface is bug 20's).
+                    let f = if c.front != 0 && c.flame.0 == 0 && c.inner_surface_mm2(subs) > 0 { (f.0, f.1.replacen(" air, Cell", " air, flame out, Cell", 1)) } else { f };
                     if thin || c.lit || c.front != 0 { return Some(f) }
                     frost.get_or_insert(f);
                 }
