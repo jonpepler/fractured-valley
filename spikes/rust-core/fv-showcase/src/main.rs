@@ -900,14 +900,17 @@ fn main() {
                 if matches!(sim.world.get(x, y, z).substance, WOOD | KINDLING) { light.push([x, y, z]) }
             }}}
             let fire = name != "storm";
-            let m = wx.wind_world_mm_s();
+            // FV_WIND0=1: the clip in still air (the lead's plume check); the year keeps its weather.
+            let mut m = wx.wind_world_mm_s();
+            if std::env::var("FV_WIND0").is_ok() { m = Default::default() }
+            println!("clip: wind {:?} mm/s (world axes){}", m, if std::env::var("FV_WIND0").is_ok() { ", set to still air by FV_WIND0" } else { ", from the year's weather" });
             let snow = wx.snowing(doy, hour);
             let w8 = (a.weather && wx.wet).then(|| fv_render::weather::Weather { kind: if snow { fv_render::weather::Kind::Snow } else { fv_render::weather::Kind::Rain }, rate_mm_h: 0.5 + wx.rain as f32 / 1000.0 * 8.0, wind_mm_s: [m[0] as f32, m[1] as f32], cloud_permille: wx.cloud.clamp(0, 1000) as u16, flash: None });
             let dom = doy - MONTH_START[month(doy)] + 1;
             let look_name = match a.look { Look::Pixel => "B", Look::PixelBare => "B2", Look::PixelMin => "B3", Look::PixelMinBig => "B3plus", _ => "A" };
             println!("clip: {walking_in} walkers still outside the patch at the start (not placed)");
             let night_note = if hour < 6.0 || hour >= 19.0 { " | view: at night the fire's simulated light is pooled by distance round it (fv-render, energy kept)" } else { "" };
-            let twig_note = if std::env::var("FV_TWIG_FIX").is_ok() { " | twig and leaf strengths: WO25's pending values, not on main" } else { "" };
+            let twig_note = format!("{}{}", if std::env::var("FV_TWIG_FIX").is_ok() { " | twig and leaf strengths: WO25's pending values, not on main" } else { "" }, if std::env::var("FV_WIND0").is_ok() { " | wind: set to still air, not the day's weather" } else { "" });
             let cap2 = format!("{}, a {:.1} m window of the year's world | sim: ground, light, air, fire, plants (as the year left them; not grown in the clip), bodies (fv-body) | composited: village (mind-lab), wildlife (WO26 lab){night_note}{twig_note} | walkers: on the straight line between mind-lab's 240 s places, at an even pace | *overlay", if a.clip_speed > 1 { format!("{}x real time (world time shown)", a.clip_speed) } else { "real time".to_string() }, a.clip_side.min(a.size) as f32 / 10.0);
             // WO25's look for the plants in the window (grass by live share,
             // the season's leaves), moved into window cells.
