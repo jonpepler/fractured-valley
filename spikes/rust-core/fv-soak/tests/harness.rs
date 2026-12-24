@@ -287,3 +287,17 @@ fn a_landing_may_press_in_only_briefly() {
     assert_eq!(play(&[13, 13], "piece 11 into the ground"), None, "not a landing: `check` fails it at once");
 }
 
+
+/// The shrinker keeps to one form of a kind that covers several faults, and
+/// lets the numbers and the pieces change.
+#[test]
+fn shrinking_keeps_to_one_form_of_deep_sleep() {
+    let of = |kind: &str, detail: &str| form(&Failure { action: 0, tick: 0, kind: kind.into(), detail: detail.into() });
+    let fell = of("deep_sleep", "a piece fell asleep 50.5 mm into another");
+    assert_eq!(fell, of("deep_sleep", "a piece fell asleep 12.0 mm into another"));
+    assert_ne!(fell, of("deep_sleep", "a piece fell asleep 50.5 mm into the ground"));
+    let asleep = |mm: &str, piece: u32| of("deep_sleep", &format!("a sleeping piece is {mm} mm into something, 0 failed to square up on heat: piece {piece} into piece 3 asleep"));
+    assert_ne!(fell, asleep("10.8", 1));
+    assert_eq!(asleep("10.8", 1), asleep("40.0", 2));
+    assert_eq!(of("temp_range", "gas 4000.0 °C at [1, 2, 3]"), of("temp_range", "surface -120.0 °C at [4, 5, 6]"), "other kinds as before");
+}

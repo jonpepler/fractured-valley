@@ -800,10 +800,18 @@ pub fn run_both_past_frost(sc: &Scenario, opts: &Opts) -> Result<(Outcome, Optio
 
 // ---------------------------------------------------------------- shrinker
 
+/// What a failure says, without its numbers or where it was, for a kind that
+/// covers several faults: a piece asleep 50 mm inside another shrank to one
+/// that is 10.8 mm into something (host p2 seed 5003557).
+pub fn form(f: &Failure) -> (String, String) {
+    let says = if f.kind == "deep_sleep" { f.detail.split([',', ':']).next().unwrap_or("").split(' ').filter(|w| !w.contains(|c: char| c.is_ascii_digit())).collect::<Vec<_>>().join(" ") } else { String::new() };
+    (f.kind.clone(), says)
+}
+
 /// Does `sc` still fail the same way?
-fn same(sc: &Scenario, kind: &str, opts: &Opts) -> Option<Failure> {
-    let r = if kind == "thread_hash" { run_both(sc, opts) } else { run(sc, opts) };
-    match r { Err(f) if f.kind == kind => Some(f), _ => None }
+fn same(sc: &Scenario, as_was: &(String, String), opts: &Opts) -> Option<Failure> {
+    let r = if as_was.0 == "thread_hash" { run_both(sc, opts) } else { run(sc, opts) };
+    match r { Err(f) if form(&f) == *as_was => Some(f), _ => None }
 }
 
 /// Smaller versions of one action, smallest first.
@@ -850,7 +858,7 @@ pub const SHRINK_TIME: std::time::Duration = std::time::Duration::from_secs(600)
 /// box, until nothing smaller still fails the same way. Stops early after
 /// `budget` runs or [`SHRINK_TIME`].
 pub fn shrink(sc: &Scenario, f: &Failure, opts: &Opts, budget: usize) -> (Scenario, Failure) {
-    let kind = f.kind.clone();
+    let as_was = form(f);
     let mut best = sc.clone();
     let mut fail = f.clone();
     let mut runs = 0usize;
@@ -858,7 +866,7 @@ pub fn shrink(sc: &Scenario, f: &Failure, opts: &Opts, budget: usize) -> (Scenar
     let tryit = |cand: Scenario, best: &mut Scenario, fail: &mut Failure, runs: &mut usize| -> bool {
         if *runs >= budget || began.elapsed() > SHRINK_TIME { return false }
         *runs += 1;
-        if let Some(g) = same(&cand, &kind, opts) { *best = cand; *fail = g; true } else { false }
+        if let Some(g) = same(&cand, &as_was, opts) { *best = cand; *fail = g; true } else { false }
     };
     // 1. Nothing after the failing action matters.
     if fail.action != usize::MAX && fail.action + 1 < best.actions.len() {
