@@ -70,6 +70,9 @@ async function join(name, url, edits, setup = [], later = []) {
   await joiner.evaluate(() => window.sandbox.post({ type: 'run', paused: true, speed: 1 }))
   const j = await until(joiner, `${name}: joiner loaded`, s => s.tick === h.tick && s.books_tick === s.tick, 300_000)
   check(j.digest === h.digest, `${name}: joiner's digest at the load ${j.digest} = host's ${h.digest}`)
+  // Each page's worker counts (7c8b829) at the load: from here on each
+  // takes exactly one tick per step it is sent, and none by itself.
+  const [h0, j0] = [(await stats(host)).worker, j.worker]
   let same = 0
   for (let k = 0; k < 30; k++) {
     for (const p of [host, joiner]) {
@@ -80,7 +83,9 @@ async function join(name, url, edits, setup = [], later = []) {
     // (On a timeout, both pages' stats: which one is off, and how its worker got its ticks.)
     const both = async e => { throw new Error(`${e.message}\n  host now:   ${JSON.stringify(await stats(host))}\n  joiner now: ${JSON.stringify(await stats(joiner))}`) }
     const [a, b] = [await until(host, `${name}: host tick ${t}`, s => s.tick === t && s.books_tick === t, 120_000).catch(both), await until(joiner, `${name}: joiner tick ${t}`, s => s.tick === t && s.books_tick === t, 120_000).catch(both)]
-    if (a.digest !== b.digest) { check(false, `${name}: digests differ ${k + 1} ticks after the join: ${a.digest} / ${b.digest}`); console.log(`  host:   ${a.digest_parts}\n  joiner: ${b.digest_parts}`); break }
+    const off = [[a, h0, 'host'], [b, j0, 'joiner']].filter(([s, w0]) => s.worker.stepped - w0.stepped !== k + 1 || s.worker.ran !== w0.ran || s.worker.steps - w0.steps !== k + 1)
+    if (off.length) { check(false, `${name}: ${off.map(([s, w0, who]) => `${who} ran ${s.worker.stepped - w0.stepped} steps and ${s.worker.ran - w0.ran} free ticks for ${s.worker.steps - w0.steps} sent, ${k + 1} wanted (${JSON.stringify(s.worker)})`).join('; ')}`); break }
+    if (a.digest !== b.digest) { check(false, `${name}: digests differ ${k + 1} ticks after the join: ${a.digest} / ${b.digest}`); console.log(`  host:   ${a.digest_parts} ${JSON.stringify(a.worker)}\n  joiner: ${b.digest_parts} ${JSON.stringify(b.worker)}`); break }
     if (a.energy_gap !== '0' || a.mass_gap !== '0' || b.energy_gap !== '0' || b.mass_gap !== '0') { check(false, `${name}: books at tick ${t}`); break }
     same++
   }
