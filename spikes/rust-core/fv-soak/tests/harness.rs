@@ -269,3 +269,21 @@ fn a_deep_sleeper_is_found() {
     s.sim_mut().bodies.heat_snap_failed = 1;
     assert_eq!(kind(&s).as_deref(), Some("deep_sleep"), "no room to burn");
 }
+
+/// A landing piece may be over 10 mm into a sleeper while that shrinks every
+/// tick and is soon over (lead, 24 Dec); one that stalls, grows or stays fails.
+#[test]
+fn a_landing_may_press_in_only_briefly() {
+    let play = |depths: &[u64], what: &str| {
+        let mut l = Landing::default();
+        depths.iter().enumerate().find_map(|(t, &mm)| l.judge(t as u64, mm * 1_000, what.into()).map(|f| (t, f.0)))
+    };
+    let leaf = "piece 11 into piece 12 moving";
+    assert_eq!(play(&[0, 13, 6, 3], leaf), None, "host p9's landing");
+    assert_eq!(play(&[40, 30, 22, 16, 12, 9], leaf), None, "a deeper one, under 10 mm on the fifth tick");
+    assert_eq!(play(&[13, 13], leaf), Some((1, "deep_sleep".into())), "stalled");
+    assert_eq!(play(&[13, 14], leaf), Some((1, "deep_sleep".into())), "growing");
+    assert_eq!(play(&[60, 50, 40, 30, 20, 11], leaf), Some((5, "deep_sleep".into())), "too long");
+    assert_eq!(play(&[13, 13], "piece 11 into the ground"), None, "not a landing: `check` fails it at once");
+}
+

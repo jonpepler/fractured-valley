@@ -549,7 +549,8 @@ fn deep_sleep(sim: &fv_core::sim::Sim) -> Option<(String, String)> {
     if b.max_sleep_pair_um > bounds::SLEEP_MAX_UM { return Some(("deep_sleep".into(), format!("a piece fell asleep {:.1} mm into another", mm(b.max_sleep_pair_um)))) }
     if b.pieces.iter().any(|p| p.asleep.is_some()) {
         let (um, what) = b.deepest_asleep_um(&sim.world);
-        if um > bounds::SLEEP_MAX_UM { return Some(("deep_sleep".into(), format!("a sleeping piece is {:.1} mm into something, {} failed to square up on heat: {what}", mm(um), b.heat_snap_failed))) }
+        // (One a moving piece is pressing into: `Landing`'s to judge.)
+        if um > bounds::SLEEP_MAX_UM && !what.ends_with(" moving") { return Some(("deep_sleep".into(), format!("a sleeping piece is {:.1} mm into something, {} failed to square up on heat: {what}", mm(um), b.heat_snap_failed))) }
     }
     if b.heat_snap_failed > 0 { return Some(("deep_sleep".into(), format!("{} hot sleeping pieces had no room to square up", b.heat_snap_failed))) }
     None
@@ -657,6 +658,34 @@ impl Steam {
     }
 }
 
+/// A moving piece may press over 10 mm into a sleeping one as it lands, while
+/// the solver pushes it out again: every tick less deep, and under 10 mm within
+/// [`Landing::TICKS`] (lead, 24 Dec 17:18). A check of the solver's stability,
+/// not a sourced bound. First seen at host p9's seed 6900217: a leaf cell on a
+/// sleeping one, 12.6, 6.0 then 2.9 mm.
+#[derive(Default)]
+pub struct Landing(Option<(u64, u64, u64, String)>);
+impl Landing {
+    /// Provisional: to be the ticks the engine's contact correction needs for
+    /// the depth, once the engine worker has given its rate.
+    pub const TICKS: u64 = 5;
+    /// Called after every tick, and after anything else that changed the world.
+    pub fn check(&mut self, s: &Sandbox) -> Option<(String, String)> {
+        let sim = s.sim();
+        let (um, what) = if sim.bodies.pieces.iter().any(|p| p.asleep.is_some()) { sim.bodies.deepest_asleep_um(&sim.world) } else { (0, String::new()) };
+        self.judge(sim.world.tick, um, what)
+    }
+    /// The deepest any sleeper is in anything at `tick`, µm, and what it is.
+    pub fn judge(&mut self, tick: u64, um: u64, what: String) -> Option<(String, String)> {
+        if um <= bounds::SLEEP_MAX_UM || !what.ends_with(" moving") { self.0 = None; return None }
+        // (A different pair starts its own count.)
+        let (since, last, before) = match &self.0 { Some((since, last, before, w)) if *w == what => (*since, *last, *before), _ => (tick, tick, u64::MAX) };
+        let why = if tick > last && um >= before { "and not getting less" } else if tick - since >= Self::TICKS { "for too long" } else { "" };
+        self.0 = Some((since, tick, um, what.clone()));
+        (!why.is_empty()).then(|| ("deep_sleep".into(), format!("a moving piece is {:.1} mm into a sleeping one, {why} ({} ticks): {what}", um as f64 / 1e3, tick - since)))
+    }
+}
+
 /// The functions the last panic came through, for its report.
 static PANICKED_IN: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
 
@@ -714,6 +743,7 @@ pub fn run_past_frost(sc: &Scenario, opts: &Opts) -> Result<(Outcome, Option<Fai
         let mut hashes = Vec::with_capacity(sc.actions.len());
         let mut ticks = 0;
         let mut steam = Steam::default();
+        let mut landing = Landing::default();
         for (i, &a) in sc.actions.iter().enumerate() {
             action.set(i);
             let held = if let Action::Heat { x, y, dz, joules, .. } = a {
@@ -729,12 +759,12 @@ pub fn run_past_frost(sc: &Scenario, opts: &Opts) -> Result<(Outcome, Option<Fai
                     ticks += 1;
                     tick.set(s.sim().world.tick);
                     if opts.every_tick || k + 1 == n {
-                        if let Some(f) = look(&s, i).or_else(|| steam.check(&s, false)) { return Err(fail(i, s.sim().world.tick, f)) }
+                        if let Some(f) = look(&s, i).or_else(|| steam.check(&s, false)).or_else(|| landing.check(&s)) { return Err(fail(i, s.sim().world.tick, f)) }
                     }
                 }
             } else {
                 apply(&mut s, a);
-                if let Some(f) = look(&s, i).or_else(|| steam.check(&s, true)) { return Err(fail(i, s.sim().world.tick, f)) }
+                if let Some(f) = look(&s, i).or_else(|| steam.check(&s, true)).or_else(|| landing.check(&s)) { return Err(fail(i, s.sim().world.tick, f)) }
             }
             hashes.push(s.sim().hash());
         }
