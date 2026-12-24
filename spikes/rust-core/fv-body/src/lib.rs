@@ -422,7 +422,7 @@ impl Bodies {
             if let Some(o) = o { out.push((b.id, o)) }
             // A falling body has no foot down (a quadruped's fore pair too).
             if matches!(b.mode, Mode::Fall { .. }) { b.fore = [None, None] }
-            if tick % HEAT_EVERY == 0 { let air = air_cells(b, sim); give_heat(b, sim, &air) }
+            if tick % HEAT_EVERY == 0 { let air = air_cells(b, sim); give_heat(b, sim, &air, self.dries) }
         }
         out.extend(joint::step_all(&mut self.list, &sim.world));
         for (b, s0) in self.list.iter_mut().zip(marks) { tee::fold(b, s0 - b.store) }
@@ -590,14 +590,16 @@ fn spread(b: &mut Body, sim: &mut Sim, cells: &[[i64; 3]], uj: i64) {
 /// [`HEAT_TAU`] set (whole µJ; the rest stays in the body): a [`GROUND_SHARE`] through the feet
 /// into the cells under them, the rest into the air around it, from feet
 /// to head, spread evenly. No cell to take it: the body keeps it.
-fn give_heat(b: &mut Body, sim: &mut Sim, air: &[[i64; 3]]) {
+/// With `dries`, a person sweats off what of it can't leave dry (`water`).
+fn give_heat(b: &mut Body, sim: &mut Sim, air: &[[i64; 3]], dries: bool) {
     let held = (b.heat / Q_PER_UJ) as i64;
     let uj = held.min(HEAT_UJ_BASE + held / HEAT_TAU);
     if uj <= 0 { return }
     let ground = if matches!(b.mode, Mode::Fall { .. } | Mode::Climb(_) | Mode::Joint(joint::Joint { role: joint::Role::Carried, .. })) || wild::flying(b) { Vec::new() } else { ground_cells(b, sim) };
     let to_ground = if ground.is_empty() { 0 } else if air.is_empty() { uj } else { uj / GROUND_SHARE };
     spread(b, sim, &ground, to_ground);
-    spread(b, sim, air, uj - to_ground);
+    let to_air = if dries { water::sweats(b, sim, uj - to_ground, air) } else { uj - to_ground };
+    spread(b, sim, air, to_air.min((b.heat / Q_PER_UJ) as i64));
 }
 
 /// A landing's heat (`q`, made this tick): [`IMPACT_GROUND_PERMILLE`] of it

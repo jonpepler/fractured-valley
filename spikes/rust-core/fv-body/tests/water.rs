@@ -99,3 +99,49 @@ fn a_day_without_a_drink_makes_anyone_thirsty() {
     for _ in 0..100 { sim.step(); bodies.step(&mut sim); }
     assert!(bodies.list[0].thirst > 0, "bodies don't lose water yet");
 }
+
+/// A person sweats in the heat and at work, not in the cold: what of their
+/// heat can't leave dry. In damp heat the air takes less than they need to
+/// lose. An animal doesn't sweat (yet).
+#[test]
+fn people_sweat_when_they_must() {
+    let sat = |t: i64| fv_core::tables::tables().saturated_at(celsius(t));
+    let b = Body::new(1, Build::MAN, 70 * KG, [0; 3], Build::MAN.store_uj());
+    let g_h = |w: i64, t: i64, damp: i64| fv_body::water::sweat(&b, w * 1_000_000, celsius(t), sat(t) * damp / 100) as f64 * 3_600.0 / 1e6;
+    for (what, w) in [("at rest", 77), ("standing about", 135), ("walking fast", 400)] {
+        let row: Vec<String> = [0, 10, 20, 30, 40].iter().map(|&t| format!("{t} C {:.0}", g_h(w, t, 40))).collect();
+        eprintln!("{what}, {w} W: g/h at {}", row.join(", "));
+    }
+    assert_eq!(g_h(77, 20, 50), 0.0, "none at rest at 20 C");
+    assert_eq!(g_h(135, 10, 50), 0.0, "none standing about at 10 C");
+    assert!(g_h(77, 30, 40) > 0.0 && g_h(77, 40, 40) > g_h(77, 30, 40));
+    assert!(g_h(400, 20, 50) > 150.0, "hard at work it pours: {}", g_h(400, 20, 50));
+    assert!(g_h(400, 35, 95) < g_h(400, 35, 20) / 2.0, "damp heat");
+    assert!(g_h(3_000, 45, 5) < 900.0, "no more than the glands give");
+    let d = Body::new(1, Build::DEER, Build::DEER.mass, [0; 3], Build::DEER.store_uj());
+    assert_eq!(fv_body::water::sweat(&d, 200_000_000, celsius(35), 0), 0);
+}
+
+/// In a hot room a man loses more with the switch on than his breath and skin
+/// take, sheds the same heat, and the books are exact.
+#[test]
+fn sweat_is_booked() {
+    let mut w = common::world(40, 24, 24, 7, celsius(33));
+    let soil = Cell::solid_of(SOIL, 1000, 100, celsius(33), &w.subs);
+    for z in 0..4 { for y in 0..24 { for x in 0..40 { common::set(&mut w, x, y, z, soil) } } }
+    bond_all(&mut w, natural_bonds);
+    let mut sim = Sim::new(w, Sky::NIGHT);
+    let mut bodies = one(Build::MAN);
+    bodies.dries = true;
+    for t in 0..1_200 {
+        sim.step();
+        bodies.step(&mut sim);
+        if t % 60 == 0 {
+            assert_eq!((sim.energy_gap(), sim.mass_gap(), bodies.list[0].gap()), (0, 0, (0, 0)), "tick {t}");
+            assert!(sim.first_impossible().is_none() && bodies.list[0].first_impossible().is_none());
+        }
+    }
+    let rate = bodies.list[0].thirst as f64 * 60.0 / 1e6;
+    eprintln!("{rate:.0} g/h at 33 C");
+    assert!((60.0..400.0).contains(&rate), "{rate} g/h");
+}
