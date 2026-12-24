@@ -8,6 +8,7 @@
 #   spikes/single-model  engine (the single-model audit; 7 tests, ~4 min)
 #   spikes/units-rs      engine (the units crate; 14 tests, under a minute)
 #   spikes/matter-rs     engine (the matter crate on the units; 4 tests, under a minute)
+# nightly only: spikes/rust-core
 name: built-on-engine
 
 on:

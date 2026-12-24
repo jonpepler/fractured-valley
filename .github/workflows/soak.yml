@@ -10,6 +10,11 @@
 #   the last nightly reached (cached), with its repros uploaded.
 # - Both: the same scenarios natively and as wasm32 under Node, hash for
 #   hash after every action (12 seeds on push, 60 nightly).
+# The soaks and checks here meet new engine, wildlife and mind-lab code at
+# night (the known-bug tests run on every engine push: repros.yml).
+# nightly only: spikes/rust-core
+# nightly only: spikes/wildlife
+# nightly only: spikes/mind-lab
 name: soak
 
 on:

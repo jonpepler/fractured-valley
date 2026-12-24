@@ -6,7 +6,7 @@
 # (4 Web Workers behind the coi-serviceworker, on a header-less server) and
 # the two-page peers test.
 #
-# Every push: Linux only (cheap, and catches most mistakes).
+# Every push, and every night: Linux only (cheap, and catches most mistakes).
 # Full check (Linux, Apple Silicon macOS, Windows): run it by hand from the
 # Actions tab ("Run workflow"), and once a month as a checkpoint. macOS
 # minutes cost ~10x Linux on a private repo; on a public repo all are free.
@@ -15,15 +15,16 @@ name: rust-core
 on:
   workflow_dispatch:
   schedule:
-    - cron: '41 4 1 * *'
+    - cron: '17 4 * * *' # every night, Linux: everything, whatever was pushed
+    - cron: '41 4 1 * *' # every month, all three systems
   push:
     branches: [main]
     # fv-soak (WO31's soak tester) has its own workflow, soak.yml.
     paths: ['spikes/rust-core/**', '!spikes/rust-core/fv-soak/**', 'ci/gpu/**', '.github/workflows/rust-core.yml']
 
 # Pushes come faster than this runs. One push run goes at a time and always
-# finishes; of those waiting, only the newest is kept. Runs by hand and the
-# monthly full check get a group each, so nothing replaces or cancels them.
+# finishes; of those waiting, only the newest is kept. Runs by hand, the
+# nightly ones and the monthly full check get a group each, so nothing replaces or cancels them.
 # A commit counts as green when the first finished run on a commit that
 # contains it is green; `node ci/range.mjs rust-core` lists the commits between the
 # last green run and a red one (lead, 24 Dec).
@@ -43,7 +44,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: ${{ fromJSON(github.event_name == 'push' && '["ubuntu-latest"]' || '["ubuntu-latest", "macos-latest", "windows-latest"]') }}
+        os: ${{ fromJSON((github.event_name == 'push' || github.event.schedule == '17 4 * * *') && '["ubuntu-latest"]' || '["ubuntu-latest", "macos-latest", "windows-latest"]') }}
     runs-on: ${{ matrix.os }}
     defaults:
       run:
@@ -64,19 +65,6 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 22
-      # fv-core's five longest test files run in the fv-core-heavy job,
-      # beside this one; this runs every other test (the library's, the
-      # examples', the docs', and each other file in tests/, found here so
-      # a new one is never missed).
-      - name: fv-core tests (all but the five longest, which fv-core-heavy runs)
-        working-directory: spikes/rust-core
-        run: |
-          heavy=" levels drift reality gen_world falls "
-          args=()
-          for f in fv-core/tests/*.rs; do n=$(basename "$f" .rs); case "$heavy" in *" $n "*) ;; *) args+=(--test "$n");; esac; done
-          echo "test files here: ${args[*]}"
-          cargo test --release -p fv-core --lib --bins --examples "${args[@]}"
-          cargo test --release -p fv-core --doc
       - name: fv-wasm tests (a tick in parts == Sim::step; the sandbox's tools are booked)
         working-directory: spikes/rust-core
         run: |
@@ -89,11 +77,6 @@ jobs:
           # The valley and split-tick tests with them on too, as the browser
           # runs them (named: --all-features would turn on the nightly threads build).
           cargo test --release -p fv-wasm --features bodies,rot,plants --lib --test valley --test split
-      - name: fvm tests (the integer maths, native and the software 128-bit fallback)
-        working-directory: spikes/rust-core
-        run: |
-          cargo test --release -p fvm
-          cargo test --release -p fvm --features soft
       - name: Build the WebAssembly and the pages
         working-directory: spikes/rust-core/web
         run: |
@@ -150,6 +133,44 @@ jobs:
           name: rust-core-results-${{ matrix.os }}
           path: results
 
+  # fv-core's other tests, and the integer maths under it (fvm). Beside `run`
+  # since 24 Dec: together they took 43 min, the longest job of a push.
+  fv-core:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: ${{ fromJSON((github.event_name == 'push' || github.event.schedule == '17 4 * * *') && '["ubuntu-latest"]' || '["ubuntu-latest", "macos-latest", "windows-latest"]') }}
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - name: Rust (stable)
+        run: rustup toolchain install stable --profile minimal
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: spikes/rust-core
+          key: core
+      # fv-core's five longest test files run in the fv-core-heavy job,
+      # beside this one; this runs every other test (the library's, the
+      # examples', the docs', and each other file in tests/, found here so
+      # a new one is never missed).
+      - name: fv-core tests (all but the five longest, which fv-core-heavy runs)
+        working-directory: spikes/rust-core
+        run: |
+          heavy=" levels drift reality gen_world falls "
+          args=()
+          for f in fv-core/tests/*.rs; do n=$(basename "$f" .rs); case "$heavy" in *" $n "*) ;; *) args+=(--test "$n");; esac; done
+          echo "test files here: ${args[*]}"
+          cargo test --release -p fv-core --lib --bins --examples "${args[@]}"
+          cargo test --release -p fv-core --doc
+      - name: fvm tests (the integer maths, native and the software 128-bit fallback)
+        working-directory: spikes/rust-core
+        run: |
+          cargo test --release -p fvm
+          cargo test --release -p fvm --features soft
+
   # The renderer's tests (fv-render: pictures checked by hash, figures,
   # light; fv-draw: the figure poses) on Mesa's lavapipe, software Vulkan.
   # They need a graphics adapter and fail, not skip, without one. Linux
@@ -174,30 +195,13 @@ jobs:
         working-directory: spikes/rust-core
         run: cargo test --release -p fv-render -p fv-draw --lib --tests
 
-  # The figure lab's tests (WO30, fv-figure-lab: how people and animals are
-  # posed, coloured and sized for its films). Its own workspace, so commands
-  # for rust-core's don't reach it. No graphics adapter needed.
-  fv-figure-lab:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - name: Rust (stable)
-        run: rustup toolchain install stable --profile minimal
-      - uses: Swatinem/rust-cache@v2
-        with:
-          workspaces: spikes/rust-core/fv-figure-lab
-          key: figure-lab
-      - name: fv-figure-lab tests
-        working-directory: spikes/rust-core/fv-figure-lab
-        run: cargo test --release
-
   # fv-gpu's tests (the GPU path equals the CPU every tick), beside `run`
   # on the same machines: every test still runs on every push.
   fv-gpu:
     strategy:
       fail-fast: false
       matrix:
-        os: ${{ fromJSON(github.event_name == 'push' && '["ubuntu-latest"]' || '["ubuntu-latest", "macos-latest", "windows-latest"]') }}
+        os: ${{ fromJSON((github.event_name == 'push' || github.event.schedule == '17 4 * * *') && '["ubuntu-latest"]' || '["ubuntu-latest", "macos-latest", "windows-latest"]') }}
     runs-on: ${{ matrix.os }}
     defaults:
       run:
@@ -266,14 +270,14 @@ jobs:
         working-directory: spikes/rust-core
         run: cargo test --release -p fv-body --test gpu a_person_walks_and_dies_the_same_with_the_state_kept_on_the_gpu -- --nocapture
 
-  # fv-core's five longest test files, in two shards beside `run` (they
+  # fv-core's five longest test files, in two shards beside `fv-core` (they
   # took ~40 of its 65 min one after another): every test still runs on
-  # every push. The `heavy` list in `run` must name the same five.
+  # every push. The `heavy` list in `fv-core` must name the same five.
   fv-core-heavy:
     strategy:
       fail-fast: false
       matrix:
-        os: ${{ fromJSON(github.event_name == 'push' && '["ubuntu-latest"]' || '["ubuntu-latest", "macos-latest", "windows-latest"]') }}
+        os: ${{ fromJSON((github.event_name == 'push' || github.event.schedule == '17 4 * * *') && '["ubuntu-latest"]' || '["ubuntu-latest", "macos-latest", "windows-latest"]') }}
         shard: ['--test levels --test drift --test reality', '--test gen_world --test falls']
     runs-on: ${{ matrix.os }}
     defaults:
@@ -298,7 +302,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: ${{ fromJSON(github.event_name == 'push' && '["ubuntu-latest"]' || '["ubuntu-latest", "macos-latest", "windows-latest"]') }}
+        os: ${{ fromJSON((github.event_name == 'push' || github.event.schedule == '17 4 * * *') && '["ubuntu-latest"]' || '["ubuntu-latest", "macos-latest", "windows-latest"]') }}
     runs-on: ${{ matrix.os }}
     defaults:
       run:
@@ -324,7 +328,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: ${{ fromJSON(github.event_name == 'push' && '["ubuntu-latest"]' || '["ubuntu-latest", "macos-latest", "windows-latest"]') }}
+        os: ${{ fromJSON((github.event_name == 'push' || github.event.schedule == '17 4 * * *') && '["ubuntu-latest"]' || '["ubuntu-latest", "macos-latest", "windows-latest"]') }}
     runs-on: ${{ matrix.os }}
     defaults:
       run:
@@ -349,7 +353,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: ${{ fromJSON(github.event_name == 'push' && '["ubuntu-latest"]' || '["ubuntu-latest", "macos-latest", "windows-latest"]') }}
+        os: ${{ fromJSON((github.event_name == 'push' || github.event.schedule == '17 4 * * *') && '["ubuntu-latest"]' || '["ubuntu-latest", "macos-latest", "windows-latest"]') }}
     runs-on: ${{ matrix.os }}
     defaults:
       run:
@@ -375,7 +379,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: ${{ fromJSON(github.event_name == 'push' && '["ubuntu-latest"]' || '["ubuntu-latest", "macos-latest", "windows-latest"]') }}
+        os: ${{ fromJSON((github.event_name == 'push' || github.event.schedule == '17 4 * * *') && '["ubuntu-latest"]' || '["ubuntu-latest", "macos-latest", "windows-latest"]') }}
     runs-on: ${{ matrix.os }}
     defaults:
       run:

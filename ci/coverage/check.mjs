@@ -188,11 +188,50 @@ const silent = [
   ...files.filter(f => /^\.github\/workflows\//.test(f) && /FV_ALLOW_NO_GPU|FV_GPU_REQUIRED/.test(code(read(f)))).map(f => `${f} sets FV_ALLOW_NO_GPU (or the old FV_GPU_REQUIRED): GPU tests need a GPU in CI`)
 ]
 
+// A push to a folder a tested crate is built from must run its tests: the
+// workflow's `paths` has to take in the crate and everything it depends on by
+// path (lead, 24 Dec). A folder left to the nightly run is named in the
+// workflow, `# nightly only: <folder>`, and the workflow must run daily.
+const pathDeps = (dir, dev, seen = new Set()) => {
+  if (seen.has(dir) || !files.includes(`${dir}/Cargo.toml`)) return seen
+  seen.add(dir)
+  let section = ''
+  const next = read(`${dir}/Cargo.toml`).split('\n').flatMap(line => {
+    section = /^\[(.+)\]/.exec(line)?.[1] ?? section
+    const path = /^[^#]*\bpath\s*=\s*"([^"]+)"/.exec(line)?.[1]
+    return path && section.includes('dependencies') && (dev || !section.includes('dev-')) ? [normalize(join(dir, path))] : []
+  })
+  for (const d of next) pathDeps(d, false, seen)
+  return seen
+}
+/** Does a push that changes something in `dir` start the workflow? */
+const startsOn = (text, dir) => {
+  const push = /^ {2}push:\s*\n((?: {4,}.*\n|\s*\n)*)/m.exec(text)?.[1]
+  if (push === undefined) return false
+  const list = /paths:\s*(\[[^\]]*\]|(?:\n\s+- .*)+)/.exec(push)?.[1]
+  if (!list) return true
+  const file = `${dir}/src/lib.rs`
+  return [...list.matchAll(/['"]([^'"]+)['"]/g)].map(m => m[1]).reduce((on, p) => {
+    const glob = p.replace(/^!/, '')
+    const hit = glob.endsWith('/**') ? file.startsWith(glob.slice(0, -2)) : glob === '**' || glob === file
+    return hit ? !p.startsWith('!') : on
+  }, false)
+}
+const daily = text => /cron:\s*['"]\S+ \S+ \* \* \*['"]/.test(text)
+const workflows = new Map(files.filter(f => /^\.github\/workflows\//.test(f)).map(f => [basename(f), read(f)]))
+const atNight = (raw, dep) => daily(raw) && [...raw.matchAll(/^# nightly only: (\S+)/gm)].some(([, d]) => dep === d || dep.startsWith(`${d}/`))
+const missed = crates.flatMap(crate => {
+  const by = [...new Set(commands.filter(c => inPackages(c, crate)).map(c => c.where.split(' ')[0]))]
+  if (by.length === 0) return []
+  return [...pathDeps(crate.dir, true)].filter(dep => !by.some(w => startsOn(code(workflows.get(w)), dep) || atNight(workflows.get(w), dep)))
+    .map(dep => `${by.join(', ')}: a push to ${dep} starts no test of ${crate.dir}, which is built from it. Add '${dep}/**' to the workflow's paths (or \`# nightly only: ${dep}\` if it runs daily)`)
+})
+
 const gaps = new Map(read('ci/coverage/gaps.tsv').split('\n').filter(l => l && !l.startsWith('#')).map(l => { const [what, owner, filed, why] = l.split('\t'); return [what, { owner, filed, why, line: l }] }))
 let bad = 0
 const fail = text => { bad++; console.log(`::error::${text}`) }
 if (process.argv.includes('--jobs')) console.log([...runBy].filter(([, by]) => by.size > 0).map(([w, by]) => `${w}\t${inWords(by)}`).sort().join('\n'))
-for (const m of [...misplaced, ...silent]) fail(m)
+for (const m of [...misplaced, ...silent, ...missed]) fail(m)
 if (process.argv.includes('--list')) console.log(list.sort().join('\n'))
 const wrong = (what, g) => {
   if (!g.owner || !/^\d{4}-\d\d-\d\d$/.test(g.filed ?? '') || !g.why) return `gaps.tsv: needs an owner, a date and a reason: ${g.line}`
