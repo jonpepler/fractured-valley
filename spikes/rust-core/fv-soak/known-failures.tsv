@@ -28,9 +28,10 @@ heavier_load_leaves_a_rotten_table_standing	meta_load	substance: 5|its bonds wer
 grass_landing_in_water_keeps_its_heat_spread	temp_range	solid |(grass), its heat in the wrong part	engine (bug 27: a piece landing in water puts all its heat in the core)	repros/2026-12-24-grass-lands-in-water	27	2026-12-24
 landed_stone_keeps_air_inside	gas_density	of gas in 10 ml|(stone), mostly air	engine (bug 12: air left in landed blocks)	repros/2026-12-22-landed-block-air	12	2026-12-22
 stone_past_the_critical_point_flashes_its_pore_water	gas_density	(stone), steam past saturation	engine (bug 10: no limit on steam above 374 °C)	repros/2026-12-22-edge-hot-box-gas-near-0K-after-grow	10	2026-12-22
-a_warm_burrow_keeps_its_air	gas_thin	air at 0.0|in a box, under cover	engine (bug 30: the lowest air in a warm closed space vanishes)	repros/2026-12-24-warm-room-loses-air	30	2026-12-24
-a_warm_stone_room_keeps_its_air_even	native-only	(matches no soak failure)	engine (bug 30: the lowest air in a warm closed space vanishes)	repros/2026-12-24-warm-room-loses-air	30	2026-12-24
-a_warm_wooden_room_keeps_its_air_even	native-only	(matches no soak failure)	engine (bug 30: the lowest air in a warm closed space vanishes)	repros/2026-12-24-warm-room-loses-air	30	2026-12-24
+a_warm_burrow_keeps_its_air	gas_thin	air at 0.0|in a box, under cover	engine (bug 30: a sealed room loses its air through its walls)	repros/2026-12-24-warm-room-loses-air	30	2026-12-24
+a_warm_stone_room_keeps_its_air_even	native-only	(matches no soak failure)	engine (bug 30: a sealed room loses its air through its walls)	repros/2026-12-24-warm-room-loses-air	30	2026-12-24
+a_warm_wooden_room_keeps_its_air_even	native-only	(matches no soak failure)	engine (bug 30: a sealed room loses its air through its walls)	repros/2026-12-24-warm-room-loses-air	30	2026-12-24
+a_warm_earth_room_keeps_its_air_even	native-only	(matches no soak failure)	engine (bug 30: a sealed room loses its air through its walls)	repros/2026-12-24-warm-room-loses-air	30	2026-12-24
 a_generated_world_without_levels_saves_and_loads	native-only	(matches no soak failure)	engine (bug 31: a generated world without levels saves but does not load)	(in the test)	31	2026-12-24
 a_block_that_keeps_landing_packs_in_air	gas_density	(soil), mostly air	engine (bug 32: a block that never rests gains air at each landing)	runs/host-p4/repros/2026-12-24-gas-density-gas-seed7100173	32	2026-12-24
 air_stays_level_when_a_planted_birch_wakes_the_valley	native-only	(matches no soak failure)	engine (bug 19: air thins when coarse bricks turn fine)	runs/host-p2/repros/2026-12-24-air-thin-planted-birch-seed5002324	19	2026-12-24

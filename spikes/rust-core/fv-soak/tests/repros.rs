@@ -671,27 +671,42 @@ fn stone_past_the_critical_point_flashes_its_pore_water() {
     play("scene ground 8 8 8 1\nstep 1\nput lo4 lo4 3 1x1x1 solid:1 900\nstep 1\n");
 }
 
-/// Bug 30 (host p2 seed 5002240, long hidden under bug 19's line): in a closed
-/// room whose air starts 15 °C warmer than its walls, the bottom layer of air
-/// is gone within a second and never comes back: in a stone room it holds
-/// 7 to 11 mg a cell under others with 1,200, all at 15 °C.
+/// Bug 30 (host p2 seed 5002240, long hidden under bug 19's line): a sealed
+/// room whose air starts 15 °C warmer than its walls loses its air. With wooden
+/// or soil walls 89 g becomes 4 g in 30 s and 1 g in 75 s, out through the
+/// walls; a room at one temperature, or with one open cell, keeps it. Stone
+/// walls hold it in, but its pressure never evens out. The shell is bonded:
+/// as first filed it was loose, and its roof fell in (engine worker, 24 Dec).
 fn a_warm_room_evens_out(sub: u8) {
-    use fv_core::{cell::Cell, rad::Sky, sim::Sim, substance::*, units::*, world::World};
+    use fv_core::{cell::*, rad::Sky, sim::Sim, substance::*, units::*, world::World};
     let (t, warm) = (celsius(15), celsius(30));
     let mut w = World::new(16, 16, 14, 1, t);
     let subs = w.subs.clone();
     for y in 0..16 { for x in 0..16 { w.set(x, y, 0, Cell::solid_of(STONE, 1_000, 2, t, &subs)) } }
     let inside = |x: usize, y: usize, z: usize| (2..5).contains(&z) && (5..10).contains(&y) && (5..10).contains(&x);
+    let shell = |x: usize, y: usize, z: usize| (1..6).contains(&z) && (4..11).contains(&y) && (4..11).contains(&x) && !inside(x, y, z);
     for z in 1..6 { for y in 4..11 { for x in 4..11 {
-        w.set(x, y, z, if inside(x, y, z) { Cell::air(warm, &subs) } else { Cell::solid_of(sub, 1_000, 2, t, &subs) });
+        let mut c = if inside(x, y, z) { Cell::air(warm, &subs) } else { Cell::solid_of(sub, 1_000, 2, t, &subs) };
+        if shell(x, y, z) {
+            if shell(x + 1, y, z) { c.bonds |= BOND_X }
+            if shell(x, y + 1, z) { c.bonds |= BOND_Y }
+            if shell(x, y, z + 1) { c.bonds |= BOND_Z }
+        }
+        w.set(x, y, z, c);
     }}}
     let mut sim = Sim::new(w, Sky::NIGHT);
     for _ in 0..600 { sim.step(); }
     assert_eq!((sim.energy_gap(), sim.mass_gap()), (0, 0), "books");
     let mut air = Vec::new();
-    for z in 2..5 { for y in 5..10 { for x in 5..10 { let c = sim.world.get(x, y, z); air.push((c.gas_mass().0 / 1_000, c.gas_temperature().celsius_f64().round() as i64, [x, y, z])) } } }
+    for z in 1..6 { for y in 4..11 { for x in 4..11 {
+        let c = sim.world.get(x, y, z);
+        assert_eq!(c.substance != NONE, shell(x, y, z), "the room itself must stand: [{x}, {y}, {z}]");
+        if inside(x, y, z) { air.push((c.gas_mass().0 / 1_000, c.gas_temperature().celsius_f64().round() as i64, [x, y, z])) }
+    }}}
     let (least, most) = (*air.iter().min().unwrap(), *air.iter().max().unwrap());
-    let mean = air.iter().map(|a| a.0).sum::<i64>() / air.len() as i64;
+    let total = air.iter().map(|a| a.0).sum::<i64>();
+    let mean = total / air.len() as i64;
+    assert!(total >= 80_000, "30 s on: {total} mg of air left of 89,000 or so");
     assert!(least.0 * 100 >= mean * 85 && most.0 * 100 <= mean * 115, "30 s on: least {least:?}, most {most:?} (mg, °C, where), mean {mean} mg");
 }
 
@@ -700,6 +715,9 @@ fn a_warm_stone_room_keeps_its_air_even() { a_warm_room_evens_out(fv_core::subst
 
 #[test]
 fn a_warm_wooden_room_keeps_its_air_even() { a_warm_room_evens_out(fv_core::substance::WOOD) }
+
+#[test]
+fn a_warm_earth_room_keeps_its_air_even() { a_warm_room_evens_out(fv_core::substance::SOIL) }
 
 /// Bug 30 underground: a pocket of air at 30 °C under the turf loses four
 /// fifths of its air in 75 s and stays so. At 15 °C it is fine.
