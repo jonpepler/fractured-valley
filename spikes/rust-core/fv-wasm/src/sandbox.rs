@@ -927,8 +927,8 @@ impl Sandbox {
     }
 
     /// Before a skip ahead: whoever is dying comes down first and lies as
-    /// flesh (a second or two of ticks), so no one hangs in the air for a
-    /// month.
+    /// flesh, so no one hangs in the air for a month: up to 370 ticks of the
+    /// world first (18.5 s of its time), usually 20 to 40.
     #[cfg(all(feature = "bodies", feature = "rot"))]
     fn land(&mut self) {
         // (The longest fall, and the longest wait for the valley's ground.)

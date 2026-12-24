@@ -1338,9 +1338,9 @@ fn main() {
                 } else if search {
                     label(&mut px, width, height, &[SEARCH_CAPTION[0], SEARCH_CAPTION[1], &line2, &line3]);
                 } else if a.scene == "death" {
-                    label(&mut px, width, height, &["SIMULATED: bodies, and their flesh and where it lies (fv-body); coats (fv-rot)", "SCRIPTED: when each dies (nothing kills it). OVERLAID: text", "NOT SHOWN: the animals' fall (one tick). Flesh is dark until the light catches up", &line2]);
+                    label(&mut px, width, height, &["SIMULATED: bodies, and their flesh and where it lies (fv-body); coats (fv-rot)", "SCRIPTED: when each dies (nothing kills it). OVERLAID: text", "NOT SHOWN: the animals' fall (one tick)", &line2]);
                 } else if a.scene == "collapse" {
-                    label(&mut px, width, height, &["SIMULATED: how they come down, where they stop, their flesh (fv-body)", "SCRIPTED: when each dies (nothing kills it). DRAWN ONLY: the arms. OVERLAID: text", "Flesh is dark until the light catches up", &line2]);
+                    label(&mut px, width, height, &["SIMULATED: how they come down, where they stop, their flesh (fv-body)", "SCRIPTED: when each dies (nothing kills it). DRAWN ONLY: the arms. OVERLAID: text", &line2]);
                 } else if a.scene == "roe" {
                     label(&mut px, width, height, &["SIMULATED: when each is down, its weight on the ground (fv-body)", "DRAWN ONLY: the order it goes down and gets up in. SCRIPTED: when", &line2]);
                 } else if a.scene == "postures" {

@@ -692,6 +692,17 @@ impl Body {
          self.mass() - (self.start_mass + self.taken_mass - self.given_mass))
     }
 
+    /// The first of its stores that holds less than nothing (as
+    /// `World::first_impossible` for a cell), if any does. Its food energy may:
+    /// one at the end of its fat still pays for its last steps.
+    pub fn first_impossible(&self) -> Option<&'static str> {
+        let (m, e) = self.mouth();
+        [("frame", self.frame as i128), ("lean tissue", self.lean as i128), ("fat", (self.frame - self.lean) as i128), ("heat", self.heat), ("stomach", self.stomach_mass as i128), ("food energy in the stomach", self.stomach),
+         ("water in the gut", self.gut_water as i128), ("ash in the gut", self.gut_ash as i128), ("warmth of the gut", self.gut_heat), ("food absorbed", self.absorbed as i128), ("mouth", m as i128), ("food energy in the mouth", e)]
+            .into_iter().find(|x| x.1 < 0).map(|x| x.0)
+            .or_else(|| self.hands.iter().flatten().any(|h| h.water < 0 || h.energy < 0 || h.solid.iter().any(|&v| v < 0)).then_some("hands"))
+    }
+
     /// Weight, µN (m·9.80665 m/s²; the world's structure uses the same g).
     pub fn weight_un(&self) -> i64 { (self.mass() as i128 * 980_665 / 100_000_000) as i64 }
 

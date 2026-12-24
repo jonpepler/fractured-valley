@@ -32,7 +32,7 @@ fn scene(seed: u64, more: impl Fn(usize, usize, usize) -> bool) -> Sim {
 fn check(sim: &Sim, bodies: &Bodies, what: &str) {
     assert_eq!((sim.energy_gap(), sim.mass_gap()), (0, 0), "world books: {what}");
     assert_eq!(sim.first_impossible(), None, "{what}");
-    for b in &bodies.list { assert_eq!(b.gap(), (0, 0), "body {} books: {what}", b.id) }
+    for b in &bodies.list { assert_eq!((b.gap(), b.first_impossible()), ((0, 0), None), "body {} books: {what}", b.id) }
 }
 
 /// What came of one: when each joint first came near the ground (ticks), its

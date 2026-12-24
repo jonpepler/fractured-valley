@@ -114,7 +114,7 @@ fn run(sim: &mut Sim, bodies: &mut Bodies, days: u64, sleep: u64, walk: u64, mut
             assert_eq!(b.starving, 0);
             s_expect += a - s_expect / TEE_TICKS;
             assert_eq!(b.active_sum, s_expect, "day {day} tick {t}: Ā's sum");
-            assert_eq!(b.gap(), (0, 0), "day {day} tick {t}: body books");
+            assert_eq!((b.gap(), b.first_impossible()), ((0, 0), None), "day {day} tick {t}: body books");
             if t % HOUR == 0 { assert_eq!((sim.energy_gap(), sim.mass_gap()), (0, 0), "world books day {day} tick {t}") }
             d.bmr += bmr;
             d.n += n;

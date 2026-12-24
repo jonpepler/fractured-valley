@@ -44,7 +44,7 @@ fn joules(q: i128) -> f64 { fv_body::units::joules(q) }
 fn check(sim: &Sim, bodies: &Bodies, what: &str) {
     assert_eq!((sim.energy_gap(), sim.mass_gap()), (0, 0), "world books: {what}");
     assert!(sim.first_impossible().is_none(), "impossible: {what}: {:?}", sim.first_impossible());
-    for b in &bodies.list { assert_eq!(b.gap(), (0, 0), "body {} books: {what}", b.id) }
+    for b in &bodies.list { assert_eq!((b.gap(), b.first_impossible()), ((0, 0), None), "body {} books: {what}", b.id) }
 }
 
 fn cell(sim: &Sim, c: [i64; 3]) -> Cell { *sim.world.get(c[0] as usize, c[1] as usize, c[2] as usize) }
@@ -843,4 +843,46 @@ fn a_death_in_a_sealed_room_leaves_its_air_alone() {
     assert!(seeps(&dead).abs() < 20.0 && seeps(&alive).abs() < 20.0, "the room keeps its air");
     // (Warmest, so thinnest, against the body: nearer at 5 cm.)
     assert!(dead.2 < 100.0 && alive.2 < 100.0, "as dense as warm air is: {} and {} ‰", dead.2, alive.2);
+}
+
+/// A hare's 100 g of fat, too little to bear anything, lies on its trunk, not
+/// off by itself; and one with more fat than its flesh has water to make way
+/// for (no real one) still dies with every µg and joule in the world.
+#[test]
+fn a_little_lump_of_fat_lies_on_the_trunk() {
+    for (what, build, mass, fat) in [("a hare", Build::HARE, Build::HARE.mass, 100_000_000i64), ("a fox", Build::FOX, Build::FOX.mass, 130_000_000), ("a roe", Build::DEER, Build::DEER.mass, 150_000_000),
+        ("a tit, two thirds fat", Build::GREAT_TIT, Build::GREAT_TIT.mass, Build::GREAT_TIT.mass * 2 / 3)] {
+        let mut sim = Sim::new(scene(true), Sky::NIGHT);
+        let mut bodies = Bodies::default();
+        bodies.add(Body::new(1, build, mass, at(20, 12), fat * FAT_UJ_PER_UG));
+        let d = bodies.die(1, &mut sim).unwrap();
+        check(&sim, &bodies, what);
+        assert_eq!((d.die_fat_q, d.die_unplaced_mass), (0, 0), "{what}");
+        let lump: Vec<_> = d.flesh.iter().filter(|&&c| cell(&sim, c).substance == fat_id(&sim)).collect();
+        assert!(!lump.is_empty(), "{what}");
+        let near = |c: &[i64; 3]| d.flesh.iter().any(|o| o != c && cell(&sim, *o).substance == flesh_id(&sim) && (0..3).all(|k| (o[k] - c[k]).abs() <= 1));
+        for c in &lump { assert!(near(c), "{what}: {c:?} lies by itself among {:?}", d.flesh) }
+        if build.plan != Build::GREAT_TIT.plan && S == 1 { assert!(d.flesh.contains(&[lump[0][0], lump[0][1], lump[0][2] - 1]), "{what}: on the trunk") }
+        let sum: i64 = d.flesh.iter().map(|&c| wet(&cell(&sim, c))).sum();
+        assert_eq!(sum, d.mass, "{what}: to the µg");
+        tick_on(&mut sim, &mut bodies, 40, what);
+    }
+}
+
+/// One with no heat to give, lifted onto a bank or breathing out its last
+/// vapour: its flesh is a hair cooler, and nothing is below nothing.
+#[test]
+fn the_cold_die_with_no_debt() {
+    let mut sim = Sim::new(scene(true), Sky::NIGHT);
+    let mut bodies = Bodies::default();
+    let id = bodies.place(20 * S as i64, 12 * S as i64, 4 * S as i64, Build::MAN, &sim.world);
+    for _ in 0..19 { sim.step(); bodies.step(&mut sim); }
+    let b = bodies.get_mut(id).unwrap();
+    // (All its heat given at once.)
+    b.given += b.heat;
+    b.heat = 0;
+    let d = bodies.die(id, &mut sim).unwrap();
+    check(&sim, &bodies, "cold");
+    assert_eq!((d.die_fat_q, d.die_unplaced_mass), (0, 0));
+    assert!((0..Q_PER_UJ * 1_000_000).contains(&d.die_unplaced_q), "{} J", joules(d.die_unplaced_q));
 }

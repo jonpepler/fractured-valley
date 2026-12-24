@@ -179,8 +179,13 @@ pub fn tissue_chemical_uj(wet: i64) -> i64 {
 /// it (800 g dry a litre).
 pub const FAT_LEAST: i64 = 10 * (CELL / 1_000) * (CELL / 1_000) * (CELL / 1_000);
 /// Whether this kind of body has too little fat for that at its usual mass:
-/// it is part of its flesh always (module docs).
-pub const fn mixes(b: &Build) -> bool { b.fat < FAT_LEAST }
+/// it is part of its flesh always (module docs), as long as its `lean` tissue
+/// has the water to make way for `fat` ([`fits`]).
+pub fn mixes(b: &Build, lean: i64, fat: i64) -> bool { b.fat < FAT_LEAST && fits(lean, fat) }
+/// Whether `fat` µg of fat can be mixed into `lean` µg of tissue: 1.51 g of
+/// its water makes way for each gram ([`mixed`]), so up to 31 % of a body.
+/// Fatter, its fat lies in cells of its own.
+fn fits(lean: i64, fat: i64) -> bool { mixed(lean, fat).1 >= 0 }
 
 /// `lean` µg of tissue with `fat` µg of fat mixed into it: solid parts and
 /// water, µg. The fat is the volatile matter that holds its energy (to a µg of
@@ -195,7 +200,7 @@ fn mixed(lean: i64, fat: i64) -> ([i64; 3], i64) {
 /// [`BODY_T`], µJ, from absolute zero as fv-core counts it: as it lies dead.
 /// (Fat's heat capacity is flesh's dry matter's.)
 pub fn tissue_warmth_uj(b: &Build, lean: i64, fat: i64) -> i64 {
-    let (s, w) = if mixes(b) { mixed(lean, fat) } else { let ([v, c, m], w) = flesh_parts(lean); ([v + fat, c, m], w) };
+    let (s, w) = if mixes(b, lean, fat) { mixed(lean, fat) } else { let ([v, c, m], w) = flesh_parts(lean); ([v + fat, c, m], w) };
     warmth_uj(s, w, FLESH_HEAT)
 }
 
@@ -745,7 +750,7 @@ impl Bodies {
         // (As it will be after its last breath, below.)
         let fat = breath::due(b).fat;
         let gut = gut_parts(b.stomach_mass - b.absorbed + mouth.0, ((b.stomach + mouth.1) / Q_PER_UJ) as i64, b.gut_water);
-        let fats = if mixes(&b.build) || fat < FAT_LEAST { Vec::new() } else { fatty(fat_id, fat, &subs) };
+        let fats = if fits(b.lean, fat) && (b.build.fat < FAT_LEAST || fat < FAT_LEAST) { Vec::new() } else { fatty(fat_id, fat, &subs) };
         let (mut lean, mut water) = flesh_parts(b.lean);
         let mut warmth = 0;
         // What its food energy is in the world, beyond its lean tissue's.
@@ -837,7 +842,23 @@ impl Bodies {
         inner.sort();
         let (f, l): (Vec<_>, Vec<_>) = flesh[..sound].iter().copied().partition(|x| x.0 == fat_id);
         for (x, at) in f.into_iter().chain(l).zip(&inner) { flesh[at.3] = x }
-        for &b in &order[cells.len()..] { cells.push(plan.next(sim, b).ok_or(Refused::NoRoom)?) }
+        for k in cells.len()..order.len() {
+            // A little fat, too light to lie under anything, goes on the flesh
+            // nearest the belly that doesn't make the body lie higher (in the
+            // fold of a leg, by a flat trunk), else on the trunk.
+            let on = if k < flesh.len() && flesh[k].0 == fat_id && !cells.is_empty() {
+                let high = cells.iter().map(|c| c[2]).max().unwrap();
+                let belly = inner.first().map_or(cells[0], |p| cells[p.3]);
+                let mut on: Vec<(bool, i64, usize)> = cells.iter().filter_map(|c| {
+                    let col = plan.cols.iter().position(|q| q[..] == c[..2])?;
+                    Some((plan.top[col] >= high, (c[0] - belly[0]).pow(2) + (c[1] - belly[1]).pow(2), col))
+                }).collect();
+                on.sort();
+                on.dedup();
+                on.into_iter().find_map(|(_, _, col)| plan.put_on(sim, col, order[k]))
+            } else { None };
+            cells.push(on.or_else(|| plan.next(sim, order[k])).ok_or(Refused::NoRoom)?);
+        }
 
         // The joint act ends: the partner is let go.
         let mut b = self.list.remove(i);
@@ -852,13 +873,14 @@ impl Bodies {
         let air = crate::air_cells(&b, sim);
         let store = b.store;
         breath::breathe(&mut b, sim, &air);
-        // (Fat it would burn after that breath is in its flesh already.)
-        b.heat += b.store - store;
+        let breath_q = had - b.energy();
+        // Its heat from here on, so that none is ever below nothing in the
+        // body. (Fat it burnt after that breath is in its flesh already.)
+        let mut heat = b.heat + b.store - store;
         b.store = store;
         // Under a µg of fat, and of flesh to hold it: rounding.
         let over = b.store - q_of_uj(fat_uj);
-        if (0..q_of_uj(FAT_UJ_PER_UG + FLESH_CHEMICAL.0)).contains(&over) { b.heat += over; b.store -= over; }
-        let breath_q = had - b.energy();
+        if (0..q_of_uj(FAT_UJ_PER_UG + FLESH_CHEMICAL.0)).contains(&over) { heat += over; b.store -= over; }
         let m0 = b.mass();
         // Gravity's work, to heat: how far its weight
         // comes down to where its flesh lies, or is lifted: from its joints'
@@ -876,8 +898,13 @@ impl Bodies {
         let now = match &b.mode { Mode::Collapse(c) => crate::collapse::com(&c.at) / 1000, _ => b.pos[2] };
         let wk = potential(m, now - (high / all.max(1)) as i64);
         b.gravity_work += wk;
-        b.heat += wk;
-        let e0 = b.energy();
+        heat += wk;
+        // What it hasn't the heat for (the vapour of its breath, lifting it up
+        // a bank) its flesh gives, a hair cooler.
+        let short = heat.min(0).div_euclid(Q_PER_UJ);
+        warmth += short as i64;
+        b.heat = heat - short * Q_PER_UJ;
+        let e0 = b.energy() + short * Q_PER_UJ;
         let mass = b.frame + b.stomach_mass + b.mouth().0;
         let (world_uj0, world_mass0) = (sim.books.commands, sim.books.commands_mass);
         let mut d = Death { id, mass, given: e0 + breath_q, breath_q, breath_mass: m - m0, coat, coats, lies, ..Death::default() };

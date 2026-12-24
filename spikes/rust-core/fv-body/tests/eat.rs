@@ -45,7 +45,7 @@ fn scene() -> World {
 fn check(sim: &Sim, bodies: &Bodies, tick: u64) {
     assert_eq!((sim.energy_gap(), sim.mass_gap()), (0, 0), "world books at tick {tick}");
     assert!(sim.first_impossible().is_none(), "impossible at tick {tick}");
-    for b in &bodies.list { assert_eq!(b.gap(), (0, 0), "body {} books at tick {tick}", b.id) }
+    for b in &bodies.list { assert_eq!((b.gap(), b.first_impossible()), ((0, 0), None), "body {} books at tick {tick}", b.id) }
 }
 
 /// The take under way: a stooping take (`Mode::Take`), or, for food at
