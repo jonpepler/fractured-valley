@@ -85,17 +85,22 @@ pub struct Sim {
     pub diag: Diag,
 }
 
-/// Den-raising species (`species::dens`): for this many days a mother suckles her young from up
-/// to `DEN_CM` away (a labelled stand-in for her trips back to the earth) [U]; from then to twice
-/// the weaning age she brings them food (`provision_target`).
+/// Den-raising species (`species::dens`): for this many days the cubs keep to the earth on milk alone,
+/// the vixen coming back to suckle them (`brain::visit_young`) and the dog fox feeding her; from
+/// then to twice the weaning age both bring the cubs food (`provision_target`).
 pub const DEN_D: u32 = 28;
+/// What food in the mouth counts as for protein: a load is held as lean and fat, not by what it was, and
+/// voles, insects, carrion, worms and rabbits have one figure for lean (`species::PROTEIN_PM`, checked here).
+const MEAT_FK: usize = 5;
+const _: () = { let p = crate::species::PROTEIN_PM; assert!(p[3] == p[MEAT_FK] && p[4] == p[MEAT_FK] && p[7] == p[MEAT_FK] && p[8] == p[MEAT_FK]); };
 /// A den-raising parent carries food to its young down to this condition (per mille of its most
 /// fat), and suckles down to `DEN_MILK_FLOOR_PM`; the dog fox feeds a vixen for her last
 /// `LATE_PREG_D` days of pregnancy (`Sim::provision_target`) [D/U there].
 pub const DEN_PROVISION_PM: i64 = 150;
 pub const DEN_MILK_FLOOR_PM: i64 = 100;
 pub const LATE_PREG_D: u32 = 14;
-pub const DEN_CM: i64 = 20_000;
+/// How far off a den-raiser still provides for family (cm) [U: about across a territory].
+pub const FAMILY_CM: i64 = 150_000;
 
 /// The most earthworm a forager takes in a tick (mg dry): an experienced fox on a good worming night
 /// caught 4 worms a minute, a cub learning 1 (Macdonald 1980, *Z. Tierpsychol.* 52: 171–200 [U, via
@@ -103,11 +108,16 @@ pub const DEN_CM: i64 = 20_000;
 /// 17 kJ/g, which matches an adult *Lumbricus terrestris* of 3–5 g fresh at about 16 % dry matter
 /// [U]. 4 × 0.6 g a minute is 600 mg a 15 s tick [D] (a young body's bite is smaller, `Sim::eat`).
 pub const WORM_MG_TICK: i64 = 600;
+/// What a fox picks up of insects in a tick at the most (mg dry): a large beetle, one at a time [U]: a
+/// ground beetle 20-25 mm long weighs 83-150 mg dry (0.03069 L^2.63885 for carabids [S], [D]). A
+/// full bite of the small bugs and spiders on a tile, which feed the tits, had insects at 30 % of a
+/// fox's summer food.
+pub const BEETLE_MG_TICK: i64 = 100;
 
 /// **Rabbit hunting (`Food::Rabbits`).** A fox hunting on the rabbit field makes a kill each tick
-/// with a chance by the rabbits on its tile (D, mg), a Holling type II rate per tick of
-/// searching: `RABBIT_CATCH_PPM` (per million a tick) × D / (D + `RABBIT_HALF_MG`), scaled by the
-/// hunter's lean share. A fox hunts on down to `brain::rabbit_gud` (1.4 g a tile, 0.6
+/// with a chance by the rabbits on its tile (D, mg), a Holling type III rate (`rabbit_ppm`) per tick of
+/// searching: `RABBIT_CATCH_PPM` (per million a tick) × D² / (D² + `RABBIT_HALF_MG`²), scaled by the
+/// hunter's lean share. A fox hunts on down to `brain::rabbit_gud` (4.8 g a tile, 2.1
 /// rabbits/ha), where a night's hunting just pays its day. At the edge capacity (15 rabbits/ha)
 /// that is a kill in about two hours' hunting [U: no British rate read; foxes stalk and rush
 /// rabbits feeding near cover, and most kills are of young rabbits in summer (Macdonald 1987 [S,
@@ -116,7 +126,45 @@ pub const WORM_MG_TICK: i64 = 600;
 /// range (0.3–0.7 ha [U, wildlifeonline]), since the field spreads each rabbit over its range.
 pub const RABBIT_CATCH_PPM: u64 = 3_125;
 pub const RABBIT_HALF_MG: i64 = crate::world::RABBIT_K_EDGE / 2;
+/// The chance (per million a tick) that a grown fox hunting rabbits at `d` mg a tile makes a kill: a
+/// type III response, `RABBIT_CATCH_PPM` × D² / (D² + H²). Foxes in central and southern Spain took
+/// rabbits so, little where they were scarce and freely where they were common (Delibes-Mateos et al.
+/// 2008, *Eur. J. Wildl. Res.* 54: 71-78 [S, abstract]). As a type II, D / (D + H), foxes ate
+/// 80-90 % rabbit in January and had hunted three in four of them out by June.
+pub fn rabbit_ppm(d: i64) -> i64 {
+    let (d, h) = (d.max(0) as i128, RABBIT_HALF_MG as i128);
+    (RABBIT_CATCH_PPM as i128 * d * d / (d * d + h * h)) as i64
+}
 pub const RABBIT_KILL_R: i32 = 4;
+
+/// Share of encounters in which a roe doe attacks a fox near her fawn (29 of 49), and of those
+/// attacks that drive it off (26 of 29), ‰ [S: Jarnemo 2004, J. Ethol. 22: 167–173].
+const DOE_ATTACK_PM: u64 = 592;
+const DOE_DETER_PM: u64 = 897;
+
+/// **One litter to a fox territory.** A vixen does not conceive (but for `SUBORDINATE_PM`) while an
+/// older one lives within this (cm): how far apart the middles of 2.7 km² territories lie when they
+/// fill the ground (d² × √3/2 = 2.7 km²) [D]. On lowland British farmland fox groups held a pair and
+/// one litter, half of them with an extra vixen that did not breed, on 2.7 km² each [S, search
+/// summary]; that the older one breeds is a stand-in for rank [U]. (With every vixen breeding, the 6-8
+/// foxes that wintered on 2.56 km² were 14-29 by the end of March; at 930 m, one territory's radius, they
+/// were still 14-26, seeds 1-3.)
+pub const LITTER_CM: i64 = 177_000;
+/// The chance in a year that a vixen with an older one near breeds all the same, per mille [U: 100;
+/// between farmland groups, where the extra vixen did not breed [S, search summary] and about 60 % of
+/// vixens near Oxford were barren (Macdonald, via wildlifeonline), and crowded Bristol, where dominant
+/// vixens bred every year and subordinates in 56 % of chances (Whiteside et al. 2011, *PLoS ONE* 6:
+/// e22145 [S, read], citing Baker et al. 2004)].
+pub const SUBORDINATE_PM: u64 = 100;
+
+/// How near a male must be, at midnight, for a female in season to have met him (cm), by species: the
+/// stand-in for finding a mate (`Sim::try_conceive`). 500 m [U]; foxes 3 km [D]:
+/// in the breeding season dog foxes make trips into neighbouring territories to mate, longer than
+/// their other travels [S: Soulsbury et al. 2011, J. Mammal. 92: 190-199, abstract]; the middle of
+/// the next 4 km² territory is 2.3 km off, and males' mean dispersal is 4.7-13.7 km in Wales [S:
+/// Lloyd, in Forestry Commission Technical Paper 23]. (At 500 m a well-fed pair that kept
+/// 575-1,180 m apart all season had no cubs.)
+pub const MATE_CM: [i64; 4] = [50_000, 50_000, 300_000, 50_000];
 
 /// **Caching (`world::Cache`).** A fox with more food than its gut holds buries the rest: what is
 /// left of a rabbit kill after it and any young it feeds have eaten, and, while it feeds at a
@@ -142,6 +190,14 @@ pub fn take_meat(body: &mut Mass, n: i64) -> Mass {
     for sub in [Sub::Fat, Sub::Lean] {
         let e = left.min(body.get(sub)); body.0[sub as usize] -= e; got.0[sub as usize] += e; left -= e;
     }
+    got
+}
+
+/// `take_meat`, then plant food (fruit).
+fn take_food(body: &mut Mass, n: i64) -> Mass {
+    let mut got = take_meat(body, n);
+    let e = (n - got.total()).max(0).min(body.get(Sub::Plant));
+    body.0[Sub::Plant as usize] -= e; got.0[Sub::Plant as usize] += e;
     got
 }
 
@@ -247,7 +303,7 @@ impl Sim {
         for c in &self.valley.carcasses { if c.body.any_negative() { return Some(format!("carcass {}", c.id)); } }
         for c in &self.valley.caches { if c.body.any_negative() { return Some(format!("cache {}", c.id)); } }
         for a in &self.animals {
-            if a.fat < 0 || a.lean < 0 || a.gut.any_negative() || a.preg.any_negative() { return Some(format!("animal {}", a.id)); }
+            if a.fat < 0 || a.lean < 0 || a.protein_ug < 0 || a.gut.any_negative() || a.preg.any_negative() || a.load.any_negative() { return Some(format!("animal {}", a.id)); }
         }
         None
     }
@@ -308,11 +364,14 @@ impl Sim {
             self.animals[i].intent = intent;
             let moved = self.move_body(i, intent);
             self.eat(i, intent);
+            self.deliver(i);
+            let milk = self.on_milk(i);
             let a = &mut self.animals[i];
-            body::digest(a, &mut f);
-            body::grow(a, self.tick, &mut f);
+            body::digest(a, milk, self.tick, &mut f);
+            body::protein(a, milk, self.tick);
+            body::grow(a, milk, self.tick, &mut f);
             // (Snow makes each step dearer.)
-            body::metabolise(a, moved * crate::climate::walk_pm(a.sp, self.valley.snow) / 1000, &mut f);
+            body::metabolise(a, self.tick, moved * crate::climate::walk_pm(a.sp, self.valley.snow) / 1000, &mut f);
             // Dung falls where the animal is.
             let (x, y) = (a.x, a.y);
             self.valley.tile_at_mut(x, y).dung.add(f.dung);
@@ -326,9 +385,12 @@ impl Sim {
         self.valley.air += air;
         self.valley.books.heat_out += heat;
         // Hunts: a chaser within reach of its target may catch it (in id order).
+        // (Where every body stands before the first of them, so no doe's defence hangs on whose hunt came first.)
+        let stood: Vec<(i32, i32)> = self.animals.iter().map(|a| (a.x, a.y)).collect();
+        let mut does: Vec<usize> = vec![];
         for i in 0..n {
             if let Intent::Chase { target } = self.animals[i].intent {
-                if let Some(id) = self.catch(i, target, &start, &intents) { if !dead.iter().any(|d| d.0 == id) { dead.push((id, Cause::Killed)); } }
+                if let Some(id) = self.catch(i, target, &start, &stood, &mut does, &intents) { if !dead.iter().any(|d| d.0 == id) { dead.push((id, Cause::Killed)); } }
             }
         }
         for (i, k) in births { self.give_birth(i, k, brain); }
@@ -393,7 +455,11 @@ impl Sim {
         // What the snow leaves within reach (`climate::reach_pm`).
         let (snow_sp, snow) = (a.sp, self.valley.snow);
         let snowed = |fk: usize| crate::climate::reach_pm(snow_sp, fk, snow);
-        let bite = full_bite.min(room);
+        // (Fed itself, a den-raiser with family to feed takes the rest in its mouth, `family_need`.)
+        let den = crate::species::dens(sp);
+        let want = self.family_need(i).map_or(0, |x| x.1);
+        let loading = want > a.load.total() && self.day_fed(i);
+        let bite = if loading { full_bite.min(want - a.load.total()) } else { full_bite.min(room) };
         if bite == 0 { return; }
         // (Intake by density: the share of a full bite this tile's food gives, at least 1 mg.)
         // (And search depletion, `world::Searched`: a bite finds what isn't searched out yet, and
@@ -432,8 +498,12 @@ impl Sim {
             Food::Insects => {
                 // (A ground forager reaches insects on grassland only, `brain::reaches`.)
                 let sp_ref = a.species();
+                let sp_i = a.sp;
                 let t = self.valley.tile_at_mut(x, y);
-                let e = if crate::brain::reaches(sp_ref, 4, t) { bite.min(t.insects) } else { 0 };
+                let bite = if sp_ref.plan == crate::species::Plan::Bird || patch { bite } else { (bite * crate::species::intake_pm(sp_i, 4, t.insects) / 1000).max(1) };
+                // (With patch foraging the bite has the snow in it already.)
+                let share = if patch { if snowed(4) > 0 { 1000 } else { 0 } } else { snowed(4) };
+                let e = if crate::brain::reaches(sp_ref, 4, t) { (bite * share / 1000).min(t.insects) } else { 0 };
                 t.insects -= e; Mass::of(Sub::Lean, e)
             }
             Food::Worms => {
@@ -472,13 +542,18 @@ impl Sim {
         // nest is wherever the young are, and a carry within `PROVISION_CM` is taken as made).
         let sp = self.animals[i].sp as usize;
         self.diag.eaten[sp][cls] += got.total();
-        match self.provision_target(i) {
+        // What it holds of protein (`body::Animal::eat_protein`), by food kind; of meat, the lean.
+        let fk = match food { Food::Tissue(k) => [0, 1, 1, 1, 2, 6][k as usize], Food::Voles => 3, Food::Insects => 4, Food::Carcass(_) | Food::Cache(_) => 5, Food::Worms => 7, Food::Rabbits => 8 };
+        let whole = if let Food::Tissue(_) = food { got.get(Sub::Plant) } else { got.get(Sub::Lean) };
+        if loading { self.animals[i].load.add(got); return; }
+        match if den { None } else { self.provision_target(i) } {
             Some(j) => {
                 let b = &self.animals[j];
                 self.diag.carried[sp][if b.age_d(self.tick) < b.species().wean_d * 2 { 0 } else { 1 }] += got.total();
-                self.animals[j].gut.add(got)
+                self.animals[j].gut.add(got);
+                self.animals[j].eat_protein(fk, whole)
             }
-            None => self.animals[i].gut.add(got),
+            None => { self.animals[i].gut.add(got); self.animals[i].eat_protein(fk, whole) }
         }
     }
 
@@ -494,7 +569,7 @@ impl Sim {
         let d = self.valley.tiles[self.valley.idx(tx, ty)].rabbits;
         if d <= 0 { return; }
         let (w, h, r) = (self.valley.w, self.valley.h, RABBIT_KILL_R);
-        let ppm = RABBIT_CATCH_PPM as i64 * d / (d + RABBIT_HALF_MG) * a.lean.min(sp.lean_mg) / sp.lean_mg.max(1);
+        let ppm = rabbit_ppm(d) * a.lean.min(sp.lean_mg) / sp.lean_mg.max(1);
         if (hash(self.seed, self.tick as u64, a.id as u64, 0x7ab4) % 1_000_000) as i64 >= ppm { return; }
         // The kill: one rabbit's mass from the tiles around (the tile itself first, then row order).
         let mut left = crate::world::RABBIT_MG;
@@ -513,21 +588,63 @@ impl Sim {
         self.share_kill(i, Mass::of(Sub::Lean, got), RABBIT_CLS);
     }
 
+    /// Whether a den-raiser has its own day's food in its gut (`brain::day_gut_pm`), so that what it
+    /// catches next is for its family.
+    fn day_fed(&self, i: usize) -> bool {
+        let a = &self.animals[i];
+        let s = a.species();
+        a.gut.total() * 1000 >= s.gut_mg * a.lean / s.lean_mg.max(1) * crate::brain::day_gut_pm(s)
+    }
+
+    /// A den-raiser with food in its mouth hands it to the family it feeds once it stands by them
+    /// (10 m), the neediest first, one a tick. With none left to feed it eats the food itself, and
+    /// buries what it can't hold (`CACHE_*`).
+    fn deliver(&mut self, i: usize) {
+        if self.animals[i].load.total() == 0 { return; }
+        let sp = self.animals[i].sp as usize;
+        let room = |b: &Animal| { let s = b.species(); (s.gut_mg * b.lean / s.lean_mg.max(1) - b.gut.total()).max(0) };
+        match self.provision_target(i) {
+            Some(j) => {
+                let (a, b) = (&self.animals[i], &self.animals[j]);
+                if dist(a.x, a.y, b.x, b.y) > 1_000 { return; }
+                let young = b.age_d(self.tick) < b.species().wean_d * 2;
+                let r = room(b);
+                let g = take_food(&mut self.animals[i].load, r);
+                self.diag.carried[sp][if young { 0 } else { 1 }] += g.total();
+                self.animals[j].gut.add(g);
+                self.animals[j].eat_protein(MEAT_FK, g.get(Sub::Lean));
+            }
+            None => {
+                let r = room(&self.animals[i]);
+                let mut food = self.animals[i].load.take_all();
+                let g = take_food(&mut food, r);
+                self.animals[i].gut.add(g);
+                self.animals[i].eat_protein(MEAT_FK, g.get(Sub::Lean));
+                if food.total() >= CACHE_MIN_MG { self.bury(i, food, 5); }
+                else { let (x, y) = (self.animals[i].x, self.animals[i].y); self.valley.tile_at_mut(x, y).litter.add(food); }
+            }
+        }
+    }
+
     /// Food in hand (a kill): to the young the animal feeds, then itself, as far as their guts hold;
     /// a caching species buries the rest, else it is left as scraps (litter).
     fn share_kill(&mut self, i: usize, mut food: Mass, cls: u8) {
         let sp = self.animals[i].sp as usize;
         let room = |b: &Animal| { let s = b.species(); (s.gut_mg * b.lean / s.lean_mg.max(1) - b.gut.total()).max(0) };
-        if let Some(j) = self.provision_target(i) {
-            let g = take_meat(&mut food, room(&self.animals[j]));
-            let b = &self.animals[j];
-            self.diag.carried[sp][if b.age_d(self.tick) < b.species().wean_d * 2 { 0 } else { 1 }] += g.total();
-            self.diag.eaten[sp][cls as usize] += g.total();
-            self.animals[j].gut.add(g);
-        }
+        // (A mouthful for the family, once it has fed itself; then its own fill; then the family's.)
+        for own in [true, false] {
+            let want = self.family_need(i).map_or(0, |x| x.1) - self.animals[i].load.total();
+            if want > 0 && (!own || self.day_fed(i)) {
+                let g = take_meat(&mut food, want);
+                self.diag.eaten[sp][cls as usize] += g.total();
+                self.animals[i].load.add(g);
+            }
+            if !own { break; }
         let g = take_meat(&mut food, room(&self.animals[i]));
         self.diag.eaten[sp][cls as usize] += g.total();
         self.animals[i].gut.add(g);
+        self.animals[i].eat_protein(8, g.get(Sub::Lean));
+        }
         let (x, y) = (self.animals[i].x, self.animals[i].y);
         if food.total() >= CACHE_MIN_MG && caches(self.animals[i].species()) {
             self.bury(i, food, cls);
@@ -646,8 +763,23 @@ impl Sim {
     /// wildlifeonline]), about 230–270 ‰ of the peak here, so parents feed cubs well below the 500 ‰
     /// this was (unsourced, which stopped provisioning in seed 3 and starved four cubs at 62–66 days,
     /// just after weaning, before cubs forage much for themselves at about 10–12 weeks [U]).
-    fn provision_target(&self, i: usize) -> Option<usize> {
-        const PROVISION_CM: i64 = 20_000;
+    ///
+    /// **The carry.** A bird's is taken as made within 200 m. A den-raiser's is walked: it feeds
+    /// itself to a day's fill (`brain::day_gut_pm`), then takes what it catches in its mouth, up to
+    /// `CACHE_LOAD_MG` or what they have room for, walks home with it (`brain`) and hands it over
+    /// (`deliver`). It provides for family within `FAMILY_CM`. (Within 200 m as birds: a dog fox
+    /// whose range lay 600 m off gave his mate 11 g in 17 days; she and five cubs starved while he
+    /// was at his fattest, seed 4.)
+    fn provision_target(&self, i: usize) -> Option<usize> { self.family(i).map(|x| x.0) }
+
+    /// For a den-raiser with family to feed: the one it feeds next, and the load worth taking home
+    /// (all they have room for, at most `CACHE_LOAD_MG`).
+    pub fn family_need(&self, i: usize) -> Option<(usize, i64)> {
+        if !crate::species::dens(self.animals[i].species()) { return None; }
+        self.family(i).map(|(j, room)| (j, room.min(CACHE_LOAD_MG)))
+    }
+
+    fn family(&self, i: usize) -> Option<(usize, i64)> {
         let a = &self.animals[i];
         let den = crate::species::dens(a.species());
         // A den-raiser carries food home down to `DEN_PROVISION_PM`; a bird while fair [U: 250‰].
@@ -655,14 +787,19 @@ impl Sim {
         let sire = den && !a.female && a.mature(self.tick);
         // A den-raiser brings solids from the end of the den days to twice the weaning age.
         let (from_d, to_d) = if den { (DEN_D, a.species().wean_d * 2) } else { (0, a.species().wean_d) };
+        let range = if den { FAMILY_CM } else { 20_000 };
         let mut best: Option<(i64, u32, usize)> = None;
+        // (Each counted once: a vixen comes up again for every cub in her den days.)
+        let (mut room, mut counted) = (0i64, Vec::new());
         for (j, b) in self.animals.iter().enumerate() {
+            if b.sp != a.sp { continue; }
             // The dog fox: a vixen near her time (`LATE_PREG_D`).
             if sire && b.sp == a.sp && b.female && b.preg_n > 0 && b.preg_due <= self.tick + LATE_PREG_D * DAY {
-                if dist(a.x, a.y, b.x, b.y) > PROVISION_CM { continue; }
+                if dist(a.x, a.y, b.x, b.y) > range { continue; }
                 let cap = (b.species().gut_mg * b.lean / b.species().lean_mg.max(1)).max(1);
                 let fill = b.gut.total() * 1000 / cap;
                 if fill >= 900 { continue; }
+                if !counted.contains(&j) { room += cap - b.gut.total(); counted.push(j); }
                 let need = b.condition() * 1000 + fill;
                 if best.is_none_or(|x| (need, b.id) < (x.0, x.1)) { best = Some((need, b.id, j)); }
                 continue;
@@ -676,15 +813,25 @@ impl Sim {
                 j
             };
             let b = &self.animals[j];
-            if j == i || dist(a.x, a.y, b.x, b.y) > PROVISION_CM { continue; }
+            if j == i || dist(a.x, a.y, b.x, b.y) > range { continue; }
             let cap = (b.species().gut_mg * b.lean / b.species().lean_mg.max(1)).max(1);
             let fill = b.gut.total() * 1000 / cap;
             if fill >= 900 { continue; }
+            if !counted.contains(&j) { room += cap - b.gut.total(); counted.push(j); }
             // The chick that begs hardest: the leanest store first, then the emptiest gut.
             let need = b.condition() * 1000 + fill;
             if best.is_none_or(|x| (need, b.id) < (x.0, x.1)) { best = Some((need, b.id, j)); }
         }
-        best.map(|x| x.2)
+        best.map(|x| (x.2, room))
+    }
+
+    /// Whether animal `i` is a suckling with its mother about: a mammal not yet weaned, its mother alive
+    /// and within `FAMILY_CM`. (Cubs on solids as well, from `DEN_D` to weaning, count: they still suckle,
+    /// so their need of protein and the pace of their meat's fat are the milk's [labelled gap].)
+    pub fn on_milk(&self, i: usize) -> bool {
+        let a = &self.animals[i];
+        a.species().plan != crate::species::Plan::Bird && a.age_d(self.tick) < a.species().wean_d
+            && a.mother.and_then(|m| self.index_of(m)).is_some_and(|m| dist(a.x, a.y, self.animals[m].x, self.animals[m].y) <= FAMILY_CM)
     }
 
     fn nurse(&mut self, i: usize, _air: &mut i64, _heat: &mut i64) {
@@ -703,7 +850,7 @@ impl Sim {
         // A young that lies up (`species::lies_up`: leverets) is suckled once a day, at dusk, when
         // its mother comes to it (`brain::dusk_nursing`): it drinks the day's milk, its stomach
         // filling to `milk_ration` [U].
-        let daily = crate::species::lies_up(a.sp);
+        let daily = crate::species::dusk_fed(a.sp);
         let (want, room) = if daily {
             let tod = (self.tick - EPOCH) % DAY;
             if !crate::brain::dusk_nursing(self.doy(), tod) { return; }
@@ -711,10 +858,14 @@ impl Sim {
             ((r - a.gut.get(Sub::Fat)).max(0), (r - a.gut.total()).max(0))
         } else {
             if (self.tick + a.id) % BOUT != 0 { return; }
-            ((sp.burn_mj_tick(a.lean) * 2 * BOUT as i64 / Sub::Fat.energy()).max(1), (sp.gut_mg * a.lean / sp.lean_mg - a.gut.total()).max(0))
+            // It drinks its stomach up to the milk it would hold had its mother never left (what a
+            // steady twice its burn keeps in passage, half passing in `gut_half_ticks`), so a feed
+            // missed while she hunts is made up when she is back. (A bout gave one hour's milk
+            // whatever the wait: cubs starved at 18 days beside a vixen in good condition.)
+            ((milk_hold(a) - a.gut.get(Sub::Fat)).max(0), (sp.gut_mg * a.lean / sp.lean_mg - a.gut.total()).max(0))
         };
         if want == 0 { return; }
-        let reach = if crate::species::dens(sp) && a.age_d(self.tick) < DEN_D { DEN_CM } else { 2_000 };
+        let reach = 2_000;
         let near = dist(a.x, a.y, self.animals[m].x, self.animals[m].y) <= reach;
         if !near { return; }
         // A mother in poor condition lets her milk fail rather than starve herself (the young
@@ -743,7 +894,6 @@ impl Sim {
     /// Conception: a mature female in condition, in season, meets a mature male of her kind
     /// within `MATE_CM` (a labelled stand-in until mate-finding is in the mind layer).
     pub fn try_conceive(&mut self, i: usize) -> bool {
-        const MATE_CM: i64 = 50_000;
         let tick = self.tick; let doy = self.doy(); let year = self.year();
         let a = &self.animals[i];
         let sp: &Species = a.species();
@@ -755,8 +905,11 @@ impl Sim {
         if !(sp.birth_from_d..=sp.birth_to_d).contains(&due_doy) { return false; }
         if a.fat * 1000 < sp.fat_max_mg * sp.breed_fat { return false; }
         let (x, y, s) = (a.x, a.y, a.sp);
-        let male = self.animals.iter().any(|b| b.sp == s && !b.female && b.mature(tick) && dist(b.x, b.y, x, y) <= MATE_CM);
+        let male = self.animals.iter().any(|b| b.sp == s && !b.female && b.mature(tick) && dist(b.x, b.y, x, y) <= MATE_CM[s as usize]);
         if !male { return false; }
+        // (One litter to a fox territory, `LITTER_CM`: the older vixen's.)
+        if crate::species::dens(sp) && self.animals.iter().any(|b| b.sp == s && b.female && b.mature(tick) && (b.born, b.id) < (a.born, a.id) && dist(b.x, b.y, x, y) <= LITTER_CM)
+            && hash(self.seed, year as u64, a.id as u64, 0x5ab0) % 1000 >= SUBORDINATE_PM { return false; }
         // The first birth of the year is smaller (`Species::first_litter`).
         let first = a.brood_year != year || a.broods == 0;
         let (lo, hi) = if first { sp.first_litter } else { sp.litter };
@@ -768,6 +921,28 @@ impl Sim {
         true
     }
 
+    /// **Whether a rush at `b`, `d` cm off, pays its running** [D from `catch`'s own odds]: the chance of
+    /// a kill times what the body would feed the hunter, against running there and back. A grown hare
+    /// outruns a fox and a bird is up before it arrives, so neither is worth it but by surprise at arm's
+    /// length; a young one that can't outrun it, or that sits tight, is. (Without it foxes spent
+    /// 1-2 h a day sprinting after hares and birds they could never catch, which cost them more than
+    /// half a day's food.)
+    pub fn worth_a_rush(&self, a: &Animal, b: &Animal, d: i64) -> bool {
+        let (sa, sb) = (a.species(), b.species());
+        let share = (b.lean * 1000 / sb.lean_mg.max(1)).clamp(0, 1000);
+        let bird = sb.plan == crate::species::Plan::Bird;
+        let aware = matches!(b.intent, Intent::Flee { .. } | Intent::Alert);
+        let tight = crate::brain::hiding_young(b, self.tick) || matches!(b.intent, Intent::Sleep) && !LIGHT_SLEEPER[b.sp as usize] && !bird;
+        let near = d <= 200;
+        // (`catch`: a young body's speed goes with the root of its size.)
+        let slower = (sb.run_cm as i64).pow(2) / 1000 * share < (sa.run_cm as i64).pow(2);
+        let odds = if bird { if near && !aware { 150 } else { 0 } }
+            else if tight || near && !aware { 400 * (1500 - share) / 1000 }
+            else if slower { 400 } else { 0 };
+        let food = (b.fat * Sub::Fat.energy() + b.lean * Sub::Lean.energy()).min(sa.gut_mg * Sub::Lean.energy());
+        food / 1000 * odds * sa.assim_meat / 1000 > 2 * sa.cot_mj_cm * d * crate::climate::walk_pm(a.sp, self.valley.snow) / 1000
+    }
+
     /// A hunt, resolved on 1 s sub-steps inside the tick from where hunter and prey stood at its
     /// start (order-free). The hunter sprints at the prey; an unaware prey (asleep, lying up,
     /// feeding) bolts only when the hunter is within its flight distance (`FLUSH_CM`, a sleeper
@@ -776,13 +951,26 @@ impl Sim {
     /// `REACH_CM`: success by the prey's state at that moment [Červený et al. 2011: 18–73 % for
     /// mousing pounces; U for the rest]. Only prey up to twice the hunter's live mass can be
     /// killed. Returns the killed id.
-    fn catch(&mut self, i: usize, target: u32, start: &[(i32, i32)], intents: &[Intent]) -> Option<u32> {
+    fn catch(&mut self, i: usize, target: u32, start: &[(i32, i32)], stood: &[(i32, i32)], does: &mut Vec<usize>, intents: &[Intent]) -> Option<u32> {
         const REACH_CM: i64 = 200;
         const FLUSH_CM: i64 = 2_000;
         let j = self.index_of(target)?;
         let (a, b) = (&self.animals[i], &self.animals[j]);
         if ALL[a.sp as usize].diet.prey[b.sp as usize] == 0 { return None; }
         if b.live_g() > a.live_g() * 2 { return None; }
+        if let Some(m) = self.doe_drives_off(i, j, stood) {
+            // She runs at the hunter from where her own step left her, and it runs from her for the rest of the
+            // tick. (At the first hunter only, if there are two: she can be in one place, and pays once.)
+            let (fx, fy) = (start[i].0 as i64, start[i].1 as i64);
+            let (mx, my) = (stood[m].0 as i64, stood[m].1 as i64);
+            let (dx, dy) = flee_step(fx, fy, mx, my, a.species().run_cm as i64, self.valley.width_cm() as i64, self.valley.height_cm() as i64);
+            let d = isqrt((fx - mx).pow(2) + (fy - my).pow(2)).max(1);
+            let run = (self.animals[m].species().run_cm as i64).min(d);
+            if !does.contains(&m) { self.chaser_to(m, mx + (fx - mx) * run / d, my + (fy - my) * run / d, stood[m]); does.push(m); }
+            self.chaser_to(i, fx + dx, fy + dy, start[i]);
+            self.diag.driven_off += 1;
+            return None;
+        }
         let sub = TICK_S;
         let va = a.species().run_cm as i64 / sub;
         let bs = b.species();
@@ -844,6 +1032,19 @@ impl Sim {
         }
         self.chaser_to(i, ax, ay, start[i]);
         None
+    }
+
+    /// **A doe's defence of her fawn**: a roe doe that notices a fox going for her unweaned fawn
+    /// attacks it in 59 % of encounters, and nine attacks in ten drive it off [S: 49 encounters
+    /// watched, Jarnemo 2004]. One draw a day for a doe and a fox [U: a fox driven off left the
+    /// area], so a fox cannot try its luck again within the day. Her index if she drives it off.
+    fn doe_drives_off(&self, i: usize, j: usize, stood: &[(i32, i32)]) -> Option<usize> {
+        let (a, b) = (&self.animals[i], &self.animals[j]);
+        if b.sp != crate::species::ROE_I || b.age_d(self.tick) >= b.species().wean_d { return None; }
+        let m = self.index_of(b.mother?)?;
+        if !crate::brain::notices(self, &self.animals[m], stood[m], stood[i]) { return None; }
+        let r = hash(self.seed, self.day() as u64, self.animals[m].id as u64 ^ ((a.id as u64) << 32), 0xd0ef) % 1000;
+        (r < DOE_ATTACK_PM * DOE_DETER_PM / 1000).then_some(m)
     }
 
     /// Put a chaser where its pursuit ended, and owe the running it did (paid at its next burn).
@@ -929,6 +1130,11 @@ impl Sim {
                     _ => (wcm - 1, (hcm as i64 * along / 1000) as i32),
                 };
                 let female = ((r >> 20) % 1000) as i64 >= e.male_pm;
+                // (A fox passes through ground held by one of its own sex: dispersers kept away from residents
+                // and along the edges of their territories, Soulsbury et al. 2011 [S, abstract]. Every one of
+                // them once stayed, two or three more foxes a winter whatever lived there.)
+                if ALL[sp as usize].territorial && crate::species::dens(&ALL[sp as usize])
+                    && self.animals.iter().any(|b| b.sp == sp && b.female == female && b.age_d(self.tick) >= e.age_d && dist(b.x, b.y, x, y) <= LITTER_CM) { continue; }
                 let id = self.place(sp, female, e.age_d, x, y);
                 self.stats.arrived[sp as usize] += 1;
                 brain.born(self, id);
@@ -1005,6 +1211,12 @@ pub fn flee_step(x: i64, y: i64, fx: i64, fy: i64, run: i64, w: i64, h: i64) -> 
     (dx, dy)
 }
 
+/// The milk a young suckled through the day holds when fed all it wants: twice its resting burn in
+/// steady passage (half passing in `gut_half_ticks`).
+pub fn milk_hold(a: &Animal) -> i64 {
+    let sp = a.species();
+    (sp.burn_mj_tick(a.lean) * 2 * sp.gut_half_ticks * 1000 / 693 / Sub::Fat.energy()).max(1)
+}
 /// The day's milk for a young that is suckled once a day (`species::lies_up`): twice its resting
 /// burn for a day, as fat (as the hourly bouts give a den or follower young), up to what its
 /// stomach takes at one feed, twice its gut's size-scaled room [U: a suckling's stomach stretches

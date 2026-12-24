@@ -3,7 +3,8 @@
 //! FROM_DAY (saved to, or loaded from, CKPT), then DAYS on, tallying per tit and day the ticks of
 //! each intent (forage insects / seed / other, walk, sleep, rest or alert, flee) and its fat at
 //! the day's end; at each tit's death of hunger its age, sex, lean against its peak and its last
-//! three days.
+//! three days; at the end, hunger deaths by 15-day window and age class (nestlings under 20 days,
+//! fledglings 20–39, juveniles 40–299, adults).
 use fv_wildlife::body::{Food, Intent};
 use fv_wildlife::brain::MindBrain;
 use fv_wildlife::save::{load_run, save_run};
@@ -45,6 +46,7 @@ fn main() {
     let mut seen = s.diag.life.len();
     let mut deaths = 0;
     let mut by_age: BTreeMap<u32, u32> = BTreeMap::new();
+    let mut by_win: BTreeMap<u32, [u32; 4]> = BTreeMap::new();
     for _ in 0..days {
         let mut today: BTreeMap<u32, [i64; 8]> = BTreeMap::new();
         for _ in 0..DAY {
@@ -66,6 +68,7 @@ fn main() {
                 if e.sp != TIT_I || e.cause != Some(Cause::Hunger) { continue; }
                 deaths += 1;
                 *by_age.entry(e.age_d / 10 * 10).or_default() += 1;
+                by_win.entry(e.day % YEAR_D / 15 * 15).or_default()[if e.age_d < 20 { 0 } else if e.age_d < 40 { 1 } else if e.age_d < 300 { 2 } else { 3 }] += 1;
                 if deaths <= 12 {
                     let tod = (s.tick - fv_wildlife::sim::EPOCH) % DAY * 24 / DAY;
                     println!("day {} {:02}h: tit {} died aged {} d", s.day(), tod, e.id, e.age_d);
@@ -75,7 +78,11 @@ fn main() {
             }
             seen = s.diag.life.len();
         }
+        if s.day() % 10 == 0 { println!("-- day {}: hunger deaths so far {deaths}, tits {}", s.day(), s.count(TIT_I)); }
         for (id, r) in today { log.entry(id).or_default().push(r); }
     }
     println!("hunger deaths {deaths}; by age (10-day classes) {by_age:?}");
+    for (d, c) in &by_win { println!("  days {d:3}-{:3}: nestling {:3} fledgling {:3} juvenile {:3} adult {:3}", d + 14, c[0], c[1], c[2], c[3]); }
+    let young = s.animals.iter().filter(|x| x.sp == TIT_I && x.age_d(s.tick) < 300).count();
+    println!("tits alive at day {}: young {young}, adults {}", s.day() % YEAR_D, s.count(TIT_I) - young);
 }

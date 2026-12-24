@@ -1,0 +1,55 @@
+//! With nothing hunting them, voles peak near the measured densities they are set from: rough grass
+//! toward Kielder's lowest cycle peak of 165 a hectare (Lambin et al. 2025), meadow near 86 small
+//! mammals a hectare in cut Swiss grassland (Aschwanden et al. 2007). Births once met deaths at
+//! 41 % of capacity, and rough grass never held more than 71.
+use fv_wildlife::drivers::Grazer;
+use fv_wildlife::sim::Sim;
+
+#[test]
+fn voles_peak_near_measured_densities() {
+    let mut s = Sim::new(2, 48, 48);
+    s.close_books();
+    let mut b = Grazer;
+    let mut peak = [0i64; 5];
+    while s.day() < 730 {
+        s.step(&mut b);
+        if s.day() < 365 { continue; }
+        let (mut mg, mut n) = ([0i64; 5], [0i64; 5]);
+        for t in &s.valley.tiles { mg[t.hab as usize] += t.voles; n[t.hab as usize] += 1; }
+        // Voles a hectare: 7.5 g dry each, 64 m2 a tile.
+        for h in 0..5 { if n[h] > 0 { peak[h] = peak[h].max(mg[h] * 10_000 / (7_500 * 64 * n[h])); } }
+    }
+    println!("peak voles a hectare: water, meadow, rough, scrub, wood {peak:?}");
+    assert!((130..=200).contains(&peak[2]), "rough grass {}", peak[2]);
+    assert!((70..=100).contains(&peak[1]), "meadow {}", peak[1]);
+}
+
+/// Hunting that takes less than would have died anyway doesn't thin the voles, wherever the hunter
+/// takes them: half a day's natural deaths, all from a few tiles, every day for a summer.
+#[test]
+fn a_modest_take_stands_in_for_natural_deaths() {
+    let run = |hunted: bool| {
+        let mut s = Sim::new(2, 48, 48);
+        s.close_books();
+        let mut b = Grazer;
+        let mut day = s.day();
+        while s.day() < 270 {
+            s.step(&mut b);
+            if !hunted || s.day() == day || s.day() < 90 { continue; }
+            day = s.day();
+            let mut want = s.valley.tiles.iter().map(|t| t.voles).sum::<i64>() / 200;
+            let n = s.valley.tiles.len();
+            for k in 0..n {
+                if want == 0 { break; }
+                let t = &mut s.valley.tiles[(k + day as usize * 37) % n];
+                let e = (t.voles / 2).min(want);
+                t.voles -= e; t.vole_taken += e; want -= e;
+                s.valley.air += e; s.valley.books.heat_out += e * fv_wildlife::units::Sub::Lean.energy();
+            }
+        }
+        s.valley.tiles.iter().map(|t| t.voles).sum::<i64>()
+    };
+    let (free, hunted) = (run(false), run(true));
+    println!("voles at the end of September: unhunted {} g, hunted {} g", free / 1000, hunted / 1000);
+    assert!(hunted * 100 >= free * 90, "{hunted} of {free}");
+}

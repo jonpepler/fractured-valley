@@ -1,30 +1,16 @@
-//! Diagnosis (WO26): foxes, carcasses and caches from a long.rs checkpoint, hourly: each fox's
-//! intent and last thought, the nearest carcass and its own nearest cache. `diag_carrion CKPT HOURS`.
-use fv_wildlife::save::load_run;
-use fv_wildlife::species::*;
-use fv_wildlife::units::*;
+//! Do foxes find and use a dead deer in winter? CKPT DAYS N: a pair kept; N grown roe die on day 5, 15, 25...
+use fv_wildlife::{save::load_run, sim::Cause, species::*, units::*};
 fn main() {
     let a: Vec<String> = std::env::args().collect();
-    let (mut s, mut b) = load_run(&std::fs::read(&a[1]).unwrap()).unwrap();
-    let hours: u32 = a[2].parse().unwrap();
-    // (Optional: from hour FROM, a line every tick for TICKS ticks: `diag_carrion CKPT HOURS FROM TICKS`.)
-    let from: u32 = a.get(3).and_then(|x| x.parse().ok()).unwrap_or(u32::MAX);
-    let ticks: u32 = a.get(4).and_then(|x| x.parse().ok()).unwrap_or(0);
-    let mut fine = 0u32;
-    for h in 0..hours + ticks {
-        if h >= from && fine < ticks { fine += 1; s.step(&mut b); } else if h < hours { for _ in 0..DAY / 24 { s.step(&mut b); } } else { break; }
-        for f in s.animals.iter().filter(|f| f.sp == FOX_I) {
-            let w = b.minds.iter().find(|w| w.id == f.id).unwrap();
-            let car = s.valley.carcasses.iter().map(|c| (dist(f.x, f.y, c.x, c.y) / 100, (c.body.get(Sub::Fat) + c.body.get(Sub::Lean)) / 1000, c.species)).min();
-            let cache = s.valley.caches.iter().filter(|c| c.owner == f.id).map(|c| (dist(f.x, f.y, c.x, c.y) / 100, c.body.total() / 1000)).min();
-            let cap = FOX.gut_mg * f.lean / FOX.lean_mg;
-            let rt = s.valley.tile_at(f.x, f.y).rabbits;
-            let p = b.patches.as_ref().unwrap();
-            let (tx, ty) = s.valley.tile_of(f.x, f.y);
-            let pi = ((ty / 4) * p.pw + tx / 4) as usize;
-            let (bt, bm) = p.best[pi][8];
-            let rt = format!("{rt} (patch best tile {bt} cached {bm} now {})", s.valley.tiles[bt as usize].rabbits);
-            println!("h{h:4} at ({}, {}) fox {} rabbits underfoot {rt} mg cond {} gut {}‰ {:?} | carc (m, g, sp) {:?} | own cache (m, g) {:?} known {} | {}", f.x, f.y, f.id, f.condition(), f.gut.total() * 1000 / cap.max(1), f.intent, car, cache, w.caches.len(), w.mind.last.why);
-        }
+    let (mut s, mut b) = load_run(&std::fs::read(&a[1]).unwrap()).expect("ckpt");
+    let mut f: Vec<(u32, u32)> = s.animals.iter().filter(|x| x.sp == FOX_I).map(|x| (x.born, x.id)).collect(); f.sort();
+    for &(_, id) in f.iter().skip(2) { s.kill(id, Cause::Left, &mut b); }
+    let n: u32 = a[3].parse().unwrap(); let mut e0 = s.diag.eaten[2];
+    for d in 1..=a[2].parse::<u32>().unwrap() {
+        if d % 10 == 5 && d / 10 < n { if let Some(x) = s.animals.iter().find(|x| x.sp == ROE_I && x.mature(s.tick)) { let (id, x, y, kg) = (x.id, x.x / 100, x.y / 100, (x.fat + x.lean) / 1_000_000); println!("day {} roe {id} dies at {x},{y}: {kg} kg dry", s.day()); s.kill(id, Cause::Other, &mut b); } }
+        for _ in 0..DAY { s.step(&mut b); }
+        if d % 5 == 0 { let e = s.diag.eaten[2]; let g: Vec<i64> = (0..e.len()).map(|k| (e[k] - e0[k]) / 1000).collect(); e0 = e;
+            let c: Vec<i64> = s.valley.carcasses.iter().filter(|c| c.species == 0).map(|c| (c.body.get(Sub::Fat) + c.body.get(Sub::Lean)) / 1000).collect();
+            println!("day {} foxes {:?} | 5 days: voles {} worms {} rabbits {} roe {} hare {} g | roe carcasses left {c:?} g", s.day(), s.animals.iter().filter(|x| x.sp == FOX_I).map(|x| x.condition()).collect::<Vec<_>>(), g[2], g[4], g[9], g[5], g[6]); }
     }
 }

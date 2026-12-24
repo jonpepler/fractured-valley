@@ -86,6 +86,17 @@ pub struct Species {
     pub social: bool,
 }
 
+/// **What each species burns asleep, lying up and up and about**, per mille of its field rate
+/// (`fmr_j_day`), walking apart. For roe, hare and tit a fifth is saved asleep [U]; their field rates
+/// already hold their moving about, so they pay for some of it twice [labelled gap]. A fox as measured:
+/// free foxes burned 2,328 kJ a day (males, 5.6 kg) and 1,681 (females, 5.4 kg), moving about included
+/// (doubly labelled water, autumn, New South Wales: Winstanley et al. 2003, *Mammal Rev.* 33 [S,
+/// abstract]): 2,140 for 6 kg by mass^0.75 [D]. At rest 907 kJ a day at 4.05 kg (Klir & Heath 1992, in
+/// Careau et al. 2007, *J. Mammal.* 88: 394-400 [S]): 1,220 for 6 kg [D], 570 per mille. What is left,
+/// less 5 km of walking, over ten hours up (`brain::HUNT_H_DAY`, itself [U]): 1,380 per mille [D]. (It paid 2,860 a
+/// day, by a formula for all mammals, awake at rest and hunting alike, and its walking on top.)
+pub const BURN_PM: [[i64; 3]; 4] = [[800, 1000, 1000], [800, 1000, 1000], [570, 570, 1380], [800, 1000, 1000]];
+
 impl Species {
     /// Burn per tick (mJ) of a body with `lean` mg of lean, resting: FMR × (lean/adult)^0.75,
     /// with the power from a fixed table (no float in the tick).
@@ -140,7 +151,7 @@ pub const HARE: Species = Species {
     born_lean_mg: 30_000, born_fat_mg: 3_000, wean_d: 30, breed_fat: 300, territorial: false, social: false,
 };
 
-/// Red fox, *Vulpes vulpes*. 6 kg [U]; FMR 2860 kJ/d [D]; COT 6.0 J/(kg·m) → 36 J/m [D]; a
+/// Red fox, *Vulpes vulpes*. 6 kg [U]; FMR 2140 kJ/d [D] (`BURN_PM`); COT 6.0 J/(kg·m) → 36 J/m [D]; a
 /// small-mammal, lagomorph and carrion generalist that also eats fruit; 4–5 cubs born late March
 /// after 52 days [U]; mature at 10 months [U]; top speed 48–72 km/h [V, Hirt 2017]. Territorial.
 ///
@@ -159,7 +170,7 @@ pub const HARE: Species = Species {
 pub const FOX: Species = Species {
     name: "red fox", plan: Plan::Quadruped, mass_g: 6_000,
     lean_mg: 1_500_000, fat_min_mg: 60_000, fat_max_mg: 900_000, starve_lean: 750,
-    fmr_j_day: 2_860_000, cot_mj_cm: 360, assim_plant: 500, assim_meat: 850,
+    fmr_j_day: 2_140_000, cot_mj_cm: 360, assim_plant: 500, assim_meat: 850,
     gut_mg: 300_000, bite_mg: 1_000, gut_half_ticks: 1_000,
     diet: Diet { grass: 0, browse: 0, shoot: 0, bark: 0, seed: 0, voles: 900, insects: 300, worms: 700, rabbits: 900, fruit: 500, carrion: 800, prey: [400, 600, 0, 50] },
     walk_cm: 1_800, forage_cm: 600, run_cm: 19_500, sight_cm: 15_000, hear_cm: 20_000,
@@ -215,12 +226,23 @@ pub fn intake_pm(sp: u8, fk: usize, d: i64) -> i64 {
     // patch fell below it, and both founding foxes starved within weeks.)
     if fk >= 5 {
         let full = ALL[sp as usize].bite_mg.max(1);
+        // Rabbits come whole and seldom: what a tick of hunting them is worth on average, the chance
+        // of a kill (`sim::RABBIT_CATCH_PPM`, by density) times a rabbit. As a full bite wherever a
+        // gram of rabbit stood, they outranked voles everywhere and the fox hunted little else.
+        if fk == 8 {
+            return crate::sim::rabbit_ppm(d) * (crate::world::RABBIT_MG / 1000) / full;
+        }
         let cap = if fk == 7 { full.min(crate::sim::WORM_MG_TICK) } else { full };
         return d.clamp(0, cap) * 1000 / full;
     }
     let h = HALF_MG[sp as usize].get(fk).copied().unwrap_or(0);
     if h <= 0 { return 1000; }
     let d = d.max(0);
+    // (Insects: a bird's full bite; for anything on the ground, one beetle at a time.)
+    if fk == 4 && ALL[sp as usize].plan != Plan::Bird {
+        let full = ALL[sp as usize].bite_mg.max(1);
+        return d * 1000 / (d + h) * full.min(crate::sim::BEETLE_MG_TICK) / full;
+    }
     d * 1000 / (d + h)
 }
 
@@ -323,11 +345,58 @@ pub fn findable(d: i64, searched: i64) -> i64 { d.max(0) * (1000 - searched.clam
 ///   0.0016 a day; the fox made 23 % of all annual deaths (Goszczyński & Wasilewski 1992 [S]):
 ///   0.0013 a day less it, about 3.7 % a month.
 ///
-/// Roe deer: 0. Fawn deaths in the first months are mostly red fox and (where present) lynx
-/// predation, then mowing (Aanes & Andersen 1996; Jarnemo & Liberg 2005 [U, not read]), so a
-/// share for other agents is small and not sourced yet. Red fox and great tit: 0 (no rate read).
-pub const BG_DEATH_PPM: [[u32; 3]; 4] = [[0; 3], [22_900, 4_100, 1_260], [0; 3], [0; 3]];
-pub const BG_AGE_D: [[u32; 2]; 4] = [[0; 2], [30, 120], [0; 2], [0; 2]];
+/// Red fox: under a year 1,213, older 1,496 [D]: what brings a year's survival, hunger included, to 0.435
+/// and 0.555, the means of the two populations without fox control in Devenish-Nelson's life tables
+/// (Durham thesis, Table 4.1 [S, read]): Bristol 0.48, then 0.54, 0.53, 0.51 (Harris & Smith 1987), and
+/// unhunted rural Australia 0.39, then 0.65, 0.92, 0.18 (Marlow et al. 2000). Those are 0.832 and 0.589
+/// deaths a fox a year from all causes. Hunger, which is modelled, made 0.389 and 0.043 of them here:
+/// 0.376 and 0.037 in 16 valleys without snow (59 fox-years, 13 deaths), 0.660 and 0.164 in 7 through the
+/// hard winter of 1962/63 (27 fox-years, 12 deaths), weighted 20 to 1 as that winter is in the record
+/// (runs fox24, 24 December 2026; most were cubs whose parents had died). Set once from those runs. In
+/// Bristol most deaths were on roads, which stand in here for mange, fights and accidents [U]. (With no
+/// rate, all young lived to spring and 2.3-3.1 foxes a km² wintered, against 0.2-2.2 by landscape in
+/// rural Britain (Webbon et al. 2004 [S, abstract]).)
+///
+/// Great tit, once out of the nest: sparrowhawks, which the valley doesn't have, killed 22-42 % of
+/// each segment of the tit population a year in Wytham Wood (Geer, Oxford thesis [V, abstract]); the
+/// middle, 32 % a year, is 1,057 ppm a day [D]. Hawks alone, so hunger, which is modelled, isn't
+/// counted twice; with it, adults should lose about half a year (Blakey & Perrins 1999 [V]). They
+/// take most at fledging, which this doesn't show. To be removed if hawks are added.
+///
+/// Roe deer. What foxes and hunger, both modelled, leave over:
+/// - fawns to 8 weeks: starvation, chill, disease and accidents take about 10 % of newborn ungulates
+///   where predators are present (Linnell et al. 1995, in Jarnemo 2004 [S, thesis]); 22 of 216 marked
+///   fawns at Ekenäs, Sweden (the same [S]): 1,880 ppm a day over 56 days [D]. Foxes took another 42 %
+///   there, 85 % of it before 30 days old; that must come from the foxes in the valley, not from here;
+/// - older: adult survival where roe were not shot was 0.93 a year for does and 0.82 for bucks
+///   (Gaillard et al. 1993, as cited in 2003 [U]); their mean, 0.875, is 366 ppm a day [D]. From 8
+///   weeks to a year the adult rate stands in [U]. Radio-collared roe near Białowieża survived at
+///   0.77 as adults and 0.53 as young, but nearly half those deaths were poaching (2017, *Mammal
+///   Res.*, doi:10.1007/s13364-017-0308-2 [V]), which the valley doesn't have.
+pub const BG_DEATH_PPM: [[u32; 3]; 4] = [[1_880, 366, 366], [22_900, 4_100, 1_260], [1_213, 1_213, 1_496], [0, 1_057, 1_057]];
+pub const BG_AGE_D: [[u32; 2]; 4] = [[56, 365], [30, 120], [60, 365], [19, 365]];
+/// **Protein (lead's ruling, 23 Dec).** What a body must take in each day to hold its own tissue,
+/// digestible protein (mg) for an adult, in proportion to its lean:
+/// - roe 5,900: 85 mg apparently digestible N/kg^0.75, adult bucks in metabolism cages [S, summary];
+/// - hare 8,500: rabbits' need for maintenance, 497 mg digestible N/kg^0.75 (growing rabbits, nitrogen
+///   retained against eaten [S, abstract]), at 3.8 kg [U for hares]. Snowshoe hares held their weight
+///   from 6 g digestible protein/kg^0.75, twice this (Balluffi-Fry et al. 2025 [S, full text]), but
+///   that was in a Yukon winter and counts protein burnt for energy;
+/// - fox 10,000: the least for a dog, 2.62 g/kg^0.75 (NRC 2006 [S]), at 6 kg [U for foxes];
+/// - great tit 130: 430 mg N/kg^0.75, omnivorous birds (Robbins 1993 [S]), at 18 g.
+pub const PROTEIN_MG_D: [i64; 4] = [5_900, 8_500, 10_000, 130];
+/// Digestible protein (per mille of dry mass) in each food kind (`brain::NFK`: grass, browse, seed,
+/// voles, insects, carrion, fruit, worms, rabbits). Plants: 920 of each 1,000 of crude protein is
+/// digested, less 22 per mille of all dry matter lost in the gut (3.5 g N/kg: grasscutter; porcupine
+/// 2.8, cattle 4.7 [S]). Crude protein: grass 130, browse 110, seed and mast 100, fruit 60 (rose hips
+/// 67-84, others lower [S]) [U but for fruit]. Animal food: 750 of lean is protein [U], 880 of it
+/// digested (culpeo foxes on rats, Silva et al. 2005 [S, full text]).
+pub const PROTEIN_PM: [i64; 9] = [98, 79, 70, 660, 660, 660, 33, 660, 660];
+/// The same for species `sp`. A fox gets none from fruit: a culpeo fox fed only fruit lost more
+/// nitrogen than it ate (apparent digestibility -18 %, one animal; Silva et al. 2005).
+pub fn protein_pm(sp: u8, fk: usize) -> i64 { if sp == FOX_I && fk == 6 { 0 } else { PROTEIN_PM[fk] } }
+/// The protein in a mg of lean tissue (µg) [U].
+pub const LEAN_PROTEIN_UG: i64 = 750;
 /// The daily chance (per million) of dying of agents not modelled, for species `sp` at `age_d`.
 #[inline]
 pub fn bg_death_ppm(sp: u8, age_d: u32) -> u32 {
@@ -341,7 +410,19 @@ pub fn bg_death_ppm(sp: u8, age_d: u32) -> u32 {
 /// dusk (`brain::dusk_nursing`), weaning them at about 4 weeks [S: Voigt & Siebert 2020; U:
 /// Broekhuizen & Maaskamp 1980, *J. Zool.* 191, not read]. Leverets live on milk alone at first
 /// and take solid food from about 2–3 weeks [U]: from `HIDE_GRAZE_D` they may graze near the form.
-pub fn lies_up(sp: u8) -> bool { sp == HARE_I }
+pub fn lies_up(sp: u8) -> bool { lies_up_d(sp) > 0 }
+/// To what age (days) the young of a species lie up; 0 for those that don't. A leveret to weaning. A
+/// roe fawn 45: hiding lasts the first one to two months, closest in the first two or three weeks
+/// (Baur et al. 2023, *Ecol. Evol.* [S]); then it follows its mother. (Fawns once grazed and trotted
+/// after her from birth, so no fox ever caught one.) Fox cubs keep to the earth until weaned: they
+/// first come out at about 4 weeks and stay by it for weeks more [U]. (They trotted after the vixen
+/// from the day they were born.)
+pub fn lies_up_d(sp: u8) -> u32 { match sp { HARE_I => HARE.wean_d, ROE_I => 45, FOX_I => FOX.wean_d, _ => 0 } }
+/// From what age the young that lie up feed for themselves near the bed (`HIDE_GRAZE_D`; fox cubs
+/// once they come out of the earth, `sim::DEN_D`).
+pub fn hide_graze_d(sp: u8) -> u32 { if sp == FOX_I { crate::sim::DEN_D } else { HIDE_GRAZE_D } }
+/// Whether the young that lie up are fed once a day, at dusk (hares), or whenever their milk runs low.
+pub fn dusk_fed(sp: u8) -> bool { sp == HARE_I }
 pub const HIDE_GRAZE_D: u32 = 18;
 
 pub fn dens(s: &Species) -> bool { s.plan == Plan::Quadruped && s.diet.prey.iter().any(|&p| p > 0) }

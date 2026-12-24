@@ -25,28 +25,69 @@ pub const NT: usize = 6;
 /// Peak standing edible dry mass per habitat and tissue (g/m²) [U: WO25's literature figures —
 /// grassland ANPP 300–600 g/m²/yr, browse in reach 10–50 g/m², mast 0–100 g/m²].
 ///
-/// **Fruit** (the last column) [U, no per-area crop read yet: bramble and hawthorn thickets carry
-/// a few hundred g of fresh fruit per m² of bush in a good year, fleshy fruit is about 15–20 %
-/// dry matter, and scrub is not all fruiting bush]: scrub 20 g dry/m² at the peak; hedges and
-/// field-edge bushes in open ground 2; wood (rowan, bramble and hawthorn in gaps and at the edge)
-/// 4; meadow none. Ripe fruit is on offer from late August into winter (Sorensen 1981, Wytham:
-/// ripe fruit available to birds from late August to early May [V abstract]).
+/// Fruit is not here: `FRUIT_MG_M2`.
 pub const PEAK_G_M2: [[i64; NT]; 5] = [
     [0, 0, 0, 0, 0, 0],          // water
     [250, 5, 2, 0, 10, 0],       // meadow
-    [180, 2, 1, 0, 15, 2],       // open ground (rough grass, arable stand-in)
-    [80, 60, 25, 15, 25, 20],    // scrub (bramble, hazel, berries)
-    [25, 35, 15, 30, 60, 4],     // broadleaf wood (mast in good years)
+    [180, 2, 1, 0, 15, 0],       // open ground (rough grass, arable stand-in)
+    [80, 60, 25, 15, 25, 0] ,    // scrub (bramble, hazel, berries)
+    [25, 35, 15, 30, 60, 0],     // broadleaf wood (mast in good years)
 ];
+/// **Fleshy fruit** at its yearly peak (mg dry/m2) by habitat.
+/// - Wood 250: five deciduous woods bore 0.5 (Wytham, England, Sorensen 1981), 2.1 (north-west Spain),
+///   1.3, 1.3 and 7.4 kg dry/ha (New Jersey), mean 2.5 (Table 2 of Fuentes 1991, below [V]).
+/// - Scrub 8,000: 160 and 16 kg dry/ha in two hawthorn, bramble, rose and dogwood scrubs in
+///   north-west Spain, one year each (Fuentes 1991, *An. Jard. Bot. Madrid* 49 [V]), mean 88; about
+///   80 in general for Mediterranean scrub (Jordano [S]). None found for central Europe.
+/// - Open ground 150, for its hedges [D]: managed hedges in England bore about 45,300 t of fresh
+///   berries on 402,000 km (Staley et al. 2012, *Agric. Ecosyst. Environ.* [V: 63,488 t is 1.4 times
+///   today's; hawthorn, applied to every hedge]), so about 113 kg a km, a third of it dry [U], on
+///   some 4 km of managed hedge a km2 (all hedges 6.2 km a km2 in England in 2007, managed ones 402,000
+///   of 547,000 km, so 4.6 [S: Countryside Survey, as Hedgelink gives it]). Meadow none.
+/// (These were 4,000, 20,000 and 2,000 on no measurement, and foxes ate 95 % fruit all autumn.)
+/// Ripe fruit is on offer from late August into winter (Sorensen 1981, Wytham: ripe fruit
+/// available to birds from late August to early May [V abstract]).
+pub const FRUIT_MG_M2: [i64; 5] = [0, 0, 150, 8_000, 250];
+/// Peak standing dry mass of tissue `k` on habitat `h` (mg/m2).
+pub fn peak_mg_m2(h: usize, k: usize) -> i64 { if k == Tissue::Fruit as usize { FRUIT_MG_M2[h] } else { PEAK_G_M2[h][k] * MG } }
 /// Daily relative growth at full season (per mille of standing mass + reserve term).
 pub const GROW_PM: [i64; NT] = [60, 35, 40, 3, 0, 0];
 /// Cover (per mille): how hidden an animal is.
 pub const COVER: [i32; 5] = [0, 150, 100, 700, 900];
 /// Vole field capacity (mg dry per tile; `rulings-sources.md` R1): rough grass 200 voles/ha at
 /// 7.5 g dry each = 9,600 mg [V Kielder-range]; meadow and scrub [U]; wood stands in for wood mice
-/// [U]. Caterpillar peak per tile [U derivation, about 2 g dry/m² in broadleaf wood].
-pub const VOLE_K: [i64; 5] = [0, 1_900, 9_600, 2_900, 1_500];
-pub const INSECT_K: [i64; 5] = [0, 3_000, 2_000, 60_000, 120_000];
+/// [U].
+/// Meadow: 5,200 (108/ha), so its yearly peak, about 0.8 of capacity, is the 86 small mammals/ha,
+/// mostly common voles, measured at the peak in Swiss grassland cut five or more times a year
+/// (Aschwanden et al. 2007 [S, summary]; live trapping, March to July of one year).
+pub const VOLE_K: [i64; 5] = [0, 5_200, 9_600, 2_900, 1_500];
+/// The side (tiles) of the squares over which what hunters take is set against natural deaths
+/// (`Valley::day`): 2 km, so 4 km2, about a fox's home range [U]; a smaller valley is one square.
+pub const POOL_TILES: usize = 250;
+/// **Caterpillar peak** (mg dry a tile). Wood: 582 mg/m2, the median of 407 yearly peaks under oaks
+/// at 14 English sites, 2008-2023, from frass fall (Weir et al. 2026, preprint [S, full text]);
+/// Southwood et al. 2004 (below) give about 490 as a lower bound. Taken as dry mass [U: the preprint
+/// doesn't say]. A wood tile is taken as all oak canopy [U]. The peaks are very skewed (a quarter
+/// above 1,536 mg/m2, a tenth above 8,608); every year here is a median year. Scrub at half of wood
+/// and the two grasslands are [U]. (Wood was 120,000, about 1,900 mg/m2, on no measurement.)
+pub const INSECT_K: [i64; 5] = [0, 3_000, 2_000, 18_600, 37_200];
+/// **Other arthropods** (bugs, beetles, flies, spiders), which the caterpillar field left out:
+/// standing stock (mg dry a tile) in late summer, and its share by month (per mille, January
+/// first). From pyrethrum knockdown of oak canopies near Oxford, monthly April to October 1980-84,
+/// biomass by length (Southwood, Wint, Kennedy & Greenwood 2004, *Eur. J. Entomol.* 101: 43-50
+/// [S, full text]). A tree-sample is four 1 m2 trays. On *Q. robur*, read off their Fig. 3:
+/// phytophages about 1,950 mg in May, 160 in July and August, 790 over the year; their Table 2
+/// puts caterpillars at 46.9 % of the whole fauna's biomass over the year (66.7 % of the
+/// phytophages') and 88 % in May. So [D] other arthropods are about 60 mg/m2 in May, and in late
+/// summer about 40 of phytophages plus about 80 of predators and the rest: 120. Wood takes 100
+/// (6,400 mg a tile); foliage was misted only to 10 m, so it is on the low side. Scrub at half,
+/// grass at a sixth, winter at 15 %, March, April, June, September and October to November (a smooth run
+/// between the read months), and the return when eaten out (`ARTHROPOD_TURN_PM` of
+/// capacity a day) are [U]. Great tits eat them: spiders were about 13 % of nestling prey against
+/// 52 % caterpillars in one study [U: from a search summary, not read].
+pub const ARTHROPOD_K: [i64; 5] = [0, 1_000, 1_000, 3_200, 6_400];
+pub const ARTHROPOD_MONTH_PM: [i64; 12] = [150, 150, 300, 450, 600, 850, 1000, 1000, 800, 500, 300, 150];
+pub const ARTHROPOD_TURN_PM: i64 = 30;
 
 /// **Earthworms (ruling R1 allows invertebrate fields; `rulings-sources.md` §1.6).** Stock (mg dry
 /// per tile): Knight, Elliott, Anderson & Scholefield 1992 (*Soil Biol. Biochem.* 24: 1511–1517,
@@ -189,9 +230,11 @@ pub fn larvae_ppm(died: u32, today: u32) -> i64 {
 }
 
 /// Fruit crop varies from year to year (per mille of the peak, seeded per year) [U: 500–1500].
-/// It sets from 1 August to 30 September (days 213–273) and is lost at 20 ‰ a day (half in about
-/// 35 days: blackberries rot within weeks, haws and hips hang on into winter, and thrushes,
-/// which are not modelled, take much of it; this loss stands in for theirs) [U].
+/// It sets from 1 August to 30 September (days 213–273).
+/// Ripe fruit lost a day (per mille) to rot and to thrushes and other birds not modelled: about
+/// 10 % of haws were left on 1 December in English hedges (Croxton & Sparks 2004 [V], store
+/// `fox-winter-sources.md`), 37 a day from the end of September [D].
+pub const FRUIT_LOSS_PM: i64 = 37;
 pub const FRUIT_FROM_D: u32 = 213;
 pub const FRUIT_TO_D: u32 = 274;
 
@@ -215,7 +258,7 @@ pub struct Tile {
     /// surface share since midnight (mg): a tile's reach a night is `WORM_UP_PM` of the stock.
     pub worms: i64,
     pub worms_taken: i64,
-    /// Voles taken by predators on this tile since the last day (mg): set against the field's own
+    /// Voles taken by predators on this tile since the last day (mg): set against the valley's natural
     /// deaths that day (`Valley::day`), since the measured vole mortality already includes predation.
     pub vole_taken: i64,
     /// **Rabbits** (mg, `Sub::Lean`; ruling R1, `RABBIT_K`), and what predators took of them since
@@ -382,9 +425,9 @@ impl Valley {
                 // browse and bark, no shoots, some mast and a twentieth of the fruit left), reserve equal
                 // to peak.
                 for (k, frac) in [(0, 333), (1, 200), (2, 0), (3, 1000), (4, 300), (5, 50)] {
-                    t.veg[k] = PEAK_G_M2[hi][k] * TILE_M2 * MG * frac / 1000;
+                    t.veg[k] = peak_mg_m2(hi, k) * TILE_M2 * frac / 1000;
                 }
-                t.reserve = PEAK_G_M2[hi].iter().sum::<i64>() * TILE_M2 * MG;
+                t.reserve = (0..NT).map(|k| peak_mg_m2(hi, k)).sum::<i64>() * TILE_M2;
                 t.voles = VOLE_K[hi] / 2;
                 t.insects = INSECT_K[hi] / 200;
                 t.worms = WORM_K[hi];
@@ -444,13 +487,37 @@ impl Valley {
         let tick = crate::sim::EPOCH + (year * YEAR_D + doy) * DAY;
         let searched = &mut self.searched;
         let rabbit_k = std::mem::take(&mut self.rabbit_k);
+        // **What hunters took stands in for deaths the fields would have had anyway**: the measured vole
+        // rates (Kielder, Lambin et al. 2025) are of all deaths, most of them to a community of
+        // predators that includes foxes; the rabbits' likewise. So the day's natural deaths over a
+        // fox's range (`POOL_TILES`) are cut by the day's take there, down to none; a take beyond them
+        // is additional. **An assumption: fully compensatory.** Vole deaths to predators are often
+        // additive in peak and decline years (Korpimäki & Norrdahl, the lead's pointer, not read [U]),
+        // so this will tend to leave too many voles in bad years. The tiles hunted are still left
+        // thinner. (Cut tile by tile, 3-12 % of the voles taken and none of the rabbits stood in for a
+        // death: a fox clears a few tiles, where hardly any were due. Hunting counted nearly double.)
+        let vole_pm = |doy: u32| if (59..305).contains(&doy) { 10i64 } else { 8 };
+        let rabbit_pm = |doy: u32| if (RABBIT_BREED.0..RABBIT_BREED.1).contains(&doy) { RABBIT_DEATH_PM.0 } else { RABBIT_DEATH_PM.1 };
+        let left_ppm = |stock: i64, pm: i64, taken: i64| -> i128 {
+            let due = stock as i128 * pm as i128 / 1000;
+            if due <= 0 { 1_000_000 } else { (due - taken as i128).max(0) * 1_000_000 / due }
+        };
+        let (w, across) = (self.w as usize, (self.w as usize).div_ceil(POOL_TILES));
+        let pool = |ti: usize| (ti / w / POOL_TILES) * across + ti % w / POOL_TILES;
+        let mut sums = vec![[0i64; 4]; across * (self.h as usize).div_ceil(POOL_TILES)];
+        for (ti, t) in self.tiles.iter().enumerate() {
+            let a = &mut sums[pool(ti)];
+            a[0] += t.voles; a[1] += t.vole_taken; a[2] += t.rabbits; a[3] += t.rabbit_taken;
+        }
+        let left: Vec<(i128, i128)> = sums.iter().map(|a| (left_ppm(a[0], vole_pm(doy), a[1]), left_ppm(a[2], rabbit_pm(doy), a[3]))).collect();
         for (ti, t) in self.tiles.iter_mut().enumerate() {
+            let (vole_left, rabbit_left) = left[pool(ti)];
             let hi = t.hab as usize;
             if hi == 0 { continue; }
             // Patch food (GRASS, BROWSE, SEED) before today's growth, and what grew.
             let mut before = [0i64; 3]; let mut grown = [0i64; 3];
             for k in 0..NT {
-                let cap = PEAK_G_M2[hi][k] * TILE_M2 * MG;
+                let cap = peak_mg_m2(hi, k) * TILE_M2;
                 if cap == 0 { continue; }
                 let b = t.veg[k];
                 let g = if k == Tissue::Seed as usize {
@@ -470,7 +537,7 @@ impl Valley {
                 if let Some(&fk) = [0usize, 1, 1, 1, 2].get(k) { before[fk] += t.veg[k]; grown[fk] += g; }
                 t.veg[k] += g; air -= g; sun += g * Sub::Plant.energy();
                 // Senescence: leaves, grass and shoots fall in autumn; seed rots over winter.
-                let fall_pm = match (k, autumn) { (0, true) | (1, true) => 25, (2, true) => 15, (0, false) if s == 0 => 4, (4, _) => 6, (5, _) => 20, _ => 0 };
+                let fall_pm = match (k, autumn) { (0, true) | (1, true) => 25, (2, true) => 15, (0, false) if s == 0 => 4, (4, _) => 6, (5, _) => FRUIT_LOSS_PM, _ => 0 };
                 if fall_pm > 0 {
                     let f = t.veg[k] * fall_pm / 1000;
                     t.veg[k] -= f; t.litter.0[Sub::Plant as usize] += f;
@@ -495,7 +562,7 @@ impl Valley {
             }
             // The reserve: rebuilt in a good season from the air, lost when overgrazed.
             let edible: i64 = t.veg.iter().sum();
-            let cap_all: i64 = PEAK_G_M2[hi].iter().sum::<i64>() * TILE_M2 * MG;
+            let cap_all: i64 = (0..NT).map(|k| peak_mg_m2(hi, k)).sum::<i64>() * TILE_M2;
             if s >= 500 {
                 if edible * 4 < cap_all { let l = t.reserve * 5 / 1000; t.reserve -= l; t.litter.0[Sub::Plant as usize] += l; }
                 else if t.reserve < cap_all { let g = ((cap_all - t.reserve) * 5 / 1000).min(air); t.reserve += g; air -= g; sun += g * Sub::Plant.energy(); }
@@ -510,9 +577,13 @@ impl Valley {
             let vk = VOLE_K[hi];
             if vk > 0 {
                 let breeding = (59..305).contains(&doy);
-                let b_pm = if breeding { 17 } else { 3 };
+                let (b_pm, d_pm): (i64, i64) = (if breeding { 17 } else { 3 }, vole_pm(doy));
                 // The refuge seeding is 1 % of K (R1 table).
-                let born = dither((t.voles + vk / 100) as i128 * b_pm as i128 * (vk - t.voles).max(0) as i128, 1000 * vk as i128, ti, 0xb0e5);
+                // Births fall as the field fills, to the deaths' rate at capacity, so growth stops
+                // there (and not at 41 % of it, where 17 a day scaled by the room left meets 10).
+                let room = (vk - t.voles).max(0);
+                let b_num = if breeding { (d_pm * vk + (b_pm - d_pm) * room).max(0) } else { b_pm * room };
+                let born = if t.voles >= vk { 0 } else { dither((t.voles + vk / 100) as i128 * b_num as i128, 1000 * vk as i128, ti, 0xb0e5) };
                 let upkeep = t.voles * 600 / 1000;
                 let need = upkeep + born * 10;
                 let have = t.veg[0] + t.veg[4];
@@ -525,13 +596,8 @@ impl Valley {
                 air += got - made;
                 heat += got * Sub::Plant.energy() - made * Sub::Lean.energy();
                 let starve = if got < upkeep && upkeep > 0 { t.voles * (upkeep - got) / upkeep / 10 } else { 0 };
-                // Natural deaths, less what predators took since yesterday: the measured rates
-                // (Kielder, Lambin et al. 2025) are of all deaths, most of them predation by a
-                // community that includes foxes, so a fox's take stands in for a death the field
-                // would have had that day, up to the whole day's (compensatory); beyond that it is
-                // additional [U: how far predation compensates in microtines is debated].
-                let natural = dither(t.voles as i128 * if breeding { 10 } else { 8 }, 1000, ti, 0xdea7);
-                let natural = (natural - t.vole_taken).max(0);
+                // Natural deaths, less what hunters took (`vole_left`).
+                let natural = dither(t.voles as i128 * d_pm as i128 * vole_left, 1_000_000_000, ti, 0xdea7);
                 t.vole_taken = 0;
                 let d = (natural + starve).min(t.voles);
                 t.voles -= d; t.litter.0[Sub::Lean as usize] += d;
@@ -554,14 +620,13 @@ impl Valley {
                 air += got - made;
                 heat += got * Sub::Plant.energy() - made * Sub::Lean.energy();
                 let starve = if got < upkeep && upkeep > 0 { t.rabbits * (upkeep - got) / upkeep / 10 } else { 0 };
-                let natural = dither(t.rabbits as i128 * if breeding { RABBIT_DEATH_PM.0 } else { RABBIT_DEATH_PM.1 } as i128, 1000, ti, 0x7ab3);
-                let natural = (natural - t.rabbit_taken).max(0);
+                let natural = dither(t.rabbits as i128 * rabbit_pm(doy) as i128 * rabbit_left, 1_000_000_000, ti, 0x7ab3);
                 t.rabbit_taken = 0;
                 let d = (natural + starve).min(t.rabbits);
                 t.rabbits -= d; t.litter.0[Sub::Lean as usize] += d;
             }
             // **Earthworms (R1).** Logistic net regrowth toward the habitat's stock, paid for from
-            // dead plant matter at ten times the mass made, the rest respired; tonight's surface share
+            // dead plant matter at ten times the mass made [U: a tenth is a round figure for detritus feeders], the rest respired; tonight's surface share
             // starts afresh.
             t.worms_taken = 0;
             let wk = WORM_K[hi];
@@ -578,13 +643,13 @@ impl Valley {
             // day from day 110 to the peak near day 148 (Burgess et al. 2018 [V]: peak 27.6 days
             // after oak first leaf; Macphie et al. [V]: peak about 25 days wide), eating ten times
             // their gain in browse, then pupate and fall to the soil at 60 per mille a day; a small
-            // overwintering stock (eggs) is kept. Peak capacity per tile from a [U] derivation
-            // (about 2 g dry/m² in wood).
+            // overwintering stock (eggs) is kept. Peak per tile: `INSECT_K`.
             if INSECT_K[hi] > 0 {
                 let ik = INSECT_K[hi];
-                let floor = ik / 100;
+                let other = ARTHROPOD_K[hi] * ARTHROPOD_MONTH_PM[month_of(doy)] / 1000;
+                let floor = (ik / 100).max(other);
                 if (110..148).contains(&doy) {
-                    let grow = 150 * (t.insects + floor) / 1000 * (ik - t.insects).max(0) / ik;
+                    let grow = 150 * (t.insects + ik / 100) / 1000 * (ik - t.insects).max(0) / ik;
                     let e = (grow * 10).min(t.veg[1]);
                     t.veg[1] -= e;
                     let made = e / 10;
@@ -593,6 +658,18 @@ impl Valley {
                 } else if t.insects > floor {
                     let d = ((t.insects - floor) * 60 / 1000).max(1).min(t.insects - floor);
                     t.insects -= d; t.litter.0[Sub::Lean as usize] += d;
+                }
+                // Other arthropods come back toward the season's stock where they were eaten, on ten
+                // times their gain of litter, then leaves.
+                if t.insects < other {
+                    let want = (other * ARTHROPOD_TURN_PM * (other - t.insects) / other / 1000).max(1);
+                    let mut left = want * 10; let mut eaten = 0;
+                    let l = &mut t.litter.0[Sub::Plant as usize];
+                    let e = left.min(*l); *l -= e; left -= e; eaten += e;
+                    let e = left.min(t.veg[1]); t.veg[1] -= e; eaten += e;
+                    let made = eaten / 10;
+                    t.insects += made; air += eaten - made;
+                    heat += eaten * Sub::Plant.energy() - made * Sub::Lean.energy();
                 }
             }
             // Decay of dung and litter to the air (WO22 stand-in): 0.5 % a day of each substance.

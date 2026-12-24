@@ -51,7 +51,7 @@ fn books_exact_over_a_year_and_runs_repeat() {
     println!("after a year: roe {} hare {} fox {} tit {}; births {:?}; deaths {:?}", s.count(ROE_I), s.count(HARE_I), s.count(FOX_I), s.count(TIT_I), s.stats.births, s.stats.deaths);
 }
 
-/// The dog fox: a mature male in good condition near a vixen with cubs in their den days carries
+/// The dog fox: a fed mature male in good condition near a vixen with cubs in their den days carries
 /// what he catches to her, and the books stay exact.
 #[test]
 fn dog_fox_provisions_the_vixen() {
@@ -69,6 +69,8 @@ fn dog_fox_provisions_the_vixen() {
     s.valley.tile_at_mut(x + 1_000, y).voles = 1_000_000;
     { let a = &mut s.animals[0]; a.fat = FOX.fat_max_mg * 8 / 10; a.preg_n = 4; a.preg_due = s.tick + 5; }
     s.animals[1].fat = FOX.fat_max_mg * 8 / 10;
+    // (He has eaten: he feeds himself for the day before he takes food home, `brain::day_gut_pm`.)
+    s.animals[1].gut.0[Sub::Lean as usize] = FOX.gut_mg / 2;
     s.close_books();
     let mut b = Hunt(dog);
     for _ in 0..10 { s.step(&mut b); }
