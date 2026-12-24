@@ -364,6 +364,19 @@ impl Build {
     pub fn wing(&self) -> Option<&Wing> { match &self.plan { Plan::Bird(w) => Some(w), _ => None } }
 }
 
+/// Who decides when a body gets up from a fall or a faint. (A posture it chose it
+/// always leaves by choice.)
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Hash)]
+pub enum Rise {
+    /// It does, as soon as it can: for bodies whose minds don't choose to yet.
+    #[default]
+    ByItself,
+    /// Its mind, by [`crate::Act::Stand`]. Till then it lies there.
+    Chosen,
+    /// Its mind has: it is getting up.
+    Asked,
+}
+
 /// Prints as the derived `Debug` would, except that a biped leaves out
 /// `mass` and `plan`: a person's build prints exactly as it did before
 /// quadrupeds, so result hashes taken over `{:?}` (examples/bench.rs
@@ -625,6 +638,8 @@ pub struct Body {
     pub bleeds: i64,
     pub unbled: i64,
     pub faint: crate::wounds::Faint,
+    /// Who decides when it gets up from a fall or a faint.
+    pub rise: Rise,
     /// Of `stomach_mass`, what has been digested since the last breath, µg,
     /// and the food energy it gave the store, q (`breath`).
     pub absorbed: i64,
@@ -675,6 +690,7 @@ impl std::fmt::Debug for Body {
         if self.thirst != 0 { d.field("thirst", &self.thirst); }
         if (self.bladder, self.urea, self.urea_owed) != (0, 0, 0) { d.field("bladder", &self.bladder).field("urea", &self.urea).field("urea_owed", &self.urea_owed); }
         if self.wounds != Default::default() || (self.bleeds, self.unbled) != (0, 0) || self.faint != Default::default() { d.field("wounds", &self.wounds).field("bleeds", &self.bleeds).field("unbled", &self.unbled).field("faint", &self.faint); }
+        if self.rise != Rise::ByItself { d.field("rise", &self.rise); }
         d.finish()
     }
 }
@@ -686,7 +702,7 @@ impl Body {
     pub fn new(id: u64, build: Build, frame: i64, pos: [i64; 3], store_uj: i64) -> Body {
         let mut b = Body {
             id, build, frame, lean: frame - (store_uj / FAT_UJ_PER_UG).clamp(0, frame), pos, vel: [0; 3], facing: [1000, 0], mode: Mode::Stand, feet: [None, None], phase: 0, swing: 0,
-            hands: [None, None], store: q_of_uj(store_uj), heat: 0, stomach_mass: 0, stomach: 0, gut_water: 0, gut_heat: 0, gut_ash: 0, thirst: 0, bladder: 0, urea: 0, urea_owed: 0, wounds: Default::default(), bleeds: 0, unbled: 0, faint: Default::default(), absorbed: 0, absorbed_q: 0, harm: 0,
+            hands: [None, None], store: q_of_uj(store_uj), heat: 0, stomach_mass: 0, stomach: 0, gut_water: 0, gut_heat: 0, gut_ash: 0, thirst: 0, bladder: 0, urea: 0, urea_owed: 0, wounds: Default::default(), bleeds: 0, unbled: 0, faint: Default::default(), rise: Default::default(), absorbed: 0, absorbed_q: 0, harm: 0,
             start_energy: 0, start_mass: 0, taken: 0, given: 0, taken_mass: 0, given_mass: 0, gravity_work: 0, starving: 0,
             fore: [None, None], gait: Gait::default(), active_sum: 0, asleep: false,
         };
@@ -728,6 +744,18 @@ impl Body {
     /// How much it needs to empty its bladder: ‰ of a full one (`urine`). For
     /// its mind to feel.
     pub fn urge(&self) -> i64 { (self.bladder as i128 * 1_000_000_000 / (self.build.mass as i128 * crate::urine::BLADDER as i128).max(1)) as i64 }
+
+    /// Whether [`crate::Act::Stand`] would get it up now: it lies (or sits,
+    /// kneels, crouches), and has it in it to rise. For its mind.
+    pub fn can_rise(&self) -> bool {
+        self.faint == crate::wounds::Faint::No && match &self.mode {
+            Mode::Rest(_) => true,
+            Mode::Posture(p) => p.posture.lying(),
+            Mode::Lie { ticks } => self.rise == Rise::Chosen && *ticks == 0,
+            Mode::Collapse(_) => crate::collapse::down(self),
+            _ => false,
+        }
+    }
 
     /// `m` µg of water and `u` of urea from the bladder into the gut (back,
     /// below nothing), with their warmth.

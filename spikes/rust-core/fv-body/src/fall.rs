@@ -106,6 +106,7 @@ pub fn step(b: &mut Body, w: &World, from_z: i64) -> Option<Outcome> {
             b.harm = (b.harm + h).min(1000);
             b.feet = [None, None];
             b.mode = Mode::Lie { ticks: 20 + h * 2 };
+            if b.rise == Rise::Asked { b.rise = Rise::Chosen }
             Some(Outcome::Fell { drop: from_z - top, speed: vi, harm: h })
         }
     }

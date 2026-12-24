@@ -129,16 +129,32 @@ fn faint(bodies: &mut Bodies) {
     b.wounds.lost_ul = Wounds::volume((b.build.mass / 1_000_000) as u32, species(&b.build)) * 301;
 }
 
-/// Getting up once it can is its mind's choice.
+/// Getting up once it can is its mind's choice, where that mind does choose.
 #[test]
-#[should_panic(expected = "got up by himself")]
 fn who_faints_lies_until_he_chooses() {
-    let mut sim = scene();
-    let mut bodies = one(Build::MAN, 4);
-    faint(&mut bodies);
-    run(&mut sim, &mut bodies, 600);
-    assert_eq!(bodies.list[0].faint, Faint::No);
-    assert!(matches!(bodies.list[0].mode, Mode::Collapse(_)), "got up by himself");
+    for build in [Build::MAN, Build::DEER] {
+        let mut sim = scene();
+        let mut bodies = one(build, 4);
+        bodies.list[0].rise = Rise::Chosen;
+        faint(&mut bodies);
+        run(&mut sim, &mut bodies, 10);
+        assert!(!bodies.list[0].can_rise());
+        run(&mut sim, &mut bodies, 600);
+        assert_eq!(bodies.list[0].faint, Faint::No);
+        rises_when_asked(&mut sim, &mut bodies);
+    }
+}
+
+/// It lies there, able to get up; asked, it does, and then waits to be asked
+/// again the next time.
+fn rises_when_asked(sim: &mut Sim, bodies: &mut Bodies) {
+    assert!(bodies.list[0].can_rise() && bodies.list[0].mode != Mode::Stand, "got up by himself");
+    let back = save::decode(&save::encode(bodies)).unwrap();
+    assert_eq!(back.digest(), bodies.digest());
+    let o = bodies.act(1, Act::Stand, sim);
+    assert_ne!(o, Some(Outcome::Refused));
+    run(sim, bodies, 5);
+    assert_eq!((bodies.list[0].mode.clone(), bodies.list[0].rise, bodies.list[0].can_rise()), (Mode::Stand, Rise::Chosen, false));
 }
 
 /// One who fell and is down stays down, and is told of once.
@@ -152,14 +168,20 @@ fn down_where_he_fell() {
     assert!(bodies.list[0].faint == Faint::Down && !o.contains(&Outcome::Up));
 }
 
-/// Getting up from a fall is a mind's choice too.
+/// Getting up from a fall is a mind's choice too, once he is past the daze.
 #[test]
-#[should_panic(expected = "got up by himself")]
 fn who_falls_lies_until_he_chooses() {
     let mut sim = scene();
     let mut bodies = one(Build::MAN, 14);
-    let o = run(&mut sim, &mut bodies, 20);
-    assert!(!o.contains(&Outcome::Up), "got up by himself");
+    bodies.list[0].rise = Rise::Chosen;
+    let mut dazed = false;
+    let mut o = Vec::new();
+    for _ in 0..20 {
+        o.extend(run(&mut sim, &mut bodies, 1));
+        if matches!(bodies.list[0].mode, Mode::Lie { ticks } if ticks > 0) { dazed = true; assert_eq!(bodies.act(1, Act::Stand, &mut sim), Some(Outcome::Refused)); }
+    }
+    assert!(!o.contains(&Outcome::Up) && (dazed || bodies.list[0].can_rise()));
+    rises_when_asked(&mut sim, &mut bodies);
 }
 
 /// Bleeding as he falls, what he loses goes down to the ground or is written

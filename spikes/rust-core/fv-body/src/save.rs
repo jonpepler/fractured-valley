@@ -12,7 +12,8 @@
 //! Between them, whoever drives the bodies keeps what [`crate::Bodies::step`]
 //! last gave it: outcomes are given out once.
 //!
-//! ## Layout (version 22, the byte 'M': as v21 with how far each foot `went`
+//! ## Layout (version 23, the byte 'N': as v22 with a body's `rise` after its
+//! `faint`. Version 22, 'M', was v21 with how far each foot `went`
 //! after its gait's `step`, and `duty_was` after its `duty`. Version 21, 'L', was v20 with a body's
 //! wounds (a length and `fv-wounds`'s own bytes), `bleeds`, `unbled` and `faint` after its
 //! `urea_owed`, and outcome 21. Version 20, 'K', was v19 with
@@ -46,7 +47,7 @@
 //! 2 was v1 plus a build's mass and plan, and a body's fore feet and gait)
 //!
 //! ```text
-//! "FVBM"                       magic: "FVB" + version byte b'M' (twenty-two)
+//! "FVBN"                       magic: "FVB" + version byte b'N' (twenty-three)
 //! u32 n, then n × Body          in list order
 //! u32 m, then m × ([i64;3] cell, i64 µN)   Bodies::loads, as is
 //! u32 k, then k × (u64 id, Outcome)        Bodies::pending, in order
@@ -81,7 +82,7 @@ use fv_core::ext_tags::BODIES;
 use fv_core::sim::Sim;
 
 /// The format's magic: "FVB" and the version.
-pub const MAGIC: &[u8; 4] = b"FVBM";
+pub const MAGIC: &[u8; 4] = b"FVBN";
 
 /// Every body and the loads, as bytes.
 pub fn encode(b: &Bodies) -> Vec<u8> {
@@ -192,7 +193,7 @@ impl W {
 
 fn put_body(w: &mut W, b: &Body) {
     let Body {
-        id, build, frame, lean, pos, vel, facing, mode, feet, phase, swing, hands, store, heat, stomach_mass, stomach, gut_water, gut_heat, gut_ash, thirst, bladder, urea, urea_owed, wounds, bleeds, unbled, faint, absorbed, absorbed_q, harm,
+        id, build, frame, lean, pos, vel, facing, mode, feet, phase, swing, hands, store, heat, stomach_mass, stomach, gut_water, gut_heat, gut_ash, thirst, bladder, urea, urea_owed, wounds, bleeds, unbled, faint, rise, absorbed, absorbed_q, harm,
         start_energy, start_mass, taken, given, taken_mass, given_mass, gravity_work, starving, fore, gait,
         active_sum, asleep,
     } = b;
@@ -225,6 +226,7 @@ fn put_body(w: &mut W, b: &Body) {
     w.i64(*bleeds);
     w.i64(*unbled);
     w.u8(match faint { Faint::No => 0, Faint::Down => 1, Faint::Dying => 2 });
+    w.u8(match rise { Rise::ByItself => 0, Rise::Chosen => 1, Rise::Asked => 2 });
     w.i64(*absorbed);
     w.i128(*absorbed_q);
     w.u32(*harm);
@@ -608,6 +610,7 @@ fn get_body(r: &mut R) -> Result<Body, String> {
         bleeds: r.i64()?,
         unbled: r.i64()?,
         faint: match r.tag("faint", 2)? { 0 => Faint::No, 1 => Faint::Down, _ => Faint::Dying },
+        rise: match r.tag("rise", 2)? { 0 => Rise::ByItself, 1 => Rise::Chosen, _ => Rise::Asked },
         absorbed: r.i64()?,
         absorbed_q: r.i128()?,
         harm: r.u32()?,

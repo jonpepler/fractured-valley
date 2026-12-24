@@ -208,13 +208,12 @@ impl Bodies {
         }
         let pending = &mut self.pending;
         let b = self.list.iter_mut().find(|b| b.id == id)?;
-        if matches!(b.mode, Mode::Fall { .. } | Mode::Lie { .. }) || b.faint != wounds::Faint::No { return Some(Outcome::Refused) }
-        if matches!(b.mode, Mode::Collapse(_)) {
-            // Come to, it can choose to get up, and nothing else till it has.
-            if act != Act::Stand || !collapse::down(b) { return Some(Outcome::Refused) }
+        if act == Act::Stand && b.can_rise() && matches!(b.mode, Mode::Lie { .. } | Mode::Collapse(_)) {
             b.mode = Mode::Lie { ticks: collapse::GETS_UP };
+            if b.rise == Rise::Chosen { b.rise = Rise::Asked }
             return None;
         }
+        if matches!(b.mode, Mode::Fall { .. } | Mode::Lie { .. } | Mode::Collapse(_)) || b.faint != wounds::Faint::No { return Some(Outcome::Refused) }
         // In the air, or landing, a pounce runs its course.
         if matches!(&b.mode, Mode::Pounce(p) if p.stage != wild::Stage::Crouch) { return Some(Outcome::Refused) }
         // Pushing off or in the air, a bird can only re-aim.
@@ -390,7 +389,9 @@ impl Bodies {
                     if !supported(b, &sim.world) { b.mode = Mode::Fall { from_z: b.pos[2] }; None }
                     // (Too weak to: `wounds`.)
                     else if b.faint != wounds::Faint::No { None }
-                    else if ticks == 0 { walk::stand_feet(b, &sim.world); b.mode = Mode::Stand; Some(Outcome::Up) } else { b.mode = Mode::Lie { ticks: ticks - 1 }; None }
+                    // (Its mind hasn't chosen to: `Body::can_rise`.)
+                    else if ticks == 0 && b.rise == Rise::Chosen { None }
+                    else if ticks == 0 { if b.rise == Rise::Asked { b.rise = Rise::Chosen } walk::stand_feet(b, &sim.world); b.mode = Mode::Stand; Some(Outcome::Up) } else { b.mode = Mode::Lie { ticks: ticks - 1 }; None }
                 }
                 Mode::Climb(_) => climb::step_sim(b, sim),
                 Mode::Eat(e) => {

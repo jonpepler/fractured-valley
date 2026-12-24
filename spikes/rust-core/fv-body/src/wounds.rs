@@ -15,9 +15,9 @@
 //! - **Down** ([`Faint::Down`]): a person collapses (`collapse`), an animal lies
 //!   down, and one that has fallen stays where it is; it can do nothing it is
 //!   asked ([`crate::Outcome::Refused`]). [`crate::Outcome::Down`] once it lies. With
-//!   blood enough again it can, and gets up. **To be replaced:** getting up is
-//!   its mind's to choose ([`crate::Act::Stand`] does it), but none chooses to
-//!   yet, so for now it does by itself ([`Bodies::comes_to`]; known gap).
+//!   blood enough again it can, and gets up. Getting up
+//!   is its mind's to choose ([`crate::Act::Stand`]) where that mind does
+//!   ([`Rise::Chosen`]); others do by themselves, as from a fall.
 //! - **Blood made good** comes from the water in its tissue, so the drier it is
 //!   the slower ([`refill`]).
 //! - **Dying** ([`Faint::Dying`]): it comes down if it hasn't, and
@@ -149,13 +149,13 @@ impl Bodies {
         out.push((id, Outcome::Down));
     }
 
-    /// It has blood enough again, and gets up (to be replaced: module docs).
+    /// It has blood enough again, and gets up, or can (module docs).
     fn comes_to(&mut self, id: u64, sim: &mut Sim) {
         let b = self.get_mut(id).unwrap();
         // (Not before it has finished falling.)
         if matches!(b.mode, Mode::Collapse(_)) && !collapse::down(b) { return }
         b.faint = Faint::No;
         // (One who had fallen gets up by `Mode::Lie`'s own timer.)
-        if matches!(b.mode, Mode::Collapse(_) | Mode::Posture(_)) { self.act(id, crate::Act::Stand, sim); }
+        if b.rise == Rise::ByItself && matches!(b.mode, Mode::Collapse(_) | Mode::Posture(_)) { self.act(id, crate::Act::Stand, sim); }
     }
 }

@@ -1,5 +1,3 @@
 # mind-lab's known gaps (README.md here).
 # test	file	owner	waiting for
 a_six_or_seven_year_old_walks_under_15_km_a_day	../mind-lab/tests/kid_walks.rs	mind-lab (brains)	filed 2026-12-24: 6–7s ping-pong to far plants ~60 km/day; fix: feed2 (stock2b-kids-trace.md)
-who_faints_lies_until_he_chooses	fv-body/tests/wounds.rs	mind-lab (brains)	filed 2026-12-24: a mind that chooses to get up (Act::Stand) once it can; then fv-body's automatic rise goes
-who_falls_lies_until_he_chooses	fv-body/tests/wounds.rs	mind-lab (brains)	filed 2026-12-24: a mind that chooses to get up after a fall (decision 25); then the timer in fv-body goes
