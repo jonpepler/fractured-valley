@@ -419,7 +419,8 @@ pub fn check_past_frost(s: &Sandbox, opts: &Opts, frost: &mut Option<(String, St
     let mg = sim.mass_gap();
     if mg != 0 { return Some(("mass_gap".into(), format!("mass_gap {mg} µg"))) }
     if let Some(i) = sim.first_impossible() {
-        let d = format!("{i:?}");
+        let mut d = format!("{i:?}");
+        if let (fv_core::sim::Impossible::Coarse(c), Some(l)) = (&i, sim.levels.as_ref()) { d += &format!(" coarse cell holding, by gas in µg and last its energy in µJ, {:?}", l.coarse[*c]) }
         return Some(("impossible".into(), d.chars().take(600).collect()));
     }
     let w = &sim.world;

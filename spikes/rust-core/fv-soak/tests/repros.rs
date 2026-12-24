@@ -837,3 +837,11 @@ fn the_last_of_a_boiling_puddle_keeps_no_extra_heat() {
 fn steam_let_into_cool_stone_condenses() {
     play("fv-soak 1\nscene ground 8 8 8 1\nput lo17 hi27 -2 1x1x1 solid:1 300\nstep 20\n");
 }
+
+/// Bug 37 (host p8 seed 6300368): in a 4 m/s wind a coarse cell beside a wooden
+/// wall loses about 9 g of its 24 g of air at each coarse step and gets none
+/// back, until its water vapour goes below zero. Perhaps bug 19's cause.
+#[test]
+fn a_wall_in_the_wind_leaves_coarse_air_above_zero() {
+    play("fv-soak 1\nscene valley 8 339312\nput lo70 lo34 0 1x6x4 solid:5 15\nstep 1\nwind 3383 2284\nstep 35\n");
+}
