@@ -280,10 +280,12 @@ fn a_landing_may_press_in_only_briefly() {
     };
     let leaf = "piece 11 into piece 12 moving";
     assert_eq!(play(&[0, 13, 6, 3], leaf), None, "host p9's landing");
-    assert_eq!(play(&[40, 30, 22, 16, 12, 9], leaf), None, "a deeper one, under 10 mm on the fifth tick");
+    // As the engine worker worked it out from the solver: 1 tick, 3 and 5.
+    assert_eq!([12_600, 20_000, 50_000].map(Landing::ticks), [1, 3, 5]);
+    assert_eq!(play(&[50, 40, 30, 22, 14, 9], leaf), None, "a deeper one, under 10 mm on the fifth tick");
     assert_eq!(play(&[13, 13], leaf), Some((1, "deep_sleep".into())), "stalled");
     assert_eq!(play(&[13, 14], leaf), Some((1, "deep_sleep".into())), "growing");
-    assert_eq!(play(&[60, 50, 40, 30, 20, 11], leaf), Some((5, "deep_sleep".into())), "too long");
+    assert_eq!(play(&[50, 40, 30, 22, 14, 11], leaf), Some((5, "deep_sleep".into())), "too long");
     assert_eq!(play(&[13, 13], "piece 11 into the ground"), None, "not a landing: `check` fails it at once");
 }
 

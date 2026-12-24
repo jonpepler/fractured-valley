@@ -966,8 +966,8 @@ fn buried_leaves_keep_their_air() {
 /// Bug 46 (host p2 seed 5003557): a block of grass dropped beside a campfire
 /// breaks up, and one cell of it comes to rest 70.7 mm inside another. A few
 /// ticks before, a falling cell stays over 10 mm inside a resting one for ten
-/// ticks. It hangs on exact timing, so a change to fires may hide it: the
-/// engine's own test of two crossed posts, when it lands, won't.
+/// ticks. It hangs on exact timing: changes to grass and rot hid it the same
+/// evening (c05ec36 to 30e4ec9), with the bug still there, as the next test shows.
 #[test]
 fn fallen_grass_does_not_rest_inside_other_grass() {
     play("scene campfire 16 16 132958\ngrow 91\nstep 1\nstep 3\nstep 60\nstep 20\nstep 3\nstep 5\nplant lo14 hi19 birch\nrot 7862400\ngrow 91\nstep 200\nput hi24 hi18 2 4x4x3 solid:3 15\nstep 2\nstep 2\nwind -293 1656\nrot 3600\nstep 5\nstep 1\nstep 60\ngrow 91\nstep 60\nbody lo1 lo1\nstep 20\n");

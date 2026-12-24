@@ -690,15 +690,23 @@ impl Steam {
 
 /// A moving piece may press over 10 mm into a sleeping one as it lands, while
 /// the solver pushes it out again: every tick less deep, and under 10 mm within
-/// [`Landing::TICKS`] (lead, 24 Dec 17:18). A check of the solver's stability,
+/// [`Landing::ticks`] (lead, 24 Dec 17:18). A check of the solver's stability,
 /// not a sourced bound. First seen at host p9's seed 6900217: a leaf cell on a
 /// sleeping one, 12.6, 6.0 then 2.9 mm.
 #[derive(Default)]
-pub struct Landing(Option<(u64, u64, u64, String)>);
+pub struct Landing(Option<(u64, u64, u64, u64, String)>);
 impl Landing {
-    /// Provisional: to be the ticks the engine's contact correction needs for
-    /// the depth, once the engine worker has given its rate.
-    pub const TICKS: u64 = 5;
+    /// The ticks the solver needs to bring an overlap of `um` µm under 10 mm. It
+    /// takes away 36 % a tick of what is past the 5 mm it leaves alone, for one
+    /// piece on another (the engine worker, 24 Dec, from rapier3d 0.36.1's
+    /// contacts of 30 Hz and damping 10, in 4 steps of 12.5 ms: 1 − 0.895⁴; a
+    /// piece on something fixed goes faster, 57 %), and at most 150 mm a tick.
+    pub fn ticks(um: u64) -> u64 {
+        const LEFT_ALONE: f64 = 5.0;
+        let (mut mm, mut n) = (um as f64 / 1e3, 0);
+        while mm > bounds::SLEEP_MAX_UM as f64 / 1e3 + 1e-9 { mm -= (0.36 * (mm - LEFT_ALONE)).min(150.0); n += 1 }
+        n
+    }
     /// Called after every tick, and after anything else that changed the world.
     pub fn check(&mut self, s: &Sandbox) -> Option<(String, String)> {
         let sim = s.sim();
@@ -709,9 +717,9 @@ impl Landing {
     pub fn judge(&mut self, tick: u64, um: u64, what: String) -> Option<(String, String)> {
         if um <= bounds::SLEEP_MAX_UM || !what.ends_with(" moving") { self.0 = None; return None }
         // (A different pair starts its own count.)
-        let (since, last, before) = match &self.0 { Some((since, last, before, w)) if *w == what => (*since, *last, *before), _ => (tick, tick, u64::MAX) };
-        let why = if tick > last && um >= before { "and not getting less" } else if tick - since >= Self::TICKS { "for too long" } else { "" };
-        self.0 = Some((since, tick, um, what.clone()));
+        let (since, first, last, before) = match &self.0 { Some((since, first, last, before, w)) if *w == what => (*since, *first, *last, *before), _ => (tick, um, tick, u64::MAX) };
+        let why = if tick > last && um >= before { "and not getting less" } else if tick - since >= Self::ticks(first) { "for too long" } else { "" };
+        self.0 = Some((since, first, tick, um, what.clone()));
         (!why.is_empty()).then(|| ("deep_sleep".into(), format!("a moving piece is {:.1} mm into a sleeping one, {why} ({} ticks): {what}", um as f64 / 1e3, tick - since)))
     }
 }
