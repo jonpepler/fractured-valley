@@ -10,7 +10,7 @@
 //   2. the benchmark runs headless (?bench=1&quick=1) and reports.
 import { mkdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { pw, serve } from './lib.mjs'
+import { busiest, busy, pw, serve } from './lib.mjs'
 
 // A screenshot of the canvas once a frame asked for is drawn. The page
 // otherwise draws every frame, and on a slow software GPU (CI's) frames
@@ -44,7 +44,12 @@ async function shot(page) {
   // which a busy valley page on a slow runner may not give within two
   // minutes (CI runs 51432471093, 51468783036). The picture is the same.
   const clip = await page.locator('#screen').boundingBox()
-  const png = await page.screenshot({ clip, timeout: 120_000 })
+  // Chromium's valley picture takes 20 to 90 s on CI's runner, every run, and
+  // sometimes over 120 (WO31, bug 52; not on the machine it was looked into on):
+  // say what is busy meanwhile.
+  const cpu = busy()
+  let png
+  try { png = await page.screenshot({ clip, timeout: 120_000 }) } finally { if (Date.now() - t3 > 2_000) console.log(`  slow screenshot (${browser.version()}): ${Date.now() - t3} ms so far; busiest meanwhile: ${busiest(cpu)}`) }
   const t4 = Date.now()
   await page.evaluate(() => window.sandbox.setManualFrames(false))
   if (running) await page.click('#pause')

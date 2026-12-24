@@ -2,7 +2,7 @@
 // load Playwright, read the native hash list.
 import { spawn } from 'node:child_process'
 import { createRequire } from 'node:module'
-import { readFileSync } from 'node:fs'
+import { readdirSync, readFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
@@ -42,3 +42,31 @@ export async function result(page, timeout = 300_000, stall = 240_000) {
 
 /** First index where two lists differ, or -1. */
 export const firstDiff = (a, b) => { for (let i = 0; i < Math.max(a.length, b.length); i++) if (a[i] !== b[i]) return i; return -1 }
+
+/** The CPU each of the browser's threads has used so far, by process and
+ * thread name, in ms (Linux; empty elsewhere). For `busiest`. */
+export function busy() {
+  const used = {}
+  try {
+    for (const p of readdirSync('/proc').filter(p => /^\d+$/.test(p))) {
+      try {
+        const cmd = readFileSync(`/proc/${p}/cmdline`, 'utf8')
+        if (!/chrom|webkit|firefox|Web(Process|Network|GPU)/i.test(cmd)) continue
+        const type = /--type=([\w-]+)/.exec(cmd)?.[1] ?? /[^/\0]*(?=\0|$)/.exec(cmd.split('\0')[0].split('/').pop())?.[0] ?? '?'
+        for (const t of readdirSync(`/proc/${p}/task`)) {
+          const stat = readFileSync(`/proc/${p}/task/${t}/stat`, 'utf8')
+          const f = stat.slice(stat.lastIndexOf(')') + 2).split(' ')
+          const k = `${type}/${/\((.*)\)/.exec(stat)[1]}`
+          used[k] = (used[k] ?? 0) + (Number(f[11]) + Number(f[12])) * 10
+        }
+      } catch { /* gone meanwhile */ }
+    }
+  } catch { /* no /proc */ }
+  return used
+}
+
+/** What was busiest since `before` (a `busy()`): "gpu-process/... 5000 ms, ...". */
+export function busiest(before) {
+  const rows = Object.entries(busy()).map(([k, v]) => [k, v - (before[k] ?? 0)]).filter(r => r[1] >= 100).sort((a, b) => b[1] - a[1])
+  return rows.slice(0, 8).map(([k, v]) => `${k} ${v} ms`).join(', ') || 'nothing'
+}
