@@ -430,7 +430,12 @@ pub fn check(s: &Sandbox, opts: &Opts) -> Option<(String, String)> {
             }
             for (what, t) in temps {
                 if t.0 < bounds::T_MIN_MK || t.0 > bounds::T_MAX_MK {
-                    return Some(("temp_range".into(), format!("{what} {:.1} °C at {at:?}, substance {} ({}), {c:?}", t.celsius_f64(), c.substance, subs[c.substance as usize].name)));
+                    // Whether the core and surface together hold an ordinary
+                    // amount of heat (0 to 100 °C) and only its split is wrong.
+                    let all = c.solid_capacity(subs);
+                    let shared = what != "gas" && all.0 > 0 && (0.0..=100.0).contains(&((c.solid_energy + c.skin) / all).celsius_f64());
+                    let split = if shared { ", its heat in the wrong part" } else { "" };
+                    return Some(("temp_range".into(), format!("{what} {:.1} °C at {at:?}, substance {} ({}){split}, {c:?}", t.celsius_f64(), c.substance, subs[c.substance as usize].name)));
                 }
             }
             if solid > bounds::SOLID_MAX_UG { return Some(("solid_mass".into(), format!("{solid} µg solid at {at:?}, {c:?}"))) }
