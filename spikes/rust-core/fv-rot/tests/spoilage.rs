@@ -572,17 +572,134 @@ fn remains_darken_then_dry_to_leather_or_if_kept_damp_come_down_to_pale_bone() {
     }
 }
 
-/// The labelled gap: rain wets the ground and plants, not a carcass, so
-/// remains that have dried to leather stay leather however wet the year.
+/// A day's weather outside: the air's temperature and humidity, and the
+/// ground and the body at the air's temperature (a skip holds them: the
+/// change is booked as done from outside).
+fn weather(sim: &mut Sim, day: &fv_weather::Day) {
+    use fv_core::substance::Gas;
+    let t = Temperature(celsius(0).0 + day.air_mc);
+    let subs = sim.world.subs.clone();
+    let sat = fv_core::tables::tables().saturated_at(t);
+    let w = &mut sim.world;
+    w.ambient = t;
+    let ml = w.outside_air.gas_volume_ml(&subs);
+    w.outside_air.gas[Gas::Vapour as usize] = Mass(sat * day.rel_humidity_permille / 1_000 * ml / 1_000);
+    w.outside_air.set_temperature(t, &subs);
+    let was = fv_core::ledger::Totals::of(w).energy();
+    for c in w.cells.iter_mut().filter(|c| c.has_solid()) { c.set_temperature(t, &subs) }
+    sim.books.commands += fv_core::ledger::Totals::of(&sim.world).energy() - was;
+}
+
+/// Rain wets a carcass, so remains that dried to leather rot on. In real
+/// weather, day by day (RAF Lyneham, Wiltshire, from January 1962: measured
+/// rain and temperature; humidity from the night's lowest temperature, set to
+/// the monthly means measured there in 1973-1982, NOAA GSOD 03740:
+/// `fv-weather/README.md`), a small body comes to bone within a year and a
+/// quarter whichever season it dies in, and without the rain it never does.
+/// (Insects kept away, so that only rain could: the beetles do it to dry
+/// remains by themselves.)
 #[test]
-#[should_panic(expected = "a temperate year and a half leaves bone")] // fv-soak/known-gaps/
 fn rain_on_dry_remains_wets_them_and_they_rot_on() {
-    let (mut sim, mut rot) = lying_on(fv_core::substance::GRASS);
-    // (Insects kept away, so that only rain could bring it to bone: the
-    // beetles do that to dry remains by themselves.)
+    use fv_weather::Lyneham;
+    let run = |died: u32, rain: bool| {
+        let (mut sim, _) = lying_on(fv_core::substance::GRASS);
+        weather(&mut sim, &Lyneham::on(died));
+        let mut rot = Rot::new();
+        rot.adopt_all(&sim);
+        rot.params.insects = false;
+        let mut bone = None;
+        for d in 0..730 {
+            let day = Lyneham::on(died + d);
+            weather(&mut sim, &day);
+            if rain { rot.rain_ahead([day.rain_um + day.snow_um]) }
+            rot.advance(&mut sim, DAY_MS);
+            if bone.is_none() && body(&sim).iter().all(|c| subs::is_bone(&sim.world.subs, c.substance)) { bone = Some(d + 1) }
+        }
+        assert_eq!((sim.energy_gap(), sim.mass_gap(), sim.first_impossible()), (0, 0, None));
+        rot.check(&sim).unwrap();
+        eprintln!("died on day {died}, rain {rain}: bone after {bone:?} days");
+        bone
+    };
+    for died in [15, 105, 196, 288] {
+        assert!(run(died, true).is_some_and(|d| d < 456), "bone in a year and a quarter, died on day {died}");
+        assert_eq!(run(died, false), None, "without rain it stays leather, died on day {died}");
+    }
+}
+
+/// The rain a body and the soil under it get is the same however long the
+/// skips, none falls through a roof, and the soil holds what ran into it.
+#[test]
+fn rain_is_the_same_however_its_skipped_and_stops_at_a_roof() {
+    use fv_core::substance::{SOIL, STONE};
+    let run = |um: i64, roof: bool, skip: i64| {
+        let (mut sim, _) = lying_on(fv_core::substance::GRASS);
+        if roof {
+            let c = Cell::solid_of(STONE, 1000, 2, celsius(15), &sim.world.subs);
+            for x in 0..7 { for y in 0..7 { sim.world.set(x, y, 9, c) } }
+        }
+        let mut sim = Sim::new(sim.world.clone(), Sky::NIGHT);
+        let mut rot = Rot::new();
+        rot.adopt_all(&sim);
+        rot.rain_ahead(vec![um; 120]);
+        let ground = |sim: &Sim| sim.world.cells.iter().filter(|c| c.substance == SOIL).map(|c| c.water.0).sum::<i64>();
+        let wet = ground(&sim);
+        for _ in 0..120 / skip { rot.advance(&mut sim, skip * DAY_MS) }
+        assert_eq!((sim.energy_gap(), sim.mass_gap(), sim.first_impossible()), (0, 0, None));
+        rot.check(&sim).unwrap();
+        assert_eq!(ground(&sim) - wet, rot.watered + rot.seeped, "the soil holds what ran into it");
+        // (Bare soil further off takes longer steps: `advance`.)
+        (rot.wetted, rot.watered, body(&sim))
+    };
+    let once = run(2_200, false, 120);
+    assert!(once.0 > 0);
+    assert_eq!(run(2_200, false, 30), once);
+    assert_eq!(run(2_200, true, 120).0, 0, "no rain under a roof");
+}
+
+/// How much rain a body takes in 30 days with `over` three cells above it.
+fn wetted_under(over: u8) -> i64 {
+    let (mut sim, _) = lying_on(fv_core::substance::GRASS);
+    let c = Cell::solid_of(over, 1000, 100, celsius(15), &sim.world.subs);
+    sim.world.set(3, 3, 9, c);
+    let mut sim = Sim::new(sim.world.clone(), Sky::NIGHT);
+    let mut rot = Rot::new();
+    rot.adopt_all(&sim);
+    rot.rain_ahead(vec![5_000; 30]);
+    rot.advance(&mut sim, 30 * DAY_MS);
+    assert_eq!((sim.energy_gap(), sim.mass_gap()), (0, 0));
+    rot.wetted + rot.watered
+}
+
+#[test]
+fn rain_gets_through_a_tree_to_a_body_but_not_through_stone() {
+    use fv_core::substance::{LEAVES, STONE, WOOD};
+    assert!(wetted_under(LEAVES) > 0 && wetted_under(WOOD) > 0);
+    assert_eq!(wetted_under(STONE), 0);
+}
+
+/// A known gap: a plank can't be told from a branch, so a wooden roof keeps
+/// neither a body nor the grass under it dry.
+#[test]
+#[should_panic(expected = "a wooden roof keeps the rain off")] // known-gaps/
+fn a_wooden_roof_keeps_rain_off_a_body() {
+    assert_eq!(wetted_under(fv_core::substance::WOOD), 0, "a wooden roof keeps the rain off");
+}
+
+/// Each day's rain falls on its own day, to the µg, whatever the steps; what
+/// is given for later waits for it.
+#[test]
+fn a_days_rain_falls_on_its_day() {
+    let (mut sim, mut rot) = lying_on(fv_core::substance::SOIL);
+    // Dried out first, so that it takes all that comes.
     rot.params.insects = false;
-    rot.advance(&mut sim, 540 * DAY_MS);
-    assert!(body(&sim).iter().all(|c| sim.world.subs[c.substance as usize].name == subs::BONE_NAME), "a temperate year and a half leaves bone");
+    rot.advance(&mut sim, 200 * DAY_MS);
+    assert_eq!(rot.wetted, 0, "none was given");
+    rot.rain_ahead([0, 1_234, 0, 777]);
+    let mut seen = Vec::new();
+    for _ in 0..12 { rot.advance(&mut sim, DAY_MS / 2); seen.push(rot.wetted) }
+    // One column of 10 cm: a µm is 10 mg.
+    assert_eq!(seen, [0, 0, 6_170_000, 12_340_000, 12_340_000, 12_340_000, 16_225_000, 20_110_000, 20_110_000, 20_110_000, 20_110_000, 20_110_000]);
+    assert_eq!((sim.energy_gap(), sim.mass_gap()), (0, 0));
 }
 
 /// Bone is what's left of a body: ~7.5 % of it, fresh (ICRP 89's reference

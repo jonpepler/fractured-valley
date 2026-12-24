@@ -223,6 +223,9 @@ pub struct Sandbox {
     /// by cell: rot leaves it alone.
     #[cfg(all(feature = "plants", feature = "rot"))]
     live_last: std::collections::BTreeMap<[usize; 3], i64>,
+    /// The next day of the plants' calendar whose rain rot hasn't had yet.
+    #[cfg(all(feature = "plants", feature = "rot"))]
+    rain_day: u64,
 }
 
 #[cfg(target_arch = "wasm32")]
@@ -250,12 +253,15 @@ impl Sandbox {
         #[cfg(all(target_arch = "wasm32", feature = "phase-timing"))]
         { let _ = fv_core::sim::CLOCK.set(browser_clock); }
         let seq_tick = sim.world.tick;
-        Sandbox { sim, viewer: Viewer::new(), seq: 0, seq_tick, phase_ms: [0.0; PHASES], edits: 0, valley: None, covers_sent: None, foliage_sent: None, books_cache: None, #[cfg(feature = "bodies")] bodies: None, #[cfg(feature = "bodies")] last_body: None, #[cfg(all(feature = "bodies", feature = "rot"))] dying: Vec::new(), #[cfg(feature = "rot")] rot: None, #[cfg(feature = "rot")] rot_edits: Vec::new(), #[cfg(feature = "plants")] flora: None, #[cfg(feature = "plants")] flora_edits: 0, #[cfg(feature = "plants")] planting: Vec::new(), #[cfg(feature = "plants")] leafy: Vec::new(), #[cfg(all(feature = "plants", feature = "rot"))] live_last: Default::default() }
+        Sandbox { sim, viewer: Viewer::new(), seq: 0, seq_tick, phase_ms: [0.0; PHASES], edits: 0, valley: None, covers_sent: None, foliage_sent: None, books_cache: None, #[cfg(feature = "bodies")] bodies: None, #[cfg(feature = "bodies")] last_body: None, #[cfg(all(feature = "bodies", feature = "rot"))] dying: Vec::new(), #[cfg(feature = "rot")] rot: None, #[cfg(feature = "rot")] rot_edits: Vec::new(), #[cfg(feature = "plants")] flora: None, #[cfg(feature = "plants")] flora_edits: 0, #[cfg(feature = "plants")] planting: Vec::new(), #[cfg(feature = "plants")] leafy: Vec::new(), #[cfg(all(feature = "plants", feature = "rot"))] live_last: Default::default(), #[cfg(all(feature = "plants", feature = "rot"))] rain_day: 0 }
     }
     pub fn sim(&self) -> &Sim { &self.sim }
     /// Rot and mould, once started (see [`Sandbox::advance_rot`]).
     #[cfg(feature = "rot")]
     pub fn rot(&self) -> Option<&fv_rot::Rot> { self.rot.as_ref().map(|r| &r.0) }
+    /// The day of the plants' calendar rot's rain has reached.
+    #[cfg(all(feature = "plants", feature = "rot"))]
+    pub fn rain_day(&self) -> u64 { self.rain_day }
     /// The plants, once started (see [`Sandbox::grow_days`]).
     #[cfg(feature = "plants")]
     pub fn flora(&self) -> Option<&fv_plants::flora::Flora> { self.flora.as_ref() }
@@ -770,6 +776,10 @@ impl Sandbox {
     pub fn advance_rot(&mut self, seconds: f64) -> bool {
         if !(seconds > 0.0) { return false }
         self.sim.sync();
+        // The plants' calendar gives the rain, so it starts with rot, and
+        // the two count their days from the same one.
+        #[cfg(feature = "plants")]
+        self.ready_flora();
         let edits = self.edits;
         let valley = self.valley.is_some();
         let (r, seen) = self.rot.get_or_insert_with(|| (fv_rot::Rot::new(), u64::MAX));
@@ -781,7 +791,21 @@ impl Sandbox {
         // The plants' live soil matter is never rotted.
         #[cfg(feature = "plants")]
         if let Some(f) = self.flora.as_ref() { hand_over_live(f, r, &self.sim, &mut self.live_last) }
-        r.advance(&mut self.sim, (seconds * 1000.0) as i64);
+        let ms = (seconds * 1000.0) as i64;
+        // The plants' rain, day by day, on what lies on the ground (WO25's
+        // columns leave it to rot there; the rest of the ground gets the same
+        // days' rain when the plants grow through them). The page skips rot,
+        // then plants, so rot reads on from its own last day, and never lags
+        // behind the plants'.
+        #[cfg(feature = "plants")]
+        if let Some(f) = self.flora.as_ref() {
+            self.rain_day = self.rain_day.max(f.day);
+            while r.rain_lasts() < ms {
+                r.rain_ahead([f.rain_on_day(self.rain_day)]);
+                self.rain_day += 1;
+            }
+        }
+        r.advance(&mut self.sim, ms);
         self.edits += 1;
         true
     }

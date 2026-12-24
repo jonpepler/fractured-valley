@@ -66,6 +66,30 @@ fn a_person_who_dies_lies_as_flesh_and_rots() {
     check(&s, "three days on");
 }
 
+/// Rain falls on a body in the open as the days go by, the plants' own rain
+/// (rot first, then the plants, as the page does), with the books exact.
+#[cfg(all(feature = "rot", feature = "plants"))]
+#[test]
+fn rain_falls_on_a_body_lying_in_the_open() {
+    let mut s = Sandbox::new("ground", 24, 24, 24, 3).unwrap();
+    s.place_body(12, 12, 23, "person");
+    s.step(20);
+    assert!(s.body_dies());
+    let mut wet = Vec::new();
+    for _ in 0..3 {
+        for _ in 0..4 { assert!(s.advance_rot(7.0 * 86_400.0)); }
+        check(&s, "four weeks of rot");
+        assert!(s.grow_days(28));
+        check(&s, "and of plants");
+        let r = s.rot().unwrap();
+        wet.push(r.wetted + r.watered);
+        assert_eq!(r.rain_lasts(), 0, "given its days and no more");
+        assert_eq!(s.rain_day(), s.flora().unwrap().day, "the body and the plants have had the same days");
+    }
+    eprintln!("rain on the body and into the soil under it: {:?} kg", wet.iter().map(|w| w / 1_000_000_000).collect::<Vec<_>>());
+    assert!(wet[0] > 0 && wet[1] > wet[0] && wet[2] > wet[1]);
+}
+
 /// In the generated valley a body lies only on ground held at 10 cm: the
 /// death on 40 cm ground asks the engine to refine the bricks round it
 /// (at a coarse step's boundary), then comes; rot takes the flesh, and the

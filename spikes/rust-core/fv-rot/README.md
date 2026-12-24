@@ -25,6 +25,7 @@ they are defined, in `src/lib.rs` (`Params`), and checked in
 | Water in fresh body fat (`FAT_WATER`) | 150 g a kg dry (13 % of the tissue) | [approx] | Fat tissue holds about 10 to 30 % water |
 | Nitrogen in fat tissue (`cn_fat`) | about 5.6 g a kg dry | [approx] | Fat tissue is about 3 % protein (Martin et al. 1994) |
 | Microbial death in a bloom (`k_death_bloom`) | about 0.1 a day | [approx] | Blooms turn over in days, not a year |
+| Rain on a carcass (`book::rain_on`) | All that falls soaks in, up to what its tissue holds; the rest goes to the soil below (to 62 % of its pores), then away | [U] | No measurement found. Real hide sheds some while it is whole |
 | Mineral nitrogen leaching (`k_leach`) | about 0.1 a day at full wetness | [approx] | To be checked against field drainage once rain falls here |
 | Nitrogen fungi draw up (`draw_up`) | all of last step's shortfall | [approx] | Frey et al. 2000 show the transport, not this rate |
 | Ammonia lost (`k_nh3_flesh`, `k_nh3_soil`) | 10 to 30 % of a carcass's nitrogen in four weeks at 20 °C | [approx] | From urine patches and manure; no measurement on a carcass was found |
@@ -34,13 +35,35 @@ Stand-ins: the larvae and beetles are rates, not animals, until the insect
 layer supplies them. Gas from rot without oxygen is booked as the engine's
 wood gas, with the right energy but not the right molecules.
 
+## Rain
+
+Rain falls day by day on carcasses under open sky or trees, from the plants' weather
+(`Rot::rain_ahead`, `Flora::rain_on_day`); the plants water all other ground.
+In real weather it decides whether a body without insects ever comes to bone.
+Lyneham's daily rain, temperature and humidity (`fv-weather`, from 1962), a
+small body (one 10 cm column, two cells high):
+
+| Died in | No insects, no rain | No insects, rain | Insects and rain |
+|---|---|---|---|
+| January | stays leather | bone in 373 days | bone in 152 days |
+| April | stays leather | bone in 356 days | bone in 58 days |
+| July | stays leather | bone in 291 days | bone in 79 days |
+| October | stays leather | bone in 321 days | bone in 214 days |
+
+The air has to be damp as well: held at 15 °C and 50 % humidity, the same rain
+dries off too fast, and the body stays leather. (The browser still holds one
+temperature and humidity through a skip, and rains an even 2.2 mm a day.)
+
+One column's rain can fall twice, or not at all, for the rest of a skip in
+which the body on it rots away or a new one falls: the plants look for bare
+ground only when a skip starts. The books stay exact.
+
 ## Known gaps
 
 Each has a test expected to fail, listed in `fv-soak/known-gaps/`.
 
 - **No sun on the slow clock.** Sun and shade make no difference to a carcass
   over days; "shade" only means more humid air.
-- **No rain on a carcass.** One that has dried out stays dry.
 - **Fat burns on without a wick.** Once lit, body fat keeps burning by itself.
   Real body fat goes out without a wick (cloth, charred wood) or heat from
   outside.
@@ -48,4 +71,6 @@ Each has a test expected to fail, listed in `fv-soak/known-gaps/`.
   so fat dripping into flames doesn't flare. It doesn't melt, run or drip
   either.
 - **Old fat never becomes soil.** The last wisp of it lies there for good.
+- **A wooden roof doesn't keep rain off,** a body or the grass: a plank can't
+  be told from a branch yet. Stone and soil do.
 - **On the fast clock** far-off rot is within about 1 % of near, not exact.

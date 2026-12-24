@@ -243,6 +243,59 @@ pub fn rewarm(w: &mut World, books: &mut Books, at: [usize; 3], faces: i64, dt: 
     w.set(at[0], at[1], at[2], c);
 }
 
+/// Rain (`dm` µg of water, at the air's temperature) soaking into the solid
+/// at `at` on the slow clock, taken from the climate. Returns what went in:
+/// all of it, or none.
+fn soak(w: &mut World, books: &mut Books, at: [usize; 3], dm: i64) -> i64 {
+    if dm <= 0 || !writable(w, at) { return 0 }
+    let subs = &w.subs;
+    let before = *w.get(at[0], at[1], at[2]);
+    let mut c = before;
+    let heat = (Mass(dm) * WATER_SPECIFIC_HEAT * w.ambient).0 as i128;
+    c.water.0 += dm;
+    shift_solid_heat(&mut c, heat);
+    keep_surface(&before, &mut c, subs);
+    if fv_core::world::impossible(&c, subs) { return 0 }
+    books.climate_gas[Gas::Vapour as usize] -= dm as i128;
+    books.climate_thermal -= heat;
+    w.set(at[0], at[1], at[2], c);
+    dm
+}
+
+/// Whether rain gets down to the cell at `at`: through air, and through
+/// plants (it drips off leaves and runs down stems), as it does to WO25's
+/// columns (`fv_plants::grass::is_plant`). Labelled gap: so a roof built of
+/// wood keeps nothing dry.
+pub fn rain_reaches(w: &World, at: [usize; 3]) -> bool {
+    (at[2] + 1..w.nz).all(|z| { let c = w.get(at[0], at[1], z); matches!(c.substance, GRASS | LEAVES | WOOD | KINDLING) || c.permeable(&w.subs) })
+}
+
+/// Rain (`dm` µg) falling on the carcass cell at `top`: it takes up what it
+/// can hold ([`tissue_holds`]), then the carcass below it, then the soil
+/// under that (four cells, to 62 % of their pores, as [`seep`]'s fluid).
+/// The rest runs off, and never comes in. Returns what the carcass took and
+/// what the soil did.
+pub fn rain_on(w: &mut World, books: &mut Books, top: [usize; 3], dm: i64) -> (i64, i64) {
+    let (mut left, mut at) = (dm, top);
+    loop {
+        let c = *w.get(at[0], at[1], at[2]);
+        if !crate::subs::is_tissue(&w.subs, c.substance) { break }
+        let room = tissue_holds(&c, &w.subs).min(c.water_capacity(&w.subs).0) - c.water.0;
+        left -= soak(w, books, at, left.min(room));
+        if left <= 0 || at[2] == 0 { return (dm - left, 0) }
+        at[2] -= 1;
+    }
+    let took = dm - left;
+    let g = ground_under(w, at);
+    for deep in 0..4.min(g[2] + 1) {
+        let q = [g[0], g[1], g[2] - deep];
+        let c = *w.get(q[0], q[1], q[2]);
+        if c.substance != SOIL || left <= 0 { break }
+        left -= soak(w, books, q, left.min(c.water_capacity(&w.subs).0 * SEEP_TO / 1000 - c.water.0));
+    }
+    (took, dm - left - took)
+}
+
 /// Water (`dm` µg) drying off a cell to the air at large on the slow clock,
 /// with its share of the solid's heat (by heat capacity) and the latent
 /// heat of evaporation, taken from the cell, booked to the climate. Returns whether it was

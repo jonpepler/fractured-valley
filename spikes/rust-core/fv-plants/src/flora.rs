@@ -89,6 +89,15 @@ impl Flora {
 
     pub fn doy(&self) -> u32 { ((self.start_doy as u64 + self.day) % calendar::DAYS_PER_YEAR as u64) as u32 }
 
+    /// What fell on day `day` of the flora's life (rain and melted snow, µm).
+    /// The columns here take theirs as they grow; on ground something lies on
+    /// (a carcass) none falls here, and whoever looks after that thing gives
+    /// it its share from this (WO22's `Rot::rain_ahead`).
+    pub fn rain_on_day(&self, day: u64) -> i64 {
+        let (d, y) = (self.start_doy as u64 + day, calendar::DAYS_PER_YEAR as u64);
+        self.climate.day_of((d / y) as u32, (d % y) as u32).rain_um
+    }
+
     /// Recomputes each grass cell's daily PAR from the day's beams.
     pub fn refresh_light(&mut self, sim: &mut Sim) {
         sim.sync();

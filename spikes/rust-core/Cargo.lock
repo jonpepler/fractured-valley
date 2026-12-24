@@ -386,6 +386,7 @@ dependencies = [
  "fv-draw",
  "fv-plants",
  "fv-render",
+ "fv-weather",
  "libm",
 ]
 

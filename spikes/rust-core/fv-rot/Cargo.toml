@@ -15,3 +15,5 @@ libm = "0.2"
 fv-render = { path = "../fv-render" }
 # The plant layer (WO25) says which soil matter is alive.
 fv-plants = { path = "../fv-plants" }
+# Real weather to rot in.
+fv-weather = { path = "../fv-weather" }

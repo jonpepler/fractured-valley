@@ -455,6 +455,17 @@ pub struct Rot {
     always_bare: std::collections::BTreeSet<[usize; 3]>,
     /// Water run out of carcasses into the ground (µg).
     pub seeped: i64,
+    /// Rain taken up by carcasses, and by the soil under them (µg).
+    pub wetted: i64,
+    pub watered: i64,
+    /// Rain still to fall, µm a day, and how far into the first of those
+    /// days it is (ms). See [`Rot::rain_ahead`].
+    rain: std::collections::VecDeque<i64>,
+    rained_ms: i64,
+    /// The topmost carcass cell of each column, for rain: worked out again
+    /// when a carcass cell comes or goes, and at each [`Rot::advance`]
+    /// (`patches` can be changed from outside between them). Derived.
+    tops: Option<Vec<[usize; 3]>>,
     /// Dry organic matter gone to gas, by kind ([`Kind`] as index), and
     /// the part of it fermented without O₂ (µg).
     pub respired: [i64; KINDS],
@@ -559,6 +570,7 @@ impl Rot {
                 no3 = (soil_kg_milli * 10).min(c.solid[MINERAL].0 / 4);
             }
         }
+        if kind == Kind::Flesh { self.tops = None }
         self.patches.insert(at, Patch::store(&Work { kind, pool, n, nh4, no3, start, load, n_short: 0, live_target: 0, mould: 0, gate: 0, n_mid: 0,
             // A new patch owes no time yet (counted from the end of the last
             // step); one already tracked keeps what it is owed.
@@ -743,6 +755,7 @@ impl Rot {
     /// large, cells kept at their temperatures), in sub-steps no longer than
     /// a day and short enough that no pool loses more than `max_share`.
     pub fn advance(&mut self, sim: &mut Sim, ms: i64) {
+        self.tops = None;
         // Ground burnt or dug since the last skip.
         if self.surface { self.adopt_laid_bare(sim); }
         // In one go: a coarse brick is written back once, not every step.
@@ -754,8 +767,11 @@ impl Rot {
             let near = self.fed_soil(w);
             let (mut left, mut owed) = (ms, 0);
             while left > 0 {
-                let dt = left.min(self.max_dt()).min(DAY_MS).max(1);
+                let mut dt = left.min(self.max_dt()).min(DAY_MS).max(1);
+                // No step runs from one day's rain into the next's.
+                if !self.rain.is_empty() { dt = dt.min(DAY_MS - self.rained_ms) }
                 left -= dt;
+                self.rain_falls(w, books, dt);
                 owed += dt;
                 let turn = left == 0 || owed + dt > LONE_SOIL_MS;
                 if turn { owed = 0 }
@@ -763,6 +779,43 @@ impl Rot {
             }
         });
         if std::mem::take(&mut self.solid_changed) { sim.bodies.dirty = true }
+    }
+
+    /// The rain to come, µm a day, from the start of the next
+    /// [`Rot::advance`]: it falls on the carcasses under open sky or
+    /// trees, day by day as they rot. The plant layer waters the rest of the ground
+    /// (WO25's `Flora::rain_on_day` gives the figures); with nothing given,
+    /// none falls.
+    pub fn rain_ahead(&mut self, um_a_day: impl IntoIterator<Item = i64>) { self.rain.extend(um_a_day) }
+
+    /// How long the rain given so far lasts, ms from the start of the next
+    /// [`Rot::advance`].
+    pub fn rain_lasts(&self) -> i64 { self.rain.len() as i64 * DAY_MS - self.rained_ms }
+
+    /// The rain of the next `dt` ms (within one day) on every carcass.
+    fn rain_falls(&mut self, w: &mut World, books: &mut Books, dt: i64) {
+        let Some(&um) = self.rain.front() else { return };
+        // µm on a cell's face is µg a mm²; the day's shared out by time, so
+        // that it adds up to the µg however it's stepped.
+        let by = |ms: i64| (um as i128 * FACE_MM2 as i128 * ms as i128 / DAY_MS as i128) as i64;
+        let dm = by(self.rained_ms + dt) - by(self.rained_ms);
+        self.rained_ms += dt;
+        if self.rained_ms >= DAY_MS { self.rained_ms = 0; self.rain.pop_front(); }
+        if dm <= 0 { return }
+        let tops = self.tops.take().unwrap_or_else(|| {
+            let mut tops: std::collections::BTreeMap<(usize, usize), usize> = Default::default();
+            for (at, p) in &self.patches {
+                if p.kind == Kind::Flesh { let z = tops.entry((at[0], at[1])).or_insert(at[2]); *z = at[2].max(*z) }
+            }
+            tops.into_iter().map(|((x, y), z)| [x, y, z]).collect()
+        });
+        for &top in &tops {
+            if !book::rain_reaches(w, top) { continue }
+            let (took, ground) = book::rain_on(w, books, top, dm);
+            self.wetted += took;
+            self.watered += ground;
+        }
+        self.tops = Some(tops);
     }
 
     /// The soil cells a dead thing rots into: under it (through turf) and
@@ -858,6 +911,7 @@ impl Rot {
         // Patches above the soil stepped this step, with the time they
         // took: they exchange N, fluids with the soil under them below.
         let mut due: Vec<([usize; 3], i64, i64, i64, Clock)> = Vec::new();
+        let mut flesh_gone = false;
         self.patches.retain(|&at, p| {
             if p.kind == Kind::Soil && p.flags & 1 == 0 && only.is_some_and(|n| !n.contains(&at)) && ends[p.last as usize] < now { return true }
             let (mut clock, mut woken) = (clock, false);
@@ -886,8 +940,10 @@ impl Rot {
             q.last = step as u8;
             *p = Patch::store(&q);
             if keep && q.kind != Kind::Soil { due.push((at, owed, q.gate, q.n_mid, clock)) }
+            flesh_gone |= !keep && q.kind == Kind::Flesh;
             keep
         });
+        if flesh_gone { self.tops = None }
         // Coats of carcass cells that are gone.
         if !self.coats.is_empty() { let patches = &self.patches; self.coats.retain(|at, _| patches.contains_key(at)) }
         self.exchange(w, books, &due, &mut tally);
@@ -954,6 +1010,7 @@ impl Rot {
             if let Some(&coat) = self.coats.get(&at) { self.coats.entry(below).or_insert(coat); }
             if w.get(at[0], at[1], at[2]).substance == NONE {
                 self.patches.remove(&at);
+                self.tops = None;
                 self.coats.remove(&at);
                 self.solid_changed = true;
             } else {
