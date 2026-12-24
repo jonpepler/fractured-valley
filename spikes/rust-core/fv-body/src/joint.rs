@@ -88,15 +88,15 @@ pub fn load_factor_q12(l_permille: i64) -> i64 {
 }
 
 /// Which side of a joint act a body is on.
-#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
 pub enum Role { Hug, Carrier, Carried }
 
 /// Where a carry is.
-#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
 pub enum Stage { Lift, Hold, Lower }
 
 /// A joint act with another body.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct Joint {
     pub partner: u64,
     /// The world tick both committed on.

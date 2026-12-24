@@ -71,7 +71,7 @@ const STILL: u32 = 6;
 pub const LONGEST: u32 = 300;
 
 /// A body coming down.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct Collapse {
     /// Ticks so far, and ticks without moving.
     pub t: u32,

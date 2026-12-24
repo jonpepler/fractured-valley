@@ -92,7 +92,7 @@ impl Posture {
 }
 
 /// A body in a posture.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct Posing {
     pub posture: Posture,
     /// Ticks since it began (stops counting once settled).
@@ -186,11 +186,11 @@ pub fn lying_loads(p: &Posing, w: i64, fallback: [i64; 3], out: &mut Vec<([i64; 
 // ── Pounce ────────────────────────────────────────────────────────────────
 
 /// Where a pounce is.
-#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
 pub enum Stage { Crouch, Flight, Land }
 
 /// A pounce in progress.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct Pouncing {
     /// What it leaps at, µm (on the ground's top).
     pub target: [i64; 3],

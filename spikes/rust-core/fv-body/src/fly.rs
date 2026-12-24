@@ -127,11 +127,11 @@ use crate::walk::{self, foot_phase, GAIT_P};
 use fv_core::world::World;
 
 /// Where a flight is.
-#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
 pub enum Stage { Crouch, Push, Air, Land }
 
 /// A flight in progress.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct Flying {
     /// Where it is flying to, µm (a point on, or over, a top face).
     pub goal: [i64; 3],
@@ -412,7 +412,7 @@ fn air(b: &mut Body, w: &World, wing: &Wing, mut f: Flying) -> Option<Outcome> {
 
 /// The first solid a straight move meets: the cell, the axis it is entered
 /// along (0 x, 1 y, 2 z), and the point just short of it.
-#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
 pub struct Hit { pub cell: [i64; 3], pub axis: usize, pub at: [i64; 3] }
 
 /// Walk every cell a straight move from `a` to `b` (µm) passes through,

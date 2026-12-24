@@ -40,7 +40,7 @@
 use crate::units::*;
 
 /// What the body is doing.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum Mode {
     Stand,
     /// Walking (or running) toward a point, µm, at `speed` µm/tick.
@@ -75,11 +75,11 @@ pub enum Mode {
 
 /// Where a foot is planted: the support cell and the point on its top face,
 /// µm, where the foot rests. Fixed for the whole stance (feet don't slide).
-#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
 pub struct Plant { pub cell: [i64; 3], pub at: [i64; 3] }
 
 /// What a hand holds: a piece of matter taken from the world.
-#[derive(Copy, Clone, Debug, PartialEq, Eq, Default)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Default, Hash)]
 pub struct Held {
     pub substance: u8,
     /// µg of solid (volatile, char, mineral) and water.
@@ -94,7 +94,7 @@ impl Held {
 
 /// What came of what the body tried (22.4: the mind believes, the body
 /// tries, the world decides). Sent back to whoever drives the body.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum Outcome {
     /// At the goal (a walk, or a carry's walk).
     Arrived,
@@ -147,7 +147,7 @@ const MAN_FAT: i64 = 135;
 const WOMAN_FAT: i64 = 209;
 
 /// The body's size and strength.
-#[derive(Copy, Clone, PartialEq, Eq)]
+#[derive(Copy, Clone, PartialEq, Eq, Hash)]
 pub struct Build {
     /// Standing height, µm (a person: 1.7 m; a quadruped: to the top of
     /// its head held up, the column it needs clear). In cells:
@@ -374,7 +374,7 @@ impl std::fmt::Debug for Build {
 }
 
 /// Whose basal rate a person pays (`tee::person_bmr_q`).
-#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
 pub enum Who {
     /// The reference man of tee9: 76.9 W at 70 kg.
     Reference,
@@ -384,7 +384,7 @@ pub enum Who {
 }
 
 /// A body plan (as `fv_draw::Plan`, for the bodies that walk).
-#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
 pub enum Plan {
     /// Two feet (`Body::feet`, left and right), two hands.
     Biped,
@@ -397,7 +397,7 @@ pub enum Plan {
 }
 
 /// A bird's size, ground gait and flight (`fly` has the sources).
-#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
 pub struct Wing {
     /// Bill tip to tail tip, µm (the drawn figure's size).
     pub length: i64,
@@ -421,7 +421,7 @@ pub struct Wing {
 }
 
 /// A quadruped's proportions and gait switches.
-#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
 pub struct Quad {
     /// Hip joint to shoulder joint along the spine, µm. `Body::pos` is
     /// under the middle of it.
@@ -445,13 +445,13 @@ pub struct Quad {
 /// It moves up a rung when the asked speed's Froude number reaches the
 /// next rung's `fr`, and down when it falls below 80 % of its own
 /// (hysteresis).
-#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
 pub struct Ladder { pub n: u8, pub rungs: [Rung; 4] }
 
 /// One gait in a [`Ladder`]: its kind, the Froude number × 1000 it starts
 /// at (the first rung's is 0), and its duty factor β ‰ at that start and
 /// at the next rung's start (the last rung: at three times its own).
-#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
 pub struct Rung { pub kind: GaitKind, pub fr: i64, pub duty: [i64; 2] }
 
 impl Rung {
@@ -486,7 +486,7 @@ pub const RH: usize = 2;
 pub const RF: usize = 3;
 
 /// A quadruped gait (Hildebrand; locomotion-body-plans.md §1.2).
-#[derive(Copy, Clone, Debug, PartialEq, Eq, Default)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Default, Hash)]
 pub enum GaitKind {
     /// Lateral-sequence walk: LH 0, LF ¼, RH ½, RF ¾.
     #[default]
@@ -533,7 +533,7 @@ impl GaitKind {
 
 /// Where a quadruped is in its stride (integer, `walk::GAIT_P` = one
 /// stride). Bipeds don't use it (they step by `Body::phase` and `swing`).
-#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
 pub struct Gait {
     /// The gait it is in or moving toward.
     pub kind: GaitKind,
@@ -556,7 +556,7 @@ impl Default for Gait {
     }
 }
 
-#[derive(Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq, Hash)]
 pub struct Body {
     pub id: u64,
     pub build: Build,

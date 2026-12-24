@@ -85,7 +85,7 @@ pub enum Act {
 }
 
 /// Every body, in id order (the order they act in: deterministic).
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, Hash)]
 pub struct Bodies {
     pub list: Vec<Body>,
     /// The force each body puts on the cells it stands on, this tick:
@@ -105,7 +105,7 @@ pub struct Bodies {
 /// flesh doesn't hold (`die_fat`), and the sum of their `die_unplaced` lines, what else the bodies' books held that the world's
 /// didn't take (q, µg; either sign). Saved, so the books show where it
 /// went after a restore too.
-#[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Hash)]
 pub struct Died { pub deaths: u64, pub fat_q: i128, pub unplaced_q: i128, pub unplaced_mass: i128 }
 
 /// Bring the CPU's cells up to date when a GPU keeps them between ticks
@@ -117,6 +117,15 @@ pub(crate) fn fresh_cells(sim: &mut Sim) {
 }
 
 impl Bodies {
+    /// Everything about every body as one number, the same on any machine:
+    /// from the live state itself (a derived `Hash`), not its saved bytes, so
+    /// a field a save left out would show ([`save::take`]).
+    pub fn digest(&self) -> u64 {
+        let mut h = save::Digest::new();
+        std::hash::Hash::hash(self, &mut h);
+        std::hash::Hasher::finish(&h)
+    }
+
     pub fn add(&mut self, b: Body) {
         self.next_id = self.next_id.max(b.id.saturating_add(1));
         self.list.push(b);

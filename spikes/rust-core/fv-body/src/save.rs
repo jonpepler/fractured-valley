@@ -6,6 +6,12 @@
 //! back the same state to the bit, so a run restored from a checkpoint
 //! steps exactly as the original would have.
 //!
+//! - **To save:** [`put`] it in the world, then `fv_core::checkpoint::export`.
+//! - **To load:** import the checkpoint, then [`take`] them out.
+//!
+//! Between them, whoever drives the bodies keeps what [`crate::Bodies::step`]
+//! last gave it: outcomes are given out once.
+//!
 //! ## Layout (version 14, the byte 'E': v13 with the collapse, mode 12, and
 //! its outcome, 18. Version 13, 'D', was v12 with `gut_ash`, `absorbed` and
 //! `absorbed_q` after a body's `gut_heat`, and an eater's `mouth_dry` after
@@ -57,6 +63,8 @@ use crate::joint::{Joint, Role, Stage};
 use crate::rest::{Resting, Stage as RStage, Then};
 use crate::wild::{Posing, Posture, Pouncing, Stage as PStage};
 use crate::Bodies;
+use fv_core::ext_tags::BODIES;
+use fv_core::sim::Sim;
 
 /// The format's magic: "FVB" and the version.
 pub const MAGIC: &[u8; 4] = b"FVBE";
@@ -99,6 +107,45 @@ pub fn decode(bytes: &[u8]) -> Result<Bodies, String> {
     let died = crate::Died { deaths: r.u64()?, fat_q: r.i128()?, unplaced_q: r.i128()?, unplaced_mass: r.i128()? };
     if r.at != bytes.len() { return Err(format!("fv-body save: {} trailing bytes", bytes.len() - r.at)) }
     Ok(Bodies { list, loads, pending, next_id, died })
+}
+
+/// Put the bodies in the world's extension slot, for its next checkpoint.
+/// (They are part of `Sim::hash` while they lie there: [`take`] clears them.)
+pub fn put(sim: &mut Sim, bodies: &Bodies) { sim.ext.insert(BODIES, encode(bodies)); }
+
+/// The bodies a loaded world holds, taken out of it; `None` if it was saved
+/// without any. Refuses, and leaves in place, what [`put`] didn't write, and
+/// a hand holding a substance the world's table hasn't.
+pub fn take(sim: &mut Sim) -> Result<Option<Bodies>, String> {
+    let Some(b) = sim.ext.get(&BODIES) else { return Ok(None) };
+    let bodies = decode(b)?;
+    for b in &bodies.list { for h in b.hands.iter().flatten() {
+        if h.substance as usize >= sim.world.subs.len() { return Err(format!("fv-body save: body {} holds substance {}, which this world hasn't", b.id, h.substance)) }
+    } }
+    sim.ext.remove(&BODIES);
+    Ok(Some(bodies))
+}
+
+/// The engine's hash, for [`crate::Bodies::digest`]: every number by its
+/// value, whatever a machine's word size. (Arrays come as their bytes, so
+/// little-endian machines agree, wasm among them; no array here is of `usize`.)
+pub(crate) struct Digest(fv_core::rng::Hasher);
+impl Digest { pub(crate) fn new() -> Digest { Digest(fv_core::rng::Hasher::new(0x464f_4459)) } }
+impl std::hash::Hasher for Digest {
+    fn finish(&self) -> u64 { self.0.finish() }
+    fn write(&mut self, b: &[u8]) { self.0.u64(b.len() as u64); for &x in b { self.0.u64(x as u64) } }
+    fn write_u8(&mut self, v: u8) { self.0.u64(v as u64) }
+    fn write_u16(&mut self, v: u16) { self.0.u64(v as u64) }
+    fn write_u32(&mut self, v: u32) { self.0.u64(v as u64) }
+    fn write_u64(&mut self, v: u64) { self.0.u64(v) }
+    fn write_u128(&mut self, v: u128) { self.0.u64(v as u64); self.0.u64((v >> 64) as u64) }
+    fn write_usize(&mut self, v: usize) { self.0.u64(v as u64) }
+    fn write_i8(&mut self, v: i8) { self.0.u64(v as u64) }
+    fn write_i16(&mut self, v: i16) { self.0.u64(v as u64) }
+    fn write_i32(&mut self, v: i32) { self.0.u64(v as u64) }
+    fn write_i64(&mut self, v: i64) { self.0.u64(v as u64) }
+    fn write_i128(&mut self, v: i128) { self.write_u128(v as u128) }
+    fn write_isize(&mut self, v: isize) { self.0.u64(v as i64 as u64) }
 }
 
 // ── Writing ───────────────────────────────────────────────────────────────

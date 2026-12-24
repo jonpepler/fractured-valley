@@ -117,7 +117,7 @@ pub const GRASP: u32 = 4;
 pub const TURN: u32 = 6;
 
 /// A take in progress (module docs, "Take").
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct Taking {
     /// The cell reached for, and the hand reaching.
     pub cell: [i64; 3],
@@ -195,7 +195,7 @@ pub fn reach_ticks(b: &Body, c: [i64; 3]) -> (u32, u32) {
 }
 
 /// An eat in progress.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct Eating {
     /// The hand holding the food.
     pub hand: usize,

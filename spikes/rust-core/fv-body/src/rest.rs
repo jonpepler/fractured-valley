@@ -91,7 +91,7 @@ use fv_core::sim::Sim;
 use fv_core::world::World;
 
 /// Where a rest is.
-#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
 pub enum Stage {
     /// Going to the posture (down, or up from a lower one).
     Settle,
@@ -102,7 +102,7 @@ pub enum Stage {
 }
 
 /// What a body does once it has got up.
-#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
 pub enum Then {
     /// Stands (`Up`, or the take's outcome).
     Stand,
@@ -111,7 +111,7 @@ pub enum Then {
 }
 
 /// A person in a posture, or getting into or out of one.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct Resting {
     /// The posture it is in or going to.
     pub posture: Posture,

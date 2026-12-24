@@ -9,7 +9,7 @@ use fv_body::body::*;
 use fv_body::climb::{self, Climbing, Grip, Hold, Phase};
 use fv_body::eat::{Eating, Taking};
 use fv_body::joint::{Joint, Role, Stage};
-use fv_body::save::{decode, encode};
+use fv_body::save::{decode, encode, put, take};
 use fv_body::units::*;
 use fv_body::*;
 use fv_core::cell::Cell;
@@ -452,4 +452,96 @@ fn a_world_and_its_bodies_restored_from_a_checkpoint_step_the_same() {
     }
     eprintln!("after the save: {seen:?}");
     assert!(seen.walk && seen.climb_move && seen.eat_mid && seen.carrier && seen.carried, "{seen:?}");
+}
+
+/// Put in the world, exported, imported and taken out again, at every stage
+/// of a busy scene (walking, climbing, taking, eating, hugging, carrying): the
+/// loaded one goes on as the saved one does, by its live digest and the
+/// world's, and every number of the dead and the next id with it.
+#[test]
+fn bodies_travel_in_the_worlds_checkpoint() {
+    let mut sim = Sim::new(scene(), Sky::NIGHT);
+    let mut bs = bodies();
+    // What the dead left, and an id not to be given again.
+    (bs.next_id, bs.died) = (40, Died { deaths: 3, fat_q: 5, unplaced_q: -7, unplaced_mass: 9 });
+    assert_eq!(take(&mut sim).map(|b| b.is_none()), Ok(true), "a world saved without bodies has none");
+    let mut last = Vec::new();
+    let mut copies: Vec<(u64, Sim, Bodies, Vec<(u64, Outcome)>)> = Vec::new();
+    for t in 0..150u64 {
+        sim.step();
+        drive(t, &mut sim, &mut bs, &last);
+        last = bs.step(&mut sim);
+        for (at, w, b, l) in copies.iter_mut() {
+            w.step();
+            drive(t, w, b, l);
+            *l = b.step(w);
+            assert_eq!((&*l, w.hash(), b.digest()), (&last, sim.hash(), bs.digest()), "saved at {at}, tick {t}");
+        }
+        // An act cut short: its outcome waits in the bodies for the next step.
+        if t == 40 {
+            bs.act(WALKER, Act::Stand, &mut sim);
+            for (_, w, b, _) in copies.iter_mut() { b.act(WALKER, Act::Stand, w); }
+            assert!(!bs.pending.is_empty());
+        }
+        if [0, 7, 26, 40, 63, 90].contains(&t) {
+            let (hash, digest) = (sim.hash(), bs.digest());
+            put(&mut sim, &bs);
+            assert_ne!(sim.hash(), hash, "they are in the world's hash");
+            let bytes = fv_core::checkpoint::export(&sim);
+            sim.ext.clear();
+            let mut w = fv_core::checkpoint::import(&bytes);
+            let b = take(&mut w).unwrap().expect("they came with it");
+            assert_eq!((w.hash(), b.digest()), (hash, digest), "tick {t}");
+            assert!(take(&mut w).unwrap().is_none(), "taken once");
+            check(&w, &b, t, "loaded");
+            copies.push((t, w, b, last.clone()));
+        }
+    }
+}
+
+/// Each field a body has changes the digest, those a person never uses too.
+#[test]
+fn the_digest_sees_every_field() {
+    let mut bs = Bodies::default();
+    bs.add(Body::new(1, Build::PERSON, 70 * KG, [1, 2, 3], STORE));
+    let mut seen = vec![bs.digest()];
+    assert_eq!(bs.clone().digest(), seen[0]);
+    let mut with = |f: &dyn Fn(&mut Bodies)| { let mut c = bs.clone(); f(&mut c); let d = c.digest(); assert!(!seen.contains(&d)); seen.push(d) };
+    let p = Some(Plant { cell: [1, 2, 3], at: [4, 5, 6] });
+    with(&|b| b.next_id += 1);
+    with(&|b| b.loads.push(([1, 2, 3], 4)));
+    with(&|b| b.pending.push((1, Outcome::Up)));
+    with(&|b| b.died.deaths = 1);
+    with(&|b| b.died.unplaced_q = -1);
+    with(&|b| b.list[0].fore[1] = p);
+    with(&|b| b.list[0].feet[1] = p);
+    with(&|b| b.list[0].gait.step = 1);
+    with(&|b| b.list[0].gait.cycle = 1);
+    with(&|b| b.list[0].vel[2] = -1);
+    with(&|b| b.list[0].swing = 1);
+    with(&|b| b.list[0].heat += 1);
+    with(&|b| b.list[0].heat += 1 << 64);
+    with(&|b| b.list[0].gut_ash = 1);
+    with(&|b| b.list[0].absorbed_q = 1);
+    with(&|b| b.list[0].asleep = true);
+    with(&|b| b.list[0].build.fat += 1);
+    with(&|b| b.list[0].mode = Mode::Joint(joint()));
+    with(&|b| b.list[0].mode = Mode::Climb(climbing()));
+    with(&|b| b.list[0].hands[1] = Some(Held { substance: 3, solid: [1, 2, 3], water: 4, energy: 5 }));
+}
+
+/// What isn't ours is refused and left where it is, never a panic.
+#[test]
+fn a_bad_slot_is_refused() {
+    let mut sim = Sim::new(scene(), Sky::NIGHT);
+    let mut bs = bodies();
+    let tag = fv_core::ext_tags::BODIES;
+    for bad in [vec![], b"FVB".to_vec(), b"FVMA\0\0\0\0".to_vec(), { let mut b = encode(&bs); b.pop(); b }, { let mut b = encode(&bs); b[3] = b'~'; b }] {
+        sim.ext.insert(tag, bad.clone());
+        assert!(take(&mut sim).is_err());
+        assert_eq!(sim.ext.get(&tag), Some(&bad));
+    }
+    bs.list[0].hands[0] = Some(Held { substance: 250, solid: [1, 2, 3], water: 4, energy: 5 });
+    put(&mut sim, &bs);
+    assert!(take(&mut sim).unwrap_err().contains("substance 250"));
 }

@@ -290,7 +290,7 @@ const ON_WALL_Q_PER_UG: i128 = 1_495_000_000;
 
 /// A hold in use: the cell, the face (0..6: +x −x +y −y +z −z), the point
 /// the hand or foot is on (µm) and the hold's descriptor.
-#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
 pub struct Hold { pub cell: [i64; 3], pub face: u8, pub at: [i64; 3], pub desc: u8 }
 
 impl Hold {
@@ -306,11 +306,11 @@ impl Hold {
 }
 
 /// Three-compartment grip state, Q30 fractions (resting = 1 − ma − mf).
-#[derive(Copy, Clone, Debug, PartialEq, Eq, Default)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Default, Hash)]
 pub struct Grip { pub ma: i64, pub mf: i64 }
 
 /// What the climber is doing between plans.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum Phase {
     /// Holding still; plans when `wait` is 0.
     Idle { wait: u32 },
@@ -327,7 +327,7 @@ pub enum Phase {
 }
 
 /// A look for the next move, partway ([`Phase::Search`]).
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
 pub struct Search {
     /// Ticks spent looking already (they come off the move's own look).
     pub t: u32,
@@ -345,7 +345,7 @@ pub struct Search {
 }
 
 /// Where a search has got to among the limbs and their holds.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
 pub struct At {
     /// The limb: its place in the order, 0 to 3 with the body in its usual
     /// place, 4 to 7 the limbs again with it elsewhere ([`places`]), 8 all
@@ -360,7 +360,7 @@ pub struct At {
 }
 
 /// A way out of a dead end: `limb` to hold `to`, the body to `mid`, `z1`.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct Way {
     /// What the stance it makes asks of the harder-worked hand, Q30.
     pub strain: i64,
@@ -372,7 +372,7 @@ pub struct Way {
 }
 
 /// A climb in progress.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct Climbing {
     /// Where the climber wants to get to, µm (its soles, on top).
     pub goal: [i64; 3],
@@ -481,7 +481,7 @@ pub fn isqrt(n: i128) -> i128 { crate::units::isqrt(n) }
 
 // ── Hold descriptor (R9 Q3) ───────────────────────────────────────────────
 
-#[derive(Copy, Clone, PartialEq, Eq)]
+#[derive(Copy, Clone, PartialEq, Eq, Hash)]
 enum Class { Granite, Sandstone, Soil, Wood, Sheer, Grass }
 
 fn class_of(sub: u8) -> Class {
@@ -1416,7 +1416,7 @@ pub fn move_test(p: &Phase) -> u32 {
 }
 
 /// What a test found.
-#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
 pub enum Test {
     /// Taken: weighted from now on.
     Good,
