@@ -370,6 +370,13 @@ pub struct World {
     /// assigned per window before `settle_full` and cleared after, so both
     /// maps are empty at the start of every settle).
     pub(crate) body_loads_was: std::collections::BTreeMap<[usize; 3], i64>,
+    /// Sunlight and skylight on open level ground this tick, W/m²
+    /// ([`crate::rad::daylight_w_m2`] of the sim's sky): what opens living
+    /// leaves' stomata in the reaction (`chem::stomatal_um_s`). Derived:
+    /// [`crate::sim::Sim::step`] writes it from its sky (which a checkpoint
+    /// keeps) before the reaction, so it is not saved or hashed. Zero (dark)
+    /// in a new world, for a caller running `chem::react` on its own.
+    pub daylight_w_m2: i64,
     pub nx: usize,
     pub ny: usize,
     pub nz: usize,
@@ -574,7 +581,7 @@ impl World {
             cells: vec![outside_air; n], next: vec![outside_air; n], tallies: vec![Tally::default(); index.len()],
             seed, tick: 0, ambient, outside_air, sleep,
             skip: vec![false; index.len()], skip_needed: vec![true; index.len()], any_skip: false, writes: 0, index,
-            kept: Default::default(), needed_cells: Vec::new(), gen: None, kept_edits: None, levelled: false, fat_bricks: Vec::new(), body_loads: Default::default(), body_loads_was: Default::default(),
+            kept: Default::default(), needed_cells: Vec::new(), gen: None, kept_edits: None, levelled: false, fat_bricks: Vec::new(), body_loads: Default::default(), body_loads_was: Default::default(), daylight_w_m2: 0,
         }
     }
 
@@ -588,7 +595,7 @@ impl World {
         World {
             nx: bx * B, ny: by * B, nz: bz * B, bx, by, bz, subs, cells: Vec::new(), next: Vec::new(), tallies: Vec::new(),
             seed, tick: 0, ambient, outside_air, sleep: crate::sleep::Sleep::new(0),
-            skip: Vec::new(), skip_needed: Vec::new(), any_skip: false, writes: 0, index, kept: Default::default(), needed_cells: Vec::new(), gen: None, kept_edits: None, levelled: false, fat_bricks: Vec::new(), body_loads: Default::default(), body_loads_was: Default::default(),
+            skip: Vec::new(), skip_needed: Vec::new(), any_skip: false, writes: 0, index, kept: Default::default(), needed_cells: Vec::new(), gen: None, kept_edits: None, levelled: false, fat_bricks: Vec::new(), body_loads: Default::default(), body_loads_was: Default::default(), daylight_w_m2: 0,
         }
     }
 

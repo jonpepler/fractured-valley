@@ -24,7 +24,7 @@ fn mist_evaporation_never_chills_gas_below_absolute_zero() {
     // Without the cap, evaporation would want far more latent heat than that.
     let sat = tables().saturated_at(t).saturating_mul(c.gas_volume_ml(&subs)) / 1_000;
     assert!((Mass((sat / 2).min(5_000)) * LATENT_HEAT_VAPOUR).0 > sensible, "the case must be one the cap decides");
-    let after = react_cell(c, &subs, tables(), t, 0, 0);
+    let after = react_cell(c, &subs, tables(), t, 0, 0, 0);
     assert!(after.energy.0 >= after.latent().0, "gas below 0 K: energy {} µJ, latent {} µJ", after.energy.0, after.latent().0);
     assert!(after.gas[Gas::Vapour as usize].0 > 0, "some drops still evaporate");
     let mass = |c: &Cell| c.gas[Gas::Vapour as usize].0 + c.gas[Gas::Droplets as usize].0;

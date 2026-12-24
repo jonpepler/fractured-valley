@@ -1848,6 +1848,7 @@ impl Bodies {
             c.nuclear += there.nuclear;
             c.flame += there.flame;
             c.bonds = 0;
+            c.living = false; // torn from its plant
             w.set(q[0], q[1], q[2], c);
         }
         // The air the water squeezed moves on with its heat: each of its

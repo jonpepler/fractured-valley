@@ -95,6 +95,16 @@ impl Sky {
     }
 }
 
+/// Sunlight and skylight on open level ground, W/m²: the direct beam times
+/// the cosine of the sun's zenith angle, plus the diffuse skylight (global
+/// horizontal irradiance). Moonlight is too faint to count (µW/m²). In
+/// integers, so the same on any CPU or GPU. What opens living leaves'
+/// stomata (`chem::stomatal_um_s`): one figure for the whole world, from
+/// the sky alone, shade not counted.
+pub fn daylight_w_m2(sky: &Sky) -> i64 {
+    sky.sun_w_m2.max(0) * (-sky.sun_dir[2]).max(0) / ONE + sky.sky_w_m2.max(0)
+}
+
 /// The moon's reflectance per band [infrared, red, green, blue], in
 /// thousandths: it rises with wavelength, ~0.08 at 450 nm, ~0.10 at 550 nm,
 /// ~0.12 at 650 nm and more in the near infrared (ROLO lunar model, Kieffer

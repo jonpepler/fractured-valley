@@ -181,7 +181,65 @@ pub struct Substance {
     /// Display colour of the clean, dry, unburnt surface (sRGB): view only,
     /// and kept consistent with `albedo`.
     pub colour: [u8; 3],
+    /// Living leaves' stomata, which hold back the water in their tissue
+    /// (see [`Stomata`]); [`Stomata::NONE`] for everything else, whose
+    /// water evaporates as from a wet surface.
+    pub stomata: Stomata,
 }
+
+/// How freely a living leaf lets the water in its tissue out as vapour: a
+/// stomatal conductance per area of the leaf's whole surface (both sides,
+/// as `surface_per_volume` counts it), µm/s, with the leaf in full light
+/// and in the dark (stomata shut, the cuticle's and leaky stomata's loss).
+/// Between the two it follows the day's light (`chem::stomatal_um_s`).
+///
+/// It holds back only the tissue's own water, up to `typical_moisture` of
+/// the dry mass, and only while the leaf is turgid (at least
+/// `chem::TURGID_PERMILLE` of that): water beyond it (rain, dew on the
+/// blades) and the water of a wilted, dead or cured leaf evaporate freely,
+/// as before.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub struct Stomata {
+    pub light_um_s: i64,
+    pub dark_um_s: i64,
+}
+impl Stomata {
+    /// No stomata (not a living leaf).
+    pub const NONE: Stomata = Stomata { light_um_s: 0, dark_um_s: 0 };
+    pub fn present(&self) -> bool { self.light_um_s > 0 }
+}
+/// Grass blades. FAO-56 takes a well-lit grass leaf's stomatal resistance
+/// as r_l ≈ 100 s/m, 10 mm/s per area of one side (Allen et al. 1998, Crop
+/// evapotranspiration, FAO Irrigation and Drainage Paper 56, eq. 5 and its
+/// notes; maximum leaf conductances of grasses are of the order of 5–10
+/// mm/s: Körner 1995, "Leaf diffusive conductances in the major vegetation
+/// types of the globe", in Schulze & Caldwell, Ecophysiology of
+/// Photosynthesis), and a canopy's bulk surface resistance as
+/// r_s = r_l / (½·LAI): only the upper, sunlit half of the leaves counts
+/// (eq. 5; 70 s/m for its reference grass, LAI 2.88).
+///
+/// Per kilogram of dry grass, at a specific leaf area of ~20 m²/kg (one
+/// side; temperate pasture grasses 15–30, ryegrass ~20–25), that is
+/// 10 mm/s × ½ × 20 m² = 100 mm/s·m² of canopy conductance. The engine's
+/// blades carry less surface per kilogram than real ones, 9.2 m² (σ =
+/// 11 500/m on the dry matter's own volume, 5 g in 4 mL: a living blade's
+/// volume is mostly its water, which a cell's solid doesn't count), so the
+/// conductance per area of that surface is 100 / 9.2 ≈ 11 mm/s. The
+/// engine has no shade within a canopy, so the shaded half's closed
+/// stomata are folded into this figure, as FAO folds them into r_s. A lawn
+/// of 200 g/m² of dry grass then has r_s ≈ 50 s/m (FAO's reference, 70).
+/// Fitted: the specific leaf area was taken from that range to bring the
+/// clock-gate lawn within ±30 % of FAO-56's reference ET (fv-core's
+/// `tests/stomata.rs`); 15 m²/kg gave −32 %. In the dark about a tenth of
+/// that (night-time conductance is 5–30 % of the day's in most species:
+/// Caird, Richards & Donovan 2007, Plant Physiol. 143, 4).
+pub const GRASS_STOMATA: Stomata = Stomata { light_um_s: 11_000, dark_um_s: 1_100 };
+/// Broad leaves: temperate deciduous trees open to about half a grass
+/// leaf's conductance, ~5 mm/s per one-sided area (r_l ≈ 200 s/m; Körner
+/// 1995, as above, gives lower maxima for woody plants than for grasses),
+/// at ~17 m²/kg one-sided against the engine's 6 m²/kg of whole surface
+/// (σ = 6 000/m, 3 g in 3 mL): 5 × ½ × 17 / 6 ≈ 7 mm/s. Approximate.
+pub const LEAF_STOMATA: Stomata = Stomata { light_um_s: 7_000, dark_um_s: 700 };
 
 const fn f(v: u64) -> Fraction { Fraction(v * (1 << 32) / 1000) }
 
@@ -208,6 +266,7 @@ pub fn table() -> Vec<Substance> {
             vapour_burn: [0, 0],
             optics: Optics { albedo: [Fraction::ZERO; 4], emissivity: Fraction::ZERO, ionising_cm2_per_g: 0 },
             strength: organic, nuclear: kj_per_kg(0), decay_per_tick: 0, penetrating: Fraction::ZERO, colour: [0, 0, 0],
+            stomata: Stomata::NONE,
         },
         Substance {
             name: "stone", full_mass: per_cell(grams(2_650)), porosity: f(10), permeable: false, surface_per_volume: 60,
@@ -217,6 +276,7 @@ pub fn table() -> Vec<Substance> {
             optics: Optics { albedo: [f(300), f(420), f(390), f(330)], emissivity: f(900), ionising_cm2_per_g: 60 },
             strength: Strength { tensile_kpa: 7_000, compressive_kpa: 130_000, stiffness_mpa: 50_000 },
             nuclear: kj_per_kg(0), decay_per_tick: 0, penetrating: Fraction::ZERO, colour: [168, 155, 124],
+            stomata: Stomata::NONE,
         },
         Substance {
             name: "soil", full_mass: per_cell(grams(1_400)), porosity: f(450), permeable: false, surface_per_volume: 60,
@@ -226,6 +286,7 @@ pub fn table() -> Vec<Substance> {
             optics: Optics { albedo: [f(250), f(200), f(160), f(120)], emissivity: f(930), ionising_cm2_per_g: 60 },
             strength: Strength { tensile_kpa: 15, compressive_kpa: 200, stiffness_mpa: 20 },
             nuclear: kj_per_kg(0), decay_per_tick: 0, penetrating: Fraction::ZERO, colour: [102, 81, 63],
+            stomata: Stomata::NONE,
         },
         Substance {
             // Grass blades: ~0.5 kg/m² of fuel over 10 cm of height.
@@ -235,6 +296,7 @@ pub fn table() -> Vec<Substance> {
             vapour_burn: [0, 0],
             optics: Optics { albedo: [f(500), f(180), f(330), f(90)], emissivity: f(950), ionising_cm2_per_g: 60 },
             strength: organic, nuclear: kj_per_kg(0), decay_per_tick: 0, penetrating: Fraction::ZERO, colour: [110, 150, 60],
+            stomata: GRASS_STOMATA,
         },
         Substance {
             // Leaves in a crown: ~3 kg/m³ of foliage.
@@ -245,6 +307,7 @@ pub fn table() -> Vec<Substance> {
             optics: Optics { albedo: [f(450), f(120), f(300), f(70)], emissivity: f(950), ionising_cm2_per_g: 60 },
             strength: Strength { tensile_kpa: 2, compressive_kpa: 2, stiffness_mpa: 1 },
             nuclear: kj_per_kg(0), decay_per_tick: 0, penetrating: Fraction::ZERO, colour: [72, 110, 52],
+            stomata: LEAF_STOMATA,
         },
         Substance {
             name: "wood", full_mass: per_cell(grams(500)), porosity: f(600), permeable: false, surface_per_volume: 60,
@@ -254,6 +317,7 @@ pub fn table() -> Vec<Substance> {
             optics: Optics { albedo: [f(400), f(450), f(300), f(190)], emissivity: f(900), ionising_cm2_per_g: 60 },
             strength: Strength { tensile_kpa: 40_000, compressive_kpa: 30_000, stiffness_mpa: 10_000 },
             nuclear: kj_per_kg(0), decay_per_tick: 0, penetrating: Fraction::ZERO, colour: [110, 76, 46],
+            stomata: Stomata::NONE,
         },
         Substance {
             name: "brick", full_mass: per_cell(grams(1_900)), porosity: f(250), permeable: false, surface_per_volume: 60,
@@ -263,6 +327,7 @@ pub fn table() -> Vec<Substance> {
             optics: Optics { albedo: [f(350), f(520), f(300), f(230)], emissivity: f(930), ionising_cm2_per_g: 60 },
             strength: Strength { tensile_kpa: 3_000, compressive_kpa: 20_000, stiffness_mpa: 15_000 },
             nuclear: kj_per_kg(0), decay_per_tick: 0, penetrating: Fraction::ZERO, colour: [160, 96, 72],
+            stomata: Stomata::NONE,
         },
         Substance {
             // Lime mortar: weak in tension, so masonry breaks along its joints.
@@ -273,6 +338,7 @@ pub fn table() -> Vec<Substance> {
             optics: Optics { albedo: [f(400), f(560), f(540), f(500)], emissivity: f(920), ionising_cm2_per_g: 60 },
             strength: Strength { tensile_kpa: 400, compressive_kpa: 5_000, stiffness_mpa: 5_000 },
             nuclear: kj_per_kg(0), decay_per_tick: 0, penetrating: Fraction::ZERO, colour: [196, 190, 176],
+            stomata: Stomata::NONE,
         },
         Substance {
             name: "iron", full_mass: per_cell(grams(7_870)), porosity: Fraction::ZERO, permeable: false, surface_per_volume: 60,
@@ -282,6 +348,7 @@ pub fn table() -> Vec<Substance> {
             optics: Optics { albedo: [f(700), f(560), f(560), f(560)], emissivity: f(300), ionising_cm2_per_g: 60 },
             strength: Strength { tensile_kpa: 350_000, compressive_kpa: 350_000, stiffness_mpa: 200_000 },
             nuclear: kj_per_kg(0), decay_per_tick: 0, penetrating: Fraction::ZERO, colour: [140, 146, 154],
+            stomata: Stomata::NONE,
         },
         Substance {
             // Demo substance: a rock rich in a heat-giving radioisotope, at
@@ -298,6 +365,7 @@ pub fn table() -> Vec<Substance> {
             // λ·dt = ln2 / (88 y) × 0.05 s = 1.25×10⁻¹¹ per tick → × 2⁶⁴.
             decay_per_tick: 230_584_300,
             penetrating: f(200), colour: [96, 110, 90],
+            stomata: Stomata::NONE,
         },
         Substance {
             // Dry twigs and sticks (~6 mm across, σ = 4/d ≈ 700 /m), loosely
@@ -309,6 +377,7 @@ pub fn table() -> Vec<Substance> {
             optics: Optics { albedo: [f(400), f(420), f(300), f(190)], emissivity: f(900), ionising_cm2_per_g: 60 },
             strength: Strength { tensile_kpa: 5, compressive_kpa: 5, stiffness_mpa: 1 },
             nuclear: kj_per_kg(0), decay_per_tick: 0, penetrating: Fraction::ZERO, colour: [128, 92, 56],
+            stomata: Stomata::NONE,
         },
         Substance {
             // A moss mat or cushion (feather mosses, *Hypnum*, *Sphagnum* tops).
@@ -335,6 +404,8 @@ pub fn table() -> Vec<Substance> {
             // follows that albedo as the other rows do. Weak as leaves, but
             // bonded to what it grows on (`scene::natural_bonds`).
             name: "moss", full_mass: per_cell(grams(30)), porosity: f(970), permeable: true, surface_per_volume: 20_000,
+            // Moss has no stomata: its water follows the air.
+            stomata: Stomata::NONE,
             composition: [760, 200, 40], typical_moisture: 8_000, specific_heat: j_per_kg_k(1_700), conductivity: 150,
             volatile_chemical: kj_per_kg(15_600),
             vapour_burn: [0, 0],

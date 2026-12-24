@@ -204,6 +204,16 @@ pub fn root_mass(c: &Cell, subs: &[Substance]) -> i64 {
 impl Column {
     pub fn grass_at(&self) -> [usize; 3] { [self.x as usize, self.y as usize, self.top as usize + 1] }
     pub fn soil_at(&self, k: usize) -> [usize; 3] { [self.x as usize, self.y as usize, self.top as usize - k] }
+    /// Marks what stands on it as living or not (`Cell::living`): grass that
+    /// is at least half alive; never leaves lying on the ground (a living
+    /// tree's low leaves are marked after, by the tree).
+    pub fn mark_living(&self, w: &mut World) {
+        let g = self.grass_at();
+        if g[2] >= w.nz { return }
+        let c = *w.get(g[0], g[1], g[2]);
+        let living = c.substance == GRASS && self.live > 0 && self.live * 2 >= c.solid_mass().0;
+        if c.living != living { w.get_mut(g[0], g[1], g[2]).living = living }
+    }
     /// Live share of the grass on top, out of 1000 (0 without grass).
     pub fn live(&self, w: &World) -> i64 {
         if !self.has_grass(w) { return 0 }

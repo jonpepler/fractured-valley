@@ -26,20 +26,20 @@ fn react_constants() -> String {
 const C_IGNITION: i32 = {};\nconst C_FRESH_O2: i32 = {};\nconst C_RESIDENCE: i32 = {};\nconst C_CHAR_UM_PER_MIN: i32 = {};\nconst C_O2_PER_FUEL: i32 = {};\n\
 const C_GAS_CHEM_FUEL: i32 = {};\nconst C_GAS_CHEM_SOOT: i32 = {};\nconst C_CRITICAL_FLAME: i32 = {};\nconst C_BOIL: i32 = {};\nconst C_FINE_SIGMA: i32 = {};\n\
 const C_O2_PER_C_NUM: i32 = {};\nconst C_O2_PER_C_DEN: i32 = {};\nconst C_CHAR_CHEM: i32 = {};\nconst C_CHAR_TO_CO: i32 = {};\nconst C_MIXING: u32 = {}u;\n\
-const C_FRESH_TOTAL: i32 = {};\nconst C_MAX_EDDY_CM: u32 = {}u;\nconst C_AIR_COND: i32 = {};\nconst C_WATER_COND: i32 = {};\nconst C_FLAME_UJ_PER_ML: i32 = {};\nconst C_FLAME_ON_FACE: i32 = {};\nconst C_CO2_SHARE: i32 = {};\nconst C_FEEDBACK_MAX: u32 = {}u;\nconst C_FEEDBACK_HALF: i32 = {};\nconst C_FLAME_GLOW: i32 = {};\nconst C_SOOT_LIGHT_PER_UG: i32 = {};\nconst C_SOOT_FORMED_PERMILLE: i32 = {};\nconst C_SURFACE_H_PER_SIGMA: i32 = {};\nconst C_LATENT_BOIL: i32 = {};\n",
+const C_FRESH_TOTAL: i32 = {};\nconst C_MAX_EDDY_CM: u32 = {}u;\nconst C_AIR_COND: i32 = {};\nconst C_WATER_COND: i32 = {};\nconst C_FLAME_UJ_PER_ML: i32 = {};\nconst C_FLAME_ON_FACE: i32 = {};\nconst C_CO2_SHARE: i32 = {};\nconst C_FEEDBACK_MAX: u32 = {}u;\nconst C_FEEDBACK_HALF: i32 = {};\nconst C_FLAME_GLOW: i32 = {};\nconst C_SOOT_LIGHT_PER_UG: i32 = {};\nconst C_SOOT_FORMED_PERMILLE: i32 = {};\nconst C_SURFACE_H_PER_SIGMA: i32 = {};\nconst C_LATENT_BOIL: i32 = {};\nconst C_TURGID_PERMILLE: i32 = {};\n",
         c(su::CHAR_SPECIFIC_HEAT.0), c(su::WATER_SPECIFIC_HEAT.0), c(su::CELL_VOLUME_ML), c(su::FACE_MM2), c(fv_core::cell::SKIN_PERMILLE),
         c(ch::IGNITION.0), c(su::FRESH_AIR[su::Gas::Oxygen as usize].0), c(ch::RESIDENCE_S_PER_SIGMA), c(ch::CHAR_UM_PER_MIN), c(ch::O2_PER_FUEL),
         c(su::GAS_CHEMICAL[su::Gas::Fuel as usize].0), c(su::GAS_CHEMICAL[su::Gas::Soot as usize].0), c(ch::CRITICAL_FLAME.0), c(ch::BOIL.0), c(ch::FINE_SIGMA),
         c(ch::O2_PER_CARBON_NUM), c(ch::O2_PER_CARBON_DEN), c(su::CHAR_CHEMICAL.0), c(ch::CHAR_TO_CO_HEAT.0), u(ch::MIXING.0),
         c(su::FRESH_AIR.iter().map(|m| m.0).sum()), MAX_EDDY_CM as u32, c(fv_core::transport::AIR_CONDUCTIVITY), c(fv_core::transport::WATER_CONDUCTIVITY),
-        c(fv_core::transport::FLAME_UJ_PER_ML), c(fv_core::transport::FLAME_ON_FACE), c(ch::CO2_SHARE), u(ch::FEEDBACK_MAX.0), c(ch::FEEDBACK_HALF_MM2 as i64), c(ch::FLAME_GLOW.0), c(fv_core::tables::tables().sigma_t4[fv_core::tables::k_index(ch::FLAME_GLOW.0)] * 4 / 1_000_000), c(ch::SOOT_FORMED_PERMILLE), c(ch::SURFACE_H_PER_SIGMA), c(su::LATENT_HEAT_AT_BOILING.0))
+        c(fv_core::transport::FLAME_UJ_PER_ML), c(fv_core::transport::FLAME_ON_FACE), c(ch::CO2_SHARE), u(ch::FEEDBACK_MAX.0), c(ch::FEEDBACK_HALF_MM2 as i64), c(ch::FLAME_GLOW.0), c(fv_core::tables::tables().sigma_t4[fv_core::tables::k_index(ch::FLAME_GLOW.0)] * 4 / 1_000_000), c(ch::SOOT_FORMED_PERMILLE), c(ch::SURFACE_H_PER_SIGMA), c(su::LATENT_HEAT_AT_BOILING.0), c(ch::TURGID_PERMILLE))
 }
 
 /// Largest flame eddy the fire-size mixing tables cover, cm.
 const MAX_EDDY_CM: usize = fv_core::tables::MAX_EDDY_CM;
 
 /// Words per substance in the table buffer (see react.wgsl's `subst`).
-const SUB_WORDS: usize = 16;
+const SUB_WORDS: usize = 18;
 /// Solid-group words per cell (single-buffered; see react.wgsl).
 pub const SOLID_WORDS: usize = 14;
 
@@ -125,6 +125,9 @@ pub struct PoolDiffusion {
     /// edits changed them (rebuilt without a read-back), and ticks run again
     /// because the hierarchy didn't match the cells they started from.
     pub agg_events: [u64; 3],
+    /// The daylight (`World::daylight_w_m2`) the substances' stomatal
+    /// conductances in `table` were worked out for.
+    daylight: i64,
     pub device: wgpu::Device,
     pub queue: wgpu::Queue,
     pub adapter_info: wgpu::AdapterInfo,
@@ -255,7 +258,7 @@ impl PoolDiffusion {
             wgpu::BindingResource::Buffer(wgpu::BufferBinding { buffer: all[b], offset: 0, size: std::num::NonZeroU64::new(64) })
         } else { all[b].as_entire_binding() } }).collect();
         let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor { label: Some("pool"), layout: &bgl, entries: &bge });
-        let mut p = PoolDiffusion { device, queue, adapter_info: info, pipelines, bind_group, jobs, flow_in, state, sides: sides_b, vel, table, tallies, limits: lim.clone(), faces, read, slot_of, slots, copy_words, mode, compact, last: Timings::default(), kernel_ms: Vec::new(), resident: None, carry_once: true, aux, fp: [0; 16], gpu_sides: true, rp: [0; 16], reach_rounds: 0, lazy: false, newest: None, last_steps: 0, tick_rounds: TICK_ROUNDS, agg_base: table_len, agg_words, agg_key: Vec::new(), agg_known: false, agg_events: [0; 3] };
+        let mut p = PoolDiffusion { device, queue, adapter_info: info, pipelines, bind_group, jobs, flow_in, state, sides: sides_b, vel, table, tallies, limits: lim.clone(), faces, read, slot_of, slots, copy_words, mode, compact, last: Timings::default(), kernel_ms: Vec::new(), resident: None, carry_once: true, aux, fp: [0; 16], gpu_sides: true, rp: [0; 16], reach_rounds: 0, lazy: false, newest: None, last_steps: 0, tick_rounds: TICK_ROUNDS, agg_base: table_len, agg_words, agg_key: Vec::new(), agg_known: false, agg_events: [0; 3], daylight: 0 };
         p.write_table(w);
         Ok(p)
     }
@@ -268,6 +271,27 @@ impl PoolDiffusion {
         rp[9] = (2 * self.copy_words) as u32;
         self.queue.write_buffer(&self.table, 0, bytemuck::cast_slice(&words));
         self.rp = rp;
+        self.daylight = w.daylight_w_m2;
+    }
+
+    /// Each substance's stomatal conductance in `table` (its word 15) for
+    /// the world's daylight now, rewritten when the daylight has changed
+    /// (`chem::stomatal_um_s`, worked out here once per substance).
+    pub(crate) fn sync_daylight(&mut self, w: &World) {
+        if w.daylight_w_m2 == self.daylight { return }
+        // Only the rows the table was built with: substances added to the
+        // world since (fv-rot adds some) have none, and the words after the
+        // last row are the next table's.
+        let rows = (self.rp[1] - self.rp[0]) as usize / SUB_WORDS;
+        for (i, s) in w.subs.iter().take(rows).enumerate() {
+            let at = (self.rp[0] as usize + i * SUB_WORDS + 16) * 4;
+            self.queue.write_buffer(&self.table, at as u64, bytemuck::cast_slice(&[Self::stomatal_word(s, w.daylight_w_m2)]));
+        }
+        self.daylight = w.daylight_w_m2;
+    }
+
+    fn stomatal_word(s: &fv_core::substance::Substance, daylight: i64) -> u32 {
+        u32::try_from(fv_core::chem::stomatal_um_s(s.stomata, daylight)).expect("a stomatal conductance fits a word")
     }
 
     fn table_words(w: &World, slots: usize, slot_of: &[usize]) -> (Vec<u32>, [u32; 16]) {
@@ -298,6 +322,11 @@ impl PoolDiffusion {
             let [take, give] = s.vapour_burn;
             assert!((0..1 << 16).contains(&take) && (0..1 << 16).contains(&give), "vapour_burn fits 16 bits");
             words.push(take as u32 | (give as u32) << 16);
+            // (Word 16.) Living leaves' stomata: the conductance now, µm/s (rewritten
+            // as the daylight changes: `sync_daylight`), and the tissue
+            // water they hold back, ‰ of dry mass (zero: no stomata).
+            words.push(Self::stomatal_word(s, w.daylight_w_m2));
+            words.push(if s.stomata.present() { u32::try_from(s.typical_moisture).unwrap() } else { 0 });
             words.resize(start + SUB_WORDS, 0);
         }
         let t = fv_core::tables::tables();
@@ -356,7 +385,7 @@ impl PoolDiffusion {
                 let c = &w.cells[b * BRICK_CELLS + l];
                 let mut put = |f: usize, x: u32| v[(s * SOLID_WORDS + f) * BRICK_CELLS + l] = x;
                 put(0, c.substance as u32 | (c.bonds as u32) << 8 | (c.front as u32) << 16);
-                put(1, c.lit as u32);
+                put(1, c.marks() as u32);
                 for (j, x) in [c.solid[0].0, c.solid[1].0, c.solid[2].0, c.water.0, c.nuclear.0, c.flame.0].into_iter().enumerate() {
                     put(2 + 2 * j, x as u32);
                     put(3 + 2 * j, (x as u64 >> 32) as u32);
@@ -586,7 +615,7 @@ impl PoolDiffusion {
                     let f64_ = |k: usize| (f(k) as u64 | (f(k + 1) as u64) << 32) as i64;
                     let meta = f(0);
                     c.substance = meta as u8; c.bonds = (meta >> 8) as u8; c.front = (meta >> 16) as u16;
-                    c.lit = f(1) != 0;
+                    c.set_marks(f(1) as u8);
                     for j in 0..3 { c.solid[j].0 = f64_(2 + 2 * j) }
                     c.water.0 = f64_(8); c.nuclear.0 = f64_(10); c.flame.0 = f64_(12);
                 }
@@ -1024,6 +1053,7 @@ impl PoolDiffusion {
             _ => { self.upload(w, &mut t); self.upload_vel(w, vel, &mut t); 0 }
         };
         self.reach(w, cur, &mut t);
+        self.sync_daylight(w);
         let p = self.params(w, cur, 1, false);
         let items = self.react_items(w, p);
         self.run_items(&items);
@@ -1052,6 +1082,8 @@ impl PoolDiffusion {
         assert_eq!(self.mode, Mode::Scratch, "the tick runs on the face-scratch pool");
         assert!(self.carry_once && self.gpu_sides, "the tick carries each face once and works out the sides here");
         assert!(max_steps >= 1 && max_steps < 0x8000, "carrying sub-steps");
+        // (Written to the table ahead of the submit these items go into.)
+        self.sync_daylight(w);
         let (ctl, nb) = (self.ctl(), flow.vel.len());
         let r = self.tick_rounds as usize;
         assert!(4 * r <= CTL_FLAGS, "tick_rounds");
@@ -1186,7 +1218,7 @@ impl PoolDiffusion {
             }
             for (f, e) in [c.energy, c.solid_energy, c.skin].into_iter().enumerate() { put(&mut h, 2 * (f * BRICK_CELLS + l), e.0) }
             so[l] = c.substance as u32 | (c.bonds as u32) << 8 | (c.front as u32) << 16;
-            so[BRICK_CELLS + l] = c.lit as u32;
+            so[BRICK_CELLS + l] = c.marks() as u32;
             for (j, x) in [c.solid[0].0, c.solid[1].0, c.solid[2].0, c.water.0, c.nuclear.0, c.flame.0].into_iter().enumerate() {
                 so[(2 + 2 * j) * BRICK_CELLS + l] = x as u32;
                 so[(3 + 2 * j) * BRICK_CELLS + l] = (x as u64 >> 32) as u32;
@@ -1211,7 +1243,7 @@ impl PoolDiffusion {
             let f64_ = |k: usize| (f(k) as u64 | (f(k + 1) as u64) << 32) as i64;
             let meta = f(0);
             c.substance = meta as u8; c.bonds = (meta >> 8) as u8; c.front = (meta >> 16) as u16;
-            c.lit = f(1) != 0;
+            c.set_marks(f(1) as u8);
             for j in 0..3 { c.solid[j].0 = f64_(2 + 2 * j) }
             c.water.0 = f64_(8); c.nuclear.0 = f64_(10); c.flame.0 = f64_(12);
         }

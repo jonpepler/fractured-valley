@@ -380,6 +380,8 @@ impl Sim {
     pub fn writes_are_physics(&mut self) { self.writes_seen = self.world.writes }
 
     fn step_tick(&mut self) {
+        // This tick's daylight, for living leaves' stomata in the reaction.
+        self.world.daylight_w_m2 = rad::daylight_w_m2(&self.sky);
         if self.levels.is_some() { self.step_levels(); return }
         timed!(self, 6, self.step_before_diffuse());
         if let Some(h) = self.tick_all_hook.as_mut() {
@@ -417,6 +419,7 @@ impl Sim {
         // Written between ticks (a player's or a plant's edit)?
         self.edited = self.world.writes != self.writes_seen;
         let w = &mut self.world;
+        w.daylight_w_m2 = rad::daylight_w_m2(&self.sky);
         for t in w.tallies.iter_mut() { *t = Default::default() }
         // Commands for this tick, in a fixed order.
         let now = w.tick;

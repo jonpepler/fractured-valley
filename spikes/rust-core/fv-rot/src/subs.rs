@@ -44,6 +44,7 @@ pub fn flesh() -> Substance {
         optics: Optics { albedo: [f(350), f(450), f(220), f(200)], emissivity: f(950), ionising_cm2_per_g: 60 },
         strength: Strength { tensile_kpa: 200, compressive_kpa: 100, stiffness_mpa: 1 },
         nuclear: kj_per_kg(0), decay_per_tick: 0, penetrating: Fraction::ZERO, colour: [150, 62, 58],
+        stomata: Stomata::NONE,
     }
 }
 
@@ -85,6 +86,7 @@ pub fn food() -> Substance {
         optics: Optics { albedo: [f(500), f(650), f(520), f(330)], emissivity: f(900), ionising_cm2_per_g: 60 },
         strength: Strength { tensile_kpa: 50, compressive_kpa: 50, stiffness_mpa: 1 },
         nuclear: kj_per_kg(0), decay_per_tick: 0, penetrating: Fraction::ZERO, colour: [214, 178, 120],
+        stomata: Stomata::NONE,
     }
 }
 
@@ -112,6 +114,7 @@ pub fn fat() -> Substance {
         name: FAT_NAME, full_mass: per_cell(grams(800)), porosity: f(180), permeable: false, surface_per_volume: 60,
         composition: [980, 10, 10], typical_moisture: FAT_WATER, specific_heat: j_per_kg_k(2_000), conductivity: 200,
         volatile_chemical: kj_per_kg(39_150), vapour_burn: [1_518, 1_007],
+        stomata: Stomata::NONE,
         optics: Optics { albedo: [f(600), f(750), f(550), f(250)], emissivity: f(950), ionising_cm2_per_g: 60 },
         strength: Strength { tensile_kpa: 50, compressive_kpa: 50, stiffness_mpa: 1 },
         nuclear: kj_per_kg(0), decay_per_tick: 0, penetrating: Fraction::ZERO, colour: [226, 204, 148],

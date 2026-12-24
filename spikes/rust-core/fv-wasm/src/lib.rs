@@ -121,7 +121,7 @@ pub mod wire {
             for c in &p.cells {
                 o.push(c.substance);
                 o.push(c.bonds);
-                o.push(c.lit as u8);
+                o.push(c.marks());
                 o.extend_from_slice(&c.front.to_le_bytes());
                 for m in c.solid { i(&mut o, m.0) }
                 i(&mut o, c.water.0);
@@ -153,7 +153,9 @@ pub mod wire {
             tally.radiation_out = r.i64()?;
             let mut cells = Vec::with_capacity(BRICK_CELLS);
             for _ in 0..BRICK_CELLS {
-                let mut c = Cell { substance: r.u8()?, bonds: r.u8()?, lit: r.u8()? != 0, front: u16::from_le_bytes([r.u8()?, r.u8()?]), ..Cell::default() };
+                let (substance, bonds, marks) = (r.u8()?, r.u8()?, r.u8()?);
+                let mut c = Cell { substance, bonds, front: u16::from_le_bytes([r.u8()?, r.u8()?]), ..Cell::default() };
+                c.set_marks(marks);
                 for m in c.solid.iter_mut() { *m = Mass(r.i64()?) }
                 c.water = Mass(r.i64()?);
                 for m in c.gas.iter_mut() { *m = Mass(r.i64()?) }

@@ -42,7 +42,7 @@ const MAGIC_SPARSE: &[u8; 4] = b"FVS8";
 fn put_cell(w: &mut W, c: &Cell) {
     w.u8(c.substance);
     w.u8(c.bonds);
-    w.u8(c.lit as u8);
+    w.u8(c.marks());
     for b in c.front.to_le_bytes() { w.u8(b) }
     for m in c.solid { w.i64(m.0) }
     w.i64(c.water.0);
@@ -54,7 +54,9 @@ fn put_cell(w: &mut W, c: &Cell) {
 }
 
 fn get_cell(r: &mut R) -> Cell {
-    let mut n = Cell { substance: r.u8(), bonds: r.u8(), lit: r.u8() != 0, front: u16::from_le_bytes([r.u8(), r.u8()]), ..Cell::default() };
+    let (substance, bonds, marks) = (r.u8(), r.u8(), r.u8());
+    let mut n = Cell { substance, bonds, front: u16::from_le_bytes([r.u8(), r.u8()]), ..Cell::default() };
+    n.set_marks(marks);
     for m in n.solid.iter_mut() { *m = Mass(r.i64()) }
     n.water = Mass(r.i64());
     for m in n.gas.iter_mut() { *m = Mass(r.i64()) }

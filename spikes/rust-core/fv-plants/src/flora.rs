@@ -144,6 +144,21 @@ impl Flora {
             if sim.levels.is_some() && !ground::coarse(sim, &t.ground(&sim.world, &self.columns, &self.col_at)).is_empty() { continue }
             crate::tree::bond_structure(&mut sim.world, t, &self.columns, &self.col_at)
         }
+        self.mark_living(sim);
+    }
+
+    /// Tells the engine which grass and leaves are alive (`Cell::living`):
+    /// only living leaves have stomata that hold their water back, so straw
+    /// and litter dry as any wet thing does. A grass cell counts as living
+    /// when at least half of it is; a leaf cell when a living tree holds it.
+    /// Done with [`Flora::bond_trees`]; [`crate::live::pulse`] keeps the
+    /// grass's up to date on the live clock. Changes no matter.
+    pub fn mark_living(&self, sim: &mut Sim) {
+        let w = &mut sim.world;
+        for c in &self.columns { c.mark_living(w) }
+        for c in w.cells.iter_mut() { if c.living && c.substance == NONE { c.living = false } }
+        // The dead ones first: a living tree may hold a cell a dead one did.
+        for alive in [false, true] { for t in self.trees.iter().filter(|t| t.alive == alive) { crate::tree::mark_living(w, t) } }
     }
 
     /// Has the engine hold the ground of every living tree at 10 cm (a
@@ -516,6 +531,7 @@ impl Flora {
         let doy = self.doy();
         let t = crate::tree::plant(sim, &self.columns, &self.col_at, x, y, species, id, seed, doy).ok_or(NoPlant::NoRoom)?;
         crate::tree::bond_structure(&mut sim.world, &t, &self.columns, &self.col_at);
+        crate::tree::mark_living(&mut sim.world, &t);
         self.next_id += 1;
         self.trees.push(t);
         Ok(self.trees.len() - 1)

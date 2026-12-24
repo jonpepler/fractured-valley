@@ -37,7 +37,7 @@ struct ReactParams {
 }
 @group(0) @binding(9) var<uniform> RP: ReactParams;
 
-const SUB_WORDS: u32 = 16u;
+const SUB_WORDS: u32 = 18u;
 const MAX_K: u32 = 6000u;
 const VOLATILE: u32 = 0u;
 const CHAR: u32 = 1u;
@@ -52,12 +52,15 @@ const ONE_F: I = I(0u, 1u); // Fraction::ONE
 
 // A cell, as react_cell sees it.
 struct C {
-    substance: u32, bonds: u32, front: u32, lit: bool,
+    substance: u32, bonds: u32, front: u32, lit: bool, living: bool,
     solid: array<I, 3>, water: I, gas: array<I, 7>,
     energy: I, solid_energy: I, skin: I, nuclear: I, flame: I,
 }
 // A substance's fields that the reaction reads.
-struct S { full_mass: I, porosity: I, permeable: bool, sigma: I, comp_vol: I, sh: I, conductivity: I, volatile_chemical: I, burn_o2: i32, burn_co2: i32 }
+// stomata: a living leaf's stomatal conductance at the world's daylight now,
+// µm/s (chem::stomatal_um_s, worked out by the host); tissue: the water its
+// stomata hold back, ‰ of dry mass (typical_moisture; zero: no stomata).
+struct S { full_mass: I, porosity: I, permeable: bool, sigma: I, comp_vol: I, sh: I, conductivity: I, volatile_chemical: I, burn_o2: i32, burn_co2: i32, stomata: I, tissue: I }
 
 fn tw(o: u32) -> I { return I(table[o], table[o + 1u]); }
 fn subst(id: u32) -> S {
@@ -65,6 +68,7 @@ fn subst(id: u32) -> S {
     var s: S;
     s.full_mass = tw(o); s.porosity = tw(o + 2u); s.permeable = table[o + 4u] != 0u; s.sigma = tw(o + 5u);
     s.comp_vol = tw(o + 7u); s.sh = tw(o + 9u); s.conductivity = tw(o + 11u); s.volatile_chemical = tw(o + 13u); s.burn_o2 = i32(table[o + 15u] & 0xffffu); s.burn_co2 = i32(table[o + 15u] >> 16u);
+    s.stomata = I(table[o + 16u], 0u); s.tissue = I(table[o + 17u], 0u);
     return s;
 }
 fn rate(base: u32, k: u32) -> I { return tw(base + 2u * k); }
@@ -78,7 +82,9 @@ fn load(c: u32) -> C {
     var x: C;
     let mbits = state[sg(c, 0u)];
     x.substance = mbits & 0xffu; x.bonds = (mbits >> 8u) & 0xffu; x.front = mbits >> 16u;
-    x.lit = state[sg(c, 1u)] != 0u;
+    // The marks byte (cell.rs LIT_BIT, LIVING_BIT).
+    let marks = state[sg(c, 1u)];
+    x.lit = (marks & 1u) != 0u; x.living = (marks & 2u) != 0u;
     for (var j = 0u; j < 3u; j++) { x.solid[j] = I(state[sg(c, 2u + 2u * j)], state[sg(c, 3u + 2u * j)]); }
     x.water = I(state[sg(c, 8u)], state[sg(c, 9u)]);
     x.nuclear = I(state[sg(c, 10u)], state[sg(c, 11u)]);
@@ -89,7 +95,7 @@ fn load(c: u32) -> C {
 }
 fn store(c: u32, x: C) {
     state[sg(c, 0u)] = x.substance | (x.bonds << 8u) | (x.front << 16u);
-    state[sg(c, 1u)] = select(0u, 1u, x.lit);
+    state[sg(c, 1u)] = select(0u, 1u, x.lit) | select(0u, 2u, x.living);
     for (var j = 0u; j < 3u; j++) { state[sg(c, 2u + 2u * j)] = x.solid[j].x; state[sg(c, 3u + 2u * j)] = x.solid[j].y; }
     state[sg(c, 8u)] = x.water.x; state[sg(c, 9u)] = x.water.y;
     state[sg(c, 10u)] = x.nuclear.x; state[sg(c, 11u)] = x.nuclear.y;
@@ -223,6 +229,17 @@ fn water_swept_ul(wind: I) -> I {
 }
 
 // ── chem.rs, line for line ───────────────────────────────────────────────
+// chem.rs's transpiration: a living leaf's tissue water through its stomata.
+fn transpiration(x: C, s: S, ts: I, ml: I, free: I) -> I {
+    let tissue = divi(mul(solid_mass(x), s.tissue), 1000);
+    if (wult(mulw(x.water, i_(1000)), mulw(tissue, i_(C_TURGID_PERMILLE)))) { return free; }
+    let surface = mn(free, mx(sub(x.water, tissue), I(0u, 0u)));
+    let swept_ul = narrow(wdiv(wmul_small(mulw(s.stomata, inner_surface_mm2(x, s)), i_(C_TICK)), widen(i_(1000000))));
+    let air = narrow(wdiv(mulw(x.gas[VAP], i_(1000)), widen(mx(ml, i_(1)))));
+    let sat_l = saturated_at(ts);
+    let through = narrow(wdiv(wadd(mulw(mx(sub(sat_l, air), I(0u, 0u)), swept_ul), widen(i_(500000))), widen(i_(1000000))));
+    return add(surface, mn(through, sub(free, surface)));
+}
 fn ignite_energy(x: C, s: S, ambient: I) -> I {
     let skin = skin_capacity(x, s);
     let water = narrow(wdiv(mulw(x.water, skin), widen(mx(solid_capacity(x, s), i_(1)))));
@@ -463,6 +480,7 @@ fn react_inner(x: ptr<function, C>, s: S, ambient: I, reach: u32, wind: I) {
             dm = mn(narrow(wdiv(wadd(mulw(mx(sub(sat_l, air), I(0u, 0u)), water_swept_ul(wind)), widen(i_(500000))), widen(i_(1000000)))), room);
         } else {
             dm = narrow(wdiv(mulw(room, speed), widen(i_(C_FINE_SIGMA * 4))));
+            if ((*x).living && gt0(s.tissue)) { dm = transpiration(*x, s, ts, ml, dm); }
         }
         water_dm = mn(mn(dm, held), (*x).water);
         water_evap = true;
@@ -933,7 +951,7 @@ fn brick_hash_main(@builtin(global_invocation_id) id: vec3<u32>) {
     var h = mix64(I(b, 0u));
     for (var l = 0u; l < 512u; l++) {
         let x = load(slot * 512u + l);
-        h = hstep(h, I(x.substance | (x.bonds << 8u) | (select(0u, 1u, x.lit) << 16u) | (x.front << 24u), x.front >> 8u));
+        h = hstep(h, I(x.substance | (x.bonds << 8u) | ((select(0u, 1u, x.lit) | select(0u, 2u, x.living)) << 16u) | (x.front << 24u), x.front >> 8u));
         for (var j = 0u; j < 3u; j++) { h = hstep(h, x.solid[j]); }
         h = hstep(h, x.water);
         for (var k = 0u; k < 7u; k++) { h = hstep(h, x.gas[k]); }

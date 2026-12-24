@@ -109,6 +109,59 @@ fn water_swept_ul(wind_mm_s: i64) -> i64 {
 /// A water surface fills a cell's floor, mm².
 const WATER_SURFACE_MM2: i64 = FACE_MM2;
 
+/// Daylight at which stomata are half as far open as in full sun, W/m²:
+/// a leaf's conductance follows the light as f(K) = K·(1000 + K₀) /
+/// (1000·(K + K₀)) with K the global irradiance in W/m² and K₀ = 104 W/m²,
+/// 0 in the dark and 1 at 1 000 W/m² (Stewart 1988, Agric. For. Meteorol.
+/// 43, 19, the Jarvis–Stewart light function used in many land-surface
+/// models).
+pub const STOMATA_K0_W_M2: i64 = 104;
+/// A leaf holding less than this share of its tissue water (per mille of
+/// `typical_moisture` × its dry mass) has lost its turgor: wilted past
+/// recovery, dead or cured, its stomata no longer hold its water back and it
+/// dries as any wet surface does. Grass leaves die at a relative water
+/// content of roughly 30–50 %; cured grass (fv-plants keeps it at 150 ‰ of
+/// its dry mass, an eighth of live grass's 1 200 ‰) is far below the line,
+/// so it dries exactly as before.
+pub const TURGID_PERMILLE: i64 = 500;
+
+/// A living leaf's stomatal conductance in this much daylight, µm/s per
+/// area of its whole surface ([`Stomata`]): from the dark value to the
+/// full-light one along the light function (see [`STOMATA_K0_W_M2`]). Zero
+/// for matter with no stomata. In integers: the CPU and fv-gpu's host work
+/// it out the same way.
+pub fn stomatal_um_s(st: Stomata, daylight_w_m2: i64) -> i64 {
+    if !st.present() { return 0 }
+    let k = daylight_w_m2.max(0);
+    let open = (k * (1_000 + STOMATA_K0_W_M2) / (k + STOMATA_K0_W_M2)).min(1_000); // per mille
+    (st.dark_um_s + (st.light_um_s - st.dark_um_s) * open / 1_000).max(0)
+}
+
+/// Water a living leaf's cell gives off below boiling this tick, µg, given
+/// what a wet surface would give (`free`), when its stomata hold back its
+/// tissue water. Water beyond the tissue's own (`typical_moisture` × dry
+/// mass: rain or dew on the blades) leaves freely first, and a leaf that
+/// is no longer turgid ([`TURGID_PERMILLE`]) gives off all its water freely.
+/// The tissue's water leaves through the stomata as Fick's law gives it,
+/// E = g_s·A·(ρ_sat(T_leaf) − ρ_air), with A the blades' surface and ρ_air
+/// the vapour in the cell's own air: the leaf's resistance in series with
+/// the canopy air's, which the transport supplies (Monteith's big-leaf
+/// picture, as Penman–Monteith). The wet surface's rate stays an upper
+/// bound: it stands for the blades' boundary layer, ~100 times as
+/// conductive as open stomata.
+fn transpiration(c: &Cell, subs: &[Substance], t: &Tables, ts: Temperature, ml: i64, free: Mass, g_um_s: i64) -> Mass {
+    let s = &subs[c.substance as usize];
+    let tissue = (c.solid_mass().0 as i128 * s.typical_moisture as i128 / 1_000) as i64;
+    if (c.water.0 as i128) * 1_000 < tissue as i128 * TURGID_PERMILLE as i128 { return free }
+    let surface = free.0.min((c.water.0 - tissue).max(0));
+    // Air swept through the open stomata in a tick, µL: µm/s × mm² × ms / 10⁶.
+    let swept_ul = g_um_s as i128 * c.inner_surface_mm2(subs) as i128 * TICK.0 as i128 / 1_000_000;
+    let air = c.gas[Gas::Vapour as usize].0 as i128 * 1_000 / ml.max(1) as i128; // µg/L
+    let sat_l = t.saturated_at(ts) as i128;
+    let through = (((sat_l - air).max(0) * swept_ul + 500_000) / 1_000_000) as i64;
+    Mass(surface + through.min(free.0 - surface))
+}
+
 /// Heat transfer from a twig or blade to the gas flowing past it, in the
 /// same units as `SURFACE_H_PER_SIGMA`. Hot gas rises through a fuel bed at
 /// about √(g·l·ΔT/T) (see `transport::buoyant_churn`), and flow across a
@@ -153,7 +206,7 @@ pub fn react_in(world: &mut World, vel: &dyn crate::transport::FaceVelocity) {
             // Plain air with nothing to react comes through unchanged.
             // (A generated world: the cell's own background, as its faces see it.)
             let ambient = if w.gen.is_some() { w.reference_cell(&c, oz + l / (crate::world::B * crate::world::B)).0 } else { w.ambient };
-            out[l] = if inert_air(&c, &w.subs, t) { c } else { react_cell(c, &w.subs, t, ambient, lit[base + l], wind) };
+            out[l] = if inert_air(&c, &w.subs, t) { c } else { react_cell(c, &w.subs, t, ambient, lit[base + l], wind, w.daylight_w_m2) };
         }
     });
 }
@@ -682,13 +735,14 @@ fn at_front(c: &Cell, subs: &[Substance], mixable: i64) -> i64 {
 
 /// `wind`: horizontal air speed through the cell, mm/s (only open water uses it).
 /// `reach`: the eddy size of a flame reaching the cell's gas, mm, or zero
-/// ([`flame_reach`]).
-pub fn react_cell(c: Cell, subs: &[Substance], t: &Tables, ambient: Temperature, reach: u32, wind: i64) -> Cell {
+/// ([`flame_reach`]). `daylight`: the world's daylight, W/m²
+/// ([`World::daylight_w_m2`]; only living leaves' stomata use it).
+pub fn react_cell(c: Cell, subs: &[Substance], t: &Tables, ambient: Temperature, reach: u32, wind: i64, daylight: i64) -> Cell {
     // The core's capacity without its water (water is booked between the
     // surface and the core as it goes: `water_moves`).
     let dry_core = |c: &Cell| { let mut d = *c; d.water = Mass(0); d.core_capacity(subs) };
     let core_before = dry_core(&c);
-    let mut c = react_inner(c, subs, t, ambient, reach, wind);
+    let mut c = react_inner(c, subs, t, ambient, reach, wind, daylight);
     // Matter leaves from the surface, but a burning solid shrinks as a
     // whole (the surface layer is a share of it): the core gives up the heat
     // of what it no longer holds to the surface, keeping its temperature:
@@ -706,7 +760,7 @@ pub fn react_cell(c: Cell, subs: &[Substance], t: &Tables, ambient: Temperature,
     c
 }
 
-fn react_inner(mut c: Cell, subs: &[Substance], t: &Tables, ambient: Temperature, reach: u32, wind: i64) -> Cell {
+fn react_inner(mut c: Cell, subs: &[Substance], t: &Tables, ambient: Temperature, reach: u32, wind: i64, daylight: i64) -> Cell {
     let pilot = reach > 0;
     // Whether a flame burns here this tick is decided below, afresh.
     c.lit = false;
@@ -815,7 +869,8 @@ fn react_inner(mut c: Cell, subs: &[Substance], t: &Tables, ambient: Temperature
     let ts = c.surface_temperature(subs);
     // Below boiling, water evaporates while the vapour the wet surface holds
     // (at the surface's own temperature) is more than the air around it
-    // already has; faster for fine fuel (more surface).
+    // already has; faster for fine fuel (more surface). A living leaf's
+    // stomata hold its tissue water back (`transpiration`).
     let sat = t.saturated_at(ts).saturating_mul(ml) / 1_000;
     // (At or above boiling, the boiling step above has already done this.)
     if c.water.0 > 0 && ts < BOIL && c.gas[vap].0 < sat {
@@ -833,7 +888,10 @@ fn react_inner(mut c: Cell, subs: &[Substance], t: &Tables, ambient: Temperature
             let sat_l = t.saturated_at(ts) as i128;
             Mass((((sat_l - air).max(0) * water_swept_ul(wind) as i128 + 500_000) / 1_000_000) as i64).min(Mass(room))
         } else {
-            Mass((room as i128 * speed as i128 / (FINE_SIGMA as i128 * 4)) as i64)
+            let free = Mass((room as i128 * speed as i128 / (FINE_SIGMA as i128 * 4)) as i64);
+            // A living leaf's stomata hold back its tissue water (dead or
+            // unmarked tissue has none: soaked straw dries freely).
+            if c.living && s.stomata.present() { transpiration(&c, subs, t, ts, ml, free, stomatal_um_s(s.stomata, daylight)) } else { free }
         }.min(held).min(c.water);
         // Never past equilibrium: evaporating cools the surface, and a
         // cooler surface holds less vapour. The room above is the surface's

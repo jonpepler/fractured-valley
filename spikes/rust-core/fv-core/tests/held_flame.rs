@@ -49,7 +49,7 @@ fn a_burning_leafs_core_never_cools_below_its_hot_surface() {
     let vol0 = c.solid[VOLATILE];
     for tick in 0..20 {
         if c.surface_temperature(&subs) <= c.solid_temperature(&subs) { break }
-        c = fv_core::chem::react_cell(c, &subs, t, celsius(15), 0, 0);
+        c = fv_core::chem::react_cell(c, &subs, t, celsius(15), 0, 0, 0);
         let now = c.solid_temperature(&subs);
         assert!(now.0 >= was.0, "tick {tick}: the core cooled from {:.1} to {:.1} °C", was.celsius_f64(), now.celsius_f64());
         was = now;

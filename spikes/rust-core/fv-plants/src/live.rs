@@ -132,5 +132,6 @@ pub fn pulse(sim: &mut Sim, columns: &mut [Column], every: u64, tally: &mut Live
             Ok(_) => { tally.fixed += fixed as i128; tally.sap += sap as i128; col.roots += root_added; col.live = (live + fixed - fixed * grass::ROOT_PERMILLE / 1_000).min(sim.world.get(g[0], g[1], g[2]).solid_mass().0) }
             Err(_) => tally.undone += 1,
         }
+        col.mark_living(&mut sim.world);
     }
 }

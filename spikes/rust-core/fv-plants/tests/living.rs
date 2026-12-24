@@ -1,0 +1,43 @@
+//! The plants tell the engine which leaves are alive (`Cell::living`), so
+//! that only those hold their water back.
+
+use fv_core::cell::Cell;
+use fv_core::rad::Sky;
+use fv_core::sim::Sim;
+use fv_core::substance::*;
+use fv_core::units::celsius;
+use fv_core::world::World;
+use fv_plants::flora::Flora;
+use fv_plants::grass::{DEAD_MOISTURE, LIVE_MOISTURE};
+use fv_plants::species::BIRCH;
+
+#[test]
+fn green_grass_and_a_living_crown_are_marked_and_straw_and_litter_are_not() {
+    let t = celsius(12);
+    let mut w = World::new(16, 16, 40, 3, t);
+    let subs = w.subs.clone();
+    for y in 0..16 { for x in 0..16 {
+        for z in 0..2 { w.set(x, y, z, Cell::solid_of(STONE, 1_000, 2, t, &subs)) }
+        for z in 2..8 { w.set(x, y, z, Cell::solid_of(SOIL, 1_000, 150, t, &subs)) }
+        // A third green, a third straw, a third under litter.
+        let c = match x % 3 { 0 => Cell::solid_of(GRASS, 500, LIVE_MOISTURE, t, &subs), 1 => Cell::solid_of(GRASS, 500, DEAD_MOISTURE, t, &subs), _ => Cell::solid_of(LEAVES, 200, 300, t, &subs) };
+        w.set(x, y, 8, c);
+    }}
+    let mut sim = Sim::new(w, Sky::afternoon());
+    let mut f = Flora::new(&sim, 5, 170);
+    f.plant_tree(&mut sim, 7, 7, BIRCH).expect("planted");
+    f.grow_days(&mut sim, 10);
+    assert_eq!((sim.energy_gap(), sim.mass_gap()), (0, 0));
+    let count = |sim: &Sim, sub: u8, living: bool| sim.world.cells.iter().filter(|c| c.substance == sub && c.living == living).count();
+    assert!(count(&sim, GRASS, true) > 60 && count(&sim, GRASS, false) > 40, "green {} and straw {}", count(&sim, GRASS, true), count(&sim, GRASS, false));
+    let crown = f.trees[0].claimed_cells(&sim.world);
+    for (i, c) in sim.world.cells.iter().enumerate() {
+        if c.substance == LEAVES { assert_eq!(c.living, crown.contains(&i), "leaves in cell {i}: living only in the crown") }
+        if !matches!(c.substance, GRASS | LEAVES) { assert!(!c.living, "cell {i} isn't leaf") }
+    }
+    assert!(count(&sim, LEAVES, true) > 0);
+    // Dead, its leaves lose the mark.
+    f.trees[0].alive = false;
+    f.mark_living(&mut sim);
+    assert_eq!(count(&sim, LEAVES, true), 0);
+}

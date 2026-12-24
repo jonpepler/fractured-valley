@@ -492,3 +492,73 @@ fn a_wet_tuft_drying_in_a_hot_pocket_is_the_same_on_the_gpu() {
         Sim::new(w, Sky::afternoon())
     }, 30, false);
 }
+
+/// A living lawn (stomata holding its water back), a wet one (rain on the
+/// blades beyond the tissue's water) and cured grass, in the afternoon sun
+/// and then at night: the stomata's conductance follows the sky, and the
+/// GPU's substance table must follow it too.
+fn lawn_day_and_night() -> Sim {
+    use fv_core::cell::Cell;
+    use fv_core::substance::{GRASS, SOIL};
+    use fv_core::world::World;
+    let n = 8;
+    let mut w = World::new(n, n, 12, 11, celsius(18));
+    let subs = w.subs.clone();
+    let t = celsius(18);
+    for y in 0..n { for x in 0..n {
+        for z in 0..5 { w.set(x, y, z, Cell::solid_of(SOIL, 1000, 200, t, &subs)) }
+        let moisture = match x % 3 { 0 => 1_200, 1 => 2_000, _ => 150 };
+        w.set(x, y, 5, Cell { living: moisture > 150, ..Cell::solid_of(GRASS, 400, moisture, t, &subs) });
+    }}
+    Sim::new(w, Sky::afternoon())
+}
+
+/// Steps both sims `ticks` ticks, switching both to night halfway.
+fn day_then_night(a: &mut Sim, b: &mut Sim, ticks: usize, mut check: impl FnMut(usize, &Sim, &Sim)) {
+    for t in 0..ticks {
+        if t == ticks / 2 { a.sky = Sky::NIGHT; b.sky = Sky::NIGHT }
+        a.step();
+        b.step();
+        check(t, a, b);
+    }
+}
+
+#[test]
+fn a_living_lawn_transpires_the_same_by_day_and_night_with_three_phases_on_the_gpu() {
+    let (mut cpu, mut gpu) = (lawn_day_and_night(), lawn_day_and_night());
+    let n = gpu.world.bricks();
+    let g = match fv_gpu::pool::PoolDiffusion::with_mode(&gpu.world, fv_gpu::pool::shuffled(n, 11), fv_gpu::pool::Mode::Scratch, true) {
+        Ok(g) => Arc::new(Mutex::new(g)),
+        Err(e) => { no_gpu(e); return }
+    };
+    let (g2, g3) = (g.clone(), g.clone());
+    gpu.diffuse_hook = Some(Box::new(move |w, flow| g.lock().unwrap().diffuse(w, flow)));
+    gpu.advect_hook = Some(Box::new(move |w, flow, steps| g2.lock().unwrap().advect(w, flow, steps)));
+    gpu.react_hook = Some(Box::new(move |w, flow| g3.lock().unwrap().react(w, flow)));
+    let before: i64 = cpu.world.cells.iter().map(|c| c.water.0).sum();
+    day_then_night(&mut cpu, &mut gpu, 60, |t, cpu, gpu| {
+        if cpu.hash() != gpu.hash() {
+            let i = (0..cpu.world.cells.len()).find(|&i| cpu.world.cells[i] != gpu.world.cells[i]).unwrap();
+            panic!("tick {t}: cell {i} differs\n cpu {:?}\n gpu {:?}", cpu.world.cells[i], gpu.world.cells[i]);
+        }
+        assert_eq!((gpu.energy_gap(), gpu.mass_gap()), (0, 0), "tick {t}: books");
+    });
+    let after: i64 = cpu.world.cells.iter().map(|c| c.water.0).sum();
+    assert!(after < before, "the lawn gave off water");
+}
+
+#[test]
+fn a_living_lawn_transpires_the_same_by_day_and_night_with_one_submit_a_tick() {
+    let (mut a, mut b) = (lawn_day_and_night(), lawn_day_and_night());
+    let n = b.world.bricks();
+    let g = match fv_gpu::pool::PoolDiffusion::with_mode(&b.world, fv_gpu::pool::shuffled(n, 23), fv_gpu::pool::Mode::Scratch, true) {
+        Ok(g) => Arc::new(Mutex::new(g)),
+        Err(e) => { no_gpu(e); return }
+    };
+    b.tick_hook = Some(Box::new(move |w, flow, max| { g.lock().unwrap().tick(w, flow, max); }));
+    day_then_night(&mut a, &mut b, 60, |t, a, b| {
+        assert_eq!(a.world.hash(), b.world.hash(), "tick {t}: world differs");
+        assert!(a.flow == b.flow, "tick {t}: flow differs");
+        assert_eq!((b.energy_gap(), b.mass_gap()), (0, 0), "tick {t}: books");
+    });
+}

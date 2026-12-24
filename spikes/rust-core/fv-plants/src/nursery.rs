@@ -195,7 +195,7 @@ fn lift(sim: &Sim, flora: &Flora, before: &[Cell], species: u8, years: u32, seed
 const MAGIC: &[u8; 4] = b"FVG1";
 
 fn put_cell(o: &mut Vec<u8>, c: &Cell) {
-    o.extend_from_slice(&[c.substance, c.bonds, c.lit as u8]);
+    o.extend_from_slice(&[c.substance, c.bonds, c.marks()]);
     o.extend_from_slice(&c.front.to_le_bytes());
     for m in c.solid { o.extend_from_slice(&m.0.to_le_bytes()) }
     o.extend_from_slice(&c.water.0.to_le_bytes());
@@ -213,7 +213,9 @@ impl Rd<'_> {
     fn i64(&mut self) -> Option<i64> { Some(i64::from_le_bytes(self.take(8)?.try_into().ok()?)) }
     fn u64(&mut self) -> Option<u64> { Some(u64::from_le_bytes(self.take(8)?.try_into().ok()?)) }
     fn cell(&mut self) -> Option<Cell> {
-        let mut c = Cell { substance: self.u8()?, bonds: self.u8()?, lit: self.u8()? != 0, front: self.u16()?, ..Cell::default() };
+        let (substance, bonds, marks) = (self.u8()?, self.u8()?, self.u8()?);
+        let mut c = Cell { substance, bonds, front: self.u16()?, ..Cell::default() };
+        c.set_marks(marks);
         for m in c.solid.iter_mut() { *m = Mass(self.i64()?) }
         c.water = Mass(self.i64()?);
         for m in c.gas.iter_mut() { *m = Mass(self.i64()?) }
@@ -498,6 +500,7 @@ impl Flora {
         tree.sync(&sim.world, &want);
         // It stands: bonded and anchored on its roots, as it grew.
         crate::tree::bond_structure(&mut sim.world, &tree, &self.columns, &self.col_at);
+        crate::tree::mark_living(&mut sim.world, &tree);
         self.trees.push(tree);
         Ok(id)
     }

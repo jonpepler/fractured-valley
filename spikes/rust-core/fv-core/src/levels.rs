@@ -3853,11 +3853,14 @@ impl Levels {
                     ww.levelled = false;
                     // Fat burns in the reaction, which windows don't run.
                     ww.fat_bricks.clear();
+                    // Read by the reaction only, which runs on the sim's own
+                    // world: a new pool's.
+                    ww.daylight_w_m2 = 0;
                     // Every field of `World` is named here, so one added later
                     // fails to compile until it is reset above (or shown not to
                     // need it): set by `new_pool` and matched by `reuse`, or
                     // reset above.
-                    let World { nx: _, ny: _, nz: _, bx: _, by: _, bz: _, subs: _, cells, next: _, tallies: _, seed: _, tick: _, ambient: _, outside_air: _, index: _, sleep: _, skip: _, skip_needed: _, any_skip: _, needed_cells: _, kept: _, gen: _, body_loads: _, body_loads_was: _, writes: _, kept_edits: _, levelled: _, fat_bricks: _ } = &ww;
+                    let World { nx: _, ny: _, nz: _, bx: _, by: _, bz: _, subs: _, cells, next: _, tallies: _, seed: _, tick: _, ambient: _, outside_air: _, index: _, sleep: _, skip: _, skip_needed: _, any_skip: _, needed_cells: _, kept: _, gen: _, body_loads: _, body_loads_was: _, writes: _, kept_edits: _, levelled: _, fat_bricks: _, daylight_w_m2: _ } = &ww;
                     debug_assert_eq!(cells.len(), n * BRICK_CELLS, "a reused window pool has a cell per held brick");
                     ww
                 }

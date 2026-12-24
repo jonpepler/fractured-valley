@@ -694,9 +694,9 @@ impl Generator {
             M_AIR => Cell::default(),
             M_STONE => Cell::solid_of(STONE, 1000, s[STONE as usize].typical_moisture, t, s),
             M_SOIL => Cell::solid_of(SOIL, 1000, mo[1], t, s),
-            M_GRASS => Cell::solid_of(GRASS, 1000, mo[0], t, s),
+            M_GRASS => Cell { living: true, ..Cell::solid_of(GRASS, 1000, mo[0], t, s) },
             M_WOOD => Cell::solid_of(WOOD, 1000, mo[2], t, s),
-            M_LEAVES => Cell::solid_of(LEAVES, 1000, mo[3], t, s),
+            M_LEAVES => Cell { living: true, ..Cell::solid_of(LEAVES, 1000, mo[3], t, s) },
             M_GRASS_DEAD | M_LEAVES_DEAD | M_LITTER => {
                 let dead = self.params.dead_fuel().map_or(mo[0], |d| d.0);
                 // Cured grass stands two cells tall, half a grass cell's fuel in each.
@@ -1321,17 +1321,19 @@ pub struct RegionSummary {
 /// A cell's fields, in the order the diff encodes them.
 const FIELDS: usize = 19;
 fn fields(c: &Cell) -> [i64; FIELDS] {
-    [c.substance as i64, c.bonds as i64, c.lit as i64, c.front as i64, c.solid[0].0, c.solid[1].0, c.solid[2].0, c.water.0,
+    [c.substance as i64, c.bonds as i64, c.marks() as i64, c.front as i64, c.solid[0].0, c.solid[1].0, c.solid[2].0, c.water.0,
      c.gas[0].0, c.gas[1].0, c.gas[2].0, c.gas[3].0, c.gas[4].0, c.gas[5].0, c.gas[6].0,
      c.energy.0, c.solid_energy.0, c.skin.0, c.nuclear.0]
 }
 fn from_fields(f: &[i64; FIELDS]) -> Cell {
-    Cell {
-        substance: f[0] as u8, bonds: f[1] as u8, lit: f[2] != 0, front: f[3] as u16,
+    let mut c = Cell {
+        substance: f[0] as u8, bonds: f[1] as u8, front: f[3] as u16,
         solid: [Mass(f[4]), Mass(f[5]), Mass(f[6])], water: Mass(f[7]),
         gas: core::array::from_fn(|k| Mass(f[8 + k])),
-        energy: Energy(f[15]), solid_energy: Energy(f[16]), skin: Energy(f[17]), nuclear: Energy(f[18]), flame: Energy(0),
-    }
+        energy: Energy(f[15]), solid_energy: Energy(f[16]), skin: Energy(f[17]), nuclear: Energy(f[18]), flame: Energy(0), ..Cell::default()
+    };
+    c.set_marks(f[2] as u8);
+    c
 }
 
 /// The fields that are the cell's matter (the rest, its gas and heat, a

@@ -100,7 +100,7 @@ fn hot_fat_burns_in_the_air_beside_it_exactly() {
     let s = w.subs[w.cells[at].substance as usize].clone();
     let (was, before) = (w.clone(), Totals::of(&w));
     // The reaction step leaves it alone.
-    let alone = react_cell(w.cells[at], &w.subs, tables(), celsius(20), 0, 0);
+    let alone = react_cell(w.cells[at], &w.subs, tables(), celsius(20), 0, 0, 0);
     assert_eq!(alone.solid[VOLATILE], w.cells[at].solid[VOLATILE]);
     burn(&mut w);
     let dm = (was.cells[at].solid[VOLATILE] - w.cells[at].solid[VOLATILE]).0;

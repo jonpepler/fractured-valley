@@ -2463,6 +2463,12 @@ pub fn can_germinate(w: &World, cell: [usize; 3], sp: &Species, owned: &std::col
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum Germ { Yes, Blocked, Dry, Dark }
 
+/// Marks the leaf cells a tree holds as living, or dead if it is
+/// (`Cell::living`; see [`crate::flora::Flora::mark_living`]).
+pub fn mark_living(w: &mut World, t: &Tree) {
+    for i in t.claimed_cells(w) { if w.cells[i].substance == LEAVES { w.cells[i].living = t.alive } }
+}
+
 /// Records a tree as one standing structure in the engine's bonds (the
 /// structure pass, `fv_core::structure`, drops whatever nothing holds):
 /// every face between two of its tissue cells is bonded (wood, twigs and

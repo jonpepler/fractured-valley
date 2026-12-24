@@ -144,6 +144,26 @@ fn burning_fat_is_the_same_with_the_state_kept_on_the_gpu() {
 #[test]
 fn a_lit_valley_in_wind_is_the_same_with_the_whole_tick_in_one_submit() { compare(lit_valley_in_wind, Run { ticks: 30, ..RUN }); }
 
+/// The same valley fire with its grass marked living (`Cell::living`):
+/// the mark goes up and comes back with the cells, through burning ones too.
+#[test]
+fn a_lit_valley_of_living_grass_is_the_same_with_the_state_kept_on_the_gpu() {
+    let make = || {
+        // Lit on open grass (`lit_valley_in_wind` lights the crib).
+        let mut v = valley(7, 24, 24, 80);
+        for c in v.world.cells.iter_mut() { if c.substance == GRASS { c.living = true } }
+        let z = v.ground_at(12, 12) + 1;
+        let mut s = Sim::new(v.world, Sky::afternoon());
+        torch(&mut s, &[(12, 12, z as usize)], 60, joules(500));
+        s
+    };
+    // Long enough that some of it is on fire at the end.
+    let mut cpu = make();
+    let ticks = (1..=120).find(|&t| { cpu.step(); t >= 24 && cpu.world.cells.iter().any(|c| c.living && c.lit) }).expect("living grass burns");
+    let Some((b, _)) = compare(make, Run { ticks, resident: true, sync_every: 6, ..RUN }) else { return };
+    assert!(b.world.cells.iter().any(|c| c.living && c.lit));
+}
+
 /// One round per fill: spreading flames overrun it, and those ticks run
 /// again phase by phase, exactly.
 #[test]
@@ -321,4 +341,41 @@ fn a_checkpoint_taken_mid_round_resumes_exactly_with_the_state_kept_on_the_gpu()
             assert_eq!((b.energy_gap(), b.mass_gap()), (0, 0), "tick {t}: books");
         }
     }
+}
+
+/// A living lawn from afternoon to moonlight mid-run, state kept on the
+/// GPU: its stomata close with the light, the same on both (the GPU's
+/// substance table is rewritten when the daylight changes). A substance
+/// added to the world after the GPU's table was built (as fv-rot adds
+/// some) has no row there and must not be written past its end.
+#[test]
+fn a_lawn_whose_sky_goes_dark_is_the_same_with_the_state_kept_on_the_gpu() {
+    let make = || {
+        let mut w = World::new(16, 16, 16, 11, celsius(18));
+        let subs = w.subs.clone();
+        for y in 0..16 { for x in 0..16 {
+            for z in 0..5 { w.set(x, y, z, Cell::solid_of(SOIL, 1000, 200, celsius(18), &subs)) }
+            w.set(x, y, 5, Cell { living: true, ..Cell::solid_of(GRASS, 400, 1_200, celsius(18), &subs) });
+        }}
+        Sim::new(w, Sky::afternoon())
+    };
+    let (mut a, mut b) = (make(), make());
+    let pool = match PoolDiffusion::with_mode(&b.world, shuffled(b.world.bricks(), 23), Mode::Scratch, true) { Ok(p) => p, Err(e) => { no_gpu(e); return } };
+    let mut g = GpuTick::new(&b.world, pool);
+    g.resident = true;
+    let _g = g.install(&mut b);
+    for s in [&mut a, &mut b] { let extra = s.world.subs[LEAVES as usize].clone(); s.world.subs.push(extra) }
+    for t in 0..24 {
+        if t == 8 { a.sky = Sky::NIGHT; b.sky = Sky::NIGHT }
+        if t == 16 { a.sky = Sky::afternoon(); b.sky = Sky::afternoon() }
+        a.step();
+        b.step();
+        assert!(a.flow == b.flow, "tick {t}: flow differs");
+        if t % 4 == 3 {
+            b.sync();
+            assert_eq!(a.world.hash(), b.world.hash(), "tick {t}: world differs");
+            same_light(t, &a.light, &b.light);
+        }
+    }
+    assert_eq!((b.energy_gap(), b.mass_gap()), (0, 0));
 }
