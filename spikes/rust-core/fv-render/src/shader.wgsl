@@ -771,7 +771,9 @@ fn tuft_colour(v: VOut) -> vec4<f32> {
     if !leaves {
         var turf = array<f32, 5>(0.30, 0.86, 0.88, 0.45, 0.25);
         keep = turf[p.y + 1] * min(1.0, v.albedo.w * 2.0);
-        if p.y == 0 && (p.x == 0 || p.x == 3) { keep = 0.62; }
+        // (Thinned as the rest is: turf almost gone is a few blades, not
+        // a carpet of its corners.)
+        if p.y == 0 && (p.x == 0 || p.x == 3) { keep = 0.62 * min(1.0, v.albedo.w * 2.0); }
         gap = value_noise(qs / 2.0, 103) * 0.6 + r * 0.4;
     }
     // On a gentle step's top (lib.rs `SOFT_X`/`SOFT_Y`): the ground drops a

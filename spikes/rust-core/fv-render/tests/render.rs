@@ -603,6 +603,13 @@ fn the_night_sheen_needs_the_moon_and_an_open_sky() {
 /// from rows of pixels across the middle of a patch whose ground is `top`
 /// (with a tuft of `tuft` on it, if any) and drops one cell along x + y = 16.
 fn step_contrast(top: u8, tuft: Option<u8>) -> f64 {
+    step_rows(top, tuft.map(|s| (s, 1000))).0
+}
+
+/// The step's rows as `step_contrast` measures them: (how dark its darkest
+/// row, how bright its brightest: (brightest row) ÷ (median row) − 1), the
+/// tuft filled `share` (out of 1000: less, eaten, rotted or burnt away).
+fn step_rows(top: u8, tuft: Option<(u8, i64)>) -> (f64, f64) {
     use fv_core::cell::Cell;
     use fv_core::substance::SOIL;
     use fv_core::units::celsius;
@@ -615,7 +622,7 @@ fn step_contrast(top: u8, tuft: Option<u8>) -> f64 {
         let h = if x + y < 16 { 4 } else { 3 };
         for z in 0..h { w.set(x, y, z, soil) }
         w.set(x, y, h, ground);
-        if let Some(s) = tuft { w.set(x, y, h + 1, Cell::solid_of(s, 1000, 400, t, &subs)) }
+        if let Some((s, share)) = tuft { w.set(x, y, h + 1, Cell::solid_of(s, share, 400, t, &subs)) }
     } }
     let mut sim = Sim::new(w, Sky::afternoon());
     let mut viewer = Viewer::new();
@@ -633,7 +640,7 @@ fn step_contrast(top: u8, tuft: Option<u8>) -> f64 {
     let mut sorted = rows.clone();
     sorted.sort_by(|a, b| a.partial_cmp(b).unwrap());
     let median = sorted[sorted.len() / 2];
-    1.0 - sorted[0] / median
+    (1.0 - sorted[0] / median, sorted[sorted.len() - 1] / median - 1.0)
 }
 
 #[test]
@@ -648,6 +655,22 @@ fn a_gentle_grass_step_draws_soft_and_a_stone_step_stays_crisp() {
     assert!(grass < 0.2, "a grass step draws soft: {grass:.3}");
     assert!(soil < 0.12, "a bare soil step draws soft: {soil:.3}");
     assert!(stone > 0.3, "a stone step keeps its edge: {stone:.3}");
+}
+
+#[test]
+fn a_bare_soil_step_under_grass_almost_gone_reads_as_soil() {
+    // Turf eaten, rotted or burnt almost away (a few blades or flecks of ash
+    // left) on 10 cm soil steps: the riser is the soil's, not drawn in the
+    // vanished turf's colour (which, almost gone, is ash's pale grey: every
+    // step a pale line, a contour map over bare winter ground).
+    use fv_core::substance::{GRASS, SOIL};
+    let (bare_dark, bare_bright) = step_rows(SOIL, None);
+    for share in [20, 100] {
+        let (dark, bright) = step_rows(SOIL, Some((GRASS, share)));
+        eprintln!("grass {share}‰ left on soil steps: darkest row {dark:.3}, brightest {bright:.3} (bare soil {bare_dark:.3}, {bare_bright:.3})");
+        assert!(bright < 0.12, "no pale line at each step: brightest row {bright:.3} over the median");
+        assert!(dark < 0.15, "nor a dark one: {dark:.3}");
+    }
 }
 
 /// Mean luminance of the middle of a 32 × 32 patch of turf on soil, its

@@ -4,7 +4,11 @@
 //! (slope shading on natural ground) with no contour lines.
 //!
 //!   VK_ICD_FILENAMES=/usr/share/vulkan/icd.d/lvp_icd.json \
-//!   cargo run --release -p fv-render --example hills -- OUT_DIR [overcast|clear]
+//!   cargo run --release -p fv-render --example hills -- OUT_DIR [overcast|clear|winter]
+//!
+//! winter: mid-March noon, clear, the turf eaten and rotted almost away
+//! (2 % of it left: bare soil steps, a few flecks), for checking that bare
+//! ground's steps read as soil, not as pale contour lines.
 //!
 //! Writes OUT_DIR/hills_<scene>.png (native pixels) and a crop at ×3,
 //! hills_<scene>_x3.png. Each scene's simulation is kept in
@@ -20,7 +24,7 @@ use fv_render::{Camera, Renderer};
 
 const N: usize = 256;
 const NZ: usize = 48;
-const SCENES: [&str; 2] = ["overcast", "clear"];
+const SCENES: [&str; 3] = ["overcast", "clear", "winter"];
 
 /// Smooth value noise in 0 … 1, `scale` cells across.
 fn noise(x: usize, y: usize, salt: u64, scale: f32) -> f32 {
@@ -35,12 +39,12 @@ fn noise(x: usize, y: usize, salt: u64, scale: f32) -> f32 {
     top * (1.0 - sy) + bot * sy
 }
 
-fn world() -> fv_core::world::World {
+fn world(scene: &str) -> fv_core::world::World {
     let t = fv_core::units::celsius(15);
     let mut w = fv_core::world::World::new(N, N, NZ, 7, t);
     let subs = w.subs.clone();
     let soil = Cell::solid_of(SOIL, 1000, 150, t, &subs);
-    let grass = Cell::solid_of(GRASS, 1000, 400, t, &subs);
+    let grass = Cell::solid_of(GRASS, if scene == "winter" { 20 } else { 1000 }, 400, t, &subs);
     let stone = Cell::solid_of(STONE, 1000, 2, t, &subs);
     let litter = Cell::solid_of(LEAVES, 1000, 400, t, &subs);
     for y in 0..N { for x in 0..N {
@@ -77,6 +81,8 @@ fn sky_of(name: &str) -> Sky {
     match name {
         // Thick cloud: a weak beam, a bright even sky.
         "overcast" => Sky { sun_w_m2: 90, sun_dir: to([0.2, -1.0], 55.0), sky_w_m2: 210, clear: false, ..Sky::NIGHT },
+        // 17 Mar noon at 52° N: the sun ~37° up, from the south.
+        "winter" => Sky { sun_w_m2: 700, sun_dir: to([0.0, -1.0], 37.0), sky_w_m2: 70, ..Sky::NIGHT },
         "clear" => Sky { sun_w_m2: 880, sun_dir: to([0.2, -1.0], 55.0), sky_w_m2: 55, ..Sky::NIGHT },
         s => panic!("scene is one of {SCENES:?}, not {s:?}"),
     }
@@ -130,7 +136,7 @@ fn main() {
     for name in SCENES {
         if only.as_deref().is_some_and(|o| o != name) { continue }
         let sky = sky_of(name);
-        let mut sim = Sim::new(world(), sky);
+        let mut sim = Sim::new(world(name), sky);
         let view = view_of(&mut sim, &format!("{out}/cache_hills_{name}.bin"));
         let mut r = Renderer::new_headless(pw, ph).unwrap();
         r.exposure.sky_w_m2 = Some((sky.sun_w_m2 + sky.sky_w_m2) as f32);

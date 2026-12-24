@@ -1556,7 +1556,20 @@ impl Renderer {
                 } else if on_top {
                     let (a, l) = (albedo_of(above), light_at(above).unwrap_or(*light));
                     let ratio = (l.iter().sum::<f32>() / light.iter().sum::<f32>().max(1e-9)).clamp(0.5, 2.0).powf(self.light_curve);
-                    mirror = a.map(|v| v * ratio);
+                    // Only as much of it as is still there: turf eaten,
+                    // rotted or burnt almost away (drawn as a few blades or
+                    // flecks, see `tuft_colour`) leaves its riser the
+                    // ground's own. (Else each step of bare ground draws as
+                    // a line of the vanished turf's colour: straw, or ash's
+                    // pale grey once burnt.)
+                    let c_above = &view.cells[above];
+                    let world_above = [x as i32 + at[0], y as i32 + at[1], z as i32 + 1 + at[2]];
+                    let fill = leafy.get(&world_above).map_or(1.0, |l| l.fill as f32 / 255.0);
+                    // How much turf is there: its solid against a full cell (what is
+                    // left of it, and how sparse it is: `sparse` since 8a4393a).
+                    let there = c_above.left.min(255 - c_above.sparse) as f32 / 255.0;
+                    let cover = (there * 2.0).min(1.0) * fill;
+                    mirror = std::array::from_fn(|k| albedo[k] + (a[k] * ratio - albedo[k]) * cover);
                 } else {
                     mirror = albedo;
                 }
@@ -2533,8 +2546,10 @@ fn shown_left(c: &ViewCell, plant: bool) -> f32 {
 fn surface_colour(base: [f32; 3], c: &ViewCell, char_lin: [f32; 3], ash_lin: [f32; 3]) -> [f32; 3] {
     let charred = (c.char as f32 / 255.0).powf(0.7) * 0.92;
     let gone = (1.0 - c.left as f32 / 255.0).clamp(0.0, 1.0);
-    // Ash shows only once most of the solid has gone.
-    let ashen = ((gone - 0.6) / 0.4).clamp(0.0, 1.0);
+    // Ash shows only once most of the solid has gone, and only as much as
+    // it burnt: grass or litter eaten or rotted away isn't ash (its last
+    // flecks stay its own colour, not pale grey over bare winter ground).
+    let ashen = ((gone - 0.6) / 0.4).clamp(0.0, 1.0) * (c.char as f32 / 255.0 * 2.0).min(1.0);
     std::array::from_fn(|k| {
         let v = base[k] + (char_lin[k] - base[k]) * charred;
         v + (ash_lin[k] - v) * ashen
