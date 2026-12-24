@@ -225,6 +225,9 @@ dependencies = [
 [[package]]
 name = "fv-mind-lab"
 version = "0.0.0"
+dependencies = [
+ "fv-wounds",
+]
 
 [[package]]
 name = "fv-mind-lab-gpu"
@@ -235,6 +238,10 @@ dependencies = [
  "pollster",
  "wgpu",
 ]
+
+[[package]]
+name = "fv-wounds"
+version = "0.0.0"
 
 [[package]]
 name = "gl_generator"
