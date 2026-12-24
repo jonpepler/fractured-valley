@@ -55,9 +55,10 @@
 //! swallowed: mouth → stomach in one tick, and the next cycle starts. All
 //! inside the body, so its books don't move. An eat cut short swallows
 //! what's in the mouth at once. Digestion ([`digest`]) then moves the
-//! stomach's food energy to the store at [`DIGEST_Q`] a tick; the stomach's
-//! mass stays (breathing and waste are a known gap, design note), so eating
-//! stops at [`STOMACH_MAX`].
+//! stomach's food energy to the store at [`DIGEST_Q`] a tick, and its dry
+//! matter goes with it, as fat or breathed out (`breath`). The water and
+//! mineral it was eaten with stay (waste is a known gap, design note), so
+//! eating stops at [`STOMACH_MAX`].
 //!
 //! Timing (prior-art §10): reach 0.7 s (Flash & Hogan 1985), a bite of 8 g
 //! (adult default), 8–40 chews a bite at 1.2 a second (about 1–1.5 Hz):
@@ -66,7 +67,7 @@
 
 use crate::body::*;
 use crate::units::*;
-use fv_core::cell::{CHAR, VOLATILE};
+use fv_core::cell::{CHAR, MINERAL, VOLATILE};
 use fv_core::sim::Sim;
 use fv_core::substance::{Substance, CHAR_CHEMICAL, GRASS, KINDLING, LEAVES, WOOD};
 
@@ -208,12 +209,15 @@ pub struct Eating {
     /// The bite in the mouth being chewed: µg and its food energy, q.
     pub mouth_mass: i64,
     pub mouth: i128,
+    /// Of `mouth_mass`, the dry matter that can be digested, µg: the rest is
+    /// its water and mineral.
+    pub mouth_dry: i64,
     /// Ticks the current bite is chewed for, from the bite (0 before it).
     pub chew: u32,
 }
 
 impl Eating {
-    pub fn new(hand: usize) -> Eating { Eating { hand, tick: 0, bites: 0, mass: 0, energy: 0, mouth_mass: 0, mouth: 0, chew: 0 } }
+    pub fn new(hand: usize) -> Eating { Eating { hand, tick: 0, bites: 0, mass: 0, energy: 0, mouth_mass: 0, mouth: 0, mouth_dry: 0, chew: 0 } }
     /// Ticks this bite cycle lasts: reach, then chewing to the swallow.
     pub fn cycle(&self) -> u32 { BITE_AT + self.chew.max(2 * REACH + AT_MOUTH - BITE_AT) }
 }
@@ -410,6 +414,7 @@ pub fn swallow(b: &mut Body, e: &mut Eating) {
     b.stomach_mass += e.mouth_mass;
     b.stomach += e.mouth;
     e.mouth_mass = 0;
+    e.mouth_dry = 0;
     e.mouth = 0;
 }
 
@@ -422,6 +427,7 @@ pub fn stop(b: &mut Body) -> Option<Outcome> {
     b.stomach_mass += e.mouth_mass;
     b.stomach += e.mouth;
     e.mouth_mass = 0;
+    e.mouth_dry = 0;
     e.mouth = 0;
     b.mode = Mode::Eat(e.clone());
     Some(Outcome::Ate { mass: e.mass, energy: e.energy })
@@ -447,12 +453,14 @@ fn bite(b: &mut Body, e: &mut Eating, subs: &[Substance]) {
     h.water -= water;
     h.energy -= q_of_uj(chem) + heat;
     e.mouth_mass += mass;
+    e.mouth_dry += parts[VOLATILE] + parts[CHAR];
     e.mouth += q_of_uj(chem);
     // The bite goes to 37 °C: its own warmth, and what that lacks from the
     // body's heat (a cold meal chills; what's over warms it).
     let warm = q_of_uj(crate::die::warmth_uj(parts, water, s.specific_heat));
     b.gut_heat += warm;
     b.gut_water += water;
+    b.gut_ash += parts[MINERAL];
     b.heat += heat - warm;
     // What the body's spare heat can't cover is burnt from its store; with
     // none, the bite stays cooler.
@@ -466,8 +474,5 @@ fn bite(b: &mut Body, e: &mut Eating, subs: &[Substance]) {
 }
 
 /// Digestion: the stomach's food energy into the store, [`DIGEST_Q`] a
-/// tick. The mass stays in the stomach (no breathing or waste yet).
-pub fn digest(b: &mut Body) {
-    let d = b.stomach.min(DIGEST_Q);
-    if d > 0 { b.stomach -= d; b.store += d }
-}
+/// tick, and its dry matter with it ([`crate::breath::digest`]).
+pub fn digest(b: &mut Body) { crate::breath::digest(b, DIGEST_Q) }

@@ -142,7 +142,10 @@ fn a_person_takes_food_from_a_cell_and_eats_it_all_with_exact_books() {
     // Every µg went into the stomach, and all its food energy, to the µJ.
     assert_eq!(o, Outcome::Ate { mass: food_mass, energy: food_uj });
     let b = &bodies.list[0];
-    assert_eq!(b.stomach_mass, food_mass);
+    // (Less what has been digested and breathed out or kept as fat.)
+    let gone = food_mass - b.stomach_mass;
+    assert!(gone >= 0 && gone < food_mass / 4, "{gone} of {food_mass}");
+    assert_eq!(b.gut_ash + b.gut_water, before.solid[2].0 + before.water.0);
     // Its warmth at 37 °C is in the gut's own line (wood's ~2 kJ/kg·K and its
     // water's, from absolute zero), not given to the air as the body's heat.
     let per_g = fv_body::units::joules(b.gut_heat) / (food_mass as f64 / 1e6);
@@ -213,7 +216,10 @@ fn a_hand_takes_at_most_two_kilograms_and_stone_is_not_food() {
     // Its weight is on the ground with the body's.
     let w: i64 = bodies.loads.iter().map(|l| l.1).sum();
     assert_eq!(w, bodies.list[0].weight_un());
-    assert!(bodies.list[0].weight_un() > ((70 * KG + mass) as i128 * 980_665 / 100_000_000) as i64 - 10);
+    // (Its body lighter by what it has breathed out, some milligrams.)
+    let breathed = bodies.list[0].given_mass - (bodies.list[0].taken_mass - mass);
+    assert!((0..20_000_000).contains(&breathed), "{breathed} µg");
+    assert!(bodies.list[0].weight_un() > ((70 * KG + mass - breathed) as i128 * 980_665 / 100_000_000) as i64 - 10);
 }
 
 /// The reach's time grows with its length (Fitts), and a stoop for a low

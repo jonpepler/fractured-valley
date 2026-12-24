@@ -13,6 +13,7 @@
 //! the renderer only (`fv_draw::Figure`).
 
 pub mod body;
+pub mod breath;
 pub mod climb;
 pub mod die;
 pub mod eat;
@@ -281,6 +282,10 @@ impl Bodies {
         for b in self.list.iter_mut() {
             eat::digest(b);
             basal(b);
+            // The breath before anything it does this tick, so what it does
+            // is done at the weight it then has; and before its skin sheds
+            // heat, which the breath carries off too (`give_heat`, below).
+            if tick % HEAT_EVERY == 0 { let air = air_cells(b, sim); breath::breathe(b, sim, &air) }
             marks.push(b.store);
             // Walking and climbing are paid tick by tick: a tick the store
             // can't pay for doesn't happen (see below).
@@ -342,7 +347,7 @@ impl Bodies {
             if let Some(o) = o { out.push((b.id, o)) }
             // A falling body has no foot down (a quadruped's fore pair too).
             if matches!(b.mode, Mode::Fall { .. }) { b.fore = [None, None] }
-            if tick % HEAT_EVERY == 0 { give_heat(b, sim) }
+            if tick % HEAT_EVERY == 0 { let air = air_cells(b, sim); give_heat(b, sim, &air) }
         }
         out.extend(joint::step_all(&mut self.list, &sim.world));
         for (b, s0) in self.list.iter_mut().zip(marks) { tee::fold(b, s0 - b.store) }
@@ -360,8 +365,7 @@ fn basal(b: &mut Body) {
     let basal = tee::resting_q(b);
     if b.store < basal {
         let d = (basal - b.store.max(0)).min(b.stomach).max(0);
-        b.stomach -= d;
-        b.store += d;
+        breath::digest(b, d);
     }
     let q = b.store.clamp(0, basal);
     b.burn(q);
@@ -474,7 +478,6 @@ fn ground_cells(b: &Body, sim: &Sim) -> Vec<[i64; 3]> {
 /// its head; lying, a body's length along its heading, as wide and
 /// [`LYING_HIGH`] high.
 fn air_cells(b: &Body, sim: &Sim) -> Vec<[i64; 3]> {
-    let w = &sim.world;
     let c = b.feet_cell();
     let r = cells_floor(HEAT_AROUND);
     let (along, across, h) = if matches!(b.mode, Mode::Lie { .. }) || rest::lying(b) {
@@ -485,9 +488,14 @@ fn air_cells(b: &Body, sim: &Sim) -> Vec<[i64; 3]> {
     let mut v = Vec::new();
     for z in c[2]..c[2] + h { for dy in across[0]..=across[1] { for dx in along[0]..=along[1] {
         let a = [c[0] + dx, c[1] + dy, z];
-        if heat_route(sim, a).is_some() && w.get(a[0] as usize, a[1] as usize, a[2] as usize).substance == fv_core::substance::NONE { v.push(a) }
+        if open_air(sim, a) { v.push(a) }
     } } }
     v
+}
+
+/// Whether cell `a` is open air that can take a body's heat.
+fn open_air(sim: &Sim, a: [i64; 3]) -> bool {
+    heat_route(sim, a).is_some() && sim.world.get(a[0] as usize, a[1] as usize, a[2] as usize).substance == fv_core::substance::NONE
 }
 
 /// Give `uj` µJ out over `cells`, evenly to the µJ (the first cells take
@@ -507,15 +515,14 @@ fn spread(b: &mut Body, sim: &mut Sim, cells: &[[i64; 3]], uj: i64) {
 /// [`HEAT_TAU`] set (whole µJ; the rest stays in the body): a [`GROUND_SHARE`] through the feet
 /// into the cells under them, the rest into the air around it, from feet
 /// to head, spread evenly. No cell to take it: the body keeps it.
-fn give_heat(b: &mut Body, sim: &mut Sim) {
+fn give_heat(b: &mut Body, sim: &mut Sim, air: &[[i64; 3]]) {
     let held = (b.heat / Q_PER_UJ) as i64;
     let uj = held.min(HEAT_UJ_BASE + held / HEAT_TAU);
     if uj <= 0 { return }
-    let air = air_cells(b, sim);
     let ground = if matches!(b.mode, Mode::Fall { .. } | Mode::Climb(_) | Mode::Joint(joint::Joint { role: joint::Role::Carried, .. })) || wild::flying(b) { Vec::new() } else { ground_cells(b, sim) };
     let to_ground = if ground.is_empty() { 0 } else if air.is_empty() { uj } else { uj / GROUND_SHARE };
     spread(b, sim, &ground, to_ground);
-    spread(b, sim, &air, uj - to_ground);
+    spread(b, sim, air, uj - to_ground);
 }
 
 /// A landing's heat (`q`, made this tick): [`IMPACT_GROUND_PERMILLE`] of it

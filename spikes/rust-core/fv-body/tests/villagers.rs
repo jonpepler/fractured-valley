@@ -166,10 +166,10 @@ fn children_sit_walk_step_up_take_and_die() {
         assert_eq!(bodies.list[0].pos[2], 4 * DM + up * CELL, "{what} on the step");
         act(&mut bodies, &mut sim, Act::Take { cell: at_end, hand: 0 });
         until(&mut sim, &mut bodies, 300, "take", |o| matches!(o, Outcome::Took { mass } if *mass > 0));
-        let given = bodies.list[0].energy();
+        let (given, m) = (bodies.list[0].energy(), bodies.list[0].mass());
         let d = bodies.die(1, &mut sim).expect("room to lie");
         assert_eq!((sim.energy_gap(), sim.mass_gap()), (0, 0), "{what} dead");
-        assert_eq!((d.mass, d.given), (build.mass, given));
+        assert_eq!((d.breath_mass + d.mass + d.held_mass, d.given), (m, given));
         assert!(joules(d.die_unplaced_q).abs() < 2_000.0 * (build.mass as f64 / 1e9) + 500.0, "{what}: {} J unplaced", joules(d.die_unplaced_q));
     }); });
 }
@@ -186,7 +186,7 @@ fn a_baby_is_carried() {
     bodies.add(Body::new(2, baby, baby.mass, [at[0] + 400_000, at[1], at[2]], baby.store_uj()));
     assert_eq!(bodies.act(2, Act::WalkTo { goal: [20 * DM, at[1]], speed: mm_s(300) }, &mut sim), Some(Outcome::Refused));
     assert_eq!(bodies.act(1, Act::Carry { partner: 2 }, &mut sim), None);
-    until(&mut sim, &mut bodies, 100, "lift", |o| matches!(o, Outcome::Lifted { mass } if *mass == baby.mass));
+    until(&mut sim, &mut bodies, 100, "lift", |o| matches!(o, Outcome::Lifted { mass } if (0..1_000_000).contains(&(baby.mass - *mass))));
     assert_eq!(bodies.act(1, Act::WalkTo { goal: [25 * DM, at[1]], speed: mm_s(1_000) }, &mut sim), None);
     until(&mut sim, &mut bodies, 200, "carry", |o| *o == Outcome::Arrived);
 }

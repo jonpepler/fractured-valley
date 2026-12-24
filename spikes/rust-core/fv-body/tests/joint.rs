@@ -61,7 +61,9 @@ fn two_people_hug_face_each_other_and_stand_on_their_own_feet() {
         if (4..60).contains(&tick) {
             // Each on its own feet: the cells feel the two weights apart.
             let total: i64 = bodies.loads.iter().map(|l| l.1).sum();
-            assert_eq!(total, weight(70) + weight(60) * 2);
+            assert_eq!(total, bodies.list.iter().map(|b| b.weight_un()).sum::<i64>());
+            // (Lighter by some milligrams of breath.)
+            assert!((0..1_000).contains(&(weight(70) + weight(60) * 2 - total)), "{total} µN");
         }
         check(&sim, &bodies, tick);
     }
@@ -94,7 +96,7 @@ fn carry_run(carry: bool) -> (i128, u64) {
         let out = bodies.step(&mut sim);
         for (id, o) in out {
             match o {
-                Outcome::Lifted { mass } => { assert_eq!((id, mass), (1, 60 * KG)); took = Some(tick) }
+                Outcome::Lifted { mass } => { assert!(id == 1 && (0..20_000_000).contains(&(60 * KG - mass)), "{id}: {mass}, less some breaths"); took = Some(tick) }
                 Outcome::Arrived => { arrived = Some(tick); spent = (store0 - bodies.list[0].store, tick - took.unwrap()) }
                 Outcome::Up => { assert_eq!(id, 2); up = Some(tick) }
                 Outcome::SetDown => { assert_eq!(id, 1); set_down = Some(tick) }
@@ -168,7 +170,8 @@ fn carry_run(carry: bool) -> (i128, u64) {
         assert!(b.feet.iter().all(|f| f.is_some()));
         // Both back on their own feet.
         let total: i64 = bodies.loads.iter().map(|l| l.1).sum();
-        assert_eq!(total, weight(70) + weight(60));
+        assert_eq!(total, bodies.list.iter().map(|b| b.weight_un()).sum::<i64>());
+        assert!((0..10_000).contains(&(weight(70) + weight(60) - total)), "{total} µN");
     }
     spent
 }

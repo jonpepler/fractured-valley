@@ -6,7 +6,9 @@
 //! back the same state to the bit, so a run restored from a checkpoint
 //! steps exactly as the original would have.
 //!
-//! ## Layout (version 12, the byte 'C': v11 with where the body goes in a
+//! ## Layout (version 13, the byte 'D': v12 with `gut_ash`, `absorbed` and
+//! `absorbed_q` after a body's `gut_heat`, and an eater's `mouth_dry` after
+//! its `mouth`. Version 12, 'C', was v11 with where the body goes in a
 //! climber's search, after its limb (which now runs to 8), and the limb it
 //! moved last, after its tabu holds. Version 11, 'B', was v10 with a build's `fat` after its
 //! mass, a body's `lean` after its frame, `gut_water` and `gut_heat` after
@@ -28,7 +30,7 @@
 //! 2 was v1 plus a build's mass and plan, and a body's fore feet and gait)
 //!
 //! ```text
-//! "FVBC"                       magic: "FVB" + version byte b'C' (twelve)
+//! "FVBD"                       magic: "FVB" + version byte b'D' (thirteen)
 //! u32 n, then n × Body          in list order
 //! u32 m, then m × ([i64;3] cell, i64 µN)   Bodies::loads, as is
 //! u32 k, then k × (u64 id, Outcome)        Bodies::pending, in order
@@ -55,7 +57,7 @@ use crate::wild::{Posing, Posture, Pouncing, Stage as PStage};
 use crate::Bodies;
 
 /// The format's magic: "FVB" and the version.
-pub const MAGIC: &[u8; 4] = b"FVBC";
+pub const MAGIC: &[u8; 4] = b"FVBD";
 
 /// Every body and the loads, as bytes.
 pub fn encode(b: &Bodies) -> Vec<u8> {
@@ -117,7 +119,7 @@ impl W {
 
 fn put_body(w: &mut W, b: &Body) {
     let Body {
-        id, build, frame, lean, pos, vel, facing, mode, feet, phase, swing, hands, store, heat, stomach_mass, stomach, gut_water, gut_heat, harm,
+        id, build, frame, lean, pos, vel, facing, mode, feet, phase, swing, hands, store, heat, stomach_mass, stomach, gut_water, gut_heat, gut_ash, absorbed, absorbed_q, harm,
         start_energy, start_mass, taken, given, taken_mass, given_mass, gravity_work, starving, fore, gait,
         active_sum, asleep,
     } = b;
@@ -139,6 +141,9 @@ fn put_body(w: &mut W, b: &Body) {
     w.i128(*stomach);
     w.i64(*gut_water);
     w.i128(*gut_heat);
+    w.i64(*gut_ash);
+    w.i64(*absorbed);
+    w.i128(*absorbed_q);
     w.u32(*harm);
     w.i128(*start_energy);
     w.i64(*start_mass);
@@ -385,7 +390,7 @@ fn put_joint(w: &mut W, j: &Joint) {
 }
 
 fn put_eating(w: &mut W, e: &Eating) {
-    let Eating { hand, tick, bites, mass, energy, mouth_mass, mouth, chew } = e;
+    let Eating { hand, tick, bites, mass, energy, mouth_mass, mouth, mouth_dry, chew } = e;
     w.usize(*hand);
     w.u32(*tick);
     w.u32(*bites);
@@ -393,6 +398,7 @@ fn put_eating(w: &mut W, e: &Eating) {
     w.i64(*energy);
     w.i64(*mouth_mass);
     w.i128(*mouth);
+    w.i64(*mouth_dry);
     w.u32(*chew);
 }
 
@@ -489,6 +495,9 @@ fn get_body(r: &mut R) -> Result<Body, String> {
         stomach: r.i128()?,
         gut_water: r.i64()?,
         gut_heat: r.i128()?,
+        gut_ash: r.i64()?,
+        absorbed: r.i64()?,
+        absorbed_q: r.i128()?,
         harm: r.u32()?,
         start_energy: r.i128()?,
         start_mass: r.i64()?,
@@ -679,6 +688,7 @@ fn get_eating(r: &mut R) -> Result<Eating, String> {
         energy: r.i64()?,
         mouth_mass: r.i64()?,
         mouth: r.i128()?,
+        mouth_dry: r.i64()?,
         chew: r.u32()?,
     })
 }

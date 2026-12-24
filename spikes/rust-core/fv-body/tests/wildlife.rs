@@ -225,9 +225,10 @@ fn each_posture_is_entered_held_and_left_with_exact_books_and_loads() {
             assert_eq!(bodies.list[0].mode, Mode::Stand);
             let standing = spend(&mut bodies, &mut sim, &mut t);
             if p.lying() {
-                assert_eq!(here * 1000 / standing, wild::LYING_PERMILLE, "{p:?}: lying costs 0.77 of standing");
+                assert!((here * 1_000_000 / standing - wild::LYING_PERMILLE as i128 * 1000).abs() < 100, "{p:?}: lying costs 0.77 of standing");
             } else {
-                assert_eq!(here, standing, "{p:?}: standing rate");
+                // (Lighter by a few breaths by the second.)
+                assert!((here - standing).abs() * 1_000_000 < standing, "{p:?}: standing rate {here}, {standing}");
             }
             // Interrupted before it settles.
             assert_eq!(bodies.act(id, Act::Posture(p), &mut sim), None);

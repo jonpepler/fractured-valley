@@ -22,9 +22,8 @@
 //! what brings food to 37 °C as it is eaten, from the food's own warmth and
 //! the body's heat.
 //!
-//! Known gap: the frame doesn't get lighter as its fat is burnt (there is
-//! no breath to carry the mass away yet), so a starved body still weighs,
-//! and dies as, its full mass, the burnt part of it with no food energy.
+//! As the store is burnt its fat is breathed out (`breath`), so a starving
+//! body gets lighter.
 //!
 //! The energy changes only by what crosses the body's edge:
 //!
@@ -558,8 +557,9 @@ pub struct Body {
     pub build: Build,
     /// The body's own mass (without its stomach or what it holds), µg.
     pub frame: i64,
-    /// Of `frame`, what isn't fat, µg: the frame less the fat its store
-    /// was at the start. (The store's energy is counted in `store`.)
+    /// Of `frame`, what isn't fat, µg. The rest is the store's fat, kept in
+    /// step with it at each breath (`breath`). (The store's energy is counted
+    /// in `store`.)
     pub lean: i64,
     /// Between the feet, at the soles, µm.
     pub pos: [i64; 3],
@@ -588,6 +588,13 @@ pub struct Body {
     pub gut_water: i64,
     /// The warmth of what's in the stomach and mouth, at 37 °C, q.
     pub gut_heat: i128,
+    /// How much of what's in the stomach and mouth is mineral, µg: it can't
+    /// be digested.
+    pub gut_ash: i64,
+    /// Of `stomach_mass`, what has been digested since the last breath, µg,
+    /// and the food energy it gave the store, q (`breath`).
+    pub absorbed: i64,
+    pub absorbed_q: i128,
     /// Accumulated harm, per mille of what kills.
     pub harm: u32,
     /// The books (see the module docs).
@@ -629,7 +636,8 @@ impl std::fmt::Debug for Body {
         if self.build.plan != Plan::Biped || self.fore != [None, None] || self.gait != Gait::default() {
             d.field("fore", &self.fore).field("gait", &self.gait);
         }
-        d.field("active_sum", &self.active_sum).field("asleep", &self.asleep).field("lean", &self.lean).field("gut_water", &self.gut_water).field("gut_heat", &self.gut_heat);
+        d.field("active_sum", &self.active_sum).field("asleep", &self.asleep).field("lean", &self.lean).field("gut_water", &self.gut_water).field("gut_heat", &self.gut_heat)
+            .field("gut_ash", &self.gut_ash).field("absorbed", &self.absorbed).field("absorbed_q", &self.absorbed_q);
         d.finish()
     }
 }
@@ -641,7 +649,7 @@ impl Body {
     pub fn new(id: u64, build: Build, frame: i64, pos: [i64; 3], store_uj: i64) -> Body {
         let mut b = Body {
             id, build, frame, lean: frame - (store_uj / FAT_UJ_PER_UG).clamp(0, frame), pos, vel: [0; 3], facing: [1000, 0], mode: Mode::Stand, feet: [None, None], phase: 0, swing: 0,
-            hands: [None, None], store: q_of_uj(store_uj), heat: 0, stomach_mass: 0, stomach: 0, gut_water: 0, gut_heat: 0, harm: 0,
+            hands: [None, None], store: q_of_uj(store_uj), heat: 0, stomach_mass: 0, stomach: 0, gut_water: 0, gut_heat: 0, gut_ash: 0, absorbed: 0, absorbed_q: 0, harm: 0,
             start_energy: 0, start_mass: 0, taken: 0, given: 0, taken_mass: 0, given_mass: 0, gravity_work: 0, starving: 0,
             fore: [None, None], gait: Gait::default(), active_sum: 0, asleep: false,
         };
@@ -667,7 +675,7 @@ impl Body {
 
     /// The frame's own energy, q: its lean tissue's chemical energy, and
     /// the warmth of all of it at 37 °C (`die::tissue_chemical_uj`,
-    /// `die::tissue_warmth_uj`). It stays as it is while the body lives.
+    /// `die::tissue_warmth_uj`). Only its fat's share changes while the body lives.
     pub fn tissue_q(&self) -> i128 {
         q_of_uj(crate::die::tissue_chemical_uj(self.lean)) + q_of_uj(crate::die::tissue_warmth_uj(self.frame))
     }

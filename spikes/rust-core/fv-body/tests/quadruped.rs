@@ -79,7 +79,9 @@ fn run(build: Build, w: World, speeds_mm_s: [i64; 3], ticks: u64) -> Seen {
     let mut sim = Sim::new(w, Sky::NIGHT);
     let mut bodies = Bodies::default();
     let id = bodies.place(cells(5), cells(6), cells(30), build, &sim.world);
+    // (Nearly out of fat: its fat is its store's.)
     bodies.list[0].store = q_of_uj(40_000_000_000);
+    bodies.list[0].lean = bodies.list[0].frame - 40_000_000_000 / FAT_UJ_PER_UG;
     bodies.list[0].start_energy = bodies.list[0].energy();
     assert_eq!(bodies.list[0].feet_n(), 4);
     assert!(bodies.list[0].plants().count() == 4, "standing on four feet: {:?}", bodies.list[0]);

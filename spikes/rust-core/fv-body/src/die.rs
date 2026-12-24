@@ -22,14 +22,13 @@
 //!
 //! What is in the stomach and mouth goes in too, with the food energy it
 //! still has ([`gut_parts`]): as much volatile matter as holds that energy,
-//! the water that was eaten with it, and the digested rest as mineral. It
+//! the water that was eaten with it, and the rest, not digestible, as mineral. It
 //! shares the part cell if there is room, else it takes a cell or more of
 //! its own.
 //!
-//! A starved body has burnt fat whose mass its frame still has. The store
-//! covers only so much flesh; the mass beyond that goes in with no food
-//! energy ([`spent_parts`]), mixed through all of the body, so a death never
-//! makes energy.
+//! Its last breath goes first (`breath`), so its fat is what its store still
+//! holds: a starved body is lean flesh and as light as it had become, and a
+//! death never makes energy.
 //!
 //! Each cell's coat colour, for fv-rot's fur cover, is the figure's there
 //! ([`Death::coats`]): an animal's fur or feathers all over; a person's
@@ -49,7 +48,8 @@
 //! `pose` draws one that fell; one sitting or lying on its back goes, or
 //! stays, back with its head behind it. A person who dies on a wall falls and
 //! lies along the wall's foot. A four-footed animal lies on its side, its neck out ahead, the
-//! fore legs together and the hind legs together, stretched out to one side
+//! fore legs together and the hind legs together, stretched out to the side
+//! away from the camera
 //! (a lone 3 cm leg is far less than a 10 cm cell of flesh); one that was
 //! bedded or curled has them folded against it. A bird is one lump.
 //!
@@ -78,7 +78,8 @@
 //! mass(after) − mass(before)`. Flesh cells and dropped held matter alike.
 //! So `energy_gap()` and `mass_gap()` stay zero.
 //!
-//! **The body** books out everything it holds, in three lines (in
+//! **The body** books out everything it holds: its last breath to the air
+//! ([`Death::breath_q`]), then three lines (in
 //! [`Death`]; the body itself is gone):
 //!
 //! - what it handed to the world: exactly the world's change above
@@ -88,15 +89,15 @@
 //! - **`die_fat`** ([`Death::die_fat_q`]), a named line: the food energy left
 //!   in its store beyond what its fat's mass holds as flesh. Fat is 39 MJ/kg
 //!   and flesh 4.3: until there is a fat substance that burns at a true rate,
-//!   the world has nowhere to put the difference. Never below zero: nothing
-//!   (to a few µJ) for a body that starved.
+//!   the world has nowhere to put the difference. Nothing (to less than a
+//!   joule) for a body that starved.
 //! - **`die_unplaced`** ([`Death::die_unplaced_q`],
 //!   [`Death::die_unplaced_mass`]), the small rest: the metabolic heat it
 //!   hadn't yet given to the air, its motion and fall as heat, less the air
 //!   the cells displaced (which leaves the world), and rounding. Never
 //!   hidden, never put into cells as heat.
 //!
-//! `handed + die_fat + die_unplaced` is everything the body held
+//! `last breath + handed + die_fat + die_unplaced` is everything the body held
 //! (`Death::given`), so its books close exactly when it is removed. The
 //! running totals of both named lines stay in the bodies' state, and its
 //! saves ([`Bodies::died`]).
@@ -120,7 +121,7 @@
 
 use crate::body::*;
 use crate::units::*;
-use crate::{eat, ground, heat_route, walk, Bodies, Route};
+use crate::{breath, eat, ground, heat_route, walk, Bodies, Route};
 use fv_core::cell::{Cell, CHAR, MINERAL, VOLATILE};
 use fv_core::ledger::Totals;
 use fv_core::sim::Sim;
@@ -169,8 +170,8 @@ pub fn warmth_uj(solid: [i64; 3], water: i64, heat: SpecificHeat) -> i64 {
 /// What `mass` µg of gut contents with `uj` µJ of food energy left and
 /// `water` µg of the water they were eaten with becomes: solid parts and
 /// water, µg. Volatile matter to hold the energy (char for what is richer
-/// than that), the water, and mineral for the dry matter already digested
-/// (there is no breath or waste to carry it off yet).
+/// than that), the water, and mineral for the rest, which can't be
+/// digested (there is no waste to carry it off yet).
 pub fn gut_parts(mass: i64, uj: i64, water: i64) -> ([i64; 3], i64) {
     let (hv, hc) = (FLESH_CHEMICAL.0 as i128, CHAR_CHEMICAL.0 as i128);
     let uj = uj.max(0) as i128;
@@ -184,31 +185,6 @@ pub fn gut_parts(mass: i64, uj: i64, water: i64) -> ([i64; 3], i64) {
     ([v, c, rest - water], water)
 }
 
-/// `mass` µg of burnt fat still in the frame, as water and mineral, µg: no
-/// food energy, in the shares that hold as much warmth as flesh does (69 %
-/// water), so none is made. A stand-in: really it left as breath and water.
-pub fn spent_parts(mass: i64) -> ([i64; 3], i64) {
-    let (s, w) = flesh_parts(mass);
-    let heat = |s: [i64; 3], w: i64| (s[VOLATILE] + s[MINERAL]) as i128 * FLESH_HEAT.0 as i128 + s[CHAR] as i128 * CHAR_SPECIFIC_HEAT.0 as i128 + w as i128 * WATER_SPECIFIC_HEAT.0 as i128;
-    let water = ((heat(s, w) - mass as i128 * FLESH_HEAT.0 as i128) / (WATER_SPECIFIC_HEAT.0 - FLESH_HEAT.0) as i128) as i64;
-    let water = water.clamp(0, mass);
-    ([0, 0, mass - water], water)
-}
-
-/// A frame of `frame` µg, `lean` of it lean, with `store_uj` µJ in store: how
-/// much of it is flesh, µg (the lean, and as much of the fat as the store's
-/// energy makes flesh of). The rest is [`spent_parts`].
-pub fn flesh_mass(frame: i64, lean: i64, store_uj: i64) -> i64 {
-    let fat = frame - lean;
-    let base = tissue_chemical_uj(lean);
-    let need = |k: i64| tissue_chemical_uj(lean + k) - base;
-    if need(fat) <= store_uj { return frame }
-    // The most fat the store covers.
-    let (mut lo, mut hi) = (0, fat);
-    while hi - lo > 1 { let mid = lo + (hi - lo) / 2; if need(mid) <= store_uj { lo = mid } else { hi = mid } }
-    lean + lo
-}
-
 /// Why a death was refused (nothing changed).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Refused {
@@ -218,6 +194,59 @@ pub enum Refused {
     NoFlesh,
     /// Not enough air cells resting on support around the body.
     NoRoom,
+}
+
+/// How a dead body lies ([`lying_parts`]).
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum How {
+    /// A person who fell forward, or lying on their back.
+    FaceDown,
+    OnBack,
+    /// A four-footed animal on its side, legs out to one side
+    /// ([`Lies::left`]), its neck ahead; the same with its legs folded; or
+    /// curled, nose to tail.
+    Stretched,
+    Folded,
+    Curled,
+    /// A bird: one lump.
+    Bird,
+}
+
+/// Where and how a dead body lies.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Lies {
+    /// The soles' point it died over, µm: the middle of an animal's trunk,
+    /// a fallen person's hips. At the ground's top there.
+    pub pos: [i64; 3],
+    /// The heading it lies along (scaled to 1000).
+    pub facing: [i64; 2],
+    pub how: How,
+    /// Whether an animal's legs are to the left of its heading.
+    pub left: bool,
+    /// Whose body: its size and kind.
+    pub build: Build,
+    /// How much of it lies as [`lying_parts`] has it, ‰ of its cells: the
+    /// rest found no room there and went as near as it could.
+    pub laid: i64,
+}
+
+/// Whether a four-footed animal's legs go to its left. Either is as likely;
+/// one that falls from standing has them on the side away from the camera
+/// (which looks from +x +y), a choice made for the look only: toward it, the
+/// picture of a dead animal reads as one standing (WO30, 23 Dec). One that
+/// was bedded or curled has them where it lay on them.
+fn legs_left(b: &Body) -> bool { how(b) != How::Stretched || b.facing[0] < b.facing[1] }
+
+fn how(b: &Body) -> How {
+    use crate::wild::Posture;
+    match (&b.build.plan, &b.mode) {
+        (Plan::Biped, Mode::Rest(r)) if matches!(r.posture, Posture::Sit | Posture::Lie) => How::OnBack,
+        (Plan::Biped, _) => How::FaceDown,
+        (Plan::Bird(_), _) => How::Bird,
+        (_, Mode::Posture(p)) if p.posture == Posture::Curled => How::Curled,
+        (_, Mode::Posture(p)) if matches!(p.posture, Posture::Bedded | Posture::Crouch) => How::Folded,
+        _ => How::Stretched,
+    }
 }
 
 /// What came of a death.
@@ -238,12 +267,20 @@ pub struct Death {
     pub coats: Vec<[u8; 3]>,
     /// The cells the hands' matter was dropped into.
     pub dropped: Vec<[i64; 3]>,
+    /// Where and how it lies, for a picture of it to be drawn there while it
+    /// is fresh (WO30).
+    pub lies: Option<Lies>,
     /// What became flesh, µg: frame, stomach and mouth (not what it held).
     pub mass: i64,
     /// µg of the held matter dropped.
     pub held_mass: i64,
-    /// Everything the body's books gave out, q: `handed_q + die_fat_q + die_unplaced_q`.
+    /// Everything the body held, all of it given out, q: `breath_q + handed_q
+    /// + die_fat_q + die_unplaced_q`.
     pub given: i128,
+    /// Its last breath (`breath`), up to a second's: what it gave the air,
+    /// less the oxygen it took, q and µg. (`mass` is without it.)
+    pub breath_q: i128,
+    pub breath_mass: i64,
     /// What the world's books took (`commands`, `commands_mass`): the
     /// change in every cell written, µJ and µg.
     pub world_uj: i128,
@@ -299,7 +336,7 @@ pub fn lying_parts(b: &Body) -> Vec<Part> {
     match b.build.plan {
         Plan::Biped => {
             // ‰ of its height from the hips; + is toward the head.
-            let back = matches!(&b.mode, Mode::Rest(r) if matches!(r.posture, Posture::Sit | Posture::Lie));
+            let back = how(b) == How::OnBack;
             // On its back its hips are where it sat (`rest`: 15 cm behind).
             let (dir, hips) = if back { (-1, b.build.scaled(-150_000)) } else { (1, 0) };
             let part = |from: i64, to: i64, side: i64, thick: i64, share: i64, wears: Wears| Part {
@@ -326,12 +363,15 @@ pub fn lying_parts(b: &Body) -> Vec<Part> {
                 // Nose round to the tail, the legs in the ring.
                 Some(Posture::Curled) => vec![trunk, part([hip, deep / 2], [0, deep / 2], deep / 2, 140), part([chest + deep / 2, deep / 2], [0, 3 * deep / 2], deep / 2, 130), part([chest, deep / 2], [0, deep / 2], deep / 2, 110)],
                 Some(Posture::Bedded | Posture::Crouch) => vec![trunk, part([hip, deep / 2], [0, deep / 2], deep / 2, 140), part([chest, 0], [chest + neck, 0], deep / 2, 130), part([chest, deep / 2], [0, deep / 2], deep / 2, 110)],
-                _ => vec![
-                    trunk,
-                    part([hip, deep / 2], [hip - leg / 4, deep / 2 + leg], deep / 3, 140),
-                    part([chest, 0], [chest + neck, -neck / 4], deep / 2, 130),
-                    part([chest, deep / 2], [chest + leg / 4, deep / 2 + leg], deep / 3, 110),
-                ],
+                _ => {
+                    let s = if legs_left(b) { 1 } else { -1 };
+                    vec![
+                        trunk,
+                        part([hip, s * deep / 2], [hip - leg / 4, s * (deep / 2 + leg)], deep / 3, 140),
+                        part([chest, 0], [chest + neck, -s * neck / 4], deep / 2, 130),
+                        part([chest, s * deep / 2], [chest + leg / 4, s * (deep / 2 + leg)], deep / 3, 110),
+                    ]
+                }
             }
         }
         Plan::Bird(w) => vec![Part { a: [-w.length / 2, 0], b: [w.length / 2, 0], thick: w.length / 3, share: 1000, wears: Wears::Coat }],
@@ -407,9 +447,8 @@ pub fn flesh_cell(id: u8, solid: [i64; 3], water: i64, t: Temperature, subs: &[S
 
 /// The cells a body makes, parts and water each: full cells of flesh, then
 /// what's left with the gut's contents, in one cell or as many as they fill,
-/// evenly. `spent` µg of burnt fat are mixed evenly through the flesh, which
-/// then has no cell of the usual form.
-fn carcass(id: u8, flesh: i64, spent: i64, gut: ([i64; 3], i64), subs: &[Substance]) -> Vec<([i64; 3], i64)> {
+/// evenly.
+fn carcass(id: u8, flesh: i64, gut: ([i64; 3], i64), subs: &[Substance]) -> Vec<([i64; 3], i64)> {
     let cell = Cell::solid_of(id, 1000, FLESH_MOISTURE, BODY_T, subs);
     let (dry, wet) = (cell.solid_mass().0, cell.solid_mass().0 + cell.water.0);
     let mut v = Vec::new();
@@ -419,12 +458,6 @@ fn carcass(id: u8, flesh: i64, spent: i64, gut: ([i64; 3], i64), subs: &[Substan
         for k in 0..n { v.push((s.map(|p| share(p, k)), share(w, k))) }
     };
     let sum = |a: ([i64; 3], i64), b: ([i64; 3], i64)| ([a.0[0] + b.0[0], a.0[1] + b.0[1], a.0[2] + b.0[2]], a.1 + b.1);
-    if spent > 0 {
-        let (s, w) = sum(flesh_parts(flesh), spent_parts(spent));
-        fill(s, w);
-        fill(gut.0, gut.1);
-        return v;
-    }
     let (s, w) = sum(flesh_parts(flesh % wet), gut);
     fill(s, w);
     let mut all = vec![(cell.solid.map(|m| m.0), cell.water.0); (flesh / wet) as usize];
@@ -622,10 +655,10 @@ impl Bodies {
         let subs = sim.world.subs.clone();
         let b = &self.list[i];
         let mouth = b.mouth();
-        let mass = b.frame + b.stomach_mass + mouth.0;
-        let gut = gut_parts(b.stomach_mass + mouth.0, ((b.stomach + mouth.1) / Q_PER_UJ) as i64, b.gut_water);
-        let whole = flesh_mass(b.frame, b.lean, (b.store.max(0) / Q_PER_UJ) as i64);
-        let flesh = carcass(fid, whole, b.frame - whole, gut, &subs);
+        // (As it will be after its last breath, below.)
+        let whole = b.lean + breath::due(b).fat;
+        let gut = gut_parts(b.stomach_mass - b.absorbed + mouth.0, ((b.stomach + mouth.1) / Q_PER_UJ) as i64, b.gut_water);
+        let flesh = carcass(fid, whole, gut, &subs);
         let held: Vec<Held> = b.hands.iter().flatten().copied().collect();
         let n = flesh.len() + held.len();
 
@@ -690,6 +723,8 @@ impl Bodies {
             }
             cells.extend(laid.into_iter().map(|x| x.0));
         }
+        let laid = cells.len() as i64 * 1000 / (flesh.len() as i64).max(1);
+        let lies = Some(Lies { pos: [b.pos[0], b.pos[1], ground::top_um(g)], facing, how: how(b), left: legs_left(b), build: b.build, laid });
         coats.resize(flesh.len(), coat);
         for &b in &order[cells.len()..] { cells.push(plan.next(sim, b).ok_or(Refused::NoRoom)?) }
 
@@ -721,10 +756,16 @@ impl Bodies {
         }
         b.heat += kinetic(b.mass(), b.vel);
         b.vel = [0; 3];
+        let given = b.energy();
+        // Its last breath.
+        let m = b.mass();
+        let air = crate::air_cells(&b, sim);
+        breath::breathe(&mut b, sim, &air);
         let e0 = b.energy();
         let m0 = b.mass();
+        let mass = b.frame + b.stomach_mass + b.mouth().0;
         let (world_uj0, world_mass0) = (sim.books.commands, sim.books.commands_mass);
-        let mut d = Death { id, mass, given: e0, coat, coats, ..Death::default() };
+        let mut d = Death { id, mass, given, breath_q: given - e0, breath_mass: m - m0, coat, coats, lies, ..Death::default() };
 
         // Write a planned cell, booked as a `Put` is.
         let put = |sim: &mut Sim, c: [i64; 3], new: Cell| {
@@ -771,6 +812,7 @@ impl Bodies {
         b.stomach_mass = 0;
         b.gut_water = 0;
         b.gut_heat = 0;
+        b.gut_ash = 0;
         b.frame = 0;
         b.lean = 0;
         b.mode = Mode::Stand;

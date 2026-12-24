@@ -135,7 +135,8 @@ fn each_postures_loads_sum_to_the_weight() {
 
 /// Down, hold, up: every book exact each tick (checked in `tick`); the
 /// centre's fall booked as gravity's work, exactly the drop's potential
-/// energy, and all of it given back by the rise; getting down and up take
+/// energy, and all of it given back by the rise (but for the breath it is
+/// lighter by); getting down and up take
 /// time.
 #[test]
 fn energy_books_are_exact_through_down_hold_and_up() {
@@ -158,15 +159,18 @@ fn energy_books_are_exact_through_down_hold_and_up() {
         assert_eq!(t - t0, p.down_ticks() as u64, "{p:?} takes its time down");
         assert!(lows.windows(2).all(|w| w[1] >= w[0]), "the centre goes down steadily");
         let m = bodies.list[0].mass();
-        assert_eq!(bodies.list[0].gravity_work - g0, potential(m, drop), "{p:?}: the drop's potential energy, booked");
+        // At the weight it had then: a few milligrams more than now.
+        let (down, light) = (bodies.list[0].gravity_work - g0, |b: &Body| potential(b.start_mass - b.mass(), drop));
+        assert!((0..=light(&bodies.list[0])).contains(&(down - potential(m, drop))), "{p:?}: the drop's potential energy, booked");
         for _ in 0..40 { tick(&mut sim, &mut bodies, t); t += 1 }
-        assert_eq!(bodies.list[0].gravity_work - g0, potential(m, drop), "holding moves nothing");
+        assert_eq!(bodies.list[0].gravity_work - g0, down, "holding moves nothing");
         let store = bodies.list[0].store;
         bodies.act(1, Act::Stand, &mut sim);
         let t1 = t;
         until(&mut sim, &mut bodies, &mut t, 200, |o| *o == Outcome::Up);
         assert_eq!(t - t1, p.up_ticks() as u64, "{p:?} takes its time up");
-        assert_eq!(bodies.list[0].gravity_work, g0, "{p:?}: the rise gives back exactly the drop");
+        let left = bodies.list[0].gravity_work - g0;
+        assert!((0..=light(&bodies.list[0])).contains(&left), "{p:?}: the rise gives back the drop, but for the breath: {left}");
         // The rise cost the store at least four times the work (25 %).
         let basal = (t - t1) as i128 * fv_body::tee::resting_q(&bodies.list[0]);
         assert!(store - bodies.list[0].store >= 4 * potential(m, drop) + basal - basal / 10, "{p:?}");

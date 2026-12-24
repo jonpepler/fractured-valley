@@ -162,13 +162,17 @@ fn an_unreachable_goal_is_blocked_not_arrived() {
 
 // ── 2. Heat ───────────────────────────────────────────────────────────────
 
-/// The hottest air cell within two columns of the body, mK above ambient.
-fn hottest_air(sim: &Sim, b: &Body) -> i64 {
+/// The hottest air cell within ten columns of the body, mK above ambient:
+/// those within 25 cm of its mouth, or the others.
+fn hottest_air(sim: &Sim, b: &Body, at_mouth: bool) -> i64 {
+    let m = breath::mouth_at(b);
     let c = b.feet_cell();
     let mut hot = i64::MIN;
-    let (up, side) = (cells(20), cells(2));
-    for z in c[2]..c[2] + up { for y in c[1] - side..=c[1] + side { for x in c[0] - side..=c[0] + side {
+    let side = cells(10);
+    for z in c[2]..c[2] + cells(20) { for y in c[1] - side..=c[1] + side { for x in c[0] - side..=c[0] + side {
         if !sim.world.inside(x, y, z) { continue }
+        let far: i64 = [x, y, z].iter().zip(m).map(|(&c, m)| ((c * CELL + CELL / 2 - m) / 1000).pow(2)).sum();
+        if (far < 250 * 250) != at_mouth { continue }
         let k = sim.world.get(x as usize, y as usize, z as usize);
         if k.substance != NONE { continue }
         hot = hot.max(k.temperature(&sim.world.subs).0 - celsius(15).0);
@@ -180,7 +184,9 @@ fn hottest_air(sim: &Sim, b: &Body) -> i64 {
 /// mostly into the ground, the body's ~80–100 W into the air around it
 /// spread from feet to head, and no air cell near it warms by more than
 /// 5 K (a person in still air warms the air next to the skin by a few K;
-/// before, a fall's 2.4 kJ went into one litre of air: ~2000 K).
+/// before, a fall's 2.4 kJ went into one litre of air: ~2000 K). At its head
+/// its breath is warmer, most in a small cell (some of its vapour condenses
+/// in the cool air), but never warmer than the body.
 #[test]
 fn heat_leaves_a_body_gently_after_a_fall_and_standing() {
     let mut w = flat(20, 12, 60);
@@ -191,16 +197,18 @@ fn heat_leaves_a_body_gently_after_a_fall_and_standing() {
     b.mode = Mode::Fall { from_z: b.pos[2] };
     bodies.add(b);
     let mut out = Vec::new();
-    let mut hot = 0;
+    let (mut hot, mut breath) = (0, 0);
     for _ in 0..640 {
         run(&mut sim, &mut bodies, 1, &mut out);
-        hot = hot.max(hottest_air(&sim, &bodies.list[0]));
+        hot = hot.max(hottest_air(&sim, &bodies.list[0], false));
+        breath = breath.max(hottest_air(&sim, &bodies.list[0], true));
     }
     let b = &bodies.list[0];
-    eprintln!("{out:?}; hottest air {hot} mK over ambient; body heat left {:.0} J, given {:.0} J", fv_body::units::joules(b.heat), fv_body::units::joules(b.given));
+    eprintln!("{out:?}; hottest air {hot} mK over ambient, {breath} at the mouth; body heat left {:.0} J, given {:.0} J", fv_body::units::joules(b.heat), fv_body::units::joules(b.given));
     assert!(out.iter().any(|o| matches!(o.2, Outcome::Fell { drop: 3_500_000, .. })));
     assert!(out.iter().any(|o| o.2 == Outcome::Up));
     assert!(hot <= 5_000, "air {hot} mK over ambient");
+    assert!(breath <= celsius(37).0 - celsius(15).0, "breath {breath} mK over ambient");
     // It shed its basal heat and the landing's (2.4 kJ) to the world.
     assert!(fv_body::units::joules(b.given) > 2_400.0 * 0.75 + 80.0 * 25.0, "{}", fv_body::units::joules(b.given));
     assert!(fv_body::units::joules(b.heat) < 1_000.0, "{}", fv_body::units::joules(b.heat));
@@ -295,7 +303,8 @@ fn eaters_hugs_and_the_lying_fall_when_the_ground_goes() {
     assert!(matches!(e[1], Outcome::Ate { mass: 8_000_000, .. }), "{e:?}");
     assert!(matches!(e[2], Outcome::Fell { drop: 400_000, .. }), "{e:?}");
     assert!(bodies.list[0].hands[0].is_some(), "the food fell with it");
-    assert_eq!(bodies.list[0].stomach_mass, 8_000_000, "the bite in its mouth swallowed");
+    // (Less what has been digested since.)
+    assert!((7_900_000..=8_000_000).contains(&bodies.list[0].stomach_mass), "the bite in its mouth swallowed: {}", bodies.list[0].stomach_mass);
     assert!(matches!(got(2)[0], Outcome::Fell { drop: 400_000, .. }), "{:?}", got(2));
     assert_eq!(got(3), vec![Outcome::Interrupted]);
     assert!(matches!(got(4)[0], Outcome::Fell { drop: 400_000, .. }), "{:?}", got(4));

@@ -196,7 +196,7 @@ fn bytes_per_body() {
     eprintln!("stand, both feet and both hands full: {}", one(full));
     eprintln!("a deer, four feet planted: {}", one(deer));
     eprintln!("walk: {}", one(with(Mode::Walk { goal: [1, 2], speed: 3 })));
-    eprintln!("eat: {}", one(with(Mode::Eat(Eating { hand: 1, tick: 2, bites: 3, mass: 4, energy: 5, mouth_mass: 6, mouth: -7, chew: 8 }))));
+    eprintln!("eat: {}", one(with(Mode::Eat(Eating { hand: 1, tick: 2, bites: 3, mass: 4, energy: 5, mouth_mass: 6, mouth: -7, mouth_dry: 5, chew: 8 }))));
     eprintln!("take: {}", one(with(Mode::Take(taking()))));
     eprintln!("joint: {}", one(with(Mode::Joint(joint()))));
     eprintln!("climb (4 holds, moving, 1 broken + 1 tabu): {}", one(with(Mode::Climb(climb.clone()))));
@@ -233,7 +233,7 @@ fn every_variant_round_trips_exactly() {
     let base = Body::new(9, Build { height: 1, leg: 2, arm: 3, step_up: 4, step_down: 5, mass: 6, fat: 7, plan: Plan::Biped, who: Who::Man { age: 255 } }, 70 * KG, [-1, -2, -3], STORE);
     let mut modes = vec![
         Mode::Stand, Mode::Walk { goal: [-5, 6], speed: 7 }, Mode::Fall { from_z: -8 }, Mode::Lie { ticks: u32::MAX },
-        Mode::Eat(Eating { hand: 1, tick: 9, bites: 10, mass: 11, energy: 12, mouth_mass: i64::MAX, mouth: i128::MIN, chew: u32::MAX }),
+        Mode::Eat(Eating { hand: 1, tick: 9, bites: 10, mass: 11, energy: 12, mouth_mass: i64::MAX, mouth: i128::MIN, mouth_dry: i64::MIN, chew: u32::MAX }),
         Mode::Take(taking()), Mode::Take(Taking { hand: 0, took: 0, ..taking() }),
     ];
     // Postures and pounces (WO26).
@@ -327,7 +327,7 @@ fn bad_input_is_refused() {
     b.mode = Mode::Climb(climbing());
     bs.add(b);
     let mut b = Body::new(2, Build::PERSON, 70 * KG, [0, 0, 0], STORE);
-    b.mode = Mode::Eat(Eating { hand: 1, tick: 2, bites: 3, mass: 4, energy: 5, mouth_mass: 6, mouth: -7, chew: 8 });
+    b.mode = Mode::Eat(Eating { hand: 1, tick: 2, bites: 3, mass: 4, energy: 5, mouth_mass: 6, mouth: -7, mouth_dry: 5, chew: 8 });
     bs.add(b);
     let mut b = Body::new(3, Build::PERSON, 70 * KG, [0, 0, 0], STORE);
     b.mode = Mode::Take(taking());
@@ -343,7 +343,7 @@ fn bad_input_is_refused() {
     bs.list[0].active_sum = 0x0123_4567_89ab_cdef_0123;
     bs.list[1].asleep = true;
     let bytes = encode(&bs);
-    assert_eq!(&bytes[..4], b"FVBC");
+    assert_eq!(&bytes[..4], b"FVBD");
     // Every truncation.
     for n in 0..bytes.len() { assert!(decode(&bytes[..n]).is_err(), "{n} bytes") }
     // A trailing byte.

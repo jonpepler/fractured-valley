@@ -190,8 +190,13 @@ fn a_rest_day_is_1_75_bmr_awake_and_1_50_bmr_with_8_hours_asleep() {
         let d = run(&mut sim, &mut bodies, 1, sleep, 0, |_, _, _| {})[0];
         report(&format!("(i) rest, {sleep} h asleep"), &d);
         assert_eq!(d.a, 0);
-        assert_eq!(d.bmr, bmr_day);
-        assert_eq!(d.tee() * 1000, bmr_day * permille);
+        // Unfed, they are 0.4 % lighter by the end, and pay for the weight
+        // they have: over the day, its middle.
+        let want = henry_q((70 * KG + bodies.list[0].frame) / 2) * TEE_TICKS;
+        assert!(want < bmr_day);
+        assert!((d.bmr - want).abs() * 100_000 < 30 * bmr_day, "{} of {} MJ", mj(d.bmr), mj(want));
+        // (Heavier early in the day, asleep, than late.)
+        assert!((d.tee() * 1000 - d.bmr * permille).abs() < d.bmr / 2, "{} of {} MJ", mj(d.tee()), mj(d.bmr));
     }
     // 9.97 MJ/day.
     assert!((mj(bmr_day * 3 / 2) - 9.966).abs() < 0.001);
@@ -200,15 +205,23 @@ fn a_rest_day_is_1_75_bmr_awake_and_1_50_bmr_with_8_hours_asleep() {
 /// Walk `walk` hours a day carrying `load` kg until steady: one day from
 /// rest, then Ā set to that day's mean (near the periodic steady state),
 /// then five more days (Ā's error falls by e each day); the last is
-/// reported and must match the one before within 0.05 %.
+/// reported and must match the one before within 0.05 %, but for the fat
+/// breathed out: they are unfed, and pay for the weight they still have.
 fn steady(walk: u64, load: i64) -> Day {
     let mut sim = world();
     let mut bodies = person(load);
+    let mut frames = Vec::new();
     let days = run(&mut sim, &mut bodies, 6, 8, walk, |day, d, bodies| {
+        frames.push(bodies.list[0].frame as f64);
         if day == 0 { bodies.list[0].active_sum = steady_sum(d.a / TEE_TICKS) }
     });
     let (d2, d3) = (days[4], days[5]);
-    assert!(((d3.tee() - d2.tee()) as f64 / d3.tee() as f64).abs() < 0.0005, "not steady: {:.4} vs {:.4} MJ", mj(d2.tee()), mj(d3.tee()));
+    let lighter = (frames[4] - frames[5]) / frames[4];
+    assert!((0.003..0.006).contains(&lighter), "{lighter} lighter in a day");
+    // Less spent, by no more than that (a resting rate has a part that
+    // doesn't go by weight).
+    let less = (d2.tee() - d3.tee()) as f64 / d3.tee() as f64;
+    assert!((-0.0005..lighter + 0.0005).contains(&less), "not steady: {:.4} vs {:.4} MJ", mj(d2.tee()), mj(d3.tee()));
     d3
 }
 
@@ -220,8 +233,10 @@ fn two_hours_walking_a_day_leaves_n_uncut() {
     report("(ii) 2 h walk", &d);
     assert_eq!(d.cut_ticks, 0);
     assert_eq!(d.n, d.n_full);
-    assert_eq!(d.bmr, henry_q(70 * KG) * TEE_TICKS);
-    assert_eq!(d.n * 1000, d.bmr * 750 * 16 / 24);
+    // (Six days unfed: a little lighter, and paying for that.)
+    let full = henry_q(70 * KG) * TEE_TICKS;
+    assert!(d.bmr < full && d.bmr * 100 > full * 98, "{} of {} MJ", mj(d.bmr), mj(full));
+    assert!((d.n * 1000 - d.bmr * 750 * 16 / 24).abs() < d.bmr / 2);
     assert!(d.abar_max < henry_q(70 * KG) / 2);
     let x = d.tee() as f64 / d.bmr as f64;
     assert!((1.6..1.8).contains(&x), "{x}× BMR");
@@ -254,7 +269,11 @@ fn a_placed_man_lives_a_day_unfed_on_his_fat() {
     report("a placed man, 6 h walk, unfed", &d);
     let b = &bodies.list[0];
     assert_eq!(b0.store - b.store, d.tee(), "all of the day's spending came from his fat");
-    assert_eq!((b.frame, b.lean, b.tissue_q()), (b0.frame, b0.lean, b0.tissue_q()));
+    // Lighter by the fat that was, to a breath's worth, and no less lean.
+    assert_eq!(b.lean, b0.lean);
+    let (lost, fat) = (b0.mass() - b.mass(), (d.tee() / Q_PER_UJ) as i64 / FAT_UJ_PER_UG);
+    eprintln!("{:.0} g lighter", lost as f64 / 1e6);
+    assert!((lost - fat).abs() < 30_000, "{lost} µg of {fat}");
     let days = mj(b.store) / mj(d.tee());
     eprintln!("{:.0} MJ left: {days:.0} days more", mj(b.store));
     assert!((20.0..40.0).contains(&days), "{days} days");

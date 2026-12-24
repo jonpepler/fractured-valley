@@ -1,3 +1,4 @@
 # WO24 bodies's known gaps (README.md here).
 # test	file	owner	waiting for
 most_ledged_overhangs_are_climbed	fv-body/tests/climb.rs	WO24 bodies	filed 2026-12-23: hands read only one move ahead; hangs from small edges on ledged overhangs
+over_coarse_air_the_breath_stays_around_the_body	fv-body/tests/breath.rs	WO24 bodies	filed 2026-12-23: a gas command the levels take (spec with the engine worker)

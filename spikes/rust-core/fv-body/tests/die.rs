@@ -52,7 +52,7 @@ fn wet(c: &Cell) -> i64 { c.solid_mass().0 + c.water.0 }
 /// The flesh is fv-rot's form, of the right mass, resting on support, and
 /// the world took exactly what the death says.
 fn flesh_ok(sim: &Sim, d: &Death, what: &str) {
-    assert_eq!(d.handed_q + d.die_fat_q + d.die_unplaced_q, d.given, "{what}: the body's ledger");
+    assert_eq!(d.breath_q + d.handed_q + d.die_fat_q + d.die_unplaced_q, d.given, "{what}: the body's ledger");
     assert_eq!((d.handed_q, d.handed_mass as i128), (d.world_uj * Q_PER_UJ, d.world_mass), "{what}: handed = the world's change");
     assert_eq!(d.handed_mass + d.die_unplaced_mass, d.mass + d.held_mass, "{what}: the body's mass ledger");
     let fid = flesh_id(sim);
@@ -121,15 +121,16 @@ fn a_person_dies_standing_and_lies_as_flesh_with_exact_books() {
     // Everything the body held was given out, and the world took exactly
     // what the death reports; the difference is the explicit booking.
     assert_eq!(d.given, b.energy(), "a standing body gives all it holds");
-    assert_eq!(d.mass, 70 * KG);
+    assert_eq!(d.mass + d.breath_mass, b.mass());
     assert_eq!(d.coat, [160, 70, 55], "body 1's clothes, as its figure is drawn");
-    assert_eq!(sim.totals().energy() - before.energy(), d.world_uj);
-    assert_eq!(sim.totals().mass() - before.mass(), d.world_mass);
+    assert_eq!(sim.totals().energy() - before.energy(), d.world_uj + d.breath_q / Q_PER_UJ);
+    assert_eq!(sim.totals().mass() - before.mass(), d.world_mass + d.breath_mass as i128);
     // The body's ledger: handed to the world (the world's change) plus
     // the named line make all it held.
     assert_eq!((d.handed_q, d.handed_mass as i128), (d.world_uj * Q_PER_UJ, d.world_mass));
-    assert_eq!(d.handed_q + d.die_fat_q + d.die_unplaced_q, b.energy());
-    assert_eq!(d.handed_mass + d.die_unplaced_mass, b.mass());
+    assert_eq!(d.breath_q + d.handed_q + d.die_fat_q + d.die_unplaced_q, b.energy());
+    assert_eq!(d.breath_mass + d.handed_mass + d.die_unplaced_mass, b.mass());
+    assert!((0..5_000_000).contains(&d.breath_mass), "a second's breath at most: {} µg", d.breath_mass);
     assert!(b.heat > 0, "it had heat to give");
     let chem: i128 = d.flesh.iter().map(|&c| cell(&sim, c).chemical(&sim.world.subs).0 as i128).sum();
     assert_eq!(chem, d.chemical_uj, "the flesh's chemical energy is fv-core's count of its matter");
@@ -155,14 +156,15 @@ fn a_deer_and_a_bird_die_the_same_way() {
     let bird = bodies.place(30 * S as i64, 18 * S as i64, 4 * S as i64, Build::GREAT_TIT, &sim.world);
     for _ in 0..30 { sim.step(); bodies.step(&mut sim); }
     check(&sim, &bodies, "before");
-    let e = bodies.list[0].energy();
+    let (e, m) = (bodies.list[0].energy(), bodies.list[0].mass());
     let d = bodies.die(deer, &mut sim).expect("the deer dies");
-    assert_eq!((d.given, d.mass), (e, Build::DEER.mass));
+    assert_eq!((d.given, d.mass + d.breath_mass), (e, m));
     assert_eq!(d.coat, pose::ROE_FUR, "a roe's coat");
     flesh_ok(&sim, &d, "deer");
     check(&sim, &bodies, "deer dead");
+    let m = bodies.list[0].mass();
     let d2 = bodies.die(bird, &mut sim).expect("the bird dies");
-    assert_eq!(d2.mass, Build::GREAT_TIT.mass);
+    assert_eq!(d2.mass + d2.breath_mass, m);
     assert_eq!(d2.coat, pose::TIT_FEATHER);
     assert_eq!(d2.flesh.len(), 1, "18 g: one part cell");
     flesh_ok(&sim, &d2, "bird");
@@ -216,7 +218,7 @@ fn dying_while_holding_drops_the_matter_as_itself() {
     assert_eq!(d.given, e);
     assert_eq!(d.dropped.len(), 1);
     assert_eq!(d.held_mass, h.mass());
-    assert_eq!(d.mass + d.held_mass, m, "tissue and what it held: all of it");
+    assert_eq!(d.breath_mass + d.mass + d.held_mass, m, "tissue and what it held: all of it");
     let x = cell(&sim, d.dropped[0]);
     assert_eq!((x.substance, x.solid.map(|v| v.0), x.water.0), (WOOD, h.solid, h.water), "dropped as itself");
     assert_ne!(cell(&sim, [d.dropped[0][0], d.dropped[0][1], d.dropped[0][2] - 1]).substance, NONE, "on something");
@@ -369,11 +371,11 @@ fn a_villager_dies_lying_down() {
     assert_eq!(bodies.act(1, Act::Posture(fv_body::wild::Posture::Lie), &mut sim), None);
     let out = tick_on(&mut sim, &mut bodies, 120, "lying down");
     assert!(out.contains(&(1, Outcome::Posed(fv_body::wild::Posture::Lie))), "{out:?}");
-    let given = bodies.list[0].energy();
+    let (given, m) = (bodies.list[0].energy(), bodies.list[0].mass());
     let d = bodies.die(1, &mut sim).unwrap();
     check(&sim, &bodies, "a villager's death");
     flesh_ok(&sim, &d, "a villager");
-    assert_eq!((d.mass, d.given), (51 * KG, given));
+    assert_eq!((d.mass + d.breath_mass, d.given), (m, given));
     assert!(bodies.list.is_empty() && bodies.loads.is_empty());
     tick_on(&mut sim, &mut bodies, 60, "after a villager's death");
 }
@@ -464,7 +466,7 @@ fn a_living_bodys_tissue_is_the_flesh_it_becomes() {
 
 /// The fat's line is its store less what its mass holds as flesh: a placed
 /// woman's is most of her fat's 416 MJ. Starved to nothing left, or nearly,
-/// she makes no more flesh than her energy covers: the line is never below
+/// she is lighter by the fat she burnt: the line is never below
 /// zero, and the world gains only what she had.
 #[test]
 fn the_fats_energy_is_a_named_line() {
@@ -473,21 +475,35 @@ fn the_fats_energy_is_a_named_line() {
         let mut bodies = Bodies::default();
         let id = bodies.place(20 * S as i64, 12 * S as i64, 4 * S as i64, Build::WOMAN, &sim.world);
         let b = bodies.get_mut(id).unwrap();
+        // Burnt at once, most of its heat gone already: what's left turns the
+        // fat's water to vapour at the next breath, and then goes too.
         let burnt = b.store * (1000 - left) / 1000;
         b.store -= burnt;
-        b.given += burnt;
+        b.heat += burnt / 10;
+        b.given += burnt - burnt / 10;
+        for _ in 0..20 { sim.step(); bodies.step(&mut sim); }
+        let b = bodies.get_mut(id).unwrap();
+        assert!(b.heat >= 0);
+        b.given += b.heat;
+        b.heat = 0;
+        // (Until the air it warmed has blown away.)
+        for _ in 0..400 { sim.step(); bodies.step(&mut sim); }
+        check(&sim, &bodies, what);
         let b = bodies.list[0].clone();
         let d = bodies.die(id, &mut sim).unwrap();
         check(&sim, &bodies, what);
-        assert_eq!((d.mass, d.given), (b.mass(), b.energy()));
-        assert_eq!(d.handed_q + d.die_fat_q + d.die_unplaced_q, d.given);
+        // She has breathed the burnt fat out.
+        assert_eq!(d.mass + d.breath_mass, b.mass());
+        let fat = (b.store.max(0) / Q_PER_UJ) as i64 / FAT_UJ_PER_UG;
+        assert!((d.mass - b.lean - fat).abs() < 10_000, "{what}: {} of {}", d.mass, b.lean + fat);
+        assert_eq!(d.breath_q + d.handed_q + d.die_fat_q + d.die_unplaced_q, d.given);
         small_rest(&d, what);
         assert!(d.die_fat_q >= 0, "{what}: {} J", joules(d.die_fat_q));
         assert_eq!(bodies.died.fat_q, d.die_fat_q);
         // The food energy in the flesh is what she had, no more.
         let had = die::tissue_chemical_uj(b.lean) as i128 + b.store / Q_PER_UJ;
         assert!(d.chemical_uj <= had + 1_000, "{what}: {} µJ of {had}", d.chemical_uj);
-        if left < 100 { assert!(d.chemical_uj >= had - 1_000_000, "{what}: all of it, to a joule: {} of {had}", d.chemical_uj) }
+        if left == 0 { assert!(d.chemical_uj >= had - 1_000_000, "{what}: all of it, to a joule: {} of {had}", d.chemical_uj) }
         let sum: i64 = d.flesh.iter().map(|&c| wet(&cell(&sim, c))).sum();
         assert_eq!(sum, d.mass, "{what}: all of her to the µg");
         tick_on(&mut sim, &mut bodies, 60, what);
@@ -564,6 +580,11 @@ fn the_dead_lie_in_the_shape_of_their_bodies() {
         let (rows, size) = plan_of(&d);
         eprintln!("{what}: {} cells, {size:?}", d.flesh.len());
         for r in &rows { eprintln!("    {r}") }
+        // Told where it lies: here on open ground, as planned but for a cell
+        // or so (a fox is only 7).
+        let l = d.lies.clone().unwrap();
+        assert_eq!((l.pos, l.facing, l.build), (at(20, 12), facing, build), "{what}");
+        assert!((800..=1000).contains(&l.laid) && (l.laid >= 900 || d.flesh.len() < 10), "{what}: {} per mille laid", l.laid);
         // An animal is its coat all over; a person's hands and head are bare,
         // about a head and two hands of them, and the rest is clothes.
         assert_eq!(d.coats.len(), d.flesh.len());
@@ -622,4 +643,26 @@ fn dying_on_a_wall_lies_at_its_foot() {
     assert!(size[1] > size[0], "along the wall: {size:?}");
     assert!(d.flesh.iter().all(|c| c[2] < cells(7)), "on the ground");
     tick_on(&mut sim, &mut bodies, 60, "climber");
+}
+
+/// An animal that falls from standing has its legs away from the camera
+/// (which looks from +x +y), whichever way it faced, and says which side.
+#[test]
+fn a_dead_animals_legs_are_away_from_the_camera() {
+    for facing in [[1000, 0], [0, 1000], [-1000, 0], [0, -1000], [600, 800], [800, -600]] {
+        let mut sim = Sim::new(scene(true), Sky::NIGHT);
+        let mut bodies = Bodies::default();
+        let mut b = Body::new(1, Build::DEER, Build::DEER.mass, at(20, 12), Build::DEER.store_uj());
+        b.facing = facing;
+        bodies.add(b);
+        let d = bodies.die(1, &mut sim).unwrap();
+        let l = d.lies.clone().unwrap();
+        assert_eq!((l.how, l.left), (die::How::Stretched, facing[0] < facing[1]));
+        // Its cells reach further that way from the trunk's line.
+        let side = |c: &[i64; 3]| { let v = [c[0] * CELL + CELL / 2 - l.pos[0], c[1] * CELL + CELL / 2 - l.pos[1]]; (v[1] * facing[0] - v[0] * facing[1]) / 1000 * if l.left { 1 } else { -1 } };
+        let (legs, back) = (d.flesh.iter().map(side).max().unwrap(), -d.flesh.iter().map(side).min().unwrap());
+        assert!(legs >= back + DM, "{facing:?}: {legs} µm on the legs' side, {back} on the other");
+        let far = if l.left { -facing[1] + facing[0] } else { facing[1] - facing[0] };
+        assert!(far < 0, "{facing:?}: the legs' side is away from +x +y");
+    }
 }
