@@ -241,6 +241,10 @@ try {
   await page.waitForFunction(() => (window.sandbox.drawn ?? 0) > 2, null, { timeout: 60_000, polling: 50 })
   const dflt = await page.evaluate(() => window.sandbox.backend)
   await hideShow(page, `default path (${dflt})`)
+  // Hold a frame in flight first, so the loss is seen to end a real wait.
+  await page.evaluate(() => window.sandbox.holdDone(true))
+  const held = await page.waitForFunction(() => window.sandbox.outstanding() === 1, null, { timeout: 10_000, polling: 50 }).then(() => true, () => false)
+  check(held, 'default path: a frame held in flight before the context is lost')
   const lost = await page.evaluate(() => {
     const gl = document.getElementById('screen').getContext('webgl2')
     const ext = gl?.getExtension('WEBGL_lose_context')

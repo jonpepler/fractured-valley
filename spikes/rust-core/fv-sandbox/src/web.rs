@@ -140,6 +140,8 @@ impl Screen {
     pub fn resize(&mut self, w: u32, h: u32) {
         let (w, h) = (w.max(1), h.max(1));
         if w == self.config.width && h == self.config.height { return }
+        // A lost device or context can't be configured: draw reports it.
+        if self.frames.lost.load(std::sync::atomic::Ordering::Relaxed) { return }
         self.config.width = w;
         self.config.height = h;
         self.surface.configure(&self.device, &self.config);

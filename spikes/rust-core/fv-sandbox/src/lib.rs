@@ -491,7 +491,8 @@ pub const BACKSTOP_MS: f64 = 10_000.0;
 /// What the screen may do about a new frame (bug 52).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FrameGate {
-    /// Start a frame: none is in flight, or the GPU was really lost.
+    /// Go on to draw: none is in flight, or the GPU was really lost (then
+    /// `draw` reports the loss once and draws nothing).
     Draw,
     /// A frame is still in flight: wait for its "done", however long the
     /// GPU takes (a software GPU can take seconds a frame).
