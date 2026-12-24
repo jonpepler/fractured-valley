@@ -34,6 +34,8 @@ pub struct Spec<'a> {
     /// Ticks before filming (the fire catching, bodies settling).
     pub preroll: u32,
     pub seconds: u32,
+    /// Engine ticks per frame.
+    pub speed: u32,
     pub scale: u32,
     pub view: [usize; 2],
     pub centre: [usize; 2],
@@ -110,14 +112,25 @@ pub fn run(w: &World, s: Spec) {
     let step = |sim: &mut Sim, bodies: &mut Bodies| { bodies.write_loads(&mut sim.world); sim.step(); bodies.step(sim); };
     for _ in 0..4 { step(&mut sim, &mut bodies) }
     let um = fv_body::units::CELL as f32;
+    // Walks with a mind goal start when filming starts (they stand through
+    // the pre-roll), so the clip opens where the mind's line puts them.
+    let mut later: Vec<(u64, [i64; 2], i64)> = Vec::new();
     for (id, a) in &ids {
         match a.want {
             Want::Stand => { bodies.act(*id, Act::Stand, &mut sim); }
             Want::Move(v) => {
                 // Walk on along the mind's heading, to the window's edge at most.
                 let (x, y) = (a.at[0] - cx, a.at[1] - cy);
-                let goal = [((x + a.heading.cos() * 60.0).clamp(2.0, side as f32 - 3.0) * um) as i64, ((y + a.heading.sin() * 60.0).clamp(2.0, side as f32 - 3.0) * um) as i64];
-                bodies.act(*id, Act::WalkTo { goal, speed: fv_body::units::mm_s(v) }, &mut sim);
+                let (gx, gy) = match a.goal { Some(g) => (g[0] - cx, g[1] - cy), None => (x + a.heading.cos() * 60.0, y + a.heading.sin() * 60.0) };
+                let goal = [(gx.clamp(2.0, side as f32 - 3.0) * um) as i64, (gy.clamp(2.0, side as f32 - 3.0) * um) as i64];
+                // With a next-tick goal, walk at the pace that gets there in
+                // the mind's 240 s tick: at least a slow stroll (0.5 m/s),
+                // capped at a brisk walk (1.8 m/s), arriving late rather than
+                // running (the lead's rule).
+                // (With a goal, main has set the pace: the mind's whole line
+                // in one tick, at most 1.8 m/s.)
+                if a.goal.is_some() { bodies.act(*id, Act::Stand, &mut sim); later.push((*id, goal, v as i64)); }
+                else { bodies.act(*id, Act::WalkTo { goal, speed: fv_body::units::mm_s(v) }, &mut sim); }
             }
             Want::Pose(p) => {
                 // Sitting and lying need open ground along the heading: a mind's
@@ -151,6 +164,7 @@ pub fn run(w: &World, s: Spec) {
         if k % 25 == 24 { println!("clip: preroll tick {} of {}, {} cells burning, {:.0} s", k + 1, s.preroll, burning(&sim.world), t.elapsed().as_secs_f64()) }
     }
     let preroll_s = t.elapsed().as_secs_f64();
+    for (id, goal, v) in later { bodies.act(id, Act::WalkTo { goal, speed: fv_body::units::mm_s(v as _) }, &mut sim); }
     println!("clip: 3 of {} kindling cells heated; {} cells burning after the preroll", s.light.len(), burning(&sim.world));
     {
         // Soot in the burning cells (the flame's light comes from soot): the engine worker's ask.
@@ -202,7 +216,7 @@ pub fn run(w: &World, s: Spec) {
     }
     for f in 0..frames {
         let t = Instant::now();
-        step(&mut sim, &mut bodies);
+        for _ in 0..s.speed { step(&mut sim, &mut bodies) }
         let view = viewer.view_sim(&sim);
         if !s.light.is_empty() { for (a, r) in acc.iter_mut().zip(rings(&sim, hx, hy, &RADII)) { a.0 += r.0; a.1 += r.1 } }
         t_sim += t.elapsed().as_secs_f64();
@@ -223,7 +237,7 @@ pub fn run(w: &World, s: Spec) {
         img[..px.len()].copy_from_slice(&px);
         for p in img[px.len()..].chunks_mut(4) { p.copy_from_slice(&[14, 14, 18, 255]) }
         let mut c = fv_render::layers::Canvas { w: width, h: height + band, px: img };
-        c.text(4 * k, height as i32 + 3 * k, &format!("{}  +{:.2} s", s.caption, f as f32 / 20.0), [235, 235, 235], k);
+        c.text(4 * k, height as i32 + 3 * k, &format!("{}  +{:.2} s", s.caption, (f * s.speed) as f32 / 20.0), [235, 235, 235], k);
         if r.stats.adapted { for (i, part) in adapted_note.iter().enumerate() { c.text(4 * k, height as i32 + 13 * k + 10 * k2 * (rule.len() + i) as i32, part, [150, 150, 150], k2) } }
         for (i, part) in rule.iter().enumerate() { c.text(4 * k, height as i32 + 13 * k + 10 * k2 * i as i32, part, [150, 150, 150], k2) }
         video.stdin.as_mut().unwrap().write_all(&c.px).expect("ffmpeg");

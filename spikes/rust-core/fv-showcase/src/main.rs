@@ -94,6 +94,10 @@ struct Args {
     clip: Option<String>,
     clip_frame: u32,
     clip_seconds: u32,
+    /// Engine ticks per filmed frame (1 = real time at 20 fps).
+    clip_speed: u32,
+    /// Seconds into the mind's 240 s tick at which the clip starts.
+    clip_tick_at: u32,
     clip_preroll: u32,
     clip_side: usize,
     /// The clip window's middle (cells); default between the hearth and the hut door.
@@ -119,7 +123,7 @@ fn args() -> Args {
     let cmd = std::iter::once("fv-showcase".to_string()).chain(raw.iter().skip(1).cloned()).collect::<Vec<_>>().join(" ");
     let mut a = Args {
         mode: raw.get(1).cloned().unwrap_or_else(|| "year".into()), size: 256, nz: 64, seed: 7, frames: 100, days_per_frame: 3.65, start_doy: 79, hour: 12.0,
-        scale: 1, fps: 10, light_ticks: 4, relief: 30, look: Look::PixelBare, plants: true, rot: true, wildlife: true, villagers: "mind".into(), weather: true, roe: "body".into(), stills: 4, light_every: 1, trees: None, tree_years: 10, trees_note: "provisional".into(), clip: None, clip_frame: 0, clip_seconds: 10, clip_preroll: 200, clip_side: 128, clip_centre: None, render: [0, u32::MAX], wild_tiles: 63, wild_edge: true, wild_burn: 0, body_ticks: 24, centre: None, view: [320, 180],
+        scale: 1, fps: 10, light_ticks: 4, relief: 30, look: Look::PixelBare, plants: true, rot: true, wildlife: true, villagers: "mind".into(), weather: true, roe: "body".into(), stills: 4, light_every: 1, trees: None, tree_years: 10, trees_note: "provisional".into(), clip: None, clip_frame: 0, clip_seconds: 10, clip_speed: 1, clip_tick_at: 0, clip_preroll: 200, clip_side: 128, clip_centre: None, render: [0, u32::MAX], wild_tiles: 63, wild_edge: true, wild_burn: 0, body_ticks: 24, centre: None, view: [320, 180],
         out: "render".into(), cmd,
     };
     let rest: Vec<String> = raw.iter().skip(2).cloned().collect();
@@ -146,6 +150,8 @@ fn args() -> Args {
             "--trees-note" => a.trees_note = v.to_string(),
             "--clip-frame" => a.clip_frame = v.parse().unwrap(),
             "--clip-seconds" => a.clip_seconds = v.parse().unwrap(),
+            "--clip-speed" => a.clip_speed = v.parse().unwrap(),
+            "--clip-tick-at" => a.clip_tick_at = v.parse().unwrap(),
             "--clip-preroll" => a.clip_preroll = v.parse().unwrap(),
             "--clip-side" => a.clip_side = v.parse().unwrap(),
             "--clip-centre" => { let p: Vec<usize> = v.split(',').map(|t| t.parse().unwrap()).collect(); a.clip_centre = Some([p[0], p[1]]) }
@@ -459,7 +465,7 @@ fn village_actors(camp: &camp::Camp, lay: &Layout, seed: u64) -> (Vec<bodies::Ac
         // one from the person's id, said in the design note.
         let woman = p.woman.unwrap_or(fv_core::rng::hash(seed, p.idx as u64, 0x5e8, 1) % 2 == 0);
         let age = p.age_y.unwrap_or(30).clamp(16, 80) as u8;
-        v.push(bodies::Actor { key: 1_000 + p.idx as u64, build: fv_body::body::Build::villager(woman, age), at: [x, y], heading: p.heading, want, colours: Some(earthy(seed ^ (p.idx as u64 * 7919))), marks: Vec::new() });
+        v.push(bodies::Actor { key: 1_000 + p.idx as u64, build: fv_body::body::Build::villager(woman, age), at: [x, y], heading: p.heading, want, goal: None, colours: Some(earthy(seed ^ (p.idx as u64 * 7919))), marks: Vec::new() });
     }
     (v, inside, away, left)
 }
@@ -491,7 +497,7 @@ fn wild_actors(wild: &WildSim, lay: &Layout, radii: &mut Vec<(u64, Vec<(f32, f32
         };
         if let Some(name) = fv_figure_lab::species::wo26_name(sp) { if let Some(r) = fv_figure_lab::species::radii(name, &f) { radii.push((f.id, r)); } }
         let heading = if f.facing == [0.0, 0.0] { 0.0 } else { f.facing[1].atan2(f.facing[0]) };
-        v.push(bodies::Actor { key: f.id, build, at: [x, y], heading, want, colours: Some(f.colours), marks: f.marks.clone() });
+        v.push(bodies::Actor { key: f.id, build, at: [x, y], heading, want, goal: None, colours: Some(f.colours), marks: f.marks.clone() });
     }
     (v, left)
 }
@@ -588,6 +594,67 @@ fn write_png(path: &str, w: u32, h: u32, px: &[u8]) {
 
 fn main() {
     let a = args();
+    // campscan: step only the village, on its own clock, and list every act
+    // change within 10 m of its hearth between 05:00 and 10:00 on days 0–7
+    // (to pick a real-time clip with something happening). No engine world.
+    if a.mode == "campscan" {
+        let mut c = camp::Camp::new(a.seed, 10);
+        let off = ((a.start_doy + 365 - camp::DAY0_DOY) % 365) as u64 * 86_400;
+        // FV_CAMP_MOVES=1: every tick a villager moves 2–20 m and ends within
+        // 10 m of the hearth (real walks), and every jump over 30 m (glitches),
+        // 05:00–20:00 on days 0–7.
+        if std::env::var("FV_CAMP_MOVES").is_ok() {
+            let (hx, hy) = (c.hearth_m.0 as f32, c.hearth_m.1 as f32);
+            let mut last: std::collections::HashMap<usize, (f32, f32)> = Default::default();
+            let mut t = off;
+            while t <= off + 8 * 86_400 {
+                c.run_to(t);
+                let (day, hour) = ((t - off) / 86_400, ((t - off) % 86_400) as f64 / 3600.0);
+                for p in c.people() {
+                    let (x, y) = (p.x_m - hx, p.y_m - hy);
+                    if let Some(&(lx, ly)) = last.get(&p.idx) {
+                        let d = (x - lx).hypot(y - ly);
+                        if (5.0..20.0).contains(&hour) {
+                            if d > 30.0 { println!("JUMP day {day} {:02}:{:02} person {} ({lx:+.0},{ly:+.0}) -> ({x:+.0},{y:+.0}) {d:.0} m", hour as u32, (hour.fract() * 60.0) as u32, p.idx) }
+                            else if d >= 2.0 && x.hypot(y) < 10.0 { println!("walk day {day} {:02}:{:02} person {} ({lx:+.0},{ly:+.0}) -> ({x:+.0},{y:+.0}) {d:.0} m, {:?}", hour as u32, (hour.fract() * 60.0) as u32, p.idx, p.doing) }
+                        }
+                    }
+                    last.insert(p.idx, (x, y));
+                }
+                t += 240;
+            }
+            return;
+        }
+        // FV_CAMP_AT=H1,H2,…: every villager's place and act at those hours of day 0.
+        if let Ok(v) = std::env::var("FV_CAMP_AT") {
+            let (hx, hy) = (c.hearth_m.0 as f32, c.hearth_m.1 as f32);
+            for h in v.split(',').map(|t| t.parse::<f64>().unwrap()) {
+                c.run_to(off + (h * 3600.0) as u64);
+                let acts: std::collections::HashMap<usize, String> = c.acts().into_iter().collect();
+                for p in c.people() { println!("{h:.2} h: person {} {:?} at ({:+.0},{:+.0}) m from the hearth, act {}", p.idx, p.doing, p.x_m - hx, p.y_m - hy, acts.get(&p.idx).cloned().unwrap_or_default()) }
+            }
+            return;
+        }
+        let (hx, hy) = (c.hearth_m.0 as f32, c.hearth_m.1 as f32);
+        let mut prev: std::collections::HashMap<usize, String> = Default::default();
+        let mut t = off + 5 * 3600;
+        while t <= off + 7 * 86_400 + 10 * 3600 {
+            c.run_to(t);
+            let day = (t - off) / 86_400;
+            let hour = ((t - off) % 86_400) as f64 / 3600.0;
+            let pos: std::collections::HashMap<usize, (f32, f32)> = c.people().iter().map(|p| (p.idx, (p.x_m - hx, p.y_m - hy))).collect();
+            for (i, act) in c.acts() {
+                let Some(&(dx, dy)) = pos.get(&i) else { continue };
+                let d = dx.hypot(dy);
+                if let Some(old) = prev.get(&i) { if *old != act && d < 10.0 && (5.0..10.0).contains(&hour) {
+                    println!("day {day} {:02}:{:02} person {i} at {d:.1} m ({dx:+.0},{dy:+.0}): {old} -> {act}", hour as u32, ((hour.fract()) * 60.0) as u32);
+                } }
+                prev.insert(i, act);
+            }
+            t += 240;
+        }
+        return;
+    }
     if a.mode == "dies" {
         let look_name = match a.look { Look::Pixel => "B", Look::PixelBare => "B2", Look::PixelMin => "B3", Look::PixelMinBig => "B3plus", _ => "A" };
         dies::run(&dies::Spec { out: a.out.clone(), scale: a.scale, look: a.look, look_name: look_name.into(), side: a.size.min(96), nz: a.nz.min(48), seed: a.seed });
@@ -674,6 +741,18 @@ fn main() {
         println!("roe: died as a body (fv-body die), {} flesh cells, {adopted} taken by rot", d.flesh.len());
     }
     exact(&sim, &wild, "start");
+    // FV_COLUMN=X,Y: print the substances up each column within 3 cells of
+    // (X, Y) in the start world, then stop (to find odd shapes in a frame).
+    if let Ok(v) = std::env::var("FV_COLUMN") {
+        let p: Vec<usize> = v.split(',').map(|t| t.parse().unwrap()).collect();
+        let w = &sim.world;
+        for y in p[1].saturating_sub(3)..=(p[1] + 3).min(w.ny - 1) { for x in p[0].saturating_sub(3)..=(p[0] + 3).min(w.nx - 1) {
+            let col: Vec<String> = (0..w.nz).filter_map(|z| { let c = w.get(x, y, z); (c.substance != NONE).then(|| format!("{z}:{}", w.subs[c.substance as usize].name)) }).collect();
+            let top = (0..w.nz).rev().find(|&z| w.get(x, y, z).substance != NONE).unwrap_or(0);
+            println!("column ({x},{y}) top {top}: {}", col.iter().rev().take(6).cloned().collect::<Vec<_>>().join(" "));
+        }}
+        return;
+    }
 
     // The whole patch, framed as record.rs's --focus world.
     // (or, with --centre, a close view of --view native pixels round that cell).
@@ -684,7 +763,8 @@ fn main() {
     // the band under the picture holds the date line and all of it.
     let who = match a.villagers.as_str() { "mind" => "village (mind-lab)", "script" => "SCRIPTED villagers", _ => "" };
     let roe_note = if a.roe == "body" { " | scripted: the fallen roe's death (an fv-body deer that dies at the start; nothing kills it)" } else { " | placed by hand: the fallen roe (flesh cells)" };
-    let line = format!("sim: ground, light, plants{grown_note}, rot, bodies (fv-body) | composited: {who}{}wildlife (WO26 lab; some deaths a labelled stand-in for unmodelled predators){roe_note} | *overlay", if who.is_empty() { "" } else { ", " });
+    let rot_note = if a.rot { " | rot at each step's mean daily air (fv-plants' calendar); no day swing, humidity or rain" } else { "" };
+    let line = format!("sim: ground, light, plants{grown_note}, rot, bodies (fv-body) | composited: {who}{}wildlife (WO26 lab; some deaths a labelled stand-in for unmodelled predators){roe_note}{rot_note} | *overlay", if who.is_empty() { "" } else { ", " });
     let (kk, kk2) = (a.scale.max(1) as i32, (a.scale.max(1) as i32 * 2 / 3).max(1));
     let rule = wrap(&line, width as i32 - 8 * kk, kk2);
     let band = (14 * kk + 10 * kk2 * rule.len() as i32) as u32;
@@ -728,8 +808,19 @@ fn main() {
             }
             if a.rot {
                 let t = Instant::now();
+                // Rot warms dead matter to the world's ambient at least, and
+                // the year world isn't ticked, so ambient follows the plants'
+                // daily mean air (seam: one temperature per step, no day swing).
+                let d0 = a.start_doy as u64 + done_days.floor() as u64;
+                let mean_mc = (0..whole as u64).map(|k| flora.climate.day(((d0 + k) % 365) as u32).air_mc).sum::<i64>() / whole.max(1) as i64;
+                sim.world.ambient = fv_core::units::Temperature(celsius(0).0 + mean_mc);
                 rot.advance(&mut sim, whole as i64 * fv_rot::kin::DAY_MS);
-                rot.adopt_all(&sim);
+                // New dead matter only: re-adopting a tracked cell restarts its rot
+                // (WO22). Same as fv-wasm's adopt_new.
+                { let w = &sim.world; for z in 0..w.nz { for y in 0..w.ny { for x in 0..w.nx {
+                    let at = [x, y, z];
+                    if !rot.patches.contains_key(&at) && Rot::dead_for_sure(&sim, at) { rot.adopt(&sim, at); }
+                }}}}
                 if a.plants { hand_over(&flora, &mut rot, &sim, &mut live) }
                 rot.check(&sim).unwrap();
                 t_rot += t.elapsed().as_secs_f64();
@@ -765,8 +856,34 @@ fn main() {
             let sky = if a.weather { weather::sky_at(doy, hour, &wx) } else { Sky::afternoon() };
             let mut radii = Vec::new();
             let mut actors = Vec::new();
+            let mut walking_in = 0usize;
             if a.wildlife { actors.extend(wild_actors(&wild, &lay, &mut radii).0) }
-            if let Some(c) = camp.as_ref() { actors.extend(village_actors(c, &lay, a.seed).0) }
+            if let Some(c) = camp.as_mut() {
+                // Mind-lab gives places only at its 240 s ticks. A walker is
+                // set on the straight line from this tick's place to the next
+                // tick's, `--clip-tick-at` seconds along it (0 = at this
+                // tick's place), and walks the rest at the even pace that
+                // covers the whole line in one tick (at most 1.8 m/s).
+                let door = [lay.hut[0] as f32 + 25.0, lay.hut[1] as f32 + 10.0];
+                let prev: std::collections::HashMap<u64, [f32; 2]> = c.people().iter().map(|p| (1_000 + p.idx as u64, [door[0] + p.x_m * 10.0, door[1] + p.y_m * 10.0])).collect();
+                let now = c.now_s();
+                c.run_to(now + 240);
+                let along = a.clip_tick_at as f32 / 240.0;
+                let n = lay.n as f32;
+                for mut x in village_actors(c, &lay, a.seed).0 {
+                    let Some(&p0) = prev.get(&x.key) else { actors.push(x); continue };
+                    let d = (x.at[0] - p0[0]).hypot(x.at[1] - p0[1]);
+                    if d < 10.0 { actors.push(x); continue }
+                    let at = [p0[0] + (x.at[0] - p0[0]) * along, p0[1] + (x.at[1] - p0[1]) * along];
+                    if at[0] < 3.0 || at[1] < 3.0 || at[0] >= n - 3.0 || at[1] >= n - 3.0 { walking_in += 1; continue }
+                    let pace = ((d * 100.0 / 240.0) as i64).clamp(300, 1800) as u32;
+                    x.goal = Some(x.at);
+                    x.heading = (x.at[1] - p0[1]).atan2(x.at[0] - p0[0]);
+                    x.at = at;
+                    x.want = bodies::Want::Move(pace as _);
+                    actors.push(x);
+                }
+            }
             let side = a.clip_side.min(a.size);
             // Between the hearth and the hut door, so both are in the fire's light.
             let centre = a.clip_centre.unwrap_or([lay.hearth[0] - 30, lay.hearth[1]]);
@@ -783,9 +900,10 @@ fn main() {
             let w8 = (a.weather && wx.wet).then(|| fv_render::weather::Weather { kind: if snow { fv_render::weather::Kind::Snow } else { fv_render::weather::Kind::Rain }, rate_mm_h: 0.5 + wx.rain as f32 / 1000.0 * 8.0, wind_mm_s: [m[0] as f32, m[1] as f32], cloud_permille: wx.cloud.clamp(0, 1000) as u16, flash: None });
             let dom = doy - MONTH_START[month(doy)] + 1;
             let look_name = match a.look { Look::Pixel => "B", Look::PixelBare => "B2", Look::PixelMin => "B3", Look::PixelMinBig => "B3plus", _ => "A" };
+            println!("clip: {walking_in} walkers still outside the patch at the start (not placed)");
             let night_note = if hour < 6.0 || hour >= 19.0 { " | view: at night the fire's simulated light is pooled by distance round it (fv-render, energy kept)" } else { "" };
             let twig_note = if std::env::var("FV_TWIG_FIX").is_ok() { " | twig and leaf strengths: WO25's pending values, not on main" } else { "" };
-            let cap2 = format!("real time, a {:.1} m window of the year's world | sim: ground, light, air, fire, plants (as the year left them; not grown in the clip), bodies (fv-body) | composited: village (mind-lab), wildlife (WO26 lab){night_note}{twig_note} | *overlay", a.clip_side.min(a.size) as f32 / 10.0);
+            let cap2 = format!("{}, a {:.1} m window of the year's world | sim: ground, light, air, fire, plants (as the year left them; not grown in the clip), bodies (fv-body) | composited: village (mind-lab), wildlife (WO26 lab){night_note}{twig_note} | walkers: on the straight line between mind-lab's 240 s places, at an even pace | *overlay", if a.clip_speed > 1 { format!("{}x real time (world time shown)", a.clip_speed) } else { "real time".to_string() }, a.clip_side.min(a.size) as f32 / 10.0);
             // WO25's look for the plants in the window (grass by live share,
             // the season's leaves), moved into window cells.
             let foliage: Vec<fv_draw::Leafy> = if a.plants { fv_plants::foliage::leafy(&flora, &sim).into_iter().filter_map(|mut l| {
@@ -795,7 +913,7 @@ fn main() {
             }).collect() } else { Vec::new() };
             clip::run(&sim.world, clip::Spec {
                 name: format!("showcase_clip_{name}_d{day}_h{:02}_look{look_name}", hour as u32), out: a.out.clone(), corner, side, sky, wind_mm_s: m, weather: w8,
-                light: if fire { light } else { Vec::new() }, preroll: a.clip_preroll, seconds: a.clip_seconds, scale: a.scale, view: a.view, centre, look: a.look, radii, actors,
+                light: if fire { light } else { Vec::new() }, preroll: a.clip_preroll, seconds: a.clip_seconds, speed: a.clip_speed.max(1), scale: a.scale, view: a.view, centre, look: a.look, radii, actors,
                 caption: format!("{} {}  {:02}:{:02}  {:+.0}C", dom, MONTHS[month(doy)], hour as u32, (hour.fract() * 60.0) as u32, air as f32 / 1000.0),
                 caption2: &cap2,
                 foliage,
@@ -932,7 +1050,15 @@ fn main() {
         t_draw += t.elapsed().as_secs_f64();
         if f % 10 == 0 || f + 1 == a.frames {
             let live_pm = { let cols: Vec<i64> = flora.columns.iter().filter(|c| c.has_grass(&sim.world)).map(|c| c.live(&sim.world)).collect(); if cols.is_empty() { 0 } else { cols.iter().sum::<i64>() / cols.len() as i64 } };
-            println!("frame {f:4} day {day:3} {cap} | trees {} grass {} g (live {live_pm} ‰), {camp_note} | rot patches {}, roe/hare/fox {}/{}/{} (lab: births {:?} deaths {:?} left {:?}) | {:.0} s", flora.trees.len(), flora.grass_mass(&sim) / 1_000_000,
+            // The fallen roe: flesh cells left, their mass, and fv-rot's stage.
+            let roe_note = {
+                let w = &sim.world;
+                let fid = w.subs.iter().position(|x| x.name == "flesh").map(|i| i as u8);
+                let (mut n, mut ug) = (0usize, 0i64);
+                if let Some(fid) = fid { for c in &w.cells { if c.substance == fid { n += 1; ug += c.solid_mass().0 } } }
+                format!("flesh cells {n} ({} g)", ug / 1_000_000)
+            };
+            println!("frame {f:4} day {day:3} {cap} | trees {} grass {} g (live {live_pm} ‰), {camp_note} | {roe_note} | rot patches {}, roe/hare/fox {}/{}/{} (lab: births {:?} deaths {:?} left {:?}) | {:.0} s", flora.trees.len(), flora.grass_mass(&sim) / 1_000_000,
                      rot.patches.len(), wild.count(ROE_I), wild.count(HARE_I), wild.count(FOX_I), wild.stats.births, wild.stats.deaths, wild.stats.left, started.elapsed().as_secs_f64());
         }
     }

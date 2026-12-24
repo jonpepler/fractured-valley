@@ -41,6 +41,9 @@ pub struct Actor {
     /// Radians, x axis = 0.
     pub heading: f32,
     pub want: Want,
+    /// For a walk in a real-time clip: where the mind has it at its next
+    /// tick (engine cells), if known; else it walks on along its heading.
+    pub goal: Option<[f32; 2]>,
     /// Colours and marks to draw it in (view only).
     pub colours: Option<[[u8; 3]; 7]>,
     pub marks: Vec<(fv_draw::Mark, [u8; 3])>,

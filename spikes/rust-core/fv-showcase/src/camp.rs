@@ -94,6 +94,11 @@ impl Camp {
         }).collect()
     }
 
+    /// Each living villager's raw act, as mind-lab names it (for scans).
+    pub fn acts(&self) -> Vec<(usize, String)> {
+        self.s.w.bodies.iter().enumerate().filter(|(_, b)| b.alive && !b.wanderer && b.village == 0).map(|(i, b)| (i, format!("{:?}", b.act))).collect()
+    }
+
     /// Mind-lab's day of the year (0 = 1 Jan) now.
     pub fn doy(&self) -> u32 { ((self.s.w.t / DAY_S) as u32 + DAY0_DOY) % 365 }
 }
