@@ -1578,15 +1578,17 @@ fn iron_block_at_rest_then_cut(sim: &mut Sim, release: [f32; 2], name: &str, cut
     // Where it comes to rest is chaotic: the post's tumble and the block's
     // bounces turn on the burnt cells' mass and when each piece settles
     // (air puts no force on pieces). In a 20-run sweep of release delays
-    // and drops, main failed the old bound (two lengths, 0.6 m) in 5 runs
-    // of 20, its median 0.52 m (0.20 least, 0.97 most); with #36's flow,
-    // which moves the burnt cells' gases differently, the median is
-    // 0.73 m (0.30 least, 1.03 most). The bound is four of its lengths
-    // (1.2 m), past the sweep's most: a guard against a piece flung away,
-    // not its pose (the lead's ruling, 13 Dec).
+    // and drops the distance ran 0.20–1.03 m, and a fire or air change
+    // anywhere moves it (it crossed the old 1.2 m bound twice in a day). So
+    // it is logged, not asserted; what is asserted is what holds whatever
+    // the tumble: it came to rest (above), inside the world, at least a
+    // cell from its sides, on the floor and in no solid (above). (Lead,
+    // 24 Dec: robust properties, not a pose.)
     let reach = ((centre[0] - release[0]).powi(2) + (centre[1] - release[1]).powi(2)).sqrt();
     eprintln!("{name}: {reach:.2} m from where it was let go");
-    assert!(reach <= 1.2, "{name}: within four of its lengths of where it was let go: {reach:.2} m");
+    let cell = fv_core::substance::CELL_MM as f32 / 1_000.0;
+    let (wx, wy) = (sim.world.nx as f32 * cell, sim.world.ny as f32 * cell);
+    assert!(centre[0] >= cell && centre[0] <= wx - cell && centre[1] >= cell && centre[1] <= wy - cell, "{name}: at rest inside the world, at {centre:?} m (it is {wx} × {wy} m)");
     // Its floor cut away under it, a cell round its footprint too, but not
     // the floor under anything else (the lead's ruling, c_v: a fallen post
     // lying beside it keeps its floor).
