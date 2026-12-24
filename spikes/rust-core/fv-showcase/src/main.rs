@@ -630,6 +630,23 @@ fn main() {
             }
             return;
         }
+        // FV_CAMP_NIGHTS=N: the region's weather each evening (19:30–22:00,
+        // every 30 min) for N days, and how many villagers are within 10 m of
+        // the hearth: to pick a calm, dry night for the night clip (lead, 24 Dec).
+        if let Ok(v) = std::env::var("FV_CAMP_NIGHTS") {
+            let n: u64 = v.parse().unwrap_or(365);
+            let (hx, hy) = (c.hearth_m.0 as f32, c.hearth_m.1 as f32);
+            for day in 0..n {
+                for k in 0..6u64 {
+                    let t = off + day * 86_400 + 19 * 3600 + 1800 + k * 1800;
+                    c.run_to(t);
+                    let m = &c.s.w.weather;
+                    let near = c.people().iter().filter(|p| (p.x_m - hx).hypot(p.y_m - hy) < 10.0).count();
+                    println!("night day {day} doy {} {:02}:{:02} wind {:.1} m/s wet {} rain {} cloud {} near-hearth {near}", (a.start_doy as u64 + day) % 365, 19 + (30 + k * 30) / 60, (30 + k * 30) % 60, m.wind as f32 / 10.0, m.wet, m.rain, m.cloud);
+                }
+            }
+            return;
+        }
         // FV_CAMP_AT=H1,H2,…: every villager's place and act at those hours of day 0.
         if let Ok(v) = std::env::var("FV_CAMP_AT") {
             let (hx, hy) = (c.hearth_m.0 as f32, c.hearth_m.1 as f32);
