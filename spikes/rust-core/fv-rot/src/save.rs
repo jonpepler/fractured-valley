@@ -11,6 +11,9 @@
 //!   checkpoint holds only their numbers), then [`take`].
 //!
 //! Loaded, a run goes on to the bit as the saved one would have.
+//! (By the same build: a cell taken on after loading starts with whatever
+//! nitrogen the build that loads it gives poor soil, less than those before
+//! 24 December 2026 did. Cells saved keep what they had.)
 //!
 //! ## Layout (version 1, the byte 'A')
 //!

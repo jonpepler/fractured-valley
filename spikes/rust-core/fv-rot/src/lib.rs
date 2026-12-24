@@ -622,7 +622,9 @@ impl Rot {
                 n[MIC] = pool[MIC] * C_PERMILLE / 1_000 / p.cn_mic;
                 n[SOM] = pool[SOM] * C_PERMILLE / 1_000 / p.cn_som;
                 // ~5 mg NH₄-N and ~10 mg NO₃-N per kg of soil (soil note §3.3).
-                let soil_kg_milli = c.solid_mass().0 / 1_000_000; // grams
+                // Less in soil poorer than the topsoil that was measured in.
+                let rich = (vol as i128 * 1_000_000 / (c.solid_mass().0.max(1) as i128 * table[SOIL as usize].composition[VOLATILE].max(1) as i128)).min(1_000) as i64;
+                let soil_kg_milli = c.solid_mass().0 / 1_000_000 * rich / 1_000; // grams
                 nh4 = (soil_kg_milli * 5).min(c.solid[MINERAL].0 / 4);
                 no3 = (soil_kg_milli * 10).min(c.solid[MINERAL].0 / 4);
             }
@@ -1902,6 +1904,43 @@ impl Rot {
     /// there).
     pub fn soil_nitrogen(&self, at: [usize; 3]) -> Option<(i64, i64)> {
         self.patches.get(&at).filter(|p| p.kind == Kind::Soil).map(|p| (p.nh4 as i64, p.no3 as i64))
+    }
+
+    /// Nitrogen (µg) that rot would turn mineral in `ms` in a cell of soil it
+    /// does not track, from the humus there, at temperature `t`: for ground
+    /// in balance, which nobody has disturbed (WO25's pool for each column).
+    /// Changes nothing. A soil's microbes eat as much humus as they always
+    /// have there, so what they build, die back to and leave as humus again
+    /// is taken as settled; [`Rot::adopt`]ed ground comes to the same after a
+    /// few years. It is humus's alone: fresh dead grass on or in the soil
+    /// ties nitrogen up as it rots (more than its own), and whoever keeps the
+    /// count has to take that off.
+    pub fn quiet_release(&self, c: &Cell, t: Temperature, subs: &[Substance], ms: i64) -> i64 {
+        if c.substance != SOIL || ms <= 0 { return 0 }
+        let p = &self.params;
+        let env = mul(f_temp(t), f_wet(wfps(c, subs)));
+        let eaten = kin::take(c.solid[VOLATILE].0.max(0), Rate::of(p.k_som, ms), env, 1 << 31) as i128;
+        // Of a gram of humus eaten, microbes build `cue`; they die as fast,
+        // and what doesn't become humus is eaten again: a geometric series.
+        let (again, back) = (1_000 - p.death_to_som as i128, p.death_to_som as i128);
+        let built = eaten * p.cue[2] as i128 * 1_000_000 / (1_000_000_000 - p.cue[0] as i128 * again * 1_000);
+        let (out, returned) = (n_of_dry(eaten as i64, p.cn_som), n_of_dry((built * back / 1_000) as i64, p.cn_mic));
+        (out - returned).max(0)
+    }
+
+    /// Hands a soil cell rot has just taken on the nitrogen its roots could
+    /// have had there (µg; WO25's pool for the column): in place of the usual
+    /// guess of a new cell's ammonium and nitrate, 0 included. It was in the
+    /// humus till now, so it comes out of the humus's. Call it once, straight
+    /// after the cell is taken on. Returns what there was room for.
+    pub fn give_n(&mut self, at: [usize; 3], n_ug: i64, sim: &Sim) -> i64 {
+        let Some(stored) = self.patches.get_mut(&at).filter(|p| p.kind == Kind::Soil) else { return 0 };
+        let mut p = stored.work();
+        let n = n_ug.max(0).min(p.n[SOM]).min(sim.world.get(at[0], at[1], at[2]).solid[MINERAL].0.max(0));
+        (p.nh4, p.no3) = (n, 0);
+        p.n[SOM] -= n;
+        *stored = Patch::store(&p);
+        n
     }
 
     /// Takes up to `want` µg of mineral N out of the patch's labels (ammonium

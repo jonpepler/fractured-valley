@@ -501,3 +501,61 @@ fn blood_is_not_taken_for_roots_or_grass() {
     let stone = { let mut w = World::new(1, 1, 1, 1, t); w.set(0, 0, 0, Cell::solid_of(fv_core::substance::STONE, 1000, 0, t, &w.subs)); Sim::new(w, Sky::NIGHT) };
     assert!(!Rot::new().add_soft(&stone, [0, 0, 0], blood), "nothing rots on stone");
 }
+
+/// What quiet ground is said to release is what the full model comes to there
+/// once its microbes have settled, wet or dry, warm or cold, rich or poor.
+/// The two are both ours: a check that they agree, not that either is right.
+#[test]
+fn quiet_ground_releases_what_tracked_ground_settles_to() {
+    const YEAR: i64 = 365 * DAY_MS;
+    for (tc, water, poor) in [(10, 200u32, 1), (16, 200, 1), (5, 150, 1), (10, 200, 5)] {
+        let t = celsius(tc);
+        let mut w = World::new(1, 1, 1, 1, t);
+        let mut c = Cell::solid_of(SOIL, 1000, water as _, t, &w.subs);
+        let less = c.solid[fv_core::cell::VOLATILE].0 - c.solid[fv_core::cell::VOLATILE].0 / poor;
+        c.solid[fv_core::cell::VOLATILE].0 -= less;
+        c.solid[fv_core::cell::MINERAL].0 += less;
+        c.set_temperature(t, &w.subs);
+        w.set(0, 0, 0, c);
+        let mut sim = Sim::new(w, Sky::NIGHT);
+        let mut rot = Rot::new();
+        rot.adopt_all(&sim);
+        rot.advance(&mut sim, 6 * YEAR);
+        let was = (rot.soil_n([0; 3]) + rot.volatilised, *sim.world.get(0, 0, 0));
+        rot.advance(&mut sim, YEAR);
+        rot.check(&sim).unwrap();
+        let ran = rot.soil_n([0; 3]) + rot.volatilised - was.0;
+        let said = Rot::new().quiet_release(&was.1, t, &sim.world.subs, YEAR);
+        eprintln!("{tc} °C, {water} ‰ water, 1/{poor} as rich: {said} µg of nitrogen a year said, {ran} run");
+        assert!((said - ran).abs() * 20 <= ran, "within 5 %");
+    }
+}
+
+/// Nitrogen handed over with a cell replaces the usual guess, even when it is
+/// none, and comes out of the humus; and poor soil starts with less.
+#[test]
+fn nitrogen_handed_over_replaces_the_guess() {
+    let t = celsius(10);
+    let start = |organic_pm: i64| {
+        let mut w = World::new(1, 1, 1, 1, t);
+        let mut c = Cell::solid_of(SOIL, 1000, 200, t, &w.subs);
+        let all = c.solid_mass().0;
+        c.solid = [Mass(all * organic_pm / 1_000), Mass(0), Mass(all - all * organic_pm / 1_000)];
+        c.set_temperature(t, &w.subs);
+        w.set(0, 0, 0, c);
+        let sim = Sim::new(w, Sky::NIGHT);
+        let mut rot = Rot::new();
+        rot.adopt_all(&sim);
+        (sim, rot)
+    };
+    let (sim, mut rot) = start(40); // the soil table's own share
+    let (rich, poor) = (rot.soil_n([0; 3]), start(8).1.soil_n([0; 3]));
+    assert!((poor * 5 - rich).abs() * 50 <= rich, "a fifth as rich, a fifth of the nitrogen: {poor} of {rich}");
+    let humus = rot.patches[&[0; 3]].n[SOM] as i64;
+    assert_eq!(rot.give_n([0; 3], 0, &sim), 0);
+    assert_eq!(rot.soil_nitrogen([0; 3]), Some((0, 0)), "an exhausted cell starts empty");
+    assert_eq!(rot.give_n([0; 3], 3_000, &sim), 3_000);
+    assert_eq!(rot.soil_nitrogen([0; 3]), Some((3_000, 0)));
+    assert_eq!(rot.patches[&[0; 3]].n[SOM] as i64, humus - 3_000);
+    rot.check(&sim).unwrap();
+}
