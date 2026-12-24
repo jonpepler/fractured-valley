@@ -23,8 +23,8 @@
 //! It runs as a liquid does ([`runs`]): down from where the body is, through
 //! grass, moss and fallen leaves, to the ground; into the soil there, two
 //! cells deep, up to [`SOAK_TO`] of what its pores hold; and what doesn't fit
-//! goes on along the ground, level or down but never up or through a wall, into
-//! the nearest soil first, to [`REACH`]. It comes at 37 °C, and its fall is heat
+//! goes on along the ground, never up or through a wall: downhill first, or on
+//! the flat into the nearest soil, to [`REACH`]. It comes at 37 °C, and its fall is heat
 //! in it.
 //!
 //! In soil, dry matter holds less heat a gram than in flesh, at the same
@@ -33,6 +33,9 @@
 //! real soil's organic matter holds about 1.92 J/g K and its mineral 0.75 (de
 //! Vries 1963, Thermal properties of soils, in van Wijk's Physics of Plant
 //! Environment), which would take most of that; the core has 0.8 for both.
+//!
+//! Known gap: it goes through a puddle or a pool to the soil under it, not into
+//! the water.
 //!
 //! Known gap: nothing lies on stone, brick or wood (that would need a film on
 //! a cell's face), so there blood runs to the nearest soil; with none in
@@ -147,8 +150,8 @@ fn most(b: &Body, ug: i64) -> i64 {
     lo * DROP
 }
 
-/// The soil that liquid let go at `at`, µm, comes to: two cells deep, the
-/// nearest first (module docs). Of two as near, a throw of the dice (the
+/// The soil that liquid let go at `at`, µm, comes to, in order: two cells deep
+/// (module docs). Of two as near, a throw of the dice (the
 /// world's seed, its tick and `id`), so it favours no side.
 pub(crate) fn runs(sim: &Sim, at: [i64; 3], id: u64) -> Vec<[i64; 3]> {
     let w = &sim.world;
@@ -165,28 +168,24 @@ pub(crate) fn runs(sim: &Sim, at: [i64; 3], id: u64) -> Vec<[i64; 3]> {
     if !ground::inside_xy(w, c0[0], c0[1]) { return out }
     let Some(z0) = falls(c0[0], c0[1], c0[2].clamp(0, w.nz as i64 - 1)) else { return out };
     let r = cells_ceil(REACH);
-    // Each column at the lowest it comes to.
-    let mut low = std::collections::BTreeMap::from([([c0[0], c0[1]], z0)]);
-    let mut next = vec![[c0[0], c0[1], z0]];
-    while let Some([x, y, z]) = next.pop() {
-        if low[&[x, y]] < z { continue }
-        for [i, j] in [[1, 0], [-1, 0], [0, 1], [0, -1]] {
-            let (x, y) = (x + i, y + j);
-            if (x - c0[0]).pow(2) + (y - c0[1]).pow(2) > r * r || !ground::inside_xy(w, x, y) || !through([x, y, z]) { continue }
-            let Some(z) = falls(x, y, z) else { continue };
-            if low.get(&[x, y]).is_some_and(|&was| was <= z) { continue }
-            low.insert([x, y], z);
-            next.push([x, y, z]);
-        }
-    }
-    let mut cols: Vec<(i64, u64, [i64; 3])> = low.into_iter().map(|([x, y], z)| {
-        ((x - c0[0]).pow(2) + (y - c0[1]).pow(2), fv_core::rng::hash(w.seed ^ id, w.tick, x as u64, y as u64), [x, y, z])
-    }).collect();
-    cols.sort();
-    for (_, _, [x, y, z]) in cols {
+    // From each place it has reached to those beside it, the lowest next and of
+    // those the nearest: downhill first, and round about on the flat.
+    let key = |x: i64, y: i64, z: i64| std::cmp::Reverse((z, (x - c0[0]).pow(2) + (y - c0[1]).pow(2), fv_core::rng::hash(w.seed ^ id, w.tick, x as u64, y as u64), x, y));
+    let mut next = std::collections::BinaryHeap::from([key(c0[0], c0[1], z0)]);
+    let mut been = std::collections::BTreeSet::from([[c0[0], c0[1]]]);
+    while let Some(std::cmp::Reverse((z, _, _, x, y))) = next.pop() {
         for z in [z - 1, z - 2] {
             if z < 0 || w.get(x as usize, y as usize, z as usize).substance != SOIL { break }
             out.push([x, y, z]);
+        }
+        for [i, j] in [[1, 0], [-1, 0], [0, 1], [0, -1]] {
+            let (x, y) = (x + i, y + j);
+            if (x - c0[0]).pow(2) + (y - c0[1]).pow(2) > r * r || been.contains(&[x, y]) || !ground::inside_xy(w, x, y) || !through([x, y, z]) { continue }
+            let Some(z) = falls(x, y, z) else { continue };
+            // [approx] A column is reached once, at the first height it comes to:
+            // under an overhang, what runs in later from lower down stops there.
+            been.insert([x, y]);
+            next.push(key(x, y, z));
         }
     }
     out

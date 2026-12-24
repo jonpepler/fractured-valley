@@ -253,7 +253,8 @@ fn blood_soaks_through_grass_and_never_runs_up() {
         for c in &b.cells {
             assert!(c.at[2] < top, "{:?} is up from {top}", c.at);
             let far = (((c.at[0] - x).pow(2) + (c.at[1] - y).pow(2)) as f64).sqrt() * CELL as f64;
-            assert!(far <= 4.0 * DM as f64, "{:?} is {far} µm off", c.at);
+            // (As far as the rule lets it run, downhill; most of it is nearer, below.)
+            assert!(far <= REACH as f64, "{:?} is {far} µm off", c.at);
             if far <= 2.0 * DM as f64 { near += c.mass }
         }
     }
@@ -334,4 +335,36 @@ fn a_drink_makes_up_the_water_he_lost() {
     assert_eq!(bodies.list[0].thirst, 0);
     assert!(bodies.list[0].gut_water >= lack);
     check(&sim, &bodies, "no more than he lacked");
+}
+
+/// On a slope it runs down it: what doesn't soak in where it fell goes into the
+/// soil below, along the way, and hardly any beside.
+#[test]
+fn blood_runs_downhill() {
+    // Down 1 dm every 2 along x.
+    let mut w = common::world(40, 24, 24, 7, celsius(15));
+    let soil = Cell::solid_of(SOIL, 1000, 100, celsius(15), &w.subs);
+    for y in 0..24 { for x in 0..40 { for z in 0..(20 - x / 2).max(1) { common::set(&mut w, x, y, z, soil) } } }
+    let mut sim = Sim::new(w, Sky::NIGHT);
+    let mut bodies = Bodies::default();
+    bodies.add(Body::new(1, Build::MAN, Build::MAN.mass, [15 * DM + CELL / 2, 12 * DM + CELL / 2, 13 * DM], STORE));
+    let b = bodies.bleed(1, 2 * KG, &mut sim).unwrap();
+    check(&sim, &bodies, "slope");
+    assert!(b.mass > 2 * KG - 2 * DROP);
+    let below: i64 = b.cells.iter().filter(|c| c.at[0] * CELL >= 14 * DM && (c.at[1] * CELL - 12 * DM).abs() <= 2 * DM).map(|c| c.mass).sum();
+    let far = b.cells.iter().map(|c| c.at[0] * CELL / DM - 15).max().unwrap();
+    assert!(below > b.mass * 9 / 10 && far >= 2, "{below} of {} down the slope, to {far} dm: {:?}", b.mass, b.cells);
+}
+
+/// Into a puddle it mixes with the water.
+#[test]
+#[should_panic(expected = "went through the pool")]
+fn blood_mixes_into_a_pool() {
+    let mut w = scene(|_, _| SOIL).world;
+    let water = Cell::puddle(CELL / 1000, celsius(15), &w.subs);
+    for y in 8..16 { for x in 16..24 { common::set(&mut w, x, y, 3, water) } }
+    let mut sim = Sim::new(w, Sky::NIGHT);
+    let mut bodies = one(Build::MAN, Build::MAN.mass, 20);
+    let b = bodies.bleed(1, KG / 10, &mut sim).unwrap();
+    assert!(b.cells.iter().all(|c| c.at[2] * CELL >= 3 * DM), "went through the pool: {:?}", b.cells);
 }
