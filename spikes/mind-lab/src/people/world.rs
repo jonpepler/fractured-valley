@@ -216,6 +216,30 @@ pub struct World {
     /// (Review C, L7; with `smell`) who lay down to sleep or doze on the last tick: visible to anyone
     /// who sees them, so a dozer at the fire isn't met there.
     pub dozing: Vec<bool>,
+    /// Decision 25 (`mind::Config::stand_choice`): who lies on the ground (after a fall, or coming
+    /// round from a faint), people and deer; standing up is their minds' choice (`Action::GetUp`),
+    /// which the body refuses only while it can't (`Lying::weak_until`). Hashed only when present;
+    /// not in `long::ck` files (no checkpointed run uses it; the stand-in world's scenes set it
+    /// from each feed).
+    pub stand: Option<Box<Stand>>,
+}
+
+/// Decision 25: one body on the ground: since when, and the tick before which it can't stand (a
+/// faint's lost capacity; the tick it went down for a plain fall).
+#[derive(Clone, Copy, Debug, Default, Hash, PartialEq, Eq)]
+pub struct Lying { pub down: bool, pub since: u32, pub weak_until: u32 }
+/// Decision 25: the world's side of standing up (`World::stand`).
+#[derive(Clone, Debug, Default, Hash, PartialEq, Eq)]
+pub struct Stand {
+    pub people: Vec<Lying>,
+    pub deer: Vec<Lying>,
+    /// The old rule, for comparison (WO24's bodies today: up by themselves `n` ticks after going
+    /// down, once able). `None`: only the mind's `GetUp` stands a body.
+    pub auto: Option<u32>,
+    /// Each rise: (tick, a deer?, its index, ticks it lay); and each refused `GetUp` (tick, deer?,
+    /// index).
+    pub ups: Vec<(u32, bool, u32, u32)>,
+    pub refused: Vec<(u32, bool, u32)>,
 }
 
 /// Round 2, stage 6: the light at which evening sleepiness sets in (the sun low in the west). At
@@ -341,7 +365,7 @@ impl World {
             t(SPRING, Kind::Water, "the spring", 40 + j(9), 6 + j(10)),
         ];
         let people = (0..PEOPLE).map(|_| Person { x: 10, y: 23, px: 10, py: 23, thirst: 200, asleep: false, drinks: 0, pain: 0, gored: 0, first_drink: None, away: false }).collect();
-        World { seed, tick: 0, things, notes: vec![], people, air: vec![], script: vec![], log: vec![], next_id: 100, night_now: false, dusk: false, dusk_at: 0, leads: vec![], said: vec![], boars: vec![], deer: vec![], meadows: vec![], cover: false, still: vec![], blows: vec![], los: false, village: None, size: (GRID_W, GRID_H), seasons: None, light_drowsy: false, dim_at: None, rhythms: None, smell: false, dozing: vec![] }
+        World { seed, tick: 0, things, notes: vec![], people, air: vec![], script: vec![], log: vec![], next_id: 100, night_now: false, dusk: false, dusk_at: 0, leads: vec![], said: vec![], boars: vec![], deer: vec![], meadows: vec![], cover: false, still: vec![], blows: vec![], los: false, village: None, size: (GRID_W, GRID_H), seasons: None, light_drowsy: false, dim_at: None, rhythms: None, smell: false, dozing: vec![], stand: None }
     }
     /// Evening sleepiness (stage 3): from dusk it rises from 400 by 10 a tick, to 900.
     pub fn drowsy(&self) -> i32 { if self.dusk { (400 + 10 * (self.tick - self.dusk_at) as i32).min(900) } else { 0 } }
@@ -412,7 +436,7 @@ impl World {
             }
         }
         let hunger2 = self.village.as_ref().map_or(0, |v| v.hunger[i]);
-        Sense { tick: self.tick, seed: self.seed, body: Body { x: p.x, y: p.y, hunger: p.thirst, pain: p.pain, asleep: p.asleep && !awake, drowsy: self.drowsy_of(i), hunger2, rh: self.rhythms.as_ref().map_or([0; 3], |r| r.body(i)), debt: 0 }, seen, cues: vec![], alarms: vec![], smell: self.smell_of(i) }
+        Sense { tick: self.tick, seed: self.seed, body: Body { x: p.x, y: p.y, hunger: p.thirst, pain: p.pain, asleep: p.asleep && !awake, drowsy: self.drowsy_of(i), hunger2, rh: self.rhythms.as_ref().map_or([0; 3], |r| r.body(i)), debt: 0, lying: self.lying(false, i) }, seen, cues: vec![], alarms: vec![], smell: self.smell_of(i) }
     }
 
     /// What boar `b` senses: people, landmarks and other boars in sight.
@@ -431,7 +455,7 @@ impl World {
         }
         let hunger = self.village.as_ref().and_then(|v| v.boar_hunger.get(b).copied()).unwrap_or(0);
         if self.village.is_some() { for s in seen.iter_mut() { if s.kind == Kind::Berry.k() { s.available = self.servings(s.id) > 0; } } }
-        Sense { tick: self.tick, seed: self.seed, body: Body { x: q.x, y: q.y, hunger, pain: q.pain, asleep: q.asleep, drowsy: 0, hunger2: 0, rh: [0; 3], debt: 0 }, seen, cues: vec![], alarms: vec![], smell: vec![] }
+        Sense { tick: self.tick, seed: self.seed, body: Body { x: q.x, y: q.y, hunger, pain: q.pain, asleep: q.asleep, drowsy: 0, hunger2: 0, rh: [0; 3], debt: 0, lying: false }, seen, cues: vec![], alarms: vec![], smell: vec![] }
     }
 
     /// What deer `k` senses: people (not those hidden from it), landmarks and other deer in sight.
@@ -448,7 +472,7 @@ impl World {
                 seen.push(Seen { id: DEER_ID + c as u32, kind: Kind::Deer.k(), x: o.x, y: o.y, approaching: false, available: false });
             }
         }
-        Sense { tick: self.tick, seed: self.seed, body: Body { x: q.x, y: q.y, hunger: q.hunger, pain: 0, asleep: q.asleep, drowsy: 0, hunger2: 0, rh: [0; 3], debt: 0 }, seen, cues: vec![], alarms: vec![], smell: vec![] }
+        Sense { tick: self.tick, seed: self.seed, body: Body { x: q.x, y: q.y, hunger: q.hunger, pain: 0, asleep: q.asleep, drowsy: 0, hunger2: 0, rh: [0; 3], debt: 0, lying: self.lying(true, k) }, seen, cues: vec![], alarms: vec![], smell: vec![] }
     }
 
     /// Stage 5: what fox `k` senses: landmarks and bushes (with fruit or not), people, boars and
@@ -472,7 +496,7 @@ impl World {
                 seen.push(Seen { id: FOX_ID + c as u32, kind: Kind::Fox.k(), x: o.x, y: o.y, approaching: false, available: false });
             }
         }
-        Sense { tick: self.tick, seed: self.seed, body: Body { x: q.x, y: q.y, hunger: q.hunger, pain: 0, asleep: q.asleep, drowsy: 0, hunger2: 0, rh: [0; 3], debt: 0 }, seen, cues: vec![], alarms: vec![], smell: vec![] }
+        Sense { tick: self.tick, seed: self.seed, body: Body { x: q.x, y: q.y, hunger: q.hunger, pain: 0, asleep: q.asleep, drowsy: 0, hunger2: 0, rh: [0; 3], debt: 0, lying: false }, seen, cues: vec![], alarms: vec![], smell: vec![] }
     }
 
     /// The utterances in the air that person `i` catches this tick: (utterance, loudness,
@@ -568,7 +592,9 @@ impl World {
         if self.smell { self.dozing = deeds.iter().map(|d| matches!(d.action, Some(Action::Sleep))).collect(); self.dozing.resize(n, false); }
         let meals0: Vec<u32> = if self.rhythms.is_some() { self.village.as_ref().map_or(vec![], |v| v.meals.clone()) } else { vec![] };
         for (i, d) in deeds.iter().enumerate() {
-            if let Some(a) = d.action.filter(|_| self.people[i].gored < DOWN_AFTER) {
+            // (Decision 25: lying, only what can be done lying is done; `GetUp` stands it if able.)
+            let act = if self.stand.is_some() { self.answer_lying(false, i, d.action) } else { d.action };
+            if let Some(a) = act.filter(|_| self.people[i].gored < DOWN_AFTER) {
                 let p = &mut self.people[i];
                 match a {
                     Action::WalkTo { x, y } => { let (nx, ny) = step_toward(p.x, p.y, x, y); p.x = nx.clamp(0, sw - 1); p.y = ny.clamp(0, sh - 1); }
@@ -680,8 +706,10 @@ impl World {
         for q in self.boars.iter_mut() { q.pain -= q.pain / 10; if q.asleep { q.asleep = false; } }
         // Deer act after boars.
         for (k, a) in deer_acts.iter().enumerate() {
+            if self.deer[k].caught.is_some() || self.deer[k].escaped.is_some() { continue; }
+            // (Decision 25: a deer lying down, as a person.)
+            let a = &if self.stand.is_some() { self.answer_lying(true, k, Some(*a)).unwrap_or(Action::Stay) } else { *a };
             let q = &mut self.deer[k];
-            if q.caught.is_some() || q.escaped.is_some() { continue; }
             let (x0, y0) = (q.x, q.y);
             match *a {
                 Action::WalkTo { x, y } => { let (nx, ny) = step_toward(q.x, q.y, x, y); q.x = nx.clamp(0, sw - 1); q.y = ny.clamp(0, sh - 1); }
@@ -747,6 +775,46 @@ impl World {
         self.tick += 1;
     }
 
+    /// Decision 25: is person `i` (or deer `i`, `deer`) lying on the ground?
+    pub fn lying(&self, deer: bool, i: usize) -> bool { self.stand.as_ref().is_some_and(|s| if deer { &s.deer } else { &s.people }.get(i).is_some_and(|l| l.down)) }
+    fn lying_mut(&mut self, deer: bool, i: usize) -> &mut Lying {
+        let (np, nd) = (self.people.len(), self.deer.len());
+        let s = self.stand.get_or_insert_with(Box::default);
+        if s.people.len() < np { s.people.resize(np, Lying::default()); }
+        if s.deer.len() < nd { s.deer.resize(nd, Lying::default()); }
+        if deer { &mut s.deer[i] } else { &mut s.people[i] }
+    }
+    /// Decision 25: person `i` (or deer `i`) falls and lies on the ground, able to stand at once
+    /// (a fall that did no harm; harm is the wounds' business, as `gored`).
+    pub fn fall(&mut self, deer: bool, i: usize) { self.faint(deer, i, 0); }
+    /// Decision 25: person `i` (or deer `i`) faints: down, and unable to stand for `ticks` ticks
+    /// (the capacity it lacks; the body's side, not the mind's).
+    pub fn faint(&mut self, deer: bool, i: usize, ticks: u32) {
+        let t = self.tick;
+        *self.lying_mut(deer, i) = Lying { down: true, since: t, weak_until: t + ticks };
+        self.log.push((t, format!("{} {}", if deer { format!("deer {i}") } else { name(i).to_string() }, if ticks > 0 { "faints" } else { "falls" })));
+    }
+    /// Decision 25: what a body lying on the ground does with the act its mind chose: `GetUp`
+    /// stands it if it can (else it is refused), an act that needs the feet is not done (`None`),
+    /// anything else is done lying. With `Stand::auto`, it also rises by itself once able, after
+    /// that many ticks (the old rule). Bodies not lying are untouched.
+    fn answer_lying(&mut self, deer: bool, i: usize, a: Option<Action>) -> Option<Action> {
+        if !self.lying(deer, i) { return a.filter(|a| !matches!(a, Action::GetUp)); }
+        let t = self.tick;
+        let auto = self.stand.as_ref().and_then(|s| s.auto);
+        let l = *self.lying_mut(deer, i);
+        let able = t >= l.weak_until;
+        let by_itself = auto.is_some_and(|n| t >= l.since + n);
+        let s = self.stand.as_mut().unwrap();
+        if matches!(a, Some(Action::GetUp)) || (by_itself && able) {
+            if able {
+                if deer { s.deer[i].down = false } else { s.people[i].down = false }
+                s.ups.push((t, deer, i as u32, t - l.since));
+            } else { s.refused.push((t, deer, i as u32)); }
+            return None;
+        }
+        a.filter(|a| !crate::mind::needs_standing(a))
+    }
     pub fn hash_into<H: Hasher>(&self, h: &mut H) {
         self.tick.hash(h); self.things.hash(h); self.notes.hash(h); self.people.hash(h); self.air.hash(h); self.leads.hash(h); self.dusk.hash(h); self.dusk_at.hash(h); self.boars.hash(h);
         // Stage 4's state, only when in use (so earlier stages' world hashes don't move).
@@ -763,6 +831,7 @@ impl World {
         if self.light_drowsy { 0x1d_u8.hash(h); self.dim_at.hash(h); }
         if let Some(r) = &self.rhythms { 0x87_u8.hash(h); r.hash(h); }
         if self.smell { 0x88_u8.hash(h); self.dozing.hash(h); }
+        if let Some(s) = &self.stand { 0x5d_u8.hash(h); s.hash(h); }
     }
     pub fn state_hash(&self) -> u64 { let mut h = StateHasher::new(self.seed); self.hash_into(&mut h); h.finish() }
 }

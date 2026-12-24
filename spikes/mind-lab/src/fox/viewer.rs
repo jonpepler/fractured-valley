@@ -31,6 +31,7 @@ fn action_text<S: Store>(a: &Action, sim: &Sim<S>) -> String {
         Action::Freeze => "freeze".into(),
         Action::Call => "call for help".into(),
         Action::Charge { .. } => "charge".into(),
+        Action::GetUp => "get up".into(),
     }
 }
 

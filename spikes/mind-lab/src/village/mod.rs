@@ -11,4 +11,5 @@ pub mod forage;
 pub mod fox;
 pub mod life;
 pub mod runs;
+pub mod stand;
 pub mod year;

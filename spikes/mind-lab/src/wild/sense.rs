@@ -132,6 +132,9 @@ pub struct BodyState {
     pub harm_w: [u32; 3],
     /// How far and which way the body walked since the last feed (proprioception).
     pub walked: Felt,
+    /// Decision 25 (`stand`): lying on the ground (after a fall, or coming round from a faint);
+    /// `Act::GetUp` stands it, if it can. Always `false` without the switch.
+    pub lying: bool,
 }
 
 /// Light reaching the body: brightness of the sky (0 dark .. 1000 the sun overhead), the bearing
@@ -180,6 +183,9 @@ pub enum Act {
     /// WO23 (`aggr`): a blow with a weapon to hand (a club or spear: a labelled stand-in until
     /// bodies carry things).
     Attack(Handle),
+    /// `stand` (decision 25, `mind::Config::stand_choice`): lying on the ground, get up onto the
+    /// feet. The body gets up unless it can't (`BodyState::lying` stays true).
+    GetUp,
 }
 
 /// Something said: the words, how loud at the mouth (dB at 1 m), and to whom (a face, 0 anyone).

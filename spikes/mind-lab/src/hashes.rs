@@ -479,7 +479,7 @@ pub mod forager {
             let (bx, by) = (4 + i * STEP, 4 + j * STEP);
             if (bx - x) * (bx - x) + (by - y) * (by - y) <= s * s { seen.push(Seen { id: 1000 + (j * (FIELD / STEP) + i) as u32, kind: crate::fox::world::Kind::Berry.k(), x: bx, y: by, approaching: false, available: true }); }
         } }
-        Sense { tick: t, seed: crate::fox::scenarios::SEED, body: Body { x, y, hunger: ((t % 400) * 3).min(1000) as i32, pain: 0, asleep: false, drowsy: 0, hunger2: 0, rh: [0; 3], debt: 0 }, seen, cues: vec![], alarms: vec![], smell: vec![] }
+        Sense { tick: t, seed: crate::fox::scenarios::SEED, body: Body { x, y, hunger: ((t % 400) * 3).min(1000) as i32, pain: 0, asleep: false, drowsy: 0, hunger2: 0, rh: [0; 3], debt: 0, lying: false }, seen, cues: vec![], alarms: vec![], smell: vec![] }
     }
     /// Live day `d` (its ticks, then its night); `each` is called after every tick.
     pub fn day(m: &mut Mind<Runtime>, d: u32, each: &mut dyn FnMut(&Mind<Runtime>)) {
@@ -577,5 +577,33 @@ pub fn sleep_debt_runs() -> Vec<(&'static str, u64)> {
         ("sleep debt: the same, on", run(true, (52, 8), None)),
         ("sleep debt: stress 467 with the dog in sight, 800 ticks, off", run(false, (33, 10), Some(467))),
         ("sleep debt: the same, on", run(true, (33, 10), Some(467))),
+    ]
+}
+
+/// Decision 25 (`Config::stand_choice`) in the stand-in world: the small village of
+/// `place_cap_village` with `pcap8` and `stand`, run to noon on day 2, when three adults fall and a
+/// fourth faints for half an hour. (For `stand_runs` and `tests/stand_choice.rs`.)
+pub fn stand_wild() -> (crate::wild::sim::Sim, Vec<usize>) {
+    use crate::wild::sim::{Sim, Spec};
+    use crate::wild::world::{DAY_S, TICK};
+    let mut s = Sim::build(&Spec::new(&format!("{}+pcap8+stand", place_cap_village()), 3, 3));
+    let order: Vec<usize> = (0..s.people()).collect();
+    for _ in 0..(DAY_S + DAY_S / 2) / TICK { s.step(1, &order); }
+    let down: Vec<usize> = (0..s.people()).filter(|&i| s.w.bodies[i].alive && s.w.adult(i)).take(4).collect();
+    for &i in &down[..3] { s.w.fall(i); }
+    s.w.faint(down[3], 1800);
+    (s, down)
+}
+
+/// Decision 25 (`Config::stand_choice`): the people world's village (`village::stand::pinned`:
+/// a fall and a faint by a bush, and the deer down), off and on, and the stand-in world's village
+/// with `stand` (`stand_wild`), 3 hours on from the falls. Native and wasm32 must agree
+/// (`determinism.rs`).
+pub fn stand_runs() -> Vec<(&'static str, u64)> {
+    let wild = { let (mut s, _) = stand_wild(); let order: Vec<usize> = (0..s.people()).collect(); for _ in 0..45 { s.step(1, &order); } s.state_hash() };
+    vec![
+        ("stand choice: the village, a fall and a faint by a bush and the deer down, 200 ticks, off", crate::village::stand::pinned(1, false)),
+        ("stand choice: the same, on", crate::village::stand::pinned(1, true)),
+        ("stand choice: the stand-in world's village, three falls and a faint at noon, 3 hours", wild),
     ]
 }

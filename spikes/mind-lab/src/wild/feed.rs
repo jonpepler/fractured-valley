@@ -197,6 +197,7 @@ pub fn build(w: &World, i: usize) -> (Feed, Vec<(Handle, Felt, Look)>, [u16; 4])
         harm_h: if w.sw.harm1 && b.alive { w.harm_hours(i) } else { [0; 3] },
         harm_w: if w.sw.harm2 && b.alive { w.harm_walk_secs(i) } else { [0; 3] },
         walked: Felt { secs: felt(Metres(md), b.pace).get() as u32, bearing: if md > 0 { bearing(mx, my) as u16 } else { 0 } },
+        lying: w.lying(i),
     };
     let lit = w.places[w.made0..].iter().any(|q| matches!(q.what, What::Hearth(_)) && q.lit && dist((q.x - b.x) as i64, (q.y - b.y) as i64) < 30);
     let light = LightSense { level: sky.level as u16, bright_from: sky.az as u16, firelit: lit };

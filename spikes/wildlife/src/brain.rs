@@ -855,7 +855,7 @@ impl MindBrain {
         let worn = up >= SLEEP_DEBT_MAX || matches!(a.intent, Intent::Sleep) && up >= SLEEP_DEBT_MAX - DAY / 6;
         if spent && (worn || hours >= ml::LETHAL_HOURS as i64) { hunger = 0; }
         else if hours < HARM_H { hunger = (1000 + (HARM_H - hours.max(0)) * 1000 / HARM_H) as i32; }
-        let body = Body { x: pcx, y: pcy, hunger, pain: a.wounds as i32 * 333, asleep: false, drowsy, hunger2: 0, rh: [0; 3], debt: 0 };
+        let body = Body { x: pcx, y: pcy, hunger, pain: a.wounds as i32 * 333, asleep: false, drowsy, hunger2: 0, rh: [0; 3], debt: 0, lying: false };
         let mut seen = std::mem::take(&mut self.seen_buf);
         seen.clear();
         // Sleep is the mind's own (a nap, which its own rules end: a surprise, pain, a pressing
@@ -1615,6 +1615,8 @@ fn to_intent(sim: &Sim, a: &crate::body::Animal, act: Action, _s: &Sense) -> Int
         }
         Action::Flee { from_x, from_y, .. } => Intent::Flee { from_x: c(from_x), from_y: c(from_y) },
         Action::Freeze | Action::Hold { .. } | Action::Call | Action::Snap { .. } => Intent::Alert,
+        // (mind-lab's `stand_choice`, off here: a mind lying chose to get up. Never emitted yet.)
+        Action::GetUp => Intent::Alert,
         // A charge at something the body can kill is a rush; at anything else (a hare squaring up
         // to a fox) it is a stand, not a pursuit: contests and defence come with WO23's core.
         Action::Charge { entity, .. } => match sim.index_of(entity) {

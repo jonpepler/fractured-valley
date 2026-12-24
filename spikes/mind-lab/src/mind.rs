@@ -471,6 +471,22 @@ pub struct Config {
     /// No fallback: each is a drive weighed against another. Off by default (every mode and pin
     /// unchanged); not saved (set from the spec, as `rest_here`); hashed as `0xb2` when on.
     pub sleep_debt: bool,
+    /// Decision 25 (`stand_choice`, for WO24's bodies and WO26): standing up is the mind's choice.
+    /// The body reports lying (`Body::lying`: after a fall, or coming round from a faint); while it
+    /// lies, an act that needs the body on its feet (`needs_standing`: a walk, a flight, a charge,
+    /// a braced hold, a snap) isn't done: the mind weighs **standing** for it (`Action::GetUp`)
+    /// against **resting** where it lies (`Mind::stand_worth`), as it weighs any act:
+    /// - standing is worth what it is for: a flight or a fight `STAND_DANGER`, any other goal the
+    ///   strongest need felt (an appetite, cold, loneliness) or at least `STAND_GOAL`, staying put
+    ///   `STAND_IDLE` (an awake body's own pull to its feet), plus fear
+    ///   (the larger of arousal and stress), so a frightened body rises at once;
+    /// - resting is worth tiredness and pain together, `(fatigue + pain) x REST_DOWN / 1000`, so an
+    ///   exhausted or badly hurt body stays down (and sleeps there, if `choose` chose sleep).
+    /// What can be done lying (eating what is in reach, sleeping, calling out, keeping still) is
+    /// done lying. The body refuses to stand only when it can't (a capacity it lacks, the body's
+    /// side). Off by default (every mode and pin unchanged); not saved (set from the spec or mode,
+    /// as `rest_here`); hashed as `0xb3` when on.
+    pub stand_choice: bool,
 }
 // Hashed field by field, as the derive did; stage 4's setting only when on (so minds that don't
 // use it keep their pinned hashes).
@@ -514,12 +530,13 @@ impl std::hash::Hash for Config {
         if let Some(n) = self.sleep_pace { 0xa8u8.hash(h); n.hash(h); }
         if self.rest_here { 0xb0u8.hash(h); }
         if self.sleep_debt { 0xb2u8.hash(h); }
+        if self.stand_choice { 0xb3u8.hash(h); }
     }
 }
 /// Round 2 (9.6): the village's bug fix (`expect_at_edge`) is the default, and its model fixes
 /// (`food_contingent`, `felt_without_sources`, `habituate`) are the default provisionally.
 impl Default for Config { fn default() -> Self { Config { sleep_keep: 8, overlay_steps_of_4: false, stochastic_learning: true, own_fade: [0; lt::COUNT], comfort_gate: true, walk_cost: WALK_COST, hold_goal: true, focus: true, flee_from_all: false, prune_places: false, expect_at_edge: true, food_contingent: true, felt_without_sources: true, habituate: true,
-    needs_in_choice: false, courage_spread: true, novelty_keep: true, dormancy: true, protect_social: true, think_v2: think_v2_default(), integrate_window: true, sight_options: false, desperate: false, desperate_rest: false, empty_memory: false, judge_by_sight: false, dark_no_evidence: false, exhausted_sleeps: false, lethal_wakes: false, absence_by_sight: false, search_near: false, search_wanted: false, harm1: false, harm2: false, place_cap: 0, place_cap_hard: false, map_hold: false, walk_once: false, approach_own: false, own_cell: false, sleep_pace: None, rest_here: false, sleep_debt: false } } }
+    needs_in_choice: false, courage_spread: true, novelty_keep: true, dormancy: true, protect_social: true, think_v2: think_v2_default(), integrate_window: true, sight_options: false, desperate: false, desperate_rest: false, empty_memory: false, judge_by_sight: false, dark_no_evidence: false, exhausted_sleeps: false, lethal_wakes: false, absence_by_sight: false, search_near: false, search_wanted: false, harm1: false, harm2: false, place_cap: 0, place_cap_hard: false, map_hold: false, walk_once: false, approach_own: false, own_cell: false, sleep_pace: None, rest_here: false, sleep_debt: false, stand_choice: false } } }
 impl Config {
     /// Round 1's rules (stage 5's village settings off, choice-time gating, stage 3's courage, the
     /// fixed sleep share, no dormancy, feelings consolidated): an ablation for comparisons.
@@ -592,6 +609,19 @@ pub const FAST_REFUSED: u8 = 1;
 pub const FAST_OUTWEIGHED: u8 = 2;
 pub const FAST_DESPERATE: u8 = 3;
 pub const REST_YIELD_FULL: i32 = 850;
+/// `Config::stand_choice`: what standing up is worth, lying, for a flight or a fight (a braced
+/// hold, a charge, a snap): the reflex's own act, so the most there is [U].
+pub const STAND_DANGER: i32 = 1000;
+/// ... and the least it is worth for any other goal that needs the body on its feet (a walk to a
+/// place, to food in sight, to a carer); a need felt more strongly is worth that need [U].
+pub const STAND_GOAL: i32 = 500;
+/// ... and for nothing in particular (the mind chose to stay where it is): an awake body's own pull
+/// to its feet, a preseeded drive, so a rested body doesn't lie about all day [U].
+pub const STAND_IDLE: i32 = 300;
+/// ... and what resting where it lies is worth, per mille of tiredness and pain together: under
+/// 1000, so a body wanting something strongly always comes to stand, however tired; and under
+/// `STAND_GOAL` up to a fatigue of 666, so a body no more than a day's tired gets up for any goal [U].
+pub const REST_DOWN: i32 = 750;
 /// Note 06 (`Config::lethal_wakes`): a need is close to killing when the body has fewer hours
 /// than this before its lethal limit, at rest.
 pub const LETHAL_HOURS: i32 = 24;
@@ -713,12 +743,18 @@ pub struct Body { pub x: i32, pub y: i32, pub hunger: i32, pub pain: i32, pub as
     /// that feeds the mind counts it (WO26: its `awake` ticks, per mille of `SLEEP_DEBT_FULL`).
     /// `drowsy` stays the circadian half. 0 for every earlier layer. Hashed only when not 0, so
     /// earlier hashes stand; not in checkpoints (the layer sets it every tick, as it sets `drowsy`).
-    pub debt: i32 }
+    pub debt: i32,
+    /// `Config::stand_choice`: the body is lying on the ground (after a fall, or coming round from
+    /// a faint), as the layer that feeds the mind reports it; standing is the mind's choice
+    /// (`Action::GetUp`). `false` for every earlier layer. Hashed only when true, so earlier hashes
+    /// stand; saved in checkpoints with `asleep` (as its second bit).
+    pub lying: bool }
 impl std::hash::Hash for Body {
     fn hash<H: Hasher>(&self, h: &mut H) {
         self.x.hash(h); self.y.hash(h); self.hunger.hash(h); self.pain.hash(h); self.asleep.hash(h); self.drowsy.hash(h); self.hunger2.hash(h);
         if self.rh != [0; 3] { self.rh.hash(h); }
         if self.debt != 0 { 0xdeu8.hash(h); self.debt.hash(h); }
+        if self.lying { 0xd1u8.hash(h); }
     }
 }
 /// A thing in sight: its kind (an index into the species' kinds), where, whether it came closer.
@@ -800,7 +836,14 @@ pub enum Action {
     Call,
     /// Stage 3. Close on a creature to fight it (a boar's charge, a person's advance).
     Charge { entity: u32, x: i32, y: i32 },
+    /// `Config::stand_choice`: lying, get up onto the feet (the body answers: up, or it can't).
+    GetUp,
 }
+
+/// `Config::stand_choice`: does this act need the body on its feet? A walk, a flight, a charge, a
+/// braced hold and a snap do; eating what is in reach, sleeping, calling out, keeping still and
+/// staying can be done lying. (A body's layer asks this too, to refuse the rest while lying.)
+pub fn needs_standing(a: &Action) -> bool { matches!(a, Action::WalkTo { .. } | Action::Flee { .. } | Action::Charge { .. } | Action::Hold { .. } | Action::Snap { .. }) }
 
 /// What happened in the mind this tick (kept for traces and tests).
 #[derive(Clone, Debug, Default)]
@@ -1979,6 +2022,8 @@ impl<S: Store> Mind<S> {
             // (Holding against, charging at or freezing before something: ended when it is out of sight.)
             Some(Action::Charge { entity, .. }) | Some(Action::Hold { entity }) => !s.seen.iter().any(|e| e.id == entity),
             Some(Action::Freeze) => !s.seen.iter().any(|e| self.kinds.get(e.kind as usize).is_some_and(|k| k.creature)),
+            // (`Config::stand_choice`: up on its feet, the mind thinks what next.)
+            Some(Action::GetUp) => !s.body.lying,
             _ => false,
         }
     }
@@ -2039,8 +2084,34 @@ impl<S: Store> Mind<S> {
             Some(a @ Action::Eat { entity }) if self.can_eat(s, entity) => a,
             Some(a @ Action::Snap { entity }) if s.seen.iter().any(|e| e.id == entity && (e.x - s.body.x).abs().max((e.y - s.body.y).abs()) <= 2) => a,
             Some(Action::Sleep) if self.napping => Action::Sleep,
+            // (`Config::stand_choice`: getting up goes on while the body lies.)
+            Some(Action::GetUp) if s.body.lying => Action::GetUp,
             _ => Action::Stay,
         }
+    }
+    /// `Config::stand_choice`: lying, with `a` wanted next, what standing up is worth against
+    /// resting where it lies: (stand, rest), per mille scales summed. Standing is worth what it is
+    /// for (`STAND_DANGER` for a flight or a fight; else the strongest need felt, an appetite or a
+    /// rhythm, at least `STAND_GOAL`; staying put `STAND_IDLE`) plus fear (arousal); resting is worth
+    /// tiredness and pain together, `REST_DOWN` per mille of them. Read from the moods the think
+    /// just set (`mods`), so it is the think's own weighing.
+    pub fn stand_worth(&self, b: &Body, a: &Action) -> (i32, i32) {
+        let fear = self.mods.arousal.clamp(0, 1000);
+        let want = if matches!(a, Action::Flee { .. } | Action::Charge { .. } | Action::Hold { .. } | Action::Snap { .. }) { STAND_DANGER } else if *a == Action::Stay { STAND_IDLE }
+            else { STAND_GOAL.max(self.hunger_drive(b).min(1000)).max(b.rh.iter().copied().max().unwrap_or(0).min(1000)) };
+        let rest = ((self.mods.fatigue.clamp(0, 1000) + b.pain.clamp(0, 1000)) as i64 * REST_DOWN as i64 / 1000) as i32;
+        (want + fear, rest)
+    }
+    /// `Config::stand_choice`: the body lies and `a` was chosen as if it stood. An act that can be
+    /// done lying (eating in reach, sleeping, calling, freezing) is done; staying is weighed as
+    /// standing for nothing in particular (`STAND_IDLE`) against rest; one that needs the feet becomes `GetUp` if standing is worth more than
+    /// resting (`stand_worth`), else it rests where it lies (`Stay`; sleep is `choose`'s own
+    /// choice, made as for a standing body).
+    fn stand_or_rest(&self, b: &Body, a: Action, why: String) -> (Action, String) {
+        if !needs_standing(&a) && a != Action::Stay { return (a, why); }
+        let (up, rest) = self.stand_worth(b, &a);
+        if up > rest { return (Action::GetUp, format!("lying: stand ({up}) over rest ({rest}), for: {why}")); }
+        (Action::Stay, format!("lying: rest ({rest}) over standing ({up}), for: {why}"))
     }
     /// The need a thing of this kind answers, from the body (thirst for water, hunger for food;
     /// one appetite for a species with one).
@@ -2431,6 +2502,8 @@ impl<S: Store> Mind<S> {
         }
         let mut fast_out = 0u8;
         let (action, why, scores) = match resp { Some((a, w, _, _)) => (a, w, vec![]), None => self.choose(st, s, &ws, &percepts, &surprised, &mut offer_won, &mut fast_out) };
+        // (`Config::stand_choice`: lying, what needs the feet is weighed as standing against rest.)
+        let (action, why) = if self.cfg.stand_choice && fx.lying { self.stand_or_rest(&fx, action, why) } else { (action, why) };
         // (Note 17: eating while disgust is felt leaves guilt.)
         if self.fast.on {
             self.fast.outcome = fast_out;
@@ -3113,6 +3186,7 @@ impl<S: Store> Mind<S> {
                 if self.goal.is_some_and(|g| self.store.anchor_xy(g).is_some_and(|(x, y)| (x - fx.x).abs().max((y - fx.y).abs()) <= 1)) { self.goal = None; }
             }
             Action::Sleep => { self.goal = None; if !s.body.asleep { self.napping = true; } }
+            Action::GetUp => {}
         }
         if self.small.is_some() { self.distil(s, &a); }
     }

@@ -332,6 +332,8 @@ impl Setup {
                 "wood3" => s.bridge.wood3 = true,
                 // (WO23: contests between people, `wild::conflict`.)
                 "aggr" => { s.sw.aggr = true; s.bridge.aggr = super::conflict::AGGR_ON; }
+                // (Decision 25: bodies can lie down after a fall or a faint, and minds choose to stand.)
+                "stand" => { s.sw.stand = true; }
                 "aggrnull" => { s.sw.aggr = true; s.bridge.aggr = super::conflict::AGGR_NULL; }
                 "aggrnorm0" => { s.sw.aggr = true; s.bridge.aggr = super::conflict::AGGR_NORM0; }
                 "larder8" => s.bridge.larder8 = true,
@@ -1905,6 +1907,8 @@ fn found(w: &World, s: &Setup, seed: u64, i: usize, uid: usize, home: &[u8], sta
     // (`pcap<N>`: set after founding, so the cap first bites on the next place learnt, which
     // brings the mind down to it.)
     if s.pcap > 0 { p.m.cfg.place_cap = s.pcap; p.m.cfg.place_cap_hard = true; }
+    // (Decision 25, `stand`: standing up is the mind's choice.)
+    p.m.cfg.stand_choice = s.sw.stand;
     // Note 03, `jobs`: a job by place in the village (fetching villages have two carriers in five).
     // (`ages`: a founder still a child has no job yet; adults take jobs in turn.)
     let job = if let Some(o) = over { o.job } else if s.sw.ages && !wanderer && !w.adult(i) { bridge::JOB_CHILD } else if !s.know.jobs || wanderer { bridge::JOB_NONE } else {

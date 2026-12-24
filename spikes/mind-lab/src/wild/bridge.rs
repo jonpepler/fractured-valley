@@ -1146,6 +1146,12 @@ fn write_scene(v: &mut Villager, f: &Feed, heard: Vec<Utterance>, touched: &[Han
     let q = &mut s.people[i];
     q.px = q.x; q.py = q.y; q.x = me.0; q.y = me.1;
     q.thirst = (b.dry_ml / THIRST_ML).clamp(0, 1000); q.asleep = false; q.pain = b.pain as i32; q.gored = b.wounds as u32; q.away = false;
+    // (Decision 25, `stand`: lying, as the body feels it; the scene's own stand-up rule is unused.)
+    if b.lying || s.stand.is_some() {
+        let st = s.stand.get_or_insert_with(Box::default);
+        if st.people.len() <= i { st.people.resize(i + 1, Default::default()); }
+        st.people[i].down = b.lying;
+    }
     let vs = s.village.as_mut().unwrap();
     vs.hunger[i] = (1000 - b.fed as i32).clamp(0, 1000);
     let steps = (f.felt_secs as i64 / CELL).max(1) as i32;
@@ -1586,6 +1592,8 @@ fn translate(v: &mut Villager, d: pw::Deed, f: &Feed, cfg: &BridgeCfg, floor: Op
         Action::Hold { .. } => Act::Brace,
         Action::Call => Act::Stay,
         Action::Charge { entity, x, y } => match thing(entity).filter(|k| k.view) { Some(k) => Act::WalkTo(k.h), None => walk_to(x, y) },
+        // (`stand`: lying, the mind chose to get up.)
+        Action::GetUp => Act::GetUp,
     };
     let say = if matches!(d.action, Some(Action::Call)) && say.is_none() { Some(Speech { words: crate::people::talk::Say::Help, loud: 80, to: 0 }) } else { say };
     // (`floor3`: in place of a stay at a desperate need's source, eat or drink it, walking there.)

@@ -307,9 +307,9 @@ impl Ck for crate::graph::Anchor {
 impl Ck for crate::mind::Action {
     fn ck(&mut self, c: &mut Cx) {
         use crate::mind::Action as A;
-        let k = c.v(match self { A::Stay => 0, A::WalkTo { .. } => 1, A::Flee { .. } => 2, A::Snap { .. } => 3, A::Eat { .. } => 4, A::Sleep => 5, A::Hold { .. } => 6, A::Freeze => 7, A::Call => 8, A::Charge { .. } => 9 });
+        let k = c.v(match self { A::Stay => 0, A::WalkTo { .. } => 1, A::Flee { .. } => 2, A::Snap { .. } => 3, A::Eat { .. } => 4, A::Sleep => 5, A::Hold { .. } => 6, A::Freeze => 7, A::Call => 8, A::Charge { .. } => 9, A::GetUp => 10 });
         if c.reading {
-            *self = match k { 0 => A::Stay, 1 => A::WalkTo { x: 0, y: 0 }, 2 => A::Flee { from_x: 0, from_y: 0, speed: 0 }, 3 => A::Snap { entity: 0 }, 4 => A::Eat { entity: 0 }, 5 => A::Sleep, 6 => A::Hold { entity: 0 }, 7 => A::Freeze, 8 => A::Call, 9 => A::Charge { entity: 0, x: 0, y: 0 }, _ => { c.fail("an unknown action"); return; } };
+            *self = match k { 0 => A::Stay, 1 => A::WalkTo { x: 0, y: 0 }, 2 => A::Flee { from_x: 0, from_y: 0, speed: 0 }, 3 => A::Snap { entity: 0 }, 4 => A::Eat { entity: 0 }, 5 => A::Sleep, 6 => A::Hold { entity: 0 }, 7 => A::Freeze, 8 => A::Call, 9 => A::Charge { entity: 0, x: 0, y: 0 }, 10 => A::GetUp, _ => { c.fail("an unknown action"); return; } };
         }
         match self {
             A::WalkTo { x, y } => { x.ck(c); y.ck(c); }
@@ -356,7 +356,7 @@ fresh!(crate::think::Params { hops, frontier, hop_decay, persist, carry_spread, 
 fresh!(crate::think::Hop { frontier, flows });
 // (`desperate` is a setting a run's spec gives, rebuilt before a load reads into place; it isn't
 // in the file, so the file format and its pinned hashes stand.)
-inplace!(crate::mind::Config { sleep_keep, overlay_steps_of_4, stochastic_learning, own_fade, comfort_gate, walk_cost, hold_goal, focus, flee_from_all, prune_places, expect_at_edge, food_contingent, felt_without_sources, habituate, needs_in_choice, courage_spread, novelty_keep, dormancy, protect_social, think_v2, integrate_window, sight_options } skip { desperate, desperate_rest, empty_memory, judge_by_sight, dark_no_evidence, exhausted_sleeps, lethal_wakes, absence_by_sight, search_near, search_wanted, harm1, harm2, place_cap, place_cap_hard, map_hold, walk_once, approach_own, own_cell, sleep_pace, rest_here, sleep_debt });
+inplace!(crate::mind::Config { sleep_keep, overlay_steps_of_4, stochastic_learning, own_fade, comfort_gate, walk_cost, hold_goal, focus, flee_from_all, prune_places, expect_at_edge, food_contingent, felt_without_sources, habituate, needs_in_choice, courage_spread, novelty_keep, dormancy, protect_social, think_v2, integrate_window, sight_options } skip { desperate, desperate_rest, empty_memory, judge_by_sight, dark_no_evidence, exhausted_sleeps, lethal_wakes, absence_by_sight, search_near, search_wanted, harm1, harm2, place_cap, place_cap_hard, map_hold, walk_once, approach_own, own_cell, sleep_pace, rest_here, sleep_debt, stand_choice });
 fresh!(crate::mind::Geometry { sight, place_radius, grid_w, grid_h });
 fresh!(crate::mind::Temperament { reactivity, aggression });
 fresh!(crate::mind::Held { intent, lapse, dropped, boost, alarm, response, pin_stress, last_scores, calling });
@@ -367,8 +367,11 @@ fresh!(crate::mind::ProcState { offers, running, wake, no_context });
 // (`Body::debt` isn't in the file: the layer sets it every tick, and every earlier layer has 0, so
 // the file format and its pinned hashes stand.)
 impl Ck for crate::mind::Body {
-    fn ck(&mut self, c: &mut Cx) { let crate::mind::Body { x, y, hunger, pain, asleep, drowsy, hunger2, rh, debt: _ } = self; x.ck(c); y.ck(c); hunger.ck(c); pain.ck(c); asleep.ck(c); drowsy.ck(c); hunger2.ck(c); rh.ck(c); }
-    fn blank() -> Option<Self> { Some(crate::mind::Body { x: Ck::blank()?, y: Ck::blank()?, hunger: Ck::blank()?, pain: Ck::blank()?, asleep: Ck::blank()?, drowsy: Ck::blank()?, hunger2: Ck::blank()?, rh: Ck::blank()?, debt: 0 }) }
+    fn ck(&mut self, c: &mut Cx) { let crate::mind::Body { x, y, hunger, pain, asleep, drowsy, hunger2, rh, debt: _, lying } = self; x.ck(c); y.ck(c); hunger.ck(c); pain.ck(c);
+        // (`lying` rides as `asleep`'s second bit, so files without it are byte for byte as before.)
+        let v = c.v(*asleep as i64 | (*lying as i64) << 1); if c.reading { if !(0..=3).contains(&v) { c.fail("a flag not 0 to 3"); } *asleep = v & 1 != 0; *lying = v & 2 != 0; }
+        drowsy.ck(c); hunger2.ck(c); rh.ck(c); }
+    fn blank() -> Option<Self> { Some(crate::mind::Body { x: Ck::blank()?, y: Ck::blank()?, hunger: Ck::blank()?, pain: Ck::blank()?, asleep: Ck::blank()?, drowsy: Ck::blank()?, hunger2: Ck::blank()?, rh: Ck::blank()?, debt: 0, lying: false }) }
 }
 fresh!(crate::mind::Seen { id, kind, x, y, approaching, available });
 fresh!(crate::mind::Sense { tick, seed, body, seen, cues, alarms, smell });
@@ -531,7 +534,17 @@ impl Ck for crate::people::world::Event {
     }
     fn blank() -> Option<Self> { Some(crate::people::world::Event::Dusk) }
 }
-fresh!(crate::people::world::World { seed, tick, things, notes, people, air, script, log, next_id, night_now, dusk, dusk_at, leads, said, boars, deer, meadows, cover, still, blows, los, village, size, seasons, light_drowsy, dim_at, rhythms, smell, dozing });
+// (`stand`, decision 25, isn't written: no checkpointed run uses it, and the stand-in world's scenes
+// set it from each feed. Read back, it is `None`, so the files are unchanged.)
+impl Ck for crate::people::world::World {
+    fn ck(&mut self, c: &mut Cx) {
+        let crate::people::world::World { seed, tick, things, notes, people, air, script, log, next_id, night_now, dusk, dusk_at, leads, said, boars, deer, meadows, cover, still, blows, los, village, size, seasons, light_drowsy, dim_at, rhythms, smell, dozing, stand: _ } = self;
+        seed.ck(c); tick.ck(c); things.ck(c); notes.ck(c); people.ck(c); air.ck(c); script.ck(c); log.ck(c); next_id.ck(c); night_now.ck(c); dusk.ck(c); dusk_at.ck(c); leads.ck(c); said.ck(c); boars.ck(c); deer.ck(c); meadows.ck(c); cover.ck(c); still.ck(c); blows.ck(c); los.ck(c); village.ck(c); size.ck(c); seasons.ck(c); light_drowsy.ck(c); dim_at.ck(c); rhythms.ck(c); smell.ck(c); dozing.ck(c);
+    }
+    fn blank() -> Option<Self> {
+        Some(crate::people::world::World { seed: Ck::blank()?, tick: Ck::blank()?, things: Ck::blank()?, notes: Ck::blank()?, people: Ck::blank()?, air: Ck::blank()?, script: Ck::blank()?, log: Ck::blank()?, next_id: Ck::blank()?, night_now: Ck::blank()?, dusk: Ck::blank()?, dusk_at: Ck::blank()?, leads: Ck::blank()?, said: Ck::blank()?, boars: Ck::blank()?, deer: Ck::blank()?, meadows: Ck::blank()?, cover: Ck::blank()?, still: Ck::blank()?, blows: Ck::blank()?, los: Ck::blank()?, village: Ck::blank()?, size: Ck::blank()?, seasons: Ck::blank()?, light_drowsy: Ck::blank()?, dim_at: Ck::blank()?, rhythms: Ck::blank()?, smell: Ck::blank()?, dozing: Ck::blank()?, stand: None })
+    }
+}
 
 // ------------------------------------------------------------------ the people
 

@@ -63,7 +63,7 @@ impl Ck for Act {
             Act::Stay => (0, 0, 0, 0), Act::Walk { bearing, secs } => (1, 0, bearing as i64, secs as i64), Act::WalkTo(h) => (2, h.0, 0, 0), Act::Flee { from, run } => (3, 0, from as i64, run as i64),
             Act::Eat(h) => (4, h.0, 0, 0), Act::Drink(h) => (5, h.0, 0, 0), Act::Wash(h) => (6, h.0, 0, 0), Act::PickUp(h) => (7, h.0, 0, 0), Act::PutDown => (8, 0, 0, 0),
             Act::LightFire(h) => (9, h.0, 0, 0), Act::Tend(h) => (10, h.0, 0, 0), Act::Strike(h) => (11, h.0, 0, 0), Act::Sleep => (12, 0, 0, 0), Act::Brace => (13, 0, 0, 0),
-            Act::Display(h) => (14, h.0, 0, 0), Act::Threaten(h) => (15, h.0, 0, 0), Act::Shove(h) => (16, h.0, 0, 0), Act::Attack(h) => (17, h.0, 0, 0),
+            Act::Display(h) => (14, h.0, 0, 0), Act::Threaten(h) => (15, h.0, 0, 0), Act::Shove(h) => (16, h.0, 0, 0), Act::Attack(h) => (17, h.0, 0, 0), Act::GetUp => (18, 0, 0, 0),
         };
         let tag = c.v(tag); h.ck(c); a.ck(c); b.ck(c);
         if !c.reading || c.bad() { return; }
@@ -71,7 +71,7 @@ impl Ck for Act {
         let (a16, b32) = (u16::try_from(a).unwrap_or(0), u32::try_from(b).unwrap_or(0));
         *self = match tag {
             0 => Act::Stay, 1 => Act::Walk { bearing: a16, secs: b32 }, 2 => Act::WalkTo(hh), 3 => Act::Flee { from: a16, run: b != 0 }, 4 => Act::Eat(hh), 5 => Act::Drink(hh), 6 => Act::Wash(hh), 7 => Act::PickUp(hh),
-            8 => Act::PutDown, 9 => Act::LightFire(hh), 10 => Act::Tend(hh), 11 => Act::Strike(hh), 12 => Act::Sleep, 13 => Act::Brace, 14 => Act::Display(hh), 15 => Act::Threaten(hh), 16 => Act::Shove(hh), 17 => Act::Attack(hh), _ => { c.fail("an unknown act"); Act::Stay }
+            8 => Act::PutDown, 9 => Act::LightFire(hh), 10 => Act::Tend(hh), 11 => Act::Strike(hh), 12 => Act::Sleep, 13 => Act::Brace, 14 => Act::Display(hh), 15 => Act::Threaten(hh), 16 => Act::Shove(hh), 17 => Act::Attack(hh), 18 => Act::GetUp, _ => { c.fail("an unknown act"); Act::Stay }
         };
     }
     fn blank() -> Option<Self> { Some(Act::Stay) }
@@ -117,7 +117,7 @@ fresh!(Weather { block, wet, rain, wind_from, wind, cloud, snap, dry, ground });
 fresh!(Sound { x, y, db10, voice, words, to, by });
 fresh!(WorldStats { fires_started, lightning, escaped_hearths, spotting, patches_burnt, attacks, kills_game, hunts_hit, lit_ok, lit_failed, snaps, wood_burnt_g, heat_kj });
 fresh!(Ext { detour, front, skin, water, filled, poured, spilt, store_drunk, larder0, larder_eaten });
-inplace!(World { t, places, bodies, herds, packs, fuel, burning, weather, smell, sounds, heard_now, stats, ext } skip { seed, sw, terrain, made0, buckets, bw, huts, index, ext2, ext3, ext4, d24, found_age, land, lakes_lab, hut_water, x9, refused_now, pace_cap, x11, x12, g22, x_aggr, fetched_now, at_shore, walk_log, spent_now, held_w });
+inplace!(World { t, places, bodies, herds, packs, fuel, burning, weather, smell, sounds, heard_now, stats, ext } skip { seed, sw, terrain, made0, buckets, bw, huts, index, ext2, ext3, ext4, d24, found_age, land, lakes_lab, hut_water, x9, refused_now, pace_cap, x11, x12, g22, x_aggr, x_stand, fetched_now, at_shore, walk_log, spent_now, held_w });
 fresh!(BirthRec { day, uid, slot, mother, mother_slot, village, gap_links, gap_places });
 fresh!(DeathRec { day, uid, slot, cause, age, village });
 /// `birth24`'s part of decision 24's state (`ill24`'s is `Ill`, saved apart).
@@ -187,6 +187,9 @@ fresh!(super::sim::ExtL8 { n });
 fresh!(super::sim::ExtS2 { n });
 fresh!(HarmSearch { need, x, y, since, n, wp });
 fresh!(ExtF { n });
+fresh!(super::world::Lie { down, since, weak_until, ups, refused });
+fresh!(crate::people::world::Stand { people, deer, auto, ups, refused });
+fresh!(crate::people::world::Lying { down, since, weak_until });
 fresh!(Ext9 { shore, refused, held, run, run_max, back, back_ticks, fetch, fetches, fetched });
 fresh!(MentalExt4 { told, goal, joins, ver });
 fresh!(Ext8 { pool, ver, day });
@@ -254,6 +257,8 @@ impl Ck for Sim {
             if c.reading && v != AGGR_LAYOUT { c.fail(&format!("WO23 contest state layout {v:#x}; this build reads {AGGR_LAYOUT:#x}")); return; }
             self.xa.ck(c); self.w.x_aggr.ck(c); for v in self.folk.iter_mut() { v.ext_aggr.ck(c); }
         }
+        // (Decision 25, `stand`: who lies on the ground, only then.)
+        if self.setup.sw.stand { self.w.x_stand.ck(c); for v in self.folk.iter_mut() { v.scene.stand.ck(c); } }
         // (`larder8`'s and `stage2`'s added state, each only for a mode that uses it.)
         if self.setup.bridge.larder8 { self.xl8.ck(c); }
         if self.setup.bridge.stage2 { self.xs2.ck(c); }

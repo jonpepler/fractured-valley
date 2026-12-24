@@ -451,8 +451,13 @@ pub struct Switches { pub fire: bool, pub predators: bool, pub snaps: bool,
     /// world's side: the contest acts (display, threat with a shout, shove) and their postures, a
     /// strike at a person that can wound and kill (`Cause::Violence`), and people seen at their
     /// size (a child looks smaller).
-    pub aggr: bool }
-impl Default for Switches { fn default() -> Self { Switches { fire: true, predators: true, snaps: true, lakes: false, fire2: false, food2: false, wells: 0, larder: false, hunt2: false, fire3: false, larder2: false, hunters: false, births: false, winter: false, lethal: false, bfast: false, wind2: false, snow: false, soak2: false, hearth2: false, store2: false, kin2: false, lethal2: false, wstats: false, lakes2: false, digest: false, ages: false, store3: false, hunters3: false, lakes3: false, pace2: false, range: false, orphans: false, range2: false, shore3: false, range3: false, range4: false, floor2: false, range5: false, range6: false, shore4: false, range7: false, range8: false, heal2: false, store4: false, range9: false, open4: false, floor4: false, store5: false, yield5: false, range10: false, sight5: false, floor5: false, hstats: false, carry2: false, shore5: false, blocked2: false, handover: false, senesce: false, fecund: false, unshield: false, harm1: false, harm2: false, harm3: false, near3: false, d24: 0, aggr: false } } }
+    pub aggr: bool,
+    /// Decision 25 (`stand`; `mind::Config::stand_choice`): a body can lie on the ground (after a
+    /// fall, or coming round from a faint: `World::fall`, `World::faint`); it feels it
+    /// (`BodyState::lying`), and stands up only when its mind chooses to (`Act::GetUp`), unless it
+    /// can't yet (a faint's lost capacity). Lying, it doesn't walk, and does only what is in reach.
+    pub stand: bool }
+impl Default for Switches { fn default() -> Self { Switches { fire: true, predators: true, snaps: true, lakes: false, fire2: false, food2: false, wells: 0, larder: false, hunt2: false, fire3: false, larder2: false, hunters: false, births: false, winter: false, lethal: false, bfast: false, wind2: false, snow: false, soak2: false, hearth2: false, store2: false, kin2: false, lethal2: false, wstats: false, lakes2: false, digest: false, ages: false, store3: false, hunters3: false, lakes3: false, pace2: false, range: false, orphans: false, range2: false, shore3: false, range3: false, range4: false, floor2: false, range5: false, range6: false, shore4: false, range7: false, range8: false, heal2: false, store4: false, range9: false, open4: false, floor4: false, store5: false, yield5: false, range10: false, sight5: false, floor5: false, hstats: false, carry2: false, shore5: false, blocked2: false, handover: false, senesce: false, fecund: false, unshield: false, harm1: false, harm2: false, harm3: false, near3: false, d24: 0, aggr: false, stand: false } } }
 impl Hash for Switches {
     fn hash<H: Hasher>(&self, h: &mut H) {
         self.fire.hash(h); self.predators.hash(h); self.snaps.hash(h);
@@ -474,8 +479,15 @@ impl Hash for Switches {
         if self.d24 != 0 { (0xd24u16, self.d24).hash(h); }
         // (WO23's tags are 0x70–0x7F, agreed with the brains worker.)
         if self.aggr { 0x70u8.hash(h); }
+        if self.stand { 0x58u8.hash(h); }
     }
 }
+
+/// Decision 25 (`stand`): one body on the ground: since when (s), and the time before which it
+/// can't stand (a faint's lost capacity; `since` for a plain fall). `ups` counts its rises, and
+/// `refused` its tries to stand while it couldn't.
+#[derive(Clone, Copy, Debug, Default, Hash, PartialEq, Eq)]
+pub struct Lie { pub down: bool, pub since: u64, pub weak_until: u64, pub ups: u32, pub refused: u32 }
 
 /// World-side counts for measures (never read by a mind).
 #[derive(Clone, Debug, Default, Hash, PartialEq, Eq)]
@@ -947,6 +959,9 @@ pub struct World {
     pub g22: super::germs::ExtG22,
     /// WO23's counts (`aggr`).
     pub x_aggr: ExtAggr,
+    /// Decision 25 (`stand`): who lies on the ground, by body slot (grown as needed). Saved and
+    /// hashed only with the switch.
+    pub x_stand: Vec<Lie>,
     /// `range9`, within a tick only (never saved or hashed): children brought to food this tick,
     /// whose turn-back holds the run then clears (`sim::Sim::step`).
     pub fetched_now: Vec<bool>,
@@ -1052,7 +1067,7 @@ impl World {
         World { seed, sw, t: START, terrain: std::sync::Arc::new(terrain), places, made0, buckets: std::sync::Arc::new(buckets), bw, bodies: vec![], herds, packs, fuel, burning: vec![],
             weather, smell: [vec![0; sb], vec![0; sb], vec![0; sb], vec![0; sb]], sounds: vec![], heard_now: vec![], huts, stats: WorldStats::default(), index: vec![], ext: Ext::default(), ext2, ext3: Ext3 { dried: if sw.winter { vec![0; nv] } else { vec![] }, ..Ext3::default() },
             ext4: if sw.wstats { Ext4 { wind_hist: vec![0; 31], lit_h: vec![0; nv], ..Ext4::default() } } else { Ext4::default() }, found_age: None,
-            land: std::sync::Arc::new(land), lakes_lab: std::sync::Arc::new(lakes_lab), hut_water, x9: Ext9::default(), refused_now: vec![], pace_cap: vec![], x11: Ext11::default(), x12: Ext12::default(), d24: Default::default(), g22: Default::default(), x_aggr: ExtAggr::default(), fetched_now: vec![], at_shore: vec![], walk_log: None, spent_now: vec![], held_w: vec![] }
+            land: std::sync::Arc::new(land), lakes_lab: std::sync::Arc::new(lakes_lab), hut_water, x9: Ext9::default(), refused_now: vec![], pace_cap: vec![], x11: Ext11::default(), x12: Ext12::default(), d24: Default::default(), g22: Default::default(), x_aggr: ExtAggr::default(), x_stand: vec![], fetched_now: vec![], at_shore: vec![], walk_log: None, spent_now: vec![], held_w: vec![] }
     }
     /// Rebuild the handle index (after bodies or places are added, or a load).
     pub fn reindex(&mut self) {
@@ -1179,6 +1194,7 @@ impl World {
             asleep: false, slept_at: 0, carry: 0, act: Act::Stay, moved: (0, 0), posture: super::sense::Posture::Lying, skin_w: 0, danger: Danger::default(), peak: Danger::default(), outcomes: vec![], seen: vec![], smelt: [0; 4], fed_at: self.t,
             eaten: 0, burnt_j: 0, drunk: 0, lost: 0, got_g: 0, fed_g: 0, e0: give, w0: 0 };
         // (WO23: a slot reused by a newborn carries none of the last owner's wounds.)
+        if let Some(l) = self.x_stand.get_mut(slot) { *l = Lie { ups: l.ups, refused: l.refused, ..Lie::default() }; }
         if let Some(w) = self.x_aggr.wd.get_mut(slot) { *w = Default::default(); } if let Some(d) = self.x_aggr.downed.get_mut(slot) { *d = false; } if let Some(d) = self.x_aggr.held.get_mut(slot) { *d = 0; } if let Some(l) = self.x_aggr.last_wound.get_mut(slot) { *l = u32::MAX; }
         let gap_d = day as i32 - self.ext3.last_birth[mother];
         let x = &mut self.ext3;
@@ -2042,6 +2058,13 @@ impl World {
                 said.push(Sound { x: b.x, y: b.y, db10: sp.loud as i32 * 10, voice: b.face, words: Some(sp.words), to: sp.to, by: i as u32 + 1 });
             }
             b.act = d.act;
+            // (`stand`: lying, `GetUp` stands the body if it can; it then stays where it stood.)
+            if self.sw.stand && matches!(d.act, Act::GetUp) {
+                b.act = Act::Stay;
+                let t = self.t;
+                if let Some(l) = self.x_stand.get_mut(i).filter(|l| l.down) { if t >= l.weak_until { l.down = false; l.ups += 1; } else { l.refused += 1; } }
+            }
+            let b = &mut self.bodies[i];
             b.asleep = matches!(d.act, Act::Sleep) && !b.down();
             if b.asleep && b.slept_at == 0 { b.slept_at = self.t; }
             if !b.asleep { b.slept_at = 0; }
@@ -2124,7 +2147,7 @@ impl World {
     /// Move a body for one sub-step by its act; returns metres moved.
     fn move_sub(&mut self, i: usize, _s: u64) -> i64 {
         let b = &self.bodies[i];
-        if b.asleep || b.down() { return 0; }
+        if b.asleep || b.down() || self.lying(i) { return 0; }
         // (`shore5`: a drink or wash at a lake's place, beside that lake: to the water here, and by
         // it, done.)
         let side = if self.sw.shore5 && self.sw.shore4 { self.lake_side(i) } else { None };
@@ -2402,6 +2425,8 @@ impl World {
     fn use_act(&mut self, i: usize) {
         let b = &self.bodies[i];
         if b.asleep || b.down() { return; }
+        // (`stand`: lying, only what is in reach: eating and drinking.)
+        if self.lying(i) && !matches!(b.act, Act::Eat(_) | Act::Drink(_)) { return; }
         let act = b.act;
         let (h, kind) = match act {
             Act::Eat(h) => (h, 0), Act::Drink(h) => (h, 1), Act::Wash(h) => (h, 2), Act::PickUp(h) => (h, 3), Act::LightFire(h) => (h, 4), Act::Tend(h) => (h, 5), Act::Strike(h) => (h, 6),
@@ -2778,7 +2803,9 @@ impl World {
         b.wet = (b.wet - 8 - (wind / 10) - (hearth_w / 20) as i32).max(0);
         b.dirt = (b.dirt + (4 * walked / PATCH as i64) as i32 - if rain > 300 { 2 } else { 0 }).clamp(0, 1000);
         b.pain = b.pain * 9 / 10;
-        b.posture = if b.asleep || b.down() { super::sense::Posture::Lying } else if running { super::sense::Posture::Running } else if walked > 0 { super::sense::Posture::Walking } else { super::sense::Posture::Still };
+        let lying = self.sw.stand && self.x_stand.get(i).is_some_and(|l| l.down);
+        let b = &mut self.bodies[i];
+        b.posture = if b.asleep || b.down() || lying { super::sense::Posture::Lying } else if running { super::sense::Posture::Running } else if walked > 0 { super::sense::Posture::Walking } else { super::sense::Posture::Still };
         // (WO23, `aggr`: a contest's acts show in the body: standing tall, menacing, or shoving and
         // striking at someone in reach.)
         if self.sw.aggr && b.posture != super::sense::Posture::Lying {
@@ -3088,8 +3115,24 @@ impl World {
     pub fn hash_into(&self, h: &mut StateHasher) {
         self.seed.hash(h); self.sw.hash(h); self.t.hash(h);
         self.places.hash(h); self.made0.hash(h); self.bodies.hash(h); self.herds.hash(h); self.packs.hash(h);
-        self.fuel.hash(h); self.burning.hash(h); self.weather.hash(h); self.smell.hash(h); self.sounds.hash(h); self.heard_now.hash(h); self.stats.hash(h); self.ext.hash(h); self.ext2.hash(h); self.ext3.hash(h); self.ext4.hash(h); self.x9.hash(h); if self.x11 != Ext11::default() { 0xb1u8.hash(h); self.x11.hash(h); } if self.x12 != Ext12::default() { 0xb2u8.hash(h); self.x12.hash(h); } self.d24.hash(h); self.g22.hash(h); if self.x_aggr != ExtAggr::default() { 0x71u8.hash(h); self.x_aggr.hash(h); }
+        self.fuel.hash(h); self.burning.hash(h); self.weather.hash(h); self.smell.hash(h); self.sounds.hash(h); self.heard_now.hash(h); self.stats.hash(h); self.ext.hash(h); self.ext2.hash(h); self.ext3.hash(h); self.ext4.hash(h); self.x9.hash(h); if self.x11 != Ext11::default() { 0xb1u8.hash(h); self.x11.hash(h); } if self.x12 != Ext12::default() { 0xb2u8.hash(h); self.x12.hash(h); } self.d24.hash(h); self.g22.hash(h); if self.x_aggr != ExtAggr::default() { 0x71u8.hash(h); self.x_aggr.hash(h); } if self.sw.stand { 0x58u8.hash(h); self.x_stand.hash(h); }
         for &(a, b) in &self.huts { (a as u64, b as u64).hash(h); }
+    }
+    /// Decision 25 (`stand`): is body `i` lying on the ground?
+    pub fn lying(&self, i: usize) -> bool { self.sw.stand && self.x_stand.get(i).is_some_and(|l| l.down) }
+    /// Decision 25 (`stand`): body `i` falls and lies on the ground, able to stand at once.
+    pub fn fall(&mut self, i: usize) { self.faint(i, 0); }
+    /// Decision 25 (`stand`): body `i` faints: it lies on the ground, unable to stand for `secs`
+    /// seconds (the capacity it lacks: the body's side, not the mind's). Needs the switch.
+    pub fn faint(&mut self, i: usize, secs: u64) {
+        assert!(self.sw.stand, "falls need the `stand` part");
+        let n = self.bodies.len();
+        if self.x_stand.len() < n { self.x_stand.resize(n, Lie::default()); }
+        let t = self.t;
+        let b = &mut self.bodies[i];
+        b.act = Act::Stay; b.asleep = false; b.slept_at = 0; b.posture = super::sense::Posture::Lying;
+        let l = &mut self.x_stand[i];
+        *l = Lie { down: true, since: t, weak_until: t + secs, ..*l };
     }
     pub fn state_hash(&self) -> u64 { let mut h = StateHasher::new(self.seed); self.hash_into(&mut h); h.finish() }
     /// Energy and water books summed over bodies (must be 0), and wood.

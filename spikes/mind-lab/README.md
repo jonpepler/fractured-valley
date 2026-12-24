@@ -737,3 +737,76 @@ rows round-trip and bad ones are refused; the small `pcap8` village over 480 day
 0.9 MB, its expectation rows stay bounded, and it grows from day 240 to 480 less than half as much
 as with the counters: 0.79 to 0.85 MB, against 1.02 to 1.17 MB); `hashes::save_runs` (a version 3 file's bytes and
 its resumed run) are pinned and among the hashes built for wasm32.
+
+## Standing up (`Config::stand_choice`, decision 25, for WO24 and WO26)
+
+WO24's bodies stood up by themselves: after a fall (`fv_body::Mode::Lie { ticks }`, up at 0) and on
+coming round from a faint. Under decision 25 the mind chooses to stand. `stand_choice: bool`
+(default `false`: every mode, pin and hash unchanged; hashed in `Config` as `0xb3` when on; not
+saved: set it from the spec or mode, again after a load, as `rest_here`) adds:
+
+- **The percept: `Body::lying: bool`**, set by the layer that feeds the mind every tick: the body is
+  on the ground. Hashed only when true; in `long::ck` files it rides as `asleep`'s second bit, so
+  files without it are byte for byte as before.
+- **The act: `Action::GetUp`.** While lying, the mind thinks as if standing, then weighs what it
+  chose. An act that can be done lying (eating what is in reach, sleeping, calling out, freezing,
+  staying) is done lying. One that needs the feet (`mind::needs_standing`: a walk, a flight, a
+  charge, a braced hold, a snap) is weighed (`Mind::stand_worth`), all per mille:
+  - **standing** is worth what it is for: `STAND_DANGER` (1000 [U]) for a flight or a fight, else the
+    strongest need (appetite, cold, loneliness), at least `STAND_GOAL` (500 [U]); staying put
+    `STAND_IDLE` (300 [U], an awake body's own pull to its feet); plus **fear** (arousal, the acute
+    alarm). A frightened body rises at once.
+  - **resting** is worth `(fatigue + pain) × REST_DOWN / 1000` (750 [U]: under 1000, so a strong need
+    always comes to stand a healthy body; under `STAND_GOAL` up to fatigue 666, so a body no more than
+    a day's tired gets up for any goal). An exhausted or badly hurt body stays down.
+  - standing wins: `GetUp`; else it rests lying (`Stay`; it sleeps there only if `choose` itself
+    chose sleep, as for a standing body). Staying lying is weighed too, as standing for `STAND_IDLE`.
+    `GetUp` goes on between thinks while lying, and
+    the mind thinks again once up (`Mind::ended`).
+- **No new rule.** The body refuses `GetUp` only when it can't (a capacity it lacks).
+
+**For WO24 (fv-body).** mind-lab doesn't depend on fv-body; the bridge is the layer that drives a body
+from a mind (WO24's or the showcase's). It:
+- sets the body's `rise = Rise::Chosen` (WO24's patch 12, on its wounds patch 10; default
+  `Rise::ByItself`, today's timer) on each body whose mind has `stand_choice` on;
+- sets `Body::lying = true` while the body lies on the ground, whichever way it got there: fallen
+  (`Mode::Lie { .. }`), fainted or coming round (`Body::faint != Faint::No`, people's
+  `Mode::Collapse` before death), and a lying posture it chose (`Mode::Rest` with `Posture::Lie`,
+  animals' `Mode::Posture` with `posture.lying()`), and sets `cfg.stand_choice = true` on that mind;
+- maps `Action::GetUp` to `fv_body::Act::Stand` (from a fall or a faint only `Act::Stand` works:
+  a walk is refused there, as the mind never asks one while lying); the body answers
+  `Some(Outcome::Refused)` while it can't (`Body::can_rise() == false`: still dazed, falling,
+  fainted without blood enough, collapsing, or the store can't pay), else `None` and then
+  `Outcome::Up` 2 s later, after which the bridge reports `lying: false`. A refusal needs no reply: the mind, still lying, weighs again at its next think;
+- with patch 12, the fall's `ticks` count only the daze (`Mode::Lie` stays at 0), and nothing
+  stands a `Rise::Chosen` body but `Act::Stand`. Per body: people first; animals keep their timer
+  until WO26's minds set the switch.
+
+**For WO26 (spikes/wildlife).** `brain.rs` drives its minds through `Mind::live`, so it gets the
+choice
+by setting `cfg.stand_choice = true` on each mind (again after a load), `body.lying` in the `Body` it
+builds (line ~858; `false` today), and mapping `Action::GetUp` in `to_intent` to the body's own
+rising (today the compile fix maps it to `Intent::Alert`, never reached while the switch is off).
+
+**The bridges here.**
+- People world (`people::world::World::stand`, hashed only when present; not in `long::ck`
+  files): `World::fall(deer, i)` and `World::faint(deer, i, ticks)` lay a person or a deer down;
+  `Body::lying` is sensed; lying, acts that need the feet are not done and `GetUp` stands the body
+  once `Lying::weak_until` has passed (else it is counted in `Stand::refused`). `Stand::auto` is the
+  old rule (up by itself after that many ticks), for comparison. Scenes: `village::stand`.
+- Stand-in world (`wild`, mode part `stand`: `Switches::stand`, tag `0x58`, and each villager's
+  `stand_choice`, set from the mode at founding and so restored by a load's rebuild):
+  `World::fall(i)`, `World::faint(i, secs)`; the body's feed carries `BodyState::lying`; the bridge
+  passes it to the scene; `Act::GetUp` (save code 18). Lying, a body doesn't walk and does only
+  eating and drinking; its posture is `Lying`. `World::x_stand` (who lies, rises and refusals) and the
+  scenes' `stand` are saved only with the part.
+
+No source gives a time to stand after a fall, so there is no gate row; the stability check stands in.
+
+Tests: `tests/stand_choice.rs` (a fallen villager hungry by a bush stands at once and eats, off it
+lies there, the old rule rises at 40 ticks; a fainted one is down for its 60 ticks, its tries
+refused, and up as soon as it can; a tired deer rests lying, then rises at once and runs when a
+person comes in sight; at dusk a little hungry it rests lying, very hungry it stands; two days of
+falls in villages of 12, three seeds: every fall ends standing within a day; the stand-in world's
+fallers stand by their own choice, the fainted one is refused first, and a run saved while they lie
+resumes as the unbroken one). `hashes::stand_runs` are among the hashes built for wasm32.
