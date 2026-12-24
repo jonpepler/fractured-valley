@@ -439,7 +439,16 @@ fn hold(view: &View, f: &Figure, look: FigureLook, min_px: f32, clock: f32) -> O
     let dots = match shows {
         Shows::Stride(i) => {
             let pics = match (kin, seen) { (Kin::Hare, Seen::Toward) => HARE_TOWARD, (Kin::Hare, _) => HARE_AWAY, (Kin::Fox, Seen::Toward) => FOX_TOWARD, (Kin::Fox, _) => FOX_AWAY, (_, Seen::Toward) => FAWN_TOWARD, _ => FAWN_AWAY };
-            Some(dots(pics[i], if kin == Kin::Hare { HARE_BOB[i] } else { 0 }, false, &g))
+            let mut out = dots(pics[i], if kin == Kin::Hare { HARE_BOB[i] } else { 0 }, false, &g);
+            // What a fox has in its mouth, under its muzzle (from behind it hides it).
+            if let (Kin::Fox, Seen::Toward, Some(food @ fv_draw::Held { shape: fv_draw::HeldShape::Lump, .. })) = (kin, seen, &f.held[0].as_ref().filter(|h| h.size.is_finite() && h.size > 0.0)) {
+                for &(col, down) in &IN_MOUTH[..in_mouth(food.size, art)] {
+                    let (col, row) = (-col, pics[i].len() as i32 - 1 - FOX_MUZZLE - down);
+                    out.retain(|d| (d.col, d.row) != (col, row));
+                    out.push(FigureDot { col, row, rgb: mouthful(food.colour, down) });
+                }
+            }
+            Some(out)
         }
         Shows::Lie(asleep) if kin != Kin::Songbird => lies(kin, f.size).map(|(rest, sleep)| {
             let (pic, side) = if asleep { (sleep, true) } else { (rest[seen as usize], seen == Seen::Side) };

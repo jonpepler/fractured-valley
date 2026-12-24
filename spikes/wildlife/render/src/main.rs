@@ -513,6 +513,10 @@ fn main() {
             lines.push(ass_esc("Pounces are illustrated: the simulation tracks how much vole the fox eats, not each leap."));
             lines.push(ass_esc("No voles are drawn. The leap is higher and its shadow darker than life (filmed foxes rise about half a metre)."));
         }
+        if let Some(i) = sim.index_of(follow).filter(|&i| sim.animals[i].load.total() > 0) {
+            // (The load is dry matter; meat is 28 % of that.)
+            lines.push(ass_esc(&format!("In its mouth: about {:.0} g of meat for its family. Drawn larger and paler than life; what kind isn't tracked.", sim.animals[i].load.total() as f32 / 280.0)));
+        }
         let text = lines.join("\\N");
         let fi = sim.index_of(follow);
         log.push(format!("tick {} {:02}:{:02} | {} | {} | {}", sim.tick, secs / 3600, secs / 60 % 60, fi.map(|i| intent_text(&sim, i)).unwrap_or("gone".into()),

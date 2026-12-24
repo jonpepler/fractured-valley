@@ -193,6 +193,20 @@ pub const BIRD_HOP: [(f32, bool, i32); 4] = [(0.2, true, 0), (0.5, false, 2), (0
 /// foreshortened, to read as bodies.
 pub const HARE_TOWARD: [Pic; 2] = [&[".K.K.", ".e.e.", ".BBB.", ".DeD.", "BBWBB", ".e.e."], &[".K.K.", ".e.e.", ".LBL.", ".DeD.", ".BWB.", ".e.e."]];
 pub const HARE_AWAY: [Pic; 2] = [&[".K.K.", ".e.e.", ".BBB.", "LLLLL", "BBKBB", "e.W.e"], &[".K.K.", ".e.e.", ".BBB.", ".LLL.", ".BKB.", ".eWe."]];
+/// Food in a small animal's mouth, an art pixel each: how many columns back
+/// from the muzzle, and rows below it; as many as [`in_mouth`] says. A limp
+/// thing held across the mouth: two deep and shaded below, never an L or a
+/// bar, which reads as a bone.
+pub const IN_MOUTH: [(i32, i32); 5] = [(0, 1), (0, 2), (1, 1), (1, 2), (2, 2)];
+/// How bright it is under its top row.
+const UNDER: f32 = 0.7;
+/// Its colour that many rows below the muzzle.
+pub fn mouthful(colour: [u8; 3], row: i32) -> [u8; 3] { if row > 1 { colour.map(|v| (v as f32 * UNDER) as u8) } else { colour } }
+/// How many art pixels of food this long (cells) shows as. EXAGGERATED: one
+/// or two more than its length (of 7 cm each), or it is lost.
+pub fn in_mouth(size: f32, art: f32) -> usize { match (size * 2.83 / art).round() as usize { 0 | 1 => 2, 2 => 4, _ => IN_MOUTH.len() } }
+/// The row (from the top) of a fox's muzzle as it comes toward us.
+pub const FOX_MUZZLE: i32 = 2;
 pub const FOX_TOWARD: [Pic; 2] = [&[".L.L.", ".BLB.", ".WKW.", ".BWB.", ".B.B.", ".K..."], &[".L.L.", ".BLB.", ".WKW.", ".BWB.", ".B.B.", "...K."]];
 pub const FOX_AWAY: [Pic; 2] = [&[".K.K.", ".BBB.", ".LLL.", ".DLD.", ".DWD.", ".K..."], &[".K.K.", ".BBB.", ".LLL.", ".DLD.", ".DWD.", "...K."]];
 pub const FAWN_TOWARD: [Pic; 2] = [&["L...L", ".LLL.", ".BLB.", "..K..", ".BBB.", ".LBL.", ".LBL.", ".B.B.", ".K.B.", "...K."], &["L...L", ".LLL.", ".BLB.", "..K..", ".BBB.", ".LBL.", ".LBL.", ".B.B.", ".B.K.", ".K..."]];

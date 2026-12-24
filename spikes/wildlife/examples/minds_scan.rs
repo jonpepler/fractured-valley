@@ -9,6 +9,7 @@
 //! intents during it), `hare-graze` (a hare grazing grass by day), `roe-edge` (a roe deer
 //! browsing in scrub or wood within 16 m of open ground or meadow, by day), `tit-roost` (a tit
 //! going to sleep in cover between 17:00 and 23:00, the run counted back over the ticks before it),
+//! `fox-carry` (a fox with food in its mouth for its family, on the move),
 //! `pounce` (each tick in which a view draws a fox pouncing on a vole, `draw::mousing`),
 //! `tit-feed` (a tit with nestlings foraging insects, by day; chick feeds counted).
 use fv_wildlife::body::{Food, Intent};
@@ -44,6 +45,7 @@ fn scene_of(s: &Sim, i: usize) -> Option<(&'static str, Option<u32>)> {
     let a = &s.animals[i];
     let day = (6..20).contains(&hour(s.tick));
     match (a.sp, a.intent) {
+        (FOX_I, _) if a.load.total() > 0 && a.moved > 0 => Some(("fox-carry", None)),
         (FOX_I, Intent::Forage { food: Food::Voles, .. }) => Some(("fox-voles", None)),
         (FOX_I, Intent::Chase { target }) => Some(("chase", Some(target))),
         (HARE_I, Intent::Forage { food: Food::Tissue(0), .. }) if day => Some(("hare-graze", None)),
@@ -101,6 +103,7 @@ fn main() {
                 r.len += 1;
                 if an.moved > 0 { r.moved += 1 }
                 if let Some(o) = r.other { if let Some(j) = s.index_of(o) { r.extra += &format!("{:?}/", short(&s.animals[j].intent)) } else { r.extra += "gone/" } }
+                if r.scene == "fox-carry" { r.extra = format!("{} mg, moved {} cm this tick, {:?}", an.load.total(), an.moved, s.valley.tile_at(an.x, an.y).hab) }
                 if r.scene == "tit-feed" { r.extra = format!("feeds {} food {:?}", feeds.get(&id).copied().unwrap_or(0), an.intent) }
                 if r.scene == "roe-forage" { r.extra = format!("{:?} on {:?} edge {}", an.intent, s.valley.tile_at(an.x, an.y).hab, edge(&s, an.x, an.y)) }
             } else {
@@ -116,7 +119,7 @@ fn main() {
         open.retain(|id, r| { let keep = seen.contains(id); if !keep { done.push(r.clone()) } keep });
     }
     done.extend(open.into_values());
-    for scene in ["fox-voles", "pounce", "chase", "hare-graze", "roe-edge", "roe-forage", "tit-roost", "tit-feed"] {
+    for scene in ["fox-voles", "fox-carry", "pounce", "chase", "hare-graze", "roe-edge", "roe-forage", "tit-roost", "tit-feed"] {
         let mut v: Vec<&Run> = done.iter().filter(|r| r.scene == scene).collect();
         v.sort_by_key(|r| std::cmp::Reverse(if scene == "chase" { r.len * 10 + r.extra.matches("Flee").count() as u32 * 20 } else { r.moved * 2 + r.len }));
         println!("== {scene}: {} runs", v.len());

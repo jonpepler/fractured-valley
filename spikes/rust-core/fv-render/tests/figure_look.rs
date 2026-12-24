@@ -411,6 +411,29 @@ fn a_moment_looks_the_same_jumped_to_as_played_to() {
     }
 }
 
+/// A small fox's food shows at its muzzle from every side but behind, at
+/// least two art pixels of it, and more of it as more.
+#[test]
+fn food_in_a_foxs_mouth_shows() {
+    let (mut r, v, _) = renderer();
+    let shape = fv_draw::Shape { tail: 190, ears: 0, bushy_tail: true, ..Default::default() };
+    for turn in 0..8 {
+        let a = turn as f32 * std::f32::consts::FRAC_PI_4;
+        let at = [12.0, 12.0, 5.0];
+        let mut look = |size: f32| {
+            let joints = standin::pose_shaped(Plan::Quadruped, at, a, 6.8, Hint::Walk, 0.3, &shape, &|_, _| at[2]);
+            let food = (size > 0.0).then_some(fv_draw::Held { size, colour: [30, 60, 240], shape: fv_draw::HeldShape::Lump });
+            let f = Figure { id: 1, plan: Plan::Quadruped, at, joints, hint: Hint::Walk, phase: 76, size: 6.8, colours: [[190, 100, 40]; 7], facing: [a.cos(), a.sin()], shape, marks: vec![(Mark::Legs, [30, 26, 26])], held: [food, None], ..Figure::default() };
+            draw(&mut r, &v, vec![f])
+        };
+        let none = look(0.0);
+        let mut shows = |size: f32| look(size).chunks(4).zip(none.chunks(4)).filter(|(a, b)| a != b).count() / 16;
+        let (some, most) = (shows(0.6), shows(1.6));
+        // (Facing 225 degrees it goes straight away from us, a picture.)
+        if turn == 5 { assert_eq!((some, most), (0, 0)) } else { assert!(some >= 2 && most > some, "turn {turn}: {some} and {most} art pixels") }
+    }
+}
+
 /// Over the body's own cells a dead animal's picture sinks away: little by
 /// little, and at the last it is next to nothing, so where it ends doesn't show.
 #[test]

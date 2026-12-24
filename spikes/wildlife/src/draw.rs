@@ -256,11 +256,22 @@ pub fn animal_figure(sim: &Sim, a: &Animal) -> Figure {
         dead: 0,
         shape: animal_shape(sim, a),
         marks,
-        held: [None, None],
+        held: [in_mouth(a.load.total()), None],
     };
     f.joints = joints(a.sp, &f, &ground_cells(&sim.valley));
     f
 }
+
+/// The food an animal carries home (`Animal::load`, mg dry), in its mouth: as long as so much
+/// meat is, at 28 % dry and a body's shape (2.2 times as long as a cube of it is wide) [U]. Its
+/// colour is a small animal's brown-grey fur, paler than life to show at that size: the load is kept as lean
+/// and fat, not as what it was.
+fn in_mouth(load_mg: i64) -> Option<fv_draw::Held> {
+    if load_mg <= 0 { return None }
+    let cm3 = load_mg as f32 / 1000.0 / 0.28;
+    Some(fv_draw::Held { size: 2.2 * cm3.cbrt() / CELL_CM, colour: PREY, shape: fv_draw::HeldShape::Lump })
+}
+const PREY: [u8; 3] = [150, 132, 112];
 
 /// One dead figure for a carcass: lying down, as big as it was when it died, `dead` rising from 1
 /// when fresh to 255 by the valley's own clock for it: the warmth since (degree-days, of the
@@ -331,6 +342,21 @@ mod tests {
     use super::*;
     use fv_draw::Mark;
     use crate::drivers::Grazer;
+
+    /// A fox carrying food home has it in its mouth, longer the more of it there is, and doesn't
+    /// pounce with it there.
+    #[test]
+    fn food_carried_home_is_in_its_mouth() {
+        let mut s = Sim::new(3, 10, 8);
+        s.place(FOX_I, true, 500, 4_000, 3_000);
+        s.animals[0].intent = Intent::Forage { x: 4_100, y: 3_000, food: Food::Voles };
+        assert!(figures(&s)[0].held == [None, None] && mousers(&s).len() == 1);
+        let long = |s: &mut Sim, mg: i64| { s.animals[0].load = crate::units::Mass::of(Sub::Lean, mg); figures(s)[0].held[0].unwrap().size };
+        // A vole (7.5 g dry) and the most a fox takes (100 g).
+        let (vole, most) = (long(&mut s, 7_500), long(&mut s, 100_000));
+        assert!((0.5..0.8).contains(&vole) && (1.3..1.8).contains(&most), "{vole} {most}");
+        assert!(mousers(&s).is_empty());
+    }
 
     #[test]
     fn one_figure_per_animal_and_carcass() {
@@ -570,9 +596,9 @@ pub fn mousing(prev: &Figure, next: &Figure, tick: u32, eaten_mg: i64, shown_s: 
 }
 
 /// The foxes that hunted voles in the tick just stepped, and how much vole (mg) each ate in it: the
-/// ones [`mousing`] is for.
+/// ones [`mousing`] is for. Not one with food in its mouth.
 pub fn mousers(sim: &Sim) -> Vec<(u32, i64)> {
-    sim.animals.iter().filter(|a| a.sp == FOX_I && matches!(a.intent, Intent::Forage { food: Food::Voles, .. }))
+    sim.animals.iter().filter(|a| a.sp == FOX_I && a.load.total() == 0 && matches!(a.intent, Intent::Forage { food: Food::Voles, .. }))
         .map(|a| (a.id, sim.diag.voles_now.iter().filter(|v| v.0 == a.id).map(|v| v.1).sum())).collect()
 }
 

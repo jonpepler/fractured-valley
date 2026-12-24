@@ -230,7 +230,7 @@ fn odd_figures_are_skipped_not_fatal() {
 }
 
 #[test]
-fn held_things_are_drawn_in_a_persons_hands_only() {
+fn held_things_are_drawn_in_a_persons_hands_and_an_animals_mouth() {
     use fv_draw::{Figure, Held, HeldShape};
     let mut sim = Sim::new(field(), Sky::afternoon());
     let mut viewer = Viewer::new();
@@ -248,10 +248,16 @@ fn held_things_are_drawn_in_a_persons_hands_only() {
         assert_eq!(m, n + 2, "{shape:?}: one more bone a hand");
         assert!(px != bare, "{shape:?} shows");
     }
-    // Ignored on an animal, and when there's nothing to draw.
+    // An animal has a mouth, for a lump, and no hands; and nothing is drawn
+    // when there's nothing to draw.
     let deer = standin::quadruped(2, [8.0, 18.0, 4.0], 0.0, 0.7, Hint::Stand, DEER);
     let lump = Held { size: 3.0, colour: [230, 40, 40], shape: HeldShape::Lump };
-    assert_eq!(draw(Figure { held: [Some(lump), None], ..deer.clone() }), draw(deer));
+    let (bare, bones) = draw(deer.clone());
+    let (px, with) = draw(Figure { held: [Some(lump), None], ..deer.clone() });
+    assert!(with == bones + 1 && px != bare);
+    for held in [[None, Some(lump)], [Some(Held { shape: HeldShape::Stick, ..lump }), None], [Some(Held { shape: HeldShape::Body, ..lump }), None], [Some(Held { size: 0.0, ..lump }), None]] {
+        assert_eq!(draw(Figure { held, ..deer.clone() }), (bare.clone(), bones));
+    }
     let nothing = Held { size: 0.0, ..lump };
     assert_eq!(draw(Figure { held: [Some(nothing), None], ..person.clone() }).1, n);
 }

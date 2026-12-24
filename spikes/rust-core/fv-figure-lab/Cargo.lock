@@ -365,8 +365,13 @@ version = "0.0.0"
 dependencies = [
  "fv-core",
  "fv-draw",
+ "fv-weather",
  "libm",
 ]
+
+[[package]]
+name = "fv-weather"
+version = "0.0.0"
 
 [[package]]
 name = "fv-wildlife"

@@ -234,7 +234,8 @@ pub struct Figure {
     pub held: [Option<Held>; 2],
 }
 
-/// Something carried in a hand.
+/// Something carried in a hand; or, `held[0]` of a four-legged animal, a
+/// [`HeldShape::Lump`] in its mouth.
 #[derive(Copy, Clone, Debug, PartialEq)]
 pub struct Held {
     /// Its longest extent, cells.

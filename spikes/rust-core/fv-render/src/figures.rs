@@ -1122,6 +1122,34 @@ pub(crate) fn bones(view: &View, figures: &[crate::held::Drawn], grade: &super::
                 push(&mut out, heel, toe, 0.027 * size, 0.02 * size, shoe, shoe, 0, [0.0; 4], [0.0; 3]);
             }
         }
+        // What a four-legged animal has in its mouth, hanging from the muzzle:
+        // a small one's as art pixels of its own colour, two to five.
+        if let (Plan::Quadruped, Some(held @ fv_draw::Held { shape: fv_draw::HeldShape::Lump, .. })) = (f.plan, &f.held[0]) {
+            let snout = joints[fv_draw::quadruped::SNOUT];
+            let tone = |rgb| super::srgb_to_linear(grade.apply(rgb));
+            if !(held.size.is_finite() && held.size > 0.0) {
+            } else if drawn.small {
+                // (A row down the screen, and a column back along the view; going
+                // up the screen its head is nearer us than its mouth, and a
+                // column on, or it would hide it.)
+                let back = if fl[0] >= fl[1] { -1.0 } else { 1.0 };
+                let back = if fl[0] + fl[1] < -0.3 { -back } else { back };
+                // (Onto the grid once, then by whole pixels: each by itself,
+                // two can round to one.)
+                let at = on_grid(snout, art, 0.5);
+                for &(col, row) in &crate::small_looks::IN_MOUTH[..crate::small_looks::in_mouth(held.size, art)] {
+                    let s = 0.25 * art * back * col as f32;
+                    let p = [at[0] + s, at[1] - s, at[2] - 0.5 * art * row as f32];
+                    let c = tone(crate::small_looks::mouthful(held.colour, row));
+                    push(&mut out, p, p, PERCHED_DOT * art, PERCHED_DOT * art, c, c, 0, [0.0; 4], [0.0; 3]);
+                }
+            } else {
+                let r = 0.35 * held.size.min(HELD_MAX * size);
+                let p = [snout[0], snout[1], snout[2] - r];
+                let c = tone(held.colour);
+                push(&mut out, p, p, r, r, c, c, 0, [0.0; 4], [0.0; 3]);
+            }
+        }
         // What the hands hold, lit and outlined like the body: a lump in
         // the fist, a stick along the forearm and on past the hand, a
         // bundle slung under the arm against the hip.

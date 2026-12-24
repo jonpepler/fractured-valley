@@ -482,7 +482,7 @@ fn main() {
     }
     if args.len() >= 3 && args[1] == "rest" {
         let out = args.iter().position(|a| a == "--out").map_or(".".to_string(), |i| args[i + 1].clone());
-        return rest::turns(&args[2], &out, args.iter().any(|a| a == "--dead"));
+        return rest::turns(&args[2], &out, args.iter().any(|a| a == "--dead"), args.iter().any(|a| a == "--food"));
     }
     if args.len() >= 3 && args[1] == "round" {
         let get = |k: &str| args.iter().position(|a| a == k).map(|i| args[i + 1].clone());
