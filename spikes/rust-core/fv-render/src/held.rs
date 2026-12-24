@@ -34,6 +34,9 @@ impl<'a> Drawn<'a> {
     pub fn as_is(f: &'a Figure) -> Drawn<'a> { Drawn { figure: Cow::Borrowed(f), dots: None, small: false } }
 }
 
+/// How long the shadow of an animal lying toward us or away is, of one seen from the side.
+const END_ON_SHADOW: f32 = 0.65;
+
 /// Which way the camera sees it.
 #[derive(Copy, Clone, PartialEq, Debug)]
 enum Seen { Side, Toward, Away }
@@ -204,9 +207,9 @@ fn kin(f: &Figure, across: f32) -> Kin {
 
 /// An animal's pictures lying down: resting from the side, toward us and away;
 /// and asleep. None for one they don't fit.
-fn lies(kin: Kin, size: f32) -> Option<([Pic; 3], Pic)> {
-    let of = [(Kin::Hare, HARE_LIES, HARE_REST, HARE_SLEEP), (Kin::Fox, FOX_LIES, FOX_REST, FOX_SLEEP), (Kin::Roe, FAWN_LIES, FAWN_REST, FAWN_SLEEP), (Kin::Roe, ROE_LIES, ROE_REST, ROE_SLEEP), (Kin::Hare, LEVERET_LIES, [LEVERET; 3], LEVERET), (Kin::Fox, CUB_LIES, [CUB; 3], CUB)];
-    of.into_iter().find(|x| x.0 == kin && x.1.contains(&size)).map(|x| (x.2, x.3))
+fn lies(kin: Kin, size: f32) -> Option<[[Pic; 3]; 2]> {
+    let of = [(Kin::Hare, HARE_LIES, HARE_REST, HARE_SLEEP), (Kin::Fox, FOX_LIES, FOX_REST, FOX_SLEEP), (Kin::Roe, FAWN_LIES, FAWN_REST, FAWN_SLEEP), (Kin::Roe, ROE_LIES, ROE_REST, ROE_SLEEP), (Kin::Hare, LEVERET_LIES, [LEVERET; 3], [LEVERET; 3]), (Kin::Fox, CUB_LIES, [CUB; 3], [CUB; 3])];
+    of.into_iter().find(|x| x.0 == kin && x.1.contains(&size)).map(|x| [x.2, x.3])
 }
 
 /// An animal lying dead, and its bones.
@@ -432,8 +435,11 @@ fn hold(view: &View, f: &Figure, look: FigureLook, min_px: f32, clock: f32) -> O
         Shows::Body(_) => { g.facing = way; f.joints.iter().map(|j| add(*j, sub(at, f.at))).collect() }
         _ => Vec::new(),
     };
-    // A picture from the side has its shadow lie that way too.
-    if matches!(shows, Shows::Dead if seen == Seen::Side) || matches!(shows, Shows::Lie(asleep) if asleep || seen == Seen::Side) { let k = std::f32::consts::FRAC_1_SQRT_2; g.facing = if facing[0] >= facing[1] { [k, -k] } else { [-k, k] } }
+    // A picture from the side has its shadow lie that way too; so has one
+    // lying toward us or away, but shorter: a streak down the screen isn't on
+    // the ground it lies on.
+    if matches!(shows, Shows::Dead if seen == Seen::Side) || matches!(shows, Shows::Lie(_)) { let k = std::f32::consts::FRAC_1_SQRT_2; g.facing = if facing[0] >= facing[1] { [k, -k] } else { [-k, k] } }
+    if matches!(shows, Shows::Lie(_)) && seen != Seen::Side && kin != Kin::Songbird { g.size *= END_ON_SHADOW }
     dress(&mut g, kin, shows);
     let left = facing[0] < facing[1];
     let dots = match shows {
@@ -450,12 +456,10 @@ fn hold(view: &View, f: &Figure, look: FigureLook, min_px: f32, clock: f32) -> O
             }
             Some(out)
         }
-        Shows::Lie(asleep) if kin != Kin::Songbird => lies(kin, f.size).map(|(rest, sleep)| {
-            let (pic, side) = if asleep { (sleep, true) } else { (rest[seen as usize], seen == Seen::Side) };
-            dots(pic, 0, left && side, &g)
-        }),
+        Shows::Lie(asleep) if kin != Kin::Songbird => lies(kin, f.size).map(|of| dots(of[asleep as usize][seen as usize], 0, left && seen == Seen::Side, &g)),
         // One that died curled up or bedded lies as it slept.
-        Shows::Dead if f.hint == Hint::Sleep => lies(kin, f.size).map(|(_, sleep)| {
+        Shows::Dead if f.hint == Hint::Sleep => lies(kin, f.size).map(|[_, sleep]| {
+            let (sleep, left) = (sleep[seen as usize], left && seen == Seen::Side);
             let pic: ([i32; 2], Pic, Pic) = ([sleep[0].len() as i32 / 2, 1], sleep, &[]);
             if f.phase == fv_draw::OVER_ITS_BODY { return sinking(pic, left, &g) }
             let mut out = remains(pic, left, &g);
@@ -735,14 +739,16 @@ mod tests {
         }
     }
 
-    /// A known gap (fv-soak/known-gaps/, WO30, 23 Dec 2026).
     #[test]
-    #[should_panic(expected = "a sleeper facing us is drawn as one from the side")]
     fn a_sleeper_is_drawn_the_way_it_lies() {
         let v = field();
         let k = 0.7071;
-        let asleep = |facing| frame(&v, &Figure { size: 11.5, facing, ..fawn([20.0, 20.0, 5.0], Hint::Sleep, 0.0) }, 0.0).1.expect("a picture");
-        assert_ne!(asleep([k, k]), asleep([k, -k]), "a sleeper facing us is drawn as one from the side");
+        let at = [20.0, 20.0, 5.0];
+        for f in [hare(at, Hint::Sleep, 0.0), fox(at, Hint::Sleep, 0.0), fawn(at, Hint::Sleep, 0.0), Figure { size: 11.5, ..fawn(at, Hint::Sleep, 0.0) }, tit(at, Hint::Sleep, 0.0)] {
+            let asleep = |facing| frame(&v, &Figure { facing, joints: vec![], ..f.clone() }, 0.0).1.expect("a picture");
+            let turned = [asleep([k, -k]), asleep([k, k]), asleep([-k, -k])];
+            assert!(turned[0] != turned[1] && turned[1] != turned[2] && turned[2] != turned[0], "size {}: drawn the same two ways round", f.size);
+        }
     }
 
     #[test]
@@ -902,8 +908,8 @@ mod tests {
     /// Every row of a picture as long as the rest, in letters that are drawn.
     #[test]
     fn pictures_are_well_formed() {
-        let all: Vec<Pic> = [ROE_REST, FAWN_REST, FOX_REST, HARE_REST, BIRD_SLEEP].concat().into_iter()
-            .chain([ROE_SLEEP, FAWN_SLEEP, FOX_SLEEP, HARE_SLEEP, LEVERET, CUB, BIRD_STAND, BIRD_CROUCH]).chain(BIRD_FLIGHT.concat())
+        let all: Vec<Pic> = [ROE_REST, FAWN_REST, FOX_REST, HARE_REST, ROE_SLEEP, FAWN_SLEEP, FOX_SLEEP, HARE_SLEEP, BIRD_SLEEP].concat().into_iter()
+            .chain([LEVERET, CUB, BIRD_STAND, BIRD_CROUCH]).chain(BIRD_FLIGHT.concat())
             .chain([ROE_DEAD, FAWN_DEAD, FOX_DEAD, HARE_DEAD, YOUNG_DEAD, BIRD_DEAD].into_iter().flatten().map(|(_, coat, _)| coat))
             .chain([HARE_TOWARD, HARE_AWAY, FOX_TOWARD, FOX_AWAY, FAWN_TOWARD, FAWN_AWAY].concat()).collect();
         for pic in all {

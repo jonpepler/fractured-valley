@@ -219,7 +219,7 @@ pub const SPOT_EVERY: i32 = 4;
 pub const SPOT_SET_OVER: i32 = 2;
 /// Resting and asleep, from field photos (listed with the research, in the
 /// store's `rest-poses.md`): side-on facing right, then resting toward us and
-/// away. (A sleeper is a bundle with no way to it: always from the side.)
+/// away; asleep the same. (How a sleeper looks from ahead and behind is by eye.)
 /// With each, the lengths it fits.
 /// A roe bedded: on its brisket, legs folded under, neck and ears up; asleep,
 /// the neck bent back and the head along the flank.
@@ -229,14 +229,22 @@ pub const ROE_REST: [Pic; 3] = [
     &[".A...A.", "L.A.A.L", ".LLLLL.", ".KLLLK.", "..BKB..", "..WWW..", ".LLBLL.", "LLLBLLL", "BLLBLLB", ".KKDKK."],
     &[".A...A.", "L.A.A.L", ".BBBBB.", "..BBB..", ".LLLLL.", "LLLLLLL", "LLRRRLL", "BRRRRRB", ".KBBBK."],
 ];
-pub const ROE_SLEEP: Pic = &[".......A.A..", ".......L.L..", "..LLLLLHHHL.", ".LLLLLHHDHLL", "RLLLLKHHHDLB", "RLLLDWHHDDLB", ".BKKDDDDBKKB"];
+pub const ROE_SLEEP: [Pic; 3] = [
+    &[".......A.A..", ".......L.L..", "..LLLLLHHHL.", ".LLLLLHHDHLL", "RLLLLKHHHDLB", "RLLLDWHHDDLB", ".BKKDDDDBKKB"],
+    &["..LLL.L.L", ".LLLLLHHH", "LLLLLHHHH", "LBLLLHDHL", "LBBLBHHWK", ".KKBBKKB."],
+    &["..LLL.L.L", ".LLLLLHHH", "LLLLLLHHH", "LLRRRLHHB", "BRRRRRBHB", ".KBBBKBB."],
+];
 pub const FAWN_LIES: std::ops::RangeInclusive<f32> = 4.3..=8.5;
 pub const FAWN_REST: [Pic; 3] = [
     &["....L.L", "....LLK", "LSL.L..", "RLSLSB.", ".KBKBB."],
     &["L...L", ".LLL.", "..K..", "BLLLB", "LSLSL", ".KBK."],
     &["L...L", ".BBB.", "LSLSL", "LRRRL", ".KBK."],
 ];
-pub const FAWN_SLEEP: Pic = &["...L.L.", ".LSHHL.", "RSKHHDS", ".KBDBKB"];
+pub const FAWN_SLEEP: [Pic; 3] = [
+    &["...L.L.", ".LSHHL.", "RSKHHDS", ".KBDBKB"],
+    &["...L.L", ".LSLHH", "LSLLDH", "LBSLHK", ".KBKB."],
+    &["...L.L", ".LSLHH", "LSLSLH", "LRRRLB", ".KBKB."],
+];
 /// A fox lying up, its brush round in front; asleep, curled in a ring, the
 /// haunch highest, the head on the brush.
 pub const FOX_LIES: std::ops::RangeInclusive<f32> = 4.3..=7.5;
@@ -245,12 +253,20 @@ pub const FOX_REST: [Pic; 3] = [
     &[".L.L..", ".LLL..", ".WKW..", "BWWWB.", "LLLLLL", ".KBKWW"],
     &[".K.K..", ".BBB..", "LLLLL.", "LLLLLL", "BLLLWW"],
 ];
-pub const FOX_SLEEP: Pic = &[".LLL...", "LLLLL.L", "LLLDLLD", "BLLWLWB", ".BLLKWW"];
+pub const FOX_SLEEP: [Pic; 3] = [
+    &[".LLL...", "LLLLL.L", "LLLDLLD", "BLLWLWB", ".BLLKWW"],
+    &["...L.L", ".LLLLL", "LLLDLD", "LLLWKW", "BBLLWW"],
+    &["..LL.K", ".LLLLL", "LLLLLL", "BLLLLL", ".BBLWW"],
+];
 /// A hare in its form: a long low loaf, highest at the haunches, the ears flat
 /// along the back; asleep, flatter, its chin down.
 pub const HARE_LIES: std::ops::RangeInclusive<f32> = 4.3..=7.0;
 pub const HARE_REST: [Pic; 3] = [&[".LL....", "LLLKeLL", "BLLLLKL", ".eBBBee"], &[".B.B.", "BLLLB", "LKLKL", ".eLe."], &[".KBK.", "BLLLB", "BLKLB"]];
-pub const HARE_SLEEP: Pic = &[".LLL...", "LLLKeeL", "BeBLLBB"];
+pub const HARE_SLEEP: [Pic; 3] = [
+    &[".LLL...", "LLLKeeL", "BeBLLBB"],
+    &[".LLL..", "LLLKeL", "BeBLLD"],
+    &[".LLL.", "LeLeL", "BLKLB"],
+];
 /// A leveret, and a cub in its first weeks: no more than a small lump.
 pub const LEVERET_LIES: std::ops::RangeInclusive<f32> = 0.0..=4.3;
 pub const LEVERET: Pic = &[".LL.", "LKeL"];
