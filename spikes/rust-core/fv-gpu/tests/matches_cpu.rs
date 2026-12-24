@@ -616,7 +616,7 @@ fn mist_among_grass_settles_the_same_on_the_gpu() {
     use fv_core::cell::Cell;
     use fv_core::substance::*;
     use fv_core::world::World;
-    compare_three_on(|| {
+    let scene = || {
         let t = celsius(8);
         let mut w = World::new(8, 8, 8, 1, t);
         let subs = w.subs.clone();
@@ -629,5 +629,13 @@ fn mist_among_grass_settles_the_same_on_the_gpu() {
             w.set(x, y, 3, g);
         }}
         Sim::new(w, Sky::NIGHT)
-    }, 30, false);
+    };
+    // Settling ran: the mist thinned and the blades got wetter.
+    let mut sim = scene();
+    let drops = |s: &Sim| s.world.cells.iter().map(|c| c.gas[Gas::Droplets as usize].0).sum::<i64>();
+    let water = |s: &Sim| s.world.cells.iter().map(|c| c.water.0).sum::<i64>();
+    let (d0, w0) = (drops(&sim), water(&sim));
+    for _ in 0..30 { sim.step() }
+    assert!(drops(&sim) < d0 && water(&sim) > w0, "mist settled: drops {d0} → {}, water {w0} → {}", drops(&sim), water(&sim));
+    compare_three_on(scene, 30, false);
 }
