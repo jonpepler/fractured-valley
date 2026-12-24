@@ -1,3 +1,5 @@
 # engine's known gaps (README.md here).
 # test	file	owner	waiting for
 a_load_more_than_enough_breaks_the_plank_too	fv-body/tests/bridge.rs	engine	filed 2026-12-23: the structure check takes a sag over 1 cm for a mechanism and breaks nothing (found by WO24)
+a_refined_patch_in_the_default_breeze	fv-core/tests/gen_world.rs	engine	filed 2026-12-23: the fine-flow window coupling item (refined windows carry the breeze)
+the_plume_over_a_campfire_is_as_hot_as_mccaffrey_measured	fv-core/tests/reality.rs	engine	filed 2026-12-23: a decision on the window it reads the fire over (steady 85-120 s passes)

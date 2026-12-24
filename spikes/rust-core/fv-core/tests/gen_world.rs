@@ -849,7 +849,10 @@ fn a_quiet_refined_patch_stays_at_rest() {
 /// side and 0–5 mm/s through the middle. Un-ignored by the fine-flow window
 /// coupling item, which fixes it.
 #[test]
-#[ignore = "known failing: refined windows don't carry the breeze; fixed by the fine-flow window coupling item"]
+// A known gap (fv-soak/known-gaps.tsv): refined windows don't carry the
+// breeze (104 mm/s and the ring 3.72 % off at 23 Dec); closed by the
+// fine-flow window coupling item, which turns this back into a plain test.
+#[should_panic(expected = "a face of the fine flow differs from the coarse flow's by")]
 fn a_refined_patch_in_the_default_breeze() {
     use fv_core::transport::FaceVelocity;
     let g = Generator::new(11, GenParams::default());

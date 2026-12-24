@@ -751,10 +751,11 @@ fn row4_at_scale_long_strip() {
     strip_row4(Strip { nx: 256, nz: 16, wind: 1_000, ticks: 1_000, coarse_from: 2 }, "row 4, 25.6 m", 0.2);
 }
 
-/// Any strip: NX, NZ (cells), WIND (mm/s), TICKS, FROM (brick x).
-#[test]
-#[ignore]
-fn explore_strip() {
+/// Any strip: NX, NZ (cells), WIND (mm/s), TICKS, FROM (brick x), SPARSE
+/// (0 or 1), from the environment. A tool, not a test: `cargo run --release
+/// -p fv-core --example explore_strip` (which builds this file as a module).
+#[allow(dead_code)]
+pub fn explore_strip() {
     let v = |k: &str, d: i64| std::env::var(k).ok().map(|s| s.parse().unwrap()).unwrap_or(d);
     let s = Strip { nx: v("NX", 128) as usize, nz: v("NZ", 16) as usize, wind: v("WIND", 1_000), ticks: v("TICKS", 400) as u64, coarse_from: v("FROM", 2) as i32 };
     strip_row4_with(s, "explore", 0.0, v("SPARSE", 0) != 0);
