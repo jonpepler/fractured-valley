@@ -64,7 +64,12 @@ fn wide_div_declines_only_when_the_quotient_wont_fit() {
     assert_eq!(wide_div_u64(u128::MAX, u64::MAX), None);
     assert_eq!(wide_div_u64(1, 0), None);
     assert_eq!(wide_div_u64((u64::MAX as u128) << 64, u64::MAX), None);
-    assert_eq!(wide_div_u64(((u64::MAX - 1) as u128) << 64 | u64::MAX as u128, u64::MAX), Some(u64::MAX));
+    // A quotient that fits, by a divisor of 2³² or more: x86-64's one `div`
+    // does it; elsewhere `wide_div_u64` declines by design (its long
+    // division takes 32-bit digits) and `div_u128` does the 128-bit divide.
+    let n = ((u64::MAX - 1) as u128) << 64 | u64::MAX as u128;
+    assert_eq!(wide_div_u64(n, u64::MAX), if cfg!(target_arch = "x86_64") { Some(u64::MAX) } else { None });
+    assert_eq!(n / u64::MAX as u128, u64::MAX as u128);
     assert_eq!(wide_div_u64(1 << 64, 3), Some(((1u128 << 64) / 3) as u64));
     let mut r = Rng(12345);
     for _ in 0..1_000_000 {
