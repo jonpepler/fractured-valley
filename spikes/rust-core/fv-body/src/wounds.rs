@@ -1,0 +1,161 @@
+//! Wounds on a body (WO24): what WO23's `fv-wounds` decides, done with matter.
+//!
+//! `fv-wounds` says how fast a wound bleeds, clots and heals, and when so much
+//! blood is gone that a body goes down or dies. Here that blood leaves the body
+//! and soaks into the ground ([`crate::Bodies::bleed`]), whoever is down falls
+//! and lies there, and whoever dies of it is given to the caller as every
+//! other death is.
+//!
+//! - **Who is hurt** is the caller's to say ([`crate::Bodies::wound`]). Only a hard
+//!   landing hurts by itself, a person, an animal or a bird ([`of_fall`]).
+//! - **Each second** ([`crate::HEAT_EVERY`]): the blood lost goes on the body's
+//!   bill ([`Body::bleeds`]) and leaves in whole drops. What can't (rock all
+//!   round, `bleed`) stays on it for good, and is written down
+//!   ([`Body::unbled`]).
+//! - **Down** ([`Faint::Down`]): a person collapses (`collapse`), an animal lies
+//!   down, and one that has fallen stays where it is; it can do nothing it is
+//!   asked ([`crate::Outcome::Refused`]). [`crate::Outcome::Down`] once it lies. With
+//!   blood enough again it can, and gets up. **To be replaced:** getting up is
+//!   its mind's to choose ([`crate::Act::Stand`] does it), but none chooses to
+//!   yet, so for now it does by itself ([`Bodies::comes_to`]; known gap).
+//! - **Blood made good** comes from the water in its tissue, so the drier it is
+//!   the slower ([`refill`]).
+//! - **Dying** ([`Faint::Dying`]): it comes down if it hasn't, and
+//!   [`crate::Outcome::Collapsed`] tells the caller to call [`crate::Bodies::die`].
+//!   That is said once.
+//!
+//! Gaps: the weakness wounds leave ([`Body::weakness`]) slows nobody yet; the
+//! blood `fv-wounds` counts as made good isn't grown back as tissue; a bird
+//! that is down sits where it is; getting up from where it fell jumps to the
+//! pose of one who has fallen; no figure was found for a hare's blood or a
+//! bird's (a deer's is used); harm from falls ([`Body::harm`]) is kept beside this
+//! and kills nobody by itself.
+
+use crate::body::*;
+use crate::{bleed::DROP, collapse, fresh_cells, walk, wild, Bodies, HEAT_EVERY};
+use fv_core::sim::Sim;
+pub use fv_wounds::{Cause, Depth, Site, Wound, Wounds};
+
+/// Blood's mass, µg a µL \[U\]: 1.06 g a mL is the figure usually given.
+pub const BLOOD: i64 = 1_060;
+
+/// Whether its wounds have put a body down.
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Hash)]
+pub enum Faint { #[default] No, Down, Dying }
+
+/// Whose blood figures a body goes by.
+pub fn species(b: &Build) -> fv_wounds::Species {
+    match b.plan {
+        Plan::Biped => fv_wounds::HUMAN,
+        // (A fox is short in the leg and no hare: `pose::coat` tells them so.)
+        Plan::Quadruped(_) if *b == Build::FOX => fv_wounds::DOG,
+        _ => fv_wounds::DEER,
+    }
+}
+
+/// How fast it makes blood good, ‰ of the usual: all of it while it is short of
+/// no water, none at [`DRY`] ‰ of its mass short \[U\].
+pub fn refill(b: &Body) -> u32 {
+    let dry = (b.build.mass as i128 * DRY as i128 / 1000).max(1);
+    (1000 - (b.thirst as i128 * 1000 / dry).clamp(0, 1000)) as u32
+}
+/// Short of this much of its mass in water, ‰, it makes none. (Losing a third of
+/// its blood itself leaves it short of about 7.)
+pub const DRY: i64 = 20;
+
+/// Its mass whole: its blood is a share of that, not of what is left of it.
+fn grams(b: &Body) -> u32 { (b.build.mass / 1_000_000).clamp(1, u32::MAX as i64) as u32 }
+
+/// The wound a landing with `harm` ‰ leaves, by a throw of 1000: worst first on
+/// the legs, which meet the ground \[U\].
+pub fn of_fall(harm: u32, coin: u32) -> Option<(Site, Depth)> {
+    let depth = match harm { 0 => return None, 1..=99 => Depth::Bruise, 100..=399 => Depth::Cut, _ => Depth::Deep };
+    let site = match coin % 1000 { 0..=549 => Site::Leg, 550..=749 => Site::Arm, 750..=864 => Site::Chest, 865..=914 => Site::Abdomen, _ => Site::Head };
+    Some((site, depth))
+}
+
+impl Body {
+    /// How much weaker its wounds make it, ‰ (`fv-wounds`).
+    pub fn weakness(&self) -> u32 { self.wounds.weakness(grams(self), species(&self.build)) }
+}
+
+impl Bodies {
+    /// Body `id` is wounded. Whether a deep wound opens a big vessel is a throw
+    /// of the world's dice. Returns the wound (for infection, say), or `None` if
+    /// there is no such body.
+    pub fn wound(&mut self, id: u64, cause: Cause, site: Site, depth: Depth, sim: &Sim) -> Option<Wound> {
+        let w = &sim.world;
+        let b = self.list.iter_mut().find(|b| b.id == id)?;
+        let coin = fv_core::rng::hash(w.seed ^ 0x776f_756e_64, id, w.tick, b.wounds.list.len() as u64) % 1000;
+        let g = grams(b);
+        // (Its clock is in seconds.)
+        Some(b.wounds.add(cause, site, depth, (w.tick / HEAT_EVERY) as u32, coin as u32, g))
+    }
+
+    /// After every tick's acts: landings hurt, and once a second wounds bleed.
+    pub(crate) fn bleeding(&mut self, sim: &mut Sim, out: &mut Vec<(u64, Outcome)>) {
+        for k in 0..out.len() {
+            let (id, Outcome::Fell { harm, .. }) = out[k] else { continue };
+            let coin = fv_core::rng::hash(sim.world.seed ^ 0x6661_6c6c, id, sim.world.tick, 0) % 1000;
+            if let Some((site, depth)) = of_fall(harm, coin as u32) { self.wound(id, Cause::Fall, site, depth, sim); }
+        }
+        if sim.world.tick % HEAT_EVERY != 0 { return }
+        let hurt: Vec<u64> = self.list.iter().filter(|b| b.faint == Faint::Down || !b.wounds.list.is_empty() || b.wounds.lost_ul > 0).map(|b| b.id).collect();
+        for id in hurt {
+            let b = self.get_mut(id).unwrap();
+            let s = b.wounds.step(grams(b), species(&b.build), (HEAT_EVERY / 20) as u32, refill(b));
+            // Healed, and all its blood back: nothing left to count.
+            if b.wounds.list.is_empty() && b.wounds.lost_ul == 0 { b.wounds = Wounds::default() }
+            b.bleeds += s.lost_ul as i64 * BLOOD;
+            let due = b.bleeds / DROP * DROP;
+            if due > 0 {
+                let gone = self.bleed(id, due, sim).map_or(0, |d| d.mass);
+                let b = self.get_mut(id).unwrap();
+                b.bleeds -= due;
+                b.unbled += due - gone;
+            }
+            let was = self.get_mut(id).unwrap().faint;
+            match (was, s.dead, s.down) {
+                (Faint::Dying, ..) => {}
+                (_, true, _) => { self.collapse(id, sim); }
+                (Faint::No, _, true) => self.goes_down(id, sim, out),
+                (Faint::Down, _, false) => self.comes_to(id, sim),
+                _ => {}
+            }
+        }
+    }
+
+    /// It can't stay up.
+    fn goes_down(&mut self, id: u64, sim: &mut Sim, out: &mut Vec<(u64, Outcome)>) {
+        self.let_go(id, &sim.world);
+        fresh_cells(sim);
+        let w = &sim.world;
+        let b = self.get_mut(id).unwrap();
+        // One in the air comes to the ground first; a bird there falls.
+        if wild::flying(b) { b.lift_feet(); b.mode = Mode::Fall { from_z: b.pos[2] } }
+        if matches!(b.mode, Mode::Fall { .. } | Mode::Pounce(_)) && b.build.plan != Plan::Biped { return }
+        b.faint = Faint::Down;
+        // (One who has fallen lies already: `Mode::Lie` waits.)
+        if matches!(b.mode, Mode::Lie { .. }) { out.push((id, Outcome::Down)); return }
+        if collapse::start(b, w, w.tick) { return }
+        if b.build.quad().is_some() {
+            if !matches!(&b.mode, Mode::Posture(p) if p.posture.lying()) {
+                wild::leave(b);
+                walk::stop(b, w);
+                wild::start(b, w, wild::Posture::Bedded);
+                return;
+            }
+        } else if b.build.plan != Plan::Biped { walk::stop(b, w) }
+        out.push((id, Outcome::Down));
+    }
+
+    /// It has blood enough again, and gets up (to be replaced: module docs).
+    fn comes_to(&mut self, id: u64, sim: &mut Sim) {
+        let b = self.get_mut(id).unwrap();
+        // (Not before it has finished falling.)
+        if matches!(b.mode, Mode::Collapse(_)) && !collapse::down(b) { return }
+        b.faint = Faint::No;
+        // (One who had fallen gets up by `Mode::Lie`'s own timer.)
+        if matches!(b.mode, Mode::Collapse(_) | Mode::Posture(_)) { self.act(id, crate::Act::Stand, sim); }
+    }
+}

@@ -12,7 +12,9 @@
 //! Between them, whoever drives the bodies keeps what [`crate::Bodies::step`]
 //! last gave it: outcomes are given out once.
 //!
-//! ## Layout (version 20, the byte 'K': as v19 with
+//! ## Layout (version 21, the byte 'L': as v20 with a body's
+//! wounds (a length and `fv-wounds`'s own bytes), `bleeds`, `unbled` and `faint` after its
+//! `urea_owed`, and outcome 21. Version 20, 'K', was v19 with
 //! `Bodies::pours` after `soaked_q`. Version 19, 'J', was v18 with a body's `bladder`,
 //! `urea` and `urea_owed` after its `thirst`, `Bodies::wetted` at the end, and outcome 20. Version 18, 'I', was v17 with `Bodies::dries` at the end. Version 17, 'H', was v16 with drinking, mode
 //! 13, and its outcome, 19. Version 16, 'G', was v15 with a body's `thirst`
@@ -42,7 +44,7 @@
 //! 2 was v1 plus a build's mass and plan, and a body's fore feet and gait)
 //!
 //! ```text
-//! "FVBK"                       magic: "FVB" + version byte b'K' (twenty)
+//! "FVBL"                       magic: "FVB" + version byte b'L' (twenty-one)
 //! u32 n, then n × Body          in list order
 //! u32 m, then m × ([i64;3] cell, i64 µN)   Bodies::loads, as is
 //! u32 k, then k × (u64 id, Outcome)        Bodies::pending, in order
@@ -71,12 +73,13 @@ use crate::fly::{Flying, Stage as FStage};
 use crate::joint::{Joint, Role, Stage};
 use crate::rest::{Resting, Stage as RStage, Then};
 use crate::wild::{Posing, Posture, Pouncing, Stage as PStage};
+use crate::wounds::Faint;
 use crate::Bodies;
 use fv_core::ext_tags::BODIES;
 use fv_core::sim::Sim;
 
 /// The format's magic: "FVB" and the version.
-pub const MAGIC: &[u8; 4] = b"FVBK";
+pub const MAGIC: &[u8; 4] = b"FVBL";
 
 /// Every body and the loads, as bytes.
 pub fn encode(b: &Bodies) -> Vec<u8> {
@@ -187,7 +190,7 @@ impl W {
 
 fn put_body(w: &mut W, b: &Body) {
     let Body {
-        id, build, frame, lean, pos, vel, facing, mode, feet, phase, swing, hands, store, heat, stomach_mass, stomach, gut_water, gut_heat, gut_ash, thirst, bladder, urea, urea_owed, absorbed, absorbed_q, harm,
+        id, build, frame, lean, pos, vel, facing, mode, feet, phase, swing, hands, store, heat, stomach_mass, stomach, gut_water, gut_heat, gut_ash, thirst, bladder, urea, urea_owed, wounds, bleeds, unbled, faint, absorbed, absorbed_q, harm,
         start_energy, start_mass, taken, given, taken_mass, given_mass, gravity_work, starving, fore, gait,
         active_sum, asleep,
     } = b;
@@ -214,6 +217,12 @@ fn put_body(w: &mut W, b: &Body) {
     w.i64(*bladder);
     w.i64(*urea);
     w.i64(*urea_owed);
+    let v = wounds.to_bytes();
+    w.len(v.len());
+    w.0.extend_from_slice(&v);
+    w.i64(*bleeds);
+    w.i64(*unbled);
+    w.u8(match faint { Faint::No => 0, Faint::Down => 1, Faint::Dying => 2 });
     w.i64(*absorbed);
     w.i128(*absorbed_q);
     w.u32(*harm);
@@ -523,6 +532,7 @@ fn put_outcome(w: &mut W, o: &Outcome) {
         Outcome::Collapsed => w.u8(18),
         Outcome::Drank { mass } => { w.u8(19); w.i64(*mass) }
         Outcome::Relieved { mass } => { w.u8(20); w.i64(*mass) }
+        Outcome::Down => w.u8(21),
     }
 }
 
@@ -590,6 +600,10 @@ fn get_body(r: &mut R) -> Result<Body, String> {
         bladder: r.i64()?,
         urea: r.i64()?,
         urea_owed: r.i64()?,
+        wounds: get_wounds(r)?,
+        bleeds: r.i64()?,
+        unbled: r.i64()?,
+        faint: match r.tag("faint", 2)? { 0 => Faint::No, 1 => Faint::Down, _ => Faint::Dying },
         absorbed: r.i64()?,
         absorbed_q: r.i128()?,
         harm: r.u32()?,
@@ -633,6 +647,14 @@ fn get_plant(r: &mut R) -> Result<Plant, String> { Ok(Plant { cell: r.i64s()?, a
 
 fn get_held(r: &mut R) -> Result<Held, String> {
     Ok(Held { substance: r.u8()?, solid: r.i64s()?, water: r.i64()?, energy: r.i128()? })
+}
+
+/// `fv-wounds` has its own layout, with its version.
+fn get_wounds(r: &mut R) -> Result<fv_wounds::Wounds, String> {
+    let n = r.len()?;
+    let mut v = Vec::with_capacity(n.min(1 << 12));
+    for _ in 0..n { v.push(r.u8()?) }
+    fv_wounds::Wounds::from_bytes(&v).ok_or_else(|| "fv-body save: bad wounds".into())
 }
 
 fn get_mode(r: &mut R) -> Result<Mode, String> {
@@ -811,7 +833,7 @@ fn get_taking(r: &mut R) -> Result<Taking, String> {
 }
 
 fn get_outcome(r: &mut R) -> Result<Outcome, String> {
-    Ok(match r.tag("outcome", 20)? {
+    Ok(match r.tag("outcome", 21)? {
         0 => Outcome::Arrived,
         1 => Outcome::Stopped,
         2 => Outcome::Interrupted,
@@ -832,6 +854,7 @@ fn get_outcome(r: &mut R) -> Result<Outcome, String> {
         17 => Outcome::Landed { miss: r.i64()? },
         18 => Outcome::Collapsed,
         19 => Outcome::Drank { mass: r.i64()? },
-        _ => Outcome::Relieved { mass: r.i64()? },
+        20 => Outcome::Relieved { mass: r.i64()? },
+        _ => Outcome::Down,
     })
 }

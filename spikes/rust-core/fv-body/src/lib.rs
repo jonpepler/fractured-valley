@@ -34,6 +34,7 @@ pub mod urine;
 pub mod walk;
 pub mod water;
 pub mod wild;
+pub mod wounds;
 
 use body::*;
 use fv_core::sim::Sim;
@@ -207,7 +208,13 @@ impl Bodies {
         }
         let pending = &mut self.pending;
         let b = self.list.iter_mut().find(|b| b.id == id)?;
-        if matches!(b.mode, Mode::Fall { .. } | Mode::Lie { .. } | Mode::Collapse(_)) { return Some(Outcome::Refused) }
+        if matches!(b.mode, Mode::Fall { .. } | Mode::Lie { .. }) || b.faint != wounds::Faint::No { return Some(Outcome::Refused) }
+        if matches!(b.mode, Mode::Collapse(_)) {
+            // Come to, it can choose to get up, and nothing else till it has.
+            if act != Act::Stand || !collapse::down(b) { return Some(Outcome::Refused) }
+            b.mode = Mode::Lie { ticks: collapse::GETS_UP };
+            return None;
+        }
         // In the air, or landing, a pounce runs its course.
         if matches!(&b.mode, Mode::Pounce(p) if p.stage != wild::Stage::Crouch) { return Some(Outcome::Refused) }
         // Pushing off or in the air, a bird can only re-aim.
@@ -305,7 +312,13 @@ impl Bodies {
     /// is coming down already.
     pub fn collapse(&mut self, id: u64, sim: &Sim) -> bool {
         let Some(i) = self.list.iter().position(|b| b.id == id) else { return false };
-        if matches!(self.list[i].mode, Mode::Collapse(_)) { return false }
+        if self.list[i].faint == wounds::Faint::Dying { return false }
+        let fainted = std::mem::replace(&mut self.list[i].faint, wounds::Faint::Dying) == wounds::Faint::Down;
+        if matches!(self.list[i].mode, Mode::Collapse(_)) {
+            // One who lies there already has only to be told of.
+            if fainted && collapse::down(&self.list[i]) { self.pending.push((id, Outcome::Collapsed)) }
+            return fainted;
+        }
         self.let_go(id, &sim.world);
         if !collapse::start(&mut self.list[i], &sim.world, sim.world.tick) { self.pending.push((id, Outcome::Collapsed)) }
         true
@@ -375,6 +388,8 @@ impl Bodies {
                 Mode::Fall { from_z } => fall::step(b, &sim.world, from_z),
                 Mode::Lie { ticks } => {
                     if !supported(b, &sim.world) { b.mode = Mode::Fall { from_z: b.pos[2] }; None }
+                    // (Too weak to: `wounds`.)
+                    else if b.faint != wounds::Faint::No { None }
                     else if ticks == 0 { walk::stand_feet(b, &sim.world); b.mode = Mode::Stand; Some(Outcome::Up) } else { b.mode = Mode::Lie { ticks: ticks - 1 }; None }
                 }
                 Mode::Climb(_) => climb::step_sim(b, sim),
@@ -409,11 +424,11 @@ impl Bodies {
                 }
                 // Joint acts run below, a pair at a time.
                 Mode::Joint(_) => None,
-                Mode::Posture(_) => wild::step(b, &sim.world),
+                Mode::Posture(_) => wild::step(b, &sim.world).map(|o| if b.faint == wounds::Faint::Down && matches!(o, Outcome::Posed(_)) { Outcome::Down } else { o }),
                 Mode::Rest(_) => rest::step(b, sim),
                 Mode::Pounce(_) => wild::pounce_step(b, &sim.world),
                 Mode::Fly(_) => fly::step(b, &sim.world),
-                Mode::Collapse(_) => collapse::step(b, &sim.world),
+                Mode::Collapse(_) => collapse::step(b, &sim.world).map(|o| if b.faint == wounds::Faint::Down { Outcome::Down } else { o }),
             };
             let o = match snap {
                 Some(s) if b.store < 0 => {
@@ -438,6 +453,7 @@ impl Bodies {
             if tick % HEAT_EVERY == 0 { let air = air_cells(b, sim); give_heat(b, sim, &air, self.dries) }
         }
         out.extend(joint::step_all(&mut self.list, &sim.world));
+        self.bleeding(sim, &mut out);
         for (b, s0) in self.list.iter_mut().zip(marks) { tee::fold(b, s0 - b.store) }
         out.sort_by_key(|o| o.0);
         self.loads = loads(&self.list);

@@ -8,6 +8,7 @@ description = "Spike (WO24): bodies that walk, climb, hug, fall and eat, booked 
 [dependencies]
 fv-core = { path = "../fv-core", default-features = false }
 fv-draw = { path = "../fv-draw" }
+fv-wounds = { path = "../fv-wounds" }
 
 [features]
 # 5 cm cells (fv-core's `cell-5cm`): a body's sizes are lengths, so it

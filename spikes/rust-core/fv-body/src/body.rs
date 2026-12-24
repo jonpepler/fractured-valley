@@ -129,6 +129,8 @@ pub enum Outcome {
     Drank { mass: i64 },
     /// Let `mass` µg of urine out (`Act::Relieve`).
     Relieved { mass: i64 },
+    /// It has lost so much blood that it lies helpless (`wounds`).
+    Down,
     /// Lifted another body (`mass` µg) and holds it, ready to carry.
     Lifted { mass: i64 },
     Refused,
@@ -612,6 +614,12 @@ pub struct Body {
     /// The urea dissolved in that, µg, and what it has still to make, ng.
     pub urea: i64,
     pub urea_owed: i64,
+    /// Its wounds (`wounds`), the blood they have let out of it that hasn't
+    /// left it yet and that never could, µg, and whether they have put it down.
+    pub wounds: fv_wounds::Wounds,
+    pub bleeds: i64,
+    pub unbled: i64,
+    pub faint: crate::wounds::Faint,
     /// Of `stomach_mass`, what has been digested since the last breath, µg,
     /// and the food energy it gave the store, q (`breath`).
     pub absorbed: i64,
@@ -661,6 +669,7 @@ impl std::fmt::Debug for Body {
             .field("gut_ash", &self.gut_ash).field("absorbed", &self.absorbed).field("absorbed_q", &self.absorbed_q);
         if self.thirst != 0 { d.field("thirst", &self.thirst); }
         if (self.bladder, self.urea, self.urea_owed) != (0, 0, 0) { d.field("bladder", &self.bladder).field("urea", &self.urea).field("urea_owed", &self.urea_owed); }
+        if self.wounds != Default::default() || (self.bleeds, self.unbled) != (0, 0) || self.faint != Default::default() { d.field("wounds", &self.wounds).field("bleeds", &self.bleeds).field("unbled", &self.unbled).field("faint", &self.faint); }
         d.finish()
     }
 }
@@ -672,7 +681,7 @@ impl Body {
     pub fn new(id: u64, build: Build, frame: i64, pos: [i64; 3], store_uj: i64) -> Body {
         let mut b = Body {
             id, build, frame, lean: frame - (store_uj / FAT_UJ_PER_UG).clamp(0, frame), pos, vel: [0; 3], facing: [1000, 0], mode: Mode::Stand, feet: [None, None], phase: 0, swing: 0,
-            hands: [None, None], store: q_of_uj(store_uj), heat: 0, stomach_mass: 0, stomach: 0, gut_water: 0, gut_heat: 0, gut_ash: 0, thirst: 0, bladder: 0, urea: 0, urea_owed: 0, absorbed: 0, absorbed_q: 0, harm: 0,
+            hands: [None, None], store: q_of_uj(store_uj), heat: 0, stomach_mass: 0, stomach: 0, gut_water: 0, gut_heat: 0, gut_ash: 0, thirst: 0, bladder: 0, urea: 0, urea_owed: 0, wounds: Default::default(), bleeds: 0, unbled: 0, faint: Default::default(), absorbed: 0, absorbed_q: 0, harm: 0,
             start_energy: 0, start_mass: 0, taken: 0, given: 0, taken_mass: 0, given_mass: 0, gravity_work: 0, starving: 0,
             fore: [None, None], gait: Gait::default(), active_sum: 0, asleep: false,
         };

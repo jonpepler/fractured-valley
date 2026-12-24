@@ -70,6 +70,10 @@ const STILL: u32 = 6;
 /// The longest it takes, ticks (a long fall ends sooner than this).
 pub const LONGEST: u32 = 300;
 
+/// How long one that has come to takes to get up, ticks: as one who fell with
+/// little harm.
+pub const GETS_UP: u32 = 40;
+
 /// A body coming down.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct Collapse {
@@ -323,9 +327,10 @@ pub fn step(b: &mut Body, w: &World) -> Option<Outcome> {
     let most = (0..JOINTS).flat_map(|k| (0..3).map(move |i| (k, i))).map(|(k, i)| (c.at[k][i] - c.from[k][i]).abs()).max().unwrap();
     c.still = if most <= MOVED { c.still + 1 } else { 0 };
     c.t += 1;
-    let done = c.still == STILL || c.t == LONGEST;
+    // (Said once, though one the clock stopped may come to rest later.)
+    let was = down(b);
     b.mode = Mode::Collapse(c);
-    done.then_some(Outcome::Collapsed)
+    (down(b) && !was).then_some(Outcome::Collapsed)
 }
 
 /// The body lies still: a caller that hasn't had its [`Outcome::Collapsed`]

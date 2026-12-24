@@ -349,7 +349,7 @@ fn bad_input_is_refused() {
     bs.list[0].active_sum = 0x0123_4567_89ab_cdef_0123;
     bs.list[1].asleep = true;
     let bytes = encode(&bs);
-    assert_eq!(&bytes[..4], b"FVBK");
+    assert_eq!(&bytes[..4], b"FVBL");
     // Every truncation.
     for n in 0..bytes.len() { assert!(decode(&bytes[..n]).is_err(), "{n} bytes") }
     // A trailing byte.
@@ -516,6 +516,10 @@ fn the_digest_sees_every_field() {
     with(&|b| b.list[0].thirst = 1);
     with(&|b| b.list[0].bladder = 1);
     with(&|b| b.list[0].urea = 1);
+    with(&|b| b.list[0].bleeds = 1);
+    with(&|b| b.list[0].unbled = 1);
+    with(&|b| b.list[0].faint = wounds::Faint::Down);
+    with(&|b| b.list[0].wounds.lost_ul = 1);
     with(&|b| b.list[0].urea_owed = 1);
     with(&|b| b.wetted.push(urine::Wetted { at: [1, 2, 3], water: 4, urea: 5 }));
     with(&|b| b.loads.push(([1, 2, 3], 4)));
