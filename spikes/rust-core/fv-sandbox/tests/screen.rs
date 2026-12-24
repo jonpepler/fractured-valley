@@ -178,3 +178,38 @@ fn a_bad_view_is_refused_cheaply() {
     far.extend_from_slice(&[0xff, 0xff, 0xff, 0xff, 0x0f]);
     assert!(decode(&far).is_err());
 }
+
+/// The valley's frame (FVV5, WO28's 16-byte drawn cell with `sparse`) comes
+/// back from the page's decoder exactly as fv-wasm's valley encoded it: every
+/// field of every drawn cell, a 10 cm brick and a 40 cm one, and a frame
+/// with no change.
+#[test]
+fn a_valley_frame_comes_back_field_for_field() {
+    use fv_wasm::valley::{encode, Drawn, Patch};
+    let mut s = Sandbox::generated(16, 7).unwrap();
+    s.step(1);
+    let v = s.valley_view().unwrap();
+    let w = &s.sim().world;
+    let nb = [w.nx / 8, w.ny / 8, w.nz / 8];
+    let n = v.colours.len() as u8;
+    let fine: Vec<Drawn> = (0..5u16).map(|k| Drawn { l: k * 97 % 512, faces: 0x3f ^ k, substance: k as u8 % n, char: 10 + k as u8, left: 250 - k as u8, sparse: [0, 1, 128, 200, 255][k as usize], light: [1 + k, 30_000 + k, 65_535 - k], water: 7 * k }).collect();
+    let coarse = vec![Drawn { l: 7, faces: 1, substance: n - 1, char: 0, left: 255, sparse: 77, light: [0, 2048, 40_000], water: 0 }];
+    let patch = Patch { detail: 4, reset: true, bricks: vec![(3, 0, fine.clone()), (5, fv_sandbox::DRAWN_40CM, coarse.clone())] };
+    let f = decode_frame(&encode(w, nb, &v, Some(&patch))).expect("decodes");
+    assert_eq!((f.world, f.bricks), ([w.nx, w.ny, w.nz], nb));
+    let p = f.patch.expect("a patch");
+    assert_eq!((p.detail, p.reset, p.bricks.len()), (4, true, 2));
+    for ((id, level, got), (want_id, want_level, want)) in p.bricks.iter().zip([(3u32, 0u8, &fine), (5, fv_sandbox::DRAWN_40CM, &coarse)]) {
+        assert_eq!((*id, *level, got.len()), (want_id, want_level, want.len()));
+        for (g, d) in got.iter().zip(want.iter()) {
+            assert_eq!((g.l, g.faces, g.substance, g.char, g.left, g.sparse), (d.l, d.faces, d.substance, d.char, d.left, d.sparse));
+            assert_eq!(g.light, d.light.map(fv_sandbox::light_of));
+            assert_eq!(g.water_mm, d.water as f32 / 10.0);
+        }
+    }
+    let none = decode_frame(&encode(w, nb, &v, None)).expect("decodes");
+    assert!(none.patch.is_none());
+    // One byte short is refused, not misread.
+    let b = encode(w, nb, &v, Some(&patch));
+    assert!(decode_frame(&b[..b.len() - 1]).is_err());
+}
