@@ -15,6 +15,9 @@ use fv_core::view::{View, Viewer, AIR, SOLID};
 use fv_core::world::{World, BRICK_CELLS};
 use wasm_bindgen::prelude::*;
 
+/// The sandbox's own part of a save, in the checkpoint's extension slot.
+const SBX_TAG: u32 = u32::from_le_bytes(*b"SBX1");
+
 /// A flat patch: stone, soil, then grass on top (the ground at z = 5), any
 /// size, under the afternoon sun.
 pub fn flat(nx: usize, ny: usize, nz: usize, seed: u64) -> World {
@@ -179,6 +182,9 @@ pub struct Sandbox {
     pub(crate) edits: u64,
     /// The generated valley's state, for that scene.
     valley: Option<Box<crate::valley::Valley>>,
+    /// What the valley was made from (metres, seed, dryness), to make it
+    /// again for a saved world (its drawing is rebuilt from the world).
+    valley_args: Option<(u32, u64, i64)>,
     /// The covers last sent to the screen (they go again only when changed).
     covers_sent: Option<Vec<fv_draw::Cover>>,
     /// The foliage looks last sent (likewise).
@@ -253,9 +259,77 @@ impl Sandbox {
         #[cfg(all(target_arch = "wasm32", feature = "phase-timing"))]
         { let _ = fv_core::sim::CLOCK.set(browser_clock); }
         let seq_tick = sim.world.tick;
-        Sandbox { sim, viewer: Viewer::new(), seq: 0, seq_tick, phase_ms: [0.0; PHASES], edits: 0, valley: None, covers_sent: None, foliage_sent: None, books_cache: None, #[cfg(feature = "bodies")] bodies: None, #[cfg(feature = "bodies")] last_body: None, #[cfg(all(feature = "bodies", feature = "rot"))] dying: Vec::new(), #[cfg(feature = "rot")] rot: None, #[cfg(feature = "rot")] rot_edits: Vec::new(), #[cfg(feature = "plants")] flora: None, #[cfg(feature = "plants")] flora_edits: 0, #[cfg(feature = "plants")] planting: Vec::new(), #[cfg(feature = "plants")] leafy: Vec::new(), #[cfg(all(feature = "plants", feature = "rot"))] live_last: Default::default(), #[cfg(all(feature = "plants", feature = "rot"))] rain_day: 0 }
+        Sandbox { sim, viewer: Viewer::new(), seq: 0, seq_tick, phase_ms: [0.0; PHASES], edits: 0, valley: None, valley_args: None, covers_sent: None, foliage_sent: None, books_cache: None, #[cfg(feature = "bodies")] bodies: None, #[cfg(feature = "bodies")] last_body: None, #[cfg(all(feature = "bodies", feature = "rot"))] dying: Vec::new(), #[cfg(feature = "rot")] rot: None, #[cfg(feature = "rot")] rot_edits: Vec::new(), #[cfg(feature = "plants")] flora: None, #[cfg(feature = "plants")] flora_edits: 0, #[cfg(feature = "plants")] planting: Vec::new(), #[cfg(feature = "plants")] leafy: Vec::new(), #[cfg(all(feature = "plants", feature = "rot"))] live_last: Default::default(), #[cfg(all(feature = "plants", feature = "rot"))] rain_day: 0 }
     }
     pub fn sim(&self) -> &Sim { &self.sim }
+
+    /// The sandbox's own state that shapes the future (not the drawing's
+    /// caches), as `SBX1` bytes. Version 1.
+    fn own_state(&self) -> Vec<u8> {
+        let mut o = vec![1u8];
+        match self.valley_args {
+            None => o.push(0),
+            Some((m, seed, dry)) => { o.push(1); o.extend_from_slice(&m.to_le_bytes()); o.extend_from_slice(&seed.to_le_bytes()); o.extend_from_slice(&dry.to_le_bytes()); }
+        }
+        o.extend_from_slice(&self.seq.to_le_bytes());
+        o.extend_from_slice(&self.seq_tick.to_le_bytes());
+        o.extend_from_slice(&self.edits.to_le_bytes());
+        o
+    }
+
+    /// [`Sandbox::save`] with its reason as text (tests, examples).
+    pub fn save_bytes(&mut self) -> Result<Vec<u8>, String> {
+        self.sim.sync();
+        if self.valley.as_ref().is_some_and(|v| !v.pending.is_empty()) { return Err("an edit is waiting for its ground: save after the next tick".into()) }
+        #[cfg(feature = "bodies")]
+        if self.bodies.is_some() { return Err("people can't be saved yet (WO24)".into()) }
+        #[cfg(feature = "rot")]
+        if self.rot.is_some() { return Err("rot can't be saved yet (WO22)".into()) }
+        #[cfg(feature = "plants")]
+        if self.flora.is_some() { return Err("plants can't be saved yet (WO25)".into()) }
+        self.sim.ext.insert(SBX_TAG, self.own_state());
+        let out = fv_core::checkpoint::try_export(&self.sim).map_err(|e| format!("can't save now: {e:?}"));
+        self.sim.ext.remove(&SBX_TAG);
+        out
+    }
+
+    /// [`Sandbox::load`] with its reason as text (tests, examples).
+    pub fn load_bytes(bytes: &[u8]) -> Result<Sandbox, String> {
+        const READS: [&[u8; 4]; 4] = [b"FVRB", b"FVRA", b"FVS8", b"FVS7"];
+        if bytes.len() < 4 || !READS.iter().any(|m| bytes[..4] == m[..]) { return Err("not a sandbox save".into()) }
+        let mut sim = fv_core::checkpoint::import(bytes);
+        let own = sim.ext.remove(&SBX_TAG).ok_or("not a sandbox save (no sandbox state in it)")?;
+        if !sim.ext.is_empty() { return Err(format!("this build can't read the save's parts {:?}", sim.ext.keys().collect::<Vec<_>>())) }
+        let mut r = own.as_slice();
+        let mut take = |n: usize| -> Result<&[u8], String> { if r.len() < n { return Err("a sandbox save cut short".into()) } let (a, b) = r.split_at(n); r = b; Ok(a) };
+        if take(1)?[0] != 1 { return Err("a sandbox save of another version".into()) }
+        let u32_ = |b: &[u8]| u32::from_le_bytes(b.try_into().unwrap());
+        let u64_ = |b: &[u8]| u64::from_le_bytes(b.try_into().unwrap());
+        let valley_args = match take(1)?[0] {
+            0 => None,
+            1 => { let m = u32_(take(4)?); let seed = u64_(take(8)?); let dry = u64_(take(8)?) as i64; Some((m, seed, dry)) }
+            _ => return Err("a sandbox save with a bad valley flag".into()),
+        };
+        let (seq, seq_tick, edits) = (u32_(take(4)?), u64_(take(8)?), u64_(take(8)?));
+        if !r.is_empty() { return Err("trailing bytes in a sandbox save".into()) }
+        let mut s = Sandbox::from_sim(sim);
+        if let Some((m, seed, dry)) = valley_args {
+            // The valley's drawing, made again (its state is the world's).
+            let (_, v) = crate::valley::build_in(m, seed, dry);
+            s.valley = Some(Box::new(v));
+            s.valley_args = valley_args;
+        }
+        (s.seq, s.seq_tick, s.edits) = (seq, seq_tick, edits);
+        Ok(s)
+    }
+
+    /// See [`Sandbox::state_digest`].
+    pub fn digest(&self) -> u64 {
+        // FNV-1a over the engine's hash and the sandbox's own state.
+        let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+        for b in self.sim.hash().to_le_bytes().iter().chain(self.own_state().iter()) { h = (h ^ *b as u64).wrapping_mul(0x0100_0000_01b3) }
+        h
+    }
     /// Rot and mould, once started (see [`Sandbox::advance_rot`]).
     #[cfg(feature = "rot")]
     pub fn rot(&self) -> Option<&fv_rot::Rot> { self.rot.as_ref().map(|r| &r.0) }
@@ -437,8 +511,27 @@ impl Sandbox {
         let (sim, v) = crate::valley::build_in(metres, seed as u64, if dryness < 0 { -1 } else { dryness.min(1_000) as i64 });
         let mut s = Sandbox::from_sim(sim);
         s.valley = Some(Box::new(v));
+        s.valley_args = Some((metres, seed as u64, if dryness < 0 { -1 } else { dryness.min(1_000) as i64 }));
         Ok(s)
     }
+
+    /// The whole world as bytes, for a save or a peer joining late (see
+    /// [`Sandbox::load`]): the engine's checkpoint, with the sandbox's own
+    /// state in its extension slot (`SBX1`). Refused, with nothing changed,
+    /// while an edit, death or planting waits for its ground (try again
+    /// after a tick), and for now while people, rot or plants are in the
+    /// world (their own saves come from WO22, WO24 and WO25).
+    pub fn save(&mut self) -> Result<Vec<u8>, JsError> { self.save_bytes().map_err(|e| err(&e)) }
+
+    /// A world from [`Sandbox::save`]'s bytes: the same world, run on from
+    /// here tick for tick as the one it came from. Refuses bytes that aren't
+    /// a sandbox save, or of another version.
+    pub fn load(bytes: &[u8]) -> Result<Sandbox, JsError> { Sandbox::load_bytes(bytes).map_err(|e| err(&e)) }
+
+    /// A digest of everything that shapes the world's future: the engine's
+    /// hash and the sandbox's own state (see [`Sandbox::save`]). Equal for a
+    /// loaded world and the one it was saved from, then and after any ticks.
+    pub fn state_digest(&self) -> String { format!("{:016x}", self.digest()) }
 
     /// The top solid cell of column (x, y) (resident or still the
     /// generator's), or −1 for none.

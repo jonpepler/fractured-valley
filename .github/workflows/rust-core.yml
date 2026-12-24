@@ -73,7 +73,7 @@ jobs:
           # the same golden hash with it on (the browser builds have it on).
           cargo test --release -p fv-wasm --features phase-timing --test sandbox golden
           # People, rot and plants (the browser builds have them on): booked, repeatable.
-          cargo test --release -p fv-wasm --features bodies,rot,plants --test bodies --test rot --test plants --test sandbox
+          cargo test --release -p fv-wasm --features bodies,rot,plants --test bodies --test rot --test plants --test sandbox --test save
           # The valley and split-tick tests with them on too, as the browser
           # runs them (named: --all-features would turn on the nightly threads build).
           cargo test --release -p fv-wasm --features bodies,rot,plants --lib --test valley --test split
