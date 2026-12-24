@@ -1528,10 +1528,15 @@ impl Brain for MindBrain {
             // frightened a step back, and so on all night: soak bug 22.)
             let shaken = m.stress >= SHAKEN;
             let fed = s.body.hunger < ml::WAKE_HUNGER || dark_for(sim, a);
-            let may_nap = (intent == Intent::Rest || going) && m.arousal < 300 && m.stress < 400 && fed;
+            // (Worn out, it sleeps however uneasy it is, unless it is alarmed. A hare with something it was wary of
+            // in sight for days was kept at a stress of 467 by it, so it might not lie down; and being worn out
+            // it felt no hunger: it stood on one spot for a week, neither eating nor sleeping, soak bug 29.)
+            let up = self.minds[k].awake;
+            let spent = up >= SLEEP_DEBT_FULL || matches!(a.intent, Intent::Sleep) && up >= SLEEP_DEBT_WAKE;
+            let may_nap = (intent == Intent::Rest || going) && m.arousal < 300 && (m.stress < 400 || spent) && fed;
             if p.cover[pi] < 600 && may_nap && (form || shaken || p.far_cover[pi].is_none()) { intent = Intent::Sleep; }
             // (There: it lies down, whatever place its mind would go back to.)
-            else if p.cover[pi] >= 600 { if going && may_nap { intent = Intent::Sleep; } }
+            else if p.cover[pi] >= 600 { if (going || spent) && may_nap { intent = Intent::Sleep; } }
             else if m.arousal < 300 && fed {
                 if let Some(ci) = p.far_cover[pi] {
                     let pc = PATCH * TILE_CM;

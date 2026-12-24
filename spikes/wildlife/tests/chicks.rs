@@ -30,5 +30,9 @@ fn chicks_live_through_their_first_nights() {
     println!("born {born} on days {days:?}; died {lost4} in four days, {lost_in_nest} in the nest, {} by day 180", died.len());
     assert!(born > 0 && lost4 * 10 <= born * 2, "{lost4} of {born} chicks died within four days");
     assert!(lost_in_nest * 2 <= born, "{lost_in_nest} of {born} died in the nest");
-    assert!(days.len() > 1 && days.iter().all(|d| (120..=151).contains(d)), "hatched on {days:?}");
+    assert!(days.len() > 1 && days.iter().all(|d| (120..=161).contains(d)), "hatched on {days:?}");
+    // By day 180 most have been out of the nest over 20 days, in which 47 % die (`species::BG_DEATH_PPM`): a quarter to
+    // three quarters of those that left it are alive. (Wide, for some thirty chicks.)
+    let (left, alive) = (born - lost_in_nest, born - died.len());
+    assert!((left..=left * 3).contains(&(alive * 4)), "{alive} of {left} that left the nest are alive on day 180");
 }

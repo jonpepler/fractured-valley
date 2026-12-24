@@ -47,6 +47,23 @@ fn great_tits_do_not_feed_in_the_dark() {
     assert!(asleep * 10 > dark * 8, "asleep {asleep} of {dark} in the dark");
 }
 
+/// Uneasy for days on end, but not alarmed: hares still sleep once worn out (the soak's bug 29: something they
+/// were wary of stayed in sight, and they stood awake and unfed for a week).
+#[test]
+fn uneasy_hares_still_sleep() {
+    let mut s = Sim::new(5, 40, 40);
+    for j in 0..6 { s.place(HARE_I, j % 2 == 0, 400, 6_000 + j as i32 * 3_000, 16_000); }
+    s.close_books();
+    let mut b = MindBrain::new();
+    b.adopt(&s);
+    for w in &mut b.minds { w.mind.held.pin_stress = Some(467); }
+    let mut slept: BTreeMap<u32, u32> = BTreeMap::new();
+    for t in 0..6 * DAY { s.step(&mut b); if t >= 3 * DAY { for x in &s.animals { *slept.entry(x.id).or_default() += matches!(x.intent, Intent::Sleep) as u32; } } }
+    let h: Vec<u32> = slept.values().map(|t| t * 24 / DAY / 3).collect();
+    println!("hours asleep a day, uneasy all the time: {h:?}");
+    assert!(h.len() == 6 && h.iter().all(|&h| h >= 3), "{h:?}");
+}
+
 fn all_sleep(seed: u64, size: i32, who: &[(u8, u32)], patch: bool) { all_sleep_in(seed, size, who, patch, |_| ()) }
 
 fn all_sleep_in(seed: u64, size: i32, who: &[(u8, u32)], patch: bool, change: impl Fn(&mut Sim)) {

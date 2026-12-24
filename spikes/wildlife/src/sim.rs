@@ -94,7 +94,8 @@ pub struct Sim {
 
 /// Great tits hatch over a month: the sum of two draws of 0 to this many days after `birth_from_d` (30 April), so
 /// about 15 May, most within a week either way. British first clutches are begun on 26 April on average, 10 April to
-/// 17 May (BTO BirdFacts [S]); eight eggs a day apart and 13 days' sitting later is 16 May [D]. That spread is of all
+/// 17 May (BTO BirdFacts [S]), so the last hatch about 6 June, 157 (`birth_to_d` 160: a hen lean or alone on her
+/// day has at least ten more to try in); eight eggs a day apart and 13 days' sitting later is 16 May [D]. That spread is of all
 /// Britain over many years; one wood in one year is narrower [U: by how much]. (All hatched on 30 April.)
 pub const LAY_SPREAD_D: u64 = 15;
 

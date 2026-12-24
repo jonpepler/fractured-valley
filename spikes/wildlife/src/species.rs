@@ -204,7 +204,7 @@ pub const TIT: Species = Species {
     gut_mg: 1_500, bite_mg: 20, gut_half_ticks: 120,
     diet: Diet { grass: 0, browse: 0, shoot: 0, bark: 0, seed: 700, voles: 0, insects: 900, worms: 0, rabbits: 0, fruit: 0, carrion: 0, prey: [0; 4] },
     walk_cm: 13_500, forage_cm: 300, run_cm: 13_500, sight_cm: 5_000, hear_cm: 10_000,
-    mature_d: 300, max_age_d: 9 * 365, litter: (6, 12), first_litter: (6, 12), broods: 1, gestation_d: 14, birth_from_d: 120, birth_to_d: 150,
+    mature_d: 300, max_age_d: 9 * 365, litter: (6, 12), first_litter: (6, 12), broods: 1, gestation_d: 14, birth_from_d: 120, birth_to_d: 160,
     born_lean_mg: 400, born_fat_mg: 20, wean_d: 35, breed_fat: 300, territorial: true, social: false,
 };
 
