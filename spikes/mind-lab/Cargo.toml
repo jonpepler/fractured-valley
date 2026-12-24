@@ -10,6 +10,8 @@ description = "Spike: one shared mind library (species base + per-mind overlay) 
 shadow = []
 
 [dependencies]
+# WO23 (lead, 24 Dec): wounds graded by cause, site and depth, shared with fv-body and wildlife.
+fv-wounds = { path = "../rust-core/fv-wounds" }
 
 [profile.release]
 debug = false

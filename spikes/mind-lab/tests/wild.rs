@@ -3838,3 +3838,73 @@ mod feud {
         assert!(checked >= 5);
     }
 }
+
+/// WO23 (lead, 24 Dec): wounds are graded (`fv-wounds`), not counted. A cut neck vessel kills by
+/// bleeding within minutes, as a violent death that the blow log marks; a deep belly wound that
+/// clots is survived, and the body is up again; nothing of it moves without `aggr`.
+#[test]
+fn graded_wounds_bleed_out_or_clot_in_the_world() {
+    use fv_wounds::{Cause as WC, Depth, Site};
+    use fv_mind_lab::wild::sense::Do;
+    let mut s = Sim::build(&Spec::new(&format!("{}+aggr", r12_modes()[0]), 3, 1));
+    let w = &mut s.w;
+    let folk: Vec<usize> = (0..w.bodies.len()).filter(|&i| w.bodies[i].alive && !w.bodies[i].wanderer).collect();
+    let (a, b) = (folk[0], folk[1]);
+    let n = w.bodies.len();
+    w.x_aggr.wd.resize(n, Default::default()); w.x_aggr.downed.resize(n, false); w.x_aggr.last_wound.resize(n, u32::MAX);
+    // A logged blow on `a`, then its wound: a cut neck vessel (coin 0).
+    w.x_aggr.log.push((0, a as u32, a as u32, 0, 0, 3)); w.x_aggr.blows += 1;
+    w.x_aggr.last_wound[a] = 0;
+    assert!(w.x_aggr.wd[a].add(WC::Blade, Site::Neck, Depth::Deep, 0, 0).vessel);
+    // `b`: a deep belly wound without a cut vessel (coin 999).
+    assert!(!w.x_aggr.wd[b].add(WC::Blade, Site::Abdomen, Depth::Deep, 0, 999).vessel);
+    let kills0 = w.x_aggr.kills;
+    let mut dos: Vec<Option<Do>> = (0..n).map(|_| None).collect();
+    let mut a_died_at = None;
+    for t in 0..(2 * 360) {
+        w.step(&mut dos, &mut |_, _| None);
+        if a_died_at.is_none() && !w.bodies[a].alive { a_died_at = Some(t); }
+    }
+    let t = a_died_at.expect("a cut neck vessel kills");
+    assert!(t <= 4, "within minutes: tick {t}");
+    assert_eq!(w.bodies[a].died.map(|d| d.1), Some(fv_mind_lab::wild::world::Cause::Violence));
+    assert_eq!(w.x_aggr.kills, kills0 + 1);
+    assert_eq!(w.x_aggr.log[0].5 & 4, 4, "the blow that wounded is marked as the killing one");
+    assert!(w.bodies[b].alive, "a clotting belly wound is survived (bleeding alone; infection is WO21's)");
+    assert!(!w.x_aggr.downed[b] && w.bodies[b].wounds < fv_mind_lab::wild::world::DOWN, "and up again");
+    assert!(!w.x_aggr.wd[b].bleeding(), "and no longer bleeding two days on");
+}
+
+/// WO23's null arm settles a display stand-off as the fighting arm does. Its ladder is display
+/// only (`NULL_PARAMS`), so a mind that would go higher still weighs each round of display and gives
+/// up by the war of attrition. Before, it held whenever it wanted to go higher. At 42fe814 its
+/// stand-offs ran 5–6 rounds (2–2.5 under `aggr`), and its 20-year runs had 4–10 thirst deaths a
+/// seed where the base had 0–2 (gates/42fe814.md). Here two eager, evenly matched minds with all
+/// at stake meet at display: under the old rule some stand-offs never end; under the new one every
+/// one ends, and nobody goes past display.
+#[test]
+fn aggr_null_arm_stand_offs_end_by_attrition() {
+    use fv_mind_lab::conflict::{choose, Ability, Choice, Feel, Rival, DISPLAY};
+    use fv_mind_lab::wild::conflict::{NULL_PARAMS, PARAMS};
+    let me = Ability { size: 1000, condition: 1000, allies: 0, confidence: 0 };
+    let rival = Rival { seen: me, record: 0, told: 0, matched: 1 };
+    let feel = Feel { anger: 900, fear: 0, norm: 0 };
+    let stand = |null_rule: bool, seed: i32| -> Option<i32> {
+        for rounds in 0..200 {
+            for side in 0..2 {
+                let roll = (seed * 7919 + rounds * 104_729 + side * 31) .rem_euclid(1000);
+                let c = if null_rule { choose(&NULL_PARAMS, 1000, Some(DISPLAY), Some(DISPLAY), rounds, &me, &rival, &feel, roll) } else {
+                    // The old rule: the full ladder's choice, held at display when it wanted more.
+                    match choose(&PARAMS, 1000, Some(DISPLAY), Some(DISPLAY), rounds, &me, &rival, &feel, roll) { Choice::Escalate(r) if r > DISPLAY => Choice::Hold, c => c }
+                };
+                assert!(!matches!(c, Choice::Escalate(r) if r > DISPLAY), "past display in the null arm");
+                if c == Choice::Yield { return Some(rounds); }
+            }
+        }
+        None
+    };
+    let new: Vec<_> = (0..200).map(|s| stand(true, s)).collect();
+    let old_stuck = (0..200).filter(|&s| stand(false, s).is_none()).count();
+    assert!(new.iter().all(|r| matches!(r, Some(n) if *n <= 30)), "every null stand-off ends within 30 rounds: {new:?}");
+    assert!(old_stuck > 0, "the old rule left some stand-offs running (here {old_stuck} of 200)");
+}

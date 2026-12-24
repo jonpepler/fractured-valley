@@ -186,6 +186,11 @@ impl Hash for MentalExtAggr {
 
 /// People's contest parameters.
 pub const PARAMS: ContestParams = ContestParams::PEOPLE;
+/// The null arm's ladder: display only. A mind there weighs each round as a species with no
+/// higher rung would, so a display that settles nothing ends by the war of attrition, as it does
+/// in `aggr` (it used to hold whenever it wanted to go higher, so stand-offs ran twice as long and
+/// kept thirsty people from water: gates/42fe814.md).
+pub const NULL_PARAMS: ContestParams = ContestParams { rungs: 0b1, ..ContestParams::PEOPLE };
 
 /// Someone in view: person index, handle, offset from me (felt seconds), look.
 struct Other { j: usize, h: Handle, dx: i64, dy: i64, size: u8, posture: Posture }
@@ -554,9 +559,9 @@ pub fn act(v: &mut Villager, f: &Feed, mode: u8, act0: Act, say: Option<Speech>,
     let stake = match c.kind { K_REVENGE => c.stake.max(grudge), _ => c.stake };
     let mine = if c.mine == NONE_R { None } else { Some(c.mine) };
     let roll = crate::rng::roll(seed, tick, v.p.i as u32, 0xa66e);
-    let mut choice = core::choose(&PARAMS, stake, mine, if theirs == NONE_R { None } else { Some(theirs) }, c.rounds as i32, &own, &rival, &feel, roll);
-    // The null arm: never past display.
-    if mode == AGGR_NULL { if let Choice::Escalate(r) = choice { if r > core::DISPLAY { choice = if mine.is_some() { Choice::Hold } else { Choice::Escalate(core::DISPLAY) }; } } }
+    // The null arm: never past display (its ladder has no higher rung).
+    let params = if mode == AGGR_NULL { &NULL_PARAMS } else { &PARAMS };
+    let choice = core::choose(params, stake, mine, if theirs == NONE_R { None } else { Some(theirs) }, c.rounds as i32, &own, &rival, &feel, roll);
     let x = &mut v.ext_aggr;
     x.c.theirs = theirs;
     x.c.all = x.c.all.saturating_add(1);

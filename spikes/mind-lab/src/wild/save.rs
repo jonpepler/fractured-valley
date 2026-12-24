@@ -161,7 +161,16 @@ fresh!(super::conflict::Contest { j, h, kind, stake, mine, theirs, rounds, all, 
 fresh!(super::conflict::Seen { j, tick, down, top, ran, struck });
 fresh!(super::conflict::MentalExtAggr { conf, day, c, on, record, away, away_from, pain0, seen, ev });
 fresh!(super::sim::ExtA { n });
-fresh!(super::world::ExtAggr { blows, wounds, kills, shoves, armed, log });
+fresh!(super::world::ExtAggr { blows, wounds, kills, shoves, armed, log, wd, downed, last_wound });
+// (`fv-wounds` keeps its own versioned layout; a checkpoint holds it as bytes.)
+impl Ck for fv_wounds::Wounds {
+    fn ck(&mut self, c: &mut Cx) {
+        let mut b = if c.reading { Vec::new() } else { self.to_bytes() };
+        b.ck(c);
+        if c.reading { *self = fv_wounds::Wounds::from_bytes(&b).unwrap_or_else(|| { c.fail("wounds that don't read"); Default::default() }); }
+    }
+    fn blank() -> Option<Self> { Some(Default::default()) }
+}
 fresh!(MentalExt18 { fed_day, l8, walked, stopped, s2 });
 fresh!(super::sim::ExtL8 { n });
 fresh!(super::sim::ExtS2 { n });

@@ -798,7 +798,14 @@ pub struct ExtAggr { pub blows: u64, pub wounds: u64, pub kills: u64, pub shoves
     /// Every blow that landed (a measure, for feuds: who, whose village, when): day, striker's and
     /// struck's person ids (the slot's uid under `births`), their villages, and bits 1 armed,
     /// 2 wound, 4 killed.
-    pub log: Vec<(u32, u32, u32, u8, u8, u8)> }
+    pub log: Vec<(u32, u32, u32, u8, u8, u8)>,
+    /// Each body's wounds (graded: cause, site, depth; bleeding, healing), by slot (`fv-wounds`).
+    pub wd: Vec<fv_wounds::Wounds>,
+    /// Each body's blood loss has put it down (and added `DOWN` to its `wounds` count, taken off
+    /// again when it's back up); and the log entry of the last blow that wounded it, for a
+    /// killing that comes later, by bleeding.
+    pub downed: Vec<bool>,
+    pub last_wound: Vec<u32> }
 /// Note 14 (`hstats`, a measure; empty, hashing nothing and saved only when on): per village (and
 /// a last entry for wanderers), person-ticks with felt hunger (the mind's) at or over
 /// `HUNGER_EXPOSED` and `HUNGER_SEVERE`, and with the body's energy (short-term store and
@@ -1168,6 +1175,8 @@ impl World {
         self.bodies[slot] = Body { x: mx, y: my, alive: true, died: None, pace, village: v, face: face(self.seed, 0xface, u), wanderer: false, fed: NEWBORN_FED, fat: NEWBORN_FAT, dry: 0, core: 37_000, wet: 0, dirt: 0, pain: 0, wounds: 0, burn: 0,
             asleep: false, slept_at: 0, carry: 0, act: Act::Stay, moved: (0, 0), posture: super::sense::Posture::Lying, skin_w: 0, danger: Danger::default(), peak: Danger::default(), outcomes: vec![], seen: vec![], smelt: [0; 4], fed_at: self.t,
             eaten: 0, burnt_j: 0, drunk: 0, lost: 0, got_g: 0, fed_g: 0, e0: give, w0: 0 };
+        // (WO23: a slot reused by a newborn carries none of the last owner's wounds.)
+        if let Some(w) = self.x_aggr.wd.get_mut(slot) { *w = Default::default(); } if let Some(d) = self.x_aggr.downed.get_mut(slot) { *d = false; } if let Some(l) = self.x_aggr.last_wound.get_mut(slot) { *l = u32::MAX; }
         let gap_d = day as i32 - self.ext3.last_birth[mother];
         let x = &mut self.ext3;
         x.uid[slot] = uid; x.female[slot] = hash(self.seed, u, 0, 0x5e8) % 2 == 0; x.born[slot] = day as i32; x.life[slot] = if self.sw.senesce { senesce_life(self.seed, u, 0) } else { lifespan(self.seed, u) };
@@ -2577,7 +2586,37 @@ impl World {
         let b = &self.bodies[i];
         let sex = if self.ext3.female.get(i).copied().unwrap_or(false) { FEMALE_STRENGTH } else { 1000 };
         let cond = (1000 - b.pain as i64 / 2 - b.wounds as i64 * 200).clamp(150, 1000);
-        self.size(i) * sex / 1000 * cond / 1000
+        // (Graded wounds: the weakness they and the blood lost leave.)
+        let weak = self.x_aggr.wd.get(i).map_or(0, |w| w.weakness(self.mass_g(i), fv_wounds::HUMAN) as i64);
+        self.size(i) * sex / 1000 * cond / 1000 * (1000 - weak).max(150) / 1000
+    }
+    /// A body's mass for its wounds (g): a grown adult's 60 kg by its size.
+    fn mass_g(&self, i: usize) -> u32 { (60_000 * self.size(i) / 1000).max(3_000) as u32 }
+    /// Wound state for every slot.
+    fn grow_wd(&mut self) {
+        let n = self.bodies.len();
+        if self.x_aggr.wd.len() < n { self.x_aggr.wd.resize(n, Default::default()); self.x_aggr.downed.resize(n, false); self.x_aggr.last_wound.resize(n, u32::MAX); }
+    }
+    /// WO23 (lead, 24 Dec): a body's wounds bleed, clot and heal over the tick; blood loss puts it
+    /// down (until it's made good) or kills it, by violence.
+    fn wounds_tick(&mut self, i: usize) {
+        if self.x_aggr.wd.get(i).is_none_or(|w| w.list.is_empty() && w.lost_ul == 0) { return; }
+        let m = self.mass_g(i);
+        let s = self.x_aggr.wd[i].step(m, fv_wounds::HUMAN, TICK as u32);
+        let day = (self.t / DAY_S) as u32;
+        if s.dead {
+            let b = &mut self.bodies[i];
+            b.alive = false; b.died = Some((day, Cause::Violence)); b.posture = super::sense::Posture::Lying;
+            self.x_aggr.kills += 1;
+            if let Some(e) = self.x_aggr.log.get_mut(self.x_aggr.last_wound[i] as usize) { e.5 |= 4; }
+            self.x_aggr.wd[i] = Default::default();
+            return;
+        }
+        if s.down != self.x_aggr.downed[i] {
+            let b = &mut self.bodies[i];
+            b.wounds = if s.down { b.wounds.saturating_add(DOWN) } else { b.wounds.saturating_sub(DOWN) };
+            self.x_aggr.downed[i] = s.down;
+        }
     }
     /// WO23 (`aggr`): a blow from `i` at `j`. It lands by their strengths (an even match half the
     /// time, 0.15–0.85), hurts, and may wound; a body wounded past what its size can take dies by
@@ -2588,13 +2627,24 @@ impl World {
         let hit = (roll(self.seed, self.t, i as u64, 0xa661, 1000) as i32) < odds;
         if !hit { return false; }
         let wound = (roll(self.seed, self.t, (i as u64) << 32 | j as u64, 0xa662, 1000) as i64) < if armed { ARMED_WOUND as i64 } else { BLOW_WOUND as i64 * si / 1000 };
-        let kill = wound && self.bodies[j].wounds + 1 >= strikes_to_kill(self.size(j));
         let day = (self.t / DAY_S) as u32;
+        // (Lead, 24 Dec: a graded wound, not a count. Every landed blow leaves at least a bruise;
+        // one that breaks the skin is a cut, and an armed one may go deep. A club is blunt, a
+        // spear a blade; where it lands is drawn from the body's exposed surface.)
+        let r = |k: u64| roll(self.seed, self.t, (i as u64) << 32 | j as u64, 0xa663 + k, 1000) as u32;
+        let cause = if armed && r(0) < 500 { fv_wounds::Cause::Blade } else { fv_wounds::Cause::Blunt };
+        let depth = if !wound { fv_wounds::Depth::Bruise } else if armed && r(1) < ARMED_DEEP { fv_wounds::Depth::Deep } else { fv_wounds::Depth::Cut };
+        let site = wound_site(r(2));
+        let coin = r(3);
+        self.grow_wd();
+        self.x_aggr.wd[j].add(cause, site, depth, day, coin);
+        self.x_aggr.last_wound[j] = self.x_aggr.log.len() as u32;
         let b = &mut self.bodies[j];
         b.pain = (b.pain + if armed { ARMED_PAIN } else { BLOW_PAIN }).min(1000); b.asleep = false; b.slept_at = 0;
-        if kill { b.alive = false; b.died = Some((day, Cause::Violence)); b.posture = super::sense::Posture::Lying; } else if wound { b.wounds += 1; }
-        // (Decision 24.1, `ill24`: a fight's wound may go bad, counted by its source.)
-        if wound && !kill { self.ill_wound(j, super::vital::WS_VIOLENCE); }
+        let kill = false;
+        // (Decision 24.1, `ill24`: a fight's wound may go bad, counted by its source. WO21 owns
+        // the risk; a bruise doesn't break the skin.)
+        if wound { self.ill_wound(j, super::vital::WS_VIOLENCE); }
         let by = self.handle_of_body(i); self.bodies[j].outcomes.push(Outcome::Hit { by, blow: true });
         self.x_aggr.blows += 1; if armed { self.x_aggr.armed += 1; } if wound { self.x_aggr.wounds += 1; } if kill { self.x_aggr.kills += 1; }
         let uid = |w: &World, k: usize| if w.sw.births { w.ext3.uid[k] as u32 } else { k as u32 };
@@ -2642,6 +2692,8 @@ impl World {
         }
     }
     fn body_tick(&mut self, i: usize, walked: i64, touched: bool) {
+        // (WO23: graded wounds bleed and heal; blood loss may put the body down or kill it.)
+        if self.sw.aggr { self.wounds_tick(i); if !self.bodies[i].alive { return; } }
         // (WO23, `aggr`: is this body shoving or striking at a person?)
         // (Only within arm's reach of a living person: a body walking after someone, or unable to
         // reach them, isn't seen to strike.)
@@ -3079,6 +3131,17 @@ pub const BLOW_WOUND: i32 = 300;
 /// and most such blows that land wound.
 pub const ARMED_PAIN: i32 = 450;
 pub const ARMED_WOUND: i32 = 700;
+/// Of armed blows that break the skin, the share that go deep (into a body cavity, or to a limb's
+/// bone and big vessels), per mille [U].
+pub const ARMED_DEEP: u32 = 400;
+/// Where a blow lands, by the body's surface (the rule of nines: head 9%, each arm 9%, front and
+/// back of the trunk 18% each, each leg 18%), with the forearms raised in defence taking more
+/// and the neck its small share [U for the defence weighting]: head 9%, neck 2%, chest 17%,
+/// abdomen 14%, arms 30%, legs 28%.
+pub fn wound_site(coin: u32) -> fv_wounds::Site {
+    use fv_wounds::Site::*;
+    match coin.min(999) { 0..=89 => Head, 90..=109 => Neck, 110..=279 => Chest, 280..=419 => Abdomen, 420..=719 => Arm, _ => Leg }
+}
 /// The strength of a sex in a fight, per mille of a man's (a labelled stand-in): men have about
 /// 60% more upper-body muscle than women (Lassek & Gaulin, "Costs and benefits of fat-free muscle
 /// mass in men", *Evolution and Human Behavior* 30, 2009), so a woman's blow lands and hurts less.
