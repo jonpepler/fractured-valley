@@ -654,3 +654,19 @@ fn a_falling_wisp_brings_no_air_down_with_it() {
     }
     assert!(landed, "the wisp fell to the floor");
 }
+
+/// Bug 12 with stone (guard seed 1001372, long hidden under bug 10's line): a
+/// block two cells thick lands and a cell in it keeps a whole cell's air in
+/// 10 ml of pores.
+#[test]
+fn landed_stone_keeps_air_inside() {
+    play("scene ground 8 8 16 1\nput lo0 hi5 3 4x3x2 solid:1 5\nstep 25\n");
+}
+
+/// Bug 10, what cf3fd75 leaves open (guard seed 1001105): stone put in at
+/// 900 °C, past water's critical point, turns all its pore water to steam at
+/// once, 530 g a litre.
+#[test]
+fn stone_past_the_critical_point_flashes_its_pore_water() {
+    play("scene ground 8 8 8 1\nstep 1\nput lo4 lo4 3 1x1x1 solid:1 900\nstep 1\n");
+}

@@ -27,3 +27,5 @@ small_tufts_have_no_surface	meta_place	 1000: |: grass at tick	engine (bug 20: s
 falling_speck_goes_below_no_heat	impossible	Piece {|substance: 10,|solid_energy: Energy(-	engine (bug 17: specks in falling pieces go below no heat)	repros/2026-12-23-falling-air-cell-negative	17	2026-12-23
 heavier_load_leaves_a_rotten_table_standing	meta_load	substance: 5|its bonds weren't checked|!sound: 1000	engine (bug 26: a piece that sags over 1 cm isn't checked)	repros/2026-12-23-heavier-load-holds	26	2026-12-23
 grass_landing_in_water_keeps_its_heat_spread	temp_range	solid |(grass)|gas: [Mass(0), Mass(0), Mass(0), Mass(0), Mass(0), Mass(0), Mass(0)]|lit: false	engine (bug 27: a piece landing in water puts all its heat in the core)	repros/2026-12-24-grass-lands-in-water	27	2026-12-24
+landed_stone_keeps_air_inside	gas_density	of gas in 10 ml|(stone), mostly air	engine (bug 12: air left in landed blocks)	repros/2026-12-22-landed-block-air	12	2026-12-22
+stone_past_the_critical_point_flashes_its_pore_water	gas_density	(stone), steam past saturation	engine (bug 10: no limit on steam above 374 °C)	repros/2026-12-22-edge-hot-box-gas-near-0K-after-grow	10	2026-12-22

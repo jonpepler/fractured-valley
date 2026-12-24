@@ -41,6 +41,21 @@ pub mod bounds {
     /// the densest gas here, is 1.98 kg/m³ at 0 °C and 1 atm; the valley is
     /// open to the air, so nothing compresses gas far above that.
     pub const GAS_MAX_UG_PER_ML: i64 = 10_000;
+    /// Steam sealed in with liquid water in a solid's pores may reach real
+    /// saturation, as in a pressure cooker (lead's ruling, 24 Dec), and a
+    /// little over, for the engine's rounding: 3 %.
+    pub const STEAM_MARGIN: f64 = 1.03;
+    /// Saturated steam's density at `c` °C, µg per ml. Wagner & Pruß's
+    /// equation for the steam tables (J. Phys. Chem. Ref. Data 22, 783, 1993;
+    /// IAPWS SR1-86(1992)), not the engine's own formula: 0.598 kg/m³ at
+    /// 100 °C, 7.86 at 200, 46.2 at 300. Zero below 0 °C and above water's
+    /// critical point, where there is no liquid to be sealed in with.
+    pub fn saturated_steam_ug_per_ml(c: f64) -> f64 {
+        const N: [(f64, f64); 6] = [(-2.031_502_40, 2.0), (-2.683_029_40, 4.0), (-5.386_264_92, 8.0), (-17.299_160_5, 18.0), (-44.758_658_1, 37.0), (-63.920_106_3, 71.0)];
+        let below = 1.0 - (c + 273.15) / 647.096;
+        if c < 0.0 || below < 0.0 { return 0.0 }
+        322_000.0 * N.iter().map(|(n, e)| n * below.powf(e / 6.0)).sum::<f64>().exp()
+    }
     /// Open air this close to its background's temperature (mK) must hold
     /// its background's mass to within 10 % (`air_drift`).
     pub const DRIFT_NEAR_MK: i64 = 5_000;
@@ -448,8 +463,20 @@ pub fn check(s: &Sandbox, opts: &Opts) -> Option<(String, String)> {
             }
             if gas > 0 {
                 let ml = c.gas_volume_ml(subs);
-                if ml <= 0 || gas / ml.max(1) > bounds::GAS_MAX_UG_PER_ML {
-                    return Some(("gas_density".into(), format!("{gas} µg of gas in {ml} ml at {at:?}, substance {} ({}), {c:?}", c.substance, subs[c.substance as usize].name)));
+                let steam = c.gas[fv_core::substance::Gas::Vapour as usize].0;
+                let most = bounds::GAS_MAX_UG_PER_ML;
+                // Steam sealed in with the water of a wet solid: up to
+                // saturation at the cell's own temperature. Its other gases,
+                // and all gas anywhere else, keep the plain limit.
+                let wet = c.solid_mass().0 > 0 && c.water.0 > 0;
+                let t = c.solid_temperature(subs).max(c.surface_temperature(subs)).celsius_f64();
+                let saturated = (bounds::saturated_steam_ug_per_ml(t) * bounds::STEAM_MARGIN) as i64;
+                let sealed = if wet { saturated } else { 0 };
+                let fits = ml > 0 && (gas / ml <= most || ((gas - steam) / ml <= most && steam / ml <= sealed));
+                if !fits {
+                    // What it is, so a filed bug of one kind can't hide another's.
+                    let what = if steam * 2 < gas { "mostly air" } else if ml > 0 && steam / ml <= saturated { "steam below saturation but no water left" } else { "steam past saturation" };
+                    return Some(("gas_density".into(), format!("{gas} µg of gas in {ml} ml at {at:?}, substance {} ({}), {what}, {c:?}", c.substance, subs[c.substance as usize].name)));
                 }
             }
         }

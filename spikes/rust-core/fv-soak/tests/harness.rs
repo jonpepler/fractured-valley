@@ -132,3 +132,38 @@ fn more_load_never_makes_a_structure_safer() {
     }
     assert!(broke > 1_000, "the weights break something: {broke}");
 }
+
+/// The steam limit against the steam tables, kg/m³ (IAPWS), and where it ends.
+#[test]
+fn saturated_steam_matches_the_steam_tables() {
+    for (c, want) in [(100.0, 0.5982), (150.0, 2.548), (200.0, 7.861), (250.0, 19.97), (300.0, 46.17), (350.0, 113.6)] {
+        let got = bounds::saturated_steam_ug_per_ml(c) / 1_000.0;
+        assert!((got / want - 1.0).abs() < 0.002, "{c} °C: {got} against {want}");
+    }
+    assert_eq!((bounds::saturated_steam_ug_per_ml(375.0), bounds::saturated_steam_ug_per_ml(-1.0)), (0.0, 0.0));
+}
+
+/// Gas squeezed past the limit is still found: steam past saturation in wet
+/// stone, the same steam in dry stone, and air at any temperature.
+#[test]
+fn the_gas_limit_only_gives_way_to_steam_over_water() {
+    use fv_core::{cell::Cell, substance::*, units::*};
+    let play = |t: i64, water: i64, gas: Gas, ug: i64| {
+        let mut s = start(Scene::Ground { nx: 8, ny: 8, nz: 8, seed: 1 }).unwrap();
+        let subs = s.sim().world.subs.clone();
+        let mut c = Cell::solid_of(STONE, 1_000, 0, celsius(t), &subs);
+        c.water = Mass(water);
+        c.gas = Default::default();
+        c.gas[gas as usize] = Mass(ug);
+        c.set_temperature(celsius(t), &subs);
+        s.sim_mut().world.set(4, 4, 1, c);
+        s.sim_mut().books = fv_core::ledger::Books::open(&s.sim().world);
+        check(&s, &Opts::default()).map(|f| f.0)
+    };
+    let dense = Some("gas_density".to_string());
+    assert_eq!(play(300, 5_000_000, Gas::Vapour, 460_000), None, "saturated steam over water, 46 g/L");
+    assert_eq!(play(300, 5_000_000, Gas::Vapour, 500_000), dense, "past saturation");
+    assert_eq!(play(300, 0, Gas::Vapour, 460_000), dense, "no water to be sealed in with");
+    assert_eq!(play(300, 5_000_000, Gas::Nitrogen, 460_000), dense, "air, not steam");
+    assert_eq!(play(200, 5_000_000, Gas::Vapour, 460_000), dense, "too dense for 200 °C");
+}
