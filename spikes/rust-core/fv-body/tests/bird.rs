@@ -321,3 +321,26 @@ fn level_flight_flap_bounds() {
     assert!(zs[i + 6] >= zs[i] - 10_000, "regained: {:?}", &zs[i..i + 7]);
     assert!((40_000..=80_000).contains(&dip), "dip {dip} µm");
 }
+
+/// Hopping faster, a tit's hops get longer, not quicker: 3.3 a second from
+/// 0.2 to 0.5 m/s, each 6 to 15 cm.
+#[test]
+fn a_faster_tit_hops_longer_not_quicker() {
+    for (v, rate, long) in [(100, 1.7, 6.0), (200, 3.3, 6.0), (350, 3.3, 10.5), (500, 3.3, 15.0), (700, 4.5, 15.4)] {
+        let mut sim = Sim::new(ground(60, 10, 20), Sky::NIGHT);
+        let mut bodies = Bodies::default();
+        let id = tit(&mut bodies, [5 * DM + 50_000, 5 * DM + 50_000, 4 * DM], &sim.world);
+        assert_eq!(bodies.act(id, Act::WalkTo { goal: [55 * DM, 5 * DM + 50_000], speed: mm_s(v) }, &mut sim), None);
+        let mut downs: Vec<(u64, i64)> = Vec::new();
+        for t in 0..100 {
+            tick(&mut sim, &mut bodies, t);
+            let at = bodies.list[0].feet[0].unwrap().at[0];
+            if downs.last().is_none_or(|d| d.1 != at) { downs.push((t, at)) }
+        }
+        let (a, z) = (downs[1], downs[downs.len() - 1]);
+        let n = (downs.len() - 2) as f64;
+        let (r, l) = (n * 20.0 / (z.0 - a.0) as f64, (z.1 - a.1) as f64 / n / 10_000.0);
+        eprintln!("{v} mm/s: {r:.1} hops a second, {l:.1} cm each");
+        assert!((r - rate).abs() < 0.35 && (l - long).abs() < 0.8, "{v} mm/s: {r} a second of {l} cm");
+    }
+}

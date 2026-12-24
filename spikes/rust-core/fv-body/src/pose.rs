@@ -2801,7 +2801,7 @@ fn bird_figure(b: &Body, w: Option<&World>, g: &crate::body::Wing, tick: u64, fr
                 let u = cyc.rem_euclid(1.0);
                 if u >= duty {
                     let q = (u - duty) / (1.0 - duty);
-                    let hop = g.hop as f32 / UNIT as f32;
+                    let hop = crate::fly::hop_of(b, g) as f32 / UNIT as f32;
                     lift = 0.25 * s * (PI * q).sin();
                     for (k, f) in feet.iter_mut().enumerate() {
                         let mut next = comb(&[(g0, 1.0), (fr.f, (duty * 0.5 + (1.0 - q) * (1.0 - duty)) * hop), (fr.l, side(k) * 0.07 * s)]);

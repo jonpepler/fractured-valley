@@ -28,7 +28,7 @@
 //! [U: no measured hop kinematics for tits were found]. The body moves as
 //! `walk` moves any body (the same trace and footing rules, the same
 //! Taylor et al. 1982 cost per metre, which fitted birds too); the gait
-//! phase runs by distance over [`Wing::hop`], and at each hop's touch-down
+//! phase runs by distance over [`hop_of`] (longer, not quicker, with speed), and at each hop's touch-down
 //! both feet are planted together under the body at mid-stance. Loads are
 //! `crate::loads`'s half-sine per stance with a flight phase between.
 //!
@@ -198,23 +198,39 @@ fn plant_at(w: &World, at: [i64; 2], z: i64) -> Option<Plant> {
     ground::solid(w, cell).then(|| Plant { cell, at: [at[0], at[1], ground::top_um(cell[2])] })
 }
 
+/// How long a hop a bird makes at the speed it goes, µm: its slow hop
+/// ([`Wing::hop`]) up to [`HOP_TICKS`] a hop, then longer the faster it goes,
+/// no quicker, to [`LONGEST`] of its own lengths; past that, quicker.
+/// (Magpies: "stride frequencies during hopping barely change with velocity",
+/// Verstappen & Aerts 2000, Motor Control 4:150-164, 0.4 to 4 m/s, abstract.)
+pub fn hop_of(b: &Body, wing: &Wing) -> i64 {
+    let v = match b.mode { Mode::Walk { speed, .. } => speed, _ => 0 };
+    (v * HOP_TICKS).clamp(wing.hop, wing.hop.max(wing.length * LONGEST / 1000))
+}
+/// Ticks a hop takes from the speed it lengthens at: 0.3 s, a foraging tit's
+/// three or so a second (module docs) [U].
+pub const HOP_TICKS: i64 = 6;
+/// The longest hop, ‰ of the bird's length [U].
+pub const LONGEST: i64 = 1_100;
+
 /// A bird's hops over `d` µm, standing on support row `z` (module docs):
 /// the phase advanced by distance, both feet planted at each touch-down.
 pub fn hops(b: &mut Body, w: &World, wing: &Wing, d: i64, z: i64) {
+    let hop = hop_of(b, wing);
     let g = &mut b.gait;
     g.kind = GaitKind::Hop;
     g.offsets = [0; 4];
     g.duty = wing.hop_duty * (GAIT_P / 1000);
     g.duty_was = g.duty;
     let was = foot_phase(g, 0).1;
-    let adv = d as i128 * GAIT_P as i128 / wing.hop.max(1) as i128;
+    let adv = d as i128 * GAIT_P as i128 / hop.max(1) as i128;
     let adv = adv.min(i64::MAX as i128) as i64;
     g.step = adv.min(GAIT_P);
     g.went = [g.step; 4];
     g.cycle = (g.cycle + adv).rem_euclid(GAIT_P);
     let (u, now) = foot_phase(&b.gait, 0);
     if now && (!was || b.feet.iter().any(|f| f.is_none())) {
-        let ahead = ((b.gait.duty / 2 - u) as i128 * wing.hop as i128 / GAIT_P as i128) as i64;
+        let ahead = ((b.gait.duty / 2 - u) as i128 * hop as i128 / GAIT_P as i128) as i64;
         let side = [-b.facing[1], b.facing[0]];
         for (k, s) in [(0usize, 1i64), (1, -1)] {
             let at = [b.pos[0] + (b.facing[0] * ahead + side[0] * s * HALF_WIDTH) / 1000,
