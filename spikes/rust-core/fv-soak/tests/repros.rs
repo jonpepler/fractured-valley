@@ -972,3 +972,11 @@ fn buried_leaves_keep_their_air() {
 fn fallen_grass_does_not_rest_inside_other_grass() {
     play("scene campfire 16 16 132958\ngrow 91\nstep 1\nstep 3\nstep 60\nstep 20\nstep 3\nstep 5\nplant lo14 hi19 birch\nrot 7862400\ngrow 91\nstep 200\nput hi24 hi18 2 4x4x3 solid:3 15\nstep 2\nstep 2\nwind -293 1656\nrot 3600\nstep 5\nstep 1\nstep 60\ngrow 91\nstep 60\nbody lo1 lo1\nstep 20\n");
 }
+
+/// Bug 46, its other end (host p8 seed 6301050): leaves and soil dropped beside
+/// each other and set alight. A sleeping piece that got hot finds no room to be
+/// squared up into the grid, so it can't burn.
+#[test]
+fn a_hot_sleeping_piece_finds_room_to_burn() {
+    play("scene ground 8 8 16 1\nput hi39 lo0 2 3x4x2 solid:4 15\nheat hi12 hi37 2 500 50\nput hi22 hi30 3 3x2x3 solid:2 90\nheat lo29 lo32 2 400 25\n");
+}
