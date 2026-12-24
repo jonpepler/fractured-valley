@@ -131,14 +131,82 @@ fn a_saved_valley_with_a_person_runs_on_as_the_original() {
     run_on_together(&mut a, &mut b, 30, |s, t| { if t == 5 { s.walk_to(x + 10, y, false); } });
 }
 
-/// Rot (WO22) can't be saved yet: refused, with nothing changed.
+/// Ground rot has started in, saved and loaded, runs on as the original,
+/// days skipped between ticks and all.
 #[cfg(feature = "rot")]
 #[test]
-fn a_world_with_rot_is_not_saved_yet() {
+fn a_saved_box_with_rot_runs_on_as_the_original() {
     let mut a = Sandbox::new("ground", 16, 16, 16, 1).unwrap();
     a.step(1);
     assert!(a.advance_rot(86_400.0));
-    let before = a.digest();
-    assert!(a.save_bytes().is_err(), "refused until WO22's save lands");
-    assert_eq!(a.digest(), before, "nothing changed");
+    a.step(2);
+    let bytes = a.save_bytes().unwrap();
+    let mut b = Sandbox::load_bytes(&bytes).unwrap();
+    assert_eq!(a.rot().unwrap().digest(), b.rot().expect("rot loaded").digest());
+    run_on_together(&mut a, &mut b, 12, |s, t| { if t % 4 == 1 { assert!(s.advance_rot(86_400.0 * 3.0)) } });
+}
+
+/// A person who has died, saved on the tick after they lie as flesh: the
+/// loaded copy rots on as the original, to the bit, days skipped and all.
+#[cfg(all(feature = "rot", feature = "bodies"))]
+#[test]
+fn a_death_saved_the_tick_after_rots_on_as_the_original() {
+    let mut a = Sandbox::new("ground", 24, 24, 24, 3).unwrap();
+    a.step(2);
+    a.place_body(12, 12, 23, "person");
+    a.step(20);
+    assert!(a.body_dies());
+    let mut ticks = 0;
+    while !a.living_now().figures.is_empty() { a.step(1); ticks += 1; assert!(ticks < 80) }
+    a.step(1);
+    let mut b = Sandbox::load_bytes(&a.save_bytes().unwrap()).unwrap();
+    assert_eq!(a.rot().unwrap().digest(), b.rot().expect("rot loaded").digest());
+    run_on_together(&mut a, &mut b, 20, |s, t| { if t == 6 || t == 14 { assert!(s.advance_rot(86_400.0 * 2.0)) } });
+}
+
+/// A death saved as the body comes down (laying it as flesh still to
+/// come): the loaded copy lays it and rots on as the original.
+#[cfg(all(feature = "rot", feature = "bodies"))]
+#[test]
+fn a_death_saved_as_it_comes_down_lies_as_the_unbroken_one() {
+    let mut a = Sandbox::new("ground", 24, 24, 24, 3).unwrap();
+    a.step(2);
+    a.place_body(12, 12, 23, "person");
+    a.step(20);
+    assert!(a.body_dies());
+    a.step(3);
+    let mut b = Sandbox::load_bytes(&a.save_bytes().unwrap()).unwrap();
+    run_on_together(&mut a, &mut b, 60, |s, t| { if t == 50 { assert!(s.advance_rot(86_400.0)) } });
+    assert!(a.rot().is_some_and(|r| !r.patches.is_empty()));
+}
+
+/// A death in the valley, saved once the body lies: the loaded valley rots
+/// on as the original.
+#[cfg(all(feature = "rot", feature = "bodies"))]
+#[test]
+fn a_saved_valley_with_a_death_rots_on_as_the_original() {
+    let mut a = Sandbox::generated(16, 7).unwrap();
+    a.step(2);
+    let (x, y) = (a.size()[0] as i32 / 2, a.size()[1] as i32 / 2);
+    a.place_body(x, y, a.size()[2] as i32 - 1, "person");
+    a.step(10);
+    assert!(a.body_dies());
+    let mut ticks = 0;
+    while !a.living_now().figures.is_empty() { a.step(1); ticks += 1; assert!(ticks < 120) }
+    let bytes = loop { match a.save_bytes() { Ok(b) => break b, Err(_) => { a.step(1); } } };
+    let mut b = Sandbox::load_bytes(&bytes).unwrap();
+    assert!(b.rot().is_some_and(|r| !r.patches.is_empty()));
+    run_on_together(&mut a, &mut b, 12, |s, t| { if t == 4 { assert!(s.advance_rot(86_400.0 * 7.0)) } });
+}
+
+/// In a build with rot, a box rot never started in loads with its
+/// substances as they were (rot's are read with it, then dropped).
+#[cfg(feature = "rot")]
+#[test]
+fn a_box_without_rot_loads_with_its_own_substances() {
+    let mut a = Sandbox::new("campfire", 24, 24, 16, 5).unwrap();
+    a.step(2);
+    let b = Sandbox::load_bytes(&a.save_bytes().unwrap()).unwrap();
+    assert_eq!(a.sim().world.subs.len(), b.sim().world.subs.len());
+    assert!(b.rot().is_none());
 }

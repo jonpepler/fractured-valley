@@ -23,16 +23,17 @@ const until = async (page, what, f, timeout = 300_000) => {
   }
 }
 const ready = async page => {
+  const t0 = Date.now()
   // The first load reloads itself once the service worker is in.
   for (let i = 0; i < 600; i++) {
     const ok = await page.evaluate(() => crossOriginIsolated && !!window.sandbox?.load).catch(() => false)
-    if (ok) return
+    if (ok) { console.log(`  ready in ${Date.now() - t0} ms`); return }
     await page.waitForTimeout(100)
   }
-  throw new Error('page never cross-origin isolated')
+  throw new Error(`page never cross-origin isolated (${page.url()})`)
 }
 
-async function join(name, url, edits, setup = []) {
+async function join(name, url, edits, setup = [], later = []) {
   const host = await browser.newPage({ viewport: { width: 800, height: 500 } })
   const joiner = await browser.newPage({ viewport: { width: 800, height: 500 } })
   for (const p of [host, joiner]) p.on('pageerror', e => fails.push(`${name}: page error: ${e.message}`))
@@ -42,6 +43,12 @@ async function join(name, url, edits, setup = []) {
   // People and plants placed before the save (when this build has them).
   for (const m of setup) await host.evaluate(m => window.sandbox.post(m), m)
   await until(host, `${name}: host running`, s => s.tick >= 8 && s.edits >= setup.length, 300_000)
+  // What happens once they're there (a death), given time to play out.
+  if (later.length) {
+    const t = (await stats(host)).tick
+    for (const m of later) await host.evaluate(m => window.sandbox.post(m), m)
+    await until(host, `${name}: host played on`, s => s.tick >= t + 60, 300_000)
+  }
   await host.evaluate(() => window.sandbox.post({ type: 'run', paused: true, speed: 1 }))
   // The save: tried again after a tick while something waits for its ground.
   let saved
@@ -87,6 +94,11 @@ try {
   await join('people and plants', 'scene=ground&size=24,24,20&seed=4', k =>
     k === 3 ? [{ type: 'walk', at: [18, 6, 5], run: false }] : k === 12 ? [{ type: 'grow', days: 20 }] : [],
     [{ type: 'living', what: 'plant', at: [12, 12, 5], kind: 'oak' }, { type: 'living', what: 'body', at: [4, 4, 19], kind: 'person' }])
+  // A person who has died and lies rotting (WO22's save of rot), days
+  // skipped on both sides after the join.
+  await join('a death and its rot', 'scene=ground&size=24,24,24&seed=3', k =>
+    k === 5 || k === 20 ? [{ type: 'grow', days: 3 }] : [],
+    [{ type: 'living', what: 'body', at: [12, 12, 23], kind: 'person' }], [{ type: 'die' }])
 } catch (e) { fails.push(String(e)); console.log(`FAIL ${e}`) }
 await browser.close(); server.stop()
 if (fails.length) { console.log(`${fails.length} failed`); process.exit(1) }
