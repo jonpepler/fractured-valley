@@ -1500,18 +1500,42 @@ fn eat(b: &Body, r: &Rig, fr: Frame, t: f32, frac: f32, e: &crate::eat::Eating) 
     pose
 }
 
+/// How far behind the water's edge a drinker's soles are to be for its knees to
+/// come down on the bank, µm: its feet go back that far as it kneels.
+const KNEES_BACK: i64 = 200_000;
+
 /// Drinking (`drink`): kneeling at the water, both hands cupped, down into it
 /// and up to the mouth every other mouthful.
 fn drink(b: &Body, r: &Rig, fr: Frame, t: f32, frac: f32, d: &crate::drink::Drinking) -> Pose {
-    let mut p = stand(b, r, fr, t).blend_rigid(&kneel_both(b, r, fr, t, 0.6), min_jerk(d.low(frac)), r);
-    if d.stage != crate::drink::Stage::Drink { return p }
-    let up = 0.5 - 0.5 * (TAU * (d.t as f32 + frac) / (2 * crate::drink::GULP) as f32).cos();
-    let mouth = comb(&[(p.0[HEAD], 1.0), (fr.f, 1.1), (UP, -0.6)]);
-    let c = units([d.cell[0] * CELL + CELL / 2, d.cell[1] * CELL + CELL / 2, d.cell[2] * CELL + CELL / 2]);
+    use crate::drink::Stage;
+    let eased = min_jerk(((d.t as f32 + frac) / 8.0).min(1.0));
+    // How far up the hands are, and how much they are at it (not at rest).
+    let (up, at) = match d.stage {
+        Stage::Down => (0.0, 0.0),
+        Stage::Drink => (0.5 - 0.5 * (TAU * (d.t as f32 + frac) / (2 * crate::drink::GULP) as f32).cos(), eased),
+        // From the last mouthful: at the mouth after an odd one.
+        Stage::Up => { let full = crate::drink::mouthful(b); (((d.mass + full - 1) / full % 2) as f32, 1.0 - eased) }
+    };
+    // Leaning down to scoop, back a little to drink. (Its feet go back as it
+    // kneels, so its knees come down where they stood, on the ground that
+    // bears it, not out over the water: `kneel_both` has them ahead.)
+    let mut back = b.clone();
+    // How far off the water is already.
+    let gap = [0, 1].map(|k| { let lo = d.cell[k] * CELL; (b.pos[k] - b.pos[k].clamp(lo, lo + CELL)) as f32 });
+    let go = (KNEES_BACK - gap[0].hypot(gap[1]) as i64).max(0);
+    for k in 0..2 { back.pos[k] -= b.facing[k] * go / 1000 }
+    let mut p = stand(b, r, fr, t).blend_rigid(&kneel_both(&back, r, fr, t, 0.85 - 0.55 * up), min_jerk(d.low(frac)), r);
+    if at == 0.0 { return p }
+    let mouth = comb(&[(p.0[HEAD], 1.0), (fr.f, 1.0), (UP, -1.0)]);
+    // Into the water 6 cm from its near edge and 4 cm under the cell's top,
+    // whatever the size of a cell.
+    let near = [0, 1].map(|k| b.pos[k].clamp(d.cell[k] * CELL, d.cell[k] * CELL + CELL) + b.facing[k] * 60);
+    let c = units([near[0], near[1], (d.cell[2] + 1) * CELL - 40_000]);
     for k in 0..2 {
         let s = side(k);
-        let hand = add(lerp(c, mouth, up), mul(fr.l, s * 0.4));
-        p.arm(r, k, hand, comb(&[(fr.l, s), (UP, -0.5), (fr.f, -0.3)]));
+        let rest = p.0[if k == 0 { L_HAND } else { R_HAND }];
+        let hand = lerp(rest, add(lerp(c, mouth, up), mul(fr.l, s * 0.4)), at);
+        p.arm(r, k, hand, comb(&[(UP, -1.0), (fr.l, s * 0.5), (fr.f, -0.2)]));
     }
     p
 }

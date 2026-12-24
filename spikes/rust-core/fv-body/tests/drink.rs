@@ -142,3 +142,30 @@ fn the_wounded_drink_and_mend() {
     check(&sim, &bodies, "mended");
     assert!(bodies.list[0].thirst < short / 50, "{} of {short}", bodies.list[0].thirst);
 }
+
+/// Kneeling to drink at the very edge, no one's knees, shins or feet are drawn
+/// down over the water (a knee bends out over it on the way): only the hands
+/// reach it.
+#[test]
+fn a_drinker_kneels_on_the_bank() {
+    use fv_draw::biped as J;
+    for back in [20_000, 80_000, 200_000, 300_000] {
+        let mut sim = scene();
+        let mut bodies = Bodies::default();
+        bodies.add(Body::new(1, Build::WOMAN, Build::WOMAN.mass, [24 * DM - back, 12 * DM + CELL / 2, 4 * DM], Build::WOMAN.store_uj()));
+        run(&mut sim, &mut bodies, 3, "standing");
+        assert_eq!(bodies.act(1, Act::Drink { cell: pool(), mass: KG / 20 }, &mut sim), None);
+        let mut dipped = false;
+        for _ in 0..130 {
+            run(&mut sim, &mut bodies, 1, "drinking");
+            let down = matches!(&bodies.list[0].mode, Mode::Drink(d) if d.stage == drink::Stage::Drink);
+            for frac in [0.0, 0.5] {
+                let f = bodies.figures(Some(&sim.world), sim.world.tick, frac).remove(0);
+                let edge = (24 * DM / CELL) as f32;
+                for k in [J::L_KNEE, J::R_KNEE, J::L_FOOT, J::R_FOOT, J::PELVIS] { assert!(!down || f.joints[k][0] < edge + 0.2, "{back} um back: joint {k} at {:?}, the edge at {edge}", f.joints[k]) }
+                dipped |= f.joints[J::L_HAND][0] > edge && f.joints[J::L_HAND][2] < (4 * DM / CELL) as f32 + 0.5;
+            }
+        }
+        assert!(dipped, "{back} um back: the hands reach the water");
+    }
+}

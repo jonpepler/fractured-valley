@@ -16,7 +16,7 @@
 //!   --scale N      screen pixels per sprite pixel, default 4
 //!   --no-stills    write no PNG stills
 //!   --scene NAME   walk-fall (the default), climb, climb-wall, eat, hug, carry,
-//!                  animals, bird, roe or postures (below)
+//!                  animals, bird, roe, drink or postures (below)
 //!   --overlay      draw the figures with this example's interim overlay
 //!                  (below) instead of fv-render's own figures, to compare
 //!   --look b2      draw the figures in WO30's look B2 (no outline, lit
@@ -784,6 +784,36 @@ fn roe_setup() -> Setup {
     }
 }
 
+/// A person and a roe drink from a pool (`Act::Drink`).
+fn drink_setup() -> Setup {
+    use fv_body::drink::Stage;
+    let mut world = World::new(60, 60, 24, 7, celsius(15));
+    ground(&mut world, 8);
+    // Half a metre deep: in a shallow one the bed shows through, dithered.
+    let subs = world.subs.clone();
+    let (deep, top) = (Cell::puddle(CELL / 1000, celsius(12), &subs), Cell::puddle(CELL / 1000 * 9 / 10, celsius(12), &subs));
+    for y in 0..60usize { for x in 0..60usize {
+        let (u, v) = (x as i64 - y as i64, x as i64 + y as i64 - 60);
+        if u * u * 5 + v * v < 200 { for z in 3..8 { world.set(x, y, z, if z == 7 { top } else { deep }) } }
+    } }
+    bond_all(&mut world, natural_bonds);
+    let mut bodies = Vec::new();
+    for (id, build, x, y, f) in [(1u64, Build::WOMAN, 21.5, 38.5, [707i64, -707i64]), (2, Build::DEER, 42.5, 17.5, [-707, 707])] {
+        let mut b = Body::new(id, build, build.mass, [um(x), um(y), um(8.0)], build.store_uj());
+        b.facing = f;
+        bodies.push(b);
+    }
+    let people = vec![
+        person(1, vec![Step::Wait(10), walk_to(26.2, 33.8, 1_100), Step::Wait(4), Step::Do(Act::Drink { cell: [27, 33, 7], mass: KG * 11 / 100 }), Step::Wait(60)]),
+        person(2, vec![Step::Wait(20), walk_to(37.0, 23.0, 900), Step::Wait(6), Step::Do(Act::Drink { cell: [32, 28, 7], mass: KG * 5 / 100 }), Step::Wait(60)]),
+    ];
+    let at = |k: usize| move |bs: &Bodies| matches!(&bs.list[k].mode, Mode::Drink(d) if d.stage == Stage::Drink && d.t == 45);
+    Setup {
+        world, bodies, people, ticks: 330, centre: [30, 30, 11], native: (150, 90), legacy: false, sky: sky_behind_camera(),
+        stills: vec![("person", Box::new(at(0))), ("roe", Box::new(at(1)))],
+    }
+}
+
 fn collapse_setup() -> Setup {
     let mut world = World::new(60, 60, 32, std::env::var("CLIMB_SEED").ok().and_then(|v| v.parse().ok()).unwrap_or(7), celsius(15));
     fv_rot::subs::add_local(&mut world.subs);
@@ -1213,6 +1243,7 @@ fn main() {
         "death" => death_setup(),
         "collapse" => collapse_setup(),
         "roe" => roe_setup(),
+        "drink" => drink_setup(),
         s => panic!("unknown scene {s:?} (walk-fall, climb, eat, hug, carry, animals)"),
     };
     let Setup { world, bodies: list, people: mut ps, ticks, centre, native, stills, legacy, sky } = setup;
@@ -1342,6 +1373,10 @@ fn main() {
                     label(&mut px, width, height, &["SIMULATED: how they come down, where they stop, their flesh (fv-body)", "SCRIPTED: when each dies (nothing kills it). DRAWN ONLY: the arms. OVERLAID: text", &line2]);
                 } else if a.scene == "roe" {
                     label(&mut px, width, height, &["SIMULATED: when each is down, its weight on the ground (fv-body)", "DRAWN ONLY: the order it goes down and gets up in. SCRIPTED: when", &line2]);
+                } else if a.scene == "drink" {
+                    let had = |id: u64| bodies.list.iter().find(|b| b.id == id).map_or(0, |b| b.gut_water / 1_000_000);
+                    let line3 = format!("drunk (simulated): person {} g, roe {} g", had(1), had(2));
+                    label(&mut px, width, height, &["SIMULATED: the walk, water leaving the pool", "SCRIPTED: when each drinks, and how much", "DRAWN ONLY: hands, heads. OVERLAID: text", &line2, &line3]);
                 } else if a.scene == "postures" {
                     let line3 = rest_state(&bodies);
                     label(&mut px, width, height, &[POSTURES_CAPTION[0], POSTURES_CAPTION[1], &line2, &line3]);
