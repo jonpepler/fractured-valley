@@ -66,7 +66,7 @@ pub struct Flora {
     pub climate: calendar::Climate,
     /// This year's weather, read from `climate` once a year within a
     /// [`Flora::grow_days`] call (derived: not saved).
-    season: Option<(u32, crate::season::Season)>,
+    pub(crate) season: Option<(u32, crate::season::Season)>,
     /// WO22's rot runs and owns all decay: the flora's labelled decay
     /// stand-ins are off.
     pub rot_on: bool,

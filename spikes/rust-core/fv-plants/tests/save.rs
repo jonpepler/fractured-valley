@@ -1,0 +1,169 @@
+//! A flora saved in the engine's checkpoint and loaded goes on to the bit as
+//! the one that was never saved, and a damaged save is refused, not trusted.
+
+use fv_core::cell::Cell;
+use fv_core::checkpoint;
+use fv_core::ext_tags::PLANTS;
+use fv_core::rad::Sky;
+use fv_core::sim::Sim;
+use fv_core::substance::*;
+use fv_core::units::celsius;
+use fv_core::world::World;
+use fv_plants::calendar::{Climate, Day};
+use fv_plants::flora::Flora;
+use fv_plants::live::{self, LiveTally};
+use fv_plants::replay::Method;
+use fv_plants::save;
+use fv_plants::species::*;
+
+/// A small meadow with an oak, a birch and a hazel, `days` on from spring.
+fn meadow(climate: Climate, days: u32) -> (Sim, Flora) {
+    let t = celsius(12);
+    let mut w = World::new(24, 24, 48, 11, t);
+    let subs = w.subs.clone();
+    for y in 0..24 { for x in 0..24 {
+        for z in 0..2 { w.set(x, y, z, Cell::solid_of(STONE, 1_000, 2, t, &subs)) }
+        for z in 2..8 { w.set(x, y, z, Cell::solid_of(SOIL, 1_000, 150, t, &subs)) }
+        w.set(x, y, 8, Cell::solid_of(GRASS, 436, 477, t, &subs));
+    }}
+    fv_core::scene::bond_all(&mut w, fv_core::scene::natural_bonds);
+    let mut sim = Sim::new(w, Sky::afternoon());
+    let mut f = Flora::new(&sim, 3, 100);
+    f.climate = climate;
+    f.step_days = 5; f.light_ticks = 4; f.tree_light_every = 60; f.light_every = 30;
+    for (x, y, s) in [(7, 7, OAK), (16, 16, BIRCH), (7, 17, HAZEL)] { f.plant_tree(&mut sim, x, y, s).expect("planted"); }
+    f.grow_days(&mut sim, days);
+    (sim, f)
+}
+
+fn load(b: &[u8]) -> (Sim, Flora) {
+    let mut sim = checkpoint::import(b);
+    let f = save::take(&mut sim).expect("reads").expect("a flora");
+    assert!(sim.ext.is_empty(), "taken out");
+    (sim, f)
+}
+
+/// What a game does next: a season skipped, ticks with live grass, another
+/// skip into the next spring.
+fn go_on(sim: &mut Sim, f: &mut Flora) -> Vec<(u64, u64)> {
+    let mut at = Vec::new();
+    f.grow_days(sim, 40);
+    at.push((f.digest(), sim.hash()));
+    let mut tally = LiveTally::default();
+    for _ in 0..40 { live::pulse(sim, &mut f.columns, 20, &mut tally); sim.step(); }
+    at.push((f.digest(), sim.hash()));
+    for _ in 0..5 { f.grow_days(sim, 73); at.push((f.digest(), sim.hash())) }
+    at
+}
+
+#[test]
+fn a_loaded_flora_goes_on_as_the_unbroken_one() {
+    // Saved in summer, in a hard winter, and two years on with seed set.
+    for (climate, days) in [(Climate::Temperate, 60), (Climate::lyneham(), 280), (Climate::lyneham(), 830)] {
+        let (mut sim, mut f) = meadow(climate, days);
+        let before = f.digest();
+        save::put(&mut sim, &f).unwrap();
+        let b = checkpoint::export(&sim);
+        let kb = sim.ext[&PLANTS].len() as f64 / 1e3;
+        // Taking it back out leaves the world as it was.
+        let same = save::take(&mut sim).unwrap().unwrap();
+        assert_eq!(same.digest(), before);
+        let (mut sim2, mut f2) = load(&b);
+        assert_eq!((f2.digest(), sim2.hash()), (before, sim.hash()), "at once, after {days} days");
+        let (a, c) = (go_on(&mut sim, &mut f), go_on(&mut sim2, &mut f2));
+        assert_eq!(a, c, "as it goes on, from {days} days");
+        assert_eq!((sim.energy_gap(), sim.mass_gap()), (0, 0));
+        eprintln!("saved after {days} days: {} columns, {} trees, {} seed cohorts in {kb:.1} kB", f2.columns.len(), f2.trees.len(), f2.seeds.len());
+    }
+}
+
+#[test]
+fn a_world_without_plants_loads_without_a_flora() {
+    let mut sim = Sim::new(World::new(8, 8, 8, 1, celsius(12)), Sky::afternoon());
+    assert!(save::take(&mut sim).unwrap().is_none());
+}
+
+#[test]
+fn the_digest_sees_every_field() {
+    let (mut sim, f) = meadow(Climate::Temperate, 60);
+    let was = f.digest();
+    let mut n = 0;
+    let mut sees = |what: &str, change: &dyn Fn(&mut Flora)| { let mut g = f.clone(); change(&mut g); assert_ne!(g.digest(), was, "{what}"); n += 1 };
+    sees("seed", &|g| g.seed ^= 1);
+    sees("day", &|g| g.day += 1);
+    sees("start_doy", &|g| g.start_doy += 1);
+    sees("step_days", &|g| g.step_days += 1);
+    sees("light_every", &|g| g.light_every += 1);
+    sees("light_ticks", &|g| g.light_ticks += 1);
+    sees("tree_light_every", &|g| g.tree_light_every += 1);
+    sees("tally", &|g| g.tally.stored += 1);
+    sees("columns: light", &|g| g.columns[100].par_j += 1);
+    sees("columns: live", &|g| g.columns[100].live += 1);
+    sees("columns: roots", &|g| g.columns[100].roots += 1);
+    sees("columns: top", &|g| g.columns[100].top += 1);
+    sees("col_at", &|g| g.col_at.swap(3, 4));
+    sees("tree reserve", &|g| g.trees[1].reserve += 1);
+    sees("tree light", &|g| g.trees[1].apar_j += 1);
+    sees("tree totals", &|g| g.trees[1].stats.gross += 1);
+    sees("tree node", &|g| g.trees[0].nodes[0].q += 1);
+    sees("seeds", &|g| g.seeds.push(fv_plants::tree::Seed { cell: [1, 1, 7], species: 0, age: 0, mass: 5 }));
+    sees("next_id", &|g| g.next_id += 1);
+    sees("germ_year", &|g| g.germ_year += 1);
+    sees("recruits", &|g| g.recruits += 1);
+    sees("germ_tally", &|g| g.germ_tally[4] += 1);
+    sees("climate", &|g| g.climate = Climate::lyneham());
+    sees("rot_on", &|g| g.rot_on ^= true);
+    sees("light_method", &|g| g.light_method = Method::PlanA);
+    eprintln!("{n} changes, all seen");
+    // And a save keeps what a young meadow hasn't got: seed in the soil.
+    let mut g = f.clone();
+    for k in 0..300u32 { g.seeds.push(fv_plants::tree::Seed { cell: [(k % 24) as u16, 5, 7], species: (k % 4) as u8, age: (k % 5) as u8, mass: 1_000_000 + k }) }
+    g.germ_tally = [1, 2, 3, 4, 5];
+    save::put(&mut sim, &g).unwrap();
+    let back = save::take(&mut sim).unwrap().unwrap();
+    assert_eq!((back.digest(), &back.seeds), (g.digest(), &g.seeds));
+}
+
+#[test]
+fn damaged_saves_are_refused() {
+    let (mut sim, f) = meadow(Climate::lyneham(), 120);
+    save::put(&mut sim, &f).unwrap();
+    let b = sim.ext[&PLANTS].clone();
+    let mut read = |b: Vec<u8>| { sim.ext.insert(PLANTS, b); save::take(&mut sim) };
+    // Cut short anywhere, or with something after it.
+    for n in (0..b.len()).step_by(7).chain(b.len() - 20..b.len()) { assert!(read(b[..n].to_vec()).is_err(), "{n} of {} bytes", b.len()) }
+    let mut long = b.clone();
+    long.push(0);
+    assert!(read(long).unwrap_err().contains("left over"));
+    let mut newer = b.clone();
+    newer[3] = b'Z';
+    assert!(read(newer).unwrap_err().contains("unknown version"));
+    // Any one byte wrong: refused, or read as something else; never a panic,
+    // and never read as the same flora.
+    let (mut refused, mut other) = (0, 0);
+    for k in 0..4_000usize {
+        let at = k * b.len() / 4_000;
+        let mut c = b.clone();
+        c[at] ^= 1 << (k % 8);
+        match read(c) {
+            Err(_) => refused += 1,
+            Ok(g) => { assert_ne!(g.unwrap().digest(), f.digest(), "byte {at} of {} changed unseen", b.len()); other += 1 }
+        }
+    }
+    eprintln!("of 4000 one-bit changes, {refused} refused and {other} read as a different flora");
+    // A world of another size.
+    let mut small = Sim::new(World::new(16, 16, 48, 11, celsius(12)), Sky::afternoon());
+    small.ext.insert(PLANTS, b);
+    assert!(save::take(&mut small).unwrap_err().contains("outside the world"));
+    assert!(small.ext.contains_key(&PLANTS), "a refused save stays where it was");
+}
+
+#[test]
+fn a_climate_without_a_name_cant_be_saved() {
+    let (mut sim, mut f) = meadow(Climate::Constant(Day { air_mc: 15_000, rain_um: 2_000 }), 10);
+    save::put(&mut sim, &f).unwrap();
+    assert_eq!(save::take(&mut sim).unwrap().unwrap().digest(), f.digest());
+    f.climate = Climate::planet(Box::new(fv_weather::Lyneham), 0, 0);
+    assert!(save::put(&mut sim, &f).unwrap_err().contains("no name"));
+    assert!(sim.ext.is_empty());
+}

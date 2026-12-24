@@ -125,6 +125,9 @@ impl From<planet::Day> for Day {
 /// A climate from the planet ([`planet::Climate`]), read at one place.
 #[derive(Clone)]
 pub struct PlanetSite {
+    /// What a save calls this climate ([`crate::save`]): only named ones can
+    /// be saved, since a save can't hold the climate itself.
+    pub name: Option<&'static str>,
     pub source: Arc<dyn planet::Climate + Send + Sync>,
     pub lat_udeg: i64,
     pub lon_udeg: i64,
@@ -132,14 +135,14 @@ pub struct PlanetSite {
 
 impl std::fmt::Debug for PlanetSite {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("PlanetSite").field("lat_udeg", &self.lat_udeg).field("lon_udeg", &self.lon_udeg).finish_non_exhaustive()
+        f.debug_struct("PlanetSite").field("name", &self.name).field("lat_udeg", &self.lat_udeg).field("lon_udeg", &self.lon_udeg).finish_non_exhaustive()
     }
 }
 
 /// The same source (the same allocation) at the same place.
 impl PartialEq for PlanetSite {
     fn eq(&self, o: &PlanetSite) -> bool {
-        Arc::as_ptr(&self.source) as *const u8 == Arc::as_ptr(&o.source) as *const u8 && self.lat_udeg == o.lat_udeg && self.lon_udeg == o.lon_udeg
+        (self.name.is_some() && self.name == o.name || Arc::as_ptr(&self.source) as *const u8 == Arc::as_ptr(&o.source) as *const u8) && self.lat_udeg == o.lat_udeg && self.lon_udeg == o.lon_udeg
     }
 }
 impl Eq for PlanetSite {}
@@ -158,7 +161,13 @@ pub enum Climate {
 impl Climate {
     /// Weather from the planet's climate interface at a place (micro-degrees).
     pub fn planet(source: Box<dyn planet::Climate + Send + Sync>, lat_udeg: i64, lon_udeg: i64) -> Climate {
-        Climate::Planet(PlanetSite { source: Arc::from(source), lat_udeg, lon_udeg })
+        Climate::Planet(PlanetSite { name: None, source: Arc::from(source), lat_udeg, lon_udeg })
+    }
+
+    /// 21 real years at RAF Lyneham in southern England, over and over
+    /// ([`fv_weather::Lyneham`], 51.50° N, 1.99° W): year 0 is 1962.
+    pub fn lyneham() -> Climate {
+        Climate::Planet(PlanetSite { name: Some("lyneham"), source: Arc::new(fv_weather::Lyneham), lat_udeg: 51_500_000, lon_udeg: -1_990_000 })
     }
 
     /// The day's weather as plants feel it (year 0 of a planet climate).

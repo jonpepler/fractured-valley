@@ -27,6 +27,7 @@ pub mod nursery;
 /// The weather interface, shared with rot and wildlife.
 pub use fv_weather as planet;
 pub mod replay;
+pub mod save;
 pub mod season;
 pub mod species;
 pub mod tree;
