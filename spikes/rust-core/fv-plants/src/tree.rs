@@ -1057,6 +1057,9 @@ pub fn seedbed(w: &World, cols: &[Column], col_at: &[u32], x: usize, y: usize, s
     let base = col.soil_at(0);
     let c = w.get(x, y, base[2] + 1);
     if !(c.substance == GRASS || (litter_ok && c.substance == LEAVES) || (c.substance == NONE && c.solid_mass().0 == 0 && c.water.0 == 0)) { return None }
+    // Room for its first leaves: air, or the top of a tall tuft.
+    let c = w.get(x, y, base[2] + 2);
+    if !(c.substance == GRASS || (c.substance == NONE && c.solid_mass().0 == 0 && c.water.0 == 0)) { return None }
     let b = w.get(base[0], base[1], base[2]);
     let parts = tissue_parts(&w.subs, WOOD, SPECIES[species as usize].seed);
     if (0..3).any(|k| b.solid[k].0 < parts[k] * 2) { return None }
@@ -1102,6 +1105,11 @@ pub fn plant_through(sim: &mut Sim, cols: &[Column], col_at: &[u32], x: usize, y
     let cap = sim.world.subs[LEAVES as usize].full_mass.0 * sp.clump_permille / 1_000;
     let starts = t.starts();
     let own = t.own_map(&sim.world, &starts);
+    // Grass standing two cells tall (a generated valley's cured tufts) goes
+    // into the soil too, or the first leaves would hang over it, joined to
+    // nothing.
+    let over = [stem[0], stem[1], stem[2] + 1];
+    let tall = sim.world.get(over[0], over[1], over[2]).substance == GRASS;
     let mut leaf_cells = Vec::new();
     let mut left = leaf;
     let cl = clump(UP);
@@ -1109,17 +1117,19 @@ pub fn plant_through(sim: &mut Sim, cols: &[Column], col_at: &[u32], x: usize, y
         if left <= 0 { break }
         let c = add3(starts[0], cl[p]);
         t.nodes[0].leaf_n = p as u8 + 1;
-        if c[2] > base[2] as i64 && t.probe(&sim.world, &own, c) == Probe::Free {
+        if c[2] > base[2] as i64 && (t.probe(&sim.world, &own, c) == Probe::Free || (tall && us(c) == over)) {
             let m = left.min(cap);
             leaf_cells.push((us(c), m));
             left -= m;
         } else { t.nodes[0].leaf_skip |= 1 << p }
     }
     let mut cells = vec![base, stem];
-    for &(c, _) in &leaf_cells { cells.push(c) }
+    if tall { cells.push(over) }
+    for &(c, _) in &leaf_cells { if !cells.contains(&c) { cells.push(c) } }
     let mut ok = false;
     let r = clock_edit(sim, &cells, 0, |w| {
         let mut f = Flows::default();
+        if tall && !push_under(w, over, base, &mut f) { return f }
         let mut kept_water = 0i64;
         if matches!(w.get(stem[0], stem[1], stem[2]).substance, GRASS | LEAVES) {
             // Grass or litter under the seedling: its tissue into the soil;

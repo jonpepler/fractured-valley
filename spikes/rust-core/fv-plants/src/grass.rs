@@ -216,10 +216,17 @@ impl Column {
         g[2] < w.nz && w.get(g[0], g[1], g[2]).substance == GRASS
     }
     /// The cells a day's step touches: the grass cell (if inside) and the soil.
+    /// The upper half of a tuft two cells tall, where one stands: a generated
+    /// valley's cured grass does. All of it is standing dead.
+    pub fn straw_over(&self, w: &World) -> Option<[usize; 3]> {
+        let g = self.grass_at();
+        (g[2] + 1 < w.nz && w.get(g[0], g[1], g[2] + 1).substance == GRASS).then_some([g[0], g[1], g[2] + 1])
+    }
     pub fn cells(&self, w: &World) -> Vec<[usize; 3]> {
         // The soil down to [`soil_depth`]: rain soaks it all.
         let mut v: Vec<[usize; 3]> = (0..soil_depth(w, self)).map(|k| self.soil_at(k)).collect();
         if self.grass_at()[2] < w.nz { v.push(self.grass_at()) }
+        if let Some(p) = self.straw_over(w) { v.push(p) }
         v
     }
 }
@@ -472,6 +479,14 @@ fn step_inner(w: &mut World, col: &mut Column, day: calendar::Day, doy: Option<u
         for k in 0..3 { t.solid[k].0 += s[k].0 }
         w.get_mut(g[0], g[1], g[2]).solid = [fv_core::units::Mass(0); 3];
         live = 0;
+    }
+    // The upper half of a tall dead tuft falls like the rest of the straw.
+    if let Some(o) = col.straw_over(w) {
+        let m = w.get(o[0], o[1], o[2]).solid_mass().0;
+        let fall = if m < MIN_SHOOT_UG { m } else { (m as i128 * fall_rate.min(100_000) as i128 * days as i128 / 100_000).min(m as i128) as i64 };
+        if fall > 0 { let _ = move_tissue(w, o, top, GRASS, fall); }
+        dry_out(w, o, 0, &mut f);
+        empty_to_air(w, o);
     }
     // Live tissue kept wet from the soil, dead tissue air-dry: this water is the live share.
     dry_out(w, g, live.min(w.get(g[0], g[1], g[2]).solid_mass().0), &mut f);

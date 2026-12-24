@@ -204,3 +204,30 @@ fn light_near_the_plants_beats_the_whole_valleys() {
         assert!(near.0 <= 0.10 && near.1.abs() <= 0.02, "day {doy}: {near:?}");
     }
 }
+/// WO19, 23 December: an oak planted in the dry-season valley never grew.
+/// Cured grass stands two cells tall there, so its first leaves hung over a
+/// tuft, joined to nothing, and fell. Planted on such a tuft, it keeps its
+/// leaves and lays wood; and tall straw left standing falls in time.
+#[test]
+#[cfg_attr(debug_assertions, ignore)]
+fn a_seedling_grows_where_tall_dead_grass_stood() {
+    let mut sim = generated(16, 7, 1_000, 0);
+    for _ in 0..2 { sim.step() }
+    let mut f = Flora::new(&sim, sim.world.seed, 100);
+    f.step_days = 7;
+    let c = *f.columns.iter().find(|c| c.soil >= 4 && (70..90).contains(&(c.x as usize)) && (70..90).contains(&(c.y as usize)) && c.straw_over(&sim.world).is_some()).expect("tall grass near the middle");
+    let k = loop {
+        match f.plant_tree_why(&mut sim, c.x as usize, c.y as usize, 0) { Ok(k) => break k, Err(fv_plants::flora::NoPlant::Later) => sim.step(), Err(e) => panic!("{e:?}") }
+    };
+    exact(&sim, "planted");
+    let straw = |f: &Flora, sim: &Sim| f.columns.iter().filter(|c| fv_plants::book::editable(sim, c.soil_at(0))).filter_map(|c| c.straw_over(&sim.world)).map(|p| sim.world.get(p[0], p[1], p[2]).solid_mass().0).sum::<i64>();
+    let (wood, before) = (f.trees[k].wood_mass(&sim.world), straw(&f, &sim));
+    assert!(f.trees[k].leaf_mass(&sim.world) > 0 && before > 0);
+    f.grow_days(&mut sim, 91);
+    exact(&sim, "a season");
+    let (t, left) = (&f.trees[k], straw(&f, &sim));
+    eprintln!("oak on a tall tuft after a season: leaves {} mg, wood {} mg (from {}); tall straw {} g, from {}", t.leaf_mass(&sim.world) / 1_000, t.wood_mass(&sim.world) / 1_000, wood / 1_000, left / 1_000_000, before / 1_000_000);
+    assert!(t.alive && t.leaf_mass(&sim.world) > 0, "it keeps its leaves");
+    assert!(t.wood_mass(&sim.world) > wood, "and lays wood");
+    assert!(left * 2 < before, "the tall straw falls");
+}
