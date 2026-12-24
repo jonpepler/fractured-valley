@@ -149,7 +149,7 @@ fn core_capacity(x: C, s: S) -> I { return sub(solid_capacity(x, s), skin_capaci
 fn gas_temp(x: C) -> I { let c = gas_capacity(x); if (!gt0(c)) { return I(0u, 0u); } return e_over_c(sub(x.energy, latent(x)), c); }
 fn solid_temperature(x: C, s: S) -> I { let c = core_capacity(x, s); if (!gt0(c)) { return gas_temp(x); } return e_over_c(x.solid_energy, c); }
 fn surface_temperature(x: C, s: S) -> I { let c = skin_capacity(x, s); if (!gt0(c)) { return solid_temperature(x, s); } return e_over_c(x.skin, c); }
-fn inner_surface_mm2(x: C, s: S) -> I { return mul(s.sigma, share_of(solid_share(x, s), C_CELL_VOLUME_ML)); }
+fn inner_surface_mm2(x: C, s: S) -> I { return divi(mul(s.sigma, share_of(solid_share(x, s), C_CELL_VOLUME_ML * 1000)), 1000); }
 // surface_store: an opaque cell's surface layer, an airy cell's solid if it
 // has one, else its gas. (0: skin, 1: solid, 2: gas.)
 fn surface_store(x: C, s: S) -> u32 { if (gt0(skin_capacity(x, s))) { return 0u; } if (has_solid(x)) { return 1u; } return 2u; }

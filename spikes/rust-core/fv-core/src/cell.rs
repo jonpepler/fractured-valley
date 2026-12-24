@@ -250,8 +250,11 @@ impl Cell {
     /// volume): grass ~14 000 mm² per tuft.
     pub fn inner_surface_mm2(&self, subs: &[Substance]) -> i64 {
         let s = &subs[self.substance as usize];
-        // σ [1/m] × share × V: with V in mL (10⁻⁶ m³), σ·share·V mm².
-        s.surface_per_volume * self.solid_share(subs).of(CELL_VOLUME_ML)
+        // σ [1/m] × share × V: with V in mm³ (10⁻⁹ m³), σ·share·V / 1 000
+        // mm². (In mL, a share under a thousandth, a tuft or a burnt-down
+        // stem, rounded to no surface at all: its core and surface never
+        // exchanged heat, WO31 bugs 18 and 20.)
+        s.surface_per_volume * self.solid_share(subs).of(CELL_VOLUME_ML * 1_000) / 1_000
     }
 
     /// How intact the solid is, out of 1000: what's left of the part that
