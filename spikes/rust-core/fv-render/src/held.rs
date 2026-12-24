@@ -100,9 +100,13 @@ pub(crate) fn clear_of_ground(view: &View, base: [f32; 3], p: [f32; 3]) -> [f32;
     let ground = Ground::new(view, base);
     // The first clear point: no further, or it would come in front of what
     // stands on the bank. The ground's own steps, not the slope they make.
-    // (Where that can't be told, inside a wall or over a drop, the height it lies
-    // at will do: what is in a wall stays in it, and doesn't come out in front.)
-    let clear = |q: &[f32; 3]| q[2] >= ground.top(q[0].floor() as i32, q[1].floor() as i32).unwrap_or(base[2]);
+    // (In a wall too tall to be ground, the height it lies at will do: what is
+    // in a wall stays in it, and doesn't come out in front. Over a drop, or
+    // off the view, there is nothing to be clear of.)
+    let clear = |q: &[f32; 3]| {
+        let (x, y) = (q[0].floor() as i32, q[1].floor() as i32);
+        match ground.top(x, y) { Some(top) => q[2] >= top, None => q[2] >= base[2] || !ground.solid(x, y, base[2].floor() as i32) }
+    };
     (0..100).map(|n| p.map(|v| v + 0.1 * n as f32)).find(clear).unwrap_or(p)
 }
 
@@ -115,19 +119,23 @@ impl<'a> Ground<'a> {
         g
     }
 
+    /// Whether a cell holds something to stand on, or to stand in the way.
+    fn solid(&self, x: i32, y: i32, z: i32) -> bool {
+        let v = self.view;
+        let (x, y, z) = (x - v.at[0], y - v.at[1], z - v.at[2]);
+        if x < 0 || y < 0 || z < 0 || x >= v.nx as i32 || y >= v.ny as i32 || z >= v.nz as i32 { return false }
+        let c = &v.cells[((z * v.ny as i32 + y) * v.nx as i32 + x) as usize];
+        !matches!(c.kind, AIR | POROUS) || c.water_mm >= WADE_MM
+    }
+
     /// The top of a column, going up from the figure's own height while it is
     /// solid (a step, a log lying there), else down to it: what hangs clear
     /// overhead is not ground. Standing water is, grass and leaves aren't.
     /// None out of [`REACH`]: a wall, or a drop.
     fn top(&self, x: i32, y: i32) -> Option<f32> {
         let v = self.view;
-        let (x, y) = (x - v.at[0], y - v.at[1]);
-        if x < 0 || y < 0 || x >= v.nx as i32 || y >= v.ny as i32 { return None }
-        let solid = |z: i32| {
-            if z < 0 || z >= v.nz as i32 { return false }
-            let c = &v.cells[((z * v.ny as i32 + y) * v.nx as i32 + x) as usize];
-            !matches!(c.kind, AIR | POROUS) || c.water_mm >= WADE_MM
-        };
+        if x < v.at[0] || y < v.at[1] || x - v.at[0] >= v.nx as i32 || y - v.at[1] >= v.ny as i32 { return None }
+        let solid = |z: i32| self.solid(x, y, z + v.at[2]);
         let z = self.base[2].floor() as i32 - v.at[2];
         let top = if solid(z) { (z + 1..z + REACH).find(|&z| !solid(z)) } else { (z - REACH..z).rev().find(|&z| solid(z)).map(|z| z + 1) };
         top.map(|z| (z + v.at[2]) as f32)
@@ -451,7 +459,7 @@ fn dress(g: &mut Figure, kin: Kin, shows: Shows) {
             lack(Mark::Breast, FOX_BIB);
             for m in &mut g.marks { if m.0 == Mark::TailTip && m.1[1] > 200 { m.1 = FOX_TAIL_TIP } }
             // Ears pricked till the dive.
-            g.hint = match shows { Shows::Crouch => Hint::Alert, Shows::Pounce(i) if i < 3 => Hint::Display, Shows::Pounce(3..=5) => Hint::Flee, Shows::Pounce(_) => Hint::Graze, _ => g.hint };
+            g.hint = match shows { Shows::Crouch => Hint::Alert, Shows::Pounce(i) if i < 4 => Hint::Display, Shows::Pounce(4 | 5) => Hint::Flee, Shows::Pounce(_) => Hint::Graze, _ => g.hint };
         }
         _ => {}
     }
@@ -801,6 +809,10 @@ mod tests {
         // In the wall and lower than the body lies: up to its height, still in it.
         let q = clear_of_ground(&tall, base, [23.4, 20.6, 4.5]);
         assert!((5.0..5.11).contains(&q[2]) && q[0] < 25.0, "{q:?}");
+        // Hanging over a drop: left where it is.
+        let mut v = field();
+        for y in 0..v.ny { for x in 23..30 { for z in 0..5 { let i = (z * v.ny + y) * v.nx + x; v.cells[i].kind = AIR } } }
+        for z in [5.2, 4.5] { assert_eq!(clear_of_ground(&v, base, [23.4, 20.6, z]), [23.4, 20.6, z]) }
         // Off the edge of the view.
         let out = [-3.0, 20.6, 5.2];
         assert_eq!(clear_of_ground(&field(), base, out), out);

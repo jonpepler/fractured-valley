@@ -516,6 +516,8 @@ const MISSES: u64 = 600;
 /// How long each part takes on the screen (s), up to the end of it: creeping up, crouched, in the
 /// air, its nose in the grass.
 pub const MOUSING_S: [f32; 4] = [1.4, 1.9, 2.8, 4.1];
+/// How much a pounce is squeezed (1: not at all) where a view takes `shown_s` over a tick.
+pub fn mousing_pace(shown_s: f32) -> f32 { (shown_s / MOUSING_S[3]).clamp(1e-3, 1.0) }
 /// The farthest a leap goes (cells).
 const LEAP_CELLS: f32 = 18.0;
 
@@ -538,7 +540,7 @@ pub fn mousing(prev: &Figure, next: &Figure, tick: u32, eaten_mg: i64, shown_s: 
     let caught = (eaten_mg.clamp(0, VOLE_MG) * 10_000 / VOLE_MG) as u64;
     if (r >> 32) % 10_000 >= caught + MISSES { return None }
     let whole = MOUSING_S[3];
-    let k = (shown_s / whole).clamp(1e-3, 1.0);
+    let k = mousing_pace(shown_s);
     // In the middle of the tick, walking up to it and away.
     let s = (t.clamp(0.0, 1.0) * shown_s - 0.5 * (shown_s - whole * k)) / k;
     if !(0.0..whole).contains(&s) && k >= 1.0 { return None }

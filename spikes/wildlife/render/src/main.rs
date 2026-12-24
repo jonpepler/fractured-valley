@@ -532,7 +532,8 @@ fn main() {
         });
         let mut moments: Vec<(f32, bool)> = (0..a.fpt).map(|j| (j as f32 / a.fpt as f32, false)).collect();
         if let (true, Some((_, up, down, end, _))) = (a.again, pounce) {
-            let (from, to) = (up - 0.4 / shown_s, (down + 0.6 / shown_s).min(end));
+            let k = draw::mousing_pace(shown_s) / shown_s;
+            let (from, to) = ((up - 0.4 * k).max(0.0), (down + 0.6 * k).min(end));
             let step = 0.5 / a.fpt as f32;
             let slow = (0..((to - from) / step) as u32).map(|j| (from + j as f32 * step, true));
             let i = moments.iter().position(|m| m.0 > end).unwrap_or(moments.len());
@@ -568,9 +569,10 @@ fn main() {
             }
             if let Some((crouch, .., aim)) = pounce.filter(|p| t <= p.3) {
                 // Over to where it will leap while it creeps up, and then still.
-                let creeping = t >= crouch - draw::MOUSING_S[0] / shown_s;
+                let creep = draw::MOUSING_S[0] * draw::mousing_pace(shown_s) / shown_s;
+                let creeping = t >= crouch - creep;
                 if t >= crouch { centre = aim }
-                else if creeping { let k = ((t - crouch) * shown_s / draw::MOUSING_S[0] + 1.0).clamp(0.0, 1.0); for i in 0..2 { centre[i] += (aim[i] - centre[i]) * (0.05 + 0.3 * k) } }
+                else if creeping { let k = ((t - crouch) / creep + 1.0).clamp(0.0, 1.0); for i in 0..2 { centre[i] += (aim[i] - centre[i]) * (0.05 + 0.3 * k) } }
                 else if let Some(p) = figs.iter().find(|f| f.id == follow as u64) { for i in 0..2 { centre[i] += (p.at[i] - centre[i]) * 0.35 } }
             } else if let Some(p) = figs.iter().find(|f| f.id == follow as u64) {
                 // Eased, but never more than 16 cells behind (a fox's rush covers ~75 m a tick).
