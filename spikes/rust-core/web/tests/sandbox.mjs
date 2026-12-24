@@ -39,7 +39,12 @@ async function shot(page) {
   const drawMs = await page.evaluate(() => window.sandbox.lastDrawMs)
   await page.waitForTimeout(500)
   const t3 = Date.now()
-  const png = await page.locator('#screen').screenshot({ timeout: 120_000 })
+  // The canvas's own rectangle of the page, not an element screenshot: that
+  // first waits for the element to hold still over two animation frames,
+  // which a busy valley page on a slow runner may not give within two
+  // minutes (CI runs 51432471093, 51468783036). The picture is the same.
+  const clip = await page.locator('#screen').boundingBox()
+  const png = await page.screenshot({ clip, timeout: 120_000 })
   const t4 = Date.now()
   await page.evaluate(() => window.sandbox.setManualFrames(false))
   if (running) await page.click('#pause')
