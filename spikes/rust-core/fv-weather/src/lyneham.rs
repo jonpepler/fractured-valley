@@ -89,7 +89,7 @@ impl Lyneham {
             air_mc, min_mc, max_mc,
             global_j: light::global_j(day % DAYS_PER_YEAR), diffuse_permille: light::DIFFUSE_PERMILLE,
             rain_um, snow_um,
-            rel_humidity_permille: humidity_permille(min_mc, air_mc),
+            rel_humidity_permille: humidity_permille(min_mc + DEW_ABOVE_LOW_MC[month(day % DAYS_PER_YEAR)], air_mc),
             snow_lying_cm: r.snow_cm as i64, crust: r.crust,
         }
     }
@@ -105,13 +105,25 @@ impl Climate for Lyneham {
     }
 }
 
-/// The day's humidity, ‰ of saturation at its mean temperature, taking the
-/// night's lowest temperature as the dew point (Allen et al. 1998, FAO-56,
-/// ch. 3) [U]: GHCN-Daily doesn't have it. Measured there in 1973-1982 it was
-/// 82 % on average, against 78 % here (`README.md`). (FAO-56 divides by the mean of
-/// saturation at the lowest and highest; here it is by saturation at the
-/// mean temperature, so that a reader who multiplies by that gets the dew
-/// point's vapour back.)
+/// How far the day's dew point lies above the night's lowest temperature, by
+/// month, m°C. FAO-56 takes the two as equal, which here is 6 to 8 points too
+/// dry in winter. Set so that each month's mean humidity is the one measured
+/// at Lyneham in 1973-1982 (NOAA Global Summary of the Day, station 03740),
+/// and used for all 21 years alike.
+pub const DEW_ABOVE_LOW_MC: [i64; 12] = [1_250, 1_090, 620, 240, 590, 370, 210, 360, 880, 1_330, 1_030, 1_310];
+
+/// The month (0 to 11) of a day of the 365-day year.
+fn month(doy: u32) -> usize {
+    const ENDS: [u32; 12] = [31, 59, 90, 120, 151, 181, 212, 243, 273, 304, 334, 365];
+    ENDS.iter().position(|&e| doy < e).unwrap_or(11)
+}
+
+/// The day's humidity, ‰ of saturation at its mean temperature, from its dew
+/// point, which is estimated from the night's lowest temperature (Allen et
+/// al. 1998, FAO-56, ch. 3) and [`DEW_ABOVE_LOW_MC`] [U]. (FAO-56 divides by
+/// the mean of saturation at the lowest and highest; here it is by saturation
+/// at the mean temperature, so that a reader who multiplies by that gets the
+/// dew point's vapour back.)
 pub fn humidity_permille(dew_mc: i64, air_mc: i64) -> i64 {
     (saturation_mpa(dew_mc) * 1_000 / saturation_mpa(air_mc)).min(1_000)
 }

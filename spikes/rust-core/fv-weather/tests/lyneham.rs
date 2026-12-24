@@ -71,3 +71,17 @@ fn wet_days_are_duller_than_dry_ones() {
     let (wet, dry) = (mean(true), mean(false));
     assert!(wet * 10 < dry * 9, "wet days are duller than dry ones: {wet} and {dry} J/m² a summer day");
 }
+
+/// Each month's mean humidity is the one measured at Lyneham in 1973-1982
+/// (NOAA Global Summary of the Day, station 03740), within 2 points.
+#[test]
+fn each_months_humidity_is_the_measured_one() {
+    const MEASURED: [f64; 12] = [88.5, 87.4, 82.7, 76.7, 76.7, 76.1, 76.0, 77.2, 82.1, 87.3, 87.0, 88.8];
+    const STARTS: [u32; 13] = [0, 31, 59, 90, 120, 151, 181, 212, 243, 273, 304, 334, 365];
+    for m in 0..12 {
+        let v: Vec<i64> = (11..21).flat_map(|y| (STARTS[m]..STARTS[m + 1]).map(move |d| y * 365 + d)).map(|d| Lyneham::on(d).rel_humidity_permille).collect();
+        let got = v.iter().sum::<i64>() as f64 / v.len() as f64 / 10.0;
+        eprintln!("month {}: {got:.1} %, measured {}", m + 1, MEASURED[m]);
+        assert!((got - MEASURED[m]).abs() < 2.0, "month {}: {got:.1} %, measured {}", m + 1, MEASURED[m]);
+    }
+}
