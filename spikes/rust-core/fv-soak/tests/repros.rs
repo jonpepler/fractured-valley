@@ -1007,3 +1007,12 @@ fn a_burnt_scrap_of_grass_stays_warm_in_warm_air() {
 fn blood_can_run_onto_ground_that_is_not_loaded() {
     play("scene valley 16 1023932\nstep 1\nwind -2935 -1817\nbody hi19 lo0\nwalk lo31 hi1 walk\nstep 1\nheat lo1 hi0 1 400 1\nstep 5\nheat lo1 hi1 -1 500 5\nstep 5\nwind -1010 2430\nstep 200\n");
 }
+
+/// Bug 56 (host p8 seed 6320681): a tuft of grass settles on the bottom of a
+/// lake, and the last of the air it brought down has nowhere to go within reach.
+/// `displace`'s last resort puts it in the nearest open cell whatever that
+/// holds: here a cell full of water, 31 mg of air in 0 ml.
+#[test]
+fn air_a_sinking_tuft_brings_down_does_not_go_into_full_water() {
+    play("scene valley 12 184323\nput hi1 hi0 3 3x3x2 solid:3 5\nstep 40\n");
+}
