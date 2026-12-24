@@ -24,6 +24,16 @@ on:
     branches: [main]
     paths: ['spikes/rust-core/fv-soak/**', 'spikes/life-soak/**', 'ci/soak/**', '.github/workflows/soak.yml']
 
+# Pushes come faster than this runs. One push run goes at a time and always
+# finishes; of those waiting, only the newest is kept. Runs by hand and the
+# nightly soak get a group each, so nothing replaces or cancels them.
+# A commit counts as green when the first finished run on a commit that
+# contains it is green; `node ci/range.mjs soak` lists the commits between the
+# last green run and a red one (lead, 24 Dec).
+concurrency:
+  group: soak-${{ github.event_name == 'push' && github.ref || github.run_id }}
+  cancel-in-progress: false
+
 env:
   CARGO_TERM_COLOR: always
 
