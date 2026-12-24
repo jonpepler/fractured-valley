@@ -821,8 +821,18 @@ fn tuft_colour(v: VOut) -> vec4<f32> {
     // Glowing blades: a fixed pattern averaging 1, brightness from the sim.
     let ember = unit(hash4(v.cell.x * 32 + p.x, v.cell.y + p.y, v.cell.z, 9));
     col += shown_glow(v.glow.rgb * (3.0 * ember * ember));
-    return vec4<f32>(col, 1.0);
+    // A thin tuft that isn't leaves (a bare crown's twigs, under a quarter
+    // of a full cell, without a plant look) takes no outline (alpha 0.5,
+    // as a figure drawn without a line): every gap where the sky shows
+    // through it would be drawn in the outline's dark, and the crown read
+    // as a solid dark mass, not see-through twigs.
+    let thin = !leaves && v.albedo.w < THIN_TUFT && (v.living.y >> 24u) != 0xffu;
+    return vec4<f32>(col, select(1.0, 0.5, thin));
 }
+
+// Below this much of a full cell, a tuft that isn't leaves is drawn
+// without an outline (see `tuft_colour`).
+const THIN_TUFT: f32 = 0.25;
 
 // What a block or tuft pixel writes: its colour, and (into a second
 // target) the depth of the surface it shows. The depth buffer keeps one

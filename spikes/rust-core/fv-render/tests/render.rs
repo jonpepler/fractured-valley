@@ -858,3 +858,145 @@ fn a_bare_crown_shows_what_is_behind_it() {
     assert!(f < 0.35, "full leaves show through: {f:.2}");
     assert!(lt < 0.05, "a grown leaf crown with its fill full shows through: {lt:.2}");
 }
+
+/// CIE L*a*b* (D65) of an 8-bit sRGB colour.
+fn lab(c: [f64; 3]) -> [f64; 3] {
+    let lin = c.map(|v| { let v = v / 255.0; if v <= 0.04045 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) } });
+    let xyz = [
+        (0.4124 * lin[0] + 0.3576 * lin[1] + 0.1805 * lin[2]) / 0.95047,
+        0.2126 * lin[0] + 0.7152 * lin[1] + 0.0722 * lin[2],
+        (0.0193 * lin[0] + 0.1192 * lin[1] + 0.9505 * lin[2]) / 1.08883,
+    ];
+    let f = xyz.map(|t| if t > 216.0 / 24389.0 { t.cbrt() } else { (24389.0 / 27.0 * t + 16.0) / 116.0 });
+    [116.0 * f[1] - 16.0, 500.0 * (f[0] - f[1]), 200.0 * (f[1] - f[2])]
+}
+
+/// A bare winter crown (WO25's grown oaks: twigs of kindling at 20 to 40 ‰
+/// of a full cell, held to their trunk) over turf, under the 21 Dec noon sun
+/// (15° up, from −y) and sky, lit by the simulation. The view, the
+/// renderer's exposure, and the crown's cells, trunk excluded.
+fn winter_crown() -> (Sim, fv_core::view::View, Vec<usize>) {
+    use fv_core::cell::Cell;
+    use fv_core::substance::{GRASS, KINDLING, SOIL, WOOD};
+    use fv_core::units::celsius;
+    use fv_core::world::World;
+    let t = celsius(6);
+    let (n, nz) = (32, 28);
+    let mut w = World::new(n, n, nz, 1, t);
+    let subs = w.subs.clone();
+    let soil = Cell::solid_of(SOIL, 1000, 150, t, &subs);
+    let grass = Cell::solid_of(GRASS, 436, 477, t, &subs);
+    let wood = Cell::solid_of(WOOD, 1000, 600, t, &subs);
+    // Twigs at 40 ‰ near the middle, the thinnest (22 ‰, which the light
+    // all but never meets: see `fv_core::view::light_unseen`) outside.
+    let (twigs, tips) = (Cell::solid_of(KINDLING, 40, 400, t, &subs), Cell::solid_of(KINDLING, 22, 400, t, &subs));
+    assert!(!fv_core::view::unseen_by_light(&twigs, &subs) && fv_core::view::unseen_by_light(&tips, &subs));
+    for y in 0..n { for x in 0..n { for z in 0..3 { w.set(x, y, z, soil) } w.set(x, y, 3, grass) } }
+    for z in 0..16 { w.set(12, 10, z, wood) }
+    let mut crown = Vec::new();
+    for z in 10..nz { for y in 0..n { for x in 0..n {
+        let d = [x as f64 - 12.0, y as f64 - 10.0, z as f64 - 17.0];
+        let r2 = d[0] * d[0] + d[1] * d[1] + d[2] * d[2];
+        if r2 <= 36.0 && w.get(x, y, z).substance == fv_core::substance::NONE { w.set(x, y, z, if r2 <= 12.0 { twigs } else { tips }); crown.push((z * n + y) * n + x) }
+    } } }
+    // Twigs held to each other and the trunk, as a grown tree's are.
+    let held = |a: u8, b: u8| matches!((a, b), (KINDLING, KINDLING) | (KINDLING, WOOD) | (WOOD, KINDLING));
+    fv_core::scene::bond_all(&mut w, |a, b| fv_core::scene::natural_bonds(a, b) || held(a, b) || (a.min(b), a.max(b)) == (SOIL.min(WOOD), SOIL.max(WOOD)));
+    let e = 15f64.to_radians();
+    let q = |v: f64| (v * 65_536.0) as i64;
+    let mut sim = Sim::new(w, Sky { sun_w_m2: 230, sun_dir: [0, q(e.cos()), -q(e.sin())], sky_w_m2: 40, ..Sky::NIGHT });
+    let mut viewer = Viewer::new();
+    let mut view = viewer.view_sim(&sim);
+    for _ in 0..6 { sim.step(); view = viewer.view_sim(&sim) }
+    assert!(view.bodies.is_empty(), "the crown hangs together");
+    (sim, view, crown)
+}
+
+/// WO28: a bare crown drew as a near-black navy block. Its thinnest twigs
+/// record no light at all (the simulation's light all but never meets
+/// them), the rest were lit by as little as a third of the light arriving
+/// (the view took every tuft to catch at least 5 %), and every gap where
+/// the sky showed between them took the outline's dark.
+/// Now the crown draws as the twigs' own bark colour in the light they
+/// get: the mean colour of everything the crown changes in the picture
+/// within ΔE (CIE76) 12 of the mean of its twig pixels alone (the pixels
+/// that follow the twigs' light), and warm (red over blue) like bark. Its
+/// sunlit twigs are lit at least 40 % as well as the open turf.
+#[test]
+fn a_bare_crown_draws_as_bark_in_the_light_it_gets() {
+    use fv_core::view::{AIR, POROUS};
+    let (sim, view, crown) = winter_crown();
+    let (nx, ny) = (view.nx, view.ny);
+    // Its twigs facing the sun (the crown's −y half, top half) against open turf.
+    let green = |i: usize| view.cells[i].light[1];
+    let sunny: Vec<usize> = crown.iter().copied().filter(|&i| view.cells[i].kind == POROUS && i / nx % ny < 10 && i / (nx * ny) >= 17).collect();
+    let twig = sunny.iter().map(|&i| green(i)).sum::<f32>() / sunny.len() as f32;
+    let turf = (0..4).flat_map(|y| (24..28).map(move |x| (3 * ny + y) * nx + x)).map(green).sum::<f32>() / 16.0;
+    eprintln!("21 Dec noon, green W/m²: sunlit twigs {twig:.2}, open turf {turf:.2}");
+    assert!(twig > 0.4 * turf, "sunlit twigs lit {twig:.2} against open turf {turf:.2}");
+    // The picture as drawn, with no crown, and with the twigs twice as lit.
+    let (pw, ph) = (160u32, 140u32);
+    let mut r = Renderer::new_headless(pw, ph).expect("a GPU adapter (try lavapipe, see the file header)");
+    r.set_sky(&sim.sky);
+    let camera = Camera { centre: [14, 14, 12], scale: 1 };
+    r.render(&view, &camera);
+    r.exposure.fixed = Some(r.stats.exposure);
+    let drawn = r.render(&view, &camera);
+    let mut bare = dup(&view);
+    for &i in &crown { bare.cells[i].kind = AIR; bare.cells[i].substance = fv_core::substance::NONE }
+    let without = r.render(&bare, &camera);
+    let mut brighter = dup(&view);
+    for &i in &crown { brighter.cells[i].light = brighter.cells[i].light.map(|l| l * 2.0) }
+    let lit2 = r.render(&brighter, &camera);
+    let px = |img: &[u8], i: usize| [img[4 * i] as f64, img[4 * i + 1] as f64, img[4 * i + 2] as f64];
+    let all = 0..(pw * ph) as usize;
+    let crown_px: Vec<usize> = all.clone().filter(|&i| px(&drawn, i) != px(&without, i)).collect();
+    let twig_px: Vec<usize> = all.filter(|&i| px(&drawn, i) != px(&lit2, i)).collect();
+    assert!(twig_px.len() > 100, "twig pixels: {}", twig_px.len());
+    let mean = |set: &[usize]| { let s = set.iter().fold([0.0; 3], |a, &i| { let p = px(&drawn, i); [a[0] + p[0], a[1] + p[1], a[2] + p[2]] }); s.map(|v| v / set.len() as f64) };
+    let (c, t) = (mean(&crown_px), mean(&twig_px));
+    let (lc, lt) = (lab(c), lab(t));
+    let de = ((lc[0] - lt[0]).powi(2) + (lc[1] - lt[1]).powi(2) + (lc[2] - lt[2]).powi(2)).sqrt();
+    eprintln!("bare crown: {} pixels, mean sRGB {c:.0?}; its twigs' {} pixels {t:.0?}; ΔE {de:.1}", crown_px.len(), twig_px.len());
+    assert!(de < 12.0, "the crown draws {c:.0?}, its twigs {t:.0?}: ΔE {de:.1}");
+    assert!(c[0] > c[2] && t[0] > t[2], "bark is warm, not navy: crown {c:.0?}, twigs {t:.0?}");
+}
+
+/// The turf in a bare crown's shadow draws as a little darker turf: no
+/// warmer, by red − blue, than the sunlit turf beside it (each the pixels
+/// that follow those cells' light).
+#[test]
+fn the_ground_under_a_bare_crown_is_darker_turf() {
+    let (sim, view, _) = winter_crown();
+    let (nx, ny) = (view.nx, view.ny);
+    let top = |x: usize, y: usize| (3 * ny + y) * nx + x;
+    let open = view.cells[top(26, 2)].light[1];
+    let (mut shade, mut sun) = (Vec::new(), Vec::new());
+    for y in 0..ny { for x in 0..nx {
+        let l = view.cells[top(x, y)].light[1];
+        if l < 0.7 * open && y > 10 { shade.push(top(x, y)) } else if l > 0.95 * open && x > 20 { sun.push(top(x, y)) }
+    } }
+    assert!(shade.len() > 10 && sun.len() > 10, "shaded turf {}, sunlit {}", shade.len(), sun.len());
+    let (pw, ph) = (160u32, 140u32);
+    let mut r = Renderer::new_headless(pw, ph).expect("a GPU adapter (try lavapipe, see the file header)");
+    r.set_sky(&sim.sky);
+    let camera = Camera { centre: [14, 14, 12], scale: 1 };
+    r.render(&view, &camera);
+    r.exposure.fixed = Some(r.stats.exposure);
+    let drawn = r.render(&view, &camera);
+    let px = |img: &[u8], i: usize| [img[4 * i] as f64, img[4 * i + 1] as f64, img[4 * i + 2] as f64];
+    // The pixels of a set of cells: those that change when they're lit more.
+    let pixels_of = |r: &mut Renderer, cells: &[usize]| {
+        let mut v = dup(&view);
+        for &i in cells { v.cells[i].light = v.cells[i].light.map(|l| l * 1.5) }
+        let img = r.render(&v, &camera);
+        (0..(pw * ph) as usize).filter(|&i| px(&img, i) != px(&drawn, i)).collect::<Vec<_>>()
+    };
+    let (sp, lp) = (pixels_of(&mut r, &shade), pixels_of(&mut r, &sun));
+    let stat = |set: &[usize]| { let n = set.len() as f64; (set.iter().map(|&i| { let p = px(&drawn, i); p[0] - p[2] }).sum::<f64>() / n, set.iter().map(|&i| { let p = px(&drawn, i); 0.2126 * p[0] + 0.7152 * p[1] + 0.0722 * p[2] }).sum::<f64>() / n) };
+    let ((sw, sl), (lw, ll)) = (stat(&sp), stat(&lp));
+    eprintln!("turf in the crown's shadow: {} pixels, red − blue {sw:.1}, luminance {sl:.1}; sunlit: {} pixels, {lw:.1}, {ll:.1}", sp.len(), lp.len());
+    assert!(sp.len() > 50 && lp.len() > 50);
+    assert!(sw <= lw, "shaded turf warmer than sunlit: red − blue {sw:.1} against {lw:.1}");
+    assert!(sl < ll, "shaded turf darker: {sl:.1} against {ll:.1}");
+}

@@ -953,6 +953,9 @@ impl Valley {
         let n = dims[0] * dims[1] * dims[2];
         let mut cells = Vec::with_capacity(n.next_power_of_two());
         cells.resize(n, ViewCell::default());
+        // The tufts the simulation's light passes through unrecorded (see
+        // `fv_core::view::light_unseen`).
+        let mut unseen = vec![false; n];
         // The simulation's light is per window (the first window's in
         // `sim.light`, the others' in `sim.lights`), each indexed as the
         // window's own box of bricks: the light on and from world cell
@@ -983,7 +986,7 @@ impl Valley {
                 let wl = window_light(gx, gy, gz);
                 // (The simulation's record as the view gives it: a tuft
                 // lit by what arrives at it, as `cell_view` does.)
-                if let Some((l, g)) = wl { c.light = fv_core::view::arriving(&w.cells[i], &w.subs, l); c.glow = g }
+                if let Some((l, g)) = wl { c.light = fv_core::view::arriving(&w.cells[i], &w.subs, l); c.glow = g; unseen[(z * dims[1] + y) * dims[0] + x] = fv_core::view::unseen_by_light(&w.cells[i], &w.subs) }
                 if c.kind != AIR {
                     if self.detail == DETAIL_40CM { c.kind = AIR }
                     // A refined cell outside the simulation's light windows
@@ -998,6 +1001,7 @@ impl Valley {
                 cells[(z * dims[1] + y) * dims[0] + x] = c;
             }}}
         }
+        fv_core::view::light_unseen(&mut cells, dims, &unseen);
         let mut bodies = Vec::new();
         for (pos, _rot, c) in sim.bodies.cells() {
             let vc = ViewCell { kind: if c.opaque(&w.subs) { SOLID } else { POROUS }, substance: c.substance, left: 255, ..Default::default() };

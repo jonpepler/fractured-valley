@@ -162,6 +162,8 @@ impl Viewer {
             for k in 0..3 { self.light[o][k] += (l[k] as f32 * TO_W_M2 - self.light[o][k]) * b }
             cells[o] = view_cell(c, &w.subs, self.light[o].map(|v| v * flicker), g.map(|v| v as f32 * TO_W));
         }}}
+        let unseen: Vec<bool> = (0..n).map(|o| { let (x, y, z) = (o % w.nx, o / w.nx % w.ny, o / (w.nx * w.ny)); unseen_by_light(&w.cells[w.idx(x, y, z)], &w.subs) }).collect();
+        light_unseen(&mut cells, [w.nx, w.ny, w.nz], &unseen);
         View { nx: w.nx, ny: w.ny, nz: w.nz, cells, colours: w.subs.iter().map(|s| s.colour).collect(), tick: w.tick, bodies: Vec::new(), at: [0; 3], blocks: Vec::new(), blocks_version: 0, tint: None, haze: Vec::new() }
     }
 
@@ -190,12 +192,17 @@ pub fn cell_view(w: &World, light: &Light, i: usize) -> ViewCell {
 }
 
 /// The least share of the light crossing a porous cell it is taken to
-/// catch. A cell this thin (grass at a thirtieth of a full cell, leaves
-/// at a fifteenth, or less) is lit by at most 20× what it caught, so a lone packet
-/// in it isn't drawn as a glare; the renderer also clamps each cell's
-/// light to a few times its neighbours' (`despeckle`) before it smooths
-/// it, meters the exposure or fills the night with it.
-pub const CATCH_MIN: f32 = 0.05;
+/// catch. A cell this thin (grass at a hundred-and-fiftieth of a full
+/// cell, or a bare crown's twigs at a seventieth) is lit by at most 100×
+/// what it caught, so a lone packet in it isn't drawn as a glare; the
+/// renderer also clamps each cell's light to a few times its neighbours'
+/// (`despeckle`) before it smooths it, meters the exposure or fills the
+/// night with it. It was 0.05, which lit a bare winter crown's twigs by
+/// three quarters (WO25's grown oaks: kindling at 38 per mille of a full
+/// cell catches 3.7 % over the path) to under a third (wood twigs at 40
+/// per mille, 1.4 %, through the drops in their air) of what arrives at
+/// them. Thinner still, see [`unseen_by_light`].
+pub const CATCH_MIN: f32 = 0.01;
 
 /// The mean path light takes through a porous cell, in cell edges, for
 /// [`porous_catch`]. Light crossing a layer of grass or leaves straight
@@ -234,6 +241,55 @@ pub fn arriving(c: &Cell, subs: &[Substance], recorded: [f32; 3]) -> [f32; 3] {
     if c.substance == NONE || c.solid_mass().0 == 0 || c.opaque(subs) { return recorded }
     let k = porous_catch(c, subs);
     [0, 1, 2].map(|b| recorded[b] / k[b])
+}
+
+/// A porous cell so thin that the simulation's light all but never meets
+/// it: under [`CATCH_MIN`] of the light crossing it would (the share
+/// [`porous_catch`] takes, before its floor), as for many of a bare
+/// crown's twigs. fv-core's radiation counts a solid's attenuation in
+/// steps of a quarter per metre, so kindling under about 26 per mille of
+/// a full cell meets light only through the drops in its air, if any:
+/// light crosses it unrecorded, and what it records (nothing, most ticks)
+/// says nothing about the light arriving at it.
+pub fn unseen_by_light(c: &Cell, subs: &[Substance]) -> bool {
+    if c.substance == NONE || c.solid_mass().0 == 0 || c.opaque(subs) { return false }
+    let path_m = CATCH_PATH * crate::substance::CELL_MM as f64 / 1000.0;
+    (1..=3).all(|b| 1.0 - (-(crate::rad::visible_kappa(c, subs, b) as f64 / 65_536.0 * path_m)).exp() < CATCH_MIN as f64)
+}
+
+/// How many cells away [`light_unseen`] looks for light.
+pub const UNSEEN_REACH: usize = 8;
+
+/// Light each cell `unseen` marks (see [`unseen_by_light`]) as the
+/// porous cells round it that the light does meet: the mean of those
+/// among its 26 neighbours, a cell further each pass (those lit a pass
+/// before counting), up to [`UNSEEN_REACH`] cells; one with none so near
+/// keeps its own. A bare crown's thinnest twigs are then lit as the twigs
+/// beside them, not drawn black. `cells` and `unseen` are a box of `dims`
+/// (x fastest). View only.
+pub fn light_unseen(cells: &mut [ViewCell], dims: [usize; 3], unseen: &[bool]) {
+    let [nx, ny, nz] = dims;
+    if !unseen.iter().any(|&u| u) { return }
+    // Cells whose light is known: a seen porous one, or an unseen one lit.
+    let mut known: Vec<bool> = cells.iter().zip(unseen).map(|(c, &u)| c.kind == POROUS && !u).collect();
+    for _ in 0..UNSEEN_REACH {
+        let mut lit = Vec::new();
+        for o in (0..cells.len()).filter(|&o| unseen[o] && !known[o] && cells[o].kind == POROUS) {
+            let (x, y, z) = ((o % nx) as isize, (o / nx % ny) as isize, (o / (nx * ny)) as isize);
+            let (mut sum, mut n) = ([0.0f32; 3], 0);
+            for dz in -1..=1isize { for dy in -1..=1isize { for dx in -1..=1isize {
+                let (a, b, c) = (x + dx, y + dy, z + dz);
+                if a < 0 || b < 0 || c < 0 || a >= nx as isize || b >= ny as isize || c >= nz as isize { continue }
+                let j = ((c as usize * ny) + b as usize) * nx + a as usize;
+                if j == o || !known[j] { continue }
+                for k in 0..3 { sum[k] += cells[j].light[k] }
+                n += 1;
+            }}}
+            if n > 0 { lit.push((o, sum.map(|v| v / n as f32))) }
+        }
+        if lit.is_empty() { break }
+        for (o, l) in lit { cells[o].light = l; known[o] = true }
+    }
 }
 
 fn view_cell(c: &Cell, subs: &[Substance], light: [f32; 3], glow: [f32; 3]) -> ViewCell {
@@ -449,6 +505,29 @@ mod tests {
         }
         assert_eq!(char_shown(&cell_of(STONE, [0, 0, 1000]), &subs[STONE as usize]), 0);
         assert_eq!(char_shown(&cell_of(GRASS, [0, 0, 0]), &subs[GRASS as usize]), 0);
+    }
+
+    /// A twig the light all but never meets (kindling at 22 ‰ of a full
+    /// cell) is lit as the twigs it reaches through other such twigs, up
+    /// to UNSEEN_REACH away; one beyond keeps its own (none); a seen tuft,
+    /// a solid and air keep theirs.
+    #[test]
+    fn unseen_twigs_are_lit_as_the_twigs_round_them() {
+        use crate::substance::KINDLING;
+        let subs = crate::substance::table();
+        let t = crate::units::celsius(6);
+        let (seen, thin) = (Cell::solid_of(KINDLING, 40, 400, t, &subs), Cell::solid_of(KINDLING, 22, 400, t, &subs));
+        assert!(!unseen_by_light(&seen, &subs) && unseen_by_light(&thin, &subs));
+        // A row: a seen twig at 0, thin twigs from 1 on, air at the end.
+        let n = UNSEEN_REACH + 3;
+        let row: Vec<Cell> = (0..n).map(|x| if x == 0 { seen } else if x + 1 < n { thin } else { Cell::default() }).collect();
+        let mut cells: Vec<ViewCell> = row.iter().map(|c| view_cell(c, &subs, [0.0; 3], [0.0; 3])).collect();
+        cells[0].light = [3.0, 4.0, 5.0];
+        let unseen: Vec<bool> = row.iter().map(|c| unseen_by_light(c, &subs)).collect();
+        light_unseen(&mut cells, [n, 1, 1], &unseen);
+        for x in 1..=UNSEEN_REACH { assert_eq!(cells[x].light, [3.0, 4.0, 5.0], "thin twig {x} cells out") }
+        assert_eq!(cells[UNSEEN_REACH + 1].light, [0.0; 3], "beyond the reach");
+        assert_eq!((cells[0].light, cells[n - 1].light), ([3.0, 4.0, 5.0], [0.0; 3]));
     }
 
     /// A sparse porous cell (a bare crown's twigs, a crown's leaves) reads
