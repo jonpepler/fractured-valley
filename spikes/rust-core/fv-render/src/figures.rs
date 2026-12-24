@@ -437,10 +437,12 @@ fn fire_toward(view: &View, fires: &[([f32; 3], [f32; 3])], joints: &[[f32; 3]],
     let mid: [f32; 3] = std::array::from_fn(|k| joints.iter().map(|p| p[k]).sum::<f32>() / n);
     let reach = super::FIRE_REACH as f32;
     // The nearest `FIRE_LIGHTS` glowing columns within reach (a forest fire
-    // has thousands; the nearest light a figure's side).
+    // has thousands; the nearest light a figure's side), up and down as
+    // well: a fire far below, down a cliff, would be past what `fire_seen`
+    // walks, and so seen through the rock.
     let mut near: Vec<([f32; 3], f32, &[f32; 3])> = fires.iter().filter_map(|(p, glow)| {
         let v: [f32; 3] = std::array::from_fn(|k| p[k] - mid[k]);
-        (v[0].abs() <= reach && v[1].abs() <= reach).then(|| (v, (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).max(1.0), glow))
+        v.iter().all(|d| d.abs() <= reach).then(|| (v, (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).max(1.0), glow))
     }).collect();
     if near.len() > FIRE_LIGHTS { near.select_nth_unstable_by(FIRE_LIGHTS, |a, b| a.1.total_cmp(&b.1)); near.truncate(FIRE_LIGHTS) }
     // Seen from the chest: halfway from the joints' middle to the highest.
@@ -466,7 +468,8 @@ fn fire_toward(view: &View, fires: &[([f32; 3], [f32; 3])], joints: &[[f32; 3]],
 /// a figure's chest (`to`) sees, 0 … 1: rays from the glow and from 0.4
 /// and 0.8 m above it (the flames), each walked cell by cell through the
 /// view (a DDA) and stopped by a solid cell. What is within
-/// `super::FIRE_NEAR_CLEAR` of the fire (its own logs and hearth stones),
+/// `super::FIRE_NEAR_CLEAR` of the fire (its own logs and hearth stones,
+/// lower than the flames 0.4 m up: a wall as close does hide it),
 /// a glowing cell, the chest's own cell and anything outside the view
 /// don't block, nor do leaves and grass. Each ray is walked on its own: an
 /// eave can hide the flames' top while the glow below it is seen.
@@ -476,16 +479,20 @@ fn fire_seen(view: &View, from: [f32; 3], to: [f32; 3]) -> f32 {
     let mut seen = 0.0;
     for up in [8.0, 4.0, 0.0] {
         let from = [from[0] - at[0], from[1] - at[1], from[2] - at[2] + up];
-        if clear_line(view, from, to, super::FIRE_NEAR_CLEAR) { seen += 1.0 / 3.0 }
+        if clear_line(view, from, to, super::FIRE_NEAR_CLEAR, from[2] - up + 4.0) { seen += 1.0 / 3.0 }
     }
     seen
 }
 
 /// Whether nothing solid lies on the straight line `from` → `to` (view
 /// cells), the cells it crosses walked in order (Amanatides–Woo), the
-/// first `skip` cells' length of it and the last cell not counted. Bounded
-/// by the cells crossed (at most the three spans' sum).
-fn clear_line(view: &View, from: [f32; 3], to: [f32; 3], skip: f32) -> bool {
+/// first `skip` cells' length of it (but for a cell of something reaching
+/// as high as `low`: solid there in its column) and the last cell not
+/// counted. Bounded
+/// by the cells crossed (at most the three spans' sum); a line longer than
+/// 4 × `FIRE_REACH` (past any fire `fire_toward` uses, within that reach
+/// on each axis) is taken as clear, unwalked.
+fn clear_line(view: &View, from: [f32; 3], to: [f32; 3], skip: f32, low: f32) -> bool {
     let n = [view.nx as i32, view.ny as i32, view.nz as i32];
     let dir: [f32; 3] = std::array::from_fn(|k| to[k] - from[k]);
     let len = (dir[0] * dir[0] + dir[1] * dir[1] + dir[2] * dir[2]).sqrt();
@@ -510,9 +517,10 @@ fn clear_line(view: &View, from: [f32; 3], to: [f32; 3], skip: f32) -> bool {
         c[k] += step[k];
         next[k] += delta[k];
         if c == end || t > 1.0 { break }
-        if t < near || (0..3).any(|k| c[k] < 0 || c[k] >= n[k]) { continue }
-        let cell = &view.cells[((c[2] * n[1] + c[1]) * n[0] + c[0]) as usize];
-        if cell.kind == SOLID && cell.glow.iter().sum::<f32>() <= super::SELF_LIT_W { return false }
+        if (0..3).any(|k| c[k] < 0 || c[k] >= n[k]) { continue }
+        let blocks = |z: i32| { let cell = &view.cells[((z * n[1] + c[1]) * n[0] + c[0]) as usize]; cell.kind == SOLID && cell.glow.iter().sum::<f32>() <= super::SELF_LIT_W };
+        if t < near && !(low >= 0.0 && (low as i32) < n[2] && blocks(low as i32)) { continue }
+        if blocks(c[2]) { return false }
     }
     true
 }
@@ -1269,7 +1277,8 @@ mod tests {
     /// wall one cell thick and a figure behind it (the ground round it
     /// warm all the same) gets no highlight; without the wall it does; a
     /// low wall hiding the glow but not the flames over it lets part
-    /// through; and the fire's own hearth stones hide nothing.
+    /// through; the fire's own hearth stones hide nothing, but a wall as
+    /// close does; and an eave hiding only the flames' top hides a third.
     #[test]
     fn a_wall_between_figure_and_fire_hides_its_warm_side() {
         let (n, nz, at) = (40usize, 24usize, [100, 200, 0]);
@@ -1295,14 +1304,53 @@ mod tests {
         wall(&mut low, 10, 10);
         let (part, _) = fire_toward(&low, &fires, &joints, light);
         assert!(part[3] > 0.2 && part[3] < lit[3] - 0.2, "a low wall hides part: {} of {}", part[3], lit[3]);
+        // Hearth stones, the one toward the figure as tall as the glow's ray
+        // passes (z 3..6: it crosses cell z 5 within 30 cm of the fire, and
+        // a taller stone would hide it 32 cm out, past the hearth).
         let mut hearth = ground();
-        for x in [4, 7] { for z in 3..5 { hearth.cells[(z * n + 20) * n + x].kind = SOLID } }
+        for (x, top) in [(4, 5), (7, 6)] { for z in 3..top { hearth.cells[(z * n + 20) * n + x].kind = SOLID } }
+        let (glow_at, chest) = ([5.5, 20.5, 3.5], [15.533, 20.467, 0.5 * (34.0 / 3.0 + 20.0)]);
+        assert!(!clear_line(&hearth, glow_at, chest, 0.0, 7.5), "the stone stands in the glow's way");
         assert_eq!(fire_toward(&hearth, &fires, &joints, light), (lit, warm), "the hearth's own stones");
+        // A wall where that stone stands hides the fire all the same.
+        let mut close = ground();
+        wall(&mut close, 7, 21);
+        assert_eq!(fire_toward(&close, &fires, &joints, light), ([0.0; 4], light), "a wall by the fire");
+        // An eave (a slab one cell thick, 1 m above the ground, 0.25 to 0.65 m out
+        // from the fire) hides the flames' top but neither the glow nor the
+        // flames 0.4 m up: a part share, not none.
+        let mut eave = ground();
+        for x in 8..12 { for y in 0..n { eave.cells[(13 * n + y) * n + x].kind = SOLID } }
+        let near = super::super::FIRE_NEAR_CLEAR;
+        assert!(!clear_line(&eave, [5.5, 20.5, 11.5], chest, near, 7.5) && clear_line(&eave, glow_at, chest, near, 7.5), "the eave hides only the top");
+        assert_eq!(fire_seen(&eave, fires[0].0, [at[0] as f32 + chest[0], at[1] as f32 + chest[1], chest[2]]), 2.0 / 3.0);
+        let (under, _) = fire_toward(&eave, &fires, &joints, light);
+        assert!((under[3] - lit[3] * 2.0 / 3.0).abs() < 1e-4, "under the eave, two rays of three: {} of {}", under[3], lit[3]);
         // The other way round, and out past the view's edge: still lit.
         let back = [[at[0] as f32 + 5.5, at[1] as f32 + 20.5, 3.5], [at[0] as f32 + 15.5, at[1] as f32 + 20.5, 20.0]];
         assert_eq!(fire_seen(&open, back[1], back[0]), 1.0);
         assert_eq!(fire_seen(&walled, back[1], back[0]), 0.0);
         assert_eq!(fire_seen(&open, [at[0] as f32 - 20.5, at[1] as f32 + 20.5, 3.5], back[1]), 1.0);
+    }
+
+    /// A fire far below a figure, down a cliff, lights no side of it, nor
+    /// is it seen through the rock: past `FIRE_REACH` up or down it isn't
+    /// counted (the line to it, over 4 × that long, isn't walked). Within
+    /// reach below, out past the cliff's edge in plain sight, it is.
+    #[test]
+    fn a_fire_far_down_a_cliff_lights_no_side() {
+        let (n, nz) = (8usize, 260usize);
+        let mut v = View { nx: n, ny: n, nz, cells: vec![ViewCell::default(); n * n * nz], colours: vec![], tick: 0, bodies: vec![], at: [0, 0, 0], blocks: vec![], blocks_version: 0, tint: None, haze: vec![] };
+        // A cliff 24 m tall over x < 4; the figure on its top at x 2.5.
+        for z in 0..240 { for y in 0..n { for x in 0..4 { v.cells[(z * n + y) * n + x].kind = SOLID } } }
+        let joints = [[2.5, 4.5, 240.0], [2.5, 4.5, 248.0], [2.5, 4.5, 257.0]];
+        let light = [1.0, 0.7, 0.4];
+        // At the cliff's foot: the line to it runs through the rock.
+        let deep = [([6.5, 4.5, 13.5], [1.0, 0.45, 0.1])];
+        assert_eq!(fire_toward(&v, &deep, &joints, light), ([0.0; 4], light));
+        // 2 m below the edge, out from it.
+        let ledge = [([6.5, 4.5, 230.0], [1.0, 0.45, 0.1])];
+        assert!(fire_toward(&v, &ledge, &joints, light).0[3] > 0.5);
     }
 
     /// The low sky's glow on the figures: none by day or at night, full

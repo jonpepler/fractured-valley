@@ -193,7 +193,8 @@ const FIRE_FULL: f32 = 25.0;
 const FIRE_REACH: usize = 50;
 const FIRE_RING: f32 = 2.0;
 /// What stands this close to a fire (cells: its own logs and hearth
-/// stones) doesn't shadow its light (`keep_firelight`).
+/// stones), lower than its flames 0.4 m up, doesn't shadow its light
+/// (`fire_sees`, figures.rs `fire_seen`).
 const FIRE_NEAR_CLEAR: f32 = 3.0;
 /// At night, near a fire, the light of every cell further than
 /// `FIRE_CORE` cells (1.2 m) from it, and of any nearer one dimmer than
@@ -2167,7 +2168,7 @@ fn fire_field(view: &View) -> Option<FireField> {
 /// what to add back once it is smoothed.
 fn keep_firelight(view: &View, cells: &[usize], mut values: Vec<[f32; 3]>, sim_light: Option<&[[f32; 3]]>, lone: Vec<[f32; 3]>, fires: Option<&FireField>, floor: f32, by_kind: bool) -> (Vec<[f32; 3]>, Option<Pooled>) {
     let (Some(fires), Some(sim_light)) = (fires, sim_light) else { return (values, None) };
-    let (nx, ny, nz) = (view.nx, view.ny, view.nz);
+    let (nx, ny) = (view.nx, view.ny);
     let plane = nx * ny;
     let roofs = roofs(view);
     let rings = (FIRE_REACH as f32 / FIRE_RING) as usize + 1;
@@ -2178,35 +2179,6 @@ fn keep_firelight(view: &View, cells: &[usize], mut values: Vec<[f32; 3]>, sim_l
         let kind = if by_kind { view.cells[i].kind.min(3) as usize } else { 0 };
         let ring = ((fires.dist[col] / FIRE_RING) as usize).min(rings - 1);
         ((kind * 2 + covered as usize) * 2 + top as usize) * rings + ring
-    };
-    // How much of the fire's light can reach this cell in a straight line
-    // (0 … 1): rays from the nearest glowing column at three heights (its
-    // glow, and the flames above it), to the cell's open face; what is
-    // within `FIRE_NEAR_CLEAR` of the fire (its own logs and stones) doesn't
-    // block.
-    let seen = |i: usize, col: usize| -> f32 {
-        let s = fires.src[col] as usize;
-        let top = i + plane >= view.cells.len() || view.cells[i + plane].kind != SOLID;
-        let to = [(i % nx) as f32 + 0.5, (i / nx % ny) as f32 + 0.5, (i / plane) as f32 + if top { 1.05 } else { 0.5 }];
-        let clear = |from: [f32; 3]| {
-            let len = ((to[0] - from[0]).powi(2) + (to[1] - from[1]).powi(2) + (to[2] - from[2]).powi(2)).sqrt();
-            let n = len.ceil() as usize;
-            (1..n).all(|step| {
-                let t = step as f32 / n as f32;
-                let p: [f32; 3] = std::array::from_fn(|k| from[k] + (to[k] - from[k]) * t);
-                if p[2] < 0.0 || p[2] >= nz as f32 || len * t < FIRE_NEAR_CLEAR { return true }
-                let j = (p[2] as usize * ny + p[1] as usize) * nx + p[0] as usize;
-                j == i || view.cells[j].kind != SOLID || view.cells[j].glow.iter().sum::<f32>() > SELF_LIT_W
-            })
-        };
-        let base = [(s % nx) as f32 + 0.5, (s / nx) as f32 + 0.5, fires.src_z[s]];
-        // (Highest first: when the flames' top is hidden, the rest are.)
-        let mut seen = 0.0;
-        for up in [8.0, 4.0, 0.0] {
-            if !clear([base[0], base[1], (base[2] + up).min(nz as f32 - 0.5)]) { break }
-            seen += 1.0 / 3.0;
-        }
-        seen
     };
     let pools = rings * 16;
     let (mut energy, mut weight) = (vec![[0.0f32; 3]; pools], vec![0.0f32; pools]);
@@ -2221,7 +2193,7 @@ fn keep_firelight(view: &View, cells: &[usize], mut values: Vec<[f32; 3]>, sim_l
         if w <= 0.0 || roofs[col] > i / plane + 1 { continue }
         let dim = fires.dist[col] > FIRE_CORE || values[k].iter().sum::<f32>() <= floor * FIRE_POOL_BELOW;
         let pool = pool_of(i, col);
-        let lit = seen(i, col);
+        let lit = fire_sees(view, fires, i);
         // A pooled cell the fire sees gives its share of the sim's own
         // light, before `despeckle` clamped it (what it clamped is the
         // fire's light there, and pooling smooths it as well), and takes
@@ -2287,6 +2259,39 @@ fn keep_firelight(view: &View, cells: &[usize], mut values: Vec<[f32; 3]>, sim_l
         out.moved.push(moved);
     }
     (values, Some(out))
+}
+
+/// How much of the fire's light can reach cell `i` (view cells) in a
+/// straight line (0 … 1): rays from the nearest glowing column at three
+/// heights (its glow, and the flames 0.4 and 0.8 m above it), to the cell's
+/// open face; what is within `FIRE_NEAR_CLEAR` of the fire (its own logs
+/// and stones, lower than the flames 0.4 m up: a wall as close stands in
+/// the way), a glowing cell and the cell itself don't block. Each ray is
+/// walked on its own: an overhang (an eave, a lintel) can hide the flames'
+/// top from ground that still sees the glow below.
+fn fire_sees(view: &View, fires: &FireField, i: usize) -> f32 {
+    let (nx, ny, nz) = (view.nx, view.ny, view.nz);
+    let plane = nx * ny;
+    let s = fires.src[i % plane] as usize;
+    let top = i + plane >= view.cells.len() || view.cells[i + plane].kind != SOLID;
+    let to = [(i % nx) as f32 + 0.5, (i / nx % ny) as f32 + 0.5, (i / plane) as f32 + if top { 1.05 } else { 0.5 }];
+    let base = [(s % nx) as f32 + 0.5, (s / nx) as f32 + 0.5, fires.src_z[s]];
+    let blocks = |j: usize| view.cells[j].kind == SOLID && view.cells[j].glow.iter().sum::<f32>() <= SELF_LIT_W;
+    let low = (base[2] + 4.0) as usize;
+    let clear = |from: [f32; 3]| {
+        let len = ((to[0] - from[0]).powi(2) + (to[1] - from[1]).powi(2) + (to[2] - from[2]).powi(2)).sqrt();
+        let n = len.ceil() as usize;
+        (1..n).all(|step| {
+            let t = step as f32 / n as f32;
+            let p: [f32; 3] = std::array::from_fn(|k| from[k] + (to[k] - from[k]) * t);
+            if p[2] < 0.0 || p[2] >= nz as f32 { return true }
+            let col = p[1] as usize * nx + p[0] as usize;
+            if len * t < FIRE_NEAR_CLEAR && !(low < nz && blocks(low * plane + col)) { return true }
+            let j = p[2] as usize * plane + col;
+            j == i || !blocks(j)
+        })
+    };
+    [8.0, 4.0, 0.0].into_iter().filter(|up| clear([base[0], base[1], (base[2] + up).min(nz as f32 - 0.5)])).count() as f32 / 3.0
 }
 
 /// What `keep_firelight` took and gives back, by cell near a fire: where in
@@ -2656,6 +2661,41 @@ mod relief_tests {
 #[cfg(test)]
 mod firelight_tests {
     use super::*;
+
+    /// Ground beyond a beam (a lintel, an eave's edge) that hides the
+    /// flames' top but not the glow below it nor the flames 0.4 m up sees
+    /// two parts of the fire in three, not none; a wall hides it all, even
+    /// one close by the fire; and open ground sees it all.
+    #[test]
+    fn a_beam_hiding_only_the_flames_top_leaves_the_ground_the_glows_share() {
+        let (n, nz) = (32usize, 20usize);
+        let ground = || {
+            let mut v = View { nx: n, ny: n, nz, cells: vec![fv_core::view::ViewCell::default(); n * n * nz], colours: vec![], tick: 0, bodies: vec![], at: [0, 0, 0], blocks: vec![], blocks_version: 0, tint: None, haze: vec![] };
+            for z in 0..3 { for y in 0..n { for x in 0..n { v.cells[(z * n + y) * n + x].kind = SOLID } } }
+            v.cells[(3 * n + 20) * n + 5].glow = [1.0, 0.45, 0.1];
+            v
+        };
+        let across = |v: &mut View, x: usize, zs: std::ops::Range<usize>| { for z in zs { for y in 0..n { v.cells[(z * n + y) * n + x].kind = SOLID } } };
+        // The ground's top 1 m from the fire.
+        let i = (2 * n + 20) * n + 15;
+        let open = ground();
+        assert_eq!(fire_sees(&open, &fire_field(&open).unwrap(), i), 1.0);
+        let mut beam = ground();
+        across(&mut beam, 10, 6..8);
+        assert_eq!(fire_sees(&beam, &fire_field(&beam).unwrap(), i), 2.0 / 3.0);
+        let mut wall = ground();
+        across(&mut wall, 10, 3..14);
+        assert_eq!(fire_sees(&wall, &fire_field(&wall).unwrap(), i), 0.0);
+        // A wall 0.25 m from the fire (within 30 cm along the glow's ray,
+        // as the fire's own stones) hides it too; a low stone as close
+        // doesn't.
+        let mut close = ground();
+        across(&mut close, 7, 3..14);
+        assert_eq!(fire_sees(&close, &fire_field(&close).unwrap(), i), 0.0);
+        let mut stone = ground();
+        across(&mut stone, 7, 3..5);
+        assert_eq!(fire_sees(&stone, &fire_field(&stone).unwrap(), i), 1.0);
+    }
 
     #[test]
     fn firelight_pooled_on_ground_of_a_kind_found_only_far_from_the_fire_is_all_given_back() {
