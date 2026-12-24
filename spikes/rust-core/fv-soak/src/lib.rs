@@ -41,6 +41,9 @@ pub mod bounds {
     /// the densest gas here, is 1.98 kg/m³ at 0 °C and 1 atm; the valley is
     /// open to the air, so nothing compresses gas far above that.
     pub const GAS_MAX_UG_PER_ML: i64 = 10_000;
+    /// How deep a sleeping piece may be in the ground or another piece, µm:
+    /// the engine's own bound (#54; lead, 13 Dec).
+    pub const SLEEP_MAX_UM: u64 = 10_000;
     /// Steam in a solid's pores may reach real saturation, as in a pressure
     /// cooker, with liquid water there or just after the last has boiled
     /// (lead's rulings, 24 Dec), and a little over, for the engine's
@@ -423,6 +426,7 @@ pub fn check_past_frost(s: &Sandbox, opts: &Opts, frost: &mut Option<(String, St
         if let (fv_core::sim::Impossible::Coarse(c), Some(l)) = (&i, sim.levels.as_ref()) { d += &format!(" coarse cell holding, by gas in µg and last its energy in µJ, {:?}", l.coarse[*c]) }
         return Some(("impossible".into(), d.chars().take(600).collect()));
     }
+    if let Some(f) = deep_sleep(sim) { return Some(f) }
     let w = &sim.world;
     let subs = &w.subs;
     // Resident cells only, slot by slot as World::first_impossible walks them
@@ -525,6 +529,22 @@ pub fn check_past_frost(s: &Sandbox, opts: &Opts, frost: &mut Option<(String, St
         let stats = s.stats();
         if let Some(i) = bad_float_text(&stats) { return Some(("nan_stats".into(), stats[i.saturating_sub(200)..(i + 50).min(stats.len())].to_string())) }
     }
+    None
+}
+
+/// A piece asleep more than 10 mm into the ground or another piece, or one that
+/// got hot and couldn't be squared up into the grid to burn (the engine's #54
+/// and its bounds; lead and engine, 24 Dec).
+fn deep_sleep(sim: &fv_core::sim::Sim) -> Option<(String, String)> {
+    let b = &sim.bodies;
+    let mm = |um: u64| um as f64 / 1e3;
+    if b.max_sleep_depth_um > bounds::SLEEP_MAX_UM { return Some(("deep_sleep".into(), format!("a piece fell asleep {:.1} mm into the ground", mm(b.max_sleep_depth_um)))) }
+    if b.max_sleep_pair_um > bounds::SLEEP_MAX_UM { return Some(("deep_sleep".into(), format!("a piece fell asleep {:.1} mm into another", mm(b.max_sleep_pair_um)))) }
+    if b.pieces.iter().any(|p| p.asleep.is_some()) {
+        let (um, what) = b.deepest_asleep_um(&sim.world);
+        if um > bounds::SLEEP_MAX_UM { return Some(("deep_sleep".into(), format!("a sleeping piece is {:.1} mm into something, {} failed to square up on heat: {what}", mm(um), b.heat_snap_failed))) }
+    }
+    if b.heat_snap_failed > 0 { return Some(("deep_sleep".into(), format!("{} hot sleeping pieces had no room to square up", b.heat_snap_failed))) }
     None
 }
 

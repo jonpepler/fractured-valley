@@ -249,3 +249,23 @@ fn a_panic_says_where_it_came_from() {
     assert_eq!(panicked_in(trace).as_deref(), Some("World::wrote < Flora::mark_living < Sandbox::grow_days"));
     assert_eq!(panicked_in("   0: core::panicking::panic_fmt\n"), None);
 }
+
+/// A piece asleep deep in the ground or another piece, or one with no room to
+/// burn, is found; at the engine's bound of 10 mm it isn't.
+#[test]
+fn a_deep_sleeper_is_found() {
+    let quiet = || start(Scene::Ground { nx: 8, ny: 8, nz: 8, seed: 1 }).unwrap();
+    let kind = |s: &fv_wasm::sandbox::Sandbox| check(s, &Opts::default()).map(|f| f.0);
+    let mut s = quiet();
+    s.sim_mut().bodies.max_sleep_depth_um = 10_000;
+    s.sim_mut().bodies.max_sleep_pair_um = 10_000;
+    assert_eq!(kind(&s), None, "at the bound");
+    s.sim_mut().bodies.max_sleep_depth_um = 10_001;
+    assert_eq!(kind(&s).as_deref(), Some("deep_sleep"), "into the ground");
+    let mut s = quiet();
+    s.sim_mut().bodies.max_sleep_pair_um = 10_001;
+    assert_eq!(kind(&s).as_deref(), Some("deep_sleep"), "into another piece");
+    let mut s = quiet();
+    s.sim_mut().bodies.heat_snap_failed = 1;
+    assert_eq!(kind(&s).as_deref(), Some("deep_sleep"), "no room to burn");
+}
