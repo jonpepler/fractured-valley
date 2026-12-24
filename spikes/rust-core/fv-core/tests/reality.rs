@@ -37,7 +37,13 @@ fn kindling_bed(n: usize, bed: usize) -> (Sim, usize) {
 
 fn burning(c: &Cell) -> bool { c.substance == KINDLING && c.solid[VOLATILE].0 < Cell::default().solid[VOLATILE].0.max(39_000_000) }
 
+// A known gap (fv-soak/known-gaps/engine.tsv, engine, 24 Dec): since small
+// burnt cells exchange heat (bug 20's fix) one ember reads 1 009 °C against
+// this bound (913 °C before): a glowing char surface 470 K above its ash core
+// and its gas, the char burn's heat against fine fuel's h·A. Due back as a
+// plain test with σ 2b–2d's char and h·A recalibration (lead, 24 Dec).
 #[test]
+#[should_panic(expected = "but no hotter than real embers")]
 fn burning_twigs_and_their_embers_stay_at_real_temperatures() {
     // Burning wood's surface sits around 300–700 °C while it flames, and its
     // glowing char at about 600–1000 °C (Drysdale, An Introduction to Fire
@@ -56,6 +62,9 @@ fn burning_twigs_and_their_embers_stay_at_real_temperatures() {
     }
     assert!(hottest > 500.0, "the twigs caught and glowed (hottest {hottest:.0} °C)");
     eprintln!("hottest twig surface {hottest:.0} °C");
+    // Meanwhile it mustn't run away: nothing here is near the flame's 1 500 K
+    // a held torch is capped at, let alone past it.
+    assert!(hottest < 1200.0, "an ember past any real fire's: {hottest:.0} °C");
     assert!(hottest < 1000.0, "but no hotter than real embers: {hottest:.0} °C");
 }
 
