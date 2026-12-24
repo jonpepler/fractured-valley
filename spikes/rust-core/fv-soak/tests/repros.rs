@@ -783,3 +783,30 @@ plant hi32 lo1 birch
 step 145
 "#);
 }
+
+/// Bug 33 (24 Dec, found checking bug 27): a piece of wood worn down to a
+/// twentieth of a full cell, dry and left alone at 15 °C in the dark, has a
+/// surface that jumps between about −48 and 85 °C. Below 5 % solid a cell
+/// counts as airy, and its surface layer is then 0.1 % of its heat capacity
+/// (10 % just above that), so each ray of heat that lands or leaves moves it
+/// by tens of degrees. Stone, soil, brick and iron do it too.
+#[test]
+fn thin_wood_keeps_a_steady_surface() {
+    use fv_core::{cell::Cell, rad::Sky, sim::Sim, substance::*, units::*, world::World};
+    let t = celsius(15);
+    let mut w = World::new(8, 8, 14, 1, t);
+    let subs = w.subs.clone();
+    for y in 0..8 { for x in 0..8 { w.set(x, y, 0, Cell::solid_of(STONE, 1_000, 2, t, &subs)) } }
+    w.set(3, 3, 1, Cell::solid_of(WOOD, 50, 0, t, &subs));
+    let mut sim = Sim::new(w, Sky::NIGHT);
+    let (mut low, mut high) = (15.0f64, 15.0f64);
+    for _ in 0..600 {
+        sim.step();
+        let c = sim.world.get(3, 3, 1);
+        assert_eq!(c.substance, WOOD, "it stays put");
+        let v = c.surface_temperature(&subs).celsius_f64();
+        (low, high) = (low.min(v), high.max(v));
+    }
+    assert_eq!((sim.energy_gap(), sim.mass_gap()), (0, 0), "books");
+    assert!(low > -5.0 && high < 25.0, "in 30 s its surface ranged from {low:.1} to {high:.1} °C");
+}
