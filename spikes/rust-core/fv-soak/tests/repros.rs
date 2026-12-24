@@ -991,13 +991,14 @@ fn a_valley_saved_after_growth_plays_on_the_same() {
     play("scene valley 8 347527\nplant lo16 hi39 birch\ngrow 1\nstep 1\ngrow 30\n");
 }
 
-/// Bug 20 once more (host p10 seed 6601107): the last 9 mg of a burnt tuft has
-/// no surface area, so the 104 °C air round it can't warm it; its last trace of
-/// water dries and takes its surface to −106 °C. (It isn't bug 48: with cold
-/// grass kept from burning on, it freezes just the same.)
+/// Bug 57 (local seed 1003701, host p10 seed 6601107): 250 J in one tick turns
+/// all but 9 mg of a 2.5 g tuft to gas, and the scrap left has its surface at
+/// −129 °C and its core at over 200 °C. (Filed under bug 20 at first: the scrap
+/// had no surface area then. It has now, since 77c2ccb, and freezes all the
+/// same. Nor is it bug 48.)
 #[test]
 fn a_burnt_scrap_of_grass_stays_warm_in_warm_air() {
-    play("scene valley 16 335386\ngrow 7\nstep 20\nstep 3\nstep 20\nstep 2\nheat hi0 lo0 2 250 200\ngrow 91\nheat hi0 lo1 0 500 1\n");
+    play("scene valley 8 241278\ngrow 7\nheat hi9 hi0 2 500 10\ngrow 91\nheat hi0 hi0 0 250 1\n");
 }
 
 /// Bug 55 (host b13 seed 6700919): a hurt person's blood runs up to 1.5 m over
