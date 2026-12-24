@@ -999,3 +999,11 @@ fn a_valley_saved_after_growth_plays_on_the_same() {
 fn a_burnt_scrap_of_grass_stays_warm_in_warm_air() {
     play("scene valley 16 335386\ngrow 7\nstep 20\nstep 3\nstep 20\nstep 2\nheat hi0 lo0 2 250 200\ngrow 91\nheat hi0 lo1 0 500 1\n");
 }
+
+/// Bug 55 (host b13 seed 6700919): a hurt person's blood runs up to 1.5 m over
+/// the ground (`bleed::runs`), onto soil in a brick that isn't loaded, and
+/// `bleed::put` writes there with `Sim::place`: a crash.
+#[test]
+fn blood_can_run_onto_ground_that_is_not_loaded() {
+    play("scene valley 16 1023932\nstep 1\nwind -2935 -1817\nbody hi19 lo0\nwalk lo31 hi1 walk\nstep 1\nheat lo1 hi0 1 400 1\nstep 5\nheat lo1 hi1 -1 500 5\nstep 5\nwind -1010 2430\nstep 200\n");
+}
