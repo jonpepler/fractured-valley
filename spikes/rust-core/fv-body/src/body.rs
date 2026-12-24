@@ -127,6 +127,8 @@ pub enum Outcome {
     Took { mass: i64 },
     /// Drank `mass` µg of water (`Act::Drink`).
     Drank { mass: i64 },
+    /// Let `mass` µg of urine out (`Act::Relieve`).
+    Relieved { mass: i64 },
     /// Lifted another body (`mass` µg) and holds it, ready to carry.
     Lifted { mass: i64 },
     Refused,
@@ -604,6 +606,12 @@ pub struct Body {
     /// Water its lean tissue is short of, µg: what it lost in blood beyond
     /// that tissue's own (`bleed`). `lean` counts the tissue as if it had it.
     pub thirst: i64,
+    /// The water in its bladder, µg, at 37 °C (`urine`): its own mass, not its
+    /// tissue's.
+    pub bladder: i64,
+    /// The urea dissolved in that, µg, and what it has still to make, ng.
+    pub urea: i64,
+    pub urea_owed: i64,
     /// Of `stomach_mass`, what has been digested since the last breath, µg,
     /// and the food energy it gave the store, q (`breath`).
     pub absorbed: i64,
@@ -652,6 +660,7 @@ impl std::fmt::Debug for Body {
         d.field("active_sum", &self.active_sum).field("asleep", &self.asleep).field("lean", &self.lean).field("gut_water", &self.gut_water).field("gut_heat", &self.gut_heat)
             .field("gut_ash", &self.gut_ash).field("absorbed", &self.absorbed).field("absorbed_q", &self.absorbed_q);
         if self.thirst != 0 { d.field("thirst", &self.thirst); }
+        if (self.bladder, self.urea, self.urea_owed) != (0, 0, 0) { d.field("bladder", &self.bladder).field("urea", &self.urea).field("urea_owed", &self.urea_owed); }
         d.finish()
     }
 }
@@ -663,7 +672,7 @@ impl Body {
     pub fn new(id: u64, build: Build, frame: i64, pos: [i64; 3], store_uj: i64) -> Body {
         let mut b = Body {
             id, build, frame, lean: frame - (store_uj / FAT_UJ_PER_UG).clamp(0, frame), pos, vel: [0; 3], facing: [1000, 0], mode: Mode::Stand, feet: [None, None], phase: 0, swing: 0,
-            hands: [None, None], store: q_of_uj(store_uj), heat: 0, stomach_mass: 0, stomach: 0, gut_water: 0, gut_heat: 0, gut_ash: 0, thirst: 0, absorbed: 0, absorbed_q: 0, harm: 0,
+            hands: [None, None], store: q_of_uj(store_uj), heat: 0, stomach_mass: 0, stomach: 0, gut_water: 0, gut_heat: 0, gut_ash: 0, thirst: 0, bladder: 0, urea: 0, urea_owed: 0, absorbed: 0, absorbed_q: 0, harm: 0,
             start_energy: 0, start_mass: 0, taken: 0, given: 0, taken_mass: 0, given_mass: 0, gravity_work: 0, starving: 0,
             fore: [None, None], gait: Gait::default(), active_sum: 0, asleep: false,
         };
@@ -674,7 +683,7 @@ impl Body {
 
     /// Everything the body moves with, µg.
     pub fn mass(&self) -> i64 {
-        self.frame + self.stomach_mass + self.mouth().0 + self.hands.iter().flatten().map(|h| h.mass()).sum::<i64>()
+        self.frame + self.bladder + self.urea + self.stomach_mass + self.mouth().0 + self.hands.iter().flatten().map(|h| h.mass()).sum::<i64>()
     }
 
     /// What's in the mouth (a bite being chewed): mass µg, food energy q.
@@ -684,7 +693,7 @@ impl Body {
 
     /// Every store of energy, q.
     pub fn energy(&self) -> i128 {
-        self.store + self.tissue_q() + self.heat + self.stomach + self.gut_heat + self.mouth().1 + self.hands.iter().flatten().map(|h| h.energy).sum::<i128>() + kinetic(self.mass(), self.vel)
+        self.store + self.warm_q() + self.heat + self.stomach + self.gut_heat + self.mouth().1 + self.hands.iter().flatten().map(|h| h.energy).sum::<i128>() + kinetic(self.mass(), self.vel)
     }
 
     /// Its fat, µg: what of its frame isn't lean tissue.
@@ -695,6 +704,27 @@ impl Body {
     /// `die::tissue_warmth_uj`). Only its fat's share changes while the body lives.
     pub fn tissue_q(&self) -> i128 {
         q_of_uj(crate::die::tissue_chemical_uj(self.lean)) + q_of_uj(crate::die::tissue_warmth_uj(&self.build, self.lean, self.fat(), self.thirst))
+    }
+
+    /// [`Body::tissue_q`] and the warmth of what is in its bladder, q.
+    pub fn warm_q(&self) -> i128 {
+        q_of_uj(crate::die::tissue_chemical_uj(self.lean)) + q_of_uj(crate::die::body_warmth_uj(&self.build, self.lean, self.fat(), self.thirst, self.bladder, self.urea))
+    }
+
+    /// How much it needs to empty its bladder: ‰ of a full one (`urine`). For
+    /// its mind to feel.
+    pub fn urge(&self) -> i64 { (self.bladder as i128 * 1_000_000_000 / (self.build.mass as i128 * crate::urine::BLADDER as i128).max(1)) as i64 }
+
+    /// `m` µg of water and `u` of urea from the bladder into the gut (back,
+    /// below nothing), with their warmth.
+    pub(crate) fn bladder_to_gut(&mut self, m: i64, u: i64) {
+        let was = self.warm_q();
+        self.bladder -= m;
+        self.urea -= u;
+        self.gut_water += m;
+        self.gut_ash += u;
+        self.stomach_mass += m + u;
+        self.gut_heat += was - self.warm_q();
     }
 
     /// (energy gap q, mass gap µg): both zero, always.
@@ -708,7 +738,7 @@ impl Body {
     /// one at the end of its fat still pays for its last steps.
     pub fn first_impossible(&self) -> Option<&'static str> {
         let (m, e) = self.mouth();
-        [("frame", self.frame as i128), ("lean tissue", self.lean as i128), ("fat", self.fat() as i128), ("thirst", self.thirst as i128), ("water in its tissue", (crate::die::flesh_parts(self.lean).1 - self.thirst) as i128), ("heat", self.heat), ("stomach", self.stomach_mass as i128), ("food energy in the stomach", self.stomach),
+        [("frame", self.frame as i128), ("lean tissue", self.lean as i128), ("fat", self.fat() as i128), ("thirst", self.thirst as i128), ("water in its tissue", (crate::die::flesh_parts(self.lean).1 - self.thirst) as i128), ("bladder", self.bladder as i128), ("urea", self.urea as i128), ("heat", self.heat), ("stomach", self.stomach_mass as i128), ("food energy in the stomach", self.stomach),
          ("water in the gut", self.gut_water as i128), ("ash in the gut", self.gut_ash as i128), ("warmth of the gut", self.gut_heat), ("food absorbed", self.absorbed as i128), ("mouth", m as i128), ("food energy in the mouth", e)]
             .into_iter().find(|x| x.1 < 0).map(|x| x.0)
             .or_else(|| self.hands.iter().flatten().any(|h| h.water < 0 || h.energy < 0 || h.solid.iter().any(|&v| v < 0)).then_some("hands"))

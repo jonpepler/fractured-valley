@@ -39,8 +39,8 @@
 //! little (a roe in summer burns more to keep warm below 17 °C, 0.26 W/kg^¾ for
 //! each kelvin, Weiner 1977; the air in which it starts to pant wasn't found);
 //! everyone wears the same clothes in any weather, and moving air doesn't help;
-//! no urine; the skin's loss doesn't hang on the air's dryness; birds breathe as
-//! mammals do.
+//! the skin's loss doesn't hang on the air's dryness; birds breathe as mammals
+//! do.
 
 use crate::body::*;
 use crate::units::*;
@@ -119,7 +119,7 @@ pub(crate) fn sweats(b: &mut Body, sim: &mut Sim, uj: i64, air: &[[i64; 3]]) -> 
 }
 
 /// ⌊∛n⌋.
-fn icbrt(n: i128) -> i128 {
+pub(crate) fn icbrt(n: i128) -> i128 {
     let (mut lo, mut hi) = (0i128, 1i128 << 42);
     while hi - lo > 1 { let m = (lo + hi) / 2; if m * m * m <= n { lo = m } else { hi = m } }
     lo
@@ -155,10 +155,10 @@ fn evaporate(b: &mut Body, sim: &mut Sim, cells: &[usize], m: i64) -> i64 {
     // (Each part's heat rounds down, so this is no less than it takes.) One
     // starved, without the heat to dry with, doesn't.
     if m == 0 || b.heat + b.store.max(0) < q_of_uj(heat(m)) { return 0 }
-    let was = b.tissue_q() + kinetic(b.mass(), b.vel);
+    let was = b.warm_q() + kinetic(b.mass(), b.vel);
     b.thirst += m;
     b.frame -= m;
-    b.heat += was - b.tissue_q() - kinetic(b.mass(), b.vel);
+    b.heat += was - b.warm_q() - kinetic(b.mass(), b.vel);
     let n = cells.len() as i64;
     let mut uj = 0;
     for (k, &i) in cells.iter().enumerate() {

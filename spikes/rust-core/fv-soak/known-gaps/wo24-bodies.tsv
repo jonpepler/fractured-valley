@@ -2,4 +2,5 @@
 # test	file	owner	waiting for
 a_day_without_a_drink_makes_anyone_thirsty	fv-body/tests/water.rs	WO24 bodies	filed 2026-12-24: bodies don't lose water yet; on in one gate with the minds' drinking (brains, WO26)
 most_ledged_overhangs_are_climbed	fv-body/tests/climb.rs	WO24 bodies	filed 2026-12-23: hands read only one move ahead; hangs from small edges on ledged overhangs
+on_stone_urine_runs_off	fv-body/tests/water.rs	WO24 bodies	filed 2026-12-24: held where there is no soil; a film on a surface, after the engine's drying fix
 over_coarse_air_the_breath_stays_around_the_body	fv-body/tests/breath.rs	WO24 bodies	filed 2026-12-23: a gas command the levels take (spec with the engine worker)

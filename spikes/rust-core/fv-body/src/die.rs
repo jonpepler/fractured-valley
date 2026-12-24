@@ -208,9 +208,13 @@ fn mixed(lean: i64, fat: i64) -> ([i64; 3], i64) {
 /// [`BODY_T`], µJ, from absolute zero as fv-core counts it: as it lies dead.
 /// (Fat's heat capacity is flesh's dry matter's.) `thirst`: what its lean
 /// tissue is short of water.
-pub fn tissue_warmth_uj(b: &Build, lean: i64, fat: i64, thirst: i64) -> i64 {
+pub fn tissue_warmth_uj(b: &Build, lean: i64, fat: i64, thirst: i64) -> i64 { body_warmth_uj(b, lean, fat, thirst, 0, 0) }
+
+/// [`tissue_warmth_uj`] and that of `water` and `urea` µg in its bladder, rounded
+/// once: water that goes from the one to the other changes nothing.
+pub fn body_warmth_uj(b: &Build, lean: i64, fat: i64, thirst: i64, water: i64, urea: i64) -> i64 {
     let (s, w) = if mixes(b, lean, fat, thirst) { mixed(lean, fat) } else { let ([v, c, m], w) = flesh_parts(lean); ([v + fat, c, m], w) };
-    warmth_uj(s, w - thirst, FLESH_HEAT)
+    warmth_uj([s[0], s[1], s[2] + urea], w - thirst + water, FLESH_HEAT)
 }
 
 /// The warmth at [`BODY_T`] of matter with these parts, µJ.
@@ -750,6 +754,16 @@ impl Bodies {
     /// or no room for the cells.
     pub fn die(&mut self, id: u64, sim: &mut Sim) -> Result<Death, Refused> {
         let i = self.list.iter().position(|b| b.id == id).ok_or(Refused::NoBody)?;
+        // What is in its bladder goes with what is in its gut.
+        let (m, u) = (self.list[i].bladder, self.list[i].urea);
+        self.list[i].bladder_to_gut(m, u);
+        let died = self.laid(i, id, sim);
+        if died.is_err() { self.list[i].bladder_to_gut(-m, -u) }
+        died
+    }
+
+    /// [`Bodies::die`], for body `i`, whose bladder is empty.
+    fn laid(&mut self, i: usize, id: u64, sim: &mut Sim) -> Result<Death, Refused> {
         let id_of = |name| sim.world.subs.iter().position(|s| s.name == name).map(|i| i as u8).ok_or(Refused::NoFlesh);
         let (fid, fat_id) = (id_of(FLESH_NAME)?, id_of(FAT_NAME)?);
         crate::fresh_cells(sim);

@@ -139,14 +139,14 @@ pub fn take_up_water(b: &mut Body) {
     // up, leaves the water where it is, or its heat would go below nothing.
     let need = q_of_uj(crate::die::warmth_uj([0; 3], m, crate::die::FLESH_HEAT));
     if need > b.gut_heat.max(0) + b.heat + b.store.max(0) { return }
-    let was = b.tissue_q();
+    let was = b.warm_q();
     b.gut_water -= m;
     b.stomach_mass -= m;
     b.thirst -= m;
     b.frame += m;
     let warm = need.min(b.gut_heat.max(0));
     b.gut_heat -= warm;
-    b.heat += was - b.tissue_q() + warm;
+    b.heat += was - b.warm_q() + warm;
     if b.heat < 0 { b.burn((-b.heat).min(b.store.max(0))) }
 }
 
@@ -208,16 +208,17 @@ pub(crate) fn breathe(b: &mut Body, sim: &mut Sim, air: &[[i64; 3]]) -> i64 {
     let d = due(b);
     let absorbed = std::mem::take(&mut b.absorbed);
     b.absorbed_q = 0;
-    let inside = |b: &Body| b.tissue_q() + kinetic(b.mass(), b.vel);
+    let inside = |b: &Body| b.warm_q() + kinetic(b.mass(), b.vel);
     let was = inside(b);
     b.stomach_mass -= absorbed;
     b.frame = b.lean - b.thirst + d.fat;
+    let rest = d.rest - crate::urine::from_food(b, d.rest);
     // The food's warmth goes with it (as volatile matter's), and all the
     // warmth and motion that leave the body's stores are its heat.
     let warm = q_of_uj(crate::die::warmth_uj([absorbed, 0, 0], 0, crate::die::FLESH_HEAT)).min(b.gut_heat.max(0));
     b.gut_heat -= warm;
     b.heat += was - inside(b) + warm;
-    let (mut burnt, mut rest) = (d.burnt, d.rest);
+    let (mut burnt, mut rest) = (d.burnt, rest);
     if burnt + rest > 0 {
         let m = mouth_at(b);
         let far = |c: &[i64; 3]| (0..3).map(|k| { let v = (c[k] * CELL + CELL / 2 - m[k]) as i128; v * v }).sum::<i128>();

@@ -45,7 +45,7 @@
 //! soft, nitrogen-rich matter came (the volatile part; `Rot::add_soft`, WO22's, to come).
 
 use crate::body::*;
-use crate::die::{flesh_parts, warmth_uj, water_left, BODY_T, FLESH_HEAT, FLESH_MOISTURE};
+use crate::die::{flesh_parts, water_left, BODY_T, FLESH_MOISTURE};
 use crate::units::*;
 use crate::{ground, Bodies};
 use fv_core::cell::{Cell, CHAR, MINERAL, VOLATILE};
@@ -205,11 +205,10 @@ pub(crate) fn put(b: &mut Body, sim: &mut Sim, at: [i64; 3], solid: [i64; 3], wa
     for k in 0..3 { new.solid[k].0 += solid[k] }
     new.water.0 += water;
     let chem = new.chemical(subs).0 - old.chemical(subs).0;
-    let was = b.tissue_q() + kinetic(b.mass(), b.vel);
+    let (was, moved) = (b.warm_q(), kinetic(b.mass(), b.vel));
     leave(b, 1);
     let fall = potential(m, from - ground::top_um(at[2]));
     let Energy(warm) = (new.solid_capacity(subs) - old.solid_capacity(subs)) * BODY_T;
-    let beyond = warmth_uj(solid, water, FLESH_HEAT) - warm;
     let heat = warm + (fall / Q_PER_UJ) as i64;
     // Surface and core at one temperature, as they share what they gain.
     let (skin, core) = (new.skin_capacity(subs).0 as i128, new.core_capacity(subs).0 as i128);
@@ -218,14 +217,15 @@ pub(crate) fn put(b: &mut Body, sim: &mut Sim, at: [i64; 3], solid: [i64; 3], wa
     new.solid_energy.0 += heat - to_skin;
     if sim.place(x, y, z, new).is_err() { leave(b, -1); return None }
     let given = chem + heat;
+    // All its tissue held of it that the cell doesn't now, to the last bit, so
+    // that nobody's heat pays for the rounding.
+    let beyond = was - b.warm_q() - q_of_uj(chem + warm);
     sim.books.commands += given as i128;
     sim.books.commands_mass += m as i128;
     b.gravity_work += fall;
-    b.given += q_of_uj(given + beyond);
+    b.given += q_of_uj(given) + beyond;
     b.given_mass += m;
-    // (Its motion stays, as heat, and what is under a µJ. One with too little
-    // of that burns for it, as for a breath.)
-    b.heat += was - b.tissue_q() - kinetic(b.mass(), b.vel) + fall - q_of_uj(given + beyond);
-    if b.heat < 0 { b.burn((-b.heat).min(b.store.max(0))) }
-    Some(q_of_uj(beyond))
+    // (Its motion stays, as heat, and what of the fall is under a µJ.)
+    b.heat += moved - kinetic(b.mass(), b.vel) + fall % Q_PER_UJ;
+    Some(beyond)
 }

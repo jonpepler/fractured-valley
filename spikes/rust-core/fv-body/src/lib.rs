@@ -30,6 +30,7 @@ pub mod rest;
 pub mod save;
 pub mod tee;
 pub mod units;
+pub mod urine;
 pub mod walk;
 pub mod water;
 pub mod wild;
@@ -77,6 +78,10 @@ pub enum Act {
     /// reach (`drink`): `Drank` once it is up again. Only a mind's choice
     /// should call this.
     Drink { cell: [i64; 3], mass: i64 },
+    /// Empty its bladder where it is, standing or at rest, still
+    /// (`urine`): `Relieved` at once, and it goes on as it was. `Refused` with
+    /// nothing in it, on the move, or with no soil in reach.
+    Relieve,
     /// A quadruped settles into a still posture (`wild`), a person into
     /// one of theirs (`wild::Posture::PERSON`: stoop, kneel, sit, lie;
     /// `rest`): `Posed` when settled. Another's posture: `Refused`.
@@ -114,6 +119,9 @@ pub struct Bodies {
     /// Whether bodies lose water all day (`water`). Off until their minds can
     /// choose to drink.
     pub dries: bool,
+    /// Where urine has gone since the caller last took these: for fv-rot
+    /// (`urine`).
+    pub wetted: Vec<urine::Wetted>,
 }
 
 /// The running total of deaths (`die`): how many, the fat's food energy the
@@ -208,6 +216,7 @@ impl Bodies {
                 };
             }
         }
+        if act == Act::Relieve { return Some(urine::relieve(b, sim, &mut self.wetted, &mut self.soaked_q)) }
         // A body in a hug or a carry answers through the joint act.
         if matches!(b.mode, Mode::Joint(_)) { return joint::act(&mut self.list, id, &act, &sim.world, &mut self.pending) }
         // A person resting gets down, up, or takes from the kneel (`rest`).
@@ -277,6 +286,7 @@ impl Bodies {
             Act::Posture(p) => wild::start(b, &sim.world, p),
             Act::Pounce { target } => wild::pounce(b, &sim.world, target),
             Act::FlyTo { goal } => fly::start(b, &sim.world, goal),
+            Act::Relieve => unreachable!("answered above"),
         };
         if was_walk && r != Some(Outcome::Refused) && matches!(act, Act::Stand | Act::WalkTo { .. } | Act::ClimbTo { .. } | Act::Posture(_) | Act::Pounce { .. } | Act::FlyTo { .. }) {
             self.pending.push((id, Outcome::Interrupted));
@@ -350,7 +360,7 @@ impl Bodies {
             // The breath before anything it does this tick, so what it does
             // is done at the weight it then has; and before its skin sheds
             // heat, which the breath carries off too (`give_heat`, below).
-            if tick % HEAT_EVERY == 0 { breath::take_up_water(b); let air = air_cells(b, sim); let burnt = breath::breathe(b, sim, &air); if self.dries { water::lose(b, sim, burnt, &air) } }
+            if tick % HEAT_EVERY == 0 { breath::take_up_water(b); let air = air_cells(b, sim); let burnt = breath::breathe(b, sim, &air); if self.dries { water::lose(b, sim, burnt, &air); urine::kidneys(b, sim, &mut self.wetted, &mut self.soaked_q) } }
             marks.push(b.store);
             // Walking and climbing are paid tick by tick: a tick the store
             // can't pay for doesn't happen (see below).

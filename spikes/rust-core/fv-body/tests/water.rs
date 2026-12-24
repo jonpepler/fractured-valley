@@ -17,6 +17,7 @@ const KG: i64 = 1_000_000_000;
 
 fn scene() -> Sim {
     let mut w = common::world(40, 24, 24, 7, celsius(20));
+    fv_rot::subs::add_local(&mut w.subs);
     let soil = Cell::solid_of(SOIL, 1000, 100, celsius(20), &w.subs);
     for z in 0..4 { for y in 0..24 { for x in 0..40 { common::set(&mut w, x, y, z, soil) } } }
     bond_all(&mut w, natural_bonds);
@@ -144,4 +145,183 @@ fn sweat_is_booked() {
     let rate = bodies.list[0].thirst as f64 * 60.0 / 1e6;
     eprintln!("{rate:.0} g/h at 33 C");
     assert!((60.0..400.0).contains(&rate), "{rate} g/h");
+}
+
+/// Kidneys take what is measured, less from one short of water, and none from a
+/// bird.
+#[test]
+fn urine_is_as_measured() {
+    let day = |build: Build, short: i64| {
+        let mut b = Body::new(1, build, build.mass, [0; 3], build.store_uj());
+        b.thirst = build.mass / 1000 * short;
+        fv_body::urine::made(&b) as f64 * 86_400.0 * 20.0 / HEAT_EVERY as f64 / 1e9
+    };
+    let adolph = |build: Build| 0.0064 * (build.mass as f64 / 1e6).powf(0.82) * 24.0 / 1000.0;
+    for (what, b) in [("a man", Build::MAN), ("a roe", Build::DEER), ("a fox", Build::FOX), ("a hare", Build::HARE)] {
+        eprintln!("{what}: {:.2} L a day, {:.2} at its thirstiest", day(b, 0), day(b, 50));
+        assert!((day(b, 0) / adolph(b) - 1.0).abs() < 0.05, "{what}: {} L", day(b, 0));
+        let n = fv_body::urine::nitrogen(&Body::new(1, b, b.mass, [0; 3], b.store_uj())) as f64 * 86_400.0 / 1e9;
+        eprintln!("  {n:.2} g of nitrogen a day, {:.1} g a litre", n / day(b, 0));
+        assert!((n / (7.4e-5 * (b.mass as f64 / 1e6).powf(0.735) * 24.0) - 1.0).abs() < 0.06, "{what}: {n} g");
+        assert!(day(b, 10) < day(b, 0) && day(b, 20) == day(b, 50) && day(b, 50) > 0.3 * day(b, 0));
+    }
+    assert_eq!(day(Build::GREAT_TIT, 0), 0.0);
+}
+
+/// A full bladder empties on the ground at once from one awake and standing,
+/// not from a sleeper; the soil has it, and every book is exact. One who dies
+/// with a full bladder leaves that too.
+#[test]
+fn a_full_bladder_wets_the_ground() {
+    for asleep in [false, true] {
+        let mut sim = scene();
+        let mut bodies = one(Build::MAN);
+        bodies.dries = true;
+        // Nearly full: what its tissue had.
+        let b = &mut bodies.list[0];
+        let m = b.build.mass / 1_000_000 * fv_body::urine::BLADDER - 200_000;
+        (b.thirst, b.frame, b.bladder, b.asleep) = (m, b.frame - m, m, asleep);
+        b.start_energy = b.energy();
+        b.start_mass = b.mass();
+        let wet = |sim: &Sim| sim.world.cells.iter().map(|c| c.water.0).sum::<i64>();
+        let w0 = wet(&sim);
+        let mut most = 0;
+        for t in 0..1_200 {
+            sim.step();
+            bodies.step(&mut sim);
+            most = most.max(bodies.list[0].bladder);
+            if t % 20 == 0 {
+                assert_eq!((sim.energy_gap(), sim.mass_gap(), bodies.list[0].gap()), (0, 0, (0, 0)), "tick {t}");
+                assert!(sim.first_impossible().is_none() && bodies.list[0].first_impossible().is_none(), "{:?} {:?}", sim.first_impossible(), bodies.list[0].first_impossible());
+            }
+        }
+        eprintln!("asleep {asleep}: held at most {:.0} g, {:.0} at the end, the ground {:.0} g wetter", most as f64 / 1e6, bodies.list[0].bladder as f64 / 1e6, (wet(&sim) - w0) as f64 / 1e6);
+        assert_eq!(bodies.list[0].bladder > m, asleep);
+        let out = bodies.wetted.iter().map(|w| w.water).sum::<i64>();
+        assert!(if asleep { out == 0 } else { (most..most + 1_000_000).contains(&out) }, "{out}");
+        assert_eq!(wet(&sim) - w0 > m * 9 / 10, !asleep);
+        let held = bodies.list[0].mass();
+        let d = bodies.die(1, &mut sim).unwrap();
+        assert_eq!((d.mass, d.die_unplaced_mass), (held, 0), "all of it is laid");
+        assert_eq!((sim.energy_gap(), sim.mass_gap()), (0, 0), "after death");
+    }
+}
+
+/// A mind can choose to: at once, where it stands, with all its nitrogen, and
+/// the books exact; not on the move or with nothing to let go. A sleeper lets go
+/// at twice full.
+#[test]
+fn it_can_choose_when() {
+    let fill = |b: &mut Body, m: i64| {
+        (b.thirst, b.frame, b.bladder, b.urea) = (b.thirst + m, b.frame - m, m, 1_500_000);
+        let g = b.gap();
+        (b.start_energy, b.start_mass) = (b.start_energy + g.0, b.start_mass + g.1);
+    };
+    let mut sim = scene();
+    let mut bodies = one(Build::MAN);
+    assert_eq!(bodies.act(1, Act::Relieve, &mut sim), Some(Outcome::Refused), "nothing in it");
+    let m = 150_000_000;
+    fill(&mut bodies.list[0], m);
+    assert!((300..700).contains(&bodies.list[0].urge()), "{}", bodies.list[0].urge());
+    assert_eq!(bodies.act(1, Act::WalkTo { goal: [30 * DM, 12 * DM], speed: 50_000 }, &mut sim), None);
+    for _ in 0..10 { sim.step(); bodies.step(&mut sim); }
+    assert_eq!(bodies.act(1, Act::Relieve, &mut sim), Some(Outcome::Refused), "walking");
+    bodies.act(1, Act::Stand, &mut sim);
+    assert_eq!(bodies.act(1, Act::Relieve, &mut sim), Some(Outcome::Relieved { mass: m }));
+    let b = &bodies.list[0];
+    assert_eq!((b.mode.clone(), b.bladder, b.urea, b.urge(), b.gap()), (Mode::Stand, 0, 0, 0, (0, 0)));
+    assert_eq!(bodies.wetted.iter().map(|w| w.water).sum::<i64>(), m);
+    let n: i64 = bodies.wetted.iter().map(|w| w.nitrogen).sum();
+    assert!((699_500..=699_700).contains(&n), "1.5 g of urea is 0.7 g of nitrogen: {n}");
+    assert_eq!((sim.energy_gap(), sim.mass_gap()), (0, 0));
+
+    bodies.dries = true;
+    bodies.wetted.clear();
+    let b = &mut bodies.list[0];
+    b.asleep = true;
+    fill(b, b.build.mass / 1_000_000 * urine::BLADDER * 2 + 1_000);
+    for _ in 0..21 { sim.step(); bodies.step(&mut sim); }
+    assert!(!bodies.wetted.is_empty() && bodies.list[0].urge() < 10, "{}", bodies.list[0].urge());
+    assert_eq!((sim.energy_gap(), sim.mass_gap(), bodies.list[0].gap()), (0, 0, (0, 0)));
+}
+
+/// On bare stone it runs off over the stone. It is held for now.
+#[test]
+#[should_panic(expected = "held for want of soil")]
+fn on_stone_urine_runs_off() {
+    let mut w = common::world(40, 24, 24, 7, celsius(20));
+    let stone = Cell::solid_of(STONE, 1000, 2, celsius(20), &w.subs);
+    for z in 0..4 { for y in 0..24 { for x in 0..40 { common::set(&mut w, x, y, z, stone) } } }
+    bond_all(&mut w, natural_bonds);
+    let mut sim = Sim::new(w, Sky::NIGHT);
+    let mut bodies = one(Build::MAN);
+    let b = &mut bodies.list[0];
+    let m = 150_000_000;
+    (b.thirst, b.frame, b.bladder) = (m, b.frame - m, m);
+    bodies.act(1, Act::Relieve, &mut sim);
+    assert_eq!(bodies.list[0].bladder, 0, "held for want of soil");
+}
+
+/// Its urea is made of what it eats, and is matter: what it doesn't breathe out.
+/// One a day without food makes it of its own flesh. The books are exact, and
+/// fv-rot's figure is what the soil got.
+#[test]
+fn urea_comes_from_food_or_flesh() {
+    let day = 86_400 * 20 / HEAT_EVERY as i64;
+    for fed in [true, false] {
+        let mut sim = scene();
+        let mut bodies = one(Build::MAN);
+        bodies.dries = true;
+        // Half a day's clearing behind, or a whole one.
+        let n = urine::nitrogen(&bodies.list[0]) * 2_144 / 1000;
+        bodies.list[0].urea_owed = if fed { n * day / 2 } else { n * day };
+        let lean = bodies.list[0].lean;
+        if fed {
+            let b = &mut bodies.list[0];
+            let (dry, water) = (200_000_000i64, 100_000_000i64);
+            let q = q_of_uj(dry * 17);
+            let warm = q_of_uj(die::warmth_uj([dry, 0, 0], water, die::FLESH_HEAT));
+            (b.stomach_mass, b.gut_water, b.stomach, b.gut_heat) = (dry + water, water, q, warm);
+            b.taken += q + warm;
+            b.taken_mass += dry + water;
+        }
+        for t in 0..2_400 {
+            sim.world.tick += 1;
+            bodies.step(&mut sim);
+            if t % 60 == 0 { assert_eq!((bodies.list[0].gap(), bodies.list[0].first_impossible()), ((0, 0), None), "fed {fed}, {t}"); }
+        }
+        let b = &bodies.list[0];
+        eprintln!("fed {fed}: {} mg of urea, {} mg of lean tissue gone, {} mg owed", b.urea / 1000, (lean - b.lean) / 1000, b.urea_owed / 1_000_000);
+        if fed { assert!(b.urea > 100_000 && b.lean == lean) } else { assert!(b.urea >= n * 119 / 1000 && lean - b.lean > 3 * b.urea) }
+        let (urea, solid) = (b.urea, |sim: &Sim| sim.world.cells.iter().map(|c| c.solid_mass().0).sum::<i64>());
+        let was = solid(&sim);
+        assert!(matches!(bodies.act(1, Act::Relieve, &mut sim), Some(Outcome::Relieved { .. })));
+        assert_eq!((solid(&sim) - was, bodies.list[0].urea, bodies.list[0].gap()), (urea, 0, (0, 0)));
+        assert_eq!((sim.energy_gap(), sim.mass_gap()), (0, 0));
+    }
+}
+
+/// One with nothing left to burn goes on drying, clearing and emptying with no
+/// store of its below nothing, and its books exact.
+#[test]
+fn the_starving_dry_out_possibly() {
+    for build in [Build::MAN, Build::DEER, Build::HARE, Build::GREAT_TIT] {
+        let mut sim = scene();
+        let mut bodies = Bodies::default();
+        bodies.add(Body::new(1, build, build.mass, [20 * DM + CELL / 2, 12 * DM + CELL / 2, 4 * DM], 0));
+        bodies.dries = true;
+        let b = &mut bodies.list[0];
+        // A day behind already, so it lives off its flesh too.
+        b.urea_owed = urine::nitrogen(b) * 2_144 / 1000 * urine::OWES;
+        for t in 0..2_400 {
+            sim.world.tick += 1;
+            bodies.step(&mut sim);
+            let b = &bodies.list[0];
+            assert_eq!((b.gap(), b.first_impossible()), ((0, 0), None), "{:?}, tick {t}: heat {}, gut {}", build.plan, b.heat, b.gut_heat);
+            if t % 200 == 199 { bodies.act(1, Act::Relieve, &mut sim); }
+        }
+        let b = &bodies.list[0];
+        assert!(b.gut_heat >= 0 && b.starving > 0, "{}", b.gut_heat);
+        assert_eq!((sim.energy_gap(), sim.mass_gap()), (0, 0));
+    }
 }

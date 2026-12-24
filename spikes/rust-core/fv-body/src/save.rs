@@ -12,8 +12,8 @@
 //! Between them, whoever drives the bodies keeps what [`crate::Bodies::step`]
 //! last gave it: outcomes are given out once.
 //!
-//! ## Layout (version 18, the byte 'I': as v17 with
-//! `Bodies::dries` at the end. Version 17, 'H', was v16 with drinking, mode
+//! ## Layout (version 19, the byte 'J': as v18 with a body's `bladder`,
+//! `urea` and `urea_owed` after its `thirst`, `Bodies::wetted` at the end, and outcome 20. Version 18, 'I', was v17 with `Bodies::dries` at the end. Version 17, 'H', was v16 with drinking, mode
 //! 13, and its outcome, 19. Version 16, 'G', was v15 with a body's `thirst`
 //! after its `gut_ash`, and `Bodies::soaked_q` after the deaths. Version 15, 'F', was v14, but fat counts its own energy
 //! and warmth (39.15 MJ/kg), so an older body's books wouldn't close.
@@ -41,13 +41,14 @@
 //! 2 was v1 plus a build's mass and plan, and a body's fore feet and gait)
 //!
 //! ```text
-//! "FVBI"                       magic: "FVB" + version byte b'I' (eighteen)
+//! "FVBJ"                       magic: "FVB" + version byte b'J' (nineteen)
 //! u32 n, then n × Body          in list order
 //! u32 m, then m × ([i64;3] cell, i64 µN)   Bodies::loads, as is
 //! u32 k, then k × (u64 id, Outcome)        Bodies::pending, in order
 //! u64 next id, u64 deaths, i128 q, i128 q, i128 µg  Bodies::next_id, Bodies::died
 //! i128 q                                   Bodies::soaked_q
 //! u8 0 or 1                                Bodies::dries
+//! u32 w, then w × ([i64;3] cell, i64 µg, i64 µg)  Bodies::wetted
 //! ```
 //!
 //! A body is its fields in declaration order (see [`put_body`]). Integers
@@ -74,11 +75,11 @@ use fv_core::ext_tags::BODIES;
 use fv_core::sim::Sim;
 
 /// The format's magic: "FVB" and the version.
-pub const MAGIC: &[u8; 4] = b"FVBI";
+pub const MAGIC: &[u8; 4] = b"FVBJ";
 
 /// Every body and the loads, as bytes.
 pub fn encode(b: &Bodies) -> Vec<u8> {
-    let Bodies { list, loads, pending, next_id, died, soaked_q, dries } = b;
+    let Bodies { list, loads, pending, next_id, died, soaked_q, dries, wetted } = b;
     let crate::Died { deaths, fat_q, unplaced_q, unplaced_mass } = died;
     let mut w = W(Vec::with_capacity(16 + list.len() * 400));
     w.0.extend_from_slice(MAGIC);
@@ -92,6 +93,8 @@ pub fn encode(b: &Bodies) -> Vec<u8> {
     w.u64(*deaths);
     for v in [fat_q, unplaced_q, unplaced_mass, soaked_q] { w.i128(*v) }
     w.bool(*dries);
+    w.len(wetted.len());
+    for x in wetted { w.i64s(&x.at); w.i64(x.water); w.i64(x.nitrogen) }
     w.0
 }
 
@@ -115,8 +118,11 @@ pub fn decode(bytes: &[u8]) -> Result<Bodies, String> {
     let died = crate::Died { deaths: r.u64()?, fat_q: r.i128()?, unplaced_q: r.i128()?, unplaced_mass: r.i128()? };
     let soaked_q = r.i128()?;
     let dries = r.bool()?;
+    let n = r.len()?;
+    let mut wetted = Vec::with_capacity(n.min(1 << 12));
+    for _ in 0..n { wetted.push(crate::urine::Wetted { at: r.i64s()?, water: r.i64()?, nitrogen: r.i64()? }) }
     if r.at != bytes.len() { return Err(format!("fv-body save: {} trailing bytes", bytes.len() - r.at)) }
-    Ok(Bodies { list, loads, pending, next_id, died, soaked_q, dries })
+    Ok(Bodies { list, loads, pending, next_id, died, soaked_q, dries, wetted })
 }
 
 /// Put the bodies in the world's extension slot, for its next checkpoint.
@@ -178,7 +184,7 @@ impl W {
 
 fn put_body(w: &mut W, b: &Body) {
     let Body {
-        id, build, frame, lean, pos, vel, facing, mode, feet, phase, swing, hands, store, heat, stomach_mass, stomach, gut_water, gut_heat, gut_ash, thirst, absorbed, absorbed_q, harm,
+        id, build, frame, lean, pos, vel, facing, mode, feet, phase, swing, hands, store, heat, stomach_mass, stomach, gut_water, gut_heat, gut_ash, thirst, bladder, urea, urea_owed, absorbed, absorbed_q, harm,
         start_energy, start_mass, taken, given, taken_mass, given_mass, gravity_work, starving, fore, gait,
         active_sum, asleep,
     } = b;
@@ -202,6 +208,9 @@ fn put_body(w: &mut W, b: &Body) {
     w.i128(*gut_heat);
     w.i64(*gut_ash);
     w.i64(*thirst);
+    w.i64(*bladder);
+    w.i64(*urea);
+    w.i64(*urea_owed);
     w.i64(*absorbed);
     w.i128(*absorbed_q);
     w.u32(*harm);
@@ -510,6 +519,7 @@ fn put_outcome(w: &mut W, o: &Outcome) {
         Outcome::Landed { miss } => { w.u8(17); w.i64(*miss) }
         Outcome::Collapsed => w.u8(18),
         Outcome::Drank { mass } => { w.u8(19); w.i64(*mass) }
+        Outcome::Relieved { mass } => { w.u8(20); w.i64(*mass) }
     }
 }
 
@@ -574,6 +584,9 @@ fn get_body(r: &mut R) -> Result<Body, String> {
         gut_heat: r.i128()?,
         gut_ash: r.i64()?,
         thirst: r.i64()?,
+        bladder: r.i64()?,
+        urea: r.i64()?,
+        urea_owed: r.i64()?,
         absorbed: r.i64()?,
         absorbed_q: r.i128()?,
         harm: r.u32()?,
@@ -795,7 +808,7 @@ fn get_taking(r: &mut R) -> Result<Taking, String> {
 }
 
 fn get_outcome(r: &mut R) -> Result<Outcome, String> {
-    Ok(match r.tag("outcome", 19)? {
+    Ok(match r.tag("outcome", 20)? {
         0 => Outcome::Arrived,
         1 => Outcome::Stopped,
         2 => Outcome::Interrupted,
@@ -815,6 +828,7 @@ fn get_outcome(r: &mut R) -> Result<Outcome, String> {
         16 => Outcome::Pounced { hit: r.bool()?, miss: r.i64()? },
         17 => Outcome::Landed { miss: r.i64()? },
         18 => Outcome::Collapsed,
-        _ => Outcome::Drank { mass: r.i64()? },
+        19 => Outcome::Drank { mass: r.i64()? },
+        _ => Outcome::Relieved { mass: r.i64()? },
     })
 }
