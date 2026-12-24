@@ -12,8 +12,9 @@
 //! Between them, whoever drives the bodies keeps what [`crate::Bodies::step`]
 //! last gave it: outcomes are given out once.
 //!
-//! ## Layout (version 14, the byte 'E': v13 with the collapse, mode 12, and
-//! its outcome, 18. Version 13, 'D', was v12 with `gut_ash`, `absorbed` and
+//! ## Layout (version 15, the byte 'F': as v14, but fat counts its own energy
+//! and warmth (39.15 MJ/kg), so an older body's books wouldn't close.
+//! Version 14, 'E', was v13 with the collapse, mode 12, and its outcome, 18. Version 13, 'D', was v12 with `gut_ash`, `absorbed` and
 //! `absorbed_q` after a body's `gut_heat`, and an eater's `mouth_dry` after
 //! its `mouth`. Version 12, 'C', was v11 with where the body goes in a
 //! climber's search, after its limb (which now runs to 8), and the limb it
@@ -37,7 +38,7 @@
 //! 2 was v1 plus a build's mass and plan, and a body's fore feet and gait)
 //!
 //! ```text
-//! "FVBE"                       magic: "FVB" + version byte b'E' (fourteen)
+//! "FVBF"                       magic: "FVB" + version byte b'F' (fifteen)
 //! u32 n, then n × Body          in list order
 //! u32 m, then m × ([i64;3] cell, i64 µN)   Bodies::loads, as is
 //! u32 k, then k × (u64 id, Outcome)        Bodies::pending, in order
@@ -67,7 +68,7 @@ use fv_core::ext_tags::BODIES;
 use fv_core::sim::Sim;
 
 /// The format's magic: "FVB" and the version.
-pub const MAGIC: &[u8; 4] = b"FVBE";
+pub const MAGIC: &[u8; 4] = b"FVBF";
 
 /// Every body and the loads, as bytes.
 pub fn encode(b: &Bodies) -> Vec<u8> {

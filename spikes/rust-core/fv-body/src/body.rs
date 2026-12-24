@@ -140,8 +140,9 @@ pub enum Outcome {
     Collapsed,
 }
 
-/// Fat's food energy, µJ/µg: 39 MJ/kg.
-pub const FAT_UJ_PER_UG: i64 = 39_000;
+/// Fat's food energy, µJ/µg: tripalmitin's 39.15 MJ/kg, as fv-rot's fat has
+/// it (`fv_rot::subs::fat`; tests/die.rs holds the two equal).
+pub const FAT_UJ_PER_UG: i64 = 39_150;
 /// Fat in a person's mass, ‰ ([`Build::fat`]).
 const MAN_FAT: i64 = 135;
 const WOMAN_FAT: i64 = 209;
@@ -682,7 +683,7 @@ impl Body {
     /// the warmth of all of it at 37 °C (`die::tissue_chemical_uj`,
     /// `die::tissue_warmth_uj`). Only its fat's share changes while the body lives.
     pub fn tissue_q(&self) -> i128 {
-        q_of_uj(crate::die::tissue_chemical_uj(self.lean)) + q_of_uj(crate::die::tissue_warmth_uj(self.frame))
+        q_of_uj(crate::die::tissue_chemical_uj(self.lean)) + q_of_uj(crate::die::tissue_warmth_uj(&self.build, self.lean, self.frame - self.lean))
     }
 
     /// (energy gap q, mass gap µg): both zero, always.

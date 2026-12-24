@@ -59,8 +59,7 @@ fn a_person_who_dies_lies_as_flesh_and_rots() {
     while !s.living_now().figures.is_empty() { s.step(1); ticks += 1; check(&s, "coming down"); assert!(ticks < 80) }
     assert!(ticks > 10, "not at once: {ticks} ticks");
     let subs = &s.sim().world.subs;
-    let flesh = subs.iter().position(|x| x.name == "flesh").expect("flesh joined the table") as u8;
-    let n = s.sim().world.cells.iter().filter(|c| c.substance == flesh).count();
+    let n = s.sim().world.cells.iter().filter(|c| fv_rot::subs::is_tissue(subs, c.substance)).count();
     assert!(n > 10, "a body's worth of flesh cells: {n}");
     let tracked = s.rot().expect("rot started").patches.len();
     assert!(tracked >= n, "rot tracks every flesh cell: {tracked} of {n}");
@@ -113,8 +112,7 @@ fn a_person_dies_in_the_valley_once_the_ground_is_refined() {
         check(&s, "waiting for the ground");
         assert!(ticks < 120, "the death came within a few coarse steps of coming down");
     }
-    let flesh = s.sim().world.subs.iter().position(|x| x.name == "flesh").unwrap() as u8;
-    let n = s.rot().expect("rot started").patches.keys().filter(|at| s.sim().world.get(at[0], at[1], at[2]).substance == flesh).count();
+    let n = s.rot().expect("rot started").patches.keys().filter(|at| fv_rot::subs::is_tissue(&s.sim().world.subs, s.sim().world.get(at[0], at[1], at[2]).substance)).count();
     assert!(n > 10, "rot has the body: {n} flesh cells, after {ticks} ticks");
     for _ in 0..5 { s.step(1); check(&s, "rotting") }
     assert!(s.advance_rot(7.0 * 86_400.0));
@@ -139,8 +137,7 @@ fn two_deaths_in_the_valley_both_come_in_the_shape_of_a_body() {
     while s.living_now().figures.len() > 1 { s.step(1); ticks += 1; check(&s, "first death"); assert!(ticks < 120) }
     assert!(s.body_dies(), "then the first placed");
     while !s.living_now().figures.is_empty() { s.step(1); ticks += 1; check(&s, "second death"); assert!(ticks < 240) }
-    let flesh = s.sim().world.subs.iter().position(|x| x.name == "flesh").unwrap() as u8;
-    let cells: Vec<[usize; 3]> = s.rot().unwrap().patches.keys().copied().filter(|at| s.sim().world.get(at[0], at[1], at[2]).substance == flesh).collect();
+    let cells: Vec<[usize; 3]> = s.rot().unwrap().patches.keys().copied().filter(|at| fv_rot::subs::is_tissue(&s.sim().world.subs, s.sim().world.get(at[0], at[1], at[2]).substance)).collect();
     for half in [cells.iter().filter(|c| (c[0] as i32) < nx / 2).collect::<Vec<_>>(), cells.iter().filter(|c| (c[0] as i32) >= nx / 2).collect()] {
         assert!(half.len() > 10, "each body is there: {} flesh cells", half.len());
         let (lo, hi) = (half.iter().map(|c| c[2]).min().unwrap(), half.iter().map(|c| c[2]).max().unwrap());

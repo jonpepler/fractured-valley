@@ -256,7 +256,7 @@ fn six_hours_walking_with_15_kg_cuts_n() {
 }
 
 /// A man as `Bodies::place` makes him walks six hours of a day and eats
-/// nothing: he lives on his fat, 342 MJ of it at the start, enough for
+/// nothing: he lives on his fat, 343 MJ of it at the start, enough for
 /// about a month, and every tick's books are exact.
 #[test]
 fn a_placed_man_lives_a_day_unfed_on_his_fat() {
@@ -264,7 +264,7 @@ fn a_placed_man_lives_a_day_unfed_on_his_fat() {
     let mut bodies = Bodies::default();
     bodies.place(2, 4, 2, Build::MAN, &sim.world);
     let b0 = bodies.list[0].clone();
-    assert!((mj(b0.store) - 342.2).abs() < 0.1, "{} MJ", mj(b0.store));
+    assert!((mj(b0.store) - 343.5).abs() < 0.1, "{} MJ", mj(b0.store));
     let d = run(&mut sim, &mut bodies, 1, 8, 6, |_, _, _| {})[0];
     report("a placed man, 6 h walk, unfed", &d);
     let b = &bodies.list[0];

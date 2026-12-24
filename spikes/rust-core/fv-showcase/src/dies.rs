@@ -77,7 +77,7 @@ pub fn run(s: &Spec) {
     let flesh_cells = |sb: &Sandbox| {
         let w = &sb.sim().world;
         // (However far gone: flesh, dark remains or bone.)
-        w.cells.iter().filter(|c| fv_rot::subs::is_flesh(&w.subs, c.substance)).count()
+        w.cells.iter().filter(|c| fv_rot::subs::is_tissue(&w.subs, c.substance)).count()
     };
     let (mut t_sim, mut t_draw) = (0.0, 0.0);
     for (f, part) in plan.iter().enumerate() {
