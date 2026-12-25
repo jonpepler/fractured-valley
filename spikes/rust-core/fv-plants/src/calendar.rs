@@ -106,7 +106,13 @@ pub fn beams_from(par: i64, diffuse_permille: i64, sun: impl Fn(usize) -> [i64; 
 
 /// The weather of one day, as plants feel it.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
-pub struct Day { pub air_mc: i64, pub rain_um: i64 }
+pub struct Day {
+    pub air_mc: i64,
+    pub rain_um: i64,
+    /// Sunshine and skylight on level ground over the day, J/m² (how well
+    /// leaves use light goes by it, `grass::lue_x10k`).
+    pub global_j: i64,
+}
 
 /// The stand-in's place on the planet: 50° N, 0° E (micro-degrees).
 pub const LAT_UDEG: i64 = 50_000_000;
@@ -119,7 +125,7 @@ pub const RH_PERMILLE: i64 = 800;
 /// and all the water that falls (rain and snow alike: fv-plants has no
 /// snowpack yet, so snow counts as water on the day it falls).
 impl From<planet::Day> for Day {
-    fn from(d: planet::Day) -> Day { Day { air_mc: d.air_mc, rain_um: d.rain_um + d.snow_um } }
+    fn from(d: planet::Day) -> Day { Day { air_mc: d.air_mc, rain_um: d.rain_um + d.snow_um, global_j: d.global_j } }
 }
 
 /// A climate from the planet ([`planet::Climate`]), read at one place.
@@ -177,7 +183,7 @@ impl Climate {
     /// have no years.
     pub fn day_of(&self, year: u32, doy: u32) -> Day {
         match self {
-            Climate::Temperate => Day { air_mc: air_mc(doy), rain_um: RAIN_UM_PER_DAY },
+            Climate::Temperate => Day { air_mc: air_mc(doy), rain_um: RAIN_UM_PER_DAY, global_j: global_j(doy) },
             Climate::Constant(d) => *d,
             Climate::Planet(p) => p.source.day(year, (doy % DAYS_PER_YEAR) as u16, p.lat_udeg, p.lon_udeg).into(),
         }
@@ -191,7 +197,7 @@ impl Climate {
         let n = days.max(1);
         let all: Vec<Day> = (doy..doy + n).map(|d| self.day_of(year + d / DAYS_PER_YEAR, d % DAYS_PER_YEAR)).collect();
         let mean = |f: fn(&Day) -> i64| all.iter().map(f).sum::<i64>().div_euclid(n as i64);
-        Day { air_mc: mean(|d| d.air_mc), rain_um: mean(|d| d.rain_um) }
+        Day { air_mc: mean(|d| d.air_mc), rain_um: mean(|d| d.rain_um), global_j: mean(|d| d.global_j) }
     }
 
     /// A day's mean air temperature (m°C) and global radiation (J/m²).

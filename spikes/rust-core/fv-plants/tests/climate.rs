@@ -23,7 +23,7 @@ fn trait_matches_calendar() {
         assert_eq!(d.global_j, calendar::global_j(doy));
         assert_eq!(d.diffuse_permille, calendar::DIFFUSE_PERMILLE);
         assert_eq!(calendar::Day::from(d), c.day(doy));
-        assert_eq!(c.day(doy), calendar::Day { air_mc: calendar::air_mc(doy), rain_um: calendar::RAIN_UM_PER_DAY });
+        assert_eq!(c.day(doy), calendar::Day { air_mc: calendar::air_mc(doy), rain_um: calendar::RAIN_UM_PER_DAY, global_j: calendar::global_j(doy) });
         // The stand-in keeps the calendar's own sun and light.
         for h in [0usize, 85, 300, 512, 939] {
             assert_eq!(planet::Climate::sun_dir(&c, doy as u16, (h as i64 + 512) % 1024, calendar::LAT_UDEG), calendar::sun_dir(doy, h));

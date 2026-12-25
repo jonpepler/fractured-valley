@@ -160,7 +160,7 @@ fn damaged_saves_are_refused() {
 
 #[test]
 fn a_climate_without_a_name_cant_be_saved() {
-    let (mut sim, mut f) = meadow(Climate::Constant(Day { air_mc: 15_000, rain_um: 2_000 }), 10);
+    let (mut sim, mut f) = meadow(Climate::Constant(Day { air_mc: 15_000, rain_um: 2_000, global_j: 12_000_000 }), 10);
     save::put(&mut sim, &f).unwrap();
     assert_eq!(save::take(&mut sim).unwrap().unwrap().digest(), f.digest());
     f.climate = Climate::planet(Box::new(fv_weather::Lyneham), 0, 0);

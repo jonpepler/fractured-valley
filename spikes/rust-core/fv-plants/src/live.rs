@@ -41,10 +41,10 @@ const TICKS_PER_HOUR: u64 = (3_600_000 / fv_core::world::TICK.0) as u64;
 /// mineral.
 const GRAIN: i64 = 25;
 
-/// Dry matter from `uj` µJ of absorbed light, millionths of a µg: LUE 2.5 µg/J
-/// × warmth (‰) × the live share of the shoot × how open its stomata are (‰).
-fn grown_pg(uj: i128, ft: i64, live: i64, shoot: i64, status: i64) -> i128 {
-    uj * grass::LUE_X10 as i128 * ft as i128 * status as i128 / 10_000_000 * live as i128 / shoot.max(1) as i128
+/// Dry matter from `uj` µJ of absorbed light, millionths of a µg: `lue`
+/// ([`grass::lue_x10k`]) × warmth (‰) × the live share of the shoot × how open its stomata are (‰).
+fn grown_pg(uj: i128, lue: i64, ft: i64, live: i64, shoot: i64, status: i64) -> i128 {
+    uj * lue as i128 * ft as i128 * status as i128 / 10_000_000_000 * live as i128 / shoot.max(1) as i128
 }
 
 /// Two fractions of 2³² for the `n`th pulse at (x, y), to round by. Over any
@@ -81,6 +81,11 @@ pub fn pulse(sim: &mut Sim, columns: &mut [Column], every: u64, tally: &mut Live
     let subs = sim.world.subs.clone();
     let ab = crate::light::absorptance_permille(&subs[GRASS as usize]);
     let full = subs[GRASS as usize].full_mass.0;
+    // How well leaves use light goes by the day's sunshine, which a tick can't
+    // know: taken as twelve hours of the sky's light now. Exact for steady
+    // light over a 12-hour day; for a sun that climbs and sinks over H hours,
+    // 0.81 H would be (8/π² of it: 13 h in June, 10 h in March).
+    let lue = grass::lue_x10k(fv_core::rad::daylight_w_m2(&sim.sky) * 12 * 3_600);
     for col in columns.iter_mut() {
         if col.soil == 0 || !col.has_grass(&sim.world) { continue }
         let g = col.grass_at();
@@ -102,7 +107,7 @@ pub fn pulse(sim: &mut Sim, columns: &mut [Column], every: u64, tally: &mut Live
         // capped by the hour's new shoot growth at this pulse's light.
         if sim.world.tick % TICKS_PER_HOUR < every {
             let avail = grass::available_water(&sim.world, col, grass::ROOT_CELLS);
-            let pot_day = ((grown_pg(absorbed_uj, ft, live, shoot, 1_000) * (TICKS_PER_HOUR * 24 / every) as i128 / 1_000_000) as i64).min(avail.max(0) / grass::TRANSPIRATION_RATIO);
+            let pot_day = ((grown_pg(absorbed_uj, lue, ft, live, shoot, 1_000) * (TICKS_PER_HOUR * 24 / every) as i128 / 1_000_000) as i64).min(avail.max(0) / grass::TRANSPIRATION_RATIO);
             live -= grass::dying(live, mc, None, avail <= 0, 1, (pot_day - pot_day * grass::ROOT_PERMILLE / 1_000) * live.min(full) / full.max(1)) / 24;
         }
         // Wilting: stomata close as the live tissue's water falls below half
@@ -111,7 +116,7 @@ pub fn pulse(sim: &mut Sim, columns: &mut [Column], every: u64, tally: &mut Live
         let status = (cell.water.0 * 2_000 / turgid).clamp(0, 1_000);
         // What this pulse's light makes, in whole grains (see [`GRAIN`]).
         let turn = turns(col.x, col.y, sim.world.tick / every);
-        let mut npp = grains(grown_pg(absorbed_uj, ft, live, shoot, status), GRAIN as i128 * 1_000_000, turn[0]) * GRAIN;
+        let mut npp = grains(grown_pg(absorbed_uj, lue, ft, live, shoot, status), GRAIN as i128 * 1_000_000, turn[0]) * GRAIN;
         let room_live = (full - live).max(0);
         let room_total = (grass::MAX_STANDING * full - shoot).max(0);
         npp = npp.min(room_live.min(room_total) * 1_000 / (1_000 - grass::ROOT_PERMILLE));

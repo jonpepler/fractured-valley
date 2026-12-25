@@ -116,8 +116,9 @@ fn grown_of_light(every: u64, ticks: u64) -> f64 {
     let mut tally = fv_plants::live::LiveTally::default();
     for _ in 0..ticks { fv_plants::live::pulse(&mut sim, &mut f.columns, every, &mut tally); sim.step() }
     assert_eq!((sim.energy_gap(), sim.mass_gap()), (0, 0));
-    // 2.5 µg a J at 18 °C, wet and all alive.
-    let could = tally.absorbed_uj as f64 * 2.5 / 1e6;
+    // At 18 °C, wet and all alive, under twelve hours of this sky.
+    let lue = fv_plants::grass::lue_x10k(fv_core::rad::daylight_w_m2(&sim.sky) * 12 * 3_600);
+    let could = tally.absorbed_uj as f64 * lue as f64 / 1e4 / 1e6;
     eprintln!("a pulse every {every} ticks, {} of them: {} µg from {could:.0} the light could make, {:.4}", tally.pulses, tally.fixed, tally.fixed as f64 / could);
     let now = shoots(&sim);
     let new = [0, 1, 2].map(|k| now[k] - before[k]);

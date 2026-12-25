@@ -10,10 +10,10 @@
 //!
 //! Loaded, a run goes on to the bit as the saved one would have.
 //!
-//! ## Layout (version 1, the byte 'A')
+//! ## Layout (version 2, the byte 'B': 'A' had no sunlight in a constant climate)
 //!
 //! ```text
-//! "FVPA"                     magic: "FVP" + the version byte
+//! "FVPB"                     magic: "FVP" + the version byte
 //! the numbers of `Flora`     in declaration order
 //! the climate                u8 kind, then its numbers or its name
 //! u32 n, then n × column     u16 x, y, top; u8 soil; par_j, live, roots packed
@@ -39,7 +39,7 @@ use fv_core::rng::Hasher;
 use fv_core::sim::Sim;
 
 /// The format's magic: "FVP" and the version.
-pub const MAGIC: &[u8; 4] = b"FVPA";
+pub const MAGIC: &[u8; 4] = b"FVPB";
 
 /// Puts the flora's state in the world's extension slot, for its next
 /// checkpoint. (It is part of `Sim::hash` while it lies there: [`take`]
@@ -83,7 +83,7 @@ pub fn encode(flora: &Flora) -> Result<Vec<u8>, String> {
     w.u8(match light_method { Method::PlanA => 0, Method::Replay(Scatter::Exact) => 1, Method::Replay(Scatter::PerPart) => 2, Method::Replay(Scatter::OnePart) => 3 });
     match climate {
         Climate::Temperate => w.u8(0),
-        Climate::Constant(Day { air_mc, rain_um }) => { w.u8(1); for v in [air_mc, rain_um] { w.i64(*v) } }
+        Climate::Constant(Day { air_mc, rain_um, global_j }) => { w.u8(1); for v in [air_mc, rain_um, global_j] { w.i64(*v) } }
         Climate::Planet(PlanetSite { name, source: _, lat_udeg, lon_udeg }) => {
             let name = name.ok_or("fv-plants save: this climate has no name, so a load couldn't find it again")?;
             if named(name).is_none() { return Err(format!("fv-plants save: no climate is known as {name:?}")) }
@@ -123,7 +123,7 @@ pub fn decode(bytes: &[u8], sim: &Sim) -> Result<Flora, String> {
     let light_method = match r.tag("light method", 3)? { 0 => Method::PlanA, 1 => Method::Replay(Scatter::Exact), 2 => Method::Replay(Scatter::PerPart), _ => Method::Replay(Scatter::OnePart) };
     let climate = match r.tag("climate", 2)? {
         0 => Climate::Temperate,
-        1 => Climate::Constant(Day { air_mc: r.i64()?, rain_um: r.i64()? }),
+        1 => Climate::Constant(Day { air_mc: r.i64()?, rain_um: r.i64()?, global_j: r.i64()? }),
         _ => {
             let n = r.u8()? as usize;
             let name = String::from_utf8_lossy(r.bytes(n)?).into_owned();

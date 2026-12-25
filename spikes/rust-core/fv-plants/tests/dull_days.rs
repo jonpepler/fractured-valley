@@ -37,14 +37,12 @@ fn grown(sun_dh: i64) -> i128 {
     f.tally.stored - had
 }
 
-/// A known gap: growth is 2.5 g for each MJ of light caught, whatever the light. Real
-/// leaves make more of dim light from the whole sky than of full sun, so a day with no
-/// sun at all, with a fifth of a clear day's light, should grow more than a fifth of
-/// what the clear one does. (A quarter is the lead's estimate, to be sourced with the
-/// rule. The 2.5 is an average over mixed weather: bright days should come down.)
+/// Leaves make more of dim light than of full sun, so a day with no sun at all, with a
+/// fifth of a clear day's light, grows more than a fifth of what the clear one does.
+/// (A quarter is the lead's estimate. The rule is LINGRA's, `grass::lue_x10k`.)
 #[test]
-#[should_panic(expected = "a sunless June day grows at least a quarter of a clear one")] // fv-soak/known-gaps/
 fn a_sunless_june_day_grows_at_least_a_quarter_of_a_clear_one() {
     let (dull, clear) = (grown(0), grown(200));
+    eprintln!("a sunless June day grows {} % of a clear one", dull * 100 / clear.max(1));
     assert!(clear > 0 && dull * 4 >= clear, "a sunless June day grows at least a quarter of a clear one: {} % of it", dull * 100 / clear.max(1));
 }

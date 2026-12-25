@@ -30,8 +30,18 @@ pub const DEEP_CELLS: usize = 15;
 pub const FIELD_PERMILLE: i64 = 700;
 /// Water plants can't pull out, out of 1000 of pore room (wilting point).
 pub const WILT_PERMILLE: i64 = 300;
-/// Dry matter per J of absorbed PAR, µg/J (= g/MJ), ×10.
-pub const LUE_X10: i64 = 25;
+/// Dry matter per J of absorbed PAR at low light, µg/J (= g/MJ), ×10:
+/// northern Europe's grassland in LINGRA (Bouman, Schapendonk, Stol & van
+/// Kraalingen 1996, *Quantitative Approaches in Systems Analysis* 7, table
+/// 3.3), calibrated on nine sites.
+pub const LUE_X10: i64 = 30;
+/// Dry matter per J of absorbed PAR on a day with `global_j` J/m² of
+/// sunshine, µg/J ×10 000: leaves use bright light less well. In full up to
+/// 10 MJ/m², a third at 40 (LINGRA, the same report, appendix II).
+pub fn lue_x10k(global_j: i64) -> i64 {
+    let over = (global_j - 10_000_000).clamp(0, 30_000_000);
+    LUE_X10 * (1_000 - 670 * (over / 1_000) / 30_000)
+}
 /// Grams of water transpired per gram of dry matter.
 pub const TRANSPIRATION_RATIO: i64 = 500;
 /// Share of growth going to roots, per mille.
@@ -381,7 +391,7 @@ pub fn water_demand(w: &World, col: &Column, day: calendar::Day, doy: Option<u32
     live += up;
     let shoot = shoot + up;
     let par = col.par_j * days * live / shoot.max(1);
-    let npp = (par * LUE_X10 / 10 * ft / 1_000).min((full - live).max(0).min((MAX_STANDING * full - shoot).max(0)) * 1_000 / (1_000 - ROOT_PERMILLE)).max(0);
+    let npp = (par * lue_x10k(day.global_j) / 10_000 * ft / 1_000).min((full - live).max(0).min((MAX_STANDING * full - shoot).max(0)) * 1_000 / (1_000 - ROOT_PERMILLE)).max(0);
     let blades = (water_for(shoot + npp, live + npp) - w.get(g[0], g[1], g[2]).water.0).max(0);
     let cells: Vec<[usize; 3]> = (0..(col.soil as usize).min(ROOT_CELLS)).map(|k| col.soil_at(k)).collect();
     out.extend(crate::water::spread(w, &cells, npp * TRANSPIRATION_RATIO + blades));
@@ -455,7 +465,7 @@ fn step_inner(w: &mut World, col: &mut Column, day: calendar::Day, doy: Option<u
     // Growth from light, water and temperature, by live tissue only.
     let shoot_now = w.get(g[0], g[1], g[2]).solid_mass().0;
     let par = col.par_j * days * live / shoot_now.max(1);
-    let mut npp = par * LUE_X10 / 10 * ft / 1_000; // µg dry matter
+    let mut npp = par * lue_x10k(day.global_j) / 10_000 * ft / 1_000; // µg dry matter
     let room_live = (full - live).max(0);
     let room_total = (MAX_STANDING * full - shoot_now).max(0);
     npp = npp.min(room_live.min(room_total) * 1_000 / (1_000 - ROOT_PERMILLE));

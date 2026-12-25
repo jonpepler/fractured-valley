@@ -109,7 +109,7 @@ fn main() {
                 let mc = (mc_day + mc_night) / 2;
                 // Light for 12 of the 24 hours.
                 for (c, p) in flora.columns.iter_mut().zip(par) { c.par_j = p / 2 }
-                flora.climate = Climate::Constant(Day { air_mc: mc, rain_um: 0 });
+                flora.climate = Climate::Constant(Day { air_mc: mc, rain_um: 0, global_j: fv_plants::calendar::global_j(flora.doy()) });
                 eprintln!("fast: day {d}: grass air {} m°C, PAR {} J/cell/day", mc, flora.columns[0].par_j);
             }
             flora.grow_days(&mut sim, 1);
