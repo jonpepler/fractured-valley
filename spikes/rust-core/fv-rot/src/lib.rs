@@ -2367,9 +2367,12 @@ fn refile(p: &mut Work, c: &Cell, prm: &Params) {
         let dead = excess - gone;
         if dead > 0 {
             p.pool[LIVE] -= dead;
-            // Dead live tissue: fine roots in soil (WO25: C:N 45, lignin
-            // 20 %), grass shoots standing in a grass cell.
-            let (lig, cn) = if p.kind == Kind::Litter { quality(GRASS) } else { (200, 45) };
+            // Dead live tissue: grass shoots standing in a grass cell, or fine
+            // roots in soil: 0.7 % nitrogen, so C:N 69 (the median of grasses'
+            // in Freschet et al. 2017, read off a figure by WO25, whose living
+            // roots hold the same, so less is made as they die: it is still ours to give
+            // them on filing, until WO25 hands over what they held), lignin 20 %.
+            let (lig, cn) = if p.kind == Kind::Litter { quality(GRASS) } else { (200, 69) };
             let m = dead * metabolic_share(lig, cn) / 1_000;
             p.pool[LIT_M] += m;
             p.pool[LIT_S] += dead - m;
