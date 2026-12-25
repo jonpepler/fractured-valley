@@ -405,7 +405,11 @@ fn burn_scrap(p: &Scrap) -> Result<(), String> {
             last[last.len() - 1][k] > may + PACKET_K || last.len() == MEAN_TICKS && mean(k) > may
         };
         if low(0) || low(1) {
-            return Err(format!("scraps {}: {p:?}, tick {}: surface {surface:.1} °C, core {core:.1} °C in air at {air:.1} °C; ({}), solid {:?} µg, water {} µg, front {}, lit: {}", p.seed, i + 1, subs[p.substance as usize].name, c.solid.map(|m| m.0), c.water.0, c.front, c.lit));
+            // Its mean over these ticks can be too cold when it has warmed
+            // again since: say how cold it was, or the cause is lost.
+            let coldest = air - last.iter().map(|b| b[0]).fold(f64::MIN, f64::max);
+            let was = if surface >= 0.0 && coldest < 0.0 { format!(", was at {coldest:.1} °C") } else { String::new() };
+            return Err(format!("scraps {}: {p:?}, tick {}: surface {surface:.1} °C, core {core:.1} °C in air at {air:.1} °C; ({}), solid {:?} µg, water {} µg, front {}, lit: {}{was}", p.seed, i + 1, subs[p.substance as usize].name, c.solid.map(|m| m.0), c.water.0, c.front, c.lit));
         }
     }
     Ok(())
