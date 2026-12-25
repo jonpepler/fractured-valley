@@ -158,6 +158,22 @@ pub const RABBIT_DEATH_PM: (i64, i64) = (6, 4);
 /// those a disease killed in a Portuguese enclosure, burrows not searched (Jiménez-Ruiz et al. 2023, doi 10.1155/2023/3451338 [S, read by a helper]).
 /// The rest go into the ground where they lived. (In snow, `RABBIT_SNOW_SURFACE_PM`. In autumn 24 % were found: not used.)
 pub const RABBIT_SURFACE_PM: i64 = 500;
+/// **What scavengers the valley does not have take of a body lying in the open** (mg dry a day; crows, jays, buzzards, kites, martens, badgers: a
+/// labelled stand-in, a line that goes when they come) [D]. Of 99 chickens of 841 g put out in central Spain (Daza, Acebes & Olea 2025, *Ecol.
+/// Appl.* 35: e70151, their data, doi 10.5281/zenodo.17266003 [S, read]), 17 were never come to by a fox, and those were gone after 150 h on the mean in
+/// February and March (8 of them) and 107 h in June and July (9; one never eaten, counted at 504 h). A body is a quarter dry meat, so 210 g in 6.3 and
+/// 4.5 days. Foxes take theirs themselves. What is taken leaves the valley, booked.
+///
+/// - **By season:** the winter figure from October to March [U: where the year is cut].
+/// - **By size:** from the size they were measured at up, the same weight a day [U], so a rabbit is gone in 10 days of winter, a hare in about four
+///   weeks, a grown deer in months, and rot goes on beside it. Below it the same share a day, 16 % and 22 % (`SCAVENGED_FROM_MG`): of 63 rats in
+///   English towns crows and magpies ate about 10 % a day, unfound ones counted (Inger et al. 2016, *Ecol. Evol.* 6: 7015-7023 [S, read by WO22]).
+/// - **Not in it:** hard frost and deep snow, which should slow them, and the Spanish wild boar and red kites that fed at some of these [named gaps].
+pub const SCAVENGED_MG_D: [i64; 2] = [33_600, 47_000];
+/// The dry meat of the bodies that was measured on (mg): a quarter of 841 g.
+pub const SCAVENGED_FROM_MG: i64 = 210_000;
+/// Whether day-of-year `doy` counts as winter for them: October to March.
+fn scavengers_winter(doy: u32) -> bool { !(90..273).contains(&doy) }
 /// **Rabbits under snow.** From this depth on (cm) the grass is out of their reach and they live on twigs and bark [U: that they turn to bark over
 /// lying snow is documented (Forestry Commission Practice Note 2), no depth was found; to be sourced by 10 January 2027].
 pub const RABBIT_SNOW_CM: i64 = 5;
@@ -711,7 +727,7 @@ impl Valley {
             }
         }
         self.rabbit_k = rabbit_k;
-        // Carcasses and caches rot (`MICROBE_PPM`, `larvae_ppm`); remains go to litter after
+        // Carcasses are fed on (`SCAVENGED_MG_D`), and they and caches rot (`MICROBE_PPM`, `larvae_ppm`); remains go to litter after
         // `CARCASS_ADD` (caches `CACHE_ADD`) degree-days.
         let today = year * YEAR_D + doy;
         let microbe = MICROBE_PPM[month_of(doy)];
@@ -719,6 +735,13 @@ impl Valley {
         let mut keep = Vec::with_capacity(self.carcasses.len());
         for mut c in std::mem::take(&mut self.carcasses) {
             let died = day_of(c.died);
+            // One stock for all (agreed with WO22): foxes bit off theirs through the day; now the scavengers, then rot has what is left.
+            // (Not on the night it died: the day it was laid out ends first.)
+            let mut take = if died < today { SCAVENGED_MG_D[!scavengers_winter(doy) as usize] * c.start.min(SCAVENGED_FROM_MG) / SCAVENGED_FROM_MG } else { 0 };
+            for sub in [Sub::Fat, Sub::Lean] {
+                let e = take.min(c.body.get(sub));
+                c.body.0[sub as usize] -= e; self.books.edge_out.0[sub as usize] += e; take -= e;
+            }
             let mut larvae = c.start * larvae_ppm(died, today) / 1_000_000;
             for sub in FOOD_SUBS {
                 let mut d = c.body.get(sub) * microbe / 1_000_000;

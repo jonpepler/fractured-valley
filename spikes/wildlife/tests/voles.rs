@@ -159,22 +159,28 @@ fn rabbits_grow_thin_under_snow() {
     assert!(last * 100 <= first * 95, "rabbits keep their weight through the snow: {first} mg, then {last} mg");
 }
 
-/// Dead rabbits are gone within days: in central Spain in winter, chickens of 841 g put out for scavengers were taken after 3 days on grazed land
-/// and 6 on wilder ground, by foxes, crows, magpies, kites and buzzards (Daza 2025, PMC12683695). Here only foxes eat them, and nothing does in a
-/// valley without one: 77 to 131 lay in four valleys of 2.56 km² in late April 1963, months after the snow, a larder no wild fox has.
-///
-/// Known gap, expected to fail: `fv-soak/known-gaps/wo26-wildlife.tsv`.
+/// Dead rabbits are gone within days, foxes or none: other scavengers take 34 g dry a day in winter and 47 in summer (`world::SCAVENGED_MG_D`).
+/// (Only foxes ate them once, and 77 to 131 lay in each of four valleys of 2.56 km² in late April 1963, months after the snow.)
 #[test]
-#[should_panic(expected = "a dead rabbit lies untouched")]
 fn dead_rabbits_are_gone_within_days() {
-    use fv_wildlife::{units::{Sub, DAY}, world::RABBIT_BODY};
-    let mut s = Sim::new(5, 200, 200);
-    s.close_books();
-    let mut nobody = fv_wildlife::brain::MindBrain::new();
-    for _ in 0..40 * DAY { s.step(&mut nobody); }
-    // Of those dead ten days or more: how many still have half their meat.
-    let old: Vec<bool> = s.valley.carcasses.iter().filter(|c| c.species == RABBIT_BODY && s.tick - c.died >= 10 * DAY).map(|c| c.body.get(Sub::Lean) * 2 > c.start).collect();
-    let whole = old.iter().filter(|&&w| w).count();
-    println!("dead ten days or more: {}, of them {whole} with over half their meat", old.len());
-    assert!(whole * 10 <= old.len(), "a dead rabbit lies untouched for ten days: {whole} of {}", old.len());
+    use fv_wildlife::{units::{Mass, Sub, DAY}, world::{RABBIT_BODY, RABBIT_MG}};
+    // Days until a body laid out at the start of month `m` is gone.
+    let lasts = |m: u32, grams: i64| {
+        let mut s = Sim::new(5, 60, 60);
+        for t in &mut s.valley.tiles { t.rabbits = 0; }
+        s.tick += m * 30 * DAY;
+        let id = s.valley.add_carcass(10_000, 10_000, RABBIT_BODY, 0, s.tick, true, s.tick, Mass::of(Sub::Lean, grams * 1000));
+        s.close_books();
+        let mut nobody = fv_wildlife::brain::MindBrain::new();
+        let mut d = 0;
+        while s.valley.carcasses.iter().any(|c| c.id == id) && d < 400 { for _ in 0..DAY { s.step(&mut nobody); } d += 1; }
+        assert_eq!((s.mass_gap(), s.energy_gap()), (0, 0));
+        d
+    };
+    let got = [lasts(1, 210), lasts(5, 210), lasts(1, RABBIT_MG / 1000), lasts(1, 950), lasts(1, 30), lasts(1, 5)];
+    println!("days a body lasts: 210 g dry in February {}, in June {}; a rabbit in February {}, a hare {}, a leveret of 30 g {}, a great tit {}", got[0], got[1], got[2], got[3], got[4], got[5]);
+    assert!((6..=8).contains(&got[0]), "Daza et al. 2025: 6.3 days in winter, not {}", got[0]);
+    assert!((4..=6).contains(&got[1]), "and 4.5 in summer, not {}", got[1]);
+    assert!((9..=12).contains(&got[2]) && got[3] > 2 * got[2], "{got:?}");
+    assert!((5..=8).contains(&got[4]) && (4..=8).contains(&got[5]), "a small body goes by the same share a day, not at one meal: {got:?}");
 }
