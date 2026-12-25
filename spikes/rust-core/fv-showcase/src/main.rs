@@ -597,6 +597,11 @@ fn write_png(path: &str, w: u32, h: u32, px: &[u8]) {
     e.write_header().unwrap().write_image_data(px).unwrap();
 }
 
+/// The leaves' solid mass in the world, µg (for FV_RELIGHT_LEAVES).
+fn leaf_mass(w: &World) -> i64 {
+    w.cells.iter().filter(|c| c.substance == LEAVES).map(|c| c.solid.iter().map(|m| m.0).sum::<i64>()).sum()
+}
+
 fn main() {
     let a = args();
     // campscan: step only the village, on its own clock, and list every act
@@ -815,6 +820,8 @@ fn main() {
     let mut held: Option<(u64, fv_core::view::View, Sky)> = None;
     let mut held_light: Option<(u64, Sim, Sky)> = None;
     let mut lit_days = 0u32;
+    let relight_leaves: Option<i64> = std::env::var("FV_RELIGHT_LEAVES").ok().and_then(|v| v.parse().ok());
+    let (mut lit_leaf, mut relit_days) = (0i64, 0u32);
     let mut done_days = 0.0f64;
     let still_every = (a.frames / a.stills.max(1)).max(1);
     // A piece (--render FROM,TO) stops after its last frame; a clip after its frame.
@@ -970,7 +977,18 @@ fn main() {
         // own world under that held light, so the plants show every day's growth.
         let t = Instant::now();
         let period = day / a.light_every.max(1) as u64;
-        if held_light.as_ref().is_none_or(|h: &(u64, Sim, Sky)| h.0 != period) {
+        // FV_RELIGHT_LEAVES=P: also light afresh when the leaves' mass has
+        // changed by more than P per mille since the last lighting, so new
+        // leaves aren't drawn dark under a light lit before they grew (lead, 25 Dec).
+        let leaf_change = relight_leaves.map_or(false, |p| {
+            let now = leaf_mass(&sim.world);
+            let then = lit_leaf.max(1);
+            (now - lit_leaf).abs() * 1000 > then * p
+        });
+        if leaf_change || held_light.as_ref().is_none_or(|h: &(u64, Sim, Sky)| h.0 != period) {
+            let now_leaf = leaf_mass(&sim.world);
+            if leaf_change { relit_days += 1; println!("relit day {day} ({} {}) for a leaf change: leaves {} g at the last lighting, {} g now", doy - MONTH_START[month(doy)] + 1, MONTHS[month(doy)], lit_leaf / 1_000_000, now_leaf / 1_000_000) }
+            lit_leaf = now_leaf;
             let sky = if a.weather { weather::sky_at(doy, a.hour, &wx) } else { Sky::afternoon() };
             sim.sync();
             let mut lit = Sim::new(sim.world.clone(), sky);
@@ -1067,7 +1085,7 @@ fn main() {
         let mut c = fv_render::layers::Canvas { w: width, h: height + band, px: img };
         let dom = doy - MONTH_START[month(doy)] + 1;
         let wtxt = if !a.weather { "weather off".to_string() } else if wx.wet { format!("{} {}%  wind {:.1} m/s", if snow { "snow*" } else { "rain*" }, wx.rain / 10, wx.wind as f32 / 10.0) } else { format!("cloud {}%  wind {:.1} m/s", wx.cloud / 10, wx.wind as f32 / 10.0) };
-        let cap = format!("{} {}  {:02}:{:02}  {:+.0}C  {wtxt}{}", dom, MONTHS[month(doy)], hour as u32, ((hour.fract()) * 60.0) as u32, air as f32 / 1000.0, if a.days_per_frame < 1.0 || a.light_every > 1 { format!("  (lit at {:02}:00{})", a.hour as u32, if a.light_every > 1 { format!(", light held {} days", a.light_every) } else { ", held for the day".into() }) } else { String::new() });
+        let cap = format!("{} {}  {:02}:{:02}  {:+.0}C  {wtxt}{}", dom, MONTHS[month(doy)], hour as u32, ((hour.fract()) * 60.0) as u32, air as f32 / 1000.0, if a.days_per_frame < 1.0 || a.light_every > 1 { format!("  (lit at {:02}:00{})", a.hour as u32, if a.light_every > 1 { format!(", light held {} days{}", a.light_every, if relight_leaves.is_some() { " or till leaves change" } else { "" }) } else { ", held for the day".into() }) } else { String::new() });
         c.text(4 * k, height as i32 + 3 * k, &format!("{cap}{}", if renderer.stats.adapted { "  exposure adapted" } else { "" }), [235, 235, 235], k);
 // The caption rule: what is simulated, scripted, composited or overlaid.
         // The caption rule: the whole sentence on screen, wrapped at its bars.
@@ -1105,7 +1123,7 @@ fn main() {
     println!("books exact (engine and wildlife); engine hash {:016x}, wildlife hash {:016x}", sim.hash(), wild.state_hash());
     println!("wall {:.0} s for {} frames, {:.0} simulated days. Per simulated day: growth {:.2} s, rot {:.2} s, wildlife {:.2} s, village {:.2} s. Per frame: light {:.2} s, bodies {:.2} s, draw+encode {:.2} s",
              started.elapsed().as_secs_f64(), a.frames, days, t_grow / days, t_rot / days, t_wild / days, t_camp / days, t_light / a.frames as f64, t_bodies / a.frames as f64, t_draw / a.frames as f64);
-    println!("clipping: {clips} figure-frames in solid matter; lit {lit_days} distinct days");
+    println!("clipping: {clips} figure-frames in solid matter; lit {lit_days} distinct days ({relit_days} of them relit for a leaf change)");
     if let Some(c) = &camp { println!("village: mode {} ({}), {} people alive, hash {:016x}", camp::ARM, c.mode.len(), c.people().len(), c.s.state_hash()) }
     println!("command: {}", a.cmd);
 }
