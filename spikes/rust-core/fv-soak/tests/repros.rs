@@ -1078,3 +1078,29 @@ fn soil_that_falls_from_coarse_ground_is_not_doubled() {
     assert_eq!((sim.energy_gap(), sim.mass_gap()), (0, 0), "dug out, and booked");
     for t in 0..60 { sim.step(); assert_eq!((sim.energy_gap(), sim.mass_gap()), (0, 0), "{t} ticks after"); }
 }
+
+/// Bug 19 round a person (WO24, 25 Dec): they walk a metre and a half in a valley
+/// with a 3.5 m/s wind and stop. Along the upwind edge of the finely held ground
+/// the air empties, some 600 cells to under half and the worst to 3 % of normal
+/// (2 % if they run). No fire, no building. WO24's own scene, with the wind from
+/// elsewhere, is within 1 % of the limit and passes at some timings.
+#[test]
+fn air_stays_level_round_a_walker_in_the_wind() {
+    play("scene valley 16 1023932\nstep 1\nwind 0 3500\nbody hi19 lo0\nwalk lo31 hi1 walk\nstep 100\n");
+}
+
+/// The scene of bug 55, played to its end whatever the air does (bug 19 can stop
+/// a full check before the tick that crashed, 179): no crash, he does bleed, and
+/// every tick's books are exact.
+#[test]
+fn blood_on_ground_that_is_not_loaded_is_kept() {
+    let sc = fv_soak::Scenario::parse("fv-soak 1\nscene valley 16 1023932\nstep 1\nwind -2935 -1817\nbody hi19 lo0\nwalk lo31 hi1 walk\nstep 1\nheat lo1 hi0 1 400 1\nstep 5\nheat lo1 hi1 -1 500 5\nstep 5\nwind -1010 2430\nstep 200\n").unwrap();
+    let (mut spills, mut ticks) = (fv_soak::Spills::default(), 0);
+    fv_soak::watch(&sc, |s, t| {
+        assert_eq!((s.sim().energy_gap(), s.sim().mass_gap()), (0, 0), "tick {t}: the world's books");
+        assert_eq!(s.sim().first_impossible(), None, "tick {t}");
+        assert_eq!(spills.check(s.bodies()), None, "tick {t}");
+        ticks = t;
+    });
+    assert!(ticks > 200 && spills.pours > 0, "{ticks} ticks, {spills:?}");
+}
