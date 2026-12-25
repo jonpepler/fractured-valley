@@ -526,6 +526,41 @@ fn from_litter(dry: i64, n_permyriad: i64, days: i64) -> i64 {
     run(dry) - run(0)
 }
 
+/// Living roots named after blood has come are taken out of the humus and the
+/// litter they were filed with, and not out of the blood (WO24's find).
+#[test]
+fn roots_named_after_a_bleeding_dont_take_the_blood() {
+    let t = celsius(15);
+    let mut w = World::new(1, 1, 1, 1, t);
+    w.set(0, 0, 0, Cell::solid_of(SOIL, 1000, 200, t, &w.subs));
+    let sim = Sim::new(w, Sky::NIGHT);
+    let mut rot = Rot::new();
+    rot.set_covered([[0, 0]]);
+    rot.adopt_all(&sim);
+    let had = rot.patches[&[0; 3]].work();
+    let blood = 5_000_000;
+    let mut w = sim.world.clone();
+    let mut c = *w.get(0, 0, 0);
+    c.solid[fv_core::cell::VOLATILE].0 += blood;
+    c.solid[fv_core::cell::MINERAL].0 -= blood;
+    c.set_temperature(t, &w.subs);
+    w.set(0, 0, 0, c);
+    let sim = Sim::new(w, Sky::NIGHT);
+    assert!(rot.add_soft(&sim, [0; 3], blood));
+    let with = rot.patches[&[0; 3]].work();
+    let roots = 8_000_000;
+    rot.set_live_as([0; 3], roots, VOLATILE_ONLY, &sim);
+    rot.check(&sim).unwrap();
+    let p = rot.patches[&[0; 3]].work();
+    assert_eq!((p.pool[LIVE], p.pool[LIT_M] >= blood), (roots, true), "{:?} of soft matter left, {blood} of it blood", p.pool[LIT_M]);
+    // The blood's nitrogen is all still with it.
+    assert!(p.n[LIT_M] >= with.n[LIT_M] - had.n[LIT_M], "{} of {}", p.n[LIT_M], with.n[LIT_M]);
+    // With nothing else left, even that is counted as root, as the plants say.
+    rot.set_live_as([0; 3], c.solid[fv_core::cell::VOLATILE].0, VOLATILE_ONLY, &sim);
+    rot.check(&sim).unwrap();
+    assert_eq!(rot.patches[&[0; 3]].work().pool[LIT_M], 0);
+}
+
 /// Matter rich in nitrogen feeds the soil as it rots and poor matter takes
 /// from it. By the field curve that what microbes keep comes from
 /// (`kin::carbon_kept`; Manzoni et al. 2008, equation 1) the turn is at a C:N of

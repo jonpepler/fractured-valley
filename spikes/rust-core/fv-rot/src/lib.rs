@@ -1979,12 +1979,17 @@ impl Rot {
                 }
             }
         }
-        let order = if fresh { [SOM, LIT_S, LIT_M, MIC] } else { [LIT_M, LIT_S, SOM, MIC] };
-        for k in order {
+        // Never out of protein (lost blood) while there is anything else: living
+        // tissue is far too poor in nitrogen to have been filed as that.
+        let soft = if p.kind == Kind::Soil { protein(p.pool[LIT_M], p.n[LIT_M], self.params.cn_mic) } else { 0 };
+        let order = if fresh { [SOM, LIT_S, LIT_M, MIC, LIT_M] } else { [LIT_M, LIT_S, SOM, MIC, LIT_M] };
+        for (turn, k) in order.into_iter().enumerate() {
             let want = (p.live_target - p.pool[LIVE]).max(0);
-            let m = want.min(p.pool[k]);
-            if m == 0 { continue }
-            let n = if p.pool[k] > 0 { (p.n[k] as i128 * m as i128 / p.pool[k] as i128) as i64 } else { 0 };
+            let spared = if k == LIT_M && turn < 4 { soft } else { 0 };
+            let (there, its_n) = (p.pool[k] - spared, (p.n[k] - n_of_dry(spared, SOFT_CN)).max(0));
+            let m = want.min(there);
+            if m <= 0 { continue }
+            let n = (its_n as i128 * m as i128 / there as i128) as i64;
             p.pool[k] -= m;
             p.n[k] -= n;
             p.pool[LIVE] += m;
