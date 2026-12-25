@@ -189,6 +189,18 @@ pub fn run(w: &World, s: Spec) {
     for (id, goal, v) in later { bodies.act(id, Act::WalkTo { goal, speed: fv_body::units::mm_s(v as _) }, &mut sim); }
     println!("clip: 3 of {} kindling cells heated; {} cells burning after the preroll", s.light.len(), burning(&sim.world));
     {
+        // How the burning cells lie (lead, 25 Dec: a wide fire's flames stay low): by level and by kind, and how wide.
+        let w = &sim.world;
+        let (mut lv, mut kinds) = (std::collections::BTreeMap::<usize, (usize, usize, usize, usize, usize)>::new(), std::collections::BTreeMap::<String, usize>::new());
+        for z in 0..w.nz { for y in 0..w.ny { for x in 0..w.nx { let e = w.get(x, y, z); if e.lit {
+            let b = lv.entry(z).or_insert((0, usize::MAX, 0, usize::MAX, 0));
+            b.0 += 1; b.1 = b.1.min(x); b.2 = b.2.max(x); b.3 = b.3.min(y); b.4 = b.4.max(y);
+            *kinds.entry(format!("{:?}", e.substance)).or_default() += 1;
+        } } } }
+        for (z, (n, x0, x1, y0, y1)) in &lv { println!("clip: burning at level {z}: {n} cells over x {x0}..{x1}, y {y0}..{y1} ({:.1} x {:.1} m)", (x1 - x0 + 1) as f32 / 10.0, (y1 - y0 + 1) as f32 / 10.0) }
+        println!("clip: burning by substance: {kinds:?}");
+    }
+    {
         // Soot in the burning cells (the flame's light comes from soot): the engine worker's ask.
         let w = &sim.world;
         let (mut soot, mut fuel, mut n, mut hot) = (0i64, 0i64, 0usize, 0i64);

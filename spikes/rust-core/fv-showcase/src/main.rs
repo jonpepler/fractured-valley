@@ -295,6 +295,19 @@ fn build(a: &Args, wild: &WildSim) -> (World, Layout) {
     }}
     // The hearth: a ring of stones, kindling and two logs laid inside.
     let (cx, cy, cz) = (hearth[0] as i64, hearth[1] as i64, mean + 1);
+    // FV_HEARTH=stack: a compact campfire instead (lead, 25 Dec: a fire 0.75 m
+    // across hardly raises a flame; Heskestad gives ~0.37 m for 20 kW on 0.4 m).
+    // Kindling 0.3 m across, three cells high (9, 9, then 5 on top), a tight
+    // stone ring at the bottom level only, below the flames; no logs.
+    if std::env::var("FV_HEARTH").as_deref() == Ok("stack") {
+        for dy in -3i64..=3 { for dx in -3i64..=3 {
+            let r2 = dx * dx + dy * dy;
+            let (x, y) = ((cx + dx) as usize, (cy + dy) as usize);
+            if (5..=10).contains(&r2) { if std::env::var("FV_NO_RING").is_err() { w.set(x, y, cz, stone) } }
+            if r2 <= 2 { for z in cz..cz + 2 { w.set(x, y, z, Cell::solid_of(KINDLING, 1000, 80, t, &subs)) } }
+            if r2 <= 1 { w.set(x, y, cz + 2, Cell::solid_of(KINDLING, 1000, 80, t, &subs)) }
+        }}
+    } else {
     for dy in -4i64..=4 { for dx in -4i64..=4 {
         let r2 = dx * dx + dy * dy;
         let (x, y) = ((cx + dx) as usize, (cy + dy) as usize);
@@ -307,6 +320,7 @@ fn build(a: &Args, wild: &WildSim) -> (World, Layout) {
     }}
     // (FV_NO_LOGS=1 leaves the logs off the kindling: a check of whether they cap its plume.)
     if std::env::var("FV_NO_LOGS").is_err() { for dx in -2i64..=2 { w.set((cx + dx) as usize, cy as usize, cz + 1, dry) } }
+    }
     // The fallen roe deer, lying on its side: a torso 80 × 30 cm and 20 cm
     // high, neck and head, and four legs out to one side (WO22's flesh
     // cells; ~30 kg, a full cell being ~1 kg of tissue and water).
@@ -940,12 +954,12 @@ fn main() {
             // At night, the moon on screen with the other labels (lead, 25 Dec): its age, true height and light.
             let moon_note = if (hour < 6.0 || hour >= 19.0) && a.weather {
                 let mo = weather::moon(a.start_doy as u64 + day, hour, wx.cloud as f64 / 1000.0);
-                if mo.uw_m2 > 0.0 { format!(" | moon (sim; the true moon of this date in {}, fv-weather's record; the weather is mind-lab's, not that year's; cloud: this crate): {:.0} % lit, {:.0} degrees up, {:.0} uW/m2 after cloud", weather::record_year(a.start_doy as u64 + day), mo.lit * 100.0, mo.up_deg, mo.uw_m2) }
+                if mo.uw_m2 > 0.0 { format!(" | moon: as it was on this date in {}, {:.0} % lit, {:.0} degrees up, {:.0} uW/m2 after cloud; the weather is simulated, not that year's", weather::record_year(a.start_doy as u64 + day), mo.lit * 100.0, mo.up_deg, mo.uw_m2) }
                 else { format!(" | moon: below the horizon ({:.0} degrees)", mo.up_deg) }
             } else { String::new() };
-            let night_note = format!("{}{moon_note}", if hour < 6.0 || hour >= 19.0 { " | view: at night the fire's simulated light is pooled by distance round it (fv-render, energy kept)" } else { "" });
-            let twig_note = format!("{}{}", if std::env::var("FV_TWIG_FIX").is_ok() { " | twig and leaf strengths: WO25's pending values, not on main" } else { "" }, if std::env::var("FV_WIND0").is_ok() { " | wind: set to still air, not the day's weather" } else { "" });
-            let cap2 = format!("{}, a {:.1} m window of the year's world | sim: ground, light, air, fire, plants (as the year left them; not grown in the clip), bodies (fv-body) | composited: village (mind-lab), wildlife (WO26 lab){night_note}{twig_note} | walkers: on the straight line between mind-lab's 240 s places, at an even pace | *overlay", if a.clip_speed > 1 { format!("{}x real time (world time shown)", a.clip_speed) } else { "real time".to_string() }, a.clip_side.min(a.size) as f32 / 10.0);
+            let night_note = format!("{}{moon_note}", if hour < 6.0 || hour >= 19.0 { " | view: the fire's simulated light pooled by distance, energy kept" } else { "" });
+            let twig_note = format!("{}{}", if std::env::var("FV_TWIG_FIX").is_ok() { " | branch strengths not final" } else { "" }, if std::env::var("FV_WIND0").is_ok() { " | wind: set to still air, not the day's weather" } else { "" }) + if std::env::var("FV_HEARTH").as_deref() == Ok("stack") { " | hearth: a test fire 0.3 m across" } else { "" };
+            let cap2 = format!("{}, a {:.1} m window | sim: ground, light, air, fire, plants (not growing in the clip), people's bodies | composited: villagers' plans and wildlife, from separate sims; walkers go straight between planned places at an even pace{night_note}{twig_note} | *overlay", if a.clip_speed > 1 { format!("{}x real time (world time shown)", a.clip_speed) } else { "real time".to_string() }, a.clip_side.min(a.size) as f32 / 10.0);
             // WO25's look for the plants in the window (grass by live share,
             // the season's leaves), moved into window cells.
             let foliage: Vec<fv_draw::Leafy> = if a.plants { fv_plants::foliage::leafy(&flora, &sim).into_iter().filter_map(|mut l| {
