@@ -11,7 +11,6 @@ fn great_tits_in_an_even_wood_do_not_drift() {
     for k in 0..36 { s.place(TIT_I, k % 2 == 0, 400, w * (k % 6 + 1) / 7, w * (k / 6 + 1) / 7); }
     s.close_books();
     let mut b = MindBrain::new();
-    b.bounded = true;
     b.adopt(&s);
     let from: Vec<(u32, i32, i32)> = s.animals.iter().map(|a| (a.id, a.x, a.y)).collect();
     for _ in 0..12 * DAY { s.step(&mut b); }

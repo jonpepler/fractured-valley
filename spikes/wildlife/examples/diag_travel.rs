@@ -56,7 +56,6 @@ fn main() {
     }
     s.close_books();
     let mut b = MindBrain::new();
-    b.bounded = args.iter().skip(2).any(|s| s == "bounded");
     b.adopt(&s);
     let mut spy = Spy { b, why: Default::default(), ctx: Default::default(), samples: vec![], from_day: days.saturating_sub(2) };
     let mut hab = [[[0u64; 5]; 5]; 4];

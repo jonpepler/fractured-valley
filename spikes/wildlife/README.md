@@ -5,12 +5,14 @@ Wild animals as individuals with bodies (booked matter and energy), minds (the m
 ```bash
 cargo test --release                          # books exact every tick, determinism
 cargo run --release --example probe           # three years with the test driver (not behaviour)
-cargo run --release --example perf -- 30 125 1 4 [bounded|foraging]   # cost per animal, state hash
+cargo run --release --example perf -- 30 125 1 4   # cost per animal, state hash
 cargo run --release --example long -- SEED SIZE YEARS OUTDIR           # long run with minds, monthly checkpoints, resumes
 cargo run --release --example record -- --minds ...                   # CPU clip; GPU clips: render/ (own workspace)
 ```
 
-Status: bodies, books, minds (mind lab), predation, the open edge, saves, measures and drawing are in. Switches `open_edge`, `winter` and bounded minds (`WILD_BOUNDED=1`) are off by default; foraging by rate is always on (since 24 Dec 2026); population gates (8 seeds × 20 years) are running. Off by default: nothing in the engine or the mind lab uses this crate.
+Status: bodies, books, minds (mind lab), predation, the open edge, saves, measures and drawing are in. Population gates (8 seeds × 20 years) are running.
+
+**One recipe for the animals.** `MindBrain::new()` makes the game's animals, and the showcase, the soak tester and every valley use it (`tests/the_games_animals.rs`). A trial is named (`MindBrain::trial`, `WILD_TRIAL=unbounded` for `long`) and `long` prints which it ran. Off until asked for: `open_edge` (on in the gate valley) and `winter`, the recorded snow (`WILD_WINTER=lyneham`; the showcase has none).
 
 | Module | What |
 |---|---|

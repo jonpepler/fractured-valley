@@ -19,7 +19,6 @@ fn deer(from: u32, to: u32, fawns: u8) -> (u64, u64, i64) {
     if fawns > 0 { for a in s.animals.iter_mut().filter(|a| a.female) { a.preg_n = fawns; a.preg_due = start + 145 * DAY; } }
     s.close_books();
     let mut b = MindBrain::new();
-    b.bounded = true;
     b.adopt(&s);
     // (Ticks up and all ticks, of does and of bucks.)
     let mut n = [[0u64; 2]; 2];

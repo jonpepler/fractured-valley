@@ -11,25 +11,7 @@ use fv_wildlife::species::*;
 use fv_wildlife::units::*;
 use std::collections::BTreeMap;
 
-fn founders(seed: u64, size: i32) -> (Sim, MindBrain) {
-    let mut s = Sim::new(seed, size, size);
-    s.sw.open_edge = true;
-    let (w, h) = (s.valley.width_cm(), s.valley.height_cm());
-    let km2 = (size as i64 * 8).pow(2) / 1_000_000;
-    let mut k = 0u64;
-    for (sp, per_km2) in [(ROE_I, 10i64), (HARE_I, 15), (FOX_I, 1), (TIT_I, 40)] {
-        for j in 0..(per_km2 * km2).max(2) {
-            k += 1;
-            let x = (fv_mind_lab::rng::hash(seed, k, 1, 0xf0) % w as u64) as i32;
-            let y = (fv_mind_lab::rng::hash(seed, k, 2, 0xf0) % h as u64) as i32;
-            s.place(sp, j % 2 == 0, ALL[sp as usize].mature_d + 100, x, y);
-        }
-    }
-    s.close_books();
-    let mut b = MindBrain::new();
-    b.adopt(&s);
-    (s, b)
-}
+fn founders(seed: u64, size: i32) -> (Sim, MindBrain) { fv_wildlife::drivers::gate_valley(seed, size, fv_wildlife::climate::Winter::None, MindBrain::new()) }
 
 #[derive(Default, Clone)]
 struct Tally { food: BTreeMap<&'static str, i64>, ticks: BTreeMap<&'static str, i64>, cond: i64, n: i64 }

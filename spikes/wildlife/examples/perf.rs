@@ -25,8 +25,6 @@ fn main() {
     }
     s.close_books();
     let mut b = MindBrain::new();
-    // Flags after the numbers: `bounded` (home range).
-    b.bounded = args.iter().skip(5).any(|s| s == "bounded");
     b.adopt(&s);
     let mut step_s = 0f64;
     // Per species: animal-ticks, asleep, eating, moving (walk/flee/chase).

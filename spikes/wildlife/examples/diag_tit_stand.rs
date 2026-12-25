@@ -8,8 +8,6 @@ fn main() {
     let a: Vec<String> = std::env::args().collect();
     let days: u32 = a[2].parse().unwrap();
     let (mut s, mut b) = load_run(&std::fs::read(&a[1]).unwrap()).expect("ckpt");
-    let on = |k: &str| std::env::var(k).is_ok_and(|v| v == "1");
-    b.set_cfg(on("WILD_WALK_ONCE"), on("WILD_APPROACH_OWN"));
     for _ in 0..days {
         let mut m: BTreeMap<u32, (u8, [u32; 6])> = BTreeMap::new();
         for _ in 0..DAY {

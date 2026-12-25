@@ -24,7 +24,6 @@ fn main() {
     }
     s.close_books();
     let mut b = MindBrain::new();
-    b.bounded = args.iter().any(|a| a == "bounded");
     b.adopt(&s);
     // Habitat by period: night (21–4), dawn (4–8), day (8–16), dusk (16–21); x [meadow, open, scrub, wood] x [forage, other].
     for d in 0..days {

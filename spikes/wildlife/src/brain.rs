@@ -749,12 +749,8 @@ pub struct MindBrain {
     pub overruled: [[Overruled; 2]; 4],
     /// The last reason each dead animal's mind gave (a measure, for diagnosis).
     pub obits: Vec<(u32, Cause, String)>,
-    /// Switch: minds with a bounded home range (`wild_species_v` 4..8). Off by default.
-    pub bounded: bool,
-    /// The mind lab's `Config::walk_once` and `Config::approach_own` (WO29, off by default) for
-    /// every mind. Not saved: a loaded run gets them again from `set_cfg`.
-    pub walk_once: bool,
-    pub approach_own: bool,
+    /// Minds with a bounded home range (`wild_species_v` 4..8): on, but in a trial (`MindBrain::trial`).
+    pub(crate) bounded: bool,
     /// Bounds for pruning the full sense's patch scan (perf; never saved, rebuilt when missing).
     bounds: Bounds,
     /// (A measure, for diagnosis.) Whether the last full sense held food worth eating (available).
@@ -767,18 +763,42 @@ const GRID_CM: i32 = 6_400;
 /// How far a sleeping animal sees.
 const SLEEP_SIGHT_CM: i32 = 1_500;
 
+/// The settings of the mind of a wild animal of species `sp`, all of them: for a new mind and for one read from a save.
+pub(crate) fn settings(c: &mut ml::Config, bounded: bool, sp: u8) {
+    // The mind lab's current settings for minds living long lives in a world (as the stand-in
+    // world sets for its people, `wild::sim`): needs past the cap, desperate floors, sleep that
+    // yields when a need is close to killing, remembered empties, sight-judged absences.
+    c.expect_at_edge = true; c.food_contingent = true; c.felt_without_sources = true; c.habituate = true;
+    c.desperate = true; c.desperate_rest = true; c.empty_memory = true; c.judge_by_sight = true; c.dark_no_evidence = true;
+    c.exhausted_sleeps = true; c.lethal_wakes = true; c.absence_by_sight = true; c.search_near = true; c.search_wanted = true;
+    c.harm1 = true; c.harm2 = true; c.integrate_window = true; c.sight_options = true;
+    c.place_cap = place_cap(bounded, sp);
+    c.place_cap_hard = bounded;
+    c.rest_here = true;
+    c.sleep_debt = true;
+    c.forage = Some(forage_of(sp));
+    c.own_cell = true;
+    c.sleep_pace = Some(SLEEP_PACE);
+}
+
 impl Default for MindBrain { fn default() -> Self { Self::new() } }
 
 impl MindBrain {
+    /// **The game's animals.** The game, the tested valleys and every test build their minds here and nowhere else, so that what is judged is what is
+    /// played: from 22 to 25 December the valleys had bounded home ranges and the game did not. Anything different is a named `trial`.
     pub fn new() -> MindBrain {
-        MindBrain { minds: vec![], patches: None, cells: vec![], items: vec![], grid_tick: u32::MAX, near_buf: vec![], dists_buf: vec![], seen_buf: vec![], thinks: 0, idles: 0, nights: 0, overruled: Default::default(), obits: vec![], bounded: false, walk_once: false, approach_own: false, bounds: Bounds { day: u32::MAX, ..Default::default() }, felt_h: 0, food_seen: false, #[cfg(test)] chose: None }
+        MindBrain { minds: vec![], patches: None, cells: vec![], items: vec![], grid_tick: u32::MAX, near_buf: vec![], dists_buf: vec![], seen_buf: vec![], thinks: 0, idles: 0, nights: 0, overruled: Default::default(), obits: vec![], bounded: true, bounds: Bounds { day: u32::MAX, ..Default::default() }, felt_h: 0, food_seen: false, #[cfg(test)] chose: None }
     }
-    /// Set the WO29 mind settings on every living mind (after a load, or to switch them).
-    pub fn set_cfg(&mut self, walk_once: bool, approach_own: bool) {
-        self.walk_once = walk_once; self.approach_own = approach_own;
-        for w in &mut self.minds { w.mind.cfg.walk_once = walk_once; w.mind.cfg.approach_own = approach_own; }
+    /// These animals with one thing changed, for trials, by name. Before any has a mind.
+    ///
+    /// - `unbounded`: they learn places without limit, over the whole valley.
+    pub fn trial(mut self, name: &str) -> MindBrain {
+        assert!(self.minds.is_empty(), "a trial is named before the animals have minds");
+        match name { "unbounded" => self.bounded = false, _ => panic!("no trial called {name}: only `unbounded`") }
+        self
     }
-
+    /// How these animals differ from the game's: to be printed at the top of any result.
+    pub fn differs(&self) -> &'static str { if self.bounded { "the game's animals" } else { "A TRIAL, not the game's animals: unbounded" } }
 
     /// Give every animal already in `sim` a mind (founders: they start knowing nothing of the
     /// valley; they find it, 22.11).
@@ -795,22 +815,7 @@ impl MindBrain {
             aggression: (base.aggression + ((r >> 16) % 301) as i32 - 150).clamp(0, 1000),
         };
         let mut m = Mind::new(&ws.species, t, hash(sim.seed, id as u64, a.sp as u64, 0x3d1d));
-        // The mind lab's current settings for minds living long lives in a world (as the stand-in
-        // world sets for its people, `wild::sim`): needs past the cap, desperate floors, sleep that
-        // yields when a need is close to killing, remembered empties, sight-judged absences.
-        let c = &mut m.cfg;
-        c.expect_at_edge = true; c.food_contingent = true; c.felt_without_sources = true; c.habituate = true;
-        c.desperate = true; c.desperate_rest = true; c.empty_memory = true; c.judge_by_sight = true; c.dark_no_evidence = true;
-        c.exhausted_sleeps = true; c.lethal_wakes = true; c.absence_by_sight = true; c.search_near = true; c.search_wanted = true;
-        c.harm1 = true; c.harm2 = true; c.integrate_window = true; c.sight_options = true;
-        c.place_cap = place_cap(self.bounded, a.sp);
-        c.place_cap_hard = self.bounded;
-        c.rest_here = true;
-        c.sleep_debt = true;
-        c.forage = Some(forage_of(a.sp));
-        c.own_cell = true;
-        c.sleep_pace = Some(SLEEP_PACE);
-        c.walk_once = self.walk_once; c.approach_own = self.approach_own;
+        settings(&mut m.cfg, self.bounded, a.sp);
         m.every = EVERY[a.sp as usize];
         m.phase = (r >> 32) as u32 % m.every;
         let pos = self.minds.partition_point(|w| w.id < id);
@@ -2175,7 +2180,6 @@ mod mind_inputs_tests {
         let id = s.place(crate::species::HARE_I, true, 800, c, c);
         s.close_books();
         let mut b = MindBrain::new();
-        b.bounded = true;
         b.adopt(&s);
         for _ in 0..3 * DAY { s.step(&mut b); }
         let a = &s.animals[s.index_of(id).unwrap()];
@@ -2378,7 +2382,6 @@ mod mind_only_tests {
     fn beside(mut s: Sim, ticks: u32, is: impl Fn(&Sim, &Intent) -> bool) -> u32 {
         s.close_books();
         let mut b = MindBrain::new();
-        b.bounded = true;
         b.adopt(&s);
         let id = s.animals[0].id;
         let mut w = Watch { b, id, is, n: 0 };

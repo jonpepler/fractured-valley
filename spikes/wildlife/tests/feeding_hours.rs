@@ -13,7 +13,6 @@ fn january(sp: u8, n: u64) -> (f64, f64) {
     }
     s.close_books();
     let mut b = MindBrain::new();
-    b.bounded = true;
     b.adopt(&s);
     while s.day() < 10 { s.step(&mut b); }
     let (mut feeding, mut active, mut all) = (0u64, 0u64, 0u64);

@@ -18,7 +18,6 @@ fn grazers_come_through_forty_winter_days() {
         }
         s.close_books();
         let mut b = MindBrain::new();
-        b.bounded = true;
         b.adopt(&s);
         while s.day() < 40 { s.step(&mut b); }
         let starved = s.stats.deaths[ROE_I as usize][0] + s.stats.deaths[HARE_I as usize][0];

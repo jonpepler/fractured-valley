@@ -580,15 +580,9 @@ fn read_brain(sim: &Sim, data: &[u8]) -> Result<MindBrain, String> {
         }
         let ws = wild_species_v(sp);
         let mut m = Mind::new(&ws.species, t, who);
-        // (Before it is read: a mind with this on holds its sleep debt and `eat_nogain` in its own part.)
-        m.cfg.sleep_debt = true;
+        // (Before it is read: some of them say what is in its own part.)
+        crate::brain::settings(&mut m.cfg, b.bounded, sp % 4);
         mind_ck(&mut m, &mut c);
-        m.cfg.place_cap = crate::brain::place_cap(b.bounded, sp % 4);
-        m.cfg.place_cap_hard = b.bounded;
-        m.cfg.rest_here = true;
-        m.cfg.own_cell = true;
-        m.cfg.forage = Some(crate::brain::forage_of(sp % 4));
-        m.cfg.sleep_pace = Some(crate::brain::SLEEP_PACE);
         let mut w = Wild { id, mind: m, last_seen: vec![], eating: None, sated: false, slept_from: None, filed: 0, awake: 0, roosting: false, fed: vec![], lately: vec![], quest: None, caches: vec![] };
         w.last_seen.ck(&mut c); w.eating.ck(&mut c); w.sated.ck(&mut c); w.slept_from.ck(&mut c); w.filed.ck(&mut c); w.awake.ck(&mut c); w.roosting.ck(&mut c); w.fed.ck(&mut c); w.lately.ck(&mut c); w.quest.ck(&mut c); w.caches.ck(&mut c);
         bad(&c)?;

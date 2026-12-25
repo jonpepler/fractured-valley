@@ -40,7 +40,6 @@ fn run_minds(seed: u64) -> (Sim, MindBrain) {
     }
     s.close_books();
     let mut b = MindBrain::new();
-    b.bounded = true;
     b.adopt(&s);
     for _ in 0..8 * DAY { s.step(&mut b); }
     (s, b)

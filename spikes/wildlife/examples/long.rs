@@ -46,28 +46,11 @@ const MONTH_D: u32 = 30;
 /// Checkpoints kept.
 const KEEP: usize = 3;
 
-/// The gate scenario's founders: per km² roe 10, hare 15, fox 1, tit 40 (at least 2 of each),
-/// adults, half female, placed by the seed; the edge open.
+/// The gate valley with the game's animals, or the trial named in `WILD_TRIAL`; `WILD_WINTER=lyneham` for the recorded winters.
 fn founders(seed: u64, size: i32) -> (Sim, MindBrain) {
-    let mut s = Sim::new(seed, size, size);
-    s.sw.open_edge = true;
-    if std::env::var("WILD_WINTER").is_ok_and(|v| v == "lyneham") { s.sw.winter = fv_wildlife::climate::Winter::Lyneham; }
-    let (w, h) = (s.valley.width_cm(), s.valley.height_cm());
-    let km2 = (size as i64 * 8).pow(2) / 1_000_000;
-    let mut k = 0u64;
-    for (sp, per_km2) in [(ROE_I, 10i64), (HARE_I, 15), (FOX_I, 1), (TIT_I, 40)] {
-        for j in 0..(per_km2 * km2).max(2) {
-            k += 1;
-            let x = (fv_mind_lab::rng::hash(seed, k, 1, 0xf0) % w as u64) as i32;
-            let y = (fv_mind_lab::rng::hash(seed, k, 2, 0xf0) % h as u64) as i32;
-            s.place(sp, j % 2 == 0, ALL[sp as usize].mature_d + 100, x, y);
-        }
-    }
-    s.close_books();
-    let mut b = MindBrain::new();
-    b.bounded = std::env::var("WILD_BOUNDED").is_ok_and(|v| v == "1");
-    b.adopt(&s);
-    (s, b)
+    let winter = if std::env::var("WILD_WINTER").is_ok_and(|v| v == "lyneham") { fv_wildlife::climate::Winter::Lyneham } else { fv_wildlife::climate::Winter::None };
+    let b = match std::env::var("WILD_TRIAL") { Ok(t) if !t.is_empty() => MindBrain::new().trial(&t), _ => MindBrain::new() };
+    fv_wildlife::drivers::gate_valley(seed, size, winter, b)
 }
 
 fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
@@ -128,8 +111,7 @@ fn main() -> std::io::Result<()> {
     };
     let goal = (years * YEAR_D as f64).round() as u32;
     let end = std::env::var("WILD_STOP_DAY").ok().and_then(|v| v.parse().ok()).map_or(goal, |d: u32| d.min(goal));
-    // WO29's mind settings, off by default (not saved, so set again on every start).
-    b.set_cfg(std::env::var("WILD_WALK_ONCE").is_ok_and(|v| v == "1"), std::env::var("WILD_APPROACH_OWN").is_ok_and(|v| v == "1"));
+    println!("animals: {}; winters: {:?}", b.differs(), s.sw.winter);
     let mut rec = Rec::open(&dir, &s)?;
     // On a fresh start the life log starts empty; on a resume it keeps only events before the
     // checkpoint's day, so events written after the checkpoint and before a stop aren't doubled.

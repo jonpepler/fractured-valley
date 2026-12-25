@@ -54,7 +54,29 @@ pub fn nesting(seed: u64) -> (Sim, crate::brain::MindBrain) {
     for (j, a) in s.animals.iter_mut().filter(|a| a.sp == TIT_I && a.female).enumerate() { a.preg_n = 7; a.preg_due = t + DAY * (1 + j as u32 % 3); }
     s.close_books();
     let mut b = crate::brain::MindBrain::new();
-    b.bounded = true;
     b.adopt(&s);
     (s, b)
+}
+
+/// **The gate valley**, which every valley result comes from (`examples/long.rs`): per km² 10 roe, 15 hares, 1 fox and 40 great tits (2 of each at the
+/// least), grown, half of them female, placed by the seed, with the edge open. `minds` is `MindBrain::new()`, the game's animals, but in a trial.
+pub fn gate_valley(seed: u64, size: i32, winter: crate::climate::Winter, mut minds: crate::brain::MindBrain) -> (Sim, crate::brain::MindBrain) {
+    use crate::species::*;
+    let mut s = Sim::new(seed, size, size);
+    s.sw.open_edge = true;
+    s.sw.winter = winter;
+    let (w, h) = (s.valley.width_cm(), s.valley.height_cm());
+    let km2 = (size as i64 * 8).pow(2) / 1_000_000;
+    let mut k = 0u64;
+    for (sp, per_km2) in [(ROE_I, 10i64), (HARE_I, 15), (FOX_I, 1), (TIT_I, 40)] {
+        for j in 0..(per_km2 * km2).max(2) {
+            k += 1;
+            let x = (hash(seed, k, 1, 0xf0) % w as u64) as i32;
+            let y = (hash(seed, k, 2, 0xf0) % h as u64) as i32;
+            s.place(sp, j % 2 == 0, ALL[sp as usize].mature_d + 100, x, y);
+        }
+    }
+    s.close_books();
+    minds.adopt(&s);
+    (s, minds)
 }
