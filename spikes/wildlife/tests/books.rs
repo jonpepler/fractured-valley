@@ -2,7 +2,7 @@
 
 use fv_wildlife::body::{Food, Intent};
 use fv_wildlife::drivers::Grazer;
-use fv_wildlife::sim::Brain;
+use fv_wildlife::sim::{Brain, Cause};
 use fv_wildlife::sim::Sim;
 use fv_wildlife::species::*;
 use fv_wildlife::units::*;
@@ -131,4 +131,23 @@ fn rabbit_kills_and_caches_keep_the_books() {
     assert!(s.valley.caches.iter().any(|c| c.owner == 1), "the dog fox's caches");
     assert_eq!(s.mass_gap(), 0);
     assert_eq!(s.energy_gap(), 0);
+}
+
+/// A leveret taken by a hunter the valley does not have (`species::LEVERET_HUNTERS`) leaves no body for the foxes, and the books still close.
+/// One dead of unknown causes leaves its body.
+#[test]
+fn leverets_taken_by_other_hunters_leave_no_body() {
+    let mut s = Sim::new(6, 60, 60);
+    let c = s.valley.width_cm() / 2;
+    for i in 0..1_500 { s.place(HARE_I, i % 2 == 0, 3, c + i, c); }
+    s.close_books();
+    let mut b = Grazer;
+    for _ in 0..DAY + 10 { s.step(&mut b); }
+    let other: Vec<_> = s.diag.life.iter().filter(|e| e.cause == Some(Cause::Other)).collect();
+    let taken = other.iter().filter(|e| e.taken_by.is_some()).count();
+    println!("dead of other causes {}, taken {taken}, carcasses {}", other.len(), s.valley.carcasses.len());
+    assert!(taken >= 15 && taken < other.len(), "{taken} of {}", other.len());
+    let hungry = s.diag.life.iter().filter(|e| e.cause == Some(Cause::Hunger)).count();
+    assert_eq!(s.valley.carcasses.len(), other.len() - taken + hungry);
+    assert_eq!((s.mass_gap(), s.energy_gap()), (0, 0));
 }

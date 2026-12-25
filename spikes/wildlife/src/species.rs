@@ -360,7 +360,7 @@ pub fn findable(d: i64, searched: i64) -> i64 { d.max(0) * (1000 - searched.clam
 /// **Deaths to agents the valley does not model (ruling R1: a labelled stand-in).** Raptors
 /// (buzzard, owls, goshawk), mustelids (marten, stoat, weasel), domestic cats, corvids, weather
 /// (hypothermia, wet springs) and disease kill animals the sim has no agent for. Each animal dies
-/// of them (`sim::Cause::Other`, its body left as a carcass for scavengers) with a daily chance by
+/// of them (`sim::Cause::Other`, its body left as a carcass for scavengers but for `LEVERET_HUNTERS`) with a daily chance by
 /// species and age class, drawn once a day by a hash (deterministic): per million a day, for ages
 /// below each of `BG_AGE_D[sp]`'s days in turn, and older. The rates are field rates of
 /// all deaths **less the red fox's share**, since the valley's foxes kill for themselves.
@@ -445,6 +445,29 @@ pub const PROTEIN_PM: [i64; 9] = [98, 79, 70, 660, 660, 660, 33, 660, 660];
 pub fn protein_pm(sp: u8, fk: usize) -> i64 { if sp == FOX_I && fk == 6 { 0 } else { PROTEIN_PM[fk] } }
 /// The protein in a mg of lean tissue (µg) [U].
 pub const LEAN_PROTEIN_UG: i64 = 750;
+/// **Who takes the leverets, among hunters the valley does not have** (lead's ruling, 25 December: a line each, gone when the animal arrives).
+/// `kills`: how many of the 16 kills of tagged leverets with a known hunter were its (Voigt & Siebert 2020 [S]; the other five were a fox's,
+/// which ours must make for themselves). **One to three kills a line, on German ploughland: thin.** `ppm`: the hazard of 0.0356 a day, times
+/// the 79 % of deaths that were predation, by its share of the 16 [D]. What it takes goes with it.
+///
+/// The rest of `BG_DEATH_PPM`'s 22,900, 3,564, is "unknown": disease, cold, unexplained [S]. Those leave a carcass. Named gaps: some may have
+/// starved, which is modelled; cold and wet should kill through the body's own heat books; a leveret out feeding faces the same chance as one
+/// lying still (the nearest figure: 87 % alive at 7 days in concealed forms, 19 % in open ones, the same paper). The cat was a domestic one and
+/// stands for a wildcat [U]. No stoat or weasel was among the 16. From 30 days on no hunters are told apart, and every body stays [gap].
+pub struct Hunter { pub name: &'static str, pub kills: u32, pub ppm: u32 }
+pub const LEVERET_HUNTERS: [Hunter; 5] = [
+    Hunter { name: "marten", kills: 3, ppm: 5_273 },
+    Hunter { name: "buzzard", kills: 3, ppm: 5_273 },
+    Hunter { name: "cat", kills: 2, ppm: 3_516 },
+    Hunter { name: "owl", kills: 2, ppm: 3_516 },
+    Hunter { name: "crow", kills: 1, ppm: 1_758 },
+];
+/// Which hunter took an animal of species `sp` at `age_d` whose draw (under `bg_death_ppm`) was `r`; `None` for the unknown causes.
+pub fn hunter_of(sp: u8, age_d: u32, r: u32) -> Option<&'static str> {
+    if sp != HARE_I || age_d >= BG_AGE_D[HARE_I as usize][0] { return None; }
+    let mut upto = 0;
+    LEVERET_HUNTERS.iter().find(|h| { upto += h.ppm; r < upto }).map(|h| h.name)
+}
 /// The daily chance (per million) of dying of agents not modelled, for species `sp` at `age_d`.
 #[inline]
 pub fn bg_death_ppm(sp: u8, age_d: u32) -> u32 {
@@ -517,4 +540,21 @@ pub fn grow_mg(sp: u8, lean: i64, t: u32) -> i64 {
     let Some(w) = c.windows(2).find(|w| (lean - s.born_lean_mg) * 1000 < w[1].1 * all) else { return 0 };
     let (gain, over) = (all * (w[1].1 - w[0].1), (w[1].0 - w[0].0) * crate::units::DAY as i64 * 1000);
     gain * (t as i64 + 1) / over - gain * t as i64 / over
+}
+
+#[cfg(test)]
+mod hunter_tests {
+    use super::*;
+    /// The hunters' shares follow the kills they stand for, and with the unknown causes make up the whole chance.
+    #[test]
+    fn leveret_hunters_share_out_the_deaths() {
+        for h in &LEVERET_HUNTERS { assert!((h.ppm as i64 - 35_600 * 79 / 100 * h.kills as i64 / 16).abs() <= 2, "{}: {}", h.name, h.ppm); }
+        let all: u32 = LEVERET_HUNTERS.iter().map(|h| h.ppm).sum();
+        let unknown = bg_death_ppm(HARE_I, 5) - all;
+        assert!((unknown as i64 - 3_560).abs() <= 10, "{unknown}");
+        assert_eq!(hunter_of(HARE_I, 5, 0), Some("marten"));
+        assert_eq!(hunter_of(HARE_I, 5, all - 1), Some("crow"));
+        assert_eq!(hunter_of(HARE_I, 5, all), None);
+        assert_eq!((hunter_of(HARE_I, 30, 0), hunter_of(ROE_I, 5, 0)), (None, None));
+    }
 }

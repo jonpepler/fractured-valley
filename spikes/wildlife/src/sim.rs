@@ -71,7 +71,7 @@ pub const RABBIT_CLS: u8 = 9;
 /// A birth or death, for the demography measures (`Diag::life`, drained by whoever reads it):
 /// `cause` is `None` for a birth.
 #[derive(Clone, Copy, Debug)]
-pub struct LifeEvent { pub day: u32, pub id: u32, pub sp: u8, pub age_d: u32, pub cause: Option<Cause> }
+pub struct LifeEvent { pub day: u32, pub id: u32, pub sp: u8, pub age_d: u32, pub cause: Option<Cause>, /** The hunter not modelled that took it (`species::Hunter::name`). */ pub taken_by: Option<&'static str> }
 
 /// Which young birds each mother has in the nest or just out of it, so a parent finds its own without
 /// looking through every animal (with 950 chicks that was a twentieth of the busy hours). Worked out from the
@@ -777,7 +777,7 @@ impl Sim {
             let at = self.broods.by_mother.partition_point(|&x| x < (mid, id));
             self.broods.by_mother.insert(at, (mid, id));
             self.stats.births[sp as usize] += 1;
-            self.diag.life.push(LifeEvent { day: self.day(), id, sp, age_d: 0, cause: None });
+            self.diag.life.push(LifeEvent { day: self.day(), id, sp, age_d: 0, cause: None, taken_by: None });
             let _ = k;
             brain.born(self, id);
         }
@@ -955,15 +955,15 @@ impl Sim {
     }
 
     /// **Deaths to agents not modelled** (`species::BG_DEATH_PPM`, ruling R1): once a day each
-    /// animal dies of them with its species' and age class's chance, by a hash draw. Its body is
-    /// left as a carcass (`Cause::Other`).
+    /// animal dies of them with its species' and age class's chance, by a hash draw (`Cause::Other`). A leveret taken by a hunter
+    /// (`species::leveret_hunter`) leaves the valley with it; any other body is left as a carcass.
     fn background_deaths(&mut self, brain: &mut dyn Brain) {
         let (tick, day) = (self.tick, self.day());
-        let dead: Vec<u32> = self.animals.iter().filter(|a| {
-            let p = crate::species::bg_death_ppm(a.sp, a.age_d(tick));
-            p > 0 && (hash(self.seed, day as u64, a.id as u64, 0xb9d0) % 1_000_000) < p as u64
-        }).map(|a| a.id).collect();
-        for id in dead { self.kill(id, Cause::Other, brain); }
+        let dead: Vec<(u32, Option<&'static str>)> = self.animals.iter().filter_map(|a| {
+            let (p, r) = (crate::species::bg_death_ppm(a.sp, a.age_d(tick)), hash(self.seed, day as u64, a.id as u64, 0xb9d0) % 1_000_000);
+            (r < p as u64).then(|| (a.id, crate::species::hunter_of(a.sp, a.age_d(tick), r as u32)))
+        }).collect();
+        for (id, by) in dead { self.remove(id, Cause::Other, by, brain); }
     }
 
     /// Conception: a mature female in condition, in season, meets a mature male of her kind
@@ -1141,12 +1141,16 @@ impl Sim {
     }
 
     /// Death: the body becomes a carcass where it lies.
-    pub fn kill(&mut self, id: u32, cause: Cause, brain: &mut dyn Brain) {
+    pub fn kill(&mut self, id: u32, cause: Cause, brain: &mut dyn Brain) { self.remove(id, cause, None, brain); }
+
+    /// An animal leaves the valley's living: its body goes with it if it walked off or a hunter not modelled took it (booked as gone past the
+    /// edge), else it becomes a carcass.
+    fn remove(&mut self, id: u32, cause: Cause, taken_by: Option<&'static str>, brain: &mut dyn Brain) {
         let Some(i) = self.index_of(id) else { return };
         let a = self.animals.remove(i);
         let mut m = a.mass();
         // Energy owed but not yet taken stays unbooked (it was never moved): nothing to do.
-        if cause == Cause::Left {
+        if cause == Cause::Left || taken_by.is_some() {
             self.valley.books.edge_out.add(m);
         } else {
             let t = self.tick;
@@ -1154,7 +1158,7 @@ impl Sim {
             self.valley.add_carcass(a.x, a.y, a.sp, a.id, a.born, a.female, t, body);
         }
         let by = match cause { Cause::Hunger => 0, Cause::Age => 1, Cause::Killed => 2, Cause::Left | Cause::Other => 3 };
-        if cause != Cause::Left { self.diag.life.push(LifeEvent { day: self.day(), id, sp: a.sp, age_d: a.age_d(self.tick), cause: Some(cause) }); }
+        if cause != Cause::Left { self.diag.life.push(LifeEvent { day: self.day(), id, sp: a.sp, age_d: a.age_d(self.tick), cause: Some(cause), taken_by }); }
         if cause == Cause::Left { self.stats.left[a.sp as usize] += 1; } else { self.stats.deaths[a.sp as usize][by] += 1; }
         brain.died(id, cause);
     }

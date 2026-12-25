@@ -24,7 +24,7 @@
 //!   `measure::Areas`).
 //! - `out/cost.csv`: per checkpointed stretch, game days, wall seconds stepping, animal-ticks.
 //! - `out/life.csv`: each birth and death (not leaving), `day,id,species,age_d,cause` (cause
-//!   `born`, `hunger`, `age`, `killed`, `other`), written at each checkpoint (a measure: a run
+//!   `born`, `hunger`, `age`, `killed`, `other`, or a hunter's name, `species::LEVERET_HUNTERS`), written at each checkpoint (a measure: a run
 //!   resumed from a checkpoint repeats the rows of the stretch it steps again).
 //!
 //! Records are flushed and synced before each checkpoint. On a resume from day D everything after
@@ -151,7 +151,7 @@ fn main() -> std::io::Result<()> {
         {
             let mut f = BufWriter::new(fs::OpenOptions::new().create(true).append(true).open(dir.join("life.csv"))?);
             for e in s.diag.life.drain(..) {
-                let c = match e.cause { None => "born", Some(c) => match c { Cause::Hunger => "hunger", Cause::Age => "age", Cause::Killed => "killed", Cause::Left => "left", Cause::Other => "other" } };
+                let c = match e.cause { None => "born", Some(c) => match c { Cause::Hunger => "hunger", Cause::Age => "age", Cause::Killed => "killed", Cause::Left => "left", Cause::Other => e.taken_by.unwrap_or("other") } };
                 writeln!(f, "{},{},{},{},{c}", e.day, e.id, e.sp, e.age_d)?;
             }
             f.flush()?;
