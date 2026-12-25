@@ -391,8 +391,10 @@ pub struct Leafy {
     pub fill: u8,
 }
 
-/// One cell of a living tree's wood, as part of a stick: far thinner than
-/// the cell in a twig, wider than it in a trunk.
+/// One cell of a living tree, as part of a stick: far thinner than the cell
+/// in a twig, wider than it in a trunk. In a leaf cell, the shoot that
+/// carries its leaves: a stand-in for drawing, as trees don't grow those one
+/// by one.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub struct Twig {
     /// World cell.

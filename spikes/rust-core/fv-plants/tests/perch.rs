@@ -71,8 +71,12 @@ fn every_twig_leads_back_to_the_foot() {
     let list = fv_plants::foliage::twigs(&f, &sim);
     let at: std::collections::HashMap<[i32; 3], Twig> = list.iter().map(|t| (t.at, *t)).collect();
     assert_eq!(at.len(), list.len(), "each cell once");
-    let wood = w.cells.iter().filter(|c| c.substance == WOOD || c.substance == KINDLING).count();
-    assert_eq!(list.len(), wood);
+    let of = |t: &Twig| w.get(t.at[0] as usize, t.at[1] as usize, t.at[2] as usize).substance;
+    let (wood, leafy) = (w.cells.iter().filter(|c| c.substance == WOOD || c.substance == KINDLING).count(), w.cells.iter().filter(|c| c.substance == LEAVES).count());
+    assert_eq!(list.iter().filter(|t| of(t) != LEAVES).count(), wood);
+    assert_eq!(list.len(), wood + leafy, "a shoot through every leaf cell");
+    // Shoots reach a twig's end in a step or two; a few cross air to do it.
+    let mut gaps = 0;
     assert_eq!(list.iter().filter(|t| t.parent == Twig::FOOT).count(), 1);
     let (mut line, mut beside, mut longest) = (0, 0, 0);
     for t in &list {
@@ -83,11 +87,15 @@ fn every_twig_leads_back_to_the_foot() {
         while c.parent < Twig::BESIDE {
             let o = Twig::NEIGHBOURS[c.parent as usize];
             let p = [0, 1, 2].map(|k| c.at[k] + o[k] as i32);
-            c = *at.get(&p).unwrap_or_else(|| panic!("{t:?} grows from {p:?}, where there is no wood"));
+            let Some(&next) = at.get(&p) else { assert_eq!(of(&c), LEAVES, "{t:?} grows from {p:?}, where there is no wood"); gaps += 1; break };
+            c = next;
             steps += 1;
             assert!(steps < 200, "{t:?} goes round in a ring");
         }
         longest = longest.max(steps);
     }
+    let shoot = list.iter().find(|t| of(t) == LEAVES).unwrap().thick_um;
+    eprintln!("{leafy} leaf cells, their shoots {shoot} µm thick, {gaps} cut off by air");
+    assert!(gaps * 20 <= leafy, "{gaps} shoots of {leafy} don't reach their twig");
     eprintln!("{line} on the line, {beside} beside it; the longest way back is {longest} cells");
 }

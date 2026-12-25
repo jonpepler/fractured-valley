@@ -39,29 +39,40 @@ pub struct Bears {
     pub thick_um: i64,
 }
 
+/// How thick a round stick `long` mm long is that holds `wood` µg, µm.
+fn round_um(wood: i64, long: i64, w: &World) -> i64 {
+    // µm² = µg ÷ (µg a mm³) ÷ mm × 10⁶.
+    let area = wood as i128 * (CELL_VOLUME_ML * 1_000) as i128 * 1_000_000 / w.subs[WOOD as usize].full_mass.0 as i128 / long as i128;
+    isqrt((area * 4_000 / 3_142) as i64)
+}
+
 impl Tree {
     /// Each segment's thickness, µm: its wood as a round stick along it.
     fn thick_um(&self, w: &World, starts: &[[i64; 3]]) -> Vec<i64> {
         let wood = self.node_masses(w, starts).1;
-        let full = w.subs[WOOD as usize].full_mass.0;
         (0..self.nodes.len()).map(|i| {
             let n = &self.nodes[i];
             let steps = DIRS[n.dir as usize].iter().map(|v| v * v).sum::<i64>() * 1_000_000;
             // Its length, mm: its cells, each a step along its direction.
             let long = (n.len as i64).max(1) * isqrt(steps) * CELL_MM / 1_000;
-            // µm² = µg ÷ (µg a mm³) ÷ mm × 10⁶.
-            let area = wood[i] as i128 * (CELL_VOLUME_ML * 1_000) as i128 * 1_000_000 / full as i128 / long as i128;
-            isqrt((area * 4_000 / 3_142) as i64)
+            round_um(wood[i], long, w)
         }).collect()
     }
 
     /// Its living wood, cell by cell, as sticks for a renderer: how thick,
     /// and which neighbour each grows from. In no particular order.
+    ///
+    /// The shoots that carry the leaves too, one through each leaf cell and
+    /// back to the end of the twig that holds it. **A stand-in for drawing
+    /// only:** the tree doesn't grow these one by one (a leaf cell stands for
+    /// leaves and the finest shoots together), so they are drawn as thick as
+    /// its new shoots are, and [`Tree::bears`] knows nothing of them.
     pub fn twigs(&self, w: &World) -> Vec<Twig> {
         if !self.alive { return Vec::new() }
         let starts = self.starts();
         let (_, per) = self.footprint(w, &starts);
         let thick = self.thick_um(w, &starts);
+        let shoot_um = round_um(self.species().twig_per_cell, CELL_MM, w) as u32;
         let mut out = Vec::new();
         for (i, cells) in per.iter().enumerate() {
             let n = &self.nodes[i];
@@ -71,7 +82,18 @@ impl Tree {
                 [0, 1, 2].map(|a| starts[i][a] + d[a] * k)
             }).collect();
             for &(c, kind) in cells {
-                if kind == LEAVES || mass_as(w, c, WOOD) <= 0 { continue }
+                if kind == LEAVES {
+                    if mass_as(w, c, LEAVES) <= 0 { continue }
+                    let end = self.axis(&starts, i, n.len as usize - 1);
+                    let far = |p: [i64; 3]| (0..3).map(|a| (end[a] - p[a]).pow(2)).sum::<i64>();
+                    // The neighbour nearest the twig's end that is the twig's
+                    // too, or the one straight towards it.
+                    let own = (0..26).filter(|&d| { let p = [0, 1, 2].map(|a| c[a] + DIRS[d][a]); p == end || far(p) < far(c) && cells.iter().any(|q| q.0 == p) }).min_by_key(|&d| far([0, 1, 2].map(|a| c[a] + DIRS[d][a])));
+                    let straight = || DIRS.iter().position(|d| (0..3).all(|a| d[a] == (end[a] - c[a]).signum()));
+                    if let Some(d) = own.or_else(straight) { out.push(Twig { at: c.map(|v| v as i32), parent: d as u8, thick_um: shoot_um }) }
+                    continue
+                }
+                if mass_as(w, c, WOOD) <= 0 { continue }
                 let parent = match line.iter().position(|l| *l == c) {
                     Some(0) if n.parent == NIL => Twig::FOOT,
                     // `DIRS` runs in opposite pairs from its two ends.
