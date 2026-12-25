@@ -242,9 +242,8 @@ fn a_turn_is_drawn_without_swinging_past() {
 }
 
 /// When the next tick doesn't go as was drawn (told to stop or to go another way, up
-/// against a wall, the ground gone from under it), the drawn heading is put right at
-/// that tick by no more than one tick's turn (two, told to go the other way), and is
-/// the body's own there and after. A wall or a hole doesn't change where it faces.
+/// against a wall, the ground gone from under it), the picture doesn't jump: it goes on
+/// from how it was drawn, and is the body's own by the end of that tick. A wall or a hole doesn't change where it faces.
 /// (To add, when something can knock a body round, as a hit or a landing might: that
 /// case. Nothing does yet, 24 Dec 2026.)
 #[test]
@@ -277,7 +276,13 @@ fn a_turn_cut_short_is_put_right_at_once() {
                 let b = &bodies.list[0];
                 let real = (b.facing[1] as f32).atan2(b.facing[0] as f32).to_degrees();
                 let now = faces(&bodies, sim.world.tick, 0.0);
-                assert!(apart(now, real) < 0.1, "{what} {how} at {when}: drawn {now}, faces {real}");
+                // (Not told anything, it is as it was drawn anyway.)
+                if !how.starts_with("told") { assert!(apart(now, real) < 0.1, "{what} {how} at {when}: drawn {now}, faces {real}") }
+                let then = faces(&bodies, sim.world.tick, 1.0);
+                sim.world.tick += 1;
+                bodies.step(&mut sim);
+                let real = (bodies.list[0].facing[1] as f32).atan2(bodies.list[0].facing[0] as f32).to_degrees();
+                assert!(apart(then, real) < 0.2, "{what} {how} at {when}: drawn coming to {then}, faces {real}");
                 worst = worst.max(apart(drawn, now));
             }
             eprintln!("{what} {how}: put right by at most {worst:.2}°");
@@ -657,4 +662,49 @@ fn what_it_brakes_for_ends_once_too() {
     let (mut sim, mut bodies, _) = new(Build::FOX, false);
     assert!(bodies.collapse(1, &sim));
     assert_eq!(run(&mut sim, &mut bodies, 60), [Outcome::Collapsed]);
+}
+
+/// A walker's picture never jumps: a tick starts with it where the last one left it,
+/// speeding up, turning, braking, and told to go another way or stop every half second or so.
+/// And its picture is only that: with what it was drawn doing forgotten at every tick,
+/// everything about it, and its save, is the same.
+#[test]
+fn an_order_does_not_make_the_picture_jump() {
+    for (what, build, speed) in [("a man", Build::MAN, 1_400), ("a man running", Build::MAN, 5_000), ("a fox", Build::FOX, 3_000), ("a hare", Build::HARE, 6_000), ("a roe", Build::DEER, 4_000)] {
+        let mut sim = field(1_000 / 4);
+        let mut bodies = at(build, 120, 120);
+        let (mut plain, mut same) = (bodies.clone(), field(1_000 / 4));
+        let mut last: Option<fv_draw::Figure> = None;
+        let (mut far, mut round, mut without, mut stopped) = (0.0f32, 0.0f32, 0.0f32, 0.0f32);
+        for t in 0..600u64 {
+            let r = fv_core::rng::hash(7, 1, t, 0);
+            let mut told = false;
+            if t % 11 == 0 || r % 13 == 0 {
+                let act = if r % 5 < 2 { Act::Stand } else { Act::WalkTo { goal: [(60 + (r >> 8) as i64 % 120) * DM, (60 + (r >> 20) as i64 % 120) * DM], speed: mm_s(speed) } };
+                told = matches!(bodies.list[0].mode, Mode::Walk { .. });
+                assert_eq!(bodies.act(1, act.clone(), &mut sim), plain.act(1, act, &mut same));
+            }
+            sim.world.tick += 1;
+            same.world.tick += 1;
+            plain.list[0].drawn = Drawn(None);
+            assert_eq!(plain.step(&mut same), bodies.step(&mut sim));
+            assert!((plain.digest(), save::encode(&plain)) == (bodies.digest(), save::encode(&bodies)), "{what}, tick {t}");
+            assert!(t % 100 != 0 || same.hash() == sim.hash(), "{what}, tick {t}: the world");
+            let tick = sim.world.tick;
+            let now = bodies.figures(None, tick, 0.0).remove(0);
+            if let Some(was) = last {
+                let jump = |f: &fv_draw::Figure| (0..2).map(|k| (f.at[k] - was.at[k]).powi(2)).sum::<f32>().sqrt() * CELL as f32 / 1e3;
+                let turn = |f: &fv_draw::Figure| (f.facing[0] * was.facing[0] + f.facing[1] * was.facing[1]).clamp(-1.0, 1.0).acos().to_degrees();
+                far = far.max(jump(&now));
+                if told && bodies.list[0].mode == Mode::Stand { stopped = stopped.max(jump(&plain.figures(None, tick, 0.0).remove(0))) }
+                round = round.max(turn(&now));
+                if told { without = without.max(turn(&plain.figures(None, tick, 0.0).remove(0))) }
+            }
+            last = Some(bodies.figures(None, tick, 1.0).remove(0));
+        }
+        eprintln!("{what}: jumps at most {far:.2} mm and {round:.2}° ({without:.1}° without, {stopped:.1} mm told to stop)");
+        assert!(far < 1.0 && round < 0.2, "{what}: {far} mm, {round}°");
+        // (One who runs brakes first, and has no last step to be drawn back from.)
+        assert!(without > 5.0 && (stopped > 2.0 || speed > 1_400), "{what}: no order it would have shown at");
+    }
 }

@@ -442,6 +442,16 @@ pub fn steer(b: &Body, goal: [i64; 2], speed: i64) -> ([i64; 2], [i64; 2], bool)
     (new, heading, here[0] + new[0] == goal[0] && here[1] + new[1] == goal[1])
 }
 
+/// How a body walking or standing goes, and what way it faces, at the next tick: for
+/// its picture.
+pub(crate) fn next_way(b: &Body) -> Option<([i64; 2], [i64; 2])> {
+    let Mode::Walk { goal, speed } = b.mode else { return (b.mode == Mode::Stand).then_some(([0; 2], b.facing)) };
+    // (Braked: it stops now, `Bodies::step`.)
+    if b.next.is_some() && b.toward.is_none() && stops_at(b).is_none() { return Some(([0; 2], b.facing)) }
+    let (v, f, _) = steer(b, goal, speed);
+    Some((v, f))
+}
+
 /// How far it turned from facing `f` to `to` (both scaled to 1000), for
 /// [`Body::turn`].
 pub fn turned(f: [i64; 2], to: [i64; 2]) -> i64 { f[0] * to[1] - f[1] * to[0] }

@@ -228,6 +228,12 @@ impl Bodies {
         }
         let pending = &mut self.pending;
         let b = self.list.iter_mut().find(|b| b.id == id)?;
+        // Where it was drawn going, for its picture only.
+        if !b.drawn.0.is_some_and(|d| d.new) {
+            if let Some((v, facing)) = walk::next_way(b) {
+                b.drawn = Drawn(Some(DrawnAt { at: [b.pos[0] + v[0], b.pos[1] + v[1]], facing, new: true }));
+            }
+        }
         if act == Act::Stand && b.can_rise() && matches!(b.mode, Mode::Lie { .. } | Mode::Collapse(_)) {
             b.mode = Mode::Lie { ticks: collapse::GETS_UP };
             if b.rise == Rise::Chosen { b.rise = Rise::Asked }
@@ -432,6 +438,7 @@ impl Bodies {
         let mut marks = Vec::with_capacity(self.list.len());
         let mut now = Vec::new();
         for b in self.list.iter_mut() {
+            b.drawn = Drawn(b.drawn.0.filter(|d| d.new).map(|d| DrawnAt { new: false, ..d }));
             eat::digest(b);
             basal(b);
             // The breath before anything it does this tick, so what it does

@@ -209,12 +209,34 @@ fn frame_dir(d: V) -> Frame {
 /// The way a walking body faces `frac` of a tick on: part of the way round to where
 /// it will face at the next (`walk::steer`), so it never swings past.
 fn frame_turning(b: &Body, frac: f32) -> Frame {
-    let Mode::Walk { goal, speed } = b.mode else { return frame_of(b.facing) };
-    let turn = crate::walk::turned(b.facing, crate::walk::steer(b, goal, speed).1);
-    if turn == 0 { return frame_of(b.facing) }
-    let (s, c) = ((turn as f32 / 1e6).clamp(-1.0, 1.0).asin() * frac).sin_cos();
+    let turn = crate::walk::next_way(b).map_or(0, |n| crate::walk::turned(b.facing, n.1));
+    let on = (turn as f32 / 1e6).clamp(-1.0, 1.0).asin() * frac;
+    // (Told to go another way, it was drawn on the way it went: `Drawn`.)
+    let was = b.drawn.0.map_or(0.0, |d| {
+        let ([ax, ay], [bx, by]) = (b.facing.map(|q| q as f32), d.facing.map(|q| q as f32));
+        (ax * by - ay * bx).atan2(ax * bx + ay * by) * fade(frac)
+    });
+    if on + was == 0.0 { return frame_of(b.facing) }
+    let (s, c) = (on + was).sin_cos();
     let f = b.facing.map(|q| q as f32);
     frame_dir([f[0] * c - f[1] * s, f[0] * s + f[1] * c, 0.0])
+}
+
+/// What is left, `frac` of the way through a tick, of what was drawn before it.
+fn fade(frac: f32) -> f32 { let f = frac.clamp(0.0, 1.0); 1.0 - f * f * (3.0 - 2.0 * f) }
+
+/// How far a moving body is drawn beyond where it is, `frac` of a tick on, units: on
+/// at the speed it will go at (`walk::steer`), so the next tick finds it there, and,
+/// told to go another way, back from where it was drawn before ([`Drawn`]).
+fn beyond(b: &Body, frac: f32) -> V {
+    let on = mul(units(crate::walk::next_way(b).map_or(b.vel, |(v, _)| [v[0], v[1], b.vel[2]])), frac);
+    if let Mode::Walk { .. } = b.mode { add(on, eased(b, frac)) } else { on }
+}
+
+/// The last of that, units: what is left of the way from where it is back to where it
+/// was drawn before it was told to go another way, or to stop.
+fn eased(b: &Body, frac: f32) -> V {
+    b.drawn.0.map_or([0.0; 3], |d| mul(units([d.at[0] - b.pos[0], d.at[1] - b.pos[1], 0]), fade(frac)))
 }
 
 fn frame_of(facing: [i64; 2]) -> Frame { frame_dir([facing[0] as f32, facing[1] as f32, 0.0]) }
@@ -447,7 +469,7 @@ fn biped_figure(b: &Body, w: Option<&World>, partner: Option<&Body>, tick: u64, 
         Mode::Joint(j) => joint(b, w, &r, fr, t, frac, j, partner.filter(|p| p.id == j.partner)),
     };
     let moving = matches!(b.mode, Mode::Walk { .. } | Mode::Fall { .. } | Mode::Joint(_));
-    let at = if moving { add(units(b.pos), mul(units(b.vel), frac)) } else { units(b.pos) };
+    let at = add(units(b.pos), if moving { beyond(b, frac) } else { eased(b, frac) });
     Figure {
         id: b.id,
         plan: Plan::Biped,
@@ -598,7 +620,7 @@ fn walk(b: &Body, w: Option<&World>, r: &Rig, fr: Frame, speed_um: i64, frac: f3
     // How far through this step; a frame past the next plant holds there.
     let u = ((b.phase as f32 + speed_um as f32 * frac) / half).clamp(0.0, 1.0);
     let half_c = half / UNIT as f32;
-    let p = add(units(b.pos), mul(units(b.vel), frac));
+    let p = add(units(b.pos), beyond(b, frac));
     let sw = b.swing;
     let st = sw ^ 1;
     let stance = foot_at(b, fr, st);
@@ -1814,7 +1836,7 @@ fn quad_figure(b: &Body, w: Option<&World>, q: &crate::body::Quad, tick: u64, fr
     let t = tick as f32 + frac;
     let flying = crate::wild::flying(b);
     let moving = matches!(b.mode, Mode::Walk { .. } | Mode::Fall { .. }) || flying;
-    let g0 = add(units(b.pos), if moving { mul(units(b.vel), frac) } else { [0.0; 3] });
+    let g0 = add(units(b.pos), if moving { beyond(b, frac) } else { eased(b, frac) });
     // The tops of the legs, at ground level for now: LH, LF, RH, RF.
     let top_xy = |k: usize| {
         let along = if k == LF || k == RF { r.body * 0.5 } else { -r.body * 0.5 };
@@ -2739,7 +2761,7 @@ fn bird_figure(b: &Body, w: Option<&World>, g: &crate::body::Wing, tick: u64, fr
     let bounding = matches!(&b.mode, Mode::Fly(f) if f.stage == FS::Air && f.bound);
     // Between ticks: on along its velocity (and its arc, ballistic), but
     // never past a solid the next tick would meet.
-    let mut ahead = if moving { b.vel.map(|v| (v as f32 * frac) as i64) } else { [0; 3] };
+    let mut ahead = if moving { beyond(b, frac) } else { eased(b, frac) }.map(|v| (v * UNIT as f32) as i64);
     if falling || bounding { ahead[2] -= (0.5 * crate::units::G as f32 * frac * frac) as i64 }
     let mut to = [b.pos[0] + ahead[0], b.pos[1] + ahead[1], b.pos[2] + ahead[2]];
     if let (Some(w), true) = (w, moving) { if let Some(h) = crate::fly::first_solid(w, b.pos, to) { to = h.at } }

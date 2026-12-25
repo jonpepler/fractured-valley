@@ -207,7 +207,7 @@ impl W {
 
 fn put_body(w: &mut W, b: &Body) {
     let Body {
-        id, build, frame, lean, pos, vel, facing, turn, mode, next, toward, light, feet, phase, swing, hands, store, heat, stomach_mass, stomach, gut_water, gut_heat, gut_ash, thirst, bladder, urea, urea_owed, wounds, bleeds, unbled, faint, rise, absorbed, absorbed_q, harm,
+        id, build, frame, lean, pos, vel, facing, turn, mode, next, toward, drawn: _, light, feet, phase, swing, hands, store, heat, stomach_mass, stomach, gut_water, gut_heat, gut_ash, thirst, bladder, urea, urea_owed, wounds, bleeds, unbled, faint, rise, absorbed, absorbed_q, harm,
         start_energy, start_mass, taken, given, taken_mass, given_mass, gravity_work, starving, fore, gait,
         active_sum, asleep,
     } = b;
@@ -631,6 +631,7 @@ fn get_body(r: &mut R) -> Result<Body, String> {
         mode: get_mode(r)?,
         next: r.opt(get_act)?,
         toward: r.opt(|r| r.i64s())?,
+        drawn: Default::default(),
         light: r.i64()?,
         feet: [r.opt(get_plant)?, r.opt(get_plant)?],
         phase: r.i64()?,

@@ -586,6 +586,22 @@ impl Default for Gait {
     }
 }
 
+/// Where a walking body would have been, and faced, at this tick, had it not just
+/// been told to go another way: what it was drawn coming to. Its picture eases from
+/// there over the tick (`pose`), so an order doesn't make it jump.
+///
+/// For drawing only: nothing in the simulation reads it. So it isn't part of the
+/// digest or of what makes two bodies equal, and isn't saved (a world loaded in the
+/// middle of that twentieth of a second draws the body where it is).
+#[derive(Copy, Clone, Debug, Default)]
+pub struct Drawn(pub Option<DrawnAt>);
+/// See [`Drawn`]. `new`: noted since the last step, for the next.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub struct DrawnAt { pub at: [i64; 2], pub facing: [i64; 2], pub new: bool }
+impl PartialEq for Drawn { fn eq(&self, _: &Drawn) -> bool { true } }
+impl Eq for Drawn {}
+impl std::hash::Hash for Drawn { fn hash<H: std::hash::Hasher>(&self, _: &mut H) {} }
+
 #[derive(Clone, PartialEq, Eq, Hash)]
 pub struct Body {
     pub id: u64,
@@ -614,6 +630,8 @@ pub struct Body {
     /// Turning on the spot to face this way (scaled to 1000), its mode a walk that
     /// goes nowhere, before it does what comes `next` (`walk`).
     pub toward: Option<[i64; 2]>,
+    /// For its picture only.
+    pub drawn: Drawn,
     /// The light it sees the ground by, µlux (`sight`); [`crate::sight::BRIGHT`] at
     /// first, and always unless [`crate::Bodies::eyes`] is on.
     pub light: i64,
@@ -722,7 +740,7 @@ impl Body {
     /// [`FAT_UJ_PER_UG`]), the rest lean.
     pub fn new(id: u64, build: Build, frame: i64, pos: [i64; 3], store_uj: i64) -> Body {
         let mut b = Body {
-            id, build, frame, lean: frame - (store_uj / FAT_UJ_PER_UG).clamp(0, frame), pos, vel: [0; 3], facing: [1000, 0], turn: 0, mode: Mode::Stand, next: None, toward: None, light: crate::sight::BRIGHT, feet: [None, None], phase: 0, swing: 0,
+            id, build, frame, lean: frame - (store_uj / FAT_UJ_PER_UG).clamp(0, frame), pos, vel: [0; 3], facing: [1000, 0], turn: 0, mode: Mode::Stand, next: None, toward: None, drawn: Drawn(None), light: crate::sight::BRIGHT, feet: [None, None], phase: 0, swing: 0,
             hands: [None, None], store: q_of_uj(store_uj), heat: 0, stomach_mass: 0, stomach: 0, gut_water: 0, gut_heat: 0, gut_ash: 0, thirst: 0, bladder: 0, urea: 0, urea_owed: 0, wounds: Default::default(), bleeds: 0, unbled: 0, faint: Default::default(), rise: Default::default(), absorbed: 0, absorbed_q: 0, harm: 0,
             start_energy: 0, start_mass: 0, taken: 0, given: 0, taken_mass: 0, given_mass: 0, gravity_work: 0, starving: 0,
             fore: [None, None], gait: Gait::default(), active_sum: 0, asleep: false,
