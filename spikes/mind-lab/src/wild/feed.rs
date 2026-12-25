@@ -186,7 +186,7 @@ pub fn build(w: &World, i: usize) -> (Feed, Vec<(Handle, Felt, Look)>, [u16; 4])
     let (mx, my) = b.moved;
     let md = dist(mx, my);
     let body = BodyState {
-        fed_kj: (b.fed / 1000) as i32, fed: (b.fed * 1000 / FED_CAP) as u16, fat_kj: (b.fat / 1000) as i32,
+        fed_kj: (b.fed / 1000) as i32, fed: w.fed_felt(i) as u16, fat_kj: (b.fat / 1000) as i32,
         // (`births`: a child feels its water short as an adult would at its size.)
         dry_ml: if w.sw.births { (b.dry as i64 * 1000 / w.size(i).max(250)) as i32 } else { b.dry }, core_mc: b.core, skin_w: b.skin_w,
         wet: b.wet as u16, dirt: b.dirt as u16, pain: b.pain as u16, wounds: b.wounds, asleep: b.asleep, carrying_g: b.carry as u32,

@@ -444,6 +444,11 @@ pub struct Switches { pub fire: bool, pub predators: bool, pub snaps: bool,
     /// (`range9`, `range6`) still go first. Before, such a child was walked back only beyond
     /// `CHILD_RANGE` of every adult and of home.
     pub near3: bool,
+    /// A child's hunger by its own size and age (`kidgut`, with `births`; `World::fed_felt`): a
+    /// body rule. Felt hunger read a child's short-term store against an adult's, so a newborn's
+    /// rose by 26 per mille a day unfed and took 19 days to reach its cap; now it follows a missed
+    /// feed within hours.
+    pub kidgut: bool,
     /// Decision 24 (`wild::vital`): its parts, one bit each (`vital::BIRTH24`, …); hashed under a
     /// two-byte tag only when any is on.
     pub d24: u8,
@@ -457,7 +462,7 @@ pub struct Switches { pub fire: bool, pub predators: bool, pub snaps: bool,
     /// (`BodyState::lying`), and stands up only when its mind chooses to (`Act::GetUp`), unless it
     /// can't yet (a faint's lost capacity). Lying, it doesn't walk, and does only what is in reach.
     pub stand: bool }
-impl Default for Switches { fn default() -> Self { Switches { fire: true, predators: true, snaps: true, lakes: false, fire2: false, food2: false, wells: 0, larder: false, hunt2: false, fire3: false, larder2: false, hunters: false, births: false, winter: false, lethal: false, bfast: false, wind2: false, snow: false, soak2: false, hearth2: false, store2: false, kin2: false, lethal2: false, wstats: false, lakes2: false, digest: false, ages: false, store3: false, hunters3: false, lakes3: false, pace2: false, range: false, orphans: false, range2: false, shore3: false, range3: false, range4: false, floor2: false, range5: false, range6: false, shore4: false, range7: false, range8: false, heal2: false, store4: false, range9: false, open4: false, floor4: false, store5: false, yield5: false, range10: false, sight5: false, floor5: false, hstats: false, carry2: false, shore5: false, blocked2: false, handover: false, senesce: false, fecund: false, unshield: false, harm1: false, harm2: false, harm3: false, near3: false, d24: 0, aggr: false, stand: false } } }
+impl Default for Switches { fn default() -> Self { Switches { fire: true, predators: true, snaps: true, lakes: false, fire2: false, food2: false, wells: 0, larder: false, hunt2: false, fire3: false, larder2: false, hunters: false, births: false, winter: false, lethal: false, bfast: false, wind2: false, snow: false, soak2: false, hearth2: false, store2: false, kin2: false, lethal2: false, wstats: false, lakes2: false, digest: false, ages: false, store3: false, hunters3: false, lakes3: false, pace2: false, range: false, orphans: false, range2: false, shore3: false, range3: false, range4: false, floor2: false, range5: false, range6: false, shore4: false, range7: false, range8: false, heal2: false, store4: false, range9: false, open4: false, floor4: false, store5: false, yield5: false, range10: false, sight5: false, floor5: false, hstats: false, carry2: false, shore5: false, blocked2: false, handover: false, senesce: false, fecund: false, unshield: false, harm1: false, harm2: false, harm3: false, near3: false, kidgut: false, d24: 0, aggr: false, stand: false } } }
 impl Hash for Switches {
     fn hash<H: Hasher>(&self, h: &mut H) {
         self.fire.hash(h); self.predators.hash(h); self.snaps.hash(h);
@@ -480,6 +485,7 @@ impl Hash for Switches {
         // (WO23's tags are 0x70–0x7F, agreed with the brains worker.)
         if self.aggr { 0x70u8.hash(h); }
         if self.stand { 0x58u8.hash(h); }
+        if self.kidgut { 0x59u8.hash(h); }
     }
 }
 
@@ -751,6 +757,19 @@ pub const KEEP_D: i32 = 8 * 365;
 /// adults they went 5–6 km (Blurton Jones, Hawkes and Draper 1994, above). A kilometre is a
 /// generous "in sight of camp", and within it of a carer is "with an adult".
 pub const CHILD_RANGE: Metres = Metres(1_000);
+/// `kidgut`: hours without food in which a fed child of this age (days) comes to its strongest
+/// hunger: `INFANT_GUT_H` under a year, then evenly up to an adult's own at `ADULT_D`
+/// (`FED_CAP / 2` at `REST_BURN_W`, 46 h). That the young run short sooner is sourced (van Veen et
+/// al. 2011, Pediatrics, doi 10.1542/peds.2010-1706, abstract: the younger the child, the faster glucose falls and ketones
+/// rise in a fast); the even rise is [U].
+pub fn kid_gut_h(age: i32) -> i64 {
+    let grown = FED_CAP / 2 / REST_BURN_W / HOUR as i64;
+    let (from, to) = (super::vital::MILK_D as i64, ADULT_D as i64);
+    INFANT_GUT_H + (grown - INFANT_GUT_H) * (age as i64 - from).clamp(0, to - from) / (to - from)
+}
+/// `kidgut`: an infant's: it feeds every 2 to 4 hours (CDC, "How much and how often to
+/// breastfeed"), so this is about four missed feeds [U].
+pub const INFANT_GUT_H: i64 = 12;
 /// `near3`: a child under this age (days) is kept within `NEAR3_M` (m) of an adult, within sight
 /// and call (the lead's gate from WO21: a child of 3 to 5 is never alone more than about 100 m
 /// from an adult).
@@ -1130,6 +1149,15 @@ impl World {
     pub fn age(&self, i: usize) -> i32 { if self.sw.births { self.day() as i32 - self.ext3.born[i] } else { 100 * 365 } }
     /// Body size per mille of an adult's: 100 at birth, growing evenly to 1000 at `ADULT_D`.
     pub fn size(&self, i: usize) -> i64 { if !self.sw.births { return 1000; } let a = self.age(i) as i64; if a >= ADULT_D as i64 { 1000 } else { 100 + 900 * a.max(0) / ADULT_D as i64 } }
+    /// How full body `i` feels (per mille; felt hunger is 1000 less this): its short-term store
+    /// over `FED_CAP`. With `kidgut`, a child's below half (what it settles at when fed) falls to
+    /// nothing in `kid_gut_h` hours at rest, whatever its size.
+    pub fn fed_felt(&self, i: usize) -> i64 {
+        let (fed, half) = (self.bodies[i].fed, FED_CAP / 2);
+        if !self.sw.kidgut || fed >= half || self.adult(i) { return fed * 1000 / FED_CAP; }
+        let empty = (REST_BURN_W * self.size(i) * kid_gut_h(self.age(i)) * HOUR as i64 / 1000).max(1);
+        (500 - (half - fed) * 500 / empty).max(0)
+    }
     /// Is this a child still carried and fed (under `CARE_D`)?
     pub fn carried(&self, i: usize) -> bool { self.sw.births && self.age(i) < CARE_D }
     pub fn adult(&self, i: usize) -> bool { self.age(i) >= ADULT_D }

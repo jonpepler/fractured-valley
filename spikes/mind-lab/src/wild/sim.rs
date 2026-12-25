@@ -338,6 +338,7 @@ impl Setup {
                 "aggrnorm0" => { s.sw.aggr = true; s.bridge.aggr = super::conflict::AGGR_NORM0; }
                 "larder8" => s.bridge.larder8 = true,
                 "near3" => s.sw.near3 = true,
+                "kidgut" => s.sw.kidgut = true,
                 "stage2" => s.bridge.stage2 = true,
                 _ if part.strip_prefix("fastfrom").is_some_and(|x| x.parse::<u16>().is_ok_and(|d| d < 365)) => s.fast_from = part[8..].parse().unwrap(),
                 _ if part.strip_prefix("cap").is_some_and(|x| x.parse::<usize>().is_ok()) => s.cap = part[3..].parse().unwrap(),
@@ -380,6 +381,8 @@ impl Setup {
         // and isn't hashed.)
         if !(s.sw.winter && s.bridge.store2 && s.sw.range9) { s.bridge.larder8 = false; }
         if !s.bridge.wander2 { s.bridge.stage2 = false; }
+        // (`kidgut` is about children: without `births` it does nothing and isn't hashed.)
+        if !s.sw.births { s.sw.kidgut = false; }
         // (`near3` is a part of the range rules for children, `range2` or `range3`, with `births`.)
         if !(s.sw.births && (s.sw.range2 || s.sw.range3)) { s.sw.near3 = false; }
         s.bridge.jobs = s.know.jobs;
@@ -854,6 +857,8 @@ pub const STAGE2: &str = "stage2";
 /// a child of 3 to 5 more than `world::NEAR3_M` from every adult of its village is walked to the
 /// nearest, who waits for it.
 pub const NEAR3: &str = "near3";
+/// A child's hunger by its own size and age (`world::Switches::kidgut`): in no arm yet.
+pub const KIDGUT: &str = "kidgut";
 pub fn r12() -> String { format!("{}+{FIXES15}+cap242", r8b()) }
 pub fn r12_coarse() -> String { format!("{}+{FIXES15}+cap242", r8b_coarse()) }
 /// Note 15, the 20-year trials rebuilt on R12 (the `T-` names keep R10B, the `T2-` names R11):

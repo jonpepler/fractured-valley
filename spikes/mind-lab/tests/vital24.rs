@@ -4,7 +4,7 @@
 use fv_mind_lab::wild::fixed::roll;
 use fv_mind_lab::wild::sim::{expand_mode, Setup, Sim, Spec, FIXES10B, FIXES15, FIXES4, FIXES5, FIXES6, FIXES7, FIXES8, FIXES9D, R_PARTS};
 use fv_mind_lab::wild::vital::{self, birth_risk_ppm, mother_day, newborn_day, BIRTH24};
-use fv_mind_lab::wild::world::{Cause, FAT_SET, LEAN_H, TICK};
+use fv_mind_lab::wild::world::{self, Cause, FAT_SET, LEAN_H, TICK};
 
 const MODE: &str = "once+sight+rh0+cons+free+grow+chores+small+v2+p8+w1";
 /// R12 in the small world, the arousal schedule: 24 slots, births every other day.
@@ -316,4 +316,42 @@ fn decision24_distance_rules_fire_just_inside_their_metres_and_not_beyond() {
     let h = [(hut.x, hut.y)];
     assert!(by_hearth(hut.x + 10, hut.y, &h) && by_hearth(hut.x, hut.y - 10, &h));
     assert!(!by_hearth(hut.x + 11, hut.y, &h) && !by_hearth(hut.x + 10_000, hut.y, &h));
+}
+
+#[test]
+fn a_missed_feed_is_felt_within_hours() {
+    // `kidgut`: felt hunger of a child fed to half its store (as its carer keeps it) and then
+    // given nothing, by the hours at rest since, at four ages; and with the switch off. The hours
+    // to the strongest hunger are ours (`kid_gut_h`), but for the newborn's few-hour feeds (CDC).
+    let day = 86_400i64;
+    let hunger = |on: bool, age: i32, hours: i64| {
+        let mut s = Sim::build(&Spec::new(&format!("{}{}", r12(), if on { "+kidgut" } else { "" }), 3, 1));
+        assert_eq!(s.setup.sw.kidgut, on);
+        let w = &mut s.w;
+        w.ext3.born[0] = w.day() as i32 - age;
+        w.bodies[0].fed = world::FED_CAP / 2 - world::REST_BURN_W * w.size(0) * hours * 3600 / 1000;
+        1000 - w.fed_felt(0)
+    };
+    for (what, age) in [("newborn", 0), ("one year", 365), ("five", 5 * 365), ("adult", 25 * 365)] {
+        let h = |on| [0, 3, 6, 12, 24, 46].map(|t| hunger(on, age, t));
+        println!("{what}: hours 0, 3, 6, 12, 24, 46: before {:?}, with kidgut {:?}", h(false), h(true));
+    }
+    assert!(hunger(false, 0, day / 3600) < 530, "before: a day unfed was hardly felt");
+    assert!((500..=501).contains(&hunger(true, 0, 0)), "fed, as before");
+    assert!(hunger(true, 0, 3) >= 600 && hunger(true, 0, 12) >= 995, "a missed feed is felt, four are felt fully");
+    for t in [0, 6, 24, 46] {
+        assert_eq!(hunger(true, 25 * 365, t), hunger(false, 25 * 365, t), "an adult's is unchanged");
+        assert!(hunger(true, 0, t) >= hunger(true, 5 * 365, t) && hunger(true, 5 * 365, t) >= hunger(true, 25 * 365, t) - 2, "the younger, the sooner");
+    }
+    // Starving never blunts it: an empty store is the strongest hunger at every age.
+    for age in [0, 365, 5 * 365, 25 * 365] {
+        let mut s = Sim::build(&Spec::new(&format!("{}+kidgut", r12()), 3, 1));
+        s.w.ext3.born[0] = s.w.day() as i32 - age;
+        s.w.bodies[0].fed = 0;
+        for fat in [16_000_000, 1_000, 0] { s.w.bodies[0].fat = fat; assert_eq!(s.w.fed_felt(0), 0); }
+    }
+    // Hashed when on, and nothing without children.
+    let run = |m: &str| { let mut s = Sim::build(&Spec::new(m, 3, 1)); s.run_days(1, 1); s.state_hash() };
+    assert_ne!(run(&format!("{}+kidgut", r12())), run(&r12()));
+    assert!(!Setup::of(&format!("{MODE}+kidgut")).sw.kidgut);
 }
