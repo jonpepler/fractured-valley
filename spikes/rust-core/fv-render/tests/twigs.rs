@@ -165,3 +165,30 @@ fn a_twig_thinner_than_a_pixel_is_an_unbroken_line_fainter_than_a_branch() {
     assert!(twig.iter().sum::<f32>() < branch.iter().sum::<f32>(), "the twig {twig:?} isn't fainter than the branch {branch:?}");
 }
 
+
+#[test]
+fn a_figure_behind_a_faint_twig_shows_through_it() {
+    // A faint twig, laid over what is behind it, must not cut a figure
+    // behind it out of the picture: each of the figure's pixels the twig
+    // crosses looks more like the figure than like the sky behind it.
+    use fv_draw::standin;
+    let view = posts();
+    let size = [64, 48];
+    let mut r = renderer(size);
+    let person = standin::stand(1, [7.5, 5.5, 2.0], 0.0, 0.0, standin::person_colours(4));
+    let sky = render(&mut r, &view, vec![]);
+    r.set_living(Living { figures: vec![person.clone()], ..Living::default() });
+    let figure = r.render(&view, &CAMERA);
+    r.set_living(Living { figures: vec![person], twigs: stick(6_000), ..Living::default() });
+    let both = r.render(&view, &CAMERA);
+    let px = |img: &[u8], i: usize| [img[i] as f32, img[i + 1] as f32, img[i + 2] as f32];
+    let far = |a: [f32; 3], b: [f32; 3]| (0..3).map(|k| (a[k] - b[k]).abs()).sum::<f32>();
+    let mut crossed = 0;
+    for i in (0..figure.len()).step_by(4) {
+        if figure[i..i + 4] == sky[i..i + 4] || both[i..i + 4] == figure[i..i + 4] { continue }
+        crossed += 1;
+        let (f, s, b) = (px(&figure, i), px(&sky, i), px(&both, i));
+        assert!(far(b, f) < far(b, s), "the figure is cut out under the twig at pixel {}: {b:?}, figure {f:?}, sky {s:?}", i / 4);
+    }
+    assert!(crossed > 0, "the twig crosses none of the figure");
+}

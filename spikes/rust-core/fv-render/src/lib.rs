@@ -459,7 +459,7 @@ struct Frame {
     smoke: Vec<Sprite>,
     flames: Vec<Sprite>,
     /// Living trees' twigs and branches, half a stick per sprite (see
-    /// `twig_sprites`), drawn after the blocks and tufts.
+    /// `twig_sprites`), drawn after the blocks, tufts and figures.
     twigs: Vec<Sprite>,
     /// Light on visible surfaces lit from outside (summed bands, cells that
     /// glow themselves left out), for the exposure.
@@ -732,15 +732,17 @@ impl Renderer {
         let sprite_pipe = |entry: &str, mode: (Option<wgpu::BlendState>, bool), surface: bool| sprite_pipe_from("vs_sprite", entry, mode, surface, wgpu::ColorWrites::ALL);
         let block_pipe = sprite_pipe("fs_block", opaque, true);
         // Twigs: their own quad round a cell's middle (shader.wgsl
-        // `vs_twig`), blended over what is behind them, writing depth (so
-        // a figure behind one is hidden) but not the surface.
+        // `vs_twig`), drawn after the figures, blended over what is behind
+        // them, depth tested but not written (a faint twig mustn't cut a
+        // figure, smoke or flames behind it out of the picture), into the
+        // colour alone, in the smoke's pass.
         // (Its alpha: the greater of its cover and what was there, the
         // outline's mark, see `fs_composite`.)
         let twig_blend = wgpu::BlendState {
             color: wgpu::BlendComponent { src_factor: wgpu::BlendFactor::SrcAlpha, dst_factor: wgpu::BlendFactor::OneMinusSrcAlpha, operation: wgpu::BlendOperation::Add },
             alpha: wgpu::BlendComponent { src_factor: wgpu::BlendFactor::One, dst_factor: wgpu::BlendFactor::One, operation: wgpu::BlendOperation::Max },
         };
-        let twig_pipe = sprite_pipe_from("vs_twig", "fs_twig", (Some(twig_blend), true), true, wgpu::ColorWrites::empty());
+        let twig_pipe = sprite_pipe_from("vs_twig", "fs_twig", (Some(twig_blend), false), false, wgpu::ColorWrites::ALL);
         let tuft_pipe = sprite_pipe("fs_tuft", opaque, true);
         let smoke_pipe = sprite_pipe("fs_smoke", over, false);
         let flame_pipe = sprite_pipe("fs_flame", add, false);
@@ -1222,14 +1224,7 @@ impl Renderer {
                 // Living figures between the tufts and the smoke, in their own
                 // passes (none: nothing changes); the smoke in a pass of its
                 // own, without the surface target (if there is any).
-                // Twigs after the blocks and tufts, blended over them (a
-                // cell's own leaves, nearer by half a cell, cover its twig).
-                if k == 2 && !twig_range.is_empty() {
-                    pass.set_vertex_buffer(0, buf.slice(..));
-                    pass.set_pipeline(&self.twig_pipe);
-                    pass.draw(0..6, twig_range.clone());
-                }
-                if k == 2 && bones.is_empty() && range.is_empty() { break }
+                if k == 2 && bones.is_empty() && range.is_empty() && twig_range.is_empty() { break }
                 if k == 2 {
                     drop(pass);
                     self.figures.encode(&self.device, &self.queue, &mut enc, native_size, &native.colour, &native.depth, &native.surface, &bones, shadows);
@@ -1242,6 +1237,14 @@ impl Renderer {
                         multiview_mask: None,
                     });
                     pass.set_bind_group(0, &self.sprite_group, &[]);
+                    // Twigs after the blocks, tufts and figures, blended
+                    // over them (a cell's own leaves, nearer by half a
+                    // cell, cover its twig; a figure in front of it too).
+                    if !twig_range.is_empty() {
+                        pass.set_vertex_buffer(0, buf.slice(..));
+                        pass.set_pipeline(&self.twig_pipe);
+                        pass.draw(0..6, twig_range.clone());
+                    }
                 }
                 if !range.is_empty() {
                     pass.set_vertex_buffer(0, buf.slice(..));

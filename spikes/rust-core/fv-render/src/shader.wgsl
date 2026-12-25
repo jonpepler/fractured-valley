@@ -962,9 +962,10 @@ fn fs_tuft(v: VOut) -> SpriteOut {
 // over what is behind it as much as it covers (a few steps of 1/4, at
 // least one), so a thin twig is a faint unbroken line.
 //
-// Drawn after the blocks and tufts, blended, at half a cell farther than
-// its cell: that cell's own leaves (at its depth) still cover it, and
-// whatever is behind it is already drawn to blend over.
+// Drawn after the blocks, tufts and figures, blended, depth tested but not
+// written, at half a cell farther than its cell: that cell's own leaves
+// (at its depth) and anything nearer still cover it, and whatever is
+// behind it is already drawn to blend over (nothing behind is cut out).
 
 @vertex
 fn vs_twig(@builtin(vertex_index) vi: u32, inst: Inst) -> VOut {
@@ -1037,16 +1038,11 @@ fn twig_colour(v: VOut) -> vec4<f32> {
 }
 
 @fragment
-fn fs_twig(v: VOut) -> SpriteOut {
-    var out: SpriteOut;
+fn fs_twig(v: VOut) -> @location(0) vec4<f32> {
     fire_near = f32((v.cell.w >> FIRE_NEAR_SHIFT) & 15) / 15.0;
-    out.colour = twig_colour(v);
+    let col = twig_colour(v);
     let c = vec3<f32>(v.cell.xyz) + vec3<f32>(0.5);
-    out.colour = vec4<f32>(hazed(out.colour.rgb, c.x + c.y + c.z, c.z), out.colour.a);
-    // (Not written: the sprites' pass can't blend one target and not
-    // the other on WebGL2, so its write mask is empty.)
-    out.surface = vec4<f32>(0.0);
-    return out;
+    return vec4<f32>(hazed(col.rgb, c.x + c.y + c.z, c.z), col.a);
 }
 
 // Smoke: soot (dark) and mist (white) in one cell, as a translucent cube lit by
