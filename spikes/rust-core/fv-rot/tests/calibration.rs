@@ -472,8 +472,8 @@ fn blood_rots_alike_in_long_steps_and_short() {
 /// In 4 weeks at 20 °C 9 to 24 % of the carbon of animal residues in soil is
 /// breathed out, about 16 % of blood meal's (Mondini and others, 19th World
 /// Congress of Soil Science). Not fitted, but it rests on an extrapolation:
-/// what microbes keep (`kin::carbon_kept`) was fitted to litter of C:N 15 to 125,
-/// and blood's is 3, so it is only the 0.60 cap that says it here.
+/// what microbes keep (`kin::carbon_kept`) was fitted to litter with 0.03 to 3 %
+/// nitrogen, a C:N of 15 or more, and blood's is 3, so it is only the 0.60 cap that says it here.
 #[test]
 fn blood_in_soil_breathes_out_the_carbon_animal_meal_does() {
     let breathed = from_blood(20, 28).0;
@@ -517,20 +517,28 @@ fn from_litter(dry: i64, n_permyriad: i64, days: i64) -> i64 {
 }
 
 /// Matter rich in nitrogen feeds the soil as it rots and poor matter takes
-/// from it. Reviews put the turn at a C:N of 20 to 30; ours comes between 18
-/// and 20.
+/// from it. By the field curve that what microbes keep comes from
+/// (`kin::carbon_kept`; Manzoni et al. 2008, equation 1) the turn is at a C:N of
+/// 28 on the first day, and it climbs as litter gives back what it took: to 45
+/// by the time 0.8 of the carbon is left, about where ours is after these three
+/// months. Ours comes at about 35. Not independent, as the curve is theirs.
+/// (This test allowed 18 to 30 until 25 December 2026, which is the first day's
+/// turn and not three months'.)
 #[test]
 fn rich_litter_feeds_the_soil_and_poor_litter_takes_from_it() {
-    let at: Vec<(i64, i64)> = [10, 12, 14, 16, 18, 20, 25, 45, 65].iter().map(|&cn| (cn, from_litter(7_000_000, 4_840 / cn, 91) / 1_000)).collect();
+    let at: Vec<(i64, i64)> = [10, 12, 14, 16, 18, 20, 25, 28, 32, 36, 40, 45, 65].iter().map(|&cn| (cn, from_litter(7_000_000, 4_840 / cn, 91) / 1_000)).collect();
     eprintln!("7 g of dead plants in a cell of soil, mg of nitrogen given in 3 months, by C:N: {at:?}");
     let turn = at.windows(2).find(|w| w[0].1 > 0 && w[1].1 <= 0).expect("a turn")[1].0;
-    assert!((18..=30).contains(&turn), "{turn}");
+    assert!((28..=45).contains(&turn), "{turn}");
 }
 
 /// What is left of 7 g of dead plants of this C:N in moist soil at 10 °C that is
 /// never short of nitrogen, month by month for six years: (carbon, nitrogen) in
 /// all that rotting made of them, microbes and humus too, as shares of the start.
-fn litterbag(cn: i64) -> Vec<(f64, f64)> {
+fn litterbag(cn: i64) -> Vec<(f64, f64)> { rotting(cn, true) }
+
+/// The same with the humus left out, if `humus` is false.
+fn rotting(cn: i64, humus: bool) -> Vec<(f64, f64)> {
     let t = celsius(10);
     let dry = 7_000_000i64;
     let start = |dry: i64| {
@@ -556,7 +564,7 @@ fn litterbag(cn: i64) -> Vec<(f64, f64)> {
         (Sim::new(w, Sky::NIGHT), rot)
     };
     let (mut with, mut without) = (start(dry), start(0));
-    let held = |r: &Rot| { let p = &r.patches[&[0; 3]]; (p.organic(), p.n.iter().map(|&v| v as i64).sum::<i64>()) };
+    let held = |r: &Rot| { let p = &r.patches[&[0; 3]]; let without = |all: i64, som: u32| if humus { all } else { all - som as i64 }; (without(p.organic(), p.pool[SOM]), without(p.n.iter().map(|&v| v as i64).sum::<i64>(), p.n[SOM])) };
     (0..72).map(|_| {
         for x in [&mut with, &mut without] { x.1.advance(&mut x.0, 30 * DAY_MS); x.1.check(&x.0).unwrap(); assert_eq!((x.0.energy_gap(), x.0.mass_gap(), x.0.first_impossible()), (0, 0, None)) }
         let (a, b) = (held(&with.1), held(&without.1));
@@ -577,10 +585,10 @@ fn dead_grass_takes_up_no_more_nitrogen_than_field_litter() {
     assert!((1.0..=1.34).contains(&most), "{most:.2}");
 }
 
-/// A known gap, 24 December 2026: later it lets go too slowly. The same 30
+/// A known gap, 24 December 2026: at the very end it lets go too slowly. The same 30
 /// plants would hold 0.74 to 1.30 of dead grass's nitrogen with half the carbon
-/// left, 0.54 to 1.04 with 0.3 and 0.41 to 0.81 with a fifth: ours is within
-/// the first and over the others. (Ours counts the humus made of it, which in
+/// left, 0.54 to 1.04 with 0.3 and 0.41 to 0.81 with a fifth: ours (1.06, 1.00
+/// and 0.91) is within the first two and over the last. (Ours counts the humus made of it, which in
 /// the field partly washes and crumbles out of the bag.)
 #[test]
 #[should_panic(expected = "nitrogen left with 0.3 and 0.2 of the carbon")] // fv-soak/known-gaps/
@@ -591,15 +599,26 @@ fn old_dead_grass_has_given_up_its_nitrogen() {
     assert!((0.54..=1.04).contains(&left(0.3)) && (0.41..=0.81).contains(&left(0.2)), "{:.2} and {:.2} of the nitrogen left with 0.3 and 0.2 of the carbon", left(0.3), left(0.2));
 }
 
-/// A known gap, 24 December 2026: dead roots tie nitrogen up as dead grass
-/// does. In the field pine and prairie-grass roots gave it up from the first
-/// day, in step with their decay: with half the mass left, 0.58 of it (Parton
-/// et al. 2007, Science 315:361, fig. 3B, r² 0.87, read for us by the plants'
-/// worker). The bounds are a fifth either side [own].
+/// A known gap, 24 December 2026, reworded the day after: a dead root and all it
+/// has become hold more nitrogen than what is left of roots in the field. Pine
+/// and prairie-grass roots in bags in the soil gave it up from the first day, in
+/// step with their decay: with half the mass left, 0.58 of it (Parton et al.
+/// 2007, Science 315:361, fig. 3B, r² 0.87, read for us by the plants' worker).
+/// The bounds are a fifth either side [own].
+///
+/// The two aren't quite the same measure. Ours counts the microbes and the humus
+/// made of the root, wherever they would be; how much of those stayed in the
+/// field's bags isn't told. Without the humus ours holds 0.68, within the bounds.
+/// It can't hold 0.58 and count them: then little more than a hundredth of the
+/// root's carbon could be microbes and humus [own sum], and roots are most of what
+/// a meadow's humus is made of. So there is no rule of its own for roots.
 #[test]
 #[should_panic(expected = "nitrogen left in half-rotted roots")] // fv-soak/known-gaps/
 fn dead_roots_give_up_nitrogen_from_the_first_day() {
-    let left = litterbag(71).into_iter().find(|v| v.0 <= 0.5).expect("half left").1;
+    let half = |humus: bool| rotting(71, humus).into_iter().find(|v| v.0 <= 0.5).expect("half left").1;
+    let (left, without) = (half(true), half(false));
+    eprintln!("half-rotted roots hold {left:.2} of their nitrogen, {without:.2} without the humus");
+    assert!((0.46..=0.70).contains(&without), "without its humus: {without:.2}");
     assert!((0.46..=0.70).contains(&left), "{left:.2} of the nitrogen left in half-rotted roots");
 }
 

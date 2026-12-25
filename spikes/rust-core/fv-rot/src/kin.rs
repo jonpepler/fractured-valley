@@ -159,17 +159,19 @@ pub fn protein_temperature_response(c: f64) -> f64 {
 }
 
 /// The share of the carbon they eat that microbes build into themselves, by
-/// the C:N (mass) of plant litter: 4.4 × (C:N)^−0.70, fitted by Manzoni (2017,
-/// Frontiers in Microbiology 8:661, table 3, model I, R² 0.89) to how litter
-/// of many kinds lost carbon and nitrogen; on food poor in nitrogen they
-/// breathe more of it out. Never over 0.60, the most that thermodynamics
+/// the C:N (mass) of plant litter: 4.5 × (C:N)^−0.76, from how 55 kinds of litter
+/// lost carbon and nitrogen in the field (Manzoni, Jackson, Trofymow & Porporato
+/// 2008, Science 321:684, read). They fit the N:C at which litter stops taking
+/// nitrogen in as 0.45 × (N:C at the start)^0.76 (figure 3A, R² 0.88); over
+/// their microbes' N:C of 0.1, that is this share. On food poor in nitrogen
+/// microbes breathe more of it out. Never over 0.60, the most that thermodynamics
 /// allows (Sinsabaugh and others 2013, Ecology Letters 16:930, abstract read).
 ///
-/// Three things of ours that aren't his: he fixes the share by what the litter
-/// was at the start, where ours goes on changing with what is left of it; his
-/// litter had a C:N of 15 to 125, where we use it for blood (3) and wood (350)
-/// too; and the 0.60 isn't in his fit.
-pub fn carbon_kept(cn: f64) -> f64 { if cn <= 0.0 { 0.6 } else { (4.4 * libm::pow(cn, -0.70)).min(0.6) } }
+/// Three things of ours that aren't theirs: they fix the share by what the litter
+/// was at the start, where ours goes on changing with what is left of it; we use
+/// it for blood (C:N 3) too, richer than any of their litter (0.03 to 3 %
+/// nitrogen); and the 0.60 isn't in their fit.
+pub fn carbon_kept(cn: f64) -> f64 { if cn <= 0.0 { 0.6 } else { (4.5 * libm::pow(cn, -0.76)).min(0.6) } }
 
 /// How steeply rot slows with depth, a cm [U] ([`slower_with_depth`]).
 const SLOWER: f64 = 0.06;

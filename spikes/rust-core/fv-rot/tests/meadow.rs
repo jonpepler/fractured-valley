@@ -74,7 +74,7 @@ fn sixty_years() -> Vec<([f64; 4], f64)> {
     out
 }
 
-/// A known gap, 25 December 2026: it loses 0.19 to 0.26 % a year, where real old
+/// A known gap, 25 December 2026: it loses 0.32 to 0.45 % a year, where real old
 /// grassland keeps its own. On Park Grass at Rothamsted the topsoil (0 to 23 cm,
 /// the mean of plots 3 and 14) neither gained nor lost, within 0.05 % a year
 /// (Jenkinson, Poulton & Bryant 2008, table 3).
@@ -85,8 +85,9 @@ fn sixty_years() -> Vec<([f64; 4], f64)> {
 /// stays. The first decade is left out, while microbes and fresh litter build up
 /// from none.
 ///
-/// It doesn't hang on how steeply rot slows with depth. Over decades 2 to 6 the
-/// topsoil changes by −0.28 to −0.20 % a year at 0.04 a cm, −0.26 to −0.19 at our
+/// It doesn't hang on how steeply rot slows with depth. With microbes that kept a
+/// little more of poor litter (Manzoni 2017's figures), over decades 2 to 6 the
+/// topsoil changed by −0.28 to −0.20 % a year at 0.04 a cm, −0.26 to −0.19 at our
 /// 0.06, −0.24 to −0.18 at 0.08 and −0.22 to −0.17 at 0.10. (An earlier version
 /// kept its carbon, but only as it had the topsoil rot at two thirds of RothC's
 /// pace.) Carbon carried down, when we have it, would take more from here.

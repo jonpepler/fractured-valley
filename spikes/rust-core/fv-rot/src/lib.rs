@@ -495,7 +495,7 @@ pub fn metabolic_share(lignin_pm: i64, cn: i64) -> i64 {
 
 /// Carbon to nitrogen, by mass, of microbes that grow on dead plants: the one
 /// that the carbon they keep ([`kin::carbon_kept`]) was fitted with (Manzoni
-/// 2017), so the two go together.
+/// and others 2008 set their microbes' N:C at 0.1), so the two go together.
 const ON_LITTER_CN: i64 = 10;
 
 /// Of the carbon that microbes keep of anything rotting in litter, wood and
