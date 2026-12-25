@@ -589,10 +589,9 @@ fn remains_darken_then_dry_to_leather_or_if_kept_damp_come_down_to_pale_bone() {
 
 /// Rain wets a carcass, so remains that dried to leather rot on. In real
 /// weather, day by day (RAF Lyneham, Wiltshire, from January 1962: measured
-/// rain and temperature; humidity from the night's lowest temperature, set to
-/// the monthly means measured there in 1973-1982, NOAA GSOD 03740:
-/// `fv-weather/README.md`), a small body comes to bone within a year and a
-/// quarter whichever season it dies in, and without the rain it never does.
+/// rain and temperature; humidity from ERA5's dew point: `fv-weather/README.md`),
+/// a small body comes to bone within a year and a quarter whichever season it
+/// dies in, and without the rain it never does.
 /// (Insects kept away, so that only rain could: the beetles do it to dry
 /// remains by themselves.)
 #[test]

@@ -72,16 +72,60 @@ fn wet_days_are_duller_than_dry_ones() {
     assert!(wet * 10 < dry * 9, "wet days are duller than dry ones: {wet} and {dry} J/m² a summer day");
 }
 
-/// Each month's mean humidity is the one measured at Lyneham in 1973-1982
-/// (NOAA Global Summary of the Day, station 03740), within 2 points.
+/// Every day's dew point, as the humidity uses it, is at or below saturation:
+/// ERA5's, capped at the station's mean temperature that day (on 654 days).
 #[test]
-fn each_months_humidity_is_the_measured_one() {
-    const MEASURED: [f64; 12] = [88.5, 87.4, 82.7, 76.7, 76.7, 76.1, 76.0, 77.2, 82.1, 87.3, 87.0, 88.8];
-    const STARTS: [u32; 13] = [0, 31, 59, 90, 120, 151, 181, 212, 243, 273, 304, 334, 365];
-    for m in 0..12 {
-        let v: Vec<i64> = (11..21).flat_map(|y| (STARTS[m]..STARTS[m + 1]).map(move |d| y * 365 + d)).map(|d| Lyneham::on(d).rel_humidity_permille).collect();
-        let got = v.iter().sum::<i64>() as f64 / v.len() as f64 / 10.0;
-        eprintln!("month {}: {got:.1} %, measured {}", m + 1, MEASURED[m]);
-        assert!((got - MEASURED[m]).abs() < 2.0, "month {}: {got:.1} %, measured {}", m + 1, MEASURED[m]);
+fn every_days_dew_point_is_at_or_below_saturation() {
+    let mut capped = 0;
+    for i in 0..DAYS as u32 {
+        let d = Lyneham::on(i);
+        let dew = Lyneham::dew_point_mc(i).min(d.air_mc);
+        assert!(dew <= d.air_mc && d.rel_humidity_permille <= 1_000, "day {i}: {d:?}");
+        assert_eq!(d.rel_humidity_permille, humidity_permille(dew, d.air_mc), "day {i}");
+        if Lyneham::dew_point_mc(i) > d.air_mc { capped += 1; assert_eq!(d.rel_humidity_permille, 1_000) }
     }
+    assert_eq!(capped, 654);
+}
+
+/// Each month's mean dew point is the packed ERA5 file's own, read here
+/// straight from `data/dew.bin`; and two days read back from the source:
+/// 1 January 1975 (24 hours from 4.60 to 7.75 °C, mean 6.01) and 1 July 1975
+/// (mean 9.85).
+#[test]
+fn each_months_mean_dew_point_is_the_packed_eras() {
+    const STARTS: [u32; 13] = [0, 31, 59, 90, 120, 151, 181, 212, 243, 273, 304, 334, 365];
+    let file = std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/data/dew.bin")).unwrap();
+    assert_eq!(file.len(), DAYS * 2);
+    let packed = |i: u32| i16::from_le_bytes([file[2 * i as usize], file[2 * i as usize + 1]]) as i64 * 100;
+    for m in 0..12 {
+        let days: Vec<u32> = (0..21).flat_map(|y| (STARTS[m]..STARTS[m + 1]).map(move |d| y * 365 + d)).collect();
+        let mean = |f: &dyn Fn(u32) -> i64| days.iter().map(|&d| f(d)).sum::<i64>() / days.len() as i64;
+        assert_eq!(mean(&Lyneham::dew_point_mc), mean(&packed), "month {}", m + 1);
+    }
+    assert_eq!((Lyneham::dew_point_mc(13 * 365), Lyneham::dew_point_mc(13 * 365 + 181)), (6_000, 9_800));
+    assert_eq!(Lyneham::dew_point_mc(DAYS as u32 + 5), Lyneham::dew_point_mc(5));
+}
+
+/// FNV-1a over every day of the 21 years (little-endian i64s, then the crust
+/// and the filled flags), with or without the humidity.
+fn days_hash(with_humidity: bool) -> u64 {
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    let mut eat = |b: &[u8]| for &x in b { h = (h ^ x as u64).wrapping_mul(0x100_0000_01b3) };
+    for i in 0..DAYS as u32 {
+        let d = Lyneham::on(i);
+        for v in [d.air_mc, d.min_mc, d.max_mc, d.global_j, d.diffuse_permille, d.rain_um, d.snow_um, d.snow_lying_cm] { eat(&v.to_le_bytes()) }
+        if with_humidity { eat(&d.rel_humidity_permille.to_le_bytes()) }
+        eat(&[d.crust as u8, Lyneham::filled(i)]);
+    }
+    h
+}
+
+/// The ERA5 dew point changed the humidity and nothing else: every other
+/// field of every day hashes as on origin/main at d2928dd. With the humidity
+/// the hash was 0x90f7_22ef_0542_d4b9 there (the old dew points, fitted by the month).
+#[test]
+fn only_the_humidity_moved() {
+    eprintln!("hash without humidity {:#018x}, with {:#018x}", days_hash(false), days_hash(true));
+    assert_eq!(days_hash(false), 0xba50_1f5f_abaa_f55f);
+    assert_eq!(days_hash(true), 0x6a11_cf28_951d_f761);
 }

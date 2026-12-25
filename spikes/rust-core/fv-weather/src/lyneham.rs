@@ -1,6 +1,8 @@
 //! RAF Lyneham, Wiltshire (51.50° N, 1.99° W, 145 m), 1962-1982: daily
 //! precipitation, lowest and highest temperature and lying snow, from
-//! GHCN-Daily station UKE00102158 (doi 10.7289/V5D21VHZ).
+//! GHCN-Daily station UKE00102158 (doi 10.7289/V5D21VHZ); and the day's
+//! dew point, for its humidity, from the ERA5 reanalysis at the grid cell
+//! nearest the station (Copernicus Climate Change Service, `data/dew.bin`).
 //!
 //! **Calendar:** day 0 is 1 January 1962 and every year has 365 days. The
 //! station's five 29 Februaries are left out, rain and all: later days keep
@@ -89,7 +91,7 @@ impl Lyneham {
             air_mc, min_mc, max_mc,
             global_j: light::global_j(day % DAYS_PER_YEAR), diffuse_permille: light::DIFFUSE_PERMILLE,
             rain_um, snow_um,
-            rel_humidity_permille: humidity_permille(min_mc + DEW_ABOVE_LOW_MC[month(day % DAYS_PER_YEAR)], air_mc),
+            rel_humidity_permille: humidity_permille(Lyneham::dew_point_mc(day).min(air_mc), air_mc),
             snow_lying_cm: r.snow_cm as i64, crust: r.crust,
         }
     }
@@ -97,7 +99,20 @@ impl Lyneham {
     /// Which of the day's readings were missing and filled in: a sum of
     /// [`FILLED_MIN`], [`FILLED_MAX`] and [`FILLED_SNOW`].
     pub fn filled(day: u32) -> u8 { rows()[day as usize % DAYS].filled }
+
+    /// The day's dew point, m°C, as ERA5 gives it: the mean of its 24 hourly
+    /// values, 00 to 23 UTC, at the grid cell nearest the station (0.1 °C,
+    /// `data/dew.bin`). The day's humidity uses it capped at the station's own
+    /// mean temperature that day, so the air is never above saturation.
+    pub fn dew_point_mc(day: u32) -> i64 {
+        let i = day as usize % DAYS * 2;
+        i16::from_le_bytes([DEW[i], DEW[i + 1]]) as i64 * 100
+    }
 }
+
+/// ERA5's daily dew point, 0.1 °C (`data/pack_dew.py`).
+static DEW: &[u8] = include_bytes!("../data/dew.bin");
+const _: () = assert!(DEW.len() == DAYS * 2);
 
 impl Climate for Lyneham {
     fn day(&self, year: u32, doy: u16, _lat_udeg: i64, _lon_udeg: i64) -> Day {
@@ -105,25 +120,11 @@ impl Climate for Lyneham {
     }
 }
 
-/// How far the day's dew point lies above the night's lowest temperature, by
-/// month, m°C. FAO-56 takes the two as equal, which here is 6 to 8 points too
-/// dry in winter. Set so that each month's mean humidity is the one measured
-/// at Lyneham in 1973-1982 (NOAA Global Summary of the Day, station 03740),
-/// and used for all 21 years alike.
-pub const DEW_ABOVE_LOW_MC: [i64; 12] = [1_250, 1_090, 620, 240, 590, 370, 210, 360, 880, 1_330, 1_030, 1_310];
-
-/// The month (0 to 11) of a day of the 365-day year.
-fn month(doy: u32) -> usize {
-    const ENDS: [u32; 12] = [31, 59, 90, 120, 151, 181, 212, 243, 273, 304, 334, 365];
-    ENDS.iter().position(|&e| doy < e).unwrap_or(11)
-}
-
 /// The day's humidity, ‰ of saturation at its mean temperature, from its dew
-/// point, which is estimated from the night's lowest temperature (Allen et
-/// al. 1998, FAO-56, ch. 3) and [`DEW_ABOVE_LOW_MC`] [U]. (FAO-56 divides by
-/// the mean of saturation at the lowest and highest; here it is by saturation
-/// at the mean temperature, so that a reader who multiplies by that gets the
-/// dew point's vapour back.)
+/// point ([`Lyneham::dew_point_mc`]). (FAO-56, Allen et al. 1998, ch. 3,
+/// divides by the mean of saturation at the lowest and highest; here it is by
+/// saturation at the mean temperature, so that a reader who multiplies by
+/// that gets the dew point's vapour back.)
 pub fn humidity_permille(dew_mc: i64, air_mc: i64) -> i64 {
     (saturation_mpa(dew_mc) * 1_000 / saturation_mpa(air_mc)).min(1_000)
 }
