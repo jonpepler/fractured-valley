@@ -466,3 +466,37 @@ pub const TIT_I: u8 = 3;
 
 /// Live-mass check: lean dry is 25 % of live mass in every species.
 pub fn lean_is_quarter(s: &Species) -> bool { s.lean_mg == s.mass_g * MG / 4 }
+
+/// **How the young grow, fed all they want**: by age in days, the share of all the lean gained from birth to grown (per mille), straight between
+/// the points. This is the most they gain (`body::grow` makes them pay for it).
+/// - Roe deer **[approx]**: no curve from birth to grown was found. It rests on 148 g a day in the first month and growth that slows from birth
+///   on (Portier et al. 2000, enclosures [S]); fawns of 13.8 kg against adults of 21.5 over their first autumn and winter (König et al. 2023,
+///   Table 7 [S]); 14 to 17 g a day from October to March (Hewison et al. 2002 [S, abstract]); and over nine tenths grown by a year and a half
+///   (2022 preprint [S, second-hand]). Taken as 1.6, 6.0, 14.0, 16.3, 22.5 and 25 kg.
+/// - Brown hare: 107 g at birth, then the daily gains of 30 marked young followed in a 21 ha enclosure: 17, 32.5, 25, 22.5, 20, 20, 17.5, 12.5, 10,
+///   5, 4 and 2 g in each 20 days (Pielowski 1971, Table 1 [S]).
+/// - Red fox: 100 g at birth; cubs of 23 to 30 days 1.3 kg; then the middle of the male and female lines for 178 wild Danish young, to their
+///   weight at a year, 6.55 kg (Pagh et al. 2018, Table 1 [S]).
+/// - Great tit: `body::NEST_GROW_D`, a straight line.
+/// (All but the tit grew in a straight line to half the days to maturity, a guess, and lost what rounding down to whole mg took: a hare was grown
+/// at 160 days, a fox at 256 and a roe deer at 255.)
+pub const GROWN_PM: [&[(i64, i64)]; 4] = [
+    &[(0, 0), (30, 188), (150, 530), (300, 628), (547, 893), (730, 1000)],
+    &[(0, 0), (20, 90), (40, 263), (60, 396), (80, 516), (120, 729), (140, 822), (160, 888), (180, 941), (200, 968), (220, 989), (240, 1000)],
+    &[(0, 0), (27, 194), (100, 561), (211, 899), (248, 1000)],
+    &[(0, 0), (crate::body::NEST_GROW_D, 1000)],
+];
+/// The lean (mg) a well-fed animal of `age_d` days has.
+pub fn grown_lean(sp: u8, age_d: i64) -> i64 {
+    let (s, c) = (&ALL[sp as usize], GROWN_PM[sp as usize]);
+    let pm = match c.windows(2).find(|w| age_d < w[1].0) { Some(w) => w[0].1 + (w[1].1 - w[0].1) * (age_d - w[0].0).max(0) / (w[1].0 - w[0].0), None => 1000 };
+    s.born_lean_mg + (s.lean_mg - s.born_lean_mg) * pm / 1000
+}
+/// The lean (mg) a well-fed animal with `lean` puts on in tick `t` of its life: the pace of the curve where one of its size stands on it.
+pub fn grow_mg(sp: u8, lean: i64, t: u32) -> i64 {
+    let (s, c) = (&ALL[sp as usize], GROWN_PM[sp as usize]);
+    let all = s.lean_mg - s.born_lean_mg;
+    let Some(w) = c.windows(2).find(|w| (lean - s.born_lean_mg) * 1000 < w[1].1 * all) else { return 0 };
+    let (gain, over) = (all * (w[1].1 - w[0].1), (w[1].0 - w[0].0) * crate::units::DAY as i64 * 1000);
+    gain * (t as i64 + 1) / over - gain * t as i64 / over
+}

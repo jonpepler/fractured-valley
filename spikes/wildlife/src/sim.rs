@@ -336,8 +336,8 @@ impl Sim {
     /// `edge_in`. Returns its id.
     pub fn place(&mut self, sp: u8, female: bool, age_d: u32, x: i32, y: i32) -> u32 {
         let s = &ALL[sp as usize];
-        let share = (age_d as i64 * 1000 / s.mature_d.max(1) as i64).min(1000);
-        let lean = s.born_lean_mg + (s.lean_mg - s.born_lean_mg) * share / 1000;
+        // (As big as a well-fed one of its age, `species::GROWN_PM`.)
+        let lean = crate::species::grown_lean(sp, age_d as i64);
         let fat = s.fat_max_mg / 2 * lean / s.lean_mg;
         let id = self.next_id; self.next_id += 1;
         let born = self.tick.saturating_sub(age_d * DAY);

@@ -181,20 +181,17 @@ pub fn digest(a: &mut Animal, tick: u32, f: &mut Flows) {
     if a.fat > sp.fat_max_mg { let x = a.fat - sp.fat_max_mg; a.fat -= x; f.air += x; f.heat += x * ef; }
 }
 
-/// Growth of the young: fat becomes lean at 75 % energy efficiency, at a pace that reaches adult
-/// lean halfway to maturity (a bird's nestling in `NEST_GROW_D` days), while condition allows.
+/// Growth of the young: fat becomes lean at 75 % energy efficiency, at most at the pace measured in the wild for its size
+/// (`species::GROWN_PM`). It pays for each mg from its own fat and protein: below 150 per mille of its fat it doesn't grow.
 pub fn grow(a: &mut Animal, milk: bool, tick: u32, f: &mut Flows) {
     let sp = a.species();
     // Condition judged against the most fat a body of this size holds: against the adult's, a
     // young never reached 150‰ on milk (a fox cub needed 135 g of fat) and so never grew.
     let cap = (sp.fat_max_mg * a.lean / sp.lean_mg.max(1)).max(1);
     if a.lean >= sp.lean_mg || a.fat * 1000 / cap < 150 { return; }
-    // The whole growth spread over its ticks, so that no share of a mg is lost: a nestling's over `NEST_GROW_D`, a mammal's over half the days
-    // to maturity. (At the least whole mg a tick a chick grew up in a day, on fat it needed for the night. Rounded down to whole mg, a hare
-    // took 160 days instead of 112, a fox 256 instead of 150 and a roe deer 255 instead of 212.)
-    let over = if sp.plan == crate::species::Plan::Bird { NEST_GROW_D } else { sp.mature_d as i64 / 2 } * DAY as i64;
-    let (all, t) = (sp.lean_mg - sp.born_lean_mg, tick.wrapping_sub(a.born) as i64 % over);
-    let per_tick = all * (t + 1) / over - all * t / over;
+    // The pace measured in the wild for one of its size (`species::grow_mg`), so one that has gone hungry falls behind and goes on from
+    // there; fractions of a mg are kept by spreading them over the ticks.
+    let per_tick = crate::species::grow_mg(a.sp, a.lean, tick.wrapping_sub(a.born));
     let mut lean_add = per_tick.min(sp.lean_mg - a.lean);
     // New tissue is built of protein eaten, not of fat alone. (Young on milk: milk is booked as the
     // mother's fat, so its protein can't be counted, and is taken as enough.)
@@ -289,22 +286,51 @@ mod burn_tests {
         heat / 1_000_000
     }
 
-    /// With all the food it wants, each species is grown when it is meant to be: a great tit at `NEST_GROW_D`, the others halfway to maturity.
-    #[test]
-    fn the_young_are_grown_when_they_are_meant_to_be() {
-        for (sp, s) in ALL.iter().enumerate() {
-            let meant = if s.plan == crate::species::Plan::Bird { NEST_GROW_D } else { s.mature_d as i64 / 2 };
-            let mut a = newborn(1, sp as u8, true, 0, 0, 0, 0, s.born_lean_mg, s.fat_max_mg);
-            let mut t = 0u32;
-            while a.lean < s.lean_mg {
-                a.fat = s.fat_max_mg;
-                grow(&mut a, true, t, &mut Flows::default());
-                t += 1;
-                assert!((t as i64) < 1_000 * DAY as i64, "{} never grows up", s.name);
+    /// Fed all it wants, or short on two days of three, for `days`: its lean, as a share of all it gains from birth to grown (per mille), by day.
+    fn grown(sp: u8, days: u32, hungry: bool) -> Vec<i64> {
+        let s = &ALL[sp as usize];
+        let mut a = newborn(1, sp, true, 0, 0, 0, 0, s.born_lean_mg, s.fat_max_mg);
+        (0..=days).map(|d| {
+            for t in d * DAY..(d + 1) * DAY {
+                a.fat = if hungry && d % 3 != 0 { 0 } else { s.fat_max_mg };
+                if t < days * DAY { grow(&mut a, true, t, &mut Flows::default()); }
+                if t == d * DAY { a.intent = Intent::Rest; }
             }
-            let days = t as i64 / DAY as i64;
-            println!("{}: grown at {days} days, meant {meant}", s.name);
-            assert!((days - meant).abs() <= 2, "{} is grown at {days} days, meant {meant}", s.name);
+            (a.lean - s.born_lean_mg) * 1000 / (s.lean_mg - s.born_lean_mg)
+        }).collect()
+    }
+
+    /// Well fed, the young weigh at each age what wild ones were found to weigh, within the papers' own spread. Weights are turned into shares of
+    /// the gain from birth to grown, as lean here (`species::GROWN_PM` for the sources).
+    /// - Hare: 107 g at birth and the weights that Pielowski's daily gains add up to; 342 g SD of 3,870 at 240 days, 9 %.
+    /// - Fox: cubs of 23 to 30 days 1.3 kg (0.8 to 1.7); the middle of the male and female lines of Pagh et al. at 60, 150 and 200 days; a
+    ///   year old 7.2 and 5.9. The spread: half the difference between the sexes, about 0.7 kg from 150 days, and the cubs' own range.
+    /// - Roe [approx]: 148 g a day in the first month; the rest in `GROWN_PM`.
+    #[test]
+    fn the_young_weigh_what_wild_ones_do() {
+        let kg = |sp: u8, at: &[(u32, f64, f64)], birth: f64, full: f64| {
+            let g = grown(sp, 400, false);
+            for &(d, wild, off) in at {
+                // (`grown`'s entry d is the end of day d.)
+                let ours = birth + (full - birth) * g[d as usize - 1] as f64 / 1000.;
+                println!("{} at {d} days: {ours:.2} kg, wild {wild:.2} within {off:.2}", ALL[sp as usize].name);
+                assert!((ours - wild).abs() <= off, "{} at {d} days: {ours:.2} kg, wild {wild:.2} within {off:.2}", ALL[sp as usize].name);
+            }
+        };
+        kg(HARE_I, &[(20, 0.447, 0.04), (40, 1.097, 0.10), (80, 2.047, 0.18), (120, 2.847, 0.25), (180, 3.647, 0.32), (240, 3.867, 0.342)], 0.107, 3.867);
+        kg(FOX_I, &[(27, 1.3, 0.4), (60, 2.32, 0.4), (150, 4.83, 0.7), (200, 5.71, 0.7), (365, 6.55, 0.65)], 0.1, 6.55);
+        kg(ROE_I, &[(30, 6.0, 0.6)], 1.6, 25.);
+        let tit = grown(crate::species::TIT_I, 20, false);
+        assert!(tit[13] < 1000 && tit[15] == 1000, "great tits are grown at 15 days: {tit:?}");
+    }
+
+    /// The curve is the most it gains: one that goes hungry two days in three is well behind at 100 days, and still grows up in the end.
+    #[test]
+    fn hungry_young_fall_behind_and_go_on_growing() {
+        for sp in [HARE_I, FOX_I, ROE_I] {
+            let (fed, hungry) = (grown(sp, 100, false)[99], grown(sp, 3_000, true));
+            println!("{}: {fed} per mille grown at 100 days, hungry {}", ALL[sp as usize].name, hungry[99]);
+            assert!(hungry[99] * 10 < fed * 6 && hungry[2_999] == 1000, "{}", ALL[sp as usize].name);
         }
     }
 
