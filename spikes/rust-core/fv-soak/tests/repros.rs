@@ -1263,3 +1263,44 @@ fn grass_between_stones_keeps_its_air_in_a_wind() {
 fn humus_by_a_campfire_holds_no_more_nitrogen_than_it_weighs() {
     play("scene campfire 16 16 519701\nrot 7862400\ngrow 91\nrot 7862400\ngrow 1\nheat hi0 hi33 -1 500 60\nrot 3600\nrot 3600\n");
 }
+
+/// Bug 70 (host p7 seed 6351452, cut down by p7): the last milligram of a
+/// boiling puddle evaporates until it is at -272.7 °C. Evaporation stops where
+/// the cooled water could hold no more vapour over it, and the table of that
+/// says "without limit" at 0 K: its pressure is held at -60 °C's below that,
+/// and then divided by a temperature of zero. So a drop too small to pay for
+/// a tick's evaporation spends all its heat, and the check lets it.
+#[test]
+fn a_drop_does_not_boil_itself_down_to_absolute_zero() {
+    let t = fv_core::tables::tables();
+    let at = |mk: i64| t.saturated_at(fv_core::units::Temperature(mk));
+    assert!(at(459) <= at(213_150), "air at 0.459 K has room for {} µg of vapour a litre, at -60 °C for {}", at(459), at(213_150));
+    play("scene ground 16 24 24 1023076\nput lo0 lo1 1 4x2x2 water:1000 90\nstep 40\nheat lo0 hi7 -1 400 60\nstep 3\nheat lo0 lo1 2 400 60\nstep 7\n");
+}
+
+/// Bug 71 (the same find, before it was cut down): 29 mg of water on the
+/// ground, in still air at 17 °C, swings between 13 and -15 °C. It gives off
+/// its heat in lumps of 1.5 J, the smallest the engine sends, and one lump is
+/// 12 °C for so little water. A film like it can lose or gain about a tenth
+/// of a degree a tick by radiation, and the air's warmth moves it less.
+#[test]
+fn a_thin_film_of_water_does_not_cool_in_jumps() {
+    use fv_core::{substance::*, units::*};
+    let sc = fv_soak::Scenario::parse("scene ground 8 8 8 1\nstep 1\n").unwrap();
+    let mut s = fv_soak::start(sc.scene).unwrap();
+    let z = s.ground(4, 4).max(0) as usize + 1;
+    let subs = table();
+    let c = s.sim_mut().world.get_mut(4, 4, z);
+    assert!(c.substance == NONE && c.water.0 == 0);
+    c.water = Mass(29_000);
+    c.set_temperature(celsius(15), &subs);
+    let mut last = 15.0;
+    for tick in 1..=400 {
+        s.step(1);
+        let c = s.sim().world.get(4, 4, z);
+        if c.water.0 < 20_000 { break }
+        let now = c.solid_temperature(&subs).celsius_f64();
+        assert!((now - last).abs() < 2.0, "tick {tick}: {} mg of water went from {last:.1} to {now:.1} °C in a twentieth of a second, in air at {:.1} °C", c.water.0 / 1000, c.gas_temperature().celsius_f64());
+        last = now;
+    }
+}

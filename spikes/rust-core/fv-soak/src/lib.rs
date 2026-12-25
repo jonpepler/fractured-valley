@@ -41,6 +41,9 @@ pub mod bounds {
     /// pressure; IAPWS-95). Lead's ruling R3, 22 Dec.
     pub const WATER_MIN_MK: i64 = 273_150;
     pub const WATER_MAX_MK: i64 = 647_100;
+    /// 10 °C: a drop below freezing in air warmer than this isn't frost (bug
+    /// 71). Even bone dry, air at 10 °C can only just chill water to 0 °C.
+    pub const WARM_MK: i64 = 283_150;
     /// Gas density: 10 kg/m³ (10 µg per ml), ~8× air at sea level. CO2,
     /// the densest gas here, is 1.98 kg/m³ at 0 °C and 1 atm; the valley is
     /// open to the air, so nothing compresses gas far above that.
@@ -586,12 +589,15 @@ pub fn check_past_frost(s: &Sandbox, opts: &Opts, frost: &mut Option<(String, St
                 if t > bounds::WATER_MAX_MK { return Some(("water_range".into(), format!("liquid water at {:.1} °C (above the critical point) at {at:?}, substance {} ({}){}, {c:?}", (t - 273_150) as f64 / 1e3, c.substance, subs[c.substance as usize].name,
                     // Too little matter for any surface to be counted (bug 20).
                     if solid > 0 && c.inner_surface_mm2(subs) == 0 { ", with no surface area" } else { "" }))) }
+                // Colder than anything outdoors ever is: not frost, a fault (bug 70).
+                if t < bounds::T_MIN_MK { return Some(("water_range".into(), format!("liquid water at {:.1} °C (colder than any air on Earth) at {at:?}, substance {} ({}){}, {c:?}", (t - 273_150) as f64 / 1e3, c.substance, subs[c.substance as usize].name,
+                    if solid > 0 && c.inner_surface_mm2(subs) == 0 { ", with no surface area" } else { "" }))) }
                 if t < bounds::WATER_MIN_MK {
                     // Its air too, so a cell that has lost its air can't hide
                     // among those that are only cold, nor they behind it.
                     let ml = c.gas_volume_ml(subs);
                     let thin = ml > 0 && gas < bounds::THIN_UG_PER_ML * ml;
-                    let f: (String, String) = ("water_unfrozen".into(), format!("liquid water at {:.1} °C (below freezing; the engine has no ice) at {at:?}, substance {} ({}), in {} air, {c:?}", (t - 273_150) as f64 / 1e3, c.substance, subs[c.substance as usize].name, if thin { "thin" } else { "normal" }));
+                    let f: (String, String) = ("water_unfrozen".into(), format!("liquid water at {:.1} °C (below freezing; the engine has no ice) at {at:?}, substance {} ({}), in {} air, {c:?}", (t - 273_150) as f64 / 1e3, c.substance, subs[c.substance as usize].name, if thin { "thin" } else if c.substance == fv_core::substance::NONE && c.gas_temperature().0 > bounds::WARM_MK { "warm" } else { "normal" }));
                     // Alight in name only: its flame is out and it still gasifies (bug 48; a
                     // cell too small to have a surface is bug 20's).
                     let f = if c.front != 0 && c.flame.0 == 0 && c.inner_surface_mm2(subs) > 0 { (f.0, f.1.replacen(" air, Cell", " air, flame out, Cell", 1)) } else { f };
