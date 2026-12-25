@@ -192,8 +192,8 @@ fn a_valley_frame_comes_back_field_for_field() {
     let w = &s.sim().world;
     let nb = [w.nx / 8, w.ny / 8, w.nz / 8];
     let n = v.colours.len() as u8;
-    let fine: Vec<Drawn> = (0..5u16).map(|k| Drawn { l: k * 97 % 512, faces: 0x3f ^ k, substance: k as u8 % n, char: 10 + k as u8, left: 250 - k as u8, sparse: [0, 1, 128, 200, 255][k as usize], light: [1 + k, 30_000 + k, 65_535 - k], water: 7 * k }).collect();
-    let coarse = vec![Drawn { l: 7, faces: 1, substance: n - 1, char: 0, left: 255, sparse: 77, light: [0, 2048, 40_000], water: 0 }];
+    let fine: Vec<Drawn> = (0..5u16).map(|k| Drawn { l: k * 97 % 512, faces: 0x3f ^ k, substance: k as u8 % n, char: 10 + k as u8, left: 250 - k as u8, sparse: [0, 1, 128, 200, 255][k as usize], light: [1 + k, 30_000 + k, 65_535 - k], water: 7 * k, sun: 0, sky: 0 }).collect();
+    let coarse = vec![Drawn { l: 7, faces: 1, substance: n - 1, char: 0, left: 255, sparse: 77, light: [0, 2048, 40_000], water: 0, sun: 0, sky: 0 }];
     let patch = Patch { detail: 4, reset: true, bricks: vec![(3, 0, fine.clone()), (5, fv_sandbox::DRAWN_40CM, coarse.clone())] };
     let f = decode_frame(&encode(w, nb, &v, Some(&patch))).expect("decodes");
     assert_eq!((f.world, f.bricks), ([w.nx, w.ny, w.nz], nb));
