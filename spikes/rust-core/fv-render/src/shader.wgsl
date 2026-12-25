@@ -424,7 +424,8 @@ fn far_lit(q: vec3<f32>, faces: u32) -> vec3<f32> {
     let bounce = f.sun.w;
     let cs = far_cos(f.to_sun.xyz, faces, f.sky.w);
     let cm = far_cos(f.to_moon.xyz, faces, f.moon.w);
-    let l = t * (f.sun.rgb * (cs * s.x + bounce) + f.sky.rgb * s.y);
+    let ko = select(1.0, f.to_moon.w, (faces & 32u) != 0u);
+    let l = t * (f.sun.rgb * (cs * s.x + bounce) + f.sky.rgb * ko * s.y);
     return l + t * f.moon.rgb * (cm * s.z + bounce);
 }
 

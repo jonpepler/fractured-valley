@@ -40,12 +40,18 @@ pub fn share_q(t: f32) -> u8 { (t.clamp(0.0, 1.0).sqrt() * 255.0).round() as u8 
 /// [`share_q`]'s inverse (the shader's is the same sum).
 pub fn share_of(q: u8) -> f32 { let r = q as f32 / 255.0; r * r }
 
-/// Share of the sky's light an open top catches (the rest of the sky's
-/// light fv-core sends lands elsewhere: sides, the air, below the grass).
-/// Fitted under an overcast noon, the sky's light alone (fv-wasm example
-/// `seam_sky -- cloud`: refined grass under 150 W/m² of skylight gets
-/// 59.07 W/m²; 0.15, fitted before with the sun's, gave 15.47).
-pub const SKY_OPEN: f32 = 0.5728;
+/// Share of the sky's light an open solid top catches (the rest of the
+/// sky's light fv-core sends lands elsewhere: sides, the air, below the
+/// grass); a solid's open side, half the sky's share (fv-wasm `shares_at`).
+/// Fitted with the sun's on the soil between grass tufts (fv-wasm
+/// `light_check`, `seam_check`).
+pub const SKY_OPEN: f32 = 0.15;
+/// The same for a tuft's top (grass, leaves), fitted under an overcast
+/// noon, the sky's light alone (fv-wasm example `seam_sky -- cloud`:
+/// refined grass under 150 W/m² of skylight gets 59.07 W/m²; the solids'
+/// [`SKY_OPEN`] gave it 15.47). The sky's light reaches a tuft from all
+/// round; the soil under tufts, through them.
+pub const SKY_OPEN_TUFT: f32 = 0.5728;
 /// Light bounced round about, as a share of the sun's (each band); the
 /// moon's the same.
 pub const BOUNCE: f32 = 0.012;
@@ -144,11 +150,11 @@ impl FarLight {
     /// each open face toward it; a tuft by its cross-section seen from
     /// above, as fv-core's sunbeams come down the columns.
     pub fn lit(&self, faces: u8, sun: f32, sky: f32, moon: f32) -> [f32; 3] {
-        let t = if faces & POROUS != 0 { TUFT } else { 1.0 };
+        let (t, ko) = if faces & POROUS != 0 { (TUFT, SKY_OPEN_TUFT) } else { (1.0, SKY_OPEN) };
         let (cs, cm) = (face_cos_k(self.to_sun, faces, tuft_catch(self.to_sun, true)), face_cos(self.to_moon, faces));
         let mut l = [0.0f32; 3];
         for b in 0..3 {
-            l[b] = t * (self.sun[b] * (cs * sun + BOUNCE) + self.sky[b] * SKY_OPEN * sky);
+            l[b] = t * (self.sun[b] * (cs * sun + BOUNCE) + self.sky[b] * ko * sky);
             l[b] += t * self.moon[b] * (cm * moon + BOUNCE);
         }
         l
@@ -159,10 +165,11 @@ impl FarLight {
 
     /// For the shader (fv-render's `Far`, five vec4s, std140): sun (w: [`BOUNCE`]),
     /// toward it (w: [`TUFT`]), sky times [`SKY_OPEN`] (w: what a tuft's top
-    /// catches of the sun, [`tuft_catch`]), moon (w: of the moon), toward it.
+    /// catches of the sun, [`tuft_catch`]), moon (w: of the moon), toward it (w:
+    /// [`SKY_OPEN_TUFT`] over [`SKY_OPEN`], for a tuft's sky).
     pub fn gpu(&self) -> [[f32; 4]; 5] {
         let v = |a: [f32; 3], w: f32| [a[0], a[1], a[2], w];
-        [v(self.sun, BOUNCE), v(self.to_sun, TUFT), v(self.sky.map(|s| s * SKY_OPEN), tuft_catch(self.to_sun, true)), v(self.moon, tuft_catch(self.to_moon, false)), v(self.to_moon, 0.0)]
+        [v(self.sun, BOUNCE), v(self.to_sun, TUFT), v(self.sky.map(|s| s * SKY_OPEN), tuft_catch(self.to_sun, true)), v(self.moon, tuft_catch(self.to_moon, false)), v(self.to_moon, SKY_OPEN_TUFT / SKY_OPEN)]
     }
 
     /// Whether the moon (or the twilight in its channel) gives any light.

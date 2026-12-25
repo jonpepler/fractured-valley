@@ -789,7 +789,16 @@ impl Valley {
             for (n, c) in sun_faces(d, faces) { lit += c * self.through(sim, x, y, z, n, d); cos += c }
             if cos > 0.0 { lit / cos } else { 0.0 }
         };
-        let sky = if faces & OPEN_PZ != 0 { self.through(sim, x, y, z, [0, 0, 1], [0.0, 0.0, 1.0]) } else { 0.0 };
+        // The sky's share: an open top's, straight up; a solid's open sides
+        // only (a cliff's face), half the sky (a wall sees half of it), as
+        // far as it's open 45° up out of each side.
+        let sky = if faces & OPEN_PZ != 0 { self.through(sim, x, y, z, [0, 0, 1], [0.0, 0.0, 1.0]) } else if porous(me) { 0.0 } else {
+            let h = std::f32::consts::FRAC_1_SQRT_2;
+            let sides = [(OPEN_PX, [1, 0, 0]), (OPEN_NX, [-1, 0, 0]), (OPEN_PY, [0, 1, 0]), (OPEN_NY, [0, -1, 0])];
+            let (mut lit, mut n) = (0.0, 0);
+            for (bit, v) in sides { if faces & bit != 0 { lit += self.through(sim, x, y, z, v, [v[0] as f32 * h, v[1] as f32 * h, h]); n += 1 } }
+            if n > 0 { 0.5 * lit / n as f32 } else { 0.0 }
+        };
         let (to_sun, to_moon) = (self.sun_toward(), toward(self.light.to_moon));
         // (Without moonlight, untraced, as from overhead: the twilight that
         // comes first through the moon's channel comes so, and the sky's
@@ -852,7 +861,16 @@ impl Valley {
                     next[a] += inv[a];
                 }
             };
-            let sky = if faces & OPEN_PZ != 0 { through([0.0, 0.0, 1.0], [0, 0, 1]) } else { 0.0 };
+            // (A solid's open sides only, as `shares_at`: half the sky, as
+            // far as it's open 45° up out of each.)
+            let sky = if faces & OPEN_PZ != 0 { through([0.0, 0.0, 1.0], [0, 0, 1]) } else if lk.kind == POROUS { 0.0 } else {
+                let h = std::f32::consts::FRAC_1_SQRT_2;
+                let (mut lit, mut n) = (0.0, 0);
+                for (bit, v) in [(OPEN_PX, [1i64, 0, 0]), (OPEN_NX, [-1, 0, 0]), (OPEN_PY, [0, 1, 0]), (OPEN_NY, [0, -1, 0])] {
+                    if faces & bit != 0 { lit += through([v[0] as f32 * h, v[1] as f32 * h, h], v); n += 1 }
+                }
+                if n > 0 { 0.5 * lit / n as f32 } else { 0.0 }
+            };
             if sky >= 0.999 { faces |= SKY }
             let share = |d: [f32; 3]| {
                 let cos = if lk.kind == POROUS { if faces & OPEN_PZ != 0 { d[2].max(0.0) } else { 0.0 } } else { sun_cos(d, faces) };
@@ -1421,9 +1439,13 @@ pub fn light_check(metres: f64, ticks: usize) -> (Sim, Vec<LightRow>) {
 /// the light the view draws them with (the simulation's) and the quiet
 /// light it would give them, W/m² summed over the bands. The seam between
 /// refined and quiet land shows if these differ.
-pub fn seam_check(metres: u32, ticks: u64) -> Vec<(String, usize, f64, f64)> {
+pub fn seam_check(metres: u32, ticks: u64) -> Vec<(String, usize, f64, f64)> { seam_check_under(metres, ticks, None) }
+
+/// [`seam_check`] under `sky` (set at the start) if given.
+pub fn seam_check_under(metres: u32, ticks: u64, sky: Option<Sky>) -> Vec<(String, usize, f64, f64)> {
     use fv_core::sim::Scheduled;
     let (mut sim, mut v) = build(metres, 7);
+    if let Some(s) = sky { sim.sky = s }
     let n = v.nb;
     let (x, y) = (n[0] * 4, n[1] * 4);
     let z = (0..sim.world.nz).rev().find(|&z| solid(v.code(&sim, x as i64, y as i64, z as i64))).unwrap();
@@ -1608,3 +1630,4 @@ pub fn horizon_check(metres: f64, suns: &[f64], lags: &[f64]) -> Vec<HorizonRow>
     }
     out
 }
+
