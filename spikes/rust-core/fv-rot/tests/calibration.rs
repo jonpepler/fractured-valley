@@ -532,7 +532,8 @@ fn quiet_ground_releases_what_tracked_ground_settles_to() {
 }
 
 /// Nitrogen handed over with a cell replaces the usual guess, even when it is
-/// none, and comes out of the humus; and poor soil starts with less.
+/// none, whether or not urine came first, and comes out of the humus; and
+/// poor soil starts with less.
 #[test]
 fn nitrogen_handed_over_replaces_the_guess() {
     let t = celsius(10);
@@ -558,4 +559,83 @@ fn nitrogen_handed_over_replaces_the_guess() {
     assert_eq!(rot.soil_nitrogen([0; 3]), Some((3_000, 0)));
     assert_eq!(rot.patches[&[0; 3]].n[SOM] as i64, humus - 3_000);
     rot.check(&sim).unwrap();
+    // Urine first or last, the same; and the cell it brought in is listed.
+    let either = |urine_first: bool| {
+        let mut rot = Rot::new();
+        if urine_first { rot.add_ammonium(&sim, [0; 3], 50_000); } else { rot.adopt(&sim, [0; 3]); }
+        assert_eq!(rot.on_a_guess().collect::<Vec<_>>(), [[0; 3]]);
+        rot.give_n([0; 3], 3_000, &sim);
+        assert_eq!(rot.on_a_guess().count(), 0, "handed over");
+        if !urine_first { rot.add_ammonium(&sim, [0; 3], 50_000); }
+        rot.check(&sim).unwrap();
+        rot.soil_nitrogen([0; 3])
+    };
+    assert_eq!((either(true), either(false)), (Some((53_000, 0)), Some((53_000, 0))));
+    // Soil with next to no mineral matter is taken on with less than the
+    // usual guess, and that is what is taken back.
+    let bare = {
+        let mut w = sim.world.clone();
+        let mut c = *w.get(0, 0, 0);
+        c.solid[fv_core::cell::MINERAL].0 = 28_000;
+        c.set_temperature(t, &w.subs);
+        w.set(0, 0, 0, c);
+        Sim::new(w, Sky::NIGHT)
+    };
+    let either = |urine_first: bool| {
+        let mut rot = Rot::new();
+        rot.adopt(&bare, [0; 3]);
+        if urine_first { assert_eq!(rot.add_ammonium(&bare, [0; 3], 5_000), 5_000); }
+        assert_eq!(rot.give_n([0; 3], 3_000, &bare), 3_000);
+        if !urine_first { assert_eq!(rot.add_ammonium(&bare, [0; 3], 5_000), 5_000); }
+        rot.check(&bare).unwrap();
+        // Taken on again, as anyone may ask: nothing is lost.
+        assert!(rot.adopt(&bare, [0; 3]) && rot.rot_deposit(&bare, [0; 3]));
+        rot.soil_nitrogen([0; 3])
+    };
+    assert_eq!((either(true), either(false)), (Some((8_000, 0)), Some((8_000, 0))));
+    // A day late: what is left is within a hundredth of the urine's.
+    let mut late = Rot::new();
+    let mut day = Sim::new(sim.world.clone(), Sky::NIGHT);
+    late.add_ammonium(&day, [0; 3], 50_000);
+    late.advance(&mut day, DAY_MS);
+    late.give_n([0; 3], 0, &day);
+    late.check(&day).unwrap();
+    let left = late.soil_n([0; 3]);
+    eprintln!("handed over a day late: {left} µg of nitrogen left of urine's 50 000");
+    assert!((left - 50_000).abs() < 500);
+}
+
+/// A man's bladder over three soil cells: its nitrogen goes in as ammonium,
+/// tracked before or not, turns to nitrate over the weeks, and none of it is
+/// made or lost unseen; stone takes none.
+#[test]
+fn urines_nitrogen_goes_into_the_soil_as_ammonium() {
+    let t = celsius(12);
+    let each = 1_300_000i64 / 3;
+    let mut w = World::new(3, 1, 2, 1, t);
+    for x in 0..3 { w.set(x, 0, 0, Cell::solid_of(SOIL, 1000, 250, t, &w.subs)) }
+    let mut sim = Sim::new(w, Sky::NIGHT);
+    let (mut rot, mut dry) = (Rot::new(), Rot::new());
+    dry.adopt_all(&sim);
+    rot.adopt(&sim, [0, 0, 0]);
+    let n = |r: &Rot, x: usize| r.soil_nitrogen([x, 0, 0]).unwrap();
+    for x in 0..3 {
+        assert_eq!(rot.add_ammonium(&sim, [x, 0, 0], each), each);
+        assert_eq!(n(&rot, x), (n(&dry, x).0 + each, n(&dry, x).1), "all of it, as ammonium");
+    }
+    assert_eq!(rot.add_ammonium(&sim, [0, 0, 1], each), 0, "none in the air");
+    assert_eq!(rot.add_ammonium(&sim, [0, 0, 0], i64::MAX / 4), sim.world.get(0, 0, 0).solid[fv_core::cell::MINERAL].0 - n(&dry, 0).0 - n(&dry, 0).1 - each, "no more than the cell's mineral matter");
+    rot.check(&sim).unwrap();
+    let mut bare = Sim::new(sim.world.clone(), Sky::NIGHT);
+    let mut rot = Rot::new();
+    for x in 0..3 { rot.add_ammonium(&sim, [x, 0, 0], each); }
+    rot.advance(&mut sim, 28 * DAY_MS);
+    dry.advance(&mut bare, 28 * DAY_MS);
+    rot.check(&sim).unwrap();
+    assert_eq!((sim.energy_gap(), sim.mass_gap(), sim.first_impossible()), (0, 0, None));
+    let more = |f: fn((i64, i64)) -> i64| (0..3).map(|x| f(n(&rot, x)) - f(n(&dry, x))).sum::<i64>();
+    let (ammonium, nitrate, lost) = (more(|v| v.0), more(|v| v.1), rot.volatilised - dry.volatilised);
+    eprintln!("of 1300 mg of urine's nitrogen, 28 days on at 12 °C: {} mg ammonium, {} nitrate, {} lost as ammonia", ammonium / 1_000, nitrate / 1_000, lost / 1_000);
+    assert!(nitrate > ammonium, "mostly nitrate by then");
+    assert!((ammonium + nitrate + lost - 3 * each).abs() < 13_000, "all accounted for, within 1 %");
 }

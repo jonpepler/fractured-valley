@@ -330,6 +330,9 @@ pub struct Work {
     /// it they come again; and whether the brood on it is such a later one.
     pub dried: bool,
     pub later: bool,
+    /// Soil: the ammonium and nitrate (µg of nitrogen) it was taken on with,
+    /// while that is still a guess ([`Rot::give_n`]).
+    pub guess: Option<(i64, i64)>,
     /// Flesh and food: the bloom gate averaged over this step (Q16), for the
     /// purge in [`Rot::exchange`] after it. Not stored.
     pub gate: i64,
@@ -346,6 +349,19 @@ const DRIED: u8 = 8;
 const LATER: u8 = 16;
 /// Grass: some of it stands dead ([`Work::standing`], kept by [`straw_share`]).
 const STANDS: u8 = 32;
+/// Soil: its ammonium and nitrate are still the guess it was taken on with,
+/// not a count anyone kept ([`Rot::give_n`]; [`Work::guess`]). The guess is
+/// kept in `load` and `mould`, which soil has no other use for.
+const GUESSED: u8 = 64;
+
+/// The ammonium and nitrate (µg of nitrogen) a soil cell with `vol` µg of
+/// organic matter is taken on with: ~5 mg NH₄-N and ~10 mg NO₃-N a kg of
+/// topsoil (soil note §3.3), and less in soil that holds less of it.
+fn guess_n(vol: i64, soil: &Substance) -> (i64, i64) {
+    let whole = (soil.full_mass.0 * soil.composition[VOLATILE] / 1_000).max(1);
+    let of = |per_kg: i64| (soil.full_mass.0 as i128 * per_kg as i128 * vol.clamp(0, whole) as i128 / (1_000_000 * whole as i128)) as i64;
+    (of(5), of(10))
+}
 
 /// What of `kept` µg is `straw`, in 1/2²⁴, for a patch's 24 bits that grass
 /// has no other use for: exact to the µg for up to 8 g (a full cell of grass holds about 5) ([`straw_of`]).
@@ -359,11 +375,11 @@ impl Patch {
         Work {
             kind: self.kind, pool: self.pool.map(|v| v as i64), n: [self.n[0] as i64, self.n[1] as i64, self.n[2] as i64, self.n[3] as i64, 0],
             nh4: self.nh4 as i64, no3: self.no3 as i64, start: self.start as i64, standing: if self.flags & STANDS != 0 { straw_of((self.larvae as u32) << 16 | self.load as u16 as u32, self.pool[LIVE] as i64) } else { 0 }, n_short: self.n_short as i64, live_target: self.live_target as i64,
-            load: if self.flags & STANDS != 0 { 0 } else { self.load as i32 },
-            mould: if self.kind == Kind::Flesh { 0 } else { self.mould as i32 },
+            load: if self.flags & (STANDS | GUESSED) != 0 { 0 } else { self.load as i32 },
+            mould: if self.kind == Kind::Flesh || self.flags & GUESSED != 0 { 0 } else { self.mould as i32 },
             last: self.last, eager: self.flags & 1 != 0, reported: self.flags & 2 != 0, away: self.flags & AWAY != 0,
             larvae: if self.kind == Kind::Flesh { (self.larvae as i64) << 15 | self.mould as i64 } else { 0 },
-            dried: self.flags & DRIED != 0, later: self.flags & LATER != 0,
+            dried: self.flags & DRIED != 0, later: self.flags & LATER != 0, guess: (self.flags & GUESSED != 0).then_some((self.load as u16 as i64, self.mould as u16 as i64)),
             gate: 0, n_mid: 0,
         }
     }
@@ -372,9 +388,9 @@ impl Patch {
         let straw = (w.kind == Kind::Litter && w.standing > 0).then(|| straw_share(w.standing, w.pool[LIVE]));
         Patch {
             kind: w.kind, pool: w.pool.map(u), n: [u(w.n[0]), u(w.n[1]), u(w.n[2]), u(w.n[3])], nh4: u(w.nh4), no3: u(w.no3), start: u(w.start),
-            n_short: u(w.n_short), live_target: u(w.live_target), load: straw.map_or(w.load.clamp(i16::MIN as i32, i16::MAX as i32) as i16, |s| s as u16 as i16),
-            mould: if w.kind == Kind::Flesh { (w.larvae.clamp(0, (255 << 15) | 0x7FFF) & 0x7FFF) as i16 } else { w.mould.clamp(0, i16::MAX as i32) as i16 },
-            last: w.last, flags: w.eager as u8 | (w.reported as u8) << 1 | if w.away { AWAY } else { 0 } | if w.dried { DRIED } else { 0 } | if w.later { LATER } else { 0 } | if straw.is_some() { STANDS } else { 0 }, larvae: if w.kind == Kind::Flesh { (w.larvae.clamp(0, 255 << 15) >> 15) as u8 } else { straw.map_or(0, |s| (s >> 16) as u8) },
+            n_short: u(w.n_short), live_target: u(w.live_target), load: w.guess.map(|g| g.0.clamp(0, 65_535) as u16 as i16).unwrap_or(straw.map_or(w.load.clamp(i16::MIN as i32, i16::MAX as i32) as i16, |s| s as u16 as i16)),
+            mould: if let Some(g) = w.guess { g.1.clamp(0, 65_535) as u16 as i16 } else if w.kind == Kind::Flesh { (w.larvae.clamp(0, (255 << 15) | 0x7FFF) & 0x7FFF) as i16 } else { w.mould.clamp(0, i16::MAX as i32) as i16 },
+            last: w.last, flags: w.eager as u8 | (w.reported as u8) << 1 | if w.away { AWAY } else { 0 } | if w.dried { DRIED } else { 0 } | if w.later { LATER } else { 0 } | if straw.is_some() { STANDS } else { 0 } | if w.guess.is_some() { GUESSED } else { 0 }, larvae: if w.kind == Kind::Flesh { (w.larvae.clamp(0, 255 << 15) >> 15) as u8 } else { straw.map_or(0, |s| (s >> 16) as u8) },
         }
     }
     pub fn organic(&self) -> i64 { self.pool.iter().map(|&v| v as i64).sum() }
@@ -557,6 +573,9 @@ impl Rot {
 
     /// [`Rot::adopt`], taking the cell to hold `c`.
     fn adopt_as(&mut self, sim: &Sim, at: [usize; 3], c: Cell) -> bool {
+        // Soil already tracked goes on as it is: starting it again would lose
+        // the nitrogen it has gained and been given.
+        if c.substance == SOIL && self.patches.get(&at).is_some_and(|p| p.kind == Kind::Soil) { return true }
         let vol = c.solid[VOLATILE].0;
         if vol <= 0 { return false }
         let p = &self.params;
@@ -621,12 +640,8 @@ impl Rot {
                 pool[SOM] = vol - pool[MIC];
                 n[MIC] = pool[MIC] * C_PERMILLE / 1_000 / p.cn_mic;
                 n[SOM] = pool[SOM] * C_PERMILLE / 1_000 / p.cn_som;
-                // ~5 mg NH₄-N and ~10 mg NO₃-N per kg of soil (soil note §3.3).
-                // Less in soil poorer than the topsoil that was measured in.
-                let rich = (vol as i128 * 1_000_000 / (c.solid_mass().0.max(1) as i128 * table[SOIL as usize].composition[VOLATILE].max(1) as i128)).min(1_000) as i64;
-                let soil_kg_milli = c.solid_mass().0 / 1_000_000 * rich / 1_000; // grams
-                nh4 = (soil_kg_milli * 5).min(c.solid[MINERAL].0 / 4);
-                no3 = (soil_kg_milli * 10).min(c.solid[MINERAL].0 / 4);
+                let (a, b) = guess_n(vol, &table[SOIL as usize]);
+                (nh4, no3) = (a.min(c.solid[MINERAL].0 / 4), b.min(c.solid[MINERAL].0 / 4));
             }
         }
         if kind == Kind::Flesh { self.tops = None }
@@ -638,6 +653,7 @@ impl Rot {
             away: self.patches.get(&at).is_some_and(|q| q.flags & AWAY != 0),
             dried: self.patches.get(&at).is_some_and(|q| q.kind == Kind::Flesh && q.flags & DRIED != 0),
             later: self.patches.get(&at).is_some_and(|q| q.kind == Kind::Flesh && q.flags & LATER != 0),
+            guess: (kind == Kind::Soil).then_some((nh4, no3)),
             larvae: self.patches.get(&at).filter(|q| q.kind == Kind::Flesh && kind == Kind::Flesh).map_or(larvae, |q| q.work().larvae) }));
         // Its nitrogen and fluids go into the ground, so that's tracked too.
         if kind != Kind::Soil && c.substance != GRASS { self.adopt_ground(sim, at) }
@@ -1928,17 +1944,57 @@ impl Rot {
         (out - returned).max(0)
     }
 
-    /// Hands a soil cell rot has just taken on the nitrogen its roots could
-    /// have had there (µg; WO25's pool for the column): in place of the usual
-    /// guess of a new cell's ammonium and nitrate, 0 included. It was in the
-    /// humus till now, so it comes out of the humus's. Call it once, straight
-    /// after the cell is taken on. Returns what there was room for.
+    /// Hands a soil cell rot has taken on the nitrogen its roots could have
+    /// had there (µg; WO25's pool for the column), in place of the usual guess
+    /// of a new cell's ammonium and nitrate, 0 included. What came in since
+    /// (urine, a carcass's) stays. It was in the humus till now, so it comes
+    /// out of the humus's. Once for each cell in [`Rot::on_a_guess`]; exact
+    /// before rot's next step, and nearly so after, as some of the guess may
+    /// have been leached or taken up by then. Returns what there was room for.
     pub fn give_n(&mut self, at: [usize; 3], n_ug: i64, sim: &Sim) -> i64 {
         let Some(stored) = self.patches.get_mut(&at).filter(|p| p.kind == Kind::Soil) else { return 0 };
         let mut p = stored.work();
-        let n = n_ug.max(0).min(p.n[SOM]).min(sim.world.get(at[0], at[1], at[2]).solid[MINERAL].0.max(0));
-        (p.nh4, p.no3) = (n, 0);
+        if let Some((a, b)) = p.guess.take() {
+            // Each out of its own, then what has turned into the other.
+            let (from_a, from_b) = (a.min(p.nh4), b.min(p.no3));
+            p.nh4 -= from_a;
+            p.no3 -= from_b;
+            let turned = (a - from_a).min(p.no3);
+            p.no3 -= turned;
+            p.nh4 -= (b - from_b).min(p.nh4);
+        }
+        let room = (sim.world.get(at[0], at[1], at[2]).solid[MINERAL].0 - p.nh4 - p.no3).max(0);
+        let n = n_ug.max(0).min(p.n[SOM]).min(room);
+        p.nh4 += n;
         p.n[SOM] -= n;
+        *stored = Patch::store(&p);
+        n
+    }
+
+    /// The soil cells whose nitrogen is still the guess they were taken on
+    /// with: those whoever keeps count of quiet ground (WO25) has yet to hand
+    /// over ([`Rot::give_n`]), however they came to be tracked. Looks through
+    /// every patch: for once a day, not once a tick.
+    pub fn on_a_guess(&self) -> impl Iterator<Item = [usize; 3]> + '_ {
+        self.patches.iter().filter(|(_, p)| p.flags & GUESSED != 0).map(|(&at, _)| at)
+    }
+
+    /// Adds nitrogen (µg) to a soil cell's ammonium: urine's, which soil
+    /// turns to ammonium within days (WO24; taken as at once). It takes the cell on if rot
+    /// doesn't track it yet. It is counted within the mineral matter the
+    /// cell holds by then: the urea and the water are the caller's to put
+    /// there and book, before this. From there it is nitrified,
+    /// leached, taken up or lost as ammonia as any other. (Labelled gap: a
+    /// real urine patch turns alkaline as its urea breaks down, and loses more
+    /// of it as ammonia than this does.) Returns how much
+    /// went in: 0 anywhere but soil.
+    pub fn add_ammonium(&mut self, sim: &Sim, at: [usize; 3], n_ug: i64) -> i64 {
+        let c = *sim.world.get(at[0], at[1], at[2]);
+        if n_ug <= 0 || c.substance != SOIL || !self.patches.contains_key(&at) && !self.adopt(sim, at) { return 0 }
+        let Some(stored) = self.patches.get_mut(&at).filter(|p| p.kind == Kind::Soil) else { return 0 };
+        let mut p = stored.work();
+        let n = n_ug.min((c.solid[MINERAL].0 - p.nh4 - p.no3).max(0));
+        p.nh4 += n;
         *stored = Patch::store(&p);
         n
     }
