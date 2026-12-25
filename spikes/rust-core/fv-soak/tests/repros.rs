@@ -915,8 +915,9 @@ fn air_over_standing_water_stays_normal() {
 /// is put down, yet when a stone block's ground turns from coarse to fine, the air
 /// in its pores is up to 3,063 °C hotter than the stone (4,467 °C when found).
 /// The general limit on a gas's temperature can miss that, so the air in every
-/// stone here must stay within 50 K of its stone. (With nothing burning they are
-/// under 1 K apart in most valleys.) Four timings, so that no fix elsewhere can
+/// stone here must stay within 50 K of its stone. That is a check of stability, not
+/// a physical limit: twice the most seen in nine other valleys with such blocks
+/// (0 to 3 K in seven, 17 and 26 K in two, 25 Dec), and far below the fault. Four timings, so that no fix elsewhere can
 /// hide it by moving the scene a little: 730 to 3,063 K on 25 Dec.
 #[test]
 fn stone_air_stays_cool_when_its_ground_turns_fine() {
