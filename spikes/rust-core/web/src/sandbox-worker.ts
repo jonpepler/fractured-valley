@@ -214,6 +214,10 @@ self.onmessage = async ({ data }: MessageEvent<ToWorker>) => {
         break
       }
       case 'load': {
+        // A loaded world (a peer joining late) waits, paused, until it is told
+        // to run: the tick loop runs on a timer and could otherwise take a
+        // tick of its own between this and the page's next message.
+        paused = true
         if (!fv) await init(data.threads)
         sim?.free()
         sim = null

@@ -107,6 +107,8 @@ api.load = (bytes: ArrayBuffer) => {
   error = ''
   const m: ToWorker = { type: 'load', bytes, threads: +$<HTMLInputElement>('threads').value }
   worker.postMessage(m, [bytes])
+  // The worker starts a loaded world paused: so does the pause button.
+  setPaused(true)
 }
 /** Draw only when asked from now on (or again every frame): a test can
  * stop the drawing, ask for one frame and wait for it to be drawn
