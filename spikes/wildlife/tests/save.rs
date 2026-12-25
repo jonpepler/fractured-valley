@@ -228,7 +228,7 @@ fn the_save_format_is_named_and_goes_up_with_the_layout() {
     let mut b = MindBrain::new();
     b.adopt(&s);
     let data = save::brain_bytes(&b);
-    assert_eq!((save::BRAIN_FORMAT, data.len()), (10, 1418), "what a mind saves has changed: raise the format number");
+    assert_eq!((save::BRAIN_FORMAT, data.len()), (11, 1422), "what a mind saves has changed: raise the format number");
     // (The format is the section's first number, a zig-zag varint: one byte while it is under 64.)
     assert_eq!(data[0] as i64, save::BRAIN_FORMAT * 2);
     let mut old = data.clone();
