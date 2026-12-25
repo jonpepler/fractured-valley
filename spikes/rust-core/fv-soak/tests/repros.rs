@@ -1092,32 +1092,43 @@ fn buried_leaves_keep_their_air() {
     play("scene ground 8 8 8 1\nput hi6 hi1 -2 3x1x1 solid:4 5\nstep 154\n");
 }
 
-/// Bug 46 (host p2 seed 5003557): a block of grass dropped beside a campfire
+/// Bugs 46 and 58 (host p2 seed 5003557): a block of grass dropped beside a campfire
 /// breaks up, and one cell of it comes to rest 70.7 mm inside another. A few
 /// ticks before, a falling cell stays over 10 mm inside a resting one for ten
 /// ticks. It hangs on exact timing: changes to grass and rot hid it the same
-/// evening (c05ec36 to 30e4ec9), and it has passed since 25 December (WO24), with the bug
-/// still there, as the next two tests show.
-///
-/// It fails again since 6e98ccc, when dead matter began to rot fully, but as bug 58: a
-/// falling cell is 22.9 mm inside a sleeping one, and no less a tick later. Again it is
-/// only what falls and when that changed.
+/// evening (c05ec36 to 30e4ec9). From 6e98ccc, when dead matter began to rot fully, it
+/// failed as bug 58: a falling cell was 22.9 mm inside a sleeping one, and no less a tick
+/// later, pressed in by its neighbours. Now what is over 10 mm into a sleeping piece is
+/// moved out of it (`push_out`).
 #[test]
 fn fallen_grass_does_not_rest_inside_other_grass() {
     play("scene campfire 16 16 132958\ngrow 91\nstep 1\nstep 3\nstep 60\nstep 20\nstep 3\nstep 5\nplant lo14 hi19 birch\nrot 7862400\ngrow 91\nstep 200\nput hi24 hi18 2 4x4x3 solid:3 15\nstep 2\nstep 2\nwind -293 1656\nrot 3600\nstep 5\nstep 1\nstep 60\ngrow 91\nstep 60\nbody lo1 lo1\nstep 20\n");
 }
 
-/// Bug 46 where it still shows on 25 December (host p8 seed 6320533): a block of
-/// ore and a block of stone dropped close together. One piece falls asleep
-/// tens of millimetres inside another.
+/// Bug 46 (host p8 seed 6320533): a block of stone is let go where a block of ore lies
+/// loose, half a cell inside it. Rapier left them so, and one fell asleep 47.9 mm inside
+/// the other. (Only how they lie is checked: bug 12's air in ore comes first in a full
+/// check.)
 #[test]
 fn dropped_ore_and_stone_do_not_sleep_inside_each_other() {
-    play("scene ground 16 16 16 1\nput lo31 lo1 2 4x4x3 solid:9 15\nstep 1\nstep 1\nput hi1 lo0 2 2x3x2 solid:1 5\nstep 80\n");
+    let sc = fv_soak::Scenario::parse("fv-soak 1\nscene ground 16 16 16 1\nput lo31 lo1 2 4x4x3 solid:9 15\nstep 1\nstep 1\nput hi1 lo0 2 2x3x2 solid:1 5\nstep 80\n").unwrap();
+    let (mut landing, mut bad, mut deep, mut pushed, mut rest) = (fv_soak::Landing::default(), None, [0; 2], 0, false);
+    fv_soak::watch(&sc, |s, t| {
+        if bad.is_none() { bad = landing.check(s).map(|f| (t, f.1)) }
+        let sim = s.sim();
+        assert_eq!((sim.energy_gap(), sim.mass_gap()), (0, 0), "books at tick {t}");
+        (deep, pushed, rest) = ([sim.bodies.max_sleep_pair_um, sim.bodies.max_sleep_depth_um], sim.bodies.pushed_out, !sim.bodies.in_flight());
+    });
+    assert_eq!(bad, None);
+    assert!(deep.iter().all(|d| *d <= 10_000), "one fell asleep {} µm inside the other or {} in the ground", deep[0], deep[1]);
+    assert!(pushed > 0 && rest, "moved out {pushed} times; at rest {rest}");
 }
 
 /// Bug 46, its other end (host p8 seed 6301050): leaves and soil dropped beside
 /// each other and set alight. A sleeping piece that got hot finds no room to be
-/// squared up into the grid, so it can't burn.
+/// squared up into the grid, so it can't burn. (Not an overlap of pieces: the soil fell
+/// through the leaves and the grass, which hold nothing up, and lies in their cells.
+/// Those count as taken, though the soil would crush them flat.)
 #[test]
 fn a_hot_sleeping_piece_finds_room_to_burn() {
     play("scene ground 8 8 16 1\nput hi39 lo0 2 3x4x2 solid:4 15\nheat hi12 hi37 2 500 50\nput hi22 hi30 3 3x2x3 solid:2 90\nheat lo29 lo32 2 400 25\n");

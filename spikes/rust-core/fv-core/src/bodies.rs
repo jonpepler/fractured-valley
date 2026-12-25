@@ -104,7 +104,12 @@ const DOMINANT_RATIO: f32 = 4.0;
 /// physics before it is moved back out (see `step`): what Rapier itself leaves alone, at
 /// any size of cell.
 const PUSH_UM: i64 = 5_000;
-/// The most times `push_out` moves one piece out of the ground before it
+/// The same into a sleeping piece: the most one may fall asleep in another (the lead's
+/// bound, 13 Dec 2026). Not `PUSH_UM`: Rapier leaves two things 5 mm into each other and
+/// comes down to that from above, so in any pile that would push every tick and use up
+/// `PUSH_CAP`. In metres at any size of cell, as Rapier's 5 mm is.
+const PIECE_PUSH_UM: u64 = 10_000;
+/// The most times `push_out` moves one piece out of the ground or a sleeping one before it
 /// is left to the solver alone (a piece pushed out of a wedge it falls back
 /// into would otherwise never come to rest): it then sleeps where it lies if
 /// the rule holds it there, and tips or slips on if not.
@@ -161,7 +166,7 @@ pub struct Piece {
     /// reach of where its centre of mass and rotation were at the start.
     /// Awake pieces only, so not in the hash or checkpoints.
     pub rock: Option<(u32, Vector, Rotation)>,
-    /// Times `push_out` has moved it out of the ground since it was let go
+    /// Times `push_out` has moved it out of the ground or a sleeping piece since it was let go
     /// or last woke (at most `Bodies::push_cap`). Awake pieces only.
     pub pushes: u32,
 }
@@ -420,7 +425,7 @@ pub struct Bodies {
     /// Piece-ticks a light piece dominated a heavy one resting on it (a
     /// run statistic).
     pub dominant: u64,
-    /// Moving pieces moved back out of the ground after a tick's physics,
+    /// Moving pieces moved back out of the ground or a sleeper after a tick's physics,
     /// and the deepest one was, µm (run statistics).
     pub pushed_out: u64,
     pub max_push_um: u64,
@@ -1132,7 +1137,9 @@ impl Bodies {
 
     /// A moving piece the solver (or a tip or slip) left more than
     /// `PUSH_UM` into the ground (a light piece under a heavy one at
-    /// impact; #54) is moved back out: by its depth (or twice it, at most
+    /// impact; #54), or more than `PIECE_PUSH_UM` into a sleeping piece
+    /// (pressed in by others coming down on it, #58, or let go inside it,
+    /// #46), is moved back out: by its depth (or twice it, at most
     /// `PUSH_MAX_M` a move), up first, then sideways, the first move that
     /// leaves it within `PUSH_UM` of the ground and of every sleeping piece
     /// (exact separating axes), else the least deep; up to 4 moves while
@@ -1152,19 +1159,32 @@ impl Bodies {
         skip.extend(self.unheld.iter().copied());
         let pose = *self.physics.bodies[self.pieces[i].handle].position();
         let d = depth_in_solid(w, &skip, &pose, &self.pieces[i].cells, false);
-        if !d.over_um(PUSH_UM as u64) { return }
         // A move is scored by its depth in the ground and in any sleeping
         // piece, so it isn't moved into one.
         let id = self.pieces[i].id;
-        let sleepers: Vec<Vec<[crate::support::P3; 8]>> = self.pieces.iter().filter(|o| o.asleep.is_some() && o.id != id).map(|o| piece_boxes(self.physics.bodies[o.handle].position(), &o.cells, false)).collect();
+        // One at rest that has waited its longest for this one to move off, and sleeps or
+        // settles next, counts as asleep; of two that wait so for each other the lighter
+        // goes (the later, if alike). (`waits` is kept if it moves again, so at rest too.)
+        let me = &self.pieces[i];
+        let waited = |p: &Piece| p.waits >= MAX_WAITS && (p.still >= SETTLE_TICKS || self.physics.bodies[p.handle].is_sleeping());
+        let yields = |o: &Piece| waited(o) && (!waited(me) || (o.mass, me.id) > (me.mass, o.id));
+        // (Only those the moves below could bring it to: `reach` is as far as any point of
+        // a piece is from its origin.)
+        let reach = |p: &Piece| (0..3).map(|a| p.cells.iter().map(|(o, _)| o[a].abs() + 1).max().unwrap_or(0).pow(2) as f32).sum::<f32>().sqrt() * CELL_M;
+        let far = reach(me) + 5.0 * PUSH_MAX_M;
+        let near = |o: &Piece| (self.physics.bodies[o.handle].position().translation - pose.translation).length() <= far + reach(o);
+        let sleepers: Vec<Vec<[crate::support::P3; 8]>> = self.pieces.iter().filter(|o| o.id != id && (o.asleep.is_some() || yields(o)) && near(o)).map(|o| piece_boxes(self.physics.bodies[o.handle].position(), &o.cells, false)).collect();
+        if sleepers.is_empty() && !d.over_um(PUSH_UM as u64) { return }
         let cells = self.pieces[i].cells.clone();
-        let depth = |p: &Pose| -> crate::support::Depth {
-            let g = depth_in_solid(w, &skip, p, &cells, false);
+        // (With its depth in the ground, `g`, already found.)
+        let depth = |p: &Pose, g: crate::support::Depth| -> crate::support::Depth {
             if sleepers.is_empty() { return g }
             let me = piece_boxes(p, &cells, false);
             sleepers.iter().map(|o| depth_among(&me, o)).fold(g, |a, b| if b > a { b } else { a })
         };
-        let start = depth(&pose);
+        let start = depth(&pose, d);
+        if !d.over_um(PUSH_UM as u64) && !start.over_um(PIECE_PUSH_UM) { return }
+        let box_um = (CELL_M as f64 * 1e6).round() as i64;
         let mut best = (start, pose);
         for _ in 0..4 {
             if !best.0.over_um(PUSH_UM as u64) { break }
@@ -1180,7 +1200,13 @@ impl Bodies {
             'find: for k in [1.0f32, 1.25, 1.5, 2.0] {
                 for dir in [Vector::new(0.0, 0.0, 1.0), Vector::new(1.0, 0.0, 0.0), Vector::new(-1.0, 0.0, 0.0), Vector::new(0.0, 1.0, 0.0), Vector::new(0.0, -1.0, 0.0)] {
                     let moved = Pose::from_parts(p0.translation + dir * (m * k).min(PUSH_MAX_M), p0.rotation);
-                    let e = depth(&moved);
+                    let g = depth_in_solid(w, &skip, &moved, &cells, false);
+                    // (Never out of a piece by going into the ground, nor out of the box:
+                    // the ground goes on past its sides, which `g` doesn't see.)
+                    if g.over_um(PUSH_UM as u64) && g > d { continue }
+                    let com = piece_com(&moved, &cells);
+                    if (0..2).any(|a| com[a] < 0 || com[a] >= [w.nx, w.ny][a] as i64 * box_um) { continue }
+                    let e = depth(&moved, g);
                     if !e.over_um(PUSH_UM as u64) { best = (e, moved); break 'find }
                     if e < best.0 { best = (e, moved) }
                 }
@@ -1196,9 +1222,11 @@ impl Bodies {
             }
             self.physics.bodies[self.pieces[i].handle].set_position(best.1, true);
             self.pieces[i].pushes += 1;
+            // (Out of a sleeper it comes to rest anew, where the solver has yet to see it.)
+            if start.over_um(PIECE_PUSH_UM) && !d.over_um(PUSH_UM as u64) { self.pieces[i].still = 0 }
             if self.pieces[i].pushes == self.push_cap { self.push_capped += 1 }
             self.pushed_out += 1;
-            self.max_push_um = self.max_push_um.max(d.um().round() as u64);
+            self.max_push_um = self.max_push_um.max(start.um().round() as u64);
         }
     }
 
@@ -2591,8 +2619,11 @@ fn piece_boxes(pose: &Pose, piece: &[([i32; 3], Cell)], cells: bool) -> Vec<[cra
 
 /// The deepest any of boxes `a` is in any of boxes `b` (exact).
 fn depth_among(a: &[[crate::support::P3; 8]], b: &[[crate::support::P3; 8]]) -> crate::support::Depth {
+    // (Boxes whose extents don't meet are not in each other: the quick look first.)
+    let ends = |c: &[crate::support::P3; 8]| -> [[i64; 2]; 3] { core::array::from_fn(|k| [c.iter().map(|q| q[k]).min().unwrap(), c.iter().map(|q| q[k]).max().unwrap()]) };
+    let far: Vec<[[i64; 2]; 3]> = b.iter().map(ends).collect();
     let mut worst = crate::support::Depth::NONE;
-    for x in a { for y in b { let (d, _) = crate::support::depth_between(x, y); if d > worst { worst = d } } }
+    for x in a { let e = ends(x); for (y, f) in b.iter().zip(&far) { if (0..3).any(|k| e[k][1] <= f[k][0] || f[k][1] <= e[k][0]) { continue } let (d, _) = crate::support::depth_between(x, y); if d > worst { worst = d } } }
     worst
 }
 
