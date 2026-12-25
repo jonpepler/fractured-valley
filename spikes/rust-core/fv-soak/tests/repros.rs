@@ -984,6 +984,31 @@ fn a_burning_scrap_of_grass_stays_warm() {
     play("scene valley 8 791110\nheat hi0 lo1 0 250 20\ngrow 91\nstep 25\n");
 }
 
+/// Bug 65, for its fix (lead, 25 Dec): lit grass burns in proportion to what
+/// is there. A 46 mg scrap, a third of a tuft and a full one, each dry, at
+/// 150 °C and with its front a third of the way through, lose the same share
+/// of what can burn in a tick. (The scrap loses 25 times the full tuft's.)
+#[test]
+fn grass_of_any_size_burns_in_proportion_to_what_is_left() {
+    use fv_core::{chem, cell::Cell, substance::*, tables::tables, units::*};
+    let subs = table();
+    let full = subs[GRASS as usize].full_mass.0;
+    let share = |solid: i64| {
+        let mut c = Cell::air(celsius(15), &subs);
+        c.substance = GRASS;
+        for (m, part) in c.solid.iter_mut().zip(subs[GRASS as usize].composition) { m.0 = solid * part / 1000 }
+        c.set_temperature(celsius(150), &subs);
+        c.lit = true;
+        c.front = 21_845;
+        chem::pyrolysis_rate(&c, &subs, tables()).0 as f64 / c.solid[0].0 as f64
+    };
+    let whole = share(full);
+    for solid in [46_000, full / 3] {
+        let ratio = share(solid) / whole;
+        assert!((0.8..=1.25).contains(&ratio), "{} mg of grass burns {ratio:.1} times as fast for its size as a full tuft of {} mg", solid / 1000, full / 1000);
+    }
+}
+
 /// Bug 30 with no room or burrow (host p8 seed 6320281): three cells of leaves
 /// at 5 °C, buried two cells deep in 15 °C ground, lose all but a few mg of
 /// their air in six seconds, and their water then freezes. Put in at the

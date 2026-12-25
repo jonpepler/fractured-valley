@@ -287,3 +287,104 @@ pub fn check_mirror_strip(seed: u64) -> Result<(), String> {
     }
     Ok(())
 }
+
+/// One bit of fuel of any size on open ground, a flame held to it (lead, 25 Dec: every fire until then was of full tufts, so scraps
+/// that froze as they burnt went unseen, bug 65).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Scrap {
+    pub seed: u32, pub substance: u8,
+    /// Its solid, of a full cell's; of that, burnt to char and ash; its water,
+    /// of its solid. All in thousandths.
+    pub size: i64, pub burnt: i64, pub moist: i64,
+    /// mm/s along x.
+    pub wind: i64,
+    /// J a tick held to it for the first `hold` ticks.
+    pub joules: i32, pub hold: u32,
+    pub night: bool,
+}
+
+/// Air can't cool a dry thing below itself; a clear sky takes a few K more.
+pub const DRY_BELOW_AIR_K: f64 = 5.0;
+/// Its water drying into bone-dry air at 15 °C takes a wet thing to about
+/// 1 °C (the wet bulb), and no lower.
+pub const WET_BELOW_AIR_K: f64 = 15.0 + DRY_BELOW_AIR_K;
+/// Radiation comes in random packets, so a tiny thing's temperature jumps from
+/// tick to tick (58 mg of char: 23 K in one). Those limits are for the mean of
+/// this many ticks; in any one tick it may be this much colder still.
+pub const MEAN_TICKS: usize = 10;
+pub const PACKET_K: f64 = 40.0;
+
+impl Scrap {
+    pub fn random(seed: u64) -> Scrap {
+        let mut r = Rng::new(seed ^ 0x5c4a);
+        // Any size from 1/200 of a full cell up, as many small as large.
+        let size = (5.0 * 200f64.powf(r.range(0, 1000) as f64 / 1000.0)) as i64;
+        Scrap { seed: seed as u32, substance: r.pick(&[GRASS, GRASS, GRASS, LEAVES, KINDLING, MOSS]), size,
+            burnt: r.pick(&[0i64, 0, 200, 600, 900]), moist: r.pick(&[0i64, 100, 300, 900]), wind: r.pick(&[0i64, 700, 1_500, 4_000]),
+            joules: r.pick(&[20, 100, 250, 500]), hold: r.pick(&[1, 2, 6, 12, 40]), night: r.chance(300) }
+    }
+
+    fn cell(&self, subs: &[Substance]) -> Cell {
+        use fv_core::units::Mass;
+        let s = &subs[self.substance as usize];
+        let t = Temperature(288_150);
+        let all = s.full_mass.0 * self.size / 1000;
+        // (The burnt part as the ledger's scraps: five of char to one of ash.)
+        let dead = all * self.burnt / 1000;
+        let live = all - dead;
+        let part = |i: usize| live * s.composition[i] / 1000;
+        let mut c = Cell::air(t, subs);
+        c.substance = self.substance;
+        c.solid = [Mass(part(0)), Mass(part(1) + dead * 5 / 6), Mass(live - part(0) - part(1) + dead - dead * 5 / 6)];
+        c.water = Mass(all * self.moist / 1000);
+        c.set_temperature(t, subs);
+        c
+    }
+}
+
+/// While it burns and after, neither its surface nor its core may be colder
+/// than the air by more than its own drying water and the sky explain.
+pub fn check_scrap(p: &Scrap) -> Result<(), String> {
+    // (A small box: more threads only get in each other's way.)
+    let threads = fv_core::world::THREADS.swap(1, core::sync::atomic::Ordering::Relaxed);
+    let r = burn_scrap(p);
+    fv_core::world::THREADS.store(threads, core::sync::atomic::Ordering::Relaxed);
+    r
+}
+
+fn burn_scrap(p: &Scrap) -> Result<(), String> {
+    let mut w = fv_wasm::sandbox::flat(8, 8, 16, p.seed as u64);
+    let subs = w.subs.clone();
+    let (x, y) = (4, 4);
+    let z = (0..w.nz).rev().find(|&z| w.get(x, y, z).has_solid() && w.get(x, y, z).substance != GRASS).unwrap() + 1;
+    for k in 0..w.nx * w.ny { let (i, j) = (k % w.nx, k / w.nx); if w.get(i, j, z).has_solid() { w.set(i, j, z, Cell::air(w.ambient, &subs)) } }
+    w.set(x, y, z, p.cell(&subs));
+    let ambient = w.ambient.celsius_f64();
+    let mut sim = Sim::new(w, if p.night { Sky::NIGHT } else { Sky::afternoon() });
+    sim.flow.wind_mean = [p.wind, 0];
+    let mut s = Sandbox::from_sim(sim);
+    // The last tick it was wet: dew too, and the smoke's own steam.
+    let mut wet = 0;
+    // How much colder than the air it is, past what's explained: surface, core.
+    let mut below: Vec<[f64; 2]> = Vec::new();
+    let trace = std::env::var_os("FV_SCRAP_TRACE").is_some();
+    for i in 0..200 {
+        if i < p.hold { s.heat(x as i32, y as i32, z as i32, p.joules); }
+        s.step(1);
+        let c = *s.sim().world.get(x, y, z);
+        if c.substance != p.substance || !c.has_solid() { return Ok(()) }
+        if trace { eprintln!("{} surface {:.1} core {:.1} gas {:.1} solid {:?} water {} vapour {} droplets {} front {} lit {}", i + 1, c.surface_temperature(&subs).celsius_f64(), c.solid_temperature(&subs).celsius_f64(), c.gas_temperature().celsius_f64(), c.solid.map(|m| m.0), c.water.0, c.gas[3].0, c.gas[6].0, c.front, c.lit) }
+        let air = ambient.min(c.gas_temperature().celsius_f64());
+        if c.water.0 > 0 { wet = i }
+        let may = if i <= wet + MEAN_TICKS as u32 { WET_BELOW_AIR_K } else { DRY_BELOW_AIR_K };
+        let (surface, core) = (c.surface_temperature(&subs).celsius_f64(), c.solid_temperature(&subs).celsius_f64());
+        below.push([air - surface - may, air - core - may]);
+        let last = &below[below.len().saturating_sub(MEAN_TICKS)..];
+        let mean = |k: usize| last.iter().map(|b| b[k]).sum::<f64>() / last.len() as f64;
+        let low = |k: usize| last[last.len() - 1][k] > PACKET_K || last.len() == MEAN_TICKS && mean(k) > 0.0;
+        if low(0) || low(1) {
+            return Err(format!("scraps {}: {p:?}, tick {}: surface {surface:.1} °C, core {core:.1} °C in air at {air:.1} °C; ({}), solid {:?} µg, water {} µg, front {}, lit: {}", p.seed, i + 1, subs[p.substance as usize].name, c.solid.map(|m| m.0), c.water.0, c.front, c.lit));
+        }
+    }
+    Ok(())
+}

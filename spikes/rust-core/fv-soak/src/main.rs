@@ -137,6 +137,14 @@ fn main() {
             for p in cases { match meta::check_placement(&p) { Ok(()) => println!("ok   {}", p.text()), Err(e) => { bad += 1; println!("FAIL {e}") } } }
             if bad > 0 { std::process::exit(1) }
         }
+        "scraps" => {
+            // fv-soak scraps FROM [TO]: one bit of burning fuel of any size a seed.
+            let f: u64 = args.get(2).and_then(|s| s.parse().ok()).expect("fv-soak scraps FROM [TO]");
+            let t: u64 = args.get(3).and_then(|s| s.parse().ok()).unwrap_or(f + 1);
+            let bad = (f..t).filter_map(|seed| meta::check_scrap(&meta::Scrap::random(seed)).err()).inspect(|e| println!("FAIL {e}")).count();
+            println!("{} scraps, {bad} FAIL", t - f);
+            if bad > 0 { std::process::exit(1) }
+        }
         "hashes" => {
             // The hash after every action, one per line (no checks: for
             // comparing builds, e.g. native against wasm32).
@@ -216,6 +224,8 @@ fn soak(args: &[String], opts: Opts) {
         let r = r.and_then(|o| if seed % 8 != 0 { Ok(o) } else { meta::check_mirror_strip(seed).map(|_| o).map_err(|e| Failure { action: usize::MAX, tick: 0, kind: "meta_strip".into(), detail: e }) });
         // One random structure: more load must never make it safer.
         let r = r.and_then(|o| loads::check(&loads::Frame::random(seed)).map(|_| o).map_err(|e| Failure { action: usize::MAX, tick: 0, kind: "meta_load".into(), detail: format!("loads {seed} {}: {e}", seed + 1) }));
+        // Four bits of burning fuel, from a scrap to a full cell.
+        let r = r.and_then(|o| (seed * 4..seed * 4 + 4).try_for_each(|k| meta::check_scrap(&meta::Scrap::random(k))).map(|_| o).map_err(|e| Failure { action: usize::MAX, tick: 0, kind: "meta_scrap".into(), detail: e }));
         let r = r.and_then(|o| frost.take().map_or(Ok(o), Err));
         let secs = t.elapsed().as_secs_f64();
         match r {
@@ -235,7 +245,7 @@ fn soak(args: &[String], opts: Opts) {
                 if f.kind.starts_with("meta") && seen.insert(s.clone()) {
                     let dir = out.join("repros").join(format!("{}-{s}-seed{seed}", date()));
                     std::fs::create_dir_all(&dir).unwrap();
-                    std::fs::write(dir.join("failure.txt"), format!("fractured-valley commit: {commit}\nseed: {seed}\n{f:#?}\n\nreplay: cargo run --release -p fv-soak -- {}\n", { let what = f.detail.split(':').next().unwrap_or(""); if f.kind == "meta_load" { what.to_string() } else { format!("meta '{what}'") } })).unwrap();
+                    std::fs::write(dir.join("failure.txt"), format!("fractured-valley commit: {commit}\nseed: {seed}\n{f:#?}\n\nreplay: cargo run --release -p fv-soak -- {}\n", { let what = f.detail.split(':').next().unwrap_or(""); if f.kind == "meta_load" || f.kind == "meta_scrap" { what.to_string() } else { format!("meta '{what}'") } })).unwrap();
                 } else if seen.insert(s.clone()) {
                     // (Not a slow tick: each try would take minutes.)
                     let (small, g) = if f.kind == "slow_tick" { (sc.clone(), f.clone()) } else { shrink(&sc, &f, &Opts { threads: if f.kind == "thread_hash" { 0 } else { 1 }, ..opts }, shrink_runs) };
