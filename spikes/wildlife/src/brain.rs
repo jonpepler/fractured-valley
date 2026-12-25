@@ -217,6 +217,19 @@ fn feeds_brood(nest: Option<(i32, i32)>, px: i32, py: i32) -> bool {
 /// A fox mousing works its known vole ground at dusk and night and ranges between patches of it
 /// (Macdonald 1987 [S]; red foxes travel 3.9-12 km a day, Meia & Weber 1995 [S, abstract]).
 /// The mind still decides everything else: anything it chooses other than staying ends the search.
+/// Whether a stay (`STAY_TICKS`) at a ground that pays `rate` brings in at least what the walk there burns, `d` cm in today's snow [D].
+///
+/// Without it, once an animal's average had worn off to nothing any remembered ground was up to it, one it had just seen empty too. In January 1963,
+/// voles under 25 cm of snow, two foxes went to and fro between grounds just out of sight of each other, 30-50 km a day within 224 by 64 m,
+/// and burnt a full coat of fat in 12 days.
+fn pays_the_walk(sim: &Sim, a: &crate::body::Animal, rate: i64, d: i64) -> bool {
+    let sp = a.species();
+    // (`rate`: diet weight per mille × share of a full bite per mille. A meat eater's food is taken as lean, any other's as plants.)
+    let bite_mj = if sp.diet.voles > 0 { sp.bite_mg * Sub::Lean.energy() * sp.assim_meat } else { sp.bite_mg * Sub::Plant.energy() * sp.assim_plant } / 1000;
+    let brings = rate as i128 * bite_mj as i128 * STAY_TICKS as i128 / 1_000_000;
+    brings >= (sp.cot_mj_cm * d * crate::climate::walk_pm(a.sp, sim.valley.snow) / 1000) as i128
+}
+
 fn quest_target(sim: &Sim, p: &Patches, a: &crate::body::Animal, w: &Wild, nest: Option<(i32, i32)>) -> (i32, i32) {
     let sp = a.species();
     let pc = PATCH * TILE_CM;
@@ -229,7 +242,7 @@ fn quest_target(sim: &Sim, p: &Patches, a: &crate::body::Animal, w: &Wild, nest:
         let (pi, rate) = (e.0, faded(a.sp, e, sim.tick));
         let (px, py) = (pi as i32 % p.pw, pi as i32 / p.pw);
         let d = (px - pcx).abs().max((py - pcy).abs());
-        if d <= r || rate < bar || !feeds_brood(nest, px, py) { continue; }
+        if d <= r || rate < bar || !feeds_brood(nest, px, py) || !pays_the_walk(sim, a, rate, d as i64 * pc as i64) { continue; }
         let net = rate * STAY_TICKS / (STAY_TICKS + d as i64 * pc as i64 / walk);
         if best.is_none_or(|b| (net, std::cmp::Reverse(pi)) > (b.0, std::cmp::Reverse(b.1))) { best = Some((net, pi)); }
     }
@@ -1898,6 +1911,27 @@ mod tie_tests {
 #[cfg(test)]
 mod memory_tests {
     use super::*;
+    /// A starving fox whose expectations have worn off to nothing doesn't walk back to ground it knows for empty: a stay there would not
+    /// bring in what the walk burns. It goes to one that would.
+    #[test]
+    fn a_fox_does_not_walk_back_to_empty_ground() {
+        let mut s = Sim::new(3, 120, 40);
+        s.place(crate::species::FOX_I, true, 700, 10 * TILE_CM, 20 * TILE_CM);
+        s.close_books();
+        let mut b = MindBrain::new();
+        b.adopt(&s);
+        b.index(&s);
+        let p = b.patches.as_ref().unwrap();
+        let ground = 5 * p.pw as u32 + 25;
+        let mut goes = |paid: i32| {
+            b.minds[0].mind.forage_rate = 0;
+            b.minds[0].fed = vec![(ground, paid, s.tick)];
+            let (x, y) = quest_target(&s, p, &s.animals[0], &b.minds[0], None);
+            (y / (PATCH * TILE_CM)) as u32 * p.pw as u32 + (x / (PATCH * TILE_CM)) as u32 == ground
+        };
+        // (720 m: 26 kJ on bare ground, 7.5 mg of lean a tick for an hour; a full bite is 1,000 mg.)
+        assert_eq!([0, 1, 3_000, 30_000].map(&mut goes), [false, false, false, true], "goes back to ground that paid 0, 1, 3,000 and 30,000");
+    }
     /// A roe deer with nothing worth eating in sight goes back to a ground out of sight that paid half as much again as its average, for
     /// a little over three days; after four, the pull of the place has faded too far (half every 5.6 days, `faded`) and it looks for new ground.
     /// By the rule for the other species it would still go back.
