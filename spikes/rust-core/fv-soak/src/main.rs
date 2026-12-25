@@ -47,7 +47,7 @@ fn main() {
     match cmd {
         "gen" => {
             let seed: u64 = args.get(2).and_then(|s| s.parse().ok()).expect("seed");
-            let p = if args.get(3).map(String::as_str) == Some("short") { Profile::SHORT } else { Profile::SOAK };
+            let p = Profile::named(args.get(3).map(String::as_str));
             print!("{}", generate(seed, p).to_text());
         }
         "run" => {
@@ -177,7 +177,7 @@ fn soak(args: &[String], opts: Opts) {
     let saved: Option<u64> = std::fs::read_to_string(&ckpt).ok().and_then(|s| s.trim().parse().ok());
     let from = arg(args, "--from").and_then(|s| s.parse().ok()).max(saved).unwrap_or(0);
     let minutes: f64 = arg(args, "--minutes").and_then(|s| s.parse().ok()).unwrap_or(5.0);
-    let mut prof = if arg(args, "--profile").as_deref() == Some("short") { Profile::SHORT } else { Profile::SOAK };
+    let mut prof = Profile::named(arg(args, "--profile").as_deref());
     prof.interior_plants = args.iter().any(|a| a == "--interior-plants");
     if let Some(v) = arg(args, "--valleys").and_then(|s| s.parse().ok()) { prof.valley_per_mille = v }
     let threads = !args.iter().any(|a| a == "--no-threads");
@@ -255,7 +255,7 @@ fn soak(args: &[String], opts: Opts) {
                     std::fs::write(dir.join("shrunk.txt"), small.to_text()).unwrap();
                     std::fs::write(dir.join("failure.txt"), format!(
                         "fractured-valley commit: {commit}\nseed: {seed} (profile {prof:?})\noriginal: {f:#?}\nshrunk: {g:#?}\n\nreplay:\n  cd spikes/rust-core && cargo run --release -p fv-soak -- run <this dir>/shrunk.txt\n  regenerate: cargo run --release -p fv-soak -- gen {seed}{}\n",
-                        if prof.max_side == Profile::SHORT.max_side { " short" } else { "" })).unwrap();
+                        prof.name())).unwrap();
                     std::fs::write(dir.join("test.rs"), test_source(&format!("soak_{}", s.replace('-', "_")), &small, &g, &commit)).unwrap();
                     eprintln!("  shrunk to {} actions, {} ticks -> {}", small.actions.len(), small.ticks(), dir.display());
                 }
