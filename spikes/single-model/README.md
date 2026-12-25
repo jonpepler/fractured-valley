@@ -30,6 +30,10 @@ cargo gpu build --auto-install-rust-toolchain --shader-crate kernels --output-di
 # the per-operation fuzz kernel (same toolchain)
 cargo gpu build --auto-install-rust-toolchain --shader-crate ops --output-dir out-ops && cp out-ops/ops.spv .
 
+# tell the check on every push what each was built from
+node ../../ci/shaders/prebuilt.mjs --built spikes/single-model/kernels.spv
+node ../../ci/shaders/prebuilt.mjs --built spikes/single-model/ops.spv
+
 # tests: CPU, GPU (lavapipe), and the word arithmetic against native
 VK_ICD_FILENAMES=/usr/share/vulkan/icd.d/lvp_icd.json cargo test --release -p host
 cargo test --release -p host --features soft --test equal

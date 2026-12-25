@@ -22,6 +22,11 @@ jobs:
         run: |
           node ci/determinism/vendored.mjs --selftest
           node ci/determinism/vendored.mjs
+      - name: Every prebuilt shader was built from its source as it is now (ci/shaders)
+        if: always()
+        run: |
+          node ci/shaders/prebuilt.mjs --selftest
+          node ci/shaders/prebuilt.mjs
       - uses: pnpm/action-setup@v4
         if: always()
       - name: Lint, and that the lint can see
