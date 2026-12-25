@@ -9,6 +9,7 @@
 //! put them at the clip's start, given what they are doing, and stepped every
 //! tick; over a clip of seconds the minds (240 s and 15 s ticks) don't move on.
 
+use crate::scale::{S, K, M2C, CELL_M, FACE_M2, C2CM};
 use crate::bodies::{Actor, Want};
 use fv_body::{Act, Bodies};
 use fv_core::rad::Sky;
@@ -123,7 +124,7 @@ pub fn run(w: &World, s: Spec) {
             Want::Move(v) => {
                 // Walk on along the mind's heading, to the window's edge at most.
                 let (x, y) = (a.at[0] - cx, a.at[1] - cy);
-                let (gx, gy) = match a.goal { Some(g) => (g[0] - cx, g[1] - cy), None => (x + a.heading.cos() * 60.0, y + a.heading.sin() * 60.0) };
+                let (gx, gy) = match a.goal { Some(g) => (g[0] - cx, g[1] - cy), None => (x + a.heading.cos() * 6.0 * M2C, y + a.heading.sin() * 6.0 * M2C) };
                 let goal = [(gx.clamp(2.0, side as f32 - 3.0) * um) as i64, (gy.clamp(2.0, side as f32 - 3.0) * um) as i64];
                 // With a next-tick goal, walk at the pace that gets there in
                 // the mind's 240 s tick: at least a slow stroll (0.5 m/s),
@@ -197,7 +198,7 @@ pub fn run(w: &World, s: Spec) {
             b.0 += 1; b.1 = b.1.min(x); b.2 = b.2.max(x); b.3 = b.3.min(y); b.4 = b.4.max(y);
             *kinds.entry(format!("{:?}", e.substance)).or_default() += 1;
         } } } }
-        for (z, (n, x0, x1, y0, y1)) in &lv { println!("clip: burning at level {z}: {n} cells over x {x0}..{x1}, y {y0}..{y1} ({:.1} x {:.1} m)", (x1 - x0 + 1) as f32 / 10.0, (y1 - y0 + 1) as f32 / 10.0) }
+        for (z, (n, x0, x1, y0, y1)) in &lv { println!("clip: burning at level {z}: {n} cells over x {x0}..{x1}, y {y0}..{y1} ({:.1} x {:.1} m)", (x1 - x0 + 1) as f32 / M2C, (y1 - y0 + 1) as f32 / M2C) }
         println!("clip: burning by substance: {kinds:?}");
     }
     {
@@ -237,10 +238,10 @@ pub fn run(w: &World, s: Spec) {
     let frames = s.seconds * 20;
     let (mut t_sim, mut t_draw) = (0.0, 0.0);
     // How far the hearth's light reaches, averaged over the filmed ticks.
-    const RADII: [f32; 6] = [3.0, 5.0, 10.0, 20.0, 30.0, 50.0];
+    let radii: [f32; 6] = [3.0, 5.0, 10.0, 20.0, 30.0, 50.0].map(|r| r * K); // 0.3 to 5 m
     let nl = s.light.len().max(1) as f32;
     let (hx, hy) = (s.light.iter().map(|c| c[0] as f32).sum::<f32>() / nl - s.corner[0] as f32, s.light.iter().map(|c| c[1] as f32).sum::<f32>() / nl - s.corner[1] as f32);
-    let mut acc = vec![(0i64, 0i64); RADII.len()];
+    let mut acc = vec![(0i64, 0i64); radii.len()];
     // The eye's adaptation run on the first picture for 3 s of frames before
     // filming, so the clip starts settled (view only: the sim isn't stepped).
     {
@@ -270,7 +271,7 @@ pub fn run(w: &World, s: Spec) {
     if std::env::var("FV_LIGHT_PROBE").is_ok() {
         // Infrared too (lead): what each cell absorbs, kept by the light when asked (view only).
         sim.light.record_bands = true;
-        println!("light probe: window box x 0..{}, y 0..{}, z 0..{} cells (all 10 cm; no coarse ground in a clip window); light leaving the box is booked as leaving the world (rad.rs)", sim.world.nx, sim.world.ny, sim.world.nz);
+        println!("light probe: window box x 0..{}, y 0..{}, z 0..{} cells (all {} cm; no coarse ground in a clip window); light leaving the box is booked as leaving the world (rad.rs)", C2CM, sim.world.nx, sim.world.ny, sim.world.nz);
     }
     for g in 0..frames + settle {
         let keep = g >= settle;
@@ -300,16 +301,19 @@ pub fn run(w: &World, s: Spec) {
                 let e = w.get(x, y, z);
                 if e.lit && c.kind != fv_core::view::AIR { println!("light trace: frame {f}: burning fuel {x},{y},{z} substance {} glow {:.3} W gas {:.0} C skin {:.0} C core {:.0} C fuel gas {} mg soot {} µg", e.substance, c.glow.iter().sum::<f32>(), e.gas_temperature().celsius_f64(), e.surface_temperature(&subs).celsius_f64(), e.solid_temperature(&subs).celsius_f64(), e.gas[fv_core::substance::Gas::Fuel as usize].0 / 1000, e.gas[fv_core::substance::Gas::Soot as usize].0) }
             }
-            let (x0, x1) = (s.light.iter().map(|c| c[0]).min().unwrap_or(0) - s.corner[0] - 1, s.light.iter().map(|c| c[0]).max().unwrap_or(0) - s.corner[0] + 1);
-            let (y0, y1) = (s.light.iter().map(|c| c[1]).min().unwrap_or(0) - s.corner[1] - 1, s.light.iter().map(|c| c[1]).max().unwrap_or(0) - s.corner[1] + 1);
-            let zlow = s.light.iter().map(|c| c[2]).min().unwrap_or(0);
-            let mut levels = Vec::new();
-            for z in zlow..(zlow + 10).min(w.nz) {
-                let mut best = (-273.0f64, 0, 0);
-                for y in y0..=y1 { for x in x0..=x1 { let t = w.get(x, y, z).gas_temperature().celsius_f64(); if t > best.0 { best = (t, x, y) } } }
-                levels.push(format!("z{z} {:.0} C at {},{}", best.0, best.1, best.2));
+            // (Not in a run with no fire: there is no hearth to look over.)
+            if !s.light.is_empty() {
+                let (x0, x1) = (s.light.iter().map(|c| c[0]).min().unwrap_or(0) - s.corner[0] - 1, s.light.iter().map(|c| c[0]).max().unwrap_or(0) - s.corner[0] + 1);
+                let (y0, y1) = (s.light.iter().map(|c| c[1]).min().unwrap_or(0) - s.corner[1] - 1, s.light.iter().map(|c| c[1]).max().unwrap_or(0) - s.corner[1] + 1);
+                let zlow = s.light.iter().map(|c| c[2]).min().unwrap_or(0);
+                let mut levels = Vec::new();
+                for z in zlow..(zlow + 10 * S).min(w.nz) {
+                    let mut best = (-273.0f64, 0, 0);
+                    for y in y0..=y1 { for x in x0..=x1 { let t = w.get(x, y, z).gas_temperature().celsius_f64(); if t > best.0 { best = (t, x, y) } } }
+                    levels.push(format!("z{z} {:.0} C at {},{}", best.0, best.1, best.2));
+                }
+                println!("light trace: frame {f}: hottest gas over the hearth ({x0}..{x1}, {y0}..{y1}) by level: {}", levels.join("; "));
             }
-            println!("light trace: frame {f}: hottest gas over the hearth ({x0}..{x1}, {y0}..{y1}) by level: {}", levels.join("; "));
             println!("light trace: frame {f}: lit cells by height z: (count, glow W, hottest gas C) {zs:?}");
             println!("light trace: frame {f}: lit cells by view kind [air, solid, porous, other] {kinds:?}; by substance {subs_lit:?}");
             println!("light trace: frame {f}: {n} lit cells, glow sum {sum:.4} W, most {top:.4} W, {over} lit over 0.005 W ({all_over} cells of any kind), hottest lit gas {hot:.0} C");
@@ -336,7 +340,7 @@ pub fn run(w: &World, s: Spec) {
             std::fs::write(&path, out).expect("light dump");
             println!("clip: light dump written to {path}");
         }}
-        if keep && !s.light.is_empty() { for (a, r) in acc.iter_mut().zip(rings(&sim, hx, hy, &RADII)) { a.0 += r.0; a.1 += r.1 } }
+        if keep && !s.light.is_empty() { for (a, r) in acc.iter_mut().zip(rings(&sim, hx, hy, &radii)) { a.0 += r.0; a.1 += r.1 } }
         t_sim += t.elapsed().as_secs_f64();
         let t = Instant::now();
         // Each blended from how it was last drawn, so none jumps from act to act.
@@ -354,8 +358,8 @@ pub fn run(w: &World, s: Spec) {
             let h: Vec<f32> = v.split(',').filter_map(|t| t.parse().ok()).collect();
             if h.len() == 2 {
                 let w = &sim.world;
-                let lux_of = |i: usize| (0..3).map(|b| sim.light.incident[i][b] as f64 * 1e-6 / 0.05 / 0.01 * LM_PER_W[b]).sum::<f64>();
-                let ir_of = |i: usize| sim.light.absorbed.get(i).map_or(0.0, |a| a[0] as f64 * 1e-6 / 0.05 / 0.01);
+                let lux_of = |i: usize| (0..3).map(|b| sim.light.incident[i][b] as f64 * 1e-6 / 0.05 / FACE_M2 * LM_PER_W[b]).sum::<f64>();
+                let ir_of = |i: usize| sim.light.absorbed.get(i).map_or(0.0, |a| a[0] as f64 * 1e-6 / 0.05 / FACE_M2);
                 if ring_ticks == 0 { out_at_start = sim.books.radiation_out }
                 let mut tick_acc = vec![[(0.0f64, 0u64, 0u64, 0.0f64, 0.0f64); 4]; RING_M.len()];
                 let mut add = |acc: &mut Vec<[(f64, u64, u64, f64, f64); 4]>, r: usize, k: usize, i: usize| {
@@ -364,7 +368,7 @@ pub fn run(w: &World, s: Spec) {
                 };
                 for y in 0..w.ny { for x in 0..w.nx {
                     let (dx, dy) = (x as f32 + 0.5 - h[0], y as f32 + 0.5 - h[1]);
-                    let d = (dx * dx + dy * dy).sqrt() / 10.0;
+                    let d = (dx * dx + dy * dy).sqrt() / M2C;
                     let Some(r) = RING_M.iter().position(|&m| (d - m).abs() < 0.25) else { continue };
                     if let Some(z) = (0..w.nz).rev().find(|&z| w.get(x, y, z).substance != fv_core::substance::NONE) {
                         let k = if w.get(x, y, z).substance == fv_core::substance::GRASS { 1 } else { 0 };
@@ -391,9 +395,9 @@ pub fn run(w: &World, s: Spec) {
                 {
                     let (hx, hy) = (h[0] as usize, h[1] as usize);
                     let ground = (0..w.nz).rev().find(|&z| { let c = w.get(hx, hy, z); c.substance != fv_core::substance::NONE && c.substance != fv_core::substance::KINDLING && c.substance != fv_core::substance::WOOD }).unwrap_or(0);
-                    for y in hy.saturating_sub(10)..(hy + 11).min(w.ny) { for x in hx.saturating_sub(10)..(hx + 11).min(w.nx) { for z in 0..w.nz {
+                    for y in hy.saturating_sub(10 * S)..(hy + 10 * S + 1).min(w.ny) { for x in hx.saturating_sub(10 * S)..(hx + 10 * S + 1).min(w.nx) { for z in 0..w.nz {
                         let g: i64 = sim.light.glow[w.idx(x, y, z)].iter().sum();
-                        if g > 0 { glow_h_sum += g as f64 * (z as f64 + 0.5 - (ground as f64 + 1.0)) * 0.1; glow_w_sum += g as f64 }
+                        if g > 0 { glow_h_sum += g as f64 * (z as f64 + 0.5 - (ground as f64 + 1.0)) * CELL_M; glow_w_sum += g as f64 }
                     }}}
                 }
                 if ring_ticks == 0 { show("(one tick)", &tick_acc) }
@@ -441,18 +445,18 @@ pub fn run(w: &World, s: Spec) {
                 let (hx, hy) = (h[0], h[1]);
                 let (dx, dy) = (sl[0] - hx, sl[1] - hy);
                 let d = (dx * dx + dy * dy).sqrt().max(1e-3);
-                println!("light probe: hearth window ({hx},{hy}), sleeper at ({:.1},{:.1},{:.1}), {:.2} m off", sl[0], sl[1], sl[2], d / 10.0);
+                println!("light probe: hearth window ({hx},{hy}), sleeper at ({:.1},{:.1},{:.1}), {:.2} m off", sl[0], sl[1], sl[2], d / M2C);
                 // The sleeper: the view's light in the air cells it lies in, and the drawn body.
                 let (sx, sy) = (sl[0] as usize, sl[1] as usize);
                 let sz = top(sx, sy).map_or(0, |z| z + 1);
                 let l = at(sx, sy, sz.min(nz - 1)).light;
                 println!("light probe: sleeper: sim light in its cell {:.5} W/m² (r {:.5} g {:.5} b {:.5}); drawn luminance {:.1}", l[0] + l[1] + l[2], l[0], l[1], l[2], drawn(sl[0], sl[1], sl[2] + 1.0));
                 for m in [2.0f32, 4.0, 6.0, 8.0] {
-                    let (x, y) = (hx + dx / d * m * 10.0, hy + dy / d * m * 10.0);
+                    let (x, y) = (hx + dx / d * m * M2C, hy + dy / d * m * M2C);
                     let (xi, yi) = (x.round() as usize, y.round() as usize);
                     if xi >= nx || yi >= ny { continue }
                     let mut grass = None; let mut bare = None;
-                    for r in 0..6i32 { for oy in -r..=r { for ox in -r..=r {
+                    for r in 0..6 * S as i32 { for oy in -r..=r { for ox in -r..=r {
                         let (qx, qy) = (xi as i32 + ox, yi as i32 + oy);
                         if qx < 0 || qy < 0 || qx as usize >= nx || qy as usize >= ny { continue }
                         if let Some(z) = top(qx as usize, qy as usize) {
@@ -488,7 +492,7 @@ pub fn run(w: &World, s: Spec) {
     assert!(sim.first_impossible().is_none(), "clip: impossible {:?}", sim.first_impossible());
     for b in &bodies.list { assert_eq!(b.gap(), (0, 0), "clip: body {} books", b.id) }
     if !s.light.is_empty() {
-        let txt: Vec<String> = RADII.iter().zip(&acc).map(|(r, a)| { let m = if a.1 > 0 { a.0 as f64 / a.1 as f64 } else { 0.0 }; format!("{:.1} m: {:.1} µJ/tick ({:.4} W/m²)", r / 10.0, m, m * 2e-3) }).collect();
+        let txt: Vec<String> = radii.iter().zip(&acc).map(|(r, a)| { let m = if a.1 > 0 { a.0 as f64 / a.1 as f64 } else { 0.0 }; format!("{:.1} m: {:.1} µJ/tick ({:.4} W/m²)", r / M2C, m, m * 2e-3 * (0.01 / FACE_M2)) }).collect();
         println!("clip: hearth light on the ground, mean over the film: {}", txt.join("; "));
     }
     println!("{path}");

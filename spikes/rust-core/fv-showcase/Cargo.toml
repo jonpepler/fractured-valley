@@ -40,3 +40,9 @@ lto = "thin"
 # Falling pieces turn the same on every machine (spikes/vendor/README.md).
 [patch.crates-io]
 glamx = { path = "../../vendor/glamx" }
+
+[features]
+# The 5 cm cell build (fv-core's `cell-5cm`). Lengths in the scene follow
+# `src/scale.rs`; what does not yet is listed in the store's
+# wip/cell-5cm-what-is-left.md.
+cell-5cm = ["fv-core/cell-5cm", "fv-body/cell-5cm", "fv-render/cell-5cm", "fv-rot/cell-5cm"]

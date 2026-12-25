@@ -14,6 +14,7 @@
 //! What fv-body can't do yet is left out, not faked: dead animals (no
 //! carcass body yet). Those are counted, not drawn.
 
+use crate::scale::{S, M2C};
 use fv_body::wild::Posture;
 use fv_body::{Act, Bodies};
 use fv_body::body::Build;
@@ -50,8 +51,8 @@ pub struct Actor {
 }
 
 /// Half the window's width (cells) and its height above the lowest ground in it.
-pub const HALF: usize = 14;
-pub const ABOVE: usize = 22;
+pub const HALF: usize = 14 * S;
+pub const ABOVE: usize = 22 * S;
 
 /// Simulates each actor in its own window of `w` for `ticks` ticks under
 /// `sky`; returns the figures in engine cells.
@@ -68,8 +69,8 @@ fn one(w: &World, sky: Sky, a: &Actor, ticks: u32, tick0: u64) -> Option<Figure>
     let top = |x: usize, y: usize| (0..w.nz).rev().find(|&z| { let s = w.get(x, y, z).substance; s != fv_core::substance::NONE && s != fv_core::substance::GRASS && s != fv_core::substance::LEAVES }).unwrap_or(0);
     let mut lo = usize::MAX;
     for y in y0 as usize..(y0 + side) as usize { for x in x0 as usize..(x0 + side) as usize { lo = lo.min(top(x, y)) } }
-    let z0 = lo.saturating_sub(4);
-    let nz = (ABOVE + 8).min(w.nz - z0);
+    let z0 = lo.saturating_sub(4 * S);
+    let nz = (ABOVE + 8 * S).min(w.nz - z0);
     let mut b = World::new(side as usize, side as usize, nz, w.seed, fv_core::units::celsius(10));
     b.subs = w.subs.clone();
     for z in 0..nz { for y in 0..side as usize { for x in 0..side as usize {
@@ -81,7 +82,7 @@ fn one(w: &World, sky: Sky, a: &Actor, ticks: u32, tick0: u64) -> Option<Figure>
     // behind, along its heading, by the distance it covers in the window.
     let (lx, ly) = ((cx - x0) as f32, (cy - y0) as f32);
     let (hx, hy) = (a.heading.cos(), a.heading.sin());
-    let back = match a.want { Want::Move(v) => (v as f32 / 1000.0 * ticks as f32 * 0.05 * 10.0 * 0.6).min(HALF as f32 - 3.0), _ => 0.0 };
+    let back = match a.want { Want::Move(v) => (v as f32 / 1000.0 * ticks as f32 * 0.05 * M2C * 0.6).min(HALF as f32 - 3.0), _ => 0.0 };
     let (sx, sy) = ((lx - hx * back).clamp(2.0, side as f32 - 3.0), (ly - hy * back).clamp(2.0, side as f32 - 3.0));
     let mut bodies = Bodies::default();
     let id = bodies.place(sx as i64, sy as i64, nz as i64 - 2, a.build, &sim.world);

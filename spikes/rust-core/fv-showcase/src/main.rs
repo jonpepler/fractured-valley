@@ -32,6 +32,11 @@ mod camp;
 mod clip;
 mod dies;
 mod weather;
+mod scale;
+use scale::{S, K, M2C, C2CM};
+/// The hut's floor, cells: 2.4 × 2 m.
+const HUT_X: usize = 24 * S;
+const HUT_Y: usize = 20 * S;
 
 use fv_core::cell::Cell;
 use fv_core::rad::Sky;
@@ -203,37 +208,37 @@ impl Layout {
 /// and grass, a hut of dead wood, a laid hearth, and a fallen roe deer.
 fn build(a: &Args, wild: &WildSim) -> (World, Layout) {
     let n = a.size;
-    let off = ((wild.valley.w * TILE_CM) as f32 - n as f32 * 10.0).max(0.0) / 2.0;
+    let off = ((wild.valley.w * TILE_CM) as f32 - n as f32 * C2CM).max(0.0) / 2.0;
     let off_cm = [off, off];
     let t = celsius(8);
     let mut w = World::new(n, n, a.nz, a.seed, t);
     let (flesh, _) = fv_rot::subs::add_local(&mut w.subs);
     let subs = w.subs.clone();
     // Heights from the wildlife valley, rescaled so the patch spans `relief` cells.
-    let raw: Vec<f32> = (0..n * n).map(|i| fv_wildlife::draw::ground_cm(&wild.valley, off_cm[0] + (i % n) as f32 * 10.0 + 5.0, off_cm[1] + (i / n) as f32 * 10.0 + 5.0)).collect();
+    let raw: Vec<f32> = (0..n * n).map(|i| fv_wildlife::draw::ground_cm(&wild.valley, off_cm[0] + (i % n) as f32 * C2CM + C2CM / 2.0, off_cm[1] + (i / n) as f32 * C2CM + C2CM / 2.0)).collect();
     let (lo, hi) = raw.iter().fold((f32::MAX, f32::MIN), |(l, h), &v| (l.min(v), h.max(v)));
     let span = (hi - lo).max(1.0);
-    let base = 8usize;
+    let base = 8 * S;
     // The lab's tiles are bilinear planes, so their 10 cm contour steps run as
     // straight parallel lines across the patch. Two octaves of smooth noise
     // (1.5 m and 5 m across, ±25 cm) break them into natural, wandering edges.
-    let micro = |x: usize, y: usize| (value_noise(a.seed, x, y, 0xa11, 15.0) - 0.5) * 2.5 + (value_noise(a.seed, x, y, 0xa12, 50.0) - 0.5) * 2.5;
-    let mut ground: Vec<usize> = raw.iter().enumerate().map(|(i, &v)| (base as f32 + (v - lo) / span * a.relief as f32 + micro(i % n, i / n)).round().max(4.0) as usize).collect();
+    let micro = |x: usize, y: usize| (value_noise(a.seed, x, y, 0xa11, 15.0 * K) - 0.5) * 2.5 * K + (value_noise(a.seed, x, y, 0xa12, 50.0 * K) - 0.5) * 2.5 * K;
+    let mut ground: Vec<usize> = raw.iter().enumerate().map(|(i, &v)| (base as f32 + (v - lo) / span * a.relief as f32 + micro(i % n, i / n)).round().max(4.0 * K) as usize).collect();
     // Level the camp (hut and hearth) a little: the ground there takes the camp's mean.
     let hut = [n * 3 / 10, n * 6 / 10];
     // The hearth where mind-lab puts its village's: 6 m east of the hut's place
     // (the hut's place is the engine hut's door), so minds sitting by their fire sit by this one.
-    let hearth = [hut[0] + 25 + 60, hut[1] + 10];
+    let hearth = [hut[0] + (25 + 60) * S, hut[1] + 10 * S];
     let carcass = [n * 7 / 10, n * 3 / 10];
-    let camp: Vec<usize> = (0..n * n).filter(|i| { let (x, y) = (i % n, i / n); x.abs_diff(hut[0] + 50) < 50 && y.abs_diff(hut[1] + 8) < 26 }).collect();
+    let camp: Vec<usize> = (0..n * n).filter(|i| { let (x, y) = (i % n, i / n); x.abs_diff(hut[0] + 50 * S) < 50 * S && y.abs_diff(hut[1] + 8 * S) < 26 * S }).collect();
     let mean = camp.iter().map(|&i| ground[i]).sum::<usize>() / camp.len().max(1);
     // Level the camp, easing back to the natural ground over 20 cells round it
     // (no step at its edge).
     for i in 0..n * n {
         let (x, y) = ((i % n) as f32, (i / n) as f32);
-        let (dx, dy) = ((x - (hut[0] + 50) as f32).abs() - 50.0, (y - (hut[1] + 8) as f32).abs() - 26.0);
+        let (dx, dy) = ((x - (hut[0] + 50 * S) as f32).abs() - 50.0 * K, (y - (hut[1] + 8 * S) as f32).abs() - 26.0 * K);
         let d = dx.max(dy);
-        let k = if d <= 0.0 { 1.0 } else { (1.0 - d / 20.0).max(0.0) };
+        let k = if d <= 0.0 { 1.0 } else { (1.0 - d / (20.0 * K)).max(0.0) };
         if k > 0.0 { ground[i] = (ground[i] as f32 * (1.0 - k) + mean as f32 * k).round() as usize }
     }
     let stone = Cell::solid_of(STONE, 1000, 2, t, &subs);
@@ -259,24 +264,24 @@ fn build(a: &Args, wild: &WildSim) -> (World, Layout) {
     // A pond in a hollow on the meadow's low side: 1.8 m across, 40 cm deep.
     // South-west of the hearth, clear of where mind-lab's people stand.
     let pond = [n * 52 / 100, n * 78 / 100];
-    let pond_r = 9.0f32;
-    let in_pond = |x: usize, y: usize| { let (dx, dy) = (x as f32 - pond[0] as f32, (y as f32 - pond[1] as f32) * 1.3); (dx * dx + dy * dy).sqrt() < pond_r + 3.0 * noise(x, y, 0x90d, 4.0) };
+    let pond_r = 9.0 * K;
+    let in_pond = |x: usize, y: usize| { let (dx, dy) = (x as f32 - pond[0] as f32, (y as f32 - pond[1] as f32) * 1.3); (dx * dx + dy * dy).sqrt() < pond_r + 3.0 * K * noise(x, y, 0x90d, 4.0 * K) };
     let pond_top = (0..n * n).filter(|&i| in_pond(i % n, i / n)).map(|i| ground[i]).min().unwrap_or(base);
     // The wood edge: leaf litter on the ground where the oaks and birches stand (the low-x, high-y corner).
-    let wooded = |x: usize, y: usize| (x as f32 / n as f32) < 0.3 && (y as f32 / n as f32) > 0.72 || noise(x, y, 0x1ea, 22.0) > 0.78;
+    let wooded = |x: usize, y: usize| (x as f32 / n as f32) < 0.3 && (y as f32 / n as f32) > 0.72 || noise(x, y, 0x1ea, 22.0 * K) > 0.78;
     for y in 0..n { for x in 0..n {
         let mut top = ground[y * n + x];
-        if in_pond(x, y) { top = pond_top.saturating_sub(4).max(4); ground[y * n + x] = top }
+        if in_pond(x, y) { top = pond_top.saturating_sub(4 * S).max(4 * S); ground[y * n + x] = top }
         // 50 cm of soil over stone (WO25's trees root up to 4 cells deep).
-        for z in 0..=top { w.set(x, y, z, if z + 5 <= top { stone } else { soil }) }
-        if in_pond(x, y) { for z in top + 1..=pond_top { w.set(x, y, z, Cell::puddle(100, t, &subs)) } continue }
+        for z in 0..=top { w.set(x, y, z, if z + 5 * S <= top { stone } else { soil }) }
+        if in_pond(x, y) { for z in top + 1..=pond_top { w.set(x, y, z, Cell::puddle(CELL_MM as _, t, &subs)) } continue }
         // The camp's trodden floor, ragged at its edge, and a path from the door down the meadow.
-        let (cdx, cdy) = (x as f32 - (hut[0] + 12) as f32, y as f32 - (hut[1] + 10) as f32);
+        let (cdx, cdy) = (x as f32 - (hut[0] + 12 * S) as f32, y as f32 - (hut[1] + 10 * S) as f32);
         let (hdx, hdy) = (x as f32 - hearth[0] as f32, y as f32 - hearth[1] as f32);
-        let ragged = 3.0 * noise(x, y, 0x7d, 5.0);
+        let ragged = 3.0 * K * noise(x, y, 0x7d, 5.0 * K);
         // Trodden round the hut, round the hearth, and between the door and the hearth.
-        let trodden = (cdx.abs() < 20.0 + ragged && cdy.abs() < 16.0 + ragged) || (hdx * hdx + hdy * hdy).sqrt() < 18.0 + ragged || (cdy.abs() < 5.0 + ragged * 0.5 && x as f32 > (hut[0] + 20) as f32 && (x as f32) < hearth[0] as f32);
-        let path = { let (px, py) = (x as f32 - (hearth[0] + 12) as f32, y as f32 - (hearth[1] as f32 - 4.0)); px > 0.0 && py < 0.0 && (px + py * 0.6).abs() < 2.5 + 1.5 * noise(x, y, 0x9a, 3.0) && px < 110.0 };
+        let trodden = (cdx.abs() < 20.0 * K + ragged && cdy.abs() < 16.0 * K + ragged) || (hdx * hdx + hdy * hdy).sqrt() < 18.0 * K + ragged || (cdy.abs() < 5.0 * K + ragged * 0.5 && x as f32 > (hut[0] + 20 * S) as f32 && (x as f32) < hearth[0] as f32);
+        let path = { let (px, py) = (x as f32 - (hearth[0] + 12 * S) as f32, y as f32 - (hearth[1] as f32 - 4.0 * K)); px > 0.0 && py < 0.0 && (px + py * 0.6).abs() < 2.5 * K + 1.5 * K * noise(x, y, 0x9a, 3.0 * K) && px < 110.0 * K };
         if top + 1 >= a.nz { continue }
         if trodden || path { continue }
         // Stones: a few low boulders and scattered cobbles on the meadow.
@@ -287,11 +292,12 @@ fn build(a: &Args, wild: &WildSim) -> (World, Layout) {
     // the +x side (toward the hearth), a flat roof of dead wood.
     let dry = Cell::solid_of(WOOD, 1000, 120, t, &subs);
     let (hx, hy, hz) = (hut[0], hut[1], mean + 1);
-    for x in hx..hx + 24 { for y in hy..hy + 20 {
-        let edge = x == hx || x == hx + 23 || y == hy || y == hy + 19;
-        let door = x == hx + 23 && (hy + 8..hy + 12).contains(&y);
-        for z in hz..hz + 16 { if edge && !(door && z < hz + 13) { w.set(x, y, z, dry) } }
-        w.set(x, y, hz + 16, dry);
+    // (Walls and roof one cell thick: at 5 cm that's 5 cm of wood, a choice left open.)
+    for x in hx..hx + HUT_X { for y in hy..hy + HUT_Y {
+        let edge = x == hx || x == hx + HUT_X - 1 || y == hy || y == hy + HUT_Y - 1;
+        let door = x == hx + HUT_X - 1 && (hy + 8 * S..hy + 12 * S).contains(&y);
+        for z in hz..hz + 16 * S { if edge && !(door && z < hz + 13 * S) { w.set(x, y, z, dry) } }
+        w.set(x, y, hz + 16 * S, dry);
     }}
     // The hearth: a ring of stones, kindling and two logs laid inside.
     let (cx, cy, cz) = (hearth[0] as i64, hearth[1] as i64, mean + 1);
@@ -349,7 +355,7 @@ fn build(a: &Args, wild: &WildSim) -> (World, Layout) {
 
 /// Places the wildlife: three roe, a fox and four hares.
 fn stock(wild: &mut WildSim, n: usize, off_cm: [f32; 2]) {
-    let cm = |c: usize| off_cm[0] as i32 + (c * 10) as i32;
+    let cm = |c: usize| off_cm[0] as i32 + (c as f32 * C2CM) as i32;
     for (k, (fx, fy)) in [(0.25, 0.75), (0.3, 0.8), (0.8, 0.8)].iter().enumerate() {
         wild.place(ROE_I, k != 2, 900 + 300 * k as u32, cm((n as f64 * fx) as usize), cm((n as f64 * fy) as usize));
     }
@@ -411,7 +417,7 @@ fn villagers(lay: &Layout, day: u64, hour: f32, seed: u64) -> Vec<Figure> {
         } else {
             // At the hearth, round it.
             let ang = p as f32 * 1.6 + 0.4;
-            let (x, y) = (lay.hearth[0] as f32 + 7.0 * ang.cos(), lay.hearth[1] as f32 + 7.0 * ang.sin());
+            let (x, y) = (lay.hearth[0] as f32 + 7.0 * K * ang.cos(), lay.hearth[1] as f32 + 7.0 * K * ang.sin());
             let heading = (lay.hearth[1] as f32 - y).atan2(lay.hearth[0] as f32 - x);
             let mut fig = fv_draw::standin::stand(id, [x, y, hz], heading, t, colours);
             if p % 2 == 1 { fig.hint = Hint::Rest }
@@ -428,10 +434,10 @@ fn villagers(lay: &Layout, day: u64, hour: f32, seed: u64) -> Vec<Figure> {
 /// inside, out of frame.
 fn mind_villagers(camp: &camp::Camp, lay: &Layout, t_s: f32, seed: u64) -> (Vec<Figure>, usize, usize) {
     use camp::Doing;
-    let door = [lay.hut[0] as f32 + 25.0, lay.hut[1] as f32 + 10.0];
+    let door = door_at(lay);
     let (mut v, mut inside, mut away) = (Vec::new(), 0, 0);
     for p in camp.people() {
-        let (x, y) = (door[0] + p.x_m * 10.0, door[1] + p.y_m * 10.0);
+        let (x, y) = (door[0] + p.x_m * M2C, door[1] + p.y_m * M2C);
         let in_hut = (lay.hut[0] as f32..lay.hut[0] as f32 + 24.0).contains(&x) && (lay.hut[1] as f32..lay.hut[1] as f32 + 20.0).contains(&y);
         if in_hut || (p.doing == Doing::Sleep && p.x_m.hypot(p.y_m) < 4.0) { inside += 1; continue }
         if x < 1.0 || y < 1.0 || x >= lay.n as f32 - 1.0 || y >= lay.n as f32 - 1.0 { away += 1; continue }
@@ -456,7 +462,7 @@ fn mind_villagers(camp: &camp::Camp, lay: &Layout, t_s: f32, seed: u64) -> (Vec<
 /// postures). Returns (actors, in the hut, out of frame, left out: now none).
 fn village_actors(camp: &camp::Camp, lay: &Layout, seed: u64) -> (Vec<bodies::Actor>, usize, usize, usize) {
     use camp::Doing;
-    let door = [lay.hut[0] as f32 + 25.0, lay.hut[1] as f32 + 10.0];
+    let door = door_at(lay);
     let (mut v, mut inside, mut away, mut left) = (Vec::new(), 0, 0, 0);
     // Mind-lab keeps positions in whole metres, so people together (asleep
     // side by side) share one. Within that metre, the k-th of them is set
@@ -464,9 +470,9 @@ fn village_actors(camp: &camp::Camp, lay: &Layout, seed: u64) -> (Vec<bodies::Ac
     let mut seen: std::collections::HashMap<(i32, i32), u32> = std::collections::HashMap::new();
     for p in camp.people() {
         let k = { let e = seen.entry((p.x_m as i32, p.y_m as i32)).or_insert(0); *e += 1; *e - 1 };
-        let (ox, oy) = if k == 0 { (0.0, 0.0) } else { let a = k as f32 * 2.1; (8.0 * a.cos(), 8.0 * a.sin()) };
-        let (x, y) = (door[0] + p.x_m * 10.0 + ox, door[1] + p.y_m * 10.0 + oy);
-        let in_hut = (lay.hut[0] as f32 - 1.0..lay.hut[0] as f32 + 25.0).contains(&x) && (lay.hut[1] as f32 - 1.0..lay.hut[1] as f32 + 21.0).contains(&y);
+        let (ox, oy) = if k == 0 { (0.0, 0.0) } else { let a = k as f32 * 2.1; (8.0 * K * a.cos(), 8.0 * K * a.sin()) };
+        let (x, y) = (door[0] + p.x_m * M2C + ox, door[1] + p.y_m * M2C + oy);
+        let in_hut = (lay.hut[0] as f32 - 1.0..(lay.hut[0] + HUT_X + 1) as f32).contains(&x) && (lay.hut[1] as f32 - 1.0..(lay.hut[1] + HUT_Y + 1) as f32).contains(&y);
         if in_hut || (p.doing == Doing::Sleep && p.x_m.hypot(p.y_m) < 4.0) { inside += 1; continue }
         if x < 3.0 || y < 3.0 || x >= lay.n as f32 - 3.0 || y >= lay.n as f32 - 3.0 { away += 1; continue }
         let want = match p.doing {
@@ -504,10 +510,13 @@ fn lay_snow(wild: &mut WildSim, snow: &mut weather::Snowpack, seed: u64, start_d
     wild.lay_snow(cm, crust);
 }
 
+/// The hut's door (cells): one cell past its +x wall, 1 m along it.
+fn door_at(lay: &Layout) -> [f32; 2] { [lay.hut[0] as f32 + 25.0 * K, lay.hut[1] as f32 + 10.0 * K] }
+
 fn wild_actors(wild: &WildSim, lay: &Layout, radii: &mut Vec<(u64, Vec<(f32, f32)>)>) -> (Vec<bodies::Actor>, usize) {
     use fv_body::body::Build;
     let n = lay.n as f32;
-    let (ox, oy) = (lay.off_cm[0] / 10.0, lay.off_cm[1] / 10.0);
+    let (ox, oy) = (lay.off_cm[0] / C2CM, lay.off_cm[1] / C2CM);
     let species: Vec<u8> = wild.animals.iter().map(|a| a.sp).chain(wild.valley.carcasses.iter().map(|c| c.species)).collect();
     let (mut v, mut left) = (Vec::new(), 0);
     for (f, sp) in fv_wildlife::draw::figures(wild).into_iter().zip(species) {
@@ -720,7 +729,7 @@ fn main() {
     let started = Instant::now();
 
     // The wildlife lab, sized to cover the patch, at the run's start (midnight of start_doy).
-    let tiles = a.wild_tiles.max(((a.size as i32 * 10) + TILE_CM - 1) / TILE_CM);
+    let tiles = a.wild_tiles.max(((a.size as f32 * C2CM) as i32 + TILE_CM - 1) / TILE_CM);
     let mut wild = WildSim::new(a.seed, tiles, tiles);
     // Start `wild_burn` days early; the minds live those days before the film.
     wild.tick = EPOCH + 365 * DAY + a.start_doy * DAY - a.wild_burn * DAY;
@@ -757,7 +766,7 @@ fn main() {
         for &(fx, fy, g) in &spots {
             let (x, y) = ((a.size as f64 * fx) as i64, (a.size as f64 * fy) as i64);
             let mut why = None;
-            for (dx, dy) in [(0, 0), (6, 0), (-6, 0), (0, 6), (0, -6), (6, 6), (-6, -6), (6, -6), (-6, 6)] {
+            for (dx, dy) in [(0, 0), (6, 0), (-6, 0), (0, 6), (0, -6), (6, 6), (-6, -6), (6, -6), (-6, 6)].map(|(dx, dy): (i64, i64)| (dx * S as i64, dy * S as i64)) {
                 match flora.transplant_why(&mut sim, g, (x + dx) as usize, (y + dy) as usize) {
                     Ok(_) => { placed += 1; if dx != 0 || dy != 0 { println!("transplant at ({fx}, {fy}) moved ({dx}, {dy}) cells after {why:?}") } why = None; break }
                     Err(e) => why = Some(e),
@@ -765,7 +774,7 @@ fn main() {
             }
             if let Some(e) = why { println!("transplant at ({fx}, {fy}) refused: {e:?}") }
         }
-        match flora.transplant_why(&mut sim, &birch, lay.hut[0].saturating_sub(24), lay.hut[1].saturating_sub(10)) { Ok(_) => placed += 1, Err(e) => println!("transplant by the hut refused: {e:?}") }
+        match flora.transplant_why(&mut sim, &birch, lay.hut[0].saturating_sub(24 * S), lay.hut[1].saturating_sub(10 * S)) { Ok(_) => placed += 1, Err(e) => println!("transplant by the hut refused: {e:?}") }
         grown_note = format!(" (trees pre-grown {} years, {})", a.tree_years, a.trees_note);
         println!("{placed} grown trees transplanted at {:?}; hearth {:?}", flora.trees.iter().map(|t| (t.base[0], t.base[1])).collect::<Vec<_>>(), lay.hearth);
     } else if a.plants {
@@ -773,7 +782,7 @@ fn main() {
         for &(fx, fy, sp) in &[(0.12, 0.85, fv_plants::species::OAK), (0.2, 0.92, fv_plants::species::OAK), (0.85, 0.85, fv_plants::species::BIRCH), (0.9, 0.7, fv_plants::species::BIRCH), (0.62, 0.12, fv_plants::species::BIRCH)] {
             flora.plant_tree(&mut sim, (a.size as f64 * fx) as usize, (a.size as f64 * fy) as usize, sp);
         }
-        flora.plant_tree(&mut sim, lay.hut[0] - 6, lay.hut[1] + 24, fv_plants::species::BIRCH);
+        flora.plant_tree(&mut sim, lay.hut[0] - 6 * S, lay.hut[1] + 24 * S, fv_plants::species::BIRCH);
     }
     // The mind-lab village (also the weather's source), its day 0 put on day of year 79.
     let mut camp = (a.villagers == "mind" || a.weather).then(|| camp::Camp::new(a.seed, (a.frames as f64 * a.days_per_frame) as u32 + 2));
@@ -840,7 +849,7 @@ fn main() {
     let tag = format!("showcase_year_s{}_f{}_look{look_name}{}{}", a.size, a.frames, a.centre.map_or(String::new(), |c| format!("_at{}-{}", c[0], c[1])), if a.render == [0, u32::MAX] { String::new() } else { format!("_r{}-{}", a.render[0], a.render[1].min(a.frames)) });
     let path = format!("{}/{tag}.mp4", a.out);
     println!("{nx}×{ny}×{nz} cells ({:.1} m), wildlife {tiles}×{tiles} tiles, {} animals; image {width}×{height}+{band}; GPU {} ({:?}); → {path}",
-             a.size as f64 / 10.0, wild.animals.len(), info.name, info.backend);
+             a.size as f64 / scale::M2C64, wild.animals.len(), info.name, info.backend);
     let mut video = encoder(&path, width, height + band, a.fps);
 
     let mut wx = Weather::new();
@@ -923,8 +932,8 @@ fn main() {
                 // tick's, `--clip-tick-at` seconds along it (0 = at this
                 // tick's place), and walks the rest at the even pace that
                 // covers the whole line in one tick (at most 1.8 m/s).
-                let door = [lay.hut[0] as f32 + 25.0, lay.hut[1] as f32 + 10.0];
-                let prev: std::collections::HashMap<u64, [f32; 2]> = c.people().iter().map(|p| (1_000 + p.idx as u64, [door[0] + p.x_m * 10.0, door[1] + p.y_m * 10.0])).collect();
+                let door = door_at(&lay);
+                let prev: std::collections::HashMap<u64, [f32; 2]> = c.people().iter().map(|p| (1_000 + p.idx as u64, [door[0] + p.x_m * M2C, door[1] + p.y_m * M2C])).collect();
                 let now = c.now_s();
                 c.run_to(now + 240);
                 let along = a.clip_tick_at as f32 / 240.0;
@@ -932,10 +941,10 @@ fn main() {
                 for mut x in village_actors(c, &lay, a.seed).0 {
                     let Some(&p0) = prev.get(&x.key) else { actors.push(x); continue };
                     let d = (x.at[0] - p0[0]).hypot(x.at[1] - p0[1]);
-                    if d < 10.0 { actors.push(x); continue }
+                    if d < M2C { actors.push(x); continue }
                     let at = [p0[0] + (x.at[0] - p0[0]) * along, p0[1] + (x.at[1] - p0[1]) * along];
                     if at[0] < 3.0 || at[1] < 3.0 || at[0] >= n - 3.0 || at[1] >= n - 3.0 { walking_in += 1; continue }
-                    let pace = ((d * 100.0 / 240.0) as i64).clamp(300, 1800) as u32;
+                    let pace = ((d * fv_core::substance::CELL_MM as f32 / 240.0) as i64).clamp(300, 1800) as u32;
                     x.goal = Some(x.at);
                     x.heading = (x.at[1] - p0[1]).atan2(x.at[0] - p0[0]);
                     x.at = at;
@@ -945,7 +954,7 @@ fn main() {
             }
             let side = a.clip_side.min(a.size);
             // Between the hearth and the hut door, so both are in the fire's light.
-            let centre = a.clip_centre.unwrap_or([lay.hearth[0] - 30, lay.hearth[1]]);
+            let centre = a.clip_centre.unwrap_or([lay.hearth[0] - 30 * S, lay.hearth[1]]);
             let corner = [centre[0].saturating_sub(side / 2).min(a.size - side), centre[1].saturating_sub(side / 2).min(a.size - side)];
             // The hearth's kindling and logs: dead wood within 3 cells of its middle.
             let mut light = Vec::new();
@@ -1008,7 +1017,7 @@ fn main() {
         if f < a.render[0] || f >= a.render[1] || a.clip.is_some() {
             // FV_SCAN=1: say who of the village is near the hearth now (to pick clip times).
             if std::env::var("FV_SCAN").is_ok() { if let Some(c) = camp.as_ref() {
-                let door = [lay.hut[0] as f32 + 25.0, lay.hut[1] as f32 + 10.0];
+                let door = door_at(&lay);
                 let _ = door;
                 let (hx, hy) = (c.hearth_m.0 as f32, c.hearth_m.1 as f32);
                 let near: Vec<String> = c.people().iter().filter_map(|p| { let d = ((p.x_m - hx).powi(2) + (p.y_m - hy).powi(2)).sqrt(); (d < 8.0).then(|| format!("{}:{:?}@{d:.1}m({:+.1},{:+.1})", p.idx, p.doing, p.x_m - hx, p.y_m - hy)) }).collect();
@@ -1195,7 +1204,7 @@ fn main() {
                 if let Some(fid) = fid { for c in &w.cells { if c.substance == fid { n += 1; ug += c.solid_mass().0 } } }
                 // The hut: wood cells left in its box, and their mass.
                 let (mut hn, mut hg) = (0usize, 0i64);
-                for z in 0..w.nz { for y in lay.hut[1]..lay.hut[1] + 20 { for x in lay.hut[0]..lay.hut[0] + 24 {
+                for z in 0..w.nz { for y in lay.hut[1]..lay.hut[1] + HUT_Y { for x in lay.hut[0]..lay.hut[0] + HUT_X {
                     let c = w.get(x, y, z); if c.substance == WOOD { hn += 1; hg += c.solid_mass().0 }
                 }}}
                 format!("flesh cells {n} ({} g), hut wood cells {hn} ({} kg)", ug / 1_000_000, hg / 1_000_000_000)
