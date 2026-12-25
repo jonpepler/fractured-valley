@@ -285,3 +285,76 @@ fn a_persons_urine_feeds_the_soil_they_stand_on() {
     assert_eq!(s.bodies().unwrap().wetted.len(), 1);
     check(&s, "refused");
 }
+
+/// Blood in the soil rots as blood: a person's, lost before rot has started and
+/// after, is soft matter where it went in, all of it, once each, with the books exact.
+#[cfg(feature = "rot")]
+#[test]
+fn a_persons_blood_rots_as_blood() {
+    let mut s = Sandbox::new("ground", 24, 24, 24, 3).unwrap();
+    s.step(2);
+    let id = s.place_body(8, 8, 23, "person");
+    for _ in 0..40 { s.step(1); }
+    // Loses 200 g and returns the soft matter in it, by cell.
+    let bleed = |s: &mut Sandbox| -> Vec<([usize; 3], i64)> {
+        let mut bodies = std::mem::take(s.bodies_mut().unwrap());
+        assert_eq!(bodies.bleed(id as u64, 200_000_000, s.sim_mut()).unwrap().mass, 200_000_000);
+        let to = bodies.bloodied.iter().map(|b| (b.at.map(|v| v as usize), b.volatile)).collect();
+        *s.bodies_mut().unwrap() = bodies;
+        to
+    };
+    let soft = |s: &Sandbox, to: &[([usize; 3], i64)]| to.iter().map(|(at, _)| s.rot().unwrap().patches.get(at).map_or(0, |p| p.pool[fv_rot::LIT_M] as i64)).sum::<i64>();
+    let first = bleed(&mut s);
+    let of = |to: &[([usize; 3], i64)]| to.iter().map(|t| t.1).sum::<i64>();
+    assert!(of(&first) > 20_000_000, "{first:?}");
+    for _ in 0..5 { s.step(1); check(&s, "before rot") }
+    assert!(!s.bodies().unwrap().bloodied.is_empty(), "it waits for rot to start");
+    assert!(s.advance_rot(1.0));
+    check(&s, "rot started");
+    assert!(s.bodies().unwrap().bloodied.is_empty(), "handed over, once");
+    // (Soil has some soft matter of its own; what the first lost has gone in too.)
+    let (had, all) = (soft(&s, &first), of(&first));
+    assert!(had >= all * 99 / 100, "{had} µg soft where {all} went in");
+    // The same again, now that rot knows the ground.
+    let was: Vec<_> = first.iter().map(|(at, _)| (*at, soft(&s, &[(*at, 0)]))).collect();
+    let again = bleed(&mut s);
+    s.step(1);
+    check(&s, "after rot");
+    assert!(s.bodies().unwrap().bloodied.is_empty());
+    let before: i64 = again.iter().map(|(at, _)| was.iter().find(|w| w.0 == *at).map_or(0, |w| w.1)).sum();
+    let more = soft(&s, &again) - before;
+    eprintln!("soft matter: {had} of {all}, then {more} of {}", of(&again));
+    assert!((more - of(&again)).abs() < of(&again) / 50, "{more} µg more, of {}", of(&again));
+    s.rot().unwrap().check(s.sim()).unwrap();
+    // On stone nothing rots, and nothing is left waiting.
+    s.bodies_mut().unwrap().bloodied.push(fv_body::bleed::Soaked { at: [1, 1, 20], volatile: 1_000, mass: 1_000 });
+    s.step(1);
+    assert!(s.bodies().unwrap().bloodied.is_empty());
+    check(&s, "nowhere to rot");
+}
+
+/// The same when it is a death that starts rot: who bleeds and then dies leaves blood
+/// in the ground that rots as blood.
+#[cfg(feature = "rot")]
+#[test]
+fn blood_from_before_a_death_rots_as_blood() {
+    let mut s = Sandbox::new("ground", 24, 24, 24, 3).unwrap();
+    s.step(2);
+    let id = s.place_body(8, 8, 23, "person");
+    for _ in 0..40 { s.step(1); }
+    let mut bodies = std::mem::take(s.bodies_mut().unwrap());
+    bodies.bleed(id as u64, 200_000_000, s.sim_mut()).unwrap();
+    let to: Vec<([usize; 3], i64)> = bodies.bloodied.iter().map(|b| (b.at.map(|v| v as usize), b.volatile)).collect();
+    *s.bodies_mut().unwrap() = bodies;
+    assert!(s.rot().is_none(), "nothing rots yet");
+    assert!(s.body_dies());
+    for _ in 0..600 { if s.rot().is_some() { break } s.step(1); }
+    let r = s.rot().expect("a death starts rot");
+    assert!(s.bodies().unwrap().bloodied.is_empty(), "handed over");
+    let (mut had, mut all) = (0, 0);
+    for (at, v) in &to { had += r.patches[at].pool[fv_rot::LIT_M] as i64; all += v; }
+    eprintln!("soft matter: {had} of {all}");
+    assert!(all > 20_000_000 && had >= all * 99 / 100, "{had} µg soft where {all} went in");
+    r.check(s.sim()).unwrap();
+    check(&s, "dead");
+}

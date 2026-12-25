@@ -605,6 +605,9 @@ impl Sandbox {
         }
         #[cfg(feature = "rot")]
         if let Some((r, seen)) = self.rot.as_mut() {
+            // (Blood first: ground taken on after it would count it as its own.)
+            #[cfg(feature = "bodies")]
+            if let Some(b) = self.bodies.as_mut() { take_blood(b, r, &self.sim) }
             // Dead matter placed since (an edit lands on the tick after it's
             // made): start rotting it too.
             // (Not in the valley: a scan of every cell there costs a
@@ -1045,6 +1048,9 @@ impl Sandbox {
         let edits = self.edits;
         let valley = self.valley.is_some();
         let (r, seen) = self.rot.get_or_insert_with(|| (fv_rot::Rot::new(), u64::MAX));
+        // Blood lost before this has waited for rot, as in `advance_rot`. (Before it
+        // takes on the ground, blood and all.)
+        take_blood(b, r, &self.sim);
         take_dead(r, seen, edits, valley, &self.sim);
         let cell = |a: &[i64; 3]| [a[0] as usize, a[1] as usize, a[2] as usize];
         for (a, coat) in d.flesh.iter().zip(&d.coats) {
@@ -1105,6 +1111,10 @@ impl Sandbox {
         let edits = self.edits;
         let valley = self.valley.is_some();
         let (r, seen) = self.rot.get_or_insert_with(|| (fv_rot::Rot::new(), u64::MAX));
+        // Blood from before rot started has waited for it. (Before it takes on the
+        // ground, blood and all.)
+        #[cfg(feature = "bodies")]
+        if let Some(b) = self.bodies.as_mut() { take_blood(b, r, &self.sim) }
         take_dead(r, seen, edits, valley, &self.sim);
         *seen = edits;
         // Urine from before rot started has waited for it.
@@ -1250,6 +1260,14 @@ pub(crate) fn now_ms() -> f64 {
 fn take_dead(r: &mut fv_rot::Rot, seen: &u64, edits: u64, valley: bool, sim: &Sim) {
     if valley { if *seen == u64::MAX { r.adopt_surface(sim); } }
     else if *seen != edits { adopt_new(r, sim) }
+}
+
+/// Tells rot of the blood that has gone into the ground since the last time, so it
+/// rots as blood and not as old grass. (Where nothing rots, on stone, there is
+/// nothing to tell.)
+#[cfg(all(feature = "bodies", feature = "rot"))]
+fn take_blood(bodies: &mut fv_body::Bodies, r: &mut fv_rot::Rot, sim: &Sim) {
+    for b in std::mem::take(&mut bodies.bloodied) { if b.volatile > 0 { r.add_soft(sim, b.at.map(|v| v as usize), b.volatile); } }
 }
 
 /// Hands rot the urine people and animals have let go since the last time:

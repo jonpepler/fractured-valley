@@ -127,9 +127,9 @@ pub struct Bodies {
     /// (`urine`).
     pub wetted: Vec<urine::Wetted>,
     /// Blood in the soil that the caller hasn't told fv-rot of yet (`bleed`): one
-    /// for each cell. The caller takes them after each step. Known gap (25 Dec
-    /// 2026, owner WO22): nobody takes these or `wetted` yet, so both grow, are
-    /// saved, and are gone through at every bleeding.
+    /// for each cell. The caller takes them after each step, as
+    /// fv-wasm's sandbox does once rot runs there; till then, and in a world with no
+    /// rot, both lists grow, and are saved.
     pub bloodied: Vec<bleed::Soaked>,
 }
 
