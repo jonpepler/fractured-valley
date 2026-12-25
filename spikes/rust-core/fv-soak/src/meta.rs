@@ -376,8 +376,8 @@ fn burn_scrap(p: &Scrap) -> Result<(), String> {
     sim.flow.wind_mean = [p.wind, 0];
     let mut s = Quiet(Sandbox::from_sim(sim));
     // The last tick it was wet: dew too, and the smoke's own steam.
-    let mut wet = 0;
-    // How much colder than the air it is, past what's explained: surface, core.
+    let mut wet = None;
+    // How much colder than the air it is: surface, core.
     let mut below: Vec<[f64; 2]> = Vec::new();
     let trace = std::env::var_os("FV_SCRAP_TRACE").is_some();
     for i in 0..200 {
@@ -387,13 +387,19 @@ fn burn_scrap(p: &Scrap) -> Result<(), String> {
         if c.substance != p.substance || !c.has_solid() { return Ok(()) }
         if trace { eprintln!("{} surface {:.1} core {:.1} gas {:.1} solid {:?} water {} vapour {} droplets {} front {} lit {}", i + 1, c.surface_temperature(&subs).celsius_f64(), c.solid_temperature(&subs).celsius_f64(), c.gas_temperature().celsius_f64(), c.solid.map(|m| m.0), c.water.0, c.gas[3].0, c.gas[6].0, c.front, c.lit) }
         let air = ambient.min(c.gas_temperature().celsius_f64());
-        if c.water.0 > 0 { wet = i }
-        let may = if i <= wet + MEAN_TICKS as u32 { WET_BELOW_AIR_K } else { DRY_BELOW_AIR_K };
+        if c.water.0 > 0 { wet = Some(i) }
         let (surface, core) = (c.surface_temperature(&subs).celsius_f64(), c.solid_temperature(&subs).celsius_f64());
-        below.push([air - surface - may, air - core - may]);
+        below.push([air - surface, air - core]);
         let last = &below[below.len().saturating_sub(MEAN_TICKS)..];
         let mean = |k: usize| last.iter().map(|b| b[k]).sum::<f64>() / last.len() as f64;
-        let low = |k: usize| last[last.len() - 1][k] > PACKET_K || last.len() == MEAN_TICKS && mean(k) > 0.0;
+        let low = |k: usize| {
+            // What its water cooled stays cool a while once dry: the wet limit
+            // holds as long as it is warming (damp leaves gain 0.08 °C a tick;
+            // host p7, seeds 6251634 and 6251654).
+            let warming = last.len() == MEAN_TICKS && last[MEAN_TICKS - 1][k] < last[0][k];
+            let may = if wet.is_some_and(|w| i <= w + MEAN_TICKS as u32 || warming) { WET_BELOW_AIR_K } else { DRY_BELOW_AIR_K };
+            last[last.len() - 1][k] > may + PACKET_K || last.len() == MEAN_TICKS && mean(k) > may
+        };
         if low(0) || low(1) {
             return Err(format!("scraps {}: {p:?}, tick {}: surface {surface:.1} °C, core {core:.1} °C in air at {air:.1} °C; ({}), solid {:?} µg, water {} µg, front {}, lit: {}", p.seed, i + 1, subs[p.substance as usize].name, c.solid.map(|m| m.0), c.water.0, c.front, c.lit));
         }
