@@ -114,6 +114,8 @@ pub struct Report {
     /// than on crushed rubble they came down onto (a count, asserted 0 in
     /// tests).
     pub record_only: usize,
+    /// Conjugate-gradient rounds the solves took, summed (a count, for tests).
+    pub rounds: u64,
 }
 
 /// Find each bond's load, break what's overloaded, and gather what's loose.
@@ -232,11 +234,12 @@ pub fn settle_full(w: &mut World, fixed: Option<&dyn Fn(usize, usize, usize) -> 
         for r in parts {
             // Every field named, so one that solve_piece starts writing
             // can't be dropped here unnoticed.
-            let Report { broke, loose, unheld, propped, worst, crushed, record_only } = r;
+            let Report { broke, loose, unheld, propped, worst, crushed, record_only, rounds } = r;
             debug_assert!(loose.is_empty() && unheld.is_empty() && propped == 0 && record_only == 0, "solve_piece wrote a Report field the join doesn't carry");
             report.broke.extend(broke);
             report.crushed.extend(crushed);
             report.worst = report.worst.max(worst);
+            report.rounds += rounds;
         }
     }
     // A bond between two cells of coarse bricks doesn't break: their kept
@@ -483,6 +486,9 @@ fn solve_piece(w: &World, cells: &[[usize; 3]], grounded: &[bool], report: &mut 
     // (contacts let go after it may still be flipping when the passes run out).
     let mut converged = false;
     let mut solved_with = active.clone();
+    // Whether the last solve left out a group with links that nothing ties
+    // to a support (see `live` below).
+    let mut floating = false;
     for _ in 0..4 {
         let k_of = |i: usize, li: usize| -> f64 {
             let (_, axis, b, _) = links[i][li];
@@ -521,7 +527,26 @@ fn solve_piece(w: &World, cells: &[[usize; 3]], grounded: &[bool], report: &mut 
         // and soft leaves converge together instead of the softest setting
         // the pace. Converged to the same residual as before.
         let diag: Vec<f64> = (0..n).map(|i| stiff[row[i] as usize..row[i + 1] as usize].iter().sum()).collect();
-        let precondition = |r: &[f64], z: &mut [f64]| { for i in 0..n { z[i] = if diag[i] > 0.0 { r[i] / diag[i] } else { 0.0 } } };
+        // The cells that can be solved for: those tied, through active
+        // links, to a fixed support. Any other cell (one with no active
+        // link, or a group holding only each other) can't be balanced: its
+        // weight stays as residual for good. Such cells are left out of the
+        // steps and of the test for convergence (bug 62: 17 leaves whose
+        // contacts had let go kept a rotted tree's solve running to the
+        // cap, 100 s). Links are listed at both ends, so no row of a cell
+        // solved for reads one left out. A piece with every cell tied
+        // solves exactly as before.
+        let mut live = vec![false; n];
+        let mut stack: Vec<usize> = (0..n).filter(|&i| col[row[i] as usize..row[i + 1] as usize].iter().any(|&j| j as usize == n)).collect();
+        for &i in &stack { live[i] = true }
+        while let Some(i) = stack.pop() {
+            for &j in &col[row[i] as usize..row[i + 1] as usize] {
+                let j = j as usize;
+                if j < n && !live[j] { live[j] = true; stack.push(j) }
+            }
+        }
+        floating = (0..n).any(|i| !live[i] && diag[i] > 0.0);
+        let precondition = |r: &[f64], z: &mut [f64]| { for i in 0..n { z[i] = if live[i] && diag[i] > 0.0 { r[i] / diag[i] } else { 0.0 } } };
         let bvec: Vec<f64> = weight.iter().map(|w| -w).collect();
         let mut x = uz.clone();
         let mut ax = vec![0.0; n];
@@ -534,19 +559,20 @@ fn solve_piece(w: &World, cells: &[[usize; 3]], grounded: &[bool], report: &mut 
         precondition(&r, &mut z);
         let mut p = z.clone();
         p.push(0.0);
-        let mut rr: f64 = r.iter().map(|v| v * v).sum();
+        let mut rr: f64 = (0..n).filter(|&i| live[i]).map(|i| r[i] * r[i]).sum();
         let mut rz: f64 = (0..n).map(|i| r[i] * z[i]).sum();
         let bb: f64 = bvec.iter().map(|v| v * v).sum::<f64>().max(1e-30);
         let mut ap = vec![0.0; n];
         let mut solved = false;
         for _ in 0..(4 * n + 200) {
             if rr <= bb * 1e-20 { solved = true; break }
+            report.rounds += 1;
             apply(&p, &mut ap);
             let pap: f64 = (0..n).map(|i| p[i] * ap[i]).sum();
             if pap <= 0.0 { break }
             let alpha = rz / pap;
             for i in 0..n { x[i] += alpha * p[i]; r[i] -= alpha * ap[i] }
-            rr = r.iter().map(|v| v * v).sum();
+            rr = (0..n).filter(|&i| live[i]).map(|i| r[i] * r[i]).sum();
             precondition(&r, &mut z);
             let rz2: f64 = (0..n).map(|i| r[i] * z[i]).sum();
             let beta = rz2 / rz;
@@ -593,6 +619,11 @@ fn solve_piece(w: &World, cells: &[[usize; 3]], grounded: &[bool], report: &mut 
         }
         held.iter().all(|&h| h)
     };
+    // A group held by nothing but itself is a mechanism: left out of the
+    // solve it stays where it was, and its bonds and contacts aren't
+    // judged on that (before bug 62's fix it ran away, and this returned
+    // through `sagging` below).
+    if floating { return }
     let sagging = uz.iter().fold(0.0f64, |m, z| m.max(z.abs()));
     if !(sagging < 0.01) && !(held_everywhere && converged) { return }
     if !sagging.is_finite() { return }
@@ -814,4 +845,42 @@ pub fn props_carry(w: &World, props: &[[usize; 3]], past: i128, h: i128, ground:
         carried += m;
     }
     FRICTION.0 * carried * h >= FRICTION.1 * past
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::cell::Cell;
+    use crate::scene::{bond_all, natural_bonds};
+    use crate::substance::{STONE, WOOD};
+    use crate::units::celsius;
+
+    /// Bug 62: cells in a piece that nothing ties to a support (here a
+    /// bonded pair of wood cells in mid air, beside a stone block on the
+    /// ground) can't be balanced. The solve must leave them out and finish
+    /// in the rounds the block alone takes, not run to its cap (4n + 200 a
+    /// pass). The grouping never hands `solve_piece` such a pair at the
+    /// start; it gets one when the contacts that rested it on the piece let
+    /// go (in bug 62, single leaves), so the solver is called directly.
+    #[test]
+    fn cells_tied_to_no_support_dont_keep_the_solve_running() {
+        let mut w = World::new(16, 16, 24, 1, celsius(18));
+        let subs = w.subs.clone();
+        let stone = Cell::solid_of(STONE, 1000, 2, celsius(18), &subs);
+        let wood = Cell::solid_of(WOOD, 1000, 120, celsius(18), &subs);
+        let mut block = Vec::new();
+        for z in 0..10 { for y in 2..12 { for x in 2..12 { w.set(x, y, z, stone); block.push([x, y, z]) } } }
+        for x in 13..15 { w.set(x, 13, 18, wood) }
+        bond_all(&mut w, natural_bonds);
+        let grounded = vec![false; w.nx * w.ny * w.nz];
+        let solve = |cells: &[[usize; 3]]| { let mut r = Report::default(); solve_piece(&w, cells, &grounded, &mut r); r };
+        let alone = solve(&block);
+        let mut with_pair = block.clone();
+        with_pair.extend([[13, 13, 18], [14, 13, 18]]);
+        let both = solve(&with_pair);
+        let cap = 4 * with_pair.len() as u64 + 200;
+        eprintln!("rounds: block alone {}, with the pair {}, cap a pass {cap}", alone.rounds, both.rounds);
+        assert!(both.rounds <= alone.rounds + 2, "the pair kept the solve going: {} rounds against {} for the block alone (cap {cap} a pass)", both.rounds, alone.rounds);
+        assert!(both.broke.is_empty() && both.crushed.is_empty(), "a piece with part held by nothing is a mechanism: nothing judged");
+    }
 }
