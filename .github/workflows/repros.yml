@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
   push:
     branches: [main]
-    paths: ['spikes/rust-core/**', '!spikes/rust-core/fv-soak/**', '!spikes/rust-core/fv-render/**', '!spikes/rust-core/fv-figure-lab/**', '!spikes/rust-core/fv-showcase/**', '!spikes/rust-core/web/**', '.github/workflows/repros.yml']
+    paths: ['spikes/rust-core/**', '!spikes/rust-core/fv-soak/**', '!spikes/rust-core/fv-render/**', '!spikes/rust-core/fv-figure-lab/**', '!spikes/rust-core/fv-showcase/**', '!spikes/rust-core/web/**', 'spikes/vendor/**', '.github/workflows/repros.yml']
 
 jobs:
   repros:

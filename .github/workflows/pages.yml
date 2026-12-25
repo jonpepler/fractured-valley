@@ -10,7 +10,7 @@ on:
   workflow_dispatch:
   push:
     branches: [main]
-    paths: ['spikes/rust-core/**', '.github/workflows/pages.yml']
+    paths: ['spikes/rust-core/**', 'spikes/vendor/**', '.github/workflows/pages.yml']
 
 permissions:
   contents: read

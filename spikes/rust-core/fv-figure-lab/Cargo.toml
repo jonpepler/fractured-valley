@@ -33,3 +33,7 @@ fv-rot = { path = "../fv-rot" }
 fv-wildlife = { path = "../../wildlife" }
 png = "0.17"
 font8x8 = { version = "0.3", default-features = false }
+
+# Falling pieces turn the same on every machine (spikes/vendor/README.md).
+[patch.crates-io]
+glamx = { path = "../../vendor/glamx" }

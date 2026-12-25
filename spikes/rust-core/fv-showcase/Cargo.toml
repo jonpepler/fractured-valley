@@ -35,3 +35,7 @@ opt-level = 3
 debug = false
 codegen-units = 1
 lto = "thin"
+
+# Falling pieces turn the same on every machine (spikes/vendor/README.md).
+[patch.crates-io]
+glamx = { path = "../../vendor/glamx" }

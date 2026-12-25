@@ -189,3 +189,27 @@ fn a_valley_fire_on_split_windows_gives_the_same_bits_on_every_machine() {
     println!("across machines: valley fire {h:#018x} after 60 ticks, at most {most} windows, at most {left_out} bricks left out, at most {pieces} loose pieces");
     assert_eq!(h, VALLEY_FIRE, "this machine's valley fire differs from Linux x86");
 }
+
+/// The principal inertia of an L of three blocks, to the last bit. It comes from
+/// glamx's eigenvalues, whose published version asks the system for cosines, so
+/// it differed between a native build and the browser's (soak seed 9, 24 December
+/// 2026). Ours doesn't (`spikes/vendor/README.md`). Few shapes show it: of 80
+/// uneven ones tried, this alone. The published one gives 3c088887, 3c75c292 and
+/// 3c962fc8 on Linux.
+#[test]
+fn a_falling_pieces_inertia_is_the_same_to_the_bit() {
+    use rapier3d::prelude::*;
+    let cells = [[0f32, 0., 0.], [1., 0., 0.], [1., 0., 1.]];
+    let mean: [f32; 3] = std::array::from_fn(|i| cells.iter().map(|p| p[i]).sum::<f32>() / 3.);
+    let mut about = [[0f32; 3]; 3]; // kg·m² for 1 kg blocks
+    for p in &cells {
+        let r: [f32; 3] = std::array::from_fn(|i| (p[i] - mean[i]) * 0.1);
+        let far = r[0] * r[0] + r[1] * r[1] + r[2] * r[2];
+        for i in 0..3 { for j in 0..3 { about[i][j] += if i == j { far + 0.01 / 6. } else { 0. } - r[i] * r[j] } }
+    }
+    let m = MassProperties::with_inertia_matrix(Vector::ZERO, 3.0, Matrix::from_cols_array_2d(&about));
+    let i = m.principal_inertia();
+    let mut got = [i.x, i.y, i.z].map(f32::to_bits);
+    got.sort();
+    assert_eq!(got, [0x3c08_8888, 0x3c75_c28e, 0x3c96_2fc9], "{got:x?}");
+}

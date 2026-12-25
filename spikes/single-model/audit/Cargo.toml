@@ -13,3 +13,7 @@ fv-core = { path = "../../rust-core/fv-core" }
 opt-level = 3
 debug = false
 codegen-units = 16
+
+# Falling pieces turn the same on every machine (spikes/vendor/README.md).
+[patch.crates-io]
+glamx = { path = "../../vendor/glamx" }

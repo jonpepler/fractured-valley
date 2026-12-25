@@ -116,9 +116,17 @@ name = "fv-core"
 version = "0.0.0"
 dependencies = [
  "libm",
+ "num-bigint",
+ "num-traits",
+ "phys",
  "rapier3d",
  "rayon",
+ "rustc-hash",
 ]
+
+[[package]]
+name = "fvm"
+version = "0.1.0"
 
 [[package]]
 name = "glam"
@@ -151,8 +159,6 @@ dependencies = [
 [[package]]
 name = "glamx"
 version = "0.3.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "28d74079318e3a077bd3d15faa90fde24fa37bb9f157f92f853e6019a15fd413"
 dependencies = [
  "approx",
  "glam 0.33.12",
@@ -373,6 +379,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "phys"
+version = "0.1.0"
+dependencies = [
+ "fvm",
+]
+
+[[package]]
 name = "proc-macro2"
 version = "1.0.107"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -473,6 +486,12 @@ dependencies = [
  "num-traits",
  "smallvec",
 ]
+
+[[package]]
+name = "rustc-hash"
+version = "1.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "08d43f7aa6b08d49f382cde6a7982047c3426db949b1424bc4b7ec9ae12c6ce2"
 
 [[package]]
 name = "safe_arch"

@@ -17,6 +17,11 @@ jobs:
           node-version: 22
       - name: Every test is run by some job, or is a known gap with an owner (ci/coverage/gaps.tsv)
         run: node ci/coverage/check.mjs --list
+      - name: Everything built with fv-core uses our copy of glamx (spikes/vendor)
+        if: always()
+        run: |
+          node ci/determinism/vendored.mjs --selftest
+          node ci/determinism/vendored.mjs
       - uses: pnpm/action-setup@v4
         if: always()
       - name: Lint, and that the lint can see

@@ -27,7 +27,7 @@ on:
     - cron: '23 2 * * *'
   push:
     branches: [main]
-    paths: ['spikes/rust-core/fv-soak/**', 'spikes/life-soak/**', 'ci/soak/**', '.github/workflows/soak.yml']
+    paths: ['spikes/rust-core/fv-soak/**', 'spikes/life-soak/**', 'spikes/vendor/**', 'ci/soak/**', '.github/workflows/soak.yml']
 
 # Pushes come faster than this runs. One push run goes at a time and always
 # finishes; of those waiting, only the newest is kept. Runs by hand and the

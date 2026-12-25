@@ -20,7 +20,7 @@ on:
   push:
     branches: [main]
     # fv-soak (WO31's soak tester) has its own workflow, soak.yml.
-    paths: ['spikes/rust-core/**', '!spikes/rust-core/fv-soak/**', 'ci/gpu/**', '.github/workflows/rust-core.yml']
+    paths: ['spikes/rust-core/**', '!spikes/rust-core/fv-soak/**', 'spikes/vendor/**', 'ci/gpu/**', '.github/workflows/rust-core.yml']
 
 # Pushes come faster than this runs. One push run goes at a time and always
 # finishes; of those waiting, only the newest is kept. Runs by hand

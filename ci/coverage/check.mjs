@@ -16,7 +16,8 @@ import { execFileSync } from 'node:child_process'
 import { existsSync, readFileSync } from 'node:fs'
 import { basename, dirname, join, normalize } from 'node:path'
 
-const files = execFileSync('git', ['ls-files', '-co', '--exclude-standard'], { encoding: 'utf8' }).split('\n').filter(f => f && existsSync(f))
+// (Not other people's crates, kept in spikes/vendor: their tests are theirs.)
+const files = execFileSync('git', ['ls-files', '-co', '--exclude-standard'], { encoding: 'utf8' }).split('\n').filter(f => f && !f.startsWith('spikes/vendor/') && existsSync(f))
 const read = f => readFileSync(f, 'utf8')
 const TEST = /^\s*#\[test\]/gm
 const count = f => (read(f).match(TEST) ?? []).length

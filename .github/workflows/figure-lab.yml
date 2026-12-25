@@ -10,7 +10,7 @@ on:
   workflow_dispatch:
   push:
     branches: [main]
-    paths: ['spikes/rust-core/**', '!spikes/rust-core/fv-soak/**', '!spikes/rust-core/web/**', 'spikes/wildlife/**', 'spikes/mind-lab/**', '.github/workflows/figure-lab.yml']
+    paths: ['spikes/rust-core/**', '!spikes/rust-core/fv-soak/**', '!spikes/rust-core/web/**', 'spikes/vendor/**', 'spikes/wildlife/**', 'spikes/mind-lab/**', '.github/workflows/figure-lab.yml']
 
 env:
   CARGO_TERM_COLOR: always
