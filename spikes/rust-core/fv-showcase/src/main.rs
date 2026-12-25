@@ -649,9 +649,8 @@ fn main() {
                     let near = c.people().iter().filter(|p| (p.x_m - hx).hypot(p.y_m - hy) < 10.0).count();
                     let (hh, mm) = (19 + (30 + k * 30) / 60, (30 + k * 30) % 60);
                     let doy_n = ((a.start_doy as u64 + day) % 365) as u32;
-                    let (moon_uw, moon_dir) = weather::moon(t, doy_n, hh as f32 + mm as f32 / 60.0, m.cloud as f64 / 1000.0);
-                    let age = (t as f64 / 3600.0).rem_euclid(weather::MONTH_H) / weather::MONTH_H;
-                    println!("night day {day} doy {doy_n} {hh:02}:{mm:02} wind {:.1} m/s wet {} rain {} cloud {} near-hearth {near} moon age {:.2} up {:.0}° light {:.0} µW/m²", m.wind as f32 / 10.0, m.wet, m.rain, m.cloud, age, moon_dir[2].asin().to_degrees() * if moon_uw > 0.0 { 1.0 } else { 0.0 }, moon_uw);
+                    let mo = weather::moon(t, doy_n, hh as f32 + mm as f32 / 60.0, m.cloud as f64 / 1000.0);
+                    println!("night day {day} doy {doy_n} {hh:02}:{mm:02} wind {:.1} m/s wet {} rain {} cloud {} near-hearth {near} moon age {:.2} up {:.0}° light {:.0} µW/m² (light from {:.0}° after cloud's blend)", m.wind as f32 / 10.0, m.wet, m.rain, m.cloud, mo.age, mo.up_deg, mo.uw_m2, mo.dir[2].asin().to_degrees());
                 }
             }
             return;

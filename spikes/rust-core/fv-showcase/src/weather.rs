@@ -120,7 +120,8 @@ pub fn sky_at(doy: u32, hour: f32, w: &Weather, t_mind: u64) -> Sky {
         sky.clear = cloud < 0.85;
         if tw >= 1.0 { sky.sky_w_m2 = tw.round() as i64 }
         let tw_uw = if tw >= 1.0 { 0.0 } else { tw * 1e6 };
-        let (m_uw, m_dir) = moon(t_mind, doy, hour, cloud);
+        let mo = moon(t_mind, doy, hour, cloud);
+        let (m_uw, m_dir) = (mo.uw_m2, mo.dir);
         let total = tw_uw + m_uw;
         if total >= 1.0 {
             // Light travels from the source down: the overhead twilight is [0, 0, −1].
@@ -140,6 +141,13 @@ pub fn sky_at(doy: u32, hour: f32, w: &Weather, t_mind: u64) -> Sky {
     let diffuse = (60.0 + 140.0 * cloud) * up.sqrt();
     Sky { sun_w_m2: beam.max(0.0) as i64, sun_dir: dir, sky_w_m2: diffuse as i64, clear: cloud < 0.85, ..Sky::NIGHT }
 }
+
+/// The moon at a moment: its light (µW/m², on a surface facing the light),
+/// the direction the light comes from (unit, world axes; blended toward the
+/// zenith by cloud's spread share, see the seam on `moon`), its true height
+/// (degrees, negative below the horizon) and its age (0–1, full at 0.5).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Moon { pub uw_m2: f64, pub dir: [f64; 3], pub up_deg: f64, pub age: f64 }
 
 /// Full moon's visible light at the zenith, µW/m² (fv-core's `Sky::moon`,
 /// from the ROLO lunar model; about 0.24 lux).
@@ -162,8 +170,16 @@ pub const MONTH_H: f64 = 709.0;
 ///   5° tilt is left out), so it rises, crosses and sets by its age and the hour.
 /// - **Air**: extinction 0.2 mag per air mass (Kasten–Young air mass).
 /// - **Cloud**: the beam cut as the sun's is (×(1 − 0.9·cloud)) and
-///   0.4·cloud of the moon's light spread from overhead; no cut-off.
-pub fn moon(t_mind: u64, doy: u32, hour: f32, cloud: f64) -> (f64, [f64; 3]) {
+///   0.4·cloud of the moon's light spread from overhead; no cut-off. [U]: the
+///   split mirrors this crate's sun and has no source of its own.
+///
+/// **Seam (lead, 25 Dec):** fv-core's sky light takes whole W/m² only, so the
+/// cloud's spread share, like twilight, goes through the moon's own channel,
+/// and its one direction is blended toward the zenith by that share. Under
+/// cloud the light's direction is therefore higher than the moon (`dir`), and
+/// moonlit shadows fall from too high. `up_deg` is the moon's true height. To
+/// go when the engine has a faint-sky channel.
+pub fn moon(t_mind: u64, doy: u32, hour: f32, cloud: f64) -> Moon {
     use std::f64::consts::{PI, TAU};
     let age = (t_mind as f64 / 3600.0).rem_euclid(MONTH_H) / MONTH_H;
     let e = TAU * age;
@@ -176,7 +192,7 @@ pub fn moon(t_mind: u64, doy: u32, hour: f32, cloud: f64) -> (f64, [f64; 3]) {
     let dec = sin_dec.asin();
     let hm = TAU * (hour as f64 - 12.0) / 24.0 - e;
     let up = lat.sin() * dec.sin() + lat.cos() * dec.cos() * hm.cos();
-    if up <= 0.0 { return (0.0, [0.0, 0.0, 1.0]) }
+    if up <= 0.0 { return Moon { uw_m2: 0.0, dir: [0.0, 0.0, 1.0], up_deg: up.asin().to_degrees(), age } }
     let east = -dec.cos() * hm.sin();
     let north = lat.cos() * dec.sin() - lat.sin() * dec.cos() * hm.cos();
     let g = geo_to_world([east, north]);
@@ -189,9 +205,38 @@ pub fn moon(t_mind: u64, doy: u32, hour: f32, cloud: f64) -> (f64, [f64; 3]) {
     let spread = full * 0.4 * cloud;
     // The spread share comes from overhead: blend the direction toward the zenith by its weight.
     let tot = beam + spread;
-    if tot <= 0.0 { return (0.0, dir) }
+    let up_deg = up.asin().to_degrees();
+    if tot <= 0.0 { return Moon { uw_m2: 0.0, dir, up_deg, age } }
     let d = [dir[0] * beam, dir[1] * beam, dir[2] * beam + spread];
     let m = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt();
     let _ = PI;
-    (tot, [d[0] / m, d[1] / m, d[2] / m])
+    Moon { uw_m2: tot, dir: [d[0] / m, d[1] / m, d[2] / m], up_deg, age }
+}
+
+#[cfg(test)]
+mod moon_tests {
+    use super::*;
+    /// mind-lab time at which the moon is exactly full (age 0.5).
+    const FULL: u64 = (MONTH_H * 0.5 * 3600.0) as u64;
+    #[test]
+    fn a_summer_full_moon_at_ten_at_night_stands_low() {
+        // 2 Jul (doy 182) 22:00 solar time at 50° N: about 11–12° up.
+        let m = moon(FULL, 182, 22.0, 0.0);
+        assert!((9.0..15.0).contains(&m.up_deg), "{}", m.up_deg);
+        assert!(m.uw_m2 > 0.0);
+    }
+    #[test]
+    fn a_winter_full_moon_at_midnight_stands_high() {
+        // Late December (doy 355) at midnight, on the meridian: over 60°.
+        let m = moon(FULL, 355, 0.0, 0.0);
+        assert!(m.up_deg > 60.0, "{}", m.up_deg);
+    }
+    #[test]
+    fn cloud_dims_without_a_cut_off_and_no_light_below_the_horizon() {
+        let clear = moon(FULL, 355, 0.0, 0.0).uw_m2;
+        let (c59, c61) = (moon(FULL, 355, 0.0, 0.59).uw_m2, moon(FULL, 355, 0.0, 0.61).uw_m2);
+        assert!(c59 < clear && c61 < c59 && (c59 - c61) / c59 < 0.05, "{clear} {c59} {c61}");
+        // A full moon at noon is below the horizon.
+        assert_eq!(moon(FULL, 182, 12.0, 0.0).uw_m2, 0.0);
+    }
 }
