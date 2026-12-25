@@ -380,7 +380,12 @@ pub struct BridgeCfg { pub sched: Sched, pub chores: bool,
     /// wanderer presses on along a leg only until it has walked `STAGE_S` felt seconds since the
     /// last night (a night: `STAGE_NIGHT_S` of darkness); then it stops where it is and goes on
     /// after the next night (`MentalExt18`). Before, a leg was walked whole in one day.
-    pub stage2: bool }
+    pub stage2: bool,
+    /// `walkcell` (store `research/mind-lab/wip/larder-walk/`): a desperate walk the mind chose
+    /// for a need (`Mind::walk_for`) goes to a thing it knows at the target cell of a kind that
+    /// answers that need, or, knowing none there, to the cell itself; before, to any thing it knew
+    /// there (a plant, for a walk to water).
+    pub walkcell: bool }
 /// `huntcap`: an idle hunter's walk out to a herd ground and home again is at most this long (felt
 /// seconds: 3 hours, about 11–13 km).
 pub const HUNT_ROUND_S: FeltSecs = FeltSecs(3 * 3600);
@@ -1574,10 +1579,15 @@ fn translate(v: &mut Villager, d: pw::Deed, f: &Feed, cfg: &BridgeCfg, floor: Op
         let face = to.and_then(|j| m.faces.iter().find(|x| x.1 as usize == j).map(|x| x.0)).unwrap_or(0);
         Speech { words, loud: db as i16, to: face }
     });
+    // (`walkcell`: a walk the mind chose for a need goes to a thing that answers it, not to any
+    // thing at that spot.)
+    let mind = &v.p.m;
+    let walk_for = if cfg.walkcell { mind.walk_for } else { None };
+    let serves = |k: &Known| walk_for.is_none_or(|w| (k.kind as usize) < mind.kinds.len() && mind.kinds[k.kind as usize].edible && mind.kinds[k.kind as usize].concept == w);
     let walk_to = |x: i32, y: i32| -> Act {
         // A thing I know at that spot (in view, or a place, which stays put): walk to it.
         // (`floor5`: not a thing that moves of itself: a herd, a predator or a person.)
-        let at = m.known.iter().filter(|k| k.kind != NO_KIND && cell(k.x) == x && cell(k.y) == y && (k.view || k.fixed) && !(cfg.floor5 && !k.fixed && matches!(k.look.stuff, Stuff::Fur | Stuff::Skin))).min_by_key(|k| (!k.view, k.secs, k.h));
+        let at = m.known.iter().filter(|k| k.kind != NO_KIND && cell(k.x) == x && cell(k.y) == y && (k.view || k.fixed) && !(cfg.floor5 && !k.fixed && matches!(k.look.stuff, Stuff::Fur | Stuff::Skin)) && serves(k)).min_by_key(|k| (!k.view, k.secs, k.h));
         if let Some(k) = at { return Act::WalkTo(k.h); }
         let (dx, dy) = (x as i64 * CELL - m.me.0, y as i64 * CELL - m.me.1);
         Act::Walk { bearing: bearing(dx, dy) as u16, secs: dist(dx, dy) as u32 }

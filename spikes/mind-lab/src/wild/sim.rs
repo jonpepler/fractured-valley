@@ -149,6 +149,8 @@ pub struct Setup { pub cfg: S5Config, pub sight: bool, pub model: bool, pub brid
     pub maphold: bool,
     /// WO29 (`walkonce`, `mind::Config::walk_once`; `approachown`, `mind::Config::approach_own`).
     pub walkonce: bool, pub approachown: bool,
+    /// `walkcell` (`bridge::BridgeCfg::walkcell`): Sim tag `0xed` (only when on; no state).
+    pub walkcell: bool,
     /// WO26 (`pcap<N>`, `mind::Config::place_cap` with `place_cap_hard`): each villager's mind
     /// holds at most N places of its own, awake or dormant, the one worth least forgotten to learn
     /// another (`Mind::make_room_hard`). 0 (no part): no cap.
@@ -231,7 +233,7 @@ impl Setup {
     pub fn of(mode: &str) -> Setup {
         let mut y = YearSetup::new(0, 1);
         y.apply_mode(mode);
-        let mut s = Setup { cfg: y.cfg, sight: y.sight, model: y.model, bridge: BridgeCfg::default(), map: world::MAP, vcap: 10, per: None, wanderers: None, sw: world::Switches::default(), desperate: false, nostudy: false, rest: false, empty: false, judge: false, dark: false, rest2: false, fedsplit: false, rest3: false, cap: 0, know: Know::default(), bfire: false, bfasting: false, fast2: false, fast_from: FAST_FROM, fast3: false, mix: false, fast4: false, seen2: false, search2: false, want2: false, found2: false, maphold: false, walkonce: false, approachown: false, pcap: 0, emptyfade: false, harmwalk: false, efx2: false, efhalf: false };
+        let mut s = Setup { cfg: y.cfg, sight: y.sight, model: y.model, bridge: BridgeCfg::default(), map: world::MAP, vcap: 10, per: None, wanderers: None, sw: world::Switches::default(), desperate: false, nostudy: false, rest: false, empty: false, judge: false, dark: false, rest2: false, fedsplit: false, rest3: false, cap: 0, know: Know::default(), bfire: false, bfasting: false, fast2: false, fast_from: FAST_FROM, fast3: false, mix: false, fast4: false, seen2: false, search2: false, want2: false, found2: false, maphold: false, walkonce: false, approachown: false, walkcell: false, pcap: 0, emptyfade: false, harmwalk: false, efx2: false, efhalf: false };
         for part in mode.split('+') {
             let num = |p: &str| p[1..].parse::<usize>().ok();
             match part {
@@ -321,6 +323,7 @@ impl Setup {
                 "maphold" => s.maphold = true,
                 "walkonce" => s.walkonce = true,
                 "approachown" => s.approachown = true,
+                "walkcell" => { s.walkcell = true; s.bridge.walkcell = true; }
                 "search2" => s.search2 = true,
                 "want2" => s.want2 = true,
                 "hunters4" => s.bridge.hunters4 = true,
@@ -1385,6 +1388,9 @@ let mut sim = Sim { spec: spec.clone(), setup: s, w, folk, meas, home, cost: Cos
         if self.setup.harmwalk { 0xdau8.hash(&mut h); }
         if self.setup.efx2 { 0xddu8.hash(&mut h); }
         if self.setup.efhalf { 0xe2u8.hash(&mut h); }
+        // (`walkcell`, only when on; no state. Its tag, 0xed, as the store's
+        // `research/mind-lab/tags.md` lists it.)
+        if self.setup.walkcell { 0xedu8.hash(&mut h); }
         h.finish()
     }
 }

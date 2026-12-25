@@ -455,7 +455,7 @@ inplace!(crate::mind::Mind {
     prev_pain, trace, last, learn, pin_arousal, pin_mood, skip_sleep, temperament, idle_consolidation, consol, puzzle, search_wp, search_n, napping,
     volatility, feelings, young_from, nights, held, charges, plan, food2, familiar, spent, place_seen, pruned, every, phase, last_think, buffered,
     cont, dt, day_novelty, social, rel_to, cold, dormancy, named, stored_nodes, glance_body, depth_cut, small, full_when_engaged, procs, charged,
-} skip { roles, kinds, near_weight, found_empty, seeing, life_h, fast, ep_memo, nap_last, eat_nogain, nogain_last, at, forage_rate, forage_fed, forage_pick, night_at, night_part, empty_at, fade_h, season, fade_now, fade_kind }
+} skip { roles, kinds, near_weight, found_empty, seeing, life_h, fast, ep_memo, nap_last, eat_nogain, nogain_last, at, forage_rate, forage_fed, forage_pick, night_at, night_part, empty_at, fade_h, season, fade_now, fade_kind, walk_for }
 // (`Config::sleep_debt`, set from the build: the debt in the buffered senses, then the count of
 // eating that gained nothing (`eat_nogain`, `nogain_last`), after every other field, so the files
 // of minds without it are unchanged. `Cx::debt` is put back for whatever holds the mind.

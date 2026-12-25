@@ -1023,6 +1023,10 @@ pub struct Mind<S: Store = Runtime> {
     /// its expectation, the best by worth (`None`: none was, or the think didn't weigh food).
     /// Not saved or hashed (set afresh at every think).
     pub forage_pick: Option<u32>,
+    /// (`walkcell`, read by the wild bridge) after a think whose act is a walk to a desperate
+    /// floor's target: the need's object (its concept, `Roles::food` or `food2`) the walk is for.
+    /// Not saved or hashed (set afresh at every think).
+    pub walk_for: Option<u32>,
     /// Learnt volatility per kind (0..1000).
     pub volatility: Vec<i16>,
     pub feelings: Vec<u32>,
@@ -1388,7 +1392,7 @@ impl<S: Store> Mind<S> {
             place_nodes: sp.place_nodes.clone(), entity_nodes: sp.entity_nodes.clone(), entity_kinds: sp.entity_kinds.clone(),
             expect: vec![Row::zeros(nk * 2); sp.place_nodes.len()], episodes: vec![], goal: None, flee_left: 0, flee_from: (0, 0), prev_pain: 0,
             trace: false, last: Report::default(), learn: true, pin_arousal: None, pin_mood: None, skip_sleep: false, temperament,
-            idle_consolidation: true, consol: Consol::default(), puzzle: None, search_wp: None, search_n: 0, napping: false, nap_last: [0; 3], eat_nogain: 0, nogain_last: 0, forage_rate: 0, forage_fed: false, forage_pick: None, volatility: vec![0; nk],
+            idle_consolidation: true, consol: Consol::default(), puzzle: None, search_wp: None, search_n: 0, napping: false, nap_last: [0; 3], eat_nogain: 0, nogain_last: 0, forage_rate: 0, forage_fed: false, forage_pick: None, walk_for: None, volatility: vec![0; nk],
             feelings: sp.feelings.clone(), young_from: 0, nights: 0, night_at: None, night_part: 0, held: Held::default(), charges: false, plan: PlanState::default(), food2: vec![], familiar: vec![0; nk], spent: vec![], place_seen: vec![], pruned: (0, 0),
             every: 1, phase: 0, last_think: None, buffered: vec![], cont: None, dt: 1, day_novelty: 0, social: vec![], rel_to: vec![], cold: vec![], dormancy: (0, 0), named: vec![], stored_nodes: vec![], glance_body: vec![], depth_cut: 0, small: None, full_when_engaged: false, procs: ProcState::default(), charged: 0, found_empty: vec![], seeing: Seeing::default(), life_h: u16::MAX, fast: Fast::default(), ep_memo: EpMemo::default(), at: None, empty_at: vec![], fade_h: [0; 2], season: u8::MAX, fade_now: 0, fade_kind: vec![],
         };
@@ -1418,7 +1422,7 @@ impl<S: Store> Mind<S> {
             entity_kinds: self.entity_kinds.clone(), expect: self.expect.clone(), episodes: self.episodes.clone(), goal: self.goal, flee_left: self.flee_left, flee_from: self.flee_from,
             prev_pain: self.prev_pain, trace: self.trace, last: self.last.clone(), learn: self.learn, pin_arousal: self.pin_arousal, pin_mood: self.pin_mood, skip_sleep: self.skip_sleep,
             temperament: self.temperament, idle_consolidation: self.idle_consolidation, consol: self.consol, puzzle: self.puzzle, search_wp: self.search_wp, search_n: self.search_n,
-            napping: self.napping, nap_last: self.nap_last, eat_nogain: self.eat_nogain, nogain_last: self.nogain_last, forage_rate: self.forage_rate, forage_fed: self.forage_fed, forage_pick: self.forage_pick, volatility: self.volatility.clone(), feelings: self.feelings.clone(), young_from: self.young_from, nights: self.nights, night_at: self.night_at, night_part: self.night_part, held: self.held.clone(), charges: self.charges, plan: self.plan.clone(), food2: self.food2.clone(), familiar: self.familiar.clone(), spent: self.spent.clone(), place_seen: self.place_seen.clone(), pruned: self.pruned,
+            napping: self.napping, nap_last: self.nap_last, eat_nogain: self.eat_nogain, nogain_last: self.nogain_last, forage_rate: self.forage_rate, forage_fed: self.forage_fed, forage_pick: self.forage_pick, walk_for: self.walk_for, volatility: self.volatility.clone(), feelings: self.feelings.clone(), young_from: self.young_from, nights: self.nights, night_at: self.night_at, night_part: self.night_part, held: self.held.clone(), charges: self.charges, plan: self.plan.clone(), food2: self.food2.clone(), familiar: self.familiar.clone(), spent: self.spent.clone(), place_seen: self.place_seen.clone(), pruned: self.pruned,
             every: self.every, phase: self.phase, last_think: self.last_think, buffered: self.buffered.clone(), cont: self.cont, dt: self.dt, day_novelty: self.day_novelty, social: self.social.clone(), rel_to: self.rel_to.clone(), cold: self.cold.clone(), dormancy: self.dormancy, named: self.named.clone(), stored_nodes: self.stored_nodes.clone(), glance_body: self.glance_body.clone(), depth_cut: self.depth_cut, small: self.small.clone(), full_when_engaged: self.full_when_engaged, procs: self.procs.clone(), charged: self.charged, found_empty: self.found_empty.clone(), seeing: self.seeing.clone(), life_h: self.life_h, fast: self.fast, ep_memo: EpMemo::default(), at: self.at, empty_at: self.empty_at.clone(), fade_h: self.fade_h, season: self.season, fade_now: self.fade_now, fade_kind: self.fade_kind.clone() }
     }
 
@@ -2438,6 +2442,7 @@ impl<S: Store> Mind<S> {
             self.food2.sort_unstable(); self.food2.dedup();
         }
         let mut rep = Report::default();
+        self.walk_for = None;
         let b = self.backlog();
         self.consol.forced = if b > BACKLOG_CAP && self.learn { self.compact(b) } else { 0 };
         // (Stage 5: the backlog just read, unless compaction changed it.)
@@ -2789,7 +2794,9 @@ impl<S: Store> Mind<S> {
         }
         let mut fast_out = 0u8;
         let mut forage_out: (Option<u32>, String) = (None, String::new());
-        let (action, mut why, scores) = match resp { Some((a, w, _, _)) => (a, w, vec![]), None => self.choose(st, s, &ws, &percepts, &surprised, &mut offer_won, &mut fast_out, &mut forage_out) };
+        let mut walk_for = None;
+        let (action, mut why, scores) = match resp { Some((a, w, _, _)) => (a, w, vec![]), None => self.choose(st, s, &ws, &percepts, &surprised, &mut offer_won, &mut fast_out, &mut forage_out, &mut walk_for) };
+        self.walk_for = walk_for;
         // (`Config::forage`: the food it found worth its expectation, for the layer; what it
         // expected, what the food was worth and how they compared, in the log.)
         if self.cfg.forage.is_some() { self.forage_pick = forage_out.0; if !forage_out.1.is_empty() { why = format!("{why}; {}", forage_out.1); } }
@@ -3035,9 +3042,13 @@ impl<S: Store> Mind<S> {
     /// available one in sight when I'm at it) isn't a way of meeting the need this tick.
     /// Sorted by place node; one entry a place (the larger floor).
     pub fn desperate_floors(&self, s: &Sense, act: &dyn Fn(u32) -> i32, top: i32) -> Vec<(u32, i64, (i32, i32))> {
+        self.desperate_floors_for(s, act, top).into_iter().map(|x| (x.0, x.1, x.2)).collect()
+    }
+    /// `desperate_floors`, each with the need's object (its concept) the floor is for.
+    pub fn desperate_floors_for(&self, s: &Sense, act: &dyn Fn(u32) -> i32, top: i32) -> Vec<(u32, i64, (i32, i32), u32)> {
         let fx = &s.body;
         let _ = (act, top);
-        let mut out: Vec<(u32, i64, (i32, i32))> = vec![];
+        let mut out: Vec<(u32, i64, (i32, i32), u32)> = vec![];
         let r = &self.roles;
         let places = self.learnt_places();
         // (`Config::desperate_rest`: the floor yields to tiredness.)
@@ -3069,7 +3080,7 @@ impl<S: Store> Mind<S> {
                 let p = self.place_nodes[pi];
                 // (`Config::empty_fade`: a doubtful source's floor is lowered by its doubt, never to 0.)
                 let fl = if self.cfg.empty_fade.is_some() { (fl * (1000 - self.empty_doubt_any(&kinds, tx, ty)) as i64 / 1000).max(1) } else { fl };
-                match out.binary_search_by_key(&p, |x| x.0) { Ok(k) => if fl > out[k].1 { out[k] = (p, fl, (tx, ty)) }, Err(k) => out.insert(k, (p, fl, (tx, ty))) }
+                match out.binary_search_by_key(&p, |x| x.0) { Ok(k) => if fl > out[k].1 { out[k] = (p, fl, (tx, ty), want) }, Err(k) => out.insert(k, (p, fl, (tx, ty), want)) }
             }
         }
         out
@@ -3159,7 +3170,7 @@ impl<S: Store> Mind<S> {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn choose(&self, st: &Activation, s: &Sense, ws: &[u32], percepts: &[Percept], surprised: &[(u32, i32, i32)], offer_won: &mut (Option<u32>, Option<(i32, i32)>), fast_out: &mut u8, forage_out: &mut (Option<u32>, String)) -> (Action, String, Vec<(u32, i32, i32)>) {
+    fn choose(&self, st: &Activation, s: &Sense, ws: &[u32], percepts: &[Percept], surprised: &[(u32, i32, i32)], offer_won: &mut (Option<u32>, Option<(i32, i32)>), fast_out: &mut u8, forage_out: &mut (Option<u32>, String), walk_for: &mut Option<u32>) -> (Action, String, Vec<(u32, i32, i32)>) {
         let f = &self.store;
         let fx = s.body;
         let act = |n: u32| st.act[n as usize];
@@ -3270,11 +3281,11 @@ impl<S: Store> Mind<S> {
         }
         // 12.37 (`Config::desperate`): a desperate need makes every place the mind expects its
         // object at a candidate, with a floor under its score.
-        let floors = if self.cfg.desperate { self.desperate_floors(s, &|n| act(n), top) } else { vec![] };
+        let floors = if self.cfg.desperate { self.desperate_floors_for(s, &|n| act(n), top) } else { vec![] };
         // (`Config::harm_walk`: a need past its old cap with no way known to meet it: nothing can be
         // done, so sleep is not barred by it.)
         let stuck = self.cfg.harm_walk && self.harmed(&fx) && floors.is_empty();
-        for &(p, _, _) in &floors { cands.push(p); }
+        for &(p, _, _, _) in &floors { cands.push(p); }
         // (`Config::rest_here`: rest's place is here. Rest on the mind lends the place underfoot its
         // pull, by tiredness; that place is a candidate whether or not it is on the mind.)
         let rest_pull = if self.cfg.rest_here && ws.contains(&self.roles.rest) { (act(self.roles.rest) as i64 * self.mods.fatigue.clamp(0, 1000) as i64 / 1000) as i32 } else { 0 };
@@ -3424,8 +3435,9 @@ impl<S: Store> Mind<S> {
         let keep_goal = self.cfg.hold_goal && matches!((best, goal, goal_score), (Some(b), Some(g), Some(gs)) if b.0 != g && total(&b) * 1000 < gs * (1000 + SWITCH_MARGIN) && gs >= WALK_AT);
         // 12.37: a desperate need's source wins at the place I'm at, but what answers it is cells
         // away: go to it.
-        if let Some(b) = best { if let Some(&(_, _, (tx, ty))) = floors.iter().find(|x| x.0 == b.0) {
+        if let Some(b) = best { if let Some(&(_, _, (tx, ty), want)) = floors.iter().find(|x| x.0 == b.0) {
             if (tx - fx.x).abs().max((ty - fx.y).abs()) > 1 && total(&b) >= WALK_AT && !keep_goal {
+                *walk_for = Some(want);
                 return (Action::WalkTo { x: tx, y: ty }, format!("desperate: walk to {} (score {})", name(b.0), total(&b)), scores);
             }
         } }
@@ -3459,6 +3471,7 @@ impl<S: Store> Mind<S> {
         match pick {
             Some((p, sc)) => {
                 let (x, y) = target(p);
+                *walk_for = floors.iter().find(|x| x.0 == p).map(|x| x.3);
                 (Action::WalkTo { x, y }, format!("walk to {} (score {sc})", name(p)), scores_out)
             }
             None => (Action::Stay, "nothing pulls".into(), scores_out),
