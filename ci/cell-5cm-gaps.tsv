@@ -10,16 +10,9 @@ fv-body	on_two_levels_the_crowd_breaks_the_plank	engine	2026-12-24	bug 50: a rot
 fv-body	the_plank_breaks_between_six_and_eight_kilonewtons	engine	2026-12-24	bug 50: a rotten plank holds over twice the load it should
 fv-render	a_campfires_ground_pool_holds_its_warm_hue_and_does_not_clip_to_white	wo28	2026-12-25	fire distances in cells, not metres (FIRE_REACH etc.); glow face area 0.01 m²
 fv-render	a_moonlit_pond_keeps_a_faint_sheen_of_the_night_sky	wo28	2026-12-25	not yet looked at
-fv-render	a_perched_songbird_looks_the_same_wherever_it_stands	wo30	2026-12-25	not the test's sizes: a pixel more or less of its cap by where it stands
 fv-render	a_pond_shows_water_at_its_level_not_a_dark_floor	wo28	2026-12-25	not yet looked at
-fv-render	a_resting_hare_lays_its_ears_flat	wo30	2026-12-25	not the test's sizes: a hare at rest: 6 rows of ears against 8 standing
-fv-render	a_small_fawns_spots_do_not_show_through_things	wo30	2026-12-25	not the test's sizes: a bounding fawn shows fewer than two spots before anything hides it
 fv-render	an_eye_adapted_to_the_night_keeps_the_ponds_rules	wo28	2026-12-25	not yet looked at
 fv-render	an_eye_adapted_to_the_night_sees_the_camp_dark_and_blue_grey	wo28	2026-12-25	fire distances in cells, not metres (FIRE_REACH etc.); glow face area 0.01 m²
-fv-render	held_things_are_drawn_in_a_persons_hands_and_an_animals_mouth	wo30	2026-12-25	not the test's sizes: the same picture drawn twice differs
 fv-render	no_figures_draws_the_campfire_as_before	wo28	2026-12-25	golden pinned at 10 cm
 fv-render	the_current_look_draws_figures_as_before	wo28	2026-12-25	golden pinned at 10 cm
-fv-render	a_flying_tit_stays_behind_leaves_in_front_of_it	wo30	2026-12-25	not the test's sizes: most of an art pixel of it shows by a leaf edge
-fv-render	at_dusk_a_grey_brown_hares_back_is_no_redder_than_the_chosen_look	wo30	2026-12-25	not the test's sizes: redder at dusk: 2.35 against 1.96
-fv-render	a_flying_tits_colours_and_wings_show_throughout	wo30	2026-12-25	not the test's sizes: the ground cuts a quarter of an art pixel off a wing
-fv-render	a_roof_of_coarse_blocks_keeps_the_dusk_glow_off	wo30	2026-12-25	not the test's sizes: a third of a per cent brighter with the blocks as a kept group
+fv-render	at_dusk_a_grey_brown_hares_back_is_no_redder_than_the_chosen_look	wo30	2026-12-25	measured in one spot's light at 10 cm; the test world's light, 5 ticks old, is speckled and brighter there at 5 cm

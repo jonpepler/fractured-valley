@@ -741,7 +741,10 @@ const LEVEL_WING: f32 = 0.42 * K;
 /// How far toward the camera (cells each way) a small bird low over the ground
 /// is drawn, where it looks the same, so the ground doesn't cut a wing that
 /// dips to it: all of it up to `LOW` cells up, none from `HIGH`.
-const OFF_THE_GROUND: f32 = 2.0 * K;
+/// (And as much more as the lowest screen row of an art pixel is nearer us on
+/// the ground than at 10 cm cells, where it is two rows: the whole of it is
+/// drawn at its middle's depth.)
+const OFF_THE_GROUND: f32 = 2.0 * K + (K - 1.0) / 3.0;
 const LOW: f32 = 2.0 * K;
 const HIGH: f32 = 6.0 * K;
 /// And its cap in front of the rest, or a raised wing hides it.

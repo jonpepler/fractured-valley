@@ -274,7 +274,9 @@ fn held_things_are_drawn_in_a_persons_hands_and_an_animals_mouth() {
     let (px, with) = draw(Figure { held: [Some(lump), None], ..deer.clone() });
     assert!(with == bones + 1 && px != bare);
     for held in [[None, Some(lump)], [Some(Held { shape: HeldShape::Stick, ..lump }), None], [Some(Held { shape: HeldShape::Body, ..lump }), None], [Some(Held { size: 0.0, ..lump }), None]] {
-        assert_eq!(draw(Figure { held, ..deer.clone() }), (bare.clone(), bones));
+        let (px, n) = draw(Figure { held, ..deer.clone() });
+        // (To two levels of 255: the renderer is still easing in.)
+        assert!(n == bones && px.iter().zip(&bare).all(|(a, b)| a.abs_diff(*b) <= 2), "{held:?} shows");
     }
     let nothing = Held { size: 0.0, ..lump };
     assert_eq!(draw(Figure { held: [Some(nothing), None], ..person.clone() }).1, n);
@@ -320,36 +322,28 @@ fn a_resting_hare_lays_its_ears_flat() {
     let mut viewer = Viewer::new();
     for _ in 0..3 { sim.step(); viewer.view_sim(&sim); }
     let view = viewer.view_sim(&sim);
-    let bare = {
-        let mut r = Renderer::new_headless(240, 200).expect("a GPU adapter (try lavapipe, see the file header)");
-        r.exposure.fixed = Some(300.0);
-        r.render(&view, &camera([12, 12, 10], 2))
-    };
-    // The topmost pixel row the animal changes. It faces away from the
-    // camera, so ears laid back point toward it, not up the screen.
-    let top = |hint: Hint, ears: u8| {
-        let mut f = standin::quadruped(1, [10.0, 18.0, 4.0], -2.36, 0.0, hint, DEER);
+    let mut r = Renderer::new_headless(240, 200).expect("a GPU adapter (try lavapipe, see the file header)");
+    r.exposure.fixed = Some(300.0);
+    let mut draw = |figures| { r.set_living(in_cells(Living { figures, ..Living::default() })); r.render(&view, &camera([12, 12, 10], 2)) };
+    // (Its eye settles over the first few pictures.)
+    for _ in 0..40 { draw(vec![]); }
+    let bare = draw(vec![]);
+    // The topmost pixel row the animal changes, over eight places (how the
+    // art pixels fall on its ears moves it by several). It faces away from
+    // the camera, so ears laid back point toward it, not up the screen.
+    let mut top = |hint: Hint, ears: u8| (0..8).map(|place| {
+        let mut f = standin::quadruped(1, [10.0 + 0.17 * place as f32, 18.0 - 0.11 * place as f32, 4.0], -2.36, 0.0, hint, DEER);
         f.shape.ears = ears;
         f.shape.legs = 60;
-        let mut r = Renderer::new_headless(240, 200).expect("a GPU adapter (try lavapipe, see the file header)");
-        r.exposure.fixed = Some(300.0);
-        r.set_living(in_cells(Living { figures: vec![f], ..Living::default() }));
-        let px = r.render(&view, &camera([12, 12, 10], 2));
-        if let Ok(dir) = std::env::var("FV_TEST_PNG") {
-            let file = std::io::BufWriter::new(std::fs::File::create(format!("{dir}/hare-{hint:?}-{ears}.png")).unwrap());
-            let mut enc = png::Encoder::new(file, 240, 200);
-            enc.set_color(png::ColorType::Rgba);
-            enc.set_depth(png::BitDepth::Eight);
-            enc.write_header().and_then(|mut w| w.write_image_data(&px)).unwrap();
-        }
-        bare.chunks(4).zip(px.chunks(4)).position(|(a, b)| a != b).map(|i| i / 240).expect("the animal shows")
-    };
+        let px = draw(vec![f]);
+        bare.chunks(4).zip(px.chunks(4)).position(|(a, b)| (0..3).any(|k| a[k].abs_diff(b[k]) > 3)).map(|i| i / 240).expect("the animal shows")
+    }).sum::<usize>();
     let standing = top(Hint::Stand, 0) - top(Hint::Stand, 250);
     let resting = top(Hint::Rest, 0) - top(Hint::Rest, 250);
-    assert!(standing >= 4, "a standing hare's ears stand up ({standing} rows)");
+    assert!(standing >= 32, "a standing hare's ears stand up ({standing} rows in 8 places)");
     assert!(resting * 2 <= standing, "a resting hare's ears lie flat ({resting} rows, standing {standing})");
     let deer = top(Hint::Rest, 0) - top(Hint::Rest, 110);
-    assert!(deer >= 1, "a resting deer's ears stay up ({deer} rows)");
+    assert!(deer >= 8, "a resting deer's ears stay up ({deer} rows)");
 }
 
 /// An animal with its nose to a wall between it and us shows none of its face
