@@ -1,0 +1,58 @@
+# An experiment, not a check (WO31, bug 51): the fix for first visits that get no
+# threads, tried in all three browsers before it lands. Runs when its own files
+# change, or by hand. To be removed once the fix is on main.
+name: flake-lab
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ['ci/flakes/**', '.github/workflows/flake-lab.yml']
+
+permissions:
+  contents: read
+
+concurrency:
+  group: flake-lab
+  cancel-in-progress: true
+
+env:
+  FV_NIGHTLY: nightly-2026-11-25
+
+jobs:
+  first-visit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    defaults:
+      run:
+        working-directory: spikes/rust-core/web
+    steps:
+      - uses: actions/checkout@v4
+      - name: The fix
+        working-directory: .
+        run: git apply ci/flakes/first-visit.patch
+      - name: Rust (stable + wasm, and pinned nightly with rust-src)
+        run: |
+          rustup toolchain install stable --profile minimal --target wasm32-unknown-unknown
+          rustup toolchain install "$FV_NIGHTLY" --profile minimal --component rust-src --target wasm32-unknown-unknown
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: spikes/rust-core
+          shared-key: flake-lab
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: wasm-bindgen@0.2.130
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Build the WebAssembly and the pages
+        run: |
+          npm ci --no-audit --no-fund
+          bash scripts/build.sh
+      - name: The three browsers
+        run: npx playwright install --with-deps chromium webkit firefox
+      - name: Every first visit gets threads (Chromium, WebKit, Firefox)
+        run: for b in chromium webkit firefox; do echo "== $b"; node tests/isolation.mjs $b || bad=1; done; [ -z "$bad" ]
+      - name: The sandbox and the late join, three times each in WebKit
+        if: always()
+        run: for i in 1 2 3; do echo "== try $i"; BROWSER=webkit node tests/sandbox.mjs || bad=1; node tests/sandbox-join.mjs webkit || bad=1; done; [ -z "$bad" ]
