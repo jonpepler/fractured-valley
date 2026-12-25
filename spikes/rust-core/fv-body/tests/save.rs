@@ -326,7 +326,7 @@ fn every_variant_round_trips_exactly() {
         (13, Outcome::Ate { mass: i64::MIN, energy: 5 }), (14, Outcome::Took { mass: 6 }), (15, Outcome::Lifted { mass: 7 }), (u64::MAX, Outcome::Refused),
         (16, Outcome::Posed(fv_body::wild::Posture::Curled)), (17, Outcome::Posed(fv_body::wild::Posture::Alert)),
         (18, Outcome::Pounced { hit: true, miss: 0 }), (19, Outcome::Pounced { hit: false, miss: i64::MIN }),
-        (20, Outcome::Landed { miss: i64::MAX }), (21, Outcome::Collapsed),
+        (20, Outcome::Landed { miss: i64::MAX }), (21, Outcome::Collapsed), (22, Outcome::Tripped { fell: true }), (23, Outcome::Tripped { fell: false }),
         (21, Outcome::Posed(fv_body::wild::Posture::Lie)), (22, Outcome::Posed(fv_body::wild::Posture::Stoop)), (23, Outcome::Drank { mass: i64::MIN }),
     ];
     let bytes = encode(&bs);
@@ -361,7 +361,7 @@ fn bad_input_is_refused() {
     bs.list[0].active_sum = 0x0123_4567_89ab_cdef_0123;
     bs.list[1].asleep = true;
     let bytes = encode(&bs);
-    assert_eq!(&bytes[..4], b"FVBQ");
+    assert_eq!(&bytes[..4], b"FVBR");
     // Every truncation.
     for n in 0..bytes.len() { assert!(decode(&bytes[..n]).is_err(), "{n} bytes") }
     // A trailing byte.
@@ -525,6 +525,8 @@ fn the_digest_sees_every_field() {
     let p = Some(Plant { cell: [1, 2, 3], at: [4, 5, 6] });
     with(&|b| b.next_id += 1);
     with(&|b| b.dries = true);
+    with(&|b| b.eyes = true);
+    with(&|b| b.list[0].light = 0);
     with(&|b| b.list[0].thirst = 1);
     with(&|b| b.list[0].bladder = 1);
     with(&|b| b.list[0].urea = 1);

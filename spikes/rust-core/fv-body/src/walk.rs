@@ -8,8 +8,8 @@
 //!   (or standing) while what it wants is behind it. Its feet step round as it
 //!   turns, at a standstill too ([`sweep`]).
 //!   Told to stand, eat or do anything else but walk on, it brakes first, and
-//!   does it where it stops ([`stops_at`], [`Body::next`]). Gaps (24 Dec 2026, owner
-//!   WO24): a
+//!   does it where it stops ([`stops_at`], [`Body::next`]). In the dark a person
+//!   trips on a step up it doesn't see (`sight`). Gaps (24 Dec 2026, owner WO24): a
 //!   wall in the way still stops it at once from any speed, its motion heat in
 //!   its legs, where it should brake or be hurt; a pounce (`wild::pounce`) or a
 //!   take-off (`fly::start`) starts from a stop however fast it was running; and
@@ -135,6 +135,12 @@ pub fn stride(v: i64, leg: i64) -> i64 {
     let fr_x20 = div(v as i128 * v as i128 * 20, G as i128 * leg as i128) as usize; // Fr × 20
     let p = POW03[fr_x20.clamp(1, 40) - 1];
     div(23 * leg as i128 * p as i128, 10_000) as i64
+}
+
+/// Body `b`'s stride at `v`: [`stride`], a person's shorter in the dark (`sight`).
+pub fn stride_of(b: &Body, v: i64) -> i64 {
+    let l = stride(v, b.build.leg);
+    if b.light >= crate::sight::BRIGHT { l } else { l * (1_000_000 - 65 * crate::sight::dark(b.light)) / 1_000_000 }
 }
 
 /// One stride in [`Gait`] units (phases, offsets, duty factors).
@@ -484,6 +490,8 @@ pub fn cost(b: &Body, d: i64, dz: i64, speed: i64) -> i128 {
     let cost_mj = if speed >= run_speed(b.build.leg) { minetti_run(grade) } else { minetti_walk(grade) };
     // q = mJ/kg/m × kg × m: mJ·µg·µm × 1e-3·1e-9·1e-6 J / 2e-19 = ×5.
     let met = (cost_mj.max(0) as i128) * b.mass() as i128 * d as i128 * 5;
+    // (More in the dark: `sight`.)
+    let met = if b.light >= crate::sight::BRIGHT { met } else { met + (met + crate::tee::resting_q(b)) * 110 * crate::sight::dark(b.light) as i128 / 1_000_000 };
     // The legs never do more work against gravity than the cost pays for.
     met.max(potential(b.mass(), dz))
 }
@@ -513,13 +521,26 @@ pub fn step(b: &mut Body, w: &World, goal: [i64; 2], speed: i64) -> Option<Outco
     let z0 = b.feet_cell()[2] - 1;
     let t = ground::trace(w, here, next, z0, b.build.up_rows(), b.build.down_rows(), b.build.rows());
     // Move as far as the way allows (with this tick's velocity, booked).
-    let was = stride(pace(b, speed), b.build.leg);
+    let was = stride_of(b, pace(b, speed));
     b.set_velocity_muscle([v[0], v[1], 0]);
     b.turn = turn;
     let speed = pace(b, speed);
     // (A longer stride keeps a person's place in it.)
-    b.phase = div(b.phase as i128 * stride(speed, b.build.leg) as i128, was.max(1) as i128) as i64;
+    b.phase = div(b.phase as i128 * stride_of(b, speed) as i128, was.max(1) as i128) as i64;
+    let going = over_ground(b);
     advance(b, w, t.to, t.z, speed);
+    // A step it didn't see: it catches itself and stops, or goes down (`sight`).
+    // (Braking already, it is catching itself.)
+    if t.stop.is_none() && b.next.is_none() && crate::sight::trips(b, w, going, [here, t.to], [z0, t.z]) {
+        let fell = crate::sight::falls(b, going) && crate::collapse::start(b, w, w.tick);
+        if !fell {
+            match stops_at(b) {
+                Some(goal) => { b.mode = Mode::Walk { goal, speed }; b.next = Some(crate::Act::Stand) }
+                None => stop(b, w),
+            }
+        }
+        return Some(Outcome::Tripped { fell });
+    }
     match t.stop {
         None if arrive => { stop(b, w); Some(Outcome::Arrived) }
         None => None,
@@ -550,7 +571,7 @@ fn advance(b: &mut Body, w: &World, to: [i64; 2], z: i64, speed: i64) {
     b.burn((met - up.max(0)).max(0));
     if let Plan::Quadruped(q) = b.build.plan { return gait_quad(b, w, &q, d, z, speed) }
     if let Plan::Bird(wing) = b.build.plan { return crate::fly::hops(b, w, &wing, d, z) }
-    biped_steps(b, w, to, z, d, stride(speed, b.build.leg) / 2)
+    biped_steps(b, w, to, z, d, stride_of(b, speed) / 2)
 }
 
 /// The half stride (one step) a person's gait is using now, µm, and the
@@ -559,9 +580,9 @@ fn advance(b: &mut Body, w: &World, to: [i64; 2], z: i64, speed: i64) {
 pub fn biped_half(b: &Body) -> (i64, i64) {
     let v = sqrt_floor(b.vel[0] as i128 * b.vel[0] as i128 + b.vel[1] as i128 * b.vel[1] as i128) as i64;
     match &b.mode {
-        Mode::Walk { speed, .. } => (pace(b, *speed), stride(pace(b, *speed), b.build.leg) / 2),
-        Mode::Joint(j) => (j.speed.max(v), stride(j.speed.max(v), b.build.leg) * 9 / 20),
-        _ => (v, stride(v, b.build.leg) / 2),
+        Mode::Walk { speed, .. } => (pace(b, *speed), stride_of(b, pace(b, *speed)) / 2),
+        Mode::Joint(j) => (j.speed.max(v), stride_of(b, j.speed.max(v)) * 9 / 20),
+        _ => (v, stride_of(b, v) / 2),
     }
 }
 

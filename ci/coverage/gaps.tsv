@@ -15,3 +15,4 @@ spikes/rust-core/fv-core/tests/levels.rs row4_at_scale_long_strip	engine	2026-12
 spikes/rust-core/fv-core/tests/levels.rs row4_at_scale_long_strip_on_the_sparse_pool	engine	2026-12-23	fails: no block is left coarse after 30 s of fire (lost speed): fix it, or make it an expected failure; then a nightly job
 spikes/rust-core/web/tests/memory.mjs	engine	2026-12-23	9 minutes: left out on purpose, wants a nightly or a reason
 spikes/rust-core/web/tests/speed.mjs	engine	2026-12-23	a speed measurement: decide whether it is a test
+spikes/rust-core/fv-body/tests/dark.rs trips_in_a_hundred_metres_of_valley	WO24 bodies	2026-12-25	a measurement, with nothing to pass or fail: turn it into a test once a source gives how often people trip at night

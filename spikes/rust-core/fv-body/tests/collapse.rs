@@ -235,6 +235,7 @@ fn its_flesh_lies_at_the_height_it_came_to_rest() {
                 let b = bodies.get_mut(1).unwrap();
                 if what == "legs over an edge" { b.facing = [-1000, 0] }
                 b.mode = Mode::Collapse(Collapse { t: 0, still: 0, at, was: at, from: at });
+                b.faint = fv_body::wounds::Faint::Dying;
             }
             let f = fall(&mut sim, &mut bodies, what);
             let b = bodies.get_mut(1).unwrap().clone();

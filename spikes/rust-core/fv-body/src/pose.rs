@@ -594,7 +594,7 @@ fn carry_pole(fr: Frame, k: usize) -> V { comb(&[(UP, -1.0), (fr.f, -0.6), (fr.l
 /// `Figure::phase`.
 fn walk(b: &Body, w: Option<&World>, r: &Rig, fr: Frame, speed_um: i64, frac: f32) -> (Pose, Hint, u8) {
     let run = speed_um >= crate::walk::run_speed(b.build.leg);
-    let half = (crate::walk::stride(speed_um, b.build.leg) / 2).max(1) as f32;
+    let half = (crate::walk::stride_of(b, speed_um) / 2).max(1) as f32;
     // How far through this step; a frame past the next plant holds there.
     let u = ((b.phase as f32 + speed_um as f32 * frac) / half).clamp(0.0, 1.0);
     let half_c = half / UNIT as f32;

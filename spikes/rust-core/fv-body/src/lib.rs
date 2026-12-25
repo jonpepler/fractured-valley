@@ -28,6 +28,7 @@ pub mod lying;
 pub mod pose;
 pub mod rest;
 pub mod save;
+pub mod sight;
 pub mod tee;
 pub mod units;
 pub mod urine;
@@ -123,6 +124,9 @@ pub struct Bodies {
     /// Whether bodies lose water all day (`water`). Off until their minds can
     /// choose to drink.
     pub dries: bool,
+    /// People see where they step only by what light there is, and trip in the dark
+    /// (`sight`). Off unless asked for: their minds have to know to slow down.
+    pub eyes: bool,
     /// Where urine has gone since the caller last took these: for fv-rot
     /// (`urine`).
     pub wetted: Vec<urine::Wetted>,
@@ -339,11 +343,11 @@ impl Bodies {
     pub fn collapse(&mut self, id: u64, sim: &Sim) -> bool {
         let Some(i) = self.list.iter().position(|b| b.id == id) else { return false };
         if self.list[i].faint == wounds::Faint::Dying { return false }
-        let fainted = std::mem::replace(&mut self.list[i].faint, wounds::Faint::Dying) == wounds::Faint::Down;
+        self.list[i].faint = wounds::Faint::Dying;
         if matches!(self.list[i].mode, Mode::Collapse(_)) {
-            // One who lies there already has only to be told of.
-            if fainted && collapse::down(&self.list[i]) { self.pending.push((id, Outcome::Collapsed)) }
-            return fainted;
+            // One who lies there already has only to be told of. (Fainted, or tripped.)
+            if collapse::down(&self.list[i]) { self.pending.push((id, Outcome::Collapsed)) }
+            return true;
         }
         self.let_go(id, &sim.world);
         if !collapse::start(&mut self.list[i], &sim.world, sim.world.tick) { self.pending.push((id, Outcome::Collapsed)) }
@@ -404,6 +408,7 @@ impl Bodies {
             // is done at the weight it then has; and before its skin sheds
             // heat, which the breath carries off too (`give_heat`, below).
             if tick % HEAT_EVERY == 0 { breath::take_up_water(b); let air = air_cells(b, sim); let burnt = breath::breathe(b, sim, &air); if self.dries { water::lose(b, sim, burnt, &air); urine::kidneys(b, sim, &mut self.wetted, &mut self.soaked_q, &mut self.pours) } }
+            if self.eyes && tick % sight::LOOKS_EVERY == 0 { sight::look(b, sim) }
             marks.push(b.store);
             // Walking and climbing are paid tick by tick: a tick the store
             // can't pay for doesn't happen (see below).
@@ -459,7 +464,15 @@ impl Bodies {
                 Mode::Rest(_) => rest::step(b, sim),
                 Mode::Pounce(_) => wild::pounce_step(b, &sim.world),
                 Mode::Fly(_) => fly::step(b, &sim.world),
-                Mode::Collapse(_) => collapse::step(b, &sim.world).map(|o| if b.faint == wounds::Faint::Down { Outcome::Down } else { o }),
+                Mode::Collapse(_) => collapse::step(b, &sim.world).map(|o| match b.faint {
+                    wounds::Faint::Dying => o,
+                    wounds::Faint::Down => Outcome::Down,
+                    // (It tripped: `sight`.)
+                    wounds::Faint::No => {
+                        match b.rise { Rise::ByItself => now.push((b.id, Act::Stand)), Rise::Asked => b.rise = Rise::Chosen, Rise::Chosen => {} }
+                        Outcome::Fell { drop: 0, speed: 0, harm: 0 }
+                    }
+                }),
             };
             let o = match snap {
                 Some(s) if b.store < 0 => {

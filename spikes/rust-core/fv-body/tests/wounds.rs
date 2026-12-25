@@ -288,3 +288,18 @@ fn who_faints_getting_up_chooses_again() {
         rises_when_asked(&mut sim, &mut bodies);
     }
 }
+
+/// One who fainted, came to, and dies as he still lies there is told of as any dead
+/// (he used to lie there for ever, neither risen nor dead).
+#[test]
+fn who_came_to_and_dies_lying_there_is_told_of() {
+    let mut sim = scene();
+    let mut bodies = one(Build::MAN, 4);
+    bodies.list[0].rise = Rise::Chosen;
+    faint(&mut bodies);
+    for _ in 0..700 { if bodies.list[0].can_rise() { break } run(&mut sim, &mut bodies, 1); }
+    assert!(bodies.list[0].can_rise() && matches!(bodies.list[0].mode, Mode::Collapse(_)), "{:?}", bodies.list[0].mode);
+    assert!(bodies.collapse(1, &sim), "he dies");
+    assert!(!bodies.collapse(1, &sim), "once");
+    assert_eq!(run(&mut sim, &mut bodies, 5), [Outcome::Collapsed]);
+}
