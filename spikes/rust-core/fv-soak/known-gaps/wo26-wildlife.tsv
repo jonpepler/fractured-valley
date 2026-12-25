@@ -1,19 +1,20 @@
 # WO26 wildlife's known gaps (README.md here).
 # test	file	owner	waiting for
 a_chick_begs_by_its_own_mind	../wildlife/src/brain.rs	WO26 wildlife	filed 2026-12-24, due 2027-01-10, with brains, after food worth is in the mind: a small mind for nestlings, or begging as a pattern every mind has
+a_fox_judges_for_itself_whether_prey_is_worth_a_rush	../wildlife/src/brain.rs	WO26 wildlife	filed 2026-12-25, due 2027-01-10: the odds and the cost of a chase given to the mind as worth, which then decides
 a_fox_stops_eating_a_kill_when_its_mind_has_had_enough	../wildlife/src/sim.rs	WO26 wildlife	filed 2026-12-24, due 2027-01-10, with brains, after food worth is in the mind: a kill eaten bite by bite, stopped by the mind's hunger (it needs the test written again: `share_kill` never sees the brain)
 a_fox_takes_food_home_by_its_own_choice	../wildlife/src/brain.rs	WO26 wildlife	filed 2026-12-25, due 2027-01-24, with brains: its family's hunger as a need of its own, and the way home remembered
 a_great_tit_turns_to_seed_within_the_hour	../wildlife/tests/summer_tits.rs	WO26 wildlife	filed 2026-12-24, due 2027-01-10: a source for how long a great tit looks before it turns to other food (Krebs et al. 1978 and Smith & Sweatman 1974, full texts)
 a_hare_bolts_at_the_last_moment_by_its_own_choice	../wildlife/src/brain.rs	WO26 wildlife	filed 2026-12-25, due 2027-01-13, with brains: fright at something big closing fast, as a pattern in the mind that competes with its other drives
-a_hungry_animal_chooses_for_itself_where_to_search	../wildlife/src/brain.rs	WO26 wildlife	filed 2026-12-25, due 2026-12-31, with brains: food's worth in the mind, which then chooses where to search
+a_hungry_animal_chooses_for_itself_where_to_search	../wildlife/src/brain.rs	WO26 wildlife	filed 2026-12-25, due 2026-12-31, with brains: food's worth in the mind, which then chooses where to search; a fox on a search is also kept to it when its mind would call it back (`called_back`)
 a_leveret_lies_still_by_its_own_choice	../wildlife/src/brain.rs	WO26 wildlife	filed 2026-12-25, due 2027-01-20, with brains: lying still as a pattern of the young mind (fawns too)
 a_mother_bird_feels_her_own_hunger_and_her_chicks_apart	../wildlife/src/brain.rs	WO26 wildlife	filed 2026-12-25, due 2027-01-10, with brains: a need of its own in the mind for hungry young
 a_mother_bird_weighs_food_far_from_the_nest_herself	../wildlife/src/brain.rs	WO26 wildlife	filed 2026-12-24, due 2027-01-10, with brains, after food worth is in the mind: the way back to the nest counted in what food is worth
 a_mother_goes_to_her_hidden_young_by_her_own_choice	../wildlife/src/brain.rs	WO26 wildlife	filed 2026-12-25, due 2027-01-20, with brains: her need to feed them, and her memory of where they lie
+a_starving_animal_judges_thin_food_for_itself	../wildlife/src/brain.rs	WO26 wildlife	filed 2026-12-25, due 2027-01-10: every food it could bite shown to the mind with its worth; only what can't be bitten is left out
 a_tired_animal_goes_to_cover_by_its_own_choice	../wildlife/src/brain.rs	WO26 wildlife	filed 2026-12-25, due 2027-01-15, with brains: cover far off offered to the mind as a place to rest
 great_tits_feed_as_much_of_january_as_measured	../wildlife/tests/winter_tits.rs	WO26 wildlife	filed 2026-12-25, due 2027-01-10: what Gibb (1954, 1960) counted as the day, from the full papers; then why ours differ
 roe_deer_are_as_active_as_measured_in_early_summer	../wildlife/tests/roe_activity.rs	WO26 wildlife	filed 2026-12-24, due 2026-12-27: need and digestibility by season (Drozdz & Osiecki 1973), a sourced bite rate; then the fawning and territory drive, apart
 roe_deer_are_as_active_as_measured_in_february	../wildlife/tests/roe_activity.rs	WO26 wildlife	filed 2026-12-24, due 2026-12-27: need and digestibility by season (Drozdz & Osiecki 1973), a sourced bite rate
 some_great_tit_nests_are_robbed	../wildlife/tests/winter_tits.rs	WO26 wildlife	filed 2026-12-25, due 2027-01-10: a nest robber that is an animal with its own mind (the weasel proposed)
-the_forage_choice_changes_only_through_the_minds_inputs	../wildlife/src/brain.rs	WO26 wildlife	filed 2026-12-24, due 2026-12-31, with brains: food's worth passed to the mind as a number; the mind keeps the expected rate, compares, and chooses where to search
 young_keep_near_their_mother_by_their_own_choice	../wildlife/src/brain.rs	WO26 wildlife	filed 2026-12-25, due 2027-01-10, with brains: the need to be near one's own in the mind (`Config::apart`), with a sourced curve by age for fawns, cubs and fledglings

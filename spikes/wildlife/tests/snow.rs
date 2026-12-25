@@ -56,7 +56,7 @@ fn a_run_saved_under_snow_goes_on_exactly() {
     assert_eq!(s.state_hash(), s2.state_hash());
 }
 
-/// When deep snow hides the grass, hares turn to bark and twigs as they grow hungry (`brain::wear_ticks`). (They once held out for food as good as the grass had been,
+/// When deep snow hides the grass, hares turn to bark and twigs as they grow hungry (`Mind::forage_wear`). (They once held out for food as good as the grass had been,
 /// walked 11 hours a day looking for it, and half of them starved in ten days.)
 #[test]
 fn hares_turn_to_bark_when_snow_hides_the_grass() {

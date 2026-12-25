@@ -1006,6 +1006,8 @@ impl Sim {
     /// length; a young one that can't outrun it, or that sits tight, is. (Without it foxes spent
     /// 1-2 h a day sprinting after hares and birds they could never catch, which cost them more than
     /// half a day's food.)
+    ///
+    /// **Outside the mind still** (`brain::mind_inputs_tests::a_fox_judges_for_itself_whether_prey_is_worth_a_rush`).
     pub fn worth_a_rush(&self, a: &Animal, b: &Animal, d: i64) -> bool {
         let (sa, sb) = (a.species(), b.species());
         let share = (b.lean * 1000 / sb.lean_mg.max(1)).clamp(0, 1000);

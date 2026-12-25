@@ -117,7 +117,7 @@ fn a_great_tit_settles_for_the_best_there_is() {
     b.adopt(&s);
     // (What November paid: half as good again as the seed.)
     b.minds[0].fed = (0..16).map(|k| (k, 220_000, s.tick)).collect();
-    b.minds[0].rate_avg = 220_000 * fv_wildlife::brain::RATE_ONE;
+    b.minds[0].mind.forage_rate = 220_000 * fv_wildlife::brain::RATE_ONE;
     let mut fed = 0u32;
     for t in 0..3 * DAY {
         s.step(&mut b);

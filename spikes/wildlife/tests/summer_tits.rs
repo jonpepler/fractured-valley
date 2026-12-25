@@ -45,7 +45,7 @@ fn seed_and_insects(hours: u32) -> Vec<(u32, u32, i64)> {
     for x in &mut s.valley.tiles { x.insects = 2_300; }
     s.valley.searched = vec![Searched { s: std::array::from_fn(|k| if k == 4 { 800 } else { 0 }), at: s.tick }; s.valley.tiles.len()];
     s.close_books();
-    b.minds[0].rate_avg = 40_000 * fv_wildlife::brain::RATE_ONE;
+    b.minds[0].mind.forage_rate = 40_000 * fv_wildlife::brain::RATE_ONE;
     b.minds[0].fed.clear();
     b.minds[0].lately.clear();
     let mut v = vec![];

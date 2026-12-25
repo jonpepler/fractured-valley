@@ -217,6 +217,26 @@ fn damaged_brain_sections_are_refused() {
     assert!(save::load_run(&save::save_with(&s, &[Section { tag: *b"BRN2", data: data.clone() }])).is_err());
 }
 
+/// A save from another format says which it is and which this version reads. And the format number goes up when what a mind saves changes:
+/// if this length differs, raise `save::BRAIN_FORMAT` (with a line on what is new) and set both numbers here.
+#[test]
+fn the_save_format_is_named_and_goes_up_with_the_layout() {
+    let mut s = Sim::new(5, 24, 24);
+    let c = s.valley.width_cm() / 2;
+    for sp in 0..4 { s.place(sp, true, 700, c, c); }
+    s.close_books();
+    let mut b = MindBrain::new();
+    b.adopt(&s);
+    let data = save::brain_bytes(&b);
+    assert_eq!((save::BRAIN_FORMAT, data.len()), (10, 1418), "what a mind saves has changed: raise the format number");
+    // (The format is the section's first number, a zig-zag varint: one byte while it is under 64.)
+    assert_eq!(data[0] as i64, save::BRAIN_FORMAT * 2);
+    let mut old = data.clone();
+    old[0] = 9 * 2;
+    let e = save::load_run(&save::save_with(&s, &[Section { tag: *b"BRN1", data: old }])).err().expect("an older format is refused");
+    assert!(e.contains("format 9") && e.contains(&format!("only format {}", save::BRAIN_FORMAT)), "{e}");
+}
+
 /// A run saved in the breeding season goes on exactly too: a brood partly hatched, eggs still to come, chicks begging and a mother
 /// feeding them. (The runs above are all of January.)
 #[test]
