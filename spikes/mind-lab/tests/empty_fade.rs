@@ -173,7 +173,8 @@ fn exhausted_past_the_cap_with_no_way_it_sleeps() {
 }
 
 /// The mode parts: `emptyfade` seeds its half-lives at `EF_SEED` (water 3 days, food 7, in mind
-/// ticks), and `harmwalk` is its own part. Each part is off unless named.
+/// ticks), `efx2` doubles both and `efhalf` halves both (neither does anything without
+/// `emptyfade`), and `harmwalk` is its own part. Each part is off unless named.
 #[test]
 fn the_mode_parts_set_the_seeds() {
     use fv_mind_lab::wild::sim::{Setup, EF_SEED};
@@ -181,5 +182,47 @@ fn the_mode_parts_set_the_seeds() {
     let of = |m: &str| { let s = Setup::of(m); (s.ef_seed(), s.harmwalk) };
     assert_eq!(of("once"), (None, false), "off unless named");
     assert_eq!(of("once+emptyfade"), (Some(EF_SEED), false));
+    assert_eq!(of("once+emptyfade+efx2"), (Some((EF_SEED.0 * 2, EF_SEED.1 * 2)), false));
+    assert_eq!(of("once+emptyfade+efhalf"), (Some((EF_SEED.0 / 2, EF_SEED.1 / 2)), false));
+    assert_eq!(of("once+efx2"), (None, false), "a seed arm alone does nothing");
     assert_eq!(of("once+harmwalk"), (None, true));
+}
+
+/// `Config::food_by_edible` (for animals): with one appetite every edible kind answers it. The fox's
+/// foods are all of its food concept already, so turning it on changes nothing it does: the same
+/// acts, tick for tick, as off (only the setting's own hash tag differs).
+#[test]
+fn food_by_edible_changes_nothing_for_a_mind_whose_foods_are_its_food() {
+    let mk = |on: bool| {
+        let mut s = fox();
+        s.m.cfg.food_by_edible = on; s.m.cfg.empty_fade = Some((10, 10));
+        note_all(&mut s, 0, u8::MAX);
+        s.w.foxes[0].x = 34; s.w.foxes[0].y = 17;
+        run(&mut s, 120, DESPERATE_AT + 300, 0).into_iter().map(|x| (x.0, x.2)).collect::<Vec<_>>()
+    };
+    assert_eq!(mk(false), mk(true));
+}
+
+/// `Mind::fade_kind` (for animals): a note's half-life set per kind overrides the appetite's, is
+/// learnt per kind from a regrowth seen, and `u32::MAX` (a carcass) never fades nor learns.
+#[test]
+fn a_half_life_can_be_set_and_learnt_per_kind() {
+    let mut s = fox();
+    s.m.cfg.empty_fade = Some((80, 80));
+    let k = (0..s.m.kinds.len()).find(|&k| s.m.kinds[k].edible && s.m.kinds[k].concept == s.m.roles.food).unwrap();
+    s.m.fade_kind = vec![0; s.m.kinds.len()];
+    assert_eq!(s.m.fade_half(k), 80, "0: the appetite's");
+    s.m.fade_kind[k] = 40;
+    assert_eq!(s.m.fade_half(k), 40, "set per kind");
+    s.m.found_empty = vec![(k as u8, 52, 8)]; s.m.empty_at = vec![(1000, u8::MAX)];
+    s.m.fade_now = 1360;
+    assert_eq!(s.m.drop_empty_near(k as u8, 52, 8, true), 1);
+    assert_eq!(s.m.fade_half(k), 40 + (360 - 40) / 8, "learnt for this kind");
+    assert_eq!(s.m.fade_h, [0, 0], "the appetite's own is untouched");
+    s.m.fade_kind[k] = u32::MAX;
+    s.m.found_empty = vec![(k as u8, 52, 8)]; s.m.empty_at = vec![(1000, u8::MAX)];
+    s.m.fade_now = 1_000_000;
+    assert!(s.m.empty_doubt(k, 52, 8) > 990, "never: still sure it's empty");
+    s.m.drop_empty_near(k as u8, 52, 8, true);
+    assert_eq!(s.m.fade_half(k), u32::MAX, "never: not learnt");
 }

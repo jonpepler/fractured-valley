@@ -583,7 +583,7 @@ fn read_brain(sim: &Sim, data: &[u8]) -> Result<MindBrain, String> {
         let ws = wild_species_v(sp);
         let mut m = Mind::new(&ws.species, t, who);
         // (Before it is read: some of them say what is in its own part.)
-        crate::brain::settings(&mut m.cfg, b.bounded, sp % 4);
+        crate::brain::settings(&mut m.cfg, b.bounded, b.forage, sp % 4);
         mind_ck(&mut m, &mut c);
         let mut w = Wild { id, mind: m, last_seen: vec![], eating: None, sated: false, slept_from: None, filed: 0, awake: 0, roosting: false, fed: vec![], lately: vec![], quest: None, caches: vec![] };
         w.last_seen.ck(&mut c); w.eating.ck(&mut c); w.sated.ck(&mut c); w.slept_from.ck(&mut c); w.filed.ck(&mut c); w.awake.ck(&mut c); w.roosting.ck(&mut c); w.fed.ck(&mut c); w.lately.ck(&mut c); w.quest.ck(&mut c); w.caches.ck(&mut c);

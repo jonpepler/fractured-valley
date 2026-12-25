@@ -534,6 +534,14 @@ pub struct Config {
     /// was barred while harmed: the body stood (store `bare-starvation-trace.md`, slot 40). Off:
     /// as before. Not saved; hashed as `0xda` when on.
     pub harm_walk: bool,
+    /// For animals (WO26): **with one appetite, every edible kind answers it** (`Mind::answers`, as
+    /// `is_food` says), in the desperate floors, `knows_way`, `knows_way_in` and `note_empties`.
+    /// Off, those take only kinds whose concept is `Roles::food`; in wildlife no food kind's concept
+    /// is (grass, browse, seed, vole runs are kinds of their own), so for animals there was no
+    /// desperate floor for food, no found-empty note and no known way. A mind with two appetites
+    /// (people: water and food) is unchanged by it. Off by default; not saved (set by the layer);
+    /// hashed as `0xe3` when on.
+    pub food_by_edible: bool,
 }
 /// `Config::forage`: the numbers of the mind's expected rate, set per species by the layer.
 /// - `span` (ticks): the running mean's span: what it has been getting over that long, the
@@ -601,12 +609,13 @@ impl std::hash::Hash for Config {
         if let Some(d) = self.night_fade { 0xdfu8.hash(h); d.hash(h); }
         if let Some(f) = self.empty_fade { 0xd5u8.hash(h); f.hash(h); }
         if self.harm_walk { 0xdau8.hash(h); }
+        if self.food_by_edible { 0xe3u8.hash(h); }
     }
 }
 /// Round 2 (9.6): the village's bug fix (`expect_at_edge`) is the default, and its model fixes
 /// (`food_contingent`, `felt_without_sources`, `habituate`) are the default provisionally.
 impl Default for Config { fn default() -> Self { Config { sleep_keep: 8, overlay_steps_of_4: false, stochastic_learning: true, own_fade: [0; lt::COUNT], comfort_gate: true, walk_cost: WALK_COST, hold_goal: true, focus: true, flee_from_all: false, prune_places: false, expect_at_edge: true, food_contingent: true, felt_without_sources: true, habituate: true,
-    needs_in_choice: false, courage_spread: true, novelty_keep: true, dormancy: true, protect_social: true, think_v2: think_v2_default(), integrate_window: true, sight_options: false, desperate: false, desperate_rest: false, empty_memory: false, judge_by_sight: false, dark_no_evidence: false, exhausted_sleeps: false, lethal_wakes: false, absence_by_sight: false, search_near: false, search_wanted: false, harm1: false, harm2: false, place_cap: 0, place_cap_hard: false, map_hold: false, walk_once: false, approach_own: false, own_cell: false, sleep_pace: None, rest_here: false, sleep_debt: false, stand_choice: false, forage: None, night_fade: None, empty_fade: None, harm_walk: false } } }
+    needs_in_choice: false, courage_spread: true, novelty_keep: true, dormancy: true, protect_social: true, think_v2: think_v2_default(), integrate_window: true, sight_options: false, desperate: false, desperate_rest: false, empty_memory: false, judge_by_sight: false, dark_no_evidence: false, exhausted_sleeps: false, lethal_wakes: false, absence_by_sight: false, search_near: false, search_wanted: false, harm1: false, harm2: false, place_cap: 0, place_cap_hard: false, map_hold: false, walk_once: false, approach_own: false, own_cell: false, sleep_pace: None, rest_here: false, sleep_debt: false, stand_choice: false, forage: None, night_fade: None, empty_fade: None, harm_walk: false, food_by_edible: false } } }
 impl Config {
     /// Round 1's rules (stage 5's village settings off, choice-time gating, stage 3's courage, the
     /// fixed sleep share, no dormancy, feelings consolidated): an ablation for comparisons.
@@ -1129,6 +1138,13 @@ pub struct Mind<S: Store = Runtime> {
     /// last `note_empties`. Transient (set each think): not hashed or saved.
     pub season: u8,
     pub fade_now: u32,
+    /// `Config::empty_fade`, by kind (for animals, WO26): a note's half-life (ticks) for each object
+    /// kind, indexed by kind; empty (the default, people's) or 0 for a kind: the appetite's
+    /// (`fade_h`, else the seed). Set by the layer as a seed and then learnt per kind from the
+    /// mind's own sightings, as `fade_h` is (`fade_learn`); `u32::MAX` is never: a note of that kind
+    /// keeps its doubt and isn't learnt (a carcass found empty stays empty). Hashed under `0xdb`
+    /// only when not empty; not saved by `long::ck` (the layer saves or sets it).
+    pub fade_kind: Vec<u32>,
 }
 
 /// `Seeing::covers`: half a cell's diagonal, in thousandths of a cell.
@@ -1323,7 +1339,7 @@ impl<S: Store> Hash for Mind<S> {
         if self.procs != ProcState::default() { 0x9c_u8.hash(h); self.procs.hash(h); }
         if self.charged != 0 { 0x9d_u8.hash(h); self.charged.hash(h); }
         if !self.found_empty.is_empty() { 0xe0_u8.hash(h); self.found_empty.hash(h); }
-        if self.cfg.empty_fade.is_some() { 0xdb_u8.hash(h); self.empty_at.hash(h); self.fade_h.hash(h); }
+        if self.cfg.empty_fade.is_some() { 0xdb_u8.hash(h); self.empty_at.hash(h); self.fade_h.hash(h); if !self.fade_kind.is_empty() { self.fade_kind.hash(h); } }
         if !self.buffered.is_empty() { self.buffered.hash(h); }
         if self.cfg.novelty_keep { self.day_novelty.hash(h); }
         if !self.social.is_empty() { self.social.hash(h); self.rel_to.hash(h); }
@@ -1374,7 +1390,7 @@ impl<S: Store> Mind<S> {
             trace: false, last: Report::default(), learn: true, pin_arousal: None, pin_mood: None, skip_sleep: false, temperament,
             idle_consolidation: true, consol: Consol::default(), puzzle: None, search_wp: None, search_n: 0, napping: false, nap_last: [0; 3], eat_nogain: 0, nogain_last: 0, forage_rate: 0, forage_fed: false, forage_pick: None, volatility: vec![0; nk],
             feelings: sp.feelings.clone(), young_from: 0, nights: 0, night_at: None, night_part: 0, held: Held::default(), charges: false, plan: PlanState::default(), food2: vec![], familiar: vec![0; nk], spent: vec![], place_seen: vec![], pruned: (0, 0),
-            every: 1, phase: 0, last_think: None, buffered: vec![], cont: None, dt: 1, day_novelty: 0, social: vec![], rel_to: vec![], cold: vec![], dormancy: (0, 0), named: vec![], stored_nodes: vec![], glance_body: vec![], depth_cut: 0, small: None, full_when_engaged: false, procs: ProcState::default(), charged: 0, found_empty: vec![], seeing: Seeing::default(), life_h: u16::MAX, fast: Fast::default(), ep_memo: EpMemo::default(), at: None, empty_at: vec![], fade_h: [0; 2], season: u8::MAX, fade_now: 0,
+            every: 1, phase: 0, last_think: None, buffered: vec![], cont: None, dt: 1, day_novelty: 0, social: vec![], rel_to: vec![], cold: vec![], dormancy: (0, 0), named: vec![], stored_nodes: vec![], glance_body: vec![], depth_cut: 0, small: None, full_when_engaged: false, procs: ProcState::default(), charged: 0, found_empty: vec![], seeing: Seeing::default(), life_h: u16::MAX, fast: Fast::default(), ep_memo: EpMemo::default(), at: None, empty_at: vec![], fade_h: [0; 2], season: u8::MAX, fade_now: 0, fade_kind: vec![],
         };
         m.young_from = m.store.len() as u32;
         m.store.set_near(Some(sp.near_weight));
@@ -1403,7 +1419,7 @@ impl<S: Store> Mind<S> {
             prev_pain: self.prev_pain, trace: self.trace, last: self.last.clone(), learn: self.learn, pin_arousal: self.pin_arousal, pin_mood: self.pin_mood, skip_sleep: self.skip_sleep,
             temperament: self.temperament, idle_consolidation: self.idle_consolidation, consol: self.consol, puzzle: self.puzzle, search_wp: self.search_wp, search_n: self.search_n,
             napping: self.napping, nap_last: self.nap_last, eat_nogain: self.eat_nogain, nogain_last: self.nogain_last, forage_rate: self.forage_rate, forage_fed: self.forage_fed, forage_pick: self.forage_pick, volatility: self.volatility.clone(), feelings: self.feelings.clone(), young_from: self.young_from, nights: self.nights, night_at: self.night_at, night_part: self.night_part, held: self.held.clone(), charges: self.charges, plan: self.plan.clone(), food2: self.food2.clone(), familiar: self.familiar.clone(), spent: self.spent.clone(), place_seen: self.place_seen.clone(), pruned: self.pruned,
-            every: self.every, phase: self.phase, last_think: self.last_think, buffered: self.buffered.clone(), cont: self.cont, dt: self.dt, day_novelty: self.day_novelty, social: self.social.clone(), rel_to: self.rel_to.clone(), cold: self.cold.clone(), dormancy: self.dormancy, named: self.named.clone(), stored_nodes: self.stored_nodes.clone(), glance_body: self.glance_body.clone(), depth_cut: self.depth_cut, small: self.small.clone(), full_when_engaged: self.full_when_engaged, procs: self.procs.clone(), charged: self.charged, found_empty: self.found_empty.clone(), seeing: self.seeing.clone(), life_h: self.life_h, fast: self.fast, ep_memo: EpMemo::default(), at: self.at, empty_at: self.empty_at.clone(), fade_h: self.fade_h, season: self.season, fade_now: self.fade_now }
+            every: self.every, phase: self.phase, last_think: self.last_think, buffered: self.buffered.clone(), cont: self.cont, dt: self.dt, day_novelty: self.day_novelty, social: self.social.clone(), rel_to: self.rel_to.clone(), cold: self.cold.clone(), dormancy: self.dormancy, named: self.named.clone(), stored_nodes: self.stored_nodes.clone(), glance_body: self.glance_body.clone(), depth_cut: self.depth_cut, small: self.small.clone(), full_when_engaged: self.full_when_engaged, procs: self.procs.clone(), charged: self.charged, found_empty: self.found_empty.clone(), seeing: self.seeing.clone(), life_h: self.life_h, fast: self.fast, ep_memo: EpMemo::default(), at: self.at, empty_at: self.empty_at.clone(), fade_h: self.fade_h, season: self.season, fade_now: self.fade_now, fade_kind: self.fade_kind.clone() }
     }
 
     /// A hash of everything the mind holds (form-independent).
@@ -1446,7 +1462,7 @@ impl<S: Store> Mind<S> {
     /// and that is the species' own (an appetite's object, a shelter).
     pub fn knows_way(&self, need: u8, hours: u16, x: i32, y: i32) -> bool {
         let want = match need { 0 => self.roles.food, 1 => self.roles.food2, _ => u32::MAX };
-        let kinds: Vec<usize> = (0..self.kinds.len()).filter(|&k| if need >= 2 { self.kinds[k].shelter } else { want != u32::MAX && self.kinds[k].concept == want && self.kinds[k].edible }).collect();
+        let kinds: Vec<usize> = (0..self.kinds.len()).filter(|&k| if need >= 2 { self.kinds[k].shelter } else { self.answers(k, want) }).collect();
         if kinds.is_empty() { return false; }
         let reach = hours as i64 * 15;
         let mem = self.cfg.empty_memory;
@@ -1462,7 +1478,7 @@ impl<S: Store> Mind<S> {
     /// is within `reach` cells of (x, y) (the walking time left, at a cell a coarse tick)?
     pub fn knows_way_in(&self, need: u8, reach: i64, x: i32, y: i32) -> bool {
         let want = match need { 0 => self.roles.food, 1 => self.roles.food2, _ => u32::MAX };
-        let kinds: Vec<usize> = (0..self.kinds.len()).filter(|&k| if need >= 2 { self.kinds[k].shelter } else { want != u32::MAX && self.kinds[k].concept == want && self.kinds[k].edible }).collect();
+        let kinds: Vec<usize> = (0..self.kinds.len()).filter(|&k| if need >= 2 { self.kinds[k].shelter } else { self.answers(k, want) }).collect();
         if kinds.is_empty() { return false; }
         let places = self.learnt_places();
         let things = self.floor_things(&kinds, &places, x, y, need < 2);
@@ -1486,10 +1502,16 @@ impl<S: Store> Mind<S> {
     /// Is a source of this kind at (x, y) noted empty (`Config::empty_memory`)?
     /// (`Config::empty_fade`: no source is written off; its doubt weighs it instead.)
     fn noted_empty(&self, k: usize, x: i32, y: i32) -> bool { self.cfg.empty_fade.is_none() && self.found_empty.iter().any(|e| e.0 as usize == k && (e.1 - x).abs().max((e.2 - y).abs()) <= 1) }
+    /// Does a thing of kind `k` answer the appetite whose object is `want`? An edible kind whose
+    /// concept is `want`; with `Config::food_by_edible` and one appetite, any edible kind.
+    fn answers(&self, k: usize, want: u32) -> bool {
+        want != u32::MAX && self.kinds[k].edible && (self.kinds[k].concept == want || (self.cfg.food_by_edible && self.roles.hunger2 == u32::MAX && want == self.roles.food))
+    }
     /// `Config::empty_fade`: the appetite (0, 1) whose object kind `k` is.
     fn fade_need(&self, k: usize) -> usize { usize::from(self.roles.food2 != u32::MAX && self.kinds.get(k).is_some_and(|x| x.concept == self.roles.food2)) }
     /// `Config::empty_fade`: a note's half-life for kind `k` (ticks): learnt, else the seed.
     pub fn fade_half(&self, k: usize) -> u32 {
+        if let Some(&h) = self.fade_kind.get(k).filter(|&&h| h > 0) { return h; }
         let n = self.fade_need(k);
         let seed = self.cfg.empty_fade.map_or(1, |f| if n == 0 { f.0 } else { f.1 });
         (if self.fade_h[n] > 0 { self.fade_h[n] } else { seed }).max(1)
@@ -1519,8 +1541,11 @@ impl<S: Store> Mind<S> {
     fn fade_learn(&mut self, k: usize, age: u32, censored: bool) {
         let n = self.fade_need(k);
         let h = self.fade_half(k) as i64;
+        let own = self.fade_kind.get(k).is_some_and(|&h| h > 0);
+        if own && h == u32::MAX as i64 { return; }
         if censored && age as i64 <= h { return; }
-        self.fade_h[n] = (h + (age as i64 - h) / 8).max(1) as u32;
+        let to = (h + (age as i64 - h) / 8).clamp(1, u32::MAX as i64 - 1) as u32;
+        if own { self.fade_kind[k] = to; } else { self.fade_h[n] = to; }
     }
     /// Drop the notes of kind `kind` within a cell of (x, y), keeping `empty_at` in step; with
     /// `Config::empty_fade`, each dropped note's age (in its own season band) is a regrowth seen.
@@ -3027,7 +3052,7 @@ impl<S: Store> Mind<S> {
             // nearer a lethal limit pulls harder.)
             let ramp = ((need.min(if self.cfg.harm1 { i32::MAX } else { 1000 }) - DESPERATE_AT) as i64 * 1000 / (1000 - DESPERATE_AT) as i64).max(1);
             let fl = (DESPERATE_PULL * ramp / 1000 * rest / 1000).max(1);
-            let kinds: Vec<usize> = (0..self.kinds.len()).filter(|&k| self.kinds[k].concept == want && self.kinds[k].edible).collect();
+            let kinds: Vec<usize> = (0..self.kinds.len()).filter(|&k| self.answers(k, want)).collect();
             // Things of the kind I remember, by place.
             // (With `Config::empty_memory`, each thing carries whether it was found empty.)
             let things = self.floor_things(&kinds, &places, fx.x, fx.y, true);
@@ -3058,7 +3083,7 @@ impl<S: Store> Mind<S> {
     pub fn note_empties(&mut self, s: &Sense) {
         let r = &self.roles;
         let wants: Vec<u32> = [r.food, r.food2].into_iter().filter(|&w| w != u32::MAX).collect();
-        let kinds: Vec<usize> = (0..self.kinds.len()).filter(|&k| self.kinds[k].edible && wants.contains(&self.kinds[k].concept)).collect();
+        let kinds: Vec<usize> = (0..self.kinds.len()).filter(|&k| wants.iter().any(|&w| self.answers(k, w))).collect();
         if kinds.is_empty() { return; }
         self.fade_now = s.tick;
         let near = |ax: i32, ay: i32, bx: i32, by: i32| (ax - bx).abs().max((ay - by).abs()) <= 1;

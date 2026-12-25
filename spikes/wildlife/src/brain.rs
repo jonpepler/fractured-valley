@@ -751,6 +751,14 @@ pub struct MindBrain {
     pub obits: Vec<(u32, Cause, String)>,
     /// Minds with a bounded home range (`wild_species_v` 4..8): on, but in a trial (`MindBrain::trial`).
     pub(crate) bounded: bool,
+    /// Foraging from hunger for animals (store `research/mind-lab/hunger-foraging-design.md`): three trials, each off in the game's
+    /// animals and each its own name, so they can be run apart (`MindBrain::trial`): `foodedible` (`Config::food_by_edible`: with one
+    /// appetite every edible kind answers it, so the desperate floors, `knows_way` and the found-empty notes see an animal's foods),
+    /// `emptyfade` (`Config::empty_fade`: a found-empty note is a doubt that fades, seeded at `fv_mind_lab::wild::sim::EF_SEED`; per-kind
+    /// lengths in `Mind::fade_kind`) and `harmwalk` (`Config::harm_walk`: a need past its old cap isn't dropped by tiredness, and a mind
+    /// that can do nothing sleeps). Not saved: a loaded run is the game's animals until `set_forage` (nor is `empty_fade`'s mind state,
+    /// `empty_at`, `fade_h`, `fade_kind`: after a load the notes count as just made and the lengths start from the seeds).
+    pub(crate) forage: Forage,
     /// Bounds for pruning the full sense's patch scan (perf; never saved, rebuilt when missing).
     bounds: Bounds,
     /// (A measure, for diagnosis.) Whether the last full sense held food worth eating (available).
@@ -764,7 +772,11 @@ const GRID_CM: i32 = 6_400;
 const SLEEP_SIGHT_CM: i32 = 1_500;
 
 /// The settings of the mind of a wild animal of species `sp`, all of them: for a new mind and for one read from a save.
-pub(crate) fn settings(c: &mut ml::Config, bounded: bool, sp: u8) {
+/// `MindBrain::forage`'s three trials: `food_by_edible`, `empty_fade`, `harm_walk`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Forage { pub food_by_edible: bool, pub empty_fade: bool, pub harm_walk: bool }
+
+pub(crate) fn settings(c: &mut ml::Config, bounded: bool, forage: Forage, sp: u8) {
     // The mind lab's current settings for minds living long lives in a world (as the stand-in
     // world sets for its people, `wild::sim`): needs past the cap, desperate floors, sleep that
     // yields when a need is close to killing, remembered empties, sight-judged absences.
@@ -779,6 +791,9 @@ pub(crate) fn settings(c: &mut ml::Config, bounded: bool, sp: u8) {
     c.forage = Some(forage_of(sp));
     c.own_cell = true;
     c.sleep_pace = Some(SLEEP_PACE);
+    c.food_by_edible = forage.food_by_edible;
+    c.empty_fade = forage.empty_fade.then_some(fv_mind_lab::wild::sim::EF_SEED);
+    c.harm_walk = forage.harm_walk;
 }
 
 impl Default for MindBrain { fn default() -> Self { Self::new() } }
@@ -787,18 +802,34 @@ impl MindBrain {
     /// **The game's animals.** The game, the tested valleys and every test build their minds here and nowhere else, so that what is judged is what is
     /// played: from 22 to 25 December the valleys had bounded home ranges and the game did not. Anything different is a named `trial`.
     pub fn new() -> MindBrain {
-        MindBrain { minds: vec![], patches: None, cells: vec![], items: vec![], grid_tick: u32::MAX, near_buf: vec![], dists_buf: vec![], seen_buf: vec![], thinks: 0, idles: 0, nights: 0, overruled: Default::default(), obits: vec![], bounded: true, bounds: Bounds { day: u32::MAX, ..Default::default() }, felt_h: 0, food_seen: false, #[cfg(test)] chose: None }
+        MindBrain { minds: vec![], patches: None, cells: vec![], items: vec![], grid_tick: u32::MAX, near_buf: vec![], dists_buf: vec![], seen_buf: vec![], thinks: 0, idles: 0, nights: 0, overruled: Default::default(), obits: vec![], bounded: true, forage: Forage::default(), bounds: Bounds { day: u32::MAX, ..Default::default() }, felt_h: 0, food_seen: false, #[cfg(test)] chose: None }
     }
     /// These animals with one thing changed, for trials, by name. Before any has a mind.
     ///
     /// - `unbounded`: they learn places without limit, over the whole valley.
+    /// - `foodedible`, `emptyfade`, `harmwalk`: foraging from hunger (`MindBrain::forage`); trials can be chained.
     pub fn trial(mut self, name: &str) -> MindBrain {
         assert!(self.minds.is_empty(), "a trial is named before the animals have minds");
-        match name { "unbounded" => self.bounded = false, _ => panic!("no trial called {name}: only `unbounded`") }
+        match name {
+            "unbounded" => self.bounded = false,
+            "foodedible" => self.forage.food_by_edible = true,
+            "emptyfade" => self.forage.empty_fade = true,
+            "harmwalk" => self.forage.harm_walk = true,
+            _ => panic!("no trial called {name}: only `unbounded`, `foodedible`, `emptyfade`, `harmwalk`"),
+        }
         self
     }
+    /// Set the foraging trials on these animals and every living mind (after a load, which doesn't keep them).
+    pub fn set_forage(&mut self, forage: Forage) {
+        self.forage = forage;
+        for w in &mut self.minds { let c = &mut w.mind.cfg; c.food_by_edible = forage.food_by_edible; c.empty_fade = forage.empty_fade.then_some(fv_mind_lab::wild::sim::EF_SEED); c.harm_walk = forage.harm_walk; }
+    }
     /// How these animals differ from the game's: to be printed at the top of any result.
-    pub fn differs(&self) -> &'static str { if self.bounded { "the game's animals" } else { "A TRIAL, not the game's animals: unbounded" } }
+    pub fn differs(&self) -> &'static str {
+        const D: [&str; 16] = ["the game's animals", "A TRIAL, not the game's animals: unbounded", "A TRIAL, not the game's animals: foodedible", "A TRIAL, not the game's animals: unbounded + foodedible", "A TRIAL, not the game's animals: emptyfade", "A TRIAL, not the game's animals: unbounded + emptyfade", "A TRIAL, not the game's animals: foodedible + emptyfade", "A TRIAL, not the game's animals: unbounded + foodedible + emptyfade", "A TRIAL, not the game's animals: harmwalk", "A TRIAL, not the game's animals: unbounded + harmwalk", "A TRIAL, not the game's animals: foodedible + harmwalk", "A TRIAL, not the game's animals: unbounded + foodedible + harmwalk", "A TRIAL, not the game's animals: emptyfade + harmwalk", "A TRIAL, not the game's animals: unbounded + emptyfade + harmwalk", "A TRIAL, not the game's animals: foodedible + emptyfade + harmwalk", "A TRIAL, not the game's animals: unbounded + foodedible + emptyfade + harmwalk"];
+        let f = self.forage;
+        D[usize::from(!self.bounded) | usize::from(f.food_by_edible) << 1 | usize::from(f.empty_fade) << 2 | usize::from(f.harm_walk) << 3]
+    }
 
     /// Give every animal already in `sim` a mind (founders: they start knowing nothing of the
     /// valley; they find it, 22.11).
@@ -815,7 +846,7 @@ impl MindBrain {
             aggression: (base.aggression + ((r >> 16) % 301) as i32 - 150).clamp(0, 1000),
         };
         let mut m = Mind::new(&ws.species, t, hash(sim.seed, id as u64, a.sp as u64, 0x3d1d));
-        settings(&mut m.cfg, self.bounded, a.sp);
+        settings(&mut m.cfg, self.bounded, self.forage, a.sp);
         m.every = EVERY[a.sp as usize];
         m.phase = (r >> 32) as u32 % m.every;
         let pos = self.minds.partition_point(|w| w.id < id);
@@ -2180,6 +2211,25 @@ mod mind_inputs_tests {
         let id = s.place(crate::species::HARE_I, true, 800, c, c);
         s.close_books();
         let mut b = MindBrain::new();
+        b.adopt(&s);
+        for _ in 0..3 * DAY { s.step(&mut b); }
+        let a = &s.animals[s.index_of(id).unwrap()];
+        let m = &b.minds.iter().find(|w| w.id == id).unwrap().mind;
+        let grass = m.learnt_places().iter().filter(|p| m.expect[p.0].get(ml::key(kind::GRASS, false)).is_some_and(|&e| e as i32 >= ml::IGNORE_BELOW)).count();
+        assert!(grass > 0, "after three days it knows where grass grows");
+        assert!(m.knows_way(0, 48, a.x / (PATCH * TILE_CM), a.y / (PATCH * TILE_CM)), "a hungry hare can't call to mind the grass it knows");
+    }
+
+    /// The same hare in the foraging trials (`foodedible`, `emptyfade`, `harmwalk`; the game's animals don't have them): every edible
+    /// kind answers its one appetite, so it can call to mind the grass it knows.
+    #[test]
+    fn a_starving_animal_walks_to_food_it_remembers_in_the_foraging_trials() {
+        let mut s = Sim::new(3, 60, 60);
+        let c = s.valley.width_cm() / 2;
+        let id = s.place(crate::species::HARE_I, true, 800, c, c);
+        s.close_books();
+        let mut b = MindBrain::new().trial("foodedible").trial("emptyfade").trial("harmwalk");
+        assert_eq!(b.differs(), "A TRIAL, not the game's animals: foodedible + emptyfade + harmwalk");
         b.adopt(&s);
         for _ in 0..3 * DAY { s.step(&mut b); }
         let a = &s.animals[s.index_of(id).unwrap()];

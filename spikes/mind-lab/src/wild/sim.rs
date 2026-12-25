@@ -161,14 +161,23 @@ pub struct Setup { pub cfg: S5Config, pub sight: bool, pub model: bool, pub brid
     /// Part 2 (`harmwalk`, `mind::Config::harm_walk`): the thirst deadlock. A need past its old cap
     /// isn't dropped by tiredness, and a mind that can do nothing sleeps. Sim tag `0xda` (only
     /// when on; no state).
-    pub harmwalk: bool }
+    pub harmwalk: bool,
+    /// `emptyfade`'s seeded half-lives (`EF_SEED`, [U]) both doubled (`efx2`, Sim tag `0xdd`) or
+    /// both halved (`efhalf`, Sim tag `0xe2`): the seed-sensitivity arms. Each only with
+    /// `emptyfade`, and each only when on, so `emptyfade`'s own pins stand. (Its learning, a
+    /// running mean over 8 [U], is the same in every arm.)
+    pub efx2: bool, pub efhalf: bool }
 /// `emptyfade`'s seeded half-lives of a found-empty note, [U]: water 3 days, food 7 days (berries
 /// come back in weeks; forage1's `RECHECK_DAYS` was 5), in mind ticks (a cell's felt time, 240 s:
 /// 360 a day). The mind learns its own from what it sees (a running mean over 8, [U]).
 pub const EF_SEED: (u32, u32) = (3 * 360, 7 * 360);
 impl Setup {
-    /// `emptyfade`'s seeded half-lives for this mode (`EF_SEED`).
-    pub fn ef_seed(&self) -> Option<(u32, u32)> { self.emptyfade.then_some(EF_SEED) }
+    /// `emptyfade`'s seeded half-lives for this mode (`EF_SEED`, scaled by `efx2` or `efhalf`).
+    pub fn ef_seed(&self) -> Option<(u32, u32)> {
+        if !self.emptyfade { return None; }
+        let (w, f) = EF_SEED;
+        Some(if self.efx2 { (w * 2, f * 2) } else if self.efhalf { (w / 2, f / 2) } else { (w, f) })
+    }
 }
 /// Seeded know-how (12.36), each a mode part. **Mind content** (beliefs at founding):
 /// - `knowwater`: everyone knows the village's water, and its well or store (with `wells`);
@@ -222,7 +231,7 @@ impl Setup {
     pub fn of(mode: &str) -> Setup {
         let mut y = YearSetup::new(0, 1);
         y.apply_mode(mode);
-        let mut s = Setup { cfg: y.cfg, sight: y.sight, model: y.model, bridge: BridgeCfg::default(), map: world::MAP, vcap: 10, per: None, wanderers: None, sw: world::Switches::default(), desperate: false, nostudy: false, rest: false, empty: false, judge: false, dark: false, rest2: false, fedsplit: false, rest3: false, cap: 0, know: Know::default(), bfire: false, bfasting: false, fast2: false, fast_from: FAST_FROM, fast3: false, mix: false, fast4: false, seen2: false, search2: false, want2: false, found2: false, maphold: false, walkonce: false, approachown: false, pcap: 0, emptyfade: false, harmwalk: false };
+        let mut s = Setup { cfg: y.cfg, sight: y.sight, model: y.model, bridge: BridgeCfg::default(), map: world::MAP, vcap: 10, per: None, wanderers: None, sw: world::Switches::default(), desperate: false, nostudy: false, rest: false, empty: false, judge: false, dark: false, rest2: false, fedsplit: false, rest3: false, cap: 0, know: Know::default(), bfire: false, bfasting: false, fast2: false, fast_from: FAST_FROM, fast3: false, mix: false, fast4: false, seen2: false, search2: false, want2: false, found2: false, maphold: false, walkonce: false, approachown: false, pcap: 0, emptyfade: false, harmwalk: false, efx2: false, efhalf: false };
         for part in mode.split('+') {
             let num = |p: &str| p[1..].parse::<usize>().ok();
             match part {
@@ -358,6 +367,8 @@ impl Setup {
                 "kidgut" => s.sw.kidgut = true,
                 "emptyfade" => s.emptyfade = true,
                 "harmwalk" => s.harmwalk = true,
+                "efx2" => s.efx2 = true,
+                "efhalf" => s.efhalf = true,
                 "stage2" => s.bridge.stage2 = true,
                 _ if part.strip_prefix("fastfrom").is_some_and(|x| x.parse::<u16>().is_ok_and(|d| d < 365)) => s.fast_from = part[8..].parse().unwrap(),
                 _ if part.strip_prefix("cap").is_some_and(|x| x.parse::<usize>().is_ok()) => s.cap = part[3..].parse().unwrap(),
@@ -1368,10 +1379,12 @@ let mut sim = Sim { spec: spec.clone(), setup: s, w, folk, meas, home, cost: Cos
         if self.setup.bridge.larder8 { 0x0104u16.hash(&mut h); self.xl8.hash(&mut h); }
         if self.setup.bridge.stage2 { 0x0105u16.hash(&mut h); self.xs2.hash(&mut h); }
         // (Foraging from hunger, each only when on: `emptyfade` 0xd5 (its state is in the minds,
-        // Mind tag 0xdb) and `harmwalk` 0xda. 0xd0-0xd4 are provisioning's, 0xd6-0xd9 the long
-        // sims', 0xdf night fades'.)
+        // Mind tag 0xdb) and `harmwalk` 0xda, and `emptyfade`'s seed arms `efx2` 0xdd and `efhalf`
+        // 0xe2. 0xd0-0xd4 are provisioning's, 0xd6-0xd9 the long sims', 0xdf night fades'.)
         if self.setup.emptyfade { 0xd5u8.hash(&mut h); }
         if self.setup.harmwalk { 0xdau8.hash(&mut h); }
+        if self.setup.efx2 { 0xddu8.hash(&mut h); }
+        if self.setup.efhalf { 0xe2u8.hash(&mut h); }
         h.finish()
     }
 }
