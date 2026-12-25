@@ -50,7 +50,7 @@ fn main() {
             if let Some(p) = f.patch { blocks.apply(f.bricks, p) }
             let (reset, ids) = blocks.take_changed();
             if reset { r.clear_block_groups() }
-            for id in ids { let mut b = Vec::new(); blocks.turned_brick(id, f.world, false, 0, &mut b); r.set_block_group(id, b) }
+            for id in ids { let (mut b, mut far) = (Vec::new(), Vec::new()); blocks.turned_brick(id, f.world, false, 0, &mut b, &mut far); r.set_block_group_far(id, b, far) }
             (f.view, f.world)
         };
         while s.unsummarised() > 0 { take(&mut s, &mut blocks, &mut r); s.fill(1e9) }

@@ -1,0 +1,226 @@
+//! Light on the far, kept land (WO28, view only).
+//!
+//! The valley's cells and blocks that the simulation doesn't light at 10 cm
+//! (fv-wasm's `Valley`) are drawn with shares, not light: how much of the
+//! sun reaches a face toward it, how much of the sky above it sees, and how
+//! much of the moon reaches it, each traced once (again when the sun or
+//! moon has moved a degree). Light is the shares times the sky now, worked
+//! out where it's drawn (fv-render's shader, from [`FarLight::gpu`]), so
+//! all the far land follows the sky in the frame the sky changes, with
+//! nothing sent again. The same sum on the CPU is [`FarLight::lit`]
+//! (fv-wasm's refined cells not lit yet, the exposure's sample, the
+//! checks); the shader's copy is in fv-render's `shader.wgsl` (`far_lit`).
+//!
+//! Its constants were fitted to the simulation's light on the same cells
+//! (fv-wasm's `valley` module notes; examples `valley_light`, `seam_sky`).
+//! The sky comes in as fv-core's `rad::Sky` holds it ([`SkyIn`]), copied, so
+//! this crate needs no fv-core; fv-wasm's tests check [`BANDS_5778`] and
+//! [`MOON_REFLECTANCE`] against fv-core's.
+
+/// A far cell's or block's open faces in the world (not turned with the
+/// view: light doesn't turn), and whether it's porous (a tuft of grass or
+/// leaves): [`Shares::faces`].
+pub const PX: u8 = 1;
+pub const NX: u8 = 2;
+pub const PY: u8 = 4;
+pub const NY: u8 = 8;
+pub const PZ: u8 = 16;
+pub const POROUS: u8 = 32;
+
+/// One far cell's or block's light as shares (each a byte, [`share_q`]),
+/// its open faces ([`PX`] …), and `key`, where it is in the world (fixed
+/// while it's there, whatever the view's turn: the exposure's sample is
+/// chosen by it).
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
+pub struct Shares { pub sun: u8, pub sky: u8, pub moon: u8, pub faces: u8, pub key: u32 }
+
+/// A share (0–1) in a byte, as its square root: fine near nothing (a deep
+/// shade's 1/65 000), to under 1 % near all.
+pub fn share_q(t: f32) -> u8 { (t.clamp(0.0, 1.0).sqrt() * 255.0).round() as u8 }
+/// [`share_q`]'s inverse (the shader's is the same sum).
+pub fn share_of(q: u8) -> f32 { let r = q as f32 / 255.0; r * r }
+
+/// Share of the sky's light an open top catches (the rest of the sky's
+/// light fv-core sends lands elsewhere: sides, the air, below the grass).
+pub const SKY_OPEN: f32 = 0.15;
+/// Light bounced round about, as a share of the sun's (each band); the
+/// moon's the same.
+pub const BOUNCE: f32 = 0.012;
+/// The light arriving at a tuft (grass, leaves), as fv-core's view gives
+/// it (`fv_core::view::arriving`), against the light on an open top: fit
+/// to the simulation (fv-wasm `light_check`, `seam_check`: with 1 the far
+/// tufts read 0.75 to 0.86 of the simulation's, kind by kind). Above 1: a
+/// tuft lets light in through its sides too, and the view takes its path
+/// through a cell as 1.5 edges (`fv_core::view::CATCH_PATH`).
+pub const TUFT: f32 = 1.25;
+/// Moonlight's share that open tops catch as the simulation lights them
+/// (fitted, fv-wasm example `seam_sky`: refined grass under the twilight's
+/// 0.65 W/m² from overhead gets 0.195 W/m², this light without it 0.292).
+pub const MOON_FIT: f64 = 0.67;
+/// The light's colour as it arrives (fitted: what bounces off the grass
+/// and leaves greens it a little), red, green, blue.
+pub const TINT: [f64; 3] = [1.0, 1.1, 0.91];
+/// The skylight's split over red, green and blue, as fv-core sends it.
+pub const SKY_BANDS: [f32; 3] = [0.15, 0.17, 0.23];
+/// How sunlight at 5 778 K splits over fv-core's four bands (the rest,
+/// red, green, blue): `fv_core::tables::tables().bands[5_778]` over 2³².
+pub const BANDS_5778: [f64; 4] = [0.5110951294191182, 0.11297560017555952, 0.1278652548789978, 0.2480640155263245];
+/// The moon's reflectance by band (`fv_core::rad::MOON_REFLECTANCE`).
+pub const MOON_REFLECTANCE: [f64; 4] = [160.0, 120.0, 100.0, 80.0];
+
+/// The sky's light, as fv-core's `rad::Sky` holds it.
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
+pub struct SkyIn {
+    /// Direct sunlight on a face square to it, W/m², and the way it travels (Q16 unit).
+    pub sun_w_m2: i64,
+    pub sun_dir: [i64; 3],
+    /// Skylight on an open flat face, W/m².
+    pub sky_w_m2: i64,
+    /// Direct moonlight (and the twilight, from overhead), µW/m², and the way it travels.
+    pub moon_uw_m2: i64,
+    pub moon_dir: [i64; 3],
+}
+
+/// The sky's light for far land, per visible band (red, green, blue).
+#[derive(Copy, Clone, Debug, Default, PartialEq)]
+pub struct FarLight {
+    /// Sunlight on a face square to it, W/m²; the way toward the sun (unit).
+    pub sun: [f32; 3],
+    pub to_sun: [f32; 3],
+    /// Skylight on an open flat face, W/m².
+    pub sky: [f32; 3],
+    /// Moonlight on a face square to it, W/m²; the way toward the moon.
+    pub moon: [f32; 3],
+    pub to_moon: [f32; 3],
+}
+
+/// The lowest sun or moon shadows are traced toward (0.3° up: the sine).
+pub const LOW: f32 = 0.005;
+
+impl FarLight {
+    /// The light of `sky`: the sun's visible bands as fv-core splits
+    /// sunlight, the sky's as it splits skylight, the moon's as sunlight
+    /// times the moon's reflectance.
+    pub fn of(sky: &SkyIn) -> FarLight {
+        let b = BANDS_5778;
+        let sun = [1, 2, 3].map(|k| (sky.sun_w_m2 as f64 * b[k] * TINT[k - 1]) as f32);
+        let s = sky.sky_w_m2 as f32;
+        let sum: f64 = (0..4).map(|k| b[k] * MOON_REFLECTANCE[k]).sum();
+        let moon = [1, 2, 3].map(|k| (MOON_FIT * sky.moon_uw_m2 as f64 * 1e-6 * b[k] * MOON_REFLECTANCE[k] / sum.max(1e-9) * TINT[k - 1]) as f32);
+        let to = |d: [i64; 3]| d.map(|v| -(v as f32) / 65536.0);
+        FarLight { sun, to_sun: to(sky.sun_dir), sky: SKY_BANDS.map(|k| k * s), moon, to_moon: to(sky.moon_dir) }
+    }
+
+    /// The light on a far cell or block with open `faces` ([`PX`] …) that
+    /// `sun` of the sunlight reaches (on its faces toward the sun), `sky` of
+    /// the sky above and `moon` of the moonlight: how square its faces are
+    /// to the sun and moon now, times this sky. A solid catches the sun on
+    /// each open face toward it; a tuft by its cross-section seen from
+    /// above, as fv-core's sunbeams come down the columns.
+    pub fn lit(&self, faces: u8, sun: f32, sky: f32, moon: f32) -> [f32; 3] {
+        let t = if faces & POROUS != 0 { TUFT } else { 1.0 };
+        let (cs, cm) = (face_cos(self.to_sun, faces), face_cos(self.to_moon, faces));
+        let mut l = [0.0f32; 3];
+        for b in 0..3 {
+            l[b] = t * (self.sun[b] * (cs * sun + BOUNCE) + self.sky[b] * SKY_OPEN * sky);
+            l[b] += t * self.moon[b] * (cm * moon + BOUNCE);
+        }
+        l
+    }
+
+    /// [`FarLight::lit`] from shares as sent.
+    pub fn lit_q(&self, s: &Shares) -> [f32; 3] { self.lit(s.faces, share_of(s.sun), share_of(s.sky), share_of(s.moon)) }
+
+    /// For the shader (fv-render's `Far`, five vec4s, std140): sun (w: [`BOUNCE`]),
+    /// toward it (w: [`TUFT`]), sky times [`SKY_OPEN`], moon, toward it.
+    pub fn gpu(&self) -> [[f32; 4]; 5] {
+        let v = |a: [f32; 3], w: f32| [a[0], a[1], a[2], w];
+        [v(self.sun, BOUNCE), v(self.to_sun, TUFT), v(self.sky.map(|s| s * SKY_OPEN), 0.0), v(self.moon, 0.0), v(self.to_moon, 0.0)]
+    }
+
+    /// Whether the moon (or the twilight in its channel) gives any light.
+    pub fn has_moon(&self) -> bool { self.moon != [0.0; 3] }
+}
+
+/// How square the open `faces` are to `d` (unit, toward the light), summed:
+/// a tuft only by its top. Nothing from below the horizon.
+pub fn face_cos(d: [f32; 3], faces: u8) -> f32 {
+    if d[2] <= 0.0 { return 0.0 }
+    if faces & POROUS != 0 { return if faces & PZ != 0 { d[2] } else { 0.0 } }
+    let mut c = 0.0;
+    for (p, n, a) in [(PX, NX, 0), (PY, NY, 1)] {
+        if d[a] > 0.0 && faces & p != 0 { c += d[a] } else if d[a] < 0.0 && faces & n != 0 { c -= d[a] }
+    }
+    if faces & PZ != 0 { c += d[2] }
+    c
+}
+
+/// The way shadows are traced toward a light the way `d` (unit): `d`, or
+/// with it at or below the horizon, the point of the horizon under it (so
+/// they're ready when it rises); straight up if it's overhead or nowhere.
+pub fn toward(d: [f32; 3]) -> [f32; 3] {
+    if d[2] >= LOW { return d }
+    let h = (d[0] * d[0] + d[1] * d[1]).sqrt();
+    if h < 1e-6 { return [0.0, 0.0, 1.0] }
+    let k = (1.0 - LOW * LOW).sqrt() / h;
+    [d[0] * k, d[1] * k, LOW]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sky_at(deg: f64, moon_uw: i64) -> SkyIn {
+        let (u, h) = (deg.to_radians().sin(), deg.to_radians().cos());
+        let q = |v: f64| (v * 65536.0) as i64;
+        SkyIn {
+            sun_w_m2: if u > 0.0 { (1000.0 * u.powf(0.6)) as i64 } else { 0 },
+            sun_dir: [q(-0.6 * h), q(-0.8 * h), q(-u)],
+            sky_w_m2: if u > 0.0 { (60.0 * u.sqrt()) as i64 } else { 0 },
+            moon_uw_m2: moon_uw,
+            moon_dir: [q(0.45), q(-0.35), q(-0.82)],
+        }
+    }
+
+    /// Every combination of open faces, solid or tuft.
+    fn all_faces() -> impl Iterator<Item = u8> { (1u8..64).filter(|f| f & 31 != 0) }
+
+    #[test]
+    fn shares_in_a_byte_light_within_two_percent_even_when_low() {
+        // Noon, dusk (sun 4°) and the moon; every face set; shares down to
+        // a fiftieth (night's exposure shows the low end).
+        for (what, sky) in [("noon", sky_at(60.0, 0)), ("dusk", sky_at(4.0, 0)), ("moon", sky_at(-20.0, 2_400))] {
+            let f = FarLight::of(&sky);
+            for faces in all_faces() {
+                for s in [0.02f32, 0.05, 0.1, 0.3, 0.6, 1.0] {
+                    for (a, b, c) in [(s, s, s), (s, 1.0, 1.0), (1.0, s, 1.0), (1.0, 1.0, s), (s, 0.0, 0.0), (0.0, s, 0.0), (0.0, 0.0, s)] {
+                        let exact = f.lit(faces, a, b, c);
+                        let sent = f.lit(faces, share_of(share_q(a)), share_of(share_q(b)), share_of(share_q(c)));
+                        for k in 0..3 {
+                            assert!((sent[k] - exact[k]).abs() <= 0.02 * exact[k] + 1e-9, "{what} faces {faces:#b} shares {a} {b} {c}: {sent:?} vs {exact:?}");
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn the_gpu_copy_holds_the_same_numbers() {
+        let f = FarLight::of(&sky_at(30.0, 2_400));
+        let g = f.gpu();
+        for k in 0..3 { assert_eq!(g[0][k], f.sun[k]); assert_eq!(g[1][k], f.to_sun[k]); assert_eq!(g[2][k], f.sky[k] * SKY_OPEN); assert_eq!(g[3][k], f.moon[k]); assert_eq!(g[4][k], f.to_moon[k]) }
+        assert_eq!((g[0][3], g[1][3]), (BOUNCE, TUFT));
+    }
+
+    #[test]
+    fn a_face_away_from_the_light_or_a_light_below_the_horizon_gives_no_direct_light() {
+        assert_eq!(face_cos([0.6, 0.0, 0.8], NX), 0.0);
+        assert!((face_cos([0.6, 0.0, 0.8], PX | PZ) - 1.4).abs() < 1e-6);
+        assert_eq!(face_cos([0.6, 0.0, -0.1], PX | PZ), 0.0);
+        assert_eq!(face_cos([0.6, 0.0, 0.8], PX | POROUS), 0.0);
+        assert!((face_cos([0.6, 0.0, 0.8], PX | PZ | POROUS) - 0.8).abs() < 1e-6);
+        assert_eq!(toward([0.0, 0.0, -1.0]), [0.0, 0.0, 1.0]);
+        assert_eq!(toward([1.0, 0.0, -0.2])[2], LOW);
+    }
+}

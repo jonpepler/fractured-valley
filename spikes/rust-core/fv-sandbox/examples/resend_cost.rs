@@ -46,7 +46,7 @@ fn main() {
         let t_dec = ms(t);
         let t = Instant::now();
         let (_, ids) = blocks.take_changed();
-        for id in &ids { let mut b = Vec::new(); blocks.turned_brick(*id, f.world, false, 0, &mut b); r.set_block_group(*id, b) }
+        for id in &ids { let (mut b, mut far) = (Vec::new(), Vec::new()); blocks.turned_brick(*id, f.world, false, 0, &mut b, &mut far); r.set_block_group_far(*id, b, far) }
         let t_turn = ms(t);
         let comp = compose_world(None, &f.view, f.world, &[], &[], false, 1.0, 0);
         let t = Instant::now();

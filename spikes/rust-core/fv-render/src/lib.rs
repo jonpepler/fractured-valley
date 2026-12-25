@@ -880,12 +880,20 @@ impl Renderer {
     /// only their chunks go to the GPU again. While any groups are kept,
     /// they are drawn instead of `View::blocks`; [`Renderer::drop_block_groups`]
     /// goes back.
-    pub fn set_block_group(&mut self, group: u32, blocks: Vec<Block>) {
+    pub fn set_block_group(&mut self, group: u32, blocks: Vec<Block>) { self.set_block_group_far(group, blocks, Vec::new()) }
+
+    /// [`Renderer::set_block_group`] for far land lit by shares: `far`,
+    /// one for each block (or none: the blocks' own light), says how much of
+    /// the sun, sky and moon reach it, and the light it's drawn with is
+    /// those times the sky ([`Renderer::set_sky`]) each frame
+    /// (`fv_draw::far_light`), so it follows the sky with nothing set again.
+    pub fn set_block_group_far(&mut self, group: u32, blocks: Vec<Block>, far: Vec<fv_draw::far_light::Shares>) {
+        assert!(far.is_empty() || far.len() == blocks.len(), "one share set for each block, or none");
         let was = self.kept_blocks();
         let g = self.block_groups.get_or_insert_with(BlockGroups::default);
         match block_extent(&blocks) { Some(e) => { g.extent.insert(group, e); } None => { g.extent.remove(&group); } }
         if blocks.is_empty() { g.cover.remove(&group); } else { g.cover.insert(group, figures::Cover::new(blocks.iter())); }
-        g.staged.insert(group, blocks);
+        g.staged.insert(group, (blocks, far));
         // Whether the view is part of a larger world goes into its sprites.
         if self.kept_blocks() != was { self.forget_frame() }
     }
@@ -1063,7 +1071,7 @@ impl Renderer {
                 let colours: Vec<[f32; 3]> = view.colours.iter().map(|&c| srgb_to_linear(self.grade.apply(c))).collect();
                 let leafy = leafy_map(&self.living.foliage);
                 let looks = PlantLooks { foliage: &self.living.foliage, leafy: &leafy, grade: &self.grade };
-                let b = block_sprites(&view.blocks, &colours, srgb_to_linear(CHAR), srgb_to_linear(ASH), frame.sky, &looks);
+                let b = block_sprites(&view.blocks, None, &colours, srgb_to_linear(CHAR), srgb_to_linear(ASH), frame.sky, &looks);
                 let all: Vec<Sprite> = b.solid.iter().chain(&b.tufts).copied().collect();
                 let bytes: &[u8] = bytemuck::cast_slice(&all);
                 let buf = self.device.create_buffer(&wgpu::BufferDescriptor { label: Some("blocks"), size: (bytes.len() as u64).max(64), usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false });
@@ -1089,7 +1097,8 @@ impl Renderer {
                 let colours: Vec<[f32; 3]> = view.colours.iter().map(|&c| srgb_to_linear(self.grade.apply(c))).collect();
                 let leafy = leafy_map(&self.living.foliage);
                 let looks = PlantLooks { foliage: &self.living.foliage, leafy: &leafy, grade: &self.grade };
-                g.apply(&self.device, &self.queue, &colours, srgb_to_linear(CHAR), srgb_to_linear(ASH), frame.sky, &looks);
+                let far = far_light(&self.sky);
+                g.apply(&self.device, &self.queue, &colours, srgb_to_linear(CHAR), srgb_to_linear(ASH), frame.sky, &looks, &far);
             }
         }
         let groups = self.block_groups.is_some();
@@ -1747,7 +1756,7 @@ impl Renderer {
         // versions them: then `draw` keeps them between frames.
         if view.blocks_version == 0 {
             let looks = PlantLooks { foliage: &self.living.foliage, leafy: &leafy, grade: &self.grade };
-            let b = block_sprites(&view.blocks, &colours, char_lin, ash_lin, sky, &looks);
+            let b = block_sprites(&view.blocks, None, &colours, char_lin, ash_lin, sky, &looks);
             f.blocks.extend(b.solid);
             f.tufts.extend(b.tufts);
             f.lit_light.extend(b.lit);
@@ -1988,11 +1997,13 @@ struct BlockSprites { solid: Vec<Sprite>, tufts: Vec<Sprite>, lit: Vec<f32>, top
 /// grade their colours go through.
 struct PlantLooks<'a> { foliage: &'a [fv_draw::Leafy], leafy: &'a LeafyMap, grade: &'a Grade }
 
-fn block_sprites(blocks: &[Block], colours: &[[f32; 3]], char_lin: [f32; 3], ash_lin: [f32; 3], sky: [f32; 3], looks: &PlantLooks) -> BlockSprites {
+/// `far`: each block's light as shares, and the sky's light for them.
+fn block_sprites(blocks: &[Block], far: Option<(&[fv_draw::far_light::Shares], &fv_draw::far_light::FarLight)>, colours: &[[f32; 3]], char_lin: [f32; 3], ash_lin: [f32; 3], sky: [f32; 3], looks: &PlantLooks) -> BlockSprites {
     let mut out = BlockSprites { solid: Vec::with_capacity(blocks.len()), tufts: Vec::new(), lit: Vec::with_capacity(blocks.len()), top: Vec::with_capacity(blocks.len()) };
     let plants = block_plants(blocks, looks.foliage, looks.leafy);
-    for (b, plant) in blocks.iter().zip(plants) {
+    for (i, (b, plant)) in blocks.iter().zip(plants).enumerate() {
         let c = &b.cell;
+        let light = far.map_or(c.light, |(s, f)| f.lit_q(&s[i]));
         let pattern = PATTERN.get(c.substance as usize).copied().unwrap_or(0) as i32;
         // Grass or leaves with plant looks inside the block: their mean
         // colour (season, drought), as the cells draw near by.
@@ -2022,7 +2033,7 @@ fn block_sprites(blocks: &[Block], colours: &[[f32; 3]], char_lin: [f32; 3], ash
         let sprite = Sprite {
             cell: [b.at[0], b.at[1], b.at[2], flags | pattern << 8 | (b.size.max(1) as i32) << 16],
             albedo: [albedo[0], albedo[1], albedo[2], shown_left(c, plant.is_some())],
-            light: [c.light[0], c.light[1], c.light[2], open_sky],
+            light: [light[0], light[1], light[2], open_sky],
             glow: [glow[0], glow[1], glow[2], c.glow.iter().sum()],
             mirror: [mirror[0], mirror[1], mirror[2], reflect],
             // A tuft block is as full as its plants on average (a solid's
@@ -2035,7 +2046,7 @@ fn block_sprites(blocks: &[Block], colours: &[[f32; 3]], char_lin: [f32; 3], ash
                 _ => [0; 4],
             },
         };
-        let lsum: f32 = c.light.iter().sum();
+        let lsum: f32 = light.iter().sum();
         if lsum > LIT_MIN { out.lit.push(lsum) }
         if open[2] { out.top.push(lsum) }
         if c.kind == POROUS { out.tufts.push(sprite) } else { out.solid.push(sprite) }
@@ -2147,11 +2158,13 @@ const BLOCK_CHUNK: u32 = 64;
 /// sorted (for the exposure), kept exact as groups come and go.
 #[derive(Default)]
 struct BlockGroups {
-    staged: std::collections::BTreeMap<u32, Vec<Block>>,
+    /// Groups set since the last frame: their blocks, and the blocks'
+    /// light as shares (none: their own light).
+    staged: std::collections::BTreeMap<u32, (Vec<Block>, Vec<fv_draw::far_light::Shares>)>,
     groups: std::collections::BTreeMap<u32, BlockSprites>,
     /// The blocks of the kept groups that hold grass or leaves, to make
     /// again when the plant looks change.
-    plants: std::collections::BTreeMap<u32, Vec<Block>>,
+    plants: std::collections::BTreeMap<u32, (Vec<Block>, Vec<fv_draw::far_light::Shares>)>,
     /// The plant looks they were made with ([`foliage_print`]).
     foliage: u64,
     chunks: std::collections::BTreeMap<u32, ChunkBuf>,
@@ -2180,18 +2193,19 @@ impl BlockGroups {
         for (g, blocks) in std::mem::take(&mut self.plants) { self.staged.entry(g).or_insert(blocks); }
     }
 
-    fn apply(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, colours: &[[f32; 3]], char_lin: [f32; 3], ash_lin: [f32; 3], sky: [f32; 3], looks: &PlantLooks) {
+    #[allow(clippy::too_many_arguments)]
+    fn apply(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, colours: &[[f32; 3]], char_lin: [f32; 3], ash_lin: [f32; 3], sky: [f32; 3], looks: &PlantLooks, far_light: &fv_draw::far_light::FarLight) {
         let (mut gone_lit, mut gone_top, mut new_lit, mut new_top) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
         let mut dirty = std::collections::BTreeSet::new();
-        for (g, blocks) in std::mem::take(&mut self.staged) {
+        for (g, (blocks, far)) in std::mem::take(&mut self.staged) {
             if let Some(old) = self.groups.remove(&g) { gone_lit.extend(old.lit); gone_top.extend(old.top) }
             if !blocks.is_empty() {
-                let b = block_sprites(&blocks, colours, char_lin, ash_lin, sky, looks);
+                let b = block_sprites(&blocks, (!far.is_empty()).then_some((&far[..], far_light)), colours, char_lin, ash_lin, sky, looks);
                 new_lit.extend_from_slice(&b.lit);
                 new_top.extend_from_slice(&b.top);
                 self.groups.insert(g, b);
             }
-            if blocks.iter().any(plant_block) { self.plants.insert(g, blocks); } else { self.plants.remove(&g); }
+            if blocks.iter().any(plant_block) { self.plants.insert(g, (blocks, far)); } else { self.plants.remove(&g); }
             dirty.insert(g / BLOCK_CHUNK);
         }
         for v in [&mut gone_lit, &mut gone_top, &mut new_lit, &mut new_top] { v.sort_unstable_by(|a, b| a.total_cmp(b)) }
@@ -2213,6 +2227,11 @@ impl BlockGroups {
             self.chunks.insert(c, ChunkBuf { buf, solid: solid as u32, tufts: tufts as u32 });
         }
     }
+}
+
+/// The far land's light from the sim's `sky` (`fv_draw::far_light`).
+pub fn far_light(sky: &Sky) -> fv_draw::far_light::FarLight {
+    fv_draw::far_light::FarLight::of(&fv_draw::far_light::SkyIn { sun_w_m2: sky.sun_w_m2, sun_dir: sky.sun_dir, sky_w_m2: sky.sky_w_m2, moon_uw_m2: sky.moon_uw_m2, moon_dir: sky.moon_dir })
 }
 
 /// Two sorted lists as one (by `total_cmp`).

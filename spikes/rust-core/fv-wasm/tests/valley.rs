@@ -39,7 +39,7 @@ fn valley_tools_book_and_refine() {
     s.put_box(x as i32, y as i32, z as i32 + 1, x as i32, y as i32, z as i32 + 1, "solid", WOOD, false, 0, 15.0).unwrap();
     assert!(stats(&s).pending >= 1, "held");
     let first = s.view();
-    assert_eq!(&first[..4], b"FVV5");
+    assert_eq!(&first[..4], b"FVV6");
     let mut landed = None;
     for t in 0..120 {
         if t < 60 { s.heat(x as i32, y as i32, z as i32, 400); }

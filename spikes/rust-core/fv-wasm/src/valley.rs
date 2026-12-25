@@ -18,14 +18,19 @@
 //! 10 cm cell is too small to see.
 //!
 //! **Light for the quiet land.** The simulation lights only its refined
-//! bricks at 10 cm. The rest is lit here, view only, by [`QuietLight`]:
+//! bricks at 10 cm. The rest is lit view only, by [`QuietLight`]:
 //! the same sun and sky (direction, strength, colour), on the cell's faces
 //! that see the sun, through whatever stands in the way toward the sun
 //! (traced cell by cell: a solid stops it, grass and leaves let some
 //! through), plus the sky it sees. Its constants are fitted to what the
 //! simulation gives the same cells at 10 cm (example `valley_light`, test
 //! `quiet_light_matches_the_simulation`). A refined cell the simulation's
-//! light never reached gets it too.
+//! light never reached gets it too. What's traced here is kept as shares
+//! (how much of the sun, the sky above and the moon reach each cell or
+//! block, [`Drawn`]) and sent so: the screen multiplies in the sky now
+//! (`fv_draw::far_light`), so the far land follows the sky in the frame
+//! it changes, and only a sweep of the shadows as the sun or moon moves
+//! (or an edit) sends a brick again.
 //!
 //! The view costs what changes, not what the box holds:
 //! - a quiet brick is drawn again only when it, a neighbour, or what's
@@ -93,139 +98,44 @@ const UNKNOWN: u8 = u8::MAX;
 
 /// One drawn cell (10 cm: `l` its index in its brick) or block (40 cm:
 /// `l` which eighth of its brick, x fastest): its faces ([`OPEN_PX`] …),
-/// substance, how charred and how much is left (as [`ViewCell`]), the light
-/// on it ([`light_q`]) and the open water on its top (tenths of a mm).
-/// `sun` and `sky` are how much of the sun and of the sky above reach it
-/// ([`share_q`], view only, not sent): its light is the sky's now times
-/// these, so it follows the sky in the view the sky changes
-/// ([`QuietLight::lit`]); `sun` is traced toward the sun as it was when
-/// the brick was last drawn, and kept up as the sun moves by a sweep.
+/// substance, how charred and how much is left (as [`ViewCell`]), the open
+/// water on its top (tenths of a mm), and its light as shares ([`share_q`]):
+/// how much of the sun (on its faces toward it), of the sky above and of
+/// the moon reach it. The screen lights it with the sky now
+/// ([`QuietLight::lit`]), so it follows the sky in the frame the sky
+/// changes; `sun` and `moon` are traced toward the sun and moon as they
+/// were when the brick was last drawn, kept up by a sweep as they move.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
-pub struct Drawn { pub l: u16, pub faces: u16, pub substance: u8, pub char: u8, pub left: u8, pub sparse: u8, pub light: [u16; 3], pub water: u16, pub sun: u8, pub sky: u8 }
+pub struct Drawn { pub l: u16, pub faces: u16, pub substance: u8, pub char: u8, pub left: u8, pub sparse: u8, pub water: u16, pub sun: u8, pub sky: u8, pub moon: u8 }
 
-/// A share (0–1) in a byte, as its square root: fine near nothing (a
-/// deep shade's 1/65 000), to under 1 % near all.
-pub fn share_q(t: f32) -> u8 { (t.clamp(0.0, 1.0).sqrt() * 255.0).round() as u8 }
-/// [`share_q`]'s inverse.
-pub fn share_of(q: u8) -> f32 { let r = q as f32 / 255.0; r * r }
+pub use fv_draw::far_light::{share_of, share_q};
 
-/// A new sweep of the shadows starts once the last is done and the sun
-/// has moved more than this (1°: the cosine of the angle between).
+/// The light the screen draws far land with (`fv_draw::far_light`).
+pub type QuietLight = fv_draw::far_light::FarLight;
+
+/// [`QuietLight`] of the simulation's `sky`.
+pub fn quiet_light(sky: &Sky) -> QuietLight {
+    QuietLight::of(&fv_draw::far_light::SkyIn { sun_w_m2: sky.sun_w_m2, sun_dir: sky.sun_dir, sky_w_m2: sky.sky_w_m2, moon_uw_m2: sky.moon_uw_m2, moon_dir: sky.moon_dir })
+}
+
+/// A drawn cell's `faces` as the far light takes them
+/// (`fv_draw::far_light::PX` …: its open faces, and whether porous).
+pub fn far_faces(faces: u16) -> u8 { (faces & 31) as u8 | if faces & IS_POROUS != 0 { fv_draw::far_light::POROUS } else { 0 } }
+
+/// The light now on a drawn cell or block, as the screen gives it.
+pub fn drawn_light(light: &QuietLight, d: &Drawn) -> [f32; 3] { light.lit(far_faces(d.faces), share_of(d.sun), share_of(d.sky), share_of(d.moon)) }
+
+use fv_draw::far_light::toward;
+
+/// A new sweep of the shadows starts once the last is done and the sun or
+/// moon has moved more than this (1°: the cosine of the angle between).
 const SWEEP_COS: f32 = 0.999_847_7;
-
-/// The lowest sun shadows are traced toward (0.3° up: the sine).
-const LOW_SUN: f32 = 0.005;
-
-/// How far the sky's light may move before every drawn cell and block is
-/// lit again (each sent to the screen again): 4 % in any band, on an open
-/// top or a side and top toward any quarter, in light that shows (above
-/// a ten-thousandth of a W/m²: the screen gets light down to a
-/// thousandth, and a dark-adapted eye sees that).
-const RELIGHT: f32 = 0.04;
 
 /// Light (W/m²) to 16 bits: 2048 steps a doubling from 1/1024 W/m² (0:
 /// none), so a drawn cell's light compares exactly.
 pub fn light_q(v: f32) -> u16 { if v <= 1.0 / 1024.0 { 0 } else { ((v.log2() + 10.0) * 2048.0).round().clamp(1.0, 65535.0) as u16 } }
 /// [`light_q`]'s inverse.
 pub fn light_of(q: u16) -> f32 { if q == 0 { 0.0 } else { (q as f32 / 2048.0 - 10.0).exp2() } }
-
-/// The view's light for cells the simulation doesn't light at 10 cm (view
-/// only), from the same [`Sky`]: the sun (its visible bands, as fv-core
-/// splits sunlight) on the faces that see it, the sky's diffuse light (as
-/// fv-core splits it: red 15 %, green 17 %, blue 23 %), and a floor for
-/// light bounced from round about; and the moon (sunlight's bands times
-/// its reflectance, as fv-core splits it: also the twilight after sunset,
-/// which comes through the moon's channel from straight overhead) as the
-/// sun, but through only what the sky's share lets by (exact for the
-/// twilight's, a view-only shortcut for a moon low in the sky). Constants
-/// fitted to the simulation's light on the same cells (see the module
-/// notes).
-#[derive(Copy, Clone, Debug, PartialEq)]
-pub struct QuietLight {
-    /// Sunlight on a face square to it, W/m² per visible band.
-    pub sun: [f32; 3],
-    /// The direction toward the sun (unit).
-    pub to_sun: [f32; 3],
-    /// Skylight on an open flat face, W/m² per band.
-    pub sky: [f32; 3],
-    /// Moonlight on a face square to it, W/m² per visible band, and the
-    /// direction toward the moon (unit).
-    pub moon: [f32; 3],
-    pub to_moon: [f32; 3],
-}
-
-/// Share of the sky's light an open top catches (the rest of the sky's
-/// light fv-core sends lands elsewhere: sides, the air, below the grass).
-const SKY_OPEN: f32 = 0.15;
-/// Light bounced round about, as a share of the sun's (each band).
-const BOUNCE: f32 = 0.012;
-/// Moonlight's share that open tops catch as the simulation lights them
-/// (fitted, example `seam_sky`: refined grass under the twilight's 0.65 W/m²
-/// from overhead gets 0.195 W/m², the quiet light without this 0.292).
-const MOON_FIT: f64 = 0.67;
-
-impl QuietLight {
-    pub fn of(sky: &Sky) -> QuietLight {
-        let shares = fv_core::tables::tables().bands[5_778].map(|f| f as f64 / (1u64 << 32) as f64);
-        // The light's colour as it arrives (fitted: what bounces off the
-        // grass and leaves greens it a little).
-        let tint = [1.0, 1.1, 0.91];
-        let sun = [1, 2, 3].map(|b| (sky.sun_w_m2 as f64 * shares[b] * tint[b - 1]) as f32);
-        let to_sun = sky.sun_dir.map(|v| -(v as f32) / 65536.0);
-        let s = sky.sky_w_m2 as f32;
-        let refl = fv_core::rad::MOON_REFLECTANCE.map(|r| r as f64);
-        let sum: f64 = (0..4).map(|b| shares[b] * refl[b]).sum();
-        let moon = [1, 2, 3].map(|b| (MOON_FIT * sky.moon_uw_m2 as f64 * 1e-6 * shares[b] * refl[b] / sum.max(1e-9) * tint[b - 1]) as f32);
-        let to_moon = sky.moon_dir.map(|v| -(v as f32) / 65536.0);
-        QuietLight { sun, to_sun, sky: [0.15 * s, 0.17 * s, 0.23 * s], moon, to_moon }
-    }
-
-    /// The light on a cell: `sun_cos` the sum over its open faces of how
-    /// square each is to the sun, `sun_through` the share of sunlight that
-    /// gets to it, `sky_through` the share of the sky above it it sees,
-    /// `tuft` [`TUFT`] for grass or leaves (the light arriving at a tuft, as
-    /// fv-core's view gives it), else 1.
-    pub fn light(&self, sun_cos: f32, sun_through: f32, sky_through: f32, tuft: f32) -> [f32; 3] {
-        [0, 1, 2].map(|b| tuft * (self.sun[b] * (sun_cos * sun_through + BOUNCE) + self.sky[b] * SKY_OPEN * sky_through))
-    }
-
-    /// The direction shadows are traced toward: the sun's, or with the sun
-    /// at or below the horizon, the point of the horizon under it (so the
-    /// shadows are ready when it rises, if the sky says where it is).
-    pub fn toward(&self) -> [f32; 3] {
-        let d = self.to_sun;
-        if d[2] >= LOW_SUN { return d }
-        let h = (d[0] * d[0] + d[1] * d[1]).sqrt();
-        if h < 1e-6 { return [0.0, 0.0, 1.0] }
-        let k = (1.0 - LOW_SUN * LOW_SUN).sqrt() / h;
-        [d[0] * k, d[1] * k, LOW_SUN]
-    }
-
-    /// Whether the light on open ground under `other` differs from this
-    /// by more than [`RELIGHT`] anywhere.
-    pub fn differs(&self, other: &QuietLight) -> bool {
-        [OPEN_PZ, OPEN_PZ | OPEN_PX, OPEN_PZ | OPEN_NX, OPEN_PZ | OPEN_PY, OPEN_PZ | OPEN_NY].iter().any(|&f| {
-            let (a, b) = (self.lit(f, 1.0, 1.0), other.lit(f, 1.0, 1.0));
-            (0..3).any(|k| (a[k] - b[k]).abs() > RELIGHT * a[k].max(b[k]).max(1e-4))
-        })
-    }
-
-    /// The light now on a drawn cell or block with open `faces` (and
-    /// [`IS_POROUS`]) that `sun` of the sunlight reaches (on its faces
-    /// toward the sun, as traced) and `sky` of the sky above: how square
-    /// its faces are to the sun now, times this sky's sun and sky.
-    pub fn lit(&self, faces: u16, sun: f32, sky: f32) -> [f32; 3] {
-        let d = self.to_sun;
-        let tuft = faces & IS_POROUS != 0;
-        let cos = |d: [f32; 3]| if d[2] <= 0.0 { 0.0 } else if tuft { if faces & OPEN_PZ != 0 { d[2] } else { 0.0 } } else { sun_cos(d, faces) };
-        let mut l = self.light(cos(d), sun, sky, if tuft { TUFT } else { 1.0 });
-        if self.moon != [0.0; 3] {
-            let c = cos(self.to_moon);
-            for b in 0..3 { l[b] += if tuft { TUFT } else { 1.0 } * self.moon[b] * (c * sky + BOUNCE) }
-        }
-        l
-    }
-}
 
 /// How much light gets through a cell of porous `substance` (grass, leaves).
 fn porous_through(substance: u8) -> f32 { match substance { GRASS => 0.6, LEAVES => 0.78, _ => 0.7 } }
@@ -234,13 +144,6 @@ fn porous_through(substance: u8) -> f32 { match substance { GRASS => 0.6, LEAVES
 /// fit to the simulation (as a full cell, the soil beside cured grass was
 /// lit ×1.29 too dark).
 const SPARSE_DEPTH: f32 = 0.6;
-/// The light arriving at a tuft (grass, leaves), as fv-core's view gives it
-/// (`fv_core::view::arriving`), against the quiet light on an open top:
-/// fit to the simulation (`light_check`, `seam_check`: with 1 the quiet
-/// tufts read 0.75 to 0.86 of the simulation's, kind by kind). Above 1: a
-/// tuft lets light in through its sides too, and the view takes its path
-/// through a cell as 1.5 edges (`fv_core::view::CATCH_PATH`).
-const TUFT: f32 = 1.25;
 /// What a porous cell's code lets through: its substance's, through
 /// [`SPARSE_DEPTH`] of it if sparse.
 fn through_of(k: Code) -> f32 { let t = porous_through(k & SUBSTANCE_BITS); if k & SPARSE_CODE != 0 { t.powf(SPARSE_DEPTH) } else { t } }
@@ -339,19 +242,15 @@ pub struct Valley {
     changed: BTreeSet<u32>,
     reset: bool,
     /// The light for quiet land, and the sky it's from (`sim.sky` as the
-    /// last view or fill read it: every drawn block is lit by it).
+    /// last view or fill read it: shadows are traced toward its sun and moon).
     light: QuietLight,
     sky: Sky,
-    /// The light the drawn cells and blocks were last all lit by: they are
-    /// lit again, all at once, when the sky's would differ by more than
-    /// [`RELIGHT`] anywhere.
-    applied: QuietLight,
-    /// The shadows' sweep: drawn bricks to trace toward the sun again (the
-    /// nearest the focus last), the focus it was sorted for, and the
-    /// direction toward the sun the last sweep began at.
+    /// The shadows' sweep: drawn bricks to trace toward the sun and moon
+    /// again (the nearest the focus last), the focus it was sorted for, and
+    /// the directions toward the sun and moon the last sweep began at.
     shadows: Vec<u32>,
     shadows_for: [i32; 2],
-    swept: [f32; 3],
+    swept: [[f32; 3]; 2],
     /// Edits waiting for their brick to be refined.
     pub pending: Vec<Command>,
     /// The id drawn for open water (one past the substance table).
@@ -480,7 +379,7 @@ impl Valley {
             nb, detail: DETAIL_10CM, level: vec![UNKNOWN; bricks], looks: RefCell::new(vec![None; bricks]), span, top,
             todo: (0..(nb[0] * nb[1]) as u32).collect(), focus, sorted_for: [i32::MIN; 2], resident: Vec::new(), sig: HashMap::new(),
             src, slot: vec![u32::MAX; bricks], was_res: vec![false; bricks], codes: RefCell::new(vec![None; bricks]), drawn: HashMap::new(), dirty: BTreeSet::new(), changed: BTreeSet::new(), reset: true,
-            light: QuietLight::of(&sky), sky, applied: QuietLight::of(&sky), shadows: Vec::new(), shadows_for: [i32::MIN; 2], swept: QuietLight::of(&sky).toward(), pending: Vec::new(), water, budget_ms: 12.0, took_ms: [0.0; 3], draws: 0,
+            light: quiet_light(&sky), sky, shadows: Vec::new(), shadows_for: [i32::MIN; 2], swept: { let l = quiet_light(&sky); [toward(l.to_sun), toward(l.to_moon)] }, pending: Vec::new(), water, budget_ms: 12.0, took_ms: [0.0; 3], draws: 0,
             screen: None, shown: vec![true; nb[0] * nb[1]], drawn_at: vec![0; bricks], later: BTreeSet::new(),
         }
     }
@@ -719,7 +618,7 @@ impl Valley {
         // brick `f` layers lower is shifted f × (sx, sy) bricks; a beam can
         // cross a layer anywhere in its height, so take f − 1 … f + 1, and
         // the four corners of the brick's footprint.
-        let d = self.light.toward();
+        let d = toward(self.light.to_sun);
         if d[2] > 0.0 {
             let (sx, sy) = (-d[0] / d[2], -d[1] / d[2]);
             for dz in 0..=z {
@@ -844,11 +743,9 @@ impl Valley {
             while at(0, 0, zz) == WATER_CODE { water_mm += 100.0; zz += 1 }
             if water_mm > 0.0 { faces |= IS_WET }
         }
-        let (sun, sky) = self.shares_at(sim, x, y, z, faces, me);
+        let (sun, sky, moon) = self.shares_at(sim, x, y, z, faces, me);
         if sky >= 0.999 { faces |= SKY }
-        let (sun, sky) = (share_q(sun), share_q(sky));
-        let light = self.light.lit(faces, share_of(sun), share_of(sky));
-        Some(Drawn { l: 0, faces, substance: me & SUBSTANCE_BITS, char, left, sparse, light: light.map(light_q), water: (water_mm * 10.0).min(65535.0) as u16, sun, sky })
+        Some(Drawn { l: 0, faces, substance: me & SUBSTANCE_BITS, char, left, sparse, water: (water_mm * 10.0).min(65535.0) as u16, sun: share_q(sun), sky: share_q(sky), moon: share_q(moon) })
     }
 
     /// The quiet light on box cell (x, y, z) with open `faces`, and how
@@ -857,30 +754,30 @@ impl Valley {
     /// seen from above, as fv-core's sunbeams come down the columns.
     fn light_at(&self, sim: &Sim, x: i64, y: i64, z: i64, faces: u16, me: Code) -> ([f32; 3], f32) {
         let faces = if porous(me) { faces | IS_POROUS } else { faces & !IS_POROUS };
-        let (sun, sky) = self.shares_at(sim, x, y, z, faces, me);
-        (self.light.lit(faces, sun, sky), sky)
+        let (sun, sky, moon) = self.shares_at(sim, x, y, z, faces, me);
+        (self.light.lit(far_faces(faces), sun, sky, moon), sky)
     }
 
     /// How much of the sun (on the faces toward it, weighted by how square
-    /// each is to it: as [`QuietLight::lit`] takes it) and of the sky above
-    /// reach box cell (x, y, z) with open `faces`. A solid catches the sun
-    /// on each open face toward it; a tuft (grass, leaves) by its
-    /// cross-section seen from above, as fv-core's sunbeams come down the
-    /// columns.
-    fn shares_at(&self, sim: &Sim, x: i64, y: i64, z: i64, faces: u16, me: Code) -> (f32, f32) {
-        let d = self.light.toward();
-        let mut sun = 0.0;
-        if d[2] > 0.0 {
-            if porous(me) {
-                if faces & OPEN_PZ != 0 { sun = self.through(sim, x, y, z, [0, 0, 1], d) }
-            } else {
-                let (mut lit, mut cos) = (0.0, 0.0);
-                for (n, c) in sun_faces(d, faces) { lit += c * self.through(sim, x, y, z, n, d); cos += c }
-                if cos > 0.0 { sun = lit / cos }
-            }
-        }
+    /// each is to it: as [`QuietLight::lit`] takes it), of the sky above
+    /// and of the moon (as the sun) reach box cell (x, y, z) with open
+    /// `faces`. A solid catches the sun on each open face toward it; a tuft
+    /// (grass, leaves) by its cross-section seen from above, as fv-core's
+    /// sunbeams come down the columns.
+    fn shares_at(&self, sim: &Sim, x: i64, y: i64, z: i64, faces: u16, me: Code) -> (f32, f32, f32) {
+        let share = |d: [f32; 3]| {
+            if d[2] <= 0.0 { return 0.0 }
+            if porous(me) { return if faces & OPEN_PZ != 0 { self.through(sim, x, y, z, [0, 0, 1], d) } else { 0.0 } }
+            let (mut lit, mut cos) = (0.0, 0.0);
+            for (n, c) in sun_faces(d, faces) { lit += c * self.through(sim, x, y, z, n, d); cos += c }
+            if cos > 0.0 { lit / cos } else { 0.0 }
+        };
         let sky = if faces & OPEN_PZ != 0 { self.through(sim, x, y, z, [0, 0, 1], [0.0, 0.0, 1.0]) } else { 0.0 };
-        (sun, sky)
+        let (to_sun, to_moon) = (toward(self.light.to_sun), toward(self.light.to_moon));
+        // (The twilight comes through the moon's channel from overhead: the
+        // sky's share then.)
+        let moon = if to_moon == [0.0, 0.0, 1.0] { sky } else { share(to_moon) };
+        (share(to_sun), sky, moon)
     }
 
     /// Brick `b`'s 40 cm blocks that show (not air, an open side or top:
@@ -937,16 +834,17 @@ impl Valley {
                     next[a] += inv[a];
                 }
             };
-            let d = self.light.toward();
-            let cos = if lk.kind == POROUS { if faces & OPEN_PZ != 0 { d[2].max(0.0) } else { 0.0 } } else { sun_cos(d, faces) };
-            // In by the top if it's open, else by the side most square to the sun.
-            let n = if faces & OPEN_PZ != 0 { [0, 0, 1] } else { sun_faces(d, faces).into_iter().max_by(|a, b| a.1.total_cmp(&b.1)).map_or([0, 0, 1], |f| f.0) };
-            let sun = if cos > 0.0 && d[2] > 0.0 { through(d, n) } else { 0.0 };
             let sky = if faces & OPEN_PZ != 0 { through([0.0, 0.0, 1.0], [0, 0, 1]) } else { 0.0 };
             if sky >= 0.999 { faces |= SKY }
-            let (sun, sky) = (share_q(sun), share_q(sky));
-            let light = self.light.lit(faces, share_of(sun), share_of(sky));
-            out.push(Drawn { l: q as u16, faces, substance: lk.substance, char: 0, left: 255, sparse: 0, light: light.map(light_q), water: 0, sun, sky });
+            let share = |d: [f32; 3]| {
+                let cos = if lk.kind == POROUS { if faces & OPEN_PZ != 0 { d[2].max(0.0) } else { 0.0 } } else { sun_cos(d, faces) };
+                // In by the top if it's open, else by the side most square to the light.
+                let n = if faces & OPEN_PZ != 0 { [0, 0, 1] } else { sun_faces(d, faces).into_iter().max_by(|a, b| a.1.total_cmp(&b.1)).map_or([0, 0, 1], |f| f.0) };
+                if cos > 0.0 && d[2] > 0.0 { through(d, n) } else { 0.0 }
+            };
+            let to_moon = toward(self.light.to_moon);
+            let moon = if to_moon == [0.0, 0.0, 1.0] { sky } else { share(to_moon) };
+            out.push(Drawn { l: q as u16, faces, substance: lk.substance, char: 0, left: 255, sparse: 0, water: 0, sun: share_q(share(toward(self.light.to_sun))), sky: share_q(sky), moon: share_q(moon) });
         }
         out
     }
@@ -1023,34 +921,21 @@ impl Valley {
     /// (view only): spare time between ticks fills it in.
     pub fn fill(&mut self, sim: &Sim, ms: f64) { self.follow_sky(sim); self.work_for(sim, ms) }
 
-    /// Light the drawing by `sim.sky`: if it changed, every drawn cell and
-    /// block at once, from its shares (no tracing; the screen gets every
-    /// brick whose light changed). Once a sweep of the shadows is done and
-    /// the sun has moved more than 1° since the last began, a new one
-    /// (while the sun is up: by night its share counts for nothing).
+    /// Follow `sim.sky` (the screen lights the drawing by it, from the
+    /// shares). Once a sweep of the shadows is done and the sun or moon has
+    /// moved more than 1° since the last began, a new one: the sun's while
+    /// it's up or under 10° below the horizon (so the morning's shadows are
+    /// ready as it rises), the moon's while it gives light.
     fn follow_sky(&mut self, sim: &Sim) {
         if sim.sky != self.sky {
             self.sky = sim.sky;
-            self.light = QuietLight::of(&sim.sky);
+            self.light = quiet_light(&sim.sky);
         }
-        if self.applied.differs(&self.light) {
-            self.applied = self.light;
-            let light = self.light;
-            for (b, ds) in self.drawn.iter_mut() {
-                let mut any = false;
-                for d in ds.iter_mut() {
-                    let l = light.lit(d.faces, share_of(d.sun), share_of(d.sky)).map(light_q);
-                    if l != d.light { d.light = l; any = true }
-                }
-                if any { self.changed.insert(*b); }
-            }
-        }
-        let d = self.light.toward();
-        let moved = d.iter().zip(&self.swept).map(|(a, b)| a * b).sum::<f32>() < SWEEP_COS;
-        // (Swept while the sun is up or under 10° below the horizon, so the
-        // morning's shadows are ready as it rises.)
-        if self.shadows.is_empty() && moved && self.light.to_sun[2] > -0.17 {
-            self.swept = d;
+        if !self.shadows.is_empty() { return }
+        let now = [toward(self.light.to_sun), toward(self.light.to_moon)];
+        let moved = |k: usize| now[k].iter().zip(&self.swept[k]).map(|(a, b)| a * b).sum::<f32>() < SWEEP_COS;
+        if (moved(0) && self.light.to_sun[2] > -0.17) || (moved(1) && self.light.has_moon()) {
+            self.swept = now;
             self.shadows = self.drawn.keys().copied().collect();
             self.shadows_for = [i32::MIN; 2];
         }
@@ -1259,9 +1144,12 @@ impl Valley {
         }
         let mut out = Vec::new();
         let d = self.light.to_sun;
+        let ql = self.light;
         for c in near {
             let mid = [c[0] * 4 + 2, c[1] * 4 + 2, c[2] * 4 + 2];
-            let light = self.light.light(1.0, self.through(sim, mid[0], mid[1], mid[2], [0, 0, 0], d), self.through(sim, mid[0], mid[1], mid[2], [0, 0, 0], [0.0, 0.0, 1.0]), 1.0);
+            // (Square to the sun, as smoke takes it.)
+            let (st, kt) = (self.through(sim, mid[0], mid[1], mid[2], [0, 0, 0], d), self.through(sim, mid[0], mid[1], mid[2], [0, 0, 0], [0.0, 0.0, 1.0]));
+            let light: [f32; 3] = [0, 1, 2].map(|b| ql.sun[b] * (st + fv_draw::far_light::BOUNCE) + ql.sky[b] * fv_draw::far_light::SKY_OPEN * kt);
             for l in 0..64i64 {
                 let p = [c[0] * 4 + l % 4, c[1] * 4 + l / 4 % 4, c[2] * 4 + l / 16];
                 if solid(self.code(sim, p[0], p[1], p[2])) { continue }
@@ -1348,21 +1236,25 @@ fn sun_faces(d: [f32; 3], faces: u16) -> Vec<([i64; 3], f32)> {
 /// drawing now (empty: it draws nothing).
 pub struct Patch { pub detail: u8, pub reset: bool, pub bricks: Vec<(u32, u8, Vec<Drawn>)> }
 
-/// Bytes for the screen: `"FVV5"`, the box's size in cells and in bricks
+/// Bytes for the screen: `"FVV6"`, the box's size in cells and in bricks
 /// (u32 ×3 each), the 10 cm part's corner (i32 ×3) and body (as
 /// [`crate::sandbox::view_wire`]), the haze (its count, u32, and per cell
 /// its place u16 ×3, soot and mist f32 ×2, light u16 ×3), then 0 for no
 /// change, or 1, the detail
 /// (u8), reset (u8), the number of changed bricks (u32), and per brick its
 /// index (u32), level (u8), count (u32) and per drawn cell or block: `l`
-/// and `faces` (u16 ×2), substance, char, left and sparse (u8 ×4), light
-/// (u16 ×3), water (u16); 16 bytes.
+/// and `faces` (u16 ×2), substance, char, left and sparse (u8 ×4), the
+/// sun's, sky's and moon's shares (u8 ×3, [`share_q`]), water (u16); 13
+/// bytes. Only the far land (cells and blocks the simulation doesn't light
+/// at 10 cm) comes as shares, lit by the screen from the sky now; the 10 cm
+/// part's cells keep the simulation's own light (u16 ×3, in the body).
+/// (`"FVV5"`, before, sent light u16 ×3 in place of the shares: 16 bytes.)
 pub fn encode(world: &World, nb: [usize; 3], v: &View, patch: Option<&Patch>) -> Vec<u8> {
     let body = crate::sandbox::view_wire::encode(v);
-    let drawn: usize = patch.map_or(0, |p| p.bricks.iter().map(|b| 9 + b.2.len() * 16).sum());
+    let drawn: usize = patch.map_or(0, |p| p.bricks.iter().map(|b| 9 + b.2.len() * 13).sum());
     // A power of two: see `Valley::view`.
     let mut o = Vec::with_capacity((64 + body.len() + v.haze.len() * 20 + drawn).next_power_of_two());
-    o.extend_from_slice(b"FVV5");
+    o.extend_from_slice(b"FVV6");
     for d in [world.nx, world.ny, world.nz, nb[0], nb[1], nb[2]] { o.extend_from_slice(&(d as u32).to_le_bytes()) }
     for a in v.at { o.extend_from_slice(&a.to_le_bytes()) }
     o.extend_from_slice(&body);
@@ -1387,7 +1279,7 @@ pub fn encode(world: &World, nb: [usize; 3], v: &View, patch: Option<&Patch>) ->
                     o.extend_from_slice(&d.l.to_le_bytes());
                     o.extend_from_slice(&d.faces.to_le_bytes());
                     o.extend_from_slice(&[d.substance, d.char, d.left, d.sparse]);
-                    for q in d.light { o.extend_from_slice(&q.to_le_bytes()) }
+                    o.extend_from_slice(&[d.sun, d.sky, d.moon]);
                     o.extend_from_slice(&d.water.to_le_bytes());
                 }
             }

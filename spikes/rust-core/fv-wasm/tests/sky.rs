@@ -2,7 +2,8 @@
 //! through a sunset, a sunrise and a whole 20-minute day (the fastest clock
 //! expected), the 40 cm blocks' light is what the same blocks lit afresh
 //! under that view's sky would get (the same slope and shade): the median
-//! block within 10 %, down to full night.
+//! block within 10 %, down to full night. The blocks come as shares, lit
+//! as the screen lights them (the sky now times the shares held).
 //!
 //! The view's budget is counted in bricks, not milliseconds, so the test is
 //! the same on any machine: each view redraws as many bricks as makes a
@@ -12,7 +13,7 @@
 //! view's 12 ms, about 21 views: 30 here, to spare.
 
 use fv_core::rad::Sky;
-use fv_wasm::valley::{self, share_of, light_of, light_q, Drawn, QuietLight, DETAIL_40CM, OPEN_PZ};
+use fv_wasm::valley::{self, drawn_light, far_faces, quiet_light, share_of, Drawn, DETAIL_40CM, OPEN_PZ};
 use std::collections::HashMap;
 
 /// The least light the screen tells from none, summed over the bands.
@@ -53,8 +54,7 @@ fn median(mut v: Vec<f32>) -> f32 { v.sort_by(|a, b| a.total_cmp(b)); if v.is_em
 
 /// Run the valley from `from` to `to` (hours, `to` may pass midnight) on a
 /// day `day_min` minutes long (one view per 50 ms tick), checking every
-/// view. Returns the worst view's median error and how many times every
-/// block was lit again.
+/// view. Returns the worst view's median error.
 fn run(name: &str, from: f64, to: f64, day_min: f64) -> f32 {
     let (mut sim, mut v) = valley::build(20, 7);
     v.set_detail(DETAIL_40CM);
@@ -77,9 +77,9 @@ fn run(name: &str, from: f64, to: f64, day_min: f64) -> f32 {
     let dh = (to - from) / views as f64;
     // Each block's shares lit afresh (traced toward the sun now), made
     // again whenever the sun has moved 0.25° (while it's up).
-    let mut fresh: HashMap<(u32, u16), (u16, u8, u8)> = HashMap::new();
+    let mut fresh: HashMap<(u32, u16), (u16, u8, u8, u8)> = HashMap::new();
     let mut fresh_dir = [0.0f64; 3];
-    let (mut worst, mut worst_at, mut resent_all) = (0.0f32, String::new(), 0);
+    let (mut worst, mut worst_at, mut resent_all, mut sent_total, mut sent_most) = (0.0f32, String::new(), 0, 0usize, 0usize);
     let mut rows = Vec::new();
     for i in 1..=views {
         let hour = from + dh * i as f64;
@@ -87,22 +87,22 @@ fn run(name: &str, from: f64, to: f64, day_min: f64) -> f32 {
         let (_, p) = v.view(&sim);
         let sent = take(p, &mut held);
         if sent * 2 > bricks { resent_all += 1 }
+        sent_total += sent;
+        sent_most = sent_most.max(sent);
         for _ in 1..per_view { v.fill(&sim, 0.0) }
         let d = to_sun(hour);
         if fresh.is_empty() || (d[2] > 0.0 && d.iter().zip(&fresh_dir).map(|(a, b)| a * b).sum::<f64>() < 0.25f64.to_radians().cos()) {
-            fresh = v.reference(&sim).into_iter().map(|(b, _, x)| ((b, x.l), (x.faces, x.sun, x.sky))).collect();
+            fresh = v.reference(&sim).into_iter().map(|(b, _, x)| ((b, x.l), (x.faces, x.sun, x.sky, x.moon))).collect();
             fresh_dir = d;
         }
-        let light = QuietLight::of(&sim.sky);
+        let light = quiet_light(&sim.sky);
         let (mut h, mut f, mut err) = (Vec::new(), Vec::new(), Vec::new());
         for (b, ds) in &held {
             for x in ds {
                 if x.faces & OPEN_PZ == 0 { continue }
-                let Some(&(faces, sun, sky)) = fresh.get(&(*b, x.l)) else { continue };
-                let now: f32 = x.light.iter().map(|q| light_of(*q)).sum();
-                // (As the screen gets it: light to 16 bits, none under a
-                // thousandth of a W/m² in a band.)
-                let want: f32 = light.lit(faces, share_of(sun), share_of(sky)).iter().map(|l| light_of(light_q(*l))).sum();
+                let Some(&(faces, sun, sky, moon)) = fresh.get(&(*b, x.l)) else { continue };
+                let now: f32 = drawn_light(&light, x).iter().sum();
+                let want: f32 = light.lit(far_faces(faces), share_of(sun), share_of(sky), share_of(moon)).iter().sum();
                 h.push(now);
                 f.push(want);
                 // Within the screen's floor (a 1/1024 W/m² step in each of
@@ -120,7 +120,7 @@ fn run(name: &str, from: f64, to: f64, day_min: f64) -> f32 {
         }
     }
     for r in &rows { eprintln!("{r}") }
-    eprintln!("{name}: {views} views, {bricks} bricks, {per_view} redrawn a view; every brick sent again {resent_all} times; worst view {:.1} % at {worst_at}", worst * 100.0);
+    eprintln!("{name}: {views} views, {bricks} bricks, {per_view} redrawn a view; bricks sent again {sent_total} in all, at most {sent_most} in a view, over half of them {resent_all} times; worst view {:.1} % at {worst_at}", worst * 100.0);
     assert!(worst <= 0.10, "{name}: the median far block is {:.1} % off at {worst_at}", worst * 100.0);
     worst
 }
@@ -139,4 +139,12 @@ fn far_ground_follows_the_sky_at_sunrise() {
 #[test]
 fn far_ground_follows_the_sky_through_a_20_minute_day() {
     run("20-minute day", 0.0, 24.0, 20.0);
+}
+
+#[test]
+fn the_far_lights_copies_of_the_engines_numbers_match() {
+    // fv-draw needs no fv-core, so it holds copies: they must agree.
+    let b = fv_core::tables::tables().bands[5_778].map(|f| f as f64 / (1u64 << 32) as f64);
+    assert_eq!(b, fv_draw::far_light::BANDS_5778);
+    assert_eq!(fv_core::rad::MOON_REFLECTANCE.map(|r| r as f64), fv_draw::far_light::MOON_REFLECTANCE);
 }

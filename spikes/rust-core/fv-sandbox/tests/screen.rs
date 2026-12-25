@@ -179,7 +179,7 @@ fn a_bad_view_is_refused_cheaply() {
     assert!(decode(&far).is_err());
 }
 
-/// The valley's frame (FVV5, WO28's 16-byte drawn cell with `sparse`) comes
+/// The valley's frame (FVV6, WO28's 13-byte drawn cell: shares, not light) comes
 /// back from the page's decoder exactly as fv-wasm's valley encoded it: every
 /// field of every drawn cell, a 10 cm brick and a 40 cm one, and a frame
 /// with no change.
@@ -192,8 +192,8 @@ fn a_valley_frame_comes_back_field_for_field() {
     let w = &s.sim().world;
     let nb = [w.nx / 8, w.ny / 8, w.nz / 8];
     let n = v.colours.len() as u8;
-    let fine: Vec<Drawn> = (0..5u16).map(|k| Drawn { l: k * 97 % 512, faces: 0x3f ^ k, substance: k as u8 % n, char: 10 + k as u8, left: 250 - k as u8, sparse: [0, 1, 128, 200, 255][k as usize], light: [1 + k, 30_000 + k, 65_535 - k], water: 7 * k, sun: 0, sky: 0 }).collect();
-    let coarse = vec![Drawn { l: 7, faces: 1, substance: n - 1, char: 0, left: 255, sparse: 77, light: [0, 2048, 40_000], water: 0, sun: 0, sky: 0 }];
+    let fine: Vec<Drawn> = (0..5u16).map(|k| Drawn { l: k * 97 % 512, faces: 0x3f ^ k, substance: k as u8 % n, char: 10 + k as u8, left: 250 - k as u8, sparse: [0, 1, 128, 200, 255][k as usize], water: 7 * k, sun: [0, 1, 36, 200, 255][k as usize], sky: 40 * k as u8, moon: 255 - 3 * k as u8 }).collect();
+    let coarse = vec![Drawn { l: 7, faces: 1, substance: n - 1, char: 0, left: 255, sparse: 77, water: 0, sun: 9, sky: 0, moon: 77 }];
     let patch = Patch { detail: 4, reset: true, bricks: vec![(3, 0, fine.clone()), (5, fv_sandbox::DRAWN_40CM, coarse.clone())] };
     let f = decode_frame(&encode(w, nb, &v, Some(&patch))).expect("decodes");
     assert_eq!((f.world, f.bricks), ([w.nx, w.ny, w.nz], nb));
@@ -203,7 +203,7 @@ fn a_valley_frame_comes_back_field_for_field() {
         assert_eq!((*id, *level, got.len()), (want_id, want_level, want.len()));
         for (g, d) in got.iter().zip(want.iter()) {
             assert_eq!((g.l, g.faces, g.substance, g.char, g.left, g.sparse), (d.l, d.faces, d.substance, d.char, d.left, d.sparse));
-            assert_eq!(g.light, d.light.map(fv_sandbox::light_of));
+            assert_eq!((g.sun, g.sky, g.moon), (d.sun, d.sky, d.moon));
             assert_eq!(g.water_mm, d.water as f32 / 10.0);
         }
     }
@@ -212,6 +212,11 @@ fn a_valley_frame_comes_back_field_for_field() {
     // One byte short is refused, not misread.
     let b = encode(w, nb, &v, Some(&patch));
     assert!(decode_frame(&b[..b.len() - 1]).is_err());
+    // The older valley wire (light per far cell) is refused, saying so.
+    let mut old = b.clone();
+    old[..4].copy_from_slice(b"FVV5");
+    let e = decode_frame(&old).err().expect("FVV5 refused");
+    assert!(e.contains("FVV5") && e.contains("FVV6"), "{e}");
 }
 
 // ---- bug 52: a slow frame is waited for, not drawn over ---------------------

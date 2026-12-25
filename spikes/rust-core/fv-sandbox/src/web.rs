@@ -242,12 +242,12 @@ impl Screen {
         if self.blocks_drawn != Some((turns, self.tint)) {
             self.renderer.clear_block_groups();
             let _ = self.blocks.take_changed();
-            for id in self.blocks.ids() { let mut b = Vec::new(); self.blocks.turned_brick(id, self.world, self.tint, turns, &mut b); self.renderer.set_block_group(id, b) }
+            for id in self.blocks.ids() { let (mut b, mut far) = (Vec::new(), Vec::new()); self.blocks.turned_brick(id, self.world, self.tint, turns, &mut b, &mut far); self.renderer.set_block_group_far(id, b, far) }
             self.blocks_drawn = Some((turns, self.tint));
         } else {
             let (reset, ids) = self.blocks.take_changed();
             if reset { self.renderer.clear_block_groups() }
-            for id in ids { let mut b = Vec::new(); self.blocks.turned_brick(id, self.world, self.tint, turns, &mut b); self.renderer.set_block_group(id, b) }
+            for id in ids { let (mut b, mut far) = (Vec::new(), Vec::new()); self.blocks.turned_brick(id, self.world, self.tint, turns, &mut b, &mut far); self.renderer.set_block_group_far(id, b, far) }
         }
         let (nx, ny) = (self.world[0] as i32, self.world[1] as i32);
         let (tx, ty, tnx, tny) = turn_xy(cx.clamp(0, nx - 1) as usize, cy.clamp(0, ny - 1) as usize, nx as usize, ny as usize, turns);

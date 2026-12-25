@@ -110,7 +110,7 @@ fn body(r: &mut Reader, parts: bool) -> Result<View, String> {
 /// substance, char, what's left, how sparse (as [`ViewCell`]'s), the light
 /// on it (W/m² per band) and the open water on its top (mm).
 #[derive(Copy, Clone, Debug, PartialEq)]
-pub struct PatchItem { pub l: u16, pub faces: u16, pub substance: u8, pub char: u8, pub left: u8, pub sparse: u8, pub light: [f32; 3], pub water_mm: f32 }
+pub struct PatchItem { pub l: u16, pub faces: u16, pub substance: u8, pub char: u8, pub left: u8, pub sparse: u8, pub sun: u8, pub sky: u8, pub moon: u8, pub water_mm: f32 }
 
 /// [`PatchItem::faces`] bits (as fv-wasm's valley sets them).
 pub const OPEN_PX: u16 = 1;
@@ -163,16 +163,21 @@ pub fn of_half(h: u16) -> f32 {
     f32::from_bits(bits)
 }
 
-/// A frame from either form: `"FVV3"` (a whole box) or `"FVV5"` (a valley:
+/// A frame from either form: `"FVV3"` (a whole box) or `"FVV6"` (a valley:
 /// world size in cells and bricks, the 10 cm part's corner and body, what
-/// changed of its drawing).
+/// changed of its drawing, the far land's light as shares). An `"FVV5"`
+/// valley (light per far cell) is refused, not misread.
 pub fn decode_frame(b: &[u8]) -> Result<Frame, String> {
     if b.get(..4) == Some(MAGIC) {
         let v = decode(b)?;
         return Ok(Frame { world: [v.nx, v.ny, v.nz], bricks: [0; 3], view: v, patch: None });
     }
     let mut r = Reader { b, at: 0 };
-    if r.take(4)? != b"FVV5" { return Err("not a sandbox view".into()) }
+    match r.take(4)? {
+        b"FVV6" => {}
+        b"FVV5" => return Err("an older valley view (FVV5: far light per cell; this screen reads FVV6, far light as shares): the page and its worker are from different builds".into()),
+        _ => return Err("not a sandbox view".into()),
+    }
     let world = [r.u32()? as usize, r.u32()? as usize, r.u32()? as usize];
     let bricks = [r.u32()? as usize, r.u32()? as usize, r.u32()? as usize];
     let at = [r.u32()? as i32, r.u32()? as i32, r.u32()? as i32];
@@ -204,12 +209,12 @@ pub fn decode_frame(b: &[u8]) -> Result<Frame, String> {
                 if m > per { return Err("too many drawn in a brick".into()) }
                 let mut ds = Vec::with_capacity(m);
                 for _ in 0..m {
-                    let h = r.take(16)?;
+                    let h = r.take(13)?;
                     let u = |i: usize| u16::from_le_bytes([h[i], h[i + 1]]);
                     let (l, faces) = (u(0), u(2));
                     if l as usize >= per { return Err("drawn outside its brick".into()) }
                     if (h[4] as usize) >= view.colours.len() { return Err("drawn of an unknown substance".into()) }
-                    ds.push(PatchItem { l, faces, substance: h[4], char: h[5], left: h[6], sparse: h[7], light: [light_of(u(8)), light_of(u(10)), light_of(u(12))], water_mm: u(14) as f32 / 10.0 });
+                    ds.push(PatchItem { l, faces, substance: h[4], char: h[5], left: h[6], sparse: h[7], sun: h[8], sky: h[9], moon: h[10], water_mm: u(11) as f32 / 10.0 });
                 }
                 out.push((id, level, ds));
             }
@@ -277,13 +282,15 @@ impl Blocks {
     /// toward the viewer open), placed and faced in the turned view of a
     /// `world`-sized world, tinted by level when `tint`; in brick order.
     pub fn turned(&self, world: [usize; 3], tint: bool, r: u8) -> Vec<Block> {
-        let mut out = Vec::with_capacity(self.len());
-        for id in self.ids() { self.turned_brick(id, world, tint, r, &mut out) }
+        let (mut out, mut far) = (Vec::with_capacity(self.len()), Vec::new());
+        for id in self.ids() { self.turned_brick(id, world, tint, r, &mut out, &mut far) }
         out
     }
 
-    /// [`Blocks::turned`] for one brick (nothing if it isn't held), onto `out`.
-    pub fn turned_brick(&self, id: u32, world: [usize; 3], tint: bool, r: u8, out: &mut Vec<Block>) {
+    /// [`Blocks::turned`] for one brick (nothing if it isn't held), onto
+    /// `out`, and each one's light as shares onto `far` (for
+    /// `Renderer::set_block_group_far`; the blocks' own light is left 0).
+    pub fn turned_brick(&self, id: u32, world: [usize; 3], tint: bool, r: u8, out: &mut Vec<Block>, far: &mut Vec<fv_draw::far_light::Shares>) {
         let [nx, ny, _] = self.bricks;
         let [(ox, ax), (oy, ay)] = turned_bits(r);
         {
@@ -304,8 +311,10 @@ impl Blocks {
                 let (x, y) = turn_box(at[0], at[1], s, s, world, r);
                 let kind = if d.faces & IS_POROUS != 0 { POROUS } else { SOLID };
                 let water_mm = if d.faces & IS_WET != 0 { d.water_mm } else { 0.0 };
-                let cell = ViewCell { kind, substance: d.substance, char: d.char, left: d.left, sparse: d.sparse, light: d.light, water_mm, ..ViewCell::default() };
+                let cell = ViewCell { kind, substance: d.substance, char: d.char, left: d.left, sparse: d.sparse, water_mm, ..ViewCell::default() };
                 out.push(Block { at: [x, y, at[2]], size: s as u8, faces, cell, tint: t });
+                let world_faces = (d.faces & 31) as u8 | if d.faces & IS_POROUS != 0 { fv_draw::far_light::POROUS } else { 0 };
+                far.push(fv_draw::far_light::Shares { sun: d.sun, sky: d.sky, moon: d.moon, faces: world_faces, key: id * 512 + d.l as u32 });
             }
         }
     }
