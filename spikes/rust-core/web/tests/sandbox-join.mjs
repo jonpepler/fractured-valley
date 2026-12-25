@@ -36,7 +36,12 @@ const ready = async page => {
   throw new Error(`page never cross-origin isolated (${page.url()}): ${JSON.stringify(how)}`)
 }
 
-async function join(name, url, edits, setup = [], later = []) {
+// `forced`: bug 49's race made to happen. The joiner's engine is already
+// running a world of its own when the save comes, the save comes as the bare
+// `load` message (no pause after it, as `sandbox.load` sends), and nothing
+// follows for half a second, many turns of the worker's tick timer: a loaded
+// world must take no tick of its own in that time.
+async function join(name, url, edits, setup = [], later = [], { forced = false } = {}) {
   const host = await browser.newPage({ viewport: { width: 800, height: 500 } })
   const joiner = await browser.newPage({ viewport: { width: 800, height: 500 } })
   for (const p of [host, joiner]) p.on('pageerror', e => fails.push(`${name}: page error: ${e.message}`))
@@ -65,9 +70,22 @@ async function join(name, url, edits, setup = [], later = []) {
   }
   check(!!saved.bytes, `${name}: saved (${saved.bytes?.length ?? 0} bytes)`)
   const h = await until(host, `${name}: host books`, s => s.books_tick === s.tick, 60_000)
-  await joiner.goto(`${server.url}index.html?threads=2&webgl=1&frames=manual`)
-  await ready(joiner)
-  await joiner.evaluate(bytes => window.sandbox.load(new Uint8Array(bytes).buffer), saved.bytes)
+  if (!forced) {
+    await joiner.goto(`${server.url}index.html?threads=2&webgl=1&frames=manual`)
+    await ready(joiner)
+    await joiner.evaluate(bytes => window.sandbox.load(new Uint8Array(bytes).buffer), saved.bytes)
+  } else {
+    await joiner.goto(`${server.url}index.html?autostart=1&threads=2&webgl=1&frames=manual&scene=ground&size=16,16,16&seed=1`)
+    await ready(joiner)
+    await until(joiner, `${name}: joiner's own world running`, s => s.tick >= 3, 300_000)
+    await joiner.evaluate(bytes => window.sandbox.post({ type: 'load', bytes: new Uint8Array(bytes).buffer, threads: 2 }), saved.bytes)
+    // (Told from the joiner's own world by its size.)
+    const at = await until(joiner, `${name}: joiner loaded (bare)`, s => s.cells === h.cells && s.books_tick === s.tick, 60_000)
+    await joiner.waitForTimeout(500)
+    const s = await stats(joiner)
+    check(at.tick === h.tick && s.tick === h.tick, `${name}: a loaded world takes no tick of its own in 500 ms (at tick ${at.tick}, then ${s.tick}, of ${h.tick})`)
+    if (s.tick !== h.tick) { await host.close(); await joiner.close(); return }
+  }
   await joiner.evaluate(() => window.sandbox.post({ type: 'run', paused: true, speed: 1 }))
   const j = await until(joiner, `${name}: joiner loaded`, s => s.tick === h.tick && s.books_tick === s.tick, 300_000)
   check(j.digest === h.digest, `${name}: joiner's digest at the load ${j.digest} = host's ${h.digest}`)
@@ -104,6 +122,11 @@ try {
   await join('people and plants', 'scene=ground&size=24,24,20&seed=4', k =>
     k === 3 ? [{ type: 'walk', at: [18, 6, 5], run: false }] : k === 12 ? [{ type: 'grow', days: 20 }] : [],
     [{ type: 'living', what: 'plant', at: [12, 12, 5], kind: 'oak' }, { type: 'living', what: 'body', at: [4, 4, 19], kind: 'person' }])
+  // Bug 49 forced: the people-and-plants join with the race made to happen
+  // (the walk at k=3 is where a joiner a tick ahead drifts).
+  await join('people and plants, the race forced', 'scene=ground&size=24,24,20&seed=4', k =>
+    k === 3 ? [{ type: 'walk', at: [18, 6, 5], run: false }] : k === 12 ? [{ type: 'grow', days: 20 }] : [],
+    [{ type: 'living', what: 'plant', at: [12, 12, 5], kind: 'oak' }, { type: 'living', what: 'body', at: [4, 4, 19], kind: 'person' }], [], { forced: true })
   // A person who has died and lies rotting (WO22's save of rot), days
   // skipped on both sides after the join.
   await join('a death and its rot', 'scene=ground&size=24,24,24&seed=3', k =>
