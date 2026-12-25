@@ -15,10 +15,10 @@
 //! nitrogen the build that loads it gives poor soil, less than those before
 //! 24 December 2026 did. Cells saved keep what they had.)
 //!
-//! ## Layout (version 1, the byte 'A')
+//! ## Layout (version 2, the byte 'B')
 //!
 //! ```text
-//! "FVMA"                           magic: "FVM" + the version byte
+//! "FVMB"                           magic: "FVM" + the version byte
 //! u8                               1 if rot's figures match the cells
 //! u32 n, then n × (u8 id, u8 length, name)  rot's substances in the world's table
 //! the parameters                   in declaration order
@@ -42,7 +42,7 @@ use fv_core::substance::Substance;
 use fv_core::units::Temperature;
 
 /// The format's magic: "FVM" and the version.
-pub const MAGIC: &[u8; 4] = b"FVMA";
+pub const MAGIC: &[u8; 4] = b"FVMB";
 
 /// Puts rot's state in the world's extension slot, for its next checkpoint.
 /// (It is part of `Sim::hash` while it lies there: [`take`] clears it.)
@@ -127,6 +127,11 @@ pub fn decode(bytes: &[u8], sim: &Sim) -> Result<Rot, String> {
     }
     let size = [world.nx, world.ny, world.nz];
     let mut rot = Rot { params: get_params(&mut r)?, ..Rot::default() };
+    // More dead than died would leave the microbes less than none.
+    let (humus, breathed) = (rot.params.death_to_som, rot.params.death_breathed);
+    if humus < 0 || breathed < 0 || humus.saturating_add(breathed) > 1_000 {
+        return Err(format!("fv-rot save: of the microbes that die, {humus} ‰ humus and {breathed} ‰ breathed out are more than all of them, or less than none"));
+    }
     for _ in 0..r.len()? {
         let at = r.cell(size)?;
         let p = get_patch(&mut r)?;
@@ -214,7 +219,7 @@ fn get_patch(r: &mut R) -> Result<Patch, String> {
 fn put_params(w: &mut W, p: &Params) {
     let Params {
         k_lit_m, k_lit_s, k_wood, k_flesh, k_fat, k_food, cn_flesh, cn_fat, cn_food, k_som, k_death, k_death_bloom, k_nitrify, cue, cn_mic,
-        cn_som, mic_half, mic_seed, death_to_som, humified_below, anaerobic, k_leach, k_purge, k_nh3_flesh, k_nh3_soil, slump_below,
+        cn_som, mic_half, mic_seed, death_to_som, death_breathed, by_depth, humified_below, anaerobic, k_leach, k_purge, k_nh3_flesh, k_nh3_soil, slump_below,
         lazy_max, lazy_on_slow_clock, insects, larvae_rate, later_brood, beetle_rate, flesh_step, food_drying, draw_up,
         every, max_share,
     } = p;
@@ -237,6 +242,8 @@ fn put_params(w: &mut W, p: &Params) {
     w.i64(*mic_half);
     w.i64(*mic_seed);
     w.i64(*death_to_som);
+    w.i64(*death_breathed);
+    w.bool(*by_depth);
     w.i64(*humified_below);
     w.i64(*anaerobic);
     w.i64(k_leach.0);
@@ -278,6 +285,8 @@ fn get_params(r: &mut R) -> Result<Params, String> {
         mic_half: r.i64()?,
         mic_seed: r.i64()?,
         death_to_som: r.i64()?,
+        death_breathed: r.i64()?,
+        by_depth: r.bool()?,
         humified_below: r.i64()?,
         anaerobic: r.i64()?,
         k_leach: PerYear(r.i64()?),

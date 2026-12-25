@@ -110,9 +110,12 @@ pub struct Params {
     pub k_death_bloom: PerYear,
     /// Nitrification, NH₄ → NO₃ (DAYCENT-style, 0.1 day⁻¹).
     pub k_nitrify: PerYear,
-    /// Carbon-use efficiency, per mille: of metabolic, structural, humus.
+    /// Carbon-use efficiency, per mille: of metabolic and structural matter in
+    /// flesh and food, and of humus. In litter, wood and soil what they keep
+    /// of dead plants goes by its nitrogen instead ([`kin::carbon_kept`]).
     pub cue: [i64; 3],
-    /// Microbial biomass C:N (8; Cleveland & Liptzin 2007).
+    /// Microbial biomass C:N (8; Cleveland & Liptzin 2007), but for what
+    /// grows on dead plants ([`ON_LITTER_CN`]).
     pub cn_mic: i64,
     /// Humus C:N (10–12).
     pub cn_som: i64,
@@ -122,8 +125,16 @@ pub struct Params {
     pub mic_half: i64,
     /// Microbes seeded on fresh litter or wood when adopted, per mille.
     pub mic_seed: i64,
-    /// Dead microbes split: per mille to humus (the rest to metabolic litter).
+    /// Of the microbes that die in litter, wood and soil, ‰ that become humus
+    /// and ‰ breathed out; the rest is microbes again. RothC's, for 20 % clay
+    /// (Coleman & Jenkinson 1996): it is the same model's humus and microbes
+    /// whose rates we use, and one goes with the other. In flesh and food
+    /// there is no humus to form, and the dead rot with the rest.
     pub death_to_som: i64,
+    pub death_breathed: i64,
+    /// Whether soil rots slower the deeper it lies ([`kin::slower_with_depth`]):
+    /// off for soil in a jar, to set it beside a laboratory's.
+    pub by_depth: bool,
     /// A litter patch whose structural litter (the leaf's frame; metabolic
     /// litter is refilled by dead microbes all along) falls below this share
     /// of its organic matter, per mille, has become humus: its cell turns
@@ -227,12 +238,14 @@ impl Default for Params {
             k_death: per_year_milli(1_800),
             k_death_bloom: per_year_milli(36_500),
             k_nitrify: per_year_milli(36_500),
-            cue: [450, 300, 300],
+            cue: [450, 300, 215],
             cn_mic: 8,
             cn_som: 11,
             mic_half: 1,
             mic_seed: 1,
-            death_to_som: 500,
+            death_to_som: 116,
+            death_breathed: 785,
+            by_depth: true,
             humified_below: 150,
             anaerobic: ONE * 3 / 10,
             k_leach: per_year_milli(36_500),
@@ -405,10 +418,13 @@ impl Work {
 /// Litter quality per substance: lignin share of dry mass (per mille) and
 /// C:N by mass. From WO25 (note of 22 Dec 03:10; Aerts 1997, Melillo et al.
 /// 1982, Cornwell et al. 2008, Weedon et al. 2009): broadleaf litter C:N 50,
-/// lignin 18 %; grass litter C:N 45, lignin 8 %; wood C:N 350, lignin 25 %.
+/// lignin 18 %; grass litter lignin 8 %; wood C:N 350, lignin 25 %. Grass's
+/// C:N is 65: its dead leaves hold 0.74 % nitrogen (graminoids, the mean of 83:
+/// Vergutz and others 2012, Ecological Monographs 82:205, table 2; read by
+/// WO25), at this model's 48.4 % carbon.
 pub fn quality(substance: u8) -> (i64, i64) {
     match substance {
-        GRASS => (80, 45),
+        GRASS => (80, 65),
         LEAVES => (180, 50),
         WOOD | KINDLING => (250, 350),
         _ => (180, 50),
@@ -475,6 +491,28 @@ pub fn metabolic_share(lignin_pm: i64, cn: i64) -> i64 {
     // L/N = lignin_pm / n_pm with n_pm = 484 / cn.
     let l_over_n_x1000 = lignin_pm * cn.max(1) * 1_000 / C_PERMILLE;
     (850 - 18 * l_over_n_x1000 / 1_000).clamp(0, 850)
+}
+
+/// Carbon to nitrogen, by mass, of microbes that grow on dead plants: the one
+/// that the carbon they keep ([`kin::carbon_kept`]) was fitted with (Manzoni
+/// 2017), so the two go together.
+const ON_LITTER_CN: i64 = 10;
+
+/// Of the carbon that microbes keep of anything rotting in litter, wood and
+/// soil, ‰ that is humus at once; the rest is microbes. RothC's (Coleman &
+/// Jenkinson 1996), whose humus and microbes these are.
+const HUMUS_OF_KEPT: i64 = 540;
+
+/// [`kin::slower_with_depth`], Q16, by how many cells of soil lie over one.
+fn depth_share(over: usize) -> i64 {
+    const N: usize = 1_500 / CELL_MM as usize;
+    static BY_CELL: std::sync::OnceLock<[i64; N]> = std::sync::OnceLock::new();
+    BY_CELL.get_or_init(|| std::array::from_fn(|k| (kin::slower_with_depth((k as f64 + 0.5) * CELL_MM as f64 / 10.0) * ONE as f64).round() as i64))[over.min(N - 1)]
+}
+
+/// How many cells of soil lie over the one at `at` now, to 1.5 m.
+fn soil_over(w: &World, at: [usize; 3]) -> usize {
+    (at[2] + 1..w.nz).take(1_500 / CELL_MM as usize).take_while(|&z| w.get(at[0], at[1], z).substance == SOIL).count()
 }
 
 /// Carbon to nitrogen of blood, by mass: nearly all of its dry matter is
@@ -1578,7 +1616,8 @@ fn step_patch(prm: &Params, rt: &Rates, tally: &mut Tally, w: &mut World, books:
         // cell has; what lacks O₂ ferments at `anaerobic` of the rate.
         let fo = if clock == Clock::Local { f_oxygen(&c, subs) } else { ONE };
         let an = if clock == Clock::Local && book::ferments(&subs[c.substance as usize]) { mul(prm.anaerobic, ONE - fo) } else { 0 };
-        let env = mul(mul(ft, fw), fo + an);
+        let deep = if p.kind == Kind::Soil && prm.by_depth { depth_share(soil_over(w, at)) } else { ONE };
+        let env = mul(mul(mul(ft, fw), deep), fo + an);
         let aer_share = if fo + an > 0 { fo * ONE / (fo + an) } else { 0 };
         if env <= 0 {
             // Too dry for microbes: the beetles' turn (and any maggots grow
@@ -1619,7 +1658,12 @@ fn step_patch(prm: &Params, rt: &Rates, tally: &mut Tally, w: &mut World, books:
         d[LIT_S] = decay_at(p.pool[LIT_S], k_s, f_lit, dither(dk, step, 1));
         d[SOM] = decay_at(p.pool[SOM], rt.som, env, dither(dk, step, 2));
         let k_d = if matches!(p.kind, Kind::Flesh | Kind::Food) { rt.death_bloom } else { rt.death };
-        let death = decay_at(p.pool[MIC], k_d, env, dither(dk, step, 3));
+        let mut death = decay_at(p.pool[MIC], k_d, env, dither(dk, step, 3));
+        let plants = !matches!(p.kind, Kind::Flesh | Kind::Food);
+        // (What becomes microbes again never died.)
+        let gone = prm.death_to_som + prm.death_breathed;
+        if plants { death = kin::round((death * gone) as i128, 1_000, dither(dk, step, 43)) as i64 }
+        let burnt = |death: i64| if plants { death - kin::round((death * prm.death_to_som) as i128, gone.max(1) as i128, dither(dk, step, 33)) as i64 } else { 0 };
 
         // N in what decays, at each pool's own C:N.
         // dm·n fits i64 for pools under ~3 kg (a hardware divide); larger in i128.
@@ -1633,7 +1677,17 @@ fn step_patch(prm: &Params, rt: &Rates, tally: &mut Tally, w: &mut World, books:
         // use is respired (overflow; CUE falls as substrate C:N rises,
         // Manzoni & Porporato 2009). No N is ever made.
         let avail = p.nh4 + p.no3;
-        let mut fluxes = Fluxes::new(&d, death, &prm, avail, n_of, coin);
+        // What they keep of the litter's carbon goes by its nitrogen, from the
+        // pools' own make-up and paces (not from this step's few µg).
+        let kept = if matches!(p.kind, Kind::Flesh | Kind::Food) { [prm.cue[0], prm.cue[1]] } else {
+            let (m, s, q) = (p.pool[LIT_M].max(1) as i128, p.pool[LIT_S].max(1) as i128, soft as i128);
+            // Eaten a unit of time, in proportion: of the soft pool, of the tough.
+            let (em, es) = ((m - q) * (k_m.0 >> 16) + q * (rt.flesh.0 >> 16), p.pool[LIT_S] as i128 * (k_s.0 >> 16));
+            let k = kin::kept_of((em + es) * C_PERMILLE as i128 / 1_000, em * p.n[LIT_M] as i128 / m + es * p.n[LIT_S] as i128 / s);
+            [k, k]
+        };
+        let cn_litter = if matches!(p.kind, Kind::Flesh | Kind::Food) { prm.cn_mic } else { ON_LITTER_CN };
+        let mut fluxes = Fluxes::new(&d, death, burnt(death), &prm, kept, cn_litter, avail, n_of, coin);
         // O₂ limitation on the fast clock: never respire more than the cell's O₂ feeds.
         let aerobic = |r: i64| mul(r, aer_share);
         p.eager = false;
@@ -1646,7 +1700,8 @@ fn step_patch(prm: &Params, rt: &Rates, tally: &mut Tally, w: &mut World, books:
                 p.eager = true;
                 let r = aerobic(fluxes.respired).max(1);
                 for k in [LIT_M, LIT_S, SOM] { d[k] = (d[k] as i128 * can as i128 / r as i128) as i64 }
-                fluxes = Fluxes::new(&d, death, &prm, avail, n_of, coin);
+                if plants { death = (death as i128 * can as i128 / r as i128) as i64 }
+                fluxes = Fluxes::new(&d, death, burnt(death), &prm, kept, cn_litter, avail, n_of, coin);
                 if aerobic(fluxes.respired) > can || fluxes.surplus < -avail { return true }
             }
         }
@@ -1660,22 +1715,22 @@ fn step_patch(prm: &Params, rt: &Rates, tally: &mut Tally, w: &mut World, books:
         for k in [LIT_M, LIT_S, SOM] { p.pool[k] -= d[k]; p.n[k] -= fluxes.n[k] }
         p.pool[MIC] += fluxes.growth - death;
         p.n[MIC] += fluxes.n_growth - fluxes.n_death;
-        // Dead microbes: in soil and litter half become humus; in flesh and
-        // food there is no humus to form, and they rot with the rest.
-        let share = if matches!(p.kind, Kind::Flesh | Kind::Food) { 0 } else { prm.death_to_som };
-        let to_som = kin::round((death * share) as i128, 1_000, dither(dk, step, 33)) as i64;
-        // The N follows the mass split actually made (N ≤ mass on both sides,
-        // since the dead microbes' N is no more than their mass).
-        // Coin-rounded like every other split: a floor here sent each step's
-        // leftover µg of N to the slow humus, starving the litter's microbes
-        // of recycled N at step sizes of minutes to hours (+1.9 % mass lost
-        // a year at 32-minute steps).
-        let n_to_lit = if death > 0 { kin::round(fluxes.n_death as i128 * (death - to_som) as i128, death as i128, dither(dk, step, 34)) as i64 } else { 0 };
-        let n_to_som = fluxes.n_death - n_to_lit;
-        p.pool[SOM] += to_som;
-        p.n[SOM] += n_to_som;
-        p.pool[LIT_M] += death - to_som;
-        p.n[LIT_M] += fluxes.n_death - n_to_som;
+        if plants && fluxes.growth > 0 {
+            let humus = kin::round((fluxes.growth * HUMUS_OF_KEPT) as i128, 1_000, dither(dk, step, 44)) as i64;
+            // Its nitrogen goes with it (never more of it than its mass).
+            let with = (kin::round(fluxes.n_growth as i128 * humus as i128, fluxes.growth as i128, dither(dk, step, 45)) as i64).min(humus).min(p.n[MIC]);
+            p.pool[MIC] -= humus; p.pool[SOM] += humus;
+            p.n[MIC] -= with; p.n[SOM] += with;
+        }
+        // Dead microbes: what wasn't breathed out is humus; in flesh and food
+        // it rots with the rest.
+        if plants {
+            p.pool[SOM] += death - burnt(death);
+            p.n[SOM] += fluxes.n_death - fluxes.n_burnt;
+        } else {
+            p.pool[LIT_M] += death;
+            p.n[LIT_M] += fluxes.n_death;
+        }
         let nh4_start = p.nh4;
         // The larvae's excreted ammonium is this step's gain too.
         if p.kind == Kind::Flesh && prm.insects { larvae(prm, tally, w, books, at, p, t, dt, per, clock, dither(dk, step, 37)) }
@@ -1882,11 +1937,15 @@ impl Rot {
         // cell to soil).
         if p.kind == Kind::Litter {
             let want = (p.live_target - p.pool[LIVE]).max(0);
-            let lit = p.pool[LIT_M] + p.pool[LIT_S];
+            // (A cell just taken on was given microbes for all that is in it:
+            // what isn't rotting has no share in them.)
+            let mic = if fresh { p.pool[MIC] } else { 0 };
+            let lit = p.pool[LIT_M] + p.pool[LIT_S] + mic;
             if want > 0 && lit > 0 {
                 let take = want.min(lit);
-                let m_m = (take as i128 * p.pool[LIT_M] as i128 / lit as i128) as i64;
-                for (k, m) in [(LIT_M, m_m), (LIT_S, take - m_m)] {
+                let of = |pool: i64| (take as i128 * pool as i128 / lit as i128) as i64;
+                let (m_m, m_mic) = (of(p.pool[LIT_M]), of(mic));
+                for (k, m) in [(MIC, m_mic), (LIT_M, m_m), (LIT_S, take - m_m - m_mic)] {
                     let m = m.min(p.pool[k]);
                     if m == 0 { continue }
                     let n = if p.pool[k] > 0 { (p.n[k] as i128 * m as i128 / p.pool[k] as i128) as i64 } else { 0 };
@@ -1927,7 +1986,8 @@ impl Rot {
     }
 
     /// Nitrogen (µg) that rot would turn mineral in `ms` in a cell of soil it
-    /// does not track, from the humus there, at temperature `t`: for ground
+    /// does not track, from the humus there, `over` cells of soil below the
+    /// surface, at temperature `t`: for ground
     /// in balance, which nobody has disturbed (WO25's pool for each column).
     /// Changes nothing. A soil's microbes eat as much humus as they always
     /// have there, so what they build, die back to and leave as humus again
@@ -1935,16 +1995,18 @@ impl Rot {
     /// few years. It is humus's alone: fresh dead grass on or in the soil
     /// ties nitrogen up as it rots (more than its own), and whoever keeps the
     /// count has to take that off.
-    pub fn quiet_release(&self, c: &Cell, t: Temperature, subs: &[Substance], ms: i64) -> i64 {
+    pub fn quiet_release(&self, c: &Cell, over: usize, t: Temperature, subs: &[Substance], ms: i64) -> i64 {
         if c.substance != SOIL || ms <= 0 { return 0 }
         let p = &self.params;
-        let env = mul(f_temp(t), f_wet(wfps(c, subs)));
+        let env = mul(mul(f_temp(t), f_wet(wfps(c, subs))), if p.by_depth { depth_share(over) } else { ONE });
         let eaten = kin::take(c.solid[VOLATILE].0.max(0), Rate::of(p.k_som, ms), env, 1 << 31) as i128;
-        // Of a gram of humus eaten, microbes build `cue`; they die as fast,
-        // and what doesn't become humus is eaten again: a geometric series.
-        let (again, back) = (1_000 - p.death_to_som as i128, p.death_to_som as i128);
-        let built = eaten * p.cue[2] as i128 * 1_000_000 / (1_000_000_000 - p.cue[0] as i128 * again * 1_000);
-        let (out, returned) = (n_of_dry(eaten as i64, p.cn_som), n_of_dry((built * back / 1_000) as i64, p.cn_mic));
+        // Of a gram of humus eaten, `cue` is kept, some as humus at once, the
+        // rest as microbes; those die as fast, and some of them is humus again.
+        let kept = eaten * p.cue[2] as i128 / 1_000;
+        let (back, gone) = (p.death_to_som as i128, (p.death_to_som + p.death_breathed).max(1) as i128);
+        let humus = kept * HUMUS_OF_KEPT as i128 / 1_000;
+        let humus = humus + (kept - humus) * back / gone;
+        let (out, returned) = (n_of_dry(eaten as i64, p.cn_som), n_of_dry(humus as i64, p.cn_mic));
         (out - returned).max(0)
     }
 
@@ -2231,8 +2293,9 @@ struct Fluxes {
     /// Dry mass the microbes gain, and its N.
     growth: i64,
     n_growth: i64,
-    /// N in microbes that died.
+    /// N in microbes that died, and in those of them breathed out.
     n_death: i64,
+    n_burnt: i64,
     /// N released to (positive) or taken from (negative) the mineral pools.
     surplus: i64,
     /// Organic matter respired (µg).
@@ -2242,22 +2305,29 @@ struct Fluxes {
 }
 
 impl Fluxes {
-    fn new(d: &[i64; POOLS], death: i64, prm: &Params, avail: i64, n_of: impl Fn(usize, i64) -> i64, coin: impl Fn(u64) -> u32) -> Fluxes {
+    fn new(d: &[i64; POOLS], death: i64, burnt: i64, prm: &Params, kept: [i64; 2], cn_litter: i64, avail: i64, n_of: impl Fn(usize, i64) -> i64, coin: impl Fn(u64) -> u32) -> Fluxes {
         let mut n = [0i64; POOLS];
         for k in [LIT_M, LIT_S, SOM] { n[k] = n_of(k, d[k]) }
         let n_in = n[LIT_M] + n[LIT_S] + n[SOM];
         let decayed = d[LIT_M] + d[LIT_S] + d[SOM];
-        // Growth at the carbon-use efficiencies, capped by the N there is
-        // (microbes are built at their own C:N).
-        let by_cue = kin::round((d[LIT_M] * prm.cue[0] + d[LIT_S] * prm.cue[1] + d[SOM] * prm.cue[2]) as i128, 1_000, coin(30)) as i64;
-        let cn = prm.cn_mic.max(1);
+        // Growth at the carbon-use efficiencies, capped by the N there is:
+        // microbes are built at their own C:N, which goes by their food.
+        let (on_litter, on_humus) = (d[LIT_M] * kept[0] + d[LIT_S] * kept[1], d[SOM] * prm.cue[2]);
+        let by_cue = kin::round((on_litter + on_humus) as i128, 1_000, coin(30)) as i64;
+        let (cn_l, cn_h) = (cn_litter.max(1), prm.cn_mic.max(1));
+        // Of the two together, in units of 1/`per`.
+        let (cn, per) = if cn_l == cn_h || on_litter <= 0 { (cn_h, 1) } else {
+            (((on_litter + on_humus) as i128 * (cn_l * cn_h * 1_024) as i128 / (on_litter as i128 * cn_h as i128 + on_humus as i128 * cn_l as i128)) as i64, 1_024)
+        };
         let n_cap = n_in + avail.max(0);
-        let by_n = n_cap * cn * 1_000 / C_PERMILLE;
+        let by_n = (n_cap as i128 * (cn * 1_000) as i128 / (per * C_PERMILLE) as i128) as i64;
         let growth = by_cue.min(by_n).min(decayed).max(0);
-        let short = kin::round(((by_cue - growth).max(0) * C_PERMILLE) as i128, (1_000 * cn) as i128, coin(31)) as i64;
-        let n_growth = kin::round((growth * C_PERMILLE) as i128, (1_000 * cn) as i128, coin(32)) as i64;
+        let n_in_them = |dry: i64, flow| kin::round((dry * C_PERMILLE * per) as i128, (1_000 * cn) as i128, coin(flow)) as i64;
+        let (short, n_growth) = (n_in_them((by_cue - growth).max(0), 31), n_in_them(growth, 32));
         let n_growth = n_growth.min(n_cap);
         let n_death = n_of(MIC, death);
+        // Shared by mass, by the coin.
+        let n_burnt = if burnt > 0 { (kin::round(n_death as i128 * burnt as i128, death as i128, coin(34)) as i64).min(burnt) } else { 0 };
         let (mut growth, mut n_growth) = (growth, n_growth);
         let mut surplus = n_in - n_growth;
         let mut respired = decayed - growth - surplus;
@@ -2270,7 +2340,7 @@ impl Fluxes {
             surplus = n_in - n_growth;
             respired = decayed - growth - surplus;
         }
-        Fluxes { n, growth, n_growth, n_death, surplus, respired, short }
+        Fluxes { n, growth, n_growth, n_death, n_burnt, surplus: surplus + n_burnt, respired: respired + burnt - n_burnt, short }
     }
 }
 

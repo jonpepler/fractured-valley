@@ -122,6 +122,12 @@ fn a_save_that_isnt_whole_is_refused_not_crashed_on() {
     assert_eq!(b[4], 0, "saved as not matching");
     b[4] = 1;
     assert!(save::decode(&summed(b), &sim).unwrap_err().contains("not this world's"));
+    // Settings that would have more microbes die than there are.
+    for (humus, breathed) in [(500, 501), (-1, 700), (100, -1), (i64::MAX, i64::MAX)] {
+        let mut wrong = rot.clone();
+        (wrong.params.death_to_som, wrong.params.death_breathed) = (humus, breathed);
+        assert!(save::decode(&save::encode(&wrong, &sim), &sim).unwrap_err().contains("of the microbes that die"), "{humus} and {breathed}");
+    }
     // A world without rot's substances.
     let plain = Sim::new(World::new(10, 9, 6, 7, celsius(17)), Sky::NIGHT);
     assert!(save::decode(&good, &plain).unwrap_err().contains("import_with"));

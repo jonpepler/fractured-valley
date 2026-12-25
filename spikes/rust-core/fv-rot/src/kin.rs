@@ -90,6 +90,8 @@ pub fn step_share(k: PerYear, f: i64, dt_ms: i64) -> i64 {
 struct Tables {
     /// Decomposer temperature response by whole kelvin from 200 K, Q16.
     t_soil: Vec<i64>,
+    /// What microbes keep of what they eat, ‰, by its C:N in tenths, to 500 ([`kept_of`]).
+    kept: Vec<i64>,
     /// The same for protein in soil ([`f_temp_protein`]).
     t_protein: Vec<i64>,
     /// Ammonia's volatility by whole kelvin from 200 K and pH in hundredths
@@ -121,7 +123,7 @@ fn tables() -> &'static Tables {
             *v = (soil_temperature_response(c) * ONE as f64).round() as i64;
             t_protein[i] = (protein_temperature_response(c) * ONE as f64).round() as i64;
         }
-        Tables { t_soil, t_protein, nh3, expm: (0..=EXPM_N).map(|i| ((1.0 - libm::exp(-(i as f64) / 256.0)) * 4_294_967_296.0).round() as u64).collect() }
+        Tables { t_soil, t_protein, kept: (0..=5_000).map(|i| (carbon_kept(i as f64 / 10.0) * 1_000.0).round() as i64).collect(), nh3, expm: (0..=EXPM_N).map(|i| ((1.0 - libm::exp(-(i as f64) / 256.0)) * 4_294_967_296.0).round() as u64).collect() }
     })
 }
 
@@ -154,6 +156,44 @@ pub fn protein_temperature_response(c: f64) -> f64 {
     // (That curve against itself held in the same range: its fades alone.)
     let fades = soil_temperature_response(c) / (libm::exp(308.56 * (1.0 / 56.02 - 1.0 / (c.clamp(-5.0, 35.0) + 273.15 - 227.13))) / libm::exp(308.56 * (1.0 / 56.02 - 1.0 / (298.15 - 227.13))));
     libm::pow(1.5, (within - 25.0) / 10.0) * fades
+}
+
+/// The share of the carbon they eat that microbes build into themselves, by
+/// the C:N (mass) of plant litter: 4.4 × (C:N)^−0.70, fitted by Manzoni (2017,
+/// Frontiers in Microbiology 8:661, table 3, model I, R² 0.89) to how litter
+/// of many kinds lost carbon and nitrogen; on food poor in nitrogen they
+/// breathe more of it out. Never over 0.60, the most that thermodynamics
+/// allows (Sinsabaugh and others 2013, Ecology Letters 16:930, abstract read).
+///
+/// Three things of ours that aren't his: he fixes the share by what the litter
+/// was at the start, where ours goes on changing with what is left of it; his
+/// litter had a C:N of 15 to 125, where we use it for blood (3) and wood (350)
+/// too; and the 0.60 isn't in his fit.
+pub fn carbon_kept(cn: f64) -> f64 { if cn <= 0.0 { 0.6 } else { (4.4 * libm::pow(cn, -0.70)).min(0.6) } }
+
+/// How steeply rot slows with depth, a cm [U] ([`slower_with_depth`]).
+const SLOWER: f64 = 0.06;
+
+/// How fast everything rots `cm` below the ground's surface against the top 23
+/// cm taken as a whole, which RothC's rates are for: the average over those is
+/// 1, so the very top goes faster than that. The curve is RothPC-1's logistic
+/// one, 1/(1 + e^(s·(cm − 10))) (Jenkinson & Coleman 2008, Eur. J. Soil Sci.
+/// 59:400; the paper is closed to us, its form is as others restate it).
+///
+/// `s` 0.06 a cm is [U]: 0.04 to 0.08 in restatements. Where others fitted it to
+/// Australian soils it came to 0.06 under crops and 0.08 under sown pasture;
+/// under native pasture to 0.14, which is the edge of what they let it be, not
+/// a fit (Van Kretschmar et al. 2025, MODSIM, table 3, read). They give it no
+/// unit, and that theirs is this `s` is our reading. It is fitted together with
+/// the carbon that moves down, which ours doesn't.
+pub fn slower_with_depth(cm: f64) -> f64 { slower_at(cm, SLOWER) }
+
+/// [`slower_with_depth`] at any steepness `s` (for tests).
+#[doc(hidden)]
+pub fn slower_at(cm: f64, s: f64) -> f64 {
+    // The curve's integral from 0 to 23 cm, in closed form.
+    let upto = |x: f64| x - libm::log(1.0 + libm::exp(s * (x - 10.0))) / s;
+    23.0 / (upto(23.0) - upto(0.0)) / (1.0 + libm::exp(s * (cm - 10.0)))
 }
 
 /// How readily ammonium in a moist surface escapes as ammonia, relative to
@@ -219,6 +259,13 @@ pub fn f_temp_protein(t: Temperature) -> i64 {
     let k = t.whole_kelvin() - T0;
     if k < 0 { return 0 }
     tables().t_protein[(k as usize).min(TN - 1)]
+}
+
+/// [`carbon_kept`], ‰, of matter holding `n` of nitrogen in `carbon` (the
+/// same unit, any size).
+pub fn kept_of(carbon: i128, n: i128) -> i64 {
+    if carbon <= 0 { return 0 }
+    tables().kept[if n <= 0 { 5_000 } else { (carbon * 10 / n).clamp(0, 5_000) as usize }]
 }
 
 /// Decomposer activity against how wet the matter is, Q16, from the water
