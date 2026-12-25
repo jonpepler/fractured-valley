@@ -13,6 +13,9 @@ crate-type = ["rlib", "cdylib"]
 default = ["parallel", "phase-timing"]
 # What the slowest ticks were doing. Reads the clock, never the simulation.
 phase-timing = ["fv-core/phase-timing", "fv-wasm/phase-timing"]
+# 5 cm cells. The saved scenes and seeds are laid out in 10 cm ones: see the
+# store's wip/cell-5cm-what-is-left.md before reading much into a failure.
+cell-5cm = ["fv-core/cell-5cm"]
 # Thread-count comparison needs fv-core's rayon path.
 parallel = ["fv-core/parallel"]
 

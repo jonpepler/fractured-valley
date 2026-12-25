@@ -10,7 +10,7 @@ use fv_core::cell::Cell;
 use fv_core::rng::hash;
 use fv_core::sim::Sim;
 
-const DM: i64 = 100_000;
+const DM: i64 = fv_core::substance::CELL_MM * 1_000;
 const SIDE: i64 = 24;
 const TICKS: u32 = 1_500;
 /// The longest a fall leaves one dazed (`fall`: 20 + 2 × 1,000 ‰ of harm), ticks,

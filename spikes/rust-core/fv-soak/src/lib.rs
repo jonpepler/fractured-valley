@@ -32,9 +32,9 @@ pub mod bounds {
     /// hydrocarbon burning in air (~2 000–2 300 K), the hottest a valley
     /// fire can make anything.
     pub const T_MAX_MK: i64 = 3_000_000;
-    /// 10 kg of solid in a 1-litre (10 cm) cell: denser than iron
+    /// 10 kg of solid a litre, for a cell of whatever size: denser than iron
     /// (7.87 kg/L); the valley's densest matter is rock (~2.7–3 kg/L).
-    pub const SOLID_MAX_UG: i64 = 10_000_000_000;
+    pub const SOLID_MAX_UG: i64 = 10_000_000 * fv_core::substance::CELL_VOLUME_ML;
     /// Liquid water: 273.15 K (it freezes; the engine has no ice yet, so
     /// colder liquid water is a model gap, reported as its own kind) to
     /// 647.1 K (water's critical point: above it there is no liquid at any
@@ -266,10 +266,13 @@ fn pos(r: &mut Rng) -> Pos {
     if r.chance(450) { Pos { hi: r.chance(500), off: r.range(0, 1) as u16 } } else { Pos { hi: r.chance(500), off: r.range(2, 40) as u16 } }
 }
 
+/// Cells to the metre.
+const CELLS_PER_M: u16 = (1_000 / fv_core::substance::CELL_MM) as u16;
+
 /// Cells along x and y (sizes round up to whole 8-cell bricks).
 pub fn side_cells(s: Scene) -> (u16, u16) {
     let up = |n: u16| n.div_ceil(8) * 8;
-    match s { Scene::Ground { nx, ny, .. } => (up(nx), up(ny)), Scene::Campfire { n, .. } => (up(n), up(n)), Scene::Valley { metres, .. } => (up(metres * 10), up(metres * 10)) }
+    match s { Scene::Ground { nx, ny, .. } => (up(nx), up(ny)), Scene::Campfire { n, .. } => (up(n), up(n)), Scene::Valley { metres, .. } => (up(metres * CELLS_PER_M), up(metres * CELLS_PER_M)) }
 }
 
 /// How many of the long soak's scenarios are a player building ([`generate_build`]).
@@ -603,7 +606,7 @@ pub fn check_past_frost(s: &Sandbox, opts: &Opts, frost: &mut Option<(String, St
                 // Where, so a filed bug of one place can't hide another's.
                 let place = if sim.levels.is_some() { "valley" } else { "box" };
                 let roof = (at[2] + 1..w.nz).any(|z| w.try_idx(at[0], at[1], z).is_some_and(|i| w.cells[i].solid_mass().0 > 0));
-                return Some(("gas_thin".into(), format!("air at {:.3} g/l at {at:?} in a {place}, {} (normal air is 1.2), {:.1} °C, {c:?}", gas as f64 / 1e6, if roof { "under cover" } else { "open sky" }, c.gas_temperature().celsius_f64())));
+                return Some(("gas_thin".into(), format!("air at {:.3} g/l at {at:?} in a {place}, {} (normal air is 1.2), {:.1} °C, {c:?}", gas as f64 / (fv_core::substance::CELL_VOLUME_ML * 1_000) as f64, if roof { "under cover" } else { "open sky" }, c.gas_temperature().celsius_f64())));
             }
             // A generated valley's fine open air near its background's
             // temperature holds its background's mass to within 10 %: air
@@ -1042,7 +1045,7 @@ fn smaller_scenes(s: Scene) -> Vec<Scene> {
             if n > 16 { v.push(Scene::Campfire { n: n - 8, nz, seed }) }
         }
         Scene::Valley { metres, seed } => {
-            let n = (metres * 10).min(64);
+            let n = (metres * CELLS_PER_M).min(64);
             v.push(Scene::Ground { nx: n, ny: n, nz: 32, seed });
             if metres > 8 { v.push(Scene::Valley { metres: metres - 4, seed }) }
         }
