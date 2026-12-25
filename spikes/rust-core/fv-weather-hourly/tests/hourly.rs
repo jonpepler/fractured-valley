@@ -48,7 +48,7 @@ fn no_hour_is_corrected_yet_and_the_rain_day_wraps() {
 
 /// fv-weather's days are byte for byte as before: this crate changes nothing
 /// there. FNV-1a over every day (each field as a little-endian i64, then the
-/// crust and filled flags), as on main before it came (96a939c).
+/// crust and filled flags): a change to the station's days shows here too.
 #[test]
 fn lynehams_days_are_as_before() {
     let mut h: u64 = 0xcbf2_9ce4_8422_2325;
@@ -58,5 +58,5 @@ fn lynehams_days_are_as_before() {
         for v in [d.air_mc, d.min_mc, d.max_mc, d.global_j, d.diffuse_permille, d.rain_um, d.snow_um, d.rel_humidity_permille, d.snow_lying_cm] { eat(&v.to_le_bytes()) }
         eat(&[d.crust as u8, Lyneham::filled(i)]);
     }
-    assert_eq!(h, 0x086c_ad50_7d54_ca8d);
+    assert_eq!(h, 0x82bd_53e9_4867_475f);
 }

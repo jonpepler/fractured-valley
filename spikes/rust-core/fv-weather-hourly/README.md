@@ -77,8 +77,9 @@ To rebuild: `era5_hourly.py table.csv`, then `pack_hourly.py table.csv data`.
 - Reanalysis, not the station: the cell is 0.25° across and its ground lies
   at 122 m, the station's at 145 m.
 - **Rain under a clear sky.** ERA5's cloud is not raised where the station
-  measured rain. A rule that does it waits for the daily record that
-  replaces GHCN-Daily (lead's ruling); `CORRECTED` is kept for it.
+  measured rain. A rule that does it was held back while the station's rain
+  came on terms that didn't allow it. It does now (MIDAS Open), so the rule can be
+  tried again; `CORRECTED` is kept for it.
 - Nothing reads it yet.
 
 ## Credit

@@ -40,7 +40,7 @@ pub const SOURCE_ERA5: u8 = 1;
 pub const SOURCE_MIDAS: u8 = 2;
 /// Reserved for an hour "corrected to the station" (cloud raised where the
 /// station measured rain). Never set now: the rule waits for the daily record
-/// that replaces GHCN-Daily.
+/// from the Met Office, which is in now, and for someone to try it again.
 pub const CORRECTED: u8 = 0x10;
 /// No reading for this hour: wind, direction and okta are all zero.
 pub const MISSING: u8 = 0x20;

@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
-"""Packs WO26's daily table of RAF Lyneham's weather into lyneham.bin.
-Usage: pack.py lyneham-1962-1982.csv lyneham.bin
+"""Packs the daily table of RAF Lyneham's weather that midas.py makes into
+lyneham.bin.
+Usage: pack.py table.csv lyneham.bin
 
-The table (store: research/wildlife-2026-12-22/lyneham-weather/, with the
-script that made it from GHCN-Daily) has already left out 29 February. Seven
+The table has already left out 29 February. Seven
 bytes a day, little-endian: precipitation in 0.1 mm (u16), lowest and highest
 temperature in 0.1 C (i16 each, -32768: no reading), then snow lying in cm
 (127: no reading) with the top bit set when it has a crust."""

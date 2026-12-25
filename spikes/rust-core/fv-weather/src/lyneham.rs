@@ -1,8 +1,21 @@
 //! RAF Lyneham, Wiltshire (51.50° N, 1.99° W, 145 m), 1962-1982: daily
-//! precipitation, lowest and highest temperature and lying snow, from
-//! GHCN-Daily station UKE00102158 (doi 10.7289/V5D21VHZ); and the day's
+//! precipitation, lowest and highest temperature and lying snow, from the Met
+//! Office's own record (MIDAS Open, station 00886; `data/midas.py`); and the day's
 //! dew point, for its humidity, from the ERA5 reanalysis at the grid cell
 //! nearest the station (Copernicus Climate Change Service, `data/dew.bin`).
+//!
+//! **A day's hours** (UTC, as the station read them; `data/midas.py`):
+//!
+//! | | from | to |
+//! |---|---|---|
+//! | lowest temperature | 09 the day before | 09 on the day: the night's |
+//! | highest temperature | 09 on the day | 09 the next |
+//! | rain and snow falling | 09 on the day | 09 the next |
+//! | snow lying, and its crust | as at 09 on the day | |
+//! | dew point | 00 | 24 on the day |
+//!
+//! So rain is told from snow by the mean of the night before the fall and the day
+//! it began.
 //!
 //! **Calendar:** day 0 is 1 January 1962 and every year has 365 days. The
 //! station's five 29 Februaries are left out, rain and all: later days keep

@@ -6,11 +6,11 @@ fn all() -> impl Iterator<Item = Day> { (0..DAYS as u32).map(Lyneham::on) }
 
 #[test]
 fn the_record_is_the_stations() {
-    // Checked against WO26's table: 1 to 3 January 1962.
+    // As in the Met Office's files: 1 to 3 January 1962.
     let d = |i| { let d = Lyneham::on(i); (d.rain_um + d.snow_um, d.min_mc, d.max_mc, d.snow_lying_cm, d.crust) };
-    assert_eq!([d(0), d(1), d(2)], [(0, -7_400, -1_200, 8, false), (0, -7_200, 1_700, 8, true), (200, -7_600, 1_600, 8, true)]);
+    assert_eq!([d(0), d(1), d(2)], [(0, -7_400, -2_400, 8, false), (0, -7_200, -1_200, 8, false), (200, -7_600, 1_700, 8, false)]);
     // All its precipitation, to the 0.1 mm: about 707 mm a year.
-    assert_eq!(all().map(|d| d.rain_um + d.snow_um).sum::<i64>(), 14_840_800);
+    assert_eq!(all().map(|d| d.rain_um + d.snow_um).sum::<i64>(), 14_840_500);
     let mean = all().map(|d| d.air_mc).sum::<i64>() / DAYS as i64;
     eprintln!("mean {mean} m°C, snow {} mm a year, humidity {} ‰", all().map(|d| d.snow_um).sum::<i64>() / 21_000, all().map(|d| d.rel_humidity_permille).sum::<i64>() / DAYS as i64);
     assert!((9_000..=9_600).contains(&mean), "{mean}");
@@ -28,7 +28,7 @@ fn it_repeats_after_21_years_and_year_and_day_agree() {
 #[test]
 fn missing_readings_are_filled_between_their_neighbours_and_flagged() {
     let count = |bit: u8| (0..DAYS as u32).filter(|&i| Lyneham::filled(i) & bit != 0).count();
-    assert_eq!((count(FILLED_MIN), count(FILLED_MAX), count(FILLED_SNOW)), (153, 141, 3));
+    assert_eq!((count(FILLED_MIN), count(FILLED_MAX), count(FILLED_SNOW)), (1, 3, 3));
     let mut lone = 0;
     for i in 1..DAYS as u32 - 1 {
         let (a, d, b) = (Lyneham::on(i - 1), Lyneham::on(i), Lyneham::on(i + 1));
@@ -73,7 +73,8 @@ fn wet_days_are_duller_than_dry_ones() {
 }
 
 /// Every day's dew point, as the humidity uses it, is at or below saturation:
-/// ERA5's, capped at the station's mean temperature that day (on 654 days).
+/// ERA5's, capped at the station's mean temperature that day (on 434 days: it was
+/// 654 while the highs stood a day early, so a jump in this is worth a look).
 #[test]
 fn every_days_dew_point_is_at_or_below_saturation() {
     let mut capped = 0;
@@ -84,7 +85,7 @@ fn every_days_dew_point_is_at_or_below_saturation() {
         assert_eq!(d.rel_humidity_permille, humidity_permille(dew, d.air_mc), "day {i}");
         if Lyneham::dew_point_mc(i) > d.air_mc { capped += 1; assert_eq!(d.rel_humidity_permille, 1_000) }
     }
-    assert_eq!(capped, 654);
+    assert_eq!(capped, 434);
 }
 
 /// Each month's mean dew point is the packed ERA5 file's own, read here
@@ -120,12 +121,11 @@ fn days_hash(with_humidity: bool) -> u64 {
     h
 }
 
-/// The ERA5 dew point changed the humidity and nothing else: every other
-/// field of every day hashes as on origin/main at d2928dd. With the humidity
-/// the hash was 0x90f7_22ef_0542_d4b9 there (the old dew points, fitted by the month).
+/// The weather everyone reads is this and no other: a change to the data or to how
+/// it is read shows here.
 #[test]
-fn only_the_humidity_moved() {
+fn the_weather_is_the_same_as_ever() {
     eprintln!("hash without humidity {:#018x}, with {:#018x}", days_hash(false), days_hash(true));
-    assert_eq!(days_hash(false), 0xba50_1f5f_abaa_f55f);
-    assert_eq!(days_hash(true), 0x6a11_cf28_951d_f761);
+    assert_eq!(days_hash(false), 0xb2b8_b7af_b933_fbd5);
+    assert_eq!(days_hash(true), 0x5b66_e5f0_431d_94d3);
 }

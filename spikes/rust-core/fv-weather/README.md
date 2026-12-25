@@ -7,8 +7,8 @@ planet's own climate takes its place later, behind the same interface.
 - `Climate` and `Day`: the interface, copied from the planet worker (keep in
   step, see `src/planet.rs`).
 - `Lyneham::on(day)`: 21 real years, 1962 to 1982, at RAF Lyneham in
-  Wiltshire (51.50 N, 1.99 W, 145 m). Source: GHCN-Daily station UKE00102158,
-  doi 10.7289/V5D21VHZ; the day's dew point from the ERA5 reanalysis
+  Wiltshire (51.50 N, 1.99 W, 145 m). Source: the Met Office's own
+  record, MIDAS Open station 00886; the day's dew point from the ERA5 reanalysis
   (Copernicus). Reading a day is a table lookup, so summing a week is cheap.
 - `light`: sunshine by the month, moved here from the plants' calendar.
 
@@ -24,12 +24,41 @@ After 7,665 days it starts again.
 
 | What | Where it comes from |
 |---|---|
-| Rain and snow together | Measured, none missing |
-| Lowest and highest temperature | Measured. 153 lows and 141 highs were missing: a straight line between the days either side (never more than 3 in a row), flagged by `Lyneham::filled` |
-| Snow lying | Measured. 3 depths were missing: the day before's, flagged. All three have bare ground either side |
-| Crust on the snow | Worked out from the temperatures by WO26, copied as it is |
+| Rain and snow together | Measured, none missing: from 09 UTC on the day to 09 the next (the very last day's only to 21) |
+| Lowest and highest temperature | Measured: the low from 09 UTC the day before to 09 on the day, the high from then to 09 the next. 1 low and 3 highs were missing: a straight line between the days either side, flagged by `Lyneham::filled` |
+| Snow lying | Measured, at 09 UTC. 3 depths were missing: the day before's, flagged. All three have bare ground either side |
+| Crust on the snow | Worked out from the temperatures by WO26's rule (`data/midas.py`) |
 | Mean temperature | Halfway between lowest and highest |
 | Humidity | From ERA5's dew point that day (reanalysis, not the station), capped at saturation: see "The humidity" |
+
+### The station's record
+
+`data/midas.py` makes the daily table from the Met Office's CSV files (MIDAS Open,
+dataset version 202607: UK daily temperature, hourly rainfall and daily weather
+observation data), and `data/pack.py` packs it. The files themselves are kept
+outside this repository. The station read at 09 and 21 UTC, so two readings make a
+day.
+
+- **Seven days have only one of the two** for a low or a high (and the last day for
+  its rain). They take the one that nearly always decides it: 09's for a low, 21's
+  for a high.
+- **One day's low was above its high** (20 December 1966: 7.8 and 6.6 °C, as it went
+  on getting colder). They change places.
+- **40 readings are marked suspect** by the Met Office, as they fail a check against
+  the readings before and after. They are kept; 5 of them decide a day's low or high.
+- **Until 25 December 2026 this was GHCN-Daily's copy**, in which every high stood a
+  day early: 7,520 of them are the Met Office's to the 0.1 °C, a day late. The
+  station's hourly thermometer agrees with the Met Office's dates (r 0.995, 1971 to
+  1982). Rain, snow and lows were the same, and rain is on its right day too: r
+  0.970 with the station's hourly gauge from 09 to 09 (1974 to 1982), 0.18 at most a
+  day either way. Days' means moved by 0.9 °C on average.
+
+**Credit:** Contains public sector information licensed under the
+[Open Government Licence v3.0](https://www.nationalarchives.gov.uk/doc/open-government-licence/version/3/).
+
+- Met Office (2026): MIDAS Open: UK daily temperature data, v202607. NERC EDS Centre for Environmental Data Analysis, 23 July 2026. doi:10.5285/1854bb17ec454841b04e243a1352f25a
+- Met Office (2026): MIDAS Open: UK hourly rainfall data, v202607. NERC EDS Centre for Environmental Data Analysis, 23 July 2026. doi:10.5285/40577fca24d1483eb1fc9d6d6648e465
+- Met Office (2026): MIDAS Open: UK daily weather observation data, v202607. NERC EDS Centre for Environmental Data Analysis, 23 July 2026. doi:10.5285/5a99fe8bd1364e2f85f9fde21e494ae1
 
 ## Assumptions
 
@@ -38,7 +67,7 @@ Owner of every row: WO22, but the last (WO25).
 | What | Value | Mark | Basis |
 |---|---|---|---|
 | Rain or snow (`SNOW_BELOW_MC`) | All of a day's fall is snow when the mean is below 1 °C | [U] | The station gives one total |
-| Sunshine | By the month, whatever the day's weather | stand-in | German climate normals: not in the station's record |
+| Sunshine | By the month, whatever the day's weather | stand-in | German climate normals. The station's own hours of sunshine are to replace it |
 
 ### The humidity
 
@@ -55,26 +84,22 @@ dew point's vapour back).
 | Copy read | Open-Meteo's on AWS Open Data, `s3://openmeteo/data/copernicus_era5/dew_point_2m/`, over HTTPS with no login; CC BY 4.0. `data/era5_dew.py` writes the table, `data/pack_dew.py` packs any such table (one source for every day) |
 | Packed | `data/dew.bin`: an i16 a day, 0.1 °C, as the source gave it; 15,330 bytes (9,619 with zlib) |
 
-**The day:** measured, since GHCN-Daily doesn't say which hours this
-station's day covers: its low is for the night up to 09 UTC on its date and
-its high for the 24 hours from 09 UTC (against ERA5's hourly temperature, r
-0.978 and 0.930 over those windows, against 0.952 and 0.924 for the calendar
-day), so the mean temperature the humidity is
-taken against spans 09 UTC the day before to 09 UTC the day after. The
-calendar day, 00 to 23 UTC, is the 24 hours nearest its middle. Of the
-windows tried (the calendar day, the night of the low, the 09-09 day of the
-rain) it puts ERA5's dew point above the station's mean least often and
-agrees best with station readings.
+**The day:** the station's low is for the 24 hours to 09 UTC on its date and its
+high for the 24 hours from then, so the mean temperature that the humidity is
+taken against spans 09 UTC the day before to 09 UTC the day after. The calendar
+day, 00 to 23 UTC, is the 24 hours nearest its middle.
 
 **The cap is the day's mean temperature**, where the humidity is taken, so
-it never passes 100 %. It caps 654 of the 7,665 days. Capping at the low
-instead would cap two days in three and make every year far too dry.
+it never passes 100 %. It caps 434 of the 7,665 days.
 
-**Checked against station readings:** each month's mean humidity within 1.5
-points.
+**Checked against the station's own hourly readings** (MIDAS Open, the 3,709
+days of 1971 to 1982 with all 24): ERA5's daily dew point is 0.3 °C higher on
+average and 0.5 °C out on a day (r 0.994). Each month's mean humidity is within
+2.1 points of the station's hourly mean, too damp in winter and too dry in summer.
+ERA5's is kept, as the station's own starts in 1971.
 
-ERA5's cell is lower than the station, so its dew point may run a little
-high [U]; it is used as it is.
+Its cell lies lower than the station, which may be why it runs a little high [U];
+it is used as it is.
 
 **Credit** (required by the Copernicus licence, CC BY 4.0, wherever the data
 or anything made from it is shown; players see it on the published pages, in
@@ -102,8 +127,8 @@ with a link to https://open-meteo.com/.
 
 ## Known gaps
 
-- **Sunshine is a monthly table, not the station.** A wet day is as bright as
-  a dry one. It has a test expected to fail, listed in
+- **Sunshine is a monthly table, not the station's hours** (which its record has,
+  and which come next). A wet day is as bright as a dry one. It has a test expected to fail, listed in
   `fv-soak/known-gaps/`.
 - Rot can read it (`Rot::weather_ahead`), but no scene or page uses it yet, nor
   do plants or the wildlife. Each switches with its own check of what changes.
