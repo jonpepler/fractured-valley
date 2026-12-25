@@ -458,6 +458,9 @@ struct Frame {
     /// Smoke, far to near.
     smoke: Vec<Sprite>,
     flames: Vec<Sprite>,
+    /// Living trees' twigs and branches, half a stick per sprite (see
+    /// `twig_sprites`), drawn before the blocks and tufts.
+    twigs: Vec<Sprite>,
     /// Light on visible surfaces lit from outside (summed bands, cells that
     /// glow themselves left out), for the exposure.
     lit_light: Vec<f32>,
@@ -498,6 +501,8 @@ pub struct Stats {
     pub tufts: usize,
     pub smoke: usize,
     pub flames: usize,
+    /// Half sticks of living trees' twigs drawn (see `Living::twigs`).
+    pub twigs: usize,
     pub exposure: f32,
     /// Living figures drawn, their bones (and ground shadows), and the CPU
     /// time spent making them, µs (0 on the web).
@@ -534,6 +539,7 @@ pub struct Renderer {
     composite_layout: wgpu::BindGroupLayout,
     block_pipe: wgpu::RenderPipeline,
     tuft_pipe: wgpu::RenderPipeline,
+    twig_pipe: wgpu::RenderPipeline,
     smoke_pipe: wgpu::RenderPipeline,
     flame_pipe: wgpu::RenderPipeline,
     composite_pipe: wgpu::RenderPipeline,
@@ -696,11 +702,11 @@ impl Renderer {
         // shows, for the figures (`Native::surface`); smoke and flames,
         // blended, draw into the colour alone, in passes of their own
         // (WebGL2 can't blend one target and not another).
-        let sprite_pipe = |entry: &str, (blend, write): (Option<wgpu::BlendState>, bool), surface: bool| {
+        let sprite_pipe_from = |vertex: &str, entry: &str, (blend, write): (Option<wgpu::BlendState>, bool), surface: bool| {
             device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
                 label: Some(entry),
                 layout: Some(&sprite_pl),
-                vertex: wgpu::VertexState { module: &module, entry_point: Some("vs_sprite"), compilation_options: Default::default(), buffers: &[Some(instance_layout.clone())] },
+                vertex: wgpu::VertexState { module: &module, entry_point: Some(vertex), compilation_options: Default::default(), buffers: &[Some(instance_layout.clone())] },
                 primitive: wgpu::PrimitiveState::default(),
                 depth_stencil: Some(wgpu::DepthStencilState {
                     format: DEPTH_FORMAT,
@@ -723,7 +729,10 @@ impl Renderer {
                 cache: None,
             })
         };
+        let sprite_pipe = |entry: &str, mode: (Option<wgpu::BlendState>, bool), surface: bool| sprite_pipe_from("vs_sprite", entry, mode, surface);
         let block_pipe = sprite_pipe("fs_block", opaque, true);
+        // Twigs: their own quad round a cell's middle (shader.wgsl `vs_twig`).
+        let twig_pipe = sprite_pipe_from("vs_twig", "fs_twig", opaque, true);
         let tuft_pipe = sprite_pipe("fs_tuft", opaque, true);
         let smoke_pipe = sprite_pipe("fs_smoke", over, false);
         let flame_pipe = sprite_pipe("fs_flame", add, false);
@@ -770,7 +779,7 @@ impl Renderer {
         let figures = figures::Figures::new(&device, &globals);
         Renderer {
             device, queue, width, height, out_format, globals, sprite_group, composite_layout,
-            block_pipe, tuft_pipe, smoke_pipe, flame_pipe, composite_pipe, bloom_across_pipe, bloom_down_pipe,
+            block_pipe, tuft_pipe, twig_pipe, smoke_pipe, flame_pipe, composite_pipe, bloom_across_pipe, bloom_down_pipe,
             native: None, instances: None, block_cache: None, block_groups: None, world_box: None, target: None, current_exposure: None, current_day: 1.0, current_middle: None, last_tick: 0,
             exposure: Exposure::default(), grade: Grade::default(), light_curve: 0.6, sky_light_w_m2: None, stats: Stats::default(), living: fv_draw::Living::default(), time_offset_s: 0.0, figures, min_figure_px: 3.0, figure_look: FigureLook::default(), figure_radii: Default::default(), hold_poses: false, frame_key: None, frame_cache: None, uploaded: None,
             sky: Sky::afternoon(), sky_pipe,
@@ -839,7 +848,7 @@ impl Renderer {
         // Covers, foliage and whether there's wind go into the sprites
         // themselves (figures don't): a change makes them again.
         let l = &self.living;
-        if l.covers != living.covers || l.foliage != living.foliage || (self.wind_speed() > 0.0) != (living.wind.xy != [0.0; 2]) { self.forget_frame() }
+        if l.covers != living.covers || l.foliage != living.foliage || l.twigs != living.twigs || (self.wind_speed() > 0.0) != (living.wind.xy != [0.0; 2]) { self.forget_frame() }
         self.living = living
     }
 
@@ -1084,7 +1093,7 @@ impl Renderer {
         let kept = chunks.iter().fold((0, 0), |a, c| (a.0 + c.1 as usize, a.1 + c.2 as usize));
         // (Lifted: by a flatter curve, or by adapting below the usual floor.)
         let adapted = self.exposure.adapt && (dim_curve < self.light_curve - 1e-3 || exposure < self.exposure.min_w_m2 * 0.99);
-        self.stats = Stats { blocks: frame.blocks.len() + kept.0, tufts: frame.tufts.len() + kept.1, smoke: frame.smoke.len(), flames: frame.flames.len(), exposure, kept_sprites, sprite_cpu_us, adapted, dim_curve, night_fill: frame.night_fill, low_sky: look.low_sky(), ..Stats::default() };
+        self.stats = Stats { blocks: frame.blocks.len() + kept.0, tufts: frame.tufts.len() + kept.1, smoke: frame.smoke.len(), flames: frame.flames.len(), twigs: frame.twigs.len(), exposure, kept_sprites, sprite_cpu_us, adapted, dim_curve, night_fill: frame.night_fill, low_sky: look.low_sky(), ..Stats::default() };
 
         let native_size = [self.width.div_ceil(scale), self.height.div_ceil(scale)];
         self.ensure_native(native_size);
@@ -1127,14 +1136,14 @@ impl Renderer {
         };
         self.queue.write_buffer(&self.globals, 0, bytemuck::bytes_of(&globals));
 
-        // All sprites in one buffer: blocks, tufts, smoke, flames (sent
-        // again only when they were made again).
-        let ranges = {
+        // All sprites in one buffer: twigs, blocks, tufts, smoke, flames
+        // (sent again only when they were made again).
+        let [twig_range, ranges @ ..] = {
             let mut start = 0u32;
-            [&frame.blocks, &frame.tufts, &frame.smoke, &frame.flames].map(|v| { let r = start..start + v.len() as u32; start = r.end; r })
+            [&frame.twigs, &frame.blocks, &frame.tufts, &frame.smoke, &frame.flames].map(|v| { let r = start..start + v.len() as u32; start = r.end; r })
         };
         if key.is_none() || self.uploaded != key || self.instances.is_none() {
-            let all: Vec<Sprite> = [&frame.blocks, &frame.tufts, &frame.smoke, &frame.flames].into_iter().flatten().copied().collect();
+            let all: Vec<Sprite> = [&frame.twigs, &frame.blocks, &frame.tufts, &frame.smoke, &frame.flames].into_iter().flatten().copied().collect();
             let bytes: &[u8] = bytemuck::cast_slice(&all);
             let need = (bytes.len() as u64).max(64);
             if self.instances.as_ref().is_none_or(|(_, cap)| *cap < need) {
@@ -1201,6 +1210,14 @@ impl Renderer {
             pass.set_bind_group(0, &self.sprite_group, &[]);
             pass.set_pipeline(&self.sky_pipe);
             pass.draw(0..3, 0..1);
+            // Twigs first: a block or tuft of the same cell, drawn after
+            // at the same depth, covers them (leaves hide the twig they
+            // grow on; a twig shows in their gaps and between them).
+            if !twig_range.is_empty() {
+                pass.set_vertex_buffer(0, buf.slice(..));
+                pass.set_pipeline(&self.twig_pipe);
+                pass.draw(0..6, twig_range);
+            }
             for (k, (pipe, range)) in [&self.block_pipe, &self.tuft_pipe, &self.smoke_pipe].into_iter().zip(ranges.clone()).enumerate() {
                 // Living figures between the tufts and the smoke, in their own
                 // passes (none: nothing changes); the smoke in a pass of its
@@ -1690,6 +1707,13 @@ impl Renderer {
             let list = if c.kind == POROUS { &mut f.tufts } else { &mut f.blocks };
             list.push(sprite);
         }
+        // Living trees' twigs and branches (WO28, view only): see `twig_sprites`.
+        if !self.living.twigs.is_empty() {
+            let wood = colours[fv_core::substance::WOOD as usize];
+            let wood = match view.tint { Some(t) => [wood[0] * t[0], wood[1] * t[1], wood[2] * t[2]], None => wood };
+            let fire_at = |j: usize| fires.as_ref().map_or(0, |f| (f.weight(j % (nx * ny)) * 15.0).round() as i32);
+            f.twigs = twig_sprites(view, &self.living.twigs, wood, mean_light, &|j| light_at(j), &fire_at);
+        }
         // Falling pieces: each cell drawn at the nearest whole cell (a piece
         // turned partway shows as quarter-turn pixel art), lit like the
         // scene's surfaces on average.
@@ -1732,6 +1756,79 @@ impl Renderer {
         if !f.seen_light.is_empty() { f.seen_middle = Some(percentile(&f.seen_light, ADAPT_PERCENTILE)) }
         f
     }
+}
+
+/// Living trees' twigs and branches as sprites (WO28, view only): each
+/// stick from a cell's middle to its parent's ([`fv_draw::Twig`]) as two
+/// halves, each a sprite of the cell it lies in, with that cell's depth
+/// and light, so the leaves of a cell hide the half stick inside it and
+/// the cells in front of it hide it as they hide each other. Drawn as a
+/// dark line of pixels on screen (shader.wgsl `fs_twig`), as wide as the
+/// wood against an art pixel: thinner than one, as a sparser dither.
+/// Nothing for a cell drawn as solid (a trunk's wood shows as itself), for
+/// wood off a thin stick's middle line, or outside the dense cells.
+fn twig_sprites(view: &View, twigs: &[fv_draw::Twig], wood: [f32; 3], mean_light: [f32; 3], light_at: &dyn Fn(usize) -> Option<[f32; 3]>, fire_at: &dyn Fn(usize) -> i32) -> Vec<Sprite> {
+    use fv_draw::Twig;
+    let (nx, ny, nz) = (view.nx as i32, view.ny as i32, view.nz as i32);
+    let at = view.at;
+    let index = |c: [i32; 3]| {
+        let p = [c[0] - at[0], c[1] - at[1], c[2] - at[2]];
+        (p[0] >= 0 && p[1] >= 0 && p[2] >= 0 && p[0] < nx && p[1] < ny && p[2] < nz).then(|| ((p[2] * ny + p[1]) * nx + p[0]) as usize)
+    };
+    // A cell's light as its tuft would be lit (the smoothed light of a seen
+    // surface); a cell inside the crown, the mean of its seen neighbours'
+    // (one cell's own is a few random packets), else its own; in open air,
+    // where the sim keeps none, the scene's mean light (as falling pieces).
+    let light = |j: usize, c: [i32; 3]| -> [f32; 3] {
+        if let Some(l) = light_at(j) { return l }
+        let (mut sum, mut n) = ([0.0f32; 3], 0);
+        for d in Twig::NEIGHBOURS {
+            if let Some(l) = index([c[0] + d[0] as i32, c[1] + d[1] as i32, c[2] + d[2] as i32]).and_then(light_at) {
+                for k in 0..3 { sum[k] += l[k] }
+                n += 1;
+            }
+        }
+        let own = view.cells[j].light;
+        if n > 0 { sum.map(|v| v / n as f32) } else if own.iter().sum::<f32>() > 0.0 { own } else { mean_light }
+    };
+    let pattern = PATTERN[fv_core::substance::WOOD as usize] as i32;
+    let mut out = Vec::new();
+    // One half stick: in cell `c`, toward `d` (cells; 0 for a dot), and
+    // whether it draws the pixel halfway.
+    let mut half = |c: [i32; 3], d: [i32; 3], own_mid: bool, wide: f32| {
+        let Some(j) = index(c) else { return };
+        if view.cells[j].kind == SOLID { return }
+        let l = light(j, c);
+        let packed = (d[0] + 1) as u32 | ((d[1] + 1) as u32) << 2 | ((d[2] + 1) as u32) << 4;
+        out.push(Sprite {
+            cell: [c[0], c[1], c[2], pattern << 8 | fire_at(j) << FIRE_NEAR_SHIFT],
+            albedo: [wood[0], wood[1], wood[2], wide],
+            light: [l[0], l[1], l[2], 0.0],
+            glow: [0.0; 4],
+            mirror: [0.0; 4],
+            living: [packed, own_mid as u32, 0, 0],
+        });
+    };
+    for t in twigs {
+        // How wide it shows, in pixels: a cell is two of them high.
+        // (Figures' lengths: 10 cm times `K` is a cell.)
+        let cells = t.thick_um as f32 / 100_000.0 * figures::K;
+        let wide = 2.0 * cells;
+        match t.parent {
+            Twig::FOOT => half(t.at, [0; 3], true, wide),
+            // Off a stick's middle line: real wood only when the stick is
+            // as thick as the cell (else the line through its neighbours
+            // stands for it).
+            Twig::BESIDE => if cells >= 1.0 { half(t.at, [0; 3], true, wide) },
+            p => {
+                let Some(o) = Twig::NEIGHBOURS.get(p as usize) else { continue };
+                let o = o.map(|v| v as i32);
+                half(t.at, o, true, wide);
+                half([t.at[0] + o[0], t.at[1] + o[1], t.at[2] + o[2]], o.map(|v| -v), false, wide);
+            }
+        }
+    }
+    out
 }
 
 /// Tufts more than this many cells from solid support sway as much as at it.

@@ -25,4 +25,6 @@ pollster = "0.4"
 
 [dev-dependencies]
 fv-core = { path = "../fv-core" }
+# WO25's plants: a grown birch for the `twigs` example.
+fv-plants = { path = "../fv-plants" }
 png = "0.17"

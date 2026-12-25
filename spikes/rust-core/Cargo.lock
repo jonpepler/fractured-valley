@@ -375,6 +375,7 @@ dependencies = [
  "font8x8",
  "fv-core",
  "fv-draw",
+ "fv-plants",
  "png",
  "pollster",
  "wgpu",

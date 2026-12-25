@@ -948,6 +948,105 @@ fn fs_tuft(v: VOut) -> SpriteOut {
     return out;
 }
 
+// ---------------------------------------------------------------------------
+// Twigs and branches of living trees (WO28, view only; lib.rs
+// `twig_sprites`). Each sprite is half a stick: from its cell's middle
+// toward a neighbour (`living.x`: the offset + 1 in 2 bits each of x, y, z;
+// all 1 for a dot), to halfway, the pixel halfway drawn by the half that
+// says so (`living.y`). `albedo.w` is how wide the wood is, art pixels.
+//
+// The line runs between cells' middles on screen, each the pixel at its
+// sprite's anchor + (1, 1), so both halves pick the same pixels and the
+// pattern is the world's (from the origin): it doesn't crawl as the camera
+// pans. Thinner than a pixel, it is a sparser run of pixels (an ordered
+// dither along the line's main direction, counted from the world's origin,
+// so the pixels left out are spread evenly), never none.
+
+@vertex
+fn vs_twig(@builtin(vertex_index) vi: u32, inst: Inst) -> VOut {
+    var corners = array<vec2<f32>, 6>(vec2(0., 0.), vec2(1., 0.), vec2(0., 1.), vec2(1., 0.), vec2(1., 1.), vec2(0., 1.));
+    let c = corners[vi];
+    let x = inst.cell.x;
+    let y = inst.cell.y;
+    let z = inst.cell.z;
+    let anchor = vec2<i32>(2 * (x - y), x + y - 2 * z) + g.origin;
+    // Half a stick reaches 2 pixels from the middle at most, a wide one
+    // half its width more.
+    let m = 3.0 + ceil(0.5 * max(inst.albedo.w, 1.0));
+    let px = vec2<f32>(anchor) + vec2<f32>(1.0 - m) + c * (2.0 * m + 1.0);
+    let size = vec2<f32>(g.native_size);
+    var out: VOut;
+    // The depth of its cell, as the cell's sprite (vs_sprite).
+    let depth = (f32(x + y + z) - g.depth_off + f32(z) / 4096.0 + 1.0) / g.depth_div;
+    out.pos = vec4<f32>(px.x / size.x * 2.0 - 1.0, 1.0 - px.y / size.y * 2.0, depth, 1.0);
+    out.cell = inst.cell;
+    out.anchor = anchor;
+    out.albedo = inst.albedo;
+    out.light = inst.light;
+    out.glow = inst.glow;
+    out.mirror = inst.mirror;
+    out.living = inst.living;
+    return out;
+}
+
+// Below a pixel wide, the share of a stick's pixels drawn: as the square
+// root of its width (a 6 mm twig at 10 cm cells about half, a 2 cm branch
+// about three in four), never fewer than this.
+const TWIG_LEAST: f32 = 0.25;
+// The dither along a stick: each run of 8 pixels keeps them in this order.
+const TWIG_STEPS = array<f32, 8>(0., 4., 2., 6., 1., 5., 3., 7.);
+
+fn twig_colour(v: VOut) -> vec4<f32> {
+    let q = vec2<i32>(floor(v.pos.xy)) - g.origin;
+    let a = v.anchor - g.origin + vec2<i32>(1, 1);
+    let o = vec3<i32>(i32(v.living.x & 3u), i32((v.living.x >> 2u) & 3u), i32((v.living.x >> 4u) & 3u)) - vec3<i32>(1);
+    let d = vec2<i32>(2 * (o.x - o.y), o.x + o.y - 2 * o.z);
+    let wide = max(v.albedo.w, 1.0);
+    // How far along (0 at this cell's middle, 1 at the other's) and how
+    // far off the line, pixels, across its main direction.
+    var t = 0.0;
+    var off = 0.0;
+    // Which pixel along it, for the dither (a dot: the 4×4 one).
+    var step = bayer(q);
+    if d.x == 0 && d.y == 0 {
+        // A dot: along the line of sight, or a lone piece of thick wood.
+        off = length(vec2<f32>(q - a));
+        if off > 0.5 * wide { discard; }
+    } else {
+        if abs(d.x) >= abs(d.y) {
+            t = f32(q.x - a.x) / f32(d.x);
+            off = f32(q.y - a.y) - t * f32(d.y);
+            step = (TWIG_STEPS[q.x & 7] + 0.5) / 8.0;
+        } else {
+            t = f32(q.y - a.y) / f32(d.y);
+            off = f32(q.x - a.x) - t * f32(d.x);
+            step = (TWIG_STEPS[q.y & 7] + 0.5) / 8.0;
+        }
+        if t < 0.0 || t > 0.5 { discard; }
+        if t == 0.5 && v.living.y == 0u { discard; }
+        if off < -0.5 * wide || off >= 0.5 * wide { discard; }
+    }
+    let keep = clamp(sqrt(v.albedo.w), TWIG_LEAST, 1.0);
+    if step >= keep { discard; }
+    // Bark, lit by its cell's light as a cell's faces are (between a top's
+    // and a side's shading: it is round), a little rough.
+    let shade = 0.85 * mix(1.0, RAMP[hash4(q.x, q.y, 37, 0) & 7u], 0.3);
+    let col = v.albedo.rgb * shown(v.light.rgb) * shade;
+    // (No outline: it would draw every twig as a thick dark line.)
+    return vec4<f32>(col, 0.5);
+}
+
+@fragment
+fn fs_twig(v: VOut) -> SpriteOut {
+    var out: SpriteOut;
+    fire_near = f32((v.cell.w >> FIRE_NEAR_SHIFT) & 15) / 15.0;
+    out.colour = twig_colour(v);
+    let c = vec3<f32>(v.cell.xyz) + vec3<f32>(0.5);
+    out.colour = vec4<f32>(hazed(out.colour.rgb, c.x + c.y + c.z, c.z), out.colour.a);
+    out.surface = pack_depth(v.pos.z);
+    return out;
+}
+
 // Smoke: soot (dark) and mist (white) in one cell, as a translucent cube lit by
 // the light in that cell. `albedo.w` is the optical depth through the cell.
 @fragment
