@@ -24,6 +24,7 @@ pub mod light;
 pub mod live;
 pub mod near;
 pub mod nursery;
+pub mod perch;
 /// The weather interface, shared with rot and wildlife.
 pub use fv_weather as planet;
 pub mod replay;

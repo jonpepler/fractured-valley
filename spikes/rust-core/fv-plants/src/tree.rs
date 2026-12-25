@@ -370,7 +370,7 @@ pub struct Tree {
 enum Probe { Free, Own(u16, u8, u8), Blocked }
 
 /// The cells each node occupies (derived from the graph).
-type Own = HashMap<usize, (u16, u8, u8)>;
+pub(crate) type Own = HashMap<usize, (u16, u8, u8)>;
 
 /// Cells a segment grows in once the graph has this many nodes: 2–5
 /// (coarser as the tree grows, so a mature tree stays within the budget).
@@ -401,7 +401,7 @@ impl Tree {
         }
         s
     }
-    fn axis(&self, starts: &[[i64; 3]], i: usize, k: usize) -> [i64; 3] { add3(starts[i], scale3(DIRS[self.nodes[i].dir as usize], k as i64)) }
+    pub(crate) fn axis(&self, starts: &[[i64; 3]], i: usize, k: usize) -> [i64; 3] { add3(starts[i], scale3(DIRS[self.nodes[i].dir as usize], k as i64)) }
     fn end(&self, starts: &[[i64; 3]], i: usize) -> [i64; 3] { self.axis(starts, i, self.nodes[i].len as usize - 1) }
 
     /// The cells node `i` stepped over to go on from its parent's tip (a
@@ -475,7 +475,7 @@ impl Tree {
     /// axis, which that axis stepped over or claimed as a ring, is the
     /// axis's. (Not one of another branch's: shedding the axis would cut a
     /// living twig off.) Returns the map and each node's cells.
-    fn footprint(&self, w: &World, starts: &[[i64; 3]]) -> (Own, Vec<Vec<([i64; 3], u8)>>) {
+    pub(crate) fn footprint(&self, w: &World, starts: &[[i64; 3]]) -> (Own, Vec<Vec<([i64; 3], u8)>>) {
         let mut m = Own::new();
         let mut per: Vec<Vec<([i64; 3], u8)>> = vec![Vec::new(); self.nodes.len()];
         let put = |m: &mut Own, per: &mut Vec<Vec<([i64; 3], u8)>>, i: usize, c: [i64; 3], kind: u8, pos: u8| {
@@ -889,7 +889,7 @@ pub fn decode_seeds(b: &[u8]) -> Option<(Vec<Seed>, usize)> {
 }
 
 /// Dry mass of `kind` tissue in cell `c` (0 if the cell holds something else).
-fn mass_as(w: &World, c: [i64; 3], kind: u8) -> i64 {
+pub(crate) fn mass_as(w: &World, c: [i64; 3], kind: u8) -> i64 {
     if !w.inside(c[0], c[1], c[2]) { return 0 }
     let cell = w.get(c[0] as usize, c[1] as usize, c[2] as usize);
     if is_kind(cell.substance, kind) { cell.solid_mass().0.max(0) } else { 0 }
