@@ -5,7 +5,7 @@
 
 use crate::{blit, sky_of, text, write_png, GROUND};
 use fv_core::{cell::Cell, sim::Sim, substance::{GRASS, SOIL}, view::Viewer};
-use fv_draw::{Hint, Living, Mark};
+use fv_draw::{Figure, Hint, Living, Mark};
 use fv_render::{Camera, Renderer};
 use fv_wildlife::{coat::coat, draw, sim::{Sim as Wild, EPOCH}, species::{FOX_I, HARE_I, ROE_I}, units::DAY};
 
@@ -100,4 +100,53 @@ pub fn run(name: &str, out: &str) {
     let path = format!("{out}/figure_lab-coats-{name}.png");
     write_png(&path, wide, high, &img);
     println!("{path}");
+}
+
+/// `faces`: every kind and age coming toward us, by heading and by what it is
+/// doing, by day. Writes figure_lab-faces.png.
+pub fn faces(out: &str) {
+    let who: [(&str, u8, u32, u32); 13] = [("Roe, July", ROE_I, 195, 1_500), ("Roe, January", ROE_I, 14, 1_500), ("Kid, 1 day", ROE_I, 151, 1), ("Kid, 6 weeks", ROE_I, 192, 42), ("Kid, 5 months", ROE_I, 300, 150),
+        ("Fox, July", FOX_I, 195, 1_500), ("Fox, January", FOX_I, 14, 1_500), ("Cub, 5 weeks", FOX_I, 108, 35), ("Cub, 3 months", FOX_I, 163, 90),
+        ("Hare", HARE_I, 180, 1_500), ("Leveret, 5 weeks", HARE_I, 135, 35), ("Person", 99, 0, 0), ("Child, 1.1 m", 98, 0, 0)];
+    let mut shots: Vec<(String, f32, Hint, u8)> = [-135.0, -90.0, -60.0, -40.0, -20.0, 0.0, 30.0, 75.0, 110.0, 180.0].iter().map(|&a| (format!("walk {a:.0}"), a, Hint::Walk, 100)).collect();
+    shots.extend([(Hint::Stand, "stand"), (Hint::Graze, "graze"), (Hint::Alert, "alert"), (Hint::Flee, "flee"), (Hint::Eat, "eat")].map(|(h, n)| (n.to_string(), 0.0, h, 0)));
+    let (nw, nh, scale) = (36u32, 44u32, 4u32);
+    let (pw, ph) = (nw * scale, nh * scale);
+    let t = fv_core::units::celsius(15);
+    let mut w = fv_core::world::World::new(64, 64, 24, 7, t);
+    let soil = Cell::solid_of(SOIL, 1000, 150, t, &w.subs.clone());
+    for y in 0..64 { for x in 0..64 { for z in 0..4 { w.set(x, y, z, soil) } } }
+    let mut sim = Sim::new(w, sky_of("clear"));
+    for _ in 0..10 { sim.step() }
+    let view = Viewer::new().view_sim(&sim);
+    let mut r = Renderer::new_headless(pw, ph).expect("GPU");
+    r.set_sky(&sim.sky);
+    r.exposure.sky_w_m2 = Some((sim.sky.sun_w_m2 + sim.sky.sky_w_m2) as f32);
+    r.sky_light_w_m2 = Some(sim.sky.sky_w_m2 as f32);
+    let (wide, high) = (110 + shots.len() as u32 * (pw + 2), 20 + who.len() as u32 * (ph + 2));
+    let mut img = [0x16, 0x14, 0x1a, 255].repeat((wide * high) as usize);
+    for (k, s) in shots.iter().enumerate() { text(&mut img, wide, 114 + k as u32 * (pw + 2), 5, &s.0, 1, [0xf0, 0xd0, 0x80]) }
+    for (n, &(name, sp, doy, age_d)) in who.iter().enumerate() {
+        let y = 20 + n as u32 * (ph + 2);
+        text(&mut img, wide, 4, y + 60, name, 1, [0xf0, 0xe8, 0xd8]);
+        for (k, (_, deg, hint, phase)) in shots.iter().enumerate() {
+            let a = std::f32::consts::FRAC_PI_4 - deg.to_radians();
+            let facing = [a.cos(), a.sin()];
+            let f = if sp >= 98 {
+                Figure { id: 1, at: [32.0, 32.0, GROUND], facing, hint: *hint, phase: *phase, size: if sp == 99 { 17.0 } else { 11.0 }, colours: crate::pose::person_colours(2), ..Figure::default() }
+            } else {
+                let mut wild = Wild::new(3, 10, 8);
+                wild.tick = EPOCH + (3 * 365 + doy) * DAY;
+                let id = wild.place(sp, true, age_d, 4_000, 3_000);
+                let mut f = draw::animal_figure(&wild, &wild.animals[wild.index_of(id).unwrap()]);
+                (f.at, f.facing, f.hint, f.phase) = ([32.0, 32.0, GROUND], facing, *hint, *phase);
+                f.joints = draw::joints(sp, &f, &|_, _| GROUND);
+                f
+            };
+            r.set_living(Living { figures: vec![f], ..Living::default() });
+            let px = r.render(&view, &Camera { centre: [32, 32, GROUND as i32 + if matches!(sp, 98 | 99) { 8 } else { 3 }], scale });
+            blit(&mut img, wide, &px, pw, ph, 110 + k as u32 * (pw + 2), y);
+        }
+    }
+    write_png(&format!("{out}/figure_lab-faces.png"), wide, high, &img);
 }

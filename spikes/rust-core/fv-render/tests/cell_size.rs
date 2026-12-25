@@ -54,23 +54,23 @@ fn an_animal_is_drawn_as_long_as_it_is_at_any_cell_size() {
         ("hare", "resting") => [49.0, 40.0],
         ("hare", "asleep") => [49.0, 30.0],
         ("hare", "dead") => [85.0, 50.0],
-        ("hare", "walking") => [71.0, 95.0],
-        ("hare", "running") => [57.0, 90.0],
+        ("hare", "walking") => [71.0, 83.0],
+        ("hare", "running") => [64.0, 80.0],
         ("fox", "resting") => [64.0, 60.0],
         ("fox", "asleep") => [49.0, 50.0],
         ("fox", "dead") => [85.0, 40.0],
-        ("fox", "walking") => [71.0, 70.0],
-        ("fox", "running") => [71.0, 75.0],
+        ("fox", "walking") => [78.0, 80.0],
+        ("fox", "running") => [78.0, 85.0],
         ("fawn", "resting") => [49.0, 50.0],
         ("fawn", "asleep") => [49.0, 40.0],
         ("fawn", "dead") => [64.0, 40.0],
-        ("fawn", "walking") => [64.0, 65.0],
-        ("fawn", "running") => [64.0, 65.0],
+        ("fawn", "walking") => [67.0, 72.0],
+        ("fawn", "running") => [67.0, 72.0],
         ("roe", "resting") => [85.0, 90.0],
         ("roe", "asleep") => [85.0, 60.0],
         ("roe", "dead") => [113.0, 70.0],
-        ("roe", "walking") => [120.0, 130.0],
-        ("roe", "running") => [113.0, 130.0],
+        ("roe", "walking") => [124.0, 135.0],
+        ("roe", "running") => [117.0, 135.0],
         ("tit", "resting") => [21.0, 30.0],
         ("tit", "asleep") => [35.0, 30.0],
         ("tit", "dead") => [42.0, 20.0],
@@ -93,6 +93,22 @@ fn an_animal_is_drawn_as_long_as_it_is_at_any_cell_size() {
         }
     }
     assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// So is a head coming toward us, that stands out to the sides of its body.
+#[test]
+fn a_head_coming_toward_us_is_as_large_at_any_cell_size() {
+    let (mut r, v) = scene();
+    let red = [230, 30, 20];
+    let mut got = Vec::new();
+    for (who, plan, cm, shape, want) in [("hare", Plan::Quadruped, 58.0, Shape { ears: 250, tail: 30, legs: 140, ..Shape::default() }, [21.2, 72.0]), ("fox", Plan::Quadruped, 68.0, Shape { bushy_tail: true, ..Shape::default() }, [21.2, 85.0]),
+        ("roe", Plan::Quadruped, 115.0, Shape::default(), [42.4, 125.0]), ("person", Plan::Biped, 170.0, Shape::default(), [56.5, 180.0])] {
+        let mut f = Figure { id: 1, plan, at: [20.0 * K, 20.0 * K, 4.0 * K], hint: Hint::Walk, phase: 40, size: cm / 10.0 * K, colours: [red; 7], facing: [0.7071, 0.7071], shape, marks: vec![(Mark::Legs, red), (Mark::Throat, red), (Mark::EarTips, red)], ..Figure::default() };
+        f.joints = standin::pose(&f);
+        let size = drawn(&mut r, &v, f);
+        if (size[0] - want[0]).abs() > 7.6 || (size[1] - want[1]).abs() > 10.6 { got.push(format!("{who}: {size:?} cm, not {want:?}")) }
+    }
+    assert!(got.is_empty(), "{got:#?}");
 }
 
 /// The line round one in an outlined look is as wide, and its shadow as

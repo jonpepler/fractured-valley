@@ -480,6 +480,11 @@ fn main() {
     if args.len() >= 3 && args[1] == "motion" {
         if args[2] == "feet" { return motion::feet() }
         if matches!(args[2].as_str(), "flight" | "flights" | "twigs") { return motion::flight(&args.iter().position(|a| a == "--out").map_or(".".to_string(), |i| args[i + 1].clone()), &args[2]) }
+        if args[2] == "comers" {
+            let get = |k: &str| args.iter().position(|a| a == k).map(|i| args[i + 1].as_str());
+            return motion::coming_film(get("--out").unwrap_or("."), get("--only"), args.iter().any(|a| a == "--game"), args.iter().any(|a| a == "--turns"));
+        }
+        if args[2] == "toward" { return motion::toward(&args.iter().position(|a| a == "--out").map_or(".".to_string(), |i| args[i + 1].clone())) }
         if args[2] == "change" {
             let out = args.iter().position(|a| a == "--out").map_or(".", |i| args[i + 1].as_str());
             return motion::change(out, args.get(3).map(|a| a.as_str()).filter(|a| !a.starts_with("--")));
@@ -508,6 +513,7 @@ fn main() {
         if args[2] == "tit" { return zoom::tit(&args[4]) }
         return zoom::run(&args[2], &args.iter().position(|a| a == "--out").map_or(".".to_string(), |i| args[i + 1].clone()));
     }
+    if args.len() >= 2 && args[1] == "faces" { return coats::faces(&args.iter().position(|a| a == "--out").map_or(".".to_string(), |i| args[i + 1].clone())) }
     if args.len() >= 3 && args[1] == "coats" {
         return coats::run(&args[2], &args.iter().position(|a| a == "--out").map_or(".".to_string(), |i| args[i + 1].clone()));
     }

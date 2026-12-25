@@ -860,8 +860,8 @@ fn aloft(joints: &[[f32; 3]], fl: [f32; 2], art: f32, forward: f32, cap_forward:
     let to = (fl[0] + fl[1]) * std::f32::consts::FRAC_1_SQRT_2;
     if to.abs() > crate::small_looks::END_ON {
         let stripe = mark(Mark::Throat).unwrap_or(breast);
-        let parts = if to > 0.0 { [(0.0, 1.0, cap), (-1.0, 0.0, cheek), (0.0, 0.0, stripe), (1.0, 0.0, cheek), (-1.0, -1.0, breast), (0.0, -1.0, stripe), (1.0, -1.0, breast)] }
-            else { [(0.0, 1.0, cap), (-1.0, 0.0, back), (0.0, 0.0, back), (1.0, 0.0, back), (0.0, -1.0, tail), (0.0, 0.0, back), (0.0, 1.0, cap)] };
+        let parts = if to > 0.0 { vec![(-1.0, 1.0, cap), (0.0, 1.0, cap), (1.0, 1.0, cap), (-1.0, 0.0, cheek), (0.0, 0.0, stripe), (1.0, 0.0, cheek), (-1.0, -1.0, breast), (0.0, -1.0, breast), (1.0, -1.0, breast)] }
+            else { vec![(0.0, 1.0, cap), (-1.0, 0.0, back), (0.0, 0.0, back), (1.0, 0.0, back), (0.0, -1.0, tail)] };
         return parts.into_iter().map(|(col, row, c)| {
             let (ax, ay) = ((sx + col * art - 2.0 * (body[0] - body[1])) * 0.25, (sy - art - row * art - (body[0] + body[1] - 2.0 * body[2])) * 0.5);
             // (Proud of the roots of its wings.)
@@ -913,7 +913,12 @@ fn perched(joints: &[[f32; 3]], fl: [f32; 2], size: f32, art: f32, cap_forward: 
         parts.extend([(fl, 0.0, 0.0, 1.0, back), (fl, 0.6, 0.0, 1.0, back), (fl, 1.4, 0.0, 0.0, cap), (fl, 0.6, 0.0, 0.0, breast)]);
     } else {
         parts.extend([(look, 0.6, 0.0, 2.0, cap), (look, 0.1, 0.0, 2.0, cap), (look, 0.45, 0.6, 1.0, cheek), (look, 0.45, -0.6, 1.0, cheek), (fl, 0.0, 0.0, 1.0, back), (fl, -0.3, 0.6, 1.0, back), (fl, -0.3, -0.6, 1.0, back)]);
-        parts.extend([(fl, 0.5, 0.6, 0.0, breast), (fl, 0.5, -0.6, 0.0, breast), (fl, 0.45, 0.0, 0.0, stripe.unwrap_or(breast))]);
+        // Facing us, its cap right across and its breast unbroken, or it is
+        // a black bar between two pale ones and no face.
+        let to = |v: [f32; 2]| (v[0] + v[1]) * std::f32::consts::FRAC_1_SQRT_2 > crate::small_looks::END_ON;
+        let facing_us = to(look) && to(fl);
+        if facing_us { parts.extend([(look, 0.45, 0.6, 2.0, cap), (look, 0.45, -0.6, 2.0, cap)]) }
+        parts.extend([(fl, 0.5, 0.6, 0.0, breast), (fl, 0.5, -0.6, 0.0, breast), (fl, 0.45, 0.0, 0.0, stripe.filter(|_| !facing_us).unwrap_or(breast))]);
         if let Some(c) = stripe { parts.push((look, 0.7, 0.0, 1.0, c)) }
     }
     parts.extend([(fl, -0.05, 0.6, 0.0, wing), (fl, -0.05, -0.6, 0.0, wing), (fl, -0.1, 0.0, 0.0, back), (fl, -0.7, 0.0, 0.0, wing)]);
@@ -934,6 +939,168 @@ fn perched(joints: &[[f32; 3]], fl: [f32; 2], size: f32, art: f32, cap_forward: 
         ([x + ex + near, y - ex + near, z - (wy - (x + y - 2.0 * z)) * 0.5 + near], c)
     }).collect()
 }
+
+/// A four-legged animal's head: a few art pixels that ride on the body's own
+/// head from frame to frame, over its body when it comes toward us (in line
+/// with its trunk and of one colour with it, it couldn't be seen; the owner:
+/// "they just look headless"), where they nod further than it does as it
+/// goes along ([`FOX_NOD`]). The same head all the way round, a picture for every few
+/// degrees ([`turns`]), each a few art pixels from the next, so that it turns
+/// smoothly. None when it is too small to have room for one,
+/// or far larger than its kind.
+fn head(joints: &[[f32; 3]], fl: [f32; 2], size: f32, kin: Head, ears: bool, going: bool, art: f32) -> Option<Vec<([f32; 3], u8)>> {
+    use fv_draw::quadruped::{HEAD, SHOULDERS, SNOUT};
+    // (Nor for a hare or a fox half as large again as life: these are pictures of theirs.)
+    if size < 2.4 * K || size > 10.0 * K && !matches!(kin, Head::Deer) { return None }
+    let (h, n) = (joints[HEAD], joints[SNOUT]);
+    let d = [n[0] - h[0], n[1] - h[1]];
+    let l = (d[0] * d[0] + d[1] * d[1]).sqrt();
+    let way = seen_from(joints, fl);
+    let to = way.cos();
+    let pictures = turns(kin, size);
+    let face = pictures.iter().find(|p| way.abs().to_degrees() <= p.0).unwrap_or(&pictures[pictures.len() - 1]).1;
+    let mut mid: [f32; 3] = std::array::from_fn(|k| 0.5 * (h[k] + n[k]));
+    let over = (mid[2] - joints[SHOULDERS][2]) / size;
+    let carried = match kin { Head::Fox => Some(FOX_CARRIED), Head::Deer => Some(if over > 0.5 * (DEER_CARRIED[0] + DEER_CARRIED[1]) { DEER_CARRIED[1] } else { DEER_CARRIED[0] }), _ => None };
+    if let (true, Some(c)) = (going, carried) {
+        let (far, all) = if matches!(kin, Head::Fox) { FOX_NOD } else { DEER_NOD };
+        // (Coming toward us, where it would hardly show; from the side it is the body's own.)
+        mid[2] += far * ((over - c) / all).clamp(-1.0, 1.0) * (size / (6.5 * K)).min(1.0) * (to / 0.65).clamp(0.0, 1.0);
+    }
+    // Its head down to feed, there is no chest behind its chin to be in shade.
+    let down = mid[2] < 0.8 * joints[SHOULDERS][2] + 0.2 * joints[fv_draw::quadruped::FL[3]][2];
+    // Coming at us, a grown fox's or deer's an art pixel higher, clear of its chest.
+    if face.len() > 3 && !matches!(kin, Head::Hare) { mid[2] += 0.5 * art * ((to - 0.75) / 0.2).clamp(0.0, 1.0) }
+    // (An even number of columns has its middle between two.)
+    let wide = face[0].len();
+    let half = if wide == 6 { 0.125 * art } else { 0.0 };
+    let at = on_grid([mid[0] + half, mid[1] - half, mid[2]], art, 0.0);
+    let middle = if wide == 6 { 3.0 } else { 1.0 };
+    let left = way < 0.0;
+    // (Its ears are the first row; a grown hare's, pricked, two.)
+    let first = if ears { 0 } else if matches!(kin, Head::Hare) && face.len() == 4 { 2 } else { 1 };
+    let top = if wide == 6 || matches!(kin, Head::Hare) && face.len() == 4 { 2.0 } else { 1.0 };
+    let near = 0.6 * l * to.max(0.0) + 0.5 * K;
+    Some(face.iter().enumerate().flat_map(|(r, row)| row.iter().enumerate().filter(move |(_, l)| **l != b'.' && r >= first && !(down && r > 1 && **l == b'D')).map(move |(c, &letter)| {
+        let c = if !left { c as f32 } else if wide == 6 { 5.0 - c as f32 } else { 2.0 - c as f32 };
+        let x = 0.25 * art * (c - middle);
+        let up = 0.5 * art * (top - r as f32);
+        ([at[0] + x + near, at[1] - x + near, at[2] + up + near], letter)
+    })).collect())
+}
+
+/// Which way we see a head from (radians): 0 straight at us, a quarter turn
+/// looking right, half a turn away. By the way its body faces, and further
+/// only as it looks further aside than [`SWING`]: its head swings with every
+/// stride, and nothing here remembers the last frame.
+fn seen_from(joints: &[[f32; 3]], fl: [f32; 2]) -> f32 {
+    use fv_draw::quadruped::{HEAD, SNOUT};
+    use std::f32::consts::{PI, TAU};
+    let turned = |v: [f32; 2]| (v[0] - v[1]).atan2(v[0] + v[1]);
+    let wrap = |a: f32| (a + PI).rem_euclid(TAU) - PI;
+    let (h, n, body) = (joints[HEAD], joints[SNOUT], turned(fl));
+    let d = [n[0] - h[0], n[1] - h[1]];
+    if d[0].hypot(d[1]) < 1e-3 { return body }
+    let aside = wrap(turned(d) - body);
+    wrap(body + aside - aside.clamp(-SWING, SWING))
+}
+
+/// A picture of a head, from its ears down, and up to how many degrees round
+/// from straight at us it shows.
+type Turn = (f32, &'static [&'static [u8]]);
+
+/// The head of each, looking right (a grown deer's six art pixels across,
+/// centred between the middle two; the others' second is over the head).
+/// Letters: `K` ear tips, `L` pale fur, `E` a deer's ears, `F` fur, `D` fur
+/// in shade, `e` eyes, `N` nose, `W` white.
+fn turns(kin: Head, size: f32) -> &'static [Turn] {
+    let small = size < 4.3 * K;
+    match kin {
+        // The young: ears and a nose are all there is room for.
+        Head::Hare | Head::HareEarsBack if small => &[
+            (10.0, &[b"LDL", b"FNF"]), (55.0, &[b"LDL", b"FFN"]), (115.0, &[b"L..", b"FFN"]), (150.0, &[b"L..", b"FFF"]), (180.0, &[b"LDL", b"FFF"])],
+        Head::Fox if small => &[
+            (9.0, &[b"FDF", b"WNW"]), (22.0, &[b"FDF", b"WWN"]), (55.0, &[b"FDF", b"FWN"]), (110.0, &[b"F..", b"FWN"]), (125.0, &[b"F..", b"FWF"]), (150.0, &[b"K..", b"FFF"]), (180.0, &[b"K.K", b"FFF"])],
+        Head::Hare => &[
+            (8.0, &[b"KDK", b"LDL", b"FFF", b"LNL"]), (18.0, &[b"KDK", b"LDL", b"FFF", b"LFN"]), (50.0, &[b"K.K", b"L.L", b"FFF", b"LFN"]),
+            (110.0, &[b"K..", b"L..", b"FFF", b"LFN"]), (125.0, &[b"K..", b"L..", b"FFF", b"LF."]), (150.0, &[b"K..", b"L..", b"FFF", b".F."]), (180.0, &[b"K.K", b"L.L", b"FFF", b".F."])],
+        // (Laid back as it flees.)
+        Head::HareEarsBack => &[
+            (8.0, &[b"KDK", b"FFF", b"LNL"]), (22.0, &[b"KDK", b"FFF", b"LFN"]), (110.0, &[b"KK.", b"FFF", b"LFN"]),
+            (125.0, &[b"KK.", b"FFF", b"LF."]), (150.0, &[b"KK.", b"FFF", b".F."]), (180.0, &[b"K.K", b"FFF", b".F."])],
+        // (Between its ears shade, not what is behind: its own back there filled
+        // the gap and its ears were gone. Black behind them.)
+        Head::Fox => &[
+            (8.0, &[b"FDF.", b"FFF.", b"WNW.", b".W.."]), (16.0, &[b"FDF.", b"FFF.", b"WWN.", b".W.."]), (24.0, &[b"FDF.", b"FFF.", b"WWN.", b"...."]), (33.0, &[b"FDF.", b"FFF.", b"FWN.", b"...."]),
+            (42.0, &[b"FDF.", b"FFF.", b"FWWN", b"...."]), (55.0, &[b"FDF.", b"FFF.", b".WWN", b"...."]), (105.0, &[b"F...", b"FFF.", b".WWN", b"...."]), (115.0, &[b"F...", b"FFF.", b".WN.", b"...."]),
+            (125.0, &[b"F...", b"FFF.", b".WW.", b"...."]), (135.0, &[b"K...", b"FFF.", b".WW.", b"...."]), (150.0, &[b"K...", b"FFF.", b".F..", b"...."]), (180.0, &[b"K.K.", b"FFF.", b".F..", b"...."])],
+        Head::Deer if size > 8.5 * K => &[
+            (7.0, &[b"E.DD.E", b".EFFE.", b".eFFe.", b".DFFD.", b".DNND.", b".DDDD."]), (12.0, &[b"E.DD.E", b".EFFE.", b".eFFe.", b".DFFD.", b".DFNN.", b".DDDD."]),
+            (17.0, &[b"E.D.E.", b".EFFE.", b".eFFe.", b".DFFD.", b".DFNN.", b"..DDD."]), (22.0, &[b"E.D.E.", b".EFFE.", b".eFFF.", b".DFFF.", b"..FNN.", b"..DD.."]),
+            (27.0, &[b".E..E.", b".EFFE.", b".eFFF.", b".DFFF.", b"..FNN.", b"...D.."]), (32.0, &[b".E..E.", b".EFFE.", b"..eFF.", b"..FFF.", b"..FNN.", b"......"]),
+            (40.0, &[b".E..E.", b".EFFE.", b"..eFF.", b"..FFF.", b"...FN.", b"......"]), (49.0, &[b".E.E..", b".EFE..", b"..eFF.", b"..FFF.", b"...FN.", b"......"]),
+            (58.0, &[b".E.E..", b".EFF..", b"..eFF.", b"..FFN.", b"...F..", b"......"]), (68.0, &[b".E....", b".EFF..", b"..eFF.", b"..FFN.", b"......", b"......"]),
+            (105.0, &[b".E....", b".EFF..", b"..eFF.", b"..FFFN", b"......", b"......"]), (118.0, &[b".E....", b".EFF..", b"..eFF.", b"..FFN.", b"......", b"......"]),
+            (130.0, &[b".E....", b".EFF..", b"..FFF.", b"..FF..", b"......", b"......"]), (150.0, &[b".E....", b".EFF..", b"..FF..", b"..FF..", b"......", b"......"]),
+            (180.0, &[b".E..E.", b"..FF..", b"..FF..", b"..FF..", b"......", b"......"])],
+        Head::Deer => &[
+            (10.0, &[b"EDE", b"FFF", b".N."]), (55.0, &[b"EDE", b"FFF", b".FN"]), (115.0, &[b"E..", b"FFF", b".FN"]), (150.0, &[b"E..", b"FFF", b".F."]), (180.0, &[b"EDE", b"FFF", b".F."])],
+    }
+}
+
+/// Whose head it is.
+#[derive(Copy, Clone, Debug)]
+enum Head { Hare, HareEarsBack, Fox, Deer }
+
+/// How far from the way it faces its head may swing and be drawn as if it
+/// hadn't: 20 degrees.
+const SWING: f32 = 0.349;
+
+/// EXAGGERATED: how much further its head goes up and down in its stride than
+/// the body's own (cells either way), and by how much higher or lower than it
+/// mostly is for all of that (lengths of the animal). With its own, a little
+/// over an art pixel in all: under one, the pixels can round it away and the
+/// face stays still; much over, it bounces. Up when the body carries its head higher over
+/// its shoulders than it does on the whole (lengths of the animal: a deer's
+/// by fv-body, and as the wildlife is posed): the two nod at different times
+/// in the stride.
+const FOX_NOD: (f32, f32) = (0.45 * K, 0.01);
+const DEER_NOD: (f32, f32) = (0.3 * K, 0.015);
+const FOX_CARRIED: f32 = 0.192;
+const DEER_CARRIED: [f32; 2] = [0.196, 0.262];
+
+/// A person's head as they come toward us: hair, and under it a face of the
+/// skin's own colour, three art pixels across, its hair to the back of the
+/// head at a slant. Letters: `H` hair, `S` skin, `s` skin in the shade of
+/// the brow and jaw. None when they look elsewhere or lean right over.
+fn face(joints: &[[f32; 3]], fl: [f32; 2], size: f32, art: f32) -> Option<Vec<([f32; 3], u8)>> {
+    use fv_draw::biped::{CHEST, HEAD};
+    let (h, c) = (joints[HEAD], joints[CHEST]);
+    let to = (fl[0] + fl[1]) * std::f32::consts::FRAC_1_SQRT_2;
+    if to < 0.55 || h[2] - c[2] < 0.08 * size || size < 8.0 * K { return None }
+    let side = (fl[0] - fl[1]) * std::f32::consts::FRAC_1_SQRT_2;
+    let rows: &[&[u8]] = match (size > 13.0 * K, side.abs() > 0.4) {
+        (true, false) => &[b"HHH", b"SSS", b"sSs"],
+        (true, true) => &[b"HHH", b"HSS", b"HSs"],
+        (false, false) => &[b"HHH", b"SSS"],
+        (false, true) => &[b"HHH", b"HSS"],
+    };
+    let at = on_grid(h, art, 0.0);
+    let near = 0.07 * size;
+    let mut out = Vec::new();
+    for (r, row) in rows.iter().enumerate() { for (c, &letter) in row.iter().enumerate() {
+        let x = 0.25 * art * (c as f32 - 1.0) * if side < 0.0 { -1.0 } else { 1.0 };
+        out.push(([at[0] + x + near, at[1] - x + near, at[2] + 0.5 * art * (1.0 - r as f32) + near], letter));
+    } }
+    Some(out)
+}
+
+/// How much of the low sky's glow a face takes at dusk.
+const FACE_GLOW: f32 = 0.3;
+
+/// How bright its trunk is behind its face, square on. (At a slant its head is
+/// clear of it. Any darker, a hare's back would go red at dusk.)
+const BEHIND_FACE: f32 = 0.75;
 
 /// Whether every joint of a posed body is well clear of the ground it leapt from.
 fn quad_clear(joints: &[[f32; 3]], ground: f32) -> bool { !joints.is_empty() && joints.iter().all(|j| j[2] > ground + K) }
@@ -1149,6 +1316,20 @@ pub(crate) fn bones(view: &View, figures: &[crate::held::Drawn], grade: &super::
             let apart = d.iter().map(|v| v * v).sum::<f32>().sqrt();
             d[0] + d[1] + d[2] > 0.5 * apart
         };
+        let face = if look == FigureLook::Current || matches!(f.hint, Hint::Sleep | Hint::Swim) || f.dead > 0 { None }
+            else if f.plan == Plan::Biped { face(joints, fl, size, art) }
+            else if quad && f.hint != Hint::Rest {
+                // A hare's ears trail as it springs up toward us (EXAGGERATED;
+                // to where its far ear goes behind the near one), and lie back
+                // all the while it flees.
+                let springing = matches!(f.hint, Hint::Walk | Hint::Hop | Hint::Run) && !(50..195).contains(&f.phase) && seen_from(joints, fl).abs().to_degrees() <= 50.0;
+                let kin = if crouch >= 0.5 { if springing || f.hint == Hint::Flee { Head::HareEarsBack } else { Head::Hare } } else if bushy { Head::Fox } else { Head::Deer };
+                head(joints, fl, size, kin, f.shape.ears > 0, matches!(f.hint, Hint::Walk | Hint::Run), art)
+            } else { None };
+        // How nearly straight at us it faces, 0 to 1.
+        let toward = if quad && face.is_some() { seen_from(joints, fl).cos().max(0.0) } else { 0.0 };
+        // How far what is behind its face is in shade.
+        let behind = ((toward - 0.9) / 0.08).clamp(0.0, 1.0);
         let mut radii: Vec<(f32, f32)> = Vec::with_capacity(bones.len());
         for (i, &(a, b, ra, rb, part)) in bones.iter().enumerate() {
             let mut flags = 0;
@@ -1201,6 +1382,7 @@ pub(crate) fn bones(view: &View, figures: &[crate::held::Drawn], grade: &super::
                 rb = rb.max(least);
             }
             radii.push((ra.max(floor), rb.max(floor)));
+            if face.is_some() && i == if quad { 4 } else { 2 } { continue }
             if small_bird && (i == 3 || flying && i >= 9) { continue }
             match (f.plan, i) {
                 // A person's head: a face toward `facing`, hair over the rest.
@@ -1218,6 +1400,8 @@ pub(crate) fn bones(view: &View, figures: &[crate::held::Drawn], grade: &super::
             let c = match f.marks.iter().find(|m| m.0 == Mark::Belly) {
                 Some(&(_, pale)) if scut && (i == 5 || i == 6) && !f.marks.iter().any(|m| m.0 == Mark::TailTip) => tone(pale),
                 _ if far => colour(Part::Fur).map(|v| v * FAR_LEG),
+                // (Behind a face, darker, so that it stands out.)
+                _ if quad && (i <= 3 || i == 5 || i == 6) && face.is_some() => colour(part).map(|v| v * (1.0 - (1.0 - BEHIND_FACE) * behind)),
                 _ => colour(part),
             };
             push(&mut out, joints[a], joints[b], ra, rb, c, alt, flags, [0.0; 4], [0.0; 3]);
@@ -1266,6 +1450,9 @@ pub(crate) fn bones(view: &View, figures: &[crate::held::Drawn], grade: &super::
                 // (Onto the grid once, then by whole pixels: each by itself,
                 // two can round to one.)
                 let at = on_grid(snout, art, 0.5);
+                // (From its nose as that is drawn; where its head hides that,
+                // the front of its muzzle.)
+                let at = face.as_ref().and_then(|f| f.iter().find(|d| d.1 == b'N').or(f.last())).map_or(at, |d| d.0.map(|v| v + 0.3 * K));
                 for &(col, row) in &crate::small_looks::IN_MOUTH[..crate::small_looks::in_mouth(held.size, art)] {
                     let s = 0.25 * art * back * col as f32;
                     let p = [at[0] + s, at[1] - s, at[2] - 0.5 * art * row as f32];
@@ -1332,7 +1519,7 @@ pub(crate) fn bones(view: &View, figures: &[crate::held::Drawn], grade: &super::
             let dir = |u: f32, back: f32, side: f32| { let v = [left[0] * side - d[0] * back, left[1] * side - d[1] * back, u - d[2] * back]; let l = (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt().max(1e-6); v.map(|x| x / l) };
             let fur = colour(Part::Fur);
             let ears = f.shape.ears as f32 / 100.0;
-            if ears > 0.0 {
+            if ears > 0.0 && face.is_none() {
                 // Long ears (a hare's) stand up straighter and closer
                 // together, and are broader to the tip, so they still show
                 // on a body a few pixels long.
@@ -1394,6 +1581,28 @@ pub(crate) fn bones(view: &View, figures: &[crate::held::Drawn], grade: &super::
                 }
             }
         }
+        for &(at, letter) in face.iter().flatten() {
+            let own = |m: Mark| f.marks.iter().find(|x| x.0 == m).map(|x| tone(x.1));
+            let fur = own(Mark::Head).unwrap_or(colour(Part::Fur));
+            let c = match letter {
+                b'H' => own(Mark::Head).unwrap_or(colour(Part::Hair)),
+                b'S' | b's' => { let c = own(Mark::Face).unwrap_or(colour(Part::Skin)); c.map(|v| v * if letter == b's' { 0.75 } else { 1.0 }) }
+                b'K' => own(Mark::EarTips).unwrap_or(tone(crate::small_looks::BLACK)),
+                b'L' => own(Mark::Legs).unwrap_or(fur),
+                b'E' => fur.map(|v| v * (1.1 + 0.5 * toward)),
+                b'D' => fur.map(|v| v * 0.35),
+                b'N' => tone(crate::small_looks::BLACK),
+                b'e' => fur.map(|v| v * 0.12),
+                b'W' => own(Mark::Throat).or(own(Mark::Belly)).unwrap_or(tone(crate::small_looks::WHITE)),
+                _ => fur.map(|v| v * (1.0 + 0.2 * toward)),
+            };
+            push(&mut out, at, at, PERCHED_DOT * art, PERCHED_DOT * art, c, c, 0, [0.0; 4], [0.0; 3]);
+            // (Only hair is an edge, to catch the low sky's glow; and, the more
+            // it turns from us, the fur along the top of an animal's head.)
+            let top = || !face.iter().flatten().any(|d| (d.0[0] - at[0]).abs() < 0.01 * art && (d.0[1] - at[1]).abs() < 0.01 * art && (d.0[2] - at[2] - 0.5 * art).abs() < 0.01 * art);
+            let edge = match letter { b'H' => 1.0, b'F' | b'E' if quad && top() => 1.0 - (toward / 0.65).min(1.0), _ => 0.0 };
+            if let Some(b) = out.last_mut() { b.light[3] *= FACE_GLOW + (1.0 - FACE_GLOW) * edge }
+        }
         // Marks: each a copy of the bones it lies on, drawing only its
         // patch, over the bone (same depth, drawn later, so it wins).
         // A four-legged animal's belly shows from this height as a strip a
@@ -1402,12 +1611,18 @@ pub(crate) fn bones(view: &View, figures: &[crate::held::Drawn], grade: &super::
         let no_belly = look != FigureLook::Current && quad;
         for &(mark, rgb) in &f.marks {
             if no_belly && mark == Mark::Belly { continue }
+            // A fox's head has its white; what shows of its throat and bib
+            // under it is a stray art pixel, blue in the shade.
+            if face.is_some() && bushy && matches!(mark, Mark::Throat | Mark::Breast) { continue }
             // A small bird's head is one art pixel: all the head's colour,
             // to its front, with no room for a face or throat of another.
             if small_bird && (matches!(mark, Mark::Face | Mark::Throat) || flying && mark == Mark::Legs) { continue }
             let whole = small_bird && mark == Mark::Head;
             let c = tone(rgb);
+            // (Over the face of an animal coming at us a white tip is a hat.)
+            let c = if mark == Mark::TailTip { let fur = colour(Part::Fur); std::array::from_fn(|k| c[k] + (BEHIND_FACE * fur[k] - c[k]) * behind) } else { c };
             for &(i, lo, hi, toward, thr) in mark_patches(f.plan, mark) {
+                if face.is_some() && (i == if quad { 4 } else { 2 } || quad && mark == Mark::Head) { continue }
                 if mark == Mark::Legs && stockings && (far_leg(i) || matches!(i, 7 | 10 | 13 | 16)) { continue }
                 let lo = if mark == Mark::Legs && stockings && matches!(i, 14 | 17) { 0.5 } else { lo };
                 let Some(&(a, b, _, _, _)) = bones.get(i) else { continue };
@@ -1452,6 +1667,57 @@ pub(crate) fn bones(view: &View, figures: &[crate::held::Drawn], grade: &super::
 mod tests {
     use super::*;
     use fv_core::view::{ViewCell, ALL_FACES, SOLID};
+
+    /// A head turns a few art pixels at a time: no picture of it is more than
+    /// [`STEP`] of them from the next, all the way round, and however the head
+    /// swings in its stride it doesn't flicker between them. A person's face
+    /// shows to just past 57 degrees off straight at us.
+    #[test]
+    fn a_head_turns_a_few_pixels_at_a_time() {
+        use fv_draw::{quadruped as Q, standin, Hint, Shape};
+        // (My own choice of limit: a head is 7 to 24 of them.)
+        const STEP: usize = 5;
+        let art = 2.0 * K;
+        let facing = |deg: f32| { let a = std::f32::consts::FRAC_PI_4 + deg.to_radians(); (a, [a.cos(), a.sin()]) };
+        for (kin, size) in [(Head::Fox, 6.8), (Head::Hare, 5.8), (Head::HareEarsBack, 5.8), (Head::Deer, 6.0), (Head::Deer, 11.5), (Head::Fox, 3.4), (Head::Hare, 3.0), (Head::HareEarsBack, 3.0)] {
+            let all = turns(kin, size * K);
+            assert!(all.windows(2).all(|w| w[0].0 < w[1].0) && all[all.len() - 1].0 == 180.0);
+            for w in all.windows(2) {
+                let (a, b) = (w[0].1.concat(), w[1].1.concat());
+                assert!(w[0].1.iter().chain(w[1].1).all(|r| r.len() == w[0].1[0].len()) && a.len() == b.len(), "{kin:?} {size}: from {} degrees, the pictures differ in size", w[0].0);
+                let n = a.iter().zip(&b).filter(|(a, b)| a != b).count();
+                assert!(n <= STEP, "{kin:?} {size}: {n} art pixels change at {} degrees", w[0].0);
+            }
+            // Looking left it is the same the other way round, so that the
+            // first and the last picture have no side.
+            for p in [all[0], all[all.len() - 1]] { if p.1[0].len() != 4 { for r in p.1 { assert!(r.iter().eq(r.iter().rev()), "{kin:?} {size}: {} has a side", p.0) } } }
+            for deg in -180..180 {
+                let (a, fl) = facing(deg as f32);
+                let joints = standin::pose_shaped(Plan::Quadruped, [0.0; 3], a, size * K, Hint::Walk, 0.3, &Shape::default(), &|_, _| 0.0);
+                let swung = |by: f32| {
+                    let mut j = joints.clone();
+                    let (s, c) = by.to_radians().sin_cos();
+                    let (h, n) = (j[Q::HEAD], j[Q::SNOUT]);
+                    let d = [n[0] - h[0], n[1] - h[1]];
+                    j[Q::SNOUT] = [h[0] + d[0] * c - d[1] * s, h[1] + d[0] * s + d[1] * c, n[2]];
+                    head(&j, fl, size * K, kin, true, true, art).map(|f| f.iter().map(|d| d.1).collect::<Vec<u8>>())
+                };
+                let still = swung(0.0);
+                assert!(still.is_some(), "{size}: {deg} degrees");
+                for by in [-15.0, -5.0, 5.0, 15.0] { assert_eq!(swung(by), still, "{size}: {deg} degrees, its head swung {by}") }
+            }
+        }
+        for deg in -70i32..=70 {
+            let (a, fl) = facing(deg as f32);
+            let joints = standin::pose_shaped(Plan::Biped, [0.0; 3], a, 17.0 * K, Hint::Walk, 0.3, &Shape::default(), &|_, _| 0.0);
+            let face = face(&joints, fl, 17.0 * K, art);
+            assert_eq!(face.is_some(), deg.abs() <= 56, "a person, {deg} degrees");
+            // Hair over skin.
+            let Some(face) = face else { continue };
+            let up = |hair: bool| face.iter().filter(move |d| (d.1 == b'H') == hair).map(|d| d.0[2]);
+            assert!(up(true).fold(f32::MIN, f32::max) > up(false).fold(f32::MIN, f32::max));
+        }
+    }
 
     /// Cover drawn as coarse blocks hides the sky as cells do.
     #[test]

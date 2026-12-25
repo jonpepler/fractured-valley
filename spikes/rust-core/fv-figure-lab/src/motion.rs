@@ -37,11 +37,11 @@ fn moments(n: usize, build: Build, go: &Go, way: [i64; 2], after: u32, every: f3
     const SPAN: usize = 120;
     let mut sim = Sim::new(world(SPAN, SPAN, 28), sky_of("clear"));
     let mut bodies = Bodies::default();
-    let from = way.map(|w| match w { 1 => 6, _ => SPAN as i64 - 6 } * CELL + CELL / 2);
-    let to = way.map(|w| match w { 1 => SPAN as i64 - 6, _ => 6 } * CELL + CELL / 2);
+    let from = way.map(|w| match w { 1 => 6, 0 => SPAN as i64 / 2, _ => SPAN as i64 - 6 } * CELL + CELL / 2);
+    let to = way.map(|w| match w { 1 => SPAN as i64 - 6, 0 => SPAN as i64 / 2, _ => 6 } * CELL + CELL / 2);
     let store = if matches!(go, Go::Fly) { 39_000_000_000 } else { 1_000_000_000_000 };
     let mut b = Body::new(1, build, build.mass, [from[0], from[1], GROUND as i64 * CELL], store);
-    b.facing = way.map(|w| w * 707);
+    b.facing = way.map(|w| w * if way.contains(&0) { 1_000 } else { 707 });
     bodies.add(b);
     for _ in 0..4 { sim.step(); bodies.step(&mut sim); }
     let act = match go { Go::Walk(mm_s) => Act::WalkTo { goal: to, speed: mm_s * 50 }, Go::Fly => Act::FlyTo { goal: [to[0], to[1], GROUND as i64 * CELL] } };
@@ -63,6 +63,213 @@ fn middle(f: &Figure, times: f32, up: Option<f32>) -> Figure {
     for (j, o) in g.joints.iter_mut().zip(&f.joints) { *j = std::array::from_fn(|k| g.at[k] + (o[k] - f.at[k]) * times) }
     g.size *= times;
     g
+}
+
+/// Who comes toward us, how, how many times its body is drawn, and at what
+/// zoom the game's drawing of it is.
+fn comers() -> Vec<(&'static str, &'static str, Build, Option<u8>, Go, u32, f32, f32, u32)> {
+    use fv_wildlife::species::{FOX_I, ROE_I};
+    vec![("roe", "Roe deer, 1.1 m/s", Build::DEER, Some(ROE_I), Go::Walk(1_100), 40, 0.1, 2.5, 4),
+        ("fox", "Red fox, 1.2 m/s", Build::FOX, Some(FOX_I), Go::Walk(1_200), 40, 0.075, 4.0, 8),
+        ("hare", "Brown hare, 2.5 m/s", Build::HARE, Some(HARE_I), Go::Walk(2_500), 30, 0.05, 6.0, 8),
+        ("tit-hop", "Great tit hopping, 0.2 m/s", Build::GREAT_TIT, Some(TIT_I), Go::Walk(200), 16, 0.05, 20.0, 8),
+        ("tit-fly", "Great tit flying", Build::GREAT_TIT, Some(TIT_I), Go::Fly, 16, 0.05, 20.0, 8),
+        ("person", "Person, 1.3 m/s", Build::PERSON, None, Go::Walk(1_300), 40, 0.12, 1.5, 4)]
+}
+
+fn dress(f: &Figure, sp: Option<u8>) -> Figure {
+    let mut f = f.clone();
+    match sp {
+        Some(sp) => { (f.colours, f.marks) = coat(sp, 181, 1_500, 1); f.shape = draw::shape(sp) }
+        None => f.colours = crate::pose::person_colours(1),
+    }
+    f
+}
+
+/// `motion toward`: each of [`comers`] coming straight toward us and at a
+/// slant, eight moments of each: the simulated body larger, and the game's
+/// drawing. Writes figure_lab-motion-toward.png.
+pub fn toward(out: &str) {
+    std::fs::create_dir_all(out).unwrap();
+    let mut field = Sim::new(world(2 * C as usize, 2 * C as usize, 64), sky_of("clear"));
+    for _ in 0..3 { field.step() }
+    let (tw, th, n) = (150u32, 170u32, 8usize);
+    let who = comers();
+    let (w, h) = (90 + 2 * n as u32 * (tw + 2), who.len() as u32 * (2 * (th + 2) + 24));
+    let mut img = [0x16, 0x14, 0x1a, 255].repeat((w * h) as usize);
+    let mut y = 0;
+    for (name, title, build, sp, go, after, every, times, scale) in &who {
+        text(&mut img, w, 6, y + 5, title, 2, [0xf0, 0xc8, 0x70]);
+        y += 24;
+        let drawer = |scale: u32, z: i32, look| { let mut d = Drawer::new(Viewer::new().view_sim(&field), &field, scale, z, look, false); d.r = resized(&field, look, tw, th); d };
+        let mut body = drawer(1, 12, FigureLook::Current);
+        let mut game = drawer(*scale, match *name { "person" => 12, "roe" => 8, _ => 6 }, FigureLook::default());
+        for (k, way) in [[1, 1], [1, 0]].into_iter().enumerate() {
+            for (i, (f, tick, frac)) in moments(n, *build, go, way, *after, *every).iter().enumerate() {
+                let f = dress(f, *sp);
+                let flying = matches!(go, Go::Fly);
+                let x = 90 + (k * n + i) as u32 * (tw + 2);
+                let g = middle(&f, *times, Some(if flying { 10.0 } else { (f.at[2] - GROUND) * times }));
+                blit(&mut img, w, &body.draw(Some(g), *tick, *frac), tw, th, x, y);
+                blit(&mut img, w, &game.draw(Some(middle(&f, 1.0, flying.then_some(1.8))), *tick, *frac), tw, th, x, y + th + 2);
+            }
+        }
+        y += 2 * (th + 2);
+    }
+    write_png(&format!("{out}/figure_lab-motion-toward.png"), w, h, &img);
+}
+
+/// The body's figures every frame as it comes toward us, `slant` thousandths
+/// of a right angle off straight, passing the middle half way through.
+fn coming(n: usize, build: Build, go: &Go, slant: i64, every: f32) -> Vec<(Figure, u64, f32)> {
+    let a = std::f64::consts::FRAC_PI_4 - slant as f64 / 1_000.0 * std::f64::consts::FRAC_PI_2;
+    let dir = [a.cos(), a.sin()];
+    let speed = match go { Go::Walk(mm_s) => *mm_s as f64 / 100.0, Go::Fly => 60.0 };
+    // (Under way for a second first.)
+    let half = speed * (n as f64 * every as f64 * 0.5 + 1.0);
+    let at = |k: f64| dir.map(|d| ((C as f64 * 2.0 + d * k) * CELL as f64) as i64);
+    let mut sim = Sim::new(world(160, 160, 28), sky_of("clear"));
+    let mut bodies = Bodies::default();
+    let store = if build.wing().is_some() { 39_000_000_000 } else { 1_000_000_000_000 };
+    let from = at(-half.min(70.0));
+    let mut b = Body::new(1, build, build.mass, [from[0], from[1], GROUND as i64 * CELL], store);
+    b.facing = dir.map(|d| (d * 1_000.0) as i64);
+    bodies.add(b);
+    for _ in 0..4 { sim.step(); bodies.step(&mut sim); }
+    let to = at(76.0);
+    let act = match go { Go::Walk(mm_s) => Act::WalkTo { goal: to, speed: mm_s * 50 }, Go::Fly => Act::FlyTo { goal: [to[0], to[1], GROUND as i64 * CELL] } };
+    assert!(bodies.act(1, act, &mut sim).is_none(), "won't go");
+    for _ in 0..20 { sim.step(); bodies.step(&mut sim); }
+    let mut at = 0;
+    (0..n).map(|i| {
+        let t = i as f32 * every / 0.05;
+        while at < t as u32 { sim.step(); bodies.step(&mut sim); at += 1 }
+        (bodies.figures(Some(&sim.world), sim.world.tick, t.fract()).remove(0), sim.world.tick, t.fract())
+    }).collect()
+}
+
+/// As [`coming`], round a whole circle in `n` frames, from going right, past
+/// straight toward us, aimed afresh every tick.
+fn rounding(n: usize, build: Build, speed: i64, every: f32) -> Vec<(Figure, u64, f32)> {
+    let mut sim = Sim::new(world(160, 160, 28), sky_of("clear"));
+    let mut bodies = Bodies::default();
+    let ticks = n as f32 * every / 0.05;
+    let way = |t: f32| { let a = std::f32::consts::FRAC_PI_4 * (-1.0 + 8.0 * (t / ticks).clamp(0.0, 1.0)); [a.cos(), a.sin()] };
+    let mut b = Body::new(1, build, build.mass, [80 * CELL, 80 * CELL, GROUND as i64 * CELL], 1_000_000_000_000);
+    b.facing = way(0.0).map(|d| (d * 1_000.0) as i64);
+    bodies.add(b);
+    let mut at = 0;
+    // (Going right for a second first.)
+    let mut step = |t: u32, sim: &mut Sim, bodies: &mut Bodies| {
+        let (d, p) = (way(t as f32 - 20.0), bodies.list[0].pos);
+        bodies.act(1, Act::WalkTo { goal: [p[0] + (d[0] * 20.0 * CELL as f32) as i64, p[1] + (d[1] * 20.0 * CELL as f32) as i64], speed: speed * 50 }, sim);
+        sim.step(); bodies.step(sim);
+    };
+    while at < 20 { step(at, &mut sim, &mut bodies); at += 1 }
+    (0..n).map(|i| {
+        let t = i as f32 * every / 0.05;
+        while at < 20 + t as u32 { step(at, &mut sim, &mut bodies); at += 1 }
+        (bodies.figures(Some(&sim.world), sim.world.tick, t.fract()).remove(0), sim.world.tick, t.fract())
+    }).collect()
+}
+
+/// As [`coming`], straight toward us, posed as the wildlife simulation's own
+/// animals are, not by the simulated body: at one even speed on the flat.
+fn posed(n: usize, sp: u8, mm_s: f32, every: f32) -> Vec<(Figure, u64, f32)> {
+    use fv_draw::{standin, Hint, Plan};
+    let size = 0.1 * match sp { fv_wildlife::species::ROE_I => 115.0, _ => 68.0 };
+    let (way, speed) = ([std::f32::consts::FRAC_1_SQRT_2; 2], mm_s / 100.0);
+    let (g, p) = standin::gait_shaped(Plan::Quadruped, size, Hint::Walk, &draw::shape(sp));
+    (0..n).map(|i| {
+        let t = i as f32 * every;
+        let gone = speed * t;
+        let mut f = Figure { id: 1, plan: Plan::Quadruped, at: [C + gone * way[0], C + gone * way[1], GROUND], hint: Hint::Walk, phase: ((gone / (g * p)).fract() * 256.0) as u8, size, facing: way, ..Figure::default() };
+        f = dress(&f, Some(sp));
+        f.joints = draw::joints(sp, &f, &|_, _| GROUND);
+        (f, (t / 0.05) as u64, (t / 0.05).fract())
+    }).collect()
+}
+
+/// `motion comers --out DIR [--only NAME] [--game] [--turns]`: 320 x 300 frames,
+/// lossless, for a before-and-after film of each of [`comers`]. Straight
+/// toward us and at a slant: down the browser game's opening view at real
+/// speed ("far"), then kept in the middle at twice its zoom and a third of the
+/// speed ("near"). Straight, "grass": in a meadow; "dusk": a third as bright.
+/// "turn": round a whole circle, kept in the middle, at real speed; "duskturn": the same at dusk. "posed":
+/// toward us as the wildlife simulation poses its own. (`--turns`: these three; "duskturn" only then.) With each,
+/// but with `--game`, the simulated body larger, in time with it ("body").
+/// Writes <name>-<way>-<shot>[body].mkv.
+pub fn coming_film(out: &str, only: Option<&str>, no_body: bool, turns: bool) {
+    use std::io::Write;
+    std::fs::create_dir_all(out).unwrap();
+    let (w, h) = (320u32, 300u32);
+    let grass = || { let mut m = world(160, 160, 40); let g = Cell::solid_of(fv_core::substance::GRASS, 1000, 400, fv_core::units::celsius(15), &m.subs.clone()); for y in 0..160 { for x in 0..160 { m.set(x, y, GROUND as usize, g) } } m };
+    for (name, _, build, sp, go, _, _, times, scale) in comers() {
+        if only.is_some_and(|o| o != name) { continue }
+        // (As long as the whole of it is in the view.)
+        let far = match name { "hare" => 50, "person" => 46, "tit-fly" => 34, _ => 84 };
+        let mut shots = vec![("straight", "far", 1.0, far), ("straight", "near", 3.0, 90), ("slant", "far", 1.0, far), ("slant", "near", 3.0, 90)];
+        if name != "tit-hop" { shots.extend([("straight", "grass", 1.0, far), ("straight", "dusk", 1.0, far)]) }
+        if matches!(name, "roe" | "fox" | "hare" | "person") { shots.extend([("round", "turn", 1.0, 240), ("round", "duskturn", 1.0, 240)]) }
+        if matches!(name, "roe" | "fox") { shots.push(("straight", "posed", 1.0, 120)) }
+        for (way, shot, slow, n) in shots {
+            if turns && !matches!(shot, "turn" | "duskturn" | "posed") { continue }
+            if !turns && shot == "duskturn" { continue }
+            let every = 1.0 / FPS as f32 / slow;
+            let list = if shot == "posed" { posed(n, sp.unwrap(), match go { Go::Walk(v) => v as f32, _ => 0.0 }, every) } else if way == "round" { rounding(n, build, match go { Go::Walk(v) => v, _ => 0 }, every) } else { coming(n, build, &go, if way == "slant" { 220 } else { 0 }, every) };
+            for large in [false, true] {
+                if large && (no_body || matches!(shot, "grass" | "dusk" | "duskturn")) { continue }
+                let sky = if shot.starts_with("dusk") { "dusk" } else { "clear" };
+                let mut field = Sim::new(if shot == "grass" { grass() } else { world(160, 160, 40) }, sky_of(sky));
+                for _ in 0..3 { field.step() }
+                let middle = matches!(shot, "near" | "turn" | "duskturn" | "posed") || large;
+                let look = if large { FigureLook::Current } else { FigureLook::default() };
+                let z = GROUND as i32 + if large { 10 } else { match name { "person" => 8, "roe" => 4, _ => 1 } };
+                let cam = Camera { centre: [80, 80, z], scale: if large { 2 } else if middle { scale } else { 4 } };
+                let view = Viewer::new().view_sim(&field);
+                let mut r = resized(&field, look, w, h);
+                if shot.starts_with("dusk") {
+                    // A third of the day's exposure, as in `scene`.
+                    let mut day = Sim::new(world(160, 160, 40), sky_of("clear"));
+                    for _ in 0..3 { day.step() }
+                    let mut d = resized(&day, look, w, h);
+                    let v = Viewer::new().view_sim(&day);
+                    for _ in 0..40 { d.render(&v, &cam); }
+                    r.exposure.fixed = Some(d.stats.exposure * 0.33);
+                }
+                let path = format!("{out}/{name}-{way}-{shot}{}.mkv", if large { "body" } else { "" });
+                let mut ff = std::process::Command::new("ffmpeg").args(["-y", "-loglevel", "error", "-f", "rawvideo", "-pix_fmt", "rgba", "-s", &format!("{w}x{h}"), "-r", "30", "-i", "-", "-c:v", "ffv1", &path]).stdin(std::process::Stdio::piped()).spawn().expect("ffmpeg");
+                for (f, tick, frac) in &list {
+                    let f = dress(f, sp);
+                    let mut g = f.clone();
+                    if middle {
+                        let flying = matches!(go, Go::Fly);
+                        let k = if large { times } else { 1.0 };
+                        let up = if flying { if large { 10.0 } else { 2.0 } } else { (f.at[2] - GROUND) * k };
+                        g.at = [80.0, 80.0, GROUND + up];
+                        for (j, o) in g.joints.iter_mut().zip(&f.joints) { *j = std::array::from_fn(|i| g.at[i] + (o[i] - f.at[i]) * k) }
+                        g.size *= k;
+                    }
+                    r.time_offset_s = (*tick as f32 + frac) * 0.05;
+                    r.set_living(Living { tick: *tick, figures: vec![g], ..Living::default() });
+                    ff.stdin.as_mut().unwrap().write_all(&r.render(&view, &cam)).unwrap();
+                }
+                drop(ff.stdin.take());
+                assert!(ff.wait().unwrap().success());
+            }
+        }
+        println!("{name}");
+    }
+}
+
+/// A renderer like one of [`Drawer`]'s with pictures this size.
+fn resized(sim: &Sim, look: FigureLook, w: u32, h: u32) -> Renderer {
+    let mut r = Renderer::new_headless(w, h).expect("GPU");
+    r.set_sky(&sim.sky);
+    r.exposure.sky_w_m2 = Some((sim.sky.sun_w_m2 + sim.sky.sky_w_m2) as f32);
+    r.sky_light_w_m2 = Some(sim.sky.sky_w_m2 as f32);
+    r.set_figure_look(look);
+    r
 }
 
 struct Drawer { r: Renderer, cam: Camera, view: View }
@@ -293,10 +500,10 @@ fn changes() -> Vec<Change> {
     vec![
         Change { name: "tit-takeoff", title: "Great tit taking off", build: Build::GREAT_TIT, sp: TIT_I, from: [20, 60], facing: e, acts: vec![(8, Act::FlyTo { goal: [um(50), um(30), ground] })], start: 7.0, every: 0.5 },
         Change { name: "tit-landing", title: "Great tit landing", build: Build::GREAT_TIT, sp: TIT_I, from: [42, 62], facing: e, acts: vec![(8, Act::FlyTo { goal: [um(57), um(47), ground] })], start: 22.0, every: 0.5 },
-        Change { name: "hare-turn", title: "Brown hare, 2.5 m/s, turning a right angle", build: Build::HARE, sp: HARE_I, from: [20, 60], facing: e, acts: vec![(4, walk(60, 20, 2_500)), (30, walk(70, 70, 2_500))], start: 28.0, every: 0.5 },
-        Change { name: "hare-back", title: "Brown hare, 6 m/s, doubling back", build: Build::HARE, sp: HARE_I, from: [20, 80], facing: e, acts: vec![(4, walk(80, 20, 6_000)), (24, walk(20, 80, 6_000))], start: 22.0, every: 0.5 },
-        Change { name: "fox-turn", title: "Red fox, 1 m/s, turning a right angle", build: Build::FOX, sp: fv_wildlife::species::FOX_I, from: [20, 60], facing: e, acts: vec![(4, walk(60, 20, 1_000)), (40, walk(70, 70, 1_000))], start: 38.0, every: 0.5 },
-        Change { name: "fox-start", title: "Red fox setting off behind it", build: Build::FOX, sp: fv_wildlife::species::FOX_I, from: [40, 40], facing: n, acts: vec![(8, walk(10, 10, 1_000))], start: 6.0, every: 0.5 },
+        Change { name: "hare-turn", title: "Brown hare, 2.5 m/s, turning a right angle", build: Build::HARE, sp: HARE_I, from: [20, 60], facing: e, acts: vec![(4, walk(60, 20, 2_500)), (30, walk(70, 70, 2_500))], start: 28.0, every: 1.0 },
+        Change { name: "hare-back", title: "Brown hare, 6 m/s, doubling back", build: Build::HARE, sp: HARE_I, from: [20, 80], facing: e, acts: vec![(4, walk(80, 20, 6_000)), (24, walk(20, 80, 6_000))], start: 22.0, every: 1.5 },
+        Change { name: "fox-turn", title: "Red fox, 1 m/s, turning a right angle", build: Build::FOX, sp: fv_wildlife::species::FOX_I, from: [20, 60], facing: e, acts: vec![(4, walk(60, 20, 1_000)), (40, walk(70, 70, 1_000))], start: 38.0, every: 1.0 },
+        Change { name: "fox-start", title: "Red fox setting off behind it", build: Build::FOX, sp: fv_wildlife::species::FOX_I, from: [40, 40], facing: n, acts: vec![(8, walk(10, 10, 1_000))], start: 6.0, every: 1.25 },
     ]
 }
 

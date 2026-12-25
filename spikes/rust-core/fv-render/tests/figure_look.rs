@@ -261,8 +261,8 @@ fn a_small_bird_in_flight_keeps_its_head_and_has_no_line() {
 }
 
 /// A perched great tit is the same few art pixels wherever it stands: side
-/// on, a cap two wide; facing us, cap, throat and stripe down the middle
-/// between white cheeks and a yellow breast. (An art pixel is 16 of these.)
+/// on, a cap two wide; facing us, a cap three wide, a dark throat between
+/// white cheeks, and a yellow breast. (An art pixel is 16 of these.)
 #[test]
 fn a_perched_songbird_looks_the_same_wherever_it_stands() {
     let (mut r, v, _) = renderer();
@@ -278,7 +278,7 @@ fn a_perched_songbird_looks_the_same_wherever_it_stands() {
     for k in 0..40 {
         // Up in the open, its shadow well below it.
         let at = [10.0 + k as f32 * 0.071, 14.0 - k as f32 * 0.053, 10.0 + k as f32 * 0.037];
-        for (facing, caps, cheeks, breast) in [([0.707, -0.707], 2, 1, 1), ([0.707, 0.707], 3, 2, 2)] {
+        for (facing, caps, cheeks, breast) in [([0.707, -0.707], 2, 1, 1), ([0.707, 0.707], 4, 2, 3)] {
             let px = draw(&mut r, &v, bird(at, facing));
             let count = |is: &dyn Fn(&[u8]) -> bool| px.chunks(4).zip(bare.chunks(4)).filter(|(a, b)| a != b && is(a)).count();
             let got = (count(&|c| c[0] < 40 && c[1] < 40 && c[2] < 40), count(&|c| c[2] > 150), count(&|c| c[0] > 140 && c[2] < 100));
@@ -353,15 +353,19 @@ fn roe() -> (standin::QuadBuild, Vec<(f32, f32)>) {
     (build, radii)
 }
 
+/// A grown fox's measured build.
+const FOX_BUILD: standin::QuadBuild = standin::QuadBuild { shoulder_z: 2.8, hip_z: 2.8, half: 1.3, fore: [0.95, 1.0, 0.72], hind: [1.05, 1.1, 0.78], top_drop: 0.35, top_side: 0.34, neck: 5.5, neck_fwd: 2.8, neck_up: 0.85, head: 1.3, tail: 3.9, lie_z: 0.8 };
+
 /// A fox cub's and a roe kid's head and tail stay on: each is one piece
 /// standing, walking and trotting, wherever it is.
 #[test]
 fn young_animals_hold_together() {
     let (mut r, v, _) = renderer();
+    let bare = draw(&mut r, &v, Vec::new());
     let mut worst = Vec::new();
     // The species' measured builds and radii (spikes/wildlife `draw`), from
     // about newborn size up.
-    let fox = standin::QuadBuild { shoulder_z: 2.8, hip_z: 2.8, half: 1.3, fore: [0.95, 1.0, 0.72], hind: [1.05, 1.1, 0.78], top_drop: 0.35, top_side: 0.34, neck: 5.5, neck_fwd: 2.8, neck_up: 0.85, head: 1.3, tail: 3.9, lie_z: 0.8 };
+    let fox = FOX_BUILD;
     let limbs = |mut v: Vec<(f32, f32)>, fore: [(f32, f32); 3], hind: [(f32, f32); 3]| { for _ in 0..2 { v.extend(fore) } for _ in 0..2 { v.extend(hind) } v };
     let fox_r = limbs(vec![(0.8, 0.9), (0.9, 0.88), (0.55, 0.38), (0.36, 0.42), (0.42, 0.16), (0.38, 0.56), (0.56, 0.26)], [(0.3, 0.17), (0.13, 0.1), (0.1, 0.09)], [(0.45, 0.22), (0.16, 0.11), (0.1, 0.09)]);
     let (roe, roe_r) = roe();
@@ -375,9 +379,10 @@ fn young_animals_hold_together() {
             // (Up clear of the grass; a colour nothing else has.)
             let at = [12.0 + 0.171 * p as f32, 12.0 - 0.093 * p as f32, 9.0];
             let joints = standin::pose_built(Plan::Quadruped, at, a, grown * k, hint, p as f32 / 5.0, &shape, &build.scaled(k), &|_, _| at[2]);
-            let f = Figure { id: 2, plan: Plan::Quadruped, at, joints, hint, size: grown * k, colours: [[240, 30, 240]; 7], facing: [a.cos(), a.sin()], shape, ..Figure::default() };
+            let f = Figure { id: 2, plan: Plan::Quadruped, at, joints, hint, size: grown * k, colours: [[240, 30, 240]; 7], marks: vec![(Mark::Throat, [240, 30, 240])], facing: [a.cos(), a.sin()], shape, ..Figure::default() };
             let px = draw(&mut r, &v, vec![f]);
-            let on: Vec<bool> = px.chunks(4).map(|c| c[0] > c[1].saturating_add(25) && c[2] > c[1].saturating_add(25)).collect();
+            // (Its black nose, coming toward us, is part of it.)
+            let on: Vec<bool> = px.chunks(4).zip(bare.chunks(4)).map(|(c, b)| c[0] > c[1].saturating_add(25) && c[2] > c[1].saturating_add(25) || c != b && c[..3].iter().all(|&v| v < 32)).collect();
             if pieces(&on, 240) != 1 { apart += 1 }
             n += 1;
         } } }
@@ -436,6 +441,91 @@ fn food_in_a_foxs_mouth_shows() {
         let (some, most) = (shows(0.6), shows(1.6));
         // (Facing 225 degrees it goes straight away from us, a picture.)
         if turn == 5 { assert_eq!((some, most), (0, 0)) } else { assert!(some >= 2 && most > some, "turn {turn}: {some} and {most} art pixels") }
+    }
+}
+
+/// Coming toward us, an animal has a head to see: wider than, or of other
+/// colours than, the trunk in line behind it, and it goes up and down with
+/// its stride. A person has a face, hair over skin, at every step.
+#[test]
+fn heads_show_coming_toward_us() {
+    let (mut r, v, _) = renderer();
+    let bare = draw(&mut r, &v, vec![]);
+    let magenta = |c: &[u8]| c[0] > c[1].saturating_add(25) && c[2] > c[1].saturating_add(25);
+    let k = std::f32::consts::FRAC_1_SQRT_2;
+    let hare = standin::QuadBuild { shoulder_z: 1.95, hip_z: 2.35, half: 1.35, fore: [0.6, 0.75, 0.45], hind: [0.95, 1.15, 1.2], top_drop: 0.3, top_side: 0.32, neck: 2.2, neck_fwd: 2.4, neck_up: 0.9, head: 1.0, tail: 0.55, lie_z: 0.65 };
+    for (name, build, size, shape) in [("roe", roe().0, 11.5, fv_draw::Shape { tail: 8, ears: 130, ..Default::default() }), ("fox", FOX_BUILD, 6.8, fv_draw::Shape { tail: 190, ears: 190, bushy_tail: true, ..Default::default() }), ("hare", hare, 5.8, fv_draw::Shape { tail: 50, ears: 230, neck: 70, ..Default::default() })] {
+        // Its head moves more than the body carries it: against the same body
+        // drawn as if it stood. (At one place or another the pixels may round a
+        // nod away: as it goes along, it nods.)
+        let mut nods = 0;
+        for place in 0..5 {
+            let mut apart = Vec::new();
+            for phase in (0..256).step_by(16) {
+                let at = [12.0 + 0.2 * place as f32, 12.0 + 0.2 * place as f32, 9.0];
+                let joints = standin::pose_built(Plan::Quadruped, at, std::f32::consts::FRAC_PI_4, size, Hint::Walk, phase as f32 / 256.0, &shape, &build, &|_, _| at[2]);
+                let mut row = |hint| {
+                    let f = Figure { id: 2, plan: Plan::Quadruped, at, joints: joints.clone(), hint, phase: phase as u8, size, colours: [[240, 30, 240]; 7], marks: vec![(Mark::Legs, [240, 30, 240])], facing: [k, k], shape, ..Figure::default() };
+                    let px = draw(&mut r, &v, vec![f]);
+                    // The one black thing on it with fur on both sides: its nose.
+                    let is = |x: usize, y: usize| { let c = &px[(y * 240 + x) * 4..]; (magenta(c) || c[..3].iter().all(|&b| b > 120), c[..3].iter().all(|&b| b < 32) && c[..3] != bare[(y * 240 + x) * 4..][..3]) };
+                    let nose = (0..160).rev().find(|&y| (8..232).any(|x| is(x, y).1 && (1..=8).any(|d| is(x - d, y).0) && (1..=8).any(|d| is(x + d, y).0)));
+                    let nose = nose.unwrap_or_else(|| panic!("{name}, phase {phase}: no nose"));
+                    // (A hare's ears are what moves: from their tips.)
+                    if name == "hare" { (0..160).find(|&y| (8..232).any(|x| is(x, y).1)).unwrap() } else { nose }
+                };
+                apart.push(row(Hint::Walk) as i32 - row(Hint::Stand) as i32);
+            }
+            nods += (apart.iter().max() > apart.iter().min()) as u32;
+        }
+        assert!(nods >= 3, "{name}: its head goes up and down at {nods} places of 5");
+    }
+    let mut colours = [[60, 70, 200]; 7];
+    (colours[fv_draw::Part::Skin as usize], colours[fv_draw::Part::Hair as usize]) = ([240, 30, 240], [20, 200, 20]);
+    for (size, deg) in [(17.0, 0.0), (17.0, 40.0), (17.0, -40.0), (11.0, 0.0), (11.0, 40.0)] { for phase in (0..256).step_by(32) {
+        let a = std::f32::consts::FRAC_PI_4 + f32::to_radians(deg);
+        let f = Figure { id: 1, at: [12.0, 12.0, 5.0], hint: Hint::Walk, phase: phase as u8, size, colours, facing: [a.cos(), a.sin()], ..Figure::default() };
+        let px = draw(&mut r, &v, vec![f]);
+        // (In its topmost rows, clear of its hands.)
+        let top = (0..160).find(|&y| (0..240).any(|x| px[(y * 240 + x) * 4..][..3] != bare[(y * 240 + x) * 4..][..3])).unwrap();
+        let face = px[top * 960..(top + 12) * 960].chunks(4).filter(|c| magenta(c)).count() / 16;
+        assert!(face >= 2, "size {size}, {deg} degrees, phase {phase}: {face} art pixels of face");
+    } }
+}
+
+/// Turning on the spot through a full circle, a degree at a time, an animal's
+/// head never changes by more than a few art pixels at once: no part of it
+/// is swapped for another drawing. (The limit is our own choice.)
+#[test]
+fn a_head_turns_smoothly_all_the_way_round() {
+    let (mut r, v, _) = renderer();
+    let hare = standin::QuadBuild { shoulder_z: 1.95, hip_z: 2.35, half: 1.35, fore: [0.6, 0.75, 0.45], hind: [0.95, 1.15, 1.2], top_drop: 0.3, top_side: 0.32, neck: 2.2, neck_fwd: 2.4, neck_up: 0.9, head: 1.0, tail: 0.55, lie_z: 0.65 };
+    for (name, build, size, shape) in [("roe", roe().0, 11.5, fv_draw::Shape { tail: 8, ears: 130, ..Default::default() }), ("fox", FOX_BUILD, 6.8, fv_draw::Shape { tail: 190, ears: 190, bushy_tail: true, ..Default::default() }), ("hare", hare, 5.8, fv_draw::Shape { tail: 50, ears: 230, neck: 70, ..Default::default() })] {
+        // Its head in a colour of its own, light parts and dark.
+        let pink = [240, 30, 240];
+        let marks: Vec<_> = [Mark::Head, Mark::EarTips, Mark::Throat].map(|m| (m, pink)).into();
+        let mut last: Option<Vec<i32>> = None;
+        let mut steps: Vec<(usize, i32)> = Vec::new();
+        for deg in 0..=360 {
+            let a = std::f32::consts::FRAC_PI_4 + f32::to_radians(deg as f32);
+            let at = [12.0, 12.0, 9.0];
+            let joints = standin::pose_built(Plan::Quadruped, at, a, size, Hint::Stand, 0.0, &shape, &build, &|_, _| at[2]);
+            let f = Figure { id: 2, plan: Plan::Quadruped, at, joints, hint: Hint::Stand, size, colours: [[30, 60, 30]; 7], marks: marks.clone(), facing: [a.cos(), a.sin()], shape, ..Figure::default() };
+            let px = draw(&mut r, &v, vec![f]);
+            // Each art pixel: how light a part of its head is there, or 0.
+            let head: Vec<i32> = (0..40).flat_map(|y| (0..60).map(move |x| ((y * 4 + 2) * 240 + x * 4 + 2) * 4)).map(|i| if px[i] > px[i + 1].saturating_add(25) && px[i + 2] > px[i + 1].saturating_add(25) { px[i] as i32 } else { 0 }).collect();
+            if let Some(old) = &last {
+                let is = |p: &[i32], x: i32, y: i32| if (0..60).contains(&x) && (0..40).contains(&y) { p[(y * 60 + x) as usize] } else { 0 };
+                // (The whole of it an art pixel over, as it goes round, is no change.)
+                let apart = (-1..=1).flat_map(|dy| (-1..=1).map(move |dx| (dx, dy))).map(|(dx, dy)| (0..2_400).filter(|i| { let (x, y) = (i % 60, i / 60); (is(&head, x, y) - is(old, x + dx, y + dy)).abs() > 60 }).count()).min().unwrap();
+                steps.push((apart, deg));
+            }
+            last = Some(head);
+        }
+        steps.sort_by(|a, b| b.cmp(a));
+        // (With one drawing of it swapped for another at a certain angle: a
+        // roe's 15, a hare's 7. A roe's head is some 20 of them.)
+        assert!(steps[0].0 <= 5, "{name}: art pixels of its head that change, and at which degree: {:?}", &steps[..4]);
     }
 }
 
