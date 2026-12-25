@@ -1,6 +1,20 @@
 //! Walking and running over cells.
 //!
-//! - The body moves in a straight line toward its goal at its speed.
+//! - The body moves toward its goal at its speed, in a straight line once it is
+//!   under way.
+//! - It has momentum ([`steer`]): its velocity changes by no more than its
+//!   feet's grip allows ([`GRIP`]), so it speeds up, swings round corners and
+//!   brakes, and it turns to face the way it goes at [`TURN`] at most, slowing
+//!   (or standing) while what it wants is behind it. Its feet step round as it
+//!   turns, at a standstill too ([`sweep`]).
+//!   Gaps (24 Dec 2026): whatever ends a walk but arriving (told to stand, eat,
+//!   drink or take; a wall in the way) still stops it at once from any speed,
+//!   its motion heat in its legs; it should brake first, or hit the wall. So do a
+//!   pounce (`wild::pounce`) and a take-off (`fly::start`), which should go from a
+//!   run; and those, and reaching, drinking and climbing, face what they go for at
+//!   once, up to half round, where the body should turn to it first. And
+//!   one running swings wide of a way in beside it, so what sends it there
+//!   sends it to the opening first (`tests/turning.rs`).
 //! - Each tick it looks for footing in every column its way crosses
 //!   (`ground::trace`, an integer grid walk, so no speed skips a column):
 //!   the nearest standable cell top within a step up or down of the last
@@ -303,15 +317,22 @@ fn stand_quad(b: &mut Body, w: &World, q: &Quad) {
     for k in 0..4 { let p = quad_plant(b, w, q, k, 0, z, cells_floor(STAND_SEARCH), cells_floor(STAND_SEARCH)); b.set_foot(k, p) }
 }
 
+/// Where the hip or shoulder of quadruped foot `k` is, µm ahead of and to the left
+/// of its middle.
+pub fn hip(q: &Quad, k: usize) -> (i64, i64) {
+    (if k == LF || k == RF { q.body / 2 } else { -q.body / 2 }, if k == LH || k == LF { q.half_width } else { -q.half_width })
+}
+
 /// Where quadruped foot `k` goes: under its hip (hind) or shoulder (fore),
-/// `ahead` µm further along the heading, on the support within a step of
+/// `ahead` µm further the way it goes ([`reach`]), on the support within a step of
 /// row `z` (`up`, `down` rows).
 #[allow(clippy::too_many_arguments)]
 fn quad_plant(b: &Body, w: &World, q: &Quad, k: usize, ahead: i64, z: i64, up: i64, down: i64) -> Option<Plant> {
     let f = b.facing;
     let side = [-f[1], f[0]];
-    let along = if k == LF || k == RF { q.body / 2 } else { -q.body / 2 } + ahead;
-    let across = if k == LH || k == LF { q.half_width } else { -q.half_width };
+    let (along, across) = hip(q, k);
+    let on = reach(b, along, across);
+    let (along, across) = (along + ahead * on[0] / 1000, across + ahead * on[1] / 1000);
     let at = [b.pos[0] + div(f[0] as i128 * along as i128 + side[0] as i128 * across as i128, 1000) as i64,
               b.pos[1] + div(f[1] as i128 * along as i128 + side[1] as i128 * across as i128, 1000) as i64];
     let c = [at[0].div_euclid(CELL), at[1].div_euclid(CELL)];
@@ -321,6 +342,7 @@ fn quad_plant(b: &Body, w: &World, q: &Quad, k: usize, ahead: i64, z: i64, up: i
 /// Stop: motion to heat (through the legs), feet planted, standing.
 pub fn stop(b: &mut Body, w: &World) {
     b.set_velocity_muscle([0; 3]);
+    b.turn = 0;
     stand_feet(b, w);
     b.mode = Mode::Stand;
 }
@@ -337,6 +359,106 @@ pub fn velocity(here: [i64; 2], goal: [i64; 2], speed: i64) -> ([i64; 2], [i64; 
     if v == [0, 0] { if d[0].abs() >= d[1].abs() { v[0] = d[0].signum() } else { v[1] = d[1].signum() } }
     (v, dir, dist, false)
 }
+
+/// The most a body's velocity changes in a tick, in any direction, µm/tick:
+/// 0.6 g. Polo horses' sharpest turns fit a friction of 0.6 from 1 to 12 m/s
+/// (r = 0.96), all inside 0.7 (Tan & Wilson 2011, Proc. R. Soc. B 278:2105-2111,
+/// read in full on PubMed Central). \[approx\] The same for speeding up and
+/// slowing, for people and paws, and on any ground: sprinters round a 17.2 m
+/// bend come to 3.9 m/s² (from Diaz et al. 2024, J. Exp. Biol. 227:jeb246649);
+/// cheetahs speed up at up to 7.5 (Wilson et al. 2013, Biol. Lett. 9:20130620).
+pub const GRIP: i64 = 6 * G / 10;
+/// What it brakes with coming to its goal, µm/tick².
+const BRAKE: i64 = GRIP * 4 / 5;
+/// The most it turns to face another way in a tick, as the cosine and sine of
+/// the angle, ×2¹⁶: 9.5°, so 190° a second. Thirty healthy adults turning on
+/// the spot peaked at 190 ± 31° a second, and at 182 turning back as they
+/// walked (Mason et al. 2022, Sensors 22:9322, table 2, read on PubMed
+/// Central). \[approx\] The same for animals.
+pub const TURN: [i64; 2] = [64_637, 10_817];
+
+/// The heading `f` (scaled to 1000) turned toward `to` by at most [`TURN`].
+pub fn face(f: [i64; 2], to: [i64; 2]) -> [i64; 2] {
+    if to == [0, 0] { return f }
+    let dot = f[0] * to[0] + f[1] * to[1];
+    let cross = f[0] * to[1] - f[1] * to[0];
+    if dot * 65_536 >= TURN[0] * 1_000_000 { return to }
+    // (Straight behind: to the left.)
+    let s = if cross < 0 { -TURN[1] } else { TURN[1] };
+    toward([0, 0], [f[0] * TURN[0] - f[1] * s, f[0] * s + f[1] * TURN[0]], 1000).0
+}
+
+/// This tick's way toward `goal` at `speed` for a body with momentum (module
+/// docs): its velocity, its heading, and whether it gets there this tick.
+///
+/// What it would like is its speed straight at the goal: no more than lets it
+/// stop in the way that is left, with a fifth of its grip to spare, and less the
+/// more it faces away, so it never circles a goal beside it. Its velocity goes toward that by [`GRIP`] at most.
+pub fn steer(b: &Body, goal: [i64; 2], speed: i64) -> ([i64; 2], [i64; 2], bool) {
+    let here = [b.pos[0], b.pos[1]];
+    let (dir, dist) = toward(here, goal, 1000);
+    let v = [b.vel[0], b.vel[1]];
+    // Tick by tick: v + (v − a) + (v − 2a) + … is no further than it has to go.
+    let near = isqrt((BRAKE as i128).pow(2) / 4 + 2 * BRAKE as i128 * dist as i128) as i64 - BRAKE / 2;
+    // (The cosine, ‰, to the nearest: both headings are rounded, so they are
+    // rarely quite 1000 long.)
+    let long = isqrt(b.facing.iter().map(|q| (q * q) as i128).sum::<i128>() * dir.iter().map(|q| (q * q) as i128).sum::<i128>()).max(1) as i64;
+    let ahead = (((b.facing[0] * dir[0] + b.facing[1] * dir[1]) * 1000 + long / 2) / long).clamp(0, 1000);
+    let want = speed.min(near.max(1)) * ahead / 1000;
+    let aim = if dist <= want.max(1) { [goal[0] - here[0], goal[1] - here[1]] } else { velocity(here, goal, want.max(1)).0.map(|q| if want == 0 { 0 } else { q }) };
+    let (by, change) = toward(v, aim, GRIP);
+    let new = if change <= GRIP { aim } else { [v[0] + by[0], v[1] + by[1]] };
+    // It faces the way it goes, or would, if it hardly moves.
+    let (way, fast) = toward([0, 0], new, 1000);
+    let heading = face(b.facing, if fast > GRIP { way } else { dir });
+    (new, heading, here[0] + new[0] == goal[0] && here[1] + new[1] == goal[1])
+}
+
+/// How far it turned from facing `f` to `to` (both scaled to 1000), for
+/// [`Body::turn`].
+pub fn turned(f: [i64; 2], to: [i64; 2]) -> i64 { f[0] * to[1] - f[1] * to[0] }
+
+/// How far its feet are swept round it in the tick by its turning, µm: they step
+/// for that as for distance walked, or it would spin over them. A quadruped's by
+/// how far they are from its middle; a person's by 0.25 m (an adult's), so three
+/// steps or so turn them right round \[U\]. \[approx\] A bird's not at all: it
+/// turns between hops (gap, 24 Dec 2026).
+pub fn sweep(b: &Body) -> i64 {
+    let arm = match &b.build.plan {
+        Plan::Quadruped(q) => isqrt((q.body as i128 / 2).pow(2) + (q.half_width as i128).pow(2)) as i64,
+        Plan::Biped => b.build.leg * 5 / 18,
+        Plan::Bird(_) => 0,
+    };
+    (arm as i128 * b.turn.abs() as i128 / 1_000_000) as i64
+}
+
+/// How far its feet go under it in a tick in which it moves `d` µm.
+pub fn travel(b: &Body, d: i64) -> i64 {
+    match sweep(b) { 0 => d, s => isqrt((d as i128).pow(2) + (s as i128).pow(2)) as i64 }
+}
+
+/// Its speed over the ground, µm/tick.
+fn over_ground(b: &Body) -> i64 { sqrt_floor(b.vel[0] as i128 * b.vel[0] as i128 + b.vel[1] as i128 * b.vel[1] as i128) as i64 }
+
+/// The way a foot `along` and `across` (to the left) of its middle, µm, reaches as
+/// it steps, forward and to the left, ‰ of the stride's reach: straight ahead when
+/// it goes straight, round it when it turns.
+pub fn reach(b: &Body, along: i64, across: i64) -> [i64; 2] {
+    if b.turn == 0 { return [1000, 0] }
+    let d = over_ground(b);
+    let all = travel(b, d).max(1);
+    [d as i128 * 1_000_000 - b.turn as i128 * across as i128, b.turn as i128 * along as i128].map(|q| div(q, 1000 * all as i128).clamp(-1000, 1000) as i64)
+}
+
+/// The speed its stride is for: the one it goes at, up to the one asked for
+/// (a rounding below that is that), and never so slow that it minces.
+pub fn pace(b: &Body, asked: i64) -> i64 {
+    // (Its feet's, when it turns.)
+    let v = travel(b, over_ground(b));
+    if v + 2 >= asked { asked } else { v.max(MINCE.min(asked)) }
+}
+/// The slowest a stride is for, µm/tick: 0.3 m/s \[U\].
+const MINCE: i64 = mm_s(300);
 
 /// The metabolic cost (q) of covering `d` µm with a rise of `dz` µm at
 /// `speed` for a body of `mass` (Minetti's polynomials), at least the
@@ -369,13 +491,19 @@ fn cost_quad(b: &Body, d: i64, dz: i64, grade: i64) -> i128 {
 /// One tick of walking. Returns an outcome when the walk ends.
 pub fn step(b: &mut Body, w: &World, goal: [i64; 2], speed: i64) -> Option<Outcome> {
     let here = [b.pos[0], b.pos[1]];
-    let (v, dir, _, arrive) = velocity(here, goal, speed);
-    if dir != [0, 0] { b.facing = dir }
+    let (v, facing, arrive) = steer(b, goal, speed);
+    let turn = turned(b.facing, facing);
+    b.facing = facing;
     let next = [here[0] + v[0], here[1] + v[1]];
     let z0 = b.feet_cell()[2] - 1;
     let t = ground::trace(w, here, next, z0, b.build.up_rows(), b.build.down_rows(), b.build.rows());
     // Move as far as the way allows (with this tick's velocity, booked).
+    let was = stride(pace(b, speed), b.build.leg);
     b.set_velocity_muscle([v[0], v[1], 0]);
+    b.turn = turn;
+    let speed = pace(b, speed);
+    // (A longer stride keeps a person's place in it.)
+    b.phase = div(b.phase as i128 * stride(speed, b.build.leg) as i128, was.max(1) as i128) as i64;
     advance(b, w, t.to, t.z, speed);
     match t.stop {
         None if arrive => { stop(b, w); Some(Outcome::Arrived) }
@@ -384,6 +512,7 @@ pub fn step(b: &mut Body, w: &World, goal: [i64; 2], speed: i64) -> Option<Outco
         Some(ground::Stop::Edge) => {
             // Over the edge: it steps off and falls, moving on as it was.
             b.lift_feet();
+            b.turn = 0;
             b.mode = Mode::Fall { from_z: b.pos[2] };
             None
         }
@@ -396,6 +525,8 @@ fn advance(b: &mut Body, w: &World, to: [i64; 2], z: i64, speed: i64) {
     let d = [to[0] - b.pos[0], to[1] - b.pos[1]];
     let d = sqrt_floor(d[0] as i128 * d[0] as i128 + d[1] as i128 * d[1] as i128) as i64;
     let dz = ground::top_um(z) - b.pos[2];
+    // (Stepping round is paid for as stepping on is.)
+    let d = travel(b, d);
     let met = cost(b, d, dz, speed);
     let up = potential(b.mass(), dz);
     b.pos[0] = to[0];
@@ -413,13 +544,13 @@ fn advance(b: &mut Body, w: &World, to: [i64; 2], z: i64, speed: i64) {
 pub fn biped_half(b: &Body) -> (i64, i64) {
     let v = sqrt_floor(b.vel[0] as i128 * b.vel[0] as i128 + b.vel[1] as i128 * b.vel[1] as i128) as i64;
     match &b.mode {
-        Mode::Walk { speed, .. } => (*speed, stride(*speed, b.build.leg) / 2),
+        Mode::Walk { speed, .. } => (pace(b, *speed), stride(pace(b, *speed), b.build.leg) / 2),
         Mode::Joint(j) => (j.speed.max(v), stride(j.speed.max(v), b.build.leg) * 9 / 20),
         _ => (v, stride(v, b.build.leg) / 2),
     }
 }
 
-/// A person's gait over `d` µm to `to` (x, y), standing on support row
+/// A person's gait over `d` µm of [`travel`] to `to` (x, y), standing on support row
 /// `z`, `half` (µm) a step: the step phase advanced by distance, and at
 /// each step's end (a foot's stance start) the swing foot planted a
 /// quarter stride ahead of the pelvis, on support there (none, over an
@@ -431,7 +562,8 @@ pub fn biped_steps(b: &mut Body, w: &World, to: [i64; 2], z: i64, d: i64, half: 
         let dir = b.facing;
         let side = [-dir[1], dir[0]];
         let s = if b.swing == 0 { 1 } else { -1 };
-        let at = [to[0] + dir[0] * half / 2000 + side[0] * s * 100, to[1] + dir[1] * half / 2000 + side[1] * s * 100];
+        let on = half * reach(b, 0, 0)[0] / 1000;
+        let at = [to[0] + dir[0] * on / 2000 + side[0] * s * 100, to[1] + dir[1] * on / 2000 + side[1] * s * 100];
         let c = [at[0].div_euclid(CELL), at[1].div_euclid(CELL)];
         b.feet[b.swing] = ground::support(w, c[0], c[1], z, cells_floor(STEP_SEARCH), cells_floor(STEP_SEARCH)).map(|fz| Plant { cell: [c[0], c[1], fz], at: [at[0], at[1], ground::top_um(fz)] });
         b.swing ^= 1;
@@ -446,7 +578,7 @@ pub fn biped_steps(b: &mut Body, w: &World, to: [i64; 2], z: i64, d: i64, half: 
 /// tick's stretch of stride at the speed it moves; `duty` [`biped_duty`].
 /// [`contacts`] reads a person's feet from it.
 pub fn biped_gait(b: &Body) -> Gait {
-    let v = sqrt_floor(b.vel[0] as i128 * b.vel[0] as i128 + b.vel[1] as i128 * b.vel[1] as i128) as i64;
+    let v = travel(b, over_ground(b));
     let (speed, half) = biped_half(b);
     let cyc = 2 * half.max(1) as i128;
     let lead = (div(b.phase as i128 * GAIT_P as i128, cyc) as i64).rem_euclid(GAIT_P);
@@ -461,7 +593,7 @@ pub fn biped_gait(b: &Body) -> Gait {
     }
 }
 
-/// A quadruped's stride over `d` µm at the asked `speed`, standing on
+/// A quadruped's stride over `d` µm of [`travel`] at the asked `speed`, standing on
 /// support row `z` (module docs): gait chosen and blended, phase advanced,
 /// each foot whose stance starts planted.
 fn gait_quad(b: &mut Body, w: &World, q: &Quad, d: i64, z: i64, speed: i64) {

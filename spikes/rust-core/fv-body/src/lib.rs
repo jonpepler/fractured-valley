@@ -280,6 +280,8 @@ impl Bodies {
             if f.stage == fly::Stage::Crouch { pending.push((id, Outcome::Interrupted)) }
             b.mode = Mode::Stand;
         }
+        // (Whatever it does now, it isn't turning as it walks.)
+        if !matches!(act, Act::WalkTo { .. }) { b.turn = 0 }
         let r = match act {
             Act::Stand => { b.set_velocity_muscle([0; 3]); walk::stand_feet(b, &sim.world); b.mode = Mode::Stand; Some(Outcome::Stopped) }
             Act::WalkTo { goal, speed } => { b.mode = Mode::Walk { goal, speed }; None }
@@ -691,7 +693,7 @@ pub fn loads(list: &[Body]) -> Vec<([i64; 3], i64)> {
             for (k, p) in feet.iter().enumerate() { v.push((p.cell, f / n + if (k as i64) < f % n { 1 } else { 0 })) }
             continue;
         }
-        let moving = b.vel[0] != 0 || b.vel[1] != 0;
+        let moving = b.vel[0] != 0 || b.vel[1] != 0 || matches!(b.mode, Mode::Walk { .. }) && walk::sweep(b) > 0;
         // Lying settled: the weight on the ground under the body (`wild`).
         if let Mode::Posture(p) = &b.mode { if p.posture.lying() && p.settled() { wild::lying_loads(p, w, under, &mut v); continue } }
         // A person kneeling, sitting or lying settled: on the ground under it (`rest`).

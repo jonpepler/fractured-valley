@@ -182,15 +182,15 @@ fn two_deaths_in_the_valley_both_come_in_the_shape_of_a_body() {
     }
 }
 
-/// On the screen no one jumps from one act to the next: setting off, and
-/// coming down dying, no joint leaps in a tick, where the bare poses do.
+/// On the screen no one jumps from one act to the next: stopping, and coming down
+/// dying, no joint leaps in a tick, and wherever the bare poses do it moves less.
 #[cfg(feature = "rot")]
 #[test]
 fn no_one_jumps_on_the_screen() {
     let mut s = Sandbox::new("ground", 24, 24, 24, 3).unwrap();
     s.place_body(8, 12, 23, "person");
     let mut last: Option<[Vec<[f32; 3]>; 2]> = None;
-    let mut most = [0.0f32; 2];
+    let (mut most, mut leaps) = ([0.0f32; 2], 0);
     for t in 0..70 {
         if t == 10 { assert!(s.walk_to(16, 12, false)) }
         if t == 30 { assert!(s.body_dies()) }
@@ -199,12 +199,14 @@ fn no_one_jumps_on_the_screen() {
         if drawn.figures.is_empty() { break }
         let now = [bare, drawn].map(|l| l.figures[0].joints.clone());
         if let Some(l) = &last {
-            for k in 0..2 { for (a, b) in now[k].iter().zip(&l[k]) { most[k] = most[k].max((0..3).map(|i| (a[i] - b[i]).powi(2)).sum::<f32>().sqrt()) } }
+            let far = [0, 1].map(|k| now[k].iter().zip(&l[k]).map(|(a, b)| (0..3).map(|i| (a[i] - b[i]).powi(2)).sum::<f32>().sqrt()).fold(0.0, f32::max));
+            if far[0] > 2.0 { leaps += 1; assert!(far[1] < far[0] * 0.8, "tick {t}: {far:?}") }
+            for k in 0..2 { most[k] = most[k].max(far[k]) }
         }
         last = Some(now);
     }
     eprintln!("the most a joint moves in a tick, cells: {:.2} bare, {:.2} on the screen", most[0], most[1]);
-    assert!(most[1] < 3.0 && most[1] < most[0], "{most:?}");
+    assert!(most[1] < 3.0 && leaps >= 2, "{most:?}, {leaps} leaps");
 }
 
 /// A body dries from the moment it lies there, before anyone skips ahead: in

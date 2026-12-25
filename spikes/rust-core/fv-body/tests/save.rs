@@ -349,7 +349,7 @@ fn bad_input_is_refused() {
     bs.list[0].active_sum = 0x0123_4567_89ab_cdef_0123;
     bs.list[1].asleep = true;
     let bytes = encode(&bs);
-    assert_eq!(&bytes[..4], b"FVBN");
+    assert_eq!(&bytes[..4], b"FVBO");
     // Every truncation.
     for n in 0..bytes.len() { assert!(decode(&bytes[..n]).is_err(), "{n} bytes") }
     // A trailing byte.
@@ -369,8 +369,8 @@ fn bad_input_is_refused() {
         if let Ok(d) = decode(&x) { assert_eq!(encode(&d), x, "byte {i}") }
     }
     // A bad mode tag; an eating hand out of range.
-    // magic, count, id, build (7 × i64, a who tag and a plan tag), frame, lean, pos, vel, facing.
-    let mode_at = 4 + 4 + 8 + 7 * 8 + 2 + 2 * 8 + 3 * 8 * 2 + 2 * 8;
+    // magic, count, id, build (7 × i64, a who tag and a plan tag), frame, lean, pos, vel, facing, turn.
+    let mode_at = 4 + 4 + 8 + 7 * 8 + 2 + 2 * 8 + 3 * 8 * 2 + 2 * 8 + 8;
     let mut x = bytes.clone();
     assert_eq!(x[mode_at], 4, "the first body's mode tag (climb)");
     x[mode_at] = 14;
@@ -519,6 +519,7 @@ fn the_digest_sees_every_field() {
     with(&|b| b.list[0].bleeds = 1);
     with(&|b| b.list[0].unbled = 1);
     with(&|b| b.list[0].rise = Rise::Chosen);
+    with(&|b| b.list[0].turn = -1);
     with(&|b| b.list[0].faint = wounds::Faint::Down);
     with(&|b| b.list[0].wounds.lost_ul = 1);
     with(&|b| b.list[0].urea_owed = 1);

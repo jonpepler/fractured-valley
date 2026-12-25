@@ -204,7 +204,7 @@ fn plant_at(w: &World, at: [i64; 2], z: i64) -> Option<Plant> {
 /// (Magpies: "stride frequencies during hopping barely change with velocity",
 /// Verstappen & Aerts 2000, Motor Control 4:150-164, 0.4 to 4 m/s, abstract.)
 pub fn hop_of(b: &Body, wing: &Wing) -> i64 {
-    let v = match b.mode { Mode::Walk { speed, .. } => speed, _ => 0 };
+    let v = match b.mode { Mode::Walk { speed, .. } => crate::walk::pace(b, speed), _ => 0 };
     (v * HOP_TICKS).clamp(wing.hop, wing.hop.max(wing.length * LONGEST / 1000))
 }
 /// Ticks a hop takes from the speed it lengthens at: 0.3 s, a foraging tit's

@@ -82,6 +82,7 @@ fn carry_run(carry: bool) -> (i128, u64) {
     bodies.add(Body::new(2, Build::PERSON, 60 * KG, at(60), STORE));
     let goal = [455 * CELL / 10, 6 * CELL + 50_000];
     let (mut took, mut arrived, mut up, mut set_down) = (None, None, None, None);
+    let mut carried = 0;
     let mut walked = (0i128, 0i128);
     // (sum, ticks, last phase, whether this stride started on a wrap)
     let mut stride: (i128, u64, i64, bool) = (0, 0, i64::MAX, false);
@@ -142,13 +143,18 @@ fn carry_run(carry: bool) -> (i128, u64) {
             assert!(bodies.loads.iter().all(|l| l.0[0] >= 4), "all of it under the carrier: {:?}", bodies.loads);
             let (a, b) = (&bodies.list[0], &bodies.list[1]);
             assert_eq!([a.pos[0], a.pos[1], a.vel[0]], [b.pos[0], b.pos[1], b.vel[0]]);
-            if tick > took.unwrap() + 2 { assert_eq!(a.vel[0], joint::CARRY_SPEED, "slowed to 1 m/s") }
+            // Slowed to 1 m/s, but for setting off (5 ticks) and stopping (the
+            // last quarter of a metre).
+            assert!(a.vel[0] <= joint::CARRY_SPEED, "{} µm/tick", a.vel[0]);
+            if tick > took.unwrap() + 5 && goal[0] - a.pos[0] > 250_000 { assert_eq!(a.vel[0], joint::CARRY_SPEED, "1 m/s"); carried += 1 }
         }
         if arrived == Some(tick) && carry { assert_eq!(bodies.act(1, Act::Stand, &mut sim), None) }
         check(&sim, &bodies, tick);
         if up.is_some() || (!carry && arrived.is_some()) { break }
     }
     assert!(arrived.is_some(), "arrived");
+    // (Our own check that the line above saw most of the way.)
+    if carry { assert!(carried > 25, "{carried} ticks at 1 m/s") }
     if carry {
         let mean = walked.0 as f64 / walked.1 as f64 / (weight(70) + weight(60)) as f64;
         assert!((mean - 1.0).abs() < 0.1, "mean load carrying {mean}");

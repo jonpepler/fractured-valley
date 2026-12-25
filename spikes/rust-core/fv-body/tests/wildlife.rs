@@ -139,11 +139,12 @@ fn a_hare_hops_half_bounds_and_gallops_up_its_own_ladder() {
 /// books exact, the loads on solid cells.
 #[test]
 fn a_running_hare_reaches_each_gaits_offsets_and_its_top_speed() {
-    let mut sim = Sim::new(ground(1_100, 8, 10_000, 0), Sky::NIGHT);
+    let mut sim = Sim::new(ground(1_500, 8, 10_000, 0), Sky::NIGHT);
     let mut bodies = Bodies::default();
     let id = bodies.place(cells(3), cells(4), cells(4), Build::HARE, &sim.world);
     assert_eq!(bodies.list[0].plants().count(), 4);
-    let goal = [1_090 * DM, 4 * DM + 50_000];
+    // (Far enough that it never begins to brake.)
+    let goal = [1_490 * DM, 4 * DM + 50_000];
     let q = *Build::HARE.quad().unwrap();
     let mut reached = Vec::new();
     let stages = [(1_000, GaitKind::Hop), (2_500, GaitKind::HalfBound), (6_000, GaitKind::Rotary), (19_000, GaitKind::Rotary)];
@@ -169,7 +170,9 @@ fn a_running_hare_reaches_each_gaits_offsets_and_its_top_speed() {
     assert_eq!(reached, [GaitKind::Hop, GaitKind::HalfBound, GaitKind::Rotary, GaitKind::Rotary]);
     // Flat out: 19 m/s, ~0.95 m a tick.
     let b = &bodies.list[0];
-    assert_eq!(b.vel[0].abs().max(b.vel[1].abs()) / 1000, HARE_TOP_SPEED / 1000);
+    // (To the µm a tick the division drops.)
+    assert!((HARE_TOP_SPEED - 1..=HARE_TOP_SPEED).contains(&b.vel[0]), "{:?} of {HARE_TOP_SPEED}", b.vel);
+    assert!(b.facing[0] >= 999 && b.facing[1].abs() <= 1 && b.vel[1].abs() < 1_000, "straight on: facing {:?}, {:?}", b.facing, b.vel);
     eprintln!("hare at x {:.1} m after {t} ticks; store spent {:.0} J", b.pos[0] as f64 / 1e6, fv_body::units::joules(b.start_energy - b.store));
 }
 

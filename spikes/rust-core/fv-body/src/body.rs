@@ -599,6 +599,9 @@ pub struct Body {
     pub vel: [i64; 3],
     /// Heading: a unit direction scaled to 1000 (integer, for the planner).
     pub facing: [i64; 2],
+    /// How far it turned last tick as it walked: the sine of the angle, ×10⁶, to
+    /// its left. Its feet step for it (`walk::sweep`).
+    pub turn: i64,
     pub mode: Mode,
     /// Left and right feet.
     pub feet: [Option<Plant>; 2],
@@ -690,6 +693,7 @@ impl std::fmt::Debug for Body {
         if self.thirst != 0 { d.field("thirst", &self.thirst); }
         if (self.bladder, self.urea, self.urea_owed) != (0, 0, 0) { d.field("bladder", &self.bladder).field("urea", &self.urea).field("urea_owed", &self.urea_owed); }
         if self.wounds != Default::default() || (self.bleeds, self.unbled) != (0, 0) || self.faint != Default::default() { d.field("wounds", &self.wounds).field("bleeds", &self.bleeds).field("unbled", &self.unbled).field("faint", &self.faint); }
+        if self.turn != 0 { d.field("turn", &self.turn); }
         if self.rise != Rise::ByItself { d.field("rise", &self.rise); }
         d.finish()
     }
@@ -701,7 +705,7 @@ impl Body {
     /// [`FAT_UJ_PER_UG`]), the rest lean.
     pub fn new(id: u64, build: Build, frame: i64, pos: [i64; 3], store_uj: i64) -> Body {
         let mut b = Body {
-            id, build, frame, lean: frame - (store_uj / FAT_UJ_PER_UG).clamp(0, frame), pos, vel: [0; 3], facing: [1000, 0], mode: Mode::Stand, feet: [None, None], phase: 0, swing: 0,
+            id, build, frame, lean: frame - (store_uj / FAT_UJ_PER_UG).clamp(0, frame), pos, vel: [0; 3], facing: [1000, 0], turn: 0, mode: Mode::Stand, feet: [None, None], phase: 0, swing: 0,
             hands: [None, None], store: q_of_uj(store_uj), heat: 0, stomach_mass: 0, stomach: 0, gut_water: 0, gut_heat: 0, gut_ash: 0, thirst: 0, bladder: 0, urea: 0, urea_owed: 0, wounds: Default::default(), bleeds: 0, unbled: 0, faint: Default::default(), rise: Default::default(), absorbed: 0, absorbed_q: 0, harm: 0,
             start_energy: 0, start_mass: 0, taken: 0, given: 0, taken_mass: 0, given_mass: 0, gravity_work: 0, starving: 0,
             fore: [None, None], gait: Gait::default(), active_sum: 0, asleep: false,

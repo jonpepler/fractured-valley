@@ -113,7 +113,7 @@ fn run(build: Build, w: World, speeds_mm_s: [i64; 3], ticks: u64) -> Seen {
         // Each foot whose stance began this tick was planted under its hip
         // or shoulder, (β/2 − u)·stride ahead, on solid support.
         let Mode::Walk { speed, .. } = b.mode else { unreachable!() };
-        let stride = walk::stride_for(&q, speed, b.build.leg);
+        let stride = walk::stride_for(&q, walk::pace(b, speed), b.build.leg);
         for k in 0..4 {
             let (u, now) = foot_phase(&b.gait, k);
             if now && !stance[k] {
@@ -161,10 +161,18 @@ fn run(build: Build, w: World, speeds_mm_s: [i64; 3], ticks: u64) -> Seen {
             a.2 = a.2.max(total);
             // The largest foot's force over its share of the weight.
             let c = walk::contacts(b);
+            // The half-sine's peak holds at a steady β. While β shortens, a stance is
+            // pressed harder. Known gap (24 Dec 2026, owner WO24): by how much a real
+            // animal's is, speeding up, no figure was looked for; no more than 15 %
+            // over the half-sine is our own check that it stays sane (seen: 6 %).
             for k in 0..4 {
                 let f = stance_force(wt, &c, k);
                 let r = (f as i128 * 1_000_000 / (wt as i128 * c.share[k] as i128)) as i64;
-                if r > peak.0 { peak = (r, c.duty / 1000) }
+                if c.duty == c.duty_was { if r > peak.0 { peak = (r, c.duty / 1000) } }
+                else {
+                    let most = std::f64::consts::PI / 2.0 / (c.duty.min(c.duty_was) as f64 / 1e6);
+                    assert!((r as f64 / 1000.0) < most * 1.15, "foot {k} at {r} ‰ of its share, β {} from {}, half-sine {most:.2}, tick {tick}", c.duty, c.duty_was);
+                }
             }
         }
     }
@@ -192,6 +200,7 @@ fn assert_strides(seen: &Seen, w: i64, kinds: &[GaitKind]) {
         // two long (a fast gallop) shows less than the peak.
         let want = std::f64::consts::PI / 2.0 / (*duty as f64 / 1000.0);
         let got = *peak as f64 / 1000.0;
+        // (0.85 and 0.5 are our own checks, not measured figures.)
         let floor = if *duty >= 300 { 0.85 } else { 0.5 };
         assert!(got < want * 1.01 && got > want * floor && got > 1.2, "{kind:?}: foot peak {got} vs {want}");
     }
@@ -203,7 +212,7 @@ fn a_deer_walks_trots_and_gallops_over_rough_ground() {
     let seen = run(Build::DEER, scene(true), [1_000, 2_500, 7_000], 140);
     let w = (25 * KG as i128 * 980_665 / 100_000_000) as i64;
     assert_strides(&seen, w, &[GaitKind::Walk, GaitKind::Trot, GaitKind::Transverse]);
-    assert_eq!(seen.gaits, vec![GaitKind::Walk, GaitKind::Trot, GaitKind::Transverse], "switched in order, no flicker");
+    assert_eq!(seen.gaits, vec![GaitKind::Walk, GaitKind::Trot, GaitKind::Transverse, GaitKind::Trot, GaitKind::Walk], "up in order, and down again as it slows to its goal: no flicker");
     assert!(seen.flight > 0, "a gallop has flight");
     assert!(seen.plants > 100);
     // Re-asked twice (Interrupted), then it arrives and stands.
@@ -218,7 +227,7 @@ fn a_fox_walks_trots_and_gallops_over_rough_ground() {
     let seen = run(Build::FOX, scene(true), [600, 1_800, 5_000], 160);
     let w = (6 * KG as i128 * 980_665 / 100_000_000) as i64;
     assert_strides(&seen, w, &[GaitKind::Walk, GaitKind::Trot, GaitKind::Rotary]);
-    assert_eq!(seen.gaits, vec![GaitKind::Walk, GaitKind::Trot, GaitKind::Rotary]);
+    assert_eq!(seen.gaits, vec![GaitKind::Walk, GaitKind::Trot, GaitKind::Rotary, GaitKind::Trot, GaitKind::Walk]);
 }
 
 #[test]
@@ -228,7 +237,7 @@ fn a_hare_hops_half_bounds_and_gallops_over_rough_ground() {
     let seen = run(Build::HARE, scene(true), [1_000, 2_500, 6_000], 80);
     let w = (3_500_000_000i128 * 980_665 / 100_000_000) as i64;
     assert_strides(&seen, w, &[GaitKind::Hop, GaitKind::HalfBound, GaitKind::Rotary]);
-    assert_eq!(seen.gaits, vec![GaitKind::Hop, GaitKind::HalfBound, GaitKind::Rotary], "switched in order, no flicker");
+    assert_eq!(seen.gaits, vec![GaitKind::Hop, GaitKind::HalfBound, GaitKind::Rotary, GaitKind::HalfBound, GaitKind::Hop], "up in order, and down again as it slows to its goal: no flicker");
     // (No whole tick without a foot down: at 6 m/s a hare's stride is
     // ~4 ticks, so every tick's stretch of it touches some stance.)
 }

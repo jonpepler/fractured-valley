@@ -206,6 +206,17 @@ fn frame_dir(d: V) -> Frame {
     Frame { f, l: [-f[1], f[0], 0.0] }
 }
 
+/// The way a walking body faces `frac` of a tick on: part of the way round to where
+/// it will face at the next (`walk::steer`), so it never swings past.
+fn frame_turning(b: &Body, frac: f32) -> Frame {
+    let Mode::Walk { goal, speed } = b.mode else { return frame_of(b.facing) };
+    let turn = crate::walk::turned(b.facing, crate::walk::steer(b, goal, speed).1);
+    if turn == 0 { return frame_of(b.facing) }
+    let (s, c) = ((turn as f32 / 1e6).clamp(-1.0, 1.0).asin() * frac).sin_cos();
+    let f = b.facing.map(|q| q as f32);
+    frame_dir([f[0] * c - f[1] * s, f[0] * s + f[1] * c, 0.0])
+}
+
 fn frame_of(facing: [i64; 2]) -> Frame { frame_dir([facing[0] as f32, facing[1] as f32, 0.0]) }
 
 /// Rotate `v` about the vertical by `a` radians.
@@ -405,11 +416,11 @@ fn to_cells(mut f: Figure) -> Figure {
 /// A person's figure, in units.
 fn biped_figure(b: &Body, w: Option<&World>, partner: Option<&Body>, tick: u64, frac: f32) -> Figure {
     let r = Rig::of(&b.build);
-    let fr = frame_of(b.facing);
+    let fr = frame_turning(b, frac);
     let t = tick as f32 + frac;
     let (pose, hint, phase) = match &b.mode {
         Mode::Stand => (stand(b, &r, fr, t), Hint::Stand, 0),
-        Mode::Walk { speed, .. } => walk(b, w, &r, fr, *speed, frac),
+        Mode::Walk { speed, .. } => walk(b, w, &r, fr, crate::walk::pace(b, *speed), frac),
         Mode::Fall { .. } => (fall(b, &r, fr, t, frac), Hint::Alert, 0),
         Mode::Lie { ticks } => {
             let up = 1.0 - (*ticks as f32 - frac) / GET_UP;
@@ -595,7 +606,7 @@ fn walk(b: &Body, w: Option<&World>, r: &Rig, fr: Frame, speed_um: i64, frac: f3
     // The next plant: a quarter stride ahead of where the pelvis will be at
     // the end of this step (where `walk::step` plants it).
     let ahead = (1.0 - u) * half_c + half_c * 0.5;
-    let mut target = comb(&[(p, 1.0), (fr.f, ahead), (fr.l, side(sw))]);
+    let mut target = comb(&[(p, 1.0), (fr.f, ahead * crate::walk::reach(b, 0, 0)[0] as f32 / 1000.0), (fr.l, side(sw))]);
     target[2] = ground_z(w, b, target);
     let s = smooth(u);
     let rise = (target[2] - old[2]).max(0.0);
@@ -1799,7 +1810,7 @@ fn head_down(r: &QRig, fr: Frame, shoulders: V, ground_z: f32, to: Option<V>) ->
 /// A quadruped's figure: `fv_draw::Plan::Quadruped`, 25 joints (module docs).
 fn quad_figure(b: &Body, w: Option<&World>, q: &crate::body::Quad, tick: u64, frac: f32) -> Figure {
     let r = QRig::of(&b.build, q);
-    let fr = frame_of(b.facing);
+    let fr = frame_turning(b, frac);
     let t = tick as f32 + frac;
     let flying = crate::wild::flying(b);
     let moving = matches!(b.mode, Mode::Walk { .. } | Mode::Fall { .. }) || flying;
@@ -1821,27 +1832,30 @@ fn quad_figure(b: &Body, w: Option<&World>, q: &crate::body::Quad, tick: u64, fr
             let pf = crate::walk::GAIT_P as f32;
             let cyc = (g.cycle as f32 + g.step as f32 * frac) / pf;
             let duty = (g.duty as f32 / pf).clamp(0.05, 0.95);
-            let stride = crate::walk::stride_for(q, *speed, b.build.leg) as f32 / UNIT as f32;
+            let stride = crate::walk::stride_for(q, crate::walk::pace(b, *speed), b.build.leg) as f32 / UNIT as f32;
             let run = !g.kind.walking();
             for k in 0..4 {
                 let u = (cyc - g.offsets[k] as f32 / pf).rem_euclid(1.0);
                 let top = top_xy(k);
+                // The way it steps: on, and round as the body turns.
+                let on = { let (a, c) = crate::walk::hip(q, k); crate::walk::reach(b, a, c).map(|q| q as f32 / 1000.0) };
+                let on = comb(&[(fr.f, on[0]), (fr.l, on[1])]);
                 let ground = |p: V| { let mut p = p; p[2] = ground_z(w, b, p); p };
                 // Where it stands, or lifted from: not where it stands once it
                 // has come down since the tick (it is planted at the next).
                 let landed = u < duty && !crate::walk::foot_phase(g, k).1;
                 let planted = b.foot(k).filter(|_| !landed).map(|p| units(p.at));
                 feet[k] = if u < duty {
-                    planted.unwrap_or_else(|| ground(comb(&[(top, 1.0), (fr.f, (duty * 0.5 - u) * stride)])))
+                    planted.unwrap_or_else(|| ground(comb(&[(top, 1.0), (on, (duty * 0.5 - u) * stride)])))
                 } else {
                     // Swing: from where it lifted to where it will land.
                     let sw = (u - duty) / (1.0 - duty);
                     // (At a gallop a foot can come down and lift again between
                     // two ticks, and is planted nowhere: then it lifted from
                     // where it would have, not from a stride before.)
-                    let lifted = comb(&[(top, 1.0), (fr.f, -(duty * 0.5 + u - duty) * stride)]);
-                    let from = planted.filter(|p| dot(sub(*p, lifted), fr.f) > -0.5 * stride).unwrap_or_else(|| ground(lifted));
-                    let to = ground(comb(&[(top, 1.0), (fr.f, ((1.0 - sw) * (1.0 - duty) + duty * 0.5) * stride)]));
+                    let lifted = comb(&[(top, 1.0), (on, -(duty * 0.5 + u - duty) * stride)]);
+                    let from = planted.filter(|p| dot(sub(*p, lifted), on) > -0.5 * stride).unwrap_or_else(|| ground(lifted));
+                    let to = ground(comb(&[(top, 1.0), (on, ((1.0 - sw) * (1.0 - duty) + duty * 0.5) * stride)]));
                     let mut p = lerp(from, to, smooth(sw));
                     p[2] = from[2] + (to[2] - from[2]) * smooth(sw * 1.4 - 0.2) + (if run { 0.3 } else { 0.2 }) * r.leg * (PI * sw).sin();
                     // Never through the ground under it.
@@ -2717,7 +2731,7 @@ fn bird_figure(b: &Body, w: Option<&World>, g: &crate::body::Wing, tick: u64, fr
     use crate::fly::Stage as FS;
     use fv_draw::bird as J;
     let s = g.length as f32 / UNIT as f32;
-    let fr = frame_of(b.facing);
+    let fr = frame_turning(b, frac);
     let t = tick as f32 + frac;
     let airborne = crate::fly::airborne(b);
     let falling = matches!(b.mode, Mode::Fall { .. });

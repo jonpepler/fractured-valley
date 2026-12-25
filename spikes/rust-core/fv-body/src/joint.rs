@@ -389,8 +389,9 @@ fn set_down(a: &Body, b: &mut Body, w: &World) {
 fn carry_walk(a: &mut Body, b: &mut Body, j: &mut Joint, w: &World, goal: [i64; 2]) -> Option<Outcome> {
     let here = [a.pos[0], a.pos[1]];
     let speed = j.speed;
-    let (v, dir, _, arrive) = walk::velocity(here, goal, speed);
-    if dir != [0, 0] { a.facing = dir; b.facing = dir }
+    let (v, facing, arrive) = walk::steer(a, goal, speed);
+    a.turn = walk::turned(a.facing, facing);
+    (a.facing, b.facing) = (facing, facing);
     let next = [here[0] + v[0], here[1] + v[1]];
     let t = ground::trace(w, here, next, a.feet_cell()[2] - 1, a.build.up_rows(), a.build.down_rows(), cells_ceil(a.build.height + CARRY_HEADROOM));
     move_both(a, b, [v[0], v[1], 0]);
@@ -417,10 +418,11 @@ fn carry_walk(a: &mut Body, b: &mut Body, j: &mut Joint, w: &World, goal: [i64; 
     // Gait: walk.rs's steps, a stride a tenth shorter under load
     // (prior-art §9; `walk::biped_half`). The carrier's `gait` shows its
     // stride while it carries, as a quadruped's does.
-    walk::biped_steps(a, w, to, z, d, walk::biped_half(a).1);
+    walk::biped_steps(a, w, to, z, walk::travel(a, d), walk::biped_half(a).1);
     a.gait = walk::biped_gait(a);
     if t.stop.is_some() || arrive {
         move_both(a, b, [0; 3]);
+        a.turn = 0;
         walk::stand_feet(a, w);
         j.goal = None;
         return Some(if t.stop.is_some() { Outcome::Blocked } else { Outcome::Arrived });
