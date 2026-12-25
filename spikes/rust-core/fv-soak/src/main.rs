@@ -56,7 +56,10 @@ fn main() {
             let t = Instant::now();
             let r = if args.iter().any(|a| a == "--threads") { run_both(&sc, &opts) } else { run(&sc, &opts) };
             match r {
-                Ok(o) => println!("ok: {} actions, {} ticks (slowest {:.2} s of CPU time, tick {}), final hash {:016x}, {:.1} s, {}", sc.actions.len(), o.ticks, o.slowest.0 as f64 / 1e3, o.slowest.1, o.hashes.last().copied().unwrap_or(0), t.elapsed().as_secs_f64(), if o.reloaded { "saved, loaded and played on the same" } else { "couldn't be saved just then: reload not checked" }),
+                Ok(o) => {
+                    println!("ok: {} actions, {} ticks, final hash {:016x}, {:.1} s, {}", sc.actions.len(), o.ticks, o.hashes.last().copied().unwrap_or(0), t.elapsed().as_secs_f64(), if o.reloaded { "saved, loaded and played on the same" } else { "couldn't be saved just then: reload not checked" });
+                    print_slowest(o.slowest.iter().map(|t| (t, None)));
+                }
                 Err(f) => { println!("FAIL {f:#?}"); std::process::exit(1) }
             }
         }
@@ -181,8 +184,10 @@ fn soak(args: &[String], opts: Opts) {
     // the seed, so no repro ever overwrites another.
     let (mut n, mut fails, mut known_hits) = (0u64, 0u64, 0u64);
     let mut spills = Spills::default();
-    // The dearest tick of the runs that passed: CPU ms, tick, seed.
-    let mut slowest = (0, 0, 0);
+    // The dearest ticks of the runs that played to the end, with their seeds.
+    // (slow.tsv keeps each run's three.)
+    let mut slowest: Vec<(SlowTick, u64)> = Vec::new();
+    let mut slow_log = std::fs::OpenOptions::new().create(true).append(true).open(out.join("slow.tsv")).unwrap();
     let (mut passed, mut reloaded) = (0u64, 0u64);
     let known = known();
     let mut seed = from;
@@ -195,6 +200,11 @@ fn soak(args: &[String], opts: Opts) {
         // reported only when nothing else fails.
         let mut frost = None;
         let r = if threads { run_both_past_frost(&sc, &opts) } else { run_past_frost(&sc, &opts) }.map(|(o, f)| { frost = f; o });
+        if let Ok(o) = &r {
+            for t in &o.slowest { writeln!(slow_log, "{commit}\t{seed}\t{}\t{}\t{}", t.ms, t.tick, t.doing).unwrap(); slowest.push((t.clone(), seed)) }
+            slowest.sort_by(|a, b| b.cmp(a));
+            slowest.truncate(3);
+        }
         // The placement metamorphic check (tick 0 vs later) on this seed too.
         let r = r.and_then(|o| match meta::check_placement(&meta::gen_placement(seed)) {
             Ok(()) => Ok(o),
@@ -209,7 +219,7 @@ fn soak(args: &[String], opts: Opts) {
         let r = r.and_then(|o| frost.take().map_or(Ok(o), Err));
         let secs = t.elapsed().as_secs_f64();
         match r {
-            Ok(o) => { spills = spills.plus(o.spills); slowest = slowest.max((o.slowest.0, o.slowest.1, seed)); passed += 1; reloaded += o.reloaded as u64; writeln!(log, "{commit}\t{seed}\tok\t{}\t{}\t{secs:.2}", sc.actions.len(), o.ticks).unwrap(); }
+            Ok(o) => { spills = spills.plus(o.spills); passed += 1; reloaded += o.reloaded as u64; writeln!(log, "{commit}\t{seed}\tok\t{}\t{}\t{secs:.2}", sc.actions.len(), o.ticks).unwrap(); }
             Err(f) if known_match(&f, &known).is_some() => {
                 let k = known_match(&f, &known).unwrap();
                 known_hits += 1;
@@ -250,7 +260,7 @@ fn soak(args: &[String], opts: Opts) {
     // In the runs that passed; J, and mg for the mass.
     let j = |q: i128| q as f64 / fv_body::units::Q_PER_UJ as f64 / 1e6;
     println!("reload: {reloaded} of the {passed} that passed were saved, loaded and played on the same (the rest couldn't be saved just then)");
-    println!("slowest tick: {:.2} s of CPU time (seed {}, tick {})", slowest.0 as f64 / 1e3, slowest.2, slowest.1);
+    print_slowest(slowest.iter().map(|(t, seed)| (t, Some(*seed))));
     println!("bodies: {} pours, {:.3} J into the soil's line; {} deaths, {:.3} J of fat, {:.3} J and {:.3} mg unplaced", spills.pours, j(spills.soaked_q), spills.died.deaths, j(spills.died.fat_q), j(spills.died.unplaced_q), spills.died.unplaced_mass as f64 / 1e3);
     writeln!(std::fs::OpenOptions::new().create(true).append(true).open(out.join("hours.tsv")).unwrap(), "{commit}\t{from}\t{seed}\t{n}\t{fails}\t{hours:.4}\t{known_hits}").unwrap();
     if fails > 0 && args.iter().any(|a| a == "--fail") { std::process::exit(1) }
@@ -259,4 +269,11 @@ fn soak(args: &[String], opts: Opts) {
 fn date() -> String {
     std::process::Command::new("date").args(["-u", "+%Y-%m-%d"]).output().ok()
         .and_then(|o| String::from_utf8(o.stdout).ok()).map(|s| s.trim().to_string()).unwrap_or_else(|| "undated".into())
+}
+
+/// The dearest ticks, one a line.
+fn print_slowest<'a>(ticks: impl Iterator<Item = (&'a SlowTick, Option<u64>)>) {
+    for (t, seed) in ticks {
+        println!("slow tick: {:.2} s of CPU time, {}tick {}, {}", t.ms as f64 / 1e3, seed.map_or(String::new(), |s| format!("seed {s}, ")), t.tick, t.doing);
+    }
 }

@@ -10,7 +10,9 @@ description = "WO31: soak and fuzz the whole engine with everything on, check ev
 crate-type = ["rlib", "cdylib"]
 
 [features]
-default = ["parallel"]
+default = ["parallel", "phase-timing"]
+# What the slowest ticks were doing. Reads the clock, never the simulation.
+phase-timing = ["fv-core/phase-timing", "fv-wasm/phase-timing"]
 # Thread-count comparison needs fv-core's rayon path.
 parallel = ["fv-core/parallel"]
 

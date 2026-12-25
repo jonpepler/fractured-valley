@@ -158,6 +158,26 @@ pub const SPECIES: [&str; 4] = ["oak", "birch", "spruce", "hazel"];
 /// Substance ids a box can be filled with: 1..SUBSTANCES (0 is air).
 pub const SUBSTANCES: i64 = 11;
 
+impl Action {
+    /// Its line in a scenario file.
+    pub fn text(&self) -> String {
+        match *self {
+            Action::Step(n) => format!("step {n}"),
+            Action::Plant { x, y, species } => format!("plant {} {} {}", x.text(), y.text(), SPECIES[species as usize % SPECIES.len()]),
+            Action::Heat { x, y, dz, joules, ticks } => format!("heat {} {} {dz} {joules} {ticks}", x.text(), y.text()),
+            Action::Put { x, y, dz, size, fill, temp_c } => {
+                    let f = match fill { Fill::Solid(k) => format!("solid:{k}"), Fill::Water(um) => format!("water:{um}"), Fill::Air => "air".into() };
+                    format!("put {} {} {dz} {}x{}x{} {f} {temp_c}", x.text(), y.text(), size[0], size[1], size[2])
+                }
+            Action::Wind(x, y) => format!("wind {x} {y}"),
+            Action::Rot(secs) => format!("rot {secs}"),
+            Action::Grow(d) => format!("grow {d}"),
+            Action::Body { x, y } => format!("body {} {}", x.text(), y.text()),
+            Action::Walk { x, y, run } => format!("walk {} {} {}", x.text(), y.text(), if run { "run" } else { "walk" }),
+        }
+    }
+}
+
 impl Scenario {
     pub fn to_text(&self) -> String {
         let mut s = String::from("fv-soak 1\n");
@@ -166,22 +186,7 @@ impl Scenario {
             Scene::Campfire { n, nz, seed } => writeln!(s, "scene campfire {n} {nz} {seed}"),
             Scene::Valley { metres, seed } => writeln!(s, "scene valley {metres} {seed}"),
         }.unwrap();
-        for a in &self.actions {
-            match *a {
-                Action::Step(n) => writeln!(s, "step {n}"),
-                Action::Plant { x, y, species } => writeln!(s, "plant {} {} {}", x.text(), y.text(), SPECIES[species as usize % SPECIES.len()]),
-                Action::Heat { x, y, dz, joules, ticks } => writeln!(s, "heat {} {} {dz} {joules} {ticks}", x.text(), y.text()),
-                Action::Put { x, y, dz, size, fill, temp_c } => {
-                    let f = match fill { Fill::Solid(k) => format!("solid:{k}"), Fill::Water(um) => format!("water:{um}"), Fill::Air => "air".into() };
-                    writeln!(s, "put {} {} {dz} {}x{}x{} {f} {temp_c}", x.text(), y.text(), size[0], size[1], size[2])
-                }
-                Action::Wind(x, y) => writeln!(s, "wind {x} {y}"),
-                Action::Rot(secs) => writeln!(s, "rot {secs}"),
-                Action::Grow(d) => writeln!(s, "grow {d}"),
-                Action::Body { x, y } => writeln!(s, "body {} {}", x.text(), y.text()),
-                Action::Walk { x, y, run } => writeln!(s, "walk {} {} {}", x.text(), y.text(), if run { "run" } else { "walk" }),
-            }.unwrap();
-        }
+        for a in &self.actions { writeln!(s, "{}", a.text()).unwrap() }
         s
     }
 
@@ -419,8 +424,44 @@ impl Default for Opts { fn default() -> Opts { Opts { every_tick: true, floats: 
 /// What a passing run leaves: the hash after every action, ticks run.
 #[derive(Clone, Debug)]
 pub struct Outcome { pub hashes: Vec<u64>, pub ticks: u64, pub spills: Spills, pub reloaded: bool,
-    /// The dearest tick: its CPU time, ms (0 where that can't be read), and which.
-    pub slowest: (u64, u64) }
+    /// The three dearest ticks, dearest first.
+    pub slowest: Vec<SlowTick> }
+
+/// A tick that took long, and what it was doing.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct SlowTick {
+    /// CPU time, ms.
+    pub ms: u64,
+    pub tick: u64,
+    /// The scenario's action, the engine's dearest phases (ms by the clock)
+    /// and what the world held.
+    pub doing: String,
+}
+
+/// Keeps the three dearest, dearest first.
+pub fn keep_slowest(list: &mut Vec<SlowTick>, new: SlowTick) {
+    list.push(new);
+    list.sort_by(|a, b| b.cmp(a));
+    list.truncate(3);
+}
+
+/// Where the engine spent its time so far, by phase, ns (nothing without
+/// `phase-timing`).
+#[cfg(feature = "phase-timing")]
+fn phases(s: &Sandbox) -> Vec<(u128, &'static str)> { s.sim().clock.ns.into_iter().zip(fv_core::sim::PhaseClock::NAMES).collect() }
+#[cfg(not(feature = "phase-timing"))]
+fn phases(_: &Sandbox) -> Vec<(u128, &'static str)> { Vec::new() }
+
+/// The last tick's work: its dearest phases and the world's size. `before`:
+/// [`phases`] as the tick began; `wall_ms`: the tick by the clock.
+fn doing(s: &Sandbox, before: &[(u128, &'static str)], wall_ms: f64) -> String {
+    let mut parts: Vec<(f64, &str)> = phases(s).iter().zip(before).map(|(a, b)| ((a.0 - b.0) as f64 / 1e6, a.1)).collect();
+    // Plants, rot and people's own work.
+    if !parts.is_empty() { parts.push(((wall_ms - parts.iter().map(|p| p.0).sum::<f64>()).max(0.0), "outside the engine")) }
+    parts.sort_by(|a, b| b.0.total_cmp(&a.0));
+    let parts: Vec<String> = parts.iter().take(3).map(|(ms, k)| format!("{k} {ms:.0}")).collect();
+    format!("{wall_ms:.0} ms by the clock ({}), {} cells, {} loose pieces", parts.join(", "), s.sim().world.cells.len(), s.sim().bodies.pieces.len())
+}
 
 /// This process's CPU time so far, ms, all threads together (Linux; elsewhere
 /// nothing). Not the time of day: a host busy with other work can't make a tick
@@ -431,14 +472,25 @@ pub fn cpu_ms() -> Option<u64> {
     Some((f.next()?.parse::<u64>().ok()? + f.next()?.parse::<u64>().ok()?) * 10)
 }
 
-/// One tick, the CPU time it took, ms, and what's wrong if that is far too much
-/// ([`bounds::TICK_CPU_MS`]).
-fn timed_step(s: &mut Sandbox) -> (u64, Option<(String, String)>) {
-    let from = cpu_ms();
+/// One tick, kept in `slowest` if it is among the dearest, and what's wrong if
+/// it took far too much CPU time ([`bounds::TICK_CPU_MS`]). `during`: the
+/// scenario's action.
+fn timed_step(s: &mut Sandbox, slowest: &mut Vec<SlowTick>, during: &str) -> Option<(String, String)> {
+    // (No CPU time to be had, so nothing to time: the browser build, say.)
+    let Some(from) = cpu_ms() else { s.step(1); return None };
+    let (before, t0) = (phases(s), std::time::Instant::now());
     s.step(1);
-    let took = from.zip(cpu_ms()).map_or(0, |(a, b)| b - a);
+    let wall = t0.elapsed().as_secs_f64() * 1e3;
+    let ms = cpu_ms().map_or(0, |now| now - from);
+    // (Its clock reports itself when a world is dropped, if it counted any.)
+    #[cfg(feature = "phase-timing")]
+    { s.sim_mut().clock.ticks = 0; }
+    if slowest.len() < 3 || ms > slowest[2].ms {
+        let doing = format!("{during}: {}", doing(s, &before, wall));
+        keep_slowest(slowest, SlowTick { ms, tick: s.sim().world.tick, doing });
+    }
     let place = if s.sim().levels.is_some() { "valley" } else { "box" };
-    (took, (took > bounds::TICK_CPU_MS).then(|| ("slow_tick".into(), format!("one tick took {} s of CPU time in a {place}", took / 1000))))
+    (ms > bounds::TICK_CPU_MS).then(|| ("slow_tick".into(), format!("one tick took {} s of CPU time in a {place}, {}", ms / 1000, slowest[0].doing)))
 }
 
 fn finite3(v: &[f32; 3]) -> bool { v.iter().all(|x| x.is_finite()) }
@@ -809,7 +861,7 @@ pub fn stays_the_same(a: &mut Sandbox, b: &mut Sandbox) -> Option<(String, Strin
     if let Some(f) = differ(a, b, "differs at the load".into()) { return Some(f) }
     for k in 1..=RELOAD_TICKS {
         if k == RELOAD_TICKS / 2 { let (x, y) = (a.walk_to(2, 2, false), b.walk_to(2, 2, false)); if x != y { return Some(("reload".into(), format!("told to walk: {x}, loaded: {y}"))) } }
-        for s in [&mut *a, &mut *b] { if let Some(f) = timed_step(s).1 { return Some(f) } }
+        for s in [&mut *a, &mut *b] { if let Some(f) = timed_step(s, &mut Vec::new(), "after a save and load") { return Some(f) } }
         if let Some(f) = differ(a, b, format!("differs {k} ticks after the load")) { return Some(f) }
     }
     None
@@ -874,7 +926,7 @@ pub fn run_past_frost(sc: &Scenario, opts: &Opts) -> Result<(Outcome, Option<Fai
         let mut steam = Steam::default();
         let mut landing = Landing::default();
         let mut spills = Spills::default();
-        let mut slowest = (0, 0);
+        let mut slowest = Vec::new();
         for (i, &a) in sc.actions.iter().enumerate() {
             action.set(i);
             let held = if let Action::Heat { x, y, dz, joules, .. } = a {
@@ -884,11 +936,10 @@ pub fn run_past_frost(sc: &Scenario, opts: &Opts) -> Result<(Outcome, Option<Fai
             } else { None };
             let n = match a { Action::Step(n) => Some(n), Action::Heat { ticks, .. } => Some(ticks as u32), _ => None };
             if let Some(n) = n {
+                let during = format!("action {} ({})", i + 1, a.text());
                 for k in 0..n {
                     if let Some((x, y, z, j)) = held { s.heat(x, y, z, j); }
-                    let (took, slow) = timed_step(&mut s);
-                    slowest = slowest.max((took, s.sim().world.tick));
-                    if let Some(f) = slow { return Err(fail(i, s.sim().world.tick, f)) }
+                    if let Some(f) = timed_step(&mut s, &mut slowest, &during) { return Err(fail(i, s.sim().world.tick, f)) }
                     ticks += 1;
                     tick.set(s.sim().world.tick);
                     if opts.every_tick || k + 1 == n {

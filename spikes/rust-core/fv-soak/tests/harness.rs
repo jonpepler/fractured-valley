@@ -381,3 +381,16 @@ fn some_soak_seeds_drop_people_and_draw_blood() {
     assert!(pours > 0, "nobody bled");
 }
 
+
+/// Every run names its three dearest ticks, dearest first, and what each was
+/// doing (they are how a stutter is found before it is a freeze).
+#[test]
+#[cfg(target_os = "linux")]
+fn a_run_names_its_slowest_ticks() {
+    let sc = fv_soak::Scenario::parse("scene ground 16 16 12 1\nstep 3\nwind 500 0\nheat lo4 lo4 0 500 2\nstep 5\n").unwrap();
+    let o = fv_soak::run(&sc, &fv_soak::Opts::default()).unwrap();
+    assert_eq!(o.slowest.len(), 3, "{:?}", o.slowest);
+    assert!(o.slowest.is_sorted_by(|a, b| a.ms >= b.ms), "{:?}", o.slowest);
+    let lines: Vec<String> = sc.to_text().lines().skip(2).map(String::from).collect();
+    for t in &o.slowest { assert!(lines.iter().any(|l| t.doing.contains(&format!("({l}): "))) && t.doing.contains(" ms by the clock ("), "{t:?}"); }
+}
