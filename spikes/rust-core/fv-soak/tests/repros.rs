@@ -1068,6 +1068,21 @@ fn leaves_do_not_fall_asleep_in_the_ground_beside_settling_stones() {
     play("scene campfire 16 16 495657\nput hi0 hi27 2 4x2x3 solid:4 99\nstep 2\nstep 30\nbody lo38 hi25\nwalk hi33 hi0 walk\nstep 197\nplant hi35 hi35 hazel\nstep 2\nstep 2\nstep 1\nstep 5\n");
 }
 
+/// Bug 69 (25 Dec, checking bug 62's fix): one cell dug in a valley with an old
+/// plant, grown a month and rotted a year, loads the ground round the plant in
+/// fine detail and never lets it go: 88 bricks thirty seconds later, with
+/// nothing burning and nothing loose, and seven times a tick's budget. Every
+/// tick after the dig, for good. In 91 of 100 digs in 25 valleys none are left after five
+/// seconds.
+#[test]
+fn a_dig_does_not_keep_an_old_valley_in_fine_detail() {
+    let sc = fv_soak::Scenario::parse("scene valley 16 43661\nstep 60\ngrow 30\nstep 5\nrot 31536000\nstep 4\nput hi27 lo2 2 1x1x1 air 15\nstep 140\n").unwrap();
+    let mut left = 0;
+    fv_soak::watch(&sc, |s, _| left = s.sim().levels.as_deref().map_or(0, |l| l.is_coarse.len() - l.coarse_bricks()));
+    // (The dug cell's own brick and those round it.)
+    assert!(left <= 27, "{left} bricks are still in fine detail seven seconds after one cell was dug, with nothing burning");
+}
+
 /// Bug 30 with no room or burrow (host p8 seed 6320281): three cells of leaves
 /// at 5 °C, buried two cells deep in 15 °C ground, lose all but a few mg of
 /// their air in six seconds, and their water then freezes. Put in at the
