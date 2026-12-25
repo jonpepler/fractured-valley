@@ -100,7 +100,7 @@ pub fn run(name: &str, out: &str) {
             ("Half-bound, 2.5 m/s", Go::Walk(2_500), right, 30, 0.0333), ("Gallop, 6 m/s", Go::Walk(6_000), right, 16, 0.0225),
             ("Gallop toward us, 6 m/s", Go::Walk(6_000), toward, 16, 0.0225), ("Gallop away, 6 m/s", Go::Walk(6_000), away, 16, 0.0225)]),
         "tit" => (Build::GREAT_TIT, TIT_I, vec![
-            ("Hopping, 0.5 m/s", Go::Walk(500), right, 16, 0.0333), ("Flying", Go::Fly, right, 16, 0.05),
+            ("Hopping, 0.2 m/s", Go::Walk(200), right, 16, 0.0333), ("Flying", Go::Fly, right, 16, 0.05),
             ("Flying toward us", Go::Fly, toward, 16, 0.05), ("Flying away", Go::Fly, away, 16, 0.05)]),
         n => panic!("motion is of hare or tit, not {n}"),
     };
@@ -180,7 +180,7 @@ pub fn film(out: &str, only: Option<&str>) {
     for (file, title, build, sp, go, wide, times, seconds) in [
         ("hare-half-bound", "Brown hare, half-bound, 2.5 m/s", Build::HARE, HARE_I, Go::Walk(2_500), 960u32, 2, 8),
         ("hare-gallop", "Brown hare, gallop, 6 m/s", Build::HARE, HARE_I, Go::Walk(6_000), 960, 4, 4),
-        ("tit-hop", "Great tit, hopping, 0.5 m/s", Build::GREAT_TIT, TIT_I, Go::Walk(500), 480, 1, 24),
+        ("tit-hop", "Great tit, hopping, 0.2 m/s, about 3 hops a second", Build::GREAT_TIT, TIT_I, Go::Walk(200), 960, 1, 54),
         ("tit-flight", "Great tit, flying", Build::GREAT_TIT, TIT_I, Go::Fly, 960, 4, 5),
     ] {
         if only.is_some_and(|o| o != file) { continue }
@@ -206,8 +206,16 @@ pub fn film(out: &str, only: Option<&str>) {
         // when it gets there, off the view).
         let far = |f: &Figure| (f.at[0] - f.at[1]) * 2.0 * scale as f32;
         let edge = wide as f32 / 2.0 + 12.0 * scale as f32;
-        let frames: Vec<_> = moments(seconds * FPS as usize, build, &go, [1, -1], 0, 1.0 / FPS as f32).into_iter().filter(|(f, ..)| far(f).abs() < edge).collect();
+        let mut frames: Vec<_> = moments(seconds * FPS as usize, build, &go, [1, -1], 0, 1.0 / FPS as f32).into_iter().filter(|(f, ..)| far(f).abs() < edge).collect();
+        // (How fast it goes and how often it steps, over the whole crossing.)
+        let gone = { let (a, b) = (&frames[0].0, &frames.last().unwrap().0); (a.at[0] - b.at[0]).hypot(a.at[1] - b.at[1]) / 10.0 };
+        let steps = frames.windows(2).filter(|w| w[1].0.phase < w[0].0.phase / 2).count();
+        let took = (frames.len() - 1) as f32 / FPS as f32;
+        println!("{file}: {:.2} m/s, {:.2} strides, hops or wingbeats a second, {:.1} cm each", gone / took, steps as f32 / took, 100.0 * gone / steps.max(1) as f32);
+        // A hopping tit would take 40 s to cross: ten of them, in the middle.
+        if file == "tit-hop" { let cut = frames.len() / 2 - 5 * FPS as usize; frames.drain(..cut); frames.truncate(10 * FPS as usize) } else {
         assert!(far(&frames[0].0) < 8.0 * scale as f32 - wide as f32 / 2.0 && far(&frames.last().unwrap().0) > wide as f32 / 2.0 - 8.0 * scale as f32, "{file}: it doesn't cross the whole view");
+        }
         let up: Vec<f32> = frames.iter().filter(|(f, ..)| far(f).abs() < wide as f32 / 2.0).map(|(f, ..)| (f.at[2] - GROUND) * 10.0).collect();
         let up = (up.iter().copied().fold(f32::MAX, f32::min), up.iter().copied().fold(0.0, f32::max));
         let mut one = Vec::new();
@@ -220,11 +228,11 @@ pub fn film(out: &str, only: Option<&str>) {
             let mut img = [0x16, 0x14, 0x1a, 255].repeat((iw * ih) as usize);
             text(&mut img, iw, 6, 7, title, 2, [0xf0, 0xe8, 0xd8]);
             blit(&mut img, iw, &px, wide, high, (iw - wide) / 2, 28);
-            for (n, l) in ["SIMULATED: the body and its moves. SCRIPTED: where it goes.", "HAND-DRAWN: the game's pictures, in step with the body.",
+            for (n, l) in ["SIMULATED: the body and its moves. SCRIPTED: where it goes.", "DRAWN: from the body itself, smoothly, every frame.",
                 &match file {
-                    "tit-hop" => "EXAGGERATED: its size, about twice life; a hop's height.".to_string(),
+                    "tit-hop" => "EXAGGERATED: its size, about twice life.".to_string(),
                     "tit-flight" => format!("{:.0} to {:.0} cm up. EXAGGERATED: it and its shadow, twice life.", up.0, up.1),
-                    _ => "EXAGGERATED: ears. Its body is drawn shorter than life.".to_string(),
+                    _ => "EXAGGERATED: ears, 1.4 times life.".to_string(),
                 }].iter().enumerate() { text(&mut img, iw, 6, 28 + high + 8 + 24 * n as u32, l, 2, [0xf0, 0xd0, 0x80]) }
             one.push(img);
         }
@@ -233,5 +241,42 @@ pub fn film(out: &str, only: Option<&str>) {
         drop(ff.stdin.take());
         assert!(ff.wait().unwrap().success());
         println!("{path}: {:.1} s", (one.len() * times) as f32 / FPS as f32);
+    }
+}
+
+/// `motion cost`: what drawing thirty small animals on the move costs, held
+/// and smooth: the figures' own CPU time and the whole frame.
+pub fn cost() {
+    let mut field = Sim::new(world(80, 80, 28), sky_of("clear"));
+    for _ in 0..3 { field.step() }
+    let view = Viewer::new().view_sim(&field);
+    let kinds = [(Build::HARE, HARE_I, Go::Walk(2_500)), (Build::GREAT_TIT, TIT_I, Go::Fly), (Build::FOX, fv_wildlife::species::FOX_I, Go::Walk(1_000))];
+    let kinds: Vec<_> = kinds.iter().map(|(b, sp, go)| (*sp, moments(60, *b, go, [1, -1], 10, 1.0 / FPS as f32))).collect();
+    for hold in [true, false, true, false] {
+        let mut r = Renderer::new_headless(1280, 720).expect("GPU");
+        r.set_sky(&field.sky);
+        r.hold_poses = hold;
+        let cam = Camera { centre: [40, 40, 8], scale: 4 };
+        let (mut figs, mut whole, mut bones, mut new, mut last) = (0.0f32, 0.0f64, 0, 0, Vec::new());
+        for i in 0..60 {
+            let figures = (0..30).map(|n| {
+                let (sp, m) = &kinds[n % 3];
+                let (f, ..) = &m[i];
+                let mut g = middle(f, 1.0, None);
+                let to = [10.0 + (n % 6) as f32 * 11.0 - C, 10.0 + (n / 6) as f32 * 13.0 - C];
+                for p in g.joints.iter_mut().chain(std::iter::once(&mut g.at)) { p[0] += to[0]; p[1] += to[1] }
+                let (c, marks) = coat(*sp, 181, 1_500, 1);
+                g.id = n as u64 + 1; g.colours = c; g.marks = marks; g.shape = draw::shape(*sp);
+                g
+            }).collect();
+            r.time_offset_s = i as f32 / FPS as f32;
+            r.set_living(Living { tick: 0, figures, ..Living::default() });
+            let t = std::time::Instant::now();
+            let px = r.render(&view, &cam);
+            whole += t.elapsed().as_secs_f64() * 1e3;
+            figs += r.stats.figure_cpu_us; bones += r.stats.bones;
+            new += (px != last) as usize; last = px;
+        }
+        println!("{}: figures {:.0} us of CPU a frame, {} pieces; the whole frame {:.1} ms; {new} of 60 frames differ from the last", if hold { "held  " } else { "smooth" }, figs / 60.0, bones / 60, whole / 60.0);
     }
 }

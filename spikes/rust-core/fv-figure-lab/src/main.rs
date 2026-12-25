@@ -479,6 +479,7 @@ fn main() {
     }
     if args.len() >= 3 && args[1] == "motion" {
         if args[2] == "feet" { return motion::feet() }
+        if args[2] == "cost" { return motion::cost() }
         if args[2] == "film" {
             let get = |k: &str| args.iter().position(|a| a == k).map(|i| args[i + 1].as_str());
             return motion::film(get("--out").unwrap_or("."), get("--only"));

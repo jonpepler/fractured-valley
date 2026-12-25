@@ -145,7 +145,7 @@ fn figure(sp: u8, base: &Figure, legs: &[Leg], start: [f32; 2], t: f32, held: bo
         f.phase = ((r * a / (speed * period)).fract() * 256.0) as u8;
     }
     if held && act == Crouch { f.hint = Hint::Threat }
-    if held && matches!(act, Pounce | Dig) { (f.hint, f.phase) = (Hint::Strike, (k * 128.0) as u8 + if act == Dig { 128 } else { 0 }) }
+    if matches!(act, Pounce | Dig) { (f.hint, f.phase) = (Hint::Strike, (k * 128.0) as u8 + if act == Dig { 128 } else { 0 }) }
     let up = f.at[2] - height(f.at[0], f.at[1]);
     f.joints = draw::joints(sp, &f, &|x, y| height(x, y) + up);
     Some(f)
@@ -348,7 +348,7 @@ pub fn run(name: &str, out: &str, slope: Option<f32>, rest: bool, dead: bool) {
                 "hare" => "Size and coat from the wildlife sim (the measured fur made about twice as tawny, by eye). Held: poses kept about 1/12 s; sit-up and run in drawn poses, end-on views hand-drawn. EXAGGERATED: ears 1.4 times life with longer black tips, end-on views wider than life.",
                 "fawn" => "Coat and size from the wildlife sim. Held: its measured body, each pose kept about 1/12 s; end-on views hand-drawn. EXAGGERATED: end-on views wider than life.",
                 "tit" => "Size and coat from the wildlife sim. Held: hand-drawn pictures in flight and hopping, wingbeats slowed to be seen (real: about 22 a second, an estimate). EXAGGERATED: hops higher than life.",
-                _ => "Coat and size from the wildlife sim. Held: poses kept about 1/12 s; crouch, leap and dive in drawn poses (smooth has none, and bounds along the ground). End-on views hand-drawn. EXAGGERATED: body 1.15 times life in the leap, ears 1.1, end-on views wider; leap length and height are guesses.",
+                _ => "Coat and size from the wildlife sim. Held: poses kept about 1/12 s; crouch, leap and dive in drawn poses (smooth goes from each to the next without a stop). End-on views hand-drawn. EXAGGERATED: body 1.15 times life in the leap, ears 1.1, end-on views wider; leap length and height are guesses.",
             } },
             "Dusk is a low sun at a third of the day's exposure. Text overlaid.",
         ];

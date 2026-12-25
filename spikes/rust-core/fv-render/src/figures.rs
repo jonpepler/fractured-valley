@@ -1147,7 +1147,8 @@ pub(crate) fn bones(view: &View, figures: &[crate::held::Drawn], grade: &super::
         if let (Plan::Quadruped, Some(held @ fv_draw::Held { shape: fv_draw::HeldShape::Lump, .. })) = (f.plan, &f.held[0]) {
             let snout = joints[fv_draw::quadruped::SNOUT];
             let tone = |rgb| super::srgb_to_linear(grade.apply(rgb));
-            if !(held.size.is_finite() && held.size > 0.0) {
+            // (From straight behind, its body hides it.)
+            if !(held.size.is_finite() && held.size > 0.0) || drawn.small && fl[0] + fl[1] < -1.3 {
             } else if drawn.small {
                 // (A row down the screen, and a column back along the view; going
                 // up the screen its head is nearer us than its mouth, and a

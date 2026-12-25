@@ -1,8 +1,13 @@
-//! Small animals held in one pose at a time (WO30): what a figure under a
-//! dozen art pixels long is drawn as. The looks themselves are data, in
-//! [`crate::small_looks`].
+//! What a figure under a dozen art pixels long is drawn as (WO30). The looks
+//! themselves are data, in [`crate::small_looks`].
 //!
-//! Each beat of a stride has one pose, set on the art pixels' grid. So a
+//! A small animal on the move is drawn as it came, every frame, in its own
+//! look (ears, marks). One that is still (resting, asleep, sitting up, dead)
+//! has a drawn picture or pose. Lying down, getting up and a fox's pounce
+//! have drawn poses, and it goes smoothly from each to the next.
+//!
+//! **Stepped** (`Renderer::hold_poses`, off by default), one on the move is
+//! held too, in one pose at a time: the rest of this is about that. Each beat of a stride has one pose, set on the art pixels' grid. So a
 //! stride has a set number of outlines, the same wherever it is. Drawing only:
 //! the simulation, and the figures a caller hands over, are untouched.
 //!
@@ -83,7 +88,27 @@ fn snapped(p: [f32; 3], art: f32) -> [f32; 3] {
 fn add(p: [f32; 3], d: [f32; 3]) -> [f32; 3] { std::array::from_fn(|k| p[k] + d[k]) }
 fn sub(p: [f32; 3], d: [f32; 3]) -> [f32; 3] { std::array::from_fn(|k| p[k] - d[k]) }
 
+/// Slow out of one pose and slow into the next.
+fn eased(k: f32) -> f32 { let k = k.clamp(0.0, 1.0); k * k * (3.0 - 2.0 * k) }
+
+/// A fox's pounce that far through it: between the poses, each reached at the
+/// middle of its beat; and its size, times life.
+fn pouncing(phase: f32) -> (Key, f32) {
+    let middle = |i: usize| (FOX_POUNCE[i].0 + if i == 0 { 0.0 } else { FOX_POUNCE[i - 1].0 }) / 2.0;
+    let next = (0..FOX_POUNCE.len()).find(|&i| phase < middle(i)).unwrap_or(FOX_POUNCE.len() - 1);
+    let last = next.saturating_sub(1);
+    let k = if next == last { 1.0 } else { eased((phase - middle(last)) / (middle(next) - middle(last))) };
+    let ((_, a, s), (_, b, t)) = (FOX_POUNCE[last], FOX_POUNCE[next]);
+    (a.toward(b, k), s + (t - s) * k)
+}
+
 impl Key {
+    /// This pose, `k` of the way to another.
+    fn toward(&self, to: &Key, k: f32) -> Key {
+        fn mix<const N: usize>(a: [[f32; 2]; N], b: [[f32; 2]; N], k: f32) -> [[f32; 2]; N] { std::array::from_fn(|i| std::array::from_fn(|n| a[i][n] + (b[i][n] - a[i][n]) * k)) }
+        Key { spine: mix(self.spine, to.spine, k), tail: mix(self.tail, to.tail, k), fore: mix(self.fore, to.fore, k), hind: mix(self.hind, to.hind, k), gap: self.gap + (to.gap - self.gap) * k, wide: self.wide + (to.wide - self.wide) * k }
+    }
+
     /// Its joints, `k` times the size, stood at `at` and heading along `dir`.
     fn joints(&self, k: f32, at: [f32; 3], dir: [f32; 2]) -> Vec<[f32; 3]> {
         let put = |p: [f32; 2], side: f32| [at[0] + (dir[0] * p[0] - dir[1] * side) * k, at[1] + (dir[1] * p[0] + dir[0] * side) * k, at[2] + p[1] * k];
@@ -376,12 +401,15 @@ fn dots(pic: Pic, up: i32, left: bool, f: &Figure) -> Vec<FigureDot> {
 
 /// The figures as they are drawn: small animals held, the rest as they came.
 /// `clock` (s) paces wingbeats; `min_px` as in [`crate::figures::bones`].
-pub(crate) fn frame<'a>(view: &View, figures: &'a [Figure], look: FigureLook, min_px: f32, clock: f32) -> Vec<Drawn<'a>> {
-    figures.iter().map(|f| hold(view, f, look, min_px, clock).unwrap_or_else(|| Drawn::as_is(f))).collect()
+/// `stepped`: those on the move held too, a pose a beat; if not they are
+/// drawn as they came, and what has only drawn poses (lying down, getting
+/// up, a pounce) goes smoothly from each to the next.
+pub(crate) fn frame<'a>(view: &View, figures: &'a [Figure], look: FigureLook, min_px: f32, clock: f32, stepped: bool) -> Vec<Drawn<'a>> {
+    figures.iter().map(|f| hold(view, f, look, min_px, clock, stepped).unwrap_or_else(|| Drawn::as_is(f))).collect()
 }
 
 /// This figure held, if it is one that is.
-fn hold(view: &View, f: &Figure, look: FigureLook, min_px: f32, clock: f32) -> Option<Drawn<'static>> {
+fn hold(view: &View, f: &Figure, look: FigureLook, min_px: f32, clock: f32, stepped: bool) -> Option<Drawn<'static>> {
     if look == FigureLook::Current || !matches!(f.plan, Plan::Quadruped | Plan::Bird) { return None }
     let art = look.art();
     // (As `bones` draws the smallest up to four art pixels.)
@@ -407,6 +435,16 @@ fn hold(view: &View, f: &Figure, look: FigureLook, min_px: f32, clock: f32) -> O
     let seen = seen(facing);
     let (shows, began) = shows(f, kin, seen, grounded, clock);
     let (speed, period) = standin::gait_shaped(f.plan, f.size, f.hint, &f.shape);
+    let phase = f.phase as f32 / 256.0;
+    let moves = matches!(shows, Shows::Flight(..)) || speed > 0.0 && matches!(shows, Shows::Body(_) | Shows::Run(_) | Shows::Stride(_) | Shows::Hop(..));
+    if !stepped && moves {
+        let mut g = f.clone();
+        dress(&mut g, kin, Shows::Body(0));
+        return Some(Drawn { figure: Cow::Owned(g), dots: None, small: true });
+    }
+    // (Between drawn poses it goes on as it goes, not from where a beat began.)
+    let blend = !stepped && matches!(shows, Shows::Settle(_) | Shows::Pounce(_));
+    let began = if blend { phase } else { began };
 
     // Where it was when the beat began, and there on the grid. The ground is
     // as high under it as `at` says, and from there as the view's is.
@@ -416,9 +454,9 @@ fn hold(view: &View, f: &Figure, look: FigureLook, min_px: f32, clock: f32) -> O
     let under = (!flat).then(|| Ground::new(view, base));
     let ground = |x: f32, y: f32| under.as_ref().map_or(base[2], |g| g.at(x, y));
     let on = |p: [f32; 3]| [p[0], p[1], base[2] + kept(ground(p[0], p[1]) - base[2])];
-    let at = snapped(on([base[0] - way[0] * since, base[1] - way[1] * since, base[2]]), art);
+    let at = on([base[0] - way[0] * since, base[1] - way[1] * since, base[2]]);
     // (Again, as the grid may have moved it up or down the slope.)
-    let at = snapped(on(at), art);
+    let at = if blend { at } else { snapped(on(snapped(at, art)), art) };
 
     let grown = f.size / kin.build().map_or(f.size, |b| b.1);
     let key = |k: &Key, times: f32, up: f32, settled: Option<bool>| {
@@ -433,15 +471,31 @@ fn hold(view: &View, f: &Figure, look: FigureLook, min_px: f32, clock: f32) -> O
         Shows::SitUp => key(&HARE_SIT_UP, 1.0, 0.0, Some(true)),
         Shows::Run(i) => key(&HARE_RUN[i].1, HARE_RUN_SIZE, 0.0, Some(false)),
         Shows::Crouch => key(&FOX_CROUCH, 1.0, 0.0, Some(false)),
+        // Standing, then each pose reached as its step ends.
+        Shows::Settle(i) if blend => {
+            let steps = settles(kin);
+            let from = if i == 0 { 0.0 } else { steps[i - 1].0 };
+            let to = key(&steps[i].1, 1.0, 0.0, Some(false));
+            let before = if i > 0 { key(&steps[i - 1].1, 1.0, 0.0, Some(false)) } else {
+                let build = kin.build().map(|b| b.0.scaled(grown)).unwrap();
+                let mut j = standin::pose_built(f.plan, at, a, f.size, Hint::Stand, 0.0, &f.shape, &build, &|_, _| at[2]);
+                settle(&mut j, &ground, at, facing, false);
+                j
+            };
+            let k = eased((phase - from) / (steps[i].0 - from));
+            before.iter().zip(&to).map(|(b, t)| std::array::from_fn(|n| b[n] + (t[n] - b[n]) * k)).collect()
+        }
         Shows::Settle(i) => key(&settles(kin)[i].1, 1.0, 0.0, Some(false)),
         Shows::Pounce(i) => {
             let (end, k, times) = FOX_POUNCE[i];
+            let (k, times) = if blend { pouncing(phase) } else { (*k, times) };
+            let k = &k;
             // Its middle goes up and over in an arc, whatever its pose; the
             // first pose is still pushing off.
             let middle = |k: &Key| k.spine[1][1] * LEAP;
             let u = (began * 2.0).min(1.0);
             let arc = middle(&FOX_LEAP) * (1.0 - u) + middle(&FOX_DIVE) * u + 4.0 * LEAP_HIGH * u * (1.0 - u);
-            key(k, times, if i == 0 || end > 0.5 { 0.0 } else { (arc - middle(k)).max(0.0) }, (end > 0.5).then_some(false))
+            key(k, times, if i == 0 && !blend || end > 0.5 { 0.0 } else { (arc - middle(k)).max(0.0) }, (end > 0.5).then_some(false))
         }
         Shows::Body(_) if f.joints.is_empty() => Vec::new(),
         Shows::Body(_) if grounded && speed > 0.0 && kin.build().is_some() => {
@@ -615,7 +669,7 @@ mod tests {
         f
     }
     fn frame(v: &View, f: &Figure, clock: f32) -> (Figure, Option<Vec<FigureDot>>) {
-        let d = super::frame(v, std::slice::from_ref(f), FigureLook::PixelBare, 3.0, clock).pop().unwrap();
+        let d = super::frame(v, std::slice::from_ref(f), FigureLook::PixelBare, 3.0, clock, true).pop().unwrap();
         (d.figure.into_owned(), d.dots)
     }
     /// Its joints from where it stands (hundredths of a cell), which with the
@@ -1031,7 +1085,7 @@ mod tests {
                 let mut f = tit([20.0, 20.0, 12.0], Hint::Fly, 0.0);
                 (f.facing, f.joints) = (facing, vec![f.at; B::COUNT]);
                 for (side, w) in [(1.0, B::L_WING), (-1.0, B::R_WING)] { f.joints[w[2]] = [20.0 - side * facing[1] * tip[0], 20.0 + side * facing[0] * tip[0], 12.0 + tip[1]] }
-                super::frame(&v, std::slice::from_ref(&f), FigureLook::default(), 3.0, clock).remove(0).dots.expect("a picture")
+                super::frame(&v, std::slice::from_ref(&f), FigureLook::default(), 3.0, clock, true).remove(0).dots.expect("a picture")
             };
             let beats = |tip| (0..12).map(|b| look(tip, (b as f32 + 0.5) / BEAT)).collect::<Vec<_>>();
             let (folded, up, down) = (beats([0.1, 0.0]), beats([0.2, 0.9]), beats([0.9, -0.3]));
@@ -1059,6 +1113,43 @@ mod tests {
         assert!(up(0.65)[1] < 0.3 && up(0.65)[0] > 1.0, "{:?}", up(0.65));
     }
 
+    fn smooth(v: &View, f: &Figure) -> (Figure, Option<Vec<FigureDot>>) {
+        let d = super::frame(v, std::slice::from_ref(f), FigureLook::PixelBare, 3.0, 0.3, false).pop().unwrap();
+        (d.figure.into_owned(), d.dots)
+    }
+
+    /// On the move it is where it is and as it is, each frame; still, it has
+    /// the same picture as when stepped.
+    #[test]
+    fn a_small_animal_moves_smoothly_and_keeps_its_pictures_when_still() {
+        let v = field();
+        let at = [20.3, 20.1, 5.0];
+        for f in [hare(at, Hint::Walk, 0.37), hare(at, Hint::Run, 0.37), fox(at, Hint::Walk, 0.37), fawn(at, Hint::Run, 0.37), tit(at, Hint::Hop, 0.7), tit([20.3, 20.1, 12.0], Hint::Fly, 0.3)] {
+            for facing in [[0.7071, -0.7071], [0.7071, 0.7071], [0.6, -0.8]] {
+                let f = Figure { facing, ..f.clone() };
+                let (g, dots) = smooth(&v, &f);
+                assert!(dots.is_none() && (g.at, &g.joints, g.facing, g.phase) == (f.at, &f.joints, f.facing, f.phase), "{:?}", f.hint);
+            }
+        }
+        for f in [hare(at, Hint::Rest, 0.0), hare(at, Hint::Alert, 0.0), fox(at, Hint::Sleep, 0.0), Figure { dead: 1, ..fawn(at, Hint::Rest, 0.0) }, tit(at, Hint::Sleep, 0.0)] {
+            assert_eq!(smooth(&v, &f), frame(&v, &f, 0.3), "{:?}", f.hint);
+        }
+    }
+
+    /// Lying down and pouncing it goes from pose to pose without a jump.
+    #[test]
+    fn between_drawn_poses_it_does_not_jump() {
+        let v = field();
+        let at = [20.3, 20.1, 5.0];
+        for (f, most) in [(hare(at, Hint::Settle, 0.0), 0.2), (fox(at, Hint::Settle, 0.0), 0.2), (Figure { size: 11.5, ..fawn(at, Hint::Settle, 0.0) }, 0.2), (fox(at, Hint::Strike, 0.0), 1.0)] {
+            let poses: Vec<Figure> = (0..=255).map(|phase| smooth(&v, &Figure { phase, joints: vec![], ..f.clone() }).0).collect();
+            let far = poses.windows(2).map(|p| p[0].joints.iter().zip(&p[1].joints).map(|(a, b)| { let d = sub(*a, *b); (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt() }).fold(0.0, f32::max)).fold(0.0, f32::max);
+            assert!(!poses[0].joints.is_empty() && far < most, "{:?}: {far} cells in a 256th", f.hint);
+            // And it does go somewhere.
+            assert!(poses[0].joints != poses[128].joints);
+        }
+    }
+
     #[test]
     fn people_grown_deer_and_the_smooth_look_are_left_alone() {
         let v = field();
@@ -1066,7 +1157,7 @@ mod tests {
         let person = Figure { plan: Plan::Biped, joints: vec![], ..hare([20.3, 20.1, 5.0], Hint::Walk, 0.3) };
         for f in [deer, person] { assert_eq!(frame(&v, &f, 0.0).0, f) }
         let f = hare([20.3, 20.1, 5.0], Hint::Flee, 0.3);
-        let d = super::frame(&v, std::slice::from_ref(&f), FigureLook::Current, 3.0, 0.0);
+        let d = super::frame(&v, std::slice::from_ref(&f), FigureLook::Current, 3.0, 0.0, false);
         assert!(*d[0].figure == f && !d[0].small);
     }
 }
