@@ -261,7 +261,7 @@ pub fn rain_reaches(w: &World, at: [usize; 3]) -> bool {
 
 /// Rain (`dm` µg) falling on the carcass cell at `top`: it takes up what it
 /// can hold ([`tissue_holds`]), then the carcass below it, then the soil
-/// under that (four cells, to 62 % of their pores, as [`seep`]'s fluid).
+/// under that (40 cm deep, to 62 % of their pores, as [`seep`]'s fluid).
 /// The rest runs off, and never comes in. Returns what the carcass took and
 /// what the soil did.
 pub fn rain_on(w: &mut World, books: &mut Books, top: [usize; 3], dm: i64) -> (i64, i64) {
@@ -276,7 +276,7 @@ pub fn rain_on(w: &mut World, books: &mut Books, top: [usize; 3], dm: i64) -> (i
     }
     let took = dm - left;
     let g = ground_under(w, at);
-    for deep in 0..4.min(g[2] + 1) {
+    for deep in 0..SOAK_CELLS.min(g[2] + 1) {
         let q = [g[0], g[1], g[2] - deep];
         let c = *w.get(q[0], q[1], q[2]);
         if c.substance != SOIL || left <= 0 { break }
@@ -572,7 +572,7 @@ pub fn move_mineral(w: &mut World, books: &mut Books, from: [usize; 3], to: [usi
 /// they run through), the first cell below that isn't, at most two down.
 pub fn ground_under(w: &World, at: [usize; 3]) -> [usize; 3] {
     let mut g = at;
-    for _ in 0..2 {
+    for _ in 0..COVER_CELLS {
         if g[2] == 0 || !matches!(w.get(g[0], g[1], g[2]).substance, GRASS | LEAVES) { break }
         g[2] -= 1;
     }
@@ -596,9 +596,15 @@ pub const DRAIN_TO: i64 = 650;
 /// the matter that drains after it takes up some of the pores.
 const SEEP_TO: i64 = 620;
 
+/// How far down a carcass's fluid and the rain off it soak: 40 cm, in cells.
+const SOAK_CELLS: usize = (400 / CELL_MM) as usize;
+/// The deepest turf and leaves a carcass drains through to the soil: 20 cm,
+/// in cells.
+const COVER_CELLS: usize = (200 / CELL_MM) as usize;
+
 /// Water the remains at `at` can no longer hold ([`tissue_holds`]) runs out
 /// of them, through turf and leaves, into the soil under them, and once that
-/// is full, evenly into the soil on its four sides: each cell down to four
+/// is full, evenly into the soil on its four sides: each cell down to 40 cm
 /// deep, up to 62 % of its pores (`SEEP_TO`). What the soil has no room for
 /// stays. Each cell keeps its share of heat.
 ///
@@ -638,7 +644,7 @@ pub fn seep(w: &mut World, at: [usize; 3]) -> i64 {
 /// `top` and down to three under it. Returns how much there was room for.
 fn run_into(w: &mut World, at: [usize; 3], top: [usize; 3], want: i64) -> i64 {
     let mut out = 0;
-    for deep in 0..4.min(top[2] + 1) {
+    for deep in 0..SOAK_CELLS.min(top[2] + 1) {
         if out == want { break }
         let g = [top[0], top[1], top[2] - deep];
         let (mut a, mut b) = (*w.get(at[0], at[1], at[2]), *w.get(g[0], g[1], g[2]));
