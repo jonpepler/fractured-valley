@@ -25,10 +25,10 @@ impl Dice {
 
 /// What we know of one of them.
 #[derive(Clone, Default)]
-struct Seen { asked: Option<u32>, fainted: bool, helpless: u32 }
+struct Seen { asked: Option<u32>, helpless: u32 }
 
 #[derive(Default, Debug)]
-struct Tally { asked: u32, up: u32, refused: u32, dug: u32, loads: u32, faints: u32, falls: u32, up_after_faint: u32 }
+struct Tally { asked: u32, up: u32, refused: u32, dug: u32, loads: u32, faints: u32, falls: u32, fainted_rising: u32 }
 
 fn lies(b: &Body) -> bool { matches!(b.mode, Mode::Lie { .. } | Mode::Collapse(_)) }
 
@@ -100,7 +100,6 @@ fn play(seed: u64, sum: &mut Tally) {
             let at = format!("world {seed}, tick {t}, body {} ({:?})", i + 1, b.build.plan);
             let up = out.iter().any(|o| o.0 == b.id && o.1 == Outcome::Up);
             if out.iter().any(|o| o.0 == b.id && matches!(o.1, Outcome::Fell { .. })) { sum.falls += 1; s.asked = None }
-            if was.faint != Faint::No { s.fainted = true }
             if matches!(b.mode, Mode::Fall { .. }) { s.asked = None }
             if b.rise == Rise::ByItself { continue }
             // (He may be up and, his blood counted at the end of the tick, down again.)
@@ -109,9 +108,11 @@ fn play(seed: u64, sum: &mut Tally) {
                 let asked = s.asked.take().unwrap_or_else(|| panic!("{at}: got up unasked, {:?} to {:?}", was.mode, b.mode));
                 assert!(up, "{at}: up, and nothing said so");
                 assert_eq!(b.rise, Rise::Chosen, "{at}: once up");
-                if s.fainted { sum.up_after_faint += 1 } else { assert_eq!(t - asked, GETS_UP, "{at}: ticks to get up") }
+                assert_eq!(t - asked, GETS_UP, "{at}: ticks to get up");
                 sum.up += 1;
             } else { assert!(!up, "{at}: said to be up, but {:?}", b.mode) }
+            // One who faints on the way up has to choose again (WO24, c10ba95).
+            if b.faint != Faint::No && s.asked.take().is_some() { sum.fainted_rising += 1 }
             // Awake and down, it can rise before long, or it lies there for good.
             s.helpless = if lies(b) && b.faint == Faint::No && s.asked.is_none() && !b.can_rise() { s.helpless + 1 } else { 0 };
             assert!(s.helpless < DAZED, "{at}: awake but can never rise, {:?}", b.mode);
