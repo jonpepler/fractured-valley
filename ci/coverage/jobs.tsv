@@ -24,6 +24,7 @@ spikes/rust-core/fv-sandbox	rust-core.yml run
 spikes/rust-core/fv-soak	repros.yml repros (ci/soak/repros.sh), soak.yml tests, soak.yml tests (ci/soak/repros.sh)
 spikes/rust-core/fv-wasm	rust-core.yml fv-rot, rust-core.yml fv-wasm, rust-core.yml small-crates-mac
 spikes/rust-core/fv-weather	rust-core.yml fv-weather, rust-core.yml small-crates-mac
+spikes/rust-core/fv-weather-hourly	rust-core.yml fv-weather, rust-core.yml small-crates-mac
 spikes/rust-core/fv-wounds	rust-core.yml fv-weather, rust-core.yml small-crates-mac
 spikes/rust-core/fvm	rust-core.yml fv-core
 spikes/rust-core/web/tests/determinism.mjs	rust-core.yml run
