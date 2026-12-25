@@ -929,7 +929,8 @@ impl Sim {
             let tod = (self.tick - EPOCH) % DAY;
             if !crate::brain::dusk_nursing(self.doy(), tod) { return; }
             let r = milk_ration(a);
-            ((r - a.gut.get(Sub::Fat)).max(0), (r - a.gut.total()).max(0))
+            // (Its stomach stretches for the one feed, `milk_room`: grass already in it leaves less room, but does not count as milk.)
+            ((r - a.gut.get(Sub::Fat)).max(0), (milk_room(a) - a.gut.total()).max(0))
         } else {
             if (self.tick + a.id) % BOUT != 0 { return; }
             // It drinks its stomach up to the milk it would hold had its mother never left (what a
@@ -1298,19 +1299,57 @@ pub fn milk_hold(a: &Animal) -> i64 {
     let sp = a.species();
     (sp.burn_mj_tick(a.lean) * 2 * sp.gut_half_ticks * 1000 / 693 / Sub::Fat.energy()).max(1)
 }
-/// The day's milk for a young that is suckled once a day (`species::lies_up`): twice its resting
-/// burn for a day, as fat (as the hourly bouts give a den or follower young), up to what its
-/// stomach takes at one feed, twice its gut's size-scaled room [U: a suckling's stomach stretches
-/// for the one daily feed].
+/// The day's milk for a young that is suckled once a day (`species::dusk_fed`: leverets): twice what it burns at rest in a day, as fat, up to
+/// what its stomach takes at one feed, twice its gut's size-scaled room [U: a suckling's stomach stretches for the one daily feed].
+///
+/// Checked against milk measured: 273 to 382 kJ a leveret a day over the 28 days to weaning, by what the mother ate (Valencak & Ruf 2009,
+/// *J. Comp. Physiol. B* 179: 933-943, Table 2 [S]: 53 captive mothers, 91 litters set to three). (It was twice the burn of a whole day up and
+/// about, itself twice the resting rate: 680 kJ. The hourly feeds of cubs and fawns, `milk_hold`, still go by that [labelled gap: no yield
+/// found for roe deer].)
 pub fn milk_ration(a: &Animal) -> i64 {
     let sp = a.species();
-    let day = sp.burn_mj_tick(a.lean) * 2 * DAY as i64 / Sub::Fat.energy();
-    day.min(sp.gut_mg * a.lean / sp.lean_mg.max(1) * 2).max(1)
+    let rest = sp.burn_mj_tick(a.lean) * crate::species::BURN_PM[a.sp as usize][1] / 1000;
+    let day = rest * 2 * DAY as i64 / Sub::Fat.energy();
+    day.min(milk_room(a)).max(1)
 }
+/// What the stomach of a young suckled once a day takes at that feed: twice its gut's size-scaled room [U].
+pub fn milk_room(a: &Animal) -> i64 { let sp = a.species(); sp.gut_mg * a.lean / sp.lean_mg.max(1) * 2 }
 
 #[cfg(test)]
 mod meal_tests {
     use super::*;
+    /// A leveret old enough to graze still gets its milk, though it has grass in its stomach. (The room was once counted against the day's milk,
+    /// so one that had grazed got none.)
+    #[test]
+    fn a_grazing_leveret_still_gets_its_milk() {
+        let mut s = Sim::new(3, 40, 40);
+        let c = s.valley.width_cm() / 2;
+        s.place(crate::species::HARE_I, true, 1_000, c, c);
+        let young = s.place(crate::species::HARE_I, true, 20, c + 500, c);
+        let (m, t) = (s.animals[0].id, s.tick);
+        let i = s.index_of(young).unwrap();
+        s.animals[i].mother = Some(m); s.animals[i].born = t.wrapping_sub(20 * DAY);
+        let ration = milk_ration(&s.animals[i]);
+        s.animals[i].gut = Mass::of(Sub::Plant, ration);
+        s.close_books();
+        let mut b = crate::brain::MindBrain::new();
+        b.adopt(&s);
+        let mut most = 0;
+        for _ in 0..DAY { s.step(&mut b); if let Some(i) = s.index_of(young) { most = most.max(s.animals[i].gut.get(Sub::Fat)); } }
+        assert!(most * 10 >= ration * 9, "it got {most} mg of milk, of {ration}");
+    }
+
+    /// A leveret growing as wild ones do is offered as much milk as was measured (`milk_ration`).
+    #[test]
+    fn a_leveret_gets_as_much_milk_as_measured() {
+        let days = 28;
+        let kj = (0..days).map(|d| {
+            let a = crate::body::newborn(1, crate::species::HARE_I, true, 0, 0, 0, 0, crate::species::grown_lean(crate::species::HARE_I, d), 0);
+            milk_ration(&a) * Sub::Fat.energy() / 1_000_000
+        }).sum::<i64>() / days;
+        assert!((273..=382).contains(&kj), "{kj} kJ a day");
+    }
+
     /// How much a fox eats of a kill comes from its mind's hunger, and stops at the latest when its gut is full (that part is the body's).
     /// Now the whole meal is taken in one tick up to `brain::meal_gut`, worked out from the body: the same body eats the same whatever its
     /// mind feels.

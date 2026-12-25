@@ -104,6 +104,9 @@ impl Animal {
     pub fn protein_short(&self) -> i64 { 1000 - (self.protein_ug.max(0) * 1000 / self.protein_day_ug()).min(1000) }
     /// Live mass (g), for prey size and the renderer: dry matter × 4 as a rough guide.
     pub fn live_g(&self) -> i64 { (self.fat + self.lean) * 4 / MG }
+    /// What it weighs alive (g): lean is about three quarters water, fat tissue about a tenth [U: textbook figures]. (`live_g` counts fat as watery
+    /// as lean, so it makes a fat animal too heavy: use this to compare with weights measured.)
+    pub fn weight_g(&self) -> i64 { (self.lean * 4 + self.fat * 11 / 10) / MG }
 }
 
 /// What the body tick hands back to the world for booking.
