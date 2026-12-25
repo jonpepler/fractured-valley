@@ -365,6 +365,8 @@ fn postures_and_pounces_are_drawn_clear_of_the_ground() {
             let id = bodies.place(cells(10), cells(10), cells(4), build, &sim.world);
             let act = match p { Some(p) => Act::Posture(p), None => Act::Pounce { target: [24 * DM, 13 * DM, 4 * DM] } };
             bodies.act(id, act, &mut sim);
+            let from = bodies.list[0].facing;
+            let mut turned = from;
             for t in 0..50u64 {
                 tick(&mut sim, &mut bodies, t);
                 for frac in [0.0, 0.5] {
@@ -386,12 +388,18 @@ fn postures_and_pounces_are_drawn_clear_of_the_ground() {
                         (Some(Posture::Bedded | Posture::Crouch), _) => fv_draw::Hint::Rest,
                         (Some(Posture::Curled), _) => fv_draw::Hint::Sleep,
                         (Some(Posture::Stoop | Posture::Kneel | Posture::Sit | Posture::Lie), _) => unreachable!("a person's posture"),
+                        // (It turns to it first; a hare hops round.)
+                        (None, Mode::Walk { .. }) if build == Build::HARE => fv_draw::Hint::Hop,
+                        (None, Mode::Walk { .. }) => fv_draw::Hint::Walk,
                         (None, Mode::Pounce(q)) if q.stage == Stage::Crouch => fv_draw::Hint::Alert,
                         (None, _) => fv_draw::Hint::Strike,
                     };
                     assert_eq!(f.hint, want);
+                    if matches!(bodies.list[0].mode, Mode::Walk { .. }) { turned = bodies.list[0].facing }
                 }
             }
+            // It does turn first, and the drawing shows it.
+            if p.is_none() { assert_ne!(turned, from, "{:?} never stepped round", build.leg); }
         }
     }
     // A hare looks like one.

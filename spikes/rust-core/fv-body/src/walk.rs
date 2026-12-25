@@ -9,12 +9,16 @@
 //!   turns, at a standstill too ([`sweep`]).
 //!   Told to stand, eat or do anything else but walk on, it brakes first, and
 //!   does it where it stops ([`stops_at`], [`Body::next`]). In the dark a person
-//!   trips on a step up it doesn't see (`sight`). Gaps (24 Dec 2026, owner WO24): a
+//!   trips on a step up it doesn't see (`sight`).
+//!   What it reaches for, drinks from, climbs or pounces on it turns to face
+//!   first, on the spot ([`Body::toward`]). Gaps (25 Dec 2026, owner WO24): a bird
+//!   taking off faces its way at once (a second's turn would be too slow for one
+//!   that flees), and so do two who hug, and one already bent, sitting or lying who takes something at its feet.
+//!   Gaps (24 Dec 2026, owner WO24): a
 //!   wall in the way still stops it at once from any speed, its motion heat in
-//!   its legs, where it should brake or be hurt; a pounce (`wild::pounce`) or a
-//!   take-off (`fly::start`) starts from a stop however fast it was running; and
-//!   those, and reaching, drinking and climbing, face what they go for at once, up
-//!   to half round, where the body should turn to it first. And
+//!   its legs, where it should brake or be hurt; a pounce straight ahead
+//!   (`wild::pounce`) or a take-off (`fly::start`) starts from a stop however fast
+//!   it was running. And
 //!   one running swings wide of a way in beside it, so what sends it there
 //!   sends it to the opening first (`tests/turning.rs`).
 //! - Each tick it looks for footing in every column its way crosses
@@ -351,6 +355,7 @@ fn quad_plant(b: &Body, w: &World, q: &Quad, k: usize, ahead: i64, z: i64, up: i
 pub fn stop(b: &mut Body, w: &World) {
     b.set_velocity_muscle([0; 3]);
     b.turn = 0;
+    b.toward = None;
     stand_feet(b, w);
     b.mode = Mode::Stand;
 }
@@ -413,6 +418,8 @@ pub fn face(f: [i64; 2], to: [i64; 2]) -> [i64; 2] {
 /// stop in the way that is left, with a fifth of its grip to spare, and less the
 /// more it faces away, so it never circles a goal beside it. Its velocity goes toward that by [`grip`] at most.
 pub fn steer(b: &Body, goal: [i64; 2], speed: i64) -> ([i64; 2], [i64; 2], bool) {
+    // Turning on the spot.
+    if let Some(to) = b.toward { let f = face(b.facing, to); return ([0; 2], f, f == to) }
     let here = [b.pos[0], b.pos[1]];
     let (dir, dist) = toward(here, goal, 1000);
     let v = [b.vel[0], b.vel[1]];
@@ -491,7 +498,7 @@ pub fn pace(b: &Body, asked: i64) -> i64 {
     if v + 2 >= asked { asked } else { v.max(MINCE.min(asked)) }
 }
 /// The slowest a stride is for, µm/tick: 0.3 m/s \[U\].
-const MINCE: i64 = mm_s(300);
+pub(crate) const MINCE: i64 = mm_s(300);
 
 /// The metabolic cost (q) of covering `d` µm with a rise of `dz` µm at
 /// `speed` for a body of `mass` (Minetti's polynomials), at least the

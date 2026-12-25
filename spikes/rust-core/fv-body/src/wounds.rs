@@ -137,6 +137,8 @@ impl Bodies {
         if wild::flying(b) { b.lift_feet(); b.mode = Mode::Fall { from_z: b.pos[2] } }
         if matches!(b.mode, Mode::Fall { .. } | Mode::Pounce(_)) && b.build.plan != Plan::Biped { return }
         b.faint = Faint::Down;
+        // (`Down` is the end of what it was braking or turning for.)
+        (b.next, b.toward) = (None, None);
         // (One who has fallen lies already: `Mode::Lie` waits.)
         if matches!(b.mode, Mode::Lie { .. }) { out.push((id, Outcome::Down)); return }
         if collapse::start(b, w, w.tick) { return }

@@ -12,7 +12,8 @@
 //! Between them, whoever drives the bodies keeps what [`crate::Bodies::step`]
 //! last gave it: outcomes are given out once.
 //!
-//! ## Layout (version 27, the byte 'R': as v26 with a body's `light` after its
+//! ## Layout (version 28, the byte 'S': as v27 with where a body turns `toward`
+//! after its `next`. Version 27, 'R', was v26 with a body's `light` after its
 //! `next`, `Bodies::eyes` after `dries` and outcome 22. Version 26, 'Q', was v25
 //! with what a body does `next` after its `mode`. Version 25, 'P', was v24 with `Bodies::bloodied` at the end.
 //! Version 24, 'O', was v23 with how far a body `turn`ed
@@ -51,7 +52,7 @@
 //! 2 was v1 plus a build's mass and plan, and a body's fore feet and gait)
 //!
 //! ```text
-//! "FVBR"                       magic: "FVB" + version byte b'R' (twenty-seven)
+//! "FVBS"                       magic: "FVB" + version byte b'S' (twenty-eight)
 //! u32 n, then n × Body          in list order
 //! u32 m, then m × ([i64;3] cell, i64 µN)   Bodies::loads, as is
 //! u32 k, then k × (u64 id, Outcome)        Bodies::pending, in order
@@ -88,7 +89,7 @@ use fv_core::ext_tags::BODIES;
 use fv_core::sim::Sim;
 
 /// The format's magic: "FVB" and the version.
-pub const MAGIC: &[u8; 4] = b"FVBR";
+pub const MAGIC: &[u8; 4] = b"FVBS";
 
 /// Every body and the loads, as bytes.
 pub fn encode(b: &Bodies) -> Vec<u8> {
@@ -206,7 +207,7 @@ impl W {
 
 fn put_body(w: &mut W, b: &Body) {
     let Body {
-        id, build, frame, lean, pos, vel, facing, turn, mode, next, light, feet, phase, swing, hands, store, heat, stomach_mass, stomach, gut_water, gut_heat, gut_ash, thirst, bladder, urea, urea_owed, wounds, bleeds, unbled, faint, rise, absorbed, absorbed_q, harm,
+        id, build, frame, lean, pos, vel, facing, turn, mode, next, toward, light, feet, phase, swing, hands, store, heat, stomach_mass, stomach, gut_water, gut_heat, gut_ash, thirst, bladder, urea, urea_owed, wounds, bleeds, unbled, faint, rise, absorbed, absorbed_q, harm,
         start_energy, start_mass, taken, given, taken_mass, given_mass, gravity_work, starving, fore, gait,
         active_sum, asleep,
     } = b;
@@ -220,6 +221,7 @@ fn put_body(w: &mut W, b: &Body) {
     w.i64(*turn);
     put_mode(w, mode);
     w.opt(next, put_act);
+    w.opt(toward, |w, t| w.i64s(t));
     w.i64(*light);
     for f in feet { w.opt(f, put_plant) }
     w.i64(*phase);
@@ -628,6 +630,7 @@ fn get_body(r: &mut R) -> Result<Body, String> {
         turn: r.i64()?,
         mode: get_mode(r)?,
         next: r.opt(get_act)?,
+        toward: r.opt(|r| r.i64s())?,
         light: r.i64()?,
         feet: [r.opt(get_plant)?, r.opt(get_plant)?],
         phase: r.i64()?,

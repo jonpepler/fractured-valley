@@ -4,6 +4,7 @@ mod common;
 use common::DM;
 use fv_body::body::*;
 use fv_body::units::*;
+use fv_body::wild::Posture;
 use fv_body::walk::{grip, TURN};
 use fv_body::*;
 use fv_core::cell::Cell;
@@ -322,6 +323,7 @@ fn it_brakes_before_it_does_anything_else() {
             sim.world.tick -= 1;
             run(&mut sim, &mut copy, 1);
             // (The two share a world, so not their warmth.)
+            // (All but its heat: the two share one world, and the air one warms.)
             let of = |b: &Bodies| { let b = &b.list[0]; (b.pos, b.vel, b.facing, b.mode.clone(), b.next.clone(), b.gait, b.phase) };
             assert_eq!(of(&copy), of(&bodies), "{what}: saved while braking");
             let b = &bodies.list[0];
@@ -429,4 +431,230 @@ fn a_man_stops_as_athletes_do() {
     let (m, s) = ((bodies.list[0].pos[0] - from) as f64 / 1e6, t as f64 / 20.0);
     eprintln!("stopped in {m:.2} m and {s:.2} s");
     assert!((m - 6.78).abs() <= 1.06 && (s - 1.49).abs() <= 0.18, "{m} m, {s} s");
+}
+
+/// What it reaches for, drinks from, climbs or pounces on behind it, a body turns to
+/// first, on the spot, its feet stepping round, at no more than [`TURN`] a tick; saved
+/// half way it goes on the same; and it does it in the end. What it can't do is still
+/// refused at once.
+#[test]
+fn it_turns_to_what_it_goes_for() {
+    let top = 1; // the ground's top row, dm
+    let cell = |x: i64, z: i64| [x * common::S as i64, 100 * common::S as i64, z * common::S as i64];
+    for (what, build, act, bad) in [
+        ("a man reaching", Build::MAN, Act::Take { cell: cell(96, top), hand: 0 }, Act::Take { cell: cell(60, top), hand: 0 }),
+        ("a man drinking", Build::MAN, Act::Drink { cell: cell(96, top), mass: 200_000_000 }, Act::Drink { cell: cell(95, top), mass: 1 }),
+        ("a man climbing", Build::MAN, Act::ClimbTo { goal: [94 * DM, 100 * DM, 14 * DM] }, Act::ClimbTo { goal: [230 * DM, 100 * DM, 14 * DM] }),
+        ("a fox pouncing", Build::FOX, Act::Pounce { target: [88 * DM, 100 * DM, 2 * DM] }, Act::Take { cell: cell(60, top), hand: 0 }),
+    ] {
+        let mut sim = field(1_000 / 4);
+        match act {
+            Act::Drink { .. } => { let c = Cell::puddle(CELL / 1000, celsius(8), &sim.world.subs); common::set(&mut sim.world, 96, 100, top as usize, c) }
+            Act::ClimbTo { .. } => { let c = Cell::solid_of(STONE, 1000, 2, celsius(15), &sim.world.subs); for z in 2..14 { for y in 80..120 { for x in 80..97 { common::set(&mut sim.world, x, y, z, c) } } } }
+            _ => {}
+        }
+        let mut bodies = at(build, 100, 100);
+        bodies.list[0].pos = [100 * DM, 100 * DM + DM / 2, 2 * DM];
+        if let Act::ClimbTo { .. } = act { bodies.list[0].pos[0] = 975 * DM / 10 + DM }
+        let step = |sim: &mut Sim, bodies: &mut Bodies| -> Vec<Outcome> { sim.world.tick += 1; bodies.step(sim).into_iter().map(|o| o.1).collect() };
+        step(&mut sim, &mut bodies);
+        assert_eq!(bodies.act(1, bad, &mut sim), Some(Outcome::Refused), "{what}: what can't be done");
+        assert_eq!(bodies.list[0].mode, Mode::Stand, "{what}");
+        assert_eq!(bodies.act(1, act.clone(), &mut sim), None, "{what}");
+        let (from, feet) = (bodies.list[0].pos, bodies.list[0].feet.map(|f| f.map(|f| f.at)));
+        // (One the same who only stands there, for what the turn costs.)
+        let (mut still, mut spent) = (bodies.clone(), [0i128; 2]);
+        still.act(1, Act::Stand, &mut sim);
+        let mut turned = 0;
+        while bodies.list[0].toward.is_some() {
+            let had = [bodies.list[0].store, still.list[0].store];
+            let was = bodies.list[0].facing;
+            let mut copy = save::decode(&save::encode(&bodies)).unwrap();
+            let out = step(&mut sim, &mut bodies);
+            sim.world.tick -= 1;
+            assert_eq!(step(&mut sim, &mut copy), out, "{what}: saved as it turns");
+            // (All but its heat: the two share one world, and the air one warms.)
+            let of = |b: &Bodies| { let b = &b.list[0]; (b.pos, b.facing, b.mode.clone(), b.next.clone(), b.toward, b.feet, b.fore, (b.turn, b.phase, b.swing, b.store)) };
+            assert_eq!(of(&copy), of(&bodies), "{what}: saved as it turns");
+            let b = &bodies.list[0];
+            assert!(out.is_empty(), "{what}: {out:?}");
+            assert!((b.facing[0] * was[0] + b.facing[1] * was[1]) * 65_536 / 1_000_000 >= TURN[0] - 300, "{what}: from {was:?} to {:?}", b.facing);
+            assert_eq!((b.pos, b.gap()), (from, (0, 0)), "{what}: on the spot");
+            sim.world.tick -= 1;
+            step(&mut sim, &mut still);
+            spent = [spent[0] + had[0] - bodies.list[0].store, spent[1] + had[1] - still.list[0].store];
+            turned += 1;
+            assert!(turned < 25, "{what}: never round");
+        }
+        eprintln!("{what}: {turned} ticks to turn, then {:?}", std::mem::discriminant(&bodies.list[0].mode));
+        assert!(spent[0] > spent[1], "{what}: turning costs {} q, standing {}", spent[0], spent[1]);
+        // (Behind it, half round or nearly.)
+        assert!(turned >= 16, "{what}: round in {turned}");
+        if build == Build::MAN && !matches!(act, Act::ClimbTo { .. }) { assert_ne!(bodies.list[0].feet.map(|f| f.map(|f| f.at)), feet, "{what}: his feet stepped round") }
+        let mut out = Vec::new();
+        for _ in 0..400 { out.extend(step(&mut sim, &mut bodies)) }
+        let done = |o: &Outcome| matches!((&act, o), (Act::Take { .. }, Outcome::Took { .. }) | (Act::Drink { .. }, Outcome::Drank { .. }) | (Act::ClimbTo { .. }, Outcome::Climbed) | (Act::Pounce { .. }, Outcome::Pounced { hit: true, .. }));
+        // One outcome, and that one.
+        assert!(matches!(&out[..], [o] if done(o)), "{what}: {out:?}, {:?}", bodies.list[0].mode);
+    }
+}
+
+/// While it turns it can be told something else instead, and what is refused at once
+/// doesn't stop it; and if the ground goes it falls.
+#[test]
+fn a_turn_on_the_spot_can_be_cut_short() {
+    let c = common::S as i64;
+    let take = Act::Take { cell: [96 * c, 100 * c, c], hand: 0 };
+    for case in 0..3 {
+        let mut sim = field(1_000 / 4);
+        let mut bodies = at(Build::MAN, 100, 100);
+        let mut out = Vec::new();
+        assert_eq!(bodies.act(1, take.clone(), &mut sim), None);
+        for t in 0..200 {
+            if t == 5 {
+                assert!(bodies.list[0].toward.is_some());
+                match case {
+                    0 => assert_eq!(bodies.act(1, Act::Stand, &mut sim), Some(Outcome::Stopped)),
+                    1 => assert_eq!(bodies.act(1, Act::LetGo, &mut sim), Some(Outcome::Refused)),
+                    _ => for x in 90..110 { for y in 90..110 { common::set(&mut sim.world, x, y, 1, Cell::default()) } },
+                }
+                assert_eq!(bodies.list[0].toward.is_some(), case != 0, "{case}");
+            }
+            sim.world.tick += 1;
+            out.extend(bodies.step(&mut sim).into_iter().map(|o| o.1));
+        }
+        match case {
+            0 => assert_eq!(out, [Outcome::Interrupted]),
+            1 => assert!(matches!(out[..], [Outcome::Took { .. }]), "{out:?}"),
+            _ => assert!(matches!(out[..], [Outcome::Interrupted, Outcome::Fell { .. }]) || matches!(out[..], [Outcome::Interrupted, Outcome::Fell { .. }, Outcome::Up]), "{out:?}"),
+        }
+        assert_eq!((bodies.list[0].next.clone(), bodies.list[0].toward), (None, None), "{case}");
+    }
+}
+
+/// Whatever goes wrong before it has turned, what it was told ends in one outcome, once.
+#[test]
+fn a_turn_that_comes_to_nothing_says_so_once() {
+    let c = common::S as i64;
+    let take = Act::Take { cell: [96 * c, 100 * c, c], hand: 0 };
+    let run = |sim: &mut Sim, bodies: &mut Bodies, n: u32| -> Vec<Outcome> { (0..n).flat_map(|_| { sim.world.tick += 1; bodies.step(sim).into_iter().map(|o| o.1).collect::<Vec<_>>() }).collect() };
+    let new = |build| (field(1_000 / 4), at(build, 100, 100));
+
+    // With nothing left to turn on it stops there, where it once tried for ever.
+    let (mut sim, mut bodies) = new(Build::FOX);
+    let b = &mut bodies.list[0];
+    (b.start_energy, b.store) = (b.start_energy - b.store, 0);
+    assert_eq!(bodies.act(1, Act::Pounce { target: [88 * DM, 100 * DM, 2 * DM] }, &mut sim), None);
+    assert_eq!(run(&mut sim, &mut bodies, 40), [Outcome::Exhausted]);
+    assert_eq!((bodies.list[0].mode.clone(), bodies.list[0].next.clone(), bodies.list[0].gap()), (Mode::Stand, None, (0, 0)));
+
+    // Refused another thing (no room to lie: a wall behind and one before), it goes on.
+    let (mut sim, mut bodies) = new(Build::MAN);
+    let wall = Cell::solid_of(STONE, 1000, 2, celsius(15), &sim.world.subs);
+    for y in 90..111 { if !(97..=103).contains(&y) { for x in 90..111 { common::set(&mut sim.world, x, y, 2, wall) } } }
+    for y in 90..111 { for x in [92, 108] { common::set(&mut sim.world, x, y, 2, wall) } }
+    assert_eq!(bodies.act(1, take.clone(), &mut sim), None);
+    assert_eq!(run(&mut sim, &mut bodies, 5), []);
+    let was = bodies.list[0].clone();
+    assert_eq!(bodies.act(1, Act::Posture(Posture::Lie), &mut sim), Some(Outcome::Refused));
+    assert!(bodies.list[0] == was, "it changed nothing");
+    // Told the same again, it goes on too.
+    assert_eq!(bodies.act(1, take.clone(), &mut sim), None);
+    assert!(bodies.list[0] == was, "nor did that");
+    let out = run(&mut sim, &mut bodies, 200);
+    assert!(matches!(out[..], [Outcome::Took { .. }]), "{out:?}");
+
+    // What it turned for has gone.
+    let (mut sim, mut bodies) = new(Build::MAN);
+    assert_eq!(bodies.act(1, take.clone(), &mut sim), None);
+    assert_eq!(run(&mut sim, &mut bodies, 5), []);
+    common::set(&mut sim.world, 96, 100, 1, Cell::default());
+    assert_eq!(run(&mut sim, &mut bodies, 200), [Outcome::Refused]);
+
+    // It faints: that is all it hears of it.
+    for build in [Build::MAN, Build::FOX, Build::GREAT_TIT] {
+        let (mut sim, mut bodies) = new(build);
+        // (Whether it stays up is looked at once a second: half way round.)
+        sim.world.tick = HEAT_EVERY / 2;
+        let act = match build.plan { Plan::Biped => take.clone(), Plan::Quadruped(_) => Act::Pounce { target: [88 * DM, 100 * DM, 2 * DM] }, Plan::Bird(_) => {
+            let w = Cell::puddle(CELL / 1000, celsius(8), &sim.world.subs);
+            common::set(&mut sim.world, 99, 100, 1, w);
+            Act::Drink { cell: [99 * c + c - 1, 100 * c, 2 * c - 1], mass: 100_000 }
+        } };
+        assert_eq!(bodies.act(1, act, &mut sim), None, "{:?}", build.plan);
+        if bodies.list[0].toward.is_none() { panic!("{:?} doesn't turn", build.plan) }
+        run(&mut sim, &mut bodies, 3);
+        assert!(bodies.list[0].toward.is_some());
+        let b = &mut bodies.list[0];
+        b.wounds.lost_ul = fv_wounds::Wounds::volume((b.build.mass / 1_000_000) as u32, fv_body::wounds::species(&b.build)) * 301;
+        let out = run(&mut sim, &mut bodies, 60);
+        assert!(matches!(out[..], [Outcome::Down]), "{:?}: {out:?}", build.plan);
+        assert_eq!((bodies.list[0].next.clone(), bodies.list[0].toward), (None, None));
+    }
+}
+
+/// A fox on the run told to pounce on what is behind it brakes, turns, and then leaps.
+#[test]
+fn a_running_fox_brakes_and_turns_before_it_leaps_back() {
+    let mut sim = field(1_000 / 4);
+    let mut bodies = at(Build::FOX, 60, 100);
+    bodies.act(1, Act::WalkTo { goal: [230 * DM, 100 * DM], speed: mm_s(4_000) }, &mut sim);
+    let mut step = |bodies: &mut Bodies, sim: &mut Sim| -> Vec<Outcome> { sim.world.tick += 1; bodies.step(sim).into_iter().map(|o| o.1).collect() };
+    for _ in 0..40 { step(&mut bodies, &mut sim); }
+    assert_eq!(bodies.list[0].vel[0], mm_s(4_000));
+    let target = [bodies.list[0].pos[0] - 5 * DM, 100 * DM, 2 * DM];
+    assert_eq!(bodies.act(1, Act::Pounce { target }, &mut sim), None);
+    let (mut out, mut stages) = (Vec::new(), Vec::new());
+    for _ in 0..200 {
+        let was = bodies.list[0].vel;
+        out.extend(step(&mut bodies, &mut sim));
+        let b = &bodies.list[0];
+        let stage = match b.mode { Mode::Walk { .. } if b.toward.is_none() => "brakes", Mode::Walk { .. } => "turns", Mode::Pounce(_) => "leaps", _ => "stands" };
+        if stages.last() != Some(&stage) { stages.push(stage) }
+        if stage == "brakes" || stage == "turns" { assert!(was[0] - b.vel[0] <= 2 * grip(b), "from {} to {} in a tick", was[0], b.vel[0]) }
+    }
+    assert_eq!(stages, ["brakes", "turns", "leaps", "stands"]);
+    assert!(matches!(out[..], [Outcome::Interrupted, Outcome::Pounced { hit: true, .. }]), "{out:?}");
+}
+
+/// The same for what it brakes for: off an edge, out of strength, told again, or dying.
+#[test]
+fn what_it_brakes_for_ends_once_too() {
+    let run = |sim: &mut Sim, bodies: &mut Bodies, n: u32| -> Vec<Outcome> { (0..n).flat_map(|_| { sim.world.tick += 1; bodies.step(sim).into_iter().map(|o| o.1).collect::<Vec<_>>() }).collect() };
+    // Running at full tilt, and told to sit; `high`, on a bank 1.2 m up that ends 16 m along.
+    let new = |build: Build, high: bool| {
+        let mut sim = field(1_000 / 4);
+        let mut bodies = at(build, 60, 100);
+        if high {
+            let stone = Cell::solid_of(STONE, 1000, 2, celsius(15), &sim.world.subs);
+            for z in 2..14 { for y in 80..120 { for x in 50..160 { common::set(&mut sim.world, x, y, z, stone) } } }
+            bodies.list[0].pos[2] = 14 * DM;
+        }
+        bodies.act(1, Act::WalkTo { goal: [230 * DM, 100 * DM], speed: mm_s(6_000) }, &mut sim);
+        assert_eq!(run(&mut sim, &mut bodies, 40), []);
+        let sit = Act::Posture(if build.plan == Plan::Biped { Posture::Sit } else { Posture::Bedded });
+        assert_eq!(bodies.act(1, sit.clone(), &mut sim), None);
+        assert_eq!(run(&mut sim, &mut bodies, 2), [Outcome::Interrupted]);
+        assert!(bodies.list[0].next.is_some());
+        (sim, bodies, sit)
+    };
+    let (mut sim, mut bodies, sit) = new(Build::MAN, false);
+    let was = bodies.list[0].clone();
+    assert_eq!(bodies.act(1, sit, &mut sim), None);
+    assert!(bodies.list[0] == was, "told again, he goes on");
+    let out = run(&mut sim, &mut bodies, 200);
+    assert!(matches!(out[..], [Outcome::Posed(_)]), "{out:?}");
+
+    let (mut sim, mut bodies, _) = new(Build::MAN, true);
+    let out = run(&mut sim, &mut bodies, 30);
+    assert!(matches!(out[..], [Outcome::Interrupted, Outcome::Fell { .. }, ..]), "{out:?}");
+
+    let (mut sim, mut bodies, _) = new(Build::MAN, false);
+    let b = &mut bodies.list[0];
+    (b.start_energy, b.store) = (b.start_energy - b.store, 0);
+    assert_eq!(run(&mut sim, &mut bodies, 60), [Outcome::Exhausted]);
+
+    let (mut sim, mut bodies, _) = new(Build::FOX, false);
+    assert!(bodies.collapse(1, &sim));
+    assert_eq!(run(&mut sim, &mut bodies, 60), [Outcome::Collapsed]);
 }

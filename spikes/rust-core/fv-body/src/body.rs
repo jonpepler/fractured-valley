@@ -606,10 +606,14 @@ pub struct Body {
     /// its left. Its feet step for it (`walk::sweep`).
     pub turn: i64,
     pub mode: Mode,
-    /// Told to do this while it was going too fast to stop at once: it is braking
-    /// (its walk's goal is where it can stop), and does it then. Lost if it runs off
-    /// an edge first: the `Interrupted` it was answered with covers that.
+    /// What it does once it has braked (told while it was going too fast to stop at
+    /// once; its walk's goal is where it can stop) or turned to face it (`toward`).
+    /// If it can't after all, that ends it like any act: `Interrupted` if it falls
+    /// first, `Exhausted` if it can't pay for the way there, `Down` if it faints.
     pub next: Option<crate::Act>,
+    /// Turning on the spot to face this way (scaled to 1000), its mode a walk that
+    /// goes nowhere, before it does what comes `next` (`walk`).
+    pub toward: Option<[i64; 2]>,
     /// The light it sees the ground by, µlux (`sight`); [`crate::sight::BRIGHT`] at
     /// first, and always unless [`crate::Bodies::eyes`] is on.
     pub light: i64,
@@ -705,6 +709,7 @@ impl std::fmt::Debug for Body {
         if self.wounds != Default::default() || (self.bleeds, self.unbled) != (0, 0) || self.faint != Default::default() { d.field("wounds", &self.wounds).field("bleeds", &self.bleeds).field("unbled", &self.unbled).field("faint", &self.faint); }
         if self.turn != 0 { d.field("turn", &self.turn); }
         if let Some(a) = &self.next { d.field("next", a); }
+        if let Some(t) = &self.toward { d.field("toward", t); }
         if self.light != crate::sight::BRIGHT { d.field("light", &self.light); }
         if self.rise != Rise::ByItself { d.field("rise", &self.rise); }
         d.finish()
@@ -717,7 +722,7 @@ impl Body {
     /// [`FAT_UJ_PER_UG`]), the rest lean.
     pub fn new(id: u64, build: Build, frame: i64, pos: [i64; 3], store_uj: i64) -> Body {
         let mut b = Body {
-            id, build, frame, lean: frame - (store_uj / FAT_UJ_PER_UG).clamp(0, frame), pos, vel: [0; 3], facing: [1000, 0], turn: 0, mode: Mode::Stand, next: None, light: crate::sight::BRIGHT, feet: [None, None], phase: 0, swing: 0,
+            id, build, frame, lean: frame - (store_uj / FAT_UJ_PER_UG).clamp(0, frame), pos, vel: [0; 3], facing: [1000, 0], turn: 0, mode: Mode::Stand, next: None, toward: None, light: crate::sight::BRIGHT, feet: [None, None], phase: 0, swing: 0,
             hands: [None, None], store: q_of_uj(store_uj), heat: 0, stomach_mass: 0, stomach: 0, gut_water: 0, gut_heat: 0, gut_ash: 0, thirst: 0, bladder: 0, urea: 0, urea_owed: 0, wounds: Default::default(), bleeds: 0, unbled: 0, faint: Default::default(), rise: Default::default(), absorbed: 0, absorbed_q: 0, harm: 0,
             start_energy: 0, start_mass: 0, taken: 0, given: 0, taken_mass: 0, given_mass: 0, gravity_work: 0, starving: 0,
             fore: [None, None], gait: Gait::default(), active_sum: 0, asleep: false,

@@ -192,10 +192,10 @@ fn a_hand_takes_at_most_two_kilograms_and_stone_is_not_food() {
     bodies.add(Body::new(1, Build::PERSON, 70 * KG, AT, 50_000_000_000));
     sim.step();
     assert_eq!(bodies.act(1, Act::Take { cell: ROCK.map(|v| v as i64), hand: 1 }, &mut sim), None);
-    // The rock is behind and to the left: the body turns to it.
+    // The rock is behind and to the left: the body turns to it first.
     let mut o = Vec::new();
     let (mut rock, mut after) = (0, 0);
-    for tick in 1..40 {
+    for tick in 1..60 {
         sim.step();
         if matches!(&bodies.list[0].mode, Mode::Take(t) if t.tick + 1 == t.reach) { rock = cell_mass(&sim, ROCK) }
         o = bodies.step(&mut sim);

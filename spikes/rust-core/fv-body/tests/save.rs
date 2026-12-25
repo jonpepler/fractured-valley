@@ -309,6 +309,7 @@ fn every_variant_round_trips_exactly() {
     {
         let mut b = Body::new(400 + k as u64, Build::PERSON, 70 * KG, [k as i64, 2, 3], STORE);
         b.next = Some(act);
+        b.toward = (k % 2 == 0).then_some([k as i64, -1000]);
         bs.add(b);
     }
     // A bird, with odd wings.
@@ -361,7 +362,7 @@ fn bad_input_is_refused() {
     bs.list[0].active_sum = 0x0123_4567_89ab_cdef_0123;
     bs.list[1].asleep = true;
     let bytes = encode(&bs);
-    assert_eq!(&bytes[..4], b"FVBR");
+    assert_eq!(&bytes[..4], b"FVBS");
     // Every truncation.
     for n in 0..bytes.len() { assert!(decode(&bytes[..n]).is_err(), "{n} bytes") }
     // A trailing byte.
@@ -527,6 +528,7 @@ fn the_digest_sees_every_field() {
     with(&|b| b.dries = true);
     with(&|b| b.eyes = true);
     with(&|b| b.list[0].light = 0);
+    with(&|b| b.list[0].toward = Some([0, 1000]));
     with(&|b| b.list[0].thirst = 1);
     with(&|b| b.list[0].bladder = 1);
     with(&|b| b.list[0].urea = 1);

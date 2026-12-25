@@ -200,7 +200,13 @@ impl Bodies {
     /// Told something while it goes too fast to stop at once, it brakes first, and
     /// only tries it where it stops ([`Body::next`]): what can't be done (eating
     /// from an empty hand, climbing nothing) ends the walk too, and is `Refused`
-    /// then. Refused at once, it changes nothing.
+    /// then. Told to take, drink, climb or pounce at something it doesn't face, it
+    /// turns to it on the spot first (`Mode::Walk`, [`Body::toward`]), braking before
+    /// that if it runs. Told the same again as it brakes or turns, it goes on. Busy
+    /// turning, it can be told to stand, walk, climb, pounce or settle instead, but a
+    /// take, a drink or a meal is `Refused`, as while it is busy with one. Refused at
+    /// once, an act changes nothing for one who stands, walks, brakes or turns; one
+    /// settled in a posture or crouched to leap gets up out of it all the same.
     pub fn act(&mut self, id: u64, act: Act, sim: &mut Sim) -> Option<Outcome> {
         if let Act::WalkTo { speed, .. } = act { if speed <= 0 { return Some(Outcome::Refused) } }
         // A baby doesn't walk yet, nor climb or carry (WHO's median for walking
@@ -271,8 +277,10 @@ impl Bodies {
         let was_drink = matches!(b.mode, Mode::Drink(_));
         // Only standing still or a new walk replaces an eat, a take or a drink.
         if (was_eat || was_take || was_drink) && !matches!(act, Act::Stand | Act::WalkTo { .. }) { return Some(Outcome::Refused) }
-        // On the move it brakes first, and then does it ([`Body::next`]). (A leap or
-        // a take-off goes from a run.)
+        // On the move it brakes first, and then does it ([`Body::next`]). (A leap at
+        // what it faces, or a take-off, goes from a run.)
+        // (Told again what it is already braking or turning for: it goes on with it.)
+        if b.next.as_ref() == Some(&act) { return None }
         let (told, turn) = (b.next.take(), b.turn);
         if was_walk && !matches!(act, Act::WalkTo { .. } | Act::LetGo | Act::Pounce { .. } | Act::FlyTo { .. }) {
             if let Some(goal) = walk::stops_at(b) {
@@ -305,6 +313,8 @@ impl Bodies {
             if f.stage == fly::Stage::Crouch { pending.push((id, Outcome::Interrupted)) }
             b.mode = Mode::Stand;
         }
+        let was = b.clone();
+        b.toward = None;
         // (Whatever it does now, it isn't turning as it walks.)
         if !matches!(act, Act::WalkTo { .. }) { b.turn = 0 }
         let r = match act {
@@ -326,7 +336,24 @@ impl Bodies {
         };
         // Refused as it walks: it goes on, and does what it was braking for.
         if was_walk && r == Some(Outcome::Refused) {
-            if let Some(b) = self.get_mut(id) { if matches!(b.mode, Mode::Walk { .. }) { (b.next, b.turn) = (told, turn) } }
+            if let Some(b) = self.get_mut(id) { *b = was; (b.next, b.turn) = (told, turn) }
+        } else if r.is_none() && matches!(act, Act::Take { .. } | Act::Drink { .. } | Act::ClimbTo { .. } | Act::Pounce { .. }) {
+            // It can, but it would have to swing round to: it turns to it first.
+            let b = self.get_mut(id).expect("it acts");
+            let to = b.facing;
+            if walk::face(was.facing, to) != to {
+                *b = was;
+                // (On the run, a leap: it brakes before it turns, and then thinks again.)
+                if let (Some(goal), Mode::Walk { goal: g, .. }) = (walk::stops_at(b), &mut b.mode) {
+                    *g = goal;
+                    b.next = Some(act);
+                    self.pending.push((id, Outcome::Interrupted));
+                    return None;
+                }
+                b.set_velocity_muscle([0; 3]);
+                (b.next, b.toward) = (Some(act.clone()), Some(to));
+                b.mode = Mode::Walk { goal: [b.pos[0], b.pos[1]], speed: walk::MINCE };
+            }
         }
         if was_walk && r != Some(Outcome::Refused) && matches!(act, Act::Stand | Act::WalkTo { .. } | Act::ClimbTo { .. } | Act::Posture(_) | Act::Pounce { .. } | Act::FlyTo { .. }) {
             self.pending.push((id, Outcome::Interrupted));
@@ -343,6 +370,9 @@ impl Bodies {
     pub fn collapse(&mut self, id: u64, sim: &Sim) -> bool {
         let Some(i) = self.list.iter().position(|b| b.id == id) else { return false };
         if self.list[i].faint == wounds::Faint::Dying { return false }
+        // (Four feet and birds don't fall yet: they stop, and it does nothing more.)
+        if self.list[i].build.plan != Plan::Biped && matches!(self.list[i].mode, Mode::Walk { .. }) { walk::stop(&mut self.list[i], &sim.world) }
+        (self.list[i].next, self.list[i].toward) = (None, None);
         self.list[i].faint = wounds::Faint::Dying;
         if matches!(self.list[i].mode, Mode::Collapse(_)) {
             // One who lies there already has only to be told of. (Fainted, or tripped.)
@@ -416,8 +446,10 @@ impl Bodies {
             let heat0 = b.heat;
             let o = match b.mode.clone() {
                 Mode::Stand => { if b.feet.iter().any(|f| f.is_none()) { walk::stand_feet(b, &sim.world) } support_check(b, &sim.world) }
+                // (The ground went as it turned on the spot.)
+                Mode::Walk { .. } if b.toward.is_some() && !supported(b, &sim.world) => { b.turn = 0; b.lift_feet(); b.mode = Mode::Fall { from_z: b.pos[2] }; None }
                 // (Braked, `Body::next`: slow enough now to stop within its grip.)
-                Mode::Walk { .. } if b.next.is_some() && walk::stops_at(b).is_none() => { walk::stop(b, &sim.world); None }
+                Mode::Walk { .. } if b.next.is_some() && b.toward.is_none() && walk::stops_at(b).is_none() => { walk::stop(b, &sim.world); None }
                 Mode::Walk { goal, speed } => walk::step(b, &sim.world, goal, speed),
                 Mode::Fall { from_z } => fall::step(b, &sim.world, from_z),
                 Mode::Lie { ticks } => {
@@ -484,7 +516,9 @@ impl Bodies {
                         b.mode = Mode::Fall { from_z: b.pos[2] };
                         Some(Outcome::Slipped { caught: false })
                     } else {
+                        // (That is the end of what it was braking or turning for, too.)
                         walk::stop(b, &sim.world);
+                        b.next = None;
                         Some(Outcome::Exhausted)
                     }
                 }
@@ -500,8 +534,8 @@ impl Bodies {
                         out.retain(|x| x.0 != b.id || x.1 != Outcome::Arrived);
                         now.extend(b.next.take().map(|a| (b.id, a)));
                     }
-                    // (It fell.)
-                    _ => b.next = None,
+                    // (It fell, and won't do it.)
+                    _ => { (b.next, b.toward) = (None, None); out.push((b.id, Outcome::Interrupted)) }
                 }
             }
             // A falling body has no foot down (a quadruped's fore pair too).
