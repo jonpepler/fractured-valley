@@ -1,4 +1,4 @@
 # Prebuilt shaders and the source each was built from (prebuilt.mjs).
 # shader	file	source	known to be out of date: bug, owner, date
-spikes/single-model/kernels.spv	5ce9ba5b2f95f517466bd9783e2710aa726281bd259ed9c459c9c945273b61da	67c677b33b55929aea0260da82ee312430f83489a1384fb4853dbee2a0d83084	bug 64, engine, 2026-12-25
+spikes/single-model/kernels.spv	3002bd3a90495e8862a806382705d8ed72b745a55b148283225c7c4c7ba24e92	f92485f4405a49920d0946b724813afde503d2b1782c8a5c3c1e4d6b15f45579
 spikes/single-model/ops.spv	116909abfe7f8f04eb207ed3061b06538928cfebeebee24a03d66f19776bee74	e3361966b49926946cfa6fb37d3729a6bff09d597dc5e54174a18620cd0bff27
