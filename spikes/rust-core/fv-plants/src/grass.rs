@@ -161,7 +161,8 @@ pub struct Column {
     pub top: u16,
     /// SOIL cells from the top down that hold water for plants (0: rock).
     pub soil: u8,
-    /// PAR the grass cell absorbs per day, J (a cache refreshed by the light pass).
+    /// PAR the grass cell would absorb on a day of
+    /// [`calendar::MEASURED_FOR_J`], J (a cache refreshed by the light pass).
     pub par_j: i64,
     /// Live shoot mass in the grass cell, µg. Plant state, not matter (the
     /// matter is the cell's): it can't be read from the cell's water, because
@@ -212,6 +213,8 @@ pub fn root_mass(c: &Cell, subs: &[Substance]) -> i64 {
 }
 
 impl Column {
+    /// PAR the grass cell absorbs in `days` days as sunny as `day`, J.
+    pub fn par_on(&self, day: &calendar::Day, days: i64) -> i64 { (self.par_j as i128 * day.global_j as i128 * days as i128 / calendar::MEASURED_FOR_J as i128) as i64 }
     pub fn grass_at(&self) -> [usize; 3] { [self.x as usize, self.y as usize, self.top as usize + 1] }
     pub fn soil_at(&self, k: usize) -> [usize; 3] { [self.x as usize, self.y as usize, self.top as usize - k] }
     /// Marks what stands on it as living or not (`Cell::living`): grass that
@@ -390,7 +393,7 @@ pub fn water_demand(w: &World, col: &Column, day: calendar::Day, doy: Option<u32
     let up = regrowth(col, live, full, mc, doy, days);
     live += up;
     let shoot = shoot + up;
-    let par = col.par_j * days * live / shoot.max(1);
+    let par = col.par_on(&day, days) * live / shoot.max(1);
     let npp = (par * lue_x10k(day.global_j) / 10_000 * ft / 1_000).min((full - live).max(0).min((MAX_STANDING * full - shoot).max(0)) * 1_000 / (1_000 - ROOT_PERMILLE)).max(0);
     let blades = (water_for(shoot + npp, live + npp) - w.get(g[0], g[1], g[2]).water.0).max(0);
     let cells: Vec<[usize; 3]> = (0..(col.soil as usize).min(ROOT_CELLS)).map(|k| col.soil_at(k)).collect();
@@ -452,7 +455,7 @@ fn step_inner(w: &mut World, col: &mut Column, day: calendar::Day, doy: Option<u
     let dry_roots = available_water(w, col, ROOT_CELLS) <= 0;
     let new_shoot = {
         let shoot = w.get(gl[0], gl[1], gl[2]).solid_mass().0;
-        let pot = (col.par_j * days * live / shoot.max(1) * LUE_X10 / 10 * ft / 1_000).min(avail_in(w, col, ROOT_CELLS, &water).max(0) / TRANSPIRATION_RATIO);
+        let pot = (col.par_on(&day, days) * live / shoot.max(1) * LUE_X10 / 10 * ft / 1_000).min(avail_in(w, col, ROOT_CELLS, &water).max(0) / TRANSPIRATION_RATIO);
         // A sward still filling out (young tillers) loses few leaves; a full
         // one replaces old leaves as fast as new ones come.
         (pot - pot * ROOT_PERMILLE / 1_000) * live.min(full) / full.max(1)
@@ -464,7 +467,7 @@ fn step_inner(w: &mut World, col: &mut Column, day: calendar::Day, doy: Option<u
 
     // Growth from light, water and temperature, by live tissue only.
     let shoot_now = w.get(g[0], g[1], g[2]).solid_mass().0;
-    let par = col.par_j * days * live / shoot_now.max(1);
+    let par = col.par_on(&day, days) * live / shoot_now.max(1);
     let mut npp = par * lue_x10k(day.global_j) / 10_000 * ft / 1_000; // µg dry matter
     let room_live = (full - live).max(0);
     let room_total = (MAX_STANDING * full - shoot_now).max(0);

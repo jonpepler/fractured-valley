@@ -99,10 +99,11 @@ impl Flora {
         crate::planet::Climate::day(&self.climate, (d / y) as u32, (d % y) as u16, lat, lon)
     }
 
-    /// Recomputes each grass cell's daily PAR from the day's beams.
+    /// Measures how much light each grass cell takes, for the days until the
+    /// next time ([`calendar::Climate::beams_measured`]).
     pub fn refresh_light(&mut self, sim: &mut Sim) {
         sim.sync();
-        let beams = self.climate.beams_of(self.year(), self.doy());
+        let beams = self.climate.beams_measured(self.year(), self.doy(), self.light_every);
         // Plan A (ruling R2): the engine's own radiation, measured on a copy.
         // Only grass the clock can grow: in a generated valley, the 10 cm bricks.
         let at: Vec<usize> = (0..self.columns.len()).filter(|&i| self.columns[i].has_grass(&sim.world) && crate::book::editable(sim, self.columns[i].grass_at())).collect();
@@ -124,7 +125,8 @@ impl Flora {
         let mut left = days;
         while left > 0 {
             let d = self.step_days.min(left);
-            if self.light_every > 0 && self.day % self.light_every as u64 == 0 { self.refresh_light(sim) }
+            // In the first step to begin in each spell of `light_every` days.
+            if self.light_every > 0 && self.day % (self.light_every as u64) < d as u64 { self.refresh_light(sim) }
             self.step(sim, d);
             self.day += d as u64;
             left -= d;
@@ -226,7 +228,7 @@ impl Flora {
             let share = &mut shares[i];
             let cells = col.cells(&sim.world);
             // Light cap: what the grass absorbed (J → µJ).
-            let cap = col.par_j as i128 * days as i128 * 1_000_000;
+            let cap = col.par_on(&weather, days as i64) as i128 * 1_000_000;
             match clock_edit(sim, &cells, cap, |w| grass::step_column_shared(w, &mut col, weather, Some(doy as u32), days as i64, stand_ins, share)) {
                 Ok(b) => { self.tally.stored += b.stored; self.tally.co2_in += b.flows.co2_in as i128; self.tally.vapour_out += b.flows.vapour_out as i128; self.columns[i] = col }
                 // Its bricks have no 10 cm cells (a generated valley's coarse

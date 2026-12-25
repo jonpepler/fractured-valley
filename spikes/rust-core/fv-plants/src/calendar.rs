@@ -34,6 +34,10 @@ pub const SIN_TILT: i64 = 26_070;
 /// The day's mean air temperature in milli-°C.
 pub fn air_mc(doy: u32) -> i64 { monthly(&AIR_MC, doy) }
 pub use fv_weather::light::global_j;
+/// The day's global radiation that grass's light is measured for, J/m²
+/// ([`crate::grass::Column::par_j`]): what it takes on any day is in
+/// proportion.
+pub const MEASURED_FOR_J: i64 = 10_000_000;
 /// The day's PAR on the horizontal, J/m².
 pub fn par_j(doy: u32) -> i64 { global_j(doy) * PAR_PERMILLE / 1_000 }
 
@@ -219,6 +223,26 @@ impl Climate {
                 let d = (doy % DAYS_PER_YEAR) as u16;
                 let day = p.source.day(year, d, p.lat_udeg, p.lon_udeg);
                 beams_from(day.global_j * PAR_PERMILLE / 1_000, day.diffuse_permille, |h| p.source.sun_dir(d, (h as i64 + 512) % 1024, p.lat_udeg))
+            }
+        }
+    }
+
+    /// The light of `days` days from `doy` as the beams of one day of
+    /// [`MEASURED_FOR_J`]: the first day's sun, and the diffuse share of all
+    /// their light together. How a canopy shares light out hangs on these,
+    /// and hardly on how bright the day is.
+    pub fn beams_measured(&self, year: u32, doy: u32, days: u32) -> Vec<Beam> {
+        let par = MEASURED_FOR_J * PAR_PERMILLE / 1_000;
+        match self {
+            Climate::Temperate | Climate::Constant(_) => beams_from(par, DIFFUSE_PERMILLE, |h| sun_dir(doy, h)),
+            Climate::Planet(p) => {
+                let (mut all, mut diffuse) = (0i64, 0i64);
+                for k in doy..doy + days.max(1) {
+                    let day = p.source.day(year + k / DAYS_PER_YEAR, (k % DAYS_PER_YEAR) as u16, p.lat_udeg, p.lon_udeg);
+                    all += day.global_j;
+                    diffuse += day.global_j * day.diffuse_permille / 1_000;
+                }
+                beams_from(par, if all > 0 { (diffuse as i128 * 1_000 / all as i128) as i64 } else { 1_000 }, |h| p.source.sun_dir((doy % DAYS_PER_YEAR) as u16, (h as i64 + 512) % 1024, p.lat_udeg))
             }
         }
     }

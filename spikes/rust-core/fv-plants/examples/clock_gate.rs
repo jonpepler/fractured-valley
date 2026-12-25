@@ -108,8 +108,9 @@ fn main() {
                 let (_, mc_night) = measure(&night, &flora.columns, 400);
                 let mc = (mc_day + mc_night) / 2;
                 // Light for 12 of the 24 hours.
-                for (c, p) in flora.columns.iter_mut().zip(par) { c.par_j = p / 2 }
-                flora.climate = Climate::Constant(Day { air_mc: mc, rain_um: 0, global_j: fv_plants::calendar::global_j(flora.doy()) });
+                let global = fv_plants::calendar::global_j(flora.doy());
+                for (c, p) in flora.columns.iter_mut().zip(par) { c.par_j = (p as i128 / 2 * fv_plants::calendar::MEASURED_FOR_J as i128 / global as i128) as i64 }
+                flora.climate = Climate::Constant(Day { air_mc: mc, rain_um: 0, global_j: global });
                 eprintln!("fast: day {d}: grass air {} m°C, PAR {} J/cell/day", mc, flora.columns[0].par_j);
             }
             flora.grow_days(&mut sim, 1);

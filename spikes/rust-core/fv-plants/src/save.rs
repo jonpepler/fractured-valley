@@ -10,10 +10,10 @@
 //!
 //! Loaded, a run goes on to the bit as the saved one would have.
 //!
-//! ## Layout (version 2, the byte 'B': 'A' had no sunlight in a constant climate)
+//! ## Layout (version 3, the byte 'C': 'A' had no sunlight in a constant climate, 'B' the light of one day for a week)
 //!
 //! ```text
-//! "FVPB"                     magic: "FVP" + the version byte
+//! "FVPC"                     magic: "FVP" + the version byte
 //! the numbers of `Flora`     in declaration order
 //! the climate                u8 kind, then its numbers or its name
 //! u32 n, then n × column     u16 x, y, top; u8 soil; par_j, live, roots packed
@@ -39,7 +39,7 @@ use fv_core::rng::Hasher;
 use fv_core::sim::Sim;
 
 /// The format's magic: "FVP" and the version.
-pub const MAGIC: &[u8; 4] = b"FVPB";
+pub const MAGIC: &[u8; 4] = b"FVPC";
 
 /// Puts the flora's state in the world's extension slot, for its next
 /// checkpoint. (It is part of `Sim::hash` while it lies there: [`take`]

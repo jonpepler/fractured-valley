@@ -17,7 +17,7 @@ impl planet::Climate for Midsummer {
 
 /// What a short, well-watered sward grows on 21 June, roots and all, as the
 /// chemical energy it stores.
-fn grown(sun_dh: i64) -> i128 {
+fn grown(sun_dh: i64, light_every: u32) -> i128 {
     let t = celsius(12);
     let mut w = World::new(16, 16, 24, 11, t);
     let subs = w.subs.clone();
@@ -30,7 +30,7 @@ fn grown(sun_dh: i64) -> i128 {
     let mut sim = Sim::new(w, Sky::afternoon());
     let mut f = Flora::new(&sim, 3, JUNE_21 as u32 - 12);
     f.climate = Climate::planet(Box::new(Midsummer { sun_dh }), calendar::LAT_UDEG, calendar::LON_UDEG);
-    (f.step_days, f.light_every, f.light_ticks) = (1, 1, 4);
+    (f.step_days, f.light_every, f.light_ticks) = (1, light_every, 4);
     f.grow_days(&mut sim, 12);
     let had = f.tally.stored;
     f.grow_days(&mut sim, 1);
@@ -42,7 +42,24 @@ fn grown(sun_dh: i64) -> i128 {
 /// (A quarter is the lead's estimate. The rule is LINGRA's, `grass::lue_x10k`.)
 #[test]
 fn a_sunless_june_day_grows_at_least_a_quarter_of_a_clear_one() {
-    let (dull, clear) = (grown(0), grown(200));
+    let (dull, clear) = (grown(0, 1), grown(200, 1));
     eprintln!("a sunless June day grows {} % of a clear one", dull * 100 / clear.max(1));
     assert!(clear > 0 && dull * 4 >= clear, "a sunless June day grows at least a quarter of a clear one: {} % of it", dull * 100 / clear.max(1));
+}
+
+/// The grass's light is measured now and then, but it grows by each day's
+/// own. 21 June grows as much whether its light was measured that morning or
+/// five days before, in ordinary weather: within a tenth, the limit the quick
+/// light itself is held to (`light_fast.rs`), as a dull day's light comes from
+/// all of the sky and an ordinary one's partly from the sun. (Until 25
+/// December 2026 the light of the day it was measured on stood for all the
+/// days up to the next time, a week, or 35 days in steps of five: 21 June
+/// without sun grew two and a half times too much.)
+#[test]
+fn each_day_grows_by_its_own_sunshine() {
+    for sun_dh in [0, 200] {
+        let (daily, weekly) = (grown(sun_dh, 1), grown(sun_dh, 7));
+        eprintln!("{} h of sun: light measured that day {daily} µJ, five days before {weekly}", sun_dh / 10);
+        assert!((weekly - daily).abs() * 100 <= daily * 10, "{} h of sun: {weekly} against {daily}", sun_dh / 10);
+    }
 }

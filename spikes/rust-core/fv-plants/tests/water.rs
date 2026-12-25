@@ -75,7 +75,7 @@ fn grass_alone_is_never_short_of_water_the_soil_holds() {
     for step in 0..60u32 {
         let doy = 60 + step * 3;
         let day = fv_plants::calendar::Climate::Temperate.day(doy);
-        ca.par_j = fv_plants::calendar::par_j(doy) / 100 / 2;
+        ca.par_j = fv_plants::calendar::MEASURED_FOR_J * fv_plants::calendar::PAR_PERMILLE / 1_000 / 100 / 2;
         cb.par_j = ca.par_j;
         let want = grass::water_demand(&a.world, &ca, day, Some(doy), 3);
         let mut share = water::share(&a.world, &[want]).remove(0);
