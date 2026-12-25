@@ -3982,3 +3982,31 @@ fn aggr_checkpoint_keeps_wounds_and_who_is_held_down() {
     b.run_days(2, 1);
     assert_eq!(a.state_hash(), b.state_hash(), "and the resumed run goes on as the unbroken one");
 }
+
+/// The wound tally (lead, 25 Dec; a measure): a bleed-out is counted by its worst wound, the tally
+/// survives a checkpoint, and it stays out of the run's hash.
+#[test]
+fn aggr_tally_counts_bleed_outs_and_survives_a_checkpoint() {
+    use fv_mind_lab::wild::world::{tally_at, TALLY_WOUNDS};
+    use fv_wounds::{Cause as WC, Depth, Site};
+    let mut a = Sim::build(&Spec::new(&format!("{}+aggr", r12_modes()[0]), 3, 6));
+    a.run_days(1, 1);
+    let folk: Vec<usize> = (0..a.w.bodies.len()).filter(|&i| a.w.bodies[i].alive && !a.w.bodies[i].wanderer).collect();
+    let i = folk[0];
+    a.w.grow_wd();
+    // A cut neck vessel (coin 0) beside a cut arm: the vessel is the worst wound.
+    assert!(a.w.x_aggr.wd[i].add(WC::Blade, Site::Neck, Depth::Deep, 1, 0, 60_000).vessel);
+    a.w.x_aggr.wd[i].add(WC::Blunt, Site::Arm, Depth::Cut, 1, 999, 60_000);
+    let kills0 = a.w.x_aggr.kills;
+    let h0 = a.state_hash();
+    a.w.x_tally = vec![0; 2 * TALLY_WOUNDS];
+    assert_eq!(a.state_hash(), h0, "the tally isn't hashed");
+    a.run_days(2, 1);
+    // (The slot may be a newborn's again by now, so the kill is read from the count.)
+    assert_eq!(a.w.x_aggr.kills, kills0 + 1, "the cut vessel kills");
+    assert_eq!(a.w.x_tally[tally_at(WC::Blade, Depth::Deep, Site::Neck, true)], 1, "counted by the worst wound");
+    assert_eq!(a.w.x_tally[TALLY_WOUNDS..].iter().sum::<u32>(), 1);
+    let bytes = fv_mind_lab::wild::save::save(&mut a, &[]);
+    let b = fv_mind_lab::wild::save::load(&bytes).expect("loads").sim;
+    assert_eq!(b.w.x_tally, a.w.x_tally, "the tally comes back");
+}

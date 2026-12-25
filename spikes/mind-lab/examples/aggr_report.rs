@@ -3,10 +3,15 @@
 //! about fighting (the mean of its living adults' "fight brings harm" less "fight pays").
 //! `cargo run --release --example aggr_report -- CHECKPOINT [CHECKPOINT ...]`
 //! With several checkpoints, it also prints the totals over them.
+//! `--cum` also prints running totals every 30 days of the run (`cum day D adult_deaths A deaths N
+//! killed K births B`): adult (15+) and all deaths from the death log, killings outright from the
+//! blow log, and births (the newborns living or dead, by birth day), so a run can be scored up to
+//! any day (lead, 25 Dec: up to the day it first reaches the person-slot cap).
 use fv_mind_lab::wild::{conflict as c, save};
 
 fn main() {
-    let files: Vec<String> = std::env::args().skip(1).collect();
+    let cum = std::env::args().any(|a| a == "--cum");
+    let files: Vec<String> = std::env::args().skip(1).filter(|a| a != "--cum").collect();
     let mut tot = [0u64; c::NEV];
     let (mut adult_deaths, mut violent, mut person_years) = (0u64, 0u64, 0f64);
     for f in &files {
@@ -25,6 +30,19 @@ fn main() {
         println!("acts chosen (landed or not): threats {} shoves {} fist blows {} armed blows {}; of the blows, at a rival already down or asleep {}; blows felt {} (from someone known {}); contests seen {}; norm learning harm {} gain {}; kin seen struck {} ambushes {}; anger snaps at a person (each at most a contest's opening) {}; grudges eased by revenge taken {}",
             n[c::EV_THREATS], n[c::EV_SHOVES], n[c::EV_BLOWS], n[c::EV_ARMED], n[c::EV_ON_DOWN], n[c::EV_FELT], n[c::EV_BLAMED], n[c::EV_SEEN], n[c::EV_HARM], n[c::EV_GAIN], n[c::EV_KIN], n[c::EV_AMBUSH], n[c::EV_SNAP], n[c::EV_SATED]);
         println!("world (landed): shoves {} blows {} (armed {}) wounds {} killed {}", s.w.x_aggr.shoves, s.w.x_aggr.blows, s.w.x_aggr.armed, s.w.x_aggr.wounds, s.w.x_aggr.kills);
+        // The wound tally (layout 0xa66e_0003 on): wounds and bleed-outs by cause, depth and site.
+        if !s.w.x_tally.is_empty() {
+            use fv_mind_lab::wild::world::tally_at;
+            use fv_wounds::{Cause, Depth, Site};
+            for bled in [false, true] {
+                let mut parts = vec![];
+                for c in [Cause::Blunt, Cause::Blade] { for d in [Depth::Bruise, Depth::Cut, Depth::Deep] {
+                    let by: Vec<String> = [Site::Head, Site::Neck, Site::Chest, Site::Abdomen, Site::Arm, Site::Leg].iter().map(|&st| s.w.x_tally[tally_at(c, d, st, bled)].to_string()).collect();
+                    parts.push(format!("{c:?} {d:?} [{}]", by.join(" ")));
+                } }
+                println!("{} by cause, depth and site [head neck chest abdomen arm leg]: {}", if bled { "bled out (worst wound)" } else { "wounds" }, parts.join("; "));
+            }
+        }
         // Feuds (lead, 23 Dec): a feud is a pair with 2+ blows landed between them (either way);
         // its length runs from the first blow to the last; the people joined by feuding pairs form
         // a feud's circle, counted in people and in villages (the households it draws in).
@@ -60,6 +78,20 @@ fn main() {
             if d.age as i64 >= 15 * 365 { e.1 += 1; adult_deaths += 1; }
         }
         println!("deaths (cause: all, adults): {}", by.iter().map(|(k, v)| format!("{} {}/{}", fv_mind_lab::wild::world::Cause::ALL[*k as usize].name(), v.0, v.1)).collect::<Vec<_>>().join(", "));
+        if cum {
+            // (World days less `off` are the run's days. Founders are born before day 0.)
+            let deaths: Vec<(u32, bool)> = s.w.ext3.deaths.iter().filter(|d| d.day >= off).map(|d| (d.day - off, d.age as i64 >= 15 * 365)).collect();
+            let kills: Vec<u32> = s.w.x_aggr.log.iter().filter(|e| e.5 & 4 != 0 && e.0 >= off).map(|e| e.0 - off).collect();
+            let mut born: Vec<i64> = s.w.ext3.deaths.iter().filter(|d| d.day >= off).map(|d| d.day as i64 - d.age as i64 - off as i64).collect();
+            born.extend(s.w.bodies.iter().enumerate().filter(|(_, b)| b.alive).filter_map(|(k, _)| s.w.ext3.born.get(k).map(|&b| b as i64 - off as i64)));
+            let born: Vec<i64> = born.into_iter().filter(|&b| b >= 0).collect();
+            let mut d = 30;
+            while d <= day {
+                let (a, n) = deaths.iter().filter(|x| x.0 <= d).fold((0, 0), |t, x| (t.0 + x.1 as u32, t.1 + 1));
+                println!("cum day {d} adult_deaths {a} deaths {n} killed {} births {}", kills.iter().filter(|&&k| k <= d).count(), born.iter().filter(|&&b| b <= d as i64).count());
+                d += 30;
+            }
+        }
         // Killings outright, and fight wounds that went bad (`ill24`): both are violent deaths.
         let gone_bad = s.w.d24.ill.wound_deaths[fv_mind_lab::wild::vital::WS_VIOLENCE as usize] as u64;
         violent += s.w.x_aggr.kills + gone_bad;

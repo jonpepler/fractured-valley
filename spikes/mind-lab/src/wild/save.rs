@@ -42,8 +42,9 @@ pub const VERSION_OLDEST: u32 = 2;
 fn form_of(ver: u32) -> u32 { if ver >= 3 { crate::long::ck::FORM } else { crate::long::ck::FORM_DENSE } }
 /// The layout of WO23's contest state (`aggr`), written at its head. Before it (ef8d32d–c188ffd)
 /// there was none; 0xa66e_0002 adds graded wounds (`fv-wounds`, held as its own versioned bytes),
-/// `downed` and `held`.
-pub const AGGR_LAYOUT: u64 = 0xa66e_0002;
+/// `downed` and `held`; 0xa66e_0003 adds the wound tally (`World::x_tally`). 0002 still reads,
+/// with an empty tally.
+pub const AGGR_LAYOUT: u64 = 0xa66e_0003;
 
 impl Ck for Handle {
     fn ck(&mut self, c: &mut Cx) { self.0.ck(c); }
@@ -117,7 +118,7 @@ fresh!(Weather { block, wet, rain, wind_from, wind, cloud, snap, dry, ground });
 fresh!(Sound { x, y, db10, voice, words, to, by });
 fresh!(WorldStats { fires_started, lightning, escaped_hearths, spotting, patches_burnt, attacks, kills_game, hunts_hit, lit_ok, lit_failed, snaps, wood_burnt_g, heat_kj });
 fresh!(Ext { detour, front, skin, water, filled, poured, spilt, store_drunk, larder0, larder_eaten });
-inplace!(World { t, places, bodies, herds, packs, fuel, burning, weather, smell, sounds, heard_now, stats, ext } skip { seed, sw, terrain, made0, buckets, bw, huts, index, ext2, ext3, ext4, d24, found_age, land, lakes_lab, hut_water, x9, refused_now, pace_cap, x11, x12, g22, x_aggr, x_stand, fetched_now, at_shore, walk_log, spent_now, held_w });
+inplace!(World { t, places, bodies, herds, packs, fuel, burning, weather, smell, sounds, heard_now, stats, ext } skip { seed, sw, terrain, made0, buckets, bw, huts, index, ext2, ext3, ext4, d24, found_age, land, lakes_lab, hut_water, x9, refused_now, pace_cap, x11, x12, g22, x_aggr, x_tally, x_stand, fetched_now, at_shore, walk_log, spent_now, held_w });
 fresh!(BirthRec { day, uid, slot, mother, mother_slot, village, gap_links, gap_places });
 fresh!(DeathRec { day, uid, slot, cause, age, village });
 /// `birth24`'s part of decision 24's state (`ill24`'s is `Ill`, saved apart).
@@ -254,8 +255,9 @@ impl Ck for Sim {
             // (Its own layout version first, so a checkpoint from an older WO23 build is refused by
             // name, not by a hash that disagrees.)
             let mut v = AGGR_LAYOUT; v.ck(c);
-            if c.reading && v != AGGR_LAYOUT { c.fail(&format!("WO23 contest state layout {v:#x}; this build reads {AGGR_LAYOUT:#x}")); return; }
+            if c.reading && v != AGGR_LAYOUT && v != 0xa66e_0002 { c.fail(&format!("WO23 contest state layout {v:#x}; this build reads {AGGR_LAYOUT:#x} and 0xa66e0002")); return; }
             self.xa.ck(c); self.w.x_aggr.ck(c); for v in self.folk.iter_mut() { v.ext_aggr.ck(c); }
+            if v == AGGR_LAYOUT { self.w.x_tally.ck(c); } else { self.w.x_tally.clear(); }
         }
         // (Decision 25, `stand`: who lies on the ground, only then.)
         if self.setup.sw.stand { self.w.x_stand.ck(c); for v in self.folk.iter_mut() { v.scene.stand.ck(c); } }

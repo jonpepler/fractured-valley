@@ -978,6 +978,10 @@ pub struct World {
     pub g22: super::germs::ExtG22,
     /// WO23's counts (`aggr`).
     pub x_aggr: ExtAggr,
+    /// WO23 (lead, 25 Dec; a measure, not hashed): every wound a landed blow leaves, counted by
+    /// cause, depth and site, and the bleed-outs by the worst wound at death ([`tally_at`]). Empty
+    /// until the first wound.
+    pub x_tally: Vec<u32>,
     /// Decision 25 (`stand`): who lies on the ground, by body slot (grown as needed). Saved and
     /// hashed only with the switch.
     pub x_stand: Vec<Lie>,
@@ -1086,7 +1090,7 @@ impl World {
         World { seed, sw, t: START, terrain: std::sync::Arc::new(terrain), places, made0, buckets: std::sync::Arc::new(buckets), bw, bodies: vec![], herds, packs, fuel, burning: vec![],
             weather, smell: [vec![0; sb], vec![0; sb], vec![0; sb], vec![0; sb]], sounds: vec![], heard_now: vec![], huts, stats: WorldStats::default(), index: vec![], ext: Ext::default(), ext2, ext3: Ext3 { dried: if sw.winter { vec![0; nv] } else { vec![] }, ..Ext3::default() },
             ext4: if sw.wstats { Ext4 { wind_hist: vec![0; 31], lit_h: vec![0; nv], ..Ext4::default() } } else { Ext4::default() }, found_age: None,
-            land: std::sync::Arc::new(land), lakes_lab: std::sync::Arc::new(lakes_lab), hut_water, x9: Ext9::default(), refused_now: vec![], pace_cap: vec![], x11: Ext11::default(), x12: Ext12::default(), d24: Default::default(), g22: Default::default(), x_aggr: ExtAggr::default(), x_stand: vec![], fetched_now: vec![], at_shore: vec![], walk_log: None, spent_now: vec![], held_w: vec![] }
+            land: std::sync::Arc::new(land), lakes_lab: std::sync::Arc::new(lakes_lab), hut_water, x9: Ext9::default(), refused_now: vec![], pace_cap: vec![], x11: Ext11::default(), x12: Ext12::default(), d24: Default::default(), g22: Default::default(), x_aggr: ExtAggr::default(), x_tally: vec![], x_stand: vec![], fetched_now: vec![], at_shore: vec![], walk_log: None, spent_now: vec![], held_w: vec![] }
     }
     /// Rebuild the handle index (after bodies or places are added, or a load).
     pub fn reindex(&mut self) {
@@ -2647,6 +2651,11 @@ impl World {
         let weak = self.x_aggr.wd.get(i).map_or(0, |w| w.weakness(self.mass_g(i), fv_wounds::HUMAN) as i64);
         self.size(i) * sex / 1000 * cond / 1000 * (1000 - weak).max(150) / 1000
     }
+    /// Count a wound (or, `bled`, a bleed-out by its worst wound) in `x_tally`.
+    fn tally(&mut self, c: fv_wounds::Cause, d: fv_wounds::Depth, s: fv_wounds::Site, bled: bool) {
+        if self.x_tally.is_empty() { self.x_tally = vec![0; 2 * TALLY_WOUNDS]; }
+        self.x_tally[tally_at(c, d, s, bled)] += 1;
+    }
     /// A body's mass for its wounds (g): a grown adult's 60 kg by its size [U: a stand-in for a
     /// forager adult; fv-body's own masses take over when it is joined].
     fn mass_g(&self, i: usize) -> u32 { (60_000 * self.size(i) / 1000).max(3_000) as u32 }
@@ -2671,6 +2680,9 @@ impl World {
         let s = self.x_aggr.wd[i].step(m, fv_wounds::HUMAN, TICK as u32, 1000);
         let day = (self.t / DAY_S) as u32;
         if s.dead {
+            // (The tally names the worst wound: a cut vessel first, then the deepest, then the
+            // fastest start.)
+            if let Some(w) = self.x_aggr.wd[i].list.iter().max_by_key(|w| (w.vessel, w.depth, w.b0)).copied() { self.tally(w.cause, w.depth, w.site, true); }
             self.x_aggr.downed[i] = false; self.x_aggr.held[i] = 0;
             let b = &mut self.bodies[i];
             b.alive = false; b.died = Some((day, Cause::Violence)); b.posture = super::sense::Posture::Lying;
@@ -2709,6 +2721,7 @@ impl World {
         self.grow_wd();
         let m = self.mass_g(j);
         self.x_aggr.wd[j].add(cause, site, depth, day, coin, m);
+        self.tally(cause, depth, site, false);
         self.x_aggr.last_wound[j] = self.x_aggr.log.len() as u32;
         let b = &mut self.bodies[j];
         b.pain = (b.pain + if armed { ARMED_PAIN } else { BLOW_PAIN }).min(1000); b.asleep = false; b.slept_at = 0;
@@ -3231,6 +3244,12 @@ pub const ARMED_DEEP: u32 = 400;
 /// Caveats: arrows, not clubs or spears in reach; a series of the wounded who reached a surgeon,
 /// so those killed outright are missing. Not the US Civil War split (limbs 75%, head and neck
 /// 10%, trunk 15%), which is for firearms at range.
+/// `World::x_tally`'s cells for wounds: causes (blunt, blade) × depths (bruise, cut, deep) × sites.
+pub const TALLY_WOUNDS: usize = 2 * 3 * 6;
+/// The cell of `World::x_tally` for a wound (and, `bled`, its bleed-out, in the second half).
+pub fn tally_at(c: fv_wounds::Cause, d: fv_wounds::Depth, s: fv_wounds::Site, bled: bool) -> usize {
+    bled as usize * TALLY_WOUNDS + (c == fv_wounds::Cause::Blade) as usize * 18 + (d as usize).min(2) * 6 + s as usize
+}
 pub fn wound_site(coin: u32) -> fv_wounds::Site {
     use fv_wounds::Site::*;
     match coin.min(999) { 0..=61 => Head, 62..=99 => Neck, 100..=311 => Chest, 312..=574 => Abdomen, 575..=924 => Arm, _ => Leg }

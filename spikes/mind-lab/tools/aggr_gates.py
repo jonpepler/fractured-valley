@@ -105,7 +105,7 @@ def run_report(bin_path, ck):
             path = tmp
         else:
             path = ck
-        r = subprocess.run([bin_path, path], capture_output=True, text=True)
+        r = subprocess.run([bin_path, "--cum", path], capture_output=True, text=True)
         if r.returncode != 0:
             raise RuntimeError(f"aggr_report failed on {ck}: {(r.stderr or r.stdout).strip().splitlines()[-1:]}")
         return r.stdout
@@ -115,8 +115,11 @@ def run_report(bin_path, ck):
 
 
 def parse_report(txt):
-    o = {"rungs": {}, "deaths": {}, "villages": {}}
+    o = {"rungs": {}, "deaths": {}, "villages": {}, "cum": []}
     for line in txt.splitlines():
+        m = re.match(r"cum day (\d+) adult_deaths (\d+) deaths (\d+) killed (\d+) births (\d+)", line)
+        if m:
+            o["cum"].append(tuple(int(x) for x in m.groups()))
         m = re.match(r"== .*: mode (\S+) seed (\d+) day (\d+)", line)
         if m:
             o["mode"], o["seed"], o["day"] = m.group(1), int(m.group(2)), int(m.group(3))
@@ -230,7 +233,68 @@ def load_run(d, bin_path):
         r["notes"].append("deaths from status.json (checkpoint unreadable)")
     r["violent"] = r.get("kills", 0) + r.get("gone_bad", 0)
     r["births"] = st.get("births")
+    # The person-slot cap (lead, 25 Dec): births past it are blocked, so rates past the first day a
+    # run reaches it are held by it. `cap_day` is that day (the run's last day if it never does).
+    r["blocked"] = st.get("births_blocked", 0) or 0
+    slots = st.get("slots") or 242
+    at_cap = [d for d, n in r["rows"] if n >= slots]
+    r["cap_day"] = at_cap[0] if at_cap and r["blocked"] else r["day"]
+    r["capped"] = bool(at_cap and r["blocked"])
     return r
+
+
+def cum_at(r, day):
+    """Running totals (adult deaths, deaths, killed, births) at the last 30-day mark up to `day`, or None."""
+    best = None
+    for c in r.get("cum", []):
+        if c[0] <= day:
+            best = c
+    return best
+
+
+def cap_section(arms, out):
+    out.append("## 0. The person-slot cap\n")
+    hit = [(arm, r) for arm, runs in arms for r in runs if r["blocked"]]
+    if hit:
+        out.append(f"**LOUD: births were blocked by the person-slot cap in {len(hit)} run(s) "
+                   f"({', '.join(a + ' s' + str(r['seed']) for a, r in hit)}). Every rate past each run's first day at the cap is held by it; "
+                   f"the rescored sections (1c, 4c) stop each run there.**\n")
+    out.append("| arm | seed | births | births blocked | first day at the cap |")
+    out.append("|---|---|---|---|---|")
+    for arm, runs in arms:
+        for r in runs:
+            out.append(f"| {arm} | {r['seed']} | {r['births']} | {r['blocked']} | {r['cap_day'] if r['capped'] else 'never'} |")
+    ok = not hit
+    out.append(f"\nGate for a new set: births_blocked = 0 in every run: **{'PASS' if ok else 'FAIL'}**.\n")
+    return ok
+
+
+def capped_violent_section(runs, out):
+    out.append("## 1c. Violent deaths, each run stopped at its first day at the cap\n")
+    have = [r for r in runs if r.get("cum")]
+    lack = [r["seed"] for r in runs if not r.get("cum")]
+    if lack:
+        out.append(f"No running totals (aggr_report --cum on the checkpoint) for seed(s) {lack}: left out.\n")
+    if not have:
+        out.append("Nothing to score.\n")
+        return
+    out.append("| seed | stopped at day | adult deaths | killed | share | person-years | per 100k py |")
+    out.append("|---|---|---|---|---|---|---|")
+    K = A = 0
+    PY = 0.0
+    for r in have:
+        c = cum_at(r, r["cap_day"])
+        py, _ = person_years(r["rows"], c[0] if c else 0)
+        k, a = (c[3], c[1]) if c else (0, 0)
+        K += k; A += a; PY += py
+        out.append(f"| {r['seed']} | {c[0] if c else 0}{' (cap)' if r['capped'] else ''} | {a} | {k} | {pct(k / a) if a else '-'} | {py:.0f} | {1e5 * k / py if py else 0:.1f} |")
+    lo, hi = wilson(K, A) if A else (0, 0)
+    plo, phi = pois_ci(K)
+    rate = 1e5 * K / PY if PY else 0
+    out.append(f"\nPooled: {K} killings / {A} adult deaths = **{pct(K / A) if A else '-'}** (Wilson 95% CI {pct(lo)}–{pct(hi)}). "
+               f"Gate 4–18%: **{'PASS' if A and 0.04 <= K / A <= 0.18 else 'FAIL'}**.")
+    out.append(f"Homicide: {K} / {PY:.0f} person-years = **{rate:.1f} per 100k py** (exact Poisson 95% CI {1e5 * plo / PY if PY else 0:.1f}–{1e5 * phi / PY if PY else 0:.1f}). "
+               f"Range 20–150: **{'PASS' if 20 <= rate <= 150 else 'FAIL'}**.\n")
 
 
 # ---------- report sections ----------
@@ -409,7 +473,45 @@ def vital_section(aggr, base, label, out):
     out.append("")
     for k, name in (("nv", "non-violent deaths/py"), ("births", "births/py"), ("pop", "population")):
         m, se, n = mean_se(ch[k])
-        out.append(f"- {name}: mean change {pct(m)} ± {pct(se)} SE (n={n}); within ±10%: **{'PASS' if abs(m) <= 0.10 else 'FAIL'}**")
+        held = sum(1 for a, b in pairs if a["capped"] or b["capped"])
+        verdict = 'PASS' if abs(m) <= 0.10 else 'FAIL'
+        if held:
+            verdict += f" — not shown: {held} of {len(pairs)} pairs reached the cap; see 4c"
+        out.append(f"- {name}: mean change {pct(m)} ± {pct(se)} SE (n={n}); within ±10%: **{verdict}**")
+    out.append("")
+
+
+def capped_vital_section(aggr, base, label, out):
+    out.append(f"## 4c. Vital rates, aggr vs {label}, each pair stopped at the earlier of its two first days at the cap\n")
+    by = {r["seed"]: r for r in base}
+    rows, ch = [], {"nv": [], "births": [], "pop": []}
+    def rel(a, b):
+        return (a - b) / b if b else float("nan")
+    out.append("| seed | stopped at day | non-violent deaths/py | births/py | pop |")
+    out.append("|---|---|---|---|---|")
+    for a in aggr:
+        b = by.get(a["seed"])
+        if not b:
+            continue
+        cut = min(a["cap_day"], b["cap_day"])
+        ca, cb = cum_at(a, cut), cum_at(b, cut)
+        if not ca or not cb or ca[0] != cb[0]:
+            out.append(f"| {a['seed']} | {cut} | not shown (no running totals for both) | | |")
+            continue
+        d = ca[0]
+        pya, _ = person_years(a["rows"], d)
+        pyb, _ = person_years(b["rows"], d)
+        nva, nvb = (ca[2] - ca[3]) / pya, (cb[2] - cb[3]) / pyb
+        bra, brb = ca[4] / pya, cb[4] / pyb
+        pa, pb = alive_at(a["rows"], d), alive_at(b["rows"], d)
+        x = (rel(nva, nvb), rel(bra, brb), rel(pa or 0, pb or 0))
+        for k, v in zip(ch, x):
+            ch[k].append(v)
+        out.append(f"| {a['seed']} | {d} | {nva:.4f} vs {nvb:.4f} ({pct(x[0])}) | {bra:.4f} vs {brb:.4f} ({pct(x[1])}) | {pa} vs {pb} ({pct(x[2])}) |")
+    out.append("")
+    for k, name in (("nv", "non-violent deaths/py"), ("births", "births/py"), ("pop", "population")):
+        m, se, n = mean_se(ch[k])
+        out.append(f"- {name}: mean change {pct(m)} ± {pct(se)} SE (n={n}); within ±10%: **{'PASS' if n and abs(m) <= 0.10 else 'not shown' if not n else 'FAIL'}**")
     out.append("")
 
 
@@ -432,14 +534,21 @@ def main():
                 mode != {"aggr": "aggr", "null": "aggrnull", "norm0": "aggrnorm0"}[arm] else ""
             out.append(f"- {arm} seed {r['seed']}: `{r['dir']}` {day_note(r)}, checkpoint `{os.path.basename(r['ck'] or '-')}`{warn}{'; ' + extra if extra else ''}")
     out.append("")
+    cap_section([("aggr", aggr), ("base", base), ("null", null), ("norm0", norm0)], out)
     violent_section(aggr, out)
+    if any(r["capped"] for r in aggr):
+        capped_violent_section(aggr, out)
     harm_section(aggr, out)
     ladder_section(aggr, out)
     norms_section([("aggr", aggr)] + ([("norm0", norm0)] if norm0 else []), out)
     if base:
         vital_section(aggr, base, "base", out)
+        if any(r["capped"] for r in aggr + base):
+            capped_vital_section(aggr, base, "base", out)
     if null:
         vital_section(aggr, null, "null", out)
+        if any(r["capped"] for r in aggr + null):
+            capped_vital_section(aggr, null, "null", out)
     if not base and not null:
         out.append("## 4. Vital rates\n\nNo --base or --null runs given: not compared.\n")
     print("\n".join(out))
