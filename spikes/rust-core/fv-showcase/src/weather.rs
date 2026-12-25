@@ -92,6 +92,57 @@ impl Weather {
     }
 }
 
+/// Snow lying in the valley, from the scene's own weather (the snow it draws
+/// falling), for the animals (WO26's `lay_snow`, 25 Dec). A labelled stand-in
+/// [U], kept as water: a wet block below 1 °C lays 0.7 mm of water, times its
+/// rain per mille over 625 (mind-lab's mean), so that wet blocks average the
+/// 2–3 mm of rain a day of lowland southern England; it lies at a density of
+/// 0.25 (4 mm of depth per mm of water). Each block above 0 °C melts 4 mm of
+/// water per degree-day, and rain on snow another 0.7 mm a block. A crust
+/// forms when lying snow thaws and then freezes; 2 cm of new snow covers it.
+/// (The drawn falling rate, 0.5–8.5 mm/h, is a look, not a rainfall.)
+/// The scene draws no lying snow yet: the animals feel it, the picture shows
+/// only the falling snow.
+#[derive(Clone, Debug)]
+pub struct Snowpack { wx: Weather, pub water_mm: f64, pub crust: bool, thawed: bool, fresh_mm: f64 }
+
+impl Snowpack {
+    pub fn new() -> Snowpack { Snowpack { wx: Weather::new(), water_mm: 0.0, crust: false, thawed: false, fresh_mm: 0.0 } }
+
+    /// Depth lying, mm.
+    pub fn depth_mm(&self) -> f64 { self.water_mm * 4.0 }
+
+    /// Brings the pack up to `day`'s midnight (day 0 is the run's start) and
+    /// gives whole centimetres and the crust.
+    pub fn at_day(&mut self, seed: u64, start_doy: u32, day: u64) -> (i64, bool) {
+        let first = if self.wx.block == u64::MAX { 0 } else { self.wx.block + 1 };
+        for b in first..day * 8 {
+            self.wx.advance_to(seed, start_doy, b * 3);
+            let doy = ((start_doy as u64 + b * 3 / 24) % 365) as u32;
+            let air = self.wx.air_mc(doy, (b * 3 % 24) as f32 + 1.5) as f64 / 1000.0;
+            self.block(self.wx.wet, self.wx.rain, air);
+        }
+        ((self.depth_mm() / 10.0).round() as i64, self.crust)
+    }
+
+    fn block(&mut self, wet: bool, rain: i32, air_c: f64) {
+        let water = 0.7 * rain as f64 / 625.0;
+        if wet && air_c < 1.0 {
+            self.water_mm += water;
+            self.fresh_mm += water * 4.0;
+            if self.fresh_mm >= 20.0 { self.crust = false; self.thawed = false }
+        } else if self.water_mm > 0.0 && (air_c > 0.0 || wet) {
+            let melt = 4.0 * air_c.max(0.0) * 3.0 / 24.0 + if wet { water } else { 0.0 };
+            self.water_mm = (self.water_mm - melt).max(0.0);
+            self.thawed = true;
+            self.fresh_mm = 0.0;
+        } else if air_c <= 0.0 && self.thawed && self.water_mm > 0.0 {
+            self.crust = true;
+        }
+        if self.water_mm == 0.0 { self.crust = false; self.thawed = false; self.fresh_mm = 0.0 }
+    }
+}
+
 /// The 10 m wind as it blows 0.3 m up over open grass (log profile,
 /// roughness 3 cm): ln(0.3/0.03)/ln(10/0.03) = 0.396 of it.
 pub fn near_ground(m10: [i64; 2]) -> [i64; 2] {
@@ -237,6 +288,34 @@ mod moon_tests {
         }}
         assert!(below > 200, "{below}");
     }
+    #[test]
+    fn snow_lies_in_the_cold_crusts_after_a_thaw_and_melts_in_the_warm() {
+        let mut p = Snowpack::new();
+        for _ in 0..10 { p.block(true, 625, -3.0) }         // 10 snowy blocks: 7 mm of water, 28 mm deep
+        assert!((p.water_mm - 7.0).abs() < 1e-9 && (p.depth_mm() - 28.0).abs() < 1e-9 && !p.crust);
+        p.block(false, 0, 4.0);                             // a thaw: 4 × 4 × 3/24 = 2 mm of water
+        assert!((p.water_mm - 5.0).abs() < 1e-9 && !p.crust);
+        p.block(false, 0, -2.0);                            // then frost: a crust
+        assert!(p.crust);
+        for _ in 0..3 { p.block(true, 625, -1.0) }          // 8.4 mm of new snow doesn't cover it
+        assert!(p.crust);
+        for _ in 0..5 { p.block(true, 625, -1.0) }          // 22 mm does
+        assert!(!p.crust);
+        for _ in 0..20 { p.block(false, 0, 8.0) }           // two and a half warm days: all gone
+        assert_eq!(p.water_mm, 0.0);
+        assert!(!p.crust);
+    }
+
+    #[test]
+    fn rain_above_freezing_lays_no_snow_and_washes_snow_away() {
+        let mut p = Snowpack::new();
+        for _ in 0..8 { p.block(true, 1000, 5.0) }
+        assert_eq!(p.water_mm, 0.0);
+        p.block(true, 625, -1.0);
+        p.block(true, 625, 1.5);                            // rain at 1.5 °C on 0.7 mm of snow: 0.75 + 0.7 melts it
+        assert_eq!(p.water_mm, 0.0);
+    }
+
     #[test]
     fn the_wind_at_a_campfire_is_four_tenths_of_the_10_m_wind() {
         assert_eq!(near_ground([2779, -338]), [1102, -134]); // 15 Sep 22:00: 2.8 m/s at 10 m, 1.1 at the flame

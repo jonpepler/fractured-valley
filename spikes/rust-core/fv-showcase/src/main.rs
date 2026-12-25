@@ -494,6 +494,16 @@ fn village_actors(camp: &camp::Camp, lay: &Layout, seed: u64) -> (Vec<bodies::Ac
 /// drawn with WO30's bone radii for the style only. Carcasses and birds are
 /// left out (no fv-body carcass; a bird would need its flight driven).
 /// Returns (actors, left out).
+/// At each of the film's midnights, before the animals' first tick of the
+/// day, tell them the snow lying (WO26's `lay_snow`). Before the film's first
+/// day (the wildlife's burn-in) they are told none.
+fn lay_snow(wild: &mut WildSim, snow: &mut weather::Snowpack, seed: u64, start_doy: u32) {
+    let base = EPOCH + 365 * DAY + start_doy * DAY;
+    if wild.tick < base || (wild.tick - base) % DAY != 0 { return }
+    let (cm, crust) = snow.at_day(seed, start_doy, ((wild.tick - base) / DAY) as u64);
+    wild.lay_snow(cm, crust);
+}
+
 fn wild_actors(wild: &WildSim, lay: &Layout, radii: &mut Vec<(u64, Vec<(f32, f32)>)>) -> (Vec<bodies::Actor>, usize) {
     use fv_body::body::Build;
     let n = lay.n as f32;
@@ -715,6 +725,8 @@ fn main() {
     // Start `wild_burn` days early; the minds live those days before the film.
     wild.tick = EPOCH + 365 * DAY + a.start_doy * DAY - a.wild_burn * DAY;
     let mut brain = fv_wildlife::brain::MindBrain::new();
+    // The snow the animals feel: what the scene's weather lays (weather::Snowpack).
+    let mut snowpack = weather::Snowpack::new();
     let (world, lay) = build(&a, &wild);
     if a.wildlife { wild.sw.open_edge = a.wild_edge; stock(&mut wild, a.size, lay.off_cm); brain.adopt(&wild); }
     let (nx, ny, nz) = (world.nx, world.ny, world.nz);
@@ -884,7 +896,7 @@ fn main() {
         if a.wildlife {
             let t = Instant::now();
             let want = EPOCH + 365 * DAY + a.start_doy * DAY + day as u32 * DAY + (hour / 24.0 * DAY as f32) as u32;
-            while wild.tick < want { wild.step(&mut brain) }
+            while wild.tick < want { lay_snow(&mut wild, &mut snowpack, a.seed, a.start_doy); wild.step(&mut brain) }
             t_wild += t.elapsed().as_secs_f64();
         }
         let mut camp_note = String::new();
@@ -1121,7 +1133,8 @@ fn main() {
         let k = a.scale.max(1) as i32;
         let mut c = fv_render::layers::Canvas { w: width, h: height + band, px: img };
         let dom = doy - MONTH_START[month(doy)] + 1;
-        let wtxt = if !a.weather { "weather off".to_string() } else if wx.wet { format!("{} {}%  wind {:.1} m/s", if snow { "snow*" } else { "rain*" }, wx.rain / 10, wx.wind as f32 / 10.0) } else { format!("cloud {}%  wind {:.1} m/s", wx.cloud / 10, wx.wind as f32 / 10.0) };
+        let wtxt = if !a.weather { "weather off".to_string() } else if wx.wet { format!("{} {}%  wind {:.1} m/s", if snow { "snow*" } else { "rain*" }, wx.rain / 10, wx.wind as f32 / 10.0) } else { format!("cloud {}%  wind {:.1} m/s", wx.cloud / 10, wx.wind as f32 / 10.0) }
+            + &if a.wildlife && snowpack.depth_mm() >= 5.0 { format!("  snow lying {:.0} cm* (animals feel it; not drawn)", snowpack.depth_mm() / 10.0) } else { String::new() };
         let cap = format!("{} {}  {:02}:{:02}  {:+.0}C  {wtxt}{}", dom, MONTHS[month(doy)], hour as u32, ((hour.fract()) * 60.0) as u32, air as f32 / 1000.0, if a.days_per_frame < 1.0 || a.light_every > 1 { format!("  (lit at {:02}:00{})", a.hour as u32, if a.light_every > 1 { format!(", light held {} days{}", a.light_every, if relight_leaves.is_some() { " or till leaves change" } else { "" }) } else { ", held for the day".into() }) } else { String::new() });
         c.text(4 * k, height as i32 + 3 * k, &format!("{cap}{}", if renderer.stats.adapted { "  exposure adapted" } else { "" }), [235, 235, 235], k);
 // The caption rule: what is simulated, scripted, composited or overlaid.
@@ -1202,4 +1215,32 @@ fn main() {
     println!("clipping: {clips} figure-frames in solid matter; lit {lit_days} distinct days ({relit_days} of them relit for a leaf change)");
     if let Some(c) = &camp { println!("village: mode {} ({}), {} people alive, hash {:016x}", camp::ARM, c.mode.len(), c.people().len(), c.s.state_hash()) }
     println!("command: {}", a.cmd);
+}
+
+#[cfg(test)]
+mod snow_tests {
+    use super::*;
+
+    /// A snowy day in the scene's weather reaches the animals, and a day with
+    /// none tells them none (lead, 25 Dec).
+    #[test]
+    fn a_snowy_day_in_the_showcase_reaches_the_animals() {
+        // The first winter day of seed 1's weather with snow lying, from 1 Nov.
+        let (seed, start) = (1u64, 305u32);
+        let mut probe = weather::Snowpack::new();
+        let day = (0..150u64).find(|&d| probe.at_day(seed, start, d).0 >= 1).expect("seed 1 has snow lying in its first winter");
+        let (cm, crust) = { let mut p = weather::Snowpack::new(); p.at_day(seed, start, day) };
+        let mut wild = WildSim::new(seed, 4, 4);
+        let base = EPOCH + 365 * DAY + start * DAY;
+        let mut snow = weather::Snowpack::new();
+        wild.tick = base + day as u32 * DAY;
+        lay_snow(&mut wild, &mut snow, seed, start);
+        assert_eq!(wild.sw.winter, fv_wildlife::climate::Winter::Given(fv_wildlife::climate::Snow { cm, crust }));
+        // The day before the snow, none.
+        let mut wild = WildSim::new(seed, 4, 4);
+        let mut snow = weather::Snowpack::new();
+        wild.tick = base + (day as u32 - 1) * DAY;
+        lay_snow(&mut wild, &mut snow, seed, start);
+        assert_eq!(wild.sw.winter, fv_wildlife::climate::Winter::Given(fv_wildlife::climate::Snow { cm: 0, crust: false }));
+    }
 }
