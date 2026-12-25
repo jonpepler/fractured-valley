@@ -1059,6 +1059,15 @@ fn grass_of_any_size_burns_in_proportion_to_what_is_left() {
     }
 }
 
+/// Bug 68 (host p9 seed 7400074): a block of leaves falls asleep 16.9 mm into
+/// the ground, past the engine's own 10 mm. In that tick a loose row of stones
+/// beside it settles into the grid a cell higher than it lay. It hangs on exact
+/// timing: without the walker or the seedling, both elsewhere, it doesn't come.
+#[test]
+fn leaves_do_not_fall_asleep_in_the_ground_beside_settling_stones() {
+    play("scene campfire 16 16 495657\nput hi0 hi27 2 4x2x3 solid:4 99\nstep 2\nstep 30\nbody lo38 hi25\nwalk hi33 hi0 walk\nstep 197\nplant hi35 hi35 hazel\nstep 2\nstep 2\nstep 1\nstep 5\n");
+}
+
 /// Bug 30 with no room or burrow (host p8 seed 6320281): three cells of leaves
 /// at 5 °C, buried two cells deep in 15 °C ground, lose all but a few mg of
 /// their air in six seconds, and their water then freezes. Put in at the
