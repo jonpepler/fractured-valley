@@ -1197,7 +1197,7 @@ impl Generator {
     /// background temperature of brick layer `ambient_layer` (a key).
     pub fn pool(&self, edits: Edits, corner: [i32; 3], bricks: [usize; 3], ambient_layer: i32) -> World {
         let mut w = World::new_pool(bricks[0] * B, bricks[1] * B, bricks[2] * B, self.seed, self.background(ambient_layer as i64 * BI));
-        w.gen = Some(Box::new(crate::world::GenSource::new(self.clone(), corner, edits)));
+        w.gen = Some(Box::new(crate::world::GenSource::new(self.clone(), corner, edits).with_box(bricks)));
         w
     }
 

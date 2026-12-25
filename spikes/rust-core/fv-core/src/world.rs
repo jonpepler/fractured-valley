@@ -467,16 +467,56 @@ pub struct GenSource {
     /// The generator's key of the box's brick (0, 0, 0).
     pub corner: [i32; 3],
     pub edits: crate::gen::Edits,
+    /// The cache for the box's own bricks, one slot each (x fastest over
+    /// `dims`): read with a plain load, so threads reading it never contend
+    /// as they did on the lock. Empty when the box is unknown or too big.
+    dense: Vec<std::sync::OnceLock<Box<Kept>>>,
+    dims: [usize; 3],
+    /// How many of `dense`'s slots are filled (so counting them is no scan).
+    filled: std::sync::atomic::AtomicUsize,
+    /// The cache for any other brick.
     cache: std::sync::RwLock<rustc_hash::FxHashMap<[i32; 3], Box<Kept>>>,
 }
 
+/// The most box bricks given a slot each (16 bytes a brick: 64 MB).
+const DENSE_KEPT_MAX: usize = 4 << 20;
+
 impl Clone for GenSource {
-    fn clone(&self) -> GenSource { GenSource::new(self.gen.clone(), self.corner, self.edits.clone()) }
+    fn clone(&self) -> GenSource { GenSource::new(self.gen.clone(), self.corner, self.edits.clone()).with_box(self.dims) }
 }
 
 impl GenSource {
     pub fn new(gen: crate::gen::Generator, corner: [i32; 3], edits: crate::gen::Edits) -> GenSource {
-        GenSource { gen, corner, edits, cache: Default::default() }
+        GenSource { gen, corner, edits, dense: Vec::new(), dims: [0; 3], filled: Default::default(), cache: Default::default() }
+    }
+
+    /// The same, with a cache slot for each of a box of `bricks` bricks from
+    /// box brick (0, 0, 0). (Only where the cache lives: what it holds is
+    /// the same.)
+    pub fn with_box(mut self, bricks: [usize; 3]) -> GenSource {
+        let n = bricks[0].saturating_mul(bricks[1]).saturating_mul(bricks[2]);
+        if n > 0 && n <= DENSE_KEPT_MAX {
+            self.dims = bricks;
+            self.dense = (0..n).map(|_| std::sync::OnceLock::new()).collect();
+        }
+        self
+    }
+
+    /// Box brick `k`'s slot in `dense`, if it has one.
+    #[inline]
+    fn dense_slot(&self, k: [i32; 3]) -> Option<usize> {
+        let [x, y, z] = k;
+        let d = self.dims;
+        (x >= 0 && y >= 0 && z >= 0 && (x as usize) < d[0] && (y as usize) < d[1] && (z as usize) < d[2])
+            .then(|| (z as usize * d[1] + y as usize) * d[0] + x as usize)
+    }
+
+    /// Box brick `k`'s kept solids, worked out afresh.
+    fn kept_now(&self, k: [i32; 3]) -> Kept {
+        match self.cells(k) {
+            crate::gen::GenBrick::Uniform(c) => Kept::Uniform(kept_of(&c)),
+            crate::gen::GenBrick::Cells(v) => Kept::of(&v[..]),
+        }
     }
 
     /// The generator's key of box brick `k`.
@@ -489,15 +529,18 @@ impl GenSource {
 
     /// Box brick `k`'s kept solids (generated, with its edits), cached.
     pub fn kept(&self, k: [i32; 3]) -> &Kept {
+        if let Some(i) = self.dense_slot(k) {
+            return self.dense[i].get_or_init(|| {
+                self.filled.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                Box::new(self.kept_now(k))
+            });
+        }
         if let Some(b) = self.cache.read().expect("cache").get(&k) {
             // Safety: entries are boxed and only removed through `&mut self`,
             // so the box outlives this shared borrow.
             return unsafe { &*(b.as_ref() as *const Kept) };
         }
-        let kept = match self.cells(k) {
-            crate::gen::GenBrick::Uniform(c) => Kept::Uniform(kept_of(&c)),
-            crate::gen::GenBrick::Cells(v) => Kept::of(&v[..]),
-        };
+        let kept = self.kept_now(k);
         let mut m = self.cache.write().expect("cache");
         let b = m.entry(k).or_insert_with(|| Box::new(kept));
         unsafe { &*(b.as_ref() as *const Kept) }
@@ -520,13 +563,24 @@ impl GenSource {
     }
 
     /// Drops brick `k` from the cache (its edits changed).
-    pub fn forget(&mut self, k: [i32; 3]) { self.cache.get_mut().expect("cache").remove(&k); }
+    pub fn forget(&mut self, k: [i32; 3]) {
+        if let Some(i) = self.dense_slot(k) { if self.dense[i].take().is_some() { *self.filled.get_mut() -= 1 } }
+        self.cache.get_mut().expect("cache").remove(&k);
+    }
     /// Drops the whole cache.
-    pub fn forget_all(&mut self) { self.cache.get_mut().expect("cache").clear() }
+    pub fn forget_all(&mut self) {
+        if *self.filled.get_mut() > 0 { for s in &mut self.dense { s.take(); } }
+        *self.filled.get_mut() = 0;
+        self.cache.get_mut().expect("cache").clear()
+    }
     /// Bricks cached.
-    pub fn cached(&self) -> usize { self.cache.read().expect("cache").len() }
+    pub fn cached(&self) -> usize { self.filled.load(std::sync::atomic::Ordering::Relaxed) + self.cache.read().expect("cache").len() }
     /// Bytes the cache holds (estimated).
-    pub fn cache_bytes(&self) -> usize { self.cache.read().expect("cache").values().map(|k| k.bytes() + 48).sum() }
+    pub fn cache_bytes(&self) -> usize {
+        self.dense.len() * std::mem::size_of::<std::sync::OnceLock<Box<Kept>>>()
+            + self.dense.iter().filter_map(|s| s.get()).map(|k| k.bytes()).sum::<usize>()
+            + self.cache.read().expect("cache").values().map(|k| k.bytes() + 48).sum::<usize>()
+    }
 }
 
 /// Whether a cell holds an impossible amount: a negative mass or a
