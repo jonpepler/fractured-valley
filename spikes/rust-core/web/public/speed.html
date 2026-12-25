@@ -5,7 +5,10 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>FV core: speed</title>
   <!-- Must come first, and stay a separate file: adds COOP/COEP via a service worker. -->
+  <!-- (Always require-corp: by default it asks WebKit for credentialless, which WebKit doesn't have, and isolation is lost at the next load.) -->
+  <script>window.coi = { ...window.coi, coepCredentialless: () => false }</script>
   <script src="coi-serviceworker.js"></script>
+  <script src="coi-again.js"></script>
   <style>body { font: 14px/1.4 ui-monospace, monospace; margin: 16px; background: #fff; color: #111 }</style>
 </head>
 <body>

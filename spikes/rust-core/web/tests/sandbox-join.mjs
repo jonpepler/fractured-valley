@@ -31,7 +31,7 @@ const ready = async page => {
     await page.waitForTimeout(100)
   }
   // (`controller: true` here was bug 51: the worker took over a page it hadn't
-  // loaded; coi-serviceworker.js now reloads such a page.)
+  // loaded; coi-again.js now loads such a page again.)
   const how = await page.evaluate(async () => { const r = await navigator.serviceWorker?.getRegistration(); return { controller: !!navigator.serviceWorker?.controller, active: r?.active?.state, load: performance.getEntriesByType('navigation')[0]?.type, sandbox: !!window.sandbox?.load } }).catch(e => String(e))
   throw new Error(`page never cross-origin isolated (${page.url()}): ${JSON.stringify(how)}`)
 }

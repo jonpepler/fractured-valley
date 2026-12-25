@@ -14,19 +14,13 @@ const nav = performance.getEntriesByType('navigation')[0] as PerformanceNavigati
 const show = (s: string) => { window.stage = s; out.textContent = s }
 
 if (!crossOriginIsolated) {
-  // coi-serviceworker reloads the page once its worker is in control. If
-  // it's in control and the page still isn't isolated (the reload raced the
-  // worker taking over), reload once more; after that, say so rather than
-  // wait for ever.
+  // coi-serviceworker.js and coi-again.js load the page again until it is; if
+  // it never is, say so rather than wait for ever.
   show('not cross-origin isolated yet: waiting for the service worker to reload the page…')
-  const tries = Number(sessionStorage.getItem('coiTries') ?? 0)
   setTimeout(() => {
-    if (crossOriginIsolated) return
-    if (navigator.serviceWorker?.controller && tries < 2) { sessionStorage.setItem('coiTries', String(tries + 1)); show('reloading again: the service worker is in control'); location.reload() }
-    else window.error = `not cross-origin isolated after ${tries + 1} load(s); service worker ${navigator.serviceWorker?.controller ? 'in control' : 'not in control'}`
-  }, 10_000)
+    window.error = `not cross-origin isolated; service worker ${navigator.serviceWorker?.controller ? 'in control' : 'not in control'}`
+  }, 15_000)
 } else {
-  sessionStorage.removeItem('coiTries')
   show(`cross-origin isolated; running with ${threads} workers…`)
   const worker = new Worker(new URL('./threads-worker.js', import.meta.url), { type: 'module' })
   worker.onmessage = ({ data }) => {

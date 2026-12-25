@@ -488,13 +488,15 @@ $('copy').onclick = async () => {
 // ---- go ---------------------------------------------------------------------
 async function main() {
   // On the very first visit coi-serviceworker.js registers itself and then
-  // reloads the page to make it cross-origin isolated (for threads).
-  // Starting before that only gets cut off (WebKit reports it as an
-  // error), so wait a moment for the reload; carry on if none comes
-  // (service workers blocked, e.g. some private windows).
-  if (!crossOriginIsolated && 'serviceWorker' in navigator && !navigator.serviceWorker.controller) {
+  // reloads the page to make it cross-origin isolated (for threads); if its
+  // worker takes over a page that isn't, coi-again.js does. Starting before
+  // that only gets cut off (WebKit reports it as an error), so wait for the
+  // reload: a moment for one that may come, longer once it is on its way.
+  // Carry on if none comes (service workers blocked, e.g. some private windows).
+  const coming = () => (window as { coiReloading?: boolean }).coiReloading === true
+  if (!crossOriginIsolated && 'serviceWorker' in navigator && (coming() || !navigator.serviceWorker.controller)) {
     overlay.textContent = 'reloading once to turn on threads…'
-    await new Promise(r => setTimeout(r, 4000))
+    for (const t0 = performance.now(); performance.now() - t0 < (coming() ? 40_000 : 4_000);) await new Promise(r => setTimeout(r, 100))
   }
   if (params.get('scene')) $<HTMLSelectElement>('scene').value = params.get('scene')!
   useDefaultSize()

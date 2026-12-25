@@ -5,7 +5,10 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Fractured Valley sandbox</title>
   <!-- Must come first, and stay a separate file: adds COOP/COEP via a service worker (threads). -->
+  <!-- (Always require-corp: by default it asks WebKit for credentialless, which WebKit doesn't have, and isolation is lost at the next load.) -->
+  <script>window.coi = { ...window.coi, coepCredentialless: () => false }</script>
   <script src="coi-serviceworker.js"></script>
+  <script src="coi-again.js"></script>
   <style>
     :root { --bg: #15131a; --panel: #211e28; --line: #3a3544; --text: #e9e4da; --dim: #9a93a6; --accent: #e0a252; --bad: #ff6b5b; --good: #7fd18b }
     * { box-sizing: border-box }

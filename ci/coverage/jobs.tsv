@@ -26,6 +26,7 @@ spikes/rust-core/fv-weather	rust-core.yml fv-weather, rust-core.yml small-crates
 spikes/rust-core/fv-wounds	rust-core.yml fv-weather, rust-core.yml small-crates-mac
 spikes/rust-core/fvm	rust-core.yml fv-core
 spikes/rust-core/web/tests/determinism.mjs	rust-core.yml run
+spikes/rust-core/web/tests/isolation.mjs	rust-core.yml run
 spikes/rust-core/web/tests/peers.mjs	rust-core.yml run
 spikes/rust-core/web/tests/sandbox-join.mjs	rust-core.yml run
 spikes/rust-core/web/tests/sandbox.mjs	rust-core.yml run

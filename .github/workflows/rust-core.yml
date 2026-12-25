@@ -80,6 +80,12 @@ jobs:
         if: runner.os == 'Linux'
         working-directory: spikes/rust-core/web
         run: node tests/threads.mjs
+      - name: Every first visit becomes cross-origin isolated (threads; Chromium and WebKit)
+        if: runner.os == 'Linux'
+        working-directory: spikes/rust-core/web
+        run: |
+          node tests/isolation.mjs
+          node tests/isolation.mjs webkit
       - name: Peers (late join + split ticks + spot-check, Chromium)
         if: runner.os == 'Linux'
         working-directory: spikes/rust-core/web
