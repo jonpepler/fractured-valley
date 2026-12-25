@@ -16,3 +16,4 @@ fv-render	an_eye_adapted_to_the_night_sees_the_camp_dark_and_blue_grey	wo28	2026
 fv-render	no_figures_draws_the_campfire_as_before	wo28	2026-12-25	golden pinned at 10 cm
 fv-render	the_current_look_draws_figures_as_before	wo28	2026-12-25	golden pinned at 10 cm
 fv-render	at_dusk_a_grey_brown_hares_back_is_no_redder_than_the_chosen_look	wo30	2026-12-25	measured in one spot's light at 10 cm; the test world's light, 5 ticks old, is speckled and brighter there at 5 cm
+fv-render	a_roof_of_coarse_blocks_keeps_the_dusk_glow_off	wo28	2026-12-25	under a kept roof one art pixel of a figure is up to 15 levels off the same roof loose; settled, so not easing

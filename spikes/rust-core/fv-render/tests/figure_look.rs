@@ -176,14 +176,12 @@ fn a_roof_of_coarse_blocks_keeps_the_dusk_glow_off() {
     assert!(roofed * 100 < open * 98, "open {open}, roofed {roofed}");
     let bare = with(Vec::new());
     r.set_block_group(7, vec![slab(200)]);
-    // (To half a per cent: the renderer is still easing in, a level of 255 at a time.)
-    let same = |a: u64, b: u64| assert!(a.abs_diff(b) * 200 <= b, "{a}, not {b}");
-    same(shine(&mut r, &bare), open);
+    assert_eq!(shine(&mut r, &bare), open);
     r.set_block_group(9, vec![slab(0)]);
-    same(shine(&mut r, &bare), roofed);
+    assert_eq!(shine(&mut r, &bare), roofed);
     // The roof goes, and the glow is back.
     r.set_block_group(9, Vec::new());
-    same(shine(&mut r, &bare), open);
+    assert_eq!(shine(&mut r, &bare), open);
 }
 
 /// A fawn's spots lighten some of its body, not all of it, in every look.
