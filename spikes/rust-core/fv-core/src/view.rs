@@ -231,7 +231,8 @@ impl Viewer {
         let mut v = self.view(&sim.world, &sim.light);
         for (pos, _rot, c) in sim.bodies.cells() {
             let vc = view_cell(c, &sim.world.subs, [0.0; 3], [0.0; 3]);
-            v.bodies.push(([pos[0] * 10.0, pos[1] * 10.0, pos[2] * 10.0], vc));
+            // (Metres to cells.)
+            v.bodies.push((pos.map(|v| v * (1_000.0 / crate::substance::CELL_MM as f32)), vc));
         }
         v
     }

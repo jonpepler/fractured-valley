@@ -18,7 +18,7 @@
 use crate::cell::{Cell, BOND_X, BOND_Y, BOND_Z};
 use crate::ledger::Books;
 use crate::scene::natural_bonds;
-use crate::substance::{CELL_VOLUME_ML, NONE, WATER_PER_CELL};
+use crate::substance::{CELL_MM, CELL_VOLUME_ML, FACE_MM2, NONE, WATER_PER_CELL};
 use crate::units::*;
 use crate::world::{Tally, World};
 use rapier3d::prelude::*;
@@ -35,7 +35,7 @@ const MAX_SNAP: f32 = 0.174_532_93;
 /// picks to rest it on something). Further (a long piece lying across a
 /// slope, its low end lifted 20 cm into its row), it sleeps where it lies
 /// instead (the lead's ruling of #52).
-const MAX_SQUARE_MOVE_UM: i64 = 50_000;
+const MAX_SQUARE_MOVE_UM: i64 = CELL_MM * 500;
 /// How far into the ground a piece may fall asleep before it is lifted out
 /// to rest on it, µm (`lift_to_rest`).
 const REST_UM: i64 = 1_000;
@@ -43,9 +43,9 @@ const REST_UM: i64 = 1_000;
 /// flight over its place to move, at most.
 const MAX_WAITS: u32 = 32;
 /// How far past the box's sides Rapier's ground goes, in cells: the
-/// grid's mirrored ground (see `rebuild_ground`). 6 cells: a piece whose
+/// grid's mirrored ground (see `rebuild_ground`). 60 cm: a piece whose
 /// centre of mass is inside the box reaches no further out than that.
-const MARGIN: i32 = 6;
+const MARGIN: i32 = 600 / CELL_MM as i32;
 /// How far in from its cells' outer side faces a falling piece's collider
 /// sits, along x and y, m: 4 mm (a piece's boxes shrink by that over its
 /// whole width), so side faces and edges flush in the grid don't touch: a
@@ -53,12 +53,14 @@ const MARGIN: i32 = 6;
 /// and a piece flush against a wall doesn't rub on it. Its bottom and top
 /// stay flush with its cells: inset there too, a big piece landed on flat
 /// ground kept rocking (a 768-cell hearth: still at tick 44, not 19).
-const INSET: f32 = 0.004;
+/// (4 mm of a 10 cm cell; the same share of any other, so that a piece fits a hole of
+/// its own shape as loosely at any size \[U\]: Rapier's 5 mm tolerance doesn't shrink.)
+const INSET: f32 = CELL_MM as f32 / 25_000.0;
 /// `INSET` in µm: the band at the edge of what a piece rests on where its
 /// colliders (inset) and its cells (not) disagree on whether it is held
 /// (#48). In it the statics check, on the colliders, decides.
 #[doc(hidden)]
-pub const INSET_UM: i64 = 4_000;
+pub const INSET_UM: i64 = CELL_MM * 40;
 const _: () = assert!((INSET * 1e6) as i64 == INSET_UM);
 /// Friction at a contact, for the statics check (`crate::statics`): as
 /// Rapier combines it (the average of the two colliders': pieces 0.7, the
@@ -70,7 +72,7 @@ const MU_PIECES: (i64, i64) = (7, 10);
 /// contact beside it, or leaning) is turned this far about the support
 /// edge the rule found, toward its overhang, and let move again: the rule
 /// decides whether a piece tips, Rapier only moves it. Rad; 0.1 rad turns a
-/// cell's far edge 1 cm, under Rapier's contact tolerance. The turn's axis
+/// 10 cm cell's far edge 1 cm, under Rapier's contact tolerance. The turn's axis
 /// lies along the edge, so it never pushes the piece into a wall it was
 /// held against.
 const TIP_STEP: f32 = 0.1;
@@ -79,8 +81,12 @@ const TIP_STEP: f32 = 0.1;
 const MAX_TIPS: u32 = 60;
 /// Gravity, m/s².
 const G: f32 = 9.806_65;
-/// Physics sub-steps per tick (Rapier is steadier at 12.5 ms).
-const SUBSTEPS: usize = 4;
+/// Physics sub-steps per tick (4 at 10 cm: Rapier is steadier at 12.5 ms). How fast a
+/// piece lands doesn't depend on the size of its cells, so the steps shrink with them: a
+/// piece one cell across goes the same share of its width in a step at any size (half of
+/// it after a fall of 1 m; faster than that is CCD's to catch). (At 5 cm with four, a
+/// small piece went a whole cell into the ground.)
+const SUBSTEPS: usize = 4 * 100 / CELL_MM as usize;
 /// Ticks a piece must be nearly still before it settles into the grid.
 const SETTLE_TICKS: u32 = 10;
 /// Rapier's CCD substeps per physics step (#54): a step in which a piece
@@ -89,13 +95,14 @@ const SETTLE_TICKS: u32 = 10;
 const CCD_SUBSTEPS: usize = 4;
 /// A piece moving but kept within `ROCK_M` of where its centre of mass
 /// was, and turned at most `ROCK_TURN` from it, for `ROCK_TICKS` ticks, is
-/// at rest (`still`): rocking in place.
+/// at rest (`still`): rocking in place. (From one rocking column of 10 cm cells \[U\].)
 const ROCK_TICKS: u32 = 20;
 /// How many times heavier a piece resting on another must be for the one
 /// under it to dominate it in the solver (see `step`).
 const DOMINANT_RATIO: f32 = 4.0;
 /// How deep, µm, a moving piece may be left in the ground after a tick's
-/// physics before it is moved back out (see `step`).
+/// physics before it is moved back out (see `step`): what Rapier itself leaves alone, at
+/// any size of cell.
 const PUSH_UM: i64 = 5_000;
 /// The most times `push_out` moves one piece out of the ground before it
 /// is left to the solver alone (a piece pushed out of a wedge it falls back
@@ -104,10 +111,13 @@ const PUSH_UM: i64 = 5_000;
 const PUSH_CAP: u32 = 60;
 /// The most one push-out move takes a piece, m (half a cell: never past a
 /// wall or floor cell).
-const PUSH_MAX_M: f32 = 0.05;
+const PUSH_MAX_M: f32 = CELL_M / 2.0;
 const ROCK_M: f32 = 0.01;
 const ROCK_TURN: f32 = 5.0 * core::f32::consts::PI / 180.0;
-const CELL_M: f32 = 0.1;
+/// A cell's edge, m: what makes a piece in Rapier its real size, whatever the
+/// cells are. (Written as 0.1 until 25 Dec 2026: at 5 cm every piece fell at
+/// twice its size, with twice the energy.)
+const CELL_M: f32 = CELL_MM as f32 / 1_000.0;
 /// How far a piece let go resting on something starts into it, m (0.1 mm;
 /// see `detach`): within Rapier's slop, far under the 1 mm a piece may lie
 /// in the ground, and the settle's 2 mm.
@@ -2671,7 +2681,7 @@ fn wedged_on_pose(w: &World, solid: &dyn Fn([usize; 3]) -> bool, pose: &Pose, pi
     // The cell just past a wall face `f` along `a` (on the `side`), level
     // with corner `p` (taken a hair toward its centre of mass).
     let beyond = |p: Vector, a: usize, f: f32, side: i64| -> bool {
-        let q = p + (com - p).normalize_or_zero() * 0.01;
+        let q = p + (com - p).normalize_or_zero() * (1.0 / CELL_MM as f32);
         let mut c = [q.x.floor() as i64, q.y.floor() as i64, q.z.floor() as i64];
         c[a] = f as i64 + if side < 0 { -1 } else { 0 };
         (0..3).all(|i| c[i] >= 0 && c[i] < dims[i]) && solid(c.map(|v| v as usize))
@@ -2681,11 +2691,13 @@ fn wedged_on_pose(w: &World, solid: &dyn Fn([usize; 3]) -> bool, pose: &Pose, pi
         let lo = *corners.iter().min_by(|p, q| p[a].total_cmp(&q[a])).unwrap();
         let hi = *corners.iter().max_by(|p, q| p[a].total_cmp(&q[a])).unwrap();
         let (fl, fh) = (lo[a].round(), hi[a].round());
-        if (lo[a] - fl).abs() > 0.1 || (hi[a] - fh).abs() > 0.1 || fh - fl < 1.0 { continue }
+        // (1 cm, in cells.)
+        let near = 10.0 / CELL_MM as f32;
+        if (lo[a] - fl).abs() > near || (hi[a] - fh).abs() > near || fh - fl < 1.0 { continue }
         if !(com[a] > fl && com[a] < fh) { continue }
         if !beyond(lo, a, fl, -1) || !beyond(hi, a, fh, 1) { continue }
         let rise = (hi.z - lo.z).abs();
-        if rise > 0.05 && rise * mu_d as f32 <= mu_n as f32 * (fh - fl) { return true }
+        if rise > 5.0 / CELL_MM as f32 && rise * mu_d as f32 <= mu_n as f32 * (fh - fl) { return true }
     }
     false
 }
@@ -2799,8 +2811,13 @@ fn hot(w: &World, p: &Piece) -> bool {
 /// Heat a sleeping cell exchanges with the cell it lies in, per exposed
 /// face (none of its own piece beside it), per mK of difference, µJ: 16
 /// W/m²K (still air, 10, and thermal radiation at room temperature,
-/// linearised, 6) on a 10 cm face for a 50 ms tick.
-const EXCHANGE_PER_FACE: i64 = 8;
+/// linearised, 6) for a 50 ms tick (8 on a 10 cm face).
+const EXCHANGE_PER_FACE: i64 = 8 * FACE_MM2 / 10_000;
+// At 10 cm these are the numbers they were written as.
+#[cfg(not(feature = "cell-5cm"))]
+const _: () = assert!(CELL_M.to_bits() == 0.1f32.to_bits() && PUSH_MAX_M.to_bits() == 0.05f32.to_bits() && MAX_SQUARE_MOVE_UM == 50_000 && SUBSTEPS == 4 && INSET.to_bits() == 0.004f32.to_bits() && EXCHANGE_PER_FACE == 8 && MARGIN == 6 && (10.0 / CELL_MM as f32).to_bits() == 0.1f32.to_bits() && (5.0 / CELL_MM as f32).to_bits() == 0.05f32.to_bits() && (1.0 / CELL_MM as f32).to_bits() == 0.01f32.to_bits());
+#[cfg(feature = "cell-5cm")]
+const _: () = assert!(CELL_M.to_bits() == 0.05f32.to_bits() && PUSH_MAX_M.to_bits() == 0.025f32.to_bits() && MAX_SQUARE_MOVE_UM == 25_000 && SUBSTEPS == 8 && INSET_UM == 2_000 && EXCHANGE_PER_FACE == 2 && MARGIN == 12);
 
 /// A sleeping piece's cells exchange heat and pore gas with the grid cells
 /// they lie in: their surface with the cell's gas (convection and

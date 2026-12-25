@@ -1013,7 +1013,9 @@ impl Valley {
         let mut bodies = Vec::new();
         for (pos, _rot, c) in sim.bodies.cells() {
             let vc = ViewCell { kind: if c.opaque(&w.subs) { SOLID } else { POROUS }, substance: c.substance, left: 255, ..Default::default() };
-            bodies.push(([pos[0] * 10.0 - at[0] as f32, pos[1] * 10.0 - at[1] as f32, pos[2] * 10.0 - at[2] as f32], vc));
+            // (Metres to cells.)
+            let cells = 1_000.0 / fv_core::substance::CELL_MM as f32;
+            bodies.push((std::array::from_fn(|k| pos[k] * cells - at[k] as f32), vc));
         }
         let mut colours: Vec<[u8; 3]> = w.subs.iter().map(|s| s.colour).collect();
         colours.push([0x3c, 0x6a, 0x86]);
