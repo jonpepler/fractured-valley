@@ -1,0 +1,38 @@
+# An experiment, not a check (WO31, bug 51): the fix for first visits that get no
+# threads, tried in all three browsers before it lands. Runs when its own files
+# change, or by hand. To be removed once the fix is on main.
+name: flake-lab
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ['ci/flakes/**', '.github/workflows/flake-lab.yml']
+
+permissions:
+  contents: read
+
+concurrency:
+  group: flake-lab
+  cancel-in-progress: true
+
+jobs:
+  first-visit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    defaults:
+      run:
+        working-directory: spikes/rust-core/web
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: The fix, the pages alone (isolation needs no simulation)
+        run: |
+          git -C "$GITHUB_WORKSPACE" apply ci/flakes/first-visit.patch
+          npm ci --no-audit --no-fund
+          npx playwright install --with-deps chromium webkit firefox
+          mkdir -p dist && cp -r public/. dist/
+      - name: Every first visit gets threads (each browser three times)
+        run: for i in 1 2 3; do for b in chromium webkit firefox; do echo "== $b, try $i"; node tests/isolation.mjs $b || bad=1; done; done; [ -z "$bad" ]
