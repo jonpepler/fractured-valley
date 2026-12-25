@@ -56,7 +56,7 @@ fn main() {
             let t = Instant::now();
             let r = if args.iter().any(|a| a == "--threads") { run_both(&sc, &opts) } else { run(&sc, &opts) };
             match r {
-                Ok(o) => println!("ok: {} actions, {} ticks, final hash {:016x}, {:.1} s, {}", sc.actions.len(), o.ticks, o.hashes.last().copied().unwrap_or(0), t.elapsed().as_secs_f64(), if o.reloaded { "saved, loaded and played on the same" } else { "couldn't be saved just then: reload not checked" }),
+                Ok(o) => println!("ok: {} actions, {} ticks (slowest {:.2} s of CPU time, tick {}), final hash {:016x}, {:.1} s, {}", sc.actions.len(), o.ticks, o.slowest.0 as f64 / 1e3, o.slowest.1, o.hashes.last().copied().unwrap_or(0), t.elapsed().as_secs_f64(), if o.reloaded { "saved, loaded and played on the same" } else { "couldn't be saved just then: reload not checked" }),
                 Err(f) => { println!("FAIL {f:#?}"); std::process::exit(1) }
             }
         }
@@ -181,6 +181,8 @@ fn soak(args: &[String], opts: Opts) {
     // the seed, so no repro ever overwrites another.
     let (mut n, mut fails, mut known_hits) = (0u64, 0u64, 0u64);
     let mut spills = Spills::default();
+    // The dearest tick of the runs that passed: CPU ms, tick, seed.
+    let mut slowest = (0, 0, 0);
     let (mut passed, mut reloaded) = (0u64, 0u64);
     let known = known();
     let mut seed = from;
@@ -207,7 +209,7 @@ fn soak(args: &[String], opts: Opts) {
         let r = r.and_then(|o| frost.take().map_or(Ok(o), Err));
         let secs = t.elapsed().as_secs_f64();
         match r {
-            Ok(o) => { spills = spills.plus(o.spills); passed += 1; reloaded += o.reloaded as u64; writeln!(log, "{commit}\t{seed}\tok\t{}\t{}\t{secs:.2}", sc.actions.len(), o.ticks).unwrap(); }
+            Ok(o) => { spills = spills.plus(o.spills); slowest = slowest.max((o.slowest.0, o.slowest.1, seed)); passed += 1; reloaded += o.reloaded as u64; writeln!(log, "{commit}\t{seed}\tok\t{}\t{}\t{secs:.2}", sc.actions.len(), o.ticks).unwrap(); }
             Err(f) if known_match(&f, &known).is_some() => {
                 let k = known_match(&f, &known).unwrap();
                 known_hits += 1;
@@ -225,7 +227,8 @@ fn soak(args: &[String], opts: Opts) {
                     std::fs::create_dir_all(&dir).unwrap();
                     std::fs::write(dir.join("failure.txt"), format!("fractured-valley commit: {commit}\nseed: {seed}\n{f:#?}\n\nreplay: cargo run --release -p fv-soak -- {}\n", { let what = f.detail.split(':').next().unwrap_or(""); if f.kind == "meta_load" { what.to_string() } else { format!("meta '{what}'") } })).unwrap();
                 } else if seen.insert(s.clone()) {
-                    let (small, g) = shrink(&sc, &f, &Opts { threads: if f.kind == "thread_hash" { 0 } else { 1 }, ..opts }, shrink_runs);
+                    // (Not a slow tick: each try would take minutes.)
+                    let (small, g) = if f.kind == "slow_tick" { (sc.clone(), f.clone()) } else { shrink(&sc, &f, &Opts { threads: if f.kind == "thread_hash" { 0 } else { 1 }, ..opts }, shrink_runs) };
                     let dir = out.join("repros").join(format!("{}-{s}-seed{seed}", date()));
                     std::fs::create_dir_all(&dir).unwrap();
                     std::fs::write(dir.join("scenario.txt"), sc.to_text()).unwrap();
@@ -247,6 +250,7 @@ fn soak(args: &[String], opts: Opts) {
     // In the runs that passed; J, and mg for the mass.
     let j = |q: i128| q as f64 / fv_body::units::Q_PER_UJ as f64 / 1e6;
     println!("reload: {reloaded} of the {passed} that passed were saved, loaded and played on the same (the rest couldn't be saved just then)");
+    println!("slowest tick: {:.2} s of CPU time (seed {}, tick {})", slowest.0 as f64 / 1e3, slowest.2, slowest.1);
     println!("bodies: {} pours, {:.3} J into the soil's line; {} deaths, {:.3} J of fat, {:.3} J and {:.3} mg unplaced", spills.pours, j(spills.soaked_q), spills.died.deaths, j(spills.died.fat_q), j(spills.died.unplaced_q), spills.died.unplaced_mass as f64 / 1e3);
     writeln!(std::fs::OpenOptions::new().create(true).append(true).open(out.join("hours.tsv")).unwrap(), "{commit}\t{from}\t{seed}\t{n}\t{fails}\t{hours:.4}\t{known_hits}").unwrap();
     if fails > 0 && args.iter().any(|a| a == "--fail") { std::process::exit(1) }

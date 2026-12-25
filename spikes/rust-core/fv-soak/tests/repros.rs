@@ -1113,3 +1113,24 @@ fn blood_on_ground_that_is_not_loaded_is_kept() {
     });
     assert!(ticks > 200 && spills.pours > 0, "{ticks} ticks, {spills:?}");
 }
+
+/// Bug 62 (host p2 seed 5004468): after a year's skips in a 16 m valley, one cell
+/// of the ground is dug out, and the next structure check freezes the game for
+/// over three minutes. It isn't that cell: far away stands a tree of the valley's
+/// own, 13,407 cells (12,764 of leaves), and one `solve_piece` over it takes
+/// 200 s. It needs both skips and the digging. (The soak failed no such tick
+/// before 25 Dec: it had no limit. This test takes minutes while it fails.)
+#[test]
+fn no_tick_freezes_the_game_over_a_big_tree() {
+    play("scene valley 16 43661\nstep 60\ngrow 30\nstep 5\nrot 31536000\nstep 4\nput hi27 lo2 2 1x1x1 air 15\nstep 4\n");
+}
+
+/// Bug 63 (host p7 seed 6251336): a tuft with a stone block on it and another
+/// beside loses nine tenths of its air within 13 ticks of a 1.7 m/s wind, and
+/// never gets it back; its water then dries into the thin air and it freezes.
+/// Without wind, or without either block, it keeps its air. (Bug 25 was this in a
+/// valley with no wind, and is fixed.)
+#[test]
+fn grass_between_stones_keeps_its_air_in_a_wind() {
+    play("scene ground 8 8 8 1\nput lo0 hi1 1 3x1x3 solid:1 15\nput lo0 lo23 0 3x3x1 solid:1 5\nwind -130 -1656\nstep 200\n");
+}

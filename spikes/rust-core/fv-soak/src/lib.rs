@@ -24,6 +24,10 @@ pub mod bounds {
     /// −100 °C: below the coldest air ever measured on Earth (−89.2 °C,
     /// Vostok, 1983); nothing in the valley refrigerates.
     pub const T_MIN_MK: i64 = 173_150;
+    /// One tick may take a minute of CPU time, no more. A check that the game
+    /// doesn't freeze, not a measure of speed: ticks are due every 50 ms. (Host p2
+    /// seed 5004468, 25 Dec: one tick of over six minutes after one cell was dug out.)
+    pub const TICK_CPU_MS: u64 = 60_000;
     /// 3 000 K: above the adiabatic flame temperature of wood or any
     /// hydrocarbon burning in air (~2 000–2 300 K), the hottest a valley
     /// fire can make anything.
@@ -414,7 +418,28 @@ impl Default for Opts { fn default() -> Opts { Opts { every_tick: true, floats: 
 
 /// What a passing run leaves: the hash after every action, ticks run.
 #[derive(Clone, Debug)]
-pub struct Outcome { pub hashes: Vec<u64>, pub ticks: u64, pub spills: Spills, pub reloaded: bool }
+pub struct Outcome { pub hashes: Vec<u64>, pub ticks: u64, pub spills: Spills, pub reloaded: bool,
+    /// The dearest tick: its CPU time, ms (0 where that can't be read), and which.
+    pub slowest: (u64, u64) }
+
+/// This process's CPU time so far, ms, all threads together (Linux; elsewhere
+/// nothing). Not the time of day: a host busy with other work can't make a tick
+/// look slow. (/proc counts in ticks of 10 ms.)
+pub fn cpu_ms() -> Option<u64> {
+    let s = std::fs::read_to_string("/proc/self/stat").ok()?;
+    let mut f = s.rsplit_once(')')?.1.split_whitespace().skip(11);
+    Some((f.next()?.parse::<u64>().ok()? + f.next()?.parse::<u64>().ok()?) * 10)
+}
+
+/// One tick, the CPU time it took, ms, and what's wrong if that is far too much
+/// ([`bounds::TICK_CPU_MS`]).
+fn timed_step(s: &mut Sandbox) -> (u64, Option<(String, String)>) {
+    let from = cpu_ms();
+    s.step(1);
+    let took = from.zip(cpu_ms()).map_or(0, |(a, b)| b - a);
+    let place = if s.sim().levels.is_some() { "valley" } else { "box" };
+    (took, (took > bounds::TICK_CPU_MS).then(|| ("slow_tick".into(), format!("one tick took {} s of CPU time in a {place}", took / 1000))))
+}
 
 fn finite3(v: &[f32; 3]) -> bool { v.iter().all(|x| x.is_finite()) }
 
@@ -784,8 +809,7 @@ pub fn stays_the_same(a: &mut Sandbox, b: &mut Sandbox) -> Option<(String, Strin
     if let Some(f) = differ(a, b, "differs at the load".into()) { return Some(f) }
     for k in 1..=RELOAD_TICKS {
         if k == RELOAD_TICKS / 2 { let (x, y) = (a.walk_to(2, 2, false), b.walk_to(2, 2, false)); if x != y { return Some(("reload".into(), format!("told to walk: {x}, loaded: {y}"))) } }
-        a.step(1);
-        b.step(1);
+        for s in [&mut *a, &mut *b] { if let Some(f) = timed_step(s).1 { return Some(f) } }
         if let Some(f) = differ(a, b, format!("differs {k} ticks after the load")) { return Some(f) }
     }
     None
@@ -850,6 +874,7 @@ pub fn run_past_frost(sc: &Scenario, opts: &Opts) -> Result<(Outcome, Option<Fai
         let mut steam = Steam::default();
         let mut landing = Landing::default();
         let mut spills = Spills::default();
+        let mut slowest = (0, 0);
         for (i, &a) in sc.actions.iter().enumerate() {
             action.set(i);
             let held = if let Action::Heat { x, y, dz, joules, .. } = a {
@@ -861,7 +886,9 @@ pub fn run_past_frost(sc: &Scenario, opts: &Opts) -> Result<(Outcome, Option<Fai
             if let Some(n) = n {
                 for k in 0..n {
                     if let Some((x, y, z, j)) = held { s.heat(x, y, z, j); }
-                    s.step(1);
+                    let (took, slow) = timed_step(&mut s);
+                    slowest = slowest.max((took, s.sim().world.tick));
+                    if let Some(f) = slow { return Err(fail(i, s.sim().world.tick, f)) }
                     ticks += 1;
                     tick.set(s.sim().world.tick);
                     if opts.every_tick || k + 1 == n {
@@ -876,7 +903,7 @@ pub fn run_past_frost(sc: &Scenario, opts: &Opts) -> Result<(Outcome, Option<Fai
         }
         // (Not for bare hash lists, which compare builds.)
         let reloaded = opts.every_tick && check_reload(&mut s).map_err(|f| fail(sc.actions.len().saturating_sub(1), s.sim().world.tick, f))?;
-        Ok((Outcome { hashes, ticks, spills, reloaded }, frost))
+        Ok((Outcome { hashes, ticks, spills, reloaded, slowest }, frost))
     }));
     match r {
         Ok(r) => r,
