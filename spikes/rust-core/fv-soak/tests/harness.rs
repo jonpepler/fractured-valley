@@ -395,11 +395,12 @@ fn a_run_names_its_slowest_ticks() {
     for t in &o.slowest { assert!(lines.iter().any(|l| t.doing.contains(&format!("({l}): "))) && t.doing.contains(" ms by the clock ("), "{t:?}"); }
 }
 
-/// Damp leaves dried by the wind, still warming up again, are no fault; a
+/// Damp leaves dried by the wind, still warming up again, are no fault, nor is
+/// one a burst of radiation cooled (25,344,456 and 24,410,207); a
 /// scrap that burns itself cold is (bug 65: when it's fixed, this half goes).
 #[test]
 fn a_dried_leaf_may_take_its_time_to_warm() {
     use fv_soak::meta::{check_scrap, Scrap};
-    for seed in [25_006_537, 25_006_617] { check_scrap(&Scrap::random(seed)).unwrap() }
+    for seed in [25_006_537, 25_006_617, 25_344_456, 24_410_207] { check_scrap(&Scrap::random(seed)).unwrap() }
     assert!(check_scrap(&Scrap::random(53)).is_err(), "a scrap at -145 °C went unseen");
 }

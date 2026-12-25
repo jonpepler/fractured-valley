@@ -317,6 +317,10 @@ pub struct Scrap {
 
 /// Air can't cool a dry thing below itself; a clear sky takes a few K more.
 pub const DRY_BELOW_AIR_K: f64 = 5.0;
+/// The same for something that isn't alight: one packet can take 7 to 9 K off
+/// a scrap, and it gains that back at 0.3 K a tick (host p8 seed 6336114, p6
+/// seed 6102551). Nothing excuses burning fuel for being that cold.
+pub const UNLIT_BELOW_AIR_K: f64 = DRY_BELOW_AIR_K + 9.0;
 /// Its water drying into bone-dry air at 15 °C takes a wet thing to about
 /// 1 °C (the wet bulb), and no lower.
 pub const WET_BELOW_AIR_K: f64 = 15.0 + DRY_BELOW_AIR_K;
@@ -397,7 +401,7 @@ fn burn_scrap(p: &Scrap) -> Result<(), String> {
             // holds as long as it is warming (damp leaves gain 0.08 °C a tick;
             // host p7, seeds 6251634 and 6251654).
             let warming = last.len() == MEAN_TICKS && last[MEAN_TICKS - 1][k] < last[0][k];
-            let may = if wet.is_some_and(|w| i <= w + MEAN_TICKS as u32 || warming) { WET_BELOW_AIR_K } else { DRY_BELOW_AIR_K };
+            let may = if wet.is_some_and(|w| i <= w + MEAN_TICKS as u32 || warming) { WET_BELOW_AIR_K } else if c.lit { DRY_BELOW_AIR_K } else { UNLIT_BELOW_AIR_K };
             last[last.len() - 1][k] > may + PACKET_K || last.len() == MEAN_TICKS && mean(k) > may
         };
         if low(0) || low(1) {
