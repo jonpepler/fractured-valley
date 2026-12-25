@@ -479,6 +479,11 @@ fn main() {
     }
     if args.len() >= 3 && args[1] == "motion" {
         if args[2] == "feet" { return motion::feet() }
+        if matches!(args[2].as_str(), "flight" | "flights" | "twigs") { return motion::flight(&args.iter().position(|a| a == "--out").map_or(".".to_string(), |i| args[i + 1].clone()), &args[2]) }
+        if args[2] == "change" {
+            let out = args.iter().position(|a| a == "--out").map_or(".", |i| args[i + 1].as_str());
+            return motion::change(out, args.get(3).map(|a| a.as_str()).filter(|a| !a.starts_with("--")));
+        }
         if args[2] == "cost" { return motion::cost() }
         if args[2] == "film" {
             let get = |k: &str| args.iter().position(|a| a == k).map(|i| args[i + 1].as_str());

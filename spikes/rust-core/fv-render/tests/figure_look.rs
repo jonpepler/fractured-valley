@@ -27,13 +27,16 @@ fn cast() -> Vec<Figure> {
     ]
 }
 
-fn renderer() -> (Renderer, fv_core::view::View, String) {
+fn renderer() -> (Renderer, fv_core::view::View, String) { renderer_on(true) }
+
+/// The same on grass or on bare soil.
+fn renderer_on(grassy: bool) -> (Renderer, fv_core::view::View, String) {
     let t = fv_core::units::celsius(15);
     let mut w = fv_core::world::World::new(24, 24, 20, 3, t);
     let subs = w.subs.clone();
     let soil = Cell::solid_of(SOIL, 1000, 150, t, &subs);
     let grass = Cell::solid_of(GRASS, 1000, 400, t, &subs);
-    for y in 0..24 { for x in 0..24 { for z in 0..4 { w.set(x, y, z, soil) } w.set(x, y, 4, grass) } }
+    for y in 0..24 { for x in 0..24 { for z in 0..4 { w.set(x, y, z, soil) } w.set(x, y, 4, if grassy { grass } else { soil }) } }
     let mut sim = Sim::new(w, Sky::afternoon());
     for _ in 0..5 { sim.step() }
     let v = Viewer::new().view_sim(&sim);
@@ -434,6 +437,111 @@ fn food_in_a_foxs_mouth_shows() {
         // (Facing 225 degrees it goes straight away from us, a picture.)
         if turn == 5 { assert_eq!((some, most), (0, 0)) } else { assert!(some >= 2 && most > some, "turn {turn}: {some} and {most} art pixels") }
     }
+}
+
+/// A tit with its wings open, in bright colours: which of 16 ways it heads,
+/// which of 8 points of its wingbeat, and level or upright as it lands.
+fn tit_on_the_wing(at: [f32; 3], turn: i32, wing: i32, upright: bool) -> Figure {
+    use fv_draw::bird as B;
+    let marks = vec![(Mark::Head, [240, 20, 20]), (Mark::Face, [20, 240, 20]), (Mark::Breast, [240, 230, 20]), (Mark::Back, [40, 40, 40]), (Mark::Throat, [240, 20, 20]), (Mark::Wings, [30, 40, 250])];
+    let (a, flap) = (turn as f32 * std::f32::consts::FRAC_PI_8, wing as f32 * std::f32::consts::FRAC_PI_4);
+    let fl = [a.cos(), a.sin()];
+    let put = |f: f32, l: f32, u: f32| [at[0] + fl[0] * f - fl[1] * l, at[1] + fl[1] * f + fl[0] * l, at[2] + u];
+    let mut j = vec![at; B::COUNT];
+    let head = if upright { 0.5 } else { 0.08 };
+    for (k, p) in [(B::BODY, put(0.0, 0.0, 0.0)), (B::NECK, put(0.33, 0.0, 0.05)), (B::HEAD, put(0.5, 0.0, head)), (B::BEAK, put(0.75, 0.0, head)), (B::TAIL, put(-0.7, 0.0, 0.0))] { j[k] = p }
+    let up = (0.9 * flap.sin()).sin();
+    for (w, side) in [(B::L_WING, 1.0), (B::R_WING, -1.0)] { for (n, out) in [0.15f32, 0.6, 1.15].into_iter().enumerate() { j[w[n]] = put(-0.05 * n as f32, side * out * (1.0 - up * up).sqrt(), 0.07 + out * up) } }
+    for (l, side) in [(B::L_LEG, 0.1), (B::R_LEG, -0.1)] { j[l[0]] = put(-0.1, side, -0.2); j[l[1]] = put(-0.3, side, -0.3) }
+    Figure { id: 1, plan: Plan::Bird, at, joints: j, hint: if upright { Hint::Stand } else { Hint::Fly }, size: 1.4, facing: fl, marks, ..Figure::default() }
+}
+
+/// In a tree, 3 m up, it stays behind the leaves in front of it, cap and
+/// all: where a clump of them is drawn, the bird changes nothing.
+#[test]
+fn a_flying_tit_stays_behind_leaves_in_front_of_it() {
+    use fv_core::substance::LEAVES;
+    let up = 35;
+    let scene = |clump: Option<(usize, usize)>| {
+        let t = fv_core::units::celsius(15);
+        let mut w = fv_core::world::World::new(24, 24, 48, 3, t);
+        let subs = w.subs.clone();
+        let (soil, leaf) = (Cell::solid_of(SOIL, 1000, 150, t, &subs), Cell::solid_of(LEAVES, 1000, 400, t, &subs));
+        for y in 0..24 { for x in 0..24 { for z in 0..5 { w.set(x, y, z, soil) } } }
+        // (`d` cells toward the camera each way, `side` across the view, 2
+        // its middle. With or without, one is
+        // under the bird, which is not the ground.)
+        if let Some((d, side)) = clump {
+            for (x, y, z) in [(0, 0, 0), (1, 0, 0), (0, 1, 0), (0, 0, 1), (1, 1, 1)] { w.set(10 + side + d + x, 14 - side + d + y, up + d + z, leaf) }
+        }
+        w.set(12, 12, up - 3, leaf);
+        let mut sim = Sim::new(w, Sky::afternoon());
+        sim.step();
+        Viewer::new().view_sim(&sim)
+    };
+    let (mut r, _, _) = renderer();
+    let cam = Camera { centre: [12, 12, up as i32], scale: 1 };
+    let mut shot = |v: &fv_core::view::View, f: Vec<Figure>| { r.set_living(Living { figures: f, ..Living::default() }); r.render(v, &cam) };
+    let bare = scene(None);
+    let empty = shot(&bare, vec![]);
+    // (In front of its body, and of its head or a wing to either side.)
+    for (d, side) in [(2, 2), (3, 2), (4, 2), (5, 2), (3, 0), (4, 1), (3, 4), (4, 3)] {
+        let view = scene(Some((d, side)));
+        let leaves = shot(&view, vec![]);
+        // (Their green where there was sky, not the line round them, nor the
+        // leaf under the bird, which has its shadow.)
+        let leaf = |i: usize| empty[i + 2] > 100 && leaves[i + 1] > leaves[i] && leaves[i + 1] > leaves[i + 2];
+        assert!((0..leaves.len()).step_by(4).filter(|&i| leaf(i)).count() >= 25, "too few leaves to tell by");
+        for turn in 0..16 { for wing in 0..8 { for upright in [false, true] {
+            let bird = tit_on_the_wing([12.5, 12.5, up as f32 + 0.5], turn, wing, upright);
+            let with = shot(&view, vec![bird]);
+            let through = (0..with.len()).step_by(4).filter(|&i| leaf(i) && with[i..i + 3] != leaves[i..i + 3]).count();
+            assert_eq!(through, 0, "turn {turn}, wings {wing}, upright {upright}, leaves {d} in front, {side} across: it shows through");
+        } } }
+    }
+}
+
+/// A tit is told by its black cap, pale cheek and yellow breast: they show
+/// whichever way it flies and wherever its wings are, and as it leaves the
+/// ground and lands; and its wings show too, held out level included.
+#[test]
+fn a_flying_tits_colours_and_wings_show_throughout() {
+    let (mut r, v, _) = renderer();
+    let (mut soil, bare, _) = renderer_on(false);
+    for turn in 0..16 { for wing in 0..8 { for upright in [false, true] {
+        let f = tit_on_the_wing([12.0 + 0.13 * wing as f32, 12.0, 8.0], turn, wing, upright);
+        let fl = f.facing;
+        let px = draw(&mut r, &v, vec![f.clone()]);
+        let shows = |is: fn([i32; 3]) -> bool| px.chunks(4).filter(|p| is([p[0] as i32, p[1] as i32, p[2] as i32])).count();
+        let who = format!("turn {turn}, wings {wing}, upright {upright}");
+        // Coming in to land, no wing is half hidden by the ground it dips to,
+        // nor its cap or cheek.
+        for down in if upright { vec![] } else { vec![2.3, 2.7] } {
+            let mut low = f.clone();
+            low.at[2] -= down;
+            for p in &mut low.joints { p[2] -= down }
+            let px = draw(&mut soil, &bare, vec![low]);
+            let wing = px.chunks(4).filter(|p| p[2] > 80 && p[2] as i32 > p[0] as i32 + 50 && p[2] as i32 > p[1] as i32 + 50).count();
+            assert_eq!(wing % 16, 0, "{who}: a wing cut by the ground");
+            let face = px.chunks(4).filter(|p| p[1] > 120 && p[0] < 90 && p[2] < 90 || p[0] > 90 && p[1] < 50 && p[2] < 50).count();
+            assert_eq!(face % 16, 0, "{who}, {down} lower: its face cut by the ground");
+        }
+        assert!(shows(|c| c[0] > 90 && c[1] < 50 && c[2] < 50) >= 16, "{who}: no cap");
+        assert!(shows(|c| c[2] > 80 && c[2] > c[0] + 50 && c[2] > c[1] + 50) >= 16, "{who}: no wings or tail");
+        // Straight at us or away, neither wing shows more than the other.
+        if !upright && turn % 8 == 2 {
+            let (mut least, mut most, mut head) = (240, 0, (0, 0));
+            for (i, p) in px.chunks(4).enumerate() {
+                let (x, c) = (i % 240, [p[0] as i32, p[1] as i32, p[2] as i32]);
+                if c[2] > 80 && c[2] > c[0] + 50 && c[2] > c[1] + 50 { least = least.min(x); most = most.max(x) }
+                if c[0] > 90 && c[1] < 50 && c[2] < 50 { head = (head.0 + 2 * x, head.1 + 1) }
+            }
+            let middle = head.0 / head.1;
+            assert!((least + most).abs_diff(middle) <= 4, "{who}: wings from {least} to {most} about {}", middle / 2);
+        }
+        // (From behind, its cheeks and breast are hidden.)
+        if fl[0] + fl[1] > -0.8 { assert!(shows(|c| c[0] > 90 && c[1] > 80 && c[2] < 70) + shows(|c| c[1] > 120 && c[0] < 90 && c[2] < 90) >= 16, "{who}: no cheek or breast") }
+    } } }
 }
 
 /// What tells a flying bird from a hopping one: its shadow on the ground

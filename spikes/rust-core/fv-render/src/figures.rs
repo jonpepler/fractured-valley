@@ -627,6 +627,26 @@ pub(crate) fn ground_below(view: &View, p: [f32; 3], depth: i32) -> Option<f32> 
     (top - depth..=top).rev().filter(|&z| z >= 0).find(|&z| view.cells[((z * ny + y) * nx + x) as usize].kind != AIR).map(|z| (z + 1 + view.at[2]) as f32)
 }
 
+/// Whether anything but air, standing above `ground`, is close enough in
+/// front of a small bird's part at `p` (toward the camera, over its width
+/// and height) to hide some of it.
+fn screened(view: &View, p: [f32; 3], ground: f32) -> bool {
+    let solid = |q: [f32; 3]| {
+        if q[2] < ground { return false }
+        let c: [i32; 3] = std::array::from_fn(|k| q[k].floor() as i32 - view.at[k]);
+        let n = [view.nx as i32, view.ny as i32, view.nz as i32];
+        (0..3).all(|k| c[k] >= 0 && c[k] < n[k]) && view.cells[((c[2] * n[1] + c[1]) * n[0] + c[0]) as usize].kind != AIR
+    };
+    (0..9).map(|i| [1.5 * (i % 3 - 1) as f32, (i / 3 - 1) as f32]).any(|[across, up]| {
+        // (Half a cell at a time, as far as a part of it is ever drawn
+        // forward and a cell more: the view leaves out a cell behind others.)
+        (1..=(2.0 * (OFF_THE_GROUND + CAP_FORWARD)).ceil() as i32 + 2).any(|n| {
+            let t = 0.5 * n as f32;
+            solid([p[0] + across * K + t, p[1] - across * K + t, p[2] + up * K + t])
+        })
+    })
+}
+
 /// A fawn's spots: how wide each is, cells for every pixel an art pixel is
 /// wide (no finer than the art pixels can show).
 const SPOT_CELLS: f32 = 0.45;
@@ -716,6 +736,16 @@ const MIN_EAR: f32 = 0.36 * K;
 const MIN_HEAD: f32 = 0.5 * K;
 /// The same for a small bird's wings.
 const MIN_WING: f32 = 0.34 * K;
+/// A wing that never falls between two rows of art pixels, held out level.
+const LEVEL_WING: f32 = 0.42 * K;
+/// How far toward the camera (cells each way) a small bird low over the ground
+/// is drawn, where it looks the same, so the ground doesn't cut a wing that
+/// dips to it: all of it up to `LOW` cells up, none from `HIGH`.
+const OFF_THE_GROUND: f32 = 2.0 * K;
+const LOW: f32 = 2.0 * K;
+const HIGH: f32 = 6.0 * K;
+/// And its cap in front of the rest, or a raised wing hides it.
+const CAP_FORWARD: f32 = 2.0 * K;
 /// A bird shorter than this (cells, as drawn) has parts thinner than an art
 /// pixel: every songbird. (A crow is 4.7 cells long.)
 const SMALL_BIRD: f32 = 4.0 * K;
@@ -808,13 +838,58 @@ fn wings_open(joints: &[[f32; 3]], fl: [f32; 2], size: f32) -> bool {
     })
 }
 
+/// A songbird in the air as a sprite, but for its wings: level, two art
+/// pixels deep, tail, back and cap over breast and cheek, laid out along the
+/// way it flies (up the screen or down it too) and set on the grid. Its
+/// wings are drawn from its joints.
+fn aloft(joints: &[[f32; 3]], fl: [f32; 2], art: f32, forward: f32, cap_forward: f32, mark: &dyn Fn(Mark) -> Option<[f32; 3]>, feather: [f32; 3]) -> Vec<([f32; 3], [f32; 3])> {
+    let body = joints[fv_draw::bird::BODY];
+    let cap = mark(Mark::Head).unwrap_or(feather);
+    let cheek = mark(Mark::Face).unwrap_or(cap);
+    let breast = mark(Mark::Breast).or(mark(Mark::Belly)).unwrap_or(feather);
+    let back = mark(Mark::Back).unwrap_or(feather);
+    let tail = mark(Mark::Wings).unwrap_or(back);
+    // Each: how far forward and left (halves of an art pixel, cells), which
+    // row up, its colour. (0.7 along is an art pixel across the screen.)
+    let parts = [(-1.4, 0.0, 1.0, tail), (-0.7, 0.0, 1.0, back), (0.0, 0.0, 1.0, back), (0.7, 0.0, 1.0, cap), (1.4, 0.0, 1.0, cap),
+        (-0.35, 0.35, 0.0, breast), (-0.35, -0.35, 0.0, breast), (0.35, 0.35, 0.0, breast), (0.35, -0.35, 0.0, breast), (1.0, 0.4, 0.0, cheek), (1.0, -0.4, 0.0, cheek)];
+    let grid = |v: f32| ((v + 2.0) / art - 0.5).round() * art + 0.5 * art - 2.0;
+    let (sx, sy) = (grid(2.0 * (body[0] - body[1])), grid(body[0] + body[1] - 2.0 * body[2] + 0.5 * art));
+    // Nearly straight at us or away, as it is drawn by hand: a column across
+    // and a row up, from its middle.
+    let to = (fl[0] + fl[1]) * std::f32::consts::FRAC_1_SQRT_2;
+    if to.abs() > crate::small_looks::END_ON {
+        let stripe = mark(Mark::Throat).unwrap_or(breast);
+        let parts = if to > 0.0 { [(0.0, 1.0, cap), (-1.0, 0.0, cheek), (0.0, 0.0, stripe), (1.0, 0.0, cheek), (-1.0, -1.0, breast), (0.0, -1.0, stripe), (1.0, -1.0, breast)] }
+            else { [(0.0, 1.0, cap), (-1.0, 0.0, back), (0.0, 0.0, back), (1.0, 0.0, back), (0.0, -1.0, tail), (0.0, 0.0, back), (0.0, 1.0, cap)] };
+        return parts.into_iter().map(|(col, row, c)| {
+            let (ax, ay) = ((sx + col * art - 2.0 * (body[0] - body[1])) * 0.25, (sy - art - row * art - (body[0] + body[1] - 2.0 * body[2])) * 0.5);
+            // (Proud of the roots of its wings.)
+            let near = 0.5 * K + forward;
+            ([body[0] + ax + near, body[1] - ax + near, body[2] - ay + near], c)
+        }).collect();
+    }
+    let half = 0.5 * art;
+    parts.into_iter().map(|(f, l, row, c)| {
+        let (dx, dy) = ((fl[0] * f - fl[1] * l) * half, (fl[1] * f + fl[0] * l) * half);
+        let (wx, wy) = (sx + (2.0 * (dx - dy) / art).round() * art, sy - row * art + ((dx + dy) / art).round() * art);
+        let p = [body[0] + dx, body[1] + dy, body[2]];
+        let (ax, ay) = ((wx - 2.0 * (p[0] - p[1])) * 0.25, (wy - (p[0] + p[1] - 2.0 * p[2])) * 0.5);
+        // Across the view onto its art pixel, then toward the camera a little
+        // for its own side and row, so the nearer shows.
+        // (Its head in front of a raised wing: it is what tells it.)
+        let near = (0.3 * (dx + dy) / half + 0.15 * row) * K + if f >= 0.7 { cap_forward } else { 0.0 } + forward;
+        ([p[0] + ax + near, p[1] - ax + near, p[2] - ay + near], c)
+    }).collect()
+}
+
 /// A songbird on its feet as a sprite of some three by three art pixels,
 /// a ball to each: upright, cap over cheek over breast, the wing and a
 /// short tail behind, a dark stripe down the front where there is a dark
 /// throat. The dots stand round the bird as its parts do, so the nearest
 /// shows from each side; which column each takes is rounded, and the whole
 /// is set on the art pixels' grid, so it looks the same wherever it stands.
-fn perched(joints: &[[f32; 3]], fl: [f32; 2], size: f32, art: f32, mark: &dyn Fn(Mark) -> Option<[f32; 3]>, feather: [f32; 3]) -> Vec<([f32; 3], [f32; 3])> {
+fn perched(joints: &[[f32; 3]], fl: [f32; 2], size: f32, art: f32, cap_forward: f32, mark: &dyn Fn(Mark) -> Option<[f32; 3]>, feather: [f32; 3]) -> Vec<([f32; 3], [f32; 3])> {
     use fv_draw::bird::{BEAK, BODY, HEAD, L_LEG, R_LEG};
     let (body, head) = (joints[BODY], joints[HEAD]);
     let foot = joints[L_LEG[1]][2].min(joints[R_LEG[1]][2]);
@@ -824,10 +899,12 @@ fn perched(joints: &[[f32; 3]], fl: [f32; 2], size: f32, art: f32, mark: &dyn Fn
     let back = mark(Mark::Back).unwrap_or(feather);
     let wing = mark(Mark::Wings).unwrap_or(back);
     let stripe = mark(Mark::Throat);
-    // Where the head looks (it turns by itself).
+    // Where the head looks (it turns by itself), by eighths of a turn: a
+    // little of one would put half its face on the wrong art pixels.
     let d = [joints[BEAK][0] - head[0], joints[BEAK][1] - head[1]];
-    let l = (d[0] * d[0] + d[1] * d[1]).sqrt();
-    let look = if l > 1e-3 { [d[0] / l, d[1] / l] } else { fl };
+    let eighth = std::f32::consts::FRAC_PI_4;
+    let turned = ((fl[0] * d[1] - fl[1] * d[0]).atan2(fl[0] * d[0] + fl[1] * d[1]) / eighth).round() * eighth;
+    let look = [fl[0] * turned.cos() - fl[1] * turned.sin(), fl[1] * turned.cos() + fl[0] * turned.sin()];
     // Each part: which way it's measured, how far forward and left (halves
     // of an art pixel, cells), which row up from the feet, its colour.
     let mut parts: Vec<([f32; 2], f32, f32, f32, [f32; 3])> = Vec::new();
@@ -850,9 +927,11 @@ fn perched(joints: &[[f32; 3]], fl: [f32; 2], size: f32, art: f32, mark: &dyn Fn
         let (dx, dy) = ((dir[0] * f - dir[1] * l) * half, (dir[1] * f + dir[0] * l) * half);
         let (x, y, z) = (body[0] + dx, body[1] + dy, foot + (row + 0.5) * half);
         let (wx, wy) = (sx + (2.0 * (dx - dy) / art).round() * art, sy - row * art);
-        // Moved across the view onto its art pixel.
+        // Moved across the view onto its art pixel; its cap in front of a
+        // raised wing, as in the air.
         let ex = (wx - 2.0 * (x - y)) * 0.25;
-        ([x + ex, y - ex, z - (wy - (x + y - 2.0 * z)) * 0.5], c)
+        let near = if row == 2.0 { cap_forward } else { 0.0 };
+        ([x + ex + near, y - ex + near, z - (wy - (x + y - 2.0 * z)) * 0.5 + near], c)
     }).collect()
 }
 
@@ -1004,12 +1083,41 @@ pub(crate) fn bones(view: &View, figures: &[crate::held::Drawn], grade: &super::
         let hunched = quad && crouch >= 0.5 && matches!(f.hint, Hint::Stand | Hint::Graze | Hint::Rest | Hint::Alert | Hint::Eat);
         let bones = f.plan.bones();
         let small_bird = look != FigureLook::Current && f.plan == Plan::Bird && size < SMALL_BIRD;
-        // A songbird on its feet, drawn some four art pixels long: too few to
+        // A songbird, drawn some four art pixels long: too few to
         // leave to where a round body happens to fall on them.
         let across = size * PX_PER_CELL / art;
-        if small_bird && !flying && !matches!(f.hint, Hint::Sleep | Hint::Swim) && (3.5..=4.5).contains(&across) && joints.len() == fv_draw::bird::COUNT && !wings_open(joints, fl, size) {
+        if small_bird && !matches!(f.hint, Hint::Sleep | Hint::Swim) && (3.5..=4.5).contains(&across) && joints.len() == fv_draw::bird::COUNT {
+            use fv_draw::bird::{BODY, HEAD, L_WING, R_WING};
             let mark = |m: Mark| f.marks.iter().find(|x| x.0 == m).map(|x| tone(x.1));
-            for (at, c) in perched(joints, fl, size, art, &mark, colour(Part::Feather)) { push(&mut out, at, at, PERCHED_DOT * art, PERCHED_DOT * art, c, c, 0, [0.0; 4], [0.0; 3]) }
+            // In the air it is level; leaving and landing, upright still.
+            let level = flying && joints[HEAD][2] - joints[BODY][2] < 0.15 * size;
+            let feather = colour(Part::Feather);
+            let open = wings_open(joints, fl, size);
+            // Behind a leaf or a blade of grass no part of it is drawn
+            // forward, or it would show through.
+            let ground = joints[BODY][2] - HIGH;
+            let ground = if level || open { ground_below(view, joints[BODY], HIGH.ceil() as i32).unwrap_or(ground) } else { ground };
+            let hidden = (level || open) && {
+                // (Its head where it is drawn, and its wings to their tips.)
+                let (b, out) = (joints[BODY], 0.7 * art);
+                [b, [b[0] + fl[0] * out, b[1] + fl[1] * out, b[2]], joints[L_WING[2]], joints[R_WING[2]]].into_iter().any(|p| screened(view, p, ground))
+            };
+            let up = joints[BODY][2] - ground;
+            let low = ((HIGH - up) / (HIGH - LOW)).clamp(0.0, 1.0);
+            let forward = if hidden { 0.0 } else { low * OFF_THE_GROUND };
+            let cap_forward = if hidden || !level && !open { 0.0 } else { CAP_FORWARD };
+            if open {
+                let c = mark(Mark::Wings).or(mark(Mark::Back)).unwrap_or(feather);
+                // (Moved onto the grid with its body, or one shows more than
+                // the other coming at us.)
+                let on = |v: f32| ((v + 2.0) / art - 0.5).round() * art + 0.5 * art - 2.0 - v;
+                let b = joints[BODY];
+                let (ex, ey) = if level { (on(2.0 * (b[0] - b[1])), on(b[0] + b[1] - 2.0 * b[2] + 0.5 * art)) } else { (0.0, 0.0) };
+                let near = if level { forward } else { 0.0 };
+                let at = |j: usize| [joints[j][0] + 0.25 * ex + near, joints[j][1] - 0.25 * ex + near, joints[j][2] - 0.5 * ey + near];
+                for w in [L_WING, R_WING] { for (a, b) in [(w[0], w[1]), (w[1], w[2])] { push(&mut out, at(a), at(b), LEVEL_WING, LEVEL_WING, c, c, 0, [0.0; 4], [0.0; 3]) } }
+            }
+            for (at, c) in if level { aloft(joints, fl, art, forward, cap_forward, &mark, feather) } else { perched(joints, fl, size, art, cap_forward, &mark, feather) } { push(&mut out, at, at, PERCHED_DOT * art, PERCHED_DOT * art, c, c, 0, [0.0; 4], [0.0; 3]) }
             continue;
         }
         // A small bird's head held all but clear of its body, so an art pixel of

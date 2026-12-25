@@ -11,7 +11,7 @@
 
 use crate::{blit, sky_of, text, write_png, GROUND};
 use fv_body::{body::{Body, Build}, units::CELL, Act, Bodies};
-use fv_core::{cell::Cell, sim::Sim, substance::SOIL, view::{View, Viewer}, world::World};
+use fv_core::{cell::Cell, sim::Sim, substance::{LEAVES, SOIL, WOOD}, view::{View, Viewer}, world::World};
 use fv_draw::{Figure, Living};
 use fv_render::{Camera, FigureLook, Renderer};
 use fv_wildlife::{coat::coat, draw, species::{HARE_I, TIT_I}};
@@ -279,4 +279,185 @@ pub fn cost() {
         }
         println!("{}: figures {:.0} us of CPU a frame, {} pieces; the whole frame {:.1} ms; {new} of 60 frames differ from the last", if hold { "held  " } else { "smooth" }, figs / 60.0, bones / 60, whole / 60.0);
     }
+}
+
+/// A move with a change in it: what it is told and when (ticks), from where
+/// (cells), facing (‰), and the moments to show: from when, how many ticks apart.
+struct Change { name: &'static str, title: &'static str, build: Build, sp: u8, from: [i64; 2], facing: [i64; 2], acts: Vec<(u32, Act)>, start: f32, every: f32 }
+
+fn changes() -> Vec<Change> {
+    let um = |c: i64| c * CELL + CELL / 2;
+    let walk = |x, y, mm_s: i64| Act::WalkTo { goal: [um(x), um(y)], speed: mm_s * 50 };
+    let ground = GROUND as i64 * CELL;
+    let (e, n) = ([707, -707], [707, 707]);
+    vec![
+        Change { name: "tit-takeoff", title: "Great tit taking off", build: Build::GREAT_TIT, sp: TIT_I, from: [20, 60], facing: e, acts: vec![(8, Act::FlyTo { goal: [um(50), um(30), ground] })], start: 7.0, every: 0.5 },
+        Change { name: "tit-landing", title: "Great tit landing", build: Build::GREAT_TIT, sp: TIT_I, from: [42, 62], facing: e, acts: vec![(8, Act::FlyTo { goal: [um(57), um(47), ground] })], start: 22.0, every: 0.5 },
+        Change { name: "hare-turn", title: "Brown hare, 2.5 m/s, turning a right angle", build: Build::HARE, sp: HARE_I, from: [20, 60], facing: e, acts: vec![(4, walk(60, 20, 2_500)), (30, walk(70, 70, 2_500))], start: 28.0, every: 0.5 },
+        Change { name: "hare-back", title: "Brown hare, 6 m/s, doubling back", build: Build::HARE, sp: HARE_I, from: [20, 80], facing: e, acts: vec![(4, walk(80, 20, 6_000)), (24, walk(20, 80, 6_000))], start: 22.0, every: 0.5 },
+        Change { name: "fox-turn", title: "Red fox, 1 m/s, turning a right angle", build: Build::FOX, sp: fv_wildlife::species::FOX_I, from: [20, 60], facing: e, acts: vec![(4, walk(60, 20, 1_000)), (40, walk(70, 70, 1_000))], start: 38.0, every: 0.5 },
+        Change { name: "fox-start", title: "Red fox setting off behind it", build: Build::FOX, sp: fv_wildlife::species::FOX_I, from: [40, 40], facing: n, acts: vec![(8, walk(10, 10, 1_000))], start: 6.0, every: 0.5 },
+    ]
+}
+
+/// How high the branches of [`tree`] are (their tops, cells).
+const BRANCH: usize = 24;
+
+/// Bare ground with two branches 2 m up, a tit's flight apart across the
+/// view, and between them, three to four cells in front of the way it flies,
+/// twigs one cell thick and clumps of leaves.
+fn tree() -> World {
+    let mut w = world(100, 100, 48);
+    let subs = w.subs.clone();
+    let t = fv_core::units::celsius(15);
+    let (wood, leaf) = (Cell::solid_of(WOOD, 1000, 150, t, &subs), Cell::solid_of(LEAVES, 1000, 400, t, &subs));
+    // (Across the view a cell at a time is a step in x, then one in y.)
+    let mut line = |from: usize, to: usize, near: usize, z: usize| for i in from..to { for k in 0..2 { w.set(30 + i + k + near, 74 - i + near, z, wood) } };
+    line(1, 15, 0, BRANCH - 1);
+    line(25, 40, 0, BRANCH - 1);
+    line(1, 36, 4, BRANCH + 9);
+    for j in 0..5 { for k in 0..2 { w.set(32 + j + k, 73 + j, BRANCH + 9, wood) } }
+    for i in [14, 17, 20, 23, 26, 28, 31] { for z in BRANCH + if i % 2 == 0 { 1 } else { 4 }..BRANCH + 9 { w.set(30 + i + 4, 74 - i + 4, z, wood) } }
+    for (i, near, z) in [(15, 4, 4), (18, 3, 3), (21, 4, 6), (24, 3, 4), (28, 4, 5)] {
+        for (x, y, up) in [(0, 0, 0), (1, 0, 0), (0, 1, 0), (0, 0, 1), (1, 1, 0)] { w.set(30 + i + near + x, 74 - i + near + y, BRANCH + z + up, leaf) }
+    }
+    for x in 0..3 { for y in 0..3 { for z in GROUND as usize..BRANCH + 14 { w.set(68 + x, 34 + y, z, wood); w.set(31 + x, 71 + y, z, wood) } } }
+    // (Bonded, or it falls down.)
+    fv_core::scene::bond_all(&mut w, |_, _| true);
+    w
+}
+
+/// The body's figures `n` times from tick `start`, `every` ticks apart.
+fn changing(c: &Change, n: usize, start: f32, every: f32) -> Vec<(Figure, u64, f32)> { changing_in(world(100, 100, 28), GROUND as i64, c, n, start, every) }
+
+/// The same in this world, setting out from this high (cells).
+fn changing_in(w: World, up: i64, c: &Change, n: usize, start: f32, every: f32) -> Vec<(Figure, u64, f32)> {
+    let mut sim = Sim::new(w, sky_of("clear"));
+    let mut bodies = Bodies::default();
+    let store = if c.sp == TIT_I { 39_000_000_000 } else { 1_000_000_000_000 };
+    let mut b = Body::new(1, c.build, c.build.mass, [c.from[0] * CELL + CELL / 2, c.from[1] * CELL + CELL / 2, up * CELL], store);
+    b.facing = c.facing;
+    bodies.add(b);
+    let mut at = 0;
+    (0..n).map(|i| {
+        let t = start + i as f32 * every;
+        while at < t as u32 {
+            for (_, a) in c.acts.iter().filter(|a| a.0 == at) { assert!(bodies.act(1, a.clone(), &mut sim).is_none_or(|o| matches!(o, fv_body::body::Outcome::Interrupted)), "{}: refused", c.name) }
+            sim.step(); bodies.step(&mut sim); at += 1;
+        }
+        (bodies.figures(Some(&sim.world), sim.world.tick, t.fract()).remove(0), sim.world.tick, t.fract())
+    }).collect()
+}
+
+/// `motion change [NAME]`: taking off, landing and turning, 24 moments of
+/// each: the simulated body drawn large, and the game's drawing of it. Prints
+/// how far it turns, and any joint that jumps, a frame of 1/60 s.
+/// Writes figure_lab-motion-change-<name>.png.
+pub fn change(out: &str, only: Option<&str>) {
+    std::fs::create_dir_all(out).unwrap();
+    let mut field = Sim::new(world(2 * C as usize, 2 * C as usize, 48), sky_of("clear"));
+    for _ in 0..3 { field.step() }
+    let view = || Viewer::new().view_sim(&field);
+    for c in changes().into_iter().filter(|c| only.is_none_or(|o| o == c.name)) {
+        let tit = c.sp == TIT_I;
+        let times = if tit { 20.0 } else { 6.0 };
+        let (colours, marks) = coat(c.sp, 181, 1_500, 1);
+        let dressed = |f: &Figure| { let mut f = f.clone(); f.colours = colours; f.marks = marks.clone(); f.shape = draw::shape(c.sp); f };
+        // Sixty a second over the same time: what moves too far to be seen moving.
+        let fine = changing(&c, (24.0 * c.every * 3.0) as usize, c.start, 1.0 / 3.0);
+        for (i, w) in fine.windows(2).enumerate() {
+            let (a, b) = (&w[0].0, &w[1].0);
+            let turn = { let (p, q) = (a.facing, b.facing); (p[0] * q[1] - p[1] * q[0]).atan2(p[0] * q[0] + p[1] * q[1]).to_degrees() };
+            // (Of the body's own length, past what the whole of it moves.)
+            let far = a.joints.iter().zip(&b.joints).enumerate().map(|(n, (p, q))| (n, (0..3).map(|k| (q[k] - b.at[k] - p[k] + a.at[k]).powi(2)).sum::<f32>().sqrt() / a.size)).fold((0, 0.0), |m, x| if x.1 > m.1 { x } else { m });
+            let step = (0..3).map(|k| (b.at[k] - a.at[k]).powi(2)).sum::<f32>().sqrt();
+            if turn.abs() > 12.0 || far.1 > 0.12 || a.hint != b.hint || (b.at[2] - a.at[2]).abs() > 0.4 { println!("{} tick {:.2}: {:?} to {:?}, turns {turn:.0} deg, joint {} moves {:.2} of its length, itself {step:.2} cells, up {:.2}", c.name, c.start + i as f32 / 3.0, a.hint, b.hint, far.0, far.1, b.at[2] - a.at[2]) }
+        }
+        let mut body = Drawer::new(view(), &field, 1, 14, FigureLook::Current, false);
+        let mut game = Drawer::new(view(), &field, 8, 6, FigureLook::default(), false);
+        let (w, row) = (90 + N as u32 * (TILE.0 + 2), TILE.1 + 2);
+        let h = 30 + 4 * row + 60;
+        let mut img = [0x16, 0x14, 0x1a, 255].repeat((w * h) as usize);
+        text(&mut img, w, 6, 8, &format!("{}: 24 moments, {:.0} ms apart", c.title, c.every * 50.0), 2, [0xf0, 0xe8, 0xd8]);
+        for (n, (f, tick, frac)) in changing(&c, 2 * N, c.start, c.every).iter().enumerate() {
+            let f = dressed(f);
+            let up = f.at[2] - GROUND;
+            let (x, y) = (90 + (n % N) as u32 * (TILE.0 + 2), 30 + (n / N) as u32 * 2 * row);
+            for (k, (d, g)) in [(&mut body, middle(&f, times, Some(if tit { 4.0 + up } else { up * times }))), (&mut game, middle(&f, 1.0, None))].into_iter().enumerate() {
+                let px = d.draw(Some(g), *tick, *frac);
+                blit(&mut img, w, &px, TILE.0, TILE.1, x, y + k as u32 * row);
+            }
+            text(&mut img, w, x + 3, y + 3, &format!("{:?}", f.hint), 1, [255, 255, 255]);
+        }
+        for r in 0..2 { for (k, l) in [if tit { "Body 20x" } else { "Body 6x" }, "In game"].iter().enumerate() { text(&mut img, w, 6, 30 + (2 * r + k as u32) * row + 56, l, 1, [0xd0, 0xd0, 0xd0]) } }
+        text(&mut img, w, 6, 30 + 4 * row + 8, "SIMULATED: the body and how it moves (fv-body). SCRIPTED: where it goes and when. Drawn from the body, smoothly.", 2, [0xf0, 0xd0, 0x80]);
+        text(&mut img, w, 6, 30 + 4 * row + 32, if tit { "Kept over one spot; its height is true. EXAGGERATED in game: its size and shadow, twice life." } else { "Kept over one spot. EXAGGERATED in game: ears." }, 2, [0xf0, 0xd0, 0x80]);
+        write_png(&format!("{out}/figure_lab-motion-change-{}.png", c.name), w, h, &img);
+    }
+}
+
+/// `motion flight`: a tit standing, taking off, flying two metres and
+/// landing, at real speed three times and once at a quarter, at the browser
+/// game's opening zoom. Writes figure_lab-motion-tit-flight-whole.mp4.
+/// `motion flights`: the same in eight directions at once, set out as they
+/// fly on the screen. Writes figure_lab-motion-tit-flight-every-way.mp4.
+/// `motion twigs`: from one branch to another behind twigs and leaves.
+/// Writes figure_lab-motion-tit-flight-twigs.mp4.
+pub fn flight(out: &str, which: &str) {
+    let (every_way, twigs) = (which == "flights", which == "twigs");
+    use std::io::Write;
+    std::fs::create_dir_all(out).unwrap();
+    // Each: its panel's column and row, its label, its way (cells).
+    let ways: Vec<([u32; 2], &str, [i64; 2])> = if every_way {
+        vec![([0, 0], "Away, left", [-21, 0]), ([1, 0], "Away from us", [-15, -15]), ([2, 0], "Away, right", [0, -21]), ([0, 1], "Left", [-15, 15]),
+            ([2, 1], "Right", [15, -15]), ([0, 2], "Toward us, left", [0, 21]), ([1, 2], "Toward us", [15, 15]), ([2, 2], "Toward us, right", [21, 0])]
+    } else { vec![([0, 0], "", [15, -15])] };
+    let (ways, up) = if twigs { (vec![([0, 0], "", [18, -18])], BRANCH as i64) } else { (ways, GROUND as i64) };
+    let place = || if twigs { tree() } else { world(100, 100, 28) };
+    let mut field = Sim::new(place(), sky_of("clear"));
+    for _ in 0..3 { field.step() }
+    let view = Viewer::new().view_sim(&field);
+    let (w, h, grid) = if every_way { (320u32, 216u32, 3) } else { (960, 300, 1) };
+    let (wide, high, foot) = (w * grid, h * grid, 84u32);
+    let mut r = Renderer::new_headless(w, h).expect("GPU");
+    r.set_sky(&field.sky);
+    r.exposure.sky_w_m2 = Some((field.sky.sun_w_m2 + field.sky.sky_w_m2) as f32);
+    r.sky_light_w_m2 = Some(field.sky.sky_w_m2 as f32);
+    let cam = Camera { centre: [50, 54, if twigs { up as i32 + 2 } else { 6 }], scale: 4 };
+    let ih = 28 + high + foot;
+    let path = format!("{out}/figure_lab-motion-tit-flight-{}.mp4", if every_way { "every-way" } else if twigs { "twigs" } else { "whole" });
+    let mut ff = std::process::Command::new("ffmpeg")
+        .args(["-y", "-loglevel", "error", "-f", "rawvideo", "-pix_fmt", "rgba", "-s", &format!("{wide}x{ih}"), "-r", &FPS.to_string(), "-i", "-",
+               "-c:v", "libx264", "-pix_fmt", "yuv420p", "-crf", "14", "-preset", "veryfast", "-movflags", "+faststart", &path])
+        .stdin(std::process::Stdio::piped()).spawn().expect("ffmpeg");
+    let um = |c: i64| c * CELL + CELL / 2;
+    for (times, slow) in [(3, 1), (1, 4)] {
+        let every = 20.0 / FPS as f32 / slow as f32;
+        let frames = (42.0 / every) as usize;
+        let mut blank = [0x16, 0x14, 0x1a, 255].repeat((wide * ih) as usize);
+        text(&mut blank, wide, 6, 7, if slow == 1 { if twigs { "Great tit: branch to branch, behind twigs and leaves" } else { "Great tit: take-off, flight, landing" } } else { "The same at a quarter of the speed" }, 2, [0xf0, 0xe8, 0xd8]);
+        for (n, l) in [if twigs { "SIMULATED: its flight. SCRIPTED: where to, and the tree." } else { "SIMULATED: its flight and wingbeats. SCRIPTED: where to." }, "DRAWN: wings from the simulated body; its body as dots.", "EXAGGERATED: it and its shadow, about twice life."].iter().enumerate() { text(&mut blank, wide, 6, 28 + high + 8 + 24 * n as u32, l, 2, [0xf0, 0xd0, 0x80]) }
+        if every_way { for (n, l) in ["Eight flights,", "each toward its", "edge of the frame"].iter().enumerate() { text(&mut blank, wide, w + 24, 28 + h + 76 + 24 * n as u32, l, 2, [0xf0, 0xe8, 0xd8]) } }
+        let mut one = vec![blank; frames];
+        for (at, label, go) in &ways {
+            let from = [50 - go[0].div_euclid(2), 54 - go[1].div_euclid(2)];
+            let length = ((go[0] * go[0] + go[1] * go[1]) as f64).sqrt();
+            let c = Change { name: "tit-flight", title: "", build: Build::GREAT_TIT, sp: TIT_I, from, facing: go.map(|g| (g as f64 / length * 1_000.0) as i64),
+                acts: vec![(8, Act::FlyTo { goal: [um(from[0] + go[0]), um(from[1] + go[1]), up * CELL] })], start: 0.0, every };
+            let (colours, marks) = coat(c.sp, 181, 1_500, 1);
+            for (img, (mut f, tick, frac)) in one.iter_mut().zip(changing_in(place(), up, &c, frames, 0.0, every)) {
+                f.colours = colours; f.marks = marks.clone(); f.shape = draw::shape(c.sp);
+                r.time_offset_s = (tick as f32 + frac) * 0.05;
+                r.set_living(Living { tick, figures: vec![f], ..Living::default() });
+                let px = r.render(&view, &cam);
+                let (x, y) = (at[0] * w, 28 + at[1] * h);
+                blit(img, wide, &px, w, h, x, y);
+                text(img, wide, x + 8, y + 8, label, 2, [0xf0, 0xe8, 0xd8]);
+            }
+        }
+        for _ in 0..times { for img in &one { ff.stdin.as_mut().unwrap().write_all(img).unwrap() } }
+    }
+    drop(ff.stdin.take());
+    assert!(ff.wait().unwrap().success());
+    println!("{path}");
 }
