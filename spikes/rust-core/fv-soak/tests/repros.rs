@@ -975,6 +975,36 @@ fn grass_stops_burning_when_its_flame_goes_out() {
     }
 }
 
+/// Bug 66 (WO25, 25 Dec): bug 48 with its flame not quite out. A trace of gas
+/// burning in the cell keeps it "lit", and while it is lit its front turns fuel
+/// to gas at the full rate however cool it is. The same tuft in the same
+/// 1.5 m/s, the flame held half a second: it loses nearly all it has with
+/// nothing in the box over 57 °C. A cell under 50 °C, surface and gas, is
+/// allowed the same two seconds as in bug 48's test, lit or not.
+#[test]
+fn grass_barely_alight_does_not_burn_away_cool() {
+    let mut s = fv_soak::start(fv_soak::Scene::Ground { nx: 16, ny: 16, nz: 12, seed: 1 }).unwrap();
+    for _ in 0..4 { s.grow_days(91); }
+    s.set_wind(1500, 0);
+    let z = s.ground(8, 8).max(0);
+    // Each cell's ticks in a row, and µg lost, with nothing over 50 °C.
+    let mut cool = std::collections::BTreeMap::<usize, (u32, i64)>::new();
+    for t in 0..150 {
+        if t < 10 { s.heat(8, 8, z, 500); }
+        let before: Vec<i64> = s.sim().world.cells.iter().map(|c| c.solid_mass().0).collect();
+        s.step(1);
+        let w = &s.sim().world;
+        for (i, c) in w.cells.iter().enumerate() {
+            let lost = before[i] - c.solid_mass().0;
+            let surface = c.surface_temperature(&w.subs).celsius_f64();
+            if c.front == 0 || lost <= 0 || surface.max(c.gas_temperature().celsius_f64()) > 50.0 { cool.remove(&i); continue }
+            let e = cool.entry(i).or_default();
+            *e = (e.0 + 1, e.1 + lost);
+            assert!(e.0 <= 40, "tick {t}: cell {i} has lost {} mg in {} ticks, its surface at {surface:.1} °C, lit: {}", e.1 / 1000, e.0, c.lit);
+        }
+    }
+}
+
 /// Bug 65 (host p8 seed 6301524; p2, p3, p4, p7 and p10 too): a flame gives
 /// a scrap of grass the burning rate of a full tuft. After a winter, 46 mg of
 /// it goes on losing 8.9 mg a tick while it is lit, more than its own heat can
