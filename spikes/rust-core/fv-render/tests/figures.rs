@@ -17,6 +17,26 @@ fn fnv(px: &[u8]) -> u64 {
     h
 }
 
+/// Cells to ten centimetres. The figures and places here are in tens of
+/// centimetres, whatever a cell is, looked at from so much further off that
+/// the picture is the same.
+const K: usize = 100 / fv_core::substance::CELL_MM as usize;
+
+/// Figures in tens of centimetres, in cells.
+fn in_cells(mut living: Living) -> Living {
+    let k = K as f32;
+    for f in &mut living.figures {
+        f.at = f.at.map(|v| v * k);
+        for j in &mut f.joints { *j = j.map(|v| v * k) }
+        f.size *= k;
+        for h in f.held.iter_mut().flatten() { h.size *= k }
+    }
+    living
+}
+
+/// The camera on this place, in tens of centimetres, this many pixels to one at 10 cm cells.
+fn camera(centre: [i32; 3], scale: u32) -> Camera { Camera { centre: centre.map(|c| c * K as i32), scale: scale / K as u32 } }
+
 /// The campfire frame of `examples/frame_hash.rs`, with `living` set.
 fn campfire_pixels(living: Living) -> (Vec<u8>, String) {
     let f = fv_core::scene::campfire(24, 16);
@@ -29,7 +49,7 @@ fn campfire_pixels(living: Living) -> (Vec<u8>, String) {
     r.set_sky(&sim.sky);
     r.set_living(living);
     let name = r.device().adapter_info().name;
-    (r.render(&v, &Camera { centre: [12, 12, 4], scale: 2 }), name)
+    (r.render(&v, &camera([12, 12, 4], 2)), name)
 }
 
 #[test]
@@ -67,12 +87,12 @@ fn field() -> fv_core::world::World { field_with_wall(12..14) }
 /// The field with its wall on rows `ys`.
 fn field_with_wall(ys: std::ops::Range<usize>) -> fv_core::world::World {
     let t = fv_core::units::celsius(15);
-    let mut w = fv_core::world::World::new(24, 24, 28, 3, t);
+    let mut w = fv_core::world::World::new(24 * K, 24 * K, 28 * K, 3, t);
     let subs = w.subs.clone();
     let soil = Cell::solid_of(SOIL, 1000, 150, t, &subs);
     let stone = Cell::solid_of(STONE, 1000, 2, t, &subs);
-    for y in 0..24 { for x in 0..24 { for z in 0..4 { w.set(x, y, z, soil) } } }
-    for y in ys { for x in 0..24 { for z in 4..24 { w.set(x, y, z, stone) } } }
+    for y in 0..24 * K { for x in 0..24 * K { for z in 0..4 * K { w.set(x, y, z, soil) } } }
+    for y in ys.start * K..ys.end * K { for x in 0..24 * K { for z in 4 * K..24 * K { w.set(x, y, z, stone) } } }
     fv_core::scene::bond_all(&mut w, fv_core::scene::natural_bonds);
     w
 }
@@ -88,8 +108,8 @@ fn figures_show_in_front_and_hide_behind_a_wall() {
     let draw = |living: Living| {
         let mut r = Renderer::new_headless(240, 200).expect("a GPU adapter (try lavapipe, see the file header)");
         r.exposure.fixed = Some(300.0);
-        r.set_living(living);
-        r.render(&view, &Camera { centre: [12, 12, 10], scale: 2 })
+        r.set_living(in_cells(living));
+        r.render(&view, &camera([12, 12, 10], 2))
     };
     let bare = draw(Living::default());
     let c = standin::person_colours(4);
@@ -130,8 +150,8 @@ fn a_person_just_behind_a_wall_does_not_show_through_it() {
     let draw = |living: Living| {
         let mut r = Renderer::new_headless(240, 200).expect("a GPU adapter (try lavapipe, see the file header)");
         r.exposure.fixed = Some(300.0);
-        r.set_living(living);
-        r.render(&view, &Camera { centre: [12, 12, 10], scale: 2 })
+        r.set_living(in_cells(living));
+        r.render(&view, &camera([12, 12, 10], 2))
     };
     let bare = draw(Living::default());
     // Walking along +x, clear of the wall's end (where it would show).
@@ -169,8 +189,8 @@ fn a_figure_without_joints_is_posed_by_the_renderer() {
     let draw = |living: Living| {
         let mut r = Renderer::new_headless(200, 160).expect("a GPU adapter (try lavapipe, see the file header)");
         r.exposure.fixed = Some(300.0);
-        r.set_living(living);
-        r.render(&view, &Camera { centre: [12, 18, 6], scale: 2 })
+        r.set_living(in_cells(living));
+        r.render(&view, &camera([12, 18, 6], 2))
     };
     let posed = standin::quadruped(1, [8.0, 18.0, 4.0], 0.0, 0.7, Hint::Run, DEER);
     let bare = fv_draw::Figure { joints: vec![], ..posed.clone() };
@@ -245,8 +265,8 @@ fn held_things_are_drawn_in_a_persons_hands_and_an_animals_mouth() {
     let view = viewer.view_sim(&sim);
     let mut r = Renderer::new_headless(200, 160).expect("a GPU adapter (try lavapipe, see the file header)");
     r.exposure.fixed = Some(300.0);
-    let cam = Camera { centre: [12, 18, 6], scale: 2 };
-    let mut draw = |f: Figure| { r.set_living(Living { figures: vec![f], ..Living::default() }); let px = r.render(&view, &cam); (px, r.stats.bones) };
+    let cam = camera([12, 18, 6], 2);
+    let mut draw = |f: Figure| { r.set_living(in_cells(Living { figures: vec![f], ..Living::default() })); let px = r.render(&view, &cam); (px, r.stats.bones) };
     let person = standin::stand(1, [8.0, 18.0, 4.0], 0.3, 0.5, standin::person_colours(2));
     let (bare, n) = draw(person.clone());
     for shape in [HeldShape::Lump, HeldShape::Stick, HeldShape::Body] {
@@ -281,8 +301,8 @@ fn a_person_in_the_air_casts_a_shadow_on_the_ground_below() {
     let draw = |living: Living| {
         let mut r = Renderer::new_headless(240, 200).expect("a GPU adapter (try lavapipe, see the file header)");
         r.exposure.fixed = Some(300.0);
-        r.set_living(living);
-        r.render(&view, &Camera { centre: [12, 12, 10], scale: 2 })
+        r.set_living(in_cells(living));
+        r.render(&view, &camera([12, 12, 10], 2))
     };
     let bare = draw(Living::default());
     let c = standin::person_colours(4);
@@ -312,7 +332,7 @@ fn a_resting_hare_lays_its_ears_flat() {
     let bare = {
         let mut r = Renderer::new_headless(240, 200).expect("a GPU adapter (try lavapipe, see the file header)");
         r.exposure.fixed = Some(300.0);
-        r.render(&view, &Camera { centre: [12, 12, 10], scale: 2 })
+        r.render(&view, &camera([12, 12, 10], 2))
     };
     // The topmost pixel row the animal changes. It faces away from the
     // camera, so ears laid back point toward it, not up the screen.
@@ -322,8 +342,8 @@ fn a_resting_hare_lays_its_ears_flat() {
         f.shape.legs = 60;
         let mut r = Renderer::new_headless(240, 200).expect("a GPU adapter (try lavapipe, see the file header)");
         r.exposure.fixed = Some(300.0);
-        r.set_living(Living { figures: vec![f], ..Living::default() });
-        let px = r.render(&view, &Camera { centre: [12, 12, 10], scale: 2 });
+        r.set_living(in_cells(Living { figures: vec![f], ..Living::default() }));
+        let px = r.render(&view, &camera([12, 12, 10], 2));
         if let Ok(dir) = std::env::var("FV_TEST_PNG") {
             let file = std::io::BufWriter::new(std::fs::File::create(format!("{dir}/hare-{hint:?}-{ears}.png")).unwrap());
             let mut enc = png::Encoder::new(file, 240, 200);
@@ -351,7 +371,7 @@ fn a_face_does_not_show_through_a_wall() {
     let view = viewer.view_sim(&sim);
     let mut r = Renderer::new_headless(240, 200).expect("a GPU adapter (try lavapipe, see the file header)");
     r.exposure.fixed = Some(300.0);
-    let mut draw = |figures| { r.set_living(Living { figures, ..Living::default() }); r.render(&view, &Camera { centre: [12, 12, 10], scale: 2 }) };
+    let mut draw = |figures| { r.set_living(in_cells(Living { figures, ..Living::default() })); r.render(&view, &camera([12, 12, 10], 2)) };
     // (Its eye settles over the first few pictures.)
     for _ in 0..40 { draw(vec![]); }
     let bare = draw(vec![]);

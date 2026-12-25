@@ -609,13 +609,34 @@ mod tests {
     use fv_draw::{standin, Shape};
     use std::collections::HashSet;
 
+    /// Cells to ten centimetres. Figures and places here are in tens of
+    /// centimetres, whatever a cell is: [`frame`] and the like make cells of
+    /// them, and tens of centimetres of what comes back.
+    const N: usize = K as usize;
+    fn times(mut f: Figure, k: f32) -> Figure {
+        f.at = f.at.map(|v| v * k);
+        for j in &mut f.joints { *j = j.map(|v| v * k) }
+        f.size *= k;
+        for h in f.held.iter_mut().flatten() { h.size *= k }
+        f
+    }
+    fn drawn(v: &View, f: &Figure, look: FigureLook, clock: f32, stepped: bool) -> (Figure, Option<Vec<FigureDot>>) {
+        let f = times(f.clone(), K);
+        let d = super::frame(v, std::slice::from_ref(&f), look, 3.0, clock, stepped).pop().unwrap();
+        (times(d.figure.into_owned(), 1.0 / K), d.dots)
+    }
+    fn clear_of_ground(v: &View, base: [f32; 3], p: [f32; 3]) -> [f32; 3] { super::clear_of_ground(v, base.map(|v| v * K), p.map(|v| v * K)).map(|v| v / K) }
+    fn ground_at(v: &View, base: [f32; 3], x: f32, y: f32) -> f32 { Ground::new(v, base.map(|v| v * K)).at(x * K, y * K) / K }
+    /// The top of the column at `x`, of ground this high.
+    fn top_at(h: &impl Fn(f32) -> f32, x: f32) -> f32 { (h(((x * K).floor() + 0.5) / K) * K).round() / K }
+
     /// Bare ground, its top at height 5.
     fn field() -> View {
         use fv_core::{cell::Cell, rad::Sky, sim::Sim, substance::SOIL, view::Viewer, world::World};
         let t = fv_core::units::celsius(15);
-        let mut w = World::new(48, 48, 24, 3, t);
+        let mut w = World::new(48 * N, 48 * N, 24 * N, 3, t);
         let soil = Cell::solid_of(SOIL, 1000, 150, t, &w.subs.clone());
-        for y in 0..48 { for x in 0..48 { for z in 0..5 { w.set(x, y, z, soil) } } }
+        for y in 0..48 * N { for x in 0..48 * N { for z in 0..5 * N { w.set(x, y, z, soil) } } }
         Viewer::new().view_sim(&Sim::new(w, Sky::afternoon()))
     }
     /// The same rising one in three along +x, 8 high in the middle.
@@ -624,17 +645,17 @@ mod tests {
     fn slope(rise: f32) -> (View, impl Fn(f32) -> f32) {
         use fv_core::{cell::Cell, rad::Sky, sim::Sim, substance::SOIL, view::Viewer, world::World};
         let t = fv_core::units::celsius(15);
-        let mut w = World::new(48, 48, 24, 3, t);
+        let mut w = World::new(48 * N, 48 * N, 24 * N, 3, t);
         let soil = Cell::solid_of(SOIL, 1000, 150, t, &w.subs.clone());
         let h = move |x: f32| (8.0 + (x - 24.0) * rise).clamp(1.0, 20.0);
-        for y in 0..48 { for x in 0..48 { for z in 0..(h(x as f32 + 0.5).round() as usize).max(1) { w.set(x, y, z, soil) } } }
+        for y in 0..48 * N { for x in 0..48 * N { for z in 0..((top_at(&h, (x as f32 + 0.5) / K) * K) as usize).max(1) { w.set(x, y, z, soil) } } }
         (Viewer::new().view_sim(&Sim::new(w, Sky::afternoon())), h)
     }
     #[test]
     fn ground_is_what_can_be_stood_on() {
         let mut v = field();
         let base = [20.5, 20.5, 5.0];
-        let put = |v: &mut View, xs: std::ops::Range<usize>, z: usize, c: fn(&mut fv_core::view::ViewCell)| for y in 0..v.ny { for x in xs.clone() { let i = (z * v.ny + y) * v.nx + x; c(&mut v.cells[i]) } };
+        let put = |v: &mut View, xs: std::ops::Range<usize>, z: usize, c: fn(&mut fv_core::view::ViewCell)| for z in z * N..(z + 1) * N { for y in 0..v.ny { for x in xs.start * N..xs.end * N { let i = (z * v.ny + y) * v.nx + x; c(&mut v.cells[i]) } } };
         let wood = |c: &mut fv_core::view::ViewCell| c.kind = fv_core::view::SOLID;
         // West a branch clear overhead, then a step up; east a wall; far off a pond, then a dry hole.
         put(&mut v, 15..18, 7, wood);
@@ -642,8 +663,7 @@ mod tests {
         for z in 5..8 { put(&mut v, 23..27, z, wood) }
         put(&mut v, 36..40, 4, |c| { c.kind = AIR; c.water_mm = 90.0 });
         put(&mut v, 40..44, 4, |c| c.kind = AIR);
-        let g = Ground::new(&v, base);
-        assert_eq!([16.5, 9.9, 24.5, 38.5, 42.5].map(|x| g.at(x, 20.5)), [5.0, 6.0, 5.0, 5.0, 4.0]);
+        assert_eq!([16.5, 9.9, 24.5, 38.5, 42.5].map(|x| ground_at(&v, base, x, 20.5)), [5.0, 6.0, 5.0, 5.0, 4.0]);
     }
 
     fn hare(at: [f32; 3], hint: Hint, phase: f32) -> Figure {
@@ -669,8 +689,7 @@ mod tests {
         f
     }
     fn frame(v: &View, f: &Figure, clock: f32) -> (Figure, Option<Vec<FigureDot>>) {
-        let d = super::frame(v, std::slice::from_ref(f), FigureLook::PixelBare, 3.0, clock, true).pop().unwrap();
-        (d.figure.into_owned(), d.dots)
+        drawn(v, f, FigureLook::PixelBare, clock, true)
     }
     /// Its joints from where it stands (hundredths of a cell), which with the
     /// place on the grid are its outline.
@@ -744,7 +763,7 @@ mod tests {
             let (level, sloped) = (level.0, sloped.0);
             for foot in [Q::FL[3], Q::FR[3], Q::BL[3], Q::BR[3]] {
                 let (over, off) = (level.joints[foot][2] - 5.0, sloped.joints[foot][2] - h(sloped.joints[foot][0]));
-                assert!((over - off).abs() < SLACK + 0.3, "{who} {hint:?} turn {turn} pose {i}: a foot {off} over the slope, {over} over the level");
+                assert!((over - off).abs() < SLACK / K + 0.3, "{who} {hint:?} turn {turn} pose {i}: a foot {off} over the slope, {over} over the level");
             }
             let pitch = |g: &Figure| { let (p, q) = (g.joints[Q::HIPS], g.joints[Q::SHOULDERS]); (q[2] - p[2]) / (q[0] - p[0]).hypot(q[1] - p[1]) };
             let tilt = pitch(&sloped) - pitch(&level);
@@ -759,7 +778,7 @@ mod tests {
         }
         // Beside a wall or a drop, level.
         let level = frame(&flat, &hare([20.0, 24.0, 5.0], Hint::Flee, 0.0), 0.0).0;
-        assert_eq!(Ground::new(&flat, level.at).at(60.0, 24.0), 5.0);
+        assert_eq!(ground_at(&flat, level.at, 60.0, 24.0), 5.0);
     }
 
     #[test]
@@ -917,12 +936,13 @@ mod tests {
             let a = a as f32 * std::f32::consts::FRAC_PI_4;
             let f = Figure { dead: 1, facing: [a.cos(), a.sin()], size: 11.5, ..fawn([24.0, 24.0, h(24.0)], Hint::Rest, 0.0) };
             let (g, dots) = frame(&v, &f, 0.0);
-            for (p, _) in crate::figures::dots_at(g.at, 2.0, &dots.unwrap()) {
+            for (p, _) in crate::figures::dots_at(g.at.map(|v| v * K), 2.0 * K, &dots.unwrap()) {
+                let p = p.map(|v| v / K);
                 let q = clear_of_ground(&v, g.at, p);
-                let top = h(q[0].floor() + 0.5).round();
+                let top = top_at(&h, q[0]);
                 assert!(q[2] >= top - 1e-3, "heading {a}: {q:?} under {top}");
                 // And no further than it must.
-                assert!(q == p || q[2] < top + 0.2 || h(q[0].floor() - 0.5).round() < top, "heading {a}: {q:?} well over {top}");
+                assert!(q == p || q[2] < top + 0.2 || top_at(&h, q[0] - 1.0 / K) < top, "heading {a}: {q:?} well over {top}");
                 // On the same pixel.
                 assert!((q[0] - q[1] - p[0] + p[1]).abs() < 1e-3 && (q[0] + q[1] - 2.0 * q[2] - p[0] - p[1] + 2.0 * p[2]).abs() < 1e-3);
             }
@@ -1006,10 +1026,10 @@ mod tests {
         let base = [20.5, 20.5, 5.0];
         let with = |high: usize| {
             let mut v = field();
-            for y in 0..v.ny { for x in 23..25 { for z in 5..5 + high { let i = (z * v.ny + y) * v.nx + x; v.cells[i].kind = fv_core::view::SOLID } } }
+            for y in 0..v.ny { for x in 23 * N..25 * N { for z in 5 * N..(5 + high) * N { let i = (z * v.ny + y) * v.nx + x; v.cells[i].kind = fv_core::view::SOLID } } }
             v
         };
-        let tall = with(REACH as usize + 3);
+        let tall = with(REACH as usize / N + 3);
         let p = [23.4, 20.6, 5.2];
         assert_eq!(clear_of_ground(&with(0), base, p), p);
         assert_eq!(clear_of_ground(&tall, base, p), p);
@@ -1020,7 +1040,7 @@ mod tests {
         assert!((5.0..5.11).contains(&q[2]) && q[0] < 25.0, "{q:?}");
         // Hanging over a drop: left where it is.
         let mut v = field();
-        for y in 0..v.ny { for x in 23..30 { for z in 0..5 { let i = (z * v.ny + y) * v.nx + x; v.cells[i].kind = AIR } } }
+        for y in 0..v.ny { for x in 23 * N..30 * N { for z in 0..5 * N { let i = (z * v.ny + y) * v.nx + x; v.cells[i].kind = AIR } } }
         for z in [5.2, 4.5] { assert_eq!(clear_of_ground(&v, base, [23.4, 20.6, z]), [23.4, 20.6, z]) }
         // Off the edge of the view.
         let out = [-3.0, 20.6, 5.2];
@@ -1085,7 +1105,7 @@ mod tests {
                 let mut f = tit([20.0, 20.0, 12.0], Hint::Fly, 0.0);
                 (f.facing, f.joints) = (facing, vec![f.at; B::COUNT]);
                 for (side, w) in [(1.0, B::L_WING), (-1.0, B::R_WING)] { f.joints[w[2]] = [20.0 - side * facing[1] * tip[0], 20.0 + side * facing[0] * tip[0], 12.0 + tip[1]] }
-                super::frame(&v, std::slice::from_ref(&f), FigureLook::default(), 3.0, clock, true).remove(0).dots.expect("a picture")
+                drawn(&v, &f, FigureLook::default(), clock, true).1.expect("a picture")
             };
             let beats = |tip| (0..12).map(|b| look(tip, (b as f32 + 0.5) / BEAT)).collect::<Vec<_>>();
             let (folded, up, down) = (beats([0.1, 0.0]), beats([0.2, 0.9]), beats([0.9, -0.3]));
@@ -1114,8 +1134,7 @@ mod tests {
     }
 
     fn smooth(v: &View, f: &Figure) -> (Figure, Option<Vec<FigureDot>>) {
-        let d = super::frame(v, std::slice::from_ref(f), FigureLook::PixelBare, 3.0, 0.3, false).pop().unwrap();
-        (d.figure.into_owned(), d.dots)
+        drawn(v, f, FigureLook::PixelBare, 0.3, false)
     }
 
     /// On the move it is where it is and as it is, each frame; still, it has
@@ -1157,6 +1176,7 @@ mod tests {
         let person = Figure { plan: Plan::Biped, joints: vec![], ..hare([20.3, 20.1, 5.0], Hint::Walk, 0.3) };
         for f in [deer, person] { assert_eq!(frame(&v, &f, 0.0).0, f) }
         let f = hare([20.3, 20.1, 5.0], Hint::Flee, 0.3);
+        let f = times(f, K);
         let d = super::frame(&v, std::slice::from_ref(&f), FigureLook::Current, 3.0, 0.0, false);
         assert!(*d[0].figure == f && !d[0].small);
     }

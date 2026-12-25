@@ -12,6 +12,27 @@ use fv_draw::standin::{self, DEER};
 use fv_draw::{Figure, Hint, Living, Mark, Plan};
 use fv_render::{Camera, FigureLook, Renderer};
 
+/// Cells to ten centimetres. The figures and places here are in tens of
+/// centimetres, whatever a cell is: [`draw`] makes cells of them, and looks
+/// from so much further off that the picture is the same.
+const K: usize = 100 / fv_core::substance::CELL_MM as usize;
+
+/// A figure in tens of centimetres, in cells.
+fn in_cells(mut f: Figure) -> Figure {
+    let k = K as f32;
+    f.at = f.at.map(|v| v * k);
+    for j in &mut f.joints { *j = j.map(|v| v * k) }
+    f.size *= k;
+    for h in f.held.iter_mut().flatten() { h.size *= k }
+    f
+}
+
+/// Its bones' radii, in tens of centimetres.
+fn set_radii(r: &mut Renderer, id: u64, radii: Option<Vec<(f32, f32)>>) { r.set_figure_radii(id, radii.map(|v| v.into_iter().map(|(a, b)| (a * K as f32, b * K as f32)).collect())) }
+
+/// The camera on this place, in tens of centimetres, this many pixels to one at 10 cm cells.
+fn camera(centre: [i32; 3], scale: u32) -> Camera { Camera { centre: centre.map(|c| c * K as i32), scale: scale / K as u32 } }
+
 fn fnv(px: &[u8]) -> u64 {
     let mut h: u64 = 1469598103934665603;
     for b in px { h = (h ^ *b as u64).wrapping_mul(1099511628211) }
@@ -32,11 +53,11 @@ fn renderer() -> (Renderer, fv_core::view::View, String) { renderer_on(true) }
 /// The same on grass or on bare soil.
 fn renderer_on(grassy: bool) -> (Renderer, fv_core::view::View, String) {
     let t = fv_core::units::celsius(15);
-    let mut w = fv_core::world::World::new(24, 24, 20, 3, t);
+    let mut w = fv_core::world::World::new(24 * K, 24 * K, 20 * K, 3, t);
     let subs = w.subs.clone();
     let soil = Cell::solid_of(SOIL, 1000, 150, t, &subs);
     let grass = Cell::solid_of(GRASS, 1000, 400, t, &subs);
-    for y in 0..24 { for x in 0..24 { for z in 0..4 { w.set(x, y, z, soil) } w.set(x, y, 4, if grassy { grass } else { soil }) } }
+    for y in 0..24 * K { for x in 0..24 * K { for z in 0..5 * K { w.set(x, y, z, if z / K == 4 && grassy { grass } else { soil }) } } }
     let mut sim = Sim::new(w, Sky::afternoon());
     for _ in 0..5 { sim.step() }
     let v = Viewer::new().view_sim(&sim);
@@ -47,8 +68,8 @@ fn renderer_on(grassy: bool) -> (Renderer, fv_core::view::View, String) {
 }
 
 fn draw(r: &mut Renderer, v: &fv_core::view::View, figures: Vec<Figure>) -> Vec<u8> {
-    r.set_living(Living { figures, ..Living::default() });
-    r.render(v, &Camera { centre: [12, 12, 6], scale: 2 })
+    r.set_living(Living { figures: figures.into_iter().map(in_cells).collect(), ..Living::default() });
+    r.render(v, &camera([12, 12, 6], 2))
 }
 
 #[test]
@@ -99,18 +120,18 @@ fn a_figures_own_radii_take_effect_and_can_be_cleared() {
     let plain = draw(&mut r, &v, cast());
     // The deer (id 2) twice as thick in every bone.
     let thick: Vec<(f32, f32)> = Plan::Quadruped.bones().iter().map(|&(_, _, a, b, _)| (a * 30.0, b * 30.0)).collect();
-    r.set_figure_radii(2, Some(thick));
+    set_radii(&mut r, 2, Some(thick));
     let fat = draw(&mut r, &v, cast());
     assert_ne!(fat, plain);
-    r.set_figure_radii(2, None);
+    set_radii(&mut r, 2, None);
     assert_eq!(draw(&mut r, &v, cast()), plain);
-    r.set_figure_radii(2, Some(vec![(1.0, 1.0); 19]));
+    set_radii(&mut r, 2, Some(vec![(1.0, 1.0); 19]));
     r.clear_figure_radii();
     assert_eq!(draw(&mut r, &v, cast()), plain);
     // Unusable radii (NaN, infinite, zero, negative) are ignored: the deer
     // draws exactly as its plan has it, and nothing panics.
     for bad in [f32::NAN, f32::INFINITY, 0.0, -1.0] {
-        r.set_figure_radii(2, Some(vec![(bad, 1.0); 19]));
+        set_radii(&mut r, 2, Some(vec![(bad, 1.0); 19]));
         assert_eq!(draw(&mut r, &v, cast()), plain, "radius {bad}");
     }
 }
@@ -123,11 +144,11 @@ fn stills_for_review() {
     let (mut r, v, _) = renderer();
     for look in [FigureLook::Current, FigureLook::Pixel, FigureLook::PixelBare, FigureLook::PixelMin, FigureLook::PixelMinBig] {
         r.set_figure_look(look);
-        r.set_living(Living { figures: cast(), ..Living::default() });
+        r.set_living(Living { figures: cast().into_iter().map(in_cells).collect(), ..Living::default() });
         let mut big = Renderer::new_headless(480, 320).unwrap();
         big.set_figure_look(look);
-        big.set_living(Living { figures: cast(), ..Living::default() });
-        let px = big.render(&v, &Camera { centre: [12, 12, 6], scale: 4 });
+        big.set_living(Living { figures: cast().into_iter().map(in_cells).collect(), ..Living::default() });
+        let px = big.render(&v, &camera([12, 12, 6], 4));
         let f = std::fs::File::create(format!("{dir}/figure_look-{look:?}.png")).unwrap();
         let mut e = png::Encoder::new(std::io::BufWriter::new(f), 480, 320);
         e.set_color(png::ColorType::Rgba);
@@ -148,7 +169,7 @@ fn a_roof_of_coarse_blocks_keeps_the_dusk_glow_off() {
     sky.sun_dir[2] = -flat; // about 6° up
     r.set_sky(&sky);
     r.exposure.fixed = Some(300.0);
-    let slab = |x: i32| Block { at: [x, 0, 90], size: 24, faces: ALL_FACES, cell: ViewCell { kind: SOLID, ..ViewCell::default() }, tint: [1.0; 3] };
+    let slab = |x: i32| Block { at: [x, 0, 90].map(|v| v * K as i32), size: 24 * K as u8, faces: ALL_FACES, cell: ViewCell { kind: SOLID, ..ViewCell::default() }, tint: [1.0; 3] };
     let with = |blocks: Vec<Block>| View { cells: v.cells.clone(), colours: v.colours.clone(), bodies: Vec::new(), haze: Vec::new(), blocks, ..v };
     // Brightness of the pixels the figures cover.
     let shine = |r: &mut Renderer, v: &View| {
@@ -222,7 +243,7 @@ fn a_small_animal_holds_together() {
         let f = Figure { shape: fv_draw::Shape { ears: 0, ..Default::default() }, ..standin::quadruped(2, at, -0.8, 0.0, Hint::Stand, DEER) };
         let small = Figure { size: 2.0, joints: Vec::new(), marks: Vec::new(), ..f };
         // The trunk alone: every other bone too thin to show.
-        r.set_figure_radii(2, Some((0..19).map(|i| if i < 2 { (0.2, 0.2) } else { (1e-3, 1e-3) }).collect()));
+        set_radii(&mut r, 2, Some((0..19).map(|i| if i < 2 { (0.2, 0.2) } else { (1e-3, 1e-3) }).collect()));
         let (bare, px) = (draw(&mut r, &v, Vec::new()), draw(&mut r, &v, vec![small]));
         // Lit pixels that changed for the brighter or redder: the body, not its shadow.
         let on: Vec<bool> = px.chunks(4).zip(bare.chunks(4)).map(|(a, b)| a[0] as i32 - a[1] as i32 > b[0] as i32 - b[1] as i32 + 12).collect();
@@ -303,7 +324,7 @@ fn thin_legs_show_wherever_it_stands() {
     let mut radii = vec![(1.2, 1.4), (1.4, 1.35), (0.75, 0.45), (0.42, 0.48), (0.5, 0.26), (0.18, 0.12), (0.12, 0.08)];
     for _ in 0..2 { radii.extend([(0.5, 0.28), (0.24, 0.15), (0.13, 0.12)]) }
     for _ in 0..2 { radii.extend([(0.72, 0.36), (0.3, 0.16), (0.14, 0.12)]) }
-    r.set_figure_radii(2, Some(radii));
+    set_radii(&mut r, 2, Some(radii));
     let loose: Vec<usize> = (0..40).map(|k| {
         let at = [10.0 + k as f32 * 0.071, 14.0 - k as f32 * 0.053, 7.0];
         let f = Figure { marks: Vec::new(), ..standin::quadruped(2, at, -0.785, 0.0, Hint::Stand, [[240; 3]; 7]) };
@@ -328,7 +349,7 @@ fn a_foxs_black_legs_stay_apart() {
     let mut radii = vec![(0.8, 0.9), (0.9, 0.88), (0.55, 0.38), (0.36, 0.42), (0.42, 0.16), (0.38, 0.56), (0.56, 0.26)];
     for _ in 0..2 { radii.extend([(0.3, 0.17), (0.13, 0.1), (0.1, 0.09)]) }
     for _ in 0..2 { radii.extend([(0.45, 0.22), (0.16, 0.11), (0.1, 0.09)]) }
-    r.set_figure_radii(2, Some(radii));
+    set_radii(&mut r, 2, Some(radii));
     let shape = fv_draw::Shape { tail: 190, ears: 190, bushy_tail: true, ..Default::default() };
     let mut most = 0;
     for k in 0..16 { for p in 0..10 {
@@ -372,7 +393,7 @@ fn young_animals_hold_together() {
     let fox_s = fv_draw::Shape { tail: 190, ears: 0, bushy_tail: true, ..Default::default() };
     let roe_s = fv_draw::Shape { tail: 8, ears: 0, ..Default::default() };
     for (name, build, radii, shape, grown, k) in [0.3, 0.45, 0.72, 1.0].into_iter().flat_map(|k| [("fox", fox, &fox_r, fox_s, 6.8, k), ("roe", roe, &roe_r, roe_s, 11.5, k)]) {
-        r.set_figure_radii(2, Some(radii.iter().map(|&(a, b)| (a * k, b * k)).collect()));
+        set_radii(&mut r, 2, Some(radii.iter().map(|&(a, b)| (a * k, b * k)).collect()));
         let (mut apart, mut n) = (0, 0);
         for hint in [Hint::Stand, Hint::Walk, Hint::Run] { for turn in 0..8 { for p in 0..5 {
             let a = turn as f32 * std::f32::consts::FRAC_PI_4 - std::f32::consts::FRAC_PI_4;
@@ -554,24 +575,25 @@ fn a_flying_tit_stays_behind_leaves_in_front_of_it() {
     let up = 35;
     let scene = |clump: Option<(usize, usize)>| {
         let t = fv_core::units::celsius(15);
-        let mut w = fv_core::world::World::new(24, 24, 48, 3, t);
+        let mut w = fv_core::world::World::new(24 * K, 24 * K, 48 * K, 3, t);
         let subs = w.subs.clone();
         let (soil, leaf) = (Cell::solid_of(SOIL, 1000, 150, t, &subs), Cell::solid_of(LEAVES, 1000, 400, t, &subs));
-        for y in 0..24 { for x in 0..24 { for z in 0..5 { w.set(x, y, z, soil) } } }
+        for y in 0..24 * K { for x in 0..24 * K { for z in 0..5 * K { w.set(x, y, z, soil) } } }
+        let mut put = |x: usize, y: usize, z: usize| for i in 0..K { for j in 0..K { for k in 0..K { w.set(x * K + i, y * K + j, z * K + k, leaf) } } };
         // (`d` cells toward the camera each way, `side` across the view, 2
         // its middle. With or without, one is
         // under the bird, which is not the ground.)
         if let Some((d, side)) = clump {
-            for (x, y, z) in [(0, 0, 0), (1, 0, 0), (0, 1, 0), (0, 0, 1), (1, 1, 1)] { w.set(10 + side + d + x, 14 - side + d + y, up + d + z, leaf) }
+            for (x, y, z) in [(0, 0, 0), (1, 0, 0), (0, 1, 0), (0, 0, 1), (1, 1, 1)] { put(10 + side + d + x, 14 - side + d + y, up + d + z) }
         }
-        w.set(12, 12, up - 3, leaf);
+        put(12, 12, up - 3);
         let mut sim = Sim::new(w, Sky::afternoon());
         sim.step();
         Viewer::new().view_sim(&sim)
     };
     let (mut r, _, _) = renderer();
-    let cam = Camera { centre: [12, 12, up as i32], scale: 1 };
-    let mut shot = |v: &fv_core::view::View, f: Vec<Figure>| { r.set_living(Living { figures: f, ..Living::default() }); r.render(v, &cam) };
+    let cam = camera([12, 12, up as i32], 2);
+    let mut shot = |v: &fv_core::view::View, f: Vec<Figure>| { r.set_living(Living { figures: f.into_iter().map(in_cells).collect(), ..Living::default() }); r.render(v, &cam) };
     let bare = scene(None);
     let empty = shot(&bare, vec![]);
     // (In front of its body, and of its head or a wing to either side.)
@@ -690,7 +712,7 @@ fn a_small_fawns_spots_stay_apart() {
     for (size, measured) in [(4.6, false), (6.0, false), (7.5, false), (4.6, true), (6.0, true), (7.5, true)] {
         let (build, radii) = roe();
         let k = size / 11.5;
-        r.set_figure_radii(1, measured.then(|| radii.iter().map(|&(a, b)| (a * k, b * k)).collect()));
+        set_radii(&mut r, 1, measured.then(|| radii.iter().map(|&(a, b)| (a * k, b * k)).collect()));
         for hint in [Hint::Stand, Hint::Walk, Hint::Run, Hint::Flee] { for turn in 0..16 { for p in 0..4 {
         let a = turn as f32 * std::f32::consts::FRAC_PI_8;
         // (Toward and away it is a picture, with none.)
@@ -733,11 +755,12 @@ fn a_small_fawns_spots_do_not_show_through_things() {
         assert!(red(draw(&mut r, &v, vec![fawn.clone()])) >= 32, "turn {turn} {hint:?} {phase}: spots to hide");
         // A wall a cell thick, a cell clear of its near side.
         let (nx, ny) = (v.nx, v.ny);
-        let like = v.cells[(3 * ny + 20) * nx + 20];
+        let like = v.cells[(3 * K * ny + 20 * K) * nx + 20 * K];
+        let c = |i: usize| (i / K) as f32 + 0.5;
         let side = [-(a.sin()), a.cos()];
         let side = if side[0] + side[1] < 0.0 { [-side[0], -side[1]] } else { side };
-        for z in 5..14 { for y in 0..ny { for x in 0..nx {
-            let off = (x as f32 + 0.5 - at[0]) * side[0] + (y as f32 + 0.5 - at[1]) * side[1];
+        for z in 5 * K..14 * K { for y in 0..ny { for x in 0..nx {
+            let off = (c(x) - at[0]) * side[0] + (c(y) - at[1]) * side[1];
             if (2.2..3.3).contains(&off) { v.cells[(z * ny + y) * nx + x] = like }
         } } }
         assert_eq!(red(draw(&mut r, &v, vec![fawn])), 0, "turn {turn} {hint:?} {phase}: spots through a wall");
@@ -776,7 +799,7 @@ fn dusk_rim(figures: Vec<Figure>) -> (Vec<([u8; 3], [u8; 3])>, [f32; 3]) {
     let unit = |d: [f64; 3]| { let n = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt(); d.map(|c| (c / n * 65536.0) as i64) };
     r.set_sky(&Sky { sun_w_m2: 220, sun_dir: unit([0.35, -0.95, -0.15]), sky_w_m2: 25, ..Sky::NIGHT });
     r.exposure.fixed = Some(300.0);
-    let slab = |x: i32| Block { at: [x, 0, 90], size: 24, faces: ALL_FACES, cell: ViewCell { kind: SOLID, ..ViewCell::default() }, tint: [1.0; 3] };
+    let slab = |x: i32| Block { at: [x, 0, 90].map(|v| v * K as i32), size: 24 * K as u8, faces: ALL_FACES, cell: ViewCell { kind: SOLID, ..ViewCell::default() }, tint: [1.0; 3] };
     let v = View { bodies: Vec::new(), haze: Vec::new(), blocks: Vec::new(), ..v };
     r.set_block_group(7, vec![slab(200)]);
     let bare = draw(&mut r, &v, Vec::new());
