@@ -674,7 +674,9 @@ impl Sim {
                 let mut tally = Default::default();
                 self.bodies.detach_batch(w, &loose, &mut tally);
                 self.books.record(&tally);
+                let air = lv.note_air(w, self.bodies.cells().map(|(p, _, _)| crate::bodies::Bodies::cell_of(p)));
                 self.bodies.step(w, &mut self.books);
+                lv.take_written_air(w, air);
                 // Where pieces are, and below them, stays (or becomes) refined.
                 lv.hold = self.bodies.cells().map(|(p, _, _)| crate::bodies::Bodies::cell_of(p)).collect();
             });
@@ -695,15 +697,28 @@ impl Sim {
                 if !report.broke.is_empty() { let at: Vec<[usize; 3]> = report.broke.iter().map(|b| b.0).collect(); self.bodies.forget_chain(&at) }
                 self.bodies.propped += report.propped as u64;
                 self.bodies.record_only += report.record_only as u64;
+                // A loose piece holding cells of coarse bricks waits until
+                // those bricks are refined, as on the windows' path: lifted
+                // out of a coarse brick's cells, it left the brick's kept
+                // solids holding it still, and once refined the brick gave it
+                // back, so it was in the world twice (WO31 bug 59).
+                let b = crate::world::B;
+                let coarse_of = |p: &[usize; 3]| [(p[0] / b) as i32, (p[1] / b) as i32, (p[2] / b) as i32];
+                let (wait, loose): (Vec<_>, Vec<_>) = report.loose.into_iter().partition(|piece| piece.iter().any(|p| lv.is_coarse_key(coarse_of(p))));
+                let soon: Vec<[i32; 3]> = wait.iter().flatten().map(coarse_of).filter(|&k| lv.is_coarse_key(k)).collect();
+                lv.refine_soon.extend(soon);
+                lv.deferred += wait.len() as u64;
                 let mut tally = Default::default();
-                self.bodies.detach_batch(w, &report.loose, &mut tally);
+                self.bodies.detach_batch(w, &loose, &mut tally);
                 self.books.record(&tally);
             }
             // A sleeping piece in a coarse brick doesn't exchange with it
             // until the brick is refined (`hold`, at the coarse step's end).
             let b = crate::world::B;
             self.bodies.no_exchange = self.bodies.sleeping_cells().into_iter().filter(|q| lv.is_coarse_key([(q[0] / b) as i32, (q[1] / b) as i32, (q[2] / b) as i32])).collect();
+            let air = lv.note_air(w, self.bodies.cells().map(|(p, _, _)| crate::bodies::Bodies::cell_of(p)));
             self.bodies.step(w, &mut self.books);
+            lv.take_written_air(w, air);
             // Where sleeping pieces are, and below them, stays (or becomes)
             // refined: they exchange heat and gas with their cells. (Pieces
             // in flight touch no cells; landing, they write their cells

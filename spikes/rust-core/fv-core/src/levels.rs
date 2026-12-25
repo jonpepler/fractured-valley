@@ -3480,6 +3480,50 @@ impl Levels {
         windowed
     }
 
+    /// The air (gases and their heat) of the resident coarse bricks around
+    /// cells `near` (each one's brick and the bricks beside it), for
+    /// [`Levels::take_written_air`]: where pieces may land this tick.
+    pub fn note_air(&self, w: &World, near: impl Iterator<Item = [usize; 3]>) -> Vec<(usize, Vec<([Mass; GASES], Energy)>)> {
+        let b = crate::world::B as i64;
+        let mut slots = std::collections::BTreeSet::new();
+        for q in near {
+            let k = [q[0] as i64 / b, q[1] as i64 / b, q[2] as i64 / b];
+            for dz in -1..=1 { for dy in -1..=1 { for dx in -1..=1 {
+                if let Some(s) = w.index.slot([(k[0] + dx) as i32, (k[1] + dy) as i32, (k[2] + dz) as i32]) { if self.is_coarse[self.g_of(w, s)] { slots.insert(s); } }
+            }}}
+        }
+        slots.into_iter().map(|s| (s, w.cells[s * BRICK_CELLS..(s + 1) * BRICK_CELLS].iter().map(|c| (c.gas, c.energy)).collect())).collect()
+    }
+
+    /// The air pieces wrote into coarse bricks noted by [`Levels::note_air`]
+    /// (a piece landing writes its cells whole, its gas with them) goes to the
+    /// coarse level, whose air it is, and the cells' air is put back as it
+    /// was noted. A coarse brick's cells' air is only a view of the coarse
+    /// level's: written over, it was lost to the books, and a landing piece's
+    /// air went missing (WO31 bug 59, ~0.5 g for a cell of soil).
+    pub fn take_written_air(&mut self, w: &mut World, noted: Vec<(usize, Vec<([Mass; GASES], Energy)>)>) {
+        for (s, air) in noted {
+            let (ox, oy, oz) = w.brick_origin(s);
+            for (l, &(g0, e0)) in air.iter().enumerate() {
+                let i = s * BRICK_CELLS + l;
+                let c = w.cells[i];
+                if c.gas == g0 && c.energy == e0 { continue }
+                let (lx, ly, lz) = World::local_xyz(l);
+                let ci = self.cidx((ox + lx) / R, (oy + ly) / R, (oz + lz) / R);
+                for k in 0..GASES { self.coarse[ci][k] += c.gas[k].0 - g0[k].0 }
+                self.coarse[ci][ENERGY] += c.energy.0 - e0.0;
+                w.cells[i].gas = g0;
+                w.cells[i].energy = e0;
+            }
+            // As `write_kept`'s ghosts: unstepped, and mid coarse step put back
+            // as noted, whatever was written (a landing's solids too).
+            let r = s * BRICK_CELLS..(s + 1) * BRICK_CELLS;
+            w.next[r.clone()].copy_from_slice(&w.cells[r.clone()]);
+            if let Ok(k) = self.coarse_list.binary_search(&s) { self.saved[k * BRICK_CELLS..(k + 1) * BRICK_CELLS].copy_from_slice(&w.cells[r]) }
+            if self.p.sparse { let g = self.g_of(w, s); self.note_geo(w, g) }
+        }
+    }
+
     /// Which of the world's resident bricks (by slot) are coarse.
     pub fn coarse_slots(&self, w: &World) -> Vec<bool> { (0..w.bricks()).map(|s| self.is_coarse[self.g_of(w, s)]).collect() }
 
