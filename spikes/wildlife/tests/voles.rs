@@ -53,3 +53,25 @@ fn a_modest_take_stands_in_for_natural_deaths() {
     println!("voles at the end of September: unhunted {} g, hunted {} g", free / 1000, hunted / 1000);
     assert!(hunted * 100 >= free * 90, "{hunted} of {free}");
 }
+
+/// Known gap, expected to fail (`fv-soak/known-gaps/wo26-wildlife.tsv`): voles have good and bad years. On 25 km2 of farmland in southern
+/// England they ran a four-year cycle whose peaks were 14 times its lows (Tapper 1979 [S, abstract]). Ours come back to the same number
+/// each spring, and hunters take only voles that would have died anyway, so no cycle can come from them. How far they should swing in a
+/// valley like this isn't settled; twofold is the least that would count as good and bad years [U].
+#[test]
+#[should_panic(expected = "every year is the same for voles")]
+fn voles_have_good_and_bad_years() {
+    let mut s = Sim::new(2, 48, 48);
+    s.close_books();
+    let mut b = Grazer;
+    // (The most there are in each of five years, the first left out.)
+    let mut most = [0i64; 6];
+    while s.day() < 6 * 365 {
+        s.step(&mut b);
+        let y = (s.day() / 365).min(5) as usize;
+        most[y] = most[y].max(s.valley.tiles.iter().map(|t| t.voles).sum::<i64>() / 1_000);
+    }
+    let (lo, hi) = (*most[1..].iter().min().unwrap(), *most[1..].iter().max().unwrap());
+    println!("the most voles each year (g): {:?}", &most[1..]);
+    assert!(hi >= lo * 2, "every year is the same for voles: {lo} to {hi} g at the peak");
+}
