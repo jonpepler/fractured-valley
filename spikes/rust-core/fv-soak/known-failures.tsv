@@ -10,10 +10,10 @@
 water_below_freezing_stays_liquid	water_unfrozen	below freezing|in normal air|lit: false|front: 0 }	engine (ruled 22:28: add freezing)	repros/2026-12-22-no-ice	11	2026-12-22
 winter_grass_holds_water_below_freezing	native-only	(matches no soak failure)	engine (ruled 22:28: add freezing)	repros/2026-12-22-no-ice	11	2026-12-24
 burning_stem_freezes_itself	temp_range	surface -|(kindling)|lit: true	engine (bug 15: a burning cell pays out more heat than it holds)	repros/2026-12-23-lit-edge-stem-cold	15	2026-12-23
-burning_stem_freezes_itself	water_unfrozen	below freezing|(kindling)|!front: 0 }	engine (bug 15: a burning cell pays out more heat than it holds)	repros/2026-12-23-lit-edge-stem-cold	15	2026-12-23
 thick_landed_block_keeps_air_inside	gas_density	µg of gas in 0 ml|(iron)	engine (bug 12: a landed block's shut-in cells)	repros/2026-12-22-landed-block-air	12	2026-12-22
 block_landed_on_grass_keeps_air_inside	gas_density	of gas in 10 ml|(radioactive ore)	engine (bug 12: air left in landed blocks)	repros/2026-12-22-landed-block-air	12	2026-12-22
 block_landed_on_grass_keeps_air_inside	gas_density	of gas in 250 ml|(brick)	engine (bug 12: air left in landed blocks)	repros/2026-12-22-landed-block-air	12	2026-12-22
+burning_stem_freezes_itself	water_unfrozen	below freezing|(kindling)|!front: 0 }	engine (bug 15: a burning cell pays out more heat than it holds)	repros/2026-12-23-lit-edge-stem-cold	15	2026-12-23
 builds_still_lose_air_after_the_wind_changes	air_drift	open air thin at 	engine (bug 19: valley air thins in one place and piles up in another)	repros/2026-12-23-valley-air-vanishes	19	2026-12-23
 builds_still_lose_air_after_the_wind_changes	air_drift	open air dense at 	engine (bug 19: valley air thins in one place and piles up in another)	repros/2026-12-23-valley-air-vanishes	19	2026-12-23
 a_falling_wisp_brings_no_air_down_with_it	air_drift	open air very dense at 	engine (bug 28: a falling piece brings a cell of air down with it)	repros/2026-12-24-falling-piece-carries-air	28	2026-12-24
@@ -37,6 +37,5 @@ a_valley_saved_after_growth_plays_on_the_same	reload	ticks after the load in its
 a_burnt_scrap_of_grass_stays_warm_in_warm_air	temp_range	surface -|(grass)|water: Mass(0)|front: 65535	engine (bug 57: grass burnt away in one tick leaves a frozen scrap)	runs/host-p10/repros/2026-12-24-temp-range-surface-grass-cold-seed6601107	57	2026-12-24
 air_a_sinking_tuft_brings_down_does_not_go_into_full_water	gas_density	of gas in 0 ml|substance 0 (nothing), mostly air|water: Mass(1000000000)	engine (bug 56: a sunken piece's air is put into a cell full of water)	runs/host-p8/repros/2026-12-24-gas-density-gas-seed6320681	56	2026-12-24
 a_pile_presses_no_piece_deeper_into_a_resting_one	deep_sleep	a moving piece is |and not getting less	engine (bug 58: a pile presses a piece deeper into a resting one)	runs/host-b13/repros/2026-12-24-deep-sleep-not-less-seed6700978	58	2026-12-24
-grass_stops_burning_when_its_flame_goes_out	temp_range	surface -|(grass)|!front: 65535|!front: 0 }	engine (bug 48: a cell keeps gasifying after its flame is out)	runs/host-p2/repros/2026-12-24-temp-range-lit-grass-cold-seed5003827	48	2026-12-24
 soil_that_falls_from_coarse_ground_is_not_doubled	native-only	(matches no soak failure)	engine (bug 59: soil falling from coarse ground is in the world twice)	(in the test)	59	2026-12-24
 air_stays_level_round_a_walker_in_the_wind	native-only	(matches no soak failure)	engine (bug 19: air empties along the edge of finely held ground)	(in the test)	19	2026-12-25
