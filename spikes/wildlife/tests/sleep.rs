@@ -8,22 +8,22 @@ use fv_wildlife::units::*;
 use std::collections::BTreeMap;
 
 #[test]
-fn adults_sleep_every_day() { all_sleep(3, 64, &[(ROE_I, 6), (HARE_I, 12), (TIT_I, 20)], false); }
+fn adults_sleep_every_day() { all_sleep(3, 64, &[(ROE_I, 6), (HARE_I, 12), (TIT_I, 20)]); }
 
-/// Crowded in January with patch foraging on (the soak's bugs 21 and 22): hungry roe grazed round the
+/// Crowded in January (the soak's bugs 21 and 22): hungry roe grazed round the
 /// clock for days, and hares walked a step to cover and a step back all night.
 #[test]
-fn crowded_and_hungry_animals_still_sleep() { all_sleep(979_719, 40, &[(ROE_I, 14), (HARE_I, 20)], true); }
+fn crowded_and_hungry_animals_still_sleep() { all_sleep(979_719, 40, &[(ROE_I, 14), (HARE_I, 20)]); }
 
 /// In a valley with no wood in sight nobody slept: a drowsy animal waited for cover to walk to (the
 /// soak's bug 23).
 #[test]
 fn animals_sleep_where_there_is_no_cover() {
     let bare = |s: &mut Sim| for t in &mut s.valley.tiles { t.hab = fv_wildlife::world::Habitat::Open; t.veg[2] = 0; };
-    all_sleep_in(5, 40, &[(ROE_I, 4), (HARE_I, 8), (TIT_I, 10)], false, bare);
+    all_sleep_in(5, 40, &[(ROE_I, 4), (HARE_I, 8), (TIT_I, 10)], bare);
 }
 
-/// Great tits find food by sight. With patch foraging off they fed in the dark, and in January some
+/// Great tits find food by sight. They once fed in the dark, and in January some
 /// never slept (the soak's bug 23).
 #[test]
 fn great_tits_do_not_feed_in_the_dark() {
@@ -91,11 +91,10 @@ fn starving_hares_still_sleep() {
     assert!(h.len() == 6 && h.iter().all(|&h| h >= 2), "{h:?}");
 }
 
-fn all_sleep(seed: u64, size: i32, who: &[(u8, u32)], patch: bool) { all_sleep_in(seed, size, who, patch, |_| ()) }
+fn all_sleep(seed: u64, size: i32, who: &[(u8, u32)]) { all_sleep_in(seed, size, who, |_| ()) }
 
-fn all_sleep_in(seed: u64, size: i32, who: &[(u8, u32)], patch: bool, change: impl Fn(&mut Sim)) {
+fn all_sleep_in(seed: u64, size: i32, who: &[(u8, u32)], change: impl Fn(&mut Sim)) {
     let mut s = Sim::new(seed, size, size);
-    s.sw.patch_foraging = patch;
     change(&mut s);
     let (w, h) = (s.valley.width_cm(), s.valley.height_cm());
     let mut k = 0u64;

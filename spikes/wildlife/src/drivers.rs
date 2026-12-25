@@ -34,3 +34,27 @@ impl Brain for Grazer {
         }
     }
 }
+
+/// A small wood in May, for checks of saves and hashes in the breeding season: great tits on eggs that hatch within days, with deer, hares
+/// and foxes about, all with minds. (The valley is run to May empty, which is quick.)
+pub fn nesting(seed: u64) -> (Sim, crate::brain::MindBrain) {
+    use crate::species::*;
+    let mut s = Sim::new(seed, 64, 64);
+    while s.day() < 125 { s.step(&mut Grazer); }
+    let (w, h) = (s.valley.width_cm() as u64, s.valley.height_cm() as u64);
+    let mut k = 0u64;
+    for (sp, n) in [(ROE_I, 3u32), (HARE_I, 4), (FOX_I, 2), (TIT_I, 10)] {
+        for j in 0..n {
+            k += 1;
+            let at = |i, m: u64| (hash(seed, k, i, 0xf0) % m) as i32;
+            s.place(sp, j % 2 == 0, ALL[sp as usize].mature_d + 100, at(1, w), at(2, h));
+        }
+    }
+    let t = s.tick;
+    for (j, a) in s.animals.iter_mut().filter(|a| a.sp == TIT_I && a.female).enumerate() { a.preg_n = 7; a.preg_due = t + DAY * (1 + j as u32 % 3); }
+    s.close_books();
+    let mut b = crate::brain::MindBrain::new();
+    b.bounded = true;
+    b.adopt(&s);
+    (s, b)
+}

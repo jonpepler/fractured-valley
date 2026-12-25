@@ -23,7 +23,6 @@ fn main() {
         }
     }
     s.close_books();
-    s.sw.patch_foraging = !args.iter().any(|a| a == "off");
     let mut b = MindBrain::new();
     b.bounded = args.iter().any(|a| a == "bounded");
     b.adopt(&s);

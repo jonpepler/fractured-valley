@@ -1,5 +1,5 @@
-//! Diagnosis: what foxes try to eat and get, with or without patch foraging.
-//! `diag_pfox DAYS SEED [foraging]`. Per fox per day: ticks by intent/food, mg got by food,
+//! Diagnosis: what foxes try to eat and get.
+//! `diag_pfox DAYS SEED`. Per fox per day: ticks by intent/food, mg got by food,
 //! mean intake share and searched share on vole ticks, rate_avg, condition.
 use fv_wildlife::body::{Food, Intent};
 use fv_wildlife::brain::MindBrain;
@@ -25,7 +25,6 @@ fn main() {
     }
     s.close_books();
     let mut b = MindBrain::new();
-    s.sw.patch_foraging = a.iter().skip(3).any(|x| x == "foraging");
     b.adopt(&s);
     for d in 0..days {
         let mut tally: BTreeMap<String, u64> = Default::default();
@@ -59,7 +58,7 @@ fn main() {
                 }
             }
         }
-        let foxes: Vec<String> = s.animals.iter().filter(|x| x.sp == FOX_I).map(|x| { let ra = b.minds.iter().find(|m| m.id == x.id).map_or(0, |m| m.rate_avg); format!("id{} c{} ra{}", x.id, x.condition(), ra) }).collect();
+        let foxes: Vec<String> = s.animals.iter().filter(|x| x.sp == FOX_I).map(|x| { let ra = b.minds.iter().find(|m| m.id == x.id).map_or(0, |m| m.rate()); format!("id{} c{} ra{}", x.id, x.condition(), ra) }).collect();
         println!("day {} {:?}", d + 1, foxes);
         println!("  ticks {:?}", tally);
         println!("  got   {:?}", got);

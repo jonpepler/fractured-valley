@@ -55,3 +55,16 @@ fn a_run_saved_under_snow_goes_on_exactly() {
     for _ in 0..2 * DAY { s.step(&mut b); s2.step(&mut b2); }
     assert_eq!(s.state_hash(), s2.state_hash());
 }
+
+/// When deep snow hides the grass, hares turn to bark and twigs as they grow hungry (`brain::wear_ticks`). (They once held out for food as good as the grass had been,
+/// walked 11 hours a day looking for it, and half of them starved in ten days.)
+#[test]
+fn hares_turn_to_bark_when_snow_hides_the_grass() {
+    let (s, _) = winter(Winter::Lyneham, 380);
+    let starved = s.stats.deaths[HARE_I as usize][0];
+    let fat: Vec<i64> = s.animals.iter().filter(|a| a.sp == HARE_I).map(|a| a.condition()).collect();
+    println!("hares starved in the snow (left {}): {starved}; fat of the rest {fat:?}", s.count(HARE_I));
+    assert_eq!(starved, 0);
+    assert!(fat.iter().sum::<i64>() / fat.len() as i64 > 500, "{fat:?}");
+    assert_eq!((s.mass_gap(), s.energy_gap()), (0, 0));
+}

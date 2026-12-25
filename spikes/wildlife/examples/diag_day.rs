@@ -10,5 +10,5 @@ fn main() {
         let Some(i) = s.index_of(n(3)) else { println!("gone"); break }; let x = &s.animals[i];
         let Some(w) = b.minds.iter().find(|w| w.id == n(3)) else { continue };
         let k = format!("{} | {} search {}", format!("{:?}", x.intent).chars().take_while(|c| *c != '{').collect::<String>(), w.mind.last.why.chars().take(90).collect::<String>(), w.quest.is_some());
-        if k != last { if w.mind.last.why.contains("what I see") { println!("     seen {:?}", w.mind.last.percepts.iter().map(|p| (p.entity, p.kind, p.x, p.y)).collect::<Vec<_>>()); } println!("  {} ticks | {:5.2} h fat {} arousal {} stress {} searched {} m at {},{} avg {} {k}", s.tick - since, (s.tick % DAY) as f64 / 240., x.condition(), w.mind.mods.arousal, w.mind.mods.stress, w.searched / 100, x.x / 800, x.y / 800, w.rate_avg); last = k; since = s.tick; } }
+        if k != last { if w.mind.last.why.contains("what I see") { println!("     seen {:?}", w.mind.last.percepts.iter().map(|p| (p.entity, p.kind, p.x, p.y)).collect::<Vec<_>>()); } println!("  {} ticks | {:5.2} h fat {} arousal {} stress {} searched {} m at {},{} avg {} {k}", s.tick - since, (s.tick % DAY) as f64 / 240., x.condition(), w.mind.mods.arousal, w.mind.mods.stress, 0, x.x / 800, x.y / 800, w.rate()); last = k; since = s.tick; } }
 }

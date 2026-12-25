@@ -205,15 +205,14 @@ pub const TIT: Species = Species {
     diet: Diet { grass: 0, browse: 0, shoot: 0, bark: 0, seed: 700, voles: 0, insects: 900, worms: 0, rabbits: 0, fruit: 0, carrion: 0, prey: [0; 4] },
     walk_cm: 13_500, forage_cm: 300, run_cm: 13_500, sight_cm: 5_000, hear_cm: 10_000,
     mature_d: 300, max_age_d: 9 * 365, litter: (6, 12), first_litter: (6, 12), broods: 1, gestation_d: 14, birth_from_d: 120, birth_to_d: 160,
-    born_lean_mg: 400, born_fat_mg: 20, wean_d: 35, breed_fat: 300, territorial: true, social: false,
+    born_lean_mg: 400, born_fat_mg: 20, wean_d: crate::brain::NESTLING_D + crate::brain::FAMILY_D, breed_fat: 300, territorial: true, social: false,
 };
 
 /// A mammal that hunts (takes live prey) raises its young at a den: the mother comes back to
 /// suckle them, then the parents bring food (red fox:
 /// cubs stay below ground about 3–4 weeks, are fed solids from about 4 weeks and provisioned to
 /// about 3–4 months [U: Macdonald 1987; Harris & Baker 2001]).
-/// **Intake by food density (a Holling type II functional response; behind
-/// `Switches::patch_foraging`).** A bite takes `bite_mg × D / (D + D½)` of a food, D its
+/// **Intake by food density (a Holling type II functional response).** A bite takes `bite_mg × D / (D + D½)` of a food, D its
 /// amount on the tile: on sparse food an animal spends longer finding each mouthful, so intake per
 /// tick falls as a patch is grazed down. This is what makes leaving a patch pay (Charnov 1976's
 /// marginal value theorem needs a falling rate; with a constant bite until the tile is bare, the
@@ -226,11 +225,15 @@ pub const TIT: Species = Species {
 /// type II responses (Holling 1959 [S])].
 /// (Refitted with search depletion, `world::Searched`: roe and hare D½ cut to a quarter, so their
 /// winter feeding stays near the budgets once what they find on a tile is less than what stands.)
+///
+/// Great tit on insects 3,840 [D]: at the 960 mg a tile of small bugs and spiders in a February wood it gets 4 mg a
+/// tick, as of seed (`sim::SEED_MG_TICK`: winter days are spent feeding on both), and at the caterpillar
+/// peak (37 g a tile) nine tenths of a full bite, a caterpillar in the bill each tick.
 pub const HALF_MG: [[i64; 5]; 4] = [
     [10 * TILE_M2 * MG, 5 * TILE_M2 * MG / 2, 5 * TILE_M2 * MG / 2, 0, 0],  // roe
     [5 * TILE_M2 * MG, 5 * TILE_M2 * MG / 2, 5 * TILE_M2 * MG / 2, 0, 0],   // hare
     [0, 0, 0, 6_400, 3_200],                                          // fox: voles ~0.1 g/m², insects
-    [0, 0, 10 * TILE_M2 * MG, 0, 1_280],                              // great tit: mast, caterpillars
+    [0, 0, 10 * TILE_M2 * MG, 0, 3_840],                              // great tit: mast; insects, below
 ];
 /// The functional response's share (per mille) of a full bite at `d` mg of patch food `fk`.
 #[inline]
@@ -259,10 +262,12 @@ pub fn intake_pm(sp: u8, fk: usize, d: i64) -> i64 {
         let full = ALL[sp as usize].bite_mg.max(1);
         return d * 1000 / (d + h) * full.min(crate::sim::BEETLE_MG_TICK) / full;
     }
-    d * 1000 / (d + h)
+    // (A bird's seed: one at a time, however much lies there.)
+    let share = d * 1000 / (d + h);
+    if fk == 2 && ALL[sp as usize].plan == Plan::Bird { share.min(crate::sim::SEED_MG_TICK * 1000 / ALL[sp as usize].bite_mg.max(1)) } else { share }
 }
 
-/// **How fast a forager searches out a tile (`world::Searched`, with `Switches::patch_foraging`):**
+/// **How fast a forager searches out a tile (`world::Searched`):**
 /// ticks of foraging on one 8 m tile to find about two thirds of its easy food, per species and
 /// patch food (GRASS, BROWSE, SEED, VOLES, INSECTS):
 /// - roe deer: browse 10 min, seed and mast 20 min, grass and herbs 30 min [U; roe are concentrate
@@ -281,7 +286,7 @@ pub const SEARCH_TICKS: [[i64; 5]; 4] = [
     [1, 1, 1, 40, 120],
     [1, 1, 60, 1, 60],
 ];
-/// **Forbs in the open herb layer (with `Switches::patch_foraging`).** The herb layer (`Tissue::
+/// **Forbs in the open herb layer.** The herb layer (`Tissue::
 /// Grass`, "grass and forbs") of meadow and open ground holds forbs (and, on the open ground's
 /// arable stand-in, crop and weed leaves) that roe deer select, while they take little grass:
 /// roe are concentrate selectors whose diet is browse and forbs, graminoids a small share
@@ -307,7 +312,7 @@ pub fn herb_weight(sp: u8, fk: usize, hab: crate::world::Habitat, diet: i64) -> 
 pub fn search_slot(sp: u8, fk: usize) -> usize {
     if fk >= 5 { usize::MAX } else if fk == 2 && sp != TIT_I { crate::world::MAST_SLOT } else if fk == 0 && sp == ROE_I { crate::world::FORB_SLOT } else { fk }
 }
-/// **Forage quality by maturity, for the patch value (with `Switches::patch_foraging`; roe deer
+/// **Forage quality by maturity, for the patch value (roe deer
 /// only).** Young leaves, shoots and forbs are more digestible than mature ones, and herbivores
 /// prefer forage at its younger stage (the forage maturation hypothesis, Fryxell 1991, Am. Nat.
 /// 138: 478–498 [S]); roe select the most digestible plant parts of the season (Tixier et al.

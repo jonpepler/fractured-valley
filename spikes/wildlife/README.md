@@ -10,7 +10,7 @@ cargo run --release --example long -- SEED SIZE YEARS OUTDIR           # long ru
 cargo run --release --example record -- --minds ...                   # CPU clip; GPU clips: render/ (own workspace)
 ```
 
-Status: bodies, books, minds (mind lab), predation, the open edge, saves, measures and drawing are in. Switches `open_edge`, `patch_foraging` and bounded minds (`WILD_BOUNDED=1`) are off by default; population gates (8 seeds × 20 years) are running. Off by default: nothing in the engine or the mind lab uses this crate.
+Status: bodies, books, minds (mind lab), predation, the open edge, saves, measures and drawing are in. Switches `open_edge`, `winter` and bounded minds (`WILD_BOUNDED=1`) are off by default; foraging by rate is always on (since 24 Dec 2026); population gates (8 seeds × 20 years) are running. Off by default: nothing in the engine or the mind lab uses this crate.
 
 | Module | What |
 |---|---|
@@ -24,3 +24,17 @@ Status: bodies, books, minds (mind lab), predation, the open edge, saves, measur
 | `measure` | Census, home ranges (MCP, kernel), CV, trends, density dependence, gate reports, seed sweeps |
 | `draw` | Animals as `fv_draw` figures (shapes, coat marks, gait hints) for the CPU recorder and the GPU `render/` crate |
 | `drivers` | A test driver that sees world truth. Not behaviour, never in a gate |
+
+## Feeding, sleep and broods (24 December 2026)
+
+- **One rule for when to move on.** Every animal leaves a patch when it pays less than the animal's own long-run rate of feeding, walking and hungry waiting counted at nothing (Charnov 1976). It judges other ground by what stands there, and ground it fed at in the last day by what it found itself.
+- **Sleep is the mind's:** when to lie down and when to wake are weighed there against hunger and the hour. The body only counts how long it has been awake. A sleeping animal thinks every 8 minutes, unless something could wake it.
+- **Hungry animals settle for less, sooner** (`brain::wear_ticks`): what an animal expects of its ground wears off faster the hungrier it feels. With 26 cm of snow on the grass, hares used to hold out for three days beside bark and twigs, and half of them starved. The other half of it (`BETTER_PM`): an animal leaves food for clearly better it can see, or hungry hares settle on ground already picked over.
+- **No favourite direction:** things that look equally good are taken in an order of the animal's own.
+- **Memory:** at most 24 places an animal, 60 for a fox.
+- **Broods:** eggs hatch over two or three days; the chick begging hardest is fed first, not always; parents feed their young until 39 days, while the young still follow them.
+- **Foxes changed too:** they rank food by what they can find, not by what stands there; voles safe in their burrows no longer count in how fast a hunting fox bites; a fox stops eating when full, and a meal keeps it from hunting again at once.
+- **Digestion, all species:** a small gut no longer empties many times too fast. Before, only milk in the young was spared this; great tits ate 3.6 times their need and burnt the rest.
+- **Outside the mind still, to be replaced by the mind's own (owner's decision 25):** what an animal expects of its ground and whether a food is worth eating, where it searches when nothing is, parents keep within 150 m of the nest and search around it, a chick's hunger is read straight into its mother's, chicks full enough don't beg and which chick gapes first is worked out from their bodies (nestlings have no mind yet), a fox's meal at a kill stops where its body's hunger would, and young follow their parents. Each has an expected-failure test with a date (`brain::mind_inputs_tests`, `sim::meal_tests`; list in `rust-core/fv-soak/known-gaps/wo26-wildlife.tsv`). Older rules outside the mind that this change leaves as they were have no test yet: fawns and leverets lying up and their mothers' visits, a fox walking home with food, the walk to cover to roost, and flight at the last moment. A full gut also stops a meal: that part is the body's.
+- **Without a source, all marked [U] in the code:** the span of the long-run rate (a quarter of the time an animal can fast), how fast a remembered ground fades (roe deer measured: the pull of a place halves every 5.6 days, Ranc et al. 2021), how many patches it remembers feeding at, how fast hunger lowers its standards (the cube of 1 - hunger, never under 7 h of foraging: the floor is there for great tits, some of which starved in July and January with 4 h or less, judging by the picked-over patch they were on), how long awake makes it as tired as can be, and the sleep pace.
+- **Stability checks, not measurements:** the limits in `tests/winter_tits.rs`, `summer_tits.rs`, `better_ground.rs` and `grazers.rs`. The one measured limit there is an expected failure: winter tits feed 80-90 % of the day (Gibb, second-hand); ours about 7.5 h, which is too long if his day is sunrise to sunset (8.0 h) and too short if it is first to last light (9.6 h).

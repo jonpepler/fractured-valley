@@ -1,12 +1,11 @@
 //! Animals on ground that is the same everywhere don't all drift one way. Every great tit once went to the furthest north-west of
-//! the patches that looked equally good: in a full valley of 80 they moved 220 m that way in
-//! 18 days on average, and crowded into two thirds of the ground.
+//! the patches that looked equally good: in full valleys all 80 crowded towards one edge, moved 500 m in 18 days on
+//! average, picked that ground over, and in January a third of them starved with most of the woods hardly searched.
 use fv_wildlife::{brain::MindBrain, sim::Sim, species::*, units::*, world::Habitat};
 
 #[test]
 fn great_tits_in_an_even_wood_do_not_drift() {
     let mut s = Sim::new(8, 100, 100);
-    s.sw.patch_foraging = true;
     for t in &mut s.valley.tiles { t.hab = Habitat::Wood; t.veg[4] = 1_000_000; t.insects = 300; }
     let w = s.valley.width_cm();
     for k in 0..36 { s.place(TIT_I, k % 2 == 0, 400, w * (k % 6 + 1) / 7, w * (k / 6 + 1) / 7); }

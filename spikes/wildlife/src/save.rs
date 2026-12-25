@@ -20,7 +20,7 @@
 //!
 //! Version 1 writes four sections, in this order, and needs all four:
 //!
-//! - `WRLD`: seed `u64`, tick `u32`, switches `u32` (bit 0: open edge; bit 1: patch foraging; other bits refused).
+//! - `WRLD`: seed `u64`, tick `u32`, switches `u32` (bit 0: open edge; bits 2 and up: the winter; other bits refused).
 //! - `VALY`: valley seed `u64`, w `i32`, h `i32`; then `w × h` tiles in row order, each: habitat
 //!   `u8`, z `i32`, veg `6 × i64` (fruit, version 5), reserve, voles, insects, worms, worms
 //!   taken tonight (both version 5), voles taken today (version 3), rabbits, rabbits taken today
@@ -61,7 +61,7 @@ use crate::units::{Mass, SUBS};
 use crate::world::{Books, Cache, Carcass, Habitat, Searched, Tile, Valley, HABITATS, NT};
 
 pub const MAGIC: &[u8; 8] = b"FVWILDK1";
-pub const VERSION: u32 = 11;
+pub const VERSION: u32 = 12;
 
 /// A section beyond the world's own: a four-byte tag and its payload.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -144,8 +144,8 @@ pub fn load_with(bytes: &[u8]) -> Result<(Sim, Vec<Section>), String> {
     let seed = w.u64()?;
     let tick = w.u32()?;
     let bits = w.u32()?;
-    if bits & !7 != 0 { return Err(format!("unknown switches {bits:#x}")); }
-    let sw = Switches { open_edge: bits & 1 != 0, patch_foraging: bits & 2 != 0, winter: crate::climate::Winter::from_bits(bits >> 2).ok_or("unknown winter")? };
+    if bits & !5 != 0 { return Err(format!("unknown switches {bits:#x}")); }
+    let sw = Switches { open_edge: bits & 1 != 0, winter: crate::climate::Winter::from_bits(bits >> 2).ok_or("unknown winter")? };
     w.end("WRLD")?;
 
     let mut v = Reader { b: parts[1].1, at: 0 };
@@ -196,10 +196,10 @@ fn section(out: &mut Vec<u8>, tag: &[u8; 4], f: impl FnOnce(&mut Vec<u8>)) {
 }
 
 fn world_part(w: &mut Vec<u8>, sim: &Sim) {
-    let Switches { open_edge, patch_foraging, winter } = sim.sw;
+    let Switches { open_edge, winter } = sim.sw;
     put_u64(w, sim.seed);
     put_u32(w, sim.tick);
-    put_u32(w, open_edge as u32 | (patch_foraging as u32) << 1 | (winter as u32) << 2);
+    put_u32(w, open_edge as u32 | (winter as u32) << 2);
 }
 
 fn valley_part(w: &mut Vec<u8>, v: &Valley) {
@@ -404,7 +404,7 @@ fn read_stats(r: &mut Reader) -> Result<Stats, String> {
 // code (`fv_mind_lab::long::ck`, zig-zag varints, the same `Ck` description that saves and loads
 // the mind lab's village minds). The payload, in order:
 //
-// - format `BRAIN_FORMAT` (7: `searched`; 6: `awake` and `roosting`; 5: nine food kinds in the patch cache, remembered caches, and this
+// - format `BRAIN_FORMAT` (9: the tick each feeding ground was last fed at, `lately`, the mind's `nap_last`, and in its own part its sleep debt, `eat_nogain` and `nogain_last`, the average rate in 1/`RATE_ONE`, and no `searched`; there was no 8; 7: `searched`; 6: `awake` and `roosting`; 5: nine food kinds in the patch cache, remembered caches, and this
 //   length), then the length in bytes of everything after it;
 // - the patch cache (`Patches`: a derived cache, but a stale one, refreshed a slice per tick, so
 //   what it holds now changes what minds see): present `0/1`, then pw, ph, per patch the best tile
@@ -416,7 +416,7 @@ fn read_stats(r: &mut Reader) -> Result<Stats, String> {
 //   fields that `Ck` skips because the mind lab's village runs rebuild them from their spec: the
 //   12 `Config` switches the wild layer turns on, `found_empty`, `life_h`, `seeing`, `fast`; then
 //   the wild layer's own: `last_seen`, `eating`, `sated`, `slept_from`, `awake`, `roosting`, `rate_avg`, `fed`,
-//   `quest`, `searched`, and (format 5) `caches`.
+//   `quest`, and (format 5) `caches`.
 //
 // Not saved: the spatial index, its tick and the scratch buffers (rebuilt on the first decide of
 // the next tick: a save is always between ticks, so the index is always stale then), the species'
@@ -432,7 +432,7 @@ use fv_mind_lab::store::Runtime;
 /// The tag of the brain's section.
 pub const BRAIN_TAG: [u8; 4] = *b"BRN1";
 /// The `BRN1` payload's own format number.
-pub const BRAIN_FORMAT: i64 = 7;
+pub const BRAIN_FORMAT: i64 = 9;
 
 const CAUSES: [Cause; 5] = [Cause::Hunger, Cause::Age, Cause::Killed, Cause::Left, Cause::Other];
 
@@ -460,8 +460,8 @@ pub fn minds_hash(brain: &MindBrain) -> u64 {
         h.write_u32(w.id);
         h.write_u64(w.mind.state_hash());
         let mut c = Cx::writer();
-        let (mut ls, mut e, mut sa, mut sf, mut aw, mut ro, mut ra, mut fd, mut q, mut se, mut ca) = (w.last_seen.clone(), w.eating, w.sated, w.slept_from, w.awake, w.roosting, w.rate_avg, w.fed.clone(), w.quest, w.searched, w.caches.clone());
-        ls.ck(&mut c); e.ck(&mut c); sa.ck(&mut c); sf.ck(&mut c); aw.ck(&mut c); ro.ck(&mut c); ra.ck(&mut c); fd.ck(&mut c); q.ck(&mut c); se.ck(&mut c); ca.ck(&mut c);
+        let (mut ls, mut e, mut sa, mut sf, mut aw, mut ro, mut ra, mut fd, mut la, mut q, mut ca) = (w.last_seen.clone(), w.eating, w.sated, w.slept_from, w.awake, w.roosting, w.rate_avg, w.fed.clone(), w.lately.clone(), w.quest, w.caches.clone());
+        ls.ck(&mut c); e.ck(&mut c); sa.ck(&mut c); sf.ck(&mut c); aw.ck(&mut c); ro.ck(&mut c); ra.ck(&mut c); fd.ck(&mut c); la.ck(&mut c); q.ck(&mut c); ca.ck(&mut c);
         h.write(&c.buf);
     }
     h.finish()
@@ -492,8 +492,8 @@ pub fn brain_bytes(brain: &MindBrain) -> Vec<u8> {
         let mut who = w.mind.who; who.ck(&mut c);
         let mut m = w.mind.map_store(w.mind.store.clone());
         mind_ck(&mut m, &mut c);
-        let (mut ls, mut e, mut sa, mut sf, mut aw, mut ro, mut ra, mut fd, mut q, mut se, mut ca) = (w.last_seen.clone(), w.eating, w.sated, w.slept_from, w.awake, w.roosting, w.rate_avg, w.fed.clone(), w.quest, w.searched, w.caches.clone());
-        ls.ck(&mut c); e.ck(&mut c); sa.ck(&mut c); sf.ck(&mut c); aw.ck(&mut c); ro.ck(&mut c); ra.ck(&mut c); fd.ck(&mut c); q.ck(&mut c); se.ck(&mut c); ca.ck(&mut c);
+        let (mut ls, mut e, mut sa, mut sf, mut aw, mut ro, mut ra, mut fd, mut la, mut q, mut ca) = (w.last_seen.clone(), w.eating, w.sated, w.slept_from, w.awake, w.roosting, w.rate_avg, w.fed.clone(), w.lately.clone(), w.quest, w.caches.clone());
+        ls.ck(&mut c); e.ck(&mut c); sa.ck(&mut c); sf.ck(&mut c); aw.ck(&mut c); ro.ck(&mut c); ra.ck(&mut c); fd.ck(&mut c); la.ck(&mut c); q.ck(&mut c); ca.ck(&mut c);
     }
     // (Format 5: the format, then the length of what follows, so a cut or lengthened section is
     // refused before any mind is read: the mind lab's reader can panic on a mind cut short.)
@@ -518,6 +518,8 @@ fn mind_ck(m: &mut Mind<Runtime>, c: &mut Cx) {
         &mut f.lethal_wakes, &mut f.absence_by_sight, &mut f.search_near, &mut f.search_wanted, &mut f.harm1, &mut f.harm2] { x.ck(c); }
     m.found_empty.ck(c);
     m.life_h.ck(c);
+    // (What it felt at its last think, which wakes a paced sleeper: format 8.)
+    m.nap_last.ck(c);
     m.seeing.sight.ck(c); m.seeing.unclear.ck(c);
     let fv_mind_lab::mind::Fast { on, season, disgust, outcome, v3, time, day, time_act, time_sal, v4, both } = &mut m.fast;
     on.ck(c); season.ck(c); disgust.ck(c); outcome.ck(c); v3.ck(c); time.ck(c); day.ck(c); time_act.ck(c); time_sal.ck(c); v4.ck(c); both.ck(c);
@@ -575,11 +577,16 @@ fn read_brain(sim: &Sim, data: &[u8]) -> Result<MindBrain, String> {
         }
         let ws = wild_species_v(sp);
         let mut m = Mind::new(&ws.species, t, who);
+        // (Before it is read: a mind with this on holds its sleep debt and `eat_nogain` in its own part.)
+        m.cfg.sleep_debt = true;
         mind_ck(&mut m, &mut c);
-        m.cfg.place_cap = crate::brain::place_cap(b.bounded);
+        m.cfg.place_cap = crate::brain::place_cap(b.bounded, sp % 4);
+        m.cfg.place_cap_hard = b.bounded;
+        m.cfg.rest_here = true;
         m.cfg.own_cell = true;
-        let mut w = Wild { id, mind: m, last_seen: vec![], eating: None, sated: false, slept_from: None, awake: 0, roosting: false, rate_avg: 0, fed: vec![], quest: None, searched: 0, caches: vec![] };
-        w.last_seen.ck(&mut c); w.eating.ck(&mut c); w.sated.ck(&mut c); w.slept_from.ck(&mut c); w.awake.ck(&mut c); w.roosting.ck(&mut c); w.rate_avg.ck(&mut c); w.fed.ck(&mut c); w.quest.ck(&mut c); w.searched.ck(&mut c); w.caches.ck(&mut c);
+        m.cfg.sleep_pace = Some(crate::brain::SLEEP_PACE);
+        let mut w = Wild { id, mind: m, last_seen: vec![], eating: None, sated: false, slept_from: None, awake: 0, roosting: false, rate_avg: 0, fed: vec![], lately: vec![], quest: None, caches: vec![] };
+        w.last_seen.ck(&mut c); w.eating.ck(&mut c); w.sated.ck(&mut c); w.slept_from.ck(&mut c); w.awake.ck(&mut c); w.roosting.ck(&mut c); w.rate_avg.ck(&mut c); w.fed.ck(&mut c); w.lately.ck(&mut c); w.quest.ck(&mut c); w.caches.ck(&mut c);
         bad(&c)?;
         if w.mind.temperament != t || w.mind.who != who { return Err(format!("brain section: mind {id} disagrees with its header")); }
         b.minds.push(w);

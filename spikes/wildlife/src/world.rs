@@ -323,8 +323,8 @@ pub struct Valley {
     /// The air and the soil's minerals: where plants build from and respiration returns to (mg).
     pub air: i64,
     pub books: Books,
-    /// Per tile, how much of each patch food has been searched out (`Searched`); empty unless
-    /// `Switches::patch_foraging` (allocated at its first search).
+    /// Per tile, how much of each patch food has been searched out (`Searched`); empty
+    /// until the first search.
     pub searched: Vec<Searched>,
     /// Rabbit capacity per tile (mg; `rabbit_k`): derived from the habitats, never saved.
     pub rabbit_k: Vec<i64>,
@@ -332,8 +332,7 @@ pub struct Valley {
     pub snow: crate::climate::Snow,
 }
 
-/// **Search depletion (resource depression; Charnov, Orians & Hyatt 1976 [S]), with
-/// `Switches::patch_foraging`.** What a forager can find on a tile is less than what stands there:
+/// **Search depletion (resource depression; Charnov, Orians & Hyatt 1976 [S]).** What a forager can find on a tile is less than what stands there:
 /// the easy items go first (the best bites of a sward or bush, the exposed seeds and caterpillars),
 /// and prey that has been hunted hides (voles stay in their runs and burrows after a fox has
 /// pounced). Per tile and patch food (GRASS, BROWSE, SEED, VOLES, INSECTS): the share searched out
@@ -483,7 +482,7 @@ impl Valley {
             let r = (hash(seed, day_n, ti as u64, salt) % den as u64) as i128;
             ((num / den) + if num % den > r { 1 } else { 0 }) as i64
         };
-        // Midnight's tick, for the searched-out shares (`Searched`, kept only with patch foraging).
+        // Midnight's tick, for the searched-out shares (`Searched`).
         let tick = crate::sim::EPOCH + (year * YEAR_D + doy) * DAY;
         let searched = &mut self.searched;
         let rabbit_k = std::mem::take(&mut self.rabbit_k);

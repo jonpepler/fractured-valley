@@ -18,6 +18,6 @@ fn main() {
         println!("day {} both ate {g:?} g (seed,insect.. order of sim::Diag)", s.day());
         for (id, (v, cm)) in &h { let (fat, prot) = s.index_of(*id).map_or((-1, 0), |i| (s.animals[i].condition(), s.animals[i].protein_short()));
             let w = b.minds.iter().find(|w| w.id == *id);
-            println!("   fox {id} fat {fat} protein short {prot} | {} | {:.1} km | avg rate {:?} fed {:?} quest {:?}", v.iter().map(|q| format!("{:4.1}", *q as f64 / 240.)).collect::<Vec<_>>().join(" "), *cm as f64 / 1e5, w.map(|w| w.rate_avg), w.map(|w| w.fed.iter().map(|e| e.1).max()), w.map(|w| w.quest.is_some())); }
+            println!("   fox {id} fat {fat} protein short {prot} | {} | {:.1} km | avg rate {:?} fed {:?} quest {:?}", v.iter().map(|q| format!("{:4.1}", *q as f64 / 240.)).collect::<Vec<_>>().join(" "), *cm as f64 / 1e5, w.map(|w| w.rate()), w.map(|w| w.fed.iter().map(|e| e.1).max()), w.map(|w| w.quest.is_some())); }
     }
 }

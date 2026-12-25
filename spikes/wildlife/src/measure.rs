@@ -117,6 +117,8 @@ pub struct Recorder {
     pub days: Vec<DayCount>,
     pub years: Vec<YearRec>,
     pub ranges: Vec<HomeRange>,
+    /// The most days on end with none of each species in the valley, if known (from the daily rows of a long run).
+    pub longest_absence: Option<[u32; 4]>,
     tracks: HashMap<(u32, bool), Track>,
     last_stats: Stats,
     last_day: Option<u32>,
@@ -130,7 +132,7 @@ fn year_mut(years: &mut Vec<YearRec>, y: u32) -> &mut YearRec {
 impl Recorder {
     pub fn new(sim: &Sim) -> Recorder {
         Recorder {
-            fix_every: 1, census_doy: CENSUS_DOY, burn_in: BURN_IN_YEARS, areas: Areas::of(sim), first_day: None,
+            fix_every: 1, census_doy: CENSUS_DOY, burn_in: BURN_IN_YEARS, areas: Areas::of(sim), first_day: None, longest_absence: None,
             days: vec![], years: vec![], ranges: vec![], tracks: HashMap::new(),
             last_stats: sim.stats.clone(), last_day: None,
         }
@@ -139,7 +141,7 @@ impl Recorder {
     /// [`Recorder::report`] without the sim (`examples/gate_report.rs`).
     pub fn from_records(areas: Areas, years: Vec<YearRec>, ranges: Vec<HomeRange>) -> Recorder {
         Recorder {
-            fix_every: 1, census_doy: CENSUS_DOY, burn_in: BURN_IN_YEARS, areas, first_day: None,
+            fix_every: 1, census_doy: CENSUS_DOY, burn_in: BURN_IN_YEARS, areas, first_day: None, longest_absence: None,
             days: vec![], years, ranges, tracks: HashMap::new(), last_stats: Stats::default(), last_day: None,
         }
     }
@@ -242,7 +244,16 @@ impl Recorder {
                 Check::range("home range (kernel median)", quartiles(&kde).map(|q| q.1), g.home_range.0, g.home_range.1),
                 Check::max("CV", st.cv, g.cv_max),
                 Check::max("|trend|", st.trend.map(f64::abs), 0.07),
-                Check::flag("no extinction", if ns.is_empty() { None } else { Some(!st.extinct) }),
+                // **Extinction (lead's ruling, 24 Dec 2026):** a species may be missing for up to a year. The open edge
+                // (`sim::EDGE`) brings animals in at fixed rates that take no account of who is here, for foxes about 2.3
+                // young a year, September to February, two males to a female: that is how land round a valley
+                // refills it, and it is **purely modelled border inflow**, not a rescue. So a spell without a species is
+                // reported each time (`examples/gate_report.rs`) and fails past a year. (Without daily rows, by the
+                // yearly census as before.)
+                Check::flag("no extinction", match self.longest_absence {
+                    Some(l) => Some(l[sp as usize] <= YEAR_D),
+                    None => if ns.is_empty() { None } else { Some(!st.extinct) },
+                }),
                 Check::max("max / N*", st.max_over_nstar, 3.0),
             ];
             if let Some(a) = g.amplitude_max { checks.push(Check::max("max / min", st.amplitude, a)); }

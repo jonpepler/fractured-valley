@@ -27,7 +27,6 @@ fn main() {
         }
     }
     s.close_books();
-    s.sw.patch_foraging = !args.iter().any(|a| a == "off");
     let mut b = MindBrain::new();
     b.adopt(&s);
     let founders: Vec<u32> = s.animals.iter().filter(|a| a.sp == ROE_I).map(|a| a.id).collect();

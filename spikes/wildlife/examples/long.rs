@@ -19,7 +19,7 @@
 //!   then `sim.stats` so far: births ×4, deaths ×16 (species-major, causes hunger, age, killed,
 //!   other: agents not modelled), arrived ×4, left ×4, kills ×4. Then one `F,id,species,adult,x,y` row per living animal
 //!   (cm), all taken at one tick of the day chosen by the seed ([`fix_tick`]): a fix per animal
-//!   per day for home ranges.
+//!   per day for home ranges. An `E` row: what foxes ate the day before, mg dry by `sim::NDIAG` class.
 //! - `out/rec-meta.csv`: the valley's area and each species' suitable habitat (km², as
 //!   `measure::Areas`).
 //! - `out/cost.csv`: per checkpointed stretch, game days, wall seconds stepping, animal-ticks.
@@ -33,7 +33,7 @@
 use fv_wildlife::body::Intent;
 use fv_wildlife::brain::MindBrain;
 use fv_wildlife::save::{load_run, save_run};
-use fv_wildlife::sim::{Cause, Sim};
+use fv_wildlife::sim::{Cause, Sim, NDIAG};
 use fv_wildlife::species::*;
 use fv_wildlife::units::*;
 use std::fs;
@@ -200,7 +200,7 @@ fn main() -> std::io::Result<()> {
 fn fix_tick(seed: u64, day: u32) -> u32 { (fv_mind_lab::rng::hash(seed, day as u64, 0, 0xf1c5) % DAY as u64) as u32 }
 
 /// The gate records in a run's directory (see the module comment).
-struct Rec { dir: PathBuf, seed: u64, out: Option<(u32, BufWriter<fs::File>)>, animal_ticks: u64, budget: [[u64; 6]; 4] }
+struct Rec { dir: PathBuf, seed: u64, out: Option<(u32, BufWriter<fs::File>)>, animal_ticks: u64, budget: [[u64; 6]; 4], eaten: [i64; NDIAG] }
 
 fn rec_path(dir: &Path, year: u32) -> PathBuf { dir.join(format!("rec-{year:04}.csv")) }
 
@@ -222,7 +222,7 @@ impl Rec {
         let meta = format!("valley_km2,{}\nhabitat_km2,{},{},{},{}\nseed,{}\nsize,{}\n", a.valley_km2, a.habitat_km2[0], a.habitat_km2[1], a.habitat_km2[2], a.habitat_km2[3], s.seed, s.valley.w);
         write_atomic(&dir.join("rec-meta.csv"), meta.as_bytes())?;
         let day = s.day();
-        let mut r = Rec { dir: dir.to_path_buf(), seed: s.seed, out: None, animal_ticks: 0, budget: [[0; 6]; 4] };
+        let mut r = Rec { dir: dir.to_path_buf(), seed: s.seed, out: None, animal_ticks: 0, budget: [[0; 6]; 4], eaten: s.diag.eaten[FOX_I as usize] };
         // Cost rows past this day are from a stretch that will be stepped again.
         let cost = fs::read_to_string(dir.join("cost.csv")).unwrap_or_default();
         let kept: String = cost.lines().filter(|l| l.split(',').nth(1).and_then(|d| d.parse::<u32>().ok()).map_or(false, |d| d <= day)).map(|l| format!("{l}\n")).collect();
@@ -271,7 +271,7 @@ impl Rec {
             let p = rec_path(&self.dir, year);
             let mut w = BufWriter::new(fs::OpenOptions::new().create(true).append(true).open(&p)?);
             if fs::metadata(&p)?.len() == 0 {
-                writeln!(w, "# D,day,roe_j,roe_a,hare_j,hare_a,fox_j,fox_a,tit_j,tit_a,fox_g,prey_g,animal_ticks,births x4,deaths x16,arrived x4,left x4,kills x4 | B,day,(per species: sleep,rest,forage,walk,run,alert animal-ticks,adult condition sum,adults) x4 | F,id,species,adult,x_cm,y_cm")?;
+                writeln!(w, "# D,day,roe_j,roe_a,hare_j,hare_a,fox_j,fox_a,tit_j,tit_a,fox_g,prey_g,animal_ticks,births x4,deaths x16,arrived x4,left x4,kills x4 | B,day,(per species: sleep,rest,forage,walk,run,alert animal-ticks,adult condition sum,adults) x4 | E,day,foxes' food that day (mg dry: plants, fruit, voles, insects, worms, carcasses of roe, hare, fox, tit, rabbits) | F,id,species,adult,x_cm,y_cm")?;
             }
             self.out = Some((year, w));
         }
@@ -304,7 +304,13 @@ impl Rec {
             let _ = std::fmt::Write::write_fmt(&mut b, format_args!(",{cs},{n}"));
         }
         self.budget = [[0; 6]; 4];
-        // (B before D: a resume keeps rows up to and including the day's D row.)
+        // What foxes ate that day, by `sim::NDIAG` class (a measure that starts at 0 on loading).
+        let now = s.diag.eaten[FOX_I as usize];
+        let mut e = format!("E,{}", s.day());
+        for k in 0..NDIAG { let _ = std::fmt::Write::write_fmt(&mut e, format_args!(",{}", now[k] - self.eaten[k])); }
+        self.eaten = now;
+        writeln!(self.w(y)?, "{e}")?;
+        // (B and E before D: a resume keeps rows up to and including the day's D row.)
         writeln!(self.w(y)?, "{b}")?;
         writeln!(self.w(y)?, "{l}")
     }

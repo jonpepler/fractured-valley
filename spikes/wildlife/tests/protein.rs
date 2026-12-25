@@ -21,7 +21,7 @@ fn captive(days: u32, fruit: i64, meat: i64) -> (i64, bool, i64) {
         }
         let (m0, e0) = (a.mass().total(), a.mass().energy());
         let mut f = Flows::default();
-        body::digest(&mut a, false, t, &mut f); body::protein(&mut a, false, t); body::grow(&mut a, false, t, &mut f);
+        body::digest(&mut a, t, &mut f); body::protein(&mut a, false, t); body::grow(&mut a, false, t, &mut f);
         assert!(a.protein_ug >= 0); body::metabolise(&mut a, t, 0, &mut f);
         assert_eq!(m0, a.mass().total() + f.air + f.dung.total(), "mass at tick {t}");
         assert_eq!(e0, a.mass().energy() + f.heat + f.dung.energy(), "energy at tick {t}");

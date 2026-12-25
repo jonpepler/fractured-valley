@@ -31,7 +31,7 @@ fn main() {
             let it = match x.intent { Intent::Forage { food: Food::Insects, x: fx, y: fy } => format!("F-ins to {}m", (((fx - x.x) as i64).pow(2) + ((fy - x.y) as i64).pow(2)).isqrt() / 100), Intent::Forage { food, .. } => format!("F-{food:?}"), Intent::Walk { x: wx, y: wy } => format!("walk {}m", (((wx - x.x) as i64).pow(2) + ((wy - x.y) as i64).pow(2)).isqrt() / 100), o => format!("{o:?}") };
             let tod = (s.tick - fv_wildlife::sim::EPOCH) % DAY * 96 / DAY;
             let w = b.minds.iter().find(|w| w.id == id).unwrap();
-            let mind = format!("eating {:?} cont {:?} sated {} nap {} rate {} why {}", w.eating.map(|e| (e.id, e.available)), w.mind.cont, w.sated, w.mind.napping, w.rate_avg, w.mind.last.why);
+            let mind = format!("eating {:?} cont {:?} sated {} nap {} rate {} why {}", w.eating.map(|e| (e.id, e.available)), w.mind.cont, w.sated, w.mind.napping, w.rate(), w.mind.last.why);
             println!("{mind}");
             println!("d{} {:02}:{:02} id {id} age {} {:?} fat {:4} gut {:4} mom {:4}m tile({tx},{ty}) {:?} ins {:6}/{:6} seed {:7}/{:7} | {}", s.day(), tod / 4, tod % 4 * 15, x.age_d(s.tick), x.female, x.fat, x.gut.total(), md, t.hab, t.insects, fi, t.veg[4], fs, it);
         }

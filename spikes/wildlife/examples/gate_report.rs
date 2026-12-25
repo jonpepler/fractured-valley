@@ -14,11 +14,16 @@
 //! - Home ranges: per animal and year, 95 % MCP and 95 % kernel over its daily fixes (at least
 //!   `measure::MIN_FIXES`), adults only in the gate (tit in ha).
 //! - Statistics after `--burn-in` years: `measure::Recorder::report` and `measure::SeedSweep`.
-//! - Extinction: a census or the last day's count at 0. Explosion: a census density above three
+//! - Extinction (lead's ruling, 24 Dec 2026): none of a species for more than a year on end. Every shorter spell
+//!   without one is listed: the valley refills only by the modelled inflow over its border (`sim::EDGE`).
+//! - What foxes ate, by calendar year (`E` rows), against the food gate of the same day: `fox_food`.
+//! - Roe have no births in the first year (they are placed in January, and conceive in summer): an artefact of
+//!   founding, named in the report. The second year must show births. Explosion: a census density above three
 //!   times the gate's upper bound (no carrying capacity from the books yet).
 //! - Cost: ns of wall time stepping per animal-tick, per year (`cost.csv`) and over the run
 //!   (`status.json` wall time, which includes checkpoints and loading).
 use fv_wildlife::measure::*;
+use fv_wildlife::sim::NDIAG;
 use fv_wildlife::species::{ALL, TIT_I};
 use fv_wildlife::units::YEAR_D;
 use std::collections::BTreeMap;
@@ -48,6 +53,36 @@ struct Run {
     /// adult condition sum (per mille) and adult-days, from `B` rows (runs recorded since they
     /// were added; empty before).
     budget: BTreeMap<u32, [[u64; 8]; 4]>,
+    /// Per calendar year: what foxes ate (mg dry, by `sim::NDIAG` class), from `E` rows.
+    fox_ate: BTreeMap<u32, [i64; NDIAG]>,
+}
+
+/// The spells with none of species `sp` in the valley: (first day, days).
+fn absences(days: &[DayRow], sp: usize) -> Vec<(u32, u32)> {
+    let mut out: Vec<(u32, u32)> = vec![];
+    let mut open = false;
+    for r in days {
+        let none = r.c[sp][0] + r.c[sp][1] == 0;
+        if none { if open { let l = out.last_mut().unwrap(); l.1 = r.day - l.0 + 1; } else { out.push((r.day, 1)); } }
+        open = none;
+    }
+    out
+}
+
+/// **The fox food gate**, from the second year on (the first is founding). Small rodents and rabbits together at least 60 %
+/// of the dry mass eaten, and one of the two groups, rabbits and hares or small rodents, the commonest food. In
+/// lowland England it is often lagomorphs, not voles, that lead (Reynolds & Tapper 1995; Baker et al.), so the first
+/// form, voles at least 35 %, asked for a continental fox: it was missed in both years of eight valleys (7 % and
+/// 18 %), and replaced by the lead's ruling of 24 December 2026.
+fn fox_food(ate: &[i64; NDIAG]) -> Option<(f64, &'static str, bool)> {
+    let all: i64 = ate.iter().sum();
+    if all <= 0 { return None; }
+    // (`NDIAG`: plants, fruit, voles, insects, worms, carcasses of roe, hare, fox, tit, rabbits. A hare it killed is eaten
+    // as a carcass, so hares found dead count too.)
+    let groups = [("rabbits and hares", ate[9] + ate[6]), ("small rodents", ate[2]), ("fruit", ate[1]), ("worms", ate[4]), ("insects", ate[3]), ("roe", ate[5]), ("other", ate[0] + ate[7] + ate[8])];
+    let top = groups.iter().max_by_key(|g| g.1).unwrap();
+    let both = (ate[2] + ate[9]) as f64 / all as f64;
+    Some((both, top.0, both >= 0.6 && (top.0 == groups[0].0 || top.0 == groups[1].0)))
 }
 
 fn json_num(t: &str, key: &str) -> Option<f64> {
@@ -83,6 +118,7 @@ fn read_run(dir: &Path) -> Result<Run, String> {
     let mut days = vec![];
     let mut ranges = vec![];
     let mut budget: BTreeMap<u32, [[u64; 8]; 4]> = BTreeMap::new();
+    let mut fox_ate: BTreeMap<u32, [i64; NDIAG]> = BTreeMap::new();
     // Tracks per (year, id, adult); closed at the end of each file (a year).
     let mut tracks: BTreeMap<(u32, u32, bool), (u8, Vec<(i32, i32)>)> = BTreeMap::new();
     for (_, p) in files {
@@ -108,6 +144,13 @@ fn read_run(dir: &Path) -> Result<Run, String> {
                     let t = tracks.entry((year, v[0] as u32, v[2] != 0)).or_insert_with(|| (v[1] as u8, vec![]));
                     t.1.push((v[3] as i32, v[4] as i32));
                 }
+                Some("E") => {
+                    let v: Vec<i64> = it.map(|x| x.parse().unwrap_or(0)).collect();
+                    if v.len() < 1 + NDIAG || v[0] == 0 { continue; }
+                    // (Written at a day's start, of the day before.)
+                    let e = fox_ate.entry((v[0] as u32 - 1) / YEAR_D).or_insert([0; NDIAG]);
+                    for k in 0..NDIAG { e[k] += v[1 + k]; }
+                }
                 Some("B") => {
                     let v: Vec<u64> = it.map(|x| x.parse().unwrap_or(0)).collect();
                     if v.len() < 1 + 32 { continue; }
@@ -128,7 +171,7 @@ fn read_run(dir: &Path) -> Result<Run, String> {
         e.0 += b - a; e.1 += f[2].parse::<f64>().unwrap_or(0.0); e.2 += f[3].parse::<u64>().unwrap_or(0);
     }
     let status = fs::read_to_string(dir.join("status.json")).unwrap_or_default();
-    Ok(Run { dir: dir.to_path_buf(), seed, size, areas, days, ranges, cost, run_wall_s: json_num(&status, "run_wall_s"), budget })
+    Ok(Run { dir: dir.to_path_buf(), seed, size, areas, days, ranges, cost, run_wall_s: json_num(&status, "run_wall_s"), budget, fox_ate })
 }
 
 impl Run {
@@ -162,6 +205,7 @@ impl Run {
     fn recorder(&self, burn_in: usize) -> Recorder {
         let mut r = Recorder::from_records(self.areas, self.years(), self.ranges.clone());
         r.burn_in = burn_in;
+        if !self.days.is_empty() { r.longest_absence = Some(std::array::from_fn(|sp| absences(&self.days, sp).iter().map(|s| s.1).max().unwrap_or(0))); }
         r
     }
 }
@@ -207,21 +251,35 @@ fn run_detail(run: &Run, burn_in: usize) -> (String, String) {
         // Extinction and explosion.
         let census: Vec<f64> = years.iter().filter_map(|y| y.census.map(|c| c[k] as f64)).collect();
         let last = run.days.last().map(|r| r.c[k][0] + r.c[k][1]);
-        let extinct = census.iter().any(|&n| n <= 0.0) || last == Some(0);
+        let gone = absences(&run.days, k);
+        let extinct = gone.iter().any(|s| s.1 > YEAR_D);
         let max_dens = census.iter().cloned().fold(f64::NAN, f64::max) * per / hab;
         let explosion = max_dens.is_finite() && max_dens > 3.0 * g.density.1;
-        jspecies.push(format!("{{\"species\": \"{}\", \"unit_hr\": \"{unit}\", \"gate_density\": [{}, {}], \"gate_hr\": [{}, {}], \"extinct\": {extinct}, \"explosion\": {explosion}, \"max_census_density\": {}, \"last_count\": {}, \"years\": [{}]}}",
-            ALL[k].name, g.density.0, g.density.1, g.home_range.0, g.home_range.1, jf(Some(max_dens)), last.map_or("null".into(), |v| v.to_string()), jy.join(", ")));
+        jspecies.push(format!("{{\"species\": \"{}\", \"unit_hr\": \"{unit}\", \"gate_density\": [{}, {}], \"gate_hr\": [{}, {}], \"extinct\": {extinct}, \"absent\": [{}], \"explosion\": {explosion}, \"max_census_density\": {}, \"last_count\": {}, \"years\": [{}]}}",
+            ALL[k].name, g.density.0, g.density.1, g.home_range.0, g.home_range.1, gone.iter().map(|s| format!("[{}, {}]", s.0, s.1)).collect::<Vec<_>>().join(", "), jf(Some(max_dens)), last.map_or("null".into(), |v| v.to_string()), jy.join(", ")));
     }
-    let _ = writeln!(md, "\n| Species | Extinct | Explosion (census density > 3× gate top) | Max census density | Last day's count |\n|---|---|---|---|---|");
+    let _ = writeln!(md, "\n| Species | Extinct (none for over a year) | Spells with none (from day, days) | Explosion (census density > 3× gate top) | Max census density | Last day's count |\n|---|---|---|---|---|---|");
     for sp in 0..4usize {
         let census: Vec<f64> = years.iter().filter_map(|y| y.census.map(|c| c[sp] as f64)).collect();
         let last = run.days.last().map(|r| r.c[sp][0] + r.c[sp][1]);
+        let gone = absences(&run.days, sp);
         let per = if sp == TIT_I as usize { 0.5 } else { 1.0 };
         let mx = census.iter().cloned().fold(f64::NAN, f64::max) * per / run.areas.habitat_km2[sp].max(1e-12);
-        let _ = writeln!(md, "| {} | {} | {} | {} | {} |", ALL[sp].name,
-            if census.iter().any(|&n| n <= 0.0) || last == Some(0) { "**yes**" } else { "no" },
+        let _ = writeln!(md, "| {} | {} | {} | {} | {} | {} |", ALL[sp].name,
+            if gone.iter().any(|s| s.1 > YEAR_D) { "**yes**" } else { "no" },
+            if gone.is_empty() { "–".into() } else { gone.iter().map(|s| format!("{}, {}", s.0, s.1)).collect::<Vec<_>>().join("; ") },
             if mx.is_finite() && mx > 3.0 * GATES[sp].density.1 { "**yes**" } else { "no" }, f(Some(mx).filter(|v| v.is_finite())), last.map_or("–".into(), |v| v.to_string()));
+    }
+    let _ = writeln!(md, "\nA valley that has lost a species refills only by the modelled inflow over its border (`sim::EDGE`: about 2.3 young foxes a year, September to February, two males to a female).");
+    if let Some(y1) = years.first() { let _ = writeln!(md, "Roe births in year 1: {} (none are expected: the founders are placed in January and conceive in summer). Year 2: {}.", y1.births[0], years.get(1).map_or("–".into(), |y| y.births[0].to_string())); }
+    if !run.fox_ate.is_empty() {
+        let _ = writeln!(md, "\n| Foxes' food | kg dry | Voles % | Rabbits % | Hares % | Fruit % | Worms % | Roe % | Rodents + rabbits (gate: 60 % or more) | Commonest (gate: rabbits and hares, or small rodents) | Gate |\n|---|---|---|---|---|---|---|---|---|---|---|");
+        for (y, e) in &run.fox_ate {
+            let Some((both, top, ok)) = fox_food(e) else { let _ = writeln!(md, "| year {} | 0 | – | – | – | – | – | – | – | – | – |", y + 1); continue };
+            let all: i64 = e.iter().sum();
+            let pc = |k: usize| format!("{:.0}", e[k] as f64 * 100.0 / all as f64);
+            let _ = writeln!(md, "| year {} | {:.0} | {} | {} | {} | {} | {} | {} | {:.0} % | {top} | {} |", y + 1, all as f64 / 1e6, pc(2), pc(9), pc(6), pc(1), pc(4), pc(5), both * 100.0, if *y == 0 { "founding" } else if ok { "pass" } else { "**fail**" });
+        }
     }
     // Time budgets and condition (from B rows, when recorded).
     if !run.budget.is_empty() {

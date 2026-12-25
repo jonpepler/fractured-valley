@@ -133,7 +133,7 @@ fn burn(a: &mut Animal, f: &mut Flows) {
     }
 }
 
-/// The least the gut passes in a tick (mg).
+/// The least the gut passes at a time (mg).
 pub const MIN_PASS: i64 = 10;
 
 /// Absorbed matter is laid down as fat once it holds this many mg of fat's worth of energy (the
@@ -143,21 +143,21 @@ pub const STORE_BATCH: i64 = 20;
 /// Digest one tick's share of the gut: the assimilated share of each food is absorbed as it is
 /// (`Animal::absorbed`), the rest leaves as dung. Absorbed matter beyond a batch is laid down as
 /// fat; the cost of conversion (rounding included) is respired.
-pub fn digest(a: &mut Animal, milk: bool, tick: u32, f: &mut Flows) {
+pub fn digest(a: &mut Animal, tick: u32, f: &mut Flows) {
     let sp = a.species();
     let ef = Sub::Fat.energy();
     for sub in FOOD_SUBS {
         let g = a.gut.get(sub);
         if g == 0 { continue; }
-        // Half of the gut passes in `gut_half_ticks`: 693/1000 of g per half-life, and at least
-        // `MIN_PASS` mg (so the kept share of a small body's meal isn't rounded away).
-        // Milk in a suckling passes at its half-life however little there is: `MIN_PASS` mg every so
-        // many ticks. (At `MIN_PASS` every tick a newborn fox cub drank 58 g of fat a day, ten times
-        // the rule it is fed by, and five of them emptied the vixen in four days. As fed, a newborn
-        // takes about 200 kJ a day and one of five weeks 1.0 MJ, against 30 g of milk per 100 g of
-        // cub a day (Ahlstrom & Wamberg 2000) and 250 kcal a cub at the peak [S, second-hand].)
+        // Half of the gut passes in `gut_half_ticks`: 693/1000 of g per half-life, at least `MIN_PASS` mg at
+        // a time (so the kept share of a small body's meal isn't rounded away): where a tick's share is
+        // less than that, `MIN_PASS` mg every so many ticks. (At `MIN_PASS` every tick, small guts emptied
+        // many times too fast. A newborn fox cub drank 58 g of fat a day, ten times the rule it is fed by, and
+        // five of them emptied the vixen in four days; a great tit ate 22 g of seed a day, 3.6 times its need, and
+        // burnt the rest. As fed, a newborn cub takes about 200 kJ a day and one of five weeks 1.0 MJ, against 30 g of
+        // milk per 100 g of cub a day (Ahlstrom & Wamberg 2000) and 250 kcal a cub at the peak [S, second-hand].)
         let share = g * 693 / 1000 / sp.gut_half_ticks;
-        if share < MIN_PASS && sub == Sub::Fat && milk {
+        if share < MIN_PASS {
             let every = (MIN_PASS * 1000 * sp.gut_half_ticks / (g * 693)).max(1);
             if (tick as i64 + a.id as i64) % every != 0 { continue; }
         }

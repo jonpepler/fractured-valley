@@ -35,7 +35,10 @@ enum Act {
     Reload,
 }
 #[derive(Clone, Debug, PartialEq)]
-struct Sc { w: i32, h: i32, seed: u64, open_edge: bool, foraging: bool,
+struct Sc { w: i32, h: i32, seed: u64, open_edge: bool,
+    /// Once a switch (patch foraging, now always on); read and written so that old scenarios still play, and drawn so that
+    /// a seed still makes the same scenario.
+    foraging: bool,
     /// The recorded winters' snow (`climate::Winter::Lyneham`); off, as by default, when false.
     snow: bool, acts: Vec<Act> }
 
@@ -235,7 +238,6 @@ fn play(sc: &Sc, reloads: bool) -> Result<(u64, u64, u32), Fail> {
     let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         let mut s = Sim::new(sc.seed, sc.w, sc.h);
         s.sw.open_edge = sc.open_edge;
-        s.sw.patch_foraging = sc.foraging;
         if sc.snow { s.sw.winter = fv_wildlife::climate::Winter::Lyneham }
         let mut b = MindBrain::new();
         let start = s.tick;

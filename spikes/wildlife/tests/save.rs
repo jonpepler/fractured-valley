@@ -20,12 +20,9 @@ fn founders(s: &mut Sim) {
     s.close_books();
 }
 
-fn start(seed: u64, open_edge: bool) -> Sim { start_sw(seed, open_edge, false) }
-
-fn start_sw(seed: u64, open_edge: bool, patch_foraging: bool) -> Sim {
+fn start(seed: u64, open_edge: bool) -> Sim {
     let mut s = Sim::new(seed, 120, 120);
     s.sw.open_edge = open_edge;
-    s.sw.patch_foraging = patch_foraging;
     founders(&mut s);
     s
 }
@@ -50,14 +47,12 @@ fn round_trip_is_exact() {
     assert_eq!(l.energy_gap(), 0);
 }
 
-fn resume_equals_unbroken(seed: u64, open_edge: bool) { resume_equals_unbroken_sw(seed, open_edge, false) }
-
-fn resume_equals_unbroken_sw(seed: u64, open_edge: bool, patch_foraging: bool) {
+fn resume_equals_unbroken(seed: u64, open_edge: bool) {
     let (n, k) = (60, 23);
-    let mut unbroken = start_sw(seed, open_edge, patch_foraging);
+    let mut unbroken = start(seed, open_edge);
     days(&mut unbroken, n);
 
-    let mut first = start_sw(seed, open_edge, patch_foraging);
+    let mut first = start(seed, open_edge);
     days(&mut first, k);
     let bytes = save::save(&first);
     drop(first);
@@ -79,22 +74,21 @@ fn resume_equals_unbroken_open_edge() {
     resume_equals_unbroken(12, true);
 }
 
-/// With patch foraging the valley holds searched-out shares (`world::Searched`): they are saved
+/// The valley holds searched-out shares (`world::Searched`): they are saved
 /// exactly, mid-day, and a resumed run ends where the unbroken one does.
 #[test]
-fn patch_foraging_round_trips_and_resumes() {
-    let mut s = start_sw(4, false, true);
+fn searched_tiles_round_trip() {
+    let mut s = start(4, false);
     days(&mut s, 3);
     let mut b = Grazer;
     for _ in 0..DAY / 2 + 17 { s.step(&mut b); }
     assert!(s.valley.searched.iter().any(|x| x.s.iter().any(|&v| v > 0)), "tiles were searched");
     let x = save::save(&s);
     let l = save::load(&x).expect("loads");
-    assert!(l.sw.patch_foraging);
     assert_eq!(l.valley.searched, s.valley.searched);
     assert_eq!(l.state_hash(), s.state_hash());
     assert_eq!(save::save(&l), x, "save(load(x)) == x");
-    resume_equals_unbroken_sw(13, true, true);
+    resume_equals_unbroken(13, true);
 }
 
 #[test]
@@ -143,12 +137,9 @@ fn extra_sections_round_trip() {
 
 use fv_wildlife::brain::MindBrain;
 
-fn mind_start(seed: u64) -> (Sim, MindBrain) { mind_start_sw(seed, false) }
-
-fn mind_start_sw(seed: u64, patch_foraging: bool) -> (Sim, MindBrain) {
+fn mind_start(seed: u64) -> (Sim, MindBrain) {
     let mut s = Sim::new(seed, 60, 60);
     s.sw.open_edge = true;
-    s.sw.patch_foraging = patch_foraging;
     let (w, h) = (s.valley.width_cm(), s.valley.height_cm());
     let mut k = 0u64;
     for (sp, n) in [(ROE_I, 4u32), (HARE_I, 4), (FOX_I, 2), (TIT_I, 4)] {
@@ -168,16 +159,16 @@ fn mind_start_sw(seed: u64, patch_foraging: bool) -> (Sim, MindBrain) {
 fn mind_days(s: &mut Sim, b: &mut MindBrain, n: u32) { for _ in 0..n * DAY { s.step(b); } }
 
 #[test]
-fn run_with_minds_resumes_exactly() { minds_resume(21, false); }
+fn run_with_minds_resumes_exactly() { minds_resume(21); }
 
-/// The same with patch foraging: searched-out tiles, remembered rates, feeding grounds and searches.
+/// Another valley: searched-out tiles, remembered rates, feeding grounds and searches too.
 #[test]
-fn run_with_minds_and_patch_foraging_resumes_exactly() { minds_resume(23, true); }
+fn another_run_with_minds_resumes_exactly() { minds_resume(23); }
 
-fn minds_resume(seed: u64, patch_foraging: bool) {
+fn minds_resume(seed: u64) {
     let (total, at) = (20, 7);
     let t0 = std::time::Instant::now();
-    let (mut s, mut b) = mind_start_sw(seed, patch_foraging);
+    let (mut s, mut b) = mind_start(seed);
     mind_days(&mut s, &mut b, at);
     // Mid-day too, so meals, walks and buffered senses are under way.
     for _ in 0..DAY / 3 + 11 { s.step(&mut b); }
@@ -224,4 +215,25 @@ fn damaged_brain_sections_are_refused() {
     // No brain section, or another tag.
     assert!(save::load_run(&save::save(&s)).is_err());
     assert!(save::load_run(&save::save_with(&s, &[Section { tag: *b"BRN2", data: data.clone() }])).is_err());
+}
+
+/// A run saved in the breeding season goes on exactly too: a brood partly hatched, eggs still to come, chicks begging and a mother
+/// feeding them. (The runs above are all of January.)
+#[test]
+fn a_run_saved_while_eggs_are_hatching_resumes_exactly() {
+    let (mut s, mut b) = fv_wildlife::drivers::nesting(31);
+    // (On until some brood is part hatched and a chick begs, not at the start of a day.)
+    let part = |s: &Sim| s.animals.iter().any(|a| a.sp == TIT_I && a.preg_n > 0 && s.animals.iter().any(|c| c.mother == Some(a.id)));
+    let begs = |s: &Sim| (0..s.animals.len()).any(|i| s.nest_of(i).is_some() && s.brood_need(i).is_some());
+    let mid_day = |s: &Sim| (s.tick - fv_wildlife::sim::EPOCH) % DAY > DAY / 3;
+    while !(part(&s) && begs(&s) && mid_day(&s)) { s.step(&mut b); assert!(s.day() < 160, "no brood hatched over days"); }
+    let chicks = s.stats.births[TIT_I as usize];
+    let x = save::save_run(&s, &b);
+    let (mut r, mut rb) = save::load_run(&x).expect("loads");
+    assert_eq!(save::save_run(&r, &rb), x, "save(load(x)) == x");
+    for _ in 0..4 * DAY { s.step(&mut b); r.step(&mut rb); }
+    assert!(s.stats.births[TIT_I as usize] > chicks, "chicks hatched after the save");
+    assert_eq!(r.state_hash(), s.state_hash(), "resumed sim differs");
+    assert_eq!(save::minds_hash(&rb), save::minds_hash(&b), "resumed minds differ");
+    assert_eq!((r.mass_gap(), r.energy_gap()), (0, 0));
 }
