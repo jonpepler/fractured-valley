@@ -2127,6 +2127,30 @@ mod mind_inputs_tests {
         assert!(o.iter().any(|x| x.1), "thin food is hidden from a starving animal");
     }
 
+    /// A starving animal walks to the food it remembers. The mind has a want for that (`Config::desperate`), but it looks for places holding
+    /// the species' one general food (`Roles::food`), and here each food is a kind of its own, so it finds none, ever: `knows_way`, the
+    /// notes of places found empty and the pull itself are all dead for animals. In four valleys, five young hares starved in woods and scrub
+    /// remembering better grass 115 to 1,570 m away.
+    ///
+    /// Known gap, expected to fail: `fv-soak/known-gaps/wo26-wildlife.tsv`.
+    #[test]
+    #[should_panic(expected = "a hungry hare can't call to mind the grass it knows")]
+    fn a_starving_animal_walks_to_food_it_remembers() {
+        let mut s = Sim::new(3, 60, 60);
+        let c = s.valley.width_cm() / 2;
+        let id = s.place(crate::species::HARE_I, true, 800, c, c);
+        s.close_books();
+        let mut b = MindBrain::new();
+        b.bounded = true;
+        b.adopt(&s);
+        for _ in 0..3 * DAY { s.step(&mut b); }
+        let a = &s.animals[s.index_of(id).unwrap()];
+        let m = &b.minds.iter().find(|w| w.id == id).unwrap().mind;
+        let grass = m.learnt_places().iter().filter(|p| m.expect[p.0].get(ml::key(kind::GRASS, false)).is_some_and(|&e| e as i32 >= ml::IGNORE_BELOW)).count();
+        assert!(grass > 0, "after three days it knows where grass grows");
+        assert!(m.knows_way(0, 48, a.x / (PATCH * TILE_CM), a.y / (PATCH * TILE_CM)), "a hungry hare can't call to mind the grass it knows");
+    }
+
     /// A fox decides for itself whether prey is worth a rush. Now a grown hare it sees reads as not on offer (`Sim::worth_a_rush`),
     /// however hungry the fox is.
     ///
