@@ -86,6 +86,9 @@ if (typeof window === 'undefined') {
             }
         }
 
+        // (Fractured Valley) Isolated: the reloads below start counting again.
+        if (window.crossOriginIsolated) try { sessionStorage.removeItem("coiReloads") } catch (e) {}
+
         // If we're already coi: do nothing. Perhaps it's due to this script doing its job, or COOP/COEP are
         // already set from the origin server. Also if the browser has no notion of crossOriginIsolated, just give up here.
         if (window.crossOriginIsolated !== false || !coi.shouldRegister()) return;
@@ -105,6 +108,23 @@ if (typeof window === 'undefined') {
                         !coi.quiet && console.log("Reloading page to make use of updated COOP/COEP Service Worker.");
                         coi.doReload();
                     });
+
+                    // (Fractured Valley, bug 51) A page that loaded while the worker was still
+                    // activating didn't come through it, so it has no isolation headers, and
+                    // the worker's clients.claim() then takes it over: controlled but not
+                    // isolated, which the check below never reloads. Reload it once the worker
+                    // controls it; at most twice in a row, so a browser that never isolates
+                    // doesn't reload for ever.
+                    const again = () => {
+                        if (window.crossOriginIsolated || !n.serviceWorker.controller) return;
+                        let k = 0;
+                        try { k = +(sessionStorage.getItem("coiReloads") || 0); sessionStorage.setItem("coiReloads", String(k + 1)) } catch (e) { k = 2 }
+                        if (k >= 2) return;
+                        !coi.quiet && console.log("Reloading page: the COOP/COEP Service Worker took it over without serving it.");
+                        coi.doReload();
+                    };
+                    n.serviceWorker.addEventListener("controllerchange", again);
+                    n.serviceWorker.ready.then(again);
 
                     // If the registration is active, but it's not controlling the page
                     if (registration.active && !n.serviceWorker.controller) {
