@@ -1,0 +1,47 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Fractured Valley: credits</title>
+  <style>
+    :root { --bg: #15131a; --line: #3a3544; --text: #e9e4da; --dim: #9a93a6; --accent: #e0a252 }
+    body { margin: 0 auto; max-width: 720px; padding: 24px 16px 48px; background: var(--bg); color: var(--text); font: 14px/1.55 ui-monospace, SFMono-Regular, Menlo, monospace }
+    h1 { font-size: 18px } h2 { font-size: 15px; margin: 0 0 6px }
+    section { border-top: 1px solid var(--line); padding: 16px 0 }
+    p { margin: 6px 0 } .dim { color: var(--dim) }
+    blockquote { margin: 8px 0; padding-left: 12px; border-left: 2px solid var(--accent) }
+    a { color: var(--accent); overflow-wrap: anywhere }
+  </style>
+</head>
+<body>
+  <h1>Credits</h1>
+  <p>Measured data in Fractured Valley: where it comes from, and on what terms. <a href="./">Back to the sandbox</a></p>
+
+  <!-- One section for each set of data, in its provider's own words. Data that a
+       page carries goes in here in the same commit as the data itself. -->
+
+  <section>
+    <h2>Humidity, wind and cloud: ERA5</h2>
+    <p class="dim">Hourly weather worked out for south-west England, 1962 to 1982. We average the dew point by day, and round the wind and cloud.</p>
+    <blockquote>
+      <p>Generated using or contains modified Copernicus Climate Change Service information 2026. Neither the European Commission nor ECMWF is responsible for any use that may be made of the Copernicus information or data it contains.</p>
+      <p>Copernicus Climate Change Service (2023): ERA5 hourly data on single levels from 1940 to present. Copernicus Climate Change Service (C3S) Climate Data Store (CDS). DOI: <a href="https://doi.org/10.24381/cds.adbb2d47">10.24381/cds.adbb2d47</a> (Accessed on 25-Dec-2026).</p>
+      <p>Hersbach, H., Bell, B., Berrisford, P., Biavati, G., Horányi, A., Muñoz Sabater, J., Nicolas, J., Peubey, C., Radu, R., Rozum, I., Schepers, D., Simmons, A., Soci, C., Dee, D., Thépaut, J-N. (2023): ERA5 hourly data on single levels from 1940 to present. Copernicus Climate Change Service (C3S) Climate Data Store (CDS), DOI: 10.24381/cds.adbb2d47 (Accessed on 25-Dec-2026).</p>
+    </blockquote>
+    <p>The copy we read: <a href="https://open-meteo.com/">Weather data by Open-Meteo.com</a></p>
+    <p>Licence: <a href="https://creativecommons.org/licenses/by/4.0/">CC BY 4.0</a></p>
+  </section>
+
+  <section>
+    <h2>Rain, snow and temperature: RAF Lyneham, Wiltshire</h2>
+    <p class="dim">Daily readings, 1962 to 1982. The five 29 Februaries are left out, and a few missing readings are filled in from the days around them.</p>
+    <blockquote>
+      <p>We acknowledge the data providers in the ECA&amp;D project. Klein Tank, A.M.G. and Coauthors, 2002. Daily dataset of 20th-century surface air temperature and precipitation series for the European Climate Assessment. Int. J. of Climatol., 22, 1441-1453. Data and metadata available at <a href="https://www.ecad.eu">https://www.ecad.eu</a></p>
+      <p>Menne, M.J., I. Durre, B. Korzeniewski, S. McNeill, K. Thomas, X. Yin, S. Anthony, R. Ray, R.S. Vose, B.E. Gleason and T.G. Houston, 2012: Global Historical Climatology Network - Daily (GHCN-Daily), Version 3. Station UKE00102158. NOAA National Climatic Data Center. <a href="https://doi.org/10.7289/V5D21VHZ">https://doi.org/10.7289/V5D21VHZ</a></p>
+      <p>Menne, M.J., I. Durre, R.S. Vose, B.E. Gleason, and T.G. Houston, 2012: An overview of the Global Historical Climatology Network-Daily Database. Journal of Atmospheric and Oceanic Technology, 29, 897-910, doi:10.1175/JTECH-D-11-00103.1.</p>
+    </blockquote>
+    <p>Terms: for non-commercial research and education only (<a href="https://www.ecad.eu/documents/ECAD_datapolicy.pdf">ECA&amp;D's data policy</a>).</p>
+  </section>
+</body>
+</html>

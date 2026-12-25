@@ -475,6 +475,9 @@ jobs:
       - name: The plants' weather through it
         working-directory: spikes/rust-core
         run: cargo test --release -p fv-plants --test climate
+      - name: The station's hours (fv-weather-hourly)
+        working-directory: spikes/rust-core
+        run: cargo test --release -p fv-weather-hourly
       # The wound rule (WO23, fv-wounds): small and dependency-free, so it rides here.
       - name: fv-wounds tests
         working-directory: spikes/rust-core
@@ -504,6 +507,7 @@ jobs:
           cargo test --release -p fv-rot || failed+=(fv-rot)
           cargo test --release -p fv-wasm --features bodies,rot --test rot_valley -- --nocapture || failed+=(rot_valley)
           cargo test --release -p fv-weather -- --nocapture || failed+=(fv-weather)
+          cargo test --release -p fv-weather-hourly || failed+=(fv-weather-hourly)
           cargo test --release -p fv-wounds || failed+=(fv-wounds)
           if [ ${#failed[@]} -gt 0 ]; then echo "failed: ${failed[*]}"; exit 1; fi
 

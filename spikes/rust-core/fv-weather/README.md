@@ -77,7 +77,8 @@ ERA5's cell is lower than the station, so its dew point may run a little
 high [U]; it is used as it is.
 
 **Credit** (required by the Copernicus licence, CC BY 4.0, wherever the data
-or anything made from it is shown):
+or anything made from it is shown; players see it on the published pages, in
+`web/public/credits.html`, where every new set of data gets a section):
 
 > Generated using or contains modified Copernicus Climate Change Service
 > information 2026. Neither the European Commission nor ECMWF is responsible

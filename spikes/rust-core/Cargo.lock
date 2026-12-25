@@ -435,6 +435,13 @@ name = "fv-weather"
 version = "0.0.0"
 
 [[package]]
+name = "fv-weather-hourly"
+version = "0.0.0"
+dependencies = [
+ "fv-weather",
+]
+
+[[package]]
 name = "fv-wounds"
 version = "0.0.0"
 

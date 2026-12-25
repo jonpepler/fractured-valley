@@ -1,0 +1,13 @@
+[package]
+name = "fv-weather-hourly"
+version = "0.0.0"
+edition.workspace = true
+publish.workspace = true
+description = "The station's hours for fv-weather: 10 m wind and total cloud for every hour of Lyneham's 21 years (ERA5 now)"
+
+# A crate of its own, not a feature of fv-weather: declaring any feature there
+# changes fv-weather's build hash, and with it every dependent's WebAssembly
+# (symbol names), even with the feature off. A crate that depends on this one
+# gets the hours; nothing else changes (README, "The hours").
+[dependencies]
+fv-weather = { path = "../fv-weather" }
