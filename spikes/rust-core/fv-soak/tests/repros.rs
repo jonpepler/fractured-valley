@@ -1236,3 +1236,11 @@ fn no_tick_freezes_the_game_over_a_big_tree() {
 fn grass_between_stones_keeps_its_air_in_a_wind() {
     play("scene ground 8 8 8 1\nput lo0 hi1 1 3x1x3 solid:1 15\nput lo0 lo23 0 3x3x1 solid:1 5\nwind -130 -1656\nstep 200\n");
 }
+
+/// WO22 (rot): in what a campfire left of a tuft, the first microgram of microbes to
+/// die left its nitrogen in humus that weighed nothing, as char had taken its place.
+/// Found by the rotting-char soak, seed 7300137, before that change landed.
+#[test]
+fn humus_by_a_campfire_holds_no_more_nitrogen_than_it_weighs() {
+    play("scene campfire 16 16 519701\nrot 7862400\ngrow 91\nrot 7862400\ngrow 1\nheat hi0 hi33 -1 500 60\nrot 3600\nrot 3600\n");
+}

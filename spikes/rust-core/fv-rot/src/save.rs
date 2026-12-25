@@ -15,10 +15,10 @@
 //! nitrogen the build that loads it gives poor soil, less than those before
 //! 24 December 2026 did. Cells saved keep what they had.)
 //!
-//! ## Layout (version 3, the byte 'C')
+//! ## Layout (version 4, the byte 'D')
 //!
 //! ```text
-//! "FVMC"                           magic: "FVM" + the version byte
+//! "FVMD"                           magic: "FVM" + the version byte
 //! u8                               1 if rot's figures match the cells
 //! u32 n, then n × (u8 id, u8 length, name)  rot's substances in the world's table
 //! the parameters                   in declaration order
@@ -30,19 +30,22 @@
 //! Integers, little-endian, at their own width; `bool`s and tags one byte. A `Vec` or a
 //! map is a u32 length, then its items in order. Everything written is taken
 //! apart exhaustively, so a new field anywhere fails to compile here until it is
-//! saved (then raise the version). Loading refuses, and never panics on, a
+//! saved (then raise the version). Two earlier versions still load: 'B' (until 25
+//! December 2026, before plant cover) and 'C' (that day, before char that rots).
+//! What they lack is worked out as for a cell newly taken on. Loading refuses, and never panics on, a
 //! version it doesn't know, a bad tag, short input or bytes left over.
 
 use crate::book::Clock;
-use crate::kin::PerYear;
-use crate::{subs, Ahead, Kind, Params, Patch, Rot, KINDS, NPOOLS, POOLS};
+use crate::kin::{per_year_milli, PerYear};
+use crate::{char_of, subs, Ahead, Kind, Params, Patch, Rot, KINDS, NPOOLS, POOLS};
+use fv_core::cell::CHAR;
 use fv_core::ext_tags::MICROBES;
 use fv_core::sim::Sim;
 use fv_core::substance::Substance;
 use fv_core::units::Temperature;
 
 /// The format's magic: "FVM" and the version.
-pub const MAGIC: &[u8; 4] = b"FVMC";
+pub const MAGIC: &[u8; 4] = b"FVMD";
 
 /// Puts rot's state in the world's extension slot, for its next checkpoint.
 /// (It is part of `Sim::hash` while it lies there: [`take`] clears it.)
@@ -56,6 +59,11 @@ pub fn take(sim: &mut Sim) -> Result<Option<Rot>, String> {
     decode(&b, sim).map(Some)
 }
 
+/// Whether the rot in a loaded world's extension slot was saved by an earlier
+/// version, and so lacks what only the caller can give it (which ground plants
+/// cover: `Rot::set_covered`). To ask before [`take`].
+pub fn is_from_before(sim: &Sim) -> bool { sim.ext.get(&MICROBES).is_some_and(|b| b.len() > 3 && b[3] < MAGIC[3]) }
+
 fn checksum(bytes: &[u8]) -> u64 { bytes.iter().fold(0xcbf2_9ce4_8422_2325, |h, b| (h ^ *b as u64).wrapping_mul(0x100_0000_01b3)) }
 
 fn local(table: &[Substance]) -> impl Iterator<Item = (usize, &'static str)> + '_ {
@@ -64,14 +72,19 @@ fn local(table: &[Substance]) -> impl Iterator<Item = (usize, &'static str)> + '
 }
 
 /// Rot as bytes, with the world it is in.
-pub fn encode(rot: &Rot, sim: &Sim) -> Vec<u8> {
+pub fn encode(rot: &Rot, sim: &Sim) -> Vec<u8> { encode_as(rot, sim, MAGIC[3]) }
+
+/// [`encode`] as an earlier version wrote it, to test that those still load.
+#[doc(hidden)]
+pub fn encode_as(rot: &Rot, sim: &Sim, version: u8) -> Vec<u8> {
     let Rot {
         params, patches, refused, humified, steps, solid_changed, settled, surface, always_bare, seeped, wetted, watered, days, day_ms,
         tops: _, // Worked out again.
         respired, fermented, dried, volatilised, eaten, carried, ends, last_clock, last_dt, coats, covered,
     } = rot;
     let mut w = W(Vec::with_capacity(4_096 + patches.len() * 80));
-    w.0.extend_from_slice(MAGIC);
+    w.0.extend_from_slice(&MAGIC[..3]);
+    w.u8(version);
     // Whether its figures match the cells now. They needn't: between two of
     // its steps anyone may edit a cell, and rot takes that in at its next.
     w.bool(rot.check(sim).is_ok());
@@ -80,7 +93,7 @@ pub fn encode(rot: &Rot, sim: &Sim) -> Vec<u8> {
     for (i, name) in names { w.u8(i as u8); w.u8(name.len() as u8); w.0.extend_from_slice(name.as_bytes()) }
     put_params(&mut w, params);
     w.len(patches.len());
-    for (at, p) in patches { w.cell(at); put_patch(&mut w, p) }
+    for (at, p) in patches { w.cell(at); put_patch(&mut w, p, version) }
     for v in [refused, humified, steps, settled] { w.u64(*v) }
     w.bool(*solid_changed);
     w.bool(*surface);
@@ -102,8 +115,8 @@ pub fn encode(rot: &Rot, sim: &Sim) -> Vec<u8> {
     w.i64(*last_dt);
     w.len(coats.len());
     for (at, c) in coats { w.cell(at); w.0.extend_from_slice(c) }
-    w.bool(covered.is_some());
-    if let Some(c) = covered {
+    if version >= b'C' { w.bool(covered.is_some()) }
+    if let Some(c) = covered.as_ref().filter(|_| version >= b'C') {
         w.len(c.len());
         for &[x, y] in c { w.cell(&[x, y, 0]) }
     }
@@ -116,7 +129,8 @@ pub fn encode(rot: &Rot, sim: &Sim) -> Vec<u8> {
 /// input it didn't write.
 pub fn decode(bytes: &[u8], sim: &Sim) -> Result<Rot, String> {
     if bytes.len() < 4 || &bytes[..3] != b"FVM" { return Err("fv-rot save: not a rot save (no FVM magic)".into()) }
-    if bytes[3] != MAGIC[3] { return Err(format!("this world was saved by another version of the game, so it can't be opened here (its rot is version {:?}, not {:?})", bytes[3] as char, MAGIC[3] as char)) }
+    let version = bytes[3];
+    if !(b'B'..=MAGIC[3]).contains(&version) { return Err(format!("this world was saved by another version of the game, so it can't be opened here (its rot is version {:?}, not {:?})", bytes[3] as char, MAGIC[3] as char)) }
     if bytes.len() < 12 { return Err("fv-rot save: ends early".into()) }
     let (bytes, sum) = bytes.split_at(bytes.len() - 8);
     if checksum(bytes) != u64::from_le_bytes(sum.try_into().unwrap()) { return Err("fv-rot save: damaged (its checksum doesn't match)".into()) }
@@ -132,6 +146,7 @@ pub fn decode(bytes: &[u8], sim: &Sim) -> Result<Rot, String> {
     }
     let size = [world.nx, world.ny, world.nz];
     let mut rot = Rot { params: get_params(&mut r)?, ..Rot::default() };
+    bring_up_to_date(&mut rot.params, version);
     // More dead than died would leave the microbes less than none.
     let (humus, breathed) = (rot.params.death_to_som, rot.params.death_breathed);
     if humus < 0 || breathed < 0 || humus.saturating_add(breathed) > 1_000 {
@@ -139,7 +154,13 @@ pub fn decode(bytes: &[u8], sim: &Sim) -> Result<Rot, String> {
     }
     for _ in 0..r.len()? {
         let at = r.cell(size)?;
-        let p = get_patch(&mut r)?;
+        let mut p = get_patch(&mut r, version)?;
+        if version < b'D' {
+            // Its char wasn't told apart then: what a cell newly taken on has.
+            let mut q = p.work();
+            q.rots_char = char_of(&q, rot.params.cn_mic).min(world.get(at[0], at[1], at[2]).solid[CHAR].0.max(0));
+            p = Patch::store(&q);
+        }
         if (0..NPOOLS).any(|k| p.n[k] > p.pool[k]) { return Err(format!("fv-rot save: at {at:?} a pool holds more nitrogen than matter")) }
         rot.patches.insert(at, p);
     }
@@ -166,7 +187,7 @@ pub fn decode(bytes: &[u8], sim: &Sim) -> Result<Rot, String> {
         let at = r.cell(size)?;
         rot.coats.insert(at, r.take()?);
     }
-    if r.bool()? {
+    if version >= b'C' && r.bool()? {
         let c = rot.covered.insert(Default::default());
         for _ in 0..r.len()? {
             let [x, y, _] = r.cell(size)?;
@@ -210,21 +231,37 @@ impl Rot {
 
 const KIND: [Kind; KINDS] = [Kind::Litter, Kind::Wood, Kind::Soil, Kind::Flesh, Kind::Food];
 
-fn put_patch(w: &mut W, p: &Patch) {
-    let Patch { kind, pool, n, nh4, no3, start, n_short, live_target, load, mould, last, flags, larvae } = p;
+fn put_patch(w: &mut W, p: &Patch, version: u8) {
+    let Patch { kind, pool, n, nh4, no3, start, n_short, live_target, load, mould, last, flags, larvae, rots_char } = p;
     w.u8(*kind as u8);
     for v in pool.iter().chain(n).chain([nh4, no3, start, n_short, live_target]) { w.u32(*v) }
     for v in [load, mould] { w.0.extend_from_slice(&v.to_le_bytes()) }
     for v in [last, flags, larvae] { w.u8(*v) }
+    if version >= b'D' { w.u32(*rots_char) }
 }
 
-fn get_patch(r: &mut R) -> Result<Patch, String> {
+/// The rates that were ours then become ours now, in a save from before they
+/// changed; rates that someone set stay as they are.
+fn bring_up_to_date(p: &mut Params, version: u8) {
+    let now = Params::default();
+    let was = |v: &mut PerYear, then: i64, now: PerYear| if *v == per_year_milli(then) { *v = now };
+    if version < b'C' {
+        was(&mut p.k_som, 55, now.k_som);
+        was(&mut p.k_death, 1_800, now.k_death);
+    }
+    if version < b'D' {
+        was(&mut p.k_lit_m, 4_000, now.k_lit_m);
+        was(&mut p.k_lit_s, 2_200, now.k_lit_s);
+    }
+}
+
+fn get_patch(r: &mut R, version: u8) -> Result<Patch, String> {
     let kind = KIND[r.tag("kind", KINDS as u8 - 1)? as usize];
     let (mut pool, mut n) = ([0u32; POOLS], [0u32; NPOOLS]);
     for v in pool.iter_mut().chain(n.iter_mut()) { *v = r.u32()? }
     Ok(Patch {
         kind, pool, n, nh4: r.u32()?, no3: r.u32()?, start: r.u32()?, n_short: r.u32()?, live_target: r.u32()?,
-        load: i16::from_le_bytes(r.take()?), mould: i16::from_le_bytes(r.take()?), last: r.u8()?, flags: r.u8()?, larvae: r.u8()?,
+        load: i16::from_le_bytes(r.take()?), mould: i16::from_le_bytes(r.take()?), last: r.u8()?, flags: r.u8()?, larvae: r.u8()?, rots_char: if version >= b'D' { r.u32()? } else { 0 },
     })
 }
 

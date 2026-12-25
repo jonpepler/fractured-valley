@@ -226,8 +226,8 @@ pub struct Params {
 impl Default for Params {
     fn default() -> Params {
         Params {
-            k_lit_m: per_year_milli(4000),
-            k_lit_s: per_year_milli(2200),
+            k_lit_m: per_year_milli(2_760),
+            k_lit_s: per_year_milli(1_518),
             k_wood: per_year_milli(150),
             k_som: per_year_milli(20),
             k_flesh: per_year_milli(20000),
@@ -270,7 +270,7 @@ impl Default for Params {
 }
 
 /// One active cell's labels, as stored: 32-bit masses (no adoptable cell
-/// holds 4.29 kg of organic matter or mineral N) and 16-bit counters, 56
+/// holds 4.29 kg of organic matter or mineral N) and 16-bit counters, 68
 /// bytes. Holds no mass of its own: `pool` partitions the cell's
 /// `solid[VOLATILE]`, and `nh4 + no3` is part of its `solid[MINERAL]`
 /// (checked by [`Rot::check`]). Steps work on a 64-bit [`Work`] copy.
@@ -309,11 +309,17 @@ pub struct Patch {
     /// Flesh: the blowfly larvae's clock, degree-days above 9 °C since the
     /// eggs were laid (0 = none yet; see [`Params::insects`]).
     pub larvae: u8,
+    /// How much of the cell's `solid[CHAR]` can rot (µg): dead plants' and
+    /// humus's own ([`char_of`]). The rest is charcoal, or soil's inert carbon,
+    /// and stays for good. (Always none in flesh and food: there it is bone, or
+    /// not told apart.)
+    pub rots_char: u32,
 }
 
 /// A patch's labels in 64-bit, for a step's arithmetic.
-// A patch is 64 bytes (the budget, design note §11).
-const _: () = assert!(std::mem::size_of::<Patch>() == 64);
+// A patch is 68 bytes (the budget was 64, design note §11; char that can rot is
+// the other four).
+const _: () = assert!(std::mem::size_of::<Patch>() == 68);
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub struct Work {
@@ -325,6 +331,7 @@ pub struct Work {
     pub start: i64,
     pub n_short: i64,
     pub live_target: i64,
+    pub rots_char: i64,
     /// Grass: how much of `pool[LIVE]` is dead and standing: kept from rot as
     /// live tissue is, but air-dry (µg; [`Rot::set_grass`]).
     pub standing: i64,
@@ -394,17 +401,19 @@ impl Patch {
             last: self.last, eager: self.flags & 1 != 0, reported: self.flags & 2 != 0, away: self.flags & AWAY != 0,
             larvae: if self.kind == Kind::Flesh { (self.larvae as i64) << 15 | self.mould as i64 } else { 0 },
             dried: self.flags & DRIED != 0, later: self.flags & LATER != 0, guess: (self.flags & GUESSED != 0).then_some((self.load as u16 as i64, self.mould as u16 as i64)),
-            gate: 0, n_mid: 0,
+            gate: 0, n_mid: 0, rots_char: self.rots_char as i64,
         }
     }
     pub fn store(w: &Work) -> Patch {
         debug_assert_eq!(w.n[LIVE], 0, "live tissue's N is the plant layer's, not a label here");
+        debug_assert!((0..LIVE).all(|k| w.n[k] <= w.pool[k]), "more nitrogen than mass: {:?} in {:?}", w.n, w.pool);
         let straw = (w.kind == Kind::Litter && w.standing > 0).then(|| straw_share(w.standing, w.pool[LIVE]));
         Patch {
             kind: w.kind, pool: w.pool.map(u), n: [u(w.n[0]), u(w.n[1]), u(w.n[2]), u(w.n[3])], nh4: u(w.nh4), no3: u(w.no3), start: u(w.start),
             n_short: u(w.n_short), live_target: u(w.live_target), load: w.guess.map(|g| g.0.clamp(0, 65_535) as u16 as i16).unwrap_or(straw.map_or(w.load.clamp(i16::MIN as i32, i16::MAX as i32) as i16, |s| s as u16 as i16)),
             mould: if let Some(g) = w.guess { g.1.clamp(0, 65_535) as u16 as i16 } else if w.kind == Kind::Flesh { (w.larvae.clamp(0, (255 << 15) | 0x7FFF) & 0x7FFF) as i16 } else { w.mould.clamp(0, i16::MAX as i32) as i16 },
             last: w.last, flags: w.eager as u8 | (w.reported as u8) << 1 | if w.away { AWAY } else { 0 } | if w.dried { DRIED } else { 0 } | if w.later { LATER } else { 0 } | if straw.is_some() { STANDS } else { 0 } | if w.guess.is_some() { GUESSED } else { 0 }, larvae: if w.kind == Kind::Flesh { (w.larvae.clamp(0, 255 << 15) >> 15) as u8 } else { straw.map_or(0, |s| (s >> 16) as u8) },
+            rots_char: u(w.rots_char),
         }
     }
     pub fn organic(&self) -> i64 { self.pool.iter().map(|&v| v as i64).sum() }
@@ -432,7 +441,37 @@ pub fn quality(substance: u8) -> (i64, i64) {
     }
 }
 
-/// N in `dry` µg of organic matter of C:N `cn` (by mass).
+/// Char in dead plants and in humus for each 100 000 of volatile matter: the
+/// engine's own make-up of leaves, grass and wood; and of soil (20 to 40), less
+/// the tenth of soil's carbon that never rots (RothC's rule, 0.049 × t of carbon
+/// a hectare ^1.139, gives 0.09 for our topsoil's 88 t). In the engine char is what
+/// matter leaves when it burns; unburnt, it is as much plant as the rest, and
+/// rots with it. Microbes, and lost blood, have none.
+const PLANT_CHAR: i64 = 26_316;
+const WOOD_CHAR: i64 = 22_500;
+const HUMUS_CHAR: i64 = 35_000;
+/// Freed char (µg) that waits its turn while there is anything left to rot. Without
+/// it, humus made a µg at a time goes short: 0.14 % less rots in a cell in minute steps
+/// than in ten-minute ones, and 2 % less in a 5 cm cell. A floor against rounding, not an
+/// amount of char in soil: it is the same in a cell of any size.
+const CHAR_IN_HAND: i64 = 100;
+
+/// `volatile` µg with the char that goes with it at `ratio`: dry matter, which is
+/// what is 48.4 % carbon ([`C_PERMILLE`]).
+fn with_char(volatile: i64, ratio: i64) -> i64 { volatile + (volatile as i128 * ratio as i128 / 100_000) as i64 }
+
+/// The plant tissue's ratio in a patch of this kind.
+fn tissue_char(kind: Kind) -> i64 { match kind { Kind::Wood => WOOD_CHAR, Kind::Flesh | Kind::Food => 0, _ => PLANT_CHAR } }
+
+/// The char (µg) that goes with what a patch holds, by its pools.
+pub(crate) fn char_of(p: &Work, cn_mic: i64) -> i64 {
+    let tissue = tissue_char(p.kind);
+    if tissue == 0 { return 0 }
+    let soft = protein(p.pool[LIT_M], p.n[LIT_M], cn_mic);
+    (((p.pool[LIT_M] - soft + p.pool[LIT_S] + p.pool[LIVE]) as i128 * tissue as i128 + p.pool[SOM] as i128 * HUMUS_CHAR as i128 + 50_000) / 100_000) as i64
+}
+
+/// N in `dry` µg of organic matter, char and all, of C:N `cn` (by mass).
 pub fn n_of_dry(dry: i64, cn: i64) -> i64 { (dry as i128 * C_PERMILLE as i128 / (1_000 * cn.max(1) as i128)) as i64 }
 
 /// A cell's solid's mean temperature (surface and core together), or its
@@ -658,9 +697,9 @@ impl Rot {
                 pool[MIC] = mic;
                 // The fresh tissue's N, given more to the metabolic part
                 // (CENTURY: structural C:N 150, the rest metabolic).
-                let n_total = n_of_dry(vol, cn);
+                let n_total = n_of_dry(with_char(vol, tissue_char(kind)), cn);
                 n[MIC] = (mic * C_PERMILLE / 1_000 / p.cn_mic).min(n_total);
-                let n_s = (pool[LIT_S] * C_PERMILLE / 1_000 / 150).min(n_total - n[MIC]);
+                let n_s = n_of_dry(with_char(pool[LIT_S], tissue_char(kind)), 150).min(n_total - n[MIC]);
                 n[LIT_S] = n_s;
                 n[LIT_M] = n_total - n[MIC] - n_s;
             }
@@ -694,13 +733,14 @@ impl Rot {
                 pool[MIC] = vol * 20 / 1_000;
                 pool[SOM] = vol - pool[MIC];
                 n[MIC] = pool[MIC] * C_PERMILLE / 1_000 / p.cn_mic;
-                n[SOM] = pool[SOM] * C_PERMILLE / 1_000 / p.cn_som;
+                n[SOM] = n_of_dry(with_char(pool[SOM], HUMUS_CHAR), p.cn_som);
                 let (a, b) = guess_n(vol, &table[SOIL as usize]);
                 (nh4, no3) = (a.min(c.solid[MINERAL].0 / 4), b.min(c.solid[MINERAL].0 / 4));
             }
         }
         if kind == Kind::Flesh { self.tops = None }
-        self.patches.insert(at, Patch::store(&Work { kind, pool, n, nh4, no3, start, load, n_short: 0, live_target: 0, standing: 0, mould: 0, gate: 0, n_mid: 0,
+        let cn_mic = self.params.cn_mic;
+        let mut new = Work { kind, pool, n, nh4, no3, start, load, n_short: 0, live_target: 0, standing: 0, mould: 0, gate: 0, n_mid: 0, rots_char: 0,
             // A new patch owes no time yet (counted from the end of the last
             // step); one already tracked keeps what it is owed.
             last: self.patches.get(&at).map_or(self.steps.wrapping_sub(1) as u8, |p| p.last), eager: false,
@@ -709,7 +749,11 @@ impl Rot {
             dried: self.patches.get(&at).is_some_and(|q| q.kind == Kind::Flesh && q.flags & DRIED != 0),
             later: self.patches.get(&at).is_some_and(|q| q.kind == Kind::Flesh && q.flags & LATER != 0),
             guess: (kind == Kind::Soil).then_some((nh4, no3)),
-            larvae: self.patches.get(&at).filter(|q| q.kind == Kind::Flesh && kind == Kind::Flesh).map_or(larvae, |q| q.work().larvae) }));
+            larvae: self.patches.get(&at).filter(|q| q.kind == Kind::Flesh && kind == Kind::Flesh).map_or(larvae, |q| q.work().larvae) };
+        // (Fresh plant matter's own, the first microbes on it counted as plant.)
+        let own = if matches!(kind, Kind::Litter | Kind::Wood) { with_char(vol, tissue_char(kind)) - vol + 1 } else { char_of(&new, cn_mic) };
+        new.rots_char = own.min(c.solid[CHAR].0.max(0));
+        self.patches.insert(at, Patch::store(&new));
         // Its nitrogen and fluids go into the ground, so that's tracked too.
         if kind != Kind::Soil && c.substance != GRASS { self.adopt_ground(sim, at) }
         true
@@ -1459,7 +1503,7 @@ fn eat(tally: &mut Tally, w: &mut World, books: &mut Books, at: [usize; 3], p: &
     // once it has gone through), so a refusal leaves everything as it was.
     if book::edit(w, books, at, ch, clock).is_none() { tally.refused += 1; return }
     // (With the water they are made of, or what there is of it.)
-    let (gone, wet) = book::take_wet(w, books, at, body, body * water / 1_000);
+    let (gone, wet) = book::take_wet(w, books, at, body, 0, body * water / 1_000);
     tally.carried += wet;
     debug_assert_eq!(gone, body, "the larvae leave with what they built");
     for k in [MIC, LIT_M, LIT_S] { p.pool[k] -= d[k]; p.n[k] -= n[k] }
@@ -1678,7 +1722,8 @@ fn step_patch(prm: &Params, rt: &Rates, tally: &mut Tally, w: &mut World, books:
         // is no richer in nitrogen than dead microbes, at the litter's.
         let soft = if matches!(p.kind, Kind::Soil | Kind::Litter) { protein(p.pool[LIT_M], p.n[LIT_M], prm.cn_mic) } else { 0 };
         d[LIT_M] = decay_at(p.pool[LIT_M] - soft, k_m, f_lit, dither(dk, step, 0));
-        if soft > 0 { d[LIT_M] += decay_at(soft, rt.flesh, (f_lit as i128 * kin::f_temp_protein(t) as i128 / ft as i128) as i64, dither(dk, step, 41)) }
+        let mut d_soft = if soft > 0 { decay_at(soft, rt.flesh, (f_lit as i128 * kin::f_temp_protein(t) as i128 / ft as i128) as i64, dither(dk, step, 41)) } else { 0 };
+        d[LIT_M] += d_soft;
         d[LIT_S] = decay_at(p.pool[LIT_S], k_s, f_lit, dither(dk, step, 1));
         d[SOM] = decay_at(p.pool[SOM], rt.som, env_humus, dither(dk, step, 2));
         let k_d = if matches!(p.kind, Kind::Flesh | Kind::Food) { rt.death_bloom } else { rt.death };
@@ -1707,11 +1752,14 @@ fn step_patch(prm: &Params, rt: &Rates, tally: &mut Tally, w: &mut World, books:
             let (m, s, q) = (p.pool[LIT_M].max(1) as i128, p.pool[LIT_S].max(1) as i128, soft as i128);
             // Eaten a unit of time, in proportion: of the soft pool, of the tough.
             let (em, es) = ((m - q) * (k_m.0 >> 16) + q * (rt.flesh.0 >> 16), p.pool[LIT_S] as i128 * (k_s.0 >> 16));
-            let k = kin::kept_of((em + es) * C_PERMILLE as i128 / 1_000, em * p.n[LIT_M] as i128 / m + es * p.n[LIT_S] as i128 / s);
+            // (Its carbon is all its dry matter's, char and all.)
+            let all = em + es + ((m - q) * (k_m.0 >> 16) + es) * tissue_char(p.kind) as i128 / 100_000;
+            let k = kin::kept_of(all * C_PERMILLE as i128 / 1_000, em * p.n[LIT_M] as i128 / m + es * p.n[LIT_S] as i128 / s);
             [k, k]
         };
         let cn_litter = if matches!(p.kind, Kind::Flesh | Kind::Food) { prm.cn_mic } else { ON_LITTER_CN };
-        let mut fluxes = Fluxes::new(&d, death, burnt(death), &prm, kept, cn_litter, avail, n_of, coin);
+        let char = if matches!(p.kind, Kind::Flesh | Kind::Food) { None } else { Some((tissue_char(p.kind), (p.rots_char - char_of(p, prm.cn_mic)).max(0))) };
+        let mut fluxes = Fluxes::new(&d, d_soft, char, death, burnt(death), &prm, kept, cn_litter, avail, n_of, coin);
         // O₂ limitation on the fast clock: never respire more than the cell's O₂ feeds.
         let aerobic = |r: i64| mul(r, aer_share);
         p.eager = false;
@@ -1725,7 +1773,8 @@ fn step_patch(prm: &Params, rt: &Rates, tally: &mut Tally, w: &mut World, books:
                 let r = aerobic(fluxes.respired).max(1);
                 for k in [LIT_M, LIT_S, SOM] { d[k] = (d[k] as i128 * can as i128 / r as i128) as i64 }
                 if plants { death = (death as i128 * can as i128 / r as i128) as i64 }
-                fluxes = Fluxes::new(&d, death, burnt(death), &prm, kept, cn_litter, avail, n_of, coin);
+                d_soft = (d_soft as i128 * can as i128 / r as i128) as i64;
+                fluxes = Fluxes::new(&d, d_soft, char, death, burnt(death), &prm, kept, cn_litter, avail, n_of, coin);
                 if aerobic(fluxes.respired) > can || fluxes.surplus < -avail { return true }
             }
         }
@@ -1740,16 +1789,16 @@ fn step_patch(prm: &Params, rt: &Rates, tally: &mut Tally, w: &mut World, books:
         p.pool[MIC] += fluxes.growth - death;
         p.n[MIC] += fluxes.n_growth - fluxes.n_death;
         if plants && fluxes.growth > 0 {
-            let humus = kin::round((fluxes.growth * HUMUS_OF_KEPT) as i128, 1_000, dither(dk, step, 44)) as i64;
+            let (dry, humus) = fluxes.humus;
             // Its nitrogen goes with it (never more of it than its mass).
-            let with = (kin::round(fluxes.n_growth as i128 * humus as i128, fluxes.growth as i128, dither(dk, step, 45)) as i64).min(humus).min(p.n[MIC]);
-            p.pool[MIC] -= humus; p.pool[SOM] += humus;
+            let with = (kin::round(fluxes.n_growth as i128 * dry as i128, fluxes.growth as i128, dither(dk, step, 45)) as i64).max(fluxes.n_growth - (fluxes.growth - dry)).min(humus).min(p.n[MIC]);
+            p.pool[MIC] -= dry; p.pool[SOM] += humus;
             p.n[MIC] -= with; p.n[SOM] += with;
         }
         // Dead microbes: what wasn't breathed out is humus; in flesh and food
         // it rots with the rest.
         if plants {
-            p.pool[SOM] += death - burnt(death);
+            p.pool[SOM] += fluxes.humus_dead;
             p.n[SOM] += fluxes.n_death - fluxes.n_burnt;
         } else {
             p.pool[LIT_M] += death;
@@ -1833,6 +1882,14 @@ fn step_patch(prm: &Params, rt: &Rates, tally: &mut Tally, w: &mut World, books:
                 }
             }
         }
+        // The char that rots goes with what it belonged to, as carbon; all but a
+        // little, so that humus made a few µg a step isn't short of it.
+        let over = p.rots_char - char_of(p, prm.cn_mic) - if p.organic() > 0 { CHAR_IN_HAND } else { 0 };
+        if over > 0 {
+            let went = book::breathe_char(w, books, at, over, dither(dk, step, 49), clock);
+            p.rots_char -= went;
+            tally.respired[p.kind as usize] += went;
+        }
         look(w, books, at, p, clock);
         p.n_mid = (n_start + p.nh4 + p.no3) / 2;
         true
@@ -1854,6 +1911,7 @@ impl Rot {
             if p.organic() != c.solid[VOLATILE].0 {
                 return Err(format!("{at:?}: pools {} ≠ volatile {}", p.organic(), c.solid[VOLATILE].0));
             }
+            if p.rots_char > c.solid[CHAR].0 || p.rots_char < 0 { return Err(format!("{at:?}: {} µg of char to rot, of {}", p.rots_char, c.solid[CHAR].0)) }
             if p.nh4 + p.no3 > c.solid[MINERAL].0 { return Err(format!("{at:?}: mineral N over the mineral part")) }
             if p.pool.iter().chain(p.n.iter()).any(|&v| v < 0) || p.nh4 < 0 || p.no3 < 0 {
                 return Err(format!("{at:?}: a negative label {p:?}"));
@@ -1949,6 +2007,7 @@ impl Rot {
         // Matter added since the last step is filed first (filling the live
         // pool up to the new figure), as the step would.
         if !fresh { let c = *sim.world.get(at[0], at[1], at[2]); reconcile(&mut p, &c, &self.params) }
+        let named = char_of(&p, self.params.cn_mic);
         // Live tissue the plants report beyond what is labelled live is
         // already in the cell (the plants grow, then report): relabel it.
         // In a cell rot already tracks, it was filed as fresh litter at the
@@ -1994,6 +2053,9 @@ impl Rot {
             p.n[k] -= n;
             p.pool[LIVE] += m;
         }
+        // Named for what it is, its char is too: no more of it to rot, or less.
+        let c = sim.world.get(at[0], at[1], at[2]);
+        p.rots_char = (p.rots_char + char_of(&p, self.params.cn_mic) - named).clamp(0, c.solid[CHAR].0.max(0));
         *stored = Patch::store(&p);
     }
 
@@ -2028,7 +2090,9 @@ impl Rot {
         if c.substance != SOIL || ms <= 0 { return 0 }
         let p = &self.params;
         let env = mul(mul(mul(kin::f_temp_humus(t), kin::f_wet_humus(wfps(c, subs))), if p.by_depth { depth_share(over) } else { ONE }), if covered { kin::UNDER_PLANTS } else { ONE });
-        let eaten = kin::take(c.solid[VOLATILE].0.max(0), Rate::of(p.k_som, ms), env, 1 << 31) as i128;
+        let eaten = kin::take(c.solid[VOLATILE].0.max(0), Rate::of(p.k_som, ms), env, 1 << 31);
+        // (In dry matter from here: the char that rots with it is as much humus.)
+        let eaten = with_char(eaten, HUMUS_CHAR) as i128;
         // Of a gram of humus eaten, `cue` is kept, some as humus at once, the
         // rest as microbes; those die as fast, and some of them is humus again.
         let kept = eaten * p.cue[2] as i128 / 1_000;
@@ -2190,8 +2254,12 @@ impl Rot {
         let Some(p) = self.patches.get(&at) else { return 0 };
         let want = want.max(0).min(p.pool[LIT_M] as i64 + p.pool[LIT_S] as i64 + p.pool[MIC] as i64);
         if want == 0 { return 0 }
-        let got = sim.edit_kept(|w, books| book::take_matter(w, books, at, want));
-        if let Some(p) = self.patches.get_mut(&at) { let c = *sim.world.get(at[0], at[1], at[2]); let mut q = p.work(); reconcile(&mut q, &c, &self.params); *p = Patch::store(&q) }
+        // (Of plants, a bite takes its share of the char too: left behind, it
+        // would count as charcoal.)
+        let dead = p.organic() - p.pool[LIVE] as i64;
+        let char = (p.rots_char as i128 * want as i128 / dead.max(1) as i128) as i64;
+        let got = sim.edit_kept(|w, books| book::take_matter(w, books, at, want, char));
+        if let Some(p) = self.patches.get_mut(&at) { let c = *sim.world.get(at[0], at[1], at[2]); let mut q = p.work(); reconcile(&mut q, &c, &self.params); if got > 0 { q.rots_char = (p.rots_char as i64 - char).clamp(0, c.solid[CHAR].0.max(0)) } *p = Patch::store(&q) }
         got
     }
 
@@ -2331,22 +2399,35 @@ struct Fluxes {
     respired: i64,
     /// N the microbes would have used at full efficiency but couldn't get.
     short: i64,
+    /// Of what they gain, what is humus at once: its dry mass, and its volatile
+    /// part; and the volatile part of the dead who are humus. The rest of each
+    /// is made up of char that the plants brought ([`HUMUS_CHAR`]), and as much
+    /// volatile matter is breathed out in its place.
+    humus: (i64, i64),
+    humus_dead: i64,
 }
 
 impl Fluxes {
-    fn new(d: &[i64; POOLS], death: i64, burnt: i64, prm: &Params, kept: [i64; 2], cn_litter: i64, avail: i64, n_of: impl Fn(usize, i64) -> i64, coin: impl Fn(u64) -> u32) -> Fluxes {
+    fn new(d: &[i64; POOLS], d_soft: i64, char: Option<(i64, i64)>, death: i64, burnt: i64, prm: &Params, kept: [i64; 2], cn_litter: i64, avail: i64, n_of: impl Fn(usize, i64) -> i64, coin: impl Fn(u64) -> u32) -> Fluxes {
         let mut n = [0i64; POOLS];
         for k in [LIT_M, LIT_S, SOM] { n[k] = n_of(k, d[k]) }
         let n_in = n[LIT_M] + n[LIT_S] + n[SOM];
         let decayed = d[LIT_M] + d[LIT_S] + d[SOM];
         // Growth at the carbon-use efficiencies, capped by the N there is:
         // microbes are built at their own C:N, which goes by their food.
-        let (on_litter, on_humus) = (d[LIT_M] * kept[0] + d[LIT_S] * kept[1], d[SOM] * prm.cue[2]);
-        let by_cue = kin::round((on_litter + on_humus) as i128, 1_000, coin(30)) as i64;
+        // (`char`: the plant tissue's, None in flesh and food. With it, what they
+        // eat is all the dry matter; lost blood has none.
+        // In 1/100 000 µg, so that a step's few µg aren't rounded down.)
+        let (tissue, spare) = char.unwrap_or((0, 0));
+        let humus_char = if char.is_some() { HUMUS_CHAR } else { 0 };
+        let (plant, humus) = ((100_000 + tissue) as i128, (100_000 + humus_char) as i128);
+        let on_litter = ((d[LIT_M] - d_soft) as i128 * plant + d_soft as i128 * 100_000) * kept[0] as i128 + d[LIT_S] as i128 * plant * kept[1] as i128;
+        let on_humus = d[SOM] as i128 * humus * prm.cue[2] as i128;
+        let by_cue = kin::round(on_litter + on_humus, 100_000_000, coin(30)) as i64;
         let (cn_l, cn_h) = (cn_litter.max(1), prm.cn_mic.max(1));
         // Of the two together, in units of 1/`per`.
         let (cn, per) = if cn_l == cn_h || on_litter <= 0 { (cn_h, 1) } else {
-            (((on_litter + on_humus) as i128 * (cn_l * cn_h * 1_024) as i128 / (on_litter as i128 * cn_h as i128 + on_humus as i128 * cn_l as i128)) as i64, 1_024)
+            (((on_litter + on_humus) * (cn_l * cn_h * 1_024) as i128 / (on_litter * cn_h as i128 + on_humus * cn_l as i128)) as i64, 1_024)
         };
         let n_cap = n_in + avail.max(0);
         let by_n = (n_cap as i128 * (cn * 1_000) as i128 / (per * C_PERMILLE) as i128) as i64;
@@ -2369,7 +2450,23 @@ impl Fluxes {
             surplus = n_in - n_growth;
             respired = decayed - growth - surplus;
         }
-        Fluxes { n, growth, n_growth, n_death, n_burnt, surplus: surplus + n_burnt, respired: respired + burnt - n_burnt, short }
+        // Humus is part char, taken from what the plants or older humus brought
+        // and no longer need; as much of the microbes' own matter is breathed out
+        // in its place. Where there is none (they lived on blood), it does without.
+        let dry = if char.is_none() { 0 } else { kin::round((growth * HUMUS_OF_KEPT) as i128, 1_000, coin(44)) as i64 };
+        let dead = if char.is_none() { 0 } else { death - burnt };
+        let freed = spare + kin::round((d[LIT_M] - d_soft + d[LIT_S]) as i128 * tissue as i128 + d[SOM] as i128 * humus_char as i128, 100_000, coin(48)) as i64;
+        let of = |dry: i64, flow| kin::round(dry as i128 * humus_char as i128, humus, coin(flow)) as i64;
+        let first = of(dry, 46).min(freed);
+        let second = of(dead, 47).min(freed - first);
+        let (for_char, humus, humus_dead) = (first + second, (dry, dry - first), dead - second);
+        // Matter never holds more nitrogen than it weighs. What the microbes and the
+        // humus can't hold, now that char stands in for some of it, is freed with the
+        // rest: a microgram here and there, but it once left humus of nothing but it.
+        let over = (n_growth - (growth - first)).max(0);
+        (n_growth, surplus, respired) = (n_growth - over, surplus + over, respired - over);
+        let n_burnt = n_burnt.max(n_death - if char.is_some() { humus_dead } else { death });
+        Fluxes { n, growth, n_growth, n_death, n_burnt, surplus: surplus + n_burnt, respired: respired + burnt - n_burnt + for_char, short, humus, humus_dead }
     }
 }
 
@@ -2378,7 +2475,14 @@ impl Fluxes {
 /// difference is shared over the pools in proportion, the last taking the
 /// remainder; new matter of the cell's own kind joins the litter.
 fn reconcile(p: &mut Work, c: &Cell, prm: &Params) {
+    let (org, char) = (p.organic(), char_of(p, prm.cn_mic));
     refile(p, c, prm);
+    // New matter brings its own char. What goes takes it along: an eater carries
+    // it off, and a fire leaves it behind as charcoal, which never rots.
+    let (org1, char1) = (p.organic(), char_of(p, prm.cn_mic));
+    if org1 > org { p.rots_char += (char1 - char).max(0) } else if org1 < org { p.rots_char = (p.rots_char as i128 * char1 as i128 / char.max(1) as i128).min(p.rots_char as i128) as i64 }
+    // Never more than there is: where char itself burns, charcoal goes first.
+    p.rots_char = p.rots_char.clamp(0, c.solid[CHAR].0.max(0));
     // (A fire can take what was kept from rot too.)
     p.standing = p.standing.min(p.pool[LIVE]);
 }
@@ -2405,7 +2509,7 @@ fn refile(p: &mut Work, c: &Cell, prm: &Params) {
             let m = dead * metabolic_share(lig, cn) / 1_000;
             p.pool[LIT_M] += m;
             p.pool[LIT_S] += dead - m;
-            p.n[LIT_M] += n_of_dry(dead, cn).min(m);
+            p.n[LIT_M] += n_of_dry(with_char(dead, tissue_char(p.kind)), cn).min(m);
         }
     }
     let org = p.organic();
@@ -2425,7 +2529,7 @@ fn refile(p: &mut Work, c: &Cell, prm: &Params) {
                 let m = add * metabolic_share(lig, cn) / 1_000;
                 p.pool[LIT_M] += m;
                 p.pool[LIT_S] += add - m;
-                p.n[LIT_M] += n_of_dry(add, cn).min(m);
+                p.n[LIT_M] += n_of_dry(with_char(add, PLANT_CHAR), cn).min(m);
             }
             _ => {
                 let (lig, cn) = quality(c.substance);
@@ -2433,7 +2537,7 @@ fn refile(p: &mut Work, c: &Cell, prm: &Params) {
                 let m = add * fm / 1_000;
                 p.pool[LIT_M] += m;
                 p.pool[LIT_S] += add - m;
-                let n_add = n_of_dry(add, cn).min(m);
+                let n_add = n_of_dry(with_char(add, tissue_char(p.kind)), cn).min(m);
                 p.n[LIT_M] += n_add;
             }
         }
@@ -2499,5 +2603,34 @@ mod tests {
                 assert_eq!(straw_of(straw_share(straw, kept), kept), straw, "{straw} of {kept}");
             }
         }
+    }
+
+    /// However few micrograms a step moves, and however the coins fall: nothing gains
+    /// more nitrogen than mass, nothing less than nothing is breathed out, and mass and
+    /// nitrogen add up. (Soak seed 7300137: the first microgram of humus in a tuft by a
+    /// campfire was all nitrogen.)
+    #[test]
+    fn a_step_of_a_few_micrograms_gives_nothing_more_nitrogen_than_mass() {
+        let prm = Params::default();
+        let dice = |t: u64, k: u64, n: i64| (kin::dither(7, t, k) as i64) % n;
+        let mut char_took_the_place = 0;
+        for t in 0..400_000u64 {
+            let mut d = [0i64; POOLS];
+            for k in [LIT_M, LIT_S, SOM] { d[k] = dice(t, 100 + k as u64, 4) }
+            let death = dice(t, 110, 4);
+            let burnt = if death > 0 { dice(t, 111, death + 1) } else { 0 };
+            let char = Some((PLANT_CHAR, dice(t, 112, 3)));
+            let n_of = |k: usize, dm: i64| if dm > 0 { dice(t, 120 + k as u64, dm + 1) } else { 0 };
+            let f = Fluxes::new(&d, 0, char, death, burnt, &prm, [300; 2], ON_LITTER_CN, dice(t, 113, 3), n_of, |k| kin::dither(9, t, k));
+            let (dry, humus) = f.humus;
+            assert!(f.n_growth >= 0 && f.n_growth <= f.growth - dry + humus, "{t}: grown {} with {} of nitrogen, humus {humus} of {dry}", f.growth, f.n_growth);
+            assert!(f.n_death - f.n_burnt <= f.humus_dead && f.n_burnt <= f.n_death, "{t}: {} of nitrogen in {} of dead", f.n_death - f.n_burnt, f.humus_dead);
+            let eaten = d[LIT_M] + d[LIT_S] + d[SOM];
+            assert!(f.respired >= 0, "{t}: {} breathed out", f.respired);
+            assert_eq!(eaten + death, (f.growth - dry + humus) + f.humus_dead + f.respired + f.surplus, "{t}: mass");
+            assert_eq!(f.n[LIT_M] + f.n[LIT_S] + f.n[SOM] + f.n_death, f.n_growth + (f.n_death - f.n_burnt) + f.surplus, "{t}: nitrogen");
+            if humus < dry || f.humus_dead < death - burnt { char_took_the_place += 1 }
+        }
+        assert!(char_took_the_place > 10_000, "{char_took_the_place}");
     }
 }

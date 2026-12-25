@@ -491,6 +491,9 @@ fn blood_in_soil_breathes_out_the_carbon_animal_meal_does() {
     assert!((90..=240).contains(&breathed), "{breathed}");
 }
 
+/// The volatile part of `dry` µg of dead grass (ash left out): the rest is char.
+fn volatile_of(dry: i64) -> i64 { dry * 760 / 960 }
+
 /// Nitrogen (µg) that `dry` µg of dead plant matter of this make-up, in moist
 /// soil at 10 °C, has put into the soil (or taken, below 0) after `days`.
 fn from_litter(dry: i64, n_permyriad: i64, days: i64) -> i64 {
@@ -504,17 +507,20 @@ fn from_litter(dry: i64, n_permyriad: i64, days: i64) -> i64 {
         rot.add_ammonium(&sim, [0; 3], 200_000); // never short of it
         let mut w = sim.world.clone();
         let mut c = *w.get(0, 0, 0);
-        c.solid[fv_core::cell::VOLATILE].0 += dry;
+        let v = volatile_of(dry);
+        c.solid[fv_core::cell::VOLATILE].0 += v;
+        c.solid[fv_core::cell::CHAR].0 += dry - v;
         c.solid[fv_core::cell::MINERAL].0 -= dry;
         c.set_temperature(t, &w.subs);
         w.set(0, 0, 0, c);
         let mut sim = Sim::new(w, Sky::NIGHT);
         // Filed as dead grass, then given this nitrogen.
         let p = rot.patches.get_mut(&[0; 3]).unwrap();
-        let (m, s) = (dry * 7 / 10, dry - dry * 7 / 10);
+        p.rots_char += (dry - v) as u32;
+        let (m, s) = (v * 7 / 10, v - v * 7 / 10);
         p.pool[LIT_M] += m as u32;
         p.pool[LIT_S] += s as u32;
-        let tough = (s * 484 / 1_000 / 150).min(dry * n_permyriad / 10_000);
+        let tough = (dry * 3 / 10 * 484 / 1_000 / 150).min(dry * n_permyriad / 10_000);
         p.n[LIT_S] += tough as u32;
         p.n[LIT_M] += (dry * n_permyriad / 10_000 - tough) as u32;
         rot.check(&sim).unwrap();
@@ -595,13 +601,16 @@ fn rotting(cn: i64, humus: bool) -> Vec<(f64, f64)> {
         rot.add_ammonium(&sim, [0; 3], 400_000);
         let mut w = sim.world.clone();
         let mut c = *w.get(0, 0, 0);
-        c.solid[fv_core::cell::VOLATILE].0 += dry;
+        let v = volatile_of(dry);
+        c.solid[fv_core::cell::VOLATILE].0 += v;
+        c.solid[fv_core::cell::CHAR].0 += dry - v;
         c.solid[fv_core::cell::MINERAL].0 -= dry;
         c.set_temperature(t, &w.subs);
         w.set(0, 0, 0, c);
         let p = rot.patches.get_mut(&[0; 3]).unwrap();
-        let (m, s, n) = (dry * 7 / 10, dry - dry * 7 / 10, dry * 484 / 1_000 / cn);
-        let tough = (s * 484 / 1_000 / 150).min(n);
+        p.rots_char += (dry - v) as u32;
+        let (m, s, n) = (v * 7 / 10, v - v * 7 / 10, dry * 484 / 1_000 / cn);
+        let tough = (dry * 3 / 10 * 484 / 1_000 / 150).min(n);
         p.pool[LIT_M] += m as u32;
         p.pool[LIT_S] += s as u32;
         p.n[LIT_S] += tough as u32;
@@ -609,7 +618,7 @@ fn rotting(cn: i64, humus: bool) -> Vec<(f64, f64)> {
         (Sim::new(w, Sky::NIGHT), rot)
     };
     let (mut with, mut without) = (start(dry), start(0));
-    let held = |r: &Rot| { let p = &r.patches[&[0; 3]]; let without = |all: i64, som: u32| if humus { all } else { all - som as i64 }; (without(p.organic(), p.pool[SOM]), without(p.n.iter().map(|&v| v as i64).sum::<i64>(), p.n[SOM])) };
+    let held = |r: &Rot| { let p = &r.patches[&[0; 3]]; let without = |all: i64, som: u32| if humus { all } else { all - som as i64 }; (without(p.organic() + p.rots_char as i64, p.pool[SOM] + p.pool[SOM] / 100 * 35), without(p.n.iter().map(|&v| v as i64).sum::<i64>(), p.n[SOM])) };
     (0..72).map(|_| {
         for x in [&mut with, &mut without] { x.1.advance(&mut x.0, 30 * DAY_MS); x.1.check(&x.0).unwrap(); assert_eq!((x.0.energy_gap(), x.0.mass_gap(), x.0.first_impossible()), (0, 0, None)) }
         let (a, b) = (held(&with.1), held(&without.1));
@@ -632,8 +641,8 @@ fn dead_grass_takes_up_no_more_nitrogen_than_field_litter() {
 
 /// A known gap, 24 December 2026: at the very end it lets go too slowly. The same 30
 /// plants would hold 0.74 to 1.30 of dead grass's nitrogen with half the carbon
-/// left, 0.54 to 1.04 with 0.3 and 0.41 to 0.81 with a fifth: ours (1.05, 0.96
-/// and 0.87) is within the first two and over the last. (Ours counts the humus made of it, which in
+/// left, 0.54 to 1.04 with 0.3 and 0.41 to 0.81 with a fifth: ours (1.02, 0.91
+/// and 0.82) is within the first two and just over the last. (Ours counts the humus made of it, which in
 /// the field partly washes and crumbles out of the bag.)
 #[test]
 #[should_panic(expected = "nitrogen left with 0.3 and 0.2 of the carbon")] // fv-soak/known-gaps/
@@ -653,7 +662,7 @@ fn old_dead_grass_has_given_up_its_nitrogen() {
 ///
 /// The two aren't quite the same measure. Ours counts the microbes and the humus
 /// made of the root, wherever they would be; how much of those stayed in the
-/// field's bags isn't told. Without the humus ours holds 0.66, within the bounds.
+/// field's bags isn't told. Without the humus ours holds 0.65, within the bounds.
 /// It can't hold 0.58 and count them: then little more than a hundredth of the
 /// root's carbon could be microbes and humus [own sum], and roots are most of what
 /// a meadow's humus is made of. So there is no rule of its own for roots.

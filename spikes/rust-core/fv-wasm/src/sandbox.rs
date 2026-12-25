@@ -431,6 +431,8 @@ impl Sandbox {
         let bodies = fv_body::save::take(&mut sim)?;
         #[cfg(feature = "plants")]
         let flora = fv_plants::save::take(&mut sim)?;
+        #[cfg(all(feature = "plants", feature = "rot"))]
+        let old_rot = fv_rot::save::is_from_before(&sim);
         #[cfg(feature = "rot")]
         let rot = {
             // A world rot never started in has none of its substances: the
@@ -470,6 +472,13 @@ impl Sandbox {
         { s.rain_day = rain_day; s.live_last = live_last; }
         #[cfg(feature = "rot")]
         { s.rot = rot; s.rot_edits = rot_edits; }
+        // An older save's rot is told which ground the plants cover before it takes
+        // a step. (Not one of this version: whoever joins a game late by loading it
+        // must be left exactly as the host is.)
+        #[cfg(all(feature = "plants", feature = "rot"))]
+        if old_rot {
+            if let (Some((r, _)), Some(f)) = (s.rot.as_mut(), s.flora.as_ref()) { r.set_covered(f.covered_columns(&s.sim)) }
+        }
         Ok(s)
     }
 

@@ -56,6 +56,32 @@ fn the_slow_clock_matches_minute_steps_over_a_season_and_a_year() {
     }
 }
 
+/// Soil loses the same in minute steps as in ten-minute ones, to 0.1 %, when only a
+/// microgram or two rots in a step: the mean of 16 patches over 91 days, which chance
+/// moves by 0.01 %. (Humus once went short of char in such steps: 0.14 % less rotted.)
+#[test]
+fn soil_rots_the_same_in_the_shortest_steps() {
+    let t = celsius(15);
+    let lost = |minutes: i64| {
+        let mut w = World::new(8, 8, 4, 1, t);
+        for i in 0..16 {
+            w.set(i / 4 * 2, i % 4 * 2, 0, Cell::solid_of(SOIL, 1000, 250, t, &w.subs));
+            w.set(i / 4 * 2, i % 4 * 2, 1, Cell::solid_of(LEAVES, 1000, 1500, t, &w.subs));
+        }
+        let soil = |w: &World| (0..16).map(|i| w.get(i / 4 * 2, i % 4 * 2, 0).solid[fv_core::cell::VOLATILE].0).sum::<i64>();
+        let had = soil(&w);
+        let mut sim = Sim::new(w, Sky::NIGHT);
+        let mut rot = Rot::new();
+        rot.adopt_all(&sim);
+        for _ in 0..91 * 24 * 60 / minutes { rot.step(&mut sim, minutes * 60_000, Clock::Climate) }
+        had - soil(&sim.world)
+    };
+    let (one, ten) = (lost(1), lost(10));
+    let r = one as f64 / ten as f64;
+    eprintln!("soil lost in minute steps {one}, in ten-minute steps {ten} (ratio {r:.5})");
+    assert!((r - 1.0).abs() < 0.001, "{r:.5}");
+}
+
 #[test]
 fn step_size_doesnt_change_how_fast_litter_rots() {
     // Fixed steps of 4 and 32 minutes and a day give the same year within
