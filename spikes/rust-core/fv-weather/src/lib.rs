@@ -5,6 +5,7 @@
 //!   it one day.
 //! - [`Lyneham`]: until then, 21 real years at one station in lowland
 //!   southern England.
+//! - [`moon()`]: where the moon stood on those nights, and how bright.
 //! - [`light`]: the monthly sunshine the station didn't record.
 //!
 //! No dependencies, and integers only. What is measured, filled in or
@@ -12,9 +13,11 @@
 
 pub mod light;
 pub mod lyneham;
+pub mod moon;
 pub mod planet;
 
 pub use lyneham::Lyneham;
+pub use moon::{moon, Moon, SHARED_DAY_0};
 pub use planet::{fixed, sun_dir, Climate, Day};
 
 /// Days in a year: there is no 29 February.

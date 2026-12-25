@@ -69,6 +69,31 @@ Owner of every row: WO22, but the last (WO25).
 | Rain or snow (`SNOW_BELOW_MC`) | All of a day's fall is snow when the mean is below 1 °C | [U] | The station gives one total |
 | Sunshine | By the month, whatever the day's weather | stand-in | German climate normals. The station's own hours of sunshine are to replace it |
 
+### The moon
+
+`moon(day, hour_1024, lat, lon)` gives the moon of the record's real nights: the way to
+it, how much of its face is lit, and its light through a clear sky. Cloud is left to
+the caller. Hours are UTC.
+
+| What | How | Basis |
+|---|---|---|
+| Where it stands | The Astronomical Almanac's low-precision series (10 waves for longitude and latitude, 4 for distance), seen from the ground | Vallado (2022), algorithm 31, read in its published code (CelesTrak, `moon.py`) |
+| The sun, for the phase; star time | US Naval Observatory's approximate formulas | aa.usno.navy.mil, "Computing Approximate Solar Coordinates" and "Computing Greenwich Apparent Sidereal Time" |
+| Brightness by phase | 0.026a + 4 × 10⁻⁹a⁴ magnitudes fainter at phase angle a degrees | Krisciunas and Schaefer (1991), as in WO32's film |
+| Brightness by distance | Its inverse square: up to 13 % either way | |
+| Brightness by height | 0.2 magnitudes for each thickness of air (Kasten and Young 1989) | 0.2 is [U] |
+| A full moon | 2 400 µW/m² at 53° up, so 2 513 overhead | fv-core's `Sky::moon` |
+
+**Checked against PyEphem 4.2.1** (a full ephemeris) at 12,264 moments over the 21
+years, seen from the ground with no air: 0.10° out on average, 0.27° or less 99 % of
+the time, 0.38° at worst; the moon is 0.5° wide. How much is lit is within 0.4 %.
+
+`SHARED_DAY_0` is the day of the record that the village's and the film's own day 0
+stands on: 21 March 1970.
+
+It has no eclipses, and a moon on the horizon would look half a degree higher than
+this, as the air bends its light.
+
 ### The humidity
 
 The day's humidity is its dew point's saturation vapour pressure over that at

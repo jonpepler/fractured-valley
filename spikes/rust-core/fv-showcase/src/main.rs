@@ -650,8 +650,8 @@ fn main() {
                     let near = c.people().iter().filter(|p| (p.x_m - hx).hypot(p.y_m - hy) < 10.0).count();
                     let (hh, mm) = (19 + (30 + k * 30) / 60, (30 + k * 30) % 60);
                     let doy_n = ((a.start_doy as u64 + day) % 365) as u32;
-                    let mo = weather::moon(t, doy_n, hh as f32 + mm as f32 / 60.0, m.cloud as f64 / 1000.0);
-                    println!("night day {day} doy {doy_n} {hh:02}:{mm:02} wind {:.1} m/s wet {} rain {} cloud {} near-hearth {near} moon age {:.2} up {:.0}° light {:.0} µW/m² (light from {:.0}° after cloud's blend)", m.wind as f32 / 10.0, m.wet, m.rain, m.cloud, mo.age, mo.up_deg, mo.uw_m2, mo.dir[2].asin().to_degrees());
+                    let mo = weather::moon(a.start_doy as u64 + day, hh as f32 + mm as f32 / 60.0, m.cloud as f64 / 1000.0);
+                    println!("night day {day} doy {doy_n} {hh:02}:{mm:02} wind {:.1} m/s wet {} rain {} cloud {} near-hearth {near} moon lit {:.2} up {:.0}° light {:.0} µW/m² (light from {:.0}° after cloud's blend)", m.wind as f32 / 10.0, m.wet, m.rain, m.cloud, mo.lit, mo.up_deg, mo.uw_m2, mo.dir[2].asin().to_degrees());
                 }
             }
             return;
@@ -886,7 +886,7 @@ fn main() {
         if let (Some(name), true) = (a.clip.as_ref(), f == a.clip_frame) {
             // The real-time clip, from the year's world as it stands now.
             sim.sync();
-            let sky = if a.weather { weather::sky_at(doy, hour, &wx, camp_offset_s + day * 86_400 + (hour * 3600.0) as u64) } else { Sky::afternoon() };
+            let sky = if a.weather { weather::sky_at(doy, hour, &wx, a.start_doy as u64 + day) } else { Sky::afternoon() };
             let mut radii = Vec::new();
             let mut actors = Vec::new();
             let mut walking_in = 0usize;
@@ -937,7 +937,13 @@ fn main() {
             let dom = doy - MONTH_START[month(doy)] + 1;
             let look_name = match a.look { Look::Pixel => "B", Look::PixelBare => "B2", Look::PixelMin => "B3", Look::PixelMinBig => "B3plus", _ => "A" };
             println!("clip: {walking_in} walkers still outside the patch at the start (not placed)");
-            let night_note = if hour < 6.0 || hour >= 19.0 { " | view: at night the fire's simulated light is pooled by distance round it (fv-render, energy kept)" } else { "" };
+            // At night, the moon on screen with the other labels (lead, 25 Dec): its age, true height and light.
+            let moon_note = if (hour < 6.0 || hour >= 19.0) && a.weather {
+                let mo = weather::moon(a.start_doy as u64 + day, hour, wx.cloud as f64 / 1000.0);
+                if mo.uw_m2 > 0.0 { format!(" | moon (sim; the true moon of this date in {}, fv-weather's record; the weather is mind-lab's, not that year's; cloud: this crate): {:.0} % lit, {:.0}° up, {:.0} µW/m² after cloud", weather::record_year(a.start_doy as u64 + day), mo.lit * 100.0, mo.up_deg, mo.uw_m2) }
+                else { format!(" | moon: below the horizon ({:.0}°)", mo.up_deg) }
+            } else { String::new() };
+            let night_note = format!("{}{moon_note}", if hour < 6.0 || hour >= 19.0 { " | view: at night the fire's simulated light is pooled by distance round it (fv-render, energy kept)" } else { "" });
             let twig_note = format!("{}{}", if std::env::var("FV_TWIG_FIX").is_ok() { " | twig and leaf strengths: WO25's pending values, not on main" } else { "" }, if std::env::var("FV_WIND0").is_ok() { " | wind: set to still air, not the day's weather" } else { "" });
             let cap2 = format!("{}, a {:.1} m window of the year's world | sim: ground, light, air, fire, plants (as the year left them; not grown in the clip), bodies (fv-body) | composited: village (mind-lab), wildlife (WO26 lab){night_note}{twig_note} | walkers: on the straight line between mind-lab's 240 s places, at an even pace | *overlay", if a.clip_speed > 1 { format!("{}x real time (world time shown)", a.clip_speed) } else { "real time".to_string() }, a.clip_side.min(a.size) as f32 / 10.0);
             // WO25's look for the plants in the window (grass by live share,
@@ -994,7 +1000,7 @@ fn main() {
             let now_leaf = leaf_mass(&sim.world);
             if leaf_change { relit_days += 1; println!("relit day {day} ({} {}) for a leaf change: leaves {} g at the last lighting, {} g now", doy - MONTH_START[month(doy)] + 1, MONTHS[month(doy)], lit_leaf / 1_000_000, now_leaf / 1_000_000) }
             lit_leaf = now_leaf;
-            let sky = if a.weather { weather::sky_at(doy, a.hour, &wx, camp_offset_s + day * 86_400 + (a.hour * 3600.0) as u64) } else { Sky::afternoon() };
+            let sky = if a.weather { weather::sky_at(doy, a.hour, &wx, a.start_doy as u64 + day) } else { Sky::afternoon() };
             sim.sync();
             let mut lit = Sim::new(sim.world.clone(), sky);
             if a.weather { lit.flow.wind_mean = wx.wind_world_mm_s() }

@@ -11,6 +11,10 @@
 //! labelled stand-in day swing (±4 °C, coldest at dawn), less 6 °C during a
 //! cold snap. Precipitation falls as snow below 1 °C.
 //!
+//! **The moon** is the record's own (fv-weather `moon`, WO22) for the film's
+//! date on fv-weather's shared clock (`SHARED_DAY_0`: 21 Mar 1970); cloud dims
+//! it here. Only the moon follows the record: the weather is mind-lab's.
+//!
 //! **The sun** comes from fv-plants' calendar (`sun_dir`, 50° N). Compass to
 //! world: the iso camera looks from the +x+y side, so south (where the noon
 //! sun stands) is put at +x+y, lighting the faces the camera sees.
@@ -97,9 +101,9 @@ pub fn geo_to_world(g: [f64; 2]) -> [f64; 2] {
 
 /// The sky at `hour` (fractional) on `doy`, under this weather: the
 /// calendar's sun (direction of travel, Q16), its strength from its height
-/// and the cloud; at night twilight and the moon (`t_mind`: mind-lab's clock,
-/// seconds, for the moon's age).
-pub fn sky_at(doy: u32, hour: f32, w: &Weather, t_mind: u64) -> Sky {
+/// and the cloud; at night twilight and the moon (`abs_day`: the film's start
+/// day of the year plus its days, for the record's moon; see [`moon`]).
+pub fn sky_at(doy: u32, hour: f32, w: &Weather, abs_day: u64) -> Sky {
     // Hour angle in 1024ths of a turn, 0 at solar noon.
     let h = (((hour - 12.0) / 24.0).rem_euclid(1.0) * 1024.0) as usize % 1024;
     let d = calendar::sun_dir(doy, h);
@@ -120,7 +124,7 @@ pub fn sky_at(doy: u32, hour: f32, w: &Weather, t_mind: u64) -> Sky {
         sky.clear = cloud < 0.85;
         if tw >= 1.0 { sky.sky_w_m2 = tw.round() as i64 }
         let tw_uw = if tw >= 1.0 { 0.0 } else { tw * 1e6 };
-        let mo = moon(t_mind, doy, hour, cloud);
+        let mo = moon(abs_day, hour, cloud);
         let (m_uw, m_dir) = (mo.uw_m2, mo.dir);
         let total = tw_uw + m_uw;
         if total >= 1.0 {
@@ -145,33 +149,31 @@ pub fn sky_at(doy: u32, hour: f32, w: &Weather, t_mind: u64) -> Sky {
 /// The moon at a moment: its light (µW/m², on a surface facing the light),
 /// the direction the light comes from (unit, world axes; blended toward the
 /// zenith by cloud's spread share, see the seam on `moon`), its true height
-/// (degrees, negative below the horizon) and its age (0–1, full at 0.5).
+/// (degrees, negative below the horizon) and how much of it is lit (0–1).
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Moon { pub uw_m2: f64, pub dir: [f64; 3], pub up_deg: f64, pub age: f64 }
+pub struct Moon { pub uw_m2: f64, pub dir: [f64; 3], pub up_deg: f64, pub lit: f64 }
 
-/// Full moon's visible light at the zenith, µW/m² (fv-core's `Sky::moon`,
-/// from the ROLO lunar model; about 0.24 lux).
-pub const FULL_MOON_UW: f64 = 2_400.0;
-/// mind-lab's synodic month, hours (`wild::world::sky_at`: 709 h ≈ 29.54 days).
-pub const MONTH_H: f64 = 709.0;
+/// The record day for `abs_day` (the film's start day of the year plus its
+/// days): fv-weather's shared day 0 (`SHARED_DAY_0`, 21 Mar 1970 in the
+/// Lyneham record, the equinox, day of the year 79) is the film's 21 Mar, and
+/// each film day is the next record day (lead and WO22, 25 Dec). Only the moon
+/// reads it; the weather is mind-lab's.
+pub fn record_day(abs_day: u64) -> u32 { (fv_weather::SHARED_DAY_0 as i64 - 79 + abs_day as i64) as u32 }
 
-/// The moon at mind-lab time `t_mind` (seconds), `hour` on `doy`, under
-/// `cloud` (0–1): its light (µW/m², on a surface facing it) and the
-/// direction toward it (world axes, unit). No light below the horizon.
+/// The record year of `abs_day`, for labels.
+pub fn record_year(abs_day: u64) -> u32 { 1962 + record_day(abs_day) / calendar::DAYS_PER_YEAR }
+
+/// The moon for `abs_day` (start day of the year plus the film's days) at
+/// solar `hour`, under `cloud` (0–1).
 ///
-/// - **Age** is mind-lab's (`wild::world::sky_at`): the same 709-hour month
-///   from mind-lab's clock, so the village and the film share one moon. Its
-///   elongation from the sun is 360° × age; full at half a month.
-/// - **Brightness by phase**: Krisciunas & Schaefer (1991), the moon's
-///   magnitude grows by 0.026|α| + 4×10⁻⁹α⁴ with phase angle α (degrees,
-///   0 = full), scaled from the full moon at the zenith.
-/// - **Place**: it trails the sun by its elongation (hour angle h − E), on
-///   the ecliptic (declination from the sun's longitude plus E; the orbit's
-///   5° tilt is left out), so it rises, crosses and sets by its age and the hour.
-/// - **Air**: extinction 0.2 mag per air mass (Kasten–Young air mass).
-/// - **Cloud**: the beam cut as the sun's is (×(1 − 0.9·cloud)) and
-///   0.4·cloud of the moon's light spread from overhead; no cut-off. [U]: the
-///   split mirrors this crate's sun and has no source of its own.
+/// - **Where and how bright, clear**: fv-weather's `moon` (WO22): the true
+///   moon of the record's date (truncated Meeus, 0.1° against PyEphem), lit
+///   share, distance, phase (Krisciunas & Schaefer 1991), 0.2 mag per air
+///   mass, at fv-plants' calendar place (so it shares the film's sun's place;
+///   longitude 0, so solar hours are UTC).
+/// - **Cloud** (this crate): the beam cut as the sun's is (×(1 − 0.9·cloud))
+///   and 0.4·cloud of it spread from overhead; no cut-off. [U]: the split
+///   mirrors this crate's sun and has no source of its own.
 ///
 /// **Seam (lead, 25 Dec):** fv-core's sky light takes whole W/m² only, so the
 /// cloud's spread share, like twilight, goes through the moon's own channel,
@@ -179,64 +181,59 @@ pub const MONTH_H: f64 = 709.0;
 /// cloud the light's direction is therefore higher than the moon (`dir`), and
 /// moonlit shadows fall from too high. `up_deg` is the moon's true height. To
 /// go when the engine has a faint-sky channel.
-pub fn moon(t_mind: u64, doy: u32, hour: f32, cloud: f64) -> Moon {
-    use std::f64::consts::{PI, TAU};
-    let age = (t_mind as f64 / 3600.0).rem_euclid(MONTH_H) / MONTH_H;
-    let e = TAU * age;
-    let alpha = (180.0 - 360.0 * age).abs();
-    let phase = 10f64.powf(-0.4 * (0.026 * alpha + 4e-9 * alpha.powi(4)));
-    let lat = 50f64.to_radians();
-    let tilt = 23.44f64.to_radians();
-    let lon_sun = TAU * (doy as f64 + 10.0) / calendar::DAYS_PER_YEAR as f64;
-    let sin_dec = -tilt.sin() * (lon_sun + e).cos();
-    let dec = sin_dec.asin();
-    let hm = TAU * (hour as f64 - 12.0) / 24.0 - e;
-    let up = lat.sin() * dec.sin() + lat.cos() * dec.cos() * hm.cos();
-    if up <= 0.0 { return Moon { uw_m2: 0.0, dir: [0.0, 0.0, 1.0], up_deg: up.asin().to_degrees(), age } }
-    let east = -dec.cos() * hm.sin();
-    let north = lat.cos() * dec.sin() - lat.sin() * dec.cos() * hm.cos();
-    let g = geo_to_world([east, north]);
-    let n = (g[0] * g[0] + g[1] * g[1] + up * up).sqrt();
-    let dir = [g[0] / n, g[1] / n, up / n];
-    let x = 1.0 / (up + 0.50572 * (up.asin().to_degrees() + 6.07995).powf(-1.6364));
-    let air = 10f64.powf(-0.4 * 0.2 * (x - 1.0));
-    let full = FULL_MOON_UW * phase * air;
+pub fn moon(abs_day: u64, hour: f32, cloud: f64) -> Moon {
+    let h1024 = ((hour as f64 / 24.0) * 1024.0).floor() as i64;
+    let m = fv_weather::moon(record_day(abs_day), h1024, calendar::LAT_UDEG, calendar::LON_UDEG);
+    let geo = m.dir.map(|v| v as f64 / 65_536.0);
+    let up_deg = geo[2].clamp(-1.0, 1.0).asin().to_degrees();
+    let lit = m.lit_permille as f64 / 1000.0;
+    if m.uw_m2 <= 0 || geo[2] <= 0.0 { return Moon { uw_m2: 0.0, dir: [0.0, 0.0, 1.0], up_deg, lit } }
+    let g = geo_to_world([geo[0], geo[1]]);
+    let n = (g[0] * g[0] + g[1] * g[1] + geo[2] * geo[2]).sqrt();
+    let dir = [g[0] / n, g[1] / n, geo[2] / n];
+    let full = m.uw_m2 as f64;
     let beam = full * (1.0 - 0.9 * cloud);
     let spread = full * 0.4 * cloud;
-    // The spread share comes from overhead: blend the direction toward the zenith by its weight.
     let tot = beam + spread;
-    let up_deg = up.asin().to_degrees();
-    if tot <= 0.0 { return Moon { uw_m2: 0.0, dir, up_deg, age } }
+    if tot <= 0.0 { return Moon { uw_m2: 0.0, dir, up_deg, lit } }
+    // The spread share comes from overhead: blend the direction toward the zenith by its weight.
     let d = [dir[0] * beam, dir[1] * beam, dir[2] * beam + spread];
-    let m = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt();
-    let _ = PI;
-    Moon { uw_m2: tot, dir: [d[0] / m, d[1] / m, d[2] / m], up_deg, age }
+    let k = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt();
+    Moon { uw_m2: tot, dir: [d[0] / k, d[1] / k, d[2] / k], up_deg, lit }
 }
 
 #[cfg(test)]
 mod moon_tests {
     use super::*;
-    /// mind-lab time at which the moon is exactly full (age 0.5).
-    const FULL: u64 = (MONTH_H * 0.5 * 3600.0) as u64;
-    #[test]
-    fn a_summer_full_moon_at_ten_at_night_stands_low() {
-        // 2 Jul (doy 182) 22:00 solar time at 50° N: about 11–12° up.
-        let m = moon(FULL, 182, 22.0, 0.0);
-        assert!((9.0..15.0).contains(&m.up_deg), "{}", m.up_deg);
-        assert!(m.uw_m2 > 0.0);
+    /// The first hour (solar) of the film's year when the record's moon is up
+    /// and more than half lit.
+    fn up_and_bright() -> (u64, f32) {
+        for day in 79..79 + 60u64 { for h in 0..24 { let m = moon(day, h as f32, 0.0); if m.uw_m2 > 0.0 && m.lit > 0.5 && m.up_deg > 20.0 { return (day, h as f32) } } }
+        panic!("no bright moon up in 60 days")
     }
     #[test]
-    fn a_winter_full_moon_at_midnight_stands_high() {
-        // Late December (doy 355) at midnight, on the meridian: over 60°.
-        let m = moon(FULL, 355, 0.0, 0.0);
-        assert!(m.up_deg > 60.0, "{}", m.up_deg);
-    }
-    #[test]
-    fn cloud_dims_without_a_cut_off_and_no_light_below_the_horizon() {
-        let clear = moon(FULL, 355, 0.0, 0.0).uw_m2;
-        let (c59, c61) = (moon(FULL, 355, 0.0, 0.59).uw_m2, moon(FULL, 355, 0.0, 0.61).uw_m2);
+    fn cloud_dims_the_moon_without_a_cut_off() {
+        let (d, h) = up_and_bright();
+        let clear = moon(d, h, 0.0).uw_m2;
+        let (c59, c61) = (moon(d, h, 0.59).uw_m2, moon(d, h, 0.61).uw_m2);
         assert!(c59 < clear && c61 < c59 && (c59 - c61) / c59 < 0.05, "{clear} {c59} {c61}");
-        // A full moon at noon is below the horizon.
-        assert_eq!(moon(FULL, 182, 12.0, 0.0).uw_m2, 0.0);
+    }
+    #[test]
+    fn no_moonlight_below_the_horizon_and_the_true_height_is_kept() {
+        let mut below = 0;
+        for day in 79..79 + 30u64 { for h in 0..24 {
+            let m = moon(day, h as f32, 0.6);
+            if m.up_deg <= 0.0 { below += 1; assert_eq!(m.uw_m2, 0.0) }
+            // Under cloud the light comes from higher than the moon, never lower.
+            else if m.uw_m2 > 0.0 { assert!(m.dir[2].asin().to_degrees() >= m.up_deg - 1e-6) }
+        }}
+        assert!(below > 200, "{below}");
+    }
+    #[test]
+    fn the_film_stands_on_the_shared_day() {
+        // The film's 21 Mar (day of the year 79) is fv-weather's shared day 0, 21 Mar 1970.
+        assert_eq!(record_day(79), fv_weather::SHARED_DAY_0);
+        assert_eq!(record_year(79), 1970);
+        assert_eq!(record_year(79 + 300), 1971);
     }
 }

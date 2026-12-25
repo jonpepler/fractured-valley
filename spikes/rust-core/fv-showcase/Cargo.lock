@@ -395,6 +395,7 @@ dependencies = [
  "fv-render",
  "fv-rot",
  "fv-wasm",
+ "fv-weather",
  "fv-wildlife",
  "png",
 ]

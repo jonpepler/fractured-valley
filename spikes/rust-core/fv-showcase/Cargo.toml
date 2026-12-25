@@ -16,6 +16,7 @@ description = "WO32: a camp-and-meadow valley with every system on (terrain, lig
 fv-core = { path = "../fv-core" }
 fv-draw = { path = "../fv-draw" }
 fv-plants = { path = "../fv-plants" }
+fv-weather = { path = "../fv-weather" }
 fv-rot = { path = "../fv-rot" }
 # WO30: deer, foxes and hares re-posed with real proportions.
 fv-figure-lab = { path = "../fv-figure-lab" }
