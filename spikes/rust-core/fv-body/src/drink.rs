@@ -94,7 +94,6 @@ fn water(sim: &Sim, c: [i64; 3]) -> i64 {
     let w = &sim.world;
     if c.iter().any(|&v| v < 0) || c[0] >= w.nx as i64 || c[1] >= w.ny as i64 || c[2] >= w.nz as i64 { return 0 }
     let (x, y, z) = (c[0] as usize, c[1] as usize, c[2] as usize);
-    if w.try_idx(x, y, z).is_none() { return 0 }
     let cell = w.get(x, y, z);
     if cell.open_water() { cell.water.0 } else { 0 }
 }
@@ -167,11 +166,12 @@ fn sip(b: &mut Body, d: &Drinking, most: i64, sim: &mut Sim) -> i64 {
     let warm = q_of_uj(crate::die::warmth_uj([0; 3], m, crate::die::FLESH_HEAT));
     // One too starved to bring it to 37 °C can't take it in.
     if b.heat + b.store + q_of_uj(share(c.skin.0) + share(c.solid_energy.0)) < warm { return 0 }
-    let c = sim.world.get_mut(d.cell[0] as usize, d.cell[1] as usize, d.cell[2] as usize);
+    let mut c = c;
     let (skin, core) = (share(c.skin.0), share(c.solid_energy.0));
     c.water.0 -= m;
     c.skin.0 -= skin;
     c.solid_energy.0 -= core;
+    crate::write_cell(sim, d.cell, c);
     sim.books.commands -= (skin + core) as i128;
     sim.books.commands_mass -= m as i128;
     let came = q_of_uj(skin + core);

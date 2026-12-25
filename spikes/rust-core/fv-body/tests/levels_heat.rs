@@ -146,3 +146,183 @@ fn blood_and_urine_soak_into_ground_far_from_anybody() {
         }
     }
 }
+
+/// What a body takes in its hand or drinks from ground held coarse leaves it for
+/// good, the books exact.
+#[test]
+fn taking_and_drinking_from_ground_held_coarse_keeps_the_books() {
+    use fv_body::body::Outcome;
+    use fv_body::units::CELL;
+    use fv_body::Act;
+    let make = |all: bool| {
+        let mut w = World::new(32, 32, 24, 7, celsius(15));
+        let subs = w.subs.clone();
+        let (soil, water) = (Cell::solid_of(SOIL, 1000, 100, celsius(15), &subs), Cell::puddle(CELL / 1000, celsius(8), &subs));
+        for z in 0..4 { for y in 0..32 { for x in 0..32 { w.set(x, y, z, if z == 3 && x >= 18 { water } else { soil }) } } }
+        let leaves = Cell::solid_of(fv_core::substance::LEAVES, 1000, 100, celsius(15), &subs);
+        w.set(15, 16, 4, leaves);
+        let mut sim = Sim::new(w, Sky::NIGHT);
+        let bricks = sim.world.bricks();
+        sim.enable_levels(fv_core::levels::Params { regrid_every: 0, ..Default::default() }, &vec![all; bricks]);
+        sim
+    };
+    for coarse in [false, true] {
+        for act in [Act::Take { cell: [15, 16, 4], hand: 0 }, Act::Drink { cell: [18, 16, 3], mass: 300_000_000 }] {
+            let mut sim = make(coarse);
+            let mut bodies = Bodies::default();
+            let id = bodies.place(16, 16, 4, Build::PERSON, &sim.world);
+            let mut got = Vec::new();
+            let mut done = None;
+            for t in 0..900 {
+                if done.is_some_and(|d| t > d + 20) { break }
+                bodies.write_loads(&mut sim.world);
+                sim.step();
+                got.extend(bodies.step(&mut sim).into_iter().map(|o| o.1));
+                if t == 2 { assert_eq!(bodies.act(id, act.clone(), &mut sim), None, "coarse {coarse}: {act:?}"); }
+                assert_eq!((sim.energy_gap(), sim.mass_gap(), sim.first_impossible()), (0, 0, None), "coarse {coarse}, {act:?}: books at tick {t}");
+                assert_eq!(bodies.list[0].gap(), (0, 0));
+                if done.is_none() && !got.is_empty() { done = Some(t) }
+            }
+            assert!(got.iter().any(|o| matches!(o, Outcome::Took { .. } | Outcome::Drank { .. })), "coarse {coarse}, {act:?}: {got:?}");
+        }
+    }
+}
+
+/// Somebody in a valley nobody has been near can pick up what lies there and drink
+/// from a pool there too, the books exact.
+#[test]
+fn taking_and_drinking_where_nothing_is_loaded_keeps_the_books() {
+    use fv_body::body::Outcome;
+    use fv_body::units::CELL;
+    use fv_body::Act;
+    for drink in [false, true] {
+        let mut sim = valley(16, 1_023_932);
+        let (x, y) = (sim.world.nx as i64 / 2, sim.world.ny as i64 / 2);
+        let top = |sim: &Sim, x: i64| (0..sim.world.nz as i64).rev().find(|&z| fv_body::ground::solid(&sim.world, [x, y, z])).unwrap();
+        let cell = if drink { [x + 1, y, top(&sim, x + 1)] } else { [x, y, top(&sim, x)] };
+        let at = cell.map(|v| v as usize);
+        if drink {
+            // A pool where the ground was, booked as put there and taken away.
+            let water = Cell::puddle(CELL / 1000, celsius(8), &sim.world.subs);
+            sim.edit_kept(|w, books| {
+                let (mut was, mut now) = (fv_core::ledger::Totals::default(), fv_core::ledger::Totals::default());
+                was.add(w.get(at[0], at[1], at[2]), &w.subs);
+                now.add(&water, &w.subs);
+                w.set(at[0], at[1], at[2], water);
+                books.commands += now.energy() - was.energy();
+                books.commands_mass += now.mass() - was.mass();
+            });
+            assert_eq!((sim.energy_gap(), sim.mass_gap()), (0, 0), "the pool booked");
+        }
+        let mut bodies = Bodies::default();
+        let id = bodies.place(x, y, top(&sim, x) + 1, Build::PERSON, &sim.world);
+        assert!(sim.world.try_idx(at[0], at[1], at[2]).is_none(), "not loaded");
+        let mass = |sim: &Sim| { let c = sim.world.get(at[0], at[1], at[2]); c.solid_mass().0 + c.water.0 };
+        let was = mass(&sim);
+        let mut had = 0;
+        for t in 0..900 {
+            if had > 0 && t % 20 == 0 { break }
+            bodies.write_loads(&mut sim.world);
+            sim.step();
+            for (_, o) in bodies.step(&mut sim) { if let Outcome::Took { mass } | Outcome::Drank { mass } = o { had += mass } }
+            if t == 2 {
+                let act = if drink { Act::Drink { cell, mass: 200_000_000 } } else { Act::Take { cell, hand: 0 } };
+                assert_eq!(bodies.act(id, act, &mut sim), None, "drink {drink}");
+            }
+            assert_eq!((sim.energy_gap(), sim.mass_gap(), sim.first_impossible()), (0, 0, None), "drink {drink}: books at tick {t}");
+            assert_eq!(bodies.list[0].gap(), (0, 0));
+        }
+        assert!(had > 0 && mass(&sim) < was, "drink {drink}: had {had} of {was}");
+    }
+}
+
+/// A flake breaking off a climber's hold leaves it for the air in front exactly, in
+/// ground held coarse as in fine, and from the one to the other, at each point of a
+/// coarse step (without `write_cell` it was made or lost at three in four); the books
+/// exact then and as the flake falls.
+#[test]
+fn a_flake_off_a_hold_in_ground_held_coarse_keeps_the_books() {
+    use fv_body::climb::{break_off, Hold};
+    use fv_core::substance::NONE;
+    use fv_core::world::B;
+    // A bank of soil from x = 16 (a brick's edge, so that wall and air are in
+    // different bricks), eight cells high on the ground.
+    for (wall, air, when) in [(false, false), (true, false), (false, true), (true, true)].into_iter().flat_map(|(w, a)| (3..7).map(move |t| (w, a, t))) {
+        let mut w = World::new(32, 16, 24, 7, celsius(15));
+        let soil = Cell::solid_of(SOIL, 1000, 100, celsius(15), &w.subs.clone());
+        for z in 0..12 { for y in 0..16 { for x in 0..32 { if z < 4 || x >= 16 { w.set(x, y, z, soil) } } } }
+        let mut sim = Sim::new(w, Sky::NIGHT);
+        let (nx, bricks) = (32 / B, sim.world.bricks());
+        let coarse: Vec<bool> = (0..bricks).map(|i| if i % nx >= 16 / B { wall } else { air }).collect();
+        if wall || air { sim.enable_levels(fv_core::levels::Params { regrid_every: 0, ..Default::default() }, &coarse); }
+        let what = format!("wall coarse {wall}, air coarse {air}, at tick {when}");
+        let mut bodies = Bodies::default();
+        bodies.place(14, 8, 4, Build::PERSON, &sim.world);
+        // A hold 30 mm deep on the bank's face, which looks towards −x.
+        let hold = Hold { cell: [16, 8, 9], face: 1, at: [16 * 100_000, 850_000, 950_000], desc: 5 | (1 << 5) };
+        let solid = |sim: &Sim| -> i128 {
+            let mut m: i128 = sim.bodies.cells().map(|(_, _, c)| c.solid_mass().0 as i128).sum();
+            for z in 0..24 { for y in 0..16 { for x in 0..32 { m += sim.world.get(x, y, z).solid_mass().0 as i128 } } }
+            m
+        };
+        let mut all = 0;
+        for t in 0..80 {
+            bodies.write_loads(&mut sim.world);
+            sim.step();
+            bodies.step(&mut sim);
+            if t == when {
+                let (cell, front) = (|s: &Sim| *s.world.get(16, 8, 9), |s: &Sim| *s.world.get(15, 8, 9));
+                let (was, books) = (cell(&sim), (sim.totals().energy(), sim.totals().mass(), bodies.list[0].mass(), bodies.list[0].store));
+                all = solid(&sim);
+                assert_eq!(front(&sim).substance, NONE, "{what}: air in front");
+                assert!(break_off(&bodies.list[0], &mut sim, &hold), "{what}: it broke");
+                let (now, flake) = (cell(&sim), front(&sim));
+                assert!(now.solid_mass() < was.solid_mass(), "{what}: less of the hold");
+                assert_eq!(flake.solid_mass().0, was.solid_mass().0 - now.solid_mass().0, "{what}: the flake is what left it");
+                assert_eq!(books, (sim.totals().energy(), sim.totals().mass(), bodies.list[0].mass(), bodies.list[0].store), "{what}: nothing made or lost");
+            }
+            assert_eq!((sim.energy_gap(), sim.mass_gap(), sim.first_impossible()), (0, 0, None), "{what}: books at tick {t}");
+            assert_eq!(bodies.list[0].gap(), (0, 0), "{what}: the climber's at tick {t}");
+            if t >= when { assert_eq!(solid(&sim), all, "{what}: solid matter at tick {t}") }
+        }
+        assert!(sim.world.get(15, 8, 9).solid_mass().0 == 0, "{what}: the flake fell");
+    }
+}
+
+/// A world saved after somebody has bled onto and taken from ground that isn't loaded
+/// comes back the same, and goes on the same for two seconds.
+#[test]
+fn a_save_after_bleeding_and_taking_where_nothing_is_loaded_goes_on_the_same() {
+    use fv_body::body::Outcome;
+    use fv_body::{save, Act};
+    use fv_core::checkpoint::{export, import};
+    let mut sim = valley(16, 1_023_932);
+    let (x, y) = (sim.world.nx as i64 / 2, sim.world.ny as i64 / 2);
+    let top = |x: i64| (0..sim.world.nz as i64).rev().find(|&z| fv_body::ground::solid(&sim.world, [x, y, z])).unwrap();
+    let (feet, cell) = (top(x) + 1, [x + 1, y, top(x + 1)]);
+    let mut bodies = Bodies::default();
+    let id = bodies.place(x, y, feet, Build::PERSON, &sim.world);
+    let unloaded = |sim: &Sim| sim.world.try_idx(cell[0] as usize, cell[1] as usize, cell[2] as usize).is_none();
+    let step = |sim: &mut Sim, bodies: &mut Bodies| {
+        bodies.write_loads(&mut sim.world);
+        sim.step();
+        bodies.step(sim)
+    };
+    assert!(unloaded(&sim));
+    for _ in 0..3 { step(&mut sim, &mut bodies); }
+    assert_eq!(bodies.bleed(id, 100_000_000, &mut sim).unwrap().mass, 100_000_000);
+    assert_eq!(bodies.act(id, Act::Take { cell, hand: 0 }, &mut sim), None);
+    let mut t = 0;
+    while !step(&mut sim, &mut bodies).iter().any(|o| matches!(o.1, Outcome::Took { mass } if mass > 0)) { t += 1; assert!(t < 900, "never took any") }
+    assert!(unloaded(&sim), "still not loaded");
+    save::put(&mut sim, &bodies);
+    let (mut other, hash) = (import(&export(&sim)), sim.hash());
+    assert_eq!(other.hash(), hash, "as saved");
+    let mut there = save::take(&mut other).unwrap().unwrap();
+    bodies = save::take(&mut sim).unwrap().unwrap();
+    for t in 0..40 {
+        assert_eq!(step(&mut sim, &mut bodies), step(&mut other, &mut there), "tick {t}");
+        assert_eq!((sim.hash(), bodies.digest()), (other.hash(), there.digest()), "tick {t}");
+        for s in [&sim, &other] { assert_eq!((s.energy_gap(), s.mass_gap(), s.first_impossible()), (0, 0, None), "tick {t}") }
+    }
+}

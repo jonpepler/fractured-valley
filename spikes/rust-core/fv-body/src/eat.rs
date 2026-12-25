@@ -291,9 +291,6 @@ fn piece(b: &Body, c: [i64; 3], sim: &Sim) -> Option<Piece> {
     let w = &sim.world;
     if c.iter().any(|&v| v < 0) || c[0] >= w.nx as i64 || c[1] >= w.ny as i64 || c[2] >= w.nz as i64 { return None }
     let (x, y, z) = (c[0] as usize, c[1] as usize, c[2] as usize);
-    // Only a resident cell can be changed (a sparse pool's other bricks
-    // hold their kept solids, read-only).
-    w.try_idx(x, y, z)?;
     let cell = w.get(x, y, z);
     let solid = cell.solid_mass().0;
     if solid <= 0 { return None }
@@ -349,14 +346,14 @@ fn grasp(b: &mut Body, c: [i64; 3], hand: usize, sim: &mut Sim) -> i64 {
     if b.hands[hand].is_some() { return 0 }
     let Some(p) = piece(b, c, sim) else { return 0 };
     if p.lift > 0 && b.store < 4 * p.lift { return 0 }
-    let w = &mut sim.world;
-    let cm = w.get_mut(c[0] as usize, c[1] as usize, c[2] as usize);
+    let mut cm = *sim.world.get(c[0] as usize, c[1] as usize, c[2] as usize);
     let substance = cm.substance;
     for k in 0..3 { cm.solid[k].0 -= p.parts[k] }
     cm.water.0 -= p.water;
     cm.skin.0 -= p.skin;
     cm.solid_energy.0 -= p.core;
     cm.nuclear.0 -= p.nuclear;
+    crate::write_cell(sim, c, cm);
     let uj = p.skin + p.core + p.nuclear + p.chem;
     sim.books.commands -= uj as i128;
     sim.books.commands_mass -= p.mass as i128;

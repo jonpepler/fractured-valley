@@ -604,6 +604,19 @@ enum Route {
     Levels,
 }
 
+/// Writes cell `at`, its gas as it was, between ticks, wherever it is: also in
+/// ground held coarse, or too far from anybody to be loaded, whose solids the
+/// world keeps all the same ([`Sim::edit_kept`]; written into a coarse brick's fine
+/// cells, what changed would be lost to the books). The caller books it.
+pub(crate) fn write_cell(sim: &mut Sim, at: [i64; 3], new: fv_core::cell::Cell) {
+    let (x, y, z) = (at[0] as usize, at[1] as usize, at[2] as usize);
+    if sim.levels.is_none() { return sim.world.set(x, y, z, new) }
+    let solid = |c: &fv_core::cell::Cell| c.substance != fv_core::substance::NONE && c.solid_mass().0 > 0;
+    // (As `Sim::place`: Rapier's ground is built again where solid comes or goes.)
+    if solid(&new) || solid(sim.world.get(x, y, z)) { sim.bodies.dirty = true }
+    sim.edit_kept(|w, _| w.set(x, y, z, new));
+}
+
 /// How cell `c` takes heat, if it can (see [`heat_cell`]):
 ///
 /// - a resident cell of a dense box, or of a refined brick: at once;

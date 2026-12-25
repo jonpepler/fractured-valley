@@ -35,6 +35,9 @@
 //! Environment), which would take most of that; the core has 0.8 for both.
 //!
 //! It soaks into ground too far off to be loaded at full detail too ([`write`]).
+//! Its warmth goes on from there: in ground held coarse as fast as elsewhere (0.3 K
+//! in 5 minutes for a kilogram; 0.2 K in fine ground). Known gap (24 Dec 2026): not
+//! checked in ground that isn't loaded at all.
 //!
 //! Known gap: it goes through a puddle or a pool to the soil under it, not into
 //! the water.
@@ -199,16 +202,13 @@ pub(crate) fn runs(sim: &Sim, at: [i64; 3], id: u64) -> Vec<[i64; 3]> {
     out
 }
 
-/// Writes soil cell `at`, whose gas is as it was, wherever it is: also in ground
-/// too far from anybody to be loaded at full detail, whose solids the world keeps
-/// all the same ([`Sim::edit_kept`]). `false`, with nothing written, where a fallen
-/// piece lies in it (as [`Sim::place`]).
-fn write(sim: &mut Sim, at: [i64; 3], new: Cell) -> bool {
+/// Writes soil cell `at`, wherever it is (`write_cell`). `false`, with nothing
+/// written, where a fallen piece lies in it (as [`Sim::place`]).
+pub(crate) fn write(sim: &mut Sim, at: [i64; 3], new: Cell) -> bool {
     let (x, y, z) = (at[0] as usize, at[1] as usize, at[2] as usize);
     if sim.levels.is_none() { return sim.place(x, y, z, new).is_ok() }
     if !sim.bodies.pieces.is_empty() && (sim.bodies.occupied(&sim.world).contains(&[x, y, z]) || sim.bodies.reaches([x, y, z])) { return false }
-    sim.edit_kept(|w, _| w.set(x, y, z, new));
-    sim.bodies.dirty = true;
+    crate::write_cell(sim, at, new);
     true
 }
 

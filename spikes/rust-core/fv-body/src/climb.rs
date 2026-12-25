@@ -1772,8 +1772,8 @@ pub fn break_off(b: &Body, sim: &mut fv_core::sim::Sim, h: &Hold) -> bool {
     // `place` refuses solid where a piece lies, which `free` can't rule
     // out: then nothing moves. Taking matter away is never refused. Both
     // mark Rapier's ground for rebuilding.
-    if sim.place(dest[0] as usize, dest[1] as usize, dest[2] as usize, to).is_err() { return false }
-    sim.world.set(h.cell[0] as usize, h.cell[1] as usize, h.cell[2] as usize, from);
+    if !crate::bleed::write(sim, dest, to) { return false }
+    crate::write_cell(sim, h.cell, from);
     sim.bodies.dirty = true;
     true
 }
