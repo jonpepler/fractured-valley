@@ -1083,6 +1083,10 @@ fn buried_leaves_keep_their_air() {
 /// ticks. It hangs on exact timing: changes to grass and rot hid it the same
 /// evening (c05ec36 to 30e4ec9), and it has passed since 25 December (WO24), with the bug
 /// still there, as the next two tests show.
+///
+/// It fails again since 6e98ccc, when dead matter began to rot fully, but as bug 58: a
+/// falling cell is 22.9 mm inside a sleeping one, and no less a tick later. Again it is
+/// only what falls and when that changed.
 #[test]
 fn fallen_grass_does_not_rest_inside_other_grass() {
     play("scene campfire 16 16 132958\ngrow 91\nstep 1\nstep 3\nstep 60\nstep 20\nstep 3\nstep 5\nplant lo14 hi19 birch\nrot 7862400\ngrow 91\nstep 200\nput hi24 hi18 2 4x4x3 solid:3 15\nstep 2\nstep 2\nwind -293 1656\nrot 3600\nstep 5\nstep 1\nstep 60\ngrow 91\nstep 60\nbody lo1 lo1\nstep 20\n");
