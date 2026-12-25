@@ -975,6 +975,15 @@ fn grass_stops_burning_when_its_flame_goes_out() {
     }
 }
 
+/// Bug 65 (host p8 seed 6301524; p2, p3, p4, p7 and p10 too): a flame gives
+/// a scrap of grass the burning rate of a full tuft. After a winter, 46 mg of
+/// it goes on losing 8.9 mg a tick while it is lit, more than its own heat can
+/// pay for: its surface falls from 80 to -153 °C in four ticks.
+#[test]
+fn a_burning_scrap_of_grass_stays_warm() {
+    play("scene valley 8 791110\nheat hi0 lo1 0 250 20\ngrow 91\nstep 25\n");
+}
+
 /// Bug 30 with no room or burrow (host p8 seed 6320281): three cells of leaves
 /// at 5 °C, buried two cells deep in 15 °C ground, lose all but a few mg of
 /// their air in six seconds, and their water then freezes. Put in at the
