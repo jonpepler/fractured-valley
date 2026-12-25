@@ -945,7 +945,8 @@ fn main() {
             }).collect() } else { Vec::new() };
             clip::run(&sim.world, clip::Spec {
                 name: format!("showcase_clip_{name}_d{day}_h{:02}_look{look_name}", hour as u32), out: a.out.clone(), corner, side, sky, wind_mm_s: m, weather: w8,
-                light: if fire { light } else { Vec::new() }, preroll: a.clip_preroll, seconds: a.clip_seconds, speed: a.clip_speed.max(1), scale: a.scale, view: a.view, centre, look: a.look, radii, actors,
+                // FV_CLIP_NOFIRE=1: the hearth is never lit (WO28's moon-versus-fire light check).
+                light: if fire && std::env::var("FV_CLIP_NOFIRE").is_err() { light } else { Vec::new() }, preroll: a.clip_preroll, seconds: a.clip_seconds, speed: a.clip_speed.max(1), scale: a.scale, view: a.view, centre, look: a.look, radii, actors,
                 caption: format!("{} {}  {:02}:{:02}  {:+.0}C", dom, MONTHS[month(doy)], hour as u32, (hour.fract() * 60.0) as u32, air as f32 / 1000.0),
                 caption2: &cap2,
                 foliage,
@@ -1094,6 +1095,45 @@ fn main() {
         video.stdin.as_mut().unwrap().write_all(&c.px).expect("write to ffmpeg");
         if f % still_every == 0 || f + 1 == a.frames {
             write_png(&format!("{}/{tag}-t{:04}-{}{}.png", a.out, f, dom, MONTHS[month(doy)]), width, height + band, &c.px);
+        }
+        // FV_PROBE_FRAME=F (lead, 25 Dec): at frame F, (1) list what lies on
+        // and round the hut's roof, and (2) draw the frame again lit with the
+        // sun from the opposite side (a test still, labelled): real shadows and
+        // relief move with the sun; a pattern in the light or the dither doesn't.
+        if std::env::var("FV_PROBE_FRAME").ok().and_then(|v| v.parse::<u32>().ok()) == Some(f) {
+            let w = &sim.world;
+            let (hx, hy) = (lay.hut[0], lay.hut[1]);
+            let roof = (0..w.nz).rev().find(|&z| w.get(hx + 12, hy + 10, z).substance == WOOD).unwrap_or(0);
+            for z in roof..(roof + 4).min(w.nz) {
+                let mut n: std::collections::BTreeMap<String, (usize, i64)> = Default::default();
+                for y in hy.saturating_sub(6)..(hy + 26).min(w.ny) { for x in hx.saturating_sub(6)..(hx + 30).min(w.nx) {
+                    let c = w.get(x, y, z);
+                    if c.substance != NONE { let e = n.entry(w.subs[c.substance as usize].name.to_string()).or_default(); e.0 += 1; e.1 += c.solid.iter().map(|m| m.0).sum::<i64>() + c.water.0 }
+                }}
+                println!("probe frame {f} ({dom} {}): hut roof z {roof}, level z {z} round the hut: {}", MONTHS[month(doy)], n.iter().map(|(k, v)| format!("{k} {} cells {} g", v.0, v.1 / 1_000_000)).collect::<Vec<_>>().join(", "));
+            }
+            // Two fresh test stills with the same sky, the sun as it is and from
+            // the opposite side, so the pair differs only in the sun's side.
+            for (label, sign) in [("sun-as-is", 1i64), ("sun-mirrored", -1i64)] {
+                let mut s2 = sky;
+                s2.sun_dir = [sign * sky.sun_dir[0], sign * sky.sun_dir[1], sky.sun_dir[2]];
+                sim.sync();
+                let mut lit = Sim::new(sim.world.clone(), s2);
+                if a.weather { lit.flow.wind_mean = wx.wind_world_mm_s() }
+                for _ in 0..a.light_ticks + 1 { lit.step() }
+                let v2 = Viewer::new().view(&sim.world, &lit.light);
+                renderer.set_sky(&s2);
+                let px2 = renderer.render(&v2, &camera);
+                renderer.set_sky(&sky);
+                let mut img = vec![0u8; (width * (height + band) * 4) as usize];
+                img[..px2.len()].copy_from_slice(&px2);
+                for p in img[px2.len()..].chunks_mut(4) { p.copy_from_slice(&[14, 14, 18, 255]) }
+                let mut c2 = fv_render::layers::Canvas { w: width, h: height + band, px: img };
+                let what = if sign > 0 { "lit afresh, the sun as it is" } else { "lit afresh with the sun from the opposite side" };
+                c2.text(4 * k, height as i32 + 3 * k, &format!("{} {}  TEST STILL: the same world {what}; no weather overlay", dom, MONTHS[month(doy)]), [235, 200, 120], k);
+                write_png(&format!("{}/{tag}-t{:04}-{}{}-{label}.png", a.out, f, dom, MONTHS[month(doy)]), width, height + band, &c2.px);
+            }
+            println!("probe frame {f}: wrote the two test stills (sun as is, sun mirrored)");
         }
         t_draw += t.elapsed().as_secs_f64();
         if f % 10 == 0 || f + 1 == a.frames {

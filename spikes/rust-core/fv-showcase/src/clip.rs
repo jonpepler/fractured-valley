@@ -227,7 +227,9 @@ pub fn run(w: &World, s: Spec) {
     // throw them away, so the view's light and the eye's exposure have
     // settled on the moving world by frame 0 (lead, 25 Dec: the calm night's
     // first 1.25 s changed brightness). The sim runs on through them.
-    let settle: u32 = std::env::var("FV_CLIP_SETTLE").ok().and_then(|v| v.parse().ok()).unwrap_or(0);
+    // Night clips settle 1.5 s by default (lead, 25 Dec); FV_CLIP_SETTLE overrides.
+    let night = s.name.starts_with("showcase_clip_night");
+    let settle: u32 = std::env::var("FV_CLIP_SETTLE").ok().and_then(|v| v.parse().ok()).unwrap_or(if night { 30 } else { 0 });
     if settle > 0 { println!("clip: {settle} frames ({:.2} s) run and drawn before filming, not kept", (settle * s.speed) as f32 / 20.0) }
     for g in 0..frames + settle {
         let keep = g >= settle;
@@ -271,6 +273,28 @@ pub fn run(w: &World, s: Spec) {
             println!("light trace: frame {f}: lit cells by view kind [air, solid, porous, other] {kinds:?}; by substance {subs_lit:?}");
             println!("light trace: frame {f}: {n} lit cells, glow sum {sum:.4} W, most {top:.4} W, {over} lit over 0.005 W ({all_over} cells of any kind), hottest lit gas {hot:.0} C");
         }
+        // FV_LIGHT_DUMP=PATH (WO28, 25 Dec): at the first kept frame, write a TSV
+        // of the view's light per cell for the window x 100–128, y 90–128 (every
+        // solid or porous cell) and for grass tops 45–75 cells from the hearth.
+        if keep && f == 0 { if let Ok(path) = std::env::var("FV_LIGHT_DUMP") {
+            let mut out = String::from("part\tx\ty\tz\tkind\tsubstance\tsparse\tleft\tlight_r\tlight_g\tlight_b\n");
+            let (nx, ny, nz) = (view.nx, view.ny, view.nz);
+            for z in 0..nz { for y in 0..ny { for x in 0..nx {
+                let c = &view.cells[(z * ny + y) * nx + x];
+                if c.kind == fv_core::view::AIR { continue }
+                // The box: x0,x1,y0,y1 from FV_LIGHT_DUMP_BOX (default WO28's first ask, 100,128,90,128).
+                let bx: Vec<usize> = std::env::var("FV_LIGHT_DUMP_BOX").ok().map(|v| v.split(',').filter_map(|t| t.parse().ok()).collect()).filter(|v: &Vec<usize>| v.len() == 4).unwrap_or(vec![100, 128, 90, 128]);
+                let in_box = (bx[0]..=bx[1]).contains(&x) && (bx[2]..=bx[3]).contains(&y);
+                let d = ((x as f32 - 60.0).powi(2) + (y as f32 - 64.0).powi(2)).sqrt(); // the hearth at window (60, 64) with --clip-centre 165,163
+                let top = z + 1 >= nz || view.cells[((z + 1) * ny + y) * nx + x].kind == fv_core::view::AIR;
+                let grass = c.substance == fv_core::substance::GRASS && top && (45.0..=75.0).contains(&d);
+                if in_box || grass {
+                    out += &format!("{}\t{x}\t{y}\t{z}\t{}\t{}\t{}\t{}\t{:.5}\t{:.5}\t{:.5}\n", if in_box { "box" } else { "grass" }, c.kind, sim.world.subs[c.substance as usize].name, c.sparse, c.left, c.light[0], c.light[1], c.light[2]);
+                }
+            }}}
+            std::fs::write(&path, out).expect("light dump");
+            println!("clip: light dump written to {path}");
+        }}
         if keep && !s.light.is_empty() { for (a, r) in acc.iter_mut().zip(rings(&sim, hx, hy, &RADII)) { a.0 += r.0; a.1 += r.1 } }
         t_sim += t.elapsed().as_secs_f64();
         let t = Instant::now();
