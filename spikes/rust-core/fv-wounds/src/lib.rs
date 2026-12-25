@@ -27,15 +27,28 @@ pub enum Cause { #[default] Blunt = 0, Blade = 1, Arrow = 2, Bite = 3, Gore = 4,
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, PartialOrd, Ord)]
 #[repr(u8)]
 pub enum Site { Head = 0, Neck = 1, Chest = 2, Abdomen = 3, #[default] Arm = 4, Leg = 5 }
-/// How deep: a bruise (skin unbroken), a cut (into flesh), or deep (into a body cavity, or to the
-/// bone and the big vessels of a limb).
+/// How deep: a bruise (skin unbroken), a cut (into flesh), deep (into a body cavity, or to the
+/// bone and the big vessels of a limb), or a broken bone ([`Wounds::add_break`]: which bone is the
+/// wound's [`Bone`]).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, PartialOrd, Ord)]
 #[repr(u8)]
-pub enum Depth { #[default] Bruise = 0, Cut = 1, Deep = 2 }
+pub enum Depth { #[default] Bruise = 0, Cut = 1, Deep = 2, Break = 3 }
+/// Which bone a break is in ([`Depth::Break`]); `None` for every other wound. Each lies at one
+/// [`Site`] ([`Bone::site`]).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[repr(u8)]
+pub enum Bone { #[default] None = 0, Skull = 1, Ribs = 2, Humerus = 3, Forearm = 4, Pelvis = 5, Femur = 6, Tibia = 7 }
 
 impl Cause { pub fn from_u8(x: u8) -> Option<Cause> { Some(match x { 0 => Cause::Blunt, 1 => Cause::Blade, 2 => Cause::Arrow, 3 => Cause::Bite, 4 => Cause::Gore, 5 => Cause::Fall, _ => return None }) } }
 impl Site { pub fn from_u8(x: u8) -> Option<Site> { Some(match x { 0 => Site::Head, 1 => Site::Neck, 2 => Site::Chest, 3 => Site::Abdomen, 4 => Site::Arm, 5 => Site::Leg, _ => return None }) } }
-impl Depth { pub fn from_u8(x: u8) -> Option<Depth> { Some(match x { 0 => Depth::Bruise, 1 => Depth::Cut, 2 => Depth::Deep, _ => return None }) } }
+impl Depth { pub fn from_u8(x: u8) -> Option<Depth> { Some(match x { 0 => Depth::Bruise, 1 => Depth::Cut, 2 => Depth::Deep, 3 => Depth::Break, _ => return None }) } }
+impl Bone {
+    pub fn from_u8(x: u8) -> Option<Bone> { Some(match x { 0 => Bone::None, 1 => Bone::Skull, 2 => Bone::Ribs, 3 => Bone::Humerus, 4 => Bone::Forearm, 5 => Bone::Pelvis, 6 => Bone::Femur, 7 => Bone::Tibia, _ => return None }) }
+    /// Where the bone lies (the pelvis counts as the abdomen); `None`'s is meaningless.
+    pub fn site(self) -> Site { match self { Bone::Skull => Site::Head, Bone::Ribs => Site::Chest, Bone::Pelvis => Site::Abdomen, Bone::Femur | Bone::Tibia => Site::Leg, Bone::Humerus | Bone::Forearm | Bone::None => Site::Arm } }
+    /// A leg's or the pelvis's: a break here stops the body bearing its weight ([`Wounds::bears_weight`]).
+    pub fn bears_weight(self) -> bool { matches!(self, Bone::Pelvis | Bone::Femur | Bone::Tibia) }
+}
 
 /// One wound.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
@@ -57,6 +70,10 @@ pub struct Wound {
     pub healed_s: u32,
     /// The caller's clock when it was made (any unit; kept for the caller, e.g. a feud log).
     pub since: u32,
+    /// The broken bone, for a [`Depth::Break`]; `Bone::None` otherwise.
+    pub bone: Bone,
+    /// An open break: the bone has broken the skin, so it loses as much again outside.
+    pub open: bool,
 }
 
 /// How a wound's bleeding scales with body size, × 65 536 (65 536 for 70 kg, the size the
@@ -112,12 +129,21 @@ pub const DEAD_LOST: u32 = 500;
 /// thirst first). Bill (1862) saw 2 of 3 brain wounds die; those deaths are compression and
 /// infection, not modelled here.
 pub const KNOCKED_OUT: u16 = 10;
+/// A broken skull knocks the body out for as long as a deep head wound does, judged by the
+/// break's age, not by how far the bone has knit (lead's review, 25 Dec): `KNOCKED_OUT` of a deep
+/// wound's 42 days, about 10 hours.
+const KNOCKED_OUT_S: u32 = 42 * 86_400 / 1000 * KNOCKED_OUT as u32;
 
 /// What a step did.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Step {
-    /// Blood lost in this step, µL (a small wound loses well under a mL a step).
+    /// Blood that left the body in this step, µL (a small wound loses well under a mL a step): the
+    /// blood to pour out. Blood lost into the body's own tissues is [`Step::inside_ul`]; both count
+    /// towards down and dead ([`Wounds::lost_ul`]).
     pub lost_ul: u32,
+    /// Blood lost inside in this step, µL: round a broken bone, into the thigh, the pelvis or the
+    /// chest. It stays in the body's mass, so it isn't poured anywhere.
+    pub inside_ul: u32,
     /// Down: too much blood lost to stand, or knocked out by a fresh deep head wound.
     pub down: bool,
     /// Dead of blood loss.
@@ -131,6 +157,8 @@ pub struct Step {
 fn bleed0(c: Cause, d: Depth, vessel: bool) -> (u32, u32) {
     if vessel { return (MAX_RATE, 0); }
     match (d, c) {
+        // (A break's bleeding is its own, from `break_of`, at `BREAK_HL`: see `Wound::parts`.)
+        (Depth::Break, _) => (0, BREAK_HL),
         (Depth::Bruise, _) => (0, 1),
         (Depth::Cut, Cause::Blunt | Cause::Fall) => (2, 4),
         (Depth::Cut, _) => (6, 6),
@@ -147,10 +175,60 @@ fn vessel_odds(c: Cause, s: Site) -> u32 {
     let base = match s { Site::Neck => 450, Site::Chest => 300, Site::Abdomen => 250, Site::Leg => 120, Site::Arm => 80, Site::Head => 50 };
     match c { Cause::Blunt | Cause::Fall => base / 10, Cause::Bite => base / 2, _ => base }
 }
-/// Days to heal by depth [U].
-fn heal_days(d: Depth) -> u32 { match d { Depth::Bruise => 7, Depth::Cut => 14, Depth::Deep => 42 } }
-/// The weakness an unhealed wound leaves, per mille, by depth [U].
-fn weak_of(d: Depth) -> u32 { match d { Depth::Bruise => 40, Depth::Cut => 120, Depth::Deep => 400 } }
+/// Days to heal by depth [U]; a break's come from its bone ([`break_of`]).
+fn heal_days(d: Depth) -> u32 { match d { Depth::Bruise => 7, Depth::Cut => 14, Depth::Deep => 42, Depth::Break => 42 } }
+/// The weakness an unhealed wound leaves, per mille, by depth [U]; a break's come from its bone.
+fn weak_of(d: Depth) -> u32 { match d { Depth::Bruise => 40, Depth::Cut => 120, Depth::Deep => 400, Depth::Break => 400 } }
+
+/// A broken bone's figures.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BreakFig {
+    /// Blood lost inside round a closed break, mL for 70 kg: the least and the most (a coin picks
+    /// between them, [`Wounds::add_break`]).
+    pub inside_ml: (u32, u32),
+    /// Days until the bone has knit (union).
+    pub union_days: u32,
+    /// Days until the limb bears weight or can be used again (no later than union).
+    pub use_days: u32,
+    /// The weakness it leaves while unhealed, per mille [U].
+    pub weak: u32,
+}
+/// Each bone's figures. Full sources in the store, `research/aggression-2026-12-22/wounds-research.md`.
+///
+/// Healing follows Perkins's timetable, read in Dent, *Synopsis of Causation: Fractures, Long
+/// Bones, Upper Limb* (UK Ministry of Defence, 2008, §2.4.2): weeks to union / to consolidation,
+/// arm spiral 3 / 6, arm transverse 6 / 12, leg spiral 6 / 12, leg transverse 12 / 24; and
+/// *Primary Surgery* vol. 2, 2nd ed., §58.3, p. 324. Untreated breaks mostly knit, if crooked
+/// (*Primary Surgery* p. 335). Taken here: an arm knits at 12 weeks (transverse consolidation) and
+/// is used again from 6; a leg knits at 24 weeks and bears weight from 12 (spiral consolidation),
+/// with no splint or nail. The stable pelvis: "increasingly stable by 6 weeks, … securely healed by
+/// 3 months" (AO Surgery Reference, pelvic ring, stable, non-operative; read).
+///
+/// Blood lost inside: the femur "up to 1.5 L" (Merck Manual Professional, femoral shaft fractures,
+/// 2025; read); measured, about 0.75 L before surgery (Lieurance et al., *J Orthop Trauma* 1992;
+/// 6: 175–9, read second-hand). The tibia's 0.5–1 L is a teaching figure seen only in summary
+/// (Orthobullets). The pelvis, humerus, forearm and ribs have no authoritative figure found [U].
+/// ATLS (10th ed.) gives per-bone figures, not yet read: these are to be checked against it.
+pub fn break_of(b: Bone) -> BreakFig {
+    match b {
+        Bone::None => BreakFig { inside_ml: (0, 0), union_days: 1, use_days: 0, weak: 0 },
+        // [U] no adult figure found for the skull vault: taken as an arm's.
+        Bone::Skull => BreakFig { inside_ml: (0, 0), union_days: 84, use_days: 0, weak: 400 },
+        // 6–12 weeks (summary only, not authoritative); the bleeding inside [U].
+        Bone::Ribs => BreakFig { inside_ml: (0, 150), union_days: 84, use_days: 0, weak: 250 },
+        // Bleeding inside [U]: sources conflict (0.2–1 L).
+        Bone::Humerus => BreakFig { inside_ml: (200, 800), union_days: 84, use_days: 42, weak: 300 },
+        // Bleeding inside [U].
+        Bone::Forearm => BreakFig { inside_ml: (50, 250), union_days: 84, use_days: 42, weak: 250 },
+        // Bleeding inside [U]: only unattributed teaching pages (1–5 L); at its most it kills.
+        Bone::Pelvis => BreakFig { inside_ml: (500, 2500), union_days: 84, use_days: 42, weak: 600 },
+        Bone::Femur => BreakFig { inside_ml: (750, 1500), union_days: 168, use_days: 84, weak: 600 },
+        Bone::Tibia => BreakFig { inside_ml: (500, 1000), union_days: 168, use_days: 84, weak: 500 },
+    }
+}
+/// The half-life of a break's bleeding inside, minutes [U: no source found for how fast; shaped so
+/// most of it is lost within a few hours of the break].
+const BREAK_HL: u32 = 60;
 
 /// `x · 2^(−t/h)`, integer, for t and h in the same unit (h > 0): whole half-lives by shifting,
 /// the rest by `e^(−z)`, `z = frac · ln 2`, to four terms in Q16 (error under 0.25%, measured 0.24%; four terms keep
@@ -175,11 +253,37 @@ impl Wounds {
     /// A new wound, from a blow that landed. `coin` (0..1000) decides whether a deep wound cuts a
     /// vessel. Returns the wound (for the caller's infection route). A ninth wound replaces the
     /// most healed one. `mass_g` is the body's mass, which scales the bleeding ([`size_scale`]).
+    /// A break goes through [`Wounds::add_break`]: `Depth::Break` here is taken as `Deep`.
     pub fn add(&mut self, cause: Cause, site: Site, depth: Depth, since: u32, coin: u32, mass_g: u32) -> Wound {
+        let depth = if depth == Depth::Break { Depth::Deep } else { depth };
         let vessel = depth == Depth::Deep && coin.min(999) < vessel_odds(cause, site);
         let (b, _) = bleed0(cause, depth, vessel);
         let scale = size_scale(mass_g);
-        let w = Wound { cause, site, depth, vessel, b0: (b as u64 * scale as u64).min(u32::MAX as u64) as u32, scale, age_s: 0, healed_s: 0, since };
+        let w = Wound { cause, site, depth, vessel, b0: (b as u64 * scale as u64).min(u32::MAX as u64) as u32, scale, age_s: 0, healed_s: 0, since, bone: Bone::None, open: false };
+        if self.list.len() >= MAX {
+            let k = (0..self.list.len()).max_by_key(|&k| (self.list[k].heal(), core::cmp::Reverse(k))).unwrap_or(0);
+            self.list[k] = w;
+        } else { self.list.push(w); }
+        w
+    }
+
+    /// A broken bone (the caller decides that it broke, and whether it broke the skin). `coin`
+    /// (0..1000) picks how much it bleeds inside, between the bone's least and most
+    /// ([`BreakFig::inside_ml`]); an open break loses as much again outside. Returns the wound.
+    ///
+    /// Due before anything calls this (lead's review, 25 Dec; nothing breaks a bone yet):
+    /// - the blood lost inside from ATLS (10th ed.) or another primary source, for the femur, tibia
+    ///   and above all the pelvis, whose 2.5 L [U] decides whether someone dies ([`break_of`]);
+    /// - an open break's outside bleeding can be bound (pressure and a dressing): `staunch`
+    ///   should stop that half, and today stops nothing on a break;
+    /// - small animals knit faster than people: a hare takes a man's days here.
+    pub fn add_break(&mut self, cause: Cause, bone: Bone, open: bool, since: u32, coin: u32, mass_g: u32) -> Wound {
+        let scale = size_scale(mass_g);
+        let (lo, hi) = break_of(bone).inside_ml;
+        let ml = lo as u64 + (hi - lo) as u64 * coin.min(999) as u64 / 999;
+        // (A total of `ml` lost at a half-life of h minutes starts at ml · ln 2 / h mL/min.)
+        let b0 = (ml * scale as u64 * 693_147 / (1_000_000 * BREAK_HL as u64)).min(MAX_RATE as u64 * scale as u64) as u32;
+        let w = Wound { cause, site: bone.site(), depth: Depth::Break, vessel: false, b0, scale, age_s: 0, healed_s: 0, since, bone, open: open && bone != Bone::None };
         if self.list.len() >= MAX {
             let k = (0..self.list.len()).max_by_key(|&k| (self.list[k].heal(), core::cmp::Reverse(k))).unwrap_or(0);
             self.list[k] = w;
@@ -191,6 +295,8 @@ impl Wounds {
     /// without a cut vessel, and clots from here like one.
     pub fn staunch(&mut self, k: usize) {
         if let Some(w) = self.list.get_mut(k) {
+            // (A break bleeds inside, where no binding reaches; an open one's outside clots with it.)
+            if w.depth == Depth::Break { return; }
             let now = w.rate();
             w.vessel = false;
             w.b0 = now.min((bleed0(w.cause, w.depth, false).0 as u64 * w.scale as u64).min(u32::MAX as u64) as u32);
@@ -206,19 +312,21 @@ impl Wounds {
     /// water; the caller lowers it as the body dries out (blood is refilled from its water).
     pub fn step(&mut self, mass_g: u32, sp: Species, dt_s: u32, refill: u32) -> Step {
         let vol = Self::volume(mass_g, sp);
-        let mut lost: u64 = 0;
+        let (mut lost, mut inside): (u64, u64) = (0, 0);
         let mut bleeding: u64 = 0;
         for w in self.list.iter_mut() {
-            let c0 = w.lost_by(w.age_s);
+            let (i0, o0) = w.lost_by(w.age_s);
             w.age_s = w.age_s.saturating_add(dt_s);
-            lost += w.lost_by(w.age_s).saturating_sub(c0);
+            let (i1, o1) = w.lost_by(w.age_s);
+            lost += o1.saturating_sub(o0);
+            inside += i1.saturating_sub(i0);
             let r = w.rate();
             bleeding += r as u64;
             // Healing, once the bleeding is under 1 mL/min (for a 70 kg body; scaled to its size).
             if r < w.scale { w.healed_s = w.healed_s.saturating_add(dt_s); }
         }
-        let lost = lost.min(u32::MAX as u64) as u32;
-        self.lost_ul = self.lost_ul.saturating_add(lost);
+        let (lost, inside) = (lost.min(u32::MAX as u64) as u32, inside.min(u32::MAX as u64) as u32);
+        self.lost_ul = self.lost_ul.saturating_add(lost).saturating_add(inside);
         // Blood made good (plasma first) at a 48th of the volume an hour while little is bleeding
         // (under 2 mL/min for 70 kg, scaled) [U].
         if bleeding < 2 * size_scale(mass_g) as u64 {
@@ -228,8 +336,8 @@ impl Wounds {
         }
         self.list.retain(|w| w.heal() < 1000);
         let share = self.lost_ul as u64 / vol as u64; // µL per mL = per mille
-        let head = self.list.iter().any(|w| w.site == Site::Head && w.depth == Depth::Deep && w.heal() < KNOCKED_OUT);
-        Step { lost_ul: lost, down: share >= DOWN_LOST as u64 || head, dead: share >= DEAD_LOST as u64 }
+        let head = self.list.iter().any(|w| w.site == Site::Head && match w.depth { Depth::Deep => w.heal() < KNOCKED_OUT, Depth::Break => w.age_s < KNOCKED_OUT_S, _ => false });
+        Step { lost_ul: lost, inside_ul: inside, down: share >= DOWN_LOST as u64 || head, dead: share >= DEAD_LOST as u64 }
     }
 
     /// Blood lost and not yet made good, whole mL.
@@ -241,32 +349,44 @@ impl Wounds {
         // (Blood lost weighs 1.5× its share [U]: at the deadly half lost, three-quarters weak; at
         // the 30% that downs, nearly half.)
         let blood = (self.lost_ul as u64 * 3 / (2 * vol)).min(1000) as u32;
-        let wounds: u32 = self.list.iter().map(|w| weak_of(w.depth) * (1000 - w.heal() as u32) / 1000).sum();
+        let wounds: u32 = self.list.iter().map(|w| w.weak() * (1000 - w.heal() as u32) / 1000).sum();
         (blood + wounds).min(1000)
+    }
+
+    /// Can the body bear its weight: no unhealed break in a leg or the pelvis ([`BreakFig::use_days`])?
+    pub fn bears_weight(&self) -> bool { !self.list.iter().any(|w| w.bone.bears_weight() && !w.usable()) }
+    /// Can the body use a limb at this site (`Arm` or `Leg`): no unhealed break in it? Wounds have
+    /// no side, so an arm's break means one arm out, not both. Other sites are always usable.
+    pub fn can_use(&self, site: Site) -> bool {
+        if !matches!(site, Site::Arm | Site::Leg) { return true; }
+        !self.list.iter().any(|w| w.depth == Depth::Break && w.site == site && !w.usable())
     }
 
     /// Is anything bleeding fast enough to matter (over 1 mL/min for 70 kg, scaled to the body)?
     pub fn bleeding(&self) -> bool { self.list.iter().any(|w| w.rate() >= w.scale) }
 
-    /// The save layout, version 1: `[1, n, lost_ul (4 LE), made_rem (4 LE), n × (cause, site,
-    /// depth, vessel, b0 (4 LE), scale (4 LE), age_s (4 LE), healed_s (4 LE), since (4 LE))]`.
+    /// The save layout, version 3: `[3, n, lost_ul (4 LE), made_rem (4 LE), n × (cause, site,
+    /// depth, flags (1 a cut vessel, 2 an open break), bone, b0 (4 LE), scale (4 LE), age_s (4 LE),
+    /// healed_s (4 LE), since (4 LE))]`.
     pub fn to_bytes(&self) -> Vec<u8> {
         let mut b = vec![SAVE_VERSION, self.list.len() as u8];
         b.extend_from_slice(&self.lost_ul.to_le_bytes());
         b.extend_from_slice(&self.made_rem.to_le_bytes());
         for w in &self.list {
-            b.extend_from_slice(&[w.cause as u8, w.site as u8, w.depth as u8, w.vessel as u8]);
+            b.extend_from_slice(&[w.cause as u8, w.site as u8, w.depth as u8, w.vessel as u8 | (w.open as u8) << 1, w.bone as u8]);
             for x in [w.b0, w.scale, w.age_s, w.healed_s, w.since] { b.extend_from_slice(&x.to_le_bytes()); }
         }
         b
     }
-    /// Read a saved layout, this version or version 1 (c188ffd: no `scale`, so a 70 kg body's,
-    /// and `b0` in mL/min × 16); `None` for an unknown version or a damaged one.
+    /// Read a saved layout, this version, version 2 (6f81060: no breaks, so no bone byte) or
+    /// version 1 (c188ffd: no `scale`, so a 70 kg body's, and `b0` in mL/min × 16); `None` for an
+    /// unknown version or a damaged one.
     pub fn from_bytes(b: &[u8]) -> Option<Wounds> {
         const HEAD: usize = 10;
-        let v1 = b.first() == Some(&1);
-        let one: usize = if v1 { 20 } else { 24 };
-        if b.len() < HEAD || !(v1 || b[0] == SAVE_VERSION) { return None; }
+        let ver = *b.first()?;
+        let (v1, v2) = (ver == 1, ver == 2);
+        let one: usize = match ver { 1 => 20, 2 => 24, SAVE_VERSION => 25, _ => return None };
+        if b.len() < HEAD { return None; }
         const ONE70: u32 = 65_536;
         let n = b[1] as usize;
         if n > MAX || b.len() != HEAD + n * one { return None; }
@@ -276,13 +396,18 @@ impl Wounds {
         let mut list = Vec::with_capacity(n);
         for k in 0..n {
             let r = &b[HEAD + k * one..HEAD + (k + 1) * one];
-            if r[3] > 1 || (r[3] == 1 && r[2] != Depth::Deep as u8) { return None; }
-            let (cause, site, depth, vessel) = (Cause::from_u8(r[0])?, Site::from_u8(r[1])?, Depth::from_u8(r[2])?, r[3] == 1);
+            let (cause, site, depth) = (Cause::from_u8(r[0])?, Site::from_u8(r[1])?, Depth::from_u8(r[2])?);
+            let (vessel, open) = (r[3] & 1 == 1, r[3] & 2 == 2);
+            let bone = if v1 || v2 { Bone::None } else { Bone::from_u8(r[4])? };
+            // (A cut vessel only on a deep wound; a bone, and an open break, only on a break, at
+            // the bone's site; nothing before version 3 is a break.)
+            if r[3] > 3 || (vessel && depth != Depth::Deep) || (open && depth != Depth::Break) || ((depth == Depth::Break) != (bone != Bone::None)) || (bone != Bone::None && site != bone.site()) { return None; }
             let w = if v1 {
                 let b0 = (u(r, 4)? as u64 * 4096).min(MAX_RATE as u64 * ONE70 as u64 + 1) as u32;
-                Wound { cause, site, depth, vessel, b0, scale: ONE70, age_s: u(r, 8)?, healed_s: u(r, 12)?, since: u(r, 16)? }
+                Wound { cause, site, depth, vessel, b0, scale: ONE70, age_s: u(r, 8)?, healed_s: u(r, 12)?, since: u(r, 16)?, bone, open }
             } else {
-                Wound { cause, site, depth, vessel, b0: u(r, 4)?, scale: u(r, 8)?, age_s: u(r, 12)?, healed_s: u(r, 16)?, since: u(r, 20)? }
+                let o = if v2 { 4 } else { 5 };
+                Wound { cause, site, depth, vessel, b0: u(r, o)?, scale: u(r, o + 4)?, age_s: u(r, o + 8)?, healed_s: u(r, o + 12)?, since: u(r, o + 16)?, bone, open }
             };
             // (Bounded so a damaged or crafted save can't overflow: no wound bleeds faster than a
             // cut vessel, and no body is larger than a u32 of grams.)
@@ -299,30 +424,55 @@ const MADE_PER: u64 = 48 * 3600;
 impl Wound {
     /// Bleeding now, mL per minute × 65 536: the start rate halved every clotting half-life of its
     /// age (a cut vessel doesn't clot).
-    pub fn rate(&self) -> u32 {
+    /// Its bleeding as two parts, each a start rate (mL/min × 65 536) and a clotting half-life in
+    /// minutes (0: it doesn't clot): inside, then outside. Only a break bleeds inside.
+    fn parts(&self) -> [(u32, u32); 2] {
+        if self.depth == Depth::Break {
+            // (An open break loses as much again, out of the wound: "blood loss can double in
+            // open fractures", a teaching figure seen only in summary, Orthobullets.)
+            return [(self.b0, BREAK_HL), (if self.open { self.b0 } else { 0 }, BREAK_HL)];
+        }
         let (_, hl) = bleed0(self.cause, self.depth, self.vessel);
-        if self.vessel || hl == 0 { self.b0 } else { decay(self.b0, self.age_s, hl * 60) }
+        [(0, 1), (self.b0, if self.vessel { 0 } else { hl })]
     }
-    /// Blood this wound has let out by the age `t` seconds, µL: the integral of the rate, so a
-    /// step loses `lost_by(age + dt) − lost_by(age)` whatever its length.
-    fn lost_by(&self, t: u32) -> u64 {
-        let (_, hl) = bleed0(self.cause, self.depth, self.vessel);
-        // (b0 mL/min × 65 536 is b0 · 1000 / (60 · 65 536) µL a second.)
-        const PER: u128 = 60 * 65_536;
-        if self.vessel || hl == 0 { return (self.b0 as u128 * 1000 * t as u128 / PER) as u64; }
-        // ∫ b0 · 2^(−s/h) ds over 0..t = b0 · h / ln 2 · (1 − 2^(−t/h)).
-        const S: u32 = 1 << 30;
-        let h = hl as u128 * 60;
-        let gone = (S - decay(S, t, hl * 60)) as u128;
-        (self.b0 as u128 * 1000 * h * 1_000_000 * gone / (693_147 * PER * S as u128)) as u64
+    /// Bleeding now, inside and out, mL per minute × 65 536: each start rate halved every clotting
+    /// half-life of its age (a cut vessel doesn't clot).
+    pub fn rate(&self) -> u32 {
+        self.parts().iter().map(|&(b0, hl)| if hl == 0 { b0 } else { decay(b0, self.age_s, hl * 60) }).fold(0u32, u32::saturating_add)
+    }
+    /// Blood this wound has let out by the age `t` seconds, µL, (inside, outside): the integral of
+    /// the rate, so a step loses `lost_by(age + dt) − lost_by(age)` whatever its length.
+    fn lost_by(&self, t: u32) -> (u64, u64) {
+        let [i, o] = self.parts();
+        (lost_part(i.0, i.1, t), lost_part(o.0, o.1, t))
     }
     /// Healed so far, per mille.
-    pub fn heal(&self) -> u16 { (self.healed_s as u64 * 1000 / (heal_days(self.depth) as u64 * 86_400)).min(1000) as u16 }
+    pub fn heal(&self) -> u16 { (self.healed_s as u64 * 1000 / (self.heal_days() as u64 * 86_400)).min(1000) as u16 }
+    /// Days this wound takes to heal: by depth, or a break's by its bone.
+    fn heal_days(&self) -> u32 { if self.depth == Depth::Break { break_of(self.bone).union_days.max(1) } else { heal_days(self.depth) } }
+    /// The weakness it leaves while unhealed, per mille.
+    fn weak(&self) -> u32 { if self.depth == Depth::Break { break_of(self.bone).weak } else { weak_of(self.depth) } }
+    /// Is the limb usable again: not a break, or healed past its bone's `use_days`?
+    pub fn usable(&self) -> bool { self.depth != Depth::Break || self.healed_s as u64 >= break_of(self.bone).use_days as u64 * 86_400 }
 }
 
-/// The save layout's version: 2 adds each wound's `scale` and finer `b0` (version 1, c188ffd's,
-/// still reads).
-pub const SAVE_VERSION: u8 = 2;
+/// Blood a part let out by the age `t` seconds, µL, from its start rate `b0` (mL/min × 65 536)
+/// and half-life `hl` minutes (0: it doesn't clot).
+fn lost_part(b0: u32, hl: u32, t: u32) -> u64 {
+    // (b0 mL/min × 65 536 is b0 · 1000 / (60 · 65 536) µL a second.)
+    const PER: u128 = 60 * 65_536;
+    if b0 == 0 { return 0; }
+    if hl == 0 { return (b0 as u128 * 1000 * t as u128 / PER) as u64; }
+    // ∫ b0 · 2^(−s/h) ds over 0..t = b0 · h / ln 2 · (1 − 2^(−t/h)).
+    const S: u32 = 1 << 30;
+    let h = hl as u128 * 60;
+    let gone = (S - decay(S, t, hl * 60)) as u128;
+    (b0 as u128 * 1000 * h * 1_000_000 * gone / (693_147 * PER * S as u128)) as u64
+}
+
+/// The save layout's version: 3 adds breaks (each wound's bone, and an open-break flag); 2 added
+/// each wound's `scale` and finer `b0`. Versions 1 (c188ffd) and 2 (6f81060) still read.
+pub const SAVE_VERSION: u8 = 3;
 
 #[cfg(test)]
 mod tests {
@@ -422,12 +572,12 @@ mod tests {
         let b = a.to_bytes();
         assert_eq!(b[0], SAVE_VERSION);
         assert_eq!(Wounds::from_bytes(&b), Some(a.clone()));
-        let mut v = b.clone(); v[0] = 3; assert_eq!(Wounds::from_bytes(&v), None, "an unknown version is refused");
+        let mut v = b.clone(); v[0] = 4; assert_eq!(Wounds::from_bytes(&v), None, "an unknown version is refused");
         let mut v = b.clone(); v.pop(); assert_eq!(Wounds::from_bytes(&v), None, "a short layout is refused");
         let mut v = b.clone(); v[10] = 9; assert_eq!(Wounds::from_bytes(&v), None, "a bad cause is refused");
         let mut v = b.clone(); v[6..10].copy_from_slice(&u32::MAX.to_le_bytes()); assert_eq!(Wounds::from_bytes(&v), None, "a bad remainder is refused");
-        let mut v = b.clone(); v[14..18].copy_from_slice(&u32::MAX.to_le_bytes()); assert_eq!(Wounds::from_bytes(&v), None, "a bleed past a cut vessel's is refused");
-        let mut v = b.clone(); assert_eq!(v[36], Depth::Cut as u8); v[37] = 1; assert_eq!(Wounds::from_bytes(&v), None, "a cut vessel on a shallow wound is refused");
+        let mut v = b.clone(); v[15..19].copy_from_slice(&u32::MAX.to_le_bytes()); assert_eq!(Wounds::from_bytes(&v), None, "a bleed past a cut vessel's is refused");
+        let mut v = b.clone(); assert_eq!(v[37], Depth::Cut as u8); v[38] = 1; assert_eq!(Wounds::from_bytes(&v), None, "a cut vessel on a shallow wound is refused");
         assert_eq!(Wounds::from_bytes(&Wounds::default().to_bytes()), Some(Wounds::default()));
     }
 
@@ -560,8 +710,124 @@ mod tests {
         b.add(Cause::Blade, Site::Abdomen, Depth::Deep, 7, 999, 70_000);
         b.list[0].age_s = 60; b.list[0].scale = 65_536; b.list[0].b0 = 40 * 65_536; b.lost_ul = 5_000;
         assert_eq!(a, b);
-        assert_eq!(Wounds::from_bytes(&a.to_bytes()), Some(a.clone()), "and saves again as version 2");
-        assert_eq!(a.to_bytes()[0], 2);
+        assert_eq!(Wounds::from_bytes(&a.to_bytes()), Some(a.clone()), "and saves again as version 3");
+        assert_eq!(a.to_bytes()[0], 3);
+    }
+
+    /// A version 2 save (6f81060's: no bone byte) still reads, as the same wounds with no breaks.
+    #[test]
+    fn a_version_2_save_still_reads() {
+        let mut a = Wounds::default();
+        a.add(Cause::Arrow, Site::Abdomen, Depth::Deep, 7, 0, MAN);
+        a.add(Cause::Bite, Site::Leg, Depth::Cut, 9, 500, 24_000);
+        a.step(MAN, HUMAN, 600, 1000);
+        // v2: [2, n, lost_ul, made_rem, n × (cause, site, depth, vessel, b0, scale, age_s, healed_s, since)].
+        let mut v2 = vec![2u8, a.list.len() as u8];
+        v2.extend_from_slice(&a.lost_ul.to_le_bytes()); v2.extend_from_slice(&a.made_rem.to_le_bytes());
+        for w in &a.list {
+            v2.extend_from_slice(&[w.cause as u8, w.site as u8, w.depth as u8, w.vessel as u8]);
+            for x in [w.b0, w.scale, w.age_s, w.healed_s, w.since] { v2.extend_from_slice(&x.to_le_bytes()); }
+        }
+        assert_eq!(Wounds::from_bytes(&v2), Some(a.clone()));
+        let mut v = v2.clone(); v[12] = Depth::Break as u8; assert_eq!(Wounds::from_bytes(&v), None, "no break before version 3");
+        let mut v = v2.clone(); v[13] = 2; assert_eq!(Wounds::from_bytes(&v), None, "no open break before version 3");
+    }
+
+    /// Breaks round-trip in the save, and a damaged one is refused: a bone on a wound that isn't a
+    /// break, a break with no bone, a bone at the wrong site, an open flag on a cut.
+    #[test]
+    fn breaks_round_trip_and_refuse_damage() {
+        let mut a = Wounds::default();
+        a.add_break(Cause::Fall, Bone::Femur, false, 3, 500, MAN);
+        a.add_break(Cause::Fall, Bone::Tibia, true, 4, 999, MAN);
+        a.add(Cause::Blade, Site::Arm, Depth::Cut, 5, 0, MAN);
+        a.step(MAN, HUMAN, 600, 1000);
+        let b = a.to_bytes();
+        assert_eq!(Wounds::from_bytes(&b), Some(a.clone()));
+        // Wound k starts at 10 + 25k: cause, site, depth, flags, bone.
+        let at = |k: usize, f: usize| 10 + 25 * k + f;
+        let mut v = b.clone(); v[at(2, 4)] = Bone::Humerus as u8; assert_eq!(Wounds::from_bytes(&v), None, "a bone on a cut");
+        let mut v = b.clone(); v[at(0, 4)] = 0; assert_eq!(Wounds::from_bytes(&v), None, "a break with no bone");
+        let mut v = b.clone(); v[at(0, 1)] = Site::Arm as u8; assert_eq!(Wounds::from_bytes(&v), None, "a thigh bone in the arm");
+        let mut v = b.clone(); v[at(2, 3)] = 2; assert_eq!(Wounds::from_bytes(&v), None, "an open cut");
+        let mut v = b.clone(); v[at(0, 4)] = 8; assert_eq!(Wounds::from_bytes(&v), None, "an unknown bone");
+        assert_eq!(v.len(), 10 + 25 * 3);
+    }
+
+    /// A closed break bleeds inside only, by its bone's figure, and none of it is poured out; an
+    /// open one also bleeds outside, like a cut. Both count towards down.
+    #[test]
+    fn a_closed_break_bleeds_inside_and_an_open_one_outside_too() {
+        let day = |a: &mut Wounds| { let (mut i, mut o, mut down, mut dead) = (0u64, 0u64, false, false); for _ in 0..(24 * 60) { let s = a.step(MAN, HUMAN, 60, 1000); i += s.inside_ul as u64; o += s.lost_ul as u64; down |= s.down; if s.dead { dead = true; break; } } (i / 1000, o / 1000, down, dead) };
+        for bone in [Bone::Ribs, Bone::Humerus, Bone::Forearm, Bone::Pelvis, Bone::Femur, Bone::Tibia] {
+            let (_, hi) = break_of(bone).inside_ml;
+            let mut a = Wounds::default();
+            a.add_break(Cause::Fall, bone, false, 0, 999, MAN);
+            let (inside, out, _, dead) = day(&mut a);
+            assert_eq!(out, 0, "{bone:?}: a closed break pours nothing out");
+            // (The running total against the table: all of it is lost within the day; the worst
+            // pelvis kills on the way, at half the blood.)
+            if dead { assert_eq!(bone, Bone::Pelvis); assert!(inside * 1000 / 4_900 >= DEAD_LOST as u64); continue; }
+            assert!(inside.abs_diff(hi as u64) <= hi as u64 / 50 + 2, "{bone:?}: {inside} mL inside, table {hi}");
+            assert!(!a.bleeding(), "{bone:?}: stopped within a day");
+            let mut a = Wounds::default();
+            a.add_break(Cause::Fall, bone, false, 0, 0, MAN);
+            let (inside, _, _, _) = day(&mut a);
+            assert!(inside.abs_diff(break_of(bone).inside_ml.0 as u64) <= 2, "{bone:?}: the least, {inside} mL");
+        }
+        let mut a = Wounds::default();
+        a.add_break(Cause::Fall, Bone::Tibia, true, 0, 0, MAN);
+        let (inside, out, _, _) = day(&mut a);
+        assert!(inside.abs_diff(500) <= 2 && out.abs_diff(500) <= 2, "an open break loses as much again outside: {inside} in, {out} out");
+        a.staunch(0);
+        assert!(a.list[0].open, "a break can't be bound");
+        // The worst thigh alone loses its 1.5 L, close to the 30% that downs, and doesn't kill.
+        // With the worst shin as well (2.5 L, half a man's blood less what is made good meanwhile)
+        // he is down.
+        let mut a = Wounds::default();
+        a.add_break(Cause::Fall, Bone::Femur, false, 0, 999, MAN);
+        let (inside, _, _, dead) = day(&mut a);
+        assert!(!dead && inside >= 1_450, "the worst thigh: {inside} mL, not dead");
+        let mut a = Wounds::default();
+        a.add_break(Cause::Fall, Bone::Femur, false, 0, 999, MAN);
+        a.add_break(Cause::Fall, Bone::Tibia, false, 0, 999, MAN);
+        let (_, _, down, _) = day(&mut a);
+        assert!(down, "the worst thigh and shin: down");
+    }
+
+    /// A broken skull knocks out for as long as a deep head wound, about 10 hours, though the bone
+    /// takes twice as long to knit (lead's review).
+    #[test]
+    fn a_broken_skull_knocks_out_no_longer_than_a_deep_head_wound() {
+        let hours = |a: &mut Wounds| { let mut h = 0u32; while a.step(MAN, HUMAN, 3600, 1000).down { h += 1; assert!(h < 48); } h };
+        let mut d = Wounds::default();
+        d.add(Cause::Blunt, Site::Head, Depth::Deep, 0, 999, MAN);
+        let mut b = Wounds::default();
+        b.add_break(Cause::Blunt, Bone::Skull, false, 0, 500, MAN);
+        let (hd, hb) = (hours(&mut d), hours(&mut b));
+        assert!(hb.abs_diff(hd) <= 1 && (8..=12).contains(&hb), "out for {hb} h with a broken skull, {hd} h with a deep head wound");
+    }
+
+    /// A broken leg or pelvis stops the body bearing weight, and a broken arm stops that arm, until
+    /// its bone's use days; the bone knits by its union days, after which the wound is gone.
+    #[test]
+    fn a_broken_leg_bears_no_weight_until_it_has_knit() {
+        let mut a = Wounds::default();
+        a.add_break(Cause::Fall, Bone::Tibia, false, 0, 500, MAN);
+        assert!(!a.bears_weight() && !a.can_use(Site::Leg) && a.can_use(Site::Arm));
+        let f = break_of(Bone::Tibia);
+        let mut days = 0u32;
+        while !a.bears_weight() { for _ in 0..24 { a.step(MAN, HUMAN, 3600, 1000); } days += 1; assert!(days < 400); }
+        assert!(days.abs_diff(f.use_days) <= 1, "weight borne after {days} days, table {}", f.use_days);
+        while !a.list.is_empty() { for _ in 0..24 { a.step(MAN, HUMAN, 3600, 1000); } days += 1; assert!(days < 400); }
+        assert!(days.abs_diff(f.union_days) <= 1, "knit after {days} days, table {}", f.union_days);
+        let mut b = Wounds::default();
+        b.add_break(Cause::Blunt, Bone::Forearm, false, 0, 500, MAN);
+        assert!(b.bears_weight() && !b.can_use(Site::Arm) && b.can_use(Site::Leg));
+        assert!(b.weakness(MAN, HUMAN) > 0);
+        let mut c = Wounds::default();
+        c.add_break(Cause::Fall, Bone::Ribs, false, 0, 500, MAN);
+        assert!(c.bears_weight() && c.can_use(Site::Arm) && c.can_use(Site::Leg), "broken ribs stop no limb");
     }
 }
 
