@@ -34,3 +34,8 @@ fv-render	held::tests::people_grown_deer_and_the_smooth_look_are_left_alone	wo28
 fv-render	held_things_are_drawn_in_a_persons_hands_and_an_animals_mouth	wo28	2026-12-25	test figures sized in 10 cm cells
 fv-render	no_figures_draws_the_campfire_as_before	wo28	2026-12-25	golden pinned at 10 cm
 fv-render	the_current_look_draws_figures_as_before	wo28	2026-12-25	golden pinned at 10 cm
+fv-render	a_flying_tit_stays_behind_leaves_in_front_of_it	wo30	2026-12-25	test animals sized in 10 cm cells: half their size at 5 cm
+fv-render	a_head_turns_smoothly_all_the_way_round	wo30	2026-12-25	test animals sized in 10 cm cells: half their size at 5 cm
+fv-render	at_dusk_a_grey_brown_hares_back_is_no_redder_than_the_chosen_look	wo30	2026-12-25	test animals sized in 10 cm cells: half their size at 5 cm
+fv-render	figures_show_in_front_and_hide_behind_a_wall	wo30	2026-12-25	test animals sized in 10 cm cells: half their size at 5 cm
+fv-render	heads_show_coming_toward_us	wo30	2026-12-25	test animals sized in 10 cm cells: half their size at 5 cm

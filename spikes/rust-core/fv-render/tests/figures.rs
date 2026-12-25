@@ -340,3 +340,39 @@ fn a_resting_hare_lays_its_ears_flat() {
     let deer = top(Hint::Rest, 0) - top(Hint::Rest, 110);
     assert!(deer >= 1, "a resting deer's ears stay up ({deer} rows)");
 }
+
+/// An animal with its nose to a wall between it and us shows none of its face
+/// through it: a face is drawn a little toward us, over the body behind it.
+#[test]
+fn a_face_does_not_show_through_a_wall() {
+    let mut sim = Sim::new(field(), Sky::afternoon());
+    let mut viewer = Viewer::new();
+    for _ in 0..3 { sim.step(); viewer.view_sim(&sim); }
+    let view = viewer.view_sim(&sim);
+    let mut r = Renderer::new_headless(240, 200).expect("a GPU adapter (try lavapipe, see the file header)");
+    r.exposure.fixed = Some(300.0);
+    let mut draw = |figures| { r.set_living(Living { figures, ..Living::default() }); r.render(&view, &Camera { centre: [12, 12, 10], scale: 2 }) };
+    // (Its eye settles over the first few pictures.)
+    for _ in 0..40 { draw(vec![]); }
+    let bare = draw(vec![]);
+    let mut through = Vec::new();
+    for (name, size, shape) in [("roe", 11.5, fv_draw::Shape { tail: 8, ears: 130, ..Default::default() }), ("fox", 6.8, fv_draw::Shape { tail: 190, ears: 190, bushy_tail: true, ..Default::default() }), ("hare", 5.8, fv_draw::Shape { tail: 50, ears: 230, neck: 70, ..Default::default() })] {
+        // (Along the wall one way, round by us, to along it the other. Facing
+        // away a tall head shows over it.)
+        for turn in 0..=4 {
+            let a = turn as f32 * std::f32::consts::FRAC_PI_4;
+            let mut f = standin::moving_shaped_on(1, fv_draw::Plan::Quadruped, [0.0, 0.0, 4.0], a, 0.0, size, Hint::Stand, shape, DEER, &|_, _| 4.0);
+            // Its nearest joint this far behind the wall.
+            let front = f.joints.iter().map(|j| j[1]).fold(f32::MIN, f32::max);
+            let by = [8.0, 10.0 - 0.6 - front];
+            for j in &mut f.joints { j[0] += by[0]; j[1] += by[1] }
+            f.at = [f.at[0] + by[0], f.at[1] + by[1], 4.0];
+            let px = draw(vec![f]);
+            // (More than the eye still settling.)
+            let n = bare.chunks(4).zip(px.chunks(4)).filter(|(a, b)| (0..3).any(|k| a[k].abs_diff(b[k]) > 8)).count();
+            // (Less than one art pixel, 16, is its shadow at the wall's edge.)
+            if n >= 16 { through.push((name, turn * 45, n)) }
+        }
+    }
+    assert!(through.is_empty(), "pixels that show, by animal and heading: {through:?}");
+}
