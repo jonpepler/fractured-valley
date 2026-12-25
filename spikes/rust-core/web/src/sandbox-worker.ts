@@ -179,7 +179,8 @@ function loop() {
   // At fast speeds there is no spare time, so each batch gives the view a
   // share of its own (FILL_SHARE_MS).
   const fastNow = !paused && (speed === 0 || speed > 4)
-  if (sim && (wait > 6 || fastNow) && sim.unsummarised() > 0) {
+  // (Also while a sweep traces the far land's shadows toward the sun again.)
+  if (sim && (wait > 6 || fastNow) && (sim.unsummarised() > 0 || sim.shadows_left() > 0)) {
     sim.fill(fastNow ? FILL_SHARE_MS : Math.min(wait - 3, 30))
     send(0, 0, false)
     wait = paused ? 20 : Math.max(0, due - performance.now())
