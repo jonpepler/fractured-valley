@@ -39,13 +39,17 @@ fn main() {
         for _ in 0..8 { sim.step() }
         let (view, _) = v.view(&sim);
         let (mut s, mut q, mut k) = (0.0f64, 0.0f64, 0);
+        let mut by = [(0.0f64, 0.0f64, 0usize); 2];
         for z in 0..view.nz - 1 { for y in M..view.ny.saturating_sub(M) { for x in M..view.nx.saturating_sub(M) {
             let c = &view.cells[(z * view.ny + y) * view.nx + x];
             if c.kind == AIR || view.cells[((z + 1) * view.ny + y) * view.nx + x].kind != AIR { continue }
             let (gx, gy, gz) = (view.at[0] as i64 + x as i64, view.at[1] as i64 + y as i64, view.at[2] as i64 + z as i64);
             let Some(l) = v.quiet_light(&sim, gx, gy, gz) else { continue };
             s += c.light.iter().sum::<f32>() as f64; q += l.iter().sum::<f32>() as f64; k += 1;
+            let b = &mut by[(c.kind == fv_core::view::POROUS) as usize];
+            b.0 += c.light.iter().sum::<f32>() as f64; b.1 += l.iter().sum::<f32>() as f64; b.2 += 1;
         }}}
         println!("sun {elev:5.1}°: {k} refined open tops: simulation {:.4} W/m², quiet light {:.4} W/m², ×{:.2}", s / k.max(1) as f64, q / k.max(1) as f64, q / s.max(1e-12));
+        for (name, b) in ["solid tops (soil, stone)", "grass and leaves"].iter().zip(by) { println!("    {name}: {}: simulation {:.4}, quiet light {:.4}, ×{:.2}", b.2, b.0 / b.2.max(1) as f64, b.1 / b.2.max(1) as f64, b.1 / b.0.max(1e-12)) }
     }
 }

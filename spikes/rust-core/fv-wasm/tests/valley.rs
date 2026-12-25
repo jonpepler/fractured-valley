@@ -207,3 +207,35 @@ fn untouched_bricks_draw_sparse_tufts_as_thin_as_they_are() {
     eprintln!("{checked} sparse tufts of untouched bricks checked, sparse values {thin:?}");
     assert!(checked > 0, "no sparse tufts drawn");
 }
+
+/// Far cliff faces (a solid's open side, top shut) take half the sky, a
+/// stand-in for the sky the simulation doesn't yet send in through cells'
+/// sides. When the engine's sky enters through the sides (the "sky light"
+/// job, engine, 2026-12-25), this test fails on purpose once `SIDE_SKY` is
+/// changed: drop the stand-in or fit it against refined walls then, so the
+/// sky isn't counted twice.
+#[test]
+fn side_faces_take_half_the_sky_until_the_engine_sends_it() {
+    assert_eq!(fv_wasm::valley::SIDE_SKY, 0.5);
+}
+
+/// Under the sky's light alone (an overcast noon, and twilight at 2 W/m²)
+/// the quiet light on bare soil tops matches the simulation's on the
+/// mean, within 2%: the sky's term fitted apart from the sun's, with the
+/// sky share traced from five rays (a top under leaves or a cliff's lip
+/// still sees the sky round it, as stone under a tree's crown at dusk).
+#[test]
+fn bare_tops_take_the_skys_light_alone_as_the_simulation_does() {
+    use fv_core::rad::Sky;
+    for (name, sky) in [("overcast", Sky { sky_w_m2: 150, clear: false, ..Sky::NIGHT }), ("twilight", Sky { sky_w_m2: 2, ..Sky::NIGHT })] {
+        let (_, rows) = fv_wasm::valley::light_check_under(10.0, 40, sky);
+        let (mut sim, mut view) = (0.0, 0.0);
+        for r in rows.iter().filter(|r| r.what.starts_with("soil") && r.what.contains("top open")) {
+            eprintln!("{name}: {r}");
+            sim += r.sim.iter().sum::<f64>() * r.n as f64;
+            view += r.view.iter().sum::<f64>() * r.n as f64;
+        }
+        eprintln!("{name}: soil tops, view / simulation {:.3}", view / sim);
+        assert!(sim > 0.0 && (0.98..=1.02).contains(&(view / sim)), "{name}: ×{:.3}", view / sim);
+    }
+}

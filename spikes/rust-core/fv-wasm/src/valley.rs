@@ -71,6 +71,33 @@ pub const DETAIL_40CM: u8 = BLOCK as u8;
 /// (blocks), else at 10 cm (cells).
 pub const DRAWN_40CM: u8 = 0x80;
 
+/// The share of the sky a solid's open side takes when its top is shut (a
+/// cliff's face, far land): half, as a wall sees half the sky, as far as
+/// it's open 45° up out of the side. **A stand-in:** the simulation sends
+/// no sky light in through a cell's sides today, so a refined cliff face
+/// gets none; this keeps far cliffs from going black at dusk. When the
+/// engine's sky enters through the sides (the "sky light" job, engine,
+/// 2026-12-25), set this to 0 or fit it against refined walls, or the two
+/// will count the sky twice. It's a fixed number, not one that follows the
+/// refined light: test `side_faces_take_half_the_sky_until_the_engine_sends_it`.
+pub const SIDE_SKY: f32 = 0.5;
+
+/// How much of an open top's sky share comes from straight up (the rest
+/// from four rays 45° up, one each way): a top under a tree's crown or a
+/// cliff's lip still sees the sky round it, and one beside a wall or at a
+/// crown's edge sees less, as the simulation's sky light comes in at every
+/// angle. Measured against refined soil and leaves under an overcast sky
+/// (example `light_fit`): one ray up left soil under leaves at a fifteenth
+/// of the simulation's light, drew stone under a crown black at dusk, and
+/// left leaves at a crown's edge a fifth too bright. Traced for every open
+/// top, so there's no step at a crown's edge.
+pub const SKY_UP: f32 = 0.5;
+/// How many 40 cm blocks the four slanted sky rays go before the rest of
+/// the way counts as open (what hides the sky at 45° is near: a crown, a
+/// wall, a cliff's lip): they'd otherwise run to the top of the box, and
+/// made drawing a brick about two-thirds slower.
+pub const SKY_SIDE_STEPS: u32 = 12;
+
 /// [`Drawn::faces`], in the world's frame (the screen turns them): which
 /// sides are open (not against an opaque cell), which of the four cells
 /// beside the one above are opaque (for the top's shading), porous, wet
@@ -792,12 +819,18 @@ impl Valley {
         // The sky's share: an open top's, straight up; a solid's open sides
         // only (a cliff's face), half the sky (a wall sees half of it), as
         // far as it's open 45° up out of each side.
-        let sky = if faces & OPEN_PZ != 0 { self.through(sim, x, y, z, [0, 0, 1], [0.0, 0.0, 1.0]) } else if porous(me) { 0.0 } else {
+        let sky = if faces & OPEN_PZ != 0 {
+            let up = self.through(sim, x, y, z, [0, 0, 1], [0.0, 0.0, 1.0]);
+            {
+                let h = std::f32::consts::FRAC_1_SQRT_2;
+                SKY_UP * up + (1.0 - SKY_UP) / 4.0 * [[1.0, 0.0], [-1.0, 0.0], [0.0, 1.0], [0.0, -1.0]].iter().map(|v: &[f32; 2]| self.through(sim, x, y, z, [0, 0, 1], [v[0] * h, v[1] * h, h])).sum::<f32>()
+            }
+        } else if porous(me) { 0.0 } else {
             let h = std::f32::consts::FRAC_1_SQRT_2;
             let sides = [(OPEN_PX, [1, 0, 0]), (OPEN_NX, [-1, 0, 0]), (OPEN_PY, [0, 1, 0]), (OPEN_NY, [0, -1, 0])];
             let (mut lit, mut n) = (0.0, 0);
             for (bit, v) in sides { if faces & bit != 0 { lit += self.through(sim, x, y, z, v, [v[0] as f32 * h, v[1] as f32 * h, h]); n += 1 } }
-            if n > 0 { 0.5 * lit / n as f32 } else { 0.0 }
+            if n > 0 { SIDE_SKY * lit / n as f32 } else { 0.0 }
         };
         let (to_sun, to_moon) = (self.sun_toward(), toward(self.light.to_moon));
         // (Without moonlight, untraced, as from overhead: the twilight that
@@ -837,7 +870,7 @@ impl Valley {
             // moves: half-block steps from the block's middle met the ground
             // beside it on flat land under a 30° sun, and jumped where a step
             // crossed into the next layer.)
-            let through = |d: [f32; 3], n: [i64; 3]| -> f32 {
+            let through_lim = |d: [f32; 3], n: [i64; 3], lim: u32| -> f32 {
                 let p = [0, 1, 2].map(|a| [x, y, z][a] as f32 + 0.5 + 0.5 * n[a] as f32);
                 let mut c = [x + n[0], y + n[1], z + n[2]];
                 let step = d.map(|v| if v > 0.0 { 1i64 } else { -1 });
@@ -847,9 +880,10 @@ impl Valley {
                     let to = if n[a] != 0 { 1.0 } else if d[a] > 0.0 { c[a] as f32 + 1.0 - p[a] } else { p[a] - c[a] as f32 };
                     to * inv[a]
                 });
-                let (mut t, mut at) = (1.0f32, 0.0f32);
+                let (mut t, mut at, mut steps) = (1.0f32, 0.0f32, 0u32);
                 loop {
-                    if c[2] >= g[2] as i64 || c[0] < 0 || c[1] < 0 || c[0] >= g[0] as i64 || c[1] >= g[1] as i64 { return t }
+                    if c[2] >= g[2] as i64 || c[0] < 0 || c[1] < 0 || c[0] >= g[0] as i64 || c[1] >= g[1] as i64 || steps >= lim { return t }
+                    steps += 1;
                     let a = if next[0] < next[1] { if next[0] < next[2] { 0 } else { 2 } } else if next[1] < next[2] { 1 } else { 2 };
                     match look(c[0], c[1], c[2]) {
                         Some(l) if l.kind == SOLID => return 0.0,
@@ -861,15 +895,22 @@ impl Valley {
                     next[a] += inv[a];
                 }
             };
+            let through = |d: [f32; 3], n: [i64; 3]| through_lim(d, n, u32::MAX);
             // (A solid's open sides only, as `shares_at`: half the sky, as
             // far as it's open 45° up out of each.)
-            let sky = if faces & OPEN_PZ != 0 { through([0.0, 0.0, 1.0], [0, 0, 1]) } else if lk.kind == POROUS { 0.0 } else {
+            let sky = if faces & OPEN_PZ != 0 {
+                let up = through([0.0, 0.0, 1.0], [0, 0, 1]);
+                {
+                    let h = std::f32::consts::FRAC_1_SQRT_2;
+                    SKY_UP * up + (1.0 - SKY_UP) / 4.0 * [[1.0, 0.0], [-1.0, 0.0], [0.0, 1.0], [0.0, -1.0]].iter().map(|v: &[f32; 2]| through_lim([v[0] * h, v[1] * h, h], [0, 0, 1], SKY_SIDE_STEPS)).sum::<f32>()
+                }
+            } else if lk.kind == POROUS { 0.0 } else {
                 let h = std::f32::consts::FRAC_1_SQRT_2;
                 let (mut lit, mut n) = (0.0, 0);
                 for (bit, v) in [(OPEN_PX, [1i64, 0, 0]), (OPEN_NX, [-1, 0, 0]), (OPEN_PY, [0, 1, 0]), (OPEN_NY, [0, -1, 0])] {
                     if faces & bit != 0 { lit += through([v[0] as f32 * h, v[1] as f32 * h, h], v); n += 1 }
                 }
-                if n > 0 { 0.5 * lit / n as f32 } else { 0.0 }
+                if n > 0 { SIDE_SKY * lit / n as f32 } else { 0.0 }
             };
             if sky >= 0.999 { faces |= SKY }
             let share = |d: [f32; 3]| {
@@ -1396,7 +1437,10 @@ impl std::fmt::Display for LightRow {
 /// sky; then every surface cell away from the box's sides, grouped by
 /// substance, open top, and how much sun and sky reach it (as the view
 /// traces them), with the simulation's light and the view's.
-pub fn light_check(metres: f64, ticks: usize) -> (Sim, Vec<LightRow>) {
+pub fn light_check(metres: f64, ticks: usize) -> (Sim, Vec<LightRow>) { light_check_under(metres, ticks, Sky::afternoon()) }
+
+/// [`light_check`] under `sky`.
+pub fn light_check_under(metres: f64, ticks: usize, sky: Sky) -> (Sim, Vec<LightRow>) {
     let g = Generator::new(7, GenParams::default());
     let n = (metres * 10.0 / B as f64).ceil() as i32;
     let (vx, vy) = (g.params().valley_x, 160i64);
@@ -1406,7 +1450,7 @@ pub fn light_check(metres: f64, ticks: usize) -> (Sim, Vec<LightRow>) {
     let (mut lo, mut hi) = (i32::MAX, i32::MIN);
     for by in y0..y0 + n { for bx in x0..x0 + n { let (s, t) = g.column_span(bx, by); lo = lo.min(s); hi = hi.max(t) } }
     let w = g.world(&Edits::new(), [x0, y0, lo - 1], [n as usize, n as usize, (hi - lo + 4) as usize]);
-    let mut sim = Sim::new(w, Sky::afternoon());
+    let mut sim = Sim::new(w, sky);
     for _ in 0..ticks { sim.step() }
     let v = Valley::for_dense(&sim.world, sim.sky);
     let w = &sim.world;
@@ -1424,7 +1468,9 @@ pub fn light_check(metres: f64, ticks: usize) -> (Sim, Vec<LightRow>) {
         let sun = sun_faces(d, faces).iter().map(|(n, cos)| cos * v.through(&sim, x, y, z, *n, d)).sum::<f32>() / sun_cos(d, faces).max(1e-6);
         let bucket = |t: f32| if t >= 0.999 { "all" } else if t > 0.3 { "some" } else if t > 0.0 { "little" } else { "none" };
         let name = w.subs[(me & SUBSTANCE_BITS) as usize].name;
-        let key = format!("{name:7} top {} sun {:6} sky {:6}", if faces & OPEN_PZ != 0 { "open" } else { "shut" }, bucket(sun), bucket(sky));
+        let h = std::f32::consts::FRAC_1_SQRT_2;
+        let rim = faces & OPEN_PZ != 0 && sky >= 0.999 && [[1.0, 0.0], [-1.0, 0.0], [0.0, 1.0], [0.0, -1.0]].iter().any(|u: &[f32; 2]| v.through(&sim, x, y, z, [0, 0, 1], [u[0] * h, u[1] * h, h]) < 0.999);
+        let key = format!("{name:7} top {} sun {:6} sky {:6}{}", if faces & OPEN_PZ != 0 { "open" } else { "shut" }, bucket(sun), bucket(sky), if rim { " rim" } else { "" });
         let e = rows.entry(key).or_insert((0, [0.0; 3], [0.0; 3]));
         e.0 += 1;
         for k in 0..3 { e.1[k] += s[k] as f64; e.2[k] += view[k] as f64 }

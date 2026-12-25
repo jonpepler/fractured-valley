@@ -43,15 +43,21 @@ pub fn share_of(q: u8) -> f32 { let r = q as f32 / 255.0; r * r }
 /// Share of the sky's light an open solid top catches (the rest of the
 /// sky's light fv-core sends lands elsewhere: sides, the air, below the
 /// grass); a solid's open side, half the sky's share (fv-wasm `shares_at`).
-/// Fitted with the sun's on the soil between grass tufts (fv-wasm
-/// `light_check`, `seam_check`).
-pub const SKY_OPEN: f32 = 0.15;
+/// Fitted apart from the sun's, where the sky's light is alone: refined
+/// soil under 150 W/m² of overcast sky (fv-wasm example `light_fit --
+/// cloud`; the sky share traced from five rays, fv-wasm `SKY_UP`) gets
+/// this on the mean (×1.01). The sun's term needed no change: in the
+/// afternoon sunlit soil comes out ×0.94–1.14 kind by kind. (0.15, fitted
+/// with the sun, hid a sky share of one ray straight up that left soil
+/// under leaves at a fifteenth of its light.)
+pub const SKY_OPEN: f32 = 0.25;
 /// The same for a tuft's top (grass, leaves), fitted under an overcast
 /// noon, the sky's light alone (fv-wasm example `seam_sky -- cloud`:
-/// refined grass under 150 W/m² of skylight gets 59.07 W/m²; the solids'
-/// [`SKY_OPEN`] gave it 15.47). The sky's light reaches a tuft from all
-/// round; the soil under tufts, through them.
-pub const SKY_OPEN_TUFT: f32 = 0.5728;
+/// refined grass under 150 W/m² of skylight gets 59.07 W/m²; 0.5728 gave
+/// it that with a sky share of one ray up, and 1.6% less once the share
+/// came from five rays, so this is 0.5728 / 0.984). The sky's light
+/// reaches a tuft from all round; the soil under tufts, through them.
+pub const SKY_OPEN_TUFT: f32 = 0.5823;
 /// Light bounced round about, as a share of the sun's (each band); the
 /// moon's the same.
 pub const BOUNCE: f32 = 0.012;
