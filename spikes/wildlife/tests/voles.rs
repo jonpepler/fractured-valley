@@ -158,3 +158,23 @@ fn rabbits_grow_thin_under_snow() {
     println!("the heaviest dead rabbit: {} g in the first days, {} g after four weeks", first / 1000, last / 1000);
     assert!(last * 100 <= first * 95, "rabbits keep their weight through the snow: {first} mg, then {last} mg");
 }
+
+/// Dead rabbits are gone within days: in central Spain in winter, chickens of 841 g put out for scavengers were taken after 3 days on grazed land
+/// and 6 on wilder ground, by foxes, crows, magpies, kites and buzzards (Daza 2025, PMC12683695). Here only foxes eat them, and nothing does in a
+/// valley without one: 77 to 131 lay in four valleys of 2.56 km² in late April 1963, months after the snow, a larder no wild fox has.
+///
+/// Known gap, expected to fail: `fv-soak/known-gaps/wo26-wildlife.tsv`.
+#[test]
+#[should_panic(expected = "a dead rabbit lies untouched")]
+fn dead_rabbits_are_gone_within_days() {
+    use fv_wildlife::{units::{Sub, DAY}, world::RABBIT_BODY};
+    let mut s = Sim::new(5, 200, 200);
+    s.close_books();
+    let mut nobody = fv_wildlife::brain::MindBrain::new();
+    for _ in 0..40 * DAY { s.step(&mut nobody); }
+    // Of those dead ten days or more: how many still have half their meat.
+    let old: Vec<bool> = s.valley.carcasses.iter().filter(|c| c.species == RABBIT_BODY && s.tick - c.died >= 10 * DAY).map(|c| c.body.get(Sub::Lean) * 2 > c.start).collect();
+    let whole = old.iter().filter(|&&w| w).count();
+    println!("dead ten days or more: {}, of them {whole} with over half their meat", old.len());
+    assert!(whole * 10 <= old.len(), "a dead rabbit lies untouched for ten days: {whole} of {}", old.len());
+}
