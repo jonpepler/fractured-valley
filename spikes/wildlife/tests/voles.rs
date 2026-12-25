@@ -75,3 +75,25 @@ fn voles_have_good_and_bad_years() {
     println!("the most voles each year (g): {:?}", &most[1..]);
     assert!(hi >= lo * 2, "every year is the same for voles: {lo} to {hi} g at the peak");
 }
+
+/// Rabbits that die of disease, cold or age leave carcasses for foxes to find. Now their matter goes straight into the ground: in a January under
+/// snow, about 300 g dry a day in 2.56 km², where the four foxes there needed about 600 g and starved. Some die in their burrows, out of reach:
+/// how many is to be found.
+///
+/// Known gap, expected to fail: `fv-soak/known-gaps/wo26-wildlife.tsv`.
+#[test]
+#[should_panic(expected = "no rabbit that died left a carcass")]
+fn rabbits_that_die_leave_carcasses() {
+    let mut s = fv_wildlife::sim::Sim::new(5, 100, 100);
+    s.close_books();
+    let rabbits = |s: &fv_wildlife::sim::Sim| s.valley.tiles.iter().map(|t| t.rabbits).sum::<i64>();
+    // January, before they breed: with no hunter about, all that goes has died.
+    let before = rabbits(&s);
+    let mut found = 0;
+    let mut nobody = fv_wildlife::brain::MindBrain::new();
+    for _ in 0..20 { for _ in 0..fv_wildlife::units::DAY { s.step(&mut nobody); } found = found.max(s.valley.carcasses.len()); }
+    let died = (before - rabbits(&s)) / fv_wildlife::world::RABBIT_MG;
+    println!("{died} rabbits died in 20 days; carcasses seen {found}");
+    assert!(died >= 5, "too few died to tell: {died}");
+    assert!(found > 0, "no rabbit that died left a carcass");
+}
