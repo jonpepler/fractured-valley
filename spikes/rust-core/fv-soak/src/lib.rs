@@ -242,18 +242,23 @@ pub struct Profile { pub max_side: u16, pub actions: (i64, i64), pub max_ticks: 
     /// doesn't hide everything else. The checks are unchanged.
     pub interior_plants: bool,
     /// Mostly fires, water, months of rot and growth: what fire leaves, then rots.
-    pub fire_then_rot: bool }
+    pub fire_then_rot: bool,
+    /// Nothing but a lit campfire, rot and growth round it: no valley, nothing
+    /// put down, few other flames, so few runs end at another bug.
+    pub campfires: bool }
 impl Profile {
     /// Seconds per scenario on one core: for CI's few-minute soak.
-    pub const SHORT: Profile = Profile { max_side: 24, actions: (6, 20), max_ticks: 120, valley_per_mille: 0, interior_plants: false, fire_then_rot: false };
+    pub const SHORT: Profile = Profile { max_side: 24, actions: (6, 20), max_ticks: 120, valley_per_mille: 0, interior_plants: false, fire_then_rot: false, campfires: false };
     /// The default soak.
-    pub const SOAK: Profile = Profile { max_side: 32, actions: (10, 40), max_ticks: 600, valley_per_mille: 80, interior_plants: false, fire_then_rot: false };
+    pub const SOAK: Profile = Profile { max_side: 32, actions: (10, 40), max_ticks: 600, valley_per_mille: 80, interior_plants: false, fire_then_rot: false, campfires: false };
     /// Fires, then rot (WO22's char, 25 Dec).
     pub const ROT: Profile = Profile { max_side: 24, valley_per_mille: 150, fire_then_rot: true, ..Profile::SOAK };
+    /// Soil and rot by a campfire (lead, 25 Dec: WO22's nitrogen fault).
+    pub const CAMPFIRE: Profile = Profile { valley_per_mille: 0, campfires: true, ..Profile::ROT };
     /// By the name the command line gives it; the long soak for any other.
-    pub fn named(name: Option<&str>) -> Profile { match name { Some("short") => Profile::SHORT, Some("rot") => Profile::ROT, _ => Profile::SOAK } }
+    pub fn named(name: Option<&str>) -> Profile { match name { Some("short") => Profile::SHORT, Some("rot") => Profile::ROT, Some("campfire") => Profile::CAMPFIRE, _ => Profile::SOAK } }
     /// Its name for a `gen` line (none for the long soak).
-    pub fn name(&self) -> &'static str { if self.fire_then_rot { " rot" } else if self.max_side == Profile::SHORT.max_side { " short" } else { "" } }
+    pub fn name(&self) -> &'static str { if self.campfires { " campfire" } else if self.fire_then_rot { " rot" } else if self.max_side == Profile::SHORT.max_side { " short" } else { "" } }
 }
 
 fn pos(r: &mut Rng) -> Pos {
@@ -336,7 +341,7 @@ pub fn generate(seed: u64, prof: Profile) -> Scenario {
     let sides: Vec<u16> = [8u16, 16, 24, 32, 48].into_iter().filter(|&s| s <= prof.max_side).collect();
     let scene = if r.chance(prof.valley_per_mille) {
         Scene::Valley { metres: r.pick(&[8u16, 12, 16]), seed: r.range(1, 1 << 20) as u32 }
-    } else if r.chance(150) && prof.max_side >= 16 {
+    } else if prof.campfires || r.chance(150) && prof.max_side >= 16 {
         Scene::Campfire { n: r.pick(&sides[1..]).max(16), nz: 16, seed: r.range(1, 1 << 20) as u32 }
     } else {
         Scene::Ground { nx: r.pick(&sides), ny: r.pick(&sides), nz: r.pick(&[8u16, 16, 16, 24]), seed: r.range(1, 1 << 20) as u32 }
@@ -346,7 +351,7 @@ pub fn generate(seed: u64, prof: Profile) -> Scenario {
     let mut actions = Vec::new();
     let mut has_body = false;
     for _ in 0..n {
-        let k = if prof.fire_then_rot { r.pick(&[0i64, 0, 0, 42, 42, 42, 42, 54, 62, 66, 66, 66, 66, 74, 74, 92, 92, 92]) } else { r.range(0, 99) };
+        let k = if prof.campfires { r.pick(&[0i64, 0, 0, 0, 42, 62, 66, 66, 66, 66, 66, 74, 74, 74, 92]) } else if prof.fire_then_rot { r.pick(&[0i64, 0, 0, 42, 42, 42, 42, 54, 62, 66, 66, 66, 66, 74, 74, 92, 92, 92]) } else { r.range(0, 99) };
         let a = match k {
             0..=29 => {
                 // Step timings: single ticks, a second, a few seconds, rarely a minute.

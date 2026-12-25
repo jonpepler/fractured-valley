@@ -975,34 +975,54 @@ fn grass_stops_burning_when_its_flame_goes_out() {
     }
 }
 
+/// Plays `ticks` ticks of `s`, a flame held to (8, 8, z) for the first `held`,
+/// and fails if any cell goes on losing fuel for over 40 ticks (two seconds, as
+/// in bug 48's test) with nothing in it over 50 °C, lit or not.
+fn nothing_burns_away_cool(mut s: fv_wasm::sandbox::Sandbox, z: i32, held: u32, ticks: u32) {
+    // Each cell's ticks in a row, and µg lost, with nothing over 50 °C.
+    let mut cool = std::collections::BTreeMap::<usize, (u32, i64)>::new();
+    for t in 0..ticks {
+        if t < held { s.heat(8, 8, z, 500); }
+        let before: Vec<(u8, i64)> = s.sim().world.cells.iter().map(|c| (c.substance, c.solid_mass().0)).collect();
+        s.step(1);
+        let w = &s.sim().world;
+        for (i, c) in w.cells.iter().enumerate() {
+            let lost = before[i].1 - c.solid_mass().0;
+            let surface = c.surface_temperature(&w.subs).celsius_f64();
+            if c.front == 0 || lost <= 0 || before[i].0 != c.substance || surface.max(c.gas_temperature().celsius_f64()) > 50.0 { cool.remove(&i); continue }
+            let e = cool.entry(i).or_default();
+            *e = (e.0 + 1, e.1 + lost);
+            assert!(e.0 <= 40, "tick {t}: cell {i} has lost {} mg in {} ticks, its surface at {surface:.1} °C, lit: {}", e.1 / 1000, e.0, c.lit);
+        }
+    }
+}
+
 /// Bug 66 (WO25, 25 Dec): bug 48 with its flame not quite out. A trace of gas
 /// burning in the cell keeps it "lit", and while it is lit its front turns fuel
 /// to gas at the full rate however cool it is. The same tuft in the same
 /// 1.5 m/s, the flame held half a second: it loses nearly all it has with
-/// nothing in the box over 57 °C. A cell under 50 °C, surface and gas, is
-/// allowed the same two seconds as in bug 48's test, lit or not.
+/// nothing in the box over 57 °C.
 #[test]
 fn grass_barely_alight_does_not_burn_away_cool() {
     let mut s = fv_soak::start(fv_soak::Scene::Ground { nx: 16, ny: 16, nz: 12, seed: 1 }).unwrap();
     for _ in 0..4 { s.grow_days(91); }
     s.set_wind(1500, 0);
     let z = s.ground(8, 8).max(0);
-    // Each cell's ticks in a row, and µg lost, with nothing over 50 °C.
-    let mut cool = std::collections::BTreeMap::<usize, (u32, i64)>::new();
-    for t in 0..150 {
-        if t < 10 { s.heat(8, 8, z, 500); }
-        let before: Vec<i64> = s.sim().world.cells.iter().map(|c| c.solid_mass().0).collect();
-        s.step(1);
-        let w = &s.sim().world;
-        for (i, c) in w.cells.iter().enumerate() {
-            let lost = before[i] - c.solid_mass().0;
-            let surface = c.surface_temperature(&w.subs).celsius_f64();
-            if c.front == 0 || lost <= 0 || surface.max(c.gas_temperature().celsius_f64()) > 50.0 { cool.remove(&i); continue }
-            let e = cool.entry(i).or_default();
-            *e = (e.0 + 1, e.1 + lost);
-            assert!(e.0 <= 40, "tick {t}: cell {i} has lost {} mg in {} ticks, its surface at {surface:.1} °C, lit: {}", e.1 / 1000, e.0, c.lit);
-        }
-    }
+    nothing_burns_away_cool(s, z, 10, 150);
+}
+
+/// Bug 66 in moss, where it is worst (lead, 25 Dec): a patch well lit, the
+/// flame held four seconds, in a 4 m/s wind. It burns nearly all its fuel
+/// under 50 °C, and does in any wind.
+#[test]
+fn moss_in_a_wind_does_not_burn_away_cool() {
+    let mut s = fv_soak::start(fv_soak::Scene::Ground { nx: 16, ny: 16, nz: 14, seed: 1 }).unwrap();
+    for _ in 0..4 { s.grow_days(91); }
+    s.set_wind(4000, 0);
+    let z = s.ground(8, 8).max(0) + 1;
+    s.put_box(6, 6, z, 9, 9, z, "solid", fv_core::substance::MOSS, true, 0, 10.0).unwrap();
+    s.step(2);
+    nothing_burns_away_cool(s, z, 80, 400);
 }
 
 /// Bug 65 (host p8 seed 6301524; p2, p3, p4, p7 and p10 too): a flame gives

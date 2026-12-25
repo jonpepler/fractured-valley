@@ -213,19 +213,23 @@ fn soak(args: &[String], opts: Opts) {
             slowest.sort_by(|a, b| b.cmp(a));
             slowest.truncate(3);
         }
-        // The placement metamorphic check (tick 0 vs later) on this seed too.
-        let r = r.and_then(|o| match meta::check_placement(&meta::gen_placement(seed)) {
-            Ok(()) => Ok(o),
-            Err(e) => Err(Failure { action: usize::MAX, tick: 0, kind: if e.contains(": arm ") { "meta_arm".into() } else { "meta_place".into() }, detail: e }),
-        });
-        // A mirrored fire on this seed too.
-        let r = r.and_then(|o| meta::check_mirror_fire(seed).map(|_| o).map_err(|e| Failure { action: usize::MAX, tick: 0, kind: "meta_mirror".into(), detail: e }));
-        // And every eighth seed, a mirrored fire that spreads (about 25 s).
-        let r = r.and_then(|o| if seed % 8 != 0 { Ok(o) } else { meta::check_mirror_strip(seed).map(|_| o).map_err(|e| Failure { action: usize::MAX, tick: 0, kind: "meta_strip".into(), detail: e }) });
-        // One random structure: more load must never make it safer.
-        let r = r.and_then(|o| loads::check(&loads::Frame::random(seed)).map(|_| o).map_err(|e| Failure { action: usize::MAX, tick: 0, kind: "meta_load".into(), detail: format!("loads {seed} {}: {e}", seed + 1) }));
-        // Four bits of burning fuel, from a scrap to a full cell.
-        let r = r.and_then(|o| (seed * 4..seed * 4 + 4).try_for_each(|k| meta::check_scrap(&meta::Scrap::random(k))).map(|_| o).map_err(|e| Failure { action: usize::MAX, tick: 0, kind: "meta_scrap".into(), detail: e }));
+        // (Not when only campfires and rot are wanted.)
+        let r = if prof.campfires { r } else {
+            // The placement metamorphic check (tick 0 vs later) on this seed too.
+            let r = r.and_then(|o| match meta::check_placement(&meta::gen_placement(seed)) {
+                Ok(()) => Ok(o),
+                Err(e) => Err(Failure { action: usize::MAX, tick: 0, kind: if e.contains(": arm ") { "meta_arm".into() } else { "meta_place".into() }, detail: e }),
+            });
+            // A mirrored fire on this seed too.
+            let r = r.and_then(|o| meta::check_mirror_fire(seed).map(|_| o).map_err(|e| Failure { action: usize::MAX, tick: 0, kind: "meta_mirror".into(), detail: e }));
+            // And every eighth seed, a mirrored fire that spreads (about 25 s).
+            let r = r.and_then(|o| if seed % 8 != 0 { Ok(o) } else { meta::check_mirror_strip(seed).map(|_| o).map_err(|e| Failure { action: usize::MAX, tick: 0, kind: "meta_strip".into(), detail: e }) });
+            // One random structure: more load must never make it safer.
+            let r = r.and_then(|o| loads::check(&loads::Frame::random(seed)).map(|_| o).map_err(|e| Failure { action: usize::MAX, tick: 0, kind: "meta_load".into(), detail: format!("loads {seed} {}: {e}", seed + 1) }));
+            // Four bits of burning fuel, from a scrap to a full cell.
+            let r = r.and_then(|o| (seed * 4..seed * 4 + 4).try_for_each(|k| meta::check_scrap(&meta::Scrap::random(k))).map(|_| o).map_err(|e| Failure { action: usize::MAX, tick: 0, kind: "meta_scrap".into(), detail: e }));
+            r
+        };
         let r = r.and_then(|o| frost.take().map_or(Ok(o), Err));
         let secs = t.elapsed().as_secs_f64();
         match r {
