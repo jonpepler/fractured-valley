@@ -1053,6 +1053,29 @@ fn left_in_dry_air(grams: i64) -> i64 {
     rot.rot_state([2, 2, 1]).map_or(0, |s| s.left_permille)
 }
 
+/// A rat that no scavenger can reach loses little in its first days: in three English
+/// towns, May to September, about 5 % of its weight in 2 to 4 days where none found it,
+/// and 9.6 % by ten caged controls (63 rats of 250 to 300 g; Inger et al. 2016, Ecology
+/// and Evolution 6:7015, read). Ours is 257 g on Lyneham's real days. Not fitted.
+#[test]
+fn a_caged_rat_loses_as_little_in_three_days_as_in_english_towns() {
+    use fv_weather::Lyneham;
+    let weight = |sim: &Sim| { let c = sim.world.get(2, 2, 1); (c.solid_mass().0 + c.water.0, c.water.0) };
+    let (mut lost, mut water, mut n) = (0.0, 0.0, 0.0);
+    for year in 0..21 { for died in [125, 155, 185, 215, 245] {
+        let (mut sim, mut rot) = a_small_body(15, 750, 260 * 235_500 * fv_core::substance::CELL_VOLUME_ML / 1_000, 2_300);
+        let had = weight(&sim);
+        for d in 0..3 { rot.weather_ahead([Lyneham::on(year * 365 + died + d)]); rot.advance(&mut sim, DAY_MS) }
+        let now = weight(&sim);
+        lost += (had.0 - now.0) as f64 / had.0 as f64;
+        water += (had.1 - now.1) as f64 / had.0 as f64;
+        n += 1.0;
+    } }
+    let (lost, water) = (lost / n * 100.0, water / n * 100.0);
+    eprintln!("a caged rat loses {lost:.1} % of its weight in three days, {water:.1} of it water");
+    assert!((5.0..=9.6).contains(&lost), "{lost:.1} % in three days");
+}
+
 /// One batch of eggs is more than a small bird can feed, so it is eaten before
 /// it can dry, even in dry air: with flies about, a smaller body goes sooner
 /// (Simmons, Adlam & Moffatt 2010).

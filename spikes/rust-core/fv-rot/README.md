@@ -140,6 +140,14 @@ and reduced to "a residue of bones and hair" within 7 to 8 days, their maggots
 crowded and short of food. Here, at 16 °C and 75 % humidity, 20 g is bone on
 day 6 and 30 g on day 8 (`maggots_clear_a_dead_mouse_in_about_a_week`).
 
+**A rat's first days, with no scavengers** (Inger, Cox, Per, Norton & Gaston 2016,
+Ecology and Evolution 6:7015-7023, CC BY, read): in three English towns from May
+to September, rats of 250 to 300 g lost about 5 % of their weight in 2 to 4 days
+where no bird or fox found them, and 9.6 % by ten caged controls. Here a rat of
+257 g on Lyneham's real days loses 6.9 % in three, 6.1 of it water
+(`a_caged_rat_loses_as_little_in_three_days_as_in_english_towns`). It says
+nothing of the later days, when maggots do most of the work.
+
 **A dead bird's first week** (Moraleda, Gómez-Catasús, Schuster & Carrascal
 2022, Scientific Reports 12:16188): 90 chicks, pigeons, quail and hens on
 Lanzarote and Fuerteventura in March. Fresh or bloated for under three days; by
