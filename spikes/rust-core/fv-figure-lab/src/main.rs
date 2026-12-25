@@ -27,6 +27,8 @@ mod round;
 mod rest;
 mod carcass;
 mod motion;
+mod tree;
+mod reads;
 
 use fv_figure_lab::pose;
 use fv_figure_lab::species::*;
@@ -513,6 +515,9 @@ fn main() {
         if args[2] == "tit" { return zoom::tit(&args[4]) }
         return zoom::run(&args[2], &args.iter().position(|a| a == "--out").map_or(".".to_string(), |i| args[i + 1].clone()));
     }
+    if args.len() >= 2 && args[1] == "footing" { return tree::footing(&args[2]) }
+    if args.len() >= 2 && args[1] == "tree" { return tree::film(&args.iter().position(|a| a == "--out").map_or(".".to_string(), |i| args[i + 1].clone()), args.iter().any(|a| a == "--find")) }
+    if args.len() >= 2 && args[1] == "reads" { return reads::run() }
     if args.len() >= 2 && args[1] == "faces" { return coats::faces(&args.iter().position(|a| a == "--out").map_or(".".to_string(), |i| args[i + 1].clone())) }
     if args.len() >= 3 && args[1] == "coats" {
         return coats::run(&args[2], &args.iter().position(|a| a == "--out").map_or(".".to_string(), |i| args[i + 1].clone()));

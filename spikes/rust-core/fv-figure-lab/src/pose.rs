@@ -752,7 +752,7 @@ fn quad_pose(at: V3, heading: f32, l: f32, hint: Hint, phase: f32, shape: &Shape
         };
         // Eating reaches further ahead (at the food), grazing crops near the forefeet.
         let reach = if hint == Hint::Eat { 0.08 * l } else { 0.0 };
-        let nod = match hint { Hint::Walk => 0.03 * l * (TAU * 2.0 * phase).sin(), Hint::Run => 0.012 * l * (TAU * 2.0 * phase).sin(), _ => 0.0 };
+        let nod = match hint { Hint::Walk => -0.03 * l * (TAU * 2.0 * phase).sin(), Hint::Run => -0.012 * l * (TAU * 2.0 * phase).sin(), _ => 0.0 };
         // Grazing: the muzzle reaches the ground whatever the neck's length.
         let (kf, ku) = q.map_or((1.0, 1.0), |q| (q.neck_fwd, q.neck_up));
         // Bedded down, the neck is drawn in and the head held low over the

@@ -7,7 +7,7 @@ use crate::{blit, sky_of, text, write_png, GROUND};
 use fv_core::{cell::Cell, sim::Sim, substance::{GRASS, SOIL}, view::Viewer};
 use fv_draw::{Figure, Hint, Living, Mark};
 use fv_render::{Camera, Renderer};
-use fv_wildlife::{coat::coat, draw, sim::{Sim as Wild, EPOCH}, species::{FOX_I, HARE_I, ROE_I}, units::DAY};
+use fv_wildlife::{coat::coat, draw, sim::{Sim as Wild, EPOCH}, species::{FOX_I, HARE_I, ROE_I, TIT_I}, units::DAY};
 
 /// The day of the year (0 = 1 January) as a date.
 fn date(doy: u32) -> String {
@@ -105,9 +105,9 @@ pub fn run(name: &str, out: &str) {
 /// `faces`: every kind and age coming toward us, by heading and by what it is
 /// doing, by day. Writes figure_lab-faces.png.
 pub fn faces(out: &str) {
-    let who: [(&str, u8, u32, u32); 13] = [("Roe, July", ROE_I, 195, 1_500), ("Roe, January", ROE_I, 14, 1_500), ("Kid, 1 day", ROE_I, 151, 1), ("Kid, 6 weeks", ROE_I, 192, 42), ("Kid, 5 months", ROE_I, 300, 150),
+    let who: [(&str, u8, u32, u32); 14] = [("Roe, July", ROE_I, 195, 1_500), ("Roe, January", ROE_I, 14, 1_500), ("Kid, 1 day", ROE_I, 151, 1), ("Kid, 6 weeks", ROE_I, 192, 42), ("Kid, 5 months", ROE_I, 300, 150),
         ("Fox, July", FOX_I, 195, 1_500), ("Fox, January", FOX_I, 14, 1_500), ("Cub, 5 weeks", FOX_I, 108, 35), ("Cub, 3 months", FOX_I, 163, 90),
-        ("Hare", HARE_I, 180, 1_500), ("Leveret, 5 weeks", HARE_I, 135, 35), ("Person", 99, 0, 0), ("Child, 1.1 m", 98, 0, 0)];
+        ("Hare", HARE_I, 180, 1_500), ("Leveret, 5 weeks", HARE_I, 135, 35), ("Great tit, flying", TIT_I, 135, 700), ("Person", 99, 0, 0), ("Child, 1.1 m", 98, 0, 0)];
     let mut shots: Vec<(String, f32, Hint, u8)> = [-135.0, -90.0, -60.0, -40.0, -20.0, 0.0, 30.0, 75.0, 110.0, 180.0].iter().map(|&a| (format!("walk {a:.0}"), a, Hint::Walk, 100)).collect();
     shots.extend([(Hint::Stand, "stand"), (Hint::Graze, "graze"), (Hint::Alert, "alert"), (Hint::Flee, "flee"), (Hint::Eat, "eat")].map(|(h, n)| (n.to_string(), 0.0, h, 0)));
     let (nw, nh, scale) = (36u32, 44u32, 4u32);
@@ -140,6 +140,7 @@ pub fn faces(out: &str) {
                 let id = wild.place(sp, true, age_d, 4_000, 3_000);
                 let mut f = draw::animal_figure(&wild, &wild.animals[wild.index_of(id).unwrap()]);
                 (f.at, f.facing, f.hint, f.phase) = ([32.0, 32.0, GROUND], facing, *hint, *phase);
+                if sp == TIT_I && *hint == Hint::Walk { (f.hint, f.at[2]) = (Hint::Fly, GROUND + 3.0) }
                 f.joints = draw::joints(sp, &f, &|_, _| GROUND);
                 f
             };

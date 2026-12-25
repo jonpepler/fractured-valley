@@ -29,6 +29,8 @@ fv-render = { path = "../fv-render" }
 fv-body = { path = "../fv-body" }
 # WO22's rot: how a body lies as it goes, in `carcass`.
 fv-rot = { path = "../fv-rot" }
+# WO25's plants: a grown birch for the tit to fly in, in `tree`.
+fv-plants = { path = "../fv-plants" }
 # WO26's wildlife: the coats, sizes and shapes the `coats` sheets draw.
 fv-wildlife = { path = "../../wildlife" }
 png = "0.17"

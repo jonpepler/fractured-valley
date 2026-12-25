@@ -838,10 +838,10 @@ fn wings_open(joints: &[[f32; 3]], fl: [f32; 2], size: f32) -> bool {
     })
 }
 
-/// A songbird in the air as a sprite, but for its wings: level, two art
-/// pixels deep, tail, back and cap over breast and cheek, laid out along the
-/// way it flies (up the screen or down it too) and set on the grid. Its
-/// wings are drawn from its joints.
+/// A songbird in the air as a sprite, but for its wings: level, set on the
+/// grid, a picture for every few degrees ([`ALOFT`]), each a few art pixels
+/// from the next, so that it turns smoothly. Its wings are drawn from its
+/// joints.
 fn aloft(joints: &[[f32; 3]], fl: [f32; 2], art: f32, forward: f32, cap_forward: f32, mark: &dyn Fn(Mark) -> Option<[f32; 3]>, feather: [f32; 3]) -> Vec<([f32; 3], [f32; 3])> {
     let body = joints[fv_draw::bird::BODY];
     let cap = mark(Mark::Head).unwrap_or(feather);
@@ -849,39 +849,31 @@ fn aloft(joints: &[[f32; 3]], fl: [f32; 2], art: f32, forward: f32, cap_forward:
     let breast = mark(Mark::Breast).or(mark(Mark::Belly)).unwrap_or(feather);
     let back = mark(Mark::Back).unwrap_or(feather);
     let tail = mark(Mark::Wings).unwrap_or(back);
-    // Each: how far forward and left (halves of an art pixel, cells), which
-    // row up, its colour. (0.7 along is an art pixel across the screen.)
-    let parts = [(-1.4, 0.0, 1.0, tail), (-0.7, 0.0, 1.0, back), (0.0, 0.0, 1.0, back), (0.7, 0.0, 1.0, cap), (1.4, 0.0, 1.0, cap),
-        (-0.35, 0.35, 0.0, breast), (-0.35, -0.35, 0.0, breast), (0.35, 0.35, 0.0, breast), (0.35, -0.35, 0.0, breast), (1.0, 0.4, 0.0, cheek), (1.0, -0.4, 0.0, cheek)];
+    let stripe = mark(Mark::Throat).unwrap_or(breast);
     let grid = |v: f32| ((v + 2.0) / art - 0.5).round() * art + 0.5 * art - 2.0;
-    let (sx, sy) = (grid(2.0 * (body[0] - body[1])), grid(body[0] + body[1] - 2.0 * body[2] + 0.5 * art));
-    // Nearly straight at us or away, as it is drawn by hand: a column across
-    // and a row up, from its middle.
-    let to = (fl[0] + fl[1]) * std::f32::consts::FRAC_1_SQRT_2;
-    if to.abs() > crate::small_looks::END_ON {
-        let stripe = mark(Mark::Throat).unwrap_or(breast);
-        let parts = if to > 0.0 { vec![(-1.0, 1.0, cap), (0.0, 1.0, cap), (1.0, 1.0, cap), (-1.0, 0.0, cheek), (0.0, 0.0, stripe), (1.0, 0.0, cheek), (-1.0, -1.0, breast), (0.0, -1.0, breast), (1.0, -1.0, breast)] }
-            else { vec![(0.0, 1.0, cap), (-1.0, 0.0, back), (0.0, 0.0, back), (1.0, 0.0, back), (0.0, -1.0, tail)] };
-        return parts.into_iter().map(|(col, row, c)| {
-            let (ax, ay) = ((sx + col * art - 2.0 * (body[0] - body[1])) * 0.25, (sy - art - row * art - (body[0] + body[1] - 2.0 * body[2])) * 0.5);
-            // (Proud of the roots of its wings.)
-            let near = 0.5 * K + forward;
-            ([body[0] + ax + near, body[1] - ax + near, body[2] - ay + near], c)
-        }).collect();
-    }
-    let half = 0.5 * art;
-    parts.into_iter().map(|(f, l, row, c)| {
-        let (dx, dy) = ((fl[0] * f - fl[1] * l) * half, (fl[1] * f + fl[0] * l) * half);
-        let (wx, wy) = (sx + (2.0 * (dx - dy) / art).round() * art, sy - row * art + ((dx + dy) / art).round() * art);
-        let p = [body[0] + dx, body[1] + dy, body[2]];
-        let (ax, ay) = ((wx - 2.0 * (p[0] - p[1])) * 0.25, (wy - (p[0] + p[1] - 2.0 * p[2])) * 0.5);
-        // Across the view onto its art pixel, then toward the camera a little
-        // for its own side and row, so the nearer shows.
-        // (Its head in front of a raised wing: it is what tells it.)
-        let near = (0.3 * (dx + dy) / half + 0.15 * row) * K + if f >= 0.7 { cap_forward } else { 0.0 } + forward;
-        ([p[0] + ax + near, p[1] - ax + near, p[2] - ay + near], c)
-    }).collect()
+    let on = [2.0 * (body[0] - body[1]), body[0] + body[1] - 2.0 * body[2]];
+    let (sx, sy) = (grid(on[0]), grid(on[1] + 0.5 * art));
+    let way = (fl[0] - fl[1]).atan2(fl[0] + fl[1]).to_degrees();
+    let picture = ALOFT.iter().find(|p| way.abs() <= p.0).unwrap_or(&ALOFT[ALOFT.len() - 1]).1;
+    picture.iter().enumerate().flat_map(|(r, row)| row.iter().enumerate().filter(|(_, l)| **l != b'.').map(move |(c, &letter)| {
+        let col = (c as f32 - 2.0) * if way > 0.0 { -1.0 } else { 1.0 };
+        let (ax, ay) = ((sx + col * art - on[0]) * 0.25, (sy + (r as f32 - 2.0) * art - on[1]) * 0.5);
+        // Proud of the roots of its wings; its head in front of a raised one
+        // too: it is what tells it.
+        let near = 0.5 * K + forward + if matches!(letter, b'H' | b'W') { cap_forward } else { 0.0 };
+        let c = match letter { b'H' => cap, b'W' => cheek, b'S' => stripe, b'Y' => breast, b'T' => tail, _ => back };
+        ([body[0] + ax + near, body[1] - ax + near, body[2] - ay + near], c)
+    })).collect()
 }
+
+/// A songbird in the air, going left, by how many degrees round from
+/// straight at us it goes. Letters: `H` cap, `W` cheek, `S` the stripe down
+/// its breast, `Y` breast, `G` back, `T` tail.
+const ALOFT: &[Turn] = &[
+    (8.0, &[b".HHH.", b".WSW.", b".YYY."]), (16.0, &[b".HHG.", b".WSW.", b".YYY."]), (24.0, &[b".HHG.", b".WWG.", b".YYY."]), (32.0, &[b".HHGT", b".WWG.", b".YYY."]),
+    (40.0, &[b".HHGT", b".WWY.", b".YY.."]), (48.0, &[b".HHGT", b".WYY.", b".Y..."]), (56.0, &[b".HHGT", b".WYY.", b"....."]), (64.0, &[b".....", b".HHGT", b".WYY."]),
+    (110.0, &[b".....", b"HHGGT", b".WYY."]), (121.0, &[b"H....", b".HGGT", b".WYY."]), (131.0, &[b".H...", b".HGGT", b".WYY."]), (140.0, &[b".H...", b".HGG.", b".WYYT"]),
+    (148.0, &[b".H...", b".GGG.", b"..YYT"]), (155.0, &[b".H...", b".GGG.", b"..YT."]), (163.0, &[b"..H..", b".GGG.", b"..YT."]), (180.0, &[b"..H..", b".GGG.", b"..T.."])];
 
 /// A songbird on its feet as a sprite of some three by three art pixels,
 /// a ball to each: upright, cap over cheek over breast, the wing and a
@@ -961,12 +953,20 @@ fn head(joints: &[[f32; 3]], fl: [f32; 2], size: f32, kin: Head, ears: bool, goi
     let face = pictures.iter().find(|p| way.abs().to_degrees() <= p.0).unwrap_or(&pictures[pictures.len() - 1]).1;
     let mut mid: [f32; 3] = std::array::from_fn(|k| 0.5 * (h[k] + n[k]));
     let over = (mid[2] - joints[SHOULDERS][2]) / size;
-    let carried = match kin { Head::Fox => Some(FOX_CARRIED), Head::Deer => Some(if over > 0.5 * (DEER_CARRIED[0] + DEER_CARRIED[1]) { DEER_CARRIED[1] } else { DEER_CARRIED[0] }), _ => None };
-    if let (true, Some(c)) = (going, carried) {
-        let (far, all) = if matches!(kin, Head::Fox) { FOX_NOD } else { DEER_NOD };
-        // (Coming toward us, where it would hardly show; from the side it is the body's own.)
-        mid[2] += far * ((over - c) / all).clamp(-1.0, 1.0) * (size / (6.5 * K)).min(1.0) * (to / 0.65).clamp(0.0, 1.0);
-    }
+    let nod = |c: f32, all: f32| ((over - c) / all).clamp(-1.0, 1.0);
+    let nod = match kin {
+        Head::Fox => FOX_NOD.0 * nod(FOX_CARRIED, FOX_NOD.1),
+        // By the nearer of its two carriages, one easing into the other between.
+        Head::Deer => {
+            let k = ((over - 0.5 * (DEER_CARRIED[0] + DEER_CARRIED[1])) / 0.03 + 0.5).clamp(0.0, 1.0);
+            let k = k * k * (3.0 - 2.0 * k);
+            let [low, high] = DEER_CARRIED.map(|c| nod(c, DEER_NOD.1));
+            DEER_NOD.0 * (low + (high - low) * k)
+        }
+        _ => 0.0,
+    };
+    // (Coming toward us, where it would hardly show; from the side it is the body's own.)
+    if going { mid[2] += nod * (size / (6.5 * K)).min(1.0) * (to / 0.65).clamp(0.0, 1.0) }
     // Its head down to feed, there is no chest behind its chin to be in shade.
     let down = mid[2] < 0.8 * joints[SHOULDERS][2] + 0.2 * joints[fv_draw::quadruped::FL[3]][2];
     // Coming at us, a grown fox's or deer's an art pixel higher, clear of its chest.
@@ -1041,10 +1041,11 @@ fn turns(kin: Head, size: f32) -> &'static [Turn] {
             (40.0, &[b".E..E.", b".EFFE.", b"..eFF.", b"..FFF.", b"...FN.", b"......"]), (49.0, &[b".E.E..", b".EFE..", b"..eFF.", b"..FFF.", b"...FN.", b"......"]),
             (58.0, &[b".E.E..", b".EFF..", b"..eFF.", b"..FFN.", b"...F..", b"......"]), (68.0, &[b".E....", b".EFF..", b"..eFF.", b"..FFN.", b"......", b"......"]),
             (105.0, &[b".E....", b".EFF..", b"..eFF.", b"..FFFN", b"......", b"......"]), (118.0, &[b".E....", b".EFF..", b"..eFF.", b"..FFN.", b"......", b"......"]),
-            (130.0, &[b".E....", b".EFF..", b"..FFF.", b"..FF..", b"......", b"......"]), (150.0, &[b".E....", b".EFF..", b"..FF..", b"..FF..", b"......", b"......"]),
+            (132.0, &[b".E....", b".EFF..", b"..FFN.", b"..FF..", b"......", b"......"]), (148.0, &[b".E....", b".EFF..", b"..FN..", b"..FF..", b"......", b"......"]),
+            (158.0, &[b".E....", b".EFF..", b"..FF..", b"..FF..", b"......", b"......"]),
             (180.0, &[b".E..E.", b"..FF..", b"..FF..", b"..FF..", b"......", b"......"])],
         Head::Deer => &[
-            (10.0, &[b"EDE", b"FFF", b".N."]), (55.0, &[b"EDE", b"FFF", b".FN"]), (115.0, &[b"E..", b"FFF", b".FN"]), (150.0, &[b"E..", b"FFF", b".F."]), (180.0, &[b"EDE", b"FFF", b".F."])],
+            (10.0, &[b"EDE", b"FFF", b".N."]), (55.0, &[b"EDE", b"FFF", b".FN"]), (115.0, &[b"E..", b"FFF", b".FN"]), (140.0, &[b"E..", b"FFN", b".F."]), (155.0, &[b"E..", b"FFF", b".F."]), (180.0, &[b"EDE", b"FFF", b".F."])],
     }
 }
 
@@ -1062,8 +1063,7 @@ const SWING: f32 = 0.349;
 /// over an art pixel in all: under one, the pixels can round it away and the
 /// face stays still; much over, it bounces. Up when the body carries its head higher over
 /// its shoulders than it does on the whole (lengths of the animal: a deer's
-/// by fv-body, and as the wildlife is posed): the two nod at different times
-/// in the stride.
+/// by fv-body, and as the wildlife is posed).
 const FOX_NOD: (f32, f32) = (0.45 * K, 0.01);
 const DEER_NOD: (f32, f32) = (0.3 * K, 0.015);
 const FOX_CARRIED: f32 = 0.192;
@@ -1706,6 +1706,14 @@ mod tests {
                 assert!(still.is_some(), "{size}: {deg} degrees");
                 for by in [-15.0, -5.0, 5.0, 15.0] { assert_eq!(swung(by), still, "{size}: {deg} degrees, its head swung {by}") }
             }
+        }
+        // A songbird in the air. (The whole of it an art pixel up or down is no change.)
+        for w in ALOFT.windows(2) {
+            let apart = (-1..=1).map(|up| (-1..4).flat_map(|r| (0..5).map(move |c| (r, c))).filter(|&(r, c)| {
+                let at = |p: &Turn, r: i32| if (0..3).contains(&r) { p.1[r as usize][c] } else { b'.' };
+                at(&w[0], r) != at(&w[1], r + up)
+            }).count()).min().unwrap();
+            assert!(apart <= STEP && w[0].0 < w[1].0, "a songbird: {apart} art pixels change at {} degrees", w[0].0);
         }
         for deg in -70i32..=70 {
             let (a, fl) = facing(deg as f32);
