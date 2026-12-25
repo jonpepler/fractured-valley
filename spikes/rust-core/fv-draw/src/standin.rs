@@ -815,7 +815,10 @@ fn quad_pose(at: V3, heading: f32, l: f32, hint: Hint, phase: f32, shape: &Shape
         };
         // Eating reaches further ahead (at the food), grazing crops near the forefeet.
         let reach = if hint == Hint::Eat { 0.08 * l } else { 0.0 };
-        let nod = match hint { Hint::Walk => 0.03 * l * (TAU * 2.0 * phase).sin(), Hint::Run => 0.012 * l * (TAU * 2.0 * phase).sin(), _ => 0.0 };
+        // Down as a forefoot passes under the shoulder, up between: reported for
+        // walking horses (Loscher et al. 2016, by way of WO24: its summary, not
+        // read in full), and as fv-body's goes.
+        let nod = match hint { Hint::Walk => -0.03 * l * (TAU * 2.0 * phase).sin(), Hint::Run => -0.012 * l * (TAU * 2.0 * phase).sin(), _ => 0.0 };
         let (neck, head) = match qb {
             None => {
                 let neck = bfr.at(shoulders, (0.1 * l + 0.07 * l * lower - 0.03 * l * raise) * kn + reach * 0.5, 0.0, ((0.2 + 0.06 * raise) * l * (1.0 - lower) - 0.06 * l * lower) * kn);
@@ -1572,12 +1575,26 @@ mod built_tests {
     fn pose_shaped_is_unchanged() {
         let flat = |_: f32, _: f32| 2.0;
         let sums = |by: f32| joints_sums(&|hint, ph, shape| pose_shaped(Plan::Quadruped, [10.0, 12.0, 2.0], 0.7 + by, 11.0, hint, ph, shape, &flat));
-        let were: [f64; 16] = [400.8435, 394.2714, 402.8392, 414.4870, 401.8380, 391.7682, 423.5260, 400.8435, 400.8435, 392.9955, 408.2610, 371.8729, 335.8405, 401.8380, 401.8380, 401.8380];
+        let were: [f64; 16] = [400.8435, 395.2270, 403.2214, 414.4870, 401.8380, 391.7682, 423.5260, 400.8435, 400.8435, 392.9955, 408.2610, 371.8729, 335.8405, 401.8380, 401.8380, 401.8380];
         let now = sums(0.0);
         let same = |a: &[f64]| a.len() == were.len() && a.iter().zip(&were).all(|(a, b)| (a - b).abs() < 0.005);
         assert!(same(&now), "{now:.4?}");
         // A hundredth of a degree is noticed.
         assert!(!same(&sums(2e-4)));
+    }
+
+    /// A walking animal's head is lowest as a forefoot, on the ground, passes
+    /// under its shoulder, and highest between.
+    #[test]
+    fn a_walkers_head_goes_down_over_each_forefoot() {
+        let pose = |k: usize| pose_built(Plan::Quadruped, [0.0; 3], 0.0, 11.5, Hint::Walk, k as f32 / 64.0, &Shape::default(), &ROE, &|_, _| 0.0);
+        let over = |k: usize| { let j = pose(k); j[quadruped::HEAD][2] - j[quadruped::SHOULDERS][2] };
+        for leg in [quadruped::FL, quadruped::FR] {
+            // The moment it stands most nearly upright.
+            let down = (0..64).filter(|&k| pose(k)[leg[3]][2] < 0.3).min_by(|&a, &b| { let off = |k: usize| { let j = pose(k); (j[leg[3]][0] - j[leg[0]][0]).abs() }; off(a).total_cmp(&off(b)) }).unwrap();
+            // (Two nods to a stride: half way to the other forefoot's is a quarter on.)
+            assert!(over(down) < over((down + 16) % 64) - 0.03 * 11.5, "upright at {down}/64: {} against {}", over(down), over((down + 16) % 64));
+        }
     }
 
     /// A roe's measurements (WO30, from research/figure-looks-2026-12-22).
