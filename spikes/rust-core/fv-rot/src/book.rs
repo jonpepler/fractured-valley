@@ -326,6 +326,42 @@ pub fn volatilise(w: &mut World, books: &mut Books, at: [usize; 3], dn: i64, clo
     true
 }
 
+/// Urea by mass, ‰₀ (60.06 g/mol) breaking down with water: CO(NH₂)₂ + H₂O →
+/// 2 NH₃ + CO₂. A gram takes 0.30 g of water and gives 0.733 g of carbon
+/// dioxide; the ammonia, 0.57 g, stays.
+const UREA_WATER: i128 = 3_000;
+const UREA_CO2: i128 = 7_328;
+
+/// `urea` µg of urea, lying in a cell as `solid[MINERAL]`, breaks down: its
+/// carbon dioxide goes to the air at large with its sensible heat, and what
+/// is left of it stays mineral, at the cell's temperature. Urea lies there as
+/// mineral matter, which holds no chemical energy in the engine, so the
+/// reaction's own heat isn't counted and none is missing from the books.
+/// Returns whether it was booked: not if the cell has too little water.
+///
+/// On the fast clock too it goes to the air at large, not the cell's: a whole
+/// bladder's in one cell at once would be some 2 g in a fifth of a litre of
+/// pores, about 6 atmospheres, where really it seeps out over hours.
+pub fn break_urea(w: &mut World, books: &mut Books, at: [usize; 3], urea: i64) -> bool {
+    if urea <= 0 || !writable(w, at) { return false }
+    let subs = &w.subs;
+    let before = *w.get(at[0], at[1], at[2]);
+    let of = |share: i128| (urea as i128 * share / 10_000) as i64;
+    let (water, co2) = (of(UREA_WATER), of(UREA_CO2));
+    if urea > before.solid[MINERAL].0 || water > before.water.0 { return false }
+    let sens = sensible(&before, subs, co2 - water, subs[before.substance as usize].specific_heat.0) + sensible(&before, subs, water, WATER_SPECIFIC_HEAT.0);
+    let mut c = before;
+    c.solid[MINERAL].0 -= co2 - water;
+    c.water.0 -= water;
+    shift_solid_heat(&mut c, -(sens as i128));
+    keep_surface(&before, &mut c, subs);
+    if fv_core::world::impossible(&c, subs) { return false }
+    books.climate_gas[Gas::CarbonDioxide as usize] += co2 as i128;
+    books.climate_thermal += sens as i128;
+    w.set(at[0], at[1], at[2], c);
+    true
+}
+
 /// Applies `ch` to the cell at `at` and books it (module docs).
 /// `Local` steps are limited by the cell's O₂: the caller passes a
 /// `respired` no larger than [`respirable`] of it. Returns None, changing

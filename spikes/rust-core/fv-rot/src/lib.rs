@@ -1289,6 +1289,10 @@ fn hump_mean(l0: i64, l1: i64, dd: i64) -> i64 {
 /// Singh 2016: migration at 237–267 ADD).
 const LARVAE_LEAVE: i64 = 120;
 
+/// Urea to its nitrogen, by mass, ‰ (60.06 / 28.01). `fv_body::urine` has its
+/// own `UREA_OF_N`: change both together, or nitrogen goes missing between them.
+const UREA_OF_N: i128 = 2_144;
+
 /// Water in a grown maggot, ‰ of its dry mass: 218.7 g in 322.2 g of them,
 /// 68 % (Barton et al. 2019). It is the carcass's, and leaves with them.
 const LARVAE_WATER: i64 = 2_125;
@@ -1980,13 +1984,13 @@ impl Rot {
     }
 
     /// Adds nitrogen (µg) to a soil cell's ammonium: urine's, which soil
-    /// turns to ammonium within days (WO24; taken as at once). It takes the cell on if rot
+    /// turns to ammonium within hours (WO24; taken as at once). It takes the cell on if rot
     /// doesn't track it yet. It is counted within the mineral matter the
     /// cell holds by then: the urea and the water are the caller's to put
     /// there and book, before this. From there it is nitrified,
-    /// leached, taken up or lost as ammonia as any other. (Labelled gap: a
-    /// real urine patch turns alkaline as its urea breaks down, and loses more
-    /// of it as ammonia than this does.) Returns how much
+    /// leached, taken up or lost as ammonia as any other. (Known gap: a
+    /// real urine patch turns alkaline as its urea breaks down and loses 12 to
+    /// 25 % of it as ammonia, where this loses none.) Returns how much
     /// went in: 0 anywhere but soil.
     pub fn add_ammonium(&mut self, sim: &Sim, at: [usize; 3], n_ug: i64) -> i64 {
         let c = *sim.world.get(at[0], at[1], at[2]);
@@ -1997,6 +2001,26 @@ impl Rot {
         p.nh4 += n;
         *stored = Patch::store(&p);
         n
+    }
+
+    /// Urine's urea (`urea` µg, which the caller has put in the cell as mineral
+    /// matter, with its water: `fv_body::urine`) breaks down to ammonium and
+    /// carbon dioxide ([`book::break_urea`]), at once: in pasture half takes 3 to 5
+    /// hours (known gap). Its nitrogen joins the cell's ammonium
+    /// ([`Rot::add_ammonium`]). Returns the nitrogen added, or None if it can't
+    /// be done now: the cell isn't soil, or rot may not write it, or it holds too
+    /// little water or mineral matter. Then nothing in the world has changed, and
+    /// the caller still has the urea to hand over later.
+    pub fn add_urea(&mut self, sim: &mut Sim, at: [usize; 3], urea: i64) -> Option<i64> {
+        let w = &sim.world;
+        if at[0] >= w.nx || at[1] >= w.ny || at[2] >= w.nz || w.get(at[0], at[1], at[2]).substance != SOIL { return None }
+        // Taken on first, so that once the urea is gone there is somewhere for
+        // its nitrogen.
+        if !self.patches.contains_key(&at) && !self.adopt(sim, at) { return None }
+        if self.patches[&at].kind != Kind::Soil { return None }
+        let mut booked = false;
+        sim.edit_kept(|w, books| booked = book::break_urea(w, books, at, urea));
+        booked.then(|| self.add_ammonium(sim, at, (urea as i128 * 1_000 / UREA_OF_N) as i64))
     }
 
     /// Takes up to `want` µg of mineral N out of the patch's labels (ammonium

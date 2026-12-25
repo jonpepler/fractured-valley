@@ -639,3 +639,111 @@ fn urines_nitrogen_goes_into_the_soil_as_ammonium() {
     assert!(nitrate > ammonium, "mostly nitrate by then");
     assert!((ammonium + nitrate + lost - 3 * each).abs() < 13_000, "all accounted for, within 1 %");
 }
+
+/// Urea breaks down as its formula says: a gram takes 0.30 g of water and
+/// gives 0.73 g of carbon dioxide, 0.57 g stays, 0.47 g of that nitrogen;
+/// with the books exact and the soil no warmer or cooler. None in stone, or
+/// with too little water, or more than there is.
+#[test]
+fn urea_breaks_down_to_ammonium_and_carbon_dioxide() {
+    use fv_core::{cell::MINERAL, substance::Gas};
+    let t = celsius(12);
+    let mut w = World::new(3, 1, 1, 1, t);
+    w.set(0, 0, 0, Cell::solid_of(SOIL, 1000, 250, t, &w.subs));
+    w.set(1, 0, 0, Cell::solid_of(SOIL, 1000, 0, t, &w.subs));
+    w.set(2, 0, 0, Cell::solid_of(STONE, 1000, 0, t, &w.subs));
+    let mut sim = Sim::new(w, Sky::NIGHT);
+    let mut rot = Rot::new();
+    rot.adopt(&sim, [0; 3]);
+    let (before, n0, air) = (*sim.world.get(0, 0, 0), rot.soil_nitrogen([0; 3]).unwrap(), sim.books.climate_gas[Gas::CarbonDioxide as usize]);
+    let urea = 1_000_000;
+    let n = rot.add_urea(&mut sim, [0; 3], urea).unwrap();
+    let c = *sim.world.get(0, 0, 0);
+    let co2 = (sim.books.climate_gas[Gas::CarbonDioxide as usize] - air) as i64;
+    let (water, mineral) = (before.water.0 - c.water.0, before.solid[MINERAL].0 - c.solid[MINERAL].0);
+    assert_eq!((n, co2, water, mineral), (466_417, 732_800, 300_000, 432_800));
+    assert_eq!(rot.soil_nitrogen([0; 3]), Some((n0.0 + n, n0.1)));
+    let (was, is) = (before.solid_temperature(&sim.world.subs).0, c.solid_temperature(&sim.world.subs).0);
+    assert!((was - is).abs() <= 1, "{was} → {is} mK");
+    for at in [[1, 0, 0], [2, 0, 0], [3, 0, 0]] { assert_eq!(rot.add_urea(&mut sim, at, urea), None, "{at:?}") }
+    assert_eq!(rot.add_urea(&mut sim, [0; 3], i64::MAX), None, "more than there is");
+    assert_eq!(rot.add_urea(&mut sim, [0; 3], -5), None);
+    assert_eq!((sim.energy_gap(), sim.mass_gap(), sim.first_impossible()), (0, 0, None));
+    rot.check(&sim).unwrap();
+}
+
+/// The share (‰) of a urine patch's nitrogen lost to the air as ammonia in the
+/// first `days`, 1 g of urea in 100 g of water on a cell of moist topsoil: 47 g
+/// of nitrogen a square metre.
+fn lost_as_ammonia(tc: i64, days: i64) -> i64 {
+    let t = celsius(tc);
+    let run = |urea: i64| {
+        let mut w = World::new(1, 1, 1, 1, t);
+        let mut c = Cell::solid_of(SOIL, 1000, 200, t, &w.subs);
+        c.solid[fv_core::cell::MINERAL].0 += urea;
+        c.water.0 += 100 * urea;
+        c.set_temperature(t, &w.subs);
+        w.set(0, 0, 0, c);
+        let mut sim = Sim::new(w, Sky::NIGHT);
+        let mut rot = Rot::new();
+        rot.adopt(&sim, [0; 3]);
+        let n = rot.add_urea(&mut sim, [0; 3], urea).unwrap_or(0);
+        rot.advance(&mut sim, days * DAY_MS);
+        rot.check(&sim).unwrap();
+        assert_eq!((sim.energy_gap(), sim.mass_gap(), sim.first_impossible()), (0, 0, None));
+        (rot.volatilised, n)
+    };
+    let ((with, n), (without, _)) = (run(1_000_000), run(0));
+    (with - without) * 1_000 / n
+}
+
+/// A known gap, 24 December 2026: none is lost. In the field sheep's urine on
+/// pasture lost 22 % of its nitrogen as ammonia in summer, 25 % in autumn and
+/// 12 % in winter, nearly all in 100 to 200 hours (Sherlock 1984, thesis,
+/// abstract read). Soil turns alkaline where urea breaks down, near its
+/// surface, which lets far more go; rot works the pH out over a whole cell's
+/// depth and from ammonium alone. The bounds are half to half again of the
+/// winter's and summer's, and the temperatures ours [own].
+#[test]
+#[should_panic(expected = "of urine's nitrogen lost")] // fv-soak/known-gaps/
+fn a_urine_patch_loses_as_much_ammonia_as_in_the_field() {
+    let (winter, summer) = (lost_as_ammonia(5, 8), lost_as_ammonia(18, 8));
+    assert!((61..=183).contains(&winter) && (111..=333).contains(&summer), "{winter} and {summer} ‰ of urine's nitrogen lost at 5 and 18 °C");
+}
+
+/// A known gap, 24 December 2026: urine's urea breaks down at once. In
+/// pasture half was gone in 3.0 hours in summer and 4.7 in autumn (Sherlock &
+/// Goh 1984, Fertilizer Research 5:181, abstract seen in a search summary
+/// only).
+#[test]
+#[should_panic(expected = "of the urea gone at once")] // fv-soak/known-gaps/
+fn urines_urea_takes_hours_to_break_down() {
+    let t = celsius(12);
+    let mut w = World::new(1, 1, 1, 1, t);
+    w.set(0, 0, 0, Cell::solid_of(SOIL, 1000, 250, t, &w.subs));
+    let mut sim = Sim::new(w, Sky::NIGHT);
+    let mut rot = Rot::new();
+    rot.adopt(&sim, [0; 3]);
+    let had = rot.soil_nitrogen([0; 3]).unwrap().0;
+    rot.add_urea(&mut sim, [0; 3], 1_000_000).unwrap();
+    let gone = (rot.soil_nitrogen([0; 3]).unwrap().0 - had) * 1_000 / 466_417;
+    assert!(gone < 50, "{gone} ‰ of the urea gone at once");
+}
+
+/// A known gap, 24 December 2026: the carbon dioxide of urine's urea goes to
+/// the air at large, not into the soil's own. All at once it would burst the
+/// pores (`book::break_urea`), so it has to come with a breakdown that takes
+/// hours ([`urines_urea_takes_hours_to_break_down`]).
+#[test]
+#[should_panic(expected = "of the urea's carbon dioxide in the soil's air")] // fv-soak/known-gaps/
+fn urines_carbon_dioxide_seeps_out_through_the_soil() {
+    use fv_core::substance::Gas;
+    let t = celsius(12);
+    let mut w = World::new(1, 1, 1, 1, t);
+    w.set(0, 0, 0, Cell::solid_of(SOIL, 1000, 250, t, &w.subs));
+    let mut sim = Sim::new(w, Sky::NIGHT);
+    let had = sim.world.get(0, 0, 0).gas[Gas::CarbonDioxide as usize].0;
+    Rot::new().add_urea(&mut sim, [0; 3], 1_000_000).unwrap();
+    let there = sim.world.get(0, 0, 0).gas[Gas::CarbonDioxide as usize].0 - had;
+    assert!(there > 0, "{there} µg of the urea's carbon dioxide in the soil's air");
+}

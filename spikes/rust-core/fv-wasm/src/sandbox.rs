@@ -529,6 +529,9 @@ impl Sandbox {
     /// The living bodies and their books (the soak reads these).
     #[cfg(feature = "bodies")]
     pub fn bodies(&self) -> Option<&fv_body::Bodies> { self.bodies.as_ref() }
+    /// The people, to set up a run or a test outside the browser.
+    #[cfg(feature = "bodies")]
+    pub fn bodies_mut(&mut self) -> Option<&mut fv_body::Bodies> { self.bodies.as_mut() }
 
     /// Rot and mould, once started (see [`Sandbox::advance_rot`]).
     #[cfg(feature = "rot")]
@@ -620,6 +623,8 @@ impl Sandbox {
                 #[cfg(feature = "plants")]
                 if r.patches.len() > before { if let Some(f) = self.flora.as_ref() { hand_over_live(f, r, sim, &mut self.live_last) } }
             }
+            #[cfg(feature = "bodies")]
+            if let Some(b) = self.bodies.as_mut() { take_urine(b, r, &mut self.sim) }
             r.after_tick(&mut self.sim);
         }
         #[cfg(all(feature = "bodies", feature = "rot"))]
@@ -1101,6 +1106,9 @@ impl Sandbox {
         let (r, seen) = self.rot.get_or_insert_with(|| (fv_rot::Rot::new(), u64::MAX));
         take_dead(r, seen, edits, valley, &self.sim);
         *seen = edits;
+        // Urine from before rot started has waited for it.
+        #[cfg(feature = "bodies")]
+        if let Some(b) = self.bodies.as_mut() { take_urine(b, r, &mut self.sim) }
         // In the valley `advance` first takes ground laid bare (burnt, dug);
         // take it here instead, so the labelling below covers it too.
         if valley { r.adopt_laid_bare(&self.sim); }
@@ -1241,6 +1249,15 @@ pub(crate) fn now_ms() -> f64 {
 fn take_dead(r: &mut fv_rot::Rot, seen: &u64, edits: u64, valley: bool, sim: &Sim) {
     if valley { if *seen == u64::MAX { r.adopt_surface(sim); } }
     else if *seen != edits { adopt_new(r, sim) }
+}
+
+/// Hands rot the urine people and animals have let go since the last time:
+/// its urea feeds the soil it went into. What rot can't take now (soil too
+/// dry, or its brick coarse) stays in the list, which is saved, and is offered
+/// again next time.
+#[cfg(all(feature = "bodies", feature = "rot"))]
+fn take_urine(bodies: &mut fv_body::Bodies, r: &mut fv_rot::Rot, sim: &mut Sim) {
+    bodies.wetted.retain(|u| u.urea > 0 && r.add_urea(sim, u.at.map(|v| v as usize), u.urea).is_none());
 }
 
 /// Start rotting the dead matter rot doesn't track yet (as

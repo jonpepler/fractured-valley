@@ -233,3 +233,53 @@ fn a_body_dries_before_any_skip() {
         assert!(lost > 0, "{what}: it dries");
     }
 }
+
+/// Urine feeds the soil: a person's, let go before rot has started and after,
+/// becomes ammonium where it went in, all of its nitrogen, once each, with the
+/// books exact.
+#[cfg(feature = "rot")]
+#[test]
+fn a_persons_urine_feeds_the_soil_they_stand_on() {
+    use fv_body::{body::Outcome, Act};
+    let mut s = Sandbox::new("ground", 24, 24, 24, 3).unwrap();
+    s.step(2);
+    let id = s.place_body(8, 8, 23, "person");
+    for _ in 0..40 { s.step(1); }
+    const UREA: i64 = 3_000_000; // µg, in 300 g of water
+    // Lets it go and returns where; the world is the sandbox's own.
+    let go = |s: &mut Sandbox| {
+        let mut bodies = std::mem::replace(s.bodies_mut().unwrap(), Default::default());
+        let b = bodies.list.iter_mut().find(|b| b.id as u32 == id).unwrap();
+        (b.thirst, b.frame, b.bladder, b.urea) = (b.thirst + 300_000_000, b.frame - 300_000_000, 300_000_000, UREA);
+        let who = b.id;
+        let out = bodies.act(who, Act::Relieve, s.sim_mut());
+        assert_eq!(out, Some(Outcome::Relieved { mass: 300_000_000 }));
+        let at: Vec<[usize; 3]> = bodies.wetted.iter().map(|w| w.at.map(|v| v as usize)).collect();
+        *s.bodies_mut().unwrap() = bodies;
+        at
+    };
+    let n = |s: &Sandbox, at: &[[usize; 3]]| at.iter().map(|&c| s.rot().unwrap().soil_nitrogen(c).map_or(0, |v| v.0)).sum::<i64>();
+    let of_urea = UREA * 1_000 / 2_144;
+    let first = go(&mut s);
+    for _ in 0..5 { s.step(1); check(&s, "before rot") }
+    assert!(!s.bodies().unwrap().wetted.is_empty(), "it waits for rot to start");
+    // The shortest skip, so next to none has turned to nitrate or gone.
+    assert!(s.advance_rot(1.0));
+    check(&s, "rot started");
+    assert!(s.bodies().unwrap().wetted.is_empty(), "handed over, once");
+    let had = n(&s, &first);
+    assert!(had >= of_urea * 99 / 100, "{had} µg of ammonium where {of_urea} went in");
+    let again = go(&mut s);
+    let before = n(&s, &again);
+    s.step(1);
+    check(&s, "after rot");
+    assert!(s.bodies().unwrap().wetted.is_empty());
+    let more = n(&s, &again) - before;
+    assert!((more - of_urea).abs() < of_urea / 100, "{more} µg more, of {of_urea}");
+    s.rot().unwrap().check(s.sim()).unwrap();
+    // What rot can't take waits, and isn't lost: here, said to be in the air.
+    s.bodies_mut().unwrap().wetted.push(fv_body::urine::Wetted { at: [1, 1, 20], water: 1_000, urea: 1_000 });
+    for _ in 0..3 { s.step(1); }
+    assert_eq!(s.bodies().unwrap().wetted.len(), 1);
+    check(&s, "refused");
+}

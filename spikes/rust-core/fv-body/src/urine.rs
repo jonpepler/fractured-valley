@@ -43,9 +43,9 @@
 //! The urea is matter in the soil cell, counted there as mineral (soil has no
 //! better place for it, and rot counts ammonium in that).
 //! [`crate::Bodies::wetted`] says how much there is. The caller takes those after
-//! each step and tells fv-rot, which will break it down to ammonium and carbon
-//! dioxide (`add_urea`, WO22's, to come; until then, its nitrogen is 1000/2144
-//! of it).
+//! each step and tells fv-rot, which breaks it down to ammonium and carbon
+//! dioxide (`fv_rot::Rot::add_urea`): the sandbox does. A caller that has no rot
+//! empties the list itself.
 //!
 //! Gaps: no salts; urea's own energy (10.5 kJ/g burnt) isn't lost, and lean
 //! tissue lost to hunger doesn't grow back; one who has drunk more than it needed
@@ -76,7 +76,8 @@ pub const HOLDS: i64 = 2_000;
 /// ×1000.
 const NITROGEN: i128 = 17_390;
 
-/// Urea to its nitrogen, by mass, ‰ (60.06 / 28.01).
+/// Urea to its nitrogen, by mass, ‰ (60.06 / 28.01). fv-rot has its own
+/// `UREA_OF_N`: change both together.
 const UREA_OF_N: i64 = 2_144;
 /// How long a body waits for food to make its urea of, s, before it takes its
 /// own tissue: a day \[U\].
