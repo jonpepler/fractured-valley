@@ -8,3 +8,31 @@ fv-body	books_exact_through_a_break_under_load	engine	2026-12-24	bug 50: a rotte
 fv-body	checkpoint_mid_walk_keeps_the_hash	engine	2026-12-24	bug 50: a rotten plank holds over twice the load it should
 fv-body	on_two_levels_the_crowd_breaks_the_plank	engine	2026-12-24	bug 50: a rotten plank holds over twice the load it should
 fv-body	the_plank_breaks_between_six_and_eight_kilonewtons	engine	2026-12-24	bug 50: a rotten plank holds over twice the load it should
+fv-render	a_campfires_ground_pool_holds_its_warm_hue_and_does_not_clip_to_white	wo28	2026-12-25	fire distances in cells, not metres (FIRE_REACH etc.); glow face area 0.01 m²
+fv-render	a_figure_without_joints_is_posed_by_the_renderer	wo28	2026-12-25	not yet looked at
+fv-render	a_figures_own_radii_take_effect_and_can_be_cleared	wo28	2026-12-25	not yet looked at
+fv-render	a_foxs_black_legs_stay_apart	wo28	2026-12-25	test figures sized in 10 cm cells
+fv-render	a_moonlit_pond_keeps_a_faint_sheen_of_the_night_sky	wo28	2026-12-25	not yet looked at
+fv-render	a_perched_songbird_looks_the_same_wherever_it_stands	wo28	2026-12-25	test figures sized in 10 cm cells
+fv-render	a_person_just_behind_a_wall_does_not_show_through_it	wo28	2026-12-25	not yet looked at
+fv-render	a_pond_shows_water_at_its_level_not_a_dark_floor	wo28	2026-12-25	not yet looked at
+fv-render	a_resting_hare_lays_its_ears_flat	wo28	2026-12-25	test figures sized in 10 cm cells
+fv-render	a_small_animal_holds_together	wo28	2026-12-25	test figures sized in 10 cm cells
+fv-render	a_small_fawns_spots_do_not_show_through_things	wo28	2026-12-25	test figures sized in 10 cm cells
+fv-render	a_small_fawns_spots_stay_apart	wo28	2026-12-25	test figures sized in 10 cm cells
+fv-render	an_eye_adapted_to_the_night_keeps_the_ponds_rules	wo28	2026-12-25	not yet looked at
+fv-render	an_eye_adapted_to_the_night_sees_the_camp_dark_and_blue_grey	wo28	2026-12-25	fire distances in cells, not metres (FIRE_REACH etc.); glow face area 0.01 m²
+fv-render	food_in_a_foxs_mouth_shows	wo28	2026-12-25	test figures sized in 10 cm cells
+fv-render	held::tests::a_buck_keeps_its_antlers_lying_down	wo28	2026-12-25	test animals sized in 10 cm cells (HARE, FOX, size 11.5 etc.)
+fv-render	held::tests::a_dead_animal_loses_its_coat_and_then_shows_its_bones	wo28	2026-12-25	test animals sized in 10 cm cells (HARE, FOX, size 11.5 etc.)
+fv-render	held::tests::a_dead_animals_legs_lie_away_from_us	wo28	2026-12-25	test animals sized in 10 cm cells (HARE, FOX, size 11.5 etc.)
+fv-render	held::tests::a_fox_coming_toward_us_has_only_food_in_its_mouth	wo28	2026-12-25	test animals sized in 10 cm cells (HARE, FOX, size 11.5 etc.)
+fv-render	held::tests::a_sleeper_is_drawn_the_way_it_lies	wo28	2026-12-25	test animals sized in 10 cm cells (HARE, FOX, size 11.5 etc.)
+fv-render	held::tests::a_stride_has_a_set_number_of_poses_held_in_place	wo28	2026-12-25	test animals sized in 10 cm cells (HARE, FOX, size 11.5 etc.)
+fv-render	held::tests::end_on_pictures_are_for_nearly_straight_toward_and_away	wo28	2026-12-25	test animals sized in 10 cm cells (HARE, FOX, size 11.5 etc.)
+fv-render	held::tests::every_animal_has_a_picture_asleep_from_birth_to_full_size	wo28	2026-12-25	test animals sized in 10 cm cells (HARE, FOX, size 11.5 etc.)
+fv-render	held::tests::ground_is_what_can_be_stood_on	wo28	2026-12-25	test scene built in 10 cm cells (a 3-cell wall is a step at 5 cm)
+fv-render	held::tests::people_grown_deer_and_the_smooth_look_are_left_alone	wo28	2026-12-25	test animals sized in 10 cm cells (HARE, FOX, size 11.5 etc.)
+fv-render	held_things_are_drawn_in_a_persons_hands_and_an_animals_mouth	wo28	2026-12-25	test figures sized in 10 cm cells
+fv-render	no_figures_draws_the_campfire_as_before	wo28	2026-12-25	golden pinned at 10 cm
+fv-render	the_current_look_draws_figures_as_before	wo28	2026-12-25	golden pinned at 10 cm

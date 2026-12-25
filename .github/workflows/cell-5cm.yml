@@ -1,9 +1,10 @@
 # The game's cells are 10 cm; the engine can also be built with 5 cm ones
 # (the `cell-5cm` feature). Every night this builds and tests each crate that
 # has the feature that way, so a mistake that only shows at 5 cm is seen.
-# The bodies are a gate: a failure not named in ci/cell-5cm-gaps.tsv is an
-# error. The other crates only report until their gaps are named (lead, 24
-# Dec): the run's summary lists what fails, and the job stays green.
+# The bodies and the drawing code are gates: a failure not named in
+# ci/cell-5cm-gaps.tsv is an error. The other crates only report until their
+# gaps are named (lead, 24 Dec): the run's summary lists what fails, and the
+# job stays green.
 name: cell-5cm
 
 on:
