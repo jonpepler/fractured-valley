@@ -4,14 +4,18 @@
 //!
 //! cargo run --release -p fv-core --example grass_fire_wind -- [WIND mm/s] [WIDE cells] [FILL ‰ of 500 g/m²]
 //!
-//! Prints when the front passes each metre at the middle, and at the
-//! quarters across. Measured: experimental fires in natural pasture on plots of 100 m
-//! and more (Cheney, Gould & Catchpole 1998, Int. J. Wildland Fire 8:1), at
-//! this moisture about 7–13, 21–36 and 49–73 m/min for 1, 2 and 4 m/s here
-//! (their wind is at 10 m, taken as 1–1.5 times this box's; their fires
-//! had 2.9 m/s and more). Rothermel (1972) for this bed: 2.4, 8.3 and 33.
-//! Ours on 25 December 2026: 25 at 1 m/s and 43–45 at 2 m/s, 4.8 m wide; 18
-//! and 30, 1.6 m wide.
+//! Prints how fast the front runs along the middle and at the quarters
+//! across, m/min. To judge it by, at 1, 2 and 4 m/s here:
+//!
+//! - measured, 14–20, 28–40 and 56–78: Cheney, Gould & Catchpole 1993, Int. J.
+//!   Wildland Fire 3:31–44, figure 8, cut grass, fires lit along 34–75 m. One
+//!   treatment was nearly this bed (11 cm, 225 g/m², 7.6 %). Their wind is at
+//!   2 m; this box blows one speed at every height, so it is what the flame
+//!   feels: 1.2 to 1.7 times slower, over 10 cm grass, for flames 2 to 0.5 m
+//!   tall [U]. They had 1.9 m/s and more, so the first is outside their data;
+//! - Rothermel 1972, for this bed: 2.4, 8.3 and 33;
+//! - ours on 25 December 2026, 4.8 m wide: 25, 42–45 and 63–71 (1.6 m wide:
+//!   18 and 30 at the first two).
 use fv_core::{cell::Cell, rad::Sky, sim::{Command, Scheduled, Sim}, substance::*, units::*, world::World};
 
 fn main() {
