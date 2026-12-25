@@ -157,8 +157,8 @@ fn vole_gud_h(sp: &species::Species, mins: i64) -> i64 {
 pub fn gud_for(a: &crate::body::Animal, fk: usize) -> i64 {
     match fk { 3 => vole_gud_h(a.species(), 24 * 60), 8 => rabbit_gud_h(a.species(), 24 * 60), _ => gud_kind(a.species(), fk) }
 }
-/// Hours a night a fox spends hunting [U: red foxes are active through most of the night and
-/// travel some 5–10 km a night (Doncaster & Macdonald 1997 [S]); 10 h].
+/// Hours a night a fox spends hunting [U: 10 h. In Oxford foxes were active 6.87 h a day (Doncaster & Macdonald 1997, *J. Zool.* 241
+/// [S, search summary: the paper is to be read]), so this may be long].
 pub const HUNT_H_DAY: i64 = 10;
 /// **The rabbit density (mg a tile) below which hunting them doesn't pay** [D]: where kills,
 /// at the catch response (`sim::RABBIT_CATCH_PPM`, `sim::RABBIT_HALF_MG`), come just fast enough
@@ -215,7 +215,7 @@ fn feeds_brood(nest: Option<(i32, i32)>, px: i32, py: i32) -> bool {
 /// remembers best (`Wild::fed`, by the rate it got there, net of the walk) that is out of sight, or,
 /// with none, quarters new ground: a walk on a bearing of its own (seeded) to twice its sight away.
 /// A fox mousing works its known vole ground at dusk and night and ranges between patches of it
-/// (Macdonald 1987 [S]; red foxes travel some 5–10 km a night, Doncaster & Macdonald 1997 [S]).
+/// (Macdonald 1987 [S]; red foxes travel 3.9-12 km a day, Meia & Weber 1995 [S, abstract]).
 /// The mind still decides everything else: anything it chooses other than staying ends the search.
 fn quest_target(sim: &Sim, p: &Patches, a: &crate::body::Animal, w: &Wild, nest: Option<(i32, i32)>) -> (i32, i32) {
     let sp = a.species();
