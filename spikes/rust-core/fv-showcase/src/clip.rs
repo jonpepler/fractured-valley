@@ -250,8 +250,16 @@ pub fn run(w: &World, s: Spec) {
     // first 50 kept frames.
     const RING_M: [f32; 5] = [1.0, 2.0, 3.0, 4.0, 6.0];
     const LM_PER_W: [f64; 3] = [80.0, 576.0, 95.0]; // fv-core fire_budget's
-    let mut ring_acc = vec![[(0.0f64, 0u64, 0u64, 0.0f64); 2]; RING_M.len()]; // per ring, [flat, side]: (lux sum, cells, cells lit, most lux)
+    // per ring, [flat bare, flat grass, fire-facing side]: (lux sum, cells, cells lit, most lux, infrared W/m² sum)
+    let mut ring_acc = vec![[(0.0f64, 0u64, 0u64, 0.0f64, 0.0f64); 4]; RING_M.len()];
+    let (mut glow_h_sum, mut glow_w_sum) = (0.0f64, 0.0f64);
     let mut ring_ticks = 0u32;
+    let mut out_at_start = 0i128;
+    if std::env::var("FV_LIGHT_PROBE").is_ok() {
+        // Infrared too (lead): what each cell absorbs, kept by the light when asked (view only).
+        sim.light.record_bands = true;
+        println!("light probe: window box x 0..{}, y 0..{}, z 0..{} cells (all 10 cm; no coarse ground in a clip window); light leaving the box is booked as leaving the world (rad.rs)", sim.world.nx, sim.world.ny, sim.world.nz);
+    }
     for g in 0..frames + settle {
         let keep = g >= settle;
         let f = g.saturating_sub(settle);
@@ -335,39 +343,55 @@ pub fn run(w: &World, s: Spec) {
             if h.len() == 2 {
                 let w = &sim.world;
                 let lux_of = |i: usize| (0..3).map(|b| sim.light.incident[i][b] as f64 * 1e-6 / 0.05 / 0.01 * LM_PER_W[b]).sum::<f64>();
-                let mut tick_acc = vec![[(0.0f64, 0u64, 0u64, 0.0f64); 2]; RING_M.len()];
+                let ir_of = |i: usize| sim.light.absorbed.get(i).map_or(0.0, |a| a[0] as f64 * 1e-6 / 0.05 / 0.01);
+                if ring_ticks == 0 { out_at_start = sim.books.radiation_out }
+                let mut tick_acc = vec![[(0.0f64, 0u64, 0u64, 0.0f64, 0.0f64); 4]; RING_M.len()];
+                let mut add = |acc: &mut Vec<[(f64, u64, u64, f64, f64); 4]>, r: usize, k: usize, i: usize| {
+                    let (l, ir) = (lux_of(i), ir_of(i));
+                    let a = &mut acc[r][k]; a.0 += l; a.1 += 1; if l > 0.0 { a.2 += 1 } a.3 = a.3.max(l); a.4 += ir;
+                };
                 for y in 0..w.ny { for x in 0..w.nx {
                     let (dx, dy) = (x as f32 + 0.5 - h[0], y as f32 + 0.5 - h[1]);
                     let d = (dx * dx + dy * dy).sqrt() / 10.0;
                     let Some(r) = RING_M.iter().position(|&m| (d - m).abs() < 0.25) else { continue };
-                    // Flat: the column's top solid cell under open air.
                     if let Some(z) = (0..w.nz).rev().find(|&z| w.get(x, y, z).substance != fv_core::substance::NONE) {
-                        let l = lux_of(w.idx(x, y, z));
-                        let a = &mut tick_acc[r][0]; a.0 += l; a.1 += 1; if l > 0.0 { a.2 += 1 } a.3 = a.3.max(l);
+                        let k = if w.get(x, y, z).substance == fv_core::substance::GRASS { 1 } else { 0 };
+                        add(&mut tick_acc, r, k, w.idx(x, y, z));
                     }
-                    // Side: solid cells whose neighbour toward the fire (the main axis) is air.
+                    // Every grass cell in the column, at every height.
+                    for z in 0..w.nz { if w.get(x, y, z).substance == fv_core::substance::GRASS { add(&mut tick_acc, r, 3, w.idx(x, y, z)) } }
                     let (sx, sy) = if dx.abs() >= dy.abs() { (if dx > 0.0 { -1i32 } else { 1 }, 0) } else { (0, if dy > 0.0 { -1i32 } else { 1 }) };
                     let (nx2, ny2) = (x as i32 + sx, y as i32 + sy);
                     if nx2 < 0 || ny2 < 0 || nx2 as usize >= w.nx || ny2 as usize >= w.ny { continue }
                     for z in 0..w.nz {
                         if w.get(x, y, z).substance == fv_core::substance::NONE { continue }
                         if w.get(nx2 as usize, ny2 as usize, z).substance != fv_core::substance::NONE { continue }
-                        let l = lux_of(w.idx(x, y, z));
-                        let a = &mut tick_acc[r][1]; a.0 += l; a.1 += 1; if l > 0.0 { a.2 += 1 } a.3 = a.3.max(l);
+                        add(&mut tick_acc, r, 2, w.idx(x, y, z));
                     }
                 }}
-                let show = |label: &str, acc: &Vec<[(f64, u64, u64, f64); 2]>, ticks: f64| {
-                    for (r, m) in RING_M.iter().enumerate() { for (k, what) in ["flat tops", "fire-facing sides (per cell)"].iter().enumerate() {
-                        let (sum, n, lit, most) = acc[r][k];
+                let show = |label: &str, acc: &Vec<[(f64, u64, u64, f64, f64); 4]>| {
+                    for (r, m) in RING_M.iter().enumerate() { for (k, what) in ["flat bare tops", "flat grass tops", "fire-facing sides (per cell)", "all grass cells, every height"].iter().enumerate() {
+                        let (sum, n, lit, most, ir) = acc[r][k];
                         if n == 0 { continue }
-                        println!("light probe rings {label}: {m} m {what}: {n} cells, mean {:.4} lux, lit in {:.1} % of cell-ticks, most {:.3} lux", sum / n as f64, 100.0 * lit as f64 / n as f64, most);
+                        println!("light probe rings {label}: {m} m {what}: {n} cell-ticks, mean {:.4} lux, lit in {:.1} %, most {:.3} lux; infrared absorbed mean {:.4} W/m2", sum / n as f64, 100.0 * lit as f64 / n as f64, most, ir / n as f64);
                     }}
-                    let _ = ticks;
                 };
-                if ring_ticks == 0 { show("(one tick)", &tick_acc, 1.0) }
-                for r in 0..RING_M.len() { for k in 0..2 { let (a, t) = (&mut ring_acc[r][k], tick_acc[r][k]); a.0 += t.0; a.1 += t.1; a.2 += t.2; a.3 = a.3.max(t.3) } }
+                {
+                    let (hx, hy) = (h[0] as usize, h[1] as usize);
+                    let ground = (0..w.nz).rev().find(|&z| { let c = w.get(hx, hy, z); c.substance != fv_core::substance::NONE && c.substance != fv_core::substance::KINDLING && c.substance != fv_core::substance::WOOD }).unwrap_or(0);
+                    for y in hy.saturating_sub(10)..(hy + 11).min(w.ny) { for x in hx.saturating_sub(10)..(hx + 11).min(w.nx) { for z in 0..w.nz {
+                        let g: i64 = sim.light.glow[w.idx(x, y, z)].iter().sum();
+                        if g > 0 { glow_h_sum += g as f64 * (z as f64 + 0.5 - (ground as f64 + 1.0)) * 0.1; glow_w_sum += g as f64 }
+                    }}}
+                }
+                if ring_ticks == 0 { show("(one tick)", &tick_acc) }
+                for r in 0..RING_M.len() { for k in 0..4 { let (a, t) = (&mut ring_acc[r][k], tick_acc[r][k]); a.0 += t.0; a.1 += t.1; a.2 += t.2; a.3 = a.3.max(t.3); a.4 += t.4 } }
                 ring_ticks += 1;
-                if ring_ticks == 50 { show("(50 ticks)", &ring_acc, 50.0) }
+                if ring_ticks == 50 {
+                    show("(50 ticks)", &ring_acc);
+                    println!("light probe: the fire's visible glow sets out on average {:.2} m above the hearth's ground (glow-weighted, cells within 1 m)", glow_h_sum / glow_w_sum.max(1.0));
+                    println!("light probe: radiation booked as leaving the world over the 50 ticks: {:.1} W mean", (sim.books.radiation_out - out_at_start) as f64 * 1e-6 / (50.0 * 0.05));
+                }
             }
         }}
         r.set_living(fv_draw::Living { tick: sim.world.tick, figures: figs, foliage: s.foliage.clone(), twigs: s.twigs.clone(), ..Default::default() });
