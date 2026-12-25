@@ -953,14 +953,18 @@ fn fs_tuft(v: VOut) -> SpriteOut {
 // `twig_sprites`). Each sprite is half a stick: from its cell's middle
 // toward a neighbour (`living.x`: the offset + 1 in 2 bits each of x, y, z;
 // all 1 for a dot), to halfway, the pixel halfway drawn by the half that
-// says so (`living.y`). `albedo.w` is how wide the wood is, art pixels.
+// says so (`living.y`). `albedo.w` is how wide the wood is, pixels.
 //
 // The line runs between cells' middles on screen, each the pixel at its
 // sprite's anchor + (1, 1), so both halves pick the same pixels and the
 // pattern is the world's (from the origin): it doesn't crawl as the camera
-// pans. Thinner than a pixel, it is a sparser run of pixels (an ordered
-// dither along the line's main direction, counted from the world's origin,
-// so the pixels left out are spread evenly), never none.
+// pans. Every pixel along it is drawn; thinner than a pixel, it is laid
+// over what is behind it as much as it covers (a few steps of 1/4, at
+// least one), so a thin twig is a faint unbroken line.
+//
+// Drawn after the blocks and tufts, blended, at half a cell farther than
+// its cell: that cell's own leaves (at its depth) still cover it, and
+// whatever is behind it is already drawn to blend over.
 
 @vertex
 fn vs_twig(@builtin(vertex_index) vi: u32, inst: Inst) -> VOut {
@@ -976,8 +980,9 @@ fn vs_twig(@builtin(vertex_index) vi: u32, inst: Inst) -> VOut {
     let px = vec2<f32>(anchor) + vec2<f32>(1.0 - m) + c * (2.0 * m + 1.0);
     let size = vec2<f32>(g.native_size);
     var out: VOut;
-    // The depth of its cell, as the cell's sprite (vs_sprite).
-    let depth = (f32(x + y + z) - g.depth_off + f32(z) / 4096.0 + 1.0) / g.depth_div;
+    // Half a cell behind its cell's sprite (vs_sprite), in front of the
+    // cells behind that.
+    let depth = (f32(x + y + z) - 0.5 - g.depth_off + f32(z) / 4096.0 + 1.0) / g.depth_div;
     out.pos = vec4<f32>(px.x / size.x * 2.0 - 1.0, 1.0 - px.y / size.y * 2.0, depth, 1.0);
     out.cell = inst.cell;
     out.anchor = anchor;
@@ -989,12 +994,9 @@ fn vs_twig(@builtin(vertex_index) vi: u32, inst: Inst) -> VOut {
     return out;
 }
 
-// Below a pixel wide, the share of a stick's pixels drawn: as the square
-// root of its width (a 6 mm twig at 10 cm cells about half, a 2 cm branch
-// about three in four), never fewer than this.
-const TWIG_LEAST: f32 = 0.25;
-// The dither along a stick: each run of 8 pixels keeps them in this order.
-const TWIG_STEPS = array<f32, 8>(0., 4., 2., 6., 1., 5., 3., 7.);
+// Below a pixel wide, how much of what is behind a stick's pixels it
+// covers: its width, in steps of this, never less than one.
+const TWIG_STEP: f32 = 0.25;
 
 fn twig_colour(v: VOut) -> vec4<f32> {
     let q = vec2<i32>(floor(v.pos.xy)) - g.origin;
@@ -1006,8 +1008,6 @@ fn twig_colour(v: VOut) -> vec4<f32> {
     // far off the line, pixels, across its main direction.
     var t = 0.0;
     var off = 0.0;
-    // Which pixel along it, for the dither (a dot: the 4×4 one).
-    var step = bayer(q);
     if d.x == 0 && d.y == 0 {
         // A dot: along the line of sight, or a lone piece of thick wood.
         off = length(vec2<f32>(q - a));
@@ -1016,24 +1016,24 @@ fn twig_colour(v: VOut) -> vec4<f32> {
         if abs(d.x) >= abs(d.y) {
             t = f32(q.x - a.x) / f32(d.x);
             off = f32(q.y - a.y) - t * f32(d.y);
-            step = (TWIG_STEPS[q.x & 7] + 0.5) / 8.0;
         } else {
             t = f32(q.y - a.y) / f32(d.y);
             off = f32(q.x - a.x) - t * f32(d.x);
-            step = (TWIG_STEPS[q.y & 7] + 0.5) / 8.0;
         }
         if t < 0.0 || t > 0.5 { discard; }
         if t == 0.5 && v.living.y == 0u { discard; }
         if off < -0.5 * wide || off >= 0.5 * wide { discard; }
     }
-    let keep = clamp(sqrt(v.albedo.w), TWIG_LEAST, 1.0);
-    if step >= keep { discard; }
+    let cover = clamp(round(v.albedo.w / TWIG_STEP) * TWIG_STEP, TWIG_STEP, 1.0);
     // Bark, lit by its cell's light as a cell's faces are (between a top's
     // and a side's shading: it is round), a little rough.
     let shade = 0.85 * mix(1.0, RAMP[hash4(q.x, q.y, 37, 0) & 7u], 0.3);
     let col = v.albedo.rgb * shown(v.light.rgb) * shade;
-    // (No outline: it would draw every twig as a thick dark line.)
-    return vec4<f32>(col, 0.5);
+    // (Blended over what is behind it. Its alpha marks the pixel as drawn,
+    // the greater of its cover and what was there: in front of the sky,
+    // 0.25 … 0.5 takes no outline, as a thin tuft; a branch a pixel wide
+    // or more, 0.75 … 1, is outlined like solid wood.)
+    return vec4<f32>(col, cover);
 }
 
 @fragment
@@ -1043,7 +1043,9 @@ fn fs_twig(v: VOut) -> SpriteOut {
     out.colour = twig_colour(v);
     let c = vec3<f32>(v.cell.xyz) + vec3<f32>(0.5);
     out.colour = vec4<f32>(hazed(out.colour.rgb, c.x + c.y + c.z, c.z), out.colour.a);
-    out.surface = pack_depth(v.pos.z);
+    // (Not written: the sprites' pass can't blend one target and not
+    // the other on WebGL2, so its write mask is empty.)
+    out.surface = vec4<f32>(0.0);
     return out;
 }
 
@@ -1283,8 +1285,9 @@ fn fs_composite(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
     let c = textureLoad(native, p, 0);
     var rgb = tonemap(scene_at(p) + bloom(p));
     // A dark outline where the world meets the backdrop (alpha 1 = solid;
-    // 0.5 = a figure drawn without a line, which takes none).
-    let edge = c.a < 0.5 && max(max(coverage(p + vec2(1, 0)), coverage(p - vec2(1, 0))),
+    // 0.5 = a figure drawn without a line, which takes none; 0.25 a faint
+    // twig over the sky, which neither takes nor makes one).
+    let edge = c.a < 0.25 && max(max(coverage(p + vec2(1, 0)), coverage(p - vec2(1, 0))),
                                 max(coverage(p + vec2(0, 1)), coverage(p - vec2(0, 1)))) > 0.5;
     if edge { rgb = g.outline.rgb; }
     if g.encode_srgb == 1u { rgb = to_srgb(rgb); }

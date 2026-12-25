@@ -459,7 +459,7 @@ struct Frame {
     smoke: Vec<Sprite>,
     flames: Vec<Sprite>,
     /// Living trees' twigs and branches, half a stick per sprite (see
-    /// `twig_sprites`), drawn before the blocks and tufts.
+    /// `twig_sprites`), drawn after the blocks and tufts.
     twigs: Vec<Sprite>,
     /// Light on visible surfaces lit from outside (summed bands, cells that
     /// glow themselves left out), for the exposure.
@@ -702,7 +702,7 @@ impl Renderer {
         // shows, for the figures (`Native::surface`); smoke and flames,
         // blended, draw into the colour alone, in passes of their own
         // (WebGL2 can't blend one target and not another).
-        let sprite_pipe_from = |vertex: &str, entry: &str, (blend, write): (Option<wgpu::BlendState>, bool), surface: bool| {
+        let sprite_pipe_from = |vertex: &str, entry: &str, (blend, write): (Option<wgpu::BlendState>, bool), surface: bool, surface_mask: wgpu::ColorWrites| {
             device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
                 label: Some(entry),
                 layout: Some(&sprite_pl),
@@ -722,17 +722,25 @@ impl Renderer {
                     compilation_options: Default::default(),
                     targets: &[
                         Some(wgpu::ColorTargetState { format: NATIVE_FORMAT, blend, write_mask: wgpu::ColorWrites::ALL }),
-                        surface.then_some(wgpu::ColorTargetState { format: SURFACE_FORMAT, blend, write_mask: wgpu::ColorWrites::ALL }),
+                        surface.then_some(wgpu::ColorTargetState { format: SURFACE_FORMAT, blend, write_mask: surface_mask }),
                     ][..1 + surface as usize],
                 }),
                 multiview_mask: None,
                 cache: None,
             })
         };
-        let sprite_pipe = |entry: &str, mode: (Option<wgpu::BlendState>, bool), surface: bool| sprite_pipe_from("vs_sprite", entry, mode, surface);
+        let sprite_pipe = |entry: &str, mode: (Option<wgpu::BlendState>, bool), surface: bool| sprite_pipe_from("vs_sprite", entry, mode, surface, wgpu::ColorWrites::ALL);
         let block_pipe = sprite_pipe("fs_block", opaque, true);
-        // Twigs: their own quad round a cell's middle (shader.wgsl `vs_twig`).
-        let twig_pipe = sprite_pipe_from("vs_twig", "fs_twig", opaque, true);
+        // Twigs: their own quad round a cell's middle (shader.wgsl
+        // `vs_twig`), blended over what is behind them, writing depth (so
+        // a figure behind one is hidden) but not the surface.
+        // (Its alpha: the greater of its cover and what was there, the
+        // outline's mark, see `fs_composite`.)
+        let twig_blend = wgpu::BlendState {
+            color: wgpu::BlendComponent { src_factor: wgpu::BlendFactor::SrcAlpha, dst_factor: wgpu::BlendFactor::OneMinusSrcAlpha, operation: wgpu::BlendOperation::Add },
+            alpha: wgpu::BlendComponent { src_factor: wgpu::BlendFactor::One, dst_factor: wgpu::BlendFactor::One, operation: wgpu::BlendOperation::Max },
+        };
+        let twig_pipe = sprite_pipe_from("vs_twig", "fs_twig", (Some(twig_blend), true), true, wgpu::ColorWrites::empty());
         let tuft_pipe = sprite_pipe("fs_tuft", opaque, true);
         let smoke_pipe = sprite_pipe("fs_smoke", over, false);
         let flame_pipe = sprite_pipe("fs_flame", add, false);
@@ -1210,18 +1218,17 @@ impl Renderer {
             pass.set_bind_group(0, &self.sprite_group, &[]);
             pass.set_pipeline(&self.sky_pipe);
             pass.draw(0..3, 0..1);
-            // Twigs first: a block or tuft of the same cell, drawn after
-            // at the same depth, covers them (leaves hide the twig they
-            // grow on; a twig shows in their gaps and between them).
-            if !twig_range.is_empty() {
-                pass.set_vertex_buffer(0, buf.slice(..));
-                pass.set_pipeline(&self.twig_pipe);
-                pass.draw(0..6, twig_range);
-            }
             for (k, (pipe, range)) in [&self.block_pipe, &self.tuft_pipe, &self.smoke_pipe].into_iter().zip(ranges.clone()).enumerate() {
                 // Living figures between the tufts and the smoke, in their own
                 // passes (none: nothing changes); the smoke in a pass of its
                 // own, without the surface target (if there is any).
+                // Twigs after the blocks and tufts, blended over them (a
+                // cell's own leaves, nearer by half a cell, cover its twig).
+                if k == 2 && !twig_range.is_empty() {
+                    pass.set_vertex_buffer(0, buf.slice(..));
+                    pass.set_pipeline(&self.twig_pipe);
+                    pass.draw(0..6, twig_range.clone());
+                }
                 if k == 2 && bones.is_empty() && range.is_empty() { break }
                 if k == 2 {
                     drop(pass);
@@ -1764,7 +1771,7 @@ impl Renderer {
 /// and light, so the leaves of a cell hide the half stick inside it and
 /// the cells in front of it hide it as they hide each other. Drawn as a
 /// dark line of pixels on screen (shader.wgsl `fs_twig`), as wide as the
-/// wood against an art pixel: thinner than one, as a sparser dither.
+/// wood against a pixel: thinner than one, as a fainter unbroken line.
 /// Nothing for a cell drawn as solid (a trunk's wood shows as itself), for
 /// wood off a thin stick's middle line, or outside the dense cells.
 fn twig_sprites(view: &View, twigs: &[fv_draw::Twig], wood: [f32; 3], mean_light: [f32; 3], light_at: &dyn Fn(usize) -> Option<[f32; 3]>, fire_at: &dyn Fn(usize) -> i32) -> Vec<Sprite> {
@@ -1778,7 +1785,8 @@ fn twig_sprites(view: &View, twigs: &[fv_draw::Twig], wood: [f32; 3], mean_light
     // A cell's light as its tuft would be lit (the smoothed light of a seen
     // surface); a cell inside the crown, the mean of its seen neighbours'
     // (one cell's own is a few random packets), else its own; in open air,
-    // where the sim keeps none, the scene's mean light (as falling pieces).
+    // where the sim keeps none, the scene's mean light (as falling pieces):
+    // a stand-in, not the light there.
     let light = |j: usize, c: [i32; 3]| -> [f32; 3] {
         if let Some(l) = light_at(j) { return l }
         let (mut sum, mut n) = ([0.0f32; 3], 0);
