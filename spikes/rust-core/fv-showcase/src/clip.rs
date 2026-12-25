@@ -243,6 +243,13 @@ pub fn run(w: &World, s: Spec) {
     let night = s.name.starts_with("showcase_clip_night");
     let settle: u32 = std::env::var("FV_CLIP_SETTLE").ok().and_then(|v| v.parse().ok()).unwrap_or(if night { 30 } else { 0 });
     if settle > 0 { println!("clip: {settle} frames ({:.2} s) run and drawn before filming, not kept", (settle * s.speed) as f32 / 20.0) }
+    // FV_LIGHT_PROBE rings (lead, 25 Dec): the sim's light per tick over whole
+    // rings round the hearth, flat tops and fire-facing sides, summed over the
+    // first 50 kept frames.
+    const RING_M: [f32; 5] = [1.0, 2.0, 3.0, 4.0, 6.0];
+    const LM_PER_W: [f64; 3] = [80.0, 576.0, 95.0]; // fv-core fire_budget's
+    let mut ring_acc = vec![[(0.0f64, 0u64, 0u64, 0.0f64); 2]; RING_M.len()]; // per ring, [flat, side]: (lux sum, cells, cells lit, most lux)
+    let mut ring_ticks = 0u32;
     for g in 0..frames + settle {
         let keep = g >= settle;
         let f = g.saturating_sub(settle);
@@ -320,8 +327,110 @@ pub fn run(w: &World, s: Spec) {
         if keep && f + 1 == frames && std::env::var("FV_SHOW_ANIMALS").is_ok() {
             for g in &figs { println!("clip: figure {} {:?} {:?} at window ({:.0}, {:.0}, {:.0})", g.id, g.plan, g.hint, g.at[0], g.at[1], g.at[2]) }
         }
+        let first_fig = figs.first().map(|g| g.at);
+        if keep && ring_ticks < 50 { if let Ok(v) = std::env::var("FV_LIGHT_PROBE") {
+            let h: Vec<f32> = v.split(',').filter_map(|t| t.parse().ok()).collect();
+            if h.len() == 2 {
+                let w = &sim.world;
+                let lux_of = |i: usize| (0..3).map(|b| sim.light.incident[i][b] as f64 * 1e-6 / 0.05 / 0.01 * LM_PER_W[b]).sum::<f64>();
+                let mut tick_acc = vec![[(0.0f64, 0u64, 0u64, 0.0f64); 2]; RING_M.len()];
+                for y in 0..w.ny { for x in 0..w.nx {
+                    let (dx, dy) = (x as f32 + 0.5 - h[0], y as f32 + 0.5 - h[1]);
+                    let d = (dx * dx + dy * dy).sqrt() / 10.0;
+                    let Some(r) = RING_M.iter().position(|&m| (d - m).abs() < 0.25) else { continue };
+                    // Flat: the column's top solid cell under open air.
+                    if let Some(z) = (0..w.nz).rev().find(|&z| w.get(x, y, z).substance != fv_core::substance::NONE) {
+                        let l = lux_of(w.idx(x, y, z));
+                        let a = &mut tick_acc[r][0]; a.0 += l; a.1 += 1; if l > 0.0 { a.2 += 1 } a.3 = a.3.max(l);
+                    }
+                    // Side: solid cells whose neighbour toward the fire (the main axis) is air.
+                    let (sx, sy) = if dx.abs() >= dy.abs() { (if dx > 0.0 { -1i32 } else { 1 }, 0) } else { (0, if dy > 0.0 { -1i32 } else { 1 }) };
+                    let (nx2, ny2) = (x as i32 + sx, y as i32 + sy);
+                    if nx2 < 0 || ny2 < 0 || nx2 as usize >= w.nx || ny2 as usize >= w.ny { continue }
+                    for z in 0..w.nz {
+                        if w.get(x, y, z).substance == fv_core::substance::NONE { continue }
+                        if w.get(nx2 as usize, ny2 as usize, z).substance != fv_core::substance::NONE { continue }
+                        let l = lux_of(w.idx(x, y, z));
+                        let a = &mut tick_acc[r][1]; a.0 += l; a.1 += 1; if l > 0.0 { a.2 += 1 } a.3 = a.3.max(l);
+                    }
+                }}
+                let show = |label: &str, acc: &Vec<[(f64, u64, u64, f64); 2]>, ticks: f64| {
+                    for (r, m) in RING_M.iter().enumerate() { for (k, what) in ["flat tops", "fire-facing sides (per cell)"].iter().enumerate() {
+                        let (sum, n, lit, most) = acc[r][k];
+                        if n == 0 { continue }
+                        println!("light probe rings {label}: {m} m {what}: {n} cells, mean {:.4} lux, lit in {:.1} % of cell-ticks, most {:.3} lux", sum / n as f64, 100.0 * lit as f64 / n as f64, most);
+                    }}
+                    let _ = ticks;
+                };
+                if ring_ticks == 0 { show("(one tick)", &tick_acc, 1.0) }
+                for r in 0..RING_M.len() { for k in 0..2 { let (a, t) = (&mut ring_acc[r][k], tick_acc[r][k]); a.0 += t.0; a.1 += t.1; a.2 += t.2; a.3 = a.3.max(t.3) } }
+                ring_ticks += 1;
+                if ring_ticks == 50 { show("(50 ticks)", &ring_acc, 50.0) }
+            }
+        }}
         r.set_living(fv_draw::Living { tick: sim.world.tick, figures: figs, foliage: s.foliage.clone(), ..Default::default() });
         let mut px = r.render(&view, &cam);
+        // FV_LIGHT_PROBE=HX,HY (window cells of the hearth; lead and WO28,
+        // 25 Dec): at the first kept frame, the sim's light and the drawn
+        // brightness on the sleeper (the first figure) and on the ground at 2,
+        // 4, 6 and 8 m from the hearth toward it: on its top grass cell, and on
+        // the nearest bare (non-grass, non-air) top cell. Run with and without
+        // the fire to split fire from moon.
+        if keep && f == 0 { if let Ok(v) = std::env::var("FV_LIGHT_PROBE") {
+            let h: Vec<f32> = v.split(',').filter_map(|t| t.parse().ok()).collect();
+            let (nx, ny, nz) = (view.nx, view.ny, view.nz);
+            let at = |x: usize, y: usize, z: usize| &view.cells[(z * ny + y) * nx + x];
+            let top = |x: usize, y: usize| (0..nz).rev().find(|&z| at(x, y, z).kind != fv_core::view::AIR);
+            // Drawn: mean luminance of the 3×3 art pixels round the cell's top face.
+            let (pw, ph) = (width as f32, height as f32);
+            let drawn = |x: f32, y: f32, z: f32| -> f32 {
+                let (cx, cy, cz) = (cam.centre[0] as f32, cam.centre[1] as f32, cam.centre[2] as f32);
+                let k = cam.scale as f32;
+                let sx = pw / 2.0 + 2.0 * ((x - cx) - (y - cy)) * k;
+                let sy = ph / 2.0 + ((x - cx) + (y - cy) - 2.0 * (z - cz)) * k;
+                let (mut sum, mut n) = (0.0f32, 0);
+                for dy in -1..=1 { for dx in -1..=1 {
+                    let (qx, qy) = (sx as i32 + dx * k as i32, sy as i32 + dy * k as i32);
+                    if qx >= 0 && qy >= 0 && (qx as u32) < width && (qy as u32) < height {
+                        let o = ((qy as u32 * width + qx as u32) * 4) as usize;
+                        sum += 0.2126 * px[o] as f32 + 0.7152 * px[o + 1] as f32 + 0.0722 * px[o + 2] as f32; n += 1;
+                    }
+                }}
+                if n > 0 { sum / n as f32 } else { -1.0 }
+            };
+            let sleeper = first_fig;
+            if let (Some(sl), true) = (sleeper, h.len() == 2) {
+                let (hx, hy) = (h[0], h[1]);
+                let (dx, dy) = (sl[0] - hx, sl[1] - hy);
+                let d = (dx * dx + dy * dy).sqrt().max(1e-3);
+                println!("light probe: hearth window ({hx},{hy}), sleeper at ({:.1},{:.1},{:.1}), {:.2} m off", sl[0], sl[1], sl[2], d / 10.0);
+                // The sleeper: the view's light in the air cells it lies in, and the drawn body.
+                let (sx, sy) = (sl[0] as usize, sl[1] as usize);
+                let sz = top(sx, sy).map_or(0, |z| z + 1);
+                let l = at(sx, sy, sz.min(nz - 1)).light;
+                println!("light probe: sleeper: sim light in its cell {:.5} W/m² (r {:.5} g {:.5} b {:.5}); drawn luminance {:.1}", l[0] + l[1] + l[2], l[0], l[1], l[2], drawn(sl[0], sl[1], sl[2] + 1.0));
+                for m in [2.0f32, 4.0, 6.0, 8.0] {
+                    let (x, y) = (hx + dx / d * m * 10.0, hy + dy / d * m * 10.0);
+                    let (xi, yi) = (x.round() as usize, y.round() as usize);
+                    if xi >= nx || yi >= ny { continue }
+                    let mut grass = None; let mut bare = None;
+                    for r in 0..6i32 { for oy in -r..=r { for ox in -r..=r {
+                        let (qx, qy) = (xi as i32 + ox, yi as i32 + oy);
+                        if qx < 0 || qy < 0 || qx as usize >= nx || qy as usize >= ny { continue }
+                        if let Some(z) = top(qx as usize, qy as usize) {
+                            let c = at(qx as usize, qy as usize, z);
+                            if c.substance == fv_core::substance::GRASS { grass.get_or_insert((qx as usize, qy as usize, z)); } else { bare.get_or_insert((qx as usize, qy as usize, z)); }
+                        }
+                    }}}
+                    for (what, c) in [("grass", grass), ("bare ground", bare)] {
+                        if let Some((cx, cy, cz)) = c {
+                            let l = at(cx, cy, cz).light;
+                            println!("light probe: {m} m, {what} at ({cx},{cy},{cz}) {}: sim light {:.5} W/m² (r {:.5} g {:.5} b {:.5}); drawn luminance {:.1}", sim.world.subs[at(cx, cy, cz).substance as usize].name, l[0] + l[1] + l[2], l[0], l[1], l[2], drawn(cx as f32 + 0.5, cy as f32 + 0.5, cz as f32 + 1.0));
+                        }
+                    }
+                }
+            } else { println!("light probe: no figure in the window, or FV_LIGHT_PROBE not HX,HY") }
+        }}
         if let Some(wx) = &s.weather { fv_render::weather::overlay(&mut px, width, height, &cam, wx, f as f64 / 20.0) }
         let mut img = vec![0u8; (width * (height + band) * 4) as usize];
         img[..px.len()].copy_from_slice(&px);
