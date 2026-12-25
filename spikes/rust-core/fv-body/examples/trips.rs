@@ -31,7 +31,7 @@ fn main() {
         let mut k = 0u64;
         for t in 0..6_000u64 {
             let b = &mut bodies.list[0];
-            b.light = sight::STARS;
+            (b.light, b.seen.last) = (sight::STARS, sight::STARS);
             if matches!(b.mode, Mode::Stand) {
                 k += 1;
                 let r = fv_core::rng::hash(seed, 1, k, 0);

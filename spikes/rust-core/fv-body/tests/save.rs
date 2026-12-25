@@ -362,7 +362,7 @@ fn bad_input_is_refused() {
     bs.list[0].active_sum = 0x0123_4567_89ab_cdef_0123;
     bs.list[1].asleep = true;
     let bytes = encode(&bs);
-    assert_eq!(&bytes[..4], b"FVBS");
+    assert_eq!(&bytes[..4], b"FVBT");
     // Every truncation.
     for n in 0..bytes.len() { assert!(decode(&bytes[..n]).is_err(), "{n} bytes") }
     // A trailing byte.
@@ -528,6 +528,8 @@ fn the_digest_sees_every_field() {
     with(&|b| b.dries = true);
     with(&|b| b.eyes = true);
     with(&|b| b.list[0].light = 0);
+    with(&|b| b.list[0].seen.ticks = 1);
+    with(&|b| b.list[0].stumbles = 1);
     with(&|b| b.list[0].toward = Some([0, 1000]));
     with(&|b| b.list[0].thirst = 1);
     with(&|b| b.list[0].bladder = 1);

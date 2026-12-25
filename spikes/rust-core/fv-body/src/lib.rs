@@ -445,7 +445,12 @@ impl Bodies {
             // is done at the weight it then has; and before its skin sheds
             // heat, which the breath carries off too (`give_heat`, below).
             if tick % HEAT_EVERY == 0 { breath::take_up_water(b); let air = air_cells(b, sim); let burnt = breath::breathe(b, sim, &air); if self.dries { water::lose(b, sim, burnt, &air); urine::kidneys(b, sim, &mut self.wetted, &mut self.soaked_q, &mut self.pours) } }
-            if self.eyes && tick % sight::LOOKS_EVERY == 0 { sight::look(b, sim) }
+            // (With `eyes` off it sees all there is.)
+            if self.eyes { sight::look(b, sim) } else if b.light != sight::BRIGHT || b.seen != Default::default() || b.stumbles > 0 {
+                sight::sees_by(b, sight::BRIGHT);
+                (b.seen, b.stumbles) = (Default::default(), 0);
+            }
+            b.stumbles = sight::stumbling(b);
             marks.push(b.store);
             // Walking and climbing are paid tick by tick: a tick the store
             // can't pay for doesn't happen (see below).

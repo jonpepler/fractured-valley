@@ -88,7 +88,7 @@ use fv_core::world::World;
 /// both fit (every walking tick's numbers do): the same answer as 128-bit
 /// division, a fraction of the cost, most of all in wasm.
 #[inline]
-fn div(a: i128, b: i128) -> i128 {
+pub(crate) fn div(a: i128, b: i128) -> i128 {
     if let (Ok(x), Ok(y)) = (i64::try_from(a), i64::try_from(b)) {
         if y != 0 && !(x == i64::MIN && y == -1) { return (x / y) as i128 }
     }
@@ -144,7 +144,7 @@ pub fn stride(v: i64, leg: i64) -> i64 {
 /// Body `b`'s stride at `v`: [`stride`], a person's shorter in the dark (`sight`).
 pub fn stride_of(b: &Body, v: i64) -> i64 {
     let l = stride(v, b.build.leg);
-    if b.light >= crate::sight::BRIGHT { l } else { l * (1_000_000 - 65 * crate::sight::dark(b.light)) / 1_000_000 }
+    if b.light >= crate::sight::BRIGHT { l } else { l * (1_000_000 - 91 * crate::sight::dark(b.light)) / 1_000_000 }
 }
 
 /// One stride in [`Gait`] units (phases, offsets, duty factors).
@@ -418,8 +418,15 @@ pub fn face(f: [i64; 2], to: [i64; 2]) -> [i64; 2] {
 /// stop in the way that is left, with a fifth of its grip to spare, and less the
 /// more it faces away, so it never circles a goal beside it. Its velocity goes toward that by [`grip`] at most.
 pub fn steer(b: &Body, goal: [i64; 2], speed: i64) -> ([i64; 2], [i64; 2], bool) {
+    steer_as(b, goal, speed, b.stumbles)
+}
+
+/// [`steer`], stumbling for so many more ticks (`sight`).
+fn steer_as(b: &Body, goal: [i64; 2], speed: i64, stumbles: u32) -> ([i64; 2], [i64; 2], bool) {
     // Turning on the spot.
     if let Some(to) = b.toward { let f = face(b.facing, to); return ([0; 2], f, f == to) }
+    // Catching itself (`sight`).
+    let speed = if stumbles > 0 { speed.min(crate::sight::FEELS) } else { speed };
     let here = [b.pos[0], b.pos[1]];
     let (dir, dist) = toward(here, goal, 1000);
     let v = [b.vel[0], b.vel[1]];
@@ -448,7 +455,7 @@ pub(crate) fn next_way(b: &Body) -> Option<([i64; 2], [i64; 2])> {
     let Mode::Walk { goal, speed } = b.mode else { return (b.mode == Mode::Stand).then_some(([0; 2], b.facing)) };
     // (Braked: it stops now, `Bodies::step`.)
     if b.next.is_some() && b.toward.is_none() && stops_at(b).is_none() { return Some(([0; 2], b.facing)) }
-    let (v, f, _) = steer(b, goal, speed);
+    let (v, f, _) = steer_as(b, goal, speed, crate::sight::stumbling(b));
     Some((v, f))
 }
 
@@ -476,7 +483,7 @@ pub fn travel(b: &Body, d: i64) -> i64 {
 }
 
 /// Its speed over the ground, µm/tick.
-fn over_ground(b: &Body) -> i64 { sqrt_floor(b.vel[0] as i128 * b.vel[0] as i128 + b.vel[1] as i128 * b.vel[1] as i128) as i64 }
+pub(crate) fn over_ground(b: &Body) -> i64 { sqrt_floor(b.vel[0] as i128 * b.vel[0] as i128 + b.vel[1] as i128 * b.vel[1] as i128) as i64 }
 
 /// The way a foot `along` and `across` (to the left) of its middle, µm, reaches as
 /// it steps, forward and to the left, ‰ of the stride's reach: straight ahead when
@@ -520,7 +527,7 @@ pub fn cost(b: &Body, d: i64, dz: i64, speed: i64) -> i128 {
     // q = mJ/kg/m × kg × m: mJ·µg·µm × 1e-3·1e-9·1e-6 J / 2e-19 = ×5.
     let met = (cost_mj.max(0) as i128) * b.mass() as i128 * d as i128 * 5;
     // (More in the dark: `sight`.)
-    let met = if b.light >= crate::sight::BRIGHT { met } else { met + (met + crate::tee::resting_q(b)) * 110 * crate::sight::dark(b.light) as i128 / 1_000_000 };
+    let met = if b.light >= crate::sight::BRIGHT { met } else { met + (met + crate::tee::resting_q(b)) * 150 * crate::sight::dark(b.light) as i128 / 1_000_000 };
     // The legs never do more work against gravity than the cost pays for.
     met.max(potential(b.mass(), dz))
 }
@@ -558,16 +565,10 @@ pub fn step(b: &mut Body, w: &World, goal: [i64; 2], speed: i64) -> Option<Outco
     b.phase = div(b.phase as i128 * stride_of(b, speed) as i128, was.max(1) as i128) as i64;
     let going = over_ground(b);
     advance(b, w, t.to, t.z, speed);
-    // A step it didn't see: it catches itself and stops, or goes down (`sight`).
-    // (Braking already, it is catching itself.)
-    if t.stop.is_none() && b.next.is_none() && crate::sight::trips(b, w, going, [here, t.to], [z0, t.z]) {
+    // A step it didn't see: it catches itself, or goes down (`sight`).
+    if t.stop.is_none() && b.stumbles == 0 && crate::sight::trips(b, w, going, here, t.to, z0) {
         let fell = crate::sight::falls(b, going) && crate::collapse::start(b, w, w.tick);
-        if !fell {
-            match stops_at(b) {
-                Some(goal) => { b.mode = Mode::Walk { goal, speed }; b.next = Some(crate::Act::Stand) }
-                None => stop(b, w),
-            }
-        }
+        if !fell { b.stumbles = crate::sight::CATCHES + 1 }
         return Some(Outcome::Tripped { fell });
     }
     match t.stop {

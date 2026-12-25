@@ -2,17 +2,22 @@
 //! on (WO24): walking in the dark costs more, with shorter steps, and a step up
 //! that isn't seen trips it. No dice: what trips is a real step in real dark.
 //!
-//! - **The light** ([`Body::light`], µlux): what arrives on the ground cells round
-//!   its feet ([`around`]), smoothed over about five seconds \[U\]: moonlight comes
-//!   to a cell a packet at a time, so one tick of one cell is mostly nothing. Where
-//!   the ground has no light of its own (held coarse, or not loaded), the open sky's.
+//! - **The light** ([`Body::light`], µlux): what arrives on the ground within 40 cm of
+//!   its feet ([`around`]), over the last 8 to 16 seconds \[U\] ([`SPELL`]): dim
+//!   light, a fire's or the moon's, comes to a cell a packet at a time, each a flash of
+//!   lux, so it takes several to tell. Light like day's it sees by at once, and coming
+//!   in from it, by what there is from then on. (So at first, by few flashes: it can miss a
+//!   step that it would see a few seconds later.) Where the ground has no light of its
+//!   own (held coarse, or not loaded), the open sky's; under a roof or a tree a
+//!   hundredth of it \[U\].
 //! - **Stars.** The engine has none: a moonless night is exactly dark. So open sky
 //!   over it gives at least [`STARS`]; under a roof or a tree it doesn't.
-//! - **Effort and steps** ([`dark`]). In full dark a walker spends 11 % more, its
-//!   rest counted (they measured all the oxygen breathed), with steps 6.5 % shorter:
-//!   blindfolded against by a headlamp, at 4 km/h on a road (Norrbrand et al. 2023,
-//!   Mil. Med. 188:e3118; 6–7 %). (On a treadmill going 2.3° up, against a lit
-//!   room, 20 % and 9 %: the same authors, 188:e2010.) None from 2 lux up, where
+//! - **Effort and steps** ([`dark`]). In full dark a walker spends 15 % more to the
+//!   metre, its rest counted (they measured all the oxygen breathed), with steps 9 %
+//!   shorter: nine cadets blindfolded on a hilly forest trail, against by a headlamp,
+//!   at 4 km/h (Norrbrand et al. 2023, Mil. Med. 188:e3118, PMC10464875; lit steps 10 %
+//!   longer. On a gravel road 11 % and 7). (On a treadmill going 2.3° up, against a
+//!   lit room, 20 % and 9: the same authors, 188:e2010.) None from 2 lux up, where
 //!   seeing obstacles stops getting better (Uttley et al. 2017); in between by the
 //!   logarithm of the light \[U\].
 //! - **What it notices** ([`sees`]). Young adults noticed half the time an obstacle
@@ -26,14 +31,19 @@
 //!   foot (Fotios & Uttley 2018, Lighting Res. Technol. 50:390, figure 3); a step
 //!   here is at least 50. The ground is whole cells, so a gentle slope is a flight
 //!   of them: up to 10 cm ([`SLOPE`]) up onto the same stuff is taken for that and
-//!   trips nobody; onto other stuff (a log, a hearthstone), or higher, is a step. (Under the grass:
-//!   that gives.) Going no faster than [`FEELS`] \[U\] it feels its way and
+//!   trips nobody; onto other stuff (a log, a hearthstone), or higher, is a step;
+//!   but on steeper ground, felt over the last half metre, 10 cm more than it has been
+//!   rising is slope too. (Under the grass: that gives.) Going no faster than [`FEELS`] \[U\] it feels its way and
 //!   doesn't trip.
 //! - **Stumble or fall.** It has one step to catch itself in. Its weight runs on for
 //!   v / √(g / leg); past a leg's length \[U\] it can't, and goes down (`collapse`):
-//!   above √(g·leg), 3 m/s for a man. So walkers stumble, braking with all their
-//!   grip ([`crate::walk::stops_at`]), and runners fall. [`crate::Outcome::Tripped`].
+//!   above √(g·leg), 3 m/s for a man. So walkers stumble and runners fall.
+//!   [`crate::Outcome::Tripped`]. Stumbling, it slows as hard as it can to where it
+//!   feels its way, whatever it is told, for [`CATCHES`] or until it is down to that,
+//!   and then goes on as it was going: whether to stop is its mind's to choose.
 //!
+//! Gap (25 Dec 2026, owner engine; `eyes` waits for it): faint light goes through
+//! grass without a mark, so a moonlit meadow looks dark (`tests/dark.rs`).
 //! Gaps (25 Dec 2026, owner WO24): a real ledge 10 cm high or less, of the same stuff
 //! as the ground, trips nobody (above); people only, not animals, and none carrying somebody; no harm
 //! from the fall (landings have no force yet); an unseen step down does nothing;
@@ -41,7 +51,7 @@
 //! who leaves a fire sees little at first); an overcast night, darker, is as a clear one;
 //! the old see worse at 0.2 lux (8.35 mm).
 
-use crate::body::{Body, Plan};
+use crate::body::{Body, Mode, Plan};
 use crate::ground;
 use crate::units::*;
 use fv_core::sim::Sim;
@@ -55,9 +65,19 @@ pub const BRIGHT: i64 = 2_000_000;
 pub const STARS: i64 = 800;
 /// No faster than this it feels its way, µm/tick \[U\].
 pub const FEELS: i64 = mm_s(500);
-/// How often it looks, ticks, and the share of what it sees anew that it takes in.
-pub const LOOKS_EVERY: u64 = 4;
-const TAKES_IN: i64 = 25;
+/// How long it takes in what it sees, ticks (8 s \[U\]): what it goes by is the mean
+/// of the last such spell, giving way to this one's.
+pub const SPELL: i64 = 160;
+/// How often it looks when it isn't walking, ticks.
+const LAZY: i64 = 4;
+/// How far round its feet it looks, µm.
+const ROUND: i64 = 400_000;
+/// Light like day's, µlux, which it sees by at once.
+const DAY: i64 = 100_000_000;
+/// How far back it feels the slope it is on, µm.
+const FELT: i64 = 500_000;
+/// How long it takes to catch itself, ticks: half a second, a step \[U\].
+pub const CATCHES: u32 = 10;
 /// The highest rise onto the same stuff that is a slope, not a step, µm: the
 /// coarsest cell's height, so that a hillside is the same at any cell size.
 pub const SLOPE: i64 = 100_000;
@@ -90,7 +110,7 @@ pub fn dark(light: i64) -> i64 {
 pub fn around(sim: &Sim, b: &Body) -> i64 {
     let w = &sim.world;
     let c = b.feet_cell();
-    let r = cells_floor(200_000);
+    let r = cells_floor(ROUND);
     let (mut sum, mut n) = (0i128, 0i128);
     for y in c[1] - r..=c[1] + r { for x in c[0] - r..=c[0] + r {
         if !ground::inside_xy(w, x, y) { continue }
@@ -103,36 +123,85 @@ pub fn around(sim: &Sim, b: &Body) -> i64 {
     let lit = if n > 0 { (sum / n) as i64 } else { 0 };
     if lit >= needs(CELL) { return lit }
     // Under the open sky?
-    if (c[2] + b.build.rows()..w.nz as i64).any(|z| ground::solid(w, [c[0], c[1], z])) { return lit }
+    let roofed = (c[2] + b.build.rows()..w.nz as i64).any(|z| ground::solid(w, [c[0], c[1], z]));
+    if roofed && n > 0 { return lit }
     let sky = &sim.sky;
     let moon = sky.moon_uw_m2.max(0) as i128 * (-sky.moon_dir[2]).max(0) as i128 >> 16;
     let sky = if n > 0 { 0 } else { ((fv_core::rad::daylight_w_m2(sky) as i128 * 1_000_000 + moon) * SKY_ULUX as i128) as i64 };
-    lit.max(sky).max(STARS)
+    if roofed { sky / 100 } else { lit.max(sky).max(STARS) }
 }
 
-/// Its eyes, once every [`LOOKS_EVERY`] ticks.
+/// Its eyes, every tick as it walks; else every [`LAZY`].
 pub(crate) fn look(b: &mut Body, sim: &Sim) {
     if b.build.plan != Plan::Biped { return }
+    let ticks = if matches!(b.mode, Mode::Walk { .. }) { 1 } else if sim.world.tick % LAZY as u64 == 0 { LAZY } else { return };
     let now = around(sim, b);
-    // (Down from bright light a quarter at a time: that has no noise.)
-    b.light = if now >= BRIGHT { now } else if b.light > 1_000_000 && now < b.light / 4 { b.light / 4 }
-        else { let by = now - b.light; b.light + if by.abs() < TAKES_IN { by } else { by / TAKES_IN } };
+    let s = &mut b.seen;
+    let light = if now >= DAY { *s = Seen { last: now, ..Seen::default() }; now } else {
+        // (In from the day: what it saw by there tells it nothing here.)
+        if s.last >= DAY { *s = Seen::default() }
+        (s.sum, s.ticks) = (s.sum + now * ticks, s.ticks + ticks);
+        let light = if s.last < 0 { s.sum / s.ticks } else { (s.last * SPELL + s.sum) / (SPELL + s.ticks) };
+        if s.ticks >= SPELL { *s = Seen { last: s.sum / s.ticks, ..Seen::default() } }
+        light
+    };
+    sees_by(b, light);
 }
 
-/// Whether body `b`, going at `v` µm/tick from `ways[0]` on support row `rows[0]` to
-/// `ways[1]` on `rows[1]`, trips on a step up it doesn't see.
-pub(crate) fn trips(b: &Body, w: &World, v: i64, ways: [[i64; 2]; 2], rows: [i64; 2]) -> bool {
-    if b.build.plan != Plan::Biped || rows[1] <= rows[0] || v <= FEELS || b.light >= needs(CELL) { return false }
-    // What is under each, below the grass and leaves that give underfoot.
-    let [from, to] = [0, 1].map(|k| {
-        let of = |z: i64| w.get(ways[k][0].div_euclid(CELL) as usize, ways[k][1].div_euclid(CELL) as usize, z as usize).substance;
-        let mut z = rows[k];
-        while z > 0 && matches!(of(z), GRASS | LEAVES) { z -= 1 }
-        (z, of(z))
-    });
-    let up = to.0 - from.0;
-    // Onto the same stuff, a slope in whole cells (module docs).
-    up > 0 && (up * CELL > SLOPE || from.1 != to.1) && !sees(b.light, up * CELL)
+/// It sees by `light` from now on: its stride changes with it, and it keeps its place in it.
+pub(crate) fn sees_by(b: &mut Body, light: i64) {
+    let of = |light| (1_000_000 - 91 * dark(light)) as i128;
+    b.phase = crate::walk::div(b.phase as i128 * of(light), of(b.light)) as i64;
+    b.light = light;
+}
+
+/// How many more ticks it stumbles for, from the next: [`CATCHES`] ending no sooner than
+/// it is down to the speed it feels its way at.
+pub(crate) fn stumbling(b: &Body) -> u32 {
+    if b.stumbles == 1 && matches!(b.mode, Mode::Walk { .. }) && crate::walk::over_ground(b) > FEELS { 1 } else { b.stumbles.saturating_sub(1) }
+}
+
+/// What a body's eyes have taken in ([`look`]): this spell's light so far, µlux summed
+/// over `ticks`, and the last one's mean (−1: none yet).
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
+pub struct Seen { pub sum: i64, pub ticks: i64, pub last: i64 }
+impl Default for Seen { fn default() -> Seen { Seen { sum: 0, ticks: 0, last: -1 } } }
+
+/// Whether body `b`, going at `v` µm/tick from `here`, over support row `z0`, to `to`,
+/// trips on a step up it doesn't see.
+pub(crate) fn trips(b: &Body, w: &World, v: i64, here: [i64; 2], to: [i64; 2], z0: i64) -> bool {
+    if b.build.plan != Plan::Biped || v <= FEELS || b.light >= needs(CELL) { return false }
+    let cols = ground::columns(here, to);
+    if cols.len() < 2 { return false }
+    // (Under the lowest cell is the world's floor, ground of its own kind.)
+    let of = |c: [i64; 2], z: i64| if z < 0 { u8::MAX } else { w.get(c[0] as usize, c[1] as usize, z as usize).substance };
+    // The ground of a column whose support is row `z`: below the grass and leaves that
+    // give underfoot; and what it is.
+    let ground = |c: [i64; 2], mut z: i64| { while z > 0 && matches!(of(c, z), GRASS | LEAVES) { z -= 1 } (z, of(c, z)) };
+    let (up, down) = (b.build.up_rows(), b.build.down_rows());
+    let mut z = z0;
+    let mut was = ground(cols[0], z);
+    // How the ground has risen under it over the last half metre, µm a column: back the
+    // way it faces, as far as it could have walked.
+    let back = ground::columns(here, [0, 1].map(|k| here[k] - b.facing[k] * FELT / 1000));
+    let (mut n, mut first, mut from) = (0, was.0, z0);
+    for &c in &back[1..] {
+        if !ground::inside_xy(w, c[0], c[1]) { break }
+        let Some(s) = ground::support(w, c[0], c[1], from, down, up) else { break };
+        (n, first, from) = (n + 1, ground(c, s).0, s);
+    }
+    let rose = (was.0 - first).max(0) * CELL / n.max(1);
+    for &c in &cols[1..] {
+        let Some(s) = ground::support(w, c[0], c[1], z, up, down) else { return false };
+        z = s;
+        let now = ground(c, z);
+        let rise = (now.0 - was.0) * CELL;
+        // Onto the same stuff, a slope in whole cells (module docs), going on as it was.
+        let slope = if now.1 == was.1 { rose + SLOPE } else { 0 };
+        if rise > slope && !sees(b.light, rise) { return true }
+        was = now;
+    }
+    false
 }
 
 /// Whether it is going too fast to catch itself (module docs).
