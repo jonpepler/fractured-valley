@@ -156,8 +156,17 @@ pub const RABBIT_DEATH_PM: (i64, i64) = (6, 4);
 /// **How many of the rabbits that die lie above ground** (per mille), as carcasses [D]: about half. 47 % of 229 deaths were found in fenced Dutch
 /// dunes, 1978-79 (Drees 1988, thesis, Leiden, p. 127 [S, read by a helper]), the least it can be, since some were carried off; and 50.5 % (42-63) of
 /// those a disease killed in a Portuguese enclosure, burrows not searched (Jiménez-Ruiz et al. 2023, doi 10.1155/2023/3451338 [S, read by a helper]).
-/// The rest go into the ground where they lived. **Named gap:** in the dunes 82 % of a snowy winter's dead were found and 24 % of an autumn's.
+/// The rest go into the ground where they lived. (In snow, `RABBIT_SNOW_SURFACE_PM`. In autumn 24 % were found: not used.)
 pub const RABBIT_SURFACE_PM: i64 = 500;
+/// **Rabbits under snow.** From this depth on (cm) the grass is out of their reach and they live on twigs and bark [U: that they turn to bark over
+/// lying snow is documented (Forestry Commission Practice Note 2), no depth was found; to be sourced by 10 January 2027].
+pub const RABBIT_SNOW_CM: i64 = 5;
+/// What a day of it kills (per mille), on top of `RABBIT_DEATH_PM` [D]: in Dutch dunes 72 % died from December to March 1978-79, with 36 days of
+/// snow cover, against 34 % in two winters without (Drees 1988, p. 125 [S, read by a helper], 89, 32 and 29 deaths): 1.273 less 0.416, over 36.
+/// (The adults lost 225 g of 1,700 in it, about twice their fat. Here each keeps its weight: `tests/voles.rs`, `rabbits_grow_thin_under_snow`.)
+pub const RABBIT_SNOW_DEATH_PM: i64 = 24;
+/// And how many of a snowy winter's dead lie above ground (per mille): 82 % were found from November to March of that winter (p. 127).
+pub const RABBIT_SNOW_SURFACE_PM: i64 = 820;
 /// `Carcass::species` of a rabbit, after the four species with minds (`species::ALL`).
 pub const RABBIT_BODY: u8 = 4;
 /// Upkeep: a rabbit eats about 5 % of its live mass a day in dry grass and herbs [U], 200 ‰ of its
@@ -477,6 +486,7 @@ impl Valley {
     /// One day's plant, field and decay update, run at midnight of day-of-year `doy` in `year`. Gives the tiles where a rabbit died above ground today: `Sim` lays them out (`Sim::lay_rabbit`).
     pub fn day(&mut self, year: u32, doy: u32) -> Vec<usize> {
         let mut rabbits_dead = vec![];
+        let snow_cm = self.snow.cm;
         let s = SEASON[month_of(doy)];
         // The year's seed, in thousandths of an average crop: the trees' and the ground plants' apart, since grass and weeds set seed in years
         // when beech and oak fail. The trees swing from nothing to double [U: beech is more often near nothing or full; how often it fails is
@@ -623,20 +633,24 @@ impl Valley {
                 let born = if breeding { dither((t.rabbits + rk / 100) as i128 * RABBIT_BIRTH_PM as i128 * (rk - t.rabbits).max(0) as i128, 1000 * rk as i128, ti, 0x7ab1) } else { 0 };
                 let upkeep = dither(t.rabbits as i128 * RABBIT_UPKEEP_PM as i128, 1000, ti, 0x7ab2);
                 let need = upkeep + born * 10;
-                let have = t.veg[0] + t.veg[4];
+                // (Grass and seed; under snow twigs, shoots and bark.)
+                let covered = snow_cm >= RABBIT_SNOW_CM;
+                let eats: &[usize] = if covered { &[1, 2, 3] } else { &[0, 4] };
+                let have: i64 = eats.iter().map(|&k| t.veg[k]).sum();
                 let got = need.min(have);
                 let mut left = got;
-                for k in [0usize, 4] { let e = left.min(t.veg[k]); t.veg[k] -= e; left -= e; }
+                for &k in eats { let e = left.min(t.veg[k]); t.veg[k] -= e; left -= e; }
                 let made = if got >= need { born } else { (got - upkeep.min(got)) / 10 };
                 t.rabbits += made;
                 air += got - made;
                 heat += got * Sub::Plant.energy() - made * Sub::Lean.energy();
-                let starve = if got < upkeep && upkeep > 0 { t.rabbits * (upkeep - got) / upkeep / 10 } else { 0 };
+                let starve = if covered { dither(t.rabbits as i128 * RABBIT_SNOW_DEATH_PM as i128, 1000, ti, 0x7ab7) }
+                    else if got < upkeep && upkeep > 0 { t.rabbits * (upkeep - got) / upkeep / 10 } else { 0 };
                 let natural = dither(t.rabbits as i128 * rabbit_pm(doy) as i128 * rabbit_left, 1_000_000_000, ti, 0x7ab3);
                 t.rabbit_taken = 0;
                 let d = (natural + starve).min(t.rabbits);
                 // Above ground they die whole, one here and there: as often as makes up their share of the day's deaths.
-                let above = d * RABBIT_SURFACE_PM / 1000;
+                let above = d * if covered { RABBIT_SNOW_SURFACE_PM } else { RABBIT_SURFACE_PM } / 1000;
                 if (hash(seed, year as u64 * YEAR_D as u64 + doy as u64, ti as u64, 0x7ab5) % RABBIT_MG as u64) < above as u64 { rabbits_dead.push(ti); }
                 let d = d - above;
                 t.rabbits -= d; t.litter.0[Sub::Lean as usize] += d;

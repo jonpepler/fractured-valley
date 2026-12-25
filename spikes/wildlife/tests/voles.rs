@@ -109,26 +109,52 @@ fn rabbits_that_die_leave_carcasses() {
     assert_eq!(back.valley.carcasses.iter().filter(|c| c.species == RABBIT_BODY).count(), s.valley.carcasses.iter().filter(|c| c.species == RABBIT_BODY).count());
 }
 
-/// Rabbits go hungry when deep snow covers the grass: they scrape through a little, turn to bark and twigs, and lose weight. Now they graze through
-/// any depth, so the winter of 1962/63 kills none of them, and foxes find none.
+/// Deep snow starves rabbits: with the grass covered they live on twigs and bark, and 24 in a thousand more die each day (`world::RABBIT_SNOW_DEATH_PM`).
+/// (They once grazed through any depth, so the winter of 1962/63 killed none, and foxes found none.)
+#[test]
+fn deep_snow_starves_rabbits() {
+    use fv_wildlife::{climate::Winter, units::DAY, world::RABBIT_BODY};
+    let january = |winter: Winter| {
+        let mut s = Sim::new(5, 200, 200);
+        s.sw.winter = winter;
+        // 1 January 1963, with 12 to 35 cm lying for the four weeks after it.
+        s.tick += 365 * DAY;
+        s.close_books();
+        let mut nobody = fv_wildlife::brain::MindBrain::new();
+        let mut dead = std::collections::BTreeSet::new();
+        for _ in 0..28 {
+            for _ in 0..DAY { s.step(&mut nobody); }
+            dead.extend(s.valley.carcasses.iter().filter(|c| c.species == RABBIT_BODY).map(|c| c.id));
+        }
+        assert_eq!((s.mass_gap(), s.energy_gap()), (0, 0));
+        (s.valley.tiles.iter().map(|t| t.rabbits).sum::<i64>() as f64 / 1e6, dead.len())
+    };
+    let ((bare, few), (snow, many)) = (january(Winter::None), january(Winter::Lyneham));
+    println!("rabbits after January: {bare:.0} kg and {few} carcasses on bare ground, {snow:.0} kg and {many} under snow");
+    // Four weeks at 24 per mille leave 0.51 of what there would have been.
+    assert!((0.47..0.56).contains(&(snow / bare)), "deep snow leaves {:.2} of the rabbits", snow / bare);
+    assert!(many > 4 * few, "and their bodies lie about: {many}, against {few}");
+}
+
+/// Rabbits grow thin under snow: Dutch dune adults lost 225 g of about 1,700 from December to February, 36 days of it under snow (Drees 1988). Now
+/// the field keeps mass and not numbers, so those that live are as heavy as ever, and their bodies feed a fox as much.
 ///
 /// Known gap, expected to fail: `fv-soak/known-gaps/wo26-wildlife.tsv`.
 #[test]
-#[should_panic(expected = "deep snow takes nothing from the rabbits")]
-fn deep_snow_starves_rabbits() {
-    use fv_wildlife::climate::Winter;
-    let january = |winter: Winter| {
-        let mut s = Sim::new(5, 100, 100);
-        s.sw.winter = winter;
-        // 1 January 1963, with 22 to 35 cm lying for the four weeks after it.
-        s.tick += 365 * fv_wildlife::units::DAY;
-        s.close_books();
-        let mut nobody = fv_wildlife::brain::MindBrain::new();
-        for _ in 0..28 * fv_wildlife::units::DAY { s.step(&mut nobody); }
-        s.valley.tiles.iter().map(|t| t.rabbits).sum::<i64>() / 1_000_000
+#[should_panic(expected = "rabbits keep their weight through the snow")]
+fn rabbits_grow_thin_under_snow() {
+    use fv_wildlife::{climate::Winter, units::DAY, world::RABBIT_BODY};
+    let mut s = Sim::new(5, 200, 200);
+    s.sw.winter = Winter::Lyneham;
+    s.tick += 365 * DAY;
+    s.close_books();
+    let mut nobody = fv_wildlife::brain::MindBrain::new();
+    // The heaviest that died in the last three days, by when: 1 to 28 January 1963.
+    let mut heaviest = |days: u32| {
+        for _ in 0..days * DAY { s.step(&mut nobody); }
+        s.valley.carcasses.iter().filter(|c| c.species == RABBIT_BODY && s.tick - c.died <= 3 * DAY).map(|c| c.start).max().expect("some died")
     };
-    let (bare, snow) = (january(Winter::None), january(Winter::Lyneham));
-    println!("rabbits after January: {bare} kg on bare ground, {snow} kg under snow");
-    assert!(bare > 0, "no rabbits to tell by");
-    assert!(snow < bare, "deep snow takes nothing from the rabbits");
+    let (first, last) = (heaviest(3), heaviest(25));
+    println!("the heaviest dead rabbit: {} g in the first days, {} g after four weeks", first / 1000, last / 1000);
+    assert!(last * 100 <= first * 95, "rabbits keep their weight through the snow: {first} mg, then {last} mg");
 }
