@@ -129,6 +129,5 @@ fn golden_session_hash_with_or_without_timing() {
 /// when the inner surface was worked out to the cubic millimetre (WO31 bugs
 /// 18, 20), mist among blades settled on them, the pressure excess was
 /// signed (bug 30) and side sunbeams started at a fresh point each tick:
-/// was cd1b7cba67db9054. And for side sunbeams from the same evenly spread
-/// point of their face every tick (R2): was 9b4bb47745bc809b.)
-const GOLDEN: &str = "30976eab70415ff0";
+/// was cd1b7cba67db9054.)
+const GOLDEN: &str = "9b4bb47745bc809b";

@@ -500,8 +500,8 @@ fn low_sun_lights_a_wide_flat_patch_evenly() {
         let n = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt();
         let sun_dir = d.map(|c| (c / n * 65536.0) as i64);
         let mut sim = Sim::new(w, Sky { sun_w_m2: 900, sun_dir, sky_w_m2: 0, ..Sky::NIGHT });
-        // The sky is traced in parts, one part a tick: the light summed
-        // over 16 rounds.
+        // The sky is traced in parts, one part a tick; side beams start at a
+        // fresh point each round: the light summed over 16 rounds.
         let mut sum = vec![0i64; 128 * 128];
         for _ in 0..16 * fv_core::rad::STEADY_PARTS {
             sim.step();

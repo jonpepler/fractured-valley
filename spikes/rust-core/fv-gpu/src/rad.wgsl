@@ -669,19 +669,13 @@ fn side_pos(p: vec3<i32>, axis: u32, toward: i32) -> vec3<i32> {
 // rad::side_sun.
 fn side_sun(i: u32, p: vec3<i32>, axis: u32) -> I {
     if (iszero(wc(W_SUNW))) { return ZERO; }
-    let st = hash4(wc(W_SEED), wc(W_TICK), I(i, 0u), I(0x5ceu + axis, 0u));
+    var st = hash4(wc(W_SEED), wc(W_TICK), I(i, 0u), I(0x5ceu + axis, 0u));
     let e = wc4(W_SIDESUN + 4u * axis);
     let sd = wdir(W_SUNDIR);
     if (iszero(e[0]) && iszero(e[1]) && iszero(e[2]) && iszero(e[3])) { return ZERO; }
-    // From R2's point of the face, the same every tick (rad::side_spot).
+    // From a point on the face picked afresh each tick (rad::side_sun).
     var pos = side_pos(p, axis, sd[axis]);
-    var o = u32(p.x);
-    var other = U.nx;
-    if (axis == 0u) { o = u32(p.y); other = U.ny; }
-    let n = u32(p.z) * other + o;
-    let lat = select(0u, 1u, axis == 0u);
-    pos[lat] = p[lat] * ONEQ + i32((n * 49473u + 32768u) & 0xffffu);
-    pos[2] = p[2] * ONEQ + i32((n * 37345u + 32768u) & 0xffffu);
+    for (var k = 0u; k < 3u; k++) { if (k != axis) { pos[k] = p[k] * ONEQ + i32(belowu(&st, u32(ONEQ))); } }
     push_beam(pos, sd, e, R_SUN_K, st);
     return sum4(e);
 }
