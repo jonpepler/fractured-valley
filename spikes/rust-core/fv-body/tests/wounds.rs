@@ -262,3 +262,29 @@ fn on_rock_it_is_written_down() {
     assert!(lost > 0 && bodies.pours == 0 && b.lean == m);
     assert!(b.bleeds < bleed::DROP && (b.unbled + b.bleeds - lost).abs() < lost / 20, "{} and {} of {lost}", b.unbled, b.bleeds);
 }
+
+/// One who faints as he gets up is down again: he gets up when his mind chooses to
+/// anew, not by himself for having been asked before. (WO31's soak saw it.) A man
+/// from a faint and from a fall; a roe from a fall (from a faint it is up at once, so
+/// it can't faint on the way).
+#[test]
+fn who_faints_getting_up_chooses_again() {
+    for (what, build, fell) in [("a man who fainted", Build::MAN, false), ("a man who fell", Build::MAN, true), ("a roe that fell", Build::DEER, true)] {
+        let mut sim = scene();
+        let mut bodies = one(build, if fell { 14 } else { 4 });
+        bodies.list[0].rise = Rise::Chosen;
+        if !fell { faint(&mut bodies) }
+        for _ in 0..700 { if bodies.list[0].can_rise() && bodies.list[0].mode != Mode::Stand { break } run(&mut sim, &mut bodies, 1); }
+        assert!(bodies.list[0].can_rise(), "{what}: never able to");
+        assert_ne!(bodies.act(1, Act::Stand, &mut sim), Some(Outcome::Refused), "{what}");
+        sim.step();
+        bodies.step(&mut sim);
+        let b = &bodies.list[0];
+        assert!(matches!(b.mode, Mode::Lie { ticks } if ticks > 0) && b.rise == Rise::Asked, "{what}: getting up, {:?}", b.mode);
+        faint(&mut bodies);
+        let (mut up, mut down) = (0, 0);
+        for _ in 0..620 { for o in run(&mut sim, &mut bodies, 1) { up += (o == Outcome::Up) as u32; down += (o == Outcome::Down) as u32 } }
+        assert_eq!((down, bodies.list[0].faint, bodies.list[0].rise, up), (1, Faint::No, Rise::Chosen, 0), "{what}");
+        rises_when_asked(&mut sim, &mut bodies);
+    }
+}

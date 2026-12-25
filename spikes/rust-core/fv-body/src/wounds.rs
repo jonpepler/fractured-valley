@@ -129,6 +129,8 @@ impl Bodies {
     fn goes_down(&mut self, id: u64, sim: &mut Sim, out: &mut Vec<(u64, Outcome)>) {
         self.let_go(id, &sim.world);
         fresh_cells(sim);
+        // (Getting up when it fainted, it is down again: its mind chooses anew.)
+        if let Some(b) = self.get_mut(id) { if b.rise == Rise::Asked { b.rise = Rise::Chosen } }
         let w = &sim.world;
         let b = self.get_mut(id).unwrap();
         // One in the air comes to the ground first; a bird there falls.
