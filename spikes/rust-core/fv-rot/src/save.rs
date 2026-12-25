@@ -15,10 +15,10 @@
 //! nitrogen the build that loads it gives poor soil, less than those before
 //! 24 December 2026 did. Cells saved keep what they had.)
 //!
-//! ## Layout (version 2, the byte 'B')
+//! ## Layout (version 3, the byte 'C')
 //!
 //! ```text
-//! "FVMB"                           magic: "FVM" + the version byte
+//! "FVMC"                           magic: "FVM" + the version byte
 //! u8                               1 if rot's figures match the cells
 //! u32 n, then n × (u8 id, u8 length, name)  rot's substances in the world's table
 //! the parameters                   in declaration order
@@ -42,7 +42,7 @@ use fv_core::substance::Substance;
 use fv_core::units::Temperature;
 
 /// The format's magic: "FVM" and the version.
-pub const MAGIC: &[u8; 4] = b"FVMB";
+pub const MAGIC: &[u8; 4] = b"FVMC";
 
 /// Puts rot's state in the world's extension slot, for its next checkpoint.
 /// (It is part of `Sim::hash` while it lies there: [`take`] clears it.)
@@ -68,7 +68,7 @@ pub fn encode(rot: &Rot, sim: &Sim) -> Vec<u8> {
     let Rot {
         params, patches, refused, humified, steps, solid_changed, settled, surface, always_bare, seeped, wetted, watered, days, day_ms,
         tops: _, // Worked out again.
-        respired, fermented, dried, volatilised, eaten, carried, ends, last_clock, last_dt, coats,
+        respired, fermented, dried, volatilised, eaten, carried, ends, last_clock, last_dt, coats, covered,
     } = rot;
     let mut w = W(Vec::with_capacity(4_096 + patches.len() * 80));
     w.0.extend_from_slice(MAGIC);
@@ -102,6 +102,11 @@ pub fn encode(rot: &Rot, sim: &Sim) -> Vec<u8> {
     w.i64(*last_dt);
     w.len(coats.len());
     for (at, c) in coats { w.cell(at); w.0.extend_from_slice(c) }
+    w.bool(covered.is_some());
+    if let Some(c) = covered {
+        w.len(c.len());
+        for &[x, y] in c { w.cell(&[x, y, 0]) }
+    }
     let sum = checksum(&w.0);
     w.u64(sum);
     w.0
@@ -111,7 +116,7 @@ pub fn encode(rot: &Rot, sim: &Sim) -> Vec<u8> {
 /// input it didn't write.
 pub fn decode(bytes: &[u8], sim: &Sim) -> Result<Rot, String> {
     if bytes.len() < 4 || &bytes[..3] != b"FVM" { return Err("fv-rot save: not a rot save (no FVM magic)".into()) }
-    if bytes[3] != MAGIC[3] { return Err(format!("fv-rot save: unknown version {:?} (this build reads {:?})", bytes[3] as char, MAGIC[3] as char)) }
+    if bytes[3] != MAGIC[3] { return Err(format!("this world was saved by another version of the game, so it can't be opened here (its rot is version {:?}, not {:?})", bytes[3] as char, MAGIC[3] as char)) }
     if bytes.len() < 12 { return Err("fv-rot save: ends early".into()) }
     let (bytes, sum) = bytes.split_at(bytes.len() - 8);
     if checksum(bytes) != u64::from_le_bytes(sum.try_into().unwrap()) { return Err("fv-rot save: damaged (its checksum doesn't match)".into()) }
@@ -161,6 +166,13 @@ pub fn decode(bytes: &[u8], sim: &Sim) -> Result<Rot, String> {
         let at = r.cell(size)?;
         rot.coats.insert(at, r.take()?);
     }
+    if r.bool()? {
+        let c = rot.covered.insert(Default::default());
+        for _ in 0..r.len()? {
+            let [x, y, _] = r.cell(size)?;
+            c.insert([x, y]);
+        }
+    }
     if r.at != bytes.len() { return Err(format!("fv-rot save: {} bytes left over", bytes.len() - r.at)) }
     // It matched its cells when saved, so it must now.
     if matched { rot.check(sim).map_err(|e| format!("fv-rot save: not this world's: {e}"))? }
@@ -184,12 +196,12 @@ impl Rot {
         }
         let Rot {
             params, patches, refused, humified, steps, solid_changed, settled, surface, always_bare, seeped, wetted, watered, days, day_ms, tops: _,
-            respired, fermented, dried, volatilised, eaten, carried, ends, last_clock, last_dt, coats,
+            respired, fermented, dried, volatilised, eaten, carried, ends, last_clock, last_dt, coats, covered,
         } = self;
         let mut h = Fnv(0xcbf2_9ce4_8422_2325);
-        let all: [&dyn std::fmt::Debug; 24] = [
+        let all: [&dyn std::fmt::Debug; 25] = [
             params, patches, refused, humified, steps, solid_changed, settled, surface, always_bare, seeped, wetted, watered, days, day_ms,
-            respired, fermented, dried, volatilised, eaten, carried, ends, last_clock, last_dt, coats,
+            respired, fermented, dried, volatilised, eaten, carried, ends, last_clock, last_dt, coats, covered,
         ];
         for v in all { write!(h, "{v:?};").expect("hashing never fails") }
         h.0

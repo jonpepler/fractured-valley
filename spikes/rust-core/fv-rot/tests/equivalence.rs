@@ -120,6 +120,7 @@ fn lone_soil_skips_in_fortnights_as_if_by_the_day() {
         let mut rot = Rot::new();
         rot.adopt_all(&sim);
         // Fresh roots in half of it, which go faster than humus.
+        rot.set_covered([]);
         for x in 0..2 { for y in 0..4 { rot.set_live_volatile([x, y, 0], 4_000_000, &sim) } }
         for x in 0..2 { for y in 0..4 { rot.set_live_volatile([x, y, 0], 0, &sim) } }
         if by_day { for _ in 0..364 { rot.step(&mut sim, DAY_MS, book::Clock::Climate) } } else { for _ in 0..4 { rot.advance(&mut sim, 91 * DAY_MS) } }

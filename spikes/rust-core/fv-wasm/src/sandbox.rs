@@ -923,6 +923,7 @@ impl Sandbox {
             // may hold live roots, and the labelling then covers those too.
             for at in flora.dead_wood_cells(&self.sim) { if !r.patches.contains_key(&at) { r.adopt(&self.sim, at); } }
             hand_over_live(flora, r, &self.sim, &mut self.live_last);
+            r.set_covered(flora.covered_columns(&self.sim));
         }
         self.leafy = fv_plants::foliage::leafy(flora, &self.sim);
         self.edits += 1;
@@ -1303,5 +1304,8 @@ fn hand_over_live(flora: &fv_plants::flora::Flora, rot: &mut fv_rot::Rot, sim: &
     if sim.levels.is_some() { now.retain(|at, _| rot.patches.contains_key(at)) }
     for c in last.keys() { if !now.contains_key(c) { rot.set_live_volatile(*c, 0, sim) } }
     for (&c, &v) in &now { rot.set_live_volatile(c, v, sim) }
+    // Humus rots slower under living plants. Looked at afresh only as they grow
+    // (`grow_days`): it takes 27 ms in the 50 m valley.
+    if !rot.knows_cover() { rot.set_covered(flora.covered_columns(sim)) }
     *last = now;
 }

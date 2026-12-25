@@ -7,16 +7,25 @@
 use fv_core::{cell::*, rad::Sky, sim::Sim, substance::SOIL, units::*, world::World};
 use fv_rot::{kin::DAY_MS, Rot, LIT_M, LIT_S};
 
-/// Carbon a year (% of what is there) that each layer gained in the last ten
-/// years up to each decade (0 to 30 cm, 30 to 50, 50 to 70, 70 to 100), and the
-/// nitrogen given that year, kg/ha.
+/// A decade of it: carbon a year that each layer gained over it (0 to 30 cm, 30
+/// to 50, 50 to 70, 70 to 100), % of all the organic matter there, char too; and
+/// the nitrogen given in its last year, kg/ha; and what the first layer gained, %
+/// of what can rot there.
+type Decade = ([f64; 4], f64, f64);
+
+/// [`run`] under grass for sixty years.
+fn sixty_years() -> Vec<Decade> { run(60, 0).0 }
+
+/// So many years under grass, then so many bare with nothing growing or falling.
+/// Also gives what is left in the top 20 cm after each bare year, of what the
+/// grass left there: the share of what can rot, and of all, char too.
 ///
 /// 1.2 m of soil at 10 °C, kept moist, with 6 % organic matter at the top down
 /// to 1 % [own]. Each year 700 g/m² of dead leaves (0.74 % nitrogen) falls on it
 /// and 500 g/m² of roots (0.70 %) die, evenly in the top 40 cm: the plants'
 /// worker's figures. Nothing washes or is carried down, and nothing is mown.
 /// The books are checked every month.
-fn sixty_years() -> Vec<([f64; 4], f64)> {
+fn run(green: usize, bare: usize) -> (Vec<Decade>, Vec<(f64, f64)>) {
     let t = celsius(10);
     let mut w = World::new(1, 1, 13, 1, t);
     let subs = w.subs.clone();
@@ -29,20 +38,28 @@ fn sixty_years() -> Vec<([f64; 4], f64)> {
         c.set_temperature(t, &subs);
         w.set(0, 0, z, c);
     }
+    let sim0 = w.clone();
     let mut sim = Sim::new(w, Sky::NIGHT);
     let mut rot = Rot::new();
     rot.adopt_all(&sim);
-    let layers = |r: &Rot| [(9, 12), (7, 9), (5, 7), (2, 5)].map(|(a, b)| (a..b).map(|z| r.patches[&[0, 0, z]].organic() as f64).sum::<f64>());
+    rot.set_covered([[0, 0]]); // a meadow is green all year
+    // The char, a third of what a soil's organic matter starts as, never rots.
+    let char = |z: usize| sim0.get(0, 0, z).solid[CHAR].0 as f64;
+    let rots = |r: &Rot, z: usize| r.patches[&[0, 0, z]].organic() as f64;
+    let layers = |r: &Rot| [(9, 12), (7, 9), (5, 7), (2, 5)].map(|(a, b)| (a..b).map(|z| rots(r, z) + char(z)).sum::<f64>());
+    let top = |r: &Rot| (rots(r, 10) + rots(r, 11), char(10) + char(11));
     let mineral = |r: &Rot| { let s = r.sums(); (s.nh4 + s.no3) as i64 + r.volatilised };
     let held = |r: &Rot| r.sums().n.iter().sum::<i128>() as i64;
-    let mut out = vec![];
-    let mut was = layers(&rot);
-    for year in 1..=60 {
+    let (mut out, mut left, mut at_first) = (vec![], vec![], None);
+    let can_rot = |r: &Rot| (9..12).map(|z| rots(r, z)).sum::<f64>();
+    let mut was = (layers(&rot), can_rot(&rot));
+    for year in 1..=green + bare {
+        if year == green + 1 { rot.set_covered([]); at_first = Some(top(&rot)) }
         let (n, org) = (mineral(&rot), held(&rot));
         let mut brought = 0;
         for _ in 0..12 {
             let mut w = sim.world.clone();
-            for (z, dry, n_permyriad) in [(11, 583_000i64, 74), (11, 104_000, 70), (10, 104_000, 70), (9, 104_000, 70), (8, 104_000, 70)] {
+            for (z, dry, n_permyriad) in [(11, 583_000i64, 74), (11, 104_000, 70), (10, 104_000, 70), (9, 104_000, 70), (8, 104_000, 70)].into_iter().take(if year <= green { 5 } else { 0 }) {
                 let mut c = *w.get(0, 0, z);
                 c.solid[VOLATILE].0 += dry;
                 c.set_temperature(t, &subs);
@@ -65,17 +82,20 @@ fn sixty_years() -> Vec<([f64; 4], f64)> {
         assert_eq!(mineral(&rot) - n, brought - (held(&rot) - org), "year {year}");
         // µg from a 10 cm square to kg from a hectare: 10⁻⁹ × 10⁶.
         let given = (mineral(&rot) - n) as f64 / 1e3;
+        if let Some((r0, c)) = at_first { let r1 = top(&rot).0; left.push((r1 / r0, (r1 + c) / (r0 + c))) }
         if year % 10 == 0 {
-            let now = layers(&rot);
-            out.push((std::array::from_fn(|k| ((now[k] / was[k]).powf(0.1) - 1.0) * 100.0), given));
+            let now = (layers(&rot), can_rot(&rot));
+            let a_year = |a: f64, b: f64| ((b / a).powf(0.1) - 1.0) * 100.0;
+            out.push((std::array::from_fn(|k| a_year(was.0[k], now.0[k])), given, a_year(was.1, now.1)));
             was = now;
         }
     }
-    out
+    (out, left)
 }
 
-/// A known gap, 25 December 2026: it loses 0.32 to 0.45 % a year, where real old
-/// grassland keeps its own. On Park Grass at Rothamsted the topsoil (0 to 23 cm,
+/// A known gap, 25 December 2026: it loses 0.10 to 0.12 % of all its organic matter
+/// a year (0.14 to 0.18 % of what can rot: too much of ours is char, which can't,
+/// so the first figure flatters it), where real old grassland keeps its own. On Park Grass at Rothamsted the topsoil (0 to 23 cm,
 /// the mean of plots 3 and 14) neither gained nor lost, within 0.05 % a year
 /// (Jenkinson, Poulton & Bryant 2008, table 3).
 ///
@@ -83,20 +103,18 @@ fn sixty_years() -> Vec<([f64; 4], f64)> {
 /// hectare a year as nitrate of soda, with phosphorus, potassium and magnesium
 /// (plot 3 nothing); and their hay is carted off twice a year, where ours all
 /// stays. The first decade is left out, while microbes and fresh litter build up
-/// from none.
+/// from none. Our starting soil is a round guess: with 15 % less organic matter
+/// all the way down it would lose 0.04 % a year, with a fifth less 0.01 to 0.02.
 ///
-/// It doesn't hang on how steeply rot slows with depth. With microbes that kept a
-/// little more of poor litter (Manzoni 2017's figures), over decades 2 to 6 the
-/// topsoil changed by −0.28 to −0.20 % a year at 0.04 a cm, −0.26 to −0.19 at our
-/// 0.06, −0.24 to −0.18 at 0.08 and −0.22 to −0.17 at 0.10. (An earlier version
-/// kept its carbon, but only as it had the topsoil rot at two thirds of RothC's
-/// pace.) Carbon carried down, when we have it, would take more from here.
+/// It doesn't hang on how steeply rot slows with depth: tried from 0.04 to 0.10 a
+/// cm (with earlier rates) it moved the loss by no more than a fifth. Carbon
+/// carried down, when we have it, would take more from here.
 #[test]
 #[should_panic(expected = "a year in the topsoil")] // fv-soak/known-gaps/
 fn a_model_meadows_topsoil_keeps_its_carbon() {
     let years = sixty_years();
-    for (k, (carbon, n)) in years.iter().enumerate() { eprintln!("decade {}: carbon {carbon:.2?} % a year by layer, {n:.0} kg/ha of nitrogen given", k + 1) }
-    for (carbon, _) in &years[1..] { assert!(carbon[0].abs() <= 0.05, "{:.3} % a year in the topsoil", carbon[0]) }
+    for (k, (carbon, n, can_rot)) in years.iter().enumerate() { eprintln!("decade {}: carbon {carbon:.2?} % a year by layer ({can_rot:.2} of what can rot in the topsoil), {n:.0} kg/ha of nitrogen given", k + 1) }
+    for (carbon, ..) in &years[1..] { assert!(carbon[0].abs() <= 0.05, "{:.3} % a year in the topsoil", carbon[0]) }
 }
 
 /// A known gap, 24 December 2026: the soil under the same plots, below 23 cm,
@@ -109,6 +127,42 @@ fn a_model_meadows_topsoil_keeps_its_carbon() {
 #[test]
 #[should_panic(expected = "a year deeper down")] // fv-soak/known-gaps/
 fn a_model_meadows_deep_soil_gains_carbon() {
-    let (carbon, _) = sixty_years().pop().unwrap();
+    let (carbon, ..) = sixty_years().pop().unwrap();
     assert!(carbon[1..].iter().all(|c| (0.06..=0.45).contains(c)), "{:.2?} % a year deeper down", &carbon[1..]);
+}
+
+/// Of the top 20 cm of a meadow kept bare for 49 years: what is left of all that
+/// can rot, and of all, char too, as [`run`] says it.
+///
+/// At Rothamsted old grassland was kept bare from 1959 to 2008. Its top 23 cm
+/// went from 71.7 to 28.6 t of carbon a hectare, of which 8.9 (3.5 to 23.1) is
+/// put down as never rotting (Barré et al. 2010, Biogeosciences 7:3839, tables 1
+/// and 3, read).
+fn kept_bare() -> (f64, f64) {
+    let left = run(60, 49).1;
+    for y in [5, 10, 20, 30, 49] { eprintln!("after {y} bare years: {:.2} of what can rot, {:.2} of all", left[y - 1].0, left[y - 1].1) }
+    left[48]
+}
+
+/// What can rot does so at the pace it did there: 0.31 of it was left (0.05 to
+/// 0.41, by the paper's own margins on the three figures). RothC, whose rates
+/// these are, was made at Rothamsted, so this shows that we use it rightly more
+/// than that it is right. Ours is kept moist and at 10 °C, whose pace is that of
+/// their 9.5 °C with its winters and summers [own sum].
+#[test]
+fn bare_ground_loses_what_can_rot_as_fast_as_at_rothamsted() {
+    let (rots, _) = kept_bare();
+    assert!((0.05..=0.41).contains(&rots), "{rots:.2} of what can rot left after 49 bare years");
+}
+
+/// A known gap, 25 December 2026: of all its carbon 0.40 was left (0.35 to 0.46),
+/// and ours keeps more. A third of our soil's organic matter is char, which never
+/// rots: the engine's soil (`fv_core::substance`, 40 parts in a thousand that rot
+/// to 20 of char). At Rothamsted about an eighth never does, and RothC's own rule
+/// says a tenth. Another recipe would change every world made so far.
+#[test]
+#[should_panic(expected = "of all its carbon left after 49 bare years")] // fv-soak/known-gaps/
+fn bare_ground_loses_as_much_of_all_its_carbon_as_at_rothamsted() {
+    let (_, all) = kept_bare();
+    assert!((0.35..=0.46).contains(&all), "{all:.2} of all its carbon left after 49 bare years");
 }

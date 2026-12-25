@@ -92,6 +92,8 @@ struct Tables {
     t_soil: Vec<i64>,
     /// What microbes keep of what they eat, ‰, by its C:N in tenths, to 500 ([`kept_of`]).
     kept: Vec<i64>,
+    /// The same for humus and dead microbes ([`f_temp_humus`]).
+    t_humus: Vec<i64>,
     /// The same for protein in soil ([`f_temp_protein`]).
     t_protein: Vec<i64>,
     /// Ammonia's volatility by whole kelvin from 200 K and pH in hundredths
@@ -117,14 +119,26 @@ fn tables() -> &'static Tables {
                 nh3[k * PH_N + j] = (nh3_volatility(tk, ph) * ONE as f64).round() as i64;
             }
         }
-        let (mut t_soil, mut t_protein) = (vec![0; TN], vec![0; TN]);
+        let (mut t_soil, mut t_humus, mut t_protein) = (vec![0; TN], vec![0; TN], vec![0; TN]);
         for (i, v) in t_soil.iter_mut().enumerate() {
             let c = (T0 + i as i64) as f64 - 273.15;
             *v = (soil_temperature_response(c) * ONE as f64).round() as i64;
+            t_humus[i] = (humus_temperature_response(c) * ONE as f64).round() as i64;
             t_protein[i] = (protein_temperature_response(c) * ONE as f64).round() as i64;
         }
-        Tables { t_soil, t_protein, kept: (0..=5_000).map(|i| (carbon_kept(i as f64 / 10.0) * 1_000.0).round() as i64).collect(), nh3, expm: (0..=EXPM_N).map(|i| ((1.0 - libm::exp(-(i as f64) / 256.0)) * 4_294_967_296.0).round() as u64).collect() }
+        Tables { t_soil, t_humus, t_protein, kept: (0..=5_000).map(|i| (carbon_kept(i as f64 / 10.0) * 1_000.0).round() as i64).collect(), nh3, expm: (0..=EXPM_N).map(|i| ((1.0 - libm::exp(-(i as f64) / 256.0)) * 4_294_967_296.0).round() as u64).collect() }
     })
+}
+
+/// How fast humus rots and microbes die by the soil's temperature, as a
+/// multiple of RothC's yearly rates: 1 at 9.25 °C, not at 25 °C as in
+/// [`soil_temperature_response`]. RothC-26.3's own curve, none below −5 °C
+/// (Rothamsted's `RothC_Py.py`, read), as its rates were fitted with it. It has
+/// no top; above 35 °C ours levels off and falls as the other one does [own].
+pub fn humus_temperature_response(c: f64) -> f64 {
+    if c < -5.0 { return 0.0 }
+    let fade_out = if c <= 40.0 { 1.0 } else { ((55.0 - c) / 15.0).max(0.0) };
+    47.91 / (libm::exp(106.06 / (c.min(35.0) + 18.27)) + 1.0) * fade_out
 }
 
 /// Decomposer activity against temperature, 1 at 25 °C: Lloyd & Taylor
@@ -198,6 +212,10 @@ pub fn slower_at(cm: f64, s: f64) -> f64 {
     23.0 / (upto(23.0) - upto(0.0)) / (1.0 + libm::exp(s * (cm - 10.0)))
 }
 
+/// How fast humus rots and microbes die in soil under living plants against
+/// bare soil: RothC's 0.6 (`RMF_PC` in Rothamsted's `RothC_Py.py`, read), Q16.
+pub const UNDER_PLANTS: i64 = ONE * 6 / 10;
+
 /// How readily ammonium in a moist surface escapes as ammonia, relative to
 /// the same ammonium at 25 °C and pH 8.6 (the soil under an actively
 /// decaying carcass, Keenan et al. 2019): the free-NH₃ share
@@ -256,6 +274,13 @@ pub fn f_temp(t: Temperature) -> i64 {
     tables().t_soil[(k as usize).min(TN - 1)]
 }
 
+/// [`humus_temperature_response`] at temperature `t`, Q16.
+pub fn f_temp_humus(t: Temperature) -> i64 {
+    let k = t.whole_kelvin() - T0;
+    if k < 0 { return 0 }
+    tables().t_humus[(k as usize).min(TN - 1)]
+}
+
 /// [`protein_temperature_response`] at temperature `t`, Q16.
 pub fn f_temp_protein(t: Temperature) -> i64 {
     let k = t.whole_kelvin() - T0;
@@ -275,15 +300,26 @@ pub fn kept_of(carbon: i128, n: i128) -> i64 {
 /// space, WFPS, in per mille). Linn & Doran 1984: activity rises from
 /// nothing in dry matter to a peak around 60 % WFPS, then falls as water
 /// shuts out air (to 0.3 when saturated, the anaerobic part).
-pub fn f_wet(wfps_permille: i64) -> i64 {
-    let w = wfps_permille.clamp(0, 1_000);
-    let pts: [(i64, i64); 5] = [(0, 0), (50, 0), (550, 1_000), (650, 1_000), (1_000, 300)];
+pub fn f_wet(wfps_permille: i64) -> i64 { along(&[(0, 0), (50, 0), (550, 1_000), (650, 1_000), (1_000, 300)], wfps_permille) }
+
+/// The same for humus and dead microbes in soil, as it dries by RothC's rule,
+/// since the rates are RothC's: full speed until 44.4 % of the water that plants
+/// can have is gone, then in a line down to 0.2 at the wilting point
+/// (Rothamsted's `RothC_Py.py`, read). The ends of that water are fv-plants':
+/// field capacity 700 ‰ of the pores, wilting 300 ‰. RothC goes no drier; from
+/// there ours falls to nothing at 50 ‰ [own]. Wetter than field capacity, water
+/// shuts out the air: 0.3 when full (Linn & Doran 1984).
+pub fn f_wet_humus(wfps_permille: i64) -> i64 { along(&[(0, 0), (50, 0), (300, 200), (522, 1_000), (700, 1_000), (1_000, 300)], wfps_permille) }
+
+/// Along straight lines between points (‰, ‰), as Q16; the last point's beyond.
+fn along(pts: &[(i64, i64)], at: i64) -> i64 {
+    let w = at.clamp(0, 1_000);
     for k in 1..pts.len() {
         let (x0, y0) = pts[k - 1];
         let (x1, y1) = pts[k];
         if w <= x1 { return (y0 + (y1 - y0) * (w - x0) / (x1 - x0).max(1)) * ONE / 1_000 }
     }
-    300 * ONE / 1_000
+    pts[pts.len() - 1].1 * ONE / 1_000
 }
 
 /// Water-filled pore space of a cell, per mille.

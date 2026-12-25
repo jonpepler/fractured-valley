@@ -561,7 +561,10 @@ impl Tree {
     /// The ground its crown covers, cells (its crown projection): the
     /// columns under its live shoots and leaf clumps (from the graph
     /// alone, no cells read). At least the stem's own.
-    pub fn crown_area_cells(&self) -> i64 {
+    pub fn crown_area_cells(&self) -> i64 { self.crown_columns().len().max(1) as i64 }
+    /// The columns under its live shoots and leaf clumps, `[x, y]`, in order;
+    /// some may lie outside the world.
+    pub fn crown_columns(&self) -> Vec<[i64; 2]> {
         let starts = self.starts();
         let mut under: Vec<[i64; 2]> = Vec::new();
         let mut v = Vec::new();
@@ -574,7 +577,7 @@ impl Tree {
         }
         under.sort_unstable();
         under.dedup();
-        under.len().max(1) as i64
+        under
     }
     /// Radius, cells, of a disc of its crown's area (rounded up).
     pub fn crown_radius_cells(&self) -> i64 { calendar::isqrt(self.crown_area_cells() * 1_000 / 3_142 - 1) + 1 }

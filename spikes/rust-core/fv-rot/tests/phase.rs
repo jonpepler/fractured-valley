@@ -38,6 +38,7 @@ fn ground(t: Temperature) -> Sim {
 fn fresh(t: Temperature) -> (Sim, Rot) {
     let sim = ground(t);
     let mut rot = Rot::new();
+    rot.set_covered([]);
     rot.params.every = 100;
     rot.adopt_all(&sim);
     for x in 2..6 { assert!(rot.adopt(&sim, [x, 4, 4])) }

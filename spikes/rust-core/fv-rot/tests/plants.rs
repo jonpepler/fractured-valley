@@ -25,6 +25,7 @@ fn hand_over(flora: &Flora, rot: &mut Rot, sim: &Sim, last: &mut BTreeMap<[usize
     let now: BTreeMap<_, _> = flora.live_soil_volatile(sim).into_iter().collect();
     for (&c, _) in last.iter() { if !now.contains_key(&c) { rot.set_live_volatile(c, 0, sim) } }
     for (&c, &m) in &now { rot.set_live_volatile(c, m, sim) }
+    rot.set_covered(flora.covered_columns(sim));
     *last = now;
     last.values().sum()
 }
@@ -68,4 +69,29 @@ fn live_plant_matter_survives_while_dead_thatch_rots() {
     assert!(most > 0 && kept > 0, "the plant layer reported live roots and rot kept them");
     let respired: i64 = rot.respired.iter().sum::<i64>() - respired0;
     assert!(respired > 0, "dead plant matter rots");
+}
+
+/// The plants name the ground they cover: a meadow's, but not where its grass
+/// burnt or was dug away, unless a living tree stands over it.
+#[test]
+fn plants_say_which_ground_they_cover() {
+    let v = valley(7, 16, 16, 1_200);
+    let mut sim = Sim::new(v.world, Sky::afternoon());
+    let flora = Flora::new(&sim, 7, 150);
+    let before = flora.covered_columns(&sim);
+    let grassy = flora.grass_cells(&sim);
+    assert!(grassy.len() > 20 && grassy.iter().filter(|g| g.1 > 0).all(|(at, _)| before.contains(&[at[0], at[1]])));
+    // Take the grass off a few columns.
+    let crowns: std::collections::BTreeSet<_> = flora.trees.iter().filter(|t| t.alive).flat_map(|t| t.crown_columns()).collect();
+    let open: Vec<_> = grassy.iter().map(|g| g.0).filter(|at| !crowns.contains(&[at[0] as i64, at[1] as i64])).take(5).collect();
+    assert_eq!(open.len(), 5);
+    let mut w = sim.world.clone();
+    for at in &open { let t = w.get(at[0], at[1], at[2]).temperature(&w.subs); w.set(at[0], at[1], at[2], fv_core::cell::Cell::air(t, &w.subs)) }
+    sim = Sim::new(w, Sky::afternoon());
+    let after = flora.covered_columns(&sim);
+    assert_eq!(before.difference(&after).count(), 5);
+    for at in &open { assert!(!after.contains(&[at[0], at[1]])) }
+    let mut rot = Rot::new();
+    rot.set_covered(after);
+    assert!(!rot.is_covered([open[0][0], open[0][1]]));
 }

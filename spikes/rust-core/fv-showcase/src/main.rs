@@ -548,6 +548,7 @@ fn hand_over(flora: &Flora, rot: &mut Rot, sim: &Sim, last: &mut BTreeMap<[usize
     let now: BTreeMap<_, _> = flora.live_soil_volatile(sim).into_iter().collect();
     for (&c, _) in last.iter() { if !now.contains_key(&c) { rot.set_live_volatile(c, 0, sim) } }
     for (&c, &m) in &now { rot.set_live_volatile(c, m, sim) }
+    rot.set_covered(flora.covered_columns(sim));
     *last = now;
 }
 

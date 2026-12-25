@@ -101,9 +101,10 @@ pub struct Params {
     /// Adipose tissue is ~3 % protein: ~5.6 g of N a kg dry.
     pub cn_fat: i64,
     pub cn_food: i64,
-    /// Humus (RothC HUM 0.02 yr⁻¹ at ~9 °C).
+    /// Humus: RothC's HUM, at its own pace of 1 ([`kin::f_temp_humus`]),
+    /// moist and bare.
     pub k_som: PerYear,
-    /// Microbial death (RothC BIO 0.66 yr⁻¹ at ~9 °C).
+    /// Microbial death: RothC's BIO, the same way.
     pub k_death: PerYear,
     /// Microbial death on flesh and food, where a bloom of bacteria or
     /// mould turns over in days, not a year (~0.1 day⁻¹) [approx].
@@ -228,14 +229,14 @@ impl Default for Params {
             k_lit_m: per_year_milli(4000),
             k_lit_s: per_year_milli(2200),
             k_wood: per_year_milli(150),
-            k_som: per_year_milli(55),
+            k_som: per_year_milli(20),
             k_flesh: per_year_milli(20000),
             k_fat: per_year_milli(5000),
             k_food: per_year_milli(5_000),
             cn_flesh: 4,
             cn_fat: 86,
             cn_food: 25,
-            k_death: per_year_milli(1_800),
+            k_death: per_year_milli(660),
             k_death_bloom: per_year_milli(36_500),
             k_nitrify: per_year_milli(36_500),
             cue: [450, 300, 215],
@@ -596,10 +597,26 @@ pub struct Rot {
     /// Carcass coat colours (sRGB) by cell, for the fur cover
     /// ([`Rot::set_coat`]); the default is a roe-like grey-brown.
     pub coats: BTreeMap<[usize; 3], [u8; 3]>,
+    /// The columns that living plants cover, once told ([`Rot::set_covered`]).
+    covered: Option<std::collections::BTreeSet<[usize; 2]>>,
 }
 
 impl Rot {
     pub fn new() -> Rot { Rot { params: Params::default(), ..Rot::default() } }
+
+    /// Says which columns living plants cover now, and so that the rest are bare
+    /// (paths, burnt or dug ground). Humus rots at 0.6 of its pace under plants
+    /// ([`kin::UNDER_PLANTS`]). For the plants to say as often as cover changes:
+    /// RothC takes it month by month. Until told, all ground is bare; whoever
+    /// hands over live matter ([`Rot::set_live`] and the like) and never says
+    /// this is stopped in a debug build, as its soil would rot 1.7 times too fast.
+    pub fn set_covered(&mut self, columns: impl IntoIterator<Item = [usize; 2]>) { self.covered = Some(columns.into_iter().collect()) }
+
+    /// Whether anyone has said what living plants cover ([`Rot::set_covered`]).
+    pub fn knows_cover(&self) -> bool { self.covered.is_some() }
+
+    /// Whether living plants cover the column at `[x, y]` ([`Rot::set_covered`]).
+    pub fn is_covered(&self, column: [usize; 2]) -> bool { self.covered.as_ref().is_some_and(|c| c.contains(&column)) }
 
     /// The coat colour (sRGB) of the carcass cell at `at`, for its fur cover
     /// (WO24's bodies pass the animal's own when it dies).
@@ -1025,7 +1042,8 @@ impl Rot {
         self.last_clock = Some(clock);
         if dt > 0 { self.last_dt = dt }
         let per = self.last_dt.max(1);
-        let ends = &self.ends;
+        debug_assert!(self.covered.is_some() || self.patches.values().all(|p| p.pool[LIVE] == 0), "living plants, but no word of the ground they cover (`Rot::set_covered`)");
+        let (ends, covered) = (&self.ends, &self.covered);
         // Quiet patches (soil, litter, wood) step every `lazy`-th step on
         // the fast clock, each on its own turn (spread by where it is), and
         // take the whole time since they last stepped: as long a step as the
@@ -1080,7 +1098,7 @@ impl Rot {
                 None => { let r = Rates::new(prm, owed); rates.push((owed, r)); r }
             };
             let mut q = p.work();
-            let keep = step_patch(prm, &rt, &mut tally, w, books, at, &mut q, owed, per, clock, step);
+            let keep = step_patch(prm, &rt, &mut tally, w, books, at, &mut q, owed, per, clock, step, covered.as_ref().is_some_and(|c| c.contains(&[at[0], at[1]])));
             q.last = step as u8;
             *p = Patch::store(&q);
             if keep && q.kind != Kind::Soil { due.push((at, owed, q.gate, q.n_mid, clock)) }
@@ -1532,7 +1550,7 @@ fn skin_share(p: &Work, c: &Cell, subs: &[Substance], dt: i64) -> i64 {
 /// Steps one patch over `dt` (the time it is owed; `per` is this step's own
 /// length). Returns whether it is still worth tracking.
 #[allow(clippy::too_many_arguments)]
-fn step_patch(prm: &Params, rt: &Rates, tally: &mut Tally, w: &mut World, books: &mut Books, at: [usize; 3], p: &mut Work, dt: i64, per: i64, clock: Clock, step: u64) -> bool {
+fn step_patch(prm: &Params, rt: &Rates, tally: &mut Tally, w: &mut World, books: &mut Books, at: [usize; 3], p: &mut Work, dt: i64, per: i64, clock: Clock, step: u64, covered: bool) -> bool {
     {
         // A carcass or food dries on the slow clock. Tick by tick the engine
         // dries it itself, a carcass by the same rule (`fv_core::hide`), rot or
@@ -1618,6 +1636,12 @@ fn step_patch(prm: &Params, rt: &Rates, tally: &mut Tally, w: &mut World, books:
         let an = if clock == Clock::Local && book::ferments(&subs[c.substance as usize]) { mul(prm.anaerobic, ONE - fo) } else { 0 };
         let deep = if p.kind == Kind::Soil && prm.by_depth { depth_share(soil_over(w, at)) } else { ONE };
         let env = mul(mul(mul(ft, fw), deep), fo + an);
+        // Humus and dead microbes go by RothC's own curves, as their rates do;
+        // on flesh and food, microbes bloom and die by the others.
+        let env_humus = if matches!(p.kind, Kind::Flesh | Kind::Food) { env } else {
+            let (fw, under) = if p.kind == Kind::Soil { (kin::f_wet_humus(wfps(&c, subs)), if covered { kin::UNDER_PLANTS } else { ONE }) } else { (fw, ONE) };
+            mul(mul(mul(mul(kin::f_temp_humus(t), fw), deep), under), fo + an)
+        };
         let aer_share = if fo + an > 0 { fo * ONE / (fo + an) } else { 0 };
         if env <= 0 {
             // Too dry for microbes: the beetles' turn (and any maggots grow
@@ -1656,9 +1680,9 @@ fn step_patch(prm: &Params, rt: &Rates, tally: &mut Tally, w: &mut World, books:
         d[LIT_M] = decay_at(p.pool[LIT_M] - soft, k_m, f_lit, dither(dk, step, 0));
         if soft > 0 { d[LIT_M] += decay_at(soft, rt.flesh, (f_lit as i128 * kin::f_temp_protein(t) as i128 / ft as i128) as i64, dither(dk, step, 41)) }
         d[LIT_S] = decay_at(p.pool[LIT_S], k_s, f_lit, dither(dk, step, 1));
-        d[SOM] = decay_at(p.pool[SOM], rt.som, env, dither(dk, step, 2));
+        d[SOM] = decay_at(p.pool[SOM], rt.som, env_humus, dither(dk, step, 2));
         let k_d = if matches!(p.kind, Kind::Flesh | Kind::Food) { rt.death_bloom } else { rt.death };
-        let mut death = decay_at(p.pool[MIC], k_d, env, dither(dk, step, 3));
+        let mut death = decay_at(p.pool[MIC], k_d, env_humus, dither(dk, step, 3));
         let plants = !matches!(p.kind, Kind::Flesh | Kind::Food);
         // (What becomes microbes again never died.)
         let gone = prm.death_to_som + prm.death_breathed;
@@ -1987,18 +2011,18 @@ impl Rot {
 
     /// Nitrogen (µg) that rot would turn mineral in `ms` in a cell of soil it
     /// does not track, from the humus there, `over` cells of soil below the
-    /// surface, at temperature `t`: for ground
-    /// in balance, which nobody has disturbed (WO25's pool for each column).
+    /// surface, at temperature `t`, under living plants or not (`covered`, as
+    /// [`Rot::set_covered`] would say): for ground in balance, which nobody has disturbed (WO25's pool for each column).
     /// Changes nothing. A soil's microbes eat as much humus as they always
     /// have there, so what they build, die back to and leave as humus again
     /// is taken as settled; [`Rot::adopt`]ed ground comes to the same after a
     /// few years. It is humus's alone: fresh dead grass on or in the soil
     /// ties nitrogen up as it rots (more than its own), and whoever keeps the
     /// count has to take that off.
-    pub fn quiet_release(&self, c: &Cell, over: usize, t: Temperature, subs: &[Substance], ms: i64) -> i64 {
+    pub fn quiet_release(&self, c: &Cell, over: usize, t: Temperature, covered: bool, subs: &[Substance], ms: i64) -> i64 {
         if c.substance != SOIL || ms <= 0 { return 0 }
         let p = &self.params;
-        let env = mul(mul(f_temp(t), f_wet(wfps(c, subs))), if p.by_depth { depth_share(over) } else { ONE });
+        let env = mul(mul(mul(kin::f_temp_humus(t), kin::f_wet_humus(wfps(c, subs))), if p.by_depth { depth_share(over) } else { ONE }), if covered { kin::UNDER_PLANTS } else { ONE });
         let eaten = kin::take(c.solid[VOLATILE].0.max(0), Rate::of(p.k_som, ms), env, 1 << 31) as i128;
         // Of a gram of humus eaten, `cue` is kept, some as humus at once, the
         // rest as microbes; those die as fast, and some of them is humus again.

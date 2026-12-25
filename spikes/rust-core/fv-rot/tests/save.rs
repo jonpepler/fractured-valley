@@ -31,6 +31,7 @@ fn scene() -> (Sim, Rot) {
     rot.adopt_all(&sim);
     rot.adopt(&sim, [8, 7, 1]);
     rot.set_coat([3, 3, 2], [90, 60, 40]);
+    rot.set_covered([[2, 1], [0, 3]]);
     (sim, rot)
 }
 
@@ -144,7 +145,7 @@ fn the_digest_follows_every_part() {
     rot.advance(&mut sim, DAY_MS);
     let was = rot.digest();
     assert_eq!(rot.clone().digest(), was);
-    let changes: [fn(&mut Rot); 10] = [
+    let changes: [fn(&mut Rot); 11] = [
         |r| r.patches.values_mut().next().unwrap().pool[0] += 1,
         |r| r.patches.values_mut().last().unwrap().flags ^= 8,
         |r| r.patches.values_mut().last().unwrap().larvae ^= 1,
@@ -155,6 +156,7 @@ fn the_digest_follows_every_part() {
         |r| r.ends[7] += 1,
         |r| r.rain_ahead([0]),
         |r| r.set_coat([3, 3, 2], [90, 60, 41]),
+        |r| r.set_covered([[1, 0]]),
     ];
     for (k, change) in changes.iter().enumerate() {
         let mut r = rot.clone();

@@ -107,6 +107,7 @@ fn live_roots_in_soil_never_rot_but_dead_ones_do() {
     };
     // 3 g of roots grow and the plant layer says so; 1 g of thatch falls.
     let roots = 3_000_000;
+    rot.set_covered((0..9).map(|k| [k / 3, k % 3]));
     rot.set_live_as([1, 1, 1], roots, VOLATILE_ONLY, &sim);
     grow(&mut sim, roots + 1_000_000);
     rot.advance(&mut sim, 365 * DAY_MS);
@@ -136,6 +137,7 @@ fn roots_that_grew_before_rot_was_on_are_kept_live() {
     let mut sim = Sim::new(w, Sky::NIGHT);
     let mut rot = Rot::new();
     // Not adopted yet: set_live adopts it and labels the roots live at once.
+    rot.set_covered((0..9).map(|k| [k / 3, k % 3]));
     rot.set_live_as([1, 1, 1], 3_000_000, VOLATILE_ONLY, &sim);
     rot.advance(&mut sim, 365 * DAY_MS);
     rot.check(&sim).unwrap();
@@ -167,6 +169,7 @@ fn roots_reported_after_a_rot_step_are_still_kept_live() {
     rot.advance(&mut sim, DAY_MS);
     let litter = |rot: &Rot| { let p = rot.patches[&[1, 1, 1]].work(); p.pool[LIT_M] + p.pool[LIT_S] };
     assert!(litter(&rot) > 0, "the step filed the new matter as litter");
+    rot.set_covered((0..9).map(|k| [k / 3, k % 3]));
     rot.set_live_as([1, 1, 1], roots, VOLATILE_ONLY, &sim);
     assert_eq!(rot.live([1, 1, 1]), roots, "relabelled live at once");
     rot.advance(&mut sim, 365 * DAY_MS);
@@ -186,6 +189,7 @@ fn a_fall_reported_before_the_next_step_is_matter_leaving_not_roots_dying() {
     w.set(1, 1, 1, soil);
     let mut sim = Sim::new(w, Sky::NIGHT);
     let mut rot = Rot::new();
+    rot.set_covered((0..9).map(|k| [k / 3, k % 3]));
     rot.set_live_as([1, 1, 1], 3_000_000, VOLATILE_ONLY, &sim);
     let dead0 = { let p = rot.patches[&[1, 1, 1]].work(); p.organic() - p.pool[LIVE] };
     // Reserves move up out of the cell, and the plants say so at once.
@@ -207,6 +211,7 @@ fn set_live_adopts_only_soil_and_never_more_than_is_there() {
     w.set(2, 1, 1, Cell::solid_of(SOIL, 1000, 250, t, &w.subs));
     let sim = Sim::new(w, Sky::NIGHT);
     let mut rot = Rot::new();
+    rot.set_covered((0..9).map(|k| [k / 3, k % 3]));
     rot.set_live_as([1, 1, 1], 1_000, VOLATILE_ONLY, &sim);
     assert!(rot.patches.is_empty(), "a live tree's wood is not adopted");
     rot.set_live_as([2, 1, 1], 0, VOLATILE_ONLY, &sim);
@@ -232,6 +237,7 @@ fn grass_named_live_by_the_plants_keeps_and_its_dead_share_rots() {
     let mut sim = sim0;
     let mut rot = Rot::new();
     let live = total * 6 / 10;
+    rot.set_covered((0..9).map(|k| [k / 3, k % 3]));
     rot.set_live_as([1, 1, 1], live, VOLATILE_ONLY, &sim);
     assert_eq!(rot.live([1, 1, 1]), live, "adopted, its live share labelled at once");
     rot.advance(&mut sim, 180 * DAY_MS);
@@ -276,6 +282,7 @@ fn standing_dead_grass_is_as_dry_as_its_own_water_says() {
         w.set(1, 1, 1, Cell::solid_of(GRASS, 1000, water * 1_000 / dry, t, &w.subs));
         let mut sim = Sim::new(w, Sky::NIGHT);
         let mut rot = Rot::new();
+        rot.set_covered((0..9).map(|k| [k / 3, k % 3]));
         rot.set_live([1, 1, 1], tissue, &sim);
         assert!((rot.live([1, 1, 1]) - live).abs() <= 1, "the plants' tissue figure is its volatile part in rot");
         rot.advance(&mut sim, 90 * DAY_MS);
@@ -336,6 +343,7 @@ fn grass_taken_from_a_cell_leaves_no_more_than_is_there() {
         let mut sim = Sim::new(sim.world.clone(), Sky::NIGHT);
         let mut rot = Rot::new();
         // A quarter lying, a quarter alive, the rest standing dead.
+        rot.set_covered((0..9).map(|k| [k / 3, k % 3]));
         rot.set_grass([1, 1, 1], dry(all / 4), dry(all / 4), &sim);
         let mut c = *sim.world.get(1, 1, 1);
         c.solid[fv_core::cell::VOLATILE].0 -= all * gone / 1_000;
@@ -374,6 +382,7 @@ fn only_the_dead_grass_that_lies_rots() {
         w.set(1, 1, 1, c);
         let mut sim = Sim::new(w, Sky::NIGHT);
         let mut rot = Rot::new();
+        rot.set_covered((0..9).map(|k| [k / 3, k % 3]));
         rot.set_grass([1, 1, 1], live, lying, &sim);
         assert!((rot.live([1, 1, 1]) - live * v / 1_000).abs() <= 1);
         assert!((rot.lying([1, 1, 1], &sim) - lying).abs() <= 2, "{}", rot.lying([1, 1, 1], &sim));
@@ -408,6 +417,7 @@ fn bloodied(tc: i64, blood: i64, known: bool, told: bool) -> (Sim, Rot) {
     w.set(1, 1, 1, Cell::solid_of(SOIL, 1000, 250, t, &w.subs));
     let mut sim = Sim::new(w, Sky::NIGHT);
     let mut rot = Rot::new();
+    rot.set_covered((0..9).map(|k| [k / 3, k % 3]));
     if known { rot.adopt_all(&sim); rot.set_live_volatile([1, 1, 1], 1_000_000, &sim) }
     let mut c = *sim.world.get(1, 1, 1);
     c.solid[fv_core::cell::VOLATILE].0 += blood;
@@ -587,8 +597,8 @@ fn dead_grass_takes_up_no_more_nitrogen_than_field_litter() {
 
 /// A known gap, 24 December 2026: at the very end it lets go too slowly. The same 30
 /// plants would hold 0.74 to 1.30 of dead grass's nitrogen with half the carbon
-/// left, 0.54 to 1.04 with 0.3 and 0.41 to 0.81 with a fifth: ours (1.06, 1.00
-/// and 0.91) is within the first two and over the last. (Ours counts the humus made of it, which in
+/// left, 0.54 to 1.04 with 0.3 and 0.41 to 0.81 with a fifth: ours (1.05, 0.96
+/// and 0.87) is within the first two and over the last. (Ours counts the humus made of it, which in
 /// the field partly washes and crumbles out of the bag.)
 #[test]
 #[should_panic(expected = "nitrogen left with 0.3 and 0.2 of the carbon")] // fv-soak/known-gaps/
@@ -608,7 +618,7 @@ fn old_dead_grass_has_given_up_its_nitrogen() {
 ///
 /// The two aren't quite the same measure. Ours counts the microbes and the humus
 /// made of the root, wherever they would be; how much of those stayed in the
-/// field's bags isn't told. Without the humus ours holds 0.68, within the bounds.
+/// field's bags isn't told. Without the humus ours holds 0.66, within the bounds.
 /// It can't hold 0.58 and count them: then little more than a hundredth of the
 /// root's carbon could be microbes and humus [own sum], and roots are most of what
 /// a meadow's humus is made of. So there is no rule of its own for roots.
@@ -646,10 +656,13 @@ fn blood_is_not_taken_for_roots_or_grass() {
 /// What quiet ground is said to release is what the full model comes to there
 /// once its microbes have settled, wet or dry, warm or cold, rich or poor.
 /// The two are both ours: a check that they agree, not that either is right.
+/// Quiet ground lies under plants. Bare soil isn't in balance: at 16 °C it loses
+/// a twentieth of its humus a year, and its microbes, still as many as last
+/// year's humus fed, give a little more than is said.
 #[test]
 fn quiet_ground_releases_what_tracked_ground_settles_to() {
     const YEAR: i64 = 365 * DAY_MS;
-    for (tc, water, poor) in [(10, 200u32, 1), (16, 200, 1), (5, 150, 1), (10, 200, 5)] {
+    for (tc, water, poor, covered, within) in [(10, 200u32, 1, true, 5), (16, 200, 1, true, 5), (5, 150, 1, true, 5), (10, 200, 5, true, 5), (16, 200, 1, false, 10)] {
         let t = celsius(tc);
         let mut w = World::new(1, 1, 1, 1, t);
         let mut c = Cell::solid_of(SOIL, 1000, water as _, t, &w.subs);
@@ -661,14 +674,15 @@ fn quiet_ground_releases_what_tracked_ground_settles_to() {
         let mut sim = Sim::new(w, Sky::NIGHT);
         let mut rot = Rot::new();
         rot.adopt_all(&sim);
+        if covered { rot.set_covered([[0, 0]]) }
         rot.advance(&mut sim, 20 * YEAR);
         let was = (rot.soil_n([0; 3]) + rot.volatilised, *sim.world.get(0, 0, 0));
         rot.advance(&mut sim, YEAR);
         rot.check(&sim).unwrap();
         let ran = rot.soil_n([0; 3]) + rot.volatilised - was.0;
-        let said = Rot::new().quiet_release(&was.1, 0, t, &sim.world.subs, YEAR);
-        eprintln!("{tc} °C, {water} ‰ water, 1/{poor} as rich: {said} µg of nitrogen a year said, {ran} run");
-        assert!((said - ran).abs() * 20 <= ran, "within 5 %");
+        let said = Rot::new().quiet_release(&was.1, 0, t, covered, &sim.world.subs, YEAR);
+        eprintln!("{tc} °C, {water} ‰ water, 1/{poor} as rich, {}: {said} µg of nitrogen a year said, {ran} run", if covered { "under plants" } else { "bare" });
+        assert!((said - ran).abs() * 100 <= ran * within, "within {within} %");
     }
 }
 

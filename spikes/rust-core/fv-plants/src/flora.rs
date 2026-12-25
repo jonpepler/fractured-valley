@@ -426,6 +426,17 @@ impl Flora {
         self.columns.iter().filter(|c| c.has_grass(&sim.world)).map(|c| { let g = c.grass_at(); (g, c.live.min(grass::tissue_room(sim.world.get(g[0], g[1], g[2]), &sim.world.subs, fv_core::substance::GRASS))) }).collect()
     }
 
+    /// The columns that living plants cover, `[x, y]`, for rot
+    /// (`Rot::set_covered`): under grass with any of it alive, or under the crown
+    /// of a living tree, in leaf or bare, as its roots are there all year. Bare
+    /// earth, burnt grass and paths aren't among them.
+    pub fn covered_columns(&self, sim: &Sim) -> std::collections::BTreeSet<[usize; 2]> {
+        let (nx, ny) = (sim.world.nx as i64, sim.world.ny as i64);
+        let grass = self.grass_cells(sim).into_iter().filter(|&(_, live)| live > 0).map(|(at, _)| [at[0], at[1]]);
+        let crowns = self.trees.iter().filter(|t| t.alive).flat_map(|t| t.crown_columns());
+        grass.chain(crowns.filter(|c| (0..nx).contains(&c[0]) && (0..ny).contains(&c[1])).map(|c| c.map(|v| v as usize))).collect()
+    }
+
     /// Re-finds the soil columns after the world was edited (a mound
     /// raised, a hole dug). A column whose top and soil depth are unchanged
     /// keeps its live shoot, roots and light; any other column starts
