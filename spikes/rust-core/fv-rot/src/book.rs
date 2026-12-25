@@ -559,43 +559,69 @@ pub const DRAIN_TO: i64 = 650;
 const SEEP_TO: i64 = 620;
 
 /// Water the remains at `at` can no longer hold ([`tissue_holds`]) runs out
-/// of them, through turf and leaves, into the soil under them, and
-/// beside that once it is full: each cell down to four deep, up to 62 % of its pores (`SEEP_TO`).
-/// What the soil has no room for stays. Each cell keeps its share of heat.
+/// of them, through turf and leaves, into the soil under them, and once that
+/// is full, evenly into the soil on its four sides: each cell down to four
+/// deep, up to 62 % of its pores (`SEEP_TO`). What the soil has no room for
+/// stays. Each cell keeps its share of heat.
+///
+/// Where two cells of remains lie by the same soil, the one first in order
+/// (by x, then y, then z) fills it first: a small unevenness left as it is.
 pub fn seep(w: &mut World, at: [usize; 3]) -> i64 {
     if at[2] == 0 || !writable(w, at) { return 0 }
-    let mut a = *w.get(at[0], at[1], at[2]);
-    if a.water.0 <= tissue_holds(&a, &w.subs) || a.solid_mass().0 <= 0 { return 0 }
+    let over = |w: &World| { let a = w.get(at[0], at[1], at[2]); if a.solid_mass().0 <= 0 { 0 } else { (a.water.0 - tissue_holds(a, &w.subs)).max(0) } };
+    let first = over(w);
+    if first == 0 { return 0 }
     let under = ground_under(w, [at[0], at[1], at[2] - 1]);
-    let mut out = 0;
-    // Straight down, then, as that fills, into the soil beside it.
-    for (dx, dy) in [(0i64, 0i64), (-1, 0), (1, 0), (0, -1), (0, 1)] {
+    let mut out = run_into(w, at, under, first);
+    // What is left goes to the sides alike; as one fills, the rest share what
+    // it had no room for. The odd micrograms go to sides picked by a hash.
+    let (mut open, mut n) = ([[0usize; 3]; 4], 0);
+    for (dx, dy) in [(-1i64, 0i64), (1, 0), (0, -1), (0, 1)] {
         let (x, y) = (under[0] as i64 + dx, under[1] as i64 + dy);
-        if x < 0 || y < 0 || x >= w.nx as i64 || y >= w.ny as i64 { continue }
-        for deep in 0..4.min(under[2] + 1) {
-            let over = a.water.0 - tissue_holds(&a, &w.subs);
-            if over <= 0 { return out }
-            let g = [x as usize, y as usize, under[2] - deep];
-            let mut b = *w.get(g[0], g[1], g[2]);
-            if b.substance != SOIL || !writable(w, g) { break }
-            let subs = &w.subs;
-            let dm = over.min((b.water_capacity(subs).0 * SEEP_TO / 1000 - b.water.0).max(0));
-            if dm <= 0 { continue }
-            let (a0, b0) = (a, b);
-            let cap0 = a.solid_capacity(subs).0 as i128;
-            let e = a.skin.0 as i128 + a.solid_energy.0 as i128;
-            a.water.0 -= dm;
-            b.water.0 += dm;
-            let heat = if cap0 > 0 { (e * (cap0 - a.solid_capacity(subs).0 as i128) / cap0).min(e) } else { 0 };
-            shift_solid_heat(&mut a, -heat);
-            shift_solid_heat(&mut b, heat);
-            keep_surface(&a0, &mut a, subs);
-            keep_surface(&b0, &mut b, subs);
-            if fv_core::world::impossible(&a, subs) || fv_core::world::impossible(&b, subs) { return out }
-            w.set(at[0], at[1], at[2], a);
-            w.set(g[0], g[1], g[2], b);
-            out += dm;
+        if x >= 0 && y >= 0 && x < w.nx as i64 && y < w.ny as i64 { open[n] = [x as usize, y as usize, under[2]]; n += 1 }
+    }
+    while n > 0 {
+        let left = over(w);
+        if left == 0 { break }
+        let (sides, of) = (open, n as i64);
+        let pick = crate::kin::dither(crate::kin::key(at), left as u64, 42) as i64 % of;
+        n = 0;
+        for (k, &side) in sides[..of as usize].iter().enumerate() {
+            let share = left / of + ((k as i64 + of - pick) % of < left % of) as i64;
+            let took = run_into(w, at, side, share);
+            out += took;
+            if took == share { open[n] = side; n += 1 }
         }
+    }
+    out
+}
+
+/// Runs up to `want` µg of water out of the remains at `at` into the soil at
+/// `top` and down to three under it. Returns how much there was room for.
+fn run_into(w: &mut World, at: [usize; 3], top: [usize; 3], want: i64) -> i64 {
+    let mut out = 0;
+    for deep in 0..4.min(top[2] + 1) {
+        if out == want { break }
+        let g = [top[0], top[1], top[2] - deep];
+        let (mut a, mut b) = (*w.get(at[0], at[1], at[2]), *w.get(g[0], g[1], g[2]));
+        if b.substance != SOIL || !writable(w, g) { break }
+        let subs = &w.subs;
+        let dm = (want - out).min((b.water_capacity(subs).0 * SEEP_TO / 1000 - b.water.0).max(0));
+        if dm <= 0 { continue }
+        let (a0, b0) = (a, b);
+        let cap0 = a.solid_capacity(subs).0 as i128;
+        let e = a.skin.0 as i128 + a.solid_energy.0 as i128;
+        a.water.0 -= dm;
+        b.water.0 += dm;
+        let heat = if cap0 > 0 { (e * (cap0 - a.solid_capacity(subs).0 as i128) / cap0).min(e) } else { 0 };
+        shift_solid_heat(&mut a, -heat);
+        shift_solid_heat(&mut b, heat);
+        keep_surface(&a0, &mut a, subs);
+        keep_surface(&b0, &mut b, subs);
+        if fv_core::world::impossible(&a, subs) || fv_core::world::impossible(&b, subs) { break }
+        w.set(at[0], at[1], at[2], a);
+        w.set(g[0], g[1], g[2], b);
+        out += dm;
     }
     out
 }

@@ -95,3 +95,47 @@ fn a_slump_that_thins_a_cell_past_the_engines_5_percent_line_keeps_it_cool() {
     assert_eq!(sim.energy_gap(), 0);
     assert_eq!(sim.mass_gap(), 0);
 }
+
+/// Fluid the remains can't hold fills the soil under them, then the four
+/// sides alike, to a few µg; a side with less room takes what it can and the
+/// others share the rest (bug 42: it all went to −x first).
+#[test]
+fn fluid_from_remains_runs_to_all_sides_alike() {
+    use fv_core::substance::SOIL;
+    let t = celsius(15);
+    // The water each side took, −x, +x, −y, +y, and what went under.
+    let run = |over: i64, wet: u32, damp_side: Option<[usize; 2]>, wall: bool| {
+        let mut w = World::new(5, 5, 6, 1, t);
+        let (flesh, _) = fv_rot::subs::add_local(&mut w.subs);
+        let subs = w.subs.clone();
+        for x in 0..5 { for y in 0..5 { for z in 0..4 { w.set(x, y, z, Cell::solid_of(SOIL, 1000, wet as _, t, &subs)) } } }
+        if let Some([x, y]) = damp_side { for z in 0..4 { let mut c = *w.get(x, y, z); c.water.0 = c.water_capacity(&subs).0 * if wall { 7 } else { 6 } / 10; c.set_temperature(t, &subs); w.set(x, y, z, c) } }
+        let mut c = Cell::solid_of(flesh, 150, 2_300, t, &subs);
+        c.water.0 = book::tissue_holds(&c, &subs) + over;
+        c.set_temperature(t, &subs);
+        w.set(2, 2, 4, c);
+        let was = w.clone();
+        let mut sim = Sim::new(w, Sky::NIGHT);
+        let out = book::seep(&mut sim.world, [2, 2, 4]);
+        exact(&sim);
+        let took = |x: usize, y: usize| (0..4).map(|z| sim.world.get(x, y, z).water.0 - was.get(x, y, z).water.0).sum::<i64>();
+        let sides = [took(1, 2), took(3, 2), took(2, 1), took(2, 3)];
+        assert_eq!(sides.iter().sum::<i64>() + took(2, 2), out);
+        (sides, took(2, 2), out)
+    };
+    // (An odd microgram at most for each of up to four rounds of sharing.)
+    let alike = |v: &[i64]| v.iter().max().unwrap() - v.iter().min().unwrap() <= 4;
+    // More than the soil under it takes, but less than all five columns.
+    let (sides, under, out) = run(700_000_001, 150, None, false);
+    eprintln!("700 g over, soil 150 ‰ wet: {under} µg under, {sides:?} to the sides");
+    assert!(out == 700_000_001 && under > 0 && sides[0] > 0 && alike(&sides), "{sides:?}");
+    // −y nearly full: it takes what it can, the others the rest alike.
+    let (sides, _, out) = run(700_000_001, 150, Some([2, 1]), false);
+    eprintln!("the same with -y nearly full: {sides:?}");
+    assert!(out == 700_000_001 && sides[2] > 0 && sides[2] < sides[0] && alike(&[sides[0], sides[1], sides[3]]), "{sides:?}");
+    // −y full: none there.
+    let (sides, _, _) = run(700_000_001, 150, Some([2, 1]), true);
+    assert!(sides[2] == 0 && alike(&[sides[0], sides[1], sides[3]]), "{sides:?}");
+    // A drop goes under.
+    assert_eq!(run(100, 150, None, false).0, [0; 4]);
+}
