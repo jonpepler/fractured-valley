@@ -1,0 +1,3 @@
+# WO28 renderer's known gaps (README.md here).
+# test	file	owner	waiting for
+far_ground_beside_a_fire_is_lit_by_it	fv-wasm/tests/sky.rs	WO28 renderer	far land is lit by the sun, sky and moon only (fv_draw::far_light): no firelight or glow; fix: send the simulation's light for far cells whose light is above the sky's times their shares, as a fourth term

@@ -260,6 +260,14 @@ pub struct Valley {
     /// The last view's ms: bringing the drawing up to date, the refined
     /// cells, the haze.
     pub took_ms: [f64; 3],
+    /// About the longest a brick or column has taken lately (ms): work
+    /// stops early rather than start one that would end past the budget.
+    step_ms: f64,
+    /// Sweeps of the shadows begun, and for each drawn brick the sweep
+    /// and the way toward the sun it was last traced at (for
+    /// [`Valley::shadow_lag`]).
+    sweeps: u32,
+    traced: HashMap<u32, (u32, [f32; 3])>,
     /// Bricks drawn so far (one drawn twice counts twice): wasted work shows.
     pub draws: u64,
     /// What the screen shows (`None`: draw everything at `detail`), and
@@ -379,7 +387,7 @@ impl Valley {
             nb, detail: DETAIL_10CM, level: vec![UNKNOWN; bricks], looks: RefCell::new(vec![None; bricks]), span, top,
             todo: (0..(nb[0] * nb[1]) as u32).collect(), focus, sorted_for: [i32::MIN; 2], resident: Vec::new(), sig: HashMap::new(),
             src, slot: vec![u32::MAX; bricks], was_res: vec![false; bricks], codes: RefCell::new(vec![None; bricks]), drawn: HashMap::new(), dirty: BTreeSet::new(), changed: BTreeSet::new(), reset: true,
-            light: quiet_light(&sky), sky, shadows: Vec::new(), shadows_for: [i32::MIN; 2], swept: { let l = quiet_light(&sky); [toward(l.to_sun), toward(l.to_moon)] }, pending: Vec::new(), water, budget_ms: 12.0, took_ms: [0.0; 3], draws: 0,
+            light: quiet_light(&sky), sky, shadows: Vec::new(), shadows_for: [i32::MIN; 2], swept: { let l = quiet_light(&sky); [if l.to_sun[2] > -0.17 { toward(l.to_sun) } else { [0.0; 3] }, if l.has_moon() { toward(l.to_moon) } else { [0.0; 3] }] }, pending: Vec::new(), water, budget_ms: 12.0, took_ms: [0.0; 3], step_ms: 0.0, sweeps: 0, traced: HashMap::new(), draws: 0,
             screen: None, shown: vec![true; nb[0] * nb[1]], drawn_at: vec![0; bricks], later: BTreeSet::new(),
         }
     }
@@ -618,7 +626,7 @@ impl Valley {
         // brick `f` layers lower is shifted f × (sx, sy) bricks; a beam can
         // cross a layer anywhere in its height, so take f − 1 … f + 1, and
         // the four corners of the brick's footprint.
-        let d = toward(self.light.to_sun);
+        let d = self.sun_toward();
         if d[2] > 0.0 {
             let (sx, sy) = (-d[0] / d[2], -d[1] / d[2]);
             for dz in 0..=z {
@@ -773,10 +781,10 @@ impl Valley {
             if cos > 0.0 { lit / cos } else { 0.0 }
         };
         let sky = if faces & OPEN_PZ != 0 { self.through(sim, x, y, z, [0, 0, 1], [0.0, 0.0, 1.0]) } else { 0.0 };
-        let (to_sun, to_moon) = (toward(self.light.to_sun), toward(self.light.to_moon));
-        // (The twilight comes through the moon's channel from overhead: the
-        // sky's share then.)
-        let moon = if to_moon == [0.0, 0.0, 1.0] { sky } else { share(to_moon) };
+        let (to_sun, to_moon) = (self.sun_toward(), toward(self.light.to_moon));
+        // (None traced without moonlight; the twilight comes through the
+        // moon's channel from overhead: the sky's share then.)
+        let moon = if !self.light.has_moon() { 0.0 } else if to_moon == [0.0, 0.0, 1.0] { sky } else { share(to_moon) };
         (share(to_sun), sky, moon)
     }
 
@@ -843,8 +851,8 @@ impl Valley {
                 if cos > 0.0 && d[2] > 0.0 { through(d, n) } else { 0.0 }
             };
             let to_moon = toward(self.light.to_moon);
-            let moon = if to_moon == [0.0, 0.0, 1.0] { sky } else { share(to_moon) };
-            out.push(Drawn { l: q as u16, faces, substance: lk.substance, char: 0, left: 255, sparse: 0, water: 0, sun: share_q(share(toward(self.light.to_sun))), sky: share_q(sky), moon: share_q(moon) });
+            let moon = if !self.light.has_moon() { 0.0 } else if to_moon == [0.0, 0.0, 1.0] { sky } else { share(to_moon) };
+            out.push(Drawn { l: q as u16, faces, substance: lk.substance, char: 0, left: 255, sparse: 0, water: 0, sun: share_q(share(self.sun_toward())), sky: share_q(sky), moon: share_q(moon) });
         }
         out
     }
@@ -863,6 +871,24 @@ impl Valley {
     /// Work still to do before the valley is all drawn: columns not worked
     /// through, and bricks to draw again.
     pub fn unsummarised(&self) -> usize { self.todo.len() + self.dirty.len() + self.later.len() }
+
+    /// How far behind the drawn bricks' shadows are: the most degrees
+    /// between the way toward the sun now and the way a drawn brick was
+    /// last traced toward (none deep in the night), and the most sweeps
+    /// begun since one was traced.
+    pub fn shadow_lag(&self) -> (f32, u32) {
+        let now = self.sun_toward();
+        let mut out = (0.0f32, 0u32);
+        for b in self.drawn.keys() {
+            let Some(&(k, d)) = self.traced.get(b) else { continue };
+            out.1 = out.1.max(self.sweeps - k);
+            if now != [0.0; 3] && d != [0.0; 3] {
+                let c: f32 = now.iter().zip(&d).map(|(a, b)| a * b).sum();
+                out.0 = out.0.max(c.clamp(-1.0, 1.0).acos().to_degrees());
+            }
+        }
+        out
+    }
 
     /// Drawn bricks the shadows' sweep has still to trace toward the sun.
     pub fn shadows_left(&self) -> usize { self.shadows.len() }
@@ -932,22 +958,37 @@ impl Valley {
             self.light = quiet_light(&sim.sky);
         }
         if !self.shadows.is_empty() { return }
-        let now = [toward(self.light.to_sun), toward(self.light.to_moon)];
-        let moved = |k: usize| now[k].iter().zip(&self.swept[k]).map(|(a, b)| a * b).sum::<f32>() < SWEEP_COS;
-        if (moved(0) && self.light.to_sun[2] > -0.17) || (moved(1) && self.light.has_moon()) {
+        // (Without moonlight the moon's shares are 0, untraced: [0, 0, 0]
+        // here, so a sweep starts as it comes.)
+        let now = [self.sun_toward(), if self.light.has_moon() { toward(self.light.to_moon) } else { [0.0; 3] }];
+        let moved = |k: usize| now[k] != self.swept[k] && now[k].iter().zip(&self.swept[k]).map(|(a, b)| a * b).sum::<f32>() < SWEEP_COS;
+        if moved(0) || moved(1) {
             self.swept = now;
+            self.sweeps += 1;
             self.shadows = self.drawn.keys().copied().collect();
             self.shadows_for = [i32::MIN; 2];
         }
     }
+
+    /// The way the sun's shadows are traced: toward it, or the horizon
+    /// under it while it's less than 10° below (so the morning's shadows
+    /// are ready as it rises); none ([0, 0, 0]: its shares 0, untraced)
+    /// deeper in the night.
+    fn sun_toward(&self) -> [f32; 3] { if self.light.to_sun[2] > -0.17 { toward(self.light.to_sun) } else { [0.0; 3] } }
 
     /// Draw dirty bricks, then work through columns (each making its bricks
     /// and round them dirty), for about `ms` (at least one brick or column).
     fn work_for(&mut self, sim: &Sim, ms: f64) {
         let t0 = crate::sandbox::now_ms();
         let mut first = true;
+        let mut last = t0;
         loop {
-            if !first && crate::sandbox::now_ms() - t0 > ms { break }
+            let now = crate::sandbox::now_ms();
+            // (The longest step lately, fading by a hundredth a step, with a
+            // fifth to spare: the next is expected to take as long.)
+            if !first { self.step_ms = (now - last).max(self.step_ms * 0.99) }
+            last = now;
+            if !first && now - t0 + 1.2 * self.step_ms > ms { break }
             first = false;
             if let Some(b) = self.dirty.pop_first() { self.redraw(sim, b); continue }
             if self.todo.is_empty() {
@@ -980,6 +1021,7 @@ impl Valley {
 
     fn redraw(&mut self, sim: &Sim, b: u32) {
         self.draws += 1;
+        self.traced.insert(b, (self.sweeps, self.sun_toward()));
         let detail = self.want(b as usize);
         let d = self.draw_brick(sim, b as usize, detail);
         let moved = std::mem::replace(&mut self.drawn_at[b as usize], detail) != detail;
@@ -1376,3 +1418,47 @@ pub fn seam_check(metres: u32, ticks: u64) -> Vec<(String, usize, f64, f64)> {
     rows.into_iter().map(|(k, (n, s, q))| (k, n, s / n as f64, q / n as f64)).collect()
 }
 
+/// The generated valley `metres` across at night, a grass fire lit in its
+/// middle and run `ticks` ticks; then the open tops of the quiet land
+/// nearest the fire (within a metre of the nearest) and the refined tops
+/// the same distance from it: how far off they start (cells), and the
+/// mean light on each, the quiet land's as the screen lights it (W/m²
+/// summed over the bands). Far land takes no firelight: a known gap.
+pub fn fire_edge_check(metres: u32, ticks: u64) -> (f32, f32, f32) {
+    use fv_core::sim::Scheduled;
+    let (mut sim, mut v) = build(metres, 7);
+    sim.sky = Sky::NIGHT;
+    let n = v.nb;
+    let (x, y) = (n[0] * 4, n[1] * 4);
+    let z = (0..sim.world.nz).rev().find(|&z| solid(v.code(&sim, x as i64, y as i64, z as i64))).unwrap();
+    for t in 0..ticks {
+        if t < 40 { for d in 0..16u32 { sim.schedule(Scheduled { tick: sim.world.tick, peer: 0, seq: d, command: Command::Heat { x: (x + d as usize % 4) as u16, y: (y + d as usize / 4) as u16, z: z as u16, energy: fv_core::units::joules(400) } }) } }
+        sim.step();
+    }
+    while v.unsummarised() > 0 { v.fill(&sim, 1e9) }
+    let (view, _) = v.view(&sim);
+    let light = quiet_light(&sim.sky);
+    let dist = |a: i64, b: i64| (((a - x as i64).pow(2) + (b - y as i64).pow(2)) as f32).sqrt();
+    let mut quiet = Vec::new();
+    for (b, ds) in &v.drawn {
+        if v.drawn_at[*b as usize] != DETAIL_10CM { continue }
+        let k = v.key(*b as usize);
+        for d in ds {
+            if d.faces & OPEN_PZ == 0 { continue }
+            let l = d.l as usize;
+            quiet.push((dist((k[0] * B + l % B) as i64, (k[1] * B + l / B % B) as i64), drawn_light(&light, d).iter().sum::<f32>()));
+        }
+    }
+    let near = quiet.iter().map(|q| q.0).fold(f32::MAX, f32::min);
+    let mut refined = Vec::new();
+    for zz in 0..view.nz.saturating_sub(1) { for yy in 0..view.ny { for xx in 0..view.nx {
+        let c = &view.cells[(zz * view.ny + yy) * view.nx + xx];
+        let above = &view.cells[((zz + 1) * view.ny + yy) * view.nx + xx];
+        if c.kind == AIR || above.kind != AIR || c.glow.iter().sum::<f32>() > 0.0 { continue }
+        let d = dist(view.at[0] as i64 + xx as i64, view.at[1] as i64 + yy as i64);
+        if d >= near && d < near + 10.0 { refined.push(c.light.iter().sum::<f32>()) }
+    }}}
+    let mut q: Vec<f32> = quiet.iter().filter(|q| q.0 < near + 10.0).map(|q| q.1).collect();
+    let mean = |v: &mut Vec<f32>| if v.is_empty() { 0.0 } else { v.iter().sum::<f32>() / v.len() as f32 };
+    (near, mean(&mut q), mean(&mut refined))
+}

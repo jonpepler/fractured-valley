@@ -148,3 +148,62 @@ fn the_far_lights_copies_of_the_engines_numbers_match() {
     assert_eq!(b, fv_draw::far_light::BANDS_5778);
     assert_eq!(fv_core::rad::MOON_REFLECTANCE.map(|r| r as f64), fv_draw::far_light::MOON_REFLECTANCE);
 }
+
+/// Known gap (fv-soak/known-gaps/wo28-renderer.tsv): far land is lit only
+/// by the sun, sky and moon. Beside a fire at night, the quiet cells just
+/// past the refined ones get none of its light, while the refined ones at
+/// the same distance from it do: the ground goes dark at the edge of the
+/// simulation's window (and a far log's own glow isn't drawn at all).
+#[test]
+#[should_panic(expected = "isn't lit by the fire")]
+fn far_ground_beside_a_fire_is_lit_by_it() {
+    let (near, quiet, refined) = valley::fire_edge_check(20, 45);
+    eprintln!("beside a fire at night, from {near:.0} cells off: quiet tops' mean {quiet:.5} W/m², refined tops' {refined:.5}");
+    assert!(refined > 0.0);
+    assert!(quiet >= 0.5 * refined, "far ground beside a fire isn't lit by the fire: {quiet:.4} W/m² against the simulation's {refined:.4} at the same distance");
+}
+
+/// No brick's shadows are left behind for good, at any pace: a sweep isn't
+/// begun again until every brick in it is traced (nearest the focus first,
+/// but all of them), so through a sunset every drawn brick's shadows are
+/// at most two sweeps old, and at most as far behind the sun as it moves
+/// (from 40° up to 3° below)
+/// in a sweep, plus the 1° a sweep waits for.
+///
+/// Paces as the sandbox runs a 20-minute day (fv-sandbox web,
+/// sandbox-worker.ts): at 4× a view each 50 ms; at 16× and 64× ("fast")
+/// a view each batch, at least 33 ms of running and the 30 ms fill.
+/// Views a sweep takes: as the 50 m valley's at 10 cm natively with 30 ms
+/// fills (85, example `sky_cost`), and at 40 cm (2).
+#[test]
+fn shadows_keep_up_within_a_sweep_at_every_pace() {
+    let deg_per_s = 360.0 / (20.0 * 60.0);
+    for (pace, speed, view_s) in [("4×", 4.0, 0.05), ("16×", 16.0, 0.063), ("64×", 64.0, 0.063)] {
+        for (scale, sweep_views) in [("10 cm", 85usize), ("40 cm", 2)] {
+            let step = speed * view_s * deg_per_s;
+            let (mut sim, mut v) = valley::build(20, 7);
+            v.set_detail(DETAIL_40CM);
+            v.budget_ms = 0.0;
+            let mut e = 40.0f64;
+            let sky = |e: f64| { let (u, h) = (e.to_radians().sin(), e.to_radians().cos()); Sky { sun_w_m2: (1000.0 * u.max(0.0).powf(0.6)) as i64, sun_dir: [-0.6 * h, -0.8 * h, -u].map(|x| (x * 65_536.0) as i64), sky_w_m2: (60.0 * u.max(0.0).sqrt()) as i64, ..Sky::NIGHT } };
+            sim.sky = sky(e);
+            while v.unsummarised() + v.shadows_left() > 0 { v.fill(&sim, 1e9) }
+            let bricks = v.current().iter().map(|d| d.0).collect::<std::collections::BTreeSet<_>>().len();
+            let per_view = bricks.div_ceil(sweep_views).max(1);
+            let (mut worst_deg, mut worst_age) = (0.0f32, 0u32);
+            while e > -3.0 {
+                e -= step;
+                sim.sky = sky(e);
+                for _ in 0..per_view { v.fill(&sim, 0.0) }
+                let _ = v.view(&sim);
+                let (d, a) = v.shadow_lag();
+                worst_deg = worst_deg.max(d);
+                worst_age = worst_age.max(a);
+            }
+            let bound = 1.0 + (sweep_views + 1) as f32 * step as f32 + 0.5;
+            eprintln!("{pace} ({step:.2}° a view), {scale} ({sweep_views} views a sweep): shadows at worst {worst_deg:.1}° behind the sun, {worst_age} sweeps old (bound {bound:.1}°)");
+            assert!(worst_age <= 2, "{pace} {scale}: a brick's shadows are {worst_age} sweeps old");
+            assert!(worst_deg <= bound, "{pace} {scale}: shadows {worst_deg:.1}° behind, over {bound:.1}°");
+        }
+    }
+}
