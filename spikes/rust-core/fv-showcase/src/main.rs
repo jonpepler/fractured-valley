@@ -1050,7 +1050,7 @@ fn main() {
             let sky = if a.weather { weather::sky_at(doy, a.hour, &wx, a.start_doy as u64 + day) } else { Sky::afternoon() };
             sim.sync();
             let mut lit = Sim::new(sim.world.clone(), sky);
-            if a.weather { lit.flow.wind_mean = wx.wind_world_mm_s() }
+            if a.weather { lit.flow.wind_mean = if std::env::var("FV_WIND_10M").is_ok() { wx.wind_world_mm_s() } else { weather::near_ground(wx.wind_world_mm_s()) } }
             // A low sun gets one more tick to settle (the lead asked, 21:37; the
             // December "diagonal" turned out to be the terrain's own shadow).
             let low = -sky.sun_dir[2] < 22_400 && sky.sun_w_m2 > 0;
@@ -1142,7 +1142,7 @@ fn main() {
         let k = a.scale.max(1) as i32;
         let mut c = fv_render::layers::Canvas { w: width, h: height + band, px: img };
         let dom = doy - MONTH_START[month(doy)] + 1;
-        let wtxt = if !a.weather { "weather off".to_string() } else if wx.wet { format!("{} {}%  wind {:.1} m/s", if snow { "snow*" } else { "rain*" }, wx.rain / 10, wx.wind as f32 / 10.0) } else { format!("cloud {}%  wind {:.1} m/s", wx.cloud / 10, wx.wind as f32 / 10.0) }
+        let wtxt = if !a.weather { "weather off".to_string() } else if wx.wet { format!("{} {}%  wind {:.1} m/s at 10 m", if snow { "snow*" } else { "rain*" }, wx.rain / 10, wx.wind as f32 / 10.0) } else { format!("cloud {}%  wind {:.1} m/s at 10 m", wx.cloud / 10, wx.wind as f32 / 10.0) }
             + &if a.wildlife && snowpack.depth_mm() >= 5.0 { format!("  snow lying {:.0} cm* (animals feel it; not drawn)", snowpack.depth_mm() / 10.0) } else { String::new() };
         let cap = format!("{} {}  {:02}:{:02}  {:+.0}C  {wtxt}{}", dom, MONTHS[month(doy)], hour as u32, ((hour.fract()) * 60.0) as u32, air as f32 / 1000.0, if a.days_per_frame < 1.0 || a.light_every > 1 { format!("  (lit at {:02}:00{})", a.hour as u32, if a.light_every > 1 { format!(", light held {} days{}", a.light_every, if relight_leaves.is_some() { " or till leaves change" } else { "" }) } else { ", held for the day".into() }) } else { String::new() });
         c.text(4 * k, height as i32 + 3 * k, &format!("{cap}{}", if renderer.stats.adapted { "  exposure adapted" } else { "" }), [235, 235, 235], k);
@@ -1177,7 +1177,7 @@ fn main() {
                 s2.sun_dir = [sign * sky.sun_dir[0], sign * sky.sun_dir[1], sky.sun_dir[2]];
                 sim.sync();
                 let mut lit = Sim::new(sim.world.clone(), s2);
-                if a.weather { lit.flow.wind_mean = wx.wind_world_mm_s() }
+                if a.weather { lit.flow.wind_mean = if std::env::var("FV_WIND_10M").is_ok() { wx.wind_world_mm_s() } else { weather::near_ground(wx.wind_world_mm_s()) } }
                 for _ in 0..a.light_ticks + 1 { lit.step() }
                 let v2 = Viewer::new().view(&sim.world, &lit.light);
                 renderer.set_sky(&s2);
