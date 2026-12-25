@@ -164,7 +164,7 @@ pub fn digest(a: &mut Animal, tick: u32, f: &mut Flows) {
         let passed = share.max(MIN_PASS).min(g);
         a.gut.0[sub as usize] -= passed;
         // Fat (milk, and the fat of meat) is digested almost whole by any mammal or bird [U: 95 %].
-        let assim = match sub { Sub::Plant => sp.assim_plant, Sub::Fat => 950, _ => sp.assim_meat };
+        let assim = match sub { Sub::Plant => crate::species::plant_digest_pm(a.sp, crate::world::month_of(tick / DAY % YEAR_D)), Sub::Fat => 950, _ => sp.assim_meat };
         let kept = passed * assim / 1000;
         a.absorbed.0[sub as usize] += kept;
         f.dung.0[sub as usize] += passed - kept;
@@ -246,7 +246,7 @@ pub fn metabolise(a: &mut Animal, tick: u32, moved_cm: i64, f: &mut Flows) {
     // Less asleep or lying up than up and about (`species::BURN_PM`); locomotion is paid per cm moved,
     // scaled to the body's size.
     let how = match a.intent { Intent::Sleep => 0, Intent::Rest | Intent::Alert => 1, _ => 2 };
-    let base = rest * crate::species::BURN_PM[a.sp as usize][how] / 1000;
+    let base = rest * crate::species::BURN_PM[a.sp as usize][how] / 1000 * crate::species::season_pm(a.sp, crate::world::month_of(tick / DAY % YEAR_D)) / 1000;
     let moving = sp.cot_mj_cm * moved_cm * a.lean / sp.lean_mg.max(1);
     a.owed_mj += base + moving;
     burn(a, f);

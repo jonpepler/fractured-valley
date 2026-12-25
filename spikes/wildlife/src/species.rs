@@ -113,6 +113,24 @@ pub struct Species {
 /// day, by a formula for all mammals, awake at rest and hunting alike, and its walking on top.)
 pub const BURN_PM: [[i64; 3]; 4] = [[844, 844, 1038], [500, 500, 1440], [570, 570, 1380], [790, 1000, 1000]];
 
+/// **What a roe deer burns through the year**, per mille of its yearly mean, by month: fasting, 91 kcal a kg^0.75 a day in winter, 99 in
+/// summer and 117 in the spring moult (Weiner 1977, *Acta Theriol.* 22: 3-24 [S, read]), over their mean, 99.75. The months are ours [U]:
+/// winter November to February, the moult April and May, March halfway. (Mauget et al. 1997 found much less swing, 466-496 kJ all year.)
+/// The other species have none [a named gap: not looked for]. Not in it: cold, milk, fattening for winter.
+pub const ROE_SEASON_PM: [i64; 12] = [912, 912, 1042, 1173, 1173, 992, 992, 992, 992, 992, 912, 912];
+pub fn season_pm(sp: u8, month: usize) -> i64 { if sp == ROE_I { ROE_SEASON_PM[month] } else { 1000 } }
+/// **How much of its plant food a roe deer digests, by month from January (per mille of dry matter).**
+/// Summer 600 and autumn 540 are three captive deer's (Drozdz & Osiecki 1973 [S]). Their May value, 870,
+/// and January's, 340 on twigs alone, lie outside what wild deer's food allows: by the same paper's line
+/// from fibre, wild Bavarian deer digested at most 610 (König et al. 2023 [S, second-hand]), used here for
+/// April and May. Winter is 500 [D]: summer's, less by the span of energy in wild rumens, 5.1 to 6.1 MJ a
+/// kg, winter lowest (König et al. 2023 [S]). Which months are winter, spring, summer and autumn is by
+/// the calendar's quarters [U].
+pub const ROE_DIGEST_PM: [i64; 12] = [500, 500, 600, 610, 610, 600, 600, 600, 540, 540, 540, 500];
+/// The share of plant food `sp` digests in `month` (per mille).
+#[inline]
+pub fn plant_digest_pm(sp: u8, month: usize) -> i64 { if sp == ROE_I { ROE_DIGEST_PM[month] } else { ALL[sp as usize].assim_plant } }
+
 impl Species {
     /// Burn per tick (mJ) of a body with `lean` mg of lean, resting: FMR × (lean/adult)^0.75,
     /// with the power from a fixed table (no float in the tick).
