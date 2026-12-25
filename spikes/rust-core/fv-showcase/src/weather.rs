@@ -167,7 +167,8 @@ pub fn record_year(abs_day: u64) -> u32 { 1962 + record_day(abs_day) / calendar:
 /// solar `hour`, under `cloud` (0–1).
 ///
 /// - **Where and how bright, clear**: fv-weather's `moon` (WO22): the true
-///   moon of the record's date (truncated Meeus, 0.1° against PyEphem), lit
+///   moon of the record's date (the Astronomical Almanac's low-precision
+///   series, as in Vallado 2022, algorithm 31; 0.1° against PyEphem), lit
 ///   share, distance, phase (Krisciunas & Schaefer 1991), 0.2 mag per air
 ///   mass, at fv-plants' calendar place (so it shares the film's sun's place;
 ///   longitude 0, so solar hours are UTC).

@@ -159,8 +159,20 @@ pub fn run(w: &World, s: Spec) {
     sim.flames = Some(vec![]);
     let burning = |w: &World| { let mut n = 0; for z in 0..w.nz { for y in 0..w.ny { for x in 0..w.nx { if w.get(x, y, z).lit { n += 1 } } } } n };
     let t = Instant::now();
+    // FV_LIGHT_TRACE: the fire's heat release, kW, from the fall in the
+    // window's chemical energy (less what gas carried over the edge), as
+    // fv-core's fire_budget example measures it; averaged over 20 ticks.
+    let trace = std::env::var("FV_LIGHT_TRACE").is_ok();
+    let chem = |sim: &Sim| sim.totals().chemical - sim.books.edge_chemical();
+    let (mut chem_last, mut hrr_sum, mut hrr_n) = (if trace { chem(&sim) } else { 0 }, 0.0f64, 0u32);
+    let mut hrr_step = |sim: &Sim| if trace {
+        let c = chem(sim);
+        hrr_sum += (chem_last - c) as f64 * 1e-6 / 0.05 / 1000.0; hrr_n += 1; chem_last = c;
+        if hrr_n == 20 { println!("light trace: tick {} fire heat release {:.1} kW (mean of the last 20 ticks)", sim.world.tick, hrr_sum / 20.0); hrr_sum = 0.0; hrr_n = 0 }
+    };
     for k in 0..s.preroll {
         step(&mut sim, &mut bodies);
+        hrr_step(&sim);
         if std::env::var("FV_LIGHT_TRACE").is_ok() && (k < 120 && k % 10 == 0 || k % 25 == 24) {
             let subs = sim.world.subs.clone();
             for c in bottom.iter().take(3) {
@@ -235,7 +247,7 @@ pub fn run(w: &World, s: Spec) {
         let keep = g >= settle;
         let f = g.saturating_sub(settle);
         let t = Instant::now();
-        for _ in 0..s.speed { step(&mut sim, &mut bodies) }
+        for _ in 0..s.speed { step(&mut sim, &mut bodies); hrr_step(&sim) }
         let view = viewer.view_sim(&sim);
         // FV_LIGHT_TRACE: each burning cell's own visible glow, which fv-render
         // draws a flame from above 0.005 W (WO28).

@@ -940,8 +940,8 @@ fn main() {
             // At night, the moon on screen with the other labels (lead, 25 Dec): its age, true height and light.
             let moon_note = if (hour < 6.0 || hour >= 19.0) && a.weather {
                 let mo = weather::moon(a.start_doy as u64 + day, hour, wx.cloud as f64 / 1000.0);
-                if mo.uw_m2 > 0.0 { format!(" | moon (sim; the true moon of this date in {}, fv-weather's record; the weather is mind-lab's, not that year's; cloud: this crate): {:.0} % lit, {:.0}° up, {:.0} µW/m² after cloud", weather::record_year(a.start_doy as u64 + day), mo.lit * 100.0, mo.up_deg, mo.uw_m2) }
-                else { format!(" | moon: below the horizon ({:.0}°)", mo.up_deg) }
+                if mo.uw_m2 > 0.0 { format!(" | moon (sim; the true moon of this date in {}, fv-weather's record; the weather is mind-lab's, not that year's; cloud: this crate): {:.0} % lit, {:.0} degrees up, {:.0} uW/m2 after cloud", weather::record_year(a.start_doy as u64 + day), mo.lit * 100.0, mo.up_deg, mo.uw_m2) }
+                else { format!(" | moon: below the horizon ({:.0} degrees)", mo.up_deg) }
             } else { String::new() };
             let night_note = format!("{}{moon_note}", if hour < 6.0 || hour >= 19.0 { " | view: at night the fire's simulated light is pooled by distance round it (fv-render, energy kept)" } else { "" });
             let twig_note = format!("{}{}", if std::env::var("FV_TWIG_FIX").is_ok() { " | twig and leaf strengths: WO25's pending values, not on main" } else { "" }, if std::env::var("FV_WIND0").is_ok() { " | wind: set to still air, not the day's weather" } else { "" });
