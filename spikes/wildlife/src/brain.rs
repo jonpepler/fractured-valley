@@ -729,6 +729,9 @@ pub const NIGHT_MIN_TICKS: u32 = 3 * 3600 / TICK_S as u32;
 
 /// The brain that runs every animal through its own mind.
 pub struct MindBrain {
+    /// (Tests only: what the mind chose this tick, before this layer's own rules.)
+    #[cfg(test)]
+    chose: Option<Intent>,
     pub minds: Vec<Wild>,
     pub patches: Option<Patches>,
     /// A spatial index of animals by 64 m cell, rebuilt each tick: `cells[c]..cells[c + 1]` of
@@ -768,7 +771,7 @@ impl Default for MindBrain { fn default() -> Self { Self::new() } }
 
 impl MindBrain {
     pub fn new() -> MindBrain {
-        MindBrain { minds: vec![], patches: None, cells: vec![], items: vec![], grid_tick: u32::MAX, near_buf: vec![], dists_buf: vec![], seen_buf: vec![], thinks: 0, idles: 0, nights: 0, obits: vec![], bounded: false, walk_once: false, approach_own: false, bounds: Bounds { day: u32::MAX, ..Default::default() }, felt_h: 0, food_seen: false }
+        MindBrain { minds: vec![], patches: None, cells: vec![], items: vec![], grid_tick: u32::MAX, near_buf: vec![], dists_buf: vec![], seen_buf: vec![], thinks: 0, idles: 0, nights: 0, obits: vec![], bounded: false, walk_once: false, approach_own: false, bounds: Bounds { day: u32::MAX, ..Default::default() }, felt_h: 0, food_seen: false, #[cfg(test)] chose: None }
     }
     /// Set the WO29 mind settings on every living mind (after a load, or to switch them).
     pub fn set_cfg(&mut self, walk_once: bool, approach_own: bool) {
@@ -1553,6 +1556,8 @@ impl Brain for MindBrain {
         if due { w.eating = match act { Action::Eat { entity } if entity >= PATCH_BASE => s.seen.iter().find(|e| e.id == entity).copied(), _ => None }; }
         if due { self.thinks += 1; } else { self.idles += 1; }
         let mut intent = to_intent(sim, a, act, &s);
+        #[cfg(test)]
+        { self.chose = Some(intent); }
         // A cache of its own that is gone: it goes to the very spot, and there smells that it is empty and
         // forgets it. (Sent to the middle of the patch, out of smelling range, foxes stood there for days
         // waiting to eat, and starved.)
@@ -2059,5 +2064,115 @@ mod mind_inputs_tests {
         let chick = s.animals.iter().find(|a| a.mother == Some(m)).expect("the chick lives").id;
         assert!(s.brood_need(0).is_some(), "the chick begs");
         assert!(b.minds.iter().any(|w| w.id == chick), "the chick begs without a mind");
+    }
+}
+
+/// **Whether the body does what the mind chose** (owner's decision 25: no source of behaviour beside the mind). Each test runs an animal
+/// and counts the ticks on which one of this layer's own rules put something else in place of its mind's choice. Known gaps, all expected
+/// to fail: `fv-soak/known-gaps/wo26-wildlife.tsv`. Each passes once that behaviour is a pattern in the mind and the rule is gone.
+#[cfg(test)]
+mod mind_only_tests {
+    use super::*;
+    use crate::body::newborn;
+    use crate::units::Mass;
+
+    /// Runs the minds, and counts the ticks on which animal `id` does what `is` looks for and its mind did not choose it.
+    struct Watch<F: Fn(&Sim, &Intent) -> bool> { b: MindBrain, id: u32, is: F, n: u32 }
+    impl<F: Fn(&Sim, &Intent) -> bool> Brain for Watch<F> {
+        fn decide(&mut self, sim: &Sim, i: usize) -> Intent {
+            let does = self.b.decide(sim, i);
+            let a = &sim.animals[i];
+            if a.id == self.id && (self.is)(sim, &does) {
+                let chose = self.b.chose;
+                // (Fleeing is fleeing, from whichever point.)
+                let same = chose == Some(does) || matches!((chose, does), (Some(Intent::Flee { .. }), Intent::Flee { .. }));
+                self.n += !same as u32;
+            }
+            does
+        }
+        fn born(&mut self, sim: &Sim, id: u32) { self.b.born(sim, id); }
+        fn died(&mut self, id: u32, cause: Cause) { self.b.died(id, cause); }
+    }
+    /// The ticks in `ticks` on which it did, for the animal placed first.
+    fn beside(mut s: Sim, ticks: u32, is: impl Fn(&Sim, &Intent) -> bool) -> u32 {
+        s.close_books();
+        let mut b = MindBrain::new();
+        b.bounded = true;
+        b.adopt(&s);
+        let id = s.animals[0].id;
+        let mut w = Watch { b, id, is, n: 0 };
+        for _ in 0..ticks { s.step(&mut w); }
+        assert_eq!((s.mass_gap(), s.energy_gap()), (0, 0));
+        println!("{} of {ticks} ticks", w.n);
+        w.n
+    }
+    /// A meadow with a thicket in one corner, and a grown animal of `sp` in the middle.
+    fn meadow(sp: u8) -> (Sim, i32) {
+        let mut s = Sim::new(3, 60, 60);
+        let c = s.valley.width_cm() / 2;
+        s.place(sp, true, 1_000, c, c);
+        (s, c)
+    }
+    /// A young of `sp`, `age` days old, `off` cm from its mother, who is the first animal.
+    fn young(s: &mut Sim, sp: u8, age: u32, off: i32) -> u32 {
+        let (m, x, y) = { let a = &s.animals[0]; (a.id, a.x, a.y) };
+        let id = s.next_id; s.next_id += 1;
+        let of = &ALL[sp as usize];
+        s.animals.push(newborn(id, sp, true, s.tick.wrapping_sub(age * DAY), x + off, y, m, of.born_lean_mg * 2, of.born_fat_mg));
+        id
+    }
+
+    #[test]
+    #[should_panic(expected = "a leveret lies still by a rule")]
+    fn a_leveret_lies_still_by_its_own_choice() {
+        let (mut s, _) = meadow(HARE_I);
+        young(&mut s, HARE_I, 3, 5_000);
+        let id = s.animals[1].id;
+        s.close_books();
+        let mut b = MindBrain::new();
+        b.adopt(&s);
+        let mut w = Watch { b, id, is: |_: &Sim, i: &Intent| matches!(i, Intent::Rest), n: 0 };
+        for _ in 0..2 * DAY { s.step(&mut w); }
+        assert_eq!(w.n, 0, "a leveret lies still by a rule");
+    }
+
+    #[test]
+    #[should_panic(expected = "a mother goes to her hidden young by a rule")]
+    fn a_mother_goes_to_her_hidden_young_by_her_own_choice() {
+        let (mut s, _) = meadow(HARE_I);
+        let id = young(&mut s, HARE_I, 3, 5_000);
+        let to = move |s: &Sim, i: &Intent| s.index_of(id).is_some_and(|j| matches!(*i, Intent::Walk { x, y } if (x, y) == (s.animals[j].x, s.animals[j].y)));
+        assert_eq!(beside(s, 2 * DAY, to), 0, "a mother goes to her hidden young by a rule");
+    }
+
+    #[test]
+    #[should_panic(expected = "a fox takes food home by a rule")]
+    fn a_fox_takes_food_home_by_its_own_choice() {
+        let (mut s, _) = meadow(FOX_I);
+        let id = young(&mut s, FOX_I, crate::sim::DEN_D + 5, 20_000);
+        s.animals[0].load = Mass::of(Sub::Lean, 100_000);
+        let to = move |s: &Sim, i: &Intent| s.index_of(id).is_some_and(|j| matches!(*i, Intent::Walk { x, y } if (x, y) == (s.animals[j].x, s.animals[j].y)));
+        assert_eq!(beside(s, DAY, to), 0, "a fox takes food home by a rule");
+    }
+
+    #[test]
+    #[should_panic(expected = "a tired animal walks to cover by a rule")]
+    fn a_tired_animal_goes_to_cover_by_its_own_choice() {
+        let (s, _) = meadow(HARE_I);
+        // (A walk to the middle of a patch with cover: where only this rule sends it to the inch.)
+        let to = |s: &Sim, i: &Intent| {
+            let pc = PATCH * TILE_CM;
+            matches!(*i, Intent::Walk { x, y } if x % pc == pc / 2 && y % pc == pc / 2 && (0..PATCH * PATCH).any(|k| s.valley.tile_at((x / pc) * pc + (k % PATCH) * TILE_CM, (y / pc) * pc + (k / PATCH) * TILE_CM).hab != crate::world::Habitat::Meadow))
+        };
+        assert_eq!(beside(s, 3 * DAY, to), 0, "a tired animal walks to cover by a rule");
+    }
+
+    #[test]
+    #[should_panic(expected = "a hare bolts at the last moment by a rule")]
+    fn a_hare_bolts_at_the_last_moment_by_its_own_choice() {
+        let (mut s, c) = meadow(HARE_I);
+        // (Within a quarter of the distance it runs from: right on top of it.)
+        s.place(FOX_I, true, 1_000, c + 600, c);
+        assert_eq!(beside(s, 2 * DAY, |_, i| matches!(i, Intent::Flee { .. })), 0, "a hare bolts at the last moment by a rule");
     }
 }
