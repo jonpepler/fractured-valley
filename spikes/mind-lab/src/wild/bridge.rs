@@ -1523,6 +1523,8 @@ pub fn step_with(v: &mut Villager, f: &Feed, cfg: &BridgeCfg, social: &[u8]) -> 
     if cfg.fast3 { fast3_before(v, cfg.fast_now, social, tod); }
     // (Note 19, `fast4`: the mind reports which belief links had both ideas on the mind.)
     if cfg.fast4 { v.p.m.fast.v4 = true; }
+    // (`emptyfade`: the season band the mind's own day lengths give it, `forage::season`.)
+    if v.p.m.cfg.empty_fade.is_some() { v.p.m.season = v.ext10.band; }
     let deed = crate::village::life::think(&mut v.p, &v.scene);
     if let Some((pain0, before)) = fear_pre { fear_learn(v, cfg.fear, pain0, &before, tick); }
     if cfg.fast3 { fast3_after(v, cfg.fast_now, social, tod, pain3); }

@@ -152,7 +152,24 @@ pub struct Setup { pub cfg: S5Config, pub sight: bool, pub model: bool, pub brid
     /// WO26 (`pcap<N>`, `mind::Config::place_cap` with `place_cap_hard`): each villager's mind
     /// holds at most N places of its own, awake or dormant, the one worth least forgotten to learn
     /// another (`Mind::make_room_hard`). 0 (no part): no cap.
-    pub pcap: u16 }
+    pub pcap: u16,
+    /// Foraging from hunger (store `research/mind-lab/hunger-foraging-design.md`), part 1
+    /// (`emptyfade`, `mind::Config::empty_fade`): a found-empty note is a doubt that fades, its
+    /// half-life learnt from the mind's own sightings. Sim tag `0xd5` (only when on; its state is
+    /// in the minds, saved with it).
+    pub emptyfade: bool,
+    /// Part 2 (`harmwalk`, `mind::Config::harm_walk`): the thirst deadlock. A need past its old cap
+    /// isn't dropped by tiredness, and a mind that can do nothing sleeps. Sim tag `0xda` (only
+    /// when on; no state).
+    pub harmwalk: bool }
+/// `emptyfade`'s seeded half-lives of a found-empty note, [U]: water 3 days, food 7 days (berries
+/// come back in weeks; forage1's `RECHECK_DAYS` was 5), in mind ticks (a cell's felt time, 240 s:
+/// 360 a day). The mind learns its own from what it sees (a running mean over 8, [U]).
+pub const EF_SEED: (u32, u32) = (3 * 360, 7 * 360);
+impl Setup {
+    /// `emptyfade`'s seeded half-lives for this mode (`EF_SEED`).
+    pub fn ef_seed(&self) -> Option<(u32, u32)> { self.emptyfade.then_some(EF_SEED) }
+}
 /// Seeded know-how (12.36), each a mode part. **Mind content** (beliefs at founding):
 /// - `knowwater`: everyone knows the village's water, and its well or store (with `wells`);
 /// - `knowfood`: everyone knows all the village's food places (25 nearest plant patches);
@@ -205,7 +222,7 @@ impl Setup {
     pub fn of(mode: &str) -> Setup {
         let mut y = YearSetup::new(0, 1);
         y.apply_mode(mode);
-        let mut s = Setup { cfg: y.cfg, sight: y.sight, model: y.model, bridge: BridgeCfg::default(), map: world::MAP, vcap: 10, per: None, wanderers: None, sw: world::Switches::default(), desperate: false, nostudy: false, rest: false, empty: false, judge: false, dark: false, rest2: false, fedsplit: false, rest3: false, cap: 0, know: Know::default(), bfire: false, bfasting: false, fast2: false, fast_from: FAST_FROM, fast3: false, mix: false, fast4: false, seen2: false, search2: false, want2: false, found2: false, maphold: false, walkonce: false, approachown: false, pcap: 0 };
+        let mut s = Setup { cfg: y.cfg, sight: y.sight, model: y.model, bridge: BridgeCfg::default(), map: world::MAP, vcap: 10, per: None, wanderers: None, sw: world::Switches::default(), desperate: false, nostudy: false, rest: false, empty: false, judge: false, dark: false, rest2: false, fedsplit: false, rest3: false, cap: 0, know: Know::default(), bfire: false, bfasting: false, fast2: false, fast_from: FAST_FROM, fast3: false, mix: false, fast4: false, seen2: false, search2: false, want2: false, found2: false, maphold: false, walkonce: false, approachown: false, pcap: 0, emptyfade: false, harmwalk: false };
         for part in mode.split('+') {
             let num = |p: &str| p[1..].parse::<usize>().ok();
             match part {
@@ -339,6 +356,8 @@ impl Setup {
                 "larder8" => s.bridge.larder8 = true,
                 "near3" => s.sw.near3 = true,
                 "kidgut" => s.sw.kidgut = true,
+                "emptyfade" => s.emptyfade = true,
+                "harmwalk" => s.harmwalk = true,
                 "stage2" => s.bridge.stage2 = true,
                 _ if part.strip_prefix("fastfrom").is_some_and(|x| x.parse::<u16>().is_ok_and(|d| d < 365)) => s.fast_from = part[8..].parse().unwrap(),
                 _ if part.strip_prefix("cap").is_some_and(|x| x.parse::<usize>().is_ok()) => s.cap = part[3..].parse().unwrap(),
@@ -1348,6 +1367,11 @@ let mut sim = Sim { spec: spec.clone(), setup: s, w, folk, meas, home, cost: Cos
         // (The child's larder and day stages, each only when on, with its measures.)
         if self.setup.bridge.larder8 { 0x0104u16.hash(&mut h); self.xl8.hash(&mut h); }
         if self.setup.bridge.stage2 { 0x0105u16.hash(&mut h); self.xs2.hash(&mut h); }
+        // (Foraging from hunger, each only when on: `emptyfade` 0xd5 (its state is in the minds,
+        // Mind tag 0xdb) and `harmwalk` 0xda. 0xd0-0xd4 are provisioning's, 0xd6-0xd9 the long
+        // sims', 0xdf night fades'.)
+        if self.setup.emptyfade { 0xd5u8.hash(&mut h); }
+        if self.setup.harmwalk { 0xdau8.hash(&mut h); }
         h.finish()
     }
 }
@@ -1557,7 +1581,7 @@ impl Sim {
             let Some(k) = v.mental.known.iter().find(|k| k.fixed && k.look.stuff == super::sense::Stuff::Leaf && k.look.size == 1 && k.id == crate::village::runs::BUSH0) else { continue };
             let (kind, cx, cy) = (k.kind, bridge::cell(k.x), bridge::cell(k.y));
             let n0 = v.p.m.found_empty.len();
-            v.p.m.found_empty.retain(|e| !(e.0 == kind && (e.1 - cx).abs().max((e.2 - cy).abs()) <= 1));
+            v.p.m.drop_empty_near(kind, cx, cy, false);
             self.w.x12.opened += (n0 - v.p.m.found_empty.len()) as u64;
         }
     }
@@ -1896,6 +1920,8 @@ fn found(w: &World, s: &Setup, seed: u64, i: usize, uid: usize, home: &[u8], sta
     p.m.cfg.sight_options = s.sight;
     p.m.cfg.desperate = s.desperate;
     p.m.cfg.desperate_rest = s.rest;
+    p.m.cfg.empty_fade = s.ef_seed();
+    p.m.cfg.harm_walk = s.harmwalk;
     p.m.cfg.empty_memory = s.empty;
     p.m.cfg.judge_by_sight = s.judge;
     p.m.cfg.dark_no_evidence = s.dark;

@@ -263,6 +263,9 @@ impl Ck for Sim {
         if self.setup.bridge.larder8 { self.xl8.ck(c); }
         if self.setup.bridge.stage2 { self.xs2.ck(c); }
         if self.setup.bridge.larder8 || self.setup.bridge.stage2 { for v in self.folk.iter_mut() { v.ext18.ck(c); } }
+        // (`emptyfade`'s state in the minds, only for a mode that uses it: each note's tick and
+        // season band, and the learnt half-lives. `found_empty` itself is saved with `empty`.)
+        if self.setup.emptyfade { for v in self.folk.iter_mut() { v.p.m.empty_at.ck(c); v.p.m.fade_h.ck(c); } }
     }
     fn blank() -> Option<Self> { None }
 }
