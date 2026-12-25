@@ -20,7 +20,9 @@ use fv_core::scene::campfire;
 use fv_core::sim::{Command, Scheduled, Sim};
 use fv_core::units::joules;
 
-const LM_PER_W: [f64; 3] = [70.0, 580.0, 120.0];
+/// Lumens per visible watt in each band (red, green, blue) for soot light at
+/// 1400 K: 683 × ∫Planck·V(λ) over the band (fv-render/README.md).
+const LM_PER_W: [f64; 3] = [80.0, 576.0, 95.0];
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();

@@ -87,9 +87,11 @@ impl Sky {
     /// A clear night under a full moon ~50° up. The full moon is about
     /// 14 magnitudes (×4×10⁵) fainter than the sun (apparent magnitudes
     /// −12.7 and −26.7), so ~3.4 mW/m² above the air, ~2.4 mW/m² through
-    /// it: about 0.25 lux, the measured full-moon illuminance (e.g. Kyba et
-    /// al. 2017, Sci. Rep. 7, 6765). Moonlight is sunlight reflected by the
-    /// moon, slightly redder (see [`MOON_REFLECTANCE`]).
+    /// it, near the measured full moon of about 0.25 lux (e.g. Kyba et al.
+    /// 2017, Sci. Rep. 7, 6765). Of that 2.4 mW/m², 59% goes to the infrared
+    /// band, so the visible bands give about 0.14 lux on flat ground and 0.18
+    /// facing the moon (WO28, fv-render/README.md). Moonlight is sunlight
+    /// reflected by the moon, slightly redder (see [`MOON_REFLECTANCE`]).
     pub fn moon() -> Sky {
         Sky { moon_uw_m2: 2_400, moon_dir: unit_q16([-0.45, -0.35, -0.77]), ..Sky::NIGHT }
     }
