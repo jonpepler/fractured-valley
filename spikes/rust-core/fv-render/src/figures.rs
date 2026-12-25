@@ -1002,7 +1002,10 @@ fn seen_from(joints: &[[f32; 3]], fl: [f32; 2]) -> f32 {
     let d = [n[0] - h[0], n[1] - h[1]];
     if d[0].hypot(d[1]) < 1e-3 { return body }
     let aside = wrap(turned(d) - body);
-    wrap(body + aside - aside.clamp(-SWING, SWING))
+    // (The body's own angle, untouched: `body + aside - aside` can differ from
+    // it in the last bit, and at the edge of a picture that shows another.)
+    if aside.abs() <= SWING { return body }
+    wrap(body + aside - SWING.copysign(aside))
 }
 
 /// A picture of a head, from its ears down, and up to how many degrees round
@@ -1691,8 +1694,9 @@ mod tests {
             // Looking left it is the same the other way round, so that the
             // first and the last picture have no side.
             for p in [all[0], all[all.len() - 1]] { if p.1[0].len() != 4 { for r in p.1 { assert!(r.iter().eq(r.iter().rev()), "{kin:?} {size}: {} has a side", p.0) } } }
-            for deg in -180..180 {
-                let (a, fl) = facing(deg as f32);
+            // (By tenths: a tie between two pictures needn't fall on a whole degree.)
+            for deg in (-1_800..1_800).map(|d| d as f32 * 0.1) {
+                let (a, fl) = facing(deg);
                 let joints = standin::pose_shaped(Plan::Quadruped, [0.0; 3], a, size * K, Hint::Walk, 0.3, &Shape::default(), &|_, _| 0.0);
                 let swung = |by: f32| {
                     let mut j = joints.clone();
@@ -1700,6 +1704,8 @@ mod tests {
                     let (h, n) = (j[Q::HEAD], j[Q::SNOUT]);
                     let d = [n[0] - h[0], n[1] - h[1]];
                     j[Q::SNOUT] = [h[0] + d[0] * c - d[1] * s, h[1] + d[0] * s + d[1] * c, n[2]];
+                    // (To the last bit: at the edge of a picture that decides.)
+                    assert_eq!(seen_from(&j, fl).to_bits(), seen_from(&joints, fl).to_bits(), "{size}: {deg} degrees, its head swung {by}");
                     head(&j, fl, size * K, kin, true, true, art).map(|f| f.iter().map(|d| d.1).collect::<Vec<u8>>())
                 };
                 let still = swung(0.0);
