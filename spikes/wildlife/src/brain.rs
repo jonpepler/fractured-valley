@@ -1302,9 +1302,13 @@ pub const NESTLING_D: u32 = 19;
 /// four days more, and in full valleys 60 of some 250 starved at just that age.
 pub const FAMILY_D: u32 = 20;
 /// The age (days) to which a young animal keeps close to its mother: a bird's family break-up
-/// (`FAMILY_D` after fledging), twice the weaning age for a mammal.
+/// (`FAMILY_D` after fledging), twice the weaning age for a deer or a fox [U].
+/// **A hare never follows its mother:** tagged leverets were "usually alone after they had left their place of birth"; the litter met her for
+/// about three minutes a night, some two hours after sunset, until weaning in the fifth week (Voigt & Siebert 2019, *PLoS ONE* 14: e0222205 [S,
+/// read]: 394 leverets, 122 tagged, Lower Saxony). (Walked after her to 60 days, leverets fed
+/// where she had just grazed: 21 of about 700 starved at 36 to 58 days in four valleys, beside a mother in good condition.)
 pub fn follow_to_d(sp: &species::Species) -> u32 {
-    if sp.plan == species::Plan::Bird { NESTLING_D + FAMILY_D } else { sp.wean_d * 2 }
+    if sp.plan == species::Plan::Bird { NESTLING_D + FAMILY_D } else if sp.name == species::HARE.name { sp.wean_d } else { sp.wean_d * 2 }
 }
 
 /// Hunger's horizon (hours left before starving, at rest) past which it is felt beyond the cap.
@@ -1925,6 +1929,32 @@ mod memory_tests {
 #[cfg(test)]
 mod mind_inputs_tests {
     use super::*;
+    /// A weaned leveret goes its own way: nothing walks it after its mother, and it looks for food itself.
+    #[test]
+    fn a_weaned_leveret_lives_on_its_own() {
+        let after_mother = |sp: u8, age: u32| {
+            let mut s = Sim::new(3, 60, 60);
+            for t in &mut s.valley.tiles { t.hab = crate::world::Habitat::Meadow; }
+            let c = s.valley.width_cm() / 2;
+            s.place(sp, true, 1_000, c, c);
+            let young = s.place(sp, true, age, c + 40_000, c);
+            let (m, t) = (s.animals[0].id, s.tick);
+            let i = s.index_of(young).unwrap();
+            s.animals[i].mother = Some(m); s.animals[i].born = t.wrapping_sub(age * DAY);
+            s.close_books();
+            let mut b = MindBrain::new();
+            b.adopt(&s);
+            let mut n = 0;
+            for _ in 0..DAY / 4 {
+                s.step(&mut b);
+                let (Some(i), Some(j)) = (s.index_of(young), s.index_of(m)) else { break };
+                n += (s.animals[i].intent == Intent::Walk { x: s.animals[j].x, y: s.animals[j].y }) as u32;
+            }
+            n
+        };
+        assert_eq!(after_mother(HARE_I, species::HARE.wean_d + 5), 0, "a weaned leveret is walked after its mother");
+        assert!(after_mother(ROE_I, species::ROE.wean_d + 5) > 0, "a fawn still follows its mother");
+    }
     /// Every kind of animal files its day once a day, one that sleeps in two long bouts too.
     #[test]
     fn every_animal_files_its_day_once_a_day() {
