@@ -1494,3 +1494,117 @@ pub fn fire_edge_check(metres: u32, ticks: u64) -> (f32, f32, f32) {
     (near, mean(&mut q), mean(&mut refined))
 }
 
+/// # Horizon heights against traced shares (WO28 study, 25 Dec 2026)
+///
+/// Tried before landing the shares: each kept block storing, in place of
+/// its sun share, the height of its horizon toward the sun's compass
+/// direction (a byte), the screen comparing it with the sun's height each
+/// frame (a smoothstep of ±0.27°, the sun's disc), so shadows lengthen at
+/// once and sweeps follow only the sun's turning. [`horizon_check`] (the
+/// example `horizon_check -- 16`) measures it on 16 m of 10 cm valley round
+/// a birch, and the same with a plank deck 1.5 m up: about 3,800 open tops
+/// each (under the crown and deck too), the share of them lit wrongly (off
+/// a fresh trace's sun share by over 0.25), the sun lagging 1°, 3° or 6°
+/// along its path (0.6 of it in height, 0.8 in direction). Birch (the deck
+/// within 1 or 2 points):
+///
+/// | sun | lag | shares | aimed | horizon | + band | hybrid |
+/// |----:|----:|-------:|------:|--------:|-------:|-------:|
+/// | 60° | 1° | 0.2 % | 0.0 % | 23.6 % | 23.6 % | 21 % |
+/// | 60° | 3° | 17 % | 0.4 % | 23.6 % | 23.6 % | 22 % |
+/// | 8° | 1° | 3.1 % | 3.0 % | 16 % | 9.6 % | 12 % |
+/// | 8° | 6° | 17 % | 9.1 % | 18 % | 13 % | 16 % |
+/// | 4° | 1° | 6.6 % | 2.1 % | 14 % | 12 % | 12 % |
+/// | 4° | 6° | 30 % | 20 % | 16 % | 15 % | 16 % |
+/// | 2° | 1° | 8.2 % | 5.3 % | 6.6 % | 10.5 % | 6.2 % |
+/// | 2° | 6° | 44 % | 28 % | 9.2 % | 14 % | 11 % |
+/// | −2° | any | 0 % | 0 % | 0 % | — | 0–1 % |
+///
+/// (Aimed: traced for the sun half the lag on, as now landed. + band: a
+/// third byte, what the blockers under the horizon height let through.
+/// Hybrid: the traced share kept for tops with a gap under their blocker.)
+/// One height can't say "partly": leaves and grass let part of the light
+/// through, so it is 14 to 24 % wrong even fresh, and wins only with the
+/// sun 2° up and 3° or more behind. Aimed shares land; the horizon not.
+///
+/// One row of [`horizon_check`]: the scene, the sun's height, the lag, and
+/// for each way of keeping the far land's sunlight the share of the open
+/// tops it lights wrongly (its sun share off a fresh trace's by over a
+/// quarter): shares traced for the sun a sweep ago, shares aimed at the
+/// sweep's middle (half the lag), a horizon height (lagged), a horizon
+/// with what its blocker band lets through (a third byte, lagged), a
+/// horizon that keeps the traced share for tops with a gap below it
+/// (lagged).
+pub struct HorizonRow { pub scene: String, pub sun: f64, pub lag: f64, pub n: usize, pub wrong: [f64; 5] }
+
+/// A box of the generated valley `metres` across round its first tree,
+/// all at 10 cm (and, for the "bridge" scene, a plank deck 1.5 m up beside
+/// it): for the sun at each height in `suns` (from the south-west, setting
+/// to the west), how wrongly each way of keeping the far land's sunlight
+/// lights the open tops, when the sun has moved `lag` degrees along its
+/// path since they were traced (at dusk, 0.6 of it in height, 0.8 in
+/// direction). View only; a study (WO28; not run in CI: about 2 minutes).
+pub fn horizon_check(metres: f64, suns: &[f64], lags: &[f64]) -> Vec<HorizonRow> {
+    let g = Generator::new(7, GenParams::default());
+    let n = (metres * 10.0 / B as f64).ceil() as i32;
+    let (vx, vy) = (g.params().valley_x, 160i64);
+    let t = g.trees(vx - 400, vy - 400, vx + 400, vy + 400)[0];
+    let (cx, cy) = ((t[0] / B as i64) as i32, (t[1] / B as i64) as i32);
+    let (x0, y0) = (cx - n / 2, cy - n / 2);
+    let (mut lo, mut hi) = (i32::MAX, i32::MIN);
+    for by in y0..y0 + n { for bx in x0..x0 + n { let (s, t) = g.column_span(bx, by); lo = lo.min(s); hi = hi.max(t) } }
+    let mut out = Vec::new();
+    for scene in ["birch", "bridge"] {
+        let mut w = g.world(&Edits::new(), [x0, y0, lo - 1], [n as usize, n as usize, (hi - lo + 4 + 3) as usize]);
+        let top = |w: &World, x: usize, y: usize| (0..w.nz).rev().find(|&z| w.cells[w.idx(x, y, z)].solid_mass().0 > 0);
+        if scene == "bridge" {
+            // A deck 3 m by 0.8 m, 1.5 m over the ground, 2 m north-east of the tree.
+            let (bx, by) = ((t[0] - x0 as i64 * B as i64) as usize + 20, (t[1] - y0 as i64 * B as i64) as usize + 20);
+            let gz = top(&w, bx, by).unwrap_or(0) + 15;
+            let plank = w.cells[w.idx(bx, by, 0)];
+            for y in by..by + 8 { for x in bx..bx + 30 { if x < w.nx && y < w.ny && gz < w.nz { let i = w.idx(x, y, gz); w.cells[i] = plank; w.cells[i].substance = WOOD } } }
+        }
+        let sim = Sim::new(w, Sky::afternoon());
+        let v = Valley::for_dense(&sim.world, sim.sky);
+        let w = &sim.world;
+        let dir = |e: f64, az: f64| { let (e, a) = (e.to_radians(), az.to_radians()); [(e.cos() * a.sin()) as f32, (e.cos() * a.cos()) as f32, e.sin() as f32] };
+        let m = 20usize;
+        let tops: Vec<(i64, i64, i64)> = (m..w.ny - m).step_by(2).flat_map(|y| (m..w.nx - m).step_by(2).map(move |x| (x, y))).filter_map(|(x, y)| {
+            // Every open top in the column (under a deck or crown too).
+            Some((x, y, top(w, x, y)?))
+        }).flat_map(|(x, y, zt)| (0..=zt).filter(move |&z| w.cells[w.idx(x, y, z)].solid_mass().0 > 0 && (z + 1 >= w.nz || w.cells[w.idx(x, y, z + 1)].solid_mass().0 == 0)).map(move |z| (x as i64, y as i64, z as i64)).collect::<Vec<_>>()).collect();
+        let tr = |p: (i64, i64, i64), d: [f32; 3]| v.through(&sim, p.0, p.1, p.2, [0, 0, 1], d);
+        let smooth = |a: f64, b: f64, x: f64| { let t = ((x - a) / (b - a)).clamp(0.0, 1.0); t * t * (3.0 - 2.0 * t) };
+        for &lag in lags {
+            for &sun in suns {
+                let az = 250.0;
+                let (dh, da) = (0.6 * lag, 0.8 * lag);
+                // (Earlier at dusk: higher, and further south.)
+                let (e0, a0) = (sun + dh, az - da);
+                let mut wrong = [0usize; 5];
+                let mut count = 0;
+                for &p in &tops {
+                    let truth = tr(p, dir(sun, az));
+                    // The heights blocked toward the traced direction, 0.25° steps to 40°.
+                    let ts: Vec<f32> = (0..160).map(|k| tr(p, dir(k as f64 * 0.25 + 0.125, a0))).collect();
+                    let blocked: Vec<usize> = (0..160).filter(|&k| ts[k] < 0.5).collect();
+                    let (bottom, topk) = (blocked.first().copied(), blocked.last().copied());
+                    let hz = topk.map_or(-1.0, |k| (k + 1) as f64 * 0.25);
+                    let horizon = smooth(hz - 0.27, hz + 0.27, sun) as f32;
+                    // (A third byte: what the blocker band lets through, the
+                    // trace's mean below the horizon height.)
+                    let band = topk.map_or(1.0, |t| ts[..=t].iter().sum::<f32>() / (t + 1) as f32);
+                    let window = band + (1.0 - band) * horizon;
+                    let gap = match (bottom, topk) { (Some(b), Some(t)) => (b..=t).any(|k| ts[k] >= 0.5) || b > 0, _ => false };
+                    let lagged = tr(p, dir(e0, a0));
+                    let aimed = tr(p, dir(sun + dh / 2.0, az - da / 2.0));
+                    let hybrid = if gap { lagged } else { horizon };
+                    for (k, s) in [lagged, aimed, horizon, window, hybrid].iter().enumerate() { if (s - truth).abs() > 0.25 { wrong[k] += 1 } }
+                    count += 1;
+                }
+                out.push(HorizonRow { scene: scene.into(), sun, lag, n: count, wrong: wrong.map(|c| c as f64 / count.max(1) as f64) });
+            }
+        }
+    }
+    out
+}
