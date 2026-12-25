@@ -9,8 +9,6 @@ fv-body	checkpoint_mid_walk_keeps_the_hash	engine	2026-12-24	bug 50: a rotten pl
 fv-body	on_two_levels_the_crowd_breaks_the_plank	engine	2026-12-24	bug 50: a rotten plank holds over twice the load it should
 fv-body	the_plank_breaks_between_six_and_eight_kilonewtons	engine	2026-12-24	bug 50: a rotten plank holds over twice the load it should
 fv-render	a_campfires_ground_pool_holds_its_warm_hue_and_does_not_clip_to_white	wo28	2026-12-25	fire distances in cells, not metres (FIRE_REACH etc.); glow face area 0.01 m²
-fv-render	a_figure_without_joints_is_posed_by_the_renderer	wo28	2026-12-25	not yet looked at
-fv-render	a_figures_own_radii_take_effect_and_can_be_cleared	wo28	2026-12-25	not yet looked at
 fv-render	a_foxs_black_legs_stay_apart	wo28	2026-12-25	test figures sized in 10 cm cells
 fv-render	a_moonlit_pond_keeps_a_faint_sheen_of_the_night_sky	wo28	2026-12-25	not yet looked at
 fv-render	a_perched_songbird_looks_the_same_wherever_it_stands	wo28	2026-12-25	test figures sized in 10 cm cells
