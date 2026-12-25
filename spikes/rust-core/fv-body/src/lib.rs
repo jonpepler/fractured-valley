@@ -126,6 +126,11 @@ pub struct Bodies {
     /// Where urine has gone since the caller last took these: for fv-rot
     /// (`urine`).
     pub wetted: Vec<urine::Wetted>,
+    /// Blood in the soil that the caller hasn't told fv-rot of yet (`bleed`): one
+    /// for each cell. The caller takes them after each step. Known gap (25 Dec
+    /// 2026, owner WO22): nobody takes these or `wetted` yet, so both grow, are
+    /// saved, and are gone through at every bleeding.
+    pub bloodied: Vec<bleed::Soaked>,
 }
 
 /// The running total of deaths (`die`): how many, the fat's food energy the

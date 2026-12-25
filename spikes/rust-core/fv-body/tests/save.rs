@@ -307,6 +307,8 @@ fn every_variant_round_trips_exactly() {
     b.gait = Gait { kind: GaitKind::Hop, cycle: 7, step: 8, went: [8; 4], offsets: [0; 4], duty: 400_000, duty_was: 9 };
     bs.add(b);
     bs.loads = vec![([1, 2, 3], 4), ([-5, 6, 7], i64::MAX)];
+    bs.wetted = vec![urine::Wetted { at: [1, -2, 3], water: 4, urea: i64::MIN }];
+    bs.bloodied = vec![bleed::Soaked { at: [-1, 2, 3], volatile: 5, mass: 6 }, bleed::Soaked { at: [7, 8, 9], volatile: 0, mass: i64::MAX }];
     bs.pending = vec![
         (1, Outcome::Arrived), (2, Outcome::Stopped), (3, Outcome::Interrupted), (4, Outcome::Exhausted), (5, Outcome::SetDown),
         (6, Outcome::Blocked), (7, Outcome::Slipped { caught: true }), (8, Outcome::Slipped { caught: false }),
@@ -349,7 +351,7 @@ fn bad_input_is_refused() {
     bs.list[0].active_sum = 0x0123_4567_89ab_cdef_0123;
     bs.list[1].asleep = true;
     let bytes = encode(&bs);
-    assert_eq!(&bytes[..4], b"FVBO");
+    assert_eq!(&bytes[..4], b"FVBP");
     // Every truncation.
     for n in 0..bytes.len() { assert!(decode(&bytes[..n]).is_err(), "{n} bytes") }
     // A trailing byte.
@@ -523,6 +525,7 @@ fn the_digest_sees_every_field() {
     with(&|b| b.list[0].faint = wounds::Faint::Down);
     with(&|b| b.list[0].wounds.lost_ul = 1);
     with(&|b| b.list[0].urea_owed = 1);
+    with(&|b| b.bloodied.push(bleed::Soaked { at: [1, 2, 3], volatile: 4, mass: 5 }));
     with(&|b| b.wetted.push(urine::Wetted { at: [1, 2, 3], water: 4, urea: 5 }));
     with(&|b| b.loads.push(([1, 2, 3], 4)));
     with(&|b| b.pending.push((1, Outcome::Up)));

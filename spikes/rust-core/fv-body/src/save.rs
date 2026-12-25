@@ -12,7 +12,8 @@
 //! Between them, whoever drives the bodies keeps what [`crate::Bodies::step`]
 //! last gave it: outcomes are given out once.
 //!
-//! ## Layout (version 24, the byte 'O': as v23 with how far a body `turn`ed
+//! ## Layout (version 25, the byte 'P': as v24 with `Bodies::bloodied` at the end.
+//! Version 24, 'O', was v23 with how far a body `turn`ed
 //! after its `facing`. Version 23, 'N', was v22 with a body's `rise` after its
 //! `faint`. Version 22, 'M', was v21 with how far each foot `went`
 //! after its gait's `step`, and `duty_was` after its `duty`. Version 21, 'L', was v20 with a body's
@@ -48,7 +49,7 @@
 //! 2 was v1 plus a build's mass and plan, and a body's fore feet and gait)
 //!
 //! ```text
-//! "FVBO"                       magic: "FVB" + version byte b'O' (twenty-four)
+//! "FVBP"                       magic: "FVB" + version byte b'P' (twenty-five)
 //! u32 n, then n × Body          in list order
 //! u32 m, then m × ([i64;3] cell, i64 µN)   Bodies::loads, as is
 //! u32 k, then k × (u64 id, Outcome)        Bodies::pending, in order
@@ -56,6 +57,7 @@
 //! i128 q, u64                              Bodies::soaked_q, Bodies::pours
 //! u8 0 or 1                                Bodies::dries
 //! u32 w, then w × ([i64;3] cell, i64 µg, i64 µg)  Bodies::wetted
+//! u32 s, then s × ([i64;3] cell, i64 µg, i64 µg)  Bodies::bloodied
 //! ```
 //!
 //! A body is its fields in declaration order (see [`put_body`]). Integers
@@ -83,11 +85,11 @@ use fv_core::ext_tags::BODIES;
 use fv_core::sim::Sim;
 
 /// The format's magic: "FVB" and the version.
-pub const MAGIC: &[u8; 4] = b"FVBO";
+pub const MAGIC: &[u8; 4] = b"FVBP";
 
 /// Every body and the loads, as bytes.
 pub fn encode(b: &Bodies) -> Vec<u8> {
-    let Bodies { list, loads, pending, next_id, died, soaked_q, pours, dries, wetted } = b;
+    let Bodies { list, loads, pending, next_id, died, soaked_q, pours, dries, wetted, bloodied } = b;
     let crate::Died { deaths, fat_q, unplaced_q, unplaced_mass } = died;
     let mut w = W(Vec::with_capacity(16 + list.len() * 400));
     w.0.extend_from_slice(MAGIC);
@@ -104,6 +106,8 @@ pub fn encode(b: &Bodies) -> Vec<u8> {
     w.bool(*dries);
     w.len(wetted.len());
     for x in wetted { w.i64s(&x.at); w.i64(x.water); w.i64(x.urea) }
+    w.len(bloodied.len());
+    for x in bloodied { w.i64s(&x.at); w.i64(x.volatile); w.i64(x.mass) }
     w.0
 }
 
@@ -131,8 +135,11 @@ pub fn decode(bytes: &[u8]) -> Result<Bodies, String> {
     let n = r.len()?;
     let mut wetted = Vec::with_capacity(n.min(1 << 12));
     for _ in 0..n { wetted.push(crate::urine::Wetted { at: r.i64s()?, water: r.i64()?, urea: r.i64()? }) }
+    let n = r.len()?;
+    let mut bloodied = Vec::with_capacity(n.min(1 << 12));
+    for _ in 0..n { bloodied.push(crate::bleed::Soaked { at: r.i64s()?, volatile: r.i64()?, mass: r.i64()? }) }
     if r.at != bytes.len() { return Err(format!("fv-body save: {} trailing bytes", bytes.len() - r.at)) }
-    Ok(Bodies { list, loads, pending, next_id, died, soaked_q, pours, dries, wetted })
+    Ok(Bodies { list, loads, pending, next_id, died, soaked_q, pours, dries, wetted, bloodied })
 }
 
 /// Put the bodies in the world's extension slot, for its next checkpoint.

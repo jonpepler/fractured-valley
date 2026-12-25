@@ -69,6 +69,8 @@ fn a_mans_blood_soaks_into_the_soil_under_him() {
         }
         assert!((24 * KG / 10 - all.mass) < 24 * DROP, "{} of 2.4 kg", all.mass);
         assert_eq!(all.cells.iter().map(|c| c.mass).sum::<i64>(), all.mass);
+        // Rot can read where, a cell once, however many times he bled.
+        assert_eq!(bodies.bloodied, all.cells);
         // (Beside what he breathed out.)
         assert!((m0 - bodies.list[0].mass() - all.mass).abs() < KG / 100, "he's lighter by it");
         // Its solids are in the ground, a fifth of it, and he is short of water.

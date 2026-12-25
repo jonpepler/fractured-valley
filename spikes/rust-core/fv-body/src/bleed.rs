@@ -46,8 +46,9 @@
 //!
 //! ## For rot
 //!
-//! After it, for each of [`Bled::cells`], the caller tells fv-rot how much
-//! soft, nitrogen-rich matter came (the volatile part; `Rot::add_soft`, WO22's, to come).
+//! [`crate::Bodies::bloodied`] says how much soft, nitrogen-rich matter (the
+//! volatile part) went into which cell, whoever let the blood. The caller takes
+//! those after each step and tells fv-rot (`Rot::add_soft`).
 
 use crate::body::*;
 use crate::die::{flesh_parts, water_left, BODY_T, FLESH_MOISTURE};
@@ -81,7 +82,7 @@ pub const REACH: i64 = 1_500_000;
 const FALLS: i64 = 20_000_000;
 
 /// Blood that has soaked into one cell, µg.
-#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
 pub struct Soaked { pub at: [i64; 3], pub volatile: i64, pub mass: i64 }
 
 /// What [`Bodies::bleed`] did.
@@ -133,6 +134,10 @@ impl Bodies {
             let Some(beyond) = put(&mut self.list[i], sim, c, solid, water, at[2], &leave) else { continue };
             self.soaked_q += beyond;
             out.cells.push(Soaked { at: c, volatile: solid[VOLATILE], mass: take });
+            match self.bloodied.iter_mut().find(|s| s.at == c) {
+                Some(s) => { s.volatile += solid[VOLATILE]; s.mass += take }
+                None => self.bloodied.push(Soaked { at: c, volatile: solid[VOLATILE], mass: take }),
+            }
             out.mass += take;
             left -= take;
         }

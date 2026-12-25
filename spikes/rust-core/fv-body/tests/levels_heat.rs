@@ -135,6 +135,9 @@ fn blood_and_urine_soak_into_ground_far_from_anybody() {
             assert_eq!(bodies.list[0].gap(), (0, 0), "{what}: its books at tick {t}");
             assert_eq!(sim.first_impossible(), None, "{what}, tick {t}");
         }
+        // What the caller is told of, cell by cell, is what went there.
+        let told: std::collections::BTreeMap<_, _> = bodies.bloodied.iter().map(|c| (c.at, c.volatile)).collect();
+        assert_eq!((told.len(), &told), (bodies.bloodied.len(), &put), "{what}");
         // Still there, after 20 ticks more.
         let fresh = if what == "coarse" { coarse().0 } else { far().0 };
         for (c, v) in put {
