@@ -479,7 +479,7 @@ pub mod forager {
             let (bx, by) = (4 + i * STEP, 4 + j * STEP);
             if (bx - x) * (bx - x) + (by - y) * (by - y) <= s * s { seen.push(Seen { id: 1000 + (j * (FIELD / STEP) + i) as u32, kind: crate::fox::world::Kind::Berry.k(), x: bx, y: by, approaching: false, available: true }); }
         } }
-        Sense { tick: t, seed: crate::fox::scenarios::SEED, body: Body { x, y, hunger: ((t % 400) * 3).min(1000) as i32, pain: 0, asleep: false, drowsy: 0, hunger2: 0, rh: [0; 3], debt: 0, lying: false }, seen, cues: vec![], alarms: vec![], smell: vec![] }
+        Sense { tick: t, seed: crate::fox::scenarios::SEED, body: Body { x, y, hunger: ((t % 400) * 3).min(1000) as i32, pain: 0, asleep: false, drowsy: 0, hunger2: 0, rh: [0; 3], debt: 0, lying: false }, seen, cues: vec![], alarms: vec![], smell: vec![], worth: None }
     }
     /// Live day `d` (its ticks, then its night); `each` is called after every tick.
     pub fn day(m: &mut Mind<Runtime>, d: u32, each: &mut dyn FnMut(&Mind<Runtime>)) {
@@ -605,5 +605,39 @@ pub fn stand_runs() -> Vec<(&'static str, u64)> {
         ("stand choice: the village, a fall and a faint by a bush and the deer down, 200 ticks, off", crate::village::stand::pinned(1, false)),
         ("stand choice: the same, on", crate::village::stand::pinned(1, true)),
         ("stand choice: the stand-in world's village, three falls and a faint at noon, 3 hours", wild),
+    ]
+}
+
+/// `mind::Config::forage` (decision 25): a fox with sight options at the berry bush, its world's
+/// hunger, the berries priced as a layer would (their worth rising and falling over a 97-tick
+/// cycle, what each bite paid), for 800 ticks: off (the worth ignored), and on. The world's and
+/// mind's hashes, and the expected rate. Native and wasm32 must agree (`determinism.rs`).
+pub fn forage_runs() -> Vec<(&'static str, u64)> {
+    use crate::fox::world::Kind;
+    use crate::mind::{Action, Forage, Worth};
+    use std::hash::{Hash, Hasher};
+    let run = |on: bool| {
+        let mut s = crate::fox::sim::Sim::new(crate::fox::scenarios::SEED);
+        s.m.cfg.sight_options = true;
+        s.m.cfg.forage = on.then_some(Forage { span: 200, floor: 40, harm_settles: true });
+        s.w.foxes[0].x = 52; s.w.foxes[0].y = 8;
+        let worth = |t: u32| 200 + (t % 97) as i64 * 15;
+        let mut prev = Action::Stay;
+        for t in 0..800u32 {
+            for e in s.w.entities.iter_mut().filter(|e| e.kind == Kind::Berry) { e.servings = 6; }
+            s.w.pre_step();
+            let mut x = s.w.sense(0);
+            let of = x.seen.iter().filter(|e| e.id == 3).map(|e| (e.id, worth(t))).collect();
+            x.worth = Some(Worth { of, got: matches!(prev, Action::Eat { entity: 3 }).then(|| worth(t.saturating_sub(1))) });
+            prev = s.m.live(&x);
+            s.w.post_step(&[prev]);
+        }
+        let mut h = crate::rng::StateHasher::new(0xf0);
+        s.m.hash(&mut h); s.w.hash_into(&mut h); s.m.forage_rate.hash(&mut h);
+        h.finish()
+    };
+    vec![
+        ("forage: a fox at the berry bush, the berries priced, 800 ticks, off", run(false)),
+        ("forage: the same, on", run(true)),
     ]
 }

@@ -157,7 +157,7 @@ fn ring_sense(t: u32, at: (i32, i32), hunger: i32) -> fv_mind_lab::mind::Sense {
     use fv_mind_lab::mind::{Body, Seen, Sense};
     let seen = RING.iter().enumerate().filter(|(_, b)| (b.0 - at.0).pow(2) + (b.1 - at.1).pow(2) <= 100)
         .map(|(i, b)| Seen { id: 5000 + i as u32, kind: Kind::Berry.k(), x: b.0, y: b.1, approaching: false, available: true }).collect();
-    Sense { tick: t, seed: fv_mind_lab::fox::scenarios::SEED, body: Body { x: at.0, y: at.1, hunger, pain: 0, asleep: false, drowsy: 0, hunger2: 0, rh: [0; 3], debt: 0, lying: false }, seen, cues: vec![], alarms: vec![], smell: vec![] }
+    Sense { tick: t, seed: fv_mind_lab::fox::scenarios::SEED, body: Body { x: at.0, y: at.1, hunger, pain: 0, asleep: false, drowsy: 0, hunger2: 0, rh: [0; 3], debt: 0, lying: false }, seen, cues: vec![], alarms: vec![], smell: vec![], worth: None }
 }
 /// A mind with every place of its cap (24) taken stands where it sees a patch of eight bushes it
 /// knows nothing of, on none of them, for 300 looks; then, hungry, it may walk and eat (each

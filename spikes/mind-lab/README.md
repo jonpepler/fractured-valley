@@ -845,3 +845,34 @@ person comes in sight; at dusk a little hungry it rests lying, very hungry it st
 falls in villages of 12, three seeds: every fall ends standing within a day; the stand-in world's
 fallers stand by their own choice, the fainted one is refused first, and a run saved while they lie
 resumes as the unbroken one). `hashes::stand_runs` are among the hashes built for wasm32.
+
+## Is this food worth it (`Config::forage`, decision 25, for WO26)
+
+WO26's wildlife layer weighed food itself: it kept each animal's rate of feeding and hid food worth
+less from the mind as not available. Under decision 25 the mind does the weighing.
+`forage: Option<Forage>` (default `None`: every mode, pin and hash unchanged; hashed in `Config` as
+`0xba` when on; not saved: set it from the spec, again after a load, as `rest_here`) adds:
+
+- **The percept: `Sense::worth: Option<Worth>`**, from the layer: `of`, each food in sight with what
+  eating it would pay, net of the walk (any unit, the same for all); `got`, what last tick's eating
+  paid (`None`: it didn't eat). Hashed only when `Some`; not in `long::ck` files.
+- **The expected rate, `Mind::forage_rate`**, a running mean of what eating pays over
+  `Forage::span` ticks (the marginal value theorem's habitat average, Charnov 1976 [S]): a hungry
+  awake tick after its first meal that got nothing counts at 0 (asleep, napping, drowsy, fleeing,
+  charging or at a meal, it doesn't). A worse rate is learnt faster as hunger grows: over span x (1 - felt
+  hunger)^3, never under `Forage::floor`. With `Forage::harm_settles`, past the old cap of hunger
+  any food is worth it. Saved by `long::ck::forage_ck`, after the mind, by a layer that has it on.
+- **The comparison, in `choose`.** Food in reach worth less than expected isn't eaten on sight, and
+  a meal stops between thinks once it is worth less (`Mind::can_eat`). Food in reach worth what it
+  expects isn't eaten outright either while food in sight looks worth more (`Mind::forage_better`):
+  food in reach is held a quarter higher (`SWITCH_MARGIN`), ground elsewhere is judged halfway
+  between what it shows and the expected rate (others may have been there), and the two compete as
+  sight options on that scale. A priced food in sight scores in proportion to its worth against the
+  expectation and loses to **looking elsewhere** (the hunger's own object, as felt) when that scores
+  higher; nothing is hidden. `Mind::forage_pick` names the best food found worth it, for the layer.
+  The log (`why`) gives the expected rate, the food's worth and how they compared.
+
+Tests: `tests/forage.rs` (off, the worth changes nothing; the rate is learnt from what eating
+yields and wears off faster when hungry; food worth less is weighed, not hidden; a hungry mind
+settles for less; food in reach competes with better food in sight; resumed equals unbroken).
+`hashes::forage_runs` are among the hashes built for wasm32.

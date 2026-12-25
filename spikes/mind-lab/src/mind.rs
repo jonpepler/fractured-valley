@@ -489,7 +489,33 @@ pub struct Config {
     /// side). Off by default (every mode and pin unchanged); not saved (set from the spec or mode,
     /// as `rest_here`); hashed as `0xb3` when on.
     pub stand_choice: bool,
+    /// Decision 25 (`forage`, WO26's food weighing moved into the mind): `Some` turns on the
+    /// mind's own **expected rate of feeding** (`Mind::forage_rate`), learnt from what eating
+    /// yields (`Worth::got`), and its comparison of each food's worth (`Worth::of`, what the
+    /// senses say eating it would pay, net of the walk) with that expectation in `choose`
+    /// (`Forage`). Off (`None`, the default): every mode and pin unchanged; a sense's `worth` is
+    /// ignored. Not saved (set from the spec, as `rest_here`); hashed as `0xba` when on.
+    pub forage: Option<Forage>,
 }
+/// `Config::forage`: the numbers of the mind's expected rate, set per species by the layer.
+/// - `span` (ticks): the running mean's span: what it has been getting over that long, the
+///   ticks it spent after food and getting none counted at nothing (the marginal value theorem's
+///   habitat average, Charnov 1976 [S]); a better rate is learnt at the full span.
+/// - **Felt hunger wears a rate it no longer gets off faster**: the span times the cube of
+///   (1 - felt hunger), never under `floor` ticks (a forager low on reserves accepts poorer
+///   food: Brown 1988 [S]; the shape [U], from WO26's `brain::wear_ticks`).
+/// - `harm_settles`: past the old cap of hunger (`Body::hunger` over 1000) nothing is expected,
+///   any food is worth it (WO26: all but the fox, whose average falls with its luck).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct Forage { pub span: u32, pub floor: u32, pub harm_settles: bool }
+/// What the senses say food is worth, for `Config::forage` (in the layer's own unit of intake
+/// per tick, the same for `of` and `got`).
+/// - `of`: (seen id, worth): what eating each food in sight would pay, net of the walk to it.
+/// - `got`: what the body's eating paid last tick, if it was eating food the senses can price;
+///   `None` when it was not (the mind counts a tick it was hungry, awake and after food, walking
+///   or standing, at nothing itself).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
+pub struct Worth { pub of: Vec<(u32, i64)>, pub got: Option<i64> }
 // Hashed field by field, as the derive did; stage 4's setting only when on (so minds that don't
 // use it keep their pinned hashes).
 impl std::hash::Hash for Config {
@@ -533,12 +559,13 @@ impl std::hash::Hash for Config {
         if self.rest_here { 0xb0u8.hash(h); }
         if self.sleep_debt { 0xb2u8.hash(h); }
         if self.stand_choice { 0xb3u8.hash(h); }
+        if let Some(f) = self.forage { 0xbau8.hash(h); f.hash(h); }
     }
 }
 /// Round 2 (9.6): the village's bug fix (`expect_at_edge`) is the default, and its model fixes
 /// (`food_contingent`, `felt_without_sources`, `habituate`) are the default provisionally.
 impl Default for Config { fn default() -> Self { Config { sleep_keep: 8, overlay_steps_of_4: false, stochastic_learning: true, own_fade: [0; lt::COUNT], comfort_gate: true, walk_cost: WALK_COST, hold_goal: true, focus: true, flee_from_all: false, prune_places: false, expect_at_edge: true, food_contingent: true, felt_without_sources: true, habituate: true,
-    needs_in_choice: false, courage_spread: true, novelty_keep: true, dormancy: true, protect_social: true, think_v2: think_v2_default(), integrate_window: true, sight_options: false, desperate: false, desperate_rest: false, empty_memory: false, judge_by_sight: false, dark_no_evidence: false, exhausted_sleeps: false, lethal_wakes: false, absence_by_sight: false, search_near: false, search_wanted: false, harm1: false, harm2: false, place_cap: 0, place_cap_hard: false, map_hold: false, walk_once: false, approach_own: false, own_cell: false, sleep_pace: None, rest_here: false, sleep_debt: false, stand_choice: false } } }
+    needs_in_choice: false, courage_spread: true, novelty_keep: true, dormancy: true, protect_social: true, think_v2: think_v2_default(), integrate_window: true, sight_options: false, desperate: false, desperate_rest: false, empty_memory: false, judge_by_sight: false, dark_no_evidence: false, exhausted_sleeps: false, lethal_wakes: false, absence_by_sight: false, search_near: false, search_wanted: false, harm1: false, harm2: false, place_cap: 0, place_cap_hard: false, map_hold: false, walk_once: false, approach_own: false, own_cell: false, sleep_pace: None, rest_here: false, sleep_debt: false, stand_choice: false, forage: None } } }
 impl Config {
     /// Round 1's rules (stage 5's village settings off, choice-time gating, stage 3's courage, the
     /// fixed sleep share, no dormancy, feelings consolidated): an ablation for comparisons.
@@ -723,11 +750,15 @@ pub struct Sense {
     /// Habits stage C (12.14): people close enough to smell, and how dirty they smell (world id,
     /// level). Empty unless the world's smell is on; hashed only when not empty.
     pub smell: Vec<(u32, i32)>,
+    /// `Config::forage`: what food in sight is worth and what eating paid (`Worth`). `None` from
+    /// a layer that doesn't price food; hashed only when given; not kept in buffered senses.
+    pub worth: Option<Worth>,
 }
 impl Hash for Sense {
     fn hash<H: Hasher>(&self, h: &mut H) {
         self.tick.hash(h); self.seed.hash(h); self.body.hash(h); self.seen.hash(h); self.cues.hash(h); self.alarms.hash(h);
         if !self.smell.is_empty() { self.smell.hash(h); }
+        if let Some(w) = &self.worth { 0xbau8.hash(h); w.hash(h); }
     }
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -932,6 +963,16 @@ pub struct Mind<S: Store = Runtime> {
     /// Saved only with `sleep_debt` on (`long::ck`), and hashed only then.
     pub eat_nogain: u32,
     pub nogain_last: i32,
+    /// `Config::forage`: the rate of feeding the mind expects (in `Worth`'s unit), learnt from
+    /// what eating yields (`learn_rate`), and whether it has fed yet (its first meal sets it).
+    /// Not in `Ck for Mind` (as `eat_nogain`): a layer that turns `forage` on saves them with
+    /// `long::ck::forage_ck`; hashed only with `forage` on.
+    pub forage_rate: i64,
+    pub forage_fed: bool,
+    /// `Config::forage`, the last think's verdict, for the layer: the food in sight it found worth
+    /// its expectation, the best by worth (`None`: none was, or the think didn't weigh food).
+    /// Not saved or hashed (set afresh at every think).
+    pub forage_pick: Option<u32>,
     /// Learnt volatility per kind (0..1000).
     pub volatility: Vec<i16>,
     pub feelings: Vec<u32>,
@@ -1212,6 +1253,7 @@ impl<S: Store> Hash for Mind<S> {
         if self.cfg.habituate { self.familiar.hash(h); }
         if self.cfg.sleep_pace.is_some() { self.nap_last.hash(h); }
         if self.cfg.sleep_debt { self.eat_nogain.hash(h); self.nogain_last.hash(h); }
+        if self.cfg.forage.is_some() { self.forage_rate.hash(h); self.forage_fed.hash(h); }
         if !self.spent.is_empty() { self.spent.hash(h); }
         if self.cfg.prune_places { self.place_seen.hash(h); self.pruned.hash(h); }
         // Round 2's state, where it is in use.
@@ -1270,7 +1312,7 @@ impl<S: Store> Mind<S> {
             place_nodes: sp.place_nodes.clone(), entity_nodes: sp.entity_nodes.clone(), entity_kinds: sp.entity_kinds.clone(),
             expect: vec![Row::zeros(nk * 2); sp.place_nodes.len()], episodes: vec![], goal: None, flee_left: 0, flee_from: (0, 0), prev_pain: 0,
             trace: false, last: Report::default(), learn: true, pin_arousal: None, pin_mood: None, skip_sleep: false, temperament,
-            idle_consolidation: true, consol: Consol::default(), puzzle: None, search_wp: None, search_n: 0, napping: false, nap_last: [0; 3], eat_nogain: 0, nogain_last: 0, volatility: vec![0; nk],
+            idle_consolidation: true, consol: Consol::default(), puzzle: None, search_wp: None, search_n: 0, napping: false, nap_last: [0; 3], eat_nogain: 0, nogain_last: 0, forage_rate: 0, forage_fed: false, forage_pick: None, volatility: vec![0; nk],
             feelings: sp.feelings.clone(), young_from: 0, nights: 0, held: Held::default(), charges: false, plan: PlanState::default(), food2: vec![], familiar: vec![0; nk], spent: vec![], place_seen: vec![], pruned: (0, 0),
             every: 1, phase: 0, last_think: None, buffered: vec![], cont: None, dt: 1, day_novelty: 0, social: vec![], rel_to: vec![], cold: vec![], dormancy: (0, 0), named: vec![], stored_nodes: vec![], glance_body: vec![], depth_cut: 0, small: None, full_when_engaged: false, procs: ProcState::default(), charged: 0, found_empty: vec![], seeing: Seeing::default(), life_h: u16::MAX, fast: Fast::default(), ep_memo: EpMemo::default(), at: None,
         };
@@ -1300,7 +1342,7 @@ impl<S: Store> Mind<S> {
             entity_kinds: self.entity_kinds.clone(), expect: self.expect.clone(), episodes: self.episodes.clone(), goal: self.goal, flee_left: self.flee_left, flee_from: self.flee_from,
             prev_pain: self.prev_pain, trace: self.trace, last: self.last.clone(), learn: self.learn, pin_arousal: self.pin_arousal, pin_mood: self.pin_mood, skip_sleep: self.skip_sleep,
             temperament: self.temperament, idle_consolidation: self.idle_consolidation, consol: self.consol, puzzle: self.puzzle, search_wp: self.search_wp, search_n: self.search_n,
-            napping: self.napping, nap_last: self.nap_last, eat_nogain: self.eat_nogain, nogain_last: self.nogain_last, volatility: self.volatility.clone(), feelings: self.feelings.clone(), young_from: self.young_from, nights: self.nights, held: self.held.clone(), charges: self.charges, plan: self.plan.clone(), food2: self.food2.clone(), familiar: self.familiar.clone(), spent: self.spent.clone(), place_seen: self.place_seen.clone(), pruned: self.pruned,
+            napping: self.napping, nap_last: self.nap_last, eat_nogain: self.eat_nogain, nogain_last: self.nogain_last, forage_rate: self.forage_rate, forage_fed: self.forage_fed, forage_pick: self.forage_pick, volatility: self.volatility.clone(), feelings: self.feelings.clone(), young_from: self.young_from, nights: self.nights, held: self.held.clone(), charges: self.charges, plan: self.plan.clone(), food2: self.food2.clone(), familiar: self.familiar.clone(), spent: self.spent.clone(), place_seen: self.place_seen.clone(), pruned: self.pruned,
             every: self.every, phase: self.phase, last_think: self.last_think, buffered: self.buffered.clone(), cont: self.cont, dt: self.dt, day_novelty: self.day_novelty, social: self.social.clone(), rel_to: self.rel_to.clone(), cold: self.cold.clone(), dormancy: self.dormancy, named: self.named.clone(), stored_nodes: self.stored_nodes.clone(), glance_body: self.glance_body.clone(), depth_cut: self.depth_cut, small: self.small.clone(), full_when_engaged: self.full_when_engaged, procs: self.procs.clone(), charged: self.charged, found_empty: self.found_empty.clone(), seeing: self.seeing.clone(), life_h: self.life_h, fast: self.fast, ep_memo: EpMemo::default(), at: self.at }
     }
 
@@ -1999,6 +2041,7 @@ impl<S: Store> Mind<S> {
     /// Round 2 (9.5): one tick of a mind at its thinking rate. If a think is due (`due`), it thinks
     /// (`step`) and the action is committed; otherwise the tick is idle (`idle`).
     pub fn live(&mut self, s: &Sense) -> Action {
+        if self.cfg.forage.is_some() { self.learn_rate(s); }
         if self.due(s) { let a = self.step(s); self.commit(s, a); a } else { self.idle(s) }
     }
     /// Is a think due this tick: thinking every tick, asleep, nothing chosen yet, this mind's turn
@@ -2100,7 +2143,7 @@ impl<S: Store> Mind<S> {
     /// mind's upkeep runs, and the body goes on with what was last chosen (walking, running,
     /// charging, holding, keeping still, a nap), or stays.
     pub fn idle(&mut self, s: &Sense) -> Action {
-        if !s.body.asleep && !s.seen.is_empty() { let mut b = s.clone(); b.cues.clear(); b.alarms.clear(); self.buffered.push(b); }
+        if !s.body.asleep && !s.seen.is_empty() { let mut b = s.clone(); b.cues.clear(); b.alarms.clear(); b.worth = None; self.buffered.push(b); }
         self.upkeep(s.tick);
         // Round 2, stage 3: the small brain, if this mind has one, may choose instead.
         if self.small.is_some() { if let Some(a) = self.small_choice(s) { self.cont = Some(a); return a; } }
@@ -2156,6 +2199,70 @@ impl<S: Store> Mind<S> {
     pub fn can_eat(&self, s: &Sense, entity: u32) -> bool {
         s.seen.iter().any(|e| e.id == entity && e.available && self.kinds.get(e.kind as usize).is_some_and(|k| k.edible)
             && (e.x - s.body.x).abs().max((e.y - s.body.y).abs()) <= 1 && self.faded(self.need_for(&s.body, e.kind)) >= EAT_AT)
+            // (`Config::forage`: and still worth what it expects; else the meal ends and it thinks.)
+            && self.forage_worth(s, entity).is_none_or(|w| w >= self.forage_bar(&s.body))
+            // (Nor while food in sight looks worth more: then it thinks, and the two compete.)
+            && s.seen.iter().find(|e| e.id == entity).is_none_or(|e| self.forage_better(s, entity, e.x, e.y).is_none())
+    }
+    /// `Config::forage`: the worth the senses give food `entity` in `s` (`None` with `forage` off,
+    /// or nothing said of it).
+    pub fn forage_worth(&self, s: &Sense, entity: u32) -> Option<i64> {
+        if self.cfg.forage.is_none() { return None; }
+        s.worth.as_ref()?.of.iter().find(|x| x.0 == entity).map(|x| x.1)
+    }
+    /// `Config::forage`: what food `entity` at cell (`x`, `y`) looks worth from where the body
+    /// stands: underfoot, what the senses give (what it finds there); elsewhere no more than
+    /// halfway between that and the rate it expects, since others may have been there, which it
+    /// can't see [the half: U, WO26's]. Food in reach (a cell or less) keeps `SWITCH_MARGIN` over
+    /// food further off, as a goal on the way does (WO26's `BETTER_PM`: a quarter better).
+    pub fn forage_seen_worth(&self, s: &Sense, entity: u32, x: i32, y: i32) -> Option<(i64, i64)> {
+        let w = self.forage_worth(s, entity)?;
+        let b = &s.body;
+        let e = if (x, y) == (b.x, b.y) { w } else { w.min((w + self.forage_rate) / 2) };
+        let held = if (x - b.x).abs().max((y - b.y).abs()) <= 1 { e.saturating_mul(1000 + SWITCH_MARGIN as i64) / 1000 } else { e };
+        Some((e, held))
+    }
+    /// `Config::forage`: food in sight (other than `entity`, at `x`, `y`) that looks worth more
+    /// than `entity` held as food in reach is (with its margin): (its worth, its id). Eating in
+    /// reach then goes to the choice, to compete with going to it; between thinks the meal stops.
+    pub fn forage_better(&self, s: &Sense, entity: u32, x: i32, y: i32) -> Option<(i64, u32)> {
+        let mine = self.forage_seen_worth(s, entity, x, y)?.1;
+        s.seen.iter().filter(|e| e.id != entity && e.available && self.kinds.get(e.kind as usize).is_some_and(|k| k.edible) && self.faded(self.need_for(&s.body, e.kind)) >= EAT_AT)
+            .filter_map(|e| self.forage_seen_worth(s, e.id, e.x, e.y).map(|w| (w.0, e.id))).max().filter(|b| b.0 > mine)
+    }
+    /// `Config::forage`: what a food must be worth to be worth eating now: the expected rate, or
+    /// nothing past the old cap of hunger (`Forage::harm_settles`).
+    pub fn forage_bar(&self, b: &Body) -> i64 {
+        match self.cfg.forage { Some(f) if f.harm_settles && b.hunger > 1000 => 0, Some(_) => self.forage_rate, None => 0 }
+    }
+    /// `Config::forage`: the span a rate it no longer gets wears off over: `Forage::span` times
+    /// the cube of (1 - felt hunger), never under `Forage::floor`.
+    pub fn forage_wear(&self) -> i64 {
+        let Some(f) = self.cfg.forage else { return 1 };
+        let far = 1000 - self.mods.hunger.clamp(0, 1000) as i64;
+        let span = f.span.max(1) as i64;
+        (span * far / 1000 * far / 1000 * far / 1000).max((f.floor as i64).min(span)).max(1)
+    }
+    /// `Config::forage`: learn the expected rate from this tick's sense (every tick, thought or
+    /// not): what eating paid (`Worth::got`), or, hungry (`EAT_AT`), awake (drowsiness under
+    /// `NAP_AT`, not napping) and after food while getting none (standing, walking, on the
+    /// alert; not asleep, fleeing, chasing or eating what the senses don't price), nothing.
+    /// A running mean over `Forage::span`, a lower rate over `forage_wear`; the first meal sets it.
+    fn learn_rate(&mut self, s: &Sense) {
+        let Some(w) = &s.worth else { return };
+        let x = match w.got {
+            Some(x) => x.max(0),
+            None => {
+                let after = !self.napping && !s.body.asleep && s.body.hunger >= EAT_AT && s.body.drowsy < NAP_AT
+                    && !matches!(self.cont, Some(Action::Sleep | Action::Flee { .. } | Action::Eat { .. } | Action::Charge { .. }));
+                if !after { return; }
+                0
+            }
+        };
+        if self.forage_rate == 0 && x > 0 && !self.forage_fed { self.forage_rate = x; }
+        if w.got.is_some() { self.forage_fed = true; }
+        let span = if x < self.forage_rate { self.forage_wear() } else { self.cfg.forage.map_or(1, |f| f.span.max(1) as i64) };
+        self.forage_rate += (x - self.forage_rate) / span;
     }
 
     fn step_with(&mut self, s0: &Sense, st: &mut Activation) -> Action {
@@ -2541,7 +2648,11 @@ impl<S: Store> Mind<S> {
             if self.fast.v3 && self.fast.v4 { self.fast.both = self.fast4_both(st, &ws); }
         }
         let mut fast_out = 0u8;
-        let (action, why, scores) = match resp { Some((a, w, _, _)) => (a, w, vec![]), None => self.choose(st, s, &ws, &percepts, &surprised, &mut offer_won, &mut fast_out) };
+        let mut forage_out: (Option<u32>, String) = (None, String::new());
+        let (action, mut why, scores) = match resp { Some((a, w, _, _)) => (a, w, vec![]), None => self.choose(st, s, &ws, &percepts, &surprised, &mut offer_won, &mut fast_out, &mut forage_out) };
+        // (`Config::forage`: the food it found worth its expectation, for the layer; what it
+        // expected, what the food was worth and how they compared, in the log.)
+        if self.cfg.forage.is_some() { self.forage_pick = forage_out.0; if !forage_out.1.is_empty() { why = format!("{why}; {}", forage_out.1); } }
         // (`Config::stand_choice`: lying, what needs the feet is weighed as standing against rest.)
         let (action, why) = if self.cfg.stand_choice && fx.lying { self.stand_or_rest(&fx, action, why) } else { (action, why) };
         // (Note 17: eating while disgust is felt leaves guilt.)
@@ -2888,7 +2999,8 @@ impl<S: Store> Mind<S> {
         edges.iter().filter(|e| self.store.tags(e.to) & tag::PLACE != 0).max_by_key(|e| (e.w, std::cmp::Reverse(self.tk(e.to)))).map(|e| e.to)
     }
 
-    fn choose(&self, st: &Activation, s: &Sense, ws: &[u32], percepts: &[Percept], surprised: &[(u32, i32, i32)], offer_won: &mut (Option<u32>, Option<(i32, i32)>), fast_out: &mut u8) -> (Action, String, Vec<(u32, i32, i32)>) {
+    #[allow(clippy::too_many_arguments)]
+    fn choose(&self, st: &Activation, s: &Sense, ws: &[u32], percepts: &[Percept], surprised: &[(u32, i32, i32)], offer_won: &mut (Option<u32>, Option<(i32, i32)>), fast_out: &mut u8, forage_out: &mut (Option<u32>, String)) -> (Action, String, Vec<(u32, i32, i32)>) {
         let f = &self.store;
         let fx = s.body;
         let act = |n: u32| st.act[n as usize];
@@ -2938,12 +3050,31 @@ impl<S: Store> Mind<S> {
                 // nearer a lethal limit goes first. Body against body, unfaded: `sleep_debt`'s
                 // fade weighs a need against rest, not against the other need.)
                 if self.cfg.harm1 && self.appetite(&fx) > 1000 && self.need_for(&fx, p.kind) < self.appetite(&fx) { continue; }
+                // (`Config::forage`: food worth less than it expects is not eaten on sight: it is
+                // weighed in the choice below, against looking elsewhere.)
+                if let Some(w) = self.forage_worth(s, p.entity).filter(|_| self.kinds[p.kind as usize].edible && (p.x - fx.x).abs().max((p.y - fx.y).abs()) <= 1) {
+                    let bar = self.forage_bar(&fx);
+                    if w < bar {
+                        if forage_out.1.is_empty() { forage_out.1 = format!("forage: {} in reach worth {w}, expected {bar}: worth less", name(p.node)); }
+                        continue;
+                    }
+                    // (Nor eaten outright while food in sight looks worth more, even with the margin
+                    // food in reach keeps: then it competes in the choice below, on the scale of
+                    // worth, with going to the better.)
+                    let better = self.forage_better(s, p.entity, p.x, p.y);
+                    if let Some((bw, be)) = better {
+                        if forage_out.1.is_empty() { forage_out.1 = format!("forage: {} in reach worth {w}, expected {bar}, but {be} in sight looks worth {bw}: weighed", name(p.node)); }
+                        continue;
+                    }
+                }
                 // (12.37: a desperate need eats what answers it whether or not it is on the mind.)
                 let desperate = self.cfg.desperate && need >= DESPERATE_AT;
                 if need >= EAT_AT && self.kinds[p.kind as usize].edible && (p.x - fx.x).abs().max((p.y - fx.y).abs()) <= 1
                     && (ws.contains(&p.node) || wanted || desperate) && seen(p.entity) {
                     // (Note 17, `Fast`: food is weighed against the disgust its thought carries:
                     // hunger has to outweigh it, or be desperate.)
+                    // (`Config::forage`: what it is worth and what was expected, in the log.)
+                    if let Some(w) = self.forage_worth(s, p.entity) { forage_out.1 = format!("forage: {} in reach worth {w}, expected {}: worth it", name(p.node), self.forage_bar(&fx)); }
                     let disgust = if self.fast.on && self.is_food(p.kind) { self.fast.disgust } else { 0 };
                     if disgust > 0 {
                         if need >= DESPERATE_AT { *fast_out = FAST_DESPERATE; }
@@ -3008,10 +3139,16 @@ impl<S: Store> Mind<S> {
         let best = scores.iter().max_by_key(|s| (total(s), std::cmp::Reverse(self.tk(s.0)))).copied();
         // Round 3 (`Config::sight_options`): a thing in sight that answers a need is an option, as
         // a place is. (node, x, y, score); the best one.
+        // (`Config::forage`: the expectation food in sight is weighed against, and the best food
+        // found worth it.)
+        let fbar = self.forage_bar(&fx);
+        let mut fpick: Option<(i64, u32)> = None;
         // (`Config::sleep_debt`: the needs as the bite weighs them, `faded`; and food the bite
         // would yield to rest is not walked to either, or a tired deer by its food walked on the spot.)
         let sight: Option<(u32, i32, i32, i32)> = if !self.cfg.sight_options || self.hunger_drive(&fx) < EAT_AT { None } else {
             let mut b: Option<(u32, i32, i32, i32)> = None;
+            let mut bp: Option<(u32, i32, i32, i32)> = None;
+            let mut bw = 0i64;
             for p in percepts {
                 let need = self.faded(self.need_for(&fx, p.kind));
                 // (In sight now and available: `s.seen` is this tick's sight.)
@@ -3024,12 +3161,47 @@ impl<S: Store> Mind<S> {
                 let n = if ws.contains(&p.node) { p.node } else if ws.contains(&self.concept(p.kind)) { self.concept(p.kind) } else { continue };
                 let a = act(n) as i64;
                 let felt = self.felt_in(f, n, &self.mods, &|q| act(q), top).max(0) as i64;
-                let farv = if wc <= 0 { 1000 } else { wc * 1000 / (wc + dist(p.x, p.y, fx.x, fx.y) as i64) };
-                let t = (a * felt / 1000 * farv / 1000).min(i32::MAX as i64) as i32;
-                if b.is_none_or(|x| (t, std::cmp::Reverse(p.entity)) > (x.3, std::cmp::Reverse(x.0))) { b = Some((p.entity, p.x, p.y, t)); }
+                // (`Config::forage`: a food the senses price is weighed by its worth, net of the walk,
+                // so with no cost of distance on top; worth less than expected, its score falls in
+                // proportion. Ties go to the worthier.)
+                let wv = self.forage_seen_worth(s, p.entity, p.x, p.y);
+                let farv = if wv.is_some() || wc <= 0 { 1000 } else { wc * 1000 / (wc + dist(p.x, p.y, fx.x, fx.y) as i64) };
+                let q = wv.map_or(1000, |(w, _)| if w >= fbar || fbar <= 0 { 1000 } else { (w.max(0) as i128 * 1000 / fbar as i128) as i64 });
+                if let Some((w, _)) = wv { if q >= 1000 && fpick.is_none_or(|(pw, pe)| (w, std::cmp::Reverse(p.entity)) > (pw, std::cmp::Reverse(pe))) { fpick = Some((w, p.entity)); } }
+                let t = (a * felt / 1000 * farv / 1000 * q / 1000).min(i32::MAX as i64) as i32;
+                // (Priced food: the worthiest, as it looks from here with food in reach's margin,
+                // is the one gone for; the rest by score, as before.)
+                match wv {
+                    Some((_, held)) => if bp.is_none_or(|x: (u32, i32, i32, i32)| (held, std::cmp::Reverse(p.entity)) > (bw, std::cmp::Reverse(x.0))) { bp = Some((p.entity, p.x, p.y, t)); bw = held; },
+                    None => if b.is_none_or(|x| (t, std::cmp::Reverse(p.entity)) > (x.3, std::cmp::Reverse(x.0))) { b = Some((p.entity, p.x, p.y, t)); },
+                }
             }
-            b
+            match (b, bp) { (Some(x), Some(y)) => Some(if x.3 > y.3 { x } else { y }), (x, y) => y.or(x) }
         };
+        // (`Config::forage`: **looking elsewhere** is an option too, scored as the hunger's own
+        // object would be at the expected rate: what food answers the hunger pulls, as it feels.
+        // It beats the best food in sight only when that is worth less than expected and scores
+        // under it; then no food in sight is gone to, and the layer's search may take the mind on.)
+        let before = std::mem::take(&mut forage_out.1);
+        let sight = match sight {
+            Some(x) if self.cfg.forage.is_some() => match self.forage_seen_worth(s, x.0, x.1, x.2) {
+                Some((w, _)) => {
+                    let c = self.roles.food;
+                    let sa = (act(c) as i64 * self.felt_in(f, c, &self.mods, &|q| act(q), top).max(0) as i64 / 1000).min(i32::MAX as i64) as i32;
+                    if w < fbar && sa > x.3 {
+                        forage_out.1 = format!("forage: best food in sight {} worth {w}, expected {fbar}: worth less (score {} against {sa} for looking elsewhere)", x.0, x.3);
+                        None
+                    } else {
+                        forage_out.1 = format!("forage: food in sight {} worth {w}, expected {fbar}: {} (score {} against {sa} for looking elsewhere)", x.0, if w >= fbar { "worth it" } else { "worth less" }, x.3);
+                        Some(x)
+                    }
+                }
+                None => Some(x),
+            },
+            x => x,
+        };
+        if !before.is_empty() { forage_out.1 = if forage_out.1.is_empty() { before } else { format!("{before}; {}", forage_out.1) }; }
+        forage_out.0 = fpick.map(|x| x.1);
         let best_t = best.map_or(0, |b| total(&b));
         // Round 2, stage 4 (9.1): offered procedures compete with the best place (and with a goal
         // on the way, at its margin). An offer's score is its node's activation, lifted by the
@@ -3077,6 +3249,11 @@ impl<S: Store> Mind<S> {
         if let Some((e, x, y, t)) = sight {
             let goal_holds = self.cfg.hold_goal && goal_score.is_some_and(|gs| gs >= WALK_AT && (t as i64) * 1000 < gs as i64 * (1000 + SWITCH_MARGIN) as i64);
             if t >= WALK_AT && t > best_t && !goal_holds {
+                // (`Config::forage`: food in reach that won the choice though worth less than
+                // expected is eaten, not walked to.)
+                if self.forage_worth(s, e).is_some() && (x - fx.x).abs().max((y - fx.y).abs()) <= 1 {
+                    return (Action::Eat { entity: e }, format!("eat what I see, {} (score {t} against the best place {best_t})", e), scores);
+                }
                 return (Action::WalkTo { x, y }, format!("go to what I see, {} (score {t} against the best place {best_t})", e), scores);
             }
         }
