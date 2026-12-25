@@ -641,3 +641,35 @@ pub fn forage_runs() -> Vec<(&'static str, u64)> {
         ("forage: the same, on", run(true)),
     ]
 }
+
+/// `mind::Config::night_fade`: the forager (`forager`, fading 50 per mille a night) over 4 days,
+/// sleeping each night as one bout, and in two (a mid-day nap of half a day's worth as well):
+/// off (the nap is a second night's fading), and on (`DAY_TICKS + 1` ticks a night's worth, so
+/// the two bouts are one night). The mind's hash and its nights. Native and wasm32 must agree
+/// (`determinism.rs`).
+pub fn night_fade_runs() -> Vec<(&'static str, u64)> {
+    use std::hash::{Hash, Hasher};
+    let run = |on: bool, naps: bool| {
+        let mut m = forager::mind(0, false);
+        for f in m.cfg.own_fade.iter_mut() { *f = 50; }
+        m.cfg.night_fade = on.then_some(forager::DAY_TICKS + 1);
+        let day = forager::DAY_TICKS;
+        for d in 0..4 {
+            let t0 = d * (day + 1);
+            for k in 0..day {
+                let s = forager::sense(t0 + k, d * day + k); m.live(&s);
+                if naps && k == day / 2 { m.night(&s); }
+            }
+            m.night(&forager::sense(t0 + day, d * day + day - 1));
+        }
+        let mut h = crate::rng::StateHasher::new(0xdf);
+        m.hash(&mut h); m.nights.hash(&mut h);
+        h.finish()
+    };
+    vec![
+        ("night fade: the forager, 4 days, a night a day, off", run(false, false)),
+        ("night fade: the same, with a nap at noon, off", run(false, true)),
+        ("night fade: the forager, 4 days, a night a day, on", run(true, false)),
+        ("night fade: the same, with a nap at noon, on", run(true, true)),
+    ]
+}

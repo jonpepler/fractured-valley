@@ -876,3 +876,42 @@ Tests: `tests/forage.rs` (off, the worth changes nothing; the rate is learnt fro
 yields and wears off faster when hungry; food worth less is weighed, not hidden; a hungry mind
 settles for less; food in reach competes with better food in sight; resumed equals unbroken).
 `hashes::forage_runs` are among the hashes built for wasm32.
+
+## A night's work by time slept (`Config::night_fade`, for WO26)
+
+`Mind::sleep` did one night's work at every call: consolidation, the fading (`fade_own`,
+`fade_spent`, `prune_places`, with `dormancy` `fade_expectations` and `go_dormant`) and
+`nights += 1`. An animal sleeping in two bouts forgot twice as fast, so WO26 filed a night at most
+once per 18 h. `night_fade: Option<u32>` (default `None`: every mode, pin and hash unchanged; hashed
+in `Config` as `0xdf` with the value when on; not saved: set it from the spec, again after a load, as
+`rest_here`) gives the ticks of a full night's worth (24 h in the layer's own sense ticks). With it,
+`Mind::night` that sleeps calls `Mind::sleep_for(s.tick, day)`, which does the work owed for the time
+since the last such call (`Mind::night_at`; the first call owes one night):
+
+- **consolidation** spends `B(t) = t x NIGHT_TICKS x SLEEP_BUDGET / day` (floored, `i128`) for `t`
+  ticks into the night; the time is cut at each whole day and each piece `[a, b)` spends
+  `B(b) - B(a)`, so the budgets telescope: any split of the same time spends the same total, and a
+  whole day exactly one night's budget;
+- **at each whole day crossed**: the day's novelty resets, then one night's fading (the small
+  table's forgetting first) and `nights += 1`. A part of a day fades nothing; it carries in
+  `Mind::night_part` (under `day`);
+- **every call** wakes the mind rested, as `sleep` does (activation cleared, arousal and stress 0,
+  mood halved, fatigue from the backlog, no goal) and trims.
+
+A gap of more than `NIGHT_FADE_MAX` (7) days is cut there. Lying awake (`skip_sleep`) does no
+sleep, so its time is owed to the next sleep. `night_at` and `night_part` are saved (after the
+mind's other fields, as 0e9b0fb saved `Body::debt`) and hashed only with the switch on.
+
+**Residue.** Fading is per whole night, so it is exact. Consolidation's budget is exact, but it is
+spent greedily (episodes while their cost fits, then fast weights by size, `t x share / 1000`
+floored per transfer): when a link's transfer is cut by a call, the two floors can lose a unit of
+slow weight, and a backlog over the first part's budget can be spent in another order. Measured on
+a villager after a morning plus 40 strong episodes (backlog 23 000-27 000): 2, 8 or 24 equal
+calls a night end exactly as one; 240 (one a sleep tick) leave 1-3 of ~130 links 1-2 off; 1200,
+11 links up to 8 off. The mood halves at each call, and rightly: each bout of sleep ends in a waking (mood is not memory).
+
+Tests: `tests/night_fade.rs` (two calls 12 h apart remember as one after 24 h; one call after 48 h
+as two 24 h apart, and a part carries; off, `night` is the old `sleep` at every call; saved between
+two half-nights ends as unbroken). `FV_NIGHTFADE_OFF=1` runs the first two with the switch off,
+where they fail; its runs repeat). `hashes::night_fade_runs` (the forager over 4 days, a night a
+day, with and without a noon nap, off and on) are among the hashes built for wasm32.

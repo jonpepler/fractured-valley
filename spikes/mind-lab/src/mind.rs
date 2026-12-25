@@ -91,6 +91,8 @@ pub const THINK_BUDGET: i64 = 600;
 pub const SLEEP_BUDGET: i64 = 8000;
 /// A night's sleep, in ticks; it runs inside the `Night` tick.
 pub const NIGHT_TICKS: u32 = 240;
+/// `Config::night_fade`: the most days' worth of work one `night` does; time past it is let go.
+pub const NIGHT_FADE_MAX: u32 = 7;
 /// Replaying an episode re-runs it through the graph: this many hops over its nodes' links.
 pub const REPLAY_HOPS: i64 = 2;
 /// Share of an episode's remaining strength one replay moves into the slow graph, per mille.
@@ -496,6 +498,19 @@ pub struct Config {
     /// (`Forage`). Off (`None`, the default): every mode and pin unchanged; a sense's `worth` is
     /// ignored. Not saved (set from the spec, as `rest_here`); hashed as `0xba` when on.
     pub forage: Option<Forage>,
+    /// `nightfade`: **a night's work goes by the time slept, not by the calls.** `Some(day)`: a
+    /// full night's worth is `day` ticks of the senses (24 h in the layer's own ticks). Each
+    /// `Mind::night` that sleeps does the work owed for the ticks since the last one
+    /// (`Mind::sleep_for`): the consolidation budget `NIGHT_TICKS x SLEEP_BUDGET` pro rata, and
+    /// one night's fading (`fade_own`, `fade_spent`, `prune_places`, the small table's
+    /// forgetting and, with `dormancy`, `fade_expectations` and `go_dormant`) and one count of
+    /// `Mind::nights` for each whole `day` the time passes. So an animal sleeping in two bouts
+    /// forgets as fast as one sleeping once (WO26's rule of one night at most per 18 h). Integer
+    /// arithmetic only; the exact rules are on `sleep_for`. Off (`None`, the default): one night's
+    /// work a call, every mode and pin unchanged. Not saved (set from the spec, as `rest_here`);
+    /// the time it keeps (`Mind::night_at`, `Mind::night_part`) is saved only when on; hashed as
+    /// `0xdf` with `day` when on.
+    pub night_fade: Option<u32>,
 }
 /// `Config::forage`: the numbers of the mind's expected rate, set per species by the layer.
 /// - `span` (ticks): the running mean's span: what it has been getting over that long, the
@@ -560,12 +575,13 @@ impl std::hash::Hash for Config {
         if self.sleep_debt { 0xb2u8.hash(h); }
         if self.stand_choice { 0xb3u8.hash(h); }
         if let Some(f) = self.forage { 0xbau8.hash(h); f.hash(h); }
+        if let Some(d) = self.night_fade { 0xdfu8.hash(h); d.hash(h); }
     }
 }
 /// Round 2 (9.6): the village's bug fix (`expect_at_edge`) is the default, and its model fixes
 /// (`food_contingent`, `felt_without_sources`, `habituate`) are the default provisionally.
 impl Default for Config { fn default() -> Self { Config { sleep_keep: 8, overlay_steps_of_4: false, stochastic_learning: true, own_fade: [0; lt::COUNT], comfort_gate: true, walk_cost: WALK_COST, hold_goal: true, focus: true, flee_from_all: false, prune_places: false, expect_at_edge: true, food_contingent: true, felt_without_sources: true, habituate: true,
-    needs_in_choice: false, courage_spread: true, novelty_keep: true, dormancy: true, protect_social: true, think_v2: think_v2_default(), integrate_window: true, sight_options: false, desperate: false, desperate_rest: false, empty_memory: false, judge_by_sight: false, dark_no_evidence: false, exhausted_sleeps: false, lethal_wakes: false, absence_by_sight: false, search_near: false, search_wanted: false, harm1: false, harm2: false, place_cap: 0, place_cap_hard: false, map_hold: false, walk_once: false, approach_own: false, own_cell: false, sleep_pace: None, rest_here: false, sleep_debt: false, stand_choice: false, forage: None } } }
+    needs_in_choice: false, courage_spread: true, novelty_keep: true, dormancy: true, protect_social: true, think_v2: think_v2_default(), integrate_window: true, sight_options: false, desperate: false, desperate_rest: false, empty_memory: false, judge_by_sight: false, dark_no_evidence: false, exhausted_sleeps: false, lethal_wakes: false, absence_by_sight: false, search_near: false, search_wanted: false, harm1: false, harm2: false, place_cap: 0, place_cap_hard: false, map_hold: false, walk_once: false, approach_own: false, own_cell: false, sleep_pace: None, rest_here: false, sleep_debt: false, stand_choice: false, forage: None, night_fade: None } } }
 impl Config {
     /// Round 1's rules (stage 5's village settings off, choice-time gating, stage 3's courage, the
     /// fixed sleep share, no dormancy, feelings consolidated): an ablation for comparisons.
@@ -979,8 +995,14 @@ pub struct Mind<S: Store = Runtime> {
     /// Nodes from this id on were learnt in the mind's life (not founding): links touching them
     /// can fade (`Config::own_fade`).
     pub young_from: u32,
-    /// Nights slept (seeds the rounding of forgetting).
+    /// Nights slept (seeds the rounding of forgetting). With `Config::night_fade`, whole nights'
+    /// worth of time slept, not calls of `night`.
     pub nights: u32,
+    /// `Config::night_fade`: the senses' tick at the last `night` that slept (`None` before the
+    /// first), and the ticks counted since the last whole night's worth (under `day`). Saved and
+    /// hashed only with `night_fade` on.
+    pub night_at: Option<u32>,
+    pub night_part: u32,
     /// Stage 3: intent, alarm, the response under way.
     pub held: Held,
     /// Stage 3: this species closes on what it fights (a boar charges); others only snap in reach.
@@ -1254,6 +1276,7 @@ impl<S: Store> Hash for Mind<S> {
         if self.cfg.sleep_pace.is_some() { self.nap_last.hash(h); }
         if self.cfg.sleep_debt { self.eat_nogain.hash(h); self.nogain_last.hash(h); }
         if self.cfg.forage.is_some() { self.forage_rate.hash(h); self.forage_fed.hash(h); }
+        if self.cfg.night_fade.is_some() { self.night_at.hash(h); self.night_part.hash(h); }
         if !self.spent.is_empty() { self.spent.hash(h); }
         if self.cfg.prune_places { self.place_seen.hash(h); self.pruned.hash(h); }
         // Round 2's state, where it is in use.
@@ -1313,7 +1336,7 @@ impl<S: Store> Mind<S> {
             expect: vec![Row::zeros(nk * 2); sp.place_nodes.len()], episodes: vec![], goal: None, flee_left: 0, flee_from: (0, 0), prev_pain: 0,
             trace: false, last: Report::default(), learn: true, pin_arousal: None, pin_mood: None, skip_sleep: false, temperament,
             idle_consolidation: true, consol: Consol::default(), puzzle: None, search_wp: None, search_n: 0, napping: false, nap_last: [0; 3], eat_nogain: 0, nogain_last: 0, forage_rate: 0, forage_fed: false, forage_pick: None, volatility: vec![0; nk],
-            feelings: sp.feelings.clone(), young_from: 0, nights: 0, held: Held::default(), charges: false, plan: PlanState::default(), food2: vec![], familiar: vec![0; nk], spent: vec![], place_seen: vec![], pruned: (0, 0),
+            feelings: sp.feelings.clone(), young_from: 0, nights: 0, night_at: None, night_part: 0, held: Held::default(), charges: false, plan: PlanState::default(), food2: vec![], familiar: vec![0; nk], spent: vec![], place_seen: vec![], pruned: (0, 0),
             every: 1, phase: 0, last_think: None, buffered: vec![], cont: None, dt: 1, day_novelty: 0, social: vec![], rel_to: vec![], cold: vec![], dormancy: (0, 0), named: vec![], stored_nodes: vec![], glance_body: vec![], depth_cut: 0, small: None, full_when_engaged: false, procs: ProcState::default(), charged: 0, found_empty: vec![], seeing: Seeing::default(), life_h: u16::MAX, fast: Fast::default(), ep_memo: EpMemo::default(), at: None,
         };
         m.young_from = m.store.len() as u32;
@@ -1342,7 +1365,7 @@ impl<S: Store> Mind<S> {
             entity_kinds: self.entity_kinds.clone(), expect: self.expect.clone(), episodes: self.episodes.clone(), goal: self.goal, flee_left: self.flee_left, flee_from: self.flee_from,
             prev_pain: self.prev_pain, trace: self.trace, last: self.last.clone(), learn: self.learn, pin_arousal: self.pin_arousal, pin_mood: self.pin_mood, skip_sleep: self.skip_sleep,
             temperament: self.temperament, idle_consolidation: self.idle_consolidation, consol: self.consol, puzzle: self.puzzle, search_wp: self.search_wp, search_n: self.search_n,
-            napping: self.napping, nap_last: self.nap_last, eat_nogain: self.eat_nogain, nogain_last: self.nogain_last, forage_rate: self.forage_rate, forage_fed: self.forage_fed, forage_pick: self.forage_pick, volatility: self.volatility.clone(), feelings: self.feelings.clone(), young_from: self.young_from, nights: self.nights, held: self.held.clone(), charges: self.charges, plan: self.plan.clone(), food2: self.food2.clone(), familiar: self.familiar.clone(), spent: self.spent.clone(), place_seen: self.place_seen.clone(), pruned: self.pruned,
+            napping: self.napping, nap_last: self.nap_last, eat_nogain: self.eat_nogain, nogain_last: self.nogain_last, forage_rate: self.forage_rate, forage_fed: self.forage_fed, forage_pick: self.forage_pick, volatility: self.volatility.clone(), feelings: self.feelings.clone(), young_from: self.young_from, nights: self.nights, night_at: self.night_at, night_part: self.night_part, held: self.held.clone(), charges: self.charges, plan: self.plan.clone(), food2: self.food2.clone(), familiar: self.familiar.clone(), spent: self.spent.clone(), place_seen: self.place_seen.clone(), pruned: self.pruned,
             every: self.every, phase: self.phase, last_think: self.last_think, buffered: self.buffered.clone(), cont: self.cont, dt: self.dt, day_novelty: self.day_novelty, social: self.social.clone(), rel_to: self.rel_to.clone(), cold: self.cold.clone(), dormancy: self.dormancy, named: self.named.clone(), stored_nodes: self.stored_nodes.clone(), glance_body: self.glance_body.clone(), depth_cut: self.depth_cut, small: self.small.clone(), full_when_engaged: self.full_when_engaged, procs: self.procs.clone(), charged: self.charged, found_empty: self.found_empty.clone(), seeing: self.seeing.clone(), life_h: self.life_h, fast: self.fast, ep_memo: EpMemo::default(), at: self.at }
     }
 
@@ -3481,8 +3504,9 @@ impl<S: Store> Mind<S> {
     /// A night: asleep, a night's consolidation; lying awake (`skip_sleep`), `NIGHT_TICKS`
     /// waking ticks with the body held still.
     pub fn night(&mut self, s: &Sense) {
-        if self.small.is_some() { self.small_night(); }
-        if !self.skip_sleep { self.sleep(); return; }
+        // (`Config::night_fade`: the small table forgets once a whole night, in `sleep_for`.)
+        if self.small.is_some() && self.cfg.night_fade.is_none() { self.small_night(); }
+        if !self.skip_sleep { if let Some(day) = self.cfg.night_fade { self.sleep_for(s.tick, day); } else { self.sleep(); } return; }
         let mut wd = s.clone();
         wd.body.asleep = false;
         for _ in 0..NIGHT_TICKS { self.step(&wd); wd.tick += 1; }
@@ -3512,6 +3536,69 @@ impl<S: Store> Mind<S> {
         if self.cfg.dormancy { self.fade_expectations(); self.go_dormant(); }
         self.trim();
         self.nights += 1;
+        self.st.clear();
+        self.mods.arousal = 0;
+        self.mods.stress = 0;
+        self.mods.mood /= 2;
+        self.mods.fatigue = self.pressure();
+        self.goal = None;
+        self.flee_left = 0;
+        self.search_wp = None;
+    }
+
+    /// `Config::night_fade`: sleep at the senses' tick `tick`, doing the work owed for the time
+    /// since the last call, with `day` ticks to a full night's worth. The rules (integers only):
+    /// - **the time owed** `dt` is `tick - night_at` (wrapping), at most `NIGHT_FADE_MAX` days (a
+    ///   longer gap, a mind loaded into a later world, is cut: the rest is let go). The first call
+    ///   (`night_at` is `None`) owes one whole night, as every call did before;
+    /// - **consolidation** spends `B(t) = t x NIGHT_TICKS x SLEEP_BUDGET / day` (floored) for `t`
+    ///   ticks into the night: the time from `night_part` to `night_part + dt` is cut at each
+    ///   whole day, and each piece `[a, b)` spends `B(b) - B(a)`, so the budgets telescope:
+    ///   any split of the same time spends the same total, exactly, a whole day exactly
+    ///   `NIGHT_TICKS x SLEEP_BUDGET` (no residue). What waking consolidation already took
+    ///   (`charged`) comes off the first pieces of the call;
+    /// - **at each whole day** crossed: the day's novelty resets, then one night's fading (as
+    ///   `sleep`, the small table's forgetting first) and `nights += 1`. Fading is per whole
+    ///   night: it never runs on a part, so no rounding of a part-fade can drift (a part has no
+    ///   fade; the time carries in `night_part` to the next call);
+    /// - **every call**, as at the end of `sleep`: `trim`, and the mind wakes rested (activation
+    ///   cleared, arousal and stress 0, mood halved, fatigue from the backlog, no goal).
+    /// Residue: consolidation is greedy (the strongest episode first while its cost fits, then fast
+    /// weights), so two parts of a night spend the same budget as the whole but can spend it on
+    /// other things when the backlog is more than the first part's budget (the first part stops
+    /// at an episode that doesn't fit and spends what is left on fast weights). With a backlog the
+    /// first part clears, the parts and the whole end in the same memory. The mood halves at each
+    /// call (a waking, not memory).
+    pub fn sleep_for(&mut self, tick: u32, day: u32) {
+        let day = day.max(1) as u64;
+        let budget = NIGHT_TICKS as i64 * SLEEP_BUDGET;
+        let (from, to) = match self.night_at {
+            None => (0, day),
+            Some(t0) => { let p = self.night_part as u64; (p, p + (tick.wrapping_sub(t0) as u64).min(NIGHT_FADE_MAX as u64 * day)) }
+        };
+        let b = |t: u64| (t as i128 * budget as i128 / day as i128) as i64;
+        self.consol.last_units = 0;
+        let mut owed = std::mem::take(&mut self.charged);
+        let mut a = from;
+        while a < to {
+            let end = ((a / day + 1) * day).min(to);
+            let units = b(end) - b(a) - owed;
+            owed = (-units).max(0);
+            if units > 0 { self.consolidate(units, true); }
+            if end % day == 0 {
+                self.day_novelty = 0;
+                if self.small.is_some() { self.small_night(); }
+                self.fade_own();
+                if !self.spent.is_empty() { self.fade_spent(); }
+                if self.cfg.prune_places { self.prune_places(); }
+                if self.cfg.dormancy { self.fade_expectations(); self.go_dormant(); }
+                self.nights += 1;
+            }
+            a = end;
+        }
+        self.night_part = (to % day) as u32;
+        self.night_at = Some(tick);
+        self.trim();
         self.st.clear();
         self.mods.arousal = 0;
         self.mods.stress = 0;

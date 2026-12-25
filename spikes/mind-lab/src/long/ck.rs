@@ -370,7 +370,7 @@ fresh!(crate::think::Params { hops, frontier, hop_decay, persist, carry_spread, 
 fresh!(crate::think::Hop { frontier, flows });
 // (`desperate` is a setting a run's spec gives, rebuilt before a load reads into place; it isn't
 // in the file, so the file format and its pinned hashes stand.)
-inplace!(crate::mind::Config { sleep_keep, overlay_steps_of_4, stochastic_learning, own_fade, comfort_gate, walk_cost, hold_goal, focus, flee_from_all, prune_places, expect_at_edge, food_contingent, felt_without_sources, habituate, needs_in_choice, courage_spread, novelty_keep, dormancy, protect_social, think_v2, integrate_window, sight_options } skip { desperate, desperate_rest, empty_memory, judge_by_sight, dark_no_evidence, exhausted_sleeps, lethal_wakes, absence_by_sight, search_near, search_wanted, harm1, harm2, place_cap, place_cap_hard, map_hold, walk_once, approach_own, own_cell, sleep_pace, rest_here, sleep_debt, stand_choice, forage });
+inplace!(crate::mind::Config { sleep_keep, overlay_steps_of_4, stochastic_learning, own_fade, comfort_gate, walk_cost, hold_goal, focus, flee_from_all, prune_places, expect_at_edge, food_contingent, felt_without_sources, habituate, needs_in_choice, courage_spread, novelty_keep, dormancy, protect_social, think_v2, integrate_window, sight_options } skip { desperate, desperate_rest, empty_memory, judge_by_sight, dark_no_evidence, exhausted_sleeps, lethal_wakes, absence_by_sight, search_near, search_wanted, harm1, harm2, place_cap, place_cap_hard, map_hold, walk_once, approach_own, own_cell, sleep_pace, rest_here, sleep_debt, stand_choice, forage, night_fade });
 fresh!(crate::mind::Geometry { sight, place_radius, grid_w, grid_h });
 fresh!(crate::mind::Temperament { reactivity, aggression });
 fresh!(crate::mind::Held { intent, lapse, dropped, boost, alarm, response, pin_stress, last_scores, calling });
@@ -455,11 +455,13 @@ inplace!(crate::mind::Mind {
     prev_pain, trace, last, learn, pin_arousal, pin_mood, skip_sleep, temperament, idle_consolidation, consol, puzzle, search_wp, search_n, napping,
     volatility, feelings, young_from, nights, held, charges, plan, food2, familiar, spent, place_seen, pruned, every, phase, last_think, buffered,
     cont, dt, day_novelty, social, rel_to, cold, dormancy, named, stored_nodes, glance_body, depth_cut, small, full_when_engaged, procs, charged,
-} skip { roles, kinds, near_weight, found_empty, seeing, life_h, fast, ep_memo, nap_last, eat_nogain, nogain_last, at, forage_rate, forage_fed, forage_pick }
+} skip { roles, kinds, near_weight, found_empty, seeing, life_h, fast, ep_memo, nap_last, eat_nogain, nogain_last, at, forage_rate, forage_fed, forage_pick, night_at, night_part }
 // (`Config::sleep_debt`, set from the build: the debt in the buffered senses, then the count of
 // eating that gained nothing (`eat_nogain`, `nogain_last`), after every other field, so the files
-// of minds without it are unchanged. `Cx::debt` is put back for whatever holds the mind.)
-around |m, c| { c.debt = m.cfg.sleep_debt; } { if m.cfg.sleep_debt { m.eat_nogain.ck(c); m.nogain_last.ck(c); } c.debt = false; });
+// of minds without it are unchanged. `Cx::debt` is put back for whatever holds the mind.
+// `Config::night_fade`, also set from the build: the time of the last night and the part of a
+// night counted since the last whole one (`night_at`, `night_part`), last, likewise.)
+around |m, c| { c.debt = m.cfg.sleep_debt; } { if m.cfg.sleep_debt { m.eat_nogain.ck(c); m.nogain_last.ck(c); } if m.cfg.night_fade.is_some() { m.night_at.ck(c); m.night_part.ck(c); } c.debt = false; });
 /// `Config::forage`'s learnt state (`Mind::forage_rate`, `Mind::forage_fed`), which `Ck for Mind`
 /// skips: a layer that turns `forage` on writes it after the mind, so files of every mode
 /// without it are unchanged. (`forage_pick` is set afresh at every think.)
