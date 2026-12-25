@@ -732,6 +732,8 @@ pub struct MindBrain {
     pub thinks: u64,
     pub idles: u64,
     pub nights: u64,
+    /// How often each rule outside the mind had the last word, by species and grown or young (`Rule`).
+    pub overruled: [[Overruled; 2]; 4],
     /// The last reason each dead animal's mind gave (a measure, for diagnosis).
     pub obits: Vec<(u32, Cause, String)>,
     /// Switch: minds with a bounded home range (`wild_species_v` 4..8). Off by default.
@@ -756,7 +758,7 @@ impl Default for MindBrain { fn default() -> Self { Self::new() } }
 
 impl MindBrain {
     pub fn new() -> MindBrain {
-        MindBrain { minds: vec![], patches: None, cells: vec![], items: vec![], grid_tick: u32::MAX, near_buf: vec![], dists_buf: vec![], seen_buf: vec![], thinks: 0, idles: 0, nights: 0, obits: vec![], bounded: false, walk_once: false, approach_own: false, bounds: Bounds { day: u32::MAX, ..Default::default() }, felt_h: 0, food_seen: false, #[cfg(test)] chose: None }
+        MindBrain { minds: vec![], patches: None, cells: vec![], items: vec![], grid_tick: u32::MAX, near_buf: vec![], dists_buf: vec![], seen_buf: vec![], thinks: 0, idles: 0, nights: 0, overruled: Default::default(), obits: vec![], bounded: false, walk_once: false, approach_own: false, bounds: Bounds { day: u32::MAX, ..Default::default() }, felt_h: 0, food_seen: false, #[cfg(test)] chose: None }
     }
     /// Set the WO29 mind settings on every living mind (after a load, or to switch them).
     pub fn set_cfg(&mut self, walk_once: bool, approach_own: bool) {
@@ -1460,6 +1462,34 @@ fn ranges(sim: &Sim, a: &crate::body::Animal) -> bool {
     if a.species().plan == species::Plan::Bird { age >= NESTLING_D } else { a.mother.is_none() || age >= follow_to_d(a.species()) }
 }
 
+/// **The rules here that can put something else in place of what a mind chose** (owner's decision 25: each is to go, with a want in the mind in
+/// its place, or to stay as a fact of the body that the mind is told).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Rule {
+    /// Goes to the very spot of a cache that is gone (aim, not choice).
+    GoneCache,
+    /// Hungry and staying, it is sent to search (`quest_target`).
+    Search,
+    /// A fox on a search is kept to it when its mind would walk elsewhere (`called_back`).
+    SearchKept,
+    /// Bolts from something big closing on it.
+    Bolt,
+    /// Tired, it is walked to cover to roost.
+    ToCover,
+    /// A young that lies up is kept still (`lie_up`).
+    LieUp,
+    /// A mother is walked to her hidden young (`visit_young`).
+    VisitYoung,
+    /// A den-raiser with food is walked home.
+    FoodHome,
+    /// A young past hiding is walked to its mother.
+    NearMother,
+}
+pub const RULES: [Rule; 9] = [Rule::GoneCache, Rule::Search, Rule::SearchKept, Rule::Bolt, Rule::ToCover, Rule::LieUp, Rule::VisitYoung, Rule::FoodHome, Rule::NearMother];
+/// Ticks by what the mind chose (stay, sleep, walk, eat, other), and those in which a rule had the last word. Measures: never saved nor hashed.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Overruled { pub chose: [u64; 5], pub by: [[u64; 5]; RULES.len()] }
+
 impl Brain for MindBrain {
     fn decide(&mut self, sim: &Sim, i: usize) -> Intent {
         self.index(sim);
@@ -1516,6 +1546,7 @@ impl Brain for MindBrain {
         if due { w.eating = match act { Action::Eat { entity } if entity >= PATCH_BASE => s.seen.iter().find(|e| e.id == entity).copied(), _ => None }; }
         if due { self.thinks += 1; } else { self.idles += 1; }
         let mut intent = to_intent(sim, a, act, &s);
+        let mut ruled: Option<Rule> = None;
         #[cfg(test)]
         { self.chose = Some(intent); }
         // A cache of its own that is gone: it goes to the very spot, and there smells that it is empty and
@@ -1523,7 +1554,7 @@ impl Brain for MindBrain {
         // waiting to eat, and starved.)
         if let Action::Eat { entity } = act {
             if entity >= CACHE_BASE && !sim.valley.caches.iter().any(|c| c.id == entity - CACHE_BASE) {
-                if let Some(&(_, x, y)) = self.minds[k].caches.iter().find(|c| c.0 == entity - CACHE_BASE) { intent = Intent::Walk { x, y }; }
+                if let Some(&(_, x, y)) = self.minds[k].caches.iter().find(|c| c.0 == entity - CACHE_BASE) { intent = Intent::Walk { x, y }; ruled = Some(Rule::GoneCache); }
             }
         }
         if ranges(sim, a) {
@@ -1567,6 +1598,7 @@ impl Brain for MindBrain {
                 // quartering walk.)
                 if dist(a.x, a.y, qx, qy) <= a.species().walk_cm as i64 { w.quest = None; }
                 intent = Intent::Walk { x: qx, y: qy };
+                ruled = Some(if act == Action::Stay { Rule::Search } else { Rule::SearchKept });
             }
         }
         // Flight at the last moment (instinct, ruling R3: looming is recognised without learning):
@@ -1593,7 +1625,7 @@ impl Brain for MindBrain {
                 let rushing = rushing && (!hiding || dist(b.x, b.y, a.x, a.y) <= fid as i64 / 4);
                 (big && (rushing || close)).then_some((d, b.x, b.y))
             }).min();
-            if let Some((_, hx, hy)) = looming { intent = Intent::Flee { from_x: hx, from_y: hy }; }
+            if let Some((_, hx, hy)) = looming { intent = Intent::Flee { from_x: hx, from_y: hy }; ruled = Some(Rule::Bolt); }
         }
         // Roosting (instinct, [U]): a tired animal with nothing pressing (not running, hunting or eating), out of cover, sets out for the
         // nearest cover it can see on the skyline; lying down, there or on the way, is the mind's choice. It goes only when calm.
@@ -1608,13 +1640,15 @@ impl Brain for MindBrain {
                     let pc = PATCH * TILE_CM;
                     intent = Intent::Walk { x: (ci as i32 % p.pw) * pc + pc / 2, y: (ci as i32 / p.pw) * pc + pc / 2 };
                     self.minds[k].roosting = true;
+                    ruled = Some(Rule::ToCover);
                 }
             }
         }
         self.seen_buf = std::mem::take(&mut s.seen);
         // Hiding young and their mothers (`species::lies_up`; see `lie_up` and `visit_young`).
         if crate::species::lies_up(a.sp) && !matches!(intent, Intent::Flee { .. }) {
-            if let Some(t) = lie_up(sim, a, intent).or_else(|| visit_young(sim, a)) { intent = t; }
+            if let Some(t) = lie_up(sim, a, intent) { if t != intent { ruled = Some(Rule::LieUp); } intent = t; }
+            else if let Some(t) = visit_young(sim, a) { if t != intent { ruled = Some(Rule::VisitYoung); } intent = t; }
         }
         // Taking food home (`Sim::provision_target`): with a full load, or done hunting for now, a
         // den-raiser walks to the family it feeds; `Sim::deliver` hands it over there.
@@ -1623,6 +1657,7 @@ impl Brain for MindBrain {
                 if a.load.total() >= want || matches!(intent, Intent::Rest | Intent::Sleep | Intent::Alert) {
                     let b = &sim.animals[j];
                     intent = Intent::Walk { x: b.x, y: b.y };
+                    ruled = Some(Rule::FoodHome);
                 }
             }
         }
@@ -1634,10 +1669,15 @@ impl Brain for MindBrain {
                 if let Some(mi) = sim.index_of(mid) {
                     let m = &sim.animals[mi];
                     let far = dist(a.x, a.y, m.x, m.y) > 1_500;
-                    if far && !matches!(intent, Intent::Flee { .. }) { intent = Intent::Walk { x: m.x, y: m.y }; }
+                    if far && !matches!(intent, Intent::Flee { .. }) { intent = Intent::Walk { x: m.x, y: m.y }; ruled = Some(Rule::NearMother); }
                 }
             }
         }
+        // (A measure: which rule had the last word, over what the mind had chosen.)
+        let chose = match act { Action::Stay => 0, Action::Sleep => 1, Action::WalkTo { .. } => 2, Action::Eat { .. } => 3, _ => 4 };
+        let o = &mut self.overruled[a.sp as usize][(a.age_d(sim.tick) < follow_to_d(a.species())) as usize];
+        o.chose[chose] += 1;
+        if let Some(q) = ruled { o.by[q as usize][chose] += 1; }
         intent
     }
     fn born(&mut self, sim: &Sim, id: u32) { self.add(sim, id); }
@@ -2197,6 +2237,32 @@ mod mind_inputs_tests {
 /// **Whether the body does what the mind chose** (owner's decision 25: no source of behaviour beside the mind). Each test runs an animal
 /// and counts the ticks on which one of this layer's own rules put something else in place of its mind's choice. Known gaps, all expected
 /// to fail: `fv-soak/known-gaps/wo26-wildlife.tsv`. Each passes once that behaviour is a pattern in the mind and the rule is gone.
+#[cfg(test)]
+mod overruled_tests {
+    use super::*;
+    /// The count tells a leveret kept still by a rule from a grown hare left to its own mind.
+    #[test]
+    fn the_count_shows_who_is_ruled() {
+        let mut s = Sim::new(3, 60, 60);
+        for t in &mut s.valley.tiles { t.hab = crate::world::Habitat::Meadow; }
+        let c = s.valley.width_cm() / 2;
+        s.place(HARE_I, true, 1_000, c, c);
+        let young = s.place(HARE_I, true, 20, c + 1_000, c);
+        let (m, t) = (s.animals[0].id, s.tick);
+        let i = s.index_of(young).unwrap();
+        s.animals[i].mother = Some(m); s.animals[i].born = t.wrapping_sub(20 * DAY);
+        s.close_books();
+        let mut b = MindBrain::new();
+        b.adopt(&s);
+        for _ in 0..DAY { s.step(&mut b); }
+        let n = |o: &Overruled| (o.by.iter().flatten().sum::<u64>(), o.chose.iter().sum::<u64>());
+        let (grown, young) = (n(&b.overruled[HARE_I as usize][0]), n(&b.overruled[HARE_I as usize][1]));
+        assert_eq!((grown.1, young.1), (DAY as u64, DAY as u64), "every tick is counted once");
+        assert!(b.overruled[HARE_I as usize][1].by[Rule::LieUp as usize].iter().sum::<u64>() > 0, "the leveret is kept still");
+        assert!(grown.0 * 20 < grown.1, "a rule decides for the grown hare {} ticks of {}", grown.0, grown.1);
+    }
+}
+
 #[cfg(test)]
 mod mind_only_tests {
     use super::*;
