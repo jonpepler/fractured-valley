@@ -115,7 +115,7 @@ says otherwise.
   be told from a branch yet. Stone and soil do.
 - **A carcass's fluid spreads one cell sideways,** which is 10 cm. With 5 cm cells
   the dark patch round a body would be too narrow. (WO22, 25 December 2026; no test
-  yet, as rot is run only at 10 cm.)
+  yet.)
 - **On the fast clock** far-off rot is within about 1 % of near, not exact.
 
 ## Checked against, not fitted to

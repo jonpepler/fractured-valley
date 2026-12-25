@@ -296,20 +296,21 @@ fn edits_to_coarse_bricks_by_reference_last_and_their_air_is_refused() {
     let mut sim = make();
     let at = [20, 20, 5];
     let (mut points, mut moved) = (std::collections::BTreeSet::new(), 0);
+    let some = 1_000_000 * CELL_VOLUME_ML / 1_000;
     for i in 0..24 {
         sim.step();
         if i % 3 == 0 {
             points.insert(sim.levels.as_ref().unwrap().sub);
-            // A gram from organic to mineral: mass stays, and its chemical
+            // A gram a litre from organic to mineral: mass stays, and its chemical
             // energy is booked as taken out by a command.
             sim.edit_kept(|w, books| {
                 let e = w.subs[SOIL as usize].volatile_chemical;
                 let c = w.get_mut(at[0], at[1], at[2]);
-                c.solid[0].0 -= 1_000_000;
-                c.solid[2].0 += 1_000_000;
-                books.commands -= (Mass(1_000_000) * e).0 as i128;
+                c.solid[0].0 -= some;
+                c.solid[2].0 += some;
+                books.commands -= (Mass(some) * e).0 as i128;
             });
-            moved += 1_000_000;
+            moved += some;
         }
         assert_eq!((sim.energy_gap(), sim.mass_gap(), sim.first_impossible()), (0, 0, None), "tick {i}");
     }

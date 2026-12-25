@@ -238,11 +238,12 @@ fn over_a_fire(sub: &str, secs: usize) -> (i64, i64) {
 #[test]
 fn fat_over_a_campfire_burns_at_a_real_rate_and_the_books_close() {
     let b = over_a_fire("fat", 360);
-    let rate = b.0 as f64 / 1e6 / 30.0;
-    eprintln!("fat over a campfire: {rate:.2} g/s from 4 cells, the air above it at most {} °C", (b.1 - 273_150) / 1_000);
+    // Of four 10 cm squares of it (it burns at its surface).
+    let rate = b.0 as f64 / 1e6 / 30.0 * 10_000.0 / FACE_MM2 as f64;
+    eprintln!("fat over a campfire: {rate:.2} g/s from 0.04 m², the air above it at most {} °C", (b.1 - 273_150) / 1_000);
     // Pork fat with a wick and heat from outside burns at ~1-3 g/s, a pig's
     // carcass at 1.5 (DeHaan et al. 1999, DeHaan & Nurbakhsh 2001): right to
-    // a factor of a few for four 10 cm cells.
+    // a factor of a few for four 10 cm squares.
     assert!((0.3..3.0).contains(&rate), "{rate} g/s");
     assert!(b.1 < celsius(1_600).0, "no hotter than a flame: {}", b.1);
 }
@@ -323,7 +324,7 @@ fn fat_spoils_as_soon_as_flesh_and_rots_more_slowly() {
 fn fresh_fat_keeps_its_own_water() {
     let (subs, id) = table();
     let c = Cell::solid_of(id, 1000, subs[id as usize].typical_moisture as i64, celsius(20), &subs);
-    assert!(c.water.0 > 100_000_000 && c.water.0 <= book::tissue_holds(&c, &subs), "{} µg of water, {} held", c.water.0, book::tissue_holds(&c, &subs));
+    assert!(c.water.0 > 100_000 * CELL_VOLUME_ML && c.water.0 <= book::tissue_holds(&c, &subs), "{} µg of water, {} held", c.water.0, book::tissue_holds(&c, &subs));
 }
 
 /// Like a carcass's remains, fat darkens once three quarters has rotted,

@@ -4,7 +4,7 @@
 //! and how rot slows with depth (`kin::slower_with_depth`) is a guess. What it
 //! shows rests on those three.
 
-use fv_core::{cell::*, rad::Sky, sim::Sim, substance::SOIL, units::*, world::World};
+use fv_core::{cell::*, rad::Sky, sim::Sim, substance::{CELL_MM, FACE_MM2, SOIL}, units::*, world::World};
 use fv_rot::{kin::DAY_MS, Rot, LIT_M, LIT_S};
 
 /// A decade of it: carbon a year that each layer gained over it (0 to 30 cm, 30
@@ -27,10 +27,13 @@ fn sixty_years() -> Vec<Decade> { run(60, 0, 100).0 }
 /// The books are checked every month.
 fn run(green: usize, bare: usize, percent: i64) -> (Vec<Decade>, Vec<(f64, f64)>) {
     let t = celsius(10);
-    let mut w = World::new(1, 1, 13, 1, t);
+    // Layers are told by the 10 cm; `k` cells make one.
+    let k = (100 / CELL_MM) as usize;
+    let cells = 12 * k;
+    let mut w = World::new(1, 1, cells + 1, 1, t);
     let subs = w.subs.clone();
-    for z in 0..12 {
-        let permille = [60, 34, 22, 18, 13, 10][(11 - z) / 2];
+    for z in 0..cells {
+        let permille = [60, 34, 22, 18, 13, 10][(cells - 1 - z) / (2 * k)];
         let mut c = Cell::solid_of(SOIL, 1000, 200, t, &subs);
         let all = c.solid_mass().0;
         let v = all * permille / 1_000 * 2 / 3 * percent / 100;
@@ -44,15 +47,15 @@ fn run(green: usize, bare: usize, percent: i64) -> (Vec<Decade>, Vec<(f64, f64)>
     rot.adopt_all(&sim);
     rot.set_covered([[0, 0]]); // a meadow is green all year
     // The soil's inert carbon, as char that rot has set apart.
-    let inert_ug: Vec<f64> = (0..12).map(|z| (sim0.get(0, 0, z).solid[CHAR].0 - rot.patches[&[0, 0, z]].rots_char as i64) as f64).collect();
+    let inert_ug: Vec<f64> = (0..cells).map(|z| (sim0.get(0, 0, z).solid[CHAR].0 - rot.patches[&[0, 0, z]].rots_char as i64) as f64).collect();
     let inert = |z: usize| inert_ug[z];
     let rots = |r: &Rot, z: usize| { let p = &r.patches[&[0, 0, z]]; (p.organic() + p.rots_char as i64) as f64 };
-    let layers = |r: &Rot| [(9, 12), (7, 9), (5, 7), (2, 5)].map(|(a, b)| (a..b).map(|z| rots(r, z) + inert(z)).sum::<f64>());
-    let top = |r: &Rot| (rots(r, 10) + rots(r, 11), inert(10) + inert(11));
+    let layers = |r: &Rot| [(9, 12), (7, 9), (5, 7), (2, 5)].map(|(a, b)| (a * k..b * k).map(|z| rots(r, z) + inert(z)).sum::<f64>());
+    let top = |r: &Rot| ((10 * k..cells).map(|z| rots(r, z)).sum::<f64>(), (10 * k..cells).map(inert).sum::<f64>());
     let mineral = |r: &Rot| { let s = r.sums(); (s.nh4 + s.no3) as i64 + r.volatilised };
     let held = |r: &Rot| r.sums().n.iter().sum::<i128>() as i64;
     let (mut out, mut left, mut at_first) = (vec![], vec![], None);
-    let can_rot = |r: &Rot| (9..12).map(|z| rots(r, z)).sum::<f64>();
+    let can_rot = |r: &Rot| (9 * k..cells).map(|z| rots(r, z)).sum::<f64>();
     let mut was = (layers(&rot), can_rot(&rot));
     for year in 1..=green + bare {
         if year == green + 1 { rot.set_covered([]); at_first = Some(top(&rot)) }
@@ -60,7 +63,9 @@ fn run(green: usize, bare: usize, percent: i64) -> (Vec<Decade>, Vec<(f64, f64)>
         let mut brought = 0;
         for _ in 0..12 {
             let mut w = sim.world.clone();
-            for (z, dry, n_permyriad) in [(11, 583_000i64, 74), (11, 104_000, 70), (10, 104_000, 70), (9, 104_000, 70), (8, 104_000, 70)].into_iter().take(if year <= green { 5 } else { 0 }) {
+            // Leaves on the top, roots all the way down to 40 cm.
+            let fall = std::iter::once((cells - 1, 583_000 * FACE_MM2 / 10_000, 74)).chain((0..4 * k).map(|d| (cells - 1 - d, 104_000 * FACE_MM2 / 10_000 / k as i64, 70)));
+            for (z, dry, n_permyriad) in fall.take(if year <= green { 4 * k + 1 } else { 0 }) {
                 let mut c = *w.get(0, 0, z);
                 // Grass's own make-up: 76 % volatile, 20 % char, 4 % ash.
                 let (v, ch) = (dry * 76 / 100, dry / 5);
@@ -86,13 +91,13 @@ fn run(green: usize, bare: usize, percent: i64) -> (Vec<Decade>, Vec<(f64, f64)>
         }
         // What the soil gave is what it was brought and what it lost.
         assert_eq!(mineral(&rot) - n, brought - (held(&rot) - org), "year {year}");
-        // µg from a 10 cm square to kg from a hectare: 10⁻⁹ × 10⁶.
-        let given = (mineral(&rot) - n) as f64 / 1e3;
+        // µg from a cell's face (mm²) to kg from a hectare: 10⁻⁹ × 10¹⁰.
+        let given = (mineral(&rot) - n) as f64 * 10.0 / FACE_MM2 as f64;
         if let Some((r0, c)) = at_first { let r1 = top(&rot).0; left.push((r1 / r0, (r1 + c) / (r0 + c))) }
         if year % 10 == 0 {
             let now = (layers(&rot), can_rot(&rot));
             let a_year = |a: f64, b: f64| ((b / a).powf(0.1) - 1.0) * 100.0;
-            out.push((std::array::from_fn(|k| a_year(was.0[k], now.0[k])), given, a_year(was.1, now.1)));
+            out.push((std::array::from_fn(|l| a_year(was.0[l], now.0[l])), given, a_year(was.1, now.1)));
             was = now;
         }
     }

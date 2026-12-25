@@ -692,8 +692,8 @@ fn a_days_rain_falls_on_its_day() {
     rot.rain_ahead([0, 1_234, 0, 777]);
     let mut seen = Vec::new();
     for _ in 0..12 { rot.advance(&mut sim, DAY_MS / 2); seen.push(rot.wetted) }
-    // One column of 10 cm: a µm is 10 mg.
-    assert_eq!(seen, [0, 0, 6_170_000, 12_340_000, 12_340_000, 12_340_000, 16_225_000, 20_110_000, 20_110_000, 20_110_000, 20_110_000, 20_110_000]);
+    // One column: a µm on a mm² is a µg.
+    assert_eq!(seen, [0, 0, 617, 1_234, 1_234, 1_234, 1_622, 2_011, 2_011, 2_011, 2_011, 2_011].map(|um| um * fv_core::substance::FACE_MM2 + if um == 1_622 { fv_core::substance::FACE_MM2 / 2 } else { 0 }));
     assert_eq!((sim.energy_gap(), sim.mass_gap()), (0, 0));
 }
 
@@ -806,15 +806,17 @@ fn to_bone(t: i64, rh: i64, insects: bool, days: i64) -> (Option<i64>, Vec<(i64,
 /// [`to_bone`] under a given sky.
 fn to_bone_under(sky: Sky, t: i64, rh: i64, insects: bool, days: i64) -> (Option<i64>, Vec<(i64, i64)>) {
     use fv_core::substance::Gas;
-    let mut w = World::new(10, 9, 6, 1, celsius(t));
+    // On 10 cm of soil, 40 × 30 cm and 20 cm high, in cells of any size.
+    let k = (100 / fv_core::substance::CELL_MM) as usize;
+    let mut w = World::new(10 * k, 9 * k, 6 * k, 1, celsius(t));
     let (flesh, _) = subs::add_local(&mut w.subs);
     let subs = w.subs.clone();
     let sat = fv_core::tables::tables().saturated_at(celsius(t));
     let ml = w.outside_air.gas_volume_ml(&subs);
     w.outside_air.gas[Gas::Vapour as usize] = Mass(sat * rh / 1_000 * ml / 1_000);
     w.outside_air.set_temperature(celsius(t), &subs);
-    for y in 0..w.ny { for x in 0..w.nx { w.set(x, y, 0, Cell::solid_of(fv_core::substance::SOIL, 1000, 250, celsius(t), &w.subs)) } }
-    for x in 3..7 { for y in 3..6 { for z in 1..3 { w.set(x, y, z, Cell::solid_of(flesh, 1000, 2_300, celsius(t), &w.subs)) } } }
+    for z in 0..k { for y in 0..w.ny { for x in 0..w.nx { w.set(x, y, z, Cell::solid_of(fv_core::substance::SOIL, 1000, 250, celsius(t), &w.subs)) } } }
+    for x in 3 * k..7 * k { for y in 3 * k..6 * k { for z in k..3 * k { w.set(x, y, z, Cell::solid_of(flesh, 1000, 2_300, celsius(t), &w.subs)) } } }
     let mut sim = Sim::new(w, sky);
     let mut rot = Rot::new();
     rot.params.insects = insects;
@@ -1140,7 +1142,8 @@ fn a_carcass_dries_alike_played_and_skipped() {
     // A full cell, part dried; a bird-sized body, fresh; and a cell a tenth
     // full (just enough to stop the air), which the engine warms less well
     // than the slow clock does, so that it dries more slowly played.
-    for (organic, moisture, within) in [(i64::MAX / 1_000, 1_000, 7), (4_280_000, 2_300, 7), (23_550_000, 2_300, 16)] {
+    for (organic, moisture, within) in [(i64::MAX / 1_000_000, 1_000, 7), (4_280_000, 2_300, 7), (23_550_000, 2_300, 16)] {
+        let organic = organic * fv_core::substance::CELL_VOLUME_ML / 1_000;
         let (played, skipped) = (dried_in_a_quarter_hour(true, organic, moisture), dried_in_a_quarter_hour(false, organic, moisture));
         eprintln!("dried in a quarter hour: played {} mg, skipped {} mg", played / 1_000, skipped / 1_000);
         assert!((played - skipped).abs() * 100 <= skipped * within, "a carcass dries as fast played as skipped");

@@ -24,7 +24,7 @@ fn exact(sim: &Sim) {
 #[test]
 fn a_big_fermentation_on_the_fast_clock_is_exact() {
     let mut sim = one(LEAVES, 1500);
-    let ch = Change { respired: 0, fermented: 1_000_000, mineralised: 0, coin: 0 };
+    let ch = Change { respired: 0, fermented: 1_000_000 * CELL_VOLUME_ML / 1_000, mineralised: 0, coin: 0 };
     book::edit(&mut sim.world, &mut sim.books, [1, 1, 1], ch, Clock::Local).expect("edit");
     exact(&sim);
 }
@@ -124,17 +124,18 @@ fn fluid_from_remains_runs_to_all_sides_alike() {
         (sides, took(2, 2), out)
     };
     // (An odd microgram at most for each of up to four rounds of sharing.)
+    let lots = 700_000_000 * CELL_VOLUME_ML / 1_000 + 1;
     let alike = |v: &[i64]| v.iter().max().unwrap() - v.iter().min().unwrap() <= 4;
     // More than the soil under it takes, but less than all five columns.
-    let (sides, under, out) = run(700_000_001, 150, None, false);
+    let (sides, under, out) = run(lots, 150, None, false);
     eprintln!("700 g over, soil 150 ‰ wet: {under} µg under, {sides:?} to the sides");
-    assert!(out == 700_000_001 && under > 0 && sides[0] > 0 && alike(&sides), "{sides:?}");
+    assert!(out == lots && under > 0 && sides[0] > 0 && alike(&sides), "{sides:?}");
     // −y nearly full: it takes what it can, the others the rest alike.
-    let (sides, _, out) = run(700_000_001, 150, Some([2, 1]), false);
+    let (sides, _, out) = run(lots, 150, Some([2, 1]), false);
     eprintln!("the same with -y nearly full: {sides:?}");
-    assert!(out == 700_000_001 && sides[2] > 0 && sides[2] < sides[0] && alike(&[sides[0], sides[1], sides[3]]), "{sides:?}");
+    assert!(out == lots && sides[2] > 0 && sides[2] < sides[0] && alike(&[sides[0], sides[1], sides[3]]), "{sides:?}");
     // −y full: none there.
-    let (sides, _, _) = run(700_000_001, 150, Some([2, 1]), true);
+    let (sides, _, _) = run(lots, 150, Some([2, 1]), true);
     assert!(sides[2] == 0 && alike(&[sides[0], sides[1], sides[3]]), "{sides:?}");
     // A drop goes under.
     assert_eq!(run(100, 150, None, false).0, [0; 4]);

@@ -544,7 +544,7 @@ fn roots_named_after_a_bleeding_dont_take_the_blood() {
     rot.set_covered([[0, 0]]);
     rot.adopt_all(&sim);
     let had = rot.patches[&[0; 3]].work();
-    let blood = 5_000_000;
+    let blood = 5_000_000 * CELL_VOLUME_ML / 1_000;
     let mut w = sim.world.clone();
     let mut c = *w.get(0, 0, 0);
     c.solid[fv_core::cell::VOLATILE].0 += blood;
@@ -554,7 +554,7 @@ fn roots_named_after_a_bleeding_dont_take_the_blood() {
     let sim = Sim::new(w, Sky::NIGHT);
     assert!(rot.add_soft(&sim, [0; 3], blood));
     let with = rot.patches[&[0; 3]].work();
-    let roots = 8_000_000;
+    let roots = 8_000_000 * CELL_VOLUME_ML / 1_000;
     rot.set_live_as([0; 3], roots, VOLATILE_ONLY, &sim);
     rot.check(&sim).unwrap();
     let p = rot.patches[&[0; 3]].work();
@@ -810,7 +810,7 @@ fn nitrogen_handed_over_replaces_the_guess() {
 #[test]
 fn urines_nitrogen_goes_into_the_soil_as_ammonium() {
     let t = celsius(12);
-    let each = 1_300_000i64 / 3;
+    let each = 1_300_000 * CELL_VOLUME_ML / 1_000 / 3; // as strong in a cell of any size
     let mut w = World::new(3, 1, 2, 1, t);
     for x in 0..3 { w.set(x, 0, 0, Cell::solid_of(SOIL, 1000, 250, t, &w.subs)) }
     let mut sim = Sim::new(w, Sky::NIGHT);
@@ -872,8 +872,8 @@ fn urea_breaks_down_to_ammonium_and_carbon_dioxide() {
 }
 
 /// The share (‰) of a urine patch's nitrogen lost to the air as ammonia in the
-/// first `days`, 1 g of urea in 100 g of water on a cell of moist topsoil: 47 g
-/// of nitrogen a square metre.
+/// first `days`, 1 g of urea in 100 g of water to a litre of moist topsoil: 47 g
+/// of nitrogen a square metre, where that soaks 10 cm down.
 fn lost_as_ammonia(tc: i64, days: i64) -> i64 {
     let t = celsius(tc);
     let run = |urea: i64| {
@@ -892,7 +892,7 @@ fn lost_as_ammonia(tc: i64, days: i64) -> i64 {
         assert_eq!((sim.energy_gap(), sim.mass_gap(), sim.first_impossible()), (0, 0, None));
         (rot.volatilised, n)
     };
-    let ((with, n), (without, _)) = (run(1_000_000), run(0));
+    let ((with, n), (without, _)) = (run(1_000_000 * CELL_VOLUME_ML / 1_000), run(0));
     (with - without) * 1_000 / n
 }
 
