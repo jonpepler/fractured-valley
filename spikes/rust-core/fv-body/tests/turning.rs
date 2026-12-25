@@ -4,7 +4,7 @@ mod common;
 use common::DM;
 use fv_body::body::*;
 use fv_body::units::*;
-use fv_body::walk::{GRIP, TURN};
+use fv_body::walk::{grip, TURN};
 use fv_body::*;
 use fv_core::cell::Cell;
 use fv_core::rad::Sky;
@@ -42,7 +42,8 @@ fn go(sim: &mut Sim, bodies: &mut Bodies, goals: &[(u32, [i64; 2])], speed: i64,
         let dv = [b.vel[0] - was.vel[0], b.vel[1] - was.vel[1]];
         let dv = isqrt((dv[0] as i128).pow(2) + (dv[1] as i128).pow(2)) as i64;
         // (Stopping, it takes its last step in.)
-        assert!(dv <= GRIP + 2 || done && dv <= 2 * GRIP, "{what}, tick {t}: {dv} of {GRIP}");
+        let grip = grip(b);
+        assert!(dv <= grip + 2 || done && dv <= 2 * grip, "{what}, tick {t}: {dv} of {grip}");
         let dot = b.facing[0] * was.facing[0] + b.facing[1] * was.facing[1];
         assert!(dot * 65_536 / 1_000_000 >= TURN[0] - 300, "{what}, tick {t}: turned from {:?} to {:?}", was.facing, b.facing);
         assert!(!out.iter().any(|o| o.1 == Outcome::Blocked), "{what}: blocked");
@@ -309,7 +310,8 @@ fn it_brakes_before_it_does_anything_else() {
         run(&mut sim, &mut bodies, if speed > 10_000 { 30 } else { 40 });
         // (The hare is still speeding up: there is no room here for 19 m/s.)
         let v = bodies.list[0].vel[0];
-        assert!(v > GRIP, "{what}: only {v}");
+        let grip = grip(&bodies.list[0]);
+        assert!(v > grip, "{what}: only {v}");
         // Asked twice, the last counts.
         assert_eq!(bodies.act(1, Act::Posture(if build.quad().is_some() { wild::Posture::Bedded } else { wild::Posture::Kneel }), &mut sim), if build.wing().is_some() { Some(Outcome::Refused) } else { None }, "{what}");
         assert_eq!(bodies.act(1, act.clone(), &mut sim), None, "{what}");
@@ -325,16 +327,16 @@ fn it_brakes_before_it_does_anything_else() {
             let b = &bodies.list[0];
             assert_eq!(b.gap(), (0, 0));
             // (Its last step in ends standing.)
-            let most = if b.next.is_some() { GRIP + 2 } else { 2 * GRIP };
+            let most = if b.next.is_some() { grip + 2 } else { 2 * grip };
             assert!(was - b.vel[0] <= most && b.vel[0] <= was, "{what}: from {was} to {}", b.vel[0]);
             was = b.vel[0];
             ticks += 1;
             assert!(ticks < 80, "{what} never stopped");
         }
         // It stopped where its grip takes it, less the tick it moves on by slower.
-        let (went, need) = (bodies.list[0].pos[0] - from, v as i128 * v as i128 / (2 * GRIP as i128));
+        let (went, need) = (bodies.list[0].pos[0] - from, v as i128 * v as i128 / (2 * grip as i128));
         eprintln!("{what}: from {:.1} m/s in {:.2} s and {:.2} m", v as f64 * 20.0 / 1e6, ticks as f64 / 20.0, went as f64 / 1e6);
-        assert!((went as i128) <= need && went as i128 >= need - v as i128 / 2 - GRIP as i128, "{what}: {went} of {need} µm");
+        assert!((went as i128) <= need && went as i128 >= need - v as i128 / 2 - grip as i128, "{what}: {went} of {need} µm");
         seen.extend(run(&mut sim, &mut bodies, 60));
         assert!(!seen.contains(&Outcome::Arrived) && !seen.contains(&Outcome::Blocked), "{what}: {seen:?}");
         assert_eq!(seen.iter().filter(|o| **o == end).count(), 1, "{what}: {seen:?}");
@@ -407,4 +409,24 @@ fn it_finds_out_where_it_stops() {
         }
         assert_eq!(out, end, "{what}");
     }
+}
+
+/// A man running at 7.34 m/s and told to stop does so in about the 6.8 ± 1.1 m and
+/// 1.5 ± 0.2 s that athletes did (Harper et al., table 1; `walk::PERSON_GRIP`).
+#[test]
+fn a_man_stops_as_athletes_do() {
+    let mut sim = field(1_000 / 4);
+    let mut bodies = at(Build::MAN, 10, 100);
+    bodies.act(1, Act::WalkTo { goal: [230 * DM, 100 * DM], speed: mm_s(7_340) }, &mut sim);
+    let mut step = |bodies: &mut Bodies| { sim.world.tick += 1; bodies.step(&mut sim) };
+    for _ in 0..50 { step(&mut bodies); }
+    assert_eq!(bodies.list[0].vel[0], mm_s(7_340));
+    let from = bodies.list[0].pos[0];
+    let mut other = Sim::new(common::world(4, 4, 4, 7, celsius(15)), Sky::NIGHT);
+    assert_eq!(bodies.act(1, Act::Stand, &mut other), None);
+    let mut t = 0;
+    while !step(&mut bodies).iter().any(|o| o.1 == Outcome::Stopped) { t += 1; assert!(t < 100) }
+    let (m, s) = ((bodies.list[0].pos[0] - from) as f64 / 1e6, t as f64 / 20.0);
+    eprintln!("stopped in {m:.2} m and {s:.2} s");
+    assert!((m - 6.78).abs() <= 1.06 && (s - 1.49).abs() <= 0.18, "{m} m, {s} s");
 }

@@ -3,7 +3,7 @@
 //! - The body moves toward its goal at its speed, in a straight line once it is
 //!   under way.
 //! - It has momentum ([`steer`]): its velocity changes by no more than its
-//!   feet's grip allows ([`GRIP`]), so it speeds up, swings round corners and
+//!   feet's grip allows ([`grip`]), so it speeds up, swings round corners and
 //!   brakes, and it turns to face the way it goes at [`TURN`] at most, slowing
 //!   (or standing) while what it wants is behind it. Its feet step round as it
 //!   turns, at a standstill too ([`sweep`]).
@@ -368,16 +368,26 @@ pub fn velocity(here: [i64; 2], goal: [i64; 2], speed: i64) -> ([i64; 2], [i64; 
     (v, dir, dist, false)
 }
 
-/// The most a body's velocity changes in a tick, in any direction, µm/tick:
-/// 0.6 g. Polo horses' sharpest turns fit a friction of 0.6 from 1 to 12 m/s
-/// (r = 0.96), all inside 0.7 (Tan & Wilson 2011, Proc. R. Soc. B 278:2105-2111,
-/// read in full on PubMed Central). \[approx\] The same for speeding up and
-/// slowing, for people and paws, and on any ground: sprinters round a 17.2 m
-/// bend come to 3.9 m/s² (from Diaz et al. 2024, J. Exp. Biol. 227:jeb246649);
-/// cheetahs speed up at up to 7.5 (Wilson et al. 2013, Biol. Lett. 9:20130620).
+/// The most a body's velocity changes in a tick, in any direction, µm/tick
+/// ([`grip`]): an animal's, 0.6 g. Polo horses' sharpest turns fit a friction of 0.6
+/// from 1 to 12 m/s (r = 0.96), all inside 0.7 (Tan & Wilson 2011, Proc. R. Soc. B
+/// 278:2105-2111, read in full on PubMed Central). \[approx\] The same for speeding
+/// up and slowing, and on any ground. Known gap (25 Dec 2026, owner WO24): borrowed
+/// from horses for every animal: no figure was found for a hare or a roe, which stop
+/// from 19 m/s in 30 m here; and polo ponies at 19 m/s brake at only about 1.2 m/s²
+/// (Williams et al. 2009, from the lead's review, not read), so 0.6 g isn't backed at
+/// speed. Next source: Wilson et al. 2018, Nature 554:183. Cheetahs speed up at up to 7.5 m/s² (Wilson et al. 2013,
+/// Biol. Lett. 9:20130620).
 pub const GRIP: i64 = 6 * G / 10;
-/// What it brakes with coming to its goal, µm/tick².
-const BRAKE: i64 = GRIP * 4 / 5;
+/// A person's, 4.45 m/s²: what 38 young university athletes averaged,
+/// stopping as hard as they could from 7.3 m/s (4.45 ± 0.61, in 6.8 ± 1.1 m; Harper et
+/// al., "Measuring maximal horizontal deceleration ability using radar", table 1,
+/// read in full). \[approx\] The same for speeding up, and turning: sprinters round
+/// a 17.2 m bend come to 3.9 (from Diaz et al. 2024, J. Exp. Biol. 227:jeb246649).
+/// Known gap (25 Dec 2026, owner WO24): children have it too, with no source.
+pub const PERSON_GRIP: i64 = 4_450_000 / 400;
+/// Body `b`'s: [`PERSON_GRIP`] or [`GRIP`].
+pub fn grip(b: &Body) -> i64 { if b.build.plan == Plan::Biped { PERSON_GRIP } else { GRIP } }
 /// The most it turns to face another way in a tick, as the cosine and sine of
 /// the angle, ×2¹⁶: 9.5°, so 190° a second. Thirty healthy adults turning on
 /// the spot peaked at 190 ± 31° a second, and at 182 turning back as they
@@ -401,14 +411,15 @@ pub fn face(f: [i64; 2], to: [i64; 2]) -> [i64; 2] {
 ///
 /// What it would like is its speed straight at the goal: no more than lets it
 /// stop in the way that is left, with a fifth of its grip to spare, and less the
-/// more it faces away, so it never circles a goal beside it. Its velocity goes toward that by [`GRIP`] at most.
+/// more it faces away, so it never circles a goal beside it. Its velocity goes toward that by [`grip`] at most.
 pub fn steer(b: &Body, goal: [i64; 2], speed: i64) -> ([i64; 2], [i64; 2], bool) {
     let here = [b.pos[0], b.pos[1]];
     let (dir, dist) = toward(here, goal, 1000);
     let v = [b.vel[0], b.vel[1]];
     // Tick by tick: v + (v − a) + (v − 2a) + … is no further than it has to go.
     // (Only stopping, not coming to a place, it has none to spare: `stops_at`.)
-    let brake = if b.next.is_some() { GRIP } else { BRAKE };
+    let grip = grip(b);
+    let brake = if b.next.is_some() { grip } else { grip * 4 / 5 };
     let near = isqrt((brake as i128).pow(2) / 4 + 2 * brake as i128 * dist as i128) as i64 - brake / 2;
     // (The cosine, ‰, to the nearest: both headings are rounded, so they are
     // rarely quite 1000 long.)
@@ -416,11 +427,11 @@ pub fn steer(b: &Body, goal: [i64; 2], speed: i64) -> ([i64; 2], [i64; 2], bool)
     let ahead = (((b.facing[0] * dir[0] + b.facing[1] * dir[1]) * 1000 + long / 2) / long).clamp(0, 1000);
     let want = speed.min(near.max(1)) * ahead / 1000;
     let aim = if dist <= want.max(1) { [goal[0] - here[0], goal[1] - here[1]] } else { velocity(here, goal, want.max(1)).0.map(|q| if want == 0 { 0 } else { q }) };
-    let (by, change) = toward(v, aim, GRIP);
-    let new = if change <= GRIP { aim } else { [v[0] + by[0], v[1] + by[1]] };
+    let (by, change) = toward(v, aim, grip);
+    let new = if change <= grip { aim } else { [v[0] + by[0], v[1] + by[1]] };
     // It faces the way it goes, or would, if it hardly moves.
     let (way, fast) = toward([0, 0], new, 1000);
-    let heading = face(b.facing, if fast > GRIP { way } else { dir });
+    let heading = face(b.facing, if fast > grip { way } else { dir });
     (new, heading, here[0] + new[0] == goal[0] && here[1] + new[1] == goal[1])
 }
 
@@ -464,10 +475,11 @@ pub fn reach(b: &Body, along: i64, across: i64) -> [i64; 2] {
 /// `None` if it is slow enough to stop at once, within its grip.
 pub fn stops_at(b: &Body) -> Option<[i64; 2]> {
     let v = isqrt((b.vel[0] as i128).pow(2) + (b.vel[1] as i128).pow(2)) as i64;
-    if v <= GRIP { return None }
+    let grip = grip(b);
+    if v <= grip { return None }
     // (v − a) + (v − 2a) + … as `steer` slows it.
-    let on = v - GRIP;
-    let way = on as i128 * (on + GRIP) as i128 / (2 * GRIP as i128);
+    let on = v - grip;
+    let way = on as i128 * (on + grip) as i128 / (2 * grip as i128);
     Some([0, 1].map(|k| b.pos[k] + div(b.vel[k] as i128 * way, v as i128) as i64))
 }
 
