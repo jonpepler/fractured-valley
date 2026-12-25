@@ -89,32 +89,52 @@ fn a_live_pulse_brings_the_grass_no_heat_but_the_waters() {
 /// about a fifth mineral.)
 #[test]
 fn live_growth_is_what_its_light_makes_however_often_it_pulses() {
-    let t = celsius(18);
     for every in [20, 200] {
-        let mut w = World::new(8, 8, 12, 11, t);
-        let subs = w.subs.clone();
-        for y in 0..8 { for x in 0..8 {
-            for z in 0..5 { w.set(x, y, z, Cell::solid_of(SOIL, 1_000, 200, t, &subs)) }
-            w.set(x, y, 5, Cell::solid_of(GRASS, 400, 1_200, t, &subs));
-        }}
-        let mut sim = Sim::new(w, Sky::afternoon());
-        let mut f = Flora::new(&sim, 7, 170);
-        let shoots = |s: &Sim| (0..64).fold([0i64; 3], |a, i| { let c = s.world.get(i % 8, i / 8, 5); [0, 1, 2].map(|k| a[k] + c.solid[k].0) });
-        for _ in 0..100 { sim.step() }
-        let before = shoots(&sim);
-        let mut tally = fv_plants::live::LiveTally::default();
-        for _ in 0..6_000 { fv_plants::live::pulse(&mut sim, &mut f.columns, every, &mut tally); sim.step() }
-        assert_eq!((sim.energy_gap(), sim.mass_gap()), (0, 0));
-        // 2.5 µg a J at 18 °C, wet and all alive.
-        let could = tally.absorbed_uj as f64 * 2.5 / 1e6;
-        let share = tally.fixed as f64 / could;
-        eprintln!("a pulse every {every} ticks: {} µg from {could:.0} the light could make", tally.fixed);
-        // Some 750 grains of 25 µg. A column's light jitters from tick to tick,
-        // so rounding to grains leaves about ±2.3 of them a pulse either way:
-        // 13 over 30 pulses, 1.7 %. Three times that is allowed.
+        let share = grown_of_light(every, 6_000);
+        // Some 750 grains of 25 µg. A column's light may jitter from tick to
+        // tick, and rounding to grains then leaves about ±2.3 of them a pulse
+        // either way: 13 over 30 pulses, 1.7 %. Three times that is allowed.
         assert!((0.95..=1.05).contains(&share), "a pulse every {every} ticks grew {share:.3} of what its light makes");
-        let now = shoots(&sim);
-        let new = [0, 1, 2].map(|k| now[k] - before[k]);
-        assert!(new[2] > 0 && [new[0], new[1]] == [new[2] * 19, new[2] * 5], "new grass is {new:?} µg volatile, char and mineral");
+    }
+}
+
+/// How much of what its light can make a patch of grass grows in `ticks`,
+/// with a pulse every `every`; its new grass is checked for composition.
+fn grown_of_light(every: u64, ticks: u64) -> f64 {
+    let t = celsius(18);
+    let mut w = World::new(8, 8, 12, 11, t);
+    let subs = w.subs.clone();
+    for y in 0..8 { for x in 0..8 {
+        for z in 0..5 { w.set(x, y, z, Cell::solid_of(SOIL, 1_000, 200, t, &subs)) }
+        w.set(x, y, 5, Cell::solid_of(GRASS, 400, 1_200, t, &subs));
+    }}
+    let mut sim = Sim::new(w, Sky::afternoon());
+    let mut f = Flora::new(&sim, 7, 170);
+    let shoots = |s: &Sim| (0..64).fold([0i64; 3], |a, i| { let c = s.world.get(i % 8, i / 8, 5); [0, 1, 2].map(|k| a[k] + c.solid[k].0) });
+    for _ in 0..100 { sim.step() }
+    let before = shoots(&sim);
+    let mut tally = fv_plants::live::LiveTally::default();
+    for _ in 0..ticks { fv_plants::live::pulse(&mut sim, &mut f.columns, every, &mut tally); sim.step() }
+    assert_eq!((sim.energy_gap(), sim.mass_gap()), (0, 0));
+    // 2.5 µg a J at 18 °C, wet and all alive.
+    let could = tally.absorbed_uj as f64 * 2.5 / 1e6;
+    eprintln!("a pulse every {every} ticks, {} of them: {} µg from {could:.0} the light could make, {:.4}", tally.pulses, tally.fixed, tally.fixed as f64 / could);
+    let now = shoots(&sim);
+    let new = [0, 1, 2].map(|k| now[k] - before[k]);
+    assert!(new[2] > 0 && [new[0], new[1]] == [new[2] * 19, new[2] * 5], "new grass is {new:?} µg volatile, char and mineral");
+    tally.fixed as f64 / could
+}
+
+/// The long one, every night (`plants-gates.yml`).
+mod slow {
+    /// 240 pulses, about 6 000 grains of 25 µg. The most rounding could leave
+    /// is what it left when the light jittered, ±2.3 grains a pulse: 36 over
+    /// 240 pulses, 0.6 %. Three times that is allowed, worked out before the
+    /// first run. A fault of 2 % or more shows here; the quick test above
+    /// would let one of 4 % by.
+    #[test]
+    fn live_growth_over_240_pulses_is_within_2_percent() {
+        let share = super::grown_of_light(200, 48_000);
+        assert!((0.98..=1.02).contains(&share), "240 pulses grew {share:.4} of what their light makes");
     }
 }
