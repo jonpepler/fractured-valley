@@ -1081,10 +1081,19 @@ fn buried_leaves_keep_their_air() {
 /// breaks up, and one cell of it comes to rest 70.7 mm inside another. A few
 /// ticks before, a falling cell stays over 10 mm inside a resting one for ten
 /// ticks. It hangs on exact timing: changes to grass and rot hid it the same
-/// evening (c05ec36 to 30e4ec9), with the bug still there, as the next test shows.
+/// evening (c05ec36 to 30e4ec9), and it has passed since 25 December (WO24), with the bug
+/// still there, as the next two tests show.
 #[test]
 fn fallen_grass_does_not_rest_inside_other_grass() {
     play("scene campfire 16 16 132958\ngrow 91\nstep 1\nstep 3\nstep 60\nstep 20\nstep 3\nstep 5\nplant lo14 hi19 birch\nrot 7862400\ngrow 91\nstep 200\nput hi24 hi18 2 4x4x3 solid:3 15\nstep 2\nstep 2\nwind -293 1656\nrot 3600\nstep 5\nstep 1\nstep 60\ngrow 91\nstep 60\nbody lo1 lo1\nstep 20\n");
+}
+
+/// Bug 46 where it still shows on 25 December (host p8 seed 6320533): a block of
+/// ore and a block of stone dropped close together. One piece falls asleep
+/// tens of millimetres inside another.
+#[test]
+fn dropped_ore_and_stone_do_not_sleep_inside_each_other() {
+    play("scene ground 16 16 16 1\nput lo31 lo1 2 4x4x3 solid:9 15\nstep 1\nstep 1\nput hi1 lo0 2 2x3x2 solid:1 5\nstep 80\n");
 }
 
 /// Bug 46, its other end (host p8 seed 6301050): leaves and soil dropped beside
