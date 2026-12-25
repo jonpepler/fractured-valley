@@ -30,6 +30,9 @@ pub struct Living {
     /// autumn colour, drought, how full a crown is. Cells not listed draw
     /// from their substance as before.
     pub foliage: Vec<Leafy>,
+    /// The branches and twigs of living trees (sparse): how thick each is
+    /// and which neighbour it grows from. Changes only when a tree does.
+    pub twigs: Vec<Twig>,
     /// The wind near the ground, for swaying foliage (view only).
     pub wind: Wind,
 }
@@ -386,6 +389,38 @@ pub struct Leafy {
     /// How full the cell is with leaves or blades, 0 … 255 (a sparse crown
     /// shows through).
     pub fill: u8,
+}
+
+/// One cell of a living tree's wood, as part of a stick: far thinner than
+/// the cell in a twig, wider than it in a trunk.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub struct Twig {
+    /// World cell.
+    pub at: [i32; 3],
+    /// Which neighbour it grows from: an index into [`Twig::NEIGHBOURS`]
+    /// (that neighbour is `at` plus the offset, and the stick runs from its
+    /// middle to this one's), or [`Twig::FOOT`] or [`Twig::BESIDE`].
+    pub parent: u8,
+    /// How thick the stick is here, µm.
+    pub thick_um: u32,
+}
+impl Twig {
+    /// The foot of the tree: it grows from no other cell.
+    pub const FOOT: u8 = 255;
+    /// Wood of the same stick, but off its middle line: the outside of a
+    /// thick stem, or the corner cell between two that touch only by an
+    /// edge. The stick drawn through its neighbours covers it.
+    pub const BESIDE: u8 = 254;
+    /// The 26 neighbours' offsets, by z, then y, then x.
+    pub const NEIGHBOURS: [[i8; 3]; 26] = {
+        let mut out = [[0i8; 3]; 26];
+        let (mut i, mut n) = (0, 0);
+        while i < 27 {
+            if i != 13 { out[n] = [(i % 3) as i8 - 1, (i / 3 % 3) as i8 - 1, (i / 9) as i8 - 1]; n += 1 }
+            i += 1;
+        }
+        out
+    };
 }
 
 /// Which face of a cell a [`Cover`] grows on.

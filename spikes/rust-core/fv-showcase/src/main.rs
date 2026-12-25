@@ -953,6 +953,11 @@ fn main() {
                 if x < 0 || y < 0 || x >= side as i32 || y >= side as i32 { return None }
                 l.at = [x, y, l.at[2]]; Some(l)
             }).collect() } else { Vec::new() };
+            let twigs: Vec<fv_draw::Twig> = if a.plants { fv_plants::foliage::twigs(&flora, &sim).into_iter().filter_map(|mut t| {
+                let (x, y) = (t.at[0] - corner[0] as i32, t.at[1] - corner[1] as i32);
+                if x < 0 || y < 0 || x >= side as i32 || y >= side as i32 { return None }
+                t.at = [x, y, t.at[2]]; Some(t)
+            }).collect() } else { Vec::new() };
             clip::run(&sim.world, clip::Spec {
                 name: format!("showcase_clip_{name}_d{day}_h{:02}_look{look_name}", hour as u32), out: a.out.clone(), corner, side, sky, wind_mm_s: m, weather: w8,
                 // FV_CLIP_NOFIRE=1: the hearth is never lit (WO28's moon-versus-fire light check).
@@ -960,6 +965,7 @@ fn main() {
                 caption: format!("{} {}  {:02}:{:02}  {:+.0}C", dom, MONTHS[month(doy)], hour as u32, (hour.fract() * 60.0) as u32, air as f32 / 1000.0),
                 caption2: &cap2,
                 foliage,
+                twigs,
             });
             println!("command: {}", a.cmd);
             return;
@@ -1056,7 +1062,7 @@ fn main() {
         renderer.exposure.sky_w_m2 = Some((sky.sun_w_m2 + sky.sky_w_m2) as f32);
         renderer.sky_light_w_m2 = Some(sky.sky_w_m2 as f32);
         // WO25's own view of the plants: grass by live share, autumn leaves, litter.
-        let leafy = if a.plants { fv_plants::foliage::leafy(&flora, &sim) } else { Vec::new() };
+        let (leafy, twigs) = if a.plants { fv_plants::foliage::looks(&flora, &sim) } else { Default::default() };
         // FV_CANOPY=1: is a dark canopy its leaf colour or its light? Light
         // arriving (green band, W/m²) at tree leaf cells, open (air above) or
         // inside the crown, against the open grass tops; and the leaf look.
@@ -1077,7 +1083,7 @@ fn main() {
                 open.1, m(open.0, open.1), m(open.2, open.1), m(open.3, open.1), inner.1, m(inner.0, inner.1), grass.1, m(grass.0, grass.1), sky.sky_w_m2, sky.sun_w_m2);
         }
         let wind = if a.weather { let m = wx.wind_world_mm_s(); fv_draw::Wind { xy: [m[0] as f32 / 1000.0, m[1] as f32 / 1000.0], gust: 0.3 } } else { fv_draw::Wind::default() };
-        renderer.set_living(Living { tick: f as u64, figures, covers, foliage: leafy, wind });
+        renderer.set_living(Living { tick: f as u64, figures, covers, foliage: leafy, twigs, wind });
         let mut px = renderer.render(&view, &camera);
         let snow = wx.snowing(doy, hour);
         if a.weather {

@@ -55,3 +55,39 @@ fn a_dead_tree_and_bare_ground_answer_nothing() {
     for t in &mut f.trees { t.alive = false }
     assert!(f.bears(&sim.world, &[foot])[0].is_none());
 }
+
+/// What a renderer draws: every wood cell of the tree once, and from every
+/// twig on a stick's middle line a way back to the foot, no thinner stick
+/// ever carrying a cell that isn't there.
+#[test]
+fn every_twig_leads_back_to_the_foot() {
+    use fv_draw::Twig;
+    for (i, o) in fv_plants::tree::DIRS.iter().enumerate() {
+        assert_eq!(Twig::NEIGHBOURS[i].map(|v| v as i64), *o);
+        assert_eq!(Twig::NEIGHBOURS[25 - i].map(|v| -v as i64), *o);
+    }
+    let (sim, f) = birch();
+    let w = &sim.world;
+    let list = fv_plants::foliage::twigs(&f, &sim);
+    let at: std::collections::HashMap<[i32; 3], Twig> = list.iter().map(|t| (t.at, *t)).collect();
+    assert_eq!(at.len(), list.len(), "each cell once");
+    let wood = w.cells.iter().filter(|c| c.substance == WOOD || c.substance == KINDLING).count();
+    assert_eq!(list.len(), wood);
+    assert_eq!(list.iter().filter(|t| t.parent == Twig::FOOT).count(), 1);
+    let (mut line, mut beside, mut longest) = (0, 0, 0);
+    for t in &list {
+        assert!(t.thick_um > 0, "{t:?}");
+        let (mut c, mut steps) = (*t, 0);
+        if c.parent == Twig::BESIDE { beside += 1; continue }
+        line += 1;
+        while c.parent < Twig::BESIDE {
+            let o = Twig::NEIGHBOURS[c.parent as usize];
+            let p = [0, 1, 2].map(|k| c.at[k] + o[k] as i32);
+            c = *at.get(&p).unwrap_or_else(|| panic!("{t:?} grows from {p:?}, where there is no wood"));
+            steps += 1;
+            assert!(steps < 200, "{t:?} goes round in a ring");
+        }
+        longest = longest.max(steps);
+    }
+    eprintln!("{line} on the line, {beside} beside it; the longest way back is {longest} cells");
+}

@@ -217,7 +217,7 @@ pub struct Sandbox {
     /// The covers last sent to the screen (they go again only when changed).
     covers_sent: Option<Vec<fv_draw::Cover>>,
     /// The foliage looks last sent (likewise).
-    foliage_sent: Option<Vec<fv_draw::Leafy>>,
+    foliage_sent: Option<(Vec<fv_draw::Leafy>, Vec<fv_draw::Twig>)>,
     /// The last costly part of [`Sandbox::stats_every`] (JSON fields).
     books_cache: Option<String>,
     /// People (WO24), once one is placed; stepped after every tick.
@@ -253,11 +253,14 @@ pub struct Sandbox {
     /// (cell x, y, species, ticks waited): tried again after each tick.
     #[cfg(feature = "plants")]
     planting: Vec<(usize, usize, u8, u32)>,
-    /// The plants' looks for drawing (`fv_plants::foliage::leafy`), made
+    /// The plants' looks for drawing (`fv_plants::foliage::looks`), made
     /// again only when the plants grow or one is planted: a valley's list
     /// is 100 k cells and 25 ms to make.
     #[cfg(feature = "plants")]
     leafy: Vec<fv_draw::Leafy>,
+    /// The living trees' branches and twigs, made with it.
+    #[cfg(feature = "plants")]
+    twigs: Vec<fv_draw::Twig>,
     /// The live soil matter last handed to rot (roots, reserves, seeds),
     /// by cell: rot leaves it alone.
     #[cfg(all(feature = "plants", feature = "rot"))]
@@ -292,7 +295,7 @@ impl Sandbox {
         #[cfg(all(target_arch = "wasm32", feature = "phase-timing"))]
         { let _ = fv_core::sim::CLOCK.set(browser_clock); }
         let seq_tick = sim.world.tick;
-        Sandbox { sim, viewer: Viewer::new(), seq: 0, seq_tick, phase_ms: [0.0; PHASES], edits: 0, valley: None, valley_args: None, covers_sent: None, foliage_sent: None, books_cache: None, #[cfg(feature = "bodies")] bodies: None, #[cfg(feature = "bodies")] smoother: Default::default(), #[cfg(feature = "bodies")] last_body: None, #[cfg(all(feature = "bodies", feature = "rot"))] dying: Vec::new(), #[cfg(feature = "rot")] rot: None, #[cfg(feature = "rot")] rot_edits: Vec::new(), #[cfg(feature = "plants")] flora: None, #[cfg(feature = "plants")] flora_edits: 0, #[cfg(feature = "plants")] planting: Vec::new(), #[cfg(feature = "plants")] leafy: Vec::new(), #[cfg(all(feature = "plants", feature = "rot"))] live_last: Default::default(), #[cfg(all(feature = "plants", feature = "rot"))] rain_day: 0 }
+        Sandbox { sim, viewer: Viewer::new(), seq: 0, seq_tick, phase_ms: [0.0; PHASES], edits: 0, valley: None, valley_args: None, covers_sent: None, foliage_sent: None, books_cache: None, #[cfg(feature = "bodies")] bodies: None, #[cfg(feature = "bodies")] smoother: Default::default(), #[cfg(feature = "bodies")] last_body: None, #[cfg(all(feature = "bodies", feature = "rot"))] dying: Vec::new(), #[cfg(feature = "rot")] rot: None, #[cfg(feature = "rot")] rot_edits: Vec::new(), #[cfg(feature = "plants")] flora: None, #[cfg(feature = "plants")] flora_edits: 0, #[cfg(feature = "plants")] planting: Vec::new(), #[cfg(feature = "plants")] leafy: Vec::new(), #[cfg(feature = "plants")] twigs: Vec::new(), #[cfg(all(feature = "plants", feature = "rot"))] live_last: Default::default(), #[cfg(all(feature = "plants", feature = "rot"))] rain_day: 0 }
     }
     pub fn sim(&self) -> &Sim { &self.sim }
 
@@ -460,7 +463,7 @@ impl Sandbox {
         { s.dying = dying; }
         #[cfg(feature = "plants")]
         {
-            if let Some(f) = flora.as_ref() { s.leafy = fv_plants::foliage::leafy(f, &s.sim) }
+            if let Some(f) = flora.as_ref() { (s.leafy, s.twigs) = fv_plants::foliage::looks(f, &s.sim) }
             (s.flora, s.flora_edits, s.planting) = (flora, flora_edits, planting);
         }
         #[cfg(all(feature = "plants", feature = "rot"))]
@@ -500,7 +503,7 @@ impl Sandbox {
             #[cfg(feature = "plants")] flora,
             #[cfg(feature = "plants")] flora_edits: _, // in own_state
             #[cfg(feature = "plants")] planting: _, // in own_state
-            #[cfg(feature = "plants")] leafy: _, // the drawing's, from the flora
+            #[cfg(feature = "plants")] twigs: _, #[cfg(feature = "plants")] leafy: _, // the drawing's, from the flora
             #[cfg(all(feature = "plants", feature = "rot"))] live_last,
             #[cfg(all(feature = "plants", feature = "rot"))] rain_day: _, // in own_state
         } = self;
@@ -580,7 +583,11 @@ impl Sandbox {
         let foliage = self.leafy.clone();
         #[cfg(not(feature = "plants"))]
         let foliage = Vec::new();
-        fv_draw::Living { tick: self.sim.world.tick, figures, covers, foliage, wind: fv_draw::Wind { xy: [w[0] as f32 / 1000.0, w[1] as f32 / 1000.0], gust: 0.0 }, ..Default::default() }
+        #[cfg(feature = "plants")]
+        let twigs = self.twigs.clone();
+        #[cfg(not(feature = "plants"))]
+        let twigs = Vec::new();
+        fv_draw::Living { tick: self.sim.world.tick, figures, covers, foliage, twigs, wind: fv_draw::Wind { xy: [w[0] as f32 / 1000.0, w[1] as f32 / 1000.0], gust: 0.0 }, ..Default::default() }
     }
 
     /// One tick of the world, and of the people in it (their loads on the
@@ -873,7 +880,7 @@ impl Sandbox {
         self.ready_flora();
         let flora = self.flora.as_mut().unwrap();
         let k = flora.plant_tree_why(&mut self.sim, x, y, species)?;
-        self.leafy = fv_plants::foliage::leafy(flora, &self.sim);
+        (self.leafy, self.twigs) = fv_plants::foliage::looks(flora, &self.sim);
         self.edits += 1;
         Ok(k)
     }
@@ -928,7 +935,7 @@ impl Sandbox {
             hand_over_live(flora, r, &self.sim, &mut self.live_last);
             r.set_covered(flora.covered_columns(&self.sim));
         }
-        self.leafy = fv_plants::foliage::leafy(flora, &self.sim);
+        (self.leafy, self.twigs) = fv_plants::foliage::looks(flora, &self.sim);
         self.edits += 1;
         true
     }
@@ -1083,8 +1090,8 @@ impl Sandbox {
         let l = self.living_drawn();
         let covers = self.covers_sent.as_ref() != Some(&l.covers);
         if covers { self.covers_sent = Some(l.covers.clone()) }
-        let foliage = self.foliage_sent.as_ref() != Some(&l.foliage);
-        if foliage { self.foliage_sent = Some(l.foliage.clone()) }
+        let foliage = self.foliage_sent.as_ref().is_none_or(|s| s.0 != l.foliage || s.1 != l.twigs);
+        if foliage { self.foliage_sent = Some((l.foliage.clone(), l.twigs.clone())) }
         crate::living::encode_with_sky(&l, covers, foliage, Some(&self.sim.sky))
     }
 

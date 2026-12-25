@@ -12,7 +12,9 @@
 //! at 3 i32, face u8, growth u8, amount, depth and wet u8 (fur, growth 4:
 //! then its coat, 3 sRGB bytes; no other growth has more); then the
 //! foliage the same way (u8 0, or 1, a u32 count, each: at 3 i32, hue,
-//! stress, fill u8).
+//! stress, fill u8), and in the same part, after it, the living trees'
+//! branches and twigs (u32 count, each: at 3 i32, parent u8, thickness in
+//! µm u32).
 //!
 //! Joints more than 512 cells from `at` are clamped (no body is). A figure
 //! without joints is posed by the renderer from its hint and phase.
@@ -24,8 +26,8 @@ pub const MAGIC: &[u8; 4] = b"FVL1";
 pub const JOINT_STEPS: f32 = 64.0;
 
 
-/// Bytes for `l`; its covers and foliage only when `covers` and `foliage`
-/// (else marked unchanged).
+/// Bytes for `l`; its covers, and its foliage and twigs, only when `covers`
+/// and `foliage` (else marked unchanged).
 pub fn encode(l: &Living, covers: bool, foliage: bool) -> Vec<u8> { encode_with_sky(l, covers, foliage, None) }
 
 /// [`encode`], with the sky the world is lit by (for the renderer's light
@@ -51,6 +53,12 @@ pub fn encode_with_sky(l: &Living, covers: bool, foliage: bool, sky: Option<&fv_
         for f in &l.foliage {
             for v in f.at { o.extend_from_slice(&v.to_le_bytes()) }
             o.extend_from_slice(&[f.hue, f.stress, f.fill]);
+        }
+        o.extend_from_slice(&(l.twigs.len() as u32).to_le_bytes());
+        for t in &l.twigs {
+            for v in t.at { o.extend_from_slice(&v.to_le_bytes()) }
+            o.push(t.parent);
+            o.extend_from_slice(&t.thick_um.to_le_bytes());
         }
     } else {
         o.push(0);

@@ -338,6 +338,7 @@ dependencies = [
  "fv-body",
  "fv-core",
  "fv-draw",
+ "fv-plants",
  "fv-render",
  "fv-rot",
  "fv-wildlife",

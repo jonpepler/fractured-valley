@@ -168,7 +168,8 @@ impl Screen {
         if f.sky.is_some() { self.sky = f.sky }
         let covers = match f.covers { Some(c) => c, None => self.living_next.as_ref().map(|l| l.covers.clone()).unwrap_or_default() };
         let foliage = match f.foliage { Some(v) => v, None => self.living_next.as_ref().map(|l| l.foliage.clone()).unwrap_or_default() };
-        let next = fv_draw::Living { tick: f.tick, figures: f.figures, covers, foliage, wind: f.wind };
+        let twigs = match f.twigs { Some(v) => v, None => self.living_next.as_ref().map(|l| l.twigs.clone()).unwrap_or_default() };
+        let next = fv_draw::Living { tick: f.tick, figures: f.figures, covers, foliage, twigs, wind: f.wind };
         if self.living_next.as_ref().is_some_and(|n| n.tick == next.tick) { self.living_next = Some(next) } else { self.living_prev = self.living_next.replace(next) }
         Ok(())
     }

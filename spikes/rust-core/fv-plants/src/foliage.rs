@@ -21,7 +21,7 @@ use crate::grass;
 use fv_core::sim::Sim;
 use fv_core::substance::*;
 use fv_core::world::World;
-use fv_draw::Leafy;
+use fv_draw::{Leafy, Twig};
 
 /// Steps of 8.
 pub fn q(v: i64) -> u8 { (v.clamp(0, 255) as u8) & !7 }
@@ -43,6 +43,18 @@ pub const AUTUMN_MC: i64 = 10_000;
 
 /// Dead leaves (litter) hue.
 pub const LITTER_HUE: u8 = 232;
+
+/// All a renderer needs of the plants now: [`leafy`] and [`twigs`].
+pub fn looks(flora: &Flora, sim: &Sim) -> (Vec<Leafy>, Vec<Twig>) { (leafy(flora, sim), twigs(flora, sim)) }
+
+/// The branches and twigs of living trees, now ([`crate::tree::Tree::twigs`]):
+/// sorted by cell (z, y, x), each cell once.
+pub fn twigs(flora: &Flora, sim: &Sim) -> Vec<Twig> {
+    let mut out: Vec<Twig> = flora.trees.iter().flat_map(|t| t.twigs(&sim.world)).collect();
+    out.sort_by_key(|t| (t.at[2], t.at[1], t.at[0]));
+    out.dedup_by_key(|t| t.at);
+    out
+}
 
 /// The grass and leaf cells as plants, now: sorted by cell (z, y, x),
 /// quantised to steps of 8.

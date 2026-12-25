@@ -21,6 +21,7 @@ use crate::flora::Flora;
 use crate::ground::Key as _;
 use crate::tree::{mass_as, Tree, DIRS, NIL};
 use fv_core::substance::*;
+use fv_draw::Twig;
 use fv_core::world::World;
 
 /// The bending strength of green wood, kPa per kg/m³ of density.
@@ -39,16 +40,11 @@ pub struct Bears {
 }
 
 impl Tree {
-    /// What each of `cells` bears: `None` where this tree has no living wood.
-    /// (All at once, as they share what is worked out of the whole tree.)
-    pub fn bears(&self, w: &World, cells: &[[usize; 3]]) -> Vec<Option<Bears>> {
-        if !self.alive { return vec![None; cells.len()] }
-        let starts = self.starts();
-        let (own, _) = self.footprint(w, &starts);
-        let wood = self.node_masses(w, &starts).1;
+    /// Each segment's thickness, µm: its wood as a round stick along it.
+    fn thick_um(&self, w: &World, starts: &[[i64; 3]]) -> Vec<i64> {
+        let wood = self.node_masses(w, starts).1;
         let full = w.subs[WOOD as usize].full_mass.0;
-        // Each segment's thickness, µm: its wood as a round stick along it.
-        let thick: Vec<i64> = (0..self.nodes.len()).map(|i| {
+        (0..self.nodes.len()).map(|i| {
             let n = &self.nodes[i];
             let steps = DIRS[n.dir as usize].iter().map(|v| v * v).sum::<i64>() * 1_000_000;
             // Its length, mm: its cells, each a step along its direction.
@@ -56,7 +52,46 @@ impl Tree {
             // µm² = µg ÷ (µg a mm³) ÷ mm × 10⁶.
             let area = wood[i] as i128 * (CELL_VOLUME_ML * 1_000) as i128 * 1_000_000 / full as i128 / long as i128;
             isqrt((area * 4_000 / 3_142) as i64)
-        }).collect();
+        }).collect()
+    }
+
+    /// Its living wood, cell by cell, as sticks for a renderer: how thick,
+    /// and which neighbour each grows from. In no particular order.
+    pub fn twigs(&self, w: &World) -> Vec<Twig> {
+        if !self.alive { return Vec::new() }
+        let starts = self.starts();
+        let (_, per) = self.footprint(w, &starts);
+        let thick = self.thick_um(w, &starts);
+        let mut out = Vec::new();
+        for (i, cells) in per.iter().enumerate() {
+            let n = &self.nodes[i];
+            // The cells on its middle line: those it stepped over, then its own.
+            let line: Vec<[i64; 3]> = (-(n.hops as i64)..n.len as i64).map(|k| {
+                let d = DIRS[n.dir as usize];
+                [0, 1, 2].map(|a| starts[i][a] + d[a] * k)
+            }).collect();
+            for &(c, kind) in cells {
+                if kind == LEAVES || mass_as(w, c, WOOD) <= 0 { continue }
+                let parent = match line.iter().position(|l| *l == c) {
+                    Some(0) if n.parent == NIL => Twig::FOOT,
+                    // `DIRS` runs in opposite pairs from its two ends.
+                    Some(_) => 25 - n.dir,
+                    None => Twig::BESIDE,
+                };
+                out.push(Twig { at: c.map(|v| v as i32), parent, thick_um: thick[i].min(u32::MAX as i64) as u32 });
+            }
+        }
+        out
+    }
+
+    /// What each of `cells` bears: `None` where this tree has no living wood.
+    /// (All at once, as they share what is worked out of the whole tree.)
+    pub fn bears(&self, w: &World, cells: &[[usize; 3]]) -> Vec<Option<Bears>> {
+        if !self.alive { return vec![None; cells.len()] }
+        let starts = self.starts();
+        let (own, _) = self.footprint(w, &starts);
+        let thick = self.thick_um(w, &starts);
+        let full = w.subs[WOOD as usize].full_mass.0;
         // kg/m³ is mg/cm³: a full cell of wood's.
         let strong_kpa = GREEN_KPA_PER_DENSITY * (full / CELL_VOLUME_ML / 1_000) * self.species().density_permille / 1_000;
         cells.iter().map(|&c| {

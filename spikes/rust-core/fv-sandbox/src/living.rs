@@ -1,7 +1,7 @@
 //! Living things from the worker (`fv_wasm::living`'s bytes) back into
 //! fv-draw's [`Living`], blended between ticks and turned with the camera.
 //! View only.
-use fv_draw::{Code, Cover, Face, Figure, Growth, Hint, Leafy, Living, Mark, Plan, Shape, Wind};
+use fv_draw::{Code, Cover, Face, Figure, Growth, Hint, Leafy, Living, Mark, Plan, Shape, Twig, Wind};
 
 /// What the worker sent: the figures and wind, and the covers if they
 /// changed (`None`: keep the last ones).
@@ -13,6 +13,8 @@ pub struct LivingFrame {
     pub covers: Option<Vec<Cover>>,
     /// The foliage's looks if they changed (`None`: keep the last ones).
     pub foliage: Option<Vec<Leafy>>,
+    /// The living trees' twigs, sent whenever the foliage is.
+    pub twigs: Option<Vec<Twig>>,
     /// The sky the world is lit by, when the worker sent it.
     pub sky: Option<fv_core::rad::Sky>,
 }
@@ -91,8 +93,8 @@ pub fn decode_living(b: &[u8]) -> Result<LivingFrame, String> {
         }
         _ => return Err("bad covers flag".into()),
     };
-    let foliage = match r.u8()? {
-        0 => None,
+    let (foliage, twigs) = match r.u8()? {
+        0 => (None, None),
         1 => {
             let n = r.u32()? as usize;
             if n > b.len() / 15 { return Err("too much foliage".into()) }
@@ -102,7 +104,15 @@ pub fn decode_living(b: &[u8]) -> Result<LivingFrame, String> {
                 let h = r.take(3)?;
                 v.push(Leafy { at, hue: h[0], stress: h[1], fill: h[2] });
             }
-            Some(v)
+            let n = r.u32()? as usize;
+            if n > b.len() / 17 { return Err("too many twigs".into()) }
+            let mut t = Vec::with_capacity(n);
+            for _ in 0..n {
+                let twig = Twig { at: [r.i32()?, r.i32()?, r.i32()?], parent: r.u8()?, thick_um: r.u32()? };
+                if twig.parent as usize >= Twig::NEIGHBOURS.len() && twig.parent < Twig::BESIDE { return Err("a twig that grows from no neighbour".into()) }
+                t.push(twig);
+            }
+            (Some(v), Some(t))
         }
         _ => return Err("bad foliage flag".into()),
     };
@@ -117,7 +127,7 @@ pub fn decode_living(b: &[u8]) -> Result<LivingFrame, String> {
         _ => return Err("bad sky flag".into()),
     };
     if r.at != b.len() { return Err("trailing bytes in living things".into()) }
-    Ok(LivingFrame { tick, wind, figures, covers, foliage, sky })
+    Ok(LivingFrame { tick, wind, figures, covers, foliage, twigs, sky })
 }
 
 /// A point of a `world`-sized world (continuous, in cells) after `r`
@@ -145,6 +155,13 @@ fn turn_face(f: Face, r: u8) -> Face {
     f
 }
 
+/// A twig's parent after `r` quarter turns.
+fn turn_parent(p: u8, r: u8) -> u8 {
+    let Some(&[mut x, mut y, z]) = Twig::NEIGHBOURS.get(p as usize) else { return p };
+    for _ in 0..r % 4 { (x, y) = (-y, x) }
+    Twig::NEIGHBOURS.iter().position(|n| *n == [x, y, z]).unwrap() as u8
+}
+
 /// What to draw at `t` of the way from `prev` to `next` (0 … 1), turned
 /// `r` quarter turns in a `world` cells big: figures blend by id (a figure
 /// in only one of them is drawn as `next` has it), covers and wind as
@@ -168,7 +185,11 @@ pub fn compose_living(prev: Option<&Living>, next: &Living, world: [usize; 3], t
         let p = turn_point([f.at[0] as f32 + 0.5, f.at[1] as f32 + 0.5, 0.0], world, r);
         Leafy { at: [(p[0] - 0.5).round() as i32, (p[1] - 0.5).round() as i32, f.at[2]], ..*f }
     }).collect();
-    Living { tick: next.tick, figures, covers, foliage, wind: Wind { xy: turn_vec(next.wind.xy, r), gust: next.wind.gust } }
+    let twigs = next.twigs.iter().map(|b| {
+        let p = turn_point([b.at[0] as f32 + 0.5, b.at[1] as f32 + 0.5, 0.0], world, r);
+        Twig { at: [(p[0] - 0.5).round() as i32, (p[1] - 0.5).round() as i32, b.at[2]], parent: turn_parent(b.parent, r), ..*b }
+    }).collect();
+    Living { tick: next.tick, figures, covers, foliage, twigs, wind: Wind { xy: turn_vec(next.wind.xy, r), gust: next.wind.gust } }
 }
 
 #[cfg(test)]
@@ -192,14 +213,23 @@ mod tests {
         let l = Living { tick: 1, covers: vec![Cover { at: [2, 1, 3], face: Face::PlusX, growth: Growth::Moss, amount: 9, depth: 1, wet: 2 }], ..Default::default() };
         let c = compose_living(None, &l, w, 1.0, 1).covers[0];
         assert_eq!((c.at, c.face), ([6 - 1 - 1, 2, 3], Face::PlusY));
+        // A twig still grows from its parent, however the camera turns.
+        let l = Living { twigs: (0..26).map(|k| Twig { at: [4, 3, 2], parent: k, thick_um: 6_000 }).chain([Twig { at: [4, 3, 2], parent: Twig::FOOT, thick_um: 9_000 }]).collect(), ..Default::default() };
+        let cell = |at: [i32; 3], r| turn_point([at[0] as f32 + 0.5, at[1] as f32 + 0.5, at[2] as f32], w, r).map(|v| v.floor() as i32);
+        for r in 0..4 { for (a, b) in l.twigs.iter().zip(&compose_living(None, &l, w, 1.0, r).twigs) {
+            assert_eq!((b.at, b.thick_um), (cell(a.at, r), a.thick_um));
+            let Some(o) = Twig::NEIGHBOURS.get(a.parent as usize) else { assert_eq!(b.parent, a.parent); continue };
+            let from = |at: [i32; 3], o: [i8; 3]| [0, 1, 2].map(|k| at[k] + o[k] as i32);
+            assert_eq!(from(b.at, Twig::NEIGHBOURS[b.parent as usize]), cell(from(a.at, *o), r));
+        }}
     }
 
     #[test]
     fn the_workers_bytes_come_back_to_within_a_64th_of_a_cell() {
         let far = Figure { id: 11, plan: Plan::Quadruped, joints: Vec::new(), hint: Hint::Graze, marks: vec![(Mark::Rump, [1, 2, 3]), (Mark::Spots, [220, 204, 180]), (Mark::EarTips, [24, 22, 22])], ..walker(11, 40.0) };
-        let l = Living { tick: 42, figures: vec![walker(7, 3.0), walker(9, 100.0), far], covers: vec![Cover { at: [5, -2, 9], face: Face::MinusY, growth: Growth::Mould, amount: 200, depth: 30, wet: 255 }, Cover { at: [6, -2, 9], face: Face::Top, growth: Growth::Fur { coat: [201, 7, 99] }, amount: 150, depth: 60, wet: 3 }], foliage: vec![Leafy { at: [1, 2, 3], hue: 128, stress: 9, fill: 200 }], wind: Wind { xy: [0.5, -0.12], gust: 0.25 } };
+        let l = Living { tick: 42, figures: vec![walker(7, 3.0), walker(9, 100.0), far], covers: vec![Cover { at: [5, -2, 9], face: Face::MinusY, growth: Growth::Mould, amount: 200, depth: 30, wet: 255 }, Cover { at: [6, -2, 9], face: Face::Top, growth: Growth::Fur { coat: [201, 7, 99] }, amount: 150, depth: 60, wet: 3 }], foliage: vec![Leafy { at: [1, 2, 3], hue: 128, stress: 9, fill: 200 }], twigs: vec![Twig { at: [1, -2, 4], parent: 21, thick_um: 5_982 }, Twig { at: [1, -2, 3], parent: Twig::FOOT, thick_um: 77_169 }], wind: Wind { xy: [0.5, -0.12], gust: 0.25 } };
         let f = decode_living(&fv_wasm::living::encode(&l, true, true)).unwrap();
-        assert_eq!((f.tick, f.wind, f.covers.as_ref(), f.foliage.as_ref()), (42, l.wind, Some(&l.covers), Some(&l.foliage)));
+        assert_eq!((f.tick, f.wind, f.covers.as_ref(), f.foliage.as_ref(), f.twigs.as_ref()), (42, l.wind, Some(&l.covers), Some(&l.foliage), Some(&l.twigs)));
         for (a, b) in f.figures.iter().zip(&l.figures) {
             assert_eq!((a.id, a.plan, a.dead, a.size, a.colours, a.at, a.hint, a.phase, a.shape, &a.marks), (b.id, b.plan, b.dead, b.size, b.colours, b.at, b.hint, b.phase, b.shape, &b.marks));
             for (p, q) in a.joints.iter().zip(&b.joints) { for k in 0..3 { assert!((p[k] - q[k]).abs() <= 0.5 / JOINT_STEPS, "{p:?} {q:?}") } }
@@ -214,13 +244,13 @@ mod tests {
         assert_eq!(decode_living(&fv_wasm::living::encode_with_sky(&l, false, false, Some(&sky))).unwrap().sky, Some(sky));
         // Unchanged covers aren't sent again.
         let f2 = decode_living(&fv_wasm::living::encode(&l, false, false)).unwrap();
-        assert_eq!((f2.covers, f2.foliage), (None, None));
+        assert_eq!((f2.covers, f2.foliage, f2.twigs), (None, None, None));
         // A fur cover's 3 coat bytes keep what follows in step: changed,
         // unchanged, then changed covers again, each with the sky after them
         // (`push_living` keeps the last covers across the unchanged frame).
         for (covers, foliage) in [(true, true), (false, false), (true, false), (true, true)] {
             let f = decode_living(&fv_wasm::living::encode_with_sky(&l, covers, foliage, Some(&sky))).unwrap();
-            assert_eq!((f.covers.as_ref(), f.foliage.as_ref(), f.sky), (covers.then_some(&l.covers), foliage.then_some(&l.foliage), Some(sky)));
+            assert_eq!((f.covers.as_ref(), f.foliage.as_ref(), f.twigs.as_ref(), f.sky), (covers.then_some(&l.covers), foliage.then_some(&l.foliage), foliage.then_some(&l.twigs), Some(sky)));
             assert_eq!(f.figures.len(), l.figures.len());
         }
         assert!(decode_living(&fv_wasm::living::encode(&l, true, true)[..40]).is_err());

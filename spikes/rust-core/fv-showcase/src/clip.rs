@@ -46,6 +46,8 @@ pub struct Spec<'a> {
     pub caption2: &'a str,
     /// WO25's plant look for the window's grass and leaves (window cells).
     pub foliage: Vec<fv_draw::Leafy>,
+    /// The living trees' branches and twigs, likewise.
+    pub twigs: Vec<fv_draw::Twig>,
 }
 
 /// Visible light arriving at the top of the ground on rings round (hx, hy):
@@ -231,7 +233,7 @@ pub fn run(w: &World, s: Spec) {
     // filming, so the clip starts settled (view only: the sim isn't stepped).
     {
         let v0 = viewer.view_sim(&sim);
-        r.set_living(fv_draw::Living { tick: sim.world.tick, figures: bodies.figures(Some(&sim.world), sim.world.tick, 0.0), foliage: s.foliage.clone(), ..Default::default() });
+        r.set_living(fv_draw::Living { tick: sim.world.tick, figures: bodies.figures(Some(&sim.world), sim.world.tick, 0.0), foliage: s.foliage.clone(), twigs: s.twigs.clone(), ..Default::default() });
         for _ in 0..60 { let _ = r.render(&v0, &cam); }
     }
     let mut smoother = fv_body::pose::Smoother::default();
@@ -368,7 +370,7 @@ pub fn run(w: &World, s: Spec) {
                 if ring_ticks == 50 { show("(50 ticks)", &ring_acc, 50.0) }
             }
         }}
-        r.set_living(fv_draw::Living { tick: sim.world.tick, figures: figs, foliage: s.foliage.clone(), ..Default::default() });
+        r.set_living(fv_draw::Living { tick: sim.world.tick, figures: figs, foliage: s.foliage.clone(), twigs: s.twigs.clone(), ..Default::default() });
         let mut px = r.render(&view, &cam);
         // FV_LIGHT_PROBE=HX,HY (window cells of the hearth; lead and WO28,
         // 25 Dec): at the first kept frame, the sim's light and the drawn
