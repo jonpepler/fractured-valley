@@ -97,3 +97,27 @@ fn rabbits_that_die_leave_carcasses() {
     assert!(died >= 5, "too few died to tell: {died}");
     assert!(found > 0, "no rabbit that died left a carcass");
 }
+
+/// Rabbits go hungry when deep snow covers the grass: they scrape through a little, turn to bark and twigs, and lose weight. Now they graze through
+/// any depth, so the winter of 1962/63 kills none of them, and foxes find none.
+///
+/// Known gap, expected to fail: `fv-soak/known-gaps/wo26-wildlife.tsv`.
+#[test]
+#[should_panic(expected = "deep snow takes nothing from the rabbits")]
+fn deep_snow_starves_rabbits() {
+    use fv_wildlife::climate::Winter;
+    let january = |winter: Winter| {
+        let mut s = Sim::new(5, 100, 100);
+        s.sw.winter = winter;
+        // 1 January 1963, with 22 to 35 cm lying for the four weeks after it.
+        s.tick += 365 * fv_wildlife::units::DAY;
+        s.close_books();
+        let mut nobody = fv_wildlife::brain::MindBrain::new();
+        for _ in 0..28 * fv_wildlife::units::DAY { s.step(&mut nobody); }
+        s.valley.tiles.iter().map(|t| t.rabbits).sum::<i64>() / 1_000_000
+    };
+    let (bare, snow) = (january(Winter::None), january(Winter::Lyneham));
+    println!("rabbits after January: {bare} kg on bare ground, {snow} kg under snow");
+    assert!(bare > 0, "no rabbits to tell by");
+    assert!(snow < bare, "deep snow takes nothing from the rabbits");
+}
