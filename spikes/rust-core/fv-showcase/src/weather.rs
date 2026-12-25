@@ -97,8 +97,9 @@ pub fn geo_to_world(g: [f64; 2]) -> [f64; 2] {
 
 /// The sky at `hour` (fractional) on `doy`, under this weather: the
 /// calendar's sun (direction of travel, Q16), its strength from its height
-/// and the cloud; at night the moon or nothing.
-pub fn sky_at(doy: u32, hour: f32, w: &Weather) -> Sky {
+/// and the cloud; at night twilight and the moon (`t_mind`: mind-lab's clock,
+/// seconds, for the moon's age).
+pub fn sky_at(doy: u32, hour: f32, w: &Weather, t_mind: u64) -> Sky {
     // Hour angle in 1024ths of a turn, 0 at solar noon.
     let h = (((hour - 12.0) / 24.0).rem_euclid(1.0) * 1024.0) as usize % 1024;
     let d = calendar::sun_dir(doy, h);
@@ -112,13 +113,22 @@ pub fn sky_at(doy: u32, hour: f32, w: &Weather) -> Sky {
         // µW/m² channel, from straight overhead (a seam, labelled in the design note).
         let depth = -up.asin().to_degrees(); // degrees below the horizon
         let tw = 3.0 * 10f64.powf(-depth / 3.0) * (1.0 - 0.7 * cloud);
-        // Night: a moon on clear nights in the run's half of each month (a stand-in for its phase).
-        let moonlit = cloud < 0.6 && (doy % 29) < 15;
-        let mut sky = if moonlit { Sky::moon() } else { Sky::NIGHT };
+        // Night: the moon (see `moon`), and the twilight above through the
+        // same µW/m² channel, from straight overhead; the two are summed and
+        // their direction weighted by strength.
+        let mut sky = Sky::NIGHT;
         sky.clear = cloud < 0.85;
         if tw >= 1.0 { sky.sky_w_m2 = tw.round() as i64 }
-        else if !moonlit && tw * 1e6 >= 1.0 { sky.moon_uw_m2 = (tw * 1e6) as i64; sky.moon_dir = [0, 0, -65_536] }
-        else if moonlit { sky.moon_uw_m2 += (tw * 1e6) as i64 }
+        let tw_uw = if tw >= 1.0 { 0.0 } else { tw * 1e6 };
+        let (m_uw, m_dir) = moon(t_mind, doy, hour, cloud);
+        let total = tw_uw + m_uw;
+        if total >= 1.0 {
+            // Light travels from the source down: the overhead twilight is [0, 0, −1].
+            let d = [-m_dir[0] * m_uw, -m_dir[1] * m_uw, -m_dir[2] * m_uw - tw_uw];
+            let n = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt().max(1e-9);
+            sky.moon_uw_m2 = total as i64;
+            sky.moon_dir = d.map(|v| (v / n * 65_536.0) as i64);
+        }
         return sky;
     }
     let g = geo_to_world([d[0] as f64 / 65_536.0, d[1] as f64 / 65_536.0]);
@@ -129,4 +139,59 @@ pub fn sky_at(doy: u32, hour: f32, w: &Weather) -> Sky {
     let beam = 1000.0 * up.powf(0.6) * (1.0 - 0.9 * cloud);
     let diffuse = (60.0 + 140.0 * cloud) * up.sqrt();
     Sky { sun_w_m2: beam.max(0.0) as i64, sun_dir: dir, sky_w_m2: diffuse as i64, clear: cloud < 0.85, ..Sky::NIGHT }
+}
+
+/// Full moon's visible light at the zenith, µW/m² (fv-core's `Sky::moon`,
+/// from the ROLO lunar model; about 0.24 lux).
+pub const FULL_MOON_UW: f64 = 2_400.0;
+/// mind-lab's synodic month, hours (`wild::world::sky_at`: 709 h ≈ 29.54 days).
+pub const MONTH_H: f64 = 709.0;
+
+/// The moon at mind-lab time `t_mind` (seconds), `hour` on `doy`, under
+/// `cloud` (0–1): its light (µW/m², on a surface facing it) and the
+/// direction toward it (world axes, unit). No light below the horizon.
+///
+/// - **Age** is mind-lab's (`wild::world::sky_at`): the same 709-hour month
+///   from mind-lab's clock, so the village and the film share one moon. Its
+///   elongation from the sun is 360° × age; full at half a month.
+/// - **Brightness by phase**: Krisciunas & Schaefer (1991), the moon's
+///   magnitude grows by 0.026|α| + 4×10⁻⁹α⁴ with phase angle α (degrees,
+///   0 = full), scaled from the full moon at the zenith.
+/// - **Place**: it trails the sun by its elongation (hour angle h − E), on
+///   the ecliptic (declination from the sun's longitude plus E; the orbit's
+///   5° tilt is left out), so it rises, crosses and sets by its age and the hour.
+/// - **Air**: extinction 0.2 mag per air mass (Kasten–Young air mass).
+/// - **Cloud**: the beam cut as the sun's is (×(1 − 0.9·cloud)) and
+///   0.4·cloud of the moon's light spread from overhead; no cut-off.
+pub fn moon(t_mind: u64, doy: u32, hour: f32, cloud: f64) -> (f64, [f64; 3]) {
+    use std::f64::consts::{PI, TAU};
+    let age = (t_mind as f64 / 3600.0).rem_euclid(MONTH_H) / MONTH_H;
+    let e = TAU * age;
+    let alpha = (180.0 - 360.0 * age).abs();
+    let phase = 10f64.powf(-0.4 * (0.026 * alpha + 4e-9 * alpha.powi(4)));
+    let lat = 50f64.to_radians();
+    let tilt = 23.44f64.to_radians();
+    let lon_sun = TAU * (doy as f64 + 10.0) / calendar::DAYS_PER_YEAR as f64;
+    let sin_dec = -tilt.sin() * (lon_sun + e).cos();
+    let dec = sin_dec.asin();
+    let hm = TAU * (hour as f64 - 12.0) / 24.0 - e;
+    let up = lat.sin() * dec.sin() + lat.cos() * dec.cos() * hm.cos();
+    if up <= 0.0 { return (0.0, [0.0, 0.0, 1.0]) }
+    let east = -dec.cos() * hm.sin();
+    let north = lat.cos() * dec.sin() - lat.sin() * dec.cos() * hm.cos();
+    let g = geo_to_world([east, north]);
+    let n = (g[0] * g[0] + g[1] * g[1] + up * up).sqrt();
+    let dir = [g[0] / n, g[1] / n, up / n];
+    let x = 1.0 / (up + 0.50572 * (up.asin().to_degrees() + 6.07995).powf(-1.6364));
+    let air = 10f64.powf(-0.4 * 0.2 * (x - 1.0));
+    let full = FULL_MOON_UW * phase * air;
+    let beam = full * (1.0 - 0.9 * cloud);
+    let spread = full * 0.4 * cloud;
+    // The spread share comes from overhead: blend the direction toward the zenith by its weight.
+    let tot = beam + spread;
+    if tot <= 0.0 { return (0.0, dir) }
+    let d = [dir[0] * beam, dir[1] * beam, dir[2] * beam + spread];
+    let m = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt();
+    let _ = PI;
+    (tot, [d[0] / m, d[1] / m, d[2] / m])
 }

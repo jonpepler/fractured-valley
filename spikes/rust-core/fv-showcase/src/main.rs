@@ -647,7 +647,11 @@ fn main() {
                     c.run_to(t);
                     let m = &c.s.w.weather;
                     let near = c.people().iter().filter(|p| (p.x_m - hx).hypot(p.y_m - hy) < 10.0).count();
-                    println!("night day {day} doy {} {:02}:{:02} wind {:.1} m/s wet {} rain {} cloud {} near-hearth {near}", (a.start_doy as u64 + day) % 365, 19 + (30 + k * 30) / 60, (30 + k * 30) % 60, m.wind as f32 / 10.0, m.wet, m.rain, m.cloud);
+                    let (hh, mm) = (19 + (30 + k * 30) / 60, (30 + k * 30) % 60);
+                    let doy_n = ((a.start_doy as u64 + day) % 365) as u32;
+                    let (moon_uw, moon_dir) = weather::moon(t, doy_n, hh as f32 + mm as f32 / 60.0, m.cloud as f64 / 1000.0);
+                    let age = (t as f64 / 3600.0).rem_euclid(weather::MONTH_H) / weather::MONTH_H;
+                    println!("night day {day} doy {doy_n} {hh:02}:{mm:02} wind {:.1} m/s wet {} rain {} cloud {} near-hearth {near} moon age {:.2} up {:.0}° light {:.0} µW/m²", m.wind as f32 / 10.0, m.wet, m.rain, m.cloud, age, moon_dir[2].asin().to_degrees() * if moon_uw > 0.0 { 1.0 } else { 0.0 }, moon_uw);
                 }
             }
             return;
@@ -882,7 +886,7 @@ fn main() {
         if let (Some(name), true) = (a.clip.as_ref(), f == a.clip_frame) {
             // The real-time clip, from the year's world as it stands now.
             sim.sync();
-            let sky = if a.weather { weather::sky_at(doy, hour, &wx) } else { Sky::afternoon() };
+            let sky = if a.weather { weather::sky_at(doy, hour, &wx, camp_offset_s + day * 86_400 + (hour * 3600.0) as u64) } else { Sky::afternoon() };
             let mut radii = Vec::new();
             let mut actors = Vec::new();
             let mut walking_in = 0usize;
@@ -990,7 +994,7 @@ fn main() {
             let now_leaf = leaf_mass(&sim.world);
             if leaf_change { relit_days += 1; println!("relit day {day} ({} {}) for a leaf change: leaves {} g at the last lighting, {} g now", doy - MONTH_START[month(doy)] + 1, MONTHS[month(doy)], lit_leaf / 1_000_000, now_leaf / 1_000_000) }
             lit_leaf = now_leaf;
-            let sky = if a.weather { weather::sky_at(doy, a.hour, &wx) } else { Sky::afternoon() };
+            let sky = if a.weather { weather::sky_at(doy, a.hour, &wx, camp_offset_s + day * 86_400 + (a.hour * 3600.0) as u64) } else { Sky::afternoon() };
             sim.sync();
             let mut lit = Sim::new(sim.world.clone(), sky);
             if a.weather { lit.flow.wind_mean = wx.wind_world_mm_s() }
