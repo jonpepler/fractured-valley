@@ -49,11 +49,13 @@ fn no_figures_draws_the_campfire_as_before() {
     // specks), from c06de8fab7b466b3; and, together, the inner surface
     // worked out to the cubic millimetre (WO31 bugs 18, 20), mist among
     // blades settling on them, the signed pressure excess (bug 30) and side
-    // sunbeams from a fresh point each tick, from 3000fed5b2ee5a63.
+    // sunbeams from a fresh point each tick, from 3000fed5b2ee5a63; and the
+    // smoke's dither set against the world, not the screen (it crawled
+    // through the smoke as the camera panned), from 6db9ae78f45d10ab.
     // The reference hash was taken on Mesa's software rasteriser; other
     // GPUs round differently.
     if gpu.contains("llvmpipe") {
-        assert_eq!(format!("{:016x}", fnv(&px)), "6db9ae78f45d10ab");
+        assert_eq!(format!("{:016x}", fnv(&px)), "8179258630f1b27b");
     } else {
         eprintln!("skipping the pixel hash on {gpu}");
     }

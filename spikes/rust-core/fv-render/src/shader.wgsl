@@ -955,13 +955,15 @@ fn fs_smoke(v: VOut) -> @location(0) vec4<f32> {
     let p = sprite_px(vec2<i32>(floor(v.pos.xy)) - v.anchor, size_of(v.cell.w));
     if p.y < 0 || p.y > 3 || p.x < 0 || p.x > 3 { discard; }
     if FACE[p.y * 4 + p.x] < 0 { discard; }
-    // Clumpy texture drifting upward, in screen space so it flows across cells.
+    // Clumpy texture drifting upward, set against the world (from the
+    // origin) so it flows across cells and stays put when the camera pans.
     let s = vec2<f32>(floor(v.pos.xy) - vec2<f32>(g.origin)) + vec2<f32>(0.0, f32(g.tick) * 0.35);
     let n = value_noise(s / 5.0, 3) * 0.65 + value_noise(s / 2.0, 4) * 0.35;
     let tau = v.albedo.w * (0.2 + 1.6 * n);
     var a = 1.0 - exp(-tau);
-    // Pixel art: opacity in a few steps, dithered.
-    a = clamp(floor(a * 6.0 + bayer(vec2<i32>(floor(v.pos.xy)))) / 6.0, 0.0, 0.75);
+    // Pixel art: opacity in a few steps, dithered against the world (from
+    // the origin), so the pattern moves with the smoke when the camera pans.
+    a = clamp(floor(a * 6.0 + bayer(vec2<i32>(floor(v.pos.xy)) - g.origin)) / 6.0, 0.0, 0.75);
     if a <= 0.0 { discard; }
     let col = v.albedo.rgb * shown(v.light.rgb) * (0.9 + 0.2 * n);
     return vec4<f32>(col, a);
