@@ -1,3 +1,7 @@
 # WO28 renderer's known gaps (README.md here).
 # test	file	owner	waiting for
+far_grass_is_within_five_percent_of_refined_grass_at_every_sky	fv-wasm/tests/sky.rs	WO28 renderer	(2026-12-25) engine: the simulation sunlight on refined grass jitters up to about 5 percent between sun heights 2 degrees apart (its sunbeams step down the columns), which the far land smooth fit (TUFT_SUN_FIT) does not follow
 far_ground_beside_a_fire_is_lit_by_it	fv-wasm/tests/sky.rs	WO28 renderer	far land is lit by the sun, sky and moon only (fv_draw::far_light): no firelight or glow; fix: send the simulation's light for far cells whose light is above the sky's times their shares, as a fourth term
+far_shadows_keep_within_two_degrees_on_a_slow_machine	fv-wasm/tests/sky.rs	WO28 renderer	(25 Dec 2026) far shadows trail the sun by a sweep less half on a slow machine at 1x (about 1,100 views a sweep at a fifth this speed); fix: a 40 cm first pass once the lag passes about 5 degrees, refined at 10 cm after
+refined_ground_is_lit_in_deep_twilight	fv-wasm/tests/sky.rs	WO28 renderer	(25 Dec 2026) near patch black below about -8 degrees until the sim gives sub-uJ twilight: the engine faint-sky channel (uW/m2) lighting refined cells; the far land is not to be dimmed to match
+twilight_sky_light_changes_by_less_than_a_twentieth_a_step	fv-wasm/tests/sky.rs	WO28 renderer	(25 Dec 2026) the engine sky light is whole W/m2 (Sky::sky_w_m2): in twilight from 5 to 1 W/m2 each step is a fifth to a half of the light and the valley jumps; wants finer sky units in the engine day clock

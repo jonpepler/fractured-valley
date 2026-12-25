@@ -815,6 +815,9 @@ impl Sandbox {
     /// Drawn valley bricks whose shadows are still to be traced toward
     /// where the sun and moon are now (a sweep: 0 when none is under way).
     pub fn shadows_left(&self) -> u32 { self.valley.as_ref().map_or(0, |v| v.shadows_left() as u32) }
+    /// How far the far land's shadows trail the sun, degrees (view only;
+    /// WO28).
+    pub fn shadow_lag(&self) -> f32 { self.valley.as_ref().map_or(0.0, |v| v.shadow_lag().0) }
 
     pub fn size(&self) -> Vec<u32> { let w = &self.sim.world; vec![w.nx as u32, w.ny as u32, w.nz as u32] }
     pub fn tick(&self) -> f64 { self.sim.world.tick as f64 }

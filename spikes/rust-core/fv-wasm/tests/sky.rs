@@ -168,7 +168,8 @@ fn far_ground_beside_a_fire_is_lit_by_it() {
 /// but all of them), so through a sunset every drawn brick's shadows are
 /// at most two sweeps old, and at most as far behind the sun as it moves
 /// (from 40° up to 3° below)
-/// in a sweep, plus the 1° a sweep waits for.
+/// in a sweep, plus the 1° a sweep waits for (aimed half a sweep ahead,
+/// about half that).
 ///
 /// Paces as the sandbox runs a 20-minute day (fv-sandbox web,
 /// sandbox-worker.ts): at 4× a view each 50 ms; at 16× and 64× ("fast")
@@ -190,20 +191,193 @@ fn shadows_keep_up_within_a_sweep_at_every_pace() {
             while v.unsummarised() + v.shadows_left() > 0 { v.fill(&sim, 1e9) }
             let bricks = v.current().iter().map(|d| d.0).collect::<std::collections::BTreeSet<_>>().len();
             let per_view = bricks.div_ceil(sweep_views).max(1);
-            let (mut worst_deg, mut worst_age) = (0.0f32, 0u32);
+            let (mut worst_deg, mut worst_age, mut steady, mut views) = (0.0f32, 0u32, 0.0f32, 0usize);
             while e > -3.0 {
                 e -= step;
                 sim.sky = sky(e);
+                // (A tick a view: the valley aims its traces ahead by the
+                // sky's rate per tick.)
+                sim.world.tick += 1;
                 for _ in 0..per_view { v.fill(&sim, 0.0) }
                 let _ = v.view(&sim);
                 let (d, a) = v.shadow_lag();
+                // (And after two sweeps, the rate the traces aim by learnt.)
+                views += 1;
+                if views > 2 * sweep_views + 2 { steady = steady.max(d) }
                 worst_deg = worst_deg.max(d);
                 worst_age = worst_age.max(a);
             }
             let bound = 1.0 + (sweep_views + 1) as f32 * step as f32 + 0.5;
-            eprintln!("{pace} ({step:.2}° a view), {scale} ({sweep_views} views a sweep): shadows at worst {worst_deg:.1}° behind the sun, {worst_age} sweeps old (bound {bound:.1}°)");
+            eprintln!("{pace} ({step:.2}° a view), {scale} ({sweep_views} views a sweep): shadows at worst {worst_deg:.1}° off the sun, {worst_age} sweeps old (bound {bound:.1}°); once the sun's pace is learnt, {}", if views > 2 * sweep_views + 2 { format!("{steady:.1}°") } else { "not in this run".into() });
             assert!(worst_age <= 2, "{pace} {scale}: a brick's shadows are {worst_age} sweeps old");
             assert!(worst_deg <= bound, "{pace} {scale}: shadows {worst_deg:.1}° behind, over {bound:.1}°");
         }
     }
+}
+
+/// Known gap (WO28, 25 Dec 2026): on a machine a fifth this one's speed, at
+/// 1× (a 20-minute day), a sweep of the 10 cm far land's shadows takes
+/// about 1,100 views (55 s): the shadows trail the sun by up to about
+/// a sweep's worth less half (aimed ahead), several degrees at dusk.
+/// Wanted: within 2°. The cure proposed: a fast first pass at 40 cm when
+/// the lag passes about 5° (two views a sweep here), refined at 10 cm
+/// after.
+#[test]
+#[should_panic(expected = "behind the sun on a slow machine")]
+fn far_shadows_keep_within_two_degrees_on_a_slow_machine() {
+    let deg_per_s = 360.0 / (20.0 * 60.0);
+    let step = 0.05 * deg_per_s;
+    // The 50 m valley's 10 cm sweep in the browser at a fifth this
+    // machine's speed: about 1,100 views (WO28 browser timings).
+    let sweep_views = 1100;
+    let (mut sim, mut v) = valley::build(20, 7);
+    v.set_detail(DETAIL_40CM);
+    v.budget_ms = 0.0;
+    let mut e = 50.0f64;
+    let sky = |e: f64| { let (u, h) = (e.to_radians().sin(), e.to_radians().cos()); Sky { sun_w_m2: (1000.0 * u.max(0.0).powf(0.6)) as i64, sun_dir: [-0.6 * h, -0.8 * h, -u].map(|x| (x * 65_536.0) as i64), sky_w_m2: (60.0 * u.max(0.0).sqrt()) as i64, ..Sky::NIGHT } };
+    sim.sky = sky(e);
+    while v.unsummarised() + v.shadows_left() > 0 { v.fill(&sim, 1e9) }
+    let bricks = v.current().iter().map(|d| d.0).collect::<std::collections::BTreeSet<_>>().len();
+    let (mut worst, mut views, mut credit) = (0.0f32, 0usize, 0.0f64);
+    while e > 0.0 {
+        e -= step;
+        sim.sky = sky(e);
+        sim.world.tick += 1;
+        // (As many bricks a view as a fifth the speed allows.)
+        credit += bricks as f64 / sweep_views as f64;
+        while credit >= 1.0 { v.fill(&sim, 0.0); credit -= 1.0 }
+        let _ = v.view(&sim);
+        views += 1;
+        if views > sweep_views { worst = worst.max(v.shadow_lag().0) }
+    }
+    eprintln!("1× at a fifth the speed, 10 cm ({sweep_views} views a sweep): shadows at worst {worst:.1}° off the sun at dusk");
+    assert!(worst <= 2.0, "shadows {worst:.1}° behind the sun on a slow machine");
+}
+
+/// Known gap (WO28, 25 Dec 2026; the engine's): with the sun 9° under the
+/// horizon the twilight left is about 3 mW/m², and the simulation's light
+/// packets are whole µJ, so refined ground gets none and draws black while
+/// the far land beside it, lit by its shares, shows dim. Not to be dimmed
+/// to match (black isn't right either). The cure: the engine's faint-sky
+/// channel (µW/m²) lighting refined cells under twilight.
+#[test]
+#[should_panic(expected = "refined ground is black in deep twilight")]
+fn refined_ground_is_lit_in_deep_twilight() {
+    use fv_core::sim::{Command, Fill, Scheduled};
+    let (mut sim, mut v) = valley::build(20, 7);
+    let (cx, cy) = (sim.world.nx / 2, sim.world.ny / 2);
+    let top = |sim: &fv_core::sim::Sim, v: &valley::Valley, x: usize, y: usize| (0..sim.world.nz).rev().find(|&z| v.quiet_light(sim, x as i64, y as i64, z as i64).is_some()).unwrap();
+    let z = top(&sim, &v, cx, cy) + 3;
+    sim.schedule(Scheduled { tick: sim.world.tick, peer: 0, seq: 0, command: Command::Put { x: cx as u16, y: cy as u16, z: z as u16, fill: Fill::Air, t: fv_core::units::celsius(10) } });
+    sim.step();
+    // The sun 9° down: 3 mW/m² of twilight, through the moon's channel.
+    sim.sky = Sky { moon_uw_m2: 3000, ..Sky::NIGHT };
+    for _ in 0..8 { sim.step() }
+    let (view, _) = v.view(&sim);
+    let (mut lit, mut n) = (0.0f32, 0);
+    for z in 0..view.nz - 1 { for y in 0..view.ny { for x in 0..view.nx {
+        let c = &view.cells[(z * view.ny + y) * view.nx + x];
+        if c.kind == fv_core::view::AIR || view.cells[((z + 1) * view.ny + y) * view.nx + x].kind != fv_core::view::AIR { continue }
+        lit += c.light.iter().sum::<f32>();
+        n += 1;
+    }}}
+    eprintln!("{n} refined open tops under 3 mW/m² of twilight: mean {:.6} W/m²", lit / n.max(1) as f32);
+    assert!(n > 0 && lit > 0.0, "refined ground is black in deep twilight");
+}
+
+/// Far grass lit from its shares against the same grass refined and lit by
+/// the simulation (as the example `seam_sky`: a patch of the generated
+/// valley refined, the sky set, the simulation run till its light is all
+/// under it, the mean over the patch's open tops away from its edges): far
+/// ÷ refined for a clear sky with the sun every 2° from 2° to 60°, an
+/// overcast noon, and half cloud with the sun 45° and 20° up. Measured
+/// once for the tests below.
+fn seam_rows() -> &'static Vec<(String, f64)> {
+    static ROWS: std::sync::OnceLock<Vec<(String, f64)>> = std::sync::OnceLock::new();
+    ROWS.get_or_init(|| {
+        use fv_core::sim::{Command, Fill, Scheduled};
+        let clear = |e: f64| { let (u, h) = (e.to_radians().sin(), e.to_radians().cos()); Sky { sun_w_m2: (1000.0 * u.powf(0.6)) as i64, sun_dir: [0.6 * h, 0.8 * h, -u].map(|v| (v * 65_536.0) as i64), sky_w_m2: (60.0 * u.sqrt()) as i64, ..Sky::NIGHT } };
+        let half = |e: f64, sun: i64, sky: i64| Sky { sun_w_m2: sun, sky_w_m2: sky, clear: false, ..clear(e) };
+        let mut cases: Vec<(String, Sky)> = (1..=30).map(|k| (format!("clear {}°", 2 * k), clear(2.0 * k as f64))).collect();
+        cases.push(("overcast".into(), Sky { sky_w_m2: 150, clear: false, ..Sky::NIGHT }));
+        cases.push(("half cloud 45°".into(), half(45.0, 450, 100)));
+        cases.push(("half cloud 20°".into(), half(20.0, 250, 70)));
+        cases.into_iter().map(|(name, sky)| {
+            let (mut sim, mut v) = valley::build(40, 7);
+            let (cx, cy) = (sim.world.nx / 2, sim.world.ny / 2);
+            for d in 0..25u32 {
+                let (x, y) = (cx - 16 + d as usize % 5 * 8, cy - 16 + d as usize / 5 * 8);
+                let z = (0..sim.world.nz).rev().find(|&z| v.quiet_light(&sim, x as i64, y as i64, z as i64).is_some()).unwrap() + 3;
+                sim.schedule(Scheduled { tick: sim.world.tick, peer: 0, seq: d, command: Command::Put { x: x as u16, y: y as u16, z: z as u16, fill: Fill::Air, t: fv_core::units::celsius(10) } });
+            }
+            sim.step();
+            sim.sky = sky;
+            for _ in 0..8 { sim.step() }
+            let (view, _) = v.view(&sim);
+            let (mut s, mut q, mut k) = (0.0f64, 0.0f64, 0);
+            let m = 12;
+            for z in 0..view.nz - 1 { for y in m..view.ny.saturating_sub(m) { for x in m..view.nx.saturating_sub(m) {
+                let c = &view.cells[(z * view.ny + y) * view.nx + x];
+                if c.kind == fv_core::view::AIR || view.cells[((z + 1) * view.ny + y) * view.nx + x].kind != fv_core::view::AIR { continue }
+                let Some(l) = v.quiet_light(&sim, view.at[0] as i64 + x as i64, view.at[1] as i64 + y as i64, view.at[2] as i64 + z as i64) else { continue };
+                s += c.light.iter().sum::<f32>() as f64; q += l.iter().sum::<f32>() as f64; k += 1;
+            }}}
+            assert!(k > 100, "{name}: only {k} tops");
+            let r = q / s.max(1e-12);
+            eprintln!("{name}: {k} refined open tops, simulation {:.3} W/m², far {:.3} W/m², ×{r:.3}", s / k.max(1) as f64, q / k.max(1) as f64);
+            (name, r)
+        }).collect()
+    })
+}
+
+/// Far grass is as bright as refined grass: under an overcast noon (the
+/// commonest British sky) within 1 %, and on average over the skies of
+/// [`seam_rows`] within 2 % (the fit, `fv_draw::far_light::TUFT_SUN_FIT`
+/// and `SKY_OPEN`, was made at a few of them only).
+#[test]
+fn far_grass_is_as_bright_as_refined_grass() {
+    let rows = seam_rows();
+    let overcast = rows.iter().find(|r| r.0 == "overcast").unwrap().1;
+    let mean = rows.iter().map(|r| (r.1 - 1.0).abs()).sum::<f64>() / rows.len() as f64;
+    eprintln!("far grass off refined grass: overcast {:.2} %, {:.1} % on average over {} skies", (overcast - 1.0).abs() * 100.0, mean * 100.0, rows.len());
+    assert!((overcast - 1.0).abs() <= 0.01, "far grass {:.1} % off refined grass under an overcast sky", (overcast - 1.0).abs() * 100.0);
+    assert!(mean <= 0.02, "far grass {:.1} % off refined grass on average", mean * 100.0);
+}
+
+/// Known gap (WO28, 2026-12-25; the engine's): at single sun heights far
+/// grass is more than 5 % off refined grass, because the simulation's
+/// sunlight on grass jitters by up to about ±5 % between sun heights 2°
+/// apart (its sunbeams step down the columns), which the far land's smooth
+/// fit doesn't follow. Wanted: within 5 % at every sky of [`seam_rows`].
+#[test]
+#[should_panic(expected = "off refined grass at a single sky")]
+fn far_grass_is_within_five_percent_of_refined_grass_at_every_sky() {
+    let rows = seam_rows();
+    let worst = rows.iter().max_by(|a, b| (a.1 - 1.0).abs().total_cmp(&(b.1 - 1.0).abs())).unwrap();
+    eprintln!("far grass off refined grass at worst {:.1} % ({})", (worst.1 - 1.0).abs() * 100.0, worst.0);
+    assert!((worst.1 - 1.0).abs() <= 0.05, "far grass {:.1} % off refined grass at a single sky ({})", (worst.1 - 1.0).abs() * 100.0, worst.0);
+}
+
+/// Known gap (WO28, 25 Dec 2026; the engine's): the sky's light is whole
+/// W/m² (`fv_core::rad::Sky::sky_w_m2`), so in twilight, from 5 W/m² down
+/// to 1 (the sun 0° to 2° under the horizon, fv-showcase's sky), each step
+/// is a fifth to a half of all the light: the whole valley brightens or
+/// dims in a jump (the WO28 dusk clip). Wanted: steps of a twentieth at
+/// most. The cure: the sky's light in finer units in the engine (or, as
+/// fv-showcase does below 1 W/m², in µW/m² through a channel of its own).
+#[test]
+#[should_panic(expected = "twilight's light steps")]
+fn twilight_sky_light_changes_by_less_than_a_twentieth_a_step() {
+    let mut worst = 0.0f64;
+    let mut last: Option<i64> = None;
+    let mut e = 0.0f64;
+    while e < 2.2 {
+        // fv-showcase's twilight, the sun `e`° under the horizon.
+        let tw = 3.0 * 10f64.powf(-e / 3.0);
+        let sky = Sky { sky_w_m2: tw.round() as i64, ..Sky::NIGHT };
+        if let Some(l) = last { if l != sky.sky_w_m2 && l > 0 { worst = worst.max((l - sky.sky_w_m2).abs() as f64 / l as f64) } }
+        last = Some(sky.sky_w_m2);
+        e += 0.01;
+    }
+    assert!(worst <= 0.05, "twilight's light steps by {:.0} % at once", worst * 100.0);
 }

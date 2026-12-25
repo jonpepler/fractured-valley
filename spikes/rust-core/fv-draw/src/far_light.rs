@@ -66,25 +66,22 @@ pub const MOON_FIT: f64 = 0.957;
 /// their tips), fitted to refined grass in the simulation (fv-wasm
 /// `seam_sky`, the sun 4° to 60° up and under cloud: within 7 %).
 pub const TUFT_SUN: f32 = 0.70;
-/// And the sun's, by its height (degrees; between, straight lines): what
-/// the square root leaves, fitted the same way (sun alone, the sky's share
-/// taken off; 256 refined tops a height, so about ±2 % of it is noise).
-pub const TUFT_SUN_FIT: [(f32, f32); 7] = [(0.0, 0.968), (4.0, 0.968), (8.0, 1.057), (30.0, 1.087), (45.0, 1.10), (60.0, 1.025), (90.0, 1.025)];
+/// And the sun's, by the sine `s` of its height: `A s^P (1 - B s)`, a smooth
+/// curve fitted to refined grass (fv-wasm `seam_sky`, the sun alone, the
+/// sky's share taken off, 2° to 60°). The simulation's own light on the
+/// same grass jitters by up to ±4 % between sun heights 2° apart (its
+/// sunbeams come down the columns in steps), which no smooth curve
+/// follows: the fit is right on average (test
+/// `far_grass_is_as_bright_as_refined_grass`).
+pub const TUFT_SUN_FIT: [f32; 3] = [0.950, 0.61, 0.24];
 
 /// What a tuft's top catches of a light from `d` (unit, toward it): the
-/// sun's fitted by its height ([`TUFT_SUN_FIT`]), the moon's (and the
-/// twilight's, from overhead) not.
+/// sun's by [`TUFT_SUN_FIT`], the moon's (and the twilight's, from
+/// overhead) by [`TUFT_SUN`] times the square root of its height.
 pub fn tuft_catch(d: [f32; 3], sun: bool) -> f32 {
     if d[2] <= 0.0 { return 0.0 }
-    let mut k = 1.0;
-    if sun {
-        let e = d[2].min(1.0).asin().to_degrees();
-        let f = TUFT_SUN_FIT;
-        let i = f.iter().rposition(|p| p.0 <= e).unwrap_or(0).min(f.len() - 2);
-        let t = ((e - f[i].0) / (f[i + 1].0 - f[i].0)).clamp(0.0, 1.0);
-        k = f[i].1 + t * (f[i + 1].1 - f[i].1);
-    }
-    TUFT_SUN * d[2].sqrt() * k
+    let [a, p, b] = TUFT_SUN_FIT;
+    if sun { a * d[2].powf(p) * (1.0 - b * d[2]) } else { TUFT_SUN * d[2].sqrt() }
 }
 /// The light's colour as it arrives (fitted: what bounces off the grass
 /// and leaves greens it a little), red, green, blue.

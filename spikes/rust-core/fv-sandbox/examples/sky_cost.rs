@@ -75,13 +75,14 @@ fn main() {
     // changed (on the page's thread, beside the worker's).
     let mut r = fv_render::Renderer::new_headless(480, 300).expect("GPU");
     sim.sky = sun(4.0);
-    let (mut views, mut sent, mut items, mut worker_most, mut screen_most, mut sent_most, mut fill_most) = (0, 0, 0, 0.0f64, 0.0f64, 0, 0.0f64);
+    let (mut views, mut sent, mut items, mut worker_most, mut screen_most, mut sent_most, mut fill_most, mut screen_all, mut fill_all) = (0, 0, 0, 0.0f64, 0.0f64, 0, 0.0f64, 0.0f64, 0.0f64);
     let t_all = Instant::now();
     let mut f = None;
     loop {
         let t = Instant::now();
         v.fill(&sim, 30.0);
         fill_most = fill_most.max(ms(t));
+        fill_all += ms(t);
         let (view, patch) = v.view(&sim);
         let bytes = fv_wasm::valley::encode(&sim.world, nb, &view, patch.as_ref());
         worker_most = worker_most.max(ms(t));
@@ -91,12 +92,13 @@ fn main() {
         let (_, ids) = blocks.take_changed();
         for id in &ids { let (mut b, mut far) = (Vec::new(), Vec::new()); blocks.turned_brick(*id, world, false, 0, &mut b, &mut far); r.set_block_group_far(*id, b, far) }
         screen_most = screen_most.max(ms(t));
+        screen_all += ms(t);
         f = Some(fr);
         views += 1;
         if v.shadows_left() == 0 { break }
     }
     let f = f.unwrap();
-    println!("  a sweep at dusk (sun 5° to 4°), 30 ms fills: {views} views, {:.0} ms; {sent} bricks ({items} cells or blocks) sent again, at most {sent_most} in a view; slowest view: fill {fill_most:.1} ms, worker {worker_most:.1} ms (fill, view, encode), screen {screen_most:.1} ms (read, turn, set)", ms(t_all));
+    println!("  a sweep at dusk (sun 5° to 4°), 30 ms fills: {views} views, {:.0} ms; {sent} bricks ({items} cells or blocks) sent again, at most {sent_most} in a view; slowest view: fill {fill_most:.1} ms, worker {worker_most:.1} ms (fill, view, encode), screen {screen_most:.1} ms (read, turn, set); in all, fills {fill_all:.0} ms, screen {screen_all:.1} ms ({:.1} µs a brick sent)", ms(t_all), screen_all * 1e3 / sent.max(1) as f64);
     // Frames: the shader's far light against the CPU's.
     let comp = compose_world(None, &f.view, f.world, &[], &[], false, 1.0, 0);
     let cam = fv_render::Camera { centre: [world[0] as i32 / 2, world[1] as i32 / 2, world[2] as i32 / 2], scale: 1 };

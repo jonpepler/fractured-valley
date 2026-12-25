@@ -268,6 +268,15 @@ pub struct Valley {
     /// [`Valley::shadow_lag`]).
     sweeps: u32,
     traced: HashMap<u32, (u32, [f32; 3])>,
+    /// Aiming ahead: how fast the way toward the sun turns (per tick, as
+    /// the sky has gone), from where and when it was last seen; how many
+    /// ticks the last sweep took, and when this one began (none: none
+    /// under way). Shadows are traced for where the sun will be halfway
+    /// through their time in use: half a sweep on.
+    sun_rate: [f32; 3],
+    sun_seen: ([f32; 3], u64),
+    sweep_ticks: u64,
+    sweep_began: Option<u64>,
     /// Bricks drawn so far (one drawn twice counts twice): wasted work shows.
     pub draws: u64,
     /// What the screen shows (`None`: draw everything at `detail`), and
@@ -387,7 +396,7 @@ impl Valley {
             nb, detail: DETAIL_10CM, level: vec![UNKNOWN; bricks], looks: RefCell::new(vec![None; bricks]), span, top,
             todo: (0..(nb[0] * nb[1]) as u32).collect(), focus, sorted_for: [i32::MIN; 2], resident: Vec::new(), sig: HashMap::new(),
             src, slot: vec![u32::MAX; bricks], was_res: vec![false; bricks], codes: RefCell::new(vec![None; bricks]), drawn: HashMap::new(), dirty: BTreeSet::new(), changed: BTreeSet::new(), reset: true,
-            light: quiet_light(&sky), sky, shadows: Vec::new(), shadows_for: [i32::MIN; 2], swept: { let l = quiet_light(&sky); [if l.to_sun[2] > -0.17 { toward(l.to_sun) } else { [0.0; 3] }, if l.has_moon() { toward(l.to_moon) } else { [0.0, 0.0, 1.0] }] }, pending: Vec::new(), water, budget_ms: 12.0, took_ms: [0.0; 3], step_ms: 0.0, sweeps: 0, traced: HashMap::new(), draws: 0,
+            light: quiet_light(&sky), sky, shadows: Vec::new(), shadows_for: [i32::MIN; 2], swept: { let l = quiet_light(&sky); [if l.to_sun[2] > -0.17 { toward(l.to_sun) } else { [0.0; 3] }, if l.has_moon() { toward(l.to_moon) } else { [0.0, 0.0, 1.0] }] }, pending: Vec::new(), water, budget_ms: 12.0, took_ms: [0.0; 3], step_ms: 0.0, sweeps: 0, traced: HashMap::new(), sun_rate: [0.0; 3], sun_seen: ([0.0; 3], 0), sweep_ticks: 0, sweep_began: None, draws: 0,
             screen: None, shown: vec![true; nb[0] * nb[1]], drawn_at: vec![0; bricks], later: BTreeSet::new(),
         }
     }
@@ -878,7 +887,8 @@ impl Valley {
     /// last traced toward (none deep in the night), and the most sweeps
     /// begun since one was traced.
     pub fn shadow_lag(&self) -> (f32, u32) {
-        let now = self.sun_toward();
+        // (Against where the sun is, not where traces now aim.)
+        let now = if self.light.to_sun[2] > -0.17 { toward(self.light.to_sun) } else { [0.0; 3] };
         let mut out = (0.0f32, 0u32);
         for b in self.drawn.keys() {
             let Some(&(k, d)) = self.traced.get(b) else { continue };
@@ -954,11 +964,21 @@ impl Valley {
     /// it's up or under 10° below the horizon (so the morning's shadows are
     /// ready as it rises), the moon's while it gives light.
     fn follow_sky(&mut self, sim: &Sim) {
+        let tick = sim.world.tick;
         if sim.sky != self.sky {
             self.sky = sim.sky;
             self.light = quiet_light(&sim.sky);
+            let d = toward(self.light.to_sun);
+            let (was, at) = self.sun_seen;
+            if tick > at && was != [0.0; 3] {
+                let r = [0, 1, 2].map(|k| (d[k] - was[k]) / (tick - at) as f32);
+                // (Eased, a jump of the clock or a new sky counting for half.)
+                self.sun_rate = [0, 1, 2].map(|k| 0.5 * (self.sun_rate[k] + r[k]));
+            }
+            self.sun_seen = (d, tick);
         }
         if !self.shadows.is_empty() { return }
+        if let Some(t) = self.sweep_began.take() { self.sweep_ticks = tick.saturating_sub(t) }
         // (Without moonlight the moon's shares are the sky's, untraced: as
         // from overhead, so a sweep starts as a moon comes from elsewhere.)
         let now = [self.sun_toward(), if self.light.has_moon() { toward(self.light.to_moon) } else { [0.0, 0.0, 1.0] }];
@@ -966,6 +986,7 @@ impl Valley {
         if moved(0) || moved(1) {
             self.swept = now;
             self.sweeps += 1;
+            self.sweep_began = Some(tick);
             self.shadows = self.drawn.keys().copied().collect();
             self.shadows_for = [i32::MIN; 2];
         }
@@ -975,7 +996,16 @@ impl Valley {
     /// under it while it's less than 10° below (so the morning's shadows
     /// are ready as it rises); none ([0, 0, 0]: its shares 0, untraced)
     /// deeper in the night.
-    fn sun_toward(&self) -> [f32; 3] { if self.light.to_sun[2] > -0.17 { toward(self.light.to_sun) } else { [0.0; 3] } }
+    fn sun_toward(&self) -> [f32; 3] {
+        if self.light.to_sun[2] <= -0.17 { return [0.0; 3] }
+        let d = toward(self.light.to_sun);
+        // Aimed half a sweep ahead (as the sun has been turning).
+        let k = self.sweep_ticks as f32 / 2.0;
+        let a = [0, 1, 2].map(|i| d[i] + self.sun_rate[i] * k);
+        let n = (a[0] * a[0] + a[1] * a[1] + a[2] * a[2]).sqrt();
+        if !(n > 0.5) { return d }
+        toward(a.map(|v| v / n))
+    }
 
     /// Draw dirty bricks, then work through columns (each making its bricks
     /// and round them dirty), for about `ms` (at least one brick or column).
@@ -1463,3 +1493,4 @@ pub fn fire_edge_check(metres: u32, ticks: u64) -> (f32, f32, f32) {
     let mean = |v: &mut Vec<f32>| if v.is_empty() { 0.0 } else { v.iter().sum::<f32>() / v.len() as f32 };
     (near, mean(&mut q), mean(&mut refined))
 }
+
