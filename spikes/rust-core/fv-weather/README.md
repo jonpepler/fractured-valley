@@ -10,7 +10,8 @@ planet's own climate takes its place later, behind the same interface.
   Wiltshire (51.50 N, 1.99 W, 145 m). Source: the Met Office's own
   record, MIDAS Open station 00886; the day's dew point from the ERA5 reanalysis
   (Copernicus). Reading a day is a table lookup, so summing a week is cheap.
-- `light`: sunshine by the month, moved here from the plants' calendar.
+- `light`: the day's light from the station's hours of sunshine; and light by the
+  month, moved here from the plants' calendar, for worlds with no weather of their own.
 
 No dependencies, and integers only.
 
@@ -28,6 +29,8 @@ After 7,665 days it starts again.
 | Lowest and highest temperature | Measured: the low from 09 UTC the day before to 09 on the day, the high from then to 09 the next. 1 low and 3 highs were missing: a straight line between the days either side, flagged by `Lyneham::filled` |
 | Snow lying | Measured, at 09 UTC. 3 depths were missing: the day before's, flagged. All three have bare ground either side |
 | Crust on the snow | Worked out from the temperatures by WO26's rule (`data/midas.py`) |
+| Hours of bright sunshine | Measured, 00 to 24 UTC, by a sunshine recorder. 2 days had none (1 January and 1 June 1966): the mean of the days either side, flagged |
+| The day's light, and how much of it comes from the sky | Worked out from the hours of sunshine: see "The light" |
 | Mean temperature | Halfway between lowest and highest |
 | Humidity | From ERA5's dew point that day (reanalysis, not the station), capped at saturation: see "The humidity" |
 
@@ -67,7 +70,46 @@ Owner of every row: WO22, but the last (WO25).
 | What | Value | Mark | Basis |
 |---|---|---|---|
 | Rain or snow (`SNOW_BELOW_MC`) | All of a day's fall is snow when the mean is below 1 °C | [U] | The station gives one total |
-| Sunshine | By the month, whatever the day's weather | stand-in | German climate normals. The station's own hours of sunshine are to replace it |
+| Light by the month (`light::global_j`), for worlds with no weather of their own | The same every year | stand-in | German climate normals |
+
+### The light
+
+The station recorded hours of bright sunshine, not light. Two published fits to
+British stations' daily records turn one into the other (`src/light.rs`; the sums
+are integers, and a test works them again in floating point).
+
+| What | How | Basis |
+|---|---|---|
+| Light at the top of the air, and hours of daylight | FAO-56 (Allen et al. 1998), equations 21 and 23 to 25, at 51.503° N, with the solar constant 1353 W/m² that Cowley used; daylight with the air bending the light by 34′ | `data/top_of_air.py`. The 34′ is [U]: Cowley says only "average atmospheric refraction" |
+| The day's light, as a share of that | 0.160 with no sunshine at all; else 0.245 + b × (hours of sunshine / hours of daylight), b from 0.462 in December to 0.534 in June | Cowley (1978), equation 2: ten British stations, 1966 to 1975. His maps (Figures 3a to 3d) read at Lyneham, to about 0.003 |
+| b in the other months | A cosine between the two | [U]: he gives maps for June and December only |
+| How much of it comes from the sky (k: the share above) | 0.98 below k = 0.2; else 0.962 + 0.779k - 4.375k² + 2.716k³ | Saluja and Muneer (1985): five British stations, 3 years, as quoted by the open-access review cited below (equation 36) |
+
+**By the month**, MJ/m² a day, against the German table it replaces:
+
+| | J | F | M | A | M | J | J | A | S | O | N | D | year |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| now | 2.5 | 4.4 | 8.3 | 13.0 | 16.9 | 18.9 | 17.7 | 14.9 | 10.5 | 5.9 | 3.2 | 2.1 | 9.9 |
+| table | 2.4 | 4.6 | 8.3 | 13.0 | 16.5 | 18.0 | 17.6 | 14.7 | 10.2 | 5.9 | 2.9 | 1.9 | 9.7 |
+
+What changes is the days: June's run from 6.5 to 31.2, and a summer day with 5 mm
+of rain or more gets 12.9 where the rest get 17.8.
+
+**Checked against ERA5's sunlight** (reanalysis, no measurement; every day of the 21
+years): the same day's fits best (r 0.79 for the share of the top of the air's
+light; 0.26 and 0.31 a day either way), so the dates are right. A day is typically
+1.9 MJ/m² out, with ERA5 3 % brighter over the year. ERA5's days are more alike than
+ours: brighter on dull days (0.23 with no sunshine, where Cowley measured 0.16) and
+duller on sunny ones. No measured daily light near Lyneham could be read without an
+account, so Cowley's own check is the only one against measurements: his monthly
+light at Kirkham, a station he left out of the fit.
+
+- Cowley, J. P. (1978): The distribution over Great Britain of global solar
+  irradiation on a horizontal surface. *Meteorological Magazine* 107, 357-373.
+- Saluja, G. S. and Muneer, T. (1985): Correlation between daily diffuse and global
+  irradiation for the UK. *Building Services Engineering Research and Technology* 6, 103-108.
+  Read in: Etxebarria Berrizbeitia, S., Jadraque Gago, E. and Muneer, T. (2020),
+  *Energies* 13(3), 701, CC BY 4.0, doi:10.3390/en13030701.
 
 ### The moon
 
@@ -152,8 +194,7 @@ with a link to https://open-meteo.com/.
 
 ## Known gaps
 
-- **Sunshine is a monthly table, not the station's hours** (which its record has,
-  and which come next). A wet day is as bright as a dry one. It has a test expected to fail, listed in
-  `fv-soak/known-gaps/`.
+- **A day's light comes only from its hours of sunshine.** Two sunless days at the
+  same time of year are equally bright, however thick the cloud was.
 - Rot can read it (`Rot::weather_ahead`), but no scene or page uses it yet, nor
   do plants or the wildlife. Each switches with its own check of what changes.

@@ -58,5 +58,5 @@ fn lynehams_days_are_as_before() {
         for v in [d.air_mc, d.min_mc, d.max_mc, d.global_j, d.diffuse_permille, d.rain_um, d.snow_um, d.rel_humidity_permille, d.snow_lying_cm] { eat(&v.to_le_bytes()) }
         eat(&[d.crust as u8, Lyneham::filled(i)]);
     }
-    assert_eq!(h, 0x82bd_53e9_4867_475f);
+    assert_eq!(h, 0xb7b4_f6e1_5493_232c);
 }

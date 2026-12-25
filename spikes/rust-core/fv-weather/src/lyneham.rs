@@ -1,6 +1,6 @@
 //! RAF Lyneham, Wiltshire (51.50° N, 1.99° W, 145 m), 1962-1982: daily
-//! precipitation, lowest and highest temperature and lying snow, from the Met
-//! Office's own record (MIDAS Open, station 00886; `data/midas.py`); and the day's
+//! precipitation, lowest and highest temperature, lying snow and sunshine, from the
+//! Met Office's own record (MIDAS Open, station 00886; `data/midas.py`); and the day's
 //! dew point, for its humidity, from the ERA5 reanalysis at the grid cell
 //! nearest the station (Copernicus Climate Change Service, `data/dew.bin`).
 //!
@@ -12,6 +12,7 @@
 //! | highest temperature | 09 on the day | 09 the next |
 //! | rain and snow falling | 09 on the day | 09 the next |
 //! | snow lying, and its crust | as at 09 on the day | |
+//! | sunshine, and the light worked out from it | 00 | 24 on the day |
 //! | dew point | 00 | 24 on the day |
 //!
 //! So rain is told from snow by the mean of the night before the fall and the day
@@ -33,6 +34,7 @@ pub const DAYS: usize = 21 * DAYS_PER_YEAR as usize;
 pub const FILLED_MIN: u8 = 1;
 pub const FILLED_MAX: u8 = 2;
 pub const FILLED_SNOW: u8 = 4;
+pub const FILLED_SUN: u8 = 8;
 
 /// Precipitation counts as snow when the day's mean is below this, m°C [U].
 /// The station gives one total.
@@ -99,10 +101,11 @@ impl Lyneham {
         let r = rows()[day as usize % DAYS];
         let (min_mc, max_mc) = (r.min_mc as i64, r.max_mc as i64);
         let air_mc = (min_mc + max_mc).div_euclid(2);
+        let global_j = light::from_sunshine(day % DAYS_PER_YEAR, Lyneham::sunshine_dh(day));
         let (rain_um, snow_um) = if air_mc < SNOW_BELOW_MC { (0, r.rain_um as i64) } else { (r.rain_um as i64, 0) };
         Day {
             air_mc, min_mc, max_mc,
-            global_j: light::global_j(day % DAYS_PER_YEAR), diffuse_permille: light::DIFFUSE_PERMILLE,
+            global_j, diffuse_permille: light::diffuse_permille(day % DAYS_PER_YEAR, global_j),
             rain_um, snow_um,
             rel_humidity_permille: humidity_permille(Lyneham::dew_point_mc(day).min(air_mc), air_mc),
             snow_lying_cm: r.snow_cm as i64, crust: r.crust,
@@ -110,8 +113,19 @@ impl Lyneham {
     }
 
     /// Which of the day's readings were missing and filled in: a sum of
-    /// [`FILLED_MIN`], [`FILLED_MAX`] and [`FILLED_SNOW`].
-    pub fn filled(day: u32) -> u8 { rows()[day as usize % DAYS].filled }
+    /// [`FILLED_MIN`], [`FILLED_MAX`], [`FILLED_SNOW`] and [`FILLED_SUN`].
+    pub fn filled(day: u32) -> u8 {
+        let i = day as usize % DAYS;
+        rows()[i].filled | if SUN[i] == NO_SUN { FILLED_SUN } else { 0 }
+    }
+
+    /// The day's hours of bright sunshine, 0.1 h, by the station's recorder. Two
+    /// days have no reading, 1 January and 1 June 1966: each takes the mean of the
+    /// days either side.
+    pub fn sunshine_dh(day: u32) -> i64 {
+        let i = day as usize % DAYS;
+        if SUN[i] == NO_SUN { (SUN[i - 1] as i64 + SUN[i + 1] as i64) / 2 } else { SUN[i] as i64 }
+    }
 
     /// The day's dew point, m°C, as ERA5 gives it: the mean of its 24 hourly
     /// values, 00 to 23 UTC, at the grid cell nearest the station (0.1 °C,
@@ -122,6 +136,12 @@ impl Lyneham {
         i16::from_le_bytes([DEW[i], DEW[i + 1]]) as i64 * 100
     }
 }
+
+/// The station's daily sunshine, 0.1 h (`data/pack_sun.py`).
+static SUN: &[u8] = include_bytes!("../data/sun.bin");
+const _: () = assert!(SUN.len() == DAYS);
+/// No reading that day.
+const NO_SUN: u8 = 255;
 
 /// ERA5's daily dew point, 0.1 °C (`data/pack_dew.py`).
 static DEW: &[u8] = include_bytes!("../data/dew.bin");

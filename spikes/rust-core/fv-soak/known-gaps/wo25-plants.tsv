@@ -1,5 +1,6 @@
 # WO25 plants's known gaps (README.md here).
 # test	file	owner	waiting for
 a_summer_sward_carries_standing_dead	fv-plants/tests/phenology.rs	WO25 plants	the foliage optics fix (lead ruling (a))
+a_sunless_june_day_grows_at_least_a_quarter_of_a_clear_one	fv-plants/tests/dull_days.rs	WO25 plants	filed 2026-12-25, by 8 January: WO25's cool-weather-grass patch (LINGRA's growth, 3.0 g for each MJ of light on dull days down to 1.0 on the brightest), held behind the leaf-light one; now 2.5 g in any light, so a day with no sun grows 21 % of a clear one
 a_wooden_roof_keeps_rain_off_a_body	fv-rot/tests/spoilage.rs	WO25 plants	filed 2026-12-24: telling a built plank from a standing tree (the flora's list of tree cells), for the grass and bodies alike
 engine_an_oak_stands_with_stock_strengths	fv-plants/tests/stand.rs	WO25 plants	filed 2026-12-23: stronger KINDLING and LEAVES rows in the substance table, which come with the foliage optics fix
