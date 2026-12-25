@@ -943,9 +943,15 @@ fn main() {
             }}}
             let fire = name != "storm";
             // FV_WIND0=1: the clip in still air (the lead's plume check); the year keeps its weather.
-            let mut m = wx.wind_world_mm_s();
+            // The weather's wind is the 10 m wind (mind-lab's WIND_MEAN), and the sim box
+            // blows it the same at every height. By default the clip blows the
+            // wind 0.3 m up over grass instead, where a campfire's flame stands
+            // (lead, 25 Dec): ln(0.3/0.03)/ln(10/0.03) = 0.40 of it, roughness
+            // 3 cm. FV_WIND_10M=1 blows the full 10 m figure, as before.
+            let (m10, ten) = (wx.wind_world_mm_s(), std::env::var("FV_WIND_10M").is_ok());
+            let mut m = if ten { m10 } else { weather::near_ground(m10) };
             if std::env::var("FV_WIND0").is_ok() { m = Default::default() }
-            println!("clip: wind {:?} mm/s (world axes){}", m, if std::env::var("FV_WIND0").is_ok() { ", set to still air by FV_WIND0" } else { ", from the year's weather" });
+            println!("clip: wind {:?} mm/s (world axes){}; the weather's 10 m wind {:?} mm/s", m, if std::env::var("FV_WIND0").is_ok() { ", set to still air by FV_WIND0" } else if ten { ", the 10 m wind (FV_WIND_10M)" } else { ", the wind 0.3 m up over grass" }, m10);
             let snow = wx.snowing(doy, hour);
             let w8 = (a.weather && wx.wet).then(|| fv_render::weather::Weather { kind: if snow { fv_render::weather::Kind::Snow } else { fv_render::weather::Kind::Rain }, rate_mm_h: 0.5 + wx.rain as f32 / 1000.0 * 8.0, wind_mm_s: [m[0] as f32, m[1] as f32], cloud_permille: wx.cloud.clamp(0, 1000) as u16, flash: None });
             let dom = doy - MONTH_START[month(doy)] + 1;
@@ -958,7 +964,7 @@ fn main() {
                 else { format!(" | moon: below the horizon ({:.0} degrees)", mo.up_deg) }
             } else { String::new() };
             let night_note = format!("{}{moon_note}", if hour < 6.0 || hour >= 19.0 { " | view: the fire's simulated light pooled by distance, energy kept" } else { "" });
-            let twig_note = format!("{}{}", if std::env::var("FV_TWIG_FIX").is_ok() { " | branch strengths not final" } else { "" }, if std::env::var("FV_WIND0").is_ok() { " | wind: set to still air, not the day's weather" } else { "" }) + if std::env::var("FV_HEARTH").as_deref() == Ok("stack") { " | hearth: a test fire 0.3 m across" } else { "" };
+            let twig_note = format!("{}{}", if std::env::var("FV_TWIG_FIX").is_ok() { " | branch strengths not final" } else { "" }, if std::env::var("FV_WIND0").is_ok() { " | wind: set to still air, not the day's weather" } else if std::env::var("FV_WIND_10M").is_ok() { " | wind: the day's 10 m wind, blown at every height" } else { " | wind: the day's wind as it blows 0.3 m over grass, at every height" }) + if std::env::var("FV_HEARTH").as_deref() == Ok("stack") { " | hearth: a test fire 0.3 m across" } else { "" };
             let cap2 = format!("{}, a {:.1} m window | sim: ground, light, air, fire, plants (not growing in the clip), people's bodies | composited: villagers' plans and wildlife, from separate sims; walkers go straight between planned places at an even pace{night_note}{twig_note} | *overlay", if a.clip_speed > 1 { format!("{}x real time (world time shown)", a.clip_speed) } else { "real time".to_string() }, a.clip_side.min(a.size) as f32 / 10.0);
             // WO25's look for the plants in the window (grass by live share,
             // the season's leaves), moved into window cells.

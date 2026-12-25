@@ -92,6 +92,13 @@ impl Weather {
     }
 }
 
+/// The 10 m wind as it blows 0.3 m up over open grass (log profile,
+/// roughness 3 cm): ln(0.3/0.03)/ln(10/0.03) = 0.396 of it.
+pub fn near_ground(m10: [i64; 2]) -> [i64; 2] {
+    let k = (0.3f64 / 0.03).ln() / (10.0f64 / 0.03).ln();
+    [(m10[0] as f64 * k).round() as i64, (m10[1] as f64 * k).round() as i64]
+}
+
 /// Geographic (east, north) to world (x, y): south goes to +x+y.
 pub fn geo_to_world(g: [f64; 2]) -> [f64; 2] {
     // A rotation by 135°: (0, −1) → (1, 1)/√2.
@@ -230,6 +237,12 @@ mod moon_tests {
         }}
         assert!(below > 200, "{below}");
     }
+    #[test]
+    fn the_wind_at_a_campfire_is_four_tenths_of_the_10_m_wind() {
+        assert_eq!(near_ground([2779, -338]), [1102, -134]); // 15 Sep 22:00: 2.8 m/s at 10 m, 1.1 at the flame
+        assert_eq!(near_ground([0, 0]), [0, 0]);
+    }
+
     #[test]
     fn the_film_stands_on_the_shared_day() {
         // The film's 21 Mar (day of the year 79) is fv-weather's shared day 0, 21 Mar 1970.
