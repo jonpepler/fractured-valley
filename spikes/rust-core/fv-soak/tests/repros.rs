@@ -782,6 +782,9 @@ scene valley 16 944141
 plant hi32 lo1 birch
 step 145
 "#);
+    // Its drop is only just past the limit (84 to 75 %, as other fixes move the
+    // light and air about), so a second valley, far past it: 197 % on the 14th tick.
+    play("scene valley 16 523118\nplant lo130 lo143 birch\nstep 40\n");
 }
 
 /// Bug 33 (24 Dec, found checking bug 27): a piece of wood worn down to a
@@ -909,11 +912,28 @@ fn air_over_standing_water_stays_normal() {
 }
 
 /// Bug 47 (host p8 seed 6300789): nothing burns and nothing hotter than 30 °C
-/// is put down, yet the air in a stone block's pores is at 127 °C the tick its
-/// ground turns from coarse to fine, and one cell's is at 4,467 °C the next.
+/// is put down, yet when a stone block's ground turns from coarse to fine, the air
+/// in its pores is up to 3,063 °C hotter than the stone (4,467 °C when found).
+/// The general limit on a gas's temperature can miss that, so the air in every
+/// stone here must stay within 50 K of its stone. (With nothing burning they are
+/// under 1 K apart in most valleys.) Four timings, so that no fix elsewhere can
+/// hide it by moving the scene a little: 730 to 3,063 K on 25 Dec.
 #[test]
 fn stone_air_stays_cool_when_its_ground_turns_fine() {
-    play("scene valley 8 666643\nput lo50 lo13 0 1x4x2 solid:1 15\nput lo22 lo67 0 6x1x2 solid:6 15\nput lo70 lo43 0 2x2x1 solid:1 15\nput lo69 lo68 0 5x5x1 solid:1 30\nstep 6\nput lo35 lo8 0 1x3x4 solid:6 15\nput lo18 lo12 0 6x6x1 solid:2 15\nput lo5 lo21 0 3x5x1 solid:5 15\nstep 160\n");
+    let mut bad = Vec::new();
+    for wait in [6, 12, 20, 40] {
+        let sc = fv_soak::Scenario::parse(&format!("fv-soak 1\nscene valley 8 666643\nput lo50 lo13 0 1x4x2 solid:1 15\nput lo22 lo67 0 6x1x2 solid:6 15\nput lo70 lo43 0 2x2x1 solid:1 15\nput lo69 lo68 0 5x5x1 solid:1 30\nstep {wait}\nput lo35 lo8 0 1x3x4 solid:6 15\nput lo18 lo12 0 6x6x1 solid:2 15\nput lo5 lo21 0 3x5x1 solid:5 15\nstep 200\n")).unwrap();
+        if wait == 6 { if let Err(f) = fv_soak::run(&sc, &fv_soak::Opts::default()) { bad.push(format!("{f:?}")) } }
+        let mut worst = (0, 0);
+        fv_soak::watch(&sc, |s, t| {
+            let w = &s.sim().world;
+            for c in w.cells.iter().filter(|c| c.substance == fv_core::substance::STONE && c.gas_mass().0 > 0) {
+                worst = worst.max(((c.gas_temperature().0 - c.surface_temperature(&w.subs).0).abs(), t));
+            }
+        });
+        if worst.0 > 50_000 { bad.push(format!("blocks {wait} ticks apart: air {} K off its stone at tick {}", worst.0 / 1_000, worst.1)) }
+    }
+    assert!(bad.is_empty(), "{bad:#?}");
 }
 
 /// Bug 20 again, with some of the grass still unburnt (host p9 seed 6900180,
