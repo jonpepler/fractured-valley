@@ -279,6 +279,7 @@ const PREY: [u8; 3] = [150, 132, 112];
 /// [`CARCASS_ADD`] it lasts) or the soft tissue rotted or eaten, whichever is further on. So it goes
 /// in weeks in summer and months in winter. It loses its coat; it doesn't become a smaller animal.
 pub fn carcass_figure(sim: &Sim, c: &Carcass) -> Figure {
+    let sp = drawn_as(c.species);
     let day_of = |t: u32| t.saturating_sub(EPOCH) / DAY;
     let warmth = 254 * degree_days(day_of(c.died), day_of(sim.tick)).min(CARCASS_ADD) / CARCASS_ADD;
     // What is left of the tissue it died with, and so the lean it had then.
@@ -289,17 +290,17 @@ pub fn carcass_figure(sim: &Sim, c: &Carcass) -> Figure {
     let r = (c.id.wrapping_mul(2_654_435_761) >> 16) as f32 / 65_536.0 * std::f32::consts::TAU;
     // The coat, and a buck's antlers, it died with: by the day and its age then.
     let (doy, age_d) = (c.died.saturating_sub(EPOCH) / DAY % YEAR_D, c.died.saturating_sub(c.born) / DAY);
-    let (colours, marks) = coat(c.species, doy, age_d, c.animal);
-    let mut shape = shape(c.species);
-    if c.species == ROE_I && !c.female && age_d >= ALL[ROE_I as usize].mature_d { shape.antlers = roe_antlers(doy, age_d); }
+    let (colours, marks) = coat(sp, doy, age_d, c.animal);
+    let mut shape = shape(sp);
+    if sp == ROE_I && !c.female && age_d >= ALL[ROE_I as usize].mature_d { shape.antlers = roe_antlers(doy, age_d); }
     let mut f = Figure {
         id: CARCASS_ID | c.id as u64,
-        plan: plan(c.species),
+        plan: plan(sp),
         at: at_cells(&sim.valley, c.x, c.y),
         joints: Vec::new(),
         hint: Hint::Rest,
         phase: 0,
-        size: size_cells(c.species, lean_then),
+        size: size_cells(sp, lean_then),
         colours,
         facing: [r.cos(), r.sin()],
         dead,
@@ -308,7 +309,7 @@ pub fn carcass_figure(sim: &Sim, c: &Carcass) -> Figure {
         marks,
         held: [None, None],
     };
-    f.joints = joints(c.species, &f, &ground_cells(&sim.valley));
+    f.joints = joints(sp, &f, &ground_cells(&sim.valley));
     f
 }
 
@@ -319,12 +320,15 @@ pub fn figures(sim: &Sim) -> Vec<Figure> {
     v
 }
 
+/// The species a carcass is drawn as: a dead rabbit as a hare of its own weight, which comes to 40 cm long.
+fn drawn_as(species: u8) -> u8 { if species == crate::world::RABBIT_BODY { HARE_I } else { species } }
+
 /// The species of the figure with this id in [`figures`] (an animal's or a carcass's), for
 /// [`joints`] and [`radii`]; `None` if neither is in the valley now.
 pub fn species_of(sim: &Sim, id: u64) -> Option<u8> {
     if id & CARCASS_ID != 0 {
         let cid = (id & !CARCASS_ID) as u32;
-        sim.valley.carcasses.iter().find(|c| c.id == cid).map(|c| c.species)
+        sim.valley.carcasses.iter().find(|c| c.id == cid).map(|c| drawn_as(c.species))
     } else {
         sim.index_of(id as u32).map(|i| sim.animals[i].sp)
     }

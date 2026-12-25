@@ -312,7 +312,9 @@ fn read_valley(r: &mut Reader) -> Result<Valley, String> {
     let mut carcasses = Vec::with_capacity(nc as usize);
     for _ in 0..nc {
         let (id, x, y) = (r.u32()?, r.i32()?, r.i32()?);
-        let species = r.species()?;
+        // (A rabbit's is `world::RABBIT_BODY`, past the species with minds.)
+        let species = r.u8()?;
+        if species as usize > crate::species::ALL.len() { return Err(format!("bad species {species}")); }
         let died = r.u32()?;
         let body = r.mass()?;
         let start = r.i64()?;

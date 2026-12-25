@@ -8,11 +8,13 @@ use fv_wildlife::{body::Intent, brain::MindBrain, sim::Sim, species::*, units::*
 
 /// Eight grown deer in 64 ha over days `from..to` of the year: the active share of the does (per mille), of all eight, and grams of dry food
 /// eaten a deer a day (its fawns' in it). With `fawns`, every doe has that many, born on 26 May.
-fn deer(from: u32, to: u32, fawns: u8) -> (u64, u64, i64) {
-    let mut s = Sim::new(4, 100, 100);
+fn deer(from: u32, to: u32, fawns: u8) -> (u64, u64, i64) { deer_in(4, from, to, fawns) }
+/// The same in valley `seed`.
+fn deer_in(seed: u64, from: u32, to: u32, fawns: u8) -> (u64, u64, i64) {
+    let mut s = Sim::new(seed, 100, 100);
     let (w, h) = (s.valley.width_cm() as u64, s.valley.height_cm() as u64);
     for k in 0..8u64 {
-        let at = |i, m: u64| (fv_mind_lab::rng::hash(4, k, i, 0xf0) % m) as i32;
+        let at = |i, m: u64| (fv_mind_lab::rng::hash(seed, k, i, 0xf0) % m) as i32;
         s.place(ROE_I, k % 2 == 0, 700, at(1, w), at(2, h));
     }
     let start = s.tick;
@@ -44,7 +46,8 @@ fn deer(from: u32, to: u32, fawns: u8) -> (u64, u64, i64) {
 #[test]
 #[should_panic(expected = "roe deer are active too little in February")]
 fn roe_deer_are_as_active_as_measured_in_february() {
-    let a = deer(31, 59, 0).1;
+    // (Four valleys, 209 to 307 ‰: one alone came out over 300 once by the lie of the grass, eight had a mean of 235.)
+    let a = (1..=4).map(|seed| deer_in(seed, 31, 59, 0).1).sum::<u64>() / 4;
     assert!(a >= 300, "roe deer are active too little in February: {a} ‰, not 300 to 400");
     assert!(a <= 400, "too much: {a} ‰");
 }

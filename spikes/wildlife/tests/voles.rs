@@ -76,26 +76,37 @@ fn voles_have_good_and_bad_years() {
     assert!(hi >= lo * 2, "every year is the same for voles: {lo} to {hi} g at the peak");
 }
 
-/// Rabbits that die of disease, cold or age leave carcasses for foxes to find. Now their matter goes straight into the ground: in a January under
-/// snow, about 300 g dry a day in 2.56 km², where the four foxes there needed about 600 g and starved. Some die in their burrows, out of reach:
-/// how many is to be found.
-///
-/// Known gap, expected to fail: `fv-soak/known-gaps/wo26-wildlife.tsv`.
+/// Rabbits that die of disease, cold or age leave carcasses for foxes to find: about half of them (`world::RABBIT_SURFACE_PM`), each a whole
+/// rabbit's mass and taken from the ones living there, so no more go than did before, and nothing is made twice. (All of it once went straight
+/// into the ground: in a January under snow, about 300 g dry a day in 2.56 km², where the four foxes there needed about 600 g and starved.)
 #[test]
-#[should_panic(expected = "no rabbit that died left a carcass")]
 fn rabbits_that_die_leave_carcasses() {
-    let mut s = fv_wildlife::sim::Sim::new(5, 100, 100);
+    use fv_wildlife::{units::{Sub, DAY, YEAR}, world::{RABBIT_BODY, RABBIT_MG}};
+    let mut s = Sim::new(5, 200, 200);
     s.close_books();
-    let rabbits = |s: &fv_wildlife::sim::Sim| s.valley.tiles.iter().map(|t| t.rabbits).sum::<i64>();
+    let rabbits = |s: &Sim| s.valley.tiles.iter().map(|t| t.rabbits).sum::<i64>();
+    let mut nobody = fv_wildlife::brain::MindBrain::new();
     // January, before they breed: with no hunter about, all that goes has died.
     let before = rabbits(&s);
-    let mut found = 0;
-    let mut nobody = fv_wildlife::brain::MindBrain::new();
-    for _ in 0..20 { for _ in 0..fv_wildlife::units::DAY { s.step(&mut nobody); } found = found.max(s.valley.carcasses.len()); }
-    let died = (before - rabbits(&s)) / fv_wildlife::world::RABBIT_MG;
-    println!("{died} rabbits died in 20 days; carcasses seen {found}");
-    assert!(died >= 5, "too few died to tell: {died}");
-    assert!(found > 0, "no rabbit that died left a carcass");
+    let mut seen = std::collections::BTreeMap::new();
+    for _ in 0..30 {
+        for _ in 0..DAY { s.step(&mut nobody); }
+        for c in s.valley.carcasses.iter().filter(|c| c.species == RABBIT_BODY) { seen.entry(c.id).or_insert(c.start); assert!(c.died >= s.tick - YEAR); assert_eq!(c.body.get(Sub::Fat), 0); }
+    }
+    let (died, lying) = (before - rabbits(&s), seen.values().sum::<i64>());
+    let share = died as f64 / before as f64;
+    println!("{} kg of {} died in 30 days ({share:.3}); {} carcasses, {} kg", died / 1_000_000, before / 1_000_000, seen.len(), lying / 1_000_000);
+    // 4 per mille a day (`RABBIT_DEATH_PM`), whichever way they go: 11.3 % in 30 days.
+    assert!((0.10..0.13).contains(&share), "as many die as before: {share:.3}");
+    assert!((0.35..0.65).contains(&(lying as f64 / died as f64)), "about half lie above ground: {lying} of {died} mg");
+    assert!(seen.values().all(|&m| m <= RABBIT_MG));
+    assert_eq!((s.mass_gap(), s.energy_gap()), (0, 0));
+    // One is drawn about 40 cm long, and it is still a rabbit after saving.
+    let c = s.valley.carcasses.iter().find(|c| c.species == RABBIT_BODY && c.start == RABBIT_MG).expect("a whole one");
+    let cm = fv_wildlife::draw::carcass_figure(&s, c).size * fv_wildlife::draw::CELL_CM;
+    assert!((36.0..46.0).contains(&cm), "{cm} cm long");
+    let (back, _) = fv_wildlife::save::load_run(&fv_wildlife::save::save_run(&s, &nobody)).unwrap();
+    assert_eq!(back.valley.carcasses.iter().filter(|c| c.species == RABBIT_BODY).count(), s.valley.carcasses.iter().filter(|c| c.species == RABBIT_BODY).count());
 }
 
 /// Rabbits go hungry when deep snow covers the grass: they scrape through a little, turn to bark and twigs, and lose weight. Now they graze through

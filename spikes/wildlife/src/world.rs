@@ -153,6 +153,13 @@ pub const RABBIT_BREED: (u32, u32) = (32, 244);
 /// year by the 1970s (Ross & Sanders 1984, *J. Hyg.* 92: 255–261 [U, search summary]); rabbit
 /// haemorrhagic disease since 1992 [U: no British rate read].
 pub const RABBIT_DEATH_PM: (i64, i64) = (6, 4);
+/// **How many of the rabbits that die lie above ground** (per mille), as carcasses [D]: about half. 47 % of 229 deaths were found in fenced Dutch
+/// dunes, 1978-79 (Drees 1988, thesis, Leiden, p. 127 [S, read by a helper]), the least it can be, since some were carried off; and 50.5 % (42-63) of
+/// those a disease killed in a Portuguese enclosure, burrows not searched (Jiménez-Ruiz et al. 2023, doi 10.1155/2023/3451338 [S, read by a helper]).
+/// The rest go into the ground where they lived. **Named gap:** in the dunes 82 % of a snowy winter's dead were found and 24 % of an autumn's.
+pub const RABBIT_SURFACE_PM: i64 = 500;
+/// `Carcass::species` of a rabbit, after the four species with minds (`species::ALL`).
+pub const RABBIT_BODY: u8 = 4;
 /// Upkeep: a rabbit eats about 5 % of its live mass a day in dry grass and herbs [U], 200 ‰ of its
 /// own lean dry mass, respired; new rabbit costs ten times its mass in food, as voles.
 pub const RABBIT_UPKEEP_PM: i64 = 200;
@@ -467,8 +474,9 @@ impl Valley {
         m
     }
 
-    /// One day's plant, field and decay update, run at midnight of day-of-year `doy` in `year`.
-    pub fn day(&mut self, year: u32, doy: u32) {
+    /// One day's plant, field and decay update, run at midnight of day-of-year `doy` in `year`. Gives the tiles where a rabbit died above ground today: `Sim` lays them out (`Sim::lay_rabbit`).
+    pub fn day(&mut self, year: u32, doy: u32) -> Vec<usize> {
+        let mut rabbits_dead = vec![];
         let s = SEASON[month_of(doy)];
         // The year's seed, in thousandths of an average crop: the trees' and the ground plants' apart, since grass and weeds set seed in years
         // when beech and oak fail. The trees swing from nothing to double [U: beech is more often near nothing or full; how often it fails is
@@ -627,6 +635,10 @@ impl Valley {
                 let natural = dither(t.rabbits as i128 * rabbit_pm(doy) as i128 * rabbit_left, 1_000_000_000, ti, 0x7ab3);
                 t.rabbit_taken = 0;
                 let d = (natural + starve).min(t.rabbits);
+                // Above ground they die whole, one here and there: as often as makes up their share of the day's deaths.
+                let above = d * RABBIT_SURFACE_PM / 1000;
+                if (hash(seed, year as u64 * YEAR_D as u64 + doy as u64, ti as u64, 0x7ab5) % RABBIT_MG as u64) < above as u64 { rabbits_dead.push(ti); }
+                let d = d - above;
                 t.rabbits -= d; t.litter.0[Sub::Lean as usize] += d;
             }
             // **Earthworms (R1).** Logistic net regrowth toward the habitat's stock, paid for from
@@ -720,6 +732,7 @@ impl Valley {
         self.air = air;
         self.books.sun_in += sun;
         self.books.heat_out += heat;
+        rabbits_dead
     }
 
     /// The share (per mille) of patch food `fk` searched out on tile `ti` at `tick` (`Searched`).

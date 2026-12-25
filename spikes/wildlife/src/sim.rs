@@ -373,7 +373,7 @@ impl Sim {
         if (self.tick - EPOCH) % DAY == 0 {
             let (y, d) = (self.year(), self.doy());
             self.set_snow();
-            self.valley.day(y, d);
+            for ti in self.valley.day(y, d) { self.lay_rabbit(ti); }
             if self.sw.open_edge { self.edge_day(brain); }
             // Conception (a labelled stand-in until mate-finding is a mind act): each day, each
             // female that can conceive and has met a male does.
@@ -598,24 +598,43 @@ impl Sim {
         // the range around was hunted out, and both founding foxes of seed 3 starved by March.)
         let d = self.valley.tiles[self.valley.idx(tx, ty)].rabbits;
         if d <= 0 { return; }
-        let (w, h, r) = (self.valley.w, self.valley.h, RABBIT_KILL_R);
         let ppm = rabbit_ppm(d) * a.lean.min(sp.lean_mg) / sp.lean_mg.max(1);
         if (hash(self.seed, self.tick as u64, a.id as u64, 0x7ab4) % 1_000_000) as i64 >= ppm { return; }
-        // The kill: one rabbit's mass from the tiles around (the tile itself first, then row order).
+        let got = self.take_rabbit(tx, ty, true);
+        self.share_kill(i, Mass::of(Sub::Lean, got), RABBIT_CLS);
+    }
+
+    /// One rabbit's mass from the tiles around (the tile itself first, then row order), or what they hold. `hunted`: it counts toward what
+    /// predators took today.
+    fn take_rabbit(&mut self, tx: i32, ty: i32, hunted: bool) -> i64 {
+        let (w, h) = (self.valley.w, self.valley.h);
         let mut left = crate::world::RABBIT_MG;
-        let here = self.valley.idx(tx, ty);
-        let e = left.min(self.valley.tiles[here].rabbits);
-        { let t = &mut self.valley.tiles[here]; t.rabbits -= e; t.rabbit_taken += e; left -= e; }
-        for yy in (ty - r).max(0)..=(ty + r).min(h - 1) {
-            for xx in (tx - r).max(0)..=(tx + r).min(w - 1) {
-                let k = self.valley.idx(xx, yy);
-                let t = &mut self.valley.tiles[k];
-                let e = left.min(t.rabbits);
-                t.rabbits -= e; t.rabbit_taken += e; left -= e;
+        let mut from = |v: &mut crate::world::Valley, xx: i32, yy: i32| {
+            let k = v.idx(xx, yy);
+            let t = &mut v.tiles[k];
+            let e = left.min(t.rabbits);
+            t.rabbits -= e; left -= e;
+            if hunted { t.rabbit_taken += e; }
+        };
+        from(&mut self.valley, tx, ty);
+        // (Where they are thin, no range that size holds a whole one: a death there is still a whole rabbit's, from three times as far about.)
+        for r in if hunted { &[RABBIT_KILL_R][..] } else { &[RABBIT_KILL_R, 3 * RABBIT_KILL_R] } {
+            for yy in (ty - r).max(0)..=(ty + r).min(h - 1) {
+                for xx in (tx - r).max(0)..=(tx + r).min(w - 1) { from(&mut self.valley, xx, yy); }
             }
         }
-        let got = crate::world::RABBIT_MG - left;
-        self.share_kill(i, Mass::of(Sub::Lean, got), RABBIT_CLS);
+        crate::world::RABBIT_MG - left
+    }
+
+    /// A rabbit that died above ground on tile `ti` (`world::RABBIT_SURFACE_PM`) lies there as a carcass.
+    fn lay_rabbit(&mut self, ti: usize) {
+        let (tx, ty) = (ti as i32 % self.valley.w, ti as i32 / self.valley.w);
+        let got = self.take_rabbit(tx, ty, false);
+        if got == 0 { return; }
+        let r = hash(self.seed, self.tick as u64, ti as u64, 0x7ab6);
+        let (x, y) = (tx * TILE_CM + (r % TILE_CM as u64) as i32, ty * TILE_CM + ((r >> 16) % TILE_CM as u64) as i32);
+        // (Its age isn't known: drawn as grown.)
+        self.valley.add_carcass(x, y, crate::world::RABBIT_BODY, 0, self.tick - YEAR, r >> 40 & 1 == 1, self.tick, Mass::of(Sub::Lean, got));
     }
 
     /// Whether a den-raiser has its own day's food in its gut (`brain::day_gut_pm`), so that what it
