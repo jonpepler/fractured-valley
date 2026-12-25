@@ -91,10 +91,10 @@ fn a_live_pulse_brings_the_grass_no_heat_but_the_waters() {
 fn live_growth_is_what_its_light_makes_however_often_it_pulses() {
     for every in [20, 200] {
         let share = grown_of_light(every, 6_000);
-        // Some 750 grains of 25 µg. A column's light may jitter from tick to
-        // tick, and rounding to grains then leaves about ±2.3 of them a pulse
-        // either way: 13 over 30 pulses, 1.7 %. Three times that is allowed.
-        assert!((0.95..=1.05).contains(&share), "a pulse every {every} ticks grew {share:.3} of what its light makes");
+        // Some 750 grains of 25 µg. A column's light jitters from tick to tick,
+        // and rounding to grains then leaves about ±2.3 of them a pulse either
+        // way: 13 over 30 pulses, 1.7 %. The nightly run below is the tight one.
+        assert!((0.95..=1.03).contains(&share), "a pulse every {every} ticks grew {share:.3} of what its light makes");
     }
 }
 
