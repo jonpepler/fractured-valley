@@ -223,13 +223,21 @@ pub fn run(w: &World, s: Spec) {
         for _ in 0..60 { let _ = r.render(&v0, &cam); }
     }
     let mut smoother = fv_body::pose::Smoother::default();
-    for f in 0..frames {
+    // FV_CLIP_SETTLE=N: run and draw N frames before filming starts and
+    // throw them away, so the view's light and the eye's exposure have
+    // settled on the moving world by frame 0 (lead, 25 Dec: the calm night's
+    // first 1.25 s changed brightness). The sim runs on through them.
+    let settle: u32 = std::env::var("FV_CLIP_SETTLE").ok().and_then(|v| v.parse().ok()).unwrap_or(0);
+    if settle > 0 { println!("clip: {settle} frames ({:.2} s) run and drawn before filming, not kept", (settle * s.speed) as f32 / 20.0) }
+    for g in 0..frames + settle {
+        let keep = g >= settle;
+        let f = g.saturating_sub(settle);
         let t = Instant::now();
         for _ in 0..s.speed { step(&mut sim, &mut bodies) }
         let view = viewer.view_sim(&sim);
         // FV_LIGHT_TRACE: each burning cell's own visible glow, which fv-render
         // draws a flame from above 0.005 W (WO28).
-        if std::env::var("FV_LIGHT_TRACE").is_ok() && f % 20 == 0 {
+        if keep && std::env::var("FV_LIGHT_TRACE").is_ok() && f % 20 == 0 {
             let w = &sim.world;
             let (mut n, mut sum, mut top, mut over, mut hot, mut all_over) = (0, 0.0f32, 0.0f32, 0, -273.0f64, 0);
             let (mut kinds, mut subs_lit) = ([0usize; 4], std::collections::BTreeMap::<u8, usize>::new());
@@ -263,7 +271,7 @@ pub fn run(w: &World, s: Spec) {
             println!("light trace: frame {f}: lit cells by view kind [air, solid, porous, other] {kinds:?}; by substance {subs_lit:?}");
             println!("light trace: frame {f}: {n} lit cells, glow sum {sum:.4} W, most {top:.4} W, {over} lit over 0.005 W ({all_over} cells of any kind), hottest lit gas {hot:.0} C");
         }
-        if !s.light.is_empty() { for (a, r) in acc.iter_mut().zip(rings(&sim, hx, hy, &RADII)) { a.0 += r.0; a.1 += r.1 } }
+        if keep && !s.light.is_empty() { for (a, r) in acc.iter_mut().zip(rings(&sim, hx, hy, &RADII)) { a.0 += r.0; a.1 += r.1 } }
         t_sim += t.elapsed().as_secs_f64();
         let t = Instant::now();
         // Each blended from how it was last drawn, so none jumps from act to act.
@@ -273,7 +281,7 @@ pub fn run(w: &World, s: Spec) {
             if let Some(c) = a.colours { fig.colours = c }
             if !a.marks.is_empty() { fig.marks = a.marks.clone() }
         }
-        if f + 1 == frames && std::env::var("FV_SHOW_ANIMALS").is_ok() {
+        if keep && f + 1 == frames && std::env::var("FV_SHOW_ANIMALS").is_ok() {
             for g in &figs { println!("clip: figure {} {:?} {:?} at window ({:.0}, {:.0}, {:.0})", g.id, g.plan, g.hint, g.at[0], g.at[1], g.at[2]) }
         }
         r.set_living(fv_draw::Living { tick: sim.world.tick, figures: figs, foliage: s.foliage.clone(), ..Default::default() });
@@ -286,8 +294,8 @@ pub fn run(w: &World, s: Spec) {
         c.text(4 * k, height as i32 + 3 * k, &format!("{}  +{:.2} s", s.caption, (f * s.speed) as f32 / 20.0), [235, 235, 235], k);
         if r.stats.adapted { for (i, part) in adapted_note.iter().enumerate() { c.text(4 * k, height as i32 + 13 * k + 10 * k2 * (rule.len() + i) as i32, part, [150, 150, 150], k2) } }
         for (i, part) in rule.iter().enumerate() { c.text(4 * k, height as i32 + 13 * k + 10 * k2 * i as i32, part, [150, 150, 150], k2) }
-        video.stdin.as_mut().unwrap().write_all(&c.px).expect("ffmpeg");
-        if f == 0 || f == frames / 2 || f + 1 == frames { crate::write_png(&format!("{}/{}-t{:04}.png", s.out, s.name, f), width, height + band, &c.px) }
+        if keep { video.stdin.as_mut().unwrap().write_all(&c.px).expect("ffmpeg") }
+        if keep && (f == 0 || f == frames / 2 || f + 1 == frames) { crate::write_png(&format!("{}/{}-t{:04}.png", s.out, s.name, f), width, height + band, &c.px) }
         t_draw += t.elapsed().as_secs_f64();
     }
     drop(video.stdin.take());
