@@ -1063,6 +1063,8 @@ fn grass_of_any_size_burns_in_proportion_to_what_is_left() {
 /// the ground, past the engine's own 10 mm. In that tick a loose row of stones
 /// beside it settles into the grid a cell higher than it lay. It hangs on exact
 /// timing: without the walker or the seedling, both elsewhere, it doesn't come.
+/// Fixed by d625b52 (nothing falls asleep inside cells that others took that tick):
+/// it failed at 6edad3b, and passed there with that change alone.
 #[test]
 fn leaves_do_not_fall_asleep_in_the_ground_beside_settling_stones() {
     play("scene campfire 16 16 495657\nput hi0 hi27 2 4x2x3 solid:4 99\nstep 2\nstep 30\nbody lo38 hi25\nwalk hi33 hi0 walk\nstep 197\nplant hi35 hi35 hazel\nstep 2\nstep 2\nstep 1\nstep 5\n");
