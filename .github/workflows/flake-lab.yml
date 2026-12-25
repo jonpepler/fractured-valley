@@ -1,0 +1,56 @@
+# An experiment, not a check (WO31, bug 52): how long each picture of the valley
+# takes now that the page waits for a slow frame (df5df8c). The script is the one
+# of 24 Dec, from that commit. Runs when this file changes, or by hand. To be
+# removed once read.
+name: flake-lab
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/flake-lab.yml']
+
+permissions:
+  contents: read
+
+concurrency:
+  group: flake-lab
+  cancel-in-progress: true
+
+env:
+  FV_NIGHTLY: nightly-2026-11-25
+
+jobs:
+  valley:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    defaults:
+      run:
+        working-directory: spikes/rust-core/web
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Rust (stable + wasm, and pinned nightly with rust-src)
+        run: |
+          rustup toolchain install stable --profile minimal --target wasm32-unknown-unknown
+          rustup toolchain install "$FV_NIGHTLY" --profile minimal --component rust-src --target wasm32-unknown-unknown
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: spikes/rust-core
+          shared-key: flake-lab
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: wasm-bindgen@0.2.130
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Build the WebAssembly and the pages
+        run: |
+          npm ci --no-audit --no-fund
+          bash scripts/build.sh
+      - name: The Chromium CI uses
+        run: |
+          npx playwright install --with-deps chromium
+          mkdir -p ../../../ci/flakes && git show 98e6adf:ci/flakes/valley-frame.mjs > ../../../ci/flakes/valley-frame.mjs
+          node ../../../ci/flakes/valley-frame.mjs
