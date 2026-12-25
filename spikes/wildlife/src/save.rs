@@ -406,7 +406,7 @@ fn read_stats(r: &mut Reader) -> Result<Stats, String> {
 // code (`fv_mind_lab::long::ck`, zig-zag varints, the same `Ck` description that saves and loads
 // the mind lab's village minds). The payload, in order:
 //
-// - format `BRAIN_FORMAT` (11: when it last filed its day; 10: the rate it expects is the mind's, `forage_ck`; 9: the tick each feeding ground was last fed at, `lately`, the mind's `nap_last`, and in its own part its sleep debt, `eat_nogain` and `nogain_last`, the average rate, and no `searched`; there was no 8; 7: `searched`; 6: `awake` and `roosting`; 5: nine food kinds in the patch cache, remembered caches, and this
+// - format `BRAIN_FORMAT` (12: the foraging switches, and when each empty place was noted with how long such a note is held; 11: when it last filed its day; 10: the rate it expects is the mind's, `forage_ck`; 9: the tick each feeding ground was last fed at, `lately`, the mind's `nap_last`, and in its own part its sleep debt, `eat_nogain` and `nogain_last`, the average rate, and no `searched`; there was no 8; 7: `searched`; 6: `awake` and `roosting`; 5: nine food kinds in the patch cache, remembered caches, and this
 //   length), then the length in bytes of everything after it;
 // - the patch cache (`Patches`: a derived cache, but a stale one, refreshed a slice per tick, so
 //   what it holds now changes what minds see): present `0/1`, then pw, ph, per patch the best tile
@@ -434,7 +434,7 @@ use fv_mind_lab::store::Runtime;
 /// The tag of the brain's section.
 pub const BRAIN_TAG: [u8; 4] = *b"BRN1";
 /// The `BRN1` payload's own format number.
-pub const BRAIN_FORMAT: i64 = 11;
+pub const BRAIN_FORMAT: i64 = 12;
 
 const CAUSES: [Cause; 5] = [Cause::Hunger, Cause::Age, Cause::Killed, Cause::Left, Cause::Other];
 
@@ -473,6 +473,7 @@ pub fn minds_hash(brain: &MindBrain) -> u64 {
 pub fn brain_bytes(brain: &MindBrain) -> Vec<u8> {
     let mut c = Cx::writer();
     let mut bounded = brain.bounded; bounded.ck(&mut c);
+    let mut forage = brain.forage; switches_ck(&mut forage, &mut c);
     let mut p = brain.patches.clone();
     p.is_some().ck(&mut c);
     if let Some(p) = p.as_mut() { patches_ck(p, &mut c); }
@@ -511,6 +512,11 @@ fn patches_ck(p: &mut Patches, c: &mut Cx) {
     pw.ck(c); ph.ck(c); best.ck(c); cover.ck(c); water.ck(c); far_cover.ck(c); next.ck(c);
 }
 
+fn switches_ck(f: &mut crate::brain::Forage, c: &mut Cx) {
+    let crate::brain::Forage { food_by_edible, empty_fade, harm_walk } = f;
+    food_by_edible.ck(c); empty_fade.ck(c); harm_walk.ck(c);
+}
+
 /// A mind: what the mind lab's `Ck` writes, then what it skips that changes in a wild run or
 /// that the wild layer sets.
 fn mind_ck(m: &mut Mind<Runtime>, c: &mut Cx) {
@@ -519,6 +525,8 @@ fn mind_ck(m: &mut Mind<Runtime>, c: &mut Cx) {
     for x in [&mut f.desperate, &mut f.desperate_rest, &mut f.empty_memory, &mut f.judge_by_sight, &mut f.dark_no_evidence, &mut f.exhausted_sleeps,
         &mut f.lethal_wakes, &mut f.absence_by_sight, &mut f.search_near, &mut f.search_wanted, &mut f.harm1, &mut f.harm2] { x.ck(c); }
     m.found_empty.ck(c);
+    // (When each was noted, and how long such a note is held, `mind::Config::empty_fade`: format 13. Its season stays unset in animals.)
+    m.empty_at.ck(c); m.fade_h.ck(c); m.fade_kind.ck(c); m.fade_now.ck(c);
     m.life_h.ck(c);
     // (What it felt at its last think, which wakes a paced sleeper: format 8.)
     m.nap_last.ck(c);
@@ -539,6 +547,7 @@ fn read_brain(sim: &Sim, data: &[u8]) -> Result<MindBrain, String> {
     if n < 0 || n as usize != data.len() - c.pos { return Err("brain section: length doesn't match".into()); }
     let mut b = MindBrain::new();
     b.bounded.ck(&mut c);
+    switches_ck(&mut b.forage, &mut c);
     let mut has = false; has.ck(&mut c);
     if has {
         let mut p = Patches::default();

@@ -137,7 +137,7 @@ fn extra_sections_round_trip() {
 
 use fv_wildlife::brain::MindBrain;
 
-fn mind_start(seed: u64) -> (Sim, MindBrain) {
+fn mind_start(seed: u64, trials: &[&str]) -> (Sim, MindBrain) {
     let mut s = Sim::new(seed, 60, 60);
     s.sw.open_edge = true;
     let (w, h) = (s.valley.width_cm(), s.valley.height_cm());
@@ -151,7 +151,7 @@ fn mind_start(seed: u64) -> (Sim, MindBrain) {
         }
     }
     s.close_books();
-    let mut b = MindBrain::new();
+    let mut b = trials.iter().fold(MindBrain::new(), |b, t| b.trial(t));
     b.adopt(&s);
     (s, b)
 }
@@ -159,16 +159,20 @@ fn mind_start(seed: u64) -> (Sim, MindBrain) {
 fn mind_days(s: &mut Sim, b: &mut MindBrain, n: u32) { for _ in 0..n * DAY { s.step(b); } }
 
 #[test]
-fn run_with_minds_resumes_exactly() { minds_resume(21); }
+fn run_with_minds_resumes_exactly() { minds_resume(21, &[]); }
 
 /// Another valley: searched-out tiles, remembered rates, feeding grounds and searches too.
 #[test]
-fn another_run_with_minds_resumes_exactly() { minds_resume(23); }
+fn another_run_with_minds_resumes_exactly() { minds_resume(23, &[]); }
 
-fn minds_resume(seed: u64) {
+/// So does a trial: its switches are saved, and when each animal found a place empty and how long it holds that against the place.
+#[test]
+fn a_run_with_minds_that_forage_from_hunger_resumes_exactly() { minds_resume(23, &["foodedible", "emptyfade", "harmwalk"]); }
+
+fn minds_resume(seed: u64, trials: &[&str]) {
     let (total, at) = (20, 7);
     let t0 = std::time::Instant::now();
-    let (mut s, mut b) = mind_start(seed);
+    let (mut s, mut b) = mind_start(seed, trials);
     mind_days(&mut s, &mut b, at);
     // Mid-day too, so meals, walks and buffered senses are under way.
     for _ in 0..DAY / 3 + 11 { s.step(&mut b); }
@@ -178,6 +182,7 @@ fn minds_resume(seed: u64) {
     let load_s = t_save.elapsed().as_secs_f64();
     assert_eq!(r.state_hash(), s.state_hash());
     assert_eq!(save::minds_hash(&rb), save::minds_hash(&b));
+    assert_eq!(rb.differs(), b.differs());
     assert_eq!(save::save_run(&r, &rb), x, "save(load(x)) == x");
 
     // The unbroken run goes on; the loaded one goes on beside it.
@@ -196,7 +201,7 @@ fn minds_resume(seed: u64) {
 
 #[test]
 fn damaged_brain_sections_are_refused() {
-    let (mut s, mut b) = mind_start(22);
+    let (mut s, mut b) = mind_start(22, &[]);
     mind_days(&mut s, &mut b, 1);
     let x = save::save_run(&s, &b);
     assert!(save::load_run(&x).is_ok());
@@ -228,7 +233,7 @@ fn the_save_format_is_named_and_goes_up_with_the_layout() {
     let mut b = MindBrain::new();
     b.adopt(&s);
     let data = save::brain_bytes(&b);
-    assert_eq!((save::BRAIN_FORMAT, data.len()), (11, 1422), "what a mind saves has changed: raise the format number");
+    assert_eq!((save::BRAIN_FORMAT, data.len()), (12, 1445), "what a mind saves has changed: raise the format number");
     // (The format is the section's first number, a zig-zag varint: one byte while it is under 64.)
     assert_eq!(data[0] as i64, save::BRAIN_FORMAT * 2);
     let mut old = data.clone();

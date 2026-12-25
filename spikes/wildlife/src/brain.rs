@@ -756,8 +756,7 @@ pub struct MindBrain {
     /// appetite every edible kind answers it, so the desperate floors, `knows_way` and the found-empty notes see an animal's foods),
     /// `emptyfade` (`Config::empty_fade`: a found-empty note is a doubt that fades, seeded at `fv_mind_lab::wild::sim::EF_SEED`; per-kind
     /// lengths in `Mind::fade_kind`) and `harmwalk` (`Config::harm_walk`: a need past its old cap isn't dropped by tiredness, and a mind
-    /// that can do nothing sleeps). Not saved: a loaded run is the game's animals until `set_forage` (nor is `empty_fade`'s mind state,
-    /// `empty_at`, `fade_h`, `fade_kind`: after a load the notes count as just made and the lengths start from the seeds).
+    /// that can do nothing sleeps). Saved with what each mind has learnt of its empty places, so a trial goes on as itself.
     pub(crate) forage: Forage,
     /// Bounds for pruning the full sense's patch scan (perf; never saved, rebuilt when missing).
     bounds: Bounds,
@@ -818,11 +817,6 @@ impl MindBrain {
             _ => panic!("no trial called {name}: only `unbounded`, `foodedible`, `emptyfade`, `harmwalk`"),
         }
         self
-    }
-    /// Set the foraging trials on these animals and every living mind (after a load, which doesn't keep them).
-    pub fn set_forage(&mut self, forage: Forage) {
-        self.forage = forage;
-        for w in &mut self.minds { let c = &mut w.mind.cfg; c.food_by_edible = forage.food_by_edible; c.empty_fade = forage.empty_fade.then_some(fv_mind_lab::wild::sim::EF_SEED); c.harm_walk = forage.harm_walk; }
     }
     /// How these animals differ from the game's: to be printed at the top of any result.
     pub fn differs(&self) -> &'static str {
