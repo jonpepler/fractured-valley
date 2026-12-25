@@ -184,3 +184,29 @@ fn dead_rabbits_are_gone_within_days() {
     assert!((9..=12).contains(&got[2]) && got[3] > 2 * got[2], "{got:?}");
     assert!((5..=8).contains(&got[4]) && (4..=8).contains(&got[5]), "a small body goes by the same share a day, not at one meal: {got:?}");
 }
+
+/// Known gap, expected to fail (`fv-soak/known-gaps/wo26-wildlife.tsv`): a body frozen hard lasts longer than a soft one. January 1963 froze
+/// bodies through and laid 12-35 cm of snow on them, and here crows and the rest take as much of one as in a mild month.
+#[test]
+#[should_panic(expected = "a frozen body goes as fast as a soft one")]
+fn frozen_bodies_last_longer_than_soft_ones() {
+    use fv_wildlife::{climate::Winter, units::{Mass, Sub, DAY}, world::RABBIT_BODY};
+    // Days until a dead hare laid out on 5 January 1963 is gone.
+    let lasts = |winter: Winter| {
+        let mut s = Sim::new(5, 60, 60);
+        s.sw.winter = winter;
+        for t in &mut s.valley.tiles { t.rabbits = 0; }
+        s.tick += 369 * DAY;
+        s.set_snow();
+        let id = s.valley.add_carcass(10_000, 10_000, RABBIT_BODY, 0, s.tick, true, s.tick, Mass::of(Sub::Lean, 950_000));
+        s.close_books();
+        let mut nobody = fv_wildlife::brain::MindBrain::new();
+        let mut d = 0;
+        while s.valley.carcasses.iter().any(|c| c.id == id) && d < 400 { for _ in 0..DAY { s.step(&mut nobody); } d += 1; }
+        d
+    };
+    let (hard, mild) = (lasts(Winter::Lyneham), lasts(Winter::None));
+    println!("a dead hare from 5 January: gone in {hard} days in 1963's frost, {mild} in a mild winter");
+    assert!((10..400).contains(&mild), "the body is fed on at all");
+    assert!(hard > mild, "a frozen body goes as fast as a soft one: {hard} days and {mild}");
+}
