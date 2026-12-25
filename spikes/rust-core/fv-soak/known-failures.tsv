@@ -49,3 +49,5 @@ grass_of_any_size_burns_in_proportion_to_what_is_left	native-only	(matches no so
 a_burning_scrap_of_grass_stays_warm	meta_scrap	lit: true	engine (bug 65: a scrap of grass burns at a full tuft's rate)	(fv-soak scraps N)	65	2026-12-25
 a_burning_scrap_of_grass_stays_warm	meta_scrap	surface -|lit: false	engine (bug 65: a scrap of grass burns at a full tuft's rate), or 57 (grass burnt away in one tick)	(fv-soak scraps N)	65	2026-12-25
 a_burning_scrap_of_grass_stays_warm	meta_scrap	solid [0, |lit: false	engine (bug 65: a scrap of grass burns at a full tuft's rate), or 57 (grass burnt away in one tick)	(fv-soak scraps N)	65	2026-12-25
+water_below_freezing_stays_liquid	water_unfrozen	below freezing|in normal air, flame out|solid: [Mass(0), |lit: true	engine (ruled 22:28: add freezing)	runs/host-p8/repros/2026-12-25-water-unfrozen-lit-grass-seed6335985	11	2026-12-25
+a_burning_scrap_of_grass_stays_warm	water_unfrozen	below freezing|in normal air, flame out|lit: true|!solid: [Mass(0), 	engine (bug 65: a scrap of grass burns at a full tuft's rate)	runs/host-p7/repros/2026-12-25-water-unfrozen-cell-seed6251580	65	2026-12-25

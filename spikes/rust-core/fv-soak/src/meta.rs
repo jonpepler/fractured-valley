@@ -18,6 +18,18 @@ use fv_core::substance::*;
 use fv_core::units::Temperature;
 use fv_wasm::sandbox::Sandbox;
 
+/// A sandbox whose phase clock says nothing when it is dropped (each world's
+/// line would bury the round's own summary).
+struct Quiet(Sandbox);
+impl std::ops::Deref for Quiet { type Target = Sandbox; fn deref(&self) -> &Sandbox { &self.0 } }
+impl std::ops::DerefMut for Quiet { fn deref_mut(&mut self) -> &mut Sandbox { &mut self.0 } }
+impl Drop for Quiet {
+    fn drop(&mut self) {
+        #[cfg(feature = "phase-timing")]
+        { self.0.sim_mut().clock.ticks = 0; }
+    }
+}
+
 /// 5 K: what a couple of ticks' head start can explain for a cell in the
 /// same sun and air (the twig bug differed by ~400 K).
 pub const PLACE_TOL_MK: i64 = 5_000;
@@ -66,9 +78,9 @@ pub fn check_placement(p: &Placement) -> Result<(), String> {
     // A: present from Sim::new.
     let mut wa = base.clone();
     wa.set(x, y, z, piece);
-    let mut a = Sandbox::from_sim(Sim::new(wa, Sky::afternoon()));
+    let mut a = Quiet(Sandbox::from_sim(Sim::new(wa, Sky::afternoon())));
     // B: put in after k ticks, booked exactly as Command::Put books an edit.
-    let mut b = Sandbox::from_sim(Sim::new(base, Sky::afternoon()));
+    let mut b = Quiet(Sandbox::from_sim(Sim::new(base, Sky::afternoon())));
     b.step(p.k as u32);
     {
         let sim = b.sim_mut();
@@ -147,7 +159,7 @@ pub fn twin_means(n: u16, seed: u32, at: [u16; 3], substance: u8, mg: u32, twin:
         w.set(at[0] as usize, at[1] as usize, at[2] as usize, piece);
         let mut sim = Sim::new(w, sky);
         if flip { sim.flow.wind_mean[0] = -sim.flow.wind_mean[0] }
-        let mut s = Sandbox::from_sim(sim);
+        let mut s = Quiet(Sandbox::from_sim(sim));
         let mut sum = 0i64;
         for i in 1..=ticks {
             s.step(1);
@@ -181,7 +193,7 @@ pub fn twin_fire(n: u16, seed: u32, corner: [u16; 2], light: [u16; 2], hold: u16
         let mut sim = Sim::new(w, sky);
         if fx { sim.flow.wind_mean[0] = -sim.flow.wind_mean[0] }
         if fy { sim.flow.wind_mean[1] = -sim.flow.wind_mean[1] }
-        let mut s = Sandbox::from_sim(sim);
+        let mut s = Quiet(Sandbox::from_sim(sim));
         let (lx, ly) = place(corner[0] + light[0], corner[1] + light[1]);
         for i in 0..ticks {
             if i < hold { s.heat(lx as i32, ly as i32, 5, 500); }
@@ -248,7 +260,7 @@ pub fn twin_strip(seed: u32, len: u16, wide: u16, moist: i64, wind: i64, ticks: 
         let mut sim = Sim::new(w, sky);
         let v = if flip { -wind } else { wind };
         sim.flow.wind_mean = if along_y { [0, v] } else { [v, 0] };
-        let mut s = Sandbox::from_sim(sim);
+        let mut s = Quiet(Sandbox::from_sim(sim));
         let mut out = vec![];
         for t in 1..=ticks {
             if t <= 20 { for j in 0..wide as usize { let (x, y) = at(0, j); s.heat(x as i32, y as i32, 4, 500); } }
@@ -362,7 +374,7 @@ fn burn_scrap(p: &Scrap) -> Result<(), String> {
     let ambient = w.ambient.celsius_f64();
     let mut sim = Sim::new(w, if p.night { Sky::NIGHT } else { Sky::afternoon() });
     sim.flow.wind_mean = [p.wind, 0];
-    let mut s = Sandbox::from_sim(sim);
+    let mut s = Quiet(Sandbox::from_sim(sim));
     // The last tick it was wet: dew too, and the smoke's own steam.
     let mut wet = 0;
     // How much colder than the air it is, past what's explained: surface, core.
