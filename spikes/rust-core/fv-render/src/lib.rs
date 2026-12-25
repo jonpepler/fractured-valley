@@ -447,6 +447,8 @@ struct Globals {
     wind: [f32; 4],
     /// The light pass: colours from the sun's height (light.wgsl `Look`).
     look: look::Look,
+    /// The sky's light on far land lit by shares (light.wgsl `Far`).
+    far: [[f32; 4]; 5],
 }
 
 /// The sprites of one frame, sorted into the passes that draw them.
@@ -977,7 +979,7 @@ impl Renderer {
         let globals = Globals {
             origin: [0; 2], native_size: [self.width, self.height], out_size: [self.width, self.height], scale: 1, tick: 0,
             inv_exposure: 1.0, day: 1.0 - look::nightness(sky), depth_div: 1.0, encode_srgb: !self.out_format.has_srgb_suffix() as u32,
-            outline: [0.0; 4], light_curve: self.light_curve, depth_off: 0.0, section: [0; 2], wind: [0.0; 4], look,
+            outline: [0.0; 4], light_curve: self.light_curve, depth_off: 0.0, section: [0; 2], wind: [0.0; 4], look, far: far_light(sky).gpu(),
         };
         self.queue.write_buffer(&self.globals, 0, bytemuck::bytes_of(&globals));
         let views = [&colour, &flames, &bloom].map(|t| t.create_view(&Default::default()));
@@ -1152,6 +1154,7 @@ impl Renderer {
                 let t = (view.tick % 72_000) as f32 * TICK_SECONDS + self.time_offset_s;
                 if self.wind_speed() > 0.0 { [w.xy[0], w.xy[1], w.gust.clamp(0.0, 1.0), t] } else { [0.0; 4] }
             },
+            far: far_light(&self.sky).gpu(),
         };
         self.queue.write_buffer(&self.globals, 0, bytemuck::bytes_of(&globals));
 
@@ -2033,7 +2036,7 @@ fn block_sprites(blocks: &[Block], far: Option<(&[fv_draw::far_light::Shares], &
         let sprite = Sprite {
             cell: [b.at[0], b.at[1], b.at[2], flags | pattern << 8 | (b.size.max(1) as i32) << 16],
             albedo: [albedo[0], albedo[1], albedo[2], shown_left(c, plant.is_some())],
-            light: [light[0], light[1], light[2], open_sky],
+            light: match far { Some((s, _)) => far_sprite_light(&s[i], open_sky > 0.0), None => [light[0], light[1], light[2], open_sky] },
             glow: [glow[0], glow[1], glow[2], c.glow.iter().sum()],
             mirror: [mirror[0], mirror[1], mirror[2], reflect],
             // A tuft block is as full as its plants on average (a solid's
@@ -2227,6 +2230,13 @@ impl BlockGroups {
             self.chunks.insert(c, ChunkBuf { buf, solid: solid as u32, tufts: tufts as u32 });
         }
     }
+}
+
+/// A far block's `Sprite::light`: its shares as sent, and its faces and
+/// whether it's wet in w, below 0 (shader.wgsl `far_lit`): the shader
+/// lights it with the sky each frame.
+fn far_sprite_light(s: &fv_draw::far_light::Shares, wet: bool) -> [f32; 4] {
+    [s.sun as f32, s.sky as f32, s.moon as f32, -(1.0 + (s.faces & 63) as f32 + if wet { 64.0 } else { 0.0 })]
 }
 
 /// The far land's light from the sim's `sky` (`fv_draw::far_light`).

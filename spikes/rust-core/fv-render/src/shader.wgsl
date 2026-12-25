@@ -401,6 +401,33 @@ fn cover_bump(v: VOut, p: vec2<i32>, q: vec2<i32>) -> CoverPx {
     return out;
 }
 
+// Far land lit by shares (lib.rs `far_sprite`): its light is the shares
+// times the sky now, as fv_draw::far_light::FarLight::lit sums it (keep in
+// step). `light.w` is −(1 + faces + 64 × wet): faces 1 +x, 2 −x, 4 +y,
+// 8 −y, 16 top, 32 porous; light.xyz the sun's, sky's and moon's shares
+// as sent (0 … 255, the square root of the share).
+fn far_cos(d: vec3<f32>, faces: u32) -> f32 {
+    if d.z <= 0.0 { return 0.0; }
+    if (faces & 32u) != 0u { return select(0.0, d.z, (faces & 16u) != 0u); }
+    var c = 0.0;
+    if (d.x > 0.0) && ((faces & 1u) != 0u) { c = c + d.x; } else if (d.x < 0.0) && ((faces & 2u) != 0u) { c = c - d.x; }
+    if (d.y > 0.0) && ((faces & 4u) != 0u) { c = c + d.y; } else if (d.y < 0.0) && ((faces & 8u) != 0u) { c = c - d.y; }
+    if (faces & 16u) != 0u { c = c + d.z; }
+    return c;
+}
+
+fn far_lit(q: vec3<f32>, faces: u32) -> vec3<f32> {
+    let r = q / 255.0;
+    let s = r * r;
+    let f = g.far;
+    let t = select(1.0, f.to_sun.w, (faces & 32u) != 0u);
+    let bounce = f.sun.w;
+    let cs = far_cos(f.to_sun.xyz, faces);
+    let cm = far_cos(f.to_moon.xyz, faces);
+    let l = t * (f.sun.rgb * (cs * s.x + bounce) + f.sky.rgb * s.y);
+    return l + t * f.moon.rgb * (cm * s.z + bounce);
+}
+
 @vertex
 fn vs_sprite(@builtin(vertex_index) vi: u32, inst: Inst) -> VOut {
     var corners = array<vec2<f32>, 6>(vec2(0., 0.), vec2(1., 0.), vec2(0., 1.), vec2(1., 0.), vec2(1., 1.), vec2(0., 1.));
@@ -432,6 +459,10 @@ fn vs_sprite(@builtin(vertex_index) vi: u32, inst: Inst) -> VOut {
     out.anchor = anchor;
     out.albedo = inst.albedo;
     out.light = inst.light;
+    if inst.light.w < 0.0 {
+        let k = u32(round(-inst.light.w)) - 1u;
+        out.light = vec4<f32>(far_lit(inst.light.xyz, k & 63u), f32(k >> 6u));
+    }
     out.glow = inst.glow;
     out.mirror = inst.mirror;
     out.living = inst.living;

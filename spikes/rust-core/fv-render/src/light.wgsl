@@ -49,6 +49,20 @@ struct Look {
     adapt: vec4<f32>,
 };
 
+// The sky's light on far land lit by shares (fv_draw::far_light::FarLight::gpu,
+// from the sim's `Sky`; shader.wgsl `far_lit`).
+struct Far {
+    // Sunlight on a face square to it, W/m² per band; w = the light bounced round about, as a share.
+    sun: vec4<f32>,
+    // Toward the sun (unit); w = how much more a tuft catches.
+    to_sun: vec4<f32>,
+    // Skylight an open top catches, W/m² per band.
+    sky: vec4<f32>,
+    // Moonlight (and the twilight) on a face square to it; toward the moon.
+    moon: vec4<f32>,
+    to_moon: vec4<f32>,
+};
+
 struct Globals {
     // Camera offset added to every sprite anchor, in native pixels.
     origin: vec2<i32>,
@@ -80,6 +94,7 @@ struct Globals {
     // in seconds its waves run on. All 0: nothing sways.
     wind: vec4<f32>,
     look: Look,
+    far: Far,
 };
 
 @group(0) @binding(0) var<uniform> g: Globals;
