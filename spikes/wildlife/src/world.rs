@@ -470,8 +470,12 @@ impl Valley {
     /// One day's plant, field and decay update, run at midnight of day-of-year `doy` in `year`.
     pub fn day(&mut self, year: u32, doy: u32) {
         let s = SEASON[month_of(doy)];
-        // Mast years: a seeded factor per year (0..2000 per mille), the same over the valley.
+        // The year's seed, in thousandths of an average crop: the trees' and the ground plants' apart, since grass and weeds set seed in years
+        // when beech and oak fail. The trees swing from nothing to double [U: beech is more often near nothing or full; how often it fails is
+        // still to be sourced], the ground plants by half either way, as the fruit does [U]. (One draw once cut all seed alike: in a year of
+        // 4 %, 143 great tits on 6 November were 33 by 4 February.)
         let mast = (hash(self.seed, year as u64, 0, 0x3a57) % 2001) as i64;
+        let ground_seed = 500 + (hash(self.seed, year as u64, 0, 0x6ea5) % 1001) as i64;
         let crop = 500 + (hash(self.seed, year as u64, 0, 0xf217) % 1001) as i64;
         let autumn = (270..330).contains(&doy);
         let mut sun = 0i64; let mut heat = 0i64; let mut air = self.air;
@@ -521,7 +525,8 @@ impl Valley {
                 let b = t.veg[k];
                 let g = if k == Tissue::Seed as usize {
                     // Seed and mast set in September and October, in proportion to the year.
-                    if (244..305).contains(&doy) { cap * mast / 1000 / 61 } else { 0 }
+                    let year = if t.hab == Habitat::Wood { mast } else { ground_seed };
+                    if (244..305).contains(&doy) { cap * year / 1000 / 61 } else { 0 }
                 } else if k == Tissue::Fruit as usize {
                     // Fruit sets in August and September, in proportion to the year's crop.
                     if (FRUIT_FROM_D..FRUIT_TO_D).contains(&doy) { cap * crop / 1000 / (FRUIT_TO_D - FRUIT_FROM_D) as i64 } else { 0 }

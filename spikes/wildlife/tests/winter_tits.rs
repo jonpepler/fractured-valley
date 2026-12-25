@@ -129,3 +129,24 @@ fn a_great_tit_settles_for_the_best_there_is() {
     assert!(hours > 5. && s.animals[0].condition() > 500, "fed {hours} h a day, fat {}", s.animals[0].condition());
     assert_eq!((s.mass_gap(), s.energy_gap()), (0, 0));
 }
+
+/// In a year when the beeches and oaks fail, grass and weeds still set seed, and the wood does not. (One draw a year once cut all seed alike:
+/// in valley seed 5, whose first year is 4 % of an average one, 143 great tits on 6 November were 33 by 4 February.)
+#[test]
+fn grass_seed_does_not_fail_with_the_beech_mast() {
+    use fv_wildlife::world::Habitat;
+    // (Seed 1's first year is an average one for trees, 985 per mille; seed 5's is 43.)
+    let set = |seed: u64, hab: Habitat| {
+        let mut s = Sim::new(seed, 24, 24);
+        for t in &mut s.valley.tiles { t.hab = hab; t.veg = [0; 6]; }
+        s.close_books();
+        let mut b = MindBrain::new();
+        while s.day() < 306 { s.step(&mut b); }
+        s.valley.tiles.iter().map(|t| t.veg[4]).sum::<i64>() / 1_000
+    };
+    let (poor, average) = (set(5, Habitat::Meadow), set(1, Habitat::Meadow));
+    let (poor_wood, average_wood) = (set(5, Habitat::Wood), set(1, Habitat::Wood));
+    println!("seed in November: meadow {poor} g and {average} g, wood {poor_wood} g and {average_wood} g");
+    assert!(poor * 3 >= average && average * 3 >= poor, "grass and weed seed fail with the trees: {poor} g against {average}");
+    assert!(poor_wood * 10 < average_wood, "the trees' crop did not fail: {poor_wood} g against {average_wood}");
+}
