@@ -973,7 +973,7 @@ impl MindBrain {
                 seen.push(e);
             }
         }
-        Sense { tick: sim.tick, seed: sim.seed, body, seen, cues: vec![], alarms: vec![], smell: vec![] }
+        Sense { tick: sim.tick, seed: sim.seed, body, seen, cues: vec![], alarms: vec![], smell: vec![], worth: None }
     }
 
     /// The sense for a think: the creatures of `s` (the same sighting, so "approaching" holds),
