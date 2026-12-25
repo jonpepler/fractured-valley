@@ -691,8 +691,6 @@ pub struct Wild {
     pub sated: bool,
     /// The tick its body lay down to sleep, while asleep (for the night's consolidation).
     pub slept_from: Option<u32>,
-    /// When its mind last filed a day (`Mind::night`): once a day, however many long sleeps it has (`NIGHT_APART`).
-    pub filed: u32,
     /// Its sleep debt (ticks): a tick for each it is awake, two paid back for each asleep
     /// (`SLEEP_DEBT_FULL`).
     pub awake: u32,
@@ -719,11 +717,9 @@ pub struct Wild {
 /// How much fuller (per mille of the gut) a sated animal feels than its gut is [U].
 pub const SATED_BAND: i64 = 100;
 /// A sleep at least this long is a night: on waking, the mind consolidates the day
-/// (`Mind::night`), as the mind lab's stand-in world does after 3 hours asleep (`wild::bridge`).
+/// (`Mind::night`), as the mind lab's stand-in world does after 3 hours asleep (`wild::bridge`). How much it forgets goes by the time since
+/// it last did so, not by how often (`mind::Config::night_fade`): roe sleep in two bouts a day, and would forget twice as fast.
 pub const NIGHT_MIN_TICKS: u32 = 3 * 3600 / TICK_S as u32;
-/// The least between two days filed: 18 h. (Roe sleep in two long bouts, about 12 h apart, and filed the day at both: their memories faded, and
-/// their places were pruned, twice as fast as meant.)
-pub const NIGHT_APART: u32 = 18 * 3600 / TICK_S as u32;
 
 /// The brain that runs every animal through its own mind.
 pub struct MindBrain {
@@ -787,6 +783,8 @@ pub(crate) fn settings(c: &mut ml::Config, bounded: bool, forage: Forage, sp: u8
     c.place_cap_hard = bounded;
     c.rest_here = true;
     c.sleep_debt = true;
+    // (A day's forgetting for a day, however many bouts it slept in.)
+    c.night_fade = Some(DAY);
     c.forage = Some(forage_of(sp));
     c.own_cell = true;
     c.sleep_pace = Some(SLEEP_PACE);
@@ -844,7 +842,7 @@ impl MindBrain {
         m.every = EVERY[a.sp as usize];
         m.phase = (r >> 32) as u32 % m.every;
         let pos = self.minds.partition_point(|w| w.id < id);
-        self.minds.insert(pos, Wild { id, mind: m, last_seen: vec![], eating: None, sated: false, slept_from: None, filed: 0, awake: 0, roosting: false, fed: vec![], lately: vec![], quest: None, caches: vec![] });
+        self.minds.insert(pos, Wild { id, mind: m, last_seen: vec![], eating: None, sated: false, slept_from: None, awake: 0, roosting: false, fed: vec![], lately: vec![], quest: None, caches: vec![] });
     }
 
     fn grid_dims(sim: &Sim) -> (i32, i32) { (sim.valley.width_cm() / GRID_CM + 1, sim.valley.height_cm() / GRID_CM + 1) }
@@ -1573,13 +1571,13 @@ impl Brain for MindBrain {
         { let w = &mut self.minds[k]; w.awake = if matches!(a.intent, Intent::Sleep) { w.awake.saturating_sub(2) } else { (w.awake + 1).min(SLEEP_DEBT_FULL * 2) }; }
         match (matches!(a.intent, Intent::Sleep), self.minds[k].slept_from) {
             (true, None) => self.minds[k].slept_from = Some(sim.tick),
-            (false, Some(t)) => { self.minds[k].slept_from = None; night = sim.tick - t >= NIGHT_MIN_TICKS && sim.tick.saturating_sub(self.minds[k].filed) >= NIGHT_APART; }
+            (false, Some(t)) => { self.minds[k].slept_from = None; night = sim.tick - t >= NIGHT_MIN_TICKS; }
             _ => {}
         }
         self.minds[k].mind.life_h = self.felt_h.clamp(0, u16::MAX as i64) as u16;
         let due = night || self.minds[k].mind.due(&s);
         if due { self.full_sense(sim, i, k, &mut s); self.food_seen = s.seen.iter().any(|e| e.available); }
-        if night { self.minds[k].mind.night(&s); self.minds[k].filed = sim.tick; self.nights += 1; }
+        if night { self.minds[k].mind.night(&s); self.nights += 1; }
         // (A woken mind thinks now: `live` thinks only when `due`, and nothing else may be due.)
         if night && !self.minds[k].mind.due(&s) { self.minds[k].mind.procs.wake = true; }
         let w = &mut self.minds[k];
@@ -2019,9 +2017,9 @@ mod mind_inputs_tests {
         assert_eq!(after_mother(HARE_I, species::HARE.wean_d + 5), 0, "a weaned leveret is walked after its mother");
         assert!(after_mother(ROE_I, species::ROE.wean_d + 5) > 0, "a fawn still follows its mother");
     }
-    /// Every kind of animal files its day once a day, one that sleeps in two long bouts too.
+    /// Every kind of animal forgets one night's worth a day, one that sleeps in two long bouts too.
     #[test]
-    fn every_animal_files_its_day_once_a_day() {
+    fn every_animal_forgets_one_night_a_day() {
         for sp in [ROE_I, HARE_I, FOX_I, TIT_I] {
             let mut s = Sim::new(4, 60, 60);
             let c = s.valley.width_cm() / 2;
@@ -2030,8 +2028,9 @@ mod mind_inputs_tests {
             let mut b = MindBrain::new();
             b.adopt(&s);
             for _ in 0..12 * DAY { s.step(&mut b); }
-            println!("{}: {} days filed in 12", ALL[sp as usize].name, b.nights);
-            assert!((10..=13).contains(&b.nights), "{}: {} days filed in 12", ALL[sp as usize].name, b.nights);
+            let nights = b.minds[0].mind.nights;
+            println!("{}: {} long sleeps in 12 days, {nights} nights' worth forgotten", ALL[sp as usize].name, b.nights);
+            assert!((11..=12).contains(&nights), "{}: {nights} nights' worth in 12 days", ALL[sp as usize].name);
         }
     }
 
