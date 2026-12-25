@@ -2,13 +2,15 @@
 # posed, coloured and sized for its films). It is its own workspace, built on
 # the wildlife and mind-lab spikes as well as rust-core's crates, so it has its
 # own workflow: a push to any of them starts it, and it takes a minute.
+# The showcase's unit tests (WO32, fv-showcase: the moon's path and light) run
+# here too, as the showcase is a workspace built on the same crates.
 name: figure-lab
 
 on:
   workflow_dispatch:
   push:
     branches: [main]
-    paths: ['spikes/rust-core/**', '!spikes/rust-core/fv-soak/**', '!spikes/rust-core/fv-showcase/**', '!spikes/rust-core/web/**', 'spikes/wildlife/**', 'spikes/mind-lab/**', '.github/workflows/figure-lab.yml']
+    paths: ['spikes/rust-core/**', '!spikes/rust-core/fv-soak/**', '!spikes/rust-core/web/**', 'spikes/wildlife/**', 'spikes/mind-lab/**', '.github/workflows/figure-lab.yml']
 
 env:
   CARGO_TERM_COLOR: always
@@ -22,8 +24,13 @@ jobs:
         run: rustup toolchain install stable --profile minimal
       - uses: Swatinem/rust-cache@v2
         with:
-          workspaces: spikes/rust-core/fv-figure-lab
+          workspaces: |
+            spikes/rust-core/fv-figure-lab
+            spikes/rust-core/fv-showcase
           key: figure-lab
       - name: fv-figure-lab tests (no graphics adapter needed)
         working-directory: spikes/rust-core/fv-figure-lab
+        run: cargo test --release
+      - name: fv-showcase unit tests (no graphics adapter needed)
+        working-directory: spikes/rust-core/fv-showcase
         run: cargo test --release

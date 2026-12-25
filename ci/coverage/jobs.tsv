@@ -18,6 +18,7 @@ spikes/rust-core/fv-figure-lab	figure-lab.yml fv-figure-lab
 spikes/rust-core/fv-gpu	rust-core.yml fv-gpu
 spikes/rust-core/fv-plants	rust-core.yml fv-plants, rust-core.yml fv-weather, rust-core.yml small-crates-mac
 spikes/rust-core/fv-render	rust-core.yml fv-render
+spikes/rust-core/fv-showcase	figure-lab.yml fv-figure-lab
 spikes/rust-core/fv-rot	rust-core.yml fv-rot, rust-core.yml small-crates-mac
 spikes/rust-core/fv-sandbox	rust-core.yml run
 spikes/rust-core/fv-soak	repros.yml repros (ci/soak/repros.sh), soak.yml tests, soak.yml tests (ci/soak/repros.sh)
