@@ -97,8 +97,9 @@ fn run(sim: &mut Sim, bodies: &mut Bodies, days: u64, sleep: u64, walk: u64, mut
                 let goal = if bodies.list[0].pos[0] < (X0 + X1) / 2 { X1 } else { X0 };
                 assert_eq!(bodies.act(1, Act::WalkTo { goal: [goal, Y], speed: SPEED }, sim), None);
             }
-            if !should_walk && walking {
-                assert_eq!(bodies.act(1, Act::Stand, sim), Some(Outcome::Stopped));
+            // (He brakes first: `Body::next`.)
+            if !should_walk && walking && bodies.list[0].next.is_none() {
+                assert!(matches!(bodies.act(1, Act::Stand, sim), None | Some(Outcome::Stopped)));
             }
             // What the step will take for resting, from the state before it.
             let b = &bodies.list[0];
@@ -107,7 +108,7 @@ fn run(sim: &mut Sim, bodies: &mut Bodies, days: u64, sleep: u64, walk: u64, mut
             let store0 = b.store;
             sim.world.tick += 1;
             let outs = bodies.step(sim);
-            for (_, o) in &outs { assert!(matches!(o, Outcome::Arrived | Outcome::Interrupted), "{o:?}") }
+            for (_, o) in &outs { assert!(matches!(o, Outcome::Arrived | Outcome::Interrupted | Outcome::Stopped), "{o:?}") }
             let b = &bodies.list[0];
             let a = store0 - bmr - n - b.store;
             assert!(a >= 0, "day {day} tick {t}: negative activity {a}");

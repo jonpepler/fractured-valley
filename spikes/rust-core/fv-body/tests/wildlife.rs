@@ -192,6 +192,12 @@ fn each_posture_is_entered_held_and_left_with_exact_books_and_loads() {
             for _ in 0..5 { tick(&mut sim, &mut bodies, t); t += 1 }
             assert_eq!(bodies.act(id, Act::Posture(p), &mut sim), None);
             let mut outs = Vec::new();
+            // (Changed 24 Dec 2026: it used to stop dead, and settle from then.) It
+            // brakes first, from 0.8 m/s in a few ticks; then settles in exactly as
+            // many as before.
+            let mut brakes = 0;
+            while bodies.list[0].next.is_some() { outs.extend(tick(&mut sim, &mut bodies, t)); t += 1; brakes += 1; }
+            assert!((1..=4).contains(&brakes), "{brakes} ticks");
             let mut settled_at = None;
             for k in 0..60u32 {
                 let o = tick(&mut sim, &mut bodies, t);

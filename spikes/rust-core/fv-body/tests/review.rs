@@ -358,9 +358,15 @@ fn every_act_ends_in_an_outcome() {
     bodies.act(1, Act::WalkTo { goal: [5 * DM, 6 * DM], speed: mm_s(1_400) }, &mut sim);
     run(&mut sim, &mut bodies, 1, &mut out);
     assert_eq!(out.last().unwrap().2, Outcome::Interrupted);
-    assert_eq!(bodies.act(1, Act::Stand, &mut sim), Some(Outcome::Stopped));
+    // (Changed 24 Dec 2026: he used to stop dead and answer `Stopped` at once.)
+    // At a walk he brakes first: `Interrupted` at once, `Stopped` once he has, and
+    // nothing else.
+    assert_eq!(bodies.act(1, Act::Stand, &mut sim), None);
+    let n = out.len();
     run(&mut sim, &mut bodies, 1, &mut out);
     assert_eq!(out.last().unwrap().2, Outcome::Interrupted);
+    run(&mut sim, &mut bodies, 10, &mut out);
+    assert_eq!(out[n..].iter().map(|o| o.2.clone()).collect::<Vec<_>>(), [Outcome::Interrupted, Outcome::Stopped]);
     assert_eq!(bodies.act(1, Act::Eat { hand: 1 }, &mut sim), None);
     run(&mut sim, &mut bodies, 30, &mut out);
     let e = match &bodies.list[0].mode { Mode::Eat(e) => e.clone(), m => panic!("{m:?}") };

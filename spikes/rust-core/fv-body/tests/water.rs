@@ -227,6 +227,8 @@ fn it_can_choose_when() {
     for _ in 0..10 { sim.step(); bodies.step(&mut sim); }
     assert_eq!(bodies.act(1, Act::Relieve, &mut sim), Some(Outcome::Refused), "walking");
     bodies.act(1, Act::Stand, &mut sim);
+    // (He brakes first: `Body::next`.)
+    for _ in 0..20 { if bodies.list[0].mode == Mode::Stand { break } sim.step(); bodies.step(&mut sim); }
     assert_eq!(bodies.act(1, Act::Relieve, &mut sim), Some(Outcome::Relieved { mass: m }));
     let b = &bodies.list[0];
     assert_eq!((b.mode.clone(), b.bladder, b.urea, b.urge(), b.gap()), (Mode::Stand, 0, 0, 0, (0, 0)));

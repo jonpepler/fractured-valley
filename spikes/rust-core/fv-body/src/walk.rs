@@ -7,12 +7,14 @@
 //!   brakes, and it turns to face the way it goes at [`TURN`] at most, slowing
 //!   (or standing) while what it wants is behind it. Its feet step round as it
 //!   turns, at a standstill too ([`sweep`]).
-//!   Gaps (24 Dec 2026): whatever ends a walk but arriving (told to stand, eat,
-//!   drink or take; a wall in the way) still stops it at once from any speed,
-//!   its motion heat in its legs; it should brake first, or hit the wall. So do a
-//!   pounce (`wild::pounce`) and a take-off (`fly::start`), which should go from a
-//!   run; and those, and reaching, drinking and climbing, face what they go for at
-//!   once, up to half round, where the body should turn to it first. And
+//!   Told to stand, eat or do anything else but walk on, it brakes first, and
+//!   does it where it stops ([`stops_at`], [`Body::next`]). Gaps (24 Dec 2026, owner
+//!   WO24): a
+//!   wall in the way still stops it at once from any speed, its motion heat in
+//!   its legs, where it should brake or be hurt; a pounce (`wild::pounce`) or a
+//!   take-off (`fly::start`) starts from a stop however fast it was running; and
+//!   those, and reaching, drinking and climbing, face what they go for at once, up
+//!   to half round, where the body should turn to it first. And
 //!   one running swings wide of a way in beside it, so what sends it there
 //!   sends it to the opening first (`tests/turning.rs`).
 //! - Each tick it looks for footing in every column its way crosses
@@ -399,7 +401,9 @@ pub fn steer(b: &Body, goal: [i64; 2], speed: i64) -> ([i64; 2], [i64; 2], bool)
     let (dir, dist) = toward(here, goal, 1000);
     let v = [b.vel[0], b.vel[1]];
     // Tick by tick: v + (v − a) + (v − 2a) + … is no further than it has to go.
-    let near = isqrt((BRAKE as i128).pow(2) / 4 + 2 * BRAKE as i128 * dist as i128) as i64 - BRAKE / 2;
+    // (Only stopping, not coming to a place, it has none to spare: `stops_at`.)
+    let brake = if b.next.is_some() { GRIP } else { BRAKE };
+    let near = isqrt((brake as i128).pow(2) / 4 + 2 * brake as i128 * dist as i128) as i64 - brake / 2;
     // (The cosine, ‰, to the nearest: both headings are rounded, so they are
     // rarely quite 1000 long.)
     let long = isqrt(b.facing.iter().map(|q| (q * q) as i128).sum::<i128>() * dir.iter().map(|q| (q * q) as i128).sum::<i128>()).max(1) as i64;
@@ -448,6 +452,17 @@ pub fn reach(b: &Body, along: i64, across: i64) -> [i64; 2] {
     let d = over_ground(b);
     let all = travel(b, d).max(1);
     [d as i128 * 1_000_000 - b.turn as i128 * across as i128, b.turn as i128 * along as i128].map(|q| div(q, 1000 * all as i128).clamp(-1000, 1000) as i64)
+}
+
+/// Where a walking body can stop, braking with all its grip from the next tick on;
+/// `None` if it is slow enough to stop at once, within its grip.
+pub fn stops_at(b: &Body) -> Option<[i64; 2]> {
+    let v = isqrt((b.vel[0] as i128).pow(2) + (b.vel[1] as i128).pow(2)) as i64;
+    if v <= GRIP { return None }
+    // (v − a) + (v − 2a) + … as `steer` slows it.
+    let on = v - GRIP;
+    let way = on as i128 * (on + GRIP) as i128 / (2 * GRIP as i128);
+    Some([0, 1].map(|k| b.pos[k] + div(b.vel[k] as i128 * way, v as i128) as i64))
 }
 
 /// The speed its stride is for: the one it goes at, up to the one asked for

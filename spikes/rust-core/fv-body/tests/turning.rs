@@ -286,3 +286,125 @@ fn a_turn_cut_short_is_put_right_at_once() {
         }
     }
 }
+
+/// Told to do something else on the move, a body brakes within its grip and does
+/// it where it stops: a hare at 9 m/s, a man at a walk and a run, a roe. Told to
+/// walk on instead, it does; asked twice, it does the last. A save in the middle
+/// goes on the same.
+#[test]
+fn it_brakes_before_it_does_anything_else() {
+    let mut sim = field(1_000 / 4);
+    let graze = wild::Posture::Graze;
+    for (what, build, speed, act, end) in [
+        ("a hare running", Build::HARE, 19_000, Act::Stand, Outcome::Stopped),
+        ("a man walking", Build::MAN, 1_400, Act::Stand, Outcome::Stopped),
+        ("a man running", Build::MAN, 6_000, Act::Posture(wild::Posture::Sit), Outcome::Posed(wild::Posture::Sit)),
+        ("a roe running", Build::DEER, 9_000, Act::Posture(graze), Outcome::Posed(graze)),
+        ("a tit hopping", Build::GREAT_TIT, 500, Act::Stand, Outcome::Stopped),
+    ] {
+        let mut bodies = at(build, 10, 100);
+        let go = Act::WalkTo { goal: [230 * DM, 100 * DM], speed: mm_s(speed) };
+        bodies.act(1, go, &mut sim);
+        let run = |sim: &mut Sim, bodies: &mut Bodies, n: usize| { let mut o = Vec::new(); for _ in 0..n { sim.world.tick += 1; o.extend(bodies.step(sim).into_iter().map(|o| o.1)) } o };
+        run(&mut sim, &mut bodies, if speed > 10_000 { 30 } else { 40 });
+        // (The hare is still speeding up: there is no room here for 19 m/s.)
+        let v = bodies.list[0].vel[0];
+        assert!(v > GRIP, "{what}: only {v}");
+        // Asked twice, the last counts.
+        assert_eq!(bodies.act(1, Act::Posture(if build.quad().is_some() { wild::Posture::Bedded } else { wild::Posture::Kneel }), &mut sim), if build.wing().is_some() { Some(Outcome::Refused) } else { None }, "{what}");
+        assert_eq!(bodies.act(1, act.clone(), &mut sim), None, "{what}");
+        let (from, mut was, mut seen, mut ticks) = (bodies.list[0].pos[0], v, Vec::new(), 0);
+        let mut copy = save::decode(&save::encode(&bodies)).unwrap();
+        while bodies.list[0].next.is_some() {
+            seen.extend(run(&mut sim, &mut bodies, 1));
+            sim.world.tick -= 1;
+            run(&mut sim, &mut copy, 1);
+            // (The two share a world, so not their warmth.)
+            let of = |b: &Bodies| { let b = &b.list[0]; (b.pos, b.vel, b.facing, b.mode.clone(), b.next.clone(), b.gait, b.phase) };
+            assert_eq!(of(&copy), of(&bodies), "{what}: saved while braking");
+            let b = &bodies.list[0];
+            assert_eq!(b.gap(), (0, 0));
+            // (Its last step in ends standing.)
+            let most = if b.next.is_some() { GRIP + 2 } else { 2 * GRIP };
+            assert!(was - b.vel[0] <= most && b.vel[0] <= was, "{what}: from {was} to {}", b.vel[0]);
+            was = b.vel[0];
+            ticks += 1;
+            assert!(ticks < 80, "{what} never stopped");
+        }
+        // It stopped where its grip takes it, less the tick it moves on by slower.
+        let (went, need) = (bodies.list[0].pos[0] - from, v as i128 * v as i128 / (2 * GRIP as i128));
+        eprintln!("{what}: from {:.1} m/s in {:.2} s and {:.2} m", v as f64 * 20.0 / 1e6, ticks as f64 / 20.0, went as f64 / 1e6);
+        assert!((went as i128) <= need && went as i128 >= need - v as i128 / 2 - GRIP as i128, "{what}: {went} of {need} µm");
+        seen.extend(run(&mut sim, &mut bodies, 60));
+        assert!(!seen.contains(&Outcome::Arrived) && !seen.contains(&Outcome::Blocked), "{what}: {seen:?}");
+        assert_eq!(seen.iter().filter(|o| **o == end).count(), 1, "{what}: {seen:?}");
+        // Told to walk on while it brakes, it goes on.
+        let mut bodies = at(build, 10, 100);
+        bodies.act(1, Act::WalkTo { goal: [60 * DM, 100 * DM], speed: mm_s(speed) }, &mut sim);
+        run(&mut sim, &mut bodies, 8);
+        bodies.act(1, act, &mut sim);
+        run(&mut sim, &mut bodies, 1);
+        bodies.act(1, Act::WalkTo { goal: [60 * DM, 100 * DM], speed: mm_s(speed) }, &mut sim);
+        let o = run(&mut sim, &mut bodies, 400);
+        assert!(o.contains(&Outcome::Arrived) && !o.contains(&end), "{what}: {o:?}");
+    }
+}
+
+/// Told something that is refused at once while it brakes, it still does what it was
+/// braking for (it used to forget, run past, come back and say it had arrived).
+#[test]
+fn what_is_refused_does_not_make_it_forget() {
+    let mut sim = field(1_000 / 4);
+    let far = 1_000 * DM;
+    let still = |b: &fv_body::body::Body| (b.next.clone(), b.turn, b.mode.clone());
+    // (A bird turned back from the edge of the world; a man who isn't climbing.)
+    for (what, build, speed, bad) in [
+        ("a man running", Build::MAN, 6_000, Act::LetGo),
+        ("a tit hopping", Build::GREAT_TIT, 500, Act::FlyTo { goal: [far, far, 0] }),
+        ("a roe running", Build::DEER, 9_000, Act::ClimbTo { goal: [0; 3] }),
+        ("a man told to walk at no speed", Build::MAN, 6_000, Act::WalkTo { goal: [0; 2], speed: 0 }),
+    ] {
+        let mut bodies = at(build, 10, 100);
+        bodies.act(1, Act::WalkTo { goal: [230 * DM, 100 * DM], speed: mm_s(speed) }, &mut sim);
+        let mut out = Vec::new();
+        for t in 0..160 {
+            if t == 40 { assert_eq!(bodies.act(1, Act::Stand, &mut sim), None, "{what}") }
+            if t == 41 {
+                let was = still(&bodies.list[0]);
+                assert_eq!(was.0, Some(Act::Stand), "{what}: braking");
+                assert_eq!(bodies.act(1, bad.clone(), &mut sim), Some(Outcome::Refused), "{what}");
+                assert_eq!(still(&bodies.list[0]), was, "{what}");
+            }
+            sim.world.tick += 1;
+            out.extend(bodies.step(&mut sim).into_iter().map(|o| o.1));
+        }
+        assert_eq!(out, [Outcome::Interrupted, Outcome::Stopped], "{what}");
+    }
+}
+
+/// Told to do on the run what can't be done, it brakes, tries, and is refused where it
+/// stops; and one that brakes into a wall is told of the wall.
+#[test]
+fn it_finds_out_where_it_stops() {
+    for (what, wall, act, end) in [
+        ("eating from an empty hand", false, Act::Eat { hand: 0 }, vec![Outcome::Interrupted, Outcome::Refused]),
+        ("climbing nothing", false, Act::ClimbTo { goal: [230 * DM, 100 * DM, 9 * DM] }, vec![Outcome::Interrupted, Outcome::Refused]),
+        ("a wall", true, Act::Stand, vec![Outcome::Interrupted, Outcome::Blocked, Outcome::Stopped]),
+    ] {
+        let mut sim = field(1_000 / 4);
+        let mut bodies = at(Build::MAN, 10, 100);
+        bodies.act(1, Act::WalkTo { goal: [230 * DM, 100 * DM], speed: mm_s(6_000) }, &mut sim);
+        let mut out = Vec::new();
+        for t in 0..160 {
+            if t == 40 {
+                assert_eq!(bodies.act(1, act.clone(), &mut sim), None, "{what}");
+                let x = (bodies.list[0].pos[0] / DM) as usize + 10;
+                let soil = *sim.world.get(0, 0, 0);
+                if wall { for z in 2..16 { for y in 80..120 { common::set(&mut sim.world, x, y, z, soil) } } }
+            }
+            sim.world.tick += 1;
+            out.extend(bodies.step(&mut sim).into_iter().map(|o| o.1));
+        }
+        assert_eq!(out, end, "{what}");
+    }
+}

@@ -301,6 +301,16 @@ fn every_variant_round_trips_exactly() {
         b.gait = Gait { kind: gaits[8 - k], cycle: k as i64 * 1000, step: -1, went: [4, 5, -6, i64::MAX], offsets: [1, 2, 3, i64::MIN], duty: 600_000, duty_was: -7 };
         bs.add(b);
     }
+    // Everything a braking body can be told to do next.
+    let at = [1, -2, i64::MAX];
+    for (k, act) in [Act::Stand, Act::WalkTo { goal: [1, -2], speed: 3 }, Act::ClimbTo { goal: at }, Act::LetGo, Act::Hug { partner: 4 }, Act::Carry { partner: u64::MAX },
+        Act::Eat { hand: 1 }, Act::Take { cell: at, hand: 0 }, Act::Drink { cell: at, mass: 5 }, Act::Relieve, Act::Posture(fv_body::wild::Posture::Sit), Act::Pounce { target: at },
+        Act::FlyTo { goal: at }].into_iter().enumerate()
+    {
+        let mut b = Body::new(400 + k as u64, Build::PERSON, 70 * KG, [k as i64, 2, 3], STORE);
+        b.next = Some(act);
+        bs.add(b);
+    }
     // A bird, with odd wings.
     let mut b = Body::new(300, Build::GREAT_TIT, 18 * KG / 1000, [1, 2, 3], STORE);
     if let Plan::Bird(w) = &mut b.build.plan { w.flap_ticks = u32::MAX; w.bound_ticks = 0; w.flight_x = i64::MIN }
@@ -351,7 +361,7 @@ fn bad_input_is_refused() {
     bs.list[0].active_sum = 0x0123_4567_89ab_cdef_0123;
     bs.list[1].asleep = true;
     let bytes = encode(&bs);
-    assert_eq!(&bytes[..4], b"FVBP");
+    assert_eq!(&bytes[..4], b"FVBQ");
     // Every truncation.
     for n in 0..bytes.len() { assert!(decode(&bytes[..n]).is_err(), "{n} bytes") }
     // A trailing byte.
@@ -522,6 +532,8 @@ fn the_digest_sees_every_field() {
     with(&|b| b.list[0].unbled = 1);
     with(&|b| b.list[0].rise = Rise::Chosen);
     with(&|b| b.list[0].turn = -1);
+    with(&|b| b.list[0].next = Some(Act::Stand));
+    with(&|b| b.list[0].next = Some(Act::Eat { hand: 1 }));
     with(&|b| b.list[0].faint = wounds::Faint::Down);
     with(&|b| b.list[0].wounds.lost_ul = 1);
     with(&|b| b.list[0].urea_owed = 1);

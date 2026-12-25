@@ -58,7 +58,7 @@ pub const GROUND_SHARE: i64 = 20;
 pub const IMPACT_GROUND_PERMILLE: i128 = 750;
 
 /// What a mind (or a test) asks a body to do.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum Act {
     /// Stop where it is (`Stopped`). On a wall: step off onto the ground if
     /// the feet are within a step of it, else `Refused` (use `LetGo`).
@@ -192,6 +192,11 @@ impl Bodies {
     /// eat, take or climb that the new act replaces ends `Interrupted` (an
     /// eat also with its `Ate` so far, a take with its `Took` if the hand
     /// already holds the matter), reported by the next step.
+    ///
+    /// Told something while it goes too fast to stop at once, it brakes first, and
+    /// only tries it where it stops ([`Body::next`]): what can't be done (eating
+    /// from an empty hand, climbing nothing) ends the walk too, and is `Refused`
+    /// then. Refused at once, it changes nothing.
     pub fn act(&mut self, id: u64, act: Act, sim: &mut Sim) -> Option<Outcome> {
         if let Act::WalkTo { speed, .. } = act { if speed <= 0 { return Some(Outcome::Refused) } }
         // A baby doesn't walk yet, nor climb or carry (WHO's median for walking
@@ -262,6 +267,17 @@ impl Bodies {
         let was_drink = matches!(b.mode, Mode::Drink(_));
         // Only standing still or a new walk replaces an eat, a take or a drink.
         if (was_eat || was_take || was_drink) && !matches!(act, Act::Stand | Act::WalkTo { .. }) { return Some(Outcome::Refused) }
+        // On the move it brakes first, and then does it ([`Body::next`]). (A leap or
+        // a take-off goes from a run.)
+        let (told, turn) = (b.next.take(), b.turn);
+        if was_walk && !matches!(act, Act::WalkTo { .. } | Act::LetGo | Act::Pounce { .. } | Act::FlyTo { .. }) {
+            if let Some(goal) = walk::stops_at(b) {
+                if let Mode::Walk { goal: g, .. } = &mut b.mode { *g = goal }
+                b.next = Some(act);
+                pending.push((id, Outcome::Interrupted));
+                return None;
+            }
+        }
         if was_eat {
             pending.push((id, Outcome::Interrupted));
             if let Some(o) = eat::stop(b) { pending.push((id, o)) }
@@ -304,6 +320,10 @@ impl Bodies {
             Act::FlyTo { goal } => fly::start(b, &sim.world, goal),
             Act::Relieve => unreachable!("answered above"),
         };
+        // Refused as it walks: it goes on, and does what it was braking for.
+        if was_walk && r == Some(Outcome::Refused) {
+            if let Some(b) = self.get_mut(id) { if matches!(b.mode, Mode::Walk { .. }) { (b.next, b.turn) = (told, turn) } }
+        }
         if was_walk && r != Some(Outcome::Refused) && matches!(act, Act::Stand | Act::WalkTo { .. } | Act::ClimbTo { .. } | Act::Posture(_) | Act::Pounce { .. } | Act::FlyTo { .. }) {
             self.pending.push((id, Outcome::Interrupted));
         }
@@ -376,6 +396,7 @@ impl Bodies {
         // Each body's store after `basal`: what it falls by over the rest
         // of the tick (joint acts included) is the tick's activity A (`tee`).
         let mut marks = Vec::with_capacity(self.list.len());
+        let mut now = Vec::new();
         for b in self.list.iter_mut() {
             eat::digest(b);
             basal(b);
@@ -390,6 +411,8 @@ impl Bodies {
             let heat0 = b.heat;
             let o = match b.mode.clone() {
                 Mode::Stand => { if b.feet.iter().any(|f| f.is_none()) { walk::stand_feet(b, &sim.world) } support_check(b, &sim.world) }
+                // (Braked, `Body::next`: slow enough now to stop within its grip.)
+                Mode::Walk { .. } if b.next.is_some() && walk::stops_at(b).is_none() => { walk::stop(b, &sim.world); None }
                 Mode::Walk { goal, speed } => walk::step(b, &sim.world, goal, speed),
                 Mode::Fall { from_z } => fall::step(b, &sim.world, from_z),
                 Mode::Lie { ticks } => {
@@ -456,10 +479,23 @@ impl Bodies {
             };
             if matches!(o, Some(Outcome::Fell { .. } | Outcome::Pounced { .. } | Outcome::Landed { .. })) { give_impact(b, sim, b.heat - heat0) }
             if let Some(o) = o { out.push((b.id, o)) }
+            // It has braked (or come up against something): now what it was told.
+            if b.next.is_some() {
+                match b.mode {
+                    Mode::Walk { .. } => {}
+                    Mode::Stand => {
+                        out.retain(|x| x.0 != b.id || x.1 != Outcome::Arrived);
+                        now.extend(b.next.take().map(|a| (b.id, a)));
+                    }
+                    // (It fell.)
+                    _ => b.next = None,
+                }
+            }
             // A falling body has no foot down (a quadruped's fore pair too).
             if matches!(b.mode, Mode::Fall { .. }) { b.fore = [None, None] }
             if tick % HEAT_EVERY == 0 { let air = air_cells(b, sim); give_heat(b, sim, &air, self.dries) }
         }
+        for (id, act) in now { if let Some(o) = self.act(id, act, sim) { out.push((id, o)) } }
         out.extend(joint::step_all(&mut self.list, &sim.world));
         self.bleeding(sim, &mut out);
         for (b, s0) in self.list.iter_mut().zip(marks) { tee::fold(b, s0 - b.store) }
