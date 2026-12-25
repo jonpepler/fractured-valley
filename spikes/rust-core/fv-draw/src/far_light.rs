@@ -42,7 +42,10 @@ pub fn share_of(q: u8) -> f32 { let r = q as f32 / 255.0; r * r }
 
 /// Share of the sky's light an open top catches (the rest of the sky's
 /// light fv-core sends lands elsewhere: sides, the air, below the grass).
-pub const SKY_OPEN: f32 = 0.15;
+/// Fitted under an overcast noon, the sky's light alone (fv-wasm example
+/// `seam_sky -- cloud`: refined grass under 150 W/m² of skylight gets
+/// 59.07 W/m²; 0.15, fitted before with the sun's, gave 15.47).
+pub const SKY_OPEN: f32 = 0.5728;
 /// Light bounced round about, as a share of the sun's (each band); the
 /// moon's the same.
 pub const BOUNCE: f32 = 0.012;
@@ -55,8 +58,34 @@ pub const BOUNCE: f32 = 0.012;
 pub const TUFT: f32 = 1.25;
 /// Moonlight's share that open tops catch as the simulation lights them
 /// (fitted, fv-wasm example `seam_sky`: refined grass under the twilight's
-/// 0.65 W/m² from overhead gets 0.195 W/m², this light without it 0.292).
-pub const MOON_FIT: f64 = 0.67;
+/// 0.65 W/m² from overhead gets 0.195 W/m², this light without it 0.204,
+/// [`TUFT_SUN`] taken).
+pub const MOON_FIT: f64 = 0.957;
+/// How a tuft (grass, leaves) catches the sun by its height: this times the
+/// square root of its sine (a low sun lights the blades' sides as well as
+/// their tips), fitted to refined grass in the simulation (fv-wasm
+/// `seam_sky`, the sun 4° to 60° up and under cloud: within 7 %).
+pub const TUFT_SUN: f32 = 0.70;
+/// And the sun's, by its height (degrees; between, straight lines): what
+/// the square root leaves, fitted the same way (sun alone, the sky's share
+/// taken off; 256 refined tops a height, so about ±2 % of it is noise).
+pub const TUFT_SUN_FIT: [(f32, f32); 7] = [(0.0, 0.968), (4.0, 0.968), (8.0, 1.057), (30.0, 1.087), (45.0, 1.10), (60.0, 1.025), (90.0, 1.025)];
+
+/// What a tuft's top catches of a light from `d` (unit, toward it): the
+/// sun's fitted by its height ([`TUFT_SUN_FIT`]), the moon's (and the
+/// twilight's, from overhead) not.
+pub fn tuft_catch(d: [f32; 3], sun: bool) -> f32 {
+    if d[2] <= 0.0 { return 0.0 }
+    let mut k = 1.0;
+    if sun {
+        let e = d[2].min(1.0).asin().to_degrees();
+        let f = TUFT_SUN_FIT;
+        let i = f.iter().rposition(|p| p.0 <= e).unwrap_or(0).min(f.len() - 2);
+        let t = ((e - f[i].0) / (f[i + 1].0 - f[i].0)).clamp(0.0, 1.0);
+        k = f[i].1 + t * (f[i + 1].1 - f[i].1);
+    }
+    TUFT_SUN * d[2].sqrt() * k
+}
 /// The light's colour as it arrives (fitted: what bounces off the grass
 /// and leaves greens it a little), red, green, blue.
 pub const TINT: [f64; 3] = [1.0, 1.1, 0.91];
@@ -119,7 +148,7 @@ impl FarLight {
     /// above, as fv-core's sunbeams come down the columns.
     pub fn lit(&self, faces: u8, sun: f32, sky: f32, moon: f32) -> [f32; 3] {
         let t = if faces & POROUS != 0 { TUFT } else { 1.0 };
-        let (cs, cm) = (face_cos(self.to_sun, faces), face_cos(self.to_moon, faces));
+        let (cs, cm) = (face_cos_k(self.to_sun, faces, tuft_catch(self.to_sun, true)), face_cos(self.to_moon, faces));
         let mut l = [0.0f32; 3];
         for b in 0..3 {
             l[b] = t * (self.sun[b] * (cs * sun + BOUNCE) + self.sky[b] * SKY_OPEN * sky);
@@ -132,10 +161,11 @@ impl FarLight {
     pub fn lit_q(&self, s: &Shares) -> [f32; 3] { self.lit(s.faces, share_of(s.sun), share_of(s.sky), share_of(s.moon)) }
 
     /// For the shader (fv-render's `Far`, five vec4s, std140): sun (w: [`BOUNCE`]),
-    /// toward it (w: [`TUFT`]), sky times [`SKY_OPEN`], moon, toward it.
+    /// toward it (w: [`TUFT`]), sky times [`SKY_OPEN`] (w: what a tuft's top
+    /// catches of the sun, [`tuft_catch`]), moon (w: of the moon), toward it.
     pub fn gpu(&self) -> [[f32; 4]; 5] {
         let v = |a: [f32; 3], w: f32| [a[0], a[1], a[2], w];
-        [v(self.sun, BOUNCE), v(self.to_sun, TUFT), v(self.sky.map(|s| s * SKY_OPEN), 0.0), v(self.moon, 0.0), v(self.to_moon, 0.0)]
+        [v(self.sun, BOUNCE), v(self.to_sun, TUFT), v(self.sky.map(|s| s * SKY_OPEN), tuft_catch(self.to_sun, true)), v(self.moon, tuft_catch(self.to_moon, false)), v(self.to_moon, 0.0)]
     }
 
     /// Whether the moon (or the twilight in its channel) gives any light.
@@ -144,9 +174,12 @@ impl FarLight {
 
 /// How square the open `faces` are to `d` (unit, toward the light), summed:
 /// a tuft only by its top. Nothing from below the horizon.
-pub fn face_cos(d: [f32; 3], faces: u8) -> f32 {
+pub fn face_cos(d: [f32; 3], faces: u8) -> f32 { face_cos_k(d, faces, tuft_catch(d, false)) }
+
+/// [`face_cos`] with what a tuft's top catches given (`k`).
+pub fn face_cos_k(d: [f32; 3], faces: u8, k: f32) -> f32 {
     if d[2] <= 0.0 { return 0.0 }
-    if faces & POROUS != 0 { return if faces & PZ != 0 { d[2] } else { 0.0 } }
+    if faces & POROUS != 0 { return if faces & PZ != 0 { k } else { 0.0 } }
     let mut c = 0.0;
     for (p, n, a) in [(PX, NX, 0), (PY, NY, 1)] {
         if d[a] > 0.0 && faces & p != 0 { c += d[a] } else if d[a] < 0.0 && faces & n != 0 { c -= d[a] }
@@ -219,7 +252,7 @@ mod tests {
         assert!((face_cos([0.6, 0.0, 0.8], PX | PZ) - 1.4).abs() < 1e-6);
         assert_eq!(face_cos([0.6, 0.0, -0.1], PX | PZ), 0.0);
         assert_eq!(face_cos([0.6, 0.0, 0.8], PX | POROUS), 0.0);
-        assert!((face_cos([0.6, 0.0, 0.8], PX | PZ | POROUS) - 0.8).abs() < 1e-6);
+        assert!((face_cos([0.6, 0.0, 0.8], PX | PZ | POROUS) - TUFT_SUN * 0.8f32.sqrt()).abs() < 1e-6);
         assert_eq!(toward([0.0, 0.0, -1.0]), [0.0, 0.0, 1.0]);
         assert_eq!(toward([1.0, 0.0, -0.2])[2], LOW);
     }

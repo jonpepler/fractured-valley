@@ -387,7 +387,7 @@ impl Valley {
             nb, detail: DETAIL_10CM, level: vec![UNKNOWN; bricks], looks: RefCell::new(vec![None; bricks]), span, top,
             todo: (0..(nb[0] * nb[1]) as u32).collect(), focus, sorted_for: [i32::MIN; 2], resident: Vec::new(), sig: HashMap::new(),
             src, slot: vec![u32::MAX; bricks], was_res: vec![false; bricks], codes: RefCell::new(vec![None; bricks]), drawn: HashMap::new(), dirty: BTreeSet::new(), changed: BTreeSet::new(), reset: true,
-            light: quiet_light(&sky), sky, shadows: Vec::new(), shadows_for: [i32::MIN; 2], swept: { let l = quiet_light(&sky); [if l.to_sun[2] > -0.17 { toward(l.to_sun) } else { [0.0; 3] }, if l.has_moon() { toward(l.to_moon) } else { [0.0; 3] }] }, pending: Vec::new(), water, budget_ms: 12.0, took_ms: [0.0; 3], step_ms: 0.0, sweeps: 0, traced: HashMap::new(), draws: 0,
+            light: quiet_light(&sky), sky, shadows: Vec::new(), shadows_for: [i32::MIN; 2], swept: { let l = quiet_light(&sky); [if l.to_sun[2] > -0.17 { toward(l.to_sun) } else { [0.0; 3] }, if l.has_moon() { toward(l.to_moon) } else { [0.0, 0.0, 1.0] }] }, pending: Vec::new(), water, budget_ms: 12.0, took_ms: [0.0; 3], step_ms: 0.0, sweeps: 0, traced: HashMap::new(), draws: 0,
             screen: None, shown: vec![true; nb[0] * nb[1]], drawn_at: vec![0; bricks], later: BTreeSet::new(),
         }
     }
@@ -782,9 +782,10 @@ impl Valley {
         };
         let sky = if faces & OPEN_PZ != 0 { self.through(sim, x, y, z, [0, 0, 1], [0.0, 0.0, 1.0]) } else { 0.0 };
         let (to_sun, to_moon) = (self.sun_toward(), toward(self.light.to_moon));
-        // (None traced without moonlight; the twilight comes through the
-        // moon's channel from overhead: the sky's share then.)
-        let moon = if !self.light.has_moon() { 0.0 } else if to_moon == [0.0, 0.0, 1.0] { sky } else { share(to_moon) };
+        // (Without moonlight, untraced, as from overhead: the twilight that
+        // comes first through the moon's channel comes so, and the sky's
+        // share is then the moon's.)
+        let moon = if !self.light.has_moon() || to_moon == [0.0, 0.0, 1.0] { sky } else { share(to_moon) };
         (share(to_sun), sky, moon)
     }
 
@@ -851,7 +852,7 @@ impl Valley {
                 if cos > 0.0 && d[2] > 0.0 { through(d, n) } else { 0.0 }
             };
             let to_moon = toward(self.light.to_moon);
-            let moon = if !self.light.has_moon() { 0.0 } else if to_moon == [0.0, 0.0, 1.0] { sky } else { share(to_moon) };
+            let moon = if !self.light.has_moon() || to_moon == [0.0, 0.0, 1.0] { sky } else { share(to_moon) };
             out.push(Drawn { l: q as u16, faces, substance: lk.substance, char: 0, left: 255, sparse: 0, water: 0, sun: share_q(share(self.sun_toward())), sky: share_q(sky), moon: share_q(moon) });
         }
         out
@@ -958,9 +959,9 @@ impl Valley {
             self.light = quiet_light(&sim.sky);
         }
         if !self.shadows.is_empty() { return }
-        // (Without moonlight the moon's shares are 0, untraced: [0, 0, 0]
-        // here, so a sweep starts as it comes.)
-        let now = [self.sun_toward(), if self.light.has_moon() { toward(self.light.to_moon) } else { [0.0; 3] }];
+        // (Without moonlight the moon's shares are the sky's, untraced: as
+        // from overhead, so a sweep starts as a moon comes from elsewhere.)
+        let now = [self.sun_toward(), if self.light.has_moon() { toward(self.light.to_moon) } else { [0.0, 0.0, 1.0] }];
         let moved = |k: usize| now[k] != self.swept[k] && now[k].iter().zip(&self.swept[k]).map(|(a, b)| a * b).sum::<f32>() < SWEEP_COS;
         if moved(0) || moved(1) {
             self.swept = now;

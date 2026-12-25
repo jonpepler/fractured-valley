@@ -406,9 +406,9 @@ fn cover_bump(v: VOut, p: vec2<i32>, q: vec2<i32>) -> CoverPx {
 // step). `light.w` is −(1 + faces + 64 × wet): faces 1 +x, 2 −x, 4 +y,
 // 8 −y, 16 top, 32 porous; light.xyz the sun's, sky's and moon's shares
 // as sent (0 … 255, the square root of the share).
-fn far_cos(d: vec3<f32>, faces: u32) -> f32 {
+fn far_cos(d: vec3<f32>, faces: u32, k: f32) -> f32 {
     if d.z <= 0.0 { return 0.0; }
-    if (faces & 32u) != 0u { return select(0.0, d.z, (faces & 16u) != 0u); }
+    if (faces & 32u) != 0u { return select(0.0, k, (faces & 16u) != 0u); }
     var c = 0.0;
     if (d.x > 0.0) && ((faces & 1u) != 0u) { c = c + d.x; } else if (d.x < 0.0) && ((faces & 2u) != 0u) { c = c - d.x; }
     if (d.y > 0.0) && ((faces & 4u) != 0u) { c = c + d.y; } else if (d.y < 0.0) && ((faces & 8u) != 0u) { c = c - d.y; }
@@ -422,8 +422,8 @@ fn far_lit(q: vec3<f32>, faces: u32) -> vec3<f32> {
     let f = g.far;
     let t = select(1.0, f.to_sun.w, (faces & 32u) != 0u);
     let bounce = f.sun.w;
-    let cs = far_cos(f.to_sun.xyz, faces);
-    let cm = far_cos(f.to_moon.xyz, faces);
+    let cs = far_cos(f.to_sun.xyz, faces, f.sky.w);
+    let cm = far_cos(f.to_moon.xyz, faces, f.moon.w);
     let l = t * (f.sun.rgb * (cs * s.x + bounce) + f.sky.rgb * s.y);
     return l + t * f.moon.rgb * (cm * s.z + bounce);
 }

@@ -4,7 +4,9 @@
 //! it, then over the patch's open tops (away from its edges) the mean light
 //! each gives, W/m² summed over the bands.
 //!
-//!   cargo run --release -p fv-wasm --example seam_sky -- 30 4 -2 -9
+//!   cargo run --release -p fv-wasm --example seam_sky -- 30 4 -2 -9 cloud
+//!   (`cloud`: an overcast noon, 150 W/m² of skylight alone; `half`: half
+//!   cloud, the sun 45° up at 450 W/m² and 100 W/m² of skylight)
 use fv_core::rad::Sky;
 use fv_core::sim::{Command, Scheduled};
 use fv_core::view::AIR;
@@ -25,14 +27,15 @@ const M: usize = 12;
 
 fn main() {
     for e in std::env::args().skip(1) {
-        let elev: f64 = e.parse().unwrap();
+        let (cloud, half) = (e == "cloud", e == "half");
+        let elev: f64 = if cloud { 60.0 } else if half { 45.0 } else { e.parse().unwrap() };
         let (mut sim, mut v) = fv_wasm::valley::build(40, 7);
         let (cx, cy) = (sim.world.nx / 2, sim.world.ny / 2);
         let top = |sim: &fv_core::sim::Sim, x: usize, y: usize| (0..sim.world.nz).rev().find(|&z| v.quiet_light(sim, x as i64, y as i64, z as i64).is_some()).unwrap();
         let mut n = 0;
         for d in 0..25 { let (x, y) = (cx - 16 + d % 5 * 8, cy - 16 + d / 5 * 8); let z = top(&sim, x, y) + 3; sim.schedule(Scheduled { tick: sim.world.tick, peer: 0, seq: n, command: Command::Put { x: x as u16, y: y as u16, z: z as u16, fill: fv_core::sim::Fill::Air, t: fv_core::units::celsius(10) } }); n += 1 }
         sim.step();
-        sim.sky = sky_at(elev);
+        sim.sky = if cloud { Sky { sky_w_m2: 150, clear: false, ..Sky::NIGHT } } else if half { Sky { sun_w_m2: 450, sky_w_m2: 100, clear: false, ..sky_at(45.0) } } else { sky_at(elev) };
         for _ in 0..8 { sim.step() }
         let (view, _) = v.view(&sim);
         let (mut s, mut q, mut k) = (0.0f64, 0.0f64, 0);

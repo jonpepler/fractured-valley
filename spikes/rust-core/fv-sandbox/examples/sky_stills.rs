@@ -4,7 +4,8 @@
 //! valley filled under a day sky, then the sky set, a few ticks run and
 //! one view taken (so the far ground has to follow the sky at once).
 //!
-//!   VK_ICD_FILENAMES=... cargo run --release -p fv-sandbox --example sky_stills -- OUT_DIR 4 -2 -9
+//!   VK_ICD_FILENAMES=... cargo run --release -p fv-sandbox --example sky_stills -- OUT_DIR 4 -2 -9 cloud
+//!   (`cloud`: noon under an overcast sky, the sky's light alone)
 use fv_core::rad::Sky;
 use fv_sandbox::*;
 
@@ -28,7 +29,8 @@ fn main() {
     let out = a[0].clone();
     std::fs::create_dir_all(&out).unwrap();
     for e in &a[1..] {
-        let elev: f64 = e.parse().unwrap();
+        let cloud = e == "cloud";
+        let elev: f64 = if cloud { 60.0 } else { e.parse().unwrap() };
         let mut s = fv_wasm::sandbox::Sandbox::generated(40, 7).unwrap();
         let size = s.size();
         let (cx, cy) = (size[0] as i32 / 2, size[1] as i32 / 2);
@@ -58,7 +60,7 @@ fn main() {
         // The sky now; the ticks the simulation takes to light everything
         // under it (fv-core traces its steady light in four parts, one a
         // tick); one view.
-        s.sim_mut().sky = sky_at(elev);
+        s.sim_mut().sky = if cloud { Sky { sky_w_m2: 150, sun_dir: [0, 0, -65_536], clear: false, ..Sky::NIGHT } } else { sky_at(elev) };
         s.step(6);
         let (view, world) = take(&mut s, &mut blocks, &mut r);
         let fine = s.stats();
@@ -68,7 +70,7 @@ fn main() {
         let cam = fv_render::Camera { centre: [cx, cy, gz], scale: 2 };
         let mut px = Vec::new();
         for _ in 0..40 { px = r.render(&v, &cam) }
-        let name = format!("{out}/stale_fix_{}.png", if elev < 0.0 { format!("m{}", -elev as i64) } else { format!("{}", elev as i64) });
+        let name = format!("{out}/stale_fix_{}.png", if cloud { "cloud".to_string() } else if elev < 0.0 { format!("m{}", -elev as i64) } else { format!("{}", elev as i64) });
         let img = image_png(w * 2, h * 2, &px);
         std::fs::write(&name, img).unwrap();
         println!("{name}: sun {elev}°, sky {:?}; {fine}; exposure {:.4} W/m²", s.sim().sky, r.stats.exposure);
