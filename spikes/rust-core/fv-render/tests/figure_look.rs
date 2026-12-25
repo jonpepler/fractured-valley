@@ -18,14 +18,7 @@ use fv_render::{Camera, FigureLook, Renderer};
 const K: usize = 100 / fv_core::substance::CELL_MM as usize;
 
 /// A figure in tens of centimetres, in cells.
-fn in_cells(mut f: Figure) -> Figure {
-    let k = K as f32;
-    f.at = f.at.map(|v| v * k);
-    for j in &mut f.joints { *j = j.map(|v| v * k) }
-    f.size *= k;
-    for h in f.held.iter_mut().flatten() { h.size *= k }
-    f
-}
+fn in_cells(f: Figure) -> Figure { f.scaled(K as f32) }
 
 /// Its bones' radii, in tens of centimetres.
 fn set_radii(r: &mut Renderer, id: u64, radii: Option<Vec<(f32, f32)>>) { r.set_figure_radii(id, radii.map(|v| v.into_iter().map(|(a, b)| (a * K as f32, b * K as f32)).collect())) }

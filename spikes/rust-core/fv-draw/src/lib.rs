@@ -260,6 +260,21 @@ pub enum HeldShape {
     Body,
 }
 
+impl Figure {
+    /// The same figure at `k` times the scale: where it is, its joints, its
+    /// size and what it holds. A figure is handed over in cells. A caller
+    /// that works in tens of centimetres, as this crate's own numbers mostly
+    /// are, gives it `100 / CELL_MM` here, once, at the hand-over; and its
+    /// bones' own radii, where it has them, the same.
+    pub fn scaled(mut self, k: f32) -> Figure {
+        self.at = self.at.map(|v| v * k);
+        for j in &mut self.joints { *j = j.map(|v| v * k) }
+        self.size *= k;
+        for h in self.held.iter_mut().flatten() { h.size *= k }
+        self
+    }
+}
+
 impl Default for Figure {
     fn default() -> Self {
         Figure {
@@ -444,6 +459,16 @@ impl Figure {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Twice the scale is twice every length, and nothing else; and back again.
+    #[test]
+    fn a_figure_at_another_scale_is_the_same_figure() {
+        let f = Figure { at: [1.0, 2.0, 3.0], joints: vec![[4.0, 5.0, 6.0]], size: 7.0, held: [Some(Held { size: 0.5, colour: [1, 2, 3], shape: HeldShape::Lump }), None], phase: 9, facing: [0.6, 0.8], ..Figure::default() };
+        let g = f.clone().scaled(2.0);
+        assert_eq!((g.at, &g.joints[0], g.size, g.held[0].map(|h| h.size)), ([2.0, 4.0, 6.0], &[8.0, 10.0, 12.0], 14.0, Some(1.0)));
+        assert_eq!((g.phase, g.facing), (f.phase, f.facing));
+        assert_eq!(g.scaled(0.5), f);
+    }
 
     #[test]
     fn every_bone_names_a_joint_of_its_plan() {

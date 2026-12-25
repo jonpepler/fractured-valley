@@ -18,6 +18,11 @@
 //! Nothing here touches the simulation: the world is a still field, stepped
 //! only to settle its light.
 
+// Every scene, camera and size in this lab is laid out in 10 cm cells, as are
+// the wildlife's pictures it draws. With another size it would film animals at
+// the wrong one, so it doesn't build.
+const _: () = assert!(fv_core::substance::CELL_MM == 100, "fv-figure-lab is laid out in 10 cm cells");
+
 mod measure;
 mod coats;
 mod zoom;

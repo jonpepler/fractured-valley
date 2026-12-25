@@ -613,17 +613,10 @@ mod tests {
     /// centimetres, whatever a cell is: [`frame`] and the like make cells of
     /// them, and tens of centimetres of what comes back.
     const N: usize = K as usize;
-    fn times(mut f: Figure, k: f32) -> Figure {
-        f.at = f.at.map(|v| v * k);
-        for j in &mut f.joints { *j = j.map(|v| v * k) }
-        f.size *= k;
-        for h in f.held.iter_mut().flatten() { h.size *= k }
-        f
-    }
     fn drawn(v: &View, f: &Figure, look: FigureLook, clock: f32, stepped: bool) -> (Figure, Option<Vec<FigureDot>>) {
-        let f = times(f.clone(), K);
+        let f = f.clone().scaled(K);
         let d = super::frame(v, std::slice::from_ref(&f), look, 3.0, clock, stepped).pop().unwrap();
-        (times(d.figure.into_owned(), 1.0 / K), d.dots)
+        (d.figure.into_owned().scaled(1.0 / K), d.dots)
     }
     fn clear_of_ground(v: &View, base: [f32; 3], p: [f32; 3]) -> [f32; 3] { super::clear_of_ground(v, base.map(|v| v * K), p.map(|v| v * K)).map(|v| v / K) }
     fn ground_at(v: &View, base: [f32; 3], x: f32, y: f32) -> f32 { Ground::new(v, base.map(|v| v * K)).at(x * K, y * K) / K }
@@ -1176,7 +1169,7 @@ mod tests {
         let person = Figure { plan: Plan::Biped, joints: vec![], ..hare([20.3, 20.1, 5.0], Hint::Walk, 0.3) };
         for f in [deer, person] { assert_eq!(frame(&v, &f, 0.0).0, f) }
         let f = hare([20.3, 20.1, 5.0], Hint::Flee, 0.3);
-        let f = times(f, K);
+        let f = f.scaled(K);
         let d = super::frame(&v, std::slice::from_ref(&f), FigureLook::Current, 3.0, 0.0, false);
         assert!(*d[0].figure == f && !d[0].small);
     }

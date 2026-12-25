@@ -23,16 +23,7 @@ fn fnv(px: &[u8]) -> u64 {
 const K: usize = 100 / fv_core::substance::CELL_MM as usize;
 
 /// Figures in tens of centimetres, in cells.
-fn in_cells(mut living: Living) -> Living {
-    let k = K as f32;
-    for f in &mut living.figures {
-        f.at = f.at.map(|v| v * k);
-        for j in &mut f.joints { *j = j.map(|v| v * k) }
-        f.size *= k;
-        for h in f.held.iter_mut().flatten() { h.size *= k }
-    }
-    living
-}
+fn in_cells(living: Living) -> Living { Living { figures: living.figures.into_iter().map(|f| f.scaled(K as f32)).collect(), ..living } }
 
 /// The camera on this place, in tens of centimetres, this many pixels to one at 10 cm cells.
 fn camera(centre: [i32; 3], scale: u32) -> Camera { Camera { centre: centre.map(|c| c * K as i32), scale: scale / K as u32 } }
