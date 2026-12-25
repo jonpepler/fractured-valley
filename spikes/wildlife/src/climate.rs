@@ -26,10 +26,16 @@ pub enum Winter {
     /// are from (`world::TEMP_10`). Three hard winters: 1962/63 (46 days with 10 cm or more, up to
     /// 35 cm), 1978/79 and 1981/82. Day 0 of a run is 1 January 1962; after 21 years it starts again.
     Lyneham = 1,
+    /// The snow that a world with a weather of its own has lying today, told each day (`Sim::lay_snow`).
+    Given(Snow) = 2,
 }
 
 impl Winter {
-    pub fn from_bits(b: u32) -> Option<Winter> { match b { 0 => Some(Winter::None), 1 => Some(Winter::Lyneham), _ => None } }
+    /// For a save: 0 none, 1 Lyneham, and from 2 on the given snow, crust in the lowest bit and the depth above it.
+    pub fn bits(self) -> u32 { match self { Winter::None => 0, Winter::Lyneham => 1, Winter::Given(s) => 2 + (s.crust as u32 | (s.cm.clamp(0, 9_999) as u32) << 1) } }
+    pub fn from_bits(b: u32) -> Option<Winter> {
+        match b { 0 => Some(Winter::None), 1 => Some(Winter::Lyneham), _ => { let x = b - 2; (x >> 1 <= 9_999).then_some(Winter::Given(Snow { cm: (x >> 1) as i64, crust: x & 1 == 1 })) } }
+    }
 }
 
 fn lyneham() -> &'static [Snow] {
@@ -42,6 +48,7 @@ fn lyneham() -> &'static [Snow] {
 pub fn snow_on(w: Winter, day: u32) -> Snow {
     match w {
         Winter::None => Snow::default(),
+        Winter::Given(s) => s,
         Winter::Lyneham => { let d = lyneham(); d[day as usize % d.len()] }
     }
 }

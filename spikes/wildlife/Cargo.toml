@@ -10,5 +10,9 @@ fv-mind-lab = { path = "../mind-lab" }
 # What living things look like, for the renderer (WO28): plain data, no dependencies.
 fv-draw = { path = "../rust-core/fv-draw" }
 
+[dev-dependencies]
+# The game's weather, whose snow the animals can be given (`tests/given_snow.rs`).
+fv-weather = { path = "../rust-core/fv-weather" }
+
 [profile.release]
 debug = false

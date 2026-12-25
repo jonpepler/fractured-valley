@@ -20,7 +20,7 @@
 //!
 //! Version 1 writes four sections, in this order, and needs all four:
 //!
-//! - `WRLD`: seed `u64`, tick `u32`, switches `u32` (bit 0: open edge; bits 2 and up: the winter; other bits refused).
+//! - `WRLD`: seed `u64`, tick `u32`, switches `u32` (bit 0: open edge; bits 2 and up: the winter, `climate::Winter::bits`; bit 1 refused).
 //! - `VALY`: valley seed `u64`, w `i32`, h `i32`; then `w × h` tiles in row order, each: habitat
 //!   `u8`, z `i32`, veg `6 × i64` (fruit, version 5), reserve, voles, insects, worms, worms
 //!   taken tonight (both version 5), voles taken today (version 3), rabbits, rabbits taken today
@@ -144,7 +144,7 @@ pub fn load_with(bytes: &[u8]) -> Result<(Sim, Vec<Section>), String> {
     let seed = w.u64()?;
     let tick = w.u32()?;
     let bits = w.u32()?;
-    if bits & !5 != 0 { return Err(format!("unknown switches {bits:#x}")); }
+    if bits & 2 != 0 { return Err(format!("unknown switches {bits:#x}")); }
     let sw = Switches { open_edge: bits & 1 != 0, winter: crate::climate::Winter::from_bits(bits >> 2).ok_or("unknown winter")? };
     w.end("WRLD")?;
 
@@ -199,7 +199,7 @@ fn world_part(w: &mut Vec<u8>, sim: &Sim) {
     let Switches { open_edge, winter } = sim.sw;
     put_u64(w, sim.seed);
     put_u32(w, sim.tick);
-    put_u32(w, open_edge as u32 | (winter as u32) << 2);
+    put_u32(w, open_edge as u32 | winter.bits() << 2);
 }
 
 fn valley_part(w: &mut Vec<u8>, v: &Valley) {

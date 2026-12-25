@@ -351,7 +351,14 @@ impl Sim {
     /// Today's snow, for the valley to hold.
     pub fn set_snow(&mut self) { self.valley.snow = crate::climate::snow_on(self.sw.winter, self.day()); }
 
-    /// One tick.
+    /// **The snow lying today in a world with a weather of its own** (whole cm, and whether it has thawed and frozen since it fell), so that animals feel
+    /// the snow that is drawn round them. Call it before the first tick of each day: fv-weather's `Day` has both (`snow_lying_cm`, `crust`). It
+    /// holds until told otherwise, and is saved.
+    pub fn lay_snow(&mut self, cm: i64, crust: bool) {
+        self.sw.winter = crate::climate::Winter::Given(crate::climate::Snow { cm: cm.clamp(0, 9_999), crust });
+        self.set_snow();
+    }
+
     /// `Broods`, afresh.
     fn count_broods(&mut self) {
         let tick = self.tick;
@@ -360,6 +367,7 @@ impl Sim {
         self.broods.known = true;
     }
 
+    /// One tick.
     pub fn step(&mut self, brain: &mut dyn Brain) {
         if !self.broods.known || (self.tick - EPOCH) % DAY == 0 { self.count_broods(); }
         if (self.tick - EPOCH) % DAY == 0 {

@@ -12,7 +12,7 @@ cargo run --release --example record -- --minds ...                   # CPU clip
 
 Status: bodies, books, minds (mind lab), predation, the open edge, saves, measures and drawing are in. Population gates (8 seeds × 20 years) are running.
 
-**One recipe for the animals.** `MindBrain::new()` makes the game's animals, and the showcase, the soak tester and every valley use it (`tests/the_games_animals.rs`). A trial is named (`MindBrain::trial`, `WILD_TRIAL=unbounded` for `long`) and `long` prints which it ran. Off until asked for: `open_edge` (on in the gate valley) and `winter`, the recorded snow (`WILD_WINTER=lyneham`; the showcase has none).
+**One recipe for the animals.** `MindBrain::new()` makes the game's animals, and the showcase, the soak tester and every valley use it (`tests/the_games_animals.rs`). A trial is named (`MindBrain::trial`, `WILD_TRIAL=unbounded` for `long`) and `long` prints which it ran. Off until asked for: `open_edge` (on in the gate valley) and `winter`, the recorded snow (`WILD_WINTER=lyneham`). A world with its own weather tells `Sim::lay_snow` each day what lies: fv-weather's snow is the same as the valleys' on every day of its 21 years (`tests/given_snow.rs`).
 
 | Module | What |
 |---|---|

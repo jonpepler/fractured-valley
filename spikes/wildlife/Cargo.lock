@@ -14,11 +14,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "fv-weather"
+version = "0.0.0"
+
+[[package]]
 name = "fv-wildlife"
 version = "0.0.0"
 dependencies = [
  "fv-draw",
  "fv-mind-lab",
+ "fv-weather",
 ]
 
 [[package]]
