@@ -43,6 +43,7 @@
 //! metres and a thin mist lies on low ground about sunrise and sunset.
 //! Without a sky set, a clear afternoon's is used.
 
+pub mod far_sample;
 pub mod globe;
 mod figures;
 mod held;
@@ -1099,8 +1100,7 @@ impl Renderer {
                 let colours: Vec<[f32; 3]> = view.colours.iter().map(|&c| srgb_to_linear(self.grade.apply(c))).collect();
                 let leafy = leafy_map(&self.living.foliage);
                 let looks = PlantLooks { foliage: &self.living.foliage, leafy: &leafy, grade: &self.grade };
-                let far = far_light(&self.sky);
-                g.apply(&self.device, &self.queue, &colours, srgb_to_linear(CHAR), srgb_to_linear(ASH), frame.sky, &looks, &far);
+                g.apply(&self.device, &self.queue, &colours, srgb_to_linear(CHAR), srgb_to_linear(ASH), frame.sky, &looks);
             }
         }
         let groups = self.block_groups.is_some();
@@ -1414,8 +1414,15 @@ impl Renderer {
             (None, Some(c)) => (&c.lit, &c.top),
             (None, None) => (&[], &[]),
         };
-        let key = percentile_with(&frame.lit_light, lit, e.percentile);
-        let middle = percentile_with(&frame.top_light, top, 0.5);
+        // Far blocks lit by shares: a fixed sample of them, lit by the sky
+        // now, each counting for the blocks it stands for (far_sample.rs).
+        let far = self.block_groups.as_ref().filter(|g| !g.far.is_empty()).map(|g| g.far.lights(&far_light(&self.sky), LIT_MIN));
+        let pick = |samples: &[f32], sorted: &[f32], sample: Option<&Vec<f32>>, q: f32| match (sample, &far) {
+            (Some(s), Some(f)) => far_sample::percentile_mixed(samples, sorted, s, f.weight, q),
+            _ => percentile_with(samples, sorted, q),
+        };
+        let key = pick(&frame.lit_light, lit, far.as_ref().map(|f| &f.lit), e.percentile);
+        let middle = pick(&frame.top_light, top, far.as_ref().map(|f| &f.top), 0.5);
         let guess = if key > 0.0 { ((middle / key - 0.05) / 0.25).clamp(0.0, 1.0) } else { 0.0 };
         // A sky of 200 W/m² or more is full day.
         let day_now = e.sky_w_m2.map_or(guess, |sky| (sky / 200.0).clamp(0.0, 1.0));
@@ -1440,7 +1447,7 @@ impl Renderer {
         if e.adapt {
             // (The dense cells' own light; kept blocks', lit only, when
             // there are none.)
-            let middle_now = frame.seen_middle.unwrap_or_else(|| percentile_with(&[], lit, ADAPT_PERCENTILE)).max(ADAPT_MIN_W_M2 * 1e-3);
+            let middle_now = frame.seen_middle.unwrap_or_else(|| pick(&[], lit, far.as_ref().map(|f| &f.lit), ADAPT_PERCENTILE)).max(ADAPT_MIN_W_M2 * 1e-3);
             let middle = self.current_middle.map_or(middle_now, |last| ease(last, middle_now));
             self.current_middle = Some(middle);
             adapted = Some(middle);
@@ -1994,19 +2001,18 @@ fn cover_map(covers: &[fv_draw::Cover], grade: &Grade) -> std::collections::Hash
 /// A view's coarse blocks as sprites (all three faces drawn: the depth
 /// test hides what's covered), lit as the caller says, and their light for
 /// the exposure.
-struct BlockSprites { solid: Vec<Sprite>, tufts: Vec<Sprite>, lit: Vec<f32>, top: Vec<f32> }
+struct BlockSprites { solid: Vec<Sprite>, tufts: Vec<Sprite>, lit: Vec<f32>, top: Vec<f32>, far: Vec<far_sample::Entry> }
 
 /// The plant looks blocks are drawn with: the list, by cell, and the
 /// grade their colours go through.
 struct PlantLooks<'a> { foliage: &'a [fv_draw::Leafy], leafy: &'a LeafyMap, grade: &'a Grade }
 
-/// `far`: each block's light as shares, and the sky's light for them.
-fn block_sprites(blocks: &[Block], far: Option<(&[fv_draw::far_light::Shares], &fv_draw::far_light::FarLight)>, colours: &[[f32; 3]], char_lin: [f32; 3], ash_lin: [f32; 3], sky: [f32; 3], looks: &PlantLooks) -> BlockSprites {
-    let mut out = BlockSprites { solid: Vec::with_capacity(blocks.len()), tufts: Vec::new(), lit: Vec::with_capacity(blocks.len()), top: Vec::with_capacity(blocks.len()) };
+/// `far`: each block's light as shares (lit by the shader).
+fn block_sprites(blocks: &[Block], far: Option<&[fv_draw::far_light::Shares]>, colours: &[[f32; 3]], char_lin: [f32; 3], ash_lin: [f32; 3], sky: [f32; 3], looks: &PlantLooks) -> BlockSprites {
+    let mut out = BlockSprites { solid: Vec::with_capacity(blocks.len()), tufts: Vec::new(), lit: Vec::with_capacity(blocks.len()), top: Vec::with_capacity(blocks.len()), far: Vec::new() };
     let plants = block_plants(blocks, looks.foliage, looks.leafy);
     for (i, (b, plant)) in blocks.iter().zip(plants).enumerate() {
         let c = &b.cell;
-        let light = far.map_or(c.light, |(s, f)| f.lit_q(&s[i]));
         let pattern = PATTERN.get(c.substance as usize).copied().unwrap_or(0) as i32;
         // Grass or leaves with plant looks inside the block: their mean
         // colour (season, drought), as the cells draw near by.
@@ -2036,7 +2042,7 @@ fn block_sprites(blocks: &[Block], far: Option<(&[fv_draw::far_light::Shares], &
         let sprite = Sprite {
             cell: [b.at[0], b.at[1], b.at[2], flags | pattern << 8 | (b.size.max(1) as i32) << 16],
             albedo: [albedo[0], albedo[1], albedo[2], shown_left(c, plant.is_some())],
-            light: match far { Some((s, _)) => far_sprite_light(&s[i], open_sky > 0.0), None => [light[0], light[1], light[2], open_sky] },
+            light: match far { Some(s) => far_sprite_light(&s[i], open_sky > 0.0), None => [c.light[0], c.light[1], c.light[2], open_sky] },
             glow: [glow[0], glow[1], glow[2], c.glow.iter().sum()],
             mirror: [mirror[0], mirror[1], mirror[2], reflect],
             // A tuft block is as full as its plants on average (a solid's
@@ -2049,9 +2055,15 @@ fn block_sprites(blocks: &[Block], far: Option<(&[fv_draw::far_light::Shares], &
                 _ => [0; 4],
             },
         };
-        let lsum: f32 = light.iter().sum();
-        if lsum > LIT_MIN { out.lit.push(lsum) }
-        if open[2] { out.top.push(lsum) }
+        // Far blocks' light changes with the sky: the exposure takes it
+        // from a sample of them each frame (far_sample.rs), not from here.
+        if let Some(s) = far {
+            out.far.push(far_sample::Entry::new(s[i], open[2]));
+        } else {
+            let lsum: f32 = c.light.iter().sum();
+            if lsum > LIT_MIN { out.lit.push(lsum) }
+            if open[2] { out.top.push(lsum) }
+        }
         if c.kind == POROUS { out.tufts.push(sprite) } else { out.solid.push(sprite) }
     }
     out
@@ -2178,6 +2190,8 @@ struct BlockGroups {
     extent: std::collections::BTreeMap<u32, (i32, i32)>,
     /// Each group's blocks as cover over the figures, set with it.
     cover: std::collections::BTreeMap<u32, figures::Cover>,
+    /// The far blocks lit by shares, for the exposure's sample.
+    far: far_sample::FarSample,
 }
 
 struct ChunkBuf { buf: wgpu::Buffer, solid: u32, tufts: u32 }
@@ -2197,15 +2211,18 @@ impl BlockGroups {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn apply(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, colours: &[[f32; 3]], char_lin: [f32; 3], ash_lin: [f32; 3], sky: [f32; 3], looks: &PlantLooks, far_light: &fv_draw::far_light::FarLight) {
+    fn apply(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, colours: &[[f32; 3]], char_lin: [f32; 3], ash_lin: [f32; 3], sky: [f32; 3], looks: &PlantLooks) {
         let (mut gone_lit, mut gone_top, mut new_lit, mut new_top) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
         let mut dirty = std::collections::BTreeSet::new();
         for (g, (blocks, far)) in std::mem::take(&mut self.staged) {
             if let Some(old) = self.groups.remove(&g) { gone_lit.extend(old.lit); gone_top.extend(old.top) }
-            if !blocks.is_empty() {
-                let b = block_sprites(&blocks, (!far.is_empty()).then_some((&far[..], far_light)), colours, char_lin, ash_lin, sky, looks);
+            if blocks.is_empty() {
+                self.far.set(g, Vec::new());
+            } else {
+                let mut b = block_sprites(&blocks, (!far.is_empty()).then_some(&far[..]), colours, char_lin, ash_lin, sky, looks);
                 new_lit.extend_from_slice(&b.lit);
                 new_top.extend_from_slice(&b.top);
+                self.far.set(g, std::mem::take(&mut b.far));
                 self.groups.insert(g, b);
             }
             if blocks.iter().any(plant_block) { self.plants.insert(g, (blocks, far)); } else { self.plants.remove(&g); }
