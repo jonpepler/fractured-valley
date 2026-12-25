@@ -1086,7 +1086,16 @@ fn soil_that_falls_from_coarse_ground_is_not_doubled() {
 /// elsewhere, is within 1 % of the limit and passes at some timings.
 #[test]
 fn air_stays_level_round_a_walker_in_the_wind() {
-    play("scene valley 16 1023932\nstep 1\nwind 0 3500\nbody hi19 lo0\nwalk lo31 hi1 walk\nstep 100\n");
+    // Every wind and pace counts (lead, 25 Dec: the bar for the fix); 10 of these
+    // 12 go past 15 % that day.
+    let mut bad = Vec::new();
+    for wind in ["0 3500", "-2935 -1817", "-3500 0", "3000 3000", "-1010 2430", "5000 0"] {
+        for pace in ["walk", "run"] {
+            let sc = fv_soak::Scenario::parse(&format!("fv-soak 1\nscene valley 16 1023932\nstep 1\nwind {wind}\nbody hi19 lo0\nwalk lo31 hi1 {pace}\nstep 200\n")).unwrap();
+            if let Err(f) = fv_soak::run(&sc, &fv_soak::Opts::default()) { bad.push(format!("wind {wind}, {pace}, tick {}: {} {:.90}", f.tick, f.kind, f.detail)) }
+        }
+    }
+    assert!(bad.is_empty(), "{} of 12: {bad:#?}", bad.len());
 }
 
 /// The scene of bug 55, played to its end whatever the air does (bug 19 can stop
