@@ -182,19 +182,19 @@ pub fn digest(a: &mut Animal, tick: u32, f: &mut Flows) {
 }
 
 /// Growth of the young: fat becomes lean at 75 % energy efficiency, at a pace that reaches adult
-/// lean at maturity, while condition allows.
+/// lean halfway to maturity (a bird's nestling in `NEST_GROW_D` days), while condition allows.
 pub fn grow(a: &mut Animal, milk: bool, tick: u32, f: &mut Flows) {
     let sp = a.species();
     // Condition judged against the most fat a body of this size holds: against the adult's, a
     // young never reached 150‰ on milk (a fox cub needed 135 g of fat) and so never grew.
     let cap = (sp.fat_max_mg * a.lean / sp.lean_mg.max(1)).max(1);
     if a.lean >= sp.lean_mg || a.fat * 1000 / cap < 150 { return; }
-    let per_tick = if sp.plan == crate::species::Plan::Bird {
-        // A nestling reaches adult lean in `NEST_GROW_D`, a share of a mg a tick: spread over the
-        // ticks. (At the least whole mg a tick a chick grew up in a day, on fat it needed for the night.)
-        let (all, over, t) = (sp.lean_mg - sp.born_lean_mg, NEST_GROW_D * DAY as i64, tick.wrapping_sub(a.born) as i64);
-        all * (t % over + 1) / over - all * (t % over) / over
-    } else { ((sp.lean_mg - sp.born_lean_mg) * 2 / (sp.mature_d as i64 * DAY as i64)).max(1) };
+    // The whole growth spread over its ticks, so that no share of a mg is lost: a nestling's over `NEST_GROW_D`, a mammal's over half the days
+    // to maturity. (At the least whole mg a tick a chick grew up in a day, on fat it needed for the night. Rounded down to whole mg, a hare
+    // took 160 days instead of 112, a fox 256 instead of 150 and a roe deer 255 instead of 212.)
+    let over = if sp.plan == crate::species::Plan::Bird { NEST_GROW_D } else { sp.mature_d as i64 / 2 } * DAY as i64;
+    let (all, t) = (sp.lean_mg - sp.born_lean_mg, tick.wrapping_sub(a.born) as i64 % over);
+    let per_tick = all * (t + 1) / over - all * t / over;
     let mut lean_add = per_tick.min(sp.lean_mg - a.lean);
     // New tissue is built of protein eaten, not of fat alone. (Young on milk: milk is booked as the
     // mother's fat, so its protein can't be counted, and is taken as enough.)
@@ -287,6 +287,25 @@ mod burn_tests {
         }
         assert_eq!(e0 - a.mass().energy(), heat);
         heat / 1_000_000
+    }
+
+    /// With all the food it wants, each species is grown when it is meant to be: a great tit at `NEST_GROW_D`, the others halfway to maturity.
+    #[test]
+    fn the_young_are_grown_when_they_are_meant_to_be() {
+        for (sp, s) in ALL.iter().enumerate() {
+            let meant = if s.plan == crate::species::Plan::Bird { NEST_GROW_D } else { s.mature_d as i64 / 2 };
+            let mut a = newborn(1, sp as u8, true, 0, 0, 0, 0, s.born_lean_mg, s.fat_max_mg);
+            let mut t = 0u32;
+            while a.lean < s.lean_mg {
+                a.fat = s.fat_max_mg;
+                grow(&mut a, true, t, &mut Flows::default());
+                t += 1;
+                assert!((t as i64) < 1_000 * DAY as i64, "{} never grows up", s.name);
+            }
+            let days = t as i64 / DAY as i64;
+            println!("{}: grown at {days} days, meant {meant}", s.name);
+            assert!((days - meant).abs() <= 2, "{} is grown at {days} days, meant {meant}", s.name);
+        }
     }
 
     /// Each one's day costs what was measured, or built from measured parts, within a tenth, moving about
