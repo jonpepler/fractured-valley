@@ -337,6 +337,73 @@ fn stone_on_a_burnt_frame_falls_the_same_on_the_sparse_pool() {
     assert_eq!(run(2), first_whole, "sparse pool: the first piece comes loose at the same tick");
 }
 
+/// Two hot wooden posts asleep crossed, squared up into the grid in one
+/// batch (#54; the poses two posts of the burnt frame lay in, 24 Dec
+/// 2026): the first's square-up cells were inside the second, which then
+/// couldn't fit and went back to sleep 91.8 mm into the first's new cells,
+/// and counted as a failed heat square-up. Settled together now: the
+/// second fits around the first's cells, or goes back to the solver awake
+/// and is pushed out of them; no piece's collider ends up more than the
+/// #54 bound into the ground or another piece, the books stay exact, and
+/// no heat square-up fails.
+#[test]
+fn two_hot_crossed_posts_square_up_together() {
+    use fv_core::bodies::{Pose, Rotation, Vector};
+    let mut w = World::new(48, 48, 16, 3, celsius(18));
+    let subs = w.subs.clone();
+    let stone = Cell::solid_of(STONE, 1000, 2, celsius(18), &subs);
+    for z in 0..4 { for y in 0..48 { for x in 0..48 { w.set(x, y, z, stone) } } }
+    bond_all(&mut w, natural_bonds);
+    // The wood on the floor round them as it lay then (the frame's burnt
+    // feet, most of their wood gone, and the posts that fell before): x, y,
+    // z, bonds, and solid share, ‰ of the cell (whole wood 400).
+    const AROUND: [[u16; 5]; 92] = [[29,14,4,3,11], [30,14,4,2,11], [29,15,4,1,11], [30,15,4,0,11], [24,24,4,0,8], [25,24,4,0,8], [26,24,4,6,400], [30,24,4,0,8], [31,24,4,0,8], [24,25,4,0,8], [25,25,4,0,8], [26,25,4,6,400], [30,25,4,0,8], [31,25,4,0,8], [25,26,4,7,400], [26,26,4,6,400], [25,27,4,7,400], [26,27,4,6,400], [25,28,4,7,400], [26,28,4,6,400], [28,28,4,3,11], [29,28,4,2,11], [25,29,4,5,400], [26,29,4,6,400], [28,29,4,1,11], [29,29,4,0,11], [24,30,4,0,8], [25,30,4,0,8], [26,30,4,6,400], [30,30,4,0,8], [31,30,4,0,8], [22,31,4,3,11], [23,31,4,2,11], [24,31,4,0,8], [25,31,4,0,8], [26,31,4,4,400], [30,31,4,0,8], [31,31,4,0,8], [22,32,4,1,11], [23,32,4,0,11], [24,32,4,7,400], [25,32,4,7,400], [26,32,4,7,400], [27,32,4,7,400], [28,32,4,7,400], [29,32,4,7,400], [30,32,4,7,400], [31,32,4,6,400], [24,33,4,5,400], [25,33,4,5,400], [26,33,4,5,400], [27,33,4,5,400], [28,33,4,5,400], [29,33,4,5,400], [30,33,4,5,400], [31,33,4,4,400], [25,24,5,7,49], [26,24,5,2,400], [25,25,5,7,49], [26,25,5,2,400], [25,26,5,3,400], [26,26,5,2,400], [25,27,5,3,400], [26,27,5,2,400], [25,28,5,3,400], [26,28,5,2,400], [25,29,5,3,400], [26,29,5,2,400], [25,30,5,7,49], [26,30,5,2,400], [25,31,5,5,49], [26,31,5,0,400], [24,32,5,3,400], [25,32,5,3,400], [26,32,5,3,400], [27,32,5,3,400], [28,32,5,3,400], [29,32,5,3,400], [30,32,5,3,400], [31,32,5,2,400], [24,33,5,1,400], [25,33,5,1,400], [26,33,5,1,400], [27,33,5,1,400], [28,33,5,1,400], [29,33,5,1,400], [30,33,5,1,400], [31,33,5,0,400], [25,24,6,2,400], [25,25,6,0,400], [25,30,6,2,400], [25,31,6,0,400]];
+    for [x, y, z, b, share] in AROUND {
+        let c = Cell::solid_of(WOOD, share as i64 * 1000 / 400, 120, celsius(18), &subs);
+        w.set(x as usize, y as usize, z as usize, Cell { bonds: b as u8, ..c });
+    }
+    let mut sim = Sim::new(w, Sky::NIGHT);
+    // Each post 2 × 2 × 8 cells of wood, just past ignition (so hot at
+    // once): the first lying across the second.
+    let hot = Cell::solid_of(WOOD, 1000, 120, celsius(360), &subs);
+    let post: Vec<([i32; 3], Cell)> = (0..8).flat_map(|z| (0..2).flat_map(move |y| (0..2).map(move |x| ([x, y, z], hot)))).collect();
+    let poses = [([2.929679f32, 2.4324071, 0.88052934], [-0.17909886f32, -0.80930585, 0.091521375, -0.55188]), ([2.842613, 2.2975767, 0.39583638], [-0.61367506, -0.35128298, -0.6134111, 0.35175267])];
+    let first = sim.bodies.next_id();
+    sim.bodies.set_next_id(first + 2);
+    for (k, (t, r)) in poses.into_iter().enumerate() {
+        let pose = Pose::from_parts(Vector::new(t[0], t[1], t[2]), Rotation::from_xyzw(r[0], r[1], r[2], r[3]));
+        let mut map: Vec<[usize; 3]> = post.iter().map(|(o, _)| { let a = pose * Vector::new((o[0] as f32 + 0.5) * 0.1, (o[1] as f32 + 0.5) * 0.1, (o[2] as f32 + 0.5) * 0.1); [(a.x / 0.1).floor() as usize, (a.y / 0.1).floor() as usize, (a.z / 0.1).floor() as usize] }).collect();
+        map.sort_unstable();
+        map.dedup();
+        let mass = post.iter().map(|(_, c)| (c.solid_mass().0 + c.water.0) as f32 * 1e-9).sum::<f32>();
+        let support = grid_support(&sim.world, &map);
+        let leans = if k == 0 { vec![first + 1] } else { vec![] };
+        let start_z = (pose * Vector::new(0.1, 0.1, 0.4)).z;
+        sim.bodies.restore_asleep(t, r, mass, start_z, first + k as u64, 0, 0, post.clone(), fv_core::bodies::Asleep { map, support, leans }, false);
+    }
+    let mut books = fv_core::ledger::Books::open(&sim.world);
+    books.start = sim.totals();
+    sim.books = books;
+    recount(&sim);
+    let mut deepest = 0f64;
+    for tick in 0..200u64 {
+        step(&mut sim);
+        assert_eq!((sim.energy_gap(), sim.mass_gap()), (0, 0), "books at tick {tick}");
+        // No piece, moving or asleep, more than the bound into the grid's
+        // matter (new matter in a cell it lies in included) or another piece.
+        for (i, p) in sim.bodies.pieces.iter().enumerate() {
+            let d = sim.bodies.depth_in_grid_mm(&sim.world, i);
+            deepest = deepest.max(d);
+            assert!(d <= 10.0, "#54: tick {tick}: piece {} ({}) {d:.1} mm into the grid's matter", p.id, if p.asleep.is_some() { "asleep" } else { "moving" });
+        }
+        sleep_bound(&sim);
+        if tick == 0 { assert_eq!(sim.bodies.heat_snaps, 2, "both posts squared up on heat in the first tick, one batch") }
+    }
+    eprintln!("two hot crossed posts: squared up on heat {} (failed {}), back to the solver from a batch {}; deepest in the grid {deepest:.1} mm; pieces now {} ({} asleep); pushed out {} (deepest {:.1} mm); fell asleep {}; squared into the grid {}", sim.bodies.heat_snaps, sim.bodies.heat_snap_failed, sim.bodies.batch_woken, sim.bodies.pieces.len(), sim.bodies.pieces.iter().filter(|p| p.asleep.is_some()).count(), sim.bodies.pushed_out, sim.bodies.max_push_um as f64 / 1000.0, sim.bodies.slept + sim.bodies.unfit_slept, sim.bodies.snaps);
+    assert_eq!(sim.bodies.heat_snap_failed, 0, "a hot sleeping piece couldn't be squared into the grid to burn");
+    sleep_bound(&sim);
+}
+
 /// A lone stone cell (nothing of its piece beside it, so it lands with no
 /// bond) dropped onto a floor with a one-cell hole comes to rest on
 /// something solid: rounded to the grid over the hole it would stay in the
