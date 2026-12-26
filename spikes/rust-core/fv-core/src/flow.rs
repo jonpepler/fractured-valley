@@ -66,6 +66,9 @@ pub fn keep_at_coarse(e2: i64, keep_open: i64) -> i64 {
 /// [`red_black_sor`]). It starts from the last tick's pressure (a plume's
 /// draw changes little from one tick to the next).
 pub const PRESSURE_ROUNDS: usize = 10;
+/// Extra corrections (each an aggregate correction and its rounds) of a
+/// new window's first pressure solve, which has no last tick's to start from.
+pub const FRESH_CYCLES: usize = 6;
 /// Fewer blocks than this are worked on one thread: each block's work is
 /// small (the pressure solve's 20 sweeps a tick each touch a block's six
 /// neighbours), and handing it to the pool costs more than it saves,
@@ -321,11 +324,30 @@ impl Flow {
 
     /// Every window's flow (a sparse pool's), each from `cell`, all in
     /// this tick's wind (a change of wind reaches every window at once).
-    pub fn step_windows<F: Fn(usize, usize, usize) -> crate::cell::Cell + Sync>(&mut self, w: &World, cell: F) {
+    ///
+    /// `held(x, y, z)`: whether the cell is in a brick the coarse level
+    /// holds (no 10 cm cells). The window's solve asks no outflow of its
+    /// blocks' gas beyond what fits there: the coarse level sends that out
+    /// itself, and its ghosts show it only as of the coarse step's start,
+    /// so the window, asking for it every tick on that stale excess, drew
+    /// a coarse cell four times too far and the next step back, growing
+    /// (66–126 %, WO31 bug 19).
+    /// The whole box's flow under the levels (no windows: one window over
+    /// the box, as a sparse pool holding every brick): `step_windows`'
+    /// rules.
+    pub fn step_levels<F: Fn(usize, usize, usize) -> crate::cell::Cell + Sync, H: Fn(usize, usize, usize) -> bool + Sync>(&mut self, w: &World, cell: F, held: H) {
         self.tick_wind(w);
-        self.step_with(w, &cell);
+        self.step_held(w, &cell, Some(&held));
+    }
+
+    pub fn step_windows<F: Fn(usize, usize, usize) -> crate::cell::Cell + Sync, H: Fn(usize, usize, usize) -> bool + Sync>(&mut self, w: &World, cell: F, held: H) {
+        self.tick_wind(w);
+        self.step_held(w, &cell, Some(&held));
         let (wind, wind_mean, wind_now) = (self.wind, self.wind_mean, self.wind_now);
-        if let Some(e) = self.edge.as_mut() { for o in e.others.iter_mut() { (o.wind, o.wind_mean, o.wind_now) = (wind, wind_mean, wind_now); o.step_with(w, &cell) } }
+        if let Some(e) = self.edge.as_mut() { for o in e.others.iter_mut() {
+            (o.wind, o.wind_mean, o.wind_now) = (wind, wind_mean, wind_now);
+            o.step_held(w, &cell, Some(&held));
+        } }
     }
 
     /// This tick's wind at the box's sides (`wind`, from `wind_now`): the
@@ -351,6 +373,14 @@ impl Flow {
     /// the box; a window's are offset by its origin), for a sparse pool
     /// whose window holds coarse bricks without 10 cm cells.
     pub fn step_with<F: Fn(usize, usize, usize) -> crate::cell::Cell + Sync>(&mut self, w: &World, cell: F) {
+        self.step_held(w, cell, None::<&fn(usize, usize, usize) -> bool>)
+    }
+
+    /// [`Flow::step_with`] under the levels (`held` given): asking no
+    /// outflow of the excess gas of blocks in bricks `held` says the coarse
+    /// level holds (see `step_windows`), and a new flow's first solve
+    /// corrected further (`FRESH_CYCLES`).
+    pub fn step_held<F: Fn(usize, usize, usize) -> crate::cell::Cell + Sync, H: Fn(usize, usize, usize) -> bool + Sync>(&mut self, w: &World, cell: F, held: Option<&H>) {
         let (cx, cy, cz) = (self.cx, self.cy, self.cz);
         let o = self.edge.as_ref().map_or([0; 3], |e| e.origin.map(|v| v as usize));
         let open_floor = self.edge.as_ref().is_some_and(|e| !e.domain[4]);
@@ -510,7 +540,7 @@ impl Flow {
             // `OVER_TICKS`th of it each tick, through a block face of (2 cells)²:
             // v [mm/s] = mL × 10³ mm³ / (OVER_TICKS × dt [s] × A [mm²]),
             // counted in cell faces as `d` is (× FR²).
-            let want = over_ml[i] * 1_000_000 * (FR * FR) as i64 / (OVER_TICKS * TICK.0 * BLOCK_FACE_MM2);
+            let want = if held.is_some_and(|h| h(o[0] + x * FR, o[1] + y * FR, o[2] + z * FR)) { 0 } else { over_ml[i] * 1_000_000 * (FR * FR) as i64 / (OVER_TICKS * TICK.0 * BLOCK_FACE_MM2) };
             // At most what its open faces carry at [`MAX_SPEED`]: the flow
             // can't do more. (Asked for more, the solve's faces were cut at
             // the clamp, the rest piled up in the next blocks, and they asked
@@ -519,6 +549,12 @@ impl Flow {
             d - want.clamp(-most, most)
         });
         if p.len() != div.len() { p = vec![0; div.len()] }
+        // (No pressure anywhere while the flow is off balance somewhere:
+        // the flow is new, its pressure as `Flow::new` leaves it.)
+        // (Only where the levels hold some of it: a flow they hold none of
+        // runs as one without levels.)
+        let some_held = || held.is_some_and(|h| xyz.iter().any(|b| { let [x, y, z] = b.map(|v| v as usize); h(o[0] + x * FR, o[1] + y * FR, o[2] + z * FR) }));
+        let fresh = held.is_some() && p.iter().all(|&v| v == 0) && div.iter().any(|&d| d != 0) && some_held();
         // Red-black over-relaxed Gauss-Seidel (`red_black_sor`): each
         // block's value from its neighbours' as the solve has them.
         for (i, o) in open.iter().enumerate() { if !o { p[i] = 0 } }
@@ -558,7 +594,15 @@ impl Flow {
         // (allocation only: never kept, compared or hashed).
         let mut upd = Vec::new();
         red_black_sor_into(&mut p, &colours, PRESSURE_ROUNDS, &gs, &mut upd);
-        {
+        // Each tick's solve starts from the last tick's pressure and
+        // corrects it once by the aggregates. A new window's starts from
+        // none, and so left its flow a fifth to a half off balance: the
+        // cells of a newly refined region lost or gained 15 % of their air
+        // in that tick (WO31 bug 19, round a walker, t33). It corrects
+        // FRESH_CYCLES times more, each with its rounds (the solve only,
+        // not the flow's time: a fire's plume isn't moved on).
+        for cycle in 0..=(if fresh { FRESH_CYCLES } else { 0 }) {
+            if cycle > 0 { red_black_sor_into(&mut p, &colours, PRESSURE_ROUNDS, &gs, &mut upd) }
             // The residual of each open block's equation: (Σ k·p_j − div) − Σk · p_i.
             let resid = |i: usize, p: &[i64]| -> i64 {
                 let [x, y, z] = xyz[i].map(|v| v as usize);
@@ -1269,6 +1313,20 @@ impl FaceVelocity for Flow {
 }
 
 impl Flow {
+    /// A window's velocity across the + face of cell (x, y, z) along `axis`,
+    /// this window's or another's, if any window gives that face (none
+    /// where only the coarse flow does). A flow without windows is one
+    /// window over the whole box (as a sparse pool holding every brick).
+    pub fn any_window_face(&self, x: i64, y: i64, z: i64, axis: usize) -> Option<i64> {
+        let Some(e) = self.edge.as_ref() else {
+            let n = [self.cx as i64 * FR as i64, self.cy as i64 * FR as i64, self.cz as i64 * FR as i64];
+            let l = [x, y, z];
+            let ok = (0..3).all(|k| if k == axis { l[k] >= -1 && l[k] < n[k] } else { l[k] >= 0 && l[k] < n[k] });
+            return ok.then(|| self.face_local(x, y, z, axis));
+        };
+        self.window_face(x, y, z, axis).or_else(|| e.others.iter().find_map(|o| o.window_face(x, y, z, axis)))
+    }
+
     /// A window's face, if (x, y, z)'s + face along `axis` is one of its own.
     #[inline]
     fn window_face(&self, x: i64, y: i64, z: i64, axis: usize) -> Option<i64> {

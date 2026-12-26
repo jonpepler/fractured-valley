@@ -570,9 +570,10 @@ impl Sim {
         let mut lv = self.levels.take().expect("levels");
         let w = &mut self.world;
         let sparse = lv.p.sparse;
+        let mut windows_changed = false;
         timed!(self, 6, {
             lv.begin_tick(w, &mut self.flow);
-            if sparse { lv.update_window(w, &mut self.flow, &mut self.light, &mut self.lights, self.bodies.in_flight()); }
+            if sparse { windows_changed = lv.update_window(w, &mut self.flow, &mut self.light, &mut self.lights, self.bodies.in_flight()); }
         });
         for t in w.tallies.iter_mut() { *t = Default::default() }
         let now = w.tick;
@@ -589,7 +590,8 @@ impl Sim {
         // Cells changed from outside the tick: trace the steady light afresh.
         if self.edited { self.light.steady = None; for l in self.lights.iter_mut() { l.steady = None } }
         timed!(self, 0, match self.level_hook.as_mut() { Some(h) => h.diffuse(&mut lv, w, &self.flow), None => lv.diffuse(w, &self.flow) });
-        timed!(self, 1, if sparse { let l: &crate::levels::Levels = &lv; let wr: &World = w; self.flow.step_windows(wr, |x, y, z| l.window_cell(wr, x, y, z)) } else { self.flow.step(w) });
+        timed!(self, 1, if sparse { let l: &crate::levels::Levels = &lv; let wr: &World = w; self.flow.step_windows(wr, |x, y, z| l.window_cell(wr, x, y, z), |x, y, z| { let b = crate::world::B; l.is_coarse_key([(x / b) as i32, (y / b) as i32, (z / b) as i32]) }) } else { let l: &crate::levels::Levels = &lv; let wr: &World = w; self.flow.step_levels(wr, |x, y, z| *wr.get(x, y, z), |x, y, z| { let b = crate::world::B; l.is_coarse_key([(x / b) as i32, (y / b) as i32, (z / b) as i32]) }) });
+        if windows_changed { lv.window_fluxes_again(w, &self.flow) }
         timed!(self, 2, {
             match self.level_hook.as_mut() {
                 Some(h) => { let steps = advect_steps(w, &self.flow, self.advect_steps); h.advect(&mut lv, w, &self.flow, steps) }

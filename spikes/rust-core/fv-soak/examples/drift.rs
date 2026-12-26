@@ -43,6 +43,32 @@ fn main() {
             }
         }
         let fine = l.is_coarse.len() - l.coarse_bricks();
-        if n > 0 { println!("t{tick}: {lo:.1} % at {lo_at:?} to {hi:.1} % at {hi_at:?}; outside 85-115 %: {out} of {n}, outside 50-150 %: {far}; thinnest {:.3} g/l at {:?} (substance {}); fine bricks {fine}", thin.0, thin.1, thin.2) }
+        // The coarse cell beside the fine level furthest from its background.
+        // The coarse cells beside the fine level (uncovered, a face to a
+        // covered one) furthest from their background, low and high, each
+        // as the coarse step will leave it: its coarse faces' change and the
+        // fine level's bookings so far both in.
+        let beside = l.gen.as_ref().map_or(String::new(), |g| {
+            let (mut lo, mut hi) = ((f64::MAX, [0usize; 3]), (0f64, [0usize; 3]));
+            for c in 0..l.coarse.len() {
+                if l.covered(c) { continue }
+                let p = l.cxyz(c);
+                let near = (0..6).any(|side| {
+                    let (a, up) = (side / 2, side % 2 == 1);
+                    let mut q = p.map(|v| v as i64);
+                    q[a] += if up { 1 } else { -1 };
+                    q.iter().all(|&v| v >= 0) && l.cidx_opt(q[0] as usize, q[1] as usize, q[2] as usize).is_some_and(|n| l.covered(n))
+                });
+                if !near { continue }
+                let bg: i64 = (0..fv_core::substance::GASES).map(|k| g.bg[c][k]).sum();
+                if bg <= 0 { continue }
+                let a: i64 = (0..fv_core::substance::GASES).map(|k| l.coarse[c][k] + l.dc[c][k] + l.register[c][k]).sum();
+                let r = a as f64 * 100.0 / bg as f64;
+                if r < lo.0 { lo = (r, p) }
+                if r > hi.0 { hi = (r, p) }
+            }
+            if hi.0 == 0.0 { String::new() } else { format!("; coarse beside {:.1} % at {:?} to {:.1} % at {:?}", lo.0, lo.1, hi.0, hi.1) }
+        });
+        if n > 0 { println!("t{tick}: {lo:.1} % at {lo_at:?} to {hi:.1} % at {hi_at:?}; outside 85-115 %: {out} of {n}, outside 50-150 %: {far}; thinnest {:.3} g/l at {:?} (substance {}); fine bricks {fine}{beside}", thin.0, thin.1, thin.2) }
     });
 }
