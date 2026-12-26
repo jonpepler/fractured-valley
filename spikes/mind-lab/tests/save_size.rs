@@ -135,7 +135,7 @@ fn a_village_save_stays_bounded_and_levels_off() {
 }
 
 // Pinned (and run by the native-against-wasm32 comparison in determinism.rs).
-const PINNED: [u64; 2] = [0x89cfdf6db6009ecc, 0xcf291972e7b49252];
+const PINNED: [u64; 2] = [0x82837607be084d86, 0xbb61cc3c576f7f67];
 #[test]
 fn save_hashes_are_pinned() {
     let (a, b) = (fv_mind_lab::hashes::save_runs(), fv_mind_lab::hashes::save_runs());

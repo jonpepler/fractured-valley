@@ -463,6 +463,45 @@ pub struct Switches { pub fire: bool, pub predators: bool, pub snaps: bool,
     /// can't yet (a faint's lost capacity). Lying, it doesn't walk, and does only what is in reach.
     pub stand: bool }
 impl Default for Switches { fn default() -> Self { Switches { fire: true, predators: true, snaps: true, lakes: false, fire2: false, food2: false, wells: 0, larder: false, hunt2: false, fire3: false, larder2: false, hunters: false, births: false, winter: false, lethal: false, bfast: false, wind2: false, snow: false, soak2: false, hearth2: false, store2: false, kin2: false, lethal2: false, wstats: false, lakes2: false, digest: false, ages: false, store3: false, hunters3: false, lakes3: false, pace2: false, range: false, orphans: false, range2: false, shore3: false, range3: false, range4: false, floor2: false, range5: false, range6: false, shore4: false, range7: false, range8: false, heal2: false, store4: false, range9: false, open4: false, floor4: false, store5: false, yield5: false, range10: false, sight5: false, floor5: false, hstats: false, carry2: false, shore5: false, blocked2: false, handover: false, senesce: false, fecund: false, unshield: false, harm1: false, harm2: false, harm3: false, near3: false, kidgut: false, d24: 0, aggr: false, stand: false } } }
+/// The wind a body's heat loss feels is the wind where the body is, not the weather's 10 m wind
+/// with this sub-step's gust (store `research/mind-lab/cold-trace.md` and `wip/windbody/`).
+/// - **Height.** The weather's wind (`World::wind_at`, like `fv-weather-hourly`'s) is at 10 m.
+///   Over short grass the mean wind falls with height as the log profile of FAO-56 (Allen et al.
+///   1998, ch. 3, eq. 47), `u(z) = u10 × ln((z - d) / z0) / ln((10 - d) / z0)`, for 12 cm grass:
+///   d = 2/3 h = 0.08 m and z0 = 0.123 h = 0.01476 m for h = 0.12 m (FAO-56 ch. 2, eq. 4 and the
+///   reference surface; eq. 47's 4.87 = ln(1.92/z0), 67.8 = 1/z0 and 5.42 = d/z0 are the same two
+///   numbers). A body standing or walking feels it at about 1 m, its middle (×0.635; the
+///   wind-chill index of JAG/TI 2001 takes 1.5 m, ×0.70 here). Lying, its middle is about 0.25 m
+///   up, inside the grass's roughness sublayer (about 2-3 h deep [U]), where the log law no longer
+///   holds and overstates the fall; it feels the wind at the sublayer's top, 3 h = 0.36 m
+///   (×0.452), never less (`body_wind`). A carried child feels it at its carrier's height.
+/// - **Which wind the heat law wants.** The conductance's wind term (+0.8 % per dm/s) has no
+///   source in the code or its notes; it was not fitted to a 10 m wind (as a wind-chill index
+///   is). The conductance stands for clothing (store `clothes-and-tee.md`: 3.5 W/K is about
+///   3.3 clo by ISO 9920), whose wind corrections take the air's speed at the body. So the profile
+///   is kept.
+/// - **Mean, not gust.** Heat loss over a tick follows the mean wind: the gust term of `wind_at`
+///   is left out (`World::wind_mean_at`).
+/// - **Exposure.** The weather's wind is open ground's, so open ground is ×1.0. Below its
+///   surroundings the patch keeps `wind_at`'s shelter (down to ×0.3); above them a top speeds the
+///   wind up by 1.2 ‰ per metre (Taylor and Lee 1984, "Simple guidelines for estimating wind speed
+///   variations due to small scale topographic features", Climatological Bulletin 18(2), 3-32,
+///   eq. 10: ΔS_max = 1.6 h/L for a 3D hill, 2 h/L for a 2D ridge; L [U] taken as 1.35 km, half
+///   the 9 × 9-patch window `expo` is measured against), up to ×1.6 at 500 m (`wind_mean_at`),
+///   not `wind_at`'s 6 ‰ (×2.2 at 200 m).
+/// Read only by the body's heat flow (`body_tick`) and a held child's (`held_heat`); the senses,
+/// fire, drying and smell keep `wind_at`. Always on (a correction, not a part).
+/// The log profile's factor, per mille of the 10 m wind, at a standing body's middle
+/// (1 m: ln(0.92 / 0.01476) / ln(9.92 / 0.01476) = 0.635) and a lying one's (the roughness
+/// sublayer's top, 0.36 m: 0.452).
+pub const WIND_STAND: i32 = 635;
+pub const WIND_LIE: i32 = 452;
+/// A top's speed-up, per mille a metre above its surroundings (6/5 = 1.2), and the most it gives.
+pub const TOP_PM_PER_M: i32 = 6;
+pub const TOP_PM_DIV: i32 = 5;
+pub const TOP_MAX: i32 = 1600;
+/// The wind (dm/s) a body feels, from the 10 m mean wind at its patch.
+pub fn body_wind(mean_dms: i32, lying: bool) -> i32 { mean_dms * if lying { WIND_LIE } else { WIND_STAND } / 1000 }
 impl Hash for Switches {
     fn hash<H: Hasher>(&self, h: &mut H) {
         self.fire.hash(h); self.predators.hash(h); self.snaps.hash(h);
@@ -1762,6 +1801,20 @@ impl World {
         let g = roll(self.seed, self.t / SUB + sub, (py * 64 + px) as u64, 0x6057, 1000) as i32;
         base + if g > 850 { base * (g - 850) / 190 } else { 0 }
     }
+    /// The mean wind at a patch (dm/s): `wind_at` without the gust, open ground ×1.0, and a top's
+    /// speed-up a fifth of `wind_at`'s (see `body_wind`).
+    pub fn wind_mean_at(&self, patch: usize) -> i32 {
+        let tr = &self.terrain;
+        let e = tr.expo[patch] as i32;
+        let up = if e > 0 { e * TOP_PM_PER_M / TOP_PM_DIV } else { e * 6 };
+        let f = (1000 + up - tr.hollow[patch] as i32 * 4).clamp(300, TOP_MAX);
+        self.weather.wind * f / 1000
+    }
+    /// Is this body lying, for the wind it feels: asleep, or down.
+    fn lies_low(&self, i: usize) -> bool { let b = &self.bodies[i]; b.asleep || b.posture == super::sense::Posture::Lying }
+    /// The wind a body's heat loss feels (dm/s): the mean wind at its patch at the body's height
+    /// (`body_wind`); a carried child (`held_heat`) takes its carrier's height.
+    pub fn wind_on_body(&self, i: usize, patch: usize) -> i32 { body_wind(self.wind_mean_at(patch), self.lies_low(i)) }
     /// Rain at a patch (per mille): wetter where the wind climbs, drier in a ridge's lee.
     pub fn rain_at(&self, patch: usize) -> i32 {
         if !self.weather.wet { return 0; }
@@ -2766,7 +2819,7 @@ impl World {
             let b = &self.bodies[i];
             let p = self.terrain.patch_of(b.x, b.y);
             let sheltered = self.huts.iter().any(|&(h, _)| { let q = &self.places[h]; dist_m((q.x - b.x) as i64, (q.y - b.y) as i64) <= SHELTER_M });
-            let (air, wind) = if sheltered { (self.temp_dc(p) + 40, 0) } else { (self.temp_dc(p), self.wind_at(p, 0)) };
+            let (air, wind) = if sheltered { (self.temp_dc(p) + 40, 0) } else { (self.temp_dc(p), self.wind_on_body(c, p)) };
             let mut k = 3_500i64 * (1000 + wind as i64 * 8) / 1000 * (1000 + b.wet as i64 / 2) / 1000;
             if b.asleep { k = k * 8 / 10; }
             let skin = (self.bodies[c].core / 100 - 40) as i64;
@@ -2793,6 +2846,8 @@ impl World {
         let rain = self.rain_at(p);
         let wetting = if self.sw.snow { self.wetting_at(p) } else { rain };
         let wind = self.wind_at(p, 0);
+        // (The heat flow's wind is the body's own, `body_wind`; drying keeps `wind`.)
+        let wind_b = self.wind_on_body(i, p);
         let sky = self.sky();
         let (bx, by) = (self.bodies[i].x, self.bodies[i].y);
         // (`kin2`: carrying a child costs what walking costs its weight.)
@@ -2812,8 +2867,9 @@ impl World {
         m += kid_w;
         if b.core < 36_800 { m += ((36_800 - b.core) as i64 * 600 / 1000).min(300); }
         let (air, wind) = if sheltered { (temp + 40, 0) } else { (temp, wind) };
+        let wind_c = if sheltered { 0 } else { wind_b };
         // Conductance of a clothed body (mW/K): more in wind, half as much again soaked.
-        let mut c = 3_500i64 * (1000 + wind as i64 * 8) / 1000 * (1000 + b.wet as i64 / 2) / 1000;
+        let mut c = 3_500i64 * (1000 + wind_c as i64 * 8) / 1000 * (1000 + b.wet as i64 / 2) / 1000;
         if b.asleep { c = c * 8 / 10; }
         let loss = c * (330 - air as i64) / 10_000;
         let sun = if sheltered { 0 } else { (sky.level as i64 * 120 / 1000).max(0) };

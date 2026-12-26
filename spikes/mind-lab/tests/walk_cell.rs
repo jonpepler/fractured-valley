@@ -12,7 +12,9 @@ use fv_mind_lab::wild::sim::{expand_mode, Sim, Spec};
 
 const MODE: &str = "T3-base14";
 
-fn sim(parts: &str, days: u32) -> Sim { Sim::build(&Spec::new(&expand_mode(&format!("{MODE}{parts}")), 8, days)) }
+/// (Seed 2: since the body's wind is its own, seed 8's first such adult is no longer one whose
+/// walk goes to the plant without the part.)
+fn sim(parts: &str, days: u32) -> Sim { Sim::build(&Spec::new(&expand_mode(&format!("{MODE}{parts}")), 2, days)) }
 fn ticks(s: &mut Sim, n: usize) { let o: Vec<usize> = (0..s.people()).collect(); for _ in 0..n { s.step(1, &o); } }
 
 /// A thirsty adult (dry 5 L) on day 1 whose desperate walk is for water it knows at a cell, out of

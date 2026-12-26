@@ -711,7 +711,7 @@ fn a_stand_still_over_a_checkpoint_is_counted_once_whole() {
     use fv_mind_lab::wild::walks::WalkSum;
     let still = |w: &WalkSum| (w.harm_h.to_bits(), w.harm_still_h.to_bits(), w.still_long, w.still_long_awake, w.still_long_w, w.still_long_w_awake);
     // (Adults put 6.8 l short in the afternoon: in these minds some stand still past the cap through
-    // the night, and the checkpoint at tick 250 falls inside those stretches before they reach 12 h.)
+    // the night, and the checkpoint at tick 320 falls inside those stretches before they reach 12 h.)
     let run = |s: &mut Sim, from: u64, to: u64| {
         let order: Vec<usize> = (0..s.people()).collect();
         for t in from..to {
@@ -719,7 +719,7 @@ fn a_stand_still_over_a_checkpoint_is_counted_once_whole() {
             s.step(1, &order);
         }
     };
-    let (k, end) = (250, 500);
+    let (k, end) = (320, 500);
     let mut a = small(MODE);
     run(&mut a, 0, k);
     let a1 = a.walks.as_mut().unwrap().take();
@@ -1014,120 +1014,120 @@ fn pinned() {
     }
     for a in cl..cl + 8 { for b in a + 1..cl + 8 { assert_ne!(p[a].1, p[b].1, "{} and {} differ", p[a].0, p[b].0); } }
 }
-const PIN_C_LARDER8: u64 = 0xc7282faecb10693e;
-const PIN_C_STAGE2: u64 = 0xe589804eef5fdbda;
-const PIN_T3_BASE13C: u64 = 0x0d762cb1a4089411;
-const PIN_T3_BASE13S: u64 = 0x598eaf8fc7ab841a;
-const PIN_T3_BASE13CS: u64 = 0x8893acf5131ec1e7;
-const PIN_C_NEAR3: u64 = 0x35bc4461dc02f729;
-const PIN_T3_BASE13K: u64 = 0x168c2334be661a9f;
-const PIN_T3_BASE13CK: u64 = 0x04b910b2abac2f76;
-const PIN_W_FORAGE3: u64 = 0xc5cc0cba88ec6937;
-const PIN_T3_BASE13T: u64 = 0xed5230b30130ffcf;
-const PIN_T3_BASE13TW: u64 = 0xc43b0fb38a1c0b37;
-const PIN_W_FORAGE2: u64 = 0x11ac8123f3d5e2a1;
-const PIN_W_WOOD3: u64 = 0x40c31df45112eb7e;
-const PIN_T3_BASE13N: u64 = 0x9070f9a9dcff080e;
-const PIN_T3_BASE13W: u64 = 0x8eeedaa6548a3a2d;
-const PIN_T3_BASE13NW: u64 = 0xe701011474ad7de5;
-const PIN_H_HARM3: u64 = 0x16b28172786fcb8a;
-const PIN_T3_BASE13: u64 = 0x744e7e43ef8f1aca;
-const PIN_H_HARM2: u64 = 0xe5957696d2a10c0c;
-const PIN_T3_BASE12: u64 = 0x1b01621b6f39a650;
-const PIN_H_HARM1: u64 = 0x843a7d1ff6bf15f8;
-const PIN_T3_BASE11: u64 = 0xb64f29589bcf2576;
-const PIN_V_HANDOVER: u64 = 0xc8fd98d02bcd4726;
-const PIN_V_SENESCE: u64 = 0x8a91c9b6f586a60c;
-const PIN_V_FECUND: u64 = 0x55370f73c0f25d55;
-const PIN_V_UNSHIELD: u64 = 0x328ce436f9900e47;
-const PIN_T3_BASE10: u64 = 0x2d11d23b61d7ab8f;
-const PIN_M_MADE1: u64 = 0x1d0ac3bf52d9b910;
-const PIN_T3_BASE9: u64 = 0x60c37fbe866d7c59;
-const PIN_R_STORE7: u64 = 0x56a790f91446f158;
-const PIN_T3_BASE8: u64 = 0x1525753cd47565d2;
-const PIN_X_STORE6: u64 = 0xf86257ce5e176ee0;
-const PIN_X_WORDS3: u64 = 0xf89b2b8cc36b8421;
-const PIN_T3_BASE7: u64 = 0xa9c64c48fa549b23;
-const PIN_H_WORDS2: u64 = 0xf54ca915dd6f0225;
-const PIN_T3_BASE6: u64 = 0x827c734a5ffc11b3;
-const PIN_H_WOOD2: u64 = 0xc4991761e8000a7c;
-const PIN_T3_BASE5: u64 = 0xc6d1a6a078f6c322;
-const PIN_G_WANDER2: u64 = 0x3b67489304348373;
-const PIN_G_NUTTELL: u64 = 0x44b72f175777425f;
-const PIN_G_HERDTELL: u64 = 0xc695b446d635314b;
-const PIN_G_TEACH: u64 = 0x8497b93c9155c168;
-const PIN_G_FOUND2: u64 = 0x21cb5f2802c4596d;
-const PIN_T3_BASE4: u64 = 0xcbdae45d682b12d6;
-const PIN_F_FORAGE1: u64 = 0x7a9249bd9b936664;
-const PIN_F_HUNTCAP: u64 = 0x9074f92dcfb3f17b;
-const PIN_F_WOODNEAR: u64 = 0xfb727d785dbdb732;
-const PIN_T3_BASE3: u64 = 0x38aef94a752339e3;
-const PIN_W_SEEN2: u64 = 0x222da66aee8d978a;
-const PIN_W_SEARCH2: u64 = 0x80967531a7f22a6c;
-const PIN_W_HUNTERS4: u64 = 0xbf447e35a5d6b489;
-const PIN_W_WANT2: u64 = 0x33de4cbdf35e195b;
-const PIN_T3_BASE2: u64 = 0x600b446d4c88b648;
-const PIN_T3_FAST3: u64 = 0x9ad489bc13333c49;
-const PIN_T3_ALL3: u64 = 0x2dcf227ddb353539;
-const PIN_T3_FAST3_IN: u64 = 0xc5fe4554911624d5;
-const PIN_T3_FAST3MIX_IN: u64 = 0xe9bfb3293c08dae6;
-const PIN_T3_FAST4: u64 = 0xff7b19d797f827d1;
-const PIN_T3_ALL4: u64 = 0xb5d5f5d5f86bd0d0;
-const PIN_T3_FAST4_IN: u64 = 0x9993b96b6904e822;
-const PIN_T3_FAST4MIX_IN: u64 = 0x495df3a89b4fefe4;
-const PIN_T3_FAST2: u64 = 0x8f18103f4ff096ce;
-const PIN_T3_ALL2: u64 = 0x4b75a16addb81850;
-const PIN_T3_FAST2_IN: u64 = 0x2e8422c03a1a9df2;
-const PIN_T3_AVOID: u64 = 0x379f2402b3a98f81;
-const PIN_T3_AVOIDNULL: u64 = 0x8b84c5e188305d08;
-const PIN_T3_BFIRE: u64 = 0xce5e06be58473e77;
-const PIN_T3_BFAST: u64 = 0x3904f0df89679d67;
-const PIN_T3_ALL: u64 = 0xee51c28506de8830;
-const PIN_R12: u64 = 0xa6d85bcbb3a545bd;
-const PIN_R12_COARSE: u64 = 0x750651632713e934;
-const PIN_T3_THINK: u64 = 0x167c65f8ce98434f;
-const PIN_T3_GROWNULL: u64 = 0x6512c7070c489301;
-const PIN_T3_SHADOW: u64 = 0xee28e1922b4e6c5f;
-const PIN_R11: u64 = 0x6fbe72481feb340e;
-const PIN_R11_COARSE: u64 = 0xdb6e5efa68da21f6;
-const PIN_T2_THINK: u64 = 0xe7f0c75798ae75b6;
-const PIN_T2_GROWNULL: u64 = 0x2e2a56bbbf7b0400;
-const PIN_T2_SHADOW: u64 = 0x56d9ec95473b588b;
-const PIN_T_THINK: u64 = 0x0d6a65d01c89a58e;
-const PIN_T_GROWNULL: u64 = 0xdcae3c558346d31d;
-const PIN_T_SHADOW: u64 = 0x9c4e2b0770b40324;
-const PIN_R10B: u64 = 0x4096a38eae3cde94;
-const PIN_R10B_COARSE: u64 = 0x8ea91bc19123d4c3;
-const PIN_R10: u64 = 0x9f36938360630944;
-const PIN_R10_COARSE: u64 = 0x67151c7abef46c74;
-const PIN_R9B: u64 = 0x56e750dfda440536;
-const PIN_R9B_COARSE: u64 = 0x1cd884fee69a396c;
-const PIN_R9: u64 = 0x15e8421080db61a3;
-const PIN_R9_COARSE: u64 = 0x9374c529848ca0a1;
-const PIN_R8B: u64 = 0xd25452bd989210f1;
-const PIN_R8B_COARSE: u64 = 0x99f030fc8b225495;
-const PIN_R8: u64 = 0x7a96546e7f6bf277;
-const PIN_R8_COARSE: u64 = 0xd19d16a1d2207d21;
-const PIN_R7D: u64 = 0x5550a727d5da384f;
-const PIN_R7D_COARSE: u64 = 0xa4d23d64a3925ac6;
-const PIN_R7B: u64 = 0xc640881fca3dac6d;
-const PIN_R7B_COARSE: u64 = 0x2335177aec456eb2;
-const PIN_R7: u64 = 0xffa95da931230a51;
-const PIN_R7_COARSE: u64 = 0x1aab201ab2ca7775;
-const PIN_R6: u64 = 0xa4d4ba84171b1ce8;
-const PIN_R6_COARSE: u64 = 0x3c64d40e81208043;
-const PIN_R5: u64 = 0x5df2d816f7b89c49;
-const PIN_R5_COARSE: u64 = 0x1b2c752347880012;
-const PIN_R4: u64 = 0x37f9779eaa6067e2;
-const PIN_R4_COARSE: u64 = 0x3e42cde379eff5d2;
-const PIN_R3: u64 = 0x5036cad8d469c7aa;
-const PIN_R3_COARSE: u64 = 0x026c3c1b1044db1e;
-const PIN_R2: u64 = 0x2a5e45ee7be89979;
-const PIN_R2_AROUSAL: u64 = 0x22631923d2edb799;
-const PIN_NOTE3: u64 = 0x54aee23c232fa4f6;
-const PIN_NOTE3_AROUSAL: u64 = 0xf979ea02cfe3c6c2;
-const PIN_COARSE: u64 = 0xaddfbf361d31b98e;
-const PIN_EVENTS: u64 = 0x19199179d2e338bd;
+const PIN_C_LARDER8: u64 = 0xd9151879b78967b5;
+const PIN_C_STAGE2: u64 = 0xbeced3d22d7e14b6;
+const PIN_T3_BASE13C: u64 = 0xc6ce98231a8c06dc;
+const PIN_T3_BASE13S: u64 = 0xeb9ab744a35e34e2;
+const PIN_T3_BASE13CS: u64 = 0x7adcb54446b6a471;
+const PIN_C_NEAR3: u64 = 0x89d1f66fd8af3441;
+const PIN_T3_BASE13K: u64 = 0xe725b86adcb21d79;
+const PIN_T3_BASE13CK: u64 = 0x4ad62d00c56997a5;
+const PIN_W_FORAGE3: u64 = 0x427030cde7a6632b;
+const PIN_T3_BASE13T: u64 = 0x30695ebc59414f3e;
+const PIN_T3_BASE13TW: u64 = 0x64f8d2d5368ff11e;
+const PIN_W_FORAGE2: u64 = 0x52b0597a66a9b5ab;
+const PIN_W_WOOD3: u64 = 0x1ed994de245dd6bb;
+const PIN_T3_BASE13N: u64 = 0x4c3dbf2b1627f762;
+const PIN_T3_BASE13W: u64 = 0x7c9bd3cb9fc44ea2;
+const PIN_T3_BASE13NW: u64 = 0xbcafa6713fe9c82f;
+const PIN_H_HARM3: u64 = 0x90a2f427d5ff86a3;
+const PIN_T3_BASE13: u64 = 0x0a5cde2a7c6ca1e8;
+const PIN_H_HARM2: u64 = 0xc0a7b54704a4809d;
+const PIN_T3_BASE12: u64 = 0xc7b8a39cd1434b28;
+const PIN_H_HARM1: u64 = 0xced871992ef703c7;
+const PIN_T3_BASE11: u64 = 0x7b617155d20b3c59;
+const PIN_V_HANDOVER: u64 = 0xbb113774b71baf0f;
+const PIN_V_SENESCE: u64 = 0x532acd8edbb5a905;
+const PIN_V_FECUND: u64 = 0x37d79412d95f7ac2;
+const PIN_V_UNSHIELD: u64 = 0xffb2d424ebba63be;
+const PIN_T3_BASE10: u64 = 0x9f2e7bfdb52b149b;
+const PIN_M_MADE1: u64 = 0x3091fd66fe63d010;
+const PIN_T3_BASE9: u64 = 0xb459f5cb25c3e0e3;
+const PIN_R_STORE7: u64 = 0xa5702a8ba4deb8c2;
+const PIN_T3_BASE8: u64 = 0x1c30d9f9ff14fba9;
+const PIN_X_STORE6: u64 = 0xa9f752fa65e4b8fa;
+const PIN_X_WORDS3: u64 = 0x9d781cf23631f28c;
+const PIN_T3_BASE7: u64 = 0x3a45289dcfe0f246;
+const PIN_H_WORDS2: u64 = 0x60a3a77fc0a48644;
+const PIN_T3_BASE6: u64 = 0x17bce4092b48b3e7;
+const PIN_H_WOOD2: u64 = 0x8ba5cc23cc4f97bd;
+const PIN_T3_BASE5: u64 = 0x9978759c1e2df4a1;
+const PIN_G_WANDER2: u64 = 0x28da81ab2184b551;
+const PIN_G_NUTTELL: u64 = 0xb2e744e02e9583a6;
+const PIN_G_HERDTELL: u64 = 0x27fec978aeed0b88;
+const PIN_G_TEACH: u64 = 0x6b071dc23d11eb2a;
+const PIN_G_FOUND2: u64 = 0xa245ff748cfbdd68;
+const PIN_T3_BASE4: u64 = 0xc5f06f43aff68bab;
+const PIN_F_FORAGE1: u64 = 0x3951257c6b2dd664;
+const PIN_F_HUNTCAP: u64 = 0x011da3abe1eeb08a;
+const PIN_F_WOODNEAR: u64 = 0x404318b020f4037f;
+const PIN_T3_BASE3: u64 = 0xb5ab263c679b7ba0;
+const PIN_W_SEEN2: u64 = 0x62232cbf25b041db;
+const PIN_W_SEARCH2: u64 = 0x234a10c525c84a1f;
+const PIN_W_HUNTERS4: u64 = 0x2cf0360855afefab;
+const PIN_W_WANT2: u64 = 0xf6676801b3f0300f;
+const PIN_T3_BASE2: u64 = 0x3c4290bcc6439492;
+const PIN_T3_FAST3: u64 = 0x5233af8145d764d7;
+const PIN_T3_ALL3: u64 = 0x3412567520c1910f;
+const PIN_T3_FAST3_IN: u64 = 0xbdfa705f87e4047c;
+const PIN_T3_FAST3MIX_IN: u64 = 0x72da5cc63c11b43e;
+const PIN_T3_FAST4: u64 = 0x1b880ec11ce7f92d;
+const PIN_T3_ALL4: u64 = 0x661f422cbdce81d8;
+const PIN_T3_FAST4_IN: u64 = 0x79325d5be8dd2582;
+const PIN_T3_FAST4MIX_IN: u64 = 0x472427254b5301b5;
+const PIN_T3_FAST2: u64 = 0xc2b8f13d4560d5d8;
+const PIN_T3_ALL2: u64 = 0xfc7da66b61cd5ac0;
+const PIN_T3_FAST2_IN: u64 = 0x841101b1242efd7d;
+const PIN_T3_AVOID: u64 = 0xe6e027e42536fa3b;
+const PIN_T3_AVOIDNULL: u64 = 0xcb1fbc27c04d790e;
+const PIN_T3_BFIRE: u64 = 0xf1af590c4123707b;
+const PIN_T3_BFAST: u64 = 0xacea7d7497ebe928;
+const PIN_T3_ALL: u64 = 0x28b851623bd8e02c;
+const PIN_R12: u64 = 0x9216203a396dd31d;
+const PIN_R12_COARSE: u64 = 0xadbceb1f2b07a14e;
+const PIN_T3_THINK: u64 = 0x6d4aa8c51d589ba1;
+const PIN_T3_GROWNULL: u64 = 0xf3ae4db6b3dc91f8;
+const PIN_T3_SHADOW: u64 = 0x8a8f95d6251ce685;
+const PIN_R11: u64 = 0x05625d1f1d0a95d6;
+const PIN_R11_COARSE: u64 = 0xb4df1f1de224de60;
+const PIN_T2_THINK: u64 = 0xfd257d8d7c6a0db1;
+const PIN_T2_GROWNULL: u64 = 0x0e2382e69eaea2df;
+const PIN_T2_SHADOW: u64 = 0x320206950dd89053;
+const PIN_T_THINK: u64 = 0xdd21898eb266945a;
+const PIN_T_GROWNULL: u64 = 0x73923a8a78d60010;
+const PIN_T_SHADOW: u64 = 0x0e9da2c225450044;
+const PIN_R10B: u64 = 0x5619dd2e76e2eb42;
+const PIN_R10B_COARSE: u64 = 0xfa74f727093384f1;
+const PIN_R10: u64 = 0x392783f096c6a32f;
+const PIN_R10_COARSE: u64 = 0xc331c02873721606;
+const PIN_R9B: u64 = 0x1e5da1f409780c68;
+const PIN_R9B_COARSE: u64 = 0x6e334d7a1c34dff8;
+const PIN_R9: u64 = 0xe09da09e20259583;
+const PIN_R9_COARSE: u64 = 0x0e57b8da1c1badab;
+const PIN_R8B: u64 = 0xb8ef553bdffcbde6;
+const PIN_R8B_COARSE: u64 = 0x686868004ffd0959;
+const PIN_R8: u64 = 0x576994af181df303;
+const PIN_R8_COARSE: u64 = 0xd53de0a1ce585b69;
+const PIN_R7D: u64 = 0x62bf9048a0cda653;
+const PIN_R7D_COARSE: u64 = 0x4e5585e9855b1fad;
+const PIN_R7B: u64 = 0x132e4d0b36c10386;
+const PIN_R7B_COARSE: u64 = 0x56cf3ed689e9ae09;
+const PIN_R7: u64 = 0x4c3a7c488df96f85;
+const PIN_R7_COARSE: u64 = 0xde0634497b0de897;
+const PIN_R6: u64 = 0x9e06fb98968311b3;
+const PIN_R6_COARSE: u64 = 0x37aef50bf5fd4564;
+const PIN_R5: u64 = 0x2b75d2e6eb92a945;
+const PIN_R5_COARSE: u64 = 0xeaf2a8854fcf9636;
+const PIN_R4: u64 = 0x7fdf0cfef014dc6f;
+const PIN_R4_COARSE: u64 = 0xa353f636469b46e7;
+const PIN_R3: u64 = 0xbd55a36411945996;
+const PIN_R3_COARSE: u64 = 0x0e41dbe450df8c9b;
+const PIN_R2: u64 = 0x01c45ebc2609d45f;
+const PIN_R2_AROUSAL: u64 = 0x608b8b5483a0adcf;
+const PIN_NOTE3: u64 = 0x370a007dcfd83aff;
+const PIN_NOTE3_AROUSAL: u64 = 0x6adb17699ed5d642;
+const PIN_COARSE: u64 = 0xb42cd74402100922;
+const PIN_EVENTS: u64 = 0xd733294a76fb800d;
 
 #[test]
 fn a_walk_finds_its_way_round_a_lake() {
@@ -2291,12 +2291,13 @@ fn belief_fast2_disgust_stops_eating_by_day_in_season_and_guilt_strengthens_it()
     copy_links(&mut child, &g, &fast2_links(&g.p), &cl);
     for l in &ls { assert_eq!(weight(&child, *l).map(|x| (x.slow, x.lval)), weight(&g, *l).map(|x| (x.slow, x.lval))); }
     // In the small world in season, believers weigh food against disgust and some eat anyway.
+    // (Two days: since the body's wind is its own, nobody in this village weighs on the first.)
     let mut r = small(&trial17_modes()[2]);
-    r.run_days(1, 1);
+    r.run_days(2, 1);
     let tot = |f: &dyn Fn(&fv_mind_lab::wild::bridge::MentalExt8) -> u64| r.folk.iter().map(|v| f(&v.ext8)).sum::<u64>();
-    println!("small world, a day in season (not by day, by day): weighed {:?}, refused {:?}, outweighed {:?}, desperate {:?}; kJ by day in season {}", r.folk.iter().fold([0; 2], |a, v| [a[0] + v.ext8.weighed[0], a[1] + v.ext8.weighed[1]]), r.folk.iter().fold([0; 2], |a, v| [a[0] + v.ext8.refused[0], a[1] + v.ext8.refused[1]]), r.folk.iter().fold([0; 2], |a, v| [a[0] + v.ext8.outweighed[0], a[1] + v.ext8.outweighed[1]]), r.folk.iter().fold([0; 2], |a, v| [a[0] + v.ext8.desperate[0], a[1] + v.ext8.desperate[1]]), tot(&|x| x.ate[1][1]));
+    println!("small world, two days in season (not by day, by day): weighed {:?}, refused {:?}, outweighed {:?}, desperate {:?}; kJ by day in season {}", r.folk.iter().fold([0; 2], |a, v| [a[0] + v.ext8.weighed[0], a[1] + v.ext8.weighed[1]]), r.folk.iter().fold([0; 2], |a, v| [a[0] + v.ext8.refused[0], a[1] + v.ext8.refused[1]]), r.folk.iter().fold([0; 2], |a, v| [a[0] + v.ext8.outweighed[0], a[1] + v.ext8.outweighed[1]]), r.folk.iter().fold([0; 2], |a, v| [a[0] + v.ext8.desperate[0], a[1] + v.ext8.desperate[1]]), tot(&|x| x.ate[1][1]));
     assert!(tot(&|x| (x.weighed[0] + x.weighed[1]) as u64) > 0);
-    assert_eq!(tot(&|x| x.ate[0][0] + x.ate[0][1]), 0, "a day in season");
+    assert_eq!(tot(&|x| x.ate[0][0] + x.ate[0][1]), 0, "two days in season");
 }
 
 /// Note 18 (`fast3`; 12.48): belief-fast3. Every mind holds "the fasting time" as a node of its
@@ -2903,7 +2904,8 @@ fn made1_a_drained_store_stays_known_and_is_refilled() {
 
 #[test]
 fn words3_place_words_corrected_over_showings() {
-    // Place words corrected over showings (`words3`), in T3-base7 over 4 days of the small world.
+    // Place words corrected over showings (`words3`), in T3-base7 over 4 days of the small world
+    // (seed 5: since the body's wind is its own, seed 3's few showings bind nothing in those days).
     // Children of 1–6 years have their landmark words cleared, as a newborn's are, and some are
     // given a wrong first binding (the spring word at the hut, tallied once), as a showing could.
     // (a) A newborn holds only the hut's words. (b) Every landmark word a watched child holds was
@@ -2916,7 +2918,7 @@ fn words3_place_words_corrected_over_showings() {
     use fv_mind_lab::wild::words::*;
     const MARKS: [u32; 4] = [STREAM, SPRING, ROCK, OAK];
     let m = fix_modes()[2].clone();
-    let mut s = small(&m);
+    let mut s = Sim::build(&Spec::new(&m, 5, 2));
     let n = s.people(); let order: Vec<usize> = (0..n).collect();
     let kids: Vec<u32> = s.folk.iter().flat_map(|v| v.ext11.kids.iter().map(|k| k.0)).collect();
     let mut watch: Vec<usize> = (0..n).filter(|&i| s.w.bodies[i].alive && kids.contains(&s.w.bodies[i].face) && (365..7 * 365).contains(&s.w.age(i))).collect();
@@ -3544,7 +3546,7 @@ fn maphold_pinned() {
     assert_ne!(b14, b13t, "maphold is hashed when on");
     assert_eq!(b14, PIN_T3_BASE14, "the T3-base14 pin");
 }
-const PIN_T3_BASE14: u64 = 0xd6364643305fcf77;
+const PIN_T3_BASE14: u64 = 0xb1f75e6f1bb1145a;
 
 /// WO23's feud fixes (lead's ruling, 23 Dec), each on a staged scene: a villager from a short
 /// run, with what it sees set by hand. `target` lies (asleep) at its feet; `bystander`, if any,

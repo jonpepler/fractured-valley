@@ -8,7 +8,7 @@ use fv_mind_lab::wild::vital::{Loads, ILL24};
 use fv_mind_lab::wild::world::{What, World, TICK};
 
 /// R12 + ill24 + germs22, seed 3, 8 days (`germs22_resumes_exactly_on_any_threads`).
-const PIN_R12_ILL24_GERMS22_8D: u64 = 0x850134b23554f991;
+const PIN_R12_ILL24_GERMS22_8D: u64 = 0xaac167c2df08b168;
 
 const MODE: &str = "once+sight+rh0+cons+free+grow+chores+small+v2+p8+w1";
 fn r12() -> String { format!("{MODE}+{R_PARTS}+{FIXES4}+{FIXES5}+arousal2+{FIXES6}+{FIXES7}+{FIXES8}+{FIXES9D}+{FIXES10B}+{FIXES15}+cap24+bfast") }
