@@ -8,17 +8,22 @@ use fv_core::substance::*;
 use fv_core::units::*;
 use fv_core::world::World;
 
-/// Ground (stone, 4 cells deep) and on it a 2×2 dry-wood post, 10 high,
-/// carrying an iron block (3×3×3, ~210 kg) centred or overhanging.
+/// Cells per 10 cm, so the post and block are the same real size whatever
+/// the cell size (1 at 10 cm, 2 at 5 cm).
+const K: usize = (100 / fv_core::substance::CELL_MM) as usize;
+
+/// Ground (stone, 40 cm deep) and on it a 20×20 cm dry-wood post, 1 m
+/// high, carrying an iron block (30 cm a side, ~210 kg) centred or
+/// overhanging by `offset` × 10 cm. Laid out in 10 cm units, `K` cells each.
 fn post_with_block(offset: usize) -> World {
-    let mut w = World::new(16, 16, 24, 1, celsius(18));
+    let mut w = World::new(16 * K, 16 * K, 24 * K, 1, celsius(18));
     let subs = w.subs.clone();
     let stone = Cell::solid_of(STONE, 1000, 2, celsius(18), &subs);
     let wood = Cell::solid_of(WOOD, 1000, 120, celsius(18), &subs);
     let iron = Cell::solid_of(IRON, 1000, 0, celsius(18), &subs);
-    for z in 0..4 { for y in 0..16 { for x in 0..16 { w.set(x, y, z, stone) } } }
-    for z in 4..14 { for y in 7..9 { for x in 7..9 { w.set(x, y, z, wood) } } }
-    for z in 14..17 { for y in 6..9 { for x in (6 + offset)..(9 + offset) { w.set(x, y, z, iron) } } }
+    for z in 0..4 * K { for y in 0..16 * K { for x in 0..16 * K { w.set(x, y, z, stone) } } }
+    for z in 4 * K..14 * K { for y in 7 * K..9 * K { for x in 7 * K..9 * K { w.set(x, y, z, wood) } } }
+    for z in 14 * K..17 * K { for y in 6 * K..9 * K { for x in (6 + offset) * K..(9 + offset) * K { w.set(x, y, z, iron) } } }
     bond_all(&mut w, natural_bonds);
     w
 }
@@ -53,8 +58,10 @@ fn a_post_charred_through_on_one_side_bends_then_gives_way() {
     let mut first_break: Option<(i64, Vec<([usize; 3], usize)>)> = None;
     let mut loose = Vec::new();
     for step in 1..=300 {
-        for z in 4..7 { for y in 7..9 {
-            for (x, rate) in [(7usize, 100i64), (8, 50)] {
+        for z in 4 * K..7 * K { for y in 7 * K..9 * K {
+            for x in 7 * K..9 * K {
+                // The charred side (x 7) twice as fast as the other.
+                let rate = if x < 8 * K { 100i64 } else { 50 };
                 let c = w.get_mut(x, y, z);
                 let gone = c.solid[VOLATILE].0 * rate / 1000;
                 c.solid[VOLATILE].0 -= gone;
@@ -64,7 +71,7 @@ fn a_post_charred_through_on_one_side_bends_then_gives_way() {
         }}
         let r = settle(&mut w);
         if first_break.is_none() && !r.broke.is_empty() {
-            let left = w.get(7, 7, 5).integrity_permille(&w.subs);
+            let left = w.get(7 * K, 7 * K, 5 * K).integrity_permille(&w.subs);
             first_break = Some((left, r.broke.clone()));
         }
         // Charred crumbs may drop first; wait for the piece carrying the block.
@@ -76,10 +83,10 @@ fn a_post_charred_through_on_one_side_bends_then_gives_way() {
     assert!(left < 100, "it held until the charred side was down to {left}‰ of its strength");
     // Bending: the first bonds to go are on the charred side (x = 7) or the
     // faces between the two sides, not the sound side alone.
-    assert!(broke.iter().any(|(p, _)| p[0] == 7), "the charred side gave first: {broke:?}");
+    assert!(broke.iter().any(|(p, _)| p[0] < 8 * K), "the charred side gave first: {broke:?}");
     assert!(!loose.is_empty(), "the post and block came loose");
     let iron: usize = loose.iter().flatten().filter(|p| w.get(p[0], p[1], p[2]).substance == IRON).count();
-    assert_eq!(iron, 27, "the whole iron block came loose with it");
+    assert_eq!(iron, 27 * K * K * K, "the whole iron block came loose with it");
 }
 
 #[test]
@@ -120,12 +127,14 @@ fn bonds_between_coarse_kept_solids_never_break() {
     // window whose bottom ring is refined). Those kept solids don't change
     // while coarse, so no bond between two of them may break, though the
     // whole box, checked as cells, gives way.
-    let fixed = |_: usize, _: usize, z: usize| z >= 4;
+    let fixed = |_: usize, _: usize, z: usize| z >= 4 * K;
     let mut w = post_with_block(1);
     let mut gave_way = false;
     for _ in 1..=300 {
-        for z in 4..7 { for y in 7..9 {
-            for (x, rate) in [(7usize, 100i64), (8, 50)] {
+        for z in 4 * K..7 * K { for y in 7 * K..9 * K {
+            for x in 7 * K..9 * K {
+                // The charred side (x 7) twice as fast as the other.
+                let rate = if x < 8 * K { 100i64 } else { 50 };
                 let c = w.get_mut(x, y, z);
                 let gone = c.solid[VOLATILE].0 * rate / 1000;
                 c.solid[VOLATILE].0 -= gone;

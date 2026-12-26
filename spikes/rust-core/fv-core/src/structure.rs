@@ -28,9 +28,15 @@ use std::collections::BTreeMap;
 const BITS: [u8; 3] = [BOND_X, BOND_Y, BOND_Z];
 /// Gravity, m/s².
 const G: f64 = 9.806_65;
-/// Face area (m²) and bond length (m) of a 10 cm cell.
-const AREA: f64 = 0.01;
-const LENGTH: f64 = 0.1;
+/// Face area (m²) and bond length (m) of a cell.
+const AREA: f64 = (crate::substance::CELL_MM * crate::substance::CELL_MM) as f64 / 1e6;
+const LENGTH: f64 = crate::substance::CELL_MM as f64 / 1e3;
+/// Under this a link holds nothing (it is broken): 1 N for a 10 cm cell,
+/// scaled by face area, as strengths are.
+const BROKEN_N: f64 = (crate::substance::CELL_MM * crate::substance::CELL_MM) as f64 / 10_000.0;
+/// The least stiffness a bond has: 1 N/m for a 10 cm cell, scaled as a
+/// bond's stiffness is (face area over length).
+const MIN_STIFFNESS: f64 = crate::substance::CELL_MM as f64 / 100.0;
 /// Shear stiffness as a share of axial (≈ G/E for most solids).
 const SHEAR_STIFFNESS: f64 = 0.4;
 /// What loose rubble bears in compression, kPa, and how stiff it is, MPa.
@@ -63,7 +69,7 @@ pub fn bond(a: &Cell, b: &Cell, subs: &[Substance]) -> Bond {
     // Two half-bonds in series.
     let (ea, eb) = (sa.stiffness_mpa as f64 * 1e6 * ia, sb.stiffness_mpa as f64 * 1e6 * ib);
     let e = if ea + eb > 0.0 { 2.0 * ea * eb / (ea + eb) } else { 0.0 };
-    Bond { stiffness: (e * AREA / LENGTH).max(1.0), tension: tensile, compression: compressive, shear: tensile * SHEAR_STRENGTH }
+    Bond { stiffness: (e * AREA / LENGTH).max(MIN_STIFFNESS), tension: tensile, compression: compressive, shear: tensile * SHEAR_STRENGTH }
 }
 
 /// Whether the face between (x, y, z) and its + neighbour along `axis` is bonded.
@@ -458,10 +464,10 @@ fn solve_piece(w: &World, cells: &[[usize; 3]], grounded: &[bool], report: &mut 
     // Matter that's burnt away holds nothing: its bonds are gone and it
     // can't bear anything resting on it, whatever the loads.
     for &(_, _, axis, lower, b) in &faces {
-        if b.tension < 1.0 || b.compression < 1.0 { report.broke.push((lower, axis)) }
+        if b.tension < BROKEN_N || b.compression < BROKEN_N { report.broke.push((lower, axis)) }
     }
     for &(i, _, below, b) in &contacts {
-        if b.compression < 1.0 {
+        if b.compression < BROKEN_N {
             let weak = |p: [usize; 3]| w.get(p[0], p[1], p[2]).integrity_permille(&w.subs);
             report.crushed.push(if weak(cells[i]) <= weak(below) { cells[i] } else { below });
         }
@@ -605,8 +611,8 @@ fn solve_piece(w: &World, cells: &[[usize; 3]], grounded: &[bool], report: &mut 
     // bonded, to a support is a structure however far it sags: a beam
     // loaded past its strength sags far, and its bonds are what give (a
     // rotten table under 256 kN stood: WO31 bug 26).
-    // (Links are listed at both ends; a broken one, under 1 N, holds nothing.)
-    let holds = |i: usize, li: usize| solved_with[i][li] && links[i][li].2.tension >= 1.0 && links[i][li].2.compression >= 1.0;
+    // (Links are listed at both ends; a broken one, under `BROKEN_N`, holds nothing.)
+    let holds = |i: usize, li: usize| solved_with[i][li] && links[i][li].2.tension >= BROKEN_N && links[i][li].2.compression >= BROKEN_N;
     let held_everywhere = {
         let mut held = vec![false; n];
         let mut queue: Vec<usize> = (0..n).filter(|&i| (0..links[i].len()).any(|li| links[i][li].0.is_none() && holds(i, li))).collect();

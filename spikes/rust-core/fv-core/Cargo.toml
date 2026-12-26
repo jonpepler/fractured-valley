@@ -29,8 +29,8 @@ parallel = ["dep:rayon"]
 # Make the radiation field the default way light travels (instead of packets).
 field-light = []
 # Cells 5 cm on a side instead of 10 cm (every per-cell quantity is derived
-# from `substance::CELL_MM`). Structure, falling bodies and rendering still
-# assume 10 cm.
+# from `substance::CELL_MM`, structure's bond strengths included). Falling
+# bodies and rendering still assume 10 cm in places.
 cell-5cm = ["phys/cell-5cm"]
 # Time each phase of every tick and print the means when a Sim is dropped
 # (wall clock; never read by the simulation, so results are unchanged).
