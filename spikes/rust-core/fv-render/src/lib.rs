@@ -1076,7 +1076,7 @@ impl Renderer {
             if self.block_cache.as_ref().is_none_or(|c| c.version != view.blocks_version || c.foliage != foliage) {
                 let colours: Vec<[f32; 3]> = view.colours.iter().map(|&c| srgb_to_linear(self.grade.apply(c))).collect();
                 let leafy = leafy_map(&self.living.foliage);
-                let looks = PlantLooks { foliage: &self.living.foliage, leafy: &leafy, grade: &self.grade, snow: &self.living.snow };
+                let looks = PlantLooks { foliage: &self.living.foliage, leafy: &leafy, grade: &self.grade, snow: &self.living.snow, columns: view.nx * view.ny };
                 let b = block_sprites(&view.blocks, None, &colours, srgb_to_linear(CHAR), srgb_to_linear(ASH), frame.sky, &looks);
                 let all: Vec<Sprite> = b.solid.iter().chain(&b.tufts).copied().collect();
                 let bytes: &[u8] = bytemuck::cast_slice(&all);
@@ -1102,7 +1102,7 @@ impl Renderer {
             if !g.staged.is_empty() {
                 let colours: Vec<[f32; 3]> = view.colours.iter().map(|&c| srgb_to_linear(self.grade.apply(c))).collect();
                 let leafy = leafy_map(&self.living.foliage);
-                let looks = PlantLooks { foliage: &self.living.foliage, leafy: &leafy, grade: &self.grade, snow: &self.living.snow };
+                let looks = PlantLooks { foliage: &self.living.foliage, leafy: &leafy, grade: &self.grade, snow: &self.living.snow, columns: view.nx * view.ny };
                 g.apply(&self.device, &self.queue, &colours, srgb_to_linear(CHAR), srgb_to_linear(ASH), frame.sky, &looks);
             }
         }
@@ -1782,7 +1782,7 @@ impl Renderer {
         // Coarser parts of the world, one sprite a block, unless the caller
         // versions them: then `draw` keeps them between frames.
         if view.blocks_version == 0 {
-            let looks = PlantLooks { foliage: &self.living.foliage, leafy: &leafy, grade: &self.grade, snow: &self.living.snow };
+            let looks = PlantLooks { foliage: &self.living.foliage, leafy: &leafy, grade: &self.grade, snow: &self.living.snow, columns: view.nx * view.ny };
             let b = block_sprites(&view.blocks, None, &colours, char_lin, ash_lin, sky, &looks);
             f.blocks.extend(b.solid);
             f.tufts.extend(b.tufts);
@@ -2041,8 +2041,9 @@ fn snow_cover(local: f32) -> f32 { (local / SNOW_FULL_MM).clamp(0.0, 1.0).sqrt()
 /// gaps showing the snow beneath), plus what the blade tops catch.
 /// Per-column depths are the view's, which far land lies outside: it
 /// takes their mean.
-fn block_snow(snow: &fv_draw::Snow, b: &Block) -> Option<f32> {
-    let d = match snow.depth_mm.len() { 0 => return None, n => snow.depth_mm.iter().map(|&v| v as f32).sum::<f32>() / n as f32 };
+fn block_snow(snow: &fv_draw::Snow, columns: usize, b: &Block) -> Option<f32> {
+    // (A list that fits neither shape draws nothing, near or far.)
+    let d = match snow.depth_mm.len() { 1 => snow.depth_mm[0] as f32, n if n == columns && n > 0 => snow.depth_mm.iter().map(|&v| v as f32).sum::<f32>() / n as f32, _ => return None };
     if d <= 0.0 { return None }
     let s = b.size.max(1) as i32;
     let grass = b.cell.kind == POROUS;
@@ -2150,7 +2151,7 @@ struct BlockSprites { solid: Vec<Sprite>, tufts: Vec<Sprite>, lit: Vec<f32>, top
 
 /// The plant looks blocks are drawn with: the list, by cell, and the
 /// grade their colours go through.
-struct PlantLooks<'a> { foliage: &'a [fv_draw::Leafy], leafy: &'a LeafyMap, grade: &'a Grade, snow: &'a fv_draw::Snow }
+struct PlantLooks<'a> { foliage: &'a [fv_draw::Leafy], leafy: &'a LeafyMap, grade: &'a Grade, snow: &'a fv_draw::Snow, columns: usize }
 
 /// `far`: each block's light as shares (lit by the shader).
 fn block_sprites(blocks: &[Block], far: Option<&[fv_draw::far_light::Shares]>, colours: &[[f32; 3]], char_lin: [f32; 3], ash_lin: [f32; 3], sky: [f32; 3], looks: &PlantLooks) -> BlockSprites {
@@ -2204,7 +2205,7 @@ fn block_sprites(blocks: &[Block], far: Option<&[fv_draw::far_light::Shares]>, c
         // its top the near cells would show covered (`block_snow`).
         let mut sprite = sprite;
         if open[2] && flags & WET == 0 && (c.kind == SOLID || c.substance == fv_core::substance::GRASS) {
-            if let Some(f) = block_snow(looks.snow, b) {
+            if let Some(f) = block_snow(looks.snow, looks.columns, b) {
                 let crust = looks.snow.crust as u32;
                 let f = (f * 255.0).round() as u32;
                 if c.kind == SOLID { sprite.living[1] = SNOW_KIND << 24 | crust << 16 | f }
@@ -2230,13 +2231,13 @@ type LeafyMap = std::collections::HashMap<[i32; 3], fv_draw::Leafy>;
 
 fn leafy_map(foliage: &[fv_draw::Leafy]) -> LeafyMap { foliage.iter().map(|l| (l.at, *l)).collect() }
 
-/// A cheap print of the plant looks (has any changed?); 0 for none.
 /// The snow lying, as a print for [`foliage_print`]'s (0 for none).
 fn snow_print(snow: &fv_draw::Snow) -> u64 {
     if !snow.any() { return 0 }
     snow.depth_mm.iter().fold(0x84222325cbf29ce4u64 ^ snow.crust as u64, |h, &d| (h ^ d as u64).wrapping_mul(0x100_0000_01b3)).rotate_left(17) | 1
 }
 
+/// A cheap print of the plant looks (has any changed?); 0 for none.
 fn foliage_print(foliage: &[fv_draw::Leafy]) -> u64 {
     if foliage.is_empty() { return 0 }
     foliage.iter().fold(0xcbf2_9ce4_8422_2325u64, |h, l| {
