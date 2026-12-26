@@ -401,7 +401,7 @@ fn cover_bump(v: VOut, p: vec2<i32>, q: vec2<i32>) -> CoverPx {
     return out;
 }
 
-// Far land lit by shares (lib.rs `far_sprite`): its light is the shares
+// Far land lit by shares (lib.rs `far_sprite_light`): its light is the shares
 // times the sky now, as fv_draw::far_light::FarLight::lit sums it (keep in
 // step). `light.w` is −(1 + faces + 64 × wet): faces 1 +x, 2 −x, 4 +y,
 // 8 −y, 16 top, 32 porous; light.xyz the sun's, sky's and moon's shares

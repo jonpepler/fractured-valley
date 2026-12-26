@@ -157,6 +157,9 @@ use fv_draw::far_light::toward;
 /// A new sweep of the shadows starts once the last is done and the sun or
 /// moon has moved more than this (1°: the cosine of the angle between).
 const SWEEP_COS: f32 = 0.999_847_7;
+/// The sun more than this far (10°) from where it was at the last change
+/// of the sky is a jump of the clock or a new sky, not its turning.
+const JUMP_COS: f32 = 0.984_807_7;
 
 /// Light (W/m²) to 16 bits: 2048 steps a doubling from 1/1024 W/m² (0:
 /// none), so a drawn cell's light compares exactly.
@@ -1029,10 +1032,16 @@ impl Valley {
             self.light = quiet_light(&sim.sky);
             let d = toward(self.light.to_sun);
             let (was, at) = self.sun_seen;
-            if tick > at && was != [0.0; 3] {
+            // A jump of the clock or a new sky (the sun more than 10° from
+            // where it was) says nothing of how it's turning: the rate
+            // starts again from 0 rather than aiming the shadows off.
+            let near = (0..3).map(|k| d[k] * was[k]).sum::<f32>() > JUMP_COS;
+            if tick > at && was != [0.0; 3] && near {
                 let r = [0, 1, 2].map(|k| (d[k] - was[k]) / (tick - at) as f32);
-                // (Eased, a jump of the clock or a new sky counting for half.)
+                // (Eased over the last few changes.)
                 self.sun_rate = [0, 1, 2].map(|k| 0.5 * (self.sun_rate[k] + r[k]));
+            } else if !near {
+                self.sun_rate = [0.0; 3];
             }
             self.sun_seen = (d, tick);
         }
@@ -1058,7 +1067,9 @@ impl Valley {
     fn sun_toward(&self) -> [f32; 3] {
         if self.light.to_sun[2] <= -0.17 { return [0.0; 3] }
         let d = toward(self.light.to_sun);
-        // Aimed half a sweep ahead (as the sun has been turning).
+        // Aimed half a sweep ahead (as the sun has been turning). (Known:
+        // with the game paused the lead stays, about half of what the sun
+        // turned during the last sweep, where a fresh drawing has none.)
         let k = self.sweep_ticks as f32 / 2.0;
         let a = [0, 1, 2].map(|i| d[i] + self.sun_rate[i] * k);
         let n = (a[0] * a[0] + a[1] * a[1] + a[2] * a[2]).sqrt();

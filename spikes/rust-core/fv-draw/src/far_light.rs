@@ -254,6 +254,7 @@ mod tests {
         let g = f.gpu();
         for k in 0..3 { assert_eq!(g[0][k], f.sun[k]); assert_eq!(g[1][k], f.to_sun[k]); assert_eq!(g[2][k], f.sky[k] * SKY_OPEN); assert_eq!(g[3][k], f.moon[k]); assert_eq!(g[4][k], f.to_moon[k]) }
         assert_eq!((g[0][3], g[1][3]), (BOUNCE, TUFT));
+        assert_eq!((g[2][3], g[3][3], g[4][3]), (tuft_catch(f.to_sun, true), tuft_catch(f.to_moon, false), SKY_OPEN_TUFT / SKY_OPEN));
     }
 
     #[test]
