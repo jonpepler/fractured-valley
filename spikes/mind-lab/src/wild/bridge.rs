@@ -381,6 +381,14 @@ pub struct BridgeCfg { pub sched: Sched, pub chores: bool,
     /// last night (a night: `STAGE_NIGHT_S` of darkness); then it stops where it is and goes on
     /// after the next night (`MentalExt18`). Before, a leg was walked whole in one day.
     pub stage2: bool,
+    /// `pilotweigh` (store `research/mind-lab/slot90-jump-trace.md`): a landmark in view moves where
+    /// I believe I am towards where it says, by how sure I am of the landmark against how sure I am
+    /// of my own reckoning (`MentalExt19`), instead of putting me there outright. So does arriving
+    /// at a known place. Off: as before (the nearest landmark in view sets my place).
+    pub pilotweigh: bool,
+    /// `pilotmap` (with `pilotweigh`): the same comparison also moves the landmark's remembered
+    /// place towards where I see it, by the other share, so a map settles.
+    pub pilotmap: bool,
     /// `walkcell` (store `research/mind-lab/wip/larder-walk/`): a desperate walk the mind chose
     /// for a need (`Mind::walk_for`) goes to a thing it knows at the target cell of a kind that
     /// answers that need, or, knowing none there, to the cell itself; before, to any thing it knew
@@ -843,6 +851,33 @@ impl Hash for MentalExt18 {
         0xc2u8.hash(h); self.fed_day.hash(h); self.l8.hash(h); self.walked.hash(h); self.stopped.hash(h); self.s2.hash(h);
     }
 }
+/// `pilotweigh` / `pilotmap` (store `research/mind-lab/slot90-jump-trace.md`): how sure this mind
+/// is of where it is and of where each landmark is, as a spread in felt seconds (one standard
+/// deviation, per axis). Kept only by what the mind itself knows: how far it has walked since a fix,
+/// how far off a landmark was when it placed it, and whether it learned the place by founding or
+/// hearsay. Never its true error. `me`: my own spread (0: not yet set). `lm`: by landmark handle,
+/// sorted; a landmark not listed has `PW_FAR` (known from founding, a far sighting or hearsay).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct MentalExt19 { pub me: u32, pub lm: Vec<(Handle, u32)> }
+impl Hash for MentalExt19 {
+    fn hash<H: std::hash::Hasher>(&self, h: &mut H) {
+        if *self == MentalExt19::default() { return; }
+        0xf2u8.hash(h); self.me.hash(h); self.lm.hash(h);
+    }
+}
+/// `MentalExt19`: a landmark's spread when known only from founding, a far sighting or hearsay: two
+/// cells, the founding paces' error (`Founding::pacing`). [U]
+pub const PW_FAR: u32 = 2 * CELL as u32;
+/// My spread at founding, at my own camp: half a cell. [U]
+pub const PW_START: u32 = CELL as u32 / 2;
+/// Walking without a fix, my spread grows by this share (per mille) of the felt seconds walked, and
+/// a sighting's range is off by the same share of its felt seconds: people's path integration and
+/// distance judgements err by roughly a tenth of the distance. [U: order of magnitude only; no
+/// study read at source for this number]
+pub const PW_DRIFT_PM: i64 = 100;
+/// Arriving at, or eating or drinking at, a known place: I am within its own extent, a quarter cell. [U]
+pub const PW_TOUCH: i64 = CELL / 4;
+
 /// `MentalExt18::l8`: beliefs begun (a meal from the kept store with none held), renewed (one
 /// while held), lapsed, and ticks one was held.
 pub const L8_FORMED: usize = 0;
@@ -899,6 +934,8 @@ pub struct Villager { pub p: Person, pub scene: Scene, pub mental: Mental,
     pub ext17: MentalExt17,
     /// `larder8`'s belief, `stage2`'s day stage, and their measures (`MentalExt18`).
     pub ext18: MentalExt18,
+    /// `pilotweigh`'s spreads (`MentalExt19`; empty, hashing nothing, in other modes).
+    pub ext19: MentalExt19,
     /// A wanderer's legs that ended at their camp this tick, a measure only (never saved or
     /// hashed; taken each tick into `walks::Walks`, in every mode).
     pub wl: u32,
@@ -972,6 +1009,25 @@ pub const W_SEEN: usize = 0; pub const W_HEARD: usize = 1; pub const W_NEED: usi
 /// calls for it), for the `Events` schedule.
 pub fn take_in(v: &mut Villager, f: &Feed) -> Option<usize> { take_in_with(v, f, false, false, false) }
 /// 12.38: count arrivals at places (familiar routes), for the arousal schedule.
+/// `MentalExt19`: a landmark's spread.
+fn pw_get(px: &MentalExt19, h: Handle) -> u32 { px.lm.binary_search_by_key(&h, |x| x.0).map_or(PW_FAR, |k| px.lm[k].1) }
+fn pw_set(px: &mut MentalExt19, h: Handle, sp: u32) { match px.lm.binary_search_by_key(&h, |x| x.0) { Ok(k) => px.lm[k].1 = sp, Err(k) => px.lm.insert(k, (h, sp)) } }
+/// `pilotweigh`: a fix from landmark `k`, seen at offset (dx, dy) with range spread `ro`. The gap
+/// between where it says I am and where I believe I am is shared by our spreads: I move by my share
+/// (my variance over the sum), and with `map` the landmark moves the other way by its share; each
+/// spread shrinks as two estimates combined do. (The same weighing on each axis.)
+fn pw_fix(m: &mut Mental, px: &mut MentalExt19, k: usize, dx: i64, dy: i64, ro: i64, map: bool) {
+    let h = m.known[k].h;
+    let (vm, vl, vo) = ((px.me as i64).pow(2), (pw_get(px, h) as i64).pow(2), ro * ro);
+    let sum = (vm + vl + vo).max(1);
+    let (gx, gy) = (m.known[k].x - dx - m.me.0, m.known[k].y - dy - m.me.1);
+    m.me.0 += gx * vm / sum; m.me.1 += gy * vm / sum;
+    px.me = super::fixed::isqrt((vm * (vl + vo) / sum) as u64) as u32;
+    if map {
+        m.known[k].x -= gx * vl / sum; m.known[k].y -= gy * vl / sum;
+        pw_set(px, h, super::fixed::isqrt((vl * (vm + vo) / sum) as u64) as u32);
+    }
+}
 fn count_trips(v: &mut Villager, f: &Feed) {
     for o in &f.outcomes {
         if let Outcome::Arrived(h) = *o {
@@ -983,14 +1039,36 @@ fn count_trips(v: &mut Villager, f: &Feed) {
 /// (`shore5`, note 15: drinking or washing at a lake's place doesn't put me there unless I see it
 /// within reach: the world does them anywhere by that lake's water.)
 /// (`flames`, note 16's `fear`: a flame within `FLAME_NEAR_S` is believed a thing, `flame_kind`.)
-pub fn take_in_with(v: &mut Villager, f: &Feed, touch: bool, shore5: bool, flames: bool) -> Option<usize> {
+pub fn take_in_with(v: &mut Villager, f: &Feed, touch: bool, shore5: bool, flames: bool) -> Option<usize> { take_in_pw(v, f, touch, shore5, flames, None) }
+/// `take_in_with`, with `pilotweigh` (`Some(pilotmap)`).
+pub fn take_in_pw(v: &mut Villager, f: &Feed, touch: bool, shore5: bool, flames: bool, pw: Option<bool>) -> Option<usize> {
     let i = v.p.i;
+    let px = &mut v.ext19;
     let m = &mut v.mental;
     m.clock += f.felt_secs as u64;
     let tick = m.tick();
     // Dead reckoning, then piloting: the nearest landmark I already know, in view, says where I am.
     let (wx, wy) = offset(f.body.walked);
     m.me.0 += wx; m.me.1 += wy;
+    // (`pilotweigh`: walking without a fix, my spread grows with the felt seconds walked.)
+    if pw.is_some() {
+        if px.me == 0 { px.me = PW_START; }
+        px.me = px.me.saturating_add((f.body.walked.secs as i64 * PW_DRIFT_PM / 1000) as u32);
+        for e in &f.events {
+            let (h, at) = match e { Sensed::Appeared { h, at, .. } | Sensed::Moved { h, at } => (*h, *at), _ => continue };
+            let Some(k) = m.find(h) else { continue };
+            if !m.known[k].fixed || m.known[k].kind == NO_KIND { continue; }
+            let (dx, dy) = offset(at);
+            pw_fix(m, px, k, dx, dy, at.secs as i64 * PW_DRIFT_PM / 1000, pw == Some(true));
+        }
+        if touch {
+            for o in &f.outcomes {
+                let h = match *o { Outcome::Arrived(h) | Outcome::Ate { h, .. } | Outcome::Drank { h, .. } | Outcome::Washed(h) | Outcome::Got { h, .. } | Outcome::Fed { h, .. } => h, _ => continue };
+                let at_lake = shore5 && matches!(*o, Outcome::Drank { .. } | Outcome::Washed(_));
+                if let Some(k) = m.find(h) { let kn = &m.known[k]; if kn.fixed && kn.kind != NO_KIND && !(at_lake && lakelike(&kn.look) && !(kn.view && FeltSecs(kn.secs as i64) <= NEAR_S)) { pw_fix(m, px, k, 0, 0, PW_TOUCH, pw == Some(true)); } }
+            }
+        }
+    }
     let mut best: Option<(u32, i64, i64)> = None;
     for e in &f.events {
         let (h, at) = match e { Sensed::Appeared { h, at, .. } | Sensed::Moved { h, at } => (*h, *at), _ => continue };
@@ -1000,8 +1078,8 @@ pub fn take_in_with(v: &mut Villager, f: &Feed, touch: bool, shore5: bool, flame
         let (dx, dy) = offset(at);
         if best.is_none_or(|b| at.secs < b.0) { best = Some((at.secs, kn.x - dx, kn.y - dy)); }
     }
-    if let Some((_, x, y)) = best { m.me = (x, y); }
-    if touch {
+    if let Some((_, x, y)) = best { if pw.is_none() { m.me = (x, y); } }
+    if touch && pw.is_none() {
         // Arriving at a known place, or eating, drinking or washing at it: I am there.
         for o in &f.outcomes {
             let h = match *o { Outcome::Arrived(h) | Outcome::Ate { h, .. } | Outcome::Drank { h, .. } | Outcome::Washed(h) | Outcome::Got { h, .. } | Outcome::Fed { h, .. } => h, _ => continue };
@@ -1020,7 +1098,11 @@ pub fn take_in_with(v: &mut Villager, f: &Feed, touch: bool, shore5: bool, flame
                 let (dx, dy) = offset(*at);
                 let kind = if flames && look.stuff == Stuff::Flame && FeltSecs(at.secs as i64) <= FLAME_NEAR_S { flame_kind() } else { believe(look) };
                 let fx = fixed(look);
-                let k = match m.known.binary_search_by_key(h, |k| k.h) { Ok(k) => k, Err(k) => { m.known.insert(k, Known::new(*h, me.0 + dx, me.1 + dy, kind, fx)); k } };
+                let k = match m.known.binary_search_by_key(h, |k| k.h) { Ok(k) => k, Err(k) => {
+                    m.known.insert(k, Known::new(*h, me.0 + dx, me.1 + dy, kind, fx));
+                    // (`pilotweigh`: a landmark I place myself is as sure as I am, plus its range.)
+                    if pw.is_some() && fx { let r = at.secs as i64 * PW_DRIFT_PM / 1000; let sp = super::fixed::isqrt((px.me as i64).pow(2) as u64 + (r * r) as u64) as u32; pw_set(px, *h, sp); }
+                    k } };
                 let kn = &mut m.known[k];
                 if !fx { kn.x = me.0 + dx; kn.y = me.1 + dy; }
                 if kind != NO_KIND { kn.kind = kind; }
@@ -1389,7 +1471,7 @@ pub fn step_with(v: &mut Villager, f: &Feed, cfg: &BridgeCfg, social: &[u8]) -> 
     if v.mental.dead { return None; }
     // (`larder8`: a meal at my own larder in this feed, and what the larder showed me before it.)
     let l8 = if cfg.larder8 { larder8_meal(v, f) } else { None };
-    let why = take_in_with(v, f, cfg.touch, cfg.shore5, cfg.fear > 0);
+    let why = take_in_pw(v, f, cfg.touch, cfg.shore5, cfg.fear > 0, cfg.pilotweigh.then_some(cfg.pilotmap));
     if cfg.larder8 { larder8_sense(v, l8); }
     if cfg.stage2 { stage2_sense(v, f); }
     // (`harm1`: past their old cap the felt needs follow the body to its lethal limits.)
@@ -2665,6 +2747,7 @@ impl Villager {
         self.ext17.hash(&mut h);
         self.ext_aggr.hash(&mut h);
         self.ext18.hash(&mut h);
+        self.ext19.hash(&mut h);
         std::hash::Hasher::finish(&h)
     }
 }

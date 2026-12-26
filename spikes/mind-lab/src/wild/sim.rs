@@ -387,6 +387,8 @@ impl Setup {
                 "efhalf" => s.efhalf = true,
                 "sightempty" => s.sightempty = true,
                 "stage2" => s.bridge.stage2 = true,
+                "pilotweigh" => s.bridge.pilotweigh = true,
+                "pilotmap" => { s.bridge.pilotweigh = true; s.bridge.pilotmap = true; }
                 _ if part.strip_prefix("fastfrom").is_some_and(|x| x.parse::<u16>().is_ok_and(|d| d < 365)) => s.fast_from = part[8..].parse().unwrap(),
                 _ if part.strip_prefix("cap").is_some_and(|x| x.parse::<usize>().is_ok()) => s.cap = part[3..].parse().unwrap(),
                 _ if part.strip_prefix("pcap").is_some_and(|x| x.parse::<u16>().is_ok_and(|n| n > 0)) => s.pcap = part[4..].parse().unwrap(),
@@ -1397,6 +1399,9 @@ let mut sim = Sim { spec: spec.clone(), setup: s, w, folk, meas, home, cost: Cos
         // (The child's larder and day stages, each only when on, with its measures.)
         if self.setup.bridge.larder8 { 0x0104u16.hash(&mut h); self.xl8.hash(&mut h); }
         if self.setup.bridge.stage2 { 0x0105u16.hash(&mut h); self.xs2.hash(&mut h); }
+        // (`pilotweigh` 0x0106, `pilotmap` 0x0107; their state is each mind's `ext19`.)
+        if self.setup.bridge.pilotweigh { 0x0106u16.hash(&mut h); }
+        if self.setup.bridge.pilotmap { 0x0107u16.hash(&mut h); }
         // (Foraging from hunger, each only when on: `emptyfade` 0xd5 (its state is in the minds,
         // Mind tag 0xdb) and `harmwalk` 0xda, and `emptyfade`'s seed arms `efx2` 0xdd and `efhalf`
         // 0xe2. 0xd0-0xd4 are provisioning's, 0xd6-0xd9 the long sims', 0xdf night fades'.)
@@ -2066,6 +2071,6 @@ fn found(w: &World, s: &Setup, seed: u64, i: usize, uid: usize, home: &[u8], sta
     // (`herdtell`: a founding hunter's grounds are its founding walk's.)
     let mut ext11 = bridge::MentalExt11::default();
     if s.bridge.herdtell { ext11.gsrc = vec![super::teach::G_FOUNDED; ext2.grounds.len()]; }
-    Villager { p, scene: fw, mental: mental_st, ext2, ext3: bridge::MentalExt3::default(), ext4: bridge::MentalExt4::default(), ext5: bridge::MentalExt5::default(), ext6: bridge::MentalExt6::default(), ext7: bridge::MentalExt7::default(), ext8: bridge::MentalExt8::default(), ext9, ext10: bridge::MentalExt10::default(), ext11, ext12: bridge::MentalExt12::default(), ext13: bridge::MentalExt13::default(), ext14: bridge::MentalExt14::default(), ext15: bridge::MentalExt15::default(), ext16: bridge::MentalExt16::default(), ext17: bridge::MentalExt17::default(), ext18: bridge::MentalExt18::default(), wl: 0, pm: [0; 4], ext_aggr: Default::default() }
+    Villager { p, scene: fw, mental: mental_st, ext2, ext3: bridge::MentalExt3::default(), ext4: bridge::MentalExt4::default(), ext5: bridge::MentalExt5::default(), ext6: bridge::MentalExt6::default(), ext7: bridge::MentalExt7::default(), ext8: bridge::MentalExt8::default(), ext9, ext10: bridge::MentalExt10::default(), ext11, ext12: bridge::MentalExt12::default(), ext13: bridge::MentalExt13::default(), ext14: bridge::MentalExt14::default(), ext15: bridge::MentalExt15::default(), ext16: bridge::MentalExt16::default(), ext17: bridge::MentalExt17::default(), ext18: bridge::MentalExt18::default(), ext19: bridge::MentalExt19::default(), wl: 0, pm: [0; 4], ext_aggr: Default::default() }
 }
 
