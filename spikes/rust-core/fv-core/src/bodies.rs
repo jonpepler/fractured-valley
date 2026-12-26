@@ -2412,7 +2412,12 @@ fn exact_support(w: &World, unheld: &std::collections::BTreeSet<[usize; 3]>, pos
         }
     }
     let mut pts = Vec::new();
-    for b in &bottoms { for t in &tops { pts.extend(lies_on(b, t)) } }
+    // Only pairs that can meet (`may_lie_on`), in the same order.
+    let tb: Vec<_> = tops.iter().map(face_bounds).collect();
+    for b in &bottoms {
+        let bb = face_bounds(b);
+        for (t, tb) in tops.iter().zip(&tb) { if may_lie_on(&bb, tb) { pts.extend(lies_on(b, t)) } }
+    }
     (hull(&pts), com)
 }
 

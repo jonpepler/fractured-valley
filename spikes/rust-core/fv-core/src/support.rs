@@ -102,11 +102,16 @@ pub fn box_face_side(c: &[P3; 8], down: bool) -> (Face, usize, i32) {
     (Face { corners: faces[best.1].iter().map(|&k| c[k]).collect() }, best.1 / 2, if best.1 % 2 == 0 { -1 } else { 1 })
 }
 
+/// How many times `lies_on` has run, all threads together: work done, which
+/// tests bound (a piece's support looked for only among faces near it).
+pub static FACE_PAIRS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
 /// The parts of `bottom` (a piece's downward face) that lie on `top` (a
 /// support's upward face): their plans' overlap, where the piece's face is
 /// within 1 cm of the support's (above or below). Each part with its
 /// support's height at its corners.
 pub fn lies_on(bottom: &Face, top: &Face) -> Vec<P3> {
+    FACE_PAIRS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let (pb, pt) = (bottom.plan(), top.plan());
     if pb.len() < 3 || pt.len() < 3 { return Vec::new() }
     let mut poly = intersect(&pb, &pt);
@@ -118,6 +123,25 @@ pub fn lies_on(bottom: &Face, top: &Face) -> Vec<P3> {
     poly = clip(&poly, &|p| GAP_UM as i128 + gap(p));
     if poly.len() < 3 || area2(&poly).abs() < 2 * MIN_AREA_UM2 { return Vec::new() }
     poly.iter().map(|p| [p[0], p[1], top.z_at(*p) as i64]).collect()
+}
+
+/// A face's bounds, lowest corner and highest, for `may_lie_on`.
+pub fn face_bounds(f: &Face) -> ([i64; 3], [i64; 3]) {
+    let mut lo = [i64::MAX; 3];
+    let mut hi = [i64::MIN; 3];
+    for q in &f.corners { for a in 0..3 { lo[a] = lo[a].min(q[a]); hi[a] = hi[a].max(q[a]) } }
+    (lo, hi)
+}
+
+/// False only where `lies_on` would find nothing: plans apart (they don't
+/// overlap, so no area in common), or heights more than the gap apart
+/// everywhere (each face's height over its plan lies between its lowest
+/// corner and its highest; 1 mm more for rounding). A test that skips
+/// work, never one that changes what is found.
+pub fn may_lie_on(b: &([i64; 3], [i64; 3]), t: &([i64; 3], [i64; 3])) -> bool {
+    let slack = GAP_UM + 1_000;
+    b.0[0] <= t.1[0] && t.0[0] <= b.1[0] && b.0[1] <= t.1[1] && t.0[1] <= b.1[1]
+        && b.0[2] - t.1[2] <= slack && t.0[2] - b.1[2] <= slack
 }
 
 /// The convex hull (counter-clockwise) of points in plan, each with its height.

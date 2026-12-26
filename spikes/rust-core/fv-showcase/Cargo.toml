@@ -40,6 +40,7 @@ lto = "thin"
 # Falling pieces turn the same on every machine (spikes/vendor/README.md).
 [patch.crates-io]
 glamx = { path = "../../vendor/glamx" }
+parry3d = { path = "../../vendor/parry3d" }
 
 [features]
 # The 5 cm cell build (fv-core's `cell-5cm`). Lengths in the scene follow

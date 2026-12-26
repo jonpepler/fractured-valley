@@ -23,3 +23,34 @@ that feature is; without it our copy asks the system again. The test
 
 To drop it: a glamx release with the same change, then take the entries and
 this folder out.
+
+## parry3d 0.31.1 (Apache-2.0, github.com/dimforge/parry)
+
+Two files: `src/query/contact_manifolds/contact_manifolds_voxels_composite_shape.rs`,
+the change below; and `src/query/contact_manifolds/mod.rs`, which re-exports its
+counter. Each says it is modified. The published crate has no licence file:
+`LICENSE-APACHE` here is the Apache 2.0 text it is published under.
+
+The first file works out the contacts between the ground (one voxels shape) and
+a falling piece (a compound of one box per cell). As published, every ground
+voxel under a piece is widened to its "canonical shape", a slab that can run
+under the whole piece, and every voxel of a slab tests every part of the piece
+in it. That is ground voxels times piece cells: 3 to 27 million pairs a tick in
+seed 6900559, seconds a tick (#72).
+
+Here the first voxel of each slab still tests every part in it, as before. Each
+later voxel of the same slab, with its box inside the first one's, tests only the
+parts near it: the pairs were all worked out by the first, and a later voxel only
+marks the contact points that lie in itself, which only parts near it can have.
+The comment at the change gives the bound. Results are the same to the bit (the
+soak scenes of #72, golden, the full suites). A counter, `VOXEL_PART_PAIRS`
+(reached as `parry3d::query::details::VOXEL_PART_PAIRS`), counts the
+pairs looked at, for `fv-core/tests/settle_work.rs`.
+
+How near is near comes from the pieces' own parts: the widest part's box
+diagonal, measured on each call (`part_reach`). So the bound holds whatever the
+parts are; bigger parts only make it look at more of them. (A piece's cells
+are all one size, so for us it is a cell's.)
+
+To drop it: a parry release that does no more work than this, then take the
+entries and this folder out.

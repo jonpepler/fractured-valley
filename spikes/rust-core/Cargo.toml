@@ -18,3 +18,4 @@ opt-level = 3
 # Falling pieces turn the same on every machine (spikes/vendor/README.md).
 [patch.crates-io]
 glamx = { path = "../vendor/glamx" }
+parry3d = { path = "../vendor/parry3d" }

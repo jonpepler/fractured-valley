@@ -165,7 +165,8 @@ pub use self::contact_manifolds_trimesh_shape::{
 };
 pub use self::contact_manifolds_voxels_ball::contact_manifolds_voxels_ball_shapes;
 pub use self::contact_manifolds_voxels_composite_shape::{
-    contact_manifolds_voxels_composite_shape, contact_manifolds_voxels_composite_shape_shapes,
+    // Modified for Fractured Valley: `VOXEL_PART_PAIRS` re-exported (spikes/vendor/README.md).
+    contact_manifolds_voxels_composite_shape, contact_manifolds_voxels_composite_shape_shapes, VOXEL_PART_PAIRS,
 };
 pub use self::contact_manifolds_voxels_shape::{
     contact_manifolds_voxels_shape, contact_manifolds_voxels_shape_shapes,

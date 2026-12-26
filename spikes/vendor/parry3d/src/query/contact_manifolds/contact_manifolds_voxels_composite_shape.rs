@@ -1,3 +1,8 @@
+// Modified for Fractured Valley, 26 December 2026: fewer voxel–part pairs looked at,
+// same results, and the counter `VOXEL_PART_PAIRS` (spikes/vendor/README.md).
+/// How many voxel–part pairs this has looked at, all threads together: work
+/// done, for tests to bound (added in this copy, see spikes/vendor/README.md).
+pub static VOXEL_PART_PAIRS: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
 use crate::bounding_volume::Aabb;
 use crate::math::{Pose, Real, Vector};
 use crate::query::details::{
@@ -88,6 +93,8 @@ pub fn contact_manifolds_voxels_composite_shape<ManifoldData, ContactData>(
         maxs: aabb2_1.maxs + radius1 * 10.0,
     };
 
+    let mut seen_canon: crate::utils::hashmap::HashMap<[u32; 2], Aabb> = Default::default();
+    let mut part_reach: Option<Real> = None;
     if let Some(intersection_aabb1) = aabb1.intersection(&aabb2_1) {
         for vox1 in voxels1.voxels_intersecting_local_aabb(&intersection_aabb1) {
             let vox_type1 = vox1.state.voxel_type();
@@ -270,8 +277,38 @@ pub fn contact_manifolds_voxels_composite_shape<ManifoldData, ContactData>(
             };
 
             let canon_aabb1_2 = canonical_shape1.compute_aabb(&canonical_pose12.inverse());
+            // Fractured Valley's change (spikes/vendor/README.md), results unchanged.
+            // The voxels of one canonical shape (one workspace key) share its pairs with
+            // the parts. The first voxel of it here looks at every part in the shape's box
+            // and works out each pair's contacts, as before. A later one with its box
+            // inside that one finds every pair already worked out this step: it only marks
+            // which contact points lie in itself, grown by 1 cm (`test_voxel` below), so
+            // it looks only at parts near it. Such a point has its part's point
+            // `dist` from it along the normal. Apart, that is at most `prediction`.
+            // Overlapping, it is at most the part's own size (`part_reach`, the widest
+            // part's box diagonal, measured here whatever the parts are), or, for a part
+            // much smaller than a voxel, up to about half a voxel; but then it runs along
+            // the slab's thin axis, across the voxel itself, so the part's point is still
+            // in the voxel grown by 1 cm. So every such part comes within 1 cm +
+            // `prediction` + `part_reach` of the voxel; `near` grows the voxel by twice
+            // that. A part meeting both `near` and the shape's box meets where the two
+            // meet, so the same pairs are marked, in the same order.
+            let walked = seen_canon.get(&canon1.workspace_key).is_some_and(|b: &Aabb| crate::bounding_volume::BoundingVolume::contains(b, &canon_aabb1_2));
+            let canon_aabb1_2 = if walked {
+                let reach = *part_reach.get_or_insert_with(|| {
+                    bvh2.leaves(|_| true).filter_map(|l| bvh2.leaf_node(l)).map(|n| (n.maxs() - n.mins()).length()).fold(0.0, Real::max)
+                });
+                let near = Cuboid::new(radius1 + Vector::splat(2.0 * (1.0e-2 + prediction + reach)))
+                    .compute_aabb(&(canonical_pose12.inverse() * Pose::from_translation(vox1.center - canonical_center1)));
+                let Some(b) = canon_aabb1_2.intersection(&near) else { continue };
+                b
+            } else {
+                let _ = seen_canon.insert(canon1.workspace_key, canon_aabb1_2);
+                canon_aabb1_2
+            };
 
             for leaf_id in bvh2.intersect_aabb(&canon_aabb1_2) {
+                let _ = VOXEL_PART_PAIRS.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
                 detect_hit(leaf_id);
             }
         }
