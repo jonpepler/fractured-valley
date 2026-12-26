@@ -27,6 +27,7 @@ fn main() {
             Ok(out) => {
                 for (d, why) in &out.refused { eprintln!("refused the checkpoint of day {d}: {why}"); }
                 println!("day {} hash {:#018x} done {} resumed_from {:?} alive {}/{}", out.day, out.hash, out.done, out.resumed_from, out.live.alive, out.live.people);
+                if out.live.births_blocked > 0 { let t = format!("!!! BIRTHS BLOCKED: {} births refused for want of a free person slot (all {} slots full at times): this run sat on its slot cap !!!", out.live.births_blocked, out.live.people); println!("{t}"); eprintln!("{t}"); }
             }
             Err(e) => { eprintln!("{e}"); std::process::exit(1); }
         }

@@ -972,7 +972,7 @@ impl MindBrain {
             // (Nor nestlings: great tits nest in tree holes, out of a fox's reach [U].)
             let gone = b.species().plan == crate::species::Plan::Bird && (matches!(b.intent, Intent::Sleep | Intent::Flee { .. }) || b.age_d(sim.tick) < NESTLING_D);
             let edible_now = ALL[a.sp as usize].diet.prey[b.sp as usize] > 0 && b.live_g() <= a.live_g() * 2 && !gone && sim.worth_a_rush(a, b, d as i64);
-            seen.push(Seen { id: b.id, kind: b.sp, x: bx, y: by, approaching, available: edible_now });
+            seen.push(Seen { id: b.id, kind: b.sp.into(), x: bx, y: by, approaching, available: edible_now });
             dists.push((b.id, d));
         }
         self.near_buf = near;
@@ -1068,7 +1068,7 @@ impl MindBrain {
                 let id = PATCH_BASE + (pi as u32) * PATCH_STRIDE + fk as u32;
                 // Best first: score down; patches that look the same, in an order of the animal's own (`own_order`).
                 if *n_top == 4 && !(score > top[3].0 || (score == top[3].0 && own_order(sim.seed, a.id, id) < own_order(sim.seed, a.id, top[3].1.id))) { continue; }
-                let c = (score, Seen { id, kind: kind_of_fk(fk), x: px, y: py, approaching: false, available });
+                let c = (score, Seen { id, kind: kind_of_fk(fk).into(), x: px, y: py, approaching: false, available });
                 let better = |p: &(i64, Seen), q: &(i64, Seen)| p.0 > q.0 || (p.0 == q.0 && own_order(sim.seed, a.id, p.1.id) < own_order(sim.seed, a.id, q.1.id));
                 let mut j = (*n_top).min(3);
                 while j > 0 && better(&c, &top[j - 1]) { top[j] = top[j - 1]; j -= 1; }
@@ -1096,13 +1096,13 @@ impl MindBrain {
             let finds = if live > 0 { found_in_patch(sim, p, a, hi, fk) } else { 0 };
             found[fk] = finds;
             let worth = worth_fr(a.sp, fk, finds, diet[fk], tiles[ti as usize].hab, crate::world::month_of(sim.doy()));
-            here[n_here] = (worth, Seen { id: PATCH_BASE + (hi as u32) * PATCH_STRIDE + fk as u32, kind: kind_of_fk(fk), x: pcx, y: pcy, approaching: false, available: live > gud_for(a, fk) * fear / 1000 && feeds_brood(nest, pcx, pcy) });
+            here[n_here] = (worth, Seen { id: PATCH_BASE + (hi as u32) * PATCH_STRIDE + fk as u32, kind: kind_of_fk(fk).into(), x: pcx, y: pcy, approaching: false, available: live > gud_for(a, fk) * fear / 1000 && feeds_brood(nest, pcx, pcy) });
             n_here += 1;
         }
         // (Stable: by food kind when not by worth.)
         here[..n_here].sort_by(|x, y| y.0.cmp(&x.0));
         if p.water[hi] {
-            seen.push(Seen { id: PATCH_BASE + (hi as u32) * PATCH_STRIDE + WATER_SLOT, kind: kind::WATER, x: pcx, y: pcy, approaching: false, available: false });
+            seen.push(Seen { id: PATCH_BASE + (hi as u32) * PATCH_STRIDE + WATER_SLOT, kind: kind::WATER.into(), x: pcx, y: pcy, approaching: false, available: false });
         }
         for d in 1..=if dark { 0 } else { r } {
             if n_top == 4 && gmax < top[3].0.saturating_mul(1 + d as i64) { break; }
@@ -1133,7 +1133,7 @@ impl MindBrain {
                     let dpx = (px - pcx).abs().max((py - pcy).abs());
                     let before = |d: i32, e: &Seen| dpx < d || (dpx == d && own_order(sim.seed, hi as u32, pi as u32) < own_order(sim.seed, hi as u32, (e.y * p.pw + e.x) as u32));
                     if p.cover[pi] >= 600 && cover_best.as_ref().is_none_or(|(d, e)| before(*d, e)) {
-                        cover_best = Some((dpx, Seen { id: PATCH_BASE + (pi as u32) * PATCH_STRIDE + COVER_SLOT, kind: kind::COVER, x: px, y: py, approaching: false, available: false }));
+                        cover_best = Some((dpx, Seen { id: PATCH_BASE + (pi as u32) * PATCH_STRIDE + COVER_SLOT, kind: kind::COVER.into(), x: px, y: py, approaching: false, available: false }));
                     }
                 }
             }
@@ -1141,7 +1141,7 @@ impl MindBrain {
         if cover_best.is_none() {
             if let Some(ci) = p.far_cover[hi] {
                 let (px, py) = (ci as i32 % p.pw, ci as i32 / p.pw);
-                cover_best = Some((0, Seen { id: PATCH_BASE + ci * PATCH_STRIDE + COVER_SLOT, kind: kind::COVER, x: px, y: py, approaching: false, available: false }));
+                cover_best = Some((0, Seen { id: PATCH_BASE + ci * PATCH_STRIDE + COVER_SLOT, kind: kind::COVER.into(), x: px, y: py, approaching: false, available: false }));
             }
         }
         if let Some((_, s)) = cover_best { seen.push(s); }
@@ -1153,20 +1153,20 @@ impl MindBrain {
             cs.sort_by_key(|(d, c)| (*d, c.id));
             for (_, c) in cs.into_iter().take(2) {
                 let (cx, cy) = sim.valley.tile_of(c.x, c.y);
-                seen.push(Seen { id: CARCASS_BASE + c.id, kind: kind::CARCASS, x: cx / PATCH, y: cy / PATCH, approaching: false, available: c.body.get(Sub::Fat) + c.body.get(Sub::Lean) > carrion_gud(sp) });
+                seen.push(Seen { id: CARCASS_BASE + c.id, kind: kind::CARCASS.into(), x: cx / PATCH, y: cy / PATCH, approaching: false, available: c.body.get(Sub::Fat) + c.body.get(Sub::Lean) > carrion_gud(sp) });
             }
             let w = &self.minds[k];
             let mut mine: Vec<(i64, u32, i32, i32)> = w.caches.iter().map(|&(cid, x, y)| (dist(a.x, a.y, x, y), cid, x, y)).collect();
             mine.sort_unstable();
             for &(_, cid, x, y) in mine.iter().take(2) {
                 let (cx, cy) = sim.valley.tile_of(x, y);
-                seen.push(Seen { id: CACHE_BASE + cid, kind: kind::CARCASS, x: cx / PATCH, y: cy / PATCH, approaching: false, available: true });
+                seen.push(Seen { id: CACHE_BASE + cid, kind: kind::CARCASS.into(), x: cx / PATCH, y: cy / PATCH, approaching: false, available: true });
             }
             for c in &sim.valley.caches {
                 if c.owner == a.id || dist(a.x, a.y, c.x, c.y) > CACHE_SMELL_CM { continue; }
                 if hash(sim.seed, c.id as u64, a.id as u64, 0xcac5) % 1000 >= CACHE_FIND_PM { continue; }
                 let (cx, cy) = sim.valley.tile_of(c.x, c.y);
-                seen.push(Seen { id: CACHE_BASE + c.id, kind: kind::CARCASS, x: cx / PATCH, y: cy / PATCH, approaching: false, available: c.body.get(Sub::Fat) + c.body.get(Sub::Lean) > carrion_gud(sp) });
+                seen.push(Seen { id: CACHE_BASE + c.id, kind: kind::CARCASS.into(), x: cx / PATCH, y: cy / PATCH, approaching: false, available: c.body.get(Sub::Fat) + c.body.get(Sub::Lean) > carrion_gud(sp) });
                 break;
             }
         }
@@ -2208,7 +2208,7 @@ mod mind_inputs_tests {
         for _ in 0..3 * DAY { s.step(&mut b); }
         let a = &s.animals[s.index_of(id).unwrap()];
         let m = &b.minds.iter().find(|w| w.id == id).unwrap().mind;
-        let grass = m.learnt_places().iter().filter(|p| m.expect[p.0].get(ml::key(kind::GRASS, false)).is_some_and(|&e| e as i32 >= ml::IGNORE_BELOW)).count();
+        let grass = m.learnt_places().iter().filter(|p| m.expect[p.0].get(ml::key(kind::GRASS.into(), false)).is_some_and(|&e| e as i32 >= ml::IGNORE_BELOW)).count();
         assert!(grass > 0, "after three days it knows where grass grows");
         assert!(m.knows_way(0, 48, a.x / (PATCH * TILE_CM), a.y / (PATCH * TILE_CM)), "a hungry hare can't call to mind the grass it knows");
     }
@@ -2227,7 +2227,7 @@ mod mind_inputs_tests {
         for _ in 0..3 * DAY { s.step(&mut b); }
         let a = &s.animals[s.index_of(id).unwrap()];
         let m = &b.minds.iter().find(|w| w.id == id).unwrap().mind;
-        let grass = m.learnt_places().iter().filter(|p| m.expect[p.0].get(ml::key(kind::GRASS, false)).is_some_and(|&e| e as i32 >= ml::IGNORE_BELOW)).count();
+        let grass = m.learnt_places().iter().filter(|p| m.expect[p.0].get(ml::key(kind::GRASS.into(), false)).is_some_and(|&e| e as i32 >= ml::IGNORE_BELOW)).count();
         assert!(grass > 0, "after three days it knows where grass grows");
         assert!(m.knows_way(0, 48, a.x / (PATCH * TILE_CM), a.y / (PATCH * TILE_CM)), "a hungry hare can't call to mind the grass it knows");
     }

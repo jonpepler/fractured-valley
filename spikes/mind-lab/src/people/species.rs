@@ -202,7 +202,11 @@ pub fn village_kinds(mut base: Vec<KindInfo>, n: usize, village: bool, berry: Ki
     if count == base.len() { return base; }
     base.push(berry); base.push(fox);
     let person = base[0].clone();
-    for j in super::world::PEOPLE..n { base.push(KindInfo { name: name(j), ..person.clone() }); }
+    for j in super::world::PEOPLE..n {
+        // (Kind 255 is "none" and never seen: past it, a person's look is one further on.)
+        if base.len() == super::world::NONE_KIND { base.push(KindInfo { name: "none", ..person.clone() }); }
+        base.push(KindInfo { name: name(j), ..person.clone() });
+    }
     debug_assert_eq!(base.len(), count);
     base
 }

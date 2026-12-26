@@ -249,6 +249,7 @@ fn report(label: &str, a: &Acc) {
     let h = headline(a); let g = |k: &str| h.iter().find(|x| x.0 == k).unwrap().1.clone();
     println!("1. person-years {}  births {}  deaths {}  CBR {} /1000  CDR {} /1000  natural growth {} %/yr  births blocked {}  alive at end {}",
         g("py"), g("births"), g("deaths"), g("cbr"), g("cdr"), g("growth_pct"), g("blocked"), g("alive_end"));
+    if a.blocked > 0 { println!("!!! BIRTHS BLOCKED: {} births refused for want of a free person slot: these numbers sat on the slot cap (cap<N>) !!!", a.blocked); }
     if a.left > 0 || a.runs > 0 { println!("   left (emig24, not deaths) {}  growth with them {:.2} %/yr", a.left, if a.py > 0.0 { (a.births as f64 - a.deaths as f64 - a.left as f64) / a.py * 100.0 } else { 0.0 }); }
     if !a.blocked_exact { println!("   (* blocked: the end's cumulative count; no checkpoint at the window's start, or the window ends before the checkpoint)"); }
     if a.wanderers_end > 0 { println!("   (alive at end includes {} wanderer{}; wanderers are counted in the person-years too)", a.wanderers_end, if a.wanderers_end == 1 { "" } else { "s" }); }

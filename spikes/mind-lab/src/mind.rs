@@ -840,9 +840,13 @@ impl std::hash::Hash for Body {
         if self.lying { 0xd1u8.hash(h); }
     }
 }
+/// A kind index (`KindInfo`'s place in `Species::kinds`): two bytes, so a valley can hold more
+/// than 242 people (`people::world::person_kind`). Hashed (`rng::StateHasher`) and saved (varints)
+/// as the one-byte index was, so every earlier run is unchanged.
+pub type KindIx = u16;
 /// A thing in sight: its kind (an index into the species' kinds), where, whether it came closer.
 #[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
-pub struct Seen { pub id: u32, pub kind: u8, pub x: i32, pub y: i32, pub approaching: bool, pub available: bool }
+pub struct Seen { pub id: u32, pub kind: KindIx, pub x: i32, pub y: i32, pub approaching: bool, pub available: bool }
 
 /// Sizes of the world as a species perceives it.
 #[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
@@ -863,9 +867,9 @@ pub struct Species {
     pub near_weight: fn(i32) -> i32,
     /// (entity id, node) of the things a mind is born knowing, and their kinds.
     pub entity_nodes: Vec<(u32, u32)>,
-    pub entity_kinds: Vec<u8>,
+    pub entity_kinds: Vec<KindIx>,
     /// Founding expectations: (place index, kind) seen there (900).
-    pub expect: Vec<(usize, u8)>,
+    pub expect: Vec<(usize, KindIx)>,
     pub geo: Geometry,
     /// The founding links an individual's temperament sets: (from, to, type, weight).
     pub temperament: fn(&Roles, &Temperament) -> Vec<(u32, u32, u8, i32)>,
@@ -891,10 +895,10 @@ pub struct EpLinks { tick: u32, place: Option<u32>, ws: Vec<u32>, links: i64 }
 
 /// An unresolved prediction error: an expected thing missing from a place.
 #[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
-pub struct Puzzle { pub place: usize, pub kind: u8, pub strength: i32, pub since: u32 }
+pub struct Puzzle { pub place: usize, pub kind: KindIx, pub strength: i32, pub since: u32 }
 
 #[derive(Clone, Debug)]
-pub struct Percept { pub entity: u32, pub kind: u8, pub x: i32, pub y: i32, pub place: Option<usize>, pub approaching: bool, pub node: u32, pub expected: i32, pub error: i32,
+pub struct Percept { pub entity: u32, pub kind: KindIx, pub x: i32, pub y: i32, pub place: Option<usize>, pub approaching: bool, pub node: u32, pub expected: i32, pub error: i32,
     /// Stage 4: how far it moved since last tick (cells), if it was seen last tick too; else 0.
     pub moved: i32 }
 
@@ -947,7 +951,7 @@ pub struct Report {
     pub hops_run: u32,
     pub frontier_cap: usize,
     pub visits: u32,
-    pub absent: Vec<(usize, u8, i32)>,
+    pub absent: Vec<(usize, KindIx, i32)>,
     pub learnt: Vec<u32>,
     pub backlog: i64,
     pub consolidated: i64,
@@ -983,7 +987,7 @@ pub struct Mind<S: Store = Runtime> {
     pub near_weight: fn(i32) -> i32,
     pub place_nodes: Vec<u32>,
     pub entity_nodes: Vec<(u32, u32)>,
-    pub entity_kinds: Vec<u8>,
+    pub entity_kinds: Vec<KindIx>,
     /// Per place, per key (kind × approaching): how much the mind expects to see it there.
     pub expect: Vec<Row>,
     pub episodes: Vec<Episode>,
@@ -1114,7 +1118,7 @@ pub struct Mind<S: Store = Runtime> {
     /// Long sims, note 04 (`Config::empty_memory`): sources of an appetite's kind found empty
     /// (kind, x, y in the mind's map), oldest first, until seen with something again. Hashed only
     /// when non-empty.
-    pub found_empty: Vec<(u8, i32, i32)>,
+    pub found_empty: Vec<(KindIx, i32, i32)>,
     /// Long sims, note 05: what the senses can and can't judge this think (set by the layer that
     /// feeds the mind just before it thinks, and cleared after; read only with
     /// `Config::judge_by_sight` or `dark_no_evidence`). Transient: not hashed or saved.
@@ -1263,7 +1267,7 @@ pub struct Cold {
     /// Its expectations, if it is a place.
     pub expect: Row,
     /// Its entity record (id, kind), if it stood for a thing.
-    pub entity: Option<(u32, u8)>,
+    pub entity: Option<(u32, KindIx)>,
     /// Links from it and links into it: (other node, type, slow weight, link valence), in order.
     pub out: Vec<(u32, u8, i16, i16)>,
     pub inl: Vec<(u32, u8, i16, i16)>,
@@ -1296,7 +1300,7 @@ impl Dormant {
         let mut expect = Row::zeros(width);
         let mut k = 0i64;
         for _ in 0..held { k += get_v(b, &mut i); let v = get_v(b, &mut i) as i16; expect.set(k as usize, v); }
-        let entity = match get_v(b, &mut i) { 0 => None, _ => { let id = get_v(b, &mut i) as u32; let k = get_v(b, &mut i) as u8; Some((id, k)) } };
+        let entity = match get_v(b, &mut i) { 0 => None, _ => { let id = get_v(b, &mut i) as u32; let k = get_v(b, &mut i) as KindIx; Some((id, k)) } };
         let mut ls = [vec![], vec![]];
         for l in ls.iter_mut() {
             let n = get_v(b, &mut i) as usize;
@@ -1326,7 +1330,10 @@ impl<S: Store> Hash for Mind<S> {
         self.consol.hash(h); self.puzzle.hash(h); self.search_wp.hash(h); self.search_n.hash(h); self.napping.hash(h); self.volatility.hash(h);
         // Settings too: two minds that would behave differently next tick must not hash alike.
         self.cfg.hash(h); self.params.hash(h); self.learn.hash(h); self.skip_sleep.hash(h); self.pin_arousal.hash(h); self.pin_mood.hash(h); self.idle_consolidation.hash(h);
-        self.place_nodes.hash(h); self.entity_nodes.hash(h); self.entity_kinds.hash(h); self.young_from.hash(h); self.nights.hash(h); self.held.hash(h); self.charges.hash(h);
+        self.place_nodes.hash(h); self.entity_nodes.hash(h);
+        // (Kinds one by one, as the bytes they were: a `[u16]` would hash as its raw bytes.)
+        h.write_usize(self.entity_kinds.len()); for &k in &self.entity_kinds { h.write_u16(k); }
+        self.young_from.hash(h); self.nights.hash(h); self.held.hash(h); self.charges.hash(h);
         if self.plan != PlanState::default() { self.plan.hash(h); }
         if self.cfg.habituate { self.familiar.hash(h); }
         if self.cfg.sleep_pace.is_some() { self.nap_last.hash(h); }
@@ -1359,7 +1366,7 @@ impl<S: Store> Hash for Mind<S> {
 fn goal_of(goal: Option<u32>, here: Option<u32>) -> Option<u32> { match goal { Some(g) if Some(g) == here => None, g => g } }
 
 /// Expectation key: kind × (approaching or not).
-#[inline] pub fn key(kind: u8, approaching: bool) -> usize { kind as usize * 2 + approaching as usize }
+#[inline] pub fn key(kind: KindIx, approaching: bool) -> usize { kind as usize * 2 + approaching as usize }
 #[inline] pub fn d2(ax: i32, ay: i32, bx: i32, by: i32) -> i32 { (ax - bx) * (ax - bx) + (ay - by) * (ay - by) }
 #[inline] pub fn dist(ax: i32, ay: i32, bx: i32, by: i32) -> i32 { (d2(ax, ay, bx, by) as u32).isqrt() as i32 }
 
@@ -1411,7 +1418,7 @@ impl<S: Store> Mind<S> {
     /// The growth half of `habituate` (round 2: also for senses buffered between thinks).
     fn habituate_grow(&mut self, percepts: &[Percept]) {
         if self.familiar.len() < self.kinds.len() { self.familiar.resize(self.kinds.len(), 0); }
-        let mut ks: Vec<u8> = percepts.iter().filter(|p| !self.kinds[p.kind as usize].landmark).map(|p| p.kind).collect();
+        let mut ks: Vec<KindIx> = percepts.iter().filter(|p| !self.kinds[p.kind as usize].landmark).map(|p| p.kind).collect();
         ks.sort_unstable(); ks.dedup();
         for k in ks { let f = &mut self.familiar[k as usize]; *f += (1000 - *f) / HABIT_RATE; }
     }
@@ -1472,7 +1479,7 @@ impl<S: Store> Mind<S> {
         let mem = self.cfg.empty_memory;
         self.learnt_places().iter().any(|&(pi, px, py)| {
             (dist(px, py, x, y) as i64) <= reach
-                && kinds.iter().any(|&k| self.expect[pi].get(key(k as u8, false)).is_some_and(|&e| e as i32 >= IGNORE_BELOW) && !(mem && need < 2 && self.cfg.empty_fade.is_none() && self.found_empty.iter().any(|e| e.0 as usize == k && (e.1 - px).abs().max((e.2 - py).abs()) <= self.geo.place_radius)))
+                && kinds.iter().any(|&k| self.expect[pi].get(key(k as KindIx, false)).is_some_and(|&e| e as i32 >= IGNORE_BELOW) && !(mem && need < 2 && self.cfg.empty_fade.is_none() && self.found_empty.iter().any(|e| e.0 as usize == k && (e.1 - px).abs().max((e.2 - py).abs()) <= self.geo.place_radius)))
         })
     }
     /// The pull past the cap (`Config::harm2`): `knows_way` by the desperate floors' own test. Does
@@ -1554,7 +1561,7 @@ impl<S: Store> Mind<S> {
     /// Drop the notes of kind `kind` within a cell of (x, y), keeping `empty_at` in step; with
     /// `Config::empty_fade`, each dropped note's age (in its own season band) is a regrowth seen.
     /// Returns how many were dropped.
-    pub fn drop_empty_near(&mut self, kind: u8, x: i32, y: i32, learn: bool) -> usize {
+    pub fn drop_empty_near(&mut self, kind: KindIx, x: i32, y: i32, learn: bool) -> usize {
         let mut i = 0; let mut n = 0;
         while i < self.found_empty.len() {
             let f = self.found_empty[i];
@@ -1578,7 +1585,7 @@ impl<S: Store> Mind<S> {
     fn floor_target(&self, pi: usize, px: i32, py: i32, kinds: &[usize], things: &[(usize, i32, i32, i32, bool)], empties: bool) -> Option<(i32, i32)> {
         let mem = self.cfg.empty_memory && empties;
         if self.puzzle.is_some_and(|z| z.place == pi) { return None; }
-        let expects = |k: usize| self.expect[pi].get(key(k as u8, false)).is_some_and(|&e| e as i32 >= IGNORE_BELOW);
+        let expects = |k: usize| self.expect[pi].get(key(k as KindIx, false)).is_some_and(|&e| e as i32 >= IGNORE_BELOW);
         if !kinds.iter().any(|&k| expects(k)) { return None; }
         if self.cfg.harm2 && mem && kinds.iter().all(|&k| !expects(k) || self.noted_empty(k, px, py)) { return None; }
         if mem {
@@ -1653,13 +1660,13 @@ impl<S: Store> Mind<S> {
     #[inline] pub fn is_social(&self, n: u32) -> bool { !self.social.is_empty() && self.social.binary_search(&n).is_ok() }
     /// Is u → v a feeling about someone (from their node to trust, a debt, an ally)?
     #[inline] pub fn is_rel(&self, u: u32, v: u32) -> bool { self.is_social(u) && self.rel_to.contains(&v) }
-    fn calm_factor(&self, k: u8) -> i32 { 1000 - self.volatility[k as usize] as i32 * 7 / 10 }
-    fn volatile_event(&mut self, k: u8) { let v = &mut self.volatility[k as usize]; *v += (1000 - *v) / 4; }
-    fn concept(&self, k: u8) -> u32 { self.kinds[k as usize].concept }
+    fn calm_factor(&self, k: KindIx) -> i32 { 1000 - self.volatility[k as usize] as i32 * 7 / 10 }
+    fn volatile_event(&mut self, k: KindIx) { let v = &mut self.volatility[k as usize]; *v += (1000 - *v) / 4; }
+    fn concept(&self, k: KindIx) -> u32 { self.kinds[k as usize].concept }
     /// Note 17: the node food is (the second appetite's object with two appetites, else the one).
     pub fn food_node(&self) -> u32 { if self.roles.hunger2 == u32::MAX { self.roles.food } else { self.roles.food2 } }
     /// Note 17: is a thing of this kind food (not water, with two appetites)?
-    pub fn is_food(&self, k: u8) -> bool { self.kinds[k as usize].edible && (self.roles.hunger2 == u32::MAX || self.concept(k) != self.roles.food) }
+    pub fn is_food(&self, k: KindIx) -> bool { self.kinds[k as usize].edible && (self.roles.hunger2 == u32::MAX || self.concept(k) != self.roles.food) }
     /// Note 17 (`Fast`), a new mind mechanism: the disgust the thought of food carries now (0..1000):
     /// over food's associations that feel bad to nodes on the mind (in the workspace, or active past
     /// `OPTION_AT`, as stage 5 reads "on the mind"), weight × bad feeling × the target's salience,
@@ -1881,7 +1888,7 @@ impl<S: Store> Mind<S> {
         let mut gain = self.store.val(pn).max(0) as i64;
         for (k, ki) in self.kinds.iter().enumerate() {
             if !(ki.landmark || ki.edible || ki.shelter) { continue; }
-            let e = row.get(key(k as u8, false)).copied().unwrap_or(0).max(0) as i64;
+            let e = row.get(key(k as KindIx, false)).copied().unwrap_or(0).max(0) as i64;
             gain += if ki.edible || ki.shelter { e } else { e / 4 };
         }
         let (px, py) = self.place_xy(pi);
@@ -2069,7 +2076,7 @@ impl<S: Store> Mind<S> {
     }
 
     /// Absence: an expected landmark missing from a place in clear view (within half of sight).
-    pub fn absences(&self, s: &Sense, percepts: &[Percept]) -> Vec<(usize, u8, i32)> {
+    pub fn absences(&self, s: &Sense, percepts: &[Percept]) -> Vec<(usize, KindIx, i32)> {
         let half = self.geo.sight / 2;
         let mut out = vec![];
         for pi in 0..self.place_nodes.len() {
@@ -2082,7 +2089,7 @@ impl<S: Store> Mind<S> {
             if sight && !self.seeing.covers(d) { continue; }
             let r2 = self.geo.place_radius * self.geo.place_radius;
             let at = |p: &Percept| p.place == Some(pi) || (sight && d2(p.x, p.y, px, py) <= r2);
-            for k in (0..self.kinds.len() as u8).filter(|&k| self.kinds[k as usize].landmark) {
+            for k in (0..self.kinds.len() as KindIx).filter(|&k| self.kinds[k as usize].landmark) {
                 let e = self.expect[pi][key(k, false)] as i32;
                 if e < IGNORE_BELOW || percepts.iter().any(|p| p.kind == k && at(p)) { continue; }
                 out.push((pi, k, e));
@@ -2091,7 +2098,7 @@ impl<S: Store> Mind<S> {
         out
     }
 
-    fn missing_node(&self, pi: usize, k: u8) -> u32 {
+    fn missing_node(&self, pi: usize, k: KindIx) -> u32 {
         let (px, py) = self.place_xy(pi);
         let r2 = self.geo.place_radius * self.geo.place_radius;
         self.entity_nodes.iter().enumerate().find(|(i, (_, n))| self.entity_kinds[*i] == k
@@ -2336,7 +2343,7 @@ impl<S: Store> Mind<S> {
     }
     /// The need a thing of this kind answers, from the body (thirst for water, hunger for food;
     /// one appetite for a species with one).
-    pub fn need_for(&self, b: &Body, kind: u8) -> i32 {
+    pub fn need_for(&self, b: &Body, kind: KindIx) -> i32 {
         if self.roles.hunger2 == u32::MAX || self.concept(kind) == self.roles.food { b.hunger } else { b.hunger2 }
     }
     /// Stage 3 of round 2: the body's precondition for a bite, checked every tick from the senses.
@@ -2480,7 +2487,7 @@ impl<S: Store> Mind<S> {
         // the think, so the present was judged against stale expectations, and a surprise seen
         // between thinks was felt once at most, wherever it was last seen.
         let (mut b_arousal, mut b_stress) = (0i64, 0i64);
-        let mut b_seen: Vec<Vec<(u8, Option<usize>)>> = vec![];
+        let mut b_seen: Vec<Vec<(KindIx, Option<usize>)>> = vec![];
         // Stage 3 of round 2: **inputs integrated over the window.** Thinking every tick, what is
         // sensed throughout (a sight, a need, the place one stands in) is injected every tick and
         // carried at `persist` a tick, so it builds; a think after `dt` ticks injects each input
@@ -3106,7 +3113,7 @@ impl<S: Store> Mind<S> {
         let unclear = |id: u32| judge && seeing.unclear(id);
         let fx = s.body;
         let judged_spot = |k: usize, x: i32, y: i32| !judge || (seeing.covers(d2(x, y, fx.x, fx.y)) && !s.seen.iter().any(|e| e.kind as usize == k && unclear(e.id) && near(e.x, e.y, x, y)));
-        let mut add: Vec<(u8, i32, i32)> = vec![];
+        let mut add: Vec<(KindIx, i32, i32)> = vec![];
         for e in s.seen.iter().filter(|e| kinds.contains(&(e.kind as usize)) && !unclear(e.id)) {
             if e.available { self.drop_empty_near(e.kind, e.x, e.y, true); } else { add.push((e.kind, e.x, e.y)); }
         }
@@ -3115,12 +3122,12 @@ impl<S: Store> Mind<S> {
             let kd = self.entity_kinds[k] as usize;
             if !kinds.contains(&kd) { continue; }
             let Some((x, y)) = self.store.anchor_xy(n) else { continue };
-            if near(x, y, fx.x, fx.y) && !ok_here(kd, x, y) && judged_spot(kd, x, y) { add.push((kd as u8, x, y)); }
+            if near(x, y, fx.x, fx.y) && !ok_here(kd, x, y) && judged_spot(kd, x, y) { add.push((kd as KindIx, x, y)); }
         }
         let places = self.learnt_places();
         for &(pi, px, py) in &places {
             if !near(px, py, fx.x, fx.y) { continue; }
-            for &k in &kinds { if self.expect[pi].get(key(k as u8, false)).is_some_and(|&e| e as i32 >= IGNORE_BELOW) && !ok_here(k, px, py) && judged_spot(k, px, py) { add.push((k as u8, px, py)); } }
+            for &k in &kinds { if self.expect[pi].get(key(k as KindIx, false)).is_some_and(|&e| e as i32 >= IGNORE_BELOW) && !ok_here(k, px, py) && judged_spot(k, px, py) { add.push((k as KindIx, px, py)); } }
         }
         // (`Config::harm2`, (a): while a need is past the old cap, the place I stand at (by my own
         // map, `place_index_at`) stops counting as a source of it when I see nothing there that
@@ -3136,9 +3143,9 @@ impl<S: Store> Mind<S> {
                 let (px, py) = self.place_xy(pi);
                 let sees = !judge || seeing.sight > 0;
                 for &k in &kinds {
-                    if self.need_for(&fx, k as u8) <= 1000 || !self.expect[pi].get(key(k as u8, false)).is_some_and(|&e| e as i32 >= IGNORE_BELOW) { continue; }
+                    if self.need_for(&fx, k as KindIx) <= 1000 || !self.expect[pi].get(key(k as KindIx, false)).is_some_and(|&e| e as i32 >= IGNORE_BELOW) { continue; }
                     let there = |e: &Seen| e.kind as usize == k && place_of(e.x, e.y) == Some(pi);
-                    if sees && !s.seen.iter().any(|e| there(e) && (e.available || unclear(e.id))) { add.push((k as u8, px, py)); }
+                    if sees && !s.seen.iter().any(|e| there(e) && (e.available || unclear(e.id))) { add.push((k as KindIx, px, py)); }
                 }
             }
         }

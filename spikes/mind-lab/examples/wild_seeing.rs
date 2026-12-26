@@ -27,7 +27,7 @@ fn main() {
     let mut s = Sim::build(&Spec::new(&mode, seed, days));
     let n = s.people();
     let order: Vec<usize> = (0..n).collect();
-    let mut prev: Vec<Vec<(u8, i32, i32)>> = vec![vec![]; n];
+    let mut prev: Vec<Vec<(u16, i32, i32)>> = vec![vec![]; n];
     // Notings: [water, food] × [true empty, false (it held something), no source known there]; and
     // by light [day, dusk, dark] × [notings, false]; by distance from the source: [< 300 m, 300–600,
     // 600+] × [notings, false].
@@ -72,7 +72,7 @@ fn main() {
             samples += 1; len_sum += fe.len() as u64; if fe.len() >= EMPTY_KEEP { full += 1; }
             for &(k, x, y) in &added {
                 let water = k == Kind::Water.k();
-                let ok_kind = |kk: u8| if water { kk == Kind::Water.k() || kk == Kind::DryFresh.k() || kk == Kind::DryOld.k() } else { kk == Kind::Berry.k() };
+                let ok_kind = |kk: u16| if water { kk == Kind::Water.k() || kk == Kind::DryFresh.k() || kk == Kind::DryOld.k() } else { kk == Kind::Berry.k() };
                 let src = v.mental.known.iter().filter(|kn| kn.fixed && ok_kind(kn.kind) && (cell(kn.x) - x).abs() <= 1 && (cell(kn.y) - y).abs() <= 1)
                     .min_by_key(|kn| ((cell(kn.x) - x).abs().max((cell(kn.y) - y).abs()), kn.h)).and_then(|kn| match s.w.resolve(kn.h) { Some(Target::Place(q)) => Some(q), _ => None });
                 let w = water as usize;
@@ -111,7 +111,7 @@ fn main() {
                     if (px - me.0).pow(2) + (py - me.1).pow(2) > 16 { continue; }
                     for kd in 0..m.kinds.len() {
                         if !m.kinds[kd].landmark { continue; }
-                        let e = m.expect[pi][key(kd as u8, false)] as i64;
+                        let e = m.expect[pi][key(kd as u16, false)] as i64;
                         if e >= 100 { expect[tod][0] += e; expect[tod][1] += 1; }
                     }
                 }

@@ -33,10 +33,16 @@ pub fn name(j: usize) -> &'static str { if j < PEOPLE { NAMES[j] } else { MORE_N
 /// Stage 5: what person `j` looks like (a kind index). The first four are `Kind::Ash..Dee`; later
 /// people come after the kinds every species tells apart today (`Kind::ALL`) and the village's
 /// own (`Kind::Berry`, `Kind::Fox`), so no earlier species' kind table changes.
-pub fn person_kind(j: usize) -> u8 { if j < PEOPLE { j as u8 } else { (Kind::Fox as usize + 1 + j - PEOPLE) as u8 } }
+///
+/// A kind is two bytes (`mind::KindIx`); 255 stays "none" (`wild::bridge::NO_KIND`), so person
+/// slots from 243 on are numbered from 256 (12 + slot + 1): every kind of slots 0-242 is unchanged.
+pub fn person_kind(j: usize) -> u16 { if j < PEOPLE { j as u16 } else { let k = Kind::Fox as usize + 1 + j - PEOPLE; (if k >= NONE_KIND { k + 1 } else { k }) as u16 } }
+/// The kind index no thing is ever given ("none": `wild::bridge::NO_KIND`); a kinds table that
+/// reaches it holds an unused entry there.
+pub const NONE_KIND: usize = 255;
 /// The number of kinds a species must tell apart in a valley of `n` people (the village's kinds
 /// only when `village`).
-pub fn kind_count(n: usize, village: bool) -> usize { if village || n > PEOPLE { Kind::Fox as usize + 1 + n.saturating_sub(PEOPLE) } else { Kind::ALL.len() } }
+pub fn kind_count(n: usize, village: bool) -> usize { if village || n > PEOPLE { let c = Kind::Fox as usize + 1 + n.saturating_sub(PEOPLE); if c > NONE_KIND { c + 1 } else { c } } else { Kind::ALL.len() } }
 
 /// What a person can tell apart by looking (the index is the species' kind index). Each person
 /// has their own look, so people are recognised by look, never by identity.
@@ -47,7 +53,7 @@ pub enum Kind { Ash, Bryn, Cai, Dee, Water, Rock, Windmill, Oak, Hut, Note, DryF
     Berry, Fox }
 impl Kind {
     pub const ALL: [Kind; 14] = [Kind::Ash, Kind::Bryn, Kind::Cai, Kind::Dee, Kind::Water, Kind::Rock, Kind::Windmill, Kind::Oak, Kind::Hut, Kind::Note, Kind::DryFresh, Kind::DryOld, Kind::Boar, Kind::Deer];
-    pub fn k(self) -> u8 { self as u8 }
+    pub fn k(self) -> u16 { self as u16 }
     pub fn person(i: usize) -> Kind { Kind::ALL[i] }
     pub fn name(self) -> &'static str {
         match self { Kind::Ash => "Ash", Kind::Bryn => "Bryn", Kind::Cai => "Cai", Kind::Dee => "Dee", Kind::Water => "water", Kind::Rock => "rock", Kind::Windmill => "windmill",

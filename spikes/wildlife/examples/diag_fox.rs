@@ -39,7 +39,7 @@ fn main() {
     let mut ends: BTreeMap<String, u64> = Default::default();
     let mut by_prey: BTreeMap<(u8, String), (u64, u64)> = Default::default();
     let mut shown = 0usize;
-    let mut seen_prey: BTreeMap<u8, u64> = Default::default();
+    let mut seen_prey: BTreeMap<u16, u64> = Default::default();
     let mut fox_ticks = 0u64;
     let mut killed_log: Vec<String> = vec![];
     let mut hunger_sum = 0i64;

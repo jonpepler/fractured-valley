@@ -28,15 +28,15 @@ fn fox() -> Sim {
 }
 /// The food sources the fox knows: its things of a food kind, and the centres of its learnt
 /// places (where a place's expectation stands for them).
-fn food_spots(s: &Sim) -> Vec<(u8, i32, i32)> {
+fn food_spots(s: &Sim) -> Vec<(u16, i32, i32)> {
     let m = &s.m;
     let food: Vec<usize> = (0..m.kinds.len()).filter(|&k| m.kinds[k].edible && m.kinds[k].concept == m.roles.food).collect();
     let mut v = vec![];
     for (k, &(_, n)) in m.entity_nodes.iter().enumerate() {
         let kd = m.entity_kinds[k] as usize;
-        if food.contains(&kd) { if let Some((x, y)) = m.store.anchor_xy(n) { v.push((kd as u8, x, y)); } }
+        if food.contains(&kd) { if let Some((x, y)) = m.store.anchor_xy(n) { v.push((kd as u16, x, y)); } }
     }
-    for (_, x, y) in m.learnt_places() { for &k in &food { v.push((k as u8, x, y)); } }
+    for (_, x, y) in m.learnt_places() { for &k in &food { v.push((k as u16, x, y)); } }
     v
 }
 /// Note every known food source empty, made at tick `t` in season band `band`.
@@ -114,15 +114,15 @@ fn the_half_life_is_learnt_and_seasons_are_kept_apart() {
     let mut s = fox();
     s.m.cfg.empty_fade = Some((80, 80));
     let k = (0..s.m.kinds.len()).find(|&k| s.m.kinds[k].edible && s.m.kinds[k].concept == s.m.roles.food).unwrap();
-    s.m.found_empty = vec![(k as u8, 52, 8)]; s.m.empty_at = vec![(1000, u8::MAX)];
+    s.m.found_empty = vec![(k as u16, 52, 8)]; s.m.empty_at = vec![(1000, u8::MAX)];
     s.m.fade_now = 1000;
     assert_eq!(s.m.empty_doubt(k, 52, 8), 1000, "just noted: sure it's empty");
     s.m.fade_now = 1080;
     assert_eq!(s.m.empty_doubt(k, 52, 8), 500, "a half-life on: half");
     s.m.fade_now = 1400;
-    assert_eq!(s.m.drop_empty_near(k as u8, 52, 8, true), 1);
+    assert_eq!(s.m.drop_empty_near(k as u16, 52, 8, true), 1);
     assert_eq!(s.m.fade_half(k), 80 + (400 - 80) / 8, "a regrowth of 400 ticks seen: the half-life moves an eighth of the way");
-    s.m.found_empty = vec![(k as u8, 52, 8)]; s.m.empty_at = vec![(1400, 1)];
+    s.m.found_empty = vec![(k as u16, 52, 8)]; s.m.empty_at = vec![(1400, 1)];
     s.m.season = 1;
     assert!(s.m.empty_doubt(k, 52, 8) > 0, "same band: the note counts");
     s.m.season = 2;
@@ -214,15 +214,15 @@ fn a_half_life_can_be_set_and_learnt_per_kind() {
     assert_eq!(s.m.fade_half(k), 80, "0: the appetite's");
     s.m.fade_kind[k] = 40;
     assert_eq!(s.m.fade_half(k), 40, "set per kind");
-    s.m.found_empty = vec![(k as u8, 52, 8)]; s.m.empty_at = vec![(1000, u8::MAX)];
+    s.m.found_empty = vec![(k as u16, 52, 8)]; s.m.empty_at = vec![(1000, u8::MAX)];
     s.m.fade_now = 1360;
-    assert_eq!(s.m.drop_empty_near(k as u8, 52, 8, true), 1);
+    assert_eq!(s.m.drop_empty_near(k as u16, 52, 8, true), 1);
     assert_eq!(s.m.fade_half(k), 40 + (360 - 40) / 8, "learnt for this kind");
     assert_eq!(s.m.fade_h, [0, 0], "the appetite's own is untouched");
     s.m.fade_kind[k] = u32::MAX;
-    s.m.found_empty = vec![(k as u8, 52, 8)]; s.m.empty_at = vec![(1000, u8::MAX)];
+    s.m.found_empty = vec![(k as u16, 52, 8)]; s.m.empty_at = vec![(1000, u8::MAX)];
     s.m.fade_now = 1_000_000;
     assert!(s.m.empty_doubt(k, 52, 8) > 990, "never: still sure it's empty");
-    s.m.drop_empty_near(k as u8, 52, 8, true);
+    s.m.drop_empty_near(k as u16, 52, 8, true);
     assert_eq!(s.m.fade_half(k), u32::MAX, "never: not learnt");
 }

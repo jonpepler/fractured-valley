@@ -46,7 +46,7 @@ fn main() {
             if s.tick % (DAY / 2) == 0 && s.day() >= 10 { let wd = b.minds.iter().find(|w| w.id == f.id).unwrap(); let t = s.valley.tile_at(f.x, f.y); let (tx, ty) = s.valley.tile_of(f.x, f.y); let mut pf = [0i64; 4]; for yy in (ty/4)*4..(ty/4)*4+4 { for xx in (tx/4)*4..(tx/4)*4+4 { if xx < size && yy < size { let u = &s.valley.tiles[s.valley.idx(xx, yy)]; pf[0] = pf[0].max(u.voles); pf[1] = pf[1].max(u.insects); pf[2] = pf[2].max(u.veg[5]); pf[3] = pf[3].max(Valley::worms_up(u)); } } } println!("d{} h{hour} fox {} fat {} hunger {} at ({},{}) {:?} intent {:?} patch best voles/ins/fruit/worms {:?} why {} | percepts {:?}", s.day(), f.id, f.fat, wd.mind.mods.hunger, f.x/3200, f.y/3200, t.hab, f.intent, pf, wd.mind.last.why, wd.mind.last.percepts.iter().map(|p| (p.kind, p.x, p.y)).collect::<Vec<_>>()); }
             if out && Valley::worms_up(t) > 0 { *c.entry(format!("{n}: worms underfoot")).or_default() += 1; }
             let wd = b.minds.iter().find(|w| w.id == f.id).unwrap();
-            if out && wd.mind.last.percepts.iter().any(|p| p.kind == kind::WORMS) { *c.entry(format!("{n}: worms in last percepts")).or_default() += 1; }
+            if out && wd.mind.last.percepts.iter().any(|p| p.kind == u16::from(kind::WORMS)) { *c.entry(format!("{n}: worms in last percepts")).or_default() += 1; }
             if out { let k: String = wd.mind.last.why.split(|c: char| c == '(' || c.is_ascii_digit() || c == ':').next().unwrap_or("").trim().to_string(); *why.entry(k).or_default() += 1; }
         }
     }

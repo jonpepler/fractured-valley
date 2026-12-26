@@ -284,7 +284,7 @@ fn minds_on_both_forms_agree_through_dormancy_wakes_and_moves() {
 fn dormant_blobs_round_trip_and_hash_as_plain_records() {
     use fv_mind_lab::mind::{Cold, Dormant, Row};
     #[derive(Hash)]
-    struct Plain { node: u32, anchor: Option<Anchor>, val: i16, place: Option<u32>, expect: Vec<i16>, entity: Option<(u32, u8)>, out: Vec<(u32, u8, i16, i16)>, inl: Vec<(u32, u8, i16, i16)>, since: u32 }
+    struct Plain { node: u32, anchor: Option<Anchor>, val: i16, place: Option<u32>, expect: Vec<i16>, entity: Option<(u32, u16)>, out: Vec<(u32, u8, i16, i16)>, inl: Vec<(u32, u8, i16, i16)>, since: u32 }
     for seed in 0..3000u64 {
         let mut r = R(seed, 9);
         let node = r.n(5000) as u32;
@@ -296,7 +296,7 @@ fn dormant_blobs_round_trip_and_hash_as_plain_records() {
         let out: Vec<_> = (0..r.n(300)).map(|_| link(&mut r)).collect();
         let inl: Vec<_> = (0..r.n(300)).map(|_| link(&mut r)).collect();
         let anchor = if r.chance(800) { Some(Anchor::Place { x: r.n(600) as i16 - 300, y: r.n(600) as i16 - 300 }) } else { None };
-        let entity = r.chance(300).then(|| (r.n(1 << 30) as u32, r.n(256) as u8));
+        let entity = r.chance(300).then(|| (r.n(1 << 30) as u32, r.n(256) as u16));
         let (val, place, since) = (r.n(2001) as i16 - 1000, r.chance(500).then(|| r.n(900) as u32), r.n(9000) as u32);
         let c = Cold { val, expect, entity, out: out.clone(), inl: inl.clone() };
         let mut d = Dormant::new(node, anchor, place, since, &c);

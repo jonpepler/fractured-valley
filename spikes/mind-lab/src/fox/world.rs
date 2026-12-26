@@ -24,7 +24,7 @@ pub enum Kind { Dog, Hen, Berry, Water, Fire, Den }
 impl Kind {
     pub const ALL: [Kind; 6] = [Kind::Dog, Kind::Hen, Kind::Berry, Kind::Water, Kind::Fire, Kind::Den];
     pub fn idx(self) -> usize { self as usize }
-    pub fn k(self) -> u8 { self as u8 }
+    pub fn k(self) -> u16 { self as u16 }
     pub fn name(self) -> &'static str {
         match self { Kind::Dog => "dog", Kind::Hen => "hen", Kind::Berry => "berry", Kind::Water => "water", Kind::Fire => "fire", Kind::Den => "den" }
     }

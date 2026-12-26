@@ -159,7 +159,7 @@ fn named_modes_never_change() {
     assert_eq!(x("T2-grownull"), format!("{}+grownull", x("R11")));
     assert_eq!(x("T2-shadow"), format!("{}+nopush+nocue", x("R11")));
     assert_eq!(x("T2-shadow+wstats"), format!("{}+nopush+nocue+wstats", x("R11")));
-    assert_eq!(fv_mind_lab::wild::sim::Setup::of(&x("R11")).cap, fv_mind_lab::wild::sim::MAX_SLOTS);
+    assert_eq!(fv_mind_lab::wild::sim::Setup::of(&x("R11")).cap, fv_mind_lab::wild::sim::OLD_SLOTS); // (R11 keeps its 242 slots past the two-byte id)
     // Note 15's R12 and its trial arms (the `T-` names keep R10B, the `T2-` names R11).
     assert_eq!(x("R12"), format!("{}+carry2+shore5+blocked2+cap242", x("R11").trim_end_matches("+cap242")));
     assert_eq!(x("R12C"), format!("{}+carry2+shore5+blocked2+cap242", x("R11C").trim_end_matches("+cap242")));
@@ -168,7 +168,7 @@ fn named_modes_never_change() {
     assert_eq!(x("T3-grownull"), format!("{}+grownull", x("R12")));
     assert_eq!(x("T3-shadow"), format!("{}+nopush+nocue", x("R12")));
     assert_eq!(x("T3-shadow+wstats"), format!("{}+nopush+nocue+wstats", x("R12")));
-    assert_eq!(fv_mind_lab::wild::sim::Setup::of(&x("R12")).cap, fv_mind_lab::wild::sim::MAX_SLOTS);
+    assert_eq!(fv_mind_lab::wild::sim::Setup::of(&x("R12")).cap, fv_mind_lab::wild::sim::OLD_SLOTS); // (R12 keeps its 242 slots past the two-byte id)
     // Note 16's last arms on R12 (`bfasting` is belief-fast: `bfast` is note 06's births).
     assert_eq!(x("T3-avoid"), format!("{}+fear", x("R12")));
     assert_eq!(x("T3-avoidnull"), format!("{}+fearnull", x("R12")));
@@ -2075,8 +2075,8 @@ fn fear_is_learnt_from_one_or_two_harms_and_the_null_credits_a_random_sight() {
     let m0 = &v0.p.m;
     let (danger, flame) = (m0.roles.danger, m0.kinds[flame_kind() as usize].concept);
     let water = m0.kinds[fv_mind_lab::people::world::Kind::Water.k() as usize].concept;
-    let seen = |node: u32, kind: u8| Percept { entity: 7, kind, x: 0, y: 0, place: None, approaching: false, node, expected: 0, error: 1000, moved: 0 };
-    let harm = |v: &mut fv_mind_lab::wild::bridge::Villager, mode: u8, tick: u32, before: &[(u32, u8)], now: Vec<Percept>| {
+    let seen = |node: u32, kind: u16| Percept { entity: 7, kind, x: 0, y: 0, place: None, approaching: false, node, expected: 0, error: 1000, moved: 0 };
+    let harm = |v: &mut fv_mind_lab::wild::bridge::Villager, mode: u8, tick: u32, before: &[(u32, u16)], now: Vec<Percept>| {
         let pain = v.p.m.roles.pain;
         v.p.m.last.percepts = now;
         v.p.m.episodes.push(Episode { tick, place: None, ws: vec![(pain, 800)], valence: -500, arousal: 700 });
@@ -3099,8 +3099,8 @@ fn a_need_past_the_cap_never_stands_still() {
     let (x, y) = (fv_mind_lab::wild::bridge::cell(s.folk[i].mental.me.0), fv_mind_lab::wild::bridge::cell(s.folk[i].mental.me.1));
     assert!(m.cfg.harm2 && m.knows_way_in(0, 10_000, x, y), "a water place known");
     let far = m.learnt_places().iter().map(|&(_, px, py)| (px - x).abs().max((py - y).abs())).max().unwrap();
-    let water: Vec<u8> = (0..m.kinds.len()).filter(|&k| m.kinds[k].edible && m.kinds[k].concept == m.roles.food).map(|k| k as u8).collect();
-    let notes: Vec<(u8, i32, i32)> = m.learnt_places().iter().flat_map(|&(_, px, py)| water.iter().map(move |&k| (k, px, py))).collect();
+    let water: Vec<u16> = (0..m.kinds.len()).filter(|&k| m.kinds[k].edible && m.kinds[k].concept == m.roles.food).map(|k| k as u16).collect();
+    let notes: Vec<(u16, i32, i32)> = m.learnt_places().iter().flat_map(|&(_, px, py)| water.iter().map(move |&k| (k, px, py))).collect();
     let mut m2 = m.clone();
     m2.found_empty = notes;
     assert!(!m2.knows_way_in(0, 10_000, x, y), "every water place noted empty: no way");
@@ -3179,7 +3179,7 @@ fn lost_traveller(mode: &str, skip: usize, off: i32) -> Lost {
         assert!(!m.known.iter().any(|kn| kn.h == s.w.handle_of_place(sp)), "the spring is unknown");
         for kn in m.known.iter_mut() { if wk.contains(&kn.h) { kn.look.water = Some(0); } }
         let mm = &mut s.folk[i].p.m;
-        let water: Vec<u8> = (0..mm.kinds.len()).filter(|&k| mm.kinds[k].edible && mm.kinds[k].concept == mm.roles.food).map(|k| k as u8).collect();
+        let water: Vec<u16> = (0..mm.kinds.len()).filter(|&k| mm.kinds[k].edible && mm.kinds[k].concept == mm.roles.food).map(|k| k as u16).collect();
         mm.found_empty = mm.learnt_places().iter().flat_map(|&(_, px, py)| water.iter().map(move |&k| (k, px, py))).collect();
     }
     let h = |s: &Sim, x: i64, y: i64| s.w.terrain.height[s.w.terrain.patch_of(x as i32, y as i32)] as i32;

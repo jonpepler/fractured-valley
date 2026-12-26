@@ -331,7 +331,7 @@ impl Person {
     /// one before, ~12% of the village's cost).
     fn correct_map_hold(&mut self, s: &Sense) {
         // (place, kind, x, y) for every landmark that would have corrected its place.
-        let mut cand: Vec<(usize, u8, i32, i32)> = vec![];
+        let mut cand: Vec<(usize, u16, i32, i32)> = vec![];
         for e in &s.seen {
             if !self.m.kinds[e.kind as usize].landmark { continue; }
             let Some(pi) = self.m.place_index_at(e.x, e.y) else { continue };

@@ -24,7 +24,9 @@ impl Opts { pub fn new(dir: impl Into<PathBuf>) -> Opts { Opts { dir: dir.into()
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Live { pub people: u32, pub alive: u32,
     /// Deaths by `Cause::ix` (`Cause::name`); births (note 06).
-    pub deaths: [u32; Cause::N], pub births: u32, pub meals: u64, pub drinks: u64, pub warm_hours: u64, pub thinks: u64, pub trips: u64, pub strangers: u64, pub flights: u64 }
+    pub deaths: [u32; Cause::N], pub births: u32,
+    /// Births refused for want of a free person slot (`Ext3::blocked`): the run sat on its cap.
+    pub births_blocked: u32, pub meals: u64, pub drinks: u64, pub warm_hours: u64, pub thinks: u64, pub trips: u64, pub strangers: u64, pub flights: u64 }
 pub fn live(s: &Sim) -> Live {
     let m = &s.meas;
     let mut deaths = [0u32; Cause::N];
@@ -32,9 +34,16 @@ pub fn live(s: &Sim) -> Live {
     if s.setup.sw.births { for d in &s.w.ext3.deaths { deaths[d.cause as usize] += 1; } }
     else { for b in &s.w.bodies { if let Some((_, c)) = b.died { deaths[c.ix()] += 1; } } }
     let g = &s.gen.retired;
-    Live { people: s.folk.len() as u32, alive: s.w.bodies.iter().filter(|b| b.alive).count() as u32, deaths, births: s.w.ext3.births.len() as u32, meals: m.meals.iter().map(|&x| x as u64).sum::<u64>() + g[0], drinks: m.drinks.iter().map(|&x| x as u64).sum::<u64>() + g[1],
+    Live { people: s.folk.len() as u32, alive: s.w.bodies.iter().filter(|b| b.alive).count() as u32, deaths, births: s.w.ext3.births.len() as u32, births_blocked: s.w.ext3.blocked, meals: m.meals.iter().map(|&x| x as u64).sum::<u64>() + g[0], drinks: m.drinks.iter().map(|&x| x as u64).sum::<u64>() + g[1],
         warm_hours: (m.warm.iter().map(|&x| x as u64).sum::<u64>() + g[2]) / 15, thinks: s.folk.iter().map(|v| v.mental.stats.thinks).sum(), trips: m.trips.iter().map(|&x| x as u64).sum::<u64>() + g[3], strangers: m.met.len() as u64 + g[5],
         flights: s.folk.iter().map(|v| v.mental.stats.reflexes).sum::<u64>() + m.flee_mind.iter().map(|&x| x as u64).sum::<u64>() }
+}
+
+/// A loud line for a run's summary when births were refused for want of a free person slot: its
+/// numbers sat on the slot cap (`cap<N>`), not on the valley's own limits. `None` when none were.
+pub fn births_blocked_line(s: &Sim) -> Option<String> {
+    let n = s.w.ext3.blocked;
+    (n > 0).then(|| format!("!!! BIRTHS BLOCKED: {n} births refused for want of a free person slot (all {} slots full at times): this run sat on its slot cap !!!", s.folk.len()))
 }
 
 fn ck_name(day: u32) -> String { format!("ck-{day:06}.bin") }
@@ -93,6 +102,8 @@ pub fn run(o: &Opts) -> Result<Outcome, String> {
         let more: Vec<String> = Cause::ALL[6..].iter().filter(|c| l.deaths[c.ix()] > 0).map(|c| format!("\"{}\": {}", c.name(), l.deaths[c.ix()])).collect();
         let more = if more.is_empty() { String::new() } else { format!("  \"more_deaths\": {{{}}},\n", more.join(", ")) };
         let gen = if s.setup.sw.births { format!("  \"births\": {}, \"old_age\": {}, \"births_blocked\": {}, \"slots\": {},\n", l.births, l.deaths[5], s.w.ext3.blocked, s.folk.len()) } else { String::new() };
+        // (Births refused: a loud key of its own, which every reader of the file sees.)
+        let gen = match births_blocked_line(s) { Some(t) => format!("{gen}  \"BIRTHS_BLOCKED\": \"{t}\",\n"), None => gen };
         let txt = format!("{{\n  \"world\": \"wild\", \"mode\": \"{}\", \"seed\": {}, \"days\": {},\n  \"day\": {day}, \"date\": \"year {}, month {} ({} days done)\", \"done\": {},\n  \"hash\": \"{:#018x}\",\n  \"last_checkpoint\": {ck},\n  \"resumed_from\": {},\n  \"refused\": [{}],\n  \"game_days_per_hour\": {:.1}, \"hours_left\": {:.1},\n  \"people\": {}, \"alive\": {}, \"deaths\": {{\"cold\": {}, \"hunger\": {}, \"thirst\": {}, \"fire\": {}, \"predator\": {}}},\n{more}{gen}  \"meals\": {}, \"drinks\": {}, \"warm_hours\": {}, \"thinks\": {}, \"trips\": {}, \"strangers_met\": {}, \"flights\": {},\n  \"since_last_checkpoint\": {{\"meals_per_person_day\": {:.2}, \"drinks_per_person_day\": {:.2}{walked}}}\n}}\n",
             spec.mode, spec.seed, spec.days, day / 360 + 1, day % 360 / MONTH + 1, day, day >= spec.days, s.state_hash(), resumed_from.map_or("null".to_string(), |d| d.to_string()), rf.join(", "), rate, eta,
             l.people, l.alive, l.deaths[0], l.deaths[1], l.deaths[2], l.deaths[3], l.deaths[4], l.meals, l.drinks, l.warm_hours, l.thinks, l.trips, l.strangers, l.flights,

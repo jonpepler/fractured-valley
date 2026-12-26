@@ -1012,8 +1012,10 @@ impl Sim {
         let nv = w.terrain.villages.len().min(s.vcap).max(1);
         let mut sizes: Vec<usize> = (0..nv).map(|k| s.per.unwrap_or(15 + roll(seed, k as u64, 0, 0x5126, 16) as usize)).collect();
         let nw = s.wanderers.unwrap_or(nv / 2);
-        // A person's look and gossip's "about" are bytes: keep the whole world under 190 people.
-        while sizes.iter().sum::<usize>() + nw > 190 { let k = (0..nv).max_by_key(|&k| (sizes[k], k)).unwrap(); sizes[k] -= 1; }
+        // Founders: under 190 people, as when a look was a byte (242 slots); with more slots
+        // (`cap<N>`, N > 242), as many fewer than N.
+        let found_max = if s.cap > OLD_SLOTS { s.cap - (OLD_SLOTS - 190) } else { 190 };
+        while sizes.iter().sum::<usize>() + nw > found_max { let k = (0..nv).max_by_key(|&k| (sizes[k], k)).unwrap(); sizes[k] -= 1; }
         let mut home = vec![];
         for k in 0..nv {
             let (hx, hy) = (w.places[w.huts[k].0].x, w.places[w.huts[k].0].y);
@@ -1036,7 +1038,7 @@ impl Sim {
         // everyone) and never alive until a child is born into one.
         let founders = w.bodies.len();
         if s.sw.births && s.cap > founders {
-            assert!(s.cap <= MAX_SLOTS, "a look is a byte: at most {MAX_SLOTS} person slots");
+            assert!(s.cap <= MAX_SLOTS, "at most {MAX_SLOTS} person slots");
             let (hx, hy) = (w.places[w.huts[0].0].x, w.places[w.huts[0].0].y);
             for _ in founders..s.cap { let i = w.add_body(hx + 15, hy + 15, 0, true); w.bodies[i].alive = false; home.push(u8::MAX); }
         }
@@ -1395,9 +1397,15 @@ let mut sim = Sim { spec: spec.clone(), setup: s, w, folk, meas, home, cost: Cos
     }
 }
 
-/// Person slots at most: a look's kind is a byte (`people::world::person_kind`: 12 + slot, below
-/// `bridge::NO_KIND`, 255) and so is gossip's "about".
-pub const MAX_SLOTS: usize = 242;
+/// Person slots at most (`cap<N>`). A look's kind is two bytes (`mind::KindIx`,
+/// `people::world::person_kind`: 12 + slot, and one more from slot 243, past `bridge::NO_KIND`), so
+/// slots 0-241 keep the kinds they had when it was a byte (and that cap, 242, was the limit). 500
+/// is what a run can afford: at 500 people a tick costs about 4.5 times what it does at 242
+/// (wip/twobyte-id). (The village's gossip "about" is still a byte, but the stand-in world never
+/// gossips.)
+pub const MAX_SLOTS: usize = 500;
+/// The old limit, which every named mode still uses (`cap242`).
+pub const OLD_SLOTS: usize = 242;
 
 impl Sim {
     /// Note 06 (`births`): once a tick, the deaths into the log; once a day, children who come of

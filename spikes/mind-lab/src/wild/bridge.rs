@@ -696,11 +696,11 @@ pub fn arousal_gap(v: &Villager, needs: &[i32; 6], act: Act) -> (u32, usize) {
 /// where they sit in the scene, where in my map, what I believe it is, whether it stays put,
 /// whether in view now, how it last looked and how far it felt.
 #[derive(Clone, Debug, Hash, PartialEq, Eq)]
-pub struct Known { pub h: Handle, pub id: u32, pub dry_id: u32, pub ti: u32, pub tj: u32, pub bi: u32, pub x: i64, pub y: i64, pub kind: u8, pub fixed: bool, pub view: bool, pub look: Look, pub secs: u32, pub slot: u8 }
-pub const NO_KIND: u8 = 255;
+pub struct Known { pub h: Handle, pub id: u32, pub dry_id: u32, pub ti: u32, pub tj: u32, pub bi: u32, pub x: i64, pub y: i64, pub kind: u16, pub fixed: bool, pub view: bool, pub look: Look, pub secs: u32, pub slot: u8 }
+pub const NO_KIND: u16 = 255;
 const NONE: u32 = u32::MAX;
 impl Known {
-    fn new(h: Handle, x: i64, y: i64, kind: u8, fixed: bool) -> Known { Known { h, id: 0, dry_id: 0, ti: NONE, tj: NONE, bi: NONE, x, y, kind, fixed, view: false, look: Look::default(), secs: 0, slot: 0 } }
+    fn new(h: Handle, x: i64, y: i64, kind: u16, fixed: bool) -> Known { Known { h, id: 0, dry_id: 0, ti: NONE, tj: NONE, bi: NONE, x, y, kind, fixed, view: false, look: Look::default(), secs: 0, slot: 0 } }
 }
 
 /// A wanderer's round (a hand-written travel layer): the camps it goes between (their places in
@@ -919,7 +919,7 @@ pub fn cell(v: i64) -> i32 { (v + CELL / 2).div_euclid(CELL) as i32 }
 pub(crate) fn offset(f: Felt) -> (i64, i64) { along(f.bearing as i32, f.secs as i64) }
 
 /// What a sensed thing is believed to be (a kind index of the people species), or none.
-pub fn believe(l: &Look) -> u8 {
+pub fn believe(l: &Look) -> u16 {
     let k = match l.stuff {
         Stuff::Water => Kind::Water,
         Stuff::Earth if l.water.is_some() => if l.cracked { Kind::DryOld } else { Kind::DryFresh },
@@ -936,7 +936,7 @@ pub fn believe(l: &Look) -> u8 {
 /// Note 16 (`fear`): the kind a flame near by is believed to be: the kinds table's moving kind that
 /// nothing else in this world is believed to be (`Kind::Fox`, "an animal"; not a creature, not a
 /// landmark, edible to nobody). Its concept starts with no link to danger: only harm teaches it.
-pub fn flame_kind() -> u8 { Kind::Fox.k() }
+pub fn flame_kind() -> u16 { Kind::Fox.k() }
 /// Does it stay put (a place, not a creature)?
 pub(crate) fn fixed(l: &Look) -> bool { !matches!(l.stuff, Stuff::Skin | Stuff::Fur | Stuff::Flame) }
 /// A hearth, as sensed: a small stone ring that glows or smokes, or once did.
@@ -953,7 +953,7 @@ impl Mental {
     fn by_id(&self, id: u32) -> Option<usize> { self.known.iter().position(|k| k.id == id || (k.dry_id == id && id != 0)) }
     fn who(&self, face: u32) -> Option<usize> { self.faces.binary_search_by_key(&face, |f| f.0).ok().map(|k| self.faces[k].1 as usize) }
     /// Add something known from founding (its handle, its scene id, where in my map, what it is).
-    pub fn found(&mut self, h: Handle, id: u32, x: i64, y: i64, kind: u8, ti: u32, bi: u32) {
+    pub fn found(&mut self, h: Handle, id: u32, x: i64, y: i64, kind: u16, ti: u32, bi: u32) {
         match self.known.binary_search_by_key(&h, |k| k.h) {
             Ok(_) => {}
             Err(k) => { let mut kn = Known::new(h, x, y, kind, true); kn.id = id; kn.ti = ti; kn.bi = bi; self.known.insert(k, kn) }
@@ -1075,7 +1075,7 @@ pub fn take_in_with(v: &mut Villager, f: &Feed, touch: bool, shore5: bool, flame
     why
 }
 
-fn kind_of(k: u8) -> Kind {
+fn kind_of(k: u16) -> Kind {
     match k { 4 => Kind::Water, 5 => Kind::Rock, 6 => Kind::Windmill, 7 => Kind::Oak, 8 => Kind::Hut, 9 => Kind::Note, 10 => Kind::DryFresh, 11 => Kind::DryOld, 12 => Kind::Boar, 13 => Kind::Deer, 14 => Kind::Berry, 15 => Kind::Fox, _ => Kind::Rock }
 }
 
@@ -2421,7 +2421,7 @@ pub fn larder8_sense(v: &mut Villager, meal: Option<(Handle, Option<u16>)>) {
 /// Note 16 (`fear`): is this percept a candidate cause of a harm: a moving thing (not a landmark
 /// kind, not a person), and its node not the concept a landmark kind is seen as (a deer is "a
 /// landmark" to a mind with no node of its own for deer: fearing it would make every rock fearful)?
-fn fear_cue(m: &crate::mind::Mind, node: u32, kind: u8) -> bool {
+fn fear_cue(m: &crate::mind::Mind, node: u32, kind: u16) -> bool {
     let k = &m.kinds[kind as usize];
     !k.landmark && !k.tracked && node != m.roles.danger && !m.kinds.iter().any(|x| x.landmark && x.concept == node)
 }
@@ -2436,12 +2436,12 @@ fn fear_cue(m: &crate::mind::Mind, node: u32, kind: u8) -> bool {
 /// worth, a second more. Seeing the cue again spreads to danger, and the danger responses the mind
 /// has act on it. (3) A think that chose a flight with a cue it has learnt to fear in sight is
 /// counted.
-pub fn fear_learn(v: &mut Villager, mode: u8, pain0: i32, before: &[(u32, u8)], tick: u32) {
+pub fn fear_learn(v: &mut Villager, mode: u8, pain0: i32, before: &[(u32, u16)], tick: u32) {
     let i = v.p.i;
     let pain = v.scene.people[i].pain;
     let m = &mut v.p.m;
     let x = &mut v.ext7;
-    let now: Vec<(u32, u8)> = m.last.percepts.iter().map(|p| (p.node, p.kind)).collect();
+    let now: Vec<(u32, u16)> = m.last.percepts.iter().map(|p| (p.node, p.kind)).collect();
     if mode == FEAR_NULL {
         for &(n, k) in &now {
             if m.kinds[k as usize].tracked { continue; }
