@@ -313,7 +313,7 @@ pub fn build(s: &Setup) -> Valley {
         let ally: Vec<i32> = warmth[i].iter().map(|&x| if x >= 400 { 300 } else { 0 }).collect();
         // A quarter have learnt (their history) to cry out when in danger, as stage 3's caller had.
         let calls = if h(50, 4) == 0 { 700 } else { CALL_HABIT };
-        let f = Founding { knows, pacing: 2, trust: trust[i].clone(), warmth: warmth[i].clone(), spring_dry: false, dry_conf: 900, ally, calls };
+        let f = Founding { knows, pacing: 2, water_pacing: None, trust: trust[i].clone(), warmth: warmth[i].clone(), spring_dry: false, dry_conf: 900, ally, calls };
         let t = Temperament::seeded(s.seed ^ 0x5e7, i as u32);
         let stranger = newcomer.is_some_and(|x| x.0 == i && x.1 == Newcomer::Stranger);
         let mut p = Person::new_in(&sp, if stranger { other.as_ref().unwrap() } else { &w }, i, t, &f);

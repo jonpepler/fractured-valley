@@ -289,7 +289,7 @@ pub fn build(s: &YearSetup) -> (Valley, Info) {
         let (warm, trust): (Vec<i32>, Vec<i32>) = (0..n).map(|j| if j == i { (0, 0) } else if village[j] == k { (fv[k].0[li][j - starts[k]], fv[k].1[li][j - starts[k]]) } else { (0, 500) }).unzip();
         let ally: Vec<i32> = warm.iter().map(|&x| if x >= 400 { 300 } else { 0 }).collect();
         let calls = if h(50, 4) == 0 { 700 } else { CALL_HABIT };
-        let f = Founding { knows: knows.clone(), pacing: 2, trust, warmth: warm, spring_dry: false, dry_conf: 900, ally, calls };
+        let f = Founding { knows: knows.clone(), pacing: 2, water_pacing: None, trust, warmth: warm, spring_dry: false, dry_conf: 900, ally, calls };
         let t = Temperament::seeded(s.seed ^ 0x5e7, i as u32);
         let mut p = Person::new_in(&sp, &views[k], i, t, &f);
         p.m.geo.grid_w = WORLD.0; p.m.geo.grid_h = WORLD.1;

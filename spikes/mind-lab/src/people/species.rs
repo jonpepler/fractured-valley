@@ -215,7 +215,10 @@ pub fn village_kinds(mut base: Vec<KindInfo>, n: usize, village: bool, berry: Ki
 /// them (up to `pacing` cells, seeded per person and landmark), its trust and warmth towards each
 /// other person, and, for the spring, whether it last saw it wet or dry.
 #[derive(Clone, Debug)]
-pub struct Founding { pub knows: Vec<u32>, pub pacing: i32, pub trust: Vec<i32>, pub warmth: Vec<i32>, pub spring_dry: bool, pub dry_conf: i32,
+pub struct Founding { pub knows: Vec<u32>, pub pacing: i32,
+    /// Founders' knowledge (`foundwater`): water seen on the way in is placed with this error instead
+    /// of `pacing` (`Some(0)`: in its own cell, the cell's width the only error). `None`: `pacing`.
+    pub water_pacing: Option<i32>, pub trust: Vec<i32>, pub warmth: Vec<i32>, pub spring_dry: bool, pub dry_conf: i32,
     /// Stage 3: how far this person counts on each other to stand with it, from their history
     /// (a link from their node to "someone who stands with me"; 0: none). It is learnt further.
     pub ally: Vec<i32>,
@@ -244,7 +247,8 @@ pub fn found_in(p: &People, w: &World, i: usize, t: Temperament, f: &Founding) -
     lex.push((CAMP, cn));
     for &wd in &f.knows {
         let th = w.thing(wd);
-        let err = |k: u64| if f.pacing == 0 { 0 } else { (hash(w.seed, i as u64, wd as u64 * 2 + k, 0xbace) % (2 * f.pacing as u64 + 1)) as i32 - f.pacing };
+        let pc = if th.kind == Kind::Water { f.water_pacing.unwrap_or(f.pacing) } else { f.pacing };
+        let err = |k: u64| if pc == 0 { 0 } else { (hash(w.seed, i as u64, wd as u64 * 2 + k, 0xbace) % (2 * pc as u64 + 1)) as i32 - pc };
         let (x, y) = (th.x + err(0), th.y + err(1));
         let pi = m.add_place(&th.name.replace("the ", ""), x, y, None);
         let pn = m.place_nodes[pi];
