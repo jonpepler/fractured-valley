@@ -187,7 +187,7 @@ fn sway_shift(v: VOut, row: i32) -> vec2<i32> {
 // The sway at sprite row `row`: x = how far downwind (native pixels, + is
 // downwind), yz = the downwind direction on screen. 0 without wind.
 fn sway(v: VOut, row: i32) -> vec3<f32> {
-    let h = v.living.x;
+    let h = sway_cells(v);
     let speed = length(g.wind.xy);
     if h == 0u || speed <= 0.0 { return vec3<f32>(0.0); }
     let dir = g.wind.xy / speed;
@@ -374,6 +374,69 @@ fn cover_px(cv: u32, coat: u32, face: i32, p: vec2<i32>, q: vec2<i32>, under: ve
     }
     return out;
 }
+
+// ---------------------------------------------------------------------------
+// Snow lying (WO28, view only; lib.rs `snow_here`, `SNOW_KIND`): on a
+// solid's top under open sky (its top cover slot, `living.y`), and over
+// the lower part of a tuft standing on the ground (`living.x` above the
+// sway byte). Lit by the cell's own light, as the surface under it.
+//
+// Reflectance, visible: fresh dry snow 0.75–0.98, old clean snow
+// 0.70–0.85, old wet or refrozen snow 0.46–0.70 (Cuffey & Paterson, The
+// Physics of Glaciers, 4th ed. 2010, ch. 5, albedo table; Warren 1982,
+// Rev. Geophys. 20, 67). Taken low in each range, for a lowland valley's
+// snow with grit and leaf litter in it; a touch bluer than grey (ice
+// absorbs a little more red). A crust is smoother and glints.
+const SNOW_FRESH: vec3<f32> = vec3<f32>(0.78, 0.80, 0.83);
+const SNOW_CRUST: vec3<f32> = vec3<f32>(0.60, 0.62, 0.66);
+const SNOW_KIND: u32 = 6u;
+// The brightest a snow pixel is drawn before the tone curve: where the
+// curve gives about 95 % (a channel at 248 of 255). Over it, all three
+// channels are scaled down together, so lit snow keeps its tint and its
+// texture rather than clipping to flat white.
+const SNOW_PEAK: f32 = 3.0;
+// The share of a tuft's top pixels that catch snow on their blades, at
+// whole cover (a dusting on grass reads before the ground is white). [U]
+const SNOW_ON_BLADES: f32 = 0.2;
+
+// Is native pixel `q` (from the origin: fixed to the world, so the pattern
+// holds still as the camera pans) under snow, where `cover` (0 … 1) of the
+// top is covered? Clumps of 2–6 pixels with a little of the ordered
+// dither through their edges; the result is how far inside a patch (< 0:
+// bare). (The noise sits mostly in 0.2 … 0.8: stretched so the share
+// covered follows `cover`.)
+fn snow_margin(q: vec2<i32>, cover: f32) -> f32 {
+    if cover >= 1.0 { return 1.0; }
+    let n = value_noise(vec2<f32>(q) / 2.5, 131) * 0.5 + value_noise(vec2<f32>(q) / 6.0, 132) * 0.3 + bayer(q) * 0.2;
+    return cover - clamp((n - 0.5) * 1.6 + 0.5, 0.0, 1.0);
+}
+
+// A snow pixel's albedo and shade (×, about 1): a soft grain, smoother
+// with a few glints on a crust, and a patch's edge a little grey (thin
+// snow over the ground).
+fn snow_look(q: vec2<i32>, crust: bool, margin: f32) -> vec4<f32> {
+    let grain = value_noise(vec2<f32>(q) / 3.0, 133);
+    var shade = 1.0 + (grain - 0.5) * select(0.12, 0.05, crust);
+    if crust && unit(hash4(q.x, q.y, 137, 0)) < 0.06 { shade *= 1.15; }
+    if margin < 0.06 { shade *= 0.9; }
+    return vec4<f32>(select(SNOW_FRESH, SNOW_CRUST, crust), shade);
+}
+
+// Lit snow, held under SNOW_PEAK (all channels together).
+fn snow_cap(c: vec3<f32>) -> vec3<f32> {
+    let m = max(max(c.r, c.g), c.b);
+    if m > SNOW_PEAK { return c * (SNOW_PEAK / m); }
+    return c;
+}
+
+// A tuft's snow (lib.rs: marker 0xfe fresh, 0xfd crust in bits 24–31).
+fn tuft_snow(v: VOut) -> bool {
+    let m = v.living.x >> 24u;
+    return m == 0xfeu || m == 0xfdu;
+}
+
+// A tuft's sway byte (cells from its support), with or without snow.
+fn sway_cells(v: VOut) -> u32 { return select(v.living.x, v.living.x & 0xffu, tuft_snow(v)); }
 
 // Moss cushions and mould fuzz standing proud of a top face, drawn just
 // above its edge (row -1) and in its empty corners (row 0).
@@ -639,11 +702,25 @@ fn block_colour(v: VOut) -> vec4<f32> {
     }
     if face == 0 && flag(v, TOP_AO) { shade *= 0.88; }
     if face == 0 && !flag(v, TOP_AO) && flag(v, LEDGE) && p.y == 0 { shade *= 1.08; }
+    // Snow lying on the top (and over a gentle step's riser, as the turf
+    // is: so a snowy slope doesn't show its steps as lines of soil).
+    let snow_top = (v.living.y >> 24u) == SNOW_KIND && !coarse_plant(v);
+    var snowy = false;
+    if snow_top && !flag(v, WET) && (face == 0 || (!cut && flag(v, select(SOFT_X, SOFT_Y, face == 1)))) {
+        let m = snow_margin(q, f32(v.living.y & 0xffu) / 255.0);
+        if m >= 0.0 {
+            let sn = snow_look(q, ((v.living.y >> 16u) & 1u) != 0u, m);
+            albedo = sn.rgb;
+            shade = select(1.0 - SOFT_DARK * (1.0 - FACE_SHADE[face]), FACE_SHADE[0], face == 0) * sn.a;
+            if face == 0 && flag(v, TOP_AO) { shade *= 0.88; }
+            snowy = true;
+        }
+    }
     // A cover (moss, lichen, mould, algae, fur) swaps the surface's colour for
     // its own, lit by the same light; the stone's joints and grain are
     // grown over (only the face's own shading is kept).
     let cv = select(select(v.living.w, v.living.z, face == 1), v.living.y, face == 0);
-    if cv != 0u {
+    if cv != 0u && !snowy && !(face == 0 && snow_top) {
         // The top row of a side face, or a top face's front edge: where
         // cushions roll over.
         let edge = (face > 0 && p.y == 2) || (face == 0 && flag(v, LEDGE) && p.y == 1);
@@ -659,6 +736,7 @@ fn block_colour(v: VOut) -> vec4<f32> {
     }
     if face == 0 { shade *= relief(v); }
     var col = albedo * shown(v.light.rgb) * shade;
+    if snowy { col = snow_cap(col); }
     if face == 0 && flag(v, WET) {
         // Under water the bed's texture is softened, and the surface mirrors
         // what lies in the mirror direction (sky or a lit wall), at its
@@ -776,11 +854,38 @@ const SHOOT_TUFT: f32 = 0.75;
 // Grass and leaves: a sparse tuft of blades, so what's under it shows through.
 fn tuft_colour(v: VOut) -> vec4<f32> {
     var p = sprite_px(vec2<i32>(floor(v.pos.xy)) - v.anchor, size_of(v.cell.w));
+    // Snow lying over the tuft's lower part (lib.rs `snow_here`), where
+    // the ground's patches say it lies; it doesn't sway. Its sides (rows
+    // 2, 3) are buried up to the snow's height in the cell, blurred by a
+    // world-fixed clumpy noise. Seen from above (rows −1 … 1), a pixel
+    // shows a blade only where one stands above the snow: blades taper,
+    // so that share falls as (1 − depth)² of the tuft's height (the tips,
+    // above the cell, as the square of what's buried); a buried tip is
+    // gone (the snow lies lower). Short grass goes under before tall.
+    if tuft_snow(v) && p.x >= 0 && p.x <= 3 && p.y >= -1 && p.y <= 3 {
+        let over = f32((v.living.x >> 8u) & 0xffu) / 255.0;
+        let qs = vec2<i32>(floor(v.pos.xy)) - g.origin;
+        let m = snow_margin(qs, f32((v.living.x >> 16u) & 0xffu) / 255.0);
+        let clump = value_noise(vec2<f32>(qs) / 2.5, 139) * 0.8 + unit(hash4(qs.x, qs.y, 139, 0)) * 0.2;
+        let c = clamp((clump - 0.5) * 1.6 + 0.5, 0.0, 1.0);
+        var buried = f32(3 - p.y) / 4.0 + 0.5 * (clump - 0.5) < over;
+        if p.y <= 1 { buried = c < 1.0 - (1.0 - over) * (1.0 - over); }
+        if p.y < 0 { buried = c < over * over; }
+        // And some caught on the blades' tops, more the more there is.
+        let cover = f32((v.living.x >> 16u) & 0xffu) / 255.0;
+        let caught = p.y >= 0 && p.y <= 1 && FACE[max(p.y, 0) * 4 + p.x] >= 0 && unit(hash4(qs.x, qs.y, 141, 0)) < SNOW_ON_BLADES * cover;
+        if (buried && m >= 0.0) || caught {
+            if p.y < 0 || FACE[p.y * 4 + p.x] < 0 { discard; }
+            let sn = snow_look(qs, (v.living.x >> 24u) == 0xfdu, m);
+            let col = snow_cap(sn.rgb * shown(v.light.rgb) * FACE_SHADE[0] * sn.a);
+            return vec4<f32>(col, 1.0);
+        }
+    }
     // In the wind: drawn from a little upwind (rows higher up the stem move
     // more), and grass bent over by a gust shows its paler blade sides: a
     // sheen that runs across a field with the gusts.
     var sheen = 1.0;
-    if v.living.x != 0u {
+    if sway_cells(v) != 0u {
         p -= sway_shift(v, p.y);
         if pattern(v) == GRASS { sheen = 1.0 + 0.16 * clamp(sway(v, -1).x / 2.5, 0.0, 1.0); }
     }

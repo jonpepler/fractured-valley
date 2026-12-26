@@ -24,8 +24,11 @@
 //! Living things (WO28, [`Renderer::set_living`]): with wind, grass and leaf
 //! tufts sway by whole pixels (more the farther they stand from solid
 //! support, in gusts that run downwind); moss, lichen, mould and algae are
-//! drawn on the faces they cover, lit like the surface beneath. Calm air and
-//! no covers draw exactly what was drawn without them.
+//! drawn on the faces they cover, lit like the surface beneath; lying snow
+//! (`fv_draw::Snow`) lies on tops open to the sky and over the lower part of
+//! grass, in world-fixed patches that thin as it gets shallower (see
+//! `snow_here`). Calm air, no covers and no snow draw exactly what was drawn
+//! without them.
 //!
 //! Light is physical: a surface shows as its colour × the light the simulation
 //! says reached it, plus any light it gives off, divided by the exposure.
@@ -861,7 +864,7 @@ impl Renderer {
         // Covers, foliage and whether there's wind go into the sprites
         // themselves (figures don't): a change makes them again.
         let l = &self.living;
-        if l.covers != living.covers || l.foliage != living.foliage || l.twigs != living.twigs || (self.wind_speed() > 0.0) != (living.wind.xy != [0.0; 2]) { self.forget_frame() }
+        if l.covers != living.covers || l.foliage != living.foliage || l.twigs != living.twigs || l.snow != living.snow || (self.wind_speed() > 0.0) != (living.wind.xy != [0.0; 2]) { self.forget_frame() }
         self.living = living
     }
 
@@ -1523,6 +1526,9 @@ impl Renderer {
         // sky's colour, never more than a small share of the exposure. What
         // the sky can't reach (inside a hut) and a moonless night get none;
         // the exposure and the middle go by the sim's light alone.
+        // Snow lying (WO28, view only): which columns' tops are open to the
+        // sky (see `snow_here`).
+        let snow_roofs = if self.living.snow.any() { roofs(view) } else { Vec::new() };
         let (fill, roofs) = if adapt && (self.sky.moon_uw_m2 > 0 || self.sky.sky_w_m2 > 0) {
             let roofs = roofs(view);
             let cap = self.exposure.fixed.or(self.current_exposure).unwrap_or(self.exposure.min_w_m2) * ADAPT_FILL_MAX;
@@ -1716,6 +1722,17 @@ impl Renderer {
             // night fill: a top under open sky all, a side beside open sky
             // half, anything roofed over none.
             let sky_open = if roofs.is_empty() { 0.0 } else { sky_open(view, &roofs, [x, y, z], open) };
+            // Snow lying on this top (a solid's top face, or the lower part
+            // of a tuft standing on the ground), packed for the shader.
+            let snow = if snow_roofs.is_empty() || water_mm > 0.0 || (c.kind == SOLID && !open[2]) { None } else {
+                snow_here(&self.living.snow, &snow_roofs, [x, y, z], nx * ny, nx, c.kind == SOLID, [world_at[0], world_at[1]])
+            };
+            let mut living = [if c.kind == POROUS { sway.as_ref().map_or(0, |d| d[i] as u32) } else { cover.coat }, plant.map_or(cover.faces[0], |l| pack_leafy(&l, c.substance)), cover.faces[1], cover.faces[2]];
+            if let Some(s) = snow {
+                let crust = self.living.snow.crust as u32;
+                if c.kind == SOLID { living[1] = SNOW_KIND << 24 | crust << 16 | (s.over as u32) << 8 | s.cover as u32 }
+                else { living[0] = (SNOW_TUFT - crust) << 24 | (s.cover as u32) << 16 | (s.over as u32) << 8 | (living[0] & 0xff) }
+            }
             let sprite = Sprite {
                 cell: [x as i32 + at[0], y as i32 + at[1], z as i32 + at[2], flags | pattern << 8 | fires.as_ref().map_or(0, |f| (f.weight(y * nx + x) * 15.0).round() as i32) << FIRE_NEAR_SHIFT | if plant.is_none() && matches!(c.substance, fv_core::substance::KINDLING | fv_core::substance::WOOD) { GROWN_THIN } else { 0 }],
                 albedo: [albedo[0], albedo[1], albedo[2], shown_left(c, plant.is_some())],
@@ -1725,7 +1742,7 @@ impl Renderer {
                 // (w: the water's reflectance when wet; on dry natural
                 // ground, its slope shading, see `relief`.)
                 mirror: [mirror[0], mirror[1], mirror[2], reflect],
-                living: [if c.kind == POROUS { sway.as_ref().map_or(0, |d| d[i] as u32) } else { cover.coat }, plant.map_or(cover.faces[0], |l| pack_leafy(&l, c.substance)), cover.faces[1], cover.faces[2]],
+                living,
             };
             let lsum: f32 = (light.iter().sum::<f32>() - unmetered).max(0.0);
             let self_lit = c.glow.iter().sum::<f32>() > SELF_LIT_W;
@@ -1954,6 +1971,85 @@ fn pack_cover(c: &fv_draw::Cover) -> u32 {
     use fv_draw::Growth::*;
     let g = match c.growth { Moss => 1, Lichen => 2, Mould => 3, Algae => 4, Fur { .. } => 5 };
     c.amount as u32 | (c.depth as u32) << 8 | (c.wet as u32) << 16 | g << 24
+}
+
+/// Snow lying (WO28, view only; `fv_draw::Snow`). A solid's top under open
+/// sky gets it in its top cover slot (`living.y`): kind `SNOW_KIND` in bits
+/// 24–31, crust bit 16, `over` bits 8–15, `cover` bits 0–7 (it hides any
+/// moss or lichen on that top). A tuft standing on the ground gets it in
+/// `living.x` above its sway byte: `SNOW_TUFT` (fresh) or one less (crust)
+/// in bits 24–31, `cover` 16–23, `over` 8–15.
+const SNOW_KIND: u32 = 6;
+const SNOW_TUFT: u32 = 0xfe;
+/// The depth at which snow covers the ground whole, mm: thinner snow lies
+/// in patches between grass and clods, the share covered rising with depth
+/// (as the square root, a little faster, so a centimetre already reads).
+/// [U] a look: field photographs show most short turf hidden by about 5 cm.
+const SNOW_FULL_MM: f32 = 50.0;
+/// The size of lying snow's patches, metres, and how much deeper or
+/// shallower than its mean it lies in them (± share): wind and sun leave it
+/// uneven, so it thins and goes in patches as it melts, not evenly; the
+/// thinner it is, the more of it is patches (all of it below about 1 cm,
+/// a third by 6 cm). [U] a look.
+const SNOW_PATCH_M: f32 = 0.6;
+const SNOW_PATCH_THIN: f32 = 1.0;
+const SNOW_PATCH_DEEP: f32 = 0.35;
+const SNOW_PATCH_FADE_MM: f32 = 80.0;
+
+/// Snow on one cell: how much of its top is covered (0 … 255, 255 whole)
+/// and how far up this cell it reaches (0 … 255 of a cell).
+#[derive(Copy, Clone, Debug, PartialEq)]
+struct SnowHere { cover: u8, over: u8 }
+
+/// The snow on the cell `at` of the view (a solid's top, or a tuft), with
+/// `roofs` from [`roofs`]: none under a roof (a solid higher in the
+/// column), nor on a tuft not standing on the ground. `world` is the
+/// cell's world x, y (its patches are the world's, so they hold still as
+/// the camera moves).
+fn snow_here(snow: &fv_draw::Snow, roofs: &[usize], at: [usize; 3], columns: usize, nx: usize, solid: bool, world: [i32; 2]) -> Option<SnowHere> {
+    let [x, y, z] = at;
+    let col = y * nx + x;
+    let d = snow.at(col, columns) as f32;
+    if d <= 0.0 { return None }
+    let top = roofs[col];
+    // A solid: only the column's highest. A tuft: at or above it.
+    if (solid && z + 1 != top) || (!solid && z < top) { return None }
+    let spread = (1.1 - d / SNOW_PATCH_FADE_MM).clamp(SNOW_PATCH_DEEP, SNOW_PATCH_THIN);
+    let local = d * (1.0 + spread * snow_patch(world));
+    let cell_mm = fv_core::substance::CELL_MM as f32;
+    let up = if solid { 0.0 } else { (z - top) as f32 * cell_mm };
+    let over = ((local - up) / cell_mm).clamp(0.0, 1.0);
+    if !solid && over <= 0.0 { return None }
+    let cover = (local / SNOW_FULL_MM).clamp(0.0, 1.0).sqrt();
+    Some(SnowHere { cover: (cover * 255.0).round() as u8, over: (over * 255.0).round() as u8 })
+}
+
+/// Where lying snow is deeper or shallower than its mean (−1 … 1): a
+/// smooth value noise over the world's x, y in metres (patches about
+/// `SNOW_PATCH_M` across, whatever the cell size), two octaves.
+fn snow_patch(world: [i32; 2]) -> f32 {
+    // Cells to metres: a cell is 0.1 m / K.
+    let m = 0.1 / figures::K;
+    let p = [world[0] as f32 * m / SNOW_PATCH_M, world[1] as f32 * m / SNOW_PATCH_M];
+    let n = 0.7 * value_noise(p, 0x51) + 0.3 * value_noise([p[0] * 2.3 + 7.1, p[1] * 2.3 + 3.7], 0x52);
+    // (Two octaves sit mostly in 0.25 … 0.75: stretched to about ±1.)
+    ((n - 0.5) * 2.6).clamp(-1.0, 1.0)
+}
+
+/// A smooth noise in 0 … 1 over the plane, unit cells (smoothstepped).
+fn value_noise(p: [f32; 2], seed: u32) -> f32 {
+    let (i, j) = (p[0].floor(), p[1].floor());
+    let (fx, fy) = (p[0] - i, p[1] - j);
+    let (u, v) = (fx * fx * (3.0 - 2.0 * fx), fy * fy * (3.0 - 2.0 * fy));
+    let h = |a: i32, b: i32| {
+        let mut k = (a as u32).wrapping_mul(0x9e37_79b1) ^ (b as u32).wrapping_mul(0x85eb_ca77) ^ seed.wrapping_mul(0xc2b2_ae3d);
+        k ^= k >> 15; k = k.wrapping_mul(0x2c1b_3c6d); k ^= k >> 12; k = k.wrapping_mul(0x297a_2d39); k ^= k >> 15;
+        (k & 0xffff) as f32 / 65535.0
+    };
+    let (i, j) = (i as i32, j as i32);
+    let a = h(i, j) + (h(i + 1, j) - h(i, j)) * u;
+    let b = h(i, j + 1) + (h(i + 1, j + 1) - h(i, j + 1)) * u;
+    a + (b - a) * v
 }
 
 /// The covers on one cell, as the shader gets them: the top, +y and +x

@@ -101,8 +101,8 @@ impl Weather {
 /// water per degree-day, and rain on snow another 0.7 mm a block. A crust
 /// forms when lying snow thaws and then freezes; 2 cm of new snow covers it.
 /// (The drawn falling rate, 0.5–8.5 mm/h, is a look, not a rainfall.)
-/// The scene draws no lying snow yet: the animals feel it, the picture shows
-/// only the falling snow.
+/// The picture draws it too, on tops open to the sky (`fv_draw::Snow`, view
+/// only).
 #[derive(Clone, Debug)]
 pub struct Snowpack { wx: Weather, pub water_mm: f64, pub crust: bool, thawed: bool, fresh_mm: f64 }
 

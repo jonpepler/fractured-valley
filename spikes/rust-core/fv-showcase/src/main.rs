@@ -1124,7 +1124,14 @@ fn main() {
                 open.1, m(open.0, open.1), m(open.2, open.1), m(open.3, open.1), inner.1, m(inner.0, inner.1), grass.1, m(grass.0, grass.1), sky.sky_w_m2, sky.sun_w_m2);
         }
         let wind = if a.weather { let m = wx.wind_world_mm_s(); fv_draw::Wind { xy: [m[0] as f32 / 1000.0, m[1] as f32 / 1000.0], gust: 0.3 } } else { fv_draw::Wind::default() };
-        renderer.set_living(Living { tick: f as u64, figures, covers, foliage: leafy, twigs, wind });
+        // The snow lying (view only, never in the sim's cells): the pack's
+        // depth, from its water at lay_snow's density, 250 kg/m³ (4 mm of
+        // snow a mm of water; `Snowpack::depth_mm`). Measured densities run
+        // from about 100 kg/m³ for new snow to 200–300 settled (Paterson,
+        // The Physics of Glaciers, 3rd ed. 1994, table 2.1), so this is
+        // settled snow, as the animals feel it.
+        let snow = if a.wildlife { fv_draw::Snow::even(snowpack.depth_mm().round().min(u16::MAX as f64) as u16, snowpack.crust) } else { fv_draw::Snow::default() };
+        renderer.set_living(Living { tick: f as u64, figures, covers, foliage: leafy, twigs, wind, snow });
         let mut px = renderer.render(&view, &camera);
         let snow = wx.snowing(doy, hour);
         if a.weather {
@@ -1143,7 +1150,7 @@ fn main() {
         let mut c = fv_render::layers::Canvas { w: width, h: height + band, px: img };
         let dom = doy - MONTH_START[month(doy)] + 1;
         let wtxt = if !a.weather { "weather off".to_string() } else if wx.wet { format!("{} {}%  wind {:.1} m/s at 10 m", if snow { "snow*" } else { "rain*" }, wx.rain / 10, wx.wind as f32 / 10.0) } else { format!("cloud {}%  wind {:.1} m/s at 10 m", wx.cloud / 10, wx.wind as f32 / 10.0) }
-            + &if a.wildlife && snowpack.depth_mm() >= 5.0 { format!("  snow lying {:.0} cm* (animals feel it; not drawn)", snowpack.depth_mm() / 10.0) } else { String::new() };
+            + &if a.wildlife && snowpack.depth_mm() >= 5.0 { format!("  snow lying {:.0} cm*", snowpack.depth_mm() / 10.0) } else { String::new() };
         let cap = format!("{} {}  {:02}:{:02}  {:+.0}C  {wtxt}{}", dom, MONTHS[month(doy)], hour as u32, ((hour.fract()) * 60.0) as u32, air as f32 / 1000.0, if a.days_per_frame < 1.0 || a.light_every > 1 { format!("  (lit at {:02}:00{})", a.hour as u32, if a.light_every > 1 { format!(", light held {} days{}", a.light_every, if relight_leaves.is_some() { " or till leaves change" } else { "" }) } else { ", held for the day".into() }) } else { String::new() });
         c.text(4 * k, height as i32 + 3 * k, &format!("{cap}{}", if renderer.stats.adapted { "  exposure adapted" } else { "" }), [235, 235, 235], k);
 // The caption rule: what is simulated, scripted, composited or overlaid.

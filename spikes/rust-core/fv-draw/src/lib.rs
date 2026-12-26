@@ -36,6 +36,39 @@ pub struct Living {
     pub twigs: Vec<Twig>,
     /// The wind near the ground, for swaying foliage (view only).
     pub wind: Wind,
+    /// Snow lying on the ground (view only: never put into the sim's cells).
+    pub snow: Snow,
+}
+
+/// Snow lying, for drawing on top faces open to the sky (view only).
+///
+/// `depth_mm` is the depth lying in each column of the view drawn, x
+/// fastest (`y * nx + x`, the view's own `nx`), or one entry for every
+/// column. Empty (the default), or any other length, draws no snow, as
+/// before. `crust`: the top has thawed and frozen again (smoother, a
+/// little glint, a lower reflectance than fresh snow).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Snow {
+    pub depth_mm: Vec<u16>,
+    pub crust: bool,
+}
+
+impl Snow {
+    /// The same depth everywhere.
+    pub fn even(depth_mm: u16, crust: bool) -> Snow { Snow { depth_mm: vec![depth_mm], crust } }
+
+    /// The depth over column `col` of a view with `columns` columns, mm
+    /// (0 when there's none, or the list fits neither).
+    pub fn at(&self, col: usize, columns: usize) -> u16 {
+        match self.depth_mm.len() {
+            1 => self.depth_mm[0],
+            n if n == columns => self.depth_mm[col],
+            _ => 0,
+        }
+    }
+
+    /// Is there any snow to draw?
+    pub fn any(&self) -> bool { self.depth_mm.iter().any(|&d| d > 0) }
 }
 
 /// A body plan: which joints a [`Figure`]'s `joints` holds, in which order,
