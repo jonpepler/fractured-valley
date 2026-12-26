@@ -146,7 +146,11 @@ impl Cell {
     /// have them don't work them out twice.
     #[inline]
     fn skin_given(&self, subs: &[Substance], opaque: bool, solid: impl FnOnce() -> HeatCapacity) -> HeatCapacity {
-        if opaque { return HeatCapacity(solid().0 * SKIN_PERMILLE / 1000) }
+        // A dense solid (not fine fuel) left thin enough to let air through
+        // (under 5 % of the cell: 5 mm of wood) is thinner than its own
+        // surface layer: it keeps a dense solid's (bug 33: at the fine-fuel
+        // rule its layer was 0.1 % of it, and each ray moved it tens of K).
+        if opaque || !subs[self.substance as usize].permeable { return HeatCapacity(solid().0 * SKIN_PERMILLE / 1000) }
         let sigma = subs[self.substance as usize].surface_per_volume;
         if sigma <= 0 || self.solid_mass().0 == 0 { return HeatCapacity::ZERO }
         let e = crate::tables::tables().heating_permille[(sigma as usize).min(crate::tables::MAX_SIGMA)];
@@ -324,7 +328,7 @@ mod tests {
 
     /// The helpers as first written (each working everything out afresh).
     fn skin_ref(c: &Cell, subs: &[Substance]) -> HeatCapacity {
-        if c.opaque(subs) { return HeatCapacity(c.solid_capacity(subs).0 * SKIN_PERMILLE / 1000) }
+        if c.opaque(subs) || !subs[c.substance as usize].permeable { return HeatCapacity(c.solid_capacity(subs).0 * SKIN_PERMILLE / 1000) }
         let sigma = subs[c.substance as usize].surface_per_volume;
         if sigma <= 0 || c.solid_mass().0 == 0 { return HeatCapacity::ZERO }
         let e = crate::tables::tables().heating_permille[(sigma as usize).min(crate::tables::MAX_SIGMA)];

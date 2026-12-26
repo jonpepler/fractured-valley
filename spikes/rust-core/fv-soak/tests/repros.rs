@@ -814,6 +814,66 @@ fn thin_wood_keeps_a_steady_surface() {
     assert!(low > -5.0 && high < 25.0, "in 30 s its surface ranged from {low:.1} to {high:.1} °C");
 }
 
+/// A thin piece of `sub` at `share` ‰ of its cell on stone ground at 15 °C
+/// under `sky` for 30 s: (surface, core) °C at the end, books checked.
+fn thin_piece_after_30_s(sub: u8, share: i64, sky: fv_core::rad::Sky) -> (f64, f64) {
+    use fv_core::{cell::Cell, sim::Sim, substance::*, units::*, world::World};
+    let t = celsius(15);
+    let mut w = World::new(8, 8, 14, 1, t);
+    let subs = w.subs.clone();
+    for y in 0..8 { for x in 0..8 { w.set(x, y, 0, Cell::solid_of(STONE, 1_000, 2, t, &subs)) } }
+    w.set(3, 3, 1, Cell::solid_of(sub, share, 0, t, &subs));
+    let mut sim = Sim::new(w, sky);
+    for _ in 0..600 { sim.step() }
+    assert_eq!((sim.energy_gap(), sim.mass_gap()), (0, 0), "books");
+    let c = sim.world.get(3, 3, 1);
+    assert_eq!(c.substance, sub, "it stays put");
+    (c.surface_temperature(&subs).celsius_f64(), c.solid_temperature(&subs).celsius_f64())
+}
+
+/// An 800 W/m² sun from straight overhead.
+fn overhead_sun() -> fv_core::rad::Sky { fv_core::rad::Sky { sun_w_m2: 800, sun_dir: [0, 0, -65_536], sky_w_m2: 0, ..fv_core::rad::Sky::NIGHT } }
+
+/// Bug 33's fix across the line where a dense solid starts to let air
+/// through (5 % of the cell): a thin piece of wood, stone or iron, at 1, 3,
+/// 4.9, 5.1 and 8 %, in the dark, and of wood or iron under an 800 W/m²
+/// sun, ends near one temperature through (surface within 3 K of its core
+/// after 30 s), and the two pieces either side of the line end within 3 K
+/// of each other. (Stone in the sun: bug 74, below.)
+#[test]
+fn thin_dense_pieces_keep_one_temperature_through() {
+    use fv_core::{rad::Sky, substance::*};
+    for (name, sky, subs) in [("dark", Sky::NIGHT, [WOOD, STONE, IRON].as_slice()), ("sun", overhead_sun(), [WOOD, IRON].as_slice())] {
+        for &sub in subs {
+            let mut ends = Vec::new();
+            for share in [10, 30, 49, 51, 80] {
+                let (ts, tc) = thin_piece_after_30_s(sub, share, sky);
+                assert!((ts - tc).abs() <= 3.0, "{name}, substance {sub}, {share} ‰: surface {ts:.1} °C against its core's {tc:.1}");
+                ends.push(tc);
+            }
+            assert!((ends[2] - ends[3]).abs() <= 3.0, "{name}, substance {sub}: 4.9 % ends at {:.1} °C, 5.1 % at {:.1}", ends[2], ends[3]);
+        }
+    }
+}
+
+/// Bug 74: a thin slab of stone in the sun, either side of 5 %. The steady
+/// drop through a slab heated on one face is q·a·L/k: 800 W/m² × about 0.7
+/// absorbed × 5 mm ÷ 2 W/(m·K) = 1.4 K across all of it, less to its middle,
+/// so its surface and core end within 3 K. Here the 5.1 % slab's surface is
+/// 5 K over its core (it conducts to it as a full 10 cm cell would), and
+/// the 4.9 % one takes almost no sun (below 5 % a dense solid lets light
+/// through as air does): 15.2 against 21.0 °C at the surface.
+#[test]
+fn a_thin_stone_slab_in_the_sun_keeps_one_temperature_through() {
+    let mut ends = Vec::new();
+    for share in [30, 49, 51, 80] {
+        let (ts, tc) = thin_piece_after_30_s(fv_core::substance::STONE, share, overhead_sun());
+        assert!((ts - tc).abs() <= 3.0, "{share} ‰: surface {ts:.1} °C against its core's {tc:.1}");
+        ends.push(ts);
+    }
+    assert!((ends[1] - ends[2]).abs() <= 3.0, "4.9 % ends with its surface at {:.1} °C, 5.1 % at {:.1}", ends[1], ends[2]);
+}
+
 /// Bug 34 (nightly soak seed 72, 24 Dec), WO25: placed grass isn't alive, so
 /// the day's marking writes to it; by then its brick is held coarsely and
 /// isn't resident, and the write is out of bounds. In the browser that ends

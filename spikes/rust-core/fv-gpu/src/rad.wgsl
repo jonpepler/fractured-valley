@@ -237,7 +237,7 @@ fn solid_share(x: C, s: S) -> I {
 }
 fn opaque(x: C, s: S) -> bool { return !(s.permeable || ult(solid_share(x, s), I(0x0cccccccu, 0u))); }
 fn skin_capacity(x: C, s: S) -> I {
-    if (opaque(x, s)) { return divi(muli(solid_capacity(x, s), R_SKIN_PERMILLE), 1000); }
+    if (opaque(x, s) || !s.permeable) { return divi(muli(solid_capacity(x, s), R_SKIN_PERMILLE), 1000); } // a thin dense solid keeps its surface layer (bug 33)
     if (!gt0(s.spv) || iszero(solid_mass(x))) { return ZERO; }
     let k = min(s.spv.x, R_MAX_SIGMA);
     return divi(mul(solid_capacity(x, s), I(tab[R_HEAT + k], 0u)), 1000);

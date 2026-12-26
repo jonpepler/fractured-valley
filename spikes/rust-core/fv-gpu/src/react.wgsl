@@ -141,7 +141,7 @@ fn permeable(x: C, s: S) -> bool { return s.permeable || ult(solid_share(x, s), 
 fn opaque(x: C, s: S) -> bool { return !permeable(x, s); }
 fn heating_permille(sigma: I) -> I { let k = min(sigma.x, 20000u); return I(table[RP.heating + k], 0u); }
 fn skin_capacity(x: C, s: S) -> I {
-    if (opaque(x, s)) { return divi(muli(solid_capacity(x, s), C_SKIN_PERMILLE), 1000); }
+    if (opaque(x, s) || !s.permeable) { return divi(muli(solid_capacity(x, s), C_SKIN_PERMILLE), 1000); } // a thin dense solid keeps its surface layer (bug 33)
     if (!gt0(s.sigma) || iszero(solid_mass(x))) { return I(0u, 0u); }
     return divi(mul(solid_capacity(x, s), heating_permille(s.sigma)), 1000);
 }
