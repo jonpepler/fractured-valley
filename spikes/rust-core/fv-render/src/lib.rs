@@ -1072,11 +1072,11 @@ impl Renderer {
         if view.blocks_version != 0 {
             // (Plant looks change with the seasons, not with the blocks'
             // version: a change in them remakes the blocks too.)
-            let foliage = foliage_print(&self.living.foliage);
+            let foliage = foliage_print(&self.living.foliage) ^ snow_print(&self.living.snow);
             if self.block_cache.as_ref().is_none_or(|c| c.version != view.blocks_version || c.foliage != foliage) {
                 let colours: Vec<[f32; 3]> = view.colours.iter().map(|&c| srgb_to_linear(self.grade.apply(c))).collect();
                 let leafy = leafy_map(&self.living.foliage);
-                let looks = PlantLooks { foliage: &self.living.foliage, leafy: &leafy, grade: &self.grade };
+                let looks = PlantLooks { foliage: &self.living.foliage, leafy: &leafy, grade: &self.grade, snow: &self.living.snow };
                 let b = block_sprites(&view.blocks, None, &colours, srgb_to_linear(CHAR), srgb_to_linear(ASH), frame.sky, &looks);
                 let all: Vec<Sprite> = b.solid.iter().chain(&b.tufts).copied().collect();
                 let bytes: &[u8] = bytemuck::cast_slice(&all);
@@ -1094,7 +1094,7 @@ impl Renderer {
         // only their chunks again. When the plant looks change, every group
         // holding grass or leaves is made again too.
         if let Some(g) = self.block_groups.as_mut() {
-            let foliage = foliage_print(&self.living.foliage);
+            let foliage = foliage_print(&self.living.foliage) ^ snow_print(&self.living.snow);
             if foliage != g.foliage {
                 g.restage_plants();
                 g.foliage = foliage;
@@ -1102,7 +1102,7 @@ impl Renderer {
             if !g.staged.is_empty() {
                 let colours: Vec<[f32; 3]> = view.colours.iter().map(|&c| srgb_to_linear(self.grade.apply(c))).collect();
                 let leafy = leafy_map(&self.living.foliage);
-                let looks = PlantLooks { foliage: &self.living.foliage, leafy: &leafy, grade: &self.grade };
+                let looks = PlantLooks { foliage: &self.living.foliage, leafy: &leafy, grade: &self.grade, snow: &self.living.snow };
                 g.apply(&self.device, &self.queue, &colours, srgb_to_linear(CHAR), srgb_to_linear(ASH), frame.sky, &looks);
             }
         }
@@ -1782,7 +1782,7 @@ impl Renderer {
         // Coarser parts of the world, one sprite a block, unless the caller
         // versions them: then `draw` keeps them between frames.
         if view.blocks_version == 0 {
-            let looks = PlantLooks { foliage: &self.living.foliage, leafy: &leafy, grade: &self.grade };
+            let looks = PlantLooks { foliage: &self.living.foliage, leafy: &leafy, grade: &self.grade, snow: &self.living.snow };
             let b = block_sprites(&view.blocks, None, &colours, char_lin, ash_lin, sky, &looks);
             f.blocks.extend(b.solid);
             f.tufts.extend(b.tufts);
@@ -2014,15 +2014,64 @@ fn snow_here(snow: &fv_draw::Snow, roofs: &[usize], at: [usize; 3], columns: usi
     let top = roofs[col];
     // A solid: only the column's highest. A tuft: at or above it.
     if (solid && z + 1 != top) || (!solid && z < top) { return None }
-    let spread = (1.1 - d / SNOW_PATCH_FADE_MM).clamp(SNOW_PATCH_DEEP, SNOW_PATCH_THIN);
-    let local = d * (1.0 + spread * snow_patch(world));
+    let local = snow_local(d, world);
     let cell_mm = fv_core::substance::CELL_MM as f32;
     let up = if solid { 0.0 } else { (z - top) as f32 * cell_mm };
     let over = ((local - up) / cell_mm).clamp(0.0, 1.0);
     if !solid && over <= 0.0 { return None }
-    let cover = (local / SNOW_FULL_MM).clamp(0.0, 1.0).sqrt();
+    let cover = snow_cover(local);
     Some(SnowHere { cover: (cover * 255.0).round() as u8, over: (over * 255.0).round() as u8 })
 }
+
+/// The depth lying over the world column `world`, mm, where the mean is
+/// `d`: deeper and shallower in patches, the more so the thinner it is.
+fn snow_local(d: f32, world: [i32; 2]) -> f32 {
+    let spread = (1.1 - d / SNOW_PATCH_FADE_MM).clamp(SNOW_PATCH_DEEP, SNOW_PATCH_THIN);
+    d * (1.0 + spread * snow_patch(world))
+}
+
+/// The share of a top covered by snow `local` mm deep (see `SNOW_FULL_MM`).
+fn snow_cover(local: f32) -> f32 { (local / SNOW_FULL_MM).clamp(0.0, 1.0).sqrt() }
+
+/// The share of a coarse block's top drawn as snow (far land, WO28): the
+/// mean over its columns of what the near cells show there, so near and
+/// far meet without a seam. A bare top shows its cover. Grass shows it
+/// where the snow buries the blades seen from above, as `tuft_colour` does
+/// for a near tuft (a share 1 − (1 − depth in the tuft)² of its top, its
+/// gaps showing the snow beneath), plus what the blade tops catch.
+/// Per-column depths are the view's, which far land lies outside: it
+/// takes their mean.
+fn block_snow(snow: &fv_draw::Snow, b: &Block) -> Option<f32> {
+    let d = match snow.depth_mm.len() { 0 => return None, n => snow.depth_mm.iter().map(|&v| v as f32).sum::<f32>() / n as f32 };
+    if d <= 0.0 { return None }
+    let s = b.size.max(1) as i32;
+    let grass = b.cell.kind == POROUS;
+    let cell_mm = fv_core::substance::CELL_MM as f32;
+    let mut sum = 0.0;
+    for y in 0..s { for x in 0..s {
+        let local = snow_local(d, [b.at[0] + x, b.at[1] + y]);
+        let cover = snow_cover(local);
+        sum += if grass {
+            let over = (local / cell_mm).clamp(0.0, 1.0);
+            let buried = 1.0 - (1.0 - over) * (1.0 - over);
+            let shown = SNOW_TUFT_GAPS + (1.0 - SNOW_TUFT_GAPS) * SNOW_TUFT_SEEN * buried;
+            cover * shown + (1.0 - cover * shown) * snow_on_blades(cover)
+        } else { cover };
+    } }
+    Some(sum / (s * s) as f32)
+}
+
+/// For the far land: the share of a near tuft's top seen as gaps (the
+/// snow beneath shows there), the share of its buried top the tufts in
+/// front leave seen, and of its blade tops that catch snow at whole cover
+/// (shader.wgsl `SNOW_ON_BLADES`). Fitted to the near cells at 1, 2 and 6
+/// cm (tests/snow.rs `near_and_far_land_show_as_much_snow_at_the_hand_over`).
+const SNOW_TUFT_GAPS: f32 = 0.4;
+const SNOW_TUFT_SEEN: f32 = 0.45;
+const SNOW_ON_BLADES: f32 = 0.2;
+
+/// As shader.wgsl `snow_on_blades`.
+fn snow_on_blades(cover: f32) -> f32 { SNOW_ON_BLADES * cover * ((cover - 0.63) / 0.15).clamp(0.0, 1.0) }
 
 /// Where lying snow is deeper or shallower than its mean (−1 … 1): a
 /// smooth value noise over the world's x, y in metres (patches about
@@ -2101,7 +2150,7 @@ struct BlockSprites { solid: Vec<Sprite>, tufts: Vec<Sprite>, lit: Vec<f32>, top
 
 /// The plant looks blocks are drawn with: the list, by cell, and the
 /// grade their colours go through.
-struct PlantLooks<'a> { foliage: &'a [fv_draw::Leafy], leafy: &'a LeafyMap, grade: &'a Grade }
+struct PlantLooks<'a> { foliage: &'a [fv_draw::Leafy], leafy: &'a LeafyMap, grade: &'a Grade, snow: &'a fv_draw::Snow }
 
 /// `far`: each block's light as shares (lit by the shader).
 fn block_sprites(blocks: &[Block], far: Option<&[fv_draw::far_light::Shares]>, colours: &[[f32; 3]], char_lin: [f32; 3], ash_lin: [f32; 3], sky: [f32; 3], looks: &PlantLooks) -> BlockSprites {
@@ -2151,6 +2200,17 @@ fn block_sprites(blocks: &[Block], far: Option<&[fv_draw::far_light::Shares]>, c
                 _ => [0; 4],
             },
         };
+        // Snow lying on its open top (far land, view only): the share of
+        // its top the near cells would show covered (`block_snow`).
+        let mut sprite = sprite;
+        if open[2] && flags & WET == 0 && (c.kind == SOLID || c.substance == fv_core::substance::GRASS) {
+            if let Some(f) = block_snow(looks.snow, b) {
+                let crust = looks.snow.crust as u32;
+                let f = (f * 255.0).round() as u32;
+                if c.kind == SOLID { sprite.living[1] = SNOW_KIND << 24 | crust << 16 | f }
+                else { sprite.living[0] = (SNOW_TUFT - crust) << 24 | f << 16 }
+            }
+        }
         // Far blocks' light changes with the sky: the exposure takes it
         // from a sample of them each frame (far_sample.rs), not from here.
         if let Some(s) = far {
@@ -2171,6 +2231,12 @@ type LeafyMap = std::collections::HashMap<[i32; 3], fv_draw::Leafy>;
 fn leafy_map(foliage: &[fv_draw::Leafy]) -> LeafyMap { foliage.iter().map(|l| (l.at, *l)).collect() }
 
 /// A cheap print of the plant looks (has any changed?); 0 for none.
+/// The snow lying, as a print for [`foliage_print`]'s (0 for none).
+fn snow_print(snow: &fv_draw::Snow) -> u64 {
+    if !snow.any() { return 0 }
+    snow.depth_mm.iter().fold(0x84222325cbf29ce4u64 ^ snow.crust as u64, |h, &d| (h ^ d as u64).wrapping_mul(0x100_0000_01b3)).rotate_left(17) | 1
+}
+
 fn foliage_print(foliage: &[fv_draw::Leafy]) -> u64 {
     if foliage.is_empty() { return 0 }
     foliage.iter().fold(0xcbf2_9ce4_8422_2325u64, |h, l| {
@@ -2273,8 +2339,8 @@ struct BlockGroups {
     /// light as shares (none: their own light).
     staged: std::collections::BTreeMap<u32, (Vec<Block>, Vec<fv_draw::far_light::Shares>)>,
     groups: std::collections::BTreeMap<u32, BlockSprites>,
-    /// The blocks of the kept groups that hold grass or leaves, to make
-    /// again when the plant looks change.
+    /// The blocks of the kept groups that hold grass or leaves, or have an
+    /// open top, to make again when the plant looks or the snow change.
     plants: std::collections::BTreeMap<u32, (Vec<Block>, Vec<fv_draw::far_light::Shares>)>,
     /// The plant looks they were made with ([`foliage_print`]).
     foliage: u64,
@@ -2321,7 +2387,8 @@ impl BlockGroups {
                 self.far.set(g, std::mem::take(&mut b.far));
                 self.groups.insert(g, b);
             }
-            if blocks.iter().any(plant_block) { self.plants.insert(g, (blocks, far)); } else { self.plants.remove(&g); }
+            // (And any with an open top, for when the snow changes.)
+            if blocks.iter().any(|b| plant_block(b) || b.faces & FACE_Z != 0) { self.plants.insert(g, (blocks, far)); } else { self.plants.remove(&g); }
             dirty.insert(g / BLOCK_CHUNK);
         }
         for v in [&mut gone_lit, &mut gone_top, &mut new_lit, &mut new_top] { v.sort_unstable_by(|a, b| a.total_cmp(b)) }

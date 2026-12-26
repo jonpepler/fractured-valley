@@ -429,6 +429,11 @@ fn snow_cap(c: vec3<f32>) -> vec3<f32> {
     return c;
 }
 
+// The share of a tuft's top pixels whose blades catch snow, at `cover`
+// (lib.rs `snow_on_blades`, the same): none under about 2 cm (cover 0.63),
+// SNOW_ON_BLADES × cover from about 3 cm.
+fn snow_on_blades(cover: f32) -> f32 { return SNOW_ON_BLADES * cover * clamp((cover - 0.63) / 0.15, 0.0, 1.0); }
+
 // A tuft's snow (lib.rs: marker 0xfe fresh, 0xfd crust in bits 24–31).
 fn tuft_snow(v: VOut) -> bool {
     let m = v.living.x >> 24u;
@@ -641,7 +646,7 @@ fn block_colour(v: VOut) -> vec4<f32> {
     }
     // A coarse plant block: blade tips stand a pixel or two above its top
     // edge, as the near tufts' do.
-    let plant = coarse_plant(v) && !shrunk && v.living.y == 0u;
+    let plant = coarse_plant(v) && !shrunk && (v.living.y == 0u || (v.living.y >> 24u) == SNOW_KIND);
     if plant {
         let s = size_of(v.cell.w);
         let a = vec2<i32>(floor(v.pos.xy)) - v.anchor;
@@ -704,7 +709,7 @@ fn block_colour(v: VOut) -> vec4<f32> {
     if face == 0 && !flag(v, TOP_AO) && flag(v, LEDGE) && p.y == 0 { shade *= 1.08; }
     // Snow lying on the top (and over a gentle step's riser, as the turf
     // is: so a snowy slope doesn't show its steps as lines of soil).
-    let snow_top = (v.living.y >> 24u) == SNOW_KIND && !coarse_plant(v);
+    let snow_top = (v.living.y >> 24u) == SNOW_KIND;
     var snowy = false;
     if snow_top && !flag(v, WET) && (face == 0 || (!cut && flag(v, select(SOFT_X, SOFT_Y, face == 1)))) {
         let m = snow_margin(q, f32(v.living.y & 0xffu) / 255.0);
@@ -862,7 +867,19 @@ fn tuft_colour(v: VOut) -> vec4<f32> {
     // so that share falls as (1 − depth)² of the tuft's height (the tips,
     // above the cell, as the square of what's buried); a buried tip is
     // gone (the snow lies lower). Short grass goes under before tall.
-    if tuft_snow(v) && p.x >= 0 && p.x <= 3 && p.y >= -1 && p.y <= 3 {
+    // A coarse tuft block (far land): its share drawn as snow (lib.rs
+    // `block_snow`) at the screen's own pixels, by the same world-fixed
+    // patches, on its faces; where it lies, the blade tips above its top
+    // are under it too.
+    if tuft_snow(v) && size_of(v.cell.w) > 1 {
+        let qs = vec2<i32>(floor(v.pos.xy)) - g.origin;
+        let m = snow_margin(qs, f32((v.living.x >> 16u) & 0xffu) / 255.0);
+        if m >= 0.0 && p.y < 0 { discard; }
+        if m >= 0.0 && p.x >= 0 && p.x <= 3 && p.y >= 0 && p.y <= 3 && FACE[p.y * 4 + p.x] >= 0 {
+            let sn = snow_look(qs, (v.living.x >> 24u) == 0xfdu, m);
+            return vec4<f32>(snow_cap(sn.rgb * shown(v.light.rgb) * FACE_SHADE[0] * sn.a), 1.0);
+        }
+    } else if tuft_snow(v) && p.x >= 0 && p.x <= 3 && p.y >= -1 && p.y <= 3 {
         let over = f32((v.living.x >> 8u) & 0xffu) / 255.0;
         let qs = vec2<i32>(floor(v.pos.xy)) - g.origin;
         let m = snow_margin(qs, f32((v.living.x >> 16u) & 0xffu) / 255.0);
@@ -871,9 +888,11 @@ fn tuft_colour(v: VOut) -> vec4<f32> {
         var buried = f32(3 - p.y) / 4.0 + 0.5 * (clump - 0.5) < over;
         if p.y <= 1 { buried = c < 1.0 - (1.0 - over) * (1.0 - over); }
         if p.y < 0 { buried = c < over * over; }
-        // And some caught on the blades' tops, more the more there is.
+        // And some caught on the blades' tops, in world-fixed clumps, once
+        // there's about 2 cm (`snow_on_blades`).
         let cover = f32((v.living.x >> 16u) & 0xffu) / 255.0;
-        let caught = p.y >= 0 && p.y <= 1 && FACE[max(p.y, 0) * 4 + p.x] >= 0 && unit(hash4(qs.x, qs.y, 141, 0)) < SNOW_ON_BLADES * cover;
+        let tops = clamp((value_noise(vec2<f32>(qs) / 2.0, 141) * 0.8 + unit(hash4(qs.x, qs.y, 141, 0)) * 0.2 - 0.5) * 1.6 + 0.5, 0.0, 1.0);
+        let caught = p.y >= 0 && p.y <= 1 && FACE[max(p.y, 0) * 4 + p.x] >= 0 && tops < snow_on_blades(cover);
         if (buried && m >= 0.0) || caught {
             if p.y < 0 || FACE[p.y * 4 + p.x] < 0 { discard; }
             let sn = snow_look(qs, (v.living.x >> 24u) == 0xfdu, m);

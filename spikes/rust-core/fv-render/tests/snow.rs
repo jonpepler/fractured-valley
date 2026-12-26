@@ -26,11 +26,17 @@ const ROOF: std::ops::Range<usize> = 26..34;
 const ROOF_Z: usize = GROUND + 6;
 /// A patch of bare soil (no grass), x, y in this range.
 const BARE: std::ops::Range<usize> = 8..14;
+/// A second, in front of the hut, where its shadow falls: x, y.
+const BARE2: [std::ops::Range<usize>; 2] = [22..36, 34..40];
 
 /// A meadow: soil under one cell of grass, a few tall plants (grass three
 /// cells high), a stone wall 30 cm high, a patch of bare soil, and a hut's
 /// roof on posts. Lit by an afternoon sky.
-fn meadow() -> View {
+fn meadow() -> View { meadow_lit(3) }
+
+/// The meadow after `ticks` of light (sunbeams come a few at a time: a
+/// few ticks light the tops by the sky alone).
+fn meadow_lit(ticks: usize) -> View {
     let t = fv_core::units::celsius(2);
     let mut w = fv_core::world::World::new(N * K, N * K, 16 * K, 3, t);
     let subs = w.subs.clone();
@@ -42,7 +48,7 @@ fn meadow() -> View {
     let put = |w: &mut fv_core::world::World, x: usize, y: usize, z: usize, c: Cell| { for xx in k(x) { for yy in k(y) { for zz in k(z) { w.set(xx, yy, zz, c) } } } };
     for y in 0..N { for x in 0..N {
         for z in 0..GROUND { put(&mut w, x, y, z, soil) }
-        if !(BARE.contains(&x) && BARE.contains(&y)) { put(&mut w, x, y, GROUND, grass) }
+        if !(BARE.contains(&x) && BARE.contains(&y)) && !(BARE2[0].contains(&x) && BARE2[1].contains(&y)) { put(&mut w, x, y, GROUND, grass) }
     } }
     // Tall plants.
     for (x, y) in [(18, 10), (19, 10), (18, 11), (6, 26), (24, 22), (25, 22), (12, 30)] {
@@ -58,7 +64,7 @@ fn meadow() -> View {
     fv_core::scene::bond_all(&mut w, fv_core::scene::natural_bonds);
     let mut sim = Sim::new(w, Sky::afternoon());
     let mut viewer = Viewer::new();
-    for _ in 0..3 { sim.step(); viewer.view_sim(&sim); }
+    for _ in 0..ticks { sim.step(); viewer.view_sim(&sim); }
     viewer.view_sim(&sim)
 }
 
@@ -197,16 +203,152 @@ fn lit_snow_is_brighter_than_the_bare_ground_without_clipping() {
 #[test]
 fn stills() {
     let Ok(dir) = std::env::var("FV_SNOW_OUT") else { return };
-    let view = meadow();
+    // (Lit for 40 ticks, so the sun's beams have reached the tops.)
+    let view = meadow_lit(40);
     let size = [660, 420];
     let cam = Camera { scale: 3, ..CAMERA };
-    for (name, snow) in [("none", Snow::default()), ("1cm", Snow::even(10, false)), ("6cm", Snow::even(60, false)), ("melting_2cm", Snow::even(20, true))] {
-        let px = draw(&view, size, cam, 0.0, snow);
+    let far = far_meadow();
+    for (name, snow) in [("none", Snow::default()), ("1cm", Snow::even(10, false)), ("6cm", Snow::even(60, false)), ("melting_2cm", Snow::even(20, true)), ("far_6cm", Snow::even(60, false))] {
+        let (v, c) = if name == "far_6cm" { (&far, Camera { scale: 3, ..FAR_CAMERA }) } else { (&view, cam) };
+        let px = draw(v, size, c, 0.0, snow);
         let path = format!("{dir}/snow_{name}.png");
         let file = std::io::BufWriter::new(std::fs::File::create(&path).expect("create png"));
         let mut enc = png::Encoder::new(file, size[0], size[1]);
         enc.set_color(png::ColorType::Rgba);
         enc.set_depth(png::BitDepth::Eight);
         enc.write_header().and_then(|mut w| w.write_image_data(&px)).expect("write png");
+    }
+}
+
+/// A flat meadow 48 × 32 (in tens of centimetres), its far part (x ≥ 24)
+/// drawn as 4-cell coarse blocks, as far land is: for the hand-over.
+fn far_meadow() -> View {
+    use fv_core::view::{Block, ViewCell, AIR, FACE_TOP_SHADED, FACE_X, FACE_Y, FACE_Z, POROUS, SOLID};
+    let t = fv_core::units::celsius(2);
+    let (n, m) = (48 * K, 32 * K);
+    let mut w = fv_core::world::World::new(n, m, 12 * K, 3, t);
+    let subs = w.subs.clone();
+    let soil = Cell::solid_of(SOIL, 1000, 250, t, &subs);
+    let grass = Cell::solid_of(GRASS, 1000, 600, t, &subs);
+    for y in 0..m { for x in 0..n { for z in 0..GROUND * K { w.set(x, y, z, soil) } for z in GROUND * K..(GROUND + 1) * K { w.set(x, y, z, grass) } } }
+    fv_core::scene::bond_all(&mut w, fv_core::scene::natural_bonds);
+    let mut sim = Sim::new(w, Sky::afternoon());
+    let mut viewer = Viewer::new();
+    for _ in 0..40 { sim.step(); viewer.view_sim(&sim); }
+    let mut view = viewer.view_sim(&sim);
+    // As fv-render's `foliage` example coarsens: each 4-cell cube one
+    // block of its most common top substance, lit by its open cells' mean.
+    let x0 = 24 * K;
+    let (nx, ny, nz) = (view.nx, view.ny, view.nz);
+    let idx = |x: usize, y: usize, z: usize| (z * ny + y) * nx + x;
+    let (bx, by, bz) = ((nx - x0) / 4, ny / 4, nz / 4);
+    let mut looks = vec![None; bx * by * bz];
+    for k in 0..bz { for j in 0..by { for i in 0..bx {
+        let (mut solid, mut porous, mut top_sub, mut top_z) = (0, 0, 0u8, 0);
+        let (mut light, mut lit) = ([0.0f32; 3], 0);
+        for z in 0..4 { for y in 0..4 { for x in 0..4 {
+            let (cx, cy, cz) = (x0 + i * 4 + x, j * 4 + y, k * 4 + z);
+            let c = &view.cells[idx(cx, cy, cz)];
+            if c.kind == AIR { continue }
+            if c.kind == SOLID { solid += 1 } else { porous += 1 }
+            if z >= top_z { top_z = z; top_sub = c.substance }
+            let open = cz + 1 >= nz || view.cells[idx(cx, cy, cz + 1)].kind == AIR;
+            if open && c.light.iter().sum::<f32>() > 0.0 { for b in 0..3 { light[b] += c.light[b] } lit += 1 }
+        }}}
+        let kind = if solid >= 32 { SOLID } else if porous >= 16 { POROUS } else { continue };
+        let light = light.map(|v| v / lit.max(1) as f32);
+        looks[(k * by + j) * bx + i] = Some(ViewCell { kind, substance: top_sub, left: 255, light, ..ViewCell::default() });
+    }}}
+    let look = |i: usize, j: usize, k: usize| (i < bx && j < by && k < bz).then(|| looks[(k * by + j) * bx + i]).flatten();
+    for k in 0..bz { for j in 0..by { for i in 0..bx {
+        let Some(cell) = look(i, j, k) else { continue };
+        let solid = |l: Option<ViewCell>| l.is_some_and(|c| c.kind == SOLID);
+        let mut faces = 0;
+        if !solid(look(i + 1, j, k)) { faces |= FACE_X }
+        if !solid(look(i, j + 1, k)) { faces |= FACE_Y }
+        if !solid(look(i, j, k + 1)) { faces |= FACE_Z }
+        if faces == 0 { continue }
+        if faces & FACE_Z != 0 && ((i > 0 && look(i - 1, j, k + 1).is_some()) || (j > 0 && look(i, j - 1, k + 1).is_some())) { faces |= FACE_TOP_SHADED }
+        view.blocks.push(Block { at: [(x0 + i * 4) as i32, (j * 4) as i32, (k * 4) as i32], size: 4, faces, cell, tint: [1.0; 3] });
+    }}}
+    for z in 0..nz { for y in 0..ny { for x in x0..nx { view.cells[idx(x, y, z)] = ViewCell { kind: AIR, ..view.cells[idx(x, y, z)] } } } }
+    view
+}
+
+const FAR_CAMERA: Camera = Camera { centre: [(24 * K) as i32, (16 * K) as i32, (GROUND * K) as i32], scale: 1 };
+
+#[test]
+fn near_and_far_land_show_as_much_snow_at_the_hand_over() {
+    let view = far_meadow();
+    let size = [400, 240];
+    let bare = draw(&view, size, FAR_CAMERA, EXPOSURE, Snow::default());
+    // Which pixels are far land: those that change with the blocks tinted.
+    let mut tinted = copy(&view);
+    for b in tinted.blocks.iter_mut() { b.tint = [0.5; 3] }
+    let t = draw(&tinted, size, FAR_CAMERA, EXPOSURE, Snow::default());
+    let mut empty = copy(&view);
+    for c in empty.cells.iter_mut() { c.kind = fv_core::view::AIR; c.substance = 0 }
+    empty.blocks.clear();
+    let sky = draw(&empty, size, FAR_CAMERA, EXPOSURE, Snow::default());
+    let px = |v: &[u8], p: usize| [v[4 * p], v[4 * p + 1], v[4 * p + 2]];
+    let (w, h) = (size[0] as usize, size[1] as usize);
+    // 0 sky, 1 near, 2 far.
+    let class: Vec<u8> = (0..w * h).map(|p| if px(&bare, p) == px(&sky, p) { 0 } else if px(&bare, p) != px(&t, p) { 2 } else { 1 }).collect();
+    // Within 24 pixels of the seam, along the row: both kinds of land close by.
+    let near_seam = |p: usize, other: u8| { let (x, y) = (p % w, p / w); (x.saturating_sub(24)..(x + 25).min(w)).any(|xx| class[y * w + xx] == other) };
+    for depth in [10u16, 20, 60] {
+        let snowy = draw(&view, size, FAR_CAMERA, EXPOSURE, Snow::even(depth, false));
+        let (mut n, mut ns, mut f, mut fs) = (0, 0, 0, 0);
+        for p in 0..w * h {
+            // Snow: changed, and pale grey (not grass, soil or a shade of them).
+            let c = px(&snowy, p);
+            let (hi, lo) = (*c.iter().max().unwrap() as i32, *c.iter().min().unwrap() as i32);
+            let s = c != px(&bare, p) && hi - lo < hi / 4 + 8;
+            match class[p] { 1 if near_seam(p, 2) => { n += 1; if s { ns += 1 } } 2 if near_seam(p, 1) => { f += 1; if s { fs += 1 } } _ => {} }
+        }
+        let (a, b) = (ns as f32 / n as f32, fs as f32 / f as f32);
+        eprintln!("{depth} mm: near {a:.3} ({n} px), far {b:.3} ({f} px)");
+        assert!(n > 500 && f > 500, "the seam is seen ({n} near, {f} far pixels)");
+        assert!((a - b).abs() < 0.05, "at {depth} mm the near land shows {a:.3} snow, the far {b:.3}: a seam");
+    }
+}
+
+/// The snow's brightness against bare soil's, before the tone curve, in
+/// sun and in shade (only with `FV_SNOW_MEASURE`): printed.
+#[test]
+fn measure() {
+    let Ok(ticks) = std::env::var("FV_SNOW_MEASURE") else { return };
+    let view = meadow_lit(ticks.parse().unwrap_or(3));
+    let (nx, ny) = (view.nx, view.ny);
+    let z = GROUND * K - 1;
+    // The bare soil tops' cells, by their light.
+    let mut cells: Vec<(f32, usize)> = Vec::new();
+    for y in 0..ny { for x in 0..nx {
+        let (cx, cy) = (x / K, y / K);
+        let bare = (BARE.contains(&cx) && BARE.contains(&cy)) || (BARE2[0].contains(&cx) && BARE2[1].contains(&cy));
+        let i = (z * ny + y) * nx + x;
+        if bare { cells.push((view.cells[i].light.iter().sum(), i)) }
+    } }
+    cells.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let roof = ((ROOF.start + 2) * K..(ROOF.end - 2) * K).flat_map(|y| ((ROOF.start + 2) * K..(ROOF.end - 2) * K).map(move |x| (x, y))).fold(([0.0f32; 3], 0), |(a, n), (x, y)| { let l = view.cells[((ROOF_Z * K + K - 1) * ny + y) * nx + x].light; ([a[0] + l[0], a[1] + l[1], a[2] + l[2]], n + 1) });
+    eprintln!("roof top light {:.1?} W/m²; bare soil light from {:.1} to {:.1} (sum)", roof.0.map(|v| v / roof.1 as f32), cells[0].0, cells[cells.len() - 1].0);
+    // Metered on the sky, as the showcase draws (and the stills).
+    const EXPOSURE: f32 = 0.0;
+    let unaces = |y: f32| { let y = y.min(0.9999); let (a, b, c) = (2.51 - 2.43 * y, 0.03 - 0.59 * y, -0.14 * y); (-b + (b * b - 4.0 * a * c).sqrt()) / (2.0 * a) / 0.9 };
+    let lin = |c: u8| { let c = c as f32 / 255.0; if c <= 0.04045 { c / 12.92 } else { ((c + 0.055) / 1.055).powf(2.4) } };
+    let bare = draw(&view, SIZE, CAMERA, EXPOSURE, Snow::default());
+    let snowy = draw(&view, SIZE, CAMERA, EXPOSURE, Snow::even(200, false));
+    let soil = view.colours[SOIL as usize].map(lin);
+    eprintln!("soil colour {:?} linear {soil:.3?}; snow albedo 0.78 0.80 0.83, ratio {:.2?}", view.colours[SOIL as usize], [0.78 / soil[0], 0.80 / soil[1], 0.83 / soil[2]]);
+    let n = cells.len();
+    for (name, group) in [("sun", &cells[n - n / 5..]), ("shade", &cells[..n / 5])] {
+        let mut marked = copy(&view);
+        for &(_, i) in group { marked.cells[i].substance = BRICK }
+        let m = draw(&marked, SIZE, CAMERA, EXPOSURE, Snow::default());
+        let pix: Vec<usize> = (0..bare.len() / 4).filter(|&p| bare[4 * p..4 * p + 4] != m[4 * p..4 * p + 4]).collect();
+        let mean = |px: &[u8]| { let mut s = [0.0f32; 3]; for &p in &pix { for k in 0..3 { s[k] += unaces(lin(px[4 * p + k])) } } s.map(|v| v / pix.len() as f32) };
+        let (b, s) = (mean(&bare), mean(&snowy));
+        let light = group.iter().fold([0.0f32; 3], |a, &(_, i)| { let l = view.cells[i].light; [a[0] + l[0], a[1] + l[1], a[2] + l[2]] }).map(|v| v / group.len() as f32);
+        eprintln!("{name}: {} px, cell light {light:.1?} W/m² (r:g:b {:.2}:{:.2}:1); drawn bare {b:.3?} snow {s:.3?}, snow ÷ bare {:.2?}", pix.len(), light[0] / light[2], light[1] / light[2], [s[0] / b[0], s[1] / b[1], s[2] / b[2]]);
     }
 }
