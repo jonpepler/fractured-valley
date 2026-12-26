@@ -542,6 +542,26 @@ pub struct Config {
     /// (people: water and food) is unchanged by it. Off by default; not saved (set by the layer);
     /// hashed as `0xe3` when on.
     pub food_by_edible: bool,
+    /// The thirst trace (store `research/mind-lab/thirst-d5-trace.md`; `sightempty`): **empty is
+    /// judged by what I can see from where I stand, and doubt lowers a place, never the need.**
+    /// Everything here scales with how much was seen or how much is doubted; nothing steps at a
+    /// fixed cut (owner decision 25). (a) A spot noted empty for want of anything there (a
+    /// remembered thing's cell, a place's centre, the place underfoot past the old cap) is weighed
+    /// by how much of it my sight covers now (`Mind::look_weight`: a thing's cell and its
+    /// neighbours, or a place's whole region): a look that covers none of it is "not found here"
+    /// and notes nothing; in dim light, where sight is short, a look counts for less. The weight
+    /// is kept with the note (`Mind::empty_w`) and is the note's doubt (with `empty_fade`, the
+    /// faded note times its weight): no source is written off; its floor is lowered by the doubt,
+    /// never to 0. A thing seen holding nothing is seen: full weight. At a source, a look with
+    /// nothing in sight lowers its floor this tick by the share seen. A renewal teaches the
+    /// half-life by the look's weight. Needs the layer's `Mind::seeing` (sight 0, as when none is
+    /// given, notes nothing). (b) Each appetite's floor is shared: every source gets the floor
+    /// lowered by its own doubt, and the share the least doubtful source loses goes to a search
+    /// round it (the mind's own search rule, `search_point`; logged as a search; keyed on the
+    /// appetite's object node). So the need's whole floor is always somewhere, and grows with the
+    /// need, however doubted its sources. Off: as before. Not saved in `Config` (set from the
+    /// spec); hashed as `0xef` when on.
+    pub sight_empty: bool,
 }
 /// `Config::forage`: the numbers of the mind's expected rate, set per species by the layer.
 /// - `span` (ticks): the running mean's span: what it has been getting over that long, the
@@ -610,12 +630,13 @@ impl std::hash::Hash for Config {
         if let Some(f) = self.empty_fade { 0xd5u8.hash(h); f.hash(h); }
         if self.harm_walk { 0xdau8.hash(h); }
         if self.food_by_edible { 0xe3u8.hash(h); }
+        if self.sight_empty { 0xefu8.hash(h); }
     }
 }
 /// Round 2 (9.6): the village's bug fix (`expect_at_edge`) is the default, and its model fixes
 /// (`food_contingent`, `felt_without_sources`, `habituate`) are the default provisionally.
 impl Default for Config { fn default() -> Self { Config { sleep_keep: 8, overlay_steps_of_4: false, stochastic_learning: true, own_fade: [0; lt::COUNT], comfort_gate: true, walk_cost: WALK_COST, hold_goal: true, focus: true, flee_from_all: false, prune_places: false, expect_at_edge: true, food_contingent: true, felt_without_sources: true, habituate: true,
-    needs_in_choice: false, courage_spread: true, novelty_keep: true, dormancy: true, protect_social: true, think_v2: think_v2_default(), integrate_window: true, sight_options: false, desperate: false, desperate_rest: false, empty_memory: false, judge_by_sight: false, dark_no_evidence: false, exhausted_sleeps: false, lethal_wakes: false, absence_by_sight: false, search_near: false, search_wanted: false, harm1: false, harm2: false, place_cap: 0, place_cap_hard: false, map_hold: false, walk_once: false, approach_own: false, own_cell: false, sleep_pace: None, rest_here: false, sleep_debt: false, stand_choice: false, forage: None, night_fade: None, empty_fade: None, harm_walk: false, food_by_edible: false } } }
+    needs_in_choice: false, courage_spread: true, novelty_keep: true, dormancy: true, protect_social: true, think_v2: think_v2_default(), integrate_window: true, sight_options: false, desperate: false, desperate_rest: false, empty_memory: false, judge_by_sight: false, dark_no_evidence: false, exhausted_sleeps: false, lethal_wakes: false, absence_by_sight: false, search_near: false, search_wanted: false, harm1: false, harm2: false, place_cap: 0, place_cap_hard: false, map_hold: false, walk_once: false, approach_own: false, own_cell: false, sleep_pace: None, rest_here: false, sleep_debt: false, stand_choice: false, forage: None, night_fade: None, empty_fade: None, harm_walk: false, food_by_edible: false, sight_empty: false } } }
 impl Config {
     /// Round 1's rules (stage 5's village settings off, choice-time gating, stage 3's courage, the
     /// fixed sleep share, no dormancy, feelings consolidated): an ablation for comparisons.
@@ -1153,6 +1174,10 @@ pub struct Mind<S: Store = Runtime> {
     /// keeps its doubt and isn't learnt (a carcass found empty stays empty). Hashed under `0xdb`
     /// only when not empty; not saved by `long::ck` (the layer saves or sets it).
     pub fade_kind: Vec<u32>,
+    /// `Config::sight_empty`: for each note in `found_empty` (same order), how much of the spot
+    /// the look that made it covered (per mille; 1000 a thing seen holding nothing). Kept in step
+    /// with `found_empty` always; hashed (under `0xef`) and saved only with the part on.
+    pub empty_w: Vec<u16>,
 }
 
 /// `Seeing::covers`: half a cell's diagonal, in thousandths of a cell.
@@ -1351,6 +1376,7 @@ impl<S: Store> Hash for Mind<S> {
         if self.charged != 0 { 0x9d_u8.hash(h); self.charged.hash(h); }
         if !self.found_empty.is_empty() { 0xe0_u8.hash(h); self.found_empty.hash(h); }
         if self.cfg.empty_fade.is_some() { 0xdb_u8.hash(h); self.empty_at.hash(h); self.fade_h.hash(h); if !self.fade_kind.is_empty() { self.fade_kind.hash(h); } }
+        if self.cfg.sight_empty { 0xef_u8.hash(h); self.empty_w.hash(h); }
         if !self.buffered.is_empty() { self.buffered.hash(h); }
         if self.cfg.novelty_keep { self.day_novelty.hash(h); }
         if !self.social.is_empty() { self.social.hash(h); self.rel_to.hash(h); }
@@ -1401,7 +1427,7 @@ impl<S: Store> Mind<S> {
             trace: false, last: Report::default(), learn: true, pin_arousal: None, pin_mood: None, skip_sleep: false, temperament,
             idle_consolidation: true, consol: Consol::default(), puzzle: None, search_wp: None, search_n: 0, napping: false, nap_last: [0; 3], eat_nogain: 0, nogain_last: 0, forage_rate: 0, forage_fed: false, forage_pick: None, walk_for: None, volatility: vec![0; nk],
             feelings: sp.feelings.clone(), young_from: 0, nights: 0, night_at: None, night_part: 0, held: Held::default(), charges: false, plan: PlanState::default(), food2: vec![], familiar: vec![0; nk], spent: vec![], place_seen: vec![], pruned: (0, 0),
-            every: 1, phase: 0, last_think: None, buffered: vec![], cont: None, dt: 1, day_novelty: 0, social: vec![], rel_to: vec![], cold: vec![], dormancy: (0, 0), named: vec![], stored_nodes: vec![], glance_body: vec![], depth_cut: 0, small: None, full_when_engaged: false, procs: ProcState::default(), charged: 0, found_empty: vec![], seeing: Seeing::default(), life_h: u16::MAX, fast: Fast::default(), ep_memo: EpMemo::default(), at: None, empty_at: vec![], fade_h: [0; 2], season: u8::MAX, fade_now: 0, fade_kind: vec![],
+            every: 1, phase: 0, last_think: None, buffered: vec![], cont: None, dt: 1, day_novelty: 0, social: vec![], rel_to: vec![], cold: vec![], dormancy: (0, 0), named: vec![], stored_nodes: vec![], glance_body: vec![], depth_cut: 0, small: None, full_when_engaged: false, procs: ProcState::default(), charged: 0, found_empty: vec![], seeing: Seeing::default(), life_h: u16::MAX, fast: Fast::default(), ep_memo: EpMemo::default(), at: None, empty_at: vec![], fade_h: [0; 2], season: u8::MAX, fade_now: 0, fade_kind: vec![], empty_w: vec![],
         };
         m.young_from = m.store.len() as u32;
         m.store.set_near(Some(sp.near_weight));
@@ -1430,7 +1456,7 @@ impl<S: Store> Mind<S> {
             prev_pain: self.prev_pain, trace: self.trace, last: self.last.clone(), learn: self.learn, pin_arousal: self.pin_arousal, pin_mood: self.pin_mood, skip_sleep: self.skip_sleep,
             temperament: self.temperament, idle_consolidation: self.idle_consolidation, consol: self.consol, puzzle: self.puzzle, search_wp: self.search_wp, search_n: self.search_n,
             napping: self.napping, nap_last: self.nap_last, eat_nogain: self.eat_nogain, nogain_last: self.nogain_last, forage_rate: self.forage_rate, forage_fed: self.forage_fed, forage_pick: self.forage_pick, walk_for: self.walk_for, volatility: self.volatility.clone(), feelings: self.feelings.clone(), young_from: self.young_from, nights: self.nights, night_at: self.night_at, night_part: self.night_part, held: self.held.clone(), charges: self.charges, plan: self.plan.clone(), food2: self.food2.clone(), familiar: self.familiar.clone(), spent: self.spent.clone(), place_seen: self.place_seen.clone(), pruned: self.pruned,
-            every: self.every, phase: self.phase, last_think: self.last_think, buffered: self.buffered.clone(), cont: self.cont, dt: self.dt, day_novelty: self.day_novelty, social: self.social.clone(), rel_to: self.rel_to.clone(), cold: self.cold.clone(), dormancy: self.dormancy, named: self.named.clone(), stored_nodes: self.stored_nodes.clone(), glance_body: self.glance_body.clone(), depth_cut: self.depth_cut, small: self.small.clone(), full_when_engaged: self.full_when_engaged, procs: self.procs.clone(), charged: self.charged, found_empty: self.found_empty.clone(), seeing: self.seeing.clone(), life_h: self.life_h, fast: self.fast, ep_memo: EpMemo::default(), at: self.at, empty_at: self.empty_at.clone(), fade_h: self.fade_h, season: self.season, fade_now: self.fade_now, fade_kind: self.fade_kind.clone() }
+            every: self.every, phase: self.phase, last_think: self.last_think, buffered: self.buffered.clone(), cont: self.cont, dt: self.dt, day_novelty: self.day_novelty, social: self.social.clone(), rel_to: self.rel_to.clone(), cold: self.cold.clone(), dormancy: self.dormancy, named: self.named.clone(), stored_nodes: self.stored_nodes.clone(), glance_body: self.glance_body.clone(), depth_cut: self.depth_cut, small: self.small.clone(), full_when_engaged: self.full_when_engaged, procs: self.procs.clone(), charged: self.charged, found_empty: self.found_empty.clone(), seeing: self.seeing.clone(), life_h: self.life_h, fast: self.fast, ep_memo: EpMemo::default(), at: self.at, empty_at: self.empty_at.clone(), fade_h: self.fade_h, season: self.season, fade_now: self.fade_now, fade_kind: self.fade_kind.clone(), empty_w: self.empty_w.clone() }
     }
 
     /// A hash of everything the mind holds (form-independent).
@@ -1479,7 +1505,7 @@ impl<S: Store> Mind<S> {
         let mem = self.cfg.empty_memory;
         self.learnt_places().iter().any(|&(pi, px, py)| {
             (dist(px, py, x, y) as i64) <= reach
-                && kinds.iter().any(|&k| self.expect[pi].get(key(k as KindIx, false)).is_some_and(|&e| e as i32 >= IGNORE_BELOW) && !(mem && need < 2 && self.cfg.empty_fade.is_none() && self.found_empty.iter().any(|e| e.0 as usize == k && (e.1 - px).abs().max((e.2 - py).abs()) <= self.geo.place_radius)))
+                && kinds.iter().any(|&k| self.expect[pi].get(key(k as KindIx, false)).is_some_and(|&e| e as i32 >= IGNORE_BELOW) && !(mem && need < 2 && self.cfg.empty_fade.is_none() && !self.cfg.sight_empty && self.found_empty.iter().any(|e| e.0 as usize == k && (e.1 - px).abs().max((e.2 - py).abs()) <= self.geo.place_radius)))
         })
     }
     /// The pull past the cap (`Config::harm2`): `knows_way` by the desperate floors' own test. Does
@@ -1512,7 +1538,22 @@ impl<S: Store> Mind<S> {
     }
     /// Is a source of this kind at (x, y) noted empty (`Config::empty_memory`)?
     /// (`Config::empty_fade`: no source is written off; its doubt weighs it instead.)
-    fn noted_empty(&self, k: usize, x: i32, y: i32) -> bool { self.cfg.empty_fade.is_none() && self.found_empty.iter().any(|e| e.0 as usize == k && (e.1 - x).abs().max((e.2 - y).abs()) <= 1) }
+    /// (`Config::sight_empty`: likewise; a note's weight is its doubt.)
+    fn noted_empty(&self, k: usize, x: i32, y: i32) -> bool { self.cfg.empty_fade.is_none() && !self.cfg.sight_empty && self.found_empty.iter().any(|e| e.0 as usize == k && (e.1 - x).abs().max((e.2 - y).abs()) <= 1) }
+    /// `Config::sight_empty`: how much (per mille) note `i`'s look covered (1000 with the part off).
+    fn note_w(&self, i: usize) -> i32 { if self.cfg.sight_empty { self.empty_w.get(i).map_or(1000, |&w| w as i32) } else { 1000 } }
+    /// `Config::sight_empty`: how much (per mille) of the spot round (x, y) my sight from (fx, fy)
+    /// covers now (`Mind::seeing`): for `r` 1, the cell and its neighbours (a remembered thing's
+    /// spot, as the notes judge it); for more, the cells within `r` (a place's region).
+    pub fn look_weight(&self, x: i32, y: i32, r: i32, fx: i32, fy: i32) -> i32 {
+        let (mut n, mut c) = (0i32, 0i32);
+        for dy in -r..=r { for dx in -r..=r {
+            if r > 1 && dx * dx + dy * dy > r * r { continue; }
+            n += 1;
+            if self.seeing.covers(d2(x + dx, y + dy, fx, fy)) { c += 1; }
+        } }
+        c * 1000 / n.max(1)
+    }
     /// Does a thing of kind `k` answer the appetite whose object is `want`? An edible kind whose
     /// concept is `want`; with `Config::food_by_edible` and one appetite, any edible kind.
     fn answers(&self, k: usize, want: u32) -> bool {
@@ -1543,19 +1584,23 @@ impl<S: Store> Mind<S> {
     /// `Config::empty_fade`: the doubt (per mille) that a source of kind `k` at (x, y) is still
     /// empty: the strongest note on it (0 with none, or with the part off).
     pub fn empty_doubt(&self, k: usize, x: i32, y: i32) -> i32 {
-        if self.cfg.empty_fade.is_none() { return 0; }
-        (0..self.found_empty.len()).filter(|&i| { let e = self.found_empty[i]; e.0 as usize == k && (e.1 - x).abs().max((e.2 - y).abs()) <= 1 }).map(|i| self.note_doubt(i)).max().unwrap_or(0)
+        // (`Config::sight_empty`: a note's doubt is its weight, faded with `empty_fade`.)
+        let fade = self.cfg.empty_fade.is_some();
+        if !fade && !self.cfg.sight_empty { return 0; }
+        (0..self.found_empty.len()).filter(|&i| { let e = self.found_empty[i]; e.0 as usize == k && (e.1 - x).abs().max((e.2 - y).abs()) <= 1 }).map(|i| if fade { self.note_doubt(i) } else { 1000 } * self.note_w(i) / 1000).max().unwrap_or(0)
     }
     fn empty_doubt_any(&self, kinds: &[usize], x: i32, y: i32) -> i32 { kinds.iter().map(|&k| self.empty_doubt(k, x, y)).max().unwrap_or(0) }
     /// `Config::empty_fade`: fold a regrowth (or, `censored`, a lower bound on it) of `age` ticks
     /// into kind `k`'s half-life: a running mean over 8 [U].
-    fn fade_learn(&mut self, k: usize, age: u32, censored: bool) {
+    fn fade_learn(&mut self, k: usize, age: u32, censored: bool) { self.fade_learn_w(k, age, censored, 1000) }
+    /// `fade_learn`, the step weighed by `w` per mille (`Config::sight_empty`: the look's weight).
+    fn fade_learn_w(&mut self, k: usize, age: u32, censored: bool, w: i32) {
         let n = self.fade_need(k);
         let h = self.fade_half(k) as i64;
         let own = self.fade_kind.get(k).is_some_and(|&h| h > 0);
         if own && h == u32::MAX as i64 { return; }
         if censored && age as i64 <= h { return; }
-        let to = (h + (age as i64 - h) / 8).clamp(1, u32::MAX as i64 - 1) as u32;
+        let to = (h + (age as i64 - h) / 8 * w as i64 / 1000).clamp(1, u32::MAX as i64 - 1) as u32;
         if own { self.fade_kind[k] = to; } else { self.fade_h[n] = to; }
     }
     /// Drop the notes of kind `kind` within a cell of (x, y), keeping `empty_at` in step; with
@@ -1569,6 +1614,7 @@ impl<S: Store> Mind<S> {
                 let (t, band) = self.empty_at.get(i).copied().unwrap_or((self.fade_now, u8::MAX));
                 self.found_empty.remove(i);
                 if i < self.empty_at.len() { self.empty_at.remove(i); }
+                if i < self.empty_w.len() { self.empty_w.remove(i); }
                 if learn && self.cfg.empty_fade.is_some() && (band == u8::MAX || self.season == u8::MAX || band == self.season) { self.fade_learn(kind as usize, self.fade_now.saturating_sub(t), false); }
                 n += 1;
             } else { i += 1; }
@@ -1591,7 +1637,7 @@ impl<S: Store> Mind<S> {
         if mem {
             let mut at = things.iter().filter(|t| t.0 == pi).peekable();
             if at.peek().is_none() { if kinds.iter().any(|&k| self.noted_empty(k, px, py)) { return None; } Some((px, py)) }
-            else if self.cfg.empty_fade.is_some() { at.min_by_key(|t| (self.empty_doubt_any(kinds, t.2, t.3), t.1)).map(|t| (t.2, t.3)) }
+            else if self.cfg.empty_fade.is_some() || self.cfg.sight_empty { at.min_by_key(|t| (self.empty_doubt_any(kinds, t.2, t.3), t.1)).map(|t| (t.2, t.3)) }
             else { at.find(|t| !t.4).map(|t| (t.2, t.3)) }
         } else { Some(things.iter().find(|t| t.0 == pi).map_or((px, py), |t| (t.2, t.3))) }
     }
@@ -3049,13 +3095,23 @@ impl<S: Store> Mind<S> {
     /// available one in sight when I'm at it) isn't a way of meeting the need this tick.
     /// Sorted by place node; one entry a place (the larger floor).
     pub fn desperate_floors(&self, s: &Sense, act: &dyn Fn(u32) -> i32, top: i32) -> Vec<(u32, i64, (i32, i32))> {
-        self.desperate_floors_for(s, act, top).into_iter().map(|x| (x.0, x.1, x.2)).collect()
+        self.desperate_floors_x(s, act, top).into_iter().map(|x| (x.0, x.1, x.2)).collect()
     }
     /// `desperate_floors`, each with the need's object (its concept) the floor is for.
     pub fn desperate_floors_for(&self, s: &Sense, act: &dyn Fn(u32) -> i32, top: i32) -> Vec<(u32, i64, (i32, i32), u32)> {
+        self.desperate_floors_x(s, act, top).into_iter().map(|x| (x.0, x.1, x.2, x.3)).collect()
+    }
+    /// `desperate_floors`, with whether each floor's target is a search round its source
+    /// (`Config::sight_empty`, (b)).
+    pub fn desperate_floors_s(&self, s: &Sense, act: &dyn Fn(u32) -> i32, top: i32) -> Vec<(u32, i64, (i32, i32), bool)> {
+        self.desperate_floors_x(s, act, top).into_iter().map(|x| (x.0, x.1, x.2, x.4)).collect()
+    }
+    /// `desperate_floors`, with the need's object and whether the target is a search.
+    fn desperate_floors_x(&self, s: &Sense, act: &dyn Fn(u32) -> i32, top: i32) -> Vec<(u32, i64, (i32, i32), u32, bool)> {
         let fx = &s.body;
         let _ = (act, top);
-        let mut out: Vec<(u32, i64, (i32, i32), u32)> = vec![];
+        let mut out: Vec<(u32, i64, (i32, i32), u32, bool)> = vec![];
+        let se = self.cfg.sight_empty;
         let r = &self.roles;
         let places = self.learnt_places();
         // (`Config::desperate_rest`: the floor yields to tiredness.)
@@ -3074,6 +3130,9 @@ impl<S: Store> Mind<S> {
             // Things of the kind I remember, by place.
             // (With `Config::empty_memory`, each thing carries whether it was found empty.)
             let things = self.floor_things(&kinds, &places, fx.x, fx.y, true);
+            // (`Config::sight_empty`, (b): this appetite's sources, (place node, floor, target,
+            // doubt), before the least doubtful is given the need's whole floor.)
+            let mut mine: Vec<(u32, i64, (i32, i32), i32)> = vec![];
             for &(pi, px, py) in &places {
                 // A place is judged by all its remembered sources: the nearest not found empty;
                 // none left, the place gives nothing (its centre, if it has no sources I know).
@@ -3083,11 +3142,30 @@ impl<S: Store> Mind<S> {
                 let at = |e: &Seen| kinds.contains(&(e.kind as usize)) && (e.x - tx).abs().max((e.y - ty).abs()) <= 1 && !(judge && self.seeing.unclear(e.id));
                 let (seen_any, seen_ok) = s.seen.iter().filter(|e| at(e)).fold((false, false), |a, e| (true, a.1 || e.available));
                 let here = (tx - fx.x).abs().max((ty - fx.y).abs()) <= 1 && (!judge || self.seeing.covers(d2(tx, ty, fx.x, fx.y)));
-                if (seen_any || here) && !seen_ok { continue; }
+                // (`Config::sight_empty`: at it with nothing in sight, its floor is lowered by the
+                // share of its spot I can see from here; all of it seen, nothing is left.)
+                let seen_here = if here && !seen_ok { if se { self.look_weight(tx, ty, 1, fx.x, fx.y) } else { 1000 } } else { 0 };
+                if (seen_any && !seen_ok) || seen_here >= 1000 { continue; }
                 let p = self.place_nodes[pi];
-                // (`Config::empty_fade`: a doubtful source's floor is lowered by its doubt, never to 0.)
-                let fl = if self.cfg.empty_fade.is_some() { (fl * (1000 - self.empty_doubt_any(&kinds, tx, ty)) as i64 / 1000).max(1) } else { fl };
-                match out.binary_search_by_key(&p, |x| x.0) { Ok(k) => if fl > out[k].1 { out[k] = (p, fl, (tx, ty), want) }, Err(k) => out.insert(k, (p, fl, (tx, ty), want)) }
+                // (`Config::empty_fade`, `sight_empty`: a doubtful source's floor is lowered by its doubt, never to 0.)
+                let doubtful = self.cfg.empty_fade.is_some() || se;
+                let doubt = if doubtful { self.empty_doubt_any(&kinds, tx, ty) } else { 0 };
+                let fl = if doubtful { (fl * (1000 - doubt) as i64 / 1000 * (1000 - seen_here) as i64 / 1000).max(1) } else { fl };
+                mine.push((p, fl, (tx, ty), doubt));
+            }
+            // (`Config::sight_empty`, (b): **doubt lowers a place, never the need.** What the least
+            // doubtful source loses to its doubt goes to a search round it, by the mind's own
+            // search rule, keyed on the appetite's object: the need's whole floor is shared out.)
+            let best = if se { (0..mine.len()).min_by_key(|&i| (mine[i].3, i)) } else { None };
+            let mut put = |p: u32, f: i64, t: (i32, i32), search: bool| match out.binary_search_by_key(&p, |x| x.0) { Ok(k) => if f > out[k].1 { out[k] = (p, f, t, want, search) }, Err(k) => out.insert(k, (p, f, t, want, search)) };
+            for &(p, f, t, _) in &mine { put(p, f, t, false); }
+            if let Some(i) = best {
+                let (_, _, (tx, ty), doubt) = mine[i];
+                let f = fl * doubt as i64 / 1000;
+                if f > 0 {
+                    let wp = match self.search_wp { Some(q) if (q.0 - fx.x).abs().max((q.1 - fx.y).abs()) > 1 => q, _ => self.search_point(s.seed, want, self.search_n, (tx, ty)) };
+                    put(want, f, wp, true);
+                }
             }
         }
         out
@@ -3113,21 +3191,26 @@ impl<S: Store> Mind<S> {
         let unclear = |id: u32| judge && seeing.unclear(id);
         let fx = s.body;
         let judged_spot = |k: usize, x: i32, y: i32| !judge || (seeing.covers(d2(x, y, fx.x, fx.y)) && !s.seen.iter().any(|e| e.kind as usize == k && unclear(e.id) && near(e.x, e.y, x, y)));
-        let mut add: Vec<(KindIx, i32, i32)> = vec![];
+        // (`Config::sight_empty`: a spot with nothing there is weighed by how much of it my sight
+        // covers from here: a thing's cell and its neighbours, a place's region (`look_weight`).
+        // None of it covered: not found here, nothing noted.)
+        let se = self.cfg.sight_empty;
+        let pr = self.geo.place_radius;
+        let mut add: Vec<(KindIx, i32, i32, i32)> = vec![];
         for e in s.seen.iter().filter(|e| kinds.contains(&(e.kind as usize)) && !unclear(e.id)) {
-            if e.available { self.drop_empty_near(e.kind, e.x, e.y, true); } else { add.push((e.kind, e.x, e.y)); }
+            if e.available { self.drop_empty_near(e.kind, e.x, e.y, true); } else { add.push((e.kind, e.x, e.y, 1000)); }
         }
         let ok_here = |k: usize, x: i32, y: i32| s.seen.iter().any(|e| e.kind as usize == k && e.available && !unclear(e.id) && near(e.x, e.y, x, y));
         for (k, &(_, n)) in self.entity_nodes.iter().enumerate() {
             let kd = self.entity_kinds[k] as usize;
             if !kinds.contains(&kd) { continue; }
             let Some((x, y)) = self.store.anchor_xy(n) else { continue };
-            if near(x, y, fx.x, fx.y) && !ok_here(kd, x, y) && judged_spot(kd, x, y) { add.push((kd as KindIx, x, y)); }
+            if near(x, y, fx.x, fx.y) && !ok_here(kd, x, y) && judged_spot(kd, x, y) { add.push((kd as KindIx, x, y, if se { self.look_weight(x, y, 1, fx.x, fx.y) } else { 1000 })); }
         }
         let places = self.learnt_places();
         for &(pi, px, py) in &places {
             if !near(px, py, fx.x, fx.y) { continue; }
-            for &k in &kinds { if self.expect[pi].get(key(k as KindIx, false)).is_some_and(|&e| e as i32 >= IGNORE_BELOW) && !ok_here(k, px, py) && judged_spot(k, px, py) { add.push((k as KindIx, px, py)); } }
+            for &k in &kinds { if self.expect[pi].get(key(k as KindIx, false)).is_some_and(|&e| e as i32 >= IGNORE_BELOW) && !ok_here(k, px, py) && judged_spot(k, px, py) { add.push((k as KindIx, px, py, if se { self.look_weight(px, py, pr, fx.x, fx.y) } else { 1000 })); } }
         }
         // (`Config::harm2`, (a): while a need is past the old cap, the place I stand at (by my own
         // map, `place_index_at`) stops counting as a source of it when I see nothing there that
@@ -3142,21 +3225,34 @@ impl<S: Store> Mind<S> {
             if let Some(pi) = self.place_index_at(fx.x, fx.y) {
                 let (px, py) = self.place_xy(pi);
                 let sees = !judge || seeing.sight > 0;
+                // (`Config::sight_empty`: by how much of the place's region I can see from here.)
+                let w = if se { self.look_weight(px, py, pr, fx.x, fx.y) } else { 1000 };
                 for &k in &kinds {
                     if self.need_for(&fx, k as KindIx) <= 1000 || !self.expect[pi].get(key(k as KindIx, false)).is_some_and(|&e| e as i32 >= IGNORE_BELOW) { continue; }
                     let there = |e: &Seen| e.kind as usize == k && place_of(e.x, e.y) == Some(pi);
-                    if sees && !s.seen.iter().any(|e| there(e) && (e.available || unclear(e.id))) { add.push((k as KindIx, px, py)); }
+                    if sees && !s.seen.iter().any(|e| there(e) && (e.available || unclear(e.id))) { add.push((k as KindIx, px, py, w)); }
                 }
             }
         }
         let fade = self.cfg.empty_fade.is_some();
-        for f in add {
+        if se { while self.empty_w.len() < self.found_empty.len() { self.empty_w.push(1000); } }
+        for (k8, ax, ay, w) in add {
+            let f = (k8, ax, ay);
+            if se && w <= 0 { continue; }
             if let Some(i) = self.found_empty.iter().position(|g| g.0 == f.0 && near(g.1, g.2, f.1, f.2)) {
+                // (`Config::sight_empty`: a look that tells less than the note does now leaves it
+                // as it is; one that tells as much or more renews it at its own weight, and
+                // teaches the half-life by that weight.)
+                if se {
+                    let now_w = if fade { self.note_doubt(i) * self.note_w(i) / 1000 } else { self.note_w(i) };
+                    if w < now_w { continue; }
+                    self.empty_w[i] = w as u16;
+                }
                 // (`Config::empty_fade`: seen empty again, the note is renewed; past its half-life,
                 // a lower bound on the regrowth.)
                 if fade {
                     let (t, band) = self.empty_at.get(i).copied().unwrap_or((self.fade_now, u8::MAX));
-                    if band == u8::MAX || self.season == u8::MAX || band == self.season { self.fade_learn(f.0 as usize, self.fade_now.saturating_sub(t), true); }
+                    if band == u8::MAX || self.season == u8::MAX || band == self.season { self.fade_learn_w(f.0 as usize, self.fade_now.saturating_sub(t), true, if se { w } else { 1000 }); }
                     while self.empty_at.len() <= i { self.empty_at.push((self.fade_now, self.season)); }
                     self.empty_at[i] = (self.fade_now, self.season);
                 }
@@ -3165,7 +3261,8 @@ impl<S: Store> Mind<S> {
             while self.empty_at.len() < self.found_empty.len() { self.empty_at.push((self.fade_now, u8::MAX)); }
             self.found_empty.push(f);
             self.empty_at.push((self.fade_now, self.season));
-            if self.found_empty.len() > EMPTY_KEEP { self.found_empty.remove(0); self.empty_at.remove(0); }
+            if se { self.empty_w.push(w as u16); }
+            if self.found_empty.len() > EMPTY_KEEP { self.found_empty.remove(0); self.empty_at.remove(0); if se { self.empty_w.remove(0); } }
         }
     }
 
@@ -3288,7 +3385,8 @@ impl<S: Store> Mind<S> {
         }
         // 12.37 (`Config::desperate`): a desperate need makes every place the mind expects its
         // object at a candidate, with a floor under its score.
-        let floors = if self.cfg.desperate { self.desperate_floors_for(s, &|n| act(n), top) } else { vec![] };
+        let floors_x = if self.cfg.desperate { self.desperate_floors_x(s, &|n| act(n), top) } else { vec![] };
+        let floors: Vec<(u32, i64, (i32, i32), u32)> = floors_x.iter().map(|x| (x.0, x.1, x.2, x.3)).collect();
         // (`Config::harm_walk`: a need past its old cap with no way known to meet it: nothing can be
         // done, so sleep is not barred by it.)
         let stuck = self.cfg.harm_walk && self.harmed(&fx) && floors.is_empty();
@@ -3445,6 +3543,10 @@ impl<S: Store> Mind<S> {
         if let Some(b) = best { if let Some(&(_, _, (tx, ty), want)) = floors.iter().find(|x| x.0 == b.0) {
             if (tx - fx.x).abs().max((ty - fx.y).abs()) > 1 && total(&b) >= WALK_AT && !keep_goal {
                 *walk_for = Some(want);
+                // (`Config::sight_empty`, (b): the doubted share of a need: a search round the least doubtful source.)
+                if floors_x.iter().any(|x| x.0 == b.0 && x.4) {
+                    return (Action::WalkTo { x: tx, y: ty }, format!("search round the least doubtful {} (desperate; score {})", name(b.0), total(&b)), scores);
+                }
                 return (Action::WalkTo { x: tx, y: ty }, format!("desperate: walk to {} (score {})", name(b.0), total(&b)), scores);
             }
         } }

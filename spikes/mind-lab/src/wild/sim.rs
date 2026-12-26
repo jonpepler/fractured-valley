@@ -174,7 +174,13 @@ pub struct Setup { pub cfg: S5Config, pub sight: bool, pub model: bool, pub brid
     /// both halved (`efhalf`, Sim tag `0xe2`): the seed-sensitivity arms. Each only with
     /// `emptyfade`, and each only when on, so `emptyfade`'s own pins stand. (Its learning, a
     /// running mean over 8 [U], is the same in every arm.)
-    pub efx2: bool, pub efhalf: bool }
+    pub efx2: bool, pub efhalf: bool,
+    /// The thirst trace (store `research/mind-lab/thirst-d5-trace.md`; `sightempty`,
+    /// `mind::Config::sight_empty`): empty is judged by what the body can see from where it stands
+    /// (a look in the dark counts for little, one that covers nothing notes nothing), and with
+    /// `emptyfade` doubt lowers a place, never the need. Turns on the minds' `seeing`. Sim tag
+    /// `0xef` (only when on; its state, each note's weight, is in the minds, saved with it).
+    pub sightempty: bool }
 /// `emptyfade`'s seeded half-lives of a found-empty note, [U]: water 3 days, food 7 days (berries
 /// come back in weeks; forage1's `RECHECK_DAYS` was 5), in mind ticks (a cell's felt time, 240 s:
 /// 360 a day). The mind learns its own from what it sees (a running mean over 8, [U]).
@@ -239,7 +245,7 @@ impl Setup {
     pub fn of(mode: &str) -> Setup {
         let mut y = YearSetup::new(0, 1);
         y.apply_mode(mode);
-        let mut s = Setup { cfg: y.cfg, sight: y.sight, model: y.model, bridge: BridgeCfg::default(), map: world::MAP, vcap: 10, per: None, wanderers: None, sw: world::Switches::default(), desperate: false, nostudy: false, rest: false, empty: false, judge: false, dark: false, rest2: false, fedsplit: false, rest3: false, cap: 0, know: Know::default(), bfire: false, bfasting: false, fast2: false, fast_from: FAST_FROM, fast3: false, mix: false, fast4: false, seen2: false, search2: false, want2: false, found2: false, maphold: false, walkonce: false, approachown: false, walkcell: false, pcap: 0, emptyfade: false, harmwalk: false, efx2: false, efhalf: false, foundwater: false };
+        let mut s = Setup { cfg: y.cfg, sight: y.sight, model: y.model, bridge: BridgeCfg::default(), map: world::MAP, vcap: 10, per: None, wanderers: None, sw: world::Switches::default(), desperate: false, nostudy: false, rest: false, empty: false, judge: false, dark: false, rest2: false, fedsplit: false, rest3: false, cap: 0, know: Know::default(), bfire: false, bfasting: false, fast2: false, fast_from: FAST_FROM, fast3: false, mix: false, fast4: false, seen2: false, search2: false, want2: false, found2: false, maphold: false, walkonce: false, approachown: false, walkcell: false, pcap: 0, emptyfade: false, harmwalk: false, efx2: false, efhalf: false, sightempty: false, foundwater: false };
         for part in mode.split('+') {
             let num = |p: &str| p[1..].parse::<usize>().ok();
             match part {
@@ -379,6 +385,7 @@ impl Setup {
                 "foundwater" => s.foundwater = true,
                 "efx2" => s.efx2 = true,
                 "efhalf" => s.efhalf = true,
+                "sightempty" => s.sightempty = true,
                 "stage2" => s.bridge.stage2 = true,
                 _ if part.strip_prefix("fastfrom").is_some_and(|x| x.parse::<u16>().is_ok_and(|d| d < 365)) => s.fast_from = part[8..].parse().unwrap(),
                 _ if part.strip_prefix("cap").is_some_and(|x| x.parse::<usize>().is_ok()) => s.cap = part[3..].parse().unwrap(),
@@ -426,7 +433,7 @@ impl Setup {
         // (`near3` is a part of the range rules for children, `range2` or `range3`, with `births`.)
         if !(s.sw.births && (s.sw.range2 || s.sw.range3)) { s.sw.near3 = false; }
         s.bridge.jobs = s.know.jobs;
-        s.bridge.seeing = s.judge || s.dark || s.seen2;
+        s.bridge.seeing = s.judge || s.dark || s.seen2 || s.sightempty;
         s
     }
 }
@@ -1402,6 +1409,8 @@ let mut sim = Sim { spec: spec.clone(), setup: s, w, folk, meas, home, cost: Cos
         // (`walkcell`, only when on; no state. Its tag, 0xed, as the store's
         // `research/mind-lab/tags.md` lists it.)
         if self.setup.walkcell { 0xedu8.hash(&mut h); }
+        // (`sightempty` 0xef: its state, each note's weight, is in the minds, under the same tag.)
+        if self.setup.sightempty { 0xefu8.hash(&mut h); }
         h.finish()
     }
 }
@@ -1958,6 +1967,7 @@ fn found(w: &World, s: &Setup, seed: u64, i: usize, uid: usize, home: &[u8], sta
     p.m.cfg.desperate_rest = s.rest;
     p.m.cfg.empty_fade = s.ef_seed();
     p.m.cfg.harm_walk = s.harmwalk;
+    p.m.cfg.sight_empty = s.sightempty;
     p.m.cfg.empty_memory = s.empty;
     p.m.cfg.judge_by_sight = s.judge;
     p.m.cfg.dark_no_evidence = s.dark;

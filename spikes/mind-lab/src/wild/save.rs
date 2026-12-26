@@ -268,6 +268,8 @@ impl Ck for Sim {
         // (`emptyfade`'s state in the minds, only for a mode that uses it: each note's tick and
         // season band, and the learnt half-lives. `found_empty` itself is saved with `empty`.)
         if self.setup.emptyfade { for v in self.folk.iter_mut() { v.p.m.empty_at.ck(c); v.p.m.fade_h.ck(c); } }
+        // (`sightempty`'s state in the minds, only for a mode that uses it: each note's weight.)
+        if self.setup.sightempty { for v in self.folk.iter_mut() { v.p.m.empty_w.ck(c); } }
     }
     fn blank() -> Option<Self> { None }
 }
