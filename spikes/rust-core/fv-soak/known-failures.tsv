@@ -55,3 +55,4 @@ moss_in_a_wind_does_not_burn_away_cool	native-only	(matches no soak failure)	WO2
 a_dig_does_not_keep_an_old_valley_in_fine_detail	native-only	(matches no soak failure)	WO27 (bug 69: fine detail round an old plant is never let go)	(in the test)	69	2026-12-25
 a_drop_does_not_boil_itself_down_to_absolute_zero	water_range	colder than any air on Earth	engine (bug 70: room for vapour is without limit at 0 K)	runs/host-p7/repros/2026-12-25-cold-puddle-seed6351452	70	2026-12-25
 a_thin_film_of_water_does_not_cool_in_jumps	water_unfrozen	below freezing|in warm air	engine (bug 71: heat leaves in lumps of 1.5 J, however little gives it off)	runs/host-p7/repros/2026-12-25-cold-puddle-seed6351452	71	2026-12-25
+a_twig_does_not_fall_asleep_in_one_stuck_under_it	deep_sleep	a piece fell asleep |into another	WO24 (bug 73: a piece stuck in the ground after its 60 pushes, another sleeps in it)	runs/host-p2/repros/2026-12-26-deep-sleep-x-seed5006755	73	2026-12-26

@@ -1317,3 +1317,62 @@ fn a_thin_film_of_water_does_not_cool_in_jumps() {
         last = now;
     }
 }
+
+/// Bug 73 (host p2 seed 5006755, after bug 58's fix): two twigs fallen from a
+/// birch. One is wedged in a narrow place, 12 to 24 mm into the ground; it
+/// has been pushed out 60 times, the most a piece may be (`PUSH_CAP`), so it
+/// is left there and never lies still. The other lies on it, waits its 32
+/// ticks for it to move off, and falls asleep 26 mm into it.
+#[test]
+fn a_twig_does_not_fall_asleep_in_one_stuck_under_it() {
+    play(r#"
+scene ground 8 24 24 804638
+rot 3600
+step 4
+rot 3600
+step 2
+plant hi34 hi14 birch
+grow 365
+step 4
+plant lo40 lo15 hazel
+step 3
+step 200
+step 2
+wind 2397 72
+step 2
+rot 7862400
+grow 91
+step 5
+rot 7862400
+grow 91
+grow 365
+step 2
+grow 30
+step 1
+step 20
+step 3
+plant hi5 lo0 hazel
+step 3
+rot 604800
+step 3
+rot 7862400
+grow 91
+step 2
+rot 7862400
+grow 91
+heat lo37 hi1 -1 500 60
+body hi1 hi30
+step 4
+step 20
+step 1
+plant lo32 hi37 spruce
+step 3
+body hi3 lo3
+step 3
+grow 365
+step 5
+wind 1256 -2424
+body lo22 lo0
+step 200
+"#);
+}
