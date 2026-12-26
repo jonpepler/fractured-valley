@@ -222,8 +222,12 @@ fn build() -> Tables {
             let c = c.max(-60.0);
             610.94 * libm::exp(17.625 * c / (c + 243.04)) // Pa
         };
-        // ideal gas: ρ = p·M/(R·T), M = 18.015 g/mol → g/m³ = mg/L; ×1000 for µg/L
-        (p * 18.015 / (R_GAS * (c + 273.15)) * 1000.0).round() as i64
+        // ideal gas: ρ = p·M/(R·T), M = 18.015 g/mol → g/m³ = mg/L; ×1000 for µg/L.
+        // Below −60 °C both are held at −60 °C's: divided by the real
+        // temperature, the entry at 0 K was unlimited, and a drop too small
+        // to pay for a tick's evaporation spent all its heat, as the "never
+        // past equilibrium" check let it (bug 70).
+        (p * 18.015 / (R_GAS * (c.max(-60.0) + 273.15)) * 1000.0).round() as i64
     }).collect();
     let sigma_t4 = (0..=MAX_K).map(|k| (SIGMA * libm::pow(k as f64, 4.0) * 1e6).round() as i64).collect();
     let bands: Vec<[u64; 4]> = (0..=MAX_K).map(|k| {
