@@ -33,7 +33,11 @@ enum Act {
 #[derive(Clone, Debug)]
 struct Run { mode: String, seed: u64, acts: Vec<Act> }
 
-fn r12() -> String { format!("once+sight+rh0+cons+free+grow+chores+small+v2+p8+w1+{R_PARTS}+{FIXES4}+{FIXES5}+arousal2+{FIXES6}+{FIXES7}+{FIXES8}+{FIXES9D}+{FIXES10B}+{FIXES15}+cap24+bfast") }
+/// The lab's R12.
+fn r12_base() -> String { format!("once+sight+rh0+cons+free+grow+chores+small+v2+p8+w1+{R_PARTS}+{FIXES4}+{FIXES5}+arousal2+{FIXES6}+{FIXES7}+{FIXES8}+{FIXES9D}+{FIXES10B}+{FIXES15}+cap24+bfast") }
+/// The people's recipe here: R12 with foraging from hunger's two parts (`emptyfade`, `harmwalk`),
+/// on by default for people after the 5-seed year (store `runs/windbody/`).
+fn r12() -> String { format!("{}+emptyfade+harmwalk", r12_base()) }
 
 fn generate(seed: u64) -> Run {
     let mut r = super::Rng(seed ^ 0x7e09_1e);
@@ -74,7 +78,7 @@ fn generate(seed: u64) -> Run {
     let ticks: u32 = acts.iter().map(|a| if let Act::Step(n) | Act::Dry(n) = a { *n } else { 0 }).sum();
     let fight = r.pick(&["", "aggr", "aggr", "aggr", "aggrnull", "aggrnorm0"]);
     if !fight.is_empty() {
-        if r.range(0, 1) == 0 && ticks < 1_500 { mode = mode.replacen(&r12(), &trial3(&format!("T3-{fight}")).unwrap(), 1) } else { mode += "+"; mode += fight }
+        if r.range(0, 1) == 0 && ticks < 1_500 { mode = mode.replacen(&r12_base(), &trial3(&format!("T3-{fight}")).unwrap(), 1) } else { mode += "+"; mode += fight }
         if r.range(0, 1) == 0 { acts.insert(1.min(acts.len()), Act::Feud) }
     }
     Run { mode, seed: village, acts }
