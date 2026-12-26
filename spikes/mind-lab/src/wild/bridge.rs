@@ -862,7 +862,7 @@ pub struct MentalExt19 { pub me: u32, pub lm: Vec<(Handle, u32)> }
 impl Hash for MentalExt19 {
     fn hash<H: std::hash::Hasher>(&self, h: &mut H) {
         if *self == MentalExt19::default() { return; }
-        0xf2u8.hash(h); self.me.hash(h); self.lm.hash(h);
+        0x0142u16.hash(h); self.me.hash(h); self.lm.hash(h);
     }
 }
 /// `MentalExt19`: a landmark's spread when known only from founding, a far sighting or hearsay: two

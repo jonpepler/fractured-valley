@@ -2,11 +2,12 @@
 //! Each day: the error between where a mind believes it is (`Mental::me`) and where its body is, in
 //! cells of its own map (the larger axis, unrounded), as the median and worst tenth over the living, sampled
 //! hourly; jumps of 2 cells or more in one tick; and person-hours at night (22:00-05:00) believing
-//! I am at my camp's cell when I am more than a cell from it ("thought I was home"). Then deaths by
-//! cause. usage: pos_error new:MODE:SEED DAYS
+//! I am at my camp's cell when I am more than a cell from it ("thought I was home"); and people
+//! more than two cells from camp at 23:00 ("out at night": a walk home that failed, or never
+//! began). Then deaths by cause. usage: pos_error new:MODE:SEED DAYS
 use fv_mind_lab::wild::bridge::{cell, CELL, ORIGIN};
 use fv_mind_lab::wild::sim::{expand_mode, Sim, Spec};
-use fv_mind_lab::wild::world::{DAY_S, TICK};
+use fv_mind_lab::wild::world::{Cause, DAY_S, TICK};
 fn main() {
     let a: Vec<String> = std::env::args().collect();
     let (m, seed) = a[1].strip_prefix("new:").unwrap().rsplit_once(':').unwrap();
@@ -21,8 +22,8 @@ fn main() {
     };
     let n0 = s.w.bodies.len();
     let mut prev: Vec<Option<(i64, i64)>> = vec![None; n0];
-    let (mut errs, mut jumps, mut home_wrong) = (Vec::<i64>::new(), 0u32, 0u32);
-    let mut tot = (0u64, 0u64);
+    let (mut errs, mut jumps, mut home_wrong, mut out) = (Vec::<i64>::new(), 0u32, 0u32, 0u32);
+    let mut tot = (0u64, 0u64, 0u64);
     let ticks = days * (DAY_S / TICK);
     let o0 = ORIGIN as i32;
     for _ in 0..ticks {
@@ -44,19 +45,23 @@ fn main() {
             prev[i] = Some(e);
             if hourly { errs.push(e.0.abs().max(e.1.abs())); }
             let (me, t) = ((cell(me.0), cell(me.1)), (cell(t.0), cell(t.1)));
+            if tod >= 23 * 3600 && tod < 23 * 3600 + TICK && (t.0 - o0).abs().max((t.1 - o0).abs()) > 2 { out += 1; }
             if hourly && night && me.0 == o0 && me.1 == o0 && (t.0 - o0).abs().max((t.1 - o0).abs()) > 1 { home_wrong += 1; }
         }
         if tod < TICK {
             errs.sort();
             let q = |f: usize| errs.get(errs.len() * f / 10).copied().unwrap_or(0) as f64 / CELL as f64;
-            tot.0 += jumps as u64; tot.1 += home_wrong as u64;
-            println!("day {} err_median {:.2} err_p90 {:.2} jumps2 {} home_wrong_h {}", s.w.day(), q(5), q(9), jumps, home_wrong);
-            errs.clear(); jumps = 0; home_wrong = 0;
+            tot.0 += jumps as u64; tot.1 += home_wrong as u64; tot.2 += out as u64;
+            println!("day {} err_median {:.2} err_p90 {:.2} jumps2 {} home_wrong_h {} out_night {}", s.w.day(), q(5), q(9), jumps, home_wrong, out);
+            errs.clear(); jumps = 0; home_wrong = 0; out = 0;
         }
     }
     let mut by: std::collections::BTreeMap<&str, u32> = Default::default();
-    const NAMES: [&str; 15] = ["cold", "hunger", "thirst", "fire", "predator", "old_age", "birth", "newborn", "ill_water", "ill_food", "ill_wound", "ill_contact", "ill_other", "accident", "violence"];
-    for d in s.w.ext3.deaths.iter() { *by.entry(NAMES.get(d.cause as usize).copied().unwrap_or("?")).or_default() += 1; }
-    println!("total jumps2 {} home_wrong_h {} deaths {:?}", tot.0, tot.1, by);
+    for d in s.w.ext3.deaths.iter() {
+        let c = Cause::ALL.get(d.cause as usize).map_or("?", |c| c.name());
+        *by.entry(c).or_default() += 1;
+        println!("death day {} slot {} {} age_d {}", d.day, d.slot, c, d.age);
+    }
+    println!("total jumps2 {} home_wrong_h {} out_night {} deaths {:?}", tot.0, tot.1, tot.2, by);
     println!("end day {} hash={:#018x}", s.w.day(), s.state_hash());
 }

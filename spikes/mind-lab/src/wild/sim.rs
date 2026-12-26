@@ -1399,9 +1399,9 @@ let mut sim = Sim { spec: spec.clone(), setup: s, w, folk, meas, home, cost: Cos
         // (The child's larder and day stages, each only when on, with its measures.)
         if self.setup.bridge.larder8 { 0x0104u16.hash(&mut h); self.xl8.hash(&mut h); }
         if self.setup.bridge.stage2 { 0x0105u16.hash(&mut h); self.xs2.hash(&mut h); }
-        // (`pilotweigh` 0x0106, `pilotmap` 0x0107; their state is each mind's `ext19`.)
-        if self.setup.bridge.pilotweigh { 0x0106u16.hash(&mut h); }
-        if self.setup.bridge.pilotmap { 0x0107u16.hash(&mut h); }
+        // (`pilotweigh` 0x0140, `pilotmap` 0x0141; their state is each mind's `ext19`.)
+        if self.setup.bridge.pilotweigh { 0x0140u16.hash(&mut h); }
+        if self.setup.bridge.pilotmap { 0x0141u16.hash(&mut h); }
         // (Foraging from hunger, each only when on: `emptyfade` 0xd5 (its state is in the minds,
         // Mind tag 0xdb) and `harmwalk` 0xda, and `emptyfade`'s seed arms `efx2` 0xdd and `efhalf`
         // 0xe2. 0xd0-0xd4 are provisioning's, 0xd6-0xd9 the long sims', 0xdf night fades'.)
