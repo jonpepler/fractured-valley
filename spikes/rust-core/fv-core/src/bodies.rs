@@ -1288,7 +1288,8 @@ impl Bodies {
                 let at = match self.pieces.iter().find(|o| o.handle == ob) {
                     Some(o) => {
                         let theirs = piece_boxes(self.physics.bodies[o.handle].position(), &o.cells, false);
-                        let pts: Vec<crate::support::P3> = mine.iter().flat_map(|a| theirs.iter().flat_map(move |t| crate::support::contacts(a, t))).map(|c| c.at).collect();
+                        // (Only boxes within 1 cm can touch: `near_box_pairs`.)
+                        let pts: Vec<crate::support::P3> = near_box_pairs(&mine, &theirs, crate::support::GAP_UM + 1_000).into_iter().flat_map(|(a, t)| crate::support::contacts(&mine[a], &theirs[t])).map(|c| c.at).collect();
                         if pts.is_empty() { com } else { core::array::from_fn(|k| (pts.iter().map(|q| q[k] as i128).sum::<i128>() / pts.len() as i128) as i64) }
                     }
                     None => com,
@@ -3118,6 +3119,37 @@ fn come_apart(at: &[[f32; 3]], dims: [i64; 3], free: &dyn Fn([i64; 3]) -> bool, 
     to
 }
 
+/// The pairs (index in `a`, index in `b`) of boxes whose extents come
+/// within `near` µm of each other, in order (by `a`, then `b`): every pair
+/// that can have a contact (`support::contacts` finds none further apart
+/// than 1 cm). Through a grid of `b`'s extents, so two big pieces cost
+/// about their boxes' count, not its square (bug 79).
+fn near_box_pairs(a: &[[crate::support::P3; 8]], b: &[[crate::support::P3; 8]], near: i64) -> Vec<(usize, usize)> {
+    let ends = |c: &[crate::support::P3; 8]| -> [[i64; 2]; 3] { core::array::from_fn(|k| [c.iter().map(|q| q[k]).min().unwrap(), c.iter().map(|q| q[k]).max().unwrap()]) };
+    let far: Vec<[[i64; 2]; 3]> = b.iter().map(ends).collect();
+    let step = (CELL_M as f64 * 1e6).round() as i64;
+    let mut grid: std::collections::HashMap<[i64; 3], Vec<usize>> = Default::default();
+    for (j, e) in far.iter().enumerate() {
+        for z in e[2][0].div_euclid(step)..=e[2][1].div_euclid(step) { for y in e[1][0].div_euclid(step)..=e[1][1].div_euclid(step) { for x in e[0][0].div_euclid(step)..=e[0][1].div_euclid(step) {
+            grid.entry([x, y, z]).or_default().push(j);
+        }}}
+    }
+    let mut out = Vec::new();
+    let mut found = Vec::new();
+    for (i, c) in a.iter().enumerate() {
+        let e = ends(c);
+        let (lo, hi): ([i64; 3], [i64; 3]) = (core::array::from_fn(|k| e[k][0] - near), core::array::from_fn(|k| e[k][1] + near));
+        found.clear();
+        for z in lo[2].div_euclid(step)..=hi[2].div_euclid(step) { for y in lo[1].div_euclid(step)..=hi[1].div_euclid(step) { for x in lo[0].div_euclid(step)..=hi[0].div_euclid(step) {
+            if let Some(js) = grid.get(&[x, y, z]) { found.extend_from_slice(js) }
+        }}}
+        found.sort_unstable();
+        found.dedup();
+        out.extend(found.iter().filter(|&&j| (0..3).all(|k| far[j][k][0] <= hi[k] && lo[k] <= far[j][k][1])).map(|&j| (i, j)));
+    }
+    out
+}
+
 /// The deepest any of boxes `a` is in any of boxes `b` (exact).
 fn depth_among(a: &[[crate::support::P3; 8]], b: &[[crate::support::P3; 8]]) -> crate::support::Depth {
     // (Boxes whose extents don't meet are not in each other: the quick look first.)
@@ -3411,5 +3443,48 @@ fn exchange(w: &mut World, p: &mut Piece, skip: &std::collections::BTreeSet<[usi
             gc.energy += e;
         }
         w.set(g[0], g[1], g[2], gc);
+    }
+}
+
+#[cfg(test)]
+mod near_box_tests {
+    use super::*;
+
+    /// A solid block of cells, `n` a side.
+    fn block(n: i32) -> Vec<([i32; 3], Cell)> {
+        let mut out = Vec::new();
+        for z in 0..n { for y in 0..n { for x in 0..n { out.push(([x, y, z], Cell::default())) } } }
+        out
+    }
+
+    /// For two blocks set against each other at many tilts and gaps, the
+    /// contacts found through `near_box_pairs` are every contact of every
+    /// pair of their boxes (bug 79: the same points, from far fewer pairs).
+    #[test]
+    fn near_pairs_miss_no_contact() {
+        let mut checked = 0;
+        let mut seed = 7u64;
+        let mut r = || { seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407); (seed >> 33) as f32 / (1u64 << 31) as f32 };
+        // Near the origin, far from it (where µm rounding is coarsest), and
+        // at negative coordinates (the grid's squares round down there);
+        // blocks of near and of very different size (a 1-cell block on a
+        // 6-cell one sits inside a single square of the other's grid).
+        for (o, na, nb) in [(1.0f32, 4, 3), (250.0, 4, 3), (-3.0, 4, 3), (1.0, 6, 1), (-250.0, 1, 6)] {
+        let (a, b) = (block(na), block(nb));
+        let top = na as f32 * CELL_M;
+        let before = checked;
+        for _ in 0..60 {
+            let pa = Pose::from_parts(Vector::new(o, o, o), Rotation::from_scaled_axis(Vector::new(r() - 0.5, r() - 0.5, r() - 0.5) * 0.6));
+            // Its top face, about touching (within ±1.5 cm) b's bottom.
+            let pb = Pose::from_parts(Vector::new(o + (r() - 0.5) * top, o + (r() - 0.5) * top, o + top + (r() - 0.5) * 0.03), Rotation::from_scaled_axis(Vector::new(r() - 0.5, r() - 0.5, r() - 0.5) * 0.3));
+            let (ma, mb) = (piece_boxes(&pa, &a, false), piece_boxes(&pb, &b, false));
+            let all: Vec<_> = ma.iter().flat_map(|x| mb.iter().flat_map(move |y| crate::support::contacts(x, y))).collect();
+            let near: Vec<_> = near_box_pairs(&ma, &mb, crate::support::GAP_UM + 1_000).into_iter().flat_map(|(i, j)| crate::support::contacts(&ma[i], &mb[j])).collect();
+            assert_eq!(all, near, "at {o} m, blocks of {na} and {nb}");
+            if !all.is_empty() { checked += 1 }
+        }
+        assert!(checked - before >= 15, "at {o} m, blocks of {na} and {nb}: only {} of 60 tilts touched", checked - before);
+        }
+        assert!(checked >= 100, "only {checked} of the tilts touched");
     }
 }

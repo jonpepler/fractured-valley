@@ -16,7 +16,7 @@ pub type P2 = [i64; 2];
 /// A point, µm.
 pub type P3 = [i64; 3];
 
-const GAP_UM: i64 = 10_000; // 1 cm
+pub const GAP_UM: i64 = 10_000; // 1 cm
 const MIN_AREA_UM2: i128 = 1_000_000; // 1 mm²: slivers of rounding dropped
 
 #[inline]
