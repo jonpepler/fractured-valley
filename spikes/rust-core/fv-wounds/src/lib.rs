@@ -183,9 +183,9 @@ fn weak_of(d: Depth) -> u32 { match d { Depth::Bruise => 40, Depth::Cut => 120, 
 /// A broken bone's figures.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct BreakFig {
-    /// Blood lost inside round a closed break, mL for 70 kg: the least and the most (a coin picks
-    /// between them, [`Wounds::add_break`]).
-    pub inside_ml: (u32, u32),
+    /// Blood lost inside round a closed break, mL for 70 kg: the least, the middle (half lose
+    /// less) and the most (a coin picks between them, [`Wounds::add_break`]).
+    pub inside_ml: [u32; 3],
     /// Days until the bone has knit (union).
     pub union_days: u32,
     /// Days until the limb bears weight or can be used again (no later than union).
@@ -204,26 +204,54 @@ pub struct BreakFig {
 /// with no splint or nail. The stable pelvis: "increasingly stable by 6 weeks, … securely healed by
 /// 3 months" (AO Surgery Reference, pelvic ring, stable, non-operative; read).
 ///
-/// Blood lost inside: the femur "up to 1.5 L" (Merck Manual Professional, femoral shaft fractures,
-/// 2025; read); measured, about 0.75 L before surgery (Lieurance et al., *J Orthop Trauma* 1992;
-/// 6: 175–9, read second-hand). The tibia's 0.5–1 L is a teaching figure seen only in summary
-/// (Orthobullets). The pelvis, humerus, forearm and ribs have no authoritative figure found [U].
-/// ATLS (10th ed.) gives per-bone figures, not yet read: these are to be checked against it.
+/// Blood lost inside, by the lead's rulings of 26 Dec 2026 on report R21 (store,
+/// `research/outsourced/R21-rulings.md`):
+/// - the femur: 741 mL on average before surgery, in 53 thighs broken alone (Lieurance et al.,
+///   *J Orthop Trauma* 1992; 6: 175–9, as another paper gives it; the abstract, read, has only the
+///   1,276 with surgery). The middle figure is set so that the average comes to that; the range is
+///   R21's, built by judgement [U];
+/// - the pelvis: of 229 unstable breaks in badly hurt people, a scan showed a pool of 100 mL or
+///   more in 56, 233 mL in the median (Möller et al. 2026, *Eur J Trauma Emerg Surg* 52: 92,
+///   abstract read). A scan misses what has soaked away and what comes later, so the middle here
+///   is more than that; it lies between R21's for a sound ring and for one broken apart, and the
+///   range takes in both [U]. Besides, an artery is torn now and then ([`TORN`]);
+/// - the rest: no measurement found, so the ranges they had [U].
 pub fn break_of(b: Bone) -> BreakFig {
     match b {
-        Bone::None => BreakFig { inside_ml: (0, 0), union_days: 1, use_days: 0, weak: 0 },
+        Bone::None => BreakFig { inside_ml: [0, 0, 0], union_days: 1, use_days: 0, weak: 0 },
         // [U] no adult figure found for the skull vault: taken as an arm's.
-        Bone::Skull => BreakFig { inside_ml: (0, 0), union_days: 84, use_days: 0, weak: 400 },
+        Bone::Skull => BreakFig { inside_ml: [0, 0, 0], union_days: 84, use_days: 0, weak: 400 },
         // 6–12 weeks (summary only, not authoritative); the bleeding inside [U].
-        Bone::Ribs => BreakFig { inside_ml: (0, 150), union_days: 84, use_days: 0, weak: 250 },
+        Bone::Ribs => BreakFig { inside_ml: [0, 75, 150], union_days: 84, use_days: 0, weak: 250 },
         // Bleeding inside [U]: sources conflict (0.2–1 L).
-        Bone::Humerus => BreakFig { inside_ml: (200, 800), union_days: 84, use_days: 42, weak: 300 },
+        Bone::Humerus => BreakFig { inside_ml: [200, 500, 800], union_days: 84, use_days: 42, weak: 300 },
         // Bleeding inside [U].
-        Bone::Forearm => BreakFig { inside_ml: (50, 250), union_days: 84, use_days: 42, weak: 250 },
-        // Bleeding inside [U]: only unattributed teaching pages (1–5 L); at its most it kills.
-        Bone::Pelvis => BreakFig { inside_ml: (500, 2500), union_days: 84, use_days: 42, weak: 600 },
-        Bone::Femur => BreakFig { inside_ml: (750, 1500), union_days: 168, use_days: 84, weak: 600 },
-        Bone::Tibia => BreakFig { inside_ml: (500, 1000), union_days: 168, use_days: 84, weak: 500 },
+        Bone::Forearm => BreakFig { inside_ml: [50, 150, 250], union_days: 84, use_days: 42, weak: 250 },
+        Bone::Pelvis => BreakFig { inside_ml: [50, 350, 1500], union_days: 84, use_days: 42, weak: 600 },
+        Bone::Femur => BreakFig { inside_ml: [400, 632, 1300], union_days: 168, use_days: 84, weak: 600 },
+        Bone::Tibia => BreakFig { inside_ml: [500, 750, 1000], union_days: 168, use_days: 84, weak: 500 },
+    }
+}
+/// How often a broken pelvis tears an artery, ‰, and what is then lost inside, mL [U] (the 1 to 5 L
+/// of teaching pages). An artery bled in 27 % of the 56 above: 15 of 229, 65 ‰, and those were the
+/// unstable ones; so a little less of all. To check it by: of 68 young soldiers with only the pelvis
+/// badly broken 4 came in in shock and none died, with hospital care (Gottfried et al. 2024, *Prehosp
+/// Emerg Care* 28: 589, abstract read). R21 puts deaths without it at 5 to 15 % [U]; here it is 3 to 5.
+pub const TORN: u32 = 50;
+const TORN_ML: [u32; 3] = [2_000, 3_000, 4_500];
+/// Between the least, the middle and the most of `f` by `x` in `0..=of`: half of all below the middle.
+fn between(f: [u32; 3], x: u32, of: u32) -> u64 {
+    let (x, of) = (2 * x as u64, of.max(1) as u64);
+    let (a, b, x) = if x <= of { (f[0], f[1], x) } else { (f[1], f[2], x - of) };
+    a as u64 + (b - a) as u64 * x / of
+}
+/// What a break of `bone` loses inside, mL, for a `coin` of 0..1000.
+fn break_ml(bone: Bone, coin: u32) -> u64 {
+    let (coin, whole) = (coin.min(999), 1000 - TORN);
+    match bone {
+        Bone::Pelvis if coin >= whole => between(TORN_ML, coin - whole, TORN - 1),
+        Bone::Pelvis => between(break_of(bone).inside_ml, coin, whole - 1),
+        _ => between(break_of(bone).inside_ml, coin, 999),
     }
 }
 /// The half-life of a break's bleeding inside, minutes [U: no source found for how fast; shaped so
@@ -269,18 +297,16 @@ impl Wounds {
 
     /// A broken bone (the caller decides that it broke, and whether it broke the skin). `coin`
     /// (0..1000) picks how much it bleeds inside, between the bone's least and most
-    /// ([`BreakFig::inside_ml`]); an open break loses as much again outside. Returns the wound.
+    /// ([`BreakFig::inside_ml`]), and whether a pelvis tears an artery ([`TORN`]);
+    /// an open break loses as much again outside. Returns the wound.
     ///
     /// Due before anything calls this (lead's review, 25 Dec; nothing breaks a bone yet):
-    /// - the blood lost inside from ATLS (10th ed.) or another primary source, for the femur, tibia
-    ///   and above all the pelvis, whose 2.5 L [U] decides whether someone dies ([`break_of`]);
     /// - an open break's outside bleeding can be bound (pressure and a dressing): `staunch`
     ///   should stop that half, and today stops nothing on a break;
     /// - small animals knit faster than people: a hare takes a man's days here.
     pub fn add_break(&mut self, cause: Cause, bone: Bone, open: bool, since: u32, coin: u32, mass_g: u32) -> Wound {
         let scale = size_scale(mass_g);
-        let (lo, hi) = break_of(bone).inside_ml;
-        let ml = lo as u64 + (hi - lo) as u64 * coin.min(999) as u64 / 999;
+        let ml = break_ml(bone, coin);
         // (A total of `ml` lost at a half-life of h minutes starts at ml · ln 2 / h mL/min.)
         let b0 = (ml * scale as u64 * 693_147 / (1_000_000 * BREAK_HL as u64)).min(MAX_RATE as u64 * scale as u64) as u32;
         let w = Wound { cause, site: bone.site(), depth: Depth::Break, vessel: false, b0, scale, age_s: 0, healed_s: 0, since, bone, open: open && bone != Bone::None };
@@ -760,20 +786,19 @@ mod tests {
     fn a_closed_break_bleeds_inside_and_an_open_one_outside_too() {
         let day = |a: &mut Wounds| { let (mut i, mut o, mut down, mut dead) = (0u64, 0u64, false, false); for _ in 0..(24 * 60) { let s = a.step(MAN, HUMAN, 60, 1000); i += s.inside_ul as u64; o += s.lost_ul as u64; down |= s.down; if s.dead { dead = true; break; } } (i / 1000, o / 1000, down, dead) };
         for bone in [Bone::Ribs, Bone::Humerus, Bone::Forearm, Bone::Pelvis, Bone::Femur, Bone::Tibia] {
-            let (_, hi) = break_of(bone).inside_ml;
+            let hi = break_of(bone).inside_ml[2];
             let mut a = Wounds::default();
-            a.add_break(Cause::Fall, bone, false, 0, 999, MAN);
+            a.add_break(Cause::Fall, bone, false, 0, if bone == Bone::Pelvis { 999 - TORN } else { 999 }, MAN);
             let (inside, out, _, dead) = day(&mut a);
             assert_eq!(out, 0, "{bone:?}: a closed break pours nothing out");
-            // (The running total against the table: all of it is lost within the day; the worst
-            // pelvis kills on the way, at half the blood.)
-            if dead { assert_eq!(bone, Bone::Pelvis); assert!(inside * 1000 / 4_900 >= DEAD_LOST as u64); continue; }
+            // (The running total against the table: all of it is lost within the day.)
+            assert!(!dead, "{bone:?}: no break kills but by a torn artery");
             assert!(inside.abs_diff(hi as u64) <= hi as u64 / 50 + 2, "{bone:?}: {inside} mL inside, table {hi}");
             assert!(!a.bleeding(), "{bone:?}: stopped within a day");
             let mut a = Wounds::default();
             a.add_break(Cause::Fall, bone, false, 0, 0, MAN);
             let (inside, _, _, _) = day(&mut a);
-            assert!(inside.abs_diff(break_of(bone).inside_ml.0 as u64) <= 2, "{bone:?}: the least, {inside} mL");
+            assert!(inside.abs_diff(break_of(bone).inside_ml[0] as u64) <= 2, "{bone:?}: the least, {inside} mL");
         }
         let mut a = Wounds::default();
         a.add_break(Cause::Fall, Bone::Tibia, true, 0, 0, MAN);
@@ -781,18 +806,36 @@ mod tests {
         assert!(inside.abs_diff(500) <= 2 && out.abs_diff(500) <= 2, "an open break loses as much again outside: {inside} in, {out} out");
         a.staunch(0);
         assert!(a.list[0].open, "a break can't be bound");
-        // The worst thigh alone loses its 1.5 L, close to the 30% that downs, and doesn't kill.
-        // With the worst shin as well (2.5 L, half a man's blood less what is made good meanwhile)
-        // he is down.
-        let mut a = Wounds::default();
-        a.add_break(Cause::Fall, Bone::Femur, false, 0, 999, MAN);
-        let (inside, _, _, dead) = day(&mut a);
-        assert!(!dead && inside >= 1_450, "the worst thigh: {inside} mL, not dead");
-        let mut a = Wounds::default();
-        a.add_break(Cause::Fall, Bone::Femur, false, 0, 999, MAN);
-        a.add_break(Cause::Fall, Bone::Tibia, false, 0, 999, MAN);
-        let (_, _, down, _) = day(&mut a);
-        assert!(down, "the worst thigh and shin: down");
+        // The worst thigh and shin, both open: 4.6 L, and he dies. Closed, they down him.
+        for (open, end) in [(false, (true, false)), (true, (true, true))] {
+            let mut a = Wounds::default();
+            a.add_break(Cause::Fall, Bone::Femur, open, 0, 999, MAN);
+            a.add_break(Cause::Fall, Bone::Tibia, open, 0, 999, MAN);
+            let (_, _, down, dead) = day(&mut a);
+            assert_eq!((down, dead), end, "the worst thigh and shin, open {open}");
+        }
+    }
+
+    /// What the bones' figures come to over every coin: a thigh loses 741 mL on average, as
+    /// measured; half of all broken pelvises lose about 400 mL or less inside, one in twenty tears
+    /// an artery, and only those kill, 3 to 5 in a hundred of all.
+    #[test]
+    fn breaks_bleed_as_much_as_was_measured() {
+        let all = |bone| (0..1000).map(|c| break_ml(bone, c)).collect::<Vec<_>>();
+        let mean = |v: &[u64]| v.iter().sum::<u64>() / v.len() as u64;
+        assert!(mean(&all(Bone::Femur)).abs_diff(741) <= 2, "{}", mean(&all(Bone::Femur)));
+        let p = all(Bone::Pelvis);
+        assert!(p.windows(2).all(|w| w[0] <= w[1]) && p[0] == 50 && p[499] <= 420 && p[949] == 1_500 && p[950] == 2_000 && p[999] == 4_500, "{} {}", p[499], p[949]);
+        let mut dead = 0;
+        for coin in 0..1000 {
+            let mut a = Wounds::default();
+            a.add_break(Cause::Fall, Bone::Pelvis, false, 0, coin, MAN);
+            let died = (0..24 * 60).any(|_| a.step(MAN, HUMAN, 60, 1000).dead);
+            assert!(!died || coin >= 1000 - TORN, "coin {coin}: died with no artery torn");
+            dead += died as u32;
+        }
+        eprintln!("{dead} of 1000 broken pelvises kill");
+        assert!((30..=TORN).contains(&dead), "{dead} of 1000 broken pelvises kill");
     }
 
     /// A broken skull knocks out for as long as a deep head wound, about 10 hours, though the bone
