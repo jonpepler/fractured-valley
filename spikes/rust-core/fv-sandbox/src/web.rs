@@ -154,6 +154,9 @@ impl Screen {
         let f = decode_frame(bytes).map_err(err)?;
         self.world = f.world;
         if let Some(p) = f.patch { self.blocks.apply(f.bricks, p) }
+        // The far land's sun shares as the view has them now (kept: a
+        // frame in between draws with the latest).
+        self.renderer.set_far_blend(f.blend);
         // A second view of the same tick (the view filling in between
         // ticks) replaces the last one, so a blend between ticks goes on.
         if self.next.as_ref().is_some_and(|n| n.tick == f.view.tick) { self.next = Some(f.view) } else { self.prev = self.next.replace(f.view) }

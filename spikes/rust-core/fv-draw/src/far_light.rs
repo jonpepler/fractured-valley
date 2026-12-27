@@ -31,8 +31,32 @@ pub const POROUS: u8 = 32;
 /// its open faces ([`PX`] …), and `key`, where it is in the world (fixed
 /// while it's there, whatever the view's turn: the exposure's sample is
 /// chosen by it).
+///
+/// The sun's share is its last three traces: `sun` the latest, `was` the
+/// one before, `older` the one before that, and `odd` whether the latest
+/// was traced in an odd-numbered sweep. The whole field is drawn moving
+/// from one sweep's shadows to the next together, by [`FarLight::blend`]
+/// (a sweep traces nearest the focus first, and drawing each trace as it
+/// came sent a front of new shadow across the land).
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
-pub struct Shares { pub sun: u8, pub sky: u8, pub moon: u8, pub faces: u8, pub key: u32 }
+pub struct Shares { pub sun: u8, pub was: u8, pub older: u8, pub odd: bool, pub sky: u8, pub moon: u8, pub faces: u8, pub key: u32 }
+
+impl Shares {
+    /// Shares with no history: each of the sun's traces the same.
+    pub fn new(sun: u8, sky: u8, moon: u8, faces: u8, key: u32) -> Shares { Shares { sun, was: sun, older: sun, odd: false, sky, moon, faces, key } }
+
+    /// The sun's share as drawn with `blend` ([`FarLight::blend`]).
+    pub fn sun_drawn(&self, blend: [f32; 2]) -> f32 {
+        let (from, to) = match blend[1] as i32 {
+            1 | 2 if self.odd == (blend[1] as i32 == 2) => (self.older, self.was),
+            1 | 2 => (self.was, self.sun),
+            _ => return share_of(self.sun),
+        };
+        let w = blend[0].clamp(0.0, 1.0);
+        // (As the shader's `mix`: exactly either trace at either end.)
+        share_of(from) * (1.0 - w) + share_of(to) * w
+    }
+}
 
 /// A share (0–1) in a byte, as its square root: fine near nothing (a deep
 /// shade's 1/65 000), to under 1 % near all.
@@ -131,6 +155,13 @@ pub struct FarLight {
     /// Moonlight on a face square to it, W/m²; the way toward the moon.
     pub moon: [f32; 3],
     pub to_moon: [f32; 3],
+    /// How the sun's shares are drawn ([`Shares::sun_drawn`]): `[w, k]`,
+    /// k 0 the latest trace (the default); 1 or 2 a sweep even or odd
+    /// under way (or due next), each share moved `w` (0 … 1, the same for
+    /// all) from the trace before the one it would show to that one: for
+    /// a share traced in that sweep, from the trace two before to the one
+    /// before; for one not yet, from the one before to its latest.
+    pub blend: [f32; 2],
 }
 
 /// The lowest sun or moon shadows are traced toward (0.3° up: the sine).
@@ -147,7 +178,7 @@ impl FarLight {
         let sum: f64 = (0..4).map(|k| b[k] * MOON_REFLECTANCE[k]).sum();
         let moon = [1, 2, 3].map(|k| (MOON_FIT * sky.moon_uw_m2 as f64 * 1e-6 * b[k] * MOON_REFLECTANCE[k] / sum.max(1e-9) * TINT[k - 1]) as f32);
         let to = |d: [i64; 3]| d.map(|v| -(v as f32) / 65536.0);
-        FarLight { sun, to_sun: to(sky.sun_dir), sky: SKY_BANDS.map(|k| k * s), moon, to_moon: to(sky.moon_dir) }
+        FarLight { sun, to_sun: to(sky.sun_dir), sky: SKY_BANDS.map(|k| k * s), moon, to_moon: to(sky.moon_dir), blend: [0.0; 2] }
     }
 
     /// The light on a far cell or block with open `faces` ([`PX`] …) that
@@ -168,15 +199,16 @@ impl FarLight {
     }
 
     /// [`FarLight::lit`] from shares as sent.
-    pub fn lit_q(&self, s: &Shares) -> [f32; 3] { self.lit(s.faces, share_of(s.sun), share_of(s.sky), share_of(s.moon)) }
+    pub fn lit_q(&self, s: &Shares) -> [f32; 3] { self.lit(s.faces, s.sun_drawn(self.blend), share_of(s.sky), share_of(s.moon)) }
 
-    /// For the shader (fv-render's `Far`, five vec4s, std140): sun (w: [`BOUNCE`]),
+    /// For the shader (fv-render's `Far`, six vec4s, std140): sun (w: [`BOUNCE`]),
     /// toward it (w: [`TUFT`]), sky times [`SKY_OPEN`] (w: what a tuft's top
     /// catches of the sun, [`tuft_catch`]), moon (w: of the moon), toward it (w:
-    /// [`SKY_OPEN_TUFT`] over [`SKY_OPEN`], for a tuft's sky).
-    pub fn gpu(&self) -> [[f32; 4]; 5] {
+    /// [`SKY_OPEN_TUFT`] over [`SKY_OPEN`], for a tuft's sky), and
+    /// [`FarLight::blend`] (x, y).
+    pub fn gpu(&self) -> [[f32; 4]; 6] {
         let v = |a: [f32; 3], w: f32| [a[0], a[1], a[2], w];
-        [v(self.sun, BOUNCE), v(self.to_sun, TUFT), v(self.sky.map(|s| s * SKY_OPEN), tuft_catch(self.to_sun, true)), v(self.moon, tuft_catch(self.to_moon, false)), v(self.to_moon, SKY_OPEN_TUFT / SKY_OPEN)]
+        [v(self.sun, BOUNCE), v(self.to_sun, TUFT), v(self.sky.map(|s| s * SKY_OPEN), tuft_catch(self.to_sun, true)), v(self.moon, tuft_catch(self.to_moon, false)), v(self.to_moon, SKY_OPEN_TUFT / SKY_OPEN), [self.blend[0], self.blend[1], 0.0, 0.0]]
     }
 
     /// Whether the moon (or the twilight in its channel) gives any light.
@@ -247,6 +279,28 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn a_sweeps_blend_draws_the_sun_share_between_two_traces() {
+        // Latest 200, before it 100, before that 50; traced in an odd sweep.
+        let s = Shares { sun: 200, was: 100, older: 50, odd: true, ..Shares::default() };
+        let mix = |a: u8, b: u8, w: f32| share_of(a) * (1.0 - w) + share_of(b) * w;
+        // None under way: the latest.
+        assert_eq!(s.sun_drawn([0.3, 0.0]), share_of(200));
+        // An odd sweep under way, this share traced in it: from the trace
+        // two before to the one before, by the same weight as all.
+        assert_eq!(s.sun_drawn([0.25, 2.0]), mix(50, 100, 0.25));
+        // An even one (this share's latest is the sweep before): from the
+        // one before to the latest; at the end, the latest.
+        assert_eq!(s.sun_drawn([0.25, 1.0]), mix(100, 200, 0.25));
+        assert_eq!(s.sun_drawn([1.0, 1.0]), share_of(200));
+        // No history: the share as before, at any blend.
+        let n = Shares::new(77, 1, 2, PZ, 9);
+        for b in [[0.0, 0.0], [0.5, 1.0], [0.5, 2.0], [1.0, 2.0]] { assert_eq!(n.sun_drawn(b), share_of(77)) }
+        // The shader's copy gets the blend.
+        let f = FarLight { blend: [0.25, 2.0], ..FarLight::of(&sky_at(30.0, 0)) };
+        assert_eq!(f.gpu()[5], [0.25, 2.0, 0.0, 0.0]);
     }
 
     #[test]

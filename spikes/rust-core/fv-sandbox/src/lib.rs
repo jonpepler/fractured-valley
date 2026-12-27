@@ -108,9 +108,10 @@ fn body(r: &mut Reader, parts: bool) -> Result<View, String> {
 /// (40 cm: `l` which eighth of its brick) as a valley frame carries it:
 /// its faces in the world's frame (`fv_wasm::valley::OPEN_PX` …),
 /// substance, char, what's left, how sparse (as [`ViewCell`]'s), the light
-/// on it (W/m² per band) and the open water on its top (mm).
+/// on it as shares (the sun's last three traces: `sun`, `was`, `older`;
+/// `fv_draw::far_light::Shares`) and the open water on its top (mm).
 #[derive(Copy, Clone, Debug, PartialEq)]
-pub struct PatchItem { pub l: u16, pub faces: u16, pub substance: u8, pub char: u8, pub left: u8, pub sparse: u8, pub sun: u8, pub sky: u8, pub moon: u8, pub water_mm: f32 }
+pub struct PatchItem { pub l: u16, pub faces: u16, pub substance: u8, pub char: u8, pub left: u8, pub sparse: u8, pub sun: u8, pub was: u8, pub older: u8, pub sky: u8, pub moon: u8, pub water_mm: f32 }
 
 /// [`PatchItem::faces`] bits (as fv-wasm's valley sets them).
 pub const OPEN_PX: u16 = 1;
@@ -129,22 +130,29 @@ pub const SKY: u16 = 2048;
 /// The valley's drawing that changed: its detail (cells on a side of what's
 /// drawn when zoomed so: 1 or 4), whether to drop all held first, and each
 /// changed brick's level (with [`DRAWN_40CM`] when it's drawn in 40 cm
-/// blocks, else 10 cm cells) and drawing now (empty: it draws nothing).
+/// blocks, else 10 cm cells, and [`TRACED_ODD`] when its sun's latest
+/// trace is an odd sweep's) and drawing now (empty: it draws nothing).
 #[derive(Clone, Debug, PartialEq)]
 pub struct Patch { pub detail: u8, pub reset: bool, pub bricks: Vec<(u32, u8, Vec<PatchItem>)> }
 
 /// What a worker sends each tick: the 10 cm part of the world (all of a
 /// small box; the refined bricks of a valley), the world's size (cells,
-/// and bricks for a valley), and what changed of a valley's drawing.
+/// and bricks for a valley), what changed of a valley's drawing, and how
+/// its far land's sun shares are drawn (for `Renderer::set_far_blend`;
+/// `[0, 0]`, the latest, for a whole box).
 pub struct Frame {
     pub view: View,
     pub world: [usize; 3],
     pub bricks: [usize; 3],
     pub patch: Option<Patch>,
+    pub blend: [f32; 2],
 }
 
 /// A brick's level byte with this bit: drawn in 40 cm blocks.
 pub const DRAWN_40CM: u8 = 0x80;
+/// A brick's level byte with this bit: its sun's latest trace is an odd
+/// sweep's (`fv_draw::far_light::Shares::odd`).
+pub const TRACED_ODD: u8 = 0x40;
 
 /// Light from 16 bits (fv-wasm's `valley::light_q`).
 pub fn light_of(q: u16) -> f32 { if q == 0 { 0.0 } else { (q as f32 / 2048.0 - 10.0).exp2() } }
@@ -163,19 +171,21 @@ pub fn of_half(h: u16) -> f32 {
     f32::from_bits(bits)
 }
 
-/// A frame from either form: `"FVV3"` (a whole box) or `"FVV6"` (a valley:
-/// world size in cells and bricks, the 10 cm part's corner and body, what
-/// changed of its drawing, the far land's light as shares). An `"FVV5"`
-/// valley (light per far cell) is refused, not misread.
+/// A frame from either form: `"FVV3"` (a whole box) or `"FVV7"` (a valley:
+/// world size in cells and bricks, the 10 cm part's corner and body, the
+/// far land's sun blend, what changed of its drawing, the far land's light
+/// as shares). An `"FVV5"` (light per far cell) or `"FVV6"` (one sun share)
+/// valley is refused, not misread.
 pub fn decode_frame(b: &[u8]) -> Result<Frame, String> {
     if b.get(..4) == Some(MAGIC) {
         let v = decode(b)?;
-        return Ok(Frame { world: [v.nx, v.ny, v.nz], bricks: [0; 3], view: v, patch: None });
+        return Ok(Frame { world: [v.nx, v.ny, v.nz], bricks: [0; 3], view: v, patch: None, blend: [0.0; 2] });
     }
     let mut r = Reader { b, at: 0 };
     match r.take(4)? {
-        b"FVV6" => {}
-        b"FVV5" => return Err("an older valley view (FVV5: far light per cell; this screen reads FVV6, far light as shares): the page and its worker are from different builds".into()),
+        b"FVV7" => {}
+        b"FVV5" => return Err("an older valley view (FVV5: far light per cell; this screen reads FVV7, far light as shares): the page and its worker are from different builds".into()),
+        b"FVV6" => return Err("an older valley view (FVV6: one sun share per far cell; this screen reads FVV7, the sun's last three): the page and its worker are from different builds".into()),
         _ => return Err("not a sandbox view".into()),
     }
     let world = [r.u32()? as usize, r.u32()? as usize, r.u32()? as usize];
@@ -191,6 +201,9 @@ pub fn decode_frame(b: &[u8]) -> Result<Frame, String> {
         let f = |i: usize| f32::from_le_bytes([h[i], h[i + 1], h[i + 2], h[i + 3]]);
         view.haze.push(fv_core::view::Haze { at: [u(0) as i32, u(2) as i32, u(4) as i32], soot: f(6), mist: f(10), light: [light_of(u(14)), light_of(u(16)), light_of(u(18))] });
     }
+    let w = r.take(4)?;
+    let blend = [f32::from_le_bytes([w[0], w[1], w[2], w[3]]), r.take(1)?[0] as f32];
+    if !(0.0..=1.0).contains(&blend[0]) || blend[1] > 2.0 { return Err("bad sun blend".into()) }
     let patch = match r.take(1)?[0] {
         0 => None,
         _ => {
@@ -209,12 +222,12 @@ pub fn decode_frame(b: &[u8]) -> Result<Frame, String> {
                 if m > per { return Err("too many drawn in a brick".into()) }
                 let mut ds = Vec::with_capacity(m);
                 for _ in 0..m {
-                    let h = r.take(13)?;
+                    let h = r.take(15)?;
                     let u = |i: usize| u16::from_le_bytes([h[i], h[i + 1]]);
                     let (l, faces) = (u(0), u(2));
                     if l as usize >= per { return Err("drawn outside its brick".into()) }
                     if (h[4] as usize) >= view.colours.len() { return Err("drawn of an unknown substance".into()) }
-                    ds.push(PatchItem { l, faces, substance: h[4], char: h[5], left: h[6], sparse: h[7], sun: h[8], sky: h[9], moon: h[10], water_mm: u(11) as f32 / 10.0 });
+                    ds.push(PatchItem { l, faces, substance: h[4], char: h[5], left: h[6], sparse: h[7], sun: h[8], was: h[9], older: h[10], sky: h[11], moon: h[12], water_mm: u(13) as f32 / 10.0 });
                 }
                 out.push((id, level, ds));
             }
@@ -222,7 +235,7 @@ pub fn decode_frame(b: &[u8]) -> Result<Frame, String> {
         }
     };
     if r.at != b.len() { return Err("trailing bytes in view".into()) }
-    Ok(Frame { view, world, bricks, patch })
+    Ok(Frame { view, world, bricks, patch, blend })
 }
 
 /// The screen's copy of a valley's drawing, kept up to date by patches:
@@ -298,7 +311,8 @@ impl Blocks {
             let b = id as usize;
             let k = [(b % nx) as i32 * 8, (b / nx % ny) as i32 * 8, (b / (nx * ny)) as i32 * 8];
             let s = if level & DRAWN_40CM != 0 { 4 } else { 1 };
-            let t = if tint { level_tint(level & !DRAWN_40CM) } else { [1.0; 3] };
+            let t = if tint { level_tint(level & !(DRAWN_40CM | TRACED_ODD)) } else { [1.0; 3] };
+            let odd = level & TRACED_ODD != 0;
             for d in ds {
                 let mut faces = 0;
                 if d.faces & ox != 0 { faces |= FACE_X }
@@ -314,7 +328,7 @@ impl Blocks {
                 let cell = ViewCell { kind, substance: d.substance, char: d.char, left: d.left, sparse: d.sparse, water_mm, ..ViewCell::default() };
                 out.push(Block { at: [x, y, at[2]], size: s as u8, faces, cell, tint: t });
                 let world_faces = (d.faces & 31) as u8 | if d.faces & IS_POROUS != 0 { fv_draw::far_light::POROUS } else { 0 };
-                far.push(fv_draw::far_light::Shares { sun: d.sun, sky: d.sky, moon: d.moon, faces: world_faces, key: id * 512 + d.l as u32 });
+                far.push(fv_draw::far_light::Shares { sun: d.sun, was: d.was, older: d.older, odd, sky: d.sky, moon: d.moon, faces: world_faces, key: id * 512 + d.l as u32 });
             }
         }
     }

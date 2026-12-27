@@ -50,7 +50,7 @@ fn a_fixed_sample_of_far_land_sets_the_exposure_as_all_of_it_would() {
         for (b, ds) in &held {
             let mut es = Vec::with_capacity(ds.len());
             for d in ds {
-                let s = Shares { sun: d.sun, sky: d.sky, moon: d.moon, faces: far_faces(d.faces), key: b * 512 + d.l as u32 };
+                let s = Shares { sun: d.sun, was: d.was, older: d.older, odd: false, sky: d.sky, moon: d.moon, faces: far_faces(d.faces), key: b * 512 + d.l as u32 };
                 let l: f32 = light.lit_q(&s).iter().sum();
                 if l > LIT_MIN { lit.push(l) }
                 if d.faces & OPEN_PZ != 0 { top.push(l) }

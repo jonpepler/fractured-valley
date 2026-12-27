@@ -36,7 +36,7 @@ fn main() {
     let nb = [w.nx / fv_core::world::B, w.ny / fv_core::world::B, w.nz / fv_core::world::B];
     let world = [w.nx, w.ny, w.nz];
     let (view, patch) = v.view(&sim);
-    let bytes = fv_wasm::valley::encode(&sim.world, nb, &view, patch.as_ref());
+    let bytes = fv_wasm::valley::encode(&sim.world, nb, &view, patch.as_ref(), [0.0; 2]);
     let mut blocks = Blocks::default();
     let f = decode_frame(&bytes).unwrap();
     blocks.apply(f.bricks, f.patch.unwrap());
@@ -84,7 +84,7 @@ fn main() {
         fill_most = fill_most.max(ms(t));
         fill_all += ms(t);
         let (view, patch) = v.view(&sim);
-        let bytes = fv_wasm::valley::encode(&sim.world, nb, &view, patch.as_ref());
+        let bytes = fv_wasm::valley::encode(&sim.world, nb, &view, patch.as_ref(), [0.0; 2]);
         worker_most = worker_most.max(ms(t));
         let t = Instant::now();
         let fr = decode_frame(&bytes).unwrap();

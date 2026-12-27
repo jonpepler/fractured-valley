@@ -545,9 +545,25 @@ fn cover_bump(v: VOut, p: vec2<i32>, q: vec2<i32>) -> CoverPx {
 
 // Far land lit by shares (lib.rs `far_sprite_light`): its light is the shares
 // times the sky now, as fv_draw::far_light::FarLight::lit sums it (keep in
-// step). `light.w` is −(1 + faces + 64 × wet): faces 1 +x, 2 −x, 4 +y,
-// 8 −y, 16 top, 32 porous; light.xyz the sun's, sky's and moon's shares
-// as sent (0 … 255, the square root of the share).
+// step). `light.w` is −(1 + faces + 64 × wet + 128 × odd): faces 1 +x,
+// 2 −x, 4 +y, 8 −y, 16 top, 32 porous; odd, the sun's latest trace an odd
+// sweep's; light.xyz the sun's, sky's and moon's shares as sent (0 … 255,
+// the square root of the share; x the sun's last three traces, latest +
+// 256 × the one before + 65 536 × the one before that).
+// The sun's share drawn (fv_draw::far_light::Shares::sun_drawn): the
+// whole field moved together from one sweep's traces to the next.
+fn far_sun(x: f32, odd: bool) -> f32 {
+    let q = u32(round(x));
+    let sun = f32(q & 255u) / 255.0;
+    let k = u32(round(g.far.blend.y));
+    if k == 0u { return sun * sun; }
+    let was = f32((q >> 8u) & 255u) / 255.0;
+    let older = f32((q >> 16u) & 255u) / 255.0;
+    var a = was;
+    var b = sun;
+    if odd == (k == 2u) { a = older; b = was; }
+    return mix(a * a, b * b, clamp(g.far.blend.x, 0.0, 1.0));
+}
 fn far_cos(d: vec3<f32>, faces: u32, k: f32) -> f32 {
     if d.z <= 0.0 { return 0.0; }
     if (faces & 32u) != 0u { return select(0.0, k, (faces & 16u) != 0u); }
@@ -558,9 +574,9 @@ fn far_cos(d: vec3<f32>, faces: u32, k: f32) -> f32 {
     return c;
 }
 
-fn far_lit(q: vec3<f32>, faces: u32) -> vec3<f32> {
-    let r = q / 255.0;
-    let s = r * r;
+fn far_lit(q: vec3<f32>, faces: u32, odd: bool) -> vec3<f32> {
+    let r = q.yz / 255.0;
+    let s = vec3<f32>(far_sun(q.x, odd), r * r);
     let f = g.far;
     let t = select(1.0, f.to_sun.w, (faces & 32u) != 0u);
     let bounce = f.sun.w;
@@ -604,7 +620,7 @@ fn vs_sprite(@builtin(vertex_index) vi: u32, inst: Inst) -> VOut {
     out.light = inst.light;
     if inst.light.w < 0.0 {
         let k = u32(round(-inst.light.w)) - 1u;
-        out.light = vec4<f32>(far_lit(inst.light.xyz, k & 63u), f32(k >> 6u));
+        out.light = vec4<f32>(far_lit(inst.light.xyz, k & 63u, (k & 128u) != 0u), f32((k >> 6u) & 1u));
     }
     out.glow = inst.glow;
     out.mirror = inst.mirror;

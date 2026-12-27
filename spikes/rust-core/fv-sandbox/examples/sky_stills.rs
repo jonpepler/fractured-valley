@@ -50,6 +50,7 @@ fn main() {
         let take = |s: &mut fv_wasm::sandbox::Sandbox, blocks: &mut Blocks, r: &mut fv_render::Renderer| {
             let f = decode_frame(&s.view()).unwrap();
             if let Some(p) = f.patch { blocks.apply(f.bricks, p) }
+            r.set_far_blend(f.blend);
             let (reset, ids) = blocks.take_changed();
             if reset { r.clear_block_groups() }
             for id in ids { let (mut b, mut far) = (Vec::new(), Vec::new()); blocks.turned_brick(id, f.world, false, 0, &mut b, &mut far); r.set_block_group_far(id, b, far) }

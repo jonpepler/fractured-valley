@@ -1254,7 +1254,7 @@ impl Sandbox {
         self.sim.sync();
         if let Some(valley) = self.valley.as_mut() {
             let (v, patch) = valley.view(&self.sim);
-            return crate::valley::encode(&self.sim.world, valley.nb, &v, patch.as_ref());
+            return crate::valley::encode(&self.sim.world, valley.nb, &v, patch.as_ref(), valley.far_blend());
         }
         let v = self.viewer.view_sim(&self.sim);
         view_wire::encode(&v)

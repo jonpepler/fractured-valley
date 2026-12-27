@@ -47,7 +47,7 @@ fn blocks() -> (View, Vec<Block>, Vec<Shares>) {
         cell.kind = if faces & 32 != 0 { POROUS } else { SOLID };
         cell.water_mm = 0.0;
         out.push(Block { at, size: 1, faces: FACE_X | FACE_Y | FACE_Z, cell, tint: [1.0; 3] });
-        far.push(Shares { sun: s(0), sky: s(1), moon: s(2), faces, key: k as u32 });
+        far.push(Shares::new(s(0), s(1), s(2), faces, k as u32));
         *c = ViewCell { kind: AIR, ..ViewCell::default() };
     }
     (view, out, far)
@@ -56,24 +56,44 @@ fn blocks() -> (View, Vec<Block>, Vec<Shares>) {
 #[test]
 fn the_shaders_far_light_draws_what_the_cpus_does() {
     let (view, blocks, far) = blocks();
+    compare(&view, &blocks, &far, [0.0; 2]);
+}
+
+/// The same with the sun's share moving between sweeps (WO28): each block
+/// given three traces and either sweep's parity, drawn part-way from one
+/// sweep's shadows to the next (`FarLight::blend`) and at either end.
+#[test]
+fn the_shaders_far_sun_blend_draws_what_the_cpus_does() {
+    let (view, blocks, mut far) = blocks();
+    let levels = [0.0f32, 0.03, 0.2, 0.5, 0.9, 1.0];
+    for (k, s) in far.iter_mut().enumerate() {
+        s.was = share_q(levels[k % levels.len()]);
+        s.older = share_q(levels[(k / 6 + 2) % levels.len()]);
+        s.odd = k / 3 % 2 == 1;
+    }
+    for blend in [[0.4, 2.0], [0.0, 1.0], [1.0, 1.0], [0.7, 0.0]] { compare(&view, &blocks, &far, blend) }
+}
+
+fn compare(view: &View, blocks: &[Block], far: &[Shares], blend: [f32; 2]) {
     assert!(blocks.len() > 62 * 7, "{} blocks", blocks.len());
     let cam = Camera { centre: [12, 12, 8], scale: 1 };
     for (what, sky) in [("noon", sky_at(60.0, 0)), ("dusk", sky_at(4.0, 0)), ("moon", sky_at(-20.0, 2_400))] {
-        let fl = far_light(&sky);
+        let fl = fv_draw::far_light::FarLight { blend, ..far_light(&sky) };
         // The CPU's light. (The valley sent it to 16 bits before, with none
         // below a thousandth of a W/m² a band: the moonlit ground lost that.)
-        let cpu: Vec<Block> = blocks.iter().zip(&far).map(|(b, s)| { let mut b = *b; b.cell.light = fl.lit_q(s); b }).collect();
+        let cpu: Vec<Block> = blocks.iter().zip(far).map(|(b, s)| { let mut b = *b; b.cell.light = fl.lit_q(s); b }).collect();
         // The brightest block shows as full brightness.
         let top = cpu.iter().map(|b| b.cell.light.iter().sum::<f32>()).fold(0.0, f32::max);
         let (mut a, mut b) = (Renderer::new_headless(200, 150).expect("a GPU adapter"), Renderer::new_headless(200, 150).expect("a GPU adapter"));
         for r in [&mut a, &mut b] { r.set_sky(&sky); r.exposure.fixed = Some(top) }
+        b.set_far_blend(blend);
         for (g, (chunk, shares)) in cpu.chunks(41).zip(far.chunks(41)).enumerate() {
             a.set_block_group(g as u32, chunk.to_vec());
             let mut plain = chunk.to_vec();
             for p in &mut plain { p.cell.light = [0.0; 3] }
             b.set_block_group_far(g as u32, plain, shares.to_vec());
         }
-        let (pa, pb) = (a.render(&view, &cam), b.render(&view, &cam));
+        let (pa, pb) = (a.render(view, &cam), b.render(view, &cam));
         assert_eq!(pa.len(), pb.len());
         let (mut same, mut lit, mut worst) = (0usize, 0usize, 0i32);
         for (x, y) in pa.chunks(4).zip(pb.chunks(4)) {
@@ -87,6 +107,7 @@ fn the_shaders_far_light_draws_what_the_cpus_does() {
             }
         }
         let n = pa.len() / 4;
+        let what = format!("{what}, blend {blend:?}");
         eprintln!("{what}: {same} of {n} pixels the same, {lit} lit; worst off by more than a step: {worst}");
         assert!(lit > n / 10, "{what}: too little lit to tell ({lit} of {n})");
         assert_eq!(worst, 0, "{what}: the shader's far light is off by more than one display step");

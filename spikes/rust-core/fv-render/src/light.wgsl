@@ -61,6 +61,9 @@ struct Far {
     // Moonlight (and the twilight) on a face square to it; toward the moon.
     moon: vec4<f32>,
     to_moon: vec4<f32>,
+    // How the sun's shares are drawn (FarLight::blend): x the weight, y 0
+    // (the latest trace), 1 or 2 (a sweep even or odd under way).
+    blend: vec4<f32>,
 };
 
 struct Globals {

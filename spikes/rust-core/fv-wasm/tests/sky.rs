@@ -394,3 +394,132 @@ fn twilight_sky_light_changes_by_less_than_a_twentieth_a_step() {
     }
     assert!(worst <= 0.05, "twilight's light steps by {:.0} % at once", worst * 100.0);
 }
+
+// ---- WO28: a sweep's new shadows move the whole field together ------------
+
+/// The screen's copy of a valley's drawing from its patches: each brick's
+/// cells or blocks, and whether its sun's latest trace is an odd sweep's.
+type Held = HashMap<u32, (bool, Vec<Drawn>)>;
+
+fn hold(p: Option<valley::Patch>, held: &mut Held) {
+    let Some(p) = p else { return };
+    if p.reset { held.clear() }
+    for (b, level, ds) in p.bricks { if ds.is_empty() { held.remove(&b); } else { held.insert(b, (level & valley::TRACED_ODD != 0, ds)); } }
+}
+
+/// The sun's share each held block is drawn with under `blend`, by brick
+/// and cell or block.
+fn drawn_suns(held: &Held, blend: [f32; 2]) -> HashMap<(u32, u16), f32> {
+    let mut out = HashMap::new();
+    for (b, (odd, ds)) in held {
+        for d in ds { out.insert((*b, d.l), fv_draw::far_light::Shares { sun: d.sun, was: d.was, older: d.older, odd: *odd, ..Default::default() }.sun_drawn(blend)); }
+    }
+    out
+}
+
+/// A clear sky with the sun `e` degrees up in the south-west.
+fn sun_at(e: f64) -> Sky {
+    let (u, h) = (e.to_radians().sin(), e.to_radians().cos());
+    Sky { sun_w_m2: (1000.0 * u.max(0.0).powf(0.6)) as i64, sun_dir: [-0.6 * h, -0.8 * h, -u].map(|x| (x * 65_536.0) as i64), sky_w_m2: (60.0 * u.max(0.0).sqrt()) as i64, ..Sky::NIGHT }
+}
+
+/// A valley drawn and settled with the sun at `e`, the screen's copy of
+/// it, and how many bricks it draws. (The clock is left still: the traces
+/// aim at the sun itself, not ahead, so they match a fresh drawing.)
+fn settled_valley(e: f64) -> (fv_core::sim::Sim, valley::Valley, Held, usize) {
+    let (mut sim, mut v) = valley::build(20, 7);
+    v.set_detail(DETAIL_40CM);
+    v.budget_ms = 0.0;
+    sim.sky = sun_at(e);
+    let mut held = Held::new();
+    while v.unsummarised() + v.shadows_left() > 0 { hold(v.view(&sim).1, &mut held); v.fill(&sim, 1e9) }
+    for _ in 0..valley::SETTLE_VIEWS as usize + 1 { hold(v.view(&sim).1, &mut held) }
+    let n = held.len();
+    (sim, v, held, n)
+}
+
+#[test]
+fn a_sweeps_new_shadows_move_all_the_far_land_together() {
+    let (mut sim, mut v, mut held, bricks) = settled_valley(12.0);
+    // Two sweeps, the sun 3° lower before each: the first's traces are
+    // drawn moving in while the second runs, a few bricks a view.
+    let per_view = bricks.div_ceil(40).max(1);
+    let mut e = 12.0;
+    let mut fractions = Vec::new();
+    for sweep in 0..2 {
+        e -= 3.0;
+        sim.sky = sun_at(e);
+        hold(v.view(&sim).1, &mut held);
+        assert!(v.shadows_left() > 0, "a sweep starts");
+        let start = drawn_suns(&held, v.far_blend());
+        let which = v.far_blend()[1];
+        let mut views = Vec::new();
+        while v.shadows_left() > 0 {
+            for _ in 0..per_view { v.fill(&sim, 0.0) }
+            hold(v.view(&sim).1, &mut held);
+            // (The view once it's done eases on toward the next.)
+            if v.far_blend()[1] == which { views.push((drawn_suns(&held, v.far_blend()), v.shadows_left())) }
+        }
+        // Where the sweep takes the drawing.
+        let end = drawn_suns(&held, [1.0, which]);
+        if sweep == 0 { continue }
+        // Blocks whose shadow moved between the sweeps, the nearest the
+        // focus and the farthest among them.
+        let moved: Vec<(u32, u16)> = start.keys().filter(|k| end.get(k).is_some_and(|b| (b - start[k]).abs() > 0.05)).copied().collect();
+        assert!(moved.len() > 20, "only {} blocks' shadows moved", moved.len());
+        let nb = v.nb;
+        let dist = |b: u32| { let (x, y) = ((b as usize % nb[0]) as i64 - v.focus[0] as i64, (b as usize / nb[0] % nb[1]) as i64 - v.focus[1] as i64); x * x + y * y };
+        let near = *moved.iter().min_by_key(|k| dist(k.0)).unwrap();
+        let far = *moved.iter().max_by_key(|k| dist(k.0)).unwrap();
+        assert!(dist(far.0) > dist(near.0) + 4, "the moved blocks are all as far from the focus");
+        for (now, left) in &views {
+            let f = |k: &(u32, u16)| (now[k] - start[k]) / (end[k] - start[k]);
+            let (fn_, ff) = (f(&near), f(&far));
+            // Every moved block by the same fraction, not only these two.
+            let (lo, hi) = moved.iter().map(f).fold((f32::MAX, f32::MIN), |a, x| (a.0.min(x), a.1.max(x)));
+            assert!(hi - lo < 1e-3, "{left} bricks left: blocks moved from {lo:.4} to {hi:.4} of the way (near {fn_:.4}, far {ff:.4})");
+            fractions.push(fn_);
+        }
+    }
+    // The fraction rose from none to all over the sweep, in steps.
+    assert!(fractions.windows(2).all(|w| w[1] >= w[0] - 1e-6), "the drawing went back: {fractions:?}");
+    assert!(fractions.len() > 5 && fractions[0] < 0.3 && *fractions.last().unwrap() > 0.9, "{fractions:?}");
+}
+
+#[test]
+fn a_finished_sweep_settles_to_its_new_trace() {
+    let (mut sim, mut v, mut held, _) = settled_valley(12.0);
+    for e in [9.0, 6.0] {
+        sim.sky = sun_at(e);
+        hold(v.view(&sim).1, &mut held);
+        assert!(v.shadows_left() > 0, "a sweep starts");
+        while v.unsummarised() + v.shadows_left() > 0 { v.fill(&sim, 1e9); hold(v.view(&sim).1, &mut held) }
+    }
+    // Paused (the sun still): the drawing eases to the last sweep's
+    // shadows, then is exactly a fresh trace's.
+    let mut was = drawn_suns(&held, v.far_blend());
+    for i in 0..valley::SETTLE_VIEWS as usize + 1 {
+        hold(v.view(&sim).1, &mut held);
+        let now = drawn_suns(&held, v.far_blend());
+        let step = now.iter().map(|(k, s)| (s - was[k]).abs()).fold(0.0f32, f32::max);
+        assert!(step < 0.5, "view {i}: a block's sun share jumped {step}");
+        was = now;
+    }
+    assert_eq!(v.far_blend()[0], 1.0);
+    let fresh: HashMap<(u32, u16), u8> = v.reference(&sim).into_iter().map(|(b, _, d)| ((b, d.l), d.sun)).collect();
+    let drawn = drawn_suns(&held, v.far_blend());
+    assert_eq!(drawn.len(), fresh.len());
+    for (k, s) in &drawn { assert_eq!(*s, share_of(fresh[k]), "block {k:?}") }
+}
+
+#[test]
+fn no_sweep_draws_the_far_sun_as_before() {
+    // A fresh drawing has no history: every block its latest share, at
+    // whatever blend the view gives (and with none).
+    let (_, v, held, _) = settled_valley(30.0);
+    assert_eq!(v.far_blend()[0], 1.0);
+    for blend in [v.far_blend(), [0.0, 0.0], [0.0, 1.0], [0.5, 2.0]] {
+        let drawn = drawn_suns(&held, blend);
+        for (b, (_, ds)) in &held { for d in ds { assert_eq!(drawn[&(*b, d.l)], share_of(d.sun)) } }
+    }
+}

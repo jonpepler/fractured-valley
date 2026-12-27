@@ -452,7 +452,7 @@ struct Globals {
     /// The light pass: colours from the sun's height (light.wgsl `Look`).
     look: look::Look,
     /// The sky's light on far land lit by shares (light.wgsl `Far`).
-    far: [[f32; 4]; 5],
+    far: [[f32; 4]; 6],
 }
 
 /// The sprites of one frame, sorted into the passes that draw them.
@@ -611,6 +611,8 @@ pub struct Renderer {
     uploaded: Option<u64>,
     /// The sim's sky, which the picture's colours follow ([`Renderer::set_sky`]).
     sky: Sky,
+    /// How the far land's sun shares are drawn (`fv_draw::far_light::FarLight::blend`).
+    far_blend: [f32; 2],
     /// Draws the sky behind the world.
     sky_pipe: wgpu::RenderPipeline,
 }
@@ -799,7 +801,7 @@ impl Renderer {
             block_pipe, tuft_pipe, twig_pipe, smoke_pipe, flame_pipe, composite_pipe, bloom_across_pipe, bloom_down_pipe,
             native: None, instances: None, block_cache: None, block_groups: None, world_box: None, target: None, current_exposure: None, current_day: 1.0, current_middle: None, last_tick: 0,
             exposure: Exposure::default(), grade: Grade::default(), light_curve: 0.6, sky_light_w_m2: None, stats: Stats::default(), living: fv_draw::Living::default(), time_offset_s: 0.0, figures, min_figure_px: 3.0, figure_look: FigureLook::default(), figure_radii: Default::default(), hold_poses: false, frame_key: None, frame_cache: None, uploaded: None,
-            sky: Sky::afternoon(), sky_pipe,
+            sky: Sky::afternoon(), far_blend: [0.0; 2], sky_pipe,
         }
     }
 
@@ -934,6 +936,15 @@ impl Renderer {
     /// afternoon ([`Sky::afternoon`]).
     pub fn set_sky(&mut self, sky: &Sky) { self.sky = *sky }
 
+    /// How far land's sun shares are drawn, as the valley's view sends it
+    /// (`fv_draw::far_light::FarLight::blend`: the whole field moving from
+    /// one sweep of its shadows to the next together). Kept until set
+    /// again; never set, each share's latest trace.
+    pub fn set_far_blend(&mut self, blend: [f32; 2]) { self.far_blend = blend }
+
+    /// The light far land is drawn with: the sky's, and the blend.
+    fn far(&self) -> fv_draw::far_light::FarLight { fv_draw::far_light::FarLight { blend: self.far_blend, ..far_light(&self.sky) } }
+
     /// The sky the colours follow (see [`Renderer::set_sky`]).
     pub fn sky(&self) -> &Sky { &self.sky }
 
@@ -984,7 +995,7 @@ impl Renderer {
         let globals = Globals {
             origin: [0; 2], native_size: [self.width, self.height], out_size: [self.width, self.height], scale: 1, tick: 0,
             inv_exposure: 1.0, day: 1.0 - look::nightness(sky), depth_div: 1.0, encode_srgb: !self.out_format.has_srgb_suffix() as u32,
-            outline: [0.0; 4], light_curve: self.light_curve, depth_off: 0.0, section: [0; 2], wind: [0.0; 4], look, far: far_light(sky).gpu(),
+            outline: [0.0; 4], light_curve: self.light_curve, depth_off: 0.0, section: [0; 2], wind: [0.0; 4], look, far: fv_draw::far_light::FarLight { blend: self.far_blend, ..far_light(sky) }.gpu(),
         };
         self.queue.write_buffer(&self.globals, 0, bytemuck::bytes_of(&globals));
         let views = [&colour, &flames, &bloom].map(|t| t.create_view(&Default::default()));
@@ -1158,7 +1169,7 @@ impl Renderer {
                 let t = (view.tick % 72_000) as f32 * TICK_SECONDS + self.time_offset_s;
                 if self.wind_speed() > 0.0 { [w.xy[0], w.xy[1], w.gust.clamp(0.0, 1.0), t] } else { [0.0; 4] }
             },
-            far: far_light(&self.sky).gpu(),
+            far: self.far().gpu(),
         };
         self.queue.write_buffer(&self.globals, 0, bytemuck::bytes_of(&globals));
 
@@ -1420,7 +1431,7 @@ impl Renderer {
         };
         // Far blocks lit by shares: a fixed sample of them, lit by the sky
         // now, each counting for the blocks it stands for (far_sample.rs).
-        let far = self.block_groups.as_ref().filter(|g| !g.far.is_empty()).map(|g| g.far.lights(&far_light(&self.sky), LIT_MIN));
+        let far = self.block_groups.as_ref().filter(|g| !g.far.is_empty()).map(|g| g.far.lights(&self.far(), LIT_MIN));
         let pick = |samples: &[f32], sorted: &[f32], sample: Option<&Vec<f32>>, q: f32| match (sample, &far) {
             (Some(s), Some(f)) => far_sample::percentile_mixed(samples, sorted, s, f.weight, q),
             _ => percentile_with(samples, sorted, q),
@@ -2386,11 +2397,14 @@ impl BlockGroups {
     }
 }
 
-/// A far block's `Sprite::light`: its shares as sent, and its faces and
-/// whether it's wet in w, below 0 (shader.wgsl `far_lit`): the shader
-/// lights it with the sky each frame.
+/// A far block's `Sprite::light`: its shares as sent (x the sun's three
+/// traces, latest + 256 × the one before + 65 536 × the one before that,
+/// exact in an f32), and its faces, whether it's wet and whether its
+/// latest trace is an odd sweep's in w, below 0 (shader.wgsl `far_lit`):
+/// the shader lights it with the sky each frame.
 fn far_sprite_light(s: &fv_draw::far_light::Shares, wet: bool) -> [f32; 4] {
-    [s.sun as f32, s.sky as f32, s.moon as f32, -(1.0 + (s.faces & 63) as f32 + if wet { 64.0 } else { 0.0 })]
+    let sun = s.sun as u32 + 256 * s.was as u32 + 65_536 * s.older as u32;
+    [sun as f32, s.sky as f32, s.moon as f32, -(1.0 + (s.faces & 63) as f32 + if wet { 64.0 } else { 0.0 } + if s.odd { 128.0 } else { 0.0 })]
 }
 
 /// The far land's light from the sim's `sky` (`fv_draw::far_light`).

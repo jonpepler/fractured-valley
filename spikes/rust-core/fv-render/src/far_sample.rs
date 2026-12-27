@@ -136,7 +136,7 @@ mod tests {
 
     #[test]
     fn the_sample_is_nested_and_steady() {
-        let shares = |key: u32| Shares { sun: 200, sky: 100, moon: 0, faces: 16, key };
+        let shares = |key: u32| Shares::new(200, 100, 0, 16, key);
         let mut s = FarSample::default();
         for g in 0..40u32 { s.set(g, (0..500).map(|l| Entry::new(shares(g * 512 + l), l % 2 == 0)).collect()) }
         let f = FarLight { sun: [100.0; 3], to_sun: [0.0, 0.0, 1.0], sky: [10.0; 3], ..Default::default() };

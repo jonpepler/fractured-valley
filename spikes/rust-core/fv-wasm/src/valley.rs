@@ -70,6 +70,9 @@ pub const DETAIL_40CM: u8 = BLOCK as u8;
 /// In a [`Patch`], a brick's level with this bit set: drawn at 40 cm
 /// (blocks), else at 10 cm (cells).
 pub const DRAWN_40CM: u8 = 0x80;
+/// A patched brick's level carries this when its sun's latest trace is an
+/// odd-numbered sweep's ([`Valley::far_blend`]).
+pub const TRACED_ODD: u8 = 0x40;
 
 /// The share of the sky a solid's open side takes when its top is shut (a
 /// cliff's face, far land): half, as a wall sees half the sky, as far as
@@ -132,8 +135,12 @@ const UNKNOWN: u8 = u8::MAX;
 /// ([`QuietLight::lit`]), so it follows the sky in the frame the sky
 /// changes; `sun` and `moon` are traced toward the sun and moon as they
 /// were when the brick was last drawn, kept up by a sweep as they move.
+/// `was` and `older` are the sun's share as the two traces before `sun`
+/// gave it (view only): the screen draws the whole field moving from one
+/// sweep's shadows to the next together ([`Valley::far_blend`]), not each
+/// brick as its trace comes.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
-pub struct Drawn { pub l: u16, pub faces: u16, pub substance: u8, pub char: u8, pub left: u8, pub sparse: u8, pub water: u16, pub sun: u8, pub sky: u8, pub moon: u8 }
+pub struct Drawn { pub l: u16, pub faces: u16, pub substance: u8, pub char: u8, pub left: u8, pub sparse: u8, pub water: u16, pub sun: u8, pub was: u8, pub older: u8, pub sky: u8, pub moon: u8 }
 
 pub use fv_draw::far_light::{share_of, share_q};
 
@@ -160,6 +167,9 @@ const SWEEP_COS: f32 = 0.999_847_7;
 /// The sun more than this far (10°) from where it was at the last change
 /// of the sky is a jump of the clock or a new sky, not its turning.
 const JUMP_COS: f32 = 0.984_807_7;
+/// Views over which the drawing eases to the latest sweep's shadows once
+/// no sweep runs ([`Valley::far_blend`]).
+pub const SETTLE_VIEWS: f32 = 8.0;
 
 /// Light (W/m²) to 16 bits: 2048 steps a doubling from 1/1024 W/m² (0:
 /// none), so a drawn cell's light compares exactly.
@@ -321,6 +331,13 @@ pub struct Valley {
     /// [`Valley::shadow_lag`]).
     sweeps: u32,
     traced: HashMap<u32, (u32, [f32; 3])>,
+    /// How far the drawing has moved from one sweep's shadows to the next
+    /// ([`Valley::far_blend`], view only): the bricks in the sweep under
+    /// way when it began, the weight it began at, and the weight since the
+    /// last ended (it eases to 1 while no sweep runs).
+    sweep_n: usize,
+    blend_from: f32,
+    settle: f32,
     /// Aiming ahead: how fast the way toward the sun turns (per tick, as
     /// the sky has gone), from where and when it was last seen; how many
     /// ticks the last sweep took, and when this one began (none: none
@@ -451,7 +468,7 @@ impl Valley {
             nb, detail: DETAIL_10CM, level: vec![UNKNOWN; bricks], looks: RefCell::new(vec![None; bricks]), span, top,
             todo: (0..(nb[0] * nb[1]) as u32).collect(), focus, sorted_for: [i32::MIN; 2], resident: Vec::new(), marked: Vec::new(), sig: HashMap::new(),
             src, slot: vec![u32::MAX; bricks], was_res: vec![false; bricks], codes: RefCell::new(vec![None; bricks]), drawn: HashMap::new(), dirty: BTreeSet::new(), changed: BTreeSet::new(), reset: true,
-            light: quiet_light(&sky), sky, shadows: Vec::new(), shadows_for: [i32::MIN; 2], swept: { let l = quiet_light(&sky); [if l.to_sun[2] > -0.17 { toward(l.to_sun) } else { [0.0; 3] }, if l.has_moon() { toward(l.to_moon) } else { [0.0, 0.0, 1.0] }] }, pending: Vec::new(), water, budget_ms: 12.0, took_ms: [0.0; 3], step_ms: 0.0, sweeps: 0, traced: HashMap::new(), sun_rate: [0.0; 3], sun_seen: ([0.0; 3], 0), sweep_ticks: 0, sweep_began: None, draws: 0,
+            light: quiet_light(&sky), sky, shadows: Vec::new(), shadows_for: [i32::MIN; 2], swept: { let l = quiet_light(&sky); [if l.to_sun[2] > -0.17 { toward(l.to_sun) } else { [0.0; 3] }, if l.has_moon() { toward(l.to_moon) } else { [0.0, 0.0, 1.0] }] }, pending: Vec::new(), water, budget_ms: 12.0, took_ms: [0.0; 3], step_ms: 0.0, sweeps: 0, traced: HashMap::new(), sweep_n: 0, blend_from: 1.0, settle: 1.0, sun_rate: [0.0; 3], sun_seen: ([0.0; 3], 0), sweep_ticks: 0, sweep_began: None, draws: 0,
             screen: None, shown: vec![true; nb[0] * nb[1]], drawn_at: vec![0; bricks], later: BTreeSet::new(), pass: PASS,
         }
     }
@@ -821,7 +838,8 @@ impl Valley {
         }
         let (sun, sky, moon) = self.shares_at(sim, x, y, z, faces, me);
         if sky >= 0.999 { faces |= SKY }
-        Some(Drawn { l: 0, faces, substance: me & SUBSTANCE_BITS, char, left, sparse, water: (water_mm * 10.0).min(65535.0) as u16, sun: share_q(sun), sky: share_q(sky), moon: share_q(moon) })
+        let sun = share_q(sun);
+        Some(Drawn { l: 0, faces, substance: me & SUBSTANCE_BITS, char, left, sparse, water: (water_mm * 10.0).min(65535.0) as u16, sun, was: sun, older: sun, sky: share_q(sky), moon: share_q(moon) })
     }
 
     /// The quiet light on box cell (x, y, z) with open `faces`, and how
@@ -953,7 +971,8 @@ impl Valley {
             };
             let to_moon = toward(self.light.to_moon);
             let moon = if !self.light.has_moon() || to_moon == [0.0, 0.0, 1.0] { sky } else { share(to_moon) };
-            out.push(Drawn { l: q as u16, faces, substance: lk.substance, char: 0, left: 255, sparse: 0, water: 0, sun: share_q(share(self.sun_toward())), sky: share_q(sky), moon: share_q(moon) });
+            let sun = share_q(share(self.sun_toward()));
+            out.push(Drawn { l: q as u16, faces, substance: lk.substance, char: 0, left: 255, sparse: 0, water: 0, sun, was: sun, older: sun, sky: share_q(sky), moon: share_q(moon) });
         }
         out
     }
@@ -1008,6 +1027,27 @@ impl Valley {
 
     /// Drawn bricks the shadows' sweep has still to trace toward the sun.
     pub fn shadows_left(&self) -> usize { self.shadows.len() }
+
+    /// How the screen draws the far land's sun shares
+    /// (`fv_draw::far_light::FarLight::blend`): `[w, k]`, k 1 or 2 for the
+    /// sweep under way (or due next) even or odd. The drawing lags a sweep:
+    /// while one runs, every brick moves by the same weight `w` (the
+    /// sweep's progress) from the shadows of the sweep two before to those
+    /// of the one before, so the whole field turns together and no front
+    /// crosses it; once none runs, it eases to the latest over
+    /// [`SETTLE_VIEWS`] views (so a paused game settles to its last sweep).
+    pub fn far_blend(&self) -> [f32; 2] {
+        let odd = |k: u32| if k % 2 == 1 { 2.0 } else { 1.0 };
+        // (A sweep just done: its drawing still the one before's, until the
+        // next view starts another or eases on.)
+        if self.shadows.is_empty() { return [if self.sweep_began.is_some() { 0.0 } else { self.settle }, odd(self.sweeps + 1)] }
+        let done = 1.0 - self.shadows.len() as f32 / self.sweep_n.max(1) as f32;
+        [self.blend_from + (1.0 - self.blend_from) * done, odd(self.sweeps)]
+    }
+
+    /// Whether a drawn brick's latest trace is an odd sweep's (for
+    /// `fv_draw::far_light::Shares::odd`).
+    pub fn traced_odd(&self, b: u32) -> bool { self.traced.get(&b).is_some_and(|t| t.0 % 2 == 1) }
 
     /// Bring the drawing up to date: the levels and solids of bricks
     /// resident now or last frame, then work within the time budget.
@@ -1092,7 +1132,7 @@ impl Valley {
             self.sun_seen = (d, tick);
         }
         if !self.shadows.is_empty() { return }
-        if let Some(t) = self.sweep_began.take() { self.sweep_ticks = tick.saturating_sub(t) }
+        if let Some(t) = self.sweep_began.take() { self.sweep_ticks = tick.saturating_sub(t); self.settle = 0.0 }
         // (Without moonlight the moon's shares are the sky's, untraced: as
         // from overhead, so a sweep starts as a moon comes from elsewhere.)
         let now = [self.sun_toward(), if self.light.has_moon() { toward(self.light.to_moon) } else { [0.0, 0.0, 1.0] }];
@@ -1102,6 +1142,8 @@ impl Valley {
             self.sweeps += 1;
             self.sweep_began = Some(tick);
             self.shadows = self.drawn.keys().copied().collect();
+            self.sweep_n = self.shadows.len();
+            self.blend_from = self.settle;
             self.shadows_for = [i32::MIN; 2];
         }
     }
@@ -1115,7 +1157,10 @@ impl Valley {
         let d = toward(self.light.to_sun);
         // Aimed half a sweep ahead (as the sun has been turning). (Known:
         // with the game paused the lead stays, about half of what the sun
-        // turned during the last sweep, where a fresh drawing has none.)
+        // turned during the last sweep, where a fresh drawing has none.
+        // Known too: the screen draws a trace coming in over the next sweep
+        // and going over the one after (`far_blend`), most two sweeps on;
+        // aiming two ahead was tried on the WO28 dusk clip and didn't help.)
         let k = self.sweep_ticks as f32 / 2.0;
         let a = [0, 1, 2].map(|i| d[i] + self.sun_rate[i] * k);
         let n = (a[0] * a[0] + a[1] * a[1] + a[2] * a[2]).sqrt();
@@ -1168,11 +1213,25 @@ impl Valley {
 
     fn redraw(&mut self, sim: &Sim, b: u32) {
         self.draws += 1;
-        self.traced.insert(b, (self.sweeps, self.sun_toward()));
+        let before = self.traced.insert(b, (self.sweeps, self.sun_toward()));
         let detail = self.want(b as usize);
-        let d = self.draw_brick(sim, b as usize, detail);
+        let mut d = self.draw_brick(sim, b as usize, detail);
         let moved = std::mem::replace(&mut self.drawn_at[b as usize], detail) != detail;
         let old = self.drawn.get(&b);
+        // The sun's traces before this one, each cell or block from its own
+        // (drawn at another detail, or new: none, all three the latest).
+        // The first trace in a sweep moves them back one; another in the
+        // same sweep (the brick changed) replaces the latest.
+        if let Some(o) = old.filter(|_| !moved) {
+            let back = before.is_some_and(|(k, _)| k != self.sweeps);
+            let mut i = 0;
+            for x in &mut d {
+                while i < o.len() && o[i].l < x.l { i += 1 }
+                if let Some(p) = o.get(i).filter(|p| p.l == x.l) {
+                    (x.was, x.older) = if back { (p.sun, p.was) } else { (p.was, p.older) };
+                }
+            }
+        }
         if !moved && old.map_or(d.is_empty(), |o| *o == d) { return }
         if d.is_empty() { self.drawn.remove(&b); } else { self.drawn.insert(b, d); }
         self.changed.insert(b);
@@ -1185,6 +1244,7 @@ impl Valley {
     pub fn view(&mut self, sim: &Sim) -> (View, Option<Patch>) {
         let t0 = crate::sandbox::now_ms();
         self.update(sim);
+        if self.shadows.is_empty() && self.sweep_began.is_none() { self.settle = (self.settle + 1.0 / SETTLE_VIEWS).min(1.0) }
         let t1 = crate::sandbox::now_ms();
         let w = &sim.world;
         // The refined bricks' bounding box.
@@ -1271,10 +1331,12 @@ impl Valley {
         self.took_ms = [t1 - t0, t2 - t1, crate::sandbox::now_ms() - t2];
         let view = View { nx: dims[0], ny: dims[1], nz: dims[2], cells, colours, tick: w.tick, bodies, at: at.map(|v| v as i32), blocks: Vec::new(), blocks_version: 0, tint: None, haze };
         if self.changed.is_empty() && !self.reset { return (view, None) }
-        // Each brick's level, with [`DRAWN_40CM`] when it's drawn at 40 cm.
+        // Each brick's level, with [`DRAWN_40CM`] when it's drawn at 40 cm
+        // and [`TRACED_ODD`] when its latest trace is an odd sweep's.
         let bricks = std::mem::take(&mut self.changed).into_iter().map(|b| {
             let at40 = if self.drawn_at[b as usize] == DETAIL_40CM { DRAWN_40CM } else { 0 };
-            (b, self.level[b as usize] | at40, self.drawn.get(&b).cloned().unwrap_or_default())
+            let odd = if self.traced_odd(b) { TRACED_ODD } else { 0 };
+            (b, self.level[b as usize] | at40 | odd, self.drawn.get(&b).cloned().unwrap_or_default())
         }).collect();
         let reset = std::mem::take(&mut self.reset);
         (view, Some(Patch { detail: self.detail, reset, bricks }))
@@ -1447,25 +1509,28 @@ fn sun_faces(d: [f32; 3], faces: u16) -> Vec<([i64; 3], f32)> {
 /// drawing now (empty: it draws nothing).
 pub struct Patch { pub detail: u8, pub reset: bool, pub bricks: Vec<(u32, u8, Vec<Drawn>)> }
 
-/// Bytes for the screen: `"FVV6"`, the box's size in cells and in bricks
+/// Bytes for the screen: `"FVV7"`, the box's size in cells and in bricks
 /// (u32 ×3 each), the 10 cm part's corner (i32 ×3) and body (as
 /// [`crate::sandbox::view_wire`]), the haze (its count, u32, and per cell
-/// its place u16 ×3, soot and mist f32 ×2, light u16 ×3), then 0 for no
+/// its place u16 ×3, soot and mist f32 ×2, light u16 ×3), the far land's
+/// sun blend ([`Valley::far_blend`]: its weight f32, which sweep u8), then 0 for no
 /// change, or 1, the detail
 /// (u8), reset (u8), the number of changed bricks (u32), and per brick its
-/// index (u32), level (u8), count (u32) and per drawn cell or block: `l`
-/// and `faces` (u16 ×2), substance, char, left and sparse (u8 ×4), the
-/// sun's, sky's and moon's shares (u8 ×3, [`share_q`]), water (u16); 13
+/// index (u32), level (u8, with [`DRAWN_40CM`] and [`TRACED_ODD`]), count
+/// (u32) and per drawn cell or block: `l` and `faces` (u16 ×2), substance,
+/// char, left and sparse (u8 ×4), the sun's shares (latest, `was`,
+/// `older`), the sky's and moon's (u8 ×5, [`share_q`]), water (u16); 15
 /// bytes. Only the far land (cells and blocks the simulation doesn't light
 /// at 10 cm) comes as shares, lit by the screen from the sky now; the 10 cm
 /// part's cells keep the simulation's own light (u16 ×3, in the body).
-/// (`"FVV5"`, before, sent light u16 ×3 in place of the shares: 16 bytes.)
-pub fn encode(world: &World, nb: [usize; 3], v: &View, patch: Option<&Patch>) -> Vec<u8> {
+/// (`"FVV5"`, before, sent light u16 ×3 in place of the shares: 16 bytes;
+/// `"FVV6"` one sun share and no blend: 13.)
+pub fn encode(world: &World, nb: [usize; 3], v: &View, patch: Option<&Patch>, blend: [f32; 2]) -> Vec<u8> {
     let body = crate::sandbox::view_wire::encode(v);
-    let drawn: usize = patch.map_or(0, |p| p.bricks.iter().map(|b| 9 + b.2.len() * 13).sum());
+    let drawn: usize = patch.map_or(0, |p| p.bricks.iter().map(|b| 9 + b.2.len() * 15).sum());
     // A power of two: see `Valley::view`.
     let mut o = Vec::with_capacity((64 + body.len() + v.haze.len() * 20 + drawn).next_power_of_two());
-    o.extend_from_slice(b"FVV6");
+    o.extend_from_slice(b"FVV7");
     for d in [world.nx, world.ny, world.nz, nb[0], nb[1], nb[2]] { o.extend_from_slice(&(d as u32).to_le_bytes()) }
     for a in v.at { o.extend_from_slice(&a.to_le_bytes()) }
     o.extend_from_slice(&body);
@@ -1477,6 +1542,8 @@ pub fn encode(world: &World, nb: [usize; 3], v: &View, patch: Option<&Patch>) ->
         o.extend_from_slice(&h.mist.to_le_bytes());
         for l in h.light { o.extend_from_slice(&light_q(l).to_le_bytes()) }
     }
+    o.extend_from_slice(&blend[0].to_le_bytes());
+    o.push(blend[1] as u8);
     match patch {
         None => o.push(0),
         Some(p) => {
@@ -1490,7 +1557,7 @@ pub fn encode(world: &World, nb: [usize; 3], v: &View, patch: Option<&Patch>) ->
                     o.extend_from_slice(&d.l.to_le_bytes());
                     o.extend_from_slice(&d.faces.to_le_bytes());
                     o.extend_from_slice(&[d.substance, d.char, d.left, d.sparse]);
-                    o.extend_from_slice(&[d.sun, d.sky, d.moon]);
+                    o.extend_from_slice(&[d.sun, d.was, d.older, d.sky, d.moon]);
                     o.extend_from_slice(&d.water.to_le_bytes());
                 }
             }
