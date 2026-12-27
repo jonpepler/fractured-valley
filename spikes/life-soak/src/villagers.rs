@@ -76,11 +76,14 @@ fn generate(seed: u64) -> Run {
     // Fighting (WO23, 24 Dec): on the small rule set, or, in a short run, its
     // own trial arm (ten times the people).
     let ticks: u32 = acts.iter().map(|a| if let Act::Step(n) | Act::Dry(n) = a { *n } else { 0 }).sum();
-    let fight = r.pick(&["", "aggr", "aggr", "aggr", "aggrnull", "aggrnorm0"]);
+    let fight: &str = r.pick(&["", "aggr", "aggr", "aggr", "aggrnull", "aggrnorm0"]);
     if !fight.is_empty() {
         if r.range(0, 1) == 0 && ticks < 1_500 { mode = mode.replacen(&r12_base(), &trial3(&format!("T3-{fight}")).unwrap(), 1) } else { mode += "+"; mode += fight }
         if r.range(0, 1) == 0 { acts.insert(1.min(acts.len()), Act::Feud) }
     }
+    // Wounds that go bad, are drawn less or more deep, and falls (27 Dec). Drawn apart, and only
+    // from here on, so that earlier seeds keep their runs.
+    if seed >= 230_000 && fight == "aggr" { let more = super::Rng(seed ^ 0xbad1).pick(&["", "", "+bad1", "+bad3", "+bad3+stand", "+depthlo", "+depthhi+bad2"]); mode += more }
     Run { mode, seed: village, acts }
 }
 
@@ -92,7 +95,8 @@ fn check_fights(s: &Sim, null: bool) -> Option<String> {
     if null && (a.shoves, a.blows, a.armed, a.wounds, a.kills) != (0, 0, 0, 0, 0) { return Some(format!("only threats allowed, but {} shoves, {} blows, {} kills", a.shoves, a.blows, a.kills)) }
     if a.log.len() as u64 != a.blows { return Some(format!("{} blows, {} in the log", a.blows, a.log.len())) }
     if (bits(1), bits(2), bits(4)) != (a.armed, a.wounds, a.kills) { return Some(format!("the log has {} armed, {} wounds, {} kills; the counts {}, {}, {}", bits(1), bits(2), bits(4), a.armed, a.wounds, a.kills)) }
-    if a.kills != died { return Some(format!("{} kills, {died} deaths by violence", a.kills)) }
+    // (`bad1` and its like: a wound can kill days after the blow, which the log then marks.)
+    if a.kills + bits(8) != died { return Some(format!("{} kills, {} died later of a wound, {died} deaths by violence", a.kills, bits(8))) }
     None
 }
 
@@ -229,6 +233,62 @@ mod tests {
             }
             assert!(died.contains(cause), "{cause}: {died}");
         }
+    }
+    /// Every part the villagers' rules know (`Setup::of`'s names, read from the source, so that a
+    /// new one is covered from the day it's there).
+    fn every_part() -> Vec<&'static str> {
+        let source = include_str!("../../mind-lab/src/wild/sim.rs");
+        let parts: Vec<&str> = source.lines().filter_map(|l| l.strip_prefix("                \"")?.split_once("\" =>")).map(|(names, _)| names).flat_map(|n| n.split("\" | \"")).collect();
+        assert!(parts.len() > 150 && ["bad1", "stand", "ill24", "kin2"].iter().all(|p| parts.contains(p)), "{} parts found: is the list still written the same way?", parts.len());
+        parts
+    }
+    /// A village through every kind of death and, where people fight, a feud, saved in between and
+    /// `after` ticks later. Each load must give the saved hash, and the village play on the same.
+    fn saved_and_loaded(mode: &str, seed: u64, after: u32) -> Result<String, String> {
+        let mut acts = vec![Act::Step(60)];
+        if mode.split('+').any(|p| p == "aggr") { acts.extend([Act::Feud, Act::Step(240), Act::Reload]) }
+        for kind in 0..6 { acts.extend([Act::Edge(kind, (seed as u8 * 3 + kind * 2) % 20), Act::Step(15)]) }
+        acts.extend([Act::Reload, Act::Step(after), Act::Reload, Act::Step(60)]);
+        let run = Run { mode: mode.into(), seed, acts };
+        std::panic::catch_unwind(|| {
+            let (a, stats) = play(&run, 1, false, true)?;
+            if a != play(&run, 1, false, false)?.0 { return Err("plays on differently once loaded".to_string()) }
+            Ok(stats)
+        }).unwrap_or_else(|p| Err(format!("panic: {:?}", p.downcast_ref::<String>().map(String::as_str).or(p.downcast_ref::<&str>().copied()))))
+    }
+    /// Run them all, four at a time; what went wrong.
+    fn all_saved(runs: &[(String, u64, u32)]) -> Vec<String> {
+        let next = std::sync::atomic::AtomicUsize::new(0);
+        let bad = std::sync::Mutex::new(vec![]);
+        std::thread::scope(|s| for _ in 0..4 { s.spawn(|| while let Some((mode, seed, after)) = runs.get(next.fetch_add(1, std::sync::atomic::Ordering::Relaxed)) {
+            if let Err(e) = saved_and_loaded(mode, *seed, *after) { bad.lock().unwrap().push(format!("{mode}, village {seed}: {e}")) }
+        }); });
+        bad.into_inner().unwrap()
+    }
+    /// WO23's ask (27 Dec): what the hash covers but a save keeps only under a switch must not be
+    /// written while that switch is off. So each part of the rules alone, and on top of the recipe.
+    #[test]
+    fn a_village_with_any_part_of_the_rules_can_be_saved() {
+        const BARE: &str = "once+sight+rh0+cons+free+grow+chores+small+v2+p8+w1";
+        let runs: Vec<_> = every_part().iter().flat_map(|p| {
+            // (`kin2` is about children: it can't run without births.)
+            let alone = if *p == "kin2" { format!("{BARE}+births+kin2") } else { format!("{BARE}+{p}") };
+            [(alone, 1, 240), (format!("{}+{p}", r12()), 1, 240)]
+        }).collect();
+        let bad = all_saved(&runs);
+        assert!(bad.is_empty(), "{} of {} failed:\n{}", bad.len(), runs.len(), bad.join("\n"));
+    }
+    /// The same for what fighting adds, over eleven days: a wound gone bad kills days after the blow
+    /// (it was counted in a record saved only with `ill24`: such a save didn't load, until `b36e7e7`).
+    #[test]
+    fn a_village_whose_wounds_go_bad_can_be_saved() {
+        const BARE: &str = "once+sight+rh0+cons+free+grow+chores+small+v2+p8+w1";
+        let mut runs = vec![];
+        for extra in ["", "+bad1", "+bad2", "+bad3", "+bad3+badhi", "+depthlo", "+depthhi", "+bad3+depthlo+stand", "+bad3+birth24+ill24+accid24+emig24"] {
+            for seed in [1, 2] { runs.push((format!("{BARE}+aggr{extra}"), seed, 4_000)); runs.push((format!("{}+aggr{extra}", r12()), seed, 4_000)) }
+        }
+        let bad = all_saved(&runs);
+        assert!(bad.is_empty(), "{} of {} failed:\n{}", bad.len(), runs.len(), bad.join("\n"));
     }
     fn village() -> Sim { let mut s = Sim::build(&Spec::new(&r12(), 5, 30)); let o: Vec<usize> = (0..s.people()).collect(); for _ in 0..100 { s.step(1, &o) } assert_eq!(check(&s), None); s }
     /// Each book check fires on a fault put in by hand.
