@@ -402,7 +402,7 @@ impl Tree {
         s
     }
     pub(crate) fn axis(&self, starts: &[[i64; 3]], i: usize, k: usize) -> [i64; 3] { add3(starts[i], scale3(DIRS[self.nodes[i].dir as usize], k as i64)) }
-    fn end(&self, starts: &[[i64; 3]], i: usize) -> [i64; 3] { self.axis(starts, i, self.nodes[i].len as usize - 1) }
+    pub(crate) fn end(&self, starts: &[[i64; 3]], i: usize) -> [i64; 3] { self.axis(starts, i, self.nodes[i].len as usize - 1) }
 
     /// The cells node `i` stepped over to go on from its parent's tip (a
     /// side twig had grown across the way), when it continues that axis:

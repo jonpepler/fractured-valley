@@ -27,3 +27,4 @@ fv-rot = { path = "../fv-rot" }
 fv-weather = { path = "../fv-weather" }
 # tests/gpu.rs: bodies on a world whose state is kept on the GPU.
 fv-gpu = { path = "../fv-gpu" }
+fv-plants = { path = "../fv-plants" }

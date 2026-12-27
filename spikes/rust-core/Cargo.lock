@@ -320,6 +320,7 @@ dependencies = [
  "fv-core",
  "fv-draw",
  "fv-gpu",
+ "fv-plants",
  "fv-render",
  "fv-rot",
  "fv-weather",

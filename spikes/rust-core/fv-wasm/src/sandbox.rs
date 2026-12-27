@@ -609,8 +609,13 @@ impl Sandbox {
         // ticks don't count as edits, so the steady light keeps its cadence
         // (a user's edit since the last tick still does).
         #[cfg(feature = "bodies")]
-        if let Some(b) = self.bodies.as_ref() {
+        if let Some(b) = self.bodies.as_mut() {
             let edited = self.sim.steady_stale();
+            // Branches too thin for whoever is on them give way.
+            #[cfg(feature = "plants")]
+            if let Some(f) = self.flora.as_ref() {
+                if b.snap_branches(&mut self.sim, |w, on| f.breaks(w, on)) > 0 { (self.leafy, self.twigs) = fv_plants::foliage::looks(f, &self.sim) }
+            }
             b.write_loads(&mut self.sim.world);
             if !edited { self.sim.writes_are_physics() }
         }

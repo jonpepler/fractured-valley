@@ -409,6 +409,86 @@ impl Bodies {
         self.pending.retain(|o| o.0 != id);
     }
 
+    /// Breaks the living branches that the bodies on them are too heavy for: each limb comes
+    /// loose whole and falls, and whoever was on it falls too, or loses that hold. `breaks` says
+    /// which cells come off under the weights it is given, mN a cell, limb by limb (fv-plants'
+    /// `Flora::breaks`); it is asked only when somebody's weight is on wood, and as often as the
+    /// engine looks at its joints, half way between (about 1.4 ms for a tree of 2,400 cells of
+    /// wood). For the caller to call every tick, before [`Self::write_loads`], where there are trees; without it wood
+    /// bears whatever the engine's joints do. How many limbs broke.
+    ///
+    /// Gaps (27 Dec 2026, owner WO24): a runner can cross a thin branch between two looks, or be
+    /// off the ground at one; a branch doesn't bend first; one that somebody lands on
+    /// stops the fall before it breaks (a landing is weighed as standing is), so a long fall
+    /// through a crown is a string of short ones; a twig that fills less than a fifth of its cell
+    /// gives no footing whatever it bears, and leaves that fill more do (`ground::solid`);
+    /// climbers don't yet choose their holds by what a branch bears; a save
+    /// taken while a limb waits for its bricks to be fine doesn't keep that it waits.
+    /// Small ones: who sits on a branch that goes, with ground under their soles, is told of a
+    /// fall of nothing; an animal doesn't plant a lost forefoot again till it moves; a bedded one
+    /// still weighs on cells that have gone. For WO25: the tree doesn't know that the limb is
+    /// gone (as when one is cut or burns off), so in spring it may put a little wood where it was.
+    pub fn snap_branches(&mut self, sim: &mut Sim, breaks: impl FnOnce(&fv_core::world::World, &[([usize; 3], i64)]) -> Vec<Vec<[usize; 3]>>) -> usize {
+        fn on_wood(w: &fv_core::world::World, all: &[([i64; 3], i64)]) -> Vec<([usize; 3], i64)> {
+            let mut sum = std::collections::BTreeMap::new();
+            for (c, f) in all.iter().filter(|(c, f)| *f > 0 && w.inside(c[0], c[1], c[2])) {
+                let c = c.map(|v| v as usize);
+                if w.try_idx(c[0], c[1], c[2]).is_some() && matches!(w.get(c[0], c[1], c[2]).substance, fv_core::substance::WOOD | fv_core::substance::KINDLING) { *sum.entry(c).or_insert(0) += f }
+            }
+            sum.into_iter().map(|(c, f)| (c, (f + 999) / 1000)).collect()
+        }
+        let every = sim.structure_every.max(1);
+        if (sim.world.tick + every / 2) % every != 0 { return 0 }
+        let all = loads(&self.list);
+        if on_wood(&sim.world, &all).is_empty() { return 0 }
+        fresh_cells(sim);
+        let on = on_wood(&sim.world, &all);
+        if on.is_empty() { return 0 }
+        let mut limbs = breaks(&sim.world, &on);
+        // (Each cell comes off once, whichever of two trees grown together it is counted to.)
+        let mut once = std::collections::BTreeSet::new();
+        for l in &mut limbs { l.retain(|c| once.insert(*c)) }
+        limbs.retain(|l| !l.is_empty());
+        // (One that reaches into coarse bricks waits till they are fine, as the engine's do.)
+        if let Some(lv) = sim.levels.as_mut() {
+            let brick = |p: &[usize; 3]| p.map(|v| (v / fv_core::world::B) as i32);
+            limbs.retain(|l| {
+                let soon: std::collections::BTreeSet<[i32; 3]> = l.iter().map(brick).filter(|k| lv.is_coarse_key(*k)).collect();
+                lv.refine_soon.extend(&soon);
+                soon.is_empty()
+            });
+        }
+        if limbs.is_empty() { return 0 }
+        // It lets go of what it grew from, and of anything it was joined to.
+        let gone: std::collections::BTreeSet<[usize; 3]> = limbs.iter().flatten().copied().collect();
+        for c in &gone {
+            for (a, bit) in [fv_core::cell::BOND_X, fv_core::cell::BOND_Y, fv_core::cell::BOND_Z].into_iter().enumerate() {
+                let mut q = *c;
+                if q[a] == 0 { continue }
+                q[a] -= 1;
+                if !gone.contains(&q) && sim.world.try_idx(q[0], q[1], q[2]).is_some() { sim.world.get_mut(q[0], q[1], q[2]).bonds &= !bit }
+            }
+        }
+        let mut tally = Default::default();
+        sim.bodies.detach_batch(&mut sim.world, &limbs, &mut tally);
+        sim.books.record(&tally);
+        // Nobody's foot is planted on what has gone (who stands plants it again, if there is
+        // ground), and who walks with nothing left to stand on falls, moving on as it was.
+        // (Doing anything else, it looks to its footing or its holds itself, in `step`.)
+        let gone = |c: [i64; 3]| c.iter().all(|v| *v >= 0) && gone.contains(&c.map(|v| v as usize));
+        for b in self.list.iter_mut() {
+            let c = b.feet_cell();
+            let mut lost = gone([c[0], c[1], c[2] - 1]);
+            for f in b.feet.iter_mut().chain(b.fore.iter_mut()) { if f.as_ref().is_some_and(|p| gone(p.cell)) { *f = None; lost = true } }
+            if lost && matches!(b.mode, Mode::Walk { .. }) && !supported(b, &sim.world) {
+                b.lift_feet();
+                b.turn = 0;
+                b.mode = Mode::Fall { from_z: b.pos[2] };
+            }
+        }
+        limbs.len()
+    }
+
     /// Writes the bodies' weight on the cells under them into
     /// `world.body_loads` for the next `Sim::step`'s structure check,
     /// rebuilt from the bodies' own state (so a copy imported from a

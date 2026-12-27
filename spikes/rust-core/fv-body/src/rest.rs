@@ -374,9 +374,14 @@ fn pay(b: &mut Body, q: i128) { let q = q.min(b.store.max(0)); if q > 0 { b.burn
 /// settled).
 pub fn step(b: &mut Body, sim: &mut Sim) -> Option<Outcome> {
     let Mode::Rest(mut r) = b.mode.clone() else { return None };
-    if !crate::supported(b, &sim.world) {
+    // (Settled, its weight is off its feet: once what bore half of it or more has gone, a
+    // seat burnt away or a branch that broke, its heels don't hold it up.)
+    let bore = |gone: bool| r.posture.points().iter().zip(r.under.iter()).filter(|(_, c)| c.is_some_and(|c| !gone || !crate::ground::solid(&sim.world, c))).map(|(p, _)| p.1).sum::<i64>();
+    if !crate::supported(b, &sim.world) || r.settled() && bore(false) > 0 && 2 * bore(true) >= bore(false) {
         b.lift_feet();
         b.mode = Mode::Fall { from_z: b.pos[2] };
+        // (What the hand has already is told, as when it is cut short.)
+        if let Some(t) = r.take.as_ref().filter(|t| t.took > 0) { return Some(Outcome::Took { mass: t.took }) }
         return (!r.settled() || r.take.is_some()).then_some(Outcome::Interrupted);
     }
     match r.stage {
@@ -433,6 +438,8 @@ pub fn step(b: &mut Body, sim: &mut Sim) -> Option<Outcome> {
                     crate::eat::Taking { tick: t.total(), took, ..t }
                 }
             };
+            // (It has dug out the ground it leant on: it leans on what is under that.)
+            if o.is_some() || t2.tick == t2.reach { r.under = under_cells(b, &sim.world, r.posture) }
             let done = t2.tick >= t2.total();
             if done && !r.up_after {
                 r.take = None;

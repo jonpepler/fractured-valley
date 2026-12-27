@@ -269,6 +269,46 @@ fn a_take_at_the_feet_kneels_first() {
     assert!(bodies.list[0].hands[1].is_some());
 }
 
+/// Digging out the very soil his knees rest on, he leans on what is under
+/// it: he doesn't fall, and hears that he has it.
+#[test]
+fn he_digs_out_the_ground_under_his_own_knees() {
+    let mut sim = Sim::new(field(), Sky::NIGHT);
+    let mut bodies = person();
+    let mut t = 0;
+    tick(&mut sim, &mut bodies, t);
+    bodies.act(1, Act::Posture(Posture::Kneel), &mut sim);
+    until(&mut sim, &mut bodies, &mut t, 100, |o| *o == Outcome::Posed(Posture::Kneel));
+    let Mode::Rest(r) = &bodies.list[0].mode else { unreachable!() };
+    let most = (0..r.posture.points().len()).max_by_key(|k| r.posture.points()[*k].1).unwrap();
+    let c = r.under[most].expect("ground under the knees");
+    // The same again, with soil there.
+    let mut w = field();
+    let soil = Cell::solid_of(SOIL, 1000, 150, celsius(15), &w.subs.clone());
+    w.set(c[0] as usize, c[1] as usize, c[2] as usize, soil);
+    bond_all(&mut w, natural_bonds);
+    for down in [false, true] {
+        let mut sim = Sim::new(w.clone(), Sky::NIGHT);
+        let mut bodies = person();
+        let mut t = 0;
+        tick(&mut sim, &mut bodies, t);
+        if down {
+            bodies.act(1, Act::Posture(Posture::Kneel), &mut sim);
+            until(&mut sim, &mut bodies, &mut t, 100, |o| *o == Outcome::Posed(Posture::Kneel));
+        }
+        assert_eq!(bodies.act(1, Act::Take { cell: c, hand: 0 }, &mut sim), None);
+        let mut told = Vec::new();
+        for _ in 0..300 {
+            told.extend(tick(&mut sim, &mut bodies, t).into_iter().map(|o| o.1));
+            t += 1;
+            assert!(!matches!(bodies.list[0].mode, Mode::Fall { .. } | Mode::Lie { .. }), "fell at {t}: {told:?}");
+            assert_eq!(load_sum(&bodies), bodies.list[0].weight_un());
+        }
+        assert_eq!(sim.world.get(c[0] as usize, c[1] as usize, c[2] as usize).solid_mass().0, 0, "all of it in the hand");
+        assert!(matches!(told[..], [Outcome::Took { .. }]), "{told:?}");
+    }
+}
+
 /// Out of a posture: a walk first stands (taking time, booked), then
 /// walks; a quadruped's posture is refused to a person and a person's to a
 /// quadruped; no room to sit or lie: refused.
