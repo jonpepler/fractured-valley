@@ -1720,3 +1720,118 @@ fn rain_does_not_fall_through_loose_stone() {
     let loose = under(true, true);
     assert!(loose < 0.5 * open, "{:.0} % of the rain wets the soil under a loose slab of stone ({:.0} % under one that is part of the ground)", 100.0 * loose / open, 100.0 * flat / open);
 }
+
+/// What falling things gain in motion, gravity must have given them: the heat their fall leaves
+/// in them may only grow. (The energy books can't see this: they balance too when the solver
+/// takes its motion from a piece's heat.) Checked every tick on the booked figures, all pieces
+/// together, as one may hand its motion to another. A thousandth of what gravity gave is allowed
+/// for rounding: a stone falling clear and landing takes 0.3 of that. Returns the last tick
+/// anything was awake.
+fn motion_is_paid_for(name: &str, sim: &mut fv_core::sim::Sim, ticks: u64) -> Option<u64> {
+    let mut of = std::collections::BTreeMap::<u64, (i64, i64)>::new();
+    let (mut high, mut fell, mut gave, mut awake, mut when) = (i64::MIN, 0i64, 0i64, None, 0);
+    for tick in 0..ticks {
+        sim.step();
+        assert_eq!((sim.energy_gap(), sim.mass_gap()), (0, 0), "books at tick {tick}");
+        for p in &sim.bodies.pieces { of.insert(p.id, (p.gravity_work, p.gravity_work - p.kinetic)); }
+        let heat = of.values().map(|v| v.1).sum::<i64>();
+        gave = gave.max(of.values().map(|v| v.0).sum());
+        high = high.max(heat);
+        if high - heat > fell { (fell, when) = (high - heat, tick) }
+        if sim.bodies.in_flight() { awake = Some(tick) }
+    }
+    let (fell, gave) = (fell as f64 / 1e6, gave as f64 / 1e6);
+    eprintln!("{name}: gravity gave {gave:.2} J; {fell:.4} J of motion came from heat ({:.2} %), by tick {when}; awake to tick {awake:?}", 100.0 * fell / gave);
+    assert!(fell <= gave / 1_000.0, "{name}: {fell:.3} J of its motion came from its heat; gravity gave {gave:.1} J");
+    awake
+}
+
+/// Things of 10 cm blocks on a stone floor four blocks thick, whatever the cells' size.
+struct Blocks { w: fv_core::world::World, k: usize }
+impl Blocks {
+    fn new(x: usize, y: usize, high: usize) -> Blocks {
+        use fv_core::{substance::*, units::*};
+        let k = 100 / CELL_MM as usize;
+        let mut b = Blocks { w: fv_core::world::World::new(x * k, y * k, high * k, 1, celsius(18)), k };
+        for y in 0..y { for x in 0..x { for z in 0..4 { b.put([x, y, z], STONE, 2) } } }
+        b
+    }
+    fn cells(&self, c: [usize; 3]) -> Vec<[usize; 3]> { let k = self.k; (0..k * k * k).map(|i| [c[0] * k + i % k, c[1] * k + i / k % k, c[2] * k + i / k / k]).collect() }
+    fn put(&mut self, c: [usize; 3], sub: u8, wet: i64) {
+        use fv_core::{cell::Cell, substance::*, units::*};
+        let subs = self.w.subs.clone();
+        let cell = if sub == NONE { Cell::air(celsius(18), &subs) } else { Cell::solid_of(sub, 1000, wet, celsius(18), &subs) };
+        for q in self.cells(c) { self.w.set(q[0], q[1], q[2], cell) }
+    }
+    fn bond(&mut self) { fv_core::scene::bond_all(&mut self.w, fv_core::scene::natural_bonds) }
+    /// Lets go of these blocks, each a piece by itself.
+    fn let_go(self, loose: &[[usize; 3]]) -> fv_core::sim::Sim {
+        let cells: Vec<_> = loose.iter().map(|c| self.cells(*c)).collect();
+        let mut s = fv_core::sim::Sim::new(self.w, fv_core::rad::Sky::NIGHT);
+        for c in cells { let mut t = Default::default(); s.bodies.detach(&mut s.world, &c, &mut t); s.books.record(&t); }
+        s
+    }
+}
+
+/// Bug 89: a tree 6 m tall, cut at its foot, topples off its stump. The solver's guard against
+/// passing through the ground cut its move short each step, as its far end was fast and its foot
+/// touching, but not its gain in speed: 630 J of its motion came from the wood's heat with 10 cm
+/// cells, 1,940 with 5 cm ones.
+#[test]
+fn a_felled_tree_gets_its_motion_from_its_fall() {
+    use fv_core::substance::*;
+    let mut b = Blocks::new(100, 40, 80);
+    for z in 48..70usize { for y in 8..32usize { for x in 19..32usize {
+        let d = [x as i64 - 20, y as i64 - 20, z as i64 - 58];
+        if d[0] * d[0] + d[1] * d[1] + d[2] * d[2] < 100 && (x + 2 * y + 3 * z) % 5 != 0 { b.put([x, y, z], LEAVES, 1400) }
+    }}}
+    for z in 4..64 { for (x, y) in [(19, 19), (20, 19), (19, 20), (20, 20)] { b.put([x, y, z], WOOD, 900) } }
+    for (z, along, out) in [(50, 0, 1i64), (52, 1, 1), (54, 0, 1), (56, 1, -1), (58, 0, 1)] { for k in 1..16i64 {
+        let mut c = [19i64, 19];
+        c[along] += k * out;
+        b.put([c[0] as usize, c[1] as usize, z], WOOD, 900);
+    }}
+    b.bond();
+    for (x, z) in [(20, 5), (20, 6), (19, 5), (20, 7)] { for y in 19..21 { b.put([x, y, z], NONE, 0) } }
+    motion_is_paid_for("tree", &mut b.let_go(&[]), 130);
+}
+
+/// Bug 89 again: a stone slab on its edge topples over a stump.
+#[test]
+fn a_toppling_slab_gets_its_motion_from_its_fall() {
+    use fv_core::substance::*;
+    let mut b = Blocks::new(40, 16, 30);
+    for z in 5..21 { for y in 4..12 { b.put([10, y, z], STONE, 2) } }
+    for z in 17..21 { for y in 4..12 { b.put([11, y, z], STONE, 2) } }
+    b.bond();
+    let rests = motion_is_paid_for("slab", &mut b.let_go(&[]), 160);
+    assert!(rests.is_some_and(|t| t > 20 && t < 140), "it toppled, and came to rest: {rests:?}");
+}
+
+/// A stone dropped is right already. Thrown down hard and spinning, it gets 0.7 J from its heat, of
+/// the 68 gravity gives it, as it first strikes.
+#[test]
+fn a_stone_gets_its_motion_from_its_fall() {
+    use fv_core::{bodies::Vector, substance::*};
+    for v in [0.0f32, 12.0, 25.0] {
+        let mut b = Blocks::new(40, 10, 40);
+        b.bond();
+        b.put([5, 5, 30], STONE, 2);
+        let mut s = b.let_go(&[[5, 5, 30]]);
+        let h = s.bodies.pieces[0].handle;
+        s.bodies.physics.bodies[h].set_linvel(Vector::new(v, 0.0, -v), true);
+        s.bodies.physics.bodies[h].set_angvel(Vector::new(3.0, 5.0, 0.0), true);
+        motion_is_paid_for(&format!("stone thrown at {v} m/s"), &mut s, 120);
+    }
+}
+
+/// And a pile: sixteen blocks of stone and wood come down on each other.
+#[test]
+fn a_falling_pile_gets_its_motion_from_its_fall() {
+    use fv_core::substance::*;
+    let mut b = Blocks::new(20, 20, 30);
+    b.bond();
+    let at: Vec<[usize; 3]> = (0..16).map(|i| [8 + i % 3, 8 + (i / 3) % 2, 8 + i]).collect();
+    for (i, c) in at.iter().enumerate() { b.put(*c, [STONE, WOOD][i % 2], 2) }
+    motion_is_paid_for("pile", &mut b.let_go(&at), 240);
+}
