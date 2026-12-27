@@ -1449,7 +1449,8 @@ step 200
 
 /// The dearest of a scene's last `n` ticks takes at most three times the CPU
 /// time of the middle one: against its own neighbours, so that a slow host
-/// slows both.
+/// slows both. The time is the whole process's, so other tests run beside it
+/// can fail it: run these with `--test-threads 1`, as CI does.
 fn no_tick_stands_out(scene: &str, n: usize) {
     let mut last = fv_soak::cpu_ms().unwrap();
     let mut took = Vec::new();
