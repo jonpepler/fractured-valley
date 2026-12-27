@@ -4039,6 +4039,17 @@ fn aggr_bad1_a_leaking_gut_kills_days_later() {
     b.run_days(1, 1);
 }
 
+/// R21 (`depthlo`, `depthhi`): the switches set the resistance at either end, and are part of the
+/// run's identity (hashed) only when on.
+#[test]
+fn aggr_depth_switches_set_the_resistance() {
+    let off = Sim::build(&Spec::new(&format!("{}+aggr", r12_modes()[0]), 3, 1));
+    let lo = Sim::build(&Spec::new(&format!("{}+aggr+depthlo", r12_modes()[0]), 3, 1));
+    let hi = Sim::build(&Spec::new(&format!("{}+aggr+depthhi", r12_modes()[0]), 3, 1));
+    assert_eq!((off.w.sw.depth_f, lo.w.sw.depth_f, hi.w.sw.depth_f), (0, fv_wounds::depth::F_LOW, fv_wounds::depth::F_HIGH));
+    assert!(off.state_hash() != lo.state_hash() && lo.state_hash() != hi.state_hash());
+}
+
 /// The wound tally (lead, 25 Dec; a measure): a bleed-out is counted by its worst wound, the tally
 /// survives a checkpoint, and it stays out of the run's hash.
 #[test]

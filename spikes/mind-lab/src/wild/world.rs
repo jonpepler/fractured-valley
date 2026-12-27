@@ -481,8 +481,13 @@ pub struct Switches { pub fire: bool, pub predators: bool, pub snaps: bool,
     /// WO23 (`bad1`, `bad2`, `bad3`, with `badhi`; R21, the lead's rulings of 26 Dec): fight
     /// wounds can go bad (`fv_wounds::Wounds::draw_course`): bits `fv_wounds::BAD_BELLY`,
     /// `BAD_OPEN`, `BAD_REST`; `badhi` takes the high end of each guessed share. Hashed only when on.
-    pub bad: u8, pub badhi: bool }
-impl Default for Switches { fn default() -> Self { Switches { fire: true, predators: true, snaps: true, lakes: false, fire2: false, food2: false, wells: 0, larder: false, hunt2: false, fire3: false, larder2: false, hunters: false, births: false, winter: false, lethal: false, bfast: false, wind2: false, snow: false, soak2: false, hearth2: false, store2: false, kin2: false, lethal2: false, wstats: false, lakes2: false, digest: false, ages: false, store3: false, hunters3: false, lakes3: false, pace2: false, range: false, orphans: false, range2: false, shore3: false, range3: false, range4: false, floor2: false, range5: false, range6: false, shore4: false, range7: false, range8: false, heal2: false, store4: false, range9: false, open4: false, floor4: false, store5: false, yield5: false, range10: false, sight5: false, floor5: false, hstats: false, carry2: false, shore5: false, blocked2: false, handover: false, senesce: false, fecund: false, unshield: false, harm1: false, harm2: false, harm3: false, near3: false, kidgut: false, d24: 0, aggr: false, stand: false, bad: 0, badhi: false } } }
+    pub bad: u8, pub badhi: bool,
+    /// WO23 (`depthlo`, `depthhi`; R21, the lead's ruling): an armed blow's wound from its energy
+    /// and angle (`fv_wounds::depth`), against this resistance (mJ per cm: 800 or 2 200, the ends
+    /// of R21's constructed range), in place of `ARMED_WOUND` and `ARMED_DEEP`. 0: off. Hashed only
+    /// when on. Given both, the last wins.
+    pub depth_f: u32 }
+impl Default for Switches { fn default() -> Self { Switches { fire: true, predators: true, snaps: true, lakes: false, fire2: false, food2: false, wells: 0, larder: false, hunt2: false, fire3: false, larder2: false, hunters: false, births: false, winter: false, lethal: false, bfast: false, wind2: false, snow: false, soak2: false, hearth2: false, store2: false, kin2: false, lethal2: false, wstats: false, lakes2: false, digest: false, ages: false, store3: false, hunters3: false, lakes3: false, pace2: false, range: false, orphans: false, range2: false, shore3: false, range3: false, range4: false, floor2: false, range5: false, range6: false, shore4: false, range7: false, range8: false, heal2: false, store4: false, range9: false, open4: false, floor4: false, store5: false, yield5: false, range10: false, sight5: false, floor5: false, hstats: false, carry2: false, shore5: false, blocked2: false, handover: false, senesce: false, fecund: false, unshield: false, harm1: false, harm2: false, harm3: false, near3: false, kidgut: false, d24: 0, aggr: false, stand: false, bad: 0, badhi: false, depth_f: 0 } } }
 /// The wind a body's heat loss feels is the wind where the body is, not the weather's 10 m wind
 /// with this sub-step's gust (store `research/mind-lab/cold-trace.md` and `wip/windbody/`).
 /// - **Height.** The weather's wind (`World::wind_at`, like `fv-weather-hourly`'s) is at 10 m.
@@ -545,6 +550,7 @@ impl Hash for Switches {
         if self.aggr { 0x70u8.hash(h); }
         if self.stand { 0x58u8.hash(h); }
         if self.bad != 0 { (0x7bu8, self.bad, self.badhi).hash(h); }
+        if self.depth_f != 0 { (0x7cu8, self.depth_f).hash(h); }
         if self.kidgut { 0x59u8.hash(h); }
     }
 }
@@ -2883,15 +2889,25 @@ impl World {
         let odds = (150 + 700 * si / (si + sj)) as i32;
         let hit = (roll(self.seed, self.t, i as u64, 0xa661, 1000) as i32) < odds;
         if !hit { return false; }
-        let wound = (roll(self.seed, self.t, (i as u64) << 32 | j as u64, 0xa662, 1000) as i64) < if armed { ARMED_WOUND as i64 } else { BLOW_WOUND as i64 * si / 1000 };
+        let mut wound = (roll(self.seed, self.t, (i as u64) << 32 | j as u64, 0xa662, 1000) as i64) < if armed { ARMED_WOUND as i64 } else { BLOW_WOUND as i64 * si / 1000 };
         let day = (self.t / DAY_S) as u32;
         // (Lead, 24 Dec: a graded wound, not a count. Every landed blow leaves at least a bruise;
         // one that breaks the skin is a cut, and an armed one may go deep. A club is blunt, a
         // spear a blade; where it lands is drawn from Bill's 1862 series (`wound_site`).)
         let r = |k: u64| roll(self.seed, self.t, (i as u64) << 32 | j as u64, 0xa663 + k, 1000) as u32;
         let cause = if armed && r(0) < 500 { fv_wounds::Cause::Blade } else { fv_wounds::Cause::Blunt };
-        let depth = if !wound { fv_wounds::Depth::Bruise } else if armed && r(1) < ARMED_DEEP { fv_wounds::Depth::Deep } else { fv_wounds::Depth::Cut };
+        let mut depth = if !wound { fv_wounds::Depth::Bruise } else if armed && r(1) < ARMED_DEEP { fv_wounds::Depth::Deep } else { fv_wounds::Depth::Cut };
         let site = wound_site(r(2));
+        if armed && self.sw.depth_f != 0 {
+            // (R21, the lead's ruling: depth from energy, in place of ARMED_WOUND and ARMED_DEEP.
+            // A two-handed spear thrust carries 10–40 J (R21 §2.3, from Milks et al.'s thrusts:
+            // a constructed range); a 1 kg club at 10–14 m/s 50–98 J (§2.2, constructed); both by
+            // the striker's strength. The angle off straight-in is even over 0–90° [a guess].)
+            let e = if cause == fv_wounds::Cause::Blade { 10_000 + 30 * r(4) } else { 50_000 + 48 * r(4) } as i64 * si.min(1000) / 1000;
+            let sq = fv_wounds::depth::squareness(r(5));
+            depth = if cause == fv_wounds::Cause::Blade { fv_wounds::depth::thrust(site, e as u32, sq, self.sw.depth_f) } else { fv_wounds::depth::club(site, e as u32, sq, r(6)) };
+            wound = depth != fv_wounds::Depth::Bruise;
+        }
         let coin = r(3);
         self.grow_wd();
         let m = self.mass_g(j);

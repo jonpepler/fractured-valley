@@ -380,6 +380,9 @@ impl Setup {
                 "bad2" => { s.sw.bad = fv_wounds::BAD_BELLY | fv_wounds::BAD_OPEN; }
                 "bad3" => { s.sw.bad = fv_wounds::BAD_BELLY | fv_wounds::BAD_OPEN | fv_wounds::BAD_REST; }
                 "badhi" => { s.sw.badhi = true; }
+                // (WO23, R21: armed wounds from energy, at the deep end and the shallow end.)
+                "depthlo" => { s.sw.depth_f = fv_wounds::depth::F_LOW; }
+                "depthhi" => { s.sw.depth_f = fv_wounds::depth::F_HIGH; }
                 "aggrnull" => { s.sw.aggr = true; s.bridge.aggr = super::conflict::AGGR_NULL; }
                 "aggrnorm0" => { s.sw.aggr = true; s.bridge.aggr = super::conflict::AGGR_NORM0; }
                 "larder8" => s.bridge.larder8 = true,
