@@ -34,6 +34,8 @@ export type ToWorker =
   | { type: 'hold'; at: [number, number, number] | null; joules: number; waterUm: number; brush: number }
   | { type: 'bench'; options: BenchOptions }
   | { type: 'focus'; x: number; y: number }
+  // Sound (an early test): turn the sound events on or off (off: the page as it always was).
+  | { type: 'sound'; on: boolean }
   | { type: 'detail'; cells: number }
   | { type: 'screen'; at: [number, number, number]; turns: number; size: [number, number] }
 
@@ -46,6 +48,8 @@ export type FromWorker =
   | { type: 'saved'; bytes: ArrayBuffer | null; error: string }
   // How far a skip ahead has got (days of `of`), for the page's buttons.
   | { type: 'skip-progress'; days: number; of: number }
+  // Sound packets since the last view (fv-wasm src/sound.rs, encode_tick).
+  | { type: 'sound'; buf: ArrayBuffer }
   | { type: 'bench-done'; text: string; json: unknown }
   | { type: 'error'; message: string }
 
@@ -72,6 +76,10 @@ let stepOnce = false
 // a tick ahead can tell whether it was sent a step too many or ran free).
 const counts = { steps: 0, stepped: 0, ran: 0, grown: 0 }
 let hold: { at: [number, number, number]; joules: number; waterUm: number; brush: number } | null = null
+let soundOn = false
+/** Where the ears are: 1.6 m over the ground the camera looks at. */
+let ears: [number, number, number] | null = null
+const EARS_UP = 16
 let busy = false
 /** When the next tick is due (ms, performance.now()). */
 let due = 0
@@ -100,6 +108,18 @@ async function init(wanted: number) {
   post({ type: 'ready', build, threads, substances: fv.Sandbox.substances(), hardwareConcurrency: navigator.hardwareConcurrency, why })
 }
 
+/** Sound on the sim when the page asked for it (a build without `sound` has none). */
+function applySound() {
+  const rec = sim as unknown as Record<string, unknown> | null
+  if (rec && typeof rec.sound_on === 'function') (rec.sound_on as (on: boolean) => void).call(sim, soundOn)
+  listenHere()
+}
+
+function listenHere() {
+  const rec = sim as unknown as Record<string, unknown> | null
+  if (soundOn && ears && rec && typeof rec.sound_listener === 'function') (rec.sound_listener as (x: number, y: number, z: number) => void).call(sim, ...ears)
+}
+
 function send(ticks: number, ms: number, behind: boolean) {
   if (!sim) return
   const view = sim.view()
@@ -118,6 +138,17 @@ function send(ticks: number, ms: number, behind: boolean) {
   if (full) { booksAt = now; booksDirty = false }
   const stats = JSON.stringify({ ...JSON.parse(sim.stats_every(full)), worker: { ...counts, paused, speed } })
   post({ type: 'tick', view: buf, living, stats, msPerTick: ms, ticks, behind, memoryMB: fv ? fv.memory_bytes() / 1e6 : 0 }, [buf, living])
+  // The sound the ticks made, for the page's AudioWorklet.
+  if (soundOn) {
+    const rec = sim as unknown as Record<string, unknown>
+    if (typeof rec.sound_take === 'function') {
+      const b = (rec.sound_take as () => Uint8Array).call(sim)
+      if (b.length > 0) {
+        const sb = b.buffer.slice(b.byteOffset, b.byteOffset + b.byteLength) as ArrayBuffer
+        post({ type: 'sound', buf: sb }, [sb])
+      }
+    }
+  }
 }
 
 function applyHold() {
@@ -195,11 +226,13 @@ self.onmessage = async ({ data }: MessageEvent<ToWorker>) => {
         if (!fv) await init(data.threads)
         sim?.free()
         sim = null
+        ears = null // the page says where the camera is in the new world
         const [x, y, z] = data.size
         // The generated valley: size[0] is its width in metres.
         sim = data.scene === 'generated' ? fv.Sandbox.generated(x, data.seed) : new fv.Sandbox(data.scene, x, y, z, data.seed)
         const size = Array.from(sim.size()) as [number, number, number]
         post({ type: 'world', size, ground: sim.ground(size[0] >> 1, size[1] >> 1), living: livingCaps(sim) })
+        applySound()
         due = performance.now()
         booksDirty = true
         send(0, 0, false)
@@ -222,10 +255,12 @@ self.onmessage = async ({ data }: MessageEvent<ToWorker>) => {
         if (!fv) await init(data.threads)
         sim?.free()
         sim = null
+        ears = null // the page says where the camera is in the new world
         const loaded = fv.Sandbox.load(new Uint8Array(data.bytes))
         sim = loaded
         const size = Array.from(loaded.size()) as [number, number, number]
         post({ type: 'world', size, ground: loaded.ground(size[0] >> 1, size[1] >> 1), living: livingCaps(loaded) })
+        applySound()
         due = performance.now()
         booksDirty = true
         send(0, 0, false)
@@ -236,7 +271,13 @@ self.onmessage = async ({ data }: MessageEvent<ToWorker>) => {
       case 'step': stepOnce = true; counts.steps++; break
       case 'focus': sim?.set_focus(data.x, data.y); break
       case 'detail': sim?.set_detail(data.cells); break
-      case 'screen': sim?.set_screen(data.at[0], data.at[1], data.at[2], data.turns, data.size[0], data.size[1]); break
+      case 'screen': {
+        sim?.set_screen(data.at[0], data.at[1], data.at[2], data.turns, data.size[0], data.size[1])
+        ears = [data.at[0], data.at[1], data.at[2] + EARS_UP]
+        listenHere()
+        break
+      }
+      case 'sound': soundOn = data.on; applySound(); break
       case 'put': {
         if (!sim) break
         const [x0, y0, z0, x1, y1, z1] = data.box

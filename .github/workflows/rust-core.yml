@@ -102,6 +102,12 @@ jobs:
         run: |
           node tests/sandbox.mjs --out ../../../results
           BROWSER=webkit node tests/sandbox.mjs --out ../../../results
+      - name: Sound in the sandbox (off until a click, plays, mutes, stops, no clicks; Chromium)
+        if: runner.os == 'Linux'
+        working-directory: spikes/rust-core/web
+        run: |
+          node tests/sound-worklet-node.mjs
+          node tests/sound.mjs
       - name: Sandbox tests (screen decode, turns, picking)
         if: runner.os == 'Linux'
         working-directory: spikes/rust-core
@@ -165,10 +171,10 @@ jobs:
         working-directory: spikes/rust-core
         run: |
           # Booked, repeatable.
-          cargo test --release -p fv-wasm --features bodies,rot,plants --test bodies --test rot --test plants --test sandbox --test save
+          cargo test --release -p fv-wasm --features bodies,rot,plants,sound --test bodies --test rot --test plants --test sandbox --test save
           # The valley and split-tick tests with them on too, as the browser
           # runs them (named: --all-features would turn on the nightly threads build).
-          cargo test --release -p fv-wasm --features bodies,rot,plants --lib --test valley --test split
+          cargo test --release -p fv-wasm --features bodies,rot,plants,sound --lib --test valley --test split
 
   # fv-core's other tests, and the integer maths under it (fvm). Beside `run`
   # since 24 Dec: together they took 43 min, the longest job of a push.
@@ -212,6 +218,16 @@ jobs:
         run: |
           cargo test --release -p fvm
           cargo test --release -p fvm --features soft
+
+      # Sound (fv-sound, an early test, off by default) only listens: the same
+      # world with it on or off, the same events on 1 and 4 threads, and a
+      # generated valley with wind, a fire and a person walking. Here, as
+      # fv-core is already built with threads.
+      - name: fv-sound tests (sound never changes the world)
+        working-directory: spikes/rust-core
+        run: |
+          cargo test --release -p fv-sound --features parallel
+          cargo test --release -p fv-wasm --features bodies,sound,fv-core/parallel --test sound_sandbox
 
   # The renderer's tests (fv-render: pictures checked by hash, figures,
   # light; fv-draw: the figure poses) on Mesa's lavapipe, software Vulkan.

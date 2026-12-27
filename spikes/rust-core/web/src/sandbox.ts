@@ -140,6 +140,8 @@ function frame() {
   if (screenSent.length === 0 || sc.some((v, i) => (i < 3 ? Math.abs(v - screenSent[i]) >= 4 : v !== screenSent[i]))) {
     screenSent = sc
     send({ type: 'screen', at: [sc[0], sc[1], sc[2]], turns: sc[3], size: [sc[4], sc[5]] })
+    // The worklet pans by the camera's view, so it follows the turns.
+    soundNode?.port.postMessage({ type: 'turns', turns: sc[3] })
   }
   if (detailOf() !== detailSent) { detailSent = detailOf(); send({ type: 'detail', cells: detailSent }) }
   // `&frames=manual`: draw only when asked (recordings on a slow GPU).
@@ -187,6 +189,72 @@ function showOverlay() {
   overlay.innerHTML = lines.join('\n')
 }
 
+// ---- sound (an early test) ----------------------------------------------------
+// Off by default: until the button is pressed the page runs exactly as it
+// always did (no AudioContext, no packets). On: the worker turns the sim's
+// sound on, its packets go to an AudioWorklet (sound-worklet.js), and the
+// worklet synthesises them. Mute and volume are the slider; the button
+// starts it, as browsers require a click before audio.
+/** How long the sound takes to fade before the audio stops (ms). */
+const FADE_MS = 60
+let soundOn = false
+let audioCtx: AudioContext | null = null
+let soundNode: AudioWorkletNode | null = null
+const soundDebug: Record<string, unknown> = { on: false, packets: 0, bytes: 0, processed: 0, rms: 0, queued: 0, state: 'off' }
+api.soundDebug = soundDebug
+
+async function toggleSound() {
+  soundOn = !soundOn
+  soundDebug.on = soundOn
+  $('sound').textContent = soundOn ? 'sound: on' : 'sound: off'
+  $('sound').classList.toggle('on', soundOn)
+  if (soundOn && !audioCtx) {
+    try {
+      audioCtx = new AudioContext()
+      await audioCtx.audioWorklet.addModule('sound-worklet.js')
+      soundNode = new AudioWorkletNode(audioCtx, 'fv-sound', { outputChannelCount: [2] })
+      soundNode.connect(audioCtx.destination)
+      soundNode.port.onmessage = ({ data }) => {
+        if (data.type === 'level') { soundDebug.processed = data.processed; soundDebug.rms = data.rms; soundDebug.queued = data.queued }
+      }
+      setVolume()
+    } catch (e) {
+      fail(`sound: ${e}`)
+      try { void audioCtx?.close() } catch { /* fine */ }
+      audioCtx = null
+      soundNode = null
+      soundOn = false
+      soundDebug.on = false
+      $('sound').textContent = 'sound: off'
+      $('sound').classList.remove('on')
+      return
+    }
+  }
+  if (soundOn) {
+    // What was waiting when it went off is old by now; the view's turns may
+    // have changed since they were last sent.
+    soundNode?.port.postMessage({ type: 'reset' })
+    soundNode?.port.postMessage({ type: 'turns', turns })
+    soundNode?.port.postMessage({ type: 'paused', paused })
+    setVolume()
+  } else {
+    // Fade first: stopping the audio in the middle of a sound clicks.
+    soundNode?.port.postMessage({ type: 'volume', v: 0 })
+    send({ type: 'sound', on: false })
+    await new Promise(r => setTimeout(r, FADE_MS))
+  }
+  // (Pressed again meanwhile: the later press decides.)
+  if (audioCtx) { try { await (soundOn ? audioCtx.resume() : audioCtx.suspend()) } catch { /* fine */ } }
+  soundDebug.state = audioCtx?.state ?? 'off'
+  send({ type: 'sound', on: soundOn })
+}
+
+function setVolume() {
+  if (!soundOn) return // off: it stays faded
+  const v = +$<HTMLInputElement>('volume').value / 100
+  soundNode?.port.postMessage({ type: 'volume', v: v * v }) // a taper that feels even
+}
+
 // ---- the worker -------------------------------------------------------------
 function startWorker() {
   worker = new Worker(new URL('./sandbox-worker.js', import.meta.url), { type: 'module' })
@@ -213,6 +281,7 @@ function startWorker() {
           setZoom(params.get('zoom') !== null ? +params.get('zoom')! : fit >= 1 ? Math.min(8, Math.floor(fit)) : 2 - Math.ceil(1 / fit))
         }
         screen?.clear()
+        soundNode?.port.postMessage({ type: 'reset' })
         focusSent = [NaN, NaN]
         detailSent = 0
         screenSent = []
@@ -241,6 +310,11 @@ function startWorker() {
         // A view that only filled in more of the same tick doesn't restart the blend.
         if (data.ticks > 0) lastViewAt = performance.now()
         Object.assign(api, { stats, backend: screen?.backend(), build: ready?.build, threads: ready?.threads, why: ready?.why, memoryMB: data.memoryMB })
+        break
+      case 'sound':
+        soundDebug.packets = (soundDebug.packets as number) + 1
+        soundDebug.bytes = (soundDebug.bytes as number) + data.buf.byteLength
+        soundNode?.port.postMessage({ type: 'packets', buf: data.buf }, [data.buf])
         break
       case 'bench-progress': $('benchStatus').textContent = data.line; break
       case 'saved': { const r = saveWaiting; saveWaiting = null; r?.(data); break }
@@ -445,7 +519,7 @@ function pan(du: number, dv: number, from: [number, number, number]) {
 canvas.addEventListener('wheel', e => { e.preventDefault(); setZoom(zoom + (e.deltaY < 0 ? 1 : -1)) }, { passive: false })
 
 // ---- time and camera controls -------------------------------------------------
-const setPaused = (p: boolean) => { paused = p; $('pause').classList.toggle('on', p); $('pause').textContent = p ? 'run' : 'pause'; send({ type: 'run', paused, speed }) }
+const setPaused = (p: boolean) => { paused = p; $('pause').classList.toggle('on', p); $('pause').textContent = p ? 'run' : 'pause'; soundNode?.port.postMessage({ type: 'paused', paused }); send({ type: 'run', paused, speed }) }
 $('pause').onclick = () => setPaused(!paused)
 $('step').onclick = () => { if (!paused) setPaused(true); send({ type: 'step' }) }
 $('skipSeason').onclick = () => send({ type: 'grow', days: 91 })
@@ -457,6 +531,9 @@ tickPeriod = periodFor(speed)
 $('turnL').onclick = () => { turns = (turns + 3) % 4 }
 $('turnR').onclick = () => { turns = (turns + 1) % 4 }
 $('zoomIn').onclick = () => setZoom(zoom + 1)
+$('sound').onclick = () => { void toggleSound() }
+$('volume').oninput = setVolume
+api.toggleSound = () => toggleSound()
 $('zoomOut').onclick = () => setZoom(zoom - 1)
 $('tint').onclick = () => { tint = !tint; screen?.set_tint(tint); $('tint').classList.toggle('on', tint) }
 window.addEventListener('keydown', e => {
