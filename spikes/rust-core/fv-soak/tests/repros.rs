@@ -1591,3 +1591,22 @@ fn a_glowing_scrap_of_twig_sheds_its_heat() {
         assert!(t < 1_500.0, "tick {tick}: {t:.0} °C, {} mg of char left, in air at {:.0} °C", c.solid[1].0 / 1000, c.gas_temperature().celsius_f64());
     }
 }
+
+/// Bug 85: the sun on a meadow's thin upper leaves is taken for a fire. A cell
+/// there can hold 48 mg of grass, so one packet of sunlight warms it 12 °C;
+/// fuel over 20 °C above the air and still warming wakes the ground round it
+/// (`levels::RISE_ABOVE_AMBIENT`, set to be out of the sun's reach). With one
+/// young birch and nothing else going on, up to 80 blocks wake where one
+/// should. Six quiet seconds in the sun, three valleys.
+#[test]
+fn sunlight_alone_wakes_no_meadow() {
+    use fv_core::levels::WHY_HEAT;
+    for seed in [12_345, 777, 99] {
+        let sc = fv_soak::Scenario::parse(&format!("fv-soak 1\nscene valley 8 {seed}\nplant lo16 hi20 birch\ngrow 91\nstep 120\n")).unwrap();
+        fv_soak::watch(&sc, |s, tick| {
+            let l = s.sim().levels.as_deref().unwrap();
+            let hot = l.why.iter().filter(|(_, y)| y & WHY_HEAT != 0).count();
+            assert_eq!(hot, 0, "valley {seed}, tick {tick}: {hot} blocks woken by heat with no fire, {} awake", l.is_coarse.len() - l.coarse_bricks());
+        });
+    }
+}
