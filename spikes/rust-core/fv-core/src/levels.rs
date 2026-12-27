@@ -899,6 +899,8 @@ fn add_flux(a: &mut Flux, b: &Flux) {
     for k in 0..GASES { a.gas[k] += b.gas[k] }
 }
 
+/// A cell's bytes in [`Levels::export_noted`].
+pub const NOTED_BYTES: usize = 4 + (NF + 7) * 8;
 /// A block's bytes in [`Levels::export_leaves`].
 pub const LEAF_BLOCK_BYTES: usize = 4 + CC * 8;
 
@@ -3506,6 +3508,43 @@ impl Levels {
             for d in 0..CC { leaf[b * CC + d] = u64::from_le_bytes(r[4 + d * 8..12 + d * 8].try_into().unwrap()) }
         }
         self.flow.shade(&leaf);
+    }
+
+    /// The refined bricks' coarse cells whose background air and [`Geo`] are
+    /// not what their solids would give now: both are noted when a brick
+    /// turns fine and stay so while its solids grow or burn, and the coarse
+    /// cells beside them are read against that. How many, then each one's
+    /// place in brick order and what is noted (a load works out the rest).
+    pub fn export_noted(&self, w: &World, out: &mut Vec<u8>) {
+        let at = out.len();
+        out.extend_from_slice(&0u64.to_le_bytes());
+        let (Some(gen), mut n) = (self.gen.as_ref(), 0u64) else { return };
+        for (k, b) in self.brick_order().into_iter().enumerate() {
+            if self.is_coarse[b] { continue }
+            for j in 0..CC {
+                let (c, bg) = (b * CC + j, gen.bg[b * CC + j]);
+                let g = self.geo[c];
+                if (bg, g) == self.bg_geo(w, self.cxyz(c)) { continue }
+                n += 1;
+                out.extend_from_slice(&((k * CC + j) as u32).to_le_bytes());
+                for v in bg { out.extend_from_slice(&v.to_le_bytes()) }
+                for v in [g.room as u64, g.permeable as u64, g.drag as u64, g.fuel as u64, g.leaf, g.open, g.pores] { out.extend_from_slice(&v.to_le_bytes()) }
+            }
+        }
+        out[at..at + 8].copy_from_slice(&n.to_le_bytes());
+    }
+
+    /// [`Levels::export_noted`] read back, over what the load worked out.
+    pub fn import_noted(&mut self, bytes: &[u8]) {
+        let order = self.brick_order();
+        let n = u64::from_le_bytes(bytes[..8].try_into().unwrap()) as usize;
+        for r in bytes[8..8 + n * NOTED_BYTES].chunks(NOTED_BYTES) {
+            let at = u32::from_le_bytes(r[..4].try_into().unwrap()) as usize;
+            let v = |i: usize| u64::from_le_bytes(r[4 + i * 8..12 + i * 8].try_into().unwrap());
+            let c = order[at / CC] * CC + at % CC;
+            self.gen.as_mut().expect("generated").bg[c] = core::array::from_fn(|i| v(i) as i64);
+            self.geo[c] = Geo { room: v(NF) as i64, permeable: v(NF + 1) != 0, drag: v(NF + 2) as i64, fuel: v(NF + 3) != 0, leaf: v(NF + 4), open: v(NF + 5), pores: v(NF + 6) };
+        }
     }
 
     /// A generated world's background flow (`bg_flow`) as bytes, in brick

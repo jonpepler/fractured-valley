@@ -1245,7 +1245,11 @@ fn burning_leaves_against_a_standing_twig_find_room() {
 /// saved just after a month's growth, plays on differently once loaded. The
 /// levels keep each coarse cell's background air for the solids it held
 /// (`GenLevels::bg`); growth changes the solids and the running world keeps the
-/// old figures, while the loaded one works them out afresh.
+/// old figures, while the loaded one works them out afresh. (Fixed: a save
+/// keeps them where they differ, `Levels::export_noted`. It was refined ground,
+/// caught mid coarse step. The world's hash doesn't cover those figures, so
+/// this test and `a_day_passes_over_grass_put_down_in_a_valley` are all that
+/// would show a load that lost them.)
 #[test]
 fn a_valley_saved_after_growth_plays_on_the_same() {
     play("scene valley 8 347527\nplant lo16 hi39 birch\ngrow 1\nstep 1\ngrow 30\n");

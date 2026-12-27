@@ -395,6 +395,9 @@ fn export_now(sim: &Sim) -> Vec<u8> {
         // (The leaves its wind is sheltered by; a save from before has none.)
         w.0.extend_from_slice(b"CLF1");
         l.export_leaves(&mut w.0);
+        // (What refined ground was noted as holding, where it has grown or
+        // burnt since; a save from before has none.)
+        if sim.world.gen.is_some() { w.0.extend_from_slice(b"CNB1"); l.export_noted(&sim.world, &mut w.0) }
         // (A generated world's background flow, `Levels::bg_flow`.)
         if l.bg_flow.is_some() { w.0.extend_from_slice(b"CBF1"); l.export_bg_flow(&mut w.0) }
         w.0.extend_from_slice(b"LVL1");
@@ -655,6 +658,12 @@ pub fn import_with(bytes: &[u8], more: &[crate::substance::Substance]) -> Sim {
         leaves = Some(r.1 + 4);
         r.1 += 12 + n * crate::levels::LEAF_BLOCK_BYTES;
     }
+    let mut noted = None;
+    if r.1 + 4 <= bytes.len() && &bytes[r.1..r.1 + 4] == b"CNB1" {
+        let n = u64::from_le_bytes(bytes[r.1 + 4..r.1 + 12].try_into().unwrap()) as usize;
+        noted = Some(r.1 + 4);
+        r.1 += 12 + n * crate::levels::NOTED_BYTES;
+    }
     let mut bg_flow = None;
     if r.1 + 4 <= bytes.len() && &bytes[r.1..r.1 + 4] == b"CBF1" {
         let n = u64::from_le_bytes(bytes[r.1 + 4..r.1 + 12].try_into().unwrap()) as usize;
@@ -665,6 +674,7 @@ pub fn import_with(bytes: &[u8], more: &[crate::substance::Substance]) -> Sim {
         sim.world.sleep.enabled = false;
         let mut lv = crate::levels::Levels::import_with(&bytes[r.1 + 4..], &mut sim.world, sparse);
         if let Some(rec) = record.as_ref() { lv.finish_import_gen(&mut sim.world, rec) }
+        if let Some(at) = noted { lv.import_noted(&bytes[at..]) }
         if let Some(at) = flow_key { lv.import_flow_key(&bytes[at..]); }
         if let Some(at) = leaves { lv.import_leaves(&bytes[at..]) }
         if let Some(at) = bg_flow { lv.import_bg_flow(&bytes[at..]) } else { lv.seed_bg_flow() }
