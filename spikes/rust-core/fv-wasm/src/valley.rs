@@ -1147,6 +1147,14 @@ impl Valley {
                 self.sun_rate = [0.0; 3];
             }
             self.sun_seen = (d, tick);
+            // A jump, even mid-sweep: a sweep at once toward the new sun,
+            // drawn as it comes (none of the old sweep's fade toward the
+            // shadows before the jump).
+            if was != [0.0; 3] && !near && !self.drawn.is_empty() {
+                let now = [self.sun_toward(), if self.light.has_moon() { toward(self.light.to_moon) } else { [0.0, 0.0, 1.0] }];
+                self.begin_sweep(now, tick, true);
+                return;
+            }
         }
         if !self.shadows.is_empty() { return }
         if let Some(t) = self.sweep_began.take() { self.sweep_ticks = tick.saturating_sub(t); self.settle = 0.0 }
@@ -1155,15 +1163,22 @@ impl Valley {
         let now = [self.sun_toward(), if self.light.has_moon() { toward(self.light.to_moon) } else { [0.0, 0.0, 1.0] }];
         let moved = |k: usize| now[k] != self.swept[k] && now[k].iter().zip(&self.swept[k]).map(|(a, b)| a * b).sum::<f32>() < SWEEP_COS;
         if moved(0) || moved(1) {
-            self.jumped = now[0].iter().zip(&self.swept[0]).map(|(a, b)| a * b).sum::<f32>() < JUMP_COS;
-            self.swept = now;
-            self.sweeps += 1;
-            self.sweep_began = Some(tick);
-            self.shadows = self.drawn.keys().copied().collect();
-            self.sweep_n = self.shadows.len();
-            self.blend_from = self.settle;
-            self.shadows_for = [i32::MIN; 2];
+            let jumped = now[0].iter().zip(&self.swept[0]).map(|(a, b)| a * b).sum::<f32>() < JUMP_COS;
+            self.begin_sweep(now, tick, jumped);
         }
+    }
+
+    /// A sweep of every drawn brick's shadows toward `now` (the sun's
+    /// and moon's ways), from `tick`; `jumped`: drawn at once, not faded.
+    fn begin_sweep(&mut self, now: [[f32; 3]; 2], tick: u64, jumped: bool) {
+        self.jumped = jumped;
+        self.swept = now;
+        self.sweeps += 1;
+        self.sweep_began = Some(tick);
+        self.shadows = self.drawn.keys().copied().collect();
+        self.sweep_n = self.shadows.len();
+        self.blend_from = self.settle;
+        self.shadows_for = [i32::MIN; 2];
     }
 
     /// The way the sun's shadows are traced: toward it, or the horizon
@@ -1234,21 +1249,29 @@ impl Valley {
         let before = self.traced.insert(b, (self.sweeps, self.sun_toward()));
         let detail = self.want(b as usize);
         let mut d = self.draw_brick(sim, b as usize, detail);
-        let moved = std::mem::replace(&mut self.drawn_at[b as usize], detail) != detail;
+        let was_at = std::mem::replace(&mut self.drawn_at[b as usize], detail);
+        let moved = was_at != detail;
         let old = self.drawn.get(&b);
         // The sun's traces before this one, each cell or block from its own
-        // (drawn at another detail, or new: none, all three the latest).
-        // The first trace in a sweep moves them back one; another in the
-        // same sweep (the brick changed) replaces the latest.
-        // (After a jump, none: its traces are drawn at once.)
-        if let Some(o) = old.filter(|_| !moved && !self.jumped) {
+        // (new: none, all three the latest). Drawn at another detail (zoomed
+        // mid-sweep), from where it was: a 10 cm cell the 40 cm block it's
+        // in, a 40 cm block its eighth's cells (their mean share), so it
+        // fades on with the rest. The first trace in a sweep moves them back
+        // one; another in the same sweep (the brick changed) replaces the
+        // latest. (After a jump, none: its traces are drawn at once.)
+        if let Some(o) = old.filter(|_| !self.jumped) {
             let back = before.is_some_and(|(k, _)| k != self.sweeps);
-            let mut i = 0;
+            let at = |l: u16| o.binary_search_by_key(&l, |p| p.l).ok().map(|i| (o[i].sun, o[i].was, o[i].older));
+            let eighth = |l: u16| { let (x, y, z) = (l % 8, l / 8 % 8, l / 64); x / 4 + 2 * (y / 4) + 4 * (z / 4) };
             for x in &mut d {
-                while i < o.len() && o[i].l < x.l { i += 1 }
-                if let Some(p) = o.get(i).filter(|p| p.l == x.l) {
-                    (x.was, x.older) = if back { (p.sun, p.was) } else { (p.was, p.older) };
-                }
+                let p = if !moved { at(x.l) }
+                else if detail == DETAIL_10CM { at(eighth(x.l)) }
+                else {
+                    let cells: Vec<&Drawn> = o.iter().filter(|p| eighth(p.l) == x.l).collect();
+                    let mean = |f: fn(&Drawn) -> u8| share_q(cells.iter().map(|p| share_of(f(p))).sum::<f32>() / cells.len() as f32);
+                    (!cells.is_empty()).then(|| (mean(|p| p.sun), mean(|p| p.was), mean(|p| p.older)))
+                };
+                if let Some((sun, was, older)) = p { (x.was, x.older) = if back { (sun, was) } else { (was, older) }; }
             }
         }
         if !moved && old.map_or(d.is_empty(), |o| *o == d) { return }

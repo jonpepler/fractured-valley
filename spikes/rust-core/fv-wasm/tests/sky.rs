@@ -628,3 +628,68 @@ fn a_jump_of_the_clock_draws_its_new_shadows_at_once() {
     hold(v.view(&sim).1, &mut held);
     assert!(v.shadows_left() > 0 && v.far_blend()[1] != 0.0, "{:?}", v.far_blend());
 }
+
+#[test]
+fn a_jump_of_the_clock_mid_sweep_draws_its_new_shadows_at_once() {
+    // The sun 3° lower, its sweep half done, then the clock jumped (the
+    // sun at 10°): the sweep starts again toward the new sun, no block is
+    // drawn moving away from the new shadows, and once it ends every block
+    // is the fresh trace (none left from before the jump).
+    let (mut sim, mut v, mut held, bricks) = settled_valley(50.0);
+    sim.sky = sun_at(47.0);
+    hold(v.view(&sim).1, &mut held);
+    while v.shadows_left() > bricks / 2 { v.fill(&sim, 0.0) }
+    hold(v.view(&sim).1, &mut held);
+    assert!(v.far_blend()[1] != 0.0, "fading, before the jump");
+    sim.sky = sun_at(10.0);
+    hold(v.view(&sim).1, &mut held);
+    let fresh: HashMap<(u32, u16), f32> = v.reference(&sim).into_iter().map(|(b, _, d)| ((b, d.l), share_of(d.sun))).collect();
+    assert!(v.shadows_left() + 2 >= bricks, "the sweep starts again: {} of {bricks} left", v.shadows_left());
+    let off = |held: &Held, blend| drawn_suns(held, blend).into_iter().map(|(k, s)| (k, (s - fresh.get(&k).copied().unwrap_or(s)).abs())).collect::<HashMap<_, _>>();
+    let mut was = off(&held, v.far_blend());
+    let per_view = bricks.div_ceil(20).max(1);
+    while v.shadows_left() > 0 {
+        assert_eq!(v.far_blend(), [0.0, 0.0], "drawn at once while the jump's sweep runs");
+        for _ in 0..per_view { v.fill(&sim, 0.0) }
+        hold(v.view(&sim).1, &mut held);
+        let now = off(&held, v.far_blend());
+        for (k, d) in &now { if let Some(w) = was.get(k) { assert!(*d <= *w + 1e-6, "block {k:?} drawn further from the new shadows: {w} to {d}") } }
+        was = now;
+    }
+    hold(v.view(&sim).1, &mut held);
+    let drawn = drawn_suns(&held, v.far_blend());
+    let stale = drawn.iter().filter(|(k, s)| fresh.get(k).is_some_and(|f| *f != **s)).count();
+    assert_eq!(stale, 0, "{stale} blocks still drawn with a trace from before the jump");
+}
+
+#[test]
+fn zooming_in_mid_sweep_fades_on_with_the_rest() {
+    // Half through a sweep's fade, the view goes to 10 cm: each brick
+    // redrawn finer is drawn as the 40 cm block it was (its fade carried
+    // over), not jumping to its latest trace while the rest still fade.
+    let (mut sim, mut v, mut held, bricks) = settled_valley(12.0);
+    for e in [9.0, 6.0] {
+        sim.sky = sun_at(e);
+        hold(v.view(&sim).1, &mut held);
+        let stop = if e == 9.0 { 0 } else { bricks / 2 };
+        while v.unsummarised() + v.shadows_left() > stop { v.fill(&sim, 0.0) }
+        hold(v.view(&sim).1, &mut held);
+    }
+    let b0 = v.far_blend();
+    assert!(b0[1] != 0.0 && b0[0] > 0.2 && b0[0] < 0.8, "{b0:?}");
+    let coarse = drawn_suns(&held, b0);
+    v.set_detail(fv_wasm::valley::DETAIL_10CM);
+    while v.far_blend() == b0 && v.unsummarised() > 0 { v.fill(&sim, 0.0) }
+    hold(v.view(&sim).1, &mut held);
+    let fine = drawn_suns(&held, b0);
+    let (mut same, mut moved, mut n) = (0, 0, 0);
+    for ((b, l), s) in &fine {
+        if *l < 8 && held[b].1.len() <= 8 { continue }
+        let q = (l % 8) / 4 + 2 * ((l / 8 % 8) / 4) + 4 * ((l / 64) / 4);
+        let Some(c) = coarse.get(&(*b, q)) else { continue };
+        n += 1;
+        if s == c { same += 1 } else { moved += 1 }
+    }
+    assert!(n > 1000, "only {n} fine cells under blocks");
+    assert_eq!(moved, 0, "{moved} of {n} fine cells drawn other than the block they were ({same} the same)");
+}
