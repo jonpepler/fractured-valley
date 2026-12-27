@@ -167,24 +167,36 @@ pub fn light_q(v: f32) -> u16 { if v <= 1.0 / 1024.0 { 0 } else { ((v.log2() + 1
 /// [`light_q`]'s inverse.
 pub fn light_of(q: u16) -> f32 { if q == 0 { 0.0 } else { (q as f32 / 2048.0 - 10.0).exp2() } }
 
-/// How much light gets through a cell of porous `substance` (grass, leaves).
-/// Fitted to the simulation, not measured from real plants: grass 0.19 and
-/// leaves 0.47 are what makes this quick view match the simulation's light
-/// (`light_check`, `seam_check`, `refined_ground`). They must be fitted again
-/// if a plant's surface or colour changes. As a check on the size: they were
-/// 0.6 and 0.78 when full cells showed 46 m² of grass and 18 m² of leaves a
-/// m³, and what gets through falls as e^(−surface), so 0.6^(138/46) = 0.22
-/// for today's grass, and 0.78^(67.5/18) = 0.39 for leaves, which scatter
-/// more light onward.
-fn porous_through(substance: u8) -> f32 { match substance { GRASS => 0.19, LEAVES => 0.47, _ => 0.7 } }
+/// What plants let through: how deep a full cell of grass, of leaves, is for
+/// light (its natural log's fall straight across; anything else porous 0.36),
+/// for a beam (the sun's, the moon's) and for the sky's light, which comes
+/// from all round; and how much of what a beam loses the plants scatter on
+/// (`build`): a beam `t` deep in plants gives (1 + build · t) e^(-t), the
+/// build-up factor of light in a cloud or gamma rays in a wall (Berger's
+/// form, first term). Fitted to the simulation, not measured from plants
+/// (example `far_light_fit`, which says to which rows; it fits them again).
+/// They must be fitted again if a plant's surface or colour changes. As a
+/// check on the size: a full cell shows 6.9 m² of grass a m² on one side, or
+/// 3.4 of leaves, and a leaf lying any way casts half its area, so straight
+/// across they are 3.4 and 1.7 deep before any light is scattered on.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Pass { pub beam: [f32; 2], pub sky: [f32; 2], pub build: f32 }
+pub const PASS: Pass = Pass { beam: [5.0, 2.3], sky: [2.33, 1.2], build: 2.125 };
+impl Pass {
+    fn of(&self, substance: u8, sky: bool) -> f32 { let p = if sky { self.sky } else { self.beam }; match substance { GRASS => p[0], LEAVES => p[1], _ => 0.36 } }
+    /// How deep a porous cell's code is: its substance's, [`SPARSE_DEPTH`] of
+    /// it if sparse.
+    fn code(&self, k: Code, sky: bool) -> f32 { let t = self.of(k & SUBSTANCE_BITS, sky); if k & SPARSE_CODE != 0 { t * SPARSE_DEPTH } else { t } }
+    /// The share of the light left `t` deep.
+    fn left(&self, t: f32, sky: bool) -> f32 { let l = (-t).exp(); if sky { l } else { ((1.0 + self.build * t) * l).min(1.0) } }
+}
+/// Deeper than this in plants, no light is left worth the tracing (0.002).
+const DEEP: f32 = 9.0;
 /// How deep a sparse porous cell (half a cell's fuel, as a dry season's
 /// cured grass) is for light, in full cells, for what it lets through:
 /// fit to the simulation (as a full cell, the soil beside cured grass was
 /// lit ×1.29 too dark).
 const SPARSE_DEPTH: f32 = 0.6;
-/// What a porous cell's code lets through: its substance's, through
-/// [`SPARSE_DEPTH`] of it if sparse.
-fn through_of(k: Code) -> f32 { let t = porous_through(k & SUBSTANCE_BITS); if k & SPARSE_CODE != 0 { t.powf(SPARSE_DEPTH) } else { t } }
 
 /// How charred a cell is, how much of its solid is left and how sparse it
 /// is, 0 … 255 (as fv-core's view has them: `ViewCell::char`, `left`,
@@ -329,6 +341,8 @@ pub struct Valley {
     /// Bricks to draw again once nothing else waits: gone off screen, back
     /// to 40 cm.
     later: BTreeSet<u32>,
+    /// What plants let through ([`PASS`]; the fit tries others).
+    pub pass: Pass,
 }
 
 /// What the screen shows, for drawing only that at 10 cm: the camera's
@@ -438,7 +452,7 @@ impl Valley {
             todo: (0..(nb[0] * nb[1]) as u32).collect(), focus, sorted_for: [i32::MIN; 2], resident: Vec::new(), marked: Vec::new(), sig: HashMap::new(),
             src, slot: vec![u32::MAX; bricks], was_res: vec![false; bricks], codes: RefCell::new(vec![None; bricks]), drawn: HashMap::new(), dirty: BTreeSet::new(), changed: BTreeSet::new(), reset: true,
             light: quiet_light(&sky), sky, shadows: Vec::new(), shadows_for: [i32::MIN; 2], swept: { let l = quiet_light(&sky); [if l.to_sun[2] > -0.17 { toward(l.to_sun) } else { [0.0; 3] }, if l.has_moon() { toward(l.to_moon) } else { [0.0, 0.0, 1.0] }] }, pending: Vec::new(), water, budget_ms: 12.0, took_ms: [0.0; 3], step_ms: 0.0, sweeps: 0, traced: HashMap::new(), sun_rate: [0.0; 3], sun_seen: ([0.0; 3], 0), sweep_ticks: 0, sweep_began: None, draws: 0,
-            screen: None, shown: vec![true; nb[0] * nb[1]], drawn_at: vec![0; bricks], later: BTreeSet::new(),
+            screen: None, shown: vec![true; nb[0] * nb[1]], drawn_at: vec![0; bricks], later: BTreeSet::new(), pass: PASS,
         }
     }
 
@@ -601,9 +615,9 @@ impl Valley {
     /// The share of light from direction `d` (unit, upward) that reaches
     /// the face of box cell (x, y, z) whose outward normal is `n`, through
     /// the cells on the way: an opaque cell stops it, a porous one lets
-    /// [`porous_through`] through. Cell by cell (Amanatides & Woo) from the
+    /// its [`Pass`] through (`sky`: as the sky's light). Cell by cell (Amanatides & Woo) from the
     /// face's middle, up to the top of everything solid.
-    fn through(&self, sim: &Sim, x: i64, y: i64, z: i64, n: [i64; 3], d: [f32; 3]) -> f32 {
+    fn through(&self, sim: &Sim, x: i64, y: i64, z: i64, n: [i64; 3], d: [f32; 3], sky: bool) -> f32 {
         if d[2] <= 0.0 { return 0.0 }
         let p = [0, 1, 2].map(|a| [x, y, z][a] as f32 + 0.5 + 0.5 * n[a] as f32);
         let mut c = [x + n[0], y + n[1], z + n[2]];
@@ -617,15 +631,16 @@ impl Valley {
             to * inv[a]
         });
         let (wx, wy) = ((self.nb[0] * B) as i64, (self.nb[1] * B) as i64);
-        let mut t = 1.0f32;
+        let (mut t, mut at) = (0.0f32, 0.0f32);
         loop {
-            if c[2] >= self.top || c[0] < 0 || c[1] < 0 || c[0] >= wx || c[1] >= wy { return t }
+            if c[2] >= self.top || c[0] < 0 || c[1] < 0 || c[0] >= wx || c[1] >= wy { return self.pass.left(t, sky) }
             // An all-air brick: on through it without looking at its cells
             // (the same cells, in the same order).
             let bb = [c[0] / B as i64, c[1] / B as i64, c[2] / B as i64];
             if self.src[self.bi(bb.map(|v| v as usize))] == SRC_AIR {
                 loop {
                     let a = if next[0] < next[1] { if next[0] < next[2] { 0 } else { 2 } } else if next[1] < next[2] { 1 } else { 2 };
+                    at = next[a];
                     c[a] += step[a];
                     next[a] += inv[a];
                     if c[a].div_euclid(B as i64) != bb[a] { break }
@@ -641,8 +656,9 @@ impl Valley {
                 loop {
                     let k = here[(((c[2] % B as i64) * B as i64 + c[1] % B as i64) * B as i64 + c[0] % B as i64) as usize];
                     if opaque(k) { return 0.0 }
-                    if porous(k) { t *= through_of(k); if t < 0.002 { return 0.0 } }
                     let a = if next[0] < next[1] { if next[0] < next[2] { 0 } else { 2 } } else if next[1] < next[2] { 1 } else { 2 };
+                    if porous(k) { t += self.pass.code(k, sky) * (next[a] - at); if t > DEEP { return 0.0 } }
+                    at = next[a];
                     c[a] += step[a];
                     next[a] += inv[a];
                     if c[a].div_euclid(B as i64) != bb[a] { break }
@@ -651,8 +667,9 @@ impl Valley {
             }
             let k = self.code(sim, c[0], c[1], c[2]);
             if opaque(k) { return 0.0 }
-            if porous(k) { t *= through_of(k); if t < 0.002 { return 0.0 } }
             let a = if next[0] < next[1] { if next[0] < next[2] { 0 } else { 2 } } else if next[1] < next[2] { 1 } else { 2 };
+            if porous(k) { t += self.pass.code(k, sky) * (next[a] - at); if t > DEEP { return 0.0 } }
+            at = next[a];
             c[a] += step[a];
             next[a] += inv[a];
         }
@@ -826,25 +843,25 @@ impl Valley {
     fn shares_at(&self, sim: &Sim, x: i64, y: i64, z: i64, faces: u16, me: Code) -> (f32, f32, f32) {
         let share = |d: [f32; 3]| {
             if d[2] <= 0.0 { return 0.0 }
-            if porous(me) { return if faces & OPEN_PZ != 0 { self.through(sim, x, y, z, [0, 0, 1], d) } else { 0.0 } }
+            if porous(me) { return if faces & OPEN_PZ != 0 { self.through(sim, x, y, z, [0, 0, 1], d, false) } else { 0.0 } }
             let (mut lit, mut cos) = (0.0, 0.0);
-            for (n, c) in sun_faces(d, faces) { lit += c * self.through(sim, x, y, z, n, d); cos += c }
+            for (n, c) in sun_faces(d, faces) { lit += c * self.through(sim, x, y, z, n, d, false); cos += c }
             if cos > 0.0 { lit / cos } else { 0.0 }
         };
         // The sky's share: an open top's, straight up; a solid's open sides
         // only (a cliff's face), half the sky (a wall sees half of it), as
         // far as it's open 45° up out of each side.
         let sky = if faces & OPEN_PZ != 0 {
-            let up = self.through(sim, x, y, z, [0, 0, 1], [0.0, 0.0, 1.0]);
+            let up = self.through(sim, x, y, z, [0, 0, 1], [0.0, 0.0, 1.0], true);
             {
                 let h = std::f32::consts::FRAC_1_SQRT_2;
-                SKY_UP * up + (1.0 - SKY_UP) / 4.0 * [[1.0, 0.0], [-1.0, 0.0], [0.0, 1.0], [0.0, -1.0]].iter().map(|v: &[f32; 2]| self.through(sim, x, y, z, [0, 0, 1], [v[0] * h, v[1] * h, h])).sum::<f32>()
+                SKY_UP * up + (1.0 - SKY_UP) / 4.0 * [[1.0, 0.0], [-1.0, 0.0], [0.0, 1.0], [0.0, -1.0]].iter().map(|v: &[f32; 2]| self.through(sim, x, y, z, [0, 0, 1], [v[0] * h, v[1] * h, h], true)).sum::<f32>()
             }
         } else if porous(me) { 0.0 } else {
             let h = std::f32::consts::FRAC_1_SQRT_2;
             let sides = [(OPEN_PX, [1, 0, 0]), (OPEN_NX, [-1, 0, 0]), (OPEN_PY, [0, 1, 0]), (OPEN_NY, [0, -1, 0])];
             let (mut lit, mut n) = (0.0, 0);
-            for (bit, v) in sides { if faces & bit != 0 { lit += self.through(sim, x, y, z, v, [v[0] as f32 * h, v[1] as f32 * h, h]); n += 1 } }
+            for (bit, v) in sides { if faces & bit != 0 { lit += self.through(sim, x, y, z, v, [v[0] as f32 * h, v[1] as f32 * h, h], true); n += 1 } }
             if n > 0 { SIDE_SKY * lit / n as f32 } else { 0.0 }
         };
         let (to_sun, to_moon) = (self.sun_toward(), toward(self.light.to_moon));
@@ -885,7 +902,7 @@ impl Valley {
             // moves: half-block steps from the block's middle met the ground
             // beside it on flat land under a 30° sun, and jumped where a step
             // crossed into the next layer.)
-            let through_lim = |d: [f32; 3], n: [i64; 3], lim: u32| -> f32 {
+            let through_lim = |d: [f32; 3], n: [i64; 3], lim: u32, sky: bool| -> f32 {
                 let p = [0, 1, 2].map(|a| [x, y, z][a] as f32 + 0.5 + 0.5 * n[a] as f32);
                 let mut c = [x + n[0], y + n[1], z + n[2]];
                 let step = d.map(|v| if v > 0.0 { 1i64 } else { -1 });
@@ -895,14 +912,14 @@ impl Valley {
                     let to = if n[a] != 0 { 1.0 } else if d[a] > 0.0 { c[a] as f32 + 1.0 - p[a] } else { p[a] - c[a] as f32 };
                     to * inv[a]
                 });
-                let (mut t, mut at, mut steps) = (1.0f32, 0.0f32, 0u32);
+                let (mut t, mut at, mut steps) = (0.0f32, 0.0f32, 0u32);
                 loop {
-                    if c[2] >= g[2] as i64 || c[0] < 0 || c[1] < 0 || c[0] >= g[0] as i64 || c[1] >= g[1] as i64 || steps >= lim { return t }
+                    if c[2] >= g[2] as i64 || c[0] < 0 || c[1] < 0 || c[0] >= g[0] as i64 || c[1] >= g[1] as i64 || steps >= lim { return self.pass.left(t, sky) }
                     steps += 1;
                     let a = if next[0] < next[1] { if next[0] < next[2] { 0 } else { 2 } } else if next[1] < next[2] { 1 } else { 2 };
                     match look(c[0], c[1], c[2]) {
                         Some(l) if l.kind == SOLID => return 0.0,
-                        Some(l) if l.kind == POROUS => { t *= porous_through(l.substance).powf(4.0 * (next[a] - at)); if t < 0.002 { return 0.0 } }
+                        Some(l) if l.kind == POROUS => { t += self.pass.of(l.substance, sky) * 4.0 * (next[a] - at); if t > DEEP { return 0.0 } }
                         _ => {}
                     }
                     at = next[a];
@@ -910,20 +927,20 @@ impl Valley {
                     next[a] += inv[a];
                 }
             };
-            let through = |d: [f32; 3], n: [i64; 3]| through_lim(d, n, u32::MAX);
+            let through = |d: [f32; 3], n: [i64; 3], sky: bool| through_lim(d, n, u32::MAX, sky);
             // (A solid's open sides only, as `shares_at`: half the sky, as
             // far as it's open 45° up out of each.)
             let sky = if faces & OPEN_PZ != 0 {
-                let up = through([0.0, 0.0, 1.0], [0, 0, 1]);
+                let up = through([0.0, 0.0, 1.0], [0, 0, 1], true);
                 {
                     let h = std::f32::consts::FRAC_1_SQRT_2;
-                    SKY_UP * up + (1.0 - SKY_UP) / 4.0 * [[1.0, 0.0], [-1.0, 0.0], [0.0, 1.0], [0.0, -1.0]].iter().map(|v: &[f32; 2]| through_lim([v[0] * h, v[1] * h, h], [0, 0, 1], SKY_SIDE_STEPS)).sum::<f32>()
+                    SKY_UP * up + (1.0 - SKY_UP) / 4.0 * [[1.0, 0.0], [-1.0, 0.0], [0.0, 1.0], [0.0, -1.0]].iter().map(|v: &[f32; 2]| through_lim([v[0] * h, v[1] * h, h], [0, 0, 1], SKY_SIDE_STEPS, true)).sum::<f32>()
                 }
             } else if lk.kind == POROUS { 0.0 } else {
                 let h = std::f32::consts::FRAC_1_SQRT_2;
                 let (mut lit, mut n) = (0.0, 0);
                 for (bit, v) in [(OPEN_PX, [1i64, 0, 0]), (OPEN_NX, [-1, 0, 0]), (OPEN_PY, [0, 1, 0]), (OPEN_NY, [0, -1, 0])] {
-                    if faces & bit != 0 { lit += through([v[0] as f32 * h, v[1] as f32 * h, h], v); n += 1 }
+                    if faces & bit != 0 { lit += through([v[0] as f32 * h, v[1] as f32 * h, h], v, true); n += 1 }
                 }
                 if n > 0 { SIDE_SKY * lit / n as f32 } else { 0.0 }
             };
@@ -932,7 +949,7 @@ impl Valley {
                 let cos = if lk.kind == POROUS { if faces & OPEN_PZ != 0 { d[2].max(0.0) } else { 0.0 } } else { sun_cos(d, faces) };
                 // In by the top if it's open, else by the side most square to the light.
                 let n = if faces & OPEN_PZ != 0 { [0, 0, 1] } else { sun_faces(d, faces).into_iter().max_by(|a, b| a.1.total_cmp(&b.1)).map_or([0, 0, 1], |f| f.0) };
-                if cos > 0.0 && d[2] > 0.0 { through(d, n) } else { 0.0 }
+                if cos > 0.0 && d[2] > 0.0 { through(d, n, false) } else { 0.0 }
             };
             let to_moon = toward(self.light.to_moon);
             let moon = if !self.light.has_moon() || to_moon == [0.0, 0.0, 1.0] { sky } else { share(to_moon) };
@@ -1320,7 +1337,7 @@ impl Valley {
         for c in near {
             let mid = [c[0] * 4 + 2, c[1] * 4 + 2, c[2] * 4 + 2];
             // (Square to the sun, as smoke takes it.)
-            let (st, kt) = (self.through(sim, mid[0], mid[1], mid[2], [0, 0, 0], d), self.through(sim, mid[0], mid[1], mid[2], [0, 0, 0], [0.0, 0.0, 1.0]));
+            let (st, kt) = (self.through(sim, mid[0], mid[1], mid[2], [0, 0, 0], d, false), self.through(sim, mid[0], mid[1], mid[2], [0, 0, 0], [0.0, 0.0, 1.0], true));
             let light: [f32; 3] = [0, 1, 2].map(|b| ql.sun[b] * (st + fv_draw::far_light::BOUNCE) + ql.sky[b] * fv_draw::far_light::SKY_OPEN * kt);
             for l in 0..64i64 {
                 let p = [c[0] * 4 + l % 4, c[1] * 4 + l / 4 % 4, c[2] * 4 + l / 16];
@@ -1368,6 +1385,16 @@ impl Valley {
         let mut out: Vec<(u32, u8, Drawn)> = self.drawn.iter().flat_map(|(b, ds)| { let at = self.drawn_at[*b as usize]; ds.iter().map(move |d| (*b, at, *d)) }).collect();
         out.sort_by_key(|(b, _, d)| (*b, d.l));
         out
+    }
+
+    /// Box cell (x, y, z)'s shares of the sun and the sky, and
+    /// whether it is a plant's (for fitting the light on one).
+    pub fn quiet_shares(&self, sim: &Sim, x: i64, y: i64, z: i64) -> Option<(f32, f32, bool)> {
+        let me = self.code(sim, x, y, z);
+        if !solid(me) { return None }
+        let faces = open_faces(&|a, b, c| self.code(sim, a, b, c), x, y, z);
+        let (sun, sky, _) = self.shares_at(sim, x, y, z, faces, me);
+        Some((sun, sky, porous(me)))
     }
 
     /// The quiet light the view would give box cell (x, y, z) (for
@@ -1504,31 +1531,37 @@ pub fn light_check_under(metres: f64, ticks: usize, sky: Sky) -> (Sim, Vec<Light
     let w = g.world(&Edits::new(), [x0, y0, lo - 1], [n as usize, n as usize, (hi - lo + 4) as usize]);
     let mut sim = Sim::new(w, sky);
     for _ in 0..ticks { sim.step() }
-    let v = Valley::for_dense(&sim.world, sim.sky);
+    let rows = light_rows(&sim, PASS);
+    (sim, rows)
+}
+
+/// [`light_check`]'s rows for the box `sim`, with plants letting `pass` through.
+pub fn light_rows(sim: &Sim, pass: Pass) -> Vec<LightRow> {
+    let mut v = Valley::for_dense(&sim.world, sim.sky);
+    v.pass = pass;
     let w = &sim.world;
     let mut rows: std::collections::BTreeMap<String, (usize, [f64; 3], [f64; 3])> = Default::default();
     let m = 30i64;
     for z in 0..w.nz as i64 { for y in m..w.ny as i64 - m { for x in m..w.nx as i64 - m {
-        let me = v.code(&sim, x, y, z);
+        let me = v.code(sim, x, y, z);
         if !solid(me) { continue }
-        let faces = open_faces(&|a, b, c| v.code(&sim, a, b, c), x, y, z);
+        let faces = open_faces(&|a, b, c| v.code(sim, a, b, c), x, y, z);
         if faces == 0 { continue }
         let i = w.idx(x as usize, y as usize, z as usize);
         let s = cell_view(w, &sim.light, i).light;
-        let (view, sky) = v.light_at(&sim, x, y, z, faces, me);
+        let (view, sky) = v.light_at(sim, x, y, z, faces, me);
         let d = v.light.to_sun;
-        let sun = sun_faces(d, faces).iter().map(|(n, cos)| cos * v.through(&sim, x, y, z, *n, d)).sum::<f32>() / sun_cos(d, faces).max(1e-6);
+        let sun = sun_faces(d, faces).iter().map(|(n, cos)| cos * v.through(sim, x, y, z, *n, d, false)).sum::<f32>() / sun_cos(d, faces).max(1e-6);
         let bucket = |t: f32| if t >= 0.999 { "all" } else if t > 0.3 { "some" } else if t > 0.0 { "little" } else { "none" };
         let name = w.subs[(me & SUBSTANCE_BITS) as usize].name;
         let h = std::f32::consts::FRAC_1_SQRT_2;
-        let rim = faces & OPEN_PZ != 0 && sky >= 0.999 && [[1.0, 0.0], [-1.0, 0.0], [0.0, 1.0], [0.0, -1.0]].iter().any(|u: &[f32; 2]| v.through(&sim, x, y, z, [0, 0, 1], [u[0] * h, u[1] * h, h]) < 0.999);
+        let rim = faces & OPEN_PZ != 0 && sky >= 0.999 && [[1.0, 0.0], [-1.0, 0.0], [0.0, 1.0], [0.0, -1.0]].iter().any(|u: &[f32; 2]| v.through(sim, x, y, z, [0, 0, 1], [u[0] * h, u[1] * h, h], true) < 0.999);
         let key = format!("{name:7} top {} sun {:6} sky {:6}{}", if faces & OPEN_PZ != 0 { "open" } else { "shut" }, bucket(sun), bucket(sky), if rim { " rim" } else { "" });
         let e = rows.entry(key).or_insert((0, [0.0; 3], [0.0; 3]));
         e.0 += 1;
         for k in 0..3 { e.1[k] += s[k] as f64; e.2[k] += view[k] as f64 }
     }}}
-    let out = rows.into_iter().filter(|(_, r)| r.0 >= 30).map(|(what, (n, s, vv))| LightRow { what, n, sim: s.map(|x| x / n as f64), view: vv.map(|x| x / n as f64) }).collect();
-    (sim, out)
+    rows.into_iter().filter(|(_, r)| r.0 >= 30).map(|(what, (n, s, vv))| LightRow { what, n, sim: s.map(|x| x / n as f64), view: vv.map(|x| x / n as f64) }).collect()
 }
 
 /// The generated valley `metres` across, a grass fire lit in its middle and
@@ -1541,6 +1574,12 @@ pub fn seam_check(metres: u32, ticks: u64) -> Vec<(String, usize, f64, f64)> { s
 
 /// [`seam_check`] under `sky` (set at the start) if given.
 pub fn seam_check_under(metres: u32, ticks: u64, sky: Option<Sky>) -> Vec<(String, usize, f64, f64)> {
+    let (sim, mut v) = seam_valley(metres, ticks, sky);
+    seam_rows(&sim, &mut v)
+}
+
+/// The valley [`seam_check_under`] looks at.
+pub fn seam_valley(metres: u32, ticks: u64, sky: Option<Sky>) -> (Sim, Valley) {
     use fv_core::sim::Scheduled;
     let (mut sim, mut v) = build(metres, 7);
     if let Some(s) = sky { sim.sky = s }
@@ -1551,16 +1590,22 @@ pub fn seam_check_under(metres: u32, ticks: u64, sky: Option<Sky>) -> Vec<(Strin
         if t < 40 { for d in 0..16u32 { sim.schedule(Scheduled { tick: sim.world.tick, peer: 0, seq: d, command: Command::Heat { x: (x + d as usize % 4) as u16, y: (y + d as usize / 4) as u16, z: z as u16, energy: fv_core::units::joules(400) } }) } }
         sim.step();
     }
-    let (view, _) = v.view(&sim);
+    (sim, v)
+}
+
+/// [`seam_check`]'s rows for the valley `sim` drawn by `v`, with what `v`
+/// has plants let through.
+pub fn seam_rows(sim: &Sim, v: &mut Valley) -> Vec<(String, usize, f64, f64)> {
+    let (view, _) = v.view(sim);
     let mut rows: std::collections::BTreeMap<String, (usize, f64, f64)> = Default::default();
     for zz in 0..view.nz { for yy in 0..view.ny { for xx in 0..view.nx {
         let c = &view.cells[(zz * view.ny + yy) * view.nx + xx];
         if c.kind == AIR || c.glow.iter().sum::<f32>() > 0.0 || c.temp_c > 60.0 { continue }
         let (gx, gy, gz) = ((view.at[0] as usize + xx) as i64, (view.at[1] as usize + yy) as i64, (view.at[2] as usize + zz) as i64);
-        let me = v.code(&sim, gx, gy, gz);
-        let faces = open_faces(&|a, b, c| v.code(&sim, a, b, c), gx, gy, gz);
+        let me = v.code(sim, gx, gy, gz);
+        let faces = open_faces(&|a, b, c| v.code(sim, a, b, c), gx, gy, gz);
         if faces & OPEN_PZ == 0 { continue }
-        let q = v.light_at(&sim, gx, gy, gz, faces, me).0;
+        let q = v.light_at(sim, gx, gy, gz, faces, me).0;
         let e = rows.entry(sim.world.subs[(me & SUBSTANCE_BITS) as usize].name.to_string()).or_insert((0, 0.0, 0.0));
         e.0 += 1;
         e.1 += c.light.iter().sum::<f32>() as f64;
@@ -1693,7 +1738,7 @@ pub fn horizon_check(metres: f64, suns: &[f64], lags: &[f64]) -> Vec<HorizonRow>
             // Every open top in the column (under a deck or crown too).
             Some((x, y, top(w, x, y)?))
         }).flat_map(|(x, y, zt)| (0..=zt).filter(move |&z| w.cells[w.idx(x, y, z)].solid_mass().0 > 0 && (z + 1 >= w.nz || w.cells[w.idx(x, y, z + 1)].solid_mass().0 == 0)).map(move |z| (x as i64, y as i64, z as i64)).collect::<Vec<_>>()).collect();
-        let tr = |p: (i64, i64, i64), d: [f32; 3]| v.through(&sim, p.0, p.1, p.2, [0, 0, 1], d);
+        let tr = |p: (i64, i64, i64), d: [f32; 3]| v.through(&sim, p.0, p.1, p.2, [0, 0, 1], d, false);
         let smooth = |a: f64, b: f64, x: f64| { let t = ((x - a) / (b - a)).clamp(0.0, 1.0); t * t * (3.0 - 2.0 * t) };
         for &lag in lags {
             for &sun in suns {
