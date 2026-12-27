@@ -71,6 +71,32 @@ fn measure(s: &mut Sandbox) -> ([[[f64; 3]; 2]; 4], usize, Vec<[[i32; 3]; 2]>) {
     (out, unlit, windows)
 }
 
+/// The refined bare tops lit by the simulation, taken apart: what the far
+/// drawing reads there (its code, open faces, sun, sky and moon shares)
+/// against the simulation's own cell (substance) and light, by band.
+fn bare_parts(s: &mut Sandbox) {
+    let view = s.valley_view().unwrap();
+    let sim = s.sim();
+    let v = s.valley_state().unwrap();
+    let mut codes = std::collections::BTreeMap::new();
+    let (mut n, mut top_open, mut shares, mut lsim, mut lq) = (0.0, 0.0, [0.0f64; 3], [0.0f64; 3], [0.0f64; 3]);
+    for z in 0..view.nz - 1 { for y in 0..view.ny { for x in 0..view.nx {
+        let c = &view.cells[(z * view.ny + y) * view.nx + x];
+        if c.kind == AIR || c.kind == POROUS || view.cells[((z + 1) * view.ny + y) * view.nx + x].kind != AIR { continue }
+        let (gx, gy, gz) = (view.at[0] as i64 + x as i64, view.at[1] as i64 + y as i64, view.at[2] as i64 + z as i64);
+        if !fv_wasm::valley::fine(sim, fv_wasm::valley::key_of(gx as u16, gy as u16, gz as u16)) { continue }
+        let Some(q) = v.quiet_light(sim, gx, gy, gz) else { continue };
+        if c.light == q { continue }
+        let (code, faces, sh) = v.quiet_parts(sim, gx, gy, gz).unwrap();
+        *codes.entry((c.substance, code)).or_insert(0) += 1;
+        n += 1.0;
+        if faces & fv_wasm::valley::OPEN_PZ != 0 { top_open += 1.0 }
+        for k in 0..3 { shares[k] += sh[k] as f64; lsim[k] += c.light[k] as f64; lq[k] += q[k] as f64 }
+    }}}
+    println!("    bare tops {n}: (sim substance, far code) {codes:?}; far top open {:.2}; far shares sun {:.3} sky {:.3} moon {:.3}", top_open / n, shares[0] / n, shares[1] / n, shares[2] / n);
+    println!("    light by band: simulation {:?}, quiet {:?}", lsim.map(|v| (v / n * 1000.0).round() / 1000.0), lq.map(|v| (v / n * 1000.0).round() / 1000.0));
+}
+
 /// Bricks each side of the centre refined and held so (a patch 2N + 1
 /// bricks across).
 const N: i32 = 3;
@@ -132,6 +158,7 @@ fn main() {
                 if r[2] == 0.0 { continue }
                 println!("  tick {at:3} {:>12} {name:5}: {:5} tops, simulation {:.4}, quiet {:.4}, far/sim ×{:.2}", ["side 0–3", "side 4–7", "side 8–15", "side 16+"][d], r[2], r[0] / r[2], r[1] / r[2], r[1] / r[0].max(1e-12));
             }}
+            if pile && at >= 100 { bare_parts(&mut s) }
         }
     }
 }

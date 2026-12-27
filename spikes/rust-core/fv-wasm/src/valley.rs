@@ -1364,6 +1364,18 @@ impl Valley {
 
     /// The quiet light the view would give box cell (x, y, z) (for
     /// checking it against the simulation's).
+    /// [`Valley::quiet_light`]'s parts for box cell (x, y, z): its code,
+    /// open faces, and sun, sky and moon shares (probes).
+    #[doc(hidden)]
+    pub fn quiet_parts(&self, sim: &Sim, x: i64, y: i64, z: i64) -> Option<(Code, u16, [f32; 3])> {
+        let me = self.code(sim, x, y, z);
+        if !solid(me) { return None }
+        let faces = open_faces(&|a, b, c| self.code(sim, a, b, c), x, y, z);
+        let faces = if porous(me) { faces | IS_POROUS } else { faces & !IS_POROUS };
+        let (a, b, c) = self.shares_at(sim, x, y, z, faces, me);
+        Some((me, faces, [a, b, c]))
+    }
+
     pub fn quiet_light(&self, sim: &Sim, x: i64, y: i64, z: i64) -> Option<[f32; 3]> {
         let me = self.code(sim, x, y, z);
         if !solid(me) { return None }
