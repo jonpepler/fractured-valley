@@ -25,6 +25,7 @@ pub mod statics;
 pub mod support;
 pub mod tables;
 pub mod transport;
+pub mod twilight;
 pub mod units;
 pub mod view;
 pub mod weather;

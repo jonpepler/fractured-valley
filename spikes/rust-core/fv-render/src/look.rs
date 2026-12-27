@@ -106,22 +106,23 @@ fn v4(c: [f32; 3], w: f32) -> [f32; 4] { [c[0], c[1], c[2], w] }
 /// After sunset the sim's sky carries no sun, and its direction is left as
 /// `Sky::NIGHT`'s, overhead: read as it stands, a twilight sky was a noon
 /// one (day blue just after sunset, then black). So a sun given below the
-/// horizon is used as it is, and a twilight with no sun given, dimmer than
-/// any daylit sky (under 8 W/m²: a clear sky gives 8.5 W/m² the moment the
-/// sun goes), has the sun's depth read back from its strength, as the game
-/// makes it (fv-showcase `weather::sky_at`): 3 W/m² at the horizon, tenfold
-/// less for every 3° the sun sinks, in whole W/m² or, below 1 W/m², through
-/// the moon's channel from straight overhead.
+/// horizon is used as it is (fv-showcase `weather::sky_at` gives it), as is
+/// any sun given off the vertical, and a twilight with no sun given, dimmer
+/// than any daylit sky (under 11 W/m²: a clear sky gives ~10 W/m² the
+/// moment the sun goes), has the sun's depth read back from its strength,
+/// as fv-core `twilight` makes it: whole W/m² of skylight and the rest
+/// through the moon's channel from straight overhead.
 pub(crate) fn sun_elevation(sky: &Sky) -> f32 {
     let d = sky.sun_dir.map(|v| v as f32);
     let n = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt().max(1.0);
     // `sun_dir` is the way the light travels: down is a sun overhead.
     let given = (-d[2] / n).clamp(-1.0, 1.0).asin().to_degrees();
     if given < 0.0 { return given.max(-18.0) }
-    if sky.sun_w_m2 > 0 || sky.sky_w_m2 >= 8 { return given }
+    if sky.sun_w_m2 > 0 || sky.sky_w_m2 >= 11 || sky.sun_dir != Sky::NIGHT.sun_dir { return given }
     let overhead = sky.moon_dir == Sky::NIGHT.moon_dir;
-    let twilight = if sky.sky_w_m2 > 0 { sky.sky_w_m2 as f32 } else if overhead && sky.moon_uw_m2 > 0 { sky.moon_uw_m2 as f32 * 1e-6 } else { return -18.0 };
-    (3.0 * (twilight / 3.0).log10()).clamp(-18.0, 2.0)
+    let lux = sky.sky_w_m2.max(0) as f64 * fv_core::twilight::SKY_LM_PER_W + if overhead { sky.moon_uw_m2.max(0) as f64 * 1e-6 * fv_core::twilight::OVERHEAD_LM_PER_W } else { 0.0 };
+    if lux <= 0.0 { return -18.0 }
+    fv_core::twilight::elevation_of(lux) as f32
 }
 
 /// How much it is night for `sky`: no sun or skylight, 1; 20 W/m² or
@@ -223,7 +224,10 @@ mod tests {
         assert_eq!(sun_elevation(&Sky::moon()), -18.0);
         // Twilight with no sun given: its depth from its strength.
         let tw = |w: i64, uw: i64| sun_elevation(&Sky { sky_w_m2: w, moon_uw_m2: uw, ..Sky::NIGHT });
-        assert!(tw(3, 0).abs() < 0.01 && (tw(1, 0) + 1.43).abs() < 0.01 && (tw(0, 30_000) + 6.0).abs() < 0.01, "{} {} {}", tw(3, 0), tw(1, 0), tw(0, 30_000));
+        for e in [0.0, -2.0, -6.0, -12.0] {
+            let s = fv_core::twilight::sky(fv_core::twilight::clear_lux(e), Sky::NIGHT.sun_dir, true);
+            assert!((sun_elevation(&s) as f64 - e).abs() < 0.05, "{e}°: {}", sun_elevation(&s));
+        }
         assert!(tw(7, 0) > tw(3, 0) && tw(3, 0) > tw(1, 0) && tw(1, 0) > tw(0, 300_000));
         // An overcast day keeps its day.
         assert_eq!(sun_elevation(&Sky { sky_w_m2: 150, clear: false, ..Sky::NIGHT }), 90.0);

@@ -20,6 +20,7 @@
 //! sun stands) is put at +x+y, lighting the faces the camera sees.
 
 use fv_core::rad::Sky;
+use fv_core::twilight;
 use fv_mind_lab::wild::fixed::roll;
 use fv_mind_lab::wild::world::{summer, WIND_MEAN, WIND_WET};
 use fv_plants::calendar;
@@ -232,41 +233,40 @@ pub fn geo_to_world(g: [f64; 2]) -> [f64; 2] {
     [c * g[0] - s * g[1], s * g[0] + c * g[1]]
 }
 
-/// Lumens per watt of fv-core's skylight: its packets split 45/15/17/23 %
-/// between infrared, red, green and blue (`rad::sky_packets`), at the
-/// sim's band efficacies 80, 576 and 95 lm/W for red, green and blue
-/// (fv-core `examples/fire_budget.rs`): 0.15·80 + 0.17·576 + 0.23·95.
-pub const SKY_LM_PER_W: f64 = 131.77;
-/// Lumens per watt of the moon's channel sent straight down: sunlight's
-/// bands at 5 778 K times the moon's reflectance (`rad::moon_split`), at
-/// the same band efficacies.
-pub const OVERHEAD_LM_PER_W: f64 = 80.8;
-
-/// Clear-sky illuminance on level ground, lux, with the sun `elev`° up,
-/// from the horizon to 12° below it (18° at most; the night sky's own light
-/// is left out). A fit, within 10 % (15–25 % between 0.5° and 1° down, where
-/// the source's refraction cut-off makes a 1.5× jump of its own), to
-/// Janiczek & DeYoung, *Computer Programs for Sun and Moon Illuminance*, US
-/// Naval Observatory Circular 171 (1987), sun illuminance 133 775 lux ×
-/// `ATMOS(refracted altitude)`, itself fitted to Brown (1952), *Natural
-/// Illumination Charts*, more than 12 000 measurements on clear days, for
-/// the sun from the zenith to nautical twilight.
-pub fn twilight_lux(elev: f64) -> f64 {
-    let d = (-elev).clamp(0.0, 18.0);
-    10f64.powf(2.9958 - 0.35744 * d - 0.013312 * d * d + 0.000496 * d * d * d)
+/// The calendar's sun (unit vector toward it: east, north, up) at `hour`
+/// (fractional, solar) on `doy`, between its 1024ths of a turn: the light
+/// and the sky's colour follow the sun smoothly, not in steps of 0.35° of
+/// hour angle. The calendar's own steps are kept for everything else
+/// (plants, rot): only the sky reads this.
+pub fn sun_at(doy: u32, hour: f32) -> [f64; 3] {
+    let f = ((hour as f64 - 12.0) / 24.0).rem_euclid(1.0) * 1024.0;
+    let h = f.floor() as usize;
+    let t = f - h as f64;
+    let (a, b) = (calendar::sun_dir(doy, h % 1024), calendar::sun_dir(doy, (h + 1) % 1024));
+    let v: [f64; 3] = core::array::from_fn(|i| (a[i] as f64 * (1.0 - t) + b[i] as f64 * t) / 65_536.0);
+    let n = (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt().max(1e-9);
+    v.map(|x| x / n)
 }
 
 /// The day branch's light on level ground at height `up` (sine), lux.
+/// In the whole W/m² it sends (as [`sky_at`] below does).
 fn day_lux(up: f64, cloud: f64) -> f64 {
-    let beam = (1000.0 * up.powf(0.6) * (1.0 - 0.9 * cloud)).max(0.0);
-    let diffuse = (60.0 + 140.0 * cloud) * up.sqrt();
-    // Sunlight's lm/W at 5 778 K in the sim's bands (as `OVERHEAD_LM_PER_W`, without the moon).
-    beam * up * 106.3 + diffuse * SKY_LM_PER_W
+    let (beam, diffuse) = day_w_m2(up, cloud);
+    (beam * (up * 65_536.0) as i64 / 65_536) as f64 * twilight::SUN_LM_PER_W + diffuse as f64 * twilight::SKY_LM_PER_W
 }
 
-/// The way the sunlight travels (Q16, world axes), from the calendar's `d`.
-fn sun_toward(d: [i64; 3], up: f64) -> [i64; 3] {
-    let g = geo_to_world([d[0] as f64 / 65_536.0, d[1] as f64 / 65_536.0]);
+/// The day sky's sun (on a surface facing it) and skylight, W/m².
+fn day_w_m2(up: f64, cloud: f64) -> (i64, i64) {
+    // Clear-sky beam ~ 1000 W/m² × air-mass loss; cloud cuts the beam and lifts the diffuse share.
+    let beam = 1000.0 * up.powf(0.6) * (1.0 - 0.9 * cloud);
+    let diffuse = (60.0 + 140.0 * cloud) * up.sqrt();
+    (beam.max(0.0) as i64, diffuse as i64)
+}
+
+/// The way the sunlight travels (Q16, world axes), from the calendar's `d`
+/// (a unit vector toward the sun, east, north, up).
+fn sun_toward(d: [f64; 3], up: f64) -> [i64; 3] {
+    let g = geo_to_world([d[0], d[1]]);
     let toward = [-g[0], -g[1], -up];
     let n = (toward[0] * toward[0] + toward[1] * toward[1] + toward[2] * toward[2]).sqrt();
     toward.map(|v| (v / n * 65_536.0) as i64)
@@ -277,37 +277,27 @@ fn sun_toward(d: [i64; 3], up: f64) -> [i64; 3] {
 /// and the cloud; at night twilight and the moon (`abs_day`: the film's start
 /// day of the year plus its days, for the record's moon; see [`moon`]).
 pub fn sky_at(doy: u32, hour: f32, w: &Weather, abs_day: u64) -> Sky {
-    // Hour angle in 1024ths of a turn, 0 at solar noon.
-    let h = (((hour - 12.0) / 24.0).rem_euclid(1.0) * 1024.0) as usize % 1024;
-    let d = calendar::sun_dir(doy, h);
-    let up = d[2] as f64 / 65_536.0;
+    let d = sun_at(doy, hour);
+    let up = d[2];
     let cloud = w.cloud as f64 / 1000.0;
-    if up <= 0.02 {
+    if up <= twilight::TOP_UP {
         // Twilight: the sky still lights the ground after sunset, as measured
-        // ([`twilight_lux`], USNO Circular 171's fit to Brown's survey), less
-        // under cloud. Sent as skylight in whole W/m² plus the rest through the
-        // moon's µW/m² channel from straight overhead, scaled so its lux
-        // matches, so the light on level ground falls smoothly, with no
-        // whole-watt steps (a seam, labelled in the design note: the overhead
-        // part lights level ground, not walls).
+        // (fv-core `twilight`: USNO Circular 171's fit to Brown's survey of
+        // average clear days), cut under cloud by Brown's own rule of thumb
+        // (÷2 for thin cloud, ÷3 for average, ÷10 for dark stratus; here
+        // 1 − 0.7 × cover, ÷2.7 at 90 %). Sent as skylight in whole W/m² plus
+        // the rest through the moon's µW/m² channel from straight overhead,
+        // so the light on level ground falls smoothly (a seam, labelled in
+        // the design note: the overhead part lights level ground, not walls).
         let elev = up.asin().to_degrees();
-        let shade = 1.0 - 0.7 * cloud;
-        let lux = if elev <= 0.0 { twilight_lux(elev) * shade } else {
-            // Between the horizon and where the sun's own beam starts: from the
-            // measured light at the horizon to the day sky's at 1.15°, evenly in
-            // log, so the sunset has no jump.
-            let day = day_lux(0.02, cloud);
-            let t = elev / 0.02f64.asin().to_degrees();
-            (twilight_lux(0.0) * shade).powf(1.0 - t) * day.powf(t)
-        };
-        let w_m2 = lux / SKY_LM_PER_W;
-        let mut sky = Sky::NIGHT;
-        sky.clear = cloud < 0.85;
-        // The sun's own direction, below the horizon or just above it, though
-        // it sends nothing: the look reads its height from it.
-        sky.sun_dir = sun_toward(d, up);
-        sky.sky_w_m2 = w_m2.floor() as i64;
-        let tw_uw = (w_m2 - w_m2.floor()) * 1e6 * SKY_LM_PER_W / OVERHEAD_LM_PER_W;
+        let lux = twilight::lux(elev, 1.0 - 0.7 * cloud, day_lux(twilight::TOP_UP, cloud));
+        // The sun's own direction, below the horizon or just above it,
+        // though it sends nothing: the look reads its height from it.
+        let mut sky = twilight::sky(lux, sun_toward(d, up), cloud < 0.85);
+        // Night: the moon (see `moon`) added to the overhead twilight in the
+        // same µW/m² channel; the two are summed and their direction
+        // weighted by strength.
+        let tw_uw = sky.moon_uw_m2 as f64;
         let mo = moon(abs_day, hour, cloud);
         let (m_uw, m_dir) = (mo.uw_m2, mo.dir);
         let total = tw_uw + m_uw;
@@ -320,11 +310,8 @@ pub fn sky_at(doy: u32, hour: f32, w: &Weather, abs_day: u64) -> Sky {
         }
         return sky;
     }
-    let dir = sun_toward(d, up);
-    // Clear-sky beam ~ 1000 W/m² × air-mass loss; cloud cuts the beam and lifts the diffuse share.
-    let beam = 1000.0 * up.powf(0.6) * (1.0 - 0.9 * cloud);
-    let diffuse = (60.0 + 140.0 * cloud) * up.sqrt();
-    Sky { sun_w_m2: beam.max(0.0) as i64, sun_dir: dir, sky_w_m2: diffuse as i64, clear: cloud < 0.85, ..Sky::NIGHT }
+    let (beam, diffuse) = day_w_m2(up, cloud);
+    Sky { sun_w_m2: beam, sun_dir: sun_toward(d, up), sky_w_m2: diffuse, clear: cloud < 0.85, ..Sky::NIGHT }
 }
 
 /// The moon at a moment: its light (µW/m², on a surface facing the light),
@@ -490,75 +477,91 @@ mod moon_tests {
 mod twilight_tests {
     use super::*;
 
-    /// USNO Circular 171's sun illuminance, lux, clear sky (its `REFR` and
-    /// `ATMOS` subroutines, p. 22, and `IS = 133775*M/SK`, with SK = 1),
-    /// without the night sky's 0.0003 lux.
-    fn usno_lux(h: f64) -> f64 {
-        let dr = std::f64::consts::PI / 180.0;
-        let ha = if h < -5.0 / 6.0 { h } else { h + 1.0 / ((h + 8.6 / (h + 4.42)) * dr).tan() / 60.0 };
-        let (u, x) = ((ha * dr).sin(), 753.66156);
-        let s = (x * (ha * dr).cos() / (x + 1.0)).asin();
-        let m = x * (s.cos() - u) + s.cos();
-        133_775.0 * ((-0.21 * m).exp() * u + 0.0289 * (-0.042 * m).exp() * (1.0 + (ha + 90.0) * u / 57.295_779_51))
-    }
-
-    #[test]
-    fn the_circulars_formula_is_copied_right() {
-        // Its own worked example (Figure 3): sun at −10° (shown rounded), 0.0278 lux.
-        let at = |h: f64| usno_lux(h) + 0.0003;
-        assert!(at(-10.6) < 0.0278 && 0.0278 < at(-9.5));
-    }
-
-    #[test]
-    fn twilight_matches_the_source_from_the_horizon_to_12_degrees_down() {
-        // Sun height (°), USNO Circular 171 lux, as worked out by its formula.
-        let table = [(0.0, 984.5), (-1.0, 386.8), (-2.0, 169.0), (-3.0, 66.4), (-4.0, 24.44), (-5.0, 8.652), (-6.0, 2.992), (-8.0, 0.3447), (-9.0, 0.1159), (-10.0, 0.03886), (-12.0, 0.004365)];
-        for (h, lux) in table {
-            assert!((usno_lux(h) / lux - 1.0).abs() < 0.002, "table at {h}°: {} vs {lux}", usno_lux(h));
-            let r = twilight_lux(h) / lux;
-            assert!((0.8..=1.2).contains(&r), "{h}°: {:.4} lux against {lux} ({r:.2})", twilight_lux(h));
-        }
-        // Every quarter degree, within 10 %, but for the source's own 1.5×
-        // jump at 0.83° down (refraction stops there), where it is within 25 %.
-        for i in 0..=48 {
-            let h = -(i as f64) / 4.0;
-            let r = twilight_lux(h) / usno_lux(h);
-            let tol = if (-1.0..=-0.5).contains(&h) { 0.25 } else { 0.10 };
-            assert!((r - 1.0).abs() <= tol, "{h}°: {r:.3}");
-        }
-    }
-
-    /// The light on level ground, lux, from a sky with no moon in it.
+    /// The light on level ground, lux.
     fn ground_lux(s: &Sky) -> f64 {
         let sun = s.sun_w_m2 as f64 * (-s.sun_dir[2]).max(0) as f64 / 65_536.0;
-        sun * 106.3 + s.sky_w_m2 as f64 * SKY_LM_PER_W + s.moon_uw_m2 as f64 * 1e-6 * OVERHEAD_LM_PER_W * (-s.moon_dir[2]) as f64 / 65_536.0
+        sun * twilight::SUN_LM_PER_W + twilight::lux_of(s)
+    }
+    fn clear() -> Weather { let mut w = Weather::new(); w.cloud = 0; w }
+    /// The sun's height, degrees.
+    fn elev(doy: u32, hour: f32) -> f64 { sun_at(doy, hour)[2].asin().to_degrees() }
+    /// A day whose evening (17:30 to 21:00) has no moon up.
+    fn moonless() -> u64 { (79..79 + 30u64).find(|&d| (0..15).all(|k| moon(d, 17.5 + k as f32 / 4.0, 0.0).uw_m2 == 0.0)).expect("a moonless dusk") }
+
+    #[test]
+    fn dusk_falls_smoothly_without_steps() {
+        let (w, doy, day) = (clear(), 80, moonless());
+        let mut last: Option<(f64, f64)> = None;
+        // Steps of 10 s of the day: a tenth of the calendar's own. From
+        // 1.5° up (the day sky above it is whole W/m², the day branch's own).
+        for k in 0..2000 {
+            let hour = 17.5 + k as f32 / 360.0;
+            let e = elev(doy, hour);
+            if e > 1.5 { continue }
+            if e < -12.0 { break }
+            let lux = ground_lux(&sky_at(doy, hour, &w, day));
+            if let Some((e0, l0)) = last {
+                // ~0.03° a step: the measured fall is at most 3.2 % a step (the
+                // day sky above 1.15°, whole W/m², and the seam there: 15 %).
+                let fall = l0 / lux;
+                let most = if e0 > 1.1 { 1.15 } else { 1.04 };
+                assert!(e < e0 && (0.999..most).contains(&fall), "{e0:.3}° → {e:.3}°: {l0:.4} → {lux:.4} lux");
+            }
+            last = Some((e, lux));
+        }
+        assert!(last.unwrap().0 < -6.0);
     }
 
     #[test]
-    fn dusk_falls_smoothly_without_whole_watt_steps() {
-        let mut w = Weather::new();
-        w.cloud = 0;
-        let doy = 80;
-        // A moonless dusk: the first evening of the year whose dusk has no moon up.
-        let day = (79..79 + 30u64).find(|&d| (0..12).all(|k| moon(d, 18.0 + k as f32 / 4.0, 0.0).uw_m2 == 0.0)).expect("a moonless dusk");
-        let mut last: Option<(f64, f64)> = None;
-        // Hour angle steps of 1/1024 turn (~1.4 min, the calendar's own steps).
-        for k in 0..200 {
-            let hour = 17.5 + k as f32 * 24.0 / 1024.0;
-            let s = sky_at(doy, hour, &w, day);
-            let up = calendar::sun_dir(doy, (((hour - 12.0) / 24.0).rem_euclid(1.0) * 1024.0) as usize % 1024)[2] as f64 / 65_536.0;
-            let elev = up.asin().to_degrees();
-            if elev < -12.0 { break }
-            let lux = ground_lux(&s);
-            if let Some((e0, l0)) = last {
-                if elev < e0 {
-                    // ~0.28° a step: the measured fall is ~25 % a step, so no step may be much more.
-                    let fall = l0 / lux;
-                    assert!((1.0..1.4).contains(&fall), "{e0:.2}° → {elev:.2}°: {l0:.3} → {lux:.3} lux");
-                }
-            }
-            last = Some((elev, lux));
+    fn twilight_follows_the_source() {
+        let (w, doy, day) = (clear(), 80, moonless());
+        let mut seen = 0;
+        for k in 0..2000 {
+            let hour = 17.5 + k as f32 / 360.0;
+            let e = elev(doy, hour);
+            if !(-12.0..=0.0).contains(&e) { continue }
+            let r = ground_lux(&sky_at(doy, hour, &w, day)) / twilight::clear_lux(e);
+            assert!((r - 1.0).abs() < 0.03, "{e:.2}°: {r:.3}");
+            seen += 1;
         }
-        assert!(last.unwrap().0 < -6.0);
+        assert!(seen > 100);
+    }
+
+    #[test]
+    fn cloud_still_dims_twilight() {
+        // Brown (1952, quoted in USNO Circular 171, App. B): divide clear-day
+        // light by 2 under thin cloud, 3 under average cloud, 10 under dark
+        // stratus. Here 1 − 0.7 × cover: ÷2.7 at 90 %, once (not again on top).
+        let (doy, day) = (80, moonless());
+        let mut cloudy = clear();
+        cloudy.cloud = 900;
+        for k in 0..2000 {
+            let hour = 17.5 + k as f32 / 360.0;
+            let e = elev(doy, hour);
+            if !(-10.0..=0.0).contains(&e) { continue }
+            let (c, o) = (ground_lux(&sky_at(doy, hour, &clear(), day)), ground_lux(&sky_at(doy, hour, &cloudy, day)));
+            let cut = c / o;
+            assert!((2.6..2.8).contains(&cut), "{e:.2}°: clear {c:.4}, 90 % cloud {o:.4} lux (÷{cut:.2})");
+        }
+    }
+
+    #[test]
+    fn twilight_and_moon_add() {
+        // A dusk with the moon up and bright: the sky's light on level ground
+        // is more than the twilight's alone and more than the moon's alone.
+        let (w, doy) = (clear(), 80);
+        let mut found = 0;
+        for day in 79..79 + 30u64 { for k in 0..12 {
+            let hour = 18.5 + k as f32 / 4.0;
+            let e = elev(doy, hour);
+            let mo = moon(day, hour, 0.0);
+            if !(-9.0..=-3.0).contains(&e) || mo.uw_m2 < 500.0 { continue }
+            let both = ground_lux(&sky_at(doy, hour, &w, day));
+            let tw = twilight::clear_lux(e);
+            let moon_only = mo.uw_m2 * 1e-6 * twilight::OVERHEAD_LM_PER_W * mo.dir[2].max(0.0);
+            assert!(both > tw && both > moon_only && both >= 0.99 * (tw + moon_only), "{e:.1}°: both {both:.4}, twilight {tw:.4}, moon {moon_only:.4} lux");
+            found += 1;
+        } }
+        assert!(found > 0, "no moonlit dusk");
     }
 }

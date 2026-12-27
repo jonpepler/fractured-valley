@@ -12,12 +12,9 @@ use fv_core::sim::{Command, Scheduled};
 use fv_core::view::AIR;
 fn sky_at(elev: f64) -> Sky {
     let up = elev.to_radians().sin();
-    if up <= 0.02 {
-        let tw = 3.0 * 10f64.powf(-(-up.asin().to_degrees()) / 3.0);
-        let mut s = Sky::NIGHT;
-        if tw >= 1.0 { s.sky_w_m2 = tw.round() as i64 } else if tw * 1e6 >= 1.0 { s.moon_uw_m2 = (tw * 1e6) as i64 }
-        return s;
-    }
+    // The measured twilight (fv-core `twilight`), the sun's direction
+    // left overhead as these runs had it.
+    if up <= fv_core::twilight::TOP_UP { return fv_core::twilight::clear_sky(elev, Sky::NIGHT.sun_dir) }
     let h = elev.to_radians().cos();
     Sky { sun_w_m2: (1000.0 * up.powf(0.6)) as i64, sun_dir: [0.6 * h, 0.8 * h, -up].map(|v| (v * 65_536.0) as i64), sky_w_m2: (60.0 * up.sqrt()) as i64, ..Sky::NIGHT }
 }

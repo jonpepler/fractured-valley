@@ -31,19 +31,15 @@ fn to_sun(hour: f64) -> [f64; 3] {
 }
 
 /// The sky at `hour` (as fv-showcase's clear sky: the sun's beam and the
-/// sky's light from its height, twilight after sunset, through the moon's
-/// channel below 1 W/m²).
+/// sky's light from its height, the measured twilight after sunset).
 fn sky_at(hour: f64) -> Sky {
     let d = to_sun(hour);
     let up = d[2];
-    if up <= 0.02 {
-        let depth = -up.asin().to_degrees();
-        let tw = 3.0 * 10f64.powf(-depth / 3.0);
-        // (The sun's direction is kept under the horizon: the valley traces
-        // the morning's shadows toward it before it rises.)
-        let mut s = Sky { sun_dir: d.map(|v| (-v * 65_536.0) as i64), ..Sky::NIGHT };
-        if tw >= 1.0 { s.sky_w_m2 = tw.round() as i64 } else if tw * 1e6 >= 1.0 { s.moon_uw_m2 = (tw * 1e6) as i64 }
-        return s;
+    if up <= fv_core::twilight::TOP_UP {
+        // The measured twilight (fv-core `twilight`). (The sun's direction
+        // is kept under the horizon: the valley traces the morning's
+        // shadows toward it before it rises.)
+        return fv_core::twilight::clear_sky(up.asin().to_degrees(), d.map(|v| (-v * 65_536.0) as i64));
     }
     Sky { sun_w_m2: (1000.0 * up.powf(0.6)) as i64, sun_dir: d.map(|v| (-v * 65_536.0) as i64), sky_w_m2: (60.0 * up.sqrt()) as i64, ..Sky::NIGHT }
 }
@@ -429,22 +425,22 @@ fn far_grass_is_within_five_percent_of_refined_grass_at_every_sky() {
 }
 
 /// Known gap (WO28, 25 Dec 2026; the engine's): the sky's light is whole
-/// W/m² (`fv_core::rad::Sky::sky_w_m2`), so in twilight, from 5 W/m² down
-/// to 1 (the sun 0° to 2° under the horizon, fv-showcase's sky), each step
-/// is a fifth to a half of all the light: the whole valley brightens or
-/// dims in a jump (the WO28 dusk clip). Wanted: steps of a twentieth at
-/// most. The cure: the sky's light in finer units in the engine (or, as
-/// fv-showcase does below 1 W/m², in µW/m² through a channel of its own).
+/// W/m² (`fv_core::rad::Sky::sky_w_m2`), so in twilight, from 7 W/m² down
+/// to 1 (the sun 0° to 3° under the horizon), each step of the skylight is
+/// a seventh to a half of it. Since 27 Dec (fv-core `twilight::sky`) the
+/// rest goes through the moon's µW/m² channel from overhead, so level
+/// ground dims smoothly, but walls and anything lit from the side get the
+/// whole watts only and still jump. Wanted: steps of a twentieth at most.
+/// The cure: the sky's light in finer units in the engine (mW/m²).
 #[test]
 #[should_panic(expected = "twilight's light steps")]
 fn twilight_sky_light_changes_by_less_than_a_twentieth_a_step() {
     let mut worst = 0.0f64;
     let mut last: Option<i64> = None;
     let mut e = 0.0f64;
-    while e < 2.2 {
-        // fv-showcase's twilight, the sun `e`° under the horizon.
-        let tw = 3.0 * 10f64.powf(-e / 3.0);
-        let sky = Sky { sky_w_m2: tw.round() as i64, ..Sky::NIGHT };
+    while e < 3.2 {
+        // The measured twilight's skylight, the sun `e`° under the horizon.
+        let sky = fv_core::twilight::clear_sky(-e, Sky::NIGHT.sun_dir);
         if let Some(l) = last { if l != sky.sky_w_m2 && l > 0 { worst = worst.max((l - sky.sky_w_m2).abs() as f64 / l as f64) } }
         last = Some(sky.sky_w_m2);
         e += 0.01;

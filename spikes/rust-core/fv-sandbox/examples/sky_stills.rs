@@ -7,21 +7,24 @@
 //!   VK_ICD_FILENAMES=... cargo run --release -p fv-sandbox --example sky_stills -- OUT_DIR 4 -2 -9 cloud
 //!   (`cloud`: noon under an overcast sky, the sky's light alone)
 use fv_core::rad::Sky;
+use fv_core::twilight;
 use fv_sandbox::*;
 
 /// A clear sky with the sun `elev` degrees up (as fv-showcase's: twilight
 /// below the horizon), from the south-west.
 fn sky_at(elev: f64) -> Sky {
     let up = elev.to_radians().sin();
-    if up <= 0.02 {
-        let tw = 3.0 * 10f64.powf(-(-up.asin().to_degrees()) / 3.0);
-        let mut s = Sky::NIGHT;
-        if tw >= 1.0 { s.sky_w_m2 = tw.round() as i64 } else if tw * 1e6 >= 1.0 { s.moon_uw_m2 = (tw * 1e6) as i64 }
-        return s;
-    }
-    let h = elev.to_radians().cos();
-    let toward = [0.6 * h, 0.8 * h, -up];
-    Sky { sun_w_m2: (1000.0 * up.powf(0.6)) as i64, sun_dir: toward.map(|v| (v * 65_536.0) as i64), sky_w_m2: (60.0 * up.sqrt()) as i64, ..Sky::NIGHT }
+    // The day sky's sun (on a surface facing it) and skylight, W/m².
+    let day = |up: f64| ((1000.0 * up.powf(0.6)) as i64, (60.0 * up.sqrt()) as i64);
+    if up <= twilight::TOP_UP { return twilight::clear_sky(elev, toward(elev)) }
+    let (b, d) = day(up);
+    Sky { sun_w_m2: b, sun_dir: toward(elev), sky_w_m2: d, ..Sky::NIGHT }
+}
+
+/// The way the sunlight travels with the sun `elev`° up (from the south-west), Q16.
+fn toward(elev: f64) -> [i64; 3] {
+    let (h, up) = (elev.to_radians().cos(), elev.to_radians().sin());
+    [0.6 * h, 0.8 * h, -up].map(|v| (v * 65_536.0) as i64)
 }
 
 fn main() {
