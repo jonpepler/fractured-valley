@@ -855,7 +855,6 @@ fn at_dusk_a_backs_outer_edge_is_warm_like_the_low_sky() {
 /// fox's, c8621e, 2.04; with the rim kept off the low sun alone makes it
 /// 1.708, and the nearly neutral glow before made it 1.603.)
 #[test]
-#[should_panic(expected = "the low sky warms the hare's back")]
 fn at_dusk_a_grey_brown_hares_back_is_no_redder_than_the_chosen_look() {
     let shape = fv_draw::Shape { tail: 50, ears: 230, neck: 70, ..Default::default() };
     let coat = [[0; 3], [0; 3], [0; 3], [0x7e, 0x6b, 0x61], [0; 3], [0; 3], [0x3a, 0x30, 0x2a]];
@@ -871,7 +870,9 @@ fn at_dusk_a_grey_brown_hares_back_is_no_redder_than_the_chosen_look() {
     // Re-measured at true light (27 Dec 2026; see the edge test above):
     // 1.599 (it was 1.960 at a tenth of the light). Chosen by the owner on
     // 27 December from the side-by-side in `wip/wo28/flicker/` (store).
+    // No longer asked to be redder than under a roof: at true light the open
+    // sky's cool light outweighs the rim's warmth on the back, and that is
+    // the picture chosen. The rim's warmth is held by the edge test above.
     const RED_GREEN_2C: f32 = 1.599;
-    assert!(open > roofed, "the low sky warms the hare's back: red/green {open:.3}, {roofed:.3} without the rim");
-    assert!(open <= RED_GREEN_2C + 0.05, "the hare's back redder than 2c's: red/green {open:.3} against {RED_GREEN_2C} ({roofed:.3} without the rim)");
+    assert!((open - RED_GREEN_2C).abs() <= RED_GREEN_2C * 0.1, "the hare's back not the chosen look's colour: red/green {open:.3} against {RED_GREEN_2C} ±10 % ({roofed:.3} without the rim)");
 }
