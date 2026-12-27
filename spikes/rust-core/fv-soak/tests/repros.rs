@@ -1128,6 +1128,10 @@ fn moss_in_a_wind_does_not_burn_away_cool() {
 #[test]
 fn a_burning_scrap_of_grass_stays_warm() {
     play("scene valley 8 791110\nheat hi0 lo1 0 250 20\ngrow 91\nstep 25\n");
+    // (Since the plants landing of 27 Dec that scene no longer comes near it. These do: moss that
+    // chills itself to -43 °C as it burns, in a wind, and a wisp of leaf at -67 °C.)
+    use fv_soak::meta::{check_scrap, Scrap};
+    for seed in [1_005, 1_019] { check_scrap(&Scrap::random(seed)).unwrap() }
 }
 
 /// Bug 65, for its fix (lead, 25 Dec): lit grass burns in proportion to what

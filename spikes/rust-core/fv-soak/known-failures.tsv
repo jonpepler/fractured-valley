@@ -9,7 +9,7 @@
 # test	kind	detail contains	owner	repro (store research/soak-2026-12-22/)	bug (bugs.md)	filed
 water_below_freezing_stays_liquid	water_unfrozen	below freezing|in normal air|lit: false|front: 0 }	engine (ruled 22:28: add freezing)	repros/2026-12-22-no-ice	11	2026-12-22
 winter_grass_holds_water_below_freezing	native-only	(matches no soak failure)	engine (ruled 22:28: add freezing)	repros/2026-12-22-no-ice	11	2026-12-24
-lit_tiny_leaf_cell_overshoots	water_unfrozen	below freezing	engine (ruled 22:28: add freezing; a wet leaf on a winter day; its own old fault is guarded by lit_scraps_of_leaf_keep_to_real_temperatures)	(in the test)	11	2026-12-25
+winter_grass_holds_water_below_freezing	water_unfrozen	below freezing|in normal air, flame out	engine (ruled 22:28: add freezing; water on burnt grass or leaves in winter; on a warm day it is bug 65)	(in the test)	11	2026-12-27
 burning_stem_freezes_itself	temp_range	surface -|(kindling)|lit: true	engine (bug 15: a burning cell pays out more heat than it holds)	repros/2026-12-23-lit-edge-stem-cold	15	2026-12-23
 thick_landed_block_keeps_air_inside	gas_density	µg of gas in 0 ml|(iron)	engine (bug 12: a landed block's shut-in cells)	repros/2026-12-22-landed-block-air	12	2026-12-22
 block_landed_on_grass_keeps_air_inside	gas_density	of gas in 10 ml|(radioactive ore)	engine (bug 12: air left in landed blocks)	repros/2026-12-22-landed-block-air	12	2026-12-22
@@ -25,11 +25,9 @@ stone_past_the_critical_point_flashes_its_pore_water	gas_density	(stone), steam 
 steam_let_into_cool_stone_condenses	gas_density	(stone), steam past saturation, below	engine (bug 36: steam pushed into cool stone does not condense)	runs/host-p7/repros/2026-12-24-gas-density-gas-seed6500086	36	2026-12-24
 a_generated_world_without_levels_saves_and_loads	native-only	(matches no soak failure)	engine (bug 31: a generated world without levels saves but does not load)	(in the test)	31	2026-12-24
 a_block_that_keeps_landing_packs_in_air	gas_density	(soil), mostly air	engine (bug 32: a block that never rests gains air at each landing)	runs/host-p4/repros/2026-12-24-gas-density-gas-seed7100173	32	2026-12-24
-air_stays_level_when_a_planted_birch_wakes_the_valley	native-only	(matches no soak failure)	engine (bug 19: air thins when coarse bricks turn fine)	runs/host-p2/repros/2026-12-24-air-thin-planted-birch-seed5002324	19	2026-12-24
 the_last_of_a_boiling_puddle_keeps_no_extra_heat	water_range	substance 0 |water: Mass(1),	engine (bug 35: the last microgram of a puddle keeps its heat)	runs/host-p8/repros/2026-12-24-water-range-cell-seed6300148	35	2026-12-24
 air_over_standing_water_stays_normal	gas_density	substance 0 (nothing), mostly air|solid: [Mass(0), Mass(0), Mass(0)], water: Mass(9	engine (bug 38: air is pressed into the last space over standing water)	runs/host-p4/repros/2026-12-24-gas-density-gas-seed7100722	38	2026-12-24
 stone_air_stays_cool_when_its_ground_turns_fine	temp_range	gas |(stone), pore air in a valley	engine (bug 47: air in stone is heated when its ground turns fine)	runs/host-p8/repros/2026-12-24-temp-range-gas-stone-seed6300789	47	2026-12-24
-a_burnt_scrap_of_grass_stays_warm_in_warm_air	temp_range	surface -|(grass)|water: Mass(0)|front: 65535	engine (bug 57: grass burnt away in one tick leaves a frozen scrap)	runs/host-p10/repros/2026-12-24-temp-range-surface-grass-cold-seed6601107	57	2026-12-24
 air_a_sinking_tuft_brings_down_does_not_go_into_full_water	gas_density	of gas in 0 ml|substance 0 (nothing), mostly air|water: Mass(1000000000)	engine (bug 56: a sunken piece's air is put into a cell full of water)	runs/host-p8/repros/2026-12-24-gas-density-gas-seed6320681	56	2026-12-24
 grass_between_stones_keeps_its_air_in_a_wind	water_unfrozen	below freezing|(grass), in thin air|lit: false|front: 0 }	engine (bug 63: grass between blocks loses its air in a wind)	runs/host-p7/repros/2026-12-25-water-unfrozen-cell-seed6251336	63	2026-12-25
 water_below_freezing_stays_liquid	water_unfrozen	below freezing|in normal air, flame out|lit: false	engine (ruled 22:28: add freezing)	runs/host-p2/repros/2026-12-25-water-unfrozen-cell-seed5004643	11	2026-12-25
