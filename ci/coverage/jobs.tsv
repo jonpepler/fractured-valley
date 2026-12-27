@@ -18,11 +18,12 @@ spikes/rust-core/fv-figure-lab	figure-lab.yml fv-figure-lab
 spikes/rust-core/fv-gpu	rust-core.yml fv-gpu
 spikes/rust-core/fv-plants	rust-core.yml fv-plants, rust-core.yml fv-weather, rust-core.yml small-crates-mac
 spikes/rust-core/fv-render	rust-core.yml fv-render
-spikes/rust-core/fv-showcase	figure-lab.yml fv-figure-lab
 spikes/rust-core/fv-rot	rust-core.yml fv-rot, rust-core.yml small-crates-mac
 spikes/rust-core/fv-sandbox	rust-core.yml run
+spikes/rust-core/fv-showcase	figure-lab.yml fv-figure-lab
 spikes/rust-core/fv-soak	repros.yml repros (ci/soak/repros.sh), soak.yml tests, soak.yml tests (ci/soak/repros.sh)
-spikes/rust-core/fv-wasm	rust-core.yml fv-rot, rust-core.yml fv-wasm, rust-core.yml small-crates-mac
+spikes/rust-core/fv-sound	rust-core.yml fv-core
+spikes/rust-core/fv-wasm	rust-core.yml fv-core, rust-core.yml fv-rot, rust-core.yml fv-wasm, rust-core.yml small-crates-mac
 spikes/rust-core/fv-weather	rust-core.yml fv-weather, rust-core.yml small-crates-mac
 spikes/rust-core/fv-weather-hourly	rust-core.yml fv-weather, rust-core.yml small-crates-mac
 spikes/rust-core/fv-wounds	rust-core.yml fv-weather, rust-core.yml small-crates-mac
@@ -32,6 +33,8 @@ spikes/rust-core/web/tests/isolation.mjs	rust-core.yml run
 spikes/rust-core/web/tests/peers.mjs	rust-core.yml run
 spikes/rust-core/web/tests/sandbox-join.mjs	rust-core.yml run
 spikes/rust-core/web/tests/sandbox.mjs	rust-core.yml run
+spikes/rust-core/web/tests/sound-worklet-node.mjs	rust-core.yml run
+spikes/rust-core/web/tests/sound.mjs	rust-core.yml run
 spikes/rust-core/web/tests/threads.mjs	rust-core.yml run
 spikes/single-model/host	built-on-engine.yml test
 spikes/spread-kernels	mind-lab.yml small-minds
