@@ -109,7 +109,25 @@ fn floor_div(v: I, d: I) -> I {
 fn bed_drag(x: C, s: S) -> I {
     if (!permeable(x, s) || iszero(s.sigma)) { return I(0u, 0u); }
     let beta = solid_share(x, s);
+    if (x.substance == C_GRASS || x.substance == C_LEAVES) { return i_(leaf_drag(x, s)); }
     return narrow(wdiv(mulw(mul(s.sigma, beta), i_(1000)), W(0u, 8u, 0u, 0u)));
+}
+// flow::leaf_drag.
+fn leaf_drag(x: C, s: S) -> i32 {
+    if (x.substance != C_GRASS && x.substance != C_LEAVES) { return 0; }
+    let a = i32(narrow(wdiv(mulw(mul(s.sigma, solid_share(x, s)), i_(1000)), W(0u, 2u, 0u, 0u))).x);
+    if (x.substance == C_GRASS) { return foliage_drag(a); }
+    return a * C_TREE_LEAF_DRAG / 1000;
+}
+// flow::foliage_drag and flow::FOLIAGE_DRAG (the constants from there).
+fn foliage_drag(a: i32) -> i32 {
+    var at = C_FOLIAGE_DRAG;
+    var k = 10u;
+    while (k > 0u && at[k].x > a) { k--; }
+    let p = at[k];
+    if (k == 10u) { return p.y + (a - p.x) * 65 / 1000; }
+    let q = at[k + 1u];
+    return p.y + (a - p.x) * (q.y - p.y) / (q.x - p.x);
 }
 // flow::isqrt: ⌊√n⌋ (n ≤ 10⁶ here).
 fn isqrt_(n: i32) -> i32 {

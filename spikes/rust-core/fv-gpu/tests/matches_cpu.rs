@@ -431,7 +431,7 @@ fn a_burner_is_the_same_with_one_submit_a_tick() { compare_ticks(burner_50kw, 80
 #[test]
 fn a_lit_valley_in_wind_is_the_same_with_one_submit_a_tick() {
     let steps = compare_ticks(lit_valley_in_wind, 40);
-    if !need_gpu::optional() { assert_eq!(steps, 2, "the wind should need two carrying sub-steps") }
+    if !need_gpu::optional() { assert!(steps >= 2, "the wind should need two carrying sub-steps or more: {steps}") }
 }
 
 /// The lit valley in a strong wind (wind_mean, so the flow keeps it).

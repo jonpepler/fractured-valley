@@ -13,6 +13,7 @@
 //! and pull fresh air in under a plume, rather than piling up.
 
 use crate::rng::hash;
+use crate::substance::{GRASS, LEAVES};
 use crate::transport::FaceVelocity;
 use crate::world::{World, TICK};
 
@@ -1228,13 +1229,47 @@ pub fn inner_slot(s: usize) -> (usize, usize) {
 /// Wildland Fire 16:1–22); C_d ≈ 1 for a cylinder at the Reynolds numbers
 /// of a fire's air through it (10–10³). So c = σβ/8: a kindling bed
 /// (σ = 700/m, β = 0.04) holds air rising at 2 m/s through it with
-/// ~14 m/s² of drag, more than its buoyancy.
+/// ~14 m/s² of drag, more than its buoyancy. Blades and leaves shelter each
+/// other far more: [`foliage_drag`].
 pub fn bed_drag(c: &crate::cell::Cell, subs: &[crate::substance::Substance]) -> i64 {
     let s = &subs[c.substance as usize];
     if !c.permeable(subs) || s.surface_per_volume == 0 { return 0 }
     let beta = c.solid_share(subs).0 as i128; // of 2³²
+    if c.substance == GRASS || c.substance == LEAVES { return leaf_drag(c, subs) }
     (s.surface_per_volume as i128 * beta * 1_000 / (8 * (1i128 << 32))) as i64
 }
+
+/// [`bed_drag`] of blades and leaves, which shelter each other; 0 of
+/// anything else (twigs too: [U], a bare crown's shelter isn't counted).
+pub fn leaf_drag(c: &crate::cell::Cell, subs: &[crate::substance::Substance]) -> i64 {
+    if c.substance != GRASS && c.substance != LEAVES { return 0 }
+    let one_sided = (subs[c.substance as usize].surface_per_volume as i128 * c.solid_share(subs).0 as i128 * 1_000 / (2 * (1i128 << 32))) as i64;
+    if c.substance == GRASS { foliage_drag(one_sided) } else { one_sided * TREE_LEAF_DRAG / 1_000 }
+}
+/// Tree leaves' drag per one-sided area, ‰: 0.15, what Baldocchi & Meyers
+/// 1988 took for an oak and hickory wood; in the field Amiro 1990
+/// (Boundary-Layer Meteorol. 52:227) found aspen 0.14, spruce 0.13, pine 0.17
+/// (all as gathered in arXiv 2411.01570, table A.2). At any density: theirs
+/// are whole crowns, gaps and all.
+pub const TREE_LEAF_DRAG: i64 = 150;
+
+/// The drag (as [`bed_drag`]) of grass with `a` of one-sided blade
+/// area per volume (1/m × 1000). Blades shelter each other: in a hay meadow
+/// whose wind was measured by height, the drag per area fell from 0.43 at
+/// 1 m²/m³ to 0.07 above 20 (Wohlfahrt & Cernusca 2002, Boundary-Layer
+/// Meteorol. 103:391, eq. 8 and appendix A), where σβ/8 is 0.25 at any
+/// density. [`FOLIAGE_DRAG`] is their fitted curve times the area; past
+/// their thickest layer, 40 m²/m³, it goes on at their last value, 0.065.
+pub fn foliage_drag(a: i64) -> i64 {
+    let k = FOLIAGE_DRAG.iter().rposition(|p| p.0 <= a).unwrap_or(0);
+    let (a0, c0) = FOLIAGE_DRAG[k];
+    match FOLIAGE_DRAG.get(k + 1) {
+        Some(&(a1, c1)) => c0 + (a - a0) * (c1 - c0) / (a1 - a0),
+        None => c0 + (a - a0) * 65 / 1_000,
+    }
+}
+/// [`foliage_drag`]'s points: one-sided area per volume and drag, both 1/m × 1000.
+pub const FOLIAGE_DRAG: [(i64, i64); 11] = [(0, 0), (1_000, 434), (2_000, 726), (3_000, 922), (5_000, 1_124), (7_000, 1_193), (10_000, 1_215), (15_000, 1_275), (20_000, 1_441), (30_000, 1_976), (40_000, 2_604)];
 
 /// The pressure lost by air through a narrow opening between two blocks,
 /// as a drag on the face like a fuel bed's ([`bed_drag`], 1/m × 1000 for

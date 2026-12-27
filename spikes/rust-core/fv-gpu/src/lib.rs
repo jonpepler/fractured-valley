@@ -38,6 +38,9 @@ pub fn constants() -> String {
         i32c(FLAME_LEAN_PERMILLE), i32c(FLAME_CONTACT), i32c(FLAME_FACE_G), i32c(FILM),
         i32c(STILL_MIX_UL), i32c(TURBULENT_MIX_NL_PER_MM_S), i32c(MIX_QUANTUM_UL), i32c(SEEP_DIVISOR), i32c(ENTRAINMENT_PERMILLE),
     ) + &format!("const C_KEEP_INDOORS: i32 = {};\n", i32c(fv_core::flow::KEEP_INDOORS))
+        + &format!("const C_GRASS: u32 = {}u;\nconst C_LEAVES: u32 = {}u;\nconst C_TREE_LEAF_DRAG: i32 = {};\nconst C_FOLIAGE_DRAG = array<vec2<i32>, {}>({});\n",
+            fv_core::substance::GRASS, fv_core::substance::LEAVES, i32c(fv_core::flow::TREE_LEAF_DRAG),
+            fv_core::flow::FOLIAGE_DRAG.len(), fv_core::flow::FOLIAGE_DRAG.map(|(a, c)| format!("vec2({a}, {c})")).join(", "))
 }
 
 pub const CELL_WORDS: usize = 20;
