@@ -159,7 +159,8 @@ fn humidify(c: &mut Cell, t: Temperature, subs: &[Substance]) {
     let ml = c.gas_volume_ml(subs);
     if ml <= 0 || c.gas_mass().0 == 0 { return }
     let sat = fv_core::tables::tables().saturated_at(t);
-    c.gas[Gas::Vapour as usize] = Mass(sat * HUMIDITY_PERCENT / 100 * ml / CELL_VOLUME_ML);
+    // (`saturated_at` is for a litre, whatever a cell holds.)
+    c.gas[Gas::Vapour as usize] = Mass(sat * HUMIDITY_PERCENT / 100 * ml / 1_000);
     c.set_temperature(t, subs);
 }
 
