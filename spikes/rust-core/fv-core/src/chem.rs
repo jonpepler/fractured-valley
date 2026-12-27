@@ -54,12 +54,31 @@ pub const SOOT_FORMED_PERMILLE: i64 = 20;
 /// 1 400 K in wood and other sooty flames. Its light is split between bands
 /// by soot's own spectrum (`Tables::soot_bands`), not a grey body's.
 ///
+/// Source: Sunahara et al., "Relation between heat release rate and
+/// radiative heat flux of wooden crib burning during water discharge",
+/// Fire Science and Technology 30(1), 2011, §5.2: the time-averaged
+/// spectrum of a burning wood crib, gas bands at 2.7 and 4.5 µm left out,
+/// fits a 1 647 K grey body. A grey body is redder than soot at the same
+/// temperature, so in soot's spectrum (κ ∝ λ^−0.83) that shape is soot at
+/// 1 290–1 390 K, by the infrared window fitted. 1 400 K is at the top of
+/// that. Visible-band (two-colour camera) readings on small burning wood
+/// rods come out higher, a mean near 1 870 K (Lai, PhD thesis, Sheffield,
+/// 2021, §6.3.2.2), but they are thresholded at 1 173 K and the method is
+/// known to read high, so they are an upper bound, not a value.
+///
 /// Check against measurement: a flame's light per watt of heat is then
 /// 0.35 × 0.12 lm/W ≈ 0.04 lm/W (683·V(λ) over soot's spectrum at 1 400 K),
 /// against 0.1–0.2 lm/W for a candle (Wikipedia, "Luminous efficacy"),
 /// whose small flame burns hotter: the right size, a little low. With a grey
 /// body it was 0.012, ten times too dim.
 pub const FLAME_GLOW: Temperature = Temperature(1_400_000);
+/// The share of a flame's heat it radiates, its own gas and soot glowing by
+/// temperature included: 0.3. Calorimetry of grass and excelsior flames
+/// gives 0.28–0.40, falling with moisture (store research/outsourced R22,
+/// [29]); field radiometry over litter fires, through their smoke and from
+/// above, 0.17 ± 0.03 of the whole fire's heat [28], a check rather than
+/// the flame's own. Only gas burning counts: char glows by its temperature.
+pub const RADIANT_PERMILLE: i64 = 300;
 /// Share of a flammable mix that burns per tick when the flame holds. Fuel
 /// and air burn only as fast as they mix (FDS's eddy dissipation concept:
 /// rate = min(Y_F, Y_O₂/s)/τ_mix). With no model of a cell's sub-grid
@@ -1147,13 +1166,13 @@ fn react_inner(mut c: Cell, subs: &[Substance], t: &Tables, ambient: Temperature
             let to_solid = if c.has_solid() { share.of_energy(heat) } else { Energy::ZERO };
             *c.surface_store(subs) += to_solid;
             c.energy += heat - to_solid;
-            // A flame (not slow oxidation) glows: the soot it forms glows at
-            // flame temperature, 4κσT⁴ a µg (κ = 1 per m per mg/L), for an
-            // eddy's turnover before the flame sheet burns it.
+            // A flame (not slow oxidation) glows: its radiant share of the
+            // heat it released ([`RADIANT_PERMILLE`]). That share is the
+            // flame's whole radiation, so radiation sends only what the
+            // cell's gas, soot and drops don't already send by their
+            // temperature (`rad::emit`).
             if mixed > 0 {
-                let per_ug = t.sigma_t4[k_index(FLAME_GLOW.0)] * 4 / 1_000_000; // µW per µg
-                let life = t.eddy_us_by_cm[((reach.max(CELL_MM as u32) / 10) as usize).min(crate::tables::MAX_EDDY_CM)];
-                let light = Energy((soot as i128 * per_ug as i128 * life as i128 / 1_000_000).min(i64::MAX as i128) as i64);
+                let light = Energy((heat.0 as i128 * RADIANT_PERMILLE as i128 / 1_000) as i64);
                 c.flame += light.min(heat - to_solid);
                 c.lit = true;
                 flame_heat = heat;

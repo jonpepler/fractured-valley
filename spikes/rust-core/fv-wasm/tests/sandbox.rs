@@ -130,5 +130,7 @@ fn golden_session_hash_with_or_without_timing() {
 /// 18, 20), mist among blades settled on them, the pressure excess was
 /// signed (bug 30) and side sunbeams started at a fresh point each tick:
 /// was cd1b7cba67db9054. Blades and leaves with their real surface and the
-/// meadow's own stomata: was 9b4bb47745bc809b.)
-const GOLDEN: &str = "90f363c3d9921756";
+/// meadow's own stomata: was 9b4bb47745bc809b. And when a flame radiated
+/// its fixed share of the gas's heat, its own glow included: was
+/// 90f363c3d9921756.)
+const GOLDEN: &str = "c0cce300d05f5ac4";

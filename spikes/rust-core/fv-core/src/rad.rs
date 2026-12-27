@@ -563,20 +563,27 @@ fn emit(w: &World, i: usize, x: usize, y: usize, z: usize, out: &mut Vec<Packet>
         push_split(out, pen, IONISING as u8, &mut stream, |s| (centre(x, y, z, s), isotropic(s)));
     }
     if faces == 0 { return (0, 0, glow, local_decay) }
-    let (mut from_solid, mut from_gas) = (0, 0);
+    let (mut from_solid, mut from_gas, mut gas_expected) = (0, 0, 0);
     for e in emitters(c, subs, faces, w.ambient) {
         let energy = e.energy(w.ambient);
         if energy <= 0 { continue }
+        if e.from_gas { gas_expected += unrolled(energy, e.shares(), e.albedo) }
         let start = if e.water > 0 { Start::WaterTop(c.water_depth_q16()) } else if e.water < 0 { Start::WaterBottom } else if opaque && !e.from_gas { Start::Face } else { Start::Volume };
         let sent = send(w, x, y, z, start, energy, e.most, e.shares(), e.albedo, kelvin(e.t), &mut stream, &mut glow, out);
         if e.from_gas { from_gas += sent } else { from_solid += sent }
     }
-    // A flame's own light, set from the heat it released (see chem).
+    // A flame's own light, set from the heat it released (see chem): its
+    // radiant share, less what the gas's soot and drops send by their
+    // temperature (that share is all the flame radiates), never below 0.
+    // Less what they send on average, not what they sent this tick: their
+    // packets go in whole quanta by chance, and a tick that rolled high
+    // would have cut the flame's light to nothing and never paid it back
+    // (a small flame sent 134 % of its share and flickered).
     if c.flame.0 > 0 {
         // At most the gas's heat, less what its soot and drops already sent
         // (a quarter of it at most, so never below 0 while the gas is above 0 K).
         debug_assert!(c.energy >= c.latent(), "gas below 0 K at ({x}, {y}, {z}): energy {} µJ, latent {} µJ", c.energy.0, c.latent().0);
-        let flame = c.flame.0.min(((c.energy - c.latent()).0 - from_gas).max(0));
+        let flame = (c.flame.0 - gas_expected).max(0).min(((c.energy - c.latent()).0 - from_gas).max(0));
         from_gas += send(w, x, y, z, Start::Volume, flame, (c.energy - c.latent()).0.max(0) / 2, soot_shares(crate::chem::FLAME_GLOW), [0; 4], kelvin(crate::chem::FLAME_GLOW), &mut stream, &mut glow, out);
     }
     (from_solid, from_gas, glow, local_decay)
@@ -602,11 +609,18 @@ enum Start {
     WaterBottom,
 }
 
-#[allow(clippy::too_many_arguments)]
+/// What [`send`] sends of `energy` on average, before its quanta are rolled:
+/// each band's share × (1 − albedo).
+fn unrolled(energy: i64, shares: [u64; 4], albedo: [u64; 4]) -> i64 {
+    if energy <= 0 { return 0 }
+    (0..4).map(|b| Fraction(Fraction(Fraction::ONE.0 - albedo[b]).of(Fraction(shares[b]).of(energy)) as u64).0 as i64).filter(|&e| e > 0).sum()
+}
+
 /// `budget`: the most the store can give. Below a whole packet, a band
 /// sends one packet by chance (fair on average); it only takes that chance
 /// when the store can afford the whole packet, so a nearly empty store can't
 /// go negative.
+#[allow(clippy::too_many_arguments)]
 fn send(w: &World, x: usize, y: usize, z: usize, start: Start, energy: i64, budget: i64, shares: [u64; 4], albedo: [u64; 4], kelvin: u16, stream: &mut Stream, glow: &mut [i64; 3], out: &mut Vec<Packet>) -> i64 {
     if energy <= 0 { return 0 }
     let mut sent_total = 0;
@@ -1601,6 +1615,34 @@ fn settle_cell(c: &mut Cell, i: usize, subs: &[crate::substance::Substance], to_
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A small flame sends its share of light on average, its soot's own
+    /// glow included, within 0.02 of 0.30 (2/30): 50 µg of soot at 900 K and
+    /// a 500 mJ share, below a few whole infrared quanta a tick. While the
+    /// soot's rolled packets came off the share, a tick that rolled high cut
+    /// the flame's light to nothing and nothing paid it back: it sent 134 %.
+    #[test]
+    fn a_small_flame_sends_its_share_of_light_on_average() {
+        let mut w = World::new(8, 8, 8, 3, celsius(15));
+        let subs = w.subs.clone();
+        let mut c = Cell::air(Temperature(900_000), &subs);
+        c.gas[crate::substance::Gas::Soot as usize] += Mass(50);
+        c.set_temperature(Temperature(900_000), &subs);
+        let share = 500_000;
+        c.flame = Energy(share);
+        w.set(4, 4, 4, c);
+        let i = w.idx(4, 4, 4);
+        let ticks = 4_000;
+        let mut sent = 0i64;
+        let mut out = Vec::new();
+        for t in 0..ticks {
+            w.tick = t;
+            out.clear();
+            sent += emit(&w, i, 4, 4, 4, &mut out).1;
+        }
+        let mean = sent as f64 / ticks as f64;
+        assert!((mean / share as f64 - 1.0).abs() <= 2.0 / 30.0, "a 500 mJ flame sent {mean:.0} µJ a tick on average");
+    }
 
     /// A packet that crosses a clear brick in one step and is reflected by
     /// a wall just beyond it walks on from the cell before the wall (not

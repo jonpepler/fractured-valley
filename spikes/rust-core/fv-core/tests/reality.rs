@@ -585,9 +585,17 @@ fn a_gas_burner_holds_its_flame_and_its_plume_is_as_hot_as_mccaffrey_measured() 
     // - in the plume above the flames (z/Q^⅖ 0.2–0.3), the centreline rise
     //   within ×2 of McCaffrey's (a 10 cm cell averages a plume a few cells
     //   wide, so it reads low).
-    // And its light: the flames' light comes from the soot they form, so
-    // - they radiate 20–28 % of the heat they release (cellulosic flames
-    //   measured 0.20 to 0.28: corrugated cardboard, IAFSS FSS 11, 2014),
+    // And its light: the flames radiate a fixed share of their gas's heat,
+    // their own gas and soot glow included (chem's RADIANT_PERMILLE, 0.3), so
+    // - they radiate 20–40 % of the heat they release, by source: cellulosic
+    //   flames measured 0.20 to 0.28 (corrugated cardboard, IAFSS FSS 11,
+    //   2014); grass and excelsior by calorimetry 0.28 to 0.40, bluestem
+    //   grass 0.34, Douglas fir 0.29 ± 0.10, all tests 0.32 on average
+    //   (store research/outsourced R22, [29]). The burner burns wood gas, so
+    //   those are its fuels;
+    // - and the share the flames set comes to 0.30 of their gas's heat
+    //   within 0.02 (the wiring: `Sim::flames` against the heat released;
+    //   radiation sends it less the gas's own glow, with exact books),
     // - and what soot leaves the flames unburnt is 0.1–3 % of the fuel
     //   (cellulose flames gave off 0.1–0.3 %, ibid.; wood ~1.5 %, Tewarson,
     //   FSS 9).
@@ -643,7 +651,8 @@ fn a_gas_burner_holds_its_flame_and_its_plume_is_as_hot_as_mccaffrey_measured() 
     let radiant = light / released;
     let soot_yield = soot(&sim) / sim.books.commands_mass as f64;
     eprintln!("burner: {q_net:.1} kW net, last 5 s {late:.1} kW gross of {fed:.1} fed, plume share {:.0} %, radiant fraction {radiant:.3}, soot out of the flames {:.2} % of the fuel", share * 100.0, soot_yield * 100.0);
-    assert!((0.20..=0.28).contains(&radiant), "the flames radiate {radiant:.3} of their heat");
+    assert!((0.20..=0.40).contains(&radiant), "the flames radiate {radiant:.3} of their heat");
+    assert!((radiant - fv_core::chem::RADIANT_PERMILLE as f64 / 1_000.0).abs() <= 0.02, "the flames set {radiant:.3} of their gas's heat as light, not 0.30");
     assert!((0.001..=0.03).contains(&soot_yield), "{:.3} % of the fuel leaves as soot", soot_yield * 100.0);
     assert!(late > 0.8 * fed, "the flame went out or burns low: {late:.1} kW of {fed:.1}");
     assert!((0.55..=0.80).contains(&share), "plume carries {:.0} % of the net heat", share * 100.0);

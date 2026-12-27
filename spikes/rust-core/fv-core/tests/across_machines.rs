@@ -145,8 +145,9 @@ fn a_scripted_collapse_gives_the_same_bits_on_every_machine() {
 /// by the windows' flow (WO31 bug 19): was 0x57e6_976c_30ea_2100; for blades, leaves and twigs with real leaf
 /// volume, surface and strength, the meadow's own stomata, and wind that
 /// blades and leaves shelter each other from and that fades among them: was
-/// 0x9ca2_0ecf_5f0c_c0c3.)
-const VALLEY_FIRE: u64 = 0x512c_cd18_5388_4202;
+/// 0x9ca2_0ecf_5f0c_c0c3; and a flame radiating its fixed share of the
+/// gas's heat, its own glow included: was 0x512c_cd18_5388_4202.)
+const VALLEY_FIRE: u64 = 0x22dc_ff21_9ebc_93b2;
 
 #[test]
 fn a_valley_fire_on_split_windows_gives_the_same_bits_on_every_machine() {

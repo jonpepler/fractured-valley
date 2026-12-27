@@ -485,6 +485,17 @@ fn em_energy(t: I, area: I, soot: bool, most: I) -> I {
     return mn(mul_div(power, i_(C_TICK), i_(1000)), most);
 }
 // One emitter: energy, then send. Returns what it sent.
+// rad::unrolled: what send sends of `energy` on average, before rolling.
+fn unrolled(energy: I, shares: array<I, 4>, albedo: array<I, 4>) -> I {
+    if (!gt0(energy)) { return ZERO; }
+    var t = ZERO;
+    for (var band = 0u; band < 4u; band++) {
+        let e_band = of_f(sub(ONE_F, albedo[band]), of_f(shares[band], energy));
+        if (gt0(e_band)) { t = add(t, e_band); }
+    }
+    return t;
+}
+
 fn emitter(p: vec3<i32>, area: I, t: I, albedo: array<I, 4>, most: I, soot: bool, start: u32, h: i32,
            s: ptr<function, I>, glow: ptr<function, array<I, 3>>) -> I {
     let energy = em_energy(t, area, soot, most);
@@ -522,7 +533,7 @@ fn emit_cell(i: u32, p: vec3<i32>, x: C, s: S, opq: bool) {
         local_decay = sub(decayed, pen);
         push_split(pen, p, &st);
     }
-    var from_solid = ZERO; var from_gas = ZERO;
+    var from_solid = ZERO; var from_gas = ZERO; var gas_expected = ZERO;
     if (faces != 0u) {
         let skin = gt0(skin_capacity(x, s));
         let solid_most = mx(div(select(x.solid_energy, x.skin, skin), i_(2)), ZERO);
@@ -545,16 +556,20 @@ fn emit_cell(i: u32, p: vec3<i32>, x: C, s: S, opq: bool) {
             }
             let tg = gas_temp(x);
             let soot = div(muli(x.gas[SOOT], ONEQ), i_(R_SOOT_DIV));
-            if (gt0(soot)) { from_gas = add(from_gas, emitter(p, mn(soot, cap), tg, nil4, gas_most, true, 0u, 0, &st, &glow)); }
+            if (gt0(soot)) {
+                from_gas = add(from_gas, emitter(p, mn(soot, cap), tg, nil4, gas_most, true, 0u, 0, &st, &glow));
+                gas_expected = add(gas_expected, unrolled(em_energy(tg, mn(soot, cap), true, gas_most), shares_of(tg, true), nil4));
+            }
             let drops = div(muli(x.gas[DROPS], ONEQ), i_(R_DROP_DIV));
             if (gt0(drops)) {
                 let dalb = array<I, 4>(drop_albedo(0u), drop_albedo(1u), drop_albedo(2u), drop_albedo(3u));
                 from_gas = add(from_gas, emitter(p, mn(drops, cap), tg, dalb, gas_most, false, 0u, 0, &st, &glow));
+                gas_expected = add(gas_expected, unrolled(em_energy(tg, mn(drops, cap), false, gas_most), shares_of(tg, false), dalb));
             }
         }
         // A flame's own light.
         if (gt0(x.flame)) {
-            let flame = mn(x.flame, mx(sub(gas_heat, from_gas), ZERO));
+            let flame = mn(mx(sub(x.flame, gas_expected), ZERO), mx(sub(gas_heat, from_gas), ZERO));
             from_gas = add(from_gas, send(p, 0u, 0, flame, div(mx(gas_heat, ZERO), i_(2)), shares_of(i_(R_FLAME_GLOW), true), nil4, R_FLAME_K, &st, &glow));
         }
     }

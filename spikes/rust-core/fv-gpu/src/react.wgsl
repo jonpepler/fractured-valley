@@ -651,11 +651,10 @@ fn react_inner(x: ptr<function, C>, s: S, ambient: I, reach: u32, wind: I) {
             if (has_solid(*x)) { to_solid = of_f(share, heat_r); }
             add_surface(x, s, to_solid);
             (*x).energy = add((*x).energy, sub(heat_r, to_solid));
-            // A flame glows by the soot it forms: 4κσT⁴ a µg at flame
-            // temperature, for an eddy's turnover.
+            // A flame glows by its radiant share of the heat (chem's
+            // RADIANT_PERMILLE); rad sends what its gas doesn't already.
             if (gt0(mixed)) {
-                let life = eddy_us(max(reach, u32(C_CELL_MM)));
-                let light = narrow(wdiv(mulw(muli(soot, C_SOOT_LIGHT_PER_UG), life), widen(i_(1000000))));
+                let light = divi(muli(heat_r, C_RADIANT_PERMILLE), 1000);
                 (*x).flame = add((*x).flame, mn(light, sub(heat_r, to_solid)));
                 (*x).lit = true;
                 flame_heat = heat_r;

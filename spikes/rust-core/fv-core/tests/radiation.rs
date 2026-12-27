@@ -120,14 +120,22 @@ fn a_radioactive_rock_warms_what_is_near_it_and_stone_stops_its_rays() {
 /// the centre's peak temperature, and the whole fire's visible light per
 /// burning cell, over 30 s.
 fn kindling_fire(lit: &[(u16, u16)]) -> (Sim, f64, f64, f64) {
+    let (sim, solid, gas, per_cell, _) = kindling_run(lit);
+    (sim, solid, gas, per_cell)
+}
+
+/// [`kindling_fire`], and also the visible light sent per µJ of flame light
+/// the burning gas set (`Sim::flames`: its radiant share of the gas's heat).
+fn kindling_run(lit: &[(u16, u16)]) -> (Sim, f64, f64, f64, f64) {
     let mut w = ground(16, 16, 4);
     let subs = w.subs.clone();
     let kindling = Cell::solid_of(KINDLING, 1000, 80, celsius(15), &subs);
     let full = kindling.solid[fv_core::cell::VOLATILE].0;
     for y in 6..11 { for x in 6..11 { w.set(x, y, 4, kindling) } }
     let mut sim = Sim::new(w, Sky::NIGHT);
+    sim.flames = Some(Vec::new());
     for &(x, y) in lit { light_torch(&mut sim, x, y, 4, 100) }
-    let (mut solid, mut gas, mut glow, mut burning) = (0f64, 0f64, 0f64, 0f64);
+    let (mut solid, mut gas, mut glow, mut burning, mut flames) = (0f64, 0f64, 0f64, 0f64, 0f64);
     for _ in 0..600 {
         sim.step();
         assert_eq!(sim.energy_gap(), 0);
@@ -139,10 +147,11 @@ fn kindling_fire(lit: &[(u16, u16)]) -> (Sim, f64, f64, f64) {
         if w.tick > 150 {
             // Everything the fire sends out as light, over the twigs alight.
             glow += sim.light.glow.iter().map(|g| g.iter().sum::<i64>()).sum::<i64>() as f64;
+            flames += sim.flames.as_ref().unwrap().iter().sum::<i64>() as f64;
             burning += (6..11).flat_map(|y| (6..11).map(move |x| (x, y))).filter(|&(x, y)| w.get(x, y, 4).solid[fv_core::cell::VOLATILE].0 < full * 39 / 40).count() as f64;
         }
     }
-    (sim, solid, gas, glow / burning.max(1.0))
+    (sim, solid, gas, glow / burning.max(1.0), glow / flames.max(1.0))
 }
 
 #[test]
@@ -170,21 +179,24 @@ fn a_bigger_fire_burns_hotter() {
 }
 
 #[test]
-fn a_bigger_fire_is_brighter_for_the_same_area_alight() {
-    // A bigger fire's light comes from its whole flame, not from one bed
-    // cell, so this counts all the visible light the scene sends out, per
-    // twig cell alight (after the torch). Chosen before measuring: a
-    // flame's light is its soot's, glowing for an eddy's turnover, and a
-    // bigger fire's eddies are bigger and slower (its D*), so its soot glows
-    // longer: per area alight it is brighter even where its middle, short
-    // of air, burns a little less. The physics gives the sign, not a size,
-    // so the check is strictly brighter. (With a fixed 35 % of the heat as
-    // light it was 16 % dimmer: research 27 Nov, section 24.)
-    let (_, _, _, small) = kindling_fire(&[(8, 8)]);
+fn a_bigger_fire_sends_the_same_light_for_the_gas_it_burns() {
+    // A flame radiates a fixed share of the heat its gas releases (0.3:
+    // chem's RADIANT_PERMILLE), its own gas and soot glow included, so the
+    // visible light the scene sends per joule of that flame light is the
+    // same for one twig alight and for nine: within 3 %. It catches light
+    // lost or made in a bigger fire. (This replaced "a bigger fire is
+    // brighter for the same area alight", 27 Dec 2026. That test claimed a
+    // flame's light was its soot glowing for an eddy's turnover, longer in
+    // a bigger fire's bigger eddies, so a bigger fire was brighter per cell
+    // alight. That was reasoned, never measured, and the rule it rested on
+    // is gone; with the fixed share a big fire's middle, short of air, burns
+    // and so shines a little less per cell, as the old test found once for
+    // a fixed 35 %, research 27 Nov, section 24.)
+    let (_, _, _, _, small) = kindling_run(&[(8, 8)]);
     let all: Vec<(u16, u16)> = (7..10).flat_map(|y| (7..10).map(move |x| (x, y))).collect();
-    let (_, _, _, big) = kindling_fire(&all);
-    eprintln!("light per twig cell alight: {small:.0} → {big:.0} µJ a tick");
-    assert!(big > small, "light per twig cell alight: {small:.0} µJ alone, {big:.0} µJ in a bigger fire");
+    let (_, _, _, _, big) = kindling_run(&all);
+    eprintln!("visible light sent per µJ of flame light: {small:.6} alone, {big:.6} in a bigger fire");
+    assert!(small > 0.0 && (big / small - 1.0).abs() <= 0.03, "visible light per µJ of flame light: {small:.6} alone, {big:.6} in a bigger fire");
 }
 
 #[test]

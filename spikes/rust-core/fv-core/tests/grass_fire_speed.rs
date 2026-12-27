@@ -51,9 +51,13 @@ pub fn speed(v: &[u64], p: usize, q: usize) -> f64 { if v[p] > 0 && v[q] > v[p] 
 ///
 /// | Wind | Ours | Measured |
 /// |---|---|---|
-/// | 1 m/s | 28.5 | 14 to 20 |
-/// | 2 m/s | 48.7 | 28 to 40 |
-/// | 4 m/s | 87.0 | 56 to 78 |
+/// | 1 m/s | 22.5 | 14 to 20 |
+/// | 2 m/s | 41.5 | 28 to 40 |
+/// | 4 m/s | 69.5 | 56 to 78 |
+///
+/// (28.5, 48.7 and 87.0 until flames gave off a fixed share of their heat as
+/// light, 30 %, instead of far less: the 4 m/s row is inside now, the 2 m/s
+/// row just over.)
 ///
 /// Measured: Cheney, Gould & Catchpole 1993, Int. J. Wildland Fire 3:31-44,
 /// figure 8, cut grass, one treatment nearly this bed (11 cm, 225 g/m²,

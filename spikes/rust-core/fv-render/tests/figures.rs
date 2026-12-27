@@ -66,11 +66,12 @@ fn no_figures_draws_the_campfire_as_before() {
     // blades with their real surface, from 8179258630f1b27b; and the view
     // drawn at its true light (a first view took a tenth of its light times
     // the flicker's ×4 cap; the moon's and sky's light no longer flicker
-    // with the fire), from 042f6311868b00ab.
+    // with the fire), from 042f6311868b00ab; and a flame radiating its
+    // fixed share of the gas's heat, from 75faced472e8f95b.
     // The reference hash was taken on Mesa's software rasteriser; other
     // GPUs round differently.
     if gpu.contains("llvmpipe") {
-        assert_eq!(format!("{:016x}", fnv(&px)), "75faced472e8f95b");
+        assert_eq!(format!("{:016x}", fnv(&px)), "6d8d603ad50295ab");
     } else {
         eprintln!("skipping the pixel hash on {gpu}");
     }
