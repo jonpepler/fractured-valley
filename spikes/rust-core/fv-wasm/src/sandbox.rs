@@ -669,6 +669,10 @@ impl Sandbox {
     pub fn resend_covers(&mut self) { self.covers_sent = None; self.foliage_sent = None }
     /// The simulation, to set up a run outside the browser (examples).
     pub fn sim_mut(&mut self) -> &mut Sim { &mut self.sim }
+
+    /// The valley's drawing (if a valley) and the simulation it draws, at
+    /// once (for tests driving the drawing view by view; view only).
+    pub fn valley_with_sim(&mut self) -> (Option<&mut crate::valley::Valley>, &Sim) { (self.valley.as_deref_mut(), &self.sim) }
     /// Mean ms per phase over the last `step` (zeros without `phase-timing`).
     pub fn phase_ms(&self) -> [f64; PHASES] { self.phase_ms }
     /// The valley's bricks, and bricks drawn so far (see [`crate::valley::Valley::fill_counts`]).

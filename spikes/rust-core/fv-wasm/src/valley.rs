@@ -304,6 +304,14 @@ pub struct Valley {
     dirty: BTreeSet<u32>,
     changed: BTreeSet<u32>,
     reset: bool,
+    /// Bricks a change in the world touched (`touch`), drawn with their
+    /// new shadows at once rather than faded in with a sweep running: a
+    /// felled tree's or a dug pit's shadow shows as soon as it's traced.
+    touched: BTreeSet<u32>,
+    /// `dirty` in the order it's drawn, the nearest the focus last, and
+    /// the focus and count it was sorted for.
+    dirty_q: Vec<u32>,
+    dirty_for: ([i32; 2], usize),
     /// The light for quiet land, and the sky it's from (`sim.sky` as the
     /// last view or fill read it: shadows are traced toward its sun and moon).
     light: QuietLight,
@@ -328,9 +336,18 @@ pub struct Valley {
     step_ms: f64,
     /// Sweeps of the shadows begun, and for each drawn brick the sweep
     /// and the way toward the sun it was last traced at (for
-    /// [`Valley::shadow_lag`]).
+    /// [`Valley::shadow_lag`]), and the way its trace before (its `was`)
+    /// was at.
     sweeps: u32,
-    traced: HashMap<u32, (u32, [f32; 3])>,
+    traced: HashMap<u32, (u32, [f32; 3], [f32; 3])>,
+    /// The way toward the sun a drawing traces now, if not the sun's
+    /// (`trace_sun`): a brick a change touched is traced again toward its
+    /// earlier trace's way as well.
+    aim: std::cell::Cell<Option<[f32; 3]>>,
+    /// The way the latest drawing traced the sun in this sweep, and in the
+    /// sweep before (most bricks' `was` is traced near it), with this
+    /// sweep's number.
+    dirs: (u32, [f32; 3], [f32; 3]),
     /// How far the drawing has moved from one sweep's shadows to the next
     /// ([`Valley::far_blend`], view only): the bricks in the sweep under
     /// way when it began, the weight it began at, and the weight since the
@@ -474,8 +491,8 @@ impl Valley {
         Valley {
             nb, detail: DETAIL_10CM, level: vec![UNKNOWN; bricks], looks: RefCell::new(vec![None; bricks]), span, top,
             todo: (0..(nb[0] * nb[1]) as u32).collect(), focus, sorted_for: [i32::MIN; 2], resident: Vec::new(), marked: Vec::new(), sig: HashMap::new(),
-            src, slot: vec![u32::MAX; bricks], was_res: vec![false; bricks], codes: RefCell::new(vec![None; bricks]), drawn: HashMap::new(), dirty: BTreeSet::new(), changed: BTreeSet::new(), reset: true,
-            light: quiet_light(&sky), sky, shadows: Vec::new(), shadows_for: [i32::MIN; 2], swept: { let l = quiet_light(&sky); [if l.to_sun[2] > -0.17 { toward(l.to_sun) } else { [0.0; 3] }, if l.has_moon() { toward(l.to_moon) } else { [0.0, 0.0, 1.0] }] }, pending: Vec::new(), water, budget_ms: 12.0, took_ms: [0.0; 3], step_ms: 0.0, sweeps: 0, traced: HashMap::new(), sweep_n: 0, blend_from: 1.0, settle: 1.0, jumped: false, film: false, sun_rate: [0.0; 3], sun_seen: ([0.0; 3], 0), sweep_ticks: 0, sweep_began: None, draws: 0,
+            src, slot: vec![u32::MAX; bricks], was_res: vec![false; bricks], codes: RefCell::new(vec![None; bricks]), drawn: HashMap::new(), dirty: BTreeSet::new(), changed: BTreeSet::new(), reset: true, touched: BTreeSet::new(), dirty_q: Vec::new(), dirty_for: ([i32::MIN; 2], 0),
+            light: quiet_light(&sky), sky, shadows: Vec::new(), shadows_for: [i32::MIN; 2], swept: { let l = quiet_light(&sky); [if l.to_sun[2] > -0.17 { toward(l.to_sun) } else { [0.0; 3] }, if l.has_moon() { toward(l.to_moon) } else { [0.0, 0.0, 1.0] }] }, pending: Vec::new(), water, budget_ms: 12.0, took_ms: [0.0; 3], step_ms: 0.0, sweeps: 0, traced: HashMap::new(), aim: std::cell::Cell::new(None), dirs: (0, [0.0; 3], [0.0; 3]), sweep_n: 0, blend_from: 1.0, settle: 1.0, jumped: false, film: false, sun_rate: [0.0; 3], sun_seen: ([0.0; 3], 0), sweep_ticks: 0, sweep_began: None, draws: 0,
             screen: None, shown: vec![true; nb[0] * nb[1]], drawn_at: vec![0; bricks], later: BTreeSet::new(), pass: PASS,
         }
     }
@@ -702,36 +719,62 @@ impl Valley {
     /// Brick `b` changed: it and everything whose drawing depends on it
     /// (its neighbours, the bricks below it whose sky it may cover, and the
     /// bricks it may shade from the sun) are drawn again.
-    fn touch(&mut self, b: usize) {
+    fn touch(&mut self, sim: &Sim, b: usize, changed: bool) {
         let [x, y, z] = self.key(b).map(|v| v as i64);
         let n = self.nb.map(|v| v as i64);
         let add = |a: i64, c: i64, d: i64, s: &mut BTreeSet<u32>| {
             if a < 0 || c < 0 || d < 0 || a >= n[0] || c >= n[1] || d >= n[2] { return }
             s.insert(((d * n[1] + c) * n[0] + a) as u32);
         };
-        let mut s = std::mem::take(&mut self.dirty);
+        let mut s = BTreeSet::new();
         // Itself, its six neighbours, and the four beside the one below (a
         // top's shading looks at the cells beside the one above it).
         for (dx, dy, dz) in [(0i64, 0i64, 0i64), (1, 0, 0), (-1, 0, 0), (0, 1, 0), (0, -1, 0), (0, 0, 1), (0, 0, -1), (1, 0, -1), (-1, 0, -1), (0, 1, -1), (0, -1, -1)] { add(x + dx, y + dy, z + dz, &mut s) }
         for zz in 0..z { add(x, y, zz, &mut s) }
-        // Down-sun: every brick a sunbeam through this one may reach. A
-        // brick `f` layers lower is shifted f × (sx, sy) bricks; a beam can
-        // cross a layer anywhere in its height, so take f − 1 … f + 1, and
-        // the four corners of the brick's footprint.
-        let d = self.sun_toward();
-        if d[2] > 0.0 {
+        // Down-sun (and down-moon): every brick a beam through this one may
+        // reach. A beam crossing a layer `f` layers lower is shifted f ×
+        // (sx, sy) bricks; it can cross this brick anywhere in its height,
+        // so f runs from dz − 1 to dz + 1 for the layer dz lower, walked in
+        // steps of under half a brick (a low sun's beam crosses several
+        // bricks a layer), at the four corners of the brick's footprint.
+        // (From a brick whose cells `changed` (emptied too: its old shadow
+        // goes), or that showed anything before, or holds anything not
+        // buried: one only refined or coarsened, as the engine does to a
+        // margin round an edit, empty or solid all through inside others so,
+        // shades nothing new.)
+        let k = [x, y, z].map(|v| v as i32);
+        let filled = |k: [i32; 3]| -> (bool, bool) {
+            if (0..3).any(|a| k[a] < 0 || k[a] >= n[a] as i32) { return (false, false) }
+            self.with_cells(sim, k, |cells| { let (mut any, mut all) = (false, true); for l in 0..BRICK_CELLS { let s = solid(code_of(&cells(l), &sim.world.subs)); any |= s; all &= s } (any, all) })
+        };
+        let shades = changed || self.drawn.contains_key(&(b as u32)) || match filled(k) {
+            (false, _) => false,
+            (true, false) => true,
+            (true, true) => [[1, 0, 0], [-1, 0, 0], [0, 1, 0], [0, -1, 0], [0, 0, 1], [0, 0, -1]].iter().any(|d| !filled([k[0] + d[0], k[1] + d[1], k[2] + d[2]]).1),
+        };
+        let moon = if self.light.has_moon() { toward(self.light.to_moon) } else { [0.0; 3] };
+        // (Toward the sun now and the way the last sweep traced it too: a
+        // touched brick's `was` is traced again, near there.)
+        let last = if self.dirs.0 == self.sweeps { self.dirs.2 } else { self.dirs.1 };
+        for d in if shades { [self.sun_toward(), last, moon] } else { [[0.0; 3]; 3] } {
+            if !(d[2] > 0.0) { continue }
             let (sx, sy) = (-d[0] / d[2], -d[1] / d[2]);
+            // (No more steps than cross the valley.)
+            let steps = (4.0 * sx.abs().max(sy.abs())).ceil().clamp(2.0, 4.0 * (n[0] + n[1]) as f32) as i64;
             for dz in 0..=z {
-                for f in [dz - 1, dz, dz + 1] {
-                    if f < 0 { continue }
-                    let (cx, cy) = (x as f32 + 0.5 + sx * f as f32, y as f32 + 0.5 + sy * f as f32);
+                for i in 0..=steps {
+                    let f = (dz - 1) as f32 + 2.0 * i as f32 / steps as f32;
+                    if f < 0.0 { continue }
+                    let (cx, cy) = (x as f32 + 0.5 + sx * f, y as f32 + 0.5 + sy * f);
+                    if cx < -1.0 || cy < -1.0 || cx > n[0] as f32 + 1.0 || cy > n[1] as f32 + 1.0 { continue }
                     for (ox, oy) in [(-0.5f32, -0.5f32), (0.5, -0.5), (-0.5, 0.5), (0.5, 0.5)] {
                         add((cx + ox).floor() as i64, (cy + oy).floor() as i64, z - dz, &mut s);
                     }
                 }
             }
         }
-        self.dirty = s;
+        self.dirty.extend(s.iter().copied());
+        self.touched.extend(s);
     }
 
     /// Work through column `c`: each brick's level (and looks), and draw it
@@ -749,7 +792,7 @@ impl Valley {
             if self.want(b) == DETAIL_40CM && self.src[b] == SRC_RES {
                 let fresh = self.looks_of(sim, k);
                 let old = self.looks.borrow_mut()[b].replace(fresh);
-                if old.is_some_and(|o| o != fresh) { self.touch(b) }
+                if old.is_some_and(|o| o != fresh) { self.touch(sim, b, true) }
             }
             self.dirty.insert(b as u32);
         }
@@ -889,7 +932,7 @@ impl Valley {
             for (bit, v) in sides { if faces & bit != 0 { lit += self.through(sim, x, y, z, v, [v[0] as f32 * h, v[1] as f32 * h, h], true); n += 1 } }
             if n > 0 { SIDE_SKY * lit / n as f32 } else { 0.0 }
         };
-        let (to_sun, to_moon) = (self.sun_toward(), toward(self.light.to_moon));
+        let (to_sun, to_moon) = (self.trace_sun(), toward(self.light.to_moon));
         // (Without moonlight, untraced, as from overhead: the twilight that
         // comes first through the moon's channel comes so, and the sky's
         // share is then the moon's.)
@@ -978,7 +1021,7 @@ impl Valley {
             };
             let to_moon = toward(self.light.to_moon);
             let moon = if !self.light.has_moon() || to_moon == [0.0, 0.0, 1.0] { sky } else { share(to_moon) };
-            let sun = share_q(share(self.sun_toward()));
+            let sun = share_q(share(self.trace_sun()));
             out.push(Drawn { l: q as u16, faces, substance: lk.substance, char: 0, left: 255, sparse: 0, water: 0, sun, was: sun, older: sun, sky: share_q(sky), moon: share_q(moon) });
         }
         out
@@ -1008,7 +1051,7 @@ impl Valley {
         let now = if self.light.to_sun[2] > -0.17 { toward(self.light.to_sun) } else { [0.0; 3] };
         let mut out = (0.0f32, 0u32);
         for b in self.drawn.keys() {
-            let Some(&(k, d)) = self.traced.get(b) else { continue };
+            let Some(&(k, d, _)) = self.traced.get(b) else { continue };
             out.1 = out.1.max(self.sweeps - k);
             if now != [0.0; 3] && d != [0.0; 3] {
                 let c: f32 = now.iter().zip(&d).map(|(a, b)| a * b).sum();
@@ -1096,7 +1139,7 @@ impl Valley {
             self.level[b] = level;
             self.codes.borrow_mut()[b] = None;
             self.looks.borrow_mut()[b] = None;
-            self.touch(b);
+            self.touch(sim, b, sig_changed);
         }
         self.work_for(sim, self.budget_ms);
     }
@@ -1185,6 +1228,10 @@ impl Valley {
     /// under it while it's less than 10° below (so the morning's shadows
     /// are ready as it rises); none ([0, 0, 0]: its shares 0, untraced)
     /// deeper in the night.
+    /// The way a drawing traces the sun's shadows now: [`Valley::aim`] if
+    /// set, else [`Valley::sun_toward`].
+    fn trace_sun(&self) -> [f32; 3] { self.aim.get().unwrap_or_else(|| self.sun_toward()) }
+
     fn sun_toward(&self) -> [f32; 3] {
         if self.light.to_sun[2] <= -0.17 { return [0.0; 3] }
         let d = toward(self.light.to_sun);
@@ -1215,7 +1262,7 @@ impl Valley {
             last = now;
             if !first && now - t0 + 1.2 * self.step_ms > ms { break }
             first = false;
-            if let Some(b) = self.dirty.pop_first() { self.redraw(sim, b); continue }
+            if let Some(b) = self.next_dirty() { self.redraw(sim, b); continue }
             if self.todo.is_empty() {
                 // The shadows' sweep, nearest the focus first.
                 if !self.shadows.is_empty() {
@@ -1244,9 +1291,32 @@ impl Valley {
         }
     }
 
+    /// The next brick to draw again, the nearest the focus first (taken
+    /// out of `dirty`).
+    fn next_dirty(&mut self) -> Option<u32> {
+        if self.dirty.is_empty() { return None }
+        // (Sorted again when the focus moves or bricks were added.)
+        if self.dirty_for != (self.focus, self.dirty.len()) {
+            let (fx, fy, nb) = (self.focus[0] as i64, self.focus[1] as i64, self.nb);
+            self.dirty_q = self.dirty.iter().copied().collect();
+            self.dirty_q.sort_by_cached_key(|&b| { let (x, y) = ((b as usize % nb[0]) as i64, (b as usize / nb[0] % nb[1]) as i64); (std::cmp::Reverse((x - fx).pow(2) + (y - fy).pow(2)), std::cmp::Reverse(b)) });
+        }
+        let b = self.dirty_q.pop().expect("as many as dirty");
+        self.dirty.remove(&b);
+        self.dirty_for = (self.focus, self.dirty.len());
+        Some(b)
+    }
+
     fn redraw(&mut self, sim: &Sim, b: u32) {
         self.draws += 1;
-        let before = self.traced.insert(b, (self.sweeps, self.sun_toward()));
+        let now_dir = self.sun_toward();
+        let before = self.traced.get(&b).copied();
+        // (The way its `was` is traced at, once drawn: its last trace's in
+        // a new sweep, else the one before it.)
+        // (After a jump its traces are all the latest.)
+        let was_dir = match before { Some((k, d, w)) if !self.jumped => if k != self.sweeps { d } else { w }, _ => now_dir };
+        self.traced.insert(b, (self.sweeps, now_dir, was_dir));
+        self.dirs = if self.dirs.0 == self.sweeps { (self.sweeps, now_dir, self.dirs.2) } else { (self.sweeps, now_dir, self.dirs.1) };
         let detail = self.want(b as usize);
         let mut d = self.draw_brick(sim, b as usize, detail);
         let was_at = std::mem::replace(&mut self.drawn_at[b as usize], detail);
@@ -1260,7 +1330,7 @@ impl Valley {
         // one; another in the same sweep (the brick changed) replaces the
         // latest. (After a jump, none: its traces are drawn at once.)
         if let Some(o) = old.filter(|_| !self.jumped) {
-            let back = before.is_some_and(|(k, _)| k != self.sweeps);
+            let back = before.is_some_and(|(k, _, _)| k != self.sweeps);
             let at = |l: u16| o.binary_search_by_key(&l, |p| p.l).ok().map(|i| (o[i].sun, o[i].was, o[i].older));
             let eighth = |l: u16| { let (x, y, z) = (l % 8, l / 8 % 8, l / 64); x / 4 + 2 * (y / 4) + 4 * (z / 4) };
             for x in &mut d {
@@ -1272,6 +1342,23 @@ impl Valley {
                     (!cells.is_empty()).then(|| (mean(|p| p.sun), mean(|p| p.was), mean(|p| p.older)))
                 };
                 if let Some((sun, was, older)) = p { (x.was, x.older) = if back { (sun, was) } else { (was, older) }; }
+            }
+        }
+        // Touched by a change: its new shadows at once, whatever the sweep.
+        // Its earlier trace is made again with the change, toward the way it
+        // was at, so it goes on fading with the land round it; a cell the
+        // change shaded or lit has it (and the one before) from that. (None
+        // drawn before, or after a jump: as a fresh drawing; drawn at
+        // another detail, its carried-over fade kept.)
+        if self.touched.remove(&b) && !self.jumped && !moved && old.is_some() {
+            self.aim.set(Some(was_dir));
+            let then = self.draw_brick(sim, b as usize, detail);
+            self.aim.set(None);
+            for x in &mut d {
+                match then.binary_search_by_key(&x.l, |p| p.l) {
+                    Ok(i) => if then[i].sun != x.was { (x.was, x.older) = (then[i].sun, then[i].sun) },
+                    Err(_) => (x.was, x.older) = (x.sun, x.sun),
+                }
             }
         }
         if !moved && old.map_or(d.is_empty(), |o| *o == d) { return }

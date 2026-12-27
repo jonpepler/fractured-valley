@@ -694,3 +694,179 @@ fn zooming_in_mid_sweep_fades_on_with_the_rest() {
     assert!(n > 1000, "only {n} fine cells under blocks");
     assert_eq!(moved, 0, "{moved} of {n} fine cells drawn other than the block they were ({same} the same)");
 }
+
+#[test]
+fn zooming_out_mid_sweep_fades_on_with_the_rest() {
+    // Half through a sweep's fade at 10 cm, the view goes to 40 cm: each
+    // block is drawn as the fine cells it was (their mean share, its fade
+    // carried over), not jumping to its latest trace while the rest fade.
+    let (mut sim, mut v) = valley::build(20, 7);
+    v.set_detail(fv_wasm::valley::DETAIL_10CM);
+    v.budget_ms = 0.0;
+    sim.sky = sun_at(12.0);
+    let mut held = Held::new();
+    while v.unsummarised() + v.shadows_left() > 0 { hold(v.view(&sim).1, &mut held); v.fill(&sim, 1e9) }
+    for _ in 0..valley::SETTLE_VIEWS as usize + 1 { hold(v.view(&sim).1, &mut held) }
+    let bricks = held.len();
+    for e in [9.0, 6.0] {
+        sim.sky = sun_at(e);
+        hold(v.view(&sim).1, &mut held);
+        let stop = if e == 9.0 { 0 } else { bricks / 2 };
+        while v.unsummarised() + v.shadows_left() > stop { v.fill(&sim, 0.0) }
+        hold(v.view(&sim).1, &mut held);
+    }
+    let b0 = v.far_blend();
+    assert!(b0[1] != 0.0 && b0[0] > 0.2 && b0[0] < 0.8, "{b0:?}");
+    let fine = drawn_suns(&held, b0);
+    v.set_detail(DETAIL_40CM);
+    while v.far_blend() == b0 && v.unsummarised() > 0 { v.fill(&sim, 0.0) }
+    hold(v.view(&sim).1, &mut held);
+    let coarse = drawn_suns(&held, b0);
+    let eighth = |l: u16| (l % 8) / 4 + 2 * ((l / 8 % 8) / 4) + 4 * ((l / 64) / 4);
+    let (mut off, mut n) = (0, 0);
+    for ((b, q), c) in &coarse {
+        if *q >= 8 { continue }
+        let cells: Vec<f32> = fine.iter().filter(|((fb, l), _)| fb == b && eighth(*l) == *q).map(|(_, s)| *s).collect();
+        if cells.is_empty() { continue }
+        let mean = cells.iter().sum::<f32>() / cells.len() as f32;
+        n += 1;
+        // (Each share is held in 255ths.)
+        if (c - mean).abs() > 1.5 / 255.0 { off += 1 }
+    }
+    assert!(n > 500, "only {n} blocks over fine cells");
+    assert_eq!(off, 0, "{off} of {n} blocks drawn other than the fine cells they were");
+}
+
+/// A change mid-sweep (a 2 m stone pillar put up on open ground, the sun
+/// 17° up) has its new far shadow drawn as soon as the bricks round it
+/// are, nearest the focus first, fading with the land round it from the
+/// sun's earlier way to the new: not waiting for the sweep (a felled
+/// tree's or a dug pit's old shadow stayed until the sweep was done and
+/// settled, 20-28 s), and every brick its shadow reaches is drawn again
+/// (a low sun's shadow crosses several bricks a layer; some were missed).
+#[test]
+fn a_change_mid_sweep_draws_its_new_shadow_at_once() {
+    let mut s = fv_wasm::sandbox::Sandbox::generated(20, 7).unwrap();
+    s.set_detail(DETAIL_40CM as u32);
+    s.sim_mut().sky = sun_at(20.0);
+    let mut held = Held::new();
+    let bricks = {
+        let (v, sim) = s.valley_with_sim(); let v = v.unwrap();
+        v.budget_ms = 0.0;
+        while v.unsummarised() + v.shadows_left() > 0 { hold(v.view(sim).1, &mut held); v.fill(sim, 1e9) }
+        for _ in 0..valley::SETTLE_VIEWS as usize + 1 { hold(v.view(sim).1, &mut held) }
+        held.len()
+    };
+    let per_view = bricks.div_ceil(40).max(1);
+    // A sweep starts (the sun 3° lower) and gets a third of the way.
+    s.sim_mut().sky = sun_at(17.0);
+    {
+        let (v, sim) = s.valley_with_sim(); let v = v.unwrap();
+        hold(v.view(sim).1, &mut held);
+        assert!(v.shadows_left() > 0, "a sweep starts");
+        for _ in 0..13 { for _ in 0..per_view { v.fill(sim, 0.0) } hold(v.view(sim).1, &mut held) }
+        assert!(v.shadows_left() > 0, "mid-sweep");
+    }
+    // The pillar, 4 m from the middle toward the sun's side, on the ground.
+    let size = s.size();
+    let (x, y) = (size[0] as i32 / 2 + 40, size[1] as i32 / 2 + 40);
+    let z = s.ground(x, y);
+    // (A fresh drawing without it, under the same sky.)
+    let without: HashMap<(u32, u16), f32> = { let (v, sim) = s.valley_with_sim(); v.unwrap().reference(sim).into_iter().map(|(b, _, d)| ((b, d.l), share_of(d.sun))).collect() };
+    s.put_box(x, y, z + 1, x + 3, y + 3, z + 20, "solid", fv_core::substance::STONE, true, 0, 15.0).unwrap();
+    let mut landed = false;
+    for _ in 0..200 { s.step(1); if s.sim().world.get(x as usize, y as usize, z as usize + 20).substance == fv_core::substance::STONE { landed = true; break } }
+    assert!(landed, "the pillar went up");
+    let (v, sim) = s.valley_with_sim(); let v = v.unwrap();
+    let fresh: HashMap<(u32, u16), f32> = v.reference(sim).into_iter().map(|(b, _, d)| ((b, d.l), share_of(d.sun))).collect();
+    // Its new shadow: blocks whose share it moved, drawn as 40 cm blocks
+    // with it and without (its own refined bricks are drawn from their
+    // cells instead). The rest of the land fades to the new sun with the
+    // sweep, as before.
+    let shadow: Vec<(u32, u16)> = fresh.keys().filter(|k| without.get(k).is_some_and(|b| (b - fresh[k]).abs() > 0.3)).copied().collect();
+    assert!(shadow.len() >= 4, "only {} blocks in the pillar's shadow", shadow.len());
+    let left = v.shadows_left();
+    let latest = |held: &Held, k: &(u32, u16)| held.get(&k.0).and_then(|(_, ds)| ds.iter().find(|d| d.l == k.1)).map(|d| (share_of(d.sun), share_of(d.was)));
+    let mut views = 0;
+    loop {
+        for _ in 0..per_view { v.fill(sim, 0.0) }
+        hold(v.view(sim).1, &mut held);
+        views += 1;
+        // Every block of it traced with it (its latest share the fresh
+        // drawing's).
+        if shadow.iter().all(|k| latest(&held, k).is_some_and(|(s, _)| (s - fresh[k]).abs() < 1.5 / 255.0)) { break }
+        assert!(views < 60, "after {views} views ({} bricks of the sweep left) the pillar's shadow isn't all traced", v.shadows_left());
+    }
+    // Drawn: fading from its trace toward the sun's earlier way (made again
+    // with the pillar) to the new, as the land round it is. Where the two
+    // agree, as the fresh drawing at once: most of it, the sun 3° lower.
+    let now = drawn_suns(&held, v.far_blend());
+    let mut at_once = 0;
+    for k in &shadow {
+        let (s, w) = latest(&held, k).unwrap();
+        let d = now[k];
+        assert!(d >= s.min(w) - 1e-3 && d <= s.max(w) + 1e-3, "block {k:?} drawn {d:.3}, not between its traces {w:.3} and {s:.3}");
+        if (d - fresh[k]).abs() < 0.1 { at_once += 1 }
+    }
+    eprintln!("the pillar's shadow ({} blocks) traced after {views} views, {} of the sweep's {left} bricks left; {at_once} drawn as the fresh drawing at once", shadow.len(), v.shadows_left());
+    assert!(2 * at_once > shadow.len(), "only {at_once} of {} blocks of the new shadow drawn at once", shadow.len());
+    // (The bricks round it are drawn first, a few views' worth: the engine
+    // refines a margin round an edit, and each is drawn again.)
+    assert!(4 * v.shadows_left() >= 3 * left, "traced only once the sweep was {} of {left} bricks on", left - v.shadows_left());
+}
+
+/// Seen close up (10 cm), a pillar taken away takes its whole shadow with
+/// it at once, the sun still (no sweep to retrace it): the bricks it shaded
+/// beyond its neighbours too, though at 10 cm its own refined bricks draw
+/// nothing of the valley's.
+#[test]
+fn a_pillar_taken_away_close_up_takes_its_shadow() {
+    let mut s = fv_wasm::sandbox::Sandbox::generated(20, 7).unwrap();
+    s.set_detail(if std::env::var("ZZ40").is_ok() { DETAIL_40CM } else { fv_wasm::valley::DETAIL_10CM } as u32);
+    s.sim_mut().sky = sun_at(20.0);
+    let size = s.size();
+    let (x, y) = (size[0] as i32 / 2 + 40, size[1] as i32 / 2 + 40);
+    let z = s.ground(x, y);
+    let settle = |s: &mut fv_wasm::sandbox::Sandbox, held: &mut Held| {
+        let (v, sim) = s.valley_with_sim(); let v = v.unwrap();
+        v.budget_ms = 0.0;
+        while v.unsummarised() + v.shadows_left() > 0 { hold(v.view(sim).1, held); v.fill(sim, 1e9) }
+        hold(v.view(sim).1, held);
+    };
+    let mut held = Held::new();
+    settle(&mut s, &mut held);
+    let without: HashMap<(u32, u16), f32> = { let (v, sim) = s.valley_with_sim(); v.unwrap().reference(sim).into_iter().map(|(b, _, d)| ((b, d.l), share_of(d.sun))).collect() };
+    s.put_box(x, y, z + 1, x + 7, y + 7, z + 16, "solid", fv_core::substance::STONE, true, 0, 15.0).unwrap();
+    let mut up = false;
+    for _ in 0..200 { s.step(1); if s.sim().world.get(x as usize, y as usize, z as usize + 16).substance == fv_core::substance::STONE { up = true; break } }
+    assert!(up, "the pillar went up");
+    settle(&mut s, &mut held);
+    let with: HashMap<(u32, u16), f32> = { let (v, sim) = s.valley_with_sim(); v.unwrap().reference(sim).into_iter().map(|(b, _, d)| ((b, d.l), share_of(d.sun))).collect() };
+    let shadow: Vec<(u32, u16)> = with.keys().filter(|k| without.get(k).is_some_and(|b| (b - with[k]).abs() > 0.3)).copied().collect();
+    assert!(shadow.len() >= 20, "only {} cells in the pillar's shadow", shadow.len());
+    let latest = |held: &Held, k: &(u32, u16)| held.get(&k.0).and_then(|(_, ds)| ds.iter().find(|d| d.l == k.1)).map(|d| share_of(d.sun));
+    let shaded_n = |held: &Held| shadow.iter().filter(|k| latest(held, k).is_some_and(|s| (s - with[*k]).abs() < 1.5 / 255.0)).count();
+    // (Drawn as `view` sees it: the engine's edits are read every tenth
+    // tick.)
+    for _ in 0..30 {
+        if 2 * shaded_n(&held) > shadow.len() { break }
+        s.step(1);
+        settle(&mut s, &mut held);
+    }
+    let shaded = shaded_n(&held);
+    assert!(2 * shaded > shadow.len(), "the pillar's shadow drawn on only {shaded} of {} cells", shadow.len());
+    s.put_box(x, y, z + 1, x + 7, y + 7, z + 16, "air", 0, false, 0, 15.0).unwrap();
+    let mut gone = false;
+    for _ in 0..200 { s.step(1); if s.sim().world.get(x as usize, y as usize, z as usize + 16).substance != fv_core::substance::STONE { gone = true; break } }
+    assert!(gone, "the pillar came down");
+    // (Drawn as `view` sees it: the engine's edits are read every tenth
+    // tick.)
+    for _ in 0..10 { s.step(1); settle(&mut s, &mut held) }
+    // (As a fresh drawing now: as without it, but where its cells fell.)
+    let after: HashMap<(u32, u16), f32> = { let (v, sim) = s.valley_with_sim(); v.unwrap().reference(sim).into_iter().map(|(b, _, d)| ((b, d.l), share_of(d.sun))).collect() };
+    let back = shadow.iter().filter(|k| after.get(k).is_some_and(|a| (a - without[*k]).abs() < 1.5 / 255.0)).count();
+    assert!(10 * back >= 9 * shadow.len(), "only {back} of {} cells of the shadow lit again in a fresh drawing", shadow.len());
+    let left: Vec<_> = shadow.iter().filter(|k| latest(&held, k).zip(after.get(k)).is_some_and(|(s, a)| (s - a).abs() > 1.5 / 255.0)).collect();
+    eprintln!("the pillar's shadow: {} cells; {} still shaded once it's gone", shadow.len(), left.len());
+    assert!(left.is_empty(), "{} of {} cells of the shadow still drawn once the pillar is gone, e.g. {:?}", left.len(), shadow.len(), left.first());
+}
