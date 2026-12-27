@@ -735,7 +735,7 @@ fn main() {
     wild.tick = EPOCH + 365 * DAY + a.start_doy * DAY - a.wild_burn * DAY;
     let mut brain = fv_wildlife::brain::MindBrain::new();
     // The snow the animals feel: what the scene's weather lays (weather::Snowpack).
-    let mut snowpack = weather::Snowpack::new();
+    let mut snowpack = if std::env::var("FV_RECORD_WEATHER").is_ok() { weather::Snowpack::recorded() } else { weather::Snowpack::new() };
     let (world, lay) = build(&a, &wild);
     if a.wildlife { wild.sw.open_edge = a.wild_edge; stock(&mut wild, a.size, lay.off_cm); brain.adopt(&wild); }
     let (nx, ny, nz) = (world.nx, world.ny, world.nz);
@@ -829,10 +829,12 @@ fn main() {
     let (width, height) = if a.clip.is_some() { (64, 64) } else { ((native_w as u32 * a.scale).next_multiple_of(2), (native_h as u32 * a.scale).next_multiple_of(2)) };
     // The caption rule's sentence, fixed for the run, wrapped to the frame;
     // the band under the picture holds the date line and all of it.
-    let who = match a.villagers.as_str() { "mind" => "village (mind-lab)", "script" => "SCRIPTED villagers", _ => "" };
-    let roe_note = if a.roe == "body" { " | scripted: the fallen roe's death (an fv-body deer that dies at the start; nothing kills it), its first days a hand-drawn picture over its cells" } else { " | placed by hand: the fallen roe (flesh cells)" };
-    let rot_note = if a.rot { " | rot at each day's mean temperature, humidity and rain (fv-plants' calendar); no day and night swing" } else { "" };
-    let line = format!("sim: ground, light, plants{grown_note}, rot, bodies (fv-body) | composited: {who}{}wildlife (WO26 lab; some deaths a labelled stand-in for unmodelled predators){roe_note}{rot_note} | *overlay", if who.is_empty() { "" } else { ", " });
+    let who = match a.villagers.as_str() { "mind" => "villagers' plans (a separate sim)", "script" => "SCRIPTED villagers", _ => "" };
+    let roe_note = if a.roe == "body" { " | scripted: the fallen roe's death (a deer's body that dies at the start; nothing kills it), its first days a hand-drawn picture over its cells" } else { " | placed by hand: the fallen roe (flesh cells)" };
+    let rot_note = if a.rot { " | rot at each day's mean temperature, humidity and rain; no day and night swing" } else { "" };
+    // On the record (FV_RECORD_WEATHER), which of the weather is recorded and which is a stand-in (lead, 27 Dec).
+    let wx_note = if std::env::var("FV_RECORD_WEATHER").is_ok() { format!(" | weather: recorded at RAF Lyneham, {}-{}: day's warmth (lowest, highest), rain and snow, sunlight, snow lying; stand-ins: the wind (generated), the hours the rain falls in (spread by date), cloud (from the day's sunlight)", weather::record_year(a.start_doy as u64), weather::record_year(a.start_doy as u64 + (a.frames as f64 * a.days_per_frame as f64) as u64)) } else { " | weather: generated, not a record".to_string() };
+    let line = format!("sim: ground, light, plants{grown_note}, rot, people's bodies | composited: {who}{}wildlife (a separate sim; some deaths a labelled stand-in for unmodelled predators){roe_note}{rot_note}{wx_note} | *overlay", if who.is_empty() { "" } else { ", " });
     let (kk, kk2) = (a.scale.max(1) as i32, (a.scale.max(1) as i32 * 2 / 3).max(1));
     let rule = wrap(&line, width as i32 - 8 * kk, kk2);
     let band = (14 * kk + 10 * kk2 * rule.len() as i32) as u32;
@@ -852,7 +854,9 @@ fn main() {
              a.size as f64 / scale::M2C64, wild.animals.len(), info.name, info.backend);
     let mut video = encoder(&path, width, height + band, a.fps);
 
-    let mut wx = Weather::new();
+    // FV_RECORD_WEATHER=1: the record's weather (lead, 27 Dec; for the film only), and its snow lying for the animals.
+    let on_record = std::env::var("FV_RECORD_WEATHER").is_ok();
+    let mut wx = if on_record { Weather::recorded() } else { Weather::new() };
     let (mut t_grow, mut t_rot, mut t_wild, mut t_light, mut t_draw, mut t_camp) = (0.0f64, 0.0f64, 0.0f64, 0.0f64, 0.0f64, 0.0f64);
     let mut clips = 0usize;
     let mut t_bodies = 0.0f64;
@@ -915,7 +919,10 @@ fn main() {
             t_camp += t.elapsed().as_secs_f64();
             // The region's weather, from the village's own sim.
             let m = &c.s.w.weather;
-            wx = Weather { block: m.block, wet: m.wet, rain: m.rain, wind_from: m.wind_from, wind: m.wind, cloud: m.cloud, snap: m.snap };
+            let rec = wx.recorded;
+            wx = Weather { block: m.block, wet: m.wet, rain: m.rain, wind_from: m.wind_from, wind: m.wind, cloud: m.cloud, snap: m.snap, recorded: rec, day: None, block_um: 0 };
+            // On the record, all but the village's wind is the record's.
+            if rec { wx.from_record(a.start_doy as u64 + day, ((hour / 3.0) as usize).min(7)) }
         } else if a.weather { wx.advance_to(a.seed, a.start_doy, day * 24 + hour as u64) }
         let air = wx.air_mc(doy, hour);
         if let (Some(name), true) = (a.clip.as_ref(), f == a.clip_frame) {
@@ -981,7 +988,7 @@ fn main() {
             // At night, the moon on screen with the other labels (lead, 25 Dec): its age, true height and light.
             let moon_note = if (hour < 6.0 || hour >= 19.0) && a.weather {
                 let mo = weather::moon(a.start_doy as u64 + day, hour, wx.cloud as f64 / 1000.0);
-                if mo.uw_m2 > 0.0 { format!(" | moon: as it was on this date in {}, {:.0} % lit, {:.0} degrees up, {:.0} uW/m2 after cloud; the weather is simulated, not that year's", weather::record_year(a.start_doy as u64 + day), mo.lit * 100.0, mo.up_deg, mo.uw_m2) }
+                if mo.uw_m2 > 0.0 { format!(" | moon: as it was on this date in {}, {:.0} % lit, {:.0} degrees up, {:.0} uW/m2 after cloud{}", weather::record_year(a.start_doy as u64 + day), mo.lit * 100.0, mo.up_deg, mo.uw_m2, if std::env::var("FV_RECORD_WEATHER").is_ok() { "; the weather is that day's record (wind and the rain's hours are stand-ins)" } else { "; the weather is simulated, not that year's" }) }
                 else { format!(" | moon: below the horizon ({:.0} degrees)", mo.up_deg) }
             } else { String::new() };
             let night_note = format!("{}{moon_note}", if hour < 6.0 || hour >= 19.0 { " | view: the fire's simulated light pooled by distance, energy kept" } else { "" });

@@ -38,17 +38,48 @@ pub struct Weather {
     pub cloud: i32,
     /// 3-hour blocks of cold snap left.
     pub snap: i32,
+    /// `FV_RECORD_WEATHER` (lead, 27 Dec; film only): the record's day
+    /// (fv-weather's Lyneham, on the moon's shared clock) for warmth, rain,
+    /// snow and cloud; mind-lab's rule is kept for the wind only.
+    pub recorded: bool,
+    /// The record's day for the current block, when `recorded`.
+    pub day: Option<fv_weather::Day>,
+    /// This block's water from the record, µm (rain and snow together).
+    pub block_um: i64,
 }
 
 impl Weather {
-    pub fn new() -> Weather { Weather { block: u64::MAX, wet: false, rain: 0, wind_from: 3072, wind: 40, cloud: 300, snap: 0 } }
+    pub fn new() -> Weather { Weather { block: u64::MAX, wet: false, rain: 0, wind_from: 3072, wind: 40, cloud: 300, snap: 0, recorded: false, day: None, block_um: 0 } }
+
+    /// The weather on the record (see `recorded`).
+    pub fn recorded() -> Weather { Weather { recorded: true, ..Weather::new() } }
 
     /// Brings the weather up to `hours` since the run's start (day 0 hour 0
     /// is `start_doy` midnight), one 3-hour block at a time.
     pub fn advance_to(&mut self, seed: u64, start_doy: u32, hours: u64) {
         let target = hours / 3;
         let first = if self.block == u64::MAX { 0 } else { self.block + 1 };
-        for b in first..=target { self.block_step(seed, b, ((start_doy as u64 + b * 3 / 24) % 365) as i32) }
+        for b in first..=target {
+            self.block_step(seed, b, ((start_doy as u64 + b * 3 / 24) % 365) as i32);
+            if self.recorded { self.from_record(start_doy as u64 + b * 3 / 24, (b % 8) as usize) }
+        }
+    }
+
+    /// Warmth, rain, snow and cloud from the record's day; the wind stays mind-lab's.
+    /// - Rain: the day's water (rain and snow) spread over its 3-hour blocks by
+    ///   [`spread`], so the blocks add up to the record exactly; the drawn rate
+    ///   from the block's mm/h.
+    /// - Cloud: the day's diffuse share of sunlight, at every hour of the day
+    ///   and night [U]: a stand-in, as the record has no cloud.
+    pub fn from_record(&mut self, abs_day: u64, block: usize) {
+        let d = fv_weather::Lyneham::on(record_day(abs_day));
+        self.block_um = spread(record_day(abs_day), d.rain_um + d.snow_um)[block];
+        self.wet = self.block_um > 0;
+        let mm_h = self.block_um as f32 / 1000.0 / 3.0;
+        self.rain = if self.wet { (((mm_h - 0.5) / 8.0 * 1000.0) as i32).clamp(0, 1000) } else { 0 };
+        self.cloud = d.diffuse_permille.clamp(0, 1000) as i32;
+        self.snap = 0;
+        self.day = Some(d);
     }
 
     fn block_step(&mut self, seed: u64, b: u64, doy: i32) {
@@ -73,13 +104,22 @@ impl Weather {
 
     /// Air temperature (m°C) at `hour` (0..24, fractional) on `doy`.
     pub fn air_mc(&self, doy: u32, hour: f32) -> i64 {
+        // On the record: between the day's coldest and warmest, warmest at 15:00 [U: the hour].
+        if let Some(d) = self.day.filter(|_| self.recorded) {
+            let c = ((hour - 15.0) / 24.0 * std::f32::consts::TAU).cos();
+            return (d.min_mc + d.max_mc) / 2 + ((d.max_mc - d.min_mc) as f32 / 2.0 * c) as i64;
+        }
         // Day swing stand-in: coldest at 05:00, warmest at 15:00, ±4 °C, halved under cloud.
         let swing = -(((hour - 15.0) / 24.0 * std::f32::consts::TAU).cos()) * 4_000.0 * (1.0 - 0.5 * self.cloud as f32 / 1000.0);
         calendar::air_mc(doy) + (-swing) as i64 - if self.snap > 0 { 6_000 } else { 0 }
     }
 
     /// Precipitation falls as snow.
-    pub fn snowing(&self, doy: u32, hour: f32) -> bool { self.wet && self.air_mc(doy, hour) < 1_000 }
+    pub fn snowing(&self, doy: u32, hour: f32) -> bool {
+        // On the record: snow when the day's water fell mostly as snow.
+        if let Some(d) = self.day.filter(|_| self.recorded) { return self.wet && d.snow_um > d.rain_um }
+        self.wet && self.air_mc(doy, hour) < 1_000
+    }
 
     /// The wind in world axes, mm/s [x, y] (blowing toward).
     pub fn wind_world_mm_s(&self) -> [i64; 2] {
@@ -90,6 +130,31 @@ impl Weather {
         let s = self.wind as f64 * 100.0;
         [(w[0] * s) as i64, (w[1] * s) as i64]
     }
+}
+
+/// A day's water (µm) over its eight 3-hour blocks, fixed by the record's day:
+/// one block for each 2 mm (at most eight), which blocks and their shares
+/// from a hash of the day, rounded so the blocks add up to `total` exactly.
+/// A stand-in [U] for the film: the record gives the day's total only.
+pub fn spread(day: u32, total: i64) -> [i64; 8] {
+    let mut out = [0i64; 8];
+    if total <= 0 { return out }
+    let h = |i: u64| fv_core::rng::hash(0x5eed_ba1e, day as u64, i, 0x5a1);
+    let mut order: Vec<usize> = (0..8).collect();
+    order.sort_by_key(|&i| h(i as u64));
+    let k = (1 + total / 2_000).min(8) as usize;
+    let w: Vec<i64> = order[..k].iter().map(|&i| 1 + (h(100 + i as u64) % 1000) as i64).collect();
+    let sum: i64 = w.iter().sum();
+    let mut left = total;
+    let mut rem: Vec<(i64, usize)> = Vec::new();
+    for (j, &i) in order[..k].iter().enumerate() {
+        out[i] = total * w[j] / sum;
+        left -= out[i];
+        rem.push((-(total * w[j] % sum), i));
+    }
+    rem.sort();
+    for &(_, i) in rem.iter().take(left as usize) { out[i] += 1 }
+    out
 }
 
 /// Snow lying in the valley, from the scene's own weather (the snow it draws
@@ -104,10 +169,14 @@ impl Weather {
 /// The picture draws it too, on tops open to the sky (`fv_draw::Snow`, view
 /// only).
 #[derive(Clone, Debug)]
-pub struct Snowpack { wx: Weather, pub water_mm: f64, pub crust: bool, thawed: bool, fresh_mm: f64 }
+pub struct Snowpack { wx: Weather, pub water_mm: f64, pub crust: bool, thawed: bool, fresh_mm: f64, recorded: bool }
 
 impl Snowpack {
-    pub fn new() -> Snowpack { Snowpack { wx: Weather::new(), water_mm: 0.0, crust: false, thawed: false, fresh_mm: 0.0 } }
+    pub fn new() -> Snowpack { Snowpack { wx: Weather::new(), water_mm: 0.0, crust: false, thawed: false, fresh_mm: 0.0, recorded: false } }
+
+    /// The record's snow lying instead (fv-weather's Lyneham, `snow_lying_cm`
+    /// and `crust`, with the weather on the record).
+    pub fn recorded() -> Snowpack { Snowpack { recorded: true, ..Snowpack::new() } }
 
     /// Depth lying, mm.
     pub fn depth_mm(&self) -> f64 { self.water_mm * 4.0 }
@@ -115,6 +184,12 @@ impl Snowpack {
     /// Brings the pack up to `day`'s midnight (day 0 is the run's start) and
     /// gives whole centimetres and the crust.
     pub fn at_day(&mut self, seed: u64, start_doy: u32, day: u64) -> (i64, bool) {
+        if self.recorded {
+            let d = fv_weather::Lyneham::on(record_day(start_doy as u64 + day));
+            self.water_mm = d.snow_lying_cm as f64 * 10.0 / 4.0;
+            self.crust = d.crust;
+            return (d.snow_lying_cm, d.crust);
+        }
         let first = if self.wx.block == u64::MAX { 0 } else { self.wx.block + 1 };
         for b in first..day * 8 {
             self.wx.advance_to(seed, start_doy, b * 3);
@@ -314,6 +389,38 @@ mod moon_tests {
         p.block(true, 625, -1.0);
         p.block(true, 625, 1.5);                            // rain at 1.5 °C on 0.7 mm of snow: 0.75 + 0.7 melts it
         assert_eq!(p.water_mm, 0.0);
+    }
+
+    #[test]
+    fn a_days_rain_is_spread_exactly_and_the_same_each_run() {
+        for (day, total) in [(3000u32, 0i64), (3001, 7), (3002, 1_999), (3003, 12_345), (3004, 40_000)] {
+            let a = spread(day, total);
+            assert_eq!(a.iter().sum::<i64>(), total);
+            assert_eq!(a, spread(day, total));
+            assert!(a.iter().all(|&v| v >= 0));
+            assert_eq!(a.iter().filter(|&&v| v > 0).count() as i64, if total == 0 { 0 } else { (1 + total / 2_000).min(8) });
+        }
+    }
+
+    #[test]
+    fn on_the_record_the_film_takes_the_days_warmth_rain_and_snow() {
+        let (start, seed) = (79u32, 1u64);
+        let mut w = Weather::recorded();
+        for day in 0..365u64 {
+            let d = fv_weather::Lyneham::on(record_day(start as u64 + day));
+            let mut water = 0;
+            for b in 0..8 {
+                w.advance_to(seed, start, day * 24 + b * 3);
+                water += w.block_um;
+                assert_eq!(w.day, Some(d));
+                let air = w.air_mc(0, b as f32 * 3.0);
+                assert!(air >= d.min_mc && air <= d.max_mc, "day {day}");
+            }
+            assert_eq!(water, d.rain_um + d.snow_um, "day {day}: the blocks add up to the record");
+        }
+        let mut p = Snowpack::recorded();
+        let d = fv_weather::Lyneham::on(record_day(79 + 300));
+        assert_eq!(p.at_day(seed, 79, 300), (d.snow_lying_cm, d.crust));
     }
 
     #[test]
