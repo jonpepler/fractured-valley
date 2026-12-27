@@ -164,6 +164,14 @@ use fv_draw::far_light::toward;
 /// A new sweep of the shadows starts once the last is done and the sun or
 /// moon has moved more than this (1°: the cosine of the angle between).
 const SWEEP_COS: f32 = 0.999_847_7;
+/// The open ground's light (green, W/m²) below which refined cells begin to
+/// be drawn by their shares, and below which wholly ([`Valley::near_weight`]).
+const NEAR_FROM_W_M2: f32 = 1.0;
+const NEAR_ALL_W_M2: f32 = 0.1;
+/// A kept refined cell not traced yet ([`Valley::near`]).
+const NEAR_UNTRACED: u16 = u16::MAX;
+/// How long a view may spend tracing near cells again (ms).
+const NEAR_REFRESH_MS: f64 = 3.0;
 /// The sun more than this far (10°) from where it was at the last change
 /// of the sky is a jump of the clock or a new sky, not its turning.
 const JUMP_COS: f32 = 0.984_807_7;
@@ -344,6 +352,15 @@ pub struct Valley {
     /// (`trace_sun`): a brick a change touched is traced again toward its
     /// earlier trace's way as well.
     aim: std::cell::Cell<Option<[f32; 3]>>,
+    /// Refined cells' shares of the sun, sky and moon (as the far land's,
+    /// traced toward the sweep's sun) and open faces, by brick and cell, for
+    /// the picture once the steady light is too faint for whole packets
+    /// ([`Valley::near_weight`]); faces [`NEAR_UNTRACED`] not traced yet, 0
+    /// none open. A brick a change touches, and all at a new sweep, are
+    /// `near_stale`: drawn as they were till traced again, a few a view
+    /// ([`Valley::near_refresh`]).
+    near: std::cell::RefCell<HashMap<u32, Box<[(f32, f32, f32, u16)]>>>,
+    near_stale: BTreeSet<u32>,
     /// The way the latest drawing traced the sun in this sweep, and in the
     /// sweep before (most bricks' `was` is traced near it), with this
     /// sweep's number.
@@ -492,7 +509,7 @@ impl Valley {
             nb, detail: DETAIL_10CM, level: vec![UNKNOWN; bricks], looks: RefCell::new(vec![None; bricks]), span, top,
             todo: (0..(nb[0] * nb[1]) as u32).collect(), focus, sorted_for: [i32::MIN; 2], resident: Vec::new(), marked: Vec::new(), sig: HashMap::new(),
             src, slot: vec![u32::MAX; bricks], was_res: vec![false; bricks], codes: RefCell::new(vec![None; bricks]), drawn: HashMap::new(), dirty: BTreeSet::new(), changed: BTreeSet::new(), reset: true, touched: BTreeSet::new(), dirty_q: Vec::new(), dirty_for: ([i32::MIN; 2], 0),
-            light: quiet_light(&sky), sky, shadows: Vec::new(), shadows_for: [i32::MIN; 2], swept: { let l = quiet_light(&sky); [if l.to_sun[2] > -0.17 { toward(l.to_sun) } else { [0.0; 3] }, if l.has_moon() { toward(l.to_moon) } else { [0.0, 0.0, 1.0] }] }, pending: Vec::new(), water, budget_ms: 12.0, took_ms: [0.0; 3], step_ms: 0.0, sweeps: 0, traced: HashMap::new(), aim: std::cell::Cell::new(None), dirs: (0, [0.0; 3], [0.0; 3]), sweep_n: 0, blend_from: 1.0, settle: 1.0, jumped: false, film: false, sun_rate: [0.0; 3], sun_seen: ([0.0; 3], 0), sweep_ticks: 0, sweep_began: None, draws: 0,
+            light: quiet_light(&sky), sky, shadows: Vec::new(), shadows_for: [i32::MIN; 2], swept: { let l = quiet_light(&sky); [if l.to_sun[2] > -0.17 { toward(l.to_sun) } else { [0.0; 3] }, if l.has_moon() { toward(l.to_moon) } else { [0.0, 0.0, 1.0] }] }, pending: Vec::new(), water, budget_ms: 12.0, took_ms: [0.0; 3], step_ms: 0.0, sweeps: 0, traced: HashMap::new(), aim: std::cell::Cell::new(None), near: Default::default(), near_stale: BTreeSet::new(), dirs: (0, [0.0; 3], [0.0; 3]), sweep_n: 0, blend_from: 1.0, settle: 1.0, jumped: false, film: false, sun_rate: [0.0; 3], sun_seen: ([0.0; 3], 0), sweep_ticks: 0, sweep_began: None, draws: 0,
             screen: None, shown: vec![true; nb[0] * nb[1]], drawn_at: vec![0; bricks], later: BTreeSet::new(), pass: PASS,
         }
     }
@@ -773,6 +790,7 @@ impl Valley {
                 }
             }
         }
+        { let near = self.near.borrow(); self.near_stale.extend(s.iter().filter(|b| near.contains_key(b))); }
         self.dirty.extend(s.iter().copied());
         self.touched.extend(s);
     }
@@ -1214,6 +1232,7 @@ impl Valley {
     /// A sweep of every drawn brick's shadows toward `now` (the sun's
     /// and moon's ways), from `tick`; `jumped`: drawn at once, not faded.
     fn begin_sweep(&mut self, now: [[f32; 3]; 2], tick: u64, jumped: bool) {
+        self.near_stale.extend(self.near.borrow().keys());
         self.jumped = jumped;
         self.swept = now;
         self.sweeps += 1;
@@ -1400,7 +1419,9 @@ impl Valley {
         // window's own box of bricks: the light on and from world cell
         // (x, y, z), or `None` outside every window.
         let windows = sim.levels.as_deref().map(|l| l.windows.clone()).unwrap_or_default();
-        let window_light = |x: usize, y: usize, z: usize| -> Option<([f32; 3], [f32; 3])> {
+        let near_w = self.near_weight();
+        if near_w > 0.0 { self.near_refresh(sim, NEAR_REFRESH_MS) }
+        let window_light = |x: usize, y: usize, z: usize| -> Option<([f32; 3], [f32; 3], (&fv_core::rad::Light, usize))> {
             let k = [(x / B) as i32, (y / B) as i32, (z / B) as i32];
             let j = windows.iter().position(|w| (0..3).all(|a| k[a] >= w[0][a] && k[a] <= w[1][a]))?;
             let [lo, hi] = windows[j];
@@ -1413,7 +1434,15 @@ impl Valley {
             const TO_W: f32 = 2e-5;
             let l = light.incident.get(i)?;
             let g = light.glow.get(i)?;
-            Some((l.map(|v| v as f32 * TO_W_M2), g.map(|v| v as f32 * TO_W)))
+            Some((l.map(|v| v as f32 * TO_W_M2), g.map(|v| v as f32 * TO_W), (light, i)))
+        };
+        // The steady sources' share (sun, sky and moon) of the light on cell
+        // `i` of a window's `light`, W/m², at most all of it.
+        let steady_of = |light: &fv_core::rad::Light, i: usize, l: [f32; 3]| -> [f32; 3] {
+            const TO_W_M2: f32 = 2e-5 * 1e6 / fv_core::substance::FACE_MM2 as f32;
+            let mut st = [0i64; 3];
+            if let Some(sd) = &light.steady { for p in &sd.parts { let d = p.get(i); for k in 0..3 { st[k] += d[2 + k] } } }
+            std::array::from_fn(|k| (st[k] as f32 * TO_W_M2).min(l[k]))
         };
         let no_light = fv_core::rad::Light::new(0);
         // Something put there since the last tick, not lit yet.
@@ -1427,7 +1456,19 @@ impl Valley {
                 let wl = window_light(gx, gy, gz);
                 // (The simulation's record as the view gives it: a tuft
                 // lit by what arrives at it, as `cell_view` does.)
-                if let Some((l, g)) = wl { c.light = fv_core::view::arriving(&w.cells[i], &w.subs, l); c.glow = g; unseen[(z * dims[1] + y) * dims[0] + x] = fv_core::view::unseen_by_light(&w.cells[i], &w.subs) }
+                if let Some((l, g, (light, li))) = wl {
+                    // Once the sun, moon and sky are too faint for whole
+                    // packets, their light is drawn by the cell's shares
+                    // as the far land's, eased in by `near_w`; a fire's
+                    // (the rest) stays the packets'. (Picture only.)
+                    let near = (near_w > 0.0 && c.kind != AIR).then(|| self.near_light(sim, gx, gy, gz)).flatten();
+                    c.light = match near {
+                        Some(q) => { let st = steady_of(light, li, l); let a = fv_core::view::arriving(&w.cells[i], &w.subs, std::array::from_fn(|k| l[k] - st[k] * near_w)); std::array::from_fn(|k| a[k] + q[k] * near_w) }
+                        None => fv_core::view::arriving(&w.cells[i], &w.subs, l),
+                    };
+                    c.glow = g;
+                    unseen[(z * dims[1] + y) * dims[0] + x] = fv_core::view::unseen_by_light(&w.cells[i], &w.subs)
+                }
                 if c.kind != AIR {
                     if self.detail == DETAIL_40CM { c.kind = AIR }
                     // A refined cell outside the simulation's light windows
@@ -1436,7 +1477,7 @@ impl Valley {
                     // for a tick; what is buried has no open face): the quiet
                     // land's light. (A twig light all but never meets has
                     // `light_unseen`.)
-                    else if wl.is_none_or(|(l, _)| fresh && l == [0.0; 3]) && !unseen[(z * dims[1] + y) * dims[0] + x] {
+                    else if wl.is_none_or(|(l, _, _)| fresh && l == [0.0; 3]) && !unseen[(z * dims[1] + y) * dims[0] + x] {
                         let me = code_of(&w.cells[i], &w.subs);
                         let (x, y, z) = (gx as i64, gy as i64, gz as i64);
                         let faces = open_faces(&|a, b, c| self.code(sim, a, b, c), x, y, z);
@@ -1601,6 +1642,69 @@ impl Valley {
         let faces = if porous(me) { faces | IS_POROUS } else { faces & !IS_POROUS };
         let (a, b, c) = self.shares_at(sim, x, y, z, faces, me);
         Some((me, faces, [a, b, c]))
+    }
+
+    /// How much of the steady light (sun, moon, sky) refined cells are
+    /// drawn with by their shares instead of the simulation's packets: 0
+    /// while there's light enough for whole packets everywhere (the open
+    /// ground's light, green, 1 W/m² or more: 500 µJ a face a tick), all
+    /// of it from a tenth of that (50 µJ: still 1 % from whole numbers, so
+    /// the two agree all the way), the sun about 2° to 4.5° down.
+    pub fn near_weight(&self) -> f32 {
+        let l = &self.light;
+        let g = l.sun[1] + l.sky[1] + l.moon[1];
+        let t = ((NEAR_FROM_W_M2.ln() - g.max(1e-12).ln()) / (NEAR_FROM_W_M2 / NEAR_ALL_W_M2).ln()).clamp(0.0, 1.0);
+        t * t * (3.0 - 2.0 * t)
+    }
+
+    /// The light on refined cell (x, y, z) from its shares now (the far
+    /// land's light, [`Valley::light_at`]), kept per cell ([`Valley::near`]);
+    /// `None` with no open face.
+    fn near_light(&self, sim: &Sim, x: usize, y: usize, z: usize) -> Option<[f32; 3]> {
+        let b = self.bi([x / B, y / B, z / B]) as u32;
+        let l = ((z % B) * B + y % B) * B + x % B;
+        let have = self.near.borrow().get(&b).map(|m| m[l]);
+        let (sun, sky, moon, faces) = match have {
+            Some(s) if s.3 != NEAR_UNTRACED => s,
+            _ => {
+                let s = self.near_trace(sim, x as i64, y as i64, z as i64);
+                self.near.borrow_mut().entry(b).or_insert_with(|| vec![(0.0, 0.0, 0.0, NEAR_UNTRACED); BRICK_CELLS].into_boxed_slice())[l] = s;
+                s
+            }
+        };
+        (faces != 0).then(|| self.light.lit(far_faces(faces), sun, sky, moon))
+    }
+
+    /// Box cell (x, y, z)'s shares and open faces, as [`Valley::near`] keeps them.
+    fn near_trace(&self, sim: &Sim, x: i64, y: i64, z: i64) -> (f32, f32, f32, u16) {
+        let me = self.code(sim, x, y, z);
+        let faces = if solid(me) { open_faces(&|a, b, c| self.code(sim, a, b, c), x, y, z) } else { 0 };
+        if faces == 0 { return (0.0, 0.0, 0.0, 0) }
+        let faces = if porous(me) { faces | IS_POROUS } else { faces & !IS_POROUS };
+        let (sun, sky, moon) = self.shares_at(sim, x, y, z, faces, me);
+        (sun, sky, moon, faces)
+    }
+
+    /// Trace the stale bricks' kept cells again (nearest the focus first)
+    /// for about `ms`; one no longer refined is let go.
+    fn near_refresh(&mut self, sim: &Sim, ms: f64) {
+        if self.near_stale.is_empty() { return }
+        let t = crate::sandbox::now_ms();
+        let (fx, fy, nb) = (self.focus[0] as i64, self.focus[1] as i64, self.nb);
+        let mut order: Vec<u32> = self.near_stale.iter().copied().collect();
+        order.sort_by_cached_key(|&b| { let (x, y) = ((b as usize % nb[0]) as i64, (b as usize / nb[0] % nb[1]) as i64); (x - fx).pow(2) + (y - fy).pow(2) });
+        for b in order {
+            if crate::sandbox::now_ms() - t > ms { break }
+            self.near_stale.remove(&b);
+            if self.level[b as usize] != LEVEL_10CM { self.near.borrow_mut().remove(&b); continue }
+            let o = self.key(b as usize).map(|v| (v * B) as i64);
+            let Some(kept) = self.near.borrow().get(&b).cloned() else { continue };
+            let fresh: Box<[(f32, f32, f32, u16)]> = kept.iter().enumerate().map(|(l, s)| if s.3 == NEAR_UNTRACED { *s } else {
+                let l = l as i64;
+                self.near_trace(sim, o[0] + l % B as i64, o[1] + l / B as i64 % B as i64, o[2] + l / (B * B) as i64)
+            }).collect();
+            self.near.borrow_mut().insert(b, fresh);
+        }
     }
 
     pub fn quiet_light(&self, sim: &Sim, x: i64, y: i64, z: i64) -> Option<[f32; 3]> {

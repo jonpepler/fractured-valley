@@ -306,14 +306,11 @@ fn far_shadows_keep_within_two_degrees_on_a_slow_machine() {
     assert!(worst <= 2.0, "shadows {worst:.1}° behind the sun on a slow machine");
 }
 
-/// Known gap (WO28, 25 Dec 2026; the engine's): with the sun 9° under the
-/// horizon the twilight left is about 3 mW/m², and the simulation's light
-/// packets are whole µJ, so refined ground gets none and draws black while
-/// the far land beside it, lit by its shares, shows dim. Not to be dimmed
-/// to match (black isn't right either). The cure: the engine's faint-sky
-/// channel (µW/m²) lighting refined cells under twilight.
+/// With the sun 9° under the horizon the twilight left is about 3 mW/m²,
+/// and the simulation's light packets are whole µJ, so refined ground gets
+/// none of it; the picture draws it by its shares, as the far land beside
+/// it ([`valley::Valley::near_weight`]), and it isn't black.
 #[test]
-#[should_panic(expected = "refined ground is black in deep twilight")]
 fn refined_ground_is_lit_in_deep_twilight() {
     use fv_core::sim::{Command, Fill, Scheduled};
     let (mut sim, mut v) = valley::build(20, 7);
@@ -865,4 +862,92 @@ fn a_pillar_taken_away_close_up_takes_its_shadow() {
     let left: Vec<_> = shadow.iter().filter(|k| latest(&held, k).zip(after.get(k)).is_some_and(|(s, a)| (s - a).abs() > 1.5 / 255.0)).collect();
     eprintln!("the pillar's shadow: {} cells; {} still shaded once it's gone", shadow.len(), left.len());
     assert!(left.is_empty(), "{} of {} cells of the shadow still drawn once the pillar is gone, e.g. {:?}", left.len(), shadow.len(), left.first());
+}
+
+/// Refined ground (the simulation's packets) against the far land's shares
+/// on the same open tops, from twilight bright enough for whole packets
+/// down to deep twilight, where the picture draws the shares
+/// ([`valley::Valley::near_weight`]): the mean light of the tops drawn and
+/// as the shares give it, and how much the tops differ cell to cell.
+fn near_rows() -> Vec<(f64, f64, f64, f32, usize)> {
+    use fv_core::sim::{Command, Fill, Scheduled};
+    [30.0, 10.0, 5.0, 3.0, 2.0, 1.0, 0.6, 0.3, 0.15, 0.1, 0.03, 0.003].iter().map(|&w_m2: &f64| {
+        let (mut sim, mut v) = valley::build(20, 7);
+        let (cx, cy) = (sim.world.nx / 2, sim.world.ny / 2);
+        for d in 0..25u32 {
+            let (x, y) = (cx - 16 + d as usize % 5 * 8, cy - 16 + d as usize / 5 * 8);
+            let z = (0..sim.world.nz).rev().find(|&z| v.quiet_light(&sim, x as i64, y as i64, z as i64).is_some()).unwrap() + 3;
+            sim.schedule(Scheduled { tick: sim.world.tick, peer: 0, seq: d, command: Command::Put { x: x as u16, y: y as u16, z: z as u16, fill: Fill::Air, t: fv_core::units::celsius(10) } });
+        }
+        sim.step();
+        // Twilight, as the game gives it (fv-wasm example `seam_sky`):
+        // whole W/m² of skylight, under 1 W/m² through the moon's channel,
+        // overhead.
+        sim.sky = if w_m2 >= 1.0 { Sky { sky_w_m2: w_m2.round() as i64, ..Sky::NIGHT } } else { Sky { moon_uw_m2: (w_m2 * 1e6) as i64, ..Sky::NIGHT } };
+        for _ in 0..8 { sim.step() }
+        let (view, _) = v.view(&sim);
+        let (mut s, mut q, mut off, mut black, mut tops) = (0.0f64, 0.0f64, 0.0f64, 0usize, 0usize);
+        let m = 12;
+        for z in 0..view.nz - 1 { for y in m..view.ny.saturating_sub(m) { for x in m..view.nx.saturating_sub(m) {
+            let c = &view.cells[(z * view.ny + y) * view.nx + x];
+            if c.kind == fv_core::view::AIR || view.cells[((z + 1) * view.ny + y) * view.nx + x].kind != fv_core::view::AIR { continue }
+            let Some(l) = v.quiet_light(&sim, view.at[0] as i64 + x as i64, view.at[1] as i64 + y as i64, view.at[2] as i64 + z as i64) else { continue };
+            let (a, b) = (c.light.iter().sum::<f32>() as f64, l.iter().sum::<f32>() as f64);
+            s += a; q += b; off += (a - b).abs(); tops += 1;
+            if a <= 0.0 { black += 1 }
+        }}}
+        assert!(tops > 100, "{w_m2} W/m²: only {tops} tops");
+        let k = tops as f64;
+        eprintln!("{w_m2:6.3} W/m² (near weight {:.2}): {tops} tops, drawn {:.3e}, shares {:.3e} W/m², ×{:.3}; cell by cell {:.1} % off; {black} black", v.near_weight(), s / k, q / k, s / q.max(1e-12), off / q.max(1e-12) * 100.0);
+        (w_m2, s / q.max(1e-12), off / q.max(1e-12), v.near_weight(), black)
+    }).collect()
+}
+
+/// Close up, the ground is drawn by the packets while there are enough of
+/// them and by the far land's shares once there aren't: where both are
+/// good (packets alone, 1 W/m² and up) they agree within the packets'
+/// noise (5 %, on average: cell by cell the packets' skylight is uneven,
+/// 70 % off the shares, and a quarter of open grass tops get none of it:
+/// the simulation's, to look into); handing over, the light drawn never
+/// moves more than that off the shares; and under 1 W/m² (skylight in
+/// whole watts gone) the ground is drawn by its shares alone: none of it
+/// black, no speckle.
+#[test]
+fn near_ground_hands_over_from_packets_to_shares_without_a_seam() {
+    let rows = near_rows();
+    for &(w, r, _, nw, _) in &rows {
+        if nw == 0.0 { assert!((r - 1.0).abs() <= 0.05, "at {w} W/m² the packets ×{r:.3} the shares") }
+        assert!((r - 1.0).abs() <= 0.05, "at {w} W/m² the drawn ground ×{r:.3} the shares (near weight {nw:.2})");
+    }
+    assert!(rows.iter().any(|r| r.3 == 0.0) && rows.iter().any(|r| r.3 == 1.0) && rows.iter().any(|r| r.3 > 0.2 && r.3 < 0.8), "the skies cover packets, both and shares");
+    for &(w, _, off, nw, black) in &rows { if w < 1.0 { assert!(black == 0 && nw == 1.0 && off < 0.01, "at {w} W/m² {black} tops black, drawn {:.1} % off the shares", off * 100.0) } }
+}
+
+/// In deep twilight, with the ground close up drawn by its shares, a grass
+/// fire still lights the ground round it by the simulation's packets: its
+/// light isn't handed over (only the sun's, moon's and sky's is).
+#[test]
+fn firelight_close_up_stays_the_packets_in_deep_twilight() {
+    let mut s = fv_wasm::sandbox::Sandbox::generated(16, 7).unwrap();
+    s.set_detail(fv_wasm::valley::DETAIL_10CM as u32);
+    s.sim_mut().sky = Sky { moon_uw_m2: 3000, ..Sky::NIGHT };
+    let size = s.size();
+    let (cx, cy) = (size[0] as i32 / 2, size[1] as i32 / 2);
+    let gz = s.ground(cx, cy);
+    for _ in 0..40 { for d in 0..16 { s.heat(cx + d % 4, cy + d / 4, gz, 400); } s.step(1); }
+    let (v, sim) = s.valley_with_sim(); let v = v.unwrap();
+    let (view, _) = v.view(sim);
+    assert_eq!(v.near_weight(), 1.0, "deep twilight: the near ground by its shares");
+    let (mut lit, mut tops) = (0, 0);
+    for z in 0..view.nz - 1 { for y in 0..view.ny { for x in 0..view.nx {
+        let c = &view.cells[(z * view.ny + y) * view.nx + x];
+        if c.kind == fv_core::view::AIR || view.cells[((z + 1) * view.ny + y) * view.nx + x].kind != fv_core::view::AIR { continue }
+        let (gx, gy, gz) = (view.at[0] + x as i32, view.at[1] + y as i32, view.at[2] + z as i32);
+        if (gx - cx - 2).pow(2) + (gy - cy - 2).pow(2) > 30 * 30 { continue }
+        let Some(q) = v.quiet_light(sim, gx as i64, gy as i64, gz as i64) else { continue };
+        tops += 1;
+        if c.light.iter().sum::<f32>() > 100.0 * q.iter().sum::<f32>() { lit += 1 }
+    }}}
+    eprintln!("{lit} of {tops} open tops within 3 m of the fire lit by it (over 100× the twilight)");
+    assert!(tops > 50 && 4 * lit > tops, "only {lit} of {tops} open tops round the fire lit by it");
 }
