@@ -649,7 +649,8 @@ impl Renderer {
     pub fn new(device: wgpu::Device, queue: wgpu::Queue, width: u32, height: u32, out_format: wgpu::TextureFormat) -> Renderer {
         let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("fv-render"),
-            source: wgpu::ShaderSource::Wgsl(concat!(include_str!("light.wgsl"), include_str!("shader.wgsl")).into()),
+            // (Snow's lengths are metres: the cell size goes in as figures.rs's K.)
+            source: wgpu::ShaderSource::Wgsl(concat!(include_str!("light.wgsl"), include_str!("shader.wgsl")).replace("const SNOW_K: f32 = 1.0;", &format!("const SNOW_K: f32 = {:?};", figures::K)).into()),
         });
         let globals = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("globals"),
@@ -1978,7 +1979,9 @@ fn pack_cover(c: &fv_draw::Cover) -> u32 {
 /// 24–31, crust bit 16, `over` bits 8–15, `cover` bits 0–7 (it hides any
 /// moss or lichen on that top). A tuft standing on the ground gets it in
 /// `living.x` above its sway byte: `SNOW_TUFT` (fresh) or one less (crust)
-/// in bits 24–31, `cover` 16–23, `over` 8–15.
+/// in bits 24–31, `cover` 16–23, `over` 8–15. Far land (coarse blocks,
+/// `block_snow`): a solid's top sets bit 17 and carries the mean depth, mm,
+/// in bits 0–15; a grass block carries it in `living.x` bits 8–23.
 const SNOW_KIND: u32 = 6;
 const SNOW_TUFT: u32 = 0xfe;
 /// The depth at which snow covers the ground whole, mm: thinner snow lies
@@ -2033,46 +2036,16 @@ fn snow_local(d: f32, world: [i32; 2]) -> f32 {
 /// The share of a top covered by snow `local` mm deep (see `SNOW_FULL_MM`).
 fn snow_cover(local: f32) -> f32 { (local / SNOW_FULL_MM).clamp(0.0, 1.0).sqrt() }
 
-/// The share of a coarse block's top drawn as snow (far land, WO28): the
-/// mean over its columns of what the near cells show there, so near and
-/// far meet without a seam. A bare top shows its cover. Grass shows it
-/// where the snow buries the blades seen from above, as `tuft_colour` does
-/// for a near tuft (a share 1 − (1 − depth in the tuft)² of its top, its
-/// gaps showing the snow beneath), plus what the blade tops catch.
-/// Per-column depths are the view's, which far land lies outside: it
-/// takes their mean.
-fn block_snow(snow: &fv_draw::Snow, columns: usize, b: &Block) -> Option<f32> {
+/// The mean depth lying over far land (WO28), mm: a coarse block carries
+/// it, and the shader works out each pixel's column's cover from it with
+/// the same patches as the near cells (shader.wgsl `snow_local`,
+/// `top_column`), so near and far meet without a seam. Per-column depths
+/// are the view's, which far land lies outside: it takes their mean.
+fn block_snow(snow: &fv_draw::Snow, columns: usize) -> Option<f32> {
     // (A list that fits neither shape draws nothing, near or far.)
     let d = match snow.depth_mm.len() { 1 => snow.depth_mm[0] as f32, n if n == columns && n > 0 => snow.depth_mm.iter().map(|&v| v as f32).sum::<f32>() / n as f32, _ => return None };
-    if d <= 0.0 { return None }
-    let s = b.size.max(1) as i32;
-    let grass = b.cell.kind == POROUS;
-    let cell_mm = fv_core::substance::CELL_MM as f32;
-    let mut sum = 0.0;
-    for y in 0..s { for x in 0..s {
-        let local = snow_local(d, [b.at[0] + x, b.at[1] + y]);
-        let cover = snow_cover(local);
-        sum += if grass {
-            let over = (local / cell_mm).clamp(0.0, 1.0);
-            let buried = 1.0 - (1.0 - over) * (1.0 - over);
-            let shown = SNOW_TUFT_GAPS + (1.0 - SNOW_TUFT_GAPS) * SNOW_TUFT_SEEN * buried;
-            cover * shown + (1.0 - cover * shown) * snow_on_blades(cover)
-        } else { cover };
-    } }
-    Some(sum / (s * s) as f32)
+    (d > 0.0).then_some(d)
 }
-
-/// For the far land: the share of a near tuft's top seen as gaps (the
-/// snow beneath shows there), the share of its buried top the tufts in
-/// front leave seen, and of its blade tops that catch snow at whole cover
-/// (shader.wgsl `SNOW_ON_BLADES`). Fitted to the near cells at 1, 2 and 6
-/// cm (tests/snow.rs `near_and_far_land_show_as_much_snow_at_the_hand_over`).
-const SNOW_TUFT_GAPS: f32 = 0.4;
-const SNOW_TUFT_SEEN: f32 = 0.45;
-const SNOW_ON_BLADES: f32 = 0.2;
-
-/// As shader.wgsl `snow_on_blades`.
-fn snow_on_blades(cover: f32) -> f32 { SNOW_ON_BLADES * cover * ((cover - 0.63) / 0.15).clamp(0.0, 1.0) }
 
 /// Where lying snow is deeper or shallower than its mean (−1 … 1): a
 /// smooth value noise over the world's x, y in metres (patches about
@@ -2205,11 +2178,11 @@ fn block_sprites(blocks: &[Block], far: Option<&[fv_draw::far_light::Shares]>, c
         // its top the near cells would show covered (`block_snow`).
         let mut sprite = sprite;
         if open[2] && flags & WET == 0 && (c.kind == SOLID || c.substance == fv_core::substance::GRASS) {
-            if let Some(f) = block_snow(looks.snow, looks.columns, b) {
+            if let Some(d) = block_snow(looks.snow, looks.columns) {
                 let crust = looks.snow.crust as u32;
-                let f = (f * 255.0).round() as u32;
-                if c.kind == SOLID { sprite.living[1] = SNOW_KIND << 24 | crust << 16 | f }
-                else { sprite.living[0] = (SNOW_TUFT - crust) << 24 | f << 16 }
+                let d = d.round().clamp(1.0, 65535.0) as u32;
+                if c.kind == SOLID { sprite.living[1] = SNOW_KIND << 24 | 1 << 17 | crust << 16 | d }
+                else { sprite.living[0] = (SNOW_TUFT - crust) << 24 | d << 8 }
             }
         }
         // Far blocks' light changes with the sky: the exposure takes it

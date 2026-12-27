@@ -399,6 +399,83 @@ const SNOW_PEAK: f32 = 3.0;
 // whole cover (a dusting on grass reads before the ground is white). [U]
 const SNOW_ON_BLADES: f32 = 0.2;
 
+// Cells to 10 cm (lib.rs sets it from the cell size, as figures.rs does
+// `K`): lengths below are metres, drawn as so many native pixels.
+const SNOW_K: f32 = 1.0;
+// A native pixel is a quarter of a cell's width (4 px a cell): metres to
+// native pixels.
+fn snow_px(m: f32) -> f32 { return m * 40.0 * SNOW_K; }
+// Snow's clumps (2.5 px at 10 cm cells), its smaller patches (6 px), its
+// grain (3 px) and the clumps of snow caught on blade tops (2 px).
+const SNOW_CLUMP_M: f32 = 0.0625;
+const SNOW_PATCH_SMALL_M: f32 = 0.15;
+const SNOW_GRAIN_M: f32 = 0.075;
+const SNOW_BLADES_M: f32 = 0.05;
+
+// The same as lib.rs `snow_local`, `snow_patch`, `value_noise` and
+// `snow_cover`, bit for bit in the hash (keep them together): how deep the
+// snow lies over the world column `w` where its mean is `d` mm, and the
+// share of a top it covers. For the far land, whose blocks carry only the
+// mean depth: each pixel takes its own column's, so far land shows the
+// same patches as the near cells.
+const SNOW_PATCH_M: f32 = 0.6;
+const SNOW_PATCH_THIN: f32 = 1.0;
+const SNOW_PATCH_DEEP: f32 = 0.35;
+const SNOW_PATCH_FADE_MM: f32 = 80.0;
+const SNOW_FULL_MM: f32 = 50.0;
+fn snow_hash(a: i32, b: i32, seed: u32) -> f32 {
+    var k = (bitcast<u32>(a) * 0x9e3779b1u) ^ (bitcast<u32>(b) * 0x85ebca77u) ^ (seed * 0xc2b2ae3du);
+    k = k ^ (k >> 15u); k = k * 0x2c1b3c6du; k = k ^ (k >> 12u); k = k * 0x297a2d39u; k = k ^ (k >> 15u);
+    return f32(k & 0xffffu) / 65535.0;
+}
+fn snow_noise(p: vec2<f32>, seed: u32) -> f32 {
+    let i = floor(p);
+    let f = p - i;
+    let u = f * f * (3.0 - 2.0 * f);
+    let a = vec2<i32>(i);
+    let h00 = snow_hash(a.x, a.y, seed);
+    let h10 = snow_hash(a.x + 1, a.y, seed);
+    let h01 = snow_hash(a.x, a.y + 1, seed);
+    let h11 = snow_hash(a.x + 1, a.y + 1, seed);
+    let x0 = h00 + (h10 - h00) * u.x;
+    let x1 = h01 + (h11 - h01) * u.x;
+    return x0 + (x1 - x0) * u.y;
+}
+fn snow_local(d: f32, w: vec2<i32>) -> f32 {
+    let m = 0.1 / SNOW_K;
+    let p = vec2<f32>(f32(w.x) * m / SNOW_PATCH_M, f32(w.y) * m / SNOW_PATCH_M);
+    let n = 0.7 * snow_noise(p, 0x51u) + 0.3 * snow_noise(vec2<f32>(p.x * 2.3 + 7.1, p.y * 2.3 + 3.7), 0x52u);
+    let spread = clamp(1.1 - d / SNOW_PATCH_FADE_MM, SNOW_PATCH_DEEP, SNOW_PATCH_THIN);
+    return d * (1.0 + spread * clamp((n - 0.5) * 2.6, -1.0, 1.0));
+}
+fn snow_cover(local: f32) -> f32 { return sqrt(clamp(local / SNOW_FULL_MM, 0.0, 1.0)); }
+
+// For far grass (a coarse tuft block), the share of a column's top a near
+// tuft shows as snow (lib.rs fitted these against the near cells: see
+// tests/snow.rs): where the snow buries the blades seen from above, a
+// share 1 − (1 − depth in the tuft)² of its top, the share of that the
+// tufts in front leave seen, its gaps showing the snow beneath, and what
+// the blade tops catch.
+const SNOW_TUFT_GAPS: f32 = 0.4;
+const SNOW_TUFT_SEEN: f32 = 0.45;
+fn snow_grass_share(local: f32) -> f32 {
+    let cover = snow_cover(local);
+    let over = clamp(local * SNOW_K / 100.0, 0.0, 1.0);
+    let buried = 1.0 - (1.0 - over) * (1.0 - over);
+    let shown = SNOW_TUFT_GAPS + (1.0 - SNOW_TUFT_GAPS) * SNOW_TUFT_SEEN * buried;
+    return cover * shown + (1.0 - cover * shown) * snow_on_blades(cover);
+}
+
+// The world column a coarse block's pixel sees on its top's plane (as
+// `surface_key` finds it), kept inside the block.
+fn top_column(v: VOut) -> vec2<i32> {
+    let s = size_of(v.cell.w);
+    let q = v.pos.xy - vec2<f32>(g.origin) - vec2<f32>(2.0);
+    let z = f32(v.cell.z + s);
+    let w = vec2<i32>(floor(vec2<f32>((q.y + 0.5 * q.x) / 2.0 + z, (q.y - 0.5 * q.x) / 2.0 + z)));
+    return clamp(w, v.cell.xy, v.cell.xy + vec2<i32>(s - 1));
+}
+
 // Is native pixel `q` (from the origin: fixed to the world, so the pattern
 // holds still as the camera pans) under snow, where `cover` (0 … 1) of the
 // top is covered? Clumps of 2–6 pixels with a little of the ordered
@@ -407,7 +484,7 @@ const SNOW_ON_BLADES: f32 = 0.2;
 // covered follows `cover`.)
 fn snow_margin(q: vec2<i32>, cover: f32) -> f32 {
     if cover >= 1.0 { return 1.0; }
-    let n = value_noise(vec2<f32>(q) / 2.5, 131) * 0.5 + value_noise(vec2<f32>(q) / 6.0, 132) * 0.3 + bayer(q) * 0.2;
+    let n = value_noise(vec2<f32>(q) / snow_px(SNOW_CLUMP_M), 131) * 0.5 + value_noise(vec2<f32>(q) / snow_px(SNOW_PATCH_SMALL_M), 132) * 0.3 + bayer(q) * 0.2;
     return cover - clamp((n - 0.5) * 1.6 + 0.5, 0.0, 1.0);
 }
 
@@ -415,7 +492,7 @@ fn snow_margin(q: vec2<i32>, cover: f32) -> f32 {
 // with a few glints on a crust, and a patch's edge a little grey (thin
 // snow over the ground).
 fn snow_look(q: vec2<i32>, crust: bool, margin: f32) -> vec4<f32> {
-    let grain = value_noise(vec2<f32>(q) / 3.0, 133);
+    let grain = value_noise(vec2<f32>(q) / snow_px(SNOW_GRAIN_M), 133);
     var shade = 1.0 + (grain - 0.5) * select(0.12, 0.05, crust);
     if crust && unit(hash4(q.x, q.y, 137, 0)) < 0.06 { shade *= 1.15; }
     if margin < 0.06 { shade *= 0.9; }
@@ -712,7 +789,11 @@ fn block_colour(v: VOut) -> vec4<f32> {
     let snow_top = (v.living.y >> 24u) == SNOW_KIND;
     var snowy = false;
     if snow_top && !flag(v, WET) && (face == 0 || (!cut && flag(v, select(SOFT_X, SOFT_Y, face == 1)))) {
-        let m = snow_margin(q, f32(v.living.y & 0xffu) / 255.0);
+        // (Far land, bit 17: the mean depth, mm, in bits 0–15, and each
+        // pixel its own column's cover.)
+        var cover = f32(v.living.y & 0xffu) / 255.0;
+        if ((v.living.y >> 17u) & 1u) != 0u { cover = snow_cover(snow_local(f32(v.living.y & 0xffffu), top_column(v))); }
+        let m = snow_margin(q, cover);
         if m >= 0.0 {
             let sn = snow_look(q, ((v.living.y >> 16u) & 1u) != 0u, m);
             albedo = sn.rgb;
@@ -873,7 +954,8 @@ fn tuft_colour(v: VOut) -> vec4<f32> {
     // are under it too.
     if tuft_snow(v) && size_of(v.cell.w) > 1 {
         let qs = vec2<i32>(floor(v.pos.xy)) - g.origin;
-        let m = snow_margin(qs, f32((v.living.x >> 16u) & 0xffu) / 255.0);
+        // (Its mean depth, mm, in bits 8–23; each pixel its column's share.)
+        let m = snow_margin(qs, snow_grass_share(snow_local(f32((v.living.x >> 8u) & 0xffffu), top_column(v))));
         if m >= 0.0 && p.y < 0 { discard; }
         if m >= 0.0 && p.x >= 0 && p.x <= 3 && p.y >= 0 && p.y <= 3 && FACE[p.y * 4 + p.x] >= 0 {
             let sn = snow_look(qs, (v.living.x >> 24u) == 0xfdu, m);
@@ -883,7 +965,7 @@ fn tuft_colour(v: VOut) -> vec4<f32> {
         let over = f32((v.living.x >> 8u) & 0xffu) / 255.0;
         let qs = vec2<i32>(floor(v.pos.xy)) - g.origin;
         let m = snow_margin(qs, f32((v.living.x >> 16u) & 0xffu) / 255.0);
-        let clump = value_noise(vec2<f32>(qs) / 2.5, 139) * 0.8 + unit(hash4(qs.x, qs.y, 139, 0)) * 0.2;
+        let clump = value_noise(vec2<f32>(qs) / snow_px(SNOW_CLUMP_M), 139) * 0.8 + unit(hash4(qs.x, qs.y, 139, 0)) * 0.2;
         let c = clamp((clump - 0.5) * 1.6 + 0.5, 0.0, 1.0);
         var buried = f32(3 - p.y) / 4.0 + 0.5 * (clump - 0.5) < over;
         if p.y <= 1 { buried = c < 1.0 - (1.0 - over) * (1.0 - over); }
@@ -891,7 +973,7 @@ fn tuft_colour(v: VOut) -> vec4<f32> {
         // And some caught on the blades' tops, in world-fixed clumps, once
         // there's about 2 cm (`snow_on_blades`).
         let cover = f32((v.living.x >> 16u) & 0xffu) / 255.0;
-        let tops = clamp((value_noise(vec2<f32>(qs) / 2.0, 141) * 0.8 + unit(hash4(qs.x, qs.y, 141, 0)) * 0.2 - 0.5) * 1.6 + 0.5, 0.0, 1.0);
+        let tops = clamp((value_noise(vec2<f32>(qs) / snow_px(SNOW_BLADES_M), 141) * 0.8 + unit(hash4(qs.x, qs.y, 141, 0)) * 0.2 - 0.5) * 1.6 + 0.5, 0.0, 1.0);
         let caught = p.y >= 0 && p.y <= 1 && FACE[max(p.y, 0) * 4 + p.x] >= 0 && tops < snow_on_blades(cover);
         if (buried && m >= 0.0) || caught {
             if p.y < 0 || FACE[p.y * 4 + p.x] < 0 { discard; }
