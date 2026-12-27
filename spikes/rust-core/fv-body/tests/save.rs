@@ -262,7 +262,7 @@ fn every_variant_round_trips_exactly() {
     for (k, stage) in [fv_body::fly::Stage::Crouch, fv_body::fly::Stage::Push, fv_body::fly::Stage::Air, fv_body::fly::Stage::Land].into_iter().enumerate() {
         modes.push(Mode::Fly(fv_body::fly::Flying { goal: [i64::MIN, 2, -3], stage, t: u32::MAX - k as u32, bound: k % 2 == 1, from_z: -(k as i64) }));
     }
-    let joints = |a: i64| std::array::from_fn(|k| [a * k as i64, i64::MIN + a, -a]);
+    let joints = |a: i64| std::array::from_fn(|k| [a * k as i64, i64::MIN + a.abs(), -a]);
     modes.push(Mode::Collapse(fv_body::collapse::Collapse { t: 7, still: u32::MAX, at: joints(3), was: joints(5), from: joints(-9) }));
     let c = climbing();
     for phase in [Phase::Idle { wait: 3 }, c.phase.clone(), Phase::Move { limb: 0, from: None, to: hold(6), t: 0, dur: [0; 3], start: [0; 3], mid: [0; 2], z1: 0 },
