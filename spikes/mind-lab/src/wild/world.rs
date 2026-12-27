@@ -2879,8 +2879,8 @@ impl World {
             self.x_aggr.downed[i] = false; self.x_aggr.held[i] = 0;
             let b = &mut self.bodies[i];
             b.alive = false; b.died = Some((day, Cause::Violence)); b.posture = super::sense::Posture::Lying;
-            // (Counted with `ill24`'s fight wounds gone bad: the same kind of death, by either route.)
-            self.d24.ill.wound_deaths[super::vital::WS_VIOLENCE as usize] += 1;
+            // (Counted in the tally only: `d24.ill` is saved only with `ill24`, so writing to it here
+            // made a checkpoint after such a death fail to load; the report adds the two.)
             // (Bit 8 on the blow that made the wound that killed: the last wounding blow on this
             // body on the wound's day.)
             let uid = if self.sw.births { self.ext3.uid[i] as u32 } else { i as u32 };

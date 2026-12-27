@@ -4027,8 +4027,31 @@ fn aggr_bad1_a_leaking_gut_kills_days_later() {
     a.run_days(end_day + 2, 1);
     // (Fights elsewhere in the world may kill others meanwhile; this wound didn't bleed out.)
     assert_eq!(bled(&a.w), bled0, "not bled out");
-    assert_eq!(a.w.d24.ill.wound_deaths[fv_mind_lab::wild::vital::WS_VIOLENCE as usize], bad0 + 1, "dead of the wound gone bad, {end_day} days on");
-    assert!(a.w.x_tally.len() >= TALLY_ALL && a.w.x_tally[2 * TALLY_WOUNDS + TALLY_COURSES + Course::Gut as usize] == 1);
+    assert_eq!(a.w.d24.ill.wound_deaths[fv_mind_lab::wild::vital::WS_VIOLENCE as usize], bad0, "not in ill24's counter (saved only with ill24)");
+    assert!(a.w.x_tally.len() >= TALLY_ALL && a.w.x_tally[2 * TALLY_WOUNDS + TALLY_COURSES + Course::Gut as usize] == 1, "dead of the wound gone bad, {end_day} days on");
+    // A checkpoint after such a death loads and goes on as the unbroken run (it once didn't: the
+    // death was counted in state that isn't saved without ill24).
+    // The fix changes no path: a twin that also counts the death in ill24's counter, as f6dd0dd
+    // did, goes on exactly as this run for 30 days (the counter is read by no rule), apart from
+    // the counter itself.
+    {
+        let mut twin = a.clone();
+        twin.w.d24.ill.wound_deaths[fv_mind_lab::wild::vital::WS_VIOLENCE as usize] += 1;
+        let mut base = a.clone();
+        for _ in 0..30 {
+            base.run_days(1, 1);
+            twin.run_days(1, 1);
+            let mut t = twin.clone();
+            t.w.d24.ill.wound_deaths[fv_mind_lab::wild::vital::WS_VIOLENCE as usize] -= 1;
+            assert_eq!(t.state_hash(), base.state_hash(), "the old counter changes nothing else");
+        }
+    }
+    let bytes = fv_mind_lab::wild::save::save(&mut a, &[]);
+    let mut b = fv_mind_lab::wild::save::load(&bytes).expect("a checkpoint after a death of a wound gone bad loads").sim;
+    assert_eq!(b.state_hash(), a.state_hash());
+    a.run_days(1, 1);
+    b.run_days(1, 1);
+    assert_eq!(b.state_hash(), a.state_hash());
     // Without `bad*`, the same wound draws no course.
     let mut b = Sim::build(&Spec::new(&format!("{}+aggr", r12_modes()[0]), 3, 2));
     assert_eq!(b.w.sw.bad, 0);

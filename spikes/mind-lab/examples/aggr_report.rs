@@ -102,7 +102,9 @@ fn main() {
             }
         }
         // Killings outright, and fight wounds that went bad (`ill24`): both are violent deaths.
-        let gone_bad = s.w.d24.ill.wound_deaths[fv_mind_lab::wild::vital::WS_VIOLENCE as usize] as u64;
+        // (By `ill24`'s route, and by a wound's own course under `bad*`, counted in the tally.)
+        let by_course: u64 = if s.w.x_tally.len() >= fv_mind_lab::wild::world::TALLY_ALL { let t = &s.w.x_tally[2 * fv_mind_lab::wild::world::TALLY_WOUNDS + fv_mind_lab::wild::world::TALLY_COURSES..]; t.iter().map(|&x| x as u64).sum() } else { 0 };
+        let gone_bad = s.w.d24.ill.wound_deaths[fv_mind_lab::wild::vital::WS_VIOLENCE as usize] as u64 + by_course;
         violent += s.w.x_aggr.kills + gone_bad;
         println!("violent deaths: killed outright {} + fight wounds gone bad {gone_bad}", s.w.x_aggr.kills);
         // Person-years from the population now (a rough measure for a single checkpoint).
