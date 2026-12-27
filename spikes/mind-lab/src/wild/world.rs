@@ -461,8 +461,12 @@ pub struct Switches { pub fire: bool, pub predators: bool, pub snaps: bool,
     /// fall, or coming round from a faint: `World::fall`, `World::faint`); it feels it
     /// (`BodyState::lying`), and stands up only when its mind chooses to (`Act::GetUp`), unless it
     /// can't yet (a faint's lost capacity). Lying, it doesn't walk, and does only what is in reach.
-    pub stand: bool }
-impl Default for Switches { fn default() -> Self { Switches { fire: true, predators: true, snaps: true, lakes: false, fire2: false, food2: false, wells: 0, larder: false, hunt2: false, fire3: false, larder2: false, hunters: false, births: false, winter: false, lethal: false, bfast: false, wind2: false, snow: false, soak2: false, hearth2: false, store2: false, kin2: false, lethal2: false, wstats: false, lakes2: false, digest: false, ages: false, store3: false, hunters3: false, lakes3: false, pace2: false, range: false, orphans: false, range2: false, shore3: false, range3: false, range4: false, floor2: false, range5: false, range6: false, shore4: false, range7: false, range8: false, heal2: false, store4: false, range9: false, open4: false, floor4: false, store5: false, yield5: false, range10: false, sight5: false, floor5: false, hstats: false, carry2: false, shore5: false, blocked2: false, handover: false, senesce: false, fecund: false, unshield: false, harm1: false, harm2: false, harm3: false, near3: false, kidgut: false, d24: 0, aggr: false, stand: false } } }
+    pub stand: bool,
+    /// WO23 (`bad1`, `bad2`, `bad3`, with `badhi`; R21, the lead's rulings of 26 Dec): fight
+    /// wounds can go bad (`fv_wounds::Wounds::draw_course`): bits `fv_wounds::BAD_BELLY`,
+    /// `BAD_OPEN`, `BAD_REST`; `badhi` takes the high end of each guessed share. Hashed only when on.
+    pub bad: u8, pub badhi: bool }
+impl Default for Switches { fn default() -> Self { Switches { fire: true, predators: true, snaps: true, lakes: false, fire2: false, food2: false, wells: 0, larder: false, hunt2: false, fire3: false, larder2: false, hunters: false, births: false, winter: false, lethal: false, bfast: false, wind2: false, snow: false, soak2: false, hearth2: false, store2: false, kin2: false, lethal2: false, wstats: false, lakes2: false, digest: false, ages: false, store3: false, hunters3: false, lakes3: false, pace2: false, range: false, orphans: false, range2: false, shore3: false, range3: false, range4: false, floor2: false, range5: false, range6: false, shore4: false, range7: false, range8: false, heal2: false, store4: false, range9: false, open4: false, floor4: false, store5: false, yield5: false, range10: false, sight5: false, floor5: false, hstats: false, carry2: false, shore5: false, blocked2: false, handover: false, senesce: false, fecund: false, unshield: false, harm1: false, harm2: false, harm3: false, near3: false, kidgut: false, d24: 0, aggr: false, stand: false, bad: 0, badhi: false } } }
 /// The wind a body's heat loss feels is the wind where the body is, not the weather's 10 m wind
 /// with this sub-step's gust (store `research/mind-lab/cold-trace.md` and `wip/windbody/`).
 /// - **Height.** The weather's wind (`World::wind_at`, like `fv-weather-hourly`'s) is at 10 m.
@@ -524,6 +528,7 @@ impl Hash for Switches {
         // (WO23's tags are 0x70–0x7F, agreed with the brains worker.)
         if self.aggr { 0x70u8.hash(h); }
         if self.stand { 0x58u8.hash(h); }
+        if self.bad != 0 { (0x7bu8, self.bad, self.badhi).hash(h); }
         if self.kidgut { 0x59u8.hash(h); }
     }
 }
@@ -867,7 +872,7 @@ pub struct Ext12 { pub larder: u64, pub plant: u64, pub none: u64, pub opened: u
 pub struct ExtAggr { pub blows: u64, pub wounds: u64, pub kills: u64, pub shoves: u64, pub armed: u64,
     /// Every blow that landed (a measure, for feuds: who, whose village, when): day, striker's and
     /// struck's person ids (the slot's uid under `births`), their villages, and bits 1 armed,
-    /// 2 wound, 4 killed.
+    /// 2 wound, 4 killed (bled out), 8 died later of the wound gone bad (`bad*`).
     pub log: Vec<(u32, u32, u32, u8, u8, u8)>,
     /// Each body's wounds (graded: cause, site, depth; bleeding, healing), by slot (`fv-wounds`).
     pub wd: Vec<fv_wounds::Wounds>,
@@ -2706,8 +2711,14 @@ impl World {
     }
     /// Count a wound (or, `bled`, a bleed-out by its worst wound) in `x_tally`.
     fn tally(&mut self, c: fv_wounds::Cause, d: fv_wounds::Depth, s: fv_wounds::Site, bled: bool) {
-        if self.x_tally.is_empty() { self.x_tally = vec![0; 2 * TALLY_WOUNDS]; }
+        // (Only the wound cells: the course cells come with `bad*`, so a run without it saves as before.)
+        if self.x_tally.len() < 2 * TALLY_WOUNDS { self.x_tally.resize(2 * TALLY_WOUNDS, 0); }
         self.x_tally[tally_at(c, d, s, bled)] += 1;
+    }
+    /// Count a course gone bad (or, `died`, a death of one) in `x_tally`'s last cells.
+    fn tally_course(&mut self, c: fv_wounds::Course, died: bool) {
+        if self.x_tally.len() < TALLY_ALL { self.x_tally.resize(TALLY_ALL, 0); }
+        self.x_tally[2 * TALLY_WOUNDS + died as usize * TALLY_COURSES + c as usize] += 1;
     }
     /// A body's mass for its wounds (g): a grown adult's 60 kg by its size [U: a stand-in for a
     /// forager adult; fv-body's own masses take over when it is joined].
@@ -2732,6 +2743,23 @@ impl World {
         let m = self.mass_g(i);
         let s = self.x_aggr.wd[i].step(m, fv_wounds::HUMAN, TICK as u32, 1000);
         let day = (self.t / DAY_S) as u32;
+        if let (Some(course), false) = (s.dead_bad, s.dead) {
+            // (Dead of a fight wound gone bad: a violent death, counted apart from the killed.)
+            self.tally_course(course, true);
+            self.x_aggr.downed[i] = false; self.x_aggr.held[i] = 0;
+            let b = &mut self.bodies[i];
+            b.alive = false; b.died = Some((day, Cause::Violence)); b.posture = super::sense::Posture::Lying;
+            // (Counted with `ill24`'s fight wounds gone bad: the same kind of death, by either route.)
+            self.d24.ill.wound_deaths[super::vital::WS_VIOLENCE as usize] += 1;
+            // (Bit 8 on the blow that made the wound that killed: the last wounding blow on this
+            // body on the wound's day.)
+            let uid = if self.sw.births { self.ext3.uid[i] as u32 } else { i as u32 };
+            if let Some(since) = self.x_aggr.wd[i].list.iter().find(|w| w.fatal && w.life_s >= w.end_s).map(|w| w.since) {
+                if let Some(e) = self.x_aggr.log.iter_mut().rev().find(|e| e.2 == uid && e.0 == since && e.5 & 2 != 0) { e.5 |= 8; }
+            }
+            self.x_aggr.wd[i] = Default::default();
+            return;
+        }
         if s.dead {
             // (The tally names the worst wound: a cut vessel first, then the deepest, then the
             // fastest start.)
@@ -2773,14 +2801,24 @@ impl World {
         let coin = r(3);
         self.grow_wd();
         let m = self.mass_g(j);
+        let k = self.x_aggr.wd[j].next_slot();
         self.x_aggr.wd[j].add(cause, site, depth, day, coin, m);
         self.tally(cause, depth, site, false);
+        if self.sw.bad != 0 {
+            // (Whether, how and when it goes bad: decided now, from the seeded hash.)
+            let c = |k: u64| roll(self.seed, self.t, (i as u64) << 32 | j as u64, 0xa670 + k, 1_000_000) as u32;
+            let coins = [c(0), c(1), c(2), c(3)];
+            let bad = fv_wounds::Bad { kinds: self.sw.bad, high: self.sw.badhi };
+            let course = self.x_aggr.wd[j].draw_course(k, bad, coins);
+            if course != fv_wounds::Course::None { self.tally_course(course, false); }
+        }
         self.x_aggr.last_wound[j] = self.x_aggr.log.len() as u32;
         let b = &mut self.bodies[j];
         b.pain = (b.pain + if armed { ARMED_PAIN } else { BLOW_PAIN }).min(1000); b.asleep = false; b.slept_at = 0;
         // (Decision 24.1, `ill24`: a fight's wound may go bad, counted by its source. WO21 owns
         // the risk; a bruise doesn't break the skin.)
-        if wound { self.ill_wound(j, super::vital::WS_VIOLENCE); }
+        // (With `bad*` on, the wound's own course replaces this flat route: R21, the lead's ruling.)
+        if wound && self.sw.bad == 0 { self.ill_wound(j, super::vital::WS_VIOLENCE); }
         let by = self.handle_of_body(i); self.bodies[j].outcomes.push(Outcome::Hit { by, blow: true });
         self.x_aggr.blows += 1; if armed { self.x_aggr.armed += 1; } if wound { self.x_aggr.wounds += 1; }
         let uid = |w: &World, k: usize| if w.sw.births { w.ext3.uid[k] as u32 } else { k as u32 };
@@ -3302,6 +3340,10 @@ pub const ARMED_DEEP: u32 = 400;
 /// 10%, trunk 15%), which is for firearms at range.
 /// `World::x_tally`'s cells for wounds: causes (blunt, blade) × depths (bruise, cut, deep) × sites.
 pub const TALLY_WOUNDS: usize = 2 * 3 * 6;
+/// Then courses gone bad (`fv_wounds::Course`, by its number), and deaths of each.
+pub const TALLY_COURSES: usize = 6;
+/// All of `World::x_tally`'s cells.
+pub const TALLY_ALL: usize = 2 * TALLY_WOUNDS + 2 * TALLY_COURSES;
 /// The cell of `World::x_tally` for a wound (and, `bled`, its bleed-out, in the second half).
 pub fn tally_at(c: fv_wounds::Cause, d: fv_wounds::Depth, s: fv_wounds::Site, bled: bool) -> usize {
     bled as usize * TALLY_WOUNDS + (c == fv_wounds::Cause::Blade) as usize * 18 + (d as usize).min(2) * 6 + s as usize

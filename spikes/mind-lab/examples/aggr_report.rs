@@ -4,8 +4,8 @@
 //! `cargo run --release --example aggr_report -- CHECKPOINT [CHECKPOINT ...]`
 //! With several checkpoints, it also prints the totals over them.
 //! `--cum` also prints running totals every 30 days of the run (`cum day D adult_deaths A deaths N
-//! killed K births B`): adult (15+) and all deaths from the death log, killings outright from the
-//! blow log, and births (the newborns living or dead, by birth day), so a run can be scored up to
+//! killed K births B`): adult (15+) and all deaths, and violent deaths (killed outright, or dead
+//! of the fight wound gone bad under `bad*`), all from the death log by the day of death, and births (the newborns living or dead, by birth day), so a run can be scored up to
 //! any day (lead, 25 Dec: up to the day it first reaches the person-slot cap).
 use fv_mind_lab::wild::{conflict as c, save};
 
@@ -41,6 +41,12 @@ fn main() {
                     parts.push(format!("{c:?} {d:?} [{}]", by.join(" ")));
                 } }
                 println!("{} by cause, depth and site [head neck chest abdomen arm leg]: {}", if bled { "bled out (worst wound)" } else { "wounds" }, parts.join("; "));
+            }
+            use fv_mind_lab::wild::world::{TALLY_ALL, TALLY_COURSES, TALLY_WOUNDS};
+            if s.w.x_tally.len() >= TALLY_ALL {
+                let t = &s.w.x_tally[2 * TALLY_WOUNDS..];
+                let names = ["none", "ordinary", "gut", "pyaemia", "tetanus", "gangrene"];
+                println!("gone bad (cases/deaths): {}", (1..TALLY_COURSES).map(|c| format!("{} {}/{}", names[c], t[c], t[TALLY_COURSES + c])).collect::<Vec<_>>().join(", "));
             }
         }
         // Feuds (lead, 23 Dec): a feud is a pair with 2+ blows landed between them (either way);
@@ -81,7 +87,10 @@ fn main() {
         if cum {
             // (World days less `off` are the run's days. Founders are born before day 0.)
             let deaths: Vec<(u32, bool)> = s.w.ext3.deaths.iter().filter(|d| d.day >= off).map(|d| (d.day - off, d.age as i64 >= 15 * 365)).collect();
-            let kills: Vec<u32> = s.w.x_aggr.log.iter().filter(|e| e.5 & 4 != 0 && e.0 >= off).map(|e| e.0 - off).collect();
+            // (Violent deaths by the day of death, from the death log: killed outright, or dead
+            // of the fight wound gone bad.)
+            let violence = fv_mind_lab::wild::world::Cause::Violence.ix() as u8;
+            let kills: Vec<u32> = s.w.ext3.deaths.iter().filter(|d| d.cause == violence && d.day >= off).map(|d| d.day - off).collect();
             let mut born: Vec<i64> = s.w.ext3.deaths.iter().filter(|d| d.day >= off).map(|d| d.day as i64 - d.age as i64 - off as i64).collect();
             born.extend(s.w.bodies.iter().enumerate().filter(|(_, b)| b.alive).filter_map(|(k, _)| s.w.ext3.born.get(k).map(|&b| b as i64 - off as i64)));
             let born: Vec<i64> = born.into_iter().filter(|&b| b >= 0).collect();

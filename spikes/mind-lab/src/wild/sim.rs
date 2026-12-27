@@ -375,6 +375,11 @@ impl Setup {
                 "aggr" => { s.sw.aggr = true; s.bridge.aggr = super::conflict::AGGR_ON; }
                 // (Decision 25: bodies can lie down after a fall or a faint, and minds choose to stand.)
                 "stand" => { s.sw.stand = true; }
+                // (WO23, R21: fight wounds go bad: the belly; and open breaks; and every kind.)
+                "bad1" => { s.sw.bad = fv_wounds::BAD_BELLY; }
+                "bad2" => { s.sw.bad = fv_wounds::BAD_BELLY | fv_wounds::BAD_OPEN; }
+                "bad3" => { s.sw.bad = fv_wounds::BAD_BELLY | fv_wounds::BAD_OPEN | fv_wounds::BAD_REST; }
+                "badhi" => { s.sw.badhi = true; }
                 "aggrnull" => { s.sw.aggr = true; s.bridge.aggr = super::conflict::AGGR_NULL; }
                 "aggrnorm0" => { s.sw.aggr = true; s.bridge.aggr = super::conflict::AGGR_NORM0; }
                 "larder8" => s.bridge.larder8 = true,

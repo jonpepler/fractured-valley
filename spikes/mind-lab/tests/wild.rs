@@ -3985,6 +3985,40 @@ fn aggr_checkpoint_keeps_wounds_and_who_is_held_down() {
     assert_eq!(a.state_hash(), b.state_hash(), "and the resumed run goes on as the unbroken one");
 }
 
+/// R21 (`bad1`): a pierced belly whose gut leaks kills days later, as a violent death of a wound
+/// gone bad, counted apart from the killed outright; without `bad*` nothing goes bad.
+#[test]
+fn aggr_bad1_a_leaking_gut_kills_days_later() {
+    use fv_mind_lab::wild::world::{tally_at, TALLY_ALL, TALLY_COURSES, TALLY_WOUNDS};
+    use fv_wounds::{Bad, Cause as WC, Course, Depth, Site, BAD_BELLY};
+    let mut a = Sim::build(&Spec::new(&format!("{}+aggr+bad1", r12_modes()[0]), 3, 10));
+    a.run_days(1, 1);
+    // (A grown body: a child's blood wouldn't take a wound sized for 60 kg.)
+    let i = (0..a.w.bodies.len()).find(|&i| a.w.bodies[i].alive && !a.w.bodies[i].wanderer && a.w.size(i) == 1000).unwrap();
+    a.w.grow_wd();
+    // A belly stab without a cut vessel (coin 999), drawn to leak and kill.
+    a.w.x_aggr.wd[i].add(WC::Blade, Site::Abdomen, Depth::Deep, 1, 999, 60_000);
+    let k = (0u32..10_000).find(|&k| { let mut w = a.w.x_aggr.wd[i].clone(); w.draw_course(0, Bad { kinds: BAD_BELLY, high: false }, [k * 97 % 724_000, k * 31 % 800_000, 500_000, 100_000]) == Course::Gut && w.list[0].fatal }).unwrap();
+    a.w.x_aggr.wd[i].draw_course(0, Bad { kinds: BAD_BELLY, high: false }, [k * 97 % 724_000, k * 31 % 800_000, 500_000, 100_000]);
+    let end_day = a.w.x_aggr.wd[i].list[0].end_s / 86_400;
+    let bad0 = a.w.d24.ill.wound_deaths[fv_mind_lab::wild::vital::WS_VIOLENCE as usize];
+    let bled = |w: &fv_mind_lab::wild::world::World| w.x_tally.get(tally_at(WC::Blade, Depth::Deep, Site::Abdomen, true)).copied().unwrap_or(0);
+    let bled0 = bled(&a.w);
+    a.run_days(end_day + 2, 1);
+    // (Fights elsewhere in the world may kill others meanwhile; this wound didn't bleed out.)
+    assert_eq!(bled(&a.w), bled0, "not bled out");
+    assert_eq!(a.w.d24.ill.wound_deaths[fv_mind_lab::wild::vital::WS_VIOLENCE as usize], bad0 + 1, "dead of the wound gone bad, {end_day} days on");
+    assert!(a.w.x_tally.len() >= TALLY_ALL && a.w.x_tally[2 * TALLY_WOUNDS + TALLY_COURSES + Course::Gut as usize] == 1);
+    // Without `bad*`, the same wound draws no course.
+    let mut b = Sim::build(&Spec::new(&format!("{}+aggr", r12_modes()[0]), 3, 2));
+    assert_eq!(b.w.sw.bad, 0);
+    b.w.grow_wd();
+    let j = (0..b.w.bodies.len()).find(|&j| b.w.bodies[j].alive).unwrap();
+    b.w.x_aggr.wd[j].add(WC::Blade, Site::Abdomen, Depth::Deep, 1, 999, 60_000);
+    assert_eq!(b.w.x_aggr.wd[j].list[0].course, Course::None);
+    b.run_days(1, 1);
+}
+
 /// The wound tally (lead, 25 Dec; a measure): a bleed-out is counted by its worst wound, the tally
 /// survives a checkpoint, and it stays out of the run's hash.
 #[test]
