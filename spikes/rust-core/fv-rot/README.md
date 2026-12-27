@@ -10,7 +10,8 @@ Values with no measurement behind them, or only a loose one. **[U]**: a guess
 or a fit. **[approx]**: the size is from the source named, the exact number
 isn't. Sourced and calibrated rates (litter, wood, humus) are documented where
 they are defined, in `src/lib.rs` (`Params`), and checked in
-`tests/calibration.rs`. Owner of every row: WO22.
+`tests/calibration.rs`. Owner of every row: the lead, until a rot
+worker is named (they came from WO22).
 
 | What | Value | Mark | Basis |
 |---|---|---|---|
