@@ -1524,3 +1524,30 @@ step 9
 put lo60 lo25 0 6x2x1 solid:6 15
 step 40", 20);
 }
+
+/// Bug 82 (host p9 seed 7401818): the last 78 mg of a birch twig, char and ash,
+/// glows hotter and hotter, past 2,700 °C, in still air at 18 °C. It burns
+/// about 0.4 mg of char a second and sheds next to none of the heat. Charcoal
+/// glows at 700 to 1,100 °C in still air; 1,500 is well past any of it.
+#[test]
+fn a_glowing_scrap_of_twig_sheds_its_heat() {
+    use fv_core::{ledger::Books, substance::*, units::*};
+    let mut s = fv_soak::start(fv_soak::Scene::Ground { nx: 8, ny: 8, nz: 8, seed: 1 }).unwrap();
+    let subs = table();
+    let z = s.ground(4, 4).max(0) as usize + 1;
+    let mut c = *s.sim().world.get(4, 4, z);
+    c.substance = KINDLING;
+    c.solid = [Mass(0), Mass(68_000), Mass(10_000)];
+    c.set_temperature(celsius(700), &subs);
+    c.lit = true;
+    c.front = u16::MAX;
+    s.sim_mut().world.set(4, 4, z, c);
+    s.sim_mut().books = Books::open(&s.sim().world);
+    for tick in 1..=600 {
+        s.step(1);
+        let c = s.sim().world.get(4, 4, z);
+        if c.substance != KINDLING || !c.has_solid() { return }
+        let t = c.surface_temperature(&subs).celsius_f64();
+        assert!(t < 1_500.0, "tick {tick}: {t:.0} °C, {} mg of char left, in air at {:.0} °C", c.solid[1].0 / 1000, c.gas_temperature().celsius_f64());
+    }
+}
