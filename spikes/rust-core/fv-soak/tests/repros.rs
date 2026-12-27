@@ -1634,6 +1634,26 @@ fn a_light_scrap_in_the_sun_warms_smoothly() {
     assert!(bad.is_empty(), "{}", bad.join("\n"));
 }
 
+/// Bare level soil (its top cell's height given) with a stone slab, 12 × 12 and
+/// four thick, over its middle: lying flat, part of the ground, or come down
+/// across a low ridge, where it leans as a loose piece, asleep. `slab` false:
+/// the same without it.
+fn soil_with_slab(ridge: bool, slab: bool) -> (fv_wasm::sandbox::Sandbox, i32) {
+    use fv_core::substance::STONE;
+    let mut s = fv_wasm::sandbox::Sandbox::new("ground", 32, 32, 16, 5).unwrap_or_else(|_| panic!("no scene"));
+    let top = s.ground(16, 16);
+    let _ = s.put_box(4, 4, top, 27, 27, top, "air", 0, false, 0, 15.0);
+    s.step(12);
+    let z = s.ground(16, 16);
+    assert_eq!(z, top - 1, "the grass is off");
+    if ridge { let _ = s.put_box(10, 10, z + 1, 10, 21, z + 2, "solid", STONE, true, 0, 15.0); }
+    s.step(12);
+    if slab { let up = if ridge { 2 } else { 0 }; let _ = s.put_box(10, 10, z + 1 + up, 21, 21, z + 4 + up, "solid", STONE, true, 0, 15.0); }
+    s.step(160);
+    assert_eq!(s.sim().bodies.pieces.iter().any(|p| p.asleep.is_some()), ridge && slab, "a loose slab asleep on the ridge, and only there");
+    (s, z)
+}
+
 /// Bug 88: stone that lies loose casts no shade. A slab that came down across a
 /// low ridge leans there as a loose piece, asleep. Light passes straight through
 /// it: the soil under its middle gets as much as open ground does. The same slab
@@ -1641,22 +1661,9 @@ fn a_light_scrap_in_the_sun_warms_smoothly() {
 /// valley's meadow, which tipped over and lay there without a shadow.)
 #[test]
 fn stone_lying_loose_casts_shade() {
-    use fv_core::substance::STONE;
-    // Light on the soil under the slab's middle over three seconds, and
-    // whether the slab is a loose piece asleep.
-    let light = |ridge: bool, slab: bool| -> (f64, bool) {
-        let mut s = fv_wasm::sandbox::Sandbox::new("ground", 32, 32, 16, 5).unwrap_or_else(|_| panic!("no scene"));
-        // Bare soil (its grass taken off).
-        let top = s.ground(16, 16);
-        let _ = s.put_box(4, 4, top, 27, 27, top, "air", 0, false, 0, 15.0);
-        s.step(12);
-        let z = s.ground(16, 16);
-        assert_eq!(z, top - 1, "the grass is off");
-        if ridge { let _ = s.put_box(10, 10, z + 1, 10, 21, z + 2, "solid", STONE, true, 0, 15.0); }
-        s.step(12);
-        if slab { let up = if ridge { 2 } else { 0 }; let _ = s.put_box(10, 10, z + 1 + up, 21, 21, z + 2 + up, "solid", STONE, true, 0, 15.0); }
-        s.step(160);
-        let loose = s.sim().bodies.pieces.iter().any(|p| p.asleep.is_some());
+    // Light on the soil under the slab's middle over three seconds.
+    let light = |ridge: bool, slab: bool| {
+        let (mut s, z) = soil_with_slab(ridge, slab);
         let mut sum = 0i64;
         for _ in 0..60 {
             s.step(1);
@@ -1665,12 +1672,51 @@ fn stone_lying_loose_casts_shade() {
                 sum += s.sim().light.incident[i].iter().sum::<i64>();
             } }
         }
-        (sum as f64, loose)
+        sum as f64
     };
-    let share = |ridge| { let (open, _) = light(ridge, false); let (under, loose) = light(ridge, true); assert!(open > 0.0, "the sun is up"); (under / open, loose) };
-    let (flat, loose) = share(false);
-    let (lying, leans) = share(true);
-    assert!(!loose && flat < 0.1, "a slab lying flat on the soil shades it: {:.0} % of the light, loose {loose}", flat * 100.0);
-    assert!(leans, "the slab on the ridge lies there as a loose piece");
-    assert!(lying < 0.5, "{:.0} % of the light comes through a 20 cm slab of loose stone ({:.0} % through one that is part of the ground)", lying * 100.0, flat * 100.0);
+    let share = |ridge| { let open = light(ridge, false); assert!(open > 0.0, "the sun is up"); light(ridge, true) / open };
+    let flat = share(false);
+    assert!(flat < 0.1, "a slab lying flat on the soil shades it: {:.0} % of the light", flat * 100.0);
+    let lying = share(true);
+    assert!(lying < 0.5, "{:.0} % of the light comes through a 40 cm slab of loose stone ({:.0} % through one that is part of the ground)", lying * 100.0, flat * 100.0);
+}
+
+/// Bug 88 again: the wind blows through loose stone as if it weren't there.
+#[test]
+fn wind_does_not_blow_through_loose_stone() {
+    // The mean speed of the air (mm/s, along the wind) in the blocks (two cells
+    // a side) that lie wholly inside the slab, near its middle. `slab` false: in
+    // the flat one's, without it.
+    let speed = |ridge: bool, slab: bool| {
+        let (mut s, z) = soil_with_slab(ridge, slab);
+        s.set_wind(3_000, 0);
+        s.step(200);
+        let f = &s.sim().flow;
+        let stone: std::collections::BTreeSet<[usize; 3]> = if ridge { s.sim().bodies.sleeping_cells() } else { (10..22).flat_map(|x| (10..22).flat_map(move |y| (1..5).map(move |k| [x, y, (z + k) as usize]))).collect() };
+        let whole = |q: &[usize; 3]| q.iter().all(|v| v % 2 == 0) && (0..8).all(|k| stone.contains(&[q[0] + (k & 1), q[1] + (k >> 1 & 1), q[2] + (k >> 2)]));
+        let v: Vec<f64> = stone.iter().filter(|q| (13..18).contains(&q[0]) && (13..18).contains(&q[1]) && whole(q)).map(|q| f.vel[q[0] / 2 + f.cx * (q[1] / 2 + f.cy * (q[2] / 2))][0].abs() as f64).collect();
+        assert!(v.len() >= 4, "{} blocks wholly in the slab", v.len());
+        v.iter().sum::<f64>() / v.len() as f64
+    };
+    let (open, flat) = (speed(false, false), speed(false, true));
+    assert!(open > 100.0 && flat < 0.1 * open, "a slab that is part of the ground stops the wind: {flat:.0} mm/s in it, {open:.0} without it");
+    let loose = speed(true, true);
+    assert!(loose < 0.1 * open, "the air moves at {loose:.0} mm/s inside a loose slab of stone (open ground {open:.0}, one that is part of the ground {flat:.0})");
+}
+
+/// Bug 88 again: rain falls through loose stone and wets the soil under it.
+#[test]
+fn rain_does_not_fall_through_loose_stone() {
+    let under = |ridge: bool, slab: bool| {
+        let (s, z) = soil_with_slab(ridge, slab);
+        let w = &s.sim().world;
+        let cols = fv_plants::grass::columns(w);
+        // 10 mm on the columns over the slab's middle: what the soil there takes.
+        cols.iter().filter(|c| (14..18).contains(&c.x) && (14..18).contains(&c.y))
+            .flat_map(|c| fv_plants::grass::rain_lands(w, c, 10_000)).filter(|(p, _)| p[2] <= z as usize).map(|(_, m)| m).sum::<i64>() as f64
+    };
+    let (open, flat) = (under(false, false), under(false, true));
+    assert!(open > 0.0 && flat < 0.1 * open, "a slab that is part of the ground keeps the rain off: {flat} µg of {open}");
+    let loose = under(true, true);
+    assert!(loose < 0.5 * open, "{:.0} % of the rain wets the soil under a loose slab of stone ({:.0} % under one that is part of the ground)", 100.0 * loose / open, 100.0 * flat / open);
 }

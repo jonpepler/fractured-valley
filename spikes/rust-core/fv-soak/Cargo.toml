@@ -28,3 +28,6 @@ fv-wasm = { path = "../fv-wasm", features = ["rot", "plants", "bodies"] }
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 # Pinned as fv-wasm pins it (the CLI must match).
 wasm-bindgen = "=0.2.130"
+
+[dev-dependencies]
+fv-plants = { path = "../fv-plants" }

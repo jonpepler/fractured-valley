@@ -54,3 +54,5 @@ sunlight_alone_wakes_no_meadow	native-only	(matches no soak failure)	engine (bug
 a_light_scrap_in_the_sun_warms_smoothly	meta_place	 60 100: present from tick 0|: leaves at tick	WO25, with the engine (bug 85: one packet of sunlight warms a light scrap 10 °C in a tick; before WO25's second landing)	(in the test)	85	2026-12-27
 a_light_scrap_in_the_sun_warms_smoothly	meta_place	 60 100: present from tick 0|: grass at tick	WO25, with the engine (bug 85: one packet of sunlight warms a light scrap 10 °C in a tick; before WO25's second landing)	(in the test)	85	2026-12-27
 stone_lying_loose_casts_shade	native-only	(matches no soak failure)	engine (bug 88: light passes through loose pieces)	(in the test)	88	2026-12-27
+wind_does_not_blow_through_loose_stone	native-only	(matches no soak failure)	engine (bug 88: wind passes through loose pieces)	(in the test)	88	2026-12-27
+rain_does_not_fall_through_loose_stone	native-only	(matches no soak failure)	engine (bug 88: rain passes through loose pieces, in fv-plants grass::rain_lands)	(in the test)	88	2026-12-27
