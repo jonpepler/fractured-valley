@@ -126,7 +126,12 @@ pub const ALL_FACES: u8 = FACE_X | FACE_Y | FACE_Z;
 
 /// Keeps the smoothed light between frames (view only).
 pub struct Viewer {
+    /// The smoothed light from this tick's packets (fires, glowing things):
+    /// what flickers with the flame.
     light: Vec<[f32; 3]>,
+    /// The smoothed light from the steady sources (sun, moon, sky: the
+    /// packet method's `Light::steady`), which never flickers with a fire.
+    sky: Vec<[f32; 3]>,
     /// Which cells held no solid at the last view (a cell that has one since
     /// has no light of its own to average yet: [`Viewer::seed`]). Empty
     /// before the first.
@@ -139,12 +144,12 @@ pub struct Viewer {
 }
 
 impl Viewer {
-    pub fn new() -> Viewer { Viewer { light: Vec::new(), air: Vec::new(), emitted: 0.0, blend: 0.1 } }
+    pub fn new() -> Viewer { Viewer { light: Vec::new(), sky: Vec::new(), air: Vec::new(), emitted: 0.0, blend: 0.1 } }
 
     /// Build a snapshot of the world and the light it made this tick.
     pub fn view(&mut self, w: &World, light: &Light) -> View {
         let n = w.nx * w.ny * w.nz;
-        if self.light.len() != n { self.light = vec![[0.0; 3]; n]; self.air.clear(); self.emitted = 0.0 }
+        if self.light.len() != n { self.light = vec![[0.0; 3]; n]; self.sky = vec![[0.0; 3]; n]; self.air.clear(); self.emitted = 0.0 }
         // µJ per tick on one face → W/m²: ×10⁻⁶ / 0.05 s / face (0.002 at 10 cm)
         const TO_W_M2: f32 = 2e-5 * 1e6 / crate::substance::FACE_MM2 as f32;
         // µJ per tick → W: ×10⁻⁶ / 0.05 s = ×2×10⁻⁵
@@ -157,6 +162,18 @@ impl Viewer {
         let now: f32 = light.glow.iter().map(|g| (g[0] + g[1] + g[2]) as f32 * TO_W).sum();
         self.emitted += (now - self.emitted) * b;
         let flicker = if exact || self.emitted <= 0.0 { 1.0 } else { (now / self.emitted).clamp(0.25, 4.0) };
+        // Only the light from fires and other glowing things flickers with
+        // their emission: the steady sources' share of each cell's light
+        // (sun, moon, sky: deposited again each tick from `Light::steady`)
+        // is averaged apart and never scaled, or the land by day would
+        // brighten and darken with a hearth. (Packet method only: the field
+        // is exact and doesn't flicker.)
+        let mut steady = vec![[0i64; 3]; w.cells.len()];
+        if !exact { if let Some(st) = &light.steady {
+            for p in &st.parts { for (d_i, d) in p.iter() {
+                if let Some(i) = w.held_of(d_i) { if i < steady.len() { for k in 0..3 { steady[i][k] += d[2 + k] } } }
+            }}
+        }}
         // (Exact light too is recorded only from the tick after a cell
         // turns to matter: a view before it is seeded alike.)
         let new = self.seed(w);
@@ -170,8 +187,13 @@ impl Viewer {
             // lit as its neighbours keeps that for its first view (no light
             // may have reached it yet).
             let b = match new.get(&o) { Some(true) => 0.0, Some(false) => 1.0, None => b };
-            for k in 0..3 { self.light[o][k] += (l[k] as f32 * TO_W_M2 - self.light[o][k]) * b }
-            cells[o] = view_cell(c, &w.subs, self.light[o].map(|v| v * flicker), g.map(|v| v as f32 * TO_W));
+            let s = steady[i];
+            for k in 0..3 {
+                let e = (l[k] - s[k]).max(0);
+                self.light[o][k] += (e as f32 * TO_W_M2 - self.light[o][k]) * b;
+                self.sky[o][k] += (s[k].min(l[k]) as f32 * TO_W_M2 - self.sky[o][k]) * b;
+            }
+            cells[o] = view_cell(c, &w.subs, std::array::from_fn(|k| self.sky[o][k] + self.light[o][k] * flicker), g.map(|v| v as f32 * TO_W));
         }}}
         let unseen: Vec<bool> = (0..n).map(|o| { let (x, y, z) = (o % w.nx, o / w.nx % w.ny, o / (w.nx * w.ny)); unseen_by_light(&w.cells[w.idx(x, y, z)], &w.subs) }).collect();
         light_unseen(&mut cells, [w.nx, w.ny, w.nz], &unseen);
@@ -209,7 +231,7 @@ impl Viewer {
                 // it a hundredfold.)
                 let nb = &w.cells[w.idx(a, b, c)];
                 if unseen_by_light(nb, &w.subs) { continue }
-                let l = arriving(nb, &w.subs, self.light[j]);
+                let l = arriving(nb, &w.subs, std::array::from_fn(|k| self.light[j][k] + self.sky[j][k]));
                 // (Matter buried in matter is dark, and says nothing.)
                 if l.iter().sum::<f32>() <= 0.0 { continue }
                 for k in 0..3 { sum[k] += l[k] }
@@ -220,7 +242,10 @@ impl Viewer {
             let c = &w.cells[w.idx(x, y, z)];
             // As the simulation would record it: a porous cell its catch.
             let catch = if c.opaque(&w.subs) { [1.0; 3] } else { porous_catch(c, &w.subs) };
-            self.light[o] = std::array::from_fn(|k| sum[k] / m as f32 * catch[k]);
+            // (Seeded as steady light: it doesn't flicker until its own
+            // light has come in.)
+            self.sky[o] = std::array::from_fn(|k| sum[k] / m as f32 * catch[k]);
+            self.light[o] = [0.0; 3];
             new.insert(o, true);
         }
         new
@@ -608,6 +633,51 @@ mod tests {
         let raw = cells[0].light;
         light_unseen(&mut cells, [1, 1, 1], &lone.map(|c| unseen_by_light(&c, &subs)));
         for k in 0..3 { assert!((cells[0].light[k] - 0.1 / UNSEEN_LONE_CATCH).abs() < 1e-4 && cells[0].light[k] < raw[k], "lone twig band {k}: {:?} from {raw:?}", cells[0].light) }
+    }
+
+    /// A fire's light flickers with its flame, but the sun's and the sky's
+    /// don't: by day, with a hearth's emission jumping from tick to tick,
+    /// the sunlit ground's view light holds within 2 % from frame to frame
+    /// (it once rose and fell with the hearth: WO32's dawn camp, 27 Dec);
+    /// at night, light from that emission still follows the flame.
+    #[test]
+    fn only_firelight_flickers_with_the_fire() {
+        use crate::rad::Sky;
+        use crate::sim::Sim;
+        use crate::substance::SOIL;
+        let t = crate::units::celsius(15);
+        let n = 16;
+        let mut w = World::new(n, n, 8, 7, t);
+        let subs = w.subs.clone();
+        let soil = Cell::solid_of(SOIL, 1000, 150, t, &subs);
+        for y in 0..n { for x in 0..n { for z in 0..3 { w.set(x, y, z, soil) } } }
+        let mut sim = Sim::new(w, Sky::afternoon());
+        let mut v = Viewer::new();
+        for _ in 0..40 { sim.step(); v.view_sim(&sim); }
+        assert!(sim.light.field.is_none() && sim.light.steady.is_some(), "the packet method, with steady sources");
+        let hearth = sim.world.idx(2, 2, 3);
+        let ground = |v: &View| (4..12).map(|x| v.cells[(2 * n + 8) * n + x].light.iter().sum::<f32>()).sum::<f32>();
+        let mut last: Option<f32> = None;
+        for frame in 0..30 {
+            sim.light.glow[hearth] = if frame % 3 == 0 { [400_000; 3] } else { [100_000; 3] };
+            let now = ground(&v.view_sim(&sim));
+            if let Some(was) = last { assert!((now / was - 1.0f32).abs() < 0.02, "by day, view {frame}: ground {now} after {was}") }
+            last = Some(now);
+        }
+        // At night the same jumps move the light the hearth gives.
+        sim.sky = Sky::NIGHT;
+        for _ in 0..40 { sim.step(); v.view_sim(&sim); }
+        let lit = sim.world.idx(3, 2, 3);
+        let mut seen: Vec<f32> = Vec::new();
+        for frame in 0..30 {
+            sim.light.glow[hearth] = if frame % 3 == 0 { [400_000; 3] } else { [100_000; 3] };
+            sim.light.incident[lit] = [50_000; 3];
+            let s = v.view_sim(&sim);
+            seen.push(s.cells[(3 * n + 2) * n + 3].light.iter().sum::<f32>());
+        }
+        let (lo, hi) = seen[10..].iter().fold((f32::MAX, 0.0f32), |(a, b), &x| (a.min(x), b.max(x)));
+        assert!(hi > 1.5 * lo, "at night the hearth's light follows its flame: {lo}..{hi}");
+        let _ = lit;
     }
 
     /// What turns from air to matter (flesh or stone put on lit ground, two
