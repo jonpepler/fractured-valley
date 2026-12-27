@@ -1231,14 +1231,22 @@ fn a_hot_sleeping_piece_finds_room_to_burn() {
     play("scene ground 8 8 16 1\nput hi39 lo0 2 3x4x2 solid:4 15\nheat hi12 hi37 2 500 50\nput hi22 hi30 3 3x2x3 solid:2 90\nheat lo29 lo32 2 400 25\n");
 }
 
-/// What is left of bug 46 (seed 1003999, found by the soak tester on the fix; 6322167 is the
+/// Bug 46's other end again (seed 1003999, found by the soak tester on the fix; 6322167 is the
 /// same): three cells of leaves alight, asleep in a corner of the box, with grass in one of
-/// their places and a standing twig in another. The grass could go; the twig is a living
-/// plant's. So the leaves have no room to be squared up into the grid, and lie there hot
-/// without burning.
+/// their places and a standing twig, a living plant's, in another. As one block they had no
+/// room in the grid, and lay there hot without burning. Now they come apart (`come_apart`).
 #[test]
 fn burning_leaves_against_a_standing_twig_find_room() {
     play("scene ground 12 24 24 969395\nstep 5\nplant lo0 lo1 spruce\nstep 1\ngrow 365\nstep 3\ngrow 91\nheat lo0 lo0 0 250 20\n");
+}
+
+/// The last of bug 46 (seed 5005629): a trunk burnt through lets its crown fall, 2,396 cells of
+/// leaves, which had no room as one block among the other trees and so lay there hot without
+/// burning. Now it sheds its lowest leaves, a few at a time (`shed`): all at once, the air they
+/// put out of their places was twice as dense beside it.
+#[test]
+fn a_burning_fallen_crown_finds_room() {
+    play("scene valley 12 990998\nheat lo14 lo1 -1 400 200\nstep 100\n");
 }
 
 /// Bug 54 (host p2 seed 5003699, host p8 seed 6301241): a valley with a tree,

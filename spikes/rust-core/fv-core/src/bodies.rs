@@ -97,6 +97,11 @@ const CCD_SUBSTEPS: usize = 4;
 /// was, and turned at most `ROCK_TURN` from it, for `ROCK_TICKS` ticks, is
 /// at rest (`still`): rocking in place. (From one rocking column of 10 cm cells \[U\].)
 const ROCK_TICKS: u32 = 20;
+/// And for so long one that counts as pushed past friction (`pushed_past_friction`), which looks
+/// only at what the ground and the sleeping hold: one that really is slides off. A few leaves
+/// lying on each other, all awake, else kept each other so for half a minute and more. (Three seconds \[U\]: kept
+/// within a centimetre, it creeps by 3 mm/s at the most.)
+const PUSHED_TICKS: u32 = 60;
 /// How many times heavier a piece resting on another must be for the one
 /// under it to dominate it in the solver (see `step`).
 const DOMINANT_RATIO: f32 = 4.0;
@@ -124,6 +129,14 @@ const PART_UM: i64 = 1_000_000;
 const PART_STEP_UM: i64 = 5_000;
 /// How many cells off a wisp of litter may be pushed (`push_litter_aside`) \[U\].
 const LITTER_REACH: usize = 6;
+/// The most cells of burning leaves or grass that come apart at once (`come_apart`), few enough
+/// that the air they put out of their places spreads; a bigger heap sheds as many (`shed`) \[U\].
+const APART: usize = 8;
+/// And how often it does, ticks \[U\]. (A crown of 2,400 cells is all in the grid in a minute.)
+const APART_EVERY: u64 = 4;
+/// And how far each may go, cells: as far round it as `settle` looks for other pieces, and few
+/// enough that the air it puts out of its place stays within what the levels take note of.
+const APART_REACH: usize = 3;
 /// The most one push-out move takes a piece, m (half a cell: never past a
 /// wall or floor cell).
 const PUSH_MAX_M: f32 = CELL_M / 2.0;
@@ -471,6 +484,14 @@ pub struct Bodies {
     /// moved on, µg (a run statistic).
     pub gas_displaced: i64,
     pub heat_snap_failed: u64,
+    /// Hot leaves or grass with no room as one block that came apart instead.
+    pub came_apart: u64,
+    /// Times a big one shed some of its cells (`shed`), and while one does, the rest of it
+    /// and where those shed go.
+    pub sheds: u64,
+    /// Leaves of one that fell by themselves (`no_place`).
+    pub fell_off: u64,
+    shedding: Option<(u64, Vec<[i64; 3]>)>,
     /// Hot sleeping pieces squared up into the grid two cells from where
     /// they lay, there being no room within one (a run statistic; the
     /// exception, in fires only).
@@ -509,7 +530,7 @@ impl Bodies {
         let mut physics = PhysicsWorld::new();
         physics.gravity = Vector::new(0.0, 0.0, -G);
         physics.integration_parameters.dt = 0.05 / SUBSTEPS as f32; physics.integration_parameters.max_ccd_substeps = CCD_SUBSTEPS;
-        Bodies { physics, pieces: Vec::new(), ground: None, settled: Vec::new(), unheld: Default::default(), lain_in: Default::default(), rereleased: 0, suspects: Vec::new(), propped: 0, record_only: 0, wakes: 0, dirty: false, rebuilds: 0, ground_cells: Default::default(), ground_changes: 0, no_exchange: Default::default(), clamps: 0, max_clamp: 0, left: 0, forced: 0, taken_for_test: Default::default(), displaced: 0, max_displace: 0, snaps: 0, slept: 0, heat_snaps: 0, unfit_slept: 0, lifted: 0, far_slept: 0, max_square_move_um: 0, slept_leaning: 0, far_unheld: 0, stayed: 0, tipped_on_foot: 0, slept_in_ground: 0, max_sleep_depth_um: 0, max_sleep_pair_um: 0, batch_woken: 0, batch_cells: Default::default(), batch_wake: Vec::new(), chain_wakes: 0, dominant: 0, pushed_out: 0, max_push_um: 0, push_capped: 0, parted: 0, part_capped: 0, litter_moved: 0, cleared: false, push_cap: PUSH_CAP, restored: 0, detaching: Default::default(), restore_delay_max: 0, restore_turn_max: 0.0, settled_at: Default::default(), water_displaced: 0, gas_displaced: 0, heat_snap_failed: 0, heat_reach2: 0, slept_unheld: 0, left_cells: Default::default(), next_id: 0, max_snap: 0.0, tipped: 0 }
+        Bodies { physics, pieces: Vec::new(), ground: None, settled: Vec::new(), unheld: Default::default(), lain_in: Default::default(), rereleased: 0, suspects: Vec::new(), propped: 0, record_only: 0, wakes: 0, dirty: false, rebuilds: 0, ground_cells: Default::default(), ground_changes: 0, no_exchange: Default::default(), clamps: 0, max_clamp: 0, left: 0, forced: 0, taken_for_test: Default::default(), displaced: 0, max_displace: 0, snaps: 0, slept: 0, heat_snaps: 0, unfit_slept: 0, lifted: 0, far_slept: 0, max_square_move_um: 0, slept_leaning: 0, far_unheld: 0, stayed: 0, tipped_on_foot: 0, slept_in_ground: 0, max_sleep_depth_um: 0, max_sleep_pair_um: 0, batch_woken: 0, batch_cells: Default::default(), batch_wake: Vec::new(), chain_wakes: 0, dominant: 0, pushed_out: 0, max_push_um: 0, push_capped: 0, parted: 0, part_capped: 0, litter_moved: 0, cleared: false, push_cap: PUSH_CAP, restored: 0, detaching: Default::default(), restore_delay_max: 0, restore_turn_max: 0.0, settled_at: Default::default(), water_displaced: 0, gas_displaced: 0, heat_snap_failed: 0, came_apart: 0, sheds: 0, fell_off: 0, shedding: None, heat_reach2: 0, slept_unheld: 0, left_cells: Default::default(), next_id: 0, max_snap: 0.0, tipped: 0 }
     }
 
     /// The cells pieces lie in, falling or asleep (each cell's centre, on
@@ -846,6 +867,132 @@ impl Bodies {
         self.max_sleep_pair_um = self.max_sleep_pair_um.max(pd.um().round() as u64);
     }
 
+    /// A heap of burning leaves with no room for all of it sheds `some` of its cells, which go
+    /// into the grid one by one, each where `come_apart` found. The rest sleeps where it lay, to
+    /// shed more `APART_EVERY` ticks on; held or not till then, since it falls once none of it
+    /// has a place (`settle`). (Gap, 27 Dec 2026, WO24: should its fire go out before then, nothing
+    /// makes it try, and what is left lies there held or not.) Returns those shed if they had no
+    /// room.
+    fn shed(&mut self, w: &mut World, books: &mut Books, p: Piece, pose: &Pose, some: &std::collections::BTreeMap<usize, [i64; 3]>) -> Option<Piece> {
+        let own = self.next_id;
+        self.next_id += 1;
+        let id = p.id;
+        let (mut shed, mut rest) = self.split(p, pose, &|k| some.contains_key(&k), own);
+        self.dirty = true;
+        shed.heated = true;
+        // (Lying there, so that none of those shed is put inside it.)
+        rest.asleep = Some(Asleep::new(w, cells_at(w, pose, &rest.cells).into_iter().map(|c| c.0).collect()));
+        self.lean_on(&rest, own);
+        self.pieces.push(rest);
+        self.shedding = Some((id, some.values().copied().collect()));
+        let left = self.settle(w, books, shed);
+        let i = self.pieces.iter().position(|o| o.id == id).expect("the rest of the heap");
+        let mut rest = self.pieces.remove(i);
+        rest.asleep = None;
+        let rest = self.sleep_where_it_lies(w, books, rest, pose);
+        self.shedding = None;
+        self.pieces.push(rest);
+        self.sheds += 1;
+        left
+    }
+
+    /// `p`, lying at `pose`, as two: its cells that are `out`, with the id `own`, and the rest,
+    /// with its own. What gravity has done and its motion are shared by mass; each cell keeps its
+    /// heat. Neither is in `pieces`, nor asleep.
+    fn split(&mut self, p: Piece, pose: &Pose, out: &dyn Fn(usize) -> bool, own: u64) -> (Piece, Piece) {
+        let kg = |c: &[([i32; 3], Cell)]| c.iter().map(|(_, c)| (c.solid_mass().0 + c.water.0) as f32 * 1e-9).sum::<f32>();
+        let z = |c: &[([i32; 3], Cell)]| piece_com(pose, c)[2] as f32 * 1e-6;
+        let (a, b): (Vec<_>, Vec<_>) = p.cells.iter().cloned().enumerate().partition(|(k, _)| out(*k));
+        let [a, b] = [a, b].map(|v| v.into_iter().map(|c| c.1).collect::<Vec<_>>());
+        let (ma, mb) = (kg(&a), kg(&b));
+        let part = |v: i64| (v as f64 * ma as f64 / (ma + mb).max(f32::MIN_POSITIVE) as f64).round() as i64;
+        let (ga, ka) = (part(p.gravity_work), part(p.kinetic));
+        self.physics.bodies.remove(p.handle, &mut self.physics.islands, &mut self.physics.colliders, &mut self.physics.impulse_joints, &mut self.physics.multibody_joints, &mut self.physics.soft_bodies, true);
+        let mut new = |cells: Vec<([i32; 3], Cell)>, mass: f32, gravity_work: i64, kinetic: i64, id: u64| {
+            let handle = self.build_body(Vector::ZERO, &cells);
+            self.physics.bodies[handle].set_position(*pose, false);
+            let start_z = z(&cells) + (gravity_work as f64 / (mass as f64 * G as f64 * 1e6)) as f32;
+            Piece { handle, cells, mass, start_z, gravity_work, kinetic, still: 0, waits: 0, ready: false, id, tips: p.tips, asleep: None, heated: false, heat_blocked: false, turned_from: None, rock: None, pushes: 0, parts: 0, stays: 0 }
+        };
+        (new(a, ma, ga, ka, own), new(b, mb, p.gravity_work - ga, p.kinetic - ka, p.id))
+    }
+
+    /// After some of a heap has gone from `rest`, which sleeps: what leaned only on those
+    /// (`leans_of`: on cells level with its own or below) leans on `gone`, a piece awake or
+    /// about to go, and so wakes.
+    fn lean_on(&mut self, rest: &Piece, gone: u64) {
+        let near: std::collections::BTreeSet<[usize; 3]> = rest.asleep.as_ref().map(|a| a.map.iter().copied().collect()).unwrap_or_default();
+        for o in self.pieces.iter_mut().filter_map(|o| o.asleep.as_mut()) {
+            if !o.leans.contains(&rest.id) || o.map.iter().any(|q| (-1..=0i64).any(|z| (-1..=1i64).any(|y| (-1..=1i64).any(|x| { let r = [q[0] as i64 + x, q[1] as i64 + y, q[2] as i64 + z]; r.iter().all(|v| *v >= 0) && near.contains(&r.map(|v| v as usize)) })))) { continue }
+            for l in o.leans.iter_mut().filter(|l| **l == rest.id) { *l = gone }
+        }
+    }
+
+    /// A hot heap of leaves lying at `pose` (its cells' middles `at`, in cells) with no place in
+    /// the grid for any of them. Held by nothing, it goes back to the solver and falls, at the
+    /// cost of one of its turns. Else, caught among branches say, up to `APART` of its lowest
+    /// leaves that have nothing under them fall, each by itself, square from the cell it lies in
+    /// or, if that is a branch's, from one beside it; the rest sleeps on, to lose more later.
+    /// `dry`: whether a leaf could be in a cell. Back comes the heap, if any of it is left, or
+    /// what to do is as for any piece (`Err`).
+    fn no_place(&mut self, w: &World, books: &mut Books, mut p: Piece, pose: &Pose, at: &[[f32; 3]], dry: &dyn Fn([i64; 3]) -> bool) -> Result<Option<Piece>, Piece> {
+        if p.tips < MAX_TIPS && !holds_at(w, &self.unheld, &self.sleeping_cells(), &cells_at(w, pose, &p.cells), pose, &p.cells, &self.sleeping_boxes(Some(p.id))) && !self.statics_holds(w, pose, &p, &[]) {
+            (p.still, p.waits, p.heated) = (0, 0, false);
+            p.tips += 1;
+            self.far_unheld += 1;
+            self.dirty = true;
+            return Ok(Some(p));
+        }
+        let from: Vec<[i64; 3]> = at.iter().map(|a| a.map(|v| v.floor() as i64)).collect();
+        let mut order: Vec<usize> = (0..at.len()).collect();
+        order.sort_by_key(|&k| (from[k][2], p.cells[k].0));
+        // (Not from where another of them lies, nor from over one.)
+        let mut lie = std::collections::BTreeMap::<[i64; 3], usize>::new();
+        for q in &from { *lie.entry(*q).or_default() += 1 }
+        let (mut falls, mut used) = (std::collections::BTreeMap::new(), std::collections::BTreeSet::new());
+        for k in order {
+            if falls.len() == APART { break }
+            let q = from[k];
+            let start = [[0i64, 0], [-1, 0], [1, 0], [0, -1], [0, 1]].iter().map(|o| [q[0] + o[0], q[1] + o[1], q[2]]).find(|r| {
+                let u = [r[0], r[1], r[2] - 1];
+                let others = |c: [i64; 3]| lie.get(&c).copied().unwrap_or(0) - (c == q) as usize;
+                r[2] > 0 && dry(*r) && dry(u) && !used.contains(r) && !used.contains(&u) && others(*r) == 0 && others(u) == 0
+            });
+            if let Some(r) = start { used.insert(r); *lie.get_mut(&q).expect("counted") -= 1; falls.insert(k, r); }
+        }
+        if falls.is_empty() { return Err(p) }
+        // (A leaf by itself, let go and back as it was, gets only so many turns.)
+        let tips = if p.cells.len() == 1 { p.tips + 1 } else { 0 };
+        if tips > MAX_TIPS { return Err(p) }
+        let (all, id) = (falls.len() == p.cells.len(), p.id);
+        let first = self.next_id;
+        self.next_id += 1;
+        let starts: std::collections::BTreeMap<[i32; 3], [i64; 3]> = falls.iter().map(|(&k, &r)| (p.cells[k].0, r)).collect();
+        let (mut out, rest) = if all { p.id = first; (p, None) } else { let (a, b) = self.split(p, pose, &|k| falls.contains_key(&k), first); (a, Some(b)) };
+        self.dirty = true;
+        // Each by itself, its box square in its cell.
+        loop {
+            let (one, left) = if out.cells.len() > 1 { let own = self.next_id; self.next_id += 1; let (a, b) = self.split(out, pose, &|k| k == 0, own); (a, Some(b)) } else { (out, None) };
+            let r = starts[&one.cells[0].0];
+            let cells = vec![([0; 3], one.cells[0].1)];
+            self.physics.bodies.remove(one.handle, &mut self.physics.islands, &mut self.physics.colliders, &mut self.physics.impulse_joints, &mut self.physics.multibody_joints, &mut self.physics.soft_bodies, true);
+            let handle = self.build_body(Vector::ZERO, &cells);
+            self.physics.bodies[handle].set_position(Pose::from_parts(Vector::new(r[0] as f32 * CELL_M, r[1] as f32 * CELL_M, r[2] as f32 * CELL_M), Rotation::IDENTITY), true);
+            self.pieces.push(Piece { handle, cells, tips, heated: false, ..one });
+            self.fell_off += 1;
+            match left { Some(l) => out = l, None => break }
+        }
+        let Some(mut rest) = rest else {
+            // (What leaned on it leans on nothing now that sleeps.)
+            debug_assert!(self.pieces.iter().all(|o| o.id != id));
+            return Ok(None);
+        };
+        rest.heated = false;
+        let rest = self.sleep_where_it_lies(w, books, rest, pose);
+        self.lean_on(&rest, first);
+        Ok(Some(rest))
+    }
+
     /// A piece at rest that can't go into the grid within a cell of where
     /// it lies (crowded rubble): asleep where it lies, like a leaning piece
     /// (see [`Asleep`]). One squared up because it got hot that can't fit
@@ -935,7 +1082,7 @@ impl Bodies {
         p.heated = false;
         p.waits = 0;
         let at = cells_at(w, pose, &p.cells);
-        if !holds_at(w, &self.unheld, &self.sleeping_cells(), &at, pose, &p.cells, &self.sleeping_boxes(Some(p.id))) { self.slept_unheld += 1 }
+        if !holds_at(w, &self.unheld, &self.sleeping_cells(), &at, pose, &p.cells, &self.sleeping_boxes(Some(p.id))) && self.shedding.is_none() { self.slept_unheld += 1 }
         let map: Vec<[usize; 3]> = at.iter().map(|c| c.0).collect();
         self.note_sleep_depth(w, pose, &p.cells);
         heat_cells(&mut p.cells, p.kinetic);
@@ -1590,7 +1737,9 @@ impl Bodies {
                 woke = true;
                 continue;
             }
-            if !self.pieces[i].heat_blocked && hot(w, &self.pieces[i]) {
+            // (A heap of more than `APART` leaves tries every `APART_EVERY` ticks: see `shed`.)
+            let big = self.pieces[i].cells.len() > APART && foliage(&self.pieces[i]);
+            if !self.pieces[i].heat_blocked && (!big || w.tick % APART_EVERY == 0) && hot(w, &self.pieces[i]) {
                 let map = self.pieces[i].asleep.as_ref().unwrap().map.clone();
                 self.forget_chain(&map);
                 self.heat_snaps += 1;
@@ -1687,13 +1836,13 @@ impl Bodies {
             // column, 0.6 rad/s at 2.5 Hz, its centre within 8 mm and its
             // turn within 3 degrees peak to peak). Kept within ROCK_M and
             // ROCK_TURN of where it was for ROCK_TICKS, it counts as still;
-            // anything else (pushed past friction included) starts the count
-            // again from where it is.
+            // anything else starts the count again from where it is. (One pushed past
+            // friction takes `PUSHED_TICKS`.)
             let (com, rot) = (b.center_of_mass(), *b.rotation());
-            let rocking = if pushed[i] { p.rock = Some((0, com, rot)); false } else { match p.rock {
-                Some((n, c, r)) if (com - c).length() <= ROCK_M && r.angle_between(rot) <= ROCK_TURN => { p.rock = Some((n + 1, c, r)); n + 1 >= ROCK_TICKS }
+            let rocking = match p.rock {
+                Some((n, c, r)) if (com - c).length() <= ROCK_M && r.angle_between(rot) <= ROCK_TURN => { p.rock = Some((n + 1, c, r)); n + 1 >= if pushed[i] { PUSHED_TICKS } else { ROCK_TICKS } }
                 _ => { p.rock = Some((0, com, rot)); false }
-            } };
+            };
             p.still = if moving && !rocking { 0 } else { p.still + 1 };
             // (It moves after all: that wait is over, and has cost it one of its turns.)
             if p.still == 0 && !pushed[i] && p.stays > 0 { p.stays = 0; p.tips += 1 }
@@ -1942,9 +2091,10 @@ impl Bodies {
     fn settle(&mut self, w: &mut World, books: &mut Books, mut p: Piece) -> Option<Piece> {
         let b = self.physics.bodies[p.handle].clone();
         let pose = *b.position();
-        // Its centre of mass past a side: it has left the box.
+        // Its centre of mass past a side: it has left the box. (Not a few leaves of a heap that
+        // hasn't.)
         let com = b.center_of_mass();
-        if com.x < 0.0 || com.y < 0.0 || com.x > w.nx as f32 * CELL_M || com.y > w.ny as f32 * CELL_M {
+        if self.shedding.is_none() && (com.x < 0.0 || com.y < 0.0 || com.x > w.nx as f32 * CELL_M || com.y > w.ny as f32 * CELL_M) {
             self.leave(w, books, p);
             return None;
         }
@@ -1981,7 +2131,9 @@ impl Bodies {
             let s = (CELL_M as f64 * 1e6).round() as i64;
             // Its cells' own boxes where it lies (what of it is in a cell).
             let mine = piece_boxes(&pose, &p.cells, true);
-            for o in self.pieces.iter().filter(|o| !o.ready) {
+            // (Not the rest of a heap that sheds them, which lies off the grid's cells and so reaches
+            // into all those round it: its leaves and theirs give way to each other.)
+            for o in self.pieces.iter().filter(|o| !o.ready && self.shedding.as_ref().is_none_or(|s| s.0 != o.id)) {
                 let boxes = piece_boxes(self.physics.bodies[o.handle].position(), &o.cells, false);
                 let blo: [i64; 3] = core::array::from_fn(|a| boxes.iter().flat_map(|b| b.iter().map(move |q| q[a])).min().unwrap_or(0).div_euclid(s).max(lo[a]));
                 let bhi: [i64; 3] = core::array::from_fn(|a| boxes.iter().flat_map(|b| b.iter().map(move |q| q[a])).max().unwrap_or(0).div_euclid(s).min(hi[a]));
@@ -2105,10 +2257,40 @@ impl Bodies {
                 None => { over = true; break }
             }
         }
+        let near_moving = over && block.iter().any(|q0| { let q = [q0[0] + d[0], q0[1] + d[1], q0[2] + d[2]]; [[0i64, 0, 0], [0, 0, 1], [-1, 0, 0], [1, 0, 0], [0, -1, 0], [0, 1, 0]].iter().any(|o| moving.contains(&[q[0] + o[0], q[1] + o[1], q[2] + o[2]])) });
+        // Leaves and grass alight aren't one block: with no room for them as one they come
+        // apart, each cell to the nearest dry, free place with something under it. (Those that
+        // end up side by side hold together again, as any do.)
+        // (A big heap, a whole crown, sheds its lowest few at a time, so that the air they put
+        // out of their places spreads before the next: `shed`.)
+        let soft = foliage(&p);
+        let mut apart = false;
+        if let Some((_, to)) = &self.shedding {
+            (plan, over, apart) = (to.clone(), false, true);
+        } else if over && !near_moving && p.heated && burns && soft {
+            let dry = |q: [i64; 3]| free(q) && w.try_idx(q[0] as usize, q[1] as usize, q[2] as usize).is_some_and(|i| w.cells[i].water.0 == 0);
+            let leafy = |q: [i64; 3]| { let s = w.get(q[0] as usize, q[1] as usize, q[2] as usize).substance; s == GRASS || s == LEAVES };
+            let to = come_apart(&at, dims, &dry, &solid_at, &leafy);
+            if to.len() == p.cells.len() {
+                (over, apart) = (false, true);
+                plan = vec![[0; 3]; to.len()];
+                for (k, r) in to { plan[k] = r }
+            } else if !to.is_empty() {
+                let some = to.into_iter().collect();
+                return self.shed(w, books, p, &pose, &some);
+            } else {
+                p = match self.no_place(w, books, p, &pose, &at, &dry) { Ok(back) => return back, Err(p) => p };
+            }
+        }
+        // (One with something moving by it, a leaf of its own on the way down perhaps, sleeps
+        // on, and tries again.)
+        if over && near_moving && p.heated && burns && soft {
+            p.heated = false;
+            return Some(self.sleep_where_it_lies(w, books, p, &pose));
+        }
         if over {
             // Blocked by a piece still moving: wait for it. At rest among
             // things at rest that leave it no room: asleep where it lies.
-            let near_moving = block.iter().any(|q0| { let q = [q0[0] + d[0], q0[1] + d[1], q0[2] + d[2]]; [[0i64, 0, 0], [0, 0, 1], [-1, 0, 0], [1, 0, 0], [0, -1, 0], [0, 1, 0]].iter().any(|o| moving.contains(&[q[0] + o[0], q[1] + o[1], q[2] + o[2]])) });
             if !near_moving {
                 // A hot one with something to burn, lying in grass or fallen leaves: they are
                 // pushed out of its place, and it tries once more.
@@ -2154,6 +2336,11 @@ impl Bodies {
         // Placed resting on nothing (squared up over a gap it was wedged
         // in): it can't go into the grid here; asleep where it lies.
         if !placed.iter().any(|(q, _)| q[2] == 0 || (!spots_all.contains(&[q[0], q[1], q[2] - 1]) && (solid_at([q[0] as i64, q[1] as i64, q[2] as i64 - 1]) || others.contains(&[q[0] as i64, q[1] as i64, q[2] as i64 - 1])))) {
+            // (Leaves alight fall instead.)
+            if p.heated && burns && soft {
+                let dry = |q: [i64; 3]| free(q) && w.try_idx(q[0] as usize, q[1] as usize, q[2] as usize).is_some_and(|i| w.cells[i].water.0 == 0);
+                p = match self.no_place(w, books, p, &pose, &at, &dry) { Ok(back) => return back, Err(p) => p };
+            }
             return Some(self.unfit_or_wake(w, books, p, &pose));
         }
         // A cell of the piece with none of the piece beside it (it lands
@@ -2184,15 +2371,21 @@ impl Bodies {
         // `DISPLACE_REACH` cells, the piece can't go in here: asleep where
         // it lies.
         let spots_now: std::collections::BTreeSet<[usize; 3]> = placed.iter().map(|(q, _)| *q).collect();
-        let Some((moves, gas_moves)) = displace(w, &placed.iter().enumerate().map(|(k, (q, _))| (*q, p.cells[k].1)).collect::<Vec<_>>(), &taken, &spots_now) else { return Some(self.unfit_or_wake(w, books, p, &pose)) };
+        // (Air put out by leaves a heap sheds may go where the rest of the heap still lies: it
+        // lies in air.)
+        if let Some(rest) = self.shedding.as_ref().and_then(|s| self.pieces.iter().find(|o| o.id == s.0)) {
+            for q in &rest.asleep.as_ref().expect("the rest lies there").map { if !spots_now.contains(q) { taken.remove(q); } }
+        }
+        let Some((moves, gas_moves)) = displace(w, &placed.iter().enumerate().map(|(k, (q, _))| (*q, p.cells[k].1)).collect::<Vec<_>>(), &taken, &spots_now, apart) else { return Some(self.unfit_or_wake(w, books, p, &pose)) };
         // Counted only once the piece really goes into the grid here.
         if over { self.forced += 1 }
+        if apart { self.came_apart += 1 }
         self.water_displaced += moves.iter().map(|m| m.iter().map(|d| d.1).sum::<i64>()).sum::<i64>();
         // Cells not in their own place.
         for (k, (q, _)) in placed.iter().enumerate() {
             let own = raw[k];
             let d = (q[2] as i64 - own[2]).unsigned_abs() + (q[0] as i64 - own[0]).unsigned_abs() + (q[1] as i64 - own[1]).unsigned_abs();
-            if d > 0 {
+            if d > 0 && !apart {
                 self.displaced += 1;
                 self.max_displace = self.max_displace.max(d);
             }
@@ -2423,7 +2616,7 @@ const DISPLACE_REACH: usize = 4;
 /// gravity, as no move of open water is today. If water's potential energy
 /// is ever booked for open-water moves, this walk must change in the same
 /// commit.
-fn displace(w: &World, at: &[([usize; 3], Cell)], taken: &std::collections::BTreeSet<[usize; 3]>, spots: &std::collections::BTreeSet<[usize; 3]>) -> Option<(Vec<Vec<([usize; 3], i64)>>, Vec<([usize; 3], Vec<([usize; 3], i64)>)>)> {
+fn displace(w: &World, at: &[([usize; 3], Cell)], taken: &std::collections::BTreeSet<[usize; 3]>, spots: &std::collections::BTreeSet<[usize; 3]>, wide: bool) -> Option<(Vec<Vec<([usize; 3], i64)>>, Vec<([usize; 3], Vec<([usize; 3], i64)>)>)> {
     let mut added: std::collections::BTreeMap<[usize; 3], i64> = Default::default();
     let mut out = Vec::with_capacity(at.len());
     let open = |r: [usize; 3]| { let c = w.get(r[0], r[1], r[2]); c.substance == NONE && c.solid_mass().0 == 0 && !taken.contains(&r) && !spots.contains(&r) };
@@ -2511,7 +2704,9 @@ fn displace(w: &World, at: &[([usize; 3], Cell)], taken: &std::collections::BTre
         let mut excess = (c.gas_mass().0 + there.gas_mass().0 - keep).max(0);
         if excess == 0 { continue }
         let mut moves: Vec<([usize; 3], i64)> = Vec::new();
-        for times in [1i128, 2, i128::MAX] {
+        // (`wide`, of a heap whose cells go in one by one, many at once: up to a tenth more than
+        // the open air's density before that.)
+        for times in [1_000i128, if wide { 1_100 } else { 2_000 }, 2_000, i128::MAX] {
             let mut seen = std::collections::BTreeSet::from([*q]);
             let mut front = vec![*q];
             for _ in 0..DISPLACE_REACH {
@@ -2524,7 +2719,7 @@ fn displace(w: &World, at: &[([usize; 3], Cell)], taken: &std::collections::BTre
                         let t = t.map(|v| v as usize);
                         if !seen.insert(t) || !open(t) { continue }
                         let have = w.get(t[0], t[1], t[2]).gas_mass().0 + gas_added.get(&t).copied().unwrap_or(0);
-                        let most = if times == i128::MAX { i64::MAX } else { (times * bg * room_ml(t, water_of(t, &added)).max(0) as i128 / CELL_VOLUME_ML as i128) as i64 };
+                        let most = if times == i128::MAX { i64::MAX } else { (times * bg * room_ml(t, water_of(t, &added)).max(0) as i128 / CELL_VOLUME_ML as i128 / 1_000) as i64 };
                         let take = (most.saturating_sub(have)).clamp(0, excess);
                         if take > 0 {
                             match moves.iter_mut().find(|m| m.0 == t) { Some(m) => m.1 += take, None => moves.push((t, take)) }
@@ -2864,6 +3059,45 @@ fn piece_boxes(pose: &Pose, piece: &[([i32; 3], Cell)], cells: bool) -> Vec<[cra
     piece.iter().map(|(o, _)| core::array::from_fn(|k| um(*pose * Vector::new(inset + (o[0] as f32 + (k & 1) as f32) * size[0], inset + (o[1] as f32 + ((k >> 1) & 1) as f32) * size[1], (o[2] as f32 + ((k >> 2) & 1) as f32) * size[2])))).collect()
 }
 
+/// Where the cells of a loose heap lying at `at` (their middles, in cells) go one by one, the
+/// lowest first, `APART` of them at the most: each to the nearest `free` place with something
+/// under it where no other of them lies, down first, no more than `APART_REACH` steps away and
+/// through nothing solid but other leaves and grass. Which, and where; without those that have
+/// nowhere.
+fn come_apart(at: &[[f32; 3]], dims: [i64; 3], free: &dyn Fn([i64; 3]) -> bool, solid: &dyn Fn([i64; 3]) -> bool, foliage: &dyn Fn([i64; 3]) -> bool) -> Vec<(usize, [i64; 3])> {
+    // (One past the box's side starts at it.)
+    let from: Vec<[i64; 3]> = at.iter().map(|a| core::array::from_fn(|i| (a[i].floor() as i64).clamp(0, dims[i] - 1))).collect();
+    let inside = |q: [i64; 3]| (0..3).all(|i| (0..dims[i]).contains(&q[i]));
+    let mut order: Vec<usize> = (0..at.len()).collect();
+    order.sort_by_key(|&k| (from[k][2], from[k], k));
+    // (Where the others still lie when the lowest have gone.)
+    let mut lie = std::collections::BTreeMap::<[i64; 3], usize>::new();
+    for q in &from { *lie.entry(*q).or_default() += 1 }
+    let (mut to, mut used) = (Vec::new(), std::collections::BTreeSet::new());
+    for k in order {
+        if to.len() == APART { break }
+        let (mut seen, mut front) = (std::collections::BTreeSet::from([from[k]]), vec![from[k]]);
+        let stands = |r: [i64; 3]| free(r) && !used.contains(&r) && lie.get(&r).is_none_or(|n| r == from[k] && *n == 1) && { let u = [r[0], r[1], r[2] - 1]; r[2] == 0 || solid(u) || used.contains(&u) };
+        let mut found = stands(from[k]).then_some(from[k]);
+        for _ in 0..APART_REACH {
+            if found.is_some() { break }
+            let mut next = Vec::new();
+            for f in &front { for o in [[0i64, 0, -1], [-1, 0, 0], [1, 0, 0], [0, -1, 0], [0, 1, 0], [0, 0, 1]] {
+                let r = [f[0] + o[0], f[1] + o[1], f[2] + o[2]];
+                if !inside(r) || solid(r) && !foliage(r) || !seen.insert(r) { continue }
+                if found.is_none() && stands(r) { found = Some(r) }
+                next.push(r);
+            }}
+            front = next;
+        }
+        let Some(r) = found else { continue };
+        used.insert(r);
+        to.push((k, r));
+        if let Some(n) = lie.get_mut(&from[k]) { *n -= 1 }
+    }
+    to
+}
+
 /// The deepest any of boxes `a` is in any of boxes `b` (exact).
 fn depth_among(a: &[[crate::support::P3; 8]], b: &[[crate::support::P3; 8]]) -> crate::support::Depth {
     // (Boxes whose extents don't meet are not in each other: the quick look first.)
@@ -3070,6 +3304,9 @@ fn square_move_um(pose: &Pose, cells: &[([i32; 3], Cell)], block: &[[i64; 3]], q
     }
     worst
 }
+
+/// Whether a piece is nothing but leaves and grass.
+fn foliage(p: &Piece) -> bool { p.cells.iter().all(|(_, c)| c.substance == GRASS || c.substance == LEAVES) }
 
 /// Whether a sleeping piece, or what it touches, is hot enough to burn:
 /// one of its cells at ignition (its surface), or lit or flaming; or a lit
