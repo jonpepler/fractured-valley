@@ -569,9 +569,12 @@ fn main() {
     let climbs = reel.segs.iter().any(|s| s.mv == Move::Climb);
     let sky = sky_of(&sky_name);
     let mut sim = Sim::new(world(climbs.then(|| reel.wall_at())), sky);
+    // Settled, as the films' views are: a view each tick for 40 ticks (a
+    // first view alone once drew at a tenth of its light, and a look was
+    // chosen from it).
     let mut viewer = Viewer::new();
-    for _ in 0..10 { sim.step() }
-    let view = viewer.view_sim(&sim);
+    let mut view = viewer.view_sim(&sim);
+    for _ in 0..40 { sim.step(); view = viewer.view_sim(&sim) }
 
     // Panels: native size × scale, a label strip over each; a title bar.
     let (pw, ph) = (k.panel.0 * scale, k.panel.1 * scale);
@@ -603,8 +606,9 @@ fn main() {
     // still is), not adapted back up to daylight brightness.
     if sky_name == "dusk" {
         let mut day = Sim::new(world(climbs.then(|| reel.wall_at())), sky_of("clear"));
-        for _ in 0..10 { day.step() }
-        let day_view = Viewer::new().view_sim(&day);
+        let mut day_viewer = Viewer::new();
+        let mut day_view = day_viewer.view_sim(&day);
+        for _ in 0..40 { day.step(); day_view = day_viewer.view_sim(&day) }
         renderer.set_sky(&day.sky);
         renderer.exposure.sky_w_m2 = Some((day.sky.sun_w_m2 + day.sky.sky_w_m2) as f32);
         let cam = Camera { centre: [reel.at(0.0).0.at[0] as i32, reel.at(0.0).0.at[1] as i32, GROUND as i32], scale };

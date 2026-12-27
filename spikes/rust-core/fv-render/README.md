@@ -76,3 +76,32 @@ the ROLO reflectance. A real full moon gives 0.1–0.3 lux.
 Grass cells record no moonlight yet. Each cell takes its loss in whole µJ,
 and the grass's share rounds to 0, so the moonlight lands in the soil
 underneath. That is the engine's to fix. The renderer doesn't paint over it.
+
+## What the tone curve must do (targets, 27 Dec 2026)
+
+Every picture is now drawn at its true light: a one-shot view used to show
+everything at 0.4 of its light by night and 0.1 by day (a first view's
+averages rising from nothing, times the flicker's ×4 cap). The curve that
+shows that light has these targets, each with a test, and starts once the
+engine's two daylight changes (light lost in the air, sky through the
+sides) are in:
+
+- **A firelit pool keeps its hue.** Its middle may roll off bright but not to
+  white: blue no more than 0.6 of red
+  (`a_campfires_ground_pool_holds_its_warm_hue_and_does_not_clip_to_white`).
+- **A person stands out as well by moonlight as by day.** At least 0.95 of the
+  day's figure-to-ground ratio
+  (`a_person_in_the_open_reads_under_the_moon_as_the_ground_does`). Today
+  the day ratio sits in the curve's shoulder, and the night eye no longer
+  flattens its curve, so the moonlit ratio falls.
+- **Night contrast in grass is no larger than by day.** Light and dark grass by
+  moonlight differ by no larger a ratio than in sunlight (an eye sees less
+  contrast at night, not more).
+- **The white end.** A white surface in full sun shows at about 235–240, others
+  within a couple of levels.
+- **One scene, one hue, whatever the scale.** The night tint and the sun-share
+  colour go by absolute light (W/m²), so the same scene drawn at a tenth of
+  its light turned cool and blue-grey (the round-5 dusk reels at an 8.5°
+  sun). They should follow what the eye is adapted to and how much light
+  there truly is, once, in the one eye the twilight exposure work builds;
+  moonlit ground is rod-lit, grey, whatever the eye beside a fire is doing.

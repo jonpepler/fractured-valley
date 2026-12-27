@@ -149,7 +149,12 @@ impl Viewer {
     /// Build a snapshot of the world and the light it made this tick.
     pub fn view(&mut self, w: &World, light: &Light) -> View {
         let n = w.nx * w.ny * w.nz;
-        if self.light.len() != n { self.light = vec![[0.0; 3]; n]; self.sky = vec![[0.0; 3]; n]; self.air.clear(); self.emitted = 0.0 }
+        // A first view has no averages to blend into: it takes this tick's
+        // light whole, and doesn't flicker. (It drew everything at a tenth,
+        // times the ×4 cap of an emission average rising from nothing:
+        // every one-shot picture at 0.4 of its light.)
+        let first = self.light.len() != n;
+        if first { self.light = vec![[0.0; 3]; n]; self.sky = vec![[0.0; 3]; n]; self.air.clear(); self.emitted = 0.0 }
         // µJ per tick on one face → W/m²: ×10⁻⁶ / 0.05 s / face (0.002 at 10 cm)
         const TO_W_M2: f32 = 2e-5 * 1e6 / crate::substance::FACE_MM2 as f32;
         // µJ per tick → W: ×10⁻⁶ / 0.05 s = ×2×10⁻⁵
@@ -158,7 +163,7 @@ impl Viewer {
         // The field is exact: no smoothing. Packets: average, then scale by
         // this tick's emission against the average (at most ×4 either way).
         let exact = light.field.is_some();
-        let b = if exact { 1.0 } else { self.blend };
+        let b = if exact || first { 1.0 } else { self.blend };
         let now: f32 = light.glow.iter().map(|g| (g[0] + g[1] + g[2]) as f32 * TO_W).sum();
         self.emitted += (now - self.emitted) * b;
         let flicker = if exact || self.emitted <= 0.0 { 1.0 } else { (now / self.emitted).clamp(0.25, 4.0) };

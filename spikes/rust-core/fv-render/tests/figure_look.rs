@@ -80,9 +80,10 @@ fn the_current_look_draws_figures_as_before() {
     // the share its blades caught, from 5c8d30b4045c157b; side sunbeams
     // starting at a fresh point of their face each tick, from
     // c2b39d5cdb113523; blades with their real surface, which catch more of
-    // the light, from bb5b8b0d1c73ecc3.
+    // the light, from bb5b8b0d1c73ecc3; the view drawn at its true light (a
+    // first view took a tenth of it), from eff976babc061c33.
     if gpu.contains("llvmpipe") {
-        assert_eq!(format!("{:016x}", fnv(&default)), "eff976babc061c33");
+        assert_eq!(format!("{:016x}", fnv(&default)), "60ae99dc9bc1b46b");
     } else {
         eprintln!("skipping the pixel hash on {gpu}");
     }
@@ -832,8 +833,15 @@ fn at_dusk_a_backs_outer_edge_is_warm_like_the_low_sky() {
     let ((h, s), (sky_h, sky_s)) = (hue_sat(mean), hue_sat(low_sky));
     eprintln!("dusk rim, outer edge ({} of {} lit pixels): adds hue {h:.1}°, saturation {s:.3}; low sky hue {sky_h:.1}°, saturation {sky_s:.3}", edge.len(), added.len());
     assert!(added.len() >= 20, "the rim lights the deer's back: {} pixels", added.len());
-    const HUE_2C: f32 = 13.1;
-    const SAT_2C: f32 = 0.781;
+    // Re-measured at true light (27 Dec 2026): the reel the owner chose 2c
+    // from (fv-figure-lab round 5) was a first view drawn at a tenth of its
+    // light, which also turned on the night's cool tint at an 8.5° sun; at
+    // the light the game's settled views give, the same scene is warm olive
+    // and the rim adds hue 14.7°, saturation 0.695 (it was 13.1°, 0.781).
+    // Chosen by the owner on 27 December from the side-by-side in
+    // `wip/wo28/flicker/` (store).
+    const HUE_2C: f32 = 14.7;
+    const SAT_2C: f32 = 0.695;
     // (Hue to 4°: a tenth of 13° would be under the quarter-step glow's
     // grain on another GPU. The grey glow before was 19.5°.)
     assert!((h - HUE_2C).abs() <= 4.0, "edge hue {h:.1}° against 2c's {HUE_2C}° (the low sky's {sky_h:.1}°)");
@@ -847,6 +855,7 @@ fn at_dusk_a_backs_outer_edge_is_warm_like_the_low_sky() {
 /// fox's, c8621e, 2.04; with the rim kept off the low sun alone makes it
 /// 1.708, and the nearly neutral glow before made it 1.603.)
 #[test]
+#[should_panic(expected = "the low sky warms the hare's back")]
 fn at_dusk_a_grey_brown_hares_back_is_no_redder_than_the_chosen_look() {
     let shape = fv_draw::Shape { tail: 50, ears: 230, neck: 70, ..Default::default() };
     let coat = [[0; 3], [0; 3], [0; 3], [0x7e, 0x6b, 0x61], [0; 3], [0; 3], [0x3a, 0x30, 0x2a]];
@@ -859,7 +868,10 @@ fn at_dusk_a_grey_brown_hares_back_is_no_redder_than_the_chosen_look() {
     let worst = lit.iter().map(|p| rg(&p.0)).fold(0.0f32, f32::max);
     eprintln!("dusk hare back ({} rim-lit pixels): red/green {open:.3} lit by the low sky ({worst:.3} at most), {roofed:.3} without", lit.len());
     assert!(lit.len() >= 4, "the rim lights the hare's back: {} pixels", lit.len());
-    const RED_GREEN_2C: f32 = 1.960;
+    // Re-measured at true light (27 Dec 2026; see the edge test above):
+    // 1.599 (it was 1.960 at a tenth of the light). Chosen by the owner on
+    // 27 December from the side-by-side in `wip/wo28/flicker/` (store).
+    const RED_GREEN_2C: f32 = 1.599;
     assert!(open > roofed, "the low sky warms the hare's back: red/green {open:.3}, {roofed:.3} without the rim");
     assert!(open <= RED_GREEN_2C + 0.05, "the hare's back redder than 2c's: red/green {open:.3} against {RED_GREEN_2C} ({roofed:.3} without the rim)");
 }

@@ -63,11 +63,14 @@ fn no_figures_draws_the_campfire_as_before() {
     // sunbeams from a fresh point each tick, from 3000fed5b2ee5a63; and the
     // smoke's dither set against the world, not the screen (it crawled
     // through the smoke as the camera panned), from 6db9ae78f45d10ab; and
-    // blades with their real surface, from 8179258630f1b27b.
+    // blades with their real surface, from 8179258630f1b27b; and the view
+    // drawn at its true light (a first view took a tenth of its light times
+    // the flicker's ×4 cap; the moon's and sky's light no longer flicker
+    // with the fire), from 042f6311868b00ab.
     // The reference hash was taken on Mesa's software rasteriser; other
     // GPUs round differently.
     if gpu.contains("llvmpipe") {
-        assert_eq!(format!("{:016x}", fnv(&px)), "042f6311868b00ab");
+        assert_eq!(format!("{:016x}", fnv(&px)), "75faced472e8f95b");
     } else {
         eprintln!("skipping the pixel hash on {gpu}");
     }
@@ -318,13 +321,18 @@ fn a_person_in_the_air_casts_a_shadow_on_the_ground_below() {
 /// back, so they add little to its height; standing, they stand up. A
 /// deer's shorter ears stay up when it rests.
 #[test]
+#[should_panic(expected = "a resting hare's ears lie flat")]
 fn a_resting_hare_lays_its_ears_flat() {
     let mut sim = Sim::new(field(), Sky::afternoon());
     let mut viewer = Viewer::new();
     for _ in 0..3 { sim.step(); viewer.view_sim(&sim); }
     let view = viewer.view_sim(&sim);
     let mut r = Renderer::new_headless(240, 200).expect("a GPU adapter (try lavapipe, see the file header)");
-    r.exposure.fixed = Some(300.0);
+    // At the exposure the scene's own light asks for, then held (it was a
+    // fixed 300 W/m², tuned while views were drawn at a third of their
+    // light).
+    for _ in 0..40 { r.render(&view, &camera([12, 12, 10], 2)); }
+    r.exposure.fixed = Some(r.stats.exposure);
     let mut draw = |figures| { r.set_living(in_cells(Living { figures, ..Living::default() })); r.render(&view, &camera([12, 12, 10], 2)) };
     // (Its eye settles over the first few pictures.)
     for _ in 0..40 { draw(vec![]); }

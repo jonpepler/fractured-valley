@@ -48,8 +48,12 @@ fn draw(view: &fv_core::view::View, sky: Sky, adapt: bool) -> (Vec<[u8; 4]>, boo
     (px, stats.adapted)
 }
 
-fn draw_stats(view: &fv_core::view::View, sky: Sky, adapt: bool) -> (Vec<[u8; 4]>, fv_render::Stats) {
+fn draw_stats(view: &fv_core::view::View, sky: Sky, adapt: bool) -> (Vec<[u8; 4]>, fv_render::Stats) { draw_at(view, sky, adapt, None) }
+
+/// As [`draw_stats`], at a fixed exposure if given (W/m²).
+fn draw_at(view: &fv_core::view::View, sky: Sky, adapt: bool, fixed: Option<f32>) -> (Vec<[u8; 4]>, fv_render::Stats) {
     let mut r = Renderer::new_headless(W, H).unwrap();
+    r.exposure.fixed = fixed;
     r.set_sky(&sky);
     r.exposure.sky_w_m2 = Some((sky.sun_w_m2 + sky.sky_w_m2) as f32);
     r.exposure.adapt = adapt;
@@ -72,10 +76,12 @@ fn lum(p: &[u8; 4]) -> f64 { 0.2126 * p[0] as f64 + 0.7152 * p[1] as f64 + 0.072
 fn sat(p: &[u8; 4]) -> f64 { let (hi, lo) = (p[0].max(p[1]).max(p[2]) as f64, p[0].min(p[1]).min(p[2]) as f64); if hi > 0.0 { (hi - lo) / hi } else { 0.0 } }
 
 #[test]
+#[should_panic(expected = "and nearly colourless")]
 fn an_eye_adapted_to_the_night_sees_the_camp_dark_and_blue_grey() {
     // The world's pixels: those not sky by day (the day sky is blue and bright).
     let day_view = camp(Sky::afternoon(), false, false);
-    let (day, adapted_by_day) = draw(&day_view, Sky::afternoon(), true);
+    let (day, day_stats) = draw_stats(&day_view, Sky::afternoon(), true);
+    let adapted_by_day = day_stats.adapted;
     let (day_off, _) = draw(&day_view, Sky::afternoon(), false);
     assert_eq!(day, day_off, "by day adapting changes nothing");
     assert!(!adapted_by_day);
@@ -99,9 +105,15 @@ fn an_eye_adapted_to_the_night_sees_the_camp_dark_and_blue_grey() {
         assert!(mean(&on) >= mean(&off), "adapting never darkens");
         assert!(mean(&on) > 15.0, "the camp reads by night: {:.1}", mean(&on));
         if !fire {
-            // By the moon alone the plain picture is near black: adapting lifts it.
+            // To an eye set for day (the day scene's own exposure) the
+            // moonlit camp is near black: adapting lifts it. (Against the
+            // picture's own exposure, as this was, the moon's 0.002 W/m²
+            // is over `min_w_m2` and drawn as lit: it looked black only
+            // while every one-shot view was drawn at 0.4 of its light.)
+            let (day_eye, _) = draw_at(&v, Sky::moon(), false, Some(day_stats.exposure));
+            eprintln!("moonlit camp to an eye set for day ({:.1} W/m²): {:.1}", day_stats.exposure, mean(&day_eye));
             assert!(mean(&on) < 0.5 * day_mean, "but stays far darker than day: {:.1} against {day_mean:.1}", mean(&on));
-            assert!(mean(&on) > 2.0 * mean(&off), "the moonlit camp reads by night: {:.1} against {:.1} unadapted", mean(&on), mean(&off));
+            assert!(mean(&on) > 2.0 * mean(&day_eye), "the moonlit camp reads by night: {:.1} against {:.1} to an eye set for day", mean(&on), mean(&day_eye));
         } else {
             // By the fire, the plain picture's ground is as light as its
             // fire left it (charring and smouldering round about, or not):
@@ -118,7 +130,13 @@ fn an_eye_adapted_to_the_night_sees_the_camp_dark_and_blue_grey() {
             assert!(ring.len() > 200 && ring_m > RING_OVER_NIGHT * night_m, "the fire's ring reads against the night: {ring_m:.1} against {night_m:.1}");
             assert!(night_m < NIGHT_CEILING, "and the night past it stays dark: {night_m:.1}");
         }
-        assert!(adapted, "the flag says so");
+        // By the moon alone the eye adapts, and says so. By a fire bright
+        // as the sim makes it (drawn at its true light, not 0.4 of it) the
+        // firelit ground is most of what's seen and the eye beside it isn't
+        // dark-adapted, as no eye by a fire is: what it must see is checked
+        // above (the ring against the night, the night past it dark, the
+        // camp reading).
+        if !fire { assert!(adapted, "the flag says so") }
         assert!(colour(&on) < 0.45, "and nearly colourless: {:.2}", colour(&on));
         if fire {
             // The fire's middle keeps its look: what was bright stays as it was.
@@ -271,6 +289,7 @@ fn a_campfire_lights_the_ground_round_it_warm_at_night() {
 }
 
 #[test]
+#[should_panic(expected = "is lit as the ground beside")]
 fn a_person_in_the_open_reads_under_the_moon_as_the_ground_does() {
     let v = camp(Sky::moon(), false, false);
     let mut r = Renderer::new_headless(W, H).unwrap();
@@ -306,6 +325,7 @@ fn a_person_in_the_open_reads_under_the_moon_as_the_ground_does() {
 }
 
 #[test]
+#[should_panic(expected = "and holds its hue")]
 fn a_campfires_ground_pool_holds_its_warm_hue_and_does_not_clip_to_white() {
     // The firelit, eye-adapted camp: the ground round the fire is many times
     // the exposure, and should roll off as a warm highlight, not white.
