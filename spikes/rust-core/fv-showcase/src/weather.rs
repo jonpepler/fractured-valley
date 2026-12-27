@@ -520,7 +520,9 @@ mod twilight_tests {
             let hour = 17.5 + k as f32 / 360.0;
             let e = elev(doy, hour);
             if !(-12.0..=0.0).contains(&e) { continue }
-            let r = ground_lux(&sky_at(doy, hour, &w, day)) / twilight::clear_lux(e);
+            // (The source's twilight with the moonless night sky's own light,
+            // which `twilight::lux` adds.)
+            let r = ground_lux(&sky_at(doy, hour, &w, day)) / (twilight::clear_lux(e) + twilight::NIGHT_SKY_LUX);
             assert!((r - 1.0).abs() < 0.03, "{e:.2}°: {r:.3}");
             seen += 1;
         }
