@@ -338,6 +338,13 @@ pub struct Valley {
     sweep_n: usize,
     blend_from: f32,
     settle: f32,
+    /// Whether the sweep under way (or the last) began with the sun over
+    /// 10° from where the last began ([`JUMP_COS`]: a jump of the clock or
+    /// a new sky): its traces are drawn at once, not faded in.
+    jumped: bool,
+    /// Films: every sweep finished before each view, drawn at once
+    /// ([`Valley::set_film`]). Off in the game.
+    film: bool,
     /// Aiming ahead: how fast the way toward the sun turns (per tick, as
     /// the sky has gone), from where and when it was last seen; how many
     /// ticks the last sweep took, and when this one began (none: none
@@ -468,7 +475,7 @@ impl Valley {
             nb, detail: DETAIL_10CM, level: vec![UNKNOWN; bricks], looks: RefCell::new(vec![None; bricks]), span, top,
             todo: (0..(nb[0] * nb[1]) as u32).collect(), focus, sorted_for: [i32::MIN; 2], resident: Vec::new(), marked: Vec::new(), sig: HashMap::new(),
             src, slot: vec![u32::MAX; bricks], was_res: vec![false; bricks], codes: RefCell::new(vec![None; bricks]), drawn: HashMap::new(), dirty: BTreeSet::new(), changed: BTreeSet::new(), reset: true,
-            light: quiet_light(&sky), sky, shadows: Vec::new(), shadows_for: [i32::MIN; 2], swept: { let l = quiet_light(&sky); [if l.to_sun[2] > -0.17 { toward(l.to_sun) } else { [0.0; 3] }, if l.has_moon() { toward(l.to_moon) } else { [0.0, 0.0, 1.0] }] }, pending: Vec::new(), water, budget_ms: 12.0, took_ms: [0.0; 3], step_ms: 0.0, sweeps: 0, traced: HashMap::new(), sweep_n: 0, blend_from: 1.0, settle: 1.0, sun_rate: [0.0; 3], sun_seen: ([0.0; 3], 0), sweep_ticks: 0, sweep_began: None, draws: 0,
+            light: quiet_light(&sky), sky, shadows: Vec::new(), shadows_for: [i32::MIN; 2], swept: { let l = quiet_light(&sky); [if l.to_sun[2] > -0.17 { toward(l.to_sun) } else { [0.0; 3] }, if l.has_moon() { toward(l.to_moon) } else { [0.0, 0.0, 1.0] }] }, pending: Vec::new(), water, budget_ms: 12.0, took_ms: [0.0; 3], step_ms: 0.0, sweeps: 0, traced: HashMap::new(), sweep_n: 0, blend_from: 1.0, settle: 1.0, jumped: false, film: false, sun_rate: [0.0; 3], sun_seen: ([0.0; 3], 0), sweep_ticks: 0, sweep_began: None, draws: 0,
             screen: None, shown: vec![true; nb[0] * nb[1]], drawn_at: vec![0; bricks], later: BTreeSet::new(), pass: PASS,
         }
     }
@@ -1036,14 +1043,24 @@ impl Valley {
     /// of the one before, so the whole field turns together and no front
     /// crosses it; once none runs, it eases to the latest over
     /// [`SETTLE_VIEWS`] views (so a paused game settles to its last sweep).
+    /// A jump of the clock or a new sky (the sun over 10° from where the
+    /// last sweep began) isn't faded: its sweep draws each trace as it
+    /// comes. Films ([`Valley::set_film`]) draw the latest, all done.
     pub fn far_blend(&self) -> [f32; 2] {
         let odd = |k: u32| if k % 2 == 1 { 2.0 } else { 1.0 };
+        if self.film || (self.jumped && !self.shadows.is_empty()) { return [0.0, 0.0] }
         // (A sweep just done: its drawing still the one before's, until the
         // next view starts another or eases on.)
         if self.shadows.is_empty() { return [if self.sweep_began.is_some() { 0.0 } else { self.settle }, odd(self.sweeps + 1)] }
         let done = 1.0 - self.shadows.len() as f32 / self.sweep_n.max(1) as f32;
         [self.blend_from + (1.0 - self.blend_from) * done, odd(self.sweeps)]
     }
+
+    /// For films, which don't run live: each view first finishes every
+    /// sweep (and all other drawing), and the far land is drawn with the
+    /// latest traces, so near and far agree in every frame. Off in the
+    /// game (a view there has a time budget).
+    pub fn set_film(&mut self, on: bool) { self.film = on }
 
     /// Whether a drawn brick's latest trace is an odd sweep's (for
     /// `fv_draw::far_light::Shares::odd`).
@@ -1138,6 +1155,7 @@ impl Valley {
         let now = [self.sun_toward(), if self.light.has_moon() { toward(self.light.to_moon) } else { [0.0, 0.0, 1.0] }];
         let moved = |k: usize| now[k] != self.swept[k] && now[k].iter().zip(&self.swept[k]).map(|(a, b)| a * b).sum::<f32>() < SWEEP_COS;
         if moved(0) || moved(1) {
+            self.jumped = now[0].iter().zip(&self.swept[0]).map(|(a, b)| a * b).sum::<f32>() < JUMP_COS;
             self.swept = now;
             self.sweeps += 1;
             self.sweep_began = Some(tick);
@@ -1222,7 +1240,8 @@ impl Valley {
         // (drawn at another detail, or new: none, all three the latest).
         // The first trace in a sweep moves them back one; another in the
         // same sweep (the brick changed) replaces the latest.
-        if let Some(o) = old.filter(|_| !moved) {
+        // (After a jump, none: its traces are drawn at once.)
+        if let Some(o) = old.filter(|_| !moved && !self.jumped) {
             let back = before.is_some_and(|(k, _)| k != self.sweeps);
             let mut i = 0;
             for x in &mut d {
@@ -1244,6 +1263,7 @@ impl Valley {
     pub fn view(&mut self, sim: &Sim) -> (View, Option<Patch>) {
         let t0 = crate::sandbox::now_ms();
         self.update(sim);
+        if self.film { while self.unsummarised() + self.shadows.len() > 0 { self.work_for(sim, f64::INFINITY) } }
         if self.shadows.is_empty() && self.sweep_began.is_none() { self.settle = (self.settle + 1.0 / SETTLE_VIEWS).min(1.0) }
         let t1 = crate::sandbox::now_ms();
         let w = &sim.world;

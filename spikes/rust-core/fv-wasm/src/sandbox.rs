@@ -813,6 +813,12 @@ impl Sandbox {
         if let Some(v) = self.valley.as_mut() { v.fill(&self.sim, ms) }
     }
 
+    /// Films only: each view finishes the valley's drawing and every sweep
+    /// of its shadows first, drawn at once (`Valley::set_film`).
+    pub fn set_film(&mut self, on: bool) {
+        if let Some(v) = self.valley.as_mut() { v.set_film(on) }
+    }
+
     /// The valley's last view's ms: updating the drawing, the refined
     /// cells, the haze.
     pub fn view_parts_ms(&self) -> Vec<f64> { self.valley.as_ref().map_or(vec![0.0; 3], |v| v.took_ms.to_vec()) }

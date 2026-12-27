@@ -10,6 +10,9 @@
 //! (e.g. "before") is drawn large in the bottom right. A line a frame on
 //! stderr says the sun's height and how far the far land's shadows trail
 //! it (WO28). `dusk_clip.sh` beside this renders and stacks the clips.
+//! The far land's shadows are drawn as a film draws them (every sweep done
+//! before each frame, `Sandbox::set_film`); `CLIP_LIVE=1` draws them as
+//! the game does, with the view's fill budget.
 //!
 //!   VK_ICD_FILENAMES=... cargo run --release -p fv-sandbox --example dusk_clip -- 8 -2 10 out.mp4
 use fv_core::rad::Sky;
@@ -49,6 +52,9 @@ fn main() {
     let views = (20.0 / fps).round().max(1.0) as u32;
     let fill_ms = std::env::var("FILL_MS").map_or(30.0 / 5.0, |s| s.parse().unwrap());
     let mut s = fv_wasm::sandbox::Sandbox::generated(40, 7).unwrap();
+    // A film: each view finishes every sweep of the far land's shadows
+    // first, so near and far agree in every frame (the game fades them in).
+    if std::env::var("CLIP_LIVE").is_err() { s.set_film(true) }
     let size = s.size();
     let (cx, cy) = (size[0] as i32 / 2, size[1] as i32 / 2);
     let gz = s.ground(cx, cy);

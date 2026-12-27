@@ -55,19 +55,28 @@ fn median(mut v: Vec<f32>) -> f32 { v.sort_by(|a, b| a.total_cmp(b)); if v.is_em
 /// Run the valley from `from` to `to` (hours, `to` may pass midnight) on a
 /// day `day_min` minutes long (one view per 50 ms tick), checking every
 /// view. Returns the worst view's median error.
-fn run(name: &str, from: f64, to: f64, day_min: f64) -> f32 {
+fn run(name: &str, from: f64, to: f64, day_min: f64) -> f32 { run_as(name, from, to, day_min, Drawing::Latest) }
+
+/// What [`run_as`] checks of each far block's sun share: its latest trace,
+/// or the share the screen draws (fading from one sweep's shadows to the
+/// next, [`valley::Valley::far_blend`]), in the game or as a film draws it
+/// ([`valley::Valley::set_film`]: every sweep done before each view).
+#[derive(Clone, Copy, PartialEq)]
+enum Drawing { Latest, Game, Film }
+
+fn run_as(name: &str, from: f64, to: f64, day_min: f64, how: Drawing) -> f32 {
     let (mut sim, mut v) = valley::build(20, 7);
     v.set_detail(DETAIL_40CM);
     v.budget_ms = 0.0;
+    v.set_film(how == Drawing::Film);
     sim.sky = sky_at(from);
     while v.unsummarised() > 0 { v.fill(&sim, 1e9) }
     // The screen's copy, from the patches.
-    let mut held: HashMap<u32, Vec<Drawn>> = HashMap::new();
-    let take = |p: Option<valley::Patch>, held: &mut HashMap<u32, Vec<Drawn>>| -> usize {
+    let mut held = Held::new();
+    let take = |p: Option<valley::Patch>, held: &mut Held| -> usize {
         let Some(p) = p else { return 0 };
-        if p.reset { held.clear() }
         let n = p.bricks.len();
-        for (b, _, ds) in p.bricks { if ds.is_empty() { held.remove(&b); } else { held.insert(b, ds); } }
+        hold(Some(p), held);
         n
     };
     take(v.view(&sim).1, &mut held);
@@ -96,12 +105,14 @@ fn run(name: &str, from: f64, to: f64, day_min: f64) -> f32 {
             fresh_dir = d;
         }
         let light = quiet_light(&sim.sky);
+        let blend = if how == Drawing::Latest { [0.0; 2] } else { v.far_blend() };
         let (mut h, mut f, mut err) = (Vec::new(), Vec::new(), Vec::new());
-        for (b, ds) in &held {
+        for (b, (odd, ds)) in &held {
             for x in ds {
                 if x.faces & OPEN_PZ == 0 { continue }
                 let Some(&(faces, sun, sky, moon)) = fresh.get(&(*b, x.l)) else { continue };
-                let now: f32 = drawn_light(&light, x).iter().sum();
+                let drawn = fv_draw::far_light::Shares { sun: x.sun, was: x.was, older: x.older, odd: *odd, ..Default::default() }.sun_drawn(blend);
+                let now: f32 = if how == Drawing::Latest { drawn_light(&light, x).iter().sum() } else { light.lit(far_faces(x.faces), drawn, share_of(x.sky), share_of(x.moon)).iter().sum() };
                 let want: f32 = light.lit(far_faces(faces), share_of(sun), share_of(sky), share_of(moon)).iter().sum();
                 h.push(now);
                 f.push(want);
@@ -129,6 +140,51 @@ fn run(name: &str, from: f64, to: f64, day_min: f64) -> f32 {
 fn far_ground_follows_the_sky_down_to_full_night() {
     // From the sun 12° up to 9° below, on a 1-hour day (24 times real time).
     run("sunset", 17.9, 20.6, 60.0);
+}
+
+/// As drawn in a film (every sweep done before each frame): the far land
+/// the screen shows keeps within the same 10 % of a fresh trace through
+/// the sunset, so it agrees with the refined land beside it.
+#[test]
+fn a_film_draws_the_far_ground_as_the_sky_is_down_to_full_night() {
+    run_as("sunset, a film", 17.9, 20.6, 60.0, Drawing::Film);
+}
+
+/// Known gap (wo28, 2027-01-05): in the game the screen fades each sweep's
+/// shadows in over the next (so no front crosses the land), and what it
+/// shows trails the latest traces by about a sweep and a half: through a
+/// dusk at 16×, its sun shares are further off a fresh trace than the
+/// traces themselves (by about half again or more). Wanted: no further.
+#[test]
+#[should_panic(expected = "trails the traces")]
+fn the_far_shadows_drawn_in_the_game_keep_up_with_the_traces() {
+    let (mut sim, mut v, mut held, bricks) = settled_valley(20.0);
+    // 16×, a view each 63 ms; ten views a sweep.
+    let step = 16.0 * 0.063 * 360.0 / (20.0 * 60.0);
+    let per_view = bricks.div_ceil(10).max(1);
+    let (mut e, mut views, mut fresh_at) = (20.0f64, 0usize, f64::MAX);
+    let mut fresh: HashMap<(u32, u16), u8> = HashMap::new();
+    let (mut drawn_off, mut latest_off) = (0.0f64, 0.0f64);
+    while e > 2.0 {
+        e -= step;
+        sim.sky = sun_at(e);
+        sim.world.tick += 1;
+        for _ in 0..per_view { v.fill(&sim, 0.0) }
+        hold(v.view(&sim).1, &mut held);
+        views += 1;
+        if views < 40 { continue }
+        if (fresh_at - e).abs() >= 0.25 { fresh = v.reference(&sim).into_iter().map(|(b, _, d)| ((b, d.l), d.sun)).collect(); fresh_at = e }
+        let drawn = drawn_suns(&held, v.far_blend());
+        for (b, (_, ds)) in &held {
+            for d in ds {
+                let Some(&f) = fresh.get(&(*b, d.l)) else { continue };
+                drawn_off += (drawn[&(*b, d.l)] - share_of(f)).abs() as f64;
+                latest_off += (share_of(d.sun) - share_of(f)).abs() as f64;
+            }
+        }
+    }
+    eprintln!("{views} views: drawn sun shares off a fresh trace {drawn_off:.1} in all, the latest traces {latest_off:.1}");
+    assert!(drawn_off <= 1.1 * latest_off, "the drawing trails the traces: off a fresh trace {drawn_off:.1} against {latest_off:.1}");
 }
 
 #[test]
@@ -417,6 +473,19 @@ fn drawn_suns(held: &Held, blend: [f32; 2]) -> HashMap<(u32, u16), f32> {
     out
 }
 
+/// The moon's share each held block is drawn with (not faded).
+fn drawn_moons(held: &Held, _blend: [f32; 2]) -> HashMap<(u32, u16), f32> {
+    held.iter().flat_map(|(b, (_, ds))| ds.iter().map(move |d| ((*b, d.l), share_of(d.moon)))).collect()
+}
+
+/// A clear night, the sun 30° down, a full moon `e` degrees up in the
+/// south-east.
+fn moon_at(e: f64) -> Sky {
+    let (u, h) = (e.to_radians().sin(), e.to_radians().cos());
+    let q = |v: f64| (v * 65_536.0) as i64;
+    Sky { sun_dir: [q(0.5), q(0.7), q(0.5)], moon_uw_m2: 2_400, moon_dir: [-0.6 * h, 0.8 * h, -u].map(q), ..Sky::NIGHT }
+}
+
 /// A clear sky with the sun `e` degrees up in the south-west.
 fn sun_at(e: f64) -> Sky {
     let (u, h) = (e.to_radians().sin(), e.to_radians().cos());
@@ -426,11 +495,13 @@ fn sun_at(e: f64) -> Sky {
 /// A valley drawn and settled with the sun at `e`, the screen's copy of
 /// it, and how many bricks it draws. (The clock is left still: the traces
 /// aim at the sun itself, not ahead, so they match a fresh drawing.)
-fn settled_valley(e: f64) -> (fv_core::sim::Sim, valley::Valley, Held, usize) {
+fn settled_valley(e: f64) -> (fv_core::sim::Sim, valley::Valley, Held, usize) { settled_in(sun_at, e) }
+
+fn settled_in(sky: fn(f64) -> Sky, e: f64) -> (fv_core::sim::Sim, valley::Valley, Held, usize) {
     let (mut sim, mut v) = valley::build(20, 7);
     v.set_detail(DETAIL_40CM);
     v.budget_ms = 0.0;
-    sim.sky = sun_at(e);
+    sim.sky = sky(e);
     let mut held = Held::new();
     while v.unsummarised() + v.shadows_left() > 0 { hold(v.view(&sim).1, &mut held); v.fill(&sim, 1e9) }
     for _ in 0..valley::SETTLE_VIEWS as usize + 1 { hold(v.view(&sim).1, &mut held) }
@@ -439,12 +510,23 @@ fn settled_valley(e: f64) -> (fv_core::sim::Sim, valley::Valley, Held, usize) {
 }
 
 #[test]
-fn a_sweeps_new_shadows_move_all_the_far_land_together() {
-    let (mut sim, mut v, mut held, bricks) = settled_valley(12.0);
-    // Two sweeps, the sun 3° lower before each: the first's traces are
-    // drawn moving in while the second runs, a few bricks a view.
+fn a_sweeps_new_shadows_move_all_the_far_land_together() { sweeps_move_together(sun_at, drawn_suns, 12.0) }
+
+/// Known gap (wo28, 2027-01-05): only the sun's shares are faded between
+/// sweeps; the moon's are drawn as each brick's trace comes, so a front
+/// of new moonlit shadow still crosses the land as the moon moves.
+#[test]
+#[should_panic(expected = "of the way")]
+fn a_sweeps_new_moon_shadows_move_all_the_far_land_together() { sweeps_move_together(moon_at, drawn_moons, 12.0) }
+
+/// Two sweeps, the sun (or moon) 3° lower before each: the first's traces
+/// are drawn moving in while the second runs, a few bricks a view, and
+/// every block whose share moved moves by the same fraction.
+fn sweeps_move_together(sky: fn(f64) -> Sky, drawn_suns: fn(&Held, [f32; 2]) -> HashMap<(u32, u16), f32>, from: f64) {
+    let (mut sim, mut v, mut held, bricks) = settled_in(sky, from);
+    let sun_at = sky;
     let per_view = bricks.div_ceil(40).max(1);
-    let mut e = 12.0;
+    let mut e = from;
     let mut fractions = Vec::new();
     for sweep in 0..2 {
         e -= 3.0;
@@ -522,4 +604,27 @@ fn no_sweep_draws_the_far_sun_as_before() {
         let drawn = drawn_suns(&held, blend);
         for (b, (_, ds)) in &held { for d in ds { assert_eq!(drawn[&(*b, d.l)], share_of(d.sun)) } }
     }
+}
+
+#[test]
+fn a_jump_of_the_clock_draws_its_new_shadows_at_once() {
+    // The sun 20° lower at once (over the 10° a turning sun never makes
+    // between sweeps): no fade, each trace drawn as it comes, and the
+    // sweep's end exactly a fresh trace, with no views to ease over.
+    let (mut sim, mut v, mut held, _) = settled_valley(30.0);
+    sim.sky = sun_at(10.0);
+    hold(v.view(&sim).1, &mut held);
+    assert!(v.shadows_left() > 0, "a sweep starts");
+    assert_eq!(v.far_blend(), [0.0, 0.0], "drawn at once");
+    while v.unsummarised() + v.shadows_left() > 0 { v.fill(&sim, 1e9) }
+    hold(v.view(&sim).1, &mut held);
+    let fresh: HashMap<(u32, u16), u8> = v.reference(&sim).into_iter().map(|(b, _, d)| ((b, d.l), d.sun)).collect();
+    let drawn = drawn_suns(&held, v.far_blend());
+    assert_eq!(drawn.len(), fresh.len());
+    let off = drawn.iter().filter(|(k, s)| **s != share_of(fresh[k])).count();
+    assert_eq!(off, 0, "{off} blocks not at the fresh trace after the jump's sweep");
+    // And a small turn after it fades again.
+    sim.sky = sun_at(7.0);
+    hold(v.view(&sim).1, &mut held);
+    assert!(v.shadows_left() > 0 && v.far_blend()[1] != 0.0, "{:?}", v.far_blend());
 }
