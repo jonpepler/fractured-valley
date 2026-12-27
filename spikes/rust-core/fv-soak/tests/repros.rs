@@ -1174,26 +1174,35 @@ fn fallen_grass_does_not_rest_inside_other_grass() {
 #[test]
 fn dropped_ore_and_stone_do_not_sleep_inside_each_other() {
     let sc = fv_soak::Scenario::parse("fv-soak 1\nscene ground 16 16 16 1\nput lo31 lo1 2 4x4x3 solid:9 15\nstep 1\nstep 1\nput hi1 lo0 2 2x3x2 solid:1 5\nstep 80\n").unwrap();
-    let (mut landing, mut bad, mut deep, mut pushed, mut rest) = (fv_soak::Landing::default(), None, [0; 2], 0, false);
+    let (mut landing, mut bad, mut deep, mut parted, mut rest) = (fv_soak::Landing::default(), None, [0; 2], 0, false);
     fv_soak::watch(&sc, |s, t| {
         if bad.is_none() { bad = landing.check(s).map(|f| (t, f.1)) }
         let sim = s.sim();
         assert_eq!((sim.energy_gap(), sim.mass_gap()), (0, 0), "books at tick {t}");
-        (deep, pushed, rest) = ([sim.bodies.max_sleep_pair_um, sim.bodies.max_sleep_depth_um], sim.bodies.pushed_out, !sim.bodies.in_flight());
+        (deep, parted, rest) = ([sim.bodies.max_sleep_pair_um, sim.bodies.max_sleep_depth_um], sim.bodies.parted, !sim.bodies.in_flight());
     });
     assert_eq!(bad, None);
     assert!(deep.iter().all(|d| *d <= 10_000), "one fell asleep {} µm inside the other or {} in the ground", deep[0], deep[1]);
-    assert!(pushed > 0 && rest, "moved out {pushed} times; at rest {rest}");
+    assert!(parted > 0 && rest, "parted {parted} times; at rest {rest}");
 }
 
 /// Bug 46, its other end (host p8 seed 6301050): leaves and soil dropped beside
-/// each other and set alight. A sleeping piece that got hot finds no room to be
-/// squared up into the grid, so it can't burn. (Not an overlap of pieces: the soil fell
-/// through the leaves and the grass, which hold nothing up, and lies in their cells.
-/// Those count as taken, though the soil would crush them flat.)
+/// each other and set alight. The soil fell through the leaves and the grass, which hold
+/// nothing up, and lay in their cells; so when it got hot it found no room to be squared up
+/// into the grid and couldn't burn. Now it pushes them out of its place (`push_litter_aside`).
 #[test]
 fn a_hot_sleeping_piece_finds_room_to_burn() {
     play("scene ground 8 8 16 1\nput hi39 lo0 2 3x4x2 solid:4 15\nheat hi12 hi37 2 500 50\nput hi22 hi30 3 3x2x3 solid:2 90\nheat lo29 lo32 2 400 25\n");
+}
+
+/// What is left of bug 46 (seed 1003999, found by the soak tester on the fix; 6322167 is the
+/// same): three cells of leaves alight, asleep in a corner of the box, with grass in one of
+/// their places and a standing twig in another. The grass could go; the twig is a living
+/// plant's. So the leaves have no room to be squared up into the grid, and lie there hot
+/// without burning.
+#[test]
+fn burning_leaves_against_a_standing_twig_find_room() {
+    play("scene ground 12 24 24 969395\nstep 5\nplant lo0 lo1 spruce\nstep 1\ngrow 365\nstep 3\ngrow 91\nheat lo0 lo0 0 250 20\n");
 }
 
 /// Bug 54 (host p2 seed 5003699, host p8 seed 6301241): a valley with a tree,
@@ -1381,8 +1390,9 @@ fn a_thin_film_of_water_does_not_cool_in_jumps() {
 /// Bug 73 (host p2 seed 5006755, after bug 58's fix): two twigs fallen from a
 /// birch. One is wedged in a narrow place, 12 to 24 mm into the ground; it
 /// has been pushed out 60 times, the most a piece may be (`PUSH_CAP`), so it
-/// is left there and never lies still. The other lies on it, waits its 32
-/// ticks for it to move off, and falls asleep 26 mm into it.
+/// was left there and never lay still. The other lay on it, waited its 32
+/// ticks for it to move off, and fell asleep 26 mm into it. Now the upper of
+/// two so stuck is moved clear of the other, and both come to rest (`part`).
 #[test]
 fn a_twig_does_not_fall_asleep_in_one_stuck_under_it() {
     play(r#"

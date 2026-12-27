@@ -531,6 +531,47 @@ fn a_piece_pressed_into_the_floor_doesnt_sink_through_it() {
     assert!(lowest >= pressed.translation.z - 0.005, "it didn't sink further into the floor: {:.1} mm lower", (pressed.translation.z - lowest) * 1000.0);
 }
 
+/// A piece whose middle is already past the box's side is still pushed out of a sleeping one: up,
+/// or back in, never further out (soak seed 5006755: a twig there slid through another, 13 mm
+/// into it for half a second, as every way out ended outside).
+#[test]
+fn a_piece_over_the_boxs_side_is_pushed_out_of_a_sleeper() {
+    use fv_core::bodies::{Pose, Rotation, Vector};
+    let mut w = World::new(24, 24, 24, 3, celsius(18));
+    let subs = w.subs.clone();
+    let stone = Cell::solid_of(STONE, 1000, 2, celsius(18), &subs);
+    for z in 0..4 { for y in 0..24 { for x in 0..24 { w.set(x, y, z, stone) } } }
+    bond_all(&mut w, natural_bonds);
+    let mut sim = Sim::new(w, Sky::NIGHT);
+    // (Bars four cells long, so that up is the shortest way out.)
+    let bar: Vec<([i32; 3], Cell)> = (0..4).map(|x| ([x, 0, 0], Cell { bonds: if x < 3 { BOND_X } else { 0 }, ..stone })).collect();
+    let first = sim.bodies.next_id();
+    sim.bodies.set_next_id(first + 1);
+    let mass = 4.0 * (stone.solid_mass().0 + stone.water.0) as f32 * 1e-9;
+    let map = (0..4).map(|x| [x, 10usize, 4]).collect::<Vec<_>>();
+    let support = grid_support(&sim.world, &map);
+    sim.bodies.restore_asleep([0.0, 1.0 * M, 0.4 * M], [0.0, 0.0, 0.0, 1.0], mass, 0.45 * M, first, 0, 0, bar, fv_core::bodies::Asleep { map, support, leans: vec![] }, false);
+    // The other, let go in the open and set 3 cm into the top of it, its middle 15 mm outside.
+    for x in 12..16 { sim.world.set(x, 12, 12, Cell { bonds: if x < 15 { BOND_X } else { 0 }, ..stone }) }
+    let mut tally = Default::default();
+    sim.bodies.detach(&mut sim.world, &[[12, 12, 12], [13, 12, 12], [14, 12, 12], [15, 12, 12]], &mut tally);
+    let mut books = fv_core::ledger::Books::open(&sim.world);
+    let h = sim.bodies.pieces.iter().find(|p| p.asleep.is_none()).unwrap().handle;
+    let at = Vector::new(-0.2 * M - 0.015, 1.0 * M, 0.5 * M - 0.03);
+    sim.bodies.physics.bodies[h].set_position(Pose::from_parts(at, Rotation::IDENTITY), true);
+    let p = sim.bodies.pieces.iter_mut().find(|p| p.asleep.is_none()).unwrap();
+    (p.start_z, p.gravity_work) = (at.z + 0.05 * M, 0);
+    books.start = sim.totals();
+    sim.books = books;
+    sim.step();
+    let b = &sim.bodies.physics.bodies[h];
+    let (was, now) = (at.x + 0.2 * M, b.center_of_mass());
+    eprintln!("pushed out {} times: from {at:?} to {:?}", sim.bodies.pushed_out, b.translation());
+    assert_eq!(sim.bodies.pushed_out, 1);
+    assert!(b.translation().z >= 0.5 * M - 0.012 && now.x >= was - 0.002, "up out of it, and no further out of the box: {now:?}");
+    assert_eq!((sim.energy_gap(), sim.mass_gap()), (0, 0));
+}
+
 /// What the ground leaves out still: matter new in a cell a piece lies in
 /// (put there under it, past `Sim::place`, which refuses it) isn't ground
 /// the piece is inside of and thrown out of. A stone at rest on the floor
@@ -3689,4 +3730,53 @@ fn a_falling_piece_is_drawn_where_it_is() {
         for q in &lies { assert!((8..13).contains(&q[0]) && (4..7).contains(&q[1]) && q[2] < 19, "{q:?}"); seen += 1 }
     }
     assert!(seen > 0);
+}
+
+/// A hot log that fell through three layers of leaves pushes them out of its place, goes
+/// into the grid there to burn, and not a microgram or a microjoule is lost (bug 46).
+#[test]
+fn a_hot_log_in_deep_leaves_finds_room_to_burn() {
+    let mut w = World::new(16, 16, 24, 3, celsius(18));
+    let subs = w.subs.clone();
+    let stone = Cell::solid_of(STONE, 1000, 2, celsius(18), &subs);
+    let leaves = Cell::solid_of(LEAVES, 1000, 1_400, celsius(18), &subs);
+    let hot = Cell::solid_of(WOOD, 1000, 120, celsius(360), &subs);
+    for y in 0..16 { for x in 0..16 { for z in 0..4 { w.set(x, y, z, stone) } for z in 4..7 { if (4..12).contains(&x) && (4..12).contains(&y) { w.set(x, y, z, leaves) } } } }
+    for z in 9..12 { for y in 7..9 { for x in 7..9 { w.set(x, y, z, hot) } } }
+    bond_all(&mut w, natural_bonds);
+    let mut sim = Sim::new(w, Sky::NIGHT);
+    let mut in_grid = false;
+    for tick in 0..120 {
+        step(&mut sim);
+        assert_eq!((sim.energy_gap(), sim.mass_gap()), (0, 0), "books at tick {tick}");
+        assert_eq!(sim.bodies.first_impossible(&subs), None);
+        in_grid |= (4..7).all(|z| (7..9).all(|y| (7..9).all(|x| sim.world.get(x, y, z).substance == WOOD)));
+    }
+    eprintln!("a hot log in deep leaves: {} cells of them pushed aside; {} failed to find room", sim.bodies.litter_moved, sim.bodies.heat_snap_failed);
+    let lies: i64 = (4..24).flat_map(|z| (0..16).flat_map(move |y| (0..16).map(move |x| (x, y, z)))).filter(|q| sim.world.get(q.0, q.1, q.2).substance == LEAVES).filter(|q| q.2 > 4 && sim.world.get(q.0, q.1, q.2 - 1).substance == NONE && (q.2 == 23 || sim.world.get(q.0, q.1, q.2 + 1).substance == NONE)).count() as i64;
+    assert_eq!(lies, 0, "leaves left hanging in the air");
+    assert!(in_grid && sim.bodies.litter_moved >= 1, "it went into the grid where it lay, {} cells of leaves pushed aside", sim.bodies.litter_moved);
+    assert_eq!(sim.bodies.heat_snap_failed, 0);
+}
+
+/// Leaves still on a dead tree's twig aren't litter: a hot log lying in them leaves them be.
+#[test]
+fn leaves_on_a_twig_are_not_pushed_aside() {
+    let mut w = World::new(12, 12, 20, 3, celsius(18));
+    let subs = w.subs.clone();
+    let [stone, wood, leaves] = [(STONE, 2), (WOOD, 120), (LEAVES, 1_400)].map(|(s, m)| Cell::solid_of(s, 1000, m, celsius(18), &subs));
+    let hot = Cell::solid_of(WOOD, 1000, 120, celsius(360), &subs);
+    for y in 0..12 { for x in 0..12 { for z in 0..4 { w.set(x, y, z, stone) } } }
+    // Three layers of leaves on the trunk beside them, those under the log by way of others.
+    for z in 4..7 { w.set(6, 6, z, leaves); w.set(5, 6, z, leaves); w.set(4, 6, z, wood); }
+    for z in 9..12 { w.set(6, 6, z, hot) }
+    bond_all(&mut w, natural_bonds);
+    for z in 4..7 { for x in 4..6 { w.get_mut(x, 6, z).bonds |= BOND_X } }
+    let mut sim = Sim::new(w, Sky::NIGHT);
+    for tick in 0..60 {
+        step(&mut sim);
+        assert_eq!((sim.energy_gap(), sim.mass_gap()), (0, 0), "books at tick {tick}");
+    }
+    assert!(sim.bodies.heat_snaps > 0, "it got hot and looked for room");
+    assert_eq!(sim.bodies.litter_moved, 0);
 }
