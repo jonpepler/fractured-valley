@@ -93,9 +93,11 @@ const code = Object.fromEntries(Object.entries(SHADERS).map(([name, files]) => [
 rmSync(dir, { recursive: true })
 for (const [name, files] of Object.entries(SHADERS)) for (const f of files) if (!code[name].includes(read(f))) { bad++; console.log(`FAIL ${name} no longer holds ${f}: put SHADERS right`) }
 for (const [name, errors] of await compile(Object.entries(code))) {
-  if (!errors.length && KNOWN[name]) { bad++; console.log(`FAIL ${name} compiles now: take it off KNOWN (${KNOWN[name]})`) }
-  else if (!errors.length) console.log(`ok   ${name}`)
-  else if (KNOWN[name]) console.log(`KNOWN ${name} (${KNOWN[name]}): ${place(code[name], SHADERS[name], errors[0][0])}: ${errors[0][1]}`)
-  else for (const [line, message] of errors) { bad++; console.log(`FAIL ${name}: ${place(code[name], SHADERS[name], line)}: ${message}`) }
+  const known = KNOWN[name], said = errors.map(([line, message]) => `${name}: ${place(code[name], SHADERS[name], line)}: ${message}`)
+  if (known && errors.length) { console.log(`KNOWN (${known}) ${said[0]}`); continue }
+  if (known) said.push(`${name} compiles now: take it off KNOWN (${known})`)
+  if (!said.length) console.log(`ok   ${name}`)
+  for (const s of said) console.log(`FAIL ${s}`)
+  bad += said.length
 }
 if (bad) { console.log(`${bad} failed`); process.exit(1) }
