@@ -15,9 +15,10 @@
 //! **Records for the gates** (`examples/gate_report.rs` reads them), append-only and restart-safe:
 //! - `out/rec-YYYY.csv`, one per game year. A `D` row at the start of each day (the state at the
 //!   day's first tick): `D,day,` living juveniles and adults per species (roe, hare, fox, tit),
-//!   fox live g, prey live g (hares, roe young, voles; `measure::biomass`), animal-ticks so far,
+//!   fox live g, prey live g (hares, roe young, voles; `measure::biomass_before`), animal-ticks so far,
 //!   then `sim.stats` so far: births ×4, deaths ×16 (species-major, causes hunger, age, killed,
-//!   other: agents not modelled), arrived ×4, left ×4, kills ×4. Then one `F,id,species,adult,x,y` row per living animal
+//!   other: agents not modelled), arrived ×4, left ×4, kills ×4, then fox and
+//!   prey g by `measure::biomass` (with rabbits). Then one `F,id,species,adult,x,y` row per living animal
 //!   (cm), all taken at one tick of the day chosen by the seed ([`fix_tick`]): a fix per animal
 //!   per day for home ranges. An `E` row: what foxes ate the day before, mg dry by `sim::NDIAG` class.
 //! - `out/rec-meta.csv`: the valley's area and each species' suitable habitat (km², as
@@ -253,7 +254,7 @@ impl Rec {
             let p = rec_path(&self.dir, year);
             let mut w = BufWriter::new(fs::OpenOptions::new().create(true).append(true).open(&p)?);
             if fs::metadata(&p)?.len() == 0 {
-                writeln!(w, "# D,day,roe_j,roe_a,hare_j,hare_a,fox_j,fox_a,tit_j,tit_a,fox_g,prey_g,animal_ticks,births x4,deaths x16,arrived x4,left x4,kills x4 | B,day,(per species: sleep,rest,forage,walk,run,alert animal-ticks,adult condition sum,adults) x4 | E,day,foxes' food that day (mg dry: plants, fruit, voles, insects, worms, carcasses of roe, hare, fox, tit, rabbits) | F,id,species,adult,x_cm,y_cm")?;
+                writeln!(w, "# D,day,roe_j,roe_a,hare_j,hare_a,fox_j,fox_a,tit_j,tit_a,fox_g,prey_g,animal_ticks,births x4,deaths x16,arrived x4,left x4,kills x4,fox_g and prey_g by measure::biomass | B,day,(per species: sleep,rest,forage,walk,run,alert animal-ticks,adult condition sum,adults) x4 | E,day,foxes' food that day (mg dry: plants, fruit, voles, insects, worms, carcasses of roe, hare, fox, tit, rabbits) | F,id,species,adult,x_cm,y_cm")?;
             }
             self.out = Some((year, w));
         }
@@ -275,6 +276,8 @@ impl Rec {
         let _ = std::fmt::Write::write_fmt(&mut l, format_args!(",{fox_g},{prey_g},{}", self.animal_ticks));
         let nums = st.births.iter().chain(st.deaths.iter().flatten()).chain(&st.arrived).chain(&st.left).chain(&st.kills);
         for v in nums { let _ = std::fmt::Write::write_fmt(&mut l, format_args!(",{v}")); }
+        let (fox, prey) = fv_wildlife::measure::biomass(s);
+        let _ = std::fmt::Write::write_fmt(&mut l, format_args!(",{fox:.0},{prey:.0}"));
         let y = s.day() / YEAR_D;
         // The day's time budget per species (animal-ticks asleep, resting, foraging, walking,
         // fleeing or chasing, alert) and the adults' summed condition (per mille) and count.

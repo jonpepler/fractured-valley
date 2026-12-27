@@ -75,10 +75,12 @@ pub struct YearRec {
     pub year: u32,
     /// Adults per species on [`CENSUS_DOY`] (None if recording did not cover that day).
     pub census: Option<[u32; 4]>,
-    /// At the census: fox live biomass and prey live biomass (g). Prey = hares + roe young (not yet
-    /// mature) + voles (field mg dry × 4 for live mass).
+    /// At the census: fox live biomass and prey live biomass (g), by [`biomass`].
     pub fox_g: f64,
     pub prey_g: f64,
+    /// The same by [`biomass_before`], so that earlier reports still compare.
+    pub fox_before_g: f64,
+    pub prey_before_g: f64,
     /// Flux over the year, from `Sim::stats` deltas between recorded days.
     pub births: [u32; 4],
     /// Deaths by species and cause (Hunger, Age, Killed, Left-is-unused: see `left`).
@@ -186,9 +188,9 @@ impl Recorder {
         if doy == self.census_doy {
             let mut n = [0u32; 4];
             for sp in 0..4 { n[sp] = c[sp][1]; }
-            let (fox_g, prey_g) = biomass(sim);
+            let ((fox_g, prey_g), (fox_before_g, prey_before_g)) = (biomass(sim), biomass_before(sim));
             let yr = year_mut(&mut self.years, year);
-            yr.census = Some(n); yr.fox_g = fox_g; yr.prey_g = prey_g;
+            yr.census = Some(n); yr.fox_g = fox_g; yr.prey_g = prey_g; yr.fox_before_g = fox_before_g; yr.prey_before_g = prey_before_g;
         }
     }
 
@@ -268,20 +270,44 @@ impl Recorder {
                 stats: st, checks,
             });
         }
-        GateReport { seed, years: self.years.len(), valley_km2: self.areas.valley_km2, species }
+        GateReport { seed, years: self.years.len(), valley_km2: self.areas.valley_km2, species, fox_prey_before: self.fox_prey_before() }
     }
 
     /// Fox biomass / prey biomass, mean over census years in the window (None if no prey).
-    pub fn fox_prey_ratio(&self) -> Option<f64> {
+    pub fn fox_prey_ratio(&self) -> Option<f64> { self.census_ratio(|y| (y.fox_g, y.prey_g)) }
+
+    /// The same as it was summed until 27 December 2026 ([`biomass_before`]). Shown beside the other, never gated.
+    pub fn fox_prey_before(&self) -> Option<f64> { self.census_ratio(|y| (y.fox_before_g, y.prey_before_g)) }
+
+    fn census_ratio(&self, of: impl Fn(&YearRec) -> (f64, f64)) -> Option<f64> {
         let ys: Vec<&YearRec> = self.years.iter().filter(|y| y.census.is_some()).collect();
         let w = stat_window(ys.len(), self.burn_in);
-        let r: Vec<f64> = ys[w].iter().filter(|y| y.prey_g > 0.0).map(|y| y.fox_g / y.prey_g).collect();
+        let r: Vec<f64> = ys[w].iter().map(|y| of(y)).filter(|g| g.1 > 0.0).map(|g| g.0 / g.1).collect();
         mean(&r)
     }
 }
 
-/// Fox live biomass and prey live biomass (g) now.
+/// Fox live biomass and prey live biomass (g) now, counted as the source of the limit counts it ([`FOX_PREY_RATIO`]): live weight times numbers of
+/// the common prey. That is voles and rabbits, over half of what our foxes eat, with hares and young roe. Weights are `Animal::weight_g`,
+/// which gives fat its own weight; fields are four grams alive for each of dry matter.
 pub fn biomass(sim: &Sim) -> (f64, f64) {
+    let (mut fox, mut prey) = (0f64, 0f64);
+    for a in &sim.animals {
+        let g = a.weight_g() as f64;
+        match a.sp {
+            FOX_I => fox += g,
+            HARE_I => prey += g,
+            ROE_I if !a.mature(sim.tick) => prey += g,
+            _ => {}
+        }
+    }
+    let fields_mg: i64 = sim.valley.tiles.iter().map(|t| t.voles + t.rabbits).sum();
+    (fox, prey + fields_mg as f64 * 4.0 / MG as f64)
+}
+
+/// The same as it was summed until 27 December 2026: without rabbits, and with fat weighed as wet lean (`Animal::live_g`). Only for comparing
+/// with earlier reports.
+pub fn biomass_before(sim: &Sim) -> (f64, f64) {
     let (mut fox, mut prey) = (0f64, 0f64);
     for a in &sim.animals {
         let g = a.live_g() as f64;
@@ -524,7 +550,10 @@ pub const GATES: [Gate; 4] = [
     Gate { density: (0.5, 3.0), home_range: (0.5, 10.0), cv_max: 0.8, amplitude_max: None },
     Gate { density: (50.0, 300.0), home_range: (0.3, 2.3), cv_max: 1.0, amplitude_max: None },
 ];
-/// Carbone & Gittleman 2002: carnivore biomass ≈ 0.9 % of prey biomass (gate: within ×3).
+/// Carbone & Gittleman 2002, *Science* 295: 2273-2276 [V, abstract; methods from a search's extract]: carnivore biomass ≈ 0.9 % of prey biomass
+/// (gate: within ×3 [U]). Their prey biomass is body weight times density, of the common prey, mostly 70 % or more of the diet. No season was
+/// found stated; ours is late winter, when prey is fewest. Red foxes are not among the 11 species of the later set (Carbone et al. 2011,
+/// *Biol. Lett.* 7: 312-315 [S]); arctic foxes and coyotes are.
 pub const FOX_PREY_RATIO: f64 = 0.009;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -578,7 +607,7 @@ impl SpeciesReport {
 
 /// The gates for one seed.
 #[derive(Clone, Debug)]
-pub struct GateReport { pub seed: u64, pub years: usize, pub valley_km2: f64, pub species: Vec<SpeciesReport> }
+pub struct GateReport { pub seed: u64, pub years: usize, pub valley_km2: f64, pub species: Vec<SpeciesReport>, /** [`Recorder::fox_prey_before`]. */ pub fox_prey_before: Option<f64> }
 
 impl GateReport {
     pub fn markdown(&self) -> String {
@@ -598,6 +627,9 @@ impl GateReport {
             for c in &r.checks {
                 let v = if c.name == "no extinction" { c.value.map_or("–".into(), |v| if v > 0.0 { "yes".into() } else { "no".into() }) } else { opt(c.value) };
                 let _ = writeln!(s, "| {} | {} | {} | {} | {} |", r.name, c.name, v, c.limit, match c.verdict { Verdict::Pass => "pass", Verdict::Fail => "**FAIL**", Verdict::NA => "n/a" });
+            }
+            if r.sp == FOX_I {
+                let _ = writeln!(s, "| {} | fox / prey biomass, as summed until 27 December 2026 (no rabbits, fat weighed as wet lean): only to compare with earlier reports | {} | – | – |", r.name, opt(self.fox_prey_before));
             }
             let _ = writeln!(s, "| {} | **all** | | | {} |", r.name, if r.passed() { "pass" } else { "**not passed**" });
         }
@@ -662,6 +694,22 @@ impl SeedSweep {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Foxes against their prey: rabbits count as prey and fat by its own weight, and the sum from before is kept beside it.
+    #[test]
+    fn foxes_are_weighed_against_all_their_common_prey() {
+        let mut s = Sim::new(3, 60, 60);
+        let c = s.valley.width_cm() / 2;
+        s.place(FOX_I, false, 800, c, c);
+        s.place(HARE_I, true, 800, c, c);
+        let sum = |f: &dyn Fn(&crate::world::Tile) -> i64| s.valley.tiles.iter().map(|t| f(t)).sum::<i64>() as f64 * 4. / MG as f64;
+        let (voles, rabbits) = (sum(&|t| t.voles), sum(&|t| t.rabbits));
+        assert!(rabbits > 0.);
+        let (f, h) = (&s.animals[0], &s.animals[1]);
+        assert!(f.weight_g() < f.live_g(), "a fox with fat on it weighs less than if that were lean");
+        assert_eq!(biomass(&s), (f.weight_g() as f64, h.weight_g() as f64 + (voles + rabbits)));
+        assert_eq!(biomass_before(&s), (f.live_g() as f64, h.live_g() as f64 + voles));
+    }
 
     /// A small deterministic RNG for synthetic clouds (splitmix64).
     struct Rng(u64);

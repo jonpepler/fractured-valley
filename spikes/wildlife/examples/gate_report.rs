@@ -36,7 +36,7 @@ const NSTAT: usize = 32;
 
 /// One `D` row.
 #[derive(Clone)]
-struct DayRow { day: u32, c: [[u32; 2]; 4], fox_g: i64, prey_g: i64, animal_ticks: u64, stats: [u32; NSTAT] }
+struct DayRow { day: u32, c: [[u32; 2]; 4], fox_g: i64, prey_g: i64, before: [i64; 2], animal_ticks: u64, stats: [u32; NSTAT] }
 
 /// One run's records, read.
 struct Run {
@@ -136,7 +136,9 @@ fn read_run(dir: &Path) -> Result<Run, String> {
                     let mut stats = [0u32; NSTAT];
                     for k in 0..NSTAT { stats[k] = v[12 + k] as u32; }
                     year = v[0] as u32 / YEAR_D;
-                    days.push(DayRow { day: v[0] as u32, c, fox_g: v[9] as i64, prey_g: v[10] as i64, animal_ticks: v[11], stats });
+                    // (Runs from before 27 December 2026 lack these: 0, which is no value.)
+                    let late = |k: usize| v.get(12 + NSTAT + k).map_or(0, |&g| g as i64);
+                    days.push(DayRow { day: v[0] as u32, c, fox_g: late(0), prey_g: late(1), before: [v[9] as i64, v[10] as i64], animal_ticks: v[11], stats });
                 }
                 Some("F") => {
                     let v: Vec<i64> = it.map(|x| x.parse().unwrap_or(0)).collect();
@@ -188,7 +190,7 @@ impl Run {
             let mut yr = YearRec { year: y, ..Default::default() };
             if let Some(c) = at(y * YEAR_D + CENSUS_DOY) {
                 yr.census = Some([c.c[0][1], c.c[1][1], c.c[2][1], c.c[3][1]]);
-                yr.fox_g = c.fox_g as f64; yr.prey_g = c.prey_g as f64;
+                yr.fox_g = c.fox_g as f64; yr.prey_g = c.prey_g as f64; yr.fox_before_g = c.before[0] as f64; yr.prey_before_g = c.before[1] as f64;
             }
             if let (Some(a), Some(b)) = (first, next) {
                 let d = |k: usize| b.stats[k] - a.stats[k];
