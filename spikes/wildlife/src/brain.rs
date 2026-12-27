@@ -2174,7 +2174,7 @@ mod mind_inputs_tests {
     /// A starving animal judges thin food for itself. Now a tile with less than a fixed amount of food on it (`gud_for`) reads as not on
     /// offer, though it holds whole bites and nothing else is in sight.
     ///
-    /// Known gap, expected to fail: `fv-soak/known-gaps/wo26-wildlife.tsv`.
+    /// Known gap, expected to fail: `fv-soak/known-gaps/mind-lab.tsv`.
     #[test]
     #[should_panic(expected = "thin food is hidden from a starving animal")]
     fn a_starving_animal_judges_thin_food_for_itself() {
@@ -2195,7 +2195,7 @@ mod mind_inputs_tests {
     /// notes of places found empty and the pull itself are all dead for animals. In four valleys, five young hares starved in woods and scrub
     /// remembering better grass 115 to 1,570 m away.
     ///
-    /// Known gap, expected to fail: `fv-soak/known-gaps/wo26-wildlife.tsv`.
+    /// Known gap, expected to fail: `fv-soak/known-gaps/mind-lab.tsv`.
     #[test]
     #[should_panic(expected = "a hungry hare can't call to mind the grass it knows")]
     fn a_starving_animal_walks_to_food_it_remembers() {
@@ -2235,7 +2235,7 @@ mod mind_inputs_tests {
     /// A fox decides for itself whether prey is worth a rush. Now a grown hare it sees reads as not on offer (`Sim::worth_a_rush`),
     /// however hungry the fox is.
     ///
-    /// Known gap, expected to fail: `fv-soak/known-gaps/wo26-wildlife.tsv`.
+    /// Known gap, expected to fail: `fv-soak/known-gaps/mind-lab.tsv`.
     #[test]
     #[should_panic(expected = "prey is judged not worth a rush outside the mind")]
     fn a_fox_judges_for_itself_whether_prey_is_worth_a_rush() {
@@ -2257,7 +2257,7 @@ mod mind_inputs_tests {
     /// A mother bird weighs for herself whether food is too far from her nest. Now food past `NEST_RANGE_CM` is never shown to her
     /// (`feeds_brood`), however good it is and however hungry she is.
     ///
-    /// Known gap, expected to fail: `fv-soak/known-gaps/wo26-wildlife.tsv`.
+    /// Known gap, expected to fail: `fv-soak/known-gaps/mind-lab.tsv`.
     #[test]
     #[should_panic(expected = "food past the carrying range is hidden from the mother")]
     fn a_mother_bird_weighs_food_far_from_the_nest_herself() {
@@ -2286,7 +2286,7 @@ mod mind_inputs_tests {
     /// Young keep near their mother because their own mind wants to. Now one more than 15 m from her is walked to her, whatever its mind
     /// chose, fleeing apart.
     ///
-    /// Known gap, expected to fail: `fv-soak/known-gaps/wo26-wildlife.tsv`.
+    /// Known gap, expected to fail: `fv-soak/known-gaps/mind-lab.tsv`.
     #[test]
     #[should_panic(expected = "the young is walked to its mother by a rule")]
     fn young_keep_near_their_mother_by_their_own_choice() {
@@ -2306,7 +2306,7 @@ mod mind_inputs_tests {
     /// A mother feels her own hunger, and her chicks' as something apart, which her mind weighs. Now the chick's is put in place of hers when
     /// it is the greater (a fox's family's too).
     ///
-    /// Known gap, expected to fail: `fv-soak/known-gaps/wo26-wildlife.tsv`.
+    /// Known gap, expected to fail: `fv-soak/known-gaps/mind-lab.tsv`.
     #[test]
     #[should_panic(expected = "the chick's hunger is put in place of its mother's")]
     fn a_mother_bird_feels_her_own_hunger_and_her_chicks_apart() {
@@ -2329,7 +2329,7 @@ mod mind_inputs_tests {
     /// A hungry animal with nothing worth eating in sight chooses for itself where to look. Now, when its mind says to stay, this layer picks
     /// the place (`quest_target`) and walks it there.
     ///
-    /// Known gap, expected to fail: `fv-soak/known-gaps/wo26-wildlife.tsv`.
+    /// Known gap, expected to fail: `fv-soak/known-gaps/mind-lab.tsv`.
     #[test]
     #[should_panic(expected = "where it searches is chosen outside its mind")]
     fn a_hungry_animal_chooses_for_itself_where_to_search() {
@@ -2350,7 +2350,7 @@ mod mind_inputs_tests {
     /// A chick begs because its own mind is hungry. Now nestlings have no mind: who begs, and who gapes first, are worked out from the
     /// body (`chick_hunger`, `gape_latency`, and no begging below `EAT_AT`).
     ///
-    /// Known gap, expected to fail: `fv-soak/known-gaps/wo26-wildlife.tsv`.
+    /// Known gap, expected to fail: `fv-soak/known-gaps/mind-lab.tsv`.
     #[test]
     #[should_panic(expected = "the chick begs without a mind")]
     fn a_chick_begs_by_its_own_mind() {
@@ -2371,7 +2371,7 @@ mod mind_inputs_tests {
 
 /// **Whether the body does what the mind chose** (owner's decision 25: no source of behaviour beside the mind). Each test runs an animal
 /// and counts the ticks on which one of this layer's own rules put something else in place of its mind's choice. Known gaps, all expected
-/// to fail: `fv-soak/known-gaps/wo26-wildlife.tsv`. Each passes once that behaviour is a pattern in the mind and the rule is gone.
+/// to fail: `fv-soak/known-gaps/mind-lab.tsv`. Each passes once that behaviour is a pattern in the mind and the rule is gone.
 #[cfg(test)]
 mod overruled_tests {
     use super::*;

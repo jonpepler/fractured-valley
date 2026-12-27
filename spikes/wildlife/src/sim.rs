@@ -1385,7 +1385,7 @@ mod meal_tests {
     /// Now the whole meal is taken in one tick up to `brain::meal_gut`, worked out from the body: the same body eats the same whatever its
     /// mind feels.
     ///
-    /// Known gap, expected to fail: `fv-soak/known-gaps/wo26-wildlife.tsv`.
+    /// Known gap, expected to fail: `fv-soak/known-gaps/mind-lab.tsv`.
     #[test]
     #[should_panic(expected = "the size of the meal does not come from the mind")]
     fn a_fox_stops_eating_a_kill_when_its_mind_has_had_enough() {

@@ -2,7 +2,7 @@
 //! deer with collars in central Sweden: 30 to 40 % in February, 57 % at the peak in late May and June (Cederlund 1989, *Holarctic
 //! Ecology* 12: 39-45 [S, abstract]). Ours need and digest by the season, but meet their need too fast: they hardly look up between bites.
 //!
-//! Known gaps, expected to fail: `spikes/rust-core/fv-soak/known-gaps/wo26-wildlife.tsv`. Measure behind them, on whole valleys:
+//! Known gaps, expected to fail: `spikes/rust-core/fv-soak/known-gaps/`, `mind-lab.tsv` and `wo26-wildlife.tsv`. Measure behind them, on whole valleys:
 //! `roe_activity.py` in the store.
 use fv_wildlife::{body::Intent, brain::MindBrain, sim::Sim, species::*, units::*};
 
