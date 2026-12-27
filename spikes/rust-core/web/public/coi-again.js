@@ -33,17 +33,22 @@
   }
   const again = () => {
     if (window.coiReloading) return
-    const n = Math.max(inEntry(), inStorage())
+    // (A reload that starts in the worker's hands has used one up. Its count is
+    // lost if coi-serviceworker.js was reloading too as it was written, and only
+    // the history entry was there to keep it.)
+    const n = Math.max(inEntry(), inStorage(), reloaded && held ? 1 : 0)
     if (n >= MOST || !count(n + 1)) return
     console.log('Reloading page: the COOP/COEP Service Worker took over a page that is not isolated.')
     reload(0)
   }
   // A new visit in this tab, not a reload: a fresh count.
-  const visit = quiet(() => performance.getEntriesByType('navigation')[0].type) === 'navigate'
+  const type = quiet(() => performance.getEntriesByType('navigation')[0].type)
+  const visit = type === 'navigate', reloaded = type === 'reload'
   if (window.crossOriginIsolated && inEntry() > 0) count(0)
   if (window.crossOriginIsolated || visit) quiet(() => sessionStorage.removeItem(KEY))
   const sw = quiet(() => navigator.serviceWorker)
   if (window.crossOriginIsolated !== false || !sw) return
-  if (sw.controller) again()
+  const held = !!sw.controller
+  if (held) again()
   else sw.addEventListener('controllerchange', again)
 })()
