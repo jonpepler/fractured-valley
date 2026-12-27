@@ -1498,3 +1498,18 @@ step 6
 put lo3 lo9 0 1x1x7 solid:5 15
 step 62", 40);
 }
+
+/// Bug 79 (host p7 seed 6503104, after the speed fix for 72 and 75): twelve
+/// pieces come loose at once, 13,683 cells of trees and slabs, and each tick
+/// then takes 3 to 10 s, for as long as they lie against each other: every
+/// touching pair of their cells is worked out exactly (`contacts_open`).
+#[test]
+fn trees_lying_against_each_other_have_no_long_ticks() {
+    no_tick_stands_out("scene valley 8 859037
+put lo60 lo26 0 3x1x2 solid:1 15
+put lo50 lo72 0 6x6x1 solid:1 15
+put lo59 lo11 0 4x6x1 solid:2 30
+step 9
+put lo60 lo25 0 6x2x1 solid:6 15
+step 40", 20);
+}

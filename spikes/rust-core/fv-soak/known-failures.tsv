@@ -54,3 +54,4 @@ a_twig_does_not_fall_asleep_in_one_stuck_under_it	deep_sleep	a piece fell asleep
 a_thin_stone_slab_in_the_sun_keeps_one_temperature_through	native-only	(matches no soak failure)	engine (bug 74: a thin dense solid lets light through below 5 % and above it conducts to its core as a full cell)	(in the test)	74	2026-12-26
 a_fallen_tree_goes_to_sleep_without_a_long_tick	native-only	(matches no soak failure)	WO24 (bug 72: a fallen tree's cells are each checked against all the ground under it)	(in the test)	72	2026-12-27
 a_tree_that_rolls_on_the_ground_has_no_long_ticks	native-only	(matches no soak failure)	WO24 (bug 75: contacts of a tree with a box for every cell)	(in the test)	75	2026-12-27
+trees_lying_against_each_other_have_no_long_ticks	native-only	(matches no soak failure)	WO27 (bug 79: exact contacts of thousands of touching cells, each tick)	(in the test)	79	2026-12-27
