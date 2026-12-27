@@ -226,7 +226,7 @@ fn think_one(t: u32, lid: u32) {
     workgroupBarrier();
     // 3. Hops.
     let lim = 1000u * u32(mina);
-    let hops = hdr[13];
+    let hops = workgroupUniformLoad(&hdr)[13];
     var hops_run = 0u;
     for (var hop = 0u; hop < hops; hop += 1u) {
         let nf = workgroupUniformLoad(&nfront);

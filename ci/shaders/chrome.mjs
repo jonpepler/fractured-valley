@@ -39,7 +39,7 @@ const SHADERS = {
 const WRITTEN = ['diffuse', 'pool', 'rad', 'planet']
 /** Filed and owned: said each time, but only a failure not here fails, until it is
  * due. The line goes in the commit that fixes it (a known one that passes fails too). */
-const KNOWN = { think2: { bug: 86, owner: 'brains', due: '2027-01-10', what: 'Chrome cannot tell that all threads reach the barrier; lets many more villagers think at once in a browser' } }
+const KNOWN = {}
 
 const read = f => readFileSync(join(root, f), 'utf8')
 const cargo = (dir, ...args) => execFileSync('cargo', ['run', '-q', ...args], { cwd: join(root, dir), stdio: ['ignore', 'ignore', 'inherit'], env: { ...process.env, CARGO_PROFILE_DEV_DEBUG: '0', RUSTFLAGS: `${process.env.RUSTFLAGS ?? ''} -Awarnings`.trim() } })
