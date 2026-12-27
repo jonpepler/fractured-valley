@@ -239,3 +239,31 @@ fn bare_tops_take_the_skys_light_alone_as_the_simulation_does() {
         assert!(sim > 0.0 && (0.98..=1.02).contains(&(view / sim)), "{name}: ×{:.3}", view / sim);
     }
 }
+
+/// A fill straight after a step, before the next view, draws with the
+/// bricks as they are now: as edits and fires refine bricks and let them
+/// go, the pool's slots move under the drawing's last look at them, and
+/// reading those old slots ran off the pool's end (the WO28 dusk clip,
+/// which went step, fill, view, with a campfire burning).
+#[test]
+fn a_fill_after_a_step_reads_the_bricks_as_they_are() {
+    let mut s = Sandbox::generated(24, 7).unwrap();
+    let size = s.size();
+    let (x, y) = (size[0] as usize / 2 + 20, size[1] as usize / 2);
+    let z = ground(&s, x, y) as i32;
+    let (x, y) = (x as i32, y as i32);
+    s.put_box(x - 1, y - 1, z + 1, x + 1, y + 1, z + 2, "solid", KINDLING, false, 0, 15.0).unwrap();
+    s.view();
+    let mut checked = 0;
+    for t in 0..120 {
+        if t < 60 { s.heat(x, y, z + 1, 400); }
+        s.step(1);
+        // Every few ticks a view; between them, fills.
+        if t % 7 == 0 { s.view(); continue }
+        s.fill(0.5);
+        let v = s.valley_state().unwrap();
+        assert_eq!(v.stale_slots(s.sim()), 0, "tick {t}: bricks drawn from old slots");
+        checked += 1;
+    }
+    assert!(checked > 90);
+}

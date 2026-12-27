@@ -254,6 +254,9 @@ pub struct Valley {
     /// The bricks resident last frame, and each refined brick's solids'
     /// signature when last seen.
     resident: Vec<u32>,
+    /// The bricks the last [`Valley::sync`] marked [`SRC_RES`], whose
+    /// marks the next takes off (a fill between views syncs too).
+    marked: Vec<u32>,
     sig: HashMap<u32, u64>,
     /// Where each brick's cells come from ([`SRC_AIR`] …), a resident
     /// one's slot in the world, and the cell codes of those the generator
@@ -424,7 +427,7 @@ impl Valley {
         }).collect();
         Valley {
             nb, detail: DETAIL_10CM, level: vec![UNKNOWN; bricks], looks: RefCell::new(vec![None; bricks]), span, top,
-            todo: (0..(nb[0] * nb[1]) as u32).collect(), focus, sorted_for: [i32::MIN; 2], resident: Vec::new(), sig: HashMap::new(),
+            todo: (0..(nb[0] * nb[1]) as u32).collect(), focus, sorted_for: [i32::MIN; 2], resident: Vec::new(), marked: Vec::new(), sig: HashMap::new(),
             src, slot: vec![u32::MAX; bricks], was_res: vec![false; bricks], codes: RefCell::new(vec![None; bricks]), drawn: HashMap::new(), dirty: BTreeSet::new(), changed: BTreeSet::new(), reset: true,
             light: quiet_light(&sky), sky, shadows: Vec::new(), shadows_for: [i32::MIN; 2], swept: { let l = quiet_light(&sky); [if l.to_sun[2] > -0.17 { toward(l.to_sun) } else { [0.0; 3] }, if l.has_moon() { toward(l.to_moon) } else { [0.0, 0.0, 1.0] }] }, pending: Vec::new(), water, budget_ms: 12.0, took_ms: [0.0; 3], step_ms: 0.0, sweeps: 0, traced: HashMap::new(), sun_rate: [0.0; 3], sun_seen: ([0.0; 3], 0), sweep_ticks: 0, sweep_began: None, draws: 0,
             screen: None, shown: vec![true; nb[0] * nb[1]], drawn_at: vec![0; bricks], later: BTreeSet::new(),
@@ -442,6 +445,7 @@ impl Valley {
             v.src[b] = SRC_RES;
             v.was_res[b] = true;
             v.slot[b] = w.index.slot(*k).expect("resident") as u32;
+            v.marked.push(b as u32);
         }
         v
     }
@@ -963,6 +967,20 @@ impl Valley {
         out
     }
 
+    /// Bricks whose cells the drawing would read from the wrong place: the
+    /// world's resident bricks not marked resident, or marked at a slot
+    /// that isn't theirs now (tests).
+    #[doc(hidden)]
+    pub fn stale_slots(&self, sim: &Sim) -> usize {
+        let w = &sim.world;
+        let wrong = w.index.keys.iter().filter(|k| {
+            let b = self.bi([k[0] as usize, k[1] as usize, k[2] as usize]);
+            self.src[b] != SRC_RES || self.slot[b] as usize != w.index.slot(**k).expect("resident")
+        }).count();
+        let gone = self.src.iter().enumerate().filter(|&(b, &c)| c == SRC_RES && self.slot[b] as usize >= w.bricks()).count();
+        wrong + gone
+    }
+
     /// Drawn bricks the shadows' sweep has still to trace toward the sun.
     pub fn shadows_left(&self) -> usize { self.shadows.len() }
 
@@ -1007,18 +1025,21 @@ impl Valley {
     fn sync(&mut self, sim: &Sim) -> Vec<u32> {
         let w = &sim.world;
         let now: Vec<u32> = w.index.keys.iter().map(|k| self.bi([k[0] as usize, k[1] as usize, k[2] as usize]) as u32).collect();
-        for &b in &self.resident { if self.src[b as usize] == SRC_RES { self.src[b as usize] = SRC_GEN; self.slot[b as usize] = u32::MAX } }
+        for &b in &self.marked { if self.src[b as usize] == SRC_RES { self.src[b as usize] = SRC_GEN; self.slot[b as usize] = u32::MAX } }
         for (k, &b) in w.index.keys.iter().zip(&now) {
             self.src[b as usize] = SRC_RES;
             self.slot[b as usize] = w.index.slot(*k).expect("resident") as u32;
             self.was_res[b as usize] = true;
         }
+        self.marked.clone_from(&now);
         now
     }
 
     /// Spend about `ms` working through the valley, nearest the focus first
     /// (view only): spare time between ticks fills it in.
-    pub fn fill(&mut self, sim: &Sim, ms: f64) { self.follow_sky(sim); self.work_for(sim, ms) }
+    /// (The bricks' slots are read again first: a step since the last view
+    /// may have refined bricks or let them go, moving the pool's slots.)
+    pub fn fill(&mut self, sim: &Sim, ms: f64) { self.follow_sky(sim); self.sync(sim); self.work_for(sim, ms) }
 
     /// Follow `sim.sky` (the screen lights the drawing by it, from the
     /// shares). Once a sweep of the shadows is done and the sun or moon has
