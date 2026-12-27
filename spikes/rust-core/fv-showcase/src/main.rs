@@ -268,7 +268,9 @@ fn build(a: &Args, wild: &WildSim) -> (World, Layout) {
     let in_pond = |x: usize, y: usize| { let (dx, dy) = (x as f32 - pond[0] as f32, (y as f32 - pond[1] as f32) * 1.3); (dx * dx + dy * dy).sqrt() < pond_r + 3.0 * K * noise(x, y, 0x90d, 4.0 * K) };
     let pond_top = (0..n * n).filter(|&i| in_pond(i % n, i / n)).map(|i| ground[i]).min().unwrap_or(base);
     // The wood edge: leaf litter on the ground where the oaks and birches stand (the low-x, high-y corner).
-    let wooded = |x: usize, y: usize| (x as f32 / n as f32) < 0.3 && (y as f32 / n as f32) > 0.72 || noise(x, y, 0x1ea, 22.0 * K) > 0.78;
+    // Its edge wanders (lead, 27 Dec: a straight edge read as a data tile): up to
+    // ±1.5 m from a 3 m-scale noise, so it reads as a wood's litter, not a ruled line.
+    let wooded = |x: usize, y: usize| { let e = (noise(x, y, 0x1eb, 30.0 * K) - 0.5) * 30.0 * K / n as f32; (x as f32 / n as f32 + e) < 0.3 && (y as f32 / n as f32 - e) > 0.72 || noise(x, y, 0x1ea, 22.0 * K) > 0.78 };
     for y in 0..n { for x in 0..n {
         let mut top = ground[y * n + x];
         if in_pond(x, y) { top = pond_top.saturating_sub(4 * S).max(4 * S); ground[y * n + x] = top }
@@ -836,7 +838,11 @@ fn main() {
     let wx_note = if std::env::var("FV_RECORD_WEATHER").is_ok() { format!(" | weather: recorded at RAF Lyneham, {}-{}: day's warmth (lowest, highest), rain and snow, sunlight, snow lying; stand-ins: the wind (generated), the hours the rain falls in (spread by date), cloud (from the day's sunlight)", weather::record_year(a.start_doy as u64), weather::record_year(a.start_doy as u64 + (a.frames as f64 * a.days_per_frame as f64) as u64)) } else { " | weather: generated, not a record".to_string() };
     let line = format!("sim: ground, light, plants{grown_note}, rot, people's bodies | composited: {who}{}wildlife (a separate sim; some deaths a labelled stand-in for unmodelled predators){roe_note}{rot_note}{wx_note} | *overlay", if who.is_empty() { "" } else { ", " });
     let (kk, kk2) = (a.scale.max(1) as i32, (a.scale.max(1) as i32 * 2 / 3).max(1));
-    let rule = wrap(&line, width as i32 - 8 * kk, kk2);
+    // On screen, two short lines (lead, 27 Dec); the whole rule goes to the log for
+    // the README. FV_LONG_CAPTION=1 puts it all back on screen.
+    println!("caption (full, for the README): {line}");
+    let short = format!("all simulated; people, animals and one deer's death added separately | weather: {}", if std::env::var("FV_RECORD_WEATHER").is_ok() { format!("{}-{} station record; wind and hour of rain are stand-ins", weather::record_year(a.start_doy as u64), weather::record_year(a.start_doy as u64 + (a.frames as f64 * a.days_per_frame as f64) as u64) % 100) } else { "generated, not a record".to_string() });
+    let rule = wrap(if std::env::var("FV_LONG_CAPTION").is_ok() { &line } else { &short }, width as i32 - 8 * kk, kk2);
     let band = (14 * kk + 10 * kk2 * rule.len() as i32) as u32;
     let camera = match a.centre {
         Some([x, y]) => Camera { centre: [x as i32, y as i32, lay.g(x, y) as i32 + 6], scale: a.scale },
