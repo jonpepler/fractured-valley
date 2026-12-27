@@ -58,12 +58,13 @@ fn the_ground_follows_the_days_and_the_books_close() {
 /// D = √(2α/ω) (Carslaw & Jaeger), and is later by z/D radians.
 #[test]
 fn a_years_swing_fades_and_lags_with_depth_as_theory_says() {
-    let deep = 60;
+    let per_m = 1_000 / CELL_MM as usize;
+    let deep = 6 * per_m;
     let mut s = ground(8, deep, 4, 15);
     let c = s.world.get(0, 0, 5);
     let alpha = s.world.subs[SOIL as usize].conductivity as f64 / 1_000.0 / (c.heat_capacity(&s.world.subs).0 as f64 / 1e9 / (CELL_VOLUME_ML as f64 / 1e6));
     let d = (2.0 * alpha / (std::f64::consts::TAU / (365.0 * 86_400.0))).sqrt();
-    let depths = [2usize, 10, 20, 30];
+    let depths = [2usize, 10, 20, 30].map(|n| n * per_m / 10);
     let mut swing = [(i64::MAX, i64::MIN, 0); 4];
     for day in 0..365 * 3 {
         let t = Temperature(celsius(15).0 + (15_000.0 * (std::f64::consts::TAU * day as f64 / 365.0).sin()) as i64);
@@ -78,7 +79,7 @@ fn a_years_swing_fades_and_lags_with_depth_as_theory_says() {
     exact(&s, "three years");
     eprintln!("soil diffusivity {alpha:.2e} m²/s, yearly damping depth {d:.2} m");
     for (k, &n) in depths.iter().enumerate() {
-        let z = (n as f64 + 0.5) * 0.1;
+        let z = (n as f64 + 0.5) / per_m as f64;
         let (want, late) = (15.0 * (-z / d).exp(), z / d / std::f64::consts::TAU * 365.0);
         let got = (swing[k].1 - swing[k].0) as f64 / 2_000.0;
         let lag = swing[k].2 as f64 - 91.25;

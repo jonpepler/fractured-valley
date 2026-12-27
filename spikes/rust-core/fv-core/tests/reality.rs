@@ -420,7 +420,8 @@ fn wind_dries_a_puddle_faster_than_still_air() {
 /// water they gain is dew.
 fn grass_at_night(clear: bool, humidity: i64, warm: u64, measure: u64) -> (f64, f64, i64, f64) {
     let air = celsius(15);
-    let mut w = World::new(16, 16, 16, 9, air);
+    // (1.6 m high, whatever a cell's size: the air is read 1 m up.)
+    let mut w = World::new(16, 16, 1_600 / CELL_MM as usize, 9, air);
     let subs = w.subs.clone();
     let sat = fv_core::tables::tables().saturated_at(air);
     let humid = |c: &mut Cell| {
