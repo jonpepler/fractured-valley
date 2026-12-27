@@ -1633,3 +1633,44 @@ fn a_light_scrap_in_the_sun_warms_smoothly() {
         .filter_map(|p| check_placement(&Placement::parse(&format!("meta-place {p}")).unwrap()).err()).collect();
     assert!(bad.is_empty(), "{}", bad.join("\n"));
 }
+
+/// Bug 88: stone that lies loose casts no shade. A slab that came down across a
+/// low ridge leans there as a loose piece, asleep. Light passes straight through
+/// it: the soil under its middle gets as much as open ground does. The same slab
+/// lying flat, part of the ground, shades it. (Found on a stone box put up in a
+/// valley's meadow, which tipped over and lay there without a shadow.)
+#[test]
+fn stone_lying_loose_casts_shade() {
+    use fv_core::substance::STONE;
+    // Light on the soil under the slab's middle over three seconds, and
+    // whether the slab is a loose piece asleep.
+    let light = |ridge: bool, slab: bool| -> (f64, bool) {
+        let mut s = fv_wasm::sandbox::Sandbox::new("ground", 32, 32, 16, 5).unwrap_or_else(|_| panic!("no scene"));
+        // Bare soil (its grass taken off).
+        let top = s.ground(16, 16);
+        let _ = s.put_box(4, 4, top, 27, 27, top, "air", 0, false, 0, 15.0);
+        s.step(12);
+        let z = s.ground(16, 16);
+        assert_eq!(z, top - 1, "the grass is off");
+        if ridge { let _ = s.put_box(10, 10, z + 1, 10, 21, z + 2, "solid", STONE, true, 0, 15.0); }
+        s.step(12);
+        if slab { let up = if ridge { 2 } else { 0 }; let _ = s.put_box(10, 10, z + 1 + up, 21, 21, z + 2 + up, "solid", STONE, true, 0, 15.0); }
+        s.step(160);
+        let loose = s.sim().bodies.pieces.iter().any(|p| p.asleep.is_some());
+        let mut sum = 0i64;
+        for _ in 0..60 {
+            s.step(1);
+            for y in 14..18 { for x in 15..18 {
+                let i = s.sim().world.try_idx(x, y, z as usize).unwrap();
+                sum += s.sim().light.incident[i].iter().sum::<i64>();
+            } }
+        }
+        (sum as f64, loose)
+    };
+    let share = |ridge| { let (open, _) = light(ridge, false); let (under, loose) = light(ridge, true); assert!(open > 0.0, "the sun is up"); (under / open, loose) };
+    let (flat, loose) = share(false);
+    let (lying, leans) = share(true);
+    assert!(!loose && flat < 0.1, "a slab lying flat on the soil shades it: {:.0} % of the light, loose {loose}", flat * 100.0);
+    assert!(leans, "the slab on the ridge lies there as a loose piece");
+    assert!(lying < 0.5, "{:.0} % of the light comes through a 20 cm slab of loose stone ({:.0} % through one that is part of the ground)", lying * 100.0, flat * 100.0);
+}
