@@ -1052,7 +1052,6 @@ fn meadow_pixels(look: Option<(u8, u8, u8)>) -> (Vec<u8>, u32, u32) {
 }
 
 #[test]
-#[should_panic(expected = "a noisy checker")]
 fn a_late_march_meadow_draws_as_calm_straw_and_summer_stays_green() {
     // Last year's dead grass, thinned over the winter (fill 110 of 255, dry
     // and a little live: hue 240), on dark soil: a calm, dull buff field,
