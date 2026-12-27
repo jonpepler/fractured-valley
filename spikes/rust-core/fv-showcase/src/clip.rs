@@ -91,17 +91,9 @@ pub fn run(w: &World, s: Spec) {
         println!("clip: window checkpoint at tick {} written to {path}", sim.world.tick);
         if std::env::var("FV_CHECKPOINT_ONLY").is_ok() { return }
     }
-    // FV_TWIG_FIX=1: WO25's pending twig and leaf strengths (their leaf-light
-    // patch, not on main), so a grown birch doesn't fall to bits on the first
-    // ticks. Changes physics in the window: captioned when on.
-    if std::env::var("FV_TWIG_FIX").is_ok() {
-        for (sub, kpa) in [(fv_core::substance::KINDLING, 30), (fv_core::substance::LEAVES, 20)] {
-            let r = &mut sim.world.subs[sub as usize].strength;
-            r.tensile_kpa = kpa;
-            r.compressive_kpa = kpa;
-        }
-        println!("clip: twig and leaf strengths set to WO25's pending values (30, 20 kPa)");
-    }
+    // (FV_TWIG_FIX, WO25's pending twig and leaf strengths, is gone: since
+    // 56755a7 they are in the substances themselves, and setting the old
+    // values would weaken kindling again.)
     let mut bodies = Bodies::default();
     let (cx, cy) = (s.corner[0] as f32, s.corner[1] as f32);
     let mut ids = Vec::new();
