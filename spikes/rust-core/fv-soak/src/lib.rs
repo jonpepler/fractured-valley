@@ -27,7 +27,12 @@ pub mod bounds {
     /// One tick may take a minute of CPU time, no more. A check that the game
     /// doesn't freeze, not a measure of speed: ticks are due every 50 ms. (Host p2
     /// seed 5004468, 25 Dec: one tick of over six minutes after one cell was dug out.)
+    /// The time of all the process's threads together. The soak decides on its
+    /// pass with one thread, so it means the same on every host.
     pub const TICK_CPU_MS: u64 = 60_000;
+    /// A tick over this is no failure, but the soak says so: a slide shows long
+    /// before it is a freeze (lead, 27 Dec; the dearest of 271 scenes was 2.4 s).
+    pub const TICK_SLOW_MS: u64 = 3_000;
     /// 3 000 K: above the adiabatic flame temperature of wood or any
     /// hydrocarbon burning in air (~2 000–2 300 K), the hottest a valley
     /// fire can make anything.
@@ -437,8 +442,10 @@ pub struct Opts {
     pub floats: bool,
     /// `fv_core::world::THREADS` for this run (0: all cores).
     pub threads: usize,
+    /// Fail on a tick over [`bounds::TICK_CPU_MS`].
+    pub timed: bool,
 }
-impl Default for Opts { fn default() -> Opts { Opts { every_tick: true, floats: true, threads: 0 } } }
+impl Default for Opts { fn default() -> Opts { Opts { every_tick: true, floats: true, threads: 0, timed: true } } }
 
 /// What a passing run leaves: the hash after every action, ticks run.
 #[derive(Clone, Debug)]
@@ -463,6 +470,11 @@ pub fn keep_slowest(list: &mut Vec<SlowTick>, new: SlowTick) {
     list.sort_by(|a, b| b.cmp(a));
     list.truncate(3);
 }
+
+/// The dearest ticks of the run under way or last played, for one that ended in
+/// a failure too (known bugs end about half).
+static LAST_SLOWEST: std::sync::Mutex<Vec<SlowTick>> = std::sync::Mutex::new(Vec::new());
+pub fn last_slowest() -> Vec<SlowTick> { LAST_SLOWEST.lock().map(|l| l.clone()).unwrap_or_default() }
 
 /// Where the engine spent its time so far, by phase, ns (nothing without
 /// `phase-timing`).
@@ -494,7 +506,7 @@ pub fn cpu_ms() -> Option<u64> {
 /// One tick, kept in `slowest` if it is among the dearest, and what's wrong if
 /// it took far too much CPU time ([`bounds::TICK_CPU_MS`]). `during`: the
 /// scenario's action.
-fn timed_step(s: &mut Sandbox, slowest: &mut Vec<SlowTick>, during: &str) -> Option<(String, String)> {
+fn timed_step(s: &mut Sandbox, slowest: &mut Vec<SlowTick>, during: &str, limited: bool) -> Option<(String, String)> {
     // (No CPU time to be had, so nothing to time: the browser build, say.)
     let Some(from) = cpu_ms() else { s.step(1); return None };
     let (before, t0) = (phases(s), std::time::Instant::now());
@@ -509,7 +521,7 @@ fn timed_step(s: &mut Sandbox, slowest: &mut Vec<SlowTick>, during: &str) -> Opt
         keep_slowest(slowest, SlowTick { ms, tick: s.sim().world.tick, doing });
     }
     let place = if s.sim().levels.is_some() { "valley" } else { "box" };
-    (ms > bounds::TICK_CPU_MS).then(|| ("slow_tick".into(), format!("one tick took {} s of CPU time in a {place}, {}", ms / 1000, slowest[0].doing)))
+    (limited && ms > bounds::TICK_CPU_MS).then(|| ("slow_tick".into(), format!("one tick took {} s of CPU time in a {place}, {}", ms / 1000, slowest[0].doing)))
 }
 
 fn finite3(v: &[f32; 3]) -> bool { v.iter().all(|x| x.is_finite()) }
@@ -908,7 +920,7 @@ pub fn stays_the_same(a: &mut Sandbox, b: &mut Sandbox) -> Option<(String, Strin
     if let Some(f) = differ(a, b, "differs at the load".into()) { return Some(f) }
     for k in 1..=RELOAD_TICKS {
         if k == RELOAD_TICKS / 2 { let (x, y) = (a.walk_to(2, 2, false), b.walk_to(2, 2, false)); if x != y { return Some(("reload".into(), format!("told to walk: {x}, loaded: {y}"))) } }
-        for s in [&mut *a, &mut *b] { if let Some(f) = timed_step(s, &mut Vec::new(), "after a save and load") { return Some(f) } }
+        for s in [&mut *a, &mut *b] { if let Some(f) = timed_step(s, &mut Vec::new(), "after a save and load", !fv_core::world::parallel()) { return Some(f) } }
         if let Some(f) = differ(a, b, format!("differs {k} ticks after the load")) { return Some(f) }
     }
     None
@@ -954,6 +966,7 @@ pub fn run(sc: &Scenario, opts: &Opts) -> Result<Outcome, Failure> {
 /// first of it with the outcome.
 pub fn run_past_frost(sc: &Scenario, opts: &Opts) -> Result<(Outcome, Option<Failure>), Failure> {
     fv_core::world::THREADS.store(opts.threads, core::sync::atomic::Ordering::Relaxed);
+    if opts.timed { if let Ok(mut l) = LAST_SLOWEST.lock() { l.clear() } }
     let tick = std::cell::Cell::new(0u64);
     let action = std::cell::Cell::new(usize::MAX);
     let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| -> Result<(Outcome, Option<Failure>), Failure> {
@@ -982,7 +995,9 @@ pub fn run_past_frost(sc: &Scenario, opts: &Opts) -> Result<(Outcome, Option<Fai
                 let during = format!("action {} ({})", i + 1, a.text());
                 for k in 0..n {
                     if let Some((at, j)) = held { hold_flame(&mut s, at, j) }
-                    if let Some(f) = timed_step(&mut s, &mut slowest, &during) { return Err(fail(i, s.sim().world.tick, f)) }
+                    let late = timed_step(&mut s, &mut slowest, &during, opts.timed);
+                    if opts.timed { if let Ok(mut l) = LAST_SLOWEST.lock() { l.clone_from(&slowest) } }
+                    if let Some(f) = late { return Err(fail(i, s.sim().world.tick, f)) }
                     ticks += 1;
                     tick.set(s.sim().world.tick);
                     if opts.every_tick || k + 1 == n {
@@ -1022,11 +1037,12 @@ pub fn run_both(sc: &Scenario, opts: &Opts) -> Result<Outcome, Failure> {
 pub fn run_both_past_frost(sc: &Scenario, opts: &Opts) -> Result<(Outcome, Option<Failure>), Failure> {
     let (one, frost) = run_past_frost(sc, &Opts { threads: 1, ..*opts })?;
     if !cfg!(feature = "parallel") { return Ok((one, frost)) }
-    let (all, _) = run_past_frost(sc, &Opts { threads: 0, ..*opts })?;
+    // (Timed on one thread only.)
+    let (all, _) = run_past_frost(sc, &Opts { threads: 0, timed: false, ..*opts })?;
     if let Some(i) = one.hashes.iter().zip(&all.hashes).position(|(a, b)| a != b) {
         return Err(Failure { action: i, tick: 0, kind: "thread_hash".into(), detail: format!("1 thread {:016x}, all {:016x}", one.hashes[i], all.hashes[i]) });
     }
-    Ok((all, frost))
+    Ok((Outcome { slowest: one.slowest, ..all }, frost))
 }
 
 // ---------------------------------------------------------------- shrinker
@@ -1163,7 +1179,7 @@ pub fn test_source(name: &str, sc: &Scenario, f: &Failure, commit: &str) -> Stri
 /// can be compared line for line.
 pub fn seed_hashes(from: u64, to: u64, short: bool) -> String {
     let prof = if short { Profile::SHORT } else { Profile::SOAK };
-    let fast = Opts { every_tick: false, floats: false, threads: 1 };
+    let fast = Opts { every_tick: false, floats: false, threads: 1, timed: true };
     let mut out = String::new();
     for seed in from..to {
         let sc = generate(seed, prof);

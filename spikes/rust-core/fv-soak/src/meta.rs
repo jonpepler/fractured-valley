@@ -99,7 +99,7 @@ pub fn check_placement(p: &Placement) -> Result<(), String> {
         a.step(1);
         b.step(1);
         // Each arm must also keep every per-tick invariant.
-        let o = crate::Opts { every_tick: true, floats: false, threads: 0 };
+        let o = crate::Opts { every_tick: true, floats: false, threads: 0, timed: true };
         if let Some((k, d)) = crate::check(&a, &o) { return Err(format!("{}: arm A (present from tick 0) broke {k} at tick +{i}: {}", p.text(), d.chars().take(300).collect::<String>())) }
         if let Some((k, d)) = crate::check(&b, &o) { return Err(format!("{}: arm B (put at tick {}) broke {k} at tick +{i}: {}", p.text(), p.k, d.chars().take(300).collect::<String>())) }
         let (ta, tb) = (temp_of(&a, p.at), temp_of(&b, p.at));
@@ -163,7 +163,7 @@ pub fn twin_means(n: u16, seed: u32, at: [u16; 3], substance: u8, mg: u32, twin:
         let mut sum = 0i64;
         for i in 1..=ticks {
             s.step(1);
-            let o = crate::Opts { every_tick: true, floats: false, threads: 0 };
+            let o = crate::Opts { every_tick: true, floats: false, threads: 0, timed: true };
             if let Some((k, d)) = crate::check(&s, &o) { return Err(format!("{} arm broke {k} at tick {i}: {}", if second { "second" } else { "first" }, d.chars().take(300).collect::<String>())) }
             sum += temp_of(&s, at);
         }

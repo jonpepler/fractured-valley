@@ -149,7 +149,7 @@ fn main() {
             // The hash after every action, one per line (no checks: for
             // comparing builds, e.g. native against wasm32).
             let sc = Scenario::parse(&std::fs::read_to_string(args.get(2).expect("file")).unwrap()).unwrap();
-            let fast = Opts { every_tick: false, floats: false, threads: 1 };
+            let fast = Opts { every_tick: false, floats: false, threads: 1, timed: true };
             match run(&sc, &fast) {
                 Ok(o) => for h in o.hashes { println!("{h:016x}") },
                 Err(f) => { println!("FAIL {f:?}"); std::process::exit(1) }
@@ -193,7 +193,9 @@ fn soak(args: &[String], opts: Opts) {
     let (mut n, mut fails, mut known_hits) = (0u64, 0u64, 0u64);
     let mut spills = Spills::default();
     // The dearest ticks of the runs that played to the end, with their seeds.
-    // (slow.tsv keeps each run's three.)
+    // The ten scenes with the dearest ticks (slow.tsv keeps each run's three), and
+    // how many scenes had one over the softer limit.
+    let mut over = 0u64;
     let mut slowest: Vec<(SlowTick, u64)> = Vec::new();
     let mut slow_log = std::fs::OpenOptions::new().create(true).append(true).open(out.join("slow.tsv")).unwrap();
     let (mut passed, mut reloaded) = (0u64, 0u64);
@@ -208,10 +210,16 @@ fn soak(args: &[String], opts: Opts) {
         // reported only when nothing else fails.
         let mut frost = None;
         let r = if threads { run_both_past_frost(&sc, &opts) } else { run_past_frost(&sc, &opts) }.map(|(o, f)| { frost = f; o });
-        if let Ok(o) = &r {
-            for t in &o.slowest { writeln!(slow_log, "{commit}\t{seed}\t{}\t{}\t{}", t.ms, t.tick, t.doing).unwrap(); slowest.push((t.clone(), seed)) }
+        let its = last_slowest();
+        for t in &its { writeln!(slow_log, "{commit}\t{seed}\t{}\t{}\t{}", t.ms, t.tick, t.doing).unwrap() }
+        if let Some(t) = its.first() {
+            if t.ms > bounds::TICK_SLOW_MS {
+                over += 1;
+                println!("SLOW seed {seed}: over {} s, {:.2} s of CPU time at tick {}, {}", bounds::TICK_SLOW_MS / 1000, t.ms as f64 / 1e3, t.tick, t.doing);
+            }
+            slowest.push((t.clone(), seed));
             slowest.sort_by(|a, b| b.cmp(a));
-            slowest.truncate(3);
+            slowest.truncate(10);
         }
         // (Not when only campfires and rot are wanted.)
         let r = if prof.campfires { r } else {
@@ -274,6 +282,7 @@ fn soak(args: &[String], opts: Opts) {
     // In the runs that passed; J, and mg for the mass.
     let j = |q: i128| q as f64 / fv_body::units::Q_PER_UJ as f64 / 1e6;
     println!("reload: {reloaded} of the {passed} that passed were saved, loaded and played on the same (the rest couldn't be saved just then)");
+    println!("slow: {over} of {n} scenes had a tick over {} s of CPU time; the dearest of each of the ten slowest:", bounds::TICK_SLOW_MS / 1000);
     print_slowest(slowest.iter().map(|(t, seed)| (t, Some(*seed))));
     println!("bodies: {} pours, {:.3} J into the soil's line; {} deaths, {:.3} J of fat, {:.3} J and {:.3} mg unplaced", spills.pours, j(spills.soaked_q), spills.died.deaths, j(spills.died.fat_q), j(spills.died.unplaced_q), spills.died.unplaced_mass as f64 / 1e3);
     writeln!(std::fs::OpenOptions::new().create(true).append(true).open(out.join("hours.tsv")).unwrap(), "{commit}\t{from}\t{seed}\t{n}\t{fails}\t{hours:.4}\t{known_hits}").unwrap();
