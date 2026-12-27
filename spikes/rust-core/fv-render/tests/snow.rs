@@ -34,9 +34,11 @@ const BARE2: [std::ops::Range<usize>; 2] = [22..36, 34..40];
 /// roof on posts. Lit by an afternoon sky.
 fn meadow() -> View { meadow_lit(3) }
 
+fn meadow_lit(ticks: usize) -> View { meadow_under(Sky::afternoon(), ticks) }
+
 /// The meadow after `ticks` of light (sunbeams come a few at a time: a
 /// few ticks light the tops by the sky alone).
-fn meadow_lit(ticks: usize) -> View {
+fn meadow_under(sky: Sky, ticks: usize) -> View {
     let t = fv_core::units::celsius(2);
     let mut w = fv_core::world::World::new(N * K, N * K, 16 * K, 3, t);
     let subs = w.subs.clone();
@@ -62,7 +64,7 @@ fn meadow_lit(ticks: usize) -> View {
     }
     for x in ROOF { for y in ROOF { put(&mut w, x, y, ROOF_Z, stone) } }
     fv_core::scene::bond_all(&mut w, fv_core::scene::natural_bonds);
-    let mut sim = Sim::new(w, Sky::afternoon());
+    let mut sim = Sim::new(w, sky);
     let mut viewer = Viewer::new();
     for _ in 0..ticks { sim.step(); viewer.view_sim(&sim); }
     viewer.view_sim(&sim)
@@ -199,25 +201,47 @@ fn lit_snow_is_brighter_than_the_bare_ground_without_clipping() {
     }
 }
 
-/// The stills (only with `FV_SNOW_OUT`): the meadow in daylight at 3×.
+/// Noon in June at about 51° N: the sun 62° up, 900 W/m² on its beam,
+/// 100 of sky [U] (a clear midsummer noon in southern England).
+fn noon() -> Sky {
+    let d = [0.25f64, 0.37, -0.89];
+    let n = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt();
+    Sky { sun_w_m2: 900, sun_dir: d.map(|v| (v / n * 65536.0) as i64), sky_w_m2: 100, ..Sky::afternoon() }
+}
+
+fn write_png(path: &str, size: [u32; 2], px: &[u8]) {
+    let file = std::io::BufWriter::new(std::fs::File::create(path).expect("create png"));
+    let mut enc = png::Encoder::new(file, size[0], size[1]);
+    enc.set_color(png::ColorType::Rgba);
+    enc.set_depth(png::BitDepth::Eight);
+    enc.write_header().and_then(|mut w| w.write_image_data(px)).expect("write png");
+}
+
+/// The stills (only with `FV_SNOW_OUT`) at 3×, sky-metered as the
+/// showcase draws: near and far land across the hand-over at 1, 3 and
+/// 6 cm, and the meadow at noon under 6 cm (printing what it maps snow to).
 #[test]
 fn stills() {
     let Ok(dir) = std::env::var("FV_SNOW_OUT") else { return };
-    // (Lit for 40 ticks, so the sun's beams have reached the tops.)
-    let view = meadow_lit(40);
     let size = [660, 420];
-    let cam = Camera { scale: 3, ..CAMERA };
     let far = far_meadow();
-    for (name, snow) in [("none", Snow::default()), ("1cm", Snow::even(10, false)), ("6cm", Snow::even(60, false)), ("melting_2cm", Snow::even(20, true)), ("far_6cm", Snow::even(60, false))] {
-        let (v, c) = if name == "far_6cm" { (&far, Camera { scale: 3, ..FAR_CAMERA }) } else { (&view, cam) };
-        let px = draw(v, size, c, 0.0, snow);
-        let path = format!("{dir}/snow_{name}.png");
-        let file = std::io::BufWriter::new(std::fs::File::create(&path).expect("create png"));
-        let mut enc = png::Encoder::new(file, size[0], size[1]);
-        enc.set_color(png::ColorType::Rgba);
-        enc.set_depth(png::BitDepth::Eight);
-        enc.write_header().and_then(|mut w| w.write_image_data(&px)).expect("write png");
+    for d in [10u16, 30, 60] {
+        write_png(&format!("{dir}/snow_seam_{}cm.png", d / 10), size, &draw(&far, size, Camera { scale: 3, ..FAR_CAMERA }, 0.0, Snow::even(d, false)));
     }
+    // (Lit for 40 ticks, so the sun's beams have reached the tops.)
+    let sky = noon();
+    let view = meadow_under(sky, 40);
+    let mut r = Renderer::new_headless(size[0], size[1]).unwrap();
+    r.set_sky(&sky);
+    r.exposure.sky_w_m2 = Some((sky.sun_w_m2 + sky.sky_w_m2) as f32);
+    r.sky_light_w_m2 = Some(sky.sky_w_m2 as f32);
+    r.set_living(Living { snow: Snow::even(60, false), ..Living::default() });
+    let px = r.render(&view, &Camera { scale: 3, ..CAMERA });
+    write_png(&format!("{dir}/snow_noon_6cm.png"), size, &px);
+    let mut lum: Vec<(f32, [u8; 3])> = px.chunks(4).map(|c| (0.2126 * c[0] as f32 + 0.7152 * c[1] as f32 + 0.0722 * c[2] as f32, [c[0], c[1], c[2]])).collect();
+    lum.sort_by(|a, b| b.0.total_cmp(&a.0));
+    let tops = view.cells.iter().filter(|c| c.kind == fv_core::view::SOLID).map(|c| c.light.iter().sum::<f32>()).fold(0.0, f32::max);
+    eprintln!("noon 6 cm: exposure {:.1} W/m²; brightest solid's light {tops:.1}; brightest pixel {:?}, 1st percentile {:?}, median {:?}", r.stats.exposure, lum[0], lum[lum.len() / 100], lum[lum.len() / 2]);
 }
 
 /// A flat meadow 48 × 32 (in tens of centimetres), its far part (x ≥ 24)
@@ -252,7 +276,13 @@ fn far_meadow() -> View {
             if c.kind == AIR { continue }
             if c.kind == SOLID { solid += 1 } else { porous += 1 }
             if z >= top_z { top_z = z; top_sub = c.substance }
-            let open = cz + 1 >= nz || view.cells[idx(cx, cy, cz + 1)].kind == AIR;
+            // Open as the game's far land counts it (fv-wasm valley.rs: not
+            // under a solid), so the soil under the grass is lit by what
+            // comes through it. Lit only by cells open to the air, a soil
+            // block under a grass block had no light at all and showed
+            // through the grass's gaps as black specks; the game's far land
+            // traces light through porous blocks, so it never does.
+            let open = cz + 1 >= nz || view.cells[idx(cx, cy, cz + 1)].kind != SOLID;
             if open && c.light.iter().sum::<f32>() > 0.0 { for b in 0..3 { light[b] += c.light[b] } lit += 1 }
         }}}
         let kind = if solid >= 32 { SOLID } else if porous >= 16 { POROUS } else { continue };
@@ -277,16 +307,18 @@ fn far_meadow() -> View {
 
 const FAR_CAMERA: Camera = Camera { centre: [(24 * K) as i32, (16 * K) as i32, (GROUND * K) as i32], scale: 1 };
 
-#[test]
-fn near_and_far_land_show_as_much_snow_at_the_hand_over() {
-    let view = far_meadow();
-    let size = [400, 240];
-    let bare = draw(&view, size, FAR_CAMERA, EXPOSURE, Snow::default());
+/// Near and far land across the seam: the share of pixels showing snow,
+/// and the snow's patch size (the mean length of a run of snow, and of a
+/// run of none, along the rows), near against far. Bars, set before
+/// measuring: the shares within 0.05; each mean run, far over near, within
+/// 0.67 … 1.5 (the same patches, not whole coarse squares on or off).
+fn seam(view: &View, size: [u32; 2], depth: u16) -> [[f32; 3]; 2] {
+    let bare = draw(view, size, FAR_CAMERA, EXPOSURE, Snow::default());
     // Which pixels are far land: those that change with the blocks tinted.
-    let mut tinted = copy(&view);
+    let mut tinted = copy(view);
     for b in tinted.blocks.iter_mut() { b.tint = [0.5; 3] }
     let t = draw(&tinted, size, FAR_CAMERA, EXPOSURE, Snow::default());
-    let mut empty = copy(&view);
+    let mut empty = copy(view);
     for c in empty.cells.iter_mut() { c.kind = fv_core::view::AIR; c.substance = 0 }
     empty.blocks.clear();
     let sky = draw(&empty, size, FAR_CAMERA, EXPOSURE, Snow::default());
@@ -294,23 +326,74 @@ fn near_and_far_land_show_as_much_snow_at_the_hand_over() {
     let (w, h) = (size[0] as usize, size[1] as usize);
     // 0 sky, 1 near, 2 far.
     let class: Vec<u8> = (0..w * h).map(|p| if px(&bare, p) == px(&sky, p) { 0 } else if px(&bare, p) != px(&t, p) { 2 } else { 1 }).collect();
-    // Within 24 pixels of the seam, along the row: both kinds of land close by.
-    let near_seam = |p: usize, other: u8| { let (x, y) = (p % w, p / w); (x.saturating_sub(24)..(x + 25).min(w)).any(|xx| class[y * w + xx] == other) };
-    for depth in [10u16, 20, 60] {
-        let snowy = draw(&view, size, FAR_CAMERA, EXPOSURE, Snow::even(depth, false));
-        let (mut n, mut ns, mut f, mut fs) = (0, 0, 0, 0);
-        for p in 0..w * h {
-            // Snow: changed, and pale grey (not grass, soil or a shade of them).
-            let c = px(&snowy, p);
-            let (hi, lo) = (*c.iter().max().unwrap() as i32, *c.iter().min().unwrap() as i32);
-            let s = c != px(&bare, p) && hi - lo < hi / 4 + 8;
-            match class[p] { 1 if near_seam(p, 2) => { n += 1; if s { ns += 1 } } 2 if near_seam(p, 1) => { f += 1; if s { fs += 1 } } _ => {} }
+    // Within 32 pixels of the seam, along the row: both kinds of land close by.
+    let band = |p: usize| { let (x, y) = (p % w, p / w); class[p] != 0 && (x.saturating_sub(32)..(x + 33).min(w)).any(|xx| class[y * w + xx] == 3 - class[p]) };
+    let snowy = draw(view, size, FAR_CAMERA, EXPOSURE, Snow::even(depth, false));
+    // Snow: changed, and pale grey (not grass, soil or a shade of them).
+    let is_snow = |p: usize| { let c = px(&snowy, p); let (hi, lo) = (*c.iter().max().unwrap() as i32, *c.iter().min().unwrap() as i32); c != px(&bare, p) && hi - lo < hi / 4 + 8 };
+    // Per class: pixels, snow pixels, snow runs and their pixels, bare runs
+    // and theirs. (Only runs with a change from snow to none, or back, at
+    // both ends: a run cut by the band's or a class's edge says nothing of
+    // the patch size.)
+    let mut acc = [[0usize; 6]; 3];
+    for y in 0..h {
+        // (class, snow, length, began at a change)
+        let mut run: Option<(u8, bool, usize, bool)> = None;
+        for x in 0..w {
+            let p = y * w + x;
+            if !band(p) { run = None; continue }
+            let (k, sn) = (class[p], is_snow(p));
+            acc[k as usize][0] += 1;
+            if sn { acc[k as usize][1] += 1 }
+            run = match run {
+                Some((rk, rs, n, c)) if rk == k && rs == sn => Some((rk, rs, n + 1, c)),
+                Some((rk, rs, n, c)) if rk == k => {
+                    if c { let a = &mut acc[k as usize]; if rs { a[2] += 1; a[3] += n } else { a[4] += 1; a[5] += n } }
+                    let _ = rk;
+                    Some((k, sn, 1, true))
+                }
+                _ => Some((k, sn, 1, false)),
+            };
         }
-        let (a, b) = (ns as f32 / n as f32, fs as f32 / f as f32);
-        eprintln!("{depth} mm: near {a:.3} ({n} px), far {b:.3} ({f} px)");
-        assert!(n > 500 && f > 500, "the seam is seen ({n} near, {f} far pixels)");
-        assert!((a - b).abs() < 0.05, "at {depth} mm the near land shows {a:.3} snow, the far {b:.3}: a seam");
     }
+    let stats = |a: [usize; 6]| [a[1] as f32 / a[0].max(1) as f32, a[3] as f32 / a[2].max(1) as f32, a[5] as f32 / a[4].max(1) as f32];
+    assert!(acc[1][0] > 500 && acc[2][0] > 500, "the seam is seen ({} near, {} far pixels)", acc[1][0], acc[2][0]);
+    [stats(acc[1]), stats(acc[2])]
+}
+
+#[test]
+fn near_and_far_land_show_the_same_snow_at_the_hand_over() {
+    let view = far_meadow();
+    for depth in [10u16, 30, 60] {
+        let [n, f] = seam(&view, [400, 240], depth);
+        eprintln!("{depth} mm: snow near {:.3} far {:.3}; mean snow run near {:.2} far {:.2} px; bare run near {:.2} far {:.2} px", n[0], f[0], n[1], f[1], n[2], f[2]);
+        assert!((n[0] - f[0]).abs() < 0.05, "at {depth} mm the near land shows {:.3} snow, the far {:.3}: a seam", n[0], f[0]);
+        for (k, what) in [(1, "snow"), (2, "bare ground")] {
+            let r = f[k] / n[k];
+            assert!((0.67..=1.5).contains(&r), "at {depth} mm the far land's runs of {what} are {r:.2} times the near's ({:.2} against {:.2} px): another patch size", f[k], n[k]);
+        }
+    }
+}
+
+#[test]
+fn the_snow_lies_on_the_same_world_spots_at_two_zooms() {
+    // At 2× the native picture is the same world: each native pixel's snow
+    // is the same at either zoom (patch sizes are lengths in the world).
+    let view = meadow();
+    let (a, b) = (draw(&view, SIZE, CAMERA, EXPOSURE, Snow::default()), draw(&view, SIZE, CAMERA, EXPOSURE, Snow::even(20, false)));
+    let size2 = [SIZE[0] * 2, SIZE[1] * 2];
+    let cam2 = Camera { scale: 2, ..CAMERA };
+    let (a2, b2) = (draw(&view, size2, cam2, EXPOSURE, Snow::default()), draw(&view, size2, cam2, EXPOSURE, Snow::even(20, false)));
+    let (mut differ, mut snow) = (0, 0);
+    for y in 0..SIZE[1] as usize { for x in 0..SIZE[0] as usize {
+        let p = 4 * (y * SIZE[0] as usize + x);
+        let q = 4 * (2 * y * size2[0] as usize + 2 * x);
+        let (s1, s2) = (a[p..p + 3] != b[p..p + 3], a2[q..q + 3] != b2[q..q + 3]);
+        if s1 { snow += 1 }
+        if s1 != s2 { differ += 1 }
+    } }
+    assert!(snow > 500, "the snow shows ({snow} pixels)");
+    assert_eq!(differ, 0, "{differ} pixels are snow at one zoom and not the other");
 }
 
 /// The snow's brightness against bare soil's, before the tone curve, in
@@ -352,3 +435,4 @@ fn measure() {
         eprintln!("{name}: {} px, cell light {light:.1?} W/m² (r:g:b {:.2}:{:.2}:1); drawn bare {b:.3?} snow {s:.3?}, snow ÷ bare {:.2?}", pix.len(), light[0] / light[2], light[1] / light[2], [s[0] / b[0], s[1] / b[1], s[2] / b[2]]);
     }
 }
+

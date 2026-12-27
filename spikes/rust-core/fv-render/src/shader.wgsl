@@ -451,18 +451,15 @@ fn snow_local(d: f32, w: vec2<i32>) -> f32 {
 fn snow_cover(local: f32) -> f32 { return sqrt(clamp(local / SNOW_FULL_MM, 0.0, 1.0)); }
 
 // For far grass (a coarse tuft block), the share of a column's top a near
-// tuft shows as snow (lib.rs fitted these against the near cells: see
-// tests/snow.rs): where the snow buries the blades seen from above, a
-// share 1 − (1 − depth in the tuft)² of its top, the share of that the
-// tufts in front leave seen, its gaps showing the snow beneath, and what
-// the blade tops catch.
-const SNOW_TUFT_GAPS: f32 = 0.4;
-const SNOW_TUFT_SEEN: f32 = 0.45;
+// tuft shows as snow: its cover, times the share of that where the blades
+// seen from above are buried, 1 − (1 − depth in the tuft)², as the near
+// tuft's own rule, plus what the blade tops catch. Fitted against the near cells at 1, 3
+// and 6 cm (tests/snow.rs `near_and_far_land_show_the_same_snow_at_the_
+// hand_over`).
 fn snow_grass_share(local: f32) -> f32 {
     let cover = snow_cover(local);
-    let over = clamp(local * SNOW_K / 100.0, 0.0, 1.0);
-    let buried = 1.0 - (1.0 - over) * (1.0 - over);
-    let shown = SNOW_TUFT_GAPS + (1.0 - SNOW_TUFT_GAPS) * SNOW_TUFT_SEEN * buried;
+    let open = 1.0 - clamp(local * SNOW_K / 100.0, 0.0, 1.0);
+    let shown = 1.0 - open * open;
     return cover * shown + (1.0 - cover * shown) * snow_on_blades(cover);
 }
 
@@ -955,9 +952,22 @@ fn tuft_colour(v: VOut) -> vec4<f32> {
     if tuft_snow(v) && size_of(v.cell.w) > 1 {
         let qs = vec2<i32>(floor(v.pos.xy)) - g.origin;
         // (Its mean depth, mm, in bits 8–23; each pixel its column's share.)
-        let m = snow_margin(qs, snow_grass_share(snow_local(f32((v.living.x >> 8u) & 0xffffu), top_column(v))));
-        if m >= 0.0 && p.y < 0 { discard; }
-        if m >= 0.0 && p.x >= 0 && p.x <= 3 && p.y >= 0 && p.y <= 3 && FACE[p.y * 4 + p.x] >= 0 {
+        // As near by, where the ground's patches lie (its cover) and, of
+        // that, where the blades are buried or caught snow (a second,
+        // finer clumpy noise, as a near tuft's): so the far snow breaks up
+        // as finely as the near does, not in larger clumps.
+        let local = snow_local(f32((v.living.x >> 8u) & 0xffffu), top_column(v));
+        let cover = snow_cover(local);
+        let seen = snow_grass_share(local) / max(cover, 1e-3);
+        let clump = value_noise(vec2<f32>(qs) / snow_px(SNOW_CLUMP_M), 143) * 0.2 + unit(hash4(qs.x, qs.y, 143, 0)) * 0.8;
+        var m = snow_margin(qs, cover);
+        if clamp((clump - 0.5) * 1.2 + 0.5, 0.0, 1.0) >= seen { m = -1.0; }
+        // (Where it lies, the blade tips above the top and in the top's
+        // empty corners are under it too: drawn, they made a checker of
+        // grass squares at the blocks' corners.)
+        let inside = p.x >= 0 && p.x <= 3 && p.y >= 0 && p.y <= 3 && FACE[clamp(p.y, 0, 3) * 4 + clamp(p.x, 0, 3)] >= 0;
+        if m >= 0.0 && !inside { discard; }
+        if m >= 0.0 {
             let sn = snow_look(qs, (v.living.x >> 24u) == 0xfdu, m);
             return vec4<f32>(snow_cap(sn.rgb * shown(v.light.rgb) * FACE_SHADE[0] * sn.a), 1.0);
         }
