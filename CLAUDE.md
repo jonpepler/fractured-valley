@@ -9,7 +9,7 @@
 - Planning, briefs, decisions and recordings: the private `fractured-valley-store` repo (recordings in `videos/`, named after the command that made them).
 - The Rust engine spike: `spikes/rust-core`. Keep the energy books exact (`energy_gap() == 0`, `mass_gap() == 0`), nothing negative (`world.first_impossible() == None`), and every test green: `cargo test --release -p fv-core -p fv-wasm`.
 - The GPU path (`spikes/rust-core/fv-gpu`) must equal fv-core bit for bit: `VK_ICD_FILENAMES=/usr/share/vulkan/icd.d/lvp_icd.json cargo test --release -p fv-gpu` (needs `mesa-vulkan-drivers`). If a change to fv-core makes it fail, port the change to fv-gpu's WGSL in the same push. No floating point in a per-tick phase.
-- Before you push a change to any `.wgsl` file (or to the constants Rust puts in front of one): `node ci/shaders/chrome.mjs`. It has Chrome compile every shader, in about 10 seconds once built. Chrome refuses some lines that the native GPU tests accept, and then the page loses its graphics-card path.
+- Before you push a change to any `.wgsl` file (or to the constants Rust puts in front of one): `node ci/shaders/chrome.mjs`. It has Chrome compile every shader: some 3 minutes the first time, then seconds. CI runs it too (`shaders`). Chrome refuses some lines that the native GPU tests accept, and then the page loses its graphics-card path.
 
 ## Helper sessions and reviewers
 - Run reviewers and helpers as subagents of the working session. Don't start a separate cloud session with only this repo attached.

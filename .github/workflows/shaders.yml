@@ -1,0 +1,55 @@
+# Does Chrome's shader compiler take every WGSL shader (ci/shaders/chrome.mjs)?
+# It refuses some lines that native drivers accept, and the page then loses its
+# graphics-card path. Quick, and on its own, so that a red names the file and
+# line within minutes. On any push that touches a shader, the Rust that puts one
+# together, or the engine, whose constants go in front of them.
+name: shaders
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - '**/*.wgsl'
+      - 'ci/shaders/chrome.mjs'
+      - '.github/workflows/shaders.yml'
+      - 'spikes/rust-core/fv-gpu/**'
+      - 'spikes/rust-core/fv-core/src/**'
+      - 'spikes/rust-core/fv-render/src/**'
+      - 'spikes/rust-core/Cargo.lock'
+      - 'spikes/rust-core/web/package-lock.json'
+      - 'spikes/planet/**'
+      - 'spikes/mind-lab/gpu/**'
+      - 'spikes/spread-kernels/gpu/**'
+
+# One at a time; of those waiting, only the newest is kept.
+concurrency:
+  group: shaders-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  chrome:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup toolchain install stable --profile minimal
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            spikes/rust-core
+            spikes/planet
+        env:
+          # (As chrome.mjs builds: part of the cache's key.)
+          CARGO_PROFILE_DEV_DEBUG: '0'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Install Chromium
+        working-directory: spikes/rust-core/web
+        run: |
+          npm ci --no-audit --no-fund
+          npx playwright install --with-deps chromium
+      - name: The check can fail
+        run: node ci/shaders/chrome.mjs --selftest
+      - name: Chrome takes every shader
+        run: node ci/shaders/chrome.mjs

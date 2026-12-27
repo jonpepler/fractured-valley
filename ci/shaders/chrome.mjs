@@ -1,7 +1,9 @@
 // Does Chrome's shader compiler take every shader? It refuses some lines that
 // native drivers (and the fv-gpu tests) accept: on 27 Dec 2026 a shift beside
 // an "or" without brackets stopped the page's graphics-card path for half an
-// hour. Seconds once fv-gpu is built. Run it before you push a change to WGSL.
+// hour. Run it before you push a change to WGSL: some 3 minutes the first time,
+// then seconds (a debug build, which is quicker to make and does as well here).
+// CI runs it too (.github/workflows/shaders.yml).
 //
 //   node ci/shaders/chrome.mjs              fails, naming file and line
 //   node ci/shaders/chrome.mjs --selftest   checks that it can fail
@@ -35,12 +37,12 @@ const SHADERS = {
 }
 /** Those that Rust puts constants in front of: it has to write them out. */
 const WRITTEN = ['diffuse', 'pool', 'rad', 'planet']
-/** Filed and owned: said each time, but only a failure not here fails. The line
- * goes in the commit that fixes it (a known one that passes fails too). */
-const KNOWN = { think2: 'bug 86, brains: a barrier after a loop whose end Chrome cannot tell is the same for all' }
+/** Filed and owned: said each time, but only a failure not here fails, until it is
+ * due. The line goes in the commit that fixes it (a known one that passes fails too). */
+const KNOWN = { think2: { bug: 86, owner: 'brains', due: '2027-01-10', what: 'Chrome cannot tell that all threads reach the barrier; lets many more villagers think at once in a browser' } }
 
 const read = f => readFileSync(join(root, f), 'utf8')
-const cargo = (dir, ...args) => execFileSync('cargo', ['run', '-q', '--release', ...args], { cwd: join(root, dir), stdio: ['ignore', 'ignore', 'inherit'], env: { ...process.env, RUSTFLAGS: `${process.env.RUSTFLAGS ?? ''} -Awarnings`.trim() } })
+const cargo = (dir, ...args) => execFileSync('cargo', ['run', '-q', ...args], { cwd: join(root, dir), stdio: ['ignore', 'ignore', 'inherit'], env: { ...process.env, CARGO_PROFILE_DEV_DEBUG: '0', RUSTFLAGS: `${process.env.RUSTFLAGS ?? ''} -Awarnings`.trim() } })
 
 /** Where line `n` of a joined shader is: its file and line there. */
 export const place = (code, files, n) => {
@@ -93,9 +95,11 @@ const code = Object.fromEntries(Object.entries(SHADERS).map(([name, files]) => [
 rmSync(dir, { recursive: true })
 for (const [name, files] of Object.entries(SHADERS)) for (const f of files) if (!code[name].includes(read(f))) { bad++; console.log(`FAIL ${name} no longer holds ${f}: put SHADERS right`) }
 for (const [name, errors] of await compile(Object.entries(code))) {
-  const known = KNOWN[name], said = errors.map(([line, message]) => `${name}: ${place(code[name], SHADERS[name], line)}: ${message}`)
-  if (known && errors.length) { console.log(`KNOWN (${known}) ${said[0]}`); continue }
-  if (known) said.push(`${name} compiles now: take it off KNOWN (${known})`)
+  const k = KNOWN[name], known = k && `bug ${k.bug}, ${k.owner}, due ${k.due}: ${k.what}`, said = errors.map(([line, message]) => `${name}: ${place(code[name], SHADERS[name], line)}: ${message}`)
+  const late = k && new Date().toISOString().slice(0, 10) > k.due
+  if (known && errors.length && !late) { console.log(`KNOWN (${known}) ${said[0]}`); continue }
+  if (known && errors.length) said.push(`${name} is overdue (${known})`)
+  if (known && !errors.length) said.push(`${name} compiles now: take it off KNOWN (${known})`)
   if (!said.length) console.log(`ok   ${name}`)
   for (const s of said) console.log(`FAIL ${s}`)
   bad += said.length
