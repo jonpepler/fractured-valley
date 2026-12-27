@@ -393,6 +393,7 @@ impl Setup {
                 "larder8" => s.bridge.larder8 = true,
                 "near3" => s.sw.near3 = true,
                 "kidgut" => s.sw.kidgut = true,
+                "refuse2" => s.sw.refuse2 = true,
                 "emptyfade" => s.emptyfade = true,
                 "harmwalk" => s.harmwalk = true,
                 "seenwater" => s.seenwater = true,

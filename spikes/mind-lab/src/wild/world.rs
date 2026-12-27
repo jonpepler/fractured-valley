@@ -486,8 +486,15 @@ pub struct Switches { pub fire: bool, pub predators: bool, pub snaps: bool,
     /// and angle (`fv_wounds::depth`), against this resistance (mJ per cm: 800 or 2 200, the ends
     /// of R21's constructed range), in place of `ARMED_WOUND` and `ARMED_DEEP`. 0: off. Hashed only
     /// when on. Given both, the last wins.
-    pub depth_f: u32 }
-impl Default for Switches { fn default() -> Self { Switches { fire: true, predators: true, snaps: true, lakes: false, fire2: false, food2: false, wells: 0, larder: false, hunt2: false, fire3: false, larder2: false, hunters: false, births: false, winter: false, lethal: false, bfast: false, wind2: false, snow: false, soak2: false, hearth2: false, store2: false, kin2: false, lethal2: false, wstats: false, lakes2: false, digest: false, ages: false, store3: false, hunters3: false, lakes3: false, pace2: false, range: false, orphans: false, range2: false, shore3: false, range3: false, range4: false, floor2: false, range5: false, range6: false, shore4: false, range7: false, range8: false, heal2: false, store4: false, range9: false, open4: false, floor4: false, store5: false, yield5: false, range10: false, sight5: false, floor5: false, hstats: false, carry2: false, shore5: false, blocked2: false, handover: false, senesce: false, fecund: false, unshield: false, harm1: false, harm2: false, harm3: false, near3: false, kidgut: false, d24: 0, aggr: false, stand: false, bad: 0, badhi: false, depth_f: 0 } } }
+    pub depth_f: u32,
+    /// `refuse2` (brains, 27 Dec; store `runs/water-choice/README.md`, slot 150): an order the body
+    /// can't carry out is refused the tick it is given (`Outcome::Refused`, the order dropped), as
+    /// a walk the ground won't allow already is: any order while down, and a walk, or an act
+    /// needing a walk, at a thing that doesn't resolve or can't be walked to (not a place, not in
+    /// sight). Before, the world did nothing and told the mind nothing, so it sent the same order
+    /// at each think: a woman bitten down lay 18 hours with an order to drink. Tag `0x014b`.
+    pub refuse2: bool }
+impl Default for Switches { fn default() -> Self { Switches { fire: true, predators: true, snaps: true, lakes: false, fire2: false, food2: false, wells: 0, larder: false, hunt2: false, fire3: false, larder2: false, hunters: false, births: false, winter: false, lethal: false, bfast: false, wind2: false, snow: false, soak2: false, hearth2: false, store2: false, kin2: false, lethal2: false, wstats: false, lakes2: false, digest: false, ages: false, store3: false, hunters3: false, lakes3: false, pace2: false, range: false, orphans: false, range2: false, shore3: false, range3: false, range4: false, floor2: false, range5: false, range6: false, shore4: false, range7: false, range8: false, heal2: false, store4: false, range9: false, open4: false, floor4: false, store5: false, yield5: false, range10: false, sight5: false, floor5: false, hstats: false, carry2: false, shore5: false, blocked2: false, handover: false, senesce: false, fecund: false, unshield: false, harm1: false, harm2: false, harm3: false, near3: false, kidgut: false, d24: 0, aggr: false, stand: false, bad: 0, badhi: false, depth_f: 0, refuse2: false } } }
 /// The wind a body's heat loss feels is the wind where the body is, not the weather's 10 m wind
 /// with this sub-step's gust (store `research/mind-lab/cold-trace.md` and `wip/windbody/`).
 /// - **Height.** The weather's wind (`World::wind_at`, like `fv-weather-hourly`'s) is at 10 m.
@@ -551,6 +558,7 @@ impl Hash for Switches {
         if self.stand { 0x58u8.hash(h); }
         if self.bad != 0 { (0x7bu8, self.bad, self.badhi).hash(h); }
         if self.depth_f != 0 { (0x7cu8, self.depth_f).hash(h); }
+        if self.refuse2 { 0x014bu16.hash(h); }
         if self.kidgut { 0x59u8.hash(h); }
     }
 }
@@ -2325,7 +2333,11 @@ impl World {
     /// Move a body for one sub-step by its act; returns metres moved.
     fn move_sub(&mut self, i: usize, _s: u64) -> i64 {
         let b = &self.bodies[i];
-        if b.asleep || b.down() || self.lying(i) { return 0; }
+        if b.asleep || b.down() || self.lying(i) {
+            // (`refuse2`: any order while down is refused.)
+            if self.sw.refuse2 && !b.asleep && b.down() && !matches!(b.act, Act::Stay | Act::Sleep | Act::Walk { secs: 0, .. }) { return self.refuse_order(i); }
+            return 0;
+        }
         // (`shore5`: a drink or wash at a lake's place, beside that lake: to the water here, and by
         // it, done.)
         let side = if self.sw.shore5 && self.sw.shore4 { self.lake_side(i) } else { None };
@@ -2342,6 +2354,8 @@ impl World {
             Act::Flee { from, run } => { let (dx, dy) = fixed::along(from as i32 + 2048, 10_000); (Some((bx + dx as i32, by + dy as i32)), run) }
             _ => (None, false),
         };
+        // (`refuse2`: a walk at a thing that doesn't resolve, or can't be walked to, is refused.)
+        if self.sw.refuse2 && side.is_none() && goal.is_none() && self.cannot_reach(i) { return self.refuse_order(i); }
         let Some((gx, gy)) = side.map(|(x, y, _)| (x, y)).or(goal) else { return 0 };
         let tr = self.terrain.clone();
         // (`pace2`: a child's pace by its size.)
@@ -2573,6 +2587,22 @@ impl World {
             };
             WalkTick { m, key, water }
         }));
+    }
+    /// `refuse2`: the body's order is refused: the mind is told (`Outcome::Refused`, the thing
+    /// aimed at, or `Handle(0)`), and the body stays.
+    fn refuse_order(&mut self, i: usize) -> i64 {
+        let h = match self.bodies[i].act { Act::WalkTo(h) | Act::Eat(h) | Act::Drink(h) | Act::Wash(h) | Act::PickUp(h) | Act::LightFire(h) | Act::Tend(h) | Act::Strike(h) | Act::Shove(h) | Act::Attack(h) => h, _ => Handle(0) };
+        if let Some(r) = self.refused_now.get_mut(i) { *r = true; }
+        let b = &mut self.bodies[i];
+        b.outcomes.push(Outcome::Refused(h));
+        b.act = Act::Stay;
+        0
+    }
+    /// `refuse2`: does the body's act aim at a thing it can't walk to (it doesn't resolve, or
+    /// isn't a place and isn't in sight)? False for an act with no target.
+    fn cannot_reach(&self, i: usize) -> bool {
+        let h = match self.bodies[i].act { Act::WalkTo(h) | Act::Eat(h) | Act::Drink(h) | Act::Wash(h) | Act::PickUp(h) | Act::LightFire(h) | Act::Tend(h) | Act::Strike(h) | Act::Shove(h) | Act::Attack(h) => h, _ => return false };
+        match self.resolve(h) { Some(t) => !self.can_walk_to(i, h, t), None => true }
     }
     /// A walk that can't go on: its outcome is a failure, and the body stays.
     fn walk_failed(&mut self, i: usize) -> i64 {
