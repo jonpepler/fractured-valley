@@ -209,24 +209,30 @@ fn a_save_made_just_after_an_edit_loads() {
     assert_eq!(whole.1.digest(), broken.1.digest());
 }
 
-/// Worlds saved before plant cover ('B') and before char that rots ('C') open
-/// still, with what they lack worked out as for cells newly taken on, and with
+/// Worlds saved before plant cover ('B'), before char that rots ('C') and before
+/// bluebottles' maggots ('D') open still, with what they lack worked out as for cells newly taken on, and with
 /// the rates that changed since; rates someone set are left alone. They run on.
 #[test]
 fn saves_from_before_still_open() {
-    let (sim, mut rot) = scene();
+    let (mut sim, mut rot) = scene();
+    rot.advance(&mut sim, 2 * DAY_MS); // Maggots at work.
     rot.params.k_lit_m = kin::per_year_milli(4_000);
     rot.params.k_lit_s = kin::per_year_milli(1_000);
-    for v in [b'B', b'C'] {
+    rot.params.larvae_rate = 125;
+    let clock = |rot: &Rot| rot.patches[&[4, 3, 2]].larvae;
+    assert_eq!(clock(&rot), 32, "17 °C for two days, as degree-days above 1 °C");
+    for v in [b'B', b'C', b'D'] {
         let mut got = save::decode(&save::encode_as(&rot, &sim, v), &sim).unwrap();
         got.check(&sim).unwrap();
-        assert_eq!(got.knows_cover(), v == b'C');
-        assert_eq!((got.params.k_lit_m, got.params.k_lit_s), (Params::default().k_lit_m, rot.params.k_lit_s));
+        assert_eq!(got.knows_cover(), v != b'B');
+        assert_eq!(got.params.larvae_rate, Params::default().larvae_rate);
+        assert_eq!((got.params.k_lit_m, got.params.k_lit_s), (if v == b'D' { rot.params.k_lit_m } else { Params::default().k_lit_m }, rot.params.k_lit_s));
         assert_eq!(got.patches.len(), rot.patches.len());
         for (at, p) in &got.patches {
             let q = rot.patches[at];
             assert_eq!((p.pool, p.n, p.nh4, p.no3), (q.pool, q.n, q.nh4, q.no3));
         }
+        assert_eq!(clock(&got), 72, "kept as a greenbottle's");
         assert!(got.patches.values().any(|p| p.rots_char > 0));
         got.set_covered([]);
         let mut sim = Sim::new(sim.world.clone(), Sky::NIGHT);
@@ -235,6 +241,6 @@ fn saves_from_before_still_open() {
         assert_eq!((sim.energy_gap(), sim.mass_gap()), (0, 0));
     }
     let slot = |v: u8| { let mut s = Sim::new(sim.world.clone(), Sky::NIGHT); s.ext.insert(fv_core::ext_tags::MICROBES, save::encode_as(&rot, &sim, v)); save::is_from_before(&s) };
-    assert_eq!([b'B', b'C', b'D'].map(slot), [true, true, false]);
+    assert_eq!([b'B', b'C', b'D', b'E'].map(slot), [true, true, true, false]);
     assert!(save::decode(&save::encode_as(&rot, &sim, b'A'), &sim).unwrap_err().contains("another version"));
 }

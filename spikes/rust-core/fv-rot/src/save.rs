@@ -15,10 +15,10 @@
 //! nitrogen the build that loads it gives poor soil, less than those before
 //! 24 December 2026 did. Cells saved keep what they had.)
 //!
-//! ## Layout (version 4, the byte 'D')
+//! ## Layout (version 5, the byte 'E')
 //!
 //! ```text
-//! "FVMD"                           magic: "FVM" + the version byte
+//! "FVME"                           magic: "FVM" + the version byte
 //! u8                               1 if rot's figures match the cells
 //! u32 n, then n × (u8 id, u8 length, name)  rot's substances in the world's table
 //! the parameters                   in declaration order
@@ -30,14 +30,15 @@
 //! Integers, little-endian, at their own width; `bool`s and tags one byte. A `Vec` or a
 //! map is a u32 length, then its items in order. Everything written is taken
 //! apart exhaustively, so a new field anywhere fails to compile here until it is
-//! saved (then raise the version). Two earlier versions still load: 'B' (until 25
-//! December 2026, before plant cover) and 'C' (that day, before char that rots).
+//! saved (then raise the version). Three earlier versions still load: 'B' (until 25
+//! December 2026, before plant cover), 'C' (that day, before char that rots) and 'D'
+//! (that day, when maggots kept a greenbottle's clock).
 //! What they lack is worked out as for a cell newly taken on. Loading refuses, and never panics on, a
 //! version it doesn't know, a bad tag, short input or bytes left over.
 
 use crate::book::Clock;
 use crate::kin::{per_year_milli, PerYear};
-use crate::{char_of, subs, Ahead, Kind, Params, Patch, Rot, KINDS, NPOOLS, POOLS};
+use crate::{char_of, clock_from_before, subs, Ahead, Kind, Params, Patch, Rot, KINDS, NPOOLS, POOLS};
 use fv_core::cell::CHAR;
 use fv_core::ext_tags::MICROBES;
 use fv_core::sim::Sim;
@@ -45,7 +46,7 @@ use fv_core::substance::Substance;
 use fv_core::units::Temperature;
 
 /// The format's magic: "FVM" and the version.
-pub const MAGIC: &[u8; 4] = b"FVMD";
+pub const MAGIC: &[u8; 4] = b"FVME";
 
 /// Puts rot's state in the world's extension slot, for its next checkpoint.
 /// (It is part of `Sim::hash` while it lies there: [`take`] clears it.)
@@ -155,13 +156,14 @@ pub fn decode(bytes: &[u8], sim: &Sim) -> Result<Rot, String> {
     for _ in 0..r.len()? {
         let at = r.cell(size)?;
         let mut p = get_patch(&mut r, version)?;
+        if (0..NPOOLS).any(|k| p.n[k] > p.pool[k]) { return Err(format!("fv-rot save: at {at:?} a pool holds more nitrogen than matter")) }
+        if version < b'E' && p.kind == Kind::Flesh { let mut q = p.work(); q.larvae = clock_from_before(q.larvae); p = Patch::store(&q) }
         if version < b'D' {
             // Its char wasn't told apart then: what a cell newly taken on has.
             let mut q = p.work();
             q.rots_char = char_of(&q, rot.params.cn_mic).min(world.get(at[0], at[1], at[2]).solid[CHAR].0.max(0));
             p = Patch::store(&q);
         }
-        if (0..NPOOLS).any(|k| p.n[k] > p.pool[k]) { return Err(format!("fv-rot save: at {at:?} a pool holds more nitrogen than matter")) }
         rot.patches.insert(at, p);
     }
     (rot.refused, rot.humified, rot.steps, rot.settled) = (r.u64()?, r.u64()?, r.u64()?, r.u64()?);
@@ -253,6 +255,7 @@ fn bring_up_to_date(p: &mut Params, version: u8) {
         was(&mut p.k_lit_m, 4_000, now.k_lit_m);
         was(&mut p.k_lit_s, 2_200, now.k_lit_s);
     }
+    if version < b'E' && p.larvae_rate == 125 { p.larvae_rate = now.larvae_rate }
 }
 
 fn get_patch(r: &mut R, version: u8) -> Result<Patch, String> {

@@ -961,7 +961,10 @@ fn flies_leave_a_body_mummified_in_the_cold_until_rain_wets_it() {
 
 /// One cell of carcass on soil under open sky, `organic` µg of soft tissue
 /// (as much as a cell holds, at most) with `moisture` ‰ of water, in air at `rh` ‰: what lies there and its rot.
-fn a_small_body(t: i64, rh: i64, organic: i64, moisture: u32) -> (Sim, Rot) {
+fn a_small_body(t: i64, rh: i64, organic: i64, moisture: u32) -> (Sim, Rot) { a_body_in(2..3, t, rh, organic, moisture) }
+
+/// As [`a_small_body`], shared evenly among the cells `along` a row.
+fn a_body_in(along: std::ops::Range<usize>, t: i64, rh: i64, organic: i64, moisture: u32) -> (Sim, Rot) {
     use fv_core::substance::Gas;
     let mut w = World::new(5, 5, 4, 1, celsius(t));
     let (flesh, _) = subs::add_local(&mut w.subs);
@@ -972,7 +975,8 @@ fn a_small_body(t: i64, rh: i64, organic: i64, moisture: u32) -> (Sim, Rot) {
     w.outside_air.set_temperature(celsius(t), &table);
     for y in 0..5 { for x in 0..5 { w.set(x, y, 0, Cell::solid_of(fv_core::substance::SOIL, 1000, 250, celsius(t), &table)) } }
     let full = Cell::solid_of(flesh, 1000, moisture as _, celsius(t), &table).solid[fv_core::cell::VOLATILE].0;
-    w.set(2, 2, 1, Cell::solid_of(flesh, (organic as i128 * 1_000 / full as i128).min(1_000) as _, moisture as _, celsius(t), &table));
+    let each = organic as i128 / along.len() as i128;
+    for x in along { w.set(x, 2, 1, Cell::solid_of(flesh, (each * 1_000 / full as i128).min(1_000) as _, moisture as _, celsius(t), &table)) }
     let sim = Sim::new(w, Sky::NIGHT);
     let mut rot = Rot::new();
     rot.adopt_all(&sim);
@@ -1012,6 +1016,65 @@ fn maggots_clear_a_dead_mouse_in_about_a_week() {
         eprintln!("a mouse of {grams} g at 16 °C, 75 % humidity: bone on day {bone:?}");
         assert!(bone.is_some_and(|d| (5..=9).contains(&d)));
     }
+}
+
+/// Maggots grow and eat no faster above 25 °C, and not at all above 34 °C, as on a body
+/// beside a fire (Rivers 2024; Chen et al. 2026).
+#[test]
+fn maggots_eat_no_faster_in_great_heat() {
+    let eaten = |t: i64| {
+        let (mut sim, mut rot) = a_small_body(t, 750, 1_000 * 235_500, 2_300);
+        rot.advance(&mut sim, 4 * DAY_MS);
+        (rot.eaten, rot.patches[&[2, 2, 1]].larvae)
+    };
+    let at = [20, 25, 33, 36, 60].map(|t| (t, eaten(t)));
+    eprintln!("µg eaten in four days, and the maggots' clock: {at:?}");
+    let [cool, warm, hot, hotter, fire] = at.map(|a| a.1);
+    assert!(cool.0 > 0 && cool.0 < warm.0);
+    assert_eq!((warm.1, hot.1), (96, 96), "24 degree-days a day at 25 °C and above");
+    assert!(hot.0 <= warm.0, "{hot:?} at 33 °C, {warm:?} at 25");
+    assert_eq!((hotter.0, fire.0), (0, 0));
+}
+
+/// Piglets put out in the cool half of the year: Dutch ones of 0.8 to 2.7 kg, caged at
+/// Den Ham from 2015 to 2019 (Biology 2023, 12:1164, read), were past active decay 38
+/// days on in spring; in winter they were still in it after 38 days, and past it by 92.
+/// Ours, of 1.75 kg, lies out on Lyneham's real days, a mean of twelve years. Maggots
+/// that grew only above 9 °C left half of a spring one.
+#[test]
+fn a_piglet_goes_in_a_cool_spring_and_a_winter_as_dutch_ones_did() {
+    let c = celsius(8);
+    let left = |died: u32| {
+        // Two cells of 10 cm side by side, or the sixteen of 5 cm in their place.
+        let k = 100 / fv_core::substance::CELL_MM as usize;
+        let mut w = World::new(8 * k, 7 * k, 5 * k, 1, c);
+        let (flesh, _) = subs::add_local(&mut w.subs);
+        let table = w.subs.clone();
+        for z in 0..2 * k { for y in 0..7 * k { for x in 0..8 * k { w.set(x, y, z, Cell::solid_of(fv_core::substance::SOIL, 1000, 250, c, &table)) } } }
+        let full = Cell::solid_of(flesh, 1000, 2_300, c, &table);
+        let each = 1_750_000_000 * 1_000 / (2 * k * k * k) as i64 / (full.solid_mass().0 + full.water.0);
+        assert!(each <= 1_000);
+        for z in 2 * k..3 * k { for y in 3 * k..4 * k { for x in 3 * k..5 * k { w.set(x, y, z, Cell::solid_of(flesh, each as _, 2_300, c, &table)) } } }
+        let mut sim = Sim::new(w, Sky::NIGHT);
+        let mut rot = Rot::new();
+        rot.adopt_all(&sim);
+        let soft = |sim: &Sim| body(sim).iter().map(|c| c.solid[fv_core::cell::VOLATILE].0).sum::<i64>();
+        let had = soft(&sim);
+        [0..38, 38..92].map(|days| {
+            for d in days { rot.weather_ahead([fv_weather::Lyneham::on(died + d)]); rot.advance(&mut sim, DAY_MS) }
+            soft(&sim) * 1_000 / had
+        })
+    };
+    let mean = |doy: u32| {
+        let years: Vec<_> = (0..12).map(|y| left(y * 365 + doy)).collect();
+        [0, 1].map(|k| years.iter().map(|y| y[k]).sum::<i64>() / 12)
+    };
+    let (spring, winter) = (mean(79), mean(354));
+    eprintln!("‰ of a piglet left after 38 and 92 days: put out on 21 March {spring:?}, on 21 December {winter:?}");
+    let stage = |left: i64| spoil::stage(spoil::FLESH, i32::MAX, left);
+    assert!(stage(spring[0]) >= Stage::Advanced);
+    assert_eq!(stage(winter[0]), Stage::Active);
+    assert!(stage(winter[1]) >= Stage::Advanced);
 }
 
 /// With flies about, a dead tit is bone within ten days however dry the air:
@@ -1056,15 +1119,18 @@ fn left_in_dry_air(grams: i64) -> i64 {
 /// A rat that no scavenger can reach loses little in its first days: in three English
 /// towns, May to September, about 5 % of its weight in 2 to 4 days where none found it,
 /// and 9.6 % by ten caged controls (63 rats of 250 to 300 g; Inger et al. 2016, Ecology
-/// and Evolution 6:7015, read). Ours is 257 g on Lyneham's real days. Not fitted.
+/// and Evolution 6:7015, read). Ours is 257 g on Lyneham's real days, in one cell of
+/// 10 cm or three of 5 cm. Not fitted.
 #[test]
 fn a_caged_rat_loses_as_little_in_three_days_as_in_english_towns() {
     use fv_weather::Lyneham;
-    let weight = |sim: &Sim| { let c = sim.world.get(2, 2, 1); (c.solid_mass().0 + c.water.0, c.water.0) };
+    let weight = |sim: &Sim| body(sim).iter().fold((0, 0), |a, c| (a.0 + c.solid_mass().0 + c.water.0, a.1 + c.water.0));
+    let along = if fv_core::substance::CELL_VOLUME_ML == 1_000 { 2..3 } else { 1..4 };
     let (mut lost, mut water, mut n) = (0.0, 0.0, 0.0);
     for year in 0..21 { for died in [125, 155, 185, 215, 245] {
-        let (mut sim, mut rot) = a_small_body(15, 750, 260 * 235_500 * fv_core::substance::CELL_VOLUME_ML / 1_000, 2_300);
+        let (mut sim, mut rot) = a_body_in(along.clone(), 15, 750, 260 * 235_500, 2_300);
         let had = weight(&sim);
+        assert!((250_000_000..=300_000_000).contains(&had.0), "a rat of {} µg", had.0);
         for d in 0..3 { rot.weather_ahead([Lyneham::on(year * 365 + died + d)]); rot.advance(&mut sim, DAY_MS) }
         let now = weight(&sim);
         lost += (had.0 - now.0) as f64 / had.0 as f64;

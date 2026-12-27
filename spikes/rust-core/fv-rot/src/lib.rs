@@ -180,16 +180,16 @@ pub struct Params {
     /// Blowfly larvae eat a carcass's soft tissue: a labelled stand-in
     /// until the insect layer (WO26) supplies them through `rot_take`, when
     /// this is switched off. Eggs are laid once the air is 10 °C or more;
-    /// the cohort's clock runs in degree-days above 9 °C; they hatch at 10,
-    /// feed fully from 30 to 90 and leave at 120, eating up to `larvae_rate` of the
-    /// carcass's starting tissue a day at 25 °C, scaled by (T − 9)/16.
+    /// they are a bluebottle's, laid over the days it is fresh and bloated (`LARVAE_LEAVE`), and eat up
+    /// to `larvae_rate` of the carcass's starting tissue a day at 25 °C, scaled by
+    /// (T − 1)/24, up to that and level above it.
     /// A third of what they eat leaves with them as larvae (with ~10 % N);
     /// the rest they respire, excreting its N as ammonium.
     /// Calibration: Payne 1965 (open carrion 90 % gone in ~6 days at
-    /// ~25 °C; insect-excluded carrion mummifies), Woolf, Simmons & Singh
-    /// 2016 (larvae leave at ~240–270 ADD), Megyesi et al. 2005 (stage ADD).
+    /// ~25 °C; insect-excluded carrion mummifies), Megyesi et al. 2005 (stage ADD).
     pub insects: bool,
-    /// Per mille of the starting soft tissue a day at 25 °C, at the peak.
+    /// Per mille of the starting soft tissue a day at 25 °C, at the peak. A brood
+    /// eats two thirds of it in all, as it did at 125 with the greenbottle's clock.
     pub larvae_rate: i64,
     /// Flies come back to a carcass that dried out once rain has wetted it
     /// again and the air is warm enough to lay in: dried, stalled pigs given
@@ -257,7 +257,7 @@ impl Default for Params {
             lazy_max: 32,
             lazy_on_slow_clock: false,
             insects: true,
-            larvae_rate: 125,
+            larvae_rate: 212,
             later_brood: 200,
             beetle_rate: 4,
             flesh_step: 6 * 3_600_000,
@@ -306,7 +306,7 @@ pub struct Patch {
     /// isn't). Bit 1: the plant layer has said how much here is alive
     /// (`set_live`), so the water-based guess for grass is not used.
     pub flags: u8,
-    /// Flesh: the blowfly larvae's clock, degree-days above 9 °C since the
+    /// Flesh: the blowfly larvae's clock, degree-days above 1 °C since the
     /// eggs were laid (0 = none yet; see [`Params::insects`]).
     pub larvae: u8,
     /// How much of the cell's `solid[CHAR]` can rot (µg): dead plants' and
@@ -1366,28 +1366,66 @@ impl Rates {
     }
 }
 
-/// The mean over [l0, l1] (degree-days × `dd`) of the larvae's feeding
-/// hump (Q16): 0 before 10, rising to 1 at 30, 1 to 90, falling to 0 at
-/// `LARVAE_LEAVE`; piecewise linear, so integrated exactly.
+/// The mean over [l0, l1] (degree-days × `dd`) of a brood's feeding hump (Q16): 0 until
+/// [`FED_FROM`], rising to 1 at [`FED_FULL`], 1 to [`FED_LESS`], falling to 0 at
+/// [`FED_TO`]; piecewise linear, so integrated exactly.
 fn hump_mean(l0: i64, l1: i64, dd: i64) -> i64 {
     // ∫ of the hump from 0 to x (x in dd units), in Q16 × dd units.
     let integral = |x: i64| -> i128 {
-        let x = x as i128; let dd = dd as i128; let one = ONE as i128;
-        let lv = LARVAE_LEAVE as i128;
-        let ramp_up = |a: i128| (a - 10 * dd).max(0).min(20 * dd);
-        let mut s = ramp_up(x) * ramp_up(x) * one / (2 * 20 * dd);
-        if x > 30 * dd { s += (x.min(90 * dd) - 30 * dd) * one }
-        if x > 90 * dd { let y = (x.min(lv * dd) - 90 * dd) as i128; let span = (lv - 90) * dd; s += (y * one) - y * y * one / (2 * span) }
-        s
+        let [x, from, full, less, to] = [x, FED_FROM * dd, FED_FULL * dd, FED_LESS * dd, FED_TO * dd].map(i128::from);
+        let one = ONE as i128;
+        let up = (x - from).clamp(0, full - from);
+        let down = (x - less).clamp(0, to - less);
+        up * up * one / (2 * (full - from)) + (x.min(less) - full).max(0) * one + down * one - down * down * one / (2 * (to - less))
     };
     if l1 <= l0 { return 0 }
     ((integral(l1) - integral(l0)) / (l1 - l0) as i128) as i64
 }
 
-/// When the blowfly larvae stand-in's cohort leaves the carcass: degree-days
-/// above 9 °C since the eggs (~11 days at 20 °C, ~240 ADD; Woolf, Simmons &
-/// Singh 2016: migration at 237–267 ADD).
-const LARVAE_LEAVE: i64 = 120;
+/// The maggots' clock, for the bluebottle *Calliphora vicina*, which lays and grows in
+/// cooler weather than other blowflies: degree-days above [`MAGGOTS_COLD`] since the
+/// first eggs were laid.
+///
+/// - **Lowest warmth they grow in:** 1 °C (Donovan et al. 2006, flies from London;
+///   abstract).
+/// - **No faster above [`MAGGOTS_WARM`]:** they grew in a straight line with warmth from 10
+///   to 25 °C (Rivers 2024), and from egg to fly took 388 hours at 25 °C and 385 at 28
+///   (Chen et al. 2026). Both abstracts.
+/// - **Not at all above [`MAGGOTS_HOT`]:** at 34 °C, the hottest tried, they fed to the
+///   end and died after it (Chen et al. 2026). That they stop above it is [own]; a
+///   brood that cools again goes on, as no heat kills it here (known gap, README).
+/// - **One batch of eggs** eats nearly all it will between 40 and 105 after it was
+///   laid, most of it from 65 to 90, and leaves at 126. From the lengths of 792
+///   maggots kept at 16 and 25 °C, flies from Frankfurt and London, weight going as
+///   their cube, and the days they stopped feeding (Limsopatham et al. 2018, S1 Data
+///   and table 2; test `a_brood_eats_as_maggots_were_measured_to_grow`).
+/// - **Laid evenly over the first [`LAID_OVER`]:** the flies are there in numbers while
+///   a body is fresh and bloated (Woolf, Simmons & Singh 2016), which ends about 80
+///   degree-days above 0 °C (Megyesi et al. 2005; `spoil::stage`), 76 above 1 °C at
+///   20 °C. That they lay evenly, and stop then, is [own].
+///
+/// Batches laid so and growing so give a brood whose feeding starts at 46, is at the
+/// full from 104 to 122 and is over at 178 (the four straight lines nearest to them,
+/// within 1 % of all it eats). The last have left at 202.
+const MAGGOTS_COLD: i64 = 1;
+const MAGGOTS_WARM: i64 = 25;
+const MAGGOTS_HOT: i64 = 34;
+const LAID_OVER: i64 = 76;
+const FED_FROM: i64 = 46;
+const FED_FULL: i64 = 104;
+const FED_LESS: i64 = 122;
+const FED_TO: i64 = 178;
+const LARVAE_LEAVE: i64 = 126 + LAID_OVER;
+
+/// A clock kept before 25 December 2026, when the maggots were a greenbottle's (degree-days
+/// above 9 °C: fed from 10 to 120, then gone), at the same point of their life by this one.
+pub(crate) fn clock_from_before(old: i64) -> i64 {
+    const DD: i64 = 1 << 15;
+    if old <= 0 { 0 }
+    else if old < 10 * DD { (old * FED_FROM / 10).max(1) }
+    else if old < 120 * DD { FED_FROM * DD + (old - 10 * DD) * (FED_TO - FED_FROM) / 110 }
+    else { LARVAE_LEAVE * DD }
+}
 
 /// Urea to its nitrogen, by mass, ‰ (60.06 / 28.01). `fv_body::urine` has its
 /// own `UREA_OF_N`: change both together, or nitrogen goes missing between them.
@@ -1437,18 +1475,17 @@ fn larvae(prm: &Params, tally: &mut Tally, w: &mut World, books: &mut Books, at:
         if wet == 0 || air.0 < celsius(10).0 { return }
         p.larvae = 1;
     }
-    // Their clock: degree-days above 9 °C (Lucilia sericata's lower
-    // threshold, Grassberger & Reiter 2001), exact to 1/32 768.
-    let warm = (t.0 - celsius(9).0).max(0) as i128;
+    // Their clock, exact to 1/32 768 of a degree-day.
+    if t > celsius(MAGGOTS_HOT) { return }
+    let warm = (t.min(celsius(MAGGOTS_WARM)).0 - celsius(MAGGOTS_COLD).0).max(0) as i128;
     let l0 = p.larvae;
     let l1 = (l0 + kin::round(warm * dt as i128 * DD as i128, 1_000 * DAY_MS as i128, coin_b.rotate_left(16)) as i64).min(255 * DD);
     p.larvae = l1;
-    if l0 >= LARVAE_LEAVE * DD || l1 <= 10 * DD { return }
-    // Feeding: a hump in their clock, from hatch (10) to full at 30, full
-    // to 90, falling to nothing when they leave (120): its exact mean over
-    // the step's span of the clock (so long and short steps eat alike).
+    if l0 >= FED_TO * DD || l1 <= FED_FROM * DD { return }
+    // Feeding: a hump in their clock: its exact mean over the step's span of
+    // the clock (so long and short steps eat alike).
     let h = hump_mean(l0, l1, DD);
-    let temp = ((t.0 - celsius(9).0).max(0) as i128 * ONE as i128 / 16_000) as i64;
+    let temp = (warm * ONE as i128 / ((MAGGOTS_WARM - MAGGOTS_COLD) as i128 * 1_000)) as i64; // 1 at 25 °C
     let soft = p.pool[LIT_M] + p.pool[LIT_S] + p.pool[MIC];
     if soft <= 0 || h == 0 || temp == 0 || wet == 0 { return }
     let mut want = (p.start.max(CLUTCH) as i128 * prm.larvae_rate as i128 * h as i128 * temp as i128 * dt as i128
@@ -2179,9 +2216,9 @@ impl Rot {
     }
 
     /// Takes up to `want` µg of mineral N out of the patch's labels (ammonium
-    /// first). The caller moves the same mass out of the cell's
-    /// `solid[MINERAL]` into its tissue in the same step (WO25), so the
-    /// books stay exact. Returns what it took.
+    /// first). Returns what it took. Labels only: what they were part of stays
+    /// in the cell's `solid[MINERAL]` as other mineral, and a plant takes the
+    /// minerals of its new tissue from the soil itself (WO25).
     pub fn soil_take_n(&mut self, at: [usize; 3], want: i64) -> i64 {
         let Some(stored) = self.patches.get_mut(&at) else { return 0 };
         let mut p = stored.work();
@@ -2593,6 +2630,32 @@ fn clamp_mineral_n(p: &mut Work, c: &Cell) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// What a brood has eaten by each point of its clock, against the maggots measured
+    /// by Limsopatham et al. 2018 (S1 Data): 120 at each age, half at 16 °C and half at
+    /// 25 °C, half from Frankfurt and half from London. Their weight (as their length
+    /// cubed) as ‰ of the most they came to; the brood is batches of eggs growing like
+    /// that, laid evenly over [`LAID_OVER`].
+    #[test]
+    fn a_brood_eats_as_maggots_were_measured_to_grow() {
+        const GROWN: [(i64, i64); 7] = [(24, 0), (48, 47), (58, 121), (71, 392), (81, 640), (95, 908), (105, 1_000)];
+        let grown = |x: i64| GROWN.windows(2).find(|w| x < w[1].0).map_or(1_000, |w| w[0].1 + (w[1].1 - w[0].1) * (x - w[0].0).max(0) / (w[1].0 - w[0].0));
+        let all = hump_mean(0, LARVAE_LEAVE, 1) * LARVAE_LEAVE;
+        for x in (10..=LARVAE_LEAVE).step_by(10) {
+            let theirs = (0..LAID_OVER).map(|laid| grown(x - laid)).sum::<i64>() / LAID_OVER;
+            let ours = hump_mean(0, x, 1) * x * 1_000 / all;
+            assert!((ours - theirs).abs() <= 15, "at {x}: {ours} ‰ eaten, {theirs} ‰ grown");
+        }
+    }
+
+    /// An old clock's maggots are as far through their feeding by the new one, and stay in order.
+    #[test]
+    fn an_old_maggots_clock_keeps_its_place() {
+        const DD: i64 = 1 << 15;
+        assert_eq!([0, 10, 120, 254].map(|o| clock_from_before(o * DD)), [0, FED_FROM * DD, LARVAE_LEAVE * DD, LARVAE_LEAVE * DD]);
+        assert!(clock_from_before(1) > 0, "eggs laid stay laid");
+        assert!((0..130 * 4).all(|q| clock_from_before(q * DD / 4) <= clock_from_before((q + 1) * DD / 4)));
+    }
 
     /// Straw kept as a share of a patch's 24 spare bits comes back to the µg.
     #[test]
