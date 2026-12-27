@@ -998,7 +998,7 @@ fn main() {
             // log, for the video's README row. FV_LONG_CAPTION=1 puts it all on screen.
             println!("caption (full, for the README): {cap2}");
             let night = hour < 6.0 || hour >= 19.0;
-            let cap_short = if std::env::var("FV_LONG_CAPTION").is_ok() { cap2.clone() } else { format!("simulated; villagers, wildlife: own runs{}{}", if night { " | view exposure adapted" } else { "" }, if std::env::var("FV_HEARTH").as_deref() == Ok("stack") { " | test hearth" } else { "" }) };
+            let cap_short = if std::env::var("FV_LONG_CAPTION").is_ok() { cap2.clone() } else { format!("all simulated; people and animals added from separate runs{}{}{}", if actors.iter().any(|x| x.goal.is_some()) { " | paths simplified" } else { "" }, if night { " | view exposure adapted" } else { "" }, if std::env::var("FV_HEARTH").as_deref() == Ok("stack") { " | test hearth" } else { "" }) };
             // WO25's look for the plants in the window (grass by live share,
             // the season's leaves), moved into window cells.
             let foliage: Vec<fv_draw::Leafy> = if a.plants { fv_plants::foliage::leafy(&flora, &sim).into_iter().filter_map(|mut l| {
