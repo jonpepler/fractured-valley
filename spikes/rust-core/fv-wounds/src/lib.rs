@@ -616,6 +616,73 @@ impl Wounds {
     }
 }
 
+/// R21 §2.3 (the lead's ruling of 26 Dec: depth from energy, in place of fixed shares). A thrust's
+/// energy, times how square it lands, less what the skin takes, is spent at a steady rate per cm.
+/// Energy explained 74% of the depth of shots into gelatin (R21 [8]); the resistance is one gel's,
+/// so the caller runs it at both ends of R21's range ([`F_LOW`], [`F_HIGH`]; constructed there).
+/// In the head, what is left past the skull isn't followed further: any thrust that would break
+/// it is deep, whatever the resistance.
+pub mod depth {
+    use super::{Depth, Site};
+    /// Resistance, mJ per cm: 1.1 J/cm (R21 [9]: 23.2 J over 22.0 cm and 24.6 J over 20.0 cm of
+    /// gelatin, derived), with the ends the lead ruled to run: 0.8–2.2, R21's constructed spread
+    /// (not a factor of 2 each way).
+    pub const F_MID: u32 = 1_100;
+    pub const F_LOW: u32 = 800;
+    pub const F_HIGH: u32 = 2_200;
+    /// What bare skin takes, mJ: about 1 J, constructed in R21 from forces of 10–36 N times about
+    /// 20 mm of dimpling (a guess; hide clothing would take about 3 J).
+    pub const SKIN_MJ: u32 = 1_000;
+    /// Energy absorbed at a skull's fracture, mJ: 12.4 ± 6.0 J (R21 [23], blunt; taken as what a
+    /// point must spend to go through the skull, a stand-in).
+    pub const SKULL_MJ: u32 = 12_400;
+    /// Past this depth (mm) a wound of the trunk, neck or a limb reaches the cavity or the big
+    /// vessels: in CT, a 20 mm blade reached the lung lining in 41% of people, the liver in 61%,
+    /// the thigh artery in 64% (R21 [28], abstract).
+    pub const DEEP_MM: u32 = 20;
+
+    /// How far a thrust goes in (mm): `e_mj` of energy, landing `square` per mille square
+    /// (cos² of its angle off straight-in), against `f` mJ per cm. 0: no hole, a bruise.
+    pub fn thrust_mm(e_mj: u32, square: u32, f: u32) -> u32 {
+        let e1 = (e_mj as u64 * square.min(1000) as u64 / 1000).saturating_sub(SKIN_MJ as u64);
+        (e1 * 10 / f.max(1) as u64).min(u32::MAX as u64) as u32
+    }
+    /// The wound a pointed thrust leaves at `site`: none past the skin is a bruise; a head wound
+    /// stops at the skull unless what is left after the skin would break it; elsewhere past
+    /// [`DEEP_MM`] it is deep.
+    pub fn thrust(site: Site, e_mj: u32, square: u32, f: u32) -> Depth {
+        let mm = thrust_mm(e_mj, square, f);
+        if mm == 0 { return Depth::Bruise; }
+        let left = (e_mj as u64 * square.min(1000) as u64 / 1000).saturating_sub(SKIN_MJ as u64);
+        match site {
+            Site::Head => if left >= SKULL_MJ as u64 { Depth::Deep } else { Depth::Cut },
+            _ => if mm > DEEP_MM { Depth::Deep } else { Depth::Cut },
+        }
+    }
+    /// The wound a club leaves (R21 §2.2, the lead's ruling: clubs have no depth): over bone the
+    /// skin splits, elsewhere a bruise. The scalp splits at about 4 000 N, near a skull's breaking
+    /// force (R21 [27]); as a stand-in, the skin splits when the energy delivered reaches what a
+    /// skull absorbs as it breaks ([`SKULL_MJ`]). Delivered energy is more than absorbed, so this
+    /// likely splits more scalps than R21 suggests ("usually bruises"; baboon heads struck at 25 J
+    /// with the scalp on split only slightly): a stand-in to replace. The head is over bone; of
+    /// an arm or leg, the share over bone (forearm, elbow, knuckle, shin) is taken as half (`coin`
+    /// 0..1000; constructed). **No break is made here or by any caller yet**: a club's broken skull
+    /// or shin is a named gap, so for now clubs kill far less than under the old fixed shares.
+    pub fn club(site: Site, e_mj: u32, square: u32, coin: u32) -> Depth {
+        let e_in = e_mj as u64 * square.min(1000) as u64 / 1000;
+        let over_bone = match site { Site::Head => true, Site::Arm | Site::Leg => coin.min(999) < 500, _ => false };
+        if over_bone && e_in >= SKULL_MJ as u64 { Depth::Cut } else { Depth::Bruise }
+    }
+    /// cos² of an angle off straight-in, per mille, for `coin` 0..1000 spread evenly over 0–90°
+    /// (by tenths of the right angle, between them straight lines).
+    pub fn squareness(coin: u32) -> u32 {
+        const T: [u32; 11] = [1000, 976, 905, 794, 655, 500, 345, 206, 95, 24, 0];
+        let x = coin.min(999) * 10;
+        let (k, r) = ((x / 1000) as usize, x % 1000);
+        T[k] - (T[k] - T[k + 1]) * r / 1000
+    }
+}
+
 /// Blood made good: a 48th of the volume an hour is `vol · 1000 µL` per 172 800 s.
 const MADE_PER: u64 = 48 * 3600;
 
@@ -1123,6 +1190,27 @@ mod tests {
         assert_eq!(Wounds::from_bytes(&a.to_bytes()), Some(a.clone()));
         let mut v = a.to_bytes(); v[10 + 5] = 9; assert_eq!(Wounds::from_bytes(&v), None, "an unknown course is refused");
         let mut v = a.to_bytes(); v[10 + 38 + 3] |= 4; assert_eq!(Wounds::from_bytes(&v), None, "a fatal flag with no course is refused");
+    }
+
+    /// Depth from energy (R21 §2.3): R21's worked depths for bare skin at 1.1 J/cm (5 J → 3.6 cm,
+    /// 10 J → 8.2, 20 J → 17.3, 40 J → 35.5); a weak glancing thrust only bruises; a deep wound
+    /// needs more than 20 mm on the trunk; the skull stops what can't break it; a club never goes
+    /// deep, and splits the skin only over bone; and the shallow end goes less deep.
+    #[test]
+    fn depth_follows_energy_and_clubs_have_none() {
+        use depth::*;
+        for (e, cm10) in [(5_000u32, 36u32), (10_000, 82), (20_000, 173), (40_000, 355)] { assert!(thrust_mm(e, 1000, F_MID).abs_diff(cm10) <= 1, "{e} mJ: {} mm", thrust_mm(e, 1000, F_MID)); }
+        assert_eq!(thrust(Site::Abdomen, 1_500, 500, F_MID), Depth::Bruise, "glancing and weak: a bruise");
+        assert_eq!(thrust(Site::Abdomen, 3_000, 1000, F_MID), Depth::Cut, "18 mm: a cut");
+        assert_eq!(thrust(Site::Abdomen, 4_000, 1000, F_MID), Depth::Deep, "27 mm: into the belly");
+        assert_eq!(thrust(Site::Head, 10_000, 1000, F_MID), Depth::Cut, "stopped by the skull");
+        assert_eq!(thrust(Site::Head, 20_000, 1000, F_MID), Depth::Deep);
+        assert!(thrust_mm(20_000, 1000, F_HIGH) < thrust_mm(20_000, 1000, F_LOW));
+        for coin in 0..1000 { for site in [Site::Head, Site::Neck, Site::Chest, Site::Abdomen, Site::Arm, Site::Leg] { assert_ne!(club(site, 98_000, 1000, coin), Depth::Deep); } }
+        assert_eq!(club(Site::Abdomen, 98_000, 1000, 0), Depth::Bruise, "over flesh, a bruise");
+        assert_eq!(club(Site::Head, 98_000, 1000, 0), Depth::Cut, "over bone, split skin");
+        assert_eq!(club(Site::Head, 10_000, 1000, 0), Depth::Bruise, "too weak to split it");
+        assert!(squareness(0) == 1000 && squareness(500) == 500 && squareness(999) <= 1);
     }
 
     /// A broken skull knocks out for as long as a deep head wound, about 10 hours, though the bone
