@@ -771,6 +771,11 @@ does, any hash or any pin, and the mode string is the same:
   `a_loaded_village_doubts_old_empty_spots_as_much_as_before` (WO31). The file pin in
   `save_size.rs` moved only by the version field and the end check: the same run written as
   version 3 still gives version 3's pin.
+  **Its brothers:** `tests/save_every_field.rs` saves and loads a village with 15 mode parts on and
+  compares every field of every mind and of the world (as `Debug` prints them) with the unbroken
+  run's, so a field added later and lost by a save fails it. Only named caches and fields set
+  again before each think may differ (the test lists each with its reason). On 27 Dec it found
+  no other lost field.
 
 T3-base17 + `pcap24`, seed 1, the run's own checkpoints re-saved: day 240 25.66 MB to 19.03 MB, day
 480 28.33 MB to 20.14 MB (growth from 240 to 480: 2.68 MB to 1.12 MB; with the counters kept,
