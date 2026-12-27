@@ -148,26 +148,27 @@ fn saturated_steam_matches_the_steam_tables() {
 #[test]
 fn the_gas_limit_only_gives_way_to_steam_in_pores() {
     use fv_core::{cell::Cell, substance::*, units::*};
-    let play = |t: i64, water: i64, gas: Gas, ug: i64| {
+    // Water in a 10 cm cell, less in a smaller one; gas in µg a millilitre of pores.
+    let play = |t: i64, water: i64, gas: Gas, density: i64| {
         let mut s = start(Scene::Ground { nx: 8, ny: 8, nz: 8, seed: 1 }).unwrap();
         let subs = s.sim().world.subs.clone();
         let mut c = Cell::solid_of(STONE, 1_000, 0, celsius(t), &subs);
-        c.water = Mass(water);
+        c.water = Mass(water * CELL_VOLUME_ML / 1_000);
         c.gas = Default::default();
-        c.gas[gas as usize] = Mass(ug);
+        c.gas[gas as usize] = Mass(density * c.gas_volume_ml(&subs));
         c.set_temperature(celsius(t), &subs);
         s.sim_mut().world.set(4, 4, 1, c);
         s.sim_mut().books = fv_core::ledger::Books::open(&s.sim().world);
         check(&s, &Opts::default()).map(|f| f.0)
     };
     let dense = Some("gas_density".to_string());
-    assert_eq!(play(300, 5_000_000, Gas::Vapour, 460_000), None, "saturated steam over water, 46 g/L");
-    assert_eq!(play(300, 5_000_000, Gas::Vapour, 500_000), dense, "past saturation");
-    assert_eq!(play(300, 0, Gas::Vapour, 460_000), None, "the same, its last water just gone");
-    assert_eq!(play(300, 0, Gas::Vapour, 500_000), dense, "past saturation, dry");
-    assert_eq!(play(900, 0, Gas::Vapour, 5_300_000), dense, "past the critical point (bug 10)");
-    assert_eq!(play(300, 5_000_000, Gas::Nitrogen, 460_000), dense, "air, not steam");
-    assert_eq!(play(200, 5_000_000, Gas::Vapour, 460_000), dense, "too dense for 200 °C");
+    assert_eq!(play(300, 5_000_000, Gas::Vapour, 46_000), None, "saturated steam over water, 46 g/L");
+    assert_eq!(play(300, 5_000_000, Gas::Vapour, 50_000), dense, "past saturation");
+    assert_eq!(play(300, 0, Gas::Vapour, 46_000), None, "the same, its last water just gone");
+    assert_eq!(play(300, 0, Gas::Vapour, 50_000), dense, "past saturation, dry");
+    assert_eq!(play(900, 0, Gas::Vapour, 530_000), dense, "past the critical point (bug 10)");
+    assert_eq!(play(300, 5_000_000, Gas::Nitrogen, 46_000), dense, "air, not steam");
+    assert_eq!(play(200, 5_000_000, Gas::Vapour, 46_000), dense, "too dense for 200 °C");
 }
 
 /// Steam in dry pores never passes the densest steam it or a cell touching it
@@ -402,5 +403,9 @@ fn a_run_names_its_slowest_ticks() {
 fn a_dried_leaf_may_take_its_time_to_warm() {
     use fv_soak::meta::{check_scrap, Scrap};
     for seed in [25_006_537, 25_006_617, 25_344_456, 24_410_207] { check_scrap(&Scrap::random(seed)).unwrap() }
-    assert!(check_scrap(&Scrap::random(53)).is_err(), "a scrap at -145 °C went unseen");
+    // One that really goes too cold, below -100 °C: a scrap's size is a share of
+    // the cell's, so each size of cell has its own.
+    let cold = if fv_core::substance::CELL_VOLUME_ML == 1_000 { 53 } else { 45 };
+    let seen = check_scrap(&Scrap::random(cold));
+    assert!(seen.is_err(), "scrap {cold}, far below its air, went unseen");
 }
