@@ -994,6 +994,11 @@ fn main() {
             let night_note = format!("{}{moon_note}", if hour < 6.0 || hour >= 19.0 { " | view: the fire's simulated light pooled by distance, energy kept" } else { "" });
             let twig_note = format!("{}{}", if std::env::var("FV_TWIG_FIX").is_ok() { " | branch strengths not final" } else { "" }, if std::env::var("FV_WIND0").is_ok() { " | wind: set to still air, not the day's weather" } else if std::env::var("FV_WIND_10M").is_ok() { " | wind: the day's 10 m wind, blown at every height" } else { " | wind: the day's wind as it blows 0.3 m over grass, at every height" }) + if std::env::var("FV_HEARTH").as_deref() == Ok("stack") { " | hearth: a test fire 0.3 m across" } else { "" };
             let cap2 = format!("{}, a {:.1} m window | sim: ground, light, air, fire, plants (not growing in the clip), people's bodies | composited: villagers' plans and wildlife, from separate sims; walkers go straight between planned places at an even pace{night_note}{twig_note} | *overlay", if a.clip_speed > 1 { format!("{}x real time (world time shown)", a.clip_speed) } else { "real time".to_string() }, a.clip_side.min(a.size) as f32 / 10.0);
+            // On screen, one short line (lead, 27 Dec); the whole caption goes to the
+            // log, for the video's README row. FV_LONG_CAPTION=1 puts it all on screen.
+            println!("caption (full, for the README): {cap2}");
+            let night = hour < 6.0 || hour >= 19.0;
+            let cap_short = if std::env::var("FV_LONG_CAPTION").is_ok() { cap2.clone() } else { format!("simulated; villagers, wildlife: own runs{}{}", if night { " | view exposure adapted" } else { "" }, if std::env::var("FV_HEARTH").as_deref() == Ok("stack") { " | test hearth" } else { "" }) };
             // WO25's look for the plants in the window (grass by live share,
             // the season's leaves), moved into window cells.
             let foliage: Vec<fv_draw::Leafy> = if a.plants { fv_plants::foliage::leafy(&flora, &sim).into_iter().filter_map(|mut l| {
@@ -1011,7 +1016,7 @@ fn main() {
                 // FV_CLIP_NOFIRE=1: the hearth is never lit (WO28's moon-versus-fire light check).
                 light: if fire && std::env::var("FV_CLIP_NOFIRE").is_err() { light } else { Vec::new() }, preroll: a.clip_preroll, seconds: a.clip_seconds, speed: a.clip_speed.max(1), scale: a.scale, view: a.view, centre, look: a.look, radii, actors,
                 caption: format!("{} {}  {:02}:{:02}  {:+.0}C", dom, MONTHS[month(doy)], hour as u32, (hour.fract() * 60.0) as u32, air as f32 / 1000.0),
-                caption2: &cap2,
+                caption2: &cap_short,
                 foliage,
                 twigs,
             });
