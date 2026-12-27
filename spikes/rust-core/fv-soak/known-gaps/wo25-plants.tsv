@@ -1,7 +1,2 @@
 # WO25 plants's known gaps (README.md here).
 # test	file	owner	waiting for
-a_wooden_roof_keeps_rain_off_a_body	fv-rot/tests/spoilage.rs	WO25 plants	filed 2026-12-24: telling a built plank from a standing tree (the flora's list of tree cells), for the grass and bodies alike
-far_grass_is_as_bright_as_refined_grass_on_average	fv-wasm/tests/sky.rs	WO25 plants	filed 2026-12-27: 2.6 percent off on average, limit 2; the engine: its sunlight on refined grass jitters up to about 7 percent between sun heights 2 degrees apart, more than before blades had their real surface; owner after WO25: whoever takes store wip/wo25/STATUS.md
-the_wind_in_a_maize_field_falls_as_measured	fv-core/tests/wind_in_grass.rs	WO25 plants	filed 2026-12-25: wind low down in tall crops, 0.21 of that at the top where 0.03 was measured; in part the test box, whose side blows the whole wind in
-the_wind_in_a_spring_meadow_falls_as_measured	fv-core/tests/wind_in_grass.rs	WO25 plants	filed 2026-12-25: the top of a thin sward 0.20 too still, a hair over the limit: wind worked out in blocks smaller than 20 cm
-the_wind_picks_up_again_among_a_tall_woods_trunks	fv-core/tests/wind_in_grass.rs	WO25 plants	filed 2026-12-25: wind blown in under a wood's crowns from beyond them (nothing sourced to work it out by yet)

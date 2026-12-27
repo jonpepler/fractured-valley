@@ -388,7 +388,8 @@ fn seam_rows() -> &'static Vec<(String, f64)> {
 
 /// Far grass is as bright as refined grass under an overcast noon (the
 /// commonest British sky), within 1 %, and never far off on average over
-/// the skies of [`seam_rows`] (3 %; the wanted 2 % is the next test's).
+/// the skies of [`seam_rows`]. The 3 % there is no new limit: it only stops
+/// things getting worse while the real one, 2 %, is a known gap (the next test).
 #[test]
 fn far_grass_is_as_bright_as_refined_grass() {
     let rows = seam_rows();
