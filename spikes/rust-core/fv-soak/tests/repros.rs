@@ -1625,6 +1625,23 @@ fn sunlight_alone_wakes_no_meadow() {
     }
 }
 
+/// Bug 85, what 0e25fab leaves: in still air the sun still wakes a block of
+/// meadow now and then. A wisp of 48 mg of last year's grass takes two or three
+/// packets of sunlight in a row, each worth about 12 °C, and is over 20 °C above
+/// the air before it can shed them. Before that fix 23 of 24 new valleys woke,
+/// after it 4, all with no wind; these are two of them.
+#[test]
+fn sunlight_in_still_air_wakes_no_meadow() {
+    use fv_core::levels::WHY_HEAT;
+    for (scene, ticks) in [("scene valley 12 87109\nplant lo45 hi31 birch\ngrow 182\n", 60), ("scene valley 10 79190\nplant lo38 hi18 oak\ngrow 91\n", 120)] {
+        let sc = fv_soak::Scenario::parse(&format!("fv-soak 1\n{scene}wind 0 0\nstep {ticks}\n")).unwrap();
+        fv_soak::watch(&sc, |s, tick| {
+            let hot = s.sim().levels.as_deref().unwrap().why.iter().filter(|(_, y)| y & WHY_HEAT != 0).count();
+            assert_eq!(hot, 0, "{scene}tick {tick}: {hot} blocks woken by heat with no fire");
+        });
+    }
+}
+
 /// Bug 85 again, in the open: one packet of sunlight warms a 100 mg scrap of
 /// grass or leaf by about 10 °C in a tick, and it cools again in a second or
 /// so. The same scrap laid down a tick later goes its own way, 6 to 11 °C apart. CI's soak seeds 22200002, 22200012 and 22200013.
