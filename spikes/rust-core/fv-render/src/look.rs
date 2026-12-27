@@ -131,11 +131,27 @@ fn sky_keys() -> [SkyKey; 7] {
 /// tests/sky.rs), about 16 at any height; cloud c cuts the beam by 1 − 0.9c
 /// and lifts the skylight by 1 + 7c/3, which is undone here. None when
 /// there is no beam to read (twilight, night, or a sky given with no sun).
-fn cloudiness(sky: &Sky, elev: f32) -> Option<f32> {
+pub(crate) fn cloudiness(sky: &Sky, elev: f32) -> Option<f32> {
     if sky.sun_w_m2 <= 0 || sky.sky_w_m2 <= 0 || elev <= 0.0 { return None }
     let up = elev.to_radians().sin().max(1e-3);
     let q = (sky.sun_w_m2 as f32 / sky.sky_w_m2 as f32) / (1000.0 / 60.0 * up.powf(0.1));
     Some(((1.0 - q) / (0.9 + 7.0 / 3.0 * q)).clamp(0.0, 1.0))
+}
+/// How cloudy a twilight sky is (no beam to read), 0 … 1. With the sun
+/// down, from how much of a clear twilight's light it gives at the sun's
+/// height (fv-showcase weather.rs cuts it by 1 − 0.7 × cover), fading out
+/// from 6° to 12° below the horizon, where the twilight is too faint beside
+/// the moon and stars to tell (None there, as at night, and with a beam).
+/// With the sun still up, its light a blend of the cloudy day's and the
+/// horizon's, the brightness can't tell the cloud: `held`, the last read
+/// from the beam (before the beam ended at 1.15°), if any.
+pub(crate) fn twilight_cover(sky: &Sky, elev: f32, held: Option<f32>) -> Option<f32> {
+    if sky.sun_w_m2 > 0 || elev >= 2.0 || elev <= -12.0 { return None }
+    if elev > 0.0 { return held }
+    let clear = fv_core::twilight::lux_of(&fv_core::twilight::clear_sky(elev as f64, sky.sun_dir)) as f32;
+    let have = sky.sky_w_m2.max(0) as f32 * fv_core::twilight::SKY_LM_PER_W as f32 + twilight_rest(sky) * fv_core::twilight::OVERHEAD_LM_PER_W as f32;
+    let shade = (have / clear.max(1e-9)).clamp(0.0, 1.0);
+    Some(((1.0 - shade) / 0.7).clamp(0.0, 1.0) * smoothstep(-12.0, -6.0, elev))
 }
 fn smoothstep(a: f32, b: f32, x: f32) -> f32 { let t = ((x - a) / (b - a)).clamp(0.0, 1.0); t * t * (3.0 - 2.0 * t) }
 /// Metres per cell.
@@ -199,9 +215,20 @@ pub(crate) fn sun_elevation(sky: &Sky) -> f32 {
 /// for a twilight sky (fv-core twilight.rs), the rest it sends through the
 /// moon's channel from straight overhead; a real moon is left out.
 fn sky_w_m2(sky: &Sky) -> f32 {
-    let overhead = sky.moon_dir == Sky::NIGHT.moon_dir;
-    let rest = if overhead { sky.moon_uw_m2.max(0) as f64 * 1e-6 * fv_core::twilight::OVERHEAD_LM_PER_W / fv_core::twilight::SKY_LM_PER_W } else { 0.0 };
+    let rest = twilight_rest(sky) as f64 * fv_core::twilight::OVERHEAD_LM_PER_W / fv_core::twilight::SKY_LM_PER_W;
     sky.sky_w_m2.max(0) as f32 + rest as f32
+}
+
+/// The twilight left under a whole W/m² in the moon's channel (W/m²):
+/// all of it while the channel comes from overhead; once a moon is up the
+/// two share it (fv-showcase weather.rs sums them), so as much of it as a
+/// clear twilight would leave at the sun's height (`fv_core::twilight`),
+/// and the moon the rest: no jump as the moon rises.
+fn twilight_rest(sky: &Sky) -> f32 {
+    let all = sky.moon_uw_m2.max(0) as f32 * 1e-6;
+    if sky.moon_dir == Sky::NIGHT.moon_dir { return all }
+    let clear = fv_core::twilight::clear_sky(sun_elevation(sky) as f64, sky.sun_dir);
+    all.min(clear.moon_uw_m2.max(0) as f32 * 1e-6)
 }
 
 /// How much it is night for `sky`: no sun or skylight, 1; 20 W/m² or
@@ -223,6 +250,13 @@ pub(crate) fn nightness(sky: &Sky) -> f32 {
 /// eye's own: how much dimmer than by day it shows its key), so by night
 /// they darken with the land, the sky staying lighter than the ground.
 pub(crate) fn look(sky: &Sky, centre: [i32; 3], floor_z: Option<i32>, exposure: f32, curve: f32, middle: Option<(f32, f32)>, dim: f32) -> Look {
+    look_held(sky, centre, floor_z, exposure, curve, middle, dim, None)
+}
+
+/// [`look`], with the cloud last read from the sun's beam (`held`), for a
+/// twilight with the sun still up (see [`twilight_cover`]).
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn look_held(sky: &Sky, centre: [i32; 3], floor_z: Option<i32>, exposure: f32, curve: f32, middle: Option<(f32, f32)>, dim: f32, held: Option<f32>) -> Look {
     let elev = sun_elevation(sky);
     let i = KEYS.iter().rposition(|k| k.elev <= elev).unwrap_or(0).min(KEYS.len() - 2);
     let (a, b) = (&KEYS[i], &KEYS[i + 1]);
@@ -234,13 +268,16 @@ pub(crate) fn look(sky: &Sky, centre: [i32; 3], floor_z: Option<i32>, exposure: 
     let j = sk.iter().rposition(|k| k.elev <= elev).unwrap_or(0).min(sk.len() - 2);
     let (p, q) = (&sk[j], &sk[j + 1]);
     let u = ((elev - p.elev) / (q.elev - p.elev)).clamp(0.0, 1.0);
-    // Below the sun's 2° key (twilight) the sky's colours are blended in
-    // log light: each degree loses the same fraction, as twilight's light
-    // does (fv-core twilight.rs), not most of it in the last degree before
-    // a key (the glow fell 85 % between -5° and -6°, then stopped dead).
-    // Above, as before (the approved dusk at 8.5° is unchanged).
+    // Below the sun's 2° key (twilight) the glow is blended in log light:
+    // each degree loses the same fraction, as twilight's light does
+    // (fv-core twilight.rs), not most of it in the last degree before a
+    // key (it fell 85 % between -5° and -6°, then stopped dead). The sky's
+    // own colours are blended as before, their brightness set below 2° by
+    // the sky's rule further down (a log blend of each channel turned the
+    // hue back toward orange). Above, as before (the approved dusk at 8.5°
+    // is unchanged).
     let blend = if q.elev <= 2.0 { mix_log } else { mix };
-    let (mut top, mut low) = (blend(p.zenith, q.zenith, u), blend(p.horizon, q.horizon, u));
+    let (mut top, mut low) = (mix(p.zenith, q.zenith, u), mix(p.horizon, q.horizon, u));
     let glow = blend(p.glow, q.glow, u);
     let mut glow_k = p.glow_k + (q.glow_k - p.glow_k) * u;
     let mut haze = mix(p.haze, q.haze, u);
@@ -248,7 +285,10 @@ pub(crate) fn look(sky: &Sky, centre: [i32; 3], floor_z: Option<i32>, exposure: 
     // Under cloud: no sun's colour of its own, a grey sky, thicker air;
     // greying smoothly with the cover, the overcast grey from about three
     // quarters (an overcast flag is overcast).
-    let w = if sky.clear { cloudiness(sky, elev).map_or(0.0, |c| smoothstep(GREY_FROM, GREY_FULL, c)) } else { 1.0 };
+    let w = if sky.clear { cloudiness(sky, elev).or_else(|| twilight_cover(sky, elev, held)).map_or(0.0, |c| smoothstep(GREY_FROM, GREY_FULL, c)) } else { 1.0 };
+    // The zenith the table and the cloud give at the sun's 2° key, for the
+    // sky's rule below 2° (it falls from there).
+    let mut top_at_2 = sky_keys().iter().find(|k| k.elev == 2.0).expect("the 2° key").zenith;
     if w > 0.0 {
         let grey = |c: [f32; 3]| mix([1.0; 3], c, CLOUD_COLOUR);
         let dull = unit(grey(amb));
@@ -258,6 +298,7 @@ pub(crate) fn look(sky: &Sky, centre: [i32; 3], floor_z: Option<i32>, exposure: 
         let (ctop, clow) = (shown_as(CLOUD_TOP).map(|c| c * dim), shown_as(CLOUD_LOW).map(|c| c * dim));
         top = mix(top, ctop, w);
         low = mix(low, clow, w);
+        top_at_2 = mix(top_at_2, ctop, w);
         haze = mix(haze, mix(clow, ctop, 0.3), w);
         glow_k *= 1.0 - w;
         haze_m *= 1.0 - 0.6 * w;
@@ -292,21 +333,36 @@ pub(crate) fn look(sky: &Sky, centre: [i32; 3], floor_z: Option<i32>, exposure: 
     // from -18° (the sun is held there all night), over the degree before.
     if elev < 2.0 {
         let luma = |c: [f32; 3]| 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2];
-        let moon = if sky.moon_dir == Sky::NIGHT.moon_dir { 0.0 } else { sky.moon_uw_m2.max(0) as f32 * 1e-6 };
+        // (The moon's channel holds the twilight left under a whole W/m²
+        // too, with the moon once it's up: the moon is what's beyond the
+        // twilight there, `twilight_rest`. And the stars are always there.)
+        let moon = if sky.moon_dir == Sky::NIGHT.moon_dir { 0.0 } else { (sky.moon_uw_m2.max(0) as f32 * 1e-6 - twilight_rest(sky)).max(0.0) };
         // (Dimmed by the eye as the table's colours are, `dim`, besides the
         // exposure: the land is dimmed by night in the shader as well, and
         // so the starlit sky shows near the physical ratio to grass, 27
         // against 13 in sRGB, about 5:1 in light against 6.7.)
         let eye = ((sky_w_m2(sky) + MOON_SKY_SHARE * moon) / exposure.max(1e-12)).powf(curve) * dim;
-        let at_2 = luma(sky_keys().iter().find(|k| k.elev == 2.0).expect("the 2° key").zenith).max(1e-6);
+        // (Not dimmed by the eye: the eye's sky, which it meets at -18°,
+        // is. So a scene whose key is under about 0.05 W/m² as the sun
+        // crosses 2°, deep shade at sunset, sees its sky lift there by
+        // `dim`: the approved strip is drawn with the eye undimmed at 2°.)
+        let at_2 = luma(top_at_2).max(1e-6);
         let t = ((2.0 - elev) / 20.0).clamp(0.0, 1.0);
         let steps = at_2 * STARLIT_OF_DUSK_SKY.powf(t);
         let darker = steps.min(eye);
         let want = darker + (eye - darker) * smoothstep(-17.0, -18.0, elev);
+        // A sky that sends no light at all (`Sky::NIGHT` as it is, without
+        // the stars' own that the game's twilight adds): the steps' night
+        // sky, not black.
+        // (Seen by the eye as the stars' light would be, so round a fire it
+        // is dark, and never brighter than the steps' night sky.)
+        let starlit = (fv_core::twilight::NIGHT_SKY_LUX / fv_core::twilight::SKY_LM_PER_W) as f32;
+        let floor = (at_2 * STARLIT_OF_DUSK_SKY).min((starlit / exposure.max(1e-12)).powf(curve) * dim);
+        let want = if eye > 0.0 { want } else { want.max(floor) };
         // The horizon: the table's against its zenith, by night (seen
         // through several times the air, Krisciunas & Schaefer's airmass
         // term) about twice the zenith.
-        let ratio = (luma(low) / luma(top).max(1e-6)).min(4.0);
+        let ratio = luma(low) / luma(top).max(1e-6);
         let ratio = ratio + (2.0 - ratio) * smoothstep(-6.0, -12.0, elev);
         let to = |c: [f32; 3], l: f32| { let have = luma(c); if have > 1e-6 { c.map(|v| v * l / have) } else { [l; 3] } };
         top = to(top, want.min(1.0));
@@ -429,6 +485,38 @@ mod tests {
             }
         }
         assert!(hue_sat(lk(0.4).low_sky()).1 > overcast + 0.05, "40 % cloud is not yet overcast");
+    }
+
+    /// Under part cloud the sky darkens smoothly through the sun's 2° key
+    /// and its handing over to twilight at 1.15° (the beam's end), as the
+    /// films' sky (fv-showcase weather.rs) gives it: no step brighter.
+    #[test]
+    fn a_part_cloudy_dusk_has_no_step_at_the_twilight() {
+        let tw = fv_core::twilight::TOP_UP;
+        let day = |up: f64, cloud: f64| -> (i64, i64) { ((1000.0 * up.powf(0.6) * (1.0 - 0.9 * cloud)).max(0.0) as i64, ((60.0 + 140.0 * cloud) * up.sqrt()) as i64) };
+        for cloud in [0.3, 0.6, 0.8] {
+            let sky = |e: f64| {
+                let (h, up) = (e.to_radians().cos(), e.to_radians().sin());
+                let dir = [0.6 * h, 0.8 * h, -up].map(|v| (v * 65_536.0) as i64);
+                if up > tw { let (b, d) = day(up, cloud); return Sky { sun_w_m2: b, sun_dir: dir, sky_w_m2: d, clear: cloud < 0.85, ..Sky::NIGHT } }
+                let (b, d) = day(tw, cloud);
+                let top = (b * (tw * 65_536.0) as i64 / 65_536) as f64 * fv_core::twilight::SUN_LM_PER_W + d as f64 * fv_core::twilight::SKY_LM_PER_W;
+                fv_core::twilight::sky(fv_core::twilight::lux(e, 1.0 - 0.7 * cloud, top), dir, cloud < 0.85)
+            };
+            let (mut last, mut held) = (f32::MAX, None);
+            for k in 0..=110 {
+                let e = 2.5 - 0.05 * k as f64;
+                let s = sky(e);
+                // (Held as the renderer holds it.)
+                if let Some(c) = cloudiness(&s, e as f32) { held = Some(c) }
+                let top = luma(look_held(&s, [0; 3], None, 1.0, 0.6, None, 1.0, held).sky_top());
+                // (A twentieth: the beam and the twilight tell the cloud a little
+                // differently; well under a display step, a third of a stop.)
+                assert!(top <= last * 1.05, "cloud {cloud}, sun {e:.2}°: the sky brightens from {last:.4} to {top:.4}");
+                if last < f32::MAX { assert!(top >= last * 0.85, "cloud {cloud}, sun {e:.2}°: the sky drops from {last:.4} to {top:.4}") }
+                last = top;
+            }
+        }
     }
 
     /// The clear dusk, sun 8° down to −2°, as before: the low sky rose,

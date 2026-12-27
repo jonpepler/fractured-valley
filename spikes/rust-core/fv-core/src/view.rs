@@ -368,9 +368,12 @@ pub fn light_unseen(cells: &mut [ViewCell], dims: [usize; 3], unseen: &[bool]) {
     if !unseen.iter().any(|&u| u) { return }
     // Cells whose light is known: a seen porous one, or an unseen one lit.
     let mut known: Vec<bool> = cells.iter().zip(unseen).map(|(c, &u)| c.kind == POROUS && !u).collect();
+    // (Only the thin twigs not lit yet are looked at each pass, not the
+    // whole view.)
+    let mut todo: Vec<usize> = (0..cells.len()).filter(|&o| unseen[o] && !known[o] && cells[o].kind == POROUS).collect();
     for _ in 0..UNSEEN_REACH {
         let mut lit = Vec::new();
-        for o in (0..cells.len()).filter(|&o| unseen[o] && !known[o] && cells[o].kind == POROUS) {
+        for &o in &todo {
             let (x, y, z) = ((o % nx) as isize, (o / nx % ny) as isize, (o / (nx * ny)) as isize);
             let (mut sum, mut n) = ([0.0f32; 3], 0);
             for dz in -1..=1isize { for dy in -1..=1isize { for dx in -1..=1isize {
@@ -385,6 +388,7 @@ pub fn light_unseen(cells: &mut [ViewCell], dims: [usize; 3], unseen: &[bool]) {
         }
         if lit.is_empty() { break }
         for (o, l) in lit { cells[o].light = l; known[o] = true }
+        todo.retain(|&o| !known[o]);
     }
     // Groups of thin twigs no seen cell touches: each lit as the seen
     // porous cells round it (seen before this, not those lit here).

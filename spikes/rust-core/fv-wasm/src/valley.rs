@@ -172,6 +172,11 @@ const NEAR_ALL_W_M2: f32 = 0.1;
 const NEAR_UNTRACED: u16 = u16::MAX;
 /// How long a view may spend tracing near cells again (ms).
 const NEAR_REFRESH_MS: f64 = 3.0;
+/// At most this many cells' shares traced for the first time in one view
+/// (each a few beams): when the near shares first come on, or a brick is
+/// first refined, the rest follow over the next views, their light the
+/// packets' meanwhile, so no frame stalls.
+const NEAR_FIRST_PER_VIEW: u32 = 6000;
 /// The sun more than this far (10°) from where it was at the last change
 /// of the sky is a jump of the clock or a new sky, not its turning.
 const JUMP_COS: f32 = 0.984_807_7;
@@ -361,6 +366,8 @@ pub struct Valley {
     /// ([`Valley::near_refresh`]).
     near: std::cell::RefCell<HashMap<u32, Box<[(f32, f32, f32, u16)]>>>,
     near_stale: BTreeSet<u32>,
+    /// First traces this view may still make (`NEAR_FIRST_PER_VIEW`).
+    near_first: std::cell::Cell<u32>,
     /// The way the latest drawing traced the sun in this sweep, and in the
     /// sweep before (most bricks' `was` is traced near it), with this
     /// sweep's number.
@@ -509,7 +516,7 @@ impl Valley {
             nb, detail: DETAIL_10CM, level: vec![UNKNOWN; bricks], looks: RefCell::new(vec![None; bricks]), span, top,
             todo: (0..(nb[0] * nb[1]) as u32).collect(), focus, sorted_for: [i32::MIN; 2], resident: Vec::new(), marked: Vec::new(), sig: HashMap::new(),
             src, slot: vec![u32::MAX; bricks], was_res: vec![false; bricks], codes: RefCell::new(vec![None; bricks]), drawn: HashMap::new(), dirty: BTreeSet::new(), changed: BTreeSet::new(), reset: true, touched: BTreeSet::new(), dirty_q: Vec::new(), dirty_for: ([i32::MIN; 2], 0),
-            light: quiet_light(&sky), sky, shadows: Vec::new(), shadows_for: [i32::MIN; 2], swept: { let l = quiet_light(&sky); [if l.to_sun[2] > -0.17 { toward(l.to_sun) } else { [0.0; 3] }, if l.has_moon() { toward(l.to_moon) } else { [0.0, 0.0, 1.0] }] }, pending: Vec::new(), water, budget_ms: 12.0, took_ms: [0.0; 3], step_ms: 0.0, sweeps: 0, traced: HashMap::new(), aim: std::cell::Cell::new(None), near: Default::default(), near_stale: BTreeSet::new(), dirs: (0, [0.0; 3], [0.0; 3]), sweep_n: 0, blend_from: 1.0, settle: 1.0, jumped: false, film: false, sun_rate: [0.0; 3], sun_seen: ([0.0; 3], 0), sweep_ticks: 0, sweep_began: None, draws: 0,
+            light: quiet_light(&sky), sky, shadows: Vec::new(), shadows_for: [i32::MIN; 2], swept: { let l = quiet_light(&sky); [if l.to_sun[2] > -0.17 { toward(l.to_sun) } else { [0.0; 3] }, if l.has_moon() { toward(l.to_moon) } else { [0.0, 0.0, 1.0] }] }, pending: Vec::new(), water, budget_ms: 12.0, took_ms: [0.0; 3], step_ms: 0.0, sweeps: 0, traced: HashMap::new(), aim: std::cell::Cell::new(None), near: Default::default(), near_stale: BTreeSet::new(), near_first: std::cell::Cell::new(NEAR_FIRST_PER_VIEW), dirs: (0, [0.0; 3], [0.0; 3]), sweep_n: 0, blend_from: 1.0, settle: 1.0, jumped: false, film: false, sun_rate: [0.0; 3], sun_seen: ([0.0; 3], 0), sweep_ticks: 0, sweep_began: None, draws: 0,
             screen: None, shown: vec![true; nb[0] * nb[1]], drawn_at: vec![0; bricks], later: BTreeSet::new(), pass: PASS,
         }
     }
@@ -1421,6 +1428,8 @@ impl Valley {
         let windows = sim.levels.as_deref().map(|l| l.windows.clone()).unwrap_or_default();
         let near_w = self.near_weight();
         self.near_refresh(sim, NEAR_REFRESH_MS);
+        // (Films draw every frame whole.)
+        self.near_first.set(if self.film { u32::MAX } else { NEAR_FIRST_PER_VIEW });
         let window_light = |x: usize, y: usize, z: usize| -> Option<([f32; 3], [f32; 3], (&fv_core::rad::Light, usize))> {
             let k = [(x / B) as i32, (y / B) as i32, (z / B) as i32];
             let j = windows.iter().position(|w| (0..3).all(|a| k[a] >= w[0][a] && k[a] <= w[1][a]))?;
@@ -1428,13 +1437,26 @@ impl Valley {
             let d = [0, 1, 2].map(|a| (hi[a] - lo[a] + 1) as usize);
             let b = [0, 1, 2].map(|a| (k[a] - lo[a]) as usize);
             let i = ((b[2] * d[1] + b[1]) * d[0] + b[0]) * BRICK_CELLS + ((z % B) * B + y % B) * B + x % B;
-            let light = if j == 0 { &sim.light } else { sim.lights.get(j - 1)? };
+            // (Radiation over every brick, when levels aren't sparse, lights
+            // the world itself: `sim.light`, whatever the window.)
+            let whole = sim.levels.as_deref().is_some_and(|l| !l.p.sparse);
+            let light = if j == 0 || whole { &sim.light } else { sim.lights.get(j - 1)? };
             // µJ per tick on a face → W/m²; µJ per tick → W.
             const TO_W_M2: f32 = 2e-5 * 1e6 / fv_core::substance::FACE_MM2 as f32;
             const TO_W: f32 = 2e-5;
-            let l = light.incident.get(i)?;
-            let g = light.glow.get(i)?;
-            Some((l.map(|v| v as f32 * TO_W_M2), g.map(|v| v as f32 * TO_W), (light, i)))
+            // Light is kept by the held cells of the box it was worked out
+            // over, in its order; the steady parts by the full box's. That
+            // box is the world (radiation over every brick), or else the
+            // window's own (`window_boxes`, sparse levels); just after an
+            // edit dropped it, before the next tick builds it again, none
+            // can be read.
+            let (held, dense) = if whole { (sim.world.try_idx(x, y, z)?, sim.world.dense_index(x, y, z)) } else {
+                let b = sim.window_boxes.get(j).and_then(|b| b.as_ref())?;
+                (b.world.held_of(i)?, i)
+            };
+            let l = light.incident.get(held)?;
+            let g = light.glow.get(held)?;
+            Some((l.map(|v| v as f32 * TO_W_M2), g.map(|v| v as f32 * TO_W), (light, dense)))
         };
         // The steady sources' share (sun, sky and moon) of the light on cell
         // `i` of a window's `light`, W/m², at most all of it.
@@ -1673,7 +1695,10 @@ impl Valley {
         let (sun, sky, moon, faces) = match have {
             Some(s) if s.3 != NEAR_UNTRACED => s,
             _ => {
+                let left = self.near_first.get();
+                if left == 0 { return None }
                 let s = self.near_trace(sim, x as i64, y as i64, z as i64);
+                if s.3 != 0 { self.near_first.set(left - 1) }
                 self.near.borrow_mut().entry(b).or_insert_with(|| vec![(0.0, 0.0, 0.0, NEAR_UNTRACED); BRICK_CELLS].into_boxed_slice())[l] = s;
                 s
             }

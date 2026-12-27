@@ -847,7 +847,7 @@ fn block_colour(v: VOut) -> vec4<f32> {
         col = albedo * shown(v.light.rgb) * mix(1.0, shade, 0.3) * vec3<f32>(0.76, 0.83, 0.94);
         let ripple = unit(hash4(v.cell.x * 16 + p.x + p.y * 4, v.cell.y, v.cell.z, i32(g.tick / 20u)));
         let glint = select(0.7, 2.5, ripple < 1.0 / 6.0);
-        col += v.mirror.w * glint * shown_mirror(v.mirror.rgb) + 0.3 * glint * moon_sheen(v) * g.look.sky_low.rgb;
+        col += v.mirror.w * glint * shown_mirror(v.mirror.rgb) + 0.3 * glint * NIGHT_SHEEN * moon_sheen(v) * g.look.sky_low.rgb;
         // The far shore: the meniscus along the water's back edge catches
         // the sky at a grazing angle, a pale line that outlines the puddle
         // (view only).
@@ -884,6 +884,8 @@ fn block_colour(v: VOut) -> vec4<f32> {
 // the night (none by day, nor by a fire), as bright as the moon is (none
 // on a moonless night), and only where the surface mirrors the sky, not a
 // bank, an overhang or a cave's roof (light.w, from lib.rs).
+// How much of the low night sky's colour the sheen shows (see `water_px`).
+const NIGHT_SHEEN: f32 = 0.16;
 fn moon_sheen(v: VOut) -> f32 {
     let lk = g.look;
     return lk.nightp.x * (1.0 - 0.5 * lk.nightp.y) * lk.nightp.w * v.light.w;
@@ -913,8 +915,11 @@ fn water_px(v: VOut, p: vec2<i32>, q: vec2<i32>, face: i32, h: u32) -> vec3<f32>
         // By moonlight the mirrored sky's light is next to nothing, and the
         // pond would go black: the eye still sees the night sky in it (see
         // `moon_sheen`), a faint sheen of the sky's colour low down.
+        // (A tenth or so of the sky low down: the night sky itself is drawn
+        // as the eye sees it, brighter than the moonlit grass, and water
+        // mirrors only a few per cent of it.)
         let night = moon_sheen(v);
-        let sheen = night * g.look.sky_low.rgb;
+        let sheen = NIGHT_SHEEN * night * g.look.sky_low.rgb;
         col += select(0.3, 0.9, ripple < 1.0 / 12.0) * sheen;
         // Streaks: two pixels of a row catching the sky together, a few per
         // cell's worth of surface, drifting about once a second (a little

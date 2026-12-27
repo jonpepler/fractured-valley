@@ -612,6 +612,9 @@ pub struct Renderer {
     /// How much dimmer than by day the eye shows its key, for the sky
     /// drawn behind the land (look.rs `look`, `dim`).
     eye_dim: f32,
+    /// The cloud last read from the sun's beam, for the twilight while the
+    /// sun is still up (look.rs `twilight_cover`).
+    held_cover: Option<f32>,
     last_tick: u64,
     pub exposure: Exposure,
     pub grade: Grade,
@@ -842,7 +845,7 @@ impl Renderer {
         Renderer {
             device, queue, width, height, out_format, globals, sprite_group, composite_layout,
             block_pipe, tuft_pipe, twig_pipe, smoke_pipe, flame_pipe, composite_pipe, bloom_across_pipe, bloom_down_pipe,
-            native: None, instances: None, block_cache: None, block_groups: None, world_box: None, target: None, current_exposure: None, current_day: 1.0, current_middle: None, adapt_w: 0.0, eye_dim: 1.0, last_tick: 0,
+            native: None, instances: None, block_cache: None, block_groups: None, world_box: None, target: None, current_exposure: None, current_day: 1.0, current_middle: None, adapt_w: 0.0, eye_dim: 1.0, held_cover: None, last_tick: 0,
             exposure: Exposure::default(), grade: Grade::default(), light_curve: 0.6, sky_light_w_m2: None, stats: Stats::default(), living: fv_draw::Living::default(), time_offset_s: 0.0, figures, min_figure_px: 3.0, figure_look: FigureLook::default(), figure_radii: Default::default(), hold_poses: false, frame_key: None, frame_cache: None, uploaded: None,
             sky: Sky::afternoon(), far_blend: [0.0; 2], sky_pipe,
         }
@@ -1167,7 +1170,8 @@ impl Renderer {
             None => if view.blocks_version != 0 { self.block_cache.iter().map(|c| (c.buf.clone(), c.solid, c.tufts)).collect() } else { Vec::new() },
         };
         let (exposure, day, middle) = self.choose_exposure(&frame, view.tick, groups || view.blocks_version != 0);
-        let look = look::look(&self.sky, camera.centre, frame.floor_z, exposure, self.light_curve, middle, self.eye_dim);
+        if let Some(c) = look::cloudiness(&self.sky, look::sun_elevation(&self.sky)) { self.held_cover = Some(c) }
+        let look = look::look_held(&self.sky, camera.centre, frame.floor_z, exposure, self.light_curve, middle, self.eye_dim, self.held_cover);
         let dim_curve = look.dim_curve();
         let kept = chunks.iter().fold((0, 0), |a, c| (a.0 + c.1 as usize, a.1 + c.2 as usize));
         // (Lifted: by a flatter curve, or by adapting below the usual floor.)
@@ -1488,7 +1492,14 @@ impl Renderer {
         // (An eye adapting to the night goes on down to the dimmest light
         // that counts as lit: the sim's moonlit ground is about that.)
         let pa = partial_adaptation(key);
-        self.eye_dim = pa.powf(-self.light_curve);
+        // (How much dimmer the eye shows its key: by the fixed exposure when
+        // one is set, which stands for the key; held while nothing in view
+        // is lit, as an empty view says nothing of the light.)
+        match e.fixed {
+            Some(f) => self.eye_dim = partial_adaptation(f).powf(-self.light_curve),
+            None if key > 0.0 => self.eye_dim = pa.powf(-self.light_curve),
+            None => {}
+        }
         let target = (key * hold * pa).max(if e.adapt { e.min_w_m2.min(ADAPT_MIN_W_M2) } else { e.min_w_m2 });
         let dt = tick.saturating_sub(self.last_tick).max(1) as f32 * TICK_SECONDS;
         let k = 1.0 - (-dt / e.adapt_seconds.max(1e-3)).exp();
