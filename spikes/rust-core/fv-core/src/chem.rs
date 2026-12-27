@@ -209,6 +209,14 @@ pub fn surface_h(sigma: i64, t_gas: Temperature, ambient: Temperature) -> i64 {
     ((SURFACE_H_PER_SIGMA as u128 * nusselt + (1 << 32)) >> 33) as i64
 }
 
+/// Heat between a fine fuel's surface layer and its core, per kelvin (see
+/// `react_inner`, where it is worked out).
+pub fn blade_core(c: &Cell, subs: &[Substance]) -> Conductance {
+    let s = &subs[c.substance as usize];
+    let e = tables().heating_permille[(s.surface_per_volume as usize).min(crate::tables::MAX_SIGMA)];
+    Conductance((s.conductivity as i128 * s.surface_per_volume as i128 * c.inner_surface_mm2(subs) as i128 * (1_000 - e) as i128 / (4_000 * 1_000)) as i64)
+}
+
 /// The reaction step in still air. (Called by itself, not by the sim's tick:
 /// fat burns only if `World::fat_bricks` was set first, [`bricks_with_fat`].)
 pub fn react(world: &mut World) { react_in(world, &crate::transport::Still) }
@@ -866,8 +874,7 @@ fn react_inner(mut c: Cell, subs: &[Substance], t: &Tables, ambient: Temperature
             // soak through it (r²/α, r = 2/σ): g = C_core·α/r², which is
             // V_core·k·σ²/4 = (1 − ε)·k·σ·A/4. A 6 mm twig: ~100 s.
             // k[mW/(m·K)] × σ × A[mm²] → µW/K ÷ 1000.
-            let e = crate::tables::tables().heating_permille[(s.surface_per_volume as usize).min(crate::tables::MAX_SIGMA)];
-            Conductance((s.conductivity as i128 * s.surface_per_volume as i128 * c.inner_surface_mm2(subs) as i128 * (1_000 - e) as i128 / (4_000 * 1_000)) as i64)
+            blade_core(&c, subs)
         };
         let (tk, tc) = (c.surface_temperature(subs), c.solid_temperature(subs));
         let mut q = (g * (tk - tc)) * TICK;

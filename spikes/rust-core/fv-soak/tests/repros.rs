@@ -1610,6 +1610,8 @@ fn a_glowing_scrap_of_twig_sheds_its_heat() {
 /// (`levels::RISE_ABOVE_AMBIENT`, set to be out of the sun's reach). With one
 /// young birch and nothing else going on, up to 80 blocks wake where one
 /// should. Six quiet seconds in the sun, three valleys.
+/// (Fixed: in blocks held at 40 cm, straw took the sun's heat and gave the air
+/// none, so it warmed without end: `Levels::thin_heat`.)
 #[test]
 fn sunlight_alone_wakes_no_meadow() {
     use fv_core::levels::WHY_HEAT;

@@ -758,14 +758,10 @@ fn strip_row4_with(s: Strip, name: &str, min_share: f64, sparse: bool) {
 /// than sagging to a third inside it, the fire runs faster and the warm,
 /// sooty air ahead of it refined the whole 12.8 m within 10 s.)
 ///
-/// **Known gap (engine, filed 25 December 2026):** the coarse share falls to 4
-/// of 128 bricks at 12 s; it was 56 until that day. Grass standing on the world's floor and held at 40 cm
-/// on a clear night never cools; what it radiates is taken from the air, which
-/// falls 10 K below its neighbours' and is tagged as if a fire warmed it. (All
-/// at 10 cm that air is about 2 K down.) Blades got their real surface that
-/// day, which made it cold enough.
+/// (From 25 to 27 December 2026 it fell to 4 of 128 bricks at 12 s: held at
+/// 40 cm on a clear night, grass never cooled, and what it radiated was taken
+/// from the air. Blades trade heat with the coarse air now, bug 85.)
 #[test]
-#[should_panic(expected = "a coarse share all along: least 4 of 128 bricks")]
 fn row4_at_scale_refinement_runs_ahead_of_a_grass_fire_with_coarse_left_over() {
     strip_row4(ROW4_STRIP, "row 4, 25.6 m", 0.2);
 }
@@ -1202,4 +1198,37 @@ fn coarse_ground_in_the_sun_and_at_night_does_not_run_away() {
             assert!(if label == "sun" { da >= 100 } else { da <= -100 }, "top z {top}, {label}: the ground traded no heat with the air ({da} mK)");
         }
     }
+}
+
+/// Grass held at 40 cm, in the sun and on a clear night: its blades stay near
+/// the air round them, as they do at 10 cm (on soil, 1 m/s of wind, after
+/// 20 s). A guard, its limits set once it worked: full grass within 2 °C of
+/// that at 10 cm (2.6 before, on a clear night, when it never cooled), a few
+/// straws within 4 °C. The sun's half of bug 85 needs a generated world: soak
+/// repro `sunlight_alone_wakes_no_meadow`.
+#[test]
+fn grass_held_at_40_cm_warms_and_cools_as_at_10() {
+    for (what, sky) in [("sun", Sky::afternoon()), ("night", Sky::NIGHT)] { for fill in [40, 1_000] {
+        let lawn = || {
+            let t = celsius(15);
+            let mut w = World::new(64, 16, 16, 11, t);
+            let subs = w.subs.clone();
+            for y in 0..16 { for x in 0..64 {
+                w.set(x, y, 0, Cell::solid_of(SOIL, 1_000, 150, t, &subs));
+                w.set(x, y, 1, Cell::solid_of(GRASS, fill, 100, t, &subs));
+            }}
+            let mut s = Sim::new(w, sky);
+            s.flow.wind_mean = [1_000, 0];
+            s
+        };
+        let (mut fine, mut held) = (lawn(), lawn());
+        let start: Vec<bool> = held.world.index.keys.iter().map(|_| true).collect();
+        held.enable_levels(Params::default(), &start);
+        let blades = |s: &Sim| { let v: Vec<f64> = (0..16).flat_map(|y| (32..64).map(move |x| (x, y))).map(|(x, y)| s.world.get(x, y, 1).surface_temperature(&s.world.subs).celsius_f64()).collect(); v.iter().sum::<f64>() / v.len() as f64 };
+        for t in 1..=400 { fine.step(); held.step(); check(&held, t, false) }
+        assert!(held.levels.as_ref().unwrap().coarse_bricks() > 0, "still coarse");
+        let (f, h) = (blades(&fine), blades(&held));
+        eprintln!("{what}, {fill} ‰ of a full cell: blades {f:.2} °C at 10 cm, {h:.2} held at 40 cm");
+        assert!((f - h).abs() <= if fill == 1_000 { 2.0 } else { 4.0 }, "{what}, {fill} ‰: blades {f:.2} °C at 10 cm, {h:.2} held at 40 cm");
+    }}
 }

@@ -1209,6 +1209,11 @@ fn toward(q: Energy, limit: Energy) -> Energy {
     if q.0.abs() > limit.0.abs() { limit } else { q }
 }
 
+/// Whether a coarse brick's kept solid keeps what radiation gives or takes
+/// ([`Levels::kept_heat`] then trades it with the air): ground, walls and
+/// open water, and blades, leaves and twigs.
+fn keeps_heat(c: &Cell, subs: &[Substance]) -> bool { c.opaque(subs) || c.has_solid() && subs[c.substance as usize].surface_per_volume > 0 }
+
 /// The kept solids' surface heat transfer to the coarse air beside them, per
 /// open 10 cm face: 10 W/(m²·K) (still air), as µW/K.
 const KEPT_H: i64 = 10 * FACE_MM2;
@@ -2812,12 +2817,9 @@ impl Levels {
                 // night sky cools the roof, not the 40 cm cell's air, whose
                 // heat capacity is about a hundredth of the stone's; given
                 // to the air, a closed room's top drew air and stirred it,
-                // issue #51); the rest goes to the coarse cell. Only an
-                // opaque solid: one air blows through (grass, leaves,
-                // kindling) trades with its own air at 10 cm, so its change
-                // goes to the coarse air as before (`kept_heat` trades only
-                // opaque solids).
-                if now.opaque(&w.subs) {
+                // issue #51), nor do blades (`kept_heat` gives the air what
+                // is its); the rest goes to the coarse cell.
+                if keeps_heat(&now, &w.subs) {
                     let (ds, dk) = (now.solid_energy.0 - was.solid_energy.0, now.skin.0 - was.skin.0);
                     was.solid_energy.0 += ds;
                     was.skin.0 += dk;
@@ -2971,9 +2973,10 @@ impl Levels {
     /// - Through each of its faces to an open cell, its surface trades with
     ///   the air of that open cell's 40 cm cell (not its own, which may be
     ///   all ground) at `KEPT_H`.
-    /// Only opaque solids: one air blows through trades with its own air,
-    /// and radiation's change to it goes to the coarse air. Faces on the
-    /// box's edge trade nothing. On a sparse pool, a face to a brick that
+    /// - A solid air blows through (grass, leaves, twigs) trades with its own
+    ///   40 cm cell's air over its own surface ([`Levels::thin_heat`]).
+    ///
+    /// Faces on the box's edge trade nothing. On a sparse pool, a face to a brick that
     /// isn't resident trades nothing either, so the result equals the whole
     /// box's only when every brick it touches is resident.
     /// Each transfer stops at the two sides' shared temperature. Exact
@@ -3025,9 +3028,29 @@ impl Levels {
             let (ox, oy, oz) = w.brick_origin(b);
             for l in 0..BRICK_CELLS {
                 let i = b * BRICK_CELLS + l;
-                // Opaque solids only: one air blows through trades with
-                // its own air (and its radiation change goes to the coarse
-                // air, `after_radiation`).
+                // Blades, leaves and twigs, with the coarse air round them.
+                if w.cells[i].has_solid() && !w.cells[i].opaque(&subs) && w.cells[i].permeable(&subs) {
+                    let (lx, ly, lz) = World::local_xyz(l);
+                    let cell = self.coarse_of(ox + lx, oy + ly, oz + lz);
+                    let mut c = w.cells[i];
+                    // The faces of its own that fresh air mixes in through:
+                    // onto open air, not onto more grass (at least one, or
+                    // the inside of a thicket would never cool).
+                    let p = [ox + lx, oy + ly, oz + lz];
+                    let open = (0..6).filter(|&f| {
+                        let (axis, v) = (f / 2, p[f / 2] as i64 + if f % 2 == 0 { -1 } else { 1 });
+                        if v < 0 || v >= dims[axis] as i64 { return false }
+                        let mut q = p;
+                        q[axis] = v as usize;
+                        let n = w.get(q[0], q[1], q[2]);
+                        !n.has_solid() && transport::carries(n, &subs)
+                    }).count().max(1) as i64;
+                    self.thin_heat(&mut c, &subs, cell, open, w.ambient);
+                    w.cells[i] = c;
+                    w.next[i] = c;
+                    continue;
+                }
+                // Opaque solids.
                 if !w.cells[i].has_solid() || !w.cells[i].opaque(&subs) || w.cells[i].solid_capacity(&subs).0 <= 0 { continue }
                 let (lx, ly, lz) = World::local_xyz(l);
                 let p = [ox + lx, oy + ly, oz + lz];
@@ -3081,6 +3104,53 @@ impl Levels {
                 w.cells[i] = c;
                 w.next[i] = c;
             }
+        }
+    }
+
+    /// The same for a kept solid air blows through (grass, leaves, twigs) in
+    /// coarse cell `cell`: over its own surface, as at 10 cm
+    /// (`chem::surface_h`), and then between its surface and its core.
+    /// (Without it, straw in the sun warmed without end on a generated world,
+    /// until it was taken for fuel near a fire, bug 85; and in a box, where
+    /// what the night sky took from grass went straight to the air, the
+    /// blades never cooled and the air got far too cold.)
+    fn thin_heat(&mut self, c: &mut Cell, subs: &[Substance], cell: usize, open: i64, ambient: Temperature) {
+        let s = &subs[c.substance as usize];
+        let (ck, cc) = (c.skin_capacity(subs), c.core_capacity(subs));
+        if ck.0 <= 0 { return }
+        let side = coarse_side(&self.coarse[cell], 0, true, 0, ambient);
+        if side.cap > 0 {
+            let cg = HeatCapacity(side.cap);
+            let air = Energy(self.coarse[cell][ENERGY] - (Mass(self.coarse[cell][Gas::Vapour as usize]) * LATENT_HEAT_VAPOUR).0);
+            let g = crate::chem::surface_h(s.surface_per_volume, Temperature(side.t), ambient) as i128 * s.surface_per_volume as i128 * c.inner_surface_mm2(subs) as i128 / 1_000;
+            // It warms or cools the air among the blades, and gets fresh air
+            // only as fast as this mixes in: through its 10 cm cell's open
+            // faces as at 10 cm (`transport`'s still and turbulent mixing)
+            // and with the coarse wind through it. In still air a full
+            // cell of grass (37 W/K over its blades) gets 0.6 W/K.
+            let c3 = self.cxyz(cell).map(|v| v as i64);
+            let through: i64 = (0..3).map(|axis| {
+                let mut lo = c3;
+                lo[axis] -= 1;
+                (self.flow.cell_face(lo[0], lo[1], lo[2], axis).abs() + self.flow.cell_face(c3[0], c3[1], c3[2], axis).abs()) / 2
+            }).sum();
+            // µL a second, then µW/K (a cell of fresh air holds `per_cell` nJ/K,
+            // less when it is warm and thin).
+            let ticks = 1_000 / TICK.0;
+            let fresh = (open * (STILL_MIX_UL + through * TURBULENT_MIX_NL_PER_MM_S / 1_000)) * ticks + through * FACE_MM2;
+            let per_cell: i64 = (0..GASES).map(|k| (FRESH_AIR[k] * GAS_SPECIFIC_HEAT[k]).0).sum();
+            let g_air = per_cell as i128 * fresh as i128 * ambient.0 as i128 / (CELL_VOLUME_ML as i128 * 1_000 * 1_000 * side.t.max(1) as i128);
+            let g = if g + g_air > 0 { g * g_air / (g + g_air) } else { 0 };
+            let e = (Conductance(g as i64) * (Temperature(side.t) - c.surface_temperature(subs))) * COARSE_DT;
+            let e = toward(e, air - cg * ((air + c.skin) / (ck + cg)));
+            c.skin += e;
+            self.coarse[cell][ENERGY] -= e.0;
+        }
+        if cc.0 > 0 {
+            let q = (crate::chem::blade_core(c, subs) * (c.surface_temperature(subs) - c.solid_temperature(subs))) * COARSE_DT;
+            let q = toward(q, c.skin - ck * ((c.skin + c.solid_energy) / (ck + cc)));
+            c.solid_energy += q;
+            c.skin -= q;
         }
     }
 
@@ -4431,12 +4501,10 @@ impl Levels {
                 // cooling to the night sky cools the roof, not the 40 cm
                 // cell's air, whose heat capacity is a hundredth of the
                 // stone's (given to the air, a sealed room's top drew air
-                // and stirred it; issue #51). On a generated world every
-                // resident ring cell keeps it, as before #51; elsewhere only
-                // an opaque solid (as in `after_radiation`): one air blows
-                // through gives it to the coarse air.
+                // and stirred it; issue #51), and blades warm and cool
+                // themselves (`kept_heat` then gives the air what is its).
                 let gen = self.gen.is_some();
-                if let Some(ws) = ws.filter(|_| gen || c.opaque(&w.subs)) {
+                if let Some(ws) = ws.filter(|_| gen || keeps_heat(c, &w.subs)) {
                     let (ds, dk) = (c.solid_energy.0 - was.solid_energy.0, c.skin.0 - was.skin.0);
                     let i = ws * BRICK_CELLS + l;
                     for cell in [&mut w.cells[i], &mut w.next[i]] { cell.solid_energy.0 += ds; cell.skin.0 += dk }
