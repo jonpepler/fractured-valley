@@ -40,6 +40,11 @@ fn o_inner() -> u32 { return 26u * FP.nb; }
 fn o_mixed() -> u32 { return 38u * FP.nb; }
 // Each block's distance from air open to the wind (flow::exposure), ping-pong.
 fn o_dist(k: u32) -> u32 { return (39u + k) * FP.nb; }
+// The leaves in each block's two layers (flow::leaf_drag over each's four
+// cells, 16 bits each); then those
+// above it, as leaf_fade counts them.
+fn o_leaf() -> u32 { return 41u * FP.nb; }
+fn o_above() -> u32 { return 42u * FP.nb; }
 const EXPOSE_REACH: u32 = 7u;
 const EXPOSED: array<i32, 8> = array<i32, 8>(4096, 1024, 256, 64, 16, 4, 1, 0);
 // flow::PRESSURE_UNIT (the pressure in 1/16 mm/s) and flow::OVER_TICKS.
@@ -119,6 +124,15 @@ fn leaf_drag(x: C, s: S) -> i32 {
     if (x.substance == C_GRASS) { return foliage_drag(a); }
     return a * C_TREE_LEAF_DRAG / 1000;
 }
+// flow::leaf_fade, of 32 768.
+fn leaf_fade(s: i32) -> i32 {
+    if (s <= 0) { return 32768; }
+    if (s >= 163840) { return 0; }
+    var t = C_FADE;
+    var r = 32768;
+    for (var k = 0u; k < 18u; k++) { if (((s >> k) & 1) == 1) { r = r * t[k] / 32768; } }
+    return r;
+}
 // flow::foliage_drag and flow::FOLIAGE_DRAG (the constants from there).
 fn foliage_drag(a: i32) -> i32 {
     var at = C_FOLIAGE_DRAG;
@@ -174,7 +188,7 @@ fn flow_gather(@builtin(global_invocation_id) id: vec3<u32>) {
     let i = id.x + id.y * 65535u * 64u;
     if (i >= FP.nb) { return; }
     let b = bxyz(i);
-    var sum = I(0u, 0u); var cnt = 0; var over = I(0u, 0u); var dr = I(0u, 0u); var mask = 0u;
+    var sum = I(0u, 0u); var cnt = 0; var over = I(0u, 0u); var dr = I(0u, 0u); var mask = 0u; var leaf = 0u;
     let fresh = i_(C_FRESH_TOTAL);
     let amb = ambient();
     for (var d = 0u; d < 8u; d++) {
@@ -184,6 +198,7 @@ fn flow_gather(@builtin(global_invocation_id) id: vec3<u32>) {
         if (carries(x, s)) { mask |= 1u << d; }
         if (!permeable(x, s)) { continue; }
         dr = add(dr, bed_drag(x, s));
+        leaf += u32(leaf_drag(x, s)) << (16u * (d >> 2u));
         let t = mx(gas_temp(x), i_(1));
         sum = add(sum, t);
         cnt += 1;
@@ -197,6 +212,8 @@ fn flow_gather(@builtin(global_invocation_id) id: vec3<u32>) {
     if (cnt > 0) { temp = div(sum, i_(cnt)); }
     fput(o_temp() + 2u * i, temp);
     faces[o_open() + i] = mask;
+    // (flow::layer: as if 10 cm deep.)
+    faces[o_leaf() + i] = (leaf & 0xffffu) * u32(C_CELL_MM) / 100u | ((leaf >> 16u) * u32(C_CELL_MM) / 100u) << 16u;
     fput(o_over() + 2u * i, over);
     fput(o_drag() + 2u * i, divi(dr, 8));
 }
@@ -252,6 +269,18 @@ fn flow_carried(@builtin(global_invocation_id) id: vec3<u32>) {
     }
 }
 
+// Block i's exposure to the wind, less what the leaves above take
+// (Flow::step_with's `pushed`; o_above: summed by flow_expose_init).
+fn pushed(i: u32) -> i32 {
+    var ex = EXPOSED;
+    let e = ex[faces[o_dist(0u) + i]];
+    let s = i32(faces[o_above() + i]);
+    let l = faces[o_leaf() + i];
+    if (s == 0 && l == 0u) { return e; }
+    let hi = i32(l >> 16u); let lo = i32(l & 0xffffu);
+    return e * ((leaf_fade(s + hi) + leaf_fade(s + 2 * hi + lo)) / 2) / 32768;
+}
+
 // The forces: damping, buoyancy, flicker in hot air, drag. From B into A.
 @compute @workgroup_size(64)
 fn flow_forced(@builtin(global_invocation_id) id: vec3<u32>) {
@@ -269,7 +298,9 @@ fn flow_forced(@builtin(global_invocation_id) id: vec3<u32>) {
         var ex = EXPOSED;
         let e = ex[faces[o_dist(0u) + i]] + ex[faces[o_dist(0u) + j]];
         var bg = I(0u, 0u);
-        if (axis < 2u) { bg = div(muli(i_(select(FP.wind_y, FP.wind_x, axis == 0u)), e), i_(8192)); }
+        // (Less what leaves above take of the wind's push.)
+        let pu = pushed(i) + pushed(j);
+        if (axis < 2u) { bg = div(muli(i_(select(FP.wind_y, FP.wind_x, axis == 0u)), pu), i_(8192)); }
         let keep = C_KEEP_INDOORS + (KEEP - C_KEEP_INDOORS) * e / 8192;
         var v = add(bg, divi(muli(sub(i_(vel_at(o_vel_b(), i, axis)), bg), keep), 256));
         var k = i_(1000);
@@ -614,6 +645,10 @@ fn flow_expose_init(@builtin(global_invocation_id) id: vec3<u32>) {
         if (sky || side) { d = 0u; }
     }
     faces[o_dist(0u) + i] = d;
+    var above = 0u;
+    let at = bxyz(i);
+    for (var z = at.z + 1u; z < FP.cz; z++) { let l = faces[o_leaf() + ci(at.x, at.y, z)]; above += 2u * ((l & 0xffffu) + (l >> 16u)); }
+    faces[o_above() + i] = above;
 }
 
 // One round of flow::exposure's search (from o_dist(FP.p_in) into the other):
@@ -647,7 +682,7 @@ fn flow_expose_round(@builtin(global_invocation_id) id: vec3<u32>) {
 // residual (o_r0) are in `faces`. FP.pad0: the level; FP.p_in: the colour.
 // (The hierarchy lies in `table` from word FP.pad1.)
 fn ag(i: u32) -> u32 { return table[FP.pad1 + i]; }
-fn o_r0() -> u32 { return 41u * FP.nb; }
+fn o_r0() -> u32 { return 43u * FP.nb; }
 fn lh(l: u32) -> u32 { return ag(1u + l); }
 fn lvl_n(l: u32) -> u32 { return ag(lh(l)); }
 fn lvl_np(l: u32) -> u32 { return ag(lh(l) + 1u); }

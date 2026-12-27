@@ -113,7 +113,7 @@ const CTL_FLAGS: usize = 1024;
 
 /// The pool as the GPU holds it, built from the dense world.
 /// Where the coarse correction's scratch starts in the face scratch, words per block.
-const AGG_SCRATCH: usize = 43;
+const AGG_SCRATCH: usize = 45;
 
 pub struct PoolDiffusion {
     /// The pressure solve's coarse correction: where its hierarchy sits in

@@ -418,6 +418,8 @@ impl Flow {
         };
         let gathered = self.per_block(&xyz, |_, x, y, z| {
             let (mut sum, mut cnt, mut over, mut dr) = (0i64, 0i64, 0i64, 0i64);
+            // (The leaves' own, by layer from the bottom, as [`leaf_fade`] counts it.)
+            let mut leaf = [0i64; FR];
             let rf = if w.gen.is_some() { w.reference(o[2] + z * FR) } else { (w.ambient, fresh) };
             // A generated world: each cell is also measured as its background,
             // and the block counts only how far it is off that, as the coarse
@@ -431,6 +433,7 @@ impl Flow {
                 if crate::transport::carries(c, &w.subs) { mask |= 1 << d }
                 if !c.permeable(&w.subs) { continue }
                 dr += bed_drag(c, &w.subs);
+                leaf[d / (FR * FR)] += leaf_drag(c, &w.subs);
                 let ml = c.gas_volume_ml(&w.subs);
                 let (t, ov) = measure(c.gas_temperature().0, c.gas_mass().0, ml, rf);
                 sum += t;
@@ -447,7 +450,7 @@ impl Flow {
                 // Against its own background, as if that were the ambient.
                 (sum - bsum) / cnt + w.ambient.0
             } else { sum / cnt };
-            (temp, mask, over - bover, dr / FR3)
+            (temp, mask, over - bover, dr / FR3, leaf.map(|l| layer(l, FR * FR)))
         });
         let temp: Vec<i64> = gathered.iter().map(|g| g.0).collect();
         // A block is open if air is carried through any of its cells; each
@@ -469,6 +472,23 @@ impl Flow {
         let exposed: Vec<i64> = self.exposure.dist.iter().map(|&d| EXPOSED[d as usize]).collect();
         let over_ml: Vec<i64> = gathered.iter().map(|g| g.2).collect();
         let drag: Vec<i64> = gathered.iter().map(|g| g.3).collect();
+        // How much of the wind's push reaches each block: its exposure, less
+        // what the leaves above take ([`leaf_fade`], the mean of its layers).
+        let pushed: Vec<i64> = if gathered.iter().all(|g| g.4 == [0; FR]) && self.edge.is_none() { exposed.clone() } else {
+            let mut pushed = exposed.clone();
+            for y in 0..cy { for x in 0..cx {
+                // (Out of a window's top inside the box: the coarse level's leaves.)
+                let mut s = self.edge.as_ref().filter(|_| !free_top).map_or(0, |e| e.coarse.leaves_above([o[0] + x * FR, o[1] + y * FR, o[2] + cz * FR]));
+                for z in (0..cz).rev() {
+                    let i = self.ci(x, y, z);
+                    if s == 0 && gathered[i].4 == [0; FR] { continue }
+                    let mut f = 0;
+                    for l in gathered[i].4.iter().rev() { f += leaf_fade(s + l); s += 2 * l }
+                    pushed[i] = exposed[i] * (f / FR as i64) / FADE_ONE;
+                }
+            }}
+            pushed
+        };
         let amb = w.ambient.0;
         // Air carries its own motion (Stam's self-advection): a face's
         // velocity is what arrives there from upstream, so air near the
@@ -487,11 +507,12 @@ impl Flow {
                 let up_ok = q[axis] < [cx, cy, cz][axis];
                 let j = if up_ok { self.ci(q[0], q[1], q[2]) } else { i };
                 // Damping of the motion beyond the background flow: the wind
-                // × how exposed the air on both sides is to it ([`exposure`]).
+                // × how exposed the air on both sides is to it ([`exposure`]),
+                // less what leaves above take of its push.
                 // (In a window too the box's wind: relaxed to the coarse flow
                 // across its faces, a window's air ran behind the whole box's
                 // and a sparse pool's fire behind the all-10 cm one.)
-                let bg = if axis >= 2 || exposed[i] + exposed[j] == 0 { 0 } else { self.wind[axis] * (exposed[i] + exposed[j]) / (2 * EXPOSE_ONE) };
+                let bg = if axis >= 2 || pushed[i] + pushed[j] == 0 { 0 } else { self.wind[axis] * (pushed[i] + pushed[j]) / (2 * EXPOSE_ONE) };
                 // (Sheltered air damps faster: `KEEP_INDOORS` where exposure is
                 // 0, `KEEP` where it is 1; switched off while they're equal.)
                 let keep = if KEEP_INDOORS == KEEP { KEEP } else { keep_at(exposed[i] + exposed[j]) };
@@ -1252,6 +1273,29 @@ pub fn leaf_drag(c: &crate::cell::Cell, subs: &[crate::substance::Substance]) ->
 /// (all as gathered in arXiv 2411.01570, table A.2). At any density: theirs
 /// are whole crowns, gaps and all.
 pub const TREE_LEAF_DRAG: i64 = 150;
+
+/// How much of the wind reaches down through leaves, of [`FADE_ONE`]:
+/// exp(−4.88·ζ), ζ the leaves' drag area above ([`leaf_drag`] × depth).
+/// Inside plants wind is driven only by what comes down through those above:
+/// u(z)/u(h) = exp(−ζ/(2·(u*/u(h))²)), u*/u(h) = 0.32 for a closed canopy
+/// (Massman 1997, Boundary-Layer Meteorol. 83:407, as Wohlfahrt & Cernusca
+/// 2002 give it: `tests/wind_in_grass.rs`). `s` is ζ in units of 1/80 000:
+/// twice the four cells' drag of each layer of a block above (1/m × 1000,
+/// as if 10 cm deep: [`layer`]), so 4.88·ζ is s / 2¹⁴ (4.8828 = 1/(2 × 0.32²)). Integers;
+/// exactly [`FADE_ONE`] with no leaves above.
+pub fn leaf_fade(s: i64) -> i64 {
+    if s <= 0 { return FADE_ONE }
+    if s >= 10 << 14 { return 0 }
+    let mut r = FADE_ONE;
+    for (k, t) in FADE.iter().enumerate() { if s >> k & 1 == 1 { r = r * t / FADE_ONE } }
+    r
+}
+pub const FADE_ONE: i64 = 32_768;
+/// A layer's leaves as [`leaf_fade`] counts them (once, not twice): four
+/// cells' drag as if 10 cm deep, from the sum over its `cells`.
+pub fn layer(drag: i64, cells: usize) -> i64 { drag * 4 * crate::substance::CELL_MM / (cells as i64 * 100) }
+/// exp(−2ᵏ / 2¹⁴) of [`FADE_ONE`].
+pub const FADE: [i64; 18] = [32_766, 32_764, 32_760, 32_752, 32_736, 32_704, 32_640, 32_513, 32_260, 31_760, 30_783, 28_918, 25_520, 19_875, 12_055, 4_435, 600, 11];
 
 /// The drag (as [`bed_drag`]) of grass with `a` of one-sided blade
 /// area per volume (1/m × 1000). Blades shelter each other: in a hay meadow

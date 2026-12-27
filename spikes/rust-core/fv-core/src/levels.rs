@@ -391,6 +391,14 @@ pub struct CoarseExposure { key: (Vec<bool>, Vec<[i64; 6]>), pub dist: Vec<u8>,
     /// Per block, its faces on the box's sides (bit `axis · 2 + upper`)
     /// that no air goes through: no wind there (a wall along the box's side).
     pub shut: Vec<u8>,
+    /// The leaves in each coarse cell ([`leaf_layers`]) at the coarse step's
+    /// start, none if there are none anywhere; and worked out from them, per
+    /// coarse cell, all from the sky down through its own floor (as
+    /// `flow::leaf_fade` counts them), and how much of the wind's push gets
+    /// down to each block, of `flow::FADE_ONE`.
+    leaf: Vec<u64>, through: Vec<i64>, fade: Vec<i64>,
+    /// The slots they are worked out over.
+    leaf_slots: Option<std::sync::Arc<Slots>>,
     /// The pressure solve's coarse correction over the blocks (`flow::Aggregates`).
     pub agg: crate::flow::Aggregates }
 impl PartialEq for CoarseExposure { fn eq(&self, _: &CoarseExposure) -> bool { true } }
@@ -530,10 +538,63 @@ impl CoarseFlow {
         let coord: Vec<[u32; 3]> = xyz.iter().map(|q| q.map(|v| v as u32)).collect();
         let dirichlet = |i: usize, side: usize| { let (axis, up) = (side / 2, side % 2 == 1); let q = xyz[i]; (if up { q[axis] + 1 >= self.n[axis] } else { q[axis] == 0 }) && side != 4 };
         let agg = crate::flow::build_aggregates_by(&open, area, coord, &nb, &dirichlet);
-        self.exposure = CoarseExposure { key: (open.to_vec(), area.to_vec()), dist, shut, agg };
+        let old = core::mem::take(&mut self.exposure);
+        self.exposure = CoarseExposure { key: (open.to_vec(), area.to_vec()), dist, shut, leaf: old.leaf, through: old.through, fade: old.fade, leaf_slots: old.leaf_slots, agg };
+    }
+
+    /// Works out how much of the wind's push the leaves let down to each
+    /// block, from each coarse cell's (`leaf`: [`leaf_layers`]). Column by
+    /// column of coarse cells, layer by 10 cm layer, as the 10 cm flow does by
+    /// 20 cm, so a window's wind and the coarse one fade alike.
+    fn shade(&mut self, leaf: &[u64]) {
+        let e = &mut self.exposure;
+        if leaf.iter().all(|&l| l == 0) { e.leaf.clear(); e.through.clear(); e.fade.clear(); return }
+        if e.leaf == leaf && e.leaf_slots.as_ref().is_some_and(|s| std::sync::Arc::ptr_eq(s, &self.slots)) { return }
+        let mut order: Vec<usize> = (0..self.slots.len()).collect();
+        order.sort_by_key(|&i| (core::cmp::Reverse(self.slots.keys[i][2]), i));
+        let (mut through, mut fade) = (vec![0i64; leaf.len()], vec![crate::flow::FADE_ONE; self.slots.len()]);
+        for i in order {
+            let [x, y, z] = self.slots.keys[i];
+            let up = self.slots.get([x, y, z + 1]);
+            let mut sum = 0;
+            for d in (0..CC).rev() {
+                let mut s = if d < CC / 2 { through[i * CC + d + CC / 2] } else { up.map_or(0, |u| through[u * CC + d - CC / 2]) };
+                for k in (0..R).rev() {
+                    let l = (leaf[i * CC + d] >> (16 * k) & 0xffff) as i64;
+                    sum += crate::flow::leaf_fade(s + l);
+                    s += 2 * l;
+                }
+                through[i * CC + d] = s;
+            }
+            fade[i] = sum / (CC * R) as i64;
+        }
+        (self.exposure.leaf, self.exposure.through, self.exposure.fade) = (leaf.to_vec(), through, fade);
+        self.exposure.leaf_slots = Some(self.slots.clone());
+    }
+
+    /// The slots have changed (new ones at the end, or kept ones in the order
+    /// `kept`): the same leaves in their new places, none in the new.
+    fn move_leaves(&mut self, kept: Option<&[usize]>) {
+        let mut leaf = core::mem::take(&mut self.exposure.leaf);
+        if leaf.is_empty() { return }
+        if let Some(order) = kept { leaf = order.iter().flat_map(|&s| (0..CC).map(move |d| s * CC + d)).map(|c| leaf.get(c).copied().unwrap_or(0)).collect() }
+        leaf.resize(self.slots.len() * CC, 0);
+        self.shade(&leaf);
+    }
+
+    /// The leaves above the box's 10 cm cell `p`'s floor, from the sky down
+    /// (as `flow::leaf_fade` counts them): what a window whose top is there
+    /// has over it. `p` lies on a coarse cell's floor.
+    pub fn leaves_above(&self, p: [usize; 3]) -> i64 {
+        let e = &self.exposure;
+        if e.through.is_empty() { return 0 }
+        let c = p.map(|v| v / R);
+        if (0..3).any(|a| c[a] >= self.n[a] * CR) { return 0 }
+        self.ci(c[0] / CR, c[1] / CR, c[2] / CR).map_or(0, |i| e.through[i * CC + c[0] % CR + c[1] % CR * CR + c[2] % CR * CR * CR])
     }
 
     /// One coarse step from the coarse cells (`Flow::step` at 80 cm and 200 ms).
+    /// `leaf`: each coarse cell's leaves ([`leaf_layers`]).
     /// `bg`: a generated world's background (its coarse cells' sides and
     /// fields): buoyancy and overpressure are then counted from it, so still
     /// background air stays still.
@@ -542,7 +603,7 @@ impl CoarseFlow {
     /// cell ([`Levels::flow_areas`]). A face's velocity is the air's through
     /// its open part, so it carries velocity × area, as `Flow`'s.
     #[allow(clippy::too_many_arguments)]
-    fn step(&mut self, sides: &[CSide], fields: &[Fields], bg: Option<(&[CSide], &[Fields])>, area: &[[i64; 6]], cell_air: &[bool], ambient: Temperature, seed: u64, tick: u64, wind_mean: [i64; 2]) {
+    fn step(&mut self, sides: &[CSide], fields: &[Fields], bg: Option<(&[CSide], &[Fields])>, leaf: &[u64], area: &[[i64; 6]], cell_air: &[bool], ambient: Temperature, seed: u64, tick: u64, wind_mean: [i64; 2]) {
         let [cx, cy, cz] = self.n;
         let len = self.slots.len();
         let g = (crate::rng::hash(seed, tick / 40, 0, 0x91) % 801) as i64 - 400;
@@ -590,6 +651,10 @@ impl CoarseFlow {
         // face lies on the box's sides (a brick the levels don't cover is closed).
         self.derive(&open, area);
         let exposed: Vec<i64> = self.exposure.dist.iter().map(|&d| EXPOSED_C[d as usize]).collect();
+        // The wind's push on it: that, less what the leaves above take.
+        self.shade(leaf);
+        let fade = &self.exposure.fade;
+        let pushed: Vec<i64> = if fade.is_empty() { exposed.clone() } else { exposed.iter().zip(fade).map(|(e, f)| e * f / crate::flow::FADE_ONE).collect() };
         self.vel = self.carried(&xyz);
         let forced: Vec<([i32; 3], [i64; 3])> = (0..len).map(|i| {
             let [x, y, z] = xyz[i];
@@ -601,8 +666,9 @@ impl CoarseFlow {
                 let up_ok = q[axis] < self.n[axis];
                 let j = if up_ok { self.ci(q[0], q[1], q[2]) } else { Some(i) };
                 // Damping of the motion beyond the background flow, as `Flow`'s:
-                // the wind × how exposed the air on both sides is to it.
-                let bg = if axis < 2 { self.wind[axis] * (exposed[i] + j.map_or(0, |j| exposed[j])) / (2 * crate::flow::EXPOSE_ONE) } else { 0 };
+                // the wind × how exposed the air on both sides is to it, less
+                // what leaves above take.
+                let bg = if axis < 2 { self.wind[axis] * (pushed[i] + j.map_or(0, |j| pushed[j])) / (2 * crate::flow::EXPOSE_ONE) } else { 0 };
                 let keep = if crate::flow::KEEP_INDOORS == crate::flow::KEEP { KEEP_C } else { crate::flow::keep_at_coarse(exposed[i] + j.map_or(0, |j| exposed[j]), KEEP_C) };
                 let mut v = bg + (vel[axis] as i64 - bg) * keep / 256;
                 let Some(j) = j.filter(|&j| open[i] && up_ok && open[j] && area[i][axis * 2 + 1] > 0) else { vel[axis] = 0; continue };
@@ -831,6 +897,21 @@ fn add_flux(a: &mut Flux, b: &Flux) {
     a.energy += b.energy;
     a.carried += b.carried;
     for k in 0..GASES { a.gas[k] += b.gas[k] }
+}
+
+/// A block's bytes in [`Levels::export_leaves`].
+pub const LEAF_BLOCK_BYTES: usize = 4 + CC * 8;
+
+/// The leaves in coarse cell `c3`: the drag (`flow::leaf_drag`) of each of its
+/// four 10 cm layers, over four cells of it, from the bottom (16 bits each).
+fn leaf_layers(w: &World, c3: [usize; 3]) -> u64 {
+    let mut l = [0i64; R];
+    for k in 0..KIDS {
+        let g = kid_xyz(c3, k);
+        let cell = w.get(g[0], g[1], g[2]);
+        if cell.substance == GRASS || cell.substance == LEAVES { l[k / (R * R)] += crate::flow::leaf_drag(cell, &w.subs) }
+    }
+    l.iter().enumerate().fold(0, |m, (k, &v)| m | (crate::flow::layer(v, R * R).clamp(0, 0xffff) as u64) << (16 * k))
 }
 
 /// A coarse cell's side, from its fields.
@@ -1108,6 +1189,8 @@ pub struct Levels {
 /// A coarse cell's kept solids, as its faces and the regrid see them.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 struct Geo { room: i64, permeable: bool, drag: i64, fuel: bool,
+    /// Its leaves ([`leaf_layers`]).
+    leaf: u64,
     /// Which children air is carried through (bit `k` for child `k`, as
     /// `kid_xyz` numbers them): the flows' open faces are counted from these
     /// (derived from the kept solids, as the rest).
@@ -1275,7 +1358,7 @@ impl Levels {
             drag += crate::flow::bed_drag(cell, subs);
             fuel |= cell.solid[VOLATILE].0 > 0 || cell.solid[CHAR].0 > 0;
         }
-        Geo { room, permeable, drag: drag / KIDS as i64, fuel, open, pores }
+        Geo { room, permeable, drag: drag / KIDS as i64, fuel, leaf: leaf_layers(w, c3), open, pores }
     }
 
     /// Level brick `g`'s key (a whole box's are numbered over the box, x fastest).
@@ -1511,6 +1594,12 @@ impl Levels {
             }
             coarse_side(&self.coarse[c], room, perm, drag / KIDS as i64, w.ambient)
         })
+    }
+
+    /// Every coarse cell's leaves ([`leaf_layers`]), as [`Levels::sides`]
+    /// reads its drag.
+    fn leaves(&self, w: &World) -> Vec<u64> {
+        per_index(self.coarse.len(), |c| if self.p.sparse && !self.covered(c) { self.geo[c].leaf } else { leaf_layers(w, self.cxyz(c)) })
     }
 
     /// The children of coarse cell `c3` air is carried through, and those
@@ -1811,11 +1900,12 @@ impl Levels {
         let bg = self.gen.as_ref().map(|g| (&bg_sides[..], &g.bg[..]));
         let (masks, faces16, gas16) = self.cell_faces_pores(w);
         let (area, cell_air) = self.flow_areas_from(&masks, &faces16);
-        self.flow.step(&sides, &self.coarse, bg, &area, &cell_air, w.ambient, w.seed, w.tick, fine.wind_base());
+        let leaf = self.leaves(w);
+        self.flow.step(&sides, &self.coarse, bg, &leaf, &area, &cell_air, w.ambient, w.seed, w.tick, fine.wind_base());
         // The background air's own flow (see `bg_flow`), under the same wind.
         if let (Some(bf), Some(g)) = (self.bg_flow.as_mut(), self.gen.as_ref()) {
             bf.slots = self.flow.slots.clone();
-            bf.step(&bg_sides, &g.bg, Some((&bg_sides[..], &g.bg[..])), &area, &cell_air, w.ambient, w.seed, w.tick, fine.wind_base());
+            bf.step(&bg_sides, &g.bg, Some((&bg_sides[..], &g.bg[..])), &leaf, &area, &cell_air, w.ambient, w.seed, w.tick, fine.wind_base());
         }
         let win = self.window_faces(w, fine);
         let reserve = self.edge_reserve(w, fine, &sides);
@@ -3363,6 +3453,9 @@ impl Levels {
         if key.0.len() == self.flow.slots.len() && !key.0.is_empty() {
             h.u64(1);
             for &b in &bricks { h.u64(key.0[b] as u64); for a in key.1[b] { h.u64(a as u64) } }
+            // (And the leaves a window reads its wind's shelter from.)
+            let leaf = &self.flow.exposure.leaf;
+            if !leaf.is_empty() { for &b in &bricks { for l in &leaf[b * CC..(b + 1) * CC] { h.u64(*l) } } }
         }
         // A generated world: which bricks the levels cover.
         if self.gen.is_some() {
@@ -3388,6 +3481,31 @@ impl Levels {
         out.extend_from_slice(&(n as u64).to_le_bytes());
         if n == 0 { return }
         for b in self.brick_order() { out.push(key.0[b] as u8); for a in key.1[b] { out.push(a as u8) } }
+    }
+
+    /// The leaves the wind's shelter was last worked out from (at the coarse
+    /// step's start) as bytes: how many blocks have any, then each one's
+    /// place in brick order and its coarse cells' ([`leaf_layers`]).
+    pub fn export_leaves(&self, out: &mut Vec<u8>) {
+        let leaf = &self.flow.exposure.leaf;
+        if leaf.len() != self.flow.slots.len() * CC { out.extend_from_slice(&0u64.to_le_bytes()); return }
+        let with: Vec<(usize, usize)> = self.brick_order().into_iter().enumerate().filter(|&(_, b)| leaf[b * CC..(b + 1) * CC].iter().any(|&v| v != 0)).collect();
+        out.extend_from_slice(&(with.len() as u64).to_le_bytes());
+        for (k, b) in with {
+            out.extend_from_slice(&(k as u32).to_le_bytes());
+            for v in &leaf[b * CC..(b + 1) * CC] { out.extend_from_slice(&v.to_le_bytes()) }
+        }
+    }
+
+    /// [`Levels::export_leaves`] read back.
+    pub fn import_leaves(&mut self, bytes: &[u8]) {
+        let (order, mut leaf) = (self.brick_order(), vec![0u64; self.flow.slots.len() * CC]);
+        let n = u64::from_le_bytes(bytes[..8].try_into().unwrap()) as usize;
+        for r in bytes[8..8 + n * LEAF_BLOCK_BYTES].chunks(LEAF_BLOCK_BYTES) {
+            let b = order[u32::from_le_bytes(r[..4].try_into().unwrap()) as usize];
+            for d in 0..CC { leaf[b * CC + d] = u64::from_le_bytes(r[4 + d * 8..12 + d * 8].try_into().unwrap()) }
+        }
+        self.flow.shade(&leaf);
     }
 
     /// A generated world's background flow (`bg_flow`) as bytes, in brick
@@ -3530,8 +3648,9 @@ impl Levels {
             let n = get() as usize;
             lv.windows = (0..n).map(|_| { let mut win = [[0i32; 3]; 2]; for k in win.iter_mut().flatten() { *k = get() as i32 } win }).collect();
             lv.geo = vec![Geo::default(); lv.coarse.len()];
-            for &c in &corder { lv.geo[c] = Geo { room: get(), permeable: get() != 0, drag: get(), fuel: get() != 0, open: 0, pores: 0 } }
-            // (Which children are open: from the kept solids, as saved.)
+            for &c in &corder { lv.geo[c] = Geo { room: get(), permeable: get() != 0, drag: get(), fuel: get() != 0, leaf: 0, open: 0, pores: 0 } }
+            // (Which children are open, and their leaves: from the kept solids, as saved.)
+            for &c in &corder { lv.geo[c].leaf = leaf_layers(w, lv.cxyz(c)) }
             for &c in &corder { (lv.geo[c].open, lv.geo[c].pores) = Levels::kid_masks(w, lv.cxyz(c)) }
         }
         // Derived: the edge, and (mid-step) the ghosts as the world holds them.
@@ -4533,7 +4652,7 @@ impl Levels {
         let g = w.gen.as_ref().expect("a generated world");
         let subs = &w.subs;
         let z0 = g.corner[2] as i64 * B as i64;
-        let (mut f, mut geo) = ([0i64; NF], Geo { room: 0, permeable: true, drag: 0, fuel: false, open: 0, pores: 0 });
+        let (mut f, mut geo) = ([0i64; NF], Geo { room: 0, permeable: true, drag: 0, fuel: false, leaf: leaf_layers(w, c3), open: 0, pores: 0 });
         for k in 0..KIDS {
             let p = kid_xyz(c3, k);
             let cell = crate::world::kept_of(w.get(p[0], p[1], p[2]));
@@ -4616,6 +4735,7 @@ impl Levels {
     /// The flows' slots: the levels' (after bricks were tracked).
     fn sync_flow_slots(&mut self) {
         self.flow.slots = std::sync::Arc::new(self.slots.clone());
+        self.flow.move_leaves(None);
         if let Some(bf) = self.bg_flow.as_mut() { bf.slots = self.flow.slots.clone() }
     }
 
@@ -4791,6 +4911,7 @@ impl Levels {
         per(&mut g.gen_totals, &order);
         per(&mut g.kept_totals, &order);
         self.flow.slots = std::sync::Arc::new(self.slots.clone());
+        self.flow.move_leaves(Some(&order));
         if let Some(bf) = self.bg_flow.as_mut() { bf.slots = self.flow.slots.clone() }
         self.edges.clear();
     }
