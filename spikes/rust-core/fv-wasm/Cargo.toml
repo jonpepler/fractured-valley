@@ -25,6 +25,10 @@ rot = ["dep:fv-rot"]
 # Plants (WO25's fv-plants): trees placed by hand, and the grass and trees
 # grown on the slow clock by "skip a season". The browser builds turn it on.
 plants = ["dep:fv-plants"]
+# Sound events read off the world and what one listener hears (fv-sound): an
+# early test. Off until the page turns it on; nothing is worked out before.
+# The browser builds have it.
+sound = ["dep:fv-sound"]
 
 [dependencies]
 fv-core = { path = "../fv-core", default-features = false }
@@ -33,9 +37,14 @@ fv-draw = { path = "../fv-draw" }
 fv-body = { path = "../fv-body", optional = true }
 fv-rot = { path = "../fv-rot", optional = true }
 fv-plants = { path = "../fv-plants", optional = true }
+fv-sound = { path = "../fv-sound", default-features = false, optional = true }
 # Pinned exactly: wasm-bindgen-cli must be the same version.
 wasm-bindgen = "=0.2.130"
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 # `no-bundler`: its worker script finds our JS by URL, so plain static pages work.
 wasm-bindgen-rayon = { version = "1.3", optional = true, features = ["no-bundler"] }
+
+[[example]]
+name = "sound_bench"
+required-features = ["sound"]

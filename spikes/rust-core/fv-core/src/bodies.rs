@@ -512,6 +512,10 @@ pub struct Bodies {
     /// Cells of pieces that left the box, by substance (for tests' counts
     /// of matter: grid, asleep, in flight and left).
     pub left_cells: std::collections::BTreeMap<u8, u64>,
+    /// When set, the bonds that broke in the last tick or two, as (tick, cell):
+    /// a probe for listeners (fv-sound), like `Sim::flames`. Not part of the
+    /// state: no hash, checkpoint or step reads it.
+    pub broken: Option<Vec<(u64, [usize; 3])>>,
     /// The next piece's place in the order pieces are let go.
     next_id: u64,
     /// The largest turn a settling piece was squared up by (rad).
@@ -530,7 +534,7 @@ impl Bodies {
         let mut physics = PhysicsWorld::new();
         physics.gravity = Vector::new(0.0, 0.0, -G);
         physics.integration_parameters.dt = 0.05 / SUBSTEPS as f32; physics.integration_parameters.max_ccd_substeps = CCD_SUBSTEPS;
-        Bodies { physics, pieces: Vec::new(), ground: None, settled: Vec::new(), unheld: Default::default(), lain_in: Default::default(), rereleased: 0, suspects: Vec::new(), propped: 0, record_only: 0, wakes: 0, dirty: false, rebuilds: 0, ground_cells: Default::default(), ground_changes: 0, no_exchange: Default::default(), clamps: 0, max_clamp: 0, left: 0, forced: 0, taken_for_test: Default::default(), displaced: 0, max_displace: 0, snaps: 0, slept: 0, heat_snaps: 0, unfit_slept: 0, lifted: 0, far_slept: 0, max_square_move_um: 0, slept_leaning: 0, far_unheld: 0, stayed: 0, tipped_on_foot: 0, slept_in_ground: 0, max_sleep_depth_um: 0, max_sleep_pair_um: 0, batch_woken: 0, batch_cells: Default::default(), batch_wake: Vec::new(), chain_wakes: 0, dominant: 0, pushed_out: 0, max_push_um: 0, push_capped: 0, parted: 0, part_capped: 0, litter_moved: 0, cleared: false, push_cap: PUSH_CAP, restored: 0, detaching: Default::default(), restore_delay_max: 0, restore_turn_max: 0.0, settled_at: Default::default(), water_displaced: 0, gas_displaced: 0, heat_snap_failed: 0, came_apart: 0, sheds: 0, fell_off: 0, shedding: None, heat_reach2: 0, slept_unheld: 0, left_cells: Default::default(), next_id: 0, max_snap: 0.0, tipped: 0 }
+        Bodies { physics, pieces: Vec::new(), ground: None, settled: Vec::new(), unheld: Default::default(), lain_in: Default::default(), rereleased: 0, suspects: Vec::new(), propped: 0, record_only: 0, wakes: 0, dirty: false, rebuilds: 0, ground_cells: Default::default(), ground_changes: 0, no_exchange: Default::default(), clamps: 0, max_clamp: 0, left: 0, forced: 0, taken_for_test: Default::default(), displaced: 0, max_displace: 0, snaps: 0, slept: 0, heat_snaps: 0, unfit_slept: 0, lifted: 0, far_slept: 0, max_square_move_um: 0, slept_leaning: 0, far_unheld: 0, stayed: 0, tipped_on_foot: 0, slept_in_ground: 0, max_sleep_depth_um: 0, max_sleep_pair_um: 0, batch_woken: 0, batch_cells: Default::default(), batch_wake: Vec::new(), chain_wakes: 0, dominant: 0, pushed_out: 0, max_push_um: 0, push_capped: 0, parted: 0, part_capped: 0, litter_moved: 0, cleared: false, push_cap: PUSH_CAP, restored: 0, detaching: Default::default(), restore_delay_max: 0, restore_turn_max: 0.0, settled_at: Default::default(), water_displaced: 0, gas_displaced: 0, heat_snap_failed: 0, came_apart: 0, sheds: 0, fell_off: 0, shedding: None, heat_reach2: 0, slept_unheld: 0, left_cells: Default::default(), broken: None, next_id: 0, max_snap: 0.0, tipped: 0 }
     }
 
     /// The cells pieces lie in, falling or asleep (each cell's centre, on
@@ -1209,6 +1213,22 @@ impl Bodies {
         b.set_body_type(RigidBodyType::Fixed, false);
         p.handle = handle;
         self.dirty = true;
+    }
+
+    /// Bonds broke at `cells` in tick `tick`: forgets the settled pieces they
+    /// held (`forget_chain`) and tells the `broken` probe.
+    pub fn bonds_broke(&mut self, tick: u64, cells: &[[usize; 3]]) {
+        self.note_broken(tick, cells);
+        self.forget_chain(cells);
+    }
+
+    /// Adds to the `broken` probe, if it is on, and drops what is older than
+    /// the tick before `tick`, so it never grows.
+    pub fn note_broken(&mut self, tick: u64, cells: &[[usize; 3]]) {
+        if let Some(b) = self.broken.as_mut() {
+            b.retain(|(t, _)| *t + 1 >= tick);
+            b.extend(cells.iter().map(|c| (tick, *c)));
+        }
     }
 
     /// Forgets the settled pieces in the chain of support and contact of

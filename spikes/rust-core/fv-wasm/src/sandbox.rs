@@ -268,6 +268,11 @@ pub struct Sandbox {
     /// The next day of the plants' calendar whose weather rot hasn't had yet.
     #[cfg(all(feature = "plants", feature = "rot"))]
     rain_day: u64,
+    /// Sound (fv-sound), while the page has it on: the ears, the listener and the
+    /// encoded packets the page hasn't drained. Derived, never saved: a
+    /// loaded world starts silent until the page turns sound on again.
+    #[cfg(feature = "sound")]
+    sound: Option<crate::sound::Sound>,
 }
 
 #[cfg(target_arch = "wasm32")]
@@ -295,7 +300,7 @@ impl Sandbox {
         #[cfg(all(target_arch = "wasm32", feature = "phase-timing"))]
         { let _ = fv_core::sim::CLOCK.set(browser_clock); }
         let seq_tick = sim.world.tick;
-        Sandbox { sim, viewer: Viewer::new(), seq: 0, seq_tick, phase_ms: [0.0; PHASES], edits: 0, valley: None, valley_args: None, covers_sent: None, foliage_sent: None, books_cache: None, #[cfg(feature = "bodies")] bodies: None, #[cfg(feature = "bodies")] smoother: Default::default(), #[cfg(feature = "bodies")] last_body: None, #[cfg(all(feature = "bodies", feature = "rot"))] dying: Vec::new(), #[cfg(feature = "rot")] rot: None, #[cfg(feature = "rot")] rot_edits: Vec::new(), #[cfg(feature = "plants")] flora: None, #[cfg(feature = "plants")] flora_edits: 0, #[cfg(feature = "plants")] planting: Vec::new(), #[cfg(feature = "plants")] leafy: Vec::new(), #[cfg(feature = "plants")] twigs: Vec::new(), #[cfg(all(feature = "plants", feature = "rot"))] live_last: Default::default(), #[cfg(all(feature = "plants", feature = "rot"))] rain_day: 0 }
+        Sandbox { sim, viewer: Viewer::new(), seq: 0, seq_tick, phase_ms: [0.0; PHASES], edits: 0, valley: None, valley_args: None, covers_sent: None, foliage_sent: None, books_cache: None, #[cfg(feature = "bodies")] bodies: None, #[cfg(feature = "bodies")] smoother: Default::default(), #[cfg(feature = "bodies")] last_body: None, #[cfg(all(feature = "bodies", feature = "rot"))] dying: Vec::new(), #[cfg(feature = "rot")] rot: None, #[cfg(feature = "rot")] rot_edits: Vec::new(), #[cfg(feature = "plants")] flora: None, #[cfg(feature = "plants")] flora_edits: 0, #[cfg(feature = "plants")] planting: Vec::new(), #[cfg(feature = "plants")] leafy: Vec::new(), #[cfg(feature = "plants")] twigs: Vec::new(), #[cfg(all(feature = "plants", feature = "rot"))] live_last: Default::default(), #[cfg(all(feature = "plants", feature = "rot"))] rain_day: 0, #[cfg(feature = "sound")] sound: None }
     }
     pub fn sim(&self) -> &Sim { &self.sim }
     /// The generated valley's drawing state, if this is one (probes).
@@ -518,6 +523,7 @@ impl Sandbox {
             #[cfg(feature = "plants")] twigs: _, #[cfg(feature = "plants")] leafy: _, // the drawing's, from the flora
             #[cfg(all(feature = "plants", feature = "rot"))] live_last,
             #[cfg(all(feature = "plants", feature = "rot"))] rain_day: _, // in own_state
+            #[cfg(feature = "sound")] sound: _, // derived: only reads the world, never saved
         } = self;
         // FNV-1a over the engine's hash, the sandbox's own state and each
         // part's digest of its live state (so state a save misses shows).
@@ -664,6 +670,10 @@ impl Sandbox {
         // the steady light is traced afresh for it, or it would come up out
         // of the dark a quarter at a time over four ticks.)
         if !laid { self.sim.writes_are_physics() }
+        // Sound: read the tick's events and what reached the listener.
+        // Only reads; its state is its own (world hashes equal on or off).
+        #[cfg(feature = "sound")]
+        if let Some(s) = self.sound.as_mut() { s.after_tick(&self.sim) }
     }
     /// Forget which covers the screen has (a new screen).
     pub fn resend_covers(&mut self) { self.covers_sent = None; self.foliage_sent = None }
@@ -878,6 +888,43 @@ impl Sandbox {
     /// The mean wind the box sits in, mm/s along x and y (gusts and the
     /// ramp to it as `fv_core::flow::Flow`'s; 500, 120 by default).
     pub fn set_wind(&mut self, x: i32, y: i32) { self.sim.flow.wind_mean = [x as i64, y as i64] }
+
+    /// Turn sound on or off (an early test: fv-sound). On: after each tick the events are read
+    /// off the world and what reaches the listener is buffered for
+    /// [`Sandbox::sound_take`]. Off (the default): nothing is kept and the
+    /// page runs exactly as it always did. Never changes the world: hashes
+    /// are identical either way.
+    #[cfg(feature = "sound")]
+    pub fn sound_on(&mut self, on: bool) {
+        if on && self.sound.is_none() {
+            let w = &self.sim.world;
+            let at = [w.nx as i32 / 2, w.ny as i32 / 2, w.nz as i32 / 2];
+            self.sound = Some(crate::sound::Sound::new(&mut self.sim, at));
+        } else if !on {
+            self.sound = None;
+            fv_sound::Ears::unlisten(&mut self.sim);
+        }
+    }
+
+    /// Where the listener stands, in cells (the page sends the camera).
+    #[cfg(feature = "sound")]
+    pub fn sound_listener(&mut self, x: i32, y: i32, z: i32) {
+        if let Some(s) = self.sound.as_mut() { s.listener = [x, y, z] }
+    }
+
+    /// Drain the buffered sound packets (see `crate::sound::encode_tick`
+    /// for the format). Empty while sound is off.
+    #[cfg(feature = "sound")]
+    pub fn sound_take(&mut self) -> Vec<u8> {
+        self.sound.as_mut().map_or_else(Vec::new, |s| s.take())
+    }
+
+    /// Mean event work (sense + hear) per tick since sound went on, ms —
+    /// a wall-clock measure for benches.
+    #[cfg(feature = "sound")]
+    pub fn sound_ms_per_tick(&self) -> f64 {
+        self.sound.as_ref().map_or(0.0, |s| s.spent_ms / s.ticks.max(1) as f64)
+    }
 
     /// What can be placed, by kind (JSON lists): `{"bodies": [...],
     /// "plants": [...]}`, as this build has them.

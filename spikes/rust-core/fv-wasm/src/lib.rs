@@ -31,6 +31,8 @@ pub mod living;
 pub mod probe;
 pub mod quant;
 pub mod sandbox;
+#[cfg(feature = "sound")]
+pub mod sound;
 pub mod valley;
 
 // ---------------------------------------------------------------------------

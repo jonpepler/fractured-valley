@@ -1,0 +1,21 @@
+[package]
+name = "fv-sound"
+version = "0.0.0"
+edition.workspace = true
+publish.workspace = true
+description = "Spike: sound from the simulation — integer sound events read off the world, and playback that synthesises them"
+
+[dependencies]
+# Reads the world; never changes it. Default features off so the wasm
+# builds (which keep rayon out of the single-threaded build) stay as they
+# are; native users who want the thread-count test turn `parallel` on.
+fv-core = { path = "../fv-core", default-features = false }
+rustc-hash = "1.1"
+
+[dev-dependencies]
+# Thread pools of a set size (tests).
+rayon = "1.10"
+
+[features]
+default = []
+parallel = ["fv-core/parallel"]

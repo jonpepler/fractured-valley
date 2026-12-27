@@ -421,6 +421,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "fv-sound"
+version = "0.0.0"
+dependencies = [
+ "fv-core",
+ "rayon",
+ "rustc-hash",
+]
+
+[[package]]
 name = "fv-wasm"
 version = "0.0.0"
 dependencies = [
@@ -429,6 +438,7 @@ dependencies = [
  "fv-draw",
  "fv-plants",
  "fv-rot",
+ "fv-sound",
  "wasm-bindgen",
  "wasm-bindgen-rayon",
 ]

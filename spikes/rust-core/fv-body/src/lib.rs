@@ -469,6 +469,7 @@ impl Bodies {
                 if !gone.contains(&q) && sim.world.try_idx(q[0], q[1], q[2]).is_some() { sim.world.get_mut(q[0], q[1], q[2]).bonds &= !bit }
             }
         }
+        for l in &limbs { sim.bodies.note_broken(sim.world.tick, &l[..1]) }
         let mut tally = Default::default();
         sim.bodies.detach_batch(&mut sim.world, &limbs, &mut tally);
         sim.books.record(&tally);

@@ -536,7 +536,7 @@ impl Sim {
                 let resting = bodies.sleeping_cells();
                 let report = structure::settle_full(w, None, None, Some(&|c: &[[usize; 3]]| bodies.is_settled(c)), Some(&|q: [usize; 3]| resting.contains(&q)));
                 { let u: std::collections::BTreeSet<[usize; 3]> = report.unheld.iter().copied().collect(); if u != self.bodies.unheld { self.bodies.unheld = u; self.bodies.dirty = true } }
-                if !report.broke.is_empty() { let at: Vec<[usize; 3]> = report.broke.iter().map(|b| b.0).collect(); self.bodies.forget_chain(&at) }
+                if !report.broke.is_empty() { let at: Vec<[usize; 3]> = report.broke.iter().map(|b| b.0).collect(); self.bodies.bonds_broke(w.tick, &at) }
                 self.bodies.propped += report.propped as u64;
                 self.bodies.record_only += report.record_only as u64;
                 let mut tally = Default::default();
@@ -659,7 +659,7 @@ impl Sim {
                     lv.window_back(w, wb, i, &if i == 0 { &self.light } else { &self.lights[i - 1] }.implicit);
                 }
                 self.window_boxes = wws;
-                if !broke_at.is_empty() { self.bodies.forget_chain(&broke_at) }
+                if !broke_at.is_empty() { self.bodies.bonds_broke(w.tick, &broke_at) }
                 if checked {
                     if unheld != self.bodies.unheld { self.bodies.unheld = unheld; self.bodies.dirty = true }
                     self.bodies.propped += propped;
@@ -696,7 +696,7 @@ impl Sim {
                 let resting = bodies.sleeping_cells();
                 let report = structure::settle_full(w, None, None, Some(&|c: &[[usize; 3]]| bodies.is_settled(c)), Some(&|q: [usize; 3]| resting.contains(&q)));
                 { let u: std::collections::BTreeSet<[usize; 3]> = report.unheld.iter().copied().collect(); if u != self.bodies.unheld { self.bodies.unheld = u; self.bodies.dirty = true } }
-                if !report.broke.is_empty() { let at: Vec<[usize; 3]> = report.broke.iter().map(|b| b.0).collect(); self.bodies.forget_chain(&at) }
+                if !report.broke.is_empty() { let at: Vec<[usize; 3]> = report.broke.iter().map(|b| b.0).collect(); self.bodies.bonds_broke(w.tick, &at) }
                 self.bodies.propped += report.propped as u64;
                 self.bodies.record_only += report.record_only as u64;
                 // A loose piece holding cells of coarse bricks waits until
