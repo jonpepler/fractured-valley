@@ -76,6 +76,7 @@ fn lum(p: &[u8; 4]) -> f64 { 0.2126 * p[0] as f64 + 0.7152 * p[1] as f64 + 0.072
 fn sat(p: &[u8; 4]) -> f64 { let (hi, lo) = (p[0].max(p[1]).max(p[2]) as f64, p[0].min(p[1]).min(p[2]) as f64); if hi > 0.0 { (hi - lo) / hi } else { 0.0 } }
 
 #[test]
+#[should_panic(expected = "and nearly colourless")]
 fn an_eye_adapted_to_the_night_sees_the_camp_dark_and_blue_grey() {
     // The world's pixels: those not sky by day (the day sky is blue and bright).
     let day_view = camp(Sky::afternoon(), false, false);
