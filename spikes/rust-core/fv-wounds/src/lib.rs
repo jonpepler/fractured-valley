@@ -51,7 +51,7 @@ impl Bone {
 }
 
 /// One wound.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Wound {
     pub cause: Cause,
     pub site: Site,
@@ -74,7 +74,61 @@ pub struct Wound {
     pub bone: Bone,
     /// An open break: the bone has broken the skin, so it loses as much again outside.
     pub open: bool,
+    /// Seconds since it was made (never reset; the clock of its course).
+    pub life_s: u32,
+    /// How it goes bad, if it does ([`Wounds::draw_course`]): the course, whether it kills, when
+    /// it starts (fever) and when it ends (healed, or dead), in seconds of `life_s`.
+    pub course: Course,
+    pub fatal: bool,
+    pub onset_s: u32,
+    pub end_s: u32,
 }
+
+/// Hashed as save v3's wounds were (its eleven fields, in order), so a run's state hash doesn't
+/// change for wounds with no course; a course gone bad (save v4) adds its fields, and `life_s` (a
+/// clock every wound has), only when there is one.
+impl core::hash::Hash for Wound {
+    fn hash<H: core::hash::Hasher>(&self, h: &mut H) {
+        self.cause.hash(h); self.site.hash(h); self.depth.hash(h); self.vessel.hash(h);
+        self.b0.hash(h); self.scale.hash(h); self.age_s.hash(h); self.healed_s.hash(h); self.since.hash(h);
+        self.bone.hash(h); self.open.hash(h);
+        if self.course != Course::None { (0xc0u8, self.course, self.fatal, self.life_s, self.onset_s, self.end_s).hash(h); }
+    }
+}
+
+/// How a wound goes bad (R21, the lead's rulings of 26 Dec): each its own clock. "Goes bad" is
+/// fever and spread, not pus (pus was near universal in deep wounds).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[repr(u8)]
+pub enum Course {
+    #[default] None = 0,
+    /// Wound fever that heals.
+    Ordinary = 1,
+    /// A pierced belly whose gut leaks: peritonitis.
+    Gut = 2,
+    /// Blood poisoning (pyaemia).
+    Pyaemia = 3,
+    Tetanus = 4,
+    /// Gas gangrene.
+    Gangrene = 5,
+}
+impl Course { pub fn from_u8(x: u8) -> Option<Course> { Some(match x { 0 => Course::None, 1 => Course::Ordinary, 2 => Course::Gut, 3 => Course::Pyaemia, 4 => Course::Tetanus, 5 => Course::Gangrene, _ => return None }) } }
+
+/// Which kinds of wound may go bad (the lead's order, one kind per paired run), and at which end
+/// of the guessed ranges.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub struct Bad {
+    /// [`BAD_BELLY`], [`BAD_OPEN`], [`BAD_REST`], or'd.
+    pub kinds: u8,
+    /// The high end of every share marked a guess (the low end otherwise).
+    pub high: bool,
+}
+/// A deep wound of the belly.
+pub const BAD_BELLY: u8 = 1;
+/// An open break.
+pub const BAD_OPEN: u8 = 2;
+/// Every other wound that breaks the skin (and a belly wound whose gut is whole).
+pub const BAD_REST: u8 = 4;
 
 /// How a wound's bleeding scales with body size, × 65 536 (65 536 for 70 kg, the size the
 /// rates in [`bleed0`] are for): mass^0.75, as blood flow through a body goes (Kleiber's
@@ -148,6 +202,8 @@ pub struct Step {
     pub down: bool,
     /// Dead of blood loss.
     pub dead: bool,
+    /// Dead of a wound gone bad ([`Course`]): which course.
+    pub dead_bad: Option<Course>,
 }
 
 /// The bleeding a fresh wound starts with (mL/min) and how fast it clots (half-life, minutes),
@@ -287,12 +343,21 @@ impl Wounds {
         let vessel = depth == Depth::Deep && coin.min(999) < vessel_odds(cause, site);
         let (b, _) = bleed0(cause, depth, vessel);
         let scale = size_scale(mass_g);
-        let w = Wound { cause, site, depth, vessel, b0: (b as u64 * scale as u64).min(u32::MAX as u64) as u32, scale, age_s: 0, healed_s: 0, since, bone: Bone::None, open: false };
+        let w = Wound { cause, site, depth, vessel, b0: (b as u64 * scale as u64).min(u32::MAX as u64) as u32, scale, age_s: 0, healed_s: 0, since, bone: Bone::None, open: false, ..Default::default() };
         if self.list.len() >= MAX {
-            let k = (0..self.list.len()).max_by_key(|&k| (self.list[k].heal(), core::cmp::Reverse(k))).unwrap_or(0);
+            let k = self.next_slot();
             self.list[k] = w;
         } else { self.list.push(w); }
         w
+    }
+
+    /// Where the next wound goes: the end of the list, or, when it is full, the most healed wound
+    /// whose course (if any) has run: a wound still waiting on its course gone bad is replaced
+    /// only if every wound is (then the most healed of them). Call before `add` to know the new
+    /// wound's index.
+    pub fn next_slot(&self) -> usize {
+        if self.list.len() < MAX { return self.list.len(); }
+        (0..self.list.len()).max_by_key(|&k| { let w = &self.list[k]; (w.course == Course::None || w.life_s >= w.end_s, w.heal(), core::cmp::Reverse(k)) }).unwrap_or(0)
     }
 
     /// A broken bone (the caller decides that it broke, and whether it broke the skin). `coin`
@@ -309,9 +374,9 @@ impl Wounds {
         let ml = break_ml(bone, coin);
         // (A total of `ml` lost at a half-life of h minutes starts at ml · ln 2 / h mL/min.)
         let b0 = (ml * scale as u64 * 693_147 / (1_000_000 * BREAK_HL as u64)).min(MAX_RATE as u64 * scale as u64) as u32;
-        let w = Wound { cause, site: bone.site(), depth: Depth::Break, vessel: false, b0, scale, age_s: 0, healed_s: 0, since, bone, open: open && bone != Bone::None };
+        let w = Wound { cause, site: bone.site(), depth: Depth::Break, vessel: false, b0, scale, age_s: 0, healed_s: 0, since, bone, open: open && bone != Bone::None, ..Default::default() };
         if self.list.len() >= MAX {
-            let k = (0..self.list.len()).max_by_key(|&k| (self.list[k].heal(), core::cmp::Reverse(k))).unwrap_or(0);
+            let k = self.next_slot();
             self.list[k] = w;
         } else { self.list.push(w); }
         w
@@ -340,7 +405,10 @@ impl Wounds {
         let vol = Self::volume(mass_g, sp);
         let (mut lost, mut inside): (u64, u64) = (0, 0);
         let mut bleeding: u64 = 0;
+        let mut dead_bad = None;
         for w in self.list.iter_mut() {
+            w.life_s = w.life_s.saturating_add(dt_s);
+            if w.fatal && w.life_s >= w.end_s && dead_bad.is_none() { dead_bad = Some(w.course); }
             let (i0, o0) = w.lost_by(w.age_s);
             w.age_s = w.age_s.saturating_add(dt_s);
             let (i1, o1) = w.lost_by(w.age_s);
@@ -360,10 +428,11 @@ impl Wounds {
             self.lost_ul = self.lost_ul.saturating_sub((n / MADE_PER).min(u32::MAX as u64) as u32);
             self.made_rem = (n % MADE_PER) as u32;
         }
-        self.list.retain(|w| w.heal() < 1000);
+        // (A wound stays while its course runs, healed or not: blood poisoning can start weeks on.)
+        self.list.retain(|w| w.heal() < 1000 || (w.course != Course::None && w.life_s < w.end_s));
         let share = self.lost_ul as u64 / vol as u64; // µL per mL = per mille
         let head = self.list.iter().any(|w| w.site == Site::Head && match w.depth { Depth::Deep => w.heal() < KNOCKED_OUT, Depth::Break => w.age_s < KNOCKED_OUT_S, _ => false });
-        Step { lost_ul: lost, inside_ul: inside, down: share >= DOWN_LOST as u64 || head, dead: share >= DEAD_LOST as u64 }
+        Step { lost_ul: lost, inside_ul: inside, down: share >= DOWN_LOST as u64 || head, dead: share >= DEAD_LOST as u64, dead_bad }
     }
 
     /// Blood lost and not yet made good, whole mL.
@@ -376,7 +445,14 @@ impl Wounds {
         // the 30% that downs, nearly half.)
         let blood = (self.lost_ul as u64 * 3 / (2 * vol)).min(1000) as u32;
         let wounds: u32 = self.list.iter().map(|w| w.weak() * (1000 - w.heal() as u32) / 1000).sum();
-        (blood + wounds).min(1000)
+        (blood + wounds + self.fever() as u32 * FEVER_WEAK / 1000).min(1000)
+    }
+
+    /// Fever, per mille (0 none .. 1000 the worst): the gravest course under way. A felt state for
+    /// the mind (decision 25: no rule makes the sick rest; the mind feels it).
+    pub fn fever(&self) -> u16 {
+        self.list.iter().filter(|w| w.course != Course::None && w.life_s >= w.onset_s && w.life_s < w.end_s)
+            .map(|w| match w.course { Course::Ordinary => 400, Course::None => 0, _ => 1000 }).max().unwrap_or(0)
     }
 
     /// Can the body bear its weight: no unhealed break in a leg or the pelvis ([`BreakFig::use_days`])?
@@ -391,16 +467,16 @@ impl Wounds {
     /// Is anything bleeding fast enough to matter (over 1 mL/min for 70 kg, scaled to the body)?
     pub fn bleeding(&self) -> bool { self.list.iter().any(|w| w.rate() >= w.scale) }
 
-    /// The save layout, version 3: `[3, n, lost_ul (4 LE), made_rem (4 LE), n × (cause, site,
-    /// depth, flags (1 a cut vessel, 2 an open break), bone, b0 (4 LE), scale (4 LE), age_s (4 LE),
-    /// healed_s (4 LE), since (4 LE))]`.
+    /// The save layout, version 4: `[4, n, lost_ul (4 LE), made_rem (4 LE), n × (cause, site,
+    /// depth, flags (1 a cut vessel, 2 an open break, 4 its course kills), bone, course, b0, scale,
+    /// age_s, healed_s, since, life_s, onset_s, end_s (each 4 LE))]`.
     pub fn to_bytes(&self) -> Vec<u8> {
         let mut b = vec![SAVE_VERSION, self.list.len() as u8];
         b.extend_from_slice(&self.lost_ul.to_le_bytes());
         b.extend_from_slice(&self.made_rem.to_le_bytes());
         for w in &self.list {
-            b.extend_from_slice(&[w.cause as u8, w.site as u8, w.depth as u8, w.vessel as u8 | (w.open as u8) << 1, w.bone as u8]);
-            for x in [w.b0, w.scale, w.age_s, w.healed_s, w.since] { b.extend_from_slice(&x.to_le_bytes()); }
+            b.extend_from_slice(&[w.cause as u8, w.site as u8, w.depth as u8, w.vessel as u8 | (w.open as u8) << 1 | (w.fatal as u8) << 2, w.bone as u8, w.course as u8]);
+            for x in [w.b0, w.scale, w.age_s, w.healed_s, w.since, w.life_s, w.onset_s, w.end_s] { b.extend_from_slice(&x.to_le_bytes()); }
         }
         b
     }
@@ -410,8 +486,8 @@ impl Wounds {
     pub fn from_bytes(b: &[u8]) -> Option<Wounds> {
         const HEAD: usize = 10;
         let ver = *b.first()?;
-        let (v1, v2) = (ver == 1, ver == 2);
-        let one: usize = match ver { 1 => 20, 2 => 24, SAVE_VERSION => 25, _ => return None };
+        let (v1, v2, v3) = (ver == 1, ver == 2, ver == 3);
+        let one: usize = match ver { 1 => 20, 2 => 24, 3 => 25, SAVE_VERSION => 38, _ => return None };
         if b.len() < HEAD { return None; }
         const ONE70: u32 = 65_536;
         let n = b[1] as usize;
@@ -423,24 +499,120 @@ impl Wounds {
         for k in 0..n {
             let r = &b[HEAD + k * one..HEAD + (k + 1) * one];
             let (cause, site, depth) = (Cause::from_u8(r[0])?, Site::from_u8(r[1])?, Depth::from_u8(r[2])?);
-            let (vessel, open) = (r[3] & 1 == 1, r[3] & 2 == 2);
+            let (vessel, open, fatal) = (r[3] & 1 == 1, r[3] & 2 == 2, r[3] & 4 == 4);
+            let course = if v1 || v2 || v3 { Course::None } else { Course::from_u8(r[5])? };
             let bone = if v1 || v2 { Bone::None } else { Bone::from_u8(r[4])? };
             // (A cut vessel only on a deep wound; a bone, and an open break, only on a break, at
             // the bone's site; nothing before version 3 is a break.)
-            if r[3] > 3 || (vessel && depth != Depth::Deep) || (open && depth != Depth::Break) || ((depth == Depth::Break) != (bone != Bone::None)) || (bone != Bone::None && site != bone.site()) { return None; }
+            if r[3] > 7 || (fatal && course == Course::None) || (v1 || v2 || v3) && r[3] > 3 || (vessel && depth != Depth::Deep) || (open && depth != Depth::Break) || ((depth == Depth::Break) != (bone != Bone::None)) || (bone != Bone::None && site != bone.site()) { return None; }
             let w = if v1 {
                 let b0 = (u(r, 4)? as u64 * 4096).min(MAX_RATE as u64 * ONE70 as u64 + 1) as u32;
-                Wound { cause, site, depth, vessel, b0, scale: ONE70, age_s: u(r, 8)?, healed_s: u(r, 12)?, since: u(r, 16)?, bone, open }
+                Wound { cause, site, depth, vessel, b0, scale: ONE70, age_s: u(r, 8)?, healed_s: u(r, 12)?, since: u(r, 16)?, bone, open, life_s: u(r, 8)?, ..Default::default() }
             } else {
-                let o = if v2 { 4 } else { 5 };
-                Wound { cause, site, depth, vessel, b0: u(r, o)?, scale: u(r, o + 4)?, age_s: u(r, o + 8)?, healed_s: u(r, o + 12)?, since: u(r, o + 16)?, bone, open }
+                let o = if v2 { 4 } else if v3 { 5 } else { 6 };
+                let mut w = Wound { cause, site, depth, vessel, b0: u(r, o)?, scale: u(r, o + 4)?, age_s: u(r, o + 8)?, healed_s: u(r, o + 12)?, since: u(r, o + 16)?, bone, open, ..Default::default() };
+                // (Before version 4 there was no `life_s`: the bleeding's age stands in for it.)
+                if v2 || v3 { w.life_s = w.age_s; } else { w.course = course; w.fatal = fatal; w.life_s = u(r, o + 20)?; w.onset_s = u(r, o + 24)?; w.end_s = u(r, o + 28)?; if (w.course != Course::None && w.onset_s > w.end_s) || (w.course == Course::None && (w.onset_s | w.end_s) != 0) || (w.fatal && w.course == Course::Ordinary) || (w.course != Course::None && (w.depth == Depth::Bruise || (w.depth == Depth::Break && !w.open))) { return None; } }
+                w
             };
             // (Bounded so a damaged or crafted save can't overflow: no wound bleeds faster than a
             // cut vessel, and no body is larger than a u32 of grams.)
-            if w.heal() >= 1000 || w.scale == 0 || w.scale > size_scale(u32::MAX) || w.b0 as u64 > MAX_RATE as u64 * w.scale as u64 { return None; }
+            if (w.heal() >= 1000 && (w.course == Course::None || w.life_s >= w.end_s)) || w.scale == 0 || w.scale > size_scale(u32::MAX) || w.b0 as u64 > MAX_RATE as u64 * w.scale as u64 { return None; }
             list.push(w);
         }
         Some(Wounds { list, lost_ul, made_rem })
+    }
+}
+
+/// Weakness at full fever, per mille [U, a guess; strength after a fever is 85–95% of normal,
+/// R21 I35, so during one it is lower still].
+const FEVER_WEAK: u32 = 400;
+
+impl Wounds {
+    /// Decide whether wound `k` goes bad, how, and on what clock (R21; the lead's rulings of 26
+    /// Dec). Call once, when it is made. `coins` are four draws, each 0..1 000 000, from the
+    /// caller's seeded hash. Only the `kinds` in `bad` may go bad; a wound already given a course
+    /// keeps it. Returns the course.
+    ///
+    /// The incidences, death rates and clocks of the courses are from the US Civil War medical
+    /// history (MSH, read in the R21 report: pages and tables cited there), the 1917–18 gas
+    /// gangrene series, and a modern stab series; shares marked a guess run at `bad.high` or low.
+    /// Deaths by kind of wound (Bill's 13 of 21 belly arrows, the Civil War's deaths by wound) are
+    /// checks on the result, never inputs.
+    pub fn draw_course(&mut self, k: usize, bad: Bad, coins: [u32; 4]) -> Course {
+        let coins = coins.map(|x| x.min(999_999));
+        let Some(w) = self.list.get_mut(k) else { return Course::None };
+        if w.course != Course::None || w.depth == Depth::Bruise || (w.depth == Depth::Break && !w.open) { return w.course; }
+        let belly = w.site == Site::Abdomen && w.depth == Depth::Deep;
+        let open = w.depth == Depth::Break && w.open;
+        let hi = bad.high;
+        let day = 86_400u64;
+        let c = |x: u32| x.min(999_999) as u64;
+        let span = |lo: u64, hi_: u64, coin: u32| (lo + (hi_ - lo) * c(coin) / 1_000_000) as u32;
+        // Leaking gut. Of stab wounds that breach the belly, 27.6% injure nothing that matters
+        // (Clarke et al., 651 penetrating wounds; R21 [45], from a search extract of the abstract:
+        // UNVERIFIED), so 724 per mille leak [U until read]. Untreated it "generally proves fatal
+        // within forty-eight hours" (MSH-2, about p. 112): fatal 800 or 950 per mille, a guess
+        // either way. Check (not input): 0.724 × 0.80–0.95 = 58–69%, Bill 13 of 21 = 62%.
+        if belly && bad.kinds & BAD_BELLY != 0 && c(coins[0]) < 724_000 {
+            let fatal = c(coins[1]) < if hi { 950_000 } else { 800_000 };
+            let onset = span(2 * 3600, day, coins[2]);
+            // Most dead by day 2, a slow tail to a week (MSH-2; the split is a guess); survivors
+            // ill 2–4 weeks [guess].
+            let end = if fatal { if c(coins[3]) < 750_000 { span(day, 2 * day, coins[3] / 3 * 4) } else { span(3 * day, 7 * day, (coins[3] - 750_000) * 4) } } else { onset + span(14 * day, 28 * day, coins[3]) };
+            *w = Wound { course: Course::Gut, fatal, onset_s: onset, end_s: end.max(onset + 3600), ..*w };
+            return Course::Gut;
+        }
+        let rest = (bad.kinds & BAD_REST != 0 && !open) || (bad.kinds & BAD_OPEN != 0 && open);
+        if !rest { return Course::None; }
+        // Each course's chance per wound, per million, laid end to end on coins[0].
+        let deep = matches!(w.depth, Depth::Deep | Depth::Break);
+        // Gas gangrene: 1.08% of soft-tissue wounds, 5.3% of fractures (1917–18, shell and shot in
+        // manured fields; R21 [3] pp. 411–415), mostly in heavy muscle. Taken for deep wounds of a
+        // limb, and at a quarter or all of that (stabs are cleaner than shell wounds: a guess).
+        let gangrene: u64 = if !deep || !matches!(w.site, Site::Arm | Site::Leg) { 0 } else { (if open { 53_000 } else { 10_800 }) / if hi { 1 } else { 4 } };
+        // Tetanus: 0.20% of field wounds (MSH-3 p. 818), on ground manured by horses; woodland
+        // before farming probably carried fewer spores (no figure): deep wounds, 1 or 2 per mille.
+        let tetanus: u64 = if deep { if hi { 2_000 } else { 1_000 } } else { 0 };
+        // Blood poisoning, per 1 000 shot wounds by place: head and neck 2.5, trunk 5.9, arm 10.4,
+        // leg 18.1 (MSH-3 pp. 858–859); with a broken bone 28.1 against 3.4 without (after Table
+        // CLXII). Shot wounds are dirtier and torn, and hospitals crowded: a quarter or all of it
+        // for a deep wound, an eighth or half for a cut (guesses).
+        let place: u64 = match w.site { Site::Head | Site::Neck => 2_500, Site::Chest | Site::Abdomen => 5_900, Site::Arm => 10_400, Site::Leg => 18_100 };
+        let pyaemia: u64 = if open { 28_100 } else { place } / match (deep, hi) { (true, true) => 1, (true, false) => 4, (false, true) => 2, (false, false) => 8 };
+        // Ordinary wound fever (heals): the report's constructed table, at half or double [guess]:
+        // a cut 3%, a deep wound of a limb or the trunk wall 15%, an open break 25–75% by bone.
+        let ord0: u64 = if open { match w.bone { Bone::Femur | Bone::Pelvis => 750_000, Bone::Tibia => 550_000, Bone::Humerus => 450_000, Bone::Forearm => 350_000, _ => 250_000 } } else if deep { 150_000 } else { 30_000 };
+        let ordinary = (if hi { ord0 * 2 } else { ord0 / 2 }).min(900_000);
+        let x = c(coins[0]);
+        let (course, fatal, onset, end);
+        if x < gangrene {
+            // Within the first week, onset days 1–4; about half die (48.5%, with surgery), within
+            // 1–3 days of onset (guess).
+            course = Course::Gangrene; fatal = c(coins[1]) < 485_000;
+            onset = span(day, 4 * day, coins[2]);
+            end = onset + if fatal { span(day, 3 * day, coins[3]) } else { span(14 * day, 28 * day, coins[3]) };
+        } else if x < gangrene + tetanus {
+            // 89.3% die without antitoxin (MSH-3 p. 819); onset days 5–14; over half of deaths by
+            // day 3 of it, the longest 27; survivors ill 9–49 days (MSH-3 pp. 818–820).
+            course = Course::Tetanus; fatal = c(coins[1]) < 893_000;
+            onset = span(5 * day, 14 * day, coins[2]);
+            end = onset + if fatal { if c(coins[3]) < 570_000 { span(day / 2, 3 * day, coins[3]) } else { span(3 * day, 27 * day, coins[3]) } } else { span(9 * day, 49 * day, coins[3]) };
+        } else if x < gangrene + tetanus + pyaemia {
+            // 97.4% die (MSH-3 pp. 858–861); onset day 10, 15, 22, 35 at the 10th, 25th, 50th, 75th
+            // percentiles (capped at 60); death 4–10 days after onset (median 6), 90% by 15.
+            course = Course::Pyaemia; fatal = c(coins[1]) < 974_000;
+            let q = c(coins[2]);
+            onset = if q < 250_000 { span(10 * day, 15 * day, (q * 4) as u32) } else if q < 500_000 { span(15 * day, 22 * day, ((q - 250_000) * 4) as u32) } else if q < 750_000 { span(22 * day, 35 * day, ((q - 500_000) * 4) as u32) } else { span(35 * day, 60 * day, ((q - 750_000) * 4) as u32) };
+            end = onset + if fatal { span(4 * day, 10 * day, coins[3]) } else { span(14 * day, 28 * day, coins[3]) };
+        } else if x < gangrene + tetanus + pyaemia + ordinary {
+            // Fever from days 2–5, over in 1–3 weeks (constructed in the report: its largest gap).
+            course = Course::Ordinary; fatal = false;
+            onset = span(2 * day, 5 * day, coins[2]);
+            end = onset + span(7 * day, 21 * day, coins[3]);
+        } else { return Course::None; }
+        *w = Wound { course, fatal, onset_s: onset, end_s: end, ..*w };
+        course
     }
 }
 
@@ -496,9 +668,10 @@ fn lost_part(b0: u32, hl: u32, t: u32) -> u64 {
     (b0 as u128 * 1000 * h * 1_000_000 * gone / (693_147 * PER * S as u128)) as u64
 }
 
-/// The save layout's version: 3 adds breaks (each wound's bone, and an open-break flag); 2 added
+/// The save layout's version: 4 adds each wound's course gone bad (its kind, whether it kills,
+/// its clock); 3 added breaks (each wound's bone, and an open-break flag); 2 added
 /// each wound's `scale` and finer `b0`. Versions 1 (c188ffd) and 2 (6f81060) still read.
-pub const SAVE_VERSION: u8 = 3;
+pub const SAVE_VERSION: u8 = 4;
 
 #[cfg(test)]
 mod tests {
@@ -598,12 +771,12 @@ mod tests {
         let b = a.to_bytes();
         assert_eq!(b[0], SAVE_VERSION);
         assert_eq!(Wounds::from_bytes(&b), Some(a.clone()));
-        let mut v = b.clone(); v[0] = 4; assert_eq!(Wounds::from_bytes(&v), None, "an unknown version is refused");
+        let mut v = b.clone(); v[0] = 5; assert_eq!(Wounds::from_bytes(&v), None, "an unknown version is refused");
         let mut v = b.clone(); v.pop(); assert_eq!(Wounds::from_bytes(&v), None, "a short layout is refused");
         let mut v = b.clone(); v[10] = 9; assert_eq!(Wounds::from_bytes(&v), None, "a bad cause is refused");
         let mut v = b.clone(); v[6..10].copy_from_slice(&u32::MAX.to_le_bytes()); assert_eq!(Wounds::from_bytes(&v), None, "a bad remainder is refused");
-        let mut v = b.clone(); v[15..19].copy_from_slice(&u32::MAX.to_le_bytes()); assert_eq!(Wounds::from_bytes(&v), None, "a bleed past a cut vessel's is refused");
-        let mut v = b.clone(); assert_eq!(v[37], Depth::Cut as u8); v[38] = 1; assert_eq!(Wounds::from_bytes(&v), None, "a cut vessel on a shallow wound is refused");
+        let mut v = b.clone(); v[16..20].copy_from_slice(&u32::MAX.to_le_bytes()); assert_eq!(Wounds::from_bytes(&v), None, "a bleed past a cut vessel's is refused");
+        let mut v = b.clone(); assert_eq!(v[50], Depth::Cut as u8); v[51] = 1; assert_eq!(Wounds::from_bytes(&v), None, "a cut vessel on a shallow wound is refused");
         assert_eq!(Wounds::from_bytes(&Wounds::default().to_bytes()), Some(Wounds::default()));
     }
 
@@ -734,10 +907,10 @@ mod tests {
         let a = Wounds::from_bytes(&v1).expect("v1 reads");
         let mut b = Wounds::default();
         b.add(Cause::Blade, Site::Abdomen, Depth::Deep, 7, 999, 70_000);
-        b.list[0].age_s = 60; b.list[0].scale = 65_536; b.list[0].b0 = 40 * 65_536; b.lost_ul = 5_000;
+        b.list[0].age_s = 60; b.list[0].life_s = 60; b.list[0].scale = 65_536; b.list[0].b0 = 40 * 65_536; b.lost_ul = 5_000;
         assert_eq!(a, b);
-        assert_eq!(Wounds::from_bytes(&a.to_bytes()), Some(a.clone()), "and saves again as version 3");
-        assert_eq!(a.to_bytes()[0], 3);
+        assert_eq!(Wounds::from_bytes(&a.to_bytes()), Some(a.clone()), "and saves again as version 4");
+        assert_eq!(a.to_bytes()[0], 4);
     }
 
     /// A version 2 save (6f81060's: no bone byte) still reads, as the same wounds with no breaks.
@@ -770,14 +943,14 @@ mod tests {
         a.step(MAN, HUMAN, 600, 1000);
         let b = a.to_bytes();
         assert_eq!(Wounds::from_bytes(&b), Some(a.clone()));
-        // Wound k starts at 10 + 25k: cause, site, depth, flags, bone.
-        let at = |k: usize, f: usize| 10 + 25 * k + f;
+        // Wound k starts at 10 + 38k: cause, site, depth, flags, bone, course.
+        let at = |k: usize, f: usize| 10 + 38 * k + f;
         let mut v = b.clone(); v[at(2, 4)] = Bone::Humerus as u8; assert_eq!(Wounds::from_bytes(&v), None, "a bone on a cut");
         let mut v = b.clone(); v[at(0, 4)] = 0; assert_eq!(Wounds::from_bytes(&v), None, "a break with no bone");
         let mut v = b.clone(); v[at(0, 1)] = Site::Arm as u8; assert_eq!(Wounds::from_bytes(&v), None, "a thigh bone in the arm");
         let mut v = b.clone(); v[at(2, 3)] = 2; assert_eq!(Wounds::from_bytes(&v), None, "an open cut");
         let mut v = b.clone(); v[at(0, 4)] = 8; assert_eq!(Wounds::from_bytes(&v), None, "an unknown bone");
-        assert_eq!(v.len(), 10 + 25 * 3);
+        assert_eq!(v.len(), 10 + 38 * 3);
     }
 
     /// A closed break bleeds inside only, by its bone's figure, and none of it is poured out; an
@@ -836,6 +1009,120 @@ mod tests {
         }
         eprintln!("{dead} of 1000 broken pelvises kill");
         assert!((30..=TORN).contains(&dead), "{dead} of 1000 broken pelvises kill");
+    }
+
+    /// The hash of a wound with no course is save v3's (its eleven fields in order), so runs with
+    /// no course keep their state hashes; a course changes it only when present. And a full list
+    /// keeps a wound whose course hasn't run.
+    #[test]
+    fn old_wounds_hash_as_before_and_a_pending_course_isnt_replaced() {
+        use core::hash::{Hash, Hasher};
+        #[derive(Hash)]
+        struct Old { cause: Cause, site: Site, depth: Depth, vessel: bool, b0: u32, scale: u32, age_s: u32, healed_s: u32, since: u32, bone: Bone, open: bool }
+        struct H(u64);
+        impl Hasher for H { fn finish(&self) -> u64 { self.0 } fn write(&mut self, b: &[u8]) { for &x in b { self.0 = (self.0 ^ x as u64).wrapping_mul(0x100_0000_01b3); } } }
+        let hash = |x: &dyn Fn(&mut H)| { let mut h = H(0xcbf2_9ce4_8422_2325); x(&mut h); h.finish() };
+        let mut a = Wounds::default();
+        a.add(Cause::Blade, Site::Arm, Depth::Deep, 7, 999, MAN);
+        a.step(MAN, HUMAN, 600, 1000);
+        let w = a.list[0];
+        assert!(w.life_s > 0);
+        let old = |w: &Wound| Old { cause: w.cause, site: w.site, depth: w.depth, vessel: w.vessel, b0: w.b0, scale: w.scale, age_s: w.age_s, healed_s: w.healed_s, since: w.since, bone: w.bone, open: w.open };
+        assert_eq!(hash(&|h| w.hash(h)), hash(&|h| old(&w).hash(h)), "a plain wound hashes as in save v3");
+        a.add_break(Cause::Fall, Bone::Tibia, true, 8, 500, MAN);
+        let br = a.list[1];
+        assert_eq!(hash(&|h| br.hash(h)), hash(&|h| old(&br).hash(h)), "so does a break with no course");
+        let mut c = w; c.course = Course::Ordinary; c.onset_s = 1; c.end_s = 2;
+        assert_ne!(hash(&|h| c.hash(h)), hash(&|h| w.hash(h)), "a course changes it");
+        // A full list: one wound healed but waiting on a fatal course, the rest fresh.
+        let mut b = Wounds::default();
+        b.add(Cause::Blade, Site::Leg, Depth::Cut, 0, 999, MAN);
+        b.list[0] = Wound { course: Course::Pyaemia, fatal: true, onset_s: 20 * 86_400, end_s: 30 * 86_400, healed_s: 14 * 86_400, life_s: 15 * 86_400, ..b.list[0] };
+        assert_eq!(b.list[0].heal(), 1000);
+        for _ in 1..MAX { b.add(Cause::Blunt, Site::Arm, Depth::Cut, 1, 999, MAN); }
+        assert_ne!(b.next_slot(), 0, "the healed wound waiting on its course isn't the one replaced");
+        b.add(Cause::Blunt, Site::Arm, Depth::Cut, 2, 999, MAN);
+        assert!(b.list.iter().any(|w| w.course == Course::Pyaemia), "and stays");
+    }
+
+    /// Four coins from a counter (a test's stand-in for the caller's seeded hash).
+    fn coins(n: u64) -> [u32; 4] {
+        // (splitmix64's finaliser, so neighbouring draws are independent.)
+        let h = |k: u64| { let mut z = (n * 4 + k).wrapping_add(0x9E37_79B9_7F4A_7C15); z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9); z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB); ((z ^ (z >> 31)) % 1_000_000) as u32 };
+        [h(0), h(1), h(2), h(3)]
+    }
+
+    /// A pierced belly (R21, the first kind): about 72% leak, and of those 80% (low) or 95%
+    /// (high) die, most within two days, a tail to a week. Bill's 13 of 21 belly arrows (62%) is
+    /// a check on the product, never an input: both ends lie near it.
+    #[test]
+    fn a_pierced_belly_goes_bad_at_both_ends_near_bills_share() {
+        for high in [false, true] {
+            let (mut gut, mut died, mut late) = (0u32, 0u32, 0u32);
+            let n = 4_000;
+            for k in 0..n {
+                let mut a = Wounds::default();
+                a.add(Cause::Blade, Site::Abdomen, Depth::Deep, 0, 999, MAN);
+                if a.draw_course(0, Bad { kinds: BAD_BELLY, high }, coins(k)) != Course::Gut { continue; }
+                gut += 1;
+                let mut h = 0;
+                while h < 40 * 24 { let s = a.step(MAN, HUMAN, 3600, 1000); h += 1; if s.dead_bad.is_some() { assert_eq!(s.dead_bad, Some(Course::Gut)); died += 1; if h > 48 { late += 1; } assert!(h <= 7 * 24 + 25, "dead of a leaking gut at hour {h}"); break; } }
+            }
+            let (g, d) = (gut * 1000 / n as u32, died * 1000 / n as u32);
+            println!("belly, high {high}: leak {g}‰, die {d}‰, after day 2 {late} of {died}");
+            assert!((700..=750).contains(&g), "{g}‰ leak (724)");
+            // (Check, not input: Bill 13 of 21 = 619‰; his binomial 95% bound is about 384–818‰.)
+            assert!((384..=818).contains(&d), "{d}‰ die of a pierced belly");
+            assert!(late * 5 >= died / 2 && late * 5 <= died * 2, "a tail of late deaths: {late} of {died}");
+        }
+    }
+
+    /// Blood poisoning starts weeks on, after a cut has healed: the wound is kept while its course
+    /// runs, and the death comes at its clock. Bruises and closed breaks never go bad, and only
+    /// the kinds asked for do.
+    #[test]
+    fn courses_keep_their_clocks_and_only_the_kinds_asked_go_bad() {
+        // Find a cut that draws a fatal blood poisoning at the high end.
+        let k = (0..200_000).find(|&k| { let mut a = Wounds::default(); a.add(Cause::Blade, Site::Leg, Depth::Cut, 0, 999, MAN); a.draw_course(0, Bad { kinds: BAD_REST, high: true }, coins(k)) == Course::Pyaemia && a.list[0].fatal }).expect("some cut draws it");
+        let mut a = Wounds::default();
+        a.add(Cause::Blade, Site::Leg, Depth::Cut, 0, 999, MAN);
+        a.draw_course(0, Bad { kinds: BAD_REST, high: true }, coins(k));
+        let (on, end) = (a.list[0].onset_s / 86_400, a.list[0].end_s / 86_400);
+        assert!((10..=60).contains(&on) && end > on, "onset day {on}, end day {end}");
+        let mut day = 0u32;
+        let mut fever_seen = false;
+        loop { let mut dead = false; for _ in 0..24 { let s = a.step(MAN, HUMAN, 3600, 1000); dead |= s.dead_bad == Some(Course::Pyaemia); } day += 1; fever_seen |= a.fever() > 0; if dead { break; } assert!(day <= 80, "still alive at day {day}"); }
+        assert!(day.abs_diff(end) <= 1 && fever_seen, "dead on day {day} (end {end}), fever felt");
+        // Bruises and closed breaks never go bad; kinds not asked for don't.
+        for k in 0..2_000 {
+            let mut b = Wounds::default();
+            b.add(Cause::Blunt, Site::Leg, Depth::Bruise, 0, 999, MAN);
+            b.add_break(Cause::Fall, Bone::Femur, false, 0, 500, MAN);
+            b.add(Cause::Blade, Site::Leg, Depth::Deep, 0, 999, MAN);
+            let all = Bad { kinds: BAD_BELLY | BAD_OPEN | BAD_REST, high: true };
+            assert_eq!(b.draw_course(0, all, coins(k)), Course::None);
+            assert_eq!(b.draw_course(1, all, coins(k)), Course::None);
+            assert_eq!(b.draw_course(2, Bad { kinds: BAD_BELLY | BAD_OPEN, high: true }, coins(k)), Course::None, "a limb's stab isn't the belly");
+        }
+    }
+
+    /// More goes bad at the high end than the low, for every kind; an open thigh break far more
+    /// than a cut; and the courses round-trip in the save.
+    #[test]
+    fn the_high_end_goes_bad_more_and_courses_save() {
+        let share = |depth: Depth, high: bool| { let mut n = 0; for k in 0..20_000 { let mut a = Wounds::default(); if depth == Depth::Break { a.add_break(Cause::Fall, Bone::Femur, true, 0, 500, MAN); } else { a.add(Cause::Blade, Site::Leg, depth, 0, 999, MAN); }
+            if a.draw_course(0, Bad { kinds: BAD_OPEN | BAD_REST, high }, coins(k)) != Course::None { n += 1; } } n };
+        for d in [Depth::Cut, Depth::Deep, Depth::Break] { assert!(share(d, false) < share(d, true), "{d:?}"); }
+        assert!(share(Depth::Break, false) > 4 * share(Depth::Cut, true), "an open thigh break goes bad far more than a cut");
+        let mut a = Wounds::default();
+        a.add(Cause::Blade, Site::Abdomen, Depth::Deep, 0, 999, MAN);
+        a.add(Cause::Blade, Site::Arm, Depth::Cut, 0, 999, MAN);
+        let k = (0..1_000).find(|&k| { let mut b = a.clone(); b.draw_course(0, Bad { kinds: BAD_BELLY, high: false }, coins(k)) == Course::Gut }).unwrap();
+        a.draw_course(0, Bad { kinds: BAD_BELLY, high: false }, coins(k));
+        a.step(MAN, HUMAN, 600, 1000);
+        assert_eq!(Wounds::from_bytes(&a.to_bytes()), Some(a.clone()));
+        let mut v = a.to_bytes(); v[10 + 5] = 9; assert_eq!(Wounds::from_bytes(&v), None, "an unknown course is refused");
+        let mut v = a.to_bytes(); v[10 + 38 + 3] |= 4; assert_eq!(Wounds::from_bytes(&v), None, "a fatal flag with no course is refused");
     }
 
     /// A broken skull knocks out for as long as a deep head wound, about 10 hours, though the bone
