@@ -436,3 +436,11 @@ fn measure() {
     }
 }
 
+
+/// The cell size reaches the shader by replacing this exact line
+/// (lib.rs, `Renderer::new`): if it drifts, snow's patches would silently
+/// keep 10 cm sizes at other cell sizes.
+#[test]
+fn the_shaders_snow_scale_line_is_there_to_be_replaced() {
+    assert_eq!(include_str!("../src/shader.wgsl").matches("const SNOW_K: f32 = 1.0;").count(), 1);
+}
