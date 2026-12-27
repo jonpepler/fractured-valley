@@ -35,6 +35,22 @@ pub const SMELL_B: i32 = 4;
 /// Reach for eating, drinking, washing, tending (m); arrival for a walk.
 pub const REACH: Metres = Metres(25);
 pub const ARRIVE: Metres = Metres(10);
+/// A walk whose body got less than two of its own sub-steps from where it began a tick, in this
+/// many ticks running, has failed: it is ended as a failed walk, as any other is (`walk_failed`),
+/// and the mind chooses again. (Two: one tick may be an arrival.)
+pub const STALL_TICKS: u8 = 2;
+/// And a walk to a fixed goal (a place, a thing, a bearing) that, over this many ticks of walking,
+/// got its body less than a third of the ground it walked from where they began, has failed: a
+/// body going back and forth (a walk asked for again each tick, each time starting its way round a
+/// lake afresh) is held in place as surely as one that can't step.
+pub const STALL_WINDOW: u8 = 8;
+/// Bearings (of 4096 to the turn) within this of each other are one walk to `STALL_WINDOW`.
+pub const STALL_TURN: i64 = 64;
+/// One walk's goal to `STALL_WINDOW`: a handle's raw value less its top bit, or the top bit and a
+/// bearing.
+fn same_goal(a: u64, b: u64) -> bool {
+    if a >> 63 == 1 && b >> 63 == 1 { let d = ((a & 4095) as i64 - (b & 4095) as i64).rem_euclid(4096); d.min(4096 - d) <= STALL_TURN } else { a == b }
+}
 /// Shelter of a hut, and the warmth of a hearth, reach this far (m).
 pub const SHELTER_M: Metres = Metres(12);
 pub const HEARTH_M: Metres = Metres(20);
@@ -1035,6 +1051,24 @@ pub struct World {
     /// `shore4`, within a tick only (never saved or hashed): bodies standing within reach of the
     /// nearest place of the lake they were sent to.
     pub at_shore: Vec<bool>,
+    /// A body rule (store `research/mind-lab/runs/pilotweigh/old/trace/stuck-walk-case.md`): per
+    /// body, ticks running in which it meant to move but its body got nowhere (`STALL_TICKS`
+    /// running end the walk as failed). Hashed when any is set; saved.
+    pub stall: Vec<u8>,
+    /// `stall`: walks failed by it, all bodies (a tally; hashed with `stall`, saved).
+    pub stalls: u64,
+    /// `STALL_WINDOW`, per body: where its walk stood when the window began, ticks walked in it,
+    /// the ground it meant to walk (m), and the walk's goal (`stall_goal`). Saved; hashed with
+    /// `stall` once the rule has acted.
+    pub stall_w: Vec<(i32, i32, u8, i64, u64)>,
+    /// `stall`, within a tick only (never saved or hashed): the longest sub-step each body meant to
+    /// take this tick (m; 0: it meant to stay).
+    pub walk_want: Vec<i64>,
+    /// `stall`, within a tick only: how far each body had to go at its first step of the tick (m;
+    /// a walk on a bearing, what its time left takes).
+    pub walk_left: Vec<i64>,
+    /// `stall`, within a tick only: the ground each body meant to walk in it, step by step (m).
+    pub walk_sum: Vec<i64>,
     /// A measure (`sim::Walks`; never saved, hashed or read by the world): when on, each tick's
     /// walking per body, as `step` leaves it (`WalkTick`).
     pub walk_log: Option<Vec<WalkTick>>,
@@ -1134,7 +1168,7 @@ impl World {
         World { seed, sw, t: START, terrain: std::sync::Arc::new(terrain), places, made0, buckets: std::sync::Arc::new(buckets), bw, bodies: vec![], herds, packs, fuel, burning: vec![],
             weather, smell: [vec![0; sb], vec![0; sb], vec![0; sb], vec![0; sb]], sounds: vec![], heard_now: vec![], huts, stats: WorldStats::default(), index: vec![], ext: Ext::default(), ext2, ext3: Ext3 { dried: if sw.winter { vec![0; nv] } else { vec![] }, ..Ext3::default() },
             ext4: if sw.wstats { Ext4 { wind_hist: vec![0; 31], lit_h: vec![0; nv], ..Ext4::default() } } else { Ext4::default() }, found_age: None,
-            land: std::sync::Arc::new(land), lakes_lab: std::sync::Arc::new(lakes_lab), hut_water, x9: Ext9::default(), refused_now: vec![], pace_cap: vec![], x11: Ext11::default(), x12: Ext12::default(), d24: Default::default(), g22: Default::default(), x_aggr: ExtAggr::default(), x_tally: vec![], x_stand: vec![], fetched_now: vec![], at_shore: vec![], walk_log: None, spent_now: vec![], held_w: vec![] }
+            land: std::sync::Arc::new(land), lakes_lab: std::sync::Arc::new(lakes_lab), hut_water, x9: Ext9::default(), refused_now: vec![], pace_cap: vec![], x11: Ext11::default(), x12: Ext12::default(), d24: Default::default(), g22: Default::default(), x_aggr: ExtAggr::default(), x_tally: vec![], x_stand: vec![], fetched_now: vec![], at_shore: vec![], stall: vec![], stalls: 0, stall_w: vec![], walk_want: vec![], walk_left: vec![], walk_sum: vec![], walk_log: None, spent_now: vec![], held_w: vec![] }
     }
     /// Rebuild the handle index (after bodies or places are added, or a load).
     pub fn reindex(&mut self) {
@@ -2165,6 +2199,13 @@ impl World {
         if self.sw.orphans { self.fetchers(); }
         // Hazard sub-steps: fire, movement, the danger channel and reflexes.
         let mut walked = vec![0i64; self.bodies.len()];
+        // (`stall`: where each body began the tick, and what it means to walk.)
+        let nb = self.bodies.len();
+        if self.stall.len() < nb { self.stall.resize(nb, 0); self.stall_w.resize(nb, (0, 0, 0, 0, 0)); }
+        self.walk_want.clear(); self.walk_want.resize(nb, 0); self.walk_left.clear(); self.walk_left.resize(nb, 0); self.walk_sum.clear(); self.walk_sum.resize(nb, 0);
+        // (A walk on a bearing has as far to go as its time left takes, at its pace.)
+        for (i, b) in self.bodies.iter().enumerate() { if let Act::Walk { secs, .. } = b.act { self.walk_left[i] = (secs as i64 * b.pace as i64 / 1000).max(1); } }
+        let from: Vec<(i32, i32)> = self.bodies.iter().map(|b| (b.x, b.y)).collect();
         for s in 0..SUBS {
             if self.sw.fire { self.fire_sub(s); }
             for i in 0..self.bodies.len() {
@@ -2188,6 +2229,47 @@ impl World {
         // from the front, so the length before `use_act` marks where this tick's entries begin.)
         let out0: Vec<usize> = if self.sw.aggr { self.bodies.iter().map(|b| b.outcomes.len()).collect() } else { Vec::new() };
         for i in 0..self.bodies.len() { if self.bodies[i].alive { self.use_act(i); } }
+        // (`stall`, a body rule, once arrivals are known: a body that meant to walk this tick and got less than two of its
+        // own sub-steps from where it began, `STALL_TICKS` ticks running, has a walk that fails, as
+        // any failed walk does; the mind chooses again. A route that can't be walked (a lake in the
+        // way, a map edge) never holds a body in place for ever.)
+        for i in 0..nb {
+            let w = self.walk_want[i];
+            // (A walk ended this tick by an arrival or a failure isn't stalled.)
+            if w == 0 || !self.bodies[i].alive || self.bodies[i].act == Act::Stay { self.stall[i] = 0; self.stall_w[i] = (0, 0, 0, 0, 0); continue; }
+            // (The window: only a walk to a fixed goal, not after someone who moves.)
+            // (A walk on a bearing that ran its time out is done: the window starts again.)
+            // (The window follows one walk: the same place or thing, or a bearing within
+            // `STALL_TURN`; a new goal starts it again.)
+            let goal = match self.bodies[i].act {
+                Act::Walk { bearing, secs } if secs > 0 => Some(1 << 63 | bearing as u64),
+                Act::WalkTo(h) | Act::Eat(h) | Act::Drink(h) | Act::Wash(h) | Act::PickUp(h) | Act::LightFire(h) | Act::Tend(h) if matches!(self.resolve(h), Some(Target::Place(_) | Target::Flame(_))) => Some(h.raw() & (u64::MAX >> 1)),
+                _ => None };
+            let mut failed = false;
+            if let Some(g) = goal {
+                let b = &self.bodies[i];
+                let sw = &mut self.stall_w[i];
+                if sw.2 > 0 && !same_goal(sw.4, g) { *sw = (0, 0, 0, 0, 0); }
+                if sw.2 == 0 { *sw = (from[i].0, from[i].1, 0, 0, g); }
+                sw.2 += 1; sw.3 += self.walk_sum[i];
+                if sw.2 >= STALL_WINDOW {
+                    failed = 3 * dist((b.x - sw.0) as i64, (b.y - sw.1) as i64) < sw.3;
+                    *sw = (0, 0, 0, 0, 0);
+                }
+            } else { self.stall_w[i] = (0, 0, 0, 0, 0); }
+            // (Got two whole steps, or half of what it had left to go: not stalled this tick.)
+            let b = &self.bodies[i];
+            let got = dist((b.x - from[i].0) as i64, (b.y - from[i].1) as i64);
+            if !failed && (got >= 2 * w || 2 * got >= self.walk_left[i]) { self.stall[i] = 0; continue; }
+            if !failed { self.stall[i] += 1; }
+            if failed || self.stall[i] >= STALL_TICKS {
+                self.stall_w[i] = (0, 0, 0, 0, 0);
+                self.stall[i] = 0; self.stalls += 1;
+                if self.sw.lakes2 { self.ext4.walk[i] = Follow::default(); }
+                if self.sw.lakes3 { self.x9.shore[i] = (0, 0); }
+                self.walk_failed(i);
+            }
+        }
         let touched: Vec<bool> = (0..out0.len()).map(|i| self.bodies[i].outcomes.get(out0[i]..).unwrap_or(&[]).iter().any(|o| matches!(o, Outcome::Struck { h, .. } if matches!(self.resolve(*h), Some(Target::Body(_)))))).collect();
         // (`accid24`: the tick's accident exposure, by what each body is doing.)
         self.accid_tick();
@@ -2275,6 +2357,8 @@ impl World {
         let climb = (tr.height[p1] as i64 - tr.height[p0] as i64).max(0) * step / PATCH as i64;
         step = step * 1000 / (1000 + climb * 60);
         if tr.water[p1] == 1 { step /= 2; }
+        // (`stall`: the body means to take a step, a whole one, with this much still to go.)
+        if step > 0 && d > near { self.walk_want[i] = self.walk_want[i].max(step); self.walk_sum[i] += step.min(d - near); if self.walk_left[i] == 0 { self.walk_left[i] = d - near; } }
         let step = step.min((d - near).max(0));
         // (`shore5`: straight to the water beside me, if that step is clear.)
         if side.is_some() && step > 0 {
@@ -2342,6 +2426,16 @@ impl World {
                     if dist((cx - bx) as i64, (cy - by) as i64) <= 40 { f.path.remove(0); } else { break; }
                 }
                 let Some(&nxt) = f.path.first() else { self.ext4.walk[i] = Follow::default(); return 0; };
+                // (`lakes3`: a way to water ends on the bank, on the last dry patch beside it, never in
+                // the lake. Here a walk on a bearing has come to the water and is done, and a walk,
+                // drink or wash sent to the lake has reached its shore.)
+                if l3 && f.path.len() == 1 && tr.water[nxt as usize] == 2 && tr.water[p0] != 2 {
+                    self.ext4.walk[i] = Follow::default();
+                    let b = &mut self.bodies[i];
+                    if let Act::Walk { bearing: br, .. } = b.act { b.act = Act::Walk { bearing: br, secs: 0 }; return 0; }
+                    if self.sw.shore4 { self.at_shore[i] = true; return 0; }
+                    return self.walk_failed(i);
+                }
                 let (cx, cy) = tr.centre(nxt as usize);
                 let (ex, ey) = ((cx - bx) as i64, (cy - by) as i64);
                 let (sx, sy) = fixed::along(bearing(ex, ey), step.min(dist(ex, ey)));
@@ -3250,7 +3344,7 @@ impl World {
     pub fn hash_into(&self, h: &mut StateHasher) {
         self.seed.hash(h); self.sw.hash(h); self.t.hash(h);
         self.places.hash(h); self.made0.hash(h); self.bodies.hash(h); self.herds.hash(h); self.packs.hash(h);
-        self.fuel.hash(h); self.burning.hash(h); self.weather.hash(h); self.smell.hash(h); self.sounds.hash(h); self.heard_now.hash(h); self.stats.hash(h); self.ext.hash(h); self.ext2.hash(h); self.ext3.hash(h); self.ext4.hash(h); self.x9.hash(h); if self.x11 != Ext11::default() { 0xb1u8.hash(h); self.x11.hash(h); } if self.x12 != Ext12::default() { 0xb2u8.hash(h); self.x12.hash(h); } self.d24.hash(h); self.g22.hash(h); if self.x_aggr != ExtAggr::default() { 0x71u8.hash(h); self.x_aggr.hash(h); } if self.sw.stand { 0x58u8.hash(h); self.x_stand.hash(h); }
+        self.fuel.hash(h); self.burning.hash(h); self.weather.hash(h); self.smell.hash(h); self.sounds.hash(h); self.heard_now.hash(h); self.stats.hash(h); self.ext.hash(h); self.ext2.hash(h); self.ext3.hash(h); self.ext4.hash(h); self.x9.hash(h); if self.x11 != Ext11::default() { 0xb1u8.hash(h); self.x11.hash(h); } if self.x12 != Ext12::default() { 0xb2u8.hash(h); self.x12.hash(h); } self.d24.hash(h); self.g22.hash(h); if self.x_aggr != ExtAggr::default() { 0x71u8.hash(h); self.x_aggr.hash(h); } if self.sw.stand { 0x58u8.hash(h); self.x_stand.hash(h); } if self.stalls != 0 || self.stall.iter().any(|&x| x != 0) { 0x0145u16.hash(h); self.stall.hash(h); self.stalls.hash(h); self.stall_w.hash(h); }
         for &(a, b) in &self.huts { (a as u64, b as u64).hash(h); }
     }
     /// Decision 25 (`stand`): is body `i` lying on the ground?

@@ -118,7 +118,7 @@ fresh!(Weather { block, wet, rain, wind_from, wind, cloud, snap, dry, ground });
 fresh!(Sound { x, y, db10, voice, words, to, by });
 fresh!(WorldStats { fires_started, lightning, escaped_hearths, spotting, patches_burnt, attacks, kills_game, hunts_hit, lit_ok, lit_failed, snaps, wood_burnt_g, heat_kj });
 fresh!(Ext { detour, front, skin, water, filled, poured, spilt, store_drunk, larder0, larder_eaten });
-inplace!(World { t, places, bodies, herds, packs, fuel, burning, weather, smell, sounds, heard_now, stats, ext } skip { seed, sw, terrain, made0, buckets, bw, huts, index, ext2, ext3, ext4, d24, found_age, land, lakes_lab, hut_water, x9, refused_now, pace_cap, x11, x12, g22, x_aggr, x_tally, x_stand, fetched_now, at_shore, walk_log, spent_now, held_w });
+inplace!(World { t, places, bodies, herds, packs, fuel, burning, weather, smell, sounds, heard_now, stats, ext } skip { seed, sw, terrain, made0, buckets, bw, huts, index, ext2, ext3, ext4, d24, found_age, land, lakes_lab, hut_water, x9, refused_now, pace_cap, x11, x12, g22, x_aggr, x_tally, x_stand, fetched_now, at_shore, stall, stalls, stall_w, walk_want, walk_left, walk_sum, walk_log, spent_now, held_w });
 fresh!(BirthRec { day, uid, slot, mother, mother_slot, village, gap_links, gap_places });
 fresh!(DeathRec { day, uid, slot, cause, age, village });
 /// `birth24`'s part of decision 24's state (`ill24`'s is `Ill`, saved apart).
@@ -216,6 +216,8 @@ impl Ck for Sim {
         // Note 08's added state (the store's shared knowledge), only for a mode that uses it.
         if self.setup.uses8() { self.x8.ck(c); for v in self.folk.iter_mut() { v.ext4.ck(c); } }
         // Note 09's added state (refused walks, children kept close, fetching), only then.
+        // (`stall`, a body rule in every mode.)
+        self.w.stall.ck(c); self.w.stalls.ck(c); self.w.stall_w.ck(c);
         if self.setup.uses9() { self.w.x9.ck(c); for v in self.folk.iter_mut() { v.ext5.ck(c); } }
         // Note 11's added state (turned walks, the shore, desperate floors' sources), only then.
         if self.setup.uses11() { self.w.x11.ck(c); for v in self.folk.iter_mut() { v.ext6.ck(c); } }

@@ -1061,8 +1061,8 @@ const PIN_T3_BASE4: u64 = 0xc5f06f43aff68bab;
 const PIN_F_FORAGE1: u64 = 0x3951257c6b2dd664;
 const PIN_F_HUNTCAP: u64 = 0x011da3abe1eeb08a;
 const PIN_F_WOODNEAR: u64 = 0x404318b020f4037f;
-const PIN_T3_BASE3: u64 = 0xb5ab263c679b7ba0;
-const PIN_W_SEEN2: u64 = 0x62232cbf25b041db;
+const PIN_T3_BASE3: u64 = 0x257fac9ee1592f91;
+const PIN_W_SEEN2: u64 = 0x18f3dd7a42db1ecc;
 const PIN_W_SEARCH2: u64 = 0x234a10c525c84a1f;
 const PIN_W_HUNTERS4: u64 = 0x2cf0360855afefab;
 const PIN_W_WANT2: u64 = 0xf6676801b3f0300f;
@@ -1105,8 +1105,8 @@ const PIN_R9B_COARSE: u64 = 0x6e334d7a1c34dff8;
 const PIN_R9: u64 = 0xe09da09e20259583;
 const PIN_R9_COARSE: u64 = 0x0e57b8da1c1badab;
 const PIN_R8B: u64 = 0xb8ef553bdffcbde6;
-const PIN_R8B_COARSE: u64 = 0x686868004ffd0959;
-const PIN_R8: u64 = 0x576994af181df303;
+const PIN_R8B_COARSE: u64 = 0xbe0aca0b1577d562;
+const PIN_R8: u64 = 0xbb7b7bc42f183835;
 const PIN_R8_COARSE: u64 = 0xd53de0a1ce585b69;
 const PIN_R7D: u64 = 0x62bf9048a0cda653;
 const PIN_R7D_COARSE: u64 = 0x4e5585e9855b1fad;
@@ -1118,16 +1118,16 @@ const PIN_R6: u64 = 0x9e06fb98968311b3;
 const PIN_R6_COARSE: u64 = 0x37aef50bf5fd4564;
 const PIN_R5: u64 = 0x2b75d2e6eb92a945;
 const PIN_R5_COARSE: u64 = 0xeaf2a8854fcf9636;
-const PIN_R4: u64 = 0x7fdf0cfef014dc6f;
-const PIN_R4_COARSE: u64 = 0xa353f636469b46e7;
-const PIN_R3: u64 = 0xbd55a36411945996;
-const PIN_R3_COARSE: u64 = 0x0e41dbe450df8c9b;
-const PIN_R2: u64 = 0x01c45ebc2609d45f;
-const PIN_R2_AROUSAL: u64 = 0x608b8b5483a0adcf;
-const PIN_NOTE3: u64 = 0x370a007dcfd83aff;
-const PIN_NOTE3_AROUSAL: u64 = 0x6adb17699ed5d642;
-const PIN_COARSE: u64 = 0xb42cd74402100922;
-const PIN_EVENTS: u64 = 0xd733294a76fb800d;
+const PIN_R4: u64 = 0xe7d821694613b825;
+const PIN_R4_COARSE: u64 = 0x141a38930e1ce817;
+const PIN_R3: u64 = 0x2179d0be4043b546;
+const PIN_R3_COARSE: u64 = 0x3b9579644802f06f;
+const PIN_R2: u64 = 0x720332096265bd22;
+const PIN_R2_AROUSAL: u64 = 0xe560862fbc488810;
+const PIN_NOTE3: u64 = 0x52e53d168f641532;
+const PIN_NOTE3_AROUSAL: u64 = 0xef5df970714fd656;
+const PIN_COARSE: u64 = 0x5b7edc2779126212;
+const PIN_EVENTS: u64 = 0x59a7eab1d66239ef;
 
 #[test]
 fn a_walk_finds_its_way_round_a_lake() {
@@ -1455,18 +1455,27 @@ fn nobody_stands_at_a_lake_repeating_a_refused_walk() {
         let act = if case == 0 { Act::WalkTo(w.handle_of_place(goal.unwrap())) }
             else { Act::Walk { bearing: 1024, secs: ((k - x) / 2 * PATCH_M) as u32 } };
         let (mut refusals, mut moved_far) = (0, 0i64);
+        let (mut still, mut still_max) = (0u8, 0u8);
         for t in 0..(3 * 86_400 / fv_mind_lab::wild::world::TICK) {
             // (Kept fed and watered, and asked again each tick, as a stubborn mind would.)
             { let b = &mut w.bodies[i]; b.drunk += b.dry as i64; b.dry = 0; let add = 20_000_000 - b.fed; if add > 0 { b.fed += add; b.eaten += add; } }
             let mut dos: Vec<Option<Do>> = vec![None; w.bodies.len()];
             if t % 30 == 0 || w.bodies[i].act == Act::Stay { dos[i] = Some(Do { act, say: None }); }
+            let xy0 = (w.bodies[i].x, w.bodies[i].y);
             w.step(&mut dos, &mut |_, _| None);
             let b = &w.bodies[i];
             moved_far = moved_far.max(((b.x - bx) as i64).abs().max(((b.y - by) as i64).abs()));
             let r = b.outcomes.iter().filter(|o| matches!(o, Outcome::Refused(_))).count();
             refusals += r;
+            let gone = (((b.x - xy0.0) as f64).hypot((b.y - xy0.1) as f64)) as i32;
+            let walking = !matches!(b.act, Act::Stay | Act::Walk { secs: 0, .. });
+            still = if b.outcomes.is_empty() && gone < PATCH_M / 4 && walking { still + 1 } else { 0 }; still_max = still_max.max(still);
             w.bodies[i].outcomes.clear();
         }
+        // (Walks failed by the stall rule, `stuck_walk.rs`, are counted apart: a stubborn mind
+        // asking again each tick in a shallow bay is told each time it gets nowhere.)
+        let refusals = refusals - w.stalls as usize;
+        assert!(still_max <= fv_mind_lab::wild::world::STALL_TICKS, "walking, getting nowhere and untold {still_max} ticks running");
         let b = &w.bodies[i];
         if case == 0 {
             assert_eq!(refusals, 0, "a way round was found");
@@ -1554,7 +1563,7 @@ fn by_a_lake_one_drinks_from_its_own_shore() {
     // the shore until the walk is refused. Note 11 (`shore4`): there, a drink is a drink and a walk
     // arrives. Nobody waters or feeds the body by hand: under `shore4` it must drink by itself.
     use fv_mind_lab::wild::sense::{Act, Do, Outcome};
-    use fv_mind_lab::wild::world::{land_pieces, lake_pieces, Switches, What, World, MAP, NO_LAND};
+    use fv_mind_lab::wild::world::{land_pieces, lake_pieces, Switches, What, World, MAP, NO_LAND, STALL_TICKS};
     let sw = Switches { lakes: true, lakes2: true, lakes3: true, shore3: true, shore4: true, fire: false, predators: false, ..Default::default() };
     let w0 = World::build(1, sw, MAP);
     let tr = w0.terrain.clone();
@@ -1571,15 +1580,24 @@ fn by_a_lake_one_drinks_from_its_own_shore() {
         let h = w.handle_of_place(b.0);
         let act = if walk { Act::WalkTo(h) } else { Act::Drink(h) };
         let (mut refused, mut arrived, mut drank) = (0, 0, 0i64);
+        // (A stubborn mind asks again each tick, even once there. A walk that then gets its body
+        // nowhere fails by the stall rule, `stuck_walk.rs`: those are counted apart, and must
+        // never leave the body frozen and untold.)
+        let (mut stalled, mut still, mut still_max) = (0, 0u8, 0u8);
         for _ in 0..(86_400 / TICK) {
             let mut dos: Vec<Option<Do>> = vec![None; w.bodies.len()];
             dos[i] = Some(Do { act, say: None });
+            let (st0, xy0) = (w.stalls, (w.bodies[i].x, w.bodies[i].y));
             w.step(&mut dos, &mut |_, _| None);
+            stalled += (w.stalls - st0) as i32;
+            let told = !w.bodies[i].outcomes.is_empty();
             for o in &w.bodies[i].outcomes { match *o { Outcome::Refused(_) => refused += 1, Outcome::Arrived(g) if g == h => arrived += 1, Outcome::Drank { h: g, ml } if g == h => drank += ml as i64, _ => {} } }
             w.bodies[i].outcomes.clear();
+            still = if !told && (w.bodies[i].x, w.bodies[i].y) == xy0 { still + 1 } else { 0 }; still_max = still_max.max(still);
         }
         let bd = &w.bodies[i];
-        assert_eq!(refused, 0, "not refused");
+        assert_eq!(refused - stalled, 0, "not refused");
+        assert!(still_max <= STALL_TICKS, "frozen and untold {still_max} ticks running");
         assert!(bd.alive);
         let near = (0..w.made0).filter(|&q| matches!(w.places[q].what, What::Lake(_))).map(|q| (((w.places[q].x - bd.x) as f64).hypot((w.places[q].y - bd.y) as f64)) as i64).min().unwrap();
         assert!(near <= 300, "stands by a place of the lake ({near} m)");
@@ -1629,7 +1647,9 @@ fn at_the_map_edge_one_still_drinks() {
             for o in &w.bodies[i].outcomes { match *o { Outcome::Drank { ml, .. } => drank += ml as i64, Outcome::Refused(_) | Outcome::Failed(_) => told += 1, _ => {} } }
             w.bodies[i].outcomes.clear();
         }
-        if shore4 { assert!(drank >= 2_000, "drank {drank} ml"); } else { assert_eq!((drank, told), (0, 0), "shore3: frozen, untold"); }
+        // (Under `shore3` alone the body still gets nowhere, but is no longer untold: each of its
+        // walks fails by the stall rule, `stuck_walk.rs`, and by nothing else.)
+        if shore4 { assert!(drank >= 2_000, "drank {drank} ml"); } else { assert_eq!((drank, told - w.stalls as i32), (0, 0), "shore3: frozen, told only by the stall rule"); assert!(told > 0, "shore3: told"); }
         assert_eq!(w.gaps(), (0, 0), "the books");
     }
 }
@@ -2822,7 +2842,7 @@ fn store7_store_recruits_only_adults_whose_own_stock_needs_nothing() {
             }
         }
         let rec = s.xs7.n;
-        println!("{mode}: recruited ticks by job {recruited:?} (the run's measures {rec:?}), against the rule {bad}; carriers' gathering ticks {gather}");
+        println!("{mode}: recruited ticks by job {recruited:?} (the run's measures {rec:?}), against the rule {bad}; carriers' gathering ticks {gather} (stalled walks {})", s.w.stalls);
         if on {
             assert!(recruited[JOB_CARRIER as usize] > 0, "T3-base8: the store recruits carriers");
             assert_eq!(bad, 0, "T3-base8: the store recruits only adults whose own stock needs nothing");
