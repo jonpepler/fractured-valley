@@ -51,7 +51,6 @@ fn seedlings_at_the_box_edge_stay_possible() {
             for _ in 0..pre { sim.step() }
             // As the sandbox makes its flora.
             let mut flora = Flora::new(&sim, sim.world.seed, 100);
-            flora.step_days = 7;
             flora.light_ticks = 4;
             let what = format!("oak at ({x},{y}) after {pre} ticks");
             flora.plant_tree(&mut sim, x, y, OAK).expect("planted");

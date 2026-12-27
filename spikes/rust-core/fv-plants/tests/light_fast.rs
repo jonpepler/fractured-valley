@@ -59,7 +59,9 @@ fn the_default_replay_is_within_the_gate_of_plan_a() {
         for sub in [GRASS, LEAVES] {
             let ps = cells_of(&sim.world, sub);
             if ps.is_empty() { continue }
-            let a = light::engine_absorbed(&sim, &ps, &beams, 8);
+            // Many ticks: side beams start at random points each tick, and
+            // plan A over 8 ticks is itself 11 to 25 % off.
+            let a = replay::engine_absorbed_replay(&sim, &ps, &beams, 512, Scatter::Exact);
             let fast = replay::measure(&sim, &ps, &beams, 8, replay::Method::DEFAULT);
             let (n, p90, total) = gate(&fast, &a);
             eprintln!("{name}, {}: {n} cells gated, p90 {:.1} %, total {:+.2} %", if sub == GRASS { "grass" } else { "leaves" }, p90 * 100.0, total * 100.0);
@@ -115,7 +117,6 @@ fn the_growth_clock_grows_the_same_world_with_the_exact_replay_as_with_plan_a() 
         f.light_method = m;
         f.light_every = 7;
         f.tree_light_every = 10;
-        f.step_days = 2;
         assert!(f.plant_tree(&mut sim, 7, 8, fv_plants::species::OAK).is_some(), "an oak");
         assert!(f.plant_tree(&mut sim, 16, 15, fv_plants::species::BIRCH).is_some(), "a birch");
         f.grow_days(&mut sim, 40);

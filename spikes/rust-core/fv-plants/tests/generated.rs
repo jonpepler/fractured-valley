@@ -100,7 +100,6 @@ fn trees_are_planted_and_grow_on_untouched_valley_ground() {
     let mut sim = generated(10, 3, 0, 0);
     sim.step();
     let mut flora = Flora::new(&sim, 3, 100);
-    flora.step_days = 7;
     let coarse = |sim: &Sim, p: [usize; 3]| !fv_plants::book::editable(sim, p);
     // Level enough ground with soil, away from the edge, still at 40 cm.
     let spot = |f: &Flora, sim: &Sim, from: usize| f.columns.iter().filter(|c| c.soil >= 4 && (from..from + 8).contains(&(c.x as usize)) && (30..60).contains(&(c.y as usize)) && coarse(sim, c.soil_at(0)))
@@ -214,7 +213,6 @@ fn a_seedling_grows_where_tall_dead_grass_stood() {
     let mut sim = generated(16, 7, 1_000, 0);
     for _ in 0..2 { sim.step() }
     let mut f = Flora::new(&sim, sim.world.seed, 100);
-    f.step_days = 7;
     let c = *f.columns.iter().find(|c| c.soil >= 4 && (70..90).contains(&(c.x as usize)) && (70..90).contains(&(c.y as usize)) && c.straw_over(&sim.world).is_some()).expect("tall grass near the middle");
     let k = loop {
         match f.plant_tree_why(&mut sim, c.x as usize, c.y as usize, 0) { Ok(k) => break k, Err(fv_plants::flora::NoPlant::Later) => sim.step(), Err(e) => panic!("{e:?}") }

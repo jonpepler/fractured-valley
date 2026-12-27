@@ -63,27 +63,26 @@ pub const THATCH_FALL_PER_100K: i64 = 500;
 pub const THATCH_FALL_WARM_PER_100K: i64 = 5_000;
 /// Live leaf tissue dying in the growing season, per 100 000 a day: grass
 /// leaves live ~60 days (leaf lifespan 500–1 000 °C·d; Lemaire & Chapman
-/// 1996), so a summer sward carries ~20–30 % standing dead. A tiller keeps
-/// a roughly fixed number of live leaves, so once a sward is full an old
-/// leaf dies as a new one appears: turnover never outruns the new shoot growth the light, warmth
-/// and water allow ([`dying`]'s `new_shoot`), and a slow-growing sward
-/// keeps its leaves longer.
+/// 1996), so a summer sward carries ~20–30 % standing dead. Leaves age
+/// whether or not new ones replace them: a sward short of water or light
+/// thins until its growth and its losses balance.
 pub const LEAF_TURNOVER_PER_100K: i64 = 1_667;
-/// The warmth a leaf's 60 days stand for: 15 °C, so 900 °C·d, inside the
-/// 500–1 000 above. In the cold (under 5 °C) leaves age by it, and outlive
-/// the winter: perennial grass keeps green tillers through a temperate one,
-/// its leaves dying about as fast as new ones lengthen (4.5 against 4.6 mm a
-/// tiller a day, perennial ryegrass closed in early October, Ireland, 2021
-/// study of autumn closing dates, abstract read).
+/// The warmth a leaf's 60 days stand for: 15 °C and up, so 900 °C·d, inside
+/// the 500–1 000 above. In cooler weather leaves age by it, slower, and in
+/// the cold they outlive the winter: perennial grass keeps green tillers
+/// through a temperate one, its leaves dying about as fast as new ones
+/// lengthen (4.5 against 4.6 mm a tiller a day, perennial ryegrass closed in
+/// early October, Ireland, 2021 study of autumn closing dates, abstract read).
 pub const LEAF_LIFE_MC: i64 = 15_000;
-/// Autumn senescence: extra live tissue dying per 100 000 a day for each
-/// hour the day is shorter than [`SENESCE_DAY_MIN`] after midsummer, until
-/// the year's end. Set so that a meadow comes through to 30 March with about
-/// a fifth of its summer peak alive, as chalk grassland at Beacon Hill did
-/// (68 of 355 g/m²; Williamson & Pitman 2014, ORNL DAAC 204). [U]: fitted
-/// to that one site. Known gap (WO25, 23 Dec 2026): no killing frost, which
-/// real station weather will need.
-pub const SENESCE_PER_HOUR_PER_100K: i64 = 400;
+/// Autumn: for each hour the day is shorter than [`SENESCE_DAY_MIN`] after
+/// midsummer, until the year's end, leaves age this much faster, per mille.
+/// It follows warmth as all ageing does, so grass browns in a mild October
+/// and hardly changes in the cold of December. [U]: fitted to one site, so
+/// that a meadow comes through to 30 March with about a fifth of its summer
+/// peak alive, as chalk grassland at Beacon Hill did (68 of 355 g/m²;
+/// Williamson & Pitman 2014, ORNL DAAC 204). Known gap (WO25, 23 Dec 2026):
+/// no killing frost, which real station weather will need.
+pub const SENESCE_FASTER_PER_HOUR: i64 = 700;
 /// Day length (minutes) below which autumn senescence begins (early
 /// September at 50° N: ours, so that meadows have browned by late October).
 pub const SENESCE_DAY_MIN: i64 = 13 * 60;
@@ -111,19 +110,15 @@ pub fn day_minutes(doy: u32) -> i64 {
 /// Live tissue dying this step (µg), before growth: leaf turnover in the
 /// growing season, cold senescence, autumn senescence as days shorten, and
 /// drought dieback. The dead tissue stays standing (straw) until it falls.
-/// `new_shoot`: the shoot growth (µg) the step's light, warmth and water
-/// would allow, which caps leaf turnover.
-pub fn dying(live: i64, mc: i64, doy: Option<u32>, dry_roots: bool, days: i64, new_shoot: i64) -> i64 {
-    let of = |per_100k: i64| (live as i128 * per_100k.min(100_000) as i128 * days as i128 / 100_000) as i64;
-    let mut gone = 0;
-    let mut per_100k = 0;
-    if mc < 5_000 { per_100k += LEAF_TURNOVER_PER_100K * mc.max(0) / LEAF_LIFE_MC } else { gone += of(LEAF_TURNOVER_PER_100K).min(new_shoot.max(0)) }
+pub fn dying(live: i64, mc: i64, doy: Option<u32>, dry_roots: bool, days: i64) -> i64 {
+    let ageing = LEAF_TURNOVER_PER_100K * mc.clamp(0, LEAF_LIFE_MC) / LEAF_LIFE_MC;
+    let mut per_100k = ageing;
     if let Some(doy) = doy {
         let short = SENESCE_DAY_MIN - day_minutes(doy);
-        if doy > 172 && short > 0 { per_100k += short * SENESCE_PER_HOUR_PER_100K / 60 }
+        if doy > 172 && short > 0 { per_100k += ageing * SENESCE_FASTER_PER_HOUR * short / 60_000 }
     }
     if dry_roots { per_100k += DROUGHT_DIEBACK_PER_100K }
-    (gone + of(per_100k)).min(live)
+    ((live as i128 * per_100k.min(100_000) as i128 * days as i128 / 100_000) as i64).min(live)
 }
 
 /// Standing grass (live and dead) a cell may hold, in full cells' worth.
@@ -332,24 +327,29 @@ fn take_water(w: &mut World, col: &Column, cells: usize, mut m: i64) -> i64 {
     got
 }
 
-/// Rain on a column: fills cells to field capacity from the top down; what
-/// passes the deepest soil cell ([`soil_depth`]) drains away. Returns the flows (rain in,
-/// drainage out, both to the climate store).
-pub fn rain(w: &mut World, col: &Column, um: i64) -> Flows {
-    // 1 µm on a 10 cm column is 10 mg.
-    let face_mm2 = CELL_MM * CELL_MM;
-    let mut left = um * face_mm2; // µg (1 µm × 1 mm² = 1 µg of water)
-    let fell = left;
-    let subs = w.subs.clone();
+/// Where `um` of rain on a column would stay: each cell filled to field
+/// capacity from the top down (cell, µg). What passes the deepest soil cell
+/// ([`soil_depth`]) drains away.
+pub fn rain_lands(w: &World, col: &Column, um: i64) -> Vec<([usize; 3], i64)> {
+    // 1 µm on a 10 cm column is 10 mg (1 µm × 1 mm² = 1 µg of water).
+    let mut left = um * CELL_MM * CELL_MM;
+    let mut out = Vec::new();
     for k in 0..soil_depth(w, col) {
         if left <= 0 { break }
         let p = col.soil_at(k);
-        let c = w.get_mut(p[0], p[1], p[2]);
-        let r = (room(c, &subs, FIELD_PERMILLE) - c.water.0).max(0).min(left);
-        c.water.0 += r;
-        left -= r;
+        let c = w.get(p[0], p[1], p[2]);
+        let r = (room(c, &w.subs, FIELD_PERMILLE) - c.water.0).max(0).min(left);
+        if r > 0 { out.push((p, r)); left -= r }
     }
-    Flows { co2_in: 0, o2_out: 0, vapour_out: left - fell }
+    out
+}
+
+/// Rain on a column ([`rain_lands`]). Returns the flows (rain in, drainage
+/// out, both to the climate store).
+pub fn rain(w: &mut World, col: &Column, um: i64) -> Flows {
+    let mut stays = 0;
+    for (p, m) in rain_lands(w, col, um) { w.get_mut(p[0], p[1], p[2]).water.0 += m; stays += m }
+    Flows { co2_in: 0, o2_out: 0, vapour_out: -stays }
 }
 
 /// One plant-step of `days` days for a column on day of year `doy`.
@@ -368,6 +368,7 @@ pub fn step_column_on(w: &mut World, col: &mut Column, day: calendar::Day, doy: 
 /// [`step_column_on`] taking soil water only within `water`, its share for
 /// the step (see [`crate::water`]): evaporation, transpiration and the
 /// live blades' water all come out of it.
+/// The step's rain ([`rain`]) must have fallen before the shares were made.
 pub fn step_column_shared(w: &mut World, col: &mut Column, day: calendar::Day, doy: Option<u32>, days: i64, stand_ins: bool, water: &mut Allot) -> Flows {
     step_inner(w, col, day, doy, days, stand_ins, Some(water))
 }
@@ -397,8 +398,16 @@ pub fn water_demand(w: &World, col: &Column, day: calendar::Day, doy: Option<u32
     let npp = (par * lue_x10k(day.global_j) / 10_000 * ft / 1_000).min((full - live).max(0).min((MAX_STANDING * full - shoot).max(0)) * 1_000 / (1_000 - ROOT_PERMILLE)).max(0);
     let blades = (water_for(shoot + npp, live + npp) - w.get(g[0], g[1], g[2]).water.0).max(0);
     let cells: Vec<[usize; 3]> = (0..(col.soil as usize).min(ROOT_CELLS)).map(|k| col.soil_at(k)).collect();
-    out.extend(crate::water::spread(w, &cells, npp * TRANSPIRATION_RATIO + blades));
+    out.extend(crate::water::spread(w, &cells, transpiration(npp, &day, days) + blades));
     out
+}
+
+/// Water a column gives off growing `npp` µg in `days` days, µg: so many
+/// grams a gram, and no more than the weather can evaporate, as for trees
+/// ([`crate::water::potential_ug`]). In full light the ratio alone asks for
+/// about three times what a midsummer day can dry out.
+fn transpiration(npp: i64, day: &calendar::Day, days: i64) -> i64 {
+    (npp * TRANSPIRATION_RATIO).min(crate::water::potential_ug(day.global_j, day.air_mc) * days)
 }
 
 /// Tissue the roots send up into new shoots this step, in spring (µg).
@@ -414,7 +423,9 @@ fn step_inner(w: &mut World, col: &mut Column, day: calendar::Day, doy: Option<u
     let subs = w.subs.clone();
     let mc = day.air_mc;
     let ft = f_temp(mc);
-    f.add(rain(w, col, day.rain_um * days));
+    // With shares, it has rained already: it falls before anyone asks for
+    // water, so a thirsty sward needn't wait a step for it.
+    if water.is_none() { f.add(rain(w, col, day.rain_um * days)) }
     // Bare-soil evaporation from the top cell, halved under grass.
     let evap_um = if mc > 10_000 { SOIL_EVAP_UM } else { SOIL_EVAP_UM * mc.max(0) / 10_000 };
     let shade = if col.has_grass(w) { 2 } else { 1 };
@@ -450,17 +461,9 @@ fn step_inner(w: &mut World, col: &mut Column, day: calendar::Day, doy: Option<u
 
     // Live tissue dies into standing dead (straw): leaf turnover, the cold,
     // shortening autumn days, drought.
-    // Drought is the soil's own state (at wilting for every root in it);
-    // the growth that replaces old leaves gets only this column's share.
+    // Drought is the soil's own state: at wilting for every root in it.
     let dry_roots = available_water(w, col, ROOT_CELLS) <= 0;
-    let new_shoot = {
-        let shoot = w.get(gl[0], gl[1], gl[2]).solid_mass().0;
-        let pot = (col.par_on(&day, days) * live / shoot.max(1) * LUE_X10 / 10 * ft / 1_000).min(avail_in(w, col, ROOT_CELLS, &water).max(0) / TRANSPIRATION_RATIO);
-        // A sward still filling out (young tillers) loses few leaves; a full
-        // one replaces old leaves as fast as new ones come.
-        (pot - pot * ROOT_PERMILLE / 1_000) * live.min(full) / full.max(1)
-    };
-    live -= dying(live, mc, doy, dry_roots, days, new_shoot);
+    live -= dying(live, mc, doy, dry_roots, days);
     // Spring: roots send reserves up into new shoots.
     let up = regrowth(col, live, full, mc, doy, days);
     if up > 0 && move_tissue(w, top, g, GRASS, up) { live += up; col.roots -= up }
@@ -473,7 +476,8 @@ fn step_inner(w: &mut World, col: &mut Column, day: calendar::Day, doy: Option<u
     let room_total = (MAX_STANDING * full - shoot_now).max(0);
     npp = npp.min(room_live.min(room_total) * 1_000 / (1_000 - ROOT_PERMILLE));
     let avail = avail_in(w, col, ROOT_CELLS, &water);
-    if npp * TRANSPIRATION_RATIO > avail { npp = avail / TRANSPIRATION_RATIO }
+    let need = transpiration(npp, &day, days);
+    if need > avail { npp = (npp as i128 * avail as i128 / need as i128) as i64 }
     if npp > 0 {
         let root = npp * ROOT_PERMILLE / 1_000;
         let sh = npp - root;
@@ -483,7 +487,7 @@ fn step_inner(w: &mut World, col: &mut Column, day: calendar::Day, doy: Option<u
             if let Some(fl) = add_tissue(w, top, GRASS, root, top, top) { f.add(fl); col.roots += root }
         }
         // Transpiration: the water need leaves as vapour.
-        f.vapour_out += take_in(w, col, ROOT_CELLS, npp * TRANSPIRATION_RATIO, &mut water);
+        f.vapour_out += take_in(w, col, ROOT_CELLS, transpiration(npp, &day, days), &mut water);
     }
 
     // Standing dead grass falls into the top soil cell as thatch (~1.5 % a

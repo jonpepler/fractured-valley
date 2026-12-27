@@ -113,8 +113,8 @@ pub fn beams_from(par: i64, diffuse_permille: i64, sun: impl Fn(usize) -> [i64; 
 pub struct Day {
     pub air_mc: i64,
     pub rain_um: i64,
-    /// Sunshine and skylight on level ground over the day, J/m² (how well
-    /// leaves use light goes by it, `grass::lue_x10k`).
+    /// Global radiation on the horizontal, J/m² (what the day can evaporate,
+    /// and how well leaves use light: `grass::lue_x10k`).
     pub global_j: i64,
 }
 

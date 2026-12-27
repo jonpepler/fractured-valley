@@ -150,7 +150,6 @@ fn trees(years: &[u32], species: &[u8], ckpt: Option<&str>) {
             }
         };
         flora.tree_light_every = 30;
-        flora.step_days = 3;
         // Grow year by year to midsummer (day 200), reading at the listed years.
         while done_y < last {
             let from = if done_y == 0 { 0 } else { done_y * 365 + (200 - PLANT_DOY) };
@@ -239,7 +238,6 @@ fn build(kind: &str, n: usize, age: u32, warm_light: u32, cache: Option<&str>) -
         if let (Ok(w), Ok(f)) = (std::fs::read(format!("{t}.fvck")), std::fs::read(format!("{t}.flora"))) {
             let sim = fv_core::checkpoint::import(&w);
             let mut flora = load_flora(&sim, &f);
-            flora.step_days = 1;
             flora.light_every = 7;
             flora.tree_light_every = tree::LIGHT_EVERY;
             eprintln!("{kind} {n}: warm-up read from {t}");
@@ -273,7 +271,6 @@ fn build(kind: &str, n: usize, age: u32, warm_light: u32, cache: Option<&str>) -
     };
     // Warm-up: cheap cadence, to day 160 of the last year (meadow: 1 year),
     // a year at a time.
-    flora.step_days = 5;
     flora.light_every = warm_light;
     flora.tree_light_every = warm_light;
     let mut warm_s = 0.0;
@@ -287,7 +284,6 @@ fn build(kind: &str, n: usize, age: u32, warm_light: u32, cache: Option<&str>) -
     }
     warm_s += secs(|| flora.grow_days(&mut sim, 60)).1;
     sim.sync();
-    flora.step_days = 1;
     flora.light_every = 7;
     flora.tree_light_every = tree::LIGHT_EVERY;
     if let Some(t) = &tag {
@@ -347,13 +343,11 @@ fn plot(kind: &str, n: usize, age: u32, reps: usize, warm_light: u32, cache: Opt
             put("bare", w / days as f64, c / days as f64);
             if !lean {
                 let (mut sim, mut fl) = fresh(&p);
-                fl.step_days = 5;
                 fl.light_every = 30;
                 let (_, w, c) = timed(|| fl.grow_days(&mut sim, days));
                 put("step5", w / days as f64, c / days as f64);
             }
             let (mut sim, mut fl) = fresh(&p);
-            fl.step_days = 5;
             fl.light_every = 0;
             fl.tree_light_every = u32::MAX;
             let (_, w, c) = timed(|| fl.grow_days(&mut sim, days));

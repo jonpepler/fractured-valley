@@ -1,36 +1,35 @@
 //! Living grass's stomata against a published transpiration rate.
 //!
-//! The scene is fv-plants' clock-gate patch (`fv-plants/examples/
-//! clock_gate.rs`): an 8 × 8 lawn, five cells of soil under one cell of
-//! grass at 40 % of a full cell, alive (water 1 200 ‰ of its dry mass, the
-//! substance's `typical_moisture`, fv-plants' `LIVE_MOISTURE`), at 18 °C under
-//! `Sky::afternoon()`. The plants' sap flow is stood in for by topping each
-//! grass cell's water back up to that line every second. What that puts
-//! back is what the grass gave off: its transpiration.
+//! The scene is a lawn 12.8 m long downwind and 1.6 m wide, five cells of
+//! soil under one cell of grass at 40 % of a full cell (200 g/m², a leaf area
+//! index of 4), alive (water 1 200 ‰ of its dry mass, the substance's
+//! `typical_moisture`, fv-plants' `LIVE_MOISTURE`), at 18 °C under
+//! `Sky::afternoon()` in a 2 m/s wind, read 9.6 to 12 m from its windward
+//! edge. The plants' sap flow is stood in for by topping each grass cell's
+//! water back up to that line every second. What that puts back is what the
+//! grass gave off: its transpiration.
+//!
+//! **Why so long.** Until 25 December 2026 it was an 0.8 m patch, and dry air
+//! from outside blew straight through it: from the grass's air to the air
+//! above, vapour met 11 s/m at 0.5 m/s, where FAO-56 has 416 for a wide field
+//! (208/u₂). Ten metres in it meets 143, and 66 to 79 at 2 m/s, where FAO-56
+//! has 104. It still falls a little there, 2 to 3 % every 2 m; on a 25.6 m
+//! lawn another 12 m of grass takes off 1.5 % (6.65 to 6.55 mm, the meadow's
+//! own leaves).
 //!
 //! The yardstick is FAO-56's reference evapotranspiration ET₀ for clipped,
 //! well-watered grass (Allen, Pereira, Raes & Smith 1998, Crop
 //! evapotranspiration, FAO Irrigation and Drainage Paper 56): the hourly
 //! Penman–Monteith form, eq. 53, worked out below from the scene's own
-//! sunlight, air temperature and humidity, with FAO's lower bound on the
-//! wind speed (the scene has no wind of its own: only the air the sun's heat
-//! stirs).
+//! sunlight, air temperature, humidity and wind. Its leaves let out 10 mm/s
+//! (r_l = 100 s/m, eq. 5), so for this test ours do too; the valley's meadow
+//! has its own, lower figure (`GRASS_STOMATA`).
 //!
-//! Tolerance, fixed before any result: the grass's transpiration within
-//! ±30 % of ET₀. Why that wide: FAO-56's hourly ET₀ itself is good to
-//! about ±10–15 % against lysimeters, and the scene is not FAO's reference
-//! surface (its grass is 10 cm tall with a leaf area index of about 0.9,
-//! not 12 cm and 2.9; its albedo is the engine's grass, not 0.23; its air
-//! is still, its sun constant).
-//! Before this change the same grass gave off about three times ET₀.
-//!
-//! Grass's stomatal conductance (`GRASS_STOMATA`) is fitted here within its
-//! published range (see its notes), so this test is its calibration as
-//! much as a check: what it guards is that the engine keeps living grass
-//! near the reference rate. The engine's blades stay within a degree of the
-//! air (their boundary layer is a still-air cylinder's, far more conductive
-//! than a real canopy's), so the radiation half of Penman–Monteith hardly
-//! shows: the rate follows the conductance and the air's dryness.
+//! Tolerance, fixed on 22 December 2026 before any result: within ±30 % of
+//! ET₀. FAO-56's hourly ET₀ is itself good to about ±10–15 % against
+//! lysimeters, and the scene is not quite FAO's reference surface (a leaf area
+//! index of 4, not 2.9; the engine's grass albedo, not 0.23; a sun that
+//! stands still). Nothing is fitted to this test any more.
 
 use fv_core::cell::Cell;
 use fv_core::rad::{daylight_w_m2, Sky};
@@ -40,18 +39,26 @@ use fv_core::units::*;
 use fv_core::world::World;
 
 const N: usize = 8;
+/// The long lawn: its length downwind, its width, and where it is read (along,
+/// and across: its middle, clear of the open sides).
+const LONG: usize = 128;
+const WIDE: usize = 16;
+const READ: std::ops::Range<usize> = 96..120;
+const MIDDLE: std::ops::Range<usize> = 6..10;
+/// Its wind, mm/s.
+const WIND: i64 = 2_000;
 const GRASS_Z: usize = 5;
 /// Sap refill: the grass is topped back up every this many ticks (1 s).
 const REFILL_TICKS: u64 = 20;
 const TICKS_PER_MIN: u64 = 60 * 20;
 
-fn world(free_surface: bool) -> World {
-    let nz = 12;
-    let mut w = World::new(N, N, nz, 11, celsius(18));
+fn world(free_surface: bool) -> World { lawn(N, N, 12, free_surface) }
+fn lawn(nx: usize, ny: usize, nz: usize, free_surface: bool) -> World {
+    let mut w = World::new(nx, ny, nz, 11, celsius(18));
     if free_surface { w.subs[GRASS as usize].stomata = Stomata::NONE }
     let subs = w.subs.clone();
     let t = celsius(18);
-    for y in 0..N { for x in 0..N {
+    for y in 0..ny { for x in 0..nx {
         for z in 0..5 { w.set(x, y, z, Cell::solid_of(SOIL, 1000, 200, t, &subs)) }
         // Grass at 40 % of a full cell, alive.
         w.set(x, y, GRASS_Z, Cell { living: true, ..Cell::solid_of(GRASS, 400, 1_200, t, &subs) });
@@ -61,10 +68,12 @@ fn world(free_surface: bool) -> World {
 
 /// Tops every grass cell's water back up to its living line, each store
 /// kept at its temperature. Returns the water added, µg.
-fn refill(sim: &mut Sim) -> i64 {
+fn refill(sim: &mut Sim) -> i64 { let ny = sim.world.ny; refill_along(sim, 0..ny).iter().sum() }
+/// [`refill`], as added at each x, counting only the cells at `across` it.
+fn refill_along(sim: &mut Sim, across: std::ops::Range<usize>) -> Vec<i64> {
     let subs = sim.world.subs.clone();
-    let mut added = 0;
-    for y in 0..N { for x in 0..N {
+    let mut added = vec![0; sim.world.nx];
+    for y in 0..sim.world.ny { for x in 0..sim.world.nx {
         let c = *sim.world.get(x, y, GRASS_Z);
         let line = c.solid_mass().0 * subs[GRASS as usize].typical_moisture / 1_000;
         if c.water.0 >= line { continue }
@@ -73,7 +82,7 @@ fn refill(sim: &mut Sim) -> i64 {
         n.water = Mass(line);
         n.skin = n.skin_capacity(&subs) * ts;
         n.solid_energy = n.core_capacity(&subs) * tc;
-        added += line - c.water.0;
+        if across.contains(&y) { added[x] += line - c.water.0 }
         sim.world.set(x, y, GRASS_Z, n);
     }}
     added
@@ -112,7 +121,7 @@ fn transpiration_mm_day(free_surface: bool, warm: u64, minutes: u64) -> f64 {
 
 /// FAO-56 hourly reference ET₀ (eq. 53), mm/h, for the scene's sky and the
 /// air around it. Every step is FAO-56's, by equation number.
-fn fao56_et0_mm_h(sky: &Sky, air: &Cell, subs: &[Substance]) -> f64 {
+fn fao56_et0_mm_h(sky: &Sky, air: &Cell, subs: &[Substance], wind_m_s: f64) -> f64 {
     let t_c = (air.gas_temperature().0 as f64) / 1_000.0 - 273.15;
     // Actual vapour pressure from the air's own vapour: e = ρ_v·R_v·T.
     let ml = air.gas_volume_ml(subs) as f64;
@@ -132,18 +141,54 @@ fn fao56_et0_mm_h(sky: &Sky, air: &Cell, subs: &[Substance]) -> f64 {
     let mj_h = (rn - g) * 3_600.0 / 1e6;
     // FAO-56 (ch. 3, wind speed) puts a floor of 0.5 m/s under u₂: below it,
     // the air the surface's own heat stirs carries vapour anyway.
-    let u2: f64 = 0.5;
+    let u2 = wind_m_s.max(0.5);
     (0.408 * delta * mj_h + gamma * 37.0 / (t_c + 273.15) * u2 * (es - ea)) / (delta + gamma * (1.0 + 0.34 * u2))
+}
+
+/// FAO-56's own leaves: 10 mm/s per one-sided area, 100 mm/s·m² a kilogram at
+/// 20 m²/kg over the sunlit half, spread over the blades' whole surface.
+fn fao56_leaves(subs: &[Substance]) -> Stomata {
+    let g = &subs[GRASS as usize];
+    let m2_per_kg = g.surface_per_volume as f64 * (1.0 - g.porosity.0 as f64 / (1u64 << 32) as f64) * 1e-3 / (g.full_mass.0 as f64 * 1e-9);
+    let light = (100.0 / m2_per_kg * 1_000.0).round() as i64;
+    Stomata { light_um_s: light, dark_um_s: light / 10 }
 }
 
 #[test]
 fn living_grass_transpires_at_the_fao56_reference_rate() {
-    let w = world(false);
-    let et0 = fao56_et0_mm_h(&Sky::afternoon(), &w.outside_air, &w.subs) * 24.0;
-    let live = transpiration_mm_day(false, 10, 60);
-    eprintln!("ET0 {et0:.2} mm/day, living grass {live:.2} mm/day ({:+.0} %)", (live / et0 - 1.0) * 100.0);
+    let mut w = lawn(LONG, WIDE, 16, false);
+    w.subs[GRASS as usize].stomata = fao56_leaves(&w.subs);
+    let et0 = fao56_et0_mm_h(&Sky::afternoon(), &w.outside_air, &w.subs, WIND as f64 / 1e3) * 24.0;
+    let mut sim = Sim::new(w, Sky::afternoon());
+    sim.flow.wind_mean = [WIND, 0];
+    // A minute for the wind to cross it, then 40 s read.
+    let (warm, run) = (1_200, 800);
+    // Water put back every 2 m along, to show the windward edge drying faster.
+    let mut put = vec![0i64; LONG];
+    for t in 1..=warm + run {
+        sim.step();
+        if t % REFILL_TICKS == 0 { for (p, a) in put.iter_mut().zip(refill_along(&mut sim, MIDDLE)) { if t > warm { *p += a } } }
+    }
+    let added: i64 = put[READ].iter().sum();
+    let area_m2 = (READ.len() * MIDDLE.len()) as f64 * (CELL_MM as f64 / 1_000.0).powi(2);
+    let live = added as f64 * 1e-9 / area_m2 * (86_400.0 / (run as f64 * 0.05));
+    let mm = |a: usize| put[a - 10..a + 10].iter().sum::<i64>() as f64 * 1e-9 / ((20 * MIDDLE.len()) as f64 * (CELL_MM as f64 / 1_000.0).powi(2)) * (86_400.0 / (run as f64 * 0.05));
+    eprintln!("a long lawn 1 m either side of 2, 4, 6, 8 and 10 m in: {:.2?} mm/day", [20, 40, 60, 80, 100].map(mm));
+    eprintln!("ET0 {et0:.2} mm/day, a long lawn {live:.2} mm/day ({:+.0} %)", (live / et0 - 1.0) * 100.0);
     assert!((5.0..10.0).contains(&et0), "the scene's ET0 is a summer afternoon's: {et0:.2} mm/day");
-    assert!((live / et0 - 1.0).abs() <= 0.30, "living grass {live:.2} mm/day against ET0 {et0:.2}");
+    assert!((live / et0 - 1.0).abs() <= 0.30, "a long lawn {live:.2} mm/day against ET0 {et0:.2}");
+}
+
+/// A watch, not a check against anything measured: the meadow's own leaves on
+/// the 0.8 m patch gave 7.74 mm a day on 25 December 2026. A change here means
+/// the engine now moves water off grass differently: find out why, then set it
+/// again. (From 24 December it read 40 % more, for a day unnoticed: blades had
+/// been counted at 63 % of their surface till then.)
+#[test]
+fn a_small_patch_of_meadow_gives_off_what_it_did() {
+    let live = transpiration_mm_day(false, 10, 60);
+    eprintln!("an 0.8 m patch of meadow: {live:.2} mm/day");
+    assert!((7.35..=8.13).contains(&live), "an 0.8 m patch of meadow gives off {live:.2} mm/day, not about 7.74");
 }
 
 /// The same patch with the grass's stomata taken out (a free wet surface,
@@ -151,7 +196,7 @@ fn living_grass_transpires_at_the_fao56_reference_rate() {
 #[test]
 fn without_stomata_the_same_grass_gives_off_far_more() {
     let w = world(true);
-    let et0 = fao56_et0_mm_h(&Sky::afternoon(), &w.outside_air, &w.subs) * 24.0;
+    let et0 = fao56_et0_mm_h(&Sky::afternoon(), &w.outside_air, &w.subs, 0.5) * 24.0;
     let free = transpiration_mm_day(true, 10, 20);
     eprintln!("ET0 {et0:.2} mm/day, free wet surface {free:.2} mm/day");
     assert!(free > 1.5 * et0, "a free wet surface {free:.2} mm/day against ET0 {et0:.2}");

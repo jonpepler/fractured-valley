@@ -168,7 +168,15 @@ pub fn light_q(v: f32) -> u16 { if v <= 1.0 / 1024.0 { 0 } else { ((v.log2() + 1
 pub fn light_of(q: u16) -> f32 { if q == 0 { 0.0 } else { (q as f32 / 2048.0 - 10.0).exp2() } }
 
 /// How much light gets through a cell of porous `substance` (grass, leaves).
-fn porous_through(substance: u8) -> f32 { match substance { GRASS => 0.6, LEAVES => 0.78, _ => 0.7 } }
+/// Fitted to the simulation, not measured from real plants: grass 0.19 and
+/// leaves 0.47 are what makes this quick view match the simulation's light
+/// (`light_check`, `seam_check`, `refined_ground`). They must be fitted again
+/// if a plant's surface or colour changes. As a check on the size: they were
+/// 0.6 and 0.78 when full cells showed 46 m² of grass and 18 m² of leaves a
+/// m³, and what gets through falls as e^(−surface), so 0.6^(138/46) = 0.22
+/// for today's grass, and 0.78^(67.5/18) = 0.39 for leaves, which scatter
+/// more light onward.
+fn porous_through(substance: u8) -> f32 { match substance { GRASS => 0.19, LEAVES => 0.47, _ => 0.7 } }
 /// How deep a sparse porous cell (half a cell's fuel, as a dry season's
 /// cured grass) is for light, in full cells, for what it lets through:
 /// fit to the simulation (as a full cell, the soil beside cured grass was

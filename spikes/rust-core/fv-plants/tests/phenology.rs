@@ -7,7 +7,7 @@ use fv_core::cell::Cell;
 use fv_core::rad::Sky;
 use fv_core::scene::valley;
 use fv_core::sim::Sim;
-use fv_core::substance::{SOIL, STONE};
+use fv_core::substance::{GRASS, SOIL, STONE};
 use fv_core::units::celsius;
 use fv_plants::flora::Flora;
 use fv_plants::grass;
@@ -22,15 +22,13 @@ fn day_length_at_50n_is_sensible() {
 #[test]
 fn turnover_and_senescence_rates() {
     // Summer: leaf turnover alone (~1/60 per day).
-    assert_eq!(grass::dying(6_000_000, 20_000, Some(180), false, 1, i64::MAX), 100_020);
+    assert_eq!(grass::dying(6_000_000, 20_000, Some(180), false, 1), 100_020);
     // Late October at 50° N (day ~10.5 h): turnover plus autumn senescence.
-    let oct = grass::dying(6_000_000, 10_000, Some(298), false, 1, i64::MAX);
+    let oct = grass::dying(6_000_000, 10_000, Some(298), false, 1);
     assert!(oct > 150_000 && oct < 300_000, "{oct}");
-    // Turnover never outruns the new growth that replaces it.
-    assert_eq!(grass::dying(6_000_000, 20_000, Some(180), false, 1, 30_000), 30_000);
     // Drought adds dieback; never more than all of it.
-    assert!(grass::dying(6_000_000, 20_000, Some(180), true, 1, i64::MAX) > 250_000);
-    assert_eq!(grass::dying(6_000_000, 0, Some(355), true, 1_000, i64::MAX), 6_000_000);
+    assert!(grass::dying(6_000_000, 20_000, Some(180), true, 1) > 250_000);
+    assert_eq!(grass::dying(6_000_000, 0, Some(355), true, 1_000), 6_000_000);
 }
 
 fn meadow_year() -> std::collections::BTreeMap<u32, i64> {
@@ -51,18 +49,26 @@ fn meadow_year() -> std::collections::BTreeMap<u32, i64> {
     at
 }
 
-/// A meadow's grass and live grass (g/m² of ground) every 10 days for two years.
+/// A meadow's grass and live grass (g/m² of ground) every 10 days for two
+/// years, from an end-of-March sward as harvested: 68 g/m² alive (Beacon
+/// Hill, 30 March 1972). (The scene's own is full to the cell, more than a
+/// meadow this dry can keep.)
 fn two_years() -> Vec<(u32, i64, i64)> {
-    let v = valley(7, 24, 24, 1_200);
+    let mut v = valley(7, 24, 24, 1_200);
+    let subs = v.world.subs.clone();
+    let w = &mut v.world;
+    for z in 0..w.nz { for y in 0..w.ny { for x in 0..w.nx {
+        // 68 g/m² on a 10 cm cell is 680 mg, 136 ‰ of a full cell (5 g).
+        if w.get(x, y, z).substance == GRASS { w.set(x, y, z, Cell::solid_of(GRASS, 136, grass::LIVE_MOISTURE, celsius(8), &subs)) }
+    }}}
     let mut sim = Sim::new(v.world, Sky::afternoon());
-    let mut flora = Flora::new(&sim, 7, 79);
-    flora.step_days = 5;
+    let mut flora = Flora::new(&sim, 7, 89);
     let area = flora.columns.iter().filter(|c| c.has_grass(&sim.world)).count() as i64;
     let mut out = Vec::new();
-    for k in 1..=75u32 {
+    for k in 1..=73u32 {
         flora.grow_days(&mut sim, 10);
         let g = |m: i64| m / 1_000_000 * 100 / area;
-        out.push((79 + 10 * k, g(flora.grass_mass(&sim)), g(flora.live_grass_mass(&sim))));
+        out.push((89 + 10 * k, g(flora.grass_mass(&sim)), g(flora.live_grass_mass(&sim))));
         assert_eq!((sim.energy_gap(), sim.mass_gap()), (0, 0));
     }
     assert!(sim.first_impossible().is_none());
@@ -97,11 +103,7 @@ fn a_meadow_browns_in_autumn_and_is_straw_in_midwinter() {
     assert!(jan <= 500, "mostly straw in midwinter: {jan} ‰ live");
 }
 
-/// The band is the physics target. The sward meets it once grass absorbs the
-/// light it should: with today's GRASS optics it takes in ~5× too little, so
-/// leaf turnover is held to its slow new growth (~7 % standing dead).
 #[test]
-#[should_panic(expected = "summer sward carries standing dead")] // Known gap: see fv-soak/known-gaps/.
 fn a_summer_sward_carries_standing_dead() {
     let at = meadow_year();
     let jul = near(&at, 195);
@@ -127,7 +129,6 @@ fn birch_leafs_out_before_oak_and_crowns_fill_over_days() {
         }}
         let mut sim = Sim::new(w, Sky::afternoon());
         let mut f = Flora::new(&sim, 1, 60);
-        f.step_days = 1;
         f.transplant(&mut sim, &g, 16, 16).expect("transplanted");
         let mut leaves = Vec::new();
         for _ in 60..175 { f.grow_days(&mut sim, 1); leaves.push(f.trees[0].leaf_mass(&sim.world)) }

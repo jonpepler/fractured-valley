@@ -413,9 +413,11 @@ fn wind_dries_a_puddle_faster_than_still_air() {
 /// under a clear or overcast sky. Runs `warm` ticks, then `measure` more,
 /// checking the books every tick. Returns (how far the middle blades sit
 /// below the air 1 m above them, K, averaged over the measured ticks; water
-/// gained on them as a depth, mm per hour). The blades start dry, so what
+/// gained on them as a depth, mm per hour; how much of that, µg, came to a
+/// blade warmer than its own air's dew point, before and after the tick; the
+/// share of blades and ticks colder than it). The blades start dry, so what
 /// water they gain is dew.
-fn grass_at_night(clear: bool, humidity: i64, warm: u64, measure: u64) -> (f64, f64) {
+fn grass_at_night(clear: bool, humidity: i64, warm: u64, measure: u64) -> (f64, f64, i64, f64) {
     let air = celsius(15);
     let mut w = World::new(16, 16, 16, 9, air);
     let subs = w.subs.clone();
@@ -447,10 +449,30 @@ fn grass_at_night(clear: bool, humidity: i64, warm: u64, measure: u64) -> (f64, 
         }}
         (m, chill / 36.0)
     };
+    // Each middle blade's water, and whether its surface is above the dew
+    // point of the air in its cell: that air holds less water, fog and all,
+    // than would saturate it at the blade's temperature. (Fog settles on
+    // blades whatever their temperature.)
+    let blades = |sim: &Sim| -> Vec<(i64, bool)> {
+        let subs = &sim.world.subs;
+        middle.clone().flat_map(|y| middle.clone().map(move |x| (x, y))).map(|(x, y)| {
+            let c = sim.world.get(x, y, 4);
+            let holds = (c.gas[Gas::Vapour as usize].0 + c.gas[Gas::Droplets as usize].0) * 1_000 / c.gas_volume_ml(subs).max(1); // mg/m³
+            (c.water.0, fv_core::tables::tables().saturated_at(c.surface_temperature(subs)) > holds)
+        }).collect()
+    };
+    let (mut stray, mut cold) = (0i64, 0u64);
     let (mut m0, mut chill, mut n) = (0, 0.0, 0.0);
     for tick in 0..warm + measure {
         if tick == warm { m0 = state(&sim).0 }
+        let was = blades(&sim);
         sim.step();
+        if tick >= warm {
+            for (a, b) in was.iter().zip(blades(&sim)) {
+                if a.1 && b.1 { stray += (b.0 - a.0).max(0) }
+                cold += !b.1 as u64;
+            }
+        }
         assert_eq!(sim.energy_gap(), 0, "energy books, tick {tick}");
         assert_eq!(sim.mass_gap(), 0, "mass books, tick {tick}");
         assert_eq!(sim.first_impossible(), None, "a store went negative, tick {tick}");
@@ -459,7 +481,7 @@ fn grass_at_night(clear: bool, humidity: i64, warm: u64, measure: u64) -> (f64, 
     let m1 = state(&sim).0;
     // A depth over the 36 cells' faces: 1 mm over a face is FACE_MM2 mg.
     let mm = (m1 - m0) as f64 / 1_000.0 / FACE_MM2 as f64 / 36.0;
-    (chill / n, mm / (measure as f64 * 0.05 / 3_600.0))
+    (chill / n, mm / (measure as f64 * 0.05 / 3_600.0), stray, cold as f64 / (measure * 36) as f64)
 }
 
 #[test]
@@ -471,9 +493,14 @@ fn a_clear_night_chills_grass_below_the_air_and_dew_forms() {
     // Principles of Environmental Physics). Under cloud it stays near the
     // air's temperature. Where it chills below the dew point, dew forms: at
     // most ~0.04–0.07 mm an hour, and rarely more than ~0.5 mm in a night
-    // (Monteith 1957, Q. J. R. Meteorol. Soc. 83, 322). In drier air the
-    // blades stay above the dew point and no dew forms. Over minutes 2–5,
-    // ranges ×3 around the references.
+    // (Monteith 1957, Q. J. R. Meteorol. Soc. 83, 322). On the calmest,
+    // clearest nights Wells (*An Essay on Dew*, 1814) read 6 °C below the air
+    // at 1.2 m several times, and at most 8.3. Over minutes 2–5, ranges ×3
+    // around the references.
+    // Dew comes to a blade colder than its own air's dew point, and to no
+    // other. In air at 60 %, whose dew point is 7.7 °C down, blades only just
+    // reach it, so there is a trace at most (it was taken to be none until 25
+    // December 2026, when blades got their real surface and chilled further).
     let (warm, measure) = (2 * 60 * 20, 3 * 60 * 20);
     let (clear, dry, cloudy) = std::thread::scope(|s| {
         let clear = s.spawn(|| grass_at_night(true, 95, warm, measure));
@@ -481,12 +508,15 @@ fn a_clear_night_chills_grass_below_the_air_and_dew_forms() {
         let cloudy = s.spawn(|| grass_at_night(false, 95, warm, measure));
         (clear.join().unwrap(), dry.join().unwrap(), cloudy.join().unwrap())
     });
-    eprintln!("grass at night: clear & humid {:.2} K below the air, dew {:+.4} mm/h; clear & dry {:.2} K, {:+.4} mm/h; overcast & humid {:.2} K, {:+.4} mm/h",
-              clear.0, clear.1, dry.0, dry.1, cloudy.0, cloudy.1);
+    eprintln!("grass at night: clear & humid {:.2} K below the air, dew {:+.4} mm/h; clear & dry {:.2} K, {:+.5} mm/h; overcast & humid {:.2} K, {:+.4} mm/h; blades below their air's dew point {:.0}, {:.0} and {:.0} % of the time",
+              clear.0, clear.1, dry.0, dry.1, cloudy.0, cloudy.1, clear.3 * 100.0, dry.3 * 100.0, cloudy.3 * 100.0);
     assert!((0.7..18.0).contains(&clear.0), "a clear sky chills the grass a few kelvin below the air (2–6 K, ×3): {:.2} K", clear.0);
     assert!(cloudy.0 < clear.0 / 2.0, "cloud keeps it near the air's temperature: {:.2} K against {:.2} K clear", cloudy.0, clear.0);
     assert!((0.013..0.21).contains(&clear.1), "dew forms on it in humid air (≤ 0.04–0.07 mm/h, ×3): {:+.4} mm/h", clear.1);
-    assert!(dry.1 <= 0.0, "but not in drier air: {:+.4} mm/h", dry.1);
+    assert!(dry.1 < clear.1 / 20.0, "a trace at most in drier air: {:+.5} mm/h", dry.1);
+    for (what, night) in [("clear & humid", clear), ("clear & dry", dry), ("overcast & humid", cloudy)] {
+        assert_eq!(night.2, 0, "{what}: µg of dew on blades warmer than their air's dew point");
+    }
 }
 
 // ── a crib of logs burns on its logs ───────────────────────────────────────

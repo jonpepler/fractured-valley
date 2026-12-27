@@ -77,6 +77,7 @@ fn grass_alone_is_never_short_of_water_the_soil_holds() {
         let day = fv_plants::calendar::Climate::Temperate.day(doy);
         ca.par_j = fv_plants::calendar::MEASURED_FOR_J * fv_plants::calendar::PAR_PERMILLE / 1_000 / 100 / 2;
         cb.par_j = ca.par_j;
+        grass::rain(&mut a.world, &ca, day.rain_um * 3);
         let want = grass::water_demand(&a.world, &ca, day, Some(doy), 3);
         let mut share = water::share(&a.world, &[want]).remove(0);
         grass::step_column_shared(&mut a.world, &mut ca, day, Some(doy), 3, true, &mut share);
@@ -96,7 +97,7 @@ fn daily_steps_bring_no_false_drought() {
     let run = |step_days: u32| {
         let mut sim = field(16, 40, 12, false);
         let mut f = Flora::new(&sim, spared(OAK, 8, 8, 3), 100);
-        f.tree_light_every = 60; f.light_ticks = 4; f.step_days = step_days;
+        f.tree_light_every = 60; f.light_ticks = 4;
         f.plant_tree(&mut sim, 8, 8, OAK).expect("planted");
         // A fresh seedling has no reserves for its first upkeep.
         f.grow_days(&mut sim, 20);
@@ -134,7 +135,7 @@ fn a_tree_in_grass_on_deep_soil_keeps_the_books_and_drinks_deep() {
     let run = |tree: bool| -> i64 {
         let mut sim = field(16, 48, 12, true);
         let mut flora = Flora::new(&sim, spared(OAK, 8, 8, 3), 100);
-        flora.step_days = 5; flora.tree_light_every = 60; flora.light_ticks = 4;
+        flora.tree_light_every = 60; flora.light_ticks = 4;
         if tree { flora.plant_tree(&mut sim, 8, 8, OAK).expect("planted"); }
         flora.grow_days(&mut sim, 2 * 365 + 100);
         exact(&sim, "two years");
@@ -157,7 +158,7 @@ fn oak_20(soil: usize, grass: bool) -> Vec<i64> { oak_20_of(soil, grass, 0) }
 fn oak_20_of(soil: usize, grass: bool, k: u64) -> Vec<i64> {
     let mut sim = field(32, 128, soil, grass);
     let mut flora = Flora::new(&sim, spared_k(OAK, 16, 16, 20, k as usize), 100);
-    flora.step_days = 5; flora.tree_light_every = 60; flora.light_ticks = 4;
+    flora.tree_light_every = 60; flora.light_ticks = 4;
     flora.plant_tree(&mut sim, 16, 16, OAK).expect("planted");
     let mut h = Vec::new();
     for y in 0..20 {

@@ -85,17 +85,9 @@ pub const LAST_BUILD_DOY: u32 = 270;
 pub const CHECK_DOY: u32 = 196;
 /// Seed set, once a year after this day.
 pub const SEED_DOY: u32 = 260;
-/// Gross assimilate per unit of the species' (net) LUE: `NPP_X` (2) for
-/// NPP/GPP ≈ 0.5 (Waring 1998), × `LIGHT_CATCH_X`, a **labelled stand-in**
-/// for the engine's LEAVES optics: σ 6000/m at 0.3 % solid gives ~0.009 m²
-/// of one-sided leaf area per 3 g, an LMA of ~330 g/m² against ~70 for oak
-/// (Wright et al. 2004), so a gram of engine leaf catches ~1/4.7 of the
-/// light a gram of real oak leaf does. 4 is that ratio rounded down. Set it
-/// to 1 once the LEAVES row carries a real LMA.
-pub const LIGHT_CATCH_X: i64 = 4;
-/// The part of the gross factor that is NPP/GPP (water use is per unit of NPP).
+/// NPP/GPP ≈ 0.5 (Waring 1998): gross assimilate is this many times the
+/// species' (net) LUE; water use is per unit of NPP.
 pub const NPP_X: i64 = 2;
-pub const GROSS_X: i64 = NPP_X * LIGHT_CATCH_X;
 /// Maintenance respiration at 20 °C, per 100 000 of the mass a day (Ryan
 /// 1991: 0.218 g C/g N/day; leaves ~2 % N, fine roots ~1 % N, about a third
 /// of root mass fine; sapwood ~1/8 of wood N 0.15 %).
@@ -557,6 +549,14 @@ impl Tree {
     fn tissue(&self, w: &World, starts: &[[i64; 3]]) -> Vec<([i64; 3], u8)> {
         let (_, per) = self.footprint(w, starts);
         per.into_iter().flatten().filter(|&(c, k)| mass_as(w, c, k) > 0).collect()
+    }
+    /// The cell its stem stands in, on the soil.
+    fn stem_foot(&self) -> [i64; 3] { [self.base[0] as i64, self.base[1] as i64, self.base[2] as i64 + 1] }
+    /// Its cells above ground that nothing links to its stem: none, in a tree
+    /// that has grown undisturbed since its last building step.
+    pub fn loose_cells(&self, w: &World) -> usize {
+        let set: std::collections::HashSet<[i64; 3]> = self.tissue(w, &self.starts()).into_iter().map(|c| c.0).collect();
+        set.len() - joined_to(self.stem_foot(), &set).len()
     }
     /// The ground its crown covers, cells (its crown projection): the
     /// columns under its live shoots and leaf clumps (from the graph
@@ -1321,26 +1321,12 @@ pub fn water_zone(w: &World, t: &Tree, cols: &[Column], col_at: &[u32]) -> Vec<[
 /// *Ann. For. Sci.* 63:625–644: 0.4 across temperate species and soils).
 pub const DRY_SOIL_PERMILLE: i64 = 400;
 
-/// Δ/(Δ + γ), per mille, every 5 °C from −10 °C to 45 °C: the slope of the
-/// saturation vapour pressure curve (FAO-56 eq. 13) against γ = 0.0665
-/// kPa/°C (FAO-56 eq. 8 at 100 kPa).
-const SLOPE_SHARE: [i64; 12] = [254, 325, 401, 478, 553, 623, 685, 739, 785, 824, 855, 881];
-fn slope_share_permille(mc: i64) -> i64 {
-    let x = (mc + 10_000).clamp(0, 55_000);
-    let k = (x / 5_000).min(10) as usize;
-    SLOPE_SHARE[k] + (SLOPE_SHARE[k + 1] - SLOPE_SHARE[k]) * (x - k as i64 * 5_000) / 5_000
-}
-
 /// The most water the day's weather can draw from the ground a tree's crown
-/// covers, µg a day: Makkink's reference evapotranspiration, 0.65 ·
-/// Δ/(Δ + γ) · R_s / λ (de Bruin 1987) at the day's mean temperature, with
-/// λ = 2.45 MJ/kg. The light alone would ask for several times this, while
-/// `LIGHT_CATCH_X` stands in for the leaves' optics.
+/// covers, µg a day ([`crate::water::potential_ug`]).
 pub fn potential_transpiration(s: &Season, t: &Tree, doy: u32) -> i64 {
     // Crown wider than the widest root zone has no ground to draw from.
     let ground = t.crown_area_cells().min(ROOT_SPREAD_MAX * ROOT_SPREAD_MAX * 3_142 / 1_000);
-    // µg a day per cell face (1/100 m²): J/m² ÷ 100 ÷ 2.45 J/mg × 1 000 µg/mg.
-    s.global_j(doy) / 100 * 1_000 / 245 * 100 * 65 / 100 * slope_share_permille(s.air_mc(doy)) / 1_000 * ground
+    crate::water::potential_ug(s.global_j(doy), s.air_mc(doy)) * ground
 }
 
 /// Water a tree transpires over `d` days if it gets all it wants (µg), and
@@ -1349,7 +1335,7 @@ pub fn potential_transpiration(s: &Season, t: &Tree, doy: u32) -> i64 {
 /// once its soil is under [`DRY_SOIL_PERMILLE`] (`rew`, per mille).
 fn transpiration_need(s: &Season, t: &Tree, doy: u32, d: i64, rew: i64) -> (i64, i64) {
     let sp = t.species();
-    let gross = t.apar_on(s, doy) * d * sp.lue_x10 * GROSS_X / 10 * grass::f_temp(s.air_mc(doy)) / 1_000;
+    let gross = t.apar_on(s, doy) * d * sp.lue_x10 * NPP_X / 10 * grass::f_temp(s.air_mc(doy)) / 1_000;
     let need = (gross * sp.transpiration / NPP_X).min(potential_transpiration(s, t, doy) * d);
     let need = (need as i128 * rew.clamp(0, DRY_SOIL_PERMILLE) as i128 / DRY_SOIL_PERMILLE as i128) as i64;
     (need, gross.min(need * NPP_X / sp.transpiration))
@@ -1530,9 +1516,10 @@ fn make_plan(s: &Season, w: &World, t: &mut Tree, cols: &[Column], col_at: &[u32
         }
     }
     if flush || unfold || build { for &(c, k) in &tissue_before { plan.moisten.push((c, k)) } for &(c, k, _) in &plan.adds { plan.moisten.push((c, k)) } }
-    // Leaves no longer joined face to face to the stem (the twig they grew
-    // on is gone) hang on nothing: they fall as litter.
-    if any && !fall { drop_unjoined_leaves(w, t, &tissue_before, &mut plan) }
+    // Leaves and twigs no longer joined face to face to the stem (what they
+    // grew on, or a leaf between them, is gone) hang on nothing: they fall as
+    // litter.
+    if any { drop_unjoined(w, t, &tissue_before, &mut plan) }
 
     // Landing cells for litter: the ground layer under each falling cell
     // (the cell above the top soil cell), else that soil cell.
@@ -1564,37 +1551,58 @@ fn make_plan(s: &Season, w: &World, t: &mut Tree, cols: &[Column], col_at: &[u32
     plan
 }
 
-/// Leaf cells holding leaves that no chain of face-joined tissue (now, or
-/// built this step) links to the stem drop as litter; their clump
-/// positions are given up.
-fn drop_unjoined_leaves(w: &World, t: &mut Tree, tissue: &[([i64; 3], u8)], plan: &mut Plan) {
+/// The cells of `set` that chains of shared faces link to `from`.
+fn joined_to(from: [i64; 3], set: &std::collections::HashSet<[i64; 3]>) -> std::collections::HashSet<[i64; 3]> {
+    let mut joined = std::collections::HashSet::new();
+    if !set.contains(&from) { return joined }
+    let mut stack = vec![from];
+    joined.insert(from);
+    while let Some(c) = stack.pop() {
+        for d in [[1i64, 0, 0], [-1, 0, 0], [0, 1, 0], [0, -1, 0], [0, 0, 1], [0, 0, -1]] {
+            let q = add3(c, d);
+            if set.contains(&q) && joined.insert(q) { stack.push(q) }
+        }
+    }
+    joined
+}
+
+/// Leaves and wood that no chain of face-joined tissue (now, or built this
+/// step) links to the stem drop as litter. A leaf's clump position is given
+/// up; a branch whose axis hangs on nothing falls whole, with all it carries.
+fn drop_unjoined(w: &World, t: &mut Tree, tissue: &[([i64; 3], u8)], plan: &mut Plan) {
     let mut set: std::collections::HashSet<[i64; 3]> = tissue.iter().map(|x| x.0).collect();
     for a in &plan.adds { set.insert(a.0); }
     for d in &plan.drops { set.remove(&d.0); }
-    let stem = [t.base[0] as i64, t.base[1] as i64, t.base[2] as i64 + 1];
-    let mut joined = std::collections::HashSet::new();
-    if set.contains(&stem) {
-        let mut stack = vec![stem];
-        joined.insert(stem);
-        while let Some(c) = stack.pop() {
-            for d in [[1i64, 0, 0], [-1, 0, 0], [0, 1, 0], [0, -1, 0], [0, 0, 1], [0, 0, -1]] {
-                let q = add3(c, d);
-                if set.contains(&q) && joined.insert(q) { stack.push(q) }
+    let joined = joined_to(t.stem_foot(), &set);
+    let loose = |c: &[i64; 3]| set.contains(c) && !joined.contains(c);
+    let starts = t.starts();
+    // Branches first: a loose axis takes its whole subtree with it.
+    let mut falls = vec![false; t.nodes.len()];
+    if !joined.is_empty() && set.len() > joined.len() {
+        let (_, per) = t.footprint(w, &starts);
+        for i in 1..t.nodes.len() {
+            if t.nodes[i].dead() { continue }
+            let wood: Vec<[i64; 3]> = per[i].iter().filter(|x| x.1 == WOOD).map(|x| x.0).collect();
+            let axis: Vec<[i64; 3]> = (0..t.nodes[i].len as usize).map(|k| t.axis(&starts, i, k)).filter(|c| wood.contains(c) && set.contains(c)).collect();
+            falls[i] = falls[t.nodes[i].parent as usize] || (!axis.is_empty() && axis.iter().all(|c| loose(c)));
+            for &c in &wood {
+                // Only what stands there now: what was to be built isn't.
+                if (falls[i] || loose(&c)) && set.contains(&c) && mass_as(w, c, WOOD) > 0 { plan.drops.push((c, WOOD, Vec::new())) }
             }
         }
+        plan.adds.retain(|a| !loose(&a.0));
     }
-    let leafy: std::collections::HashSet<[i64; 3]> = tissue.iter().filter(|x| x.1 == LEAVES).map(|x| x.0).collect();
-    let starts = t.starts();
     let mut v = Vec::new();
     for i in 0..t.nodes.len() {
         if t.nodes[i].dead() { continue }
         v.clear();
         t.leaf_cells(&starts, i, &mut v);
         for &(c, pos) in &v {
-            if joined.contains(&c) || !leafy.contains(&c) || mass_as(w, c, LEAVES) == 0 { continue }
+            if !(falls[i] || loose(&c)) || !set.contains(&c) || mass_as(w, c, LEAVES) == 0 { continue }
             plan.drops.push((c, LEAVES, Vec::new()));
             t.nodes[i].leaf_skip |= 1 << pos;
         }
+        if falls[i] { t.nodes[i].flags |= F_DEAD; t.nodes[i].leaf_n = 0; t.nodes[i].leaf_skip = 0; t.stats.shed_branches += 1 }
     }
 }
 

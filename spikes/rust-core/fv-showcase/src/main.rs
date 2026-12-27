@@ -745,7 +745,6 @@ fn main() {
     let mut flora = Flora::new(&sim, a.seed, a.start_doy);
     flora.rot_on = a.rot;
     // WO25's advice for ~3.65 days a frame.
-    flora.step_days = 3;
     flora.light_every = 7;
     flora.tree_light_every = 30;
     flora.light_ticks = 4;

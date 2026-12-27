@@ -94,3 +94,22 @@ pub fn share(w: &World, wants: &[Vec<([usize; 3], i64)>]) -> Vec<Allot> {
         a
     }).collect()
 }
+
+/// Δ/(Δ + γ), per mille, every 5 °C from −10 °C to 45 °C: the slope of the
+/// saturation vapour pressure curve (FAO-56 eq. 13) against γ = 0.0665
+/// kPa/°C (FAO-56 eq. 8 at 100 kPa).
+const SLOPE_SHARE: [i64; 12] = [254, 325, 401, 478, 553, 623, 685, 739, 785, 824, 855, 881];
+fn slope_share_permille(mc: i64) -> i64 {
+    let x = (mc + 10_000).clamp(0, 55_000);
+    let k = (x / 5_000).min(10) as usize;
+    SLOPE_SHARE[k] + (SLOPE_SHARE[k + 1] - SLOPE_SHARE[k]) * (x - k as i64 * 5_000) / 5_000
+}
+
+/// The most water a day's weather can draw from a cell's face of ground
+/// under green plants, µg: Makkink's reference evapotranspiration, 0.65 ·
+/// Δ/(Δ + γ) · R_s / λ (de Bruin 1987), λ = 2.45 MJ/kg. The same for grass
+/// and trees: however fast they grow, the sun can't dry out more.
+pub fn potential_ug(global_j: i64, air_mc: i64) -> i64 {
+    // J/m² ÷ 100 (a cell's face is 1/100 m²) ÷ 2.45 J/mg × 1 000 µg/mg.
+    global_j / 100 * 1_000 / 245 * 100 * 65 / 100 * slope_share_permille(air_mc) / 1_000
+}

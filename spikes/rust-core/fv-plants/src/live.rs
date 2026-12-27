@@ -103,12 +103,10 @@ pub fn pulse(sim: &mut Sim, columns: &mut [Column], every: u64, tally: &mut Live
         let shoot = cell.solid_mass().0;
         let mut live = col.live.min(shoot).max(0);
         // Live tissue dying into standing dead (leaf turnover, cold,
-        // drought), as on the growth clock, booked once a sim-hour; turnover
-        // capped by the hour's new shoot growth at this pulse's light.
+        // drought), as on the growth clock, booked once a sim-hour.
         if sim.world.tick % TICKS_PER_HOUR < every {
-            let avail = grass::available_water(&sim.world, col, grass::ROOT_CELLS);
-            let pot_day = ((grown_pg(absorbed_uj, lue, ft, live, shoot, 1_000) * (TICKS_PER_HOUR * 24 / every) as i128 / 1_000_000) as i64).min(avail.max(0) / grass::TRANSPIRATION_RATIO);
-            live -= grass::dying(live, mc, None, avail <= 0, 1, (pot_day - pot_day * grass::ROOT_PERMILLE / 1_000) * live.min(full) / full.max(1)) / 24;
+            let dry = grass::available_water(&sim.world, col, grass::ROOT_CELLS) <= 0;
+            live -= grass::dying(live, mc, None, dry, 1) / 24;
         }
         // Wilting: stomata close as the live tissue's water falls below half
         // of what it holds when turgid; growth scales down to nothing.

@@ -1327,7 +1327,6 @@ fn adopt_new(r: &mut fv_rot::Rot, sim: &Sim) {
 #[cfg(feature = "plants")]
 fn new_flora(sim: &Sim) -> fv_plants::flora::Flora {
     let mut f = fv_plants::flora::Flora::new(sim, sim.world.seed, 100);
-    f.step_days = 7;
     f.light_ticks = 4;
     f
 }

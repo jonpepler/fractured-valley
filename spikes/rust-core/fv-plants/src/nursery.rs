@@ -139,7 +139,6 @@ fn grow_until(species: u8, years: u32, seed: u64, lift_day: u32) -> Grown {
     let c = n / 2;
     let mut flora = Flora::new(&sim, spared(seed, species, c, years + (lift_day > 365) as u32), PLANT_DOY);
     flora.tree_light_every = 30;
-    flora.step_days = 3;
     let before: Vec<Cell> = sim.world.cells.clone();
     flora.plant_tree(&mut sim, c, c, species).expect("the nursery has room");
     flora.grow_days(&mut sim, years * 365 + (lift_day - PLANT_DOY));

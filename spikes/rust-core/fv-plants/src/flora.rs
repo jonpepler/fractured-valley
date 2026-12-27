@@ -207,6 +207,19 @@ impl Flora {
         let on: Vec<bool> = if sim.levels.is_none() { vec![true; self.columns.len()] } else {
             self.columns.iter().map(|c| c.soil == 0 || crate::book::editable(sim, c.soil_at(0)) && crate::book::editable(sim, c.grass_at())).collect()
         };
+        // The step's rain first, on every column.
+        if weather.rain_um > 0 {
+            for i in (0..self.columns.len()).filter(|&i| on[i]) {
+                let col = self.columns[i];
+                let cells: Vec<[usize; 3]> = grass::rain_lands(&sim.world, &col, weather.rain_um * days as i64).into_iter().map(|c| c.0).collect();
+                if cells.is_empty() { continue }
+                match clock_edit(sim, &cells, 0, |w| grass::rain(w, &col, weather.rain_um * days as i64)) {
+                    Ok(b) => self.tally.vapour_out += b.flows.vapour_out as i128,
+                    Err(crate::book::Undone::Coarse) => {}
+                    Err(_) => self.tally.undone += 1,
+                }
+            }
+        }
         let mut shares = {
             let w = &sim.world;
             let mut wants: Vec<Vec<([usize; 3], i64)>> = self.columns.iter().zip(&on).map(|(c, &on)| if on { grass::water_demand(w, c, weather, Some(doy as u32), days as i64) } else { Vec::new() }).collect();

@@ -30,7 +30,7 @@ fn meadow(climate: Climate, days: u32) -> (Sim, Flora) {
     let mut sim = Sim::new(w, Sky::afternoon());
     let mut f = Flora::new(&sim, 3, 100);
     f.climate = climate;
-    f.step_days = 5; f.light_ticks = 4; f.tree_light_every = 60; f.light_every = 30;
+    f.light_ticks = 4; f.tree_light_every = 60; f.light_every = 30;
     for (x, y, s) in [(7, 7, OAK), (16, 16, BIRCH), (7, 17, HAZEL)] { f.plant_tree(&mut sim, x, y, s).expect("planted"); }
     f.grow_days(&mut sim, days);
     (sim, f)

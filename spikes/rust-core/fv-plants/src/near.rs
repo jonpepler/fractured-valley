@@ -12,14 +12,13 @@
 //! - a beam is counted on a cell only if no ground beyond the box blocks its
 //!   way to the sun (looked up once for each 40 cm of ground).
 //!
-//! **Why two boxes.** Beams enter on a grid, one to a cell of the box's top
-//! and sides, so which cells they fall on shifts with the box's size: plan A
-//! in the same valley with only clear air added round it moves nine cells in
-//! ten by up to 6–12 %. Averaging boxes of two sizes evens that out. Against
-//! the mean of 32 whole valleys with air of 32 shapes round them, 90 % of
-//! grass cells are within (March, June; 23 Dec 2026): plan A 9.1 %, 6.1 %;
-//! two boxes 6.8 %, 4.7 %, about twelve times faster
-//! (`tests/generated.rs::light_near_the_plants_beats_the_whole_valleys`).
+//! **Why three boxes.** Beams enter on a grid, one to a cell of the box's top
+//! and sides, so which cells they fall on shifts with the box's size, and in
+//! dense grass by a lot: plan A over a whole valley puts 90 % of grass cells
+//! within only 19 % (March) and 13 % (June) of the mean of many whole valleys
+//! with different clear air round them. Three boxes of different sizes even
+//! that out: 7 % both times, about seven times faster (23 Dec 2026;
+//! `tests/generated.rs::light_near_the_plants_beats_the_whole_valleys`).
 //!
 //! Left out: light scattered in from farther than the box, and the partial
 //! shade of crowns beyond it.
@@ -39,11 +38,15 @@ pub struct Shape {
     /// Clear air over the highest thing in it.
     pub air: usize,
     /// Clear air beyond the valley it holds, on each side along x and y
-    /// (tests only: it shifts where the beams enter).
+    /// (it shifts where the beams enter).
     pub pad: [usize; 2],
 }
 /// The boxes whose mean is taken.
-pub const BOXES: [Shape; 2] = [Shape { margin: 2, air: 1, pad: [0, 0] }, Shape { margin: 3, air: 2, pad: [0, 0] }];
+pub const BOXES: [Shape; 3] = [
+    Shape { margin: 2, air: 1, pad: [0, 0] },
+    Shape { margin: 2, air: 2, pad: [1, 3] },
+    Shape { margin: 2, air: 3, pad: [2, 2] },
+];
 /// Bricks below the lowest plant cell asked for that are in its box.
 const BELOW: usize = 2;
 /// Cells across a patch of ground whose way to the sun is looked up once.

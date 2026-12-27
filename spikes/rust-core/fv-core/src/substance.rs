@@ -147,7 +147,7 @@ pub struct Substance {
     /// Whether air can blow through it (grass, leaves) or only seep (wood, stone).
     pub permeable: bool,
     /// Surface area per volume of the solid's pieces, in 1/m (Rothermel's σ):
-    /// fine grass ~11 500 (3500 ft⁻¹), broad leaves ~6000, a log seen at 10 cm
+    /// fine grass ~11 500 (3500 ft⁻¹), broad leaves ~9000, a log seen at 10 cm
     /// ~60, stone ~60.
     pub surface_per_volume: i64,
     /// Composition by mass, in parts per thousand: [volatile, char-forming, mineral].
@@ -236,40 +236,38 @@ impl Stomata {
     pub const NONE: Stomata = Stomata { light_um_s: 0, dark_um_s: 0 };
     pub fn present(&self) -> bool { self.light_um_s > 0 }
 }
-/// Grass blades. FAO-56 takes a well-lit grass leaf's stomatal resistance
-/// as r_l ≈ 100 s/m, 10 mm/s per area of one side (Allen et al. 1998, Crop
-/// evapotranspiration, FAO Irrigation and Drainage Paper 56, eq. 5 and its
-/// notes; maximum leaf conductances of grasses are of the order of 5–10
-/// mm/s: Körner 1995, "Leaf diffusive conductances in the major vegetation
-/// types of the globe", in Schulze & Caldwell, Ecophysiology of
-/// Photosynthesis), and a canopy's bulk surface resistance as
-/// r_s = r_l / (½·LAI): only the upper, sunlit half of the leaves counts
-/// (eq. 5; 70 s/m for its reference grass, LAI 2.88).
+/// Grass blades, of an unfertilised meadow. In full light, with nothing
+/// holding them back, temperate perennial grassland's leaves let out 7.0 mm/s
+/// of water vapour per area of one side: 190 mmol of ozone/m²/s (LRTAP
+/// Convention, Mapping Manual ch. 3, 2017, table III.13; Hayes et al. 2021),
+/// ÷ 0.663 for water, × 0.0245 m³/mol. Three grasses are behind it, 4.1 to 9.7;
+/// none is a fescue, so it is good to about ±40 %. It was picked before any run with it, by someone who
+/// hadn't seen ours. (FAO-56's clipped, watered reference grass has 10:
+/// Allen et al. 1998, eq. 5; `tests/stomata.rs` checks the engine with that.)
 ///
 /// Per kilogram of dry grass, at a specific leaf area of ~20 m²/kg (one
-/// side; temperate pasture grasses 15–30, ryegrass ~20–25), that is
-/// 10 mm/s × ½ × 20 m² = 100 mm/s·m² of canopy conductance. The engine's
-/// blades carry less surface per kilogram than real ones, 9.2 m² (σ =
-/// 11 500/m on the dry matter's own volume, 5 g in 4 mL: a living blade's
-/// volume is mostly its water, which a cell's solid doesn't count), so the
-/// conductance per area of that surface is 100 / 9.2 ≈ 11 mm/s. The
-/// engine has no shade within a canopy, so the shaded half's closed
-/// stomata are folded into this figure, as FAO folds them into r_s. A lawn
-/// of 200 g/m² of dry grass then has r_s ≈ 50 s/m (FAO's reference, 70).
-/// Fitted: the specific leaf area was taken from that range to bring the
-/// clock-gate lawn within ±30 % of FAO-56's reference ET (fv-core's
-/// `tests/stomata.rs`); 15 m²/kg gave −32 %. In the dark about a tenth of
-/// that (night-time conductance is 5–30 % of the day's in most species:
-/// Caird, Richards & Donovan 2007, Plant Physiol. 143, 4).
-pub const GRASS_STOMATA: Stomata = Stomata { light_um_s: 11_000, dark_um_s: 1_100 };
+/// side; temperate pasture grasses 15–30, ryegrass ~20–25) and with only the
+/// upper, sunlit half of the leaves counted, as FAO-56 does, that is
+/// 7.0 mm/s × ½ × 20 m² = 70 mm/s·m² of canopy conductance. The engine's
+/// blades have 27.6 m² of whole surface a kilogram (σ = 11 500/m on 12 mL of
+/// tissue for 5 g), so the conductance per area of that surface is
+/// 70 / 27.6 ≈ 2.54 mm/s. (Change it whenever the GRASS row's porosity or σ
+/// changes, to keep the total per kilogram.) The engine has no shade within a
+/// canopy, so the shaded half's closed stomata are folded into this figure. A
+/// meadow of 200 g/m² of dry grass then has r_s ≈ 71 s/m. In the dark about a
+/// tenth of that (night-time conductance is 5–30 % of the day's in most
+/// species: Caird, Richards & Donovan 2007, Plant Physiol. 143, 4).
+pub const GRASS_STOMATA: Stomata = Stomata { light_um_s: 2_540, dark_um_s: 254 };
 /// Broad leaves: temperate deciduous trees open to about half a grass
 /// leaf's conductance, ~5 mm/s per one-sided area (r_l ≈ 200 s/m; Körner
 /// 1995, as above, gives lower maxima for woody plants than for grasses),
-/// at ~17 m²/kg one-sided against the engine's 6 m²/kg of whole surface
-/// (σ = 6 000/m, 3 g in 3 mL): 5 × ½ × 17 / 6 ≈ 7 mm/s. Approximate.
-pub const LEAF_STOMATA: Stomata = Stomata { light_um_s: 7_000, dark_um_s: 700 };
+/// at ~17 m²/kg one-sided against the engine's 22.5 m²/kg of whole surface
+/// (σ = 9 000/m, 3 g in 7.5 mL): 5 × ½ × 17 / 22.5 ≈ 1.9 mm/s. Approximate.
+pub const LEAF_STOMATA: Stomata = Stomata { light_um_s: 1_900, dark_um_s: 190 };
 
 const fn f(v: u64) -> Fraction { Fraction(v * (1 << 32) / 1000) }
+/// A fraction in parts per ten thousand, for porosities finer than per-mille.
+const fn f4(v: u64) -> Fraction { Fraction(v * (1 << 32) / 10_000) }
 
 pub const NONE: u8 = 0;
 pub const STONE: u8 = 1;
@@ -320,8 +318,20 @@ pub fn table() -> Vec<Substance> {
             hide: Hide::NONE,
         },
         Substance {
-            // Grass blades: ~0.5 kg/m² of fuel over 10 cm of height.
-            name: "grass", full_mass: per_cell(grams(5)), porosity: f(996), permeable: true, surface_per_volume: 11_500,
+            // Grass blades: ~0.5 kg/m² of fuel over 10 cm of height (5 g/L).
+            // σ = 11 500 /m (3500 ft⁻¹, fine herbaceous fuel: Rothermel
+            // 1972, USDA FS Res. Pap. INT-115), so a blade ~2/σ ≈ 0.17 mm
+            // thick. Dry blade tissue ~0.3–0.45 g/cm³ (Niinemets 1999,
+            // Ecology 80:1278; Poorter et al. 2009, New Phytol 182:565,
+            // doi:10.1111/j.1469-8137.2009.02830.x): taking ρ_dry ≈ 0.42
+            // g/cm³, the solid is 5 g / 0.42 g/cm³ ≈ 12 mL per litre, so
+            // porosity 1 − 0.012 = 0.988. Leaf mass per area
+            // LMA = ρ_dry·(2/σ) = 420 kg/m³ × 0.174 mm ≈ 73 g/m²: a little
+            // above the 30–60 g/m² Wright et al. 2004 (Nature 428:821–827,
+            // doi:10.1038/nature02403) give for grasses, against 217 g/m²
+            // at the old 0.996 (ρ ≈ 1.25 g/cm³, denser than water). The
+            // blades now show σ·(1 − porosity) = 138 m²/m³ of surface (was 46).
+            name: "grass", full_mass: per_cell(grams(5)), porosity: f4(9_880), permeable: true, surface_per_volume: 11_500,
             composition: [760, 200, 40], typical_moisture: 1_200, specific_heat: j_per_kg_k(1_700), conductivity: 150,
             volatile_chemical: kj_per_kg(15_600),
             vapour_burn: [0, 0],
@@ -331,13 +341,28 @@ pub fn table() -> Vec<Substance> {
             hide: Hide::NONE,
         },
         Substance {
-            // Leaves in a crown: ~3 kg/m³ of foliage.
-            name: "leaves", full_mass: per_cell(grams(3)), porosity: f(997), permeable: true, surface_per_volume: 6_000,
+            // Leaves in a crown: ~3 kg/m³ of foliage (3 g/L). Broad leaves
+            // 0.15–0.25 mm thick give σ ≈ 2/thickness ≈ 8 000–13 000 /m;
+            // 9 000 /m is a 0.22 mm leaf. Dry leaf tissue ~0.3–0.45 g/cm³
+            // (Niinemets 1999, Ecology 80:1278; Poorter et al. 2009, New
+            // Phytol 182:565, doi:10.1111/j.1469-8137.2009.02830.x): at
+            // ρ_dry = 0.40 g/cm³ the solid is 3 g / 0.40 g/cm³ = 7.5 mL per
+            // litre, so porosity 1 − 0.0075 = 0.9925. Leaf mass per area
+            // LMA = ρ_dry·(2/σ) = 400 kg/m³ × 0.222 mm ≈ 89 g/m², at the top
+            // of the 50–90 g/m² Wright et al. 2004 (Nature 428:821–827,
+            // doi:10.1038/nature02403) give for deciduous broadleaf. The old
+            // 0.997 and 6 000 /m meant ρ ≈ 1.0 g/cm³ and LMA ≈ 333 g/m².
+            // Surface in the crown: σ·(1 − porosity) = 67.5 m²/m³ (was 18),
+            // a one-sided leaf area density of ~34 m²/m³ per full cell.
+            name: "leaves", full_mass: per_cell(grams(3)), porosity: f4(9_925), permeable: true, surface_per_volume: 9_000,
             composition: [760, 200, 40], typical_moisture: 1_400, specific_heat: j_per_kg_k(1_700), conductivity: 150,
             volatile_chemical: kj_per_kg(15_600),
             vapour_burn: [0, 0],
             optics: Optics { albedo: [f(450), f(120), f(300), f(70)], emissivity: f(950), ionising_cm2_per_g: 60 },
-            strength: Strength { tensile_kpa: 2, compressive_kpa: 2, stiffness_mpa: 1 },
+            // A living crown's petioles and shoots, spread over the cell's face:
+            // ~30 leaves of 0.1 g in a full cell, at a guessed 5 N a stalk, is
+            // 15 kPa. [U] No measured figure yet.
+            strength: Strength { tensile_kpa: 20, compressive_kpa: 20, stiffness_mpa: 1 },
             nuclear: kj_per_kg(0), decay_per_tick: 0, penetrating: Fraction::ZERO, colour: [72, 110, 52],
             stomata: LEAF_STOMATA,
             hide: Hide::NONE,
@@ -413,7 +438,12 @@ pub fn table() -> Vec<Substance> {
             volatile_chemical: kj_per_kg(15_600),
             vapour_burn: [0, 0],
             optics: Optics { albedo: [f(400), f(420), f(300), f(190)], emissivity: f(900), ionising_cm2_per_g: 60 },
-            strength: Strength { tensile_kpa: 5, compressive_kpa: 5, stiffness_mpa: 1 },
+            // Tension: twigs still on the tree run on through the face. A full
+            // cell holds 50 g of wood against WOOD's 500 g, so a tenth of the
+            // face is wood, and it holds a tenth of WOOD's 40 MPa. A 1 g twig
+            // (~5 mm across) then bears ~800 N. Compression: a loose pile of
+            // sticks, as rubble bears (`structure::GRANULAR_KPA`).
+            strength: Strength { tensile_kpa: 4_000, compressive_kpa: 30, stiffness_mpa: 1 },
             nuclear: kj_per_kg(0), decay_per_tick: 0, penetrating: Fraction::ZERO, colour: [128, 92, 56],
             stomata: Stomata::NONE,
             hide: Hide::NONE,

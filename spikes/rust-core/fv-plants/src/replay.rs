@@ -123,21 +123,47 @@ pub fn replay_lit(w: &World, cells: &[[usize; 3]], beams: &[Beam], ticks_per_bea
         // The direct light of each part-trace read, by its weight: side
         // beams start at a fresh point of their face each trace
         // (`rad::side_sun`), so it isn't the same in every trace.
-        for s in direct_plan.iter().filter(|s| s.direct > 0) {
-            for src in sources(w, travel, crate::light::MEASURE_SUN_W_M2, Some(s.part), s.tick) { r.direct(&src, s.direct) }
+        let scale = if scatter == Scatter::Exact { 1 } else { SPREAD };
+        if scatter == Scatter::Exact {
+            for s in direct_plan.iter().filter(|s| s.direct > 0) {
+                for src in sources(w, travel, crate::light::MEASURE_SUN_W_M2, Some(s.part), s.tick, Start::Engine) { r.direct(&src, s.direct) }
+            }
+        } else {
+            // Beams from the top start at the same points in every trace.
+            for src in sources(w, travel, crate::light::MEASURE_SUN_W_M2, None, w.tick, Start::Top) { r.direct(&src, ticks as i64 * SPREAD) }
+            for m in 0..SPREAD {
+                for src in sources(w, travel, crate::light::MEASURE_SUN_W_M2, None, w.tick, Start::Sides(m)) { r.direct(&src, ticks as i64) }
+            }
         }
         // The scattered light of each part-trace read, by its weight.
         for s in plan.iter().filter(|s| s.scatter > 0) {
-            r.ws = s.scatter;
-            for src in sources(w, travel, crate::light::MEASURE_SUN_W_M2, Some(s.part), s.tick) { r.scattered(&src) }
+            r.ws = s.scatter * scale;
+            for src in sources(w, travel, crate::light::MEASURE_SUN_W_M2, Some(s.part), s.tick, Start::Engine) { r.scattered(&src) }
         }
         for (k, &j) in at.iter().enumerate() {
             if !lit(b, k) { continue }
-            out[k] = (sum[j] as i128 * b.j_per_m2 as i128 / (ticks as i128 * per_m2_tick_uj).max(1)) as i64;
+            out[k] = (sum[j] as i128 * b.j_per_m2 as i128 / (ticks as i128 * scale as i128 * per_m2_tick_uj).max(1)) as i64;
         }
         out
     };
     crate::light::beam_lanes(beams, cells.len(), one)
+}
+
+/// Points on each side face the direct light is traced from, evenly spread,
+/// unless the replay is to be exact. From the one or two random points the
+/// engine's ticks give, the quick replay was 12 to 27 % off plan A over 1,024
+/// ticks (at the 90th percentile of cells); from 16 even ones, 4 to 10 %.
+const SPREAD: i64 = 16;
+
+/// Which of the sun's beams to make, and where those on the sides start.
+#[derive(Copy, Clone, PartialEq, Eq)]
+pub enum Start {
+    /// All, the side ones from the point radiation picks that tick.
+    Engine,
+    /// Only those from the top of the box.
+    Top,
+    /// Only those from the sides, from the `m`th of an even spread of points.
+    Sides(i64),
 }
 
 /// One part-trace to walk: its part, the tick it is traced on, and the
@@ -187,7 +213,7 @@ pub struct Source { pos: [i64; 3], dir: [i64; 3], energy: [i64; 4], seed: u64 }
 /// travelling along `travel` (Q16), as radiation's steady sources make them
 /// (`sky_packets`' sun beam at every top column, `side_sun` at every open
 /// cell on the box's sunward sides); a full box with every brick awake.
-pub fn sources(w: &World, travel: [i64; 3], sun_w_m2: i64, part: Option<usize>, tick: u64) -> Vec<Source> {
+pub fn sources(w: &World, travel: [i64; 3], sun_w_m2: i64, part: Option<usize>, tick: u64, start: Start) -> Vec<Source> {
     let bands = fv_core::tables::tables().bands[SUN_K as usize];
     let mut out = Vec::new();
     let top = w.nz as i64 * ONE - 1;
@@ -196,7 +222,7 @@ pub fn sources(w: &World, travel: [i64; 3], sun_w_m2: i64, part: Option<usize>, 
     let sun_mj = (Power(sun_w_m2 * FACE_MM2 * cos_z / ONE) * TICK).0;
     let sun = bands.map(|share| Fraction(share).of(sun_mj).max(0));
     let z = w.nz - 1;
-    if sun.iter().any(|&e| e > 0) {
+    if !matches!(start, Start::Sides(_)) && sun.iter().any(|&e| e > 0) {
         for y in 0..w.ny { for x in 0..w.nx {
             if part.is_some_and(|p| rad::steady_part(x, y, z) != p) { continue }
             let mut stream = Stream(hash(w.seed, tick, (y * w.nx + x) as u64, 0x5ca));
@@ -209,7 +235,7 @@ pub fn sources(w: &World, travel: [i64; 3], sun_w_m2: i64, part: Option<usize>, 
     // Low sun through the sunward sides: every open cell on them.
     for axis in 0..2 {
         let toward = travel[axis];
-        if toward == 0 { continue }
+        if start == Start::Top || toward == 0 { continue }
         let n_axis = [w.nx, w.ny][axis];
         let edge = if toward > 0 { 0 } else { n_axis - 1 };
         let cos = toward.abs();
@@ -224,7 +250,10 @@ pub fn sources(w: &World, travel: [i64; 3], sun_w_m2: i64, part: Option<usize>, 
             // From a point on the face picked afresh each tick (`rad::side_sun`).
             let mut stream = Stream(hash(w.seed, tick, w.dense_index(x, y, z) as u64, 0x5ce + axis as u64));
             let mut pos = [x as i64 * ONE, y as i64 * ONE, z as i64 * ONE];
-            for k in 0..3 { if k != axis { pos[k] += stream.below(ONE as u64) as i64 } }
+            // Or, for the `m`th of an even spread, that point moved on by the
+            // R2 sequence's steps (1/ρ and 1/ρ², ρ the plastic number).
+            let m = if let Start::Sides(m) = start { m } else { 0 };
+            for (k, step) in (0..3).filter(|&k| k != axis).zip([49_471i64, 37_345]) { pos[k] += (stream.below(ONE as u64) as i64 + m * step) % ONE }
             pos[axis] = if toward > 0 { 1 } else { n_axis as i64 * ONE - 2 };
             out.push(Source { pos, dir: travel, energy: e, seed: stream.0 });
         }}

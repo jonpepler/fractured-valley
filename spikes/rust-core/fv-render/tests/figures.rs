@@ -62,11 +62,12 @@ fn no_figures_draws_the_campfire_as_before() {
     // blades settling on them, the signed pressure excess (bug 30) and side
     // sunbeams from a fresh point each tick, from 3000fed5b2ee5a63; and the
     // smoke's dither set against the world, not the screen (it crawled
-    // through the smoke as the camera panned), from 6db9ae78f45d10ab.
+    // through the smoke as the camera panned), from 6db9ae78f45d10ab; and
+    // blades with their real surface, from 8179258630f1b27b.
     // The reference hash was taken on Mesa's software rasteriser; other
     // GPUs round differently.
     if gpu.contains("llvmpipe") {
-        assert_eq!(format!("{:016x}", fnv(&px)), "8179258630f1b27b");
+        assert_eq!(format!("{:016x}", fnv(&px)), "042f6311868b00ab");
     } else {
         eprintln!("skipping the pixel hash on {gpu}");
     }

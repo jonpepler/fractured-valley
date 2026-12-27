@@ -79,9 +79,10 @@ fn the_current_look_draws_figures_as_before() {
     // from f0558d645112ef2b; the grass lit by the light arriving at it, not
     // the share its blades caught, from 5c8d30b4045c157b; side sunbeams
     // starting at a fresh point of their face each tick, from
-    // c2b39d5cdb113523.
+    // c2b39d5cdb113523; blades with their real surface, which catch more of
+    // the light, from bb5b8b0d1c73ecc3.
     if gpu.contains("llvmpipe") {
-        assert_eq!(format!("{:016x}", fnv(&default)), "bb5b8b0d1c73ecc3");
+        assert_eq!(format!("{:016x}", fnv(&default)), "eff976babc061c33");
     } else {
         eprintln!("skipping the pixel hash on {gpu}");
     }
@@ -171,6 +172,9 @@ fn a_roof_of_coarse_blocks_keeps_the_dusk_glow_off() {
     };
     // A slab off to one side and one overhead: both views are parts of a
     // larger world, and only the cover differs.
+    // (One frame first: `shine` counts every pixel that changed as a
+    // figure's, and a renderer's first frame can round a few differently.)
+    draw(&mut r, &with(vec![slab(200)]), Vec::new());
     let open = shine(&mut r, &with(vec![slab(200)]));
     let roofed = shine(&mut r, &with(vec![slab(0)]));
     assert!(roofed * 100 < open * 98, "open {open}, roofed {roofed}");

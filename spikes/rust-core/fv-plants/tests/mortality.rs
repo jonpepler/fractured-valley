@@ -67,7 +67,6 @@ fn growing_trees_draw_once_a_year_however_the_days_are_chunked() {
     // background mortality exactly when the draw says.
     let mut sim = flat(32, 48);
     let mut flora = Flora::new(&sim, 13, 100);
-    flora.step_days = 5;
     flora.tree_light_every = 60;
     flora.light_ticks = 4;
     for (i, s) in [OAK, BIRCH, HAZEL, HAZEL, BIRCH, HAZEL].into_iter().enumerate() {

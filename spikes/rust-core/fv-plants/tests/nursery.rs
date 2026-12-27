@@ -42,7 +42,6 @@ fn meadow(nz: usize) -> Sim {
 fn flora(sim: &Sim) -> Flora {
     let mut f = Flora::new(sim, 9, nursery::LIFT_DOY);
     f.tree_light_every = 30;
-    f.step_days = 3;
     f
 }
 
@@ -169,7 +168,6 @@ fn a_bare_birch_placed_in_march_leafs_out_in_spring() {
     let mut sim = meadow(height(&g));
     let mut f = Flora::new(&sim, 9, 80);
     f.tree_light_every = 30;
-    f.step_days = 3;
     f.transplant(&mut sim, &g, 24, 24).expect("transplanted");
     let look = |f: &Flora, sim: &Sim| { let t = &f.trees[0]; (t.leaf_mass(&sim.world), t.wood_mass(&sim.world), t.height_cells(&sim.world)) };
     let march = look(&f, &sim);

@@ -231,6 +231,42 @@ heat hi0 hi0 0 400 20
 "#);
 }
 
+/// The same fault in warm air: the scenario above now meets a winter's day,
+/// where its leaf cools below freezing as any wet leaf would and stops it
+/// (bug 11: no ice). The leaf it was cut down to, and one a quarter of its
+/// size, damp and dry, lit in the open at 15 °C. (Not 200 mg: that dips to
+/// −15 °C as it burns, bug 65.)
+#[test]
+fn lit_scraps_of_leaf_keep_to_real_temperatures() {
+    use fv_core::{cell::Cell, rad::Sky, sim::Sim, substance::*, units::*, world::World};
+    let t = celsius(15);
+    for mg in [20, 83, 87] { for damp in [0, 84] { for joules_a_tick in [50, 250] {
+        let mut w = World::new(8, 8, 16, 1, t);
+        let subs = w.subs.clone();
+        for y in 0..8 { for x in 0..8 { for z in 0..4 { w.set(x, y, z, Cell::solid_of(SOIL, 1000, 150, t, &subs)) } } }
+        let mut c = Cell::air(t, &subs);
+        c.substance = LEAVES;
+        // (Its own make-up when found: 63, 20 and 4 mg of its 87.)
+        c.solid = [Mass(mg * 1_000 * 63 / 87), Mass(mg * 1_000 * 20 / 87), Mass(mg * 1_000 * 4 / 87)];
+        c.water = Mass(mg * damp);
+        c.set_temperature(t, &subs);
+        w.set(4, 4, 6, c);
+        let mut sim = Sim::new(w, Sky::afternoon());
+        let (mut low, mut high) = (f64::MAX, f64::MIN);
+        for tick in 0..200 {
+            if tick < 6 { sim.schedule(fv_core::sim::Scheduled { tick, peer: 0, seq: 0, command: fv_core::sim::Command::Heat { x: 4, y: 4, z: 6, energy: joules(joules_a_tick) } }) }
+            sim.step();
+            let c = sim.world.get(4, 4, 6);
+            if c.substance != LEAVES || c.solid_mass().0 == 0 { break }
+            let v = c.surface_temperature(&subs).celsius_f64();
+            (low, high) = (low.min(v), high.max(v));
+        }
+        assert_eq!((sim.energy_gap(), sim.mass_gap()), (0, 0), "books");
+        eprintln!("{mg} mg, {damp} ‰ water, {joules_a_tick} J a tick: its surface from {low:.0} to {high:.0} °C");
+        assert!(low > 0.0 && high < 1_500.0, "{mg} mg of leaf, {damp} ‰ water, {joules_a_tick} J a tick: its surface ranged from {low:.0} to {high:.0} °C");
+    } } }
+}
+
 /// Engine (falling pieces): a leaf block placed in the air by a campfire
 /// falls carrying an air cell whose solid store is −72 µJ (it should be 0).
 /// Guard seed 1000280 at dc2fe0a; shrunk to 13 actions, 22 ticks.

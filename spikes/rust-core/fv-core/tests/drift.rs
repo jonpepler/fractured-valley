@@ -98,9 +98,21 @@ fn peak_ratio(sim: &Sim) -> (f64, [usize; 3], usize) {
 }
 
 /// [`peak_ratio`]'s standing gate (#55, the lead): ideal flow round a
-/// cylinder already doubles the wind at its sides and a square trunk's
-/// corners go higher, so 2.5×; the 6× jet of #36's tree-only balance fails.
-const PEAK_GATE: f64 = 2.5;
+/// cylinder already doubles the wind at its sides, and a square trunk's
+/// corners and separated flow go higher; the 6× jet of #36's tree-only
+/// balance fails. It was 2.5×; 2.75× since 24 Dec 2026 (the lead), when
+/// grass got its real blade surface, three times as much, and so three times
+/// the drag. That leaves about 10 % over the peak of today, so a flow
+/// regression of that size still fails. Beside the valley's trunk, with the
+/// old drag put back on one kind of plant at a time:
+///
+/// | Old drag on | Peak |
+/// |---|---|
+/// | nothing | 2.51× |
+/// | leaves | 2.51× |
+/// | grass | 2.48× |
+/// | both, or before the change | 2.48× |
+const PEAK_GATE: f64 = 2.75;
 
 /// The same over the coarse level's open 40 cm cells (64 open children).
 fn coarse_drift(sim: &Sim) -> (f64, f64, bool) {
