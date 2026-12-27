@@ -8,7 +8,10 @@
 //!
 //! The colours are art-directed keyframes by the sun's height, linear
 //! between them (not physics): a warm, low sun and cool shade at dawn and
-//! dusk, near-white light by day, the eye's blue by night.
+//! dusk, near-white light by day, the eye's blue by night. The sky's own
+//! colours have their own keys (`SKY_KEYS`), and greying under cloud
+//! follows how much of the daylight still comes straight from the sun
+//! (`cloudiness`).
 
 use fv_core::rad::Sky;
 use bytemuck::{Pod, Zeroable};
@@ -50,6 +53,7 @@ const KEYS: [Key; 6] = [
     // The low sun: warm light on stone, not paint; the shade only a
     // little cool, so grass and leaves stay green.
     Key { elev: 2.0, sun: 0xffcca6, shade: 0xa4aac8, zenith: 0x2a3466, horizon: 0xd88a5c, glow: 0xffa060, glow_k: 0.8, haze: 0x6a5a6a, haze_k: 0.5, haze_m: 500.0, mist: 0.1 },
+    // (Its sky colours only end the warm sky's key, `sky_keys`.)
     Key { elev: 10.0, sun: 0xffdec4, shade: 0xb4bad6, zenith: 0x3c5a8c, horizon: 0xe0b088, glow: 0xffc890, glow_k: 0.5, haze: 0x8a8088, haze_k: 0.45, haze_m: 900.0, mist: 0.04 },
     Key { elev: 30.0, sun: 0xfff2e2, shade: 0xccd6f0, zenith: 0x5480b0, horizon: 0xa8c4d4, glow: 0x000000, glow_k: 0.0, haze: 0xa8bccc, haze_k: 0.4, haze_m: 2000.0, mist: 0.0 },
     Key { elev: 90.0, sun: 0xfffaf2, shade: 0xd8e2f8, zenith: 0x4a7cb0, horizon: 0xb0cede, glow: 0x000000, glow_k: 0.0, haze: 0xb0c8d8, haze_k: 0.4, haze_m: 3000.0, mist: 0.0 },
@@ -70,10 +74,59 @@ const LIFT_FROM_LOG10: f32 = -2.5;
 const ADAPT_KEY: f32 = 0.2;
 const ADAPT_MIN_CURVE: f32 = 0.2;
 /// Overcast: the sky's grey (zenith, horizon), and how much of the
-/// keyframes' colour is left under cloud.
+/// keyframes' colour is left under cloud. (Measured overcast skies are
+/// close to neutral, a little bluish, never warm: Lee and Hernández-Andrés,
+/// "Colors of the daytime overcast sky", Applied Optics 44(27), 2005.)
 const CLOUD_TOP: u32 = 0x3a4252;
 const CLOUD_LOW: u32 = 0x6a7080;
 const CLOUD_COLOUR: f32 = 0.3;
+/// The cloud cover (0 … 1, as `cloudiness` reads it) at which the sky
+/// starts to grey, and from which it is the overcast grey. A clear day's
+/// light reads as up to about a quarter cloud (`Sky::afternoon`, 0.25).
+const GREY_FROM: f32 = 0.27;
+const GREY_FULL: f32 = 0.78;
+
+/// The sky's own colours by the sun's height, clear (sRGB as it should
+/// show): zenith, horizon, the glow round the sun and its strength, and
+/// the haze's colour. Placed by what is seen in clear skies: the warm
+/// "golden hour" sky with the sun below about +6° (photographers' rule,
+/// down to −4°), the purple light of twilight strongest with the sun 3–4°
+/// down and gone by −6° (WMO International Cloud Atlas, "Purple light";
+/// Lee and Hernández-Andrés, "Measuring and modeling twilight's purple
+/// light", Applied Optics 42(3), 2003), and a plain blue sky, no warmth
+/// left at the horizon, once the sun is well clear of the haze, here from
+/// 13°. The warm key is held to 8.5° (not 6°) so the dusk look the owner
+/// chose for figures' backs at 8.5° (figure_look.rs) keeps its colour.
+struct SkyKey { elev: f32, zenith: [f32; 3], horizon: [f32; 3], glow: [f32; 3], glow_k: f32, haze: [f32; 3] }
+
+fn sky_key(elev: f32, zenith: u32, horizon: u32, glow: u32, glow_k: f32, haze: u32) -> SkyKey {
+    SkyKey { elev, zenith: shown_as(zenith), horizon: shown_as(horizon), glow: shown_as(glow), glow_k, haze: shown_as(haze) }
+}
+
+fn sky_keys() -> [SkyKey; 7] {
+    let key = |k: &Key| sky_key(k.elev, k.zenith, k.horizon, k.glow, k.glow_k, k.haze);
+    // The low warm sky: 2° (sunset's orange-rose) to 8.5°, where it is
+    // as it was three-quarters of the way to the old 10° key's peach.
+    let (low, peach) = (key(&KEYS[2]), key(&KEYS[3]));
+    let t = (8.5 - low.elev) / (peach.elev - low.elev);
+    let warm = SkyKey { elev: 8.5, zenith: mix(low.zenith, peach.zenith, t), horizon: mix(low.horizon, peach.horizon, t), glow: mix(low.glow, peach.glow, t), glow_k: low.glow_k + (peach.glow_k - low.glow_k) * t, haze: mix(low.haze, peach.haze, t) };
+    [key(&KEYS[0]), key(&KEYS[1]), low, warm, sky_key(13.0, 0x4a6e9e, 0xa0bccc, 0x000000, 0.0, 0x98acbc), key(&KEYS[4]), key(&KEYS[5])]
+}
+
+/// How cloudy a daylit sky is, 0 (clear) … 1 (overcast), read from how much
+/// of its light still comes straight from the sun: the beam (on a face
+/// square to it) over the skylight. Under the game's clear sky that is
+/// 1000·sin(h)^0.6 over 60·√sin(h) (fv-showcase `weather::sky_at`, fv-wasm
+/// tests/sky.rs), about 16 at any height; cloud c cuts the beam by 1 − 0.9c
+/// and lifts the skylight by 1 + 7c/3, which is undone here. None when
+/// there is no beam to read (twilight, night, or a sky given with no sun).
+fn cloudiness(sky: &Sky, elev: f32) -> Option<f32> {
+    if sky.sun_w_m2 <= 0 || sky.sky_w_m2 <= 0 || elev <= 0.0 { return None }
+    let up = elev.to_radians().sin().max(1e-3);
+    let q = (sky.sun_w_m2 as f32 / sky.sky_w_m2 as f32) / (1000.0 / 60.0 * up.powf(0.1));
+    Some(((1.0 - q) / (0.9 + 7.0 / 3.0 * q)).clamp(0.0, 1.0))
+}
+fn smoothstep(a: f32, b: f32, x: f32) -> f32 { let t = ((x - a) / (b - a)).clamp(0.0, 1.0); t * t * (3.0 - 2.0 * t) }
 /// Metres per cell.
 const CELL_M: f32 = 0.1;
 
@@ -146,21 +199,31 @@ pub(crate) fn look(sky: &Sky, centre: [i32; 3], floor_z: Option<i32>, exposure: 
     let m = |x: u32, y: u32, f: fn(u32) -> [f32; 3]| mix(f(x), f(y), t);
     let s = |x: f32, y: f32| x + (y - x) * t;
     let (mut key, mut amb) = (unit(m(a.sun, b.sun, lin)), unit(m(a.shade, b.shade, lin)));
-    let (mut top, mut low) = (m(a.zenith, b.zenith, shown_as), m(a.horizon, b.horizon, shown_as));
-    let mut glow_k = s(a.glow_k, b.glow_k);
-    let mut haze = m(a.haze, b.haze, shown_as);
+    let sk = sky_keys();
+    let j = sk.iter().rposition(|k| k.elev <= elev).unwrap_or(0).min(sk.len() - 2);
+    let (p, q) = (&sk[j], &sk[j + 1]);
+    let u = ((elev - p.elev) / (q.elev - p.elev)).clamp(0.0, 1.0);
+    let (mut top, mut low) = (mix(p.zenith, q.zenith, u), mix(p.horizon, q.horizon, u));
+    let glow = mix(p.glow, q.glow, u);
+    let mut glow_k = p.glow_k + (q.glow_k - p.glow_k) * u;
+    let mut haze = mix(p.haze, q.haze, u);
     let mut haze_m = s(a.haze_m, b.haze_m);
-    // Under cloud: no sun's colour of its own, a grey sky, thicker air.
-    if !sky.clear {
+    // Under cloud: no sun's colour of its own, a grey sky, thicker air;
+    // greying smoothly with the cover, the overcast grey from about three
+    // quarters (an overcast flag is overcast).
+    let w = if sky.clear { cloudiness(sky, elev).map_or(0.0, |c| smoothstep(GREY_FROM, GREY_FULL, c)) } else { 1.0 };
+    if w > 0.0 {
         let grey = |c: [f32; 3]| mix([1.0; 3], c, CLOUD_COLOUR);
-        amb = unit(grey(amb));
-        key = amb;
+        let dull = unit(grey(amb));
+        amb = unit(mix(amb, dull, w));
+        key = unit(mix(key, dull, w));
         let dim = (sky.sky_w_m2 as f32 / 120.0).clamp(0.15, 1.0);
-        top = shown_as(CLOUD_TOP).map(|c| c * dim);
-        low = shown_as(CLOUD_LOW).map(|c| c * dim);
-        haze = mix(low, top, 0.3);
-        glow_k = 0.0;
-        haze_m *= 0.4;
+        let (ctop, clow) = (shown_as(CLOUD_TOP).map(|c| c * dim), shown_as(CLOUD_LOW).map(|c| c * dim));
+        top = mix(top, ctop, w);
+        low = mix(low, clow, w);
+        haze = mix(haze, mix(clow, ctop, 0.3), w);
+        glow_k *= 1.0 - w;
+        haze_m *= 1.0 - 0.6 * w;
     }
     // The sun's place across the screen: world (x, y) shows at 2(x − y),
     // and the sun lies opposite the way its light travels.
@@ -184,7 +247,7 @@ pub(crate) fn look(sky: &Sky, centre: [i32; 3], floor_z: Option<i32>, exposure: 
         amb: v4(amb, 0.55 * sky.sky_w_m2.max(0) as f32),
         sky_top: v4(top, sun_x),
         sky_low: v4(low, glow_k),
-        glow: v4(m(a.glow, b.glow, shown_as), if sky.clear { s(a.mist, b.mist) } else { 0.0 }),
+        glow: v4(glow, if sky.clear { s(a.mist, b.mist) * (1.0 - w) } else { 0.0 }),
         haze: v4(haze, s(a.haze_k, b.haze_k)),
         // The mist lies on the lowest ground, half a metre thick.
         hazep: [key_depth, per_key, floor_z.unwrap_or(centre[2]) as f32, 0.5 / CELL_M],
@@ -233,6 +296,81 @@ mod tests {
         assert_eq!(sun_elevation(&Sky { sky_w_m2: 150, clear: false, ..Sky::NIGHT }), 90.0);
         // A sun given below the horizon is used as given.
         assert!((sun_elevation(&Sky { sky_w_m2: 2, sun_dir: [0, 65_536, 1_144], ..Sky::NIGHT }) + 1.0).abs() < 0.05);
+    }
+
+    /// Hue (degrees) and saturation (HSV) of a colour.
+    fn hue_sat(c: [f32; 3]) -> (f32, f32) {
+        let (mx, mn) = (c[0].max(c[1]).max(c[2]), c[0].min(c[1]).min(c[2]));
+        let d = (mx - mn).max(1e-9);
+        let h = if mx == c[0] { 60.0 * ((c[1] - c[2]) / d).rem_euclid(6.0) } else if mx == c[1] { 60.0 * ((c[2] - c[0]) / d + 2.0) } else { 60.0 * ((c[0] - c[1]) / d + 4.0) };
+        (h, if mx > 0.0 { (mx - mn) / mx } else { 0.0 })
+    }
+
+    /// A day sky with the sun `elev` degrees up under cloud cover `c`, as
+    /// fv-showcase's `weather::sky_at` makes it.
+    fn day(elev: f64, c: f64) -> Sky {
+        let (u, h) = (elev.to_radians().sin(), elev.to_radians().cos());
+        let sun = 1000.0 * u.powf(0.6) * (1.0 - 0.9 * c);
+        let sky = (60.0 + 140.0 * c) * u.sqrt();
+        Sky { sun_w_m2: sun as i64, sun_dir: [0.6 * h, 0.8 * h, -u].map(|v| (v * 65_536.0) as i64), sky_w_m2: sky as i64, clear: c < 0.85, ..Sky::NIGHT }
+    }
+
+    #[test]
+    fn cloud_is_read_back_from_the_light() {
+        for (e, c) in [(15.0, 0.0), (15.0, 0.4), (15.0, 0.75), (15.0, 0.835), (40.0, 0.5), (5.0, 0.3)] {
+            let got = cloudiness(&day(e, c), sun_elevation(&day(e, c))).unwrap();
+            assert!((got - c as f32).abs() < 0.06, "sun {e}°, cloud {c}: read {got:.3}");
+        }
+        assert!(cloudiness(&Sky::afternoon(), 41.0).unwrap() < GREY_FROM);
+        assert_eq!(cloudiness(&Sky { sky_w_m2: 2, ..Sky::NIGHT }, -1.0), None);
+    }
+
+    /// December's noon, the sun 15° up: blue when clear, grey (the
+    /// overcast's own blue-grey, nothing pink) at 75 % cloud or more.
+    #[test]
+    fn a_winter_noon_is_blue_when_clear_and_grey_under_cloud() {
+        let lk = |c: f64| look(&day(15.0, c), [0; 3], None, 1.0, 0.6, None);
+        let clear = lk(0.0);
+        for (name, col) in [("zenith", clear.sky_top()), ("horizon", clear.low_sky())] {
+            let (h, s) = hue_sat(col);
+            assert!((190.0..=230.0).contains(&h) && s > 0.25, "clear {name}: hue {h:.0}°, saturation {s:.2}");
+        }
+        assert_eq!(clear.sky_low[3], 0.0, "no sunset glow at 15°");
+        let overcast = hue_sat(shown_as(CLOUD_LOW)).1;
+        let mut last = hue_sat(clear.low_sky()).1;
+        for c in [0.2, 0.4, 0.6, 0.75, 0.835, 0.92] {
+            let l = lk(c);
+            let (h, s) = hue_sat(l.low_sky());
+            assert!(s <= last + 1e-4, "saturation falls with cloud: {s:.3} at {c}, {last:.3} before");
+            last = s;
+            if c >= 0.75 {
+                assert!((s - overcast).abs() < 0.03 && (190.0..=240.0).contains(&h), "{c} cloud: horizon hue {h:.0}°, saturation {s:.3} (overcast {overcast:.3})");
+                let (zh, zs) = hue_sat(l.sky_top());
+                assert!((190.0..=240.0).contains(&zh) && zs < 0.45, "{c} cloud: zenith hue {zh:.0}°, saturation {zs:.3}");
+                assert!(l.sky_low[3] < 0.01, "no glow under cloud");
+            }
+        }
+        assert!(hue_sat(lk(0.4).low_sky()).1 > overcast + 0.05, "40 % cloud is not yet overcast");
+    }
+
+    /// The clear dusk, sun 8° down to −2°, as before: the low sky rose,
+    /// reddening as the sun sinks, under a deepening purple-blue zenith;
+    /// past −2° the rose goes to the twilight's purple (−4°). (Hues are of
+    /// the colours before the tone curve, where orange reads near 10°.)
+    #[test]
+    fn the_clear_dusk_goes_rose_then_purple_blue() {
+        let sky = |e: f64| { let (u, h) = (e.to_radians().sin(), e.to_radians().cos()); Sky { sun_w_m2: if e > 0.0 { 200 } else { 0 }, sun_dir: [0.6 * h, 0.8 * h, -u].map(|v| (v * 65_536.0) as i64), sky_w_m2: 15, ..Sky::NIGHT } };
+        let at = |e: f64| look(&sky(e), [0; 3], None, 1.0, 0.6, None);
+        let mut last = (f32::MAX, f32::MAX);
+        for e in [8.0, 6.0, 4.0, 2.0, 1.0, 0.0, -1.0, -2.0] {
+            let l = at(e);
+            let ((h, s), (zh, zs), top) = (hue_sat(l.low_sky()), hue_sat(l.sky_top()), luma(l.sky_top()));
+            assert!(h < 15.0 && h < last.0 && s > 0.65, "{e}°: low sky hue {h:.1}°, saturation {s:.2}");
+            assert!((220.0..=240.0).contains(&zh) && zs > 0.6 && top <= last.1, "{e}°: zenith hue {zh:.0}°, saturation {zs:.2}");
+            last = (h, top);
+        }
+        let (h, _) = hue_sat(at(-4.0).low_sky());
+        assert!((300.0..360.0).contains(&h), "−4°: low sky hue {h:.0}°");
     }
 
     #[test]
