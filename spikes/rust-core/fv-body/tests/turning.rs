@@ -445,14 +445,15 @@ fn a_man_stops_as_athletes_do() {
 #[test]
 fn it_turns_to_what_it_goes_for() {
     let top = 1; // the ground's top row, dm
-    let cell = |x: i64, z: i64| [x * common::S as i64, 100 * common::S as i64, z * common::S as i64];
+    // (Its cell nearest to somebody standing past it: they only just reach.)
+    let cell = |x: i64, z: i64| [(x + 1) * common::S as i64 - 1, 100 * common::S as i64, (z + 1) * common::S as i64 - 1];
     for (what, build, act, bad) in [
         ("a man reaching", Build::MAN, Act::Take { cell: cell(96, top), hand: 0 }, Act::Take { cell: cell(60, top), hand: 0 }),
         ("a man drinking", Build::MAN, Act::Drink { cell: cell(96, top), mass: 200_000_000 }, Act::Drink { cell: cell(95, top), mass: 1 }),
-        ("a man climbing", Build::MAN, Act::ClimbTo { goal: [94 * DM, 100 * DM, 14 * DM] }, Act::ClimbTo { goal: [230 * DM, 100 * DM, 14 * DM] }),
+        ("a man climbing", Build::MAN, Act::ClimbTo { goal: [94 * DM, 100 * DM, 14 * DM] }, Act::ClimbTo { goal: [125 * DM, 100 * DM, 14 * DM] }),
         ("a fox pouncing", Build::FOX, Act::Pounce { target: [88 * DM, 100 * DM, 2 * DM] }, Act::Take { cell: cell(60, top), hand: 0 }),
     ] {
-        let mut sim = field(1_000 / 4);
+        let mut sim = field(128);
         match act {
             Act::Drink { .. } => { let c = Cell::puddle(CELL / 1000, celsius(8), &sim.world.subs); common::set(&mut sim.world, 96, 100, top as usize, c) }
             Act::ClimbTo { .. } => { let c = Cell::solid_of(STONE, 1000, 2, celsius(15), &sim.world.subs); for z in 2..14 { for y in 80..120 { for x in 80..97 { common::set(&mut sim.world, x, y, z, c) } } } }
@@ -509,9 +510,9 @@ fn it_turns_to_what_it_goes_for() {
 #[test]
 fn a_turn_on_the_spot_can_be_cut_short() {
     let c = common::S as i64;
-    let take = Act::Take { cell: [96 * c, 100 * c, c], hand: 0 };
+    let take = Act::Take { cell: [97 * c - 1, 100 * c, 2 * c - 1], hand: 0 };
     for case in 0..3 {
-        let mut sim = field(1_000 / 4);
+        let mut sim = field(128);
         let mut bodies = at(Build::MAN, 100, 100);
         let mut out = Vec::new();
         assert_eq!(bodies.act(1, take.clone(), &mut sim), None);
@@ -541,9 +542,9 @@ fn a_turn_on_the_spot_can_be_cut_short() {
 #[test]
 fn a_turn_that_comes_to_nothing_says_so_once() {
     let c = common::S as i64;
-    let take = Act::Take { cell: [96 * c, 100 * c, c], hand: 0 };
+    let take = Act::Take { cell: [97 * c - 1, 100 * c, 2 * c - 1], hand: 0 };
     let run = |sim: &mut Sim, bodies: &mut Bodies, n: u32| -> Vec<Outcome> { (0..n).flat_map(|_| { sim.world.tick += 1; bodies.step(sim).into_iter().map(|o| o.1).collect::<Vec<_>>() }).collect() };
-    let new = |build| (field(1_000 / 4), at(build, 100, 100));
+    let new = |build| (field(128), at(build, 100, 100));
 
     // With nothing left to turn on it stops there, where it once tried for ever.
     let (mut sim, mut bodies) = new(Build::FOX);
