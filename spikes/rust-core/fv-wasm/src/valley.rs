@@ -1581,7 +1581,7 @@ pub fn seam_check_under(metres: u32, ticks: u64, sky: Option<Sky>) -> Vec<(Strin
 /// The valley [`seam_check_under`] looks at.
 pub fn seam_valley(metres: u32, ticks: u64, sky: Option<Sky>) -> (Sim, Valley) {
     use fv_core::sim::Scheduled;
-    let (mut sim, mut v) = build(metres, 7);
+    let (mut sim, v) = build(metres, 7);
     if let Some(s) = sky { sim.sky = s }
     let n = v.nb;
     let (x, y) = (n[0] * 4, n[1] * 4);

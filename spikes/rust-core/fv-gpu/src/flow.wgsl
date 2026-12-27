@@ -214,7 +214,7 @@ fn flow_gather(@builtin(global_invocation_id) id: vec3<u32>) {
     faces[o_open() + i] = mask;
     // (flow::layer: as if 10 cm deep; at most 16 bits a layer.)
     leaf = min(leaf, vec2<u32>(0xffffu)) * u32(C_CELL_MM) / 100u;
-    faces[o_leaf() + i] = leaf.x | leaf.y << 16u;
+    faces[o_leaf() + i] = leaf.x | (leaf.y << 16u);
     fput(o_over() + 2u * i, over);
     fput(o_drag() + 2u * i, divi(dr, 8));
 }
