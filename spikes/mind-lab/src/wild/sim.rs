@@ -164,6 +164,11 @@ pub struct Setup { pub cfg: S5Config, pub sight: bool, pub model: bool, pub brid
     /// isn't dropped by tiredness, and a mind that can do nothing sleeps. Sim tag `0xda` (only
     /// when on; no state).
     pub harmwalk: bool,
+    /// `seenwater` (`mind::Config::seen_water`): water seen inside a known place is remembered as
+    /// a thing of its own. Hashed under `0x0147` when on.
+    pub seenwater: bool,
+    /// `seenfood` (`mind::Config::seen_food`): the same for food. Hashed under `0x0149` when on.
+    pub seenfood: bool,
     /// Founders' knowledge (`foundwater`, foraging design step 0b): a founder's water, seen on the
     /// way in, is remembered in its own cell (the 290 m cell's width the only error), not up to
     /// `pacing` (2) cells off on each axis, as stage 5's scattered landmarks are. People choose a camp
@@ -245,7 +250,7 @@ impl Setup {
     pub fn of(mode: &str) -> Setup {
         let mut y = YearSetup::new(0, 1);
         y.apply_mode(mode);
-        let mut s = Setup { cfg: y.cfg, sight: y.sight, model: y.model, bridge: BridgeCfg::default(), map: world::MAP, vcap: 10, per: None, wanderers: None, sw: world::Switches::default(), desperate: false, nostudy: false, rest: false, empty: false, judge: false, dark: false, rest2: false, fedsplit: false, rest3: false, cap: 0, know: Know::default(), bfire: false, bfasting: false, fast2: false, fast_from: FAST_FROM, fast3: false, mix: false, fast4: false, seen2: false, search2: false, want2: false, found2: false, maphold: false, walkonce: false, approachown: false, walkcell: false, pcap: 0, emptyfade: false, harmwalk: false, efx2: false, efhalf: false, sightempty: false, foundwater: false };
+        let mut s = Setup { cfg: y.cfg, sight: y.sight, model: y.model, bridge: BridgeCfg::default(), map: world::MAP, vcap: 10, per: None, wanderers: None, sw: world::Switches::default(), desperate: false, nostudy: false, rest: false, empty: false, judge: false, dark: false, rest2: false, fedsplit: false, rest3: false, cap: 0, know: Know::default(), bfire: false, bfasting: false, fast2: false, fast_from: FAST_FROM, fast3: false, mix: false, fast4: false, seen2: false, search2: false, want2: false, found2: false, maphold: false, walkonce: false, approachown: false, walkcell: false, pcap: 0, emptyfade: false, harmwalk: false, seenwater: false, seenfood: false, efx2: false, efhalf: false, sightempty: false, foundwater: false };
         for part in mode.split('+') {
             let num = |p: &str| p[1..].parse::<usize>().ok();
             match part {
@@ -390,6 +395,8 @@ impl Setup {
                 "kidgut" => s.sw.kidgut = true,
                 "emptyfade" => s.emptyfade = true,
                 "harmwalk" => s.harmwalk = true,
+                "seenwater" => s.seenwater = true,
+                "seenfood" => s.seenfood = true,
                 "foundwater" => s.foundwater = true,
                 "efx2" => s.efx2 = true,
                 "efhalf" => s.efhalf = true,
@@ -1415,6 +1422,8 @@ let mut sim = Sim { spec: spec.clone(), setup: s, w, folk, meas, home, cost: Cos
         // 0xe2. 0xd0-0xd4 are provisioning's, 0xd6-0xd9 the long sims', 0xdf night fades'.)
         if self.setup.emptyfade { 0xd5u8.hash(&mut h); }
         if self.setup.harmwalk { 0xdau8.hash(&mut h); }
+        if self.setup.seenwater { 0x0147u16.hash(&mut h); }
+        if self.setup.seenfood { 0x0149u16.hash(&mut h); }
         if self.setup.efx2 { 0xddu8.hash(&mut h); }
         if self.setup.efhalf { 0xe2u8.hash(&mut h); }
         // (Founders' knowledge, `foundwater`, 0xf0.)
@@ -1980,6 +1989,8 @@ fn found(w: &World, s: &Setup, seed: u64, i: usize, uid: usize, home: &[u8], sta
     p.m.cfg.desperate_rest = s.rest;
     p.m.cfg.empty_fade = s.ef_seed();
     p.m.cfg.harm_walk = s.harmwalk;
+    p.m.cfg.seen_water = s.seenwater;
+    p.m.cfg.seen_food = s.seenfood;
     p.m.cfg.sight_empty = s.sightempty;
     p.m.cfg.empty_memory = s.empty;
     p.m.cfg.judge_by_sight = s.judge;

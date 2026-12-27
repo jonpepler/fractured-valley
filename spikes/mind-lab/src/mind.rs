@@ -562,6 +562,22 @@ pub struct Config {
     /// need, however doubted its sources. Off: as before. Not saved in `Config` (set from the
     /// spec); hashed as `0xef` when on.
     pub sight_empty: bool,
+    /// Seen water remembered (store `research/mind-lab/runs/water-choice/missing-water.md`): a
+    /// thing of a kind that answers the first need (water, for people: `people::species`), seen inside a place I
+    /// know and not yet one of my things, becomes one: a thing of mine at that place, as founding
+    /// and being told make them. Without it, water found on a walk is only the place's
+    /// expectation, and a thirsty mind walks to the place's centre and stands, short of the water.
+    /// Hashed under `0x0146` when on.
+    pub seen_water: bool,
+    /// Seen food remembered: as `seen_water`, for kinds that answer the second need (food, for
+    /// people: berries, leaves and meat are all `Berry` to a mind). Hashed under `0x0148` when on.
+    pub seen_food: bool,
+    /// No fading past the lethal limit's start (WO26, store `wip/wildlife-pause-25dec/
+    /// starving-hares-asleep.md`): `faded` leaves a need over 1000 as it is. Without it, near
+    /// starving on thin grass, where eating never lowers hunger, the need fades to nothing after
+    /// `NOGAIN_TICKS` and the animal sleeps through its last hours. Only matters with
+    /// `sleep_debt` (animals; people don't run it). Hashed under `0x014a` when on.
+    pub starving_no_fade: bool,
 }
 /// `Config::forage`: the numbers of the mind's expected rate, set per species by the layer.
 /// - `span` (ticks): the running mean's span: what it has been getting over that long, the
@@ -631,12 +647,15 @@ impl std::hash::Hash for Config {
         if self.harm_walk { 0xdau8.hash(h); }
         if self.food_by_edible { 0xe3u8.hash(h); }
         if self.sight_empty { 0xefu8.hash(h); }
+        if self.seen_water { 0x0146u16.hash(h); }
+        if self.seen_food { 0x0148u16.hash(h); }
+        if self.starving_no_fade { 0x014au16.hash(h); }
     }
 }
 /// Round 2 (9.6): the village's bug fix (`expect_at_edge`) is the default, and its model fixes
 /// (`food_contingent`, `felt_without_sources`, `habituate`) are the default provisionally.
 impl Default for Config { fn default() -> Self { Config { sleep_keep: 8, overlay_steps_of_4: false, stochastic_learning: true, own_fade: [0; lt::COUNT], comfort_gate: true, walk_cost: WALK_COST, hold_goal: true, focus: true, flee_from_all: false, prune_places: false, expect_at_edge: true, food_contingent: true, felt_without_sources: true, habituate: true,
-    needs_in_choice: false, courage_spread: true, novelty_keep: true, dormancy: true, protect_social: true, think_v2: think_v2_default(), integrate_window: true, sight_options: false, desperate: false, desperate_rest: false, empty_memory: false, judge_by_sight: false, dark_no_evidence: false, exhausted_sleeps: false, lethal_wakes: false, absence_by_sight: false, search_near: false, search_wanted: false, harm1: false, harm2: false, place_cap: 0, place_cap_hard: false, map_hold: false, walk_once: false, approach_own: false, own_cell: false, sleep_pace: None, rest_here: false, sleep_debt: false, stand_choice: false, forage: None, night_fade: None, empty_fade: None, harm_walk: false, food_by_edible: false, sight_empty: false } } }
+    needs_in_choice: false, courage_spread: true, novelty_keep: true, dormancy: true, protect_social: true, think_v2: think_v2_default(), integrate_window: true, sight_options: false, desperate: false, desperate_rest: false, empty_memory: false, judge_by_sight: false, dark_no_evidence: false, exhausted_sleeps: false, lethal_wakes: false, absence_by_sight: false, search_near: false, search_wanted: false, harm1: false, harm2: false, place_cap: 0, place_cap_hard: false, map_hold: false, walk_once: false, approach_own: false, own_cell: false, sleep_pace: None, rest_here: false, sleep_debt: false, stand_choice: false, forage: None, night_fade: None, empty_fade: None, harm_walk: false, food_by_edible: false, sight_empty: false, seen_water: false, seen_food: false, starving_no_fade: false } } }
 impl Config {
     /// Round 1's rules (stage 5's village settings off, choice-time gating, stage 3's courage, the
     /// fixed sleep share, no dormancy, feelings consolidated): an ablation for comparisons.
@@ -1653,6 +1672,7 @@ impl<S: Store> Mind<S> {
     /// grazed for hours with hunger level stopped eating, and starved). Off: the need itself.
     pub fn faded(&self, need: i32) -> i32 {
         if !self.cfg.sleep_debt || self.eat_nogain == 0 || !self.rest_offered() { return need; }
+        if self.cfg.starving_no_fade && need > 1000 { return need; }
         let keep = (1000 - self.eat_nogain.min(NOGAIN_TICKS) as i64 * 1000 / NOGAIN_TICKS as i64).max(0);
         (need as i64 * keep / 1000) as i32
     }
@@ -1838,6 +1858,30 @@ impl<S: Store> Mind<S> {
 
     /// Learn a new place at a cell: take a spare slot (or forget the learnt place that matters
     /// least), anchor it there, and link it by real distance to every place already known.
+    /// `Config::seen_water`: each thing in sight of a kind that answers the first need (water, for people), inside a
+    /// learnt place, that no thing of mine of its kind already stands for (`recognise`'s rule: one
+    /// within the place radius), becomes a thing of mine anchored where it is seen, linked to its
+    /// kind and to the place as founding links them (`sim::add_far`).
+    fn remember_seen_water(&mut self, s: &Sense) {
+        let wants: Vec<u32> = [(self.cfg.seen_water, self.roles.food), (self.cfg.seen_food, self.roles.food2)].into_iter().filter(|&(on, w)| on && w != u32::MAX).map(|x| x.1).collect();
+        if wants.is_empty() { return; }
+        let r2 = self.geo.place_radius * self.geo.place_radius;
+        let places = self.learnt_places();
+        for e in &s.seen {
+            let k = e.kind as usize;
+            if e.id == 0 || !self.kinds[k].landmark || !wants.iter().any(|&w| self.answers(k, w)) { continue; }
+            if self.entity_nodes.iter().any(|&(id, _)| id == e.id) { continue; }
+            let mine = self.entity_nodes.iter().enumerate().any(|(j, &(_, n))| self.entity_kinds[j] == e.kind && self.store.anchor_xy(n).is_some_and(|(ax, ay)| d2(e.x, e.y, ax, ay) <= r2));
+            if mine { continue; }
+            let Some(pi) = Self::place_in(&places, self.geo.place_radius, e.x, e.y) else { continue };
+            let pn = self.place_nodes[pi];
+            let concept = self.concept(e.kind);
+            let node = self.store.add_node("water seen", 200, tag::FOOD, Some(Anchor::Entity { id: e.id, x: e.x as i16, y: e.y as i16 }), self.who);
+            for (a, b, ty, wt) in [(node, concept, lt::KIND, 700), (concept, node, lt::ASSOC, 600), (node, pn, lt::AT, 800), (pn, node, lt::HOLDS, 700)] { self.store.add_link(a, b, ty, wt, 0); }
+            self.entity_nodes.push((e.id, node)); self.entity_kinds.push(e.kind);
+        }
+    }
+
     pub fn learn_place(&mut self, x: i32, y: i32) -> Option<usize> {
         let n0 = self.place_nodes.len() - self.spare_places;
         let pi = match (n0..self.place_nodes.len()).find(|&pi| !self.place_learnt(pi)) {
@@ -2579,6 +2623,8 @@ impl<S: Store> Mind<S> {
                 }
             }
         }
+        // (`Config::seen_water`: water seen inside a place I know becomes a thing of mine there.)
+        if self.learn && (self.cfg.seen_water || self.cfg.seen_food) { self.remember_seen_water(s); }
         // A species that grows place nodes may have just added one.
         st.ensure(self.store.len());
         let percepts = self.perceive(s);

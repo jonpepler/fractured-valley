@@ -9,7 +9,8 @@
 //! (about 68 % and 95 % if honest), and, of the hours a mind says it is within a cell (two spreads
 //! at most a cell), how often it is. Walks home: a walk that sets out for the hut or hearth fails
 //! if the body is not within a cell of the hut three times the plain walking time later.
-//! Stalls: a walk under way whose body gets under a quarter patch a tick, an hour running, by age
+//! Stalls: a walk under way whose body gets under a quarter patch a tick, an hour running, and
+//! ends the hour within a patch of where it began, by age
 //! (child under 12, adult); and of thirst deaths, how many had one in their last two days. usage: pos_error new:MODE:SEED DAYS
 use fv_mind_lab::wild::bridge::{cell, CELL, ORIGIN};
 use fv_mind_lab::wild::sim::{expand_mode, Sim, Spec};
@@ -37,8 +38,10 @@ fn main() {
     let mut home: Vec<Option<u64>> = vec![None; n0];
     let mut walks = (0u64, 0u64);
     // (Stalls: per slot, ticks running, the tick its position was taken, and the last stall's tick.)
-    let mut srun: Vec<(u32, (i32, i32), u64)> = vec![(0, (0, 0), 0); n0];
+    // (Per slot: ticks walking running, position last tick, last stall's time, where the run began.)
+    let mut srun: Vec<(u32, (i32, i32), u64, (i32, i32))> = vec![(0, (0, 0), 0, (0, 0)); n0];
     let (mut st_child, mut st_adult, mut thirst_n, mut thirst_st) = (0u64, 0u64, 0u64, 0u64);
+    let (mut st_held, mut shown) = (0u64, 0u32);
     let mut was_alive: Vec<bool> = vec![false; n0];
     let ticks = days * (DAY_S / TICK);
     let o0 = ORIGIN as i32;
@@ -51,12 +54,12 @@ fn main() {
         let n = s.w.bodies.len().min(s.folk.len());
         if prev.len() < n { prev.resize(n, None); }
         if home.len() < n { home.resize(n, None); }
-        if srun.len() < n { srun.resize(n, (0, (0, 0), 0)); was_alive.resize(n, false); }
+        if srun.len() < n { srun.resize(n, (0, (0, 0), 0, (0, 0))); was_alive.resize(n, false); }
         for i in 0..n {
             let b = &s.w.bodies[i];
             if was_alive[i] && !b.alive {
                 if matches!(b.died, Some((_, Cause::Thirst))) { thirst_n += 1; if srun[i].2 > 0 && s.w.t <= srun[i].2 + 2 * DAY_S { thirst_st += 1; } }
-                srun[i] = (0, (0, 0), 0);
+                srun[i] = (0, (0, 0), 0, (0, 0));
             }
             was_alive[i] = b.alive;
             if !b.alive { continue; }
@@ -64,8 +67,20 @@ fn main() {
             let (px, py) = srun[i].1;
             let got = (((b.x - px) as f64).hypot((b.y - py) as f64)) as i64;
             srun[i].1 = (b.x, b.y);
-            if going && got < fv_mind_lab::wild::terrain::PATCH as i64 / 4 && !b.asleep { srun[i].0 += 1; } else { srun[i].0 = 0; }
-            if srun[i].0 == (3600 / TICK) as u32 { if s.w.adult(i) { st_adult += 1; } else { st_child += 1; } srun[i].2 = s.w.t; }
+            // (A stall: walking an hour running, each tick under a quarter patch, and ending the hour
+            // within a patch of where it began. A slow walker going steadily one way isn't one.)
+            if going && got < fv_mind_lab::wild::terrain::PATCH as i64 / 4 && !b.asleep { if srun[i].0 == 0 { srun[i].3 = (px, py); } srun[i].0 += 1; } else { srun[i].0 = 0; }
+            let net = (((b.x - srun[i].3.0) as f64).hypot((b.y - srun[i].3.1) as f64)) as i64;
+            if srun[i].0 == (3600 / TICK) as u32 && net >= fv_mind_lab::wild::terrain::PATCH as i64 { srun[i].0 = 0; }
+            if srun[i].0 == (3600 / TICK) as u32 {
+                // (A child in arms moves only with its carer: not its own walk, not counted.)
+                let c = s.w.ext3.carer.get(i).copied().unwrap_or(fv_mind_lab::wild::world::NOBODY);
+                let cd = if c != fv_mind_lab::wild::world::NOBODY && s.w.bodies[c as usize].alive { (((s.w.bodies[c as usize].x - b.x) as f64).hypot((s.w.bodies[c as usize].y - b.y) as f64)) as i64 } else { -1 };
+                let held = s.w.carried(i) && cd >= 0 && cd <= 20;
+                if !s.w.adult(i) && shown < 3 { shown += 1; println!("child stall day {} slot {i} age_d {} carried-age {} carer {} carer_m {cd} act {:?}", s.w.t / DAY_S, s.w.age(i), s.w.carried(i), c, b.act); }
+                if held { st_held += 1; } else if s.w.adult(i) { st_adult += 1; } else { st_child += 1; }
+                srun[i].2 = s.w.t;
+            }
         }
         for i in 0..n {
             let b = &s.w.bodies[i];
@@ -117,7 +132,7 @@ fn main() {
         *by.entry(c).or_default() += 1;
         println!("death day {} slot {} {} age_d {}", d.day, d.slot, c, d.age);
     }
-    println!("stalls over an hour: children {st_child} adults {st_adult}; thirst deaths {thirst_n}, with a stall in their last two days {thirst_st}");
+    println!("stalls over an hour: children {st_child} adults {st_adult} (children in arms, not counted, {st_held}); thirst deaths {thirst_n}, with a stall in their last two days {thirst_st}");
     println!("total jumps2 {} home_wrong_h {} out_night {} births {} walks_home {} failed {} deaths {:?}", tot.0, tot.1, tot.2, s.w.ext3.births.len(), walks.0, walks.1, by);
     if claim.0 > 0 || cal.iter().any(|c| c[0] > 0) {
         for (k, nm) in ["<0.25", "0.25-0.5", "0.5-1", "1-2", ">=2"].iter().enumerate() {
