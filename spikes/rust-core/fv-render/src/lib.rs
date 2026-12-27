@@ -123,7 +123,7 @@ pub struct Exposure {
 }
 
 impl Default for Exposure {
-    fn default() -> Self { Exposure { percentile: 0.75, min_w_m2: 0.0003, adapt_seconds: 1.0, max_rate: 4.0, night_hold: 1.0, sky_w_m2: None, fixed: None, adapt: false } }
+    fn default() -> Self { Exposure { percentile: 0.75, min_w_m2: 0.0003, adapt_seconds: 1.0, max_rate: 4.0, night_hold: 1.0, sky_w_m2: None, fixed: None, adapt: true } }
 }
 
 /// Night adaptation ([`Exposure::adapt`]): the surface that stands for the
@@ -141,11 +141,46 @@ const ADAPT_FILL_MAX: f32 = 0.02;
 /// of 55), as shares of the light.
 const SKY_BANDS: [f32; 3] = [15.0 / 55.0, 17.0 / 55.0, 23.0 / 55.0];
 
+/// Luminance of open ground (cd/m²) per W/m² of visible light on it:
+/// 110 lm/W (daylight's luminous efficacy, fv-core's twilight.rs has
+/// 106–132 for the sun's and the sky's bands) × a reflectance of 0.2 ÷ π.
+const CD_M2_PER_W_M2: f32 = 110.0 * 0.2 / std::f32::consts::PI;
+/// The display's adaptation luminance (cd/m²): half a 100 cd/m² screen.
+const DISPLAY_ADAPT_CD_M2: f32 = 50.0;
+
+/// How much more exposure than the scene's key the eye takes, so a dim
+/// scene is drawn dimmer than a bright one (the eye adapts only partly): a
+/// just-visible step on a large shape in the world drawn as one on the
+/// display, so the key shows at `ΔB(display) / ΔB(world) × world`, where
+/// ΔB = B·C∞ ([`large_contrast`], Crumey 2014). In daylight (Weber's law,
+/// above 0.354 cd/m²) it is 1; it never falls as the light does, so the
+/// land never brightens as the sun sets; big shapes are seen at far lower
+/// light than small spots, so a moonlit field reads and starlight is dim,
+/// not black (the night look the owner chose, "C", 27 Dec 2026).
+pub fn partial_adaptation(key_w_m2: f32) -> f32 {
+    let world = (key_w_m2 * CD_M2_PER_W_M2).max(1e-6);
+    (large_contrast(world) / large_contrast(DISPLAY_ADAPT_CD_M2)).max(1.0)
+}
+
+/// The least contrast (ΔB/B) at which a large shape (over about 6°, where
+/// the threshold stops falling with size) shows against a background of
+/// `b` cd/m²: Crumey, "Human contrast threshold and astronomical
+/// visibility" (MNRAS 442, 2600, 2014), eqs. 35–38, fitted to Blackwell's
+/// (1946) 90 000 observations of discs up to 6°: by night (below 0.354
+/// cd/m²) k₁·B^(−1/4) + k₂, k₁ = 7.633×10⁻³, k₂ = −7.174×10⁻³; above it
+/// Weber's 2.72×10⁻³; held below 10⁻⁵ cd/m², the fit's lowest (eq. 52).
+/// Big things are seen at far lower light than small spots (spatial
+/// summation), so a moonlit field reads, and starlight is dim, not black.
+fn large_contrast(b: f32) -> f32 {
+    let b = b.max(1e-5);
+    if b >= 0.354 { 2.72e-3 } else { 7.633e-3 * b.powf(-0.25) - 7.174e-3 }
+}
+
 /// Simulated seconds per tick (fv-core ticks are 50 ms).
 const TICK_SECONDS: f32 = 0.05;
 /// A surface counts as lit above this (W/m²): a tenth of the darkest the
 /// eye adapts to (`Exposure::min_w_m2`'s default).
-const LIT_MIN: f32 = 0.00003;
+const LIT_MIN: f32 = 1.4e-7;
 /// A surface giving off more than this (W) is its own light source and is
 /// left out of the exposure.
 const SELF_LIT_W: f32 = 0.005;
@@ -526,6 +561,9 @@ pub struct Stats {
     /// The tone curve used below the exposure this frame: `light_curve`,
     /// or less when adapted.
     pub dim_curve: f32,
+    /// How far the eye's adjustments to a fire in view have come on (0 …
+    /// 1): eased as one comes into view and leaves it.
+    pub fire_eye: f32,
     /// The least light (W/m², summed bands) a top under open sky is drawn
     /// with by night when adapted (0: none, as on a moonless night).
     pub night_fill: f32,
@@ -569,6 +607,11 @@ pub struct Renderer {
     current_day: f32,
     /// The eased middle lit surface's light, for night adaptation.
     current_middle: Option<f32>,
+    /// How far the eye's adjustments to a fire have come on (0 … 1).
+    adapt_w: f32,
+    /// How much dimmer than by day the eye shows its key, for the sky
+    /// drawn behind the land (look.rs `look`, `dim`).
+    eye_dim: f32,
     last_tick: u64,
     pub exposure: Exposure,
     pub grade: Grade,
@@ -799,7 +842,7 @@ impl Renderer {
         Renderer {
             device, queue, width, height, out_format, globals, sprite_group, composite_layout,
             block_pipe, tuft_pipe, twig_pipe, smoke_pipe, flame_pipe, composite_pipe, bloom_across_pipe, bloom_down_pipe,
-            native: None, instances: None, block_cache: None, block_groups: None, world_box: None, target: None, current_exposure: None, current_day: 1.0, current_middle: None, last_tick: 0,
+            native: None, instances: None, block_cache: None, block_groups: None, world_box: None, target: None, current_exposure: None, current_day: 1.0, current_middle: None, adapt_w: 0.0, eye_dim: 1.0, last_tick: 0,
             exposure: Exposure::default(), grade: Grade::default(), light_curve: 0.6, sky_light_w_m2: None, stats: Stats::default(), living: fv_draw::Living::default(), time_offset_s: 0.0, figures, min_figure_px: 3.0, figure_look: FigureLook::default(), figure_radii: Default::default(), hold_poses: false, frame_key: None, frame_cache: None, uploaded: None,
             sky: Sky::afternoon(), far_blend: [0.0; 2], sky_pipe,
         }
@@ -991,7 +1034,7 @@ impl Renderer {
         for (t, d) in [(&colour, &data), (&flames, &zeros), (&bloom, &zeros)] {
             self.queue.write_texture(wgpu::TexelCopyTextureInfo { texture: t, mip_level: 0, origin: wgpu::Origin3d::ZERO, aspect: wgpu::TextureAspect::All }, bytemuck::cast_slice(d), layout, size);
         }
-        let look = look::look(sky, [0; 3], None, 1.0, self.light_curve, None);
+        let look = look::look(sky, [0; 3], None, 1.0, self.light_curve, None, 1.0);
         let globals = Globals {
             origin: [0; 2], native_size: [self.width, self.height], out_size: [self.width, self.height], scale: 1, tick: 0,
             inv_exposure: 1.0, day: 1.0 - look::nightness(sky), depth_div: 1.0, encode_srgb: !self.out_format.has_srgb_suffix() as u32,
@@ -1124,12 +1167,12 @@ impl Renderer {
             None => if view.blocks_version != 0 { self.block_cache.iter().map(|c| (c.buf.clone(), c.solid, c.tufts)).collect() } else { Vec::new() },
         };
         let (exposure, day, middle) = self.choose_exposure(&frame, view.tick, groups || view.blocks_version != 0);
-        let look = look::look(&self.sky, camera.centre, frame.floor_z, exposure, self.light_curve, middle);
+        let look = look::look(&self.sky, camera.centre, frame.floor_z, exposure, self.light_curve, middle, self.eye_dim);
         let dim_curve = look.dim_curve();
         let kept = chunks.iter().fold((0, 0), |a, c| (a.0 + c.1 as usize, a.1 + c.2 as usize));
         // (Lifted: by a flatter curve, or by adapting below the usual floor.)
-        let adapted = self.exposure.adapt && (dim_curve < self.light_curve - 1e-3 || exposure < self.exposure.min_w_m2 * 0.99);
-        self.stats = Stats { blocks: frame.blocks.len() + kept.0, tufts: frame.tufts.len() + kept.1, smoke: frame.smoke.len(), flames: frame.flames.len(), twigs: frame.twigs.len(), exposure, kept_sprites, sprite_cpu_us, adapted, dim_curve, night_fill: frame.night_fill, low_sky: look.low_sky(), ..Stats::default() };
+        let adapted = self.exposure.adapt && (dim_curve < self.light_curve - 1e-3 || exposure < self.exposure.min_w_m2 * 0.99 || self.eye_dim < 0.99);
+        self.stats = Stats { blocks: frame.blocks.len() + kept.0, tufts: frame.tufts.len() + kept.1, smoke: frame.smoke.len(), flames: frame.flames.len(), twigs: frame.twigs.len(), exposure, kept_sprites, sprite_cpu_us, adapted, dim_curve, fire_eye: self.adapt_w, night_fill: frame.night_fill, low_sky: look.low_sky(), ..Stats::default() };
 
         let native_size = [self.width.div_ceil(scale), self.height.div_ceil(scale)];
         self.ensure_native(native_size);
@@ -1420,7 +1463,7 @@ impl Renderer {
     /// With night adaptation ([`Exposure::adapt`]), also the light on the
     /// scene's middle surface, eased like the exposure: how it shows is the
     /// light pass's (look.rs).
-    fn choose_exposure(&mut self, frame: &Frame, tick: u64, kept: bool) -> (f32, f32, Option<f32>) {
+    fn choose_exposure(&mut self, frame: &Frame, tick: u64, kept: bool) -> (f32, f32, Option<(f32, f32)>) {
         let e = self.exposure;
         // With kept blocks, their (sorted) light counts too: the same
         // percentiles as over all of it, without walking it each frame.
@@ -1444,7 +1487,9 @@ impl Renderer {
         let hold = e.night_hold + (1.0 - e.night_hold) * day_now;
         // (An eye adapting to the night goes on down to the dimmest light
         // that counts as lit: the sim's moonlit ground is about that.)
-        let target = (key * hold).max(if e.adapt { e.min_w_m2.min(ADAPT_MIN_W_M2) } else { e.min_w_m2 });
+        let pa = partial_adaptation(key);
+        self.eye_dim = pa.powf(-self.light_curve);
+        let target = (key * hold * pa).max(if e.adapt { e.min_w_m2.min(ADAPT_MIN_W_M2) } else { e.min_w_m2 });
         let dt = tick.saturating_sub(self.last_tick).max(1) as f32 * TICK_SECONDS;
         let k = 1.0 - (-dt / e.adapt_seconds.max(1e-3)).exp();
         // Ease in log space, and never faster than `max_rate`.
@@ -1458,18 +1503,20 @@ impl Renderer {
         self.current_day = day;
         self.last_tick = tick;
         let exposure = e.fixed.unwrap_or(exposure);
-        let mut adapted = None;
-        if e.adapt {
+        // The eye's adjustments to a fire come on as one comes into view and
+        // go as it leaves, eased like the exposure (not flipping in a frame);
+        // its middle held while they go.
+        let fire = e.adapt && !frame.fires.is_empty();
+        self.adapt_w += (if fire { 1.0 } else { 0.0 } - self.adapt_w) * k;
+        if !fire && self.adapt_w < 0.005 { self.adapt_w = 0.0 }
+        if fire {
             // (The dense cells' own light; kept blocks', lit only, when
             // there are none.)
             let middle_now = frame.seen_middle.unwrap_or_else(|| pick(&[], lit, far.as_ref().map(|f| &f.lit), ADAPT_PERCENTILE)).max(ADAPT_MIN_W_M2 * 1e-3);
-            let middle = self.current_middle.map_or(middle_now, |last| ease(last, middle_now));
-            self.current_middle = Some(middle);
-            adapted = Some(middle);
-        } else {
-            self.current_middle = None;
+            self.current_middle = Some(self.current_middle.map_or(middle_now, |last| ease(last, middle_now)));
         }
-        (exposure, day, adapted)
+        if self.adapt_w == 0.0 { self.current_middle = None }
+        (exposure, day, self.current_middle.map(|m| (m, self.adapt_w)))
     }
 
     /// Walk the view and make this frame's sprites.

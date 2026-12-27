@@ -76,7 +76,6 @@ fn lum(p: &[u8; 4]) -> f64 { 0.2126 * p[0] as f64 + 0.7152 * p[1] as f64 + 0.072
 fn sat(p: &[u8; 4]) -> f64 { let (hi, lo) = (p[0].max(p[1]).max(p[2]) as f64, p[0].min(p[1]).min(p[2]) as f64); if hi > 0.0 { (hi - lo) / hi } else { 0.0 } }
 
 #[test]
-#[should_panic(expected = "and nearly colourless")]
 fn an_eye_adapted_to_the_night_sees_the_camp_dark_and_blue_grey() {
     // The world's pixels: those not sky by day (the day sky is blue and bright).
     let day_view = camp(Sky::afternoon(), false, false);
@@ -149,17 +148,24 @@ fn an_eye_adapted_to_the_night_sees_the_camp_dark_and_blue_grey() {
 }
 
 #[test]
-fn without_adapting_nothing_changes() {
-    let v = camp(Sky::moon(), true, false);
-    let mut a = Renderer::new_headless(W, H).unwrap();
-    a.set_sky(&Sky::moon());
-    let mut b = Renderer::new_headless(W, H).unwrap();
-    b.set_sky(&Sky::moon());
-    b.exposure.adapt = true;
-    b.exposure.adapt = false;
+fn the_eye_adapts_by_default() {
+    // On by default (one eye everywhere, WO28): by moonlight it adapts,
+    // with the fire lit or out; switched off (the fire's adjustments and
+    // the dimmer floor), the picture changes and isn't adapted.
     let cam = Camera { centre: [N as i32 / 2 - 3, N as i32 / 2 + 3, 4], scale: 2 };
-    assert_eq!(a.render(&v, &cam), b.render(&v, &cam));
-    assert!(!a.stats.adapted && !b.stats.adapted);
+    for fire in [true, false] {
+        let v = camp(Sky::moon(), fire, false);
+        let mut on = Renderer::new_headless(W, H).unwrap();
+        on.set_sky(&Sky::moon());
+        assert!(on.exposure.adapt, "on by default");
+        let mut off = Renderer::new_headless(W, H).unwrap();
+        off.set_sky(&Sky::moon());
+        off.exposure.adapt = false;
+        let (a, b) = (on.render(&v, &cam), off.render(&v, &cam));
+        let what = if fire { "lit" } else { "out" };
+        assert!(on.stats.adapted && !off.stats.adapted, "adapted on, not off, the fire {what}");
+        assert!(a != b, "the picture changes, the fire {what}");
+    }
 }
 
 #[test]
@@ -325,7 +331,6 @@ fn a_person_in_the_open_reads_under_the_moon_as_the_ground_does() {
 }
 
 #[test]
-#[should_panic(expected = "and holds its hue")]
 fn a_campfires_ground_pool_holds_its_warm_hue_and_does_not_clip_to_white() {
     // The firelit, eye-adapted camp: the ground round the fire is many times
     // the exposure, and should roll off as a warm highlight, not white.
@@ -393,5 +398,25 @@ fn a_campfires_ground_pool_holds_its_warm_hue_and_does_not_clip_to_white() {
     eprintln!("ground by distance (m, mean lum, pixels): {:?}", means.iter().map(|&(d, l, n)| (d, (l * 10.0).round() / 10.0, n)).collect::<Vec<_>>());
     for w in means.windows(2) {
         assert!(w[1].1 <= w[0].1 + 0.5, "the pool falls off going out: {:.1} at {} m, {:.1} at {} m", w[0].1, w[0].0, w[1].1, w[1].0);
+    }
+}
+
+#[test]
+fn the_eye_turns_to_a_fire_smoothly_as_it_comes_and_goes() {
+    // A fire coming into the view (lit here) and leaving it: the eye's
+    // adjustments to it (lift, flatter curve) come on and go over several
+    // frames, as the exposure eases, not in one (they flipped in a frame).
+    let (out, lit) = (camp(Sky::moon(), false, false), camp(Sky::moon(), true, false));
+    let cam = Camera { centre: [N as i32 / 2 - 3, N as i32 / 2 + 3, 4], scale: 2 };
+    let mut r = Renderer::new_headless(W, H).unwrap();
+    r.set_sky(&Sky::moon());
+    let mut seen = Vec::new();
+    for (v, frames) in [(&out, 20), (&lit, 60), (&out, 60)] { for _ in 0..frames { r.render(v, &cam); seen.push(r.stats.fire_eye as f64) } }
+    for (a, b, what) in [(19, 79, "comes"), (79, 139, "goes")] {
+        let total = (seen[b] - seen[a]).abs();
+        let most = (a..b).map(|i| (seen[i + 1] - seen[i]).abs()).fold(0.0, f64::max);
+        eprintln!("as the fire {what}: its adjustments {:.3} to {:.3}, at most {most:.3} in a frame", seen[a], seen[b]);
+        assert!(total > 0.9, "its adjustments come on or go as the fire {what}: {:.3} to {:.3}", seen[a], seen[b]);
+        assert!(most <= 0.1, "as the fire {what}, {most:.3} of its adjustments in one frame: {:?}", &seen[a..=b]);
     }
 }

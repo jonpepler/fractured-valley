@@ -185,7 +185,7 @@ fn shown(light: vec3<f32>) -> vec3<f32> {
     let fire = 0.5 * lift;
     c = mix(c, mix(lk.night.rgb, vec3<f32>(1.0), fire), mc * mix(0.5, 1.0, fire));
     c = c / dot(c, LUMA);
-    let gain = 1.0 + lift * m - 0.62 * m * (1.0 - 0.5 * lift);
+    let gain = 1.0 + lift * m;
     // To an eye adapted to the night the lift never takes dim light past
     // what shows at the exposure: it eases off toward full brightness
     // (l·g / (1 + l·(g − 1)): as lifted where dim, full at the exposure),

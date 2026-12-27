@@ -28,6 +28,13 @@ pub const SUN_LM_PER_W: f64 = 106.3;
 /// over from twilight (fv-showcase's 0.02, 1.15°).
 pub const TOP_UP: f64 = 0.02;
 
+/// The moonless night sky's own light on level ground, lux (stars, airglow
+/// and zodiacal light): the US National Park Service's natural reference
+/// for a moonless night, 0.8 mlx horizontal ("Metrics Guide to Night Skies
+/// Report", nps.gov/subjects/nightskies/NSQmetrics.html); [`lux`] adds it,
+/// so night past astronomical twilight doesn't fall to nothing.
+pub const NIGHT_SKY_LUX: f64 = 0.0008;
+
 /// Clear-sky illuminance on level ground, lux, with the sun `elev`° up,
 /// from the horizon to 12° below it (held at the horizon's above it; down
 /// to 18° below, past the source's range, it keeps falling; the night
@@ -44,7 +51,7 @@ pub fn clear_lux(elev: f64) -> f64 {
 /// the horizon and the top, evenly in log from the horizon's light to
 /// `top_lux`, the builder's own sky at the top, so the sunset has no jump.
 pub fn lux(elev: f64, shade: f64, top_lux: f64) -> f64 {
-    let low = clear_lux(elev.min(0.0)) * shade;
+    let low = (clear_lux(elev.min(0.0)) + NIGHT_SKY_LUX) * shade;
     if elev <= 0.0 { return low }
     let t = (elev / libm::asin(TOP_UP).to_degrees()).min(1.0);
     libm::pow(low, 1.0 - t) * libm::pow(top_lux.max(1e-9), t)
@@ -82,6 +89,8 @@ pub fn lux_of(sky: &Sky) -> f64 {
 /// The sun's height (°) a clear twilight of `lux` stands for: the inverse
 /// of [`clear_lux`], 0 at or above the horizon's light, −18 at most.
 pub fn elevation_of(lux: f64) -> f64 {
+    // (Less the night sky's own light, which [`lux`] adds.)
+    let lux = lux - NIGHT_SKY_LUX;
     if lux >= clear_lux(0.0) { return 0.0 }
     if lux <= clear_lux(-18.0) { return -18.0 }
     let (mut hi, mut lo) = (0.0, -18.0);
@@ -149,7 +158,8 @@ mod tests {
             let s = sky(lux(e, 1.0, 0.0), Sky::NIGHT.sun_dir, true);
             let got = lux_of(&s);
             // Within a µW/m² of the overhead channel (its whole unit).
-            assert!((got - clear_lux(e)).abs() < 0.002 * clear_lux(e) + 1e-4, "{e}°: {got} for {}", clear_lux(e));
+            let want = clear_lux(e) + NIGHT_SKY_LUX;
+            assert!((got - want).abs() < 0.002 * want + 1e-4, "{e}°: {got} for {want}");
             // 0.01° steps: the measured fall is at most 1.1 % a step, and every step sent under 2 %.
             assert!(got <= last && (last == f64::INFINITY || last / got.max(1e-9) < 1.02 || got < 0.01), "{e}°: {last} → {got}");
             last = got;
@@ -158,7 +168,7 @@ mod tests {
 
     #[test]
     fn the_height_reads_back_from_the_light() {
-        for e in [0.0, -1.0, -2.0, -6.0, -12.0] { assert!((elevation_of(clear_lux(e)) - e).abs() < 0.01, "{e}") }
+        for e in [0.0, -1.0, -2.0, -6.0, -12.0, -16.0] { assert!((elevation_of(clear_lux(e) + NIGHT_SKY_LUX) - e).abs() < 0.01, "{e}") }
         assert_eq!(elevation_of(5_000.0), 0.0);
     }
 
@@ -166,6 +176,6 @@ mod tests {
     fn above_the_horizon_it_meets_the_top() {
         let top = 1_300.0;
         assert!((lux(libm::asin(TOP_UP).to_degrees(), 1.0, top) / top - 1.0).abs() < 1e-9);
-        assert!((lux(0.0, 1.0, top) / clear_lux(0.0) - 1.0).abs() < 1e-9);
+        assert!(((lux(0.0, 1.0, top) - NIGHT_SKY_LUX) / clear_lux(0.0) - 1.0).abs() < 1e-9);
     }
 }

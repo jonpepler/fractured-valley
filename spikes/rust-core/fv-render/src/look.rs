@@ -72,6 +72,17 @@ const LIFT_FROM_LOG10: f32 = -2.5;
 /// dimming and lift (a moonlit scene's middle about shows so already), and
 /// the flattest the curve below the exposure may go.
 const ADAPT_KEY: f32 = 0.2;
+/// The share of the light on level ground under a moon that comes from the
+/// sky it brightens (moonlight scattered by the air): a full-moon sky of
+/// about 18 mag/arcsec² (0.007 cd/m², so π·L = 0.02 lx on the ground)
+/// against the moon's ~0.2 lx (Krisciunas & Schaefer 1991, "A model of the
+/// brightness of moonlight", PASP 103, 1033).
+const MOON_SKY_SHARE: f32 = 0.1;
+/// The eye's moonless night sky against the table's 2° sky (its zenith's
+/// light, 0.050), as worked out on the open meadow (fv-render
+/// tests/dusk_eye.rs: 0.022 by starlight): where the sky's brightness falls
+/// to, in even log steps, from 2° to 18° below.
+const STARLIT_OF_DUSK_SKY: f32 = 0.45;
 const ADAPT_MIN_CURVE: f32 = 0.2;
 /// Overcast: the sky's grey (zenith, horizon), and how much of the
 /// keyframes' colour is left under cloud. (Measured overcast skies are
@@ -147,6 +158,12 @@ fn untone(y: f32) -> f32 {
 }
 fn shown_as(c: u32) -> [f32; 3] { lin(c).map(untone) }
 fn mix(a: [f32; 3], b: [f32; 3], t: f32) -> [f32; 3] { std::array::from_fn(|k| a[k] + (b[k] - a[k]) * t) }
+
+/// `a` to `b` by `t` in log light (each a ten-thousandth at least, so a
+/// black key fades out over its span rather than dropping at the end).
+fn mix_log(a: [f32; 3], b: [f32; 3], t: f32) -> [f32; 3] {
+    std::array::from_fn(|k| { let (x, y) = (a[k].max(1e-4), b[k].max(1e-4)); x * (y / x).powf(t) })
+}
 fn luma(c: [f32; 3]) -> f32 { 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2] }
 /// The same hue at luminance 1.
 fn unit(c: [f32; 3]) -> [f32; 3] { let l = luma(c).max(1e-6); c.map(|v| v / l) }
@@ -178,10 +195,21 @@ pub(crate) fn sun_elevation(sky: &Sky) -> f32 {
     fv_core::twilight::elevation_of(lux) as f32
 }
 
+/// The sky's light on level ground (W/m²) in full: the whole watts and,
+/// for a twilight sky (fv-core twilight.rs), the rest it sends through the
+/// moon's channel from straight overhead; a real moon is left out.
+fn sky_w_m2(sky: &Sky) -> f32 {
+    let overhead = sky.moon_dir == Sky::NIGHT.moon_dir;
+    let rest = if overhead { sky.moon_uw_m2.max(0) as f64 * 1e-6 * fv_core::twilight::OVERHEAD_LM_PER_W / fv_core::twilight::SKY_LM_PER_W } else { 0.0 };
+    sky.sky_w_m2.max(0) as f32 + rest as f32
+}
+
 /// How much it is night for `sky`: no sun or skylight, 1; 20 W/m² or
 /// more, 0.
 pub(crate) fn nightness(sky: &Sky) -> f32 {
-    let daylight = (sky.sun_w_m2 + sky.sky_w_m2).max(0) as f32;
+    // (The sky's light in full: twilight below a whole W/m² keeps the rest
+    // in the overhead channel, fv-core twilight.rs.)
+    let daylight = sky.sun_w_m2.max(0) as f32 + sky_w_m2(sky);
     ((20f32.log10() - (daylight + 0.01).log10()) / 2.0).clamp(0.0, 1.0)
 }
 
@@ -191,7 +219,10 @@ pub(crate) fn nightness(sky: &Sky) -> f32 {
 /// through the tone curve `curve`. With night adaptation, `middle` is the
 /// light (W/m²) on the scene's middle surface: below the exposure the curve
 /// flattens until that shows at least as [`ADAPT_KEY`].
-pub(crate) fn look(sky: &Sky, centre: [i32; 3], floor_z: Option<i32>, exposure: f32, curve: f32, middle: Option<f32>) -> Look {
+/// The sky, its glow and the air's haze are drawn `dim` × as bright (the
+/// eye's own: how much dimmer than by day it shows its key), so by night
+/// they darken with the land, the sky staying lighter than the ground.
+pub(crate) fn look(sky: &Sky, centre: [i32; 3], floor_z: Option<i32>, exposure: f32, curve: f32, middle: Option<(f32, f32)>, dim: f32) -> Look {
     let elev = sun_elevation(sky);
     let i = KEYS.iter().rposition(|k| k.elev <= elev).unwrap_or(0).min(KEYS.len() - 2);
     let (a, b) = (&KEYS[i], &KEYS[i + 1]);
@@ -203,8 +234,14 @@ pub(crate) fn look(sky: &Sky, centre: [i32; 3], floor_z: Option<i32>, exposure: 
     let j = sk.iter().rposition(|k| k.elev <= elev).unwrap_or(0).min(sk.len() - 2);
     let (p, q) = (&sk[j], &sk[j + 1]);
     let u = ((elev - p.elev) / (q.elev - p.elev)).clamp(0.0, 1.0);
-    let (mut top, mut low) = (mix(p.zenith, q.zenith, u), mix(p.horizon, q.horizon, u));
-    let glow = mix(p.glow, q.glow, u);
+    // Below the sun's 2° key (twilight) the sky's colours are blended in
+    // log light: each degree loses the same fraction, as twilight's light
+    // does (fv-core twilight.rs), not most of it in the last degree before
+    // a key (the glow fell 85 % between -5° and -6°, then stopped dead).
+    // Above, as before (the approved dusk at 8.5° is unchanged).
+    let blend = if q.elev <= 2.0 { mix_log } else { mix };
+    let (mut top, mut low) = (blend(p.zenith, q.zenith, u), blend(p.horizon, q.horizon, u));
+    let glow = blend(p.glow, q.glow, u);
     let mut glow_k = p.glow_k + (q.glow_k - p.glow_k) * u;
     let mut haze = mix(p.haze, q.haze, u);
     let mut haze_m = s(a.haze_m, b.haze_m);
@@ -236,7 +273,45 @@ pub(crate) fn look(sky: &Sky, centre: [i32; 3], floor_z: Option<i32>, exposure: 
     // (An eye adapted to moonlight, ~0.003 W/m², sees the moonlit ground
     // at full exposure already; one adapted to anything brighter, such as
     // a fire, gets the lift in full from ~0.01 W/m².)
-    let lift = 2.0 * ((exposure.max(1e-9).log10() - LIFT_FROM_LOG10) / 0.5).clamp(0.0, 1.0);
+    let full_lift = if middle.is_some() { 2.0 * ((exposure.max(1e-9).log10() - LIFT_FROM_LOG10) / 0.5).clamp(0.0, 1.0) } else { 0.0 };
+    let lift = full_lift * middle.map_or(0.0, |(_, w)| w);
+    let (mut top, mut low, glow, haze) = (top.map(|c| c * dim), low.map(|c| c * dim), glow.map(|c| c * dim), haze.map(|c| c * dim));
+    // The sky's brightness (its colours, hue and richness, the table's at
+    // every height): the table's own down to the sun's 2° key, the eye's
+    // sky by night, and between them falling in even log steps, never
+    // rising and never dipping to black (WO28, the lead's rule).
+    //
+    // The eye's sky: a sky of luminance L lights level ground with πL, so
+    // it shows as a surface of albedo 1 lit by that, through the same
+    // exposure and curve as the land: by starlight (all sky) several times
+    // as bright as grass (albedo ~0.15), by moonlight about as bright (the
+    // moon's light scattered, `MOON_SKY_SHARE`), round a fire, whose light
+    // sets the exposure, dark. The log steps run from the table's 2° sky to
+    // the eye's moonless night sky at -18° (`STARLIT_OF_DUSK_SKY` of it);
+    // the darker of that and the eye's sky shows, and the eye's sky alone
+    // from -18° (the sun is held there all night), over the degree before.
+    if elev < 2.0 {
+        let luma = |c: [f32; 3]| 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2];
+        let moon = if sky.moon_dir == Sky::NIGHT.moon_dir { 0.0 } else { sky.moon_uw_m2.max(0) as f32 * 1e-6 };
+        // (Dimmed by the eye as the table's colours are, `dim`, besides the
+        // exposure: the land is dimmed by night in the shader as well, and
+        // so the starlit sky shows near the physical ratio to grass, 27
+        // against 13 in sRGB, about 5:1 in light against 6.7.)
+        let eye = ((sky_w_m2(sky) + MOON_SKY_SHARE * moon) / exposure.max(1e-12)).powf(curve) * dim;
+        let at_2 = luma(sky_keys().iter().find(|k| k.elev == 2.0).expect("the 2° key").zenith).max(1e-6);
+        let t = ((2.0 - elev) / 20.0).clamp(0.0, 1.0);
+        let steps = at_2 * STARLIT_OF_DUSK_SKY.powf(t);
+        let darker = steps.min(eye);
+        let want = darker + (eye - darker) * smoothstep(-17.0, -18.0, elev);
+        // The horizon: the table's against its zenith, by night (seen
+        // through several times the air, Krisciunas & Schaefer's airmass
+        // term) about twice the zenith.
+        let ratio = (luma(low) / luma(top).max(1e-6)).min(4.0);
+        let ratio = ratio + (2.0 - ratio) * smoothstep(-6.0, -12.0, elev);
+        let to = |c: [f32; 3], l: f32| { let have = luma(c); if have > 1e-6 { c.map(|v| v * l / have) } else { [l; 3] } };
+        top = to(top, want.min(1.0));
+        low = to(low, (ratio * want).min(1.0));
+    }
     let key_depth = (centre[0] + centre[1] + centre[2]) as f32;
     // Depth key steps of 1 are 1/√3 cell along the line of sight.
     let per_key = CELL_M / 3f32.sqrt() / haze_m;
@@ -244,7 +319,10 @@ pub(crate) fn look(sky: &Sky, centre: [i32; 3], floor_z: Option<i32>, exposure: 
         // The sim's own warmth beyond the sun's or sky's (firelight) kept whole.
         key: v4(key, 1.0),
         // The visible part (red, green, blue: 55 %) of the sky's light.
-        amb: v4(amb, 0.55 * sky.sky_w_m2.max(0) as f32),
+        // (In full: twilight under a whole W/m² keeps the rest in the
+        // overhead channel, fv-core twilight.rs; read as whole watts, it
+        // was 0 from about 3° down, and every face counted as sunlit.)
+        amb: v4(amb, 0.55 * sky_w_m2(sky)),
         sky_top: v4(top, sun_x),
         sky_low: v4(low, glow_k),
         glow: v4(glow, if sky.clear { s(a.mist, b.mist) * (1.0 - w) } else { 0.0 }),
@@ -259,7 +337,7 @@ pub(crate) fn look(sky: &Sky, centre: [i32; 3], floor_z: Option<i32>, exposure: 
         // pond's sheen of the night sky goes by.)
         nightp: [nightness, lift, 0.75 - 0.075 * lift, (sky.moon_uw_m2 as f32 / 2_400.0).clamp(0.0, 1.0)],
         // (y: 1 when adapting, so the sim's firelight keeps its colour.)
-        adapt: [middle.map_or(curve, |l| adapted_curve(curve, l / exposure, nightness, lift)), middle.map_or(0.0, |_| 1.0), 0.0, 0.0],
+        adapt: [middle.map_or(curve, |(l, w)| curve + (adapted_curve(curve, l / exposure, nightness, full_lift) - curve) * w), middle.map_or(0.0, |(_, w)| w), 0.0, 0.0],
     }
 }
 
@@ -270,7 +348,7 @@ pub(crate) fn look(sky: &Sky, centre: [i32; 3], floor_z: Option<i32>, exposure: 
 /// darker than [`ADAPT_KEY`]; by day always `curve`.
 fn adapted_curve(curve: f32, ratio: f32, nightness: f32, lift: f32) -> f32 {
     if !(ratio > 0.0 && ratio < 1.0) || nightness <= 0.0 { return curve }
-    let night_gain = 1.0 + lift * nightness - 0.62 * nightness * (1.0 - 0.5 * lift);
+    let night_gain = 1.0 + lift * nightness;
     let key = (ADAPT_KEY / night_gain).min(0.99);
     let want = (key.ln() / ratio.ln()).clamp(ADAPT_MIN_CURVE, curve);
     curve + (want - curve) * nightness
@@ -288,7 +366,7 @@ mod tests {
         // Twilight with no sun given: its depth from its strength.
         let tw = |w: i64, uw: i64| sun_elevation(&Sky { sky_w_m2: w, moon_uw_m2: uw, ..Sky::NIGHT });
         for e in [0.0, -2.0, -6.0, -12.0] {
-            let s = fv_core::twilight::sky(fv_core::twilight::clear_lux(e), Sky::NIGHT.sun_dir, true);
+            let s = fv_core::twilight::sky(fv_core::twilight::clear_lux(e) + fv_core::twilight::NIGHT_SKY_LUX, Sky::NIGHT.sun_dir, true);
             assert!((sun_elevation(&s) as f64 - e).abs() < 0.05, "{e}°: {}", sun_elevation(&s));
         }
         assert!(tw(7, 0) > tw(3, 0) && tw(3, 0) > tw(1, 0) && tw(1, 0) > tw(0, 300_000));
@@ -329,7 +407,7 @@ mod tests {
     /// overcast's own blue-grey, nothing pink) at 75 % cloud or more.
     #[test]
     fn a_winter_noon_is_blue_when_clear_and_grey_under_cloud() {
-        let lk = |c: f64| look(&day(15.0, c), [0; 3], None, 1.0, 0.6, None);
+        let lk = |c: f64| look(&day(15.0, c), [0; 3], None, 1.0, 0.6, None, 1.0);
         let clear = lk(0.0);
         for (name, col) in [("zenith", clear.sky_top()), ("horizon", clear.low_sky())] {
             let (h, s) = hue_sat(col);
@@ -360,7 +438,7 @@ mod tests {
     #[test]
     fn the_clear_dusk_goes_rose_then_purple_blue() {
         let sky = |e: f64| { let (u, h) = (e.to_radians().sin(), e.to_radians().cos()); Sky { sun_w_m2: if e > 0.0 { 200 } else { 0 }, sun_dir: [0.6 * h, 0.8 * h, -u].map(|v| (v * 65_536.0) as i64), sky_w_m2: 15, ..Sky::NIGHT } };
-        let at = |e: f64| look(&sky(e), [0; 3], None, 1.0, 0.6, None);
+        let at = |e: f64| look(&sky(e), [0; 3], None, 1.0, 0.6, None, 1.0);
         let mut last = (f32::MAX, f32::MAX);
         for e in [8.0, 6.0, 4.0, 2.0, 1.0, 0.0, -1.0, -2.0] {
             let l = at(e);
@@ -376,7 +454,7 @@ mod tests {
     #[test]
     fn colours_have_luminance_one() {
         for sky in [Sky::afternoon(), Sky::moon(), Sky { sun_w_m2: 200, sun_dir: [60_000, 0, -6_000], sky_w_m2: 20, ..Sky::NIGHT }] {
-            let l = look(&sky, [0; 3], None, 1.0, 0.6, None);
+            let l = look(&sky, [0; 3], None, 1.0, 0.6, None, 1.0);
             for c in [l.key, l.amb, l.night] { assert!((luma([c[0], c[1], c[2]]) - 1.0).abs() < 1e-4) }
         }
     }
