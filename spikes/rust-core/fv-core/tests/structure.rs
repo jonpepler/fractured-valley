@@ -149,3 +149,31 @@ fn bonds_between_coarse_kept_solids_never_break() {
     }
     assert!(gave_way, "as a whole box the charred post gives way");
 }
+
+/// A big tree in the same real shape at any cell size: a trunk 20 cm across and 6 m high on
+/// stone, five limbs a cell of 10 cm thick going out 1.5 m, and a crown of wet leaves on them.
+/// It bears its own weight, and no joint more than half of what it can (at 10 cm cells the
+/// most any bears is 20 % of it, at 5 cm 24 %).
+#[test]
+fn a_tree_bears_its_own_weight() {
+    let mut w = World::new(40 * K, 40 * K, 80 * K, 1, celsius(18));
+    let subs = w.subs.clone();
+    let [stone, wood, leaves] = [(STONE, 2), (WOOD, 900), (LEAVES, 1400)].map(|(s, wet)| Cell::solid_of(s, 1000, wet, celsius(18), &subs));
+    let put = |w: &mut World, c: [usize; 3], cell: Cell| for z in 0..K { for y in 0..K { for x in 0..K { w.set(c[0] * K + x, c[1] * K + y, c[2] * K + z, cell) } } };
+    for y in 0..40 { for x in 0..40 { for z in 0..4 { put(&mut w, [x, y, z], stone) } } }
+    for z in 48..70 { for y in 8..32 { for x in 8..32 {
+        let d = [x as i64 - 20, y as i64 - 20, z as i64 - 58];
+        if d[0] * d[0] + d[1] * d[1] + d[2] * d[2] < 100 && (x + 2 * y + 3 * z) % 5 != 0 { put(&mut w, [x, y, z], leaves) }
+    }}}
+    for z in 4..64 { for (x, y) in [(19, 19), (20, 19), (19, 20), (20, 20)] { put(&mut w, [x, y, z], wood) } }
+    for (z, along, out) in [(50, 0, 1i64), (52, 1, 1), (54, 0, -1), (56, 1, -1), (58, 0, 1)] { for k in 1..16i64 {
+        let mut c = [19i64, 19];
+        c[along] += k * out;
+        put(&mut w, [c[0] as usize, c[1] as usize, z], wood);
+    }}
+    bond_all(&mut w, natural_bonds);
+    let r = settle(&mut w);
+    eprintln!("the most any joint bears: {:.5} of what it can; {} broke", r.worst, r.broke.len());
+    assert!(r.broke.is_empty() && r.crushed.is_empty(), "{:?} {:?}", r.broke, r.crushed);
+    assert!(r.worst > 0.0001 && r.worst < 0.5, "{}", r.worst);
+}
