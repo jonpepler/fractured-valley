@@ -25,7 +25,6 @@ Owner: WO25. The full design, with its sources, is in the store:
 | Grass leaves age | About 60 days at 15 °C, slower in the cold | Lemaire & Chapman 1996 |
 | Autumn | Ageing speeds up by 70 % for each hour the day is under 13 hours | [U] Fitted to one meadow, Beacon Hill (ORNL DAAC 204) |
 | Stomata close | In proportion, once a tree's root zone has under 40 % of the water it can use | Granier et al. 1999; Bréda et al. 2006 |
-| Birch suffers more than oak in a drought like 1976 | It loses 27 % of two years' growth on thin soil, oak 17 %. Nothing is set to make this happen: it comes from growth rate, leaf share and leaf-out date, since both follow the same water rules | Forestry Commission, *Annual Report 1976–77* |
 | Crowns lift in a crowd | In the middle of a stand they start at least 1.25 times as high as at its edge (a test's limit) | [U] Ours |
 
 ## Known gaps
