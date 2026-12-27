@@ -35,7 +35,10 @@ pub const MAGIC: &[u8; 8] = b"FVWILDCK";
 /// sparse (only their non-zero cells), and the habit studies' counters only for a run that
 /// records them (`Sim::record_studies`), after each mind's chains. Version 2 files still load
 /// (read in `long::ck::FORM_DENSE`; their counters are dropped unless the loader asks for them).
-pub const VERSION: u32 = 3;
+/// 4 (27 Dec, bug 84): each mind's `fade_now` with `emptyfade`. A version 3 or older file
+/// loads with it set to the mind's last think (`Mind::last_think`), the tick it was last set at
+/// (0 without `empty`, where it is never set).
+pub const VERSION: u32 = 4;
 /// The oldest version this build reads.
 pub const VERSION_OLDEST: u32 = 2;
 /// The body form of a file version.
@@ -273,6 +276,13 @@ impl Ck for Sim {
         // (`emptyfade`'s state in the minds, only for a mode that uses it: each note's tick and
         // season band, and the learnt half-lives. `found_empty` itself is saved with `empty`.)
         if self.setup.emptyfade { for v in self.folk.iter_mut() { v.p.m.empty_at.ck(c); v.p.m.fade_h.ck(c); } }
+        // (Bug 84, version 4: the tick of each mind's last look for empty spots, read early in its
+        // next think, set there only with `empty` (`Config::empty_memory`). An older file's minds take
+        // their last think's tick with it, when it was last set, and 0 without, as it always is.)
+        if self.setup.emptyfade {
+            if c.ver >= 4 { for v in self.folk.iter_mut() { v.p.m.fade_now.ck(c); } }
+            else if c.reading { for v in self.folk.iter_mut() { let m = &mut v.p.m; m.fade_now = if m.cfg.empty_memory { m.last_think.unwrap_or(0) } else { 0 }; } }
+        }
         // (`sightempty`'s state in the minds, only for a mode that uses it: each note's weight.)
         if self.setup.sightempty { for v in self.folk.iter_mut() { v.p.m.empty_w.ck(c); } }
     }
@@ -327,7 +337,7 @@ pub fn save_version(s: &mut Sim, extra: &[i64], ver: u32) -> Vec<u8> {
 fn save_to_version<W: std::io::Write + 'static>(s: &mut Sim, extra: &[i64], out: W, ver: u32) -> std::io::Result<(W, u64)> {
     use std::cell::RefCell;
     use std::rc::Rc;
-    let mut sizing = Cx::streaming(Box::new(|_| {})).in_form(form_of(ver));
+    let mut sizing = Cx::streaming(Box::new(|_| {})).in_form(form_of(ver)).of_version(ver);
     body(s, extra, &mut sizing);
     let n = sizing.spilled;
     drop(sizing);
@@ -344,7 +354,7 @@ fn save_to_version<W: std::io::Write + 'static>(s: &mut Sim, extra: &[i64], out:
     head.extend_from_slice(MAGIC); head.extend_from_slice(&ver.to_le_bytes()); head.extend_from_slice(&n.to_le_bytes());
     put(&sink, &head);
     let k2 = sink.clone();
-    let mut c = Cx::streaming(Box::new(move |b: &[u8]| put(&k2, b))).in_form(form_of(ver));
+    let mut c = Cx::streaming(Box::new(move |b: &[u8]| put(&k2, b))).in_form(form_of(ver)).of_version(ver);
     body(s, extra, &mut c);
     let got = c.spilled;
     drop(c);
@@ -402,7 +412,7 @@ fn load_with(b: Vec<u8>, studies: bool) -> Result<Loaded, Refused> {
     if check(&b[..end]) != u64::from_le_bytes(b[end..].try_into().unwrap()) { return no("its check doesn't match (corrupted)"); }
     let hash = u64::from_le_bytes(b[end - 8..end].try_into().unwrap());
     let form = form_of(ver);
-    let mut c = Cx::reader_in(b, 20, end - 8).in_form(form);
+    let mut c = Cx::reader_in(b, 20, end - 8).in_form(form).of_version(ver);
     let mut spec = Spec::new("", 0, 0);
     spec_ck(&mut spec, &mut c);
     if c.bad() { return Err(Refused(format!("the spec doesn't read: {}", c.error().unwrap_or("")))); }

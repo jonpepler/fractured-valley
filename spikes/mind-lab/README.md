@@ -761,7 +761,16 @@ does, any hash or any pin, and the mode string is the same:
   and `Cx::reader` stay in `FORM_DENSE` (the wildlife spike's saves and the village checkpoints are
   unchanged); `wild::save` version 3 uses `FORM`. **Version 2 files still load** (read dense, their
   counters dropped unless `load_studies`), and `save_version(.., 2)` still writes them byte for byte
-  as earlier builds did. Other versions are refused ("format version N, this build reads 2 to 3").
+  as earlier builds did. Other versions are refused ("format version N, this build reads 2 to 4").
+- **Version 4 (27 Dec, bug 84) saves each mind's `fade_now`** under `emptyfade`: the tick it last
+  checked its found-empty notes, which a loaded mind read as 0 and so took every old note as fresh.
+  **What an old save does:** a version 2 or 3 file still loads, and each mind takes `fade_now` as its
+  last think (`Mind::last_think`), the tick the field was last set at, or 0 without `empty`, where
+  it is never set. So an old `emptyfade`+`empty` save plays on as the unbroken run did; without
+  `emptyfade` nothing changes. Tests: `tests/save_fade.rs`, and life-soak's
+  `a_loaded_village_doubts_old_empty_spots_as_much_as_before` (WO31). The file pin in
+  `save_size.rs` moved only by the version field and the end check: the same run written as
+  version 3 still gives version 3's pin.
 
 T3-base17 + `pcap24`, seed 1, the run's own checkpoints re-saved: day 240 25.66 MB to 19.03 MB, day
 480 28.33 MB to 20.14 MB (growth from 240 to 480: 2.68 MB to 1.12 MB; with the counters kept,

@@ -40,6 +40,9 @@ pub struct Cx {
     /// `mind::Config::sleep_debt` of the mind being written or read: its senses carry
     /// `Body::debt` (set by `Mind`'s own description around its fields).
     pub debt: bool,
+    /// The version of the file format being written or read, where its loader says
+    /// (`Cx::of_version`); `u32::MAX` (the newest) otherwise.
+    pub ver: u32,
 }
 
 /// The first body form: every expectation row dense (all its cells, zeros too), and the habit
@@ -56,12 +59,14 @@ pub const FORM: u32 = 2;
 pub const SPILL: usize = 1 << 16;
 
 impl Cx {
-    pub fn writer() -> Cx { Cx { reading: false, buf: Vec::new(), pos: 0, end: 0, err: None, descs: vec![], desc_ix: HashMap::new(), spill: None, spilled: 0, form: FORM_DENSE, debt: false } }
+    pub fn writer() -> Cx { Cx { reading: false, buf: Vec::new(), pos: 0, end: 0, err: None, descs: vec![], desc_ix: HashMap::new(), spill: None, spilled: 0, form: FORM_DENSE, debt: false, ver: u32::MAX } }
     /// A writer that hands its bytes to `f` as it goes (`finish` hands on the rest).
     pub fn streaming(f: Box<dyn FnMut(&[u8])>) -> Cx { Cx { spill: Some(f), ..Cx::writer() } }
-    pub fn reader(buf: Vec<u8>) -> Cx { let end = buf.len(); Cx { reading: true, buf, pos: 0, end, err: None, descs: vec![], desc_ix: HashMap::new(), spill: None, spilled: 0, form: FORM_DENSE, debt: false } }
+    pub fn reader(buf: Vec<u8>) -> Cx { let end = buf.len(); Cx { reading: true, buf, pos: 0, end, err: None, descs: vec![], desc_ix: HashMap::new(), spill: None, spilled: 0, form: FORM_DENSE, debt: false, ver: u32::MAX } }
     /// This writer or reader, in body form `form`.
     pub fn in_form(mut self, form: u32) -> Cx { self.form = form; self }
+    /// The file format's version (`Cx::ver`).
+    pub fn of_version(mut self, ver: u32) -> Cx { self.ver = ver; self }
     /// A reader over `buf[from..to]` (the body of a whole file, without copying it out).
     pub fn reader_in(buf: Vec<u8>, from: usize, to: usize) -> Cx { let mut c = Cx::reader(buf); c.pos = from; c.end = to; c }
     pub fn fail(&mut self, why: &str) { if self.err.is_none() { self.err = Some(format!("{why} (at byte {})", self.pos)); } }

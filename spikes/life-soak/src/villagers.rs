@@ -239,6 +239,24 @@ mod tests {
         assert!(bad(&|s, i| s.w.bodies[i].drunk += 1).contains("water gap"));
         assert!(bad(&|s, i| { let b = &mut s.w.bodies[i]; let n = b.fed + 1; b.fed -= n; b.fat += n; }).contains("negative store"));
     }
+    /// Bug 84: a village saved and loaded goes on as if it never was. Each mind
+    /// remembers the tick it last looked for empty food spots
+    /// (`Mind::fade_now`) and doubts old notes by it early in its next think,
+    /// before it is set again; it is neither saved nor hashed, so a loaded mind
+    /// takes every old note for a fresh one. (Seed 213079's 14th step: person
+    /// 111, a whole village just gone hungry.)
+    #[test]
+    fn a_loaded_village_doubts_old_empty_spots_as_much_as_before() {
+        let run = generate(213_079);
+        let upto = run.acts.iter().enumerate().filter(|(_, a)| matches!(a, Act::Reload)).nth(1).unwrap().0;
+        let end = |saved: bool| {
+            let mut acts = run.acts[..upto].to_vec();
+            if saved { acts.push(Act::Reload) }
+            acts.push(Act::Step(1));
+            play(&Run { mode: run.mode.clone(), seed: run.seed, acts }, 1, false, saved).unwrap().0
+        };
+        assert_eq!(end(true), end(false), "the loaded village went another way in one step");
+    }
     /// A feud draws blood; with threats only it never does; and the check on
     /// the counts fires on each fault put in by hand.
     #[test]

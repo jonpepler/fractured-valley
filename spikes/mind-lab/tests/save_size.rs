@@ -72,7 +72,7 @@ fn version_2_files_still_load() {
     assert_eq!(l.hash, a.state_hash());
     assert!(!l.sim.studies_on && studies_held(&l.sim) == 0);
     let mut ls = load_studies(old.clone()).expect("loads").sim;
-    assert_eq!(save(&mut ls, &[5]), new, "a version 2 file with its counters re-saves as the run's version 3 file");
+    assert_eq!(save(&mut ls, &[5]), new, "a version 2 file with its counters re-saves as the run's own file (this build's version)");
     assert_eq!(save_version(&mut ls, &[5], 2), old, "and writes back the same version 2 file");
     // Both run on as the unbroken run does.
     let mut l2 = load(&new).unwrap().sim;
@@ -82,7 +82,7 @@ fn version_2_files_still_load() {
     // Another version is refused with a clear message.
     let mut v = new.clone(); v[8] = 1;
     let e = load(&v).err().expect("version 1 is refused");
-    assert!(e.0.contains("format version 1, this build reads 2 to 3"), "{e}");
+    assert!(e.0.contains("format version 1, this build reads 2 to 4"), "{e}");
 }
 
 #[test]
@@ -135,11 +135,19 @@ fn a_village_save_stays_bounded_and_levels_off() {
 }
 
 // Pinned (and run by the native-against-wasm32 comparison in determinism.rs).
-const PINNED: [u64; 2] = [0x3045f736f68e0170, 0xbb61cc3c576f7f67];
+// The file's pin moved with version 4 (27 Dec, bug 84): only the version field and the check
+// at the end changed, so the same run written as version 3 still gives version 3's pin.
+const PINNED: [u64; 2] = [0x1ef7441a27f3a2ba, 0xbb61cc3c576f7f67];
+const PINNED_V3: u64 = 0x3045f736f68e0170;
 #[test]
 fn save_hashes_are_pinned() {
     let (a, b) = (fv_mind_lab::hashes::save_runs(), fv_mind_lab::hashes::save_runs());
     for (n, x) in &a { println!("{x:#018x}  {n}"); }
     assert_eq!(a, b);
     assert_eq!(a.iter().map(|x| x.1).collect::<Vec<_>>(), PINNED, "a pinned hash moved: the file format or behaviour changed");
+    let mut s = fv_mind_lab::wild::sim::Sim::build(&fv_mind_lab::wild::sim::Spec::new(&format!("{}+pcap8", fv_mind_lab::hashes::place_cap_village()), 3, 3));
+    s.run_days(2, 1);
+    let mut h = fv_mind_lab::rng::StateHasher::new(0x5a7e);
+    std::hash::Hasher::write(&mut h, &save_version(&mut s, &[7, -7], 3));
+    assert_eq!(std::hash::Hasher::finish(&h), PINNED_V3, "the same run written as version 3 moved");
 }
