@@ -563,7 +563,7 @@ fn a_piece_over_the_boxs_side_is_pushed_out_of_a_sleeper() {
     (p.start_z, p.gravity_work) = (at.z + 0.05 * M, 0);
     books.start = sim.totals();
     sim.books = books;
-    sim.step();
+    sim.step(); asleep_on_the_ground(&sim);
     let b = &sim.bodies.physics.bodies[h];
     let (was, now) = (at.x + 0.2 * M, b.center_of_mass());
     eprintln!("pushed out {} times: from {at:?} to {:?}", sim.bodies.pushed_out, b.translation());
@@ -602,7 +602,7 @@ fn burning_leaves_with_a_wall_in_their_place_come_apart() {
         sim.books = books;
         let leaves = |w: &World| (4..16).flat_map(|z| (0..32).flat_map(move |y| (0..32).map(move |x| [x, y, z]))).filter(|q| w.get(q[0], q[1], q[2]).substance == LEAVES).collect::<Vec<_>>();
         for tick in 0..40 {
-            sim.step();
+            sim.step(); asleep_on_the_ground(&sim);
             assert_eq!((sim.energy_gap(), sim.mass_gap()), (0, 0), "levels {levels}: books at tick {tick}");
             assert!(sim.first_impossible().is_none(), "levels {levels}: tick {tick}");
             if tick == 0 {
@@ -634,7 +634,11 @@ fn burning_heap(stones: bool) {
     let subs = w.subs.clone();
     let stone = Cell::solid_of(STONE, 1000, 2, celsius(18), &subs);
     for z in 0..4 { for y in 0..32 { for x in 0..32 { w.set(x, y, z, stone) } } }
-    for z in 4..12 { for y in 6..24 { for x in (6..26).filter(|x| x % 3 != 2) { w.set(x, y, z, stone) } } }
+    // Thin rods of stone on low walls: they take a cell's place in the grid, but aren't ground a
+    // piece could lie inside of.
+    let rod = Cell::solid_of(STONE, 40, 2, celsius(18), &subs);
+    assert!(!rod.opaque(&subs));
+    for z in 4..12 { for y in 6..24 { for x in (6..26).filter(|x| x % 3 != 2) { w.set(x, y, z, if z == 4 { stone } else { rod }) } } }
     bond_all(&mut w, natural_bonds);
     let mut sim = Sim::new(w, Sky::NIGHT);
     let hot = Cell::solid_of(LEAVES, 1000, 100, celsius(400), &subs);
@@ -663,7 +667,7 @@ fn burning_heap(stones: bool) {
     let (mut most, mut copy, mut done) = (0i64, None, None);
     let normal = sim.world.outside_air.gas_mass().0;
     for tick in 0..400 {
-        sim.step();
+        sim.step(); asleep_on_the_ground(&sim);
         assert_eq!((sim.energy_gap(), sim.mass_gap()), (0, 0), "books at tick {tick}");
         assert!(sim.first_impossible().is_none(), "tick {tick}");
         // (Cool open air only: what burns heats and makes gas of its own.)
@@ -693,7 +697,11 @@ fn burning_leaves_caught_high_up_fall_one_by_one() {
     let subs = w.subs.clone();
     let stone = Cell::solid_of(STONE, 1000, 2, celsius(18), &subs);
     for z in 0..4 { for y in 0..32 { for x in 0..32 { w.set(x, y, z, stone) } } }
-    for z in 4..24 { for y in 6..24 { for x in (6..26).filter(|x| x % 3 != 2) { w.set(x, y, z, stone) } } }
+    // Thin rods of stone, in place of a crown's twigs: they take a cell's place in the grid, but
+    // aren't ground a piece could lie inside of.
+    let rod = Cell::solid_of(STONE, 40, 2, celsius(18), &subs);
+    assert!(!rod.opaque(&subs));
+    for z in 4..24 { for y in 6..24 { for x in (6..26).filter(|x| x % 3 != 2) { w.set(x, y, z, rod) } } }
     for [x, y] in [[11, 10], [17, 10], [14, 14]] { w.set(x, y, 13, stone) }
     bond_all(&mut w, natural_bonds);
     for [x, y] in [[11, 10], [17, 10], [14, 14]] { w.get_mut(x, y, 14).water = Mass(WATER_PER_CELL.0 / 2) }
@@ -712,7 +720,7 @@ fn burning_leaves_caught_high_up_fall_one_by_one() {
     sim.books = books;
     let (mut most, mut awake) = (0, None);
     for tick in 0..200 {
-        sim.step();
+        sim.step(); asleep_on_the_ground(&sim);
         assert_eq!((sim.energy_gap(), sim.mass_gap()), (0, 0), "books at tick {tick}");
         assert!(sim.first_impossible().is_none(), "tick {tick}");
         most = most.max(sim.bodies.pieces.len());
@@ -748,7 +756,7 @@ fn the_last_burning_leaves_of_a_heap_do_not_hang_in_the_air() {
         books.start = sim.totals();
         sim.books = books;
         for tick in 0..120 {
-            sim.step();
+            sim.step(); asleep_on_the_ground(&sim);
             assert_eq!((sim.energy_gap(), sim.mass_gap()), (0, 0), "{n}: books at tick {tick}");
         }
         assert!(sim.bodies.pieces.is_empty() && sim.bodies.heat_snap_failed == 0, "{n}: {:?} left, {} found no room", sim.bodies.pieces.iter().map(|p| p.cells.len()).collect::<Vec<_>>(), sim.bodies.heat_snap_failed);
@@ -785,7 +793,7 @@ fn a_burning_leaf_across_two_stones_falls_from_between_them() {
     books.start = sim.totals();
     sim.books = books;
     for tick in 0..120 {
-        sim.step();
+        sim.step(); asleep_on_the_ground(&sim);
         assert_eq!((sim.energy_gap(), sim.mass_gap()), (0, 0), "books at tick {tick}");
         assert!(sim.first_impossible().is_none(), "tick {tick}");
     }
@@ -823,7 +831,7 @@ fn new_matter_in_a_cell_a_piece_lies_in_doesnt_throw_it() {
     let mut rose = 0f32;
     for _ in 0..20 {
         for p in sim.bodies.pieces.iter_mut() { p.still = 0 }
-        sim.step();
+        sim.step(); asleep_on_the_ground(&sim);
         if let Some(p) = sim.bodies.pieces.first() {
             let b = &sim.bodies.physics.bodies[p.handle];
             most = most.max(b.linvel().length());
@@ -914,13 +922,13 @@ fn new_matter_under_a_sleeping_piece_goes_through_a_checkpoint() {
     let mut books = fv_core::ledger::Books::open(&sim.world);
     books.start = sim.totals();
     sim.books = books;
-    sim.step();
+    sim.step(); asleep_on_the_ground(&sim);
     assert!(sim.bodies.new_matter(&sim.world).contains(&q), "the new stone is new matter");
     let mut copy = fv_core::checkpoint::import(&fv_core::checkpoint::export(&sim));
     assert_eq!(copy.bodies.new_matter(&copy.world), sim.bodies.new_matter(&sim.world), "the same new matter after the checkpoint");
     assert_eq!(copy.hash(), sim.hash(), "the same bits after a checkpoint");
     for t in 0..30 {
-        sim.step();
+        sim.step(); asleep_on_the_ground(&sim);
         copy.step();
         assert_eq!(copy.hash(), sim.hash(), "{t} ticks after the checkpoint");
     }
@@ -979,7 +987,7 @@ fn a_checkpoint_on_a_settle_tick_with_new_matter_has_the_same_bits() {
     let snaps = sim.bodies.snaps;
     let mut checked = false;
     for t in 0..300 {
-        sim.step();
+        sim.step(); asleep_on_the_ground(&sim);
         if sim.bodies.snaps > snaps && !checked {
             assert!(!sim.bodies.in_flight(), "nothing in flight at the settle tick");
             assert!(!sim.bodies.new_matter(&sim.world).is_empty(), "new matter under the plank");
@@ -1492,7 +1500,7 @@ fn the_valley_wall_sleeps_as_a_body_and_doesnt_cycle() {
     for t in 0..40 { sim.schedule(fv_core::sim::Scheduled { tick: t, peer: 0, seq: 0, command: fv_core::sim::Command::Heat { x: cx as u16, y: cy as u16, z: gz, energy: joules(250) } }) }
     let mut asleep_at = None;
     for tick in 0..300u64 {
-        sim.step();
+        sim.step(); asleep_on_the_ground(&sim);
         assert_eq!((sim.energy_gap(), sim.mass_gap()), (0, 0), "books at tick {tick}");
         if asleep_at.is_none() && sim.bodies.pieces.iter().any(|p| p.asleep.is_some()) { asleep_at = Some(tick) }
         if asleep_at.is_some() {
@@ -1633,6 +1641,13 @@ fn recount(sim: &Sim) {
     let key = sim as *const Sim as usize;
     COUNTS.with(|c| c.borrow_mut().insert(key, (sim.world.tick, census(sim))));
 }
+/// No piece has fallen asleep more than 10 mm into the ground, in every build: after each tick
+/// of each test here. (The engine's own check is for debug builds only, and CI runs release.)
+fn asleep_on_the_ground(sim: &Sim) {
+    let d = sim.bodies.max_sleep_depth_um;
+    assert!(d <= 10_000, "a piece fell asleep {:.1} mm into the ground", d as f64 / 1000.0);
+}
+
 /// One tick, then every cell of matter accounted for: grid + asleep + in
 /// flight (+ left the box) the same, by substance, as the tick before, for
 /// matter that doesn't burn; matter that burns can only burn away.
@@ -1641,7 +1656,7 @@ fn step(sim: &mut Sim) {
     // a floor cut) stands in for physics, not a player's edit: the steady
     // light follows it as it follows a fire (`Sim::writes_are_physics`).
     sim.writes_are_physics();
-    sim.step();
+    sim.step(); asleep_on_the_ground(&sim);
     // No moving piece more than 10 mm into the ground after any tick, in
     // every build (#54: a 4-cell leg under a 32-cell piece went 40 mm into
     // stone on impact; the light piece now dominates the heavy one in the
@@ -2232,7 +2247,7 @@ fn a_piece_pushed_out_too_often_is_left_to_the_solver_and_still_comes_to_rest() 
     recount(&sim);
     let mut fell = false;
     for tick in 0..1_500 {
-        sim.step();
+        sim.step(); asleep_on_the_ground(&sim);
         assert_eq!((sim.energy_gap(), sim.mass_gap()), (0, 0), "books at tick {tick}");
         if let Some(bad) = sim.first_impossible() { panic!("tick {tick}: a store went negative: {bad:?}") }
         assert!(sim.bodies.pieces.iter().all(|p| p.pushes <= 2), "tick {tick}: pushed past the cap");
@@ -3360,7 +3375,7 @@ fn solid_matter_isnt_put_where_a_piece_reaches() {
             }
             let mut track = Vec::new();
             for _ in 0..10 {
-                sim.step();
+                sim.step(); asleep_on_the_ground(&sim);
                 track.push(sim.bodies.pieces.first().map(|p| *sim.bodies.physics.bodies[p.handle].position()));
             }
             (reached, track)
@@ -4095,7 +4110,7 @@ fn leaves_that_only_seem_pushed_aside_come_to_rest() {
     let at = |sim: &Sim| sim.bodies.pieces.iter().map(|p| sim.bodies.physics.bodies[p.handle].center_of_mass()).collect::<Vec<_>>();
     let was = at(&sim);
     for tick in 0..400 {
-        sim.step();
+        sim.step(); asleep_on_the_ground(&sim);
         assert_eq!((sim.energy_gap(), sim.mass_gap()), (0, 0), "books at tick {tick}");
         if sim.bodies.in_flight() { last = tick }
     }
