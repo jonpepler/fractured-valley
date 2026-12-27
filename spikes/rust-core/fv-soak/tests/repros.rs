@@ -1436,3 +1436,65 @@ body lo22 lo0
 step 200
 "#);
 }
+
+/// The dearest of a scene's last `n` ticks takes at most three times the CPU
+/// time of the middle one: against its own neighbours, so that a slow host
+/// slows both.
+fn no_tick_stands_out(scene: &str, n: usize) {
+    let mut last = fv_soak::cpu_ms().unwrap();
+    let mut took = Vec::new();
+    fv_soak::watch(&fv_soak::Scenario::parse(scene).unwrap(), |_, tick| { let now = fv_soak::cpu_ms().unwrap(); took.push((now - last, tick)); last = now });
+    let mut took = took.split_off(took.len() - n);
+    took.sort_unstable();
+    let (middle, (most, tick)) = (took[n / 2].0, took[n - 1]);
+    assert!(most <= 3 * middle, "tick {tick} took {most} ms of CPU time, the middle one of these {n} took {middle}");
+}
+
+/// Bug 72 (host p9 seed 7501117): the tick in which a fallen tree of 9,674 cells
+/// goes to sleep takes 5 to 9 s. What it lies on is worked out exactly for each
+/// of its cells against every top under the whole tree, however far apart.
+#[test]
+fn a_fallen_tree_goes_to_sleep_without_a_long_tick() {
+    no_tick_stands_out("scene valley 16 587189
+rot 7862400
+grow 91
+step 1
+step 5
+step 4
+rot 7862400
+grow 91
+step 5
+step 1
+plant lo1 lo3 oak
+step 2
+rot 3600
+step 2
+put lo40 hi1 -2 2x3x3 solid:3 99
+step 5
+step 2
+put lo24 lo37 -2 2x2x3 solid:10 15
+step 5
+step 26", 16);
+}
+
+/// Bug 75 (host p9 seed 6900559): while a fallen tree of some 5,700 cells still
+/// moves on the ground, a tick takes up to 5 s, nearly all of it Rapier's
+/// contacts between the ground and a tree with a box for every cell.
+#[test]
+fn a_tree_that_rolls_on_the_ground_has_no_long_ticks() {
+    no_tick_stands_out("scene valley 8 377889
+put lo33 lo53 0 2x5x1 solid:2 15
+put lo13 lo45 0 2x2x1 solid:5 15
+put lo8 lo25 0 1x1x3 solid:2 15
+step 5
+put lo10 lo58 0 1x1x8 solid:1 30
+step 5
+put lo31 lo6 0 1x1x6 solid:1 30
+step 1
+put lo27 lo4 0 6x3x1 solid:6 30
+put lo21 lo35 0 4x6x1 solid:2 15
+put lo41 lo58 0 2x3x1 solid:1 30
+step 6
+put lo3 lo9 0 1x1x7 solid:5 15
+step 62", 40);
+}
