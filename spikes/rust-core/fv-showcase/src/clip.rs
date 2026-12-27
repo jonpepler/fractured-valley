@@ -412,6 +412,29 @@ pub fn run(w: &World, s: Spec) {
         }}
         r.set_living(fv_draw::Living { tick: sim.world.tick, figures: figs, foliage: s.foliage.clone(), twigs: s.twigs.clone(), ..Default::default() });
         let mut px = r.render(&view, &cam);
+        // FV_FLICKER_TRACE=F0,F1 (lead, 27 Dec): for kept frames F0..=F1, the sim's
+        // light on open grass tops (all the window's, and those away from the fire,
+        // more than 3 m off), the view's light on them, the eye's exposure, and the
+        // world's height and whether it has levels (a clip window has none).
+        if keep { if let Ok(v) = std::env::var("FV_FLICKER_TRACE") {
+            let fr: Vec<u32> = v.split(',').filter_map(|t| t.parse().ok()).collect();
+            if fr.len() == 2 && (fr[0]..=fr[1]).contains(&f) {
+                let w = &sim.world;
+                let (hx, hy) = (s.light.iter().map(|c| c[0] as f32).sum::<f32>() / s.light.len().max(1) as f32 - s.corner[0] as f32, s.light.iter().map(|c| c[1] as f32).sum::<f32>() / s.light.len().max(1) as f32 - s.corner[1] as f32);
+                let (mut sum, mut n, mut far_sum, mut far_n, mut vsum) = (0.0f64, 0u64, 0.0f64, 0u64, 0.0f64);
+                for y in 0..w.ny { for x in 0..w.nx {
+                    let Some(z) = (0..w.nz).rev().find(|&z| w.get(x, y, z).substance != fv_core::substance::NONE) else { continue };
+                    if w.get(x, y, z).substance != fv_core::substance::GRASS { continue }
+                    let i = w.idx(x, y, z);
+                    let l: f64 = (0..3).map(|b| sim.light.incident[i][b] as f64).sum();
+                    sum += l; n += 1;
+                    if ((x as f32 - hx).powi(2) + (y as f32 - hy).powi(2)).sqrt() > 3.0 * crate::scale::M2C { far_sum += l; far_n += 1 }
+                    let c = &view.cells[(z * view.ny + y) * view.nx + x];
+                    vsum += c.light.iter().map(|&q| q as f64).sum::<f64>();
+                }}
+                println!("flicker trace: frame {f}: grass tops {n}: sim light mean {:.1} (away from the fire {:.1}, {far_n} tops), view light mean {:.5}; exposure {:.4} adapted {}; world {}x{}x{}, levels {}", sum / n.max(1) as f64, far_sum / far_n.max(1) as f64, vsum / n.max(1) as f64, r.stats.exposure, r.stats.adapted, w.nx, w.ny, w.nz, sim.levels.is_some());
+            }
+        }}
         // FV_LIGHT_PROBE=HX,HY (window cells of the hearth; lead and WO28,
         // 25 Dec): at the first kept frame, the sim's light and the drawn
         // brightness on the sleeper (the first figure) and on the ground at 2,
