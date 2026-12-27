@@ -188,7 +188,7 @@ fn flow_gather(@builtin(global_invocation_id) id: vec3<u32>) {
     let i = id.x + id.y * 65535u * 64u;
     if (i >= FP.nb) { return; }
     let b = bxyz(i);
-    var sum = I(0u, 0u); var cnt = 0; var over = I(0u, 0u); var dr = I(0u, 0u); var mask = 0u; var leaf = 0u;
+    var sum = I(0u, 0u); var cnt = 0; var over = I(0u, 0u); var dr = I(0u, 0u); var mask = 0u; var leaf = vec2<u32>(0u, 0u);
     let fresh = i_(C_FRESH_TOTAL);
     let amb = ambient();
     for (var d = 0u; d < 8u; d++) {
@@ -198,7 +198,7 @@ fn flow_gather(@builtin(global_invocation_id) id: vec3<u32>) {
         if (carries(x, s)) { mask |= 1u << d; }
         if (!permeable(x, s)) { continue; }
         dr = add(dr, bed_drag(x, s));
-        leaf += u32(leaf_drag(x, s)) << (16u * (d >> 2u));
+        leaf[d >> 2u] += u32(leaf_drag(x, s));
         let t = mx(gas_temp(x), i_(1));
         sum = add(sum, t);
         cnt += 1;
@@ -212,8 +212,9 @@ fn flow_gather(@builtin(global_invocation_id) id: vec3<u32>) {
     if (cnt > 0) { temp = div(sum, i_(cnt)); }
     fput(o_temp() + 2u * i, temp);
     faces[o_open() + i] = mask;
-    // (flow::layer: as if 10 cm deep.)
-    faces[o_leaf() + i] = (leaf & 0xffffu) * u32(C_CELL_MM) / 100u | ((leaf >> 16u) * u32(C_CELL_MM) / 100u) << 16u;
+    // (flow::layer: as if 10 cm deep; at most 16 bits a layer.)
+    leaf = min(leaf, vec2<u32>(0xffffu)) * u32(C_CELL_MM) / 100u;
+    faces[o_leaf() + i] = leaf.x | leaf.y << 16u;
     fput(o_over() + 2u * i, over);
     fput(o_drag() + 2u * i, divi(dr, 8));
 }

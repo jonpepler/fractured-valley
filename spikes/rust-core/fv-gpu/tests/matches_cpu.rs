@@ -609,6 +609,30 @@ fn flesh_keeps_its_water_until_it_boils_the_same_on_the_gpu() {
     compare_three_on(scene, 30, false);
 }
 
+/// A lawn in a wind with six times the blades of a full cell: its leaves'
+/// drag passes the 16 bits a layer has, and stops there the same on both.
+#[test]
+fn grass_far_too_thick_shelters_the_same_on_the_gpu() {
+    use fv_core::cell::Cell;
+    use fv_core::substance::*;
+    use fv_core::world::World;
+    let scene = || {
+        let t = celsius(15);
+        let mut w = World::new(16, 8, 16, 1, t);
+        let subs = w.subs.clone();
+        for y in 0..8 { for x in 0..16 {
+            for z in 0..3 { w.set(x, y, z, Cell::solid_of(SOIL, 1000, 200, t, &subs)) }
+            for z in 3..5 { w.set(x, y, z, Cell::solid_of(GRASS, 6000, 100, t, &subs)) }
+        }}
+        let mut sim = Sim::new(w, Sky::afternoon());
+        sim.flow.wind_mean = [2_000, 0];
+        sim
+    };
+    let sim = scene();
+    assert!(4 * fv_core::flow::leaf_drag(sim.world.get(4, 4, 4), &sim.world.subs) > 0xffff, "thick enough to pass the limit");
+    compare_phases(scene, 30, false, true);
+}
+
 /// Mist in a lawn on a still night, settling on the blades as water
 /// (chem.rs `DROP_FALL_UM_S`): the same on the GPU, bit for bit.
 #[test]

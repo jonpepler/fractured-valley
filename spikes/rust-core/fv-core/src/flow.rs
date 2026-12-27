@@ -450,7 +450,8 @@ impl Flow {
                 // Against its own background, as if that were the ambient.
                 (sum - bsum) / cnt + w.ambient.0
             } else { sum / cnt };
-            (temp, mask, over - bover, dr / FR3, leaf.map(|l| layer(l, FR * FR)))
+            // (At most 16 bits a layer, as the coarse level and the shader keep it.)
+            (temp, mask, over - bover, dr / FR3, leaf.map(|l| layer(l.min(0xffff), FR * FR)))
         });
         let temp: Vec<i64> = gathered.iter().map(|g| g.0).collect();
         // A block is open if air is carried through any of its cells; each
