@@ -1610,3 +1610,14 @@ fn sunlight_alone_wakes_no_meadow() {
         });
     }
 }
+
+/// Bug 85 again, in the open: one packet of sunlight warms a 100 mg scrap of
+/// grass or leaf by about 10 °C in a tick, and it cools again in a second or
+/// so. The same scrap laid down a tick later goes its own way, 6 to 11 °C apart. CI's soak seeds 22200002, 22200012 and 22200013.
+#[test]
+fn a_light_scrap_in_the_sun_warms_smoothly() {
+    use fv_soak::meta::{check_placement, Placement};
+    let bad: Vec<String> = ["8 191835 0 2 4 4 2 60 100", "24 300101 20 1 5 3 2 60 100", "8 933372 3 3 4 4 1 60 100"].iter()
+        .filter_map(|p| check_placement(&Placement::parse(&format!("meta-place {p}")).unwrap()).err()).collect();
+    assert!(bad.is_empty(), "{}", bad.join("\n"));
+}
