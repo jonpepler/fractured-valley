@@ -385,7 +385,8 @@ fn burn_scrap(p: &Scrap) -> Result<(), String> {
     let mut below: Vec<[f64; 2]> = Vec::new();
     let trace = std::env::var_os("FV_SCRAP_TRACE").is_some();
     for i in 0..200 {
-        if i < p.hold { s.heat(x as i32, y as i32, z as i32, p.joules); }
+        // (A flame for a 10 cm block; a smaller cell gets its share.)
+        if i < p.hold { s.heat(x as i32, y as i32, z as i32, p.joules / (crate::K * crate::K * crate::K)); }
         s.step(1);
         let c = *s.sim().world.get(x, y, z);
         if c.substance != p.substance || !c.has_solid() { return Ok(()) }

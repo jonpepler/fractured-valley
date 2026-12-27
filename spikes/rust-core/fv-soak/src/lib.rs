@@ -685,34 +685,63 @@ fn deep_sleep(sim: &fv_core::sim::Sim) -> Option<(String, String)> {
     None
 }
 
+/// Cells along the 10 cm that scenes are written in: 1, or 2 with 5 cm cells.
+/// Scenes, saved ones too, are records in units of 10 cm, played at their real
+/// size whatever the cells.
+pub const K: i32 = 100 / fv_core::substance::CELL_MM as i32;
+
+/// The first cell of the 10 cm square a scene's (x, y) means.
+fn corner(s: &Sandbox, x: Pos, y: Pos) -> (i32, i32) {
+    let w = &s.sim().world;
+    (x.at(w.nx / K as usize) * K, y.at(w.ny / K as usize) * K)
+}
+
+/// The first cell of the 10 cm block `dz` blocks above the ground's top one.
+fn block(s: &Sandbox, x: Pos, y: Pos, dz: i8) -> [i32; 3] {
+    let (x, y) = corner(s, x, y);
+    [x, y, (s.ground(x, y) + 1 - K).max(0) + dz as i32 * K]
+}
+
+/// A flame held to a 10 cm block for a tick: shared out among its cells.
+fn hold_flame(s: &mut Sandbox, [x, y, z]: [i32; 3], joules: i32) {
+    for k in 0..K * K * K { s.heat(x + k % K, y + k / K % K, z + k / K / K, joules / (K * K * K)); }
+}
+
 /// Build the scene.
 pub fn start(scene: Scene) -> Result<Sandbox, String> {
     let e = |_| "scene refused".to_string();
     match scene {
-        Scene::Ground { nx, ny, nz, seed } => Sandbox::new("ground", nx as u32, ny as u32, nz as u32, seed).map_err(e),
-        Scene::Campfire { n, nz, seed } => Sandbox::new("campfire", n as u32, n as u32, nz as u32, seed).map_err(e),
+        Scene::Ground { nx, ny, nz, seed } => Sandbox::new("ground", nx as u32 * K as u32, ny as u32 * K as u32, nz as u32 * K as u32, seed).map_err(e),
+        Scene::Campfire { n, nz, seed } => Sandbox::new("campfire", n as u32 * K as u32, n as u32 * K as u32, nz as u32 * K as u32, seed).map_err(e),
         Scene::Valley { metres, seed } => Sandbox::generated(metres as u32, seed).map_err(e),
     }
 }
 
 fn apply(s: &mut Sandbox, a: Action) {
-    let (nx, ny) = { let w = &s.sim().world; (w.nx, w.ny) };
-    let ground = |s: &Sandbox, x: i32, y: i32| s.ground(x, y).max(0);
     match a {
         Action::Step(_) => {}
-        Action::Plant { x, y, species } => { s.plant(x.at(nx), y.at(ny), 0, SPECIES[species as usize % 4]); }
+        Action::Plant { x, y, species } => { let (x, y) = corner(s, x, y); s.plant(x, y, 0, SPECIES[species as usize % 4]); }
         Action::Heat { .. } => {}
         Action::Put { x, y, dz, size, fill, temp_c } => {
-            let (x, y) = (x.at(nx), y.at(ny));
-            let z = ground(s, x, y) + dz as i32;
+            let [x, y, z] = block(s, x, y, dz);
+            let size = size.map(|v| v as i32 * K);
             let (kind, sub, um) = match fill { Fill::Solid(k) => ("solid", k, 0), Fill::Water(um) => ("water", 0, um), Fill::Air => ("air", 0, 0) };
-            let _ = s.put_box(x, y, z, x + size[0] as i32 - 1, y + size[1] as i32 - 1, z + size[2] as i32 - 1, kind, sub, true, um, temp_c as f64);
+            let mut put = |z0: i32, z1: i32, um: u32| { let _ = s.put_box(x, y, z0, x + size[0] - 1, y + size[1] - 1, z1, kind, sub, true, um, temp_c as f64); };
+            // Water is a depth in each 10 cm block: smaller cells fill from its bottom.
+            if K == 1 { put(z, z + size[2] - 1, um) } else if kind != "water" {
+                // (The sandbox takes 4096 cells an edit: a tall block goes up in parts.)
+                let part = (4096 / (size[0] * size[1])).max(1);
+                for k in (0..size[2]).step_by(part as usize) { put(z + k, z + (k + part).min(size[2]) - 1, um) }
+            } else {
+                let cell = fv_core::substance::CELL_MM as u32 * 1_000;
+                for k in 0..size[2] { let um = um.saturating_sub((k % K) as u32 * cell).min(cell); if um > 0 { put(z + k, z + k, um) } }
+            }
         }
         Action::Wind(x, y) => s.set_wind(x, y),
         Action::Rot(secs) => { s.advance_rot(secs as f64); }
         Action::Grow(d) => { s.grow_days(d); }
-        Action::Body { x, y } => { let (x, y) = (x.at(nx), y.at(ny)); let z = ground(s, x, y) + 1; s.place_body(x, y, z, "person"); }
-        Action::Walk { x, y, run } => { s.walk_to(x.at(nx), y.at(ny), run); }
+        Action::Body { x, y } => { let (x, y) = corner(s, x, y); let z = s.ground(x, y).max(0) + 1; s.place_body(x + K / 2, y + K / 2, z, "person"); }
+        Action::Walk { x, y, run } => { let (x, y) = corner(s, x, y); s.walk_to(x + K / 2, y + K / 2, run); }
     }
 }
 
@@ -723,15 +752,11 @@ pub fn watch(sc: &Scenario, mut f: impl FnMut(&mut Sandbox, u64)) {
     for &a in &sc.actions {
         let (n, held) = match a {
             Action::Step(n) => (n, None),
-            Action::Heat { x, y, dz, joules, ticks } => {
-                let (nx, ny) = { let w = &s.sim().world; (w.nx, w.ny) };
-                let (x, y) = (x.at(nx), y.at(ny));
-                (ticks as u32, Some((x, y, s.ground(x, y).max(0) + dz as i32, joules)))
-            }
+            Action::Heat { x, y, dz, joules, ticks } => (ticks as u32, Some((block(&s, x, y, dz), joules))),
             a => { apply(&mut s, a); (0, None) }
         };
         for _ in 0..n {
-            if let Some((x, y, z, j)) = held { s.heat(x, y, z, j); }
+            if let Some((at, j)) = held { hold_flame(&mut s, at, j) }
             s.step(1);
             let t = s.sim().world.tick;
             f(&mut s, t);
@@ -951,16 +976,12 @@ pub fn run_past_frost(sc: &Scenario, opts: &Opts) -> Result<(Outcome, Option<Fai
         let mut slowest = Vec::new();
         for (i, &a) in sc.actions.iter().enumerate() {
             action.set(i);
-            let held = if let Action::Heat { x, y, dz, joules, .. } = a {
-                let (nx, ny) = { let w = &s.sim().world; (w.nx, w.ny) };
-                let (x, y) = (x.at(nx), y.at(ny));
-                Some((x, y, s.ground(x, y).max(0) + dz as i32, joules))
-            } else { None };
+            let held = if let Action::Heat { x, y, dz, joules, .. } = a { Some((block(&s, x, y, dz), joules)) } else { None };
             let n = match a { Action::Step(n) => Some(n), Action::Heat { ticks, .. } => Some(ticks as u32), _ => None };
             if let Some(n) = n {
                 let during = format!("action {} ({})", i + 1, a.text());
                 for k in 0..n {
-                    if let Some((x, y, z, j)) = held { s.heat(x, y, z, j); }
+                    if let Some((at, j)) = held { hold_flame(&mut s, at, j) }
                     if let Some(f) = timed_step(&mut s, &mut slowest, &during) { return Err(fail(i, s.sim().world.tick, f)) }
                     ticks += 1;
                     tick.set(s.sim().world.tick);

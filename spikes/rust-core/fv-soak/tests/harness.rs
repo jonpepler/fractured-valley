@@ -403,9 +403,5 @@ fn a_run_names_its_slowest_ticks() {
 fn a_dried_leaf_may_take_its_time_to_warm() {
     use fv_soak::meta::{check_scrap, Scrap};
     for seed in [25_006_537, 25_006_617, 25_344_456, 24_410_207] { check_scrap(&Scrap::random(seed)).unwrap() }
-    // One that really goes too cold, below -100 °C: a scrap's size is a share of
-    // the cell's, so each size of cell has its own.
-    let cold = if fv_core::substance::CELL_VOLUME_ML == 1_000 { 53 } else { 45 };
-    let seen = check_scrap(&Scrap::random(cold));
-    assert!(seen.is_err(), "scrap {cold}, far below its air, went unseen");
+    assert!(check_scrap(&Scrap::random(53)).is_err(), "a scrap at -145 °C went unseen");
 }
