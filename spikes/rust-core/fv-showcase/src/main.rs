@@ -1155,7 +1155,9 @@ fn main() {
         if a.weather {
             // WO28's falling-weather overlay (view only, labelled): mind-lab's rain and cloud, snow below 1 °C.
             let m = wx.wind_world_mm_s();
-            let rate = if wx.wet { 0.5 + wx.rain as f32 / 1000.0 * 8.0 } else { 0.0 };
+            // Under 5 % the falling overlay isn't drawn (lead, 27 Dec: a light drizzle's
+            // dots read as noise over a dark frame); the caption still names the rain.
+            let rate = if wx.wet && wx.rain >= 50 { 0.5 + wx.rain as f32 / 1000.0 * 8.0 } else { 0.0 };
             let w8 = fv_render::weather::Weather { kind: if snow { fv_render::weather::Kind::Snow } else { fv_render::weather::Kind::Rain }, rate_mm_h: rate, wind_mm_s: [m[0] as f32, m[1] as f32], cloud_permille: wx.cloud.clamp(0, 1000) as u16, flash: None };
             let cam = fv_render::Camera { centre: camera.centre, scale: camera.scale };
             fv_render::weather::overlay(&mut px, width, height, &cam, &w8, f as f64 / a.fps as f64);
