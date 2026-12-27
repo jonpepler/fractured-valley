@@ -95,6 +95,12 @@ fn main() {
     };
     while s.unsummarised() + s.shadows_left() > 0 { take(&mut s, &mut blocks, &mut r); s.fill(1e9) }
     let cam = fv_render::Camera { centre: [cx, cy, gz], scale: 1 };
+    // The eye adapts to the dark far slower than the renderer's default
+    // (×4 a second, so the dusk land stayed as bright as by day): here at
+    // most ×1.05 a second (×5 over the clip, while the light falls ×90), so
+    // the land darkens with the sky and the fire wins slowly. `EYE_RATE`
+    // sets it; 4 is the renderer's own.
+    r.exposure.max_rate = std::env::var("EYE_RATE").map_or(1.05, |s| s.parse().unwrap());
     let mut ff = args.get(3).map(|path| {
         std::process::Command::new("ffmpeg").args(["-loglevel", "error", "-y", "-f", "rawvideo", "-pix_fmt", "rgba", "-s", &format!("{}x{}", w * 2, h * 2), "-r", &fps.to_string(), "-i", "-", "-pix_fmt", "yuv420p", "-crf", "20", path])
             .stdin(std::process::Stdio::piped()).spawn().expect("ffmpeg")
@@ -122,9 +128,11 @@ fn main() {
         r.set_sky(&s.sim().sky);
         let mut c = Canvas { w: w * 2, h: h * 2, px: r.render(&v, &cam) };
         let secs = (from - e) / 0.3;
-        overlay(&mut c, &format!("sun {e:+.2} deg   1x game time +{:02}:{:04.1}", (secs / 60.0) as u32, secs % 60.0), &label);
+        let sky = s.sim().sky;
+        let light = sky.sun_w_m2 as f64 * (-sky.sun_dir[2] as f64 / 65_536.0).max(0.0) + sky.sky_w_m2 as f64 + sky.moon_uw_m2 as f64 * 1e-6;
+        overlay(&mut c, &format!("sun {e:+.2} deg  sky {light:.2} W/m2  game time +{:02}:{:04.1}", (secs / 60.0) as u32, secs % 60.0), &label);
         out.write_all(&c.px).unwrap();
-        eprintln!("frame {frame}: sun {e:.2}°, shadows {:.1}° off it, {} bricks left in the sweep, exposure {:.4}", s.shadow_lag(), s.shadows_left(), r.stats.exposure);
+        eprintln!("frame {frame}: sun {e:.2}°, sky {light:.3} W/m², shadows {:.1}° off it, {} bricks left in the sweep, exposure {:.4}", s.shadow_lag(), s.shadows_left(), r.stats.exposure);
         frame += 1;
     }
     drop(out);
@@ -146,7 +154,7 @@ fn overlay(c: &mut Canvas, tag: &str, label: &str) {
     c.text(8, 6, tag, [255, 255, 255], k);
     let legend: [(&str, &str, [u8; 3]); 3] = [
         ("SIMULATED", "light on the land, the fire, its heat", [255, 190, 90]),
-        ("SCRIPTED ", "sky and sun path, camera, fire laid+lit", [140, 200, 255]),
+        ("SCRIPTED ", "sky and sun path, camera, exposure, fire laid+lit", [140, 200, 255]),
         ("OVERLAID ", "these labels", [200, 200, 200]),
     ];
     let wide = legend.iter().map(|l| text_width(l.0, k) + 8 + text_width(l.1, 1)).max().unwrap() + 16;

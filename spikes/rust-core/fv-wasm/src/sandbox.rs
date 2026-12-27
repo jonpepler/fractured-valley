@@ -298,6 +298,9 @@ impl Sandbox {
         Sandbox { sim, viewer: Viewer::new(), seq: 0, seq_tick, phase_ms: [0.0; PHASES], edits: 0, valley: None, valley_args: None, covers_sent: None, foliage_sent: None, books_cache: None, #[cfg(feature = "bodies")] bodies: None, #[cfg(feature = "bodies")] smoother: Default::default(), #[cfg(feature = "bodies")] last_body: None, #[cfg(all(feature = "bodies", feature = "rot"))] dying: Vec::new(), #[cfg(feature = "rot")] rot: None, #[cfg(feature = "rot")] rot_edits: Vec::new(), #[cfg(feature = "plants")] flora: None, #[cfg(feature = "plants")] flora_edits: 0, #[cfg(feature = "plants")] planting: Vec::new(), #[cfg(feature = "plants")] leafy: Vec::new(), #[cfg(feature = "plants")] twigs: Vec::new(), #[cfg(all(feature = "plants", feature = "rot"))] live_last: Default::default(), #[cfg(all(feature = "plants", feature = "rot"))] rain_day: 0 }
     }
     pub fn sim(&self) -> &Sim { &self.sim }
+    /// The generated valley's drawing state, if this is one (probes).
+    #[doc(hidden)]
+    pub fn valley_state(&self) -> Option<&crate::valley::Valley> { self.valley.as_deref() }
 
     /// The sandbox's own state that shapes the future (not the drawing's
     /// caches), as `SBX1` bytes. Version 1.
