@@ -1420,7 +1420,7 @@ impl Valley {
         // (x, y, z), or `None` outside every window.
         let windows = sim.levels.as_deref().map(|l| l.windows.clone()).unwrap_or_default();
         let near_w = self.near_weight();
-        if near_w > 0.0 { self.near_refresh(sim, NEAR_REFRESH_MS) }
+        self.near_refresh(sim, NEAR_REFRESH_MS);
         let window_light = |x: usize, y: usize, z: usize| -> Option<([f32; 3], [f32; 3], (&fv_core::rad::Light, usize))> {
             let k = [(x / B) as i32, (y / B) as i32, (z / B) as i32];
             let j = windows.iter().position(|w| (0..3).all(|a| k[a] >= w[0][a] && k[a] <= w[1][a]))?;
@@ -1461,13 +1461,19 @@ impl Valley {
                     // packets, their light is drawn by the cell's shares
                     // as the far land's, eased in by `near_w`; a fire's
                     // (the rest) stays the packets'. (Picture only.)
-                    let near = (near_w > 0.0 && c.kind != AIR).then(|| self.near_light(sim, gx, gy, gz)).flatten();
+                    // (A twig too thin for the simulation's light to meet
+                    // at all, `unseen_by_light`, as coarse as packets get:
+                    // by its shares wholly, whatever the sky, and then a
+                    // light the twigs round it can borrow.)
+                    let thin = fv_core::view::unseen_by_light(&w.cells[i], &w.subs);
+                    let cell_w = if thin { 1.0 } else { near_w };
+                    let near = (cell_w > 0.0 && c.kind != AIR).then(|| self.near_light(sim, gx, gy, gz)).flatten();
                     c.light = match near {
-                        Some(q) => { let st = steady_of(light, li, l); let a = fv_core::view::arriving(&w.cells[i], &w.subs, std::array::from_fn(|k| l[k] - st[k] * near_w)); std::array::from_fn(|k| a[k] + q[k] * near_w) }
+                        Some(q) => { let st = steady_of(light, li, l); let a = fv_core::view::arriving(&w.cells[i], &w.subs, std::array::from_fn(|k| l[k] - st[k] * cell_w)); std::array::from_fn(|k| a[k] + q[k] * cell_w) }
                         None => fv_core::view::arriving(&w.cells[i], &w.subs, l),
                     };
                     c.glow = g;
-                    unseen[(z * dims[1] + y) * dims[0] + x] = fv_core::view::unseen_by_light(&w.cells[i], &w.subs)
+                    unseen[(z * dims[1] + y) * dims[0] + x] = thin && near.is_none()
                 }
                 if c.kind != AIR {
                     if self.detail == DETAIL_40CM { c.kind = AIR }

@@ -347,16 +347,22 @@ pub fn unseen_by_light(c: &Cell, subs: &[Substance]) -> bool {
     (1..=3).all(|b| 1.0 - (-(crate::rad::visible_kappa(c, subs, b) as f64 / 65_536.0 * path_m)).exp() < CATCH_MIN as f64)
 }
 
-/// How many cells away [`light_unseen`] looks for light.
-pub const UNSEEN_REACH: usize = 8;
+/// The most passes [`light_unseen`] makes along thin twigs (a twig this
+/// many cells from any seen one is lit as the seen cells round its group).
+pub const UNSEEN_REACH: usize = 256;
 
 /// Light each cell `unseen` marks (see [`unseen_by_light`]) as the
 /// porous cells round it that the light does meet: the mean of those
 /// among its 26 neighbours, a cell further each pass (those lit a pass
-/// before counting), up to [`UNSEEN_REACH`] cells; one with none so near
-/// keeps its own, as if it caught [`UNSEEN_LONE_CATCH`]. A bare crown's thinnest twigs are then lit as the twigs
-/// beside them, not drawn black. `cells` and `unseen` are a box of `dims`
-/// (x fastest). View only.
+/// before counting), as far along the thin twigs as they go. A group of
+/// thin twigs touching no such cell (a bare branch in open air, WO32's
+/// birch) is lit as the seen porous cells round it: their mean within 8
+/// cells of the group, or 16, 32 … as far as it takes. Only with none in
+/// the whole box does one keep its own, as if it caught
+/// [`UNSEEN_LONE_CATCH`]. A bare crown's thinnest twigs are then lit as
+/// the twigs and tufts beside them, never drawn black for being far from
+/// them (they were, 8 cells out: WO32's walk-in, 27 Dec). `cells` and
+/// `unseen` are a box of `dims` (x fastest). View only.
 pub fn light_unseen(cells: &mut [ViewCell], dims: [usize; 3], unseen: &[bool]) {
     let [nx, ny, nz] = dims;
     if !unseen.iter().any(|&u| u) { return }
@@ -380,6 +386,43 @@ pub fn light_unseen(cells: &mut [ViewCell], dims: [usize; 3], unseen: &[bool]) {
         if lit.is_empty() { break }
         for (o, l) in lit { cells[o].light = l; known[o] = true }
     }
+    // Groups of thin twigs no seen cell touches: each lit as the seen
+    // porous cells round it (seen before this, not those lit here).
+    let seen: Vec<bool> = cells.iter().zip(unseen).map(|(c, &u)| c.kind == POROUS && !u).collect();
+    let any_seen = seen.iter().any(|&k| k);
+    let porous: Vec<bool> = cells.iter().map(|c| c.kind == POROUS).collect();
+    let left = |o: usize, known: &[bool]| unseen[o] && !known[o] && porous[o];
+    if any_seen { for start in 0..cells.len() {
+        if !left(start, &known) { continue }
+        // The group (26 neighbours) and its box.
+        let at = |o: usize| [(o % nx) as isize, (o / nx % ny) as isize, (o / (nx * ny)) as isize];
+        let (mut group, mut q) = (vec![start], vec![start]);
+        known[start] = true;
+        let (mut lo, mut hi) = (at(start), at(start));
+        while let Some(o) = q.pop() {
+            let p = at(o);
+            for dz in -1..=1isize { for dy in -1..=1isize { for dx in -1..=1isize {
+                let (a, b, c) = (p[0] + dx, p[1] + dy, p[2] + dz);
+                if a < 0 || b < 0 || c < 0 || a >= nx as isize || b >= ny as isize || c >= nz as isize { continue }
+                let j = ((c as usize * ny) + b as usize) * nx + a as usize;
+                if !left(j, &known) { continue }
+                known[j] = true;
+                for (k, v) in [a, b, c].into_iter().enumerate() { lo[k] = lo[k].min(v); hi[k] = hi[k].max(v) }
+                group.push(j); q.push(j);
+            }}}
+        }
+        let mut r = 8isize;
+        let light = loop {
+            let (mut sum, mut n) = ([0.0f32; 3], 0usize);
+            for c in (lo[2] - r).max(0)..=(hi[2] + r).min(nz as isize - 1) { for b in (lo[1] - r).max(0)..=(hi[1] + r).min(ny as isize - 1) { for a in (lo[0] - r).max(0)..=(hi[0] + r).min(nx as isize - 1) {
+                let j = ((c as usize * ny) + b as usize) * nx + a as usize;
+                if seen[j] { for k in 0..3 { sum[k] += cells[j].light[k] } n += 1 }
+            }}}
+            if n > 0 { break sum.map(|v| v / n as f32) }
+            r *= 2;
+        };
+        for o in group { cells[o].light = light }
+    }}
     // One with no light met so near (a lone twig, a crown in the dark)
     // keeps its own, but divided by the old floor (0.05), not CATCH_MIN:
     // all its bands are under the floor, so `arriving` divided by exactly
@@ -610,9 +653,10 @@ mod tests {
     }
 
     /// A twig the light all but never meets (kindling at 22 ‰ of a full
-    /// cell) is lit as the twigs it reaches through other such twigs, up
-    /// to UNSEEN_REACH away; one beyond keeps its own (none); a seen tuft,
-    /// a solid and air keep theirs.
+    /// cell) is lit as the twigs it reaches through other such twigs, as
+    /// far as they go (30 cells here); a group of them touching no seen
+    /// one, as the seen cells round it; a seen tuft, a solid and air keep
+    /// theirs.
     #[test]
     fn unseen_twigs_are_lit_as_the_twigs_round_them() {
         use crate::substance::KINDLING;
@@ -621,15 +665,24 @@ mod tests {
         let (seen, thin) = (Cell::solid_of(KINDLING, 40, 400, t, &subs), Cell::solid_of(KINDLING, 22, 400, t, &subs));
         assert!(!unseen_by_light(&seen, &subs) && unseen_by_light(&thin, &subs));
         // A row: a seen twig at 0, thin twigs from 1 on, air at the end.
-        let n = UNSEEN_REACH + 3;
+        let n = 32;
         let row: Vec<Cell> = (0..n).map(|x| if x == 0 { seen } else if x + 1 < n { thin } else { Cell::default() }).collect();
         let mut cells: Vec<ViewCell> = row.iter().map(|c| view_cell(c, &subs, [0.0; 3], [0.0; 3])).collect();
         cells[0].light = [3.0, 4.0, 5.0];
         let unseen: Vec<bool> = row.iter().map(|c| unseen_by_light(c, &subs)).collect();
         light_unseen(&mut cells, [n, 1, 1], &unseen);
-        for x in 1..=UNSEEN_REACH { assert_eq!(cells[x].light, [3.0, 4.0, 5.0], "thin twig {x} cells out") }
-        assert_eq!(cells[UNSEEN_REACH + 1].light, [0.0; 3], "beyond the reach");
+        for x in 1..n - 1 { assert_eq!(cells[x].light, [3.0, 4.0, 5.0], "thin twig {x} cells out") }
         assert_eq!((cells[0].light, cells[n - 1].light), ([3.0, 4.0, 5.0], [0.0; 3]));
+        // Seen twigs at 0 and 1 (lit 2 and 4), air from 2 to 19, thin twigs
+        // from 20 to 23 touching none: those lit as the seen ones' mean
+        // (within 8 cells none, within 16 none, within 32 both).
+        let row: Vec<Cell> = (0..24).map(|x| if x < 2 { seen } else if x >= 20 { thin } else { Cell::default() }).collect();
+        let mut cells: Vec<ViewCell> = row.iter().map(|c| view_cell(c, &subs, [0.0; 3], [0.0; 3])).collect();
+        (cells[0].light, cells[1].light) = ([2.0; 3], [4.0; 3]);
+        let unseen: Vec<bool> = row.iter().map(|c| unseen_by_light(c, &subs)).collect();
+        light_unseen(&mut cells, [24, 1, 1], &unseen);
+        for x in 20..24 { assert_eq!(cells[x].light, [3.0; 3], "a thin twig of a group touching no seen one, at {x}") }
+        assert_eq!((cells[0].light, cells[1].light, cells[10].light), ([2.0; 3], [4.0; 3], [0.0; 3]));
         // A lone thin twig, no light met near it, with a packet through the
         // drops in its air: drawn as the old floor took it (÷0.05), not a
         // hundred times over (÷0.01).
@@ -638,6 +691,37 @@ mod tests {
         let raw = cells[0].light;
         light_unseen(&mut cells, [1, 1, 1], &lone.map(|c| unseen_by_light(&c, &subs)));
         for k in 0..3 { assert!((cells[0].light[k] - 0.1 / UNSEEN_LONE_CATCH).abs() < 1e-4 && cells[0].light[k] < raw[k], "lone twig band {k}: {:?} from {raw:?}", cells[0].light) }
+    }
+
+    /// A bare branch of twigs too thin for the light to meet (kindling at
+    /// 10 to 26 ‰ of a full cell), in open air over grass with the sun 3°
+    /// up, touching nothing the light meets: none of it is drawn black
+    /// (all of it was, as WO32's birch branch 12 cells from any leaf).
+    #[test]
+    fn a_bare_branch_in_open_air_is_never_black_by_day() {
+        use crate::substance::{GRASS, KINDLING, SOIL};
+        use crate::rad::Sky;
+        let t = crate::units::celsius(8);
+        for share in [10i64, 20, 26] {
+            let mut w = crate::world::World::new(32, 32, 24, 7, t);
+            let subs = w.subs.clone();
+            let (soil, grass) = (Cell::solid_of(SOIL, 1000, 150, t, &subs), Cell::solid_of(GRASS, 1000, 900, t, &subs));
+            for y in 0..32 { for x in 0..32 { for z in 0..3 { w.set(x, y, z, soil) } w.set(x, y, 3, grass) } }
+            let twig = Cell::solid_of(KINDLING, share, 500, t, &subs);
+            assert!(unseen_by_light(&twig, &subs));
+            let branch: Vec<[usize; 3]> = (0..10).map(|i| [20 - i, 10 + i, 8 + i]).collect();
+            for c in &branch { w.set(c[0], c[1], c[2], twig) }
+            let e = 3f64.to_radians();
+            let sky = Sky { sun_w_m2: 60, sun_dir: [-e.cos(), 0.0, -e.sin()].map(|v| (v * 65536.0) as i64), sky_w_m2: 12, ..Sky::NIGHT };
+            let mut sim = crate::sim::Sim::new(w, sky);
+            let mut viewer = Viewer::new();
+            let mut v = viewer.view_sim(&sim);
+            for _ in 0..10 { sim.step(); v = viewer.view_sim(&sim) }
+            for c in &branch {
+                let l = v.cells[(c[2] * v.ny + c[1]) * v.nx + c[0]].light;
+                assert!(l.iter().all(|&b| b > 0.0), "{share} ‰ twig at {c:?} drawn black: {l:?}");
+            }
+        }
     }
 
     /// A fire's light flickers with its flame, but the sun's and the sky's

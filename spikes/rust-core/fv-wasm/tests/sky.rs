@@ -760,15 +760,17 @@ fn a_change_mid_sweep_draws_its_new_shadow_at_once() {
         for _ in 0..13 { for _ in 0..per_view { v.fill(sim, 0.0) } hold(v.view(sim).1, &mut held) }
         assert!(v.shadows_left() > 0, "mid-sweep");
     }
-    // The pillar, 4 m from the middle toward the sun's side, on the ground.
+    // The pillar, 4 m from the middle toward the sun's side, on the soil
+    // (`ground` is the grass's top, which bears nothing: put there, it
+    // falls and lies as a loose piece, out of the grid).
     let size = s.size();
     let (x, y) = (size[0] as i32 / 2 + 40, size[1] as i32 / 2 + 40);
     let z = s.ground(x, y);
     // (A fresh drawing without it, under the same sky.)
     let without: HashMap<(u32, u16), f32> = { let (v, sim) = s.valley_with_sim(); v.unwrap().reference(sim).into_iter().map(|(b, _, d)| ((b, d.l), share_of(d.sun))).collect() };
-    s.put_box(x, y, z + 1, x + 3, y + 3, z + 20, "solid", fv_core::substance::STONE, true, 0, 15.0).unwrap();
+    s.put_box(x, y, z - 1, x + 3, y + 3, z + 18, "solid", fv_core::substance::STONE, true, 0, 15.0).unwrap();
     let mut landed = false;
-    for _ in 0..200 { s.step(1); if s.sim().world.get(x as usize, y as usize, z as usize + 20).substance == fv_core::substance::STONE { landed = true; break } }
+    for _ in 0..200 { s.step(1); if s.sim().world.get(x as usize, y as usize, z as usize + 18).substance == fv_core::substance::STONE { landed = true; break } }
     assert!(landed, "the pillar went up");
     let (v, sim) = s.valley_with_sim(); let v = v.unwrap();
     let fresh: HashMap<(u32, u16), f32> = v.reference(sim).into_iter().map(|(b, _, d)| ((b, d.l), share_of(d.sun))).collect();
@@ -829,9 +831,10 @@ fn a_pillar_taken_away_close_up_takes_its_shadow() {
     let mut held = Held::new();
     settle(&mut s, &mut held);
     let without: HashMap<(u32, u16), f32> = { let (v, sim) = s.valley_with_sim(); v.unwrap().reference(sim).into_iter().map(|(b, _, d)| ((b, d.l), share_of(d.sun))).collect() };
-    s.put_box(x, y, z + 1, x + 7, y + 7, z + 16, "solid", fv_core::substance::STONE, true, 0, 15.0).unwrap();
+    // (On the soil, as above.)
+    s.put_box(x, y, z - 1, x + 7, y + 7, z + 14, "solid", fv_core::substance::STONE, true, 0, 15.0).unwrap();
     let mut up = false;
-    for _ in 0..200 { s.step(1); if s.sim().world.get(x as usize, y as usize, z as usize + 16).substance == fv_core::substance::STONE { up = true; break } }
+    for _ in 0..200 { s.step(1); if s.sim().world.get(x as usize, y as usize, z as usize + 14).substance == fv_core::substance::STONE { up = true; break } }
     assert!(up, "the pillar went up");
     settle(&mut s, &mut held);
     let with: HashMap<(u32, u16), f32> = { let (v, sim) = s.valley_with_sim(); v.unwrap().reference(sim).into_iter().map(|(b, _, d)| ((b, d.l), share_of(d.sun))).collect() };
@@ -848,9 +851,11 @@ fn a_pillar_taken_away_close_up_takes_its_shadow() {
     }
     let shaded = shaded_n(&held);
     assert!(2 * shaded > shadow.len(), "the pillar's shadow drawn on only {shaded} of {} cells", shadow.len());
-    s.put_box(x, y, z + 1, x + 7, y + 7, z + 16, "air", 0, false, 0, 15.0).unwrap();
+    // It still stands (in the grid, not fallen).
+    assert_eq!(s.sim().world.get(x as usize, y as usize, z as usize + 14).substance, fv_core::substance::STONE, "the pillar stands");
+    s.put_box(x, y, z - 1, x + 7, y + 7, z + 14, "air", 0, false, 0, 15.0).unwrap();
     let mut gone = false;
-    for _ in 0..200 { s.step(1); if s.sim().world.get(x as usize, y as usize, z as usize + 16).substance != fv_core::substance::STONE { gone = true; break } }
+    for _ in 0..200 { s.step(1); if s.sim().world.get(x as usize, y as usize, z as usize + 14).substance != fv_core::substance::STONE { gone = true; break } }
     assert!(gone, "the pillar came down");
     // (Drawn as `view` sees it: the engine's edits are read every tenth
     // tick.)
@@ -950,4 +955,69 @@ fn firelight_close_up_stays_the_packets_in_deep_twilight() {
     }}}
     eprintln!("{lit} of {tops} open tops within 3 m of the fire lit by it (over 100× the twilight)");
     assert!(tops > 50 && 4 * lit > tops, "only {lit} of {tops} open tops round the fire lit by it");
+}
+
+/// Close up, by day (the sun 3° up), a bare branch of twigs too thin for
+/// the simulation's light to meet, in open air, is drawn by its shares
+/// (as the far land): none of it black, and each twig as its shares give
+/// it (WO32's birch branch, black 12 cells from any leaf, 27 Dec).
+#[test]
+fn a_bare_branch_close_up_is_lit_by_its_shares_by_day() {
+    use fv_core::sim::{Command, Fill, Scheduled};
+    let (mut sim, mut v) = valley::build(20, 7);
+    let (cx, cy) = (sim.world.nx / 2, sim.world.ny / 2);
+    let top = (0..sim.world.nz).rev().find(|&z| v.quiet_light(&sim, cx as i64, cy as i64, z as i64).is_some()).unwrap();
+    let branch: Vec<[usize; 3]> = (0..6).map(|i| [cx + 3 - i, cy - 3 + i, top + 9 + i]).collect();
+    for (k, c) in branch.iter().enumerate() { sim.schedule(Scheduled { tick: sim.world.tick, peer: 0, seq: k as u32, command: Command::Put { x: c[0] as u16, y: c[1] as u16, z: c[2] as u16, fill: Fill::Air, t: fv_core::units::celsius(8) } }) }
+    for _ in 0..12 { sim.step() }
+    let t = fv_core::units::celsius(8);
+    let twig = fv_core::cell::Cell::solid_of(fv_core::substance::KINDLING, 20, 500, t, &sim.world.subs);
+    assert!(fv_core::view::unseen_by_light(&twig, &sim.world.subs));
+    for c in &branch { assert!(sim.world.try_idx(c[0], c[1], c[2]).is_some(), "refined at {c:?}"); sim.world.set(c[0], c[1], c[2], twig) }
+    let e = 3f64.to_radians();
+    sim.sky = Sky { sun_w_m2: 60, sun_dir: [-e.cos(), 0.0, -e.sin()].map(|v| (v * 65536.0) as i64), sky_w_m2: 12, ..Sky::NIGHT };
+    for _ in 0..8 { sim.step() }
+    let (view, _) = v.view(&sim);
+    assert_eq!(v.near_weight(), 0.0, "day: packets for the rest");
+    for c in &branch {
+        let o = ((c[2] - view.at[2] as usize) * view.ny + c[1] - view.at[1] as usize) * view.nx + c[0] - view.at[0] as usize;
+        let l = view.cells[o].light;
+        let q = v.quiet_light(&sim, c[0] as i64, c[1] as i64, c[2] as i64).expect("an open twig");
+        assert!(l.iter().all(|&b| b > 0.0), "twig at {c:?} drawn black");
+        for k in 0..3 { assert!((l[k] - q[k]).abs() <= 1e-3 * q[k].max(1e-6), "twig at {c:?} drawn {l:?}, its shares {q:?}") }
+    }
+}
+
+/// A campfire close up at -6° (twilight 0.03 W/m², the ground by its
+/// shares): every open top is drawn as its shares plus the fire's light
+/// (never under the shares: the twilight's packets taken out, not the
+/// fire's), and the fire lights the ground round it. (Without a fire, the
+/// same sky draws each top exactly as its shares, the twilight's packets
+/// all taken out: `near_ground_hands_over_from_packets_to_shares_without_a_seam`.)
+#[test]
+fn a_campfire_at_minus_six_adds_its_light_once() {
+    let mut s = fv_wasm::sandbox::Sandbox::generated(16, 7).unwrap();
+    s.set_detail(fv_wasm::valley::DETAIL_10CM as u32);
+    s.sim_mut().sky = Sky { moon_uw_m2: 30_000, ..Sky::NIGHT };
+    let size = s.size();
+    let (cx, cy) = (size[0] as i32 / 2, size[1] as i32 / 2);
+    let gz = s.ground(cx, cy);
+    for _ in 0..40 { for d in 0..16 { s.heat(cx + d % 4, cy + d / 4, gz, 400); } s.step(1); }
+    let (v, sim) = s.valley_with_sim(); let v = v.unwrap();
+    let (view, _) = v.view(sim);
+    assert_eq!(v.near_weight(), 1.0);
+    let (mut near_lit, mut near_n, mut tops) = (0, 0, 0);
+    for z in 0..view.nz - 1 { for y in 0..view.ny { for x in 0..view.nx {
+        let c = &view.cells[(z * view.ny + y) * view.nx + x];
+        if c.kind == fv_core::view::AIR || view.cells[((z + 1) * view.ny + y) * view.nx + x].kind != fv_core::view::AIR { continue }
+        let (gx, gy, gz) = (view.at[0] + x as i32, view.at[1] + y as i32, view.at[2] + z as i32);
+        let Some(q) = v.quiet_light(sim, gx as i64, gy as i64, gz as i64) else { continue };
+        let (l, q) = (c.light.iter().sum::<f32>(), q.iter().sum::<f32>());
+        let d2 = (gx - cx - 2).pow(2) + (gy - cy - 2).pow(2);
+        assert!(l >= q * (1.0 - 1e-4), "an open top at {:?} drawn {l:.3e} under its shares {q:.3e}", (gx, gy, gz));
+        if d2 <= 20 * 20 { near_n += 1; if l > 10.0 * q { near_lit += 1 } }
+        tops += 1;
+    }}}
+    eprintln!("at -6°: {tops} open tops none under its shares; {near_lit} of {near_n} within 2 m of the fire lit by it (over 10× the twilight)");
+    assert!(near_n > 20 && 2 * near_lit > near_n, "the fire lights only {near_lit} of {near_n} tops round it");
 }
