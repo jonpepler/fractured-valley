@@ -36,6 +36,11 @@ Owner: WO25. The full design, with its sources, is in the store:
 
 - **Roots stop at 1.5 m** for every tree. On loam a mature oak's go down to 4 m
   and a birch's to 2 m (Crow 2005, Forestry Commission FCIN078).
+- **A cell can still be claimed twice** (25 December 2026). If fire, browsing or
+  cutting empties a cell of a living tree and a neighbour grows into it, both
+  trees count what grows there. The cure is for a growing shoot to look at its
+  neighbours' claims as well as at the cell: each tree would then need the
+  list of cells of every living tree in reach each time it builds.
 - **No killing frost** for grass. At Lyneham it would do nothing: snow lay on
   every night below -10 °C from 1962 to 1982. A colder climate needs it.
 - **WATCH: too much grass in early June.** 1972 has about a third more than Beacon

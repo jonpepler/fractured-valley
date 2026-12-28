@@ -486,11 +486,9 @@ impl Flora {
     pub fn dead_wood_cells(&self, sim: &Sim) -> Vec<[usize; 3]> {
         let w = &sim.world;
         let mut live = std::collections::HashSet::new();
-        let mut out = Vec::new();
-        for t in &self.trees {
-            let cells = t.wood_cells_now(w);
-            if t.alive { live.extend(cells.iter().map(|c| w.key(c[0], c[1], c[2]))) } else { out.extend(cells) }
-        }
+        for t in self.trees.iter().filter(|t| t.alive) { live.extend(t.wood_cells_now(w).iter().map(|c| w.key(c[0], c[1], c[2]))) }
+        // A living tree may have grown into a place a dead one left.
+        let mut out: Vec<[usize; 3]> = self.trees.iter().filter(|t| !t.alive).flat_map(|t| t.wood_cells_now(w)).filter(|c| !live.contains(&w.key(c[0], c[1], c[2]))).collect();
         for c in &self.columns {
             let g = c.grass_at();
             if g[2] < w.nz && matches!(w.get(g[0], g[1], g[2]).substance, WOOD | KINDLING) && !live.contains(&w.key(g[0], g[1], g[2])) { out.push(g) }

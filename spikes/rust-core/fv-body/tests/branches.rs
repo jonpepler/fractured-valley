@@ -118,11 +118,12 @@ fn a_limb_of_a_birch_breaks_under_a_man_and_not_a_tit() {
         let mut flora = fv_plants::flora::Flora::new(&sim, 1, 172);
         flora.transplant_why(&mut sim, &g, n / 2, n / 2).expect("room for it");
         // The place furthest out from the stem that is thick enough to stand on at all
-        // (`ground::solid`) and doesn't bear a man.
+        // (`ground::solid`) and doesn't bear half a man (319 N: his other foot may stand on
+        // something that does).
         let w = &sim.world;
         let all: Vec<[usize; 3]> = (20..nz).flat_map(|z| (0..n).flat_map(move |y| (0..n).map(move |x| [x, y, z]))).filter(|c| fv_body::ground::solid(w, c.map(|v| v as i64))).collect();
         let out = |c: &[usize; 3]| (0..2).map(|a| (c[a] as i64 - n as i64 / 2).pow(2)).sum::<i64>();
-        let thin: Vec<_> = all.iter().zip(flora.bears(w, &all)).filter(|(c, b)| b.is_some_and(|b| b.load_mn < 400_000) && fv_body::ground::open(w, [c[0] as i64, c[1] as i64, c[2] as i64 + 1])).collect();
+        let thin: Vec<_> = all.iter().zip(flora.bears(w, &all)).filter(|(c, b)| b.is_some_and(|b| b.load_mn < 300_000) && fv_body::ground::open(w, [c[0] as i64, c[1] as i64, c[2] as i64 + 1])).collect();
         let (&at, bears) = thin.iter().copied().max_by_key(|(c, _)| (out(c), **c)).expect("a limb");
         eprintln!("{} such places; {at:?}, {} cells² out, bears {bears:?}", thin.len(), out(&at));
         let wood = |w: &World| w.cells.iter().filter(|c| matches!(c.substance, WOOD | KINDLING)).count();
@@ -132,9 +133,12 @@ fn a_limb_of_a_birch_breaks_under_a_man_and_not_a_tit() {
         let side = if breaks { DM } else { 0 };
         let pos = [at[0] as i64 * CELL + CELL / 2, at[1] as i64 * CELL + CELL / 2 - side, (at[2] as i64 + 1) * CELL];
         bodies.add(Body::new(1, build, build.mass, pos, build.store_uj()));
-        let (mut broke, mut lost) = (0, 0);
+        let (mut broke, mut lost, mut load) = (0, 0, 0);
         for tick in 0..20 {
-            broke += bodies.snap_branches(&mut sim, |w, on| flora.breaks(w, on));
+            broke += bodies.snap_branches(&mut sim, |w, on| {
+                load = load.max(on.iter().filter(|o| o.0 == at).map(|o| o.1).sum());
+                flora.breaks(w, on)
+            });
             if broke > 0 && lost == 0 { lost = before - wood(&sim.world) }
             bodies.write_loads(&mut sim.world);
             sim.step();
@@ -144,6 +148,9 @@ fn a_limb_of_a_birch_breaks_under_a_man_and_not_a_tit() {
         }
         let b = &bodies.list[0];
         eprintln!("{broke} limbs broke, the first of {lost} of {before} cells; from {} mm to {} mm", pos[2] / 1000, b.pos[2] / 1000);
+        // (The scene, before the rule: another way of growing may put his weight elsewhere.)
+        let bears = bears.unwrap().load_mn;
+        assert_eq!(load > bears, breaks, "the scene doesn't test this: {load} mN on a limb that bears {bears}; pick another place to stand");
         if breaks { assert!(broke > 0 && lost > 0) } else { assert_eq!((broke, b.pos[2]), (0, pos[2])) }
     }
 }

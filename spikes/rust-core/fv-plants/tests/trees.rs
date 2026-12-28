@@ -426,4 +426,26 @@ mod slow {
         let (back, used) = tree::decode_seeds(&b).unwrap();
         assert_eq!((back, used), (flora.seeds.clone(), b.len()));
     }
+
+    /// Crowded trees keep to their own cells and stay in one piece, from one
+    /// growth step to the next. (A shoot once grew diagonally past a neighbour's twig, took
+    /// that twig for its own joint, and when the neighbour shed it as many as
+    /// 31 cells of branch hung on nothing until autumn.)
+    #[test]
+    fn crowded_birches_share_no_twigs_and_none_hang_loose() {
+        let n = 6;
+        let mut sim = flat(10 * n, 128);
+        let mut flora = Flora::new(&sim, 2, START);
+        affordable(&mut flora);
+        for j in 0..n { for i in 0..n { flora.plant_tree(&mut sim, 4 + 10 * i, 4 + 10 * j, BIRCH).expect("planted"); } }
+        for step in 1..=9 * 73 {
+            flora.grow_days(&mut sim, 5);
+            let mut owner = std::collections::HashMap::new();
+            for t in flora.trees.iter().filter(|t| t.alive) {
+                assert_eq!(t.loose_cells(&sim.world), 0, "step {step}: tree {} has twigs hanging on nothing", t.id);
+                for c in t.claimed_cells(&sim.world) { if let Some(o) = owner.insert(c, t.id) { panic!("step {step}: trees {o} and {} both claim cell {c}", t.id) } }
+            }
+        }
+        exact(&sim, "a crowd");
+    }
 }

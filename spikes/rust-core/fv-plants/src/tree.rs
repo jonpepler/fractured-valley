@@ -773,6 +773,21 @@ impl Tree {
         if c.substance == NONE && c.solid_mass().0 == 0 && c.water.0 == 0 { Probe::Free } else { Probe::Blocked }
     }
 
+    /// Whether a shoot can take one step along `d` from the cell `a` and stay
+    /// one piece: the joints between ([`Tree::joint_cells`]) are free or its
+    /// own. Past another tree's twig it can't. (It once grew on regardless,
+    /// took that twig for its own joint, and hung on nothing when the
+    /// neighbour shed it.)
+    fn can_join(&self, w: &World, own: &Own, a: [i64; 3], d: [i64; 3]) -> bool {
+        let mut c = a;
+        for ax in 0..3 {
+            if d[ax] == 0 { continue }
+            c[ax] += d[ax];
+            if c != add3(a, d) && self.probe(w, own, c) == Probe::Blocked { return false }
+        }
+        true
+    }
+
     /// A deterministic byte encoding for checkpoints and hashing. Leaves
     /// out what is re-derived from cells (all masses, reserves, `apar_j`)
     /// and the report-only stats.
@@ -1580,14 +1595,39 @@ fn joined_to(from: [i64; 3], set: &std::collections::HashSet<[i64; 3]>) -> std::
 /// up; a branch whose axis hangs on nothing falls whole, with all it carries.
 fn drop_unjoined(w: &World, t: &mut Tree, tissue: &[([i64; 3], u8)], plan: &mut Plan) {
     let mut set: std::collections::HashSet<[i64; 3]> = tissue.iter().map(|x| x.0).collect();
-    for a in &plan.adds { set.insert(a.0); }
+    // Only what will be laid holds anything up, by the rules it is laid by
+    // ([`may_lay`], and while the reserves last): a twig that only a leaf too
+    // thin to exist would have joined isn't built either.
+    let mut left = t.reserve;
+    for &(c, kind, d) in &plan.adds {
+        let d = d.min(left * 3 / 4);
+        if d <= 0 { break }
+        let p = us(c);
+        let cell = w.get(p[0], p[1], p[2]);
+        let clear = !set.contains(&c) && plan.clears.iter().any(|q| q.0 == c) && matches!(cell.substance, GRASS | LEAVES | KINDLING);
+        // (A flat third more for breathing, so the last few cells before the
+        // savings run out can be misjudged. A twig left loose by that falls at
+        // the next step; one loose for longer: look here first.)
+        if set.contains(&c) || may_lay(w, cell, kind, d, clear) { set.insert(c); left -= d * 4 / 3 }
+    }
     for d in &plan.drops { set.remove(&d.0); }
-    let joined = joined_to(t.stem_foot(), &set);
+    // Again until nothing is loose: a branch that falls takes wood with it
+    // that may have held up another twig or leaf. (Looked at once, that one
+    // hung on nothing for the five days to the next step.)
+    while drop_loose(w, t, &mut set, plan) {}
+}
+
+/// One round of [`drop_unjoined`] on the cells `set` that stand or will be
+/// built. Whether anything fell.
+fn drop_loose(w: &World, t: &mut Tree, set: &mut std::collections::HashSet<[i64; 3]>, plan: &mut Plan) -> bool {
+    let joined = joined_to(t.stem_foot(), set);
+    if joined.len() == set.len() { return false }
     let loose = |c: &[i64; 3]| set.contains(c) && !joined.contains(c);
     let starts = t.starts();
+    let mut gone: std::collections::HashSet<[i64; 3]> = set.iter().filter(|c| !joined.contains(*c)).copied().collect();
     // Branches first: a loose axis takes its whole subtree with it.
     let mut falls = vec![false; t.nodes.len()];
-    if !joined.is_empty() && set.len() > joined.len() {
+    if !joined.is_empty() {
         let (_, per) = t.footprint(w, &starts);
         for i in 1..t.nodes.len() {
             if t.nodes[i].dead() { continue }
@@ -1595,11 +1635,12 @@ fn drop_unjoined(w: &World, t: &mut Tree, tissue: &[([i64; 3], u8)], plan: &mut 
             let axis: Vec<[i64; 3]> = (0..t.nodes[i].len as usize).map(|k| t.axis(&starts, i, k)).filter(|c| wood.contains(c) && set.contains(c)).collect();
             falls[i] = falls[t.nodes[i].parent as usize] || (!axis.is_empty() && axis.iter().all(|c| loose(c)));
             for &c in &wood {
+                if !(falls[i] || loose(&c)) || !set.contains(&c) { continue }
                 // Only what stands there now: what was to be built isn't.
-                if (falls[i] || loose(&c)) && set.contains(&c) && mass_as(w, c, WOOD) > 0 { plan.drops.push((c, WOOD, Vec::new())) }
+                if mass_as(w, c, WOOD) > 0 { plan.drops.push((c, WOOD, Vec::new())) }
+                gone.insert(c);
             }
         }
-        plan.adds.retain(|a| !loose(&a.0));
     }
     let mut v = Vec::new();
     for i in 0..t.nodes.len() {
@@ -1607,12 +1648,20 @@ fn drop_unjoined(w: &World, t: &mut Tree, tissue: &[([i64; 3], u8)], plan: &mut 
         v.clear();
         t.leaf_cells(&starts, i, &mut v);
         for &(c, pos) in &v {
-            if !(falls[i] || loose(&c)) || !set.contains(&c) || mass_as(w, c, LEAVES) == 0 { continue }
-            plan.drops.push((c, LEAVES, Vec::new()));
+            if !(falls[i] || loose(&c)) || !set.contains(&c) { continue }
+            // A place planned but not laid is given up too: kept, it would count
+            // a neighbour's leaf that grew there later as its own.
+            if mass_as(w, c, LEAVES) > 0 { plan.drops.push((c, LEAVES, Vec::new())) }
             t.nodes[i].leaf_skip |= 1 << pos;
+            gone.insert(c);
         }
         if falls[i] { t.nodes[i].flags |= F_DEAD; t.nodes[i].leaf_n = 0; t.nodes[i].leaf_skip = 0; t.stats.shed_branches += 1 }
     }
+    // (With no stem to join, only the leaves fall.)
+    if joined.is_empty() { return false }
+    plan.adds.retain(|a| !gone.contains(&a.0));
+    set.retain(|c| !gone.contains(c));
+    true
 }
 
 /// All of node `i`'s leaf cells fall; its clump is given up.
@@ -1631,6 +1680,23 @@ fn leaf_deficit(t: &Tree, l: &[i64], all: bool) -> i64 {
     let leafy = t.leafy_set();
     let _ = sp;
     (0..t.nodes.len()).filter(|&i| leafy[i]).map(|i| (leaf_target(t, i) - if all { 0 } else { l[i] }).max(0)).sum()
+}
+
+/// The least wood or leaf a new cell is laid with, µg. The engine reads a
+/// bond under 1 N as burnt away. A cell's bond is its fill × its strength ×
+/// 0.01 m², so at the weakest living strengths asked for (twigs 20 kPa,
+/// leaves 10 kPa: `tests/stand.rs`) it takes 5 ‰ of a full twig cell and 10 ‰
+/// of a full leaf cell; a quarter to a third more for margin.
+fn least_new(w: &World, kind: u8) -> i64 {
+    let (thin, least) = if kind == WOOD { (KINDLING, 150) } else { (kind, 80) };
+    w.subs[thin as usize].full_mass.0 / least
+}
+/// Whether a tree lays `d` µg of `kind` in `cell`: its own kind is there, or
+/// nothing is, or what is there makes way (`clear`: grass or litter at its
+/// foot); and a new cell isn't too thin to hold on ([`least_new`]).
+fn may_lay(w: &World, cell: &Cell, kind: u8, d: i64, clear: bool) -> bool {
+    let empty = cell.substance == NONE && cell.solid_mass().0 == 0 && cell.water.0 == 0;
+    (clear || empty || is_kind(cell.substance, kind)) && (d >= least_new(w, kind) || !clear && cell.solid_mass().0 > 0)
 }
 
 /// Plans leaves for every leafy node: `scale` per mille of each deficit,
@@ -1659,6 +1725,8 @@ fn leaves_plan(w: &World, t: &mut Tree, own: &mut Own, starts: &[[i64; 3]], plan
         while need > 0 && t.nodes[i].leaf_n < CLUMP_MAX {
             let p = t.nodes[i].leaf_n as usize;
             let c = add3(e, cl[p]);
+            // Too little yet to start a leaf: the place stays anyone's.
+            if cap.min(need) < least_new(w, LEAVES) { break }
             t.nodes[i].leaf_n += 1;
             // Only where it touches the tree face to face: the engine bonds
             // faces only, and a clump cell joined by an edge or a corner
@@ -1814,6 +1882,7 @@ fn shoot_plan(w: &World, t: &mut Tree, own: &mut Own, starts: &mut Vec<[i64; 3]>
             let mut hops = 0u8;
             while hops < 3 { if let Probe::Own(_, WOOD, _) = t.probe(w, own, s) { s = add3(s, *d); hops += 1 } else { break } }
             match t.probe(w, own, s) { Probe::Free | Probe::Own(_, LEAVES, _) => {} _ => continue }
+            if (0..=hops as i64).any(|j| !t.can_join(w, own, add3(from, scale3(*d, j)), *d)) { continue }
             let score = dot(u, pref);
             if best.map_or(true, |b| score > b.0) { best = Some((score, k, s, hops)) }
         }
@@ -1827,6 +1896,7 @@ fn shoot_plan(w: &World, t: &mut Tree, own: &mut Own, starts: &mut Vec<[i64; 3]>
         let mut at = s;
         while (axis.len() as i64) < want {
             match t.probe(w, own, at) { Probe::Free | Probe::Own(_, LEAVES, _) => axis.push(at), _ => break }
+            if !t.can_join(w, own, at, d) { break }
             at = add3(at, d);
         }
         if axis.is_empty() { break }
@@ -2304,21 +2374,13 @@ fn exec(s: &Season, w: &mut World, t: &mut Tree, plan: &Plan, doy: u32, days: i6
         let cell = *w.get(p[0], p[1], p[2]);
         // Grass or litter at its foot that the trunk spreads over.
         let clear = plan.clears.iter().find(|q| q.0 == c && !cleared.contains(&c) && matches!(cell.substance, GRASS | LEAVES | KINDLING)).map(|q| q.1);
-        if !(clear.is_some() || is_kind(cell.substance, kind) || (cell.substance == NONE && cell.solid_mass().0 == 0 && cell.water.0 == 0)) { continue }
         let d = d.min(total * 3 / 4);
-        if d <= 0 { break }
+        if d <= 0 {  break }
+        if !may_lay(w, &cell, kind, d, clear.is_some()) {  continue }
         // Too little to hold any organic matter (a few µg, all of it
         // mineral by rounding): a speck the engine can't carry. Skip it.
         let parts = tissue_parts(&w.subs, kind, d);
-        if parts[VOLATILE] == 0 || parts[CHAR] == 0 { continue }
-        // Nor a new cell too thin to hold on: the engine reads a bond under
-        // 1 N as burnt away. A cell's bond is its fill × its strength ×
-        // 0.01 m², so at the weakest living strengths asked for (twigs
-        // 20 kPa, leaves 10 kPa: `tests/stand.rs`) it takes 5 ‰ of a full
-        // twig cell and 10 ‰ of a full leaf cell; a quarter to a third more
-        // for margin.
-        let (thin, least) = if kind == WOOD { (KINDLING, 150) } else { (kind, 80) };
-        if (clear.is_some() || cell.solid_mass().0 == 0) && d < w.subs[thin as usize].full_mass.0 / least { continue }
+        if parts[VOLATILE] == 0 || parts[CHAR] == 0 {  continue }
         if let Some(soil) = clear { if !push_under(w, p, soil, &mut f) { continue } cleared.push(c) }
         if kind == WOOD {
             if w.get(p[0], p[1], p[2]).substance == NONE { w.get_mut(p[0], p[1], p[2]).substance = KINDLING }
@@ -2331,8 +2393,8 @@ fn exec(s: &Season, w: &mut World, t: &mut Tree, plan: &Plan, doy: u32, days: i6
         } else {
             let parts = tissue_parts(&w.subs, LEAVES, d);
             let water = fixation_water(parts[VOLATILE] + parts[CHAR]);
-            let Some(wsrc) = pick(w, &plan.zone, &mut rot, |cell| cell.water.0 >= water) else { continue };
-            let Some(msrc) = pick(w, &plan.zone, &mut rot, |cell| cell.solid[MINERAL].0 >= parts[MINERAL] * 50) else { continue };
+            let Some(wsrc) = pick(w, &plan.zone, &mut rot, |cell| cell.water.0 >= water) else {  continue };
+            let Some(msrc) = pick(w, &plan.zone, &mut rot, |cell| cell.solid[MINERAL].0 >= parts[MINERAL] * 50) else {  continue };
             w.get_mut(p[0], p[1], p[2]).substance = LEAVES;
             if let Some(fl) = add_tissue(w, p, LEAVES, d, msrc, wsrc) {
                 f.add(fl);
@@ -2342,7 +2404,7 @@ fn exec(s: &Season, w: &mut World, t: &mut Tree, plan: &Plan, doy: u32, days: i6
         }
         // Nothing built: the cell stays air.
         let c = w.get_mut(p[0], p[1], p[2]);
-        if c.solid_mass().0 == 0 && c.water.0 == 0 { c.substance = NONE }
+        if c.solid_mass().0 == 0 && c.water.0 == 0 { c.substance = NONE;  }
     }
     // Roots grow from reserves in place (25 % respired).
     let want = plan.root_add.min(t.reserve);
