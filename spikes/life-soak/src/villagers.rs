@@ -1,7 +1,7 @@
 //! Villagers with their minds, in the mind lab's stand-in world
 //! (`fv_mind_lab::wild`), which the sandbox can't reach yet.
 //!
-//! A seed picks a small village's rule set (the lab's own R12, with a random
+//! A seed picks a small village of the game's own people (`GAME_ARM`, with a random
 //! choice of the ways to die, and of fighting), then a list of steps, fires
 //! lit beside the hut, dry windy weather, and saves. One in three is a hard
 //! run: people are brought to the edge of famine, thirst, cold, wounds, burns
@@ -16,7 +16,9 @@
 //! in another order: the lab promises the same world, to the bit.
 use fv_mind_lab::wild::conflict::set_grudge;
 use fv_mind_lab::wild::save::{load, save};
-use fv_mind_lab::wild::sim::{trial3, Sim, Spec, FIXES10B, FIXES15, FIXES4, FIXES5, FIXES6, FIXES7, FIXES8, FIXES9D, R_PARTS};
+use fv_mind_lab::wild::sim::{expand_mode, Sim, Spec, GAME_ARM};
+#[cfg(test)]
+use fv_mind_lab::wild::sim::trial3;
 use fv_mind_lab::wild::world::{Cause, DEAD_BURN, DEAD_COLD, DEAD_DRY, DOWN, TICK};
 use std::time::Instant;
 
@@ -33,15 +35,14 @@ enum Act {
 #[derive(Clone, Debug)]
 struct Run { mode: String, seed: u64, acts: Vec<Act> }
 
-/// The lab's R12.
-fn r12_base() -> String { format!("once+sight+rh0+cons+free+grow+chores+small+v2+p8+w1+{R_PARTS}+{FIXES4}+{FIXES5}+arousal2+{FIXES6}+{FIXES7}+{FIXES8}+{FIXES9D}+{FIXES10B}+{FIXES15}+cap24+bfast") }
-/// The people's recipe here: R12 with foraging from hunger's two parts (`emptyfade`, `harmwalk`),
-/// on by default for people after the 5-seed year (store `runs/windbody/`).
-fn r12() -> String { format!("{}+emptyfade+harmwalk", r12_base()) }
+/// The people the game runs (the lead, 28 Dec: until then this soaked R12, which nobody plays
+/// with), from the same constant as the game, in two small villages of eight and one wanderer.
+fn people() -> String { expand_mode(&format!("{GAME_ARM}+{SMALL}")) }
+const SMALL: &str = "small+v2+p8+w1";
 
 fn generate(seed: u64) -> Run {
     let mut r = super::Rng(seed ^ 0x7e09_1e);
-    let mut mode = r12();
+    let mut mode = people();
     for part in ["birth24", "ill24", "accid24", "emig24"] { if r.range(0, 1) == 0 { mode += "+"; mode += part } }
     let mut acts = vec![];
     for _ in 0..r.range(3, 7) {
@@ -73,12 +74,13 @@ fn generate(seed: u64) -> Run {
         acts.push(Act::Step(2 * day));
     }
     let village = r.range(1, 1 << 16);
-    // Fighting (WO23, 24 Dec): on the small rule set, or, in a short run, its
-    // own trial arm (ten times the people).
+    // Fighting (WO23, 24 Dec): in the small villages, or, in a short run, in the
+    // game's full ones (ten times the people).
     let ticks: u32 = acts.iter().map(|a| if let Act::Step(n) | Act::Dry(n) = a { *n } else { 0 }).sum();
     let fight: &str = r.pick(&["", "aggr", "aggr", "aggr", "aggrnull", "aggrnorm0"]);
     if !fight.is_empty() {
-        if r.range(0, 1) == 0 && ticks < 1_500 { mode = mode.replacen(&r12_base(), &trial3(&format!("T3-{fight}")).unwrap(), 1) } else { mode += "+"; mode += fight }
+        if r.range(0, 1) == 0 && ticks < 1_500 { mode = mode.replacen(&people(), &expand_mode(GAME_ARM), 1) }
+        mode += "+"; mode += fight;
         if r.range(0, 1) == 0 { acts.insert(1.min(acts.len()), Act::Feud) }
     }
     // Wounds that go bad, are drawn less or more deep, and falls (27 Dec). Drawn apart, and only
@@ -227,7 +229,7 @@ mod tests {
             for seed in 1..=24 {
                 // (Packs keep off people in company: one person at a time.)
                 let who = if kind == 3 { (seed % 15) as u8 } else { 255 };
-                let run = Run { mode: r12(), seed, acts: vec![Act::Step(60 + 15 * seed as u32), Act::Edge(kind, who), Act::Step(30), Act::Reload, Act::Step(400)] };
+                let run = Run { mode: people(), seed, acts: vec![Act::Step(60 + 15 * seed as u32), Act::Edge(kind, who), Act::Step(30), Act::Reload, Act::Step(400)] };
                 died += &verdict(&run).unwrap();
                 if died.contains(cause) { break }
             }
@@ -273,7 +275,7 @@ mod tests {
         let runs: Vec<_> = every_part().iter().flat_map(|p| {
             // (`kin2` is about children: it can't run without births.)
             let alone = if *p == "kin2" { format!("{BARE}+births+kin2") } else { format!("{BARE}+{p}") };
-            [(alone, 1, 240), (format!("{}+{p}", r12()), 1, 240)]
+            [(alone, 1, 240), (format!("{}+{p}", people()), 1, 240)]
         }).collect();
         let bad = all_saved(&runs);
         assert!(bad.is_empty(), "{} of {} failed:\n{}", bad.len(), runs.len(), bad.join("\n"));
@@ -285,12 +287,12 @@ mod tests {
         const BARE: &str = "once+sight+rh0+cons+free+grow+chores+small+v2+p8+w1";
         let mut runs = vec![];
         for extra in ["", "+bad1", "+bad2", "+bad3", "+bad3+badhi", "+depthlo", "+depthhi", "+bad3+depthlo+stand", "+bad3+birth24+ill24+accid24+emig24"] {
-            for seed in [1, 2] { runs.push((format!("{BARE}+aggr{extra}"), seed, 4_000)); runs.push((format!("{}+aggr{extra}", r12()), seed, 4_000)) }
+            for seed in [1, 2] { runs.push((format!("{BARE}+aggr{extra}"), seed, 4_000)); runs.push((format!("{}+aggr{extra}", people()), seed, 4_000)) }
         }
         let bad = all_saved(&runs);
         assert!(bad.is_empty(), "{} of {} failed:\n{}", bad.len(), runs.len(), bad.join("\n"));
     }
-    fn village() -> Sim { let mut s = Sim::build(&Spec::new(&r12(), 5, 30)); let o: Vec<usize> = (0..s.people()).collect(); for _ in 0..100 { s.step(1, &o) } assert_eq!(check(&s), None); s }
+    fn village() -> Sim { let mut s = Sim::build(&Spec::new(&people(), 5, 30)); let o: Vec<usize> = (0..s.people()).collect(); for _ in 0..100 { s.step(1, &o) } assert_eq!(check(&s), None); s }
     /// Each book check fires on a fault put in by hand.
     #[test]
     fn each_villager_check_can_fail() {
@@ -307,7 +309,9 @@ mod tests {
     /// 111, a whole village just gone hungry.)
     #[test]
     fn a_loaded_village_doubts_old_empty_spots_as_much_as_before() {
-        let run = generate(213_079);
+        // (With the people the seed was found with: with others it is another village.)
+        let mut run = generate(213_079);
+        run.mode = format!("{}+emptyfade+harmwalk+birth24+ill24", trial3("T3-aggr").unwrap());
         let upto = run.acts.iter().enumerate().filter(|(_, a)| matches!(a, Act::Reload)).nth(1).unwrap().0;
         let end = |saved: bool| {
             let mut acts = run.acts[..upto].to_vec();
@@ -322,7 +326,7 @@ mod tests {
     #[test]
     fn a_feud_kills_only_where_blows_are_allowed_and_its_check_can_fail() {
         let feud = |part: &str, seed: u64| {
-            let mut s = Sim::build(&Spec::new(&format!("{}+{part}", r12()), seed, 30));
+            let mut s = Sim::build(&Spec::new(&format!("{}+{part}", people()), seed, 30));
             let o: Vec<usize> = (0..s.people()).collect();
             for _ in 0..60 { s.step(1, &o) }
             for v in s.folk.iter_mut() {
