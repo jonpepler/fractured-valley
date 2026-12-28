@@ -1459,14 +1459,15 @@ fn make_plan(s: &Season, w: &World, t: &mut Tree, cols: &[Column], col_at: &[u32
         let (leaf, wood): (i64, i64) = (l.iter().sum(), wd.iter().sum());
         let spare = t.reserve - Tree::rm_day(leaf, wood, t.roots) * 20;
         let spend = spare.max(0) * FLUSH_PERMILLE / 1_000;
+        let room = if sp.deciduous { leaf_room(w, t) } else { i64::MAX / 2_000 };
         let deficit = leaf_deficit(t, &l, sp.deciduous);
-        let cost_exist = deficit * 4 / 3;
+        let cost_exist = deficit.min(room) * 4 / 3;
         // An under-built stem is thickened before any new extension.
         let stem = stem_deficits(w, t, &starts, &wd);
         let stem_wood = stem_plan(w, t, &mut own, &starts, &mut plan, &stem, (spend - cost_exist).max(0) * 3 / 4);
         let spend = spend - stem_wood * 4 / 3;
         let (cells, scale) = if spend <= cost_exist {
-            (0, if deficit > 0 { spend * 3 / 4 * 1_000 / deficit } else { 1_000 })
+            (0, if deficit > 0 { (spend * 3 / 4 * 1_000 / deficit).min(1_000) } else { 1_000 })
         } else {
             let c1 = (sp.leaf_per_cell + sp.twig_per_cell) * 4 / 3;
             (((spend - cost_exist + c1 / 2) / c1).min(10_000), 1_000)
@@ -1475,6 +1476,9 @@ fn make_plan(s: &Season, w: &World, t: &mut Tree, cols: &[Column], col_at: &[u32
             extend_plan(w, t, &mut own, &mut starts, &mut plan, cells);
         }
         let (l, _) = t.node_masses(w, &starts);
+        // No more leaf than the stem can feed.
+        let all = leaf_deficit(t, &l, sp.deciduous);
+        let scale = if all > 0 { scale.min((room as i128 * 1_000 / all as i128).min(1_000) as i64) } else { scale };
         // Broad leaves grow out over the next weeks ([`unfolded`]); this
         // step shows the first of them.
         let first = if sp.deciduous { unfolded(s, sp, doy) } else { 1_000 };
@@ -1520,7 +1524,8 @@ fn make_plan(s: &Season, w: &World, t: &mut Tree, cols: &[Column], col_at: &[u32
         let spend = spare.max(shares);
         if spend > 0 {
             let deficit = leaf_deficit(t, &l, false);
-            let leaf_budget = (spare * sp.alloc[0] / 256).min(deficit * 4 / 3);
+            let fill = if sp.deciduous { deficit.min((leaf_room(w, t) - leaf).max(0)) } else { deficit };
+            let leaf_budget = (spare * sp.alloc[0] / 256).min(fill * 4 / 3);
             if deficit > 0 && leaf_budget > 0 {
                 let scale = (leaf_budget * 3 / 4 * 1_000 / deficit).min(1_000);
                 leaves_plan(w, t, &mut own, &starts, &mut plan, &l, scale, cap_leaf, false);
@@ -1697,6 +1702,22 @@ fn least_new(w: &World, kind: u8) -> i64 {
 fn may_lay(w: &World, cell: &Cell, kind: u8, d: i64, clear: bool) -> bool {
     let empty = cell.substance == NONE && cell.solid_mass().0 == 0 && cell.water.0 == 0;
     (clear || empty || is_kind(cell.substance, kind)) && (d >= least_new(w, kind) || !clear && cell.solid_mass().0 > 0)
+}
+
+/// The most leaf a stem can feed, µg: real crowns carry leaf in proportion
+/// to the stem's cross-section. 0.068 g × D², D the stem's diameter at the
+/// foot in mm (young silver birch, 180 trees: *Plants* 2023, 12:1607, table 3;
+/// their exponent is 1.982 ± 0.09, so the square allows 3 to 9 % more, most in
+/// the thickest stems). D is worked out from the diameter at breast
+/// height as they found it, since our stems flare at the foot; a tree too
+/// short for that is measured at the foot. Seedlings thinner than any they
+/// measured (3.9 mm) have no limit. [U] for oak and hazel, which take birch's
+/// figure; spruce, which keeps its needles for years, has none.
+fn leaf_room(w: &World, t: &Tree) -> i64 {
+    let dbh = t.stem_diameter_um(w, 13);
+    let d0 = if dbh > 0 { (dbh + 6_627) * 1_000 / 611 } else { (1..=2).map(|h| t.stem_diameter_um(w, h)).max().unwrap_or(0) }; // µm
+    if d0 < 3_900 { return i64::MAX / 2_000 }
+    (68_000i128 * d0 as i128 * d0 as i128 / 1_000_000) as i64
 }
 
 /// Plans leaves for every leafy node: `scale` per mille of each deficit,

@@ -1,2 +1,4 @@
 # WO25 plants's known gaps (README.md here).
 # test	file	owner	waiting for
+a_young_birch_has_the_roots_measured	fv-plants/tests/birch_shape.rs	WO25 plants	filed 2026-12-24: birches of 5 to 8 years have 1.5 to 2.1 times the roots of measured ones, limit 1.38
+a_young_birch_is_as_heavy_above_ground_as_measured	fv-plants/tests/birch_shape.rs	WO25 plants	filed 2026-12-24: at 5 years a birch weighs 1.38 times a measured one above ground, limit 1.34; right at 6 to 8 years

@@ -29,7 +29,8 @@ Owner: WO25. The full design, with its sources, is in the store:
 | Autumn | Ageing speeds up by 70 % for each hour the day is under 13 hours | [U] Fitted to one meadow, Beacon Hill (ORNL DAAC 204) |
 | How dry a tree can suck the soil | To the pull at which its stem xylem has lost half its flow: 2.8 MPa for oak, 2.0 for birch and hazel | Zhang et al. 2018. Spruce is [U], taken as oak's |
 | Stomata close | In proportion, from a water level set by the same pull. For oak that is 40 % of the water between wilting and field capacity | Granier et al. 1999; Bréda et al. 2006. Scaling it to other species is ours [U] |
-| Birch suffers more than oak in a drought like 1976 | It loses 28 % of two years' growth on thin soil, oak 15 % (32 trees each). Nothing is set to make this happen: it comes from growth rate, leaf share, leaf-out date and the measured pull each one's stem can stand | Forestry Commission, *Annual Report 1976–77* |
+| Most leaf a stem can feed | 0.068 g × the square of its diameter at the foot, mm. Spruce has no limit | 180 silver birches up to 15 years old: *Plants* 2023, 12:1607. [U] for oak and hazel |
+| Birch suffers more than oak in a drought like 1976 | It loses 19 % of its stem's growth in width on thin soil, oak 5 % (each tree against itself without the drought). Nothing is set to make this happen: it comes from growth rate, leaf share, leaf-out date and the measured pull each one's stem can stand | Forestry Commission, *Annual Report 1976–77* |
 | Crowns lift in a crowd | In the middle of a stand they start at least 1.25 times as high as at its edge (a test's limit) | [U] Ours |
 
 ## Known gaps
@@ -41,6 +42,8 @@ Owner: WO25. The full design, with its sources, is in the store:
   trees count what grows there. The cure is for a growing shoot to look at its
   neighbours' claims as well as at the cell: each tree would then need the
   list of cells of every living tree in reach each time it builds.
+- **Oak and hazel take birch's leaf limit** (25 December 2026): no measured one
+  was found. Hazel is many thin stems, and the limit reads only its thickest.
 - **No killing frost** for grass. At Lyneham it would do nothing: snow lay on
   every night below -10 °C from 1962 to 1982. A colder climate needs it.
 - **WATCH: too much grass in early June.** 1972 has about a third more than Beacon
