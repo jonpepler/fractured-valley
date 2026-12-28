@@ -558,3 +558,32 @@ fn skylight_in_a_tall_box_lands_on_the_ground_not_in_the_air() {
     }
     assert!(all > 0 && air * 100 < all, "the air took {air} µJ of {all} µJ of visible light absorbed");
 }
+
+/// Moonlight from a moon 33° up, its light running along y, on flat soil
+/// under 2.8 m of air: the strip near the moonward side is lit only through
+/// the box's side, and every row of it gets its share. The side beams used
+/// to start from their cells' centres, landing 1.5 cells apart, so every
+/// third row was dark (WO32's night camp: black streaks along the path).
+#[test]
+fn a_low_moon_through_the_side_lights_every_row_of_ground() {
+    let n = 64;
+    let mut w = World::new(n, n, 48, 5, celsius(10));
+    let subs = w.subs.clone();
+    let soil = Cell::solid_of(SOIL, 1000, 150, celsius(10), &subs);
+    for z in 0..20 { for y in 0..n { for x in 0..n { w.set(x, y, z, soil) } } }
+    let e = 33f64.to_radians();
+    let one = 65_536f64;
+    let sky = Sky { moon_uw_m2: 3_000, moon_dir: [0, (e.cos() * one) as i64, -(e.sin() * one) as i64], ..Sky::NIGHT };
+    let mut sim = Sim::new(w, sky);
+    let mut rows = vec![0i64; n];
+    for _ in 0..4 * fv_core::rad::STEADY_PARTS {
+        sim.step();
+        let w = &sim.world;
+        for y in 0..n { for x in 8..n - 8 { let l = sim.light.incident[w.idx(x, y, 19)]; rows[y] += l[0] + l[1] + l[2] } }
+    }
+    // The rows the side beams light (the top's begin about 43 rows in).
+    let lit = &rows[2..34];
+    let mean = lit.iter().sum::<i64>() as f64 / lit.len() as f64;
+    let least = lit.iter().copied().min().unwrap() as f64;
+    assert!(mean > 0.0 && least > 0.5 * mean, "rows 2..34 get {:?} µJ: the least {least} against a mean of {mean:.0}", lit);
+}

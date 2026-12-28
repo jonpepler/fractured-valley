@@ -700,7 +700,10 @@ fn side_moon(i: u32, p: vec3<i32>, axis: u32) -> I {
     let e = moon_rolled(W_SIDEMOON_W + 4u * axis, W_SIDEMOON_F + 4u * axis, &st);
     let md = wdir(W_MOONDIR);
     if (iszero(e[0]) && iszero(e[1]) && iszero(e[2]) && iszero(e[3])) { return ZERO; }
-    push_beam(side_pos(p, axis, md[axis]), md, e, R_SUN_K, nxt(&st));
+    // From a point on the face picked afresh each tick (rad::side_moon).
+    var pos = side_pos(p, axis, md[axis]);
+    for (var k = 0u; k < 3u; k++) { if (k != axis) { pos[k] = p[k] * ONEQ + i32(belowu(&st, u32(ONEQ))); } }
+    push_beam(pos, md, e, R_SUN_K, nxt(&st));
     return sum4(e);
 }
 

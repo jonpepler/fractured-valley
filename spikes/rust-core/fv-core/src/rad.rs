@@ -1199,7 +1199,11 @@ pub fn moon_split(sky: &Sky, cos: i64, mut roll: impl FnMut(usize) -> u64) -> [i
 fn side_moon(w: &World, sky: &Sky, x: usize, y: usize, z: usize, axis: usize, beams: &mut Vec<Beam>) -> i64 {
     let mut stream = Stream(hash(w.seed, w.tick, w.dense_index(x, y, z) as u64, 0x5cf + axis as u64));
     let e = moon_split(sky, sky.moon_dir[axis].abs(), |_| stream.below(1_000)).map(|e| e.max(0));
-    let mut pos = [x as i64 * ONE + ONE / 2, y as i64 * ONE + ONE / 2, z as i64 * ONE + ONE / 2];
+    // From a point on the face picked afresh each tick, as [`side_sun`]'s:
+    // from the centres, a moon below 45° left every few rows of ground
+    // dark (one beam per cell of the face, landing 1.5 cells apart at 33°).
+    let mut pos = [x as i64 * ONE, y as i64 * ONE, z as i64 * ONE];
+    for k in 0..3 { if k != axis { pos[k] += stream.below(ONE as u64) as i64 } }
     pos[axis] = if sky.moon_dir[axis] > 0 { 1 } else { [w.nx, w.ny][axis] as i64 * ONE - 2 };
     if e.iter().all(|&e| e == 0) { return 0 }
     beams.push(Beam { pos, dir: sky.moon_dir, energy: e, kelvin: SUN_K, seed: stream.next() });
