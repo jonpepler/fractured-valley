@@ -369,6 +369,19 @@ fn get_params(r: &mut R) -> Result<Params, String> {
     within("cn_som", p.cn_som, 1, 100)?;
     within("max_share", p.max_share, crate::kin::ONE / 1_000, crate::kin::ONE)?;
     within("flesh_step", p.flesh_step, 60_000, crate::kin::DAY_MS)?;
+    // WO22's ranges (27 Dec): every rate at most 100 a year (the fastest the
+    // engine sets is 36.5), so a season's skip ends and nothing it multiplies
+    // overflows; the per-mille settings 0 to 1 000 (`mic_seed` × a cell's
+    // volume, bug 100); the C:N of flesh, fat and food 1 to 1 000; how often
+    // rot steps, at most 20 days of ticks.
+    let rate = |name: &str, k: PerYear| within(name, k.0, 0, 100 * crate::kin::ONE);
+    for (name, k) in [("k_lit_m", p.k_lit_m), ("k_lit_s", p.k_lit_s), ("k_wood", p.k_wood), ("k_flesh", p.k_flesh), ("k_fat", p.k_fat), ("k_food", p.k_food), ("k_som", p.k_som),
+        ("k_death", p.k_death), ("k_death_bloom", p.k_death_bloom), ("k_nitrify", p.k_nitrify), ("k_leach", p.k_leach), ("k_purge", p.k_purge), ("k_nh3_flesh", p.k_nh3_flesh), ("k_nh3_soil", p.k_nh3_soil)] { rate(name, k)? }
+    for (name, v) in [("mic_seed", p.mic_seed), ("mic_half", p.mic_half), ("draw_up", p.draw_up), ("later_brood", p.later_brood), ("cue[0]", p.cue[0]), ("cue[1]", p.cue[1]), ("cue[2]", p.cue[2]),
+        ("slump_below", p.slump_below), ("humified_below", p.humified_below), ("larvae_rate", p.larvae_rate), ("beetle_rate", p.beetle_rate)] { within(name, v, 0, 1_000)? }
+    within("anaerobic", p.anaerobic, 0, crate::kin::ONE)?;
+    for (name, v) in [("cn_flesh", p.cn_flesh), ("cn_fat", p.cn_fat), ("cn_food", p.cn_food)] { within(name, v, 1, 1_000)? }
+    if p.every > 1_728_000 { return Err(format!("fv-rot save: every = {}, outside 0..=1728000", p.every)) }
     Ok(p)
 }
 

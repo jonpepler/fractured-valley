@@ -3,5 +3,4 @@
 # fixes its bug. The place is the file and what it was doing, as the job prints
 # it; a test that silences its panics is named itself, "(place not printed)".
 # part	file	operation	owner	bug (bugs.md)	filed
-small	fv-rot/src/lib.rs	multiply	WO19	100	2026-12-28
 small	tests/checkpoint_fuzz.rs (place not printed)	multiply	WO19	101	2026-12-28
