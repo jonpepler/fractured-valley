@@ -2048,3 +2048,16 @@ fn a_valley_saved_just_after_ground_is_refined_plays_on_the_same() {
 fn soil_lying_in_kindling_by_burning_grass_finds_room() {
     play("scene ground 24 16 16 836389\nbody hi13 lo0\nput lo40 hi1 -2 1x4x1 solid:10 40\nbody lo2 lo28\nbody hi0 lo37\nstep 1\nput hi1 hi1 2 2x2x1 solid:3 99\nstep 100\n");
 }
+
+/// Bug 97 (the lead's helper, 28 Dec): a generated world stepped without its
+/// levels panics on its first tick (`sleep.rs`, index 4294967295 of 0). None of
+/// its bricks is held, and the structure check lets a cell in one of them go.
+/// The page always has levels, so only native tools can meet this.
+#[test]
+fn a_generated_world_without_levels_steps() {
+    use fv_core::{gen::{Edits, Generator, Params as GenParams}, rad::Sky, sim::Sim};
+    let g = Generator::new(7, GenParams::default());
+    let w = g.pool(Edits::new(), [(g.params().valley_x / 8) as i32, 20, 0], [32, 32, 32], (g.params().floor_z / 8) as i32);
+    let mut sim = Sim::new(w, Sky::afternoon());
+    for _ in 0..3 { sim.step() }
+}
