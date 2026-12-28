@@ -2024,3 +2024,11 @@ fn a_hot_stone_fallen_in_grass_cools() {
     let grass = cooled("");
     assert!(grass > 5.0, "in grass it cools by {grass:.1} °C in a minute, on bare soil by {bare:.1}");
 }
+
+/// Bug 110 (host p7 seed 6355267): a person stands on the 10 cm of soil over a
+/// hollow. It gives way, fills the hollow in one tick, and the air that was in it
+/// goes into the pores of one soil cell beside: 12 g in 450 ml, 21 times too much.
+#[test]
+fn a_roof_that_caves_in_packs_its_air_into_no_one_cell() {
+    play("scene ground 8 24 8 1\nput lo0 hi29 -2 4x4x1 air 5\nbody lo1 hi21\nstep 40\n");
+}
