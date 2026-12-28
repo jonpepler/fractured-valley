@@ -271,6 +271,28 @@ fn a_deep_sleeper_is_found() {
     assert_eq!(kind(&s).as_deref(), Some("deep_sleep"), "no room to burn");
 }
 
+/// Motion may come only from a fall (bug 89), whichever piece has it, also
+/// once one is gone; raising a piece may take from it.
+#[test]
+fn motion_that_heat_paid_for_is_found() {
+    let play = |ticks: &[(&[(u64, i64, i64)], i64)]| { let mut p = Paid::default(); ticks.iter().map(|(b, raised)| p.judge(b.iter().copied(), *raised)).find_map(|f| f.map(|f| f.0)) };
+    let j = 1_000_000;
+    // Falls (all its work is motion), lands (all heat), lies there.
+    assert_eq!(play(&[(&[(1, 0, 0)], 0), (&[(1, 10 * j, 10 * j)], 0), (&[(1, 12 * j, 0)], 0), (&[(1, 12 * j, 0)], 0)]), None);
+    // Moves again with nothing given.
+    let bad = Some("motion_unpaid".to_string());
+    assert_eq!(play(&[(&[(1, 12 * j, 0)], 0), (&[(1, 12 * j, j)], 0)]), bad);
+    // As much, but it fell further for it.
+    assert_eq!(play(&[(&[(1, 12 * j, 0)], 0), (&[(1, 13 * j, j)], 0)]), None);
+    // Another one moves, the first having melted into the ground.
+    assert_eq!(play(&[(&[(1, 12 * j, 0), (2, j, 0)], 0), (&[(2, j, j)], 0)]), bad);
+    // Raised by 1 J: its work goes down by that, and `raised` says so.
+    assert_eq!(play(&[(&[(1, 12 * j, 0)], 0), (&[(1, 11 * j, 0)], j)]), None);
+    // Rounding: a thousandth of what the fall gave, and 1 mJ.
+    assert_eq!(play(&[(&[(1, 12 * j, 0)], 0), (&[(1, 12 * j, 13_000)], 0)]), None);
+    assert_eq!(play(&[(&[(1, 12 * j, 0)], 0), (&[(1, 12 * j, 13_001)], 0)]), bad);
+}
+
 /// A landing piece may be over 10 mm into a sleeper while that shrinks every
 /// tick and is soon over (lead, 24 Dec); one that stalls, grows or stays fails.
 #[test]

@@ -880,6 +880,34 @@ impl Landing {
     }
 }
 
+/// What falls gets its motion from its fall, never from its heat (bug 89: a
+/// toppling slab gained speed and paid with warmth). Each piece's fall gives
+/// work; what isn't motion yet is heat; the sum over all pieces that ever were
+/// may only grow, once what raising them took is counted (`Bodies::raised`).
+/// The slack is the one of `fv-core/tests/motion.rs`, a thousandth of the work
+/// given, and 1 mJ for scenes where next to nothing falls. (28 Dec: 234 random
+/// scenes with falls, none over it; of 31 on the engine before the fix, five.)
+#[derive(Default)]
+pub struct Paid { of: std::collections::BTreeMap<u64, (i64, i64)>, high: Option<i64>, gave: i64 }
+impl Paid {
+    /// Called after every tick, and after anything else that changed the world.
+    pub fn check(&mut self, s: &Sandbox) -> Option<(String, String)> {
+        let b = &s.sim().bodies;
+        self.judge(b.pieces.iter().map(|p| (p.id, p.gravity_work, p.kinetic)), b.raised)
+    }
+    /// `pieces`: each one's number, the work its fall has given and its motion,
+    /// µJ. One no longer among them keeps its last.
+    pub fn judge(&mut self, pieces: impl Iterator<Item = (u64, i64, i64)>, raised: i64) -> Option<(String, String)> {
+        for (id, work, kinetic) in pieces { self.of.insert(id, (work, work - kinetic)); }
+        let heat = self.of.values().map(|v| v.1).sum::<i64>() + raised;
+        self.gave = self.gave.max(self.of.values().map(|v| v.0).sum());
+        let high = self.high.map_or(heat, |h| h.max(heat));
+        self.high = Some(high);
+        let short = high - heat;
+        (short > self.gave / 1_000 + 1_000).then(|| ("motion_unpaid".into(), format!("{:.4} J of falling pieces' motion came from their heat; gravity gave {:.1} J", short as f64 / 1e6, self.gave as f64 / 1e6)))
+    }
+}
+
 /// What the bodies have put on lines of their own (WO24; lead's ask, 24 Dec):
 /// heat their blood and urine held that the soil can't (`Bodies::soaked_q`),
 /// and what the dead left off the books (`Bodies::died`). Each may move only
@@ -1011,6 +1039,7 @@ pub fn run_past_frost(sc: &Scenario, opts: &Opts) -> Result<(Outcome, Option<Fai
         let mut ticks = 0;
         let mut steam = Steam::default();
         let mut landing = Landing::default();
+        let mut paid = Paid::default();
         let mut spills = Spills::default();
         let mut slowest = Vec::new();
         for (i, &a) in sc.actions.iter().enumerate() {
@@ -1027,14 +1056,14 @@ pub fn run_past_frost(sc: &Scenario, opts: &Opts) -> Result<(Outcome, Option<Fai
                     ticks += 1;
                     tick.set(s.sim().world.tick);
                     if opts.every_tick || k + 1 == n {
-                        if let Some(f) = look(&s, i).or_else(|| steam.check(&s, false)).or_else(|| landing.check(&s)).or_else(|| spills.check(s.bodies())) { return Err(fail(i, s.sim().world.tick, f)) }
+                        if let Some(f) = look(&s, i).or_else(|| steam.check(&s, false)).or_else(|| landing.check(&s)).or_else(|| paid.check(&s)).or_else(|| spills.check(s.bodies())) { return Err(fail(i, s.sim().world.tick, f)) }
                     }
                 }
             } else {
                 apply(&mut s, a);
                 // (Rot's labels match its cells only just after its slow clock.)
                 if let (Action::Rot(_), Some(Err(e))) = (a, s.rot().map(|r| r.check(s.sim()))) { return Err(fail(i, s.sim().world.tick, ("rot_books".into(), e))) }
-                if let Some(f) = look(&s, i).or_else(|| steam.check(&s, true)).or_else(|| landing.check(&s)).or_else(|| spills.check(s.bodies())) { return Err(fail(i, s.sim().world.tick, f)) }
+                if let Some(f) = look(&s, i).or_else(|| steam.check(&s, true)).or_else(|| landing.check(&s)).or_else(|| paid.check(&s)).or_else(|| spills.check(s.bodies())) { return Err(fail(i, s.sim().world.tick, f)) }
             }
             hashes.push(s.sim().hash());
         }
