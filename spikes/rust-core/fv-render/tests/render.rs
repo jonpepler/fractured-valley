@@ -546,11 +546,16 @@ fn pond_pixels_adapting(views: &(fv_core::view::View, fv_core::view::View), sky:
     r.sky_light_w_m2 = Some(sky.sky_w_m2 as f32);
     r.set_sky(&look);
     let camera = Camera { centre: [16, 16, 5], scale: 1 };
-    // (Drawn a few times, so the exposure settles.)
-    let (mut dry, mut wet) = (Vec::new(), Vec::new());
-    for _ in 0..8 { dry = r.render(&views.1, &camera); wet = r.render(&views.0, &camera); }
+    // (Drawn a few times, so the exposure settles; then at eight moments a
+    // second apart, as the water's glints come and go, all of them.)
+    for _ in 0..8 { r.render(&views.1, &camera); r.render(&views.0, &camera); }
+    let at = |v: &fv_core::view::View, tick: u64| fv_core::view::View { nx: v.nx, ny: v.ny, nz: v.nz, cells: v.cells.clone(), colours: v.colours.clone(), tick, bodies: v.bodies.clone(), at: v.at, blocks: v.blocks.clone(), blocks_version: v.blocks_version, tint: v.tint, haze: v.haze.clone() };
     let (mut pond, mut field) = (Vec::new(), Vec::new());
-    for (a, b) in dry.chunks(4).zip(wet.chunks(4)) { let px = [b[0], b[1], b[2], b[3]]; if a != b { pond.push(px) } else { field.push(px) } }
+    for k in 0..8 {
+        let tick = views.0.tick + 20 * k;
+        let (dry, wet) = (r.render(&at(&views.1, tick), &camera), r.render(&at(&views.0, tick), &camera));
+        for (a, b) in dry.chunks(4).zip(wet.chunks(4)) { let px = [b[0], b[1], b[2], b[3]]; if a != b { pond.push(px) } else { field.push(px) } }
+    }
     (pond, field)
 }
 
@@ -1085,4 +1090,75 @@ fn a_late_march_meadow_draws_as_calm_straw_and_summer_stays_green() {
     eprintln!("part-live straw: shoots on {share:.3} of pixels, {clustered:.2} of them beside another");
     assert!(share > 0.01, "no new shoots: {share:.3} of pixels");
     assert!(clustered > 0.7, "shoots are single specks: only {clustered:.2} beside another");
+}
+
+/// Still water's glints (WO28, the lead's pool note of 27 Dec 2026: the
+/// owner took the pool for an oddly shining rock, its white dots jumping to
+/// new places all at once each second). Drawn tick after tick at dawn, the
+/// sun 6° up, a pond's glints come and go a few at a time, each brightening
+/// and fading over several frames rather than in one, the water's average
+/// brightness steady; the pattern does move; and it belongs to the water,
+/// not the screen: moved with the camera, the same water shows the same.
+#[test]
+fn a_ponds_glints_fade_in_their_own_time_without_shimmer() {
+    let up = 6f64.to_radians();
+    let sky = Sky { sun_w_m2: (1000.0 * up.sin().powf(0.6)) as i64, sun_dir: [0.6 * up.cos(), 0.8 * up.cos(), -up.sin()].map(|v| (v * 65_536.0) as i64), sky_w_m2: (60.0 * up.sin().sqrt()) as i64, ..Sky::NIGHT };
+    let (mut wet, dry) = pond_views(sky, false);
+    let (w, h, scale) = (240u32, 128u32, 2u32);
+    let mut r = Renderer::new_headless(w, h).expect("a GPU adapter (try lavapipe, see the file header)");
+    r.exposure.sky_w_m2 = Some((sky.sun_w_m2 + sky.sky_w_m2) as f32);
+    r.sky_light_w_m2 = Some(sky.sky_w_m2 as f32);
+    r.set_sky(&sky);
+    let camera = Camera { centre: [16, 16, 5], scale };
+    // (Late in a long run, a year and more: the glints keep their time.)
+    let t0 = 400_000_000u64;
+    // (Drawn a few times first, so the exposure settles.)
+    let mut dry_px = Vec::new();
+    for _ in 0..8 { dry_px = r.render(&dry, &camera); r.render(&wet, &camera); }
+    let lum = |p: &[u8]| 0.2126 * p[0] as f64 + 0.7152 * p[1] as f64 + 0.0722 * p[2] as f64;
+    // (5 s: every glint's period, 3–5 s, comes round once whole.)
+    let frames: Vec<Vec<u8>> = (0..100).map(|f| { wet.tick = t0 + f; r.render(&wet, &camera) }).collect();
+    let water: Vec<usize> = (0..(w * h) as usize).filter(|&i| frames[0][4 * i..4 * i + 3] != dry_px[4 * i..4 * i + 3]).collect();
+    assert!(water.len() > 200, "the pond shows: {} pixels", water.len());
+    // Each water pixel's range over the clip: a glint's full swing.
+    let range: Vec<f64> = water.iter().map(|&i| { let l: Vec<f64> = frames.iter().map(|f| lum(&f[4 * i..4 * i + 3])).collect(); l.iter().cloned().fold(f64::MIN, f64::max) - l.iter().cloned().fold(f64::MAX, f64::min) }).collect();
+    let moving = range.iter().filter(|&&r| r > 0.0).count();
+    let means: Vec<f64> = frames.iter().map(|f| water.iter().map(|&i| lum(&f[4 * i..4 * i + 3])).sum::<f64>() / water.len() as f64).collect();
+    let avg = means.iter().sum::<f64>() / means.len() as f64;
+    let (mut most_changed, mut worst_jump) = (0usize, 0.0f64);
+    for pair in frames.windows(2) {
+        let mut changed = 0;
+        for (k, &i) in water.iter().enumerate() {
+            let d = (lum(&pair[1][4 * i..4 * i + 3]) - lum(&pair[0][4 * i..4 * i + 3])).abs();
+            if d > 0.0 { changed += 1 }
+            // (A glint goes from nothing to its brightest in six steps:
+            // never more than half its swing at once, two levels spare.)
+            if d > 0.5 * range[k] + 2.0 { worst_jump = worst_jump.max(d - 0.5 * range[k]) }
+        }
+        most_changed = most_changed.max(changed);
+    }
+    let swing = means.iter().map(|m| (m / avg - 1.0).abs()).fold(0.0, f64::max);
+    eprintln!("pond glints at dawn: {} water pixels, {moving} change over 5 s, at most {most_changed} in a frame; mean {avg:.1}, ±{:.1} %", water.len(), 100.0 * swing);
+    assert!(moving * 100 > water.len() * 3, "the glints move: {moving} of {} pixels change in 5 s", water.len());
+    // (Under one in twelve of the water's pixels in any frame: the old
+    // glints all moved at once, a quarter of the water every second.)
+    assert!(most_changed * 100 <= water.len() * 8, "a few at a time, not all at once: {most_changed} of {} in one frame", water.len());
+    assert_eq!(worst_jump, 0.0, "a glint brightens over several frames, not in one");
+    // (This pond is 145 art pixels, a dozen or so glint sites: a few per
+    // cent, as one comes and another goes.)
+    assert!(swing < 0.06, "the water's average brightness stays steady: ±{:.1} %", 100.0 * swing);
+    // The same water seen from a camera a cell over (x + 1: the picture
+    // moves 2 art pixels left and 1 up), at the same tick: the same glints.
+    wet.tick = t0 + 30;
+    let moved = r.render(&wet, &Camera { centre: [17, 16, 5], scale });
+    let (mut same, mut both) = (0, 0);
+    for &i in &water {
+        let (x, y) = ((i as u32 % w) as i32 - 2 * scale as i32, (i as u32 / w) as i32 - scale as i32);
+        if x < 0 || y < 0 { continue }
+        let j = (y as u32 * w + x as u32) as usize;
+        both += 1;
+        if frames[30][4 * i..4 * i + 3] == moved[4 * j..4 * j + 3] { same += 1 }
+    }
+    eprintln!("moved with the camera: {same} of {both} water pixels the same");
+    assert!(same * 100 >= both * 98, "the glints belong to the water, not the screen: {same} of {both} the same");
 }

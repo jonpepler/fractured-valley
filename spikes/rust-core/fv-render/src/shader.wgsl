@@ -144,6 +144,74 @@ fn hash4(a: i32, b: i32, c: i32, d: i32) -> u32 {
 }
 fn unit(h: u32) -> f32 { return f32(h & 0xffffu) / 65535.0; }
 
+// Water's glints (WO28, view only). Sites anchored to the world (`q`, the
+// screen pixel less the camera's offset), each brightening and fading in
+// its own time (every 3–5 s, over a second or two, in steps of a sixth),
+// never all at once. Still air: fewer glints; wind: more of them, the
+// average kept. The ripples' tint (`ripple_tint`) holds still: moved a
+// pixel at a time, its band edges would all step at once. (Counted in
+// whole ticks, so a world years old glints as a new one.)
+
+// Glints: the share of the surface's pixels that glint in light wind, how
+// much each adds at its brightest (times the mirrored light), and the
+// share of its time it is lit (`twinkle`), long, so each brightens and
+// fades over a second or two rather than flashing.
+const GLINT_SITES: f32 = 0.125;
+const GLINT_PEAK: f32 = 2.0;
+const GLINT_DUTY: f32 = 0.4;
+
+// How much the wind stirs the water: 0.75 in still air … 1.5 from 6 m/s.
+fn stirred() -> f32 { return 0.75 + 0.75 * clamp(length(g.wind.xy) / 6.0, 0.0, 1.0); }
+
+// How bright the glint at site `s` is now, 0 … 1 in steps of a sixth:
+// lit for `duty` of its own period (3–5 s, a raised cosine), so 0.5 × duty
+// on average. (The steps are dithered by a fixed offset per site: the
+// average is kept and nothing shimmers.)
+fn twinkle(s: vec2<i32>, seed: i32, duty: f32) -> f32 {
+    // (Its period, 60–100 ticks, and its place in it, in whole ticks.)
+    let period = 60u + hash4(s.x, s.y, seed, 1) % 41u;
+    let u = f32((g.tick % period + hash4(s.x, s.y, seed, 2) % period) % period) / f32(period);
+    var bump = 0.0;
+    if u < duty { bump = 0.5 - 0.5 * cos(6.2831853 * u / duty); }
+    return floor(bump * 6.0 + unit(hash4(s.x, s.y, seed, 3))) / 6.0;
+}
+
+// A glint factor averaging 1 + `extra`: a few sites of the pattern
+// (`GLINT_SITES` of them in light wind, more as it blows) glint up to
+// `GLINT_PEAK` over the steady mirror, the rest of the surface a shade
+// under 1 + `extra`, so the average is kept.
+fn glint_by(q: vec2<i32>, seed: i32, extra: f32) -> f32 {
+    let s = q;
+    let sites = GLINT_SITES * stirred();
+    var glint = 0.0;
+    if unit(hash4(s.x, s.y, seed, 4)) < sites { glint = GLINT_PEAK * twinkle(s, seed, GLINT_DUTY); }
+    return 1.0 + extra - GLINT_PEAK * sites * 0.5 * GLINT_DUTY + glint;
+}
+
+// The sky's colours as ripples mirror them, tilted toward the low sky
+// (bands across the water, held still, in steps of
+// a third), keeping the mirrored light's brightness on average. 1 where
+// the surface mirrors no sky (a bank).
+const RIPPLE_TINT: f32 = 0.6;
+fn ripple_tint(q: vec2<i32>, sky: f32) -> vec3<f32> {
+    let s = vec2<f32>(q);
+    // (Long and thin, as ripples lie: a dozen pixels by one or two.)
+    let band = clamp(floor(value_noise(s / vec2<f32>(12.0, 1.5), 91) * 4.0) / 3.0, 0.0, 1.0);
+    let lo = g.look.sky_low.rgb;
+    let hi = g.look.sky_top.rgb;
+    // (The camera looks down about 30°, so still water mirrors the sky
+    // that far up, mostly the high sky's colour: ripples tilt it a little
+    // toward the low sky, up to halfway.)
+    // (Each at the same brightness: only their colours mix, the mirrored
+    // light keeps its own.)
+    let at = 0.15 + 0.35 * band;
+    let lh = dot(hi, LUMA);
+    let ll = dot(lo, LUMA);
+    if lh < 1e-4 || ll < 1e-4 { return vec3<f32>(1.0); }
+    let tint = mix(hi / lh, lo / ll, at);
+    return mix(vec3<f32>(1.0), tint, RIPPLE_TINT * clamp(sky, 0.0, 1.0));
+}
+
 // Smooth noise on a grid, 0..1, for smoke and flames (screen space, so it is
 // continuous from one cell's sprite to the next).
 fn value_noise(p: vec2<f32>, seed: i32) -> f32 {
@@ -328,9 +396,10 @@ fn cover_px(cv: u32, coat: u32, face: i32, p: vec2<i32>, q: vec2<i32>, under: ve
         let film = srgb(vec3(50., 96., 36.));
         out.hit = true;
         out.albedo = mix(under, film, clamp(0.5 + inner * 2.0, 0.5, 0.85)) * (1.0 - 0.15 * wet);
-        // Slick: the odd glint, moving about once a second.
-        let glint = unit(hash4(q.x, q.y, 83, i32(g.tick / 20u)));
-        if wet > 0.4 && glint < 0.12 * wet { out.shade = 1.6; }
+        // Slick: the odd glint, brightening and fading in its own time.
+        // (On average 0.6 × 12 % × wet over the film, as before: a site in
+        // two times wet, lit a quarter of its time, at most 0.6.)
+        if wet > 0.4 && unit(hash4(q.x, q.y, 83, 4)) < 0.5 * wet { out.shade = 1.0 + 0.6 * twinkle(q, 83, 0.48); }
         return out;
     }
     if kind == 5u {
@@ -840,14 +909,13 @@ fn block_colour(v: VOut) -> vec4<f32> {
         // Under water the bed's texture is softened, and the surface mirrors
         // what lies in the mirror direction (sky or a lit wall), at its
         // reflectance (both from lib.rs). Ripples gather that reflection into
-        // glints: one pixel in six, moving about once a second, holding the
-        // same average.
+        // glints that drift and fade in their own time (`glint_by`), holding
+        // the same average, and tilt it toward the low sky or the high.
         // (The water's own cool tint, view only, so a puddle on pale stone
         // reads as water, not as more stone.)
         col = albedo * shown(v.light.rgb) * mix(1.0, shade, 0.3) * vec3<f32>(0.76, 0.83, 0.94);
-        let ripple = unit(hash4(v.cell.x * 16 + p.x + p.y * 4, v.cell.y, v.cell.z, i32(g.tick / 20u)));
-        let glint = select(0.7, 2.5, ripple < 1.0 / 6.0);
-        col += v.mirror.w * glint * shown_mirror(v.mirror.rgb) + 0.3 * glint * NIGHT_SHEEN * moon_sheen(v) * g.look.sky_low.rgb;
+        let glint = glint_by(q, 84, 0.0);
+        col += v.mirror.w * glint * shown_mirror(v.mirror.rgb) * ripple_tint(q, v.light.w) + 0.3 * glint * NIGHT_SHEEN * moon_sheen(v) * g.look.sky_low.rgb;
         // The far shore: the meniscus along the water's back edge catches
         // the sky at a grazing angle, a pale line that outlines the puddle
         // (view only).
@@ -884,8 +952,10 @@ fn block_colour(v: VOut) -> vec4<f32> {
 // the night (none by day, nor by a fire), as bright as the moon is (none
 // on a moonless night), and only where the surface mirrors the sky, not a
 // bank, an overhang or a cave's roof (light.w, from lib.rs).
-// How much of the low night sky's colour the sheen shows (see `water_px`).
-const NIGHT_SHEEN: f32 = 0.16;
+// How much of the low night sky's colour the sheen shows (see `water_px`):
+// 0.18 since the ripples tilt the mirror toward the darker high night sky
+// (a moonlit pond averaged over its glints, 21.6, fell under its floor).
+const NIGHT_SHEEN: f32 = 0.18;
 fn moon_sheen(v: VOut) -> f32 {
     let lk = g.look;
     return lk.nightp.x * (1.0 - 0.5 * lk.nightp.y) * lk.nightp.w * v.light.w;
@@ -909,9 +979,11 @@ fn water_px(v: VOut, p: vec2<i32>, q: vec2<i32>, face: i32, h: u32) -> vec3<f32>
         if !flag(v, OPEN_Z) { discard; }
         let bed = bayer(q) < v.glow.w;
         var col = select(v.albedo.rgb, v.glow.rgb * RAMP[h & 7u], bed) * lit;
-        let sky = shown_mirror(v.mirror.rgb);
-        let ripple = unit(hash4(v.cell.x * 16 + p.x + p.y * 4, v.cell.y, v.cell.z, i32(g.tick / 20u)));
-        col += v.mirror.w * select(1.0, 3.0, ripple < 1.0 / 12.0) * sky;
+        let sky = shown_mirror(v.mirror.rgb) * ripple_tint(q, v.light.w);
+        // (Glints drifting and fading in their own time, `glint_by`: on
+        // average as a pixel in twelve at three times did.)
+        let glint = glint_by(q, 85, 1.0 / 6.0);
+        col += v.mirror.w * glint * sky;
         // By moonlight the mirrored sky's light is next to nothing, and the
         // pond would go black: the eye still sees the night sky in it (see
         // `moon_sheen`), a faint sheen of the sky's colour low down.
@@ -920,12 +992,16 @@ fn water_px(v: VOut, p: vec2<i32>, q: vec2<i32>, face: i32, h: u32) -> vec3<f32>
         // mirrors only a few per cent of it.)
         let night = moon_sheen(v);
         let sheen = NIGHT_SHEEN * night * g.look.sky_low.rgb;
-        col += select(0.3, 0.9, ripple < 1.0 / 12.0) * sheen;
+        col += 0.3 * glint * sheen;
         // Streaks: two pixels of a row catching the sky together, a few per
-        // cell's worth of surface, drifting about once a second (a little
-        // brighter by night, catching the moon).
-        let streak = unit(hash4(q.x >> 1u, q.y, 77, i32(g.tick / 20u) + (q.x >> 3u)));
-        if streak < 0.03 { col = col + 0.3 * sky + (0.05 + 0.15 * night) * lit + 0.8 * sheen; }
+        // cell's worth of surface, drifting and fading in their own time (a
+        // little brighter by night, catching the moon): on average as 3 %
+        // of them at full did.
+        let ss = vec2<i32>(q.x >> 1u, q.y);
+        let sites = 0.1 * stirred();
+        var streak = 0.0;
+        if unit(hash4(ss.x, ss.y, 77, 4)) < sites { streak = twinkle(ss, 77, GLINT_DUTY) * 0.03 / (0.5 * GLINT_DUTY * sites); }
+        col = col + streak * (0.3 * sky + (0.05 + 0.15 * night) * lit + 0.8 * sheen);
         let rim_x = flag(v, WET_RIM_X) && ((p.y == 0 && p.x == 1) || (p.y == 1 && p.x == 0));
         let rim_y = flag(v, WET_RIM_Y) && ((p.y == 0 && p.x == 2) || (p.y == 1 && p.x == 3));
         if rim_x || rim_y { col = col + 0.3 * sky + 0.22 * lit * vec3<f32>(0.85, 0.92, 1.0); }

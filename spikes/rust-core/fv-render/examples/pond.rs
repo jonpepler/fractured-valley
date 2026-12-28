@@ -10,7 +10,11 @@
 //!   --scene S   pond (default: the pond in the middle of the box) or cut
 //!               (the box's near edges cut through the pond, so the water's
 //!               sides show)
-//!   --sky day|moon
+//!   --sky day|moon|0630|noon|dusk   (0630: the sun 6° up, noon 60°, dusk
+//!               8.5°, the approved dusk; as the films' clear sky)
+//!   --frames N  also write N frames a tick apart, DIR/pond_<scene>-<sky>/
+//!               NNNN.png, for a clip (the water's glints move)
+//!   --wind M    wind at the surface, m/s along x (default 0)
 //!   --level MM  water level above the pond's floor, mm (default 380)
 //!   --scale N   screen pixels per sprite pixel (default 3)
 //!   --out DIR   output directory
@@ -70,6 +74,7 @@ fn pond_world(n: usize, nz: usize, centre: [f32; 2], level_mm: i64) -> World {
 fn main() {
     let raw: Vec<String> = std::env::args().skip(1).collect();
     let (mut scene, mut sky_name, mut level, mut scale, mut out) = ("pond".to_string(), "day".to_string(), 380i64, 3u32, "render".to_string());
+    let (mut frames, mut wind) = (0u32, 0.0f32);
     for p in raw.chunks(2) {
         let v = p.get(1).cloned().unwrap_or_default();
         match p[0].as_str() {
@@ -78,13 +83,17 @@ fn main() {
             "--level" => level = v.parse().expect("--level needs mm"),
             "--scale" => scale = v.parse().expect("--scale needs a number"),
             "--out" => out = v,
+            "--frames" => frames = v.parse().expect("--frames needs a number"),
+            "--wind" => wind = v.parse().expect("--wind needs m/s"),
             k => panic!("unknown option {k}"),
         }
     }
     let n = 32;
     let centre = match scene.as_str() { "pond" => [16.0, 17.0], "cut" => [29.0, 30.0], s => panic!("unknown scene {s}") };
     let world = pond_world(n, 14, centre, level);
-    let sky = match sky_name.as_str() { "day" => Sky::afternoon(), "moon" => Sky::moon(), s => panic!("unknown sky {s}") };
+    // The films' clear day sky with the sun `e`° up.
+    let sun = |e: f64| { let (h, up) = (e.to_radians().cos(), e.to_radians().sin()); Sky { sun_w_m2: (1000.0 * up.powf(0.6)) as i64, sun_dir: [0.6 * h, 0.8 * h, -up].map(|v| (v * 65_536.0) as i64), sky_w_m2: (60.0 * up.sqrt()) as i64, ..Sky::NIGHT } };
+    let sky = match sky_name.as_str() { "day" => Sky::afternoon(), "moon" => Sky::moon(), "0630" => sun(6.0), "noon" => sun(60.0), "dusk" => sun(8.5), s => panic!("unknown sky {s}") };
     let mut sim = Sim::new(world, sky);
     let mut viewer = Viewer::new();
     viewer.blend = 0.2;
@@ -110,5 +119,22 @@ fn main() {
     enc.set_depth(png::BitDepth::Eight);
     enc.write_header().and_then(|mut w| w.write_image_data(&px)).expect("write png");
     println!("{path}");
+    if frames > 0 {
+        r.set_living(fv_draw::Living { wind: fv_draw::Wind { xy: [wind, 0.0], gust: 0.0 }, ..fv_draw::Living::default() });
+        let dir = format!("{out}/pond_{scene}-{sky_name}");
+        std::fs::create_dir_all(&dir).expect("frames dir");
+        let mut v = view;
+        let t0 = v.tick;
+        for f in 0..frames {
+            v.tick = t0 + f as u64;
+            let px = r.render(&v, &camera);
+            let file = std::io::BufWriter::new(std::fs::File::create(format!("{dir}/{f:04}.png")).expect("create png"));
+            let mut enc = png::Encoder::new(file, width, height);
+            enc.set_color(png::ColorType::Rgba);
+            enc.set_depth(png::BitDepth::Eight);
+            enc.write_header().and_then(|mut w| w.write_image_data(&px)).expect("write png");
+        }
+        println!("{dir}/ ({frames} frames)");
+    }
     println!("world hash {hash_before:016x} before drawing, {:016x} after", sim.hash());
 }
