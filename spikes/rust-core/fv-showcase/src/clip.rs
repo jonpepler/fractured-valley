@@ -217,6 +217,10 @@ pub fn run(w: &World, s: Spec) {
     r.min_figure_px = 0.0;
     r.exposure.adapt = true;
     r.set_sky(&s.sky);
+    // The sky open water mirrors, as the year film gives it. Unset, the
+    // renderer mirrors the scene's mean light instead, which at night is the
+    // fire's, so a pond shone pale beside moonlit grass (lead, 28 Dec).
+    r.sky_light_w_m2 = Some(s.sky.sky_w_m2 as f32);
     for (id, rad) in &s.radii {
         // Radii are keyed by the lab's ids; bodies take the actors' keys below.
         r.set_figure_radii(*id, Some(rad.clone()));
