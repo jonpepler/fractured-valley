@@ -385,7 +385,7 @@ pub fn water_demand(w: &World, col: &Column, day: calendar::Day, doy: Option<u32
     let ft = f_temp(mc);
     let evap_um = if mc > 10_000 { SOIL_EVAP_UM } else { SOIL_EVAP_UM * mc.max(0) / 10_000 };
     let shade = if col.has_grass(w) { 2 } else { 1 };
-    let mut out = crate::water::spread(w, &[col.soil_at(0)], evap_um * CELL_MM * CELL_MM * days / shade);
+    let mut out = crate::water::spread(w, &[col.soil_at(0)], evap_um * CELL_MM * CELL_MM * days / shade, WILT_PERMILLE);
     if !col.has_grass(w) { return out }
     let g = col.grass_at();
     let full = subs[GRASS as usize].full_mass.0;
@@ -398,7 +398,7 @@ pub fn water_demand(w: &World, col: &Column, day: calendar::Day, doy: Option<u32
     let npp = (par * lue_x10k(day.global_j) / 10_000 * ft / 1_000).min((full - live).max(0).min((MAX_STANDING * full - shoot).max(0)) * 1_000 / (1_000 - ROOT_PERMILLE)).max(0);
     let blades = (water_for(shoot + npp, live + npp) - w.get(g[0], g[1], g[2]).water.0).max(0);
     let cells: Vec<[usize; 3]> = (0..(col.soil as usize).min(ROOT_CELLS)).map(|k| col.soil_at(k)).collect();
-    out.extend(crate::water::spread(w, &cells, transpiration(npp, &day, days) + blades));
+    out.extend(crate::water::spread(w, &cells, transpiration(npp, &day, days) + blades, WILT_PERMILLE));
     out
 }
 

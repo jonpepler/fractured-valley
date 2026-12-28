@@ -15,7 +15,7 @@ use fv_plants::flora::Flora;
 use fv_plants::grass;
 use fv_plants::species::*;
 use fv_plants::tree::background_death;
-use fv_plants::water::{self, Allot};
+use fv_plants::water::{self, Allot, Want};
 
 fn exact(sim: &Sim, what: &str) {
     assert_eq!(sim.energy_gap(), 0, "{what}: energy gap");
@@ -49,8 +49,8 @@ fn shares_follow_demand_and_not_order() {
     let have = water::above_wilting(w, p);
     assert!(have > 0);
     // Two users want 3/4 and 1/2 of the cell: short, so 60 % and 40 %.
-    let a = vec![(p, have * 3 / 4)];
-    let b = vec![(p, have / 2)];
+    let grass = |m: i64| Want { cells: vec![(p, m)], wilt: grass::WILT_PERMILLE };
+    let (a, b) = (grass(have * 3 / 4), grass(have / 2));
     let ab = water::share(w, &[a.clone(), b.clone()]);
     let ba = water::share(w, &[b, a]);
     let cap = |s: &Allot| s.cap[&w.idx(p[0], p[1], p[2])];
@@ -60,9 +60,49 @@ fn shares_follow_demand_and_not_order() {
     assert!((cap(&ab[0]) - have * 6 / 10).abs() <= 1 && (cap(&ab[1]) - have * 4 / 10).abs() <= 1, "in proportion to demand: {} {} of {have}", cap(&ab[0]), cap(&ab[1]));
     // Plenty: nothing is left that nobody may take; each may take what it
     // wants and its part of the rest.
-    let small = water::share(w, &[vec![(p, have / 4)], vec![(p, have / 8)]]);
+    let small = water::share(w, &[grass(have / 4), grass(have / 8)]);
     assert!(cap(&small[0]) >= have / 4 && cap(&small[1]) >= have / 8);
     assert!((have - cap(&small[0]) - cap(&small[1])).abs() <= 2, "all of it is on offer");
+}
+
+/// Soil water at a pull of `kpa`, per mille of pore room: a power law
+/// (Campbell 1974, *Soil Sci.* 117:311-314) through the crate's field capacity
+/// (33 kPa) and wilting point (1,500 kPa).
+fn held(kpa: f64) -> f64 {
+    let (field, wilt) = (grass::FIELD_PERMILLE as f64, grass::WILT_PERMILLE as f64);
+    field * (33.0 / kpa).powf((field / wilt).ln() / (1_500.0f64 / 33.0).ln())
+}
+
+#[test]
+fn trees_dry_limits_follow_from_their_xylem() {
+    let (field, wilt) = (grass::FIELD_PERMILLE as f64, grass::WILT_PERMILLE as f64);
+    // Oak starts to close 0.4 of the way up; the pull there, as a share of
+    // what its xylem stands, is every species'.
+    let start = wilt + 0.4 * (field - wilt);
+    let (mut lo, mut hi) = (33.0f64, 1_500.0f64);
+    for _ in 0..60 { let m = (lo + hi) / 2.0; if held(m) > start { lo = m } else { hi = m } }
+    let share = lo / SPECIES[OAK as usize].xylem_half_kpa as f64;
+    for s in &SPECIES {
+        let x = s.xylem_half_kpa as f64;
+        eprintln!("{}: shut at {:.1}, closing from {:.1} per mille ({:.0} kPa)", s.name, held(x), held(share * x), share * x);
+        assert!((held(x) - s.wilt_permille as f64).abs() < 1.0 && (held(share * x) - s.dry_permille as f64).abs() < 1.0, "{}", s.name);
+    }
+}
+
+#[test]
+fn a_hardier_tree_never_gets_more_than_the_cell_holds() {
+    let mut sim = field(4, 16, 4, false);
+    let p = [1, 1, 5];
+    // Soil just under grass's wilting point: only the oak can draw on it.
+    let cap = sim.world.get(1, 1, 5).water_capacity(&sim.world.subs).0;
+    sim.world.get_mut(1, 1, 5).water.0 = cap * 290 / 1_000;
+    let w = &sim.world;
+    let of = |m: i64, wilt: i64| Want { cells: vec![(p, m)], wilt };
+    let oak = SPECIES[OAK as usize].wilt_permille;
+    let s = water::share(w, &[of(cap, grass::WILT_PERMILLE), of(cap, oak), of(cap, SPECIES[BIRCH as usize].wilt_permille)]);
+    let got: Vec<i64> = s.iter().map(|a| a.cap[&w.idx(1, 1, 5)]).collect();
+    assert!(got[0] == 0 && got[1] > got[2] && got[2] > 0, "{got:?}");
+    assert!(got.iter().sum::<i64>() <= water::above(w, p, oak), "{got:?}");
 }
 
 #[test]
@@ -79,7 +119,7 @@ fn grass_alone_is_never_short_of_water_the_soil_holds() {
         cb.par_j = ca.par_j;
         grass::rain(&mut a.world, &ca, day.rain_um * 3);
         let want = grass::water_demand(&a.world, &ca, day, Some(doy), 3);
-        let mut share = water::share(&a.world, &[want]).remove(0);
+        let mut share = water::share(&a.world, &[Want { cells: want, wilt: grass::WILT_PERMILLE }]).remove(0);
         grass::step_column_shared(&mut a.world, &mut ca, day, Some(doy), 3, true, &mut share);
         grass::step_column_on(&mut b.world, &mut cb, day, Some(doy), 3, true);
     }

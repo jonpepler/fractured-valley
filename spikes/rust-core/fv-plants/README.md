@@ -24,11 +24,15 @@ Owner: WO25. The full design, with its sources, is in the store:
 | Most water a day can draw | One limit for grass and trees: Makkink's formula, from the day's sunshine and warmth | de Bruin 1987; FAO-56 |
 | Grass leaves age | About 60 days at 15 °C, slower in the cold | Lemaire & Chapman 1996 |
 | Autumn | Ageing speeds up by 70 % for each hour the day is under 13 hours | [U] Fitted to one meadow, Beacon Hill (ORNL DAAC 204) |
-| Stomata close | In proportion, once a tree's root zone has under 40 % of the water it can use | Granier et al. 1999; Bréda et al. 2006 |
+| How dry a tree can suck the soil | To the pull at which its stem xylem has lost half its flow: 2.8 MPa for oak, 2.0 for birch and hazel | Zhang et al. 2018. Spruce is [U], taken as oak's |
+| Stomata close | In proportion, from a water level set by the same pull. For oak that is 40 % of the water between wilting and field capacity | Granier et al. 1999; Bréda et al. 2006. Scaling it to other species is ours [U] |
+| Birch suffers more than oak in a drought like 1976 | It loses 28 % of two years' growth on thin soil, oak 15 % (32 trees each). Nothing is set to make this happen: it comes from growth rate, leaf share, leaf-out date and the measured pull each one's stem can stand | Forestry Commission, *Annual Report 1976–77* |
 | Crowns lift in a crowd | In the middle of a stand they start at least 1.25 times as high as at its edge (a test's limit) | [U] Ours |
 
 ## Known gaps
 
+- **Roots stop at 1.5 m** for every tree. On loam a mature oak's go down to 4 m
+  and a birch's to 2 m (Crow 2005, Forestry Commission FCIN078).
 - **No killing frost** for grass.
 - **Stomata open by the world's daylight**, not each leaf's own.
 - **How hard leaves hold on** (20 kPa for a full cell) is a guess.

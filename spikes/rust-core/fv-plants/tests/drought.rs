@@ -134,4 +134,30 @@ mod slow {
         }
         assert_eq!(t[&(OAK, 12)].iter().map(|p| p.starved).sum::<usize>(), 0, "no oak starves on deep soil");
     }
+
+    /// Oak stood 1976 better than birch did (Forestry Commission, *Annual
+    /// Report 1976-77*, para. 38): birch must lose more of its growth than oak
+    /// by at least 3 standard errors (lead, 24 Dec). Growth is the dry matter
+    /// made. The measure fixed before the first runs was stem width, printed
+    /// too; growth was added once width had proved too noisy to tell, before
+    /// any of growth's own results were seen.
+    #[test]
+    fn birch_loses_more_growth_than_oak_in_1976() {
+        let t = trees_1976();
+        // Birch minus oak, points, and its standard error.
+        let gap = |what: &str, of: usize| {
+            let stat = |sp: u8| {
+                let v: Vec<f64> = t[&(sp, 4)].iter().map(|p| p.lost()[of]).collect();
+                let (n, m) = (v.len() as f64, v.iter().sum::<f64>() / v.len() as f64);
+                (m, v.iter().map(|x| (x - m).powi(2)).sum::<f64>() / (n - 1.0) / n)
+            };
+            let (b, o) = (stat(BIRCH), stat(OAK));
+            let (d, se) = (b.0 - o.0, (b.1 + o.1).sqrt());
+            eprintln!("GATE 1976, {what} lost, mean of each tree's own: birch {:.1} %, oak {:.1} %; birch minus oak {d:.1} points, standard error {se:.1}", b.0, o.0);
+            (d, se)
+        };
+        gap("stem width", 0);
+        let (d, se) = gap("dry matter made", 1);
+        assert!(d >= 3.0 * se, "birch loses {d:.1} points more growth than oak, standard error {se:.1}");
+    }
 }

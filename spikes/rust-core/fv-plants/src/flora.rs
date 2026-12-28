@@ -219,16 +219,16 @@ impl Flora {
         }
         let mut shares = {
             let w = &sim.world;
-            let mut wants: Vec<Vec<([usize; 3], i64)>> = self.columns.iter().zip(&on).map(|(c, &on)| if on { grass::water_demand(w, c, weather, Some(doy as u32), days as i64) } else { Vec::new() }).collect();
-            let mut rew = Vec::with_capacity(self.trees.len());
+            let mut wants: Vec<crate::water::Want> = self.columns.iter().zip(&on).map(|(c, &on)| crate::water::Want { cells: if on { grass::water_demand(w, c, weather, Some(doy as u32), days as i64) } else { Vec::new() }, wilt: grass::WILT_PERMILLE }).collect();
+            let mut open = Vec::with_capacity(self.trees.len());
             for (t, &waits) in self.trees.iter().zip(&waits) {
-                if waits { wants.push(Vec::new()); rew.push(1_000); continue }
+                if waits { wants.push(Default::default()); open.push(1_000); continue }
                 let (want, r) = crate::tree::water_wants(&season, w, t, &self.columns, &self.col_at, doy, days);
                 wants.push(want);
-                rew.push(r);
+                open.push(r);
             }
             let mut shares = crate::water::share(w, &wants);
-            for (a, r) in shares[self.columns.len()..].iter_mut().zip(rew) { a.rew = r }
+            for (a, r) in shares[self.columns.len()..].iter_mut().zip(open) { a.open = r }
             shares
         };
         let n_cols = self.columns.len();
@@ -266,7 +266,10 @@ impl Flora {
             let (r, after) = crate::tree::step(&season, sim, t, &self.columns, &self.col_at, doy, days, self.rot_on, Some(&mut shares[n_cols + k]), &held);
             match r {
                 Some(Ok(b)) => { self.tally.stored += b.stored; self.tally.co2_in += b.flows.co2_in as i128; self.tally.vapour_out += b.flows.vapour_out as i128 }
-                Some(Err(_)) => self.tally.undone += 1,
+                Some(Err(e)) => {
+                    self.tally.undone += 1;
+                    if self.tally.undone <= 3 { eprintln!("fv-plants: {} step undone at {:?}, day {doy} of its year {}: {e:?}", t.species().name, t.base, t.year) }
+                }
                 None => {}
             }
             if after.seed_mass > 0 { seeding.push((k, after.seed_mass)) }

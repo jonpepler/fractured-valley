@@ -47,6 +47,19 @@ pub struct Species {
     pub lue_x10: i64,
     /// Grams of water transpired per gram of dry matter.
     pub transpiration: i64,
+    /// The pull at which its stem xylem has lost half its flow, kPa. The two
+    /// below follow from it (`tests/water.rs` checks them).
+    pub xylem_half_kpa: i64,
+    /// Water it can't get out of soil, per mille of pore room: what soil
+    /// still holds at `xylem_half_kpa`.
+    pub wilt_permille: i64,
+    /// Soil water below which its stomata start to close, same units. For
+    /// oak, 0.4 of the way from wilting to field capacity (Granier et al.
+    /// 1999, *Ecol. Model.* 116:269–283; Bréda et al. 2006, *Ann. For. Sci.*
+    /// 63:625–644: 0.4 across temperate species). Others start at the same
+    /// share of their own `xylem_half_kpa` as oak. [U]: that rule is ours; it
+    /// takes a tree that can stand less pull to spend less.
+    pub dry_permille: i64,
     /// Allocation to leaf, wood and root, out of 256.
     pub alloc: [i64; 3],
     /// Leaf dry mass carried per cell of young shoot, µg (it stands for the
@@ -105,6 +118,9 @@ pub static SPECIES: [Species; 4] = [
         // 4 May in the temperate stand-in: beech, oak and ash, day 124 ± 5,
         // Europe 1951–2016 (PEP725; Geng et al. 2020, Glob. Change Biol.).
         leaf_out_dd: 137,
+        // -2.8 MPa (Zhang et al. 2018, Tree Physiol. 38:1016-1025, table 1);
+        // -2.83 (Urli et al. 2014, Plant Ecol.).
+        xylem_half_kpa: 2_800, wilt_permille: 261, dry_permille: 460,
         lue_x10: 14, transpiration: 400, alloc: [77, 102, 77],
         leaf_per_cell: 1_500_000, clump_permille: 300, twig_per_cell: 1_000_000,
         shade_years: 3, starve_years: 4, max_age: 350, seed: 4 * UG, density_permille: 1_120,
@@ -120,6 +136,8 @@ pub static SPECIES: [Species; 4] = [
         max_order: 4, seg_len: 2, shoot_max: 8, deciduous: true, leafy_years: 4,
         // 21 April: birch, alder and horse chestnut, day 111 ± 6 (same source).
         leaf_out_dd: 68,
+        // -2.0 MPa (Zhang et al. 2018, the same table and place as oak's).
+        xylem_half_kpa: 2_000, wilt_permille: 281, dry_permille: 496,
         lue_x10: 16, transpiration: 400, alloc: [90, 90, 76],
         leaf_per_cell: 1_200_000, clump_permille: 200, twig_per_cell: 800_000,
         shade_years: 1, starve_years: 2, max_age: 100, seed: 2 * UG, density_permille: 1_020,
@@ -137,6 +155,8 @@ pub static SPECIES: [Species; 4] = [
         // 8 May: 4 days after oak, as at 107 German sites, 1980–2009 (PEP725;
         // [U]: seen in a search extract only, doi:10.1007/s00484-013-0650-2).
         leaf_out_dd: 163,
+        // [U] taken as oak's.
+        xylem_half_kpa: 2_800, wilt_permille: 261, dry_permille: 460,
         lue_x10: 11, transpiration: 450, alloc: [64, 115, 77],
         leaf_per_cell: 2_500_000, clump_permille: 400, twig_per_cell: 1_000_000,
         shade_years: 4, starve_years: 4, max_age: 400, seed: 2 * UG, density_permille: 760,
@@ -153,6 +173,8 @@ pub static SPECIES: [Species; 4] = [
         // 15 April: 6 days before birch, as at Poznań, 1977–2007 (days 102.7
         // and 108.9; Sparks et al. 2010, Int. J. Biometeorol. 55:447–453).
         leaf_out_dd: 44,
+        // -2.0 MPa (Zhang et al. 2018, table 1).
+        xylem_half_kpa: 2_000, wilt_permille: 281, dry_permille: 496,
         lue_x10: 12, transpiration: 450, alloc: [90, 70, 96],
         leaf_per_cell: 1_200_000, clump_permille: 300, twig_per_cell: 600_000,
         shade_years: 2, starve_years: 3, max_age: 50, seed: 3 * UG, density_permille: 1_100,

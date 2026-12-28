@@ -4,7 +4,7 @@
 //! [`crate::grass::ROOT_CELLS`], trees through their whole water zone).
 //! Before a growth step the flora asks each user how much water it wants
 //! from each cell ([`spread`]), and [`share`] gives each an allowance per
-//! cell: the cell's water above wilting, split in proportion to the
+//! cell: the water it could draw from the cell, split in proportion to the
 //! wants. Where the cell is short, each gets the same share of its want;
 //! where it holds plenty, each may take more than it asked for (the wants
 //! are estimates made before the step). A user takes only what it needs and
@@ -15,44 +15,53 @@ use crate::ground::Key;
 use fv_core::world::World;
 use std::collections::HashMap;
 
-/// Water a cell holds above the wilting point, µg.
-pub fn above_wilting(w: &World, p: [usize; 3]) -> i64 {
+/// Water a cell holds above what a user can draw it down to (`wilt`, per
+/// mille of its pore room), µg.
+pub fn above(w: &World, p: [usize; 3], wilt: i64) -> i64 {
     let c = w.get(p[0], p[1], p[2]);
-    (c.water.0 - c.water_capacity(&w.subs).0 * crate::grass::WILT_PERMILLE / 1_000).max(0)
+    (c.water.0 - c.water_capacity(&w.subs).0 * wilt / 1_000).max(0)
 }
+/// The same for grass ([`crate::grass::WILT_PERMILLE`]).
+pub fn above_wilting(w: &World, p: [usize; 3]) -> i64 { above(w, p, crate::grass::WILT_PERMILLE) }
+
+/// What a user wants from the soil in a step: µg from each cell, and how far
+/// down it can draw a cell ([`above`]).
+#[derive(Clone, Debug, Default)]
+pub struct Want { pub cells: Vec<([usize; 3], i64)>, pub wilt: i64 }
 
 /// One user's allowance for a step: µg it may still take from each cell
 /// (by world index). Cells it has no allowance for give nothing.
 #[derive(Clone, Debug)]
 pub struct Allot {
     pub cap: HashMap<usize, i64>,
-    /// Trees: the relative extractable water of its root zone before anyone
-    /// drew on it, per mille ([`extractable_permille`]).
-    pub rew: i64,
+    /// How far down it can draw a cell ([`above`]).
+    pub wilt: i64,
+    /// Trees: how far their stomata stood open before anyone drew on the
+    /// root zone, per mille ([`open_permille`]).
+    pub open: i64,
 }
 
-impl Default for Allot { fn default() -> Allot { Allot { cap: HashMap::new(), rew: 1_000 } } }
+impl Default for Allot { fn default() -> Allot { Allot { cap: HashMap::new(), wilt: crate::grass::WILT_PERMILLE, open: 1_000 } } }
 
-/// Relative extractable water of `zone`, per mille: what it holds above
-/// wilting against what it would hold at field capacity (Granier et al.
-/// 1999, *Ecol. Model.* 116:269–283). 0 only if all of it is at wilting.
-pub fn extractable_permille(w: &World, zone: &[[usize; 3]]) -> i64 {
+/// How far a tree's stomata stand open, per mille, by the water in its root
+/// `zone`: fully with `start` per mille of the pore room full or more, shut at
+/// `wilt`, and in proportion between (Granier et al. 1999, *Ecol. Model.*
+/// 116:269–283). 0 only if every cell is at `wilt`.
+pub fn open_permille(w: &World, zone: &[[usize; 3]], start: i64, wilt: i64) -> i64 {
     let (mut have, mut full) = (0i64, 0i64);
     for &p in zone {
-        have += above_wilting(w, p);
-        let cap = w.get(p[0], p[1], p[2]).water_capacity(&w.subs).0;
-        full += cap * (crate::grass::FIELD_PERMILLE - crate::grass::WILT_PERMILLE) / 1_000;
+        have += above(w, p, wilt);
+        full += w.get(p[0], p[1], p[2]).water_capacity(&w.subs).0 * (start - wilt) / 1_000;
     }
     if full <= 0 { return 0 }
-    // 0 only where every cell is at wilting.
     (have as i128 * 1_000 / full as i128).clamp((have > 0) as i128, 1_000) as i64
 }
 
 impl Allot {
-    /// What it could take from `p` now: its allowance, but never below wilting.
+    /// What it could take from `p` now: its allowance, but never below its own limit.
     pub fn room(&self, w: &World, p: [usize; 3]) -> i64 {
         let left = self.cap.get(&w.key(p[0], p[1], p[2])).copied().unwrap_or(0);
-        left.min(above_wilting(w, p))
+        left.min(above(w, p, self.wilt))
     }
     /// Takes up to `m` µg from `p` within its allowance; returns what it got.
     pub fn take(&mut self, w: &mut World, p: [usize; 3], m: i64) -> i64 {
@@ -66,29 +75,27 @@ impl Allot {
 }
 
 /// A user's want of `demand` µg spread over `cells` in proportion to the
-/// water each holds above wilting (none where there is none).
-pub fn spread(w: &World, cells: &[[usize; 3]], demand: i64) -> Vec<([usize; 3], i64)> {
+/// water each holds above `wilt` (none where there is none).
+pub fn spread(w: &World, cells: &[[usize; 3]], demand: i64, wilt: i64) -> Vec<([usize; 3], i64)> {
     if demand <= 0 { return Vec::new() }
-    let have: Vec<i64> = cells.iter().map(|&p| above_wilting(w, p)).collect();
+    let have: Vec<i64> = cells.iter().map(|&p| above(w, p, wilt)).collect();
     let total: i64 = have.iter().sum();
     if total <= 0 { return Vec::new() }
     let d = demand.min(total) as i128;
     cells.iter().zip(&have).filter(|(_, &h)| h > 0).map(|(&p, &h)| (p, (d * h as i128 / total as i128) as i64)).collect()
 }
 
-/// Allowances for every user from their wants (cell, µg): each gets the
-/// cell's water above wilting × its want ÷ all the wants there (rounded
-/// down, so the allowances never add up to more than the cell holds).
-pub fn share(w: &World, wants: &[Vec<([usize; 3], i64)>]) -> Vec<Allot> {
-    let mut asked: HashMap<usize, (i64, [usize; 3])> = HashMap::new();
-    for user in wants { for &(p, d) in user { asked.entry(w.key(p[0], p[1], p[2])).or_insert((0, p)).0 += d } }
-    let have: HashMap<usize, i64> = asked.iter().map(|(&i, &(_, p))| (i, above_wilting(w, p))).collect();
+/// Allowances for every user from their wants: each gets the water in the
+/// cell it could draw × its want ÷ all the wants there (rounded down, so the
+/// allowances never add up to more than the hardiest user could draw).
+pub fn share(w: &World, wants: &[Want]) -> Vec<Allot> {
+    let mut asked: HashMap<usize, i64> = HashMap::new();
+    for user in wants { for &(p, d) in &user.cells { *asked.entry(w.key(p[0], p[1], p[2])).or_insert(0) += d } }
     wants.iter().map(|user| {
-        let mut a = Allot::default();
-        for &(p, d) in user {
+        let mut a = Allot { wilt: user.wilt, ..Allot::default() };
+        for &(p, d) in &user.cells {
             let i = w.key(p[0], p[1], p[2]);
-            let (all, h) = (asked[&i].0, have[&i]);
-            let got = (d as i128 * h as i128 / all.max(1) as i128) as i64;
+            let got = (d as i128 * above(w, p, user.wilt) as i128 / asked[&i].max(1) as i128) as i64;
             *a.cap.entry(i).or_insert(0) += got;
         }
         a

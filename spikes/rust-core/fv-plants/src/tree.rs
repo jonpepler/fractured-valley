@@ -991,14 +991,11 @@ fn lands(w: &World, at: [usize; 3], parts: [i64; 3], kind: u8) -> bool {
     c.water.0 <= c.water_capacity(&w.subs).0
 }
 
-fn wilt_room(c: &Cell, subs: &[Substance]) -> i64 { c.water_capacity(subs).0 * grass::WILT_PERMILLE / 1_000 }
-fn zone_available(w: &World, zone: &[[usize; 3]]) -> i64 {
-    zone.iter().map(|p| { let c = w.get(p[0], p[1], p[2]); (c.water.0 - wilt_room(c, &w.subs)).max(0) }).sum()
-}
+fn zone_available(w: &World, zone: &[[usize; 3]], wilt: i64) -> i64 { zone.iter().map(|&p| crate::water::above(w, p, wilt)).sum() }
 /// [`take_zone`] within the step's allowance, where there is one, drawing
 /// evenly on the whole zone.
-fn take_share(w: &mut World, zone: &[[usize; 3]], m: i64, water: &mut Option<&mut crate::water::Allot>) -> i64 {
-    let Some(a) = water.as_deref_mut() else { return take_zone(w, zone, m) };
+fn take_share(w: &mut World, zone: &[[usize; 3]], m: i64, wilt: i64, water: &mut Option<&mut crate::water::Allot>) -> i64 {
+    let Some(a) = water.as_deref_mut() else { return take_zone(w, zone, m, wilt) };
     let room: Vec<i64> = zone.iter().map(|&p| a.room(w, p)).collect();
     let all: i64 = room.iter().sum();
     let m = m.min(all);
@@ -1009,12 +1006,12 @@ fn take_share(w: &mut World, zone: &[[usize; 3]], m: i64, water: &mut Option<&mu
     for &p in zone { if got >= m { break } got += a.take(w, p, m - got) }
     got
 }
-/// Takes up to `m` µg of water from the zone, nearest first, never below wilting.
-fn take_zone(w: &mut World, zone: &[[usize; 3]], mut m: i64) -> i64 {
+/// Takes up to `m` µg of water from the zone, nearest first, never below `wilt`.
+fn take_zone(w: &mut World, zone: &[[usize; 3]], mut m: i64, wilt: i64) -> i64 {
     let mut got = 0;
     for p in zone {
         if m <= 0 { break }
-        let room = { let c = w.get(p[0], p[1], p[2]); (c.water.0 - wilt_room(c, &w.subs)).max(0) };
+        let room = crate::water::above(w, *p, wilt);
         let t = room.min(m);
         if t > 0 { w.get_mut(p[0], p[1], p[2]).water.0 -= t; m -= t; got += t }
     }
@@ -1332,12 +1329,6 @@ pub fn water_zone(w: &World, t: &Tree, cols: &[Column], col_at: &[u32]) -> Vec<[
     zone
 }
 
-/// Relative extractable water (per mille, [`crate::water::extractable_permille`])
-/// below which a tree is short of water: its stomata close in proportion
-/// (Granier et al. 1999, *Ecol. Model.* 116:269–283; Bréda et al. 2006,
-/// *Ann. For. Sci.* 63:625–644: 0.4 across temperate species and soils).
-pub const DRY_SOIL_PERMILLE: i64 = 400;
-
 /// The most water the day's weather can draw from the ground a tree's crown
 /// covers, µg a day ([`crate::water::potential_ug`]).
 pub fn potential_transpiration(s: &Season, t: &Tree, doy: u32) -> i64 {
@@ -1348,13 +1339,13 @@ pub fn potential_transpiration(s: &Season, t: &Tree, doy: u32) -> i64 {
 
 /// Water a tree transpires over `d` days if it gets all it wants (µg), and
 /// its gross growth then (µg): what its light allows, no more than the
-/// weather can draw ([`potential_transpiration`]), and closing in proportion
-/// once its soil is under [`DRY_SOIL_PERMILLE`] (`rew`, per mille).
-fn transpiration_need(s: &Season, t: &Tree, doy: u32, d: i64, rew: i64) -> (i64, i64) {
+/// weather can draw ([`potential_transpiration`]), and its stomata closing
+/// in dry soil (`open`, per mille: [`crate::water::open_permille`]).
+fn transpiration_need(s: &Season, t: &Tree, doy: u32, d: i64, open: i64) -> (i64, i64) {
     let sp = t.species();
     let gross = t.apar_on(s, doy) * d * sp.lue_x10 * NPP_X / 10 * grass::f_temp(s.air_mc(doy)) / 1_000;
     let need = (gross * sp.transpiration / NPP_X).min(potential_transpiration(s, t, doy) * d);
-    let need = (need as i128 * rew.clamp(0, DRY_SOIL_PERMILLE) as i128 / DRY_SOIL_PERMILLE as i128) as i64;
+    let need = (need as i128 * open.clamp(0, 1_000) as i128 / 1_000) as i64;
     (need, gross.min(need * NPP_X / sp.transpiration))
 }
 
@@ -1381,12 +1372,13 @@ pub fn builds(s: &Season, t: &Tree, doy: u32, days: u32) -> bool { let d = due(s
 /// extractable water, per mille: transpiration, and, when it builds or
 /// comes into leaf, what its tissue lacks and what new tissue from its
 /// reserves will hold. Nothing when it won't step.
-pub fn water_wants(s: &Season, w: &World, t: &Tree, cols: &[Column], col_at: &[u32], doy: u32, days: u32) -> (Vec<([usize; 3], i64)>, i64) {
+pub fn water_wants(s: &Season, w: &World, t: &Tree, cols: &[Column], col_at: &[u32], doy: u32, days: u32) -> (crate::water::Want, i64) {
     let due = due(s, t, doy, days);
-    if !t.alive || !due.steps || !(t.leaves_on || due.flush) { return (Vec::new(), 1_000) }
+    if !t.alive || !due.steps || !(t.leaves_on || due.flush) { return (Default::default(), 1_000) }
     let zone = water_zone(w, t, cols, col_at);
-    let rew = crate::water::extractable_permille(w, &zone);
-    let mut want = if t.leaves_on { transpiration_need(s, t, doy, (t.pending + days) as i64, rew).0 } else { 0 };
+    let sp = t.species();
+    let open = crate::water::open_permille(w, &zone, sp.dry_permille, sp.wilt_permille);
+    let mut want = if t.leaves_on { transpiration_need(s, t, doy, (t.pending + days) as i64, open).0 } else { 0 };
     if due.flush || due.unfold || due.build {
         for (c, kind) in t.tissue(w, &t.starts()) {
             let p = us(c);
@@ -1394,7 +1386,7 @@ pub fn water_wants(s: &Season, w: &World, t: &Tree, cols: &[Column], col_at: &[u
         }
         want += t.reserve.max(0) * w.subs[LEAVES as usize].typical_moisture / 1_000;
     }
-    (crate::water::spread(w, &zone, want), rew)
+    (crate::water::Want { cells: crate::water::spread(w, &zone, want, sp.wilt_permille), wilt: sp.wilt_permille }, open)
 }
 /// The water live tissue of `kind` in `cell` holds, µg.
 fn moist_target(w: &World, cell: &Cell, kind: u8) -> i64 {
@@ -2266,17 +2258,17 @@ fn exec(s: &Season, w: &mut World, t: &mut Tree, plan: &Plan, doy: u32, days: i6
         // they no longer pay its upkeep (above). Days with its whole root
         // zone at wilting count as well. (Counting those days is our own rule, not
         // sourced. The sourced one, too little stem growth, is in
-        // `new_year`; the 0.4 threshold is where stomata start to close.)
-        let (avail, rew) = match water.as_deref() {
-            Some(a) => (plan.zone.iter().map(|&p| a.room(w, p)).sum(), a.rew),
-            None => (zone_available(w, &plan.zone), crate::water::extractable_permille(w, &plan.zone)),
+        // `new_year`.)
+        let (avail, open) = match water.as_deref() {
+            Some(a) => (plan.zone.iter().map(|&p| a.room(w, p)).sum(), a.open),
+            None => (zone_available(w, &plan.zone, sp.wilt_permille), crate::water::open_permille(w, &plan.zone, sp.dry_permille, sp.wilt_permille)),
         };
-        let (need, mut gross) = transpiration_need(s, t, doy, days, rew);
+        let (need, mut gross) = transpiration_need(s, t, doy, days, open);
         if need > avail { gross = avail * NPP_X / sp.transpiration }
-        if rew <= 0 { t.stress_days += days as u32 }
+        if open <= 0 { t.stress_days += days as u32 }
         let dep = deposit(w, t, &mut rc, plan, gross, &mut rot, &mut f);
         let want = dep * sp.transpiration / NPP_X;
-        let tr = take_share(w, &plan.zone, want, &mut water);
+        let tr = take_share(w, &plan.zone, want, sp.wilt_permille, &mut water);
         f.vapour_out += tr;
         t.stats.transpired += tr;
         t.stats.gross += dep;
@@ -2380,7 +2372,7 @@ fn exec(s: &Season, w: &mut World, t: &mut Tree, plan: &Plan, doy: u32, days: i6
                 want.push(0);
             } else { want.push(target - have); need += target - have }
         }
-        let mut got = take_share(w, &plan.zone, need, &mut water);
+        let mut got = take_share(w, &plan.zone, need, sp.wilt_permille, &mut water);
         for (k, &(c, _)) in plan.moisten.iter().enumerate() {
             if got <= 0 { break }
             let x = want[k].min(got);
