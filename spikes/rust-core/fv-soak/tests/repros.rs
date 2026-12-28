@@ -1995,3 +1995,28 @@ fn the_last_drop_of_a_boiled_puddle_is_not_overheated() {
     }
     assert!(hot.is_empty(), "{hot:#?}");
 }
+
+/// Bug 94: moss put down at 30 °C on a 15 °C day, or grass at 90 °C, sets
+/// itself alight with no fire anywhere. The share of a tuft a flame front has reached
+/// is taken from the heat it holds above the air (`front_held`), as if that
+/// had all come in at one side; in fuel warm right through no part of it is near
+/// ignition (300 °C). Lying in the open air for two seconds, none may catch.
+#[test]
+fn warm_moss_and_grass_do_not_set_themselves_alight() {
+    let mut alight = Vec::new();
+    for (what, substance, celsius) in [("moss", 11, 30), ("moss", 11, 60), ("grass", 3, 90)] {
+        let sc = fv_soak::Scenario::parse(&format!("scene ground 16 16 12 1\nput lo7 lo7 0 3x3x2 solid:{substance} {celsius}\nstep 40\n")).unwrap();
+        let mut lit = 0;
+        fv_soak::watch(&sc, |s, _| lit = lit.max(s.sim().world.cells.iter().filter(|c| c.lit).count()));
+        if lit > 0 { alight.push(format!("{what} at {celsius} °C: {lit} cells alight")) }
+    }
+    assert!(alight.is_empty(), "{alight:#?}");
+}
+
+/// Bug 94 seen by the soak (host p7 seed 6254930): grass at 90 °C dropped into
+/// a lake counts as alight, still does on the lake's bed, and so is to be put into the
+/// grid to burn, where there is nothing but water.
+#[test]
+fn warm_grass_on_a_lake_bed_is_not_alight() {
+    play("scene valley 8 136124\nput hi0 lo0 3 2x3x3 solid:3 90\nheat lo0 hi0 -1 400 60\n");
+}
