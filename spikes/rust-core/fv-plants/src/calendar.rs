@@ -178,7 +178,8 @@ impl Climate {
     }
 
     /// 21 real years at RAF Lyneham in southern England, over and over
-    /// ([`fv_weather::Lyneham`], 51.50° N, 1.99° W): year 0 is 1962.
+    /// ([`fv_weather::Lyneham`], 51.50° N, 1.99° W): year 0 is 1962. What the
+    /// game runs on.
     pub fn lyneham() -> Climate {
         Climate::Planet(PlanetSite { name: Some("lyneham"), source: Arc::new(fv_weather::Lyneham), lat_udeg: 51_500_000, lon_udeg: -1_990_000 })
     }

@@ -77,7 +77,7 @@ fn twenty_years(soil: Option<usize>) -> Vec<(u32, u32, i64, i64)> {
         Sim::new(v.world, Sky::afternoon())
     };
     let mut flora = Flora::new(&sim, 7, 89);
-    flora.climate = calendar::Climate::planet(Box::new(fv_weather::Lyneham), calendar::LAT_UDEG, calendar::LON_UDEG);
+    flora.climate = calendar::Climate::lyneham();
     let area = flora.columns.iter().filter(|c| c.has_grass(&sim.world)).count() as i64;
     let mut out = Vec::new();
     for _ in 0..20 * 73 {

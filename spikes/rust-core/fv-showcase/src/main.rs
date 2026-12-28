@@ -769,6 +769,7 @@ fn main() {
     let (nx, ny, nz) = (world.nx, world.ny, world.nz);
     let mut sim = Sim::new(world, Sky::afternoon());
     let mut flora = Flora::new(&sim, a.seed, a.start_doy);
+    flora.climate = fv_plants::calendar::Climate::lyneham();
     flora.rot_on = a.rot;
     // WO25's advice for ~3.65 days a frame.
     flora.light_every = 7;
