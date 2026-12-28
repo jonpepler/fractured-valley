@@ -76,7 +76,6 @@ fn lum(p: &[u8; 4]) -> f64 { 0.2126 * p[0] as f64 + 0.7152 * p[1] as f64 + 0.072
 fn sat(p: &[u8; 4]) -> f64 { let (hi, lo) = (p[0].max(p[1]).max(p[2]) as f64, p[0].min(p[1]).min(p[2]) as f64); if hi > 0.0 { (hi - lo) / hi } else { 0.0 } }
 
 #[test]
-#[should_panic(expected = "and nearly colourless")]
 fn an_eye_adapted_to_the_night_sees_the_camp_dark_and_blue_grey() {
     // The world's pixels: those not sky by day (the day sky is blue and bright).
     let day_view = camp(Sky::afternoon(), false, false);
@@ -88,18 +87,24 @@ fn an_eye_adapted_to_the_night_sees_the_camp_dark_and_blue_grey() {
     let world: Vec<usize> = (0..day.len()).filter(|&i| { let p = day[i]; !(p[2] as i32 > p[0] as i32 + 25 && p[2] >= p[1] && lum(&p) > 90.0) }).collect();
     let day_mean = world.iter().map(|&i| lum(&day[i])).sum::<f64>() / world.len() as f64;
 
+    // The plain picture by the moon alone, for where the fire gives less.
+    let mut moon_off: Vec<[u8; 4]> = Vec::new();
     for fire in [false, true] {
         let v = camp(Sky::moon(), fire, false);
         let (off, _) = draw(&v, Sky::moon(), false);
+        if !fire { moon_off = off.clone() }
         let (on, adapted) = draw(&v, Sky::moon(), true);
         // Not the fire: what isn't bright in the plain picture.
         let rest: Vec<usize> = world.iter().copied().filter(|&i| lum(&off[i]) < 60.0).collect();
         let mean = |px: &[[u8; 4]]| rest.iter().map(|&i| lum(&px[i])).sum::<f64>() / rest.len() as f64;
-        // What the moon lights, that is: within the fire's reach (5 m; the
-        // whole 4 m box here) its light keeps its warmth by night, so the
-        // warm pixels are left out there; that nothing warm shows past the
-        // reach is `a_campfire_lights_the_ground_round_it_warm_at_night`'s.
-        let moonlit = |i: usize| !fire || on[i][0] <= on[i][2];
+        // What the moon lights more than the fire does: greying follows the
+        // light on each spot, whatever lights it, not the distance from the
+        // fire (the lead's ruling, 28 Dec 2026). In the plain picture, where
+        // the fire at most doubles what the moon alone shows, it gives less
+        // light than the moon. There the eye sees nearly colourless ground,
+        // the fire's warmth faint in it; where the fire gives more, its
+        // light keeps its warmth by night.
+        let moonlit = |i: usize| !fire || lum(&off[i]) <= 2.0 * lum(&moon_off[i]);
         let colour = |px: &[[u8; 4]]| { let lit: Vec<&usize> = rest.iter().filter(|&&i| lum(&px[i]) > 8.0 && moonlit(i)).collect(); lit.iter().map(|&&i| sat(&px[i])).sum::<f64>() / lit.len().max(1) as f64 };
         eprintln!("fire {fire}: day {day_mean:.1}; night off {:.1} (colour {:.2}), adapted {:.1} (colour {:.2}), flag {adapted}", mean(&off), colour(&off), mean(&on), colour(&on));
         assert!(mean(&on) >= mean(&off), "adapting never darkens");

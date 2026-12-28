@@ -332,7 +332,7 @@ const HELD_MAX: f32 = 3.0;
 pub(crate) const FAR: f32 = 1.0e8;
 
 /// Joints this close above the lowest (20 cm, in cells) count as low
-/// for [`light_near`]: a standing figure's feet only, but every hand, knee
+/// for `light_near`: a standing figure's feet only, but every hand, knee
 /// and foot of one lying in a heap.
 const LOW_BAND: f32 = 2.0 * K;
 
@@ -344,9 +344,11 @@ const LOW_BAND: f32 = 2.0 * K;
 /// Where it stands is every joint within [`LOW_BAND`] of the lowest, each
 /// column round them counted once: so one lying down, whose lowest joint
 /// swaps from frame to frame among near-equal ones, takes steady light.
+/// (The tests' way in: the renderer calls [`light_near_or`].)
+#[cfg(test)]
 fn light_near(view: &View, surface: &[(usize, [f32; 3])], f: &Figure, joints: &[[f32; 3]], mean: [f32; 3]) -> [f32; 3] { light_near_or(view, surface, f, joints, mean, &|_| None) }
 
-/// [`light_near`], with `under` for when no dense cell is found under the
+/// `light_near`, with `under` for when no dense cell is found under the
 /// feet: the light of the ground they stand on from elsewhere (the coarse
 /// blocks', [`Ground`]), given the lowest joint's place; else `mean`.
 fn light_near_or(view: &View, surface: &[(usize, [f32; 3])], f: &Figure, joints: &[[f32; 3]], mean: [f32; 3], under: &dyn Fn([f32; 3]) -> Option<[f32; 3]>) -> [f32; 3] {

@@ -250,13 +250,13 @@ pub(crate) fn nightness(sky: &Sky) -> f32 {
 /// eye's own: how much dimmer than by day it shows its key), so by night
 /// they darken with the land, the sky staying lighter than the ground.
 pub(crate) fn look(sky: &Sky, centre: [i32; 3], floor_z: Option<i32>, exposure: f32, curve: f32, middle: Option<(f32, f32)>, dim: f32) -> Look {
-    look_held(sky, centre, floor_z, exposure, curve, middle, dim, None)
+    look_held(sky, centre, floor_z, exposure, curve, middle, None, dim, None)
 }
 
 /// [`look`], with the cloud last read from the sun's beam (`held`), for a
 /// twilight with the sun still up (see [`twilight_cover`]).
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn look_held(sky: &Sky, centre: [i32; 3], floor_z: Option<i32>, exposure: f32, curve: f32, middle: Option<(f32, f32)>, dim: f32, held: Option<f32>) -> Look {
+pub(crate) fn look_held(sky: &Sky, centre: [i32; 3], floor_z: Option<i32>, exposure: f32, curve: f32, middle: Option<(f32, f32)>, plain: Option<f32>, dim: f32, held: Option<f32>) -> Look {
     let elev = sun_elevation(sky);
     let i = KEYS.iter().rposition(|k| k.elev <= elev).unwrap_or(0).min(KEYS.len() - 2);
     let (a, b) = (&KEYS[i], &KEYS[i + 1]);
@@ -315,6 +315,16 @@ pub(crate) fn look_held(sky: &Sky, centre: [i32; 3], floor_z: Option<i32>, expos
     // at full exposure already; one adapted to anything brighter, such as
     // a fire, gets the lift in full from ~0.01 W/m².)
     let full_lift = if middle.is_some() { 2.0 * ((exposure.max(1e-9).log10() - LIFT_FROM_LOG10) / 0.5).clamp(0.0, 1.0) } else { 0.0 };
+    // Never so much lift that the scene's middle shows brighter than to the
+    // eye with no fire in view, even by the steepest curve (see
+    // `adapted_curve`): gain ≤ (plain ÷ ratio)^curve.
+    let full_lift = match (middle, plain) {
+        (Some((l, _)), Some(p)) if l > 0.0 && p > 0.0 && nightness > 0.0 && l < exposure => {
+            let most = ((l / p).min(1.0) / (l / exposure)).powf(curve);
+            full_lift.min(((most - 1.0) / nightness).max(0.0))
+        }
+        _ => full_lift,
+    };
     let lift = full_lift * middle.map_or(0.0, |(_, w)| w);
     let (mut top, mut low, glow, haze) = (top.map(|c| c * dim), low.map(|c| c * dim), glow.map(|c| c * dim), haze.map(|c| c * dim));
     // The sky's brightness (its colours, hue and richness, the table's at
@@ -393,7 +403,7 @@ pub(crate) fn look_held(sky: &Sky, centre: [i32; 3], floor_z: Option<i32>, expos
         // pond's sheen of the night sky goes by.)
         nightp: [nightness, lift, 0.75 - 0.075 * lift, (sky.moon_uw_m2 as f32 / 2_400.0).clamp(0.0, 1.0)],
         // (y: 1 when adapting, so the sim's firelight keeps its colour.)
-        adapt: [middle.map_or(curve, |(l, w)| curve + (adapted_curve(curve, l / exposure, nightness, full_lift) - curve) * w), middle.map_or(0.0, |(_, w)| w), 0.0, 0.0],
+        adapt: [middle.map_or(curve, |(l, w)| curve + (adapted_curve(curve, l / exposure, plain.map(|p| l / p), nightness, full_lift) - curve) * w), middle.map_or(0.0, |(_, w)| w), 0.0, 0.0],
     }
 }
 
@@ -401,12 +411,17 @@ pub(crate) fn look_held(sky: &Sky, centre: [i32; 3], floor_z: Option<i32>, expos
 /// `ratio` × the exposure's light, `nightness` and `lift` as in `look`:
 /// `curve`, or flatter where that would show the middle, through night's
 /// dimming and lift (light.wgsl `shown`, for light deep in night vision),
-/// darker than [`ADAPT_KEY`]; by day always `curve`.
-fn adapted_curve(curve: f32, ratio: f32, nightness: f32, lift: f32) -> f32 {
+/// darker than [`ADAPT_KEY`]; by day always `curve`. Never so flat that the
+/// middle shows brighter than to the eye with no fire in view, at
+/// `plain` (the middle's light over the exposure without the fire, by
+/// `curve`, unlifted): a fire never brightens the land it doesn't light.
+fn adapted_curve(curve: f32, ratio: f32, plain: Option<f32>, nightness: f32, lift: f32) -> f32 {
     if !(ratio > 0.0 && ratio < 1.0) || nightness <= 0.0 { return curve }
     let night_gain = 1.0 + lift * nightness;
     let key = (ADAPT_KEY / night_gain).min(0.99);
-    let want = (key.ln() / ratio.ln()).clamp(ADAPT_MIN_CURVE, curve);
+    // (ratio^c · gain ≤ plain^curve.)
+    let floor = plain.filter(|p| *p > 0.0).map_or(ADAPT_MIN_CURVE, |p| (curve * p.min(1.0).ln() - night_gain.ln()) / ratio.ln());
+    let want = (key.ln() / ratio.ln()).max(floor).clamp(ADAPT_MIN_CURVE, curve);
     curve + (want - curve) * nightness
 }
 
@@ -509,7 +524,7 @@ mod tests {
                 let s = sky(e);
                 // (Held as the renderer holds it.)
                 if let Some(c) = cloudiness(&s, e as f32) { held = Some(c) }
-                let top = luma(look_held(&s, [0; 3], None, 1.0, 0.6, None, 1.0, held).sky_top());
+                let top = luma(look_held(&s, [0; 3], None, 1.0, 0.6, None, None, 1.0, held).sky_top());
                 // (A twentieth: the beam and the twilight tell the cloud a little
                 // differently; well under a display step, a third of a stop.)
                 assert!(top <= last * 1.05, "cloud {cloud}, sun {e:.2}°: the sky brightens from {last:.4} to {top:.4}");
