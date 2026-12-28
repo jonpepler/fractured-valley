@@ -1234,3 +1234,24 @@ fn review4_more_level_bricks_than_a_generated_world_holds_are_refused() {
     let bricks: Vec<LB> = (0..n).map(|i| LB { k: [i % side, i / side, 0], flags: 1, t: 0 }).collect();
     refused_bytes(&rebuild(&ck, Some([side as u64 * 8, 1_024 * 8, bz * 8]), None, &bricks, None), "more than a generated world may hold");
 }
+
+/// The coarse level's parts (its wind's key, leaves, noted ground and
+/// background flow) are written only just before the level itself: any of
+/// them with no level after it is no save this game makes, refused saying
+/// why, from a peer and from a player's own file alike.
+#[test]
+fn parts_of_the_coarse_level_without_the_level_are_refused() {
+    let ck = checkpoint::export(&small_box());
+    assert!(checkpoint::try_import(&ck).is_ok());
+    for tag in [b"CFK1", b"CLF1", b"CNB1", b"CBF1"] {
+        let mut b = ck.clone();
+        b.extend_from_slice(tag);
+        b.extend_from_slice(&0u64.to_le_bytes());
+        relen(&mut b);
+        let name = std::str::from_utf8(tag).unwrap();
+        for (path, r) in [("peer", checkpoint::try_import(&b)), ("local", checkpoint::try_import_local(&b))] {
+            let why = r.err().unwrap_or_else(|| panic!("{name} with no level read ({path})"));
+            assert!(why.contains("no coarse level after them"), "{name} ({path}): {why}");
+        }
+    }
+}

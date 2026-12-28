@@ -1093,6 +1093,10 @@ pub fn try_import_limited(bytes: &[u8], more: &[Substance], limits: Limits) -> R
         sim.levels = Some(Box::new(lv));
     } else if sparse {
         return Err("a sparse pool's checkpoint without its levels (LVL1)".into());
+    } else if flow_key.is_some() || leaves.is_some() || noted.is_some() || bg_flow.is_some() {
+        // (The coarse level's parts are written only just before it: parts
+        // with no level after them are no save this game makes.)
+        return Err("parts of the coarse level (its wind, leaves or noted ground) with no coarse level after them".into());
     }
     // (A reader that failed stands at the end: say why, not that it read.)
     r.ok()?;

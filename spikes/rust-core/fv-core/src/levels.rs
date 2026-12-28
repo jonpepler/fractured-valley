@@ -5596,6 +5596,25 @@ impl Levels {
 mod tests {
     use super::*;
 
+    /// The bound on a coarse cell's drag read from a save
+    /// (`geo_out_of_bounds`: the most porous substance's whole-volume bed
+    /// drag) holds whatever grass and leaves make: their drag at a whole
+    /// cell of solid, `flow::leaf_drag` from `FOLIAGE_DRAG` and
+    /// `TREE_LEAF_DRAG`, stays within it. If those tables grow past it, this
+    /// fails, and the bound must grow with them (or honest saves are refused).
+    #[test]
+    fn leaves_and_grass_drag_stays_within_what_a_save_may_hold() {
+        use crate::substance::{GRASS, LEAVES};
+        let subs = crate::substance::table();
+        let most_drag = subs.iter().map(|s| s.surface_per_volume).max().unwrap() * 1_000 / 8;
+        let one_sided = |k: u8| (subs[k as usize].surface_per_volume as i128 * crate::units::Fraction::ONE.0 as i128 * 1_000 / (2 * (1i128 << 32))) as i64;
+        let grass = crate::flow::foliage_drag(one_sided(GRASS));
+        let leaves = one_sided(LEAVES) * crate::flow::TREE_LEAF_DRAG / 1_000;
+        assert!(grass <= most_drag && leaves <= most_drag, "grass {grass}, leaves {leaves}: past the {most_drag} a save's coarse cell may hold");
+        // And with room to spare, as the bound's doc says (some 374 000 and 675 000).
+        assert!(grass.max(leaves) * 2 <= most_drag, "grass {grass}, leaves {leaves}: within half of {most_drag} no longer");
+    }
+
     /// The v3 review: a non-generated sparse pool's checkpoint holds each
     /// coarse cell's gas room and drag as `geo_of` noted them; past what
     /// its cells can have (room past KIDS cells' volume, drag past the most
