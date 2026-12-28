@@ -150,8 +150,9 @@ fn a_scripted_collapse_gives_the_same_bits_on_every_machine() {
 /// 0x9ca2_0ecf_5f0c_c0c3; and a flame radiating its fixed share of the
 /// gas's heat, its own glow included: was 0x512c_cd18_5388_4202; and for
 /// grass and leaves in blocks held at 40 cm that warm and cool themselves and
-/// trade that heat with the air (bug 85): was 0x22dc_ff21_9ebc_93b2.)
-const VALLEY_FIRE: u64 = 0xa97f_c7c1_0985_b8cb;
+/// trade that heat with the air (bug 85): was 0x22dc_ff21_9ebc_93b2; and for
+/// soil poorer in organic matter with depth: was 0xa97f_c7c1_0985_b8cb.)
+const VALLEY_FIRE: u64 = 0x8d50_c1bf_5551_f584;
 
 #[test]
 fn a_valley_fire_on_split_windows_gives_the_same_bits_on_every_machine() {

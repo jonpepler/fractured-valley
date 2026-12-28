@@ -20,6 +20,7 @@ builds_still_lose_air_after_the_wind_changes	air_drift	open air dense at 	engine
 a_falling_wisp_brings_no_air_down_with_it	air_drift	open air very dense at 	engine (bug 28: a falling piece brings a cell of air down with it)	repros/2026-12-24-falling-piece-carries-air	28	2026-12-24
 builds_still_lose_air_after_the_wind_changes	gas_thin	air at 0.0|in a valley	engine (bug 19: valley air thins in one place and piles up in another)	repros/2026-12-23-valley-air-vanishes	19	2026-12-23
 valley_air_vanishes_when_wind_rises_on_a_fire	air_drift	open air thin at 	engine (bug 19: one open cell at the box's edge 84.5 % for three ticks, limit 85, since leaves drag and fade the wind; the engine worker agrees, 27 Dec)	(in the test)	19	2026-12-27
+valley_air_vanishes_beside_a_heater_in_a_wind	air_drift	open air thin at 	engine (bug 19: valley air thins in one place and piles up in another; the poorer soil only moved it here)	(in the test)	19	2026-12-28
 landed_stone_keeps_air_inside	gas_density	of gas in 10 ml|(stone), mostly air	engine (bug 12: air left in landed blocks)	repros/2026-12-22-landed-block-air	12	2026-12-22
 stone_past_the_critical_point_flashes_its_pore_water	gas_density	(stone), steam past saturation, above	engine (bug 10: no limit on steam above 374 °C)	repros/2026-12-22-edge-hot-box-gas-near-0K-after-grow	10	2026-12-22
 steam_let_into_cool_stone_condenses	gas_density	(stone), steam past saturation, below	engine (bug 36: steam pushed into cool stone does not condense)	runs/host-p7/repros/2026-12-24-gas-density-gas-seed6500086	36	2026-12-24

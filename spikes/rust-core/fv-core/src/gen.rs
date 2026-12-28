@@ -29,7 +29,7 @@
 
 use std::collections::BTreeMap;
 
-use crate::cell::{Cell, BOND_X, BOND_Y, BOND_Z};
+use crate::cell::{Cell, BOND_X, BOND_Y, BOND_Z, CHAR, MINERAL, VOLATILE};
 use crate::ledger::Totals;
 use crate::rng::{hash, Hasher};
 use crate::scene::{natural_bonds, noise};
@@ -250,6 +250,12 @@ impl Params {
         Ok(())
     }
 
+    /// Whether the ground was made under trees rather than grass: crowns
+    /// cover at least [`WOODED`] of it.
+    fn wooded(&self) -> bool {
+        self.tree_one_in > 0 && 3_142 * self.crown_radius * self.crown_radius >= WOODED * self.tree_grid * self.tree_grid * self.tree_one_in
+    }
+
     /// The dead fuel's moisture (per mille of its solid) and the share of
     /// the grass that has cured (per mille), from [`Params::dryness`]:
     /// 80 ‰ and 800 ‰ at the height of a dry season, 400 ‰ and 200 ‰ in a
@@ -404,7 +410,7 @@ impl core::fmt::Debug for LakeTile {
 
 impl core::fmt::Debug for Generator {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        f.debug_struct("Generator").field("seed", &self.seed).field("params", &self.params).finish()
+        f.debug_struct("Generator").field("seed", &self.seed).field("params", &self.params).field("even_soil", &self.even_soil).finish()
     }
 }
 
@@ -719,8 +725,20 @@ const M_WATER: u8 = 6;
 const M_GRASS_DEAD: u8 = 7;
 const M_LEAVES_DEAD: u8 = 8;
 const M_LITTER: u8 = 9;
-const MATERIALS: usize = 10;
-const SUBSTANCE_OF: [u8; MATERIALS] = [NONE, STONE, SOIL, GRASS, WOOD, LEAVES, NONE, GRASS, LEAVES, LEAVES];
+/// Soil below the top 20 cm ([`M_SOIL`]), a kind for each 20 cm down.
+const M_DEEP_SOIL: u8 = 10;
+/// Organic matter in soil by 20 cm layer from the ground down, per mille of
+/// its dry mass, the last for all below 1 m: the SOIL row's 60 at the top,
+/// then falling as measured under temperate grassland (41, 23, 15, 12 and
+/// 9 % of the first metre's carbon by layer) and temperate deciduous forest
+/// (52, 21, 13, 8 and 6 %): Jobbágy & Jackson 2000, Ecol. Appl. 10:423–436,
+/// tables 3 and 4.
+const SOIL_ORGANIC: [[i64; 6]; 2] = [[60, 34, 22, 18, 13, 10], [60, 24, 15, 9, 7, 4]];
+/// A valley is wooded, for its soil, when crowns cover this much of it, per
+/// mille: the FAO's line for forest, a tenth.
+const WOODED: i64 = 100;
+const MATERIALS: usize = 15;
+const SUBSTANCE_OF: [u8; MATERIALS] = [NONE, STONE, SOIL, GRASS, WOOD, LEAVES, NONE, GRASS, LEAVES, LEAVES, SOIL, SOIL, SOIL, SOIL, SOIL];
 /// Of a crown's foliage, the share dead (per mille): the dead needles and
 /// twigs a living crown holds.
 const CROWN_DEAD: u64 = 150;
@@ -749,6 +767,9 @@ pub struct Generator {
     /// columns of the brick and its +x, +y neighbours: a bound worked out
     /// from the parameters (see [`Generator::new`]), checked by the tests.
     slack: i64,
+    /// Soil as rich at every depth as at the top: a world saved before soil
+    /// got poorer with depth keeps the ground it was made with.
+    even_soil: bool,
     /// The water at rest, worked out on first use and shared by every
     /// generator of the same seed and parameters.
     water: std::sync::Arc<Water>,
@@ -768,8 +789,15 @@ impl Generator {
         // octave's term is rounded toward zero, so it can move one more.
         let slack = params.octaves.iter().map(|&(s, a)| (noise_bound(s, 8) * a + 999) / 1000 + 1).sum();
         assert!(params.lake_tile > 0 && params.lake_tile % LAKE_SAMPLE == 0 && params.tile_margin >= 0 && params.tile_margin % LAKE_SAMPLE == 0, "lake tiles and margins are whole samples");
-        Generator { seed, params, subs: table(), slack, water: water_for(seed, &params) }
+        Generator { seed, params, subs: table(), slack, even_soil: false, water: water_for(seed, &params) }
     }
+
+    /// This generator, but its soil as rich at every depth as at the top, as
+    /// all of them made it until 28 December 2026: for a world saved then
+    /// (an `FVG2`), which goes on being made, and saved, as it was.
+    pub fn with_even_soil(self) -> Generator { Generator { even_soil: true, ..self } }
+    /// See [`Generator::with_even_soil`].
+    pub fn even_soil(&self) -> bool { self.even_soil }
 
     pub fn seed(&self) -> u64 { self.seed }
     pub fn params(&self) -> &Params { &self.params }
@@ -845,6 +873,16 @@ impl Generator {
             M_STONE => Cell::solid_of(STONE, 1000, s[STONE as usize].typical_moisture, t, s),
             M_SOIL => Cell::solid_of(SOIL, 1000, mo[1], t, s),
             M_GRASS => Cell { living: true, ..Cell::solid_of(GRASS, 1000, mo[0], t, s) },
+            M_DEEP_SOIL.. => {
+                // Poorer in organic matter, mineral in its place: the same mass.
+                let mut c = Cell::solid_of(SOIL, 1000, mo[1], t, s);
+                let of = s[SOIL as usize].composition;
+                let all = c.solid_mass().0;
+                for k in [VOLATILE, CHAR] { c.solid[k].0 = all * SOIL_ORGANIC[self.params.wooded() as usize][(m - M_DEEP_SOIL) as usize + 1] / 1_000 * of[k] / (of[VOLATILE] + of[CHAR]) }
+                c.solid[MINERAL].0 = all - c.solid[VOLATILE].0 - c.solid[CHAR].0;
+                c.set_temperature(t, s);
+                c
+            }
             M_WOOD => Cell::solid_of(WOOD, 1000, mo[2], t, s),
             M_LEAVES => Cell { living: true, ..Cell::solid_of(LEAVES, 1000, mo[3], t, s) },
             M_GRASS_DEAD | M_LEAVES_DEAD | M_LITTER => {
@@ -1211,7 +1249,7 @@ impl Generator {
     #[inline]
     fn material(&self, x: i64, y: i64, z: i64, h: i64, soil: i64, wet: i64, trees: &[Tree]) -> u8 {
         if z <= h - soil { return M_STONE }
-        if z <= h { return M_SOIL }
+        if z <= h { return match (h - z) / 2 { _ if self.even_soil => M_SOIL, 0 => M_SOIL, d => M_DEEP_SOIL + (d - 1).min(4) as u8 } }
         let r = self.params.crown_radius;
         let dead = self.params.dead_fuel();
         let roll = |share: u64| hash(self.seed ^ S_DEAD, x as u64, y as u64, z as u64) % 1_000 < share;
@@ -2740,7 +2778,7 @@ impl Save {
     /// elsewhere (the edit log's regions not in memory are read, not kept).
     pub fn export_parts(gen: &Generator, edits: &Edits, coarse: &Coarse) -> Vec<u8> {
         let mut out = Vec::new();
-        out.extend_from_slice(b"FVG2");
+        out.extend_from_slice(if gen.even_soil { b"FVG2" } else { b"FVG3" });
         put_var(&mut out, gen.seed);
         let words = gen.params.to_words();
         put_var(&mut out, words.len() as u64);
@@ -2778,8 +2816,11 @@ impl Save {
 
     fn try_import_as(bytes: &[u8], more: &[Substance], bounded: bool, within: Option<&GenBox>) -> Result<Save, String> {
         let mut r = Rd::new(bytes);
-        if bytes.get(..4) == Some(b"FVG1") { return Err("an FVG1 save (a world from before water at rest: the same seed now makes other ground): this build reads FVG2 only".into()) }
-        r.tag(b"FVG2");
+        if bytes.get(..4) == Some(b"FVG1") { return Err("an FVG1 save (a world from before water at rest: the same seed now makes other ground): this build reads FVG2 and FVG3".into()) }
+        // An FVG2 is a world from before soil got poorer with depth: the same
+        // bytes, its ground made the old way (`Generator::with_even_soil`).
+        let even_soil = bytes.get(..4) == Some(b"FVG2");
+        if even_soil { r.tag(b"FVG2") } else { r.tag(b"FVG3") }
         let seed = r.var();
         let n = r.var();
         let n = r.count(n, 1, "a save's generator parameters");
@@ -2788,6 +2829,7 @@ impl Save {
         let params = Params::try_from_words(&words)?;
         params.check()?;
         let mut gen = Generator::new(seed, params);
+        if even_soil { gen = gen.with_even_soil() }
         gen.subs.extend_from_slice(more);
         let edits = Edits::try_read(&gen, &mut r, bounded, within)?;
         let coarse = Coarse::try_read(&mut r, bounded)?;
@@ -2798,6 +2840,7 @@ impl Save {
     pub fn hash(&self) -> u64 {
         let mut h = Hasher::new(self.gen.seed);
         for v in self.gen.params.to_words() { h.u64(v as u64) }
+        if !self.gen.even_soil { h.u64(u32::from_le_bytes(*b"FVG3") as u64) }
         h.u64(self.edits.hash());
         h.u64(self.coarse.hash());
         h.finish()

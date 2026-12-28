@@ -115,7 +115,7 @@ fn counts_in(b: &[u8], at: usize) -> Vec<usize> {
     let c = &b[at..];
     let head = if c.len() > 12 && (&c[..4] == b"FVRC" || &c[..4] == b"FVS9") { 12 } else { 4 };
     let mut out: Vec<usize> = (0..6).map(|k| at + head + 8 * k).collect();
-    for tag in [&b"NID1"[..], b"RST1", b"RSP1", b"BOD2", b"UNH1", b"NEW1", b"AIR1", b"EXT1", b"CFK1", b"CLF1", b"CNB1", b"CBF1", b"LVL1", b"FVG2", b"FVE2"] {
+    for tag in [&b"NID1"[..], b"RST1", b"RSP1", b"BOD2", b"UNH1", b"NEW1", b"AIR1", b"EXT1", b"CFK1", b"CLF1", b"CNB1", b"CBF1", b"LVL1", b"FVG2", b"FVG3", b"FVE2"] {
         for (i, w) in c.windows(4).enumerate() { if w == tag { out.push(at + i + 4) } }
     }
     if let Some(e) = c.windows(4).rposition(|w| w == b"EXT1") {

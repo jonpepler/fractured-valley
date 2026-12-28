@@ -1086,7 +1086,7 @@ struct LB { k: [i32; 3], flags: u64, t: i64 }
 fn rebuild(ck: &[u8], boxn: Option<[u64; 3]>, params: Option<GenParams>, bricks: &[LB], fixed: Option<Vec<bool>>) -> Vec<u8> {
     use fv_core::gen::Save;
     use fv_core::levels::{CC, NF};
-    let s = find(ck, b"FVG2", 0).unwrap();
+    let s = find(ck, b"FVG3", 0).unwrap();
     let slen = u64::from_le_bytes(ck[s - 8..s].try_into().unwrap()) as usize;
     let mut out = ck[..s - 8].to_vec();
     if let Some(n) = boxn { for a in 0..3 { out[12 + 8 * a..20 + 8 * a].copy_from_slice(&n[a].to_le_bytes()) } }

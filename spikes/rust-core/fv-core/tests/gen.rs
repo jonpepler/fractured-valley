@@ -72,12 +72,14 @@ fn the_same_seed_gives_the_same_bytes_in_any_order_and_thread_count() {
 /// With the dead fuel of a dry season (the default). (Was
 /// 0x1972_2582_9947_3720 before green grass and leaves were marked living,
 /// 0x13d8_1fe8_5ebc_0967 before blades and leaves had their real volume, which
-/// leaves their cells that much less air.)
-const PINNED: u64 = 0x2580_c967_133f_8c21;
+/// leaves their cells that much less air, and 0x2580_c967_133f_8c21 before
+/// soil got poorer with depth.)
+const PINNED: u64 = 0x4326_fc51_662f_7f91;
 /// Without dead fuel: as before it. (Was 0x09d1_fc0a_7c83_641e before
 /// green grass and leaves were marked living, 0xd79c_1f47_e5f6_d3ab before
-/// blades and leaves had their real volume.)
-const PINNED_LIVE: u64 = 0x3710_d4f9_831d_be74;
+/// blades and leaves had their real volume, 0x3710_d4f9_831d_be74 before
+/// soil got poorer with depth.)
+const PINNED_LIVE: u64 = 0x0b6b_7b45_ef80_4c30;
 
 #[test]
 fn generation_is_pure_and_the_shortcut_matches_cell_by_cell() {
@@ -492,5 +494,52 @@ fn a_dry_season_leaves_dead_fuel_and_a_wet_one_wets_it() {
         assert!((dead_share - 150).abs() <= 30, "dead foliage {dead_share} ‰ of {leaves} crown cells");
         // 10 trees × (12 cells beside the trunk + half of 16 further out) × ~21 layers.
         assert!(ladder >= 10 * 18 * 18, "dead branches below the crowns: {ladder}");
+    }
+}
+
+/// Soil gets poorer in organic matter with depth, as measured under grass
+/// or trees (Jobbágy & Jackson 2000), its mass the same at every depth; the
+/// top 20 cm is the SOIL row's own.
+#[test]
+fn soil_gets_poorer_with_depth() {
+    let grass = gen();
+    // A wood: a tree in every square, crowns over an eighth of the ground.
+    let wood = Generator::new(SEED, Params { tree_one_in: 1, tree_grid: 75, ..Params::default() });
+    for (g, want) in [(&grass, [60, 34, 22, 18, 13, 10]), (&wood, [60, 24, 15, 9, 7, 4])] {
+        let p = g.params();
+        let (lo, hi) = p.soil;
+        assert!(lo >= 4 && hi <= 12);
+        // Three columns of bricks on the valley floor, away from the river.
+        let mut seen = [0u32; 6];
+        let mut metre = 0i64;
+        let mut deep = 0;
+        for k in 0..60 {
+            let (x, y) = (p.valley_x + 1_600 + k * 37, 200 + k * 13);
+            let h = g.height(x, y);
+            let cell = |z: i64| *g.brick([x.div_euclid(8) as i32, y.div_euclid(8) as i32, z.div_euclid(8) as i32]).cell(((z.rem_euclid(8) * 8 + y.rem_euclid(8)) * 8 + x.rem_euclid(8)) as usize);
+            let mut z = h;
+            let mut organic = 0;
+            while cell(z).substance == SOIL {
+                let c = cell(z);
+                let all = c.solid_mass().0;
+                assert_eq!(all, cell(h).solid_mass().0, "the same mass at every depth");
+                let layer = (((h - z) / 2) as usize).min(5);
+                let pm = ((c.solid[0].0 + c.solid[1].0) * 1_000 + all / 2) / all;
+                assert_eq!(pm, want[layer], "{} cm down at ({x}, {y})", (h - z) * 10);
+                assert_eq!(c.solid_temperature(&g.subs).0, cell(h).solid_temperature(&g.subs).0.min(c.solid_temperature(&g.subs).0), "no warmer than the top");
+                seen[layer] += 1;
+                if h - z < 10 { organic += c.solid[0].0 + c.solid[1].0 }
+                z -= 1;
+            }
+            if h - z >= 10 { metre += organic; deep += 1 }
+        }
+        eprintln!("cells seen by layer {seen:?}");
+        assert!(seen[..5].iter().all(|&n| n > 0), "{seen:?}");
+        // Carbon (484 per mille of organic matter) in the top metre, g/m²:
+        // within a standard deviation and a half of the measured mean.
+        let carbon = metre / deep / 1_000_000 * 100 * 484 / 1_000;
+        let (mean, sd) = if core::ptr::eq(g, &grass) { (11_700, 6_600) } else { (17_400, 10_800) };
+        eprintln!("carbon in the top metre: {carbon} g/m2, measured {mean} ({sd})");
+        assert!((carbon - mean).abs() * 2 <= sd * 3, "{carbon} g/m2 of carbon in the top metre, measured {mean} ({sd})");
     }
 }

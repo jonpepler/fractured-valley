@@ -478,17 +478,23 @@ fn view_cell(c: &Cell, subs: &[Substance], light: [f32; 3], glow: [f32; 3]) -> V
 /// The volatile a cell started with is read from its mineral, which burning
 /// doesn't take: volatile₀ = mineral × (the substance's volatile ÷ mineral).
 /// With no mineral to go by, from char against volatile beyond the
-/// substance's own char share. A cell with nothing burnable left shows 255
+/// substance's own char share. Soil goes by its char against its volatile
+/// too: it holds more or less organic matter by its depth, so its mineral
+/// doesn't say what it started with. A cell with nothing burnable left shows 255
 /// (burnt to ash), one of a substance that never had volatile 0. Integer
 /// only; view only.
-fn char_shown(c: &Cell, s: &Substance) -> u8 {
+pub fn char_shown(c: &Cell, s: &Substance) -> u8 {
     let [v0, c0, m0] = s.composition.map(|k| k as i128);
     if v0 <= 0 { return 0 }
     let (v, ch, m) = (c.solid[VOLATILE].0 as i128, c.solid[CHAR].0 as i128, c.solid[MINERAL].0 as i128);
-    let shown = if m0 > 0 && m > 0 {
+    let shown = if m0 > 0 && m > 0 && m0 < 500 {
         // Volatile gone, out of what the mineral says it started with.
         let start = m * v0;
         255 - v * m0 * 255 / start
+    } else if m0 >= 500 && v + ch > 0 {
+        // Soil: what it started with is read from its char, a quarter of
+        // what has gone counted as turned to it.
+        255 - v * 255 * (4 * c0 + v0) / ((4 * ch + v) * v0)
     } else if v + ch > 0 {
         // Char's share beyond the fresh substance's, out of what it can reach.
         (ch * v0 - v * c0) * 255 / ((ch + v) * v0)
@@ -651,6 +657,16 @@ mod tests {
                 let done = cell_of(sub, [0, full * c0 / 1000 + 1, full * m0 / 1000]);
                 assert_eq!(char_shown(&done, s), 255, "burnt {sub} at fill {fill}");
             }
+        }
+        // Poor soil from deep down is fresh too, and burns black as rich does.
+        let s = &subs[SOIL as usize];
+        for organic in [34, 10, 4] {
+            let (v, c) = (organic * 2_000, organic * 1_000);
+            assert_eq!(char_shown(&cell_of(SOIL, [v, c, 3_000_000 - v - c]), s), 0, "fresh soil, {organic} per mille organic");
+            let half = char_shown(&cell_of(SOIL, [v / 2, c + v / 8, 3_000_000 - v - c]), s) as i32;
+            assert!((half - 128).abs() <= 2, "half-burnt soil, {organic} per mille organic: {half}");
+            assert_eq!(char_shown(&cell_of(SOIL, [0, c, 3_000_000 - c]), s), 255, "burnt soil, {organic} per mille organic");
+            assert_eq!(char_shown(&cell_of(SOIL, [0, 0, 3_000_000]), s), 255, "burnt to mineral");
         }
         assert_eq!(char_shown(&cell_of(STONE, [0, 0, 1000]), &subs[STONE as usize]), 0);
         assert_eq!(char_shown(&cell_of(GRASS, [0, 0, 0]), &subs[GRASS as usize]), 0);

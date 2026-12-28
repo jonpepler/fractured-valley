@@ -13,13 +13,13 @@ fn message(r: std::thread::Result<Save>) -> String {
 
 /// A save from before water at rest (FVG1: 8 fewer parameter words, and the
 /// same seed now makes other ground) is refused with a clear error, not
-/// read; an FVG2 save with the wrong number of words too.
+/// read; an FVG3 save with the wrong number of words too.
 #[test]
 fn rw_old_saves_are_refused() {
     let g = Generator::new(3, Params::default());
     let s = Save { gen: g, edits: Edits::new(), coarse: Coarse::new(16) };
     let b = s.export();
-    assert_eq!(&b[..4], b"FVG2");
+    assert_eq!(&b[..4], b"FVG3");
     let mut i = 4; let seed = var(&b, &mut i); let n = var(&b, &mut i) as usize;
     let mut words = Vec::new(); for _ in 0..n { words.push(var(&b, &mut i)) }
     let tail = b[i..].to_vec();
@@ -27,10 +27,10 @@ fn rw_old_saves_are_refused() {
     for w in &words[..n - 8] { put(&mut old, *w) }
     old.extend_from_slice(&tail);
     let m = message(std::panic::catch_unwind(|| Save::import(&old)));
-    assert!(m.contains("FVG1") && m.contains("FVG2 only"), "{m}");
+    assert!(m.contains("FVG1") && m.contains("reads FVG2 and FVG3"), "{m}");
     // One word short is a save from before dead fuel: it reads as a world
     // without it (`Params::dryness` −1). Two short is refused.
-    let mut short = b"FVG2".to_vec(); put(&mut short, seed); put(&mut short, (n - 2) as u64);
+    let mut short = b"FVG3".to_vec(); put(&mut short, seed); put(&mut short, (n - 2) as u64);
     for w in &words[..n - 2] { put(&mut short, *w) }
     short.extend_from_slice(&tail);
     let m = message(std::panic::catch_unwind(|| Save::import(&short)));
@@ -40,6 +40,26 @@ fn rw_old_saves_are_refused() {
     let mut i = 4; let _ = var(&lb, &mut i); assert_eq!(var(&lb, &mut i) as usize, n - 1, "a world without dead fuel saves as before it");
     assert_eq!(Save::import(&lb).gen.params().dryness, -1);
     assert_eq!(Save::import(&b).hash(), s.hash());
+}
+
+/// A world saved before soil got poorer with depth (FVG2) keeps the ground it
+/// was made with, and is saved as one again: only its first four bytes tell it
+/// from a new one. (`old_saves.rs` opens a real one, with the hash it had.)
+#[test]
+fn a_world_saved_with_even_soil_keeps_it() {
+    let new = Save { gen: Generator::new(3, Params::default()), edits: Edits::new(), coarse: Coarse::new(16) }.export();
+    let old = [&b"FVG2"[..], &new[4..]].concat();
+    let (old_world, new_world) = (Save::try_import(&old).unwrap(), Save::try_import(&new).unwrap());
+    assert!(old_world.gen.even_soil() && !new_world.gen.even_soil());
+    assert_eq!((old_world.export(), new_world.export()), (old, new));
+    assert_ne!(old_world.hash(), new_world.hash());
+        let mut organic = [std::collections::BTreeSet::new(), std::collections::BTreeSet::new()];
+    for (g, seen) in [&old_world.gen, &new_world.gen].into_iter().zip(&mut organic) {
+        let (lo, hi) = g.column_span(4, 4);
+        for bz in lo - 1..=hi { let b = g.brick([4, 4, bz]); for c in (0..fv_core::world::BRICK_CELLS).map(|l| b.cell(l)).filter(|c| c.substance == fv_core::substance::SOIL) { seen.insert(c.solid_mass().0 - c.solid[fv_core::cell::MINERAL].0); } }
+    }
+    assert_eq!(organic[0].len(), 1, "even soil");
+    assert!(organic[1].len() > 2, "poorer with depth: {:?}", organic[1]);
 }
 
 /// The reviewer's case: the river's middle over 1.6–10.24 km, against a

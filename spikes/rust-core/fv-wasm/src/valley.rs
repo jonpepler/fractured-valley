@@ -53,7 +53,7 @@ use fv_core::rad::Sky;
 use fv_core::sim::{Command, Sim};
 use fv_core::substance::{Substance, GRASS, LEAVES, NONE, STONE, WOOD};
 use fv_core::substance::Gas;
-use fv_core::view::{cell_view, Haze, View, ViewCell, AIR, POROUS, SOLID};
+use fv_core::view::{cell_view, char_shown, Haze, View, ViewCell, AIR, POROUS, SOLID};
 use fv_core::world::{World, B, BRICK_CELLS};
 use std::cell::RefCell;
 use std::collections::{BTreeSet, HashMap};
@@ -229,7 +229,8 @@ fn char_left(c: &Cell, subs: &[Substance]) -> (u8, u8, u8) {
     // Against the cell as it was whole (a sparse one, as cured grass, held less).
     let whole = s.full_mass.0 * whole_permille(c, subs) / 1000;
     let full_volatile = whole * s.composition[VOLATILE] / 1000;
-    let char = if full_volatile > 0 { (255 - c.solid[VOLATILE].0 * 255 / full_volatile).clamp(0, 255) as u8 } else { 0 };
+    // (Soil, mostly mineral, holds more or less by its depth: as fv-core has it.)
+    let char = if s.composition[MINERAL] >= 500 { char_shown(c, s) } else if full_volatile > 0 { (255 - c.solid[VOLATILE].0 * 255 / full_volatile).clamp(0, 255) as u8 } else { 0 };
     let solid = c.solid[VOLATILE].0 + c.solid[CHAR].0 + c.solid[MINERAL].0;
     let left = if whole > 0 { (solid * 255 / whole).clamp(0, 255) as u8 } else { 0 };
     // Against a full cell, for a porous one (what its tuft is thinned by).

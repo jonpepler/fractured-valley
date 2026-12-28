@@ -1917,9 +1917,22 @@ fn a_generated_world_without_levels_steps() {
 /// refined (`Levels::refine_soon`: here a loose piece found in them after a
 /// week's growth) forgets them. The running world refines all three at the next coarse
 /// step, the loaded one a single one within a second, and the two stay different.
+/// (The scene's 500 W heater is off since soil gets poorer with depth: beside it
+/// the air went first, bug 19, see `valley_air_vanishes_beside_a_heater_in_a_wind`.
+/// With the cure undone this still fails, at the load.)
 #[test]
 fn a_valley_saved_with_bricks_waiting_to_be_refined_plays_on_the_same() {
-    play("scene valley 12 892862\nrot 3600\nstep 1\nstep 2\ngrow 1\nstep 1\nstep 3\nstep 1\nbody hi1 hi1\nstep 3\nstep 5\nwind -24 1666\nheat lo13 hi33 2 250 200\nstep 1\nstep 2\nstep 3\ngrow 91\nstep 2\nstep 5\nput lo1 hi0 -2 3x4x3 solid:10 5\nput hi18 lo30 1 1x3x1 solid:1 300\nstep 1\nbody lo1 hi4\nstep 5\nrot 7862400\ngrow 91\nstep 1\nheat hi1 lo23 -1 500 60\nheat lo12 lo4 2 250 5\nstep 3\nplant lo23 lo0 birch\nstep 4\nstep 20\nstep 3\nwind 401 -2692\nstep 2\ngrow 30\nstep 4\nrot 3600\nstep 2\nplant hi0 lo18 oak\ngrow 7\n");
+    play("scene valley 12 892862\nrot 3600\nstep 1\nstep 2\ngrow 1\nstep 1\nstep 3\nstep 1\nbody hi1 hi1\nstep 3\nstep 5\nwind -24 1666\nheat lo13 hi33 2 250 200\nstep 1\nstep 2\nstep 3\ngrow 91\nstep 2\nstep 5\nput lo1 hi0 -2 3x4x3 solid:10 5\nput hi18 lo30 1 1x3x1 solid:1 300\nstep 1\nbody lo1 hi4\nstep 5\nrot 7862400\ngrow 91\nstep 1\nstep 60\nheat lo12 lo4 2 250 5\nstep 3\nplant lo23 lo0 birch\nstep 4\nstep 20\nstep 3\nwind 401 -2692\nstep 2\ngrow 30\nstep 4\nrot 3600\nstep 2\nplant hi0 lo18 oak\ngrow 7\n");
+}
+
+/// Bug 19 again: beside a 500 W heater in a wind, open air falls to 80 % of its
+/// background around tick 296 and to under 20 % a few ticks later (at
+/// [114, 24, 27]). It needs both the wind and the heater. The start of bug 98's
+/// scene above with a slightly stronger wind, which fails with even soil too
+/// (4e0ae198): the poorer soil only moved it.
+#[test]
+fn valley_air_vanishes_beside_a_heater_in_a_wind() {
+    play("scene valley 12 892862\nrot 3600\nstep 1\nstep 2\ngrow 1\nstep 1\nstep 3\nstep 1\nbody hi1 hi1\nstep 3\nstep 5\nwind -60 1700\nheat lo13 hi33 2 250 200\nstep 1\nstep 2\nstep 3\ngrow 91\nstep 2\nstep 5\nput lo1 hi0 -2 3x4x3 solid:10 5\nput hi18 lo30 1 1x3x1 solid:1 300\nstep 1\nbody lo1 hi4\nstep 5\nrot 7862400\ngrow 91\nstep 1\nheat hi1 lo23 -1 500 60\nheat lo12 lo4 2 250 5\nstep 3\nplant lo23 lo0 birch\nstep 4\nstep 20\nstep 3\n");
 }
 
 /// Bug 108 (host aggrnull seed 7701240): a 900 °C stone rolls into the river. As
