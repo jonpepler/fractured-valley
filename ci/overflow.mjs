@@ -16,7 +16,10 @@ import { appendFileSync, closeSync, openSync, readFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
-/** What each part runs. Together: every crate, with the features its own job uses. */
+/**
+ * What each part runs, `folder: arguments` (spikes/rust-core without a folder).
+ * Together: every crate, with the features its own job uses.
+ */
 const PARTS = {
   small: [
     '-p fv-weather -p fv-weather-hourly -p fv-wounds -p fvm -p phys -p fv-rot -p fv-sound -p fv-sandbox',
@@ -33,7 +36,15 @@ const PARTS = {
   soak: ['-p fv-soak --lib --test harness --test repros -- --test-threads=2'],
   render: ['-p fv-render -p fv-draw --lib --tests'],
   gpu: ['-p fv-gpu --lib --tests -- --test-threads=2'],
+  minds: ['spikes/mind-lab: --lib --tests'],
+  'small-minds': ['thought-graph', 'mind-compaction', 'spread-kernels', 'brains-appetite', 'brains-talk', 'mind-lab/gpu', 'spread-kernels/gpu'].map(d => `spikes/${d}:`),
+  wildlife: ['spikes/wildlife: --lib --tests', 'spikes/life-soak:'],
+  others: [
+    ...['drainage', 'water', 'world-scale', 'single-model', 'units-rs', 'matter-rs'].map(d => `spikes/${d}:`),
+    'spikes/rust-core/fv-figure-lab:', 'spikes/rust-core/fv-showcase:',
+  ],
 }
+const ENGINE = 'spikes/rust-core'
 
 /** How much of a log to show when nothing in it ran, characters. */
 const LAST_WORDS = 4_000
@@ -48,24 +59,26 @@ const say = text => {
 const found = new Map() // "file<tab>operation" -> { where: Set of lines, n }
 let broken = false
 for (const [i, line] of PARTS[part].entries()) {
-  const [cargo, tests = ''] = line.split(' -- ')
+  const [, folder = ENGINE, rest] = /^(?:(spikes\/\S+):)?\s*(.*)$/.exec(line)
+  const [cargo, tests = ''] = rest.split(' -- ')
   // --nocapture: a panic a test catches must show too.
-  const args = ['test', '--release', '--no-fail-fast', ...cargo.split(' '), '--', '--nocapture', ...tests.split(' ').filter(Boolean)]
-  console.log(`cargo ${args.join(' ')}`)
+  const args = ['test', '--release', '--no-fail-fast', ...cargo.split(' ').filter(Boolean), '--', '--nocapture', ...tests.split(' ').filter(Boolean)]
+  console.log(`${folder}: cargo ${args.join(' ')}`)
   const log = join(tmpdir(), `overflow-${part}-${i}.log`)
   const fd = openSync(log, 'w')
-  const run = spawnSync('cargo', args, { cwd: 'spikes/rust-core', stdio: ['ignore', fd, fd], env: { ...process.env, CARGO_PROFILE_RELEASE_OVERFLOW_CHECKS: 'true' } })
+  const run = spawnSync('cargo', args, { cwd: folder, stdio: ['ignore', fd, fd], env: { ...process.env, CARGO_PROFILE_RELEASE_OVERFLOW_CHECKS: 'true' } })
   closeSync(fd)
   const out = readFileSync(log, 'utf8')
   const results = [...out.matchAll(/^test result: \w+\. (\d+) passed; (\d+) failed/gm)]
   const sum = k => results.reduce((a, r) => a + Number(r[k]), 0)
-  say(`${cargo}: ${sum(1)} passed, ${sum(2)} failed (for any reason) in ${results.length} test files.`)
+  say(`${folder} ${cargo}: ${sum(1)} passed, ${sum(2)} failed (for any reason) in ${results.length} test files.`)
   // By name, from the list at the end of each test file's run.
   const names = new Set([...out.matchAll(/^failures:\n((?: {4}\S.*\n)+)/gm)].flatMap(m => m[1].split('\n')).map(l => l.trim()).filter(Boolean))
   if (names.size > 0) say(`Failed (another job's to judge unless an overflow is listed): ${[...names].sort().join(', ')}`)
   if (run.status !== 0 && results.length === 0) { broken = true; console.log(out.slice(-LAST_WORDS)) }
   const note = (file, op, where) => {
-    const key = `${file}\t${op}`
+    // (Each workspace names its files from its own folder.)
+    const key = `${folder === ENGINE ? '' : `${folder}/`}${file}\t${op}`
     const f = found.get(key) ?? { where: new Set(), n: 0 }
     f.where.add(where)
     f.n++
@@ -76,14 +89,14 @@ for (const [i, line] of PARTS[part].entries()) {
     const named = /^(?:unittests )?(\S+) \(/.exec(seg)?.[1] ?? 'somewhere'
     // "thread 'x' (12) panicked at file.rs:56:17:\nattempt to subtract with overflow"
     const placed = new Set()
-    const rest = seg.replace(/panicked at (\S+?):(\d+):\d+:\r?\nattempt to ([\w ]+?) with overflow/g, (_, file, line, op) => {
+    const others = seg.replace(/panicked at (\S+?):(\d+):\d+:\r?\nattempt to ([\w ]+?) with overflow/g, (_, file, line, op) => {
       note(file.replaceAll('\\', '/').replace(/^.*\/registry\/src\/[^/]+\//, ''), op, line)
       placed.add(op)
       return ''
     })
     // A test that catches panics and silences them prints the words alone: it
     // counts, by its own name, the place unknown (unless it only repeats one above).
-    for (const m of rest.matchAll(/attempt to ([\w ]+?) with overflow/g)) if (!placed.has(m[1])) note(`${named} (place not printed)`, m[1], '?')
+    for (const m of others.matchAll(/attempt to ([\w ]+?) with overflow/g)) if (!placed.has(m[1])) note(`${named} (place not printed)`, m[1], '?')
   }
 }
 

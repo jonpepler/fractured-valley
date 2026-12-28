@@ -27,22 +27,25 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        part: [small, plants, body, wasm, core, soak, render, gpu]
+        part: [small, plants, body, wasm, core, soak, render, gpu, minds, small-minds, wildlife, others]
     runs-on: ubuntu-latest
     timeout-minutes: 300
     steps:
       - uses: actions/checkout@v4
       - name: Rust (stable)
-        run: rustup toolchain install stable --profile minimal
+        run: rustup toolchain install stable --profile minimal --target wasm32-wasip1 # (some tests build for it)
       - uses: Swatinem/rust-cache@v2
         with:
-          workspaces: spikes/rust-core
+          workspaces: |
+            spikes/rust-core
+            spikes/mind-lab
+            spikes/wildlife
           key: overflow-${{ matrix.part }}
       - uses: actions/setup-node@v4
         with:
           node-version: 22
       - name: Software Vulkan
-        if: matrix.part == 'render' || matrix.part == 'gpu'
+        if: contains('render gpu small-minds others', matrix.part)
         run: |
           sudo apt-get update -q
           sudo apt-get install -y -q mesa-vulkan-drivers
