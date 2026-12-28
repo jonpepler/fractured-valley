@@ -838,6 +838,10 @@ impl World {
     /// (all awake, nothing skipped: the caller sets the skips).
     pub fn repool(&mut self, keys: Vec<[i32; 3]>, mut fill: impl FnMut(&World, [i32; 3]) -> Vec<Cell>) {
         let index = BrickIndex::build_in(keys, [self.bx, self.by, self.bz]);
+        // (The old next-cell buffer goes first and the new one is made only
+        // once the old cells have gone: two copies of the pool at most, not
+        // four. `next` equals `cells` after a repool either way.)
+        self.next = Vec::new();
         let mut cells = Vec::with_capacity(index.len() * BRICK_CELLS);
         for k in &index.keys {
             match self.index.slot(*k) {
@@ -846,8 +850,8 @@ impl World {
             }
         }
         let n = index.len();
-        self.next = cells.clone();
         self.cells = cells;
+        self.next = self.cells.clone();
         self.tallies = vec![Tally::default(); n];
         self.skip = vec![false; n];
         self.skip_needed = vec![true; n];
