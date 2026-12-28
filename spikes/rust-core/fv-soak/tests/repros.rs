@@ -2031,3 +2031,10 @@ fn a_twilight_sky_lights_upright_stone() {
 fn mortar_on_warm_grass_is_left_to_lie() {
     play("scene ground 8 8 8 1\nput hi3 hi0 -2 3x3x2 solid:3 90\nput hi1 lo30 3 1x1x1 solid:7 99\nstep 60\n");
 }
+
+/// Bug 110 again (host p9 seed 6406201): here a cell of the hollow stays empty as the
+/// rest fills, and the air goes there: 11 g in a cell of open air, nine times too much.
+#[test]
+fn a_roof_that_caves_in_packs_its_air_into_no_empty_corner() {
+    play("scene campfire 32 16 641099\nbody hi17 lo1\nbody lo1 lo40\nheat lo1 hi4 0 400 5\nput lo0 lo24 -1 2x4x1 solid:6 15\ngrow 365\nstep 7\nput lo0 hi3 -2 4x4x1 air 90\nheat hi0 lo1 1 500 60\n");
+}
