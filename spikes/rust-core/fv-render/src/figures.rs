@@ -397,8 +397,9 @@ fn light_near_or(view: &View, surface: &[(usize, [f32; 3])], f: &Figure, joints:
                 // Begun inside something (a block a body hangs beside, its
                 // feet below the block's top; a wall beside one standing):
                 // this is its unlit inside, not a surface the body is on,
-                // so the column says nothing.
-                if z == top && zhi + k < nz { break }
+                // so the column says nothing. (Not grass the feet stand in:
+                // its tufts are lit where they are, as the feet are.)
+                if z == top && zhi + k < nz && cell.kind != POROUS { break }
                 let i = at(z);
                 let light = surface.binary_search_by_key(&i, |p| p.0).map_or(cell.light, |k| surface[k].1);
                 for k in 0..3 { sum[k] += light[k] * w }
@@ -1897,6 +1898,27 @@ mod tests {
         // 2 m below the edge, out from it.
         let ledge = [([6.5, 4.5, 230.0], [1.0, 0.45, 0.1])];
         assert!(fire_toward(&v, &ledge, &joints, light).0[3] > 0.5);
+    }
+
+    /// One standing or lying in long grass takes the grass's light, not
+    /// the scene's mean. (Standing, its feet among the tufts, every column
+    /// round them began inside a tuft and was passed over as the unlit
+    /// inside of a block.)
+    #[test]
+    fn one_in_long_grass_takes_the_grass_light() {
+        let (n, nz) = (24usize, 12usize);
+        let mut v = View { nx: n, ny: n, nz, cells: vec![ViewCell::default(); n * n * nz], colours: vec![], tick: 0, bodies: vec![], at: [0; 3], blocks: vec![], blocks_version: 0, tint: None, haze: vec![] };
+        // Soil to z 3, grass three cells tall on it.
+        for z in 0..nz { for y in 0..n { for x in 0..n {
+            let c = &mut v.cells[(z * n + y) * n + x];
+            if z < 3 { c.kind = SOLID; c.light = if z == 2 { [0.5; 3] } else { [0.0; 3] } }
+            else if z < 6 { c.kind = POROUS; c.light = [1.0; 3] }
+        }}}
+        for hint in [fv_draw::Hint::Stand, fv_draw::Hint::Sleep] {
+            let f = Figure { plan: Plan::Biped, hint, at: [12.0, 12.0, 3.0], size: 17.0 * K, ..Figure::default() };
+            let l = light_near(&v, &[], &f, &fv_draw::standin::pose(&f), [0.01; 3]);
+            assert_eq!(l, [1.0; 3], "{hint:?} in the grass: {l:?}");
+        }
     }
 
     /// One lying in a heap by a wall takes steady light: its lowest joint

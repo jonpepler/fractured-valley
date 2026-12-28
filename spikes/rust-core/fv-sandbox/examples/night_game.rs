@@ -7,7 +7,9 @@
 //! and scale: 320×200, each sprite pixel 2 screen pixels.
 //!
 //! Cases: `moon`, `moon-fire`, `stars`, `stars-fire`, `dusk3` (the sun 3°
-//! down, clear, no fire). A person stands by the fire's place (a stand-in
+//! down, clear), `sun0` and `sun10` (the sun at the horizon and 10° up),
+//! each with `-fire` or not. `FIXEXP=<W/m²>` draws at that exposure with
+//! the eye's adapting off. A person stands by the fire's place (a stand-in
 //! figure, drawn among the living things the worker sends).
 //!
 //!   VK_ICD_FILENAMES=... cargo run --release -p fv-sandbox --example night_game -- OUT_DIR moon moon-fire stars stars-fire dusk3
@@ -39,6 +41,8 @@ fn main() {
             // night sky's own light (fv-core `twilight`).
             "stars" => twilight::clear_sky(-18.0, toward(-18.0)),
             "dusk3" => twilight::clear_sky(-3.0, toward(-3.0)),
+            "sun10" => { let u = 10f64.to_radians().sin(); Sky { sun_w_m2: (1000.0 * u.powf(0.6)) as i64, sun_dir: toward(10.0), sky_w_m2: (60.0 * u.sqrt()) as i64, ..Sky::NIGHT } }
+            "sun0" => twilight::clear_sky(0.0, toward(0.0)),
             other => panic!("unknown case {other}"),
         };
         let mut s = fv_wasm::sandbox::Sandbox::generated(40, 7).unwrap();
@@ -76,6 +80,7 @@ fn main() {
         while pending(&s) > 0 && t < 200 { s.step(1); t += 1 }
         let mut blocks = Blocks::default();
         let mut r = fv_render::Renderer::new_headless(W, H).expect("GPU");
+        if let Ok(e) = std::env::var("FIXEXP") { r.exposure.fixed = Some(e.parse().unwrap()); r.exposure.adapt = false }
         let take = |s: &mut fv_wasm::sandbox::Sandbox, blocks: &mut Blocks, r: &mut fv_render::Renderer| {
             let f = decode_frame(&s.view()).unwrap();
             if let Some(p) = f.patch { blocks.apply(f.bricks, p) }
@@ -110,7 +115,7 @@ fn main() {
         let name = format!("{out}/game-{case}.png");
         std::fs::write(&name, image_png(W, H, &px)).unwrap();
         let st = &r.stats;
-        println!("{name}: exposure {:.5} W/m², adapted {}, dim curve {:.3}, fire eye {:.2}, night fill {:.5}, low sky {:?}", st.exposure, st.adapted, st.dim_curve, st.fire_eye, st.night_fill, st.low_sky);
+        println!("{name}: exposure {:.5} W/m², adapted {}, dim curve {:.3}, fire eye {:.2}, pool {:.2}, night fill {:.5}, low sky {:?}", st.exposure, st.adapted, st.dim_curve, st.fire_eye, st.fire_pool, st.night_fill, st.low_sky);
     }
 }
 
