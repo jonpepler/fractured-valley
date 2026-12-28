@@ -1,0 +1,51 @@
+# Every Rust test, in release with integer overflow checks on, every night.
+# The other jobs build without them, and there a sum that doesn't fit wraps
+# round without a word (three were found that way on 28 Dec). Fails only on an
+# overflow not filed in ci/overflow-gaps.tsv; see ci/overflow.mjs.
+name: overflow
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: '23 2 * * *'
+  push:
+    branches: [main]
+    paths: ['ci/overflow.mjs', 'ci/overflow-gaps.tsv', '.github/workflows/overflow.yml']
+
+permissions:
+  contents: read
+
+concurrency:
+  group: overflow
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: never
+
+jobs:
+  overflow:
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [small, plants, body, wasm, core, soak, render, gpu]
+    runs-on: ubuntu-latest
+    timeout-minutes: 300
+    steps:
+      - uses: actions/checkout@v4
+      - name: Rust (stable)
+        run: rustup toolchain install stable --profile minimal
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: spikes/rust-core
+          key: overflow-${{ matrix.part }}
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Software Vulkan
+        if: matrix.part == 'render' || matrix.part == 'gpu'
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q mesa-vulkan-drivers
+          echo "VK_ICD_FILENAMES=/usr/share/vulkan/icd.d/lvp_icd.json" >> "$GITHUB_ENV"
+      - name: tests with overflow checks (${{ matrix.part }})
+        run: node ci/overflow.mjs ${{ matrix.part }}
