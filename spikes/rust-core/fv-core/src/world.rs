@@ -624,20 +624,32 @@ pub fn unsound(c: &Cell) -> bool {
 /// any one mass but its water, µg: 100 kg, some thirteen times a cell of
 /// iron. (Queued `Gas` commands are held to it too.)
 pub const MAX_CELL_MASS: i64 = 100_000_000_000;
-/// The most water a cell read from outside may hold, µg: 2^50 (1 126 kg).
-/// A `Put` of a solid takes its moisture as a u16 per mille of the solid's
-/// mass, whatever its pores hold, and the water stays until it evaporates
-/// ([`unsound`]): iron, the heaviest solid (7.87 kg a cell), at 65 535 ‰
-/// holds 516 kg. (A generated or built valley's grass at any i32 per mille
-/// holds at most 11 kg.)
-pub const MAX_CELL_WATER: i64 = 1 << 50;
+/// The most water a cell read from outside may hold, µg: 2^39 (550 kg).
+/// A `Put` of a dense solid takes its moisture as a u16 per mille of the
+/// solid's mass, whatever its pores hold, and the water stays until it
+/// evaporates ([`unsound`]): iron, the heaviest solid (7.87 kg a cell), at
+/// 65 535 ‰ holds 516 kg. (An airy cell's water is held to its pores,
+/// `Cell::solid_of`: at most 1 kg.)
+///
+/// A safety bound, not a physical one: the largest product a step makes
+/// from a cell's masses is its solid's heat capacity times a share per
+/// mille (`Cell::skin_given`: its surface layer, at most 1 000 ‰). The
+/// largest heat capacity a cell may have is water's 4 186 J/kg K a µg,
+/// with each of its solid's three parts at [`MAX_CELL_MASS`] at the
+/// largest specific heat any crate's substance has (fv-rot's flesh and fat,
+/// 2 000 J/kg K; char 1 000): some 2.3·10^15 + 5·10^14 nJ/K, times 1 000
+/// 2.8·10^18, under a third of an i64. The margin lets a cell hold more
+/// for a tick while water is squeezed together (the product passes an i64
+/// only past some 2 080 kg).
+/// (Bugs 101 and 102: at 2^50 that product overflowed.)
+pub const MAX_CELL_WATER: i64 = 1 << 39;
 /// The most of the gas's energy store, µJ: 2^56 (72 GJ, some forty times
 /// what 100 kg of wood gives burning). (Queued `Heat` commands are held to
 /// it too.)
 pub const MAX_CELL_ENERGY: i64 = 1 << 56;
 /// The most of the solid's stores (its core and its surface layer), µJ,
-/// which hold its water's heat too: 2^61 (2.3·10^18), [`MAX_CELL_WATER`]
-/// of water to some 1 000 K. A cell's three stores together stay within
+/// which hold its water's heat too: 2^61 (2.3·10^18), a thousand times
+/// what [`MAX_CELL_WATER`] of water holds at 1 000 K. A cell's three stores together stay within
 /// an i64.
 pub const MAX_SOLID_ENERGY: i64 = 1 << 61;
 /// The most nuclear energy a cell read from outside may hold, µJ: 2^62

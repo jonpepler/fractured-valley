@@ -1343,3 +1343,26 @@ fn bricks_waiting_to_be_refined_read_back_exactly() {
     ] { let e = with(&keys, count); assert!(e.contains(why), "{keys:?}: {e}") }
     if let Some(k) = not_level { let e = with(&[k], None); assert!(e.contains("isn't a level brick"), "{e}") }
 }
+
+/// Bug 101: a damaged save's cell holding water near the most a cell may
+/// read (`world::MAX_CELL_WATER`) overflowed its surface layer's heat
+/// capacity while the importer checked it. Under the bound, a cell of
+/// iron, of grass and of open water reads and steps 100 ticks (run with
+/// overflow checks on: `ci/overflow.mjs`); past it, it is refused.
+#[test]
+fn a_cell_with_water_at_the_bound_reads_and_steps() {
+    for sub in [IRON, GRASS, NONE] {
+        let mut sim = small_box();
+        let subs = sim.world.subs.clone();
+        let mut c = if sub == NONE { Cell::puddle(60, celsius(15), &subs) } else { Cell::solid_of(sub, 1000, 0, celsius(15), &subs) };
+        c.water = fv_core::units::Mass(fv_core::world::MAX_CELL_WATER - 1);
+        c.set_temperature(celsius(15), &subs);
+        sim.world.set(1, 1, 2, c);
+        let mut back = checkpoint::try_import(&checkpoint::export(&sim)).unwrap_or_else(|e| panic!("{sub}: refused: {e}"));
+        for _ in 0..100 { back.step() }
+        c.water = fv_core::units::Mass(fv_core::world::MAX_CELL_WATER + 1);
+        sim.world.set(1, 1, 2, c);
+        let why = checkpoint::try_import(&checkpoint::export(&sim)).err().unwrap_or_else(|| panic!("{sub}: past the bound, read"));
+        assert!(why.contains("mass out of bounds"), "{sub}: {why}");
+    }
+}

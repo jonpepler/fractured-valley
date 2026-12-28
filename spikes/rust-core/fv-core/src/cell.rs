@@ -312,7 +312,16 @@ impl Cell {
         let mut c = Cell { substance, ..Cell::default() };
         let mass = s.full_mass.0 * share_permille / 1000;
         c.solid = [Mass(mass * s.composition[0] / 1000), Mass(mass * s.composition[1] / 1000), Mass(mass * s.composition[2] / 1000)];
-        c.water = Mass(mass * moisture_permille / 1000);
+        // An airy cell's water (grass, leaves, kindling, moss) can be no more
+        // than the room its solids leave, 1 g a mL (`water_capacity`): a
+        // valley's grass at any per mille (bug 102: at i32::MAX ‰ a 5 g tuft
+        // held 10.7 tonnes, and its surface layer's heat capacity overflowed).
+        // Every moisture a scene, tool or page asks for (0 to moss's 8 000 ‰)
+        // is far within it: grass's pores take 197 600 ‰ of its mass.
+        // (A dense solid keeps what it is given: `world::unsound`.)
+        let water = mass as i128 * moisture_permille as i128 / 1000;
+        let water = if s.permeable && substance != NONE { water.min(c.water_capacity(subs).0 as i128) } else { water };
+        c.water = Mass(water.clamp(i64::MIN as i128, i64::MAX as i128) as i64);
         let vol = c.gas_volume_ml(subs);
         for k in 0..GASES { c.gas[k] = Mass(FRESH_AIR[k].0 * vol / CELL_VOLUME_ML) }
         // Dense matter's decay energy is part of the substance.
