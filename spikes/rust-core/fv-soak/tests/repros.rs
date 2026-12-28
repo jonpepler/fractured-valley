@@ -2030,3 +2030,21 @@ fn warm_grass_on_a_lake_bed_is_not_alight() {
 fn stone_air_stays_cool_when_its_ground_turns_fine_in_a_wind() {
     play("scene valley 8 483895\nput lo56 lo48 0 1x3x3 solid:1 15\nstep 10\nput lo10 lo68 0 3x1x2 solid:1 15\nstep 8\nput lo59 lo57 0 1x1x4 solid:5 15\nput lo25 lo10 0 3x6x1 solid:1 15\nstep 10\nput lo30 lo50 0 5x5x1 solid:6 15\nstep 8\nput lo15 lo5 0 4x4x1 solid:2 30\nstep 3\nput lo45 lo36 0 6x1x5 solid:5 15\nstep 20\nwind 377 -732\nstep 80\nwind 2879 2654\nstep 78\n");
 }
+
+/// Bug 96 (host aggrnull seed 7800616): a valley saved in the few ticks after
+/// new ground went into fine detail plays on differently once loaded. All is
+/// the same at the load but the order of the level bricks: those just added
+/// stand last until they are next sorted, and a loaded world has them sorted. The gas moved
+/// at the edges of the fine detail then differs a tick later. A second player joins from a save
+/// too.
+#[test]
+fn a_valley_saved_just_after_ground_is_refined_plays_on_the_same() {
+    play("scene valley 12 956248\nstep 1\nstep 1\nstep 2\nstep 4\nstep 5\nstep 2\nstep 3\nstep 3\nbody hi30 lo1\nheat lo0 lo27 -1 500 20\n");
+}
+
+/// Bug 93 again (host aggrnull seed 7900648): a cell of loose soil asleep in the
+/// place of buried kindling, burning grass beside it. It finds no place in the grid.
+#[test]
+fn soil_lying_in_kindling_by_burning_grass_finds_room() {
+    play("scene ground 24 16 16 836389\nbody hi13 lo0\nput lo40 hi1 -2 1x4x1 solid:10 40\nbody lo2 lo28\nbody hi0 lo37\nstep 1\nput hi1 hi1 2 2x2x1 solid:3 99\nstep 100\n");
+}
