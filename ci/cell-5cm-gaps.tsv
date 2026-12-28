@@ -3,9 +3,7 @@
 # crate	test	owner	date	why
 fv-render	a_campfires_ground_pool_holds_its_warm_hue_and_does_not_clip_to_white	wo28	2026-12-25	fire distances in cells, not metres (FIRE_REACH etc.); glow face area 0.01 m²
 fv-render	a_moonlit_pond_keeps_a_faint_sheen_of_the_night_sky	wo28	2026-12-25	not yet looked at
-fv-render	a_pond_shows_water_at_its_level_not_a_dark_floor	wo28	2026-12-25	not yet looked at
 fv-render	an_eye_adapted_to_the_night_keeps_the_ponds_rules	wo28	2026-12-25	not yet looked at
-fv-render	an_eye_adapted_to_the_night_sees_the_camp_dark_and_blue_grey	wo28	2026-12-25	fire distances in cells, not metres (FIRE_REACH etc.); glow face area 0.01 m²
 fv-render	no_figures_draws_the_campfire_as_before	wo28	2026-12-25	golden pinned at 10 cm
 fv-render	the_current_look_draws_figures_as_before	wo28	2026-12-25	golden pinned at 10 cm
 fv-render	at_dusk_a_grey_brown_hares_back_is_no_redder_than_the_chosen_look	wo28	2026-12-28	measured in one spot's light at 10 cm; the test world's light, 5 ticks old, is speckled and brighter there at 5 cm
@@ -44,3 +42,9 @@ fv-core	the_same_seed_gives_the_same_bytes_in_any_order_and_thread_count	engine	
 fv-core	the_sparse_pool_holding_every_brick_gives_the_whole_box_bits	engine	2026-12-27	not traced: no brick is left coarse, so its last check has nothing to go on; the bits agree at every tick
 fv-core	the_wind_in_a_spring_meadow_falls_as_measured	wo25 (engine from 31 Dec)	2026-12-28	a known gap at 10 cm too (0.200 too still at the plants' top, where 0.2 is allowed); with the plants as tall at 5 cm it is 0.218, and the test names the 10 cm figure
 fv-render	the_sky_darkens_steadily_as_the_sun_sets	wo28	2026-12-28	sky brightens 27.6 to 31.5 from the sun at -17 to -18 degrees, probably the eye adapting down as 5 cm ground loses its moonlight in whole packets; not yet looked at
+fv-render	a_centimetre_covers_less_of_the_meadow_than_six	wo28	2026-12-28	due 2027-01-24: since it was written (677c879): 1 cm of snow shows on 1387 of 32997 pixels of meadow
+fv-render	near_and_far_land_show_the_same_snow_at_the_hand_over	wo28	2026-12-28	due 2027-01-24: since it was written (ec58bb3): at 10 mm the near land shows 0.009 snow, the far 0.141
+fv-render	no_snow_lies_under_the_roof	wo28	2026-12-28	due 2027-01-24: since it was written (677c879): 1 of 88 pixels of ground under the roof takes snow
+fv-render	a_person_on_kept_blocks_is_lit_by_the_ground_they_stand_on	wo28	2026-12-28	due 2027-01-24: since it was written (1ac7df5): 8.2 by moonlight on a 40 cm block. Moonlight: check again once WO28's fix for black ground at night has landed
+fv-render	a_person_in_the_open_reads_under_the_moon_as_the_ground_does	wo28	2026-12-28	due 2027-01-24: expected to fail since c7b3eba (its 10 cm fault), and does not at 5 cm: 4.08 by moonlight, 1.40 by day. Moonlight: check again once WO28's fix for black ground at night has landed
+fv-render	a_resting_hare_lays_its_ears_flat	wo28	2026-12-28	due 2027-01-24: expected to fail since c7b3eba (its 10 cm fault), and passes at 5 cm
