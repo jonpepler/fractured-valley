@@ -129,10 +129,36 @@ pub fn run(w: &World, s: Spec) {
             }
             Want::Pose(p) => {
                 // Sitting and lying need open ground along the heading: a mind's
-                // heading means nothing to a sleeper, so try the four quarters.
-                for q in 0..4 {
-                    if q > 0 { if let Some(body) = bodies.get_mut(*id) { let f = body.facing; body.facing = [-f[1], f[0]] } }
-                    if bodies.act(*id, Act::Posture(p), &mut sim) != Some(fv_body::body::Outcome::Refused) { break }
+                // heading means nothing to a sleeper, so try the four quarters,
+                // facing away from the hearth first and toward it last, so a
+                // sleeper by the fire doesn't lie with their head in it (lead, 28 Dec).
+                let (hx, hy) = if s.light.is_empty() { (a.at[0] - cx, a.at[1] - cy) } else {
+                    let n = s.light.len() as f32;
+                    (s.light.iter().map(|c| c[0] as f32).sum::<f32>() / n - cx, s.light.iter().map(|c| c[1] as f32).sum::<f32>() / n - cy)
+                };
+                let (ax, ay) = (a.at[0] - cx - hx, a.at[1] - cy - hy);
+                let away = if ax.abs() + ay.abs() < 1e-3 { [(a.heading.cos() * 1000.0) as i64, (a.heading.sin() * 1000.0) as i64] } else { let l = ax.hypot(ay); [(ax / l * 1000.0) as i64, (ay / l * 1000.0) as i64] };
+                let quarters = [away, [-away[1], away[0]], [away[1], -away[0]], [-away[0], -away[1]]];
+                let mut done = false;
+                for f in quarters {
+                    if let Some(body) = bodies.get_mut(*id) { body.facing = f }
+                    if bodies.act(*id, Act::Posture(p), &mut sim) != Some(fv_body::body::Outcome::Refused) { done = true; break }
+                }
+                // No room in any of the four quarters: the body is left standing,
+                // which the mind didn't ask for. Say so, with what lies at the
+                // soles' row within 1.5 m, so the cause can be found.
+                if !done {
+                    let mut what: std::collections::BTreeMap<String, u32> = Default::default();
+                    if let Some(body) = bodies.get_mut(*id).map(|b| &*b) {
+                        let c = body.feet_cell();
+                        let r = (1.5 * M2C) as i64;
+                        for y in c[1] - r..=c[1] + r { for x in c[0] - r..=c[0] + r {
+                            if x < 0 || y < 0 || x >= sim.world.nx as i64 || y >= sim.world.ny as i64 || c[2] < 0 { continue }
+                            let cell = sim.world.get(x as usize, y as usize, c[2] as usize);
+                            *what.entry(if cell.substance == fv_core::substance::NONE { "open".into() } else { sim.world.subs[cell.substance as usize].name.to_string() }).or_default() += 1;
+                        }}
+                        println!("clip: figure {} wanted {p:?} but had no room in any direction, so it stands; at its soles' row (z {}) within 1.5 m: {what:?}", a.key, c[2]);
+                    }
                 }
             }
         }
