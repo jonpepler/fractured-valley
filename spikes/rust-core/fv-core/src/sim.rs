@@ -78,6 +78,56 @@ impl Command {
     pub fn at(&self) -> (u16, u16, u16) {
         match *self { Command::Heat { x, y, z, .. } | Command::Gas { x, y, z, .. } | Command::Put { x, y, z, .. } => (x, y, z) }
     }
+
+    /// Why this command can't be applied in a world of `subs` substances,
+    /// whoever sent it (a checkpoint's queue, or a peer at play): one check
+    /// for both, on the command alone. Every command a caller makes passes:
+    /// a held flame is heat let in, never taken out (the sandbox's and
+    /// `Engine::schedule_heat`'s joules, from the page, are a flame's; no
+    /// caller queues a negative `Heat`), at most what a cell may hold
+    /// ([`crate::world::MAX_CELL_ENERGY`]: `Engine::schedule_heat` takes at
+    /// most 2³¹ J, 2⁵¹ µJ); gas let in, at most what a cell may hold
+    /// ([`crate::world::MAX_CELL_MASS`]); a `Put` at a temperature a cell
+    /// may have ([`crate::world::MAX_CELL_T`], 10^5 K: the page puts cells at
+    /// 15 °C) and of a substance in the table. ([`Sim::step`] also
+    /// refuses heat or gas past what one cell may hold in a tick, counted
+    /// in the order commands are applied.)
+    pub fn check(&self, subs: usize) -> Result<(), String> {
+        match *self {
+            Command::Heat { energy, .. } if !(0..=crate::world::MAX_CELL_ENERGY).contains(&energy.0) => Err(format!("a held flame of {} µJ (0 to {} µJ)", energy.0, crate::world::MAX_CELL_ENERGY)),
+            Command::Gas { mass, .. } if !(0..=crate::world::MAX_CELL_MASS).contains(&mass.0) => Err(format!("gas of {} µg (0 to {} µg)", mass.0, crate::world::MAX_CELL_MASS)),
+            Command::Put { t, .. } if !(0..=crate::world::MAX_CELL_T).contains(&t.0) => Err(format!("a cell put at {} mK", t.0)),
+            Command::Put { fill: Fill::Solid { substance, .. }, .. } if substance as usize >= subs => Err(crate::world::unknown_substance(substance, subs)),
+            _ => Ok(()),
+        }
+    }
+}
+
+/// This tick's commands, `due` (in the order they are applied: tick, peer,
+/// sequence), less those refused, each with why: [`Command::check`], and
+/// heat or gas into one cell past what a cell may hold
+/// ([`crate::world::MAX_CELL_ENERGY`], [`crate::world::MAX_CELL_MASS`]),
+/// counted in that order. It depends only on the commands, which every
+/// peer has alike in the same order, so every peer refuses the same.
+fn admit(due: Vec<Scheduled>, subs: usize, refused: &mut Vec<(Scheduled, String)>) -> Vec<Scheduled> {
+    let mut sums: std::collections::BTreeMap<((u16, u16, u16), bool), i64> = Default::default();
+    let mut out = Vec::with_capacity(due.len());
+    for s in due {
+        let why = s.command.check(subs).err().or_else(|| {
+            let (gas, v, max) = match s.command {
+                Command::Heat { energy, .. } => (false, energy.0, crate::world::MAX_CELL_ENERGY),
+                Command::Gas { mass, .. } => (true, mass.0, crate::world::MAX_CELL_MASS),
+                Command::Put { .. } => return None,
+            };
+            let sum = sums.entry((s.command.at(), gas)).or_insert(0);
+            // (Each at most `max`, so the sum stays far within an i64.)
+            if *sum + v > max { return Some(format!("{} into one cell in a tick, past what a cell may hold", if gas { "gas" } else { "heat" })) }
+            *sum += v;
+            None
+        });
+        match why { Some(w) => refused.push((s, w)), None => out.push(s) }
+    }
+    out
 }
 
 /// Where a store holds an impossible amount ([`Sim::first_impossible`]).
@@ -147,6 +197,11 @@ pub struct Sim {
     hides: Vec<[usize; 3]>,
     pub sky: Sky,
     pub queue: Vec<Scheduled>,
+    /// Commands refused when their tick came, and why ([`Command::check`]):
+    /// dropped, the world as if never sent. Every peer refuses the same.
+    /// Not state: not in the hash or checkpoints. (Kept for the caller to
+    /// read and clear.)
+    pub refused: Vec<(Scheduled, String)>,
     /// Air motion sub-steps per tick (each can carry one cell's worth).
     pub advect_steps: i64,
     /// Replaces the diffusion phase (used to split it between peers). It
@@ -307,7 +362,7 @@ impl Sim {
         let books = Books::open(&world);
         let light = Light::new(world.cells.len());
         #[allow(unused_mut)]
-        let mut sim = Sim { world, flow, books, light, sky, queue: Vec::new(), advect_steps: crate::flow::ADVECT_STEPS, diffuse_hook: None, advect_hook: None, react_hook: None, level_hook: None, flow_hook: None, tick_hook: None, radiate_hook: None, tick_all_hook: None, cells_hook: None, bodies: Bodies::new(), structure_every: 10, radiation: Radiation::default(), flames: None, #[cfg(feature = "phase-timing")] clock: PhaseClock::default(), levels: None, cpu_phase: None, lights: Vec::new(), window_boxes: Vec::new(), writes_seen: 0, edited: false, fat_listed: None, hides: Vec::new(), ext: Default::default() };
+        let mut sim = Sim { world, flow, books, light, sky, queue: Vec::new(), refused: Vec::new(), advect_steps: crate::flow::ADVECT_STEPS, diffuse_hook: None, advect_hook: None, react_hook: None, level_hook: None, flow_hook: None, tick_hook: None, radiate_hook: None, tick_all_hook: None, cells_hook: None, bodies: Bodies::new(), structure_every: 10, radiation: Radiation::default(), flames: None, #[cfg(feature = "phase-timing")] clock: PhaseClock::default(), levels: None, cpu_phase: None, lights: Vec::new(), window_boxes: Vec::new(), writes_seen: 0, edited: false, fat_listed: None, hides: Vec::new(), ext: Default::default() };
         // Experiment: two-resolution wind, when the run asks for it.
         #[cfg(feature = "wind-two-res")]
         if let Some(r) = crate::wind2::requested() { crate::wind2::install(&mut sim, r) }
@@ -436,6 +491,7 @@ impl Sim {
         // Commands for this tick, in a fixed order.
         let now = w.tick;
         let (due, later): (Vec<_>, Vec<_>) = self.queue.drain(..).partition(|s| s.tick == now);
+        let due = admit(due, w.subs.len(), &mut self.refused);
         self.queue = later;
         // Which bricks sleep through this tick (see `sleep`): none while a
         // hook replaces a phase that writes cells.
@@ -578,6 +634,7 @@ impl Sim {
         for t in w.tallies.iter_mut() { *t = Default::default() }
         let now = w.tick;
         let (due, later): (Vec<_>, Vec<_>) = self.queue.drain(..).partition(|s| s.tick == now);
+        let due = admit(due, w.subs.len(), &mut self.refused);
         self.queue = later;
         w.sleep_begin(false);
         if due.iter().any(|s| matches!(s.command, Command::Put { .. })) { self.edited = true }

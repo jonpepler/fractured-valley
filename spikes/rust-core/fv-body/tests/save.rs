@@ -584,4 +584,19 @@ fn a_bad_slot_is_refused() {
     bs.list[0].hands[0] = Some(Held { substance: 250, solid: [1, 2, 3], water: 4, energy: 5 });
     put(&mut sim, &bs);
     assert!(take(&mut sim).unwrap_err().contains("substance 250"));
+    // Urine or blood waiting for rot in a cell outside the world (rot reads
+    // that cell): refused, saying where. In the world, it reads.
+    let mut bs = bodies();
+    let (nx, nz) = (sim.world.nx as i64, sim.world.nz as i64);
+    for (at, ok) in [([0, 0, 0], true), ([nx - 1, 0, nz - 1], true), ([nx, 0, 0], false), ([0, -1, 0], false), ([0, 0, nz], false)] {
+        bs.wetted = vec![fv_body::urine::Wetted { at, water: 1, urea: 1 }];
+        bs.bloodied = Vec::new();
+        put(&mut sim, &bs);
+        match take(&mut sim) { Ok(_) => assert!(ok, "urine at {at:?} read"), Err(e) => assert!(!ok && e.contains("urine in cell"), "{at:?}: {e}") }
+        bs.wetted = Vec::new();
+        bs.bloodied = vec![fv_body::bleed::Soaked { at, volatile: 1, mass: 1 }];
+        put(&mut sim, &bs);
+        match take(&mut sim) { Ok(_) => assert!(ok, "blood at {at:?} read"), Err(e) => assert!(!ok && e.contains("blood in cell"), "{at:?}: {e}") }
+        sim.ext.clear();
+    }
 }

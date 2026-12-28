@@ -17,6 +17,32 @@ use wasm_bindgen::prelude::*;
 
 /// The sandbox's own part of a save, in the checkpoint's extension slot.
 const SBX_TAG: u32 = u32::from_le_bytes(*b"SBX1");
+/// How wide a generated valley may be, metres: the page offers 25 to 256 m
+/// (`index.html`'s widths, and `&metres=` for any), and 8 m is the least
+/// that holds a valley (`Sandbox::generated_in`). A save is read only within
+/// it too.
+const VALLEY_METRES: std::ops::RangeInclusive<u32> = 8..=256;
+
+/// Whether a peer's generated world could be a valley the page makes
+/// (`valley::build_in`), from its generator's parameters, corner and size,
+/// before anything is generated: the default parameters but for the season
+/// (`dryness`: −1 for none, or 0 to 1 000 per mille, as `generated_in`
+/// takes it), a square box at most [`VALLEY_METRES`]' widest across (in
+/// whole bricks, at least 4), centred on the river at row 160 as
+/// `build_in` centres it. (Its exact width, seed and season are checked
+/// against the save's own state once that is read.)
+fn page_valley(p: &fv_core::gen::Params, _seed: u64, corner: [i32; 3], bricks: [u64; 3]) -> Result<(), String> {
+    let page = fv_core::gen::Params { dryness: p.dryness, ..fv_core::gen::Params::default() };
+    if *p != page || !(p.dryness == -1 || (0..=1_000).contains(&p.dryness)) { return Err("a peer's generated world with parameters the page doesn't make".into()) }
+    let brick_mm = fv_core::substance::CELL_MM * fv_core::world::B as i64;
+    let most = (*VALLEY_METRES.end() as i64 * 1_000 + brick_mm - 1) / brick_mm;
+    let n = bricks[0] as i64;
+    if bricks[0] != bricks[1] || !(4..=most).contains(&n) { return Err(format!("a peer's generated world of {} × {} bricks, not a valley the page makes (square, 4 to {most})", bricks[0], bricks[1])) }
+    let (cx, cy) = ((page.valley_x / fv_core::world::B as i64) as i32, 160 / fv_core::world::B as i32);
+    if corner[0] as i64 != cx as i64 - n / 2 || corner[1] as i64 != cy as i64 - n / 2 { return Err(format!("a peer's generated world at {corner:?}, not where the page's valley lies")) }
+    Ok(())
+}
+
 /// The version of the sandbox's own state in a save: 3 since rot is saved.
 const SBX_VERSION: u8 = 3;
 
@@ -377,16 +403,37 @@ impl Sandbox {
     }
 
     /// [`Sandbox::load`] with its reason as text (tests, examples).
-    pub fn load_bytes(bytes: &[u8]) -> Result<Sandbox, String> {
+    pub fn load_bytes(bytes: &[u8]) -> Result<Sandbox, String> { Sandbox::load_framed(bytes, false) }
+
+    /// [`Sandbox::load_local`] with its reason as text (tests, examples).
+    pub fn load_bytes_local(bytes: &[u8]) -> Result<Sandbox, String> { Sandbox::load_framed(bytes, true) }
+
+    /// A sandbox save's world; `local`, a file the player chose themselves,
+    /// whose checkpoint may be from before checkpoints held their length
+    /// (`fv_core::checkpoint::upgrade_old`). (Cut short anywhere, a sandbox
+    /// save is refused by its frame, its length and digest, before the
+    /// checkpoint is read: an old checkpoint cut between its sections, which
+    /// would read as whole, can't come here.)
+    fn load_framed(bytes: &[u8], local: bool) -> Result<Sandbox, String> {
         let bytes = unframe(bytes)?;
-        const READS: [&[u8; 4]; 4] = [b"FVRB", b"FVRA", b"FVS8", b"FVS7"];
+        let upgraded = if local { fv_core::checkpoint::upgrade_old(bytes)? } else { std::borrow::Cow::Borrowed(bytes) };
+        let bytes = &upgraded[..];
+        // (FVRC and FVS9, and the versions before, which fv-core refuses
+        // saying why: `local` has made them FVRC or FVS9.)
+        const READS: [&[u8; 4]; 6] = [b"FVRC", b"FVS9", b"FVRB", b"FVRA", b"FVS8", b"FVS7"];
         if bytes.len() < 4 || !READS.iter().any(|m| bytes[..4] == m[..]) { return Err("not a sandbox save".into()) }
         // With rot's substances (a world with flesh can't be read without),
         // in a build that has rot; dropped again below if the world had none.
+        // A generated world only as the page makes one (its parameters,
+        // corner and size, before anything is generated): a peer's, and a
+        // player's own file too, which this page made. A peer's, exactly its
+        // valley once the save's own state is read (below), and the lake
+        // tiles of the widest valley a peer can send at most.
+        let limits = fv_core::checkpoint::Limits { gen_check: Some(page_valley), ..if local { fv_core::checkpoint::Limits::OWN } else { fv_core::checkpoint::Limits::PEER } };
         #[cfg(feature = "rot")]
-        let mut sim = fv_core::checkpoint::import_with(bytes, &fv_rot::subs::local());
+        let mut sim = fv_core::checkpoint::try_import_limited(bytes, &fv_rot::subs::local(), limits)?;
         #[cfg(not(feature = "rot"))]
-        let mut sim = fv_core::checkpoint::import(bytes);
+        let mut sim = fv_core::checkpoint::try_import_limited(bytes, &[], limits)?;
         let own = sim.ext.remove(&SBX_TAG).ok_or("not a sandbox save (no sandbox state in it)")?;
         let mut r = own.as_slice();
         let mut take = |n: usize| -> Result<&[u8], String> { if r.len() < n { return Err("a sandbox save cut short".into()) } let (a, b) = r.split_at(n); r = b; Ok(a) };
@@ -396,7 +443,14 @@ impl Sandbox {
         let u64_ = |b: &[u8]| u64::from_le_bytes(b.try_into().unwrap());
         let valley_args = match take(1)?[0] {
             0 => None,
-            1 => { let m = u32_(take(4)?); let seed = u64_(take(8)?); let dry = u64_(take(8)?) as i64; Some((m, seed, dry)) }
+            1 => {
+                let m = u32_(take(4)?); let seed = u64_(take(8)?); let dry = u64_(take(8)?) as i64;
+                // (As `Sandbox::generated_in` makes them: the valley's width
+                // in metres, and its season, per mille dry, or −1 for none.)
+                if !VALLEY_METRES.contains(&m) { return Err(format!("a sandbox save of a valley {m} m across (this build makes {} to {} m)", VALLEY_METRES.start(), VALLEY_METRES.end())) }
+                if !(-1..=1_000).contains(&dry) { return Err(format!("a sandbox save of a valley {dry} per mille dry")) }
+                Some((m, seed, dry))
+            }
             _ => return Err("a sandbox save with a bad valley flag".into()),
         };
         let (seq, seq_tick, edits) = (u32_(take(4)?), u64_(take(8)?), u64_(take(8)?));
@@ -435,6 +489,17 @@ impl Sandbox {
             (0..n).map(|_| Ok(([u64_(take(8)?) as usize, u64_(take(8)?) as usize, u64_(take(8)?) as usize], u64_(take(8)?) as i64))).collect::<Result<std::collections::BTreeMap<_, _>, String>>()?
         };
         if !r.is_empty() { return Err("trailing bytes in a sandbox save".into()) }
+        // Cells the sandbox's own state names (edits for rot, living cells
+        // handed to it, plantings waiting): each in the world, as the tools
+        // that made them were (`Sandbox::inside`).
+        #[allow(unused_variables)]
+        let inside = |at: [usize; 3]| at[0] < sim.world.nx && at[1] < sim.world.ny && at[2] < sim.world.nz;
+        #[cfg(feature = "rot")]
+        if rot_edits.iter().any(|&at| !inside(at)) { return Err("a sandbox save with an edit for rot outside the world".into()) }
+        #[cfg(all(feature = "plants", feature = "rot"))]
+        if live_last.keys().any(|&at| !inside(at)) { return Err("a sandbox save with living cells for rot outside the world".into()) }
+        #[cfg(feature = "plants")]
+        if planting.iter().any(|&(x, y, _, _)| !inside([x, y, 0])) { return Err("a sandbox save with a planting outside the world".into()) }
         #[cfg(feature = "bodies")]
         let bodies = fv_body::save::take(&mut sim)?;
         #[cfg(feature = "plants")]
@@ -459,10 +524,26 @@ impl Sandbox {
             }
         };
         if !sim.ext.is_empty() { return Err(format!("this build can't read the save's parts {:?}", sim.ext.keys().map(|k| String::from_utf8_lossy(&k.to_le_bytes()).into_owned()).collect::<Vec<_>>())) }
+        // The valley flag on a generated world only, and its valley the one
+        // the page makes for its width, seed and season: the same generator
+        // and box (its drawing is made again from them, and a world of
+        // another box draws out of it). A player's own file from this page
+        // is so too.
+        if valley_args.is_some() != sim.world.gen.is_some() { return Err(format!("a sandbox save {} a valley whose world {} generated", if valley_args.is_some() { "of" } else { "not of" }, if sim.world.gen.is_some() { "is" } else { "isn't" })) }
+        let drawing = match valley_args {
+            Some((m, seed, dry)) => {
+                let (made, v) = crate::valley::build_in(m, seed, dry);
+                let (a, b) = (made.world.gen.as_ref().expect("a valley is generated"), sim.world.gen.as_ref().expect("checked"));
+                let dims = |w: &World| [w.bx, w.by, w.bz];
+                if a.corner != b.corner || dims(&made.world) != dims(&sim.world) { return Err(format!("a sandbox save of a {m} m valley whose box isn't that valley's ({:?} {:?}, not {:?} {:?})", b.corner, dims(&sim.world), a.corner, dims(&made.world))) }
+                if !local && (a.gen.params() != b.gen.params() || a.gen.seed() != b.gen.seed()) { return Err(format!("a sandbox save of a {m} m valley whose generator isn't the page's for it")) }
+                Some(v)
+            }
+            None => None,
+        };
         let mut s = Sandbox::from_sim(sim);
-        if let Some((m, seed, dry)) = valley_args {
+        if let Some(v) = drawing {
             // The valley's drawing, made again (its state is the world's).
-            let (_, v) = crate::valley::build_in(m, seed, dry);
             s.valley = Some(Box::new(v));
             s.valley_args = valley_args;
         }
@@ -758,7 +839,7 @@ impl Sandbox {
     /// moisture), 0 a wet one (40 %: they don't carry a fire); negative,
     /// no dead fuel at all (the valley before seasons).
     pub fn generated_in(metres: u32, seed: u32, dryness: i32) -> Result<Sandbox, JsError> {
-        if !(8..=256).contains(&metres) { return Err(err("the valley is 8–256 m across")) }
+        if !VALLEY_METRES.contains(&metres) { return Err(err("the valley is 8–256 m across")) }
         let (sim, v) = crate::valley::build_in(metres, seed as u64, if dryness < 0 { -1 } else { dryness.min(1_000) as i64 });
         let mut s = Sandbox::from_sim(sim);
         s.valley = Some(Box::new(v));
@@ -776,8 +857,16 @@ impl Sandbox {
 
     /// A world from [`Sandbox::save`]'s bytes: the same world, run on from
     /// here tick for tick as the one it came from. Refuses bytes that aren't
-    /// a sandbox save, or of another version.
+    /// a sandbox save, or of another version, saying why. For a peer's save
+    /// (joining late): a save from before checkpoints held their length is
+    /// refused (see [`Sandbox::load_local`]).
     pub fn load(bytes: &[u8]) -> Result<Sandbox, JsError> { Sandbox::load_bytes(bytes).map_err(|e| err(&e)) }
+
+    /// [`Sandbox::load`] for a file the player chose themselves: a save from
+    /// before checkpoints held their length (an FVRA, FVRB, FVS7 or FVS8
+    /// checkpoint in it) opens too, the same world it always was, read
+    /// through every check of the new reader. Never for a peer's bytes.
+    pub fn load_local(bytes: &[u8]) -> Result<Sandbox, JsError> { Sandbox::load_bytes_local(bytes).map_err(|e| err(&e)) }
 
     /// A digest of everything that shapes the world's future: the engine's
     /// hash and the sandbox's own state (see [`Sandbox::save`]). Equal for a
@@ -872,7 +961,11 @@ impl Sandbox {
             if !self.inside(x, y, z) { continue }
             let bonds = if bonded { Self::block_bonds(i, j, k, d) } else { 0 };
             let fill = fill_of(kind, substance, bonds, um).map_err(err)?;
-            self.edit(Command::Put { x: x as u16, y: y as u16, z: z as u16, fill, t });
+            let command = Command::Put { x: x as u16, y: y as u16, z: z as u16, fill, t };
+            // (A temperature a cell may have: `Command::check`, which every
+            // peer also applies when the tick comes.)
+            command.check(self.sim.world.subs.len()).map_err(|e| err(&e))?;
+            self.edit(command);
             n += 1;
         }}}
         Ok(n)
@@ -881,7 +974,11 @@ impl Sandbox {
     /// Hold a flame to a cell: `joules` this coming tick.
     pub fn heat(&mut self, x: i32, y: i32, z: i32, joules_: i32) -> bool {
         if !self.inside(x, y, z) { return false }
-        self.schedule(Command::Heat { x: x as u16, y: y as u16, z: z as u16, energy: joules(joules_ as i64) });
+        // (A flame's heat, never taken out: `Command::check`, which every
+        // peer also applies when the tick comes.)
+        let command = Command::Heat { x: x as u16, y: y as u16, z: z as u16, energy: joules(joules_ as i64) };
+        if command.check(self.sim.world.subs.len()).is_err() { return false }
+        self.schedule(command);
         true
     }
 
@@ -1413,4 +1510,99 @@ fn hand_over_live(flora: &fv_plants::flora::Flora, rot: &mut fv_rot::Rot, sim: &
     // (`grow_days`): it takes 27 ms in the 50 m valley.
     if !rot.knows_cover() { rot.set_covered(flora.covered_columns(sim)) }
     *last = now;
+}
+
+#[cfg(test)]
+mod review_tests {
+    use super::*;
+
+    /// The v4 review's finding 9, and the peer design (lead, 25 Dec): a
+    /// sandbox save's valley flag only on a generated world, and its world
+    /// the very valley the page makes for its width, seed and season.
+    /// Before, a whole box saved with a valley flag panicked drawing
+    /// (`valley.rs`, "a generated pool"). Refused on the peer path and the
+    /// local one, saying why; the page's own reads on both.
+    #[test]
+    fn a_valley_flag_on_a_world_that_isnt_that_valley_is_refused() {
+        let s = |mut s: Sandbox, args: Option<(u32, u64, i64)>| { s.valley_args = args; s.save_bytes().unwrap() };
+        let whole = s(Sandbox::from_sim(Sim::new(flat(16, 16, 16, 1), Sky::afternoon())), Some((8, 7, 1_000)));
+        let bigger = s(Sandbox::generated_in(32, 7, 1_000).ok().unwrap(), Some((8, 7, 1_000)));
+        let smaller = s(Sandbox::generated_in(8, 7, 1_000).ok().unwrap(), Some((24, 7, 1_000)));
+        let flagless = s(Sandbox::generated_in(8, 7, 1_000).ok().unwrap(), None);
+        let reseeded = s(Sandbox::generated_in(8, 7, 1_000).ok().unwrap(), Some((8, 9, 1_000)));
+        let resized = s(Sandbox::generated_in(8, 7, 1_000).ok().unwrap(), Some((8, 7, 0)));
+        let own = s(Sandbox::generated_in(8, 7, 1_000).ok().unwrap(), Some((8, 7, 1_000)));
+        for (name, b, peer, local) in [
+            ("a whole box flagged a valley", &whole, Some("isn't generated"), Some("isn't generated")),
+            ("a 32 m valley saved as 8 m", &bigger, Some("isn't that valley's"), Some("isn't that valley's")),
+            ("an 8 m valley saved as 24 m", &smaller, Some("isn't that valley's"), Some("isn't that valley's")),
+            ("a valley saved without its flag", &flagless, Some("not of a valley whose world is generated"), Some("not of a valley whose world is generated")),
+            ("a valley saved with another seed", &reseeded, Some("generator isn't the page's"), None),
+            ("a valley saved with another season", &resized, Some("generator isn't the page's"), None),
+            ("the page's own", &own, None, None),
+        ] {
+            for (path, r, says) in [("peer", Sandbox::load_bytes(b), peer), ("local", Sandbox::load_bytes_local(b), local)] {
+                match (r, says) {
+                    (Err(e), Some(says)) => assert!(e.contains(says), "{name}, {path}: {e}"),
+                    (Err(e), None) => panic!("{name}, {path}: refused: {e}"),
+                    (Ok(_), Some(_)) => panic!("{name}, {path}: read"),
+                    (Ok(mut s), None) => { let _ = s.view(); s.step(2); }
+                }
+            }
+        }
+    }
+
+    /// The peer design: what the page's valleys are, before anything is
+    /// generated (`page_valley`): the default generator but for the season,
+    /// a square box of 4 to 320 bricks (256 m), centred on the river.
+    #[test]
+    fn a_peers_generated_world_must_be_one_the_page_makes() {
+        let d = fv_core::gen::Params::default();
+        let (cx, cy) = ((d.valley_x / fv_core::world::B as i64) as i32, 20);
+        let at = |n: i32| [cx - n / 2, cy - n / 2, 3];
+        assert!(page_valley(&d, 7, at(320), [320, 320, 27]).is_ok());
+        assert!(page_valley(&fv_core::gen::Params { dryness: -1, ..d }, 7, at(4), [4, 4, 9]).is_ok());
+        for (p, corner, bricks, says) in [
+            (fv_core::gen::Params { dryness: 1_001, ..d }, at(40), [40, 40, 9], "parameters the page doesn't make"),
+            (fv_core::gen::Params { lake_tile: 16_384, ..d }, at(40), [40, 40, 9], "parameters the page doesn't make"),
+            (fv_core::gen::Params { fall: 21, ..d }, at(40), [40, 40, 9], "parameters the page doesn't make"),
+            (d, at(321), [321, 321, 9], "not a valley the page makes"),
+            (d, at(3), [3, 3, 9], "not a valley the page makes"),
+            (d, at(40), [40, 41, 9], "not a valley the page makes"),
+            (d, [cx, cy, 3], [40, 40, 9], "not where the page's valley lies"),
+        ] {
+            let e = page_valley(&p, 7, corner, bricks).err().unwrap_or_else(|| panic!("{bricks:?} at {corner:?} passed"));
+            assert!(e.contains(says), "{e}");
+        }
+    }
+
+    /// The v4 review's finding 10: a held flame for a tick that isn't one to
+    /// come (NaN, past, not whole, past u64) panicked at `Sim::schedule`'s
+    /// assert: refused, saying why. One to come is queued.
+    #[test]
+    fn a_flame_for_a_tick_that_isnt_to_come_is_refused() {
+        let mut e = crate::Engine::new(5, 32, 32, 40);
+        let _ = e.step();
+        let now = e.sim().world.tick as f64;
+        for t in [f64::NAN, f64::INFINITY, -1.0, now - 1.0, now + 0.5, 1e30] { assert!(e.schedule_heat_bytes(t, 0, 0, 1, 1, 1, 10).unwrap_err().contains("not a tick to come"), "{t}") }
+        assert!(e.schedule_heat_bytes(now + 2.0, 0, 0, 1, 1, 1, -5).unwrap_err().contains("command refused"));
+        e.schedule_heat_bytes(now, 0, 0, 1, 1, 1, 10).unwrap();
+        e.schedule_heat_bytes(now + 2.0, 0, 1, 1, 1, 1, 10).unwrap();
+    }
+}
+
+#[cfg(test)]
+mod engine_peer_tests {
+    /// The peer design for `Engine::import` (peers.ts): its scenes are whole
+    /// boxes, so a peer's generated world or one on levels is refused, and
+    /// its own scene reads.
+    #[test]
+    fn an_engine_peer_sends_only_its_whole_box_scenes() {
+        let mut e = crate::Engine::new(5, 32, 32, 40);
+        let own = loop { let _ = e.step(); if let Ok(b) = fv_core::checkpoint::try_export(e.sim()) { break b } };
+        assert_eq!(crate::Engine::import_bytes(&own).map(|b| b.sim().hash()).ok(), Some(e.sim().hash()));
+        let (sim, _) = crate::valley::build_in(16, 7, 1_000);
+        let why = crate::Engine::import_bytes(&fv_core::checkpoint::export(&sim)).err().expect("refused");
+        assert!(why.contains("not a checkpoint") || why.contains("never generated"), "{why}");
+    }
 }

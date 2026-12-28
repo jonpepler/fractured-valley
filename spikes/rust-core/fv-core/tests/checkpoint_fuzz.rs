@@ -1,0 +1,1236 @@
+//! A corrupt or crafted checkpoint never panics the importer
+//! (`checkpoint::try_import`): a browser peer is handed a save by another,
+//! and in wasm a panic aborts the worker. Valid checkpoints of five kinds
+//! of world are cut short (an error each time) and have bytes flipped,
+//! XOR 0x01, 0x80 and 0xFF (an error or a simulation, never a panic; those
+//! that read, at positions spread evenly and up to a budget per world, are
+//! stepped two ticks, also without a panic); unchanged, each comes back
+//! with the same hash:
+//!
+//! - a small whole box with water and queued commands: every length and
+//!   every byte;
+//! - a small generated world on two levels, nothing resident: every
+//!   length and every byte;
+//! - a generated world with bricks refined round a fire: 600 lengths and
+//!   2 400 positions (its first and last 800 bytes, 800 spread between);
+//! - a generated world mid-split, two windows (`gen_world.rs`'s split
+//!   scene, 12 bricks a side): 120 lengths and 160 positions, as an import
+//!   takes a quarter of a second;
+//! - a box with a piece asleep: every length, and 24 000 positions (its
+//!   first 4 kB, last 8 kB and a stride through the rest).
+//!
+//! A checkpoint holds its own length (FVRC and FVS9), so every one cut
+//! short is refused, even one cut just before an optional section (`RST1`,
+//! `BOD2`, …). So that the readers meet each cut, not only that check, a
+//! cut's declared length is made the cut's; a few plain cuts (17 a world)
+//! keep the whole length, for the header's refusal. A cut so given its
+//! length exactly where an optional section begins is a whole checkpoint
+//! without that section: it may read, and then must step.
+//!
+//! The ignored `every_byte_*` tests sweep every length and every position
+//! of each world, in shards (`FV_FUZZ_SHARD=k/n`: positions k, k + n, …),
+//! nightly (`.github/workflows/slow-tests.yml`; the split world, 4 of its
+//! 256 shards a night, a 64-day turn, in `checkpoint-sweep-split.yml`).
+
+use fv_core::cell::{Cell, BOND_X, BOND_Y, BOND_Z};
+use fv_core::checkpoint;
+use fv_core::gen::{Edits, Generator, Params as GenParams};
+use fv_core::levels::Params;
+use fv_core::rad::Sky;
+use fv_core::scene::{bond_all, natural_bonds};
+use fv_core::sim::{Command, Fill, Scheduled, Sim};
+use fv_core::substance::*;
+use fv_core::units::*;
+use fv_core::world::{World, B};
+use std::panic::{catch_unwind, AssertUnwindSafe};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::Mutex;
+
+/// The split scene's box, bricks a side.
+const SPLIT_N: i32 = 12;
+
+/// A whole 8 × 8 × 8 box: a stone floor, a pool of water on it, warm air,
+/// and commands queued for ticks to come.
+fn small_box() -> Sim {
+    let mut w = World::new(8, 8, 8, 3, celsius(15));
+    let subs = w.subs.clone();
+    let stone = Cell::solid_of(STONE, 1000, 2, celsius(15), &subs);
+    for z in 0..2 { for y in 0..8 { for x in 0..8 { w.set(x, y, z, stone) } } }
+    bond_all(&mut w, natural_bonds);
+    for y in 2..6 { for x in 2..6 { w.set(x, y, 2, Cell::puddle(60, celsius(15), &subs)) } }
+    w.set(4, 4, 5, Cell::air(celsius(70), &subs));
+    let mut sim = Sim::new(w, Sky::afternoon());
+    for _ in 0..3 { sim.step() }
+    let t = sim.world.tick;
+    sim.schedule(Scheduled { tick: t + 2, peer: 1, seq: 0, command: Command::Heat { x: 3, y: 3, z: 2, energy: joules(300) } });
+    sim.schedule(Scheduled { tick: t + 3, peer: 0, seq: 1, command: Command::Put { x: 6, y: 6, z: 2, fill: Fill::Water { um: 20_000 }, t: celsius(15) } });
+    sim.schedule(Scheduled { tick: t + 4, peer: 0, seq: 2, command: Command::Put { x: 1, y: 6, z: 2, fill: Fill::Solid { substance: WOOD, moisture: 120, bonds: 0 }, t: celsius(15) } });
+    sim
+}
+
+/// The generator: small lake tiles, so a flipped parameter costs little
+/// to generate afresh.
+fn gen() -> Generator { Generator::new(7, GenParams { lake_tile: 1_024, tile_margin: 256, ..GenParams::default() }) }
+
+/// A grass cell beside the river (world cells), as `gen_world.rs` finds it.
+fn grass(g: &Generator) -> [i64; 3] {
+    for d in 0..400i64 {
+        let (x, y) = (g.params().valley_x + 30 + d, 160);
+        let z = g.height(x, y) + 1;
+        let key = [x.div_euclid(8) as i32, y.div_euclid(8) as i32, z.div_euclid(8) as i32];
+        let l = ((z.rem_euclid(8) * 8 + y.rem_euclid(8)) * 8 + x.rem_euclid(8)) as usize;
+        if g.brick(key).cell(l).substance == GRASS { return [x, y, z] }
+    }
+    panic!("no grass")
+}
+
+/// A box `n` × `n` bricks round the grass, its full height span, a 4 × 4
+/// grass fire heated for `heat` ticks, on two levels with `p` (the fire's
+/// bricks refined if `refine`)
+/// (`gen_world.rs`'s `valley_with`).
+fn valley(n: i32, heat: u64, refine: bool, p: Params) -> Sim {
+    let g = gen();
+    let f = grass(&g);
+    let (x0, y0) = ((f[0] / 8) as i32 - n / 2, (f[1] / 8) as i32 - n / 2);
+    let (mut lo, mut hi) = (i32::MAX, i32::MIN);
+    for by in y0..y0 + n { for bx in x0..x0 + n { let (a, b) = g.column_span(bx, by); lo = lo.min(a); hi = hi.max(b) } }
+    let corner = [x0, y0, lo];
+    let w = g.pool(Edits::new(), corner, [n as usize, n as usize, (hi - lo + 3) as usize], (g.params().floor_z / 8) as i32);
+    let mut sim = Sim::new(w, Sky::afternoon());
+    let at = [f[0] - corner[0] as i64 * 8, f[1] - corner[1] as i64 * 8, f[2] - corner[2] as i64 * 8].map(|v| v as usize);
+    let (mut fine, mut seq) = (Vec::new(), 0);
+    for t in 0..heat { for dy in 0..4 { for dx in 0..4 {
+        seq += 1;
+        sim.schedule(Scheduled { tick: t, peer: 0, seq, command: Command::Heat { x: (at[0] + dx) as u16, y: (at[1] + dy) as u16, z: at[2] as u16, energy: joules(400) } });
+    }}}
+    for dy in 0..4 { for dx in 0..4 { let k = [((at[0] + dx) / B) as i32, ((at[1] + dy) / B) as i32, (at[2] / B) as i32]; if !fine.contains(&k) { fine.push(k) } } }
+    if !refine { fine.clear() }
+    sim.enable_levels_gen(p, &fine);
+    sim
+}
+
+/// A small generated world on two levels, nothing refined (so no brick
+/// resident and no window: the split world below has those), a tick on,
+/// heat still queued: the save and the level state.
+fn generated() -> Sim {
+    let mut sim = valley(4, 4, false, Params::default());
+    sim.step();
+    sim
+}
+
+/// A generated world on two levels, a tick into a fire on a 2 × 2 brick
+/// box: its bricks round the fire resident, a window's flow and light.
+fn refined() -> Sim {
+    let mut sim = valley(2, 4, true, Params::default());
+    sim.step();
+    sim
+}
+
+/// The split scene of `gen_world.rs` (`split_windows_are_exact_…`): the
+/// fire's windows split; taken once there are two.
+fn split() -> Sim {
+    let mut sim = valley(SPLIT_N, 60, true, Params { split: 99, ..Params::default() });
+    for t in 0..60 {
+        sim.step();
+        let wins = sim.levels.as_ref().unwrap().clusters(&sim.world).len();
+        if wins >= 2 && t >= 5 && !sim.bodies.in_flight() && sim.lights.len() + 1 >= 2 { return sim }
+    }
+    panic!("the fire's windows split")
+}
+
+/// A plank of six stone cells let go leaning on a post, on a stone floor,
+/// until it sleeps (as `falls.rs`'s leaning plank, in a smaller box): its
+/// checkpoint has a sleeping piece (`BOD2`).
+fn sleeping_piece() -> Sim {
+    let mut w = World::new(16, 16, 16, 3, celsius(18));
+    let subs = w.subs.clone();
+    let stone = Cell::solid_of(STONE, 1000, 2, celsius(18), &subs);
+    for z in 0..4 { for y in 0..16 { for x in 0..16 { w.set(x, y, z, stone) } } }
+    for z in 4..14 { w.set(12, 8, z, stone) }
+    let plank: Vec<[usize; 3]> = (4..10).map(|z| [8usize, 8, z]).collect();
+    for q in &plank { w.set(q[0], q[1], q[2], stone) }
+    bond_all(&mut w, natural_bonds);
+    w.get_mut(8, 8, 3).bonds &= !BOND_Z;
+    let mut sim = Sim::new(w, Sky::NIGHT);
+    let mut tally = Default::default();
+    sim.bodies.detach(&mut sim.world, &plank, &mut tally);
+    sim.books.record(&tally);
+    let h = sim.bodies.pieces[0].handle;
+    let b = &mut sim.bodies.physics.bodies[h];
+    let t = b.translation();
+    b.set_position(fv_core::bodies::Pose::from_parts(t, fv_core::bodies::Rotation::from_axis_angle(fv_core::bodies::Vector::Y, 30f32.to_radians())), true);
+    let mut tick = 0;
+    while !(sim.bodies.pieces.iter().any(|p| p.asleep.is_some()) && !sim.bodies.in_flight()) {
+        sim.step();
+        tick += 1;
+        assert!(tick < 1_000, "the plank fell asleep");
+    }
+    sim
+}
+
+fn message(p: &(dyn std::any::Any + Send)) -> String {
+    p.downcast_ref::<String>().cloned().or_else(|| p.downcast_ref::<&str>().map(|s| s.to_string())).unwrap_or_else(|| "?".into())
+}
+
+/// `f(k, items[k])` for every k, on every core: the failures counted (the
+/// first few kept, with their item).
+fn sweep(items: &[usize], f: impl Fn(usize, usize) -> Option<String> + Sync) -> (usize, Vec<String>) {
+    let next = AtomicUsize::new(0);
+    let failed = AtomicUsize::new(0);
+    let firsts = Mutex::new(Vec::new());
+    let threads = std::thread::available_parallelism().map_or(1, |n| n.get()).clamp(1, 16);
+    std::thread::scope(|s| for _ in 0..threads {
+        s.spawn(|| loop {
+            let k = next.fetch_add(1, Ordering::Relaxed);
+            let Some(&i) = items.get(k) else { break };
+            if let Some(why) = f(k, i) {
+                failed.fetch_add(1, Ordering::Relaxed);
+                let mut v = firsts.lock().unwrap();
+                if v.len() < 12 { v.push(format!("{i}: {why}")) }
+            }
+        });
+    });
+    let mut v = firsts.into_inner().unwrap();
+    v.sort();
+    (failed.into_inner(), v)
+}
+
+/// `k` positions spread evenly through `len` bytes.
+fn spread(len: usize, k: usize) -> Vec<usize> { let mut v: Vec<usize> = (0..k).map(|i| i * len / k).collect(); v.dedup(); v }
+
+/// Positions to flip: all of a short checkpoint; of a long one, its first
+/// 4 kB, last 8 kB and an even stride through the middle, 20 000 at least.
+fn positions(len: usize, all: bool) -> Vec<usize> {
+    if all || len <= 24_000 { return (0..len).collect() }
+    let (head, tail) = (4_096, 8_192);
+    let step = ((len - head - tail) / 12_000).max(1);
+    (0..head).chain((head..len - tail).step_by(step)).chain(len - tail..len).collect()
+}
+
+/// The sections a checkpoint may end before (each optional, after the
+/// next piece id).
+const OPTIONAL: [&[u8; 4]; 9] = [b"RST1", b"RSP1", b"BOD2", b"UNH1", b"NEW1", b"AIR1", b"EXT1", b"CFK1", b"LVL1"];
+
+/// `bytes` cut at `n`, its declared length (bytes 4..12) made `n` if
+/// `relength` (and the cut holds it): so a reader meets the cut, where the
+/// header's length check would otherwise refuse it first.
+fn cut(bytes: &[u8], n: usize, relength: bool) -> Vec<u8> {
+    let mut b = bytes[..n].to_vec();
+    if relength && n >= 12 { b[4..12].copy_from_slice(&(n as u64).to_le_bytes()) }
+    b
+}
+
+/// Why `bytes` cut at `n` ([`cut`]) wasn't refused by `import`, if it
+/// wasn't: a panic, or reading. A cut given its own length exactly where an
+/// optional section begins ([`OPTIONAL`]) is a whole checkpoint without it:
+/// that may read (counted in `ends`), and must then step two ticks.
+fn cut_refused(bytes: &[u8], n: usize, relength: bool, ends: &AtomicUsize, import: impl Fn(&[u8]) -> Result<Sim, String>) -> Option<String> {
+    let b = cut(bytes, n, relength);
+    match catch_unwind(AssertUnwindSafe(|| import(&b))) {
+        Err(p) => Some(format!("{}panicked: {}", if relength { "" } else { "a plain cut " }, message(&*p))),
+        Ok(Err(_)) => None,
+        Ok(Ok(mut s)) => {
+            if !(relength && OPTIONAL.iter().any(|t| bytes[n..].starts_with(&t[..]))) { return Some(format!("{}read as a checkpoint", if relength { "" } else { "a plain cut " })) }
+            ends.fetch_add(1, Ordering::Relaxed);
+            catch_unwind(AssertUnwindSafe(|| { s.step(); s.step() })).err().map(|p| format!("whole up to {}, read, then a step panicked: {}", String::from_utf8_lossy(&bytes[n..n + 4]), message(&*p)))
+        }
+    }
+}
+
+/// Cuts `sim`'s checkpoint short (at lengths `cuts`, every one if `None`)
+/// and flips its bytes (at `flips`; else every one with `all`, else
+/// [`positions`]); panics if anything panicked.
+fn fuzz(name: &str, sim: &Sim, all: bool, cuts: Option<Vec<usize>>, flips: Option<Vec<usize>>, step: usize) {
+    let bytes = checkpoint::export(sim);
+    let t0 = std::time::Instant::now();
+    // Unchanged: the same simulation.
+    let back = checkpoint::try_import(&bytes).unwrap_or_else(|e| panic!("{name}: its own checkpoint refused: {e}"));
+    assert_eq!(back.hash(), sim.hash(), "{name}: the same hash through a checkpoint");
+    drop(back);
+
+    // Cut short: an error, never a panic. Each cut's declared length is
+    // made the cut's ([`cut`]), so the readers meet the cut, not only the
+    // header's length check; a few cuts keep the whole checkpoint's
+    // length, which the header refuses.
+    let lens: Vec<usize> = cuts.unwrap_or_else(|| (0..bytes.len()).collect());
+    let ends = AtomicUsize::new(0);
+    let (bad, firsts) = sweep(&lens, |_, n| cut_refused(&bytes, n, true, &ends, checkpoint::try_import));
+    if !firsts.is_empty() { let _ = std::panic::take_hook(); }
+    assert!(firsts.is_empty(), "{name}: {bad} of {} lengths cut short didn't give an error; the first: {firsts:#?}", lens.len());
+    let plain: Vec<usize> = spread(bytes.len(), 16).into_iter().chain([bytes.len() - 1]).collect();
+    let (bad, firsts) = sweep(&plain, |_, n| cut_refused(&bytes, n, false, &ends, checkpoint::try_import));
+    if !firsts.is_empty() { let _ = std::panic::take_hook(); }
+    assert!(firsts.is_empty(), "{name}: {bad} of {} plain cuts didn't give an error; the first: {firsts:#?}", plain.len());
+    let t_cut = t0.elapsed();
+
+    // Flipped bytes: an error or a simulation that steps, never a panic.
+    let at = flips.unwrap_or_else(|| positions(bytes.len(), all));
+    let (oks, errs, stepped) = (AtomicUsize::new(0), AtomicUsize::new(0), AtomicUsize::new(0));
+    let every = (at.len() / step.max(1)).max(1);
+    let (panics, firsts) = sweep(&at, |k, i| {
+        let mut why = None;
+        for m in [0x01u8, 0x80, 0xFF] {
+            let mut b = bytes.clone();
+            b[i] ^= m;
+            let s = match catch_unwind(AssertUnwindSafe(|| checkpoint::try_import(&b))) {
+                Err(p) => { why.get_or_insert(format!("^{m:#04x} import panicked: {}", message(&*p))); continue }
+                Ok(Err(_)) => { errs.fetch_add(1, Ordering::Relaxed); continue }
+                Ok(Ok(s)) => s,
+            };
+            oks.fetch_add(1, Ordering::Relaxed);
+            // (Spread through the positions, not only the first that read.)
+            if k % every != 0 || stepped.fetch_add(1, Ordering::Relaxed) >= step { continue }
+            let mut s = s;
+            if let Err(p) = catch_unwind(AssertUnwindSafe(|| { s.step(); s.step() })) { why.get_or_insert(format!("^{m:#04x} read, then a step panicked: {}", message(&*p))); }
+        }
+        why
+    });
+    let stepped = stepped.into_inner().min(step);
+    eprintln!(
+        "{name}: {} bytes; {} lengths cut short refused ({} of them whole up to an optional section, read and stepped) and {} plain cuts, in {:.1?}; {} positions × 3 flips ({} read, {stepped} of them stepped 2 ticks; {} refused) in {:.1?}; {panics} panicked",
+        bytes.len(), lens.len(), ends.into_inner(), plain.len(), t_cut, at.len(), oks.into_inner(), errs.into_inner(), t0.elapsed() - t_cut,
+    );
+    if panics > 0 { let _ = std::panic::take_hook(); }
+    assert_eq!(panics, 0, "{name}: {panics} of {} flipped positions panicked; the first: {firsts:#?}", at.len());
+}
+
+#[test]
+fn a_corrupt_checkpoint_never_panics_the_importer() {
+    // Panics are caught and counted, not printed one by one.
+    std::panic::set_hook(Box::new(|_| {}));
+    fuzz("a small box", &small_box(), true, None, None, 5_000);
+    let g = generated();
+    assert!(g.levels.is_some() && g.world.gen.is_some(), "a generated world on two levels");
+    fuzz("a generated world", &g, true, None, None, 2_000);
+    // (Some 6 ms an import: 600 lengths and 2 400 positions, its first
+    // and last 800 bytes and 800 spread between.)
+    let r = refined();
+    let n = checkpoint::export(&r).len();
+    fuzz("a generated world, refined", &r, false, Some(spread(n, 600)), Some((0..800).chain(spread(n, 800)).chain(n - 800..n).collect()), 200);
+    // (A quarter of a second an import: 120 lengths and 160 positions,
+    // spread evenly, and the first 40 bytes, its header.)
+    let s = split();
+    assert!(s.lights.len() >= 1, "two windows");
+    let n = checkpoint::export(&s).len();
+    fuzz("a generated world, split", &s, false, Some(spread(n, 120)), Some((0..40).chain(spread(n, 120)).collect()), 8);
+    let p = sleeping_piece();
+    assert!(p.bodies.pieces.iter().any(|p| p.asleep.is_some()));
+    let n = checkpoint::export(&p).len();
+    fuzz("a sleeping piece", &p, false, None, Some(positions(n, false)), 500);
+    // (Every optional section a whole box's checkpoint holds, the sleeping
+    // plank's box with the rest: every length and its sections' bytes.)
+    let e = every_section();
+    let b = checkpoint::export(&e);
+    let from = find(&b, b"BOD2", 0).expect("its pieces");
+    fuzz("every section", &e, false, None, Some((0..4_096).chain(from..b.len()).collect()), 500);
+    // (A sparse pool that isn't generated: its kept bricks and level state.)
+    let q = sparse_plain();
+    let n = checkpoint::export(&q).len();
+    fuzz("a sparse pool, not generated", &q, false, Some(spread(n, 400)), Some(positions(n, false)), 200);
+    let _ = std::panic::take_hook();
+}
+
+/// The sleeping plank's box with every other optional section a whole
+/// box's checkpoint may hold: a stone cell settled with its resting pose
+/// (`RST1`, `RSP1`), a cell nothing holds (`UNH1`), new matter in a cell
+/// the plank lies in (`NEW1`), the outside air a day's weather set
+/// (`AIR1`) and an extension entry (`EXT1`).
+fn every_section() -> Sim {
+    let mut sim = sleeping_piece();
+    let subs = sim.world.subs.clone();
+    sim.world.set(2, 2, 4, Cell::solid_of(STONE, 1000, 2, celsius(18), &subs));
+    sim.bodies.record_settled(&sim.world, vec![[2, 2, 4]]);
+    let pose = [0.25f32, 0.25, 0.45, 0.0, 0.0, 0.0, 1.0].map(f32::to_bits);
+    sim.bodies.settled[0].rest = Some(fv_core::bodies::RestPose { pose, map: vec![([2, 2, 4], [0, 0, 0])] });
+    sim.bodies.unheld.insert([14, 14, 4]);
+    let q = *sim.bodies.sleeping_cells().iter().next().expect("the plank's cells");
+    sim.world.set(q[0], q[1], q[2], Cell::solid_of(STONE, 1000, 2, celsius(18), &subs));
+    sim.bodies.restore_new_matter(&sim.world, &[q]);
+    sim.world.outside_air = Cell::air(celsius(22), &subs);
+    sim.ext.insert(u32::from_le_bytes(*b"TEST"), vec![7; 24]);
+    sim
+}
+
+/// A sparse pool that isn't generated (`levels.rs`'s strips): 8 × 2 × 2
+/// bricks of grass, the first two columns refined, five ticks on.
+fn sparse_plain() -> Sim {
+    let w = World::new(64, 16, 16, 3, celsius(15));
+    let mut sim = Sim::new(w, Sky::NIGHT);
+    let subs = sim.world.subs.clone();
+    let grass = Cell::solid_of(GRASS, 1000, 100, celsius(15), &subs);
+    for y in 0..16 { for x in 0..64 { sim.world.set(x, y, 0, grass) } }
+    sim.books = fv_core::ledger::Books::open(&sim.world);
+    let start: Vec<bool> = sim.world.index.keys.iter().map(|k| k[0] >= 2).collect();
+    sim.enable_levels(Params { sparse: true, ..Params::default() }, &start);
+    for _ in 0..5 { sim.step() }
+    sim
+}
+
+/// Refused cleanly, saying why: not a checkpoint, an old version,
+/// trailing bytes, a box larger than the bytes hold.
+#[test]
+fn bad_checkpoints_are_refused_saying_why() {
+    let sim = small_box();
+    let bytes = checkpoint::export(&sim);
+    let err = |b: &[u8]| checkpoint::try_import(b).err().expect("refused");
+    assert_eq!(err(b""), "not a checkpoint");
+    assert_eq!(err(b"PNG\x89 and more"), "not a checkpoint");
+    let mut old = bytes.clone();
+    old[..4].copy_from_slice(b"FVR9");
+    assert!(err(&old).starts_with("an FVS6 or FVR9 checkpoint"), "{}", err(&old));
+    let mut long = bytes.clone();
+    long.push(0);
+    assert!(err(&long).contains("trailing bytes"), "{}", err(&long));
+    // A box claiming more cells than the bytes hold allocates nothing.
+    let mut huge = bytes.clone();
+    huge[12..20].copy_from_slice(&(1u64 << 16).to_le_bytes());
+    assert!(err(&huge).starts_with("a box of"), "{}", err(&huge));
+    // Cut short anywhere, even just before an optional section: refused.
+    assert!(err(&bytes[..bytes.len() - 1]).starts_with("a checkpoint cut short"), "{}", err(&bytes[..bytes.len() - 1]));
+    assert!(err(&bytes[..8]).starts_with("a checkpoint cut short"), "{}", err(&bytes[..8]));
+    let at = bytes.windows(4).rposition(|w| w == b"NID1").expect("NID1");
+    assert!(err(&bytes[..at]).starts_with("a checkpoint cut short"));
+    // The versions before, which didn't hold their length: refused.
+    for m in [b"FVRB", b"FVRA", b"FVS8", b"FVS7"] {
+        let mut b = bytes.clone();
+        b[..4].copy_from_slice(m);
+        let e = err(&b);
+        assert!(e.starts_with(&format!("an {} checkpoint", String::from_utf8_lossy(m))) && e.contains("FVS9 and FVRC only"), "{e}");
+    }
+    // `import` panics with the same words.
+    let p = catch_unwind(|| checkpoint::import(&old)).err().expect("a panic");
+    assert!(message(&*p).starts_with("an FVS6 or FVR9 checkpoint"));
+}
+
+/// `sim`'s checkpoint with bytes `at..at + len` replaced by `with`, its
+/// declared length made right.
+fn splice(bytes: &[u8], at: usize, len: usize, with: &[u8]) -> Vec<u8> {
+    let mut b = [&bytes[..at], with, &bytes[at + len..]].concat();
+    let n = b.len() as u64;
+    b[4..12].copy_from_slice(&n.to_le_bytes());
+    b
+}
+
+/// Where `pat` first is in `bytes`, from `from`.
+fn find(bytes: &[u8], pat: &[u8], from: usize) -> Option<usize> { bytes[from..].windows(pat.len()).position(|w| w == pat).map(|i| i + from) }
+
+fn words(v: impl IntoIterator<Item = u64>) -> Vec<u8> { v.into_iter().flat_map(|w| w.to_le_bytes()).collect() }
+
+/// A split world's checkpoint with its other windows' flows and lights
+/// taken out, their count made 0 and its length made right, is a
+/// well-formed checkpoint whose levels have more windows than flows: a
+/// step would take a light that isn't there. Refused, saying why.
+#[test]
+fn a_checkpoint_with_fewer_window_flows_than_windows_is_refused() {
+    let s = split();
+    let others = &s.flow.edge.as_ref().unwrap().others;
+    assert!(!others.is_empty() && s.lights.len() == others.len(), "two windows or more");
+    let bytes = checkpoint::export(&s);
+    assert!(checkpoint::try_import(&bytes).is_ok());
+    // The others' count, then the first one's blocks and origin.
+    let o = &others[0];
+    let e = o.edge.as_ref().unwrap();
+    let head = words([others.len() as u64, o.cx as u64, o.cy as u64, o.cz as u64].into_iter().chain(e.origin.map(|v| v as u64)));
+    let at = find(&bytes, &head, 12).expect("the other windows' section");
+    let end = find(&bytes, b"NID1", at).expect("NID1 after them");
+    let b = splice(&bytes, at, end - at, &words([0]));
+    let why = checkpoint::try_import(&b).err().expect("refused");
+    assert!(why.contains("window flows") && why.contains("windows"), "{why}");
+    // Each one's own place: the second window's flow moved a brick along x.
+    let mut moved = bytes.clone();
+    let x = (e.origin[0] + B as i64) as u64;
+    let k = at + 8 + 24;
+    moved[k..k + 8].copy_from_slice(&x.to_le_bytes());
+    match checkpoint::try_import(&moved) {
+        Ok(_) => panic!("a window's flow moved off its window read"),
+        Err(why) => assert!(why.contains("beyond the box") || why.contains("not the"), "{why}"),
+    }
+}
+
+/// A small save claiming more resident bricks than a checkpoint may hold
+/// is refused before a key is read or a brick made (a generated world
+/// makes each from its key).
+#[test]
+fn a_checkpoint_claiming_too_many_resident_bricks_is_refused() {
+    let g = generated();
+    let bytes = checkpoint::export(&g);
+    // (Nothing resident: no window light and no keys, then the generated
+    // flag and the box's corner.)
+    let corner = g.world.gen.as_ref().unwrap().corner;
+    let mut pat = words([0, 0]);
+    pat.push(1);
+    pat.extend(words(corner.map(|v| v as i64 as u64)));
+    let at = find(&bytes, &pat, 12).expect("the resident keys") + 8;
+    for n in [(1u64 << 14) + 1, 1 << 40, u64::MAX] {
+        // As many keys as claimed, in the box and in order, while there's room.
+        let keys = if n < 1 << 20 { words((0..n).flat_map(|i| [i % 4, (i / 4) % 4, i / 16])) } else { Vec::new() };
+        let b = splice(&bytes, at, 8, &[words([n]), keys].concat());
+        let t = std::time::Instant::now();
+        let why = checkpoint::try_import(&b).err().expect("refused");
+        assert!(why.contains("resident bricks, more than a checkpoint may hold"), "{n}: {why}");
+        assert!(t.elapsed() < std::time::Duration::from_secs(2), "refused at once");
+    }
+}
+
+/// A store nearly empty may be very hot (a skin burnt to its last µg of
+/// char, some 500 nJ/K, holding 50 J reads 10^8 K): a checkpoint holding
+/// one reads. A store with no capacity holding more than rounding leaves
+/// (an air cell's surface layer with 2^56 µJ, which the first µg of dew
+/// would turn into a temperature past an i64) is refused.
+#[test]
+fn hot_near_empty_stores_read_and_full_stores_with_no_capacity_are_refused() {
+    let mut w = World::new(8, 8, 8, 3, celsius(15));
+    let subs = w.subs.clone();
+    let mut burnt = Cell::solid_of(GRASS, 1000, 0, celsius(15), &subs);
+    let char_g = (1..1_000_000).find(|&m| { let mut c = burnt; c.solid = [Mass(0), Mass(m), Mass(0)]; c.skin_capacity(&subs).0 >= 400 }).expect("a char mass");
+    burnt.solid = [Mass(0), Mass(char_g), Mass(0)];
+    burnt.set_temperature(celsius(15), &subs);
+    burnt.skin = joules(50);
+    assert!((400..=1_000).contains(&burnt.skin_capacity(&subs).0), "{:?}", burnt.skin_capacity(&subs));
+    assert!(burnt.surface_temperature(&subs).0 > 50_000_000_000, "{:?}", burnt.surface_temperature(&subs));
+    w.set(3, 3, 3, burnt);
+    let sim = Sim::new(w, Sky::afternoon());
+    let back = checkpoint::try_import(&checkpoint::export(&sim)).unwrap_or_else(|e| panic!("a burnt skin refused: {e}"));
+    assert_eq!(back.hash(), sim.hash());
+
+    let mut w = World::new(8, 8, 8, 3, celsius(15));
+    let mut air = Cell::air(celsius(15), &w.subs);
+    assert_eq!(air.skin_capacity(&w.subs).0, 0);
+    air.skin = Energy(1 << 56);
+    w.set(3, 3, 3, air);
+    let why = checkpoint::try_import(&checkpoint::export(&Sim::new(w, Sky::afternoon()))).err().expect("refused");
+    assert!(why.contains("temperature out of bounds"), "{why}");
+}
+
+/// The box's sides carry the wind as it is, beyond the most the flow gives
+/// a face inside ([`fv_core::flow::MAX_SPEED`]), and a window's new
+/// blocks start from them (`Levels::update_window`): a window's flow
+/// may hold a velocity up to the strongest wind
+/// ([`fv_core::flow::MAX_WIND`]). (A step leaves none beyond `MAX_SPEED`:
+/// it closes the box's side faces and clamps the rest, and a checkpoint is
+/// taken between ticks. So the face is set here, at a refined window's box
+/// edge, to 20 m/s: it reads and steps. Past the strongest wind: refused.)
+#[test]
+fn a_window_flow_as_fast_as_the_strongest_wind_reads() {
+    let sim = refined();
+    let bytes = checkpoint::export(&sim);
+    let (f, e) = (&sim.flow, sim.flow.edge.as_ref().unwrap());
+    assert!(e.domain[1], "the window at the box's +x side");
+    let head = words([f.cx as u64, f.cy as u64, f.cz as u64].into_iter().chain(e.origin.map(|v| v as u64)));
+    let at = find(&bytes, &head, 12).expect("the window's flow") + 48 + 6 + if e.core.is_some() { 48 } else { 0 };
+    // Block (cx − 1, 0, 0)'s + face along x: the box's side.
+    let k = at + (f.cx - 1) * 3 * 8;
+    assert_eq!(i64::from_le_bytes(bytes[k..k + 8].try_into().unwrap()), f.vel[f.cx - 1][0] as i64);
+    for (v, reads) in [(20_000i64, true), (-fv_core::flow::MAX_WIND, true), (fv_core::flow::MAX_WIND + 1, false)] {
+        let mut b = bytes.clone();
+        b[k..k + 8].copy_from_slice(&v.to_le_bytes());
+        match checkpoint::try_import(&b) {
+            Ok(mut s) if reads => { assert_eq!(s.flow.vel[f.cx - 1][0] as i64, v); s.step(); s.step() }
+            Err(why) if !reads => assert!(why.contains("a flow velocity"), "{why}"),
+            r => panic!("{v} mm/s: {:?}", r.map(|_| "read")),
+        }
+    }
+}
+
+/// Moisture a command or a scene may give (a `Put`'s u16 per mille of the
+/// heaviest solid, a valley's grass at any per mille) more than the pores
+/// hold, which stays until it evaporates: a checkpoint holding it reads.
+#[test]
+fn the_wettest_cells_a_command_or_scene_makes_read() {
+    for sub in [STONE, IRON] {
+        let mut sim = small_box();
+        let t = sim.world.tick;
+        sim.schedule(Scheduled { tick: t, peer: 0, seq: 9, command: Command::Put { x: 4, y: 4, z: 1, fill: Fill::Solid { substance: sub, moisture: u16::MAX, bonds: BOND_X | BOND_Y | BOND_Z }, t: celsius(15) } });
+        sim.step();
+        assert!(sim.world.get(4, 4, 1).water.0 > 100_000_000_000, "{sub}: {:?}", sim.world.get(4, 4, 1).water);
+        let back = checkpoint::try_import(&checkpoint::export(&sim)).unwrap_or_else(|e| panic!("{sub}: refused: {e}"));
+        assert_eq!(back.hash(), sim.hash());
+    }
+    let v = fv_core::scene::valley(7, 24, 24, i32::MAX as i64);
+    let sim = Sim::new(v.world, Sky::afternoon());
+    let back = checkpoint::try_import(&checkpoint::export(&sim)).unwrap_or_else(|e| panic!("the wettest valley refused: {e}"));
+    assert_eq!(back.hash(), sim.hash());
+}
+
+/// A sleeping piece whose rotation is no rotation (a zero quaternion, or
+/// one far from unit length), or of no mass or less: refused.
+#[test]
+fn a_sleeping_piece_without_a_rotation_or_a_mass_is_refused() {
+    let bytes = checkpoint::export(&sleeping_piece());
+    // (After BOD2: the next id, the count, then the first piece's pose:
+    // translation, rotation x, y, z, w, mass, start z, each an f32 in a word.)
+    let at = bytes.windows(4).rposition(|w| w == b"BOD2").expect("BOD2") + 4 + 16;
+    let with = |k: usize, v: &[f32]| { let mut b = bytes.clone(); for (j, x) in v.iter().enumerate() { b[at + 8 * (k + j)..at + 8 * (k + j + 1)].copy_from_slice(&(x.to_bits() as u64).to_le_bytes()) } b };
+    assert!(checkpoint::try_import(&with(0, &[])).is_ok());
+    for (k, v, says) in [(3, &[0.0f32, 0.0, 0.0, 0.0][..], "rotation"), (3, &[0.0, 0.0, 0.0, 2.0], "rotation"), (7, &[0.0], "mass"), (7, &[-1.0], "mass")] {
+        let why = checkpoint::try_import(&with(k, v)).err().unwrap_or_else(|| panic!("{v:?} at {k} read"));
+        assert!(why.contains(says), "{why}");
+    }
+}
+
+/// The shard of positions this run takes, `FV_FUZZ_SHARD=k/n` (positions
+/// k, k + n, …; lengths too): all of them without it.
+fn shard() -> (usize, usize) {
+    let Ok(v) = std::env::var("FV_FUZZ_SHARD") else { return (0, 1) };
+    let (k, n) = v.split_once('/').expect("FV_FUZZ_SHARD=k/n");
+    let (k, n): (usize, usize) = (k.parse().expect("k"), n.parse().expect("n"));
+    assert!(k < n, "FV_FUZZ_SHARD: k < n");
+    (k, n)
+}
+
+/// Every length and every position (all three flips) of `sim`'s
+/// checkpoint in this run's [`shard`], every one that reads stepped two
+/// ticks.
+fn every_byte(name: &str, sim: &Sim) {
+    let (k, n) = shard();
+    let len = checkpoint::export(sim).len();
+    let mine: Vec<usize> = (k..len).step_by(n).collect();
+    std::panic::set_hook(Box::new(|_| {}));
+    fuzz(&format!("{name}, shard {k}/{n}"), sim, false, Some(mine.clone()), Some(mine), usize::MAX);
+    let _ = std::panic::take_hook();
+}
+
+/// A puddle in the small box holding absurd heat in its water's store is
+/// refused, or steps without a panic: as it boils away the store's
+/// temperature rises (water takes less heat as vapour than it held), and
+/// once overflowed it (bytes 22 496 and 24 496 XOR 0x01, the top byte of
+/// the store of the puddle's cells (3, 3, 2) and (3, 5, 2): 72 GJ), or the
+/// heat flow beside it (2^51 µJ and up, 900 000 K) in its first step.
+#[test]
+fn a_puddle_holding_absurd_heat_is_refused_or_steps() {
+    let base = small_box();
+    let bytes = checkpoint::export(&base);
+    let step = |b: &[u8]| -> Result<String, String> {
+        match catch_unwind(AssertUnwindSafe(|| checkpoint::try_import(b))) {
+            Err(p) => Err(format!("import panicked: {}", message(&*p))),
+            Ok(Err(e)) => Ok(format!("refused: {e}")),
+            Ok(Ok(mut s)) => catch_unwind(AssertUnwindSafe(|| { s.step(); s.step() })).map(|_| "read and stepped".into()).map_err(|p| format!("a step panicked: {}", message(&*p))),
+        }
+    };
+    // The flips the sweep found.
+    for i in [22_496usize, 24_496] {
+        let mut b = bytes.clone();
+        b[i] ^= 0x01;
+        let r = step(&b).unwrap_or_else(|e| panic!("byte {i} ^0x01: {e}"));
+        eprintln!("byte {i} ^0x01: {r}");
+    }
+    // And the store itself, at each power of two from 2^40 µJ to 2^62, in
+    // each of the two cells (so the case holds if the layout moves).
+    for at in [[3usize, 3, 2], [3, 5, 2]] {
+        let c = base.world.get(at[0], at[1], at[2]);
+        assert!(c.water.0 > 0 && c.solid.iter().all(|m| m.0 == 0), "{at:?}: a puddle");
+        for k in 40..=62 {
+            let mut s = checkpoint::try_import(&bytes).unwrap();
+            let mut c = *s.world.get(at[0], at[1], at[2]);
+            c.solid_energy = Energy(c.solid_energy.0 | 1 << k);
+            s.world.set(at[0], at[1], at[2], c);
+            let r = step(&checkpoint::export(&s)).unwrap_or_else(|e| panic!("{at:?} with 2^{k} µJ: {e}"));
+            if k % 4 == 0 { eprintln!("{at:?} with 2^{k} µJ: {r}") }
+        }
+    }
+}
+
+/// Where section `tag` begins in a checkpoint of a generated world on
+/// levels, and its entries' count: the one whose entries end where the
+/// next of `CLF1`, `CNB1`, `CBF1` or `LVL1` begins (cells may hold the
+/// same four bytes by chance).
+fn section(bytes: &[u8], tag: &[u8; 4], entry: usize) -> Option<(usize, u64)> {
+    let mut from = 0;
+    while let Some(p) = find(bytes, tag, from) {
+        from = p + 1;
+        let Some(n) = bytes.get(p + 4..p + 12).map(|w| u64::from_le_bytes(w.try_into().unwrap())) else { continue };
+        let end = (n as usize).checked_mul(entry).and_then(|v| v.checked_add(p + 12));
+        if end.and_then(|e| bytes.get(e..e + 4)).is_some_and(|t| [&b"CLF1"[..], b"CNB1", b"CBF1", b"LVL1"].contains(&t)) { return Some((p, n)) }
+    }
+    None
+}
+
+/// A generated world on two levels with leaves sheltering its coarse wind
+/// (`CLF1`) and refined ground noted as holding what it no longer does
+/// (`CNB1`): the refined valley's fire, run on until both hold entries.
+fn leafy_and_noted() -> (Sim, Vec<u8>) {
+    let mut sim = valley(2, 4, true, Params::default());
+    for _ in 0..80 {
+        sim.step();
+        let b = checkpoint::export(&sim);
+        let leaves = section(&b, b"CLF1", fv_core::levels::LEAF_BLOCK_BYTES).map_or(0, |s| s.1);
+        let noted = section(&b, b"CNB1", fv_core::levels::NOTED_BYTES).map_or(0, |s| s.1);
+        if leaves > 0 && noted > 0 { return (sim, b) }
+    }
+    panic!("no leaves and noted ground in 80 ticks")
+}
+
+/// The leaves (`CLF1`) and the noted ground (`CNB1`) a generated world's
+/// checkpoint holds (main 93ffd07) read back exactly: the same hash, the
+/// same checkpoint again, and the same three ticks on as the world saved.
+#[test]
+fn leaves_and_noted_ground_read_back_exactly() {
+    let (mut sim, bytes) = leafy_and_noted();
+    let mut back = checkpoint::try_import(&bytes).unwrap_or_else(|e| panic!("refused: {e}"));
+    assert_eq!(back.hash(), sim.hash(), "the same world");
+    assert_eq!(checkpoint::export(&back), bytes, "the same checkpoint again");
+    for _ in 0..3 { sim.step(); back.step() }
+    assert_eq!(back.hash(), sim.hash(), "three ticks on");
+}
+
+/// `CLF1` and `CNB1` cut short, with any byte flipped, or with counts and
+/// entries past what the levels hold: refused, saying why, never a panic
+/// (and those that read step two ticks).
+#[test]
+fn leaves_and_noted_ground_out_of_bounds_are_refused() {
+    let (sim, bytes) = leafy_and_noted();
+    let bricks = sim.levels.as_ref().unwrap().brick_order().len();
+    let try_ = |b: &[u8]| -> Result<Result<(), String>, String> {
+        match catch_unwind(AssertUnwindSafe(|| checkpoint::try_import(b))) {
+            Err(p) => Err(format!("import panicked: {}", message(&*p))),
+            Ok(Err(e)) => Ok(Err(e)),
+            Ok(Ok(mut s)) => catch_unwind(AssertUnwindSafe(|| { s.step(); s.step() })).map(|_| Ok(())).map_err(|p| format!("a step panicked: {}", message(&*p))),
+        }
+    };
+    let refused = |b: &[u8], what: &str, says: &str| match try_(b) {
+        Ok(Err(e)) => assert!(e.contains(says), "{what}: {e}"),
+        Ok(Ok(())) => panic!("{what}: read"),
+        Err(e) => panic!("{what}: {e}"),
+    };
+    std::panic::set_hook(Box::new(|_| {}));
+    for (tag, entry) in [(b"CLF1", fv_core::levels::LEAF_BLOCK_BYTES), (b"CNB1", fv_core::levels::NOTED_BYTES)] {
+        let tag: &[u8; 4] = tag;
+        let name = String::from_utf8_lossy(tag).into_owned();
+        let (p, n) = section(&bytes, tag, entry).unwrap();
+        let end = p + 12 + n as usize * entry;
+        // Cut anywhere in it (its length made the cut's): refused.
+        for at in p + 1..end { match try_(&cut(&bytes, at, true)) { Err(e) => panic!("{name} cut at {at}: {e}"), Ok(Ok(())) => panic!("{name} cut at {at}: read"), Ok(Err(_)) => {} } }
+        // Each byte flipped three ways: an error or a world that steps.
+        let mut read = 0;
+        for at in p..end { for m in [0x01u8, 0x80, 0xFF] { let mut b = bytes.clone(); b[at] ^= m; match try_(&b) { Err(e) => panic!("{name} byte {at} ^{m:#04x}: {e}"), Ok(Ok(())) => read += 1, Ok(Err(_)) => {} } } }
+        eprintln!("{name}: {n} entries, {} bytes; {read} of {} flips read and stepped", end - p, 3 * (end - p));
+        // Counts past the bytes, and past the levels with the bytes there.
+        for c in [u64::MAX, 1 << 40, n + 1] { refused(&splice(&bytes, p + 4, 8, &c.to_le_bytes()), &format!("{name} count {c}"), "") }
+        // (One more than the level bricks, or their coarse cells, hold.)
+        let most = if &tag[..] == b"CLF1" { bricks } else { bricks * fv_core::levels::CC };
+        let extra = most + 1 - n as usize;
+        let mut b = splice(&bytes, end, 0, &vec![0u8; extra * entry]);
+        b[p + 4..p + 12].copy_from_slice(&(n + extra as u64).to_le_bytes());
+        refused(&b, &format!("{name} count {} with its bytes", n + extra as u64), "for");
+        // An entry for no level brick or cell, and two out of order.
+        refused(&splice(&bytes, p + 12, 4, &u32::MAX.to_le_bytes()), &format!("{name} entry {}", u32::MAX), "of");
+        if n >= 2 {
+            let first = bytes[p + 12..p + 16].to_vec();
+            refused(&splice(&bytes, p + 12 + entry, 4, &first), &format!("{name} the first entry twice"), "out of order");
+        }
+    }
+    // The noted ground's own values: flags past 1, room and drag past what
+    // any cell makes, background air past a coarse cell's bounds.
+    let (p, _) = section(&bytes, b"CNB1", fv_core::levels::NOTED_BYTES).unwrap();
+    let e0 = p + 12;
+    let field = |i: usize| e0 + 4 + i * 8;
+    let nf = (fv_core::levels::NOTED_BYTES - 4) / 8 - 7;
+    for (i, v, what) in [(nf + 1, 2u64, "flag"), (nf + 3, 7, "flag"), (nf, u64::MAX, "room"), (nf, 1 << 40, "room"), (nf + 2, 1 << 40, "drag"), (nf + 2, u64::MAX, "drag"), (0, i64::MAX as u64, "air"), (nf - 1, i64::MIN as u64, "air")] {
+        refused(&splice(&bytes, field(i), 8, &v.to_le_bytes()), &format!("CNB1 {what} {v:#x}"), "");
+    }
+    let _ = std::panic::take_hook();
+}
+
+/// Every section tag the checkpoint writer emits has a checked reader (read
+/// with `next_is`, as `try_import` reads them all) and is in a checkpoint
+/// the fuzz sweep above (`a_corrupt_checkpoint_never_panics_the_importer`)
+/// or this file's section cases cut and flip. A new section fails this
+/// until its reader and a fuzz case come with it (CLAUDE.md).
+#[test]
+fn section_tags_have_checked_readers() {
+    let src = include_str!("../src/checkpoint.rs");
+    let tags = |pat: &str| -> std::collections::BTreeSet<String> {
+        src.match_indices(pat).filter_map(|(i, _)| src.get(i + pat.len()..i + pat.len() + 4)).filter(|t| t.bytes().all(|c| c.is_ascii_uppercase() || c.is_ascii_digit())).map(str::to_string).collect()
+    };
+    let written = tags("extend_from_slice(b\"");
+    let read = tags("next_is(b\"");
+    assert!(written.len() >= 13, "the writer's tags: {written:?}");
+    let unread: Vec<_> = written.difference(&read).collect();
+    assert!(unread.is_empty(), "section tags written with no checked reader: {unread:?}");
+    // In the checkpoints the sweep and the section cases take apart.
+    let worlds: Vec<Vec<u8>> = [small_box(), generated(), refined(), sleeping_piece(), sparse_plain(), every_section(), leafy_and_noted().0].iter().map(checkpoint::export).collect();
+    let uncovered: Vec<_> = written.iter().filter(|t| !worlds.iter().any(|b| find(b, t.as_bytes(), 0).is_some())).collect();
+    assert!(uncovered.is_empty(), "section tags no fuzz case's checkpoint holds: {uncovered:?}");
+}
+
+#[test]
+#[ignore = "nightly: every byte (slow-tests.yml)"]
+fn every_byte_of_a_small_box() { every_byte("a small box", &small_box()) }
+
+#[test]
+#[ignore = "nightly: every byte (slow-tests.yml)"]
+fn every_byte_of_a_generated_world() { every_byte("a generated world", &generated()) }
+
+#[test]
+#[ignore = "nightly: every byte (slow-tests.yml)"]
+fn every_byte_of_a_refined_world() { every_byte("a generated world, refined", &refined()) }
+
+#[test]
+#[ignore = "nightly: every byte (slow-tests.yml)"]
+fn every_byte_of_a_split_world() { every_byte("a generated world, split", &split()) }
+
+#[test]
+#[ignore = "nightly: every byte (slow-tests.yml)"]
+fn every_byte_of_a_sleeping_piece() { every_byte("a sleeping piece", &sleeping_piece()) }
+
+// ─── The v3 review's findings (25 Dec): each refused, saying why, where
+// a real checkpoint never goes; and what a real one holds still reads.
+
+/// A copy of `sim`, through its checkpoint.
+fn copy(sim: &Sim) -> Sim { checkpoint::import(&checkpoint::export(sim)) }
+
+/// `sim`'s checkpoint refused, saying `says`, in under two seconds.
+fn refused(sim: &Sim, says: &str) {
+    let t = std::time::Instant::now();
+    let why = match catch_unwind(AssertUnwindSafe(|| checkpoint::try_import(&checkpoint::export(sim)))) {
+        Err(p) => panic!("import panicked: {}", message(&*p)),
+        Ok(Ok(_)) => panic!("read (wanted refused: {says})"),
+        Ok(Err(e)) => e,
+    };
+    assert!(why.contains(says), "{why} (wanted {says})");
+    assert!(t.elapsed() < std::time::Duration::from_secs(2), "refused at once, not in {:?}", t.elapsed());
+}
+
+/// `sim`'s checkpoint read back with its hash, then stepped `n` ticks.
+fn reads(sim: &Sim, n: usize) {
+    let mut back = checkpoint::try_import(&checkpoint::export(sim)).unwrap_or_else(|e| panic!("refused: {e}"));
+    assert_eq!(back.hash(), sim.hash());
+    for _ in 0..n { back.step() }
+}
+
+/// A small box with a lone stone cell settled (RST1) and a resting pose
+/// (RSP1) `rest`.
+fn settled_with(rest: Option<fv_core::bodies::RestPose>) -> Sim {
+    let mut s = small_box();
+    s.queue.clear();
+    let subs = s.world.subs.clone();
+    s.world.set(4, 4, 6, Cell::solid_of(STONE, 1000, 2, celsius(15), &subs));
+    s.bodies.record_settled(&s.world, vec![[4, 4, 6]]);
+    s.bodies.settled[0].rest = rest;
+    s
+}
+
+/// Finding 1: a settled piece's resting pose (RSP1) of no cells (which
+/// panicked rebuilding its body), of cells not its own, offsets far
+/// outside any box, or a rotation that isn't one: refused. One as
+/// `Bodies::settle` records it reads.
+#[test]
+fn review_a_resting_pose_of_no_cells_or_no_rotation_is_refused() {
+    let pose = |q: [f32; 4]| [0.45f32, 0.45, 0.65, q[0], q[1], q[2], q[3]].map(f32::to_bits);
+    let unit = pose([0.0, 0.0, 0.0, 1.0]);
+    reads(&settled_with(Some(fv_core::bodies::RestPose { pose: unit, map: vec![([4, 4, 6], [0, 0, 0])] })), 3);
+    // (An offset below zero, as a sleeping piece's may be: reads and steps.)
+    reads(&settled_with(Some(fv_core::bodies::RestPose { pose: unit, map: vec![([4, 4, 6], [-1, -1, -1])] })), 30);
+    refused(&settled_with(Some(fv_core::bodies::RestPose { pose: unit, map: vec![] })), "resting cells aren't its cells");
+    refused(&settled_with(Some(fv_core::bodies::RestPose { pose: unit, map: vec![([4, 4, 5], [0, 0, 0])] })), "resting cells aren't its cells");
+    refused(&settled_with(Some(fv_core::bodies::RestPose { pose: unit, map: vec![([4, 4, 6], [1 << 20, 0, 0])] })), "far outside any box");
+    refused(&settled_with(Some(fv_core::bodies::RestPose { pose: pose([0.0; 4]), map: vec![([4, 4, 6], [0, 0, 0])] })), "isn't a rotation");
+    refused(&settled_with(Some(fv_core::bodies::RestPose { pose: pose([0.0, 0.0, 0.0, 2.0]), map: vec![([4, 4, 6], [0, 0, 0])] })), "isn't a rotation");
+}
+
+/// Finding 2: a queued held flame that takes heat out (no caller makes
+/// one), which ran a cell's store below zero or past an i64: refused in a
+/// checkpoint by the check every command meets when its tick comes.
+#[test]
+fn review_a_queued_command_taking_heat_out_is_refused() {
+    let mut s = small_box();
+    let t = s.world.tick;
+    s.schedule(Scheduled { tick: t, peer: 0, seq: 9, command: Command::Heat { x: 3, y: 3, z: 5, energy: Energy(-1) } });
+    refused(&s, "a queued command out of bounds: a held flame of -1");
+    let mut s = small_box();
+    s.schedule(Scheduled { tick: t, peer: 0, seq: 9, command: Command::Put { x: 3, y: 3, z: 5, fill: Fill::Air, t: Temperature(-5) } });
+    refused(&s, "a queued command out of bounds");
+}
+
+/// Ask A: the same check on live commands, when their tick comes, on every
+/// peer alike. Two worlds given the same commands, a bad one among good
+/// ones (heat taken out, and heat into one cell past what a cell holds,
+/// counted in the order they are applied): both refuse the same, never
+/// panic, and stay equal to each other, and to a world never sent them.
+#[test]
+fn review_two_peers_refuse_the_same_bad_live_commands_and_stay_equal() {
+    let (mut a, mut b, mut c) = (small_box(), small_box(), small_box());
+    let t = a.world.tick;
+    let good = |seq| Scheduled { tick: t, peer: 0, seq, command: Command::Heat { x: 3, y: 3, z: 2, energy: joules(200) } };
+    let mut bad = vec![Scheduled { tick: t, peer: 1, seq: 0, command: Command::Heat { x: 3, y: 3, z: 5, energy: Energy(-(1 << 56)) } }];
+    // (200 flames of 2^56 µJ on one air cell: the first is let in, the rest
+    // past what a cell holds. Before, 128 of these overflowed the store.)
+    bad.extend((0..200).map(|i| Scheduled { tick: t, peer: 2, seq: i, command: Command::Heat { x: 5, y: 5, z: 6, energy: Energy(1 << 56) } }));
+    bad.push(Scheduled { tick: t, peer: 3, seq: 0, command: Command::Gas { x: 3, y: 3, z: 5, mass: Mass(-1) } });
+    for s in [&mut a, &mut b] { s.schedule(good(10)); for x in &bad { s.schedule(*x) } s.schedule(good(11)) }
+    c.schedule(good(10));
+    c.schedule(good(11));
+    c.schedule(bad[1]);
+    for s in [&mut a, &mut b, &mut c] { catch_unwind(AssertUnwindSafe(|| { s.step(); s.step() })).unwrap_or_else(|p| panic!("a step panicked: {}", message(&*p))) }
+    assert_eq!(a.hash(), b.hash(), "both peers alike");
+    assert_eq!(a.hash(), c.hash(), "as if the refused were never sent");
+    assert_eq!(a.refused.len(), 201, "{:?}", a.refused.iter().map(|r| &r.1).collect::<Vec<_>>());
+    assert_eq!(a.refused.iter().map(|r| (r.0, r.1.clone())).collect::<Vec<_>>(), b.refused.iter().map(|r| (r.0, r.1.clone())).collect::<Vec<_>>());
+    assert!(a.refused.iter().any(|r| r.1.contains("held flame of -")) && a.refused.iter().any(|r| r.1.contains("past what a cell may hold")) && a.refused.iter().any(|r| r.1.contains("gas of -1")));
+    assert_eq!((a.energy_gap(), a.mass_gap()), (0, 0));
+    assert!(a.first_impossible().is_none());
+}
+
+/// Findings 4 and 5: a level buffer or a sparse pool's ring wider than
+/// anything sets (each brick walked (2r + 1)³ bricks round): refused. The
+/// widest set reads: 99 in a pool that isn't generated (`levels.rs`'s
+/// every-brick-resident test), 3 in a generated world (the v4 review: its
+/// scenes use 1 or 2, and ring 12 asked for 2.1 GB at the first regrid).
+#[test]
+fn review_a_level_buffer_or_ring_wider_than_any_set_is_refused() {
+    for (world, cases) in [
+        (sparse_plain(), vec![(99, 1, None), (1, 99, None), (100, 1, Some("a level buffer of 100")), (i32::MAX, 1, Some("a level buffer of")), (-1, 1, Some("a level buffer of -1")), (1, 100, Some("ring of 100")), (1, i32::MAX, Some("ring of"))]),
+        (refined(), vec![(3, 1, None), (1, 3, None), (4, 1, Some("buffer of 4")), (1, 4, Some("ring of 4")), (100, 1, Some("a level buffer of 100")), (-1, 1, Some("a level buffer of -1")), (1, 100, Some("ring of 100")), (1, i32::MAX, Some("ring of"))]),
+    ] {
+        for (buffer, ring, says) in cases {
+            let mut s = copy(&world);
+            let lv = s.levels.as_mut().unwrap();
+            (lv.p.buffer, lv.p.ring) = (buffer, ring);
+            match says { None => reads(&s, 0), Some(says) => refused(&s, says) }
+        }
+    }
+}
+
+/// Finding 6: a settled record spanning far more than its cells can (a
+/// piece is joined face to face, so k cells span at most k − 1, and settle
+/// at most a face aside), whose digest walked the box every few ticks:
+/// refused, as are records out of order or of no cells, and records whose
+/// surroundings together span more than 2^20 (`MAX_SETTLED_WALK`) cells.
+#[test]
+fn review_a_settled_record_spanning_the_box_is_refused() {
+    let mut s = small_box();
+    s.queue.clear();
+    s.bodies.settled.push(fv_core::bodies::Settled { cells: vec![[0, 0, 2], [6, 6, 2]], around: 0, rest: None });
+    reads(&s, 0); // (2 cells may span 2·2 + 2 = 6 across, 7 cells; 8 is past it.)
+    let mut s = small_box();
+    s.bodies.settled.push(fv_core::bodies::Settled { cells: vec![[0, 0, 2], [7, 0, 2]], around: 0, rest: None });
+    refused(&s, "a settled piece of 2 cells across 8 × 1 cells");
+    let mut s = small_box();
+    s.bodies.settled.push(fv_core::bodies::Settled { cells: vec![[1, 0, 2], [0, 0, 2]], around: 0, rest: None });
+    refused(&s, "out of order");
+    let mut s = small_box();
+    s.bodies.settled.push(fv_core::bodies::Settled { cells: vec![], around: 0, rest: None });
+    refused(&s, "of no cells");
+    // (A tall box: each 2-cell record, a cell and one dropped to the
+    // floor, walks 4 × 3 × 1 026 cells; 86 of them, past 2^20.)
+    for (n, ok) in [(85, true), (86, false)] {
+        let mut w = World::new(8, 8, 1_024, 3, celsius(15));
+        let stone = Cell::solid_of(STONE, 1000, 2, celsius(15), &w.subs.clone());
+        for y in 0..8 { for x in 0..8 { w.set(x, y, 0, stone) } }
+        let mut s = Sim::new(w, Sky::NIGHT);
+        for i in 0..n { s.bodies.settled.push(fv_core::bodies::Settled { cells: vec![[i % 7, 0, 0], [i % 7 + 1, 0, 1_023]], around: 0, rest: None }) }
+        if ok { reads(&s, 0) } else { refused(&s, "surroundings span") }
+    }
+}
+
+/// Finding 7: one edited at the four corners of the page's widest valley
+/// (256 m) reads, and touches four lake tiles at most, within what an edit
+/// log may make the generator fill (`gen::MAX_LAKE_SAMPLES`).
+#[test]
+fn review_an_edit_log_over_many_lake_tiles_is_refused() {
+    use fv_core::gen::{Coarse, Save};
+    let p = GenParams::default();
+    let g = Generator::new(7, p);
+    let subs = g.subs.clone();
+    let save = |e: &Edits| Save::export_parts(&g, e, &Coarse::new(8));
+    // The 256 m valley's box (`fv-wasm` `valley::build_in`): 2 560 cells
+    // across, centred on the river at row 160; edited at its corners.
+    let (cx, cy, half) = (p.valley_x, 160i64, 1_280i64);
+    let mut e = Edits::new();
+    for (x, y) in [(cx - half, cy - half), (cx + half - 1, cy - half), (cx - half, cy + half - 1), (cx + half - 1, cy + half - 1)] {
+        e.set(&g, x, y, g.height(x, y) + 3, Cell::air(celsius(20), &subs));
+    }
+    let tiles: std::collections::BTreeSet<(i64, i64)> = [cx - half - 8, cx + half + 16].iter().flat_map(|&x| [cy - half - 8, cy + half + 16].map(|y| (x.div_euclid(p.lake_tile), y.div_euclid(p.lake_tile)))).collect();
+    eprintln!("the 256 m valley's corners: {} lake tiles", tiles.len());
+    assert!(tiles.len() <= 4);
+    assert!(Save::try_import_bounded(&save(&e), &[]).is_ok(), "the widest valley's edits read");
+    // (A log over more tiles is refused before the generator fills them:
+    // `gen.rs`'s `an_edit_log_over_more_lake_tiles_than_a_box_holds_is_refused`,
+    // as filling 65 here would take a minute.)
+}
+
+/// The overflows a debug build panicked on (a release build wrapped): a
+/// tick past any a world reaches, a flow's pressure past what its solve
+/// carries, the books past MAX_BOOK, the levels' sub-step or step counts
+/// past theirs. Refused.
+#[test]
+fn review_counts_and_totals_past_their_bounds_are_refused() {
+    let mut s = small_box();
+    s.queue.clear();
+    s.world.tick = u64::MAX;
+    refused(&s, "beyond any a world reaches");
+    let mut s = small_box();
+    s.world.tick = (1 << 48) - 1;
+    s.queue.clear();
+    reads(&s, 2);
+    let mut s = small_box();
+    s.flow.pressure[0] = i64::MAX;
+    refused(&s, "a flow pressure");
+    let mut s = small_box();
+    s.flow.pressure[0] = fv_core::flow::MAX_PRESSURE;
+    reads(&s, 0);
+    let mut s = small_box();
+    s.books.radiation_in = i128::MAX;
+    refused(&s, "a total of the books");
+    let mut s = small_box();
+    s.books.start.thermal = -(1 << 93);
+    refused(&s, "a total of the books");
+    let r = refined();
+    let mut s = copy(&r);
+    s.levels.as_mut().unwrap().sub = u64::MAX;
+    refused(&s, "ticks into a coarse step");
+    let mut s = copy(&r);
+    s.levels.as_mut().unwrap().steps = u64::MAX;
+    refused(&s, "coarse steps");
+    let mut s = copy(&r);
+    s.levels.as_mut().unwrap().flow.pressure[0] = i64::MIN;
+    refused(&s, "a flow pressure");
+    // (i64::MIN, whose `abs` a release build left negative, past every
+    // bound: a wind, an amount.)
+    let mut s = small_box();
+    s.flow.wind = [i64::MIN, 0];
+    refused(&s, "a wind out of bounds");
+    let mut s = copy(&r);
+    s.levels.as_mut().unwrap().flow.wind = [i64::MIN, 0];
+    refused(&s, "a coarse wind out of bounds");
+    let mut s = copy(&r);
+    s.levels.as_mut().unwrap().edge_tally.energy_in = i64::MAX;
+    refused(&s, "an edge tally");
+}
+
+/// Finding 7, from the box's geometry (lead, 25 Dec): a generated world's
+/// import fills the lake tiles its box's footprint touches, and no more.
+/// A peer's (`try_import`) box whose footprint asks for more lake samples
+/// than the widest valley a peer can send (256 m: 2 × 2 default tiles) is
+/// refused before any is filled, whatever box it claims; and an edit
+/// outside the box, which the engine never records, is refused on every
+/// path.
+#[test]
+fn review_a_peers_generated_box_past_the_widest_valley_or_an_edit_outside_it_is_refused() {
+    let g = generated();
+    let bytes = checkpoint::export(&g);
+    assert!(checkpoint::try_import(&bytes).is_ok());
+    // (Counted in samples: this world's small lake tiles, 1 024 cells and
+    // 256 of margin, 147 456 samples each, fill four default tiles'
+    // samples at some 400 tiles, 20 a side: 20 480 cells.)
+    for n in [24_576u64, 65_536] {
+        let mut b = bytes.clone();
+        b[12..20].copy_from_slice(&n.to_le_bytes());
+        b[20..28].copy_from_slice(&n.to_le_bytes());
+        let t = std::time::Instant::now();
+        let why = match checkpoint::try_import(&b) { Ok(s) => panic!("{n}: read, a box of {} × {} cells", s.world.nx, s.world.ny), Err(e) => e };
+        assert!(why.contains("lake samples, more than a world sent by a peer"), "{n}: {why}");
+        assert!(t.elapsed() < std::time::Duration::from_secs(2), "{:?}", t.elapsed());
+    }
+    // An edit a brick beyond the box's +x side.
+    let gn = gen();
+    let f = grass(&gn);
+    let n = 4;
+    let (x0, y0) = ((f[0] / 8) as i32 - n / 2, (f[1] / 8) as i32 - n / 2);
+    let (mut lo, mut hi) = (i32::MAX, i32::MIN);
+    for by in y0..y0 + n { for bx in x0..x0 + n { let (a, b) = gn.column_span(bx, by); lo = lo.min(a); hi = hi.max(b) } }
+    for (bx, inside) in [(x0 + n - 1, true), (x0 + n, false)] {
+        let mut e = Edits::new();
+        let (x, y) = (bx as i64 * 8 + 3, y0 as i64 * 8 + 3);
+        e.set(&gn, x, y, gn.height(x, y) + 2, Cell::air(celsius(20), &gn.subs.clone()));
+        let w = gn.pool(e, [x0, y0, lo], [n as usize, n as usize, (hi - lo + 3) as usize], (gn.params().floor_z / 8) as i32);
+        let mut sim = Sim::new(w, Sky::afternoon());
+        sim.enable_levels_gen(Params::default(), &[]);
+        sim.step();
+        let b = checkpoint::export(&sim);
+        for (path, r) in [("peer", checkpoint::try_import(&b)), ("local", checkpoint::try_import_local(&b))] {
+            match r {
+                Ok(s) => { assert!(inside, "{path}: an edit outside the box read"); assert_eq!(s.hash(), sim.hash()) }
+                Err(why) => assert!(!inside && why.contains("outside the world's box"), "{path}: {why}"),
+            }
+        }
+    }
+}
+
+
+// ─── The v4 review's findings (25 Dec), as its probes made them: each
+// refused, saying why, or read and stepped without a panic. Its checkpoint
+// rewriter (`rebuild`) swaps a generated world's box, generator and level
+// bricks.
+
+fn var(out: &mut Vec<u8>, mut v: u64) { while v >= 0x80 { out.push(v as u8 | 0x80); v >>= 7 } out.push(v as u8) }
+fn zig(out: &mut Vec<u8>, v: i64) { var(out, ((v << 1) ^ (v >> 63)) as u64) }
+fn rvar(b: &[u8], at: &mut usize) -> u64 { let (mut v, mut s) = (0u64, 0); loop { let x = b[*at]; *at += 1; v |= ((x & 0x7f) as u64) << s; if x < 0x80 { return v } s += 7 } }
+fn rzig(b: &[u8], at: &mut usize) -> i64 { let v = rvar(b, at); ((v >> 1) as i64) ^ -((v & 1) as i64) }
+fn rfind(b: &[u8], t: &[u8]) -> Option<usize> { b.windows(t.len()).rposition(|w| w == t) }
+fn relen(b: &mut Vec<u8>) { let n = b.len() as u64; b[4..12].copy_from_slice(&n.to_le_bytes()) }
+
+/// A level brick for `rebuild`: its key, flags (1: coarse) and temperature.
+struct LB { k: [i32; 3], flags: u64, t: i64 }
+
+/// A generated (nothing resident) checkpoint `ck` with its box `boxn`
+/// (cells), its generator's parameters and its level bricks replaced, and
+/// `fixed` levels if given (CFK1 and CBF1 dropped).
+fn rebuild(ck: &[u8], boxn: Option<[u64; 3]>, params: Option<GenParams>, bricks: &[LB], fixed: Option<Vec<bool>>) -> Vec<u8> {
+    use fv_core::gen::Save;
+    use fv_core::levels::{CC, NF};
+    let s = find(ck, b"FVG2", 0).unwrap();
+    let slen = u64::from_le_bytes(ck[s - 8..s].try_into().unwrap()) as usize;
+    let mut out = ck[..s - 8].to_vec();
+    if let Some(n) = boxn { for a in 0..3 { out[12 + 8 * a..20 + 8 * a].copy_from_slice(&n[a].to_le_bytes()) } }
+    let save = &ck[s..s + slen];
+    let save = match params {
+        None => save.to_vec(),
+        Some(p) => { let sv = Save::try_import(save).unwrap(); Save { gen: Generator::new(sv.gen.seed(), p), edits: Edits::new(), coarse: sv.coarse }.export() }
+    };
+    out.extend_from_slice(&(save.len() as u64).to_le_bytes());
+    out.extend_from_slice(&save);
+    let lvl = rfind(ck, b"LVL1").unwrap();
+    let cfk = rfind(&ck[..lvl], b"CFK1").unwrap();
+    out.extend_from_slice(&ck[s + slen..cfk]);
+    out.extend_from_slice(b"LVL1");
+    let body = &ck[lvl + 4..];
+    let mut head = body[..112].to_vec();
+    head[96..104].copy_from_slice(&0i64.to_le_bytes());
+    match &fixed {
+        None => out.extend_from_slice(&head),
+        Some(f) => { out.extend_from_slice(&head[..72]); out.extend_from_slice(&(f.len() as i64).to_le_bytes()); for &v in f { out.extend_from_slice(&(v as i64).to_le_bytes()) } out.extend_from_slice(&head[80..]) }
+    }
+    let mut at = 112;
+    for _ in 0..8 { rzig(body, &mut at); }
+    let ring = rzig(body, &mut at); if ring < 0 { rzig(body, &mut at); }
+    for _ in 0..(3 + GASES + 2) { rzig(body, &mut at); }
+    out.extend_from_slice(&body[112..at]);
+    var(&mut out, bricks.len() as u64);
+    let mut last = [0i64; 3];
+    for b in bricks {
+        for a in 0..3 { zig(&mut out, b.k[a] as i64 - last[a]); last[a] = b.k[a] as i64 }
+        var(&mut out, b.flags); var(&mut out, 0);
+        for _ in 0..4 { zig(&mut out, 0) }
+        for _ in 0..CC { zig(&mut out, b.t); if b.flags & 1 == 0 { for _ in 0..NF { zig(&mut out, 0) } } }
+    }
+    var(&mut out, 0);
+    for _ in 0..fv_core::ledger::Totals::WORDS { var(&mut out, 0) }
+    relen(&mut out);
+    out
+}
+
+/// `ck` with its generated world's ring set to `ring`.
+fn with_ring(ck: &[u8], ring: i64) -> Vec<u8> {
+    let lvl = rfind(ck, b"LVL1").unwrap() + 4;
+    let mut at = lvl + 112;
+    for _ in 0..8 { rzig(ck, &mut at); }
+    let start = at;
+    let old = rzig(ck, &mut at);
+    let split = if old < 0 { Some(rzig(ck, &mut at)) } else { None };
+    let mut out = ck[..start].to_vec();
+    match split { Some(s) => { zig(&mut out, -1 - ring); zig(&mut out, s) } None => zig(&mut out, ring) }
+    out.extend_from_slice(&ck[at..]);
+    relen(&mut out);
+    out
+}
+
+/// Refused at once, saying `says`, on the peer path and the local one.
+fn refused_bytes(b: &[u8], says: &str) {
+    for (path, f) in [("peer", checkpoint::try_import as fn(&[u8]) -> Result<Sim, String>), ("local", checkpoint::try_import_local)] {
+        let t = std::time::Instant::now();
+        let why = match catch_unwind(AssertUnwindSafe(|| f(b))) { Err(p) => panic!("{path}: import panicked: {}", message(&*p)), Ok(Ok(_)) => panic!("{path}: read (wanted: {says})"), Ok(Err(e)) => e };
+        assert!(why.contains(says), "{path}: {why} (wanted {says})");
+        assert!(t.elapsed() < std::time::Duration::from_secs(2), "{path}: {:?}", t.elapsed());
+    }
+}
+
+fn levels_of(sim: &Sim) -> Vec<LB> {
+    let lv = sim.levels.as_ref().unwrap();
+    lv.slots.keys.iter().enumerate().map(|(s, k)| LB { k: *k, flags: lv.is_coarse[s] as u64, t: 288_150 }).collect()
+}
+
+fn input(name: &str) -> Vec<u8> { std::fs::read(format!("{}/tests/review-inputs/{name}", env!("CARGO_MANIFEST_DIR"))).unwrap() }
+
+/// Finding 1: a refined level brick that isn't resident (one byte, `01` →
+/// `00`, panicked a step later): refused, in a generated world and in a
+/// sparse pool that isn't.
+#[test]
+fn review4_a_refined_level_brick_that_isnt_resident_is_refused() {
+    let g = generated();
+    let ck = checkpoint::export(&g);
+    let mut bricks = levels_of(&g);
+    assert!(checkpoint::try_import(&rebuild(&ck, None, None, &bricks, None)).is_ok(), "rebuilt as it was");
+    bricks[0].flags = 0;
+    refused_bytes(&rebuild(&ck, None, None, &bricks, None), "isn't resident");
+    let q = sparse_plain();
+    let ck = checkpoint::export(&q);
+    let lvl = rfind(&ck, b"LVL1").unwrap() + 4;
+    let n = q.world.bx * q.world.by * q.world.bz;
+    let mut flipped = 0;
+    for b in 0..n {
+        let at = lvl + 112 + 8 * b;
+        if ck[at] != 1 || q.world.index.slot(q.levels.as_ref().unwrap().slots.keys[b]).is_some() { continue }
+        let mut c = ck.clone();
+        c[at] = 0;
+        refused_bytes(&c, "isn't resident");
+        flipped += 1;
+    }
+    assert!(flipped > 0, "a coarse brick not resident to flip");
+}
+
+/// Findings 2 and 3: a generated world's ring or buffer past what the
+/// generated scenes use (ring 12 asked for 2.1 GB at the first regrid), or
+/// fixed levels (a regrid adds bricks they don't cover: a panic at step
+/// 7), refused. The review's file.
+#[test]
+fn review4_a_generated_worlds_wide_ring_or_fixed_levels_are_refused() {
+    let r = refined();
+    let ck = checkpoint::export(&r);
+    assert!(checkpoint::try_import(&with_ring(&ck, 2)).is_ok(), "ring 2, as gen_world.rs's");
+    for ring in [4, 12, 99] { refused_bytes(&with_ring(&ck, ring), "a generated world's ring") }
+    let lvl = rfind(&ck, b"LVL1").unwrap() + 4;
+    let mut b = ck.clone();
+    assert_eq!(i64::from_le_bytes(b[lvl + 24..lvl + 32].try_into().unwrap()), 1, "the buffer");
+    b[lvl + 24..lvl + 32].copy_from_slice(&99i64.to_le_bytes());
+    refused_bytes(&b, "buffer of 99");
+    refused_bytes(&input("gen_fixed.fvs9"), "fixed levels in a generated world");
+    let g = generated();
+    let bricks = levels_of(&g);
+    let mut f = vec![false; bricks.len()];
+    f[0] = true;
+    refused_bytes(&rebuild(&checkpoint::export(&g), None, None, &bricks, Some(f)), "fixed levels in a generated world");
+}
+
+/// Finding 4: generator parameters whose river reaches past the raw blocks
+/// kept (93 s for this 4 kB file): refused. Finding 5: lake tiles thrashed
+/// across level bricks round-robin over five tiles (53 s): a peer's
+/// refused at once by its footprint; and, below, an import walks each tile
+/// once however its level bricks are ordered.
+#[test]
+fn review4_slow_rivers_and_lake_thrash_are_refused_or_cheap() {
+    refused_bytes(&input("slow_river.fvs9"), "more than the generator keeps");
+    let t = std::time::Instant::now();
+    let why = checkpoint::try_import(&input("lake_thrash.fvs9")).err().expect("a peer's refused");
+    assert!(why.contains("lake samples"), "{why}");
+    assert!(t.elapsed() < std::time::Duration::from_secs(2));
+    // Level bricks round-robin over six of this world's small lake tiles
+    // (1 024 cells), row after row: each tile filled once (the import's
+    // own check refuses one that filled more than its box's tiles).
+    let g = generated();
+    let ck = checkpoint::export(&g);
+    let bz = g.world.bz as u64;
+    // (A tile is 128 bricks across.)
+    let xs: Vec<i32> = (0..6).map(|k| k * 128 + 1).collect();
+    let mut bricks = Vec::new();
+    for y in 0..6 { for &x in &xs { bricks.push(LB { k: [x, y, 0], flags: 1, t: 288_150 }) } }
+    let b = rebuild(&ck, Some([8_192, 64, bz * 8]), None, &bricks, None);
+    for (path, r) in [("peer", checkpoint::try_import(&b)), ("local", checkpoint::try_import_local(&b))] {
+        let mut s = r.unwrap_or_else(|e| panic!("{path}: {e}"));
+        catch_unwind(AssertUnwindSafe(|| for _ in 0..3 { s.step() })).unwrap_or_else(|p| panic!("{path}: {}", message(&*p)));
+    }
+}
+
+/// Finding 6: more level bricks than a generated world holds (some 6 400
+/// at most in the page's widest valley; 300 000 peaked at 3.2 GB): refused
+/// before any is made.
+#[test]
+fn review4_more_level_bricks_than_a_generated_world_holds_are_refused() {
+    let g = generated();
+    let ck = checkpoint::export(&g);
+    let bz = g.world.bz as u64;
+    let n = fv_core::levels::MAX_GEN_LEVEL_BRICKS as i32 + 1;
+    let side = 1_024;
+    let bricks: Vec<LB> = (0..n).map(|i| LB { k: [i % side, i / side, 0], flags: 1, t: 0 }).collect();
+    refused_bytes(&rebuild(&ck, Some([side as u64 * 8, 1_024 * 8, bz * 8]), None, &bricks, None), "more than a generated world may hold");
+}

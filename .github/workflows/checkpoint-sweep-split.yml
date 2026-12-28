@@ -1,0 +1,60 @@
+# Every byte of the split world's 5.9 MB checkpoint (fv-core checkpoint_fuzz
+# every_byte_of_a_split_world, WO19): every cut length and every byte flipped
+# three ways, each that reads stepped two ticks. That is ~450 h on 4 cores, so
+# it is cut into 256 shards (FV_FUZZ_SHARD=k/256: positions k, k + 256, …) and
+# each night runs 4 of them, at most 4 jobs at once, ~3.5 h each on a 2-core
+# runner: shards 4d .. 4d + 3 on day d of a 64-day turn. Every position is
+# swept every 64 nights. Its own workflow, so it never holds up or cancels
+# slow-tests.
+name: checkpoint-sweep-split
+
+on:
+  workflow_dispatch:
+    inputs:
+      night:
+        description: 'Which night of the 64-day turn to run (0-63); empty for today'
+        required: false
+  schedule:
+    - cron: '17 1 * * *'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: checkpoint-sweep-split
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  split:
+    runs-on: ubuntu-latest
+    timeout-minutes: 330
+    strategy:
+      fail-fast: false
+      max-parallel: 4
+      matrix:
+        part: [0, 1, 2, 3]
+    defaults:
+      run:
+        working-directory: spikes/rust-core
+    steps:
+      - uses: actions/checkout@v4
+      - name: Rust (stable)
+        run: rustup toolchain install stable --profile minimal
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: spikes/rust-core
+          key: slow
+      - name: which shard tonight
+        env:
+          NIGHT: ${{ github.event.inputs.night }}
+          PART: ${{ matrix.part }}
+        run: |
+          night="${NIGHT:-$(( $(date -u +%s) / 86400 % 64 ))}"
+          if ! [ "$night" -ge 0 ] 2>/dev/null || [ "$night" -ge 64 ]; then echo "night must be 0-63, not '$night'"; exit 1; fi
+          echo "FV_FUZZ_SHARD=$(( night * 4 + PART ))/256" >> "$GITHUB_ENV"
+          echo "night $night of 64, shard $(( night * 4 + PART )) of 256"
+      - name: every byte of a split world's checkpoint, one shard
+        run: cargo test --release -p fv-core --test checkpoint_fuzz -- --exact --ignored every_byte_of_a_split_world

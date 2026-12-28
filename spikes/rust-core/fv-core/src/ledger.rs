@@ -112,6 +112,15 @@ pub struct Books {
     pub climate_gas: [i128; GASES],
 }
 
+/// The largest running total of the books a checkpoint may hold (µJ or
+/// µg), either way: 2^92, some 5 × 10^21 J. The books are sums of what a
+/// tick moves: the most a world takes in, full sun on the largest box
+/// (65 536 cells, 6.5 km a side: 4 × 10^10 W), is 2^92 µJ in some 4 000
+/// years of play. It keeps their sums (a dozen terms, a gas's chemical
+/// energy at most 2^26 µJ/µg times its mass) within an i128. (A bound on
+/// what is read, not a rule of the books.)
+pub const MAX_BOOK: i128 = 1 << 92;
+
 impl Books {
     pub fn open(world: &World) -> Books { Books { start: Totals::of(world), ..Books::default() } }
 

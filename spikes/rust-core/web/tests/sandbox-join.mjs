@@ -112,7 +112,55 @@ async function join(name, url, edits, setup = [], later = [], { forced = false }
   await host.close(); await joiner.close()
 }
 
+// A save from before checkpoints held their length (lead, 25 Dec): the
+// host's save made as the build before wrote it (FVRB: the same bytes without
+// the length after the magic, in a frame of its own length and digest). As a
+// peer's save (`sandbox.load`) it is refused, saying why; as a file the
+// player opens (`sandbox.loadLocal`, the worker's `load` with `local`) it
+// opens, the host's world, digest and all.
+const fnv = b => { let h = 0xcbf29ce484222325n; for (const x of b) h = BigInt.asUintN(64, (h ^ BigInt(x)) * 0x100000001b3n); return h }
+const le64 = v => { const o = []; for (let i = 0n; i < 8n; i++) o.push(Number((BigInt(v) >> (8n * i)) & 0xffn)); return o }
+function asOld(framed) {
+  const tag = String.fromCharCode(...framed.slice(0, 4)), inner = framed.slice(21)
+  if (tag !== 'FVSB' || String.fromCharCode(...inner.slice(0, 4)) !== 'FVRC') throw new Error(`not an FVRC sandbox save: ${tag} ${String.fromCharCode(...inner.slice(0, 4))}`)
+  const old = [...[..."FVRB"].map(c => c.charCodeAt(0)), ...inner.slice(12)]
+  return [...framed.slice(0, 5), ...le64(old.length), ...le64(fnv(old)), ...old]
+}
+async function oldSave() {
+  const name = 'an old save'
+  const host = await browser.newPage({ viewport: { width: 800, height: 500 } })
+  const joiner = await browser.newPage({ viewport: { width: 800, height: 500 } })
+  host.on('pageerror', e => fails.push(`${name}: page error: ${e.message}`))
+  await host.goto(`${server.url}index.html?autostart=1&threads=2&webgl=1&frames=manual&scene=campfire&size=16,16,16&seed=2`)
+  await ready(host)
+  await until(host, `${name}: host running`, s => s.tick >= 3, 300_000)
+  await host.evaluate(() => window.sandbox.post({ type: 'run', paused: true, speed: 1 }))
+  const saved = await host.evaluate(async () => { const r = await window.sandbox.save(); return { bytes: r.bytes ? Array.from(new Uint8Array(r.bytes)) : null, error: r.error } })
+  check(!!saved.bytes, `${name}: saved (${saved.bytes?.length ?? 0} bytes)`)
+  const h = await until(host, `${name}: host books`, s => s.books_tick === s.tick, 60_000)
+  const old = asOld(saved.bytes)
+  // The joiner runs a world of its own (told from the host's by its size):
+  // a save refused leaves it as it was, still running.
+  await joiner.goto(`${server.url}index.html?autostart=1&threads=2&webgl=1&frames=manual&scene=ground&size=16,16,16&seed=1`)
+  await ready(joiner)
+  const mine = await until(joiner, `${name}: joiner's own world running`, s => s.tick >= 3, 300_000)
+  await joiner.evaluate(bytes => window.sandbox.load(new Uint8Array(bytes).buffer), old)
+  const t0 = Date.now()
+  let why = ''
+  while (!why && Date.now() - t0 < 60_000) { why = await joiner.evaluate(() => window.error ?? ''); if (!why) await joiner.waitForTimeout(50) }
+  check(why.includes('FVRB') && why.includes('its own length'), `${name}: refused from a peer, saying why (${why.split('\n')[0]})`)
+  await joiner.evaluate(() => window.sandbox.post({ type: 'run', paused: false, speed: 1 }))
+  const kept = await until(joiner, `${name}: joiner's own world kept`, s => s.tick >= mine.tick + 2, 120_000)
+  check(kept.cells === mine.cells, `${name}: a refused save leaves the joiner's own world, running (${kept.cells} cells, tick ${kept.tick})`)
+  await joiner.evaluate(bytes => window.sandbox.loadLocal(new Uint8Array(bytes).buffer), old)
+  await joiner.evaluate(() => window.sandbox.post({ type: 'run', paused: true, speed: 1 }))
+  const j = await until(joiner, `${name}: opened locally`, s => s.tick === h.tick && s.books_tick === s.tick, 300_000)
+  check(j.digest === h.digest, `${name}: opened as the player's own file, digest ${j.digest} = host's ${h.digest}`)
+  await host.close(); await joiner.close()
+}
+
 try {
+  await oldSave()
   await join('campfire', 'scene=campfire&size=24,24,16&seed=3', k =>
     k === 4 ? [{ type: 'put', box: [4, 4, 6, 5, 5, 7], kind: 'solid', substance: 3, bonded: true, um: 0, tempC: 15 }]
     : k >= 8 && k < 16 ? [{ type: 'hold', at: [5, 5, 7], joules: 400, waterUm: 0, brush: 0 }]

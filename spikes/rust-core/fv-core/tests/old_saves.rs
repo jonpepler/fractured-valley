@@ -1,0 +1,146 @@
+//! A player's own save from before a checkpoint held its length opens on
+//! the local path (`checkpoint::try_import_local`, lead, 25 Dec), the same
+//! world as the build before gave it, and a peer's is refused, saying why
+//! (`checkpoint::try_import`).
+//!
+//! The saves in `tests/old-saves/` were made by origin/main at 0fdeb9a,
+//! before checkpoints held their length, and the hashes below are what that
+//! build gave each on loading it, and three ticks on:
+//!
+//! - `box.fvrb`: `checkpoint_fuzz.rs`'s small whole box (water, warm air,
+//!   commands queued), three ticks in, so the wind's ramp is there (the same
+//!   bytes as 6907cb5 made);
+//! - `generated.fvs8`: its small generated world on two levels, a tick in;
+//! - `box-tick0.fvra` and `generated-tick0.fvs7`: the same two before their
+//!   first tick (the wind's ramp not yet there), saved by that build as
+//!   FVRB and FVS8, with the ramp's flag (0) taken out and the magic made
+//!   the version before's. That build no longer writes FVRA or FVS7, so
+//!   they were made so, and it read them so, with the hashes below (the
+//!   same as their FVRB and FVS8 saves gave).
+//!
+//! The two generated worlds' hashes are what main at 93ffd07 gives them
+//! (checked by loading them on that build, 27 Dec): since its leaves
+//! (`CLF1`) and grass's drag (`flow::leaf_drag`), a generated world's coarse
+//! cells take their leaves and drag from the ground as loaded, so
+//! `generated.fvs8` loads, and both run on, other than 0fdeb9a gave them.
+
+use fv_core::checkpoint;
+
+/// File, its FNV-1a, and the hashes 0fdeb9a gave it loaded and 3 ticks on
+/// (the generated two: main 93ffd07's).
+const OLD: [(&str, u64, u64, u64); 4] = [
+    ("box.fvrb", 0x056e_c2b9_57dd_e954, 0x898b_014d_4477_5bfe, 0xbad7_9db3_baea_7f2c),
+    ("generated.fvs8", 0x98c8_b674_42b2_e04f, 0xe8e9_757e_a417_3314, 0x0dca_ebea_63a6_bccc),
+    ("box-tick0.fvra", 0x2aa1_9923_2768_172f, 0x4893_48fc_8d96_33e1, 0x6606_79b6_af21_3bcf),
+    ("generated-tick0.fvs7", 0xc323_1446_d458_bfb7, 0xa6d2_835b_1c27_34dc, 0x18e1_c260_e3a1_5237),
+];
+
+fn fnv(b: &[u8]) -> u64 { b.iter().fold(0xcbf2_9ce4_8422_2325u64, |h, &x| (h ^ x as u64).wrapping_mul(0x0100_0000_01b3)) }
+
+fn read(name: &str) -> Vec<u8> {
+    let b = std::fs::read(format!("{}/tests/old-saves/{name}", env!("CARGO_MANIFEST_DIR"))).unwrap_or_else(|e| panic!("{name}: {e}"));
+    let sum = OLD.iter().find(|o| o.0 == name).unwrap().1;
+    assert_eq!(fnv(&b), sum, "{name}: the file as made by 0fdeb9a");
+    b
+}
+
+#[test]
+fn an_old_save_opens_locally_with_the_hash_it_always_had() {
+    for (name, _, loaded, on) in OLD {
+        let b = read(name);
+        let mut sim = checkpoint::try_import_local(&b).unwrap_or_else(|e| panic!("{name}: refused locally: {e}"));
+        assert_eq!(sim.hash(), loaded, "{name}: loaded {:#x}", sim.hash());
+        assert!(sim.first_impossible().is_none(), "{name}");
+        for _ in 0..3 { sim.step() }
+        assert_eq!(sim.hash(), on, "{name}: 3 ticks on {:#x}", sim.hash());
+        // As this build's checkpoint: the same world, read on any path.
+        let up = checkpoint::upgrade_old(&b).unwrap();
+        assert_eq!(&up[..4], if name.ends_with(".fvrb") || name.ends_with(".fvra") { b"FVRC" } else { b"FVS9" }, "{name}");
+        assert_eq!(u64::from_le_bytes(up[4..12].try_into().unwrap()), up.len() as u64, "{name}");
+        assert_eq!(checkpoint::try_import(&up).map(|s| s.hash()), Ok(loaded), "{name}");
+        // And its own checkpoint now is an FVRC or FVS9 that reads back.
+        let again = checkpoint::export(&checkpoint::try_import_local(&b).unwrap());
+        assert_eq!(checkpoint::try_import(&again).map(|s| s.hash()), Ok(loaded), "{name}: saved again");
+    }
+}
+
+#[test]
+fn an_old_save_from_a_peer_is_refused_saying_why() {
+    for (name, ..) in OLD {
+        let b = read(name);
+        let magic = String::from_utf8_lossy(&b[..4]).into_owned();
+        let why = checkpoint::try_import(&b).err().unwrap_or_else(|| panic!("{name}: read from a peer"));
+        assert!(why.contains(&magic) && why.contains("its own length"), "{name}: {why}");
+    }
+}
+
+/// This build's checkpoints, and bytes that aren't a checkpoint, are the
+/// same on the local path as on a peer's: read alike, or refused alike.
+#[test]
+fn the_local_path_reads_new_checkpoints_and_refuses_the_rest_as_a_peer_does() {
+    let up = checkpoint::upgrade_old(&read("box.fvrb")).unwrap().into_owned();
+    assert!(matches!(checkpoint::upgrade_old(&up), Ok(std::borrow::Cow::Borrowed(_))), "an FVRC as it is");
+    assert_eq!(checkpoint::try_import_local(&up).map(|s| s.hash()), checkpoint::try_import(&up).map(|s| s.hash()));
+    for bad in [&b""[..], b"FV", b"FVR9xxxxxxxxxxxx", b"FVS6", b"not a checkpoint at all"] {
+        assert_eq!(checkpoint::try_import_local(bad).err(), checkpoint::try_import(bad).err(), "{:?}", String::from_utf8_lossy(bad));
+    }
+}
+
+/// An old save cut short. Where an optional section begins it may read as
+/// a whole one without it (taken, for a player's own file: the length put
+/// in is the bytes' own); anywhere else it is refused, saying why, never a
+/// panic, and an FVRA or FVS7 cut in its header is refused by the upgrade
+/// itself.
+#[test]
+fn an_old_save_cut_short_is_refused_where_the_cut_shows() {
+    const OPTIONAL: [&[u8; 4]; 9] = [b"RST1", b"RSP1", b"BOD2", b"UNH1", b"NEW1", b"AIR1", b"EXT1", b"CFK1", b"LVL1"];
+    let mut wrong = Vec::new();
+    std::panic::set_hook(Box::new(|_| {}));
+    for (name, ..) in OLD {
+        let b = read(name);
+        // Every length up to 4 kB, then a stride, and where each optional
+        // section begins (in the generated worlds' saves: the boxes' end
+        // with the next piece id, which isn't optional).
+        let at: Vec<usize> = (0..b.len()).filter(|&n| OPTIONAL.iter().any(|t| b[n..].starts_with(&t[..]))).collect();
+        let mut cuts: Vec<usize> = (0..b.len().min(4_096)).chain((4_096..b.len()).step_by(97)).chain(at.iter().copied()).collect();
+        cuts.sort_unstable();
+        cuts.dedup();
+        let (mut ends, mut refused) = (0, 0);
+        for n in cuts {
+            match std::panic::catch_unwind(|| checkpoint::try_import_local(&b[..n]).map(|_| ())) {
+                Err(_) => wrong.push(format!("{name}: cut at {n}: panicked")),
+                Ok(Ok(())) if at.contains(&n) => ends += 1,
+                Ok(Ok(())) => wrong.push(format!("{name}: cut at {n} read")),
+                Ok(Err(why)) if why.is_empty() => wrong.push(format!("{name}: cut at {n} refused saying nothing")),
+                Ok(Err(_)) => refused += 1,
+            }
+        }
+        eprintln!("{name}: {refused} cuts refused, {ends} whole up to an optional section");
+    }
+    let _ = std::panic::take_hook();
+    assert!(wrong.is_empty(), "{wrong:#?}");
+    let why = checkpoint::try_import_local(&read("box-tick0.fvra")[..100]).err().unwrap();
+    assert!(why.contains("FVRA") && why.contains("header"), "{why}");
+    // (These saves have no optional section a cut can end before and read:
+    // the boxes end with the next piece id, and the generated worlds are
+    // refused without their levels, `LVL1`.) A box with something in its
+    // extension slot, made FVRB as the build before wrote it (the same bytes
+    // without the length: `ext.rs`), cut where `EXT1` begins: locally it
+    // reads, the world without it, and steps.
+    let mut w = fv_core::world::World::new(8, 8, 8, 3, fv_core::units::celsius(15));
+    w.set(1, 1, 0, fv_core::cell::Cell::solid_of(fv_core::substance::STONE, 1000, 2, fv_core::units::celsius(15), &w.subs.clone()));
+    let mut sim = fv_core::sim::Sim::new(w, fv_core::rad::Sky::afternoon());
+    sim.step();
+    let plain = sim.hash();
+    sim.ext.insert(fv_core::ext_tags::PLANTS, vec![1, 2, 3]);
+    let new = checkpoint::export(&sim);
+    let old = [&b"FVRB"[..], &new[12..]].concat();
+    assert_eq!(checkpoint::try_import_local(&old).map(|s| s.hash()), Ok(sim.hash()), "whole");
+    let n = old.windows(4).position(|w| w == b"EXT1").expect("EXT1");
+    let mut cut = checkpoint::try_import_local(&old[..n]).unwrap_or_else(|e| panic!("cut where EXT1 begins: {e}"));
+    assert!(cut.ext.is_empty());
+    assert_eq!(cut.hash(), plain, "the world without its extension slot");
+    cut.step();
+    assert!(checkpoint::try_import_local(&old[..n + 2]).is_err(), "cut in EXT1");
+    assert!(checkpoint::try_import(&old[..n]).is_err(), "from a peer");
+}

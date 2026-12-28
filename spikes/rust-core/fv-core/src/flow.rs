@@ -104,6 +104,24 @@ pub const OVER_TICKS: i64 = 6;
 /// wind's gusts while the faces inside were held under them, and the air
 /// piled up at the windward side; #36b.)
 pub const MAX_SPEED: i64 = 7_600;
+/// The strongest wind a checkpoint or save may say there is, mm/s, along
+/// each axis: 100 m/s. The box's sides carry the wind as it is, beyond
+/// [`MAX_SPEED`] (`face_of`), and a window's new blocks start from those
+/// faces (`Levels::update_window`), so a saved flow's velocity is within it
+/// too. (A bound on what is read, not a rule of the flow.)
+pub const MAX_WIND: i64 = 100_000;
+/// The largest pressure a checkpoint or save may give a flow block (1/16
+/// mm/s), either way: 2^44. The solve sums six faces' `p · k`, each `k` at
+/// most 1 000 (a face's give, per mille) × 64 (its open area: an 8-cell
+/// block's face, `FV_WIND_FR=8`; the coarse flow's `FLOW_FACES` is 64 too),
+/// so a block past 2^44 would carry it past an i64 (2^63 / 384 000 is
+/// 2.4 × 10^13): a flow that had got there was already overflowing. A real
+/// one is far within it: neighbours differ by at most what turns a face
+/// past [`MAX_SPEED`], 7 600 × 16 × 1 000 / give (at the least give, 1),
+/// some 1.2 × 10^8, and the box's sides and top are at zero pressure, at
+/// most 32 768 blocks away (65 536 cells at 2 a block): 4 × 10^12, under
+/// 2^42. (A bound on what is read, not a rule of the flow.)
+pub const MAX_PRESSURE: i64 = 1 << 44;
 /// The most sub-steps of air motion a tick takes: eight of 10 cm, 16 m/s of
 /// outflow from a cell (two faces at [`MAX_SPEED`]), so a smaller cell takes
 /// more (each carries at most one cell's worth: speed·dt/dx ≤ 1). A tick

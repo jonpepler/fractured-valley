@@ -235,7 +235,10 @@ fn a_save_without_the_background_flow_loads_and_carries_on() {
     let at = bytes.windows(4).position(|w| w == b"CBF1").expect("a generated world's save has the background flow");
     let n = u64::from_le_bytes(bytes[at + 4..at + 12].try_into().unwrap()) as usize;
     assert!(n > 0, "the levels have blocks by tick 17");
-    let old: Vec<u8> = [&bytes[..at], &bytes[at + 12 + 16 + n * 32..]].concat();
+    let mut old: Vec<u8> = [&bytes[..at], &bytes[at + 12 + 16 + n * 32..]].concat();
+    // (Its length, in the header, as now.)
+    let len = old.len() as u64;
+    old[4..12].copy_from_slice(&len.to_le_bytes());
     let mut b = checkpoint::import(&old);
     let bf = b.levels.as_ref().unwrap().bg_flow.as_ref().unwrap();
     assert_eq!(bf.vel, b.levels.as_ref().unwrap().flow.vel, "seeded from the coarse flow");

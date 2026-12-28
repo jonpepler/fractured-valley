@@ -57,6 +57,20 @@ pub struct Climate {
     pub ground: Temperature,
 }
 
+/// How far from the origin a generated world read from a save or a
+/// checkpoint may reach (cells, either way): 2^18 cells (26 km at 10 cm)
+/// across and 2^15 (3.3 km) up and down, far beyond the 1 km valley. The
+/// generator's parameters are checked against it ([`Params::check`]), and
+/// every brick a save holds or a checkpoint's box covers must lie within it.
+pub const SAVE_REACH_XY: i64 = 1 << 18;
+pub const SAVE_REACH_Z: i64 = 1 << 15;
+
+/// Whether brick `key` (world bricks) lies within a save's reach.
+pub fn in_save_reach(key: [i32; 3]) -> bool {
+    let fits = |k: i32, reach: i64| k as i64 * BI >= -reach && (k as i64 + 1) * BI <= reach;
+    fits(key[0], SAVE_REACH_XY) && fits(key[1], SAVE_REACH_XY) && fits(key[2], SAVE_REACH_Z)
+}
+
 /// The terrain's shape and contents. All lengths are in cells.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub struct Params {
@@ -115,6 +129,12 @@ pub struct Params {
     pub dryness: i64,
 }
 
+impl Params {
+    /// The default lake tile and its margin, cells (`lake_tile`,
+    /// `tile_margin`).
+    pub const DEFAULT_LAKES: (i64, i64) = (10_240, 2_560);
+}
+
 impl Default for Params {
     /// The 1 km valley of spike C (`genedits`, `walk`) in fv-core materials.
     fn default() -> Params {
@@ -124,7 +144,7 @@ impl Default for Params {
             floor_z: 120, half_width: 5_000, rim_rise: 250,
             octaves: [(2_400, 80), (600, 30), (150, 8), (30, 2)],
             river_half_width: 60, river_depth: 15, river_fill: 11, water_level: 118,
-            fall: 30, river_flow: 5_000, river_n_milli: 35, lake_tile: 10_240, tile_margin: 2_560,
+            fall: 30, river_flow: 5_000, river_n_milli: 35, lake_tile: Params::DEFAULT_LAKES.0, tile_margin: Params::DEFAULT_LAKES.1,
             soil: (6, 12), soil_scale: 200,
             tree_grid: 80, tree_one_in: 12, trunk_height: 40, crown_radius: 15,
             moisture: [1_200, 150, 900, 1_400],
@@ -149,11 +169,11 @@ impl Params {
     /// How many words [`Params::to_words`] gives (with dead fuel).
     fn words() -> usize { Params::default().to_words().len() }
 
-    fn from_words(v: &[i64]) -> Params {
-        assert!(v.len() == Params::words() || v.len() == Params::words() - 1, "a save's generator has {} parameters; this build's has {}", v.len(), Params::words());
+    fn try_from_words(v: &[i64]) -> Result<Params, String> {
+        if !(v.len() == Params::words() || v.len() == Params::words() - 1) { return Err(format!("a save's generator has {} parameters; this build's has {}", v.len(), Params::words())) }
         let mut i = 0;
         let mut n = || { i += 1; v[i - 1] };
-        Params {
+        Ok(Params {
             climate: Climate { t0: Temperature(n()), lapse_mk_per_km: n(), vapour_per_l: n(), ground: Temperature(n()) },
             valley_x: n(), meander: n(), meander_scale: n(), floor_z: n(), half_width: n(), rim_rise: n(),
             octaves: [(n(), n()), (n(), n()), (n(), n()), (n(), n())],
@@ -162,7 +182,72 @@ impl Params {
             moisture: [n(), n(), n(), n()],
             fall: n(), river_flow: n(), river_n_milli: n(), lake_tile: n(), tile_margin: n(),
             dryness: if v.len() == Params::words() { n() } else { -1 },
-        }
+        })
+    }
+
+    /// Whether a generator can be made from these parameters and work
+    /// anywhere within a save's reach ([`SAVE_REACH_XY`], [`SAVE_REACH_Z`])
+    /// without panicking or taking unbounded time or memory: what a save
+    /// read from outside is held to ([`Save::try_import`]). Each bound is
+    /// far wider than any world made so far (the default is the 1 km
+    /// valley); together they keep the ground within the `i16` cells a lake
+    /// tile stores, a lake tile to at most 6 × 6 km² (with its margin; about
+    /// 2.5 times the default's), the river's reach to at most a million
+    /// rows upstream and 200 000 down, and every divisor nonzero.
+    pub fn check(&self) -> Result<(), String> {
+        let c = &self.climate;
+        let within = |name: &str, v: i64, lo: i64, hi: i64| if v >= lo && v <= hi { Ok(()) } else { Err(format!("a save's generator parameter {name} = {v}, outside {lo}..={hi}")) };
+        // Temperatures: -100 °C to 100 °C (mK).
+        within("t0", c.t0.0, 173_150, 373_150)?;
+        within("ground", c.ground.0, 173_150, 373_150)?;
+        within("lapse_mk_per_km", c.lapse_mk_per_km, -20_000, 20_000)?;
+        within("vapour_per_l", c.vapour_per_l, 0, 1_000_000)?;
+        within("valley_x", self.valley_x, -SAVE_REACH_XY, SAVE_REACH_XY)?;
+        within("meander", self.meander, -(1 << 16), 1 << 16)?;
+        within("meander_scale", self.meander_scale, 1, 1 << 20)?;
+        within("floor_z", self.floor_z, -4_096, 4_096)?;
+        within("half_width", self.half_width, 1, 1 << 20)?;
+        within("rim_rise", self.rim_rise, -4_096, 4_096)?;
+        for &(s, a) in &self.octaves { within("an octave's size", s, 1, 1 << 20)?; within("an octave's height", a, -2_048, 2_048)? }
+        within("river_half_width", self.river_half_width, 1, 256)?;
+        within("river_depth", self.river_depth, 0, 256)?;
+        within("river_fill", self.river_fill, -4_096, 4_096)?;
+        within("water_level", self.water_level, -SAVE_REACH_Z, SAVE_REACH_Z)?;
+        within("soil.0", self.soil.0, 0, 256)?;
+        within("soil.1", self.soil.1, self.soil.0, 256)?;
+        within("soil_scale", self.soil_scale, 1, 1 << 20)?;
+        within("tree_grid", self.tree_grid, 1, 1 << 16)?;
+        within("tree_one_in", self.tree_one_in, -(1 << 20), 1 << 20)?;
+        within("trunk_height", self.trunk_height, 0, 256)?;
+        within("crown_radius", self.crown_radius, 0, 64)?;
+        for &m in &self.moisture { within("moisture", m, 0, 100_000)? }
+        // Faster than the river's least fall (`river_reach`), at most 4 %.
+        within("fall", self.fall, MIN_FALL_UM * 10_000 / CELL_UM + 1, 400)?;
+        within("river_flow", self.river_flow, 0, 50_000)?;
+        within("river_n_milli", self.river_n_milli, 10, 200)?;
+        within("lake_tile", self.lake_tile, LAKE_SAMPLE, 16_384)?;
+        within("tile_margin", self.tile_margin, 0, 4_096)?;
+        if self.lake_tile % LAKE_SAMPLE != 0 || self.tile_margin % LAKE_SAMPLE != 0 { return Err("a save's lake tiles and margins aren't whole samples".into()) }
+        // (Negative only when the save has no such word: see `to_words`.)
+        if self.dryness != -1 { within("dryness", self.dryness, 0, 1 << 20)? }
+        let (up, down) = river_reach(self);
+        within("the river's reach upstream", up, 0, 1_000_000)?;
+        within("the river's reach downstream", down, 0, 200_000)?;
+        // A river block reads the raw blocks from its own to its reach
+        // downstream (`river_block`): all of them kept at once, or each is
+        // worked out again for every block (some 50 raw blocks, 17 s and
+        // more a brick, past the cache's 48). Within the cache, one to spare.
+        let raw = (RIVER_BLOCK + down) / RIVER_BLOCK + 1;
+        if raw > RIVER_BLOCKS_KEPT as i64 - 1 { return Err(format!("a save's river reaches {down} rows downstream, {raw} river blocks, more than the generator keeps ({})", RIVER_BLOCKS_KEPT - 1)) }
+        // The ground's height anywhere a lake tile or the river's bed may be
+        // worked out (rows up to the reach and a tile beyond the save's),
+        // with the bed cut at most a cell per 500 rows of reach below the
+        // natural ground and the river's water above it: within i16 cells.
+        let rows = SAVE_REACH_XY + up + down + self.lake_tile + self.tile_margin + 2 * RIVER_BLOCK;
+        let detail: i64 = self.octaves.iter().map(|&(_, a)| a.abs() / 2 + 1).sum();
+        let high = self.floor_z.abs() + self.rim_rise.abs() + self.river_depth + rows * self.fall / 10_000 + detail + up / 500 + down / 500 + LEVEE + 64;
+        if high > 30_000 { return Err(format!("a save's generator could make ground {high} cells high, beyond what a lake tile holds")) }
+        Ok(())
     }
 
     /// The dead fuel's moisture (per mille of its solid) and the share of
@@ -357,6 +442,33 @@ impl LakeTile {
         let top = self.fill.iter().zip(&self.ground).map(|(&f, &g)| if f > g { f } else { LakeTops::DRY }).collect();
         LakeTops { x0: self.x0, y0: self.y0, nx: self.nx, ny: self.ny, top }
     }
+}
+
+/// The lake tiles this thread has used while it holds a [`LakePin`] (by
+/// water cache and tile), and the samples it filled meanwhile.
+struct Pinned { tiles: std::collections::BTreeMap<(u64, (i64, i64)), std::sync::Arc<LakeTops>>, filled: u64 }
+
+thread_local! { static PINNED: std::cell::RefCell<Option<Pinned>> = const { std::cell::RefCell::new(None) }; }
+
+/// While held, every lake tile this thread uses is kept, not only the last
+/// few: an import, which walks its box's bricks in key order (z, y, x),
+/// fills each tile of a box wider than the few kept once, not once a row
+/// (a cache only: the same lookups). It costs a tile's tops (13 MB at the
+/// defaults) for each tile the box touches. Dropped, they go.
+pub struct LakePin(());
+
+impl LakePin {
+    /// Pins this thread's lake tiles (see [`LakePin`]); `None` if they
+    /// already are (the outer pin keeps them).
+    pub fn new() -> Option<LakePin> {
+        PINNED.with(|p| { let mut p = p.borrow_mut(); if p.is_some() { None } else { *p = Some(Pinned { tiles: Default::default(), filled: 0 }); Some(LakePin(())) } })
+    }
+    /// The lake samples this thread has filled since it was pinned.
+    pub fn filled(&self) -> u64 { PINNED.with(|p| p.borrow().as_ref().map_or(0, |m| m.filled)) }
+}
+
+impl Drop for LakePin {
+    fn drop(&mut self) { PINNED.with(|p| *p.borrow_mut() = None) }
 }
 
 /// A lake tile as the generator keeps it: per sample only the water's top
@@ -828,11 +940,20 @@ impl Generator {
     }
 
     /// The lookups' part of the lake tile holding column (x, y) (worked out
-    /// on first use; a few are kept).
+    /// on first use; a few are kept, and while this thread holds a
+    /// [`LakePin`], every one it has used).
     fn lake_tops(&self, x: i64, y: i64) -> std::sync::Arc<LakeTops> {
         let t = self.params.lake_tile;
         let key = (x.div_euclid(t), y.div_euclid(t));
-        kept(&self.water.lakes, key, || self.lake_tile(x, y).tops())
+        let id = self.water.id;
+        if let Some(p) = PINNED.with(|p| p.borrow().as_ref().and_then(|m| m.tiles.get(&(id, key)).cloned())) { return p }
+        let tops = kept(&self.water.lakes, key, || {
+            let side = ((t + 2 * self.params.tile_margin) / LAKE_SAMPLE) as u64;
+            PINNED.with(|p| if let Some(m) = p.borrow_mut().as_mut() { m.filled += side * side });
+            self.lake_tile(x, y).tops()
+        });
+        PINNED.with(|p| if let Some(m) = p.borrow_mut().as_mut() { m.tiles.insert((id, key), tops.clone()); });
+        tops
     }
 
     /// `f` of the lake tile holding (x, y), through a per-thread shortcut
@@ -864,10 +985,13 @@ impl Generator {
         // the river's water where it runs.
         let row_of = |j: usize| -> Vec<(i16, i16)> {
             let (y, rx, r) = rows[j];
+            // (`detail` along the row, its noise's lattice values worked out
+            // once each, not four times a sample an octave: the same numbers.)
+            let detail = self.detail_row(sx + LAKE_SAMPLE / 2, LAKE_SAMPLE, nx, y);
             (0..nx).map(|i| {
                 let x = sx + i as i64 * LAKE_SAMPLE + LAKE_SAMPLE / 2;
                 let across = (x - rx).abs();
-                let h = self.channel(self.natural(x, y, rx), across, &r);
+                let h = self.channel(self.base(across) + self.fall_at(y) + detail[i], across, &r);
                 let top = i16::try_from(h + 1).expect("ground within i16 cells");
                 // The river's water stands at its level; beyond the rim the
                 // plateau drains (see `Water`).
@@ -1021,6 +1145,35 @@ impl Generator {
     /// Hills and hollows: octaves of value noise.
     fn detail(&self, x: i64, y: i64) -> i64 {
         self.params.octaves.iter().enumerate().map(|(i, &(s, a))| (noise(self.seed ^ (S_OCTAVE + i as u64), x, y, s) - 500) * a / 1000).sum()
+    }
+
+    /// [`Generator::detail`] at `n` columns `x0`, `x0 + step`, … of row `y`,
+    /// exactly: each octave's lattice values (`scene::noise`'s hashes) along
+    /// the row worked out once, where `detail` hashes four a column.
+    fn detail_row(&self, x0: i64, step: i64, n: usize, y: i64) -> Vec<i64> {
+        let mut out = vec![0i64; n];
+        if n == 0 { return out }
+        let x1 = x0 + (n as i64 - 1) * step;
+        for (o, &(scale, a)) in self.params.octaves.iter().enumerate() {
+            let seed = self.seed ^ (S_OCTAVE + o as u64);
+            let v = |gx: i64, gy: i64| (hash(seed, gx as u64, gy as u64, 0x7e1) % 1000) as i64;
+            let sm = |t: i64| t * t * (3000 - 2 * t) / 1_000_000;
+            let gy = y.div_euclid(scale);
+            let sy = sm(y.rem_euclid(scale) * 1000 / scale);
+            let g0 = x0.div_euclid(scale);
+            let g1 = x1.div_euclid(scale) + 1;
+            let near: Vec<i64> = (g0..=g1).map(|g| v(g, gy)).collect();
+            let far: Vec<i64> = (g0..=g1).map(|g| v(g, gy + 1)).collect();
+            for (i, d) in out.iter_mut().enumerate() {
+                let x = x0 + i as i64 * step;
+                let k = (x.div_euclid(scale) - g0) as usize;
+                let sx = sm(x.rem_euclid(scale) * 1000 / scale);
+                let top = near[k] * (1000 - sx) + near[k + 1] * sx;
+                let bot = far[k] * (1000 - sx) + far[k + 1] * sx;
+                *d += ((top * (1000 - sy) + bot * sy) / 1_000_000 - 500) * a / 1000;
+            }
+        }
+        out
     }
 
     fn soil_depth(&self, x: i64, y: i64) -> i64 {
@@ -1407,20 +1560,118 @@ fn put_var(out: &mut Vec<u8>, mut v: u64) {
     out.push(v as u8);
 }
 fn put_zig(out: &mut Vec<u8>, v: i64) { put_var(out, ((v << 1) ^ (v >> 63)) as u64) }
-struct Rd<'a>(&'a [u8], usize);
-impl Rd<'_> {
-    fn var(&mut self) -> u64 {
+/// A reader for bytes from a save or a checkpoint, which may be corrupt or
+/// crafted: it never panics. Past the end (or after any other error it is
+/// told of, [`Rd::fail`]) it gives zeros and keeps the first error, so a
+/// parse can run on and check once, with [`Rd::ok`] or [`Rd::done`]; and
+/// before anything is allocated from a count it read ([`Rd::count`]).
+pub(crate) struct Rd<'a> { pub(crate) b: &'a [u8], pub(crate) at: usize, err: Option<String> }
+impl<'a> Rd<'a> {
+    pub(crate) fn new(b: &'a [u8]) -> Rd<'a> { Rd { b, at: 0, err: None } }
+    /// Notes an error (the first is kept) and stops reading.
+    pub(crate) fn fail(&mut self, why: impl Into<String>) { if self.err.is_none() { self.err = Some(why.into()) } self.at = self.b.len() }
+    pub(crate) fn failed(&self) -> bool { self.err.is_some() }
+    pub(crate) fn ok(&self) -> Result<(), String> { match &self.err { Some(e) => Err(e.clone()), None => Ok(()) } }
+    /// [`Rd::ok`], and every byte read.
+    pub(crate) fn done(&self, what: &str) -> Result<(), String> {
+        self.ok()?;
+        if self.at != self.b.len() { return Err(format!("trailing bytes in {what}")) }
+        Ok(())
+    }
+    pub(crate) fn left(&self) -> usize { self.b.len() - self.at }
+    /// The next `n` bytes (none, and an error, if there aren't so many).
+    pub(crate) fn bytes(&mut self, n: u64) -> &'a [u8] {
+        if n > self.left() as u64 { self.fail("ends early"); return &[] }
+        let s = &self.b[self.at..self.at + n as usize];
+        self.at += n as usize;
+        s
+    }
+    pub(crate) fn take<const N: usize>(&mut self) -> [u8; N] {
+        let mut a = [0; N];
+        if N > self.left() { self.fail("ends early"); return a }
+        a.copy_from_slice(&self.b[self.at..self.at + N]);
+        self.at += N;
+        a
+    }
+    pub(crate) fn byte(&mut self) -> u8 { self.take::<1>()[0] }
+    pub(crate) fn u64(&mut self) -> u64 { u64::from_le_bytes(self.take()) }
+    pub(crate) fn i64(&mut self) -> i64 { i64::from_le_bytes(self.take()) }
+    pub(crate) fn i128(&mut self) -> i128 { i128::from_le_bytes(self.take()) }
+    pub(crate) fn var128(&mut self) -> u128 {
+        let (mut v, mut s) = (0u128, 0);
+        loop {
+            let b = self.byte();
+            if self.failed() { return 0 }
+            if s >= 128 { self.fail("a number too long"); return 0 }
+            v |= ((b & 0x7f) as u128) << s;
+            if b < 0x80 { return v }
+            s += 7;
+        }
+    }
+    pub(crate) fn var(&mut self) -> u64 {
         let (mut v, mut s) = (0u64, 0);
         loop {
-            let b = self.0[self.1];
-            self.1 += 1;
+            let b = self.byte();
+            if self.failed() { return 0 }
+            if s >= 64 { self.fail("a number too long"); return 0 }
             v |= ((b & 0x7f) as u64) << s;
             if b < 0x80 { return v }
             s += 7;
         }
     }
-    fn zig(&mut self) -> i64 { let v = self.var(); ((v >> 1) as i64) ^ -((v & 1) as i64) }
-    fn tag(&mut self, t: &[u8; 4]) { assert_eq!(&self.0[self.1..self.1 + 4], t, "not a {} section", String::from_utf8_lossy(t)); self.1 += 4 }
+    /// A flow's velocity (mm/s, a word): within [`crate::flow::MAX_WIND`],
+    /// else an error. (Not [`crate::flow::MAX_SPEED`], the most the flow
+    /// gives a face inside the box: the box's sides carry the wind as it
+    /// is, and a window's new blocks start from them.)
+    pub(crate) fn speed(&mut self) -> i32 { let v = self.i64(); self.speed_of(v) }
+    /// An amount of matter or energy in a coarse cell or a deviation from
+    /// the background (µg, µJ): within 2^56 either way, else an error (a
+    /// coarse cell holds far less; the simulation's checked arithmetic
+    /// needs the room).
+    pub(crate) fn amount(&mut self, v: i64) -> i64 {
+        if v.unsigned_abs() > 1 << 56 { self.fail(format!("an amount of {v} out of bounds")); return 0 }
+        v
+    }
+    /// A temperature (mK): within 0..=[`crate::world::MAX_CELL_T`], else an error.
+    pub(crate) fn temperature(&mut self, v: i64) -> i64 {
+        if !(0..=crate::world::MAX_CELL_T).contains(&v) { self.fail(format!("a temperature of {v} mK out of bounds")); return 0 }
+        v
+    }
+    /// [`Rd::speed`] of a value read otherwise.
+    /// A flow block's pressure (1/16 mm/s, a word): within
+    /// [`crate::flow::MAX_PRESSURE`], else an error.
+    pub(crate) fn pressure(&mut self) -> i64 { let v = self.i64(); self.pressure_of(v) }
+    /// [`Rd::pressure`] of a value read otherwise.
+    pub(crate) fn pressure_of(&mut self, v: i64) -> i64 {
+        if v.unsigned_abs() > crate::flow::MAX_PRESSURE as u64 { self.fail(format!("a flow pressure of {v}")); return 0 }
+        v
+    }
+    /// A running total of the books (µJ or µg, 16 bytes): within
+    /// [`crate::ledger::MAX_BOOK`] either way, else an error.
+    pub(crate) fn book(&mut self) -> i128 {
+        let v = self.i128();
+        if v.unsigned_abs() > crate::ledger::MAX_BOOK as u128 { self.fail(format!("a total of the books of {v} out of bounds")); return 0 }
+        v
+    }
+    pub(crate) fn speed_of(&mut self, v: i64) -> i32 {
+        if v.unsigned_abs() > crate::flow::MAX_WIND as u64 { self.fail(format!("a flow velocity of {v} mm/s")); return 0 }
+        v as i32
+    }
+    pub(crate) fn zig(&mut self) -> i64 { let v = self.var(); ((v >> 1) as i64) ^ -((v & 1) as i64) }
+    pub(crate) fn zig128(&mut self) -> i128 { let u = self.var128(); ((u >> 1) as i128) ^ -((u & 1) as i128) }
+    /// Whether the next bytes are `t` (read past them if so).
+    pub(crate) fn next_is(&mut self, t: &[u8; 4]) -> bool {
+        if self.b.get(self.at..self.at + 4) == Some(&t[..]) { self.at += 4; true } else { false }
+    }
+    pub(crate) fn tag(&mut self, t: &[u8; 4]) { if !self.next_is(t) { self.fail(format!("not a {} section", String::from_utf8_lossy(t))) } }
+    /// Count `n` (read from the bytes) of items each at least `min` bytes:
+    /// refused (0, and an error) if the bytes left can't hold them, so
+    /// nothing is allocated for more items than the bytes could hold.
+    pub(crate) fn count(&mut self, n: u64, min: usize, what: &str) -> usize {
+        if self.failed() { return 0 }
+        if n > (self.left() / min.max(1)) as u64 { self.fail(format!("{what}: {n} can't fit in the {} bytes left", self.left())); return 0 }
+        n as usize
+    }
 }
 
 /// Puts `cell` at `l` of a brick's edited cells: kept if it differs from
@@ -1483,30 +1734,50 @@ fn pack(gen: &Generator, key: [i32; 3], g: &GenBrick, cells: &BTreeMap<u16, Cell
     out.into_boxed_slice()
 }
 
-/// [`pack`]'s bytes back to cells.
+/// [`pack`]'s bytes back to cells (bytes [`try_unpack`] has passed, or
+/// this build's own).
 fn unpack(gen: &Generator, key: [i32; 3], g: &GenBrick, bytes: &[u8]) -> BTreeMap<u16, Cell> {
-    let mut r = Rd(bytes, 0);
+    try_unpack(gen, key, g, bytes, false).unwrap_or_else(|e| panic!("{e}"))
+}
+
+/// [`unpack`], or why the bytes aren't a packed brick. With `bounded`,
+/// every cell also within [`crate::world::out_of_bounds`]'s bounds, and it
+/// never panics; without, any cell of a substance the generator has (as
+/// an edit log may hold, made by hand), and the generator's own checked
+/// arithmetic may panic on extreme values.
+fn try_unpack(gen: &Generator, key: [i32; 3], g: &GenBrick, bytes: &[u8], bounded: bool) -> Result<BTreeMap<u16, Cell>, String> {
+    let mut r = Rd::new(bytes);
     let z = key[2] as i64 * BI;
     let mut b = BTreeMap::new();
     let mut palette: Vec<Cell> = Vec::new();
     let mut l = 0i64;
-    for _ in 0..r.var() {
-        l += r.var() as i64;
-        let form = r.0[r.1];
-        r.1 += 1;
+    let sane = |c: &Cell| {
+        if (c.substance as usize) >= gen.subs.len() { return Err(format!("a packed brick's cell: {}", crate::world::unknown_substance(c.substance, gen.subs.len()))) }
+        match crate::world::out_of_bounds(c, &gen.subs).filter(|_| bounded) { None => Ok(()), Some(why) => Err(format!("a packed brick's cell: {why}")) }
+    };
+    let n = r.var();
+    // (Each cell takes two bytes at least.)
+    for _ in 0..r.count(n, 2, "a packed brick's cells") {
+        let step = r.var();
+        if step >= BRICK_CELLS as u64 || l + step as i64 >= BRICK_CELLS as i64 { r.fail("a packed brick's cell beyond the brick"); break }
+        l += step as i64;
+        let form = r.byte();
+        if r.failed() { break }
         let c = match form {
             FORM_NEW | FORM_PAL => {
                 let c = if form == FORM_NEW {
                     let mut f = [0i64; FIELDS];
                     for (i, v) in f.iter_mut().enumerate() { if ENTRY & 1 << i != 0 { *v = r.zig() } }
                     let c = from_fields(&f);
-                    crate::checkpoint::check_known(&c, &gen.subs);
+                    sane(&c)?;
                     let c = gen.quiet(&c, z);
                     palette.push(c);
                     c
-                } else { palette[r.var() as usize] };
-                let bonds = r.0[r.1];
-                r.1 += 1;
+                } else {
+                    let i = r.var();
+                    match palette.get(i as usize).filter(|_| i < palette.len() as u64) { Some(&c) => c, None => return Err(format!("a packed brick's palette entry {i} of {}", palette.len())) }
+                };
+                let bonds = r.byte();
                 Cell { bonds, ..c }
             }
             FORM_DIFF | FORM_QUIET => {
@@ -1514,36 +1785,38 @@ fn unpack(gen: &Generator, key: [i32; 3], g: &GenBrick, bytes: &[u8]) -> BTreeMa
                 let mut f = fields(g.cell(l as usize));
                 for (i, v) in f.iter_mut().enumerate() { if mask & 1 << i != 0 { *v = v.wrapping_add(r.zig()) } }
                 let c = from_fields(&f);
-                crate::checkpoint::check_known(&c, &gen.subs);
+                sane(&c)?;
                 if form == FORM_QUIET { gen.quiet(&c, z) } else { c }
             }
-            _ => {
-                let bonds = r.0[r.1];
-                r.1 += 1;
+            _ if ((form - FORM_PROTO) as usize) < MATERIALS => {
+                let bonds = r.byte();
                 Cell { bonds, ..gen.prototype(form - FORM_PROTO, z) }
             }
+            _ => return Err(format!("a packed brick's cell of unknown form {form}")),
         };
+        sane(&c)?;
         b.insert(l as u16, c);
     }
-    assert_eq!(r.1, bytes.len(), "trailing bytes in a packed brick");
-    b
+    r.done("a packed brick")?;
+    Ok(b)
 }
 
 /// Steps over one packed brick (no generator needed): its cell count.
 fn skip_packed(r: &mut Rd) -> u64 {
     let n = r.var();
+    let n = r.count(n, 2, "a packed brick's cells");
     for _ in 0..n {
         r.var();
-        let form = r.0[r.1];
-        r.1 += 1;
+        let form = r.byte();
         match form {
-            FORM_NEW => { for _ in 0..ENTRY.count_ones() { r.var(); } r.1 += 1 }
-            FORM_PAL => { r.var(); r.1 += 1 }
+            FORM_NEW => { for _ in 0..ENTRY.count_ones() { r.var(); } r.byte(); }
+            FORM_PAL => { r.var(); r.byte(); }
             FORM_DIFF | FORM_QUIET => { let mask = r.var() as u32; for _ in 0..mask.count_ones() { r.var(); } }
-            _ => r.1 += 1,
+            _ => { r.byte(); }
         }
+        if r.failed() { return 0 }
     }
-    n
+    n as u64
 }
 
 /// A region's canonical bytes: its key, then each brick's key (as the
@@ -1563,28 +1836,36 @@ fn region_bytes(rk: RKey, r: &Region) -> Vec<u8> {
     out
 }
 
-/// [`region_bytes`] back: the key, the region and its cell count.
-fn parse_region(bytes: &[u8]) -> (RKey, Region, u64) {
-    let mut r = Rd(bytes, 0);
+/// [`region_bytes`] back: the key, the region and its cell count (bytes
+/// this build wrote or checked).
+fn parse_region(bytes: &[u8]) -> (RKey, Region, u64) { try_parse_region(bytes).unwrap_or_else(|e| panic!("{e}")) }
+
+/// [`parse_region`], or why the bytes aren't a region: never panics.
+fn try_parse_region(bytes: &[u8]) -> Result<(RKey, Region, u64), String> {
+    let mut r = Rd::new(bytes);
     r.tag(b"FVR1");
     let x = r.zig() as i32;
     let y = r.zig() as i32;
     let mut reg = Region::default();
     let mut last = [x as i64 * REGION_BRICKS as i64, y as i64 * REGION_BRICKS as i64, 0];
     let mut cells = 0;
-    for _ in 0..r.var() {
-        for a in 0..3 { last[a] += r.zig() }
+    let n = r.var();
+    // (Each brick takes four bytes at least: its key's three steps and its count.)
+    for _ in 0..r.count(n, 4, "a region's bricks") {
+        for a in 0..3 { last[a] = last[a].wrapping_add(r.zig()) }
         let key = last.map(|v| v as i32);
-        assert_eq!(rkey(key), (y, x), "a brick outside its region");
-        let at = r.1;
+        if r.failed() { break }
+        if rkey(key) != (y, x) { return Err("a brick outside its region".into()) }
+        let at = r.at;
         let n = skip_packed(&mut r);
-        assert!(n > 0, "an empty brick in a region");
+        if r.failed() { break }
+        if n == 0 { return Err("an empty brick in a region".into()) }
         cells += n;
-        assert!(reg.bricks.last_key_value().map_or(true, |(k, _)| *k < Ord3::of(key)), "region out of order");
-        reg.bricks.insert(Ord3::of(key), r.0[at..r.1].into());
+        if !reg.bricks.last_key_value().map_or(true, |(k, _)| *k < Ord3::of(key)) { return Err("region out of order".into()) }
+        reg.bricks.insert(Ord3::of(key), r.b[at..r.at].into());
     }
-    assert_eq!(r.1, bytes.len(), "trailing bytes in a region");
-    ((y, x), reg, cells)
+    r.done("a region")?;
+    Ok(((y, x), reg, cells))
 }
 
 /// The hash of a region's bytes.
@@ -1708,6 +1989,75 @@ fn write_whole(dir: &std::path::Path, name: &str, bytes: &[u8]) -> Result<(), St
     let res = std::fs::File::create(&tmp).and_then(|mut f| { f.write_all(bytes)?; f.sync_all() }).and_then(|_| std::fs::rename(&tmp, &p));
     if res.is_err() { let _ = std::fs::remove_file(&tmp); }
     res.map_err(io_err(&p))
+}
+
+/// The box a save is read for (a checkpoint's generated world: its corner
+/// and size, bricks), and the most lake samples its footprint may make the
+/// generator fill (`None`: as many as the box needs, for a file of the
+/// player's own; a peer's is held to a ceiling: `checkpoint::Limits`).
+#[derive(Clone, Copy, Debug)]
+pub struct GenBox { pub corner: [i32; 3], pub bricks: [u64; 3], pub max_lake_samples: Option<u64>, pub check: Option<GenCheck> }
+
+/// What a generated world must be, given its generator's parameters and
+/// seed, its corner and its size (bricks): `Err` with why if not.
+pub type GenCheck = fn(&Params, u64, [i32; 3], [u64; 3]) -> Result<(), String>;
+
+impl GenBox {
+    /// Whether world brick `key` is one of the box's.
+    pub fn holds(&self, key: [i32; 3]) -> bool { (0..3).all(|a| key[a] as i64 >= self.corner[a] as i64 && (key[a] as i64) < self.corner[a] as i64 + self.bricks[a] as i64) }
+
+    /// The lake samples the generator fills for the box: each lake tile
+    /// its columns touch, widened by the brick each side a brick's lookups
+    /// read beyond it (`LakeBudget::add`), each tile with its margin
+    /// (((lake_tile + 2·tile_margin) / LAKE_SAMPLE)² samples). Everything an
+    /// import generates (the edited bricks, the resident ones, the levels'
+    /// background) lies in the box, so this is all it fills.
+    pub fn lake_samples(&self, p: &Params) -> u64 {
+        let (t, side) = (p.lake_tile, ((p.lake_tile + 2 * p.tile_margin) / LAKE_SAMPLE) as u64);
+        let tiles = |a: usize| { let lo = self.corner[a] as i64 * BI - BI; let hi = (self.corner[a] as i64 + self.bricks[a] as i64) * BI + BI; (hi.div_euclid(t) - lo.div_euclid(t) + 1) as u64 };
+        tiles(0).saturating_mul(tiles(1)).saturating_mul(side * side)
+    }
+
+    /// Why a save can't be read for this box, if its footprint asks the
+    /// generator for more lake samples than it may.
+    fn check(&self, p: &Params, seed: u64) -> Result<(), String> {
+        if let Some(c) = self.check { c(p, seed, self.corner, self.bricks)? }
+        let n = self.lake_samples(p);
+        match self.max_lake_samples { Some(m) if n > m => Err(format!("a generated box over {n} lake samples, more than a world sent by a peer may make the generator fill ({m})")), _ => Ok(()) }
+    }
+}
+
+/// The most lake samples an edit log read from untrusted bytes may make the
+/// generator fill (`Edits::try_import_bounded`): 81 default lake tiles'
+/// worth, each tile with its margin ((10 240 + 2 × 2 560) / 4)², some
+/// 1.5 × 10^7 samples, about a second to fill (0.9 to 1.1 s, 2026-12-25,
+/// 4 cores). A tile is 1 km at the defaults, the valley's width: the
+/// 256 m valley the page offers touches one to four, and a box of 65 536
+/// cells a side, the largest a checkpoint holds, 8 a side at most, 9 with
+/// the brick each side that a brick's lookups are counted over
+/// ([`LakeBudget::add`]): 81. Every brick an edit log holds has its tiles
+/// filled as it is read, so a crafted one spreading a brick into each of
+/// many tiles would otherwise cost a second a tile.
+const MAX_LAKE_SAMPLES: u64 = 81 * (((Params::DEFAULT_LAKES.0 + 2 * Params::DEFAULT_LAKES.1) / LAKE_SAMPLE) * ((Params::DEFAULT_LAKES.0 + 2 * Params::DEFAULT_LAKES.1) / LAKE_SAMPLE)) as u64;
+
+/// The lake tiles an edit log's bricks have asked for so far, and their
+/// samples (see [`MAX_LAKE_SAMPLES`]).
+#[derive(Default)]
+struct LakeBudget { tiles: std::collections::BTreeSet<(i64, i64)>, samples: u64 }
+
+impl LakeBudget {
+    /// Brick `key`'s lake tiles: those its columns and the next brick's
+    /// along x and y lie in (what `Generator::brick` reads of the lakes).
+    fn add(&mut self, gen: &Generator, key: [i32; 3]) -> Result<(), String> {
+        let p = gen.params();
+        let (t, side) = (p.lake_tile, ((p.lake_tile + 2 * p.tile_margin) / LAKE_SAMPLE) as u64);
+        let (x0, y0) = (key[0] as i64 * BI - BI, key[1] as i64 * BI - BI);
+        for j in y0.div_euclid(t)..=(y0 + 3 * BI).div_euclid(t) { for i in x0.div_euclid(t)..=(x0 + 3 * BI).div_euclid(t) {
+            if self.tiles.insert((i, j)) { self.samples += side * side }
+        }}
+        if self.samples > MAX_LAKE_SAMPLES { return Err(format!("an edit log over {} lake tiles, more than a save may make the generator fill", self.tiles.len())) }
+        Ok(())
+    }
 }
 
 impl Edits {
@@ -1918,27 +2268,73 @@ impl Edits {
         out
     }
 
-    pub fn import(gen: &Generator, bytes: &[u8]) -> Edits { let mut r = Rd(bytes, 0); let e = Edits::read(gen, &mut r); assert_eq!(r.1, bytes.len(), "trailing bytes in an edit log"); e }
+    pub fn import(gen: &Generator, bytes: &[u8]) -> Edits { Edits::try_import(gen, bytes).unwrap_or_else(|e| panic!("{e}")) }
 
-    fn read(gen: &Generator, r: &mut Rd) -> Edits {
+    /// [`Edits::import`], or why the bytes aren't an edit log for `gen`
+    /// (every brick is unpacked and checked here, and lies within
+    /// [`SAVE_REACH_XY`] and [`SAVE_REACH_Z`]). Its cells may hold any
+    /// amounts ([`Edits::try_import_bounded`] holds them to what a
+    /// simulation can step).
+    pub fn try_import(gen: &Generator, bytes: &[u8]) -> Result<Edits, String> { Edits::try_import_as(gen, bytes, false, None) }
+
+    /// [`Edits::try_import`], every cell within
+    /// [`crate::world::out_of_bounds`]'s bounds: never panics.
+    pub fn try_import_bounded(gen: &Generator, bytes: &[u8]) -> Result<Edits, String> { Edits::try_import_as(gen, bytes, true, None) }
+
+    /// [`Edits::try_import_bounded`] for a box (`within`): every edited
+    /// brick one of its own, and its footprint within what it may fill.
+    pub fn try_import_within(gen: &Generator, bytes: &[u8], within: &GenBox) -> Result<Edits, String> { Edits::try_import_as(gen, bytes, true, Some(within)) }
+
+    fn try_import_as(gen: &Generator, bytes: &[u8], bounded: bool, within: Option<&GenBox>) -> Result<Edits, String> {
+        let mut r = Rd::new(bytes);
+        let e = Edits::try_read(gen, &mut r, bounded, within)?;
+        r.done("an edit log")?;
+        Ok(e)
+    }
+
+    fn try_read(gen: &Generator, r: &mut Rd, bounded: bool, within: Option<&GenBox>) -> Result<Edits, String> {
         r.tag(b"FVE2");
+        if let Some(b) = within { b.check(gen.params(), gen.seed())? }
         let mut e = Edits::default();
+        let mut lakes = LakeBudget::default();
         let loaded = e.loaded.get_mut().expect("regions");
-        for _ in 0..r.var() {
-            let n = r.var() as usize;
-            let bytes = &r.0[r.1..r.1 + n];
-            r.1 += n;
-            let (rk, reg, cells) = parse_region(bytes);
-            assert!(e.index.last_key_value().map_or(true, |(k, _)| *k < rk), "edit log out of order");
-            assert!(cells > 0, "an empty region in an edit log");
-            let (hash, len) = (bytes_hash(bytes), n as u64);
+        let n = r.var();
+        // (Each region takes five bytes at least: its length and its tag.)
+        for _ in 0..r.count(n, 5, "an edit log's regions") {
+            let n = r.var();
+            let bytes = r.bytes(n);
+            r.ok()?;
+            let (rk, reg, cells) = try_parse_region(bytes)?;
+            if !e.index.last_key_value().map_or(true, |(k, _)| *k < rk) { return Err("edit log out of order".into()) }
+            if cells == 0 { return Err("an empty region in an edit log".into()) }
+            let (hash, len) = (bytes_hash(bytes), n);
             let _ = reg.canon.set((hash, len));
             let mut delta = Totals::default();
-            for (k, b) in &reg.bricks { let key = k.key(); let g = gen.brick(key); add_delta(&mut delta, &brick_delta(gen, key, &g, &unpack(gen, key, &g, b)), 1) }
+            for (k, b) in &reg.bricks {
+                let key = k.key();
+                if !in_save_reach(key) { return Err(format!("an edited brick at {key:?}, beyond a save's reach")) }
+                // (Each brick's lake tiles, before the generator fills one.)
+                // For a box, one of its own bricks: the engine records an
+                // edit only for a brick of its box (`GenSource::record_cells`,
+                // from the box's keys), and a world's corner is fixed when
+                // it is made (`Generator::pool`), so a save never holds
+                // another, and the box's footprint is all the generator
+                // fills (`GenBox::lake_samples`, checked above). Without a
+                // box: at most `MAX_LAKE_SAMPLES`.
+                match within {
+                    Some(b) if !b.holds(key) => return Err(format!("an edited brick at {key:?}, outside the world's box")),
+                    Some(_) => {}
+                    None if bounded => lakes.add(gen, key)?,
+                    None => {}
+                }
+                let g = gen.brick(key);
+                add_delta(&mut delta, &brick_delta(gen, key, &g, &try_unpack(gen, key, &g, b, bounded)?), 1)
+            }
             e.index.insert(rk, Entry { hash, len, cells, bricks: reg.bricks.len() as u64, z: z_range(&reg), delta });
             loaded.insert(rk, std::sync::Arc::new(Region { dirty: true, ..reg }));
         }
-        e
+        r.ok()?;
+        Ok(e)
     }
 
     /// The hash of the whole log: each region's key and the hash of its
@@ -2268,17 +2664,32 @@ impl Coarse {
         out
     }
 
-    pub fn import(bytes: &[u8]) -> Coarse { Coarse::read(&mut Rd(bytes, 0)) }
+    /// The coarse field's bytes back (with anything after them ignored, as
+    /// always: see [`Coarse::try_import`]).
+    pub fn import(bytes: &[u8]) -> Coarse { Coarse::try_import(bytes).unwrap_or_else(|e| panic!("{e}")) }
 
-    fn read(r: &mut Rd) -> Coarse {
+    /// [`Coarse::import`], or why the bytes aren't a coarse field: never
+    /// panics.
+    pub fn try_import(bytes: &[u8]) -> Result<Coarse, String> { Coarse::try_read(&mut Rd::new(bytes), false) }
+
+    /// `bounded`: each deviation within 2^56 ([`Rd::amount`]).
+    fn try_read(r: &mut Rd, bounded: bool) -> Result<Coarse, String> {
         r.tag(b"FVC1");
-        let mut c = Coarse::new(r.var() as i64);
-        for _ in 0..r.var() {
+        let side = r.var();
+        r.ok()?;
+        // (At most a 6.5 km cell: the same bound as nesting, against overflow.)
+        if !(side > 0 && side <= 1 << 16 && (side as i64 % BI == 0 || BI % side as i64 == 0)) { return Err(format!("a coarse field of {side}-cell cells, which don't nest with bricks")) }
+        let mut c = Coarse::new(side as i64);
+        let n = r.var();
+        // (Each cell takes 4 + GASES bytes at least.)
+        for _ in 0..r.count(n, 4 + GASES, "a coarse field's cells") {
             let k = [r.zig() as i32, r.zig() as i32, r.zig() as i32];
-            let d = Dev { energy: r.zig(), gas: core::array::from_fn(|_| r.zig()) };
+            let mut d = Dev { energy: r.zig(), gas: core::array::from_fn(|_| r.zig()) };
+            if bounded { d.energy = r.amount(d.energy); for g in d.gas.iter_mut() { *g = r.amount(*g) } }
             c.cells.insert(Ord3::of(k), d);
         }
-        c
+        r.ok()?;
+        Ok(c)
     }
 
     pub fn hash(&self) -> u64 {
@@ -2339,23 +2750,49 @@ impl Save {
         out
     }
 
-    pub fn import(bytes: &[u8]) -> Save { Save::import_with(bytes, &[]) }
+    pub fn import(bytes: &[u8]) -> Save { Save::try_import(bytes).unwrap_or_else(|e| panic!("{e}")) }
 
-    /// [`Save::import`], for a world with `more` substances after the engine's
-    /// own (`checkpoint::import_with`).
-    pub fn import_with(bytes: &[u8], more: &[Substance]) -> Save {
-        let mut r = Rd(bytes, 0);
-        assert!(bytes.get(..4) != Some(b"FVG1"), "an FVG1 save (a world from before water at rest: the same seed now makes other ground): this build reads FVG2 only");
+    /// [`Save::import`], or why the bytes aren't a save this build reads:
+    /// refuses generator parameters outside [`Params::check`]'s bounds,
+    /// and its cells and coarse field may hold any amounts (see
+    /// [`Save::try_import_bounded`]).
+    pub fn try_import(bytes: &[u8]) -> Result<Save, String> { Save::try_import_as(bytes, &[], false, None) }
+
+    /// [`Save::import`], the generator's substances followed by `more`
+    /// (`checkpoint::import_with`). Panics, saying why, as it does.
+    pub fn import_with(bytes: &[u8], more: &[Substance]) -> Save { Save::try_import_with(bytes, more).unwrap_or_else(|e| panic!("{e}")) }
+
+    /// [`Save::try_import`], the generator's substances followed by `more`.
+    pub fn try_import_with(bytes: &[u8], more: &[Substance]) -> Result<Save, String> { Save::try_import_as(bytes, more, false, None) }
+
+    /// [`Save::try_import`], the generator's substances followed by `more`
+    /// (before the edits' cells are read), and every cell and coarse
+    /// deviation within what a simulation can step
+    /// ([`crate::world::out_of_bounds`], [`Rd::amount`]): never panics.
+    /// What a checkpoint's save is held to.
+    pub fn try_import_bounded(bytes: &[u8], more: &[Substance]) -> Result<Save, String> { Save::try_import_as(bytes, more, true, None) }
+
+    /// [`Save::try_import_bounded`] for a box (a checkpoint's): see
+    /// [`Edits::try_import_within`].
+    pub fn try_import_within(bytes: &[u8], more: &[Substance], within: &GenBox) -> Result<Save, String> { Save::try_import_as(bytes, more, true, Some(within)) }
+
+    fn try_import_as(bytes: &[u8], more: &[Substance], bounded: bool, within: Option<&GenBox>) -> Result<Save, String> {
+        let mut r = Rd::new(bytes);
+        if bytes.get(..4) == Some(b"FVG1") { return Err("an FVG1 save (a world from before water at rest: the same seed now makes other ground): this build reads FVG2 only".into()) }
         r.tag(b"FVG2");
         let seed = r.var();
-        let n = r.var() as usize;
+        let n = r.var();
+        let n = r.count(n, 1, "a save's generator parameters");
         let words: Vec<i64> = (0..n).map(|_| r.zig()).collect();
-        let mut gen = Generator::new(seed, Params::from_words(&words));
+        r.ok()?;
+        let params = Params::try_from_words(&words)?;
+        params.check()?;
+        let mut gen = Generator::new(seed, params);
         gen.subs.extend_from_slice(more);
-        let edits = Edits::read(&gen, &mut r);
-        let coarse = Coarse::read(&mut r);
-        assert_eq!(r.1, bytes.len(), "trailing bytes in a save");
-        Save { gen, edits, coarse }
+        let edits = Edits::try_read(&gen, &mut r, bounded, within)?;
+        let coarse = Coarse::try_read(&mut r, bounded)?;
+        r.done("a save")?;
+        Ok(Save { gen, edits, coarse })
     }
 
     pub fn hash(&self) -> u64 {
@@ -2370,6 +2807,59 @@ impl Save {
 #[cfg(test)]
 mod lake_tops_tests {
     use super::*;
+
+    /// The v4 review's finding 4: parameters whose river reaches further
+    /// downstream than the raw blocks the generator keeps (each river block
+    /// worked them all out again: 93 s for one 4 kB save) are refused; the
+    /// defaults' reach is far within (printed).
+    #[test]
+    fn a_river_reaching_past_the_kept_raw_blocks_is_refused() {
+        let d = Params::default();
+        let (up, down) = river_reach(&d);
+        eprintln!("default reach: {up} rows up, {down} down; {} raw blocks of {}", (RIVER_BLOCK + down) / RIVER_BLOCK + 1, RIVER_BLOCKS_KEPT);
+        assert!(d.check().is_ok());
+        let slow = (5_000..20_000i64).step_by(50).map(|rf| Params { fall: 21, octaves: [(2_400, 60), (600, 30), (150, 5), (30, 2)], river_half_width: 1, river_depth: 0, river_flow: rf, river_n_milli: 200, ..d }).filter(|p| river_reach(p).1 <= 200_000).last().expect("the review's slow river");
+        let why = slow.check().err().expect("refused");
+        assert!(why.contains("more than the generator keeps"), "{why}");
+    }
+
+    /// Finding 7 of the v3 review: an edit log whose bricks lie in more lake
+    /// tiles than a 65 536-cell box can (81 default tiles' samples) is
+    /// refused as its bricks are read, before the generator fills the
+    /// tiles; at the defaults the 82nd tile is refused. A box's worth reads.
+    #[test]
+    fn an_edit_log_over_more_lake_tiles_than_a_box_holds_is_refused() {
+        let g = Generator::new(7, Params::default());
+        let t = g.params().lake_tile;
+        let brick = |i: i64, j: i64| [((i * t + 100) / BI) as i32, ((j * t + 100) / BI) as i32, 5];
+        let mut b = LakeBudget::default();
+        for j in 0..9 { for i in 0..9 { b.add(&g, brick(i, j)).unwrap_or_else(|e| panic!("tile {i}, {j}: {e}")) } }
+        assert_eq!(b.tiles.len(), 81);
+        let why = b.add(&g, brick(10, 0)).err().expect("refused");
+        assert!(why.contains("lake tiles"), "{why}");
+        // Bigger tiles, fewer of them: refused by their samples.
+        let g = Generator::new(7, Params { lake_tile: 16_384, tile_margin: 4_096, ..Params::default() });
+        let t = g.params().lake_tile;
+        let mut b = LakeBudget::default();
+        let n = (0..100).position(|i| b.add(&g, [((i * t + 100) / BI) as i32, 5, 5]).is_err()).expect("refused");
+        assert!((20..81).contains(&n), "{n}");
+    }
+
+    /// A row's detail worked out along it (`detail_row`, the lake tiles'
+    /// ground) is `detail`'s, column for column: across lattice lines and
+    /// zero, both ways, at the lake samples' step and at 1.
+    #[test]
+    fn the_detail_along_a_row_is_the_detail_of_each_column() {
+        for seed in [1u64, 7, 9] {
+            let g = Generator::new(seed, Params::default());
+            for y in [-10_241i64, -2_400, -31, -1, 0, 1, 29, 30, 149, 2_399, 5_000, 61_442] {
+                for (x0, step, n) in [(-5_000i64, LAKE_SAMPLE, 4_000usize), (-62, 1, 200), (2_398, 1, 5), (10_240 * 3 + 2, LAKE_SAMPLE, 900)] {
+                    let row = g.detail_row(x0, step, n, y);
+                    for (i, d) in row.iter().enumerate() { let x = x0 + i as i64 * step; assert_eq!(*d, g.detail(x, y), "seed {seed}, ({x}, {y})") }
+                }
+            }
+        }
+    }
 
     /// The kept lookups ([`LakeTops`]) give exactly the full tile's, for
     /// every sample and for rectangles across tiles, whatever order the

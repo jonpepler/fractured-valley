@@ -109,12 +109,18 @@ pub fn encode(flora: &Flora) -> Result<Vec<u8>, String> {
 /// input it didn't write.
 pub fn decode(bytes: &[u8], sim: &Sim) -> Result<Flora, String> {
     if bytes.len() < 4 || &bytes[..3] != b"FVP" { return Err("fv-plants save: not a flora (no FVP magic)".into()) }
-    if bytes[3] != MAGIC[3] { return Err(format!("fv-plants save: unknown version {:?} (this build reads {:?})", bytes[3] as char, MAGIC[3] as char)) }
+    // ('B' too, its columns' light made this version's below: WO25.)
+    let version = bytes[3];
+    if !(b'B'..=MAGIC[3]).contains(&version) { return Err(format!("fv-plants save: unknown version {:?} (this build reads 'B' to {:?})", bytes[3] as char, MAGIC[3] as char)) }
     let (nx, ny, nz) = (sim.world.nx, sim.world.ny, sim.world.nz);
     let mut r = R { b: bytes, at: 4 };
     let (seed, day) = (r.u64()?, r.u64()?);
     let (start_doy, step_days, light_every, light_ticks, tree_light_every) = (r.u32()?, r.u32()?, r.u32()?, r.u32()?, r.u32()?);
     if start_doy >= crate::calendar::DAYS_PER_YEAR || step_days == 0 { return Err(format!("fv-plants save: start day {start_doy}, {step_days} days a step")) }
+    // Within what the engine sets (WO25): light traced over 4 or 8 ticks
+    // (1 to 1 000), every 1, 7 or 30 days (0, never; at most a year), the
+    // trees' every 10 to 60 days (1 to 366), and some 27 000 years of days.
+    if !(1..=1_000).contains(&light_ticks) || light_every > 366 || !(1..=366).contains(&tree_light_every) || day > 10_000_000 { return Err(format!("fv-plants save: light over {light_ticks} ticks every {light_every} days, the trees' every {tree_light_every}, at day {day}")) }
     let tally = Tally { days: r.u64()?, stored: r.i128()?, co2_in: r.i128()?, vapour_out: r.i128()?, undone: r.u64()? };
     let (next_id, germ_year, recruits) = (r.u32()?, r.u32()?, r.u32()?);
     let mut germ_tally = [0u32; 5];
@@ -142,6 +148,15 @@ pub fn decode(bytes: &[u8], sim: &Sim) -> Result<Flora, String> {
         if col_at[y * nx + x] != u32::MAX { return Err(format!("fv-plants save: two columns at ({x}, {y})")) }
         col_at[y * nx + x] = i as u32;
         columns.push(c);
+    }
+    if version == b'B' {
+        // The light on the day it was last measured, to that of a standard
+        // day (WO25's conversion; exact for daily steps, with weekly ones
+        // off until the next measurement). (`day` is bounded above.)
+        let on = start_doy as u64 + day - if light_every > 0 { day % light_every as u64 } else { 0 };
+        let year = crate::calendar::DAYS_PER_YEAR as u64;
+        let sun = climate.air_and_light((on / year) as u32, (on % year) as u32).1.max(1);
+        for c in &mut columns { c.par_j = (c.par_j as i128 * crate::calendar::MEASURED_FOR_J as i128 / sun as i128).clamp(i64::MIN as i128, i64::MAX as i128) as i64 }
     }
     let n = r.len()?;
     let mut trees = Vec::with_capacity(n.min(1 << 12));

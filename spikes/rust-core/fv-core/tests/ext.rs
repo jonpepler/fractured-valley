@@ -55,7 +55,11 @@ fn an_empty_slot_leaves_the_hash_and_the_checkpoint_as_they_were() {
     let mut sim = small();
     assert!(sim.ext.is_empty());
     let (h, bytes) = (sim.hash(), checkpoint::export(&sim));
-    assert_eq!((h, fnv(&bytes)), (SMALL_HASH, SMALL_EXPORT), "{h:#x} {:#x}", fnv(&bytes));
+    // (Pinned as FVRB, before a checkpoint held its own length: FVRC is
+    // the same bytes after its magic and that length.)
+    assert_eq!((&bytes[..4], u64::from_le_bytes(bytes[4..12].try_into().unwrap())), (&b"FVRC"[..], bytes.len() as u64));
+    let pinned = [&b"FVRB"[..], &bytes[12..]].concat();
+    assert_eq!((h, fnv(&pinned)), (SMALL_HASH, SMALL_EXPORT), "{h:#x} {:#x}", fnv(&pinned));
     assert!(!bytes.windows(4).any(|w| w == b"EXT1"));
     // Filled and emptied again: as if never touched.
     sim.ext.insert(ext_tags::PLANTS, vec![1, 2, 3]);

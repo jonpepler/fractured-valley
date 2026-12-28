@@ -175,6 +175,8 @@ jobs:
           # The valley and split-tick tests with them on too, as the browser
           # runs them (named: --all-features would turn on the nightly threads build).
           cargo test --release -p fv-wasm --features bodies,rot,plants,sound --lib --test valley --test split
+          # Damaged saves, a few minutes of them (an hour nightly: slow-tests.yml).
+          cargo test --release -p fv-wasm --features bodies,rot,plants --test damage
 
   # fv-core's other tests, and the integer maths under it (fvm). Beside `run`
   # since 24 Dec: together they took 43 min, the longest job of a push.

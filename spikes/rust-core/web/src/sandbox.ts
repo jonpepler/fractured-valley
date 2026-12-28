@@ -102,15 +102,21 @@ api.requestDraw = () => { drawWanted = true }
 /** Save the world: its bytes, or why not now (Sandbox::save). */
 let saveWaiting: ((r: { bytes: ArrayBuffer | null; error: string }) => void) | null = null
 api.save = () => new Promise<{ bytes: ArrayBuffer | null; error: string }>(res => { saveWaiting = res; send({ type: 'save' }) })
-/** Start from a save's bytes instead of a new world (a peer joining late). */
-api.load = (bytes: ArrayBuffer) => {
+/** Start from a save's bytes instead of a new world: a peer's (joining late),
+ * or with `local`, a file the player chose themselves, which may be from
+ * before checkpoints held their length (a peer's of those are refused). */
+function load(bytes: ArrayBuffer, local: boolean) {
   if (!worker) startWorker()
   error = ''
-  const m: ToWorker = { type: 'load', bytes, threads: +$<HTMLInputElement>('threads').value }
+  const m: ToWorker = { type: 'load', bytes, threads: +$<HTMLInputElement>('threads').value, local }
   worker.postMessage(m, [bytes])
   // The worker starts a loaded world paused: so does the pause button.
   setPaused(true)
 }
+/** A peer's save (joining late). */
+api.load = (bytes: ArrayBuffer) => load(bytes, false)
+/** A save file the player opens themselves. */
+api.loadLocal = (bytes: ArrayBuffer) => load(bytes, true)
 /** Draw only when asked from now on (or again every frame): a test can
  * stop the drawing, ask for one frame and wait for it to be drawn
  * (`drawn` counts frames) before taking a screenshot. */

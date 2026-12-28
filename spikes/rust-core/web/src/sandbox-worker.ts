@@ -27,9 +27,12 @@ export type ToWorker =
   | { type: 'die' }
   | { type: 'grow'; days: number }
   | { type: 'step' }
-  // Save the world (Sandbox::save), or start from a save (a peer joining late).
+  // Save the world (Sandbox::save), or start from a save: a peer's (joining
+  // late, Sandbox::load), or with `local`, a file the player chose themselves
+  // (Sandbox::load_local, which also opens saves from before checkpoints held
+  // their length; a peer's of those are refused).
   | { type: 'save' }
-  | { type: 'load'; bytes: ArrayBuffer; threads: number }
+  | { type: 'load'; bytes: ArrayBuffer; threads: number; local?: boolean }
   | { type: 'put'; box: [number, number, number, number, number, number]; kind: 'solid' | 'air' | 'water'; substance: number; bonded: boolean; um: number; tempC: number }
   | { type: 'hold'; at: [number, number, number] | null; joules: number; waterUm: number; brush: number }
   | { type: 'bench'; options: BenchOptions }
@@ -251,12 +254,17 @@ self.onmessage = async ({ data }: MessageEvent<ToWorker>) => {
         // A loaded world (a peer joining late) waits, paused, until it is told
         // to run: the tick loop runs on a timer and could otherwise take a
         // tick of its own between this and the page's next message.
+        const was = paused
         paused = true
         if (!fv) await init(data.threads)
+        // Read whole before the world it replaces goes: a save refused (it
+        // says why) leaves that world as it was.
+        let loaded: Sandbox
+        try {
+          loaded = data.local === true ? fv.Sandbox.load_local(new Uint8Array(data.bytes)) : fv.Sandbox.load(new Uint8Array(data.bytes))
+        } catch (e) { paused = was; throw e }
         sim?.free()
-        sim = null
         ears = null // the page says where the camera is in the new world
-        const loaded = fv.Sandbox.load(new Uint8Array(data.bytes))
         sim = loaded
         const size = Array.from(loaded.size()) as [number, number, number]
         post({ type: 'world', size, ground: loaded.ground(size[0] >> 1, size[1] >> 1), living: livingCaps(loaded) })

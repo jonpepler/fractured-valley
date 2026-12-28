@@ -210,6 +210,36 @@ pub struct Engine {
 
 fn err(e: impl Into<String>) -> JsError { JsError::new(&e.into()) }
 
+impl Engine {
+    /// [`Engine::schedule_heat`] with its reason as text (tests).
+    #[allow(clippy::too_many_arguments)]
+    pub fn schedule_heat_bytes(&mut self, tick: f64, peer: u16, seq: u32, x: u16, y: u16, z: u16, energy_joules: i32) -> Result<(), String> {
+        // (A whole tick to come, as a number the page can send: not NaN,
+        // not past, within u64.)
+        if !(tick.is_finite() && tick.fract() == 0.0 && tick >= self.sim.world.tick as f64 && tick < u64::MAX as f64) { return Err(format!("command for tick {tick}, not a tick to come")) }
+        // (A flame's heat, never taken out: refused here, and by every peer
+        // when its tick comes if it was queued anyway, `Command::check`.)
+        let command = Command::Heat { x, y, z, energy: joules(energy_joules as i64) };
+        command.check(self.sim.world.subs.len()).map_err(|e| format!("command refused: {e}"))?;
+        self.sim.schedule(Scheduled { tick: tick as u64, peer, seq, command });
+        Ok(())
+    }
+
+    /// The engine's world (tests).
+    pub fn sim(&self) -> &Sim { &self.sim }
+
+    /// [`Engine::import`] with its reason as text (tests).
+    pub fn import_bytes(bytes: &[u8]) -> Result<Engine, String> {
+        if bytes.len() < 4 || &bytes[..3] != b"FVR" || bytes[3] < b'6' { return Err("not a checkpoint".into()) }
+        // (Its peers' worlds are its whole-box scenes, `scenario` and
+        // `tree_scene`: never generated, never on levels.)
+        let limits = checkpoint::Limits { gen_check: Some(|_, _, _, _| Err("an engine peer's world is never generated".into())), ..checkpoint::Limits::PEER };
+        let sim = checkpoint::try_import_limited(bytes, &[], limits).map_err(|e| format!("checkpoint is malformed: {e}"))?;
+        if sim.levels.is_some() { return Err("checkpoint is malformed: an engine peer's world is never on levels".into()) }
+        Ok(Engine { sim, parts: None })
+    }
+}
+
 #[wasm_bindgen]
 impl Engine {
     /// The test scenario (see [`scenario`]): seed, horizontal size, height,
@@ -233,12 +263,15 @@ impl Engine {
 
     /// Join from a checkpoint made by `export`.
     pub fn import(bytes: &[u8]) -> Result<Engine, JsError> {
-        // fv-core's import trusts its input; check the obvious things first so
-        // a bad message gives an error instead of a crashed page. (catch_unwind
-        // only helps natively: on the web a panic aborts the module.)
-        if bytes.len() < 4 || !(&bytes[..4] == b"FVRB" || &bytes[..4] == b"FVRA") { return Err(err("not a checkpoint")) }
-        let sim = std::panic::catch_unwind(|| checkpoint::import(bytes)).map_err(|_| err("checkpoint is malformed"))?;
-        Ok(Engine { sim, parts: None })
+        // (A whole box's checkpoint only. fv-core's `try_import` refuses
+        // malformed bytes, saying why, without panicking: on the web a panic
+        // aborts the module.)
+        // (Any whole box's version: fv-core says which it reads.)
+        // (Only ever a peer's (peers.ts): strict, so a checkpoint from before
+        // checkpoints held their length is refused. No file the player picks
+        // comes here; the sandbox's do, `Sandbox::load_local`.)
+        if bytes.len() < 4 || &bytes[..3] != b"FVR" || bytes[3] < b'6' { return Err(err("not a checkpoint")) }
+        Engine::import_bytes(bytes).map_err(err)
     }
 
     /// Can `export` run now? Not in the middle of a split tick, and not while
@@ -280,9 +313,7 @@ impl Engine {
     /// Queue a flame held to a cell: `energy` joules at `tick`. `peer` and
     /// `seq` give commands for the same tick a fixed order on every peer.
     pub fn schedule_heat(&mut self, tick: f64, peer: u16, seq: u32, x: u16, y: u16, z: u16, energy_joules: i32) -> Result<(), JsError> {
-        if tick < self.sim.world.tick as f64 { return Err(err("command for a tick already simulated")) }
-        self.sim.schedule(Scheduled { tick: tick as u64, peer, seq, command: Command::Heat { x, y, z, energy: joules(energy_joules as i64) } });
-        Ok(())
+        self.schedule_heat_bytes(tick, peer, seq, x, y, z, energy_joules).map_err(err)
     }
 
     // --- one tick in parts -------------------------------------------------

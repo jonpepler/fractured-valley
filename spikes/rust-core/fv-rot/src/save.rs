@@ -176,6 +176,8 @@ pub fn decode(bytes: &[u8], sim: &Sim) -> Result<Rot, String> {
         rot.days.push_back(Ahead { rain_um, air });
     }
     rot.day_ms = r.i64()?;
+    // (`advance` turns a day over at DAY_MS: a saved one is below it.)
+    if !(0..crate::kin::DAY_MS).contains(&rot.day_ms) { return Err(format!("fv-rot save: {} ms into a day", rot.day_ms)) }
     for k in 0..KINDS { rot.respired[k] = r.i64()? }
     for k in 0..KINDS { rot.fermented[k] = r.i64()? }
     (rot.dried, rot.volatilised, rot.eaten, rot.carried) = (r.i64()?, r.i64()?, r.i64()?, r.i64()?);
@@ -317,7 +319,7 @@ fn put_params(w: &mut W, p: &Params) {
 }
 
 fn get_params(r: &mut R) -> Result<Params, String> {
-    Ok(Params {
+    let p = Params {
         k_lit_m: PerYear(r.i64()?),
         k_lit_s: PerYear(r.i64()?),
         k_wood: PerYear(r.i64()?),
@@ -357,7 +359,17 @@ fn get_params(r: &mut R) -> Result<Params, String> {
         draw_up: r.i64()?,
         every: r.u64()?,
         max_share: r.i64()?,
-    })
+    };
+    // Within what the engine sets (WO22: nothing sets these away from their
+    // defaults): microbes' and humus's C:N 1 to 100 (a C:N of 0 divides by
+    // zero), the most a step may take of a pool ONE/1000 to ONE, and flesh's
+    // step a minute to a day (shorter steps make a day's skip take far longer).
+    let within = |name: &str, v: i64, lo: i64, hi: i64| if (lo..=hi).contains(&v) { Ok(()) } else { Err(format!("fv-rot save: {name} = {v}, outside {lo}..={hi}")) };
+    within("cn_mic", p.cn_mic, 1, 100)?;
+    within("cn_som", p.cn_som, 1, 100)?;
+    within("max_share", p.max_share, crate::kin::ONE / 1_000, crate::kin::ONE)?;
+    within("flesh_step", p.flesh_step, 60_000, crate::kin::DAY_MS)?;
+    Ok(p)
 }
 
 // ── Bytes ─────────────────────────────────────────────────────────────────

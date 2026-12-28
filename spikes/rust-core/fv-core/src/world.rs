@@ -603,12 +603,121 @@ impl GenSource {
 /// hold. The one test for grid cells ([`World::first_impossible`]) and the
 /// cells of falling and sleeping pieces (`Bodies::first_impossible`).
 pub fn impossible(c: &Cell, subs: &[Substance]) -> bool {
+    unsound(c) || c.water.0 > c.water_capacity(subs).0
+}
+
+/// [`impossible`] but for more water than the cell has room for: what a
+/// checkpoint may not hold. The engine allows a cell more water than its
+/// pores hold (a `Put` of a solid with more moisture than its pores take,
+/// or a solid put where water was), and no phase drains it: it lasts until
+/// evaporation takes it down (iron with any moisture, stone above 3.8 ‰,
+/// until they dry), and a checkpoint taken meanwhile holds it as it is.
+pub fn unsound(c: &Cell) -> bool {
     c.gas.iter().any(|m| m.0 < 0) || c.solid.iter().any(|m| m.0 < 0) || c.water.0 < 0
         || c.energy.0 < 0 || c.solid_energy.0 < 0 || c.skin.0 < 0 || c.nuclear.0 < 0
-        || c.water.0 > c.water_capacity(subs).0
         // Gas colder than absolute zero: less energy than its vapour's
         // latent heat (the gas's energy holds both).
         || c.energy < c.latent()
+}
+
+/// The most a cell read from outside (a checkpoint or a save) may hold of
+/// any one mass but its water, µg: 100 kg, some thirteen times a cell of
+/// iron. (Queued `Gas` commands are held to it too.)
+pub const MAX_CELL_MASS: i64 = 100_000_000_000;
+/// The most water a cell read from outside may hold, µg: 2^50 (1 126 kg).
+/// A `Put` of a solid takes its moisture as a u16 per mille of the solid's
+/// mass, whatever its pores hold, and the water stays until it evaporates
+/// ([`unsound`]): iron, the heaviest solid (7.87 kg a cell), at 65 535 ‰
+/// holds 516 kg. (A generated or built valley's grass at any i32 per mille
+/// holds at most 11 kg.)
+pub const MAX_CELL_WATER: i64 = 1 << 50;
+/// The most of the gas's energy store, µJ: 2^56 (72 GJ, some forty times
+/// what 100 kg of wood gives burning). (Queued `Heat` commands are held to
+/// it too.)
+pub const MAX_CELL_ENERGY: i64 = 1 << 56;
+/// The most of the solid's stores (its core and its surface layer), µJ,
+/// which hold its water's heat too: 2^61 (2.3·10^18), [`MAX_CELL_WATER`]
+/// of water to some 1 000 K. A cell's three stores together stay within
+/// an i64.
+pub const MAX_SOLID_ENERGY: i64 = 1 << 61;
+/// The most nuclear energy a cell read from outside may hold, µJ: 2^62
+/// (a cell of rock holds some 5·10^17; it only ever decays).
+pub const MAX_CELL_NUCLEAR: i64 = 1 << 62;
+/// The hottest air a checkpoint may say it has, mK: 100 000 K (its
+/// ambient, a temperature a command puts, a coarse cell's).
+pub const MAX_CELL_T: i64 = 100_000_000;
+
+/// The hottest any of a cell's stores read from outside may be, mK: 2^48
+/// (2.8·10^11 K). Not a physical bound: a store with almost no capacity
+/// left reads millions of kelvin in a run (a skin burnt to its last µg of
+/// char, some 500 nJ/K, holding 50 J reads 10^8 K). What overflows is the
+/// heat flow across a face, conductance × ΔT / 1 000 in an i64
+/// (`phys::heat`, `units`' `Conductance × TempDelta`): with a conductance
+/// within 2^24 µW/K (iron's half-cell is 10^7, open water's film 1.2·10^7)
+/// that holds while ΔT is within 2^49, and a temperature within this bound
+/// keeps every difference of two within it. The temperature itself (energy
+/// × 10^6 / capacity, `units`' `Energy / HeatCapacity`) fits an i64 far
+/// beyond it.
+pub const MAX_STORE_T: i64 = 1 << 48;
+
+/// The hottest a store holding water may be, mK, and still be read without
+/// the check that it stays within [`MAX_STORE_T`] once dry
+/// ([`out_of_bounds`]): 1 000 K, below the some 1 350 K (L₀ / (c_w − c_v))
+/// above which boiling leaves the rest of the store hotter.
+pub const DRIES_HOTTER: i64 = 1_000_000;
+
+/// Why a cell of substance `id` can't be loaded with only `known`
+/// substances in the table: a save holds only a substance's number, so
+/// another crate's must be passed in (`checkpoint::import_with`).
+pub fn unknown_substance(id: u8, known: usize) -> String {
+    format!("this save holds substance {id}, and only {known} are known: pass the other crates' substances to `import_with`")
+}
+
+/// Why a cell read from outside is beyond what the simulation's checked
+/// arithmetic is sure to handle (a mass past [`MAX_CELL_MASS`] (its water
+/// [`MAX_CELL_WATER`]), an energy store past [`MAX_CELL_ENERGY`] (the
+/// solid's [`MAX_SOLID_ENERGY`], the nuclear [`MAX_CELL_NUCLEAR`]), or
+/// either below zero; a store hotter than [`MAX_STORE_T`], or holding
+/// more than rounding leaves in a store with no capacity; a substance
+/// this build doesn't have), if it is: what a checkpoint or save is held
+/// to. Every cell a simulation makes is within it.
+pub fn out_of_bounds(c: &Cell, subs: &[Substance]) -> Option<String> {
+    if c.substance as usize >= subs.len() { return Some(unknown_substance(c.substance, subs.len())) }
+    if c.solid.iter().chain(c.gas.iter()).any(|m| m.0 < 0 || m.0 > MAX_CELL_MASS) || !(0..=MAX_CELL_WATER).contains(&c.water.0) { return Some("a cell's mass out of bounds".into()) }
+    if !(0..=MAX_CELL_ENERGY).contains(&c.energy.0) || [c.solid_energy, c.skin].iter().any(|e| !(0..=MAX_SOLID_ENERGY).contains(&e.0)) || !(0..=MAX_CELL_NUCLEAR).contains(&c.nuclear.0) { return Some("a cell's energy out of bounds".into()) }
+    // Each store's temperature (as `Cell::gas_temperature`,
+    // `solid_temperature` and `surface_temperature` work it out) within
+    // [`MAX_STORE_T`]. A store with no capacity (an air cell's surface
+    // layer, a cell's gas with no gas) is held as if it had the least a
+    // store can have, 1 nJ/K: it may keep what rounding leaves it (up to
+    // 281 J), but no more, so the first µg that gives it a capacity (dew on
+    // an air cell) can't take it past the bound. (Capacities and the latent
+    // heat can't overflow with masses so bounded.)
+    let hot = |e: i64, cap: i64| e as i128 * 1_000_000 > MAX_STORE_T as i128 * cap.max(1) as i128;
+    if hot(c.energy.0 - c.latent().0, c.gas_capacity().0) || hot(c.solid_energy.0, c.core_capacity(subs).0) || hot(c.skin.0, c.skin_capacity(subs).0) { return Some("a cell's temperature out of bounds".into()) }
+    // And once its water has gone. Water leaving a store takes away its
+    // own heat capacity, c_w (4 186 J/kg K) a kg, but from a store its
+    // heat at most as vapour, c_v·T + L₀ (1 870 J/kg K and 3 121 kJ/kg):
+    // less than the c_w·T it held above L₀ / (c_w − c_v), some 1 350 K;
+    // and evaporating from a puddle takes it from the air, none from the
+    // water's own store. So a drying store's temperature can rise without
+    // bound as its last water goes: a 600 g puddle holding 72 GJ read,
+    // then overflowed its temperature as it boiled away in its first step,
+    // and one holding 2.3 PJ (900 000 K) the heat flow beside it. Held so:
+    // its heat over what it can hold dry, down to a last µg of water, is a
+    // temperature an i64 holds (energy × 10^6 / capacity, `units`'
+    // `Energy / HeatCapacity`); and above [`DRIES_HOTTER`], where boiling
+    // heats it, within [`MAX_STORE_T`] too, as the heat flow needs. (A
+    // store with no capacity left reads another's temperature.) A real
+    // store is far within both: water alone at 100 °C holds some 1.6 MJ a
+    // litre, a 38 GJ store would be needed to overflow, and no store holding
+    // water lasts long above its boiling point.
+    let mut dry = *c;
+    dry.water = Mass(c.water.0.min(1));
+    let past = |e: i64, cap: i64, most: i64| cap > 0 && e as i128 * 1_000_000 > most as i128 * cap as i128;
+    let drying = |e: i64, now: i64, cap: i64| past(e, cap, i64::MAX) || c.water.0 > 0 && past(e, now, DRIES_HOTTER) && past(e, cap, MAX_STORE_T);
+    if drying(c.solid_energy.0, c.core_capacity(subs).0, dry.core_capacity(subs).0) || drying(c.skin.0, c.skin_capacity(subs).0, dry.skin_capacity(subs).0) { return Some("a cell's temperature out of bounds once its water is gone".into()) }
+    None
 }
 
 impl World {
@@ -619,7 +728,12 @@ impl World {
     /// place; this catches the worst of that.
     pub fn first_impossible(&self) -> Option<(usize, usize, usize)> {
         let subs = &self.subs;
-        let bad = |c: &Cell| impossible(c, subs);
+        self.first_where(|c: &Cell| impossible(c, subs))
+    }
+
+    /// The first cell, resident or kept, that is `bad`, if any.
+    pub fn first_where(&self, bad: impl Fn(&Cell) -> bool) -> Option<(usize, usize, usize)> {
+        let bad = &bad;
         let Some(i) = self.cells.iter().position(bad) else {
             for (k, kept) in &self.kept {
                 let mut found = None;

@@ -844,7 +844,12 @@ impl Bodies {
     /// amount ([`crate::world::impossible`], the test grid cells get): its
     /// piece's id and its offset in the piece, and the cell.
     pub fn first_impossible(&self, subs: &[crate::substance::Substance]) -> Option<(u64, [i32; 3], Cell)> {
-        self.pieces.iter().find_map(|p| p.cells.iter().find(|(_, c)| crate::world::impossible(c, subs)).map(|(o, c)| (p.id, *o, *c)))
+        self.first_where(|c| crate::world::impossible(c, subs))
+    }
+
+    /// The first cell of a piece that is `bad`, as [`Bodies::first_impossible`].
+    pub fn first_where(&self, bad: impl Fn(&Cell) -> bool) -> Option<(u64, [i32; 3], Cell)> {
+        self.pieces.iter().find_map(|p| p.cells.iter().find(|(_, c)| bad(c)).map(|(o, c)| (p.id, *o, *c)))
     }
 
     /// The sleeping pieces other than `id` that a piece lying in `map` may

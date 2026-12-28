@@ -154,14 +154,20 @@ pub fn decode(bytes: &[u8]) -> Result<Bodies, String> {
 pub fn put(sim: &mut Sim, bodies: &Bodies) { sim.ext.insert(BODIES, encode(bodies)); }
 
 /// The bodies a loaded world holds, taken out of it; `None` if it was saved
-/// without any. Refuses, and leaves in place, what [`put`] didn't write, and
-/// a hand holding a substance the world's table hasn't.
+/// without any. Refuses, and leaves in place, what [`put`] didn't write, a
+/// hand holding a substance the world's table hasn't, and urine or blood
+/// waiting for rot in a cell outside the world (rot reads that cell when it
+/// takes them).
 pub fn take(sim: &mut Sim) -> Result<Option<Bodies>, String> {
     let Some(b) = sim.ext.get(&BODIES) else { return Ok(None) };
     let bodies = decode(b)?;
     for b in &bodies.list { for h in b.hands.iter().flatten() {
         if h.substance as usize >= sim.world.subs.len() { return Err(format!("fv-body save: body {} holds substance {}, which this world hasn't", b.id, h.substance)) }
     } }
+    let size = [sim.world.nx, sim.world.ny, sim.world.nz];
+    let inside = |at: &[i64; 3]| (0..3).all(|k| (0..size[k] as i64).contains(&at[k]));
+    if let Some(u) = bodies.wetted.iter().find(|u| !inside(&u.at)) { return Err(format!("fv-body save: urine in cell {:?}, outside the world {size:?}", u.at)) }
+    if let Some(s) = bodies.bloodied.iter().find(|s| !inside(&s.at)) { return Err(format!("fv-body save: blood in cell {:?}, outside the world {size:?}", s.at)) }
     sim.ext.remove(&BODIES);
     Ok(Some(bodies))
 }

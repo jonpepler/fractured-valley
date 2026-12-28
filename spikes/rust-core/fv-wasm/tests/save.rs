@@ -210,3 +210,154 @@ fn a_box_without_rot_loads_with_its_own_substances() {
     assert_eq!(a.sim().world.subs.len(), b.sim().world.subs.len());
     assert!(b.rot().is_none());
 }
+
+/// A player's own save from before checkpoints held their length opens on
+/// the local path (`Sandbox::load_bytes_local`, lead, 25 Dec), the same
+/// world as the build before gave it, and a peer's is refused, saying why
+/// (`Sandbox::load_bytes`). The saves in `tests/old-saves/` were made by
+/// origin/main at 0fdeb9a (bodies' save FVBS, rot's FVMD, plants' FVPC): `valley.fvsb`, the generated valley (16 m, seed
+/// 7) two ticks in, by a build without people, rot or plants (an FVS8
+/// checkpoint in it); `ground-people-plants-rot.fvsb`, an 8 × 8 × 16 box
+/// of ground with an oak grown 10 days, a person and rot started a day, by
+/// a build with all three (an FVRB checkpoint in it). With what that build
+/// gave each on loading it, and three ticks on: the state digest and the
+/// engine's hash. (Since rot's 'E' (WO22, 3d76243), its 'D' in these
+/// saves is converted on loading: its maggots' rate and clocks are this
+/// build's, so the state digest of the one with rot is pinned from that;
+/// and since grass's drag and leaves' shelter of the wind (93ffd07) the
+/// box runs on as that build runs it, checked by loading it there.)
+#[allow(dead_code)] // (Only in builds with no parts, or all three.)
+fn old_save(name: &str, sum: u64, loaded: (&str, &str), on: (&str, &str)) {
+    let fnv = |b: &[u8]| b.iter().fold(0xcbf2_9ce4_8422_2325u64, |h, &x| (h ^ x as u64).wrapping_mul(0x0100_0000_01b3));
+    let b = std::fs::read(format!("{}/tests/old-saves/{name}", env!("CARGO_MANIFEST_DIR"))).unwrap();
+    assert_eq!(fnv(&b), sum, "{name}: the file as made by 0fdeb9a");
+    let mut s = Sandbox::load_bytes_local(&b).unwrap_or_else(|e| panic!("{name}: refused locally: {e}"));
+    assert_eq!((s.state_digest().as_str(), s.hash().as_str()), loaded, "{name}: loaded");
+    check(&s, name);
+    s.step(3);
+    assert_eq!((s.state_digest().as_str(), s.hash().as_str()), on, "{name}: 3 ticks on");
+    // From a peer: refused, saying why.
+    let why = Sandbox::load_bytes(&b).err().unwrap_or_else(|| panic!("{name}: read from a peer"));
+    assert!(why.contains("its own length"), "{name}: {why}");
+    // Saved again, it is this build's, and reads on either path.
+    let mut s = Sandbox::load_bytes_local(&b).unwrap();
+    let again = s.save_bytes().unwrap();
+    assert_eq!(Sandbox::load_bytes(&again).map(|s| s.state_digest()), Ok(loaded.0.to_string()), "{name}: saved again");
+    assert_eq!(Sandbox::load_bytes_local(&again).map(|s| s.state_digest()), Ok(loaded.0.to_string()), "{name}: saved again, locally");
+    // Changed or cut, refused by its frame on the local path too.
+    for n in [21, 100, b.len() / 2, b.len() - 1] { assert!(Sandbox::load_bytes_local(&b[..n]).is_err(), "{name}: cut to {n}") }
+    let mut bad = b.clone();
+    *bad.last_mut().unwrap() ^= 1;
+    assert!(Sandbox::load_bytes_local(&bad).is_err(), "{name}: a byte changed");
+}
+
+#[cfg(not(any(feature = "bodies", feature = "rot", feature = "plants")))]
+#[test]
+fn an_old_valley_save_opens_locally_as_it_always_did() {
+    old_save("valley.fvsb", 0x3a7d_a386_58b8_9106, ("f66601af36ca87d9", "7cf324960c85a1f8"), ("d977b2570732e7df", "76ff406952d41aa5"));
+}
+
+#[cfg(all(feature = "bodies", feature = "rot", feature = "plants"))]
+#[test]
+fn an_old_save_with_people_plants_and_rot_opens_locally_as_it_always_did() {
+    old_save("ground-people-plants-rot.fvsb", 0x64eb_cd9a_80f3_6996, ("95047689a1054d2f", "99464c3cf791888c"), ("86cd691fda51558d", "593d1b7857bb67f6"));
+}
+
+/// A valley save made by main at 93ffd07 (an 8 m valley, seed 7, two oaks
+/// grown 10 days and the grass beside them lit: its checkpoint an FVS8
+/// whose level state holds leaves, `CLF1`, 81 blocks, and noted ground,
+/// `CNB1`, 6 coarse cells): it opens on the local path as that build opened
+/// it, the same digests loaded and three ticks on; a peer's copy is
+/// refused (its checkpoint is from before they held their length). Saved
+/// again by this build, it reads on the strict path and the local one alike,
+/// and saves back to the same bytes, bit for bit. (Three ticks on is what
+/// main gives it since 3591b47 let dug old ground go back to coarse: checked
+/// by loading it on d0b9dda.)
+#[cfg(all(feature = "bodies", feature = "rot", feature = "plants"))]
+#[test]
+fn a_valley_saved_with_leaves_and_noted_ground_round_trips() {
+    let name = "valley-plants-93ffd07.fvsb";
+    old_save(name, 0x7881_f33c_c80d_3cff, ("0a88b4e189601ec9", "b13f5b8faca486c0"), ("f812dd6dd7857382", "c89a47951204febf"));
+    let b = std::fs::read(format!("{}/tests/old-saves/{name}", env!("CARGO_MANIFEST_DIR"))).unwrap();
+    let again = Sandbox::load_bytes_local(&b).unwrap().save_bytes().unwrap();
+    for (path, s) in [("strict", Sandbox::load_bytes(&again)), ("local", Sandbox::load_bytes_local(&again))] {
+        let mut s = s.unwrap_or_else(|e| panic!("{path}: refused: {e}"));
+        assert_eq!(s.save_bytes().as_deref(), Ok(&again[..]), "{path}: saved back bit for bit");
+        s.step(3);
+        assert_eq!((s.state_digest().as_str(), s.hash().as_str()), ("f812dd6dd7857382", "c89a47951204febf"), "{path}: 3 ticks on");
+    }
+}
+
+/// Finding 3 of the v3 review: a sandbox save's valley is made again on
+/// loading from its width and season, so a width past what the page and
+/// `Sandbox::generated_in` make (8 to 256 m; 50 000 m overflowed a
+/// capacity, 400 m took seconds) or a season past −1 to 1 000 per mille is
+/// refused, at once, saying why; the save as made reads.
+#[test]
+fn a_saved_valley_wider_than_the_page_makes_is_refused() {
+    let fnv = |b: &[u8]| b.iter().fold(0xcbf2_9ce4_8422_2325u64, |h, &x| (h ^ x as u64).wrapping_mul(0x0100_0000_01b3));
+    let mut a = Sandbox::generated(16, 7).unwrap_or_else(|_| panic!("a valley"));
+    a.step(1);
+    let bytes = loop { match a.save_bytes() { Ok(b) => break b, Err(_) => { a.step(1); } } };
+    // The sandbox's state: its version, the parts, the valley flag, then
+    // the width (u32), seed and season (u64 each).
+    let parts = bytes[21..].windows(15).position(|w| w[0] == 3 && w[2] == 1 && w[3..7] == 16u32.to_le_bytes() && w[7..15] == 7u64.to_le_bytes()).expect("the sandbox's state");
+    let at = 21 + parts + 3;
+    let with = |m: u32, dry: i64| {
+        let mut b = bytes.clone();
+        b[at..at + 4].copy_from_slice(&m.to_le_bytes());
+        b[at + 12..at + 20].copy_from_slice(&dry.to_le_bytes());
+        let h = fnv(&b[21..]);
+        b[13..21].copy_from_slice(&h.to_le_bytes());
+        b
+    };
+    assert!(Sandbox::load_bytes(&with(16, 1_000)).is_ok(), "as saved");
+    for (m, dry, says) in [(50_000, 1_000, "m across"), (257, 1_000, "m across"), (7, 1_000, "m across"), (0, 1_000, "m across"), (u32::MAX, 1_000, "m across"), (16, 1_001, "per mille dry"), (16, -2, "per mille dry"), (16, i64::MIN, "per mille dry")] {
+        let t = std::time::Instant::now();
+        let why = Sandbox::load_bytes(&with(m, dry)).err().unwrap_or_else(|| panic!("{m} m, {dry}: read"));
+        assert!(why.contains(says), "{m} m, {dry}: {why}");
+        assert!(t.elapsed() < std::time::Duration::from_secs(2), "{m} m: {:?}", t.elapsed());
+    }
+}
+
+/// Ask A in the sandbox: a held flame that takes heat out is refused where
+/// the page gives it (`heat`), never queued. (`put_box` refuses a cell put
+/// at a temperature no cell may have by the same `Command::check`, with a
+/// `JsError`, which can't be made off the web.)
+#[test]
+fn the_page_cannot_queue_a_flame_taking_heat_out() {
+    let mut a = Sandbox::new("ground", 16, 16, 16, 1).unwrap_or_else(|_| panic!("a box"));
+    a.step(1);
+    let h = a.digest();
+    assert!(!a.heat(4, 4, 6, -400), "refused");
+    a.step(1);
+    let mut b = Sandbox::new("ground", 16, 16, 16, 1).unwrap_or_else(|_| panic!("a box"));
+    b.step(1);
+    assert_eq!(h, b.digest());
+    b.step(1);
+    assert_eq!(a.digest(), b.digest(), "as if never given");
+}
+
+/// A save from before plants' 'C' (45abc34: an oak grown 10 days, rot a
+/// day in, no one placed; plants' FVPB, an FVRB checkpoint): it opens on
+/// the local path, its columns' light made 'C''s (WO25's conversion), and
+/// steps 10 ticks; the digests pinned from that converted load (and rot's
+/// 'D' made 'E', WO22's conversion, since 3d76243; 10 ticks on, as grass's
+/// drag and leaves' shelter of the wind run since 93ffd07, which can't
+/// read plants' 'B' to check: loaded, it is as before). From a
+/// peer, refused (its checkpoint is from before they held their length).
+#[cfg(all(feature = "bodies", feature = "rot", feature = "plants"))]
+#[test]
+fn a_save_from_before_plants_c_opens_converted() {
+    let fnv = |b: &[u8]| b.iter().fold(0xcbf2_9ce4_8422_2325u64, |h, &x| (h ^ x as u64).wrapping_mul(0x0100_0000_01b3));
+    let b = std::fs::read(format!("{}/tests/old-saves/ground-plants-rot-45abc34.fvsb", env!("CARGO_MANIFEST_DIR"))).unwrap();
+    assert_eq!(fnv(&b), 0x6b7f_0de7_818d_5c9a, "the file as made by 45abc34");
+    let mut s = Sandbox::load_bytes_local(&b).unwrap_or_else(|e| panic!("refused locally: {e}"));
+    assert_eq!(s.flora().map(|f| f.trees.len()), Some(1), "the oak came through");
+    let at = s.state_digest();
+    check(&s, "converted");
+    s.step(10);
+    check(&s, "converted, 10 ticks on");
+    assert_eq!((at.as_str(), s.state_digest().as_str()), ("a948dbaaf319496b", "1f43033bcd0be902"));
+    assert!(Sandbox::load_bytes(&b).err().unwrap().contains("its own length"));
+}
