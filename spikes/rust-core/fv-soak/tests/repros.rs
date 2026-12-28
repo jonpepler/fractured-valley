@@ -1854,3 +1854,60 @@ fn a_falling_pile_gets_its_motion_from_its_fall() {
     for (i, c) in at.iter().enumerate() { b.put(*c, [STONE, WOOD][i % 2], 2) }
     motion_is_paid_for("pile", &mut b.let_go(&at), 240);
 }
+
+/// Lets go of what blocks of 10 cm on a stone floor four blocks thick stand loose on it, and
+/// returns the world, and the cells of a block.
+fn on_a_stone_floor(dims: [usize; 3], blocks: &[[usize; 3]]) -> (fv_core::sim::Sim, Vec<[usize; 3]>) {
+    use fv_core::{cell::Cell, substance::STONE, units::celsius, substance::CELL_MM};
+    let k = 100 / CELL_MM as usize;
+    let mut w = fv_core::world::World::new(dims[0] * k, dims[1] * k, dims[2] * k, 1, celsius(18));
+    let stone = Cell::solid_of(STONE, 1000, 2, celsius(18), &w.subs.clone());
+    for z in 0..4 * k { for y in 0..dims[1] * k { for x in 0..dims[0] * k { w.set(x, y, z, stone) } } }
+    let cells: Vec<[usize; 3]> = blocks.iter().flat_map(|c| (0..k * k * k).map(move |i| [c[0] * k + i % k, c[1] * k + i / k % k, c[2] * k + i / k / k])).collect();
+    for q in &cells { w.set(q[0], q[1], q[2], stone) }
+    fv_core::scene::bond_all(&mut w, fv_core::scene::natural_bonds);
+    (fv_core::sim::Sim::new(w, fv_core::rad::Sky::NIGHT), cells)
+}
+
+/// Bug 90: a stone slab with a little hung out near its top topples, and lies on two edges, its
+/// foot and the inner edge of what hangs out. It sinks 6 mm and is raised out again (`push_out`),
+/// tick after tick for a second or more. Rapier gives its solver four points of what touches,
+/// counting any within 2 cm; one of the four hovers 14 mm up, so one end of the loaded edge is
+/// held at a time. (Store, wip/wo24/felled-tree-2026-12-27.md: the proof, and a cure to finish.)
+#[test]
+fn a_toppled_slab_lies_still() {
+    let slab: Vec<[usize; 3]> = (5..21).flat_map(|z| (4..12).flat_map(move |y| (10..=if z >= 17 { 11 } else { 10 }).map(move |x| [x, y, z]))).collect();
+    let (mut s, _) = on_a_stone_floor([40, 16, 30], &slab);
+    let mut last = 0;
+    for tick in 0..160 { s.step(); if s.bodies.in_flight() { last = tick } }
+    let n = s.bodies.pushed_out;
+    eprintln!("slab: awake till tick {last}, raised out of the ground {n} times");
+    assert!(last < 150, "it came to rest");
+    assert!(n <= 12, "raised out of the ground {n} times before it lay still");
+}
+
+/// Bug 92: a stone table with one leg on the ground past the world's side. The solver's ground
+/// goes on there; the rule for what holds a piece (`exact_support`) looks only inside, sees one
+/// leg, and tips the table, again and again. (A felled tree that lay so never came to rest.)
+#[test]
+fn a_table_with_a_leg_past_the_side_is_not_tipped() {
+    let table: Vec<[usize; 3]> = (0..9).flat_map(|x| (8..11).flat_map(move |y| (4..7).map(move |z| [x, y, z]))).filter(|c| c[2] == 6 || c[0] == 0 || c[0] == 8).collect();
+    let rests = |past: f32| {
+        let (mut s, cells) = on_a_stone_floor([20, 20, 16], &table);
+        let mut t = Default::default();
+        s.bodies.detach(&mut s.world, &cells, &mut t);
+        s.books.record(&t);
+        let h = s.bodies.pieces[0].handle;
+        let b = &mut s.bodies.physics.bodies[h];
+        let at = b.translation() - fv_core::bodies::Vector::new(past, 0.0, 0.0);
+        b.set_translation(at, true);
+        let mut last = 0;
+        for tick in 0..300 { s.step(); if s.bodies.in_flight() { last = tick } }
+        eprintln!("table {past} m past the side: awake till tick {last}, tipped {} times; {} left the world", s.bodies.tipped, s.bodies.left);
+        (last, s.bodies.tipped)
+    };
+    let (awake, tips) = rests(0.0);
+    assert!(awake < 60 && tips == 0, "inside the world it rests: awake till tick {awake}, tipped {tips} times");
+    let (awake, tips) = rests(0.3);
+    assert!(awake < 60 && tips == 0, "one leg past the side: awake till tick {awake}, tipped {tips} times");
+}
