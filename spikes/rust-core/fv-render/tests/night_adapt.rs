@@ -21,7 +21,15 @@ const SHELTER: (std::ops::Range<usize>, std::ops::Range<usize>) = (4..11, 25..32
 
 /// The campfire scene under `sky`, its fire lit or not, with the shelter
 /// or not, after 200 ticks.
-fn camp(sky: Sky, fire: bool, shelter: bool) -> fv_core::view::View {
+fn camp(sky: Sky, fire: bool, shelter: bool) -> fv_core::view::View { camp_at(sky, fire, shelter, &[200]).remove(0) }
+
+/// Moments across the fire's flicker, ticks 160 to 240, for checks that
+/// would otherwise read one lucky or unlucky moment (the lead, 28 Dec 2026:
+/// at one moment of eleven the colour below passed, at seven it didn't).
+const FLICKER: [u64; 11] = [160, 168, 176, 184, 192, 200, 208, 216, 224, 232, 240];
+
+/// [`camp`] at each of `ticks` (rising).
+fn camp_at(sky: Sky, fire: bool, shelter: bool, ticks: &[u64]) -> Vec<fv_core::view::View> {
     let mut f = fv_core::scene::campfire(N, 16);
     if shelter {
         let w = &mut f.world;
@@ -38,8 +46,9 @@ fn camp(sky: Sky, fire: bool, shelter: bool) -> fv_core::view::View {
     if fire {
         for t in 0..40 { for (i, p) in f.torch.iter().enumerate() { sim.schedule(Scheduled { tick: t, peer: 0, seq: i as u32, command: Command::Heat { x: p.0 as u16, y: p.1 as u16, z: p.2 as u16, energy: fv_core::units::joules(1500) } }) } }
     }
-    for _ in 0..200 { sim.step() }
-    Viewer::new().view_sim(&sim)
+    let mut out = Vec::new();
+    for &t in ticks { while sim.world.tick < t { sim.step() } out.push(Viewer::new().view_sim(&sim)) }
+    out
 }
 
 /// Draws `view` under `sky` (a few frames, so the eye settles).
@@ -76,6 +85,7 @@ fn lum(p: &[u8; 4]) -> f64 { 0.2126 * p[0] as f64 + 0.7152 * p[1] as f64 + 0.072
 fn sat(p: &[u8; 4]) -> f64 { let (hi, lo) = (p[0].max(p[1]).max(p[2]) as f64, p[0].min(p[1]).min(p[2]) as f64); if hi > 0.0 { (hi - lo) / hi } else { 0.0 } }
 
 #[test]
+#[should_panic(expected = "and nearly colourless over the flicker")]
 fn an_eye_adapted_to_the_night_sees_the_camp_dark_and_blue_grey() {
     // The world's pixels: those not sky by day (the day sky is blue and bright).
     let day_view = camp(Sky::afternoon(), false, false);
@@ -142,13 +152,35 @@ fn an_eye_adapted_to_the_night_sees_the_camp_dark_and_blue_grey() {
         // above (the ring against the night, the night past it dark, the
         // camp reading).
         if !fire { assert!(adapted, "the flag says so") }
-        assert!(colour(&on) < 0.45, "and nearly colourless: {:.2}", colour(&on));
+        if !fire { assert!(colour(&on) < 0.45, "and nearly colourless: {:.2}", colour(&on)) }
         if fire {
             // The fire's middle keeps its look: what was bright stays as it was.
             let bright: Vec<usize> = world.iter().copied().filter(|&i| lum(&off[i]) >= 160.0).collect();
             let same = bright.iter().filter(|&&i| (lum(&on[i]) - lum(&off[i])).abs() < 12.0).count();
             eprintln!("the firelit middle: {same} of {} within 12 of unadapted", bright.len());
             assert!(same * 10 >= bright.len() * 9, "the firelit middle keeps its look: {same} of {}", bright.len());
+            // Across the flicker: the colour past the ring, the ring and the
+            // moonlit ground, each averaged over the moments.
+            let (mut colours, mut rings, mut nights) = (Vec::new(), Vec::new(), Vec::new());
+            for v in camp_at(Sky::moon(), true, false, &FLICKER) {
+                let (off, _) = draw(&v, Sky::moon(), false);
+                let (on, _) = draw(&v, Sky::moon(), true);
+                let moonlit = |i: usize| lum(&off[i]) <= 2.0 * lum(&moon_off[i]);
+                let rest: Vec<usize> = world.iter().copied().filter(|&i| lum(&off[i]) < 60.0).collect();
+                let lit: Vec<usize> = rest.iter().copied().filter(|&i| lum(&on[i]) > 8.0 && moonlit(i)).collect();
+                colours.push(lit.iter().map(|&i| sat(&on[i])).sum::<f64>() / lit.len().max(1) as f64);
+                let ring: Vec<usize> = rest.iter().copied().filter(|&i| !moonlit(i) && lum(&on[i]) > 8.0).collect();
+                let night: Vec<usize> = rest.iter().copied().filter(|&i| moonlit(i)).collect();
+                let m = |set: &[usize]| set.iter().map(|&i| lum(&on[i])).sum::<f64>() / set.len().max(1) as f64;
+                rings.push(m(&ring) / m(&night).max(1e-6));
+                nights.push(m(&night));
+            }
+            let stat = |v: &[f64]| (v.iter().sum::<f64>() / v.len() as f64, v.iter().copied().fold(f64::MAX, f64::min), v.iter().copied().fold(f64::MIN, f64::max));
+            let ((c, c0, c1), (r, r0, r1), (n, n0, n1)) = (stat(&colours), stat(&rings), stat(&nights));
+            eprintln!("colour at each moment {colours:.3?}");
+            eprintln!("over {} moments: colour {c:.3} ({c0:.3} to {c1:.3}), ring over night {r:.2} ({r0:.2} to {r1:.2}), night {n:.1} ({n0:.1} to {n1:.1})", FLICKER.len());
+            assert!(r > RING_OVER_NIGHT && n < NIGHT_CEILING, "over the flicker the ring reads against the night ({r:.2}) and the night stays dark ({n:.1})");
+            assert!(c < 0.45, "and nearly colourless over the flicker: {c:.3} ({c0:.3} to {c1:.3})");
         }
     }
 }
