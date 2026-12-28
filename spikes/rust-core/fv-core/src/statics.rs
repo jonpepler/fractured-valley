@@ -16,6 +16,7 @@
 
 use crate::support::{Contact, P3};
 use num_bigint::BigInt;
+use std::collections::BTreeMap;
 use num_traits::{One, Signed, Zero};
 
 /// A load on a piece other than its weight: a force (µN) and where it acts
@@ -92,7 +93,89 @@ fn wrench(at: P3, com: P3, f: [BigInt; 3]) -> [BigInt; 6] {
 /// Whether contacts `contacts` (each pushing on the piece, with its
 /// friction coefficient as a fraction) can hold a piece of weight `weight` (µN) with its centre of mass at
 /// `com` (µm), with `loads` on it too.
-pub fn held(contacts: &[(Contact, (i64, i64))], com: P3, weight: i128, loads: &[Load]) -> bool { held_counted(contacts, com, weight, loads).0 }
+///
+/// The same answer as [`held_counted`] from far fewer columns (bug 91: a
+/// wall resting on a slab, 3,266 contacts, took 30 s a check). For one
+/// friction direction `g`, a push at `r` gives the wrench [g, r × g]; any
+/// mix of pushes along `g` at several points gives [g, r̄ × g] for a
+/// point r̄ between them, so its moment lies inside the outline of the
+/// points' moments. Only the outline's corners are kept. The moments all
+/// lie in the plane across `g`, so the outline is found in two of their
+/// three coordinates (dropping the one along which `g` is largest, which
+/// keeps every shape and side). All on integers: the outline is exact.
+pub fn held(contacts: &[(Contact, (i64, i64))], com: P3, weight: i128, loads: &[Load]) -> bool {
+    let Some(need) = need_of(com, weight, loads) else { return true };
+    feasible(&outline_columns(contacts, com), &need).0
+}
+
+/// The columns of [`held`]: of each friction direction, the outline's corners only.
+fn outline_columns(contacts: &[(Contact, (i64, i64))], com: P3) -> Vec<[BigInt; 6]> {
+    let mut groups: BTreeMap<([i128; 3], (i64, i64)), Vec<P3>> = BTreeMap::new();
+    for (c, mu) in contacts { groups.entry((c.normal, *mu)).or_default().push(c.at) }
+    let mut cols: Vec<[BigInt; 6]> = Vec::new();
+    for ((normal, mu), mut ats) in groups {
+        ats.sort_unstable();
+        ats.dedup();
+        for g in pyramid(normal, mu) {
+            let a = (0..3).max_by_key(|&k| (g[k].abs(), k)).unwrap();
+            let (u, v) = ((a + 1) % 3, (a + 2) % 3);
+            let mut ms: Vec<[BigInt; 3]> = ats.iter().map(|&at| {
+                let r: [BigInt; 3] = core::array::from_fn(|i| big(at[i] as i128 - com[i] as i128));
+                cross(&r, &g)
+            }).collect();
+            ms.sort_by(|x, y| (&x[u], &x[v]).cmp(&(&y[u], &y[v])));
+            ms.dedup_by(|x, y| x[u] == y[u] && x[v] == y[v]);
+            for i in outline(&ms, u, v) {
+                let m = &ms[i];
+                cols.push(reduced([g[0].clone(), g[1].clone(), g[2].clone(), m[0].clone(), m[1].clone(), m[2].clone()]));
+            }
+        }
+    }
+    cols.retain(|w| w.iter().any(|v| !v.is_zero()));
+    cols.sort();
+    cols.dedup();
+    cols
+}
+
+/// The corners of the outline round points `ps` (sorted by their `u`, then
+/// `v` coordinate, no two alike), by Andrew's monotone chain: indices in
+/// order round it, none on a side between two others. All of them when
+/// fewer than three; both ends when they lie on one line.
+fn outline(ps: &[[BigInt; 3]], u: usize, v: usize) -> Vec<usize> {
+    if ps.len() < 3 { return (0..ps.len()).collect() }
+    let turn = |o: usize, p: usize, q: usize| (&ps[p][u] - &ps[o][u]) * (&ps[q][v] - &ps[o][v]) - (&ps[p][v] - &ps[o][v]) * (&ps[q][u] - &ps[o][u]);
+    let mut h: Vec<usize> = Vec::new();
+    for i in 0..ps.len() {
+        while h.len() >= 2 && !turn(h[h.len() - 2], h[h.len() - 1], i).is_positive() { h.pop(); }
+        h.push(i);
+    }
+    let lower = h.len() + 1;
+    for i in (0..ps.len() - 1).rev() {
+        while h.len() >= lower && !turn(h[h.len() - 2], h[h.len() - 1], i).is_positive() { h.pop(); }
+        h.push(i);
+    }
+    h.pop();
+    h
+}
+
+/// What the contacts must supply: the weight, up, at the centre of mass,
+/// less the loads. None when that is nothing.
+fn need_of(com: P3, weight: i128, loads: &[Load]) -> Option<[BigInt; 6]> {
+    let mut need: [BigInt; 6] = [BigInt::zero(), BigInt::zero(), big(weight), BigInt::zero(), BigInt::zero(), BigInt::zero()];
+    for l in loads {
+        let w = wrench(l.at, com, l.force.map(big));
+        for i in 0..6 { need[i] -= &w[i] }
+    }
+    if need.iter().all(|v| v.is_zero()) { None } else { Some(need) }
+}
+
+/// A wrench scaled down by the common factor of its entries: the same direction.
+fn reduced(mut w: [BigInt; 6]) -> [BigInt; 6] {
+    let mut d = BigInt::zero();
+    for v in &w { d = num_integer_gcd(&d, v) }
+    if !d.is_zero() && !d.is_one() { for v in w.iter_mut() { *v = &*v / &d } }
+    w
+}
 
 /// [`held`], and how much work it was: the numbers worked out, pivots ×
 /// tableau size. The same on every machine, so a caller that asks many
@@ -100,21 +183,12 @@ pub fn held(contacts: &[(Contact, (i64, i64))], com: P3, weight: i128, loads: &[
 pub fn held_counted(contacts: &[(Contact, (i64, i64))], com: P3, weight: i128, loads: &[Load]) -> (bool, u32) {
     // What the contacts must supply: the weight, up, at the centre of mass;
     // less the loads.
-    let mut need: [BigInt; 6] = [BigInt::zero(), BigInt::zero(), big(weight), BigInt::zero(), BigInt::zero(), BigInt::zero()];
-    for l in loads {
-        let w = wrench(l.at, com, l.force.map(big));
-        for i in 0..6 { need[i] -= &w[i] }
-    }
-    if need.iter().all(|v| v.is_zero()) { return (true, 0) }
+    let Some(need) = need_of(com, weight, loads) else { return (true, 0) };
     let mut cols: Vec<[BigInt; 6]> = Vec::new();
     for (c, mu) in contacts {
         for g in pyramid(c.normal, *mu) {
-            let mut w = wrench(c.at, com, g);
-            // (Scaled down by their common factor: the same direction.)
-            let mut d = BigInt::zero();
-            for v in &w { d = num_integer_gcd(&d, v) }
-            if d.is_zero() { continue }
-            if !d.is_one() { for v in w.iter_mut() { *v = &*v / &d } }
+            let w = reduced(wrench(c.at, com, g));
+            if w.iter().all(|v| v.is_zero()) { continue }
             cols.push(w);
         }
     }
@@ -303,4 +377,50 @@ mod tests {
         cs.reverse();
         assert_eq!(held(&cs, MU, com, 1_000_000, &[]), a);
     }
+
+    /// The outline cut gives the answer of every column, on many contacts
+    /// sharing few normals (a piece's flat sides), held and not.
+    #[test]
+    fn the_outline_cut_gives_the_same_answer() {
+        let mut x: u64 = 0x91;
+        let mut rnd = |n: i64| { x = x.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407); ((x >> 33) as i64).rem_euclid(n) };
+        let normals: [[i128; 3]; 5] = [[0, 0, 10_000_000_000], [-35_182_591, -1_391_794, 9_933_411_322], [7_574_728, 298_089, 9_933_511_033], [10_000_000_000, 0, 0], [0, -7_071_067_812, 7_071_067_812]];
+        let (mut yes, mut no) = (0, 0);
+        for case in 0..60 {
+            let mut cs: Vec<(Contact, (i64, i64))> = Vec::new();
+            let kinds = 1 + rnd(4) as usize;
+            for _ in 0..(10 + rnd(50)) {
+                let n = normals[rnd(kinds as i64) as usize];
+                let mu = if rnd(5) == 0 { (0, 1) } else { (3, 4) };
+                let at = [rnd(200_000) - 100_000, rnd(40_000) - 20_000, rnd(3) * 400 - rnd(900)];
+                cs.push((c(at, n), mu));
+                if rnd(3) == 0 { cs.push((c(at, n), mu)) }
+            }
+            let com = [rnd(260_000) - 130_000, rnd(60_000) - 30_000, 50_000 + rnd(400_000)];
+            let loads: Vec<Load> = if case % 4 == 0 { vec![Load { at: [rnd(100_000), 0, 300_000], force: [(rnd(4_000_000) - 2_000_000) as i128, (rnd(2_000_000) - 1_000_000) as i128, -rnd(3_000_000) as i128] }] } else { vec![] };
+            let weight = 1_000_000 + rnd(20_000_000) as i128;
+            let fast = super::held(&cs, com, weight, &loads);
+            assert_eq!(fast, held_counted(&cs, com, weight, &loads).0, "case {case}");
+            if fast { yes += 1 } else { no += 1 }
+        }
+        assert!(yes >= 10 && no >= 10, "{yes} held, {no} not: too few of one to show much");
+        // Without friction each contact gives one column, so nothing else
+        // makes up for a corner the cut loses: a few contacts, the centre
+        // of mass near one of them, on the edge of tipping.
+        let (mut yes, mut no) = (0, 0);
+        for case in 0..200 {
+            let mut cs: Vec<(Contact, (i64, i64))> = Vec::new();
+            for _ in 0..(3 + rnd(8)) {
+                let n = normals[rnd(3) as usize];
+                cs.push((c([rnd(200_000) - 100_000, rnd(200_000) - 100_000, rnd(2_000)], n), (0, 1)));
+            }
+            let p = cs[rnd(cs.len() as i64) as usize].0.at;
+            let com = [p[0] + rnd(20_000) - 10_000, p[1] + rnd(20_000) - 10_000, 100_000];
+            let fast = super::held(&cs, com, 5_000_000, &[]);
+            assert_eq!(fast, held_counted(&cs, com, 5_000_000, &[]).0, "frictionless case {case}");
+            if fast { yes += 1 } else { no += 1 }
+        }
+        assert!(yes >= 10 && no >= 10, "frictionless: {yes} held, {no} not: too few of one to show much");
+    }
+
 }
