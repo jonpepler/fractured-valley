@@ -1200,7 +1200,7 @@ fn main() {
         let mut c = fv_render::layers::Canvas { w: width, h: height + band, px: img };
         let dom = doy - MONTH_START[month(doy)] + 1;
         let wtxt = if !a.weather { "weather off".to_string() } else if wx.wet { format!("{} {}%  wind {:.1} m/s at 10 m", if snow { "snow" } else { "rain" }, wx.rain / 10, wx.wind as f32 / 10.0) } else { format!("cloud {}%  wind {:.1} m/s at 10 m", wx.cloud / 10, wx.wind as f32 / 10.0) }
-            + &if a.wildlife && snowpack.depth_mm() >= 5.0 { format!("  snow lying {:.0} cm ({})", snowpack.depth_mm() / 10.0, if std::env::var("FV_RECORD_WEATHER").is_ok() { "depth from the record, not simulated" } else { "a stand-in snowpack, not simulated" }) } else { String::new() };
+            + &if a.wildlife && snowpack.depth_mm() >= 5.0 { format!("  snow {:.0} cm deep ({})", snowpack.depth_mm() / 10.0, if std::env::var("FV_RECORD_WEATHER").is_ok() { "recorded, not simulated" } else { "a stand-in, not simulated" }) } else { String::new() };
         let cap = format!("{} {}  {:02}:{:02}  {:+.0}C  {wtxt}{}", dom, MONTHS[month(doy)], hour as u32, ((hour.fract()) * 60.0) as u32, air as f32 / 1000.0, if a.days_per_frame < 1.0 || a.light_every > 1 { format!("  (lit at {:02}:00{})", a.hour as u32, if a.light_every > 1 { format!(", light held {} days{}", a.light_every, if relight_leaves.is_some() { " or till leaves change" } else { "" }) } else { ", held for the day".into() }) } else { String::new() });
         c.text(4 * k, height as i32 + 3 * k, &format!("{cap}{}", if renderer.stats.adapted { "  exposure adapted" } else { "" }), [235, 235, 235], k);
 // The caption rule: what is simulated, scripted, composited or overlaid.
