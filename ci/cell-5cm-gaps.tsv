@@ -30,20 +30,17 @@ fv-core	a_gas_burner_holds_its_flame_and_its_plume_is_as_hot_as_mccaffrey_measur
 fv-core	a_room_breathing_through_its_door_in_gusts_stays_bounded	engine	2026-12-27	not traced
 fv-core	a_scripted_collapse_gives_the_same_bits_on_every_machine	engine	2026-12-27	golden pinned at 10 cm (read)
 fv-core	a_seated_person_warms_a_closed_room_as_the_box_does	engine	2026-12-27	not traced: the coarse room warms by 0.075 K, the fine one by 0.134 K
-fv-core	a_small_patch_of_meadow_gives_off_what_it_did	wo25 (engine from 31 Dec)	2026-12-27	a watch set at 10 cm: 4.26 mm a day, not 7.74; the patch is laid in cells, so half as wide and tall (read)
 fv-core	a_valley_fire_on_split_windows_gives_the_same_bits_on_every_machine	engine	2026-12-27	golden pinned at 10 cm (read)
 fv-core	a_wind_rising_to_five_metres_stays_near_its_background	engine	2026-12-27	not traced: at most 15.1 %, mean 5.3 %, where 12 and 3 are allowed
 fv-core	an_emptied_coarse_cell_draws_air_in	engine	2026-12-27	not traced: it overshoots to 113 % of its air, where 105 % is allowed
 fv-core	an_empty_slot_leaves_the_hash_and_the_checkpoint_as_they_were	engine	2026-12-27	golden pinned at 10 cm (read)
 fv-core	an_opening_in_a_steady_wind_rings_down	engine	2026-12-27	not traced
 fv-core	burning_twigs_and_their_embers_stay_at_real_temperatures	engine	2026-12-27	a known gap at 10 cm too (embers too hot); at 5 cm they are hotter still, 1,221 °C, so it stops at another check
-fv-core	living_grass_transpires_at_the_fao56_reference_rate	wo25 (engine from 31 Dec)	2026-12-27	not traced: a long lawn gives off 1.4 mm a day against 7.4; before the new leaves and wind (3d76243) it was 4.9. The lawn is laid in cells, so half as tall
 fv-core	peers_splitting_the_diffusion_agree_with_bricks_asleep	engine	2026-12-27	the same scene: no brick sleeps (read)
 fv-core	row2_soot_carried_through_the_edge_keeps_every_field_exact_and_leaks_without_the_register	engine	2026-12-27	not traced: soot at the edge between fine and coarse is 63 % off after 5 s
 fv-core	soot_in_a_closed_box_at_one_temperature_neither_gains_nor_loses_in_any_band	engine	2026-12-27	not traced: soot loses 4.1 % in the infrared, where 2 % is allowed
 fv-core	the_ground_follows_the_days_and_the_books_close	engine	2026-12-27	not traced: in some cell with matter the gas reads 0 K
 fv-core	the_same_seed_gives_the_same_bytes_in_any_order_and_thread_count	engine	2026-12-27	golden pinned at 10 cm (read)
 fv-core	the_sparse_pool_holding_every_brick_gives_the_whole_box_bits	engine	2026-12-27	not traced: no brick is left coarse, so its last check has nothing to go on; the bits agree at every tick
-fv-core	the_wind_in_a_maize_field_falls_as_measured	wo25 (engine from 31 Dec)	2026-12-27	a known gap at 10 cm too (0.2 too windy low down); at 5 cm it is 0.37. The plants are laid in cells, so half as tall (read)
-fv-core	the_wind_in_a_spring_meadow_falls_as_measured	wo25 (engine from 31 Dec)	2026-12-27	a known gap at 10 cm (0.20 off, a hair over); at 5 cm it is within the limit, 0.16, so the fault the test expects is not there. The plants are laid in cells, so half as tall (read)
+fv-core	the_wind_in_a_spring_meadow_falls_as_measured	wo25 (engine from 31 Dec)	2026-12-28	a known gap at 10 cm too (0.200 too still at the plants' top, where 0.2 is allowed); with the plants as tall at 5 cm it is 0.218, and the test names the 10 cm figure
 fv-render	the_sky_darkens_steadily_as_the_sun_sets	wo28	2026-12-28	sky brightens 27.6 to 31.5 from the sun at -17 to -18 degrees, probably the eye adapting down as 5 cm ground loses its moonlight in whole packets; not yet looked at

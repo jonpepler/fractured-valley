@@ -38,30 +38,32 @@ use fv_core::substance::*;
 use fv_core::units::*;
 use fv_core::world::World;
 
-const N: usize = 8;
+/// Cells to 10 cm: the scenes are as big whatever a cell's size.
+const F: usize = 100 / CELL_MM as usize;
+const N: usize = 8 * F;
 /// The long lawn: its length downwind, its width, and where it is read (along,
 /// and across: its middle, clear of the open sides).
-const LONG: usize = 128;
-const WIDE: usize = 16;
-const READ: std::ops::Range<usize> = 96..120;
-const MIDDLE: std::ops::Range<usize> = 6..10;
+const LONG: usize = 128 * F;
+const WIDE: usize = 16 * F;
+const READ: std::ops::Range<usize> = 96 * F..120 * F;
+const MIDDLE: std::ops::Range<usize> = 6 * F..10 * F;
 /// Its wind, mm/s.
 const WIND: i64 = 2_000;
-const GRASS_Z: usize = 5;
+const GRASS_Z: usize = 5 * F;
 /// Sap refill: the grass is topped back up every this many ticks (1 s).
 const REFILL_TICKS: u64 = 20;
 const TICKS_PER_MIN: u64 = 60 * 20;
 
-fn world(free_surface: bool) -> World { lawn(N, N, 12, free_surface) }
+fn world(free_surface: bool) -> World { lawn(N, N, 12 * F, free_surface) }
 fn lawn(nx: usize, ny: usize, nz: usize, free_surface: bool) -> World {
     let mut w = World::new(nx, ny, nz, 11, celsius(18));
     if free_surface { w.subs[GRASS as usize].stomata = Stomata::NONE }
     let subs = w.subs.clone();
     let t = celsius(18);
     for y in 0..ny { for x in 0..nx {
-        for z in 0..5 { w.set(x, y, z, Cell::solid_of(SOIL, 1000, 200, t, &subs)) }
+        for z in 0..GRASS_Z { w.set(x, y, z, Cell::solid_of(SOIL, 1000, 200, t, &subs)) }
         // Grass at 40 % of a full cell, alive.
-        w.set(x, y, GRASS_Z, Cell { living: true, ..Cell::solid_of(GRASS, 400, 1_200, t, &subs) });
+        for z in GRASS_Z..GRASS_Z + F { w.set(x, y, z, Cell { living: true, ..Cell::solid_of(GRASS, 400, 1_200, t, &subs) }) }
     }}
     w
 }
@@ -73,8 +75,8 @@ fn refill(sim: &mut Sim) -> i64 { let ny = sim.world.ny; refill_along(sim, 0..ny
 fn refill_along(sim: &mut Sim, across: std::ops::Range<usize>) -> Vec<i64> {
     let subs = sim.world.subs.clone();
     let mut added = vec![0; sim.world.nx];
-    for y in 0..sim.world.ny { for x in 0..sim.world.nx {
-        let c = *sim.world.get(x, y, GRASS_Z);
+    for y in 0..sim.world.ny { for x in 0..sim.world.nx { for z in GRASS_Z..GRASS_Z + F {
+        let c = *sim.world.get(x, y, z);
         let line = c.solid_mass().0 * subs[GRASS as usize].typical_moisture / 1_000;
         if c.water.0 >= line { continue }
         let (ts, tc) = (c.surface_temperature(&subs), c.solid_temperature(&subs));
@@ -83,13 +85,13 @@ fn refill_along(sim: &mut Sim, across: std::ops::Range<usize>) -> Vec<i64> {
         n.skin = n.skin_capacity(&subs) * ts;
         n.solid_energy = n.core_capacity(&subs) * tc;
         if across.contains(&y) { added[x] += line - c.water.0 }
-        sim.world.set(x, y, GRASS_Z, n);
-    }}
+        sim.world.set(x, y, z, n);
+    }}}
     added
 }
 
 fn grass_water(sim: &Sim) -> i64 {
-    (0..N * N).map(|i| sim.world.get(i % N, i / N, GRASS_Z).water.0).sum()
+    (0..N * N * F).map(|i| sim.world.get(i % N, i / N % N, GRASS_Z + i / (N * N)).water.0).sum()
 }
 
 /// The grass's transpiration over `minutes` after `warm` minutes of warm-up,
@@ -149,14 +151,14 @@ fn fao56_et0_mm_h(sky: &Sky, air: &Cell, subs: &[Substance], wind_m_s: f64) -> f
 /// 20 m²/kg over the sunlit half, spread over the blades' whole surface.
 fn fao56_leaves(subs: &[Substance]) -> Stomata {
     let g = &subs[GRASS as usize];
-    let m2_per_kg = g.surface_per_volume as f64 * (1.0 - g.porosity.0 as f64 / (1u64 << 32) as f64) * 1e-3 / (g.full_mass.0 as f64 * 1e-9);
+    let m2_per_kg = g.surface_per_volume as f64 * (1.0 - g.porosity.0 as f64 / (1u64 << 32) as f64) * (CELL_MM as f64 / 1_000.0).powi(3) / (g.full_mass.0 as f64 * 1e-9);
     let light = (100.0 / m2_per_kg * 1_000.0).round() as i64;
     Stomata { light_um_s: light, dark_um_s: light / 10 }
 }
 
 #[test]
 fn living_grass_transpires_at_the_fao56_reference_rate() {
-    let mut w = lawn(LONG, WIDE, 16, false);
+    let mut w = lawn(LONG, WIDE, 16 * F, false);
     w.subs[GRASS as usize].stomata = fao56_leaves(&w.subs);
     let et0 = fao56_et0_mm_h(&Sky::afternoon(), &w.outside_air, &w.subs, WIND as f64 / 1e3) * 24.0;
     let mut sim = Sim::new(w, Sky::afternoon());
@@ -172,7 +174,7 @@ fn living_grass_transpires_at_the_fao56_reference_rate() {
     let added: i64 = put[READ].iter().sum();
     let area_m2 = (READ.len() * MIDDLE.len()) as f64 * (CELL_MM as f64 / 1_000.0).powi(2);
     let live = added as f64 * 1e-9 / area_m2 * (86_400.0 / (run as f64 * 0.05));
-    let mm = |a: usize| put[a - 10..a + 10].iter().sum::<i64>() as f64 * 1e-9 / ((20 * MIDDLE.len()) as f64 * (CELL_MM as f64 / 1_000.0).powi(2)) * (86_400.0 / (run as f64 * 0.05));
+    let mm = |a: usize| put[(a - 10) * F..(a + 10) * F].iter().sum::<i64>() as f64 * 1e-9 / ((20 * F * MIDDLE.len()) as f64 * (CELL_MM as f64 / 1_000.0).powi(2)) * (86_400.0 / (run as f64 * 0.05));
     eprintln!("a long lawn 1 m either side of 2, 4, 6, 8 and 10 m in: {:.2?} mm/day", [20, 40, 60, 80, 100].map(mm));
     eprintln!("ET0 {et0:.2} mm/day, a long lawn {live:.2} mm/day ({:+.0} %)", (live / et0 - 1.0) * 100.0);
     assert!((5.0..10.0).contains(&et0), "the scene's ET0 is a summer afternoon's: {et0:.2} mm/day");

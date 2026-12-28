@@ -28,15 +28,18 @@ use fv_core::transport::FaceVelocity;
 use fv_core::units::*;
 use fv_core::world::World;
 
+/// Cells to 10 cm: the stands are as big whatever a cell's size.
+const F: usize = 100 / CELL_MM as usize;
+
 /// The mean wind in each 20 cm block up through a stand of plants, as a share
 /// of the wind at its top: `area` m² of leaf (one side) per m³ in each 10 cm
-/// layer from the ground, `nx` cells of it downwind in a 2 m/s wind, read
+/// layer from the ground, `nx` × 10 cm of it downwind in a 2 m/s wind, read
 /// over 2.4 m near the far end for half a minute after half a minute. (The box's
 /// windward side blows the whole wind into the plants, so a tall stand needs
 /// to be long.)
 fn wind_by_height(plant: u8, area: &[f64], nx: usize, nz: usize) -> Vec<f64> {
-    const SOIL_LAYERS: usize = 2;
-    let (ny, t) = (8, celsius(18));
+    const SOIL_LAYERS: usize = 2 * F;
+    let (nx, ny, nz, t) = (nx * F, 8 * F, nz * F, celsius(18));
     let mut w = World::new(nx, ny, nz, 11, t);
     let subs = w.subs.clone();
     let s = &subs[plant as usize];
@@ -45,7 +48,7 @@ fn wind_by_height(plant: u8, area: &[f64], nx: usize, nz: usize) -> Vec<f64> {
         for z in 0..SOIL_LAYERS { w.set(x, y, z, Cell::solid_of(SOIL, 1000, 200, t, &subs)) }
         for (k, a) in area.iter().enumerate() {
             let fill = (a * 2.0 / s.surface_per_volume as f64 / solid * 1_000.0).round() as i64;
-            w.set(x, y, SOIL_LAYERS + k, Cell { living: true, ..Cell::solid_of(plant, fill, s.typical_moisture, t, &subs) });
+            for z in 0..F { w.set(x, y, SOIL_LAYERS + k * F + z, Cell { living: true, ..Cell::solid_of(plant, fill, s.typical_moisture, t, &subs) }) }
         }
     } }
     fv_core::scene::bond_all(&mut w, fv_core::scene::natural_bonds);
@@ -55,11 +58,11 @@ fn wind_by_height(plant: u8, area: &[f64], nx: usize, nz: usize) -> Vec<f64> {
     for i in 0..1_200 {
         sim.step();
         if i < 600 { continue }
-        for z in SOIL_LAYERS..nz { for x in nx as i64 - 32..nx as i64 - 8 { for y in 2..6 { u[z] += sim.flow.face(x, y, z as i64, 0) } } }
+        for z in SOIL_LAYERS..nz { for x in (nx - 32 * F) as i64..(nx - 8 * F) as i64 { for y in 2 * F as i64..6 * F as i64 { u[z] += sim.flow.face(x, y, z as i64, 0) } } }
     }
-    let top = SOIL_LAYERS + area.len();
+    let top = SOIL_LAYERS + area.len() * F;
     let at_top = (u[top - 1] + u[top]) as f64 / 2.0;
-    (SOIL_LAYERS..top).step_by(2).map(|z| u[z] as f64 / at_top).collect()
+    (SOIL_LAYERS..top).step_by(2 * F).map(|z| u[z..z + 2 * F].iter().sum::<i64>() as f64 / (2 * F) as f64 / at_top).collect()
 }
 
 /// The measured wind (share of the plants' height, share of the wind at
