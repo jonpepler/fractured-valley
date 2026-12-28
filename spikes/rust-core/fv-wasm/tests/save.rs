@@ -94,6 +94,69 @@ fn a_save_cut_or_changed_anywhere_is_refused() {
     eprintln!("{refused} bad saves refused ({} bytes)", good.len());
 }
 
+/// The build id in a save (lead, 28 Dec): information only. A page that
+/// says its build writes it in the frame (version 2) and a loaded world
+/// tells it; a save of another build's id, or of none (version 1, as every
+/// save before), loads all the same, the same world; a save with an id,
+/// cut or changed anywhere (the id too), is refused as any other is.
+#[test]
+fn a_save_holds_the_build_id_and_loads_whatever_it_is() {
+    const OURS: &str = "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff";
+    const THEIRS: &str = "ffeeddccbbaa99887766554433221100ffeeddccbbaa99887766554433221100";
+    let mut a = Sandbox::new("ground", 16, 16, 16, 3).unwrap();
+    a.step(2);
+    let plain = a.save_bytes().unwrap();
+    assert_eq!(plain[4], 1, "no id set: the frame as before");
+    a.set_build_text(OURS).unwrap();
+    let with = a.save_bytes().unwrap();
+    assert_eq!((with[4], with.len()), (2, plain.len() + 32), "an id set: version 2, 32 bytes more");
+    assert_eq!(&with[21 + 32..], &plain[21..], "the same checkpoint behind it");
+    let b = Sandbox::load_bytes(&with).unwrap();
+    assert_eq!((b.saved_build(), b.digest()), (OURS.to_string(), a.digest()));
+    assert_eq!(Sandbox::load_bytes_local(&with).map(|s| s.saved_build()), Ok(OURS.to_string()));
+    let old = Sandbox::load_bytes(&plain).unwrap();
+    assert_eq!((old.saved_build(), old.digest()), (String::new(), a.digest()), "a save without an id");
+    // Saved by another build: loads, whatever this one is.
+    let mut c = Sandbox::new("ground", 16, 16, 16, 3).unwrap();
+    c.step(2);
+    c.set_build_text(THEIRS).unwrap();
+    let other = c.save_bytes().unwrap();
+    let mut d = Sandbox::load_bytes(&other).unwrap();
+    assert_eq!((d.saved_build(), d.digest()), (THEIRS.to_string(), a.digest()));
+    // Saved again by this page: its own id, and the world unchanged.
+    d.set_build_text(OURS).unwrap();
+    assert_eq!(d.save_bytes().unwrap(), with);
+    d.set_build_text("").unwrap();
+    assert_eq!(d.save_bytes().unwrap(), plain, "cleared: version 1 again");
+    // Only 64 lowercase hex digits are an id.
+    for bad in ["0".to_string(), OURS[1..].to_string(), format!("{OURS}0"), OURS.to_uppercase(), OURS.replace('a', "g"), format!("{}é", &OURS[..62])] {
+        assert!(d.set_build_text(&bad).is_err(), "{bad:?}");
+    }
+    // Cut or changed anywhere, the id's bytes too, refused.
+    for n in 0..with.len() { assert!(Sandbox::load_bytes(&with[..n]).is_err(), "cut to {n}") }
+    let mut bad = with.clone();
+    let step = (with.len() / 2_000).max(1);
+    for i in (0..53).chain((53..with.len()).step_by(step)) {
+        bad[i] ^= 0x01;
+        assert!(Sandbox::load_bytes(&bad).is_err(), "byte {i} changed");
+        bad[i] ^= 0x01;
+    }
+    // A version 2 frame too short to hold an id, its length and digest right.
+    let mut short = b"FVSB\x02".to_vec();
+    short.extend_from_slice(&5u64.to_le_bytes());
+    short.extend_from_slice(&fnv(b"FVS9\0").to_le_bytes());
+    short.extend_from_slice(b"FVS9\0");
+    assert_eq!(Sandbox::load_bytes(&short).err().as_deref(), Some("a sandbox save cut short in its build id"));
+    // An id of anything at all, with length and digest made right: read.
+    let mut any = with.clone();
+    for x in &mut any[21..53] { *x = 0xA5 }
+    let h = fnv(&any[21..]);
+    any[13..21].copy_from_slice(&h.to_le_bytes());
+    assert_eq!(Sandbox::load_bytes(&any).map(|s| s.saved_build()), Ok("a5".repeat(32)));
+}
+
+fn fnv(b: &[u8]) -> u64 { b.iter().fold(0xcbf2_9ce4_8422_2325u64, |h, &x| (h ^ x as u64).wrapping_mul(0x0100_0000_01b3)) }
+
 /// People (WO24) and plants (WO25): saved mid-walk with a young oak, the
 /// loaded copy walks, grows and runs on as the original.
 #[cfg(all(feature = "bodies", feature = "plants"))]

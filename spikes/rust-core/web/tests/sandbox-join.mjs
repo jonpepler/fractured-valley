@@ -121,10 +121,11 @@ async function join(name, url, edits, setup = [], later = [], { forced = false }
 const fnv = b => { let h = 0xcbf29ce484222325n; for (const x of b) h = BigInt.asUintN(64, (h ^ BigInt(x)) * 0x100000001b3n); return h }
 const le64 = v => { const o = []; for (let i = 0n; i < 8n; i++) o.push(Number((BigInt(v) >> (8n * i)) & 0xffn)); return o }
 function asOld(framed) {
-  const tag = String.fromCharCode(...framed.slice(0, 4)), inner = framed.slice(21)
+  // (A version 2 frame holds the saving build's id, 32 bytes, before the checkpoint.)
+  const tag = String.fromCharCode(...framed.slice(0, 4)), inner = framed.slice(framed[4] === 2 ? 53 : 21)
   if (tag !== 'FVSB' || String.fromCharCode(...inner.slice(0, 4)) !== 'FVRC') throw new Error(`not an FVRC sandbox save: ${tag} ${String.fromCharCode(...inner.slice(0, 4))}`)
   const old = [...[..."FVRB"].map(c => c.charCodeAt(0)), ...inner.slice(12)]
-  return [...framed.slice(0, 5), ...le64(old.length), ...le64(fnv(old)), ...old]
+  return [...framed.slice(0, 4), 1, ...le64(old.length), ...le64(fnv(old)), ...old]
 }
 async function oldSave() {
   const name = 'an old save'

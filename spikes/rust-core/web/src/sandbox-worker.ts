@@ -10,7 +10,7 @@
 // order the page sent them, so a session is deterministic and booked.
 // Also runs the benchmark (bench.ts) on request.
 
-import { load, type FvModule } from './fv'
+import { buildId, load, type FvModule } from './fv'
 import { runBench, type BenchOptions } from './bench'
 
 type Sandbox = InstanceType<FvModule['Sandbox']>
@@ -233,6 +233,7 @@ self.onmessage = async ({ data }: MessageEvent<ToWorker>) => {
         const [x, y, z] = data.size
         // The generated valley: size[0] is its width in metres.
         sim = data.scene === 'generated' ? fv.Sandbox.generated(x, data.seed) : new fv.Sandbox(data.scene, x, y, z, data.seed)
+        sim.set_build(buildId(fv)) // saved with it, for information only
         const size = Array.from(sim.size()) as [number, number, number]
         post({ type: 'world', size, ground: sim.ground(size[0] >> 1, size[1] >> 1), living: livingCaps(sim) })
         applySound()
@@ -266,6 +267,7 @@ self.onmessage = async ({ data }: MessageEvent<ToWorker>) => {
         sim?.free()
         ears = null // the page says where the camera is in the new world
         sim = loaded
+        loaded.set_build(buildId(fv)) // saved again as this build's
         const size = Array.from(loaded.size()) as [number, number, number]
         post({ type: 'world', size, ground: loaded.ground(size[0] >> 1, size[1] >> 1), living: livingCaps(loaded) })
         applySound()

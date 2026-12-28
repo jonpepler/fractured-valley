@@ -16,16 +16,25 @@
 //   4. both finish the tick from all the bricks and swap state hashes.
 //
 // With `corrupt=T` the host sends one wrong value at tick T (in a brick the
-// joiner will check). The page publishes what happened on `window.result`.
+// joiner will check). A wrong brick caught, or a peer's hash unlike ours, is
+// shown on the page at once. The page publishes what happened on
+// `window.result`.
+//
+// Both say which build of the game they are (`build` in hello and welcome:
+// `fv.ts` `buildId`, the hash of the WebAssembly they run). Two builds may
+// not agree on results, so pages on different builds refuse each other: the
+// host answers such a hello with `refuse`, and the joiner refuses such a
+// welcome (and tells the host), each showing why.
 
 import { BroadcastTransport, type Msg, type Transport, TrysteroTransport } from './net'
-import { type Engine, load, scenario } from './fv'
+import { buildId, type Engine, isBuildId, load, scenario } from './fv'
 
 declare global { interface Window { result?: unknown; error?: string; fvStatus?: string } }
 
 type M =
-  | { t: 'hello'; from: string }
-  | { t: 'welcome'; from: string; to: string; tick: number; hash: string; bytes: Uint8Array }
+  | { t: 'hello'; from: string; build?: string }
+  | { t: 'welcome'; from: string; to: string; build?: string; tick: number; hash: string; bytes: Uint8Array }
+  | { t: 'refuse'; from: string; to: string; why: 'build' }
   | { t: 'part'; from: string; tick: number; bytes: Uint8Array }
   | { t: 'hash'; from: string; tick: number; hash: string }
   | { t: 'bye'; from: string }
@@ -36,8 +45,19 @@ const room = q.get('room') ?? 'fv-wasm'
 const joinAt = Number(q.get('joinAt') ?? 10)
 const ticks = Number(q.get('ticks') ?? 40)
 const corrupt = q.has('corrupt') ? Number(q.get('corrupt')) : undefined
+// For tests only: `fakeBuild=<string>` stands in for this page's build id
+// (to try pages on different builds without building twice), and
+// `fakeBuild=none` sends no id at all. Never used by a player's page.
+const fakeBuild = q.get('fakeBuild')
 const out = document.getElementById('out')!
+const warn = document.getElementById('warn')!
 const say = (s: string) => { window.fvStatus = s; out.textContent = s }
+/** Something the player must see, at once and until the page is closed. */
+const shown: string[] = []
+const alarm = (s: string) => { shown.push(s); warn.hidden = false; warn.textContent = shown.join('\n') }
+
+const REFUSED = "You're on different versions of the game. Reload both pages."
+class Refused extends Error { constructor() { super(REFUSED) } }
 
 const net: Transport<M & Msg> = q.get('net') === 'trystero' ? new TrysteroTransport(room) : new BroadcastTransport(room)
 
@@ -45,9 +65,12 @@ const net: Transport<M & Msg> = q.get('net') === 'trystero' ? new TrysteroTransp
 const inbox: M[] = []
 let wake: (() => void) | undefined
 net.onMessage(m => { inbox.push(m); wake?.() })
+/** A peer refused us (whatever we were waiting for). */
+const refusedUs = () => inbox.some(m => m.t === 'refuse' && m.to === net.self)
 async function receive<T extends M>(want: (m: M) => m is T, timeoutMs = 30_000): Promise<T> {
   const deadline = performance.now() + timeoutMs
   for (;;) {
+    if (refusedUs()) throw new Refused()
     const i = inbox.findIndex(want)
     if (i >= 0) return inbox.splice(i, 1)[0] as T
     if (performance.now() > deadline) throw new Error(`timed out waiting (${role})`)
@@ -57,6 +80,12 @@ async function receive<T extends M>(want: (m: M) => m is T, timeoutMs = 30_000):
 
 async function main() {
   const fv = await load('st')
+  const ours = fakeBuild === null ? buildId(fv) : fakeBuild === 'none' ? undefined : fakeBuild
+  // A peer's id is theirs to send: the same build only if it is well-formed
+  // and equal to ours (missing or malformed: another build). Never shown.
+  const sameBuild = (theirs: unknown) => isBuildId(theirs) && ours !== undefined && theirs === ours
+  const refuse = (to: string): never => { net.send({ t: 'refuse', from: net.self, to, why: 'build' }); throw new Refused() }
+  const build = isBuildId(ours) ? `build ${ours.slice(0, 8)}` : 'no build id'
   let e: Engine
   let other: string
   const hashes: { tick: number; hash: string }[] = []
@@ -68,19 +97,20 @@ async function main() {
     // Run alone to `joinAt`, and on until nothing is falling (rigid bodies
     // are not in checkpoints yet).
     while (e.tick() < joinAt || !e.can_checkpoint()) { e.step(); hashes.push({ tick: e.tick() - 1, hash: e.hash() }) }
-    say(`waiting for a peer at tick ${e.tick()}`)
+    say(`waiting for a peer at tick ${e.tick()} (${build})`)
     const hello = await receive((m): m is Extract<M, { t: 'hello' }> => m.t === 'hello', 60_000)
     other = hello.from
+    if (!sameBuild(hello.build)) refuse(other)
     const bytes = e.export()
-    net.send({ t: 'welcome', from: net.self, to: other, tick: e.tick(), hash: e.hash(), bytes })
+    net.send({ t: 'welcome', from: net.self, to: other, build: ours, tick: e.tick(), hash: e.hash(), bytes })
   } else {
     // Keep saying hello until the host answers (it may not be listening yet).
-    say('looking for a host')
-    const hi = setInterval(() => net.send({ t: 'hello', from: net.self }), 200)
-    net.send({ t: 'hello', from: net.self })
-    const w = await receive((m): m is Extract<M, { t: 'welcome' }> => m.t === 'welcome' && m.to === net.self, 60_000)
-    clearInterval(hi)
+    say(`looking for a host (${build})`)
+    const hi = setInterval(() => net.send({ t: 'hello', from: net.self, build: ours }), 200)
+    net.send({ t: 'hello', from: net.self, build: ours })
+    const w = await receive((m): m is Extract<M, { t: 'welcome' }> => m.t === 'welcome' && m.to === net.self, 60_000).finally(() => clearInterval(hi))
     other = w.from
+    if (!sameBuild(w.build)) refuse(other)
     e = fv.Engine.import(w.bytes)
     joinHashMatched = e.hash() === w.hash && e.tick() === w.tick
   }
@@ -107,18 +137,18 @@ async function main() {
     const theirs = await receive((m): m is Extract<M, { t: 'part' }> => m.t === 'part' && m.from === other && m.tick === tick)
     checked += e.checked_in(theirs.bytes)
     const bad = e.check_and_add_part(theirs.bytes)
-    if (bad.length) caught.push({ tick, bricks: [...bad] })
+    if (bad.length) { caught.push({ tick, bricks: [...bad] }); alarm(`The other player sent a wrong result at tick ${tick}. This page put it right.`) }
     e.finish_tick()
     const hash = e.hash()
     hashes.push({ tick, hash })
     net.send({ t: 'hash', from: net.self, tick, hash })
     const h = await receive((m): m is Extract<M, { t: 'hash' }> => m.t === 'hash' && m.from === other && m.tick === tick)
-    if (h.hash !== hash) peerHashMismatches.push(tick)
+    if (h.hash !== hash) { peerHashMismatches.push(tick); alarm(`Out of step with the other player at tick ${tick}.`) }
   }
 
   const splitTicks = ticks - firstSplitTick
   window.result = {
-    role, firstSplitTick, hashes, caught, checked, bricksSent, bytesSent, peerHashMismatches, joinHashMatched,
+    role, firstSplitTick, hashes, caught, checked, bricksSent, bytesSent, peerHashMismatches, joinHashMatched, shown,
     energyGap: e.energy_gap(), massGap: e.mass_gap(),
     msPerSplitTick: (performance.now() - tSplit) / Math.max(1, splitTicks), totalMs: performance.now() - t0,
     transport: net.kind,
@@ -126,4 +156,12 @@ async function main() {
   say(`done: ${splitTicks} split ticks, final hash ${hashes.at(-1)?.hash}, caught ${JSON.stringify(caught)}`)
 }
 
-main().catch(err => { window.error = String(err); say(`error: ${err}`) })
+main().catch(err => {
+  if (err instanceof Refused) {
+    alarm(REFUSED)
+    say(REFUSED)
+    window.result = { role, refused: 'build', shown }
+    return
+  }
+  window.error = String(err); say(`error: ${err}`)
+})

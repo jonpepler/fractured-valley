@@ -51,25 +51,54 @@ const SBX_VERSION: u8 = 3;
 /// checkpoint. Read back only whole and unchanged: any byte changed or cut
 /// is refused before the checkpoint is read (each step of FNV-1a is a
 /// bijection of its state, so a change in any one byte always shows).
-fn frame(c: &[u8]) -> Vec<u8> {
-    let mut o = Vec::with_capacity(c.len() + 21);
+///
+/// Version 2, written when the page has said which build it is
+/// ([`Sandbox::set_build`]), is the same with the build's id (32 bytes: the
+/// SHA-256 of the WebAssembly module the page loaded) before the
+/// checkpoint; the length and digest then cover the id and the checkpoint.
+/// The id is information only: a save loads whatever id it holds, and
+/// version 1 (no id) still loads.
+fn frame(c: &[u8], build: Option<&[u8; 32]>) -> Vec<u8> {
+    let mut body = Vec::with_capacity(c.len() + 32);
+    if let Some(id) = build { body.extend_from_slice(id) }
+    body.extend_from_slice(c);
+    let mut o = Vec::with_capacity(body.len() + 21);
     o.extend_from_slice(b"FVSB");
-    o.push(1);
-    o.extend_from_slice(&(c.len() as u64).to_le_bytes());
-    o.extend_from_slice(&fnv(c).to_le_bytes());
-    o.extend_from_slice(c);
+    o.push(if build.is_some() { 2 } else { 1 });
+    o.extend_from_slice(&(body.len() as u64).to_le_bytes());
+    o.extend_from_slice(&fnv(&body).to_le_bytes());
+    o.extend_from_slice(&body);
     o
 }
 
-fn unframe(b: &[u8]) -> Result<&[u8], String> {
-    if b.len() < 21 || &b[..4] != b"FVSB" { return Err("not a sandbox save".into()) }
-    if b[4] != 1 { return Err("a sandbox save of another version".into()) }
-    let n = u64::from_le_bytes(b[5..13].try_into().unwrap());
-    let c = &b[21..];
-    if n != c.len() as u64 { return Err(format!("a sandbox save of {} bytes where {n} were saved", c.len())) }
-    if fnv(c) != u64::from_le_bytes(b[13..21].try_into().unwrap()) { return Err("a sandbox save changed since it was saved".into()) }
-    Ok(c)
+/// A sandbox save's checkpoint, and the build id it was saved with (version
+/// 2), whole and unchanged (see [`frame`]).
+fn unframe(b: &[u8]) -> Result<(Option<[u8; 32]>, &[u8]), String> {
+    let word = |at: usize| b.get(at..at + 8).and_then(|w| <[u8; 8]>::try_from(w).ok()).map(u64::from_le_bytes);
+    let (Some(magic), Some(&version), Some(n), Some(digest), Some(body)) = (b.get(..4), b.get(4), word(5), word(13), b.get(21..)) else { return Err("not a sandbox save".into()) };
+    if magic != b"FVSB" { return Err("not a sandbox save".into()) }
+    if version != 1 && version != 2 { return Err("a sandbox save of another version".into()) }
+    if n != body.len() as u64 { return Err(format!("a sandbox save of {} bytes where {n} were saved", body.len())) }
+    if fnv(body) != digest { return Err("a sandbox save changed since it was saved".into()) }
+    if version == 1 { return Ok((None, body)) }
+    let (Some(id), Some(c)) = (body.get(..32).and_then(|w| <[u8; 32]>::try_from(w).ok()), body.get(32..)) else { return Err("a sandbox save cut short in its build id".into()) };
+    Ok((Some(id), c))
 }
+
+/// A build id as the page gives it: 64 lowercase hex digits.
+fn build_of_hex(hex: &str) -> Result<[u8; 32], String> {
+    let b = hex.as_bytes();
+    if b.len() != 64 { return Err("a build id is 64 hex digits".into()) }
+    let digit = |c: u8| match c { b'0'..=b'9' => Some(c - b'0'), b'a'..=b'f' => Some(c - b'a' + 10), _ => None };
+    let mut id = [0u8; 32];
+    for (i, pair) in b.chunks_exact(2).enumerate() {
+        let (Some(hi), Some(lo)) = (digit(pair[0]), digit(pair[1])) else { return Err("a build id is lowercase hex digits".into()) };
+        id[i] = hi << 4 | lo;
+    }
+    Ok(id)
+}
+
+fn hex_of_build(id: &[u8; 32]) -> String { id.iter().map(|x| format!("{x:02x}")).collect() }
 
 fn fnv(b: &[u8]) -> u64 { b.iter().fold(0xcbf2_9ce4_8422_2325u64, |h, &x| (h ^ x as u64).wrapping_mul(0x0100_0000_01b3)) }
 
@@ -240,6 +269,11 @@ pub struct Sandbox {
     /// What the valley was made from (metres, seed, dryness), to make it
     /// again for a saved world (its drawing is rebuilt from the world).
     valley_args: Option<(u32, u64, i64)>,
+    /// This page's build id ([`Sandbox::set_build`]), written into saves.
+    build: Option<[u8; 32]>,
+    /// The build id the save this world was loaded from holds, if any.
+    /// Information only: never a reason to refuse a save.
+    saved_build: Option<[u8; 32]>,
     /// The covers last sent to the screen (they go again only when changed).
     covers_sent: Option<Vec<fv_draw::Cover>>,
     /// The foliage looks last sent (likewise).
@@ -326,7 +360,7 @@ impl Sandbox {
         #[cfg(all(target_arch = "wasm32", feature = "phase-timing"))]
         { let _ = fv_core::sim::CLOCK.set(browser_clock); }
         let seq_tick = sim.world.tick;
-        Sandbox { sim, viewer: Viewer::new(), seq: 0, seq_tick, phase_ms: [0.0; PHASES], edits: 0, valley: None, valley_args: None, covers_sent: None, foliage_sent: None, books_cache: None, #[cfg(feature = "bodies")] bodies: None, #[cfg(feature = "bodies")] smoother: Default::default(), #[cfg(feature = "bodies")] last_body: None, #[cfg(all(feature = "bodies", feature = "rot"))] dying: Vec::new(), #[cfg(feature = "rot")] rot: None, #[cfg(feature = "rot")] rot_edits: Vec::new(), #[cfg(feature = "plants")] flora: None, #[cfg(feature = "plants")] flora_edits: 0, #[cfg(feature = "plants")] planting: Vec::new(), #[cfg(feature = "plants")] leafy: Vec::new(), #[cfg(feature = "plants")] twigs: Vec::new(), #[cfg(all(feature = "plants", feature = "rot"))] live_last: Default::default(), #[cfg(all(feature = "plants", feature = "rot"))] rain_day: 0, #[cfg(feature = "sound")] sound: None }
+        Sandbox { sim, viewer: Viewer::new(), seq: 0, seq_tick, phase_ms: [0.0; PHASES], edits: 0, valley: None, valley_args: None, build: None, saved_build: None, covers_sent: None, foliage_sent: None, books_cache: None, #[cfg(feature = "bodies")] bodies: None, #[cfg(feature = "bodies")] smoother: Default::default(), #[cfg(feature = "bodies")] last_body: None, #[cfg(all(feature = "bodies", feature = "rot"))] dying: Vec::new(), #[cfg(feature = "rot")] rot: None, #[cfg(feature = "rot")] rot_edits: Vec::new(), #[cfg(feature = "plants")] flora: None, #[cfg(feature = "plants")] flora_edits: 0, #[cfg(feature = "plants")] planting: Vec::new(), #[cfg(feature = "plants")] leafy: Vec::new(), #[cfg(feature = "plants")] twigs: Vec::new(), #[cfg(all(feature = "plants", feature = "rot"))] live_last: Default::default(), #[cfg(all(feature = "plants", feature = "rot"))] rain_day: 0, #[cfg(feature = "sound")] sound: None }
     }
     pub fn sim(&self) -> &Sim { &self.sim }
     /// The generated valley's drawing state, if this is one (probes).
@@ -399,7 +433,13 @@ impl Sandbox {
         let out = fv_core::checkpoint::try_export(&self.sim).map_err(|e| format!("can't save now: {e:?}"));
         // Out of the slot again: while there, they're part of the world's hash.
         for t in [SBX_TAG, fv_core::ext_tags::BODIES, fv_core::ext_tags::PLANTS, fv_core::ext_tags::MICROBES] { self.sim.ext.remove(&t); }
-        out.map(|c| frame(&c))
+        out.map(|c| frame(&c, self.build.as_ref()))
+    }
+
+    /// [`Sandbox::set_build`] with its reason as text (tests, examples).
+    pub fn set_build_text(&mut self, hex: &str) -> Result<(), String> {
+        self.build = if hex.is_empty() { None } else { Some(build_of_hex(hex)?) };
+        Ok(())
     }
 
     /// [`Sandbox::load`] with its reason as text (tests, examples).
@@ -415,7 +455,7 @@ impl Sandbox {
     /// checkpoint is read: an old checkpoint cut between its sections, which
     /// would read as whole, can't come here.)
     fn load_framed(bytes: &[u8], local: bool) -> Result<Sandbox, String> {
-        let bytes = unframe(bytes)?;
+        let (saved_build, bytes) = unframe(bytes)?;
         let upgraded = if local { fv_core::checkpoint::upgrade_old(bytes)? } else { std::borrow::Cow::Borrowed(bytes) };
         let bytes = &upgraded[..];
         // (FVRC and FVS9, and the versions before, which fv-core refuses
@@ -548,6 +588,7 @@ impl Sandbox {
             s.valley_args = valley_args;
         }
         (s.seq, s.seq_tick, s.edits) = (seq, seq_tick, edits);
+        s.saved_build = saved_build;
         #[cfg(feature = "bodies")]
         { s.bodies = bodies; s.last_body = last_body; }
         #[cfg(all(feature = "bodies", feature = "rot"))]
@@ -590,6 +631,7 @@ impl Sandbox {
         let Sandbox {
             #[cfg(feature = "bodies")] smoother: _, // the screen's
             sim, seq: _, seq_tick: _, edits: _, valley_args: _, // in own_state
+            build: _, saved_build: _, // in the save's frame: information only, no part of the world
             valley,
             // The drawing's alone, worked out again after a load.
             viewer: _, phase_ms: _, covers_sent: _, foliage_sent: _, books_cache: _,
@@ -867,6 +909,16 @@ impl Sandbox {
     /// checkpoint in it) opens too, the same world it always was, read
     /// through every check of the new reader. Never for a peer's bytes.
     pub fn load_local(bytes: &[u8]) -> Result<Sandbox, JsError> { Sandbox::load_bytes_local(bytes).map_err(|e| err(&e)) }
+
+    /// Which build of the game this page is (64 lowercase hex digits: the
+    /// SHA-256 of the WebAssembly module it loaded; `fv.ts` `buildId`), to
+    /// write into its saves; "" for none. Information only: a save from any
+    /// build loads.
+    pub fn set_build(&mut self, hex: &str) -> Result<(), JsError> { self.set_build_text(hex).map_err(|e| err(&e)) }
+
+    /// The build id the save this world came from holds (64 hex digits), or
+    /// "" for a save without one, or a world not loaded from a save.
+    pub fn saved_build(&self) -> String { self.saved_build.as_ref().map_or(String::new(), hex_of_build) }
 
     /// A digest of everything that shapes the world's future: the engine's
     /// hash and the sandbox's own state (see [`Sandbox::save`]). Equal for a

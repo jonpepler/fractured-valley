@@ -7,7 +7,8 @@
 //! The corpus: a whole box, a generated world and a sandbox save with
 //! people, plants and rot, each as the build before wrote it (the old-save
 //! fixtures: FVRB, FVS8 and an FVRB inside the sandbox's frame) and as this
-//! one does (FVRC, FVS9), read on the peer path (`checkpoint::try_import`,
+//! one does (FVRC, FVS9; a sandbox save with and without the build id in
+//! its frame), read on the peer path (`checkpoint::try_import`,
 //! `Sandbox::load_bytes`) and the local one (`try_import_local` for the
 //! whole boxes, `Sandbox::load_bytes_local`). (A bare generated checkpoint
 //! on the local path has no reader in the page yet: its limits are its own
@@ -134,7 +135,7 @@ fn corpus() -> Vec<Save> {
     let core = |f: &str| std::fs::read(format!("{}/../fv-core/tests/old-saves/{f}", env!("CARGO_MANIFEST_DIR"))).unwrap();
     let mine = |f: &str| std::fs::read(format!("{}/tests/old-saves/{f}", env!("CARGO_MANIFEST_DIR"))).unwrap();
     let mut out = Vec::new();
-    let mut add = |name, kind, bytes: Vec<u8>, local_only| { let counts = counts_in(&bytes, if kind == Kind::Sandbox { 21 } else { 0 }); let versions = versions_in(&bytes); out.push(Save { name, kind, bytes, local_only, counts, versions }) };
+    let mut add = |name, kind, bytes: Vec<u8>, local_only| { let counts = counts_in(&bytes, if kind == Kind::Sandbox { checkpoint_at(&bytes) } else { 0 }); let versions = versions_in(&bytes); out.push(Save { name, kind, bytes, local_only, counts, versions }) };
     add("an old whole box (FVRB)", Kind::Checkpoint, core("box.fvrb"), true);
     add("an old generated world (FVS8)", Kind::Checkpoint, core("generated.fvs8"), true);
     add("an old sandbox save with people, plants and rot", Kind::Sandbox, mine("ground-people-plants-rot.fvsb"), true);
@@ -152,6 +153,9 @@ fn corpus() -> Vec<Save> {
     assert!(s.advance_rot(86_400.0));
     s.step(2);
     add("a sandbox save with people, plants and rot", Kind::Sandbox, loop { match s.save_bytes() { Ok(b) => break b, Err(_) => { s.step(1); } } }, false);
+    // The same with the page's build id in its frame (version 2).
+    s.set_build_text(&"5a".repeat(32)).unwrap_or_else(|e| panic!("{e}"));
+    add("a sandbox save with people, plants and rot, and a build id", Kind::Sandbox, loop { match s.save_bytes() { Ok(b) => break b, Err(_) => { s.step(1); } } }, false);
     let mut v = Sandbox::generated(16, 7).unwrap_or_else(|_| panic!("a valley"));
     v.step(2);
     add("a sandbox valley, 16 m", Kind::Sandbox, loop { match v.save_bytes() { Ok(b) => break b, Err(_) => { v.step(1); } } }, false);
@@ -183,7 +187,9 @@ fn damage(s: &Save, case: u64) -> Vec<u8> {
             Kind::Sandbox => if b.len() >= 21 {
                 let c = b.len() as u64 - 21;
                 b[5..13].copy_from_slice(&c.to_le_bytes());
-                if c >= 12 && (&b[21..25] == b"FVRC" || &b[21..25] == b"FVS9") { b[25..33].copy_from_slice(&(c).to_le_bytes()) }
+                let at = checkpoint_at(&b);
+                let k = b.len().saturating_sub(at) as u64;
+                if k >= 12 && (&b[at..at + 4] == b"FVRC" || &b[at..at + 4] == b"FVS9") { b[at + 4..at + 12].copy_from_slice(&k.to_le_bytes()) }
                 let h = fnv(&b[21..]);
                 b[13..21].copy_from_slice(&h.to_le_bytes());
             },
@@ -191,6 +197,10 @@ fn damage(s: &Save, case: u64) -> Vec<u8> {
     }
     b
 }
+
+/// Where a sandbox save's checkpoint starts: after the frame's header, and
+/// the build id in a version 2 frame.
+fn checkpoint_at(b: &[u8]) -> usize { if b.get(4) == Some(&2) { 21 + 32 } else { 21 } }
 
 /// What a read did: refused, or loaded and stepped 10 ticks.
 enum Outcome { Refused, Stepped }
