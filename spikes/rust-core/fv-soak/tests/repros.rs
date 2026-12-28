@@ -1973,3 +1973,25 @@ fn a_niche_between_blocks_keeps_its_air_in_a_wind() {
     assert!(whole > 1_000, "across two blocks: {whole} mg in a cell of open air");
     assert!(split > 1_000, "in one block: {split} mg in a cell of open air");
 }
+
+/// Bug 35's smaller half (host p9 seed 6404779, 29 µg at 637 °C): the last
+/// drop of a puddle that boils dry reads up to 9,000 °C for a tick. Of 200 heated
+/// puddles 43 end too hot. The patch waiting for bug 35 cures 40 of them, but
+/// not these.
+#[test]
+fn the_last_drop_of_a_boiled_puddle_is_not_overheated() {
+    let mut hot = Vec::new();
+    for (what, scene) in [
+        ("25 µg", "scene ground 8 8 10 83553\nput lo7 lo6 0 2x1x2 water:100 36\nheat lo7 lo6 1 262 120\n"),
+        ("30 µg", "scene ground 8 8 10 87952\nput lo1 lo2 0 1x2x2 water:300 50\nheat lo1 lo2 1 283 120\n"),
+        ("1 µg", "scene ground 8 8 10 85748\nput lo6 lo6 2 1x2x1 water:1000 47\nheat lo6 lo6 2 312 120\n"),
+    ] {
+        let mut worst = 0.0f64;
+        fv_soak::watch(&fv_soak::Scenario::parse(scene).unwrap(), |s, _| {
+            let w = &s.sim().world;
+            for c in w.cells.iter().filter(|c| c.substance == 0 && c.water.0 > 0) { worst = worst.max(c.surface_temperature(&w.subs).celsius_f64()) }
+        });
+        if worst > 374.0 { hot.push(format!("the scene that leaves {what}: water at {worst:.0} °C")) }
+    }
+    assert!(hot.is_empty(), "{hot:#?}");
+}

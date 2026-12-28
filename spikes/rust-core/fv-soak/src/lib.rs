@@ -601,7 +601,9 @@ pub fn check_past_frost(s: &Sandbox, opts: &Opts, frost: &mut Option<(String, St
                 let t = c.solid_temperature(subs).0;
                 if t > bounds::WATER_MAX_MK { return Some(("water_range".into(), format!("liquid water at {:.1} °C (above the critical point) at {at:?}, substance {} ({}){}, {c:?}", (t - 273_150) as f64 / 1e3, c.substance, subs[c.substance as usize].name,
                     // Too little matter for any surface to be counted (bug 20).
-                    if solid > 0 && c.inner_surface_mm2(subs) == 0 { ", with no surface area" } else { "" }))) }
+                    if solid > 0 && c.inner_surface_mm2(subs) == 0 { ", with no surface area" }
+                    // What a boiling puddle leaves (bug 35), not a pool.
+                    else if solid == 0 && c.water.0 < 100 { ", a last drop" } else { "" }))) }
                 // Colder than anything outdoors ever is: not frost, a fault (bug 70).
                 if t < bounds::T_MIN_MK { return Some(("water_range".into(), format!("liquid water at {:.1} °C (colder than any air on Earth) at {at:?}, substance {} ({}){}, {c:?}", (t - 273_150) as f64 / 1e3, c.substance, subs[c.substance as usize].name,
                     if solid > 0 && c.inner_surface_mm2(subs) == 0 { ", with no surface area" } else { "" }))) }
