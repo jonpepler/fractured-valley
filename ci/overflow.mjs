@@ -35,6 +35,9 @@ const PARTS = {
   gpu: ['-p fv-gpu --lib --tests -- --test-threads=2'],
 }
 
+/** How much of a log to show when nothing in it ran, characters. */
+const LAST_WORDS = 4_000
+
 const part = process.argv[2]
 if (!PARTS[part]) { console.error(`which part? one of: ${Object.keys(PARTS).join(' ')}`); process.exit(2) }
 const say = text => {
@@ -57,7 +60,10 @@ for (const [i, line] of PARTS[part].entries()) {
   const results = [...out.matchAll(/^test result: \w+\. (\d+) passed; (\d+) failed/gm)]
   const sum = k => results.reduce((a, r) => a + Number(r[k]), 0)
   say(`${cargo}: ${sum(1)} passed, ${sum(2)} failed (for any reason) in ${results.length} test files.`)
-  if (run.status !== 0 && results.length === 0) { broken = true; console.log(out.slice(-4000)) }
+  // By name, from the list at the end of each test file's run.
+  const names = new Set([...out.matchAll(/^failures:\n((?: {4}\S.*\n)+)/gm)].flatMap(m => m[1].split('\n')).map(l => l.trim()).filter(Boolean))
+  if (names.size > 0) say(`Failed (another job's to judge unless an overflow is listed): ${[...names].sort().join(', ')}`)
+  if (run.status !== 0 && results.length === 0) { broken = true; console.log(out.slice(-LAST_WORDS)) }
   const note = (file, op, where) => {
     const key = `${file}\t${op}`
     const f = found.get(key) ?? { where: new Set(), n: 0 }
@@ -87,7 +93,9 @@ let fresh = 0
 for (const [key, f] of [...found].sort()) {
   const [file, op] = key.split('\t')
   const at = `${file} (line ${[...f.where].join(', ')}): ${op}, ${f.n} times`
-  if (known.has(key)) { const [, , , owner, bug] = known.get(key); say(`Filed: ${at}. Bug ${bug}, ${owner}.`) } else { fresh++; say(`::error::New overflow in ${at}`) }
+  if (!known.has(key)) { fresh++; say(`::error::New overflow in ${at}`); continue }
+  const [, , , owner, bug] = known.get(key)
+  say(`Filed: ${at}. Bug ${bug}, ${owner}.`)
 }
 for (const [key, l] of known) if (!found.has(key) && !broken) say(`::warning::no longer seen, take its line out of ci/overflow-gaps.tsv: ${key.replace('\t', ', ')} (bug ${l[4]})`)
 if (broken) say('::error::some tests never ran: see the log')
