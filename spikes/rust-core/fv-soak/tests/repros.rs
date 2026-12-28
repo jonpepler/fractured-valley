@@ -2064,8 +2064,8 @@ fn a_generated_world_without_levels_steps() {
 
 /// Bug 98 (host p5 seed 7202416): a valley saved while level bricks wait to be
 /// refined (`Levels::refine_soon`: here a loose piece found in them after a
-/// week's growth) forgets them. They are never refined in the loaded one, which plays on
-/// differently from the next coarse step.
+/// week's growth) forgets them. The running world refines all three at the next coarse
+/// step, the loaded one a single one within a second, and the two stay different.
 #[test]
 fn a_valley_saved_with_bricks_waiting_to_be_refined_plays_on_the_same() {
     play("scene valley 12 892862\nrot 3600\nstep 1\nstep 2\ngrow 1\nstep 1\nstep 3\nstep 1\nbody hi1 hi1\nstep 3\nstep 5\nwind -24 1666\nheat lo13 hi33 2 250 200\nstep 1\nstep 2\nstep 3\ngrow 91\nstep 2\nstep 5\nput lo1 hi0 -2 3x4x3 solid:10 5\nput hi18 lo30 1 1x3x1 solid:1 300\nstep 1\nbody lo1 hi4\nstep 5\nrot 7862400\ngrow 91\nstep 1\nheat hi1 lo23 -1 500 60\nheat lo12 lo4 2 250 5\nstep 3\nplant lo23 lo0 birch\nstep 4\nstep 20\nstep 3\nwind 401 -2692\nstep 2\ngrow 30\nstep 4\nrot 3600\nstep 2\nplant hi0 lo18 oak\ngrow 7\n");
