@@ -361,9 +361,14 @@ pub fn moon(abs_day: u64, hour: f32, cloud: f64) -> Moon {
     let n = (g[0] * g[0] + g[1] * g[1] + geo[2] * geo[2]).sqrt();
     let dir = [g[0] / n, g[1] / n, geo[2] / n];
     let full = m.uw_m2 as f64;
-    let beam = full * (1.0 - 0.9 * cloud);
-    let spread = full * 0.4 * cloud;
-    let tot = beam + spread;
+    // Cloud's cut, as for sunlight on the ground: the total kept is
+    // 1 - 0.75 c^3.4 (Kasten and Czeplak 1980), a quarter under full cloud;
+    // the direct beam keeps 1 - 0.9 c of it and the rest comes spread. It was
+    // beam + 0.4 c spread, which kept over half the light under full cloud.
+    // Rain doesn't cut it further here.
+    let tot = full * (1.0 - 0.75 * cloud.clamp(0.0, 1.0).powf(3.4));
+    let beam = (full * (1.0 - 0.9 * cloud)).min(tot).max(0.0);
+    let spread = tot - beam;
     if tot <= 0.0 { return Moon { uw_m2: 0.0, dir, up_deg, lit } }
     // The spread share comes from overhead: blend the direction toward the zenith by its weight.
     let d = [dir[0] * beam, dir[1] * beam, dir[2] * beam + spread];
@@ -386,6 +391,13 @@ mod moon_tests {
         let clear = moon(d, h, 0.0).uw_m2;
         let (c59, c61) = (moon(d, h, 0.59).uw_m2, moon(d, h, 0.61).uw_m2);
         assert!(c59 < clear && c61 < c59 && (c59 - c61) / c59 < 0.05, "{clear} {c59} {c61}");
+    }
+    #[test]
+    fn full_cloud_keeps_a_quarter_of_the_moonlight() {
+        let (d, h) = up_and_bright();
+        let clear = moon(d, h, 0.0).uw_m2;
+        let full = moon(d, h, 1.0).uw_m2;
+        assert!((full / clear - 0.25).abs() < 1e-9, "{clear} {full}");
     }
     #[test]
     fn no_moonlight_below_the_horizon_and_the_true_height_is_kept() {
