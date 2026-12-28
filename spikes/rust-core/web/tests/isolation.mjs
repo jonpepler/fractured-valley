@@ -47,8 +47,37 @@ const slow = async (port, ms, again, install = 0) => {
   await new Promise(ok => s.listen(port, '127.0.0.1', ok))
   return { url: `http://127.0.0.1:${port}/`, asked, stop: () => { s.closeAllConnections(); s.close() } }
 }
+/** What each load found and who asked for the next one, when it counts wrong. */
+const storyOf = async page => {
+  const story = []
+  page.on('console', m => { if (/^isolation.mjs: found|Service Worker/.test(m.text())) story.push(m.text().replace('isolation.mjs: ', '')) })
+  await page.addInitScript(() => {
+    const type = performance.getEntriesByType('navigation')[0]?.type
+    console.log(`isolation.mjs: found ${type}, ${navigator.serviceWorker?.controller ? 'in the worker\'s hands' : 'no worker'}, count ${history.state?.coiAgain ?? 'none'}, ${Math.round(performance.timeOrigin % 1e6)} ms`)
+  })
+  return story
+}
+const neverIsolated = async () => {
+  const context = await browser.newContext(), page = await context.newPage()
+  const seen = await loadsOf(page), story = await storyOf(page)
+  await page.addInitScript(() => { try { sessionStorage.clear() } catch { /* none */ } Object.defineProperty(window, 'crossOriginIsolated', { value: false }) })
+  await page.goto(`${server.url}threads.html`)
+  await page.waitForTimeout(12_000)
+  const before = seen.n
+  await page.waitForTimeout(4_000)
+  const ok = before >= 4 && before <= 6 && seen.n === before
+  check(ok, `never isolated, storage forgotten: ${before} loads, then no more (${seen.n})`)
+  if (!ok || NEVER) console.log(story.map(l => `     ${l}`).join('\n'))
+  seen.n = 0
+  await page.goto(`${server.url}threads.html?again`)
+  await page.waitForTimeout(6_000)
+  check(seen.n === 4, `a new visit in that tab tries again (${seen.n} loads)`)
+  await context.close()
+}
+const NEVER = Number(process.env.NEVER ?? 0)
 try {
-  for (const name of ['index', 'threads']) {
+  for (let k = 0; k < NEVER; k++) await neverIsolated()
+  for (const name of NEVER ? [] : ['index', 'threads']) {
     const page = await browser.newPage()
     await page.addInitScript(() => { window.coi = { shouldRegister: () => false } })
     await page.goto(`${server.url}${name}.html`)
@@ -57,6 +86,7 @@ try {
     check(await isolated(page, 8_000), `${name}: isolated once the worker takes over`)
     await page.close()
   }
+  if (NEVER) throw new Error(`${NEVER} times: done`)
   // The worker already in control when the page's scripts run, and the page not isolated.
   {
     const page = await browser.newPage()
@@ -144,22 +174,9 @@ try {
   }
   // A page that can never be isolated, in a browser that forgets its storage at
   // every load, still stops; and a new visit in the same tab tries again.
-  {
-    const context = await browser.newContext(), page = await context.newPage()
-    const seen = await loadsOf(page)
-    await page.addInitScript(() => { try { sessionStorage.clear() } catch { /* none */ } Object.defineProperty(window, 'crossOriginIsolated', { value: false }) })
-    await page.goto(`${server.url}threads.html`)
-    await page.waitForTimeout(12_000)
-    const before = seen.n
-    await page.waitForTimeout(4_000)
-    check(before >= 4 && before <= 6 && seen.n === before, `never isolated, storage forgotten: ${before} loads, then no more (${seen.n})`)
-    seen.n = 0
-    await page.goto(`${server.url}threads.html?again`)
-    await page.waitForTimeout(6_000)
-    check(seen.n === 4, `a new visit in that tab tries again (${seen.n} loads)`)
-    await context.close()
-  }
-} catch (e) { fails.push(String(e)); console.log(`FAIL ${e}`) }
+  // (NEVER=n: this alone, n times, every load told.)
+  await neverIsolated()
+} catch (e) { if (!NEVER) { fails.push(String(e)); console.log(`FAIL ${e}`) } }
 await browser.close(); server.stop()
 if (fails.length) { console.log(`${fails.length} failed`); process.exit(1) }
 console.log('all passed')

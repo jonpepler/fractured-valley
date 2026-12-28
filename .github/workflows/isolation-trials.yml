@@ -1,0 +1,38 @@
+# One-off (WO31, bug 51): many visits by a page that can never be isolated, in
+# WebKit, to catch the seventh load with its story. To be taken out once found.
+name: isolation-trials
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/isolation-trials.yml']
+
+permissions:
+  contents: read
+
+jobs:
+  never:
+    strategy:
+      fail-fast: false
+      matrix:
+        busy: [0, 4]
+        n: [1, 2, 3, 4]
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    defaults:
+      run:
+        working-directory: spikes/rust-core/web
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: |
+          npm ci --no-audit --no-fund
+          npx playwright install --with-deps webkit
+          mkdir -p dist && cp public/*.html public/*.js dist/
+      - name: 40 visits (${{ matrix.busy }} busy loops beside them)
+        run: |
+          for i in $(seq 1 ${{ matrix.busy }}); do (while :; do :; done) & done
+          NEVER=40 node tests/isolation.mjs webkit
