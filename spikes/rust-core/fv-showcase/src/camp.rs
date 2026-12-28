@@ -1,6 +1,6 @@
 //! The villagers: a mind-lab village (the brains worker's accepted arm,
-//! T3-base13t with `emptyfade` and `harmwalk`, one village of six, no
-//! wanderers), run on mind-lab's own
+//! T3-base13t with `emptyfade`, `harmwalk`, `refuse2`, `seenwater` and
+//! `seenfood`, one village of six, no wanderers), run on mind-lab's own
 //! km-scale map and drawn through a window round its hut.
 //!
 //! The brains worker's advice (22 Dec 18:00): villagers forage over
@@ -19,9 +19,8 @@ use fv_mind_lab::wild::sense::{Act, Posture};
 use fv_mind_lab::wild::sim::{expand_mode, Sim, Spec};
 use fv_mind_lab::wild::world::{DAY_S, TICK};
 
-/// The people's recipe: the accepted arm with foraging from hunger's two parts, on by default for
-/// people after the 5-seed year (store `runs/windbody/`).
-pub const ARM: &str = "T3-base13t+emptyfade+harmwalk";
+/// The people's recipe: mind-lab's `GAME_ARM`, the set that passed the lead's bar together.
+pub use fv_mind_lab::wild::sim::GAME_ARM as ARM;
 /// Day of the year of mind-lab's day 0.
 pub const DAY0_DOY: u32 = 79;
 

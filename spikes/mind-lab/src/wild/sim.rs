@@ -1021,6 +1021,13 @@ pub const FORAGE1: &str = "forage1+seen2+search2+huntcap+woodnear";
 /// childhood, nothing copied at birth (`teach`); and founders' far knowledge from a founding walk
 /// (`found2`).
 pub const FOLLOW1: &str = "wander2+nuttell+herdtell+teach+found2";
+/// The game's villagers (fv-showcase `camp::ARM`, and for life-soak's soak of them): the accepted arm
+/// with foraging from hunger's two parts (`emptyfade`, `harmwalk`, on after the 5-seed year, store
+/// `runs/windbody/`), a body that can't obey refusing at once (`refuse2`), and water and food
+/// remembered from sight (`seenwater`, `seenfood`): the set that passed the lead's bar together over
+/// 15 seeds for a year (store `runs/water-choice/`, 28 Dec). Change it only with a run of its own.
+pub const GAME_ARM: &str = "T3-base13t+emptyfade+harmwalk+refuse2+seenwater+seenfood";
+
 /// A mode label's first part may name a combined mode: `R` (note 03), `R2` and `R2A` (note 04,
 /// coarse and with the arousal schedule), `R3` (note 05, with the arousal schedule) and `R3C`
 /// (R3 on the coarse tick); the rest is added as parts.
