@@ -4307,6 +4307,7 @@ impl Levels {
         let mut slots = std::collections::BTreeSet::new();
         for q in near {
             let k = [q[0] as i64 / b, q[1] as i64 / b, q[2] as i64 / b];
+            // (One brick round: how far a heap's leaves may push air, `bodies::APART_AIR`, counts on it.)
             for dz in -1..=1 { for dy in -1..=1 { for dx in -1..=1 {
                 if let Some(s) = w.index.slot([(k[0] + dx) as i32, (k[1] + dy) as i32, (k[2] + dz) as i32]) { if self.is_coarse[self.g_of(w, s)] { slots.insert(s); } }
             }}}

@@ -137,6 +137,11 @@ const APART_EVERY: u64 = 4;
 /// And how far each may go, cells: as far round it as `settle` looks for other pieces, and few
 /// enough that the air it puts out of its place stays within what the levels take note of.
 const APART_REACH: usize = 3;
+/// And how far that air may go, cells: one more than other air (`DISPLACE_REACH`) \[U\].
+const APART_AIR: usize = DISPLACE_REACH + 1;
+// (From a leaf's place to where its air ends up it is a brick at the most: air let into a coarse
+// brick further off than the next isn't noted, `Levels::note_air`, and would be lost.)
+const _: () = assert!(APART_REACH + APART_AIR <= crate::world::B);
 /// The most one push-out move takes a piece, m (half a cell: never past a
 /// wall or floor cell).
 const PUSH_MAX_M: f32 = CELL_M / 2.0;
@@ -489,6 +494,12 @@ pub struct Bodies {
     /// Times a big one shed some of its cells (`shed`), and while one does, the rest of it
     /// and where those shed go.
     pub sheds: u64,
+    /// What raising pieces took that their motion didn't pay for, µJ, less what lowering them
+    /// gave: out of what they lie too deep in, by the solver, `push_out` or `lift_to_rest`, and
+    /// by the rule's turns and slips.
+    pub raised: i64,
+    /// Solver steps after which a piece's speed was scaled down (`solver_step`).
+    pub unpaid: u64,
     /// Leaves of one that fell by themselves (`no_place`).
     pub fell_off: u64,
     shedding: Option<(u64, Vec<[i64; 3]>)>,
@@ -534,7 +545,7 @@ impl Bodies {
         let mut physics = PhysicsWorld::new();
         physics.gravity = Vector::new(0.0, 0.0, -G);
         physics.integration_parameters.dt = 0.05 / SUBSTEPS as f32; physics.integration_parameters.max_ccd_substeps = CCD_SUBSTEPS;
-        Bodies { physics, pieces: Vec::new(), ground: None, settled: Vec::new(), unheld: Default::default(), lain_in: Default::default(), rereleased: 0, suspects: Vec::new(), propped: 0, record_only: 0, wakes: 0, dirty: false, rebuilds: 0, ground_cells: Default::default(), ground_changes: 0, no_exchange: Default::default(), clamps: 0, max_clamp: 0, left: 0, forced: 0, taken_for_test: Default::default(), displaced: 0, max_displace: 0, snaps: 0, slept: 0, heat_snaps: 0, unfit_slept: 0, lifted: 0, far_slept: 0, max_square_move_um: 0, slept_leaning: 0, far_unheld: 0, stayed: 0, tipped_on_foot: 0, slept_in_ground: 0, max_sleep_depth_um: 0, max_sleep_pair_um: 0, batch_woken: 0, batch_cells: Default::default(), batch_wake: Vec::new(), chain_wakes: 0, dominant: 0, pushed_out: 0, max_push_um: 0, push_capped: 0, parted: 0, part_capped: 0, litter_moved: 0, cleared: false, push_cap: PUSH_CAP, restored: 0, detaching: Default::default(), restore_delay_max: 0, restore_turn_max: 0.0, settled_at: Default::default(), water_displaced: 0, gas_displaced: 0, heat_snap_failed: 0, came_apart: 0, sheds: 0, fell_off: 0, shedding: None, heat_reach2: 0, slept_unheld: 0, left_cells: Default::default(), broken: None, next_id: 0, max_snap: 0.0, tipped: 0 }
+        Bodies { physics, pieces: Vec::new(), ground: None, settled: Vec::new(), unheld: Default::default(), lain_in: Default::default(), rereleased: 0, suspects: Vec::new(), propped: 0, record_only: 0, wakes: 0, dirty: false, rebuilds: 0, ground_cells: Default::default(), ground_changes: 0, no_exchange: Default::default(), clamps: 0, max_clamp: 0, left: 0, forced: 0, taken_for_test: Default::default(), displaced: 0, max_displace: 0, snaps: 0, slept: 0, heat_snaps: 0, unfit_slept: 0, lifted: 0, far_slept: 0, max_square_move_um: 0, slept_leaning: 0, far_unheld: 0, stayed: 0, tipped_on_foot: 0, slept_in_ground: 0, max_sleep_depth_um: 0, max_sleep_pair_um: 0, batch_woken: 0, batch_cells: Default::default(), batch_wake: Vec::new(), chain_wakes: 0, dominant: 0, pushed_out: 0, max_push_um: 0, push_capped: 0, parted: 0, part_capped: 0, litter_moved: 0, cleared: false, push_cap: PUSH_CAP, restored: 0, detaching: Default::default(), restore_delay_max: 0, restore_turn_max: 0.0, settled_at: Default::default(), water_displaced: 0, gas_displaced: 0, heat_snap_failed: 0, came_apart: 0, sheds: 0, fell_off: 0, raised: 0, unpaid: 0, shedding: None, heat_reach2: 0, slept_unheld: 0, left_cells: Default::default(), broken: None, next_id: 0, max_snap: 0.0, tipped: 0 }
     }
 
     /// The cells pieces lie in, falling or asleep (each cell's centre, on
@@ -1071,6 +1082,7 @@ impl Bodies {
         let b = &mut self.physics.bodies[p.handle];
         b.set_position(up, true);
         let z = b.center_of_mass().z;
+        self.raised += p.gravity_work - gravity_to(p, z);
         rebook_gravity(p, z, books);
         self.lifted += 1;
         up
@@ -1724,6 +1736,68 @@ impl Bodies {
         false
     }
 
+    /// One step of the solver; and no piece comes out of it with more motion than it had and what
+    /// its weight did over the way it really went, those touching each other taken together, as
+    /// one may hand its motion to another. (Rapier's contacts count: up to 2 cm apart. Two that
+    /// struck and flew further apart than that within the step are taken singly.) Rapier can
+    /// leave more: its guard against passing through the ground cuts a fast body's move short,
+    /// but not its gain in speed, and a tree toppling on its stump is cut short at every step;
+    /// and an impact can push out faster than it was struck. Booked as motion, the difference
+    /// would be taken from the piece's heat (bug 89). So the speed and the turning of those that
+    /// sped up are scaled down to what was paid for.
+    fn solver_step(&mut self) {
+        let look = |b: &rapier3d::dynamics::RigidBody| (b.kinetic_energy(), b.center_of_mass());
+        let was: Vec<Option<(f32, Vector)>> = self.pieces.iter().map(|p| p.asleep.is_none().then(|| look(&self.physics.bodies[p.handle]))).collect();
+        self.physics.step();
+        // Which touch: each piece's group goes by its first piece.
+        let mut group: Vec<usize> = (0..self.pieces.len()).collect();
+        fn first(g: &[usize], mut i: usize) -> usize { while g[i] != i { i = g[i] } i }
+        if was.iter().flatten().count() > 1 {
+            let at: std::collections::HashMap<RigidBodyHandle, usize> = self.pieces.iter().enumerate().filter(|(i, _)| was[*i].is_some()).map(|(i, p)| (p.handle, i)).collect();
+            let of = |c| self.physics.colliders.get(c).and_then(|c| c.parent()).and_then(|h| at.get(&h)).copied();
+            for pair in self.physics.narrow_phase.contact_pairs() {
+                if !pair.has_any_active_contact() { continue }
+                if let (Some(a), Some(b)) = (of(pair.collider1), of(pair.collider2)) {
+                    let (a, b) = (first(&group, a), first(&group, b));
+                    let lo = a.min(b);
+                    group[a] = lo;
+                    group[b] = lo;
+                }
+            }
+        }
+        // (Motion before, what weight and any force from outside did, motion after; and what those
+        // that sped up gained.)
+        let mut sums = std::collections::BTreeMap::<usize, (f64, f64, f64, f64)>::new();
+        let mut now = vec![0f64; self.pieces.len()];
+        for (i, p) in self.pieces.iter().enumerate() {
+            let Some((ke, at)) = was[i] else { continue };
+            let b = &self.physics.bodies[p.handle];
+            let (has, to) = look(b);
+            now[i] = has as f64;
+            // (A turning force from outside would be caller input; nothing applies one. It isn't held to this.)
+            let free = if b.user_torque() == AngVector::ZERO { 0.0 } else { f64::INFINITY };
+            let e = sums.entry(first(&group, i)).or_default();
+            *e = (e.0 + ke as f64, e.1 + (b.mass() * G * b.gravity_scale() * (at.z - to.z) + b.user_force().dot(to - at)) as f64 + free, e.2 + now[i], e.3 + (now[i] - ke as f64).max(0.0));
+        }
+        // (Height the solver gave that their motion didn't pay for: out of an overlap. That isn't
+        // taken from their speed: stopped dead, a small piece sinks through what it lies on.)
+        self.raised += sums.values().map(|e| (e.2 - e.0 - e.1).min(-e.1).max(0.0) * 1e6).sum::<f64>().round() as i64;
+        // Taken from those that sped up, each in proportion to what it gained.
+        for i in 0..self.pieces.len() {
+            let Some((ke, _)) = was[i] else { continue };
+            let (had, paid, has, gained) = sums[&first(&group, i)];
+            let over = has - had - paid.max(0.0);
+            let gain = now[i] - ke as f64;
+            if over <= 0.0 || gain <= 0.0 { continue }
+            let share = ((now[i] - over * gain / gained).max(0.0) / now[i]).sqrt() as f32;
+            let b = &mut self.physics.bodies[self.pieces[i].handle];
+            let (v, w) = (b.linvel() * share, b.angvel() * share);
+            b.set_linvel(v, false);
+            b.set_angvel(w, false);
+            self.unpaid += 1;
+        }
+    }
+
     /// One tick of motion. Heat from friction and impacts goes into the
     /// pieces' cells; pieces that have come to rest go back into the grid.
     pub fn step(&mut self, w: &mut World, books: &mut Books) {
@@ -1800,8 +1874,13 @@ impl Bodies {
             if b.dominance_group() != g { b.set_dominance_group(g) }
             if under_heavy { self.dominant += 1 }
         }
-        for _ in 0..SUBSTEPS { self.physics.step() }
+        // (`raised`: moved since they were last booked, and then by `push_out`.)
+        let height = |b: &Self, p: &Piece| gravity_to(p, b.physics.bodies[p.handle].center_of_mass().z);
+        self.raised += self.pieces.iter().filter(|p| p.asleep.is_none()).map(|p| p.gravity_work - height(self, p)).sum::<i64>();
+        for _ in 0..SUBSTEPS { self.solver_step() }
+        let solved: i64 = self.pieces.iter().filter(|p| p.asleep.is_none()).map(|p| height(self, p)).sum();
         { let mut lying = self.lying(w); for i in 0..self.pieces.len() { self.push_out(w, i, &mut lying) } }
+        self.raised += solved - self.pieces.iter().filter(|p| p.asleep.is_none()).map(|p| height(self, p)).sum::<i64>();
         // A piece moving, coming to rest, sleeping or settling within a cell
         // of a settled piece takes away its resting pose (`RestPose`).
         if self.settled.iter().any(|r| r.rest.is_some()) {
@@ -1995,7 +2074,7 @@ impl Bodies {
                 // Lifted out of the ground to rest on it (`lift_to_rest`).
                 let sleepers: Vec<&Vec<[crate::support::P3; 8]>> = all_boxes.iter().filter(|o| o.0 != p.id && !moving_ids.contains(&o.0)).map(|o| &o.1).collect();
                 let pose = match lift_to_rest(w, &rest_skip, &pose, &p.cells, &sleepers) {
-                    Some(up) => { let b = &mut self.physics.bodies[p.handle]; b.set_position(up, true); let z = b.center_of_mass().z; rebook_gravity(p, z, books); self.lifted += 1; up }
+                    Some(up) => { let b = &mut self.physics.bodies[p.handle]; b.set_position(up, true); let z = b.center_of_mass().z; self.raised += p.gravity_work - gravity_to(p, z); rebook_gravity(p, z, books); self.lifted += 1; up }
                     None => pose,
                 };
                 let at = cells_at(w, &pose, &p.cells);
@@ -2575,11 +2654,14 @@ fn real_kinetic(b: &rapier3d::dynamics::RigidBody, mass: f32) -> f32 {
     if m > mass * 1.001 && m > 0.0 { ke * (mass / m) } else { ke }
 }
 
+/// What gravity has done on a piece whose middle is now at `z`, µJ.
+fn gravity_to(p: &Piece, z: f32) -> i64 { (p.mass * G * (p.start_z - z) * 1e6).round() as i64 }
+
 /// A piece's gravity work booked again where it lies now (after a move
 /// outside the solver): the change becomes heat in its cells, as each step's
 /// does.
 fn rebook_gravity(p: &mut Piece, z: f32, books: &mut Books) {
-    let gw = (p.mass * G * (p.start_z - z) * 1e6).round() as i64;
+    let gw = gravity_to(p, z);
     let dgw = gw - p.gravity_work;
     books.gravity_work += dgw as i128;
     heat_cells(&mut p.cells, dgw);
@@ -2731,11 +2813,14 @@ fn displace(w: &World, at: &[([usize; 3], Cell)], taken: &std::collections::BTre
         if excess == 0 { continue }
         let mut moves: Vec<([usize; 3], i64)> = Vec::new();
         // (`wide`, of a heap whose cells go in one by one, many at once: up to a tenth more than
-        // the open air's density before that.)
-        for times in [1_000i128, if wide { 1_100 } else { 2_000 }, 2_000, i128::MAX] {
+        // the open air's density before that, a step further off if need be, and then by less
+        // than twice (1.3 and 1.6 times \[U\]). A leaf that came down in a tight spot doubled the
+        // air in one cell.)
+        let stages: &[i128] = if wide { &[1_000, 1_100, 1_300, 1_600, 2_000, i128::MAX] } else { &[1_000, 2_000, i128::MAX] };
+        for &times in stages {
             let mut seen = std::collections::BTreeSet::from([*q]);
             let mut front = vec![*q];
-            for _ in 0..DISPLACE_REACH {
+            for _ in 0..if wide { APART_AIR } else { DISPLACE_REACH } {
                 if excess == 0 { break }
                 let mut next = Vec::new();
                 for f in &front {

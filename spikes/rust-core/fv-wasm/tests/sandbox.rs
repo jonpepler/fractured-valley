@@ -132,5 +132,7 @@ fn golden_session_hash_with_or_without_timing() {
 /// was cd1b7cba67db9054. Blades and leaves with their real surface and the
 /// meadow's own stomata: was 9b4bb47745bc809b. And when a flame radiated
 /// its fixed share of the gas's heat, its own glow included: was
-/// 90f363c3d9921756.)
-const GOLDEN: &str = "c0cce300d05f5ac4";
+/// 90f363c3d9921756. And when what falls got no motion but from its fall (bug
+/// 89): the same up to tick 18, till the dropped block lands: was
+/// c0cce300d05f5ac4.)
+const GOLDEN: &str = "7dfaeaec12087b81";

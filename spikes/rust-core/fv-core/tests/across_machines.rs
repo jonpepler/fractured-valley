@@ -87,7 +87,9 @@ const LOOSE: u64 = 0xee68_2399_9aa5_b261;
 // 0x9346_b636_53ce_ec81. The loose pieces don't change.)
 // (Re-pinned when a cell short of air draws it in as one over pushes it out
 // (bug 30: the pressure excess is signed): was 0x2bcd_9acf_2b38_be99.)
-const LANDED: u64 = 0x31c7_41d1_cd98_9cf0;
+// (Re-pinned when a piece came to hold only the motion its fall gave it (bug 89: 37 ticks to
+// rest, from 34): was 0x31c7_41d1_cd98_9cf0. The loose pieces don't change.)
+const LANDED: u64 = 0x4a79_85eb_5195_342d;
 
 #[test]
 fn a_scripted_collapse_gives_the_same_bits_on_every_machine() {
