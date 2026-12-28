@@ -28,9 +28,11 @@ const H: u32 = 200;
 
 fn lum(p: &[u8]) -> f64 { 0.2126 * p[0] as f64 + 0.7152 * p[1] as f64 + 0.0722 * p[2] as f64 }
 
-/// What a camera saw: the last picture without the fire, the last with it,
-/// and the exposure each frame while the fire took.
-struct Seen { cold: Vec<u8>, lit: Vec<u8>, exposures: Vec<f32>, pools: Vec<f32>, pools_now: Vec<f32> }
+/// What a camera saw: the last picture without the fire, one 40 frames
+/// after the torch went out, the exposure each frame while the fire took,
+/// and the pool's brightness every 5th frame after the torch (the campfire
+/// burning on its own, frames 244 to 359).
+struct Seen { cold: Vec<u8>, lit: Vec<u8>, exposures: Vec<f32>, pools: Vec<f32>, pools_now: Vec<f32>, pool_lum: Vec<f64> }
 
 /// A camera: its scale, and whether it pans onto the fire while it burns
 /// (from 12 m off, the fire out of view, to over it, in 120 frames).
@@ -81,10 +83,10 @@ fn campfire(sky: Sky, cams: &[Cam]) -> Vec<Seen> {
         (f.view, f.world)
     };
     while s.unsummarised() + s.shadows_left() > 0 { take(&mut s, &mut blocks, &mut rs); s.fill(1e9) }
-    let mut seen: Vec<Seen> = cams.iter().map(|_| Seen { cold: Vec::new(), lit: Vec::new(), exposures: Vec::new(), pools: Vec::new(), pools_now: Vec::new() }).collect();
+    let mut seen: Vec<Seen> = cams.iter().map(|_| Seen { cold: Vec::new(), lit: Vec::new(), exposures: Vec::new(), pools: Vec::new(), pools_now: Vec::new(), pool_lum: Vec::new() }).collect();
     // 40 frames for the eye to settle on the cold camp; then the fire lit
-    // (250 J into each torch cell a tick for 200 ticks) and 40 frames more.
-    for k in 0..280u32 {
+    // (250 J into each torch cell a tick for 200 ticks) and 120 frames more.
+    for k in 0..360u32 {
         let heating = (40..240).contains(&k);
         if heating { for p in &torch { s.heat(p.0, p.1, p.2, 250); } }
         s.step(1);
@@ -103,6 +105,7 @@ fn campfire(sky: Sky, cams: &[Cam]) -> Vec<Seen> {
             let px = r.render(&v, &fv_render::Camera { centre: [fx + 2 + off, fy + 2 - off, gz], scale: cams[j].scale });
             if k == 39 { seen[j].cold = px.clone() }
             if k >= 40 { seen[j].exposures.push(r.stats.exposure); seen[j].pools.push(r.stats.fire_pool); seen[j].pools_now.push(r.stats.fire_pool_now) }
+            if k >= 244 && (k - 244) % 5 == 0 { seen[j].pool_lum.push(pool_mean(&px)) }
             if k == 279 { seen[j].lit = px }
         }
     }
@@ -122,6 +125,9 @@ fn fire_at(px: &[u8]) -> (f64, f64) {
 
 /// The firelit pool: warm pixels (redder than blue), not the flames.
 fn pool(px: &[u8]) -> Vec<usize> { (0..px.len() / 4).filter(|&i| { let p = &px[i * 4..i * 4 + 4]; p[0] as i32 > p[2] as i32 + 12 && lum(p) < 235.0 }).collect() }
+
+/// The pool's mean brightness.
+fn pool_mean(px: &[u8]) -> f64 { let p = pool(px); p.iter().map(|&i| lum(&px[i * 4..i * 4 + 4])).sum::<f64>() / p.len().max(1) as f64 }
 
 /// The pool's mean brightness in rings outward from the fire, `ring`
 /// picture pixels wide (iso: across counts half), rings of 20 pixels or
@@ -198,12 +204,15 @@ fn a_campfire_at_night_lights_its_pool_and_leaves_the_land_round_it_dark() {
             let jump = seen.exposures.windows(2).map(|w| (w[1] / w[0]).max(w[0] / w[1])).fold(1.0f32, f32::max);
             assert!(jump < 1.25, "{what}, scale {scale}: the eye never jumps: {jump:.2} in a frame");
         }
-        // By starlight the pool is the moonlit fire's; the land round it
+        // By starlight the pool is the moonlit fire's, on average over the
+        // campfire burning on its own (frames 244 to 359: one frame alone
+        // reads a flare or a lull, 0.73 to 1.64 of it); the land round it
         // darker.
-        let pool_mean = |px: &[u8]| { let p = pool(px); p.iter().map(|&i| lum(&px[i * 4..i * 4 + 4])).sum::<f64>() / p.len().max(1) as f64 };
-        let (pm, ps) = (pool_mean(&by_moon[j].lit), pool_mean(&by_stars[j].lit));
-        eprintln!("scale {scale}: pool {pm:.1} by the moon, {ps:.1} by starlight");
-        assert!(ps > 0.8 * pm && ps < 1.25 * pm, "scale {scale}: the starlit fire's pool is the moonlit one's: {ps:.1} against {pm:.1}");
+        let ratios: Vec<f64> = by_stars[j].pool_lum.iter().zip(&by_moon[j].pool_lum).map(|(s, m)| s / m.max(1e-6)).collect();
+        let r = ratios.iter().sum::<f64>() / ratios.len() as f64;
+        let (lo, hi) = (ratios.iter().copied().fold(f64::MAX, f64::min), ratios.iter().copied().fold(f64::MIN, f64::max));
+        eprintln!("scale {scale}: the starlit pool over the moonlit, over {} frames: {r:.2} ({lo:.2} to {hi:.2})", ratios.len());
+        assert!(ratios.len() == 24 && r > 0.8 && r < 1.25, "scale {scale}: the starlit fire's pool is the moonlit one's: {r:.2} of it ({lo:.2} to {hi:.2})");
         let land_mean = |seen: &Seen| { let warm: std::collections::HashSet<usize> = pool(&seen.lit).into_iter().collect(); let v: Vec<f64> = (0..seen.lit.len() / 4).filter(|i| !warm.contains(i) && lum(&seen.lit[i * 4..i * 4 + 4]) < 200.0).map(|i| lum(&seen.lit[i * 4..i * 4 + 4])).collect(); v.iter().sum::<f64>() / v.len().max(1) as f64 };
         let (lm, ls) = (land_mean(&by_moon[j]), land_mean(&by_stars[j]));
         assert!(ls < lm, "scale {scale}: by starlight the land round the fire is darker: {ls:.1} against {lm:.1}");
