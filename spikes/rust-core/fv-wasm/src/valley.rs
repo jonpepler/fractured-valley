@@ -425,7 +425,10 @@ pub fn build(metres: u32, seed: u64) -> (Sim, Valley) { build_in(metres, seed, G
 /// 1 000 the height of a dry season, the default; 0 a wet one).
 pub fn build_in(metres: u32, seed: u64, dryness: i64) -> (Sim, Valley) {
     let g = Generator::new(seed, GenParams { dryness, ..GenParams::default() });
-    let n = ((metres as usize * 10).div_ceil(B)).max(4) as i32;
+    // (Metres to whole bricks, by the cell's size; the generator's own
+    // places, its valley and row 160, stay in its cells, as gen.rs has them.)
+    let brick_mm = fv_core::substance::CELL_MM as usize * B;
+    let n = ((metres as usize * 1_000).div_ceil(brick_mm)).max(4) as i32;
     let (cx, cy) = ((g.params().valley_x / B as i64) as i32, 160 / B as i32);
     let (x0, y0) = (cx - n / 2, cy - n / 2);
     let (mut lo, mut hi) = (i32::MAX, i32::MIN);
@@ -909,7 +912,7 @@ impl Valley {
         let mut water_mm = 0.0f32;
         if faces & OPEN_PZ != 0 && !p {
             let mut zz = 1;
-            while at(0, 0, zz) == WATER_CODE { water_mm += 100.0; zz += 1 }
+            while at(0, 0, zz) == WATER_CODE { water_mm += fv_core::substance::CELL_MM as f32; zz += 1 }
             if water_mm > 0.0 { faces |= IS_WET }
         }
         let (sun, sky, moon) = self.shares_at(sim, x, y, z, faces, me);
@@ -1854,7 +1857,7 @@ pub fn light_check(metres: f64, ticks: usize) -> (Sim, Vec<LightRow>) { light_ch
 /// [`light_check`] under `sky`.
 pub fn light_check_under(metres: f64, ticks: usize, sky: Sky) -> (Sim, Vec<LightRow>) {
     let g = Generator::new(7, GenParams::default());
-    let n = (metres * 10.0 / B as f64).ceil() as i32;
+    let n = (metres * (1_000 / fv_core::substance::CELL_MM) as f64 / B as f64).ceil() as i32;
     let (vx, vy) = (g.params().valley_x, 160i64);
     let t = g.trees(vx - 400, vy - 400, vx + 400, vy + 400)[0];
     let (cx, cy) = ((t[0] / B as i64) as i32, (t[1] / B as i64) as i32);

@@ -270,3 +270,61 @@ fn a_fill_after_a_step_reads_the_bricks_as_they_are() {
     }
     assert!(checked > 90);
 }
+
+/// A valley asked for in metres is that many metres across, whatever the
+/// cell's size: whole bricks, so at most one brick more (the 5 cm sweep,
+/// 28 Dec 2026; before, ten cells to the metre made it half as wide at 5 cm).
+#[test]
+fn a_valley_is_as_many_metres_across_as_asked() {
+    let brick_mm = CELL_MM * fv_core::world::B as i64;
+    for metres in [8u32, 16, 24] {
+        let (sim, v) = fv_wasm::valley::build(metres, 7);
+        let w = &sim.world;
+        let (x_mm, y_mm) = (w.nx as i64 * CELL_MM, w.ny as i64 * CELL_MM);
+        let asked = metres as i64 * 1_000;
+        assert_eq!(x_mm, y_mm, "{metres} m: square");
+        assert!(x_mm >= asked && x_mm < asked + brick_mm, "{metres} m asked: {x_mm} mm across");
+        assert_eq!(v.nb[0] * fv_core::world::B, w.nx, "{metres} m: the view's box is the world's");
+        let s = Sandbox::generated(metres, 7).unwrap();
+        assert_eq!(s.size()[0] as i64 * CELL_MM, x_mm, "{metres} m: the sandbox's valley is the same");
+    }
+    // The light check's box round its tree too.
+    let (sim, _) = fv_wasm::valley::light_check(8.0, 0);
+    let x_mm = sim.world.nx as i64 * CELL_MM;
+    assert!((8_000..8_000 + brick_mm).contains(&x_mm), "light check, 8 m asked: {x_mm} mm across");
+}
+
+/// The river is drawn as deep as it stands: the drawn depth on each wet
+/// top against the water over it in the world, in mm by its mass (1 mg a
+/// mm³ over a cell's face), within the one cell the drawing rounds its top
+/// cell up to (the 5 cm sweep, 28 Dec 2026: before, 100 mm a cell drew it
+/// twice as deep at 5 cm).
+#[test]
+fn the_river_is_drawn_as_deep_as_it_stands() {
+    use fv_wasm::valley::{Screen, DETAIL_10CM, IS_WET};
+    let (sim, mut v) = fv_wasm::valley::build(16, 7);
+    let n = [v.nb[0] as i32 * 8, v.nb[1] as i32 * 8];
+    v.set_detail(DETAIL_10CM);
+    v.set_screen(Screen { centre: [n[0] / 2, n[1] / 2, 80], turns: 0, half: [4 * n[0], 4 * n[1]] });
+    v.view(&sim); while v.unsummarised() > 0 { v.fill(&sim, 1e9) } v.view(&sim);
+    let w = &sim.world;
+    let g = w.gen.as_ref().unwrap();
+    let cell = |x: usize, y: usize, z: usize| {
+        let k = [(x / 8) as i32, (y / 8) as i32, (z / 8) as i32];
+        match w.try_idx(x, y, z) { Some(i) => w.cells[i], None => *g.cells(k).cell(((z % 8) * 8 + y % 8) * 8 + x % 8) }
+    };
+    let mut wet = 0;
+    for (b, at, d) in v.current() {
+        if at != DETAIL_10CM || d.faces & IS_WET == 0 { continue }
+        let (b, nb) = (b as usize, v.nb);
+        let k = [b % nb[0], b / nb[0] % nb[1], b / (nb[0] * nb[1])];
+        let l = d.l as usize;
+        let (x, y, z) = (k[0] * 8 + l % 8, k[1] * 8 + l / 8 % 8, k[2] * 8 + l / 64);
+        let water_ug: i64 = (z + 1..w.nz).map(|zz| cell(x, y, zz)).take_while(|c| c.open_water()).map(|c| c.water.0).sum();
+        let real_mm = water_ug as f64 / 1_000.0 / FACE_MM2 as f64;
+        let drawn_mm = d.water as f64 / 10.0;
+        assert!(drawn_mm >= real_mm && drawn_mm < real_mm + CELL_MM as f64, "at ({x}, {y}, {z}): {real_mm:.0} mm of water drawn {drawn_mm:.0} mm deep");
+        wet += 1;
+    }
+    assert!(wet > 10, "the river is drawn: {wet} wet tops");
+}

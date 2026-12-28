@@ -28,6 +28,24 @@ fn a_placed_person_is_drawn_and_walks_where_sent() {
     assert!(s.living().len() > 60);
 }
 
+/// Sent to a cell, a person walks to that cell's middle, in metres
+/// whatever the cell's size (the 5 cm sweep, 28 Dec 2026: before, a goal of
+/// 10 cm a cell sent them twice as far at 5 cm).
+#[test]
+fn a_person_sent_to_a_cell_stops_in_it() {
+    let cell_m = fv_core::substance::CELL_MM as f32 / 1_000.0;
+    let mut s = Sandbox::new("ground", 32, 32, 24, 3).unwrap();
+    s.step(2);
+    s.place_body(4, 8, 23, "person");
+    // 0.6 m east of where they stand.
+    let goal = 4 + (600 / fv_core::substance::CELL_MM) as i32;
+    assert!(s.walk_to(goal, 8, false));
+    for _ in 0..200 { s.step(1); check(&s, "walking") }
+    let at = s.living_now().figures[0].at;
+    let (x_m, want_m) = (at[0] * cell_m, (goal as f32 + 0.5) * cell_m);
+    assert!((x_m - want_m).abs() < 0.2, "sent to {want_m:.2} m east, stopped at {x_m:.2} m");
+}
+
 #[test]
 fn the_same_clicks_give_the_same_walk() {
     let run = || {
@@ -104,6 +122,8 @@ fn a_person_dies_in_the_valley_once_the_ground_is_refined() {
     let (x, y) = (s.sim().world.nx as i32 / 2, s.sim().world.ny as i32 / 2);
     s.place_body(x, y, s.sim().world.nz as i32 - 1, "person");
     for _ in 0..10 { s.step(1); check(&s, "standing") }
+    // (The cell they stand in, by the figure: world cells.)
+    let at = s.living_now().figures[0].at;
     assert!(s.body_dies(), "the death in the valley is under way");
     check(&s, "asked");
     let mut ticks = 0;
@@ -112,6 +132,11 @@ fn a_person_dies_in_the_valley_once_the_ground_is_refined() {
         check(&s, "waiting for the ground");
         assert!(ticks < 120, "the death came within a few coarse steps of coming down");
     }
+    // The brick they stood on was the one refined for them, whatever the
+    // cell's size (its key from their place in micrometres).
+    let b = fv_core::world::B as f32;
+    let under = [(at[0] / b) as i32, (at[1] / b) as i32, ((at[2] - 0.5) / b).floor() as i32];
+    assert!(fv_wasm::valley::fine(s.sim(), under), "the brick under them, {under:?}, is at 10 cm");
     let n = s.rot().expect("rot started").patches.keys().filter(|at| fv_rot::subs::is_tissue(&s.sim().world.subs, s.sim().world.get(at[0], at[1], at[2]).substance)).count();
     assert!(n > 10, "rot has the body: {n} flesh cells, after {ticks} ticks");
     for _ in 0..5 { s.step(1); check(&s, "rotting") }

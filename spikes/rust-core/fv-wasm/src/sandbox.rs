@@ -1206,7 +1206,8 @@ impl Sandbox {
     #[cfg(feature = "bodies")]
     pub fn walk_to(&mut self, x: i32, y: i32, run: bool) -> bool {
         let (Some(id), Some(b)) = (self.last_body, self.bodies.as_mut()) else { return false };
-        let goal = [x as i64 * 100_000 + 50_000, y as i64 * 100_000 + 50_000];
+        let c = fv_body::units::CELL;
+        let goal = [x as i64 * c + c / 2, y as i64 * c + c / 2];
         let speed = fv_body::units::mm_s(if run { 3_000 } else { 1_400 });
         !matches!(b.act(id, fv_body::Act::WalkTo { goal, speed }, &mut self.sim), Some(fv_body::body::Outcome::Refused))
     }
@@ -1241,7 +1242,7 @@ impl Sandbox {
     #[cfg(all(feature = "bodies", feature = "rot"))]
     fn refine_for(&mut self, id: u64) -> Option<bool> {
         let Some(pos) = self.bodies.as_ref().and_then(|b| b.list.iter().find(|b| b.id == id)).map(|b| b.pos) else { return Some(false) };
-        let bb = 100_000 * fv_core::world::B as i64;
+        let bb = fv_body::units::CELL * fv_core::world::B as i64;
         let k = pos.map(|c| c.div_euclid(bb) as i32);
         let w = &self.sim.world;
         let nb = [w.nx / fv_core::world::B, w.ny / fv_core::world::B, w.nz / fv_core::world::B].map(|n| n as i32);
