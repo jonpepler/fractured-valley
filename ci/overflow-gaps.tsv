@@ -7,3 +7,7 @@
 small	tests/checkpoint_fuzz.rs (place not printed)	multiply	WO19	101	2026-12-28
 core	tests/checkpoint_fuzz.rs (place not printed)	multiply	WO19	101	2026-12-28
 core	fv-core/src/cell.rs	multiply	WO19	102	2026-12-28
+minds	spikes/mind-lab/src/habits/lang.rs	add	brains	103	2026-12-28
+small-minds	spikes/mind-compaction/src/spread.rs	add	brains	104	2026-12-28
+others	spikes/water/src/air3d.rs	multiply	engine, after freezing (the lead to confirm)	105	2026-12-28
+others	spikes/water/src/conv3d.rs	subtract	engine, after freezing (the lead to confirm)	106	2026-12-28

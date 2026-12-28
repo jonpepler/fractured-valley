@@ -77,8 +77,10 @@ for (const [i, line] of PARTS[part].entries()) {
   if (names.size > 0) say(`Failed (another job's to judge unless an overflow is listed): ${[...names].sort().join(', ')}`)
   if (run.status !== 0 && results.length === 0) { broken = true; console.log(out.slice(-LAST_WORDS)) }
   const note = (file, op, where) => {
-    // (Each workspace names its files from its own folder.)
-    const key = `${folder === ENGINE ? '' : `${folder}/`}${file}\t${op}`
+    // (Each workspace names its files from its own folder, and another's from the root.)
+    const home = `${process.cwd()}/`
+    const own = folder === ENGINE ? file : `${folder}/${file}`
+    const key = `${file.startsWith(home) ? file.slice(home.length) : own}\t${op}`
     const f = found.get(key) ?? { where: new Set(), n: 0 }
     f.where.add(where)
     f.n++
