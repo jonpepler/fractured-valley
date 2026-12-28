@@ -1162,3 +1162,27 @@ fn a_ponds_glints_fade_in_their_own_time_without_shimmer() {
     eprintln!("moved with the camera: {same} of {both} water pixels the same");
     assert!(same * 100 >= both * 98, "the glints belong to the water, not the screen: {same} of {both} the same");
 }
+
+#[test]
+fn a_pond_under_full_cloud_mirrors_a_grey_sky_not_a_blue_one() {
+    // Still water mirrors the sky above it: blue under a clear afternoon,
+    // greyer under full cloud. WO32's year film (8 Dec to 3 Jan) showed the
+    // pond as blue under 83–98 % cloud as the clear sky's mirror: blue/red
+    // 1.45 here, the film's pool [100, 114, 134]. The look's overcast sky
+    // itself keeps a slate tint, which the water's ripples carry.
+    let low = { let (c, s) = (15f64.to_radians().cos(), 15f64.to_radians().sin()); [0.6 * c, 0.8 * c, -s].map(|v| (v * 65_536.0) as i64) };
+    // (A December midday, the sun 15° up, as the showcase's weather sends
+    // it under 95 % cloud.)
+    let overcast = Sky { sun_w_m2: 65, sun_dir: low, sky_w_m2: 98, clear: false, ..Sky::NIGHT };
+    let blue = |px: &[[u8; 4]]| px.iter().map(|p| (p[2] as f64 + 1.0) / (p[0] as f64 + 1.0)).sum::<f64>() / px.len().max(1) as f64;
+    let rgb = |px: &[[u8; 4]]| [0, 1, 2].map(|k| px.iter().map(|p| p[k] as f64).sum::<f64>() / px.len().max(1) as f64);
+    let mut seen = Vec::new();
+    for sky in [Sky::afternoon(), overcast] {
+        let (pond, _) = pond_pixels(&pond_views(sky, false), sky, sky);
+        eprintln!("sun {} W/m², sky {} W/m²: pond rgb {:.0?}, blue/red {:.2}", sky.sun_w_m2, sky.sky_w_m2, rgb(&pond), blue(&pond));
+        assert!(pond.len() > 50, "the pond in view");
+        seen.push(blue(&pond));
+    }
+    assert!(seen[0] > 1.5, "under a clear sky the pond reads blue: blue/red {:.2}", seen[0]);
+    assert!(seen[1] < 1.38, "under full cloud greyer: blue/red {:.2} (the clear sky's blue mirrored: 1.45)", seen[1]);
+}

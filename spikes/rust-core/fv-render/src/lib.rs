@@ -1722,9 +1722,14 @@ impl Renderer {
         let gas_light: Vec<[f32; 3]> = caught.iter().zip(&share).map(|(c, s)| scene_tint.map(|t| t * c[0] / s[0].max(0.02))).collect();
 
         // The sky a water surface mirrors: the skylight the caller gave, split
-        // into visible bands as fv-core's skylight is (red 15 %, green 17 %,
-        // blue 23 % of it), else the scene's average light as a stand-in.
-        let sky = match self.sky_light_w_m2 { Some(w) => [0.15 * w, 0.17 * w, 0.23 * w], None => mean_light };
+        // into visible bands as fv-core's clear skylight is (red 15 %, green
+        // 17 %, blue 23 % of it), going grey as cloud covers it (the same
+        // light, a faint blue left: an overcast sky's), else the scene's
+        // average light as a stand-in. (The cover as the look reads it: by
+        // the beam by day, the last such read at dusk.)
+        let cover = look::cloudiness(&self.sky, look::sun_elevation(&self.sky)).or(self.held_cover).unwrap_or(0.0);
+        let bands = [0, 1, 2].map(|k| { let clear = [0.15, 0.17, 0.23][k]; clear + ([0.175, 0.183, 0.192][k] - clear) * cover });
+        let sky = match self.sky_light_w_m2 { Some(w) => bands.map(|b| b * w), None => mean_light };
         let mut f = Frame { sky, mean_light, night_fill: fill.iter().sum(), fill, fires: fire_lights, ..Frame::default() };
         f.surface_light = surface_cells.iter().copied().zip(surface_light.iter().copied()).collect();
         f.surface_light.sort_unstable_by_key(|p| p.0);
