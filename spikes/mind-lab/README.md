@@ -214,6 +214,7 @@ every earlier pin holds; `wild::sim::NOTE3` is them together and is pinned.
 | `wells`, `fetch`, `wellfetch`, `larder` | village objects (12.36) | a well; a store at the hut filled by carrying; stored food |
 | `knowwater`, `knowfood`, `jobs`, `seednight`, `know` | seeded mind content (12.36) | beliefs at founding; `jobs` also gates the chores rule |
 | `touch` | bridge | arriving at a known place says where I am |
+| `resthere`, `nightlinks`, `debtsleep` | nights away (lead note 6b8q) | villagers' minds weigh resting where they stand (`Config::rest_here`); `seednight`'s evening links with the night rule kept; a body awake far too long sleeps on its debt (below) |
 
 ```bash
 cargo run --release --example wild_survive -- MODE SEED DAYS [THREADS]   # lives, deaths, drinks, meals, thinks, cost
@@ -611,6 +612,21 @@ fox mind:
 - two cells from the den: it goes to the den;
 - under `NAP_AT`: it keeps going;
 - once resting: no step-and-back.
+
+**For villagers (mode part `resthere`, 28 Dec):** sets `rest_here` on every villager's mind, not
+wanderers'. With the night rule off (`nonight`) it is how the minds still sleep: over 8 days of
+seed 1 in the game's mode, adult nights with no sleep at all were 1.6 % with the night rule, 18 %
+without it, and 1.0 % without it but with `resthere`.
+
+**A body's sleep debt (mode part `debtsleep`, `BridgeCfg::debt_sleep`, lead note 6b8q):** each
+villager's body keeps a sleep debt, `MentalExt20::s` (per million), the two-process model's S
+(Borbély 1982; Daan, Beersma & Borbély 1984): it rises towards 1 awake with an 18.2 h time
+constant and falls towards 0 asleep with a 4.2 h one (`debt_feel`, each feed over its felt
+seconds). At `DEBT_FORCE` (0.85, about 33 h awake from a night's sleep, past one sleepless night:
+Carskadon & Dement 1979) the body falls asleep where it is, whatever its mind wants, unless fleeing
+or striking, and stays asleep until the debt is under `DEBT_WAKE` (0.3, about 4.5 h). Both
+thresholds [U]. It is driven by the debt alone, never by the hour, and no mind reads it. Saved and
+hashed (tags `0x014c`, `0x014d`) only in a mode that uses it. Tests: `tests/debt_sleep.rs`.
 
 ## The place cap that holds (`Config::place_cap_hard`, for WO26)
 

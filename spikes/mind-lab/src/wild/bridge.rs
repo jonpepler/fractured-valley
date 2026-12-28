@@ -95,6 +95,10 @@ pub struct BridgeCfg { pub sched: Sched, pub chores: bool,
     /// Note 04 (`night2`): the night rule spares a walk only in the first hours of darkness (going
     /// home at dusk); later in the night a walking body lies down too.
     pub night2: bool,
+    /// Lead note 6b8q (`debtsleep`): the body's sleep debt (`MentalExt20`). A body awake far too
+    /// long falls asleep where it is, whatever the mind wants, unless fleeing or striking; it
+    /// sleeps until the debt has fallen. Driven by the debt alone, never by the hour.
+    pub debt_sleep: bool,
     /// Note 04 (`hunters`): the hunting practice (`hunt_practice`), a hand-written world-side rule
     /// for people with the hunter's job.
     pub hunters: bool,
@@ -859,6 +863,40 @@ impl Hash for MentalExt18 {
 /// sorted; a landmark not listed has `PW_FAR` (known from founding, a far sighting or hearsay).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct MentalExt19 { pub me: u32, pub lm: Vec<(Handle, u32)> }
+/// `debtsleep`: the body's sleep debt, the homeostatic process S of the two-process model (Borbély
+/// 1982, Human Neurobiology 1: 195-204; Daan, Beersma & Borbély 1984, Am J Physiol 246:
+/// R161-R183), per million: it rises towards 1 while awake and falls towards 0 asleep, each
+/// exponentially. `forced`: the body fell asleep on its debt and has not yet slept it down; `n`:
+/// times it did (a count kept with the state). Kept by the bridge for the body, read by no mind.
+/// Default (hashing nothing) in other modes.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct MentalExt20 { pub s: i32, pub forced: bool, pub n: u32 }
+impl Hash for MentalExt20 {
+    fn hash<H: std::hash::Hasher>(&self, h: &mut H) {
+        if *self == MentalExt20::default() { return; }
+        0x014du16.hash(h); self.s.hash(h); self.forced.hash(h); self.n.hash(h);
+    }
+}
+/// `MentalExt20`: S's time constants (seconds): 18.2 h rising while awake, 4.2 h falling asleep
+/// (Daan, Beersma & Borbély 1984, the fitted values).
+pub const DEBT_RISE_S: i64 = 65_520;
+pub const DEBT_FALL_S: i64 = 15_120;
+/// `MentalExt20`: the debt (per million) at which the body falls asleep against its will, and
+/// the debt it must sleep down to before it can wake. From a night's sleep (S about 0.1), S passes
+/// 0.85 after about 33 h awake; after a night of total sleep loss people fall asleep within a
+/// minute or two whenever allowed (Carskadon & Dement 1979, Percept Mot Skills 48: 495-506), so
+/// sleep against the will is placed past one sleepless night. 0.3 is reached after about 4.5 h of
+/// sleep from 0.85, a short recovery sleep. Both [U] (judgments, not fitted).
+pub const DEBT_FORCE: i32 = 850_000;
+pub const DEBT_WAKE: i32 = 300_000;
+/// `debtsleep`: one feed of the body's debt, over the `secs` the feed covers.
+pub fn debt_feel(e: &mut MentalExt20, asleep: bool, secs: i64) {
+    let s = e.s as i64;
+    let s = if asleep { s - s * secs / DEBT_FALL_S } else { s + (1_000_000 - s) * secs / DEBT_RISE_S };
+    e.s = s.clamp(0, 1_000_000) as i32;
+    if !e.forced && e.s >= DEBT_FORCE { e.forced = true; e.n += 1; }
+    if e.forced && e.s < DEBT_WAKE { e.forced = false; }
+}
 impl Hash for MentalExt19 {
     fn hash<H: std::hash::Hasher>(&self, h: &mut H) {
         if *self == MentalExt19::default() { return; }
@@ -936,6 +974,8 @@ pub struct Villager { pub p: Person, pub scene: Scene, pub mental: Mental,
     pub ext18: MentalExt18,
     /// `pilotweigh`'s spreads (`MentalExt19`; empty, hashing nothing, in other modes).
     pub ext19: MentalExt19,
+    /// `debtsleep`'s sleep debt (`MentalExt20`; default, hashing nothing, in other modes).
+    pub ext20: MentalExt20,
     /// A wanderer's legs that ended at their camp this tick, a measure only (never saved or
     /// hashed; taken each tick into `walks::Walks`, in every mode).
     pub wl: u32,
@@ -1479,6 +1519,8 @@ pub fn step_with(v: &mut Villager, f: &Feed, cfg: &BridgeCfg, social: &[u8]) -> 
     // (`harm2`: what became of the source or walk the pull gave last.)
     if cfg.harm2 { note_pull(v, f); }
     if cfg.flee2 { v.ext2.wind_from = f.air.from; v.ext2.wind = f.air.wind; }
+    // (`debtsleep`: the body's sleep debt over this feed.)
+    if cfg.debt_sleep { debt_feel(&mut v.ext20, f.body.asleep, f.felt_secs as i64); }
     if cfg.store2 || cfg.hearth2 { judge_sightings(v, f, cfg); }
     // (`made1`: a store seen holding water is remembered as a store.)
     if cfg.made1 { note_made(v, f); }
@@ -1787,6 +1829,9 @@ fn translate(v: &mut Villager, d: pw::Deed, f: &Feed, cfg: &BridgeCfg, floor: Op
     // (`harm2`: so, by the body, whether or not the mind knows a way.)
     let walk_spared = (matches!(act, Act::WalkTo(_)) && !(cfg.night2 && m.clock >= m.dark_since + NIGHT_WALK_MAX)) || ((harm || raw) && matches!(act, Act::Walk { .. } | Act::WalkTo(_)));
     if !cfg.no_night && m.dark_since > 0 && m.clock >= m.dark_since + NIGHT_AFTER && !walk_spared && !matches!(act, Act::Flee { .. } | Act::Eat(_) | Act::Drink(_) | Act::Strike(_)) { act = Act::Sleep; }
+    // (`debtsleep`: a body that has fallen asleep on its debt stays asleep where it is until the
+    // debt is slept down, unless fleeing or striking.)
+    if cfg.debt_sleep && v.ext20.forced && !matches!(act, Act::Flee { .. } | Act::Strike(_)) { act = Act::Sleep; }
     // (WO23, `aggr`: the last word: a contest under way, or one a want starts.)
     let (act, say) = if cfg.aggr != 0 { let hunger = needs(v)[1]; let seed = v.p.m.who as u64; super::conflict::act(v, f, cfg.aggr, act, say, hunger, seed) } else { (act, say) };
     Do { act, say }
@@ -2748,6 +2793,7 @@ impl Villager {
         self.ext_aggr.hash(&mut h);
         self.ext18.hash(&mut h);
         self.ext19.hash(&mut h);
+        self.ext20.hash(&mut h);
         std::hash::Hasher::finish(&h)
     }
 }

@@ -169,6 +169,12 @@ pub struct Setup { pub cfg: S5Config, pub sight: bool, pub model: bool, pub brid
     pub seenwater: bool,
     /// `seenfood` (`mind::Config::seen_food`): the same for food. Hashed under `0x0149` when on.
     pub seenfood: bool,
+    /// `resthere` (`mind::Config::rest_here`, for villagers, not wanderers): rest where I stand is
+    /// weighed against every place once tired. Hashed by the minds' Config (`0xb0`) when on.
+    pub resthere: bool,
+    /// `nightlinks` (lead note 6b8q, B): `seednight`'s links (the evening and the night call up
+    /// rest and the camp), with the night rule left on. Changes only the founders' minds.
+    pub nightlinks: bool,
     /// Founders' knowledge (`foundwater`, foraging design step 0b): a founder's water, seen on the
     /// way in, is remembered in its own cell (the 290 m cell's width the only error), not up to
     /// `pacing` (2) cells off on each axis, as stage 5's scattered landmarks are. People choose a camp
@@ -250,7 +256,7 @@ impl Setup {
     pub fn of(mode: &str) -> Setup {
         let mut y = YearSetup::new(0, 1);
         y.apply_mode(mode);
-        let mut s = Setup { cfg: y.cfg, sight: y.sight, model: y.model, bridge: BridgeCfg::default(), map: world::MAP, vcap: 10, per: None, wanderers: None, sw: world::Switches::default(), desperate: false, nostudy: false, rest: false, empty: false, judge: false, dark: false, rest2: false, fedsplit: false, rest3: false, cap: 0, know: Know::default(), bfire: false, bfasting: false, fast2: false, fast_from: FAST_FROM, fast3: false, mix: false, fast4: false, seen2: false, search2: false, want2: false, found2: false, maphold: false, walkonce: false, approachown: false, walkcell: false, pcap: 0, emptyfade: false, harmwalk: false, seenwater: false, seenfood: false, efx2: false, efhalf: false, sightempty: false, foundwater: false };
+        let mut s = Setup { cfg: y.cfg, sight: y.sight, model: y.model, bridge: BridgeCfg::default(), map: world::MAP, vcap: 10, per: None, wanderers: None, sw: world::Switches::default(), desperate: false, nostudy: false, rest: false, empty: false, judge: false, dark: false, rest2: false, fedsplit: false, rest3: false, cap: 0, know: Know::default(), bfire: false, bfasting: false, fast2: false, fast_from: FAST_FROM, fast3: false, mix: false, fast4: false, seen2: false, search2: false, want2: false, found2: false, maphold: false, walkonce: false, approachown: false, walkcell: false, pcap: 0, emptyfade: false, harmwalk: false, seenwater: false, seenfood: false, resthere: false, nightlinks: false, efx2: false, efhalf: false, sightempty: false, foundwater: false };
         for part in mode.split('+') {
             let num = |p: &str| p[1..].parse::<usize>().ok();
             match part {
@@ -398,6 +404,9 @@ impl Setup {
                 "harmwalk" => s.harmwalk = true,
                 "seenwater" => s.seenwater = true,
                 "seenfood" => s.seenfood = true,
+                "resthere" => s.resthere = true,
+                "nightlinks" => s.nightlinks = true,
+                "debtsleep" => s.bridge.debt_sleep = true,
                 "foundwater" => s.foundwater = true,
                 "efx2" => s.efx2 = true,
                 "efhalf" => s.efhalf = true,
@@ -1432,6 +1441,8 @@ let mut sim = Sim { spec: spec.clone(), setup: s, w, folk, meas, home, cost: Cos
         if self.setup.harmwalk { 0xdau8.hash(&mut h); }
         if self.setup.seenwater { 0x0147u16.hash(&mut h); }
         if self.setup.seenfood { 0x0149u16.hash(&mut h); }
+        // (`debtsleep` 0x014c; its state is each villager's `ext20`, 0x014d.)
+        if self.setup.bridge.debt_sleep { 0x014cu16.hash(&mut h); }
         if self.setup.efx2 { 0xddu8.hash(&mut h); }
         if self.setup.efhalf { 0xe2u8.hash(&mut h); }
         // (Founders' knowledge, `foundwater`, 0xf0.)
@@ -1999,6 +2010,7 @@ fn found(w: &World, s: &Setup, seed: u64, i: usize, uid: usize, home: &[u8], sta
     p.m.cfg.harm_walk = s.harmwalk;
     p.m.cfg.seen_water = s.seenwater;
     p.m.cfg.seen_food = s.seenfood;
+    p.m.cfg.rest_here = s.resthere && !wanderer;
     p.m.cfg.sight_empty = s.sightempty;
     p.m.cfg.empty_memory = s.empty;
     p.m.cfg.judge_by_sight = s.judge;
@@ -2061,7 +2073,8 @@ fn found(w: &World, s: &Setup, seed: u64, i: usize, uid: usize, home: &[u8], sta
     }
     // Note 03, `seednight`: the evening and the night call up rest and the camp (a belief, as
     // links of the mind's own: it can fade or strengthen like any other).
-    if s.know.night && !wanderer {
+    // (`nightlinks`: the same links, the night rule left on.)
+    if (s.know.night || s.nightlinks) && !wanderer {
         let m = &mut p.m;
         let camp = p.lex.iter().find(|l| l.0 == CAMP).map(|l| l.1);
         for tn in ["evening", "night"] {
@@ -2098,6 +2111,6 @@ fn found(w: &World, s: &Setup, seed: u64, i: usize, uid: usize, home: &[u8], sta
     // (`herdtell`: a founding hunter's grounds are its founding walk's.)
     let mut ext11 = bridge::MentalExt11::default();
     if s.bridge.herdtell { ext11.gsrc = vec![super::teach::G_FOUNDED; ext2.grounds.len()]; }
-    Villager { p, scene: fw, mental: mental_st, ext2, ext3: bridge::MentalExt3::default(), ext4: bridge::MentalExt4::default(), ext5: bridge::MentalExt5::default(), ext6: bridge::MentalExt6::default(), ext7: bridge::MentalExt7::default(), ext8: bridge::MentalExt8::default(), ext9, ext10: bridge::MentalExt10::default(), ext11, ext12: bridge::MentalExt12::default(), ext13: bridge::MentalExt13::default(), ext14: bridge::MentalExt14::default(), ext15: bridge::MentalExt15::default(), ext16: bridge::MentalExt16::default(), ext17: bridge::MentalExt17::default(), ext18: bridge::MentalExt18::default(), ext19: bridge::MentalExt19::default(), wl: 0, pm: [0; 4], ext_aggr: Default::default() }
+    Villager { p, scene: fw, mental: mental_st, ext2, ext3: bridge::MentalExt3::default(), ext4: bridge::MentalExt4::default(), ext5: bridge::MentalExt5::default(), ext6: bridge::MentalExt6::default(), ext7: bridge::MentalExt7::default(), ext8: bridge::MentalExt8::default(), ext9, ext10: bridge::MentalExt10::default(), ext11, ext12: bridge::MentalExt12::default(), ext13: bridge::MentalExt13::default(), ext14: bridge::MentalExt14::default(), ext15: bridge::MentalExt15::default(), ext16: bridge::MentalExt16::default(), ext17: bridge::MentalExt17::default(), ext18: bridge::MentalExt18::default(), ext19: bridge::MentalExt19::default(), ext20: bridge::MentalExt20::default(), wl: 0, pm: [0; 4], ext_aggr: Default::default() }
 }
 
