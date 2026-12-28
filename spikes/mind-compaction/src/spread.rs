@@ -104,7 +104,7 @@ impl Activation {
     pub fn add(&mut self, n: u32, amt: i32, max: i32) {
         let a = &mut self.act[n as usize];
         if *a == 0 && amt > 0 { self.active.push(n); }
-        *a = (*a + amt).min(max);
+        *a = a.wrapping_add(amt).min(max);
     }
     pub fn top(&self, k: usize) -> Vec<u32> {
         let mut v: Vec<u32> = self.active.iter().copied().filter(|&n| self.act[n as usize] > 0).collect();
@@ -130,7 +130,7 @@ pub fn think<F: Form + ?Sized>(f: &F, st: &mut Activation, m: &Mods, inject: &[(
     for &(n, a) in inject {
         st.add(n, a, p.max_act);
         if st.inc[n as usize] == 0 { st.touched.push(n); }
-        st.inc[n as usize] += a;
+        st.inc[n as usize] = st.inc[n as usize].wrapping_add(a);
     }
     let mut frontier: Vec<(u32, i32)> = st.touched.iter().map(|&n| (n, st.inc[n as usize])).collect();
     for &n in &st.touched { st.inc[n as usize] = 0; }
@@ -156,7 +156,9 @@ pub fn think<F: Form + ?Sized>(f: &F, st: &mut Activation, m: &Mods, inject: &[(
                 if flow < p.min_act { continue; }
                 let slot = &mut st.inc[e.to as usize];
                 if *slot == 0 { st.touched.push(e.to); }
-                *slot += flow;
+                // (This model's sums wrap on purpose, as the fast kernels do:
+                // `spread-kernels/tests/irregular.rs`.)
+                *slot = slot.wrapping_add(flow);
             }
         }
         let mut next: Vec<(u32, i32)> = Vec::with_capacity(st.touched.len());

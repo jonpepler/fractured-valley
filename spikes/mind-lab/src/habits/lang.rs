@@ -520,7 +520,7 @@ impl<'a> Dec<'a> {
     fn u8(&mut self) -> R<u8> { let x = *self.b.get(self.i).ok_or_else(|| CheckError("decode: short".into()))?; self.i += 1; Ok(x) }
     fn int(&mut self) -> R<i64> { let mut z: u64 = 0; let mut sh = 0; loop { let b = self.u8()?; z |= ((b & 0x7f) as u64) << sh; if b & 0x80 == 0 { break; } sh += 7; if sh > 63 { return bad("varint"); } } Ok(((z >> 1) as i64) ^ -((z & 1) as i64)) }
     fn i32(&mut self) -> R<i32> { i32::try_from(self.int()?).or_else(|_| bad("i32")) }
-    fn str(&mut self) -> R<String> { let n = self.int()? as usize; let s = self.b.get(self.i..self.i + n).ok_or_else(|| CheckError("decode: short str".into()))?; self.i += n; String::from_utf8(s.to_vec()).or_else(|_| bad("utf8")) }
+    fn str(&mut self) -> R<String> { let n = self.int()? as usize; let s = self.i.checked_add(n).and_then(|end| self.b.get(self.i..end)).ok_or_else(|| CheckError("decode: short str".into()))?; self.i += n; String::from_utf8(s.to_vec()).or_else(|_| bad("utf8")) }
     fn f(&mut self) -> R<F> { F::from_u8(self.u8()?).map_or_else(|| bad("field"), Ok) }
     fn e(&mut self, depth: u32) -> R<E> {
         if depth > 64 { return bad("too deep"); }
