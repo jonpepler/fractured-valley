@@ -936,7 +936,13 @@ pub fn stays_the_same(a: &mut Sandbox, b: &mut Sandbox) -> Option<(String, Strin
     // In words, so a filed bug of one part can't hide another's.
     let which = |a: &str, b: &str| { let (a, b): (Vec<&str>, Vec<&str>) = (a.split(' ').collect(), b.split(' ').collect()); a.chunks(2).zip(b.chunks(2)).filter(|(x, y)| x != y).map(|(x, _)| x[0].to_string()).collect::<Vec<_>>().join("+") };
     let place = |s: &Sandbox| if s.sim().levels.is_some() { "valley" } else { "box" };
-    let differ = |a: &Sandbox, b: &Sandbox, when: String| (a.digest() != b.digest()).then(|| { let (x, y) = (parts(a), parts(b)); ("reload".to_string(), format!("{when} in its {} (a {}): {x} | loaded: {y}", which(&x, &y), place(a))) });
+    // What the digest doesn't cover, so that a filed bug of one can't hide the other's.
+    let mut why = String::new();
+    if let (Some(x), Some(y)) = (a.sim().levels.as_deref(), b.sim().levels.as_deref()) {
+        if x.slots.keys != y.slots.keys { why += ", the level bricks loaded in another order" }
+        if x.refine_soon != y.refine_soon { why += ", bricks waiting to be refined lost in the load" }
+    }
+    let differ = |a: &Sandbox, b: &Sandbox, when: String| (a.digest() != b.digest()).then(|| { let (x, y) = (parts(a), parts(b)); ("reload".to_string(), format!("{when} in its {} (a {}{why}): {x} | loaded: {y}", which(&x, &y), place(a))) });
     if let Some(f) = differ(a, b, "differs at the load".into()) { return Some(f) }
     for k in 1..=RELOAD_TICKS {
         if k == RELOAD_TICKS / 2 { let (x, y) = (a.walk_to(2, 2, false), b.walk_to(2, 2, false)); if x != y { return Some(("reload".into(), format!("told to walk: {x}, loaded: {y}"))) } }
