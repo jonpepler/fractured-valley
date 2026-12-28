@@ -53,7 +53,8 @@ fn wave(size: i64, start: i64, rate: i64, t: i64) -> i64 { size * sin(start + md
 fn since_2000(day: u32) -> i64 {
     let day = day % DAYS as u32;
     let (year, doy) = (FIRST_YEAR + day / DAYS_PER_YEAR, day % DAYS_PER_YEAR);
-    let leap = (year - 1 - FIRST_YEAR + 2) / 4 + (year % 4 == 0 && doy >= 59) as u32;
+    // (The earlier years' first: counting down from the first year would go below 0.)
+    let leap = (year - FIRST_YEAR + 1) / 4 + (year % 4 == 0 && doy >= 59) as u32;
     (day + leap) as i64 * 1_024 - 13_879 * 1_024 - 512
 }
 
