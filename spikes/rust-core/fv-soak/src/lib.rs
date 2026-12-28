@@ -694,7 +694,12 @@ fn deep_sleep(sim: &fv_core::sim::Sim) -> Option<(String, String)> {
         // (One a moving piece is pressing into: `Landing`'s to judge.)
         if um > bounds::SLEEP_MAX_UM && !what.ends_with(" moving") { return Some(("deep_sleep".into(), format!("a sleeping piece is {:.1} mm into something, {} failed to square up on heat: {what}", mm(um), b.heat_snap_failed))) }
     }
-    if b.heat_snap_failed > 0 { return Some(("deep_sleep".into(), format!("{} hot sleeping pieces had no room to square up", b.heat_snap_failed))) }
+    if b.heat_snap_failed > 0 {
+        // (Which: a lone leaf stuck in a corner isn't a fallen crown.)
+        let biggest = b.pieces.iter().filter(|p| p.heat_blocked).max_by_key(|p| p.cells.len());
+        let which = biggest.map(|p| format!(", the biggest of {} cells, {}", p.cells.len(), sim.world.subs[p.cells[0].1.substance as usize].name)).unwrap_or_default();
+        return Some(("deep_sleep".into(), format!("{} hot sleeping pieces had no room to square up{which}", b.heat_snap_failed)));
+    }
     None
 }
 

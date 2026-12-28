@@ -1920,3 +1920,18 @@ fn a_table_with_a_leg_past_the_side_is_not_tipped() {
 fn a_wall_landing_on_a_slab_does_not_stall() {
     play("scene valley 8 377889\nput lo18 lo18 -10 14x14x6 solid:1 15\nput lo18 lo18 -4 14x14x20 air 15\nput lo18 lo18 16 14x14x20 air 15\nput lo18 lo32 -10 14x14x6 solid:1 15\nput lo18 lo32 -4 14x14x20 air 15\nput lo18 lo32 16 14x14x20 air 15\nput lo32 lo18 -10 14x14x6 solid:1 15\nput lo32 lo18 -4 14x14x20 air 15\nput lo32 lo18 16 14x14x20 air 15\nput lo32 lo32 -10 14x14x6 solid:1 15\nput lo32 lo32 -4 14x14x20 air 15\nput lo32 lo32 16 14x14x20 air 15\nstep 5\nput lo20 lo20 -3 24x24x2 solid:5 15\nput lo22 lo30 0 20x2x20 solid:5 15\nstep 16\n");
 }
+
+/// Bug 93 (host p9 seed 6404414): one fallen leaf asleep at the foot of a
+/// young tree in the corner of the box. The stem beside it is alight, so the leaf is
+/// to go into the grid to burn, but a stem has grown in its place and the
+/// nearest free place with something under it is four steps off, one more than
+/// it may go (`APART_REACH`). It lies there and can't burn.
+#[test]
+fn a_leaf_at_the_foot_of_a_burning_young_tree_finds_room() {
+    // (Not `play`: grass here is below freezing long before, bug 11.)
+    let sc = fv_soak::Scenario::parse("scene ground 32 16 16 280268\nbody lo23 lo21\nstep 1\nput hi6 hi1 2 1x2x3 solid:7 99\nplant hi0 hi1 birch\nrot 7862400\ngrow 91\nstep 2\nrot 7862400\ngrow 91\nstep 1\nstep 20\nstep 3\nheat lo0 hi0 0 400 1\nstep 200\nplant hi0 lo20 birch\nstep 2\nrot 7862400\ngrow 91\nstep 2\nheat hi0 lo16 0 400 20\nstep 2\nstep 20\nstep 3\nrot 7862400\ngrow 91\nplant hi1 hi1 spruce\nstep 5\ngrow 365\nrot 3600\nstep 3\nwalk hi1 lo40 run\nstep 2\nstep 60\nstep 60\nstep 4\nrot 7862400\ngrow 91\nrot 7862400\nheat hi9 hi0 2 400 60\n").unwrap();
+    let (mut slept, mut failed) = (0, 0);
+    fv_soak::watch(&sc, |s, _| { let b = &s.sim().bodies; slept = b.slept + b.unfit_slept; failed = b.heat_snap_failed; });
+    assert!(slept > 0, "no leaf fell asleep: the scene no longer tests this");
+    assert_eq!(failed, 0, "a hot sleeping leaf found no room to burn");
+}
