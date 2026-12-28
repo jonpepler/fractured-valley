@@ -761,7 +761,7 @@ does, any hash or any pin, and the mode string is the same:
   and `Cx::reader` stay in `FORM_DENSE` (the wildlife spike's saves and the village checkpoints are
   unchanged); `wild::save` version 3 uses `FORM`. **Version 2 files still load** (read dense, their
   counters dropped unless `load_studies`), and `save_version(.., 2)` still writes them byte for byte
-  as earlier builds did. Other versions are refused ("format version N, this build reads 2 to 4").
+  as earlier builds did. Other versions are refused ("format version N, this build reads 2 to 5").
 - **Version 4 (27 Dec, bug 84) saves each mind's `fade_now`** under `emptyfade`: the tick it last
   checked its found-empty notes, which a loaded mind read as 0 and so took every old note as fresh.
   **What an old save does:** a version 2 or 3 file still loads, and each mind takes `fade_now` as its
@@ -776,6 +776,19 @@ does, any hash or any pin, and the mode string is the same:
   run's, so a field added later and lost by a save fails it. Only named caches and fields set
   again before each think may differ (the test lists each with its reason). On 27 Dec it found
   no other lost field.
+  Its second test, `every_saved_field_is_hashed_or_named`, reads the source: every field a save
+  writes is in the state hash, or named with its reason (fixed at birth, a debugging switch, set
+  each step; the world's `x_tally`, a measure). It found `fade_now` and the last think's report
+  (`Mind::last`), which the next think reads.
+- **Version 5 (28 Dec, uax2) hashes both** (`Mind::hash`): the body is version 4's byte for byte,
+  but the stored hash, which a load must match, now covers each mind's `last` and `fade_now`, so
+  every pin of a run with minds moved. Village checkpoints (`long::checkpoint`) move to version 2
+  for the same reason. **What an old save does:** a version 4 or older file (version 1 for a
+  checkpoint) loads, checked against the hash its builds made (`mind::hashed_as_before_report`),
+  and `save_version` still writes it byte for byte as they did
+  (`a_version_4_save_is_the_old_file_and_still_opens`,
+  `a_version_1_checkpoint_is_the_old_file_and_still_opens`). The pins moved only by the hash:
+  every pin of 28 Dec's main is what today's code gives with minds hashed the old way.
 
 T3-base17 + `pcap24`, seed 1, the run's own checkpoints re-saved: day 240 25.66 MB to 19.03 MB, day
 480 28.33 MB to 20.14 MB (growth from 240 to 480: 2.68 MB to 1.12 MB; with the counters kept,

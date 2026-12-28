@@ -530,7 +530,7 @@ pub fn save_runs() -> Vec<(&'static str, u64)> {
     let mut l = crate::wild::save::load(&b).expect("the save loads").sim;
     l.run_days(1, 1);
     vec![
-        ("save: the file of the small village under pcap8 after 2 days (seed 3, version 4)", bytes),
+        ("save: the file of the small village under pcap8 after 2 days (seed 3, version 5)", bytes),
         ("save: that file loaded and run a day more", l.state_hash()),
     ]
 }

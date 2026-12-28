@@ -159,4 +159,4 @@ fn stage4_is_deterministic() {
 
 /// Pinned when stage 4 was written; re-pinned after review (the stalker goal fix). Native and
 /// wasm32 agree (`tests/determinism.rs`).
-const PINNED: [u64; 4] = [0x7f0ca8f390d382cf, 0xa361bd7f54515e3b, 0x1f2e385cf79796e7, 0xd78b4d86710980e1];
+const PINNED: [u64; 4] = [0x799abafd4f8f2da3, 0x50f83f7edf7be846, 0x093f2f0b224fdb9f, 0x76e5fcf00ba9ff02];

@@ -67,3 +67,84 @@ fn a_save_gives_back_every_field_of_the_minds_and_the_world() {
     differing(&format!("{:?}", s.w), &format!("{:?}", l.w), &WORLD_MAY_DIFFER, "world", &mut bad);
     assert!(bad.is_empty(), "lost or changed by a save and load: {bad:?}");
 }
+
+/// Saved but not in the state hash, and why. A saved field missing from both the hash and this
+/// list fails `every_saved_field_is_hashed_or_named`.
+const MIND_SAVED_NOT_HASHED: [(&str, &str); 8] = [
+    ("who", "seeds the hasher (`StateHasher::new(self.who)`)"),
+    ("geo", "set when the mind is made, from its species, and never changed"),
+    ("unlearnt", "set when the mind is made, from its species, and never changed"),
+    ("spare_places", "set when the mind is made, from its species, and never changed"),
+    ("feelings", "set when the mind is made, from its species, and never changed"),
+    ("food2", "set when the mind is made, from its species, and never changed"),
+    ("trace", "a debugging switch that only prints"),
+    ("dt", "the ticks a step integrates, set before each step"),
+];
+const WORLD_SAVED_NOT_HASHED: [(&str, &str); 1] = [
+    ("x_tally", "a measure: wounds counted for reports, never read by the world"),
+];
+
+/// The names `self.NAME` within `src` from `start` to the first `end` after it.
+fn hashed(src: &str, start: &str, end: &str) -> Vec<String> {
+    let b = src.find(start).unwrap_or_else(|| panic!("no `{start}`"));
+    let body = &src[b..b + src[b..].find(end).expect("its end")];
+    after(body, "self.")
+}
+/// The identifiers just after each `pre` not itself inside an identifier.
+fn after(s: &str, pre: &str) -> Vec<String> {
+    let id = |c: char| c.is_ascii_alphanumeric() || c == '_';
+    let mut out = vec![];
+    for (i, _) in s.match_indices(pre) {
+        if s[..i].chars().next_back().is_some_and(id) { continue; }
+        let n: String = s[i + pre.len()..].chars().take_while(|&c| id(c)).collect();
+        if !n.is_empty() { out.push(n); }
+    }
+    out
+}
+/// The fields an `inplace!(NAME { .. } skip ..)` writes.
+fn written(src: &str, name: &str) -> Vec<String> {
+    let b = src.find(&format!("inplace!({name} {{")).unwrap_or_else(|| panic!("no inplace! for {name}")) + name.len() + 10;
+    src[b..b + src[b..].find('}').unwrap()].split(',').map(|f| f.trim().to_string()).filter(|f| !f.is_empty()).collect()
+}
+/// Names saved by a later `PRE.NAME.ck(c)` or `PRE.NAME.part.ck(c)`.
+fn saved_later(src: &str, pre: &str) -> Vec<String> {
+    let id = |c: char| c.is_ascii_alphanumeric() || c == '_' || c == '.';
+    let mut out = vec![];
+    for (i, _) in src.match_indices(pre) {
+        if src[..i].chars().next_back().is_some_and(|c| c.is_ascii_alphanumeric() || c == '_') { continue; }
+        let tail: String = src[i + pre.len()..].chars().take_while(|&c| id(c)).collect();
+        if tail.ends_with(".ck") { out.push(tail.split('.').next().unwrap().to_string()); }
+    }
+    out
+}
+fn check(what: &str, fields: &[String], saved: &[String], hashed: &[String], named: &[(&str, &str)], bad: &mut Vec<String>) {
+    for (n, _) in named {
+        assert!(fields.iter().any(|f| f == n), "{what}.{n} is named but is no longer a field");
+        assert!(saved.iter().any(|f| f == n) && !hashed.iter().any(|f| f == n), "{what}.{n} is named as saved and not hashed, but isn't");
+    }
+    for f in fields {
+        if saved.contains(f) && !hashed.contains(f) && !named.iter().any(|x| x.0 == f) { bad.push(format!("{what}.{f}")); }
+    }
+}
+
+/// uax2's brothers: every field a save writes is in the state hash or named above with its reason,
+/// so two runs that hash alike can't differ in something a load brings back. Read from the source:
+/// the hash's `self.NAME`s, and the `inplace!` lists and later `.ck(c)`s of the save.
+#[test]
+fn every_saved_field_is_hashed_or_named() {
+    let (mind, ck, save_rs, world) = (include_str!("../src/mind.rs"), include_str!("../src/long/ck.rs"), include_str!("../src/wild/save.rs"), include_str!("../src/wild/world.rs"));
+    let s = Sim::build(&Spec::new("T3-base13t+emptyfade+harmwalk", 10, 1));
+    let names = |d: String| fields(&d).into_iter().map(|x| x.0).collect::<Vec<_>>();
+    let (mf, wf) = (names(format!("{:?}", s.folk[0].p.m)), names(format!("{:?}", s.w)));
+    let mut ms = written(ck, "crate::mind::Mind");
+    ms.extend(saved_later(ck, "m.")); ms.extend(saved_later(save_rs, "m."));
+    let mut ws = written(save_rs, "World");
+    ws.extend(saved_later(save_rs, "self.w."));
+    let mh = hashed(mind, "impl<S: Store> Hash for Mind<S> {", "\n}\n");
+    let wh = hashed(world, "pub fn hash_into(&self, h: &mut StateHasher) {", "\n    }\n");
+    for f in ms.iter().filter(|f| mf.contains(f)) { assert!(!f.is_empty()); }
+    let mut bad = vec![];
+    check("mind", &mf, &ms, &mh, &MIND_SAVED_NOT_HASHED, &mut bad);
+    check("world", &wf, &ws, &wh, &WORLD_SAVED_NOT_HASHED, &mut bad);
+    assert!(bad.is_empty(), "saved but neither hashed nor named with a reason: {bad:?}");
+}

@@ -37,8 +37,11 @@ pub const MAGIC: &[u8; 8] = b"FVWILDCK";
 /// (read in `long::ck::FORM_DENSE`; their counters are dropped unless the loader asks for them).
 /// 4 (27 Dec, bug 84): each mind's `fade_now` with `emptyfade`. A version 3 or older file
 /// loads with it set to the mind's last think (`Mind::last_think`), the tick it was last set at
-/// (0 without `empty`, where it is never set).
-pub const VERSION: u32 = 4;
+/// (0 without `empty`, where it is never set). 5 (28 Dec, uax2): the body is version 4's, byte
+/// for byte; the stored hash now covers each mind's last think's report and `fade_now`
+/// (`Mind::hash`). A version 4 or older file is checked against the hash those builds made
+/// (`mind::hashed_as_before_report`), and is written with it.
+pub const VERSION: u32 = 5;
 /// The oldest version this build reads.
 pub const VERSION_OLDEST: u32 = 2;
 /// The body form of a file version.
@@ -342,7 +345,7 @@ fn save_to_version<W: std::io::Write + 'static>(s: &mut Sim, extra: &[i64], out:
     let n = sizing.spilled;
     drop(sizing);
     let total = 8 + 4 + 8 + n + 8;
-    let hash = s.state_hash();
+    let hash = if ver < 5 { crate::mind::hashed_as_before_report(|| s.state_hash()) } else { s.state_hash() };
     // (The writer, the check, and the first error, shared with the body writer's hand-on.)
     let sink: Rc<RefCell<(W, Check, Option<std::io::Error>)>> = Rc::new(RefCell::new((out, Check::new(total), None)));
     let put = |k: &Rc<RefCell<(W, Check, Option<std::io::Error>)>>, b: &[u8]| {
@@ -432,7 +435,7 @@ fn load_with(b: Vec<u8>, studies: bool) -> Result<Loaded, Refused> {
     if sim.w.t != t { return no("its time disagrees with its world"); }
     if sim.w.bodies.len() != sim.folk.len() { return no("its bodies and minds disagree"); }
     sim.w.reindex();
-    let got = sim.state_hash();
+    let got = if ver < 5 { crate::mind::hashed_as_before_report(|| sim.state_hash()) } else { sim.state_hash() };
     if got != hash { return Err(Refused(format!("the loaded run's hash {got:#018x} isn't the saved {hash:#018x}"))); }
     Ok(Loaded { sim, extra, hash })
 }

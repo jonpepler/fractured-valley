@@ -13,7 +13,7 @@ use fv_mind_lab::village::year::{self, region_of, run_measured, YearSetup, VID, 
 
 // (The two year pins moved once, deliberately, after review: the villages now sit in a row so each
 // lives nearest its own water, and villagers know stage 5's share of their bushes.)
-const PINNED: [u64; 3] = [0x6950b0662d761baa, 0x97315bf3e5e3d750, 0x005bbba67f675ce3];
+const PINNED: [u64; 3] = [0x0bfa2f749b357971, 0xe03a2578b23543cc, 0xe42613fe535a7dde];
 
 #[test]
 fn year_runs_give_identical_pinned_hashes() {
@@ -209,4 +209,4 @@ fn a_long_year_is_deterministic() {
     assert_eq!(a, b);
     assert_eq!(a, LONG_PIN, "the long year's pinned hash moved");
 }
-const LONG_PIN: u64 = 0xd26cd51774b671ce;
+const LONG_PIN: u64 = 0x5203ef531ff3a233;

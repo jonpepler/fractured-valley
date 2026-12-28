@@ -13,7 +13,7 @@
 //! | 8 | the valley's state hash (`Valley::state_hash`) at the save |
 //! | 8 | a check over everything before it |
 //!
-//! **Loading** refuses a file that is short, long, of another version, fails its check, does not
+//! **Loading** refuses a file that is short, long, of a version it doesn't read, fails its check, does not
 //! read back cleanly, or whose valley, once rebuilt from its spec and filled, doesn't give the
 //! state hash stored in it. The last test also catches state a future change forgets to save.
 
@@ -24,7 +24,12 @@ use crate::village::runs::{build, Setup};
 
 pub const MAGIC: &[u8; 8] = b"FVMINDCK";
 /// 1: the first format (6 Dec).
-pub const VERSION: u32 = 1;
+/// 1: the first format. 2 (28 Dec, uax2): the body is version 1's, byte for byte; the stored hash
+/// now covers each mind's last think's report and `fade_now` (`Mind::hash`). A version 1 file is
+/// checked against the hash version 1 builds made (`mind::hashed_as_before_report`).
+pub const VERSION: u32 = 2;
+/// The oldest version this build reads.
+pub const VERSION_OLDEST: u32 = 1;
 
 /// What a run is: the arm (a `Setup::apply_mode` string, e.g. `s5+once+sight+rh0+cons+free+grow`),
 /// the valley's seed, its people, and the days it runs for.
@@ -52,7 +57,12 @@ fn check(b: &[u8]) -> u64 {
 }
 
 /// Save a valley mid-run (between ticks), with up to any number of the caller's own numbers.
-pub fn save(spec: &RunSpec, v: &mut Valley, extra: &[i64]) -> Vec<u8> {
+pub fn save(spec: &RunSpec, v: &mut Valley, extra: &[i64]) -> Vec<u8> { save_version(spec, v, extra, VERSION) }
+
+/// `save`, in a version this build still reads (`VERSION_OLDEST`..=`VERSION`): a version 1 file is
+/// the one earlier builds wrote, byte for byte. For tests and for handing a file to an older build.
+pub fn save_version(spec: &RunSpec, v: &mut Valley, extra: &[i64], ver: u32) -> Vec<u8> {
+    assert!((VERSION_OLDEST..=VERSION).contains(&ver), "format version {ver} isn't written by this build");
     let mut c = Cx::writer();
     let mut sp = spec.clone(); sp.ck(&mut c);
     let mut tick = v.w.tick; tick.ck(&mut c);
@@ -61,10 +71,11 @@ pub fn save(spec: &RunSpec, v: &mut Valley, extra: &[i64]) -> Vec<u8> {
     let body = c.buf;
     let mut out = Vec::with_capacity(body.len() + 36);
     out.extend_from_slice(MAGIC);
-    out.extend_from_slice(&VERSION.to_le_bytes());
+    out.extend_from_slice(&ver.to_le_bytes());
     out.extend_from_slice(&(body.len() as u64).to_le_bytes());
     out.extend_from_slice(&body);
-    out.extend_from_slice(&v.state_hash().to_le_bytes());
+    let hash = if ver < 2 { crate::mind::hashed_as_before_report(|| v.state_hash()) } else { v.state_hash() };
+    out.extend_from_slice(&hash.to_le_bytes());
     let ch = check(&out);
     out.extend_from_slice(&ch.to_le_bytes());
     out
@@ -76,7 +87,7 @@ pub fn load(b: &[u8]) -> Result<Loaded, Refused> {
     if b.len() < 36 { return no("shorter than a header"); }
     if &b[..8] != MAGIC { return no("not a mind-lab checkpoint"); }
     let ver = u32::from_le_bytes(b[8..12].try_into().unwrap());
-    if ver != VERSION { return Err(Refused(format!("format version {ver}, this build reads {VERSION}"))); }
+    if !(VERSION_OLDEST..=VERSION).contains(&ver) { return Err(Refused(format!("format version {ver}, this build reads {VERSION_OLDEST} to {VERSION}"))); }
     let n = u64::from_le_bytes(b[12..20].try_into().unwrap());
     if n != (b.len() - 36) as u64 { return Err(Refused(format!("body of {} bytes where the header says {n} (truncated or padded)", b.len() as i64 - 36))); }
     let end = b.len() - 8;
@@ -94,7 +105,7 @@ pub fn load(b: &[u8]) -> Result<Loaded, Refused> {
     if let Some(e) = c.error() { return Err(Refused(format!("its state doesn't read: {e}"))); }
     if !c.at_end() { return no("bytes left over after the state"); }
     if v.w.tick != tick { return no("its tick disagrees with its world"); }
-    let got = v.state_hash();
+    let got = if ver < 2 { crate::mind::hashed_as_before_report(|| v.state_hash()) } else { v.state_hash() };
     if got != hash { return Err(Refused(format!("the loaded valley's hash {got:#018x} isn't the saved {hash:#018x}"))); }
     Ok(Loaded { spec, valley: v, extra, hash })
 }

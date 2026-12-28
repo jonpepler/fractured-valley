@@ -16,7 +16,7 @@ use fv_mind_lab::village::year::{run_measured, YearSetup};
 // budget, meals are felt from any drop, and records go only to habits that watch them; and S2's
 // "someone on my mind" follows the question's rule (finding 3). Was 0x302d8f5d746b00e3,
 // 0x1aec84fc3108576a, 0x102bffe7b6bb46eb.
-const PINNED: [u64; 5] = [0xf0d810ffbc4cbfe3, 0xb3e66006213a8d4a, 0x4b295a23e93fe375, 0x58a97a3ee508d733, 0xe40e16990e914d1b];
+const PINNED: [u64; 5] = [0xa564e0acf9f0cf1e, 0xd75d393130b92565, 0xbd2139095859fb9e, 0xd88c0b7f8d8c4d69, 0x1741923ac6c4d5ef];
 
 fn s1() -> Vec<Desc> { kit::S1.iter().map(|s| kit::load(s)).collect() }
 fn every_kit_habit() -> Vec<Desc> { kit::S1.iter().chain(kit::FOUNDATION.iter()).chain(kit::SCHEDULES.iter()).chain(kit::PLAY.iter()).chain([kit::GO_FIND, kit::MAKER, kit::FRUGAL_MAKER].iter()).map(|s| kit::load(s)).collect() }

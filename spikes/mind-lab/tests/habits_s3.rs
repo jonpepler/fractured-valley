@@ -130,7 +130,7 @@ use fv_mind_lab::village::year::{run_measured, YearSetup};
 // moved after review E: imagining no longer stops at a glance (M1), social drift forgets where it
 // last saw people each night (H2), and the distance check keeps its log (M4). Were
 // 0x1b36a4855aafdab7, 0x68ca03f882c902ad.
-const PINNED: [u64; 10] = [0x26e24171d3bb6f1e, 0x90090eefa9b793f3, 0x61cbd8ea7fa00d36, 0xaff29848d693803e, 0xcde97a89b4cb5894, 0x90fd1c003fc27f1d, 0x7419d44010b49de3, 0x2079afe8697db13a, 0xb9ad0083fe10d765, 0x7731fcb8d9443c5b];
+const PINNED: [u64; 10] = [0x0352602680216441, 0xc38f9121fb4ae97c, 0xe16b95b73d91f371, 0x65de70809e7aed7d, 0xdca6e2f57deb0f74, 0xbeb1af0c83ed6eeb, 0x7144f6cd1635c3e0, 0x6f7f674b276ced92, 0x324410fc4c8c320d, 0x99e7c34d947d1aa3];
 
 #[test]
 fn habits_s3_runs_give_identical_pinned_hashes() {

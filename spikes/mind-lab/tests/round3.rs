@@ -10,7 +10,7 @@ use fv_mind_lab::store::Store;
 use fv_mind_lab::village::runs::{run, run_with, Setup};
 use fv_mind_lab::village::year::{run_measured, YearSetup};
 
-const PINNED: [u64; 3] = [0xa75764afe1e4a35d, 0xa3605343d4ccf77b, 0x721fcf8c0c342865];
+const PINNED: [u64; 3] = [0xfbfb5c189b7f3b75, 0x4a334a38813c8b30, 0xcb053526b70e1e5d];
 
 #[test]
 fn round3_runs_give_identical_pinned_hashes() {

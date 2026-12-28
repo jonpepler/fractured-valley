@@ -21,7 +21,7 @@ use fv_mind_lab::think::Form;
 // per-class knots, saturating 32-bit arithmetic, links heaviest first with an exact early stop),
 // so every think rounds a little differently and every run's hash moves; the behavioural tests
 // all still pass, and native and wasm32 agree (`tools/wasm-hashes.sh`).
-const PINNED: [u64; 3] = [0x5cd0b23ff676fe57, 0x415615f648feaa4b, 0x2a334a9a96015f7c];
+const PINNED: [u64; 3] = [0xe6fa2d6dcffc2e0b, 0x41d3bdbb8a3ce567, 0x00ab2b48d2c0c014];
 
 #[test]
 fn danger_runs_give_identical_pinned_hashes() {

@@ -29,7 +29,7 @@ use fv_mind_lab::village::runs::{run, Setup};
 // hunt layers and the hunt idea read only who is in sight now, and the intent reflex matches the
 // thing itself, not its kind. Review also found that every tick DID move in stage 3, by the merge
 // of a told water node into a known one, which no pin hit; seed 2 at every tick now pins it.)
-const PINNED: [u64; 7] = [0x692018b8166b6ae5, 0xde18e5c72fe441dd, 0x04505def27933c9b, 0xc6a964e2d2527214, 0xcde63c31ce2c1d2d, 0x93bf70c0fb987003, 0xe02768057c6b8fe9];
+const PINNED: [u64; 7] = [0xd0519b089db07c13, 0x4f53c7a805f503ed, 0x25a344533226da9e, 0xb6069037e5ca9a85, 0x61b16598c4c38753, 0x1dc9a2447244390e, 0xd248f7473cfa3f69];
 
 #[test]
 fn village_runs_give_identical_pinned_hashes() {

@@ -50,11 +50,13 @@ fn advance_is_the_village_run() {
     let spec = RunSpec::new("s5+once+sight+rh0+cons+free+grow+clear+distance+clock+seeds+mimic", 2, 12, 14);
     let mut v = spec.build();
     advance(&mut v, &spec.setup(), 14 * DAY, 1);
-    assert_eq!(v.state_hash(), 0xb9ad0083fe10d765);
+    assert_eq!(v.state_hash(), 0x324410fc4c8c320d);
 }
 
-// Pinned (and run by the native-against-wasm32 comparison in determinism.rs).
-const PINNED: [u64; 2] = [0x69658f06a60bfe37, 0xcc2f95cbca9b063e];
+// Pinned (and run by the native-against-wasm32 comparison in determinism.rs). The file's pin moved
+// with version 2 (28 Dec, uax2): only the version, the stored hash and the check changed
+// (`a_version_1_checkpoint_is_the_old_file_and_still_opens`).
+const PINNED: [u64; 2] = [0x46f8029096e115bf, 0x2be67425d82daedd];
 #[test]
 fn checkpoint_hashes_are_pinned() {
     let (a, b) = (checkpoint_runs(), checkpoint_runs());
@@ -76,8 +78,8 @@ fn damaged_files_are_refused() {
     let mut long = good.clone(); long.push(0); refused(&long, "a byte added");
     // A flipped bit anywhere (header, body, stored hash, check).
     for at in [0, 9, 13, 25, good.len() / 4, good.len() / 2, good.len() - 12, good.len() - 3] { let mut b = good.clone(); b[at] ^= 0x10; refused(&b, &format!("bit flipped at {at}")); }
-    // Another format version.
-    let mut b = good.clone(); b[8] = 2; refused(&b, "version 2");
+    // A format version this build doesn't read (the next one).
+    let mut b = good.clone(); b[8] = fv_mind_lab::long::checkpoint::VERSION as u8 + 1; refused(&b, "the next version");
     // Damage that passes the check (the check recomputed): the state doesn't read, or the loaded
     // valley doesn't give the stored hash.
     let recheck = |mut b: Vec<u8>| -> Vec<u8> {
@@ -140,3 +142,24 @@ fn harness_resumes_in_a_fresh_process_and_survives_a_kill() {
     if cks.len() >= 2 { assert!(String::from_utf8_lossy(&o.stderr).contains("refused"), "the damaged checkpoint wasn't named"); }
     assert_eq!(final_hash(&o), whole);
 }
+
+/// uax2: old checkpoints still open. Version 2 hashes each mind's last think's report and
+/// `fade_now`; a version 1 file written now is byte for byte the one earlier builds wrote (the
+/// file pin before 28 Dec), and it loads, checked against its own hash, into the same run.
+#[test]
+fn a_version_1_checkpoint_is_the_old_file_and_still_opens() {
+    use fv_mind_lab::long::checkpoint::save_version;
+    let spec = RunSpec::new("s5+once+sight+rh0+cons+free+grow+clear+distance+clock+seeds+mimic", 2, 12, 5);
+    let mut v = spec.build();
+    advance(&mut v, &spec.setup(), 3 * DAY, 1);
+    let old = save_version(&spec, &mut v, &[7, -7], 1);
+    let mut h = fv_mind_lab::rng::StateHasher::new(0xc4);
+    std::hash::Hasher::write(&mut h, &old);
+    assert_eq!(std::hash::Hasher::finish(&h), 0x69658f06a60bfe37, "version 1 is no longer the file earlier builds wrote");
+    let l = load(&old).expect("a version 1 file opens");
+    assert_eq!(l.valley.state_hash(), v.state_hash());
+    let new = save(&spec, &mut v, &[7, -7]);
+    assert_eq!(new[..8], old[..8]);
+    assert_eq!(&new[12..new.len() - 16], &old[12..old.len() - 16], "only the version and the hash and check differ");
+}
+

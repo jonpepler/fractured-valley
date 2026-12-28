@@ -36,6 +36,20 @@ thread_local! {
     pub static STEP_NS: std::cell::Cell<[(u64, u64); 2]> = const { std::cell::Cell::new([(0, 0); 2]) };
 }
 
+thread_local! {
+    /// Set while a file written before the last think's report and `fade_now` were hashed (wild
+    /// save version 4, village checkpoint version 1) is checked: hash minds as those builds did.
+    static HASH_BEFORE_REPORT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+/// Run `f` with minds hashed as builds before 28 Dec hashed them (without `Mind::last` and
+/// `Mind::fade_now`), so a file those builds wrote is checked against its own stored hash.
+pub fn hashed_as_before_report<R>(f: impl FnOnce() -> R) -> R {
+    struct Back(bool);
+    impl Drop for Back { fn drop(&mut self) { HASH_BEFORE_REPORT.with(|c| c.set(self.0)); } }
+    let _back = Back(HASH_BEFORE_REPORT.with(|c| c.replace(true)));
+    f()
+}
+
 /// Stage 5, habituation: a fully familiar kind is expected this much anywhere; familiarity grows
 /// by 1/`HABIT_RATE` of what is left each tick the kind is seen, and fades by 1/`HABIT_FADE` a tick.
 pub const HABIT_MAX: i32 = 900;
@@ -937,7 +951,7 @@ pub struct EpLinks { tick: u32, place: Option<u32>, ws: Vec<u32>, links: i64 }
 #[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
 pub struct Puzzle { pub place: usize, pub kind: KindIx, pub strength: i32, pub since: u32 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Hash)]
 pub struct Percept { pub entity: u32, pub kind: KindIx, pub x: i32, pub y: i32, pub place: Option<usize>, pub approaching: bool, pub node: u32, pub expected: i32, pub error: i32,
     /// Stage 4: how far it moved since last tick (cells), if it was seen last tick too; else 0.
     pub moved: i32 }
@@ -972,8 +986,10 @@ pub enum Action {
 /// staying can be done lying. (A body's layer asks this too, to refuse the rest while lying.)
 pub fn needs_standing(a: &Action) -> bool { matches!(a, Action::WalkTo { .. } | Action::Flee { .. } | Action::Charge { .. } | Action::Hold { .. } | Action::Snap { .. }) }
 
-/// What happened in the mind this tick (kept for traces and tests).
-#[derive(Clone, Debug, Default)]
+/// What happened in the mind this tick (kept for traces and tests). Hashed whole with the mind
+/// (uax2): the next think reads it (`ws`, `percepts`, `absent`, `searching`, `action`), and a save
+/// writes every field.
+#[derive(Clone, Debug, Default, Hash)]
 pub struct Report {
     pub ws: Vec<u32>,
     pub hops: Vec<Hop>,
@@ -1375,6 +1391,10 @@ impl<S: Store> Hash for Mind<S> {
         // Settings too: two minds that would behave differently next tick must not hash alike.
         self.cfg.hash(h); self.params.hash(h); self.learn.hash(h); self.skip_sleep.hash(h); self.pin_arousal.hash(h); self.pin_mood.hash(h); self.idle_consolidation.hash(h);
         self.place_nodes.hash(h); self.entity_nodes.hash(h);
+        // (uax2: the last think's report, which the next think reads and a save brings back; not
+        // while checking a file written before it was hashed, `hashed_as_before_report`.)
+        let before = HASH_BEFORE_REPORT.with(|c| c.get());
+        if !before { self.last.hash(h); }
         // (Kinds one by one, as the bytes they were: a `[u16]` would hash as its raw bytes.)
         h.write_usize(self.entity_kinds.len()); for &k in &self.entity_kinds { h.write_u16(k); }
         self.young_from.hash(h); self.nights.hash(h); self.held.hash(h); self.charges.hash(h);
@@ -1394,7 +1414,7 @@ impl<S: Store> Hash for Mind<S> {
         if self.procs != ProcState::default() { 0x9c_u8.hash(h); self.procs.hash(h); }
         if self.charged != 0 { 0x9d_u8.hash(h); self.charged.hash(h); }
         if !self.found_empty.is_empty() { 0xe0_u8.hash(h); self.found_empty.hash(h); }
-        if self.cfg.empty_fade.is_some() { 0xdb_u8.hash(h); self.empty_at.hash(h); self.fade_h.hash(h); if !self.fade_kind.is_empty() { self.fade_kind.hash(h); } }
+        if self.cfg.empty_fade.is_some() { 0xdb_u8.hash(h); self.empty_at.hash(h); self.fade_h.hash(h); if !self.fade_kind.is_empty() { self.fade_kind.hash(h); } if !before { self.fade_now.hash(h); } }
         if self.cfg.sight_empty { 0xef_u8.hash(h); self.empty_w.hash(h); }
         if !self.buffered.is_empty() { self.buffered.hash(h); }
         if self.cfg.novelty_keep { self.day_novelty.hash(h); }

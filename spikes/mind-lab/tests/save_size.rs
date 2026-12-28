@@ -69,7 +69,9 @@ fn version_2_files_still_load() {
     // Read as it was (dense rows, the counters inline): the same state; by default its counters
     // are dropped, and kept when asked for.
     let l = load(&old).expect("a version 2 file loads");
-    assert_eq!(l.hash, a.state_hash());
+    // (It stores the hash as builds before version 5 made it; the loaded run hashes as today's.)
+    assert_eq!(l.hash, fv_mind_lab::mind::hashed_as_before_report(|| a.state_hash()));
+    assert_eq!(l.sim.state_hash(), a.state_hash());
     assert!(!l.sim.studies_on && studies_held(&l.sim) == 0);
     let mut ls = load_studies(old.clone()).expect("loads").sim;
     assert_eq!(save(&mut ls, &[5]), new, "a version 2 file with its counters re-saves as the run's own file (this build's version)");
@@ -82,7 +84,7 @@ fn version_2_files_still_load() {
     // Another version is refused with a clear message.
     let mut v = new.clone(); v[8] = 1;
     let e = load(&v).err().expect("version 1 is refused");
-    assert!(e.0.contains("format version 1, this build reads 2 to 4"), "{e}");
+    assert!(e.0.contains("format version 1, this build reads 2 to 5"), "{e}");
 }
 
 #[test]
@@ -135,9 +137,10 @@ fn a_village_save_stays_bounded_and_levels_off() {
 }
 
 // Pinned (and run by the native-against-wasm32 comparison in determinism.rs).
-// The file's pin moved with version 4 (27 Dec, bug 84): only the version field and the check
-// at the end changed, so the same run written as version 3 still gives version 3's pin.
-const PINNED: [u64; 2] = [0x1ef7441a27f3a2ba, 0xbb61cc3c576f7f67];
+// The file's pin moved with version 4 (27 Dec, bug 84) and version 5 (28 Dec, uax2): only the
+// version field, the stored hash and the check at the end changed, so the same run written as
+// version 3 or 4 still gives that version's pin.
+const PINNED: [u64; 2] = [0x30dd48a0e0951a1d, 0x95a8f671b1e0ec82];
 const PINNED_V3: u64 = 0x3045f736f68e0170;
 #[test]
 fn save_hashes_are_pinned() {
@@ -150,4 +153,21 @@ fn save_hashes_are_pinned() {
     let mut h = fv_mind_lab::rng::StateHasher::new(0x5a7e);
     std::hash::Hasher::write(&mut h, &save_version(&mut s, &[7, -7], 3));
     assert_eq!(std::hash::Hasher::finish(&h), PINNED_V3, "the same run written as version 3 moved");
+}
+
+/// uax2: old saves still open. Version 5 hashes each mind's last think's report and `fade_now`; a
+/// version 4 file written now is byte for byte the one earlier builds wrote (the file pin before 28
+/// Dec), and it loads, checked against its own hash, into the same run.
+#[test]
+fn a_version_4_save_is_the_old_file_and_still_opens() {
+    let mut s = fv_mind_lab::wild::sim::Sim::build(&fv_mind_lab::wild::sim::Spec::new(&format!("{}+pcap8", fv_mind_lab::hashes::place_cap_village()), 3, 3));
+    s.run_days(2, 1);
+    let old = save_version(&mut s, &[7, -7], 4);
+    let mut h = fv_mind_lab::rng::StateHasher::new(0x5a7e);
+    std::hash::Hasher::write(&mut h, &old);
+    assert_eq!(std::hash::Hasher::finish(&h), 0x1ef7441a27f3a2ba, "version 4 is no longer the file earlier builds wrote");
+    let l = load(&old).expect("a version 4 file opens").sim;
+    assert_eq!(l.state_hash(), s.state_hash());
+    let new = save(&mut s, &[7, -7]);
+    assert_eq!(&new[12..new.len() - 16], &old[12..old.len() - 16], "only the version and the hash and check differ");
 }

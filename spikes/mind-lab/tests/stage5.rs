@@ -8,7 +8,7 @@ use fv_mind_lab::hashes::stage5_runs;
 use fv_mind_lab::people::api::{light_at, tod_of, TOD_NAMES};
 use fv_mind_lab::village::runs::{run, Setup};
 
-const PINNED: [u64; 4] = [0xefcef50419f36c2e, 0x1abae0c812e61f2b, 0xb8b23cf9147b855b, 0x41794034e86b2aa1];
+const PINNED: [u64; 4] = [0x557037745ace3a72, 0x9f178b8072c00f19, 0xe6827f991f6c03bd, 0xf528ccfc6b997949];
 // (Review: widened to fixed cases of the code: the light, the time of day, thresholds, votes and the
 // stage-5 defaults. No mechanism changed; only what the fingerprint covers.)
 const MIND_FINGERPRINT: u64 = 0x19374397eaced84c;

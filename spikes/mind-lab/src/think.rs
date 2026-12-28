@@ -239,7 +239,7 @@ pub static TIME_THINK: std::sync::atomic::AtomicBool = std::sync::atomic::Atomic
 pub fn gain(m: &Mods, ty: u8, tags_to: u8, val: i32, exact: bool) -> i32 { Gain::new(m).get(ty as usize * 8 + tagclass(tags_to), val, exact) as i32 }
 
 /// What one hop did, for the viewer.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, Hash)]
 pub struct Hop {
     /// The nodes that sent, with what they sent.
     pub frontier: Vec<(u32, i32)>,
