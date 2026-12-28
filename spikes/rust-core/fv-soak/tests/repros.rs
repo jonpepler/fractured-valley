@@ -2032,14 +2032,48 @@ fn stone_air_stays_cool_when_its_ground_turns_fine_in_a_wind() {
 }
 
 /// Bug 96 (host aggrnull seed 7800616): a valley saved in the few ticks after
-/// new ground went into fine detail plays on differently once loaded. All is
-/// the same at the load but the order of the level bricks: those just added
-/// stand last until they are next sorted, and a loaded world has them sorted. The gas moved
-/// at the edges of the fine detail then differs a tick later. A second player joins from a save
-/// too.
+/// new ground went into fine detail plays on differently once loaded. The
+/// level bricks just added stand last until they are next sorted, and a
+/// loaded world has them sorted; and the coarse flow's key (what the wind's
+/// shut box sides and exposure are worked out from, at the coarse step's
+/// start) wasn't saved while they had none, so the window's wind saw no shut
+/// sides after the load. The gas moved at the edges of the fine detail then
+/// differs a tick later. A second player joins from a save too.
 #[test]
 fn a_valley_saved_just_after_ground_is_refined_plays_on_the_same() {
     play("scene valley 12 956248\nstep 1\nstep 1\nstep 2\nstep 4\nstep 5\nstep 2\nstep 3\nstep 3\nbody hi30 lo1\nheat lo0 lo27 -1 500 20\n");
+}
+
+/// Bug 96 again, as a friend joining sees it: a join (a save, then a load) at
+/// each of the six ticks from the one new level bricks join (out of key
+/// order until the coarse step's end), each played 100 ticks beside the
+/// running world, the same bit for bit (hash and state digest) every tick.
+#[test]
+fn joins_just_after_ground_is_refined_play_on_the_same() {
+    for text in ["scene valley 8 47652\nplant lo38 lo19 spruce\nheat hi40 hi1 2 500 1\n", "scene valley 12 956248\nstep 1\nstep 1\nstep 2\nstep 4\nstep 5\nstep 2\nstep 3\nstep 3\nbody hi30 lo1\nheat lo0 lo27 -1 500 20\n"] {
+        let mut sc = fv_soak::Scenario::parse(text).unwrap();
+        let last = sc.ticks();
+        sc.actions.push(fv_soak::Action::Step(110));
+        let unsorted = |s: &fv_wasm::sandbox::Sandbox| s.sim().levels.as_ref().is_some_and(|l| l.slots.keys.windows(2).any(|p| (p[0][2], p[0][1], p[0][0]) > (p[1][2], p[1][1], p[1][0])));
+        let (mut refined, mut joins, mut done) = (None, Vec::<(u64, fv_wasm::sandbox::Sandbox)>::new(), 0);
+        fv_soak::watch(&sc, |s, k| {
+            for (from, j) in joins.iter_mut() {
+                j.step(1);
+                assert_eq!((j.hash(), j.digest()), (s.hash(), s.digest()), "{text}: joined at tick {from}, {} ticks on", k - *from);
+            }
+            done += joins.iter().filter(|(from, _)| k - from == 100).count();
+            joins.retain(|(from, _)| k - from < 100);
+            // (Only once the scene's held flames are over: a joined copy is stepped alone.)
+            if refined.is_none() && k >= last && unsorted(s) { refined = Some(k) }
+            let Some(r) = refined else { return };
+            if k > r + 5 { return }
+            let j = fv_wasm::sandbox::Sandbox::load_bytes(&s.save_bytes().unwrap()).unwrap();
+            if k == r { assert!(!unsorted(&j), "{text}: a load sorts the level bricks") }
+            assert_eq!((j.hash(), j.digest()), (s.hash(), s.digest()), "{text}: joined at tick {k}, at the load");
+            joins.push((k, j));
+        });
+        assert_eq!(done, 6, "{text}: six joins played 100 ticks (new level bricks first out of order at {refined:?})");
+    }
 }
 
 /// Bug 93 again (host aggrnull seed 7900648): a cell of loose soil asleep in the

@@ -126,6 +126,18 @@ fn refined() -> Sim {
     sim
 }
 
+/// [`refined`] with bricks waiting to be refined at the coarse step's end
+/// (`Levels::refine_soon`, as the structure check leaves it for a loose
+/// piece in coarse bricks; bug 98): two coarse level bricks, one named twice.
+fn waiting() -> Sim {
+    let mut sim = refined();
+    let lv = sim.levels.as_mut().unwrap();
+    let coarse: Vec<[i32; 3]> = (0..lv.slots.len()).filter(|&s| lv.is_coarse[s]).map(|s| lv.slots.keys[s]).collect();
+    assert!(coarse.len() >= 2, "coarse level bricks to wait");
+    lv.refine_soon = vec![coarse[coarse.len() - 1], coarse[0], coarse[coarse.len() - 1]];
+    sim
+}
+
 /// The split scene of `gen_world.rs` (`split_windows_are_exact_…`): the
 /// fire's windows split; taken once there are two.
 fn split() -> Sim {
@@ -323,6 +335,11 @@ fn a_corrupt_checkpoint_never_panics_the_importer() {
     let b = checkpoint::export(&e);
     let from = find(&b, b"BOD2", 0).expect("its pieces");
     fuzz("every section", &e, false, None, Some((0..4_096).chain(from..b.len()).collect()), 500);
+    // (Bricks waiting to be refined, `CRS1`: its section's every byte.)
+    let wt = waiting();
+    let b = checkpoint::export(&wt);
+    let (at, _) = section(&b, b"CRS1", fv_core::levels::WAITING_BYTES).expect("bricks waiting");
+    fuzz("bricks waiting to be refined", &wt, false, Some(spread(b.len(), 200).into_iter().chain(at..at + 40).collect()), Some((at..at + 40).collect()), 40);
     // (A sparse pool that isn't generated: its kept bricks and level state.)
     let q = sparse_plain();
     let n = checkpoint::export(&q).len();
@@ -748,7 +765,7 @@ fn section_tags_have_checked_readers() {
     let unread: Vec<_> = written.difference(&read).collect();
     assert!(unread.is_empty(), "section tags written with no checked reader: {unread:?}");
     // In the checkpoints the sweep and the section cases take apart.
-    let worlds: Vec<Vec<u8>> = [small_box(), generated(), refined(), sleeping_piece(), sparse_plain(), every_section(), leafy_and_noted().0].iter().map(checkpoint::export).collect();
+    let worlds: Vec<Vec<u8>> = [small_box(), generated(), refined(), sleeping_piece(), sparse_plain(), every_section(), leafy_and_noted().0, waiting()].iter().map(checkpoint::export).collect();
     let uncovered: Vec<_> = written.iter().filter(|t| !worlds.iter().any(|b| find(b, t.as_bytes(), 0).is_some())).collect();
     assert!(uncovered.is_empty(), "section tags no fuzz case's checkpoint holds: {uncovered:?}");
 }
@@ -1254,4 +1271,75 @@ fn parts_of_the_coarse_level_without_the_level_are_refused() {
             assert!(why.contains("no coarse level after them"), "{name} ({path}): {why}");
         }
     }
+}
+
+/// The coarse flow's key (CFK1) names a brick covered since the coarse step's
+/// start (`levels::NEW_SINCE_KEY`, bug 96) only within a coarse step: there it
+/// reads, at a step's boundary it is refused, as is any other openness but 0
+/// or 1, saying why.
+#[test]
+fn a_coarse_flow_key_names_bricks_covered_since_only_within_a_step() {
+    let mark = |sim: &Sim, v: u8| {
+        let mut b = checkpoint::export(sim);
+        let at = rfind(&b[..rfind(&b, b"LVL1").unwrap()], b"CFK1").unwrap() + 4;
+        assert!(u64::from_le_bytes(b[at..at + 8].try_into().unwrap()) > 0, "a key to mark");
+        b[at + 8] = v;
+        b
+    };
+    let mut sim = refined();
+    assert_ne!(sim.levels.as_ref().unwrap().sub, 0);
+    for v in [0, 1, fv_core::levels::NEW_SINCE_KEY] { assert!(checkpoint::try_import(&mark(&sim, v)).is_ok(), "openness {v} within a step") }
+    let why = checkpoint::try_import(&mark(&sim, 3)).err().expect("openness 3 refused");
+    assert!(why.contains("openness 3"), "{why}");
+    while sim.levels.as_ref().unwrap().sub != 0 { sim.step() }
+    let why = checkpoint::try_import(&mark(&sim, fv_core::levels::NEW_SINCE_KEY)).err().expect("a brick covered since the key refused at a step's boundary");
+    assert!(why.contains("boundary"), "{why}");
+}
+
+/// Bug 98: the bricks waiting to be refined at the coarse step's end
+/// (`CRS1`) read back exactly (the same hash, the same checkpoint again, and
+/// the same ticks on, through the step's end that refines them); a save
+/// from before (no `CRS1`) reads with none; and a section naming bricks
+/// out of order, twice, outside the box, that aren't level bricks, or more
+/// than there are is refused, saying why.
+#[test]
+fn bricks_waiting_to_be_refined_read_back_exactly() {
+    let mut sim = waiting();
+    let bytes = checkpoint::export(&sim);
+    let (at, n) = section(&bytes, b"CRS1", fv_core::levels::WAITING_BYTES).expect("bricks waiting");
+    assert_eq!(n, 2, "each brick once");
+    let mut back = checkpoint::try_import(&bytes).unwrap_or_else(|e| panic!("refused: {e}"));
+    assert_eq!(back.hash(), sim.hash(), "the same world");
+    assert_eq!(checkpoint::export(&back), bytes, "the same checkpoint again");
+    for t in 0..8 { sim.step(); back.step(); assert_eq!(back.hash(), sim.hash(), "{} ticks on", t + 1) }
+    assert!(sim.levels.as_ref().unwrap().refine_soon.is_empty(), "refined at the step's end");
+    // From before: no section, none waiting.
+    let mut old = bytes[..at].to_vec();
+    old.extend_from_slice(&bytes[at + 12 + 2 * fv_core::levels::WAITING_BYTES..]);
+    relen(&mut old);
+    let o = checkpoint::try_import(&old).unwrap_or_else(|e| panic!("a save from before refused: {e}"));
+    assert!(o.levels.as_ref().unwrap().refine_soon.is_empty(), "none waiting");
+    // Refused, saying why.
+    let key = |b: &[u8], i: usize| -> [i32; 3] { core::array::from_fn(|a| i32::from_le_bytes(b[at + 12 + i * 12 + a * 4..at + 16 + i * 12 + a * 4].try_into().unwrap())) };
+    let with = |keys: &[[i32; 3]], count: Option<u64>| {
+        let mut b = bytes[..at + 4].to_vec();
+        b.extend_from_slice(&count.unwrap_or(keys.len() as u64).to_le_bytes());
+        for k in keys.iter().flatten() { b.extend_from_slice(&k.to_le_bytes()) }
+        b.extend_from_slice(&bytes[at + 12 + 2 * fv_core::levels::WAITING_BYTES..]);
+        relen(&mut b);
+        checkpoint::try_import(&b).err().unwrap_or_else(|| panic!("{keys:?} read"))
+    };
+    let (k0, k1) = (key(&bytes, 0), key(&bytes, 1));
+    let lv = sim.levels.as_ref().unwrap();
+    let nb = lv.nb.map(|v| v as i32);
+    let not_level = (0..nb[2]).flat_map(|z| (0..nb[1]).flat_map(move |y| (0..nb[0]).map(move |x| [x, y, z]))).find(|&k| lv.slot_of(k).is_none());
+    for (keys, count, why) in [
+        (vec![k1, k0], None, "out of order"),
+        (vec![k0, k0], None, "twice"),
+        (vec![[nb[0], 0, 0]], None, "outside the box"),
+        (vec![[-1, 0, 0]], None, "outside the box"),
+        (vec![k0], Some(u64::MAX), "bricks waiting to be refined: 18446744073709551615 can't fit"),
+        (vec![k0], Some(2), ""),
+    ] { let e = with(&keys, count); assert!(e.contains(why), "{keys:?}: {e}") }
+    if let Some(k) = not_level { let e = with(&[k], None); assert!(e.contains("isn't a level brick"), "{e}") }
 }

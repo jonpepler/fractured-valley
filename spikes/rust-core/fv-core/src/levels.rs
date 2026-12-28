@@ -459,8 +459,20 @@ pub struct CoarseExposure { key: (Vec<bool>, Vec<[i64; 6]>), pub dist: Vec<u8>,
     leaf: Vec<u64>, through: Vec<i64>, fade: Vec<i64>,
     /// The slots they are worked out over.
     leaf_slots: Option<std::sync::Arc<Slots>>,
+    /// The slots `key` (and so `dist`, `shut` and `agg`) were worked out
+    /// over, at the coarse step's start: a brick covered since has none
+    /// until the next (WO31 bug 96: a save names them, see
+    /// [`Levels::export_flow_key`]).
+    key_slots: Option<std::sync::Arc<Slots>>,
     /// The pressure solve's coarse correction over the blocks (`flow::Aggregates`).
     pub agg: crate::flow::Aggregates }
+/// Bytes a brick waiting to be refined takes in a checkpoint (`CRS1`: its key).
+pub const WAITING_BYTES: usize = 12;
+
+/// [`Levels::export_flow_key`]'s openness byte for a brick covered since
+/// the key was worked out (within a coarse step).
+pub const NEW_SINCE_KEY: u8 = 2;
+
 impl PartialEq for CoarseExposure { fn eq(&self, _: &CoarseExposure) -> bool { true } }
 impl Eq for CoarseExposure {}
 impl core::hash::Hash for CoarseExposure { fn hash<H: core::hash::Hasher>(&self, _: &mut H) {} }
@@ -510,6 +522,12 @@ impl CoarseFlow {
     fn zero(&mut self) { self.vel.fill([0; 3]); self.pressure.fill(0); self.wind = [0, 0] }
     #[inline]
     fn ci(&self, x: usize, y: usize, z: usize) -> Option<usize> { self.slots.get([x as i32, y as i32, z as i32]) }
+
+    /// The slots the key was worked out over, if bricks were covered since
+    /// (within a coarse step: until the next, they have no key).
+    fn key_slots_since(&self) -> Option<&std::sync::Arc<Slots>> {
+        self.exposure.key_slots.as_ref().filter(|ks| !self.exposure.key.0.is_empty() && ks.len() == self.exposure.key.0.len() && !std::sync::Arc::ptr_eq(ks, &self.slots) && ***ks != *self.slots)
+    }
 
     /// Block `b`'s distance from air the box's wind reaches (`exposure`),
     /// if it is a block of the flow and that has been worked out.
@@ -599,7 +617,7 @@ impl CoarseFlow {
         let dirichlet = |i: usize, side: usize| { let (axis, up) = (side / 2, side % 2 == 1); let q = xyz[i]; (if up { q[axis] + 1 >= self.n[axis] } else { q[axis] == 0 }) && side != 4 };
         let agg = crate::flow::build_aggregates_by(&open, area, coord, &nb, &dirichlet);
         let old = core::mem::take(&mut self.exposure);
-        self.exposure = CoarseExposure { key: (open.to_vec(), area.to_vec()), dist, shut, leaf: old.leaf, through: old.through, fade: old.fade, leaf_slots: old.leaf_slots, agg };
+        self.exposure = CoarseExposure { key: (open.to_vec(), area.to_vec()), dist, shut, leaf: old.leaf, through: old.through, fade: old.fade, leaf_slots: old.leaf_slots, key_slots: Some(self.slots.clone()), agg };
     }
 
     /// Works out how much of the wind's push the leaves let down to each
@@ -3669,7 +3687,50 @@ impl Levels {
         // A sparse pool's window (a whole box's is the whole box: no change).
         let whole = [[0; 3], [self.nb[0] as i32 - 1, self.nb[1] as i32 - 1, self.nb[2] as i32 - 1]];
         if self.p.sparse && self.windows != [whole] { h.u64(self.windows.len() as u64); for k in self.windows.iter().flatten().flatten() { h.u64(*k as u64) } }
+        // The bricks waiting to be refined at the coarse step's end (bug 98).
+        let soon = self.waiting();
+        if !soon.is_empty() { h.u64(soon.len() as u64); for k in soon.iter().flatten() { h.u64(*k as u64) } }
         h.finish()
+    }
+
+    /// The level bricks waiting to be refined at the coarse step's end
+    /// (`refine_soon`, a set), in key order (z, y, x).
+    pub fn waiting(&self) -> Vec<[i32; 3]> {
+        let mut v: Vec<[i32; 3]> = self.refine_soon.iter().copied().filter(|&k| self.slot_of(k).is_some()).collect();
+        v.sort_unstable_by_key(|k| (k[2], k[1], k[0]));
+        v.dedup();
+        v
+    }
+
+    /// [`Levels::waiting`] as bytes (WO31 bug 98: a load forgot them): how
+    /// many, then each key's x, y, z.
+    pub fn export_waiting(&self, out: &mut Vec<u8>) {
+        let soon = self.waiting();
+        out.extend_from_slice(&(soon.len() as u64).to_le_bytes());
+        for k in soon.iter().flatten() { out.extend_from_slice(&k.to_le_bytes()) }
+    }
+
+    /// [`Levels::export_waiting`] read back, or why the bytes aren't bricks
+    /// these levels could be waiting to refine: never panics. At most one a
+    /// level brick, each a level brick in the box, in key order, none twice.
+    pub fn try_import_waiting(&mut self, bytes: &[u8]) -> Result<(), String> {
+        let mut r = Rd::new(bytes);
+        let n = r.u64();
+        r.ok()?;
+        if n > self.slots.len() as u64 { return Err(format!("{n} bricks waiting to be refined, for {} level bricks", self.slots.len())) }
+        let n = r.count(n, WAITING_BYTES, "bricks waiting to be refined");
+        r.ok()?;
+        let mut soon: Vec<[i32; 3]> = Vec::with_capacity(n);
+        for _ in 0..n {
+            let k: [i32; 3] = core::array::from_fn(|_| i32::from_le_bytes(r.take()));
+            r.ok()?;
+            if !(0..3).all(|a| k[a] >= 0 && (k[a] as usize) < self.nb[a]) { return Err(format!("a brick waiting to be refined {k:?} outside the box")) }
+            if self.slot_of(k).is_none() { return Err(format!("a brick waiting to be refined {k:?} that isn't a level brick")) }
+            if soon.last().is_some_and(|l| (l[2], l[1], l[0]) >= (k[2], k[1], k[0])) { return Err("bricks waiting to be refined out of order, or one twice".into()) }
+            soon.push(k);
+        }
+        self.refine_soon = soon;
+        Ok(())
     }
 
     // ───────────────────────────────────────────── checkpoints
@@ -3677,12 +3738,45 @@ impl Levels {
     /// What the coarse flow's derived data was last worked out from (each
     /// block's openness and open areas, at the coarse step's start), as
     /// bytes, in brick order: none before the first coarse step.
+    ///
+    /// Within a coarse step, bricks covered since its start have no key
+    /// until the next, and the window's flow sees the coarse flow without
+    /// them: each is then written as [`NEW_SINCE_KEY`] (WO31 bug 96).
     pub fn export_flow_key(&self, out: &mut Vec<u8>) {
         let key = &self.flow.exposure.key;
+        if let Some(ks) = self.flow.key_slots_since().filter(|_| self.sub != 0) {
+            out.extend_from_slice(&(self.flow.slots.len() as u64).to_le_bytes());
+            for b in self.brick_order() {
+                match ks.get(self.slots.keys[b]) {
+                    Some(i) => { out.push(key.0[i] as u8); for a in key.1[i] { out.push(a as u8) } }
+                    None => out.extend_from_slice(&[NEW_SINCE_KEY, 0, 0, 0, 0, 0, 0]),
+                }
+            }
+            return;
+        }
         let n = if key.0.len() == self.flow.slots.len() { key.0.len() } else { 0 };
         out.extend_from_slice(&(n as u64).to_le_bytes());
         if n == 0 { return }
         for b in self.brick_order() { out.push(key.0[b] as u8); for a in key.1[b] { out.push(a as u8) } }
+    }
+
+    /// The coarse flow a window's fine flow sees beyond its sides until the
+    /// next coarse step (`FlowEdge::coarse`), worked out again at a load:
+    /// as of the coarse step's start, so without the bricks covered since
+    /// (WO31 bug 96: with them, and with no key, a load played on otherwise).
+    pub fn window_coarse_flow(&self) -> CoarseFlow {
+        let f = &self.flow;
+        let Some(ks) = f.key_slots_since().filter(|_| self.sub != 0) else { return f.clone() };
+        let Some(at) = ks.keys.iter().map(|k| f.slots.get(*k)).collect::<Option<Vec<usize>>>() else { return f.clone() };
+        if at.iter().any(|&b| b >= f.vel.len() || b >= f.pressure.len()) { return f.clone() }
+        let mut e = CoarseFlow { n: f.n, vel: at.iter().map(|&b| f.vel[b]).collect(), pressure: at.iter().map(|&b| f.pressure[b]).collect(), wind: f.wind, slots: ks.clone(), exposure: CoarseExposure::default() };
+        let key = &f.exposure.key;
+        e.derive(&key.0, &key.1);
+        if f.exposure.leaf.len() == f.slots.len() * CC {
+            let leaf: Vec<u64> = at.iter().flat_map(|&b| f.exposure.leaf[b * CC..(b + 1) * CC].iter().copied()).collect();
+            e.shade(&leaf);
+        }
+        e
     }
 
     /// The leaves the wind's shelter was last worked out from (at the coarse
@@ -3864,12 +3958,28 @@ impl Levels {
         let n = n as usize;
         if (bytes.len() - 8) / 7 < n { return Err("the coarse flow's key ends early".into()) }
         let (mut open, mut area) = (vec![false; n], vec![[0i64; 6]; n]);
+        let mut since = vec![false; n];
         for (k, b) in self.brick_order().into_iter().enumerate() {
             let r = &bytes[8 + k * 7..8 + k * 7 + 7];
-            open[b] = r[0] != 0;
+            if r[0] > NEW_SINCE_KEY { return Err(format!("a coarse flow block's openness {} (0, 1, or {NEW_SINCE_KEY}: covered since the key)", r[0])) }
+            since[b] = r[0] == NEW_SINCE_KEY;
+            open[b] = r[0] == 1;
             for a in 0..6 { area[b][a] = r[1 + a] as i64 }
         }
-        self.flow.derive(&open, &area);
+        if !since.iter().any(|&v| v) { self.flow.derive(&open, &area); return Ok(8 + n * 7) }
+        if self.sub == 0 { return Err("bricks covered since the coarse flow's key at a coarse step's boundary".into()) }
+        // Some covered since the coarse step's start (WO31 bug 96): the key
+        // and what it gives over the others, as the running world has it
+        // (the bricks covered since have none: no shut box side).
+        let keep: Vec<usize> = self.brick_order().into_iter().filter(|&b| !since[b]).collect();
+        let ks = std::sync::Arc::new(Slots::of(self.flow.slots.nb, keep.iter().map(|&b| self.slots.keys[b]).collect()));
+        let mut e = CoarseFlow { n: self.flow.n, vel: Vec::new(), pressure: Vec::new(), wind: self.flow.wind, slots: ks.clone(), exposure: CoarseExposure::default() };
+        e.derive(&keep.iter().map(|&b| open[b]).collect::<Vec<_>>(), &keep.iter().map(|&b| area[b]).collect::<Vec<_>>());
+        let x = core::mem::take(&mut e.exposure);
+        let fx = &mut self.flow.exposure;
+        fx.dist = (0..n).map(|b| ks.get(self.slots.keys[b]).map_or(EXPOSE_REACH_C as u8, |i| x.dist[i])).collect();
+        fx.shut = (0..n).map(|b| ks.get(self.slots.keys[b]).map_or(0, |i| x.shut[i])).collect();
+        (fx.key, fx.key_slots, fx.agg) = (x.key, x.key_slots, x.agg);
         Ok(8 + n * 7)
     }
 

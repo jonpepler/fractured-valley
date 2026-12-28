@@ -443,6 +443,9 @@ fn export_now(sim: &Sim) -> Vec<u8> {
         if sim.world.gen.is_some() { w.0.extend_from_slice(b"CNB1"); l.export_noted(&sim.world, &mut w.0) }
         // (A generated world's background flow, `Levels::bg_flow`.)
         if l.bg_flow.is_some() { w.0.extend_from_slice(b"CBF1"); l.export_bg_flow(&mut w.0) }
+        // (The bricks waiting to be refined at the coarse step's end, if
+        // any; a save from before has none: bug 98.)
+        if !l.waiting().is_empty() { w.0.extend_from_slice(b"CRS1"); l.export_waiting(&mut w.0) }
         w.0.extend_from_slice(b"LVL1");
         l.export(&mut w.0);
     }
@@ -1072,6 +1075,14 @@ pub fn try_import_limited(bytes: &[u8], more: &[Substance], limits: Limits) -> R
             r.bytes(16 + n * 32);
         }
     }
+    let mut waiting = None;
+    if r.next_is(b"CRS1") {
+        waiting = Some(r.at);
+        let n = r.u64();
+        let n = r.count(n, crate::levels::WAITING_BYTES, "bricks waiting to be refined");
+        r.ok()?;
+        r.bytes((n * crate::levels::WAITING_BYTES) as u64);
+    }
     if r.next_is(b"LVL1") {
         sim.world.sleep.enabled = false;
         // (The level state reads to the end, and checks it did.)
@@ -1082,18 +1093,21 @@ pub fn try_import_limited(bytes: &[u8], more: &[Substance], limits: Limits) -> R
         if let Some(at) = flow_key { lv.try_import_flow_key(&bytes[at..])?; }
         if let Some(at) = leaves { lv.try_import_leaves(&bytes[at..])? }
         if let Some(at) = bg_flow { lv.try_import_bg_flow(&bytes[at..])? } else { lv.seed_bg_flow() }
+        if let Some(at) = waiting { lv.try_import_waiting(&bytes[at..])? }
         // The window flows and lights read above, against the windows: a
         // step takes one of each a window, each over its window.
         if sparse { lv.check_window_flows(&sim.flow, &sim.light, &sim.lights)? }
         if let Some(e) = sim.flow.edge.as_mut() {
-            e.coarse = lv.flow.clone();
-            for o in e.others.iter_mut() { if let Some(oe) = o.edge.as_mut() { oe.coarse = lv.flow.clone() } }
+            // (As of the coarse step's start: without bricks covered since.)
+            let coarse = lv.window_coarse_flow();
+            for o in e.others.iter_mut() { if let Some(oe) = o.edge.as_mut() { oe.coarse = coarse.clone() } }
+            e.coarse = coarse;
         }
         sim.world.levelled = true;
         sim.levels = Some(Box::new(lv));
     } else if sparse {
         return Err("a sparse pool's checkpoint without its levels (LVL1)".into());
-    } else if flow_key.is_some() || leaves.is_some() || noted.is_some() || bg_flow.is_some() {
+    } else if flow_key.is_some() || leaves.is_some() || noted.is_some() || bg_flow.is_some() || waiting.is_some() {
         // (The coarse level's parts are written only just before it: parts
         // with no level after them are no save this game makes.)
         return Err("parts of the coarse level (its wind, leaves or noted ground) with no coarse level after them".into());
