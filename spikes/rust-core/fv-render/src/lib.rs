@@ -947,7 +947,7 @@ impl Renderer {
         let was = self.kept_blocks();
         let g = self.block_groups.get_or_insert_with(BlockGroups::default);
         match block_extent(&blocks) { Some(e) => { g.extent.insert(group, e); } None => { g.extent.remove(&group); } }
-        if blocks.is_empty() { g.cover.remove(&group); } else { g.cover.insert(group, figures::Cover::new(blocks.iter())); }
+        if blocks.is_empty() { g.cover.remove(&group); g.ground.remove(&group); } else { g.cover.insert(group, figures::Cover::new(blocks.iter())); g.ground.insert(group, figures::Ground::new(&blocks, &far)); }
         g.staged.insert(group, (blocks, far));
         // Whether the view is part of a larger world goes into its sprites.
         if self.kept_blocks() != was { self.forget_frame() }
@@ -1259,7 +1259,12 @@ impl Renderer {
             let clock = (view.tick % 72_000) as f32 * TICK_SECONDS + self.time_offset_s;
             held::frame(view, &self.living.figures, self.figure_look, self.min_figure_px, clock, self.hold_poses)
         };
-        let (bones, shadows) = figures::bones(view, &drawn, &self.grade, &frame.surface_light, frame.mean_light, frame.fill, &frame.fires, dusk, &cover, self.min_figure_px, self.figure_look, &self.figure_radii);
+        // Where no dense cell lies under a figure (a world drawn as blocks,
+        // as the game's is), the light of the kept block it stands on.
+        let far_now = self.far();
+        let grounds = self.block_groups.as_ref().map(|g| &g.ground);
+        let under = |p: [f32; 3]| grounds.and_then(|g| figures::Ground::under(g.values(), p, &far_now));
+        let (bones, shadows) = figures::bones(view, &drawn, &self.grade, &frame.surface_light, frame.mean_light, frame.fill, &frame.fires, dusk, &cover, self.min_figure_px, self.figure_look, &self.figure_radii, &under);
         self.stats.figures = self.living.figures.len();
         self.stats.bones = bones.len();
         #[cfg(not(target_arch = "wasm32"))]
@@ -2395,6 +2400,8 @@ struct BlockGroups {
     extent: std::collections::BTreeMap<u32, (i32, i32)>,
     /// Each group's blocks as cover over the figures, set with it.
     cover: std::collections::BTreeMap<u32, figures::Cover>,
+    /// Each group's blocks' tops, as the ground figures stand on (lit).
+    ground: std::collections::BTreeMap<u32, figures::Ground>,
     /// The far blocks lit by shares, for the exposure's sample.
     far: far_sample::FarSample,
 }

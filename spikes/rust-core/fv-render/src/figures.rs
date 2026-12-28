@@ -14,7 +14,7 @@
 //! [`fv_draw::standin::pose`]. View only: nothing flows back.
 
 use bytemuck::{Pod, Zeroable};
-use fv_core::view::{Block, View, AIR, POROUS, SOLID};
+use fv_core::view::{Block, View, AIR, FACE_Z, POROUS, SOLID};
 use fv_draw::{Figure, Mark, Part, Plan};
 
 /// One bone as the GPU sees it (see `figures.wgsl`, `Bone`).
@@ -344,7 +344,12 @@ const LOW_BAND: f32 = 2.0 * K;
 /// Where it stands is every joint within [`LOW_BAND`] of the lowest, each
 /// column round them counted once: so one lying down, whose lowest joint
 /// swaps from frame to frame among near-equal ones, takes steady light.
-fn light_near(view: &View, surface: &[(usize, [f32; 3])], f: &Figure, joints: &[[f32; 3]], mean: [f32; 3]) -> [f32; 3] {
+fn light_near(view: &View, surface: &[(usize, [f32; 3])], f: &Figure, joints: &[[f32; 3]], mean: [f32; 3]) -> [f32; 3] { light_near_or(view, surface, f, joints, mean, &|_| None) }
+
+/// [`light_near`], with `under` for when no dense cell is found under the
+/// feet: the light of the ground they stand on from elsewhere (the coarse
+/// blocks', [`Ground`]), given the lowest joint's place; else `mean`.
+fn light_near_or(view: &View, surface: &[(usize, [f32; 3])], f: &Figure, joints: &[[f32; 3]], mean: [f32; 3], under: &dyn Fn([f32; 3]) -> Option<[f32; 3]>) -> [f32; 3] {
     let (nx, ny, nz) = (view.nx as i32, view.ny as i32, view.nz as i32);
     // The lowest joints: the feet, or the body of a bird. A swimmer's legs
     // hang down in the water: from where it floats instead (a fish's
@@ -400,7 +405,52 @@ fn light_near(view: &View, surface: &[(usize, [f32; 3])], f: &Figure, joints: &[
             }
         }
     }
-    if n == 0.0 { mean } else { sum.map(|v| v / n) }
+    if n > 0.0 { return sum.map(|v| v / n) }
+    // (A swimmer from where it floats, as above.)
+    under([f.at[0], f.at[1], if low == f32::MAX || swims { f.at[2] } else { low }]).unwrap_or(mean)
+}
+
+/// The tops of coarse blocks, as ground a figure stands on (a world drawn
+/// all as blocks, as the game's is, has no dense cells under the figures):
+/// for each group, the columns it covers and its blocks' tops, each with its
+/// own light or its light as shares of the sky (lit each frame).
+#[derive(Clone, Debug, Default)]
+pub(crate) struct Ground { lo: [i32; 2], hi: [i32; 2], tops: Vec<([i32; 3], u8, Lit)> }
+
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum Lit { Own([f32; 3]), Shares(fv_draw::far_light::Shares) }
+
+impl Ground {
+    pub(crate) fn new(blocks: &[Block], far: &[fv_draw::far_light::Shares]) -> Ground {
+        let mut g = Ground { lo: [i32::MAX; 2], hi: [i32::MIN; 2], tops: Vec::new() };
+        // (Only blocks with an open top: one with another on it is no
+        // ground to stand on.)
+        for (i, b) in blocks.iter().enumerate() {
+            if b.cell.kind == AIR || b.faces & FACE_Z == 0 { continue }
+            for k in 0..2 { g.lo[k] = g.lo[k].min(b.at[k]); g.hi[k] = g.hi[k].max(b.at[k] + b.size as i32) }
+            g.tops.push((b.at, b.size, far.get(i).map_or(Lit::Own(b.cell.light), |s| Lit::Shares(*s))));
+        }
+        g
+    }
+
+    /// The highest top among `grounds` in the column of `p` (world cells)
+    /// whose block starts at or below `p` (feet on it, or sunk into a
+    /// coarse block whose top stands above the fine ground they're on),
+    /// and its light (`far` lights the shares).
+    pub(crate) fn under<'a>(grounds: impl Iterator<Item = &'a Ground>, p: [f32; 3], far: &fv_draw::far_light::FarLight) -> Option<[f32; 3]> {
+        let (x, y, z) = (p[0].floor() as i32, p[1].floor() as i32, p[2].floor() as i32);
+        let mut best: Option<(i32, Lit)> = None;
+        for g in grounds {
+            if x < g.lo[0] || y < g.lo[1] || x >= g.hi[0] || y >= g.hi[1] { continue }
+            for &(at, size, lit) in &g.tops {
+                let s = size as i32;
+                let top = at[2] + s;
+                if x < at[0] || y < at[1] || x >= at[0] + s || y >= at[1] + s || at[2] > z { continue }
+                if best.is_none_or(|b| top > b.0) { best = Some((top, lit)) }
+            }
+        }
+        best.map(|(_, lit)| match lit { Lit::Own(l) => l, Lit::Shares(s) => far.lit_q(&s) })
+    }
 }
 
 /// How much light a cell of leaves or grass overhead lets by, for
@@ -421,6 +471,10 @@ impl Cover {
         }
         c
     }
+
+    /// The box its blocks fill, lowest and highest corners (world cells),
+    /// or none for no blocks.
+    pub(crate) fn bounds(&self) -> Option<([i32; 3], [i32; 3])> { (!self.blocks.is_empty()).then_some((self.lo, self.hi)) }
 
     /// The blocks of `covers` that reach into the columns `lo` … `hi`
     /// (world cells, x and y): one list a frame for the figures in view,
@@ -1127,7 +1181,7 @@ pub(crate) const PX_PER_CELL: f32 = 2.83;
 /// bird in flight). Figures smaller than `min_px` native pixels are drawn
 /// scaled up about their `at` to that size. Returns the bones and how many
 /// shadows lead them.
-pub(crate) fn bones(view: &View, figures: &[crate::held::Drawn], grade: &super::Grade, surface: &[(usize, [f32; 3])], mean_light: [f32; 3], fill: [f32; 3], fires: &[([f32; 3], [f32; 3])], dusk: f32, cover: &[&Cover], min_px: f32, look: FigureLook, radii_by_id: &std::collections::HashMap<u64, Vec<(f32, f32)>>) -> (Vec<Bone>, usize) {
+pub(crate) fn bones(view: &View, figures: &[crate::held::Drawn], grade: &super::Grade, surface: &[(usize, [f32; 3])], mean_light: [f32; 3], fill: [f32; 3], fires: &[([f32; 3], [f32; 3])], dusk: f32, cover: &[&Cover], min_px: f32, look: FigureLook, radii_by_id: &std::collections::HashMap<u64, Vec<(f32, f32)>>, under: &dyn Fn([f32; 3]) -> Option<[f32; 3]>) -> (Vec<Bone>, usize) {
     let look_flags = look.flags();
     // In the art-pixel looks a body under 4 art pixels across is a speck (a
     // great tit is about 5 px at true size): such figures are drawn scaled
@@ -1156,7 +1210,7 @@ pub(crate) fn bones(view: &View, figures: &[crate::held::Drawn], grade: &super::
         let joints: &[[f32; 3]] = if k > 1.0 { scaled = joints.iter().map(|p| std::array::from_fn(|i| f.at[i] + (p[i] - f.at[i]) * k)).collect(); &scaled } else { joints };
         if !joints.iter().all(sane) { continue }
         let size = base * k;
-        let near = light_near(view, surface, f, joints, mean_light);
+        let near = light_near_or(view, surface, f, joints, mean_light, under);
         // How much open sky it sees: for the night fill (as the ground under
         // open sky gets it, none under a roof) and the low sky's glow.
         let open = if fill != [0.0; 3] || dusk > 0.0 { sky_open(view, cover, joints, f.at) } else { 0.0 };

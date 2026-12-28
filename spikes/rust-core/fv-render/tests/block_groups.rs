@@ -137,3 +137,66 @@ fn groups_beyond_a_box_draw_what_the_list_draws() {
         assert_eq!(differ, 0, "frame {k}: {differ} pixels differ");
     }
 }
+
+/// A person on ground kept as block groups, with no dense cells under them
+/// (as the game draws its whole valley: WO28, 28 Dec, the villager drawn
+/// pure black by moonlight and at dusk), takes the light of the block they
+/// stand on, as they would from the same ground drawn as cells: not black.
+#[test]
+fn a_person_on_kept_blocks_is_lit_by_the_ground_they_stand_on() {
+    let (base, blocks) = blocky();
+    // A slab of soil 24 × 24 cells, its top at z 4, under the moon's light
+    // (as the sim gives a moonlit top, W/m² by band).
+    let soil = blocks.iter().find(|b| b.cell.substance == fv_core::substance::SOIL).expect("soil").cell;
+    let light = [0.004, 0.005, 0.007];
+    let (n, nz) = (24usize, 12usize);
+    let slab: Vec<Block> = (0..n * n).flat_map(|i| (0..4).map(move |z| (i, z))).map(|(i, z)| Block { at: [(i % n) as i32, (i / n) as i32, z], size: 1, faces: if z == 3 { FACE_X | FACE_Y | FACE_Z } else { FACE_X | FACE_Y }, cell: ViewCell { light, ..soil }, tint: [1.0; 3] }).collect();
+    let empty = View { nx: n, ny: n, nz, cells: vec![ViewCell { kind: AIR, ..ViewCell::default() }; n * n * nz], at: [0; 3], blocks: Vec::new(), blocks_version: 0, ..clone(&base) };
+    let mut dense = clone(&empty);
+    for b in &slab { dense.cells[(b.at[2] as usize * n + b.at[1] as usize) * n + b.at[0] as usize] = b.cell }
+    let k = 100.0 / fv_core::substance::CELL_MM as f32;
+    let living = || fv_draw::Living { figures: vec![fv_draw::standin::stand(1, [12.5 / k, 12.5 / k, 4.0 / k], 0.0, 0.0, fv_draw::standin::person_colours(4)).scaled(k)], ..Default::default() };
+    let cam = Camera { centre: [12, 12, 4], scale: 2 };
+    let figure_luma = |r: &mut Renderer, v: &View, name: &str| {
+        r.set_sky(&Sky::moon());
+        r.exposure.fixed = Some(0.01);
+        let bare = r.render(v, &cam);
+        r.set_living(living());
+        let px = r.render(v, &cam);
+        if let Ok(d) = std::env::var("FV_DUMP") { std::fs::write(format!("{d}/{name}.rgba"), &px).unwrap() }
+        let lit: Vec<f64> = bare.chunks(4).zip(px.chunks(4)).filter(|(a, b)| a != b).map(|(_, b)| 0.2126 * b[0] as f64 + 0.7152 * b[1] as f64 + 0.0722 * b[2] as f64).collect();
+        assert!(lit.len() > 20, "the person shows: {} pixels", lit.len());
+        lit.iter().sum::<f64>() / lit.len() as f64
+    };
+    let on_cells = figure_luma(&mut Renderer::new_headless(160, 120).expect("a GPU adapter"), &dense, "cells");
+    let mut kept = Renderer::new_headless(160, 120).expect("a GPU adapter");
+    for (g, chunk) in slab.chunks(48).enumerate() { kept.set_block_group(g as u32, chunk.to_vec()) }
+    let on_blocks = figure_luma(&mut kept, &empty, "kept");
+    // The game's far land: 40 cm blocks (four cells a side), lit by their
+    // shares of the moon and sky; the person's feet on the fine ground two
+    // cells under the coarse block's top, sunk into it as drawn.
+    let coarse: Vec<Block> = (0..36).map(|i| Block { at: [(i % 6) * 4, (i / 6) * 4, 4], size: 4, faces: FACE_X | FACE_Y | FACE_Z, cell: soil, tint: [1.0; 3] }).collect();
+    let shares: Vec<fv_draw::far_light::Shares> = (0..36).map(|i| fv_draw::far_light::Shares::new(0, 255, 255, fv_draw::far_light::PZ | fv_draw::far_light::PX | fv_draw::far_light::PY, i)).collect();
+    let mut far = Renderer::new_headless(160, 120).expect("a GPU adapter");
+    far.set_block_group_far(0, coarse, shares);
+    let at_z = |z: f32| fv_draw::Living { figures: vec![fv_draw::standin::stand(1, [12.5 / k, 13.5 / k, z / k], 0.0, 0.0, fv_draw::standin::person_colours(4)).scaled(k)], ..Default::default() };
+    far.set_sky(&Sky::moon());
+    far.exposure.fixed = Some(0.01);
+    let bare = far.render(&empty, &cam);
+    let mut luma = |living: fv_draw::Living| {
+        far.set_living(living);
+        let px = far.render(&empty, &cam);
+        // (Only the person's own pixels: those above the block's top row.)
+        let lit: Vec<f64> = bare.chunks(4).zip(px.chunks(4)).filter(|(a, b)| a != b).map(|(_, b)| 0.2126 * b[0] as f64 + 0.7152 * b[1] as f64 + 0.0722 * b[2] as f64).collect();
+        (lit.iter().sum::<f64>() / lit.len().max(1) as f64, lit.len())
+    };
+    let (on_top, _) = luma(at_z(8.0));
+    let (on_coarse, n) = luma(at_z(6.0));
+    let lit = vec![0; n];
+    eprintln!("the person's mean brightness by moonlight: on cells {on_cells:.1}, on kept blocks {on_blocks:.1}; on a 40 cm block lit by shares {on_top:.1}, sunk two cells into it {on_coarse:.1}");
+    assert!(on_cells > 15.0, "seen by moonlight on cells: {on_cells:.1}");
+    assert!(on_blocks > 0.7 * on_cells && on_blocks < 1.3 * on_cells, "lit by the ground they stand on, as on cells: {on_blocks:.1} against {on_cells:.1}");
+    // (Drawn black, as before the fix, a person here measures under 5.)
+    assert!(on_top > 10.0, "seen by moonlight on a 40 cm block: {on_top:.1}");
+    assert!(lit.len() > 20 && on_coarse > 0.7 * on_top, "lit by the 40 cm block they stand in, as on its top: {on_coarse:.1} against {on_top:.1}");
+}
