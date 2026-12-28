@@ -298,6 +298,14 @@ const GROWN_THIN: i32 = 1 << 29;
 /// 12–15; patterns take bits 8–11): there the sim's firelight keeps its
 /// warmth to an eye adapted to the night (light.wgsl `shown`).
 const FIRE_NEAR_SHIFT: i32 = 12;
+
+/// The share of the picture a fire's pool fills from which the eye keys on
+/// it wholly (`choose_exposure`): a campfire's pool seen across a few
+/// metres of ground round it.
+const POOL_KEYS: f32 = 0.03;
+
+/// 0 … 1 eased (smoothstep), clamped.
+fn smooth01(t: f32) -> f32 { let t = t.clamp(0.0, 1.0); t * t * (3.0 - 2.0 * t) }
 /// Loose, natural ground whose one-cell steps are drawn soft: soil, turf,
 /// leaf litter. Rock, wood and anything built keep hard edges.
 fn natural(substance: u8) -> bool {
@@ -515,7 +523,7 @@ struct Frame {
     /// By night, the light on visible tops well within a fire's reach
     /// (its pool), for an eye that adapts to the fire whatever else is in
     /// view.
-    fire_light: Vec<f32>,
+    fire_light: Vec<(f32, [i32; 3])>,
     /// Their median, worked out once with the frame.
     seen_middle: Option<f32>,
     /// The night fill on a top under open sky (summed bands, W/m²).
@@ -568,6 +576,12 @@ pub struct Stats {
     /// How far the eye's adjustments to a fire in view have come on (0 …
     /// 1): eased as one comes into view and leaves it.
     pub fire_eye: f32,
+    /// How much of the picture a fire's pool fills (its tops well within
+    /// reach, as drawn), and so how far the eye keys on it (0 … 1).
+    pub fire_pool: f32,
+    /// The pool's weight this frame before easing: how much of the picture
+    /// it fills now.
+    pub fire_pool_now: f32,
     /// The least light (W/m², summed bands) a top under open sky is drawn
     /// with by night when adapted (0: none, as on a moonless night).
     pub night_fill: f32,
@@ -615,6 +629,10 @@ pub struct Renderer {
     /// exposure), while one is: what its adjustments to the fire never
     /// show the land beyond the fire brighter than (`look::adapted_curve`).
     current_plain: Option<f32>,
+    /// How far the eye keys on a fire's pool this frame (`Stats::fire_pool`).
+    fire_pool: f32,
+    /// What `fire_pool` eases toward this frame.
+    fire_pool_now: f32,
     /// How far the eye's adjustments to a fire have come on (0 … 1).
     adapt_w: f32,
     /// How much dimmer than by day the eye shows its key, for the sky
@@ -853,7 +871,7 @@ impl Renderer {
         Renderer {
             device, queue, width, height, out_format, globals, sprite_group, composite_layout,
             block_pipe, tuft_pipe, twig_pipe, smoke_pipe, flame_pipe, composite_pipe, bloom_across_pipe, bloom_down_pipe,
-            native: None, instances: None, block_cache: None, block_groups: None, world_box: None, target: None, current_exposure: None, current_day: 1.0, current_middle: None, current_plain: None, adapt_w: 0.0, eye_dim: 1.0, held_cover: None, last_tick: 0,
+            native: None, instances: None, block_cache: None, block_groups: None, world_box: None, target: None, current_exposure: None, current_day: 1.0, current_middle: None, current_plain: None, fire_pool: 0.0, fire_pool_now: 0.0, adapt_w: 0.0, eye_dim: 1.0, held_cover: None, last_tick: 0,
             exposure: Exposure::default(), grade: Grade::default(), light_curve: 0.6, sky_light_w_m2: None, stats: Stats::default(), living: fv_draw::Living::default(), time_offset_s: 0.0, figures, min_figure_px: 3.0, figure_look: FigureLook::default(), figure_radii: Default::default(), hold_poses: false, frame_key: None, frame_cache: None, uploaded: None,
             sky: Sky::afternoon(), far_blend: [0.0; 2], sky_pipe,
         }
@@ -1177,14 +1195,35 @@ impl Renderer {
             Some(g) => g.chunks.values().filter(|c| c.solid + c.tufts > 0).map(|c| (c.buf.clone(), c.solid, c.tufts)).collect(),
             None => if view.blocks_version != 0 { self.block_cache.iter().map(|c| (c.buf.clone(), c.solid, c.tufts)).collect() } else { Vec::new() },
         };
-        let (exposure, day, middle, plain) = self.choose_exposure(&frame, view.tick, groups || view.blocks_version != 0);
+        // How much of the picture the fire's pool fills: a top cell shows as
+        // a diamond of 4 sprite pixels (world (x, y) at 2(x − y), x + y),
+        // each `scale` screen pixels a side.
+        // Only the pool's tops on screen count (the sprite's place, as
+        // below), and their light is what the eye keys on.
+        let pool_seen: Vec<f32> = {
+            let n = [self.width.div_ceil(scale) as i32, self.height.div_ceil(scale) as i32];
+            let [cx, cy, cz] = camera.centre;
+            let o = [n[0] / 2 - 2 * (cx - cy) - 2, n[1] / 2 - (cx + cy - 2 * cz) - 2];
+            frame.fire_light.iter().filter(|(_, c)| { let (sx, sy) = (2 * (c[0] - c[1]) + o[0], c[0] + c[1] - 2 * c[2] + o[1]); sx > -4 && sy > -4 && sx < n[0] && sy < n[1] }).map(|(l, _)| *l).collect()
+        };
+        // (Each column once: grass counts its tufts and the soil under them.)
+        let columns = { let mut c: Vec<[i32; 2]> = frame.fire_light.iter().map(|(_, c)| [c[0], c[1]]).collect(); c.sort_unstable(); c.dedup(); c };
+        let columns_seen = {
+            let n = [self.width.div_ceil(scale) as i32, self.height.div_ceil(scale) as i32];
+            let [cx, cy, cz] = camera.centre;
+            let o = [n[0] / 2 - 2 * (cx - cy) - 2, n[1] / 2 - (cx + cy - 2 * cz) - 2];
+            let z_of: std::collections::HashMap<[i32; 2], i32> = frame.fire_light.iter().map(|(_, c)| ([c[0], c[1]], c[2])).collect();
+            columns.iter().filter(|c| { let z = z_of[*c]; let (sx, sy) = (2 * (c[0] - c[1]) + o[0], c[0] + c[1] - 2 * z + o[1]); sx > -4 && sy > -4 && sx < n[0] && sy < n[1] }).count()
+        };
+        let pool_share = columns_seen as f32 * 4.0 * (scale * scale) as f32 / (self.width * self.height).max(1) as f32;
+        let (exposure, day, middle, plain) = self.choose_exposure(&frame, view.tick, groups || view.blocks_version != 0, &pool_seen, pool_share);
         if let Some(c) = look::cloudiness(&self.sky, look::sun_elevation(&self.sky)) { self.held_cover = Some(c) }
         let look = look::look_held(&self.sky, camera.centre, frame.floor_z, exposure, self.light_curve, middle, plain, self.eye_dim, self.held_cover);
         let dim_curve = look.dim_curve();
         let kept = chunks.iter().fold((0, 0), |a, c| (a.0 + c.1 as usize, a.1 + c.2 as usize));
         // (Lifted: by a flatter curve, or by adapting below the usual floor.)
         let adapted = self.exposure.adapt && (dim_curve < self.light_curve - 1e-3 || exposure < self.exposure.min_w_m2 * 0.99 || self.eye_dim < 0.99);
-        self.stats = Stats { blocks: frame.blocks.len() + kept.0, tufts: frame.tufts.len() + kept.1, smoke: frame.smoke.len(), flames: frame.flames.len(), twigs: frame.twigs.len(), exposure, kept_sprites, sprite_cpu_us, adapted, dim_curve, fire_eye: self.adapt_w, night_fill: frame.night_fill, low_sky: look.low_sky(), ..Stats::default() };
+        self.stats = Stats { blocks: frame.blocks.len() + kept.0, tufts: frame.tufts.len() + kept.1, smoke: frame.smoke.len(), flames: frame.flames.len(), twigs: frame.twigs.len(), exposure, kept_sprites, sprite_cpu_us, adapted, dim_curve, fire_eye: self.adapt_w, fire_pool: self.fire_pool, fire_pool_now: self.fire_pool_now, night_fill: frame.night_fill, low_sky: look.low_sky(), ..Stats::default() };
 
         let native_size = [self.width.div_ceil(scale), self.height.div_ceil(scale)];
         self.ensure_native(native_size);
@@ -1480,7 +1519,7 @@ impl Renderer {
     /// With night adaptation ([`Exposure::adapt`]), also the light on the
     /// scene's middle surface, eased like the exposure: how it shows is the
     /// light pass's (look.rs).
-    fn choose_exposure(&mut self, frame: &Frame, tick: u64, kept: bool) -> (f32, f32, Option<(f32, f32)>, Option<f32>) {
+    fn choose_exposure(&mut self, frame: &Frame, tick: u64, kept: bool, pool: &[f32], pool_share: f32) -> (f32, f32, Option<(f32, f32)>, Option<f32>) {
         let e = self.exposure;
         // With kept blocks, their (sorted) light counts too: the same
         // percentiles as over all of it, without walking it each frame.
@@ -1497,13 +1536,28 @@ impl Renderer {
             _ => percentile_with(samples, sorted, q),
         };
         let key = pick(&frame.lit_light, lit, far.as_ref().map(|f| &f.lit), e.percentile);
-        // An eye by a fire adapts to its pool, however much of the view
-        // lies beyond it (a wide valley by moonlight would otherwise hold
-        // the exposure at the moon's and every firelit spot at full).
-        // (Its light comes as sparse packets, most cells few: the same
-        // upper quartile as the whole view's key.)
+        // An eye by a fire adapts to its pool, as much as the pool fills
+        // what it sees: wholly once it fills `POOL_KEYS` of the picture,
+        // less as it shrinks to a spark in a moonlit valley (a wide valley
+        // would otherwise hold the exposure at the moon's and every firelit
+        // spot at full; a far fire mustn't darken it all). Eased in log
+        // steps, so it changes smoothly as the camera moves and the fire
+        // grows. (Its light comes as sparse packets, most cells few: the
+        // same upper quartile as the whole view's key.)
         let plain_key = key;
-        let key = if frame.fire_light.is_empty() { key } else { key.max(percentile_with(&frame.fire_light, &[], e.percentile)) };
+        // (Eased as the exposure is: a fire catching fills its pool at
+        // once.)
+        let dt = tick.saturating_sub(self.last_tick).max(1) as f32 * TICK_SECONDS;
+        let k = 1.0 - (-dt / e.adapt_seconds.max(1e-3)).exp();
+        let pool_now = smooth01(pool_share / POOL_KEYS);
+        self.fire_pool_now = pool_now;
+        self.fire_pool += (pool_now - self.fire_pool) * k;
+        if self.fire_pool < 1e-3 { self.fire_pool = 0.0 }
+        let pool_w = self.fire_pool;
+        let key = if pool.is_empty() || key <= 0.0 { key } else {
+            let pool_key = percentile_with(pool, &[], e.percentile);
+            if pool_key > key { key * (pool_key / key).powf(pool_w) } else { key }
+        };
         let middle = pick(&frame.top_light, top, far.as_ref().map(|f| &f.top), 0.5);
         let guess = if key > 0.0 { ((middle / key - 0.05) / 0.25).clamp(0.0, 1.0) } else { 0.0 };
         // A sky of 200 W/m² or more is full day.
@@ -1848,7 +1902,7 @@ impl Renderer {
             let self_lit = c.glow.iter().sum::<f32>() > SELF_LIT_W;
             if !self_lit && lsum > LIT_MIN { f.lit_light.push(lsum) }
             if !self_lit && open[2] { f.top_light.push(lsum) }
-            if adapt && !self_lit && open[2] && lsum > LIT_MIN && fires.as_ref().is_some_and(|ff| ff.weight(y * nx + x) > 0.5) { f.fire_light.push(lsum) }
+            if adapt && !self_lit && open[2] && lsum > LIT_MIN && fires.as_ref().is_some_and(|ff| ff.weight(y * nx + x) > 0.5) { f.fire_light.push((lsum, [x as i32 + at[0], y as i32 + at[1], z as i32 + at[2]])) }
             if adapt && !self_lit && lsum > 0.0 { f.seen_light.push(lsum) }
             if open[2] && c.kind == SOLID { let top = z as i32 + at[2] + 1; f.floor_z = Some(f.floor_z.map_or(top, |b| b.min(top))) }
             let list = if c.kind == POROUS { &mut f.tufts } else { &mut f.blocks };

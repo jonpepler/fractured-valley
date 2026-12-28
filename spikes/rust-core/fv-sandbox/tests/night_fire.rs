@@ -30,11 +30,16 @@ fn lum(p: &[u8]) -> f64 { 0.2126 * p[0] as f64 + 0.7152 * p[1] as f64 + 0.0722 *
 
 /// What a camera saw: the last picture without the fire, the last with it,
 /// and the exposure each frame while the fire took.
-struct Seen { cold: Vec<u8>, lit: Vec<u8>, exposures: Vec<f32> }
+struct Seen { cold: Vec<u8>, lit: Vec<u8>, exposures: Vec<f32>, pools: Vec<f32>, pools_now: Vec<f32> }
+
+/// A camera: its scale, and whether it pans onto the fire while it burns
+/// (from 12 m off, the fire out of view, to over it, in 120 frames).
+#[derive(Clone, Copy)]
+struct Cam { scale: u32, pan: bool }
 
 /// The valley under `sky`, its campfire laid as `dusk_clip` lays it and lit
-/// as the campfire scene lights it, seen by a camera at each of `scales`.
-fn campfire(sky: Sky, scales: &[u32]) -> Vec<Seen> {
+/// as the campfire scene lights it, seen by each of `cams`.
+fn campfire(sky: Sky, cams: &[Cam]) -> Vec<Seen> {
     let mut s = Sandbox::generated(40, 7).unwrap();
     s.set_film(true);
     let size = s.size();
@@ -62,7 +67,7 @@ fn campfire(sky: Sky, scales: &[u32]) -> Vec<Seen> {
     let mut t = 0;
     while pending(&s) > 0 && t < 200 { s.step(1); t += 1 }
     let mut blocks = Blocks::default();
-    let mut rs: Vec<fv_render::Renderer> = scales.iter().map(|_| fv_render::Renderer::new_headless(W, H).expect("a GPU adapter")).collect();
+    let mut rs: Vec<fv_render::Renderer> = cams.iter().map(|_| fv_render::Renderer::new_headless(W, H).expect("a GPU adapter")).collect();
     let take = |s: &mut Sandbox, blocks: &mut Blocks, rs: &mut [fv_render::Renderer]| {
         let f = decode_frame(&s.view()).unwrap();
         if let Some(p) = f.patch { blocks.apply(f.bricks, p) }
@@ -76,7 +81,7 @@ fn campfire(sky: Sky, scales: &[u32]) -> Vec<Seen> {
         (f.view, f.world)
     };
     while s.unsummarised() + s.shadows_left() > 0 { take(&mut s, &mut blocks, &mut rs); s.fill(1e9) }
-    let mut seen: Vec<Seen> = scales.iter().map(|_| Seen { cold: Vec::new(), lit: Vec::new(), exposures: Vec::new() }).collect();
+    let mut seen: Vec<Seen> = cams.iter().map(|_| Seen { cold: Vec::new(), lit: Vec::new(), exposures: Vec::new(), pools: Vec::new(), pools_now: Vec::new() }).collect();
     // 40 frames for the eye to settle on the cold camp; then the fire lit
     // (250 J into each torch cell a tick for 200 ticks) and 40 frames more.
     for k in 0..280u32 {
@@ -93,9 +98,11 @@ fn campfire(sky: Sky, scales: &[u32]) -> Vec<Seen> {
                 if let Some(sk) = l.sky { r.set_sky(&sk) }
             } else { r.set_sky(&s.sim().sky) }
             r.set_world_box(Some([world[0] as i32, world[1] as i32]));
-            let px = r.render(&v, &fv_render::Camera { centre: [fx + 2, fy + 2, gz], scale: scales[j] });
+            // (A pan starts 12 m east and comes over the fire by frame 220.)
+            let off = if cams[j].pan { (240 * (220 - k.clamp(100, 220)) as i32 / 120) * 50 / fv_core::substance::CELL_MM as i32 } else { 0 };
+            let px = r.render(&v, &fv_render::Camera { centre: [fx + 2 + off, fy + 2 - off, gz], scale: cams[j].scale });
             if k == 39 { seen[j].cold = px.clone() }
-            if k >= 40 { seen[j].exposures.push(r.stats.exposure) }
+            if k >= 40 { seen[j].exposures.push(r.stats.exposure); seen[j].pools.push(r.stats.fire_pool); seen[j].pools_now.push(r.stats.fire_pool_now) }
             if k == 279 { seen[j].lit = px }
         }
     }
@@ -138,10 +145,29 @@ fn a_campfire_at_night_lights_its_pool_and_leaves_the_land_round_it_dark() {
     let moon = Sky::moon();
     let stars = twilight::clear_sky(-18.0, [0, 0, 65_536]);
     // Close: the fire fills much of the view. Wide: small in the valley.
-    let scales = [4, 1];
-    let by_moon = campfire(moon, &scales);
-    let by_stars = campfire(stars, &scales);
-    for (j, &scale) in scales.iter().enumerate() {
+    let cams = [Cam { scale: 4, pan: false }, Cam { scale: 1, pan: false }, Cam { scale: 2, pan: true }];
+    let by_moon = campfire(moon, &cams);
+    let by_stars = campfire(stars, &cams);
+    // Panning onto the fire as it burns: the eye takes it in by how much
+    // of the view its pool fills, smoothly, from none while out of view.
+    for (what, seen) in [("moon", &by_moon[2]), ("stars", &by_stars[2])] {
+        let jump = seen.exposures.windows(2).map(|w| (w[1] / w[0]).max(w[0] / w[1])).fold(1.0f32, f32::max);
+        // (Before easing: as the camera moves, the pool's share grows
+        // with what comes into view, a column or two a frame.)
+        let step = seen.pools_now[70..].windows(2).map(|w| (w[1] - w[0]).abs()).fold(0.0f32, f32::max);
+        eprintln!("{what}, panning: keyed on the pool {:?} (every 20th frame); largest step {step:.3}, exposure jump {jump:.2}", seen.pools.iter().step_by(20).map(|p| (p * 100.0).round() / 100.0).collect::<Vec<_>>());
+        assert!(seen.pools[50] < 0.05, "{what}: a fire out of view keys nothing: {:.2}", seen.pools[50]);
+        assert!(*seen.pools.last().unwrap() > 0.5, "{what}: one in the middle of the view keys most: {:.2}", seen.pools.last().unwrap());
+        // (The camera moves 2 m a second: the pool comes into view over a
+        // few frames, never all at once.)
+        let rise = seen.pools_now.iter().filter(|&&p| p > 0.02 && p < 0.98).count();
+        // (Eased, the weight then moves at most a twentieth a frame: the
+        // exposure's own time.) A switch on whether a fire is in view
+        // would go from none to all in a frame.
+        assert!(rise >= 3, "{what}: the pool's weight follows the camera, not all at once: {rise} frames between none and all (largest step {step:.3})");
+    }
+    let mut darkening = Vec::new();
+    for (j, &Cam { scale, .. }) in cams[..2].iter().enumerate() {
         for (what, seen) in [("moon", &by_moon[j]), ("stars", &by_stars[j])] {
             // Land the fire doesn't light: neither in its pool nor its
             // flames, and seen before it was lit (not the black past the
@@ -153,6 +179,8 @@ fn a_campfire_at_night_lights_its_pool_and_leaves_the_land_round_it_dark() {
             let rings = falloff(&seen.lit, 3.0 * scale as f64);
             eprintln!("{what}, scale {scale}: land {cold:.1} cold, {lit:.1} with the fire ({} px); pool {} px, rings {:?}", land.len(), warm.len(), rings.iter().map(|v| v.round()).collect::<Vec<_>>());
             assert!(land.len() > 2000, "{what}, scale {scale}: land beyond the fire in view ({} px)", land.len());
+            if what == "moon" { darkening.push(lit / cold) }
+            eprintln!("{what}, scale {scale}: keyed on the pool {:.2}", seen.pools.last().unwrap());
             assert!(lit <= cold * 1.03 + 0.5, "{what}, scale {scale}: a fire never makes the land it doesn't light brighter: {lit:.1} against {cold:.1}");
             // Falloff: past the flames (the brightest ring), the pool dims
             // ring by ring (each no brighter than the last but a little)
@@ -180,4 +208,7 @@ fn a_campfire_at_night_lights_its_pool_and_leaves_the_land_round_it_dark() {
         let (lm, ls) = (land_mean(&by_moon[j]), land_mean(&by_stars[j]));
         assert!(ls < lm, "scale {scale}: by starlight the land round the fire is darker: {ls:.1} against {lm:.1}");
     }
+    // The fire small in a wide view darkens the moonlit land no more than
+    // one filling it.
+    assert!(darkening[1] >= darkening[0] - 0.02, "wide, the land darkens less than close up: {:.2} against {:.2} of its light", darkening[1], darkening[0]);
 }
