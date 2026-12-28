@@ -61,3 +61,4 @@ a_stone_gets_its_motion_from_its_fall	native-only	(matches no soak failure)	WO24
 sunlight_in_still_air_wakes_no_meadow	native-only	(matches no soak failure)	WO25, with the engine (bug 85, second half: packets of sunlight heat a wisp of grass in jumps; waits for the lead's bug 71 cure)	(in the test)	85	2026-12-27
 a_toppled_slab_lies_still	native-only	(matches no soak failure)	engine, by 24 January (bug 90: Rapier holds a big flat thing up by a point that hovers over the ground, so it sinks and is raised again)	(in the test)	90	2026-12-27
 a_table_with_a_leg_past_the_side_is_not_tipped	native-only	(matches no soak failure)	engine, by 24 January (bug 92: the rule for what holds a piece doesn't see the ground past the world's side)	(in the test)	92	2026-12-28
+a_wall_landing_on_a_slab_does_not_stall	native-only	(matches no soak failure)	WO27 (bug 91: the exact balance check of a big piece resting on another)	(in the test)	91	2026-12-28

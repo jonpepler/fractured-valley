@@ -1911,3 +1911,12 @@ fn a_table_with_a_leg_past_the_side_is_not_tipped() {
     let (awake, tips) = rests(0.3);
     assert!(awake < 60 && tips == 0, "one leg past the side: awake till tick {awake}, tipped {tips} times");
 }
+
+/// Bug 91 (WO27's scene): a wooden wall falls onto a wooden slab in a pit, and
+/// for a few ticks as it lands each takes 20 to 30 s of CPU time, most of it the
+/// exact check of whether a resting piece balances. Cut short before the air in
+/// the pit drifts (tick 31).
+#[test]
+fn a_wall_landing_on_a_slab_does_not_stall() {
+    play("scene valley 8 377889\nput lo18 lo18 -10 14x14x6 solid:1 15\nput lo18 lo18 -4 14x14x20 air 15\nput lo18 lo18 16 14x14x20 air 15\nput lo18 lo32 -10 14x14x6 solid:1 15\nput lo18 lo32 -4 14x14x20 air 15\nput lo18 lo32 16 14x14x20 air 15\nput lo32 lo18 -10 14x14x6 solid:1 15\nput lo32 lo18 -4 14x14x20 air 15\nput lo32 lo18 16 14x14x20 air 15\nput lo32 lo32 -10 14x14x6 solid:1 15\nput lo32 lo32 -4 14x14x20 air 15\nput lo32 lo32 16 14x14x20 air 15\nstep 5\nput lo20 lo20 -3 24x24x2 solid:5 15\nput lo22 lo30 0 20x2x20 solid:5 15\nstep 16\n");
+}

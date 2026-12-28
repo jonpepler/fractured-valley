@@ -24,12 +24,13 @@ pub mod bounds {
     /// −100 °C: below the coldest air ever measured on Earth (−89.2 °C,
     /// Vostok, 1983); nothing in the valley refrigerates.
     pub const T_MIN_MK: i64 = 173_150;
-    /// One tick may take a minute of CPU time, no more. A check that the game
-    /// doesn't freeze, not a measure of speed: ticks are due every 50 ms. (Host p2
-    /// seed 5004468, 25 Dec: one tick of over six minutes after one cell was dug out.)
+    /// One tick may take 10 s of CPU time, no more (lead, 27 Dec: from the landing
+    /// that fixes bug 79). A check that the game doesn't freeze, not a measure of
+    /// speed: ticks are due every 50 ms. The dearest of 1,956 scenes took 3.0 s; a
+    /// big piece lying flat on another can still take 30 s, which is bug 91.
     /// The time of all the process's threads together. The soak decides on its
     /// pass with one thread, so it means the same on every host.
-    pub const TICK_CPU_MS: u64 = 60_000;
+    pub const TICK_CPU_MS: u64 = 10_000;
     /// A tick over this is no failure, but the soak says so: a slide shows long
     /// before it is a freeze (lead, 27 Dec; the dearest of 271 scenes was 2.4 s).
     pub const TICK_SLOW_MS: u64 = 3_000;
