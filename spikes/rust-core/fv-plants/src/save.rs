@@ -10,10 +10,10 @@
 //!
 //! Loaded, a run goes on to the bit as the saved one would have.
 //!
-//! ## Layout (version 6, the byte 'F': 'A' had no sunlight in a constant climate, 'B' the light of one day for a week, 'C' steps of several days, 'D' no ten-day mean, 'E' no litter)
+//! ## Layout (version 7, the byte 'G': 'A' had no sunlight in a constant climate, 'B' the light of one day for a week, 'C' steps of several days, 'D' no ten-day mean, 'E' no litter, 'F' no evaporation)
 //!
 //! ```text
-//! "FVPF"                     magic: "FVP" + the version byte
+//! "FVPG"                     magic: "FVP" + the version byte
 //! the numbers of `Flora`     in declaration order
 //! the climate                u8 kind, then its numbers or its name
 //! u32 n, then n × column     u16 x, y, top; u8 soil; par_j, live, roots, litter packed
@@ -40,7 +40,7 @@ use fv_core::rng::Hasher;
 use fv_core::sim::Sim;
 
 /// The format's magic: "FVP" and the version.
-pub const MAGIC: &[u8; 4] = b"FVPF";
+pub const MAGIC: &[u8; 4] = b"FVPG";
 
 /// More days than any flora has lived (27,000 years).
 const MOST_DAYS: u64 = 10_000_000;
@@ -95,7 +95,7 @@ pub fn encode_as(flora: &Flora, v: u8) -> Result<Vec<u8>, String> {
     w.u8(match light_method { Method::PlanA => 0, Method::Replay(Scatter::Exact) => 1, Method::Replay(Scatter::PerPart) => 2, Method::Replay(Scatter::OnePart) => 3 });
     match climate {
         Climate::Temperate => w.u8(0),
-        Climate::Constant(Day { air_mc, rain_um, global_j, ten_day_mc }) => { w.u8(1); for v in [air_mc, rain_um, global_j] { w.i64(*v) } if v >= b'E' { w.i64(*ten_day_mc) } }
+        Climate::Constant(Day { air_mc, rain_um, global_j, reference_um, ten_day_mc }) => { w.u8(1); for v in [air_mc, rain_um, global_j] { w.i64(*v) } if v >= b'E' { w.i64(*ten_day_mc) } if v >= b'G' { w.i64(*reference_um) } }
         Climate::Planet(PlanetSite { name, source: _, lat_udeg, lon_udeg }) => {
             let name = name.ok_or("fv-plants save: this climate has no name, so a load couldn't find it again")?;
             if named(name).is_none() { return Err(format!("fv-plants save: no climate is known as {name:?}")) }
@@ -125,7 +125,7 @@ pub fn decode(bytes: &[u8], sim: &Sim) -> Result<Flora, String> {
     // Older ones still read: 'C' has the days a step took (every step is a
     // day now), and 'B' that and its light as of the day it was measured. A
     // constant climate's last ten days ('E') were as its every day; no
-    // grass had fallen ('F').
+    // grass had fallen ('F'); it evaporated ('G') as under a clear sky.
     let version = bytes[3];
     if !(b'B'..=MAGIC[3]).contains(&version) { return Err(format!("fv-plants save: unknown version {:?} (this build reads 'B' to {:?})", bytes[3] as char, MAGIC[3] as char)) }
     let (nx, ny, nz) = (sim.world.nx, sim.world.ny, sim.world.nz);
@@ -152,7 +152,12 @@ pub fn decode(bytes: &[u8], sim: &Sim) -> Result<Flora, String> {
             let ten_day_mc = if version < b'E' { air_mc } else { r.i64()? };
             // (Within what weather can do: past it, sums made of it could overflow.)
             if !(-100_000..=100_000).contains(&air_mc) || !(-100_000..=100_000).contains(&ten_day_mc) || !(0..=2_000_000).contains(&rain_um) || !(0..=100_000_000).contains(&global_j) { return Err(format!("fv-plants save: a constant climate of {air_mc} and {ten_day_mc} m°C, {rain_um} µm of rain, {global_j} J/m² of sun a day")) }
-            Climate::Constant(Day { air_mc, rain_um, global_j, ten_day_mc })
+            let reference_um = if version >= b'G' { r.i64()? } else {
+                let day = crate::planet::Day { air_mc, min_mc: air_mc, max_mc: air_mc, global_j, rel_humidity_permille: crate::calendar::RH_PERMILLE, ..Default::default() };
+                crate::water::reference_um(&day, global_j * 4 / 3, crate::water::WIND_MM_S)
+            };
+            if !(0..=1_000_000).contains(&reference_um) { return Err(format!("fv-plants save: a constant climate that dries {reference_um} µm a day")) }
+            Climate::Constant(Day { air_mc, rain_um, global_j, reference_um, ten_day_mc })
         }
         _ => {
             let n = r.u8()? as usize;

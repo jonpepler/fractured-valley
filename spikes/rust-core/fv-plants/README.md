@@ -21,7 +21,7 @@ Owner: WO25. The full design, with its sources, is in the store:
 | What | Rule | Basis |
 |---|---|---|
 | Leaf and grass surface | Real blade and leaf thickness and dry density, so a full cell of grass shows 138 m² of surface a m³ and leaves 67.5 | Sources beside the rows in fv-core's `substance.rs` |
-| Most water a day can draw | One limit for grass and trees: Makkink's formula, from the day's sunshine and warmth | de Bruin 1987; FAO-56 |
+| Most water a day can draw | One limit for grass and trees: FAO-56's reference grass, from the day's sunshine, highest and lowest temperature and humidity | Allen et al. 1998, eq. 6 |
 | Grass grows by light | None under 3 °C, full from 8 °C, by the last ten days' warmth. 3.0 g per MJ of light taken in, less on bright days | LINGRA, northern grassland: Bouman et al. 1996 |
 | Roots send up shoots | While there is under 40 g/m² of live grass | [U] Fitted to Beacon Hill, 1972 |
 | Straw falls | 0.5 % a day in the cold, 3 % from 10 °C | CENTURY for the cold; [U] the warm rate is fitted |
@@ -30,7 +30,7 @@ Owner: WO25. The full design, with its sources, is in the store:
 | How dry a tree can suck the soil | To the pull at which its stem xylem has lost half its flow: 2.8 MPa for oak, 2.0 for birch and hazel | Zhang et al. 2018. Spruce is [U], taken as oak's |
 | Stomata close | In proportion, from a water level set by the same pull. For oak that is 40 % of the water between wilting and field capacity | Granier et al. 1999; Bréda et al. 2006. Scaling it to other species is ours [U] |
 | Most leaf a stem can feed | 0.068 g × the square of its diameter at the foot, mm. Spruce has no limit | 180 silver birches up to 15 years old: *Plants* 2023, 12:1607. [U] for oak and hazel |
-| Birch suffers more than oak in a drought like 1976 | It loses 19 % of its stem's growth in width on thin soil, oak 5 % (each tree against itself without the drought). Nothing is set to make this happen: it comes from growth rate, leaf share, leaf-out date and the measured pull each one's stem can stand | Forestry Commission, *Annual Report 1976–77* |
+| Birch suffers more than oak in a drought like 1976 | It loses 18 % of its stem's growth in width on thin soil, oak 3 % (each tree against itself without the drought). Nothing is set to make this happen: it comes from growth rate, leaf share, leaf-out date and the measured pull each one's stem can stand | Forestry Commission, *Annual Report 1976–77* |
 | Crowns lift in a crowd | In the middle of a stand they start at least 1.25 times as high as at its edge (a test's limit) | [U] Ours |
 
 ## Known gaps
@@ -52,6 +52,9 @@ Owner: WO25. The full design, with its sources, is in the store:
 - **On thin soil spring grass is a big share of the summer's peak** (about 39 %),
   because drought holds the peak down.
 - **Stomata open by the world's daylight**, not each leaf's own.
+- **The wind that dries plants is always 2 m/s**, FAO-56's stand-in where none
+  is measured: Lyneham's record has no wind. A year there then dries 562 mm
+  (mean of 21). At 1 m/s it would be 516, at 3 m/s 598.
 - **How hard leaves hold on** (20 kPa for a full cell) is a guess.
 - **Plants don't know ice**, and snow waters the ground the day it falls.
 

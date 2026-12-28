@@ -108,9 +108,18 @@ fn main() {
                 let (_, mc_night) = measure(&night, &flora.columns, 400);
                 let mc = (mc_day + mc_night) / 2;
                 // Light for 12 of the 24 hours.
-                let global = fv_plants::calendar::global_j(flora.doy());
-                for (c, p) in flora.columns.iter_mut().zip(par) { c.par_j = (p as i128 / 2 * fv_plants::calendar::MEASURED_FOR_J as i128 / global as i128) as i64 }
-                flora.climate = Climate::Constant(Day { air_mc: mc, rain_um: 0, global_j: global, ten_day_mc: mc });
+                // The same sky, clear, for 12 hours; the air the wind brings.
+                let global_j = fv_core::rad::daylight_w_m2(&Sky::afternoon()) * 12 * 3_600;
+                for (c, p) in flora.columns.iter_mut().zip(par) { c.par_j = (p as i128 / 2 * fv_plants::calendar::MEASURED_FOR_J as i128 / global_j as i128) as i64 }
+                let air = &sim.world.outside_air;
+                // Vapour's pressure, mPa: its density (mg/m³) × 0.4615 J/(g K) × T.
+                let mg_m3 = air.gas[Gas::Vapour as usize].0 * 1_000_000 / air.gas_volume_ml(&sim.world.subs) / 1_000;
+                let ea = mg_m3 * 4_615 / 10_000 * air.gas_temperature().0 / 1_000;
+                let day = fv_weather::Day { air_mc: mc, min_mc: mc_night.min(mc_day), max_mc: mc_day.max(mc_night), global_j, rel_humidity_permille: ea * 1_000 / fv_weather::lyneham::saturation_mpa(mc), ..Default::default() };
+                let wind = fv_plants::calendar::isqrt(sim.flow.wind_mean.iter().map(|v| v * v).sum());
+                let reference_um = fv_plants::water::reference_um(&day, global_j * 4 / 3, wind);
+                eprintln!("fast: day {d}: humidity {} per mille, wind {wind} mm/s, reference evapotranspiration {reference_um} µm", day.rel_humidity_permille);
+                flora.climate = Climate::Constant(Day { air_mc: mc, rain_um: 0, global_j, reference_um, ten_day_mc: mc });
                 eprintln!("fast: day {d}: grass air {} m°C, PAR {} J/cell/day", mc, flora.columns[0].par_j);
             }
             flora.grow_days(&mut sim, 1);

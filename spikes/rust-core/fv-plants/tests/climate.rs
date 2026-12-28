@@ -22,8 +22,10 @@ fn trait_matches_calendar() {
         assert_eq!(d.snow_um, 0);
         assert_eq!(d.global_j, calendar::global_j(doy));
         assert_eq!(d.diffuse_permille, calendar::DIFFUSE_PERMILLE);
-        assert_eq!(calendar::Day::from(d), c.day(doy));
-        assert_eq!(c.day(doy), calendar::Day { air_mc: calendar::air_mc(doy), rain_um: calendar::RAIN_UM_PER_DAY, global_j: calendar::global_j(doy), ten_day_mc: calendar::air_mc(doy) });
+        let ra = fv_plants::water::above_air_j(doy, |h| planet::Climate::sun_dir(&c, doy as u16, h, calendar::LAT_UDEG)[2]);
+        assert_eq!(calendar::day_from(d, ra), c.day(doy));
+        let day = c.day(doy);
+        assert_eq!((day.air_mc, day.rain_um, day.global_j, day.ten_day_mc), (calendar::air_mc(doy), calendar::RAIN_UM_PER_DAY, calendar::global_j(doy), calendar::air_mc(doy)));
         // The stand-in keeps the calendar's own sun and light.
         for h in [0usize, 85, 300, 512, 939] {
             assert_eq!(planet::Climate::sun_dir(&c, doy as u16, (h as i64 + 512) % 1024, calendar::LAT_UDEG), calendar::sun_dir(doy, h));
@@ -142,4 +144,39 @@ fn the_floras_weather_is_its_own_places() {
     f.climate = Climate::planet(Box::new(Where), 12_000_000, -7_000_000);
     let d = f.weather_on_day(100);
     assert_eq!((d.air_mc, d.rain_um, d.snow_um), (12_000_000, -7_000_000, 1_035));
+}
+
+/// What a day can evaporate, against FAO-56's own worked example 18 (Allen et
+/// al. 1998, ch. 4): Uccle, Brussels, 50°48' N, 6 July; 21.5 and 12.3 °C,
+/// 1.409 kPa of vapour, wind 2.078 m/s, 22.07 MJ/m² of sun. They get 41.09
+/// MJ/m² above the air and 3.88 mm.
+#[test]
+fn a_days_evaporation_is_fao56s() {
+    let ra = fv_plants::water::above_air_j(186, |h| fv_weather::sun_dir(186, h, 50_800_000)[2]);
+    assert!((40_700_000..=41_500_000).contains(&ra), "{ra} J/m² above the air");
+    let sat = fv_weather::lyneham::saturation_mpa(16_900);
+    let d = fv_weather::Day { air_mc: 16_900, min_mc: 12_300, max_mc: 21_500, global_j: 22_070_000, rel_humidity_permille: 1_409_000 * 1_000 / sat, ..Default::default() };
+    let um = fv_plants::water::reference_um(&d, ra, 2_078);
+    eprintln!("FAO-56 example 18: {ra} J/m² above the air, {um} µm");
+    assert!((3_800..=3_960).contains(&um), "{um} µm");
+    // Drier air and more wind draw more; a day of ice and dark draws nothing.
+    assert!(fv_plants::water::reference_um(&fv_weather::Day { rel_humidity_permille: 500, ..d }, ra, 2_078) > um + 500);
+    assert!(fv_plants::water::reference_um(&d, ra, 4_000) > um + 200);
+    let dark = fv_weather::Day { air_mc: -10_000, min_mc: -12_000, max_mc: -8_000, rel_humidity_permille: 1_000, ..Default::default() };
+    assert_eq!(fv_plants::water::reference_um(&dark, 0, 2_000), 0);
+}
+
+/// Lyneham's year has some 500 to 700 mm of reference evapotranspiration [U],
+/// most of it from April to September, and the drought year has the most.
+#[test]
+fn southern_england_evaporates_what_it_should() {
+    let c = Climate::lyneham();
+    let year = |y: u32| (0..365).map(|d| c.day_of(y, d).reference_um).sum::<i64>() / 1_000;
+    let all: Vec<i64> = (0..21).map(year).collect();
+    let summer: i64 = (90..273).map(|d| c.day_of(10, d).reference_um).sum::<i64>() / 1_000;
+    eprintln!("reference evapotranspiration, mm a year from 1962: {all:?}; April to September 1972 {summer}");
+    let mean = all.iter().sum::<i64>() / 21;
+    assert!((500..=700).contains(&mean), "{mean} mm a year");
+    assert_eq!(all.iter().max(), Some(&all[14]), "1976 dries most");
+    assert!(summer * 100 > all[10] * 70, "{summer} of {} mm falls in the summer half", all[10]);
 }

@@ -116,6 +116,9 @@ pub struct Day {
     /// Global radiation on the horizontal, J/m² (what the day can evaporate,
     /// and how well leaves use light: `grass::lue_x10k`).
     pub global_j: i64,
+    /// The most water the day's weather can draw from ground under green
+    /// plants, µm ([`crate::water::reference_um`]).
+    pub reference_um: i64,
     /// Mean air temperature of the ten days up to this one, m°C: the top
     /// soil's warmth, which grass grows by (LINGRA's estimate of it).
     pub ten_day_mc: i64,
@@ -125,14 +128,15 @@ pub struct Day {
 pub const LAT_UDEG: i64 = 50_000_000;
 pub const LON_UDEG: i64 = 0;
 /// The stand-in's surface relative humidity, per mille (central Europe,
-/// annual mean ~80 %). Labelled stand-in: nothing in fv-plants reads it yet.
+/// annual mean ~80 %). Labelled stand-in.
 pub const RH_PERMILLE: i64 = 800;
 
 /// What grass and trees take from a planet day: the mean air temperature,
 /// and all the water that falls (rain and snow alike: fv-plants has no
-/// snowpack yet, so snow counts as water on the day it falls).
-impl From<planet::Day> for Day {
-    fn from(d: planet::Day) -> Day { Day { air_mc: d.air_mc, rain_um: d.rain_um + d.snow_um, global_j: d.global_j, ten_day_mc: d.air_mc } }
+/// snowpack yet, so snow counts as water on the day it falls). `ra_j`: the
+/// day's light above the air ([`crate::water::above_air_j`]).
+pub fn day_from(d: planet::Day, ra_j: i64) -> Day {
+    Day { air_mc: d.air_mc, rain_um: d.rain_um + d.snow_um, global_j: d.global_j, reference_um: crate::water::reference_um(&d, ra_j, crate::water::WIND_MM_S), ten_day_mc: d.air_mc }
 }
 
 /// A climate from the planet ([`planet::Climate`]), read at one place.
@@ -190,11 +194,14 @@ impl Climate {
     /// The weather of day `doy` of `year` as plants feel it. The stand-ins
     /// have no years.
     pub fn day_of(&self, year: u32, doy: u32) -> Day {
-        match self {
-            Climate::Temperate => Day { air_mc: air_mc(doy), rain_um: RAIN_UM_PER_DAY, global_j: global_j(doy), ten_day_mc: air_mc(doy) },
-            Climate::Constant(d) => *d,
-            Climate::Planet(p) => p.source.day(year, (doy % DAYS_PER_YEAR) as u16, p.lat_udeg, p.lon_udeg).into(),
-        }
+        let (lat, lon) = match self {
+            Climate::Constant(d) => return *d,
+            Climate::Temperate => (LAT_UDEG, LON_UDEG),
+            Climate::Planet(p) => (p.lat_udeg, p.lon_udeg),
+        };
+        let d = (doy % DAYS_PER_YEAR) as u16;
+        let ra = crate::water::above_air_j(d as u32, |h| planet::Climate::sun_dir(self, d, h, lat)[2]);
+        day_from(planet::Climate::day(self, year, d, lat, lon), ra)
     }
 
     /// The mean weather of `days` days from `doy`: the same totals as living
@@ -209,7 +216,7 @@ impl Climate {
         let end = year as u64 * DAYS_PER_YEAR as u64 + (doy + n) as u64;
         let from = end.saturating_sub(10);
         let ten: i64 = (from..end).map(|d| self.day_of((d / DAYS_PER_YEAR as u64) as u32, (d % DAYS_PER_YEAR as u64) as u32).air_mc).sum();
-        Day { air_mc: mean(|d| d.air_mc), rain_um: mean(|d| d.rain_um), global_j: mean(|d| d.global_j), ten_day_mc: ten.div_euclid((end - from) as i64) }
+        Day { air_mc: mean(|d| d.air_mc), rain_um: mean(|d| d.rain_um), global_j: mean(|d| d.global_j), reference_um: mean(|d| d.reference_um), ten_day_mc: ten.div_euclid((end - from) as i64) }
     }
 
     /// A day's mean air temperature (m°C) and global radiation (J/m²).

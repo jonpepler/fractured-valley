@@ -446,7 +446,7 @@ pub fn water_demand(w: &World, col: &Column, day: calendar::Day, doy: Option<u32
 /// ([`crate::water::potential_ug`]). In full light the ratio alone asks for
 /// about three times what a midsummer day can dry out.
 fn transpiration(npp: i64, day: &calendar::Day, days: i64) -> i64 {
-    (npp * TRANSPIRATION_RATIO).min(crate::water::potential_ug(day.global_j, day.air_mc) * days)
+    (npp * TRANSPIRATION_RATIO).min(crate::water::potential_ug(day.reference_um) * days)
 }
 
 /// Tissue the roots send up into new shoots this step, in spring (µg).

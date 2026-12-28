@@ -1349,7 +1349,7 @@ pub fn water_zone(w: &World, t: &Tree, cols: &[Column], col_at: &[u32]) -> Vec<[
 pub fn potential_transpiration(s: &Season, t: &Tree, doy: u32) -> i64 {
     // Crown wider than the widest root zone has no ground to draw from.
     let ground = t.crown_area_cells().min(ROOT_SPREAD_MAX * ROOT_SPREAD_MAX * 3_142 / 1_000);
-    crate::water::potential_ug(s.global_j(doy), s.air_mc(doy)) * ground
+    crate::water::potential_ug(s.reference_um(doy)) * ground
 }
 
 /// Water a tree transpires over `d` days if it gets all it wants (µg), and

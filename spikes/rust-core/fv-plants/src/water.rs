@@ -12,6 +12,7 @@
 //! gets doesn't depend on the order columns and trees are stepped.
 
 use crate::ground::Key;
+use fv_core::substance::CELL_MM;
 use fv_core::world::World;
 use std::collections::HashMap;
 
@@ -102,21 +103,50 @@ pub fn share(w: &World, wants: &[Want]) -> Vec<Allot> {
     }).collect()
 }
 
-/// Δ/(Δ + γ), per mille, every 5 °C from −10 °C to 45 °C: the slope of the
-/// saturation vapour pressure curve (FAO-56 eq. 13) against γ = 0.0665
-/// kPa/°C (FAO-56 eq. 8 at 100 kPa).
-const SLOPE_SHARE: [i64; 12] = [254, 325, 401, 478, 553, 623, 685, 739, 785, 824, 855, 881];
-fn slope_share_permille(mc: i64) -> i64 {
-    let x = (mc + 10_000).clamp(0, 55_000);
-    let k = (x / 5_000).min(10) as usize;
-    SLOPE_SHARE[k] + (SLOPE_SHARE[k + 1] - SLOPE_SHARE[k]) * (x - k as i64 * 5_000) / 5_000
+/// Wind at 2 m where none is measured, mm/s: FAO-56's own "temporary
+/// estimate", 2 m/s. Lyneham's record has no wind.
+pub const WIND_MM_S: i64 = 2_000;
+
+/// Sunlight on level ground above the air in a day, J/m² (FAO-56 R_a): the
+/// solar constant, 0.0820 MJ/m² a minute, × the Earth's distance (eq. 23) ×
+/// the mean height of the sun. `up(h)`: the sine of its height, Q16, at `h`
+/// 1024ths of a turn.
+pub fn above_air_j(doy: u32, up: impl Fn(i64) -> i64) -> i64 {
+    let (cos, _) = fv_core::rad::trig_q16();
+    let near = 1_000_000 + 33_000 * cos[(doy as usize + 1) * 1024 / 365 % 1024] / (1 << 16); // millionths
+    let high = (0..64).map(|k| up(k * 16).max(0)).sum::<i64>() / 64;
+    (118_080_000i128 * near as i128 / 1_000_000 * high as i128 >> 16) as i64
 }
 
-/// The most water a day's weather can draw from a cell's face of ground
-/// under green plants, µg: Makkink's reference evapotranspiration, 0.65 ·
-/// Δ/(Δ + γ) · R_s / λ (de Bruin 1987), λ = 2.45 MJ/kg. The same for grass
-/// and trees: however fast they grow, the sun can't dry out more.
-pub fn potential_ug(global_j: i64, air_mc: i64) -> i64 {
-    // J/m² ÷ 100 (a cell's face is 1/100 m²) ÷ 2.45 J/mg × 1 000 µg/mg.
-    global_j / 100 * 1_000 / 245 * 100 * 65 / 100 * slope_share_permille(air_mc) / 1_000
+/// The most water a day's weather can draw from ground under green plants, µm:
+/// FAO-56's Penman-Monteith reference evapotranspiration for grass (Allen et
+/// al. 1998, eq. 6, with eqs. 11 to 13, 37 to 40 and 42), at sea level.
+/// `ra_j`: [`above_air_j`]; `wind_mm_s`: at 2 m. The vapour in the air is the
+/// day's humidity × saturation at its mean temperature, as
+/// `fv_weather::lyneham::humidity_permille` gives it.
+pub fn reference_um(d: &fv_weather::Day, ra_j: i64, wind_mm_s: i64) -> i64 {
+    use fv_weather::lyneham::saturation_mpa as sat;
+    const PSYCHRO: i64 = 67_365; // γ, mPa/°C: 0.665e-3 × 101.3 kPa
+    let wind = wind_mm_s.max(500) as i128; // FAO-56's floor
+    // Slope of the saturation curve at the mean temperature, mPa/°C.
+    let k = (d.air_mc + 237_300) as i128;
+    let slope = sat(d.air_mc) as i128 * 4_098 * 1_000_000 / (k * k);
+    let ea = sat(d.air_mc) * d.rel_humidity_permille / 1_000;
+    let dry = ((sat(d.min_mc) + sat(d.max_mc)) / 2 - ea).max(0) as i128; // e_s − e_a, mPa
+    // Net radiation, J/m²: 77 % of the sunshine, less what the ground gives
+    // back to the sky. The sky's clearness is the sunshine over a clear day's
+    // (0.75 R_a), from 0.33 (dense cloud) to 1.
+    let clear = if ra_j > 0 { (d.global_j as i128 * 4_000 / 3 / ra_j as i128).clamp(330, 1_000) as i64 } else { 1_000 };
+    let t4 = |mc: i64| { let t = (mc + 273_160) as i128; t * t * t * t };
+    let black = (t4(d.min_mc) + t4(d.max_mc)) / 2 * 4_903 / 1_000_000_000_000_000_000;
+    let lost = black * (340_000 - 140 * crate::calendar::isqrt(ea) as i128) / 1_000_000 * (1_350 * clear as i128 / 1_000 - 350) / 1_000;
+    let net = d.global_j as i128 * 77 / 100 - lost;
+    // 0.408 mm a MJ; 900 / (T + 273) × u₂ × (e_s − e_a in kPa) mm.
+    let sun = slope * net * 408 / 1_000_000;
+    let air = PSYCHRO as i128 * 900 * wind * dry / ((d.air_mc + 273_000) as i128 * 1_000);
+    ((sun + air) / (slope + PSYCHRO as i128 * (1_000_000 + 340 * wind) / 1_000_000)).max(0) as i64
 }
+
+/// [`reference_um`] for a cell's face of ground, µg. The same for grass and
+/// trees: however fast they grow, the weather can't dry out more.
+pub fn potential_ug(reference_um: i64) -> i64 { reference_um * (CELL_MM * CELL_MM) }

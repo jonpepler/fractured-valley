@@ -16,6 +16,7 @@ pub struct Season {
     air: Vec<i64>,
     trend: Vec<i64>,
     global: Vec<i64>,
+    reference: Vec<i64>,
     /// Σ (air − 5 °C) over the warmer days before this one, m°C·days.
     warmth: Vec<i64>,
 }
@@ -35,7 +36,7 @@ impl Season {
         let mut n = 0;
         let mut warmth: Vec<i64> = air.iter().map(|a| { let was = n; n += (a - 5_000).max(0); was }).collect();
         warmth.push(n);
-        Season { air, trend, global: days.iter().map(|d| d.1).collect(), warmth }
+        Season { air, trend, global: days.iter().map(|d| d.1).collect(), reference: (0..DAYS_PER_YEAR).map(|d| climate.day_of(year, d).reference_um).collect(), warmth }
     }
     fn at(v: &[i64], doy: u32) -> i64 { v[(doy % DAYS_PER_YEAR) as usize] }
     /// The day's mean air temperature, m°C.
@@ -44,6 +45,8 @@ impl Season {
     pub fn trend_mc(&self, doy: u32) -> i64 { Self::at(&self.trend, doy) }
     /// The day's global radiation on the horizontal, J/m².
     pub fn global_j(&self, doy: u32) -> i64 { Self::at(&self.global, doy) }
+    /// The most water the day's weather can draw, µm ([`crate::water::reference_um`]).
+    pub fn reference_um(&self, doy: u32) -> i64 { Self::at(&self.reference, doy) }
     /// The day's PAR on the horizontal, J/m².
     pub fn par_j(&self, doy: u32) -> i64 { self.global_j(doy) * calendar::PAR_PERMILLE / 1_000 }
     /// Degree-days above 5 °C from 1 January to `doy`.
