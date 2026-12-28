@@ -625,7 +625,7 @@ pub fn check_past_frost(s: &Sandbox, opts: &Opts, frost: &mut Option<(String, St
                 // Where, so a filed bug of one place can't hide another's.
                 let place = if sim.levels.is_some() { "valley" } else { "box" };
                 let roof = (at[2] + 1..w.nz).any(|z| w.try_idx(at[0], at[1], z).is_some_and(|i| w.cells[i].solid_mass().0 > 0));
-                return Some(("gas_thin".into(), format!("air at {:.3} g/l at {at:?} in a {place}, {} (normal air is 1.2), {:.1} °C, {c:?}", gas as f64 / (fv_core::substance::CELL_VOLUME_ML * 1_000) as f64, if roof { "under cover" } else { "open sky" }, c.gas_temperature().celsius_f64())));
+                return Some(("gas_thin".into(), format!("air at {:.3} g/l at {at:?} in a {place}, {}{} (normal air is 1.2), {:.1} °C, {c:?}", gas as f64 / (fv_core::substance::CELL_VOLUME_ML * 1_000) as f64, if roof { "under cover" } else { "open sky" }, if in_split_block(w, at) { ", in a split block" } else { "" }, c.gas_temperature().celsius_f64())));
             }
             // A generated valley's fine open air near its background's
             // temperature holds its background's mass to within 10 %: air
@@ -679,6 +679,18 @@ pub fn check_past_frost(s: &Sandbox, opts: &Opts, frost: &mut Option<(String, St
         if let Some(i) = bad_float_text(&stats) { return Some(("nan_stats".into(), stats[i.saturating_sub(200)..(i + 50).min(stats.len())].to_string())) }
     }
     None
+}
+
+/// Whether the open cells of `at`'s block of 2³ cells, which the flow is solved
+/// on, are in two or more parts with no face between them (bug 63: the solve
+/// balances the block as a whole, so one part is emptied into the other).
+pub fn in_split_block(w: &fv_core::world::World, at: [usize; 3]) -> bool {
+    let o = at.map(|v| v / 2 * 2);
+    let open = |d: usize| w.try_idx(o[0] + (d & 1), o[1] + (d >> 1 & 1), o[2] + (d >> 2)).is_some_and(|i| fv_core::transport::carries(&w.cells[i], &w.subs));
+    let Some(first) = (0..8).find(|&d| open(d)) else { return false };
+    let mut part = 1u8 << first;
+    for _ in 0..8 { for d in 0..8 { if open(d) && (0..3).any(|a| part >> (d ^ (1 << a)) & 1 == 1) { part |= 1 << d } } }
+    (0..8).any(|d| open(d) && part >> d & 1 == 0)
 }
 
 /// A piece asleep more than 10 mm into the ground or another piece, or one that

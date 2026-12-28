@@ -405,3 +405,16 @@ fn a_dried_leaf_may_take_its_time_to_warm() {
     for seed in [25_006_537, 25_006_617, 25_344_456, 24_410_982] { check_scrap(&Scrap::random(seed)).unwrap() }
     assert!(check_scrap(&Scrap::random(53)).is_err(), "a scrap at -145 °C went unseen");
 }
+
+/// Two open cells of one 2x2x2 block that touch only along an edge split it;
+/// with a third between them, or in two blocks, they don't.
+#[test]
+fn a_block_of_air_is_split_only_when_its_parts_do_not_touch() {
+    let w = |stones: &[[usize; 3]]| { let mut w = fv_core::world::World::new(8, 8, 8, 1, fv_core::units::celsius(15)); let s = fv_core::cell::Cell::solid_of(fv_core::substance::STONE, 1000, 0, fv_core::units::celsius(15), &w.subs.clone()); for p in stones { w.set(p[0], p[1], p[2], s) } w };
+    let all = |keep: &[[usize; 3]]| -> Vec<[usize; 3]> { (0..8).map(|d| [2 + (d & 1), 2 + (d >> 1 & 1), 2 + (d >> 2)]).filter(|p| !keep.contains(p)).collect() };
+    assert!(!in_split_block(&w(&[]), [2, 2, 2]), "open air");
+    assert!(in_split_block(&w(&all(&[[2, 2, 3], [2, 3, 2]])), [2, 2, 3]), "along an edge");
+    assert!(!in_split_block(&w(&all(&[[2, 2, 3], [2, 3, 2], [2, 2, 2]])), [2, 2, 3]), "joined");
+    assert!(!in_split_block(&w(&all(&[[2, 2, 3]])), [2, 2, 3]), "one cell");
+    assert!(!in_split_block(&w(&all(&[])), [2, 2, 3]), "all stone");
+}

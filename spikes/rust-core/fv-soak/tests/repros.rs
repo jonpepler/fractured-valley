@@ -1952,3 +1952,24 @@ fn a_leaf_at_the_foot_of_a_burning_young_tree_finds_room() {
 fn kindling_dropped_on_a_burning_seedling_finds_room() {
     play("scene campfire 16 16 1012363\nplant lo22 lo0 oak\nheat hi0 lo1 0 400 1\nput lo28 lo0 2 2x2x1 solid:10 5\nstep 25\n");
 }
+
+/// Bug 63's cause (host p4 seed 7104430): stone splits a block of 2x2x2 cells,
+/// which the flow is solved on, into two open parts that meet only along an
+/// edge. The solve balances the block as a whole, so in a wind one part is emptied into the other: here
+/// from 1.2 to under 0.01 g/l in the lee of a wall still falling. The same
+/// stones one cell further along lie across two blocks and keep their air.
+#[test]
+fn a_niche_between_blocks_keeps_its_air_in_a_wind() {
+    let thinnest = |y: usize| {
+        let sc = fv_soak::Scenario::parse(&format!("scene ground 24 24 14 1\nwind 128 -2661\nput lo12 lo{y} 0 2x1x3 solid:1 15\nput lo14 lo{y} 0 1x1x7 solid:1 15\nstep 15\nput lo12 lo{} 3 4x2x3 solid:1 15\nstep 8\n", y + 1)).unwrap();
+        let mut low = i64::MAX;
+        fv_soak::watch(&sc, |s, _| {
+            let w = &s.sim().world;
+            low = w.cells.iter().filter(|c| c.substance == 0 && c.water.0 == 0).map(|c| c.gas_mass().0 / 1_000).fold(low, i64::min);
+        });
+        low
+    };
+    let [split, whole] = [12, 13].map(thinnest);
+    assert!(whole > 1_000, "across two blocks: {whole} mg in a cell of open air");
+    assert!(split > 1_000, "in one block: {split} mg in a cell of open air");
+}
