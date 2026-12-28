@@ -1964,6 +1964,9 @@ fn joins_just_after_ground_is_refined_play_on_the_same() {
 
 /// Bug 93 again (host aggrnull seed 7900648): a cell of loose soil asleep in the
 /// place of buried kindling, burning grass beside it. It finds no place in the grid.
+/// Passes since `6aa1777`, which changed how things fall, not this: the soil lands
+/// elsewhere. 500 variations found no new scene (28 Dec). The bug is still open, in
+/// the two tests above.
 #[test]
 fn soil_lying_in_kindling_by_burning_grass_finds_room() {
     play("scene ground 24 16 16 836389\nbody hi13 lo0\nput lo40 hi1 -2 1x4x1 solid:10 40\nbody lo2 lo28\nbody hi0 lo37\nstep 1\nput hi1 hi1 2 2x2x1 solid:3 99\nstep 100\n");
