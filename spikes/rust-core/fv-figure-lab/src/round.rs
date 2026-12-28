@@ -283,7 +283,7 @@ pub fn run(name: &str, out: &str, slope: Option<f32>, rest: bool, dead: bool) {
     // `fv_plants::foliage::leafy`).
     let winter: Vec<Leafy> = (0..80).flat_map(|y| (0..80).map(move |x| (x, y))).flat_map(|(x, y)| (0..32).map(move |z| (x, y, z)))
         .filter(|&(x, y, z)| w.get(x, y, z).substance == GRASS)
-        .map(|(x, y, z)| Leafy { at: [x as i32, y as i32, z as i32], hue: ((250 * (1000 - JANUARY_LIVE) / 1000) as u8) & !7, stress: 0, fill: 255 }).collect();
+        .map(|(x, y, z)| Leafy { at: [x as i32, y as i32, z as i32], hue: ((250 * (1000 - JANUARY_LIVE) / 1000) as u8) & !7, stress: 0, fill: 255, litter: 0 }).collect();
     let (pw, ph) = (100 * SCALE, 48 * SCALE);
     let cam = Camera { centre: [40, 40, height(40.0, 40.0) as i32 + 3], scale: SCALE };
     let mut day = 1.0;

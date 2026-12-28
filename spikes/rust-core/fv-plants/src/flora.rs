@@ -465,9 +465,9 @@ impl Flora {
             let old = self.col_at.get(c.y as usize * nx + c.x as usize).copied().unwrap_or(u32::MAX);
             if old != u32::MAX {
                 let o = self.columns[old as usize];
-                if o.top == c.top && o.soil == c.soil { c.live = o.live; c.roots = o.roots; c.par_j = o.par_j }
+                if o.top == c.top && o.soil == c.soil { c.live = o.live; c.roots = o.roots; c.par_j = o.par_j; c.litter = o.litter }
             }
-            if !c.has_grass(&sim.world) { c.live = 0 }
+            if !c.has_grass(&sim.world) { c.live = 0; c.litter = 0 }
             col_at[c.y as usize * nx + c.x as usize] = out.len() as u32;
             out.push(c);
         }

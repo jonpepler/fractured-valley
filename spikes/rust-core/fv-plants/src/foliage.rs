@@ -41,6 +41,10 @@ pub fn leaf_green(s: &crate::season::Season, sp: &crate::species::Species, doy: 
 pub const AUTUMN_DOY: u32 = 243;
 pub const AUTUMN_MC: i64 = 10_000;
 
+/// Fallen grass that covers the ground whole, as drawn: 450 g/m² dry, µg a
+/// cell. About what lies in a meadow in winter (WO28's choice, for looks).
+pub const MATTED_UG: i64 = 4_500_000;
+
 /// Dead leaves (litter) hue.
 pub const LITTER_HUE: u8 = 232;
 
@@ -72,12 +76,16 @@ pub fn leafy(flora: &Flora, sim: &Sim) -> Vec<Leafy> {
         let c = w.get(g[0], g[1], g[2]);
         let dry = c.solid_mass().0;
         if dry <= 0 { continue }
-        let live = col.live(w);
+        // What lies is told apart (`litter`): the colour and fill are of what
+        // stands. (Nothing but litter: as litter, thin.)
+        let lying = col.litter.clamp(0, dry - col.live.clamp(0, dry));
+        let standing = dry - lying;
+        let live = if standing > 0 { col.live.clamp(0, standing) * 1_000 / standing } else { 0 };
         let hue = green + (250 - green) * (1_000 - live) / 1_000;
         let live_ug = col.live.clamp(0, dry);
         let (turgid, dead) = (grass::water_for(dry, live_ug), grass::water_for(dry, 0));
         let stress = if live_ug > 0 && turgid > dead { (turgid - c.water.0).max(0) * 255 / (turgid - dead) } else { 0 };
-        out.push(Leafy { at: at(g), hue: q(hue), stress: q(stress), fill: q(dry * 255 / full_g).max(8) });
+        out.push(Leafy { at: at(g), hue: q(hue), stress: q(stress), fill: q(standing * 255 / full_g).max(8), litter: q(lying * 255 / MATTED_UG) });
     }
     // Leaves held by living trees (world indices → the tree's look).
     let mut held: std::collections::HashMap<usize, (u8, i64)> = Default::default();
@@ -105,8 +113,8 @@ pub fn leafy(flora: &Flora, sim: &Sim) -> Vec<Leafy> {
             let (lx, ly, lz) = World::local_xyz(l);
             let at = at([ox + lx, oy + ly, oz + lz]);
             out.push(match held.get(&i) {
-                Some(&(hue, cap)) => Leafy { at, hue, stress: 0, fill: q(m * 255 / cap).max(8) },
-                None => Leafy { at, hue: LITTER_HUE, stress: 0, fill: q(m * 255 * 4 / full_l).max(8) },
+                Some(&(hue, cap)) => Leafy { at, hue, stress: 0, fill: q(m * 255 / cap).max(8), litter: 0 },
+                None => Leafy { at, hue: LITTER_HUE, stress: 0, fill: q(m * 255 * 4 / full_l).max(8), litter: 0 },
             });
         }
     }

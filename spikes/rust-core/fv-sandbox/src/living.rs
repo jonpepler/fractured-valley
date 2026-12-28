@@ -97,12 +97,12 @@ pub fn decode_living(b: &[u8]) -> Result<LivingFrame, String> {
         0 => (None, None),
         1 => {
             let n = r.u32()? as usize;
-            if n > b.len() / 15 { return Err("too much foliage".into()) }
+            if n > b.len() / 16 { return Err("too much foliage".into()) }
             let mut v = Vec::with_capacity(n);
             for _ in 0..n {
                 let at = [r.i32()?, r.i32()?, r.i32()?];
-                let h = r.take(3)?;
-                v.push(Leafy { at, hue: h[0], stress: h[1], fill: h[2] });
+                let h = r.take(4)?;
+                v.push(Leafy { at, hue: h[0], stress: h[1], fill: h[2], litter: h[3] });
             }
             let n = r.u32()? as usize;
             if n > b.len() / 17 { return Err("too many twigs".into()) }
@@ -231,7 +231,7 @@ mod tests {
     #[test]
     fn the_workers_bytes_come_back_to_within_a_64th_of_a_cell() {
         let far = Figure { id: 11, plan: Plan::Quadruped, joints: Vec::new(), hint: Hint::Graze, marks: vec![(Mark::Rump, [1, 2, 3]), (Mark::Spots, [220, 204, 180]), (Mark::EarTips, [24, 22, 22])], ..walker(11, 40.0) };
-        let l = Living { tick: 42, figures: vec![walker(7, 3.0), walker(9, 100.0), far], covers: vec![Cover { at: [5, -2, 9], face: Face::MinusY, growth: Growth::Mould, amount: 200, depth: 30, wet: 255 }, Cover { at: [6, -2, 9], face: Face::Top, growth: Growth::Fur { coat: [201, 7, 99] }, amount: 150, depth: 60, wet: 3 }], foliage: vec![Leafy { at: [1, 2, 3], hue: 128, stress: 9, fill: 200 }], twigs: vec![Twig { at: [1, -2, 4], parent: 21, thick_um: 5_982 }, Twig { at: [1, -2, 3], parent: Twig::FOOT, thick_um: 77_169 }], wind: Wind { xy: [0.5, -0.12], gust: 0.25 }, snow: Default::default() };
+        let l = Living { tick: 42, figures: vec![walker(7, 3.0), walker(9, 100.0), far], covers: vec![Cover { at: [5, -2, 9], face: Face::MinusY, growth: Growth::Mould, amount: 200, depth: 30, wet: 255 }, Cover { at: [6, -2, 9], face: Face::Top, growth: Growth::Fur { coat: [201, 7, 99] }, amount: 150, depth: 60, wet: 3 }], foliage: vec![Leafy { at: [1, 2, 3], hue: 128, stress: 9, fill: 200, litter: 40 }], twigs: vec![Twig { at: [1, -2, 4], parent: 21, thick_um: 5_982 }, Twig { at: [1, -2, 3], parent: Twig::FOOT, thick_um: 77_169 }], wind: Wind { xy: [0.5, -0.12], gust: 0.25 }, snow: Default::default() };
         let f = decode_living(&fv_wasm::living::encode(&l, true, true)).unwrap();
         assert_eq!((f.tick, f.wind, f.covers.as_ref(), f.foliage.as_ref(), f.twigs.as_ref()), (42, l.wind, Some(&l.covers), Some(&l.foliage), Some(&l.twigs)));
         for (a, b) in f.figures.iter().zip(&l.figures) {

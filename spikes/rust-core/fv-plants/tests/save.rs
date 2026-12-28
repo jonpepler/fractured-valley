@@ -99,6 +99,7 @@ fn the_digest_sees_every_field() {
     sees("columns: light", &|g| g.columns[100].par_j += 1);
     sees("columns: live", &|g| g.columns[100].live += 1);
     sees("columns: roots", &|g| g.columns[100].roots += 1);
+    sees("columns: litter", &|g| g.columns[100].litter += 1);
     sees("columns: top", &|g| g.columns[100].top += 1);
     sees("col_at", &|g| g.col_at.swap(3, 4));
     sees("tree reserve", &|g| g.trees[1].reserve += 1);
@@ -129,17 +130,22 @@ fn the_digest_sees_every_field() {
 fn older_saves_still_open() {
     let (mut sim, f) = meadow(Climate::lyneham(), 100);
     let light = |f: &Flora| f.columns.iter().map(|c| c.par_j).collect::<Vec<_>>();
-    // As 'C' had it: five days a step, after the start day.
-    let old = |f: &Flora, letter: u8| { let mut b = save::encode(f).unwrap(); b[3] = letter; b.splice(24..24, 5u32.to_le_bytes()); b };
-    sim.ext.insert(PLANTS, old(&f, b'C'));
-    assert_eq!(save::take(&mut sim).unwrap().unwrap().digest(), f.digest());
+    // What each had no place for is as if it had never been.
+    for v in b'C'..save::MAGIC[3] {
+        let mut then = f.clone();
+        if v < b'F' { for c in &mut then.columns { c.litter = 0 } }
+        sim.ext.insert(PLANTS, save::encode_as(&f, v).unwrap());
+        assert_eq!(save::take(&mut sim).unwrap().unwrap().digest(), then.digest(), "{}", v as char);
+    }
     // As 'B' had it too: the light of the day it was last measured on.
     let on = f.day - f.day % f.light_every as u64 + f.start_doy as u64;
     let sun = f.climate.air_and_light((on / 365) as u32, (on % 365) as u32).1;
     let mut then = f.clone();
     for c in &mut then.columns { c.par_j = (c.par_j as i128 * sun as i128 / fv_plants::calendar::MEASURED_FOR_J as i128) as i64 }
     assert_ne!(light(&then), light(&f));
-    sim.ext.insert(PLANTS, old(&then, b'B'));
+    let mut b = save::encode_as(&then, b'C').unwrap();
+    b[3] = b'B';
+    sim.ext.insert(PLANTS, b);
     let back = save::take(&mut sim).unwrap().unwrap();
     for (a, b) in light(&back).iter().zip(light(&f)) { assert!((a - b).abs() <= 2, "{a} J, not {b}") }
     assert_eq!((back.day, back.live_grass_mass(&sim)), (f.day, f.live_grass_mass(&sim)));

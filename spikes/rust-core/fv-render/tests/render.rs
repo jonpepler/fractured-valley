@@ -210,7 +210,7 @@ fn calm_and_bare_living_draws_exactly_what_was_drawn() {
     // (fill 0) shows the ground under it.
     r.set_living(Living { foliage: vec![], ..Living::default() });
     assert!(r.render(&view, &camera) == plain, "an empty plant list changed the picture");
-    let bare: Vec<fv_draw::Leafy> = (6..16).flat_map(|x| (0..16).map(move |y| fv_draw::Leafy { at: [x, y, 3], hue: 40, stress: 0, fill: 0 })).collect();
+    let bare: Vec<fv_draw::Leafy> = (6..16).flat_map(|x| (0..16).map(move |y| fv_draw::Leafy { at: [x, y, 3], hue: 40, stress: 0, fill: 0, litter: 0 })).collect();
     r.set_living(Living { foliage: bare, ..Living::default() });
     let mown = r.render(&view, &camera);
     assert!(plain.chunks(4).zip(mown.chunks(4)).filter(|(a, b)| a != b).count() > 100, "fill 0 left the grass standing");
@@ -358,7 +358,7 @@ fn far_grass_and_leaves_take_the_season() {
         let at = [i * 4, j * 4, 8];
         view.blocks.push(Block { at, size: 4, faces: fv_core::view::ALL_FACES, cell: ViewCell { kind, substance, left: 255, light: [40.0, 42.0, 45.0], ..ViewCell::default() }, tint: [1.0; 3] });
         // Its top layer of plants, dead and thin.
-        for x in 0..4 { for y in 0..4 { dead.push(Leafy { at: [at[0] + x, at[1] + y, at[2] + 3], hue: 255, stress: 200, fill: 120 }) } }
+        for x in 0..4 { for y in 0..4 { dead.push(Leafy { at: [at[0] + x, at[1] + y, at[2] + 3], hue: 255, stress: 200, fill: 120, litter: 0 }) } }
     }}
     let cam = Camera { centre: [24, 24, 10], scale: 1 };
     let mut kept = Renderer::new_headless(200, 150).unwrap();
@@ -836,7 +836,7 @@ fn a_bare_crown_shows_what_is_behind_it() {
     let camera = Camera { centre: [12, 12, 8], scale: 1 };
     let mut draw = |crown: Option<(u8, i64)>, plant: bool| {
         let (view, held) = scene(crown);
-        let foliage = if plant { held.iter().map(|&at| Leafy { at, hue: 48, stress: 0, fill: 255 }).collect() } else { Vec::new() };
+        let foliage = if plant { held.iter().map(|&at| Leafy { at, hue: 48, stress: 0, fill: 255, litter: 0 }).collect() } else { Vec::new() };
         r.set_living(Living { foliage, ..Living::default() });
         r.render(&view, &camera)
     };
@@ -1049,7 +1049,7 @@ fn meadow_pixels(look: Option<(u8, u8, u8)>) -> (Vec<u8>, u32, u32) {
     let mut r = Renderer::new_headless(pw, ph).expect("a GPU adapter (try lavapipe, see the file header)");
     r.exposure.fixed = Some(300.0);
     if let Some((hue, stress, fill)) = look {
-        let foliage = (0..32).flat_map(|x| (0..32).map(move |y| Leafy { at: [x, y, 5], hue, stress, fill })).collect();
+        let foliage = (0..32).flat_map(|x| (0..32).map(move |y| Leafy { at: [x, y, 5], hue, stress, fill, litter: 0 })).collect();
         r.set_living(Living { foliage, ..Living::default() });
     }
     let px = r.render(&view, &Camera { centre: [16, 16, 5], scale: 1 });

@@ -12,7 +12,7 @@
 //! at 3 i32, face u8, growth u8, amount, depth and wet u8 (fur, growth 4:
 //! then its coat, 3 sRGB bytes; no other growth has more); then the
 //! foliage the same way (u8 0, or 1, a u32 count, each: at 3 i32, hue,
-//! stress, fill u8), and in the same part, after it, the living trees'
+//! stress, fill, litter u8), and in the same part, after it, the living trees'
 //! branches and twigs (u32 count, each: at 3 i32, parent u8, thickness in
 //! µm u32).
 //!
@@ -52,7 +52,7 @@ pub fn encode_with_sky(l: &Living, covers: bool, foliage: bool, sky: Option<&fv_
         o.extend_from_slice(&(l.foliage.len() as u32).to_le_bytes());
         for f in &l.foliage {
             for v in f.at { o.extend_from_slice(&v.to_le_bytes()) }
-            o.extend_from_slice(&[f.hue, f.stress, f.fill]);
+            o.extend_from_slice(&[f.hue, f.stress, f.fill, f.litter]);
         }
         o.extend_from_slice(&(l.twigs.len() as u32).to_le_bytes());
         for t in &l.twigs {

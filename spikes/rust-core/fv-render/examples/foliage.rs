@@ -365,13 +365,13 @@ fn season_looks(plants: &[([i32; 3], u8)], t: f32) -> Vec<Leafy> {
         if sub == LEAVES {
             let hue = k(0.0, 255.0, t) as u8;
             let fill = if t < 0.45 { 255.0 } else { k(255.0, 8.0, (t - 0.45) / 0.5) } as u8;
-            Leafy { at, hue, stress: 0, fill }
+            Leafy { at, hue, stress: 0, fill, litter: 0 }
         } else {
             // Lush, then drought (dull, curling, thinner), then dead.
             let stress = k(0.0, 255.0, (t - 0.25) / 0.35) as u8;
             let hue = if t < 0.6 { k(20.0, 70.0, t / 0.6) } else { k(70.0, 255.0, (t - 0.6) / 0.3) } as u8;
             let fill = k(255.0, 150.0, (t - 0.3) / 0.6) as u8;
-            Leafy { at, hue, stress, fill }
+            Leafy { at, hue, stress, fill, litter: 0 }
         }
     }).collect()
 }

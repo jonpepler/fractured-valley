@@ -2374,7 +2374,7 @@ fn foliage_print(foliage: &[fv_draw::Leafy]) -> u64 {
     if foliage.is_empty() { return 0 }
     foliage.iter().fold(0xcbf2_9ce4_8422_2325u64, |h, l| {
         let w = (l.at[0] as u32 as u64) ^ (l.at[1] as u32 as u64) << 21 ^ (l.at[2] as u32 as u64) << 42;
-        let v = l.hue as u64 | (l.stress as u64) << 8 | (l.fill as u64) << 16;
+        let v = l.hue as u64 | (l.stress as u64) << 8 | (l.fill as u64) << 16 | (l.litter as u64) << 24;
         ((h ^ w).wrapping_mul(0x100_0000_01b3) ^ v).wrapping_mul(0x100_0000_01b3)
     }) | 1
 }
@@ -2387,7 +2387,7 @@ fn plant_block(b: &Block) -> bool {
 
 /// The plant cells inside one block: their looks summed.
 #[derive(Default)]
-struct BlockPlant { n: u32, hue: u32, stress: u32, fill: u32, cells: Vec<fv_draw::Leafy> }
+struct BlockPlant { n: u32, hue: u32, stress: u32, fill: u32, litter: u32, cells: Vec<fv_draw::Leafy> }
 
 /// Enough cells to average a block's colour over (each cell's own autumn
 /// colour differs); more add nothing that shows.
@@ -2395,7 +2395,7 @@ const BLOCK_PLANT_CELLS: usize = 64;
 
 impl BlockPlant {
     fn add(&mut self, l: &fv_draw::Leafy) {
-        self.n += 1; self.hue += l.hue as u32; self.stress += l.stress as u32; self.fill += l.fill as u32;
+        self.n += 1; self.hue += l.hue as u32; self.stress += l.stress as u32; self.fill += l.fill as u32; self.litter += l.litter as u32;
         self.cells.push(*l);
     }
     /// Put its cells in world order and keep an even spread of at most
@@ -2408,7 +2408,7 @@ impl BlockPlant {
     }
     fn mean(&self) -> fv_draw::Leafy {
         let m = |v: u32| (v as f32 / self.n as f32).round() as u8;
-        fv_draw::Leafy { at: self.cells[0].at, hue: m(self.hue), stress: m(self.stress), fill: m(self.fill) }
+        fv_draw::Leafy { at: self.cells[0].at, hue: m(self.hue), stress: m(self.stress), fill: m(self.fill), litter: m(self.litter) }
     }
     /// The mean of its cells' plant colours.
     fn colour(&self, base: [f32; 3], substance: u8, grade: &Grade) -> [f32; 3] {

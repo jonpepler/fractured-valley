@@ -82,7 +82,7 @@ fn kept_groups_take_new_plant_looks() {
         let b = Block { at, size: 4, faces: ALL_FACES, cell: ViewCell { kind, substance, left: 255, light: [40.0 + i as f32, 42.0, 45.0 + j as f32], ..ViewCell::default() }, tint: [1.0; 3] };
         view.blocks.push(b);
         rows[j as usize].push(b);
-        for x in 0..4 { for y in 0..4 { dead.push(Leafy { at: [at[0] + x, at[1] + y, at[2] + 3], hue: 255, stress: 200, fill: 120 }) } }
+        for x in 0..4 { for y in 0..4 { dead.push(Leafy { at: [at[0] + x, at[1] + y, at[2] + 3], hue: 255, stress: 200, fill: 120, litter: 0 }) } }
     }}
     let cam = Camera { centre: [12, 12, 10], scale: 1 };
     let (mut kept, mut fresh) = (Renderer::new_headless(200, 150).expect("a GPU adapter"), Renderer::new_headless(200, 150).expect("a GPU adapter"));
@@ -99,7 +99,7 @@ fn kept_groups_take_new_plant_looks() {
         assert_eq!(kept.stats.blocks + kept.stats.tufts, fresh.stats.blocks + fresh.stats.tufts);
         assert!(k == f, "kept groups missed the new plant looks");
     }
-    let dead_frame = { kept.set_living(Living { foliage: vec![Leafy { at: [0, 0, 11], hue: 255, stress: 255, fill: 40 }], ..Living::default() }); kept.render(&bare, &cam) };
+    let dead_frame = { kept.set_living(Living { foliage: vec![Leafy { at: [0, 0, 11], hue: 255, stress: 255, fill: 40, litter: 0 }], ..Living::default() }); kept.render(&bare, &cam) };
     assert!(dead_frame != green, "a group's plant look didn't show");
 }
 

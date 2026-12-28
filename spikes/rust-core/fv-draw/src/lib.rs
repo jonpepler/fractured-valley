@@ -416,13 +416,17 @@ pub enum Hint {
 pub struct Leafy {
     /// World cell.
     pub at: [i32; 3],
-    /// 0 fresh green … 128 autumn … 255 dead brown.
+    /// 0 fresh green … 128 autumn … 255 dead brown. Of grass, only what
+    /// stands.
     pub hue: u8,
     /// Drought stress, 0 … 255 (dull, greyer, curled).
     pub stress: u8,
     /// How full the cell is with leaves or blades, 0 … 255 (a sparse crown
-    /// shows through).
+    /// shows through). Of grass, only what stands.
     pub fill: u8,
+    /// How much dead grass lies flat on the ground in the cell, 0 (bare
+    /// ground) … 255 (fully matted, 450 g/m² or more); 0 for leaves.
+    pub litter: u8,
 }
 
 /// One cell of a living tree, as part of a stick: far thinner than the cell

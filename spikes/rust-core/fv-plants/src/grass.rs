@@ -33,7 +33,9 @@ pub const WILT_PERMILLE: i64 = 300;
 /// Dry matter per J of absorbed PAR at low light, µg/J (= g/MJ), ×10:
 /// northern Europe's grassland in LINGRA (Bouman, Schapendonk, Stol & van
 /// Kraalingen 1996, *Quantitative Approaches in Systems Analysis* 7, table
-/// 3.3), calibrated on nine sites.
+/// 3.3), calibrated on nine sites. Those were fertilised weekly so that
+/// "growth was never inhibited by nutrient deficiency": our wild grass has no
+/// nitrogen limit yet, so it grows as a fertilised ley would.
 pub const LUE_X10: i64 = 30;
 /// Dry matter per J of absorbed PAR on a day with `global_j` J/m² of
 /// sunshine, µg/J ×10 000: leaves use bright light less well. In full up to
@@ -156,6 +158,27 @@ pub fn f_warm(ten_day_mc: i64) -> i64 {
     if ten_day_mc < 8_000 { ((ten_day_mc - 3_000) / 5).max(0) } else { f_temp(ten_day_mc.max(15_000)) }
 }
 
+/// Litter rotting away where it lies, per 100 000 a day for each °C above
+/// freezing: rot stops in frost and speeds up with warmth. From Beacon
+/// Hill's own balance (chalk grassland, 1972): about 690 g/m² dies a year
+/// and about 440 is there, standing or lying, so dead grass lasts about 233
+/// days. It stands for about 60 of them, which leaves 173 on the ground,
+/// 0.58 % a day at a yearly mean of 10 °C. So the year's mean of dead matter
+/// is fitted; how it moves over the year isn't.
+///
+/// **Labelled stand-in for WO22's decomposers**, as [`LITTER_DECAY_PER_100K`].
+pub const LYING_DECAY_PER_100K_C: i64 = 58;
+
+/// What the live grass takes of the light its cell takes in (`par`): litter
+/// lies under everything and gets what the standing layer lets by, and in
+/// that layer live and dead stand mixed.
+fn live_light(par: i64, live: i64, shoot: i64, litter: i64) -> i64 {
+    let standing = (shoot - litter).max(1);
+    // Share of light a layer takes: 1 − e^(−½ × 20 m²/kg × mass).
+    let takes = |m: i64| fv_core::rad::absorb_table()[(m * 256 / 1_000_000).clamp(1, 4_095) as usize] as i128;
+    (par as i128 * takes(standing) / takes(shoot.max(1)) * live as i128 / standing as i128) as i64
+}
+
 /// A soil column: where its top is, how many soil cells roots reach.
 ///
 /// Everything here is derived from the cells (re-found by [`columns`]), plus
@@ -181,6 +204,9 @@ pub struct Column {
     /// state like `live`, capped by the cell's organic matter. Not read from
     /// the excess over the soil's base share, which rot can take below zero.
     pub roots: i64,
+    /// Of the grass cell's dead part, what has fallen and lies on the ground
+    /// as litter, µg. Plant state like `live`: the matter is the cell's.
+    pub litter: i64,
 }
 
 /// How much of a grass cell's dry mass is alive, µg, read from its water:
@@ -292,7 +318,7 @@ pub fn columns(w: &World) -> Vec<Column> {
         // A fresh flora reads the grass's live share once from its water.
         let live = if top + 1 < w.nz && w.get(x, y, top + 1).substance == GRASS { live_mass(w.get(x, y, top + 1)) } else { 0 };
         let roots = if live > 0 && soil > 0 { live.min(organic(w.get(x, y, top))) } else { 0 };
-        out.push(Column { x: x as u16, y: y as u16, top: top as u16, soil: soil as u8, par_j: 0, live, roots });
+        out.push(Column { x: x as u16, y: y as u16, top: top as u16, soil: soil as u8, par_j: 0, live, roots, litter: 0 });
     }}
     out
 }
@@ -407,7 +433,7 @@ pub fn water_demand(w: &World, col: &Column, day: calendar::Day, doy: Option<u32
     let up = regrowth(col, live, ft, doy, days);
     live += up;
     let shoot = shoot + up;
-    let par = col.par_on(&day, days) * live / shoot.max(1);
+    let par = live_light(col.par_on(&day, days), live, shoot, col.litter);
     let npp = (par * lue_x10k(day.global_j) / 10_000 * ft / 1_000).min((full - live).max(0).min((MAX_STANDING * full - shoot).max(0)) * 1_000 / (1_000 - ROOT_PERMILLE)).max(0);
     let blades = (water_for(shoot + npp, live + npp) - w.get(g[0], g[1], g[2]).water.0).max(0);
     let cells: Vec<[usize; 3]> = (0..(col.soil as usize).min(ROOT_CELLS)).map(|k| col.soil_at(k)).collect();
@@ -483,7 +509,8 @@ fn step_inner(w: &mut World, col: &mut Column, day: calendar::Day, doy: Option<u
 
     // Growth from light, water and temperature, by live tissue only.
     let shoot_now = w.get(g[0], g[1], g[2]).solid_mass().0;
-    let par = col.par_on(&day, days) * live / shoot_now.max(1);
+    col.litter = col.litter.clamp(0, (shoot_now - live).max(0));
+    let par = live_light(col.par_on(&day, days), live, shoot_now, col.litter);
     let mut npp = par * lue_x10k(day.global_j) / 10_000 * ft / 1_000; // µg dry matter
     let room_live = (full - live).max(0);
     let room_total = (MAX_STANDING * full - shoot_now).max(0);
@@ -503,15 +530,24 @@ fn step_inner(w: &mut World, col: &mut Column, day: calendar::Day, doy: Option<u
         f.vapour_out += take_in(w, col, ROOT_CELLS, transpiration(npp, &day, days), &mut water);
     }
 
-    // Standing dead grass falls into the top soil cell as thatch (~1.5 % a
-    // day), where it is soil organic matter that rot acts on (WO22's fv-rot
-    // adopts SOIL; until then the root-turnover stand-in above respires it).
-    // A GRASS cell then holds live tissue and a short-lived standing dead part.
+    // Standing dead grass falls and lies as litter, in the same cell, and
+    // rots away there.
     let shoot = w.get(g[0], g[1], g[2]).solid_mass().0;
-    let dead = (shoot - live).max(0);
+    let dead = (shoot - live - col.litter).max(0);
     let fall_rate = if mc >= 10_000 { THATCH_FALL_WARM_PER_100K } else if mc <= 5_000 { THATCH_FALL_PER_100K } else { THATCH_FALL_PER_100K + (THATCH_FALL_WARM_PER_100K - THATCH_FALL_PER_100K) * (mc - 5_000) / 5_000 };
-    let fall = (dead as i128 * fall_rate.min(100_000) as i128 * days as i128 / 100_000).min(dead as i128) as i64;
-    if fall > 0 { let _ = move_tissue(w, g, top, GRASS, fall); }
+    let of = |m: i64, rate: i64| (m as i128 * rate.min(100_000) as i128 * days as i128 / 100_000).min(m as i128) as i64;
+    col.litter += of(dead, fall_rate);
+    let rots = of(col.litter, LYING_DECAY_PER_100K_C * mc.max(0) / 1_000);
+    if stand_ins && rots > 0 {
+        let (fl, gone) = respire_as(w, g, GRASS, rots, top);
+        f.add(fl);
+        col.litter -= gone;
+    } else if rots > 0 {
+        // With the rot layer on, it goes down into the soil, where that acts.
+        let before = w.get(g[0], g[1], g[2]).solid_mass().0;
+        let _ = move_tissue(w, g, top, GRASS, rots);
+        col.litter -= before - w.get(g[0], g[1], g[2]).solid_mass().0;
+    }
     let shoot = w.get(g[0], g[1], g[2]).solid_mass().0;
     // A wisp of dead grass falls whole into the soil.
     if shoot > 0 && shoot < MIN_SHOOT_UG && live * 10 < shoot {
@@ -520,6 +556,7 @@ fn step_inner(w: &mut World, col: &mut Column, day: calendar::Day, doy: Option<u
         for k in 0..3 { t.solid[k].0 += s[k].0 }
         w.get_mut(g[0], g[1], g[2]).solid = [fv_core::units::Mass(0); 3];
         live = 0;
+        col.litter = 0;
     }
     // The upper half of a tall dead tuft falls like the rest of the straw.
     if let Some(o) = col.straw_over(w) {
@@ -538,6 +575,7 @@ fn step_inner(w: &mut World, col: &mut Column, day: calendar::Day, doy: Option<u
     }
     empty_to_air(w, g);
     col.live = live.min(w.get(g[0], g[1], g[2]).solid_mass().0).max(0);
+    col.litter = col.litter.clamp(0, (w.get(g[0], g[1], g[2]).solid_mass().0 - col.live).max(0));
     f
 }
 

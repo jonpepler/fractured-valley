@@ -10,13 +10,13 @@
 //!
 //! Loaded, a run goes on to the bit as the saved one would have.
 //!
-//! ## Layout (version 5, the byte 'E': 'A' had no sunlight in a constant climate, 'B' the light of one day for a week, 'C' steps of several days, 'D' no ten-day mean)
+//! ## Layout (version 6, the byte 'F': 'A' had no sunlight in a constant climate, 'B' the light of one day for a week, 'C' steps of several days, 'D' no ten-day mean, 'E' no litter)
 //!
 //! ```text
-//! "FVPE"                     magic: "FVP" + the version byte
+//! "FVPF"                     magic: "FVP" + the version byte
 //! the numbers of `Flora`     in declaration order
 //! the climate                u8 kind, then its numbers or its name
-//! u32 n, then n × column     u16 x, y, top; u8 soil; par_j, live, roots packed
+//! u32 n, then n × column     u16 x, y, top; u8 soil; par_j, live, roots, litter packed
 //! u32 n, then n × tree       u32 length, `Tree::encode`; apar_j and the totals packed
 //! the seed bank              `tree::encode_seeds`
 //! ```
@@ -40,7 +40,7 @@ use fv_core::rng::Hasher;
 use fv_core::sim::Sim;
 
 /// The format's magic: "FVP" and the version.
-pub const MAGIC: &[u8; 4] = b"FVPE";
+pub const MAGIC: &[u8; 4] = b"FVPF";
 
 /// More days than any flora has lived (27,000 years).
 const MOST_DAYS: u64 = 10_000_000;
@@ -64,7 +64,12 @@ pub fn take(sim: &mut Sim) -> Result<Option<Flora>, String> {
 }
 
 /// The flora as bytes.
-pub fn encode(flora: &Flora) -> Result<Vec<u8>, String> {
+pub fn encode(flora: &Flora) -> Result<Vec<u8>, String> { encode_as(flora, MAGIC[3]) }
+
+/// The flora as version `v` had it, from 'C' on, for the test that those
+/// still open: without what it had no place for.
+#[doc(hidden)]
+pub fn encode_as(flora: &Flora, v: u8) -> Result<Vec<u8>, String> {
     let Flora {
         seed, day, start_doy, columns, light_every, light_ticks, tree_light_every, tally, trees,
         col_at: _, // Worked out again from the columns.
@@ -73,10 +78,13 @@ pub fn encode(flora: &Flora) -> Result<Vec<u8>, String> {
         rot_on, light_method,
     } = flora;
     let mut w = W(Vec::with_capacity(256 + columns.len() * 16 + trees.len() * 24_000));
-    w.0.extend_from_slice(MAGIC);
+    w.0.extend_from_slice(b"FVP");
+    w.u8(v);
     w.u64(*seed);
     w.u64(*day);
-    for v in [start_doy, light_every, light_ticks, tree_light_every] { w.u32(*v) }
+    w.u32(*start_doy);
+    if v <= b'C' { w.u32(1) }
+    for v in [light_every, light_ticks, tree_light_every] { w.u32(*v) }
     let Tally { days, stored, co2_in, vapour_out, undone } = tally;
     w.u64(*days);
     for v in [stored, co2_in, vapour_out] { w.0.extend_from_slice(&v.to_le_bytes()) }
@@ -87,7 +95,7 @@ pub fn encode(flora: &Flora) -> Result<Vec<u8>, String> {
     w.u8(match light_method { Method::PlanA => 0, Method::Replay(Scatter::Exact) => 1, Method::Replay(Scatter::PerPart) => 2, Method::Replay(Scatter::OnePart) => 3 });
     match climate {
         Climate::Temperate => w.u8(0),
-        Climate::Constant(Day { air_mc, rain_um, global_j, ten_day_mc }) => { w.u8(1); for v in [air_mc, rain_um, global_j, ten_day_mc] { w.i64(*v) } }
+        Climate::Constant(Day { air_mc, rain_um, global_j, ten_day_mc }) => { w.u8(1); for v in [air_mc, rain_um, global_j] { w.i64(*v) } if v >= b'E' { w.i64(*ten_day_mc) } }
         Climate::Planet(PlanetSite { name, source: _, lat_udeg, lon_udeg }) => {
             let name = name.ok_or("fv-plants save: this climate has no name, so a load couldn't find it again")?;
             if named(name).is_none() { return Err(format!("fv-plants save: no climate is known as {name:?}")) }
@@ -98,10 +106,11 @@ pub fn encode(flora: &Flora) -> Result<Vec<u8>, String> {
         }
     }
     w.len(columns.len());
-    for Column { x, y, top, soil, par_j, live, roots } in columns {
+    for Column { x, y, top, soil, par_j, live, roots, litter } in columns {
         for v in [x, y, top] { w.u16(*v) }
         w.u8(*soil);
         for v in [par_j, live, roots] { w.packed(*v) }
+        if v >= b'F' { w.packed(*litter) }
     }
     w.len(trees.len());
     for t in trees { put_tree(&mut w, t) }
@@ -115,7 +124,8 @@ pub fn decode(bytes: &[u8], sim: &Sim) -> Result<Flora, String> {
     if bytes.len() < 4 || &bytes[..3] != b"FVP" { return Err("fv-plants save: not a flora (no FVP magic)".into()) }
     // Older ones still read: 'C' has the days a step took (every step is a
     // day now), and 'B' that and its light as of the day it was measured. A
-    // constant climate's last ten days ('E') were as its every day.
+    // constant climate's last ten days ('E') were as its every day; no
+    // grass had fallen ('F').
     let version = bytes[3];
     if !(b'B'..=MAGIC[3]).contains(&version) { return Err(format!("fv-plants save: unknown version {:?} (this build reads 'B' to {:?})", bytes[3] as char, MAGIC[3] as char)) }
     let (nx, ny, nz) = (sim.world.nx, sim.world.ny, sim.world.nz);
@@ -155,8 +165,9 @@ pub fn decode(bytes: &[u8], sim: &Sim) -> Result<Flora, String> {
     let mut columns = Vec::with_capacity(n.min(nx * ny));
     let mut col_at = vec![u32::MAX; nx * ny];
     for i in 0..n {
-        let c = Column { x: r.u16()?, y: r.u16()?, top: r.u16()?, soil: r.u8()?, par_j: r.packed()?, live: r.packed()?, roots: r.packed()? };
+        let c = Column { x: r.u16()?, y: r.u16()?, top: r.u16()?, soil: r.u8()?, par_j: r.packed()?, live: r.packed()?, roots: r.packed()?, litter: if version < b'F' { 0 } else { r.packed()? } };
         let (x, y) = (c.x as usize, c.y as usize);
+        if !(0..=1i64 << 40).contains(&c.litter) { return Err(format!("fv-plants save: column {i} with {} µg of fallen grass", c.litter)) }
         // (Its grass cell, above its top, may be just out of the world.)
         if x >= nx || y >= ny || c.top as usize >= nz || c.soil as usize > c.top as usize + 1 { return Err(format!("fv-plants save: column {i} at ({x}, {y}), top {}, {} of soil, is outside the world", c.top, c.soil)) }
         if col_at[y * nx + x] != u32::MAX { return Err(format!("fv-plants save: two columns at ({x}, {y})")) }
@@ -240,9 +251,9 @@ impl Flora {
         } = self;
         let mut h = Hasher::new(0);
         for c in columns {
-            let Column { x, y, top, soil, par_j, live, roots } = *c;
+            let Column { x, y, top, soil, par_j, live, roots, litter } = *c;
             h.u64(x as u64 | (y as u64) << 16 | (top as u64) << 32 | (soil as u64) << 48);
-            for v in [par_j, live, roots] { h.u64(v as u64) }
+            for v in [par_j, live, roots, litter] { h.u64(v as u64) }
         }
         for v in col_at { h.u64(*v as u64) }
         // The rest as its printed form, which holds every field of the trees

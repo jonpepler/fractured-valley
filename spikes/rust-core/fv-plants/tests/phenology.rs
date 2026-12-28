@@ -36,7 +36,10 @@ fn meadow_year() -> std::collections::BTreeMap<u32, i64> {
     let v = valley(7, 24, 24, 1_200);
     let mut sim = Sim::new(v.world, Sky::afternoon());
     let mut flora = Flora::new(&sim, 7, 60);
-    let share = |f: &Flora, s: &Sim| f.live_grass_mass(s) * 1_000 / f.grass_mass(s).max(1);
+    // Alive, of what stands. Litter lying on the ground isn't counted: the
+    // grassland harvests that tell them apart (US IBP, ORNL DAAC guides
+    // NPP_OSG and NPP_BRD) pick litter up apart from the clipped plants.
+    let share = |f: &Flora, s: &Sim| f.live_grass_mass(s) * 1_000 / (f.grass_mass(s) - f.columns.iter().map(|c| c.litter).sum::<i64>()).max(1);
     let mut at = std::collections::BTreeMap::new();
     let mut doy = 60;
     while doy < 60 + 365 {
@@ -114,12 +117,44 @@ fn a_meadow_comes_through_the_winter() {
     assert!((130..=270).contains(&mean), "{mean} per mille of the peak alive at winter's end");
     let winter: Vec<_> = flat.iter().filter(|a| (89..94).contains(&a.1)).collect();
     let (live, all) = (winter.iter().map(|a| a.2).sum::<i64>(), winter.iter().map(|a| a.3).sum::<i64>());
+    let dead = |y: u32, d: u32| { let a = flat.iter().find(|a| (a.0, a.1 >= d) == (y, true)).unwrap(); a.3 - a.2 };
+    eprintln!("DEAD 30 March 1972 {} (507), 2 June {} (372: `june_holds_no_more_dead_grass_than_beacon_hill`)", dead(10, 89), dead(10, 152));
+    let year = || flat.iter().filter(|a| (a.0, a.1) >= (10, 89) && (a.0, a.1) <= (11, 113));
+    eprintln!("30 March 1972 to 24 April 1973: live and dead at most {} (773), dead {} to {}, mean {}", year().map(|a| a.3).max().unwrap(), year().map(|a| a.3 - a.2).min().unwrap(), year().map(|a| a.3 - a.2).max().unwrap(), year().map(|a| a.3 - a.2).sum::<i64>() / year().count() as i64);
+    // Within two standard errors of the harvest. Beacon Hill's guide gives
+    // none, so they come from another grassland clipped the same way
+    // (Osage, ungrazed tallgrass prairie, spring 1970: Risser 2014, ORNL
+    // DAAC 211, the guide's sample rows): between 0.5 m² plots its dead matter
+    // varied by 24, 39 and 46 % and its live and dead together by 24, 32
+    // and 36 %, root mean square 37 and 31 %. For Beacon Hill's 20 quadrats
+    // a date that is ±17 % and ±14 %. [U]: another grassland, bigger plots
+    // (smaller ones vary more, which would widen this).
+    // The rot rate was set from the mean of the two dates' dead matter, so
+    // 507 is only partly a test of it; the year's most is not fitted.
+    assert!((422..=592).contains(&dead(10, 89)), "{} g/m2 dead on 30 March 1972, not about 507", dead(10, 89));
+    let most = year().map(|a| a.3).max().unwrap();
+    assert!((666..=880).contains(&most), "at most {most} g/m2 live and dead, not about 773");
+    eprintln!("dead by month from March 1972: {:?}", year().step_by(6).map(|a| (a.1, a.2, a.3 - a.2)).collect::<Vec<_>>());
     eprintln!("on 30 March, all years: {} g/m2 alive of {}", live / winter.len() as i64, all / winter.len() as i64);
     assert!(all - live > live, "straw stands through the winter");
     // Printed only: drought holds this thin soil's summer peak down, so the
     // same spring grass is a larger share of it.
     eprintln!("the thin-soiled slope:");
     look(&slope);
+}
+
+/// On 2 June 1972 the meadow holds no more dead grass than Beacon Hill's
+/// 372 g/m² allows (two standard errors, ±17 %, from Osage's plots: see
+/// above). It was a known gap until the engine evened out low sunlight, and it
+/// passes by little. The live grass is still too much, some 280 against 198
+/// [no limit yet]: growth per light is LINGRA's, for grass "optimally
+/// provided with nutrients", and nothing here limits ours by nitrogen.
+#[test]
+fn june_holds_no_more_dead_grass_than_beacon_hill() {
+    let flat = twenty_years(Some(12));
+    let a = flat.iter().find(|a| (a.0, a.1 >= 152) == (10, true)).unwrap();
+    let dead = a.3 - a.2;
+    assert!((310..=434).contains(&dead), "{dead} g/m2 dead on 2 June 1972, not about 372");
 }
 
 fn near(at: &std::collections::BTreeMap<u32, i64>, d: u32) -> i64 { *at.range(d..).next().unwrap().1 }
@@ -133,6 +168,10 @@ fn a_meadow_browns_in_autumn_and_is_straw_in_midwinter() {
     assert!(jan <= 500, "mostly straw in midwinter: {jan} ‰ live");
 }
 
+/// [U]: the band has no source. Two sites that weigh standing dead apart from
+/// litter differ widely: 96 % alive on 20 July 1970 at Bridger, Montana
+/// (Weaver & Collins 2014, ORNL DAAC 205), 33 % on 1 June 1970 at Osage.
+/// `THATCH_FALL_WARM_PER_100K` was fitted inside it.
 #[test]
 fn a_summer_sward_carries_standing_dead() {
     let at = meadow_year();
@@ -175,4 +214,28 @@ fn birch_leafs_out_before_oak_and_crowns_fill_over_days() {
         days.push(out_doy);
     }
     assert!((7..=21).contains(&(days[1] - days[0])), "oak one to three weeks after birch: {days:?}");
+}
+
+/// Fallen grass is drawn as litter, apart from what stands: the colour and
+/// fill of a tuft don't change when more straw lies under it.
+#[test]
+fn litter_is_drawn_apart_from_what_stands() {
+    let v = valley(7, 24, 24, 1_200);
+    let mut sim = Sim::new(v.world, Sky::afternoon());
+    let mut flora = Flora::new(&sim, 7, 60);
+    flora.grow_days(&mut sim, 130);
+    let leafy = fv_plants::foliage::leafy(&flora, &sim);
+    let look = |c: &grass::Column| { let g = c.grass_at(); leafy.iter().find(|l| l.at == g.map(|v| v as i32)).copied() };
+    let mut n = 0;
+    for c in flora.columns.iter().filter(|c| c.has_grass(&sim.world)) {
+        let g = c.grass_at();
+        let all = sim.world.get(g[0], g[1], g[2]).solid_mass().0;
+        let l = look(c).expect("grass has a look");
+        let want = (c.litter * 255 / fv_plants::foliage::MATTED_UG).min(255);
+        assert!((l.litter as i64 - want).abs() <= 8, "{want} of 255 lies, drawn as {}", l.litter);
+        let full = sim.world.subs[GRASS as usize].full_mass.0;
+        assert!((l.fill as i64 - ((all - c.litter) * 255 / full).clamp(8, 255)).abs() <= 8, "fill is of what stands");
+        n += (l.litter > 0) as u32;
+    }
+    assert!(n > 100, "{n} tufts have litter in July");
 }
