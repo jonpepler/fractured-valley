@@ -532,3 +532,29 @@ fn low_sun_lights_a_wide_flat_patch_evenly() {
         }
     }
 }
+
+/// Skylight in a tall box reaches the ground, not the air: packets crossing
+/// it at a slant used to run out of steps (200) and stop in mid-air, warming
+/// it (27 Dec: 45 % of the visible light in a 128 × 128 box with 10 m of air
+/// over flat soil, 2.6 % with 6.4 m in a 56 × 56 one). The air takes under
+/// 1 % of the visible light absorbed, in a box 64 × 64 with 10 m of air.
+#[test]
+fn skylight_in_a_tall_box_lands_on_the_ground_not_in_the_air() {
+    let n = 64;
+    let mut w = World::new(n, n, 8 + 104, 7, celsius(10));
+    let subs = w.subs.clone();
+    for z in 0..8 { for y in 0..n { for x in 0..n { w.set(x, y, z, Cell::solid_of(SOIL, 1000, 150, celsius(10), &subs)) } } }
+    let mut sim = Sim::new(w, Sky { sky_w_m2: 3, ..Sky::NIGHT });
+    sim.light.record_bands = true;
+    let (mut air, mut all) = (0i64, 0i64);
+    for _ in 0..2 * fv_core::rad::STEADY_PARTS {
+        sim.step();
+        assert_eq!(sim.energy_gap(), 0);
+        for (i, c) in sim.world.cells.iter().enumerate() {
+            let v = sim.light.absorbed[i][1];
+            all += v;
+            if c.substance == NONE { air += v }
+        }
+    }
+    assert!(all > 0 && air * 100 < all, "the air took {air} µJ of {all} µJ of visible light absorbed");
+}

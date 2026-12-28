@@ -941,13 +941,16 @@ fn pk_new(dset: u32, brick: u32, pos: vec3<i32>, dir: vec3<i32>, energy: I, band
     if (inside(p.cell)) { p.opt = opt_at(idx(p.cell)); }
     return p;
 }
+// rad::packet_steps: the most cells a packet crosses.
+fn packet_steps() -> u32 { return max(R_STEPS, 2u * (U.nx + U.ny + U.nz)); }
+
 // One turn of rad::trace's loop (or, after R_STEPS, its end): false once
 // the packet is spent.
 fn pk_step(pp: ptr<function, Pk>) -> bool {
     let q = *pp;
     let dset = q.dset; let brick = q.brick; let energy = q.energy; let band = q.band; let kelvin = q.kelvin;
     var pos = q.pos; var dir = q.dir; var st = q.st; var bounces = q.bounces;
-    if (q.n >= R_STEPS) {
+    if (q.n >= packet_steps()) {
         // Still travelling after its longest path: it stops where it is.
         if (inside(q.cell)) {
             let i = idx(q.cell);
@@ -961,7 +964,7 @@ fn pk_step(pp: ptr<function, Pk>) -> bool {
     if (!inside(cell)) { escaped(dset, brick, energy); return false; }
     let i = idx(cell);
     // Ionising light interacts in clear cells too: it never skips a brick.
-    let bx = step_box(i, cell, pos, dir, band != 4u && q.n + 1u + BRICK_STEP_MOST <= R_STEPS);
+    let bx = step_box(i, cell, pos, dir, band != 4u && q.n + 1u + BRICK_STEP_MOST <= packet_steps());
     let t_exit = bx.t; let exit_axis = bx.axis;
     if ((q.opt & OPT_CLEAR) == 0u || band == 4u) {
         let c = load(i); let s = subst(c.sub);

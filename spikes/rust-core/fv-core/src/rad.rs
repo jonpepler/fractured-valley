@@ -864,7 +864,14 @@ fn cell_optics(w: &World) -> Vec<u8> {
     w.cells.iter().map(flag).collect()
 }
 
-fn trace(w: &World, optic: &Optics, p: Packet, dep: &Deposits, tally: &mut Tally, steps: &mut u32) { trace_capped(w, optic, p, dep, tally, steps, MAX_STEPS) }
+fn trace(w: &World, optic: &Optics, p: Packet, dep: &Deposits, tally: &mut Tally, steps: &mut u32) { trace_capped(w, optic, p, dep, tally, steps, packet_steps(w)) }
+
+/// The most cells a packet crosses before it stops where it is: [`MAX_STEPS`],
+/// or in a big box twice the most a straight path crosses (nx + ny + nz),
+/// there and back after a bounce. At 200 alone, skylight crossing a tall box
+/// at a slant stopped in the air and warmed it: 45 % of the visible light
+/// in a 128 × 128 box with 10 m of air over the ground (27 Dec).
+pub fn packet_steps(w: &World) -> usize { MAX_STEPS.max(2 * (w.nx + w.ny + w.nz)) }
 
 /// A walk's position must lie in its cell (or on the cell's faces).
 #[cfg(test)]
