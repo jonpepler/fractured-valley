@@ -284,7 +284,9 @@ fn build() -> Tables {
             (1.204 * 1005.0 * 293.15 * libm::sqrt(9.81) * libm::pow(d, 2.5) * 1e6).round() as i64
         }).collect(),
         surface_g: {
-            let mut sigmas: Vec<i64> = crate::substance::table().iter().map(|s| s.surface_per_volume).filter(|&s| s > 0).chain(LOCAL_SIGMAS.iter().copied()).collect();
+            // (The table's σ, and its rows' before 27 December 2026, which a
+            // world saved then runs with: `substance::table_before_27_dec`.)
+            let mut sigmas: Vec<i64> = crate::substance::table().iter().chain(crate::substance::table_before_27_dec().iter()).map(|s| s.surface_per_volume).filter(|&s| s > 0).chain(LOCAL_SIGMAS.iter().copied()).collect();
             sigmas.sort();
             sigmas.dedup();
             sigmas.into_iter().map(|sigma| {

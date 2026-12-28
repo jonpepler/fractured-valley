@@ -543,3 +543,69 @@ fn soil_gets_poorer_with_depth() {
         assert!((carbon - mean).abs() * 2 <= sd * 3, "{carbon} g/m2 of carbon in the top metre, measured {mean} ({sd})");
     }
 }
+
+/// The ground generator `g` makes in a sample of its bricks: those round the
+/// surface of 8 columns of the valley (grass, soil and the river), and of 8
+/// columns of a wood (a tree in every square: its crowns' leaves), a
+/// hash of every field of every cell (as `GenBrick::hash` may itself
+/// change, this one doesn't), and how many cells of grass, leaves and soil
+/// the sample held.
+fn tag_ground(g: &Generator) -> (u64, [usize; 3]) {
+    let mut h = Hasher::new(0x7a65);
+    let mut seen = [0usize; 3];
+    for (i, by) in (0..8i32).map(|i| (i, 40 + 137 * i)) {
+        let (bx, by) = if i % 2 == 0 { ((g.river_x(by as i64 * 8) / 8) as i32 + 3 + i, by) } else { ((g.params().valley_x / 8) as i32 + 200 + 9 * i, by) };
+        let (lo, hi) = g.column_span(bx, by);
+        for bz in lo..=hi {
+            let b = g.brick([bx, by, bz]);
+            for l in 0..BRICK_CELLS {
+                let c = b.cell(l);
+                for v in [c.substance as u64, c.bonds as u64, c.marks() as u64, c.front as u64, c.water.0 as u64, c.energy.0 as u64, c.solid_energy.0 as u64, c.skin.0 as u64, c.nuclear.0 as u64] { h.u64(v) }
+                for m in c.solid.iter().chain(c.gas.iter()) { h.u64(m.0 as u64) }
+                if let Some(k) = [GRASS, LEAVES, SOIL].iter().position(|&s| s == c.substance) { seen[k] += 1 }
+            }
+        }
+    }
+    (h.finish(), seen)
+}
+
+/// [`tag_ground`] of the valley (with its dead fuel, and without), and of a
+/// wood, each by the generator `of` makes of a new one.
+fn tag_grounds(of: impl Fn(Generator) -> Generator) -> ([u64; 3], [usize; 3]) {
+    let mut all = [0usize; 3];
+    let mut out = [0u64; 3];
+    for (k, p) in [Params::default(), Params { dryness: -1, ..Params::default() }, Params { tree_one_in: 1, tree_grid: 75, ..Params::default() }].into_iter().enumerate() {
+        let (h, seen) = tag_ground(&of(Generator::new(SEED, p)));
+        out[k] = h;
+        for i in 0..3 { all[i] += seen[i] }
+    }
+    (out, all)
+}
+
+/// Each generator tag's ground, pinned (a valley with and without dead
+/// fuel, and a wood: grass, leaves and soil). Ground nobody touched
+/// is made again when a save is loaded, so a change to what the generator
+/// makes from the same seed and parameters, under a tag already in saves,
+/// makes those saves open on other ground than they were saved on. Change
+/// it under a new tag (`GEN_TAGS` in fv-core's gen.rs, today's first), the
+/// old tags' ground as it was. FVG2's pins are what 199657be's generator
+/// made, and FVGR's what 61157fe's (e9c6e32's parent) did, checked by
+/// running `tag_ground` there.
+#[test]
+fn each_generator_tag_makes_the_ground_it_always_made() {
+    const PINS: [([u8; 4], [u64; 3]); 3] = [
+        (*b"FVG3", [0xa5a6_ca1c_d934_e8eb, 0xe2ea_b87f_b858_e3ce, 0xb3d9_7c68_6bbe_79c8]),
+        (*b"FVG2", [0xfca3_f959_a0cd_5ab6, 0x1360_ed88_3eb3_e71b, 0x0d29_4cdb_16b1_5f14]),
+        (*b"FVGR", [0x662f_1155_08fd_5f16, 0xf3ab_4985_0b95_1824, 0x2d71_73a4_68c9_88bf]),
+    ];
+    assert_eq!(PINS.map(|p| p.0), GEN_TAGS.each_ref().map(|t| t.tag), "every generator tag pinned here, today's first");
+    assert_eq!(Generator::new(SEED, Params::default()).tag().tag, GEN_TAGS[0].tag, "a new world is today's");
+    for (t, (tag, pins)) in GEN_TAGS.iter().zip(PINS) {
+        let (got, seen) = tag_grounds(|g| g.with_tag(t));
+        let name = String::from_utf8_lossy(&tag).into_owned();
+        assert!(seen.iter().all(|&n| n > 0), "{name}: the sample holds grass, leaves and soil: {seen:?}");
+        assert_eq!(got, pins, "{name}'s generated ground changed ({got:#x?}): saves tagged {name} would open on other ground than they were saved on. Bump the generator tag and keep the old rows: add today's tag first in GEN_TAGS (fv-core/src/gen.rs) with its pins here, and make the old tags' ground as it was");
+    }
+    // And today's is what Generator::new makes without a tag.
+    assert_eq!(tag_grounds(|g| g).0, PINS[0].1, "a new generator makes today's tag's ground");
+}

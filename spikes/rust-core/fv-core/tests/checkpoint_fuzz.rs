@@ -88,8 +88,10 @@ fn grass(g: &Generator) -> [i64; 3] {
 /// grass fire heated for `heat` ticks, on two levels with `p` (the fire's
 /// bricks refined if `refine`)
 /// (`gen_world.rs`'s `valley_with`).
-fn valley(n: i32, heat: u64, refine: bool, p: Params) -> Sim {
-    let g = gen();
+fn valley(n: i32, heat: u64, refine: bool, p: Params) -> Sim { valley_of(gen(), n, heat, refine, p) }
+
+/// [`valley`] of generator `g`.
+fn valley_of(g: Generator, n: i32, heat: u64, refine: bool, p: Params) -> Sim {
     let f = grass(&g);
     let (x0, y0) = ((f[0] / 8) as i32 - n / 2, (f[1] / 8) as i32 - n / 2);
     let (mut lo, mut hi) = (i32::MAX, i32::MIN);
@@ -1365,4 +1367,61 @@ fn a_cell_with_water_at_the_bound_reads_and_steps() {
         let why = checkpoint::try_import(&checkpoint::export(&sim)).err().unwrap_or_else(|| panic!("{sub}: past the bound, read"));
         assert!(why.contains("mass out of bounds"), "{sub}: {why}");
     }
+}
+
+/// A world from before 27 December 2026 (`gen::FVGR`, its grass and leaves
+/// the rows of then): [`refined`]'s fire, on that ground, a tick in.
+fn refined_before_27_dec() -> Sim {
+    let mut sim = valley_of(gen().with_tag(fv_core::gen::FVGR), 2, 4, true, Params::default());
+    sim.step();
+    sim
+}
+
+/// Its checkpoint, the generator tag written FVG2, as that build wrote it.
+fn as_fvg2(sim: &Sim) -> Vec<u8> {
+    let mut b = checkpoint::export(sim);
+    let at = find(&b, b"FVGR", 0).expect("its save's tag");
+    b[at..at + 4].copy_from_slice(b"FVG2");
+    b
+}
+
+/// The generator tag of 27 Dec's worlds (CLAUDE.md: a changed save section,
+/// its checked reader, round trip and fuzz case): an FVGR world comes back
+/// through its checkpoint with its rows, tag and hash; written FVG2, as the
+/// build of then wrote it, it is the same world read as from before then
+/// (`Limits::before_27_dec`), and a peer's is read as today's FVG2; cut or
+/// flipped, either is refused or steps, never panics.
+#[test]
+fn a_world_from_before_27_dec_reads_back_and_never_panics_the_importer() {
+    let sim = refined_before_27_dec();
+    assert_eq!(sim.world.subs[GRASS as usize].porosity, table_before_27_dec()[GRASS as usize].porosity, "run with the rows of then");
+    let back = checkpoint::try_import(&checkpoint::export(&sim)).unwrap();
+    assert_eq!((back.hash(), back.world.gen.as_ref().unwrap().gen.tag().tag, back.world.subs.len()), (sim.hash(), *b"FVGR", sim.world.subs.len()));
+    assert_eq!(back.world.subs[LEAVES as usize].surface_per_volume, 6_000);
+    assert_eq!(checkpoint::export(&back), checkpoint::export(&sim), "saved again, the same bytes");
+    let old = as_fvg2(&sim);
+    let limits = checkpoint::Limits { before_27_dec: true, ..checkpoint::Limits::OWN };
+    let read = checkpoint::try_import_limited(&old, &[], limits).unwrap();
+    assert_eq!((read.hash(), read.world.gen.as_ref().unwrap().gen.tag().tag), (sim.hash(), *b"FVGR"), "an FVG2 of then, told so");
+    let today = checkpoint::try_import(&old).unwrap();
+    assert_eq!(today.world.gen.as_ref().unwrap().gen.tag().tag, *b"FVG2", "not told: today's FVG2 (it can't say)");
+    assert_eq!(today.world.subs[GRASS as usize].porosity, table()[GRASS as usize].porosity);
+    std::panic::set_hook(Box::new(|_| {}));
+    let n = old.len();
+    fuzz("a generated world from before 27 Dec, refined", &sim, false, Some(spread(n, 200)), Some((0..400).chain(spread(n, 400)).collect()), 60);
+    // Written FVG2, read as of then and as today's: refused or read, never a panic.
+    let at: Vec<usize> = (0..400).chain(spread(n, 400)).collect();
+    let (panics, firsts) = sweep(&at, |_, i| {
+        for m in [0x01u8, 0x80, 0xFF] {
+            let mut b = old.clone();
+            b[i] ^= m;
+            for before in [false, true] {
+                let limits = checkpoint::Limits { before_27_dec: before, ..checkpoint::Limits::OWN };
+                if let Err(p) = catch_unwind(AssertUnwindSafe(|| checkpoint::try_import_limited(&b, &[], limits).map(|mut s| s.step()))) { return Some(format!("^{m:#04x} at {i} ({}): {}", if before { "as of then" } else { "as today's" }, message(&*p))) }
+            }
+        }
+        None
+    });
+    let _ = std::panic::take_hook();
+    assert_eq!(panics, 0, "{panics} flipped positions of an FVG2 of then panicked; the first: {firsts:#?}");
 }

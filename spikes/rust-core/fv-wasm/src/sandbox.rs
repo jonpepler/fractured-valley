@@ -443,10 +443,13 @@ impl Sandbox {
     }
 
     /// [`Sandbox::load`] with its reason as text (tests, examples).
-    pub fn load_bytes(bytes: &[u8]) -> Result<Sandbox, String> { Sandbox::load_framed(bytes, false) }
+    pub fn load_bytes(bytes: &[u8]) -> Result<Sandbox, String> { Sandbox::load_framed(bytes, false, false) }
 
     /// [`Sandbox::load_local`] with its reason as text (tests, examples).
-    pub fn load_bytes_local(bytes: &[u8]) -> Result<Sandbox, String> { Sandbox::load_framed(bytes, true) }
+    pub fn load_bytes_local(bytes: &[u8]) -> Result<Sandbox, String> { Sandbox::load_framed(bytes, true, false) }
+
+    /// [`Sandbox::load_local_before_27_dec`] with its reason as text.
+    pub fn load_bytes_local_before_27_dec(bytes: &[u8]) -> Result<Sandbox, String> { Sandbox::load_framed(bytes, true, true) }
 
     /// A sandbox save's world; `local`, a file the player chose themselves,
     /// whose checkpoint may be from before checkpoints held their length
@@ -454,7 +457,7 @@ impl Sandbox {
     /// save is refused by its frame, its length and digest, before the
     /// checkpoint is read: an old checkpoint cut between its sections, which
     /// would read as whole, can't come here.)
-    fn load_framed(bytes: &[u8], local: bool) -> Result<Sandbox, String> {
+    fn load_framed(bytes: &[u8], local: bool, before_27_dec: bool) -> Result<Sandbox, String> {
         let (saved_build, bytes) = unframe(bytes)?;
         let upgraded = if local { fv_core::checkpoint::upgrade_old(bytes)? } else { std::borrow::Cow::Borrowed(bytes) };
         let bytes = &upgraded[..];
@@ -469,7 +472,7 @@ impl Sandbox {
         // player's own file too, which this page made. A peer's, exactly its
         // valley once the save's own state is read (below), and the lake
         // tiles of the widest valley a peer can send at most.
-        let limits = fv_core::checkpoint::Limits { gen_check: Some(page_valley), ..if local { fv_core::checkpoint::Limits::OWN } else { fv_core::checkpoint::Limits::PEER } };
+        let limits = fv_core::checkpoint::Limits { gen_check: Some(page_valley), before_27_dec, ..if local { fv_core::checkpoint::Limits::OWN } else { fv_core::checkpoint::Limits::PEER } };
         #[cfg(feature = "rot")]
         let mut sim = fv_core::checkpoint::try_import_limited(bytes, &fv_rot::subs::local(), limits)?;
         #[cfg(not(feature = "rot"))]
@@ -579,6 +582,10 @@ impl Sandbox {
                 let dims = |w: &World| [w.bx, w.by, w.bz];
                 if a.corner != b.corner || dims(&made.world) != dims(&sim.world) { return Err(format!("a sandbox save of a {m} m valley whose box isn't that valley's ({:?} {:?}, not {:?} {:?})", b.corner, dims(&sim.world), a.corner, dims(&made.world))) }
                 if !local && (a.gen.params() != b.gen.params() || a.gen.seed() != b.gen.seed()) { return Err(format!("a sandbox save of a {m} m valley whose generator isn't the page's for it")) }
+                // A valley of an older generator only from the player's own
+                // file (`fv_core::gen::GenTag::from_a_peer`).
+                let tag = b.gen.tag();
+                if !local && !tag.from_a_peer { return Err(format!("a peer's valley made by an older generator ({}): it opens from the player's own file only", String::from_utf8_lossy(&tag.tag))) }
                 Some(v)
             }
             None => None,
@@ -911,6 +918,12 @@ impl Sandbox {
     /// checkpoint in it) opens too, the same world it always was, read
     /// through every check of the new reader. Never for a peer's bytes.
     pub fn load_local(bytes: &[u8]) -> Result<Sandbox, JsError> { Sandbox::load_bytes_local(bytes).map_err(|e| err(&e)) }
+
+    /// [`Sandbox::load_local`] for a valley the player says was saved
+    /// before 27 December 2026: its ground made, and its grass and leaves
+    /// run, as the build of then did (`fv_core::gen::FVGR`; its file can't
+    /// say so itself). Saved again, it says so.
+    pub fn load_local_before_27_dec(bytes: &[u8]) -> Result<Sandbox, JsError> { Sandbox::load_bytes_local_before_27_dec(bytes).map_err(|e| err(&e)) }
 
     /// Which build of the game this page is (64 lowercase hex digits: the
     /// SHA-256 of the WebAssembly module it loaded; `fv.ts` `buildId`), to

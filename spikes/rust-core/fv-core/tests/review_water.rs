@@ -62,6 +62,29 @@ fn a_world_saved_with_even_soil_keeps_it() {
     assert!(organic[1].len() > 2, "poorer with depth: {:?}", organic[1]);
 }
 
+/// A world saved before 27 December 2026 (FVGR, the tag this build gives an
+/// FVG2 of then once it is opened as one) keeps its even soil and the grass
+/// and leaves rows of then, and is saved as one again, with the hash it had
+/// as an FVG2; any other tag is refused, saying which this build reads.
+#[test]
+fn a_world_saved_before_27_dec_keeps_its_grass_and_leaves() {
+    let new = Save { gen: Generator::new(3, Params::default()), edits: Edits::new(), coarse: Coarse::new(16) }.export();
+    let (old, was) = ([&b"FVGR"[..], &new[4..]].concat(), [&b"FVG2"[..], &new[4..]].concat());
+    let w = Save::try_import(&old).unwrap();
+    assert_eq!((w.gen.tag().tag, w.gen.even_soil()), (*b"FVGR", true));
+    let then = fv_core::substance::table_before_27_dec();
+    for s in [fv_core::substance::GRASS, fv_core::substance::LEAVES, fv_core::substance::KINDLING] { assert_eq!(format!("{:?}", w.gen.subs[s as usize]), format!("{:?}", then[s as usize])) }
+    assert_ne!(w.gen.subs[fv_core::substance::GRASS as usize].porosity, fv_core::substance::table()[fv_core::substance::GRASS as usize].porosity);
+    assert_eq!(w.export(), old, "saved again as one");
+    assert_eq!(w.hash(), Save::try_import(&was).unwrap().hash(), "the hash it had as an FVG2");
+    // Its ground: grass made with the porosity of then (more room for air).
+    let (fvg2, fvgr) = (Save::try_import(&was).unwrap().gen, w.gen);
+    let grass_gas = |g: &Generator| { let (lo, hi) = g.column_span(4, 4); (lo..=hi).flat_map(|bz| { let b = g.brick([4, 4, bz]); (0..fv_core::world::BRICK_CELLS).map(move |l| *b.cell(l)).collect::<Vec<_>>() }).filter(|c| c.substance == fv_core::substance::GRASS).map(|c| c.gas.iter().map(|m| m.0).sum::<i64>()).sum::<i64>() };
+    assert!(grass_gas(&fvgr) > grass_gas(&fvg2) && grass_gas(&fvg2) > 0, "{} {}", grass_gas(&fvgr), grass_gas(&fvg2));
+    let why = Save::try_import(&[&b"FVG9"[..], &new[4..]].concat()).err().unwrap();
+    assert!(why.contains("FVG3"), "{why}");
+}
+
 /// The reviewer's case: the river's middle over 1.6–10.24 km, against a
 /// river worked out from 200 m further downstream (as a moved tile did).
 #[test]

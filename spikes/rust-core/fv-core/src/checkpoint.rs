@@ -501,6 +501,10 @@ pub struct Limits {
     /// (bricks) must be, if anything: checked before anything is generated
     /// (a peer's sandbox save: the page's valley, `fv-wasm`).
     pub gen_check: Option<crate::gen::GenCheck>,
+    /// A generated world tagged `FVG2` is one from before e9c6e32 (27 Dec
+    /// 2026), its grass and leaves made and run with the rows of then
+    /// (`gen::FVGR`): the save can't say so itself, the player can.
+    pub before_27_dec: bool,
 }
 
 impl Limits {
@@ -509,11 +513,11 @@ impl Limits {
     /// fills at most the lake tiles such a box touches at the default
     /// tiles ([`peer_lake_samples`]: four, some 0.9 to 1.2 s each to fill).
     /// A peer can't raise it by claiming a bigger box.
-    pub const PEER: Limits = Limits { max_lake_samples: Some(peer_lake_samples()), gen_check: None };
+    pub const PEER: Limits = Limits { max_lake_samples: Some(peer_lake_samples()), gen_check: None, before_27_dec: false };
     /// A file of the player's own, or a native tool's ([`import`],
     /// [`try_import_local`]): its box's footprint alone (a native world
     /// may be large; every edit it holds lies in its box).
-    pub const OWN: Limits = Limits { max_lake_samples: None, gen_check: None };
+    pub const OWN: Limits = Limits { max_lake_samples: None, gen_check: None, before_27_dec: false };
 }
 
 /// The widest generated valley a peer can send, mm: the sandbox's 256 m,
@@ -794,11 +798,27 @@ pub fn try_import_limited(bytes: &[u8], more: &[Substance], limits: Limits) -> R
                 // come in (else a box wider than the few kept refills them
                 // brick row by brick row: 50 s and more). Checked at the end.
                 pin = crate::gen::LakePin::new().map(|p| (p, within));
-                let save = crate::gen::Save::try_import_within(save, more, &within)?;
+                let save_bytes = save;
                 let n = r.u64();
-                let res = r.bytes(n);
+                let res_bytes = r.bytes(n);
                 r.ok()?;
-                let res = crate::gen::Edits::try_import_within(&save.gen, res, &within)?;
+                // (Its resident bricks' cells are kept as the difference
+                // from the generated ground too: an FVG2 world whose are
+                // impossible with today's rows is one from before e9c6e32,
+                // `Save::try_import_within_as`.)
+                let save = crate::gen::Save::try_import_within_as(save_bytes, more, &within, limits.before_27_dec)?;
+                let (save, res) = match crate::gen::Edits::try_import_within(&save.gen, res_bytes, &within) {
+                    Ok(res) => (save, res),
+                    // (`save` held while it is read again: its generator's
+                    // water, and the lake tiles it filled.)
+                    Err(e) if save.gen.tag().tag == *b"FVG2" => {
+                        let old = crate::gen::Save::try_import_within_as(save_bytes, more, &within, true).map_err(|_| e.clone())?;
+                        let res = crate::gen::Edits::try_import_within(&old.gen, res_bytes, &within).map_err(|_| e)?;
+                        drop(save);
+                        (old, res)
+                    }
+                    Err(e) => return Err(e),
+                };
                 world = save.gen.pool(save.edits, corner, [world.bx, world.by, world.bz], 0);
                 world.subs.extend_from_slice(more);
                 world.ambient = ambient;

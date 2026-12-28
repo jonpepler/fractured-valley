@@ -354,6 +354,82 @@ fn a_valley_saved_with_leaves_and_noted_ground_round_trips() {
     }
 }
 
+/// The digests of an old valley save in `tests/old-saves/`: the file as
+/// made, then loaded by `load`, and 0, 3 and 20 ticks on.
+#[allow(dead_code)] // (Only in builds with all three parts.)
+fn old_valley(name: &str, sum: u64, load: fn(&[u8]) -> Result<Sandbox, String>, want: [(&str, &str); 3]) -> Sandbox {
+    let fnv = |b: &[u8]| b.iter().fold(0xcbf2_9ce4_8422_2325u64, |h, &x| (h ^ x as u64).wrapping_mul(0x0100_0000_01b3));
+    let b = std::fs::read(format!("{}/tests/old-saves/{name}", env!("CARGO_MANIFEST_DIR"))).unwrap();
+    assert_eq!(fnv(&b), sum, "{name}: the file as made");
+    let mut s = load(&b).unwrap_or_else(|e| panic!("{name}: refused: {e}"));
+    let at = s.sim().world.gen.as_ref().map(|g| g.gen.tag().tag);
+    let mut got = Vec::new();
+    for n in [0, 3, 17] { s.step(n); got.push((s.state_digest(), s.hash())) }
+    let got: Vec<(&str, &str)> = got.iter().map(|(a, b)| (a.as_str(), b.as_str())).collect();
+    assert_eq!(got, want, "{name} ({:?}): loaded, 3 and 20 ticks on", at.map(|t| String::from_utf8_lossy(&t).into_owned()));
+    load(&b).unwrap()
+}
+
+/// A valley saved by main at 61157fe, e9c6e32's parent (27 Dec, before
+/// grass and leaves had their measured thickness and density): an 8 m
+/// valley, seed 7, the dry season, two ticks in, a flame held to the grass
+/// at its middle and a cell of grass put beside it, a tick on (an FVS9
+/// checkpoint; people, rot and plants built in, none of them started).
+/// Grass heated and grass put, beside grass nobody touched, which is made
+/// again on loading. Its file says FVG2, as every valley of 13 to 28 Dec
+/// does, and can't say it is from before e9c6e32. Told so
+/// (`Sandbox::load_bytes_local_before_27_dec`), it opens with the ground
+/// and the grass and leaves rows of then (`gen::FVGR`): the state digest
+/// and engine hash that build gave it on loading. Three and twenty ticks
+/// on are what main gives it: a save of e9c6e32 itself runs on otherwise
+/// on main too (the engine's fixes since; 199657be's below runs on as it
+/// did). Saved again it says FVGR, reads back the same locally, and a
+/// peer's is refused, saying why. Not told, it is today's FVG2: other
+/// ground and rows (the same edits on them), as before this change.
+#[cfg(all(feature = "bodies", feature = "rot", feature = "plants"))]
+#[test]
+fn a_valley_saved_before_27_dec_with_touched_grass_opens_as_it_was() {
+    use fv_core::substance::table_before_27_dec;
+    let name = "valley-touched-grass-61157fe.fvsb";
+    let then = [("f17e0e3675b02572", "39dd932d17e9aecb"), ("ca012523ca65e2fd", "3741043d4a17c896"), ("8674fa5415416b0d", "cbb86c95ff862b3c")];
+    let mut s = old_valley(name, 0x2e13_c192_417e_8c45, Sandbox::load_bytes_local_before_27_dec, then);
+    let w = &s.sim().world;
+    assert_eq!(w.gen.as_ref().unwrap().gen.tag().tag, *b"FVGR");
+    for k in [GRASS, LEAVES, KINDLING] { assert_eq!(format!("{:?}", w.subs[k as usize]), format!("{:?}", table_before_27_dec()[k as usize]), "run with the rows of then") }
+    // The touched grass: the cell heated and the one put, saved as edits.
+    let (x, y) = (w.nx / 2, w.ny / 2);
+    let z = s.ground(x as i32, y as i32) as usize;
+    for at in [[x, y, z], [x + 1, y, z + 1]] { assert_eq!(w.try_idx(at[0], at[1], at[2]).map(|i| w.cells[i].substance), Some(GRASS), "{at:?}") }
+    let again = s.save_bytes().unwrap();
+    let back = Sandbox::load_bytes_local(&again).unwrap_or_else(|e| panic!("saved again: {e}"));
+    assert_eq!((back.state_digest().as_str(), back.hash().as_str(), back.sim().world.gen.as_ref().unwrap().gen.tag().tag), (then[0].0, then[0].1, *b"FVGR"), "saved again, it says FVGR");
+    let why = Sandbox::load_bytes(&again).err().expect("a peer's FVGR");
+    assert!(why.contains("older generator") && why.contains("own file"), "{why}");
+    // Not told: today's FVG2, which it can't be told from.
+    let b = std::fs::read(format!("{}/tests/old-saves/{name}", env!("CARGO_MANIFEST_DIR"))).unwrap();
+    let today = Sandbox::load_bytes_local(&b).unwrap();
+    assert_eq!(today.sim().world.gen.as_ref().unwrap().gen.tag().tag, *b"FVG2");
+    assert_ne!(today.state_digest(), then[0].0);
+}
+
+/// A valley saved by main at 199657be (28 Dec, before WO25's plants landed
+/// and soil got poorer with depth): the same 8 m valley, flame and grass
+/// put as above (an FVS9 checkpoint, plants' FVPC, none started). It is an
+/// FVG2, made again with even soil as then: on the local path and a peer's
+/// alike, the state digest and engine hash that build gave it, loaded and
+/// three and twenty ticks on.
+#[cfg(all(feature = "bodies", feature = "rot", feature = "plants"))]
+#[test]
+fn a_valley_saved_before_the_plants_opens_with_its_own_ground() {
+    let name = "valley-before-plants-199657be.fvsb";
+    let then = [("ec6a434b905daaea", "e8a79abe76a98057"), ("cab0c7fa1aee6bb5", "fe7ed6b2eaa06646"), ("afc725fe376ca924", "fe574fd70e28df99")];
+    for load in [Sandbox::load_bytes_local as fn(&[u8]) -> Result<Sandbox, String>, Sandbox::load_bytes] {
+        let s = old_valley(name, 0x6108_4089_4675_f676, load, then);
+        let g = &s.sim().world.gen.as_ref().unwrap().gen;
+        assert!(g.tag().tag == *b"FVG2" && g.even_soil());
+    }
+}
+
 /// Finding 3 of the v3 review: a sandbox save's valley is made again on
 /// loading from its width and season, so a width past what the page and
 /// `Sandbox::generated_in` make (8 to 256 m; 50 000 m overflowed a

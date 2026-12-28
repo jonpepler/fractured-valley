@@ -410,7 +410,7 @@ impl core::fmt::Debug for LakeTile {
 
 impl core::fmt::Debug for Generator {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        f.debug_struct("Generator").field("seed", &self.seed).field("params", &self.params).field("even_soil", &self.even_soil).finish()
+        f.debug_struct("Generator").field("seed", &self.seed).field("params", &self.params).field("tag", &String::from_utf8_lossy(&self.tag.tag)).finish()
     }
 }
 
@@ -754,6 +754,40 @@ const S_DEAD: u64 = 0x6465_6164;
 #[derive(Copy, Clone, Debug)]
 struct Tree { x: i64, y: i64, crown_z: i64 }
 
+/// A generator tag, a save's first four bytes: which generator made its
+/// ground. Ground nobody touched is never saved but made again on loading,
+/// so whatever changes what the generator makes from the same seed and
+/// parameters (a substance's row it reads, the soil, a tree) needs a new
+/// tag, today's first in [`GEN_TAGS`], and the old ways kept here for the
+/// worlds saved with them. (`tests/gen.rs`'
+/// `each_generator_tag_makes_the_ground_it_always_made` pins each.)
+#[derive(Debug, PartialEq, Eq)]
+pub struct GenTag {
+    pub tag: [u8; 4],
+    /// Soil as rich at every depth as at the top (before 28 December 2026).
+    pub even_soil: bool,
+    /// The substance rows of before 27 December 2026
+    /// ([`table_before_27_dec`]), for the ground and for the world run.
+    pub rows_before_27_dec: bool,
+    /// A peer may send a world of it (`fv-wasm`'s sandbox): else it opens
+    /// from the player's own file only.
+    pub from_a_peer: bool,
+    /// The builds that wrote it.
+    pub made_by: &'static str,
+}
+
+/// Every generator tag this build reads, today's first: what each one's
+/// ground differs in from today's.
+pub static GEN_TAGS: [GenTag; 3] = [
+    GenTag { tag: *b"FVG3", even_soil: false, rows_before_27_dec: false, from_a_peer: true, made_by: "since 53879637 (28 Dec 2026): soil poorer with depth" },
+    GenTag { tag: *b"FVG2", even_soil: true, rows_before_27_dec: false, from_a_peer: true, made_by: "13 to 28 Dec 2026 (de23b416 to 53879637); read as e9c6e32 on made it" },
+    GenTag { tag: *b"FVGR", even_soil: true, rows_before_27_dec: true, from_a_peer: false, made_by: "never: an FVG2 world from before e9c6e32 (27 Dec 2026), once this build has opened it as one" },
+];
+
+/// The tag of a world from before e9c6e32: its grass and leaves the rows
+/// of before then (`GEN_TAGS[2]`).
+pub static FVGR: &GenTag = &GEN_TAGS[2];
+
 /// The world's generator: a seed and its parameters.
 #[derive(Clone)]
 pub struct Generator {
@@ -767,9 +801,9 @@ pub struct Generator {
     /// columns of the brick and its +x, +y neighbours: a bound worked out
     /// from the parameters (see [`Generator::new`]), checked by the tests.
     slack: i64,
-    /// Soil as rich at every depth as at the top: a world saved before soil
-    /// got poorer with depth keeps the ground it was made with.
-    even_soil: bool,
+    /// Which generator makes the ground: today's, or an older one a world
+    /// saved with it keeps ([`GEN_TAGS`]).
+    tag: &'static GenTag,
     /// The water at rest, worked out on first use and shared by every
     /// generator of the same seed and parameters.
     water: std::sync::Arc<Water>,
@@ -789,15 +823,27 @@ impl Generator {
         // octave's term is rounded toward zero, so it can move one more.
         let slack = params.octaves.iter().map(|&(s, a)| (noise_bound(s, 8) * a + 999) / 1000 + 1).sum();
         assert!(params.lake_tile > 0 && params.lake_tile % LAKE_SAMPLE == 0 && params.tile_margin >= 0 && params.tile_margin % LAKE_SAMPLE == 0, "lake tiles and margins are whole samples");
-        Generator { seed, params, subs: table(), slack, even_soil: false, water: water_for(seed, &params) }
+        Generator { seed, params, subs: table(), slack, tag: &GEN_TAGS[0], water: water_for(seed, &params) }
     }
 
     /// This generator, but its soil as rich at every depth as at the top, as
     /// all of them made it until 28 December 2026: for a world saved then
     /// (an `FVG2`), which goes on being made, and saved, as it was.
-    pub fn with_even_soil(self) -> Generator { Generator { even_soil: true, ..self } }
+    pub fn with_even_soil(self) -> Generator { self.with_tag(&GEN_TAGS[1]) }
     /// See [`Generator::with_even_soil`].
-    pub fn even_soil(&self) -> bool { self.even_soil }
+    pub fn even_soil(&self) -> bool { self.tag.even_soil }
+
+    /// This generator as tag `tag`'s made the ground (one of [`GEN_TAGS`]),
+    /// its substances that tag's rows (any added after the table kept).
+    pub fn with_tag(self, tag: &'static GenTag) -> Generator {
+        let mut subs = Generator::rows(tag);
+        subs.extend_from_slice(self.subs.get(subs.len()..).unwrap_or(&[]));
+        Generator { tag, subs, ..self }
+    }
+    /// See [`Generator::with_tag`].
+    pub fn tag(&self) -> &'static GenTag { self.tag }
+    /// Tag `tag`'s substance table, before any added to it.
+    pub fn rows(tag: &GenTag) -> Vec<Substance> { if tag.rows_before_27_dec { table_before_27_dec() } else { table() } }
 
     pub fn seed(&self) -> u64 { self.seed }
     pub fn params(&self) -> &Params { &self.params }
@@ -1249,7 +1295,7 @@ impl Generator {
     #[inline]
     fn material(&self, x: i64, y: i64, z: i64, h: i64, soil: i64, wet: i64, trees: &[Tree]) -> u8 {
         if z <= h - soil { return M_STONE }
-        if z <= h { return match (h - z) / 2 { _ if self.even_soil => M_SOIL, 0 => M_SOIL, d => M_DEEP_SOIL + (d - 1).min(4) as u8 } }
+        if z <= h { return match (h - z) / 2 { _ if self.tag.even_soil => M_SOIL, 0 => M_SOIL, d => M_DEEP_SOIL + (d - 1).min(4) as u8 } }
         let r = self.params.crown_radius;
         let dead = self.params.dead_fuel();
         let roll = |share: u64| hash(self.seed ^ S_DEAD, x as u64, y as u64, z as u64) % 1_000 < share;
@@ -1388,6 +1434,7 @@ impl Generator {
     /// background temperature of brick layer `ambient_layer` (a key).
     pub fn pool(&self, edits: Edits, corner: [i32; 3], bricks: [usize; 3], ambient_layer: i32) -> World {
         let mut w = World::new_pool(bricks[0] * B, bricks[1] * B, bricks[2] * B, self.seed, self.background(ambient_layer as i64 * BI));
+        if self.tag.rows_before_27_dec { w.subs = Generator::rows(self.tag) }
         w.gen = Some(Box::new(crate::world::GenSource::new(self.clone(), corner, edits).with_box(bricks)));
         w
     }
@@ -1399,6 +1446,7 @@ impl Generator {
     pub fn world(&self, edits: &Edits, corner: [i32; 3], bricks: [usize; 3]) -> World {
         let top = (corner[2] as i64 + bricks[2] as i64) * BI - 1;
         let mut w = World::new(bricks[0] * B, bricks[1] * B, bricks[2] * B, self.seed, self.background(top));
+        if self.tag.rows_before_27_dec { w.subs = Generator::rows(self.tag) }
         for bz in 0..bricks[2] { for by in 0..bricks[1] { for bx in 0..bricks[0] {
             let key = [corner[0] + bx as i32, corner[1] + by as i32, corner[2] + bz as i32];
             let s = w.index.slot_from_corner(bx, by, bz) as usize;
@@ -1603,6 +1651,7 @@ fn put_zig(out: &mut Vec<u8>, v: i64) { put_var(out, ((v << 1) ^ (v >> 63)) as u
 /// told of, [`Rd::fail`]) it gives zeros and keeps the first error, so a
 /// parse can run on and check once, with [`Rd::ok`] or [`Rd::done`]; and
 /// before anything is allocated from a count it read ([`Rd::count`]).
+#[derive(Clone)]
 pub(crate) struct Rd<'a> { pub(crate) b: &'a [u8], pub(crate) at: usize, err: Option<String> }
 impl<'a> Rd<'a> {
     pub(crate) fn new(b: &'a [u8]) -> Rd<'a> { Rd { b, at: 0, err: None } }
@@ -2778,7 +2827,7 @@ impl Save {
     /// elsewhere (the edit log's regions not in memory are read, not kept).
     pub fn export_parts(gen: &Generator, edits: &Edits, coarse: &Coarse) -> Vec<u8> {
         let mut out = Vec::new();
-        out.extend_from_slice(if gen.even_soil { b"FVG2" } else { b"FVG3" });
+        out.extend_from_slice(&gen.tag.tag);
         put_var(&mut out, gen.seed);
         let words = gen.params.to_words();
         put_var(&mut out, words.len() as u64);
@@ -2794,33 +2843,42 @@ impl Save {
     /// refuses generator parameters outside [`Params::check`]'s bounds,
     /// and its cells and coarse field may hold any amounts (see
     /// [`Save::try_import_bounded`]).
-    pub fn try_import(bytes: &[u8]) -> Result<Save, String> { Save::try_import_as(bytes, &[], false, None) }
+    pub fn try_import(bytes: &[u8]) -> Result<Save, String> { Save::try_import_as(bytes, &[], false, None, false) }
 
     /// [`Save::import`], the generator's substances followed by `more`
     /// (`checkpoint::import_with`). Panics, saying why, as it does.
     pub fn import_with(bytes: &[u8], more: &[Substance]) -> Save { Save::try_import_with(bytes, more).unwrap_or_else(|e| panic!("{e}")) }
 
     /// [`Save::try_import`], the generator's substances followed by `more`.
-    pub fn try_import_with(bytes: &[u8], more: &[Substance]) -> Result<Save, String> { Save::try_import_as(bytes, more, false, None) }
+    pub fn try_import_with(bytes: &[u8], more: &[Substance]) -> Result<Save, String> { Save::try_import_as(bytes, more, false, None, false) }
 
     /// [`Save::try_import`], the generator's substances followed by `more`
     /// (before the edits' cells are read), and every cell and coarse
     /// deviation within what a simulation can step
     /// ([`crate::world::out_of_bounds`], [`Rd::amount`]): never panics.
     /// What a checkpoint's save is held to.
-    pub fn try_import_bounded(bytes: &[u8], more: &[Substance]) -> Result<Save, String> { Save::try_import_as(bytes, more, true, None) }
+    pub fn try_import_bounded(bytes: &[u8], more: &[Substance]) -> Result<Save, String> { Save::try_import_as(bytes, more, true, None, false) }
 
     /// [`Save::try_import_bounded`] for a box (a checkpoint's): see
     /// [`Edits::try_import_within`].
-    pub fn try_import_within(bytes: &[u8], more: &[Substance], within: &GenBox) -> Result<Save, String> { Save::try_import_as(bytes, more, true, Some(within)) }
+    pub fn try_import_within(bytes: &[u8], more: &[Substance], within: &GenBox) -> Result<Save, String> { Save::try_import_as(bytes, more, true, Some(within), false) }
 
-    fn try_import_as(bytes: &[u8], more: &[Substance], bounded: bool, within: Option<&GenBox>) -> Result<Save, String> {
+    /// [`Save::try_import_within`], an `FVG2` world read as one from before
+    /// e9c6e32 (27 Dec 2026: [`FVGR`]) when `before_27_dec`. (An FVG2 save
+    /// can't say which it is: its ground is made again with the rows of
+    /// either time, and its edits are kept as the difference from that
+    /// ground. Read as today's unless told, or unless today's rows make an
+    /// impossible cell of an edit, as an old world with touched grass may.)
+    pub fn try_import_within_as(bytes: &[u8], more: &[Substance], within: &GenBox, before_27_dec: bool) -> Result<Save, String> { Save::try_import_as(bytes, more, true, Some(within), before_27_dec) }
+
+    fn try_import_as(bytes: &[u8], more: &[Substance], bounded: bool, within: Option<&GenBox>, before_27_dec: bool) -> Result<Save, String> {
+        if bytes.get(..4) == Some(b"FVG1") { return Err("an FVG1 save (a world from before water at rest: the same seed now makes other ground): this build reads FVG2 and FVG3, and FVGR".into()) }
+        // Its tag says how its ground is made (`GEN_TAGS`): an FVG2, from
+        // before soil got poorer with depth, has the same bytes as an FVG3.
+        // (Not one of them: refused by `Rd::tag`, saying what it wanted.)
+        let written = GEN_TAGS.iter().find(|t| bytes.get(..4) == Some(&t.tag[..])).unwrap_or(&GEN_TAGS[0]);
         let mut r = Rd::new(bytes);
-        if bytes.get(..4) == Some(b"FVG1") { return Err("an FVG1 save (a world from before water at rest: the same seed now makes other ground): this build reads FVG2 and FVG3".into()) }
-        // An FVG2 is a world from before soil got poorer with depth: the same
-        // bytes, its ground made the old way (`Generator::with_even_soil`).
-        let even_soil = bytes.get(..4) == Some(b"FVG2");
-        if even_soil { r.tag(b"FVG2") } else { r.tag(b"FVG3") }
+        r.tag(&written.tag);
         let seed = r.var();
         let n = r.var();
         let n = r.count(n, 1, "a save's generator parameters");
@@ -2828,19 +2886,32 @@ impl Save {
         r.ok()?;
         let params = Params::try_from_words(&words)?;
         params.check()?;
-        let mut gen = Generator::new(seed, params);
-        if even_soil { gen = gen.with_even_soil() }
-        gen.subs.extend_from_slice(more);
-        let edits = Edits::try_read(&gen, &mut r, bounded, within)?;
-        let coarse = Coarse::try_read(&mut r, bounded)?;
-        r.done("a save")?;
-        Ok(Save { gen, edits, coarse })
+        // (One generator for either reading: its water, and the lake tiles
+        // the first filled, kept for the second.)
+        let base = Generator::new(seed, params);
+        let read = |tag: &'static GenTag, mut r: Rd| -> Result<Save, String> {
+            let mut gen = if tag.tag == GEN_TAGS[0].tag { base.clone() } else { base.clone().with_tag(tag) };
+            gen.subs.extend_from_slice(more);
+            let edits = Edits::try_read(&gen, &mut r, bounded, within)?;
+            let coarse = Coarse::try_read(&mut r, bounded)?;
+            r.done("a save")?;
+            Ok(Save { gen, edits, coarse })
+        };
+        match &written.tag {
+            b"FVG2" if before_27_dec => read(FVGR, r),
+            // (Refused as today's: read as from before e9c6e32, or refused
+            // saying why it was as today's.)
+            b"FVG2" => read(written, r.clone()).or_else(|e| read(FVGR, r).map_err(|_| e)),
+            _ => read(written, r),
+        }
     }
 
     pub fn hash(&self) -> u64 {
         let mut h = Hasher::new(self.gen.seed);
         for v in self.gen.params.to_words() { h.u64(v as u64) }
-        if !self.gen.even_soil { h.u64(u32::from_le_bytes(*b"FVG3") as u64) }
+        // (An FVG2 adds nothing, as before FVG3; an FVGR none either, the
+        // FVG2 it was when saved, so it has the hash it had then.)
+        if !self.gen.tag.even_soil { h.u64(u32::from_le_bytes(self.gen.tag.tag) as u64) }
         h.u64(self.edits.hash());
         h.u64(self.coarse.hash());
         h.finish()

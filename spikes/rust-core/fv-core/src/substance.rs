@@ -485,3 +485,23 @@ pub fn table() -> Vec<Substance> {
         },
     ]
 }
+
+/// [`table`] as it was before 27 December 2026 (e9c6e32 gave grass and
+/// leaves their measured thickness and density, and leaf stalks and twigs
+/// their strength): the rows a world saved before then is made and run
+/// with (`gen::GEN_TAGS`' `FVGR`). Only the values that changed: grass's
+/// porosity and stomata, leaves' porosity, σ, strength and stomata, and
+/// kindling's strength.
+pub fn table_before_27_dec() -> Vec<Substance> {
+    let mut t = table();
+    let g = &mut t[GRASS as usize];
+    g.porosity = f(996);
+    g.stomata = Stomata { light_um_s: 11_000, dark_um_s: 1_100 };
+    let l = &mut t[LEAVES as usize];
+    l.porosity = f(997);
+    l.surface_per_volume = 6_000;
+    l.strength = Strength { tensile_kpa: 2, compressive_kpa: 2, stiffness_mpa: 1 };
+    l.stomata = Stomata { light_um_s: 7_000, dark_um_s: 700 };
+    t[KINDLING as usize].strength = Strength { tensile_kpa: 5, compressive_kpa: 5, stiffness_mpa: 1 };
+    t
+}

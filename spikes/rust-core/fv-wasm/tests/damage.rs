@@ -11,7 +11,9 @@
 //! its frame), read on the peer path (`checkpoint::try_import`,
 //! `Sandbox::load_bytes`) and the local one (`try_import_local` for the
 //! whole boxes, `Sandbox::load_bytes_local`). And two worlds with people from
-//! before today's layout of them, through fv-body's own reader. (A bare generated checkpoint
+//! before today's layout of them, through fv-body's own reader. And a valley
+//! from before 27 Dec opened as one and saved again (its generator tag FVGR),
+//! on the local path. (A bare generated checkpoint
 //! on the local path has no reader in the page yet: its limits are its own
 //! box's, a follow-up.)
 //!
@@ -115,7 +117,7 @@ fn counts_in(b: &[u8], at: usize) -> Vec<usize> {
     let c = &b[at..];
     let head = if c.len() > 12 && (&c[..4] == b"FVRC" || &c[..4] == b"FVS9") { 12 } else { 4 };
     let mut out: Vec<usize> = (0..6).map(|k| at + head + 8 * k).collect();
-    for tag in [&b"NID1"[..], b"RST1", b"RSP1", b"BOD2", b"UNH1", b"NEW1", b"AIR1", b"EXT1", b"CFK1", b"CLF1", b"CNB1", b"CBF1", b"LVL1", b"FVG2", b"FVG3", b"FVE2"] {
+    for tag in [&b"NID1"[..], b"RST1", b"RSP1", b"BOD2", b"UNH1", b"NEW1", b"AIR1", b"EXT1", b"CFK1", b"CLF1", b"CNB1", b"CBF1", b"LVL1", b"FVG2", b"FVG3", b"FVGR", b"FVE2"] {
         for (i, w) in c.windows(4).enumerate() { if w == tag { out.push(at + i + 4) } }
     }
     if let Some(e) = c.windows(4).rposition(|w| w == b"EXT1") {
@@ -147,6 +149,10 @@ fn corpus() -> Vec<Save> {
         std::io::Read::read_to_end(&mut flate2::read::GzDecoder::new(gz), &mut b).unwrap();
         add(name, Kind::People, b, true);
     }
+    // A valley of 27 Dec from before e9c6e32, opened as one and saved
+    // again: its generator tag FVGR, the player's own file only.
+    let mut old = Sandbox::load_bytes_local_before_27_dec(&mine("valley-touched-grass-61157fe.fvsb")).unwrap_or_else(|e| panic!("{e}"));
+    add("a valley from before 27 Dec, saved again (FVGR)", Kind::Sandbox, old.save_bytes().unwrap_or_else(|e| panic!("{e}")), true);
     // This build's: the same worlds, as it writes them.
     let up = |b: Vec<u8>| checkpoint::upgrade_old(&b).unwrap().into_owned();
     add("a whole box (FVRC)", Kind::Checkpoint, checkpoint::export(&checkpoint::try_import_local(&up(core("box.fvrb"))).unwrap()), false);
