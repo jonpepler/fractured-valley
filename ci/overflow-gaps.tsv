@@ -1,6 +1,9 @@
 # Integer overflows filed and not yet fixed. Read by ci/overflow.mjs (nightly:
 # overflow.yml): one not here fails the job. Take a line out in the commit that
 # fixes its bug. The place is the file and what it was doing, as the job prints
-# it; a test that silences its panics is named itself, "(place not printed)".
+# it; a test that silences its panics is named itself, "(place not printed)", and
+# so is another in its file that overflows while it does (bug 102, some nights).
 # part	file	operation	owner	bug (bugs.md)	filed
 small	tests/checkpoint_fuzz.rs (place not printed)	multiply	WO19	101	2026-12-28
+core	tests/checkpoint_fuzz.rs (place not printed)	multiply	WO19	101	2026-12-28
+core	fv-core/src/cell.rs	multiply	WO19	102	2026-12-28
