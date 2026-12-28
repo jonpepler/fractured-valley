@@ -68,3 +68,4 @@ a_hot_stone_fallen_in_grass_cools	native-only	(matches no soak failure)	engine (
 a_roof_that_caves_in_packs_its_air_into_no_one_cell	gas_density	substance 2 (soil), mostly air	engine (bug 110: the air of a hollow that caves in goes into one cell)	runs/host-p7/repros/2026-12-28-gas-density-gas-seed6355267	110	2026-12-28
 a_meadow_catches_its_share_of_a_faint_sky	native-only	(matches no soak failure)	engine, by 10 January (bug 76: faint sky light is lost in grass)	(in the test)	76	2026-12-28
 a_twilight_sky_lights_upright_stone	native-only	(matches no soak failure)	engine, by 10 January (bug 77: below 1 W/m² the sky's light comes only from overhead)	(in the test)	77	2026-12-28
+mortar_on_warm_grass_is_left_to_lie	deep_sleep	had no room to square up|, mortar	WO27, after bug 91 (bug 94: warm grass counts as alight, so what lies on it is to go into the grid)	runs/host-p8/repros/2026-12-28-deep-sleep-x-seed6338565	94	2026-12-28

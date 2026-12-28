@@ -2022,3 +2022,12 @@ fn a_twilight_sky_lights_upright_stone() {
     assert!(day > 0.7, "under 2 W/m² of sky a post gets {day:.2} of what the meadow gets");
     assert!(dusk > 0.5 * day, "under 0.9 W/m² of sky a post gets {dusk:.3} of what the meadow gets, under 2 W/m² {day:.2}");
 }
+
+/// Bug 94 once more (host p8 seed 6338565): grass put down at 90 °C counts as alight
+/// from the second tick on, though it's at 76 °C and cooling. So the block of mortar asleep on it is
+/// to be squared up into the grid, and finds no room. Beside grass at 60 °C, or lit by a real flame
+/// (60 tries), it lies there in peace.
+#[test]
+fn mortar_on_warm_grass_is_left_to_lie() {
+    play("scene ground 8 8 8 1\nput hi3 hi0 -2 3x3x2 solid:3 90\nput hi1 lo30 3 1x1x1 solid:7 99\nstep 60\n");
+}
