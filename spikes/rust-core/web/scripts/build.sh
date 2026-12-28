@@ -5,6 +5,8 @@
 #   native.json  the native build's hash list for the determinism scenario
 #   native-tree.json  the same for the dead-tree scene (the speed test)
 #   pkg-screen/  the sandbox's screen (fv-sandbox: fv-render on a canvas)
+#   version.json the game's version: the SHA-256 of each pkg-*/fv_wasm_bg.wasm
+#                built here, and one id for them all (see fv.ts `buildId`)
 #   js/, *.html  the pages (index.html is the sandbox)
 #
 #   bash scripts/build.sh          everything
@@ -49,6 +51,23 @@ if [ "${1:-all}" != js ]; then
       cargo +"${FV_NIGHTLY:-nightly}" build --release -p fv-wasm --features threads,phase-timing,bodies,rot,plants,sound --target wasm32-unknown-unknown -Z build-std=panic_abort,std)
     wasm-bindgen --target web --out-dir dist/pkg-mt "$TARGET/threads/wasm32-unknown-unknown/release/fv_wasm.wasm"
   fi
+
+  echo "== version.json"
+  # The game's version: one id for the builds made here, which give the same
+  # results (so a page on either may join a page on the other). It lists the
+  # SHA-256 of each build's WebAssembly, made from the files just written,
+  # and `version` is the SHA-256 of those hashes, sorted and joined with ','.
+  # fv.ts `buildId` uses `version` only if what it loaded is listed. A build
+  # not made in this run (pkg-mt left over with SKIP_THREADS=1) is not listed.
+  builds=(st); [ -z "${SKIP_THREADS:-}" ] && builds+=(mt)
+  node -e '
+    const { createHash } = require("node:crypto"), fs = require("node:fs")
+    const sha = b => createHash("sha256").update(b).digest("hex")
+    const wasm = Object.fromEntries(process.argv.slice(1).map(b => [`pkg-${b}/fv_wasm_bg.wasm`, sha(fs.readFileSync(`dist/pkg-${b}/fv_wasm_bg.wasm`))]))
+    const version = sha(Object.values(wasm).sort().join(","))
+    fs.writeFileSync("dist/version.json", JSON.stringify({ version, wasm }, null, 2) + "\n")
+    console.log(`version ${version}`)
+  ' "${builds[@]}"
 fi
 
 echo "== pages"

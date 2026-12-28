@@ -1,7 +1,7 @@
 // Two peers splitting each tick's work, in two real pages.
 //
-//   peers.html?role=host&room=r&joinAt=10&ticks=40[&corrupt=30][&net=trystero]
-//   peers.html?role=join&room=r
+//   peers.html?role=host&room=r&joinAt=10&ticks=40[&corrupt=30][&net=trystero][&wasm=mt]
+//   peers.html?role=join&room=r[&wasm=mt]
 //
 // The host starts the world alone and runs it to tick `joinAt` (or on until
 // nothing is falling, since rigid bodies are not in checkpoints yet), then waits.
@@ -24,7 +24,14 @@
 // `fv.ts` `buildId`, the hash of the WebAssembly they run). Two builds may
 // not agree on results, so pages on different builds refuse each other: the
 // host answers such a hello with `refuse`, and the joiner refuses such a
-// welcome (and tells the host), each showing why.
+// welcome (and tells the host), each showing why. The single-threaded and
+// threaded builds of one version are the same version (`version.json`), so
+// they join each other.
+//
+// `wasm=mt` runs the threaded build's WebAssembly (default `st`, the
+// single-threaded one), with its pool off: it runs on the page itself, where
+// a thread may not wait for others. It needs shared memory, so the page is
+// made cross-origin isolated first (coi-serviceworker.js, only when asked).
 
 import { BroadcastTransport, type Msg, type Transport, TrysteroTransport } from './net'
 import { buildId, type Engine, isBuildId, load, scenario } from './fv'
@@ -49,6 +56,7 @@ const corrupt = q.has('corrupt') ? Number(q.get('corrupt')) : undefined
 // (to try pages on different builds without building twice), and
 // `fakeBuild=none` sends no id at all. Never used by a player's page.
 const fakeBuild = q.get('fakeBuild')
+const wasm = q.get('wasm') === 'mt' ? 'mt' : 'st'
 const out = document.getElementById('out')!
 const warn = document.getElementById('warn')!
 const say = (s: string) => { window.fvStatus = s; out.textContent = s }
@@ -78,14 +86,26 @@ async function receive<T extends M>(want: (m: M) => m is T, timeoutMs = 30_000):
   }
 }
 
+/** For `wasm=mt`: until the page is cross-origin isolated (coi-serviceworker.js
+ * and coi-again.js load it again until it is), wait; if it never is, say so. */
+async function isolated() {
+  if (wasm !== 'mt' || crossOriginIsolated) return
+  say('not cross-origin isolated yet: waiting for the service worker to reload the page…')
+  await new Promise(r => setTimeout(r, 15_000))
+  throw new Error(`wasm=mt: not cross-origin isolated; service worker ${navigator.serviceWorker?.controller ? 'in control' : 'not in control'}`)
+}
+
 async function main() {
-  const fv = await load('st')
+  await isolated()
+  const fv = await load(wasm)
+  if (fv.threaded() !== (wasm === 'mt')) throw new Error(`pkg-${wasm} is not the ${wasm === 'mt' ? 'threaded' : 'single-threaded'} build`)
+  if (wasm === 'mt') fv.set_threads(1)
   const ours = fakeBuild === null ? buildId(fv) : fakeBuild === 'none' ? undefined : fakeBuild
   // A peer's id is theirs to send: the same build only if it is well-formed
   // and equal to ours (missing or malformed: another build). Never shown.
   const sameBuild = (theirs: unknown) => isBuildId(theirs) && ours !== undefined && theirs === ours
   const refuse = (to: string): never => { net.send({ t: 'refuse', from: net.self, to, why: 'build' }); throw new Refused() }
-  const build = isBuildId(ours) ? `build ${ours.slice(0, 8)}` : 'no build id'
+  const build = `${isBuildId(ours) ? `build ${ours.slice(0, 8)}` : 'no build id'}, ${wasm}`
   let e: Engine
   let other: string
   const hashes: { tick: number; hash: string }[] = []
@@ -151,7 +171,7 @@ async function main() {
     role, firstSplitTick, hashes, caught, checked, bricksSent, bytesSent, peerHashMismatches, joinHashMatched, shown,
     energyGap: e.energy_gap(), massGap: e.mass_gap(),
     msPerSplitTick: (performance.now() - tSplit) / Math.max(1, splitTicks), totalMs: performance.now() - t0,
-    transport: net.kind,
+    transport: net.kind, wasm, threaded: fv.threaded(), build: ours,
   }
   say(`done: ${splitTicks} split ticks, final hash ${hashes.at(-1)?.hash}, caught ${JSON.stringify(caught)}`)
 }
