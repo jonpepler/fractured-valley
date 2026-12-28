@@ -16,12 +16,24 @@ const server = await serve(4189)
 const browser = await pw[engine].launch()
 const fails = []
 const check = (ok, what) => { console.log(`${ok ? 'PASS' : 'FAIL'} ${what}`); if (!ok) fails.push(what) }
+/** How often a page told of itself a second time (see loadsOf). */
+let twice = 0
 /** Counts a page's documents as they start, frames too (what a page does to its
- * own history also shows as a navigation). Call before its first `goto`. */
+ * own history also shows as a navigation). Call before its first `goto`.
+ * Each document counts once, by when it began and a number it draws: WebKit
+ * often runs an init script twice in one (`twice` counts those). Why is not
+ * known. */
 const loadsOf = async page => {
-  const seen = { n: 0 }
-  page.on('console', m => { if (m.text() === 'isolation.mjs: a page') seen.n++ })
-  await page.addInitScript(() => { if (location.pathname.endsWith('.html') ) console.log('isolation.mjs: a page') })
+  const seen = { n: 0 }, known = new Set()
+  page.on('console', m => {
+    const which = /^isolation.mjs: a page (.*)/.exec(m.text())?.[1]
+    if (!which) return
+    if (known.has(which)) { twice++; return }
+    known.add(which); seen.n++
+  })
+  await page.addInitScript(() => {
+    if (location.pathname.endsWith('.html')) console.log(`isolation.mjs: a page ${performance.timeOrigin} ${window.isolationDrew ??= Math.random()}`)
+  })
   return seen
 }
 const isolated = async (page, ms) => {
@@ -53,7 +65,7 @@ const storyOf = async page => {
   page.on('console', m => { if (/^isolation.mjs: found|Service Worker/.test(m.text())) story.push(m.text().replace('isolation.mjs: ', '')) })
   await page.addInitScript(() => {
     const type = performance.getEntriesByType('navigation')[0]?.type
-    console.log(`isolation.mjs: found ${type} (${performance.navigation?.type}), ${navigator.serviceWorker?.controller ? 'in the worker\'s hands' : 'no worker'}, count ${history.state?.coiAgain ?? 'none'}, ${Math.round(performance.timeOrigin % 1e6)} ms`)
+    console.log(`isolation.mjs: found ${type} (${performance.navigation?.type}), ${navigator.serviceWorker?.controller ? 'in the worker\'s hands' : 'no worker'}, count ${history.state?.coiAgain ?? 'none'}, ${performance.timeOrigin % 1e6} ms, drew ${window.isolationDrew ??= Math.random()}`)
   })
   return story
 }
@@ -178,5 +190,6 @@ try {
   await neverIsolated()
 } catch (e) { if (!NEVER) { fails.push(String(e)); console.log(`FAIL ${e}`) } }
 await browser.close(); server.stop()
+console.log(`${twice} loads told of themselves twice, counted once`)
 if (fails.length) { console.log(`${fails.length} failed`); process.exit(1) }
 console.log('all passed')

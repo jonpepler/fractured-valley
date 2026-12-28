@@ -16,8 +16,13 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        busy: [4]
+        page: [as it is]
         n: [1, 2, 3, 4, 5, 6]
+        visits: [40]
+        include:
+          # Two pages made wrong, which must fail: one reload too many, and no end.
+          - { page: one more, n: 1, visits: 40 }
+          - { page: endless, n: 1, visits: 5 }
     runs-on: ubuntu-latest
     timeout-minutes: 40
     defaults:
@@ -32,7 +37,15 @@ jobs:
           npm ci --no-audit --no-fund
           npx playwright install --with-deps webkit
           mkdir -p dist && cp public/*.html public/*.js dist/
-      - name: 40 visits (${{ matrix.busy }} busy loops beside them)
+      - if: matrix.page == 'one more'
         run: |
-          for i in $(seq 1 ${{ matrix.busy }}); do (while :; do :; done) & done
-          NEVER=40 node tests/isolation.mjs webkit
+          sed -i 's/const MOST = 3$/const MOST = 4/' dist/coi-again.js
+          grep -q 'const MOST = 4' dist/coi-again.js
+      - if: matrix.page == 'endless'
+        run: |
+          sed -i 's/if (n >= MOST || !count(n + 1)) return/count(n + 1)/' dist/coi-again.js
+          ! grep -q 'n >= MOST' dist/coi-again.js
+      - name: ${{ matrix.visits }} visits, four busy loops beside them
+        run: |
+          for i in 1 2 3 4; do (while :; do :; done) & done
+          NEVER=${{ matrix.visits }} node tests/isolation.mjs webkit
