@@ -2032,3 +2032,48 @@ fn a_hot_stone_fallen_in_grass_cools() {
 fn a_roof_that_caves_in_packs_its_air_into_no_one_cell() {
     play("scene ground 8 24 8 1\nput lo0 hi29 -2 4x4x1 air 5\nbody lo1 hi21\nstep 40\n");
 }
+
+/// The light a twilight sky of `w` W/m² sends to a meadow's top cells and to an
+/// upright stone post in it (per cell), for each W/m² of sky (three colours together).
+fn twilight_on_meadow(w: f64) -> (f64, f64) {
+    use fv_core::twilight;
+    let mut s = fv_wasm::sandbox::Sandbox::new("ground", 24, 24, 24, 1).unwrap();
+    let g = s.ground(12, 12);
+    s.put_box(12, 12, g + 1, 12, 12, g + 8, "solid", fv_core::substance::STONE, false, 0, 15.0).unwrap();
+    s.sim_mut().sky = twilight::sky(w * twilight::SKY_LM_PER_W, [0, 0, -65_536], true);
+    // (The sky's light comes a part a tick: eight rounds to settle, sixteen summed.)
+    s.step(64);
+    let (mut meadow, mut post) = (0i64, 0i64);
+    for _ in 0..128 {
+        s.step(1);
+        let sim = s.sim();
+        let at = |x: usize, y: usize, z: i32| sim.light.incident[sim.world.idx(x, y, z as usize)].iter().sum::<i64>();
+        for y in 2..8 { for x in 2..8 { meadow += at(x, y, g) } }
+        for z in 4..8 { post += at(12, 12, g + z) }
+    }
+    let per = |uj: i64, cells: f64| uj as f64 / 128.0 / cells / w;
+    (per(meadow, 36.0), per(post, 4.0))
+}
+
+/// Bug 76 (WO28's dusk clips): the last light of the day is lost in the grass. For
+/// each watt of sky a meadow should catch as much of a faint one as of a bright
+/// one. At 0.05 W/m² it gets 29 % less than at 0.5, at 0.01 it gets 92 % less; bare
+/// stone gets the same at all three.
+#[test]
+fn a_meadow_catches_its_share_of_a_faint_sky() {
+    let (bright, faint) = (twilight_on_meadow(0.5).0, twilight_on_meadow(0.05).0);
+    assert!(faint > 0.9 * bright, "a meadow under a sky of 0.05 W/m² gets {:.0} % of the light, watt for watt, that it gets under 0.5", 100.0 * faint / bright);
+}
+
+/// Bug 77 (WO28's dusk clips): below 1 W/m² the sky's light comes only from straight
+/// overhead, so upright things go dark at dusk. Under an even sky each side of a
+/// post gets half of what level ground does, so its four sides twice as much
+/// together. Under 2 W/m² they get 1.4 times as much (the box takes in no sky by its
+/// sides), under 0.9 a hundredth.
+#[test]
+fn a_twilight_sky_lights_upright_stone() {
+    let share = |w| { let (meadow, post) = twilight_on_meadow(w); post / meadow };
+    let (day, dusk) = (share(2.0), share(0.9));
+    assert!(day > 0.7, "under 2 W/m² of sky a post gets {day:.2} of what the meadow gets");
+    assert!(dusk > 0.5 * day, "under 0.9 W/m² of sky a post gets {dusk:.3} of what the meadow gets, under 2 W/m² {day:.2}");
+}
