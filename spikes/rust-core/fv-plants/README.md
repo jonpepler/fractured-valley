@@ -24,6 +24,9 @@ Owner: WO25. The full design, with its sources, is in the store:
 | Most water a day can draw | One limit for grass and trees: FAO-56's reference grass, from the day's sunshine, highest and lowest temperature and humidity | Allen et al. 1998, eq. 6 |
 | Grass grows by light | None under 3 °C, full from 8 °C, by the last ten days' warmth. 3.0 g per MJ of light taken in, less on bright days | LINGRA, northern grassland: Bouman et al. 1996 |
 | Roots send up shoots | While there is under 40 g/m² of live grass | [U] Fitted to Beacon Hill, 1972 |
+| Where grass finds water | Its roots go down 1 m where there is soil: 70, 17, 9, 3 and 1 % of them in each 20 cm. Each layer gives by its share of the roots and how full it is, so a dry top draws more from below | Jobbágy & Jackson 2000 |
+| When grass runs short of water | Once 60 % of what its whole root zone can give is gone, then in proportion | FAO-56, equation 84 and table 22 |
+| Drought kills grass | Up to 3 % of its leaves a day, in proportion to the water its roots can't get | [U] |
 | Straw falls | 0.5 % a day in the cold, 3 % from 10 °C | CENTURY for the cold; [U] the warm rate is fitted |
 | Grass leaves age | About 60 days at 15 °C, slower in the cold | Lemaire & Chapman 1996 |
 | Autumn | Ageing speeds up by 70 % for each hour the day is under 13 hours | [U] Fitted to one meadow, Beacon Hill (ORNL DAAC 204) |
@@ -49,6 +52,8 @@ Owner: WO25. The full design, with its sources, is in the store:
 - **WATCH: too much grass in early June.** 1972 has about a third more than Beacon
   Hill had on 2 June. Ours lacks its deep litter (372 g/m² dead that day), which
   shades new shoots; flowering stems are missing too.
+- **Fragile: the most live and dead grass in 1972 is 879 g/m², against a limit of
+  880.** Nothing limits growth by nitrogen yet.
 - **On thin soil spring grass is a big share of the summer's peak** (about 39 %),
   because drought holds the peak down.
 - **Stomata open by the world's daylight**, not each leaf's own.

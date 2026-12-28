@@ -77,7 +77,8 @@ fn a_live_pulse_brings_the_grass_no_heat_but_the_waters() {
                 drank += 1;
             }
         }
-        sim.step();
+        // Long enough for the blades to want a drink again.
+        for _ in 0..5 { sim.step() }
     }
     assert!(drank > 200 && quiet > 200, "{drank} drinks, {quiet} soil cells left alone");
 }

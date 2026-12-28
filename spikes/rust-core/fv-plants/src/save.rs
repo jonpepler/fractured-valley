@@ -10,10 +10,10 @@
 //!
 //! Loaded, a run goes on to the bit as the saved one would have.
 //!
-//! ## Layout (version 7, the byte 'G': 'A' had no sunlight in a constant climate, 'B' the light of one day for a week, 'C' steps of several days, 'D' no ten-day mean, 'E' no litter, 'F' no evaporation)
+//! ## Layout (version 8, the byte 'H': 'A' had no sunlight in a constant climate, 'B' the light of one day for a week, 'C' steps of several days, 'D' no ten-day mean, 'E' no litter, 'F' no evaporation, 'G' grass roots 40 cm deep)
 //!
 //! ```text
-//! "FVPG"                     magic: "FVP" + the version byte
+//! "FVPH"                     magic: "FVP" + the version byte
 //! the numbers of `Flora`     in declaration order
 //! the climate                u8 kind, then its numbers or its name
 //! u32 n, then n × column     u16 x, y, top; u8 soil; par_j, live, roots, litter packed
@@ -40,7 +40,7 @@ use fv_core::rng::Hasher;
 use fv_core::sim::Sim;
 
 /// The format's magic: "FVP" and the version.
-pub const MAGIC: &[u8; 4] = b"FVPG";
+pub const MAGIC: &[u8; 4] = b"FVPH";
 
 /// More days than any flora has lived (27,000 years).
 const MOST_DAYS: u64 = 10_000_000;
@@ -61,6 +61,15 @@ pub fn take(sim: &mut Sim) -> Result<Option<Flora>, String> {
     let flora = decode(b, sim)?;
     sim.ext.remove(&PLANTS);
     Ok(Some(flora))
+}
+
+/// Why the flora a world from another player holds can't be taken, if it is of
+/// an older version (a player's own older save is still read, by [`take`]).
+pub fn from_a_peer(sim: &Sim) -> Result<(), String> {
+    match sim.ext.get(&PLANTS) {
+        Some(b) if b.len() >= 4 && b[..3] == MAGIC[..3] && b[3] != MAGIC[3] => Err(format!("fv-plants save: version {:?} from another player (this build takes {:?})", b[3] as char, MAGIC[3] as char)),
+        _ => Ok(()),
+    }
 }
 
 /// The flora as bytes.
@@ -125,7 +134,8 @@ pub fn decode(bytes: &[u8], sim: &Sim) -> Result<Flora, String> {
     // Older ones still read: 'C' has the days a step took (every step is a
     // day now), and 'B' that and its light as of the day it was measured. A
     // constant climate's last ten days ('E') were as its every day; no
-    // grass had fallen ('F'); it evaporated ('G') as under a clear sky.
+    // grass had fallen ('F'); it evaporated ('G') as under a clear sky;
+    // and grass roots went 40 cm down ('H').
     let version = bytes[3];
     if !(b'B'..=MAGIC[3]).contains(&version) { return Err(format!("fv-plants save: unknown version {:?} (this build reads 'B' to {:?})", bytes[3] as char, MAGIC[3] as char)) }
     let (nx, ny, nz) = (sim.world.nx, sim.world.ny, sim.world.nz);
@@ -178,6 +188,13 @@ pub fn decode(bytes: &[u8], sim: &Sim) -> Result<Flora, String> {
         if col_at[y * nx + x] != u32::MAX { return Err(format!("fv-plants save: two columns at ({x}, {y})")) }
         col_at[y * nx + x] = i as u32;
         columns.push(c);
+    }
+    if version < b'H' {
+        // Roots reach as deep as the soil lets them now.
+        for c in crate::grass::columns(&sim.world) {
+            let i = col_at[c.y as usize * nx + c.x as usize];
+            if i != u32::MAX && columns[i as usize].top == c.top { columns[i as usize].soil = c.soil }
+        }
     }
     if version == b'B' {
         // The light on the day it was last measured, to that of a standard

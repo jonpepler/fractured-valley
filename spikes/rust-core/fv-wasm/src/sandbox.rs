@@ -543,6 +543,8 @@ impl Sandbox {
         #[cfg(feature = "bodies")]
         let bodies = fv_body::save::take(&mut sim)?;
         #[cfg(feature = "plants")]
+        if !local { fv_plants::save::from_a_peer(&sim)? }
+        #[cfg(feature = "plants")]
         let flora = fv_plants::save::take(&mut sim)?;
         #[cfg(all(feature = "plants", feature = "rot"))]
         let old_rot = fv_rot::save::is_from_before(&sim);

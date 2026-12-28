@@ -183,6 +183,8 @@ fn us(p: [i64; 3]) -> [usize; 3] { [p[0] as usize, p[1] as usize, p[2] as usize]
 /// The axis a direction runs mostly along (z first on ties).
 fn main_axis(d: [i64; 3]) -> usize { if d[2] != 0 { 2 } else if d[0] != 0 { 0 } else { 1 } }
 
+/// Soil cells down that hold a tree's own root wood.
+const TREE_ROOT_CELLS: i64 = 4;
 /// Soil cells for roots, nearest first: (dx, dy, depth). Depth 0, the top
 /// soil cell, is the grass's (its roots and litter) and the seed bed's:
 /// trees root below it.
@@ -190,7 +192,7 @@ fn root_offsets() -> &'static [[i64; 3]] {
     static O: OnceLock<Vec<[i64; 3]>> = OnceLock::new();
     O.get_or_init(|| {
         let mut v = Vec::new();
-        for dz in 1..grass::ROOT_CELLS as i64 { for dy in -12..=12i64 { for dx in -12..=12i64 { v.push([dx, dy, dz]) } } }
+        for dz in 1..TREE_ROOT_CELLS { for dy in -12..=12i64 { for dx in -12..=12i64 { v.push([dx, dy, dz]) } } }
         v.sort_by_key(|o| o[0] * o[0] + o[1] * o[1] + 4 * o[2] * o[2]);
         v
     })

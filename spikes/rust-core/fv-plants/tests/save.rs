@@ -185,6 +185,43 @@ fn damaged_saves_are_refused() {
     assert!(small.ext.contains_key(&PLANTS), "a refused save stays where it was");
 }
 
+/// Every version that opens, cut short or with bytes changed (bits flipped,
+/// extremes written over a field): refused, saying why, or read, and never a
+/// panic. And from another player only today's version is taken.
+#[test]
+fn no_version_cut_or_changed_panics_and_only_todays_comes_from_a_peer() {
+    let (mut sim, f) = meadow(Climate::Constant(Day { air_mc: 15_000, rain_um: 2_000, global_j: 12_000_000, reference_um: 2_000, ten_day_mc: 15_000 }), 40);
+    let mut roll = 7u64;
+    let mut below = |n: usize| { roll = roll.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407); (roll >> 33) as usize % n };
+    for v in b'B'..=save::MAGIC[3] {
+        let mut b = save::encode_as(&f, v.max(b'C')).unwrap();
+        b[3] = v;
+        sim.ext.insert(PLANTS, b.clone());
+        match save::from_a_peer(&sim) {
+            Ok(()) => assert_eq!(v, save::MAGIC[3]),
+            Err(e) => assert!(v != save::MAGIC[3] && e.contains(&format!("version {:?} from another player", v as char)), "{e}"),
+        }
+        assert!(save::take(&mut sim).unwrap().is_some(), "{}", v as char);
+        let (mut refused, mut read) = (0, 0);
+        for case in 0..3_000 {
+            let mut c = b.clone();
+            match case % 3 {
+                0 => c.truncate(below(b.len())),
+                1 => for _ in 0..1 + below(4) { let at = 4 + below(b.len() - 4); c[at] ^= 1 << below(8) },
+                _ => {
+                    // (Half of them in the first 300 bytes, where the counts and the climate are.)
+                    let at = 4 + if below(2) == 0 { below(300) } else { below(b.len() - 12) };
+                    let x = [0, 1, u32::MAX as u64, 1 << 40, 1 << 62, i64::MAX as u64, i64::MIN as u64, u64::MAX][below(8)];
+                    c[at..at + 8].copy_from_slice(&x.to_le_bytes());
+                }
+            }
+            sim.ext.insert(PLANTS, c);
+            match save::take(&mut sim) { Err(e) => { assert!(!e.is_empty()); refused += 1 } Ok(_) => read += 1 }
+        }
+        eprintln!("{}: {refused} refused, {read} read", v as char);
+    }
+}
+
 #[test]
 fn a_climate_without_a_name_cant_be_saved() {
     let (mut sim, mut f) = meadow(Climate::Constant(Day { air_mc: 15_000, rain_um: 2_000, global_j: 12_000_000, reference_um: 2_000, ten_day_mc: 15_000 }), 10);

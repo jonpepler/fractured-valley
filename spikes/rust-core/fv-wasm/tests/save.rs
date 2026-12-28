@@ -288,7 +288,10 @@ fn a_box_without_rot_loads_with_its_own_substances() {
 /// saves is converted on loading: its maggots' rate and clocks are this
 /// build's, so the state digest of the one with rot is pinned from that;
 /// and since grass's drag and leaves' shelter of the wind (93ffd07) the
-/// box runs on as that build runs it, checked by loading it there.)
+/// box runs on as that build runs it, checked by loading it there. Since
+/// plants' 'H' (WO25) the state digests of the saves with plants are of a
+/// flora with fallen grass and deeper roots; the engine's hashes, loaded and
+/// three ticks on, are what they were.)
 #[allow(dead_code)] // (Only in builds with no parts, or all three.)
 fn old_save(name: &str, sum: u64, loaded: (&str, &str), on: (&str, &str)) {
     let fnv = |b: &[u8]| b.iter().fold(0xcbf2_9ce4_8422_2325u64, |h, &x| (h ^ x as u64).wrapping_mul(0x0100_0000_01b3));
@@ -323,7 +326,7 @@ fn an_old_valley_save_opens_locally_as_it_always_did() {
 #[cfg(all(feature = "bodies", feature = "rot", feature = "plants"))]
 #[test]
 fn an_old_save_with_people_plants_and_rot_opens_locally_as_it_always_did() {
-    old_save("ground-people-plants-rot.fvsb", 0x64eb_cd9a_80f3_6996, ("95047689a1054d2f", "99464c3cf791888c"), ("86cd691fda51558d", "593d1b7857bb67f6"));
+    old_save("ground-people-plants-rot.fvsb", 0x64eb_cd9a_80f3_6996, ("d0a5e056884aa6bd", "99464c3cf791888c"), ("d85e96283d033b17", "593d1b7857bb67f6"));
 }
 
 /// A valley save made by main at 93ffd07 (an 8 m valley, seed 7, two oaks
@@ -340,14 +343,14 @@ fn an_old_save_with_people_plants_and_rot_opens_locally_as_it_always_did() {
 #[test]
 fn a_valley_saved_with_leaves_and_noted_ground_round_trips() {
     let name = "valley-plants-93ffd07.fvsb";
-    old_save(name, 0x7881_f33c_c80d_3cff, ("0a88b4e189601ec9", "b13f5b8faca486c0"), ("f812dd6dd7857382", "c89a47951204febf"));
+    old_save(name, 0x7881_f33c_c80d_3cff, ("72f94e7a4be48625", "b13f5b8faca486c0"), ("07caf0a5fb8c9eee", "c89a47951204febf"));
     let b = std::fs::read(format!("{}/tests/old-saves/{name}", env!("CARGO_MANIFEST_DIR"))).unwrap();
     let again = Sandbox::load_bytes_local(&b).unwrap().save_bytes().unwrap();
     for (path, s) in [("strict", Sandbox::load_bytes(&again)), ("local", Sandbox::load_bytes_local(&again))] {
         let mut s = s.unwrap_or_else(|e| panic!("{path}: refused: {e}"));
         assert_eq!(s.save_bytes().as_deref(), Ok(&again[..]), "{path}: saved back bit for bit");
         s.step(3);
-        assert_eq!((s.state_digest().as_str(), s.hash().as_str()), ("f812dd6dd7857382", "c89a47951204febf"), "{path}: 3 ticks on");
+        assert_eq!((s.state_digest().as_str(), s.hash().as_str()), ("07caf0a5fb8c9eee", "c89a47951204febf"), "{path}: 3 ticks on");
     }
 }
 
@@ -407,7 +410,8 @@ fn the_page_cannot_queue_a_flame_taking_heat_out() {
 /// steps 10 ticks; the digests pinned from that converted load (and rot's
 /// 'D' made 'E', WO22's conversion, since 3d76243; 10 ticks on, as grass's
 /// drag and leaves' shelter of the wind run since 93ffd07, which can't
-/// read plants' 'B' to check: loaded, it is as before). From a
+/// read plants' 'B' to check: loaded, it is as before; both digests again
+/// since plants' 'H', the flora's new fields being part of them). From a
 /// peer, refused (its checkpoint is from before they held their length).
 #[cfg(all(feature = "bodies", feature = "rot", feature = "plants"))]
 #[test]
@@ -421,6 +425,6 @@ fn a_save_from_before_plants_c_opens_converted() {
     check(&s, "converted");
     s.step(10);
     check(&s, "converted, 10 ticks on");
-    assert_eq!((at.as_str(), s.state_digest().as_str()), ("a948dbaaf319496b", "1f43033bcd0be902"));
+    assert_eq!((at.as_str(), s.state_digest().as_str()), ("7b681ef5f365e93f", "43faad020947bcba"));
     assert!(Sandbox::load_bytes(&b).err().unwrap().contains("its own length"));
 }

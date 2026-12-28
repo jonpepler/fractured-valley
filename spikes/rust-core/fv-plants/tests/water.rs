@@ -266,3 +266,51 @@ mod slow {
         assert!(grassy * 2.0 >= bare, "within 50 % of the no-grass height: {grassy:.1} vs {bare:.1} cells");
     }
 }
+
+/// A sward with nobody to share with, on soil just above wilting, leaves every
+/// cell under the top at or above it. (The top one also gives the water that
+/// growth fixes; `grass::tests` checks what the roots drink there.)
+#[test]
+fn grass_never_drinks_a_cell_below_wilting() {
+    for left in [0i64, 1, 1_000, 20_000, 200_000, 2_000_000] {
+        let mut sim = field(3, 16, 4, true);
+        let mut col = Flora::new(&sim, 1, 150).columns[4];
+        assert!(col.live > 0, "a live sward");
+        let limit = |sim: &Sim, p: [usize; 3]| sim.world.get(p[0], p[1], p[2]).water_capacity(&sim.world.subs).0 * grass::WILT_PERMILLE / 1_000;
+        for k in 0..4 { let p = col.soil_at(k); let w = limit(&sim, p) + left; sim.world.get_mut(p[0], p[1], p[2]).water.0 = w }
+        for step in 0..12 {
+            let doy = 150 + step * 5;
+            let mut day = fv_plants::calendar::Climate::Temperate.day(doy);
+            day.rain_um = 0;
+            col.par_j = fv_plants::calendar::par_j(doy) / 100;
+            grass::step_column_on(&mut sim.world, &mut col, day, Some(doy), 5, true);
+            for k in 1..4 {
+                let p = col.soil_at(k);
+                assert!(sim.world.get(p[0], p[1], p[2]).water.0 >= limit(&sim, p), "{left} µg over wilting, step {step}, cell {k}");
+            }
+        }
+    }
+}
+
+/// The whole root zone sets how thirsty grass is, once (FAO-56): all it asks
+/// for until 60 % of the zone's water is gone, however that is spread, then
+/// in proportion to what is left.
+#[test]
+fn grass_drinks_freely_until_sixty_per_cent_of_its_water_is_gone() {
+    let mut sim = field(3, 16, 10, true);
+    let col = Flora::new(&sim, 1, 150).columns[4];
+    let cap = sim.world.get(1, 1, 5).water_capacity(&sim.world.subs).0;
+    let (wilt, field_) = (cap * grass::WILT_PERMILLE / 1_000, cap * grass::FIELD_PERMILLE / 1_000);
+    let mut fill = |of: &dyn Fn(usize) -> i64| {
+        for k in 0..10 { let p = col.soil_at(k); sim.world.get_mut(p[0], p[1], p[2]).water.0 = wilt + (field_ - wilt) * of(k) / 1_000 }
+        let r = grass::Roots::of(&sim.world, &col);
+        (r.met(), r.draw(1_000_000).iter().sum::<i64>())
+    };
+    for (left, met) in [(1_000, 1_000), (400, 1_000), (200, 500), (100, 250), (0, 0)] {
+        let (m, drawn) = fill(&|_| left);
+        assert!((m - met).abs() <= 3 && (drawn - met * 1_000).abs() <= 4_000, "{left} ‰ left everywhere: meets {m} ‰, draws {drawn}");
+    }
+    // The top 40 cm empty and the 60 cm below full: 60 % left, all met.
+    let (m, drawn) = fill(&|k| if k < 4 { 0 } else { 1_000 });
+    assert!(m == 1_000 && drawn > 990_000, "dry on top, wet below: {m}, {drawn}");
+}

@@ -103,11 +103,13 @@ pub fn pulse(sim: &mut Sim, columns: &mut [Column], every: u64, tally: &mut Live
         let ft = grass::f_warm(mc);
         let shoot = cell.solid_mass().0;
         let mut live = col.live.min(shoot).max(0);
+        let soil = grass::Roots::of(&sim.world, col);
         // Live tissue dying into standing dead (leaf turnover, cold,
         // drought), as on the growth clock, booked once a sim-hour.
         if sim.world.tick % TICKS_PER_HOUR < every {
-            let dry = grass::available_water(&sim.world, col, grass::ROOT_CELLS) <= 0;
-            live -= grass::dying(live, mc, None, dry, 1) / 24;
+            live -= grass::dying(live, mc, None, soil.thirst(), 1) / 24;
+            // Roots die too, and stay where they are as litter.
+            col.roots -= col.roots * grass::ROOT_TURNOVER_PER_100K / 100_000 / 24;
         }
         // Wilting: stomata close as the live tissue's water falls below half
         // of what it holds when turgid; growth scales down to nothing.
@@ -119,7 +121,8 @@ pub fn pulse(sim: &mut Sim, columns: &mut [Column], every: u64, tally: &mut Live
         let room_live = (full - live).max(0);
         let room_total = (grass::MAX_STANDING * full - shoot).max(0);
         npp = npp.min(room_live.min(room_total) * 1_000 / (1_000 - grass::ROOT_PERMILLE));
-        let avail = grass::available_water(&sim.world, col, grass::ROOT_CELLS);
+        // Each cell's draw is rounded down: that isn't a shortage.
+        let avail = soil.draw(npp * grass::TRANSPIRATION_RATIO).iter().sum::<i64>() + grass::ROOT_CELLS as i64;
         if npp * grass::TRANSPIRATION_RATIO > avail { npp = avail / grass::TRANSPIRATION_RATIO }
         // CO₂ from the grass cell's own air, at most 3/4 of it.
         let co2_have = cell.gas[Gas::CarbonDioxide as usize].0 * 3 / 4;
@@ -128,15 +131,32 @@ pub fn pulse(sim: &mut Sim, columns: &mut [Column], every: u64, tally: &mut Live
         let max_by_co2 = co2_have * 1_000 / co2_per.max(1) * 1_000 / organic_share;
         npp = npp.min(max_by_co2).max(0) / GRAIN * GRAIN;
         let root = grains((npp * grass::ROOT_PERMILLE) as i128, GRAIN as i128 * 1_000, turn[1]) * GRAIN;
-        let cells: Vec<[usize; 3]> = { let mut v: Vec<[usize; 3]> = (0..col.soil as usize).map(|k| col.soil_at(k)).collect(); v.push(g); v };
-        let payer = cells.len() - 1;
+        // The water its blades will want once it has grown, and so the cells
+        // this pulse touches: its own, the top one when it grows, and those
+        // its roots draw from. Nothing to do: no edit.
+        let sh = npp - root;
+        let mut sap_draw = soil.draw(grass::water_for(shoot + sh, live + sh) - cell.water.0);
+        // The top two cells hold 70 % of the roots and give every pulse. The
+        // rest take turns, one a pulse, each for all their turns at once:
+        // the same water in the end, for a third of the cells to book.
+        let deep = (col.soil as usize).min(grass::ROOT_CELLS).saturating_sub(2) as u64;
+        if deep > 1 {
+            let turn = ((sim.world.tick / every + col.x as u64 + col.y as u64) % deep) as usize + 2;
+            for k in 2..grass::ROOT_CELLS { sap_draw[k] = if k == turn { sap_draw[k] * deep as i64 } else { 0 } }
+        }
+        let mut cells = [g; crate::book::LIVE_CELLS];
+        let mut n = 1; // Its own cell first: it pays.
+        for k in 0..(col.soil as usize).min(grass::ROOT_CELLS) {
+            if sap_draw[k] > 0 || (k == 0 && npp > 0) { cells[n] = col.soil_at(k); n += 1 }
+        }
+        if n == 1 { col.live = live; col.mark_living(&mut sim.world); continue }
         let c0 = *col;
         let mut fixed = 0i64;
         let mut root_added = 0i64;
         let mut sap = 0i64;
-        let r = live_edit(sim, &cells, payer, |w| {
+        let r = live_edit_with(sim, &subs, &cells[..n], 0, |w| {
             if npp > 0 {
-                for (at, m) in [(g, npp - root), (top, root)] {
+                for (at, m) in [(g, sh), (top, root)] {
                     if m == 0 { continue }
                     if let Some(fl) = add_tissue(w, at, GRASS, m, top, top) {
                         if at == top { root_added += m }
@@ -152,7 +172,7 @@ pub fn pulse(sim: &mut Sim, columns: &mut [Column], every: u64, tally: &mut Live
             let c = *w.get(g[0], g[1], g[2]);
             let want = grass::water_for(c.solid_mass().0, live + fixed - root_added) - c.water.0;
             if want > 0 {
-                let got = grass::take_water_pub(w, &c0, grass::ROOT_CELLS, want);
+                let got = soil.sip(w, &c0, &sap_draw);
                 w.get_mut(g[0], g[1], g[2]).water.0 += got;
                 sap = got;
             }

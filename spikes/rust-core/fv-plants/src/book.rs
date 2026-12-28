@@ -277,29 +277,59 @@ pub fn move_tissue(w: &mut World, from: [usize; 3], to: [usize; 3], as_sub: u8, 
 /// light (design note §3.1; engine worker, 22 Dec: never book it as
 /// radiation again). Undone if the payer can't pay or a store goes impossible.
 pub fn live_edit(sim: &mut Sim, at: &[[usize; 3]], payer: usize, step: impl FnOnce(&mut World) -> Flows) -> Result<Booked, Undone> {
-    if at.iter().any(|&p| !editable(sim, p)) { return Err(Undone::Coarse) }
-    let idx: Vec<usize> = at.iter().map(|p| sim.world.idx(p[0], p[1], p[2])).collect();
-    if idx.iter().any(|&i| too_hot(&sim.world.cells[i], &sim.world.subs, sim.world.ambient)) { return Err(Undone::Hot) }
     let subs = sim.world.subs.clone();
+    live_edit_with(sim, &subs, at, payer, step)
+}
+
+/// The most cells [`live_edit_with`] takes at once.
+pub const LIVE_CELLS: usize = crate::grass::ROOT_CELLS + 1;
+
+/// [`live_edit`] with the world's substance table in hand (`subs`): a pulse
+/// makes thousands of small edits, and copying the table for each cost more
+/// than the edit.
+pub fn live_edit_with(sim: &mut Sim, subs: &[Substance], at: &[[usize; 3]], payer: usize, step: impl FnOnce(&mut World) -> Flows) -> Result<Booked, Undone> {
+    assert!(at.len() <= LIVE_CELLS, "{} cells in one live edit", at.len());
+    if at.iter().any(|&p| !editable(sim, p)) { return Err(Undone::Coarse) }
     let ambient = sim.world.ambient;
-    let saved: Vec<Cell> = idx.iter().map(|&i| sim.world.cells[i]).collect();
-    let before = totals(&saved, &subs);
+    // Each cell as it was, and its temperatures, read once.
+    let mut saved: [(usize, Cell, Temps); LIVE_CELLS] = [(0, Cell::default(), Temps { gas: ambient, skin: ambient, core: ambient }); LIVE_CELLS];
+    for (k, p) in at.iter().enumerate() {
+        let i = sim.world.idx(p[0], p[1], p[2]);
+        let c = sim.world.cells[i];
+        let t = temps_of(&c, subs, ambient);
+        if c.lit || t.gas > HOT_LIMIT || t.skin > HOT_LIMIT || t.core > HOT_LIMIT { return Err(Undone::Hot) }
+        saved[k] = (i, c, t);
+    }
+    let saved = &saved[..at.len()];
     let flows = step(&mut sim.world);
     assert_eq!(flows, Flows::default(), "a live-clock step must not exchange with the climate");
-    for (k, &i) in idx.iter().enumerate() {
-        let t = temps_of(&saved[k], &subs, ambient);
+    // What changed, cell by cell.
+    let (mut mass, mut owe, mut stored) = (0i128, 0i128, 0i128);
+    let mut bad = false;
+    for (i, was, t) in saved {
+        let c = &mut sim.world.cells[*i];
+        if c == was { continue }
         // (Not `set_temps`: many times a minute, the fraction of a millikelvin
         // it drops in each soil cell would add up to a flow of heat into the
         // grass, which pays or gets the difference.)
-        keep_temps(&mut sim.world.cells[i], &saved[k], &subs, t);
+        keep_temps(c, was, subs, *t);
+        if c.solid == was.solid && c.gas == was.gas {
+            // Only water came or went: its mass and its heat.
+            mass += (c.water.0 - was.water.0) as i128;
+            owe += (c.energy.0 - was.energy.0) as i128 + (c.skin.0 - was.skin.0) as i128 + (c.solid_energy.0 - was.solid_energy.0) as i128;
+        } else {
+            let (mut a, mut b) = (Totals::default(), Totals::default());
+            a.add(c, subs);
+            b.add(was, subs);
+            mass += a.mass() - b.mass();
+            owe += a.energy() - b.energy();
+            stored += a.chemical - b.chemical;
+        }
+        bad |= fv_core::world::impossible(c, subs);
     }
-    let now: Vec<Cell> = idx.iter().map(|&i| sim.world.cells[i]).collect();
-    let after = totals(&now, &subs);
-    assert_eq!(after.mass(), before.mass(), "a live-clock step moved mass in or out");
-    let undo = |sim: &mut Sim| for (k, &i) in idx.iter().enumerate() { sim.world.cells[i] = saved[k] };
+    assert_eq!(mass, 0, "a live-clock step moved mass in or out");
     // Pay the difference from the payer: solid core, then skin, then gas sensible heat.
-    let mut owe = after.energy() - before.energy();
-    let p = idx[payer];
+    let p = saved[payer].0;
     {
         let c = &mut sim.world.cells[p];
         let latent = c.latent().0 as i128;
@@ -313,9 +343,11 @@ pub fn live_edit(sim: &mut Sim, at: &[[usize; 3]], payer: usize, step: impl FnOn
             owe -= take;
         }
     }
-    if owe != 0 || fv_core::world::impossible(&sim.world.cells[p], &subs) || now.iter().any(|c| fv_core::world::impossible(c, &subs)) { undo(sim); return Err(Undone::Impossible) }
-    let stored = (after.chemical - before.chemical).max(0);
-    Ok(Booked { flows, stored, to_climate: 0 })
+    if owe != 0 || bad || fv_core::world::impossible(&sim.world.cells[p], subs) {
+        for (i, c, _) in saved { sim.world.cells[*i] = *c }
+        return Err(Undone::Impossible);
+    }
+    Ok(Booked { flows, stored: stored.max(0), to_climate: 0 })
 }
 
 /// Takes up to `m` µg of a gas out of a cell's air (never more than it has).

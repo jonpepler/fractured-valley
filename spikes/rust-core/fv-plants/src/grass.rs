@@ -19,8 +19,21 @@ use fv_core::substance::*;
 use fv_core::world::World;
 
 
-/// Soil cells under a column that roots and water reach.
-pub const ROOT_CELLS: usize = 4;
+/// Soil cells under a column that grass roots reach, where there is soil: a
+/// metre. Grazed pasture roots 0.5–1.5 m deep, ryegrass 0.6–1.0 m (FAO-56,
+/// Allen et al. 1998, table 22).
+pub const ROOT_CELLS: usize = 10;
+/// Share of the roots in each cell down, per mille. By 20 cm: 70, 17, 9, 3
+/// and 1 % (temperate grassland: Jobbágy & Jackson 2000, *Ecol. Appl.*
+/// 10:423–436, table 4); within each 20 cm by 0.943 a cm (Jackson et al.
+/// 1996, *Oecologia* 108:389–411). On thinner soil the same roots share
+/// what there is.
+pub const ROOT_SHARE: [i64; ROOT_CELLS] = [450, 250, 109, 61, 58, 32, 19, 11, 6, 4];
+/// A plant draws all the water it asks for until this much of what its whole
+/// root zone can give is gone, per mille; then less, in proportion, down to
+/// nothing at the wilting point (FAO-56, equation 84 and table 22: 0.60 for
+/// grazed pasture and ryegrass hay).
+pub const EASY_WATER_PERMILLE: i64 = 600;
 /// Soil cells under a column that rain soaks and tree roots reach (1.5 m:
 /// oak and birch root 1–3 m deep, mostly below the grass's 0.3–0.5 m;
 /// Canadell et al. 1996, *Oecologia* 108:583–595: temperate deciduous
@@ -89,8 +102,8 @@ pub const SENESCE_FASTER_PER_HOUR: i64 = 700;
 /// Day length (minutes) below which autumn senescence begins (early
 /// September at 50° N: ours, so that meadows have browned by late October).
 pub const SENESCE_DAY_MIN: i64 = 13 * 60;
-/// Drought dieback: live tissue dying per 100 000 a day while the root zone
-/// is at the wilting point.
+/// Drought dieback: live tissue dying per 100 000 a day when the roots can
+/// draw nothing; in proportion while they get some of what the grass needs.
 pub const DROUGHT_DIEBACK_PER_100K: i64 = 3_000;
 
 /// Day length at the calendar stand-in's 50° N, minutes, mid-month.
@@ -112,15 +125,16 @@ pub fn day_minutes(doy: u32) -> i64 {
 
 /// Live tissue dying this step (µg), before growth: leaf turnover in the
 /// growing season, cold senescence, autumn senescence as days shorten, and
-/// drought dieback. The dead tissue stays standing (straw) until it falls.
-pub fn dying(live: i64, mc: i64, doy: Option<u32>, dry_roots: bool, days: i64) -> i64 {
+/// drought dieback, by `thirst`: the share of its water the grass can't get,
+/// per mille. The dead tissue stays standing (straw) until it falls.
+pub fn dying(live: i64, mc: i64, doy: Option<u32>, thirst: i64, days: i64) -> i64 {
     let ageing = LEAF_TURNOVER_PER_100K * mc.clamp(0, LEAF_LIFE_MC) / LEAF_LIFE_MC;
     let mut per_100k = ageing;
     if let Some(doy) = doy {
         let short = SENESCE_DAY_MIN - day_minutes(doy);
         if doy > 172 && short > 0 { per_100k += ageing * SENESCE_FASTER_PER_HOUR * short / 60_000 }
     }
-    if dry_roots { per_100k += DROUGHT_DIEBACK_PER_100K }
+    per_100k += DROUGHT_DIEBACK_PER_100K * thirst.clamp(0, 1_000) / 1_000;
     ((live as i128 * per_100k.min(100_000) as i128 * days as i128 / 100_000) as i64).min(live)
 }
 
@@ -325,14 +339,6 @@ pub fn columns(w: &World) -> Vec<Column> {
 
 fn room(c: &Cell, subs: &[Substance], permille: i64) -> i64 { c.water_capacity(subs).0 * permille / 1_000 }
 
-/// [`available_water`], or with a share of the water (see [`crate::water`])
-/// what the share lets the column take.
-fn avail_in(w: &World, col: &Column, cells: usize, water: &Option<&mut Allot>) -> i64 {
-    match water {
-        Some(a) => (0..(col.soil as usize).min(cells)).map(|k| a.room(w, col.soil_at(k))).sum(),
-        None => available_water(w, col, cells),
-    }
-}
 /// [`take_water`], or within a share of the water.
 fn take_in(w: &mut World, col: &Column, cells: usize, m: i64, water: &mut Option<&mut Allot>) -> i64 {
     match water {
@@ -347,8 +353,85 @@ pub fn available_water(w: &World, col: &Column, cells: usize) -> i64 {
     (0..(col.soil as usize).min(cells)).map(|k| { let p = col.soil_at(k); let c = w.get(p[0], p[1], p[2]); (c.water.0 - room(c, subs, WILT_PERMILLE)).max(0) }).sum()
 }
 
-/// [`take_water`], for the live clock.
-pub fn take_water_pub(w: &mut World, col: &Column, cells: usize, m: i64) -> i64 { take_water(w, col, cells, m) }
+/// The water within a column's roots: what each cell holds above wilting, and
+/// what it could (between wilting and field capacity).
+pub struct Roots { n: usize, have: [i64; ROOT_CELLS], full: [i64; ROOT_CELLS] }
+
+impl Roots {
+    pub fn of(w: &World, col: &Column) -> Roots {
+        let mut r = Roots { n: (col.soil as usize).min(ROOT_CELLS), have: [0; ROOT_CELLS], full: [0; ROOT_CELLS] };
+        for k in 0..r.n {
+            let p = col.soil_at(k);
+            let c = w.get(p[0], p[1], p[2]);
+            r.have[k] = (c.water.0 - room(c, &w.subs, WILT_PERMILLE)).max(0);
+            r.full[k] = room(c, &w.subs, FIELD_PERMILLE - WILT_PERMILLE);
+        }
+        r
+    }
+
+    /// How much of its demand the root zone still meets, per mille: FAO-56's
+    /// water stress coefficient, K_s = (TAW − D) / ((1 − p) TAW), over the
+    /// whole zone at once (a cell wetter than field capacity counts as full).
+    pub fn met(&self) -> i64 {
+        let have: i64 = (0..self.n).map(|k| self.have[k].min(self.full[k])).sum();
+        let full: i64 = self.full[..self.n].iter().sum();
+        let easy = full * (1_000 - EASY_WATER_PERMILLE) / 1_000;
+        if easy <= 0 { 0 } else { (have as i128 * 1_000 / easy as i128).min(1_000) as i64 }
+    }
+
+    /// What the roots draw from each cell when the grass asks for `demand`
+    /// µg: as much of it as the zone meets ([`Roots::met`]), shared by how
+    /// many of the roots each cell holds × how full of water it is. So as the
+    /// top dries, more comes from the few roots below.
+    pub fn draw(&self, demand: i64) -> [i64; ROOT_CELLS] {
+        let mut draw = [0i64; ROOT_CELLS];
+        let mut all = 0i64;
+        for k in 0..self.n {
+            // Share of the roots × fullness, millionths.
+            if self.full[k] > 0 { draw[k] = ROOT_SHARE[k] * ((self.have[k] as i128 * 1_000 / self.full[k] as i128).min(1_000) as i64) }
+            all += draw[k];
+        }
+        if all <= 0 { return [0; ROOT_CELLS] }
+        let gets = demand.max(0) as i128 * self.met() as i128 / 1_000;
+        for k in 0..self.n { draw[k] = ((gets * draw[k] as i128 / all as i128) as i64).min(self.have[k]) }
+        draw
+    }
+
+    /// How much of its water the grass can't get, per mille.
+    pub fn thirst(&self) -> i64 { 1_000 - self.met() }
+
+    /// For the live clock: takes `draw` out of the soil, never below wilting;
+    /// returns how much it got.
+    pub fn sip(&self, w: &mut World, col: &Column, draw: &[i64; ROOT_CELLS]) -> i64 {
+        let mut got = 0;
+        for k in 0..self.n {
+            if draw[k] <= 0 { continue }
+            let p = col.soil_at(k);
+            let t = draw[k].min(crate::water::above_wilting(w, p));
+            w.get_mut(p[0], p[1], p[2]).water.0 -= t;
+            got += t;
+        }
+        got
+    }
+
+    /// Takes `draw` out of the soil, never below wilting; returns how much it
+    /// got. (A cell may hold less than when it was read: growth takes the
+    /// water it fixes out of the top cell in between.)
+    fn take(&mut self, w: &mut World, col: &Column, draw: &[i64; ROOT_CELLS], water: &mut Option<&mut Allot>) -> i64 {
+        let mut got = 0;
+        for k in 0..self.n {
+            if draw[k] <= 0 { continue }
+            let p = col.soil_at(k);
+            let t = match water {
+                Some(a) => a.take(w, p, draw[k]),
+                None => { let t = draw[k].min(crate::water::above_wilting(w, p)); w.get_mut(p[0], p[1], p[2]).water.0 -= t; t }
+            };
+            self.have[k] = crate::water::above_wilting(w, p);
+            got += t;
+        }
+        got
+    }
+}
 
 /// Takes `m` µg of water out of the root cells, top first, never below wilting.
 fn take_water(w: &mut World, col: &Column, cells: usize, mut m: i64) -> i64 {
@@ -436,8 +519,8 @@ pub fn water_demand(w: &World, col: &Column, day: calendar::Day, doy: Option<u32
     let par = live_light(col.par_on(&day, days), live, shoot, col.litter);
     let npp = (par * lue_x10k(day.global_j) / 10_000 * ft / 1_000).min((full - live).max(0).min((MAX_STANDING * full - shoot).max(0)) * 1_000 / (1_000 - ROOT_PERMILLE)).max(0);
     let blades = (water_for(shoot + npp, live + npp) - w.get(g[0], g[1], g[2]).water.0).max(0);
-    let cells: Vec<[usize; 3]> = (0..(col.soil as usize).min(ROOT_CELLS)).map(|k| col.soil_at(k)).collect();
-    out.extend(crate::water::spread(w, &cells, transpiration(npp, &day, days) + blades, WILT_PERMILLE));
+    let draw = Roots::of(w, col).draw(transpiration(npp, &day, days) + blades);
+    out.extend((0..ROOT_CELLS).filter(|&k| draw[k] > 0).map(|k| (col.soil_at(k), draw[k])));
     out
 }
 
@@ -500,9 +583,9 @@ fn step_inner(w: &mut World, col: &mut Column, day: calendar::Day, doy: Option<u
 
     // Live tissue dies into standing dead (straw): leaf turnover, the cold,
     // shortening autumn days, drought.
-    // Drought is the soil's own state: at wilting for every root in it.
-    let dry_roots = available_water(w, col, ROOT_CELLS) <= 0;
-    live -= dying(live, mc, doy, dry_roots, days);
+    // Drought is the soil's own state: how much of its need the roots can't meet.
+    let mut roots = Roots::of(w, col);
+    live -= dying(live, mc, doy, roots.thirst(), days);
     // Spring: roots send reserves up into new shoots.
     let up = regrowth(col, live, ft, doy, days);
     if up > 0 && move_tissue(w, top, g, GRASS, up) { live += up; col.roots -= up }
@@ -515,8 +598,10 @@ fn step_inner(w: &mut World, col: &mut Column, day: calendar::Day, doy: Option<u
     let room_live = (full - live).max(0);
     let room_total = (MAX_STANDING * full - shoot_now).max(0);
     npp = npp.min(room_live.min(room_total) * 1_000 / (1_000 - ROOT_PERMILLE));
-    let avail = avail_in(w, col, ROOT_CELLS, &water);
     let need = transpiration(npp, &day, days);
+    let mut draw = roots.draw(need);
+    if let Some(a) = &water { for k in 0..roots.n { if draw[k] > 0 { draw[k] = draw[k].min(a.room(w, col.soil_at(k))) } } }
+    let avail: i64 = draw.iter().sum();
     if need > avail { npp = (npp as i128 * avail as i128 / need as i128) as i64 }
     if npp > 0 {
         let root = npp * ROOT_PERMILLE / 1_000;
@@ -527,7 +612,7 @@ fn step_inner(w: &mut World, col: &mut Column, day: calendar::Day, doy: Option<u
             if let Some(fl) = add_tissue(w, top, GRASS, root, top, top) { f.add(fl); col.roots += root }
         }
         // Transpiration: the water need leaves as vapour.
-        f.vapour_out += take_in(w, col, ROOT_CELLS, transpiration(npp, &day, days), &mut water);
+        f.vapour_out += roots.take(w, col, &draw, &mut water);
     }
 
     // Standing dead grass falls and lies as litter, in the same cell, and
@@ -570,7 +655,8 @@ fn step_inner(w: &mut World, col: &mut Column, day: calendar::Day, doy: Option<u
     dry_out(w, g, live.min(w.get(g[0], g[1], g[2]).solid_mass().0), &mut f);
     let want = water_for(w.get(g[0], g[1], g[2]).solid_mass().0, live) - w.get(g[0], g[1], g[2]).water.0;
     if want > 0 {
-        let got = take_in(w, col, ROOT_CELLS, want, &mut water);
+        let draw = roots.draw(want);
+        let got = roots.take(w, col, &draw, &mut water);
         w.get_mut(g[0], g[1], g[2]).water.0 += got;
     }
     empty_to_air(w, g);
@@ -614,4 +700,32 @@ pub fn spread(w: &mut World, from: [usize; 3], to: [usize; 3], m: i64) -> Flows 
     for k in 0..3 { t.solid[k].0 += mv[k] }
     t.water.0 += wm;
     Flows::default()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use fv_core::units::celsius;
+
+    /// Growth takes water out of the top cell between the roots reading it and
+    /// drinking from it. What they drink must be there when they drink it.
+    #[test]
+    fn roots_never_drink_water_that_has_gone_since_they_looked() {
+        let mut w = World::new(1, 1, 8, 1, celsius(12));
+        let subs = w.subs.clone();
+        for z in 0..4 { w.set(0, 0, z, Cell::solid_of(SOIL, 1_000, 200, celsius(12), &subs)) }
+        w.set(0, 0, 4, Cell::solid_of(GRASS, 436, 477, celsius(12), &subs));
+        let col = columns(&w)[0];
+        let mut roots = Roots::of(&w, &col);
+        let draw = roots.draw(i64::MAX / 2_000);
+        assert!(draw[0] > 1_000);
+        let top = col.soil_at(0);
+        let wilting = room(w.get(top[0], top[1], top[2]), &subs, WILT_PERMILLE);
+        w.get_mut(top[0], top[1], top[2]).water.0 = wilting + 10;
+        let had: i64 = (0..4).map(|k| { let p = col.soil_at(k); w.get(p[0], p[1], p[2]).water.0 }).sum();
+        let got = roots.take(&mut w, &col, &draw, &mut None);
+        let has: i64 = (0..4).map(|k| { let p = col.soil_at(k); w.get(p[0], p[1], p[2]).water.0 }).sum();
+        assert_eq!(w.get(top[0], top[1], top[2]).water.0, wilting, "the 10 \u{b5}g left above wilting, and no more");
+        assert_eq!(had - has, got, "and it says what it got");
+    }
 }

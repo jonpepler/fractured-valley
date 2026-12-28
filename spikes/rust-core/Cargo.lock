@@ -367,6 +367,7 @@ dependencies = [
  "fv-draw",
  "fv-render",
  "fv-weather",
+ "rustc-hash",
 ]
 
 [[package]]

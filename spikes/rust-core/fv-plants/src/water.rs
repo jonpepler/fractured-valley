@@ -14,7 +14,7 @@
 use crate::ground::Key;
 use fv_core::substance::CELL_MM;
 use fv_core::world::World;
-use std::collections::HashMap;
+use rustc_hash::FxHashMap as HashMap;
 
 /// Water a cell holds above what a user can draw it down to (`wilt`, per
 /// mille of its pore room), µg.
@@ -42,7 +42,7 @@ pub struct Allot {
     pub open: i64,
 }
 
-impl Default for Allot { fn default() -> Allot { Allot { cap: HashMap::new(), wilt: crate::grass::WILT_PERMILLE, open: 1_000 } } }
+impl Default for Allot { fn default() -> Allot { Allot { cap: HashMap::default(), wilt: crate::grass::WILT_PERMILLE, open: 1_000 } } }
 
 /// How far a tree's stomata stand open, per mille, by the water in its root
 /// `zone`: fully with `start` per mille of the pore room full or more, shut at
@@ -90,7 +90,7 @@ pub fn spread(w: &World, cells: &[[usize; 3]], demand: i64, wilt: i64) -> Vec<([
 /// cell it could draw × its want ÷ all the wants there (rounded down, so the
 /// allowances never add up to more than the hardiest user could draw).
 pub fn share(w: &World, wants: &[Want]) -> Vec<Allot> {
-    let mut asked: HashMap<usize, i64> = HashMap::new();
+    let mut asked: HashMap<usize, i64> = HashMap::default();
     for user in wants { for &(p, d) in &user.cells { *asked.entry(w.key(p[0], p[1], p[2])).or_insert(0) += d } }
     wants.iter().map(|user| {
         let mut a = Allot { wilt: user.wilt, ..Allot::default() };
