@@ -3,7 +3,7 @@
 # no-fire run in the same wind, then burning cells, hottest gas and glow by
 # level, and the fire's own light (lux) and warmth (W/m2) by distance.
 #
-#   tools/firelight.sh [--hearth stack|film] [--wind calm|ground|10m] [--ticks 300] [--out DIR]
+#   tools/firelight.sh [--hearth stack|film] [--wind calm|ground|10m] [--ticks 300] [--doy 257] [--out DIR]
 #   tools/firelight.sh --table FIRE_LOG NOFIRE_LOG     # the table from two logs already made
 #
 # The scene: 15 Sep 22:00 (full moon 33 degrees up), the hearth at window
@@ -38,8 +38,8 @@ for kind in ["flat bare tops", "flat grass tops", "fire-facing sides (per cell)"
 PY
 }
 if [ "$1" = --table ]; then table "$2" "$3"; exit; fi
-hearth=stack; wind=ground; ticks=300; out=$(mktemp -d)
-while [ $# -gt 0 ]; do case $1 in --hearth) hearth=$2;; --wind) wind=$2;; --ticks) ticks=$2;; --out) out=$2;; *) echo "unknown: $1"; exit 2;; esac; shift 2; done
+hearth=stack; wind=ground; ticks=300; doy=257; out=$(mktemp -d)
+while [ $# -gt 0 ]; do case $1 in --hearth) hearth=$2;; --wind) wind=$2;; --doy) doy=$2;; --ticks) ticks=$2;; --out) out=$2;; *) echo "unknown: $1"; exit 2;; esac; shift 2; done
 bin=${FV_BIN:-$here/../target/release/fv-showcase}
 [ -x "$bin" ] || (cd "$here" && CARGO_TARGET_DIR=../target cargo build --release)
 run() {
@@ -49,7 +49,7 @@ run() {
     $([ "$wind" = calm ] && echo FV_WIND0=1) $([ "$wind" = 10m ] && echo FV_WIND_10M=1) \
     $([ "$1" = nofire ] && echo FV_CLIP_NOFIRE=1) \
     VK_ICD_FILENAMES=${VK_ICD_FILENAMES:-/usr/share/vulkan/icd.d/lvp_icd.json} \
-    "$bin" year ${FV_TREES:+--trees "$FV_TREES" --trees-note "grown on main"} --size 256 --height 104 --frames 1 --hour 22 --start-doy 257 \
+    "$bin" year ${FV_TREES:+--trees "$FV_TREES" --trees-note "grown on main"} --size 256 --height 104 --frames 1 --hour 22 --start-doy "$doy" \
     --clip night --clip-frame 0 --clip-seconds 3 --clip-preroll "$ticks" --clip-side 128 --clip-centre 171,135 \
     --view 240,150 --scale 3 --out "$out/$1" > "$out/$1/log.txt" 2>&1
 }

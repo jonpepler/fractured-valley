@@ -691,6 +691,31 @@ fn main() {
             }
             return;
         }
+        // FV_CAMP_SLEEP=N (lead, 28 Dec): for N nights from the start, at 22:00 and
+        // 00:30, each villager's distance from the hearth and what they are doing,
+        // the moon then (lit share, height), and per villager how many nights
+        // they are within 20 m of the hearth at 00:30: to find nights with
+        // someone by the fire, and for the brains worker.
+        if let Ok(v) = std::env::var("FV_CAMP_SLEEP") {
+            let n: u64 = v.parse().unwrap_or(365);
+            let (hx, hy) = (c.hearth_m.0 as f32, c.hearth_m.1 as f32);
+            let mut near_nights: BTreeMap<usize, u32> = BTreeMap::new();
+            for day in 0..n {
+                for (k, (hh, mm)) in [(22u64, 0u64), (24, 30)].into_iter().enumerate() {
+                    c.run_to(off + day * 86_400 + hh * 3600 + mm * 60);
+                    let doy_n = ((a.start_doy as u64 + day + hh / 24) % 365) as u32;
+                    let mo = weather::moon(a.start_doy as u64 + day + hh / 24, (hh % 24) as f32 + mm as f32 / 60.0, c.s.w.weather.cloud as f64 / 1000.0);
+                    let ppl: Vec<String> = c.people().iter().map(|p| {
+                        let d = (p.x_m - hx).hypot(p.y_m - hy);
+                        if k == 1 && d < 20.0 { *near_nights.entry(p.idx).or_default() += 1 }
+                        format!("{}:{:.0}m:{:?}:door{:.1}m:at{:+.0},{:+.0}", p.idx, d, p.doing, p.x_m.hypot(p.y_m), p.x_m - hx, p.y_m - hy)
+                    }).collect();
+                    println!("sleep day {day} doy {doy_n} {:02}:{mm:02} moon lit {:.2} up {:.0} | {}", hh % 24, mo.lit, mo.up_deg, ppl.join(" "));
+                }
+            }
+            println!("nights within 20 m of the hearth at 00:30, per villager: {near_nights:?} of {n}");
+            return;
+        }
         // FV_CAMP_AT=H1,H2,…: every villager's place and act at those hours of day 0.
         if let Ok(v) = std::env::var("FV_CAMP_AT") {
             let (hx, hy) = (c.hearth_m.0 as f32, c.hearth_m.1 as f32);
@@ -1003,7 +1028,7 @@ fn main() {
             // log, for the video's README row. FV_LONG_CAPTION=1 puts it all on screen.
             println!("caption (full, for the README): {cap2}");
             let night = hour < 6.0 || hour >= 19.0;
-            let cap_short = if std::env::var("FV_LONG_CAPTION").is_ok() { cap2.clone() } else { format!("all simulated; people and animals added from separate runs{}{}{}", if actors.iter().any(|x| x.goal.is_some()) { " | paths simplified" } else { "" }, if night { " | view exposure adapted" } else { "" }, if std::env::var("FV_HEARTH").as_deref() == Ok("stack") { " | test hearth" } else { "" }) };
+            let cap_short = if std::env::var("FV_LONG_CAPTION").is_ok() { cap2.clone() } else { format!("all simulated; people and animals added from separate runs{}{}{}", if actors.iter().any(|x| x.goal.is_some()) { " | paths simplified" } else { "" }, if night { format!("{} | fire lit by a scripted flame, then burns on its own{}", if actors.is_empty() { "" } else { " | people's places from their plans, bodies simulated" }, if moon_note.contains("as it was") { format!(" | moon as on this night in {}", weather::record_year(a.start_doy as u64 + day)) } else if moon_note.is_empty() { String::new() } else { " | no moon up".to_string() }) } else { String::new() }, if std::env::var("FV_HEARTH").as_deref() == Ok("stack") { " | compact hearth 0.3 m" } else { "" }) };
             // WO25's look for the plants in the window (grass by live share,
             // the season's leaves), moved into window cells.
             let foliage: Vec<fv_draw::Leafy> = if a.plants { fv_plants::foliage::leafy(&flora, &sim).into_iter().filter_map(|mut l| {
@@ -1169,7 +1194,7 @@ fn main() {
         let mut c = fv_render::layers::Canvas { w: width, h: height + band, px: img };
         let dom = doy - MONTH_START[month(doy)] + 1;
         let wtxt = if !a.weather { "weather off".to_string() } else if wx.wet { format!("{} {}%  wind {:.1} m/s at 10 m", if snow { "snow*" } else { "rain*" }, wx.rain / 10, wx.wind as f32 / 10.0) } else { format!("cloud {}%  wind {:.1} m/s at 10 m", wx.cloud / 10, wx.wind as f32 / 10.0) }
-            + &if a.wildlife && snowpack.depth_mm() >= 5.0 { format!("  snow lying {:.0} cm*", snowpack.depth_mm() / 10.0) } else { String::new() };
+            + &if a.wildlife && snowpack.depth_mm() >= 5.0 { format!("  snow lying {:.0} cm ({})", snowpack.depth_mm() / 10.0, if std::env::var("FV_RECORD_WEATHER").is_ok() { "depth from the record, not simulated" } else { "a stand-in snowpack, not simulated" }) } else { String::new() };
         let cap = format!("{} {}  {:02}:{:02}  {:+.0}C  {wtxt}{}", dom, MONTHS[month(doy)], hour as u32, ((hour.fract()) * 60.0) as u32, air as f32 / 1000.0, if a.days_per_frame < 1.0 || a.light_every > 1 { format!("  (lit at {:02}:00{})", a.hour as u32, if a.light_every > 1 { format!(", light held {} days{}", a.light_every, if relight_leaves.is_some() { " or till leaves change" } else { "" }) } else { ", held for the day".into() }) } else { String::new() });
         c.text(4 * k, height as i32 + 3 * k, &format!("{cap}{}", if renderer.stats.adapted { "  exposure adapted" } else { "" }), [235, 235, 235], k);
 // The caption rule: what is simulated, scripted, composited or overlaid.
