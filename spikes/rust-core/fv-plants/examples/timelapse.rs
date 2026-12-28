@@ -36,8 +36,6 @@
 //!   --start-doy D        day of the year the run starts, default 60
 //!                        (grove/edge: 100)
 //!   --seed N             terrain and plant seed, default 7
-//!   --step-days N        plant-days per growth step (Flora::step_days),
-//!                        default 1 (grove/edge: 5)
 //!   --tree-light-every N days between tree light measurements, default 30
 //!   --light-ticks N      ticks run on the copy before each frame, default 4
 //!   --scale N            screen pixels per sprite pixel, default 3
@@ -87,7 +85,6 @@ struct Args {
     winter_days: u32,
     start_doy: u32,
     seed: u64,
-    step_days: u32,
     tree_light_every: u32,
     light_ticks: u32,
     scale: u32,
@@ -106,7 +103,7 @@ fn args() -> Args {
     let (size, height) = match scene.as_str() { "meadow" => (32, 24), "grove" => (48, 128), "edge" => (64, 128), "valley" => (48, 48), s => panic!("--scene is valley, meadow, grove or edge, not {s:?}") };
     let mut a = Args {
         scene, size, height, years: 2, warmup_years: 0, days_per_frame: 7, winter_days: if trees { 30 } else { 7 },
-        start_doy: if trees { 100 } else { 60 }, seed: 7, step_days: if trees { 5 } else { 1 }, tree_light_every: 30,
+        start_doy: if trees { 100 } else { 60 }, seed: 7, tree_light_every: 30,
         light_ticks: 4, scale: 3, fps: 12, foliage: true, parents: 6, out: "render".into(), fresh: false, stop_after: None,
     };
     let mut i = 0;
@@ -125,7 +122,6 @@ fn args() -> Args {
             "--winter-days" => a.winter_days = num().max(1) as u32,
             "--start-doy" => a.start_doy = num() as u32 % 365,
             "--seed" => a.seed = num(),
-            "--step-days" => a.step_days = num().max(1) as u32,
             "--tree-light-every" => a.tree_light_every = num() as u32,
             "--light-ticks" => a.light_ticks = num().max(1) as u32,
             "--scale" => a.scale = num().max(1) as u32,
@@ -267,7 +263,7 @@ fn encode_flora(f: &Flora) -> Vec<u8> {
     assert!(f.climate == fv_plants::calendar::Climate::Temperate, "checkpoints save the temperate climate only");
     let mut o = Vec::new();
     for v in [f.seed, f.day] { o.extend_from_slice(&v.to_le_bytes()) }
-    for v in [f.start_doy, f.step_days, f.light_every, f.light_ticks, f.tree_light_every, f.next_id, f.germ_year, f.recruits] { o.extend_from_slice(&v.to_le_bytes()) }
+    for v in [f.start_doy, f.light_every, f.light_ticks, f.tree_light_every, f.next_id, f.germ_year, f.recruits] { o.extend_from_slice(&v.to_le_bytes()) }
     o.push(f.rot_on as u8);
     o.extend_from_slice(&f.tally.days.to_le_bytes());
     for v in [f.tally.stored, f.tally.co2_in, f.tally.vapour_out] { o.extend_from_slice(&v.to_le_bytes()) }
@@ -290,7 +286,7 @@ fn decode_flora(sim: &Sim, b: &[u8]) -> Flora {
     let start_doy = r.u32();
     let mut f = Flora::new(sim, seed, start_doy);
     f.day = day;
-    f.step_days = r.u32(); f.light_every = r.u32(); f.light_ticks = r.u32(); f.tree_light_every = r.u32();
+    f.light_every = r.u32(); f.light_ticks = r.u32(); f.tree_light_every = r.u32();
     f.next_id = r.u32(); f.germ_year = r.u32(); f.recruits = r.u32();
     f.rot_on = r.u8() != 0;
     f.tally = Tally { days: r.u64(), stored: r.i128(), co2_in: r.i128(), vapour_out: r.i128(), undone: r.u64() };
@@ -395,7 +391,7 @@ fn main() {
     std::fs::create_dir_all(&work).expect("make work directory");
     let ck_path = format!("{work}/checkpoint.bin");
     // Everything that changes what the run grows or draws.
-    let key = format!("{tag} h{} d{} wd{} doy{} seed{} sd{} tle{} lt{} sc{} fps{}", a.height, a.days_per_frame, a.winter_days, a.start_doy, a.seed, a.step_days, a.tree_light_every, a.light_ticks, a.scale, a.fps);
+    let key = format!("{tag} h{} d{} wd{} doy{} seed{} tle{} lt{} sc{} fps{}", a.height, a.days_per_frame, a.winter_days, a.start_doy, a.seed, a.tree_light_every, a.light_ticks, a.scale, a.fps);
     let started = Instant::now();
 
     let resumed = if a.fresh { None } else { load(&ck_path, &key) };
@@ -409,7 +405,6 @@ fn main() {
         None => {
             let mut sim = Sim::new(build(&a), Sky::afternoon());
             let mut flora = Flora::new(&sim, a.seed, a.start_doy);
-            flora.step_days = a.step_days;
             flora.tree_light_every = a.tree_light_every;
             for (x, y, s) in plantings(&a) {
                 if flora.plant_tree(&mut sim, x, y, s).is_none() { eprintln!("couldn't plant {} at ({x}, {y})", SPECIES[s as usize].name) }

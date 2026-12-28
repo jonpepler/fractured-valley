@@ -92,7 +92,6 @@ fn the_digest_sees_every_field() {
     sees("seed", &|g| g.seed ^= 1);
     sees("day", &|g| g.day += 1);
     sees("start_doy", &|g| g.start_doy += 1);
-    sees("step_days", &|g| g.step_days += 1);
     sees("light_every", &|g| g.light_every += 1);
     sees("light_ticks", &|g| g.light_ticks += 1);
     sees("tree_light_every", &|g| g.tree_light_every += 1);
@@ -122,6 +121,28 @@ fn the_digest_sees_every_field() {
     save::put(&mut sim, &g).unwrap();
     let back = save::take(&mut sim).unwrap().unwrap();
     assert_eq!((back.digest(), &back.seeds), (g.digest(), &g.seeds));
+}
+
+/// Saves from before each day grew by its own sunshine ('B') and before every
+/// step was a day ('C') open as the same meadow.
+#[test]
+fn older_saves_still_open() {
+    let (mut sim, f) = meadow(Climate::lyneham(), 100);
+    let light = |f: &Flora| f.columns.iter().map(|c| c.par_j).collect::<Vec<_>>();
+    // As 'C' had it: five days a step, after the start day.
+    let old = |f: &Flora, letter: u8| { let mut b = save::encode(f).unwrap(); b[3] = letter; b.splice(24..24, 5u32.to_le_bytes()); b };
+    sim.ext.insert(PLANTS, old(&f, b'C'));
+    assert_eq!(save::take(&mut sim).unwrap().unwrap().digest(), f.digest());
+    // As 'B' had it too: the light of the day it was last measured on.
+    let on = f.day - f.day % f.light_every as u64 + f.start_doy as u64;
+    let sun = f.climate.air_and_light((on / 365) as u32, (on % 365) as u32).1;
+    let mut then = f.clone();
+    for c in &mut then.columns { c.par_j = (c.par_j as i128 * sun as i128 / fv_plants::calendar::MEASURED_FOR_J as i128) as i64 }
+    assert_ne!(light(&then), light(&f));
+    sim.ext.insert(PLANTS, old(&then, b'B'));
+    let back = save::take(&mut sim).unwrap().unwrap();
+    for (a, b) in light(&back).iter().zip(light(&f)) { assert!((a - b).abs() <= 2, "{a} J, not {b}") }
+    assert_eq!((back.day, back.live_grass_mass(&sim)), (f.day, f.live_grass_mass(&sim)));
 }
 
 #[test]

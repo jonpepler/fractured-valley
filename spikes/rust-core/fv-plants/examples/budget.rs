@@ -19,7 +19,7 @@
 //! - edge: woodland on the west half (x < size/2), meadow on the east half.
 //!
 //! The plot is grown from day 100 to midsummer-ish (day 160) of its last
-//! year with 5-day steps and light every `--warm-light` days (a cheap warm-up), then measured
+//! year with light every `--warm-light` days (a cheap warm-up), then measured
 //! from that state, each timing `--reps` times on a fresh copy, median kept:
 //! - flora memory (columns, col_at, trees, seed bank), heap and save bytes;
 //! - growth clock, 30 plant-days at the default cadence (step 1 day, grass
@@ -306,7 +306,7 @@ fn plot(kind: &str, n: usize, age: u32, reps: usize, warm_light: u32, cache: Opt
     let f = &p.flora;
     let alive = f.trees.iter().filter(|t| t.alive).count();
     println!("== plot {kind} {n}×{n} cells ({area_m2} m², ×{ha:.0} to a hectare), age {} y, FV_THREADS={threads}, world {}×{}×{} = {} cells × {} B", if kind == "meadow" { 0 } else { age }, p.sim_world.nx, p.sim_world.ny, p.sim_world.nz, p.sim_world.cells.len(), size_of::<Cell>());
-    println!("   load {}; warm-up {:.1} s (5-day steps, light every {warm_light} days); light {light:?}", load(), p.warm_s);
+    println!("   load {}; warm-up {:.1} s (light every {warm_light} days); light {light:?}", load(), p.warm_s);
     // ---- memory
     let col_b = f.columns.capacity() * size_of::<Column>() + f.col_at.capacity() * 4;
     let tree_b: usize = f.trees.iter().map(|t| t.memory_bytes()).sum::<usize>() + (f.trees.capacity() - f.trees.len()) * size_of::<Tree>();
@@ -345,13 +345,13 @@ fn plot(kind: &str, n: usize, age: u32, reps: usize, warm_light: u32, cache: Opt
                 let (mut sim, mut fl) = fresh(&p);
                 fl.light_every = 30;
                 let (_, w, c) = timed(|| fl.grow_days(&mut sim, days));
-                put("step5", w / days as f64, c / days as f64);
+                put("light30", w / days as f64, c / days as f64);
             }
             let (mut sim, mut fl) = fresh(&p);
             fl.light_every = 0;
             fl.tree_light_every = u32::MAX;
             let (_, w, c) = timed(|| fl.grow_days(&mut sim, days));
-            put("bare5", w / days as f64, c / days as f64);
+            put("unlit", w / days as f64, c / days as f64);
             let (mut sim, mut fl) = fresh(&p);
             let (_, w, c) = timed(|| fl.refresh_light(&mut sim));
             put("grass_light", w, c);
@@ -379,20 +379,20 @@ fn plot(kind: &str, n: usize, age: u32, reps: usize, warm_light: u32, cache: Opt
             put("pulse", w, c);
         }
         let m = |k: &str| -> (f64, f64) { t.get(k).map_or((0.0, 0.0), |v| (median(v.iter().map(|x| x.0).collect()), median(v.iter().map(|x| x.1).collect()))) };
-        let (full, bare, step5, bare5, gl, tl, tick, pulse) = (m("full"), m("bare"), m("step5"), m("bare5"), m("grass_light"), m("tree_light"), m("tick"), m("pulse"));
+        let (full, bare, step5, bare5, gl, tl, tick, pulse) = (m("full"), m("bare"), m("light30"), m("unlit"), m("grass_light"), m("tree_light"), m("tick"), m("pulse"));
         // The model: growth with light off, plus one grass refresh every 7
         // days and one tree refresh every 30 (default cadence), or both every
-        // 30 days on 5-day steps.
+        // 30 days.
         let model = (bare.0 + gl.0 / 7.0 + tl.0 / 30.0, bare.1 + gl.1 / 7.0 + tl.1 / 30.0);
         let model5 = (bare5.0 + (gl.0 + tl.0) / 30.0, bare5.1 + (gl.1 + tl.1) / 30.0);
-        println!("   model ms per plant-day: default (1-day steps, grass light 7 d, tree light 30 d) {:.1} / {:.1}; 5-day steps, light 30 d {:.1} / {:.1}; light off on 5-day steps {:.2} / {:.2}", model.0 * 1e3, model.1 * 1e3, model5.0 * 1e3, model5.1 * 1e3, bare5.0 * 1e3, bare5.1 * 1e3);
-        println!("   model per hectare s per plant-day: default {:.0} / {:.0}, 5-day steps + light 30 d {:.0} / {:.0}", model.0 * ha, model.1 * ha, model5.0 * ha, model5.1 * ha);
+        println!("   model ms per plant-day: default (grass light 7 d, tree light 30 d) {:.1} / {:.1}; light 30 d {:.1} / {:.1}; light off {:.2} / {:.2}", model.0 * 1e3, model.1 * 1e3, model5.0 * 1e3, model5.1 * 1e3, bare5.0 * 1e3, bare5.1 * 1e3);
+        println!("   model per hectare s per plant-day: default {:.0} / {:.0}, light 30 d {:.0} / {:.0}", model.0 * ha, model.1 * ha, model5.0 * ha, model5.1 * ha);
         println!("   (each figure: wall / CPU, median of {reps})");
         if lean {
             println!("   growth clock ms per plant-day (30 days, light off): {:.1} / {:.1}; per hectare s per plant-day {:.2} / {:.2}", bare.0 * 1e3, bare.1 * 1e3, bare.0 * ha, bare.1 * ha);
         } else {
-            println!("   growth clock ms per plant-day (30 days): default {:.1} / {:.1}, light off {:.1} / {:.1} → light {:.1} / {:.1}; step 5 d + light 30 d {:.1} / {:.1}", full.0 * 1e3, full.1 * 1e3, bare.0 * 1e3, bare.1 * 1e3, (full.0 - bare.0) * 1e3, (full.1 - bare.1) * 1e3, step5.0 * 1e3, step5.1 * 1e3);
-            println!("   per hectare s per plant-day: default {:.1} / {:.1}, growth {:.2} / {:.2}, light {:.1} / {:.1}; step 5 d + light 30 d {:.1} / {:.1}", full.0 * ha, full.1 * ha, bare.0 * ha, bare.1 * ha, (full.0 - bare.0) * ha, (full.1 - bare.1) * ha, step5.0 * ha, step5.1 * ha);
+            println!("   growth clock ms per plant-day (30 days): default {:.1} / {:.1}, light off {:.1} / {:.1} → light {:.1} / {:.1}; light 30 d {:.1} / {:.1}", full.0 * 1e3, full.1 * 1e3, bare.0 * 1e3, bare.1 * 1e3, (full.0 - bare.0) * 1e3, (full.1 - bare.1) * 1e3, step5.0 * 1e3, step5.1 * 1e3);
+            println!("   per hectare s per plant-day: default {:.1} / {:.1}, growth {:.2} / {:.2}, light {:.1} / {:.1}; light 30 d {:.1} / {:.1}", full.0 * ha, full.1 * ha, bare.0 * ha, bare.1 * ha, (full.0 - bare.0) * ha, (full.1 - bare.1) * ha, step5.0 * ha, step5.1 * ha);
         }
         println!("   one grass light refresh {:.0} / {:.0} ms (per ha {:.0} / {:.0} s); one tree light refresh {:.0} / {:.0} ms (per ha {:.0} / {:.0} s)", gl.0 * 1e3, gl.1 * 1e3, gl.0 * ha, gl.1 * ha, tl.0 * 1e3, tl.1 * 1e3, tl.0 * ha, tl.1 * ha);
         println!("   live clock: one tick {:.0} / {:.0} ms, one pulse {:.2} / {:.2} ms ({:.2} % of a tick by CPU; at every 200 ticks {:.4} %); per ha: pulse {:.2} / {:.2} s, tick {:.0} / {:.0} s", tick.0 * 1e3, tick.1 * 1e3, pulse.0 * 1e3, pulse.1 * 1e3, pulse.1 / tick.1.max(1e-9) * 100.0, pulse.1 / tick.1.max(1e-9) / 2.0, pulse.0 * ha, pulse.1 * ha, tick.0 * ha, tick.1 * ha);

@@ -10,10 +10,10 @@
 //!
 //! Loaded, a run goes on to the bit as the saved one would have.
 //!
-//! ## Layout (version 3, the byte 'C': 'A' had no sunlight in a constant climate, 'B' the light of one day for a week)
+//! ## Layout (version 4, the byte 'D': 'A' had no sunlight in a constant climate, 'B' the light of one day for a week, 'C' steps of several days)
 //!
 //! ```text
-//! "FVPC"                     magic: "FVP" + the version byte
+//! "FVPD"                     magic: "FVP" + the version byte
 //! the numbers of `Flora`     in declaration order
 //! the climate                u8 kind, then its numbers or its name
 //! u32 n, then n × column     u16 x, y, top; u8 soil; par_j, live, roots packed
@@ -25,8 +25,9 @@
 //! the sign folded into the lowest bit (most are small or zero, and a valley
 //! has a quarter of a million columns). Everything written is taken apart
 //! exhaustively, so a new field anywhere fails to compile here until it is
-//! saved (then raise the version). Loading refuses, and never panics on, a
-//! version it doesn't know, a bad tag, a place outside the world, short input
+//! saved (then raise the version). 'B' and 'C' still load, their grass's
+//! light worked out for a standard day. Loading refuses, and never panics
+//! on, a version it doesn't know, a bad tag, a place outside the world, short input
 //! or bytes left over.
 
 use crate::calendar::{Climate, Day, PlanetSite};
@@ -39,7 +40,10 @@ use fv_core::rng::Hasher;
 use fv_core::sim::Sim;
 
 /// The format's magic: "FVP" and the version.
-pub const MAGIC: &[u8; 4] = b"FVPC";
+pub const MAGIC: &[u8; 4] = b"FVPD";
+
+/// More days than any flora has lived (27,000 years).
+const MOST_DAYS: u64 = 10_000_000;
 
 /// Puts the flora's state in the world's extension slot, for its next
 /// checkpoint. (It is part of `Sim::hash` while it lies there: [`take`]
@@ -62,7 +66,7 @@ pub fn take(sim: &mut Sim) -> Result<Option<Flora>, String> {
 /// The flora as bytes.
 pub fn encode(flora: &Flora) -> Result<Vec<u8>, String> {
     let Flora {
-        seed, day, start_doy, columns, step_days, light_every, light_ticks, tree_light_every, tally, trees,
+        seed, day, start_doy, columns, light_every, light_ticks, tree_light_every, tally, trees,
         col_at: _, // Worked out again from the columns.
         seeds, next_id, germ_year, recruits, germ_tally, climate,
         season: _, // Read again from the climate.
@@ -72,7 +76,7 @@ pub fn encode(flora: &Flora) -> Result<Vec<u8>, String> {
     w.0.extend_from_slice(MAGIC);
     w.u64(*seed);
     w.u64(*day);
-    for v in [start_doy, step_days, light_every, light_ticks, tree_light_every] { w.u32(*v) }
+    for v in [start_doy, light_every, light_ticks, tree_light_every] { w.u32(*v) }
     let Tally { days, stored, co2_in, vapour_out, undone } = tally;
     w.u64(*days);
     for v in [stored, co2_in, vapour_out] { w.0.extend_from_slice(&v.to_le_bytes()) }
@@ -109,18 +113,21 @@ pub fn encode(flora: &Flora) -> Result<Vec<u8>, String> {
 /// input it didn't write.
 pub fn decode(bytes: &[u8], sim: &Sim) -> Result<Flora, String> {
     if bytes.len() < 4 || &bytes[..3] != b"FVP" { return Err("fv-plants save: not a flora (no FVP magic)".into()) }
-    // ('B' too, its columns' light made this version's below: WO25.)
+    // Older ones still read: 'C' has the days a step took (every step is a
+    // day now), and 'B' that and its light as of the day it was measured.
     let version = bytes[3];
     if !(b'B'..=MAGIC[3]).contains(&version) { return Err(format!("fv-plants save: unknown version {:?} (this build reads 'B' to {:?})", bytes[3] as char, MAGIC[3] as char)) }
     let (nx, ny, nz) = (sim.world.nx, sim.world.ny, sim.world.nz);
     let mut r = R { b: bytes, at: 4 };
     let (seed, day) = (r.u64()?, r.u64()?);
-    let (start_doy, step_days, light_every, light_ticks, tree_light_every) = (r.u32()?, r.u32()?, r.u32()?, r.u32()?, r.u32()?);
-    if start_doy >= crate::calendar::DAYS_PER_YEAR || step_days == 0 { return Err(format!("fv-plants save: start day {start_doy}, {step_days} days a step")) }
+    let start_doy = r.u32()?;
+    if version <= b'C' && r.u32()? == 0 { return Err("fv-plants save: 0 days a step".into()) }
+    let (light_every, light_ticks, tree_light_every) = (r.u32()?, r.u32()?, r.u32()?);
+    if start_doy >= crate::calendar::DAYS_PER_YEAR { return Err(format!("fv-plants save: start day {start_doy}")) }
     // Within what the engine sets (WO25): light traced over 4 or 8 ticks
     // (1 to 1 000), every 1, 7 or 30 days (0, never; at most a year), the
     // trees' every 10 to 60 days (1 to 366), and some 27 000 years of days.
-    if !(1..=1_000).contains(&light_ticks) || light_every > 366 || !(1..=366).contains(&tree_light_every) || day > 10_000_000 { return Err(format!("fv-plants save: light over {light_ticks} ticks every {light_every} days, the trees' every {tree_light_every}, at day {day}")) }
+    if !(1..=1_000).contains(&light_ticks) || light_every > 366 || !(1..=366).contains(&tree_light_every) || day > MOST_DAYS { return Err(format!("fv-plants save: light over {light_ticks} ticks every {light_every} days, the trees' every {tree_light_every}, at day {day}")) }
     let tally = Tally { days: r.u64()?, stored: r.i128()?, co2_in: r.i128()?, vapour_out: r.i128()?, undone: r.u64()? };
     let (next_id, germ_year, recruits) = (r.u32()?, r.u32()?, r.u32()?);
     let mut germ_tally = [0u32; 5];
@@ -170,7 +177,7 @@ pub fn decode(bytes: &[u8], sim: &Sim) -> Result<Flora, String> {
     if let Some(s) = seeds.iter().find(|s| (0..3).any(|k| s.cell[k] as usize >= [nx, ny, nz][k])) { return Err(format!("fv-plants save: seed at {:?} is outside the world", s.cell)) }
     if r.at != bytes.len() { return Err(format!("fv-plants save: {} bytes left over", bytes.len() - r.at)) }
     Ok(Flora {
-        seed, day, start_doy, columns, step_days, light_every, light_ticks, tree_light_every, tally, trees, col_at, seeds,
+        seed, day, start_doy, columns, light_every, light_ticks, tree_light_every, tally, trees, col_at, seeds,
         next_id, germ_year, recruits, germ_tally, climate, season: None, rot_on, light_method,
     })
 }
@@ -219,7 +226,7 @@ impl Flora {
     /// machine.
     pub fn digest(&self) -> u64 {
         let Flora {
-            seed, day, start_doy, columns, step_days, light_every, light_ticks, tree_light_every, tally, trees, col_at, seeds,
+            seed, day, start_doy, columns, light_every, light_ticks, tree_light_every, tally, trees, col_at, seeds,
             next_id, germ_year, recruits, germ_tally, climate,
             season: _, // Emptied and read again at each `grow_days`.
             rot_on, light_method,
@@ -233,7 +240,7 @@ impl Flora {
         for v in col_at { h.u64(*v as u64) }
         // The rest as its printed form, which holds every field of the trees
         // and all they're made of, without naming them here.
-        let rest = format!("{:?}", (seed, day, start_doy, step_days, light_every, (light_ticks, tree_light_every, tally, trees, seeds, next_id, germ_year, recruits, germ_tally, climate, rot_on, light_method)));
+        let rest = format!("{:?}", (seed, day, start_doy, light_every, (light_ticks, tree_light_every, tally, trees, seeds, next_id, germ_year, recruits, germ_tally, climate, rot_on, light_method)));
         for c in rest.as_bytes().chunks(8) {
             let mut b = [0u8; 8];
             b[..c.len()].copy_from_slice(c);

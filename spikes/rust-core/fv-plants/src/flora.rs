@@ -38,8 +38,6 @@ pub struct Flora {
     pub day: u64,
     pub start_doy: u32,
     pub columns: Vec<Column>,
-    /// Days a plant-step covers on the growth clock.
-    pub step_days: u32,
     /// Refresh plant light every this many days (0: never).
     pub light_every: u32,
     /// Engine ticks per beam when measuring light (plan A).
@@ -81,7 +79,7 @@ impl Flora {
         let columns = grass::columns(&sim.world);
         let mut col_at = vec![u32::MAX; sim.world.nx * sim.world.ny];
         for (i, c) in columns.iter().enumerate() { col_at[c.y as usize * sim.world.nx + c.x as usize] = i as u32 }
-        Flora { seed, day: 0, start_doy, columns, step_days: 1, light_every: 7, light_ticks: 8, tree_light_every: crate::tree::LIGHT_EVERY, tally: Tally::default(), season: None, trees: Vec::new(), col_at, seeds: Vec::new(), next_id: 0, germ_year: 0, recruits: 0, germ_tally: [0; 5], climate: calendar::Climate::Temperate, rot_on: false, light_method: crate::replay::Method::DEFAULT }
+        Flora { seed, day: 0, start_doy, columns, light_every: 7, light_ticks: 8, tree_light_every: crate::tree::LIGHT_EVERY, tally: Tally::default(), season: None, trees: Vec::new(), col_at, seeds: Vec::new(), next_id: 0, germ_year: 0, recruits: 0, germ_tally: [0; 5], climate: calendar::Climate::Temperate, rot_on: false, light_method: crate::replay::Method::DEFAULT }
     }
 
     /// Years since the flora began (the year of day `day`).
@@ -122,14 +120,13 @@ impl Flora {
         // so the growth clock never treats a placed block as soil.
         self.refresh_columns(sim);
         self.season = None;
-        let mut left = days;
-        while left > 0 {
-            let d = self.step_days.min(left);
-            // In the first step to begin in each spell of `light_every` days.
-            if self.light_every > 0 && self.day % (self.light_every as u64) < d as u64 { self.refresh_light(sim) }
-            self.step(sim, d);
-            self.day += d as u64;
-            left -= d;
+        // Day by day, however many are asked for: rain spread evenly over a
+        // longer step keeps grass from ever running dry, and in steps of five
+        // days a July meadow stood 26 % too thick.
+        for _ in 0..days {
+            if self.light_every > 0 && self.day % self.light_every as u64 == 0 { self.refresh_light(sim) }
+            self.step(sim, 1);
+            self.day += 1;
         }
         self.bond_trees(sim);
     }

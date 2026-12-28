@@ -30,7 +30,7 @@ fn grown(sun_dh: i64, light_every: u32) -> i128 {
     let mut sim = Sim::new(w, Sky::afternoon());
     let mut f = Flora::new(&sim, 3, JUNE_21 as u32 - 12);
     f.climate = Climate::planet(Box::new(Midsummer { sun_dh }), calendar::LAT_UDEG, calendar::LON_UDEG);
-    (f.step_days, f.light_every, f.light_ticks) = (1, light_every, 4);
+    (f.light_every, f.light_ticks) = (light_every, 4);
     f.grow_days(&mut sim, 12);
     let had = f.tally.stored;
     f.grow_days(&mut sim, 1);

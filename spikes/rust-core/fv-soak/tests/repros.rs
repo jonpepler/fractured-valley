@@ -153,89 +153,15 @@ fn lit_edge_seedling_stem_goes_far_below_freezing() {
 }
 
 /// Engine (exchange overshoot on a tiny lit leaf; the lead groups it with
-/// 14, 15 and the hot remnants): soak seed 20 at 39f4d0f has an 83 mg
-/// lit LEAVES cell's surface at −158 °C (shrunk, store
-/// research/plants-2026-12-22/soak-repro-leaf-surface-cold); at d333b0a
-/// the same cell overshoots the other way, to 3 420 °C. Both fail the bound.
-#[test]
-fn lit_tiny_leaf_cell_overshoots() {
-    play(r#"
-fv-soak 1
-scene ground 24 32 8 706248
-plant hi0 lo1 spruce
-step 1
-step 5
-rot 7862400
-grow 91
-step 4
-plant lo22 lo0 hazel
-step 2
-heat hi34 lo28 0 500 20
-step 1
-step 20
-grow 91
-step 20
-step 2
-put hi27 lo0 1 1x3x3 solid:8 90
-step 2
-plant lo28 lo22 hazel
-step 5
-heat hi16 lo1 2 250 60
-heat hi0 hi29 0 500 1
-step 2
-step 3
-step 4
-step 2
-step 4
-wind -2633 2840
-step 1
-put hi33 lo33 -2 2x3x2 solid:3 15
-step 1
-step 3
-step 1
-step 3
-body hi12 hi0
-step 1
-step 20
-step 1
-step 5
-wind 362 -2094
-step 5
-rot 7862400
-grow 91
-step 1
-wind -1227 -644
-step 1
-body hi1 hi30
-step 1
-grow 1
-step 4
-rot 604800
-step 2
-rot 7862400
-rot 86400
-step 2
-rot 604800
-heat lo0 hi39 -1 400 5
-put lo0 hi0 0 2x2x3 solid:7 5
-step 3
-step 2
-wind -1681 -927
-step 1
-rot 31536000
-step 2
-body hi1 lo0
-step 1
-step 5
-heat hi0 hi0 0 400 20
-"#);
-}
-
-/// The same fault in warm air: the scenario above now meets a winter's day,
-/// where its leaf cools below freezing as any wet leaf would and stops it
-/// (bug 11: no ice). The leaf it was cut down to, and one a quarter of its
-/// size, damp and dry, lit in the open at 15 °C. (Not 200 mg: that dips to
-/// −15 °C as it burns, bug 65.)
+/// 14, 15 and the hot remnants): soak seed 20 at 39f4d0f had an 83 mg lit
+/// LEAVES cell's surface at −158 °C, and at d333b0a the same cell at 3 420 °C.
+/// That leaf, and one a quarter of its size, damp and dry, lit in the open at
+/// 15 °C. (Not 200 mg: that dips to −15 °C as it burns, bug 65.) Both halves
+/// of the cure (`6d4a832`) show here: without the held flame's limit a surface
+/// reaches 20 900 °C, and without the shrinking leaf's core keeping its
+/// temperature the 20 mg one's core falls to −4 600 °C. (The soak's own scene,
+/// `lit_tiny_leaf_cell_overshoots`, stood here until plants grew differently
+/// and it passed with the cure undone.)
 #[test]
 fn lit_scraps_of_leaf_keep_to_real_temperatures() {
     use fv_core::{cell::Cell, rad::Sky, sim::Sim, substance::*, units::*, world::World};
@@ -252,7 +178,7 @@ fn lit_scraps_of_leaf_keep_to_real_temperatures() {
         c.set_temperature(t, &subs);
         w.set(4, 4, 6, c);
         let mut sim = Sim::new(w, Sky::afternoon());
-        let (mut low, mut high) = (f64::MAX, f64::MIN);
+        let (mut low, mut high, mut core) = (f64::MAX, f64::MIN, (f64::MAX, f64::MIN));
         for tick in 0..200 {
             if tick < 6 { sim.schedule(fv_core::sim::Scheduled { tick, peer: 0, seq: 0, command: fv_core::sim::Command::Heat { x: 4, y: 4, z: 6, energy: joules(joules_a_tick) } }) }
             sim.step();
@@ -260,10 +186,12 @@ fn lit_scraps_of_leaf_keep_to_real_temperatures() {
             if c.substance != LEAVES || c.solid_mass().0 == 0 { break }
             let v = c.surface_temperature(&subs).celsius_f64();
             (low, high) = (low.min(v), high.max(v));
+            if c.core_capacity(&subs).0 > 0 { let v = c.solid_temperature(&subs).celsius_f64(); core = (core.0.min(v), core.1.max(v)) }
         }
         assert_eq!((sim.energy_gap(), sim.mass_gap()), (0, 0), "books");
-        eprintln!("{mg} mg, {damp} ‰ water, {joules_a_tick} J a tick: its surface from {low:.0} to {high:.0} °C");
+        eprintln!("{mg} mg, {damp} ‰ water, {joules_a_tick} J a tick: its surface from {low:.0} to {high:.0} °C, its core from {:.0} to {:.0}", core.0, core.1);
         assert!(low > 0.0 && high < 1_500.0, "{mg} mg of leaf, {damp} ‰ water, {joules_a_tick} J a tick: its surface ranged from {low:.0} to {high:.0} °C");
+        assert!(core.0 > 0.0 && core.1 < 1_500.0, "{mg} mg of leaf, {damp} ‰ water, {joules_a_tick} J a tick: its core ranged from {:.0} to {:.0} °C", core.0, core.1);
     } } }
 }
 

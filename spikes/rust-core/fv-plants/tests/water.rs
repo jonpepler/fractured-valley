@@ -90,27 +90,33 @@ fn grass_alone_is_never_short_of_water_the_soil_holds() {
     assert!((ma - mb).abs() * 100 <= mb && (ca.live - cb.live).abs() * 100 <= cb.live, "within 1 %");
 }
 
+/// One model for everyone: a year asked for a day at a time, in threes, fives
+/// or thirties is the same meadow, wood and world, to the bit. And an oak in
+/// moist deep soil is never thirsty in its first summer.
 #[test]
-fn daily_steps_bring_no_false_drought() {
-    // The yearly check steps a tree off its five-day rhythm: it must still
-    // get its water. Moist deep soil, one summer, stepped daily and by 5.
-    let run = |step_days: u32| {
-        let mut sim = field(16, 40, 12, false);
+fn a_year_is_the_same_however_it_is_asked_for() {
+    let run = |ask: u32| {
+        let mut sim = field(16, 40, 12, true);
         let mut f = Flora::new(&sim, spared(OAK, 8, 8, 3), 100);
+        f.climate = fv_plants::calendar::Climate::lyneham();
         f.tree_light_every = 60; f.light_ticks = 4;
         f.plant_tree(&mut sim, 8, 8, OAK).expect("planted");
-        // A fresh seedling has no reserves for its first upkeep.
-        f.grow_days(&mut sim, 20);
-        let start = f.trees[0].stress_days;
-        f.grow_days(&mut sim, 140);
-        exact(&sim, "summer");
-        let t = &f.trees[0];
-        (t.stress_days - start, t.npp_year, t.stats.transpired)
+        let mut left = 360;
+        while left > 0 { let d = ask.min(left); f.grow_days(&mut sim, d); left -= d }
+        exact(&sim, "a year");
+        (f.digest(), sim.hash(), f.live_grass_mass(&sim))
     };
-    let (daily, fives) = (run(1), run(5));
-    eprintln!("stress days, growth, water: daily {daily:?}, by five {fives:?}");
-    assert_eq!((daily.0, fives.0), (0, 0), "no drought in moist soil");
-    assert!((daily.1 - fives.1).abs() * 10 <= fives.1, "and the same growth within a tenth");
+    let daily = run(1);
+    for ask in [3, 5, 30] { assert_eq!(run(ask), daily, "{ask} days at a time") }
+    let mut sim = field(16, 40, 12, false);
+    let mut f = Flora::new(&sim, spared(OAK, 8, 8, 3), 100);
+    f.tree_light_every = 60; f.light_ticks = 4;
+    f.plant_tree(&mut sim, 8, 8, OAK).expect("planted");
+    // A fresh seedling has no reserves for its first upkeep.
+    f.grow_days(&mut sim, 20);
+    let start = f.trees[0].stress_days;
+    f.grow_days(&mut sim, 140);
+    assert_eq!(f.trees[0].stress_days, start, "no drought in moist soil");
 }
 
 /// A flora seed whose first tree, planted at (x, y), survives `years` of

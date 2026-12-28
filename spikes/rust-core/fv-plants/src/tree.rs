@@ -60,6 +60,23 @@ pub const TREE_EVERY: u32 = 5;
 pub const LIGHT_EVERY: u32 = 30;
 /// Days between summer builds.
 pub const BUILD_EVERY: u32 = 15;
+/// [`BUILD_EVERY`], but for the test that a tree's size doesn't hang on it
+/// (`tests/build_interval.rs`), which sets it for its own process. Nothing
+/// else may.
+#[doc(hidden)]
+pub static BUILD_EVERY_IN_TEST: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(BUILD_EVERY);
+fn build_every() -> u32 { BUILD_EVERY_IN_TEST.load(std::sync::atomic::Ordering::Relaxed) }
+/// What a build may spend of `spare` sugar: half for every 15 days between
+/// builds. As a flat half a build, frequent builds left nothing for spring,
+/// when shoots lengthen: a six-year birch built every 10 days had a sixth
+/// of the wood of one built every 30.
+fn spends(spare: i64) -> i64 {
+    // 2^(−k/15), Q16.
+    const LEFT: [i64; 15] = [65_536, 62_576, 59_751, 57_052, 54_476, 52_016, 49_667, 47_424, 45_283, 43_238, 41_285, 39_421, 37_641, 35_941, 34_318];
+    let d = build_every() as usize;
+    let left = LEFT[d % 15] >> (d / 15).min(16);
+    (spare as i128 * (65_536 - left) as i128 >> 16) as i64
+}
 /// Warmth from leaf-out until the leaves are 90 % grown, per mille of the
 /// warmth leaf-out took: 620 (Hubbard Brook Forest: budburst at 179 °C·days,
 /// 90 % of leaf expansion at 290, about 11 days apart).
@@ -1352,7 +1369,7 @@ fn due(s: &Season, t: &Tree, doy: u32, days: u32) -> Due {
     let unfold = !flush && t.leaves_on && t.flushed == yr && t.leaf_open < t.leaf_aim;
     let fall = t.species().deciduous && t.leaves_on && doy >= 182 && mc < FALL_MC;
     let check = !flush && t.checked != yr && doy >= CHECK_DOY && t.leaves_on && t.flushed == yr;
-    let build = !flush && !unfold && !check && t.leaves_on && t.flushed == yr && mc >= GROWTH_MC && doy <= LAST_BUILD_DOY && t.age_days + days >= t.last_build + BUILD_EVERY;
+    let build = !flush && !unfold && !check && t.leaves_on && t.flushed == yr && mc >= GROWTH_MC && doy <= LAST_BUILD_DOY && t.age_days + days >= t.last_build + build_every();
     Due { flush, unfold, fall, check, build, steps: t.pending + days >= TREE_EVERY || flush || fall || check }
 }
 
@@ -1481,10 +1498,10 @@ fn make_plan(s: &Season, w: &World, t: &mut Tree, cols: &[Column], col_at: &[u32
         // 1963): they are kept up to ROOT_PER_LEAF × the leaf mass from
         // reserves above winter upkeep, before next spring's leaves are set
         // aside — without them the water zone shrinks and the tree declines.
-        let root_first = ((leaf * ROOT_PER_LEAF / 1_000 - t.roots).max(0) * 4 / 3).min((reserve - upkeep).max(0) / 2);
+        let root_first = ((leaf * ROOT_PER_LEAF / 1_000 - t.roots).max(0) * 4 / 3).min(spends((reserve - upkeep).max(0)));
         plan.root_add = root_first;
         let buffer = upkeep + if sp.deciduous { leaf * 4 / 3 } else { leaf / 3 } + (t.npp_year * sp.alloc[0] / 256).min(leaf);
-        let spare = (reserve - root_first - buffer).max(0) / 2;
+        let spare = spends((reserve - root_first - buffer).max(0));
         // Wood and roots get their share of what it made since the last
         // build (net: half the gross, `NPP_X`) as it comes in; the leaf
         // share is what it stores for spring. Before this, wood waited
