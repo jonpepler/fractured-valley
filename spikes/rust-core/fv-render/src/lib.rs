@@ -245,6 +245,9 @@ const FIRE_NEAR_CLEAR: f32 = 3.0;
 /// fire's own middle is far brighter and stays as it is.
 const FIRE_CORE: f32 = 12.0;
 const FIRE_POOL_BELOW: f32 = 10.0;
+/// The fewest cells of a class in a ring for its mean to stand for the
+/// sky's light there (`keep_firelight`).
+const SKY_RING_CELLS: usize = 8;
 /// The colour of the light is averaged wider still.
 const COLOUR_SMOOTH_PASSES: usize = 6;
 /// Gas catches light more rarely, so its light is averaged wider.
@@ -2750,6 +2753,24 @@ fn keep_firelight(view: &View, cells: &[usize], mut values: Vec<[f32; 3]>, sim_l
     // (where in `cells`, the cell, its class, its ring position, how much
     // the fire sees it, what was moved off it)
     let mut near: Vec<(usize, usize, usize, f32, f32, [f32; 3])> = Vec::new();
+    // Only the fire's light is pooled: the sky's (at dusk most of the
+    // light, by moonlight some) stays on each cell, else what the fire
+    // can't see would give its skylight to what it can. The sky's light on
+    // each class is its dimmest ring beyond the fire's middle, ring by ring
+    // a mean over enough cells to be steady.
+    let (mut ring_sum, mut ring_n) = (vec![[0.0f32; 3]; pools], vec![0usize; pools]);
+    for (k, &i) in cells.iter().enumerate() {
+        let col = i % plane;
+        if fires.weight(col) <= 0.0 || roofs[col] > i / plane + 1 { continue }
+        let pool = pool_of(i, col);
+        for b in 0..3 { ring_sum[pool][b] += values[k][b] }
+        ring_n[pool] += 1;
+    }
+    let core = (FIRE_CORE / FIRE_RING) as usize;
+    let sky: Vec<[f32; 3]> = (0..pools).step_by(rings).map(|class| {
+        (class + core..class + rings).filter(|&p| ring_n[p] >= SKY_RING_CELLS).map(|p| ring_sum[p].map(|v| v / ring_n[p] as f32))
+            .min_by(|a, b| a.iter().sum::<f32>().total_cmp(&b.iter().sum::<f32>())).unwrap_or([0.0; 3])
+    }).collect();
     for (k, &i) in cells.iter().enumerate() {
         let col = i % plane;
         let w = fires.weight(col);
@@ -2758,6 +2779,7 @@ fn keep_firelight(view: &View, cells: &[usize], mut values: Vec<[f32; 3]>, sim_l
         if w <= 0.0 || roofs[col] > i / plane + 1 { continue }
         let dim = fires.dist[col] > FIRE_CORE || values[k].iter().sum::<f32>() <= floor * FIRE_POOL_BELOW;
         let pool = pool_of(i, col);
+        let base = sky[pool / rings];
         let lit = fire_sees(view, fires, i);
         // A pooled cell the fire sees gives its share of the sim's own
         // light, before `despeckle` clamped it (what it clamped is the
@@ -2767,9 +2789,11 @@ fn keep_firelight(view: &View, cells: &[usize], mut values: Vec<[f32; 3]>, sim_l
         // it gives its light as despeckled, and what was clamped off it,
         // as a brighter one (the fire's middle) does, which keeps its
         // light.
-        let moved = if dim { values[k].map(|v| v * w) } else { [0.0; 3] };
+        let moved: [f32; 3] = if dim { std::array::from_fn(|b| (values[k][b] - base[b]).max(0.0) * w) } else { [0.0; 3] };
         for b in 0..3 { values[k][b] -= moved[b] }
-        let given: [f32; 3] = if dim && lit > 0.0 { sim_light[k].map(|v| v * w) } else { std::array::from_fn(|b| moved[b] + lone[k][b] * w) };
+        // (What despeckling clamped off it, the sim's light above the
+        // drawn, is the fire's: given as well, as before.)
+        let given: [f32; 3] = if dim && lit > 0.0 { std::array::from_fn(|b| moved[b] + (sim_light[k][b] - values[k][b] - moved[b]).max(0.0) * w) } else { std::array::from_fn(|b| moved[b] + lone[k][b] * w) };
         for b in 0..3 { energy[pool][b] += given[b] }
         if dim { weight[pool] += lit }
         near.push((k, i, pool - pool % rings, fires.dist[col] / FIRE_RING - 0.5, if dim { lit } else { 0.0 }, moved));
@@ -2787,7 +2811,6 @@ fn keep_firelight(view: &View, cells: &[usize], mut values: Vec<[f32; 3]>, sim_l
         if total <= 0.0 { continue }
         let mut last = f32::MAX;
         // (The fire's middle, mostly kept as it is, sets no limit.)
-        let core = (FIRE_CORE / FIRE_RING) as usize;
         for r in 0..rings {
             let (mut e, mut w) = ([0.0f32; 3], 0.0f32);
             for (d, k) in (-4i32..=4).zip(&kernel) {
@@ -3267,21 +3290,24 @@ mod firelight_tests {
     #[test]
     fn firelight_pooled_on_ground_of_a_kind_found_only_far_from_the_fire_is_all_given_back() {
         // A campfire box with a glowing hearth, its ground's tops (z 4) lit
-        // 1e-4 W/m² (blue), those from 3 m out (+x) of another kind (porous,
-        // as grass beyond a bare hearth): smoothed by kind, that kind's
-        // pools start with empty rings.
+        // 1e-4 W/m² (blue) by the sky and by the fire (red, falling off),
+        // those from 3 m out (+x) of another kind (porous, as grass beyond
+        // a bare hearth): smoothed by kind, that kind's pools start with
+        // empty rings.
         const N: usize = 110;
         let f = fv_core::scene::campfire(N, 16);
         let (cx, cy, _) = f.fire;
         let sim = fv_core::sim::Sim::new(f.world, fv_core::rad::Sky::moon());
         let mut v = fv_core::view::Viewer::new().view_sim(&sim);
-        let plane = N * N;
-        v.cells[(5 * N + cy) * N + cx].glow = [1.0, 0.5, 0.1];
+        // (The world, so its view, is a whole number of bricks wide.)
+        let (nx, ny) = (v.nx, v.ny);
+        let plane = nx * ny;
+        v.cells[(5 * ny + cy) * nx + cx].glow = [1.0, 0.5, 0.1];
         let cells: Vec<usize> = (0..plane).map(|c| 4 * plane + c).filter(|&i| v.cells[i].kind != AIR && v.cells[i + plane].kind == AIR && v.cells[i].glow == [0.0; 3]).collect();
-        let far: Vec<bool> = cells.iter().map(|&i| i % N >= cx + 30).collect();
+        let far: Vec<bool> = cells.iter().map(|&i| i % nx >= cx + 30).collect();
         for (&i, &f) in cells.iter().zip(&far) { v.cells[i].kind = if f { POROUS } else { SOLID } }
         assert!(far.iter().filter(|&&f| f).count() > 100, "ground far off");
-        let light = vec![[0.0, 0.0, 1e-4]; cells.len()];
+        let light: Vec<[f32; 3]> = cells.iter().map(|&i| { let d2 = ((i % nx) as f32 - cx as f32).powi(2) + ((i / nx % ny) as f32 - cy as f32).powi(2); [1e-2 / (1.0 + d2 / 25.0), 0.0, 1e-4] }).collect();
         let fires = fire_field(&v);
         let lone = vec![[0.0; 3]; cells.len()];
         let (kept, pooled) = keep_firelight(&v, &cells, light.clone(), Some(&light), lone, fires.as_ref(), 1e-3, true);
@@ -3293,5 +3319,47 @@ mod firelight_tests {
             let (was, now) = (total(&light, f), total(&after, f));
             assert!((now - was).abs() <= 1e-3 * was, "the far kind {f}: {now:e} given back of {was:e}");
         }
+    }
+
+    /// At dusk most of the light round a campfire is the sky's: pooling
+    /// the fire's light keeps it on each cell. Ground behind a wall from
+    /// the fire takes none of the fire's pool, and must still keep the
+    /// skylight it has (it lost a share of it, as much as the fire's
+    /// reach weighs there, and the fire's box drew darker than the land
+    /// round it).
+    #[test]
+    fn ground_the_fire_cannot_see_keeps_its_skylight() {
+        const N: usize = 110;
+        let f = fv_core::scene::campfire(N, 16);
+        let (cx, cy, _) = f.fire;
+        let sim = fv_core::sim::Sim::new(f.world, fv_core::rad::Sky::moon());
+        let mut v = fv_core::view::Viewer::new().view_sim(&sim);
+        let (nx, ny) = (v.nx, v.ny);
+        let plane = nx * ny;
+        v.cells[(5 * ny + cy) * nx + cx].glow = [1.0, 0.5, 0.1];
+        // A wall 1 m tall, 1 m east of the fire, across the box.
+        for y in 0..ny { for z in 5..15 { v.cells[(z * ny + y) * nx + cx + 10].kind = SOLID } }
+        let cells: Vec<usize> = (0..plane).map(|c| 4 * plane + c).filter(|&i| v.cells[i].kind != AIR && v.cells[i + plane].kind == AIR && v.cells[i].glow == [0.0; 3]).collect();
+        let fires = fire_field(&v).unwrap();
+        let sky = [0.15f32, 0.17, 0.23];
+        let light: Vec<[f32; 3]> = cells.iter().map(|&i| {
+            let d2 = ((i % nx) as f32 - cx as f32).powi(2) + ((i / nx % ny) as f32 - cy as f32).powi(2);
+            let fire = if fire_sees(&v, &fires, i) > 0.0 { 2.0 / (1.0 + d2 / 25.0) } else { 0.0 };
+            [sky[0] + fire, sky[1] + fire * 0.5, sky[2] + fire * 0.1]
+        }).collect();
+        let lone = vec![[0.0; 3]; cells.len()];
+        let (kept, pooled) = keep_firelight(&v, &cells, light.clone(), Some(&light), lone, Some(&fires), 1e-3, true);
+        let mut after = kept.clone();
+        if let Some(p) = pooled { for (&k, a) in p.at.iter().zip(&p.add) { for b in 0..3 { after[k][b] += a[b] } } }
+        let hidden: Vec<usize> = (0..cells.len()).filter(|&k| { let i = cells[k]; i % nx > cx + 10 && i % nx < cx + 25 && (i / nx % ny).abs_diff(cy) < 10 && fire_sees(&v, &fires, i) == 0.0 }).collect();
+        assert!(hidden.len() > 50, "ground behind the wall: {}", hidden.len());
+        let worst = hidden.iter().map(|&k| (0..3).map(|b| after[k][b] / light[k][b]).fold(f32::MAX, f32::min)).fold(f32::MAX, f32::min);
+        assert!(worst >= 0.97, "ground behind the wall keeps {worst:.3} of its skylight");
+        // Nor is ground it sees, beyond its middle, drawn darker than the
+        // sky alone lights it.
+        let seen: Vec<usize> = (0..cells.len()).filter(|&k| { let i = cells[k]; let d2 = ((i % nx) as f32 - cx as f32).powi(2) + ((i / nx % ny) as f32 - cy as f32).powi(2); d2 > FIRE_CORE * FIRE_CORE && (i % nx) < cx + 10 && fire_sees(&v, &fires, i) > 0.0 }).collect();
+        assert!(seen.len() > 200, "ground the fire sees: {}", seen.len());
+        let darkest = seen.iter().map(|&k| (0..3).map(|b| after[k][b] / sky[b]).fold(f32::MAX, f32::min)).fold(f32::MAX, f32::min);
+        assert!(darkest >= 0.97, "ground the fire sees is drawn at {darkest:.3} of its skylight");
     }
 }
