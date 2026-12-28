@@ -1175,14 +1175,21 @@ fn leaves_do_not_fall_asleep_in_the_ground_beside_settling_stones() {
 /// fine detail and never lets it go: 88 bricks thirty seconds later, with
 /// nothing burning and nothing loose, and seven times a tick's budget. Every
 /// tick after the dig, for good. In 91 of 100 digs in 25 valleys none are left after five
-/// seconds.
+/// seconds. The tree's bricks, shaped as generated (only their heat and water had
+/// changed) on ground that rotted, were never let go coarse again. Fixed so they are;
+/// and, once coarse, the check for fallen ground must not load them again every few
+/// seconds (it did on the way: up to 277 bricks fine by tick 400).
 #[test]
 fn a_dig_does_not_keep_an_old_valley_in_fine_detail() {
-    let sc = fv_soak::Scenario::parse("scene valley 16 43661\nstep 60\ngrow 30\nstep 5\nrot 31536000\nstep 4\nput hi27 lo2 2 1x1x1 air 15\nstep 140\n").unwrap();
-    let mut left = 0;
-    fv_soak::watch(&sc, |s, _| left = s.sim().levels.as_deref().map_or(0, |l| l.is_coarse.len() - l.coarse_bricks()));
-    // (The dug cell's own brick and those round it.)
-    assert!(left <= 27, "{left} bricks are still in fine detail seven seconds after one cell was dug, with nothing burning");
+    let sc = fv_soak::Scenario::parse("scene valley 16 43661\nstep 60\ngrow 30\nstep 5\nrot 31536000\nstep 4\nput hi27 lo2 2 1x1x1 air 15\nstep 300\n").unwrap();
+    let (mut n, mut worst) = (0, (0, 0));
+    fv_soak::watch(&sc, |s, _| {
+        n += 1;
+        let left = s.sim().levels.as_deref().map_or(0, |l| l.is_coarse.len() - l.coarse_bricks());
+        // From four seconds after the dig, at step 69 (the dug cell's own brick and those round it).
+        if n >= 69 + 80 && left > worst.0 { worst = (left, n) }
+    });
+    assert!(worst.0 <= 27, "{} bricks are in fine detail at step {} of the scene, from four seconds after one cell was dug, with nothing burning", worst.0, worst.1);
 }
 
 /// Bug 30 with no room or burrow (host p8 seed 6320281): three cells of leaves

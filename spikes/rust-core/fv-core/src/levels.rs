@@ -1477,9 +1477,56 @@ impl Levels {
         if self.p.sparse {
             // The sparse pool: bonded cells only as rigid ground; no decay
             // (a coarse brick's kept solids don't change).
-            return cells.iter().all(|c| !c.lit && c.flame.0 == 0 && c.nuclear.0 == 0) && self.rigid_ground(w, s);
+            return cells.iter().all(|c| !c.lit && c.flame.0 == 0 && c.nuclear.0 == 0) && (self.rigid_ground(w, s) || self.stands_coarse_above(w, self.gkey(b)));
         }
         cells.iter().all(|c| c.bonds == 0 && !c.lit && c.flame.0 == 0)
+    }
+
+    /// Whether box brick `k` of a generated world stands as it was generated:
+    /// it, and each resident brick under it to the bottom of the world, has
+    /// every cell shaped as generated (the same matter, solids and bonds as
+    /// the generator made it: heat and water may differ), or loose (without
+    /// a bond of its own now, and as generated: a dug trunk's cell had one),
+    /// or bonded ground on bonded ground to the floor (whatever is on it). A
+    /// brick under it held coarse stands already. Such a brick stands as a
+    /// brick never loaded does (`fallen_ground`): a tree that a dig loaded
+    /// but didn't reach, once found standing, can go coarse again on ground
+    /// that rotted (bug 69). A brick held up from the side only (a branch
+    /// off a trunk) is judged by its own column, as `fallen_ground` judges
+    /// one never loaded: a change to what holds it loads it first.
+    pub fn stands_as_generated(&self, w: &World, k: [i32; 3]) -> bool {
+        let Some(g) = w.gen.as_deref() else { return false };
+        let fits = |kz: [i32; 3]| {
+            let gb = g.gen.brick(g.gkey(kz));
+            let same = |c: &Cell, e: &Cell| c.substance == e.substance && c.solid == e.solid && c.bonds == e.bonds;
+            // Loose before and after (no bond of its own either time).
+            let loose = |c: &Cell, e: &Cell| c.bonds == 0 && e.bonds == 0;
+            let Some(s) = w.index.slot(kz) else {
+                // Held coarse: under `k`, it stands already; `k` itself by its
+                // kept solids (its ground's support is the column's).
+                if kz != k { return true }
+                let kept = g.kept(kz);
+                return (0..BRICK_CELLS).all(|l| { let (c, e) = (kept.cell(l), gb.cell(l)); same(c, e) || loose(c, e) || is_ground(c) });
+            };
+            let (ox, oy, oz) = w.brick_origin(s);
+            (0..BRICK_CELLS).all(|l| {
+                let (c, e) = (&w.cells[s * BRICK_CELLS + l], gb.cell(l));
+                if same(c, e) || loose(c, e) { return true }
+                let (lx, ly, lz) = World::local_xyz(l);
+                let (x, y, z) = (ox + lx, oy + ly, oz + lz);
+                is_ground(c) && has_bond(w, x, y, z) && if lz == 0 { self.floor_below(w, x, y, z, None) } else { bonded_ground_below(w, x, y, z) }
+            })
+        };
+        (0..=k[2]).rev().all(|z| fits([k[0], k[1], z]))
+    }
+
+    /// `stands_as_generated`, for a brick with a coarse brick above it (or
+    /// the top of the world): a column so shaped goes coarse from the top
+    /// down. From the bottom up, the fine air over it was left floating
+    /// between coarse bricks, and the flow there piled it up (in soak scene
+    /// s72 fine open air reached twice its background in one tick).
+    pub fn stands_coarse_above(&self, w: &World, k: [i32; 3]) -> bool {
+        self.is_coarse_key([k[0], k[1], k[2] + 1]) && self.stands_as_generated(w, k)
     }
 
     /// Whether resident brick `s`'s bonded cells are all rigid ground,
@@ -1518,7 +1565,7 @@ impl Levels {
                 let k = [(x / B) as i32, (y / B) as i32, (z / B) as i32];
                 // A generated world's ground, as generated, stands to the
                 // bottom of the world (the terrain is a height field).
-                if w.gen.as_ref().is_some_and(|g| w.index.slot(k).is_none() && !g.edited(k)) { return true }
+                if w.gen.as_ref().is_some_and(|g| w.index.slot(k).is_none() && g.kept_shaped_as_generated(k)) { return true }
                 if let (Some(v), Some(g)) = (valid, self.slot_of(k)) {
                     if self.is_coarse[g] && v[g] == 1 { return true }
                 }
@@ -1546,7 +1593,8 @@ impl Levels {
             let mut ok = true;
             // A generated world's brick under a brick, both as generated:
             // whatever stands on its top is as generated (a tree on the ground).
-            let as_generated = |k: [i32; 3]| w.gen.as_ref().is_some_and(|g| w.index.slot(k).is_none() && !g.edited(k));
+            // (Shaped as generated: its heat and water may have changed.)
+            let as_generated = |k: [i32; 3]| w.gen.as_ref().is_some_and(|g| w.index.slot(k).is_none() && g.kept_shaped_as_generated(k));
             let top_generated = as_generated(k) && as_generated([k[0], k[1], k[2] + 1]);
             // ...and one standing on a brick as generated stands as it was
             // generated (a tree's trunk on its trunk, its crown on the trunk).
@@ -1562,6 +1610,11 @@ impl Levels {
                 if is_ground(top) && !top_generated && !loose_above(w, x, y, oz + B - 1) { ok = false; break }
             }
             if !bonded && ok { continue }
+            // One that stands as generated under a coarse brick
+            // (`stands_coarse_above`: a tree whose heat or water changed, on
+            // ground that stands) stands, unless the brick under it was just
+            // found fallen: what lets it go coarse keeps it so.
+            if !ok && !fell.contains(&below) && self.stands_coarse_above(w, k) { ok = true }
             valid[g] = if ok { 1 } else { 2 };
             if !ok { out.push(g); fell.insert(k); }
         }
@@ -3245,7 +3298,8 @@ impl Levels {
                 let s = w.index.slot(self.gkey(b)).expect("a refined brick is resident");
                 let cells = &w.cells[s * BRICK_CELLS..(s + 1) * BRICK_CELLS];
                 let (mut tmin, mut tmax, mut smin, mut smax) = (i64::MAX, i64::MIN, i64::MAX, i64::MIN);
-                let rigid = self.p.sparse && self.rigid_ground(w, s);
+                // (As `may_coarsen`: rigid ground, or standing as generated under coarse.)
+                let rigid = self.p.sparse && cells.iter().any(|c| c.bonds != 0) && (self.rigid_ground(w, s) || self.stands_coarse_above(w, self.gkey(b)));
                 for c in cells.iter() {
                     if c.bonds != 0 && !rigid { pinned[b] = true }
                     let room = c.gas_volume_ml(subs);

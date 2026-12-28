@@ -549,6 +549,21 @@ impl GenSource {
     /// Whether box brick `k` has an edit.
     pub fn edited(&self, k: [i32; 3]) -> bool { self.edits.has(self.gkey(k)) }
 
+    /// Whether `cells`, box brick `k`'s (its 10 cm cells, or its kept
+    /// solids), are shaped as generated: every cell of the same matter,
+    /// with the same solids and bonds, as the generator made it. Heat and
+    /// water may differ: they don't change what stands (bug 69).
+    pub fn shaped_as_generated(&self, k: [i32; 3], cells: &BrickRef) -> bool {
+        let g = self.gen.brick(self.gkey(k));
+        (0..BRICK_CELLS).all(|l| { let (a, b) = (cells.cell(l), g.cell(l)); a.substance == b.substance && a.solid == b.solid && a.bonds == b.bonds })
+    }
+
+    /// Whether box brick `k`, which holds no 10 cm cells, is shaped as
+    /// generated: no edit, or edits of heat and water only.
+    pub fn kept_shaped_as_generated(&self, k: [i32; 3]) -> bool {
+        !self.edited(k) || self.shaped_as_generated(k, &BrickRef::Kept(self.kept(k)))
+    }
+
     /// Records box brick `k`'s cells as its kept solids (leaving the pool):
     /// only the cells whose kept solid differs from the generated one.
     pub fn record(&mut self, k: [i32; 3], cells: &[Cell]) {
