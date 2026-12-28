@@ -1993,3 +1993,34 @@ fn a_generated_world_without_levels_steps() {
 fn a_valley_saved_with_bricks_waiting_to_be_refined_plays_on_the_same() {
     play("scene valley 12 892862\nrot 3600\nstep 1\nstep 2\ngrow 1\nstep 1\nstep 3\nstep 1\nbody hi1 hi1\nstep 3\nstep 5\nwind -24 1666\nheat lo13 hi33 2 250 200\nstep 1\nstep 2\nstep 3\ngrow 91\nstep 2\nstep 5\nput lo1 hi0 -2 3x4x3 solid:10 5\nput hi18 lo30 1 1x3x1 solid:1 300\nstep 1\nbody lo1 hi4\nstep 5\nrot 7862400\ngrow 91\nstep 1\nheat hi1 lo23 -1 500 60\nheat lo12 lo4 2 250 5\nstep 3\nplant lo23 lo0 birch\nstep 4\nstep 20\nstep 3\nwind 401 -2692\nstep 2\ngrow 30\nstep 4\nrot 3600\nstep 2\nplant hi0 lo18 oak\ngrow 7\n");
 }
+
+/// Bug 108 (host aggrnull seed 7701240): a 900 °C stone rolls into the river. As
+/// it goes into the grid its pores take 10 g of the water there, which is given
+/// the stone's heat after that tick's boiling: liquid water at 881 °C for a tick.
+#[test]
+fn a_hot_stone_landing_in_water_holds_none_liquid() {
+    play("scene valley 16 1009113\nheat lo12 hi32 -1 400 60\nstep 12\nput hi14 lo0 2 1x1x1 solid:1 900\nstep 22\n");
+}
+
+/// Bug 109 (found while tracing 108): a stone that falls among grass sleeps there,
+/// and a sleeping piece trades heat only with a cell without anything solid
+/// (`exchange` in bodies.rs). So at 900 °C it neither cools nor scorches the
+/// grass. On bare soil it is squared up into the grid, and still air and the
+/// ground take 10 °C off it in a minute.
+#[test]
+fn a_hot_stone_fallen_in_grass_cools() {
+    let cooled = |cut: &str| {
+        let sc = fv_soak::Scenario::parse(&format!("scene ground 8 8 8 1\n{cut}put lo4 lo4 3 1x1x1 solid:1 900\nstep 1200\n")).unwrap();
+        let mut seen = vec![];
+        fv_soak::watch(&sc, |s, _| {
+            let sim = s.sim();
+            let cells = sim.world.cells.iter().chain(sim.bodies.pieces.iter().flat_map(|p| p.cells.iter().map(|(_, c)| c)));
+            seen.push(cells.filter(|c| c.substance == fv_core::substance::STONE).map(|c| c.solid_temperature(&sim.world.subs).celsius_f64()).fold(f64::MIN, f64::max));
+        });
+        seen[0] - seen[seen.len() - 1]
+    };
+    let bare = cooled("put lo1 lo1 0 6x6x1 air 15\n");
+    assert!(bare > 5.0, "on bare soil it cools by {bare:.1} °C in a minute");
+    let grass = cooled("");
+    assert!(grass > 5.0, "in grass it cools by {grass:.1} °C in a minute, on bare soil by {bare:.1}");
+}
