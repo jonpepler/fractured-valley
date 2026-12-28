@@ -26,9 +26,9 @@ this folder out.
 
 ## parry3d 0.31.1 (Apache-2.0, github.com/dimforge/parry)
 
-Two files: `src/query/contact_manifolds/contact_manifolds_voxels_composite_shape.rs`,
-the change below; and `src/query/contact_manifolds/mod.rs`, which re-exports its
-counter. Each says it is modified. The published crate has no licence file:
+Three files: `src/query/contact_manifolds/contact_manifolds_voxels_composite_shape.rs`,
+the change below; `src/query/contact_manifolds/mod.rs`, which re-exports its
+counter; and `src/utils/fx_hasher.rs` (last section). Each says it is modified. The published crate has no licence file:
 `LICENSE-APACHE` here is the Apache 2.0 text it is published under.
 
 The first file works out the contacts between the ground (one voxels shape) and
@@ -51,6 +51,15 @@ How near is near comes from the pieces' own parts: the widest part's box
 diagonal, measured on each call (`part_reach`). So the bound holds whatever the
 parts are; bigger parts only make it look at more of them. (A piece's cells
 are all one size, so for us it is a cell's.)
+
+`src/utils/fx_hasher.rs`, 27 December 2026: `FxHasher32::finish`, on 64-bit (native) builds, spreads the
+32-bit hash over all 64 bits. With `enhanced-determinism` (as fv-core builds
+Rapier), every map in parry and Rapier is an `IndexMap` or `IndexSet` with this
+hasher, and its table tags each slot with the hash's top 7 bits. Zero-extended,
+every tag was 0, so each lookup compared the key of every full slot it probed.
+The maps keep insertion order and nothing reads a hash value, so no result
+changes. In seed 377889's falling pieces, the voxel–part contacts take 14 %
+less time.
 
 To drop it: a parry release that does no more work than this, then take the
 entries and this folder out.

@@ -1,3 +1,5 @@
+// Modified for Fractured Valley, 27 December 2026: `finish` spreads the hash over
+// 64 bits (spikes/vendor/README.md).
 //! FxHasher taken from rustc_hash, except that it does not depend on the pointer size.
 
 const K: u32 = 0x9e3779b9;
@@ -74,6 +76,20 @@ impl core::hash::Hasher for FxHasher32 {
     }
 
     #[inline]
+    #[cfg(target_pointer_width = "64")]
+    fn finish(&self) -> u64 {
+        // Spread the 32-bit hash over all 64 bits. The table (hashbrown, under indexmap) tags each slot with the
+        // hash's top 7 bits; zero-extended, every tag was 0, so each lookup
+        // compared the key of every full slot it probed. Odd multiplier: the
+        // low 32 bits stay a bijection of the hash. Maps here are IndexMap and
+        // IndexSet, kept in insertion order, so no result depends on it.
+        // Native builds only: on 32-bit targets (the browser's wasm32) the
+        // table takes its tags from the low 32 bits, as it always did.
+        (self.hash as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15)
+    }
+
+    #[inline]
+    #[cfg(not(target_pointer_width = "64"))]
     fn finish(&self) -> u64 {
         self.hash as u64
     }
