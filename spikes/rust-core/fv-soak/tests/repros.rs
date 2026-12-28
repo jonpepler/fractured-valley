@@ -2020,3 +2020,13 @@ fn warm_moss_and_grass_do_not_set_themselves_alight() {
 fn warm_grass_on_a_lake_bed_is_not_alight() {
     play("scene valley 8 136124\nput hi0 lo0 3 2x3x3 solid:3 90\nheat lo0 hi0 -1 400 60\n");
 }
+
+/// Bug 47, still there (host p6 seed 6105341): ordinary blocks at 15 to 30 °C in a
+/// valley with a wind and no fire. The tick the ground round one turns fine, the 9 mg of air in
+/// its stone's pores is at 4,077 °C. The fix for bug 69 only moved the first
+/// scene (`stone_air_stays_cool_when_its_ground_turns_fine`) past the fault;
+/// this one is the same, to the degree, before and after it.
+#[test]
+fn stone_air_stays_cool_when_its_ground_turns_fine_in_a_wind() {
+    play("scene valley 8 483895\nput lo56 lo48 0 1x3x3 solid:1 15\nstep 10\nput lo10 lo68 0 3x1x2 solid:1 15\nstep 8\nput lo59 lo57 0 1x1x4 solid:5 15\nput lo25 lo10 0 3x6x1 solid:1 15\nstep 10\nput lo30 lo50 0 5x5x1 solid:6 15\nstep 8\nput lo15 lo5 0 4x4x1 solid:2 30\nstep 3\nput lo45 lo36 0 6x1x5 solid:5 15\nstep 20\nwind 377 -732\nstep 80\nwind 2879 2654\nstep 78\n");
+}
