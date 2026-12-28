@@ -587,7 +587,10 @@ impl CoarseFlow {
     fn derive(&mut self, open: &[bool], area: &[[i64; 6]]) {
         let [cx, cy, cz] = self.n;
         let len = self.slots.len();
-        if self.exposure.key.0 == open && self.exposure.key.1 == area && self.exposure.dist.len() == len { return }
+        // (Over the same slots: a coarse step's end lets bricks go and sorts
+        // new ones in, and the same openness could then fall on others: bug 107.)
+        if self.exposure.key.0 == open && self.exposure.key.1 == area && self.exposure.dist.len() == len
+            && self.exposure.key_slots.as_ref().is_some_and(|s| std::sync::Arc::ptr_eq(s, &self.slots) || **s == *self.slots) { return }
         let xyz: Vec<[usize; 3]> = self.slots.keys.iter().map(|k| k.map(|v| v as usize)).collect();
         let src: Vec<bool> = (0..len).map(|i| {
             let [x, y, z] = xyz[i];
@@ -5706,6 +5709,65 @@ impl Levels {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Bug 107: the coarse flow's wind exposure (its distances, shut box
+    /// sides and coarse correction) is worked out again only when the
+    /// blocks' openness and open areas change, as compared slot by slot. At
+    /// a coarse step's end `compact` lets go of level bricks and sorts in new
+    /// ones, so the slots move; where the openness and open areas then
+    /// happened to line up with the key slot by slot (built by hand here:
+    /// the next step's are the key's), the next step kept the exposure
+    /// worked out for the bricks there before. A save made just after the
+    /// move works it out afresh over the bricks as they are, so a load
+    /// played on differently.
+    #[test]
+    fn bug_107_slots_moved_at_a_steps_end_work_the_wind_exposure_out_afresh() {
+        use crate::gen::{Edits, Generator, Params as GenParams};
+        let g = Generator::new(7, GenParams { lake_tile: 1_024, tile_margin: 256, ..GenParams::default() });
+        // Ground refined beside the river, as `checkpoint_fuzz.rs`'s valley.
+        let f = (0..400i64).map(|d| { let (x, y) = (g.params().valley_x + 30 + d, 160); [x, y, g.height(x, y) + 1] }).find(|&[x, y, z]| {
+            let k = [x.div_euclid(8) as i32, y.div_euclid(8) as i32, z.div_euclid(8) as i32];
+            g.brick(k).cell(((z.rem_euclid(8) * 8 + y.rem_euclid(8)) * 8 + x.rem_euclid(8)) as usize).substance == crate::substance::GRASS
+        }).expect("grass beside the river");
+        let n = 10;
+        let (x0, y0) = ((f[0] / 8) as i32 - n / 2, (f[1] / 8) as i32 - n / 2);
+        let (mut lo, mut hi) = (i32::MAX, i32::MIN);
+        for by in y0..y0 + n { for bx in x0..x0 + n { let (a, b) = g.column_span(bx, by); lo = lo.min(a); hi = hi.max(b) } }
+        let w = g.pool(Edits::new(), [x0, y0, lo], [n as usize, n as usize, (hi - lo + 3) as usize], (g.params().floor_z / 8) as i32);
+        let mut sim = crate::sim::Sim::new(w, crate::rad::Sky::afternoon());
+        sim.enable_levels_gen(Params::default(), &[[(f[0] / 8) as i32 - x0, (f[1] / 8) as i32 - y0, (f[2] / 8) as i32 - lo]]);
+        // A coarse step's end, the key worked out over the level bricks as
+        // they are (most of the box let go by now).
+        let boundary = |sim: &mut crate::sim::Sim| loop { sim.step(); if sim.levels.as_ref().unwrap().sub == 0 { break } };
+        loop { boundary(&mut sim); let lv = sim.levels.as_ref().unwrap(); if lv.steps >= 4 && lv.flow.exposure.key.0.len() == lv.slots.len() { break } }
+        let lv = sim.levels.as_mut().unwrap();
+        let key = lv.flow.exposure.key.clone();
+        let len = lv.slots.len();
+        // The last level brick let go and the lowest not covered sorted in:
+        // as many bricks, all but the first and last moved one slot on.
+        let nb = lv.nb.map(|v| v as i32);
+        let b = (0..nb[2]).flat_map(|z| (0..nb[1]).flat_map(move |y| (0..nb[0]).map(move |x| [x, y, z])))
+            .find(|&q| lv.slots.get(q).is_none() && sim.world.index.slot(q).is_none()).expect("a brick not covered");
+        lv.track_all(&sim.world, &[b]);
+        let keep: Vec<bool> = (0..lv.slots.len()).map(|i| i != len - 1).collect();
+        lv.compact(&keep);
+        assert_eq!(lv.slots.len(), len, "as many level bricks");
+        assert_ne!(lv.slots.keys[..], lv.flow.exposure.key_slots.as_ref().unwrap().keys[..], "the slots moved");
+        let saved = crate::checkpoint::export(&sim);
+        // The next step's openness and open areas line up with the key, slot by slot.
+        let lv = sim.levels.as_mut().unwrap();
+        lv.flow.derive(&key.0, &key.1);
+        let mut fresh = CoarseFlow { n: lv.flow.n, vel: Vec::new(), pressure: Vec::new(), wind: lv.flow.wind, slots: lv.flow.slots.clone(), exposure: CoarseExposure::default() };
+        fresh.derive(&key.0, &key.1);
+        let same = |x: &CoarseExposure, f: &CoarseExposure| x.dist == f.dist && x.shut == f.shut && format!("{:?}", x.agg) == format!("{:?}", f.agg);
+        assert!(same(&lv.flow.exposure, &fresh.exposure), "the wind exposure worked out over the slots as they are, not as they were");
+        // A load of the save made just after the move has the same.
+        let mut j = crate::checkpoint::import(&saved);
+        let jl = j.levels.as_mut().unwrap();
+        assert_eq!(jl.slots.keys, lv.slots.keys, "the load's level bricks");
+        jl.flow.derive(&key.0, &key.1);
+        assert!(same(&lv.flow.exposure, &jl.flow.exposure), "the running world's wind exposure as a load's");
+    }
 
     /// The bound on a coarse cell's drag read from a save
     /// (`geo_out_of_bounds`: the most porous substance's whole-volume bed
