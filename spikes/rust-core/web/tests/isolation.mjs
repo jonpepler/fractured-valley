@@ -53,7 +53,7 @@ const storyOf = async page => {
   page.on('console', m => { if (/^isolation.mjs: found|Service Worker/.test(m.text())) story.push(m.text().replace('isolation.mjs: ', '')) })
   await page.addInitScript(() => {
     const type = performance.getEntriesByType('navigation')[0]?.type
-    console.log(`isolation.mjs: found ${type}, ${navigator.serviceWorker?.controller ? 'in the worker\'s hands' : 'no worker'}, count ${history.state?.coiAgain ?? 'none'}, ${Math.round(performance.timeOrigin % 1e6)} ms`)
+    console.log(`isolation.mjs: found ${type} (${performance.navigation?.type}), ${navigator.serviceWorker?.controller ? 'in the worker\'s hands' : 'no worker'}, count ${history.state?.coiAgain ?? 'none'}, ${Math.round(performance.timeOrigin % 1e6)} ms`)
   })
   return story
 }

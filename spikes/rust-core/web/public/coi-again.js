@@ -42,7 +42,9 @@
     reload(0)
   }
   // A new visit in this tab, not a reload: a fresh count.
-  const type = quiet(() => performance.getEntriesByType('navigation')[0].type)
+  // (WebKit hasn't filled the entry in yet when this runs; the older
+  // `performance.navigation` knows by then: 0 a visit, 1 a reload.)
+  const type = quiet(() => performance.getEntriesByType('navigation')[0].type) ?? ['navigate', 'reload'][quiet(() => performance.navigation.type)]
   const visit = type === 'navigate', reloaded = type === 'reload'
   if (window.crossOriginIsolated && inEntry() > 0) count(0)
   if (window.crossOriginIsolated || visit) quiet(() => sessionStorage.removeItem(KEY))
