@@ -1935,3 +1935,13 @@ fn a_leaf_at_the_foot_of_a_burning_young_tree_finds_room() {
     assert!(slept > 0, "no leaf fell asleep: the scene no longer tests this");
     assert_eq!(failed, 0, "a hot sleeping leaf found no room to burn");
 }
+
+/// Bug 93 again (host p4 seed 7104251): two cells of kindling dropped on an
+/// oak seedling in the corner of the box, its leaves and the grass alight. A
+/// block is never put where a living stem stands, nor is the stem pushed
+/// aside as grass is, so the kindling finds no place in the grid and can't burn. Wood does the
+/// same; away from the corner there is room.
+#[test]
+fn kindling_dropped_on_a_burning_seedling_finds_room() {
+    play("scene campfire 16 16 1012363\nplant lo22 lo0 oak\nheat hi0 lo1 0 400 1\nput lo28 lo0 2 2x2x1 solid:10 5\nstep 25\n");
+}
