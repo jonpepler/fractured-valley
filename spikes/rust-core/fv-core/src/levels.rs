@@ -1576,7 +1576,7 @@ impl Levels {
             let gb = g.gen.brick(g.gkey(kz));
             let same = |c: &Cell, e: &Cell| c.substance == e.substance && c.solid == e.solid && c.bonds == e.bonds;
             // Loose before and after (no bond of its own either time).
-            let loose = |c: &Cell, e: &Cell| c.bonds == 0 && e.bonds == 0;
+            let loose = |c: &Cell, e: &Cell| c.bonds == 0 && c.substance == e.substance && c.solid == e.solid;
             let Some(s) = w.index.slot(kz) else {
                 // Held coarse: under `k`, it stands already; `k` itself by its
                 // kept solids (its ground's support is the column's).
