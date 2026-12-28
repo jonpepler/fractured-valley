@@ -9,7 +9,7 @@ use fv_body::body::*;
 use fv_body::climb::{self, Climbing, Grip, Hold, Phase};
 use fv_body::eat::{Eating, Taking};
 use fv_body::joint::{Joint, Role, Stage};
-use fv_body::save::{decode, encode, put, take};
+use fv_body::save::{decode, encode, encode_as, put, sound, take, MAGIC, OLDEST};
 use fv_body::units::*;
 use fv_body::*;
 use fv_core::cell::Cell;
@@ -108,6 +108,7 @@ fn drive(tick: u64, sim: &mut Sim, b: &mut Bodies, last: &[(u64, Outcome)]) {
 fn check(sim: &Sim, bodies: &Bodies, tick: u64, who: &str) {
     assert_eq!((sim.energy_gap(), sim.mass_gap()), (0, 0), "{who}: world books at tick {tick}");
     assert!(sim.first_impossible().is_none(), "{who}: impossible at tick {tick}");
+    for b in &bodies.list { sound(b).unwrap() }
     for b in &bodies.list { assert_eq!(b.gap(), (0, 0), "{who}: body {} books at tick {tick}", b.id) }
 }
 
@@ -513,6 +514,157 @@ fn bodies_travel_in_the_worlds_checkpoint() {
             copies.push((t, w, b, last.clone()));
         }
     }
+}
+
+/// Worlds with people in them saved by the builds of 24 December 2026, 07:48 UTC (d6507e3, the
+/// oldest that loads) and 25 December, 14:12 UTC (c9a4f84, the last before today's layout), 40
+/// ticks in, a man and a fox walking and a woman sitting down. They open, and run on as they were: the books
+/// exact, the walkers there, the sitter still down. (10 cm cells: they are records.)
+#[cfg(not(feature = "cell-5cm"))]
+#[test]
+fn old_saves_with_people_open_and_run_on() {
+    for (from, file) in [('F', &include_bytes!("saves/people-F.save.gz")[..]), ('S', &include_bytes!("saves/people-S.save.gz")[..])] {
+        let mut bytes = Vec::new();
+        std::io::Read::read_to_end(&mut flate2::read::GzDecoder::new(file), &mut bytes).unwrap();
+        // (As the page opens a file of one's own; from another player an old one is refused.)
+        let mut sim = fv_core::checkpoint::try_import_local(&bytes).unwrap();
+        assert_eq!(&sim.ext[&fv_core::ext_tags::BODIES][..4], format!("FVB{from}").as_bytes());
+        let mut b = take(&mut sim).unwrap().expect("people");
+        assert_eq!(b.list.iter().map(|b| b.id).collect::<Vec<_>>(), [1, 2, 3]);
+        assert!(b.list.iter().all(|b| b.wounds == Default::default() && b.thirst == 0 && b.stumbles == 0 && b.faint == wounds::Faint::No), "in good health");
+        assert!(matches!(b.list[0].mode, Mode::Walk { .. }) && matches!(b.list[2].mode, Mode::Walk { .. }));
+        let mut said = Vec::new();
+        for t in 0..600 {
+            check(&sim, &b, t, "an old save");
+            b.write_loads(&mut sim.world);
+            sim.step();
+            said.extend(b.step(&mut sim));
+        }
+        eprintln!("{from}: {said:?}");
+        assert_eq!(said.iter().filter(|o| o.1 == Outcome::Arrived).map(|o| o.0).collect::<std::collections::BTreeSet<_>>(), [1, 3].into());
+        assert!(matches!(&b.list[1].mode, Mode::Rest(r) if r.settled() && r.posture == fv_body::wild::Posture::Sit), "{:?}", b.list[1].mode);
+        // Saved again, it is of today's kind.
+        put(&mut sim, &b);
+        assert_eq!(&sim.ext[&fv_core::ext_tags::BODIES][..4], MAGIC);
+    }
+}
+
+/// Every version between: what it had comes back, and the rest is what a healthy body has.
+#[test]
+fn every_older_layout_reads_back() {
+    let mut sim = Sim::new(scene(), Sky::NIGHT);
+    let mut bs = bodies();
+    let mut last = Vec::new();
+    for t in 0..60u64 { sim.step(); drive(t, &mut sim, &mut bs, &last); last = bs.step(&mut sim) }
+    // (One with something of everything that came later.)
+    let b = &mut bs.list[0];
+    (b.thirst, b.bladder, b.urea, b.urea_owed, b.bleeds, b.unbled) = (1, 2, 3, 4, 5, 6);
+    b.wounds.add_break(fv_wounds::Cause::Fall, fv_wounds::Bone::Tibia, false, 7, 500, 65_000);
+    (b.faint, b.rise, b.turn, b.light, b.stumbles) = (wounds::Faint::Down, Rise::Asked, 8, 9, 1);
+    (b.next, b.toward, b.seen) = (Some(Act::Stand), Some([10, 11]), sight::Seen { sum: 12, ticks: 1, last: 13 });
+    (b.gait.went, b.gait.duty_was) = ([14; 4], 15);
+    for v in OLDEST..=MAGIC[3] {
+        let old = encode_as(&bs, v);
+        assert_eq!(old[3], v);
+        let back = decode(&old).unwrap();
+        // (Written the same again: nothing it held was lost.)
+        assert_eq!(encode_as(&back, v), old, "version {}", v as char);
+        for b in &back.list { sound(b).unwrap() }
+        // What it hadn't got is a healthy body's, one not told or turning to do anything.
+        let new = Body::new(1, Build::PERSON, 70 * KG, [0, 0, 0], STORE);
+        for (b, was) in back.list.iter().zip(&bs.list) {
+            let had = |from: u8| v >= from;
+            assert_eq!(b.thirst, if had(b'G') { was.thirst } else { 0 });
+            assert_eq!((b.bladder, b.urea, b.urea_owed), if had(b'J') { (was.bladder, was.urea, was.urea_owed) } else { (0, 0, 0) });
+            assert_eq!((&b.wounds, b.bleeds, b.unbled, b.faint), if had(b'L') { (&was.wounds, was.bleeds, was.unbled, was.faint) } else { (&new.wounds, 0, 0, wounds::Faint::No) });
+            assert_eq!((b.gait.went, b.gait.duty_was), if had(b'M') { (was.gait.went, was.gait.duty_was) } else { ([was.gait.step; 4], was.gait.duty) });
+            assert_eq!(b.rise, if had(b'N') { was.rise } else { new.rise });
+            assert_eq!(b.turn, if had(b'O') { was.turn } else { 0 });
+            assert_eq!(&b.next, if had(b'Q') { &was.next } else { &None });
+            assert_eq!(b.light, if had(b'R') { was.light } else { new.light });
+            assert_eq!(b.toward, if had(b'S') { was.toward } else { None });
+            assert_eq!((b.seen, b.stumbles), if had(b'T') { (was.seen, was.stumbles) } else { (new.seen, 0) });
+        }
+        for n in [0, 5, old.len() / 2, old.len() - 1] { assert!(decode(&old[..n]).is_err(), "version {} cut at {n}", v as char) }
+        let mut more = old.clone();
+        more.push(0);
+        assert!(decode(&more).unwrap_err().contains("trailing"));
+    }
+    assert!(decode(b"FVBE\0\0\0\0").unwrap_err().contains("unknown version"));
+}
+
+/// Numbers no body could have are refused when a world is loaded: lengths of time, counts,
+/// divisors, less than nothing of something.
+#[test]
+fn a_body_that_could_not_be_is_refused() {
+    let mut sim = Sim::new(scene(), Sky::NIGHT);
+    let deer = || Body::new(1, Build::DEER, 25 * KG, [DM, DM, DM], STORE);
+    let man = || Body::new(1, Build::MAN, Build::MAN.mass, [DM, DM, DM], STORE);
+    let quad = |f: fn(&mut Quad)| { let mut b = deer(); if let Plan::Quadruped(q) = &mut b.build.plan { f(q) } b };
+    let down = |at: [i64; 3], was: [i64; 3], t: u32| Mode::Collapse(fv_body::collapse::Collapse { t, still: t, at: [at; fv_body::collapse::JOINTS], was: [was; fv_body::collapse::JOINTS], from: [was; fv_body::collapse::JOINTS] });
+    let bad: Vec<(&str, Body)> = vec![
+        ("a leg", Body { build: Build { leg: 0, ..Build::MAN }, ..man() }),
+        ("a build's mass", Body { build: Build { mass: 0, ..Build::MAN }, ..man() }),
+        ("a count of gaits", quad(|q| q.ladder.n = 0)),
+        ("a count of gaits", quad(|q| q.ladder.n = 200)),
+        ("a duty", quad(|q| q.ladder.rungs[0].duty = [0, 0])),
+        ("a time to lie", Body { mode: Mode::Lie { ticks: u32::MAX }, ..man() }),
+        ("a pace", Body { mode: Mode::Walk { goal: [0, 0], speed: i64::MAX }, ..man() }),
+        ("a place", Body { pos: [i64::MAX, 0, 0], ..man() }),
+        ("a stomach", Body { stomach_mass: -1, ..man() }),
+        ("a place in a stride", { let mut b = deer(); b.gait.cycle = i64::MIN; b }),
+        ("a person's leg", Body { build: Build { leg: 200_000, ..Build::MAN }, ..man() }),
+        ("harm", Body { harm: u32::MAX, ..man() }),
+        ("an id", Body { id: u64::MAX, ..man() }),
+        ("holds on to itself", Body { mode: Mode::Joint(Joint { partner: 1, anchor: [0; 3], from: [0; 3], goal: None, rise: 0, speed: 0, ..joint() }), ..man() }),
+        ("a joint's speed", Body { mode: down([DM + 20_000_000, DM, DM], [DM; 3], 0), ..man() }),
+        ("a joint's way", Body { mode: down([DM + 900_000_000, DM, DM], [DM + 900_000_000, DM, DM], 0), ..man() }),
+        ("outside the world", Body { pos: [-20 * DM, DM, DM], ..man() }),
+    ];
+    // Someone who has lain where they fell for five days is let in.
+    let mut one = Bodies::default();
+    one.add(Body { mode: down([DM; 3], [DM; 3], 5 * 24 * 72_000), ..man() });
+    put(&mut sim, &one);
+    assert!(take(&mut sim).unwrap().is_some());
+    // Two of the same id; blood spilt past the world's edge.
+    let mut two = Bodies::default();
+    two.list = vec![man(), man()];
+    put(&mut sim, &two);
+    assert!(take(&mut sim).unwrap_err().contains("two bodies with the id"));
+    let mut spilt = Bodies::default();
+    spilt.bloodied = vec![fv_body::bleed::Soaked { at: [0, 1 << 40, 0], volatile: 1, mass: 1 }];
+    put(&mut sim, &spilt);
+    assert!(take(&mut sim).unwrap_err().contains("outside the world"));
+    for (what, b) in bad {
+        assert!(sound(&deer()).is_ok() && sound(&man()).is_ok());
+        let mut one = Bodies::default();
+        one.add(b);
+        put(&mut sim, &one);
+        let e = take(&mut sim).unwrap_err();
+        // (A count of gaits is refused as it is read.)
+        assert!(e.contains(what) || what == "a count of gaits", "{what}: {e}");
+    }
+}
+
+/// A climber whose hold is on the world's own floor (as one is who starts from it), or, in a
+/// damaged save, anywhere outside: the world runs on.
+#[test]
+fn a_hold_outside_the_world_is_not_looked_up_in_it() {
+    let far = |cell: [i64; 3], face: u8| Hold { cell, face, at: cell.map(|v| v * CELL), desc: climb::descriptor(&scene(), cell, face) };
+    for cell in [[3, 3, -1], [-5, 3, 2], [3, 1 << 20, 2]] { for face in 0..5u8 {
+        let mut sim = Sim::new(scene(), Sky::NIGHT);
+        let mut bs = Bodies::default();
+        let h = far(cell, face);
+        for phase in [Phase::Idle { wait: 0 }, Phase::Move { limb: 0, from: Some(h), to: h, t: 0, dur: [5, 5, 5], start: [0; 3], mid: [0; 2], z1: 0 },
+                      Phase::Search(climb::Search { order: [3, 2, 1, 0], at: climb::At { limb: 1, place: [0, 0], holds: Some(vec![h]) }, ways: vec![climb::Way { strain: 1, limb: 0, to: h, dur: [1, 2, 3], mid: [0; 2], z1: 0 }], ..Default::default() })] {
+            let mut b = Body::new(bs.list.len() as u64 + 1, Build::PERSON, 70 * KG, [3 * DM, 3 * DM, 4 * DM], STORE);
+            b.mode = Mode::Climb(Climbing { goal: [0, 0, 0], into: [1, 0], limbs: [Some(h); 4], phase, load: [0; 4], hand_force: [0; 2], rem_up: 0, rem_down: 0, best_z: 0, floor_z: 4 * DM, stuck: false, broken: vec![], tabu: vec![], felt: vec![], last: None, ..climbing() });
+            bs.add(b);
+        }
+        put(&mut sim, &bs);
+        let Ok(Some(mut bs)) = take(&mut sim) else { panic!("{cell:?} {face}: refused") };
+        for _ in 0..3 { bs.write_loads(&mut sim.world); sim.step(); bs.step(&mut sim); }
+    } }
 }
 
 /// Each field a body has changes the digest, those a person never uses too.

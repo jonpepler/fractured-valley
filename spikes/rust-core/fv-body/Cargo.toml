@@ -21,6 +21,7 @@ cell-5cm = ["fv-core/cell-5cm"]
 fv-core = { path = "../fv-core" }
 fv-render = { path = "../fv-render" }
 png = "0.17"
+flate2 = "1"
 # tests/die.rs: rot's flesh substance, and rot decaying a dead body.
 fv-rot = { path = "../fv-rot" }
 # src/lying.rs: the weather a dead body lies in.

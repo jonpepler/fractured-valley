@@ -72,6 +72,7 @@ fn until(sim: &mut Sim, bodies: &mut Bodies, n: u64, what: &str, want: impl Fn(&
         assert!(sim.first_impossible().is_none(), "{what}: impossible at tick {t}");
         assert_eq!(bodies.list[0].gap(), (0, 0), "{what}: body books at tick {t}");
         // Restored from a save, the same state.
+        save::sound(&bodies.list[0]).unwrap();
         if t % 16 == 0 { let s = save::encode(bodies); assert_eq!(save::encode(&save::decode(&s).unwrap()), s) }
         if o.iter().any(|x| want(&x.1)) { return }
     }

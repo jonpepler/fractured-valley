@@ -600,7 +600,8 @@ pub const HOLD_W_MM: i64 = if CELL_MM < 80 { CELL_MM } else { 80 };
 /// few twigs, half-burnt wood) has that much less, as in the structure
 /// check (`fv_core::structure::bond`).
 fn break_force(w: &World, h: &Hold) -> i64 {
-    if h.face == 4 || h.smooth() || h.depth() == 0 { return i64::MAX }
+    // (The world's own floor and sides don't break.)
+    if h.face == 4 || h.smooth() || h.depth() == 0 || !in_box(w, h.cell) { return i64::MAX }
     let c = w.get(h.cell[0] as usize, h.cell[1] as usize, h.cell[2] as usize);
     let class = class_of(c.substance);
     let sigma = w.subs[c.substance as usize].strength.tensile_kpa as i128;
@@ -621,6 +622,8 @@ pub fn film(w: &World, cell: [i64; 3], face: u8) -> u8 {
         let oc = w.get(outside[0] as usize, outside[1] as usize, outside[2] as usize);
         if oc.substance == NONE && oc.water.0 > 0 { return 255 }
     }
+    // (The world's own floor and sides are dry stone, as [`descriptor`] has it.)
+    if !in_box(w, cell) { return 0 }
     let c = w.get(cell[0] as usize, cell[1] as usize, cell[2] as usize);
     let typical = c.solid_mass().0 as i128 * w.subs[c.substance as usize].typical_moisture as i128 / 1000;
     let cap = c.water_capacity(&w.subs).0 as i128;
@@ -676,7 +679,7 @@ pub fn film_seen_q8(w: &World, body: u64, h: &Hold) -> i64 {
 }
 
 fn mu_film(w: &World, h: &Hold, foot: bool, f: i64) -> i64 {
-    let sub = w.get(h.cell[0] as usize, h.cell[1] as usize, h.cell[2] as usize).substance;
+    let sub = if in_box(w, h.cell) { w.get(h.cell[0] as usize, h.cell[1] as usize, h.cell[2] as usize).substance } else { STONE };
     let class = class_of(sub);
     let smooth = h.polished();
     // (hand dry, hand wet, foot dry, foot wet)

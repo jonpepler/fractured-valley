@@ -173,8 +173,10 @@ pub(crate) fn trips(b: &Body, w: &World, v: i64, here: [i64; 2], to: [i64; 2], z
     if b.build.plan != Plan::Biped || v <= FEELS || b.light >= needs(CELL) { return false }
     let cols = ground::columns(here, to);
     if cols.len() < 2 { return false }
+    // (The world's edge is no step.)
+    if cols.iter().any(|c| !ground::inside_xy(w, c[0], c[1])) { return false }
     // (Under the lowest cell is the world's floor, ground of its own kind.)
-    let of = |c: [i64; 2], z: i64| if z < 0 { u8::MAX } else { w.get(c[0] as usize, c[1] as usize, z as usize).substance };
+    let of = |c: [i64; 2], z: i64| if z < 0 || z >= w.nz as i64 { u8::MAX } else { w.get(c[0] as usize, c[1] as usize, z as usize).substance };
     // The ground of a column whose support is row `z`: below the grass and leaves that
     // give underfoot; and what it is.
     let ground = |c: [i64; 2], mut z: i64| { while z > 0 && matches!(of(c, z), GRASS | LEAVES) { z -= 1 } (z, of(c, z)) };

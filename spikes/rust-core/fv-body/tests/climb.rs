@@ -623,6 +623,7 @@ fn a_long_look_for_a_way_up_takes_a_few_ticks_and_survives_a_save() {
                 let world = fv_core::checkpoint::import(&fv_core::checkpoint::export(&sim));
                 let back = save::decode(&save::encode(&bodies)).expect("a save reads back");
                 assert_eq!(back.list, bodies.list);
+                for b in &back.list { save::sound(b).unwrap() }
                 copies.push((p, tick, world, back));
             }
         } else { long = 0 }

@@ -10,7 +10,8 @@
 //! one does (FVRC, FVS9; a sandbox save with and without the build id in
 //! its frame), read on the peer path (`checkpoint::try_import`,
 //! `Sandbox::load_bytes`) and the local one (`try_import_local` for the
-//! whole boxes, `Sandbox::load_bytes_local`). (A bare generated checkpoint
+//! whole boxes, `Sandbox::load_bytes_local`). And two worlds with people from
+//! before today's layout of them, through fv-body's own reader. (A bare generated checkpoint
 //! on the local path has no reader in the page yet: its limits are its own
 //! box's, a follow-up.)
 //!
@@ -88,7 +89,7 @@ impl Rng {
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
-enum Kind { Checkpoint, Sandbox }
+enum Kind { Checkpoint, People, Sandbox }
 
 struct Save { name: &'static str, kind: Kind, bytes: Vec<u8>, local_only: bool, counts: Vec<usize>, versions: Vec<usize> }
 
@@ -140,6 +141,12 @@ fn corpus() -> Vec<Save> {
     add("an old generated world (FVS8)", Kind::Checkpoint, core("generated.fvs8"), true);
     add("an old sandbox save with people, plants and rot", Kind::Sandbox, mine("ground-people-plants-rot.fvsb"), true);
     add("a sandbox save from before plants' 'C' (plants and rot)", Kind::Sandbox, mine("ground-plants-rot-45abc34.fvsb"), true);
+    for (name, f) in [("a world with people of 24 December ('F')", "people-F"), ("a world with people of 25 December ('S')", "people-S")] {
+        let gz = std::fs::File::open(format!("{}/../fv-body/tests/saves/{f}.save.gz", env!("CARGO_MANIFEST_DIR"))).unwrap();
+        let mut b = Vec::new();
+        std::io::Read::read_to_end(&mut flate2::read::GzDecoder::new(gz), &mut b).unwrap();
+        add(name, Kind::People, b, true);
+    }
     // This build's: the same worlds, as it writes them.
     let up = |b: Vec<u8>| checkpoint::upgrade_old(&b).unwrap().into_owned();
     add("a whole box (FVRC)", Kind::Checkpoint, checkpoint::export(&checkpoint::try_import_local(&up(core("box.fvrb"))).unwrap()), false);
@@ -183,7 +190,7 @@ fn damage(s: &Save, case: u64) -> Vec<u8> {
     // Its length again (and the frame's digest), most of the time.
     if r.below(4) != 0 {
         match s.kind {
-            Kind::Checkpoint => if b.len() >= 12 && (&b[..4] == b"FVRC" || &b[..4] == b"FVS9") { let l = b.len() as u64; b[4..12].copy_from_slice(&l.to_le_bytes()) },
+            Kind::Checkpoint | Kind::People => if b.len() >= 12 && (&b[..4] == b"FVRC" || &b[..4] == b"FVS9") { let l = b.len() as u64; b[4..12].copy_from_slice(&l.to_le_bytes()) },
             Kind::Sandbox => if b.len() >= 21 {
                 let c = b.len() as u64 - 21;
                 b[5..13].copy_from_slice(&c.to_le_bytes());
@@ -209,6 +216,11 @@ fn read(s: &Save, b: &[u8], local: bool) -> Outcome {
     match (s.kind, local) {
         (Kind::Checkpoint, false) => match checkpoint::try_import(b) { Err(e) => { assert!(!e.is_empty()); Outcome::Refused } Ok(mut sim) => { for _ in 0..10 { sim.step() } Outcome::Stepped } },
         (Kind::Checkpoint, true) => match checkpoint::try_import_local(b) { Err(e) => { assert!(!e.is_empty()); Outcome::Refused } Ok(mut sim) => { for _ in 0..10 { sim.step() } Outcome::Stepped } },
+        // (A world and its people, as fv-body's own readers have them: the sandbox's frame is newer.)
+        (Kind::People, _) => match checkpoint::try_import_local(b).and_then(|mut sim| fv_body::save::take(&mut sim).map(|p| (sim, p))) {
+            Err(e) => { assert!(!e.is_empty()); Outcome::Refused }
+            Ok((mut sim, people)) => { let mut p = people.unwrap_or_default(); for _ in 0..10 { p.write_loads(&mut sim.world); sim.step(); p.step(&mut sim); } Outcome::Stepped }
+        },
         (Kind::Sandbox, _) => match if local { Sandbox::load_bytes_local(b) } else { Sandbox::load_bytes(b) } {
             Err(e) => { assert!(!e.is_empty()); Outcome::Refused }
             Ok(mut sb) => { let _ = sb.view(); sb.step(10); let _ = sb.state_digest(); Outcome::Stepped }

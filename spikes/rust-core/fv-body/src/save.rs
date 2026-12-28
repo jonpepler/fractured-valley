@@ -86,34 +86,53 @@ use crate::rest::{Resting, Stage as RStage, Then};
 use crate::wild::{Posing, Posture, Pouncing, Stage as PStage};
 use crate::wounds::Faint;
 use crate::{Act, Bodies};
+use crate::units::CELL;
 use fv_core::ext_tags::BODIES;
 use fv_core::sim::Sim;
 
 /// The format's magic: "FVB" and the version.
 pub const MAGIC: &[u8; 4] = b"FVBT";
+/// The first version [`decode`] still reads (24 December 2026, 07:48 UTC; the browser's worlds
+/// have kept their people since 06:55). Every one since only added fields. What an older save
+/// hasn't got is given the value of a healthy person who was doing nothing of the kind: see
+/// [`R::since`], each where it is read. (Before 'F' a body's fat had no energy of its own, so
+/// its books wouldn't close.)
+pub const OLDEST: u8 = b'F';
 
 /// Every body and the loads, as bytes.
-pub fn encode(b: &Bodies) -> Vec<u8> {
+pub fn encode(b: &Bodies) -> Vec<u8> { encode_as(b, MAGIC[3]) }
+
+/// [`encode`] as an earlier version, from [`OLDEST`] on, wrote it, to test that those still
+/// load. (What that version didn't have is left out. Wounds are in `fv-wounds`'s layout of
+/// today whatever the version; its older ones it reads by itself.)
+#[doc(hidden)]
+pub fn encode_as(b: &Bodies, version: u8) -> Vec<u8> {
     let Bodies { list, loads, pending, next_id, died, soaked_q, pours, dries, eyes, wetted, bloodied } = b;
     let crate::Died { deaths, fat_q, unplaced_q, unplaced_mass } = died;
     let mut w = W(Vec::with_capacity(16 + list.len() * 400));
-    w.0.extend_from_slice(MAGIC);
+    w.0.extend_from_slice(&MAGIC[..3]);
+    w.u8(version);
     w.len(list.len());
-    for body in list { put_body(&mut w, body) }
+    for body in list { put_body(&mut w, body, version) }
     w.len(loads.len());
     for (c, f) in loads { w.i64s(c); w.i64(*f) }
     w.len(pending.len());
     for (id, o) in pending { w.u64(*id); put_outcome(&mut w, o) }
     w.u64(*next_id);
     w.u64(*deaths);
-    for v in [fat_q, unplaced_q, unplaced_mass, soaked_q] { w.i128(*v) }
-    w.u64(*pours);
-    w.bool(*dries);
-    w.bool(*eyes);
-    w.len(wetted.len());
-    for x in wetted { w.i64s(&x.at); w.i64(x.water); w.i64(x.urea) }
-    w.len(bloodied.len());
-    for x in bloodied { w.i64s(&x.at); w.i64(x.volatile); w.i64(x.mass) }
+    for v in [fat_q, unplaced_q, unplaced_mass] { w.i128(*v) }
+    if version >= b'G' { w.i128(*soaked_q) }
+    if version >= b'K' { w.u64(*pours) }
+    if version >= b'I' { w.bool(*dries) }
+    if version >= b'R' { w.bool(*eyes) }
+    if version >= b'J' {
+        w.len(wetted.len());
+        for x in wetted { w.i64s(&x.at); w.i64(x.water); w.i64(x.urea) }
+    }
+    if version >= b'P' {
+        w.len(bloodied.len());
+        for x in bloodied { w.i64s(&x.at); w.i64(x.volatile); w.i64(x.mass) }
+    }
     w.0
 }
 
@@ -122,8 +141,8 @@ pub fn encode(b: &Bodies) -> Vec<u8> {
 /// bytes.
 pub fn decode(bytes: &[u8]) -> Result<Bodies, String> {
     if bytes.len() < 4 || &bytes[..3] != b"FVB" { return Err("fv-body save: not a bodies save (no FVB magic)".into()) }
-    if bytes[3] != MAGIC[3] { return Err(format!("fv-body save: unknown version {:?} (this build reads {:?})", bytes[3] as char, MAGIC[3] as char)) }
-    let mut r = R { b: bytes, at: 4 };
+    if !(OLDEST..=MAGIC[3]).contains(&bytes[3]) { return Err(format!("fv-body save: unknown version {:?} (this build reads {:?} to {:?})", bytes[3] as char, OLDEST as char, MAGIC[3] as char)) }
+    let mut r = R { b: bytes, at: 4, version: bytes[3] };
     let n = r.len()?;
     let mut list = Vec::with_capacity(n.min(1 << 16));
     for _ in 0..n { list.push(get_body(&mut r)?) }
@@ -135,14 +154,18 @@ pub fn decode(bytes: &[u8]) -> Result<Bodies, String> {
     for _ in 0..k { pending.push((r.u64()?, get_outcome(&mut r)?)) }
     let next_id = r.u64()?;
     let died = crate::Died { deaths: r.u64()?, fat_q: r.i128()?, unplaced_q: r.i128()?, unplaced_mass: r.i128()? };
-    let soaked_q = r.i128()?;
-    let pours = r.u64()?;
-    let dries = r.bool()?;
-    let eyes = r.bool()?;
-    let n = r.len()?;
+    // (Nobody had bled into the ground yet.)
+    let soaked_q = r.since(b'G', 0, R::i128)?;
+    // (Counted from nothing: only whether it changes matters.)
+    let pours = r.since(b'K', 0, R::u64)?;
+    // (Both off, as they were by default and as a world had to be before it had them.)
+    let dries = r.since(b'I', false, R::bool)?;
+    let eyes = r.since(b'R', false, R::bool)?;
+    // (Nothing was waiting to go into the ground.)
+    let n = r.since(b'J', 0, R::len)?;
     let mut wetted = Vec::with_capacity(n.min(1 << 12));
     for _ in 0..n { wetted.push(crate::urine::Wetted { at: r.i64s()?, water: r.i64()?, urea: r.i64()? }) }
-    let n = r.len()?;
+    let n = r.since(b'P', 0, R::len)?;
     let mut bloodied = Vec::with_capacity(n.min(1 << 12));
     for _ in 0..n { bloodied.push(crate::bleed::Soaked { at: r.i64s()?, volatile: r.i64()?, mass: r.i64()? }) }
     if r.at != bytes.len() { return Err(format!("fv-body save: {} trailing bytes", bytes.len() - r.at)) }
@@ -161,6 +184,7 @@ pub fn put(sim: &mut Sim, bodies: &Bodies) { sim.ext.insert(BODIES, encode(bodie
 pub fn take(sim: &mut Sim) -> Result<Option<Bodies>, String> {
     let Some(b) = sim.ext.get(&BODIES) else { return Ok(None) };
     let bodies = decode(b)?;
+    sound_all(&bodies, &sim.world)?;
     for b in &bodies.list { for h in b.hands.iter().flatten() {
         if h.substance as usize >= sim.world.subs.len() { return Err(format!("fv-body save: body {} holds substance {}, which this world hasn't", b.id, h.substance)) }
     } }
@@ -170,6 +194,170 @@ pub fn take(sim: &mut Sim) -> Result<Option<Bodies>, String> {
     if let Some(s) = bodies.bloodied.iter().find(|s| !inside(&s.at)) { return Err(format!("fv-body save: blood in cell {:?}, outside the world {size:?}", s.at)) }
     sim.ext.remove(&BODIES);
     Ok(Some(bodies))
+}
+
+/// [`sound`] of every body, and that they go together: each its own id, nobody holding on to
+/// themself, all of them inside the world's sides (what they spilt: see [`take`]), and totals that can go on
+/// being added to.
+fn sound_all(bodies: &Bodies, w: &fv_core::world::World) -> Result<(), String> {
+    let mut ids = std::collections::BTreeSet::new();
+    for b in &bodies.list {
+        sound(b)?;
+        if !ids.insert(b.id) { return Err(format!("fv-body save: two bodies with the id {}", b.id)) }
+        // (Or within an arm's reach of it, should one ever be pushed over the edge.)
+        let near = |k: usize, n: usize| (-1_000_000..=n as i64 * CELL + 1_000_000).contains(&b.pos[k]);
+        if !near(0, w.nx) || !near(1, w.ny) { return Err(format!("fv-body save: body {} is outside the world", b.id)) }
+    }
+    for v in bodies.wetted.iter().flat_map(|x| [x.water, x.urea]).chain(bodies.bloodied.iter().flat_map(|x| [x.volatile, x.mass])) {
+        if !(0..=1 << 50).contains(&v) { return Err(format!("fv-body save: {v} µg spilt")) }
+    }
+    let died = &bodies.died;
+    if bodies.next_id > 1 << 63 || bodies.pours > 1 << 62 || died.deaths > 1 << 62 { return Err("fv-body save: more bodies, deaths or spills than could have been".into()) }
+    for v in [bodies.soaked_q, died.fat_q, died.unplaced_q, died.unplaced_mass] {
+        if v.unsigned_abs() > 1 << 120 { return Err(format!("fv-body save: a total of {v}")) }
+    }
+    Ok(())
+}
+
+/// Whether `b` is one that could have been: refuses a damaged save's numbers before they are
+/// used as a length of time, a count or something to divide by, or grow past what a number
+/// holds. Wide bounds, not what is likely: no place further than ten thousand kilometres, no act
+/// longer than an hour (but for those that go on till something ends them), no body heavier than two tonnes or taller than five metres. ([`take`]
+/// asks. [`decode`] doesn't: it gives back whatever [`encode`] was given.)
+#[doc(hidden)]
+pub fn sound(b: &Body) -> Result<(), String> {
+    const FAR: i128 = 10_000_000_000_000; // µm
+    const TALL: i128 = 5_000_000; // µm
+    const FAST: i128 = 10_000_000; // µm a tick
+    const HOUR: i128 = 72_000; // ticks
+    const HEAVY: i128 = 2_000_000_000_000; // µg
+    const MUCH: i128 = 1 << 100; // q
+    let ok = |what: &str, v: i128, lo: i128, hi: i128| if (lo..=hi).contains(&v) { Ok(()) } else { Err(format!("fv-body save: body {}: {what} of {v}", b.id)) };
+    let at = |what: &str, v: &[i64]| v.iter().try_for_each(|v| ok(what, *v as i128, -FAR, FAR));
+    ok("an id", b.id as i128, 0, 1 << 62)?;
+    let u = &b.build;
+    ok("a height", u.height as i128, 10_000, TALL)?;
+    ok("a leg", u.leg as i128, 1_000, u.height as i128)?;
+    for (what, v) in [("an arm", u.arm), ("a step up", u.step_up), ("a step down", u.step_down)] { ok(what, v as i128, 0, TALL)? }
+    ok("a build's mass", u.mass as i128, 1_000_000, HEAVY)?;
+    ok("a build's fat", u.fat as i128, 0, u.mass as i128)?;
+    match &u.plan {
+        // (A baby's leg is 38 % of its height, a man's 53 %. Far outside that a knee has no bend.)
+        Plan::Biped => ok("a person's leg", u.leg as i128 * 100, u.height as i128 * 20, u.height as i128 * 80)?,
+        Plan::Quadruped(q) => {
+            for (what, v) in [("a back", q.body), ("a half width", q.half_width)] { ok(what, v as i128, 0, TALL)? }
+            ok("a count of gaits", q.ladder.n as i128, 1, 4)?;
+            ok("a share on the forefeet", q.fore_share as i128, 0, 500)?;
+            ok("a stride rate", q.max_hz as i128, 0, 1_000_000)?;
+            for r in &q.ladder.rungs[..q.ladder.n as usize] {
+                ok("a gait's start", r.fr as i128, 0, 1 << 40)?;
+                for d in r.duty { ok("a duty", d as i128, 1, 1000)? }
+            }
+        }
+        Plan::Bird(w) => {
+            for (what, v) in [("a bird's length", w.length), ("a wingspan", w.span), ("a hop", w.hop)] { ok(what, v as i128, 1, TALL)? }
+            ok("a hop's duty", w.hop_duty as i128, 1, 1000)?;
+            ok("a cruise", w.cruise as i128, 1, FAST)?;
+            ok("a wingbeat", w.flap_mhz as i128, 0, 1_000_000)?;
+            ok("a spell of flapping", w.flap_ticks as i128, 1, HOUR)?;
+            ok("a glide", w.bound_ticks as i128, 0, HOUR)?;
+            ok("a bird's upkeep", w.bmr_mw as i128, 0, 1_000_000)?;
+            ok("a flight's cost", w.flight_x as i128, 0, 1_000)?;
+        }
+    }
+    ok("a frame", b.frame as i128, 1, HEAVY)?;
+    ok("lean tissue", b.lean as i128, 0, HEAVY)?;
+    for (what, v) in [("a stomach", b.stomach_mass), ("a gut's water", b.gut_water), ("a gut's mineral", b.gut_ash), ("a thirst", b.thirst), ("a bladder", b.bladder), ("urea", b.urea), ("digested food", b.absorbed), ("blood", b.bleeds), ("blood kept", b.unbled)] { ok(what, v as i128, 0, HEAVY)? }
+    ok("urea to come", b.urea_owed as i128, -HEAVY * 1000, HEAVY * 1000)?;
+    for (what, v) in [("a store", b.store), ("heat", b.heat), ("food", b.stomach), ("a gut's heat", b.gut_heat), ("digested energy", b.absorbed_q), ("energy at first", b.start_energy), ("energy taken", b.taken), ("energy given", b.given), ("gravity's work", b.gravity_work), ("a day's effort", b.active_sum)] { ok(what, v, -MUCH, MUCH)? }
+    for (what, v) in [("a mass at first", b.start_mass), ("mass taken", b.taken_mass), ("mass given", b.given_mass)] { ok(what, v as i128, 0, 1 << 60)? }
+    ok("hunger", b.starving as i128, 0, 1 << 60)?;
+    at("a place", &b.pos)?;
+    for v in b.vel { ok("a speed", v as i128, -FAST, FAST)? }
+    for v in b.facing { ok("a heading", v as i128, -1_010, 1_010)? }
+    // (A heading is a unit to rounding, so the sine of a turn may come to a little over one.)
+    ok("a turn", b.turn as i128, -2_100_000, 2_100_000)?;
+    ok("harm", b.harm as i128, 0, 1 << 30)?;
+    ok("a stride", b.phase as i128, -FAR, FAR)?;
+    ok("light", b.light as i128, 0, 1 << 60)?;
+    if let Some(t) = &b.toward { at("a place to turn to", t)? }
+    for p in b.feet.iter().chain(&b.fore).flatten() { at("a foothold", &p.cell)?; at("a foot", &p.at)? }
+    for h in b.hands.iter().flatten() {
+        for v in h.solid.iter().chain([&h.water]) { ok("a handful", *v as i128, 0, HEAVY)? }
+        ok("a handful's energy", h.energy, -MUCH, MUCH)?;
+    }
+    let g = &b.gait;
+    ok("a place in a stride", g.cycle as i128, 0, crate::walk::GAIT_P as i128 - 1)?;
+    let p = crate::walk::GAIT_P as i128;
+    for v in [g.step].iter().chain(&g.went).chain(&g.offsets) { ok("a part of a stride", *v as i128, -2 * p, 2 * p)? }
+    for v in [g.duty, g.duty_was] { ok("a duty", v as i128, 1, p)? }
+    let taking = |t: &Taking| {
+        at("a cell to take from", &t.cell)?;
+        for v in [t.tick, t.reach, t.back] { ok("a reach", v as i128, 0, HOUR)? }
+        ok("what it took", t.took as i128, 0, HEAVY)
+    };
+    let hold = |h: &Hold| { at("a hold's cell", &h.cell)?; at("a hold", &h.at)?; ok("a hold's face", h.face as i128, 0, 5) };
+    match &b.mode {
+        Mode::Stand => {}
+        Mode::Walk { goal, speed } => { at("a goal", goal)?; ok("a pace", *speed as i128, 0, FAST)? }
+        Mode::Fall { from_z } => at("a fall's start", &[*from_z])?,
+        Mode::Lie { ticks } => ok("a time to lie", *ticks as i128, 0, HOUR)?,
+        Mode::Climb(c) => {
+            at("a goal", &c.goal)?;
+            if ![[1, 0], [-1, 0], [0, 1], [0, -1]].contains(&c.into) { return Err(format!("fv-body save: body {}: a wall to the {:?}", b.id, c.into)) }
+            for h in c.limbs.iter().flatten() { hold(h)? }
+            for v in c.load.iter().chain(&c.hand_force) { ok("a load", *v as i128, -(1 << 50), 1 << 50)? }
+            at("a climb's foot", &[c.floor_z, c.best_z])?;
+            for v in [c.rem_up, c.rem_down] { ok("work to come", v, -MUCH, MUCH)? }
+            for (q, _) in c.broken.iter().chain(&c.tabu).chain(&c.felt) { at("a cell of the wall", q)? }
+            match &c.phase {
+                Phase::Idle { wait } => ok("a rest on the wall", *wait as i128, 0, HOUR)?,
+                Phase::Move { from, to, t, start, mid, z1, .. } => { for h in from.iter().chain([to]) { hold(h)? } ok("a move", *t as i128, 0, 3 * HOUR)?; at("a move's start", start)?; at("a shift", mid)?; at("a rise", &[*z1])? }
+                Phase::Mantle { t, start, end } => { ok("a climb over the top", *t as i128, 0, crate::climb::MANTLE_TICKS as i128 - 1)?; at("its start", start)?; at("its end", end)? }
+                Phase::Search(s) => {
+                    ok("a search", s.t as i128, 0, HOUR)?;
+                    at("a place to look", &s.at.place)?;
+                    for h in s.at.holds.iter().flatten() { hold(h)? }
+                    for w in &s.ways { hold(&w.to)?; at("a shift", &w.mid)?; at("a rise", &[w.z1])? }
+                }
+            }
+        }
+        Mode::Joint(j) => { if j.partner == b.id { return Err(format!("fv-body save: body {} holds on to itself", b.id)) } at("a place together", &j.anchor)?; at("where it came from", &j.from)?; if let Some(g) = &j.goal { at("a goal", g)? } ok("a hold on someone", j.t as i128, 0, 1 << 31)?; ok("a pace", j.speed as i128, 0, FAST)?; ok("a lift", j.rise as i128, -TALL, TALL)? }
+        Mode::Eat(e) => {
+            for v in [e.tick, e.chew] { ok("a mouthful's time", v as i128, 0, HOUR)? }
+            for v in [e.mass, e.mouth_mass, e.mouth_dry] { ok("a mouthful", v as i128, 0, HEAVY)? }
+            ok("a count of bites", e.bites as i128, 0, 1 << 30)?;
+            ok("a meal", e.energy as i128, 0, 1 << 60)?;
+            ok("a mouthful's energy", e.mouth, -MUCH, MUCH)?;
+        }
+        Mode::Take(t) => taking(t)?,
+        Mode::Posture(p) => { ok("a time at rest", p.t as i128, 0, 1 << 31)?; for c in p.under.iter().flatten() { at("a cell under it", c)? } }
+        Mode::Rest(r) => {
+            for v in [r.t, r.n] { ok("a time to get down or up", v as i128, 0, HOUR)? }
+            for v in [r.low0, r.low] { ok("a way down", v as i128, 0, TALL)? }
+            for c in r.under.iter().flatten() { at("a cell under it", c)? }
+            if let Then::Walk { goal, speed } = &r.then { at("a goal", goal)?; ok("a pace", *speed as i128, 0, FAST)? }
+            if let Some(t) = &r.take { taking(t)? }
+        }
+        Mode::Drink(d) => { at("water", &d.cell)?; ok("a wish to drink", d.want as i128, 0, i64::MAX as i128)?; ok("a drink", d.mass as i128, 0, HEAVY)?; for v in [d.t, d.down] { ok("a time to drink", v as i128, 0, HOUR)? } }
+        Mode::Collapse(c) => {
+            // (Both go on being counted for as long as it lies there, days perhaps.)
+            for v in [c.t, c.still] { ok("a collapse", v as i128, 0, 1 << 31)? }
+            // Its joints are about it, and went no further in a tick than anything can.
+            for p in c.at.iter().chain(&c.was).chain(&c.from) { for k in 0..3 { ok("a joint's way from the body", p[k] as i128 - b.pos[k] as i128, -4 * TALL, 4 * TALL)? } }
+            for (p, q) in c.at.iter().zip(&c.was) { for k in 0..3 { ok("a joint's speed", p[k] as i128 - q[k] as i128, -FAST, FAST)? } }
+        }
+        Mode::Fly(f) => { at("a goal", &f.goal)?; ok("a flight", f.t as i128, 0, 1 << 31)?; at("a flight's start", &[f.from_z])? }
+        Mode::Pounce(q) => { at("prey", &q.target)?; for v in [q.t, q.n] { ok("a pounce", v as i128, 0, HOUR)? } at("a pounce's start", &[q.from_z])? }
+    }
+    match &b.next {
+        Some(Act::WalkTo { goal, speed }) => { at("a goal", goal)?; ok("a pace", *speed as i128, 0, FAST) }
+        Some(Act::ClimbTo { goal } | Act::FlyTo { goal }) => at("a goal", goal),
+        Some(Act::Take { cell, .. }) => at("a cell to take from", cell),
+        Some(Act::Drink { cell, mass }) => { at("water", cell)?; ok("a wish to drink", *mass as i128, 0, i64::MAX as i128) }
+        Some(Act::Pounce { target }) => at("prey", target),
+        Some(Act::Stand | Act::LetGo | Act::Hug { .. } | Act::Carry { .. } | Act::Eat { .. } | Act::Relieve | Act::Posture(_)) | None => Ok(()),
+    }
 }
 
 /// The engine's hash, for [`crate::Bodies::digest`]: every number by its
@@ -212,7 +400,7 @@ impl W {
     }
 }
 
-fn put_body(w: &mut W, b: &Body) {
+fn put_body(w: &mut W, b: &Body, version: u8) {
     let Body {
         id, build, frame, lean, pos, vel, facing, turn, mode, next, toward, drawn: _, light, seen, stumbles, feet, phase, swing, hands, store, heat, stomach_mass, stomach, gut_water, gut_heat, gut_ash, thirst, bladder, urea, urea_owed, wounds, bleeds, unbled, faint, rise, absorbed, absorbed_q, harm,
         start_energy, start_mass, taken, given, taken_mass, given_mass, gravity_work, starving, fore, gait,
@@ -225,13 +413,13 @@ fn put_body(w: &mut W, b: &Body) {
     w.i64s(pos);
     w.i64s(vel);
     w.i64s(facing);
-    w.i64(*turn);
+    if version >= b'O' { w.i64(*turn) }
     put_mode(w, mode);
-    w.opt(next, put_act);
-    w.opt(toward, |w, t| w.i64s(t));
-    w.i64(*light);
-    w.i64s(&[seen.sum, seen.ticks, seen.last]);
-    w.u32(*stumbles);
+    if version >= b'Q' { w.opt(next, put_act) }
+    if version >= b'S' { w.opt(toward, |w, t| w.i64s(t)) }
+    if version >= b'R' { w.i64(*light) }
+    if version >= b'T' { w.i64s(&[seen.sum, seen.ticks, seen.last]) }
+    if version >= b'T' { w.u32(*stumbles) }
     for f in feet { w.opt(f, put_plant) }
     w.i64(*phase);
     w.usize(*swing);
@@ -243,17 +431,19 @@ fn put_body(w: &mut W, b: &Body) {
     w.i64(*gut_water);
     w.i128(*gut_heat);
     w.i64(*gut_ash);
-    w.i64(*thirst);
-    w.i64(*bladder);
-    w.i64(*urea);
-    w.i64(*urea_owed);
-    let v = wounds.to_bytes();
-    w.len(v.len());
-    w.0.extend_from_slice(&v);
-    w.i64(*bleeds);
-    w.i64(*unbled);
-    w.u8(match faint { Faint::No => 0, Faint::Down => 1, Faint::Dying => 2 });
-    w.u8(match rise { Rise::ByItself => 0, Rise::Chosen => 1, Rise::Asked => 2 });
+    if version >= b'G' { w.i64(*thirst) }
+    if version >= b'J' { w.i64(*bladder) }
+    if version >= b'J' { w.i64(*urea) }
+    if version >= b'J' { w.i64(*urea_owed) }
+    if version >= b'L' {
+        let v = wounds.to_bytes();
+        w.len(v.len());
+        w.0.extend_from_slice(&v);
+        w.i64(*bleeds);
+        w.i64(*unbled);
+        w.u8(match faint { Faint::No => 0, Faint::Down => 1, Faint::Dying => 2 });
+    }
+    if version >= b'N' { w.u8(match rise { Rise::ByItself => 0, Rise::Chosen => 1, Rise::Asked => 2 }) }
     w.i64(*absorbed);
     w.i128(*absorbed_q);
     w.u32(*harm);
@@ -266,20 +456,20 @@ fn put_body(w: &mut W, b: &Body) {
     w.i128(*gravity_work);
     w.u64(*starving);
     for f in fore { w.opt(f, put_plant) }
-    put_gait(w, gait);
+    put_gait(w, gait, version);
     w.i128(*active_sum);
     w.bool(*asleep);
 }
 
-fn put_gait(w: &mut W, g: &Gait) {
+fn put_gait(w: &mut W, g: &Gait, version: u8) {
     let Gait { kind, cycle, step, went, offsets, duty, duty_was } = g;
     w.u8(gait_tag(*kind));
     w.i64(*cycle);
     w.i64(*step);
-    w.i64s(went);
+    if version >= b'M' { w.i64s(went) }
     w.i64s(offsets);
     w.i64(*duty);
-    w.i64(*duty_was);
+    if version >= b'M' { w.i64(*duty_was) }
 }
 
 fn gait_tag(k: GaitKind) -> u8 {
@@ -590,8 +780,12 @@ fn put_outcome(w: &mut W, o: &Outcome) {
 
 // ── Reading ───────────────────────────────────────────────────────────────
 
-struct R<'a> { b: &'a [u8], at: usize }
+struct R<'a> { b: &'a [u8], at: usize, version: u8 }
 impl R<'_> {
+    /// What `f` reads, in a save of version `v` or later; `old` in one from before it was saved.
+    fn since<T>(&mut self, v: u8, old: T, f: impl FnOnce(&mut Self) -> Result<T, String>) -> Result<T, String> {
+        if self.version >= v { f(self) } else { Ok(old) }
+    }
     fn take<const N: usize>(&mut self) -> Result<[u8; N], String> {
         let end = self.at.checked_add(N).filter(|&e| e <= self.b.len())
             .ok_or_else(|| format!("fv-body save: ends early (need {N} bytes at {})", self.at))?;
@@ -636,14 +830,17 @@ fn get_body(r: &mut R) -> Result<Body, String> {
         pos: r.i64s()?,
         vel: r.i64s()?,
         facing: r.i64s()?,
-        turn: r.i64()?,
+        // (Going straight on.)
+        turn: r.since(b'O', 0, R::i64)?,
         mode: get_mode(r)?,
-        next: r.opt(get_act)?,
-        toward: r.opt(|r| r.i64s())?,
+        // (Nothing to do once it has stopped, and nothing to turn to: it did both at once.)
+        next: r.since(b'Q', None, |r| r.opt(get_act))?,
+        toward: r.since(b'S', None, |r| r.opt(|r| r.i64s()))?,
         drawn: Default::default(),
-        light: r.i64()?,
-        seen: { let [sum, ticks, last] = r.i64s()?; if !(0..crate::sight::SPELL).contains(&ticks) || !(0..=1 << 50).contains(&sum) || !(-1..=1 << 50).contains(&last) { return Err(format!("fv-body save: eyes at {sum}, {ticks}")) } crate::sight::Seen { sum, ticks, last } },
-        stumbles: { let n = r.u32()?; if n > crate::sight::CATCHES + 1 { return Err(format!("fv-body save: stumbles for {n} ticks")) } n },
+        // (It sees all there is, has yet to look round, and has its footing.)
+        light: r.since(b'R', crate::sight::BRIGHT, R::i64)?,
+        seen: r.since(b'T', Default::default(), |r| { let [sum, ticks, last] = r.i64s()?; if !(0..crate::sight::SPELL).contains(&ticks) || !(0..=1 << 50).contains(&sum) || !(-1..=1 << 50).contains(&last) { return Err(format!("fv-body save: eyes at {sum}, {ticks}")) } Ok(crate::sight::Seen { sum, ticks, last }) })?,
+        stumbles: r.since(b'T', 0, |r| { let n = r.u32()?; if n > crate::sight::CATCHES + 1 { return Err(format!("fv-body save: stumbles for {n} ticks")) } Ok(n) })?,
         feet: [r.opt(get_plant)?, r.opt(get_plant)?],
         phase: r.i64()?,
         swing: r.index("swing foot", 2)?,
@@ -655,15 +852,18 @@ fn get_body(r: &mut R) -> Result<Body, String> {
         gut_water: r.i64()?,
         gut_heat: r.i128()?,
         gut_ash: r.i64()?,
-        thirst: r.i64()?,
-        bladder: r.i64()?,
-        urea: r.i64()?,
-        urea_owed: r.i64()?,
-        wounds: get_wounds(r)?,
-        bleeds: r.i64()?,
-        unbled: r.i64()?,
-        faint: match r.tag("faint", 2)? { 0 => Faint::No, 1 => Faint::Down, _ => Faint::Dying },
-        rise: match r.tag("rise", 2)? { 0 => Rise::ByItself, 1 => Rise::Chosen, _ => Rise::Asked },
+        // (Short of no water, its bladder empty, and nothing owed to it.)
+        thirst: r.since(b'G', 0, R::i64)?,
+        bladder: r.since(b'J', 0, R::i64)?,
+        urea: r.since(b'J', 0, R::i64)?,
+        urea_owed: r.since(b'J', 0, R::i64)?,
+        // (Unhurt.)
+        wounds: r.since(b'L', Default::default(), get_wounds)?,
+        bleeds: r.since(b'L', 0, R::i64)?,
+        unbled: r.since(b'L', 0, R::i64)?,
+        faint: r.since(b'L', Faint::No, |r| Ok(match r.tag("faint", 2)? { 0 => Faint::No, 1 => Faint::Down, _ => Faint::Dying }))?,
+        // (It gets up by itself, as it did.)
+        rise: r.since(b'N', Rise::ByItself, |r| Ok(match r.tag("rise", 2)? { 0 => Rise::ByItself, 1 => Rise::Chosen, _ => Rise::Asked }))?,
         absorbed: r.i64()?,
         absorbed_q: r.i128()?,
         harm: r.u32()?,
@@ -676,7 +876,13 @@ fn get_body(r: &mut R) -> Result<Body, String> {
         gravity_work: r.i128()?,
         starving: r.u64()?,
         fore: [r.opt(get_plant)?, r.opt(get_plant)?],
-        gait: Gait { kind: GAITS[r.tag("gait", 8)? as usize], cycle: r.i64()?, step: r.i64()?, went: r.i64s()?, offsets: r.i64s()?, duty: r.i64()?, duty_was: r.i64()? },
+        gait: {
+            let (kind, cycle, step) = (GAITS[r.tag("gait", 8)? as usize], r.i64()?, r.i64()?);
+            // (In no change of gait: each foot goes on as the stride does.)
+            let went = r.since(b'M', [step; 4], R::i64s)?;
+            let (offsets, duty) = (r.i64s()?, r.i64()?);
+            Gait { kind, cycle, step, went, offsets, duty, duty_was: r.since(b'M', duty, R::i64)? }
+        },
         active_sum: r.i128()?,
         asleep: r.bool()?,
     })

@@ -45,6 +45,7 @@ fn check(sim: &Sim, bodies: &Bodies, tick: u64) {
         assert!(*f > 0, "load {f} at tick {tick}");
     }
     // Round-trips through a save, every tick.
+    for b in &bodies.list { fv_body::save::sound(b).unwrap() }
     let back = decode(&encode(bodies)).unwrap();
     assert!(back.list == bodies.list && back.loads == bodies.loads && back.pending == bodies.pending, "save at tick {tick}");
 }
