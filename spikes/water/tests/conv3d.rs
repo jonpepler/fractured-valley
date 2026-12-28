@@ -56,6 +56,9 @@ fn call(a: &mut Air, cv: &mut Conv, dt: i64) {
     a.moist = Some(mo);
 }
 
+/// (Not proof at 3.2 km: there the plume's energy doesn't fit in 64 bits and
+/// wraps round, in `Conv`'s own sums, and this passes on the wrapped figure:
+/// WO31 bug 106, 28 Dec 2026. At 409.6 m nothing wraps.)
 #[test]
 fn a_plume_moves_air_energy_and_water_but_makes_none() {
     // A heated, moistened surface cell under WK82: the plume lifts air,
@@ -77,6 +80,9 @@ fn a_plume_moves_air_energy_and_water_but_makes_none() {
     }
 }
 
+/// (Not proof at 3.2 km: there the plume's energy doesn't fit in 64 bits and
+/// wraps round, in `Conv`'s own sums, and this passes on the wrapped figure:
+/// WO31 bug 106, 28 Dec 2026. At 409.6 m nothing wraps.)
 #[test]
 fn at_409_m_a_plume_stops_at_cloud_base_and_at_3_km_it_rains() {
     // Scale awareness: σ = πR²/Δx² ≥ 1 at 409.6 m, so a condensing plume
