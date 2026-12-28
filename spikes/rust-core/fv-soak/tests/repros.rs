@@ -258,7 +258,8 @@ step 3
 /// Engine (airflow between a valley's coarse and fine levels): a 3 s fire in
 /// the generated valley, then the wind rises to 2.5 m/s; ~30 ticks later real
 /// open-air cells are nearly empty (under 0.05 g/l, at 15 °C). Host p2 seed
-/// 5000184 (there down to 12 µg a cell). A dense box doesn't do it.
+/// 5000184 (there down to 12 µg a cell). A dense box doesn't do it. Passes since
+/// 28 Dec; the fault is still there (`valley_air_vanishes_beside_a_heater_in_a_wind`).
 #[test]
 fn valley_air_vanishes_when_wind_rises_on_a_fire() {
     play("scene valley 8 47791\nheat lo3 lo13 1 500 60\nstep 5\nwind -375 -2512\nstep 40\n");
@@ -1565,11 +1566,12 @@ fn sunlight_alone_wakes_no_meadow() {
 /// meadow now and then. A wisp of 48 mg of last year's grass takes two or three
 /// packets of sunlight in a row, each worth about 12 °C, and is over 20 °C above
 /// the air before it can shed them. Before that fix 23 of 24 new valleys woke,
-/// after it 4, all with no wind; these are two of them.
+/// after it 4, all with no wind; the last two scenes are of them, and have slept
+/// on since plants root deeper (`25d3d87`). The first, of 28 Dec, wakes at tick 72.
 #[test]
 fn sunlight_in_still_air_wakes_no_meadow() {
     use fv_core::levels::WHY_HEAT;
-    for (scene, ticks) in [("scene valley 12 87109\nplant lo45 hi31 birch\ngrow 182\n", 60), ("scene valley 10 79190\nplant lo38 hi18 oak\ngrow 91\n", 120)] {
+    for (scene, ticks) in [("scene valley 12 45079\nplant lo12 hi29 birch\ngrow 182\n", 100), ("scene valley 12 87109\nplant lo45 hi31 birch\ngrow 182\n", 60), ("scene valley 10 79190\nplant lo38 hi18 oak\ngrow 91\n", 120)] {
         let sc = fv_soak::Scenario::parse(&format!("fv-soak 1\n{scene}wind 0 0\nstep {ticks}\n")).unwrap();
         fv_soak::watch(&sc, |s, tick| {
             let hot = s.sim().levels.as_deref().unwrap().why.iter().filter(|(_, y)| y & WHY_HEAT != 0).count();
@@ -1746,7 +1748,9 @@ fn a_wall_landing_on_a_slab_does_not_stall() {
 /// young tree in the corner of the box. The stem beside it is alight, so the leaf is
 /// to go into the grid to burn, but a stem has grown in its place and the
 /// nearest free place with something under it is four steps off, one more than
-/// it may go (`APART_REACH`). It lies there and can't burn.
+/// it may go (`APART_REACH`). It lies there and can't burn. Passes since
+/// `25d3d87`, as plants grow otherwise there, not because this is cured: the
+/// kindling below still finds no room.
 #[test]
 fn a_leaf_at_the_foot_of_a_burning_young_tree_finds_room() {
     // (Not `play`: grass here is below freezing long before, bug 11.)
