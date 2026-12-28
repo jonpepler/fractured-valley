@@ -99,7 +99,8 @@ pub fn pulse(sim: &mut Sim, columns: &mut [Column], every: u64, tally: &mut Live
         let absorbed_uj = inc as i128 * intercept_permille(&cell, &subs) as i128 / 1_000 * ab as i128 / 1_000 * every as i128;
         tally.absorbed_uj += absorbed_uj;
         let mc = (cell.gas_temperature().0 - 273_150) as i64;
-        let ft = grass::f_temp(mc);
+        // Ten days' warmth isn't known here: the air's now (known gap).
+        let ft = grass::f_warm(mc);
         let shoot = cell.solid_mass().0;
         let mut live = col.live.min(shoot).max(0);
         // Live tissue dying into standing dead (leaf turnover, cold,

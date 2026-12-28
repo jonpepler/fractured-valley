@@ -116,6 +116,9 @@ pub struct Day {
     /// Global radiation on the horizontal, J/m² (what the day can evaporate,
     /// and how well leaves use light: `grass::lue_x10k`).
     pub global_j: i64,
+    /// Mean air temperature of the ten days up to this one, m°C: the top
+    /// soil's warmth, which grass grows by (LINGRA's estimate of it).
+    pub ten_day_mc: i64,
 }
 
 /// The stand-in's place on the planet: 50° N, 0° E (micro-degrees).
@@ -129,7 +132,7 @@ pub const RH_PERMILLE: i64 = 800;
 /// and all the water that falls (rain and snow alike: fv-plants has no
 /// snowpack yet, so snow counts as water on the day it falls).
 impl From<planet::Day> for Day {
-    fn from(d: planet::Day) -> Day { Day { air_mc: d.air_mc, rain_um: d.rain_um + d.snow_um, global_j: d.global_j } }
+    fn from(d: planet::Day) -> Day { Day { air_mc: d.air_mc, rain_um: d.rain_um + d.snow_um, global_j: d.global_j, ten_day_mc: d.air_mc } }
 }
 
 /// A climate from the planet ([`planet::Climate`]), read at one place.
@@ -187,7 +190,7 @@ impl Climate {
     /// have no years.
     pub fn day_of(&self, year: u32, doy: u32) -> Day {
         match self {
-            Climate::Temperate => Day { air_mc: air_mc(doy), rain_um: RAIN_UM_PER_DAY, global_j: global_j(doy) },
+            Climate::Temperate => Day { air_mc: air_mc(doy), rain_um: RAIN_UM_PER_DAY, global_j: global_j(doy), ten_day_mc: air_mc(doy) },
             Climate::Constant(d) => *d,
             Climate::Planet(p) => p.source.day(year, (doy % DAYS_PER_YEAR) as u16, p.lat_udeg, p.lon_udeg).into(),
         }
@@ -201,7 +204,11 @@ impl Climate {
         let n = days.max(1);
         let all: Vec<Day> = (doy..doy + n).map(|d| self.day_of(year + d / DAYS_PER_YEAR, d % DAYS_PER_YEAR)).collect();
         let mean = |f: fn(&Day) -> i64| all.iter().map(f).sum::<i64>().div_euclid(n as i64);
-        Day { air_mc: mean(|d| d.air_mc), rain_um: mean(|d| d.rain_um), global_j: mean(|d| d.global_j) }
+        // The ten days up to the last of these (from year 0 on).
+        let end = year as u64 * DAYS_PER_YEAR as u64 + (doy + n) as u64;
+        let from = end.saturating_sub(10);
+        let ten: i64 = (from..end).map(|d| self.day_of((d / DAYS_PER_YEAR as u64) as u32, (d % DAYS_PER_YEAR as u64) as u32).air_mc).sum();
+        Day { air_mc: mean(|d| d.air_mc), rain_um: mean(|d| d.rain_um), global_j: mean(|d| d.global_j), ten_day_mc: ten.div_euclid((end - from) as i64) }
     }
 
     /// A day's mean air temperature (m°C) and global radiation (J/m²).

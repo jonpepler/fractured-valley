@@ -10,10 +10,10 @@
 //!
 //! Loaded, a run goes on to the bit as the saved one would have.
 //!
-//! ## Layout (version 4, the byte 'D': 'A' had no sunlight in a constant climate, 'B' the light of one day for a week, 'C' steps of several days)
+//! ## Layout (version 5, the byte 'E': 'A' had no sunlight in a constant climate, 'B' the light of one day for a week, 'C' steps of several days, 'D' no ten-day mean)
 //!
 //! ```text
-//! "FVPD"                     magic: "FVP" + the version byte
+//! "FVPE"                     magic: "FVP" + the version byte
 //! the numbers of `Flora`     in declaration order
 //! the climate                u8 kind, then its numbers or its name
 //! u32 n, then n × column     u16 x, y, top; u8 soil; par_j, live, roots packed
@@ -25,8 +25,8 @@
 //! the sign folded into the lowest bit (most are small or zero, and a valley
 //! has a quarter of a million columns). Everything written is taken apart
 //! exhaustively, so a new field anywhere fails to compile here until it is
-//! saved (then raise the version). 'B' and 'C' still load, their grass's
-//! light worked out for a standard day. Loading refuses, and never panics
+//! saved (then raise the version). Those from 'B' on still load, with
+//! what they lack worked out as [`decode`] says. Loading refuses, and never panics
 //! on, a version it doesn't know, a bad tag, a place outside the world, short input
 //! or bytes left over.
 
@@ -40,7 +40,7 @@ use fv_core::rng::Hasher;
 use fv_core::sim::Sim;
 
 /// The format's magic: "FVP" and the version.
-pub const MAGIC: &[u8; 4] = b"FVPD";
+pub const MAGIC: &[u8; 4] = b"FVPE";
 
 /// More days than any flora has lived (27,000 years).
 const MOST_DAYS: u64 = 10_000_000;
@@ -87,7 +87,7 @@ pub fn encode(flora: &Flora) -> Result<Vec<u8>, String> {
     w.u8(match light_method { Method::PlanA => 0, Method::Replay(Scatter::Exact) => 1, Method::Replay(Scatter::PerPart) => 2, Method::Replay(Scatter::OnePart) => 3 });
     match climate {
         Climate::Temperate => w.u8(0),
-        Climate::Constant(Day { air_mc, rain_um, global_j }) => { w.u8(1); for v in [air_mc, rain_um, global_j] { w.i64(*v) } }
+        Climate::Constant(Day { air_mc, rain_um, global_j, ten_day_mc }) => { w.u8(1); for v in [air_mc, rain_um, global_j, ten_day_mc] { w.i64(*v) } }
         Climate::Planet(PlanetSite { name, source: _, lat_udeg, lon_udeg }) => {
             let name = name.ok_or("fv-plants save: this climate has no name, so a load couldn't find it again")?;
             if named(name).is_none() { return Err(format!("fv-plants save: no climate is known as {name:?}")) }
@@ -114,7 +114,8 @@ pub fn encode(flora: &Flora) -> Result<Vec<u8>, String> {
 pub fn decode(bytes: &[u8], sim: &Sim) -> Result<Flora, String> {
     if bytes.len() < 4 || &bytes[..3] != b"FVP" { return Err("fv-plants save: not a flora (no FVP magic)".into()) }
     // Older ones still read: 'C' has the days a step took (every step is a
-    // day now), and 'B' that and its light as of the day it was measured.
+    // day now), and 'B' that and its light as of the day it was measured. A
+    // constant climate's last ten days ('E') were as its every day.
     let version = bytes[3];
     if !(b'B'..=MAGIC[3]).contains(&version) { return Err(format!("fv-plants save: unknown version {:?} (this build reads 'B' to {:?})", bytes[3] as char, MAGIC[3] as char)) }
     let (nx, ny, nz) = (sim.world.nx, sim.world.ny, sim.world.nz);
@@ -136,7 +137,13 @@ pub fn decode(bytes: &[u8], sim: &Sim) -> Result<Flora, String> {
     let light_method = match r.tag("light method", 3)? { 0 => Method::PlanA, 1 => Method::Replay(Scatter::Exact), 2 => Method::Replay(Scatter::PerPart), _ => Method::Replay(Scatter::OnePart) };
     let climate = match r.tag("climate", 2)? {
         0 => Climate::Temperate,
-        1 => Climate::Constant(Day { air_mc: r.i64()?, rain_um: r.i64()?, global_j: r.i64()? }),
+        1 => {
+            let (air_mc, rain_um, global_j) = (r.i64()?, r.i64()?, r.i64()?);
+            let ten_day_mc = if version < b'E' { air_mc } else { r.i64()? };
+            // (Within what weather can do: past it, sums made of it could overflow.)
+            if !(-100_000..=100_000).contains(&air_mc) || !(-100_000..=100_000).contains(&ten_day_mc) || !(0..=2_000_000).contains(&rain_um) || !(0..=100_000_000).contains(&global_j) { return Err(format!("fv-plants save: a constant climate of {air_mc} and {ten_day_mc} m°C, {rain_um} µm of rain, {global_j} J/m² of sun a day")) }
+            Climate::Constant(Day { air_mc, rain_um, global_j, ten_day_mc })
+        }
         _ => {
             let n = r.u8()? as usize;
             let name = String::from_utf8_lossy(r.bytes(n)?).into_owned();

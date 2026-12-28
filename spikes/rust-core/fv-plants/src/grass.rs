@@ -57,10 +57,11 @@ pub const SOIL_EVAP_UM: i64 = 700;
 /// its grasses (`FALLRT`, CENTURY User's Manual v4, appendix 5).
 pub const THATCH_FALL_PER_100K: i64 = 500;
 /// Standing dead grass falling to the soil in warm weather (10 °C and up),
-/// per 100 000 a day: dead blades break and fall within weeks in summer
-/// (residence ~20 days: [U] ours, no source; CENTURY has 15 % a month all year),
-/// slowly in winter ([`THATCH_FALL_PER_100K`]).
-pub const THATCH_FALL_WARM_PER_100K: i64 = 5_000;
+/// per 100 000 a day: about a month, slowly in winter
+/// ([`THATCH_FALL_PER_100K`]). [U] Fitted, no source (CENTURY has 15 % a month
+/// all year). At 2 % a day a July sward is under 60 % alive; at 5 % more green
+/// grass than straw stands at the end of a mild winter; 3.5 % passes both.
+pub const THATCH_FALL_WARM_PER_100K: i64 = 3_000;
 /// Live leaf tissue dying in the growing season, per 100 000 a day: grass
 /// leaves live ~60 days (leaf lifespan 500–1 000 °C·d; Lemaire & Chapman
 /// 1996), so a summer sward carries ~20–30 % standing dead. Leaves age
@@ -130,7 +131,12 @@ pub const ROOT_TURNOVER_PER_100K: i64 = 274;
 /// **Labelled stand-in for WO22's decomposers**: until rot exists, litter
 /// is respired at this rate so it doesn't pile up for ever.
 pub const LITTER_DECAY_PER_100K: i64 = 274;
-/// Root reserve moved up into new shoots at full warmth ([`f_temp`]), µg a
+/// Roots send reserves up only while a sward is this bare, µg of live grass a
+/// cell (40 g/m²). [U] Fitted to Beacon Hill, 1972: chosen after seeing runs
+/// at 25, 33, 50 and 125 g/m². It is also LINGRA's leaf area after a cut (0.8,
+/// at 20 m²/kg), when leaves grow by warmth and stores rather than by light.
+pub const REGROW_BELOW_UG: i64 = 400_000;
+/// Root reserve moved up into new shoots at full warmth ([`f_warm`]), µg a
 /// day: 10 g/m², the fastest temperate pasture grows in spring (5–10 g/m² a
 /// day, under 1 in winter: ecophysiology.md §8).
 pub const REGROW_UG_PER_DAY: i64 = 100_000;
@@ -141,6 +147,13 @@ pub const MIN_SHOOT_UG: i64 = 50_000;
 /// Temperature response, per mille: none below 3 °C, full at 15–25 °C, none at 35 °C.
 pub fn f_temp(mc: i64) -> i64 {
     if mc <= 3_000 { 0 } else if mc < 15_000 { (mc - 3_000) * 1_000 / 12_000 } else if mc <= 25_000 { 1_000 } else if mc < 35_000 { (35_000 - mc) * 1_000 / 10_000 } else { 0 }
+}
+
+/// Grass's own response, per mille, to the last ten days' mean
+/// ([`calendar::Day::ten_day_mc`]): none to 3 °C, full from 8 °C (LINGRA,
+/// northern grassland, the report at [`LUE_X10`]), and as [`f_temp`] in heat.
+pub fn f_warm(ten_day_mc: i64) -> i64 {
+    if ten_day_mc < 8_000 { ((ten_day_mc - 3_000) / 5).max(0) } else { f_temp(ten_day_mc.max(15_000)) }
 }
 
 /// A soil column: where its top is, how many soil cells roots reach.
@@ -382,7 +395,7 @@ pub fn water_demand(w: &World, col: &Column, day: calendar::Day, doy: Option<u32
     if col.soil == 0 { return Vec::new() }
     let subs = &w.subs;
     let mc = day.air_mc;
-    let ft = f_temp(mc);
+    let ft = f_warm(day.ten_day_mc);
     let evap_um = if mc > 10_000 { SOIL_EVAP_UM } else { SOIL_EVAP_UM * mc.max(0) / 10_000 };
     let shade = if col.has_grass(w) { 2 } else { 1 };
     let mut out = crate::water::spread(w, &[col.soil_at(0)], evap_um * CELL_MM * CELL_MM * days / shade, WILT_PERMILLE);
@@ -391,7 +404,7 @@ pub fn water_demand(w: &World, col: &Column, day: calendar::Day, doy: Option<u32
     let full = subs[GRASS as usize].full_mass.0;
     let shoot = w.get(g[0], g[1], g[2]).solid_mass().0;
     let mut live = col.live.clamp(0, shoot.max(0));
-    let up = regrowth(col, live, full, mc, doy, days);
+    let up = regrowth(col, live, ft, doy, days);
     live += up;
     let shoot = shoot + up;
     let par = col.par_on(&day, days) * live / shoot.max(1);
@@ -411,9 +424,9 @@ fn transpiration(npp: i64, day: &calendar::Day, days: i64) -> i64 {
 }
 
 /// Tissue the roots send up into new shoots this step, in spring (µg).
-fn regrowth(col: &Column, live: i64, full: i64, mc: i64, doy: Option<u32>, days: i64) -> i64 {
+fn regrowth(col: &Column, live: i64, ft: i64, doy: Option<u32>, days: i64) -> i64 {
     let autumn = doy.map_or(false, |d| d > 172 && day_minutes(d) < SENESCE_DAY_MIN);
-    if mc >= 5_000 && live < full / 4 && !autumn { (REGROW_UG_PER_DAY * days * f_temp(mc) / 1_000).min(col.roots / 3).max(0) } else { 0 }
+    if live < REGROW_BELOW_UG && !autumn { (REGROW_UG_PER_DAY * days * ft / 1_000).min(col.roots / 3).max(0) } else { 0 }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -422,7 +435,7 @@ fn step_inner(w: &mut World, col: &mut Column, day: calendar::Day, doy: Option<u
     if col.soil == 0 { return f }
     let subs = w.subs.clone();
     let mc = day.air_mc;
-    let ft = f_temp(mc);
+    let ft = f_warm(day.ten_day_mc);
     // With shares, it has rained already: it falls before anyone asks for
     // water, so a thirsty sward needn't wait a step for it.
     if water.is_none() { f.add(rain(w, col, day.rain_um * days)) }
@@ -465,7 +478,7 @@ fn step_inner(w: &mut World, col: &mut Column, day: calendar::Day, doy: Option<u
     let dry_roots = available_water(w, col, ROOT_CELLS) <= 0;
     live -= dying(live, mc, doy, dry_roots, days);
     // Spring: roots send reserves up into new shoots.
-    let up = regrowth(col, live, full, mc, doy, days);
+    let up = regrowth(col, live, ft, doy, days);
     if up > 0 && move_tissue(w, top, g, GRASS, up) { live += up; col.roots -= up }
 
     // Growth from light, water and temperature, by live tissue only.
