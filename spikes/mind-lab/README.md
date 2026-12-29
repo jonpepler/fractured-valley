@@ -721,6 +721,16 @@ and newcomers start with nothing to expect. A person keeps `FORESEE_CAP` (96) pl
 expected going first (`MentalExt22`, hashed `0x0159`, saved only for a mode with it). Off unless the
 mode names it (`0x0158`). Tests: `tests/foresee.rs`.
 
+**The place underfoot by what it eases (`placefelt`, lead note ryx8; off by default).** Every think
+puts the place the body stands at on the mind (`PLACE_CONTEXT`, 300 a tick). Far from home an hour
+before dusk that was about 390 of the 645 the place held, whatever it offered, so home (60) was
+hardly ever weighed. With `placefelt` the input is 300 × what the place eases of what is felt now
+(`felt`, 0..1000, as the last think left the mind): a place that eases nothing gets none, and what
+is seen there still comes in through the senses. Seeds 1-4, 150 days (store
+`research/mind-lab/runs/place-felt/`): goal changes mid-walk fall from 0.171 to 0.140 a waking hour
+and thirst a little, but nights out alone rise from 59.0% to 60.9%, so it is not the game's. Hashed
+under `0x015a` (mind) and `0x015b` (setup). Tests: `tests/place_felt.rs`.
+
 ## The place cap that holds (`Config::place_cap_hard`, for WO26)
 
 `Config::place_cap` (WO29) is soft: past the cap, `make_room_for_place` puts the least-used place

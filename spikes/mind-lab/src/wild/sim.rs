@@ -169,6 +169,9 @@ pub struct Setup { pub cfg: S5Config, pub sight: bool, pub model: bool, pub brid
     pub seenwater: bool,
     /// `seenfood` (`mind::Config::seen_food`): the same for food. Hashed under `0x0149` when on.
     pub seenfood: bool,
+    /// `placefelt` (`mind::Config::place_felt`): the place underfoot is context by what it eases
+    /// now, not flat (lead note ryx8). Hashed under `0x015b` when on.
+    pub placefelt: bool,
     /// `resthere` (`mind::Config::rest_here`, for villagers, not wanderers): rest where I stand is
     /// weighed against every place once tired. Hashed by the minds' Config (`0xb0`) when on.
     pub resthere: bool,
@@ -259,7 +262,7 @@ impl Setup {
     pub fn of(mode: &str) -> Setup {
         let mut y = YearSetup::new(0, 1);
         y.apply_mode(mode);
-        let mut s = Setup { cfg: y.cfg, sight: y.sight, model: y.model, bridge: BridgeCfg::default(), map: world::MAP, vcap: 10, per: None, wanderers: None, sw: world::Switches::default(), desperate: false, nostudy: false, rest: false, empty: false, judge: false, dark: false, rest2: false, fedsplit: false, rest3: false, cap: 0, know: Know::default(), bfire: false, bfasting: false, fast2: false, fast_from: FAST_FROM, fast3: false, mix: false, fast4: false, seen2: false, search2: false, want2: false, found2: false, maphold: false, walkonce: false, approachown: false, walkcell: false, pcap: 0, emptyfade: false, harmwalk: false, seenwater: false, seenfood: false, resthere: false, where_k: 0, nightlinks: false, efx2: false, efhalf: false, sightempty: false, foundwater: false };
+        let mut s = Setup { cfg: y.cfg, sight: y.sight, model: y.model, bridge: BridgeCfg::default(), map: world::MAP, vcap: 10, per: None, wanderers: None, sw: world::Switches::default(), desperate: false, nostudy: false, rest: false, empty: false, judge: false, dark: false, rest2: false, fedsplit: false, rest3: false, cap: 0, know: Know::default(), bfire: false, bfasting: false, fast2: false, fast_from: FAST_FROM, fast3: false, mix: false, fast4: false, seen2: false, search2: false, want2: false, found2: false, maphold: false, walkonce: false, approachown: false, walkcell: false, pcap: 0, emptyfade: false, harmwalk: false, seenwater: false, seenfood: false, placefelt: false, resthere: false, where_k: 0, nightlinks: false, efx2: false, efhalf: false, sightempty: false, foundwater: false };
         // (Lead note 85v4: `herewalk` is a fault fix, on in every mode; `noherewalk` turns it off.)
         s.bridge.here_walk = true;
         for part in mode.split('+') {
@@ -409,6 +412,7 @@ impl Setup {
                 "harmwalk" => s.harmwalk = true,
                 "seenwater" => s.seenwater = true,
                 "seenfood" => s.seenfood = true,
+                "placefelt" => s.placefelt = true,
                 "resthere" => s.resthere = true,
                 _ if part.strip_prefix("where").is_some_and(|x| x.parse::<u8>().is_ok_and(|n| n > 0)) => s.where_k = part[5..].parse().unwrap(),
                 "nightlinks" => s.nightlinks = true,
@@ -1458,6 +1462,7 @@ let mut sim = Sim { spec: spec.clone(), setup: s, w, folk, meas, home, cost: Cos
         if self.setup.harmwalk { 0xdau8.hash(&mut h); }
         if self.setup.seenwater { 0x0147u16.hash(&mut h); }
         if self.setup.seenfood { 0x0149u16.hash(&mut h); }
+        if self.setup.placefelt { 0x015bu16.hash(&mut h); }
         // (`debtsleep` 0x014c; its state is each villager's `ext20`, 0x014d.)
         if self.setup.bridge.debt_sleep { 0x014cu16.hash(&mut h); }
         // (`relief2` 0x0154; its state is each villager's `ext21`, 0x0155. 0x0150-0x0151 were
@@ -2038,6 +2043,7 @@ fn found(w: &World, s: &Setup, seed: u64, i: usize, uid: usize, home: &[u8], sta
     p.m.cfg.harm_walk = s.harmwalk;
     p.m.cfg.seen_water = s.seenwater;
     p.m.cfg.seen_food = s.seenfood;
+    p.m.cfg.place_felt = s.placefelt;
     p.m.cfg.rest_here = s.resthere && !wanderer;
     p.m.cfg.where_k = if wanderer { 0 } else { s.where_k };
     p.m.cfg.sight_empty = s.sightempty;
