@@ -312,7 +312,7 @@ impl Bodies {
             b.mode = Mode::Stand;
         }
         // A posture or a crouch the new act replaces (a lying body gets up).
-        if matches!(b.mode, Mode::Posture(_)) { if let Some(o) = wild::leave(b) { pending.push((id, o)) } }
+        if matches!(b.mode, Mode::Posture(_)) { if let Some(o) = wild::leave(b, &sim.world) { pending.push((id, o)) } }
         if matches!(b.mode, Mode::Pounce(_)) { pending.push((id, Outcome::Interrupted)); b.mode = Mode::Stand }
         // A crouch before take-off is cut short; a landing is already over.
         if let Mode::Fly(f) = &b.mode {
@@ -439,7 +439,7 @@ impl Bodies {
         }
         let every = sim.structure_every.max(1);
         if (sim.world.tick + every / 2) % every != 0 { return 0 }
-        let all = loads(&self.list);
+        let all = loads(&self.list, &sim.world);
         if on_wood(&sim.world, &all).is_empty() { return 0 }
         fresh_cells(sim);
         let on = on_wood(&sim.world, &all);
@@ -500,7 +500,7 @@ impl Bodies {
     /// outside the box or in bricks not resident are left out.
     pub fn write_loads(&self, world: &mut fv_core::world::World) {
         let (nx, ny, nz) = (world.nx as i64, world.ny as i64, world.nz as i64);
-        let map: std::collections::BTreeMap<[usize; 3], i64> = loads(&self.list).into_iter()
+        let map: std::collections::BTreeMap<[usize; 3], i64> = loads(&self.list, world).into_iter()
             .filter(|(c, f)| *f != 0 && c[0] >= 0 && c[1] >= 0 && c[2] >= 0 && c[0] < nx && c[1] < ny && c[2] < nz)
             .map(|(c, f)| ([c[0] as usize, c[1] as usize, c[2] as usize], f))
             .filter(|(c, _)| world.try_idx(c[0], c[1], c[2]).is_some())
@@ -640,7 +640,7 @@ impl Bodies {
         self.bleeding(sim, &mut out);
         for (b, s0) in self.list.iter_mut().zip(marks) { tee::fold(b, s0 - b.store) }
         out.sort_by_key(|o| o.0);
-        self.loads = loads(&self.list);
+        self.loads = loads(&self.list, &sim.world);
         out
     }
 }
@@ -863,13 +863,15 @@ fn give_impact(b: &mut Body, sim: &mut Sim, q: i128) {
 /// - **Lying** in a settled posture (`wild`): its weight over the cells
 ///   under its body, evenly, to the µN. A person settled kneeling, sitting
 ///   or lying (`rest`): over the cells under its knees, shins, feet,
-///   buttocks, back or head by their shares, to the µN.
+///   buttocks, back or head by their shares, each over a patch 10 cm across
+///   whatever the cells' size, to the µN. So does one who has fallen.
+///   (Known gap: a foot still presses on one cell.)
 /// - Falling, carried and leaping bodies book nothing; a climber books its holds
 ///   (`climb::loads`).
 ///
 /// For far bodies (WO26's point tier) [`far_load`] books the weight on one
 /// cell instead: the same stride average, no peaks.
-pub fn loads(list: &[Body]) -> Vec<([i64; 3], i64)> {
+pub fn loads(list: &[Body], world: &fv_core::world::World) -> Vec<([i64; 3], i64)> {
     let mut v: Vec<([i64; 3], i64)> = Vec::new();
     for b in list {
         if matches!(b.mode, Mode::Fall { .. }) || joint::carried(b) || wild::flying(b) { continue }
@@ -891,11 +893,12 @@ pub fn loads(list: &[Body]) -> Vec<([i64; 3], i64)> {
         // Lying settled: the weight on the ground under the body (`wild`).
         if let Mode::Posture(p) = &b.mode { if p.posture.lying() && p.settled() { wild::lying_loads(p, w, under, &mut v); continue } }
         // A person kneeling, sitting or lying settled: on the ground under it (`rest`).
-        if let Mode::Rest(r) = &b.mode { if rest::loads(r, w, under, &mut v) { continue } }
+        if let Mode::Rest(r) = &b.mode { if rest::loads(r, w, under, world, &mut v) { continue } }
         let c = walk::contacts(b);
         if !moving {
             let feet: Vec<(Plant, i64)> = (0..4).filter_map(|k| c.plants[k].map(|p| (p, c.share[k]))).collect();
-            if feet.is_empty() { v.push((under, w)); continue }
+            // (Fallen, or with nothing under either foot.)
+            if feet.is_empty() { rest::press(world, under, w, &mut v); continue }
             let total: i64 = feet.iter().map(|f| f.1).sum();
             let parts: Vec<i64> = feet.iter().map(|f| (w as i128 * f.1 as i128 / total as i128) as i64).collect();
             let rem = w - parts.iter().sum::<i64>();

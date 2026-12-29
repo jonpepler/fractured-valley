@@ -175,9 +175,9 @@ pub fn mouth_at(b: &Body) -> [i64; 3] {
         (Plan::Biped, Mode::Lie { .. }) => (h * 385 / 1000, h * 6 / 100),
         (Plan::Biped, Mode::Rest(r)) if r.settled() => match r.posture {
             // (`rest`'s points: the head, or the buttocks under it.)
-            Posture::Lie => (b.build.scaled(-800_000), h * 8 / 100),
-            Posture::Sit => (b.build.scaled(-100_000), h - b.build.leg),
-            Posture::Kneel => (h / 10, h * 9 / 10 - b.build.leg / 2),
+            Posture::Lie => (b.build.scaled(-800_000), h * 8 / 100 - crate::rest::sunk(b)),
+            Posture::Sit => (b.build.scaled(-100_000), h - b.build.leg - crate::rest::sunk(b)),
+            Posture::Kneel => (h / 10, h * 9 / 10 - b.build.leg / 2 - crate::rest::sunk(b)),
             Posture::Stoop => (h * 3 / 10, h * 3 / 4),
             _ => upright,
         },

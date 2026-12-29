@@ -154,7 +154,7 @@ fn run(sim: &mut Sim, scene: Scene, count: usize, ticks: u64, warm: u64, hashing
     // loads() alone (it runs at the end of every step): its share.
     let t0 = Instant::now();
     let reps = 20;
-    for _ in 0..reps { std::hint::black_box(loads(&bodies.list)); }
+    for _ in 0..reps { std::hint::black_box(loads(&bodies.list, &sim.world)); }
     r.ns_loads = t0.elapsed().as_nanos() / reps;
     if hashing { format!("{:?}", bodies.list).hash(&mut h); r.hash = h.finish() }
     r

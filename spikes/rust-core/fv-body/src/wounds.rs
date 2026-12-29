@@ -144,7 +144,7 @@ impl Bodies {
         if collapse::start(b, w, w.tick) { return }
         if b.build.quad().is_some() {
             if !matches!(&b.mode, Mode::Posture(p) if p.posture.lying()) {
-                wild::leave(b);
+                wild::leave(b, w);
                 walk::stop(b, w);
                 wild::start(b, w, wild::Posture::Bedded);
                 return;

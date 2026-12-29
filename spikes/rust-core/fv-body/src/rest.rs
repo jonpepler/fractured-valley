@@ -36,6 +36,17 @@
 //!
 //! **Room.** Kneeling, sitting and lying need the ground along the heading
 //! open over a support where the body will be ([`room`]): else `Refused`.
+//! Soft plants (grass, moss, leaves: [`crate::ground::soft`]) are no obstacle:
+//! the body goes down through them to the firm ground they grow on, up to
+//! [`crate::ground::PRESS`] below its soles if it stood on top of them, and
+//! that further way is booked with the rest of the drop. It rests on the
+//! highest ground along it ([`sink`]): one stone as high as the tips, or one
+//! spot with nothing firm under it, keeps it up on them. Settled below its
+//! soles, it is what bears it that holds it up, not the tips it stood on.
+//! Known gaps: one who dies lying in grass is laid on top of it (`die`), and
+//! one who faints sitting or kneeling in it has the legs start under the hips
+//! (`collapse`); a hedge or a hut's wall of nothing but leaves stops nobody
+//! lying down; the plants aren't left flattened.
 //!
 //! **Loads** ([`loads`]). Getting down, getting up and stooping, the
 //! weight is on the feet as standing (`lib::loads`). Settled, it goes on
@@ -202,30 +213,64 @@ pub fn drop(b: &Body, p: Posture) -> i64 { b.build.leg * p.person_drop_permille(
 /// A point `along` µm ahead of the soles' point on the heading.
 fn ahead(b: &Body, along: i64) -> [i64; 2] { [b.pos[0] + b.facing[0] * along / 1000, b.pos[1] + b.facing[1] * along / 1000] }
 
-/// The support cell under a point, within a stand's search of the soles'
-/// row.
+/// The support cell under a point: the firm ground there under any soft
+/// plants ([`crate::ground::bed`]), or else what a foot would stand on, within a
+/// stand's search of the soles' row.
 fn support_at(b: &Body, w: &World, at: [i64; 2]) -> Option<[i64; 3]> {
+    use crate::ground::{bed, inside_xy, open, support};
     let c = [at[0].div_euclid(CELL), at[1].div_euclid(CELL)];
-    if !crate::ground::inside_xy(w, c[0], c[1]) { return None }
-    let r = cells_floor(walk::STAND_SEARCH);
-    crate::ground::support(w, c[0], c[1], b.feet_cell()[2] - 1, r, r).map(|z| [c[0], c[1], z])
+    if !inside_xy(w, c[0], c[1]) { return None }
+    let (r, under) = (cells_floor(walk::STAND_SEARCH), b.feet_cell()[2] - 1);
+    // (In dense plants with nothing firm under them there is no resting.)
+    let foot = || open(w, [c[0], c[1], under + 1]).then(|| support(w, c[0], c[1], under, r, r)).flatten();
+    bed(w, c[0], c[1], under, r).or_else(foot).map(|z| [c[0], c[1], z])
 }
 
-/// Whether there is room for posture `p` where the body stands: every
-/// half cell along [`Posture::reach`], open in the soles' row and over a
-/// support within a stand's search.
-pub fn room(b: &Body, w: &World, p: Posture) -> bool {
-    let Some((a, z)) = p.reach().map(|(a, z)| (b.build.scaled(a), b.build.scaled(z))) else { return true };
-    let row = b.feet_cell()[2];
+/// The points along the heading posture `p` needs, each half a cell on.
+fn along(b: &Body, p: Posture) -> impl Iterator<Item = [i64; 2]> + '_ {
+    let (a, z) = p.reach().map_or((0, -1), |(a, z)| (b.build.scaled(a), b.build.scaled(z)));
     let step = (CELL / 2).max(1);
-    let mut s = a;
-    while s <= z {
-        let at = ahead(b, s);
+    (0..).map(move |k| a + k * step).take_while(move |s| *s <= z).map(|s| ahead(b, s))
+}
+
+/// How far below its soles a body in posture `p` comes to rest, µm: on the
+/// highest of the ground along it, so none where any of that is level with them.
+pub fn sink(b: &Body, w: &World, p: Posture) -> i64 {
+    along(b, p).filter_map(|at| support_at(b, w, at)).map(|c| b.pos[2] - crate::ground::top_um(c[2])).min().unwrap_or(0).max(0)
+}
+
+/// How much of a drop `low` in posture `p` was the way down through grass, µm, if it had settled
+/// there: no more than the ground there lets it be, so none on bare ground.
+pub fn had(b: &Body, w: &World, p: Posture, low: i64) -> i64 { (low - drop(b, p)).clamp(0, sink(b, w, p)) }
+
+/// How much of a rest's drop so far is the way down through grass, µm: settled, all it went
+/// beyond its posture's own drop; on the way, in proportion, from what it had to what it goes to.
+/// None on bare ground, unless that has itself just given way. (Reckoned from the grass as it is now: if that has burnt away on the way
+/// down, or the way down was broken off for the way up, less than was booked.)
+fn sunk_by(b: &Body, w: &World, r: &Resting) -> i64 {
+    let part = match r.stage {
+        Stage::Hold => r.low - drop(b, r.posture),
+        Stage::Settle => {
+            let a = r.from.map_or(0, |p| had(b, w, p, r.low0));
+            a + (sink(b, w, r.posture) - a) * r.t as i64 / r.n.max(1) as i64
+        }
+        Stage::Rise => (had(b, w, r.posture, r.low0) as i128 * r.low as i128 / r.low0.max(1) as i128) as i64,
+    };
+    part.clamp(0, r.low.max(0))
+}
+
+/// How far below its soles a settled body rests, µm ([`sink`], as it settled).
+pub fn sunk(b: &Body) -> i64 { match &b.mode { Mode::Rest(r) if r.settled() => (r.low - drop(b, r.posture)).max(0), _ => 0 } }
+
+/// Whether there is room for posture `p` where the body stands: every
+/// half cell along [`Posture::reach`], open or soft in the soles' row and
+/// over a support within a stand's search.
+pub fn room(b: &Body, w: &World, p: Posture) -> bool {
+    let row = b.feet_cell()[2];
+    along(b, p).all(|at| {
         let c = [at[0].div_euclid(CELL), at[1].div_euclid(CELL), row];
-        if !crate::ground::inside_xy(w, c[0], c[1]) || !crate::ground::open(w, c) || support_at(b, w, at).is_none() { return false }
-        s += step;
-    }
-    true
+        crate::ground::inside_xy(w, c[0], c[1]) && crate::ground::yields(w, c) && support_at(b, w, at).is_some()
+    })
 }
 
 /// The support cells under posture `p`'s points.
@@ -235,8 +280,9 @@ fn under_cells(b: &Body, w: &World, p: Posture) -> [Option<[i64; 3]>; 4] {
     out
 }
 
-/// Ticks to go from a drop of `from` µm to posture `to` (`None`:
-/// standing), the time scaled by the part of the way it covers.
+/// Ticks to go from a drop of `low0` µm (less any way down through grass: [`sunk_by`]) to
+/// posture `to` (`None`: standing), the time scaled by the part of the way it
+/// covers. As on bare ground, however far it goes down through grass.
 fn ticks(b: &Body, from: Option<Posture>, low0: i64, to: Option<Posture>) -> u32 {
     let target = to.map_or(0, |p| drop(b, p));
     let n = if target >= low0 {
@@ -282,9 +328,9 @@ pub fn take_kneeling(b: &mut Body, c: [i64; 3], hand: usize, sim: &mut Sim) -> O
 }
 
 /// Begin getting up, then `then`.
-fn rise(b: &Body, r: &mut Resting, then: Then) {
+fn rise(b: &Body, w: &World, r: &mut Resting, then: Then) {
     if r.stage != Stage::Rise {
-        r.n = ticks(b, Some(r.posture), r.low, None);
+        r.n = ticks(b, Some(r.posture), r.low - sunk_by(b, w, r), None);
         r.stage = Stage::Rise;
         r.t = 0;
         r.low0 = r.low;
@@ -323,7 +369,7 @@ pub fn act(b: &mut Body, act: &crate::Act, sim: &mut Sim, pending: &mut Vec<(u64
             cut_take(&mut r, pending, id);
             if r.stage == Stage::Settle { pending.push((id, Outcome::Interrupted)) }
             let then = match *act { Act::WalkTo { goal, speed } => Then::Walk { goal, speed }, _ => Then::Stand };
-            rise(b, &mut r, then);
+            rise(b, &sim.world, &mut r, then);
             None
         }
         Act::Take { cell, hand } if r.posture == Posture::Kneel && r.settled() && r.take.is_none() => {
@@ -362,7 +408,7 @@ pub fn act(b: &mut Body, act: &crate::Act, sim: &mut Sim, pending: &mut Vec<(u64
 fn go(b: &Body, w: &World, r: &Resting, p: Posture) -> Resting {
     let from = Some(r.posture);
     Resting {
-        posture: p, from, stage: Stage::Settle, t: 0, n: ticks(b, from, r.low, Some(p)), low0: r.low, low: r.low,
+        posture: p, from, stage: Stage::Settle, t: 0, n: ticks(b, from, r.low - sunk_by(b, w, r), Some(p)), low0: r.low, low: r.low,
         under: under_cells(b, w, p), then: Then::Stand, take: None, up_after: false,
     }
 }
@@ -377,8 +423,12 @@ pub fn step(b: &mut Body, sim: &mut Sim) -> Option<Outcome> {
     // (Settled, its weight is off its feet: once what bore half of it or more has gone, a
     // seat burnt away or a branch that broke, its heels don't hold it up.)
     let bore = |gone: bool| r.posture.points().iter().zip(r.under.iter()).filter(|(_, c)| c.is_some_and(|c| !gone || !crate::ground::solid(&sim.world, c))).map(|(p, _)| p.1).sum::<i64>();
-    if !crate::supported(b, &sim.world) || r.settled() && bore(false) > 0 && 2 * bore(true) >= bore(false) {
+    // (Settled below its soles, down through grass, its feet hold nothing up either.)
+    let on_feet = !(r.settled() && sunk(b) > 0);
+    if on_feet && !crate::supported(b, &sim.world) || r.settled() && bore(false) > 0 && 2 * bore(true) >= bore(false) {
         b.lift_feet();
+        // (It falls from where it has got to: the way down through the grass is booked already.)
+        b.pos[2] -= sunk_by(b, &sim.world, &r);
         b.mode = Mode::Fall { from_z: b.pos[2] };
         // (What the hand has already is told, as when it is cut short.)
         if let Some(t) = r.take.as_ref().filter(|t| t.took > 0) { return Some(Outcome::Took { mass: t.took }) }
@@ -386,7 +436,7 @@ pub fn step(b: &mut Body, sim: &mut Sim) -> Option<Outcome> {
     }
     match r.stage {
         Stage::Settle | Stage::Rise => {
-            let target = if r.stage == Stage::Settle { drop(b, r.posture) } else { 0 };
+            let target = if r.stage == Stage::Settle { drop(b, r.posture) + sink(b, &sim.world, r.posture) } else { 0 };
             let t = r.t + 1;
             let low = r.low0 + (target - r.low0) * t as i64 / r.n.max(1) as i64;
             let dz = low - r.low;
@@ -447,7 +497,7 @@ pub fn step(b: &mut Body, sim: &mut Sim) -> Option<Outcome> {
                 return o;
             }
             r.take = Some(t2);
-            if done { rise(b, &mut r, Then::Stand) }
+            if done { rise(b, &sim.world, &mut r, Then::Stand) }
             b.mode = Mode::Rest(r);
             None
         }
@@ -458,14 +508,39 @@ pub fn step(b: &mut Body, sim: &mut Sim) -> Option<Outcome> {
 /// weight `w` µN over the cells under its points by their shares (points
 /// with no support leave theirs to the others; none at all: `fallback`,
 /// the cell under the soles), to the µN. `false`: on its feet (getting
-/// down or up, stooping), for `lib::loads`.
-pub fn loads(r: &Resting, w: i64, fallback: [i64; 3], out: &mut Vec<([i64; 3], i64)>) -> bool {
+/// down or up, stooping), for `lib::loads`. A point presses on a patch
+/// [`PATCH`] across ([`patch`]).
+pub fn loads(r: &Resting, w: i64, fallback: [i64; 3], world: &World, out: &mut Vec<([i64; 3], i64)>) -> bool {
     if !r.settled() || r.posture.points().is_empty() { return false }
     let parts: Vec<([i64; 3], i64)> = r.posture.points().iter().zip(r.under.iter()).filter_map(|(&(_, s), c)| c.map(|c| (c, s))).collect();
     if parts.is_empty() { out.push((fallback, w)); return true }
     let total: i64 = parts.iter().map(|p| p.1).sum();
     let each: Vec<i64> = parts.iter().map(|p| (w as i128 * p.1 as i128 / total as i128) as i64).collect();
     let rem = w - each.iter().sum::<i64>();
-    for (k, (p, e)) in parts.iter().zip(&each).enumerate() { out.push((p.0, e + if (k as i64) < rem { 1 } else { 0 })) }
+    for (k, (p, e)) in parts.iter().zip(&each).enumerate() {
+        press(world, p.0, e + if (k as i64) < rem { 1 } else { 0 }, out);
+    }
     true
+}
+
+/// `f` µN pressing on support cell `c`, over the [`patch`] it is in, to the µN.
+pub fn press(w: &World, c: [i64; 3], f: i64, out: &mut Vec<([i64; 3], i64)>) {
+    let on = patch(w, c);
+    let n = on.len() as i64;
+    for (i, a) in on.into_iter().enumerate() { out.push((a, f / n + if (i as i64) < f % n { 1 } else { 0 })) }
+}
+
+/// How wide a patch of ground a knee, a seat, a back or one who has fallen presses on, µm (10 cm) \[U\]: the same however
+/// small the cells are.
+pub const PATCH: i64 = 100_000;
+
+/// The cells of the patch that support cell `c` is in: those level with it that are footing, under
+/// nothing or under what gives; not what gives itself, unless `c` does. In 10 cm cells that is `c`
+/// alone, in 5 cm ones up to four.
+fn patch(w: &World, c: [i64; 3]) -> Vec<[i64; 3]> {
+    use crate::ground::{gives, inside_xy, solid, yields};
+    let n = (PATCH / CELL).max(1);
+    let low = [0, 1].map(|k| c[k].div_euclid(n) * n);
+    let bears = |a: [i64; 3]| inside_xy(w, a[0], a[1]) && solid(w, a) && (!gives(w, a) || gives(w, c)) && yields(w, [a[0], a[1], a[2] + 1]);
+    (0..n * n).map(|i| [low[0] + i % n, low[1] + i / n, c[2]]).filter(|&a| a == c || bears(a)).collect()
 }

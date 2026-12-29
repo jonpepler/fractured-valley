@@ -133,6 +133,31 @@ fn each_postures_loads_sum_to_the_weight() {
     }
 }
 
+/// Soil bears whoever kneels, sits or lies on it, for as long as they do, whatever size the cells
+/// are, bare or under grass: a knee doesn't press on one 5 cm cell of it with all the weight a
+/// 10 cm one takes.
+#[test]
+fn soil_bears_who_rests_on_it() {
+    for (p, grass) in [(Posture::Kneel, false), (Posture::Sit, false), (Posture::Lie, false), (Posture::Kneel, true), (Posture::Sit, true)] {
+        let mut w = common::world(40, 12, 24, 7, celsius(15));
+        let subs = w.subs.clone();
+        let (soil, tuft) = (Cell::solid_of(SOIL, 1000, 100, celsius(15), &subs), Cell::solid_of(GRASS, 1000, 1000, celsius(15), &subs));
+        for z in 0..4 { for y in 0..12 { for x in 0..40 { common::set(&mut w, x, y, z, soil) } } }
+        // (All but where he stands.)
+        if grass { for y in 0..12 { for x in 0..40 { if [x, y] != [12, 6] { common::set(&mut w, x, y, 4, tuft) } } } }
+        bond_all(&mut w, natural_bonds);
+        let (mut sim, mut b, mut t) = (Sim::new(w, Sky::NIGHT), person(), 0);
+        assert_eq!(b.act(1, Act::Posture(p), &mut sim), None);
+        until(&mut sim, &mut b, &mut t, 100, |o| *o == Outcome::Posed(p));
+        for _ in 0..400 {
+            assert_eq!(tick(&mut sim, &mut b, t), vec![], "{p:?} at tick {t}, in grass: {grass}");
+            assert_eq!(load_sum(&b), b.list[0].weight_un());
+            t += 1;
+        }
+        assert!(matches!(&b.list[0].mode, Mode::Rest(r) if r.settled()), "{p:?}");
+    }
+}
+
 /// Down, hold, up: every book exact each tick (checked in `tick`); the
 /// centre's fall booked as gravity's work, exactly the drop's potential
 /// energy, and all of it given back by the rise (but for the breath it is
@@ -498,3 +523,289 @@ fn no_figure_point_is_buried() {
     }
 }
 
+/// The field under a dense meadow (full cells of grass, or of `of`), `high` × 10 cm high; the
+/// column the person stands in is bare if `gap`.
+fn meadow_of(of: u8, high: usize, gap: bool) -> World {
+    let mut w = field();
+    let grass = Cell::solid_of(of, 1000, 1000, celsius(15), &w.subs.clone());
+    for y in 0..12 { for x in 0..40 { if !gap || [x, y] != [12, 6] { for z in 0..high { common::set(&mut w, x, y, 4 + z, grass) } } } }
+    bond_all(&mut w, natural_bonds);
+    w
+}
+
+/// Someone at [`AT`], their feet planted, on the ground there or on top of what is footing on it.
+fn standing(w: &World) -> Bodies {
+    let mut z = AT[2] / CELL;
+    while fv_body::ground::solid(w, [AT[0] / CELL, AT[1] / CELL, z]) { z += 1 }
+    let mut b = Bodies::default();
+    b.add(Body::new(1, Build::PERSON, 70 * KG, [AT[0], AT[1], z * CELL], 50_000_000_000));
+    walk::stand_feet(&mut b.list[0], w);
+    b
+}
+
+fn joints(sim: &Sim, b: &Bodies, tick: u64, frac: f32) -> Vec<[f32; 3]> { fv_body::pose::figures(&b.list, Some(&sim.world), tick, frac)[0].joints.clone() }
+
+/// The furthest any joint of `a` is from its fellow in `b`, m.
+fn apart(a: &[[f32; 3]], b: &[[f32; 3]]) -> f32 {
+    a.iter().zip(b).map(|(a, b)| (0..3).map(|k| (a[k] - b[k]).powi(2)).sum::<f32>().sqrt()).fold(0.0, f32::max) * CELL as f32 / 1e6
+}
+
+/// Settled in posture `p` on `w`: its outcome, what bears it and its picture.
+fn settled(w: World, p: Posture) -> (Option<Outcome>, Vec<u8>, Vec<[f32; 3]>) {
+    let mut b = standing(&w);
+    let mut sim = Sim::new(w, Sky::NIGHT);
+    if let Some(o) = b.act(1, Act::Posture(p), &mut sim) { return (Some(o), vec![], vec![]) }
+    let mut t = 0;
+    let got = until(&mut sim, &mut b, &mut t, 100, |o| matches!(o, Outcome::Posed(_))).pop().map(|o| o.1);
+    tick(&mut sim, &mut b, t);
+    let on = b.loads.iter().map(|(c, _)| sim.world.get(c[0] as usize, c[1] as usize, c[2] as usize).substance).collect();
+    (got, on, joints(&sim, &b, 1_000, 0.0))
+}
+
+/// Grass, moss and leaves bend under who kneels, sits or lies down in them, from a bare spot or
+/// from on top of them: they rest on the ground those grow on, and are drawn there, as on bare
+/// ground, neither on the tips nor in the ground. (A sleeper stood all night in a January meadow:
+/// WO32.)
+#[test]
+fn he_lies_down_in_a_meadow() {
+    for p in [Posture::Kneel, Posture::Sit, Posture::Lie] {
+        let bare = settled(field(), p).2;
+        for (of, high, gap) in [(GRASS, 1, true), (GRASS, 3, true), (GRASS, 1, false), (GRASS, 3, false), (MOSS, 1, false), (LEAVES, 2, false)] {
+            let (o, on, here) = settled(meadow_of(of, high, gap), p);
+            let what = format!("{p:?} in {of} {high}0 cm high, from a bare spot: {gap}");
+            assert_eq!(o, Some(Outcome::Posed(p)), "{what}");
+            assert!(!on.is_empty() && on.iter().all(|&s| s == STONE), "{what}: borne by {on:?}");
+            assert!(apart(&here, &bare) < 0.001, "{what}: {} m from where it is on bare ground", apart(&here, &bare));
+        }
+    }
+}
+
+/// What is stiff still stops him: a stone hidden in the grass and one just over it, a log across
+/// him, a wall, and a heap of sticks.
+#[test]
+fn a_log_or_a_wall_in_the_meadow_still_stops_him() {
+    let with = |of: u8, xs: std::ops::Range<usize>, zs: std::ops::Range<usize>, gap: bool| {
+        let mut w = meadow_of(GRASS, 1, gap);
+        let c = Cell::solid_of(of, 1000, if of == IRON { 0 } else { 2 }, celsius(15), &w.subs.clone());
+        let wide = if of == IRON { 6..7 } else { 0..12 };
+        for z in zs { for y in wide.clone() { for x in xs.clone() { common::set(&mut w, x, y, z, c) } } }
+        bond_all(&mut w, natural_bonds);
+        w
+    };
+    for gap in [true, false] {
+        for (what, of, xs, zs) in [("a lump over the grass", IRON, 8..9, 4..6), ("a log", WOOD, 17..19, 4..6), ("a wall", BRICK, 7..8, 4..20), ("sticks", KINDLING, 16..20, 4..6)] {
+            assert_eq!(settled(with(of, xs, zs, gap), Posture::Lie).0, Some(Outcome::Refused), "{what}, from a bare spot: {gap}");
+        }
+    }
+    assert_eq!(settled(with(IRON, 8..9, 4..5, true), Posture::Lie).0, Some(Outcome::Refused), "a lump in the grass");
+    // From on top of the grass, a lump as high as it is: he lies across that, on the tips.
+    let (o, _, here) = settled(with(IRON, 8..9, 4..5, false), Posture::Lie);
+    let bare = settled(field(), Posture::Lie).2;
+    assert_eq!(o, Some(Outcome::Posed(Posture::Lie)));
+    for (a, b) in here.iter().zip(&bare) { assert!(((a[2] - b[2]) * CELL as f32 / 1e6 - 0.1).abs() < 0.03, "{a:?} against {b:?} on bare ground") }
+}
+
+/// Down through grass he takes the time he takes on bare ground, from any posture to another,
+/// and the further way down is booked as gravity's work, no more and no less, and back up.
+#[test]
+fn going_down_through_grass_takes_no_longer_and_is_booked() {
+    let play = |w: World| {
+        let mut b = standing(&w);
+        let (mut sim, mut t, mut took, mut work) = (Sim::new(w, Sky::NIGHT), 0, vec![], vec![]);
+        for p in [Some(Posture::Kneel), Some(Posture::Sit), Some(Posture::Lie), Some(Posture::Sit), None] {
+            let (from, w0) = (t, b.list[0].gravity_work);
+            assert_eq!(b.act(1, p.map_or(Act::Stand, Act::Posture), &mut sim), None);
+            until(&mut sim, &mut b, &mut t, 200, |o| matches!(o, Outcome::Posed(_) | Outcome::Up));
+            took.push(t - from);
+            work.push(b.list[0].gravity_work - w0);
+        }
+        (took, work)
+    };
+    let (took, work) = play(field());
+    for high in 1..=3 {
+        let (t, g) = play(meadow_of(GRASS, high, false));
+        assert_eq!(t, took, "in grass {high}0 cm high");
+        // (All of it on the way down to the kneel; each way after that as on bare ground.)
+        let deep = potential(70 * KG, high as i64 * DM);
+        let more: Vec<i128> = g.iter().zip(&work).map(|(a, b)| a - b).collect();
+        for (k, want) in [deep, 0, 0, 0, -deep].into_iter().enumerate() { assert!((more[k] - want).abs() * 100 < deep, "in grass {high}0 cm high, step {k}: {} more than on bare ground, not {want}", more[k]) }
+    }
+}
+
+/// Asleep on the ground under tall grass, he stays there when what he stood on goes; told to get
+/// up, he drops no further than he has still to go.
+#[test]
+fn the_grass_under_his_soles_can_go_while_he_sleeps() {
+    let w = meadow_of(GRASS, 3, false);
+    let mut b = standing(&w);
+    let (mut sim, mut t) = (Sim::new(w, Sky::NIGHT), 0);
+    b.act(1, Act::Posture(Posture::Lie), &mut sim);
+    until(&mut sim, &mut b, &mut t, 100, |o| *o == Outcome::Posed(Posture::Lie));
+    // (As if grazed: the world's own books are not what is looked at here.)
+    let air = Cell::air(celsius(15), &sim.world.subs.clone());
+    for x in 11..14 { for y in 5..8 { for z in 4..7 { common::set(&mut sim.world, x, y, z, air) } } }
+    let (work, pos) = (b.list[0].gravity_work, b.list[0].pos);
+    for _ in 0..20 { bodies_only(&mut sim, &mut b) }
+    assert!(matches!(&b.list[0].mode, Mode::Rest(r) if r.settled()), "{:?}", b.list[0].mode);
+    assert_eq!((b.list[0].gravity_work, b.list[0].pos), (work, pos));
+    b.act(1, Act::Stand, &mut sim);
+    for _ in 0..200 { bodies_only(&mut sim, &mut b) }
+    let (z, fell) = (b.list[0].pos[2], b.list[0].gravity_work - work);
+    assert_eq!(z, AT[2], "on the ground");
+    assert!(fell < potential(b.list[0].mass(), DM / 5), "booked again: {fell}");
+}
+
+/// On bare ground nothing of this shows: lying, he starts to kneel and changes his mind, and is
+/// never drawn under the ground; up from there takes the time from a kneel, back down next to none.
+#[test]
+fn a_change_of_mind_on_bare_ground_is_as_it_was() {
+    for (act, end, most) in [(Act::Stand, Outcome::Up, Posture::Kneel.up_ticks() as u64), (Act::Posture(Posture::Lie), Outcome::Posed(Posture::Lie), 4)] {
+        let w = field();
+        let mut b = standing(&w);
+        let (mut sim, mut t) = (Sim::new(w, Sky::NIGHT), 0);
+        b.act(1, Act::Posture(Posture::Lie), &mut sim);
+        until(&mut sim, &mut b, &mut t, 100, |o| *o == Outcome::Posed(Posture::Lie));
+        b.act(1, Act::Posture(Posture::Kneel), &mut sim);
+        for _ in 0..2 { tick(&mut sim, &mut b, t); t += 1 }
+        b.act(1, act, &mut sim);
+        let from = t;
+        for _ in 0..100 {
+            let low = (0..10).flat_map(|i| joints(&sim, &b, t, i as f32 / 10.0)).map(|p| p[2]).fold(f32::MAX, f32::min) * CELL as f32;
+            assert!(low > (AT[2] - DM / 10) as f32, "drawn {low} µm up, the ground at {}", AT[2]);
+            let o = tick(&mut sim, &mut b, t);
+            t += 1;
+            if o.iter().any(|x| x.1 == end) { break }
+        }
+        assert!(t - from <= most, "{end:?} after {} ticks, not {most}", t - from);
+    }
+}
+
+/// His footing goes as he changes from lying to kneeling: he falls from where he was, onto the
+/// ground, not into it; on bare ground and in tall grass.
+#[test]
+fn a_footing_lost_on_the_way_up_drops_him_on_the_ground() {
+    for w in [field(), meadow_of(GRASS, 3, false)] {
+        let mut b = standing(&w);
+        let (mut sim, mut t) = (Sim::new(w, Sky::NIGHT), 0);
+        b.act(1, Act::Posture(Posture::Lie), &mut sim);
+        until(&mut sim, &mut b, &mut t, 100, |o| *o == Outcome::Posed(Posture::Lie));
+        b.act(1, Act::Posture(Posture::Kneel), &mut sim);
+        for _ in 0..3 { tick(&mut sim, &mut b, t); t += 1 }
+        let air = Cell::air(celsius(15), &sim.world.subs.clone());
+        for x in 11..14 { for y in 5..8 { for z in 2..7 { common::set(&mut sim.world, x, y, z, air) } } }
+        for _ in 0..200 {
+            bodies_only(&mut sim, &mut b);
+            assert!(!fv_body::ground::solid(&sim.world, b.list[0].feet_cell()), "in the ground: {} µm", b.list[0].pos[2]);
+        }
+        assert_eq!(b.list[0].pos[2], 2 * DM);
+    }
+}
+
+/// What he stood on goes when he is three quarters of the way down through tall grass: gravity
+/// has done the work of the way he really went, once.
+#[test]
+fn a_footing_lost_on_the_way_down_is_booked_once() {
+    let w = meadow_of(GRASS, 3, false);
+    let mut b = standing(&w);
+    let mut sim = Sim::new(w, Sky::NIGHT);
+    let start = b.list[0].gravity_work;
+    b.act(1, Act::Posture(Posture::Lie), &mut sim);
+    for t in 0..45 { tick(&mut sim, &mut b, t); }
+    let Mode::Rest(r) = b.list[0].mode.clone() else { panic!("{:?}", b.list[0].mode) };
+    // (Of the drop so far, the posture's own part.)
+    let lie = rest::drop(&b.list[0], Posture::Lie);
+    let own = r.low * lie / (lie + 3 * DM);
+    let air = Cell::air(celsius(15), &sim.world.subs.clone());
+    for x in 11..14 { for y in 5..8 { for z in 4..7 { common::set(&mut sim.world, x, y, z, air) } } }
+    for _ in 0..5 { bodies_only(&mut sim, &mut b) }
+    let (did, want) = (b.list[0].gravity_work - start, potential(b.list[0].mass(), own + 3 * DM));
+    assert_eq!(b.list[0].pos[2], AT[2]);
+    assert!((did - want).abs() * 50 < want, "{did}, not {want}");
+}
+
+/// One tick of the bodies alone, their books checked.
+fn bodies_only(sim: &mut Sim, b: &mut Bodies) {
+    sim.world.tick += 1;
+    b.step(sim);
+    for b in &b.list { assert_eq!(b.gap(), (0, 0)) }
+}
+
+/// He gets down in the meadow and up again, and stands where he stood. No joint of his picture
+/// jumps: in a tenth of a tick none goes over 3 cm further than on bare ground (our own bound; it
+/// was 18 cm in grass 30 cm high before what keeps a standing leg out of the grass faded).
+#[test]
+fn he_gets_up_again_in_the_meadow() {
+    let play = |w: World| {
+        let mut b = standing(&w);
+        let (mut sim, mut t, at) = (Sim::new(w, Sky::NIGHT), 0, b.list[0].pos);
+        let (mut last, mut most) = (joints(&sim, &b, 0, 0.0), 0.0f32);
+        for (act, end) in [(Act::Posture(Posture::Lie), Outcome::Posed(Posture::Lie)), (Act::Stand, Outcome::Up)] {
+            assert_eq!(b.act(1, act, &mut sim), None);
+            let done = (0..200).any(|_| {
+                let o = tick(&mut sim, &mut b, t);
+                t += 1;
+                for i in 0..10 { let j = joints(&sim, &b, t, i as f32 / 10.0); most = most.max(apart(&j, &last)); last = j }
+                o.iter().any(|x| x.1 == end)
+            });
+            assert!(done, "never {end:?}");
+        }
+        assert_eq!((b.list[0].pos, &b.list[0].mode), (at, &Mode::Stand));
+        most
+    };
+    let bare = play(field());
+    for (high, gap) in [(1, true), (3, true), (1, false), (3, false)] {
+        let grass = play(meadow_of(GRASS, high, gap));
+        // (Known gap: grass bears nothing, so on top of 30 cm of it what is under each foot crumples a
+        // cell the moment he stands there, and his feet are planted lower once he is up again.)
+        // In 5 cm cells a foot presses four times as hard on the one it is on, and 10 cm of grass does it too.
+        let most = if high == 3 && !gap { 0.11 } else if CELL < DM { 0.05 } else { 0.03 };
+        assert!(grass <= bare + most, "in grass {high}0 cm high (a bare spot: {gap}) a joint went {grass} m in a tenth of a tick, {bare} on bare ground");
+    }
+}
+
+/// With no grass about, getting down beside a stone is drawn as it always was: each joint kept
+/// out of the stone once.
+#[test]
+fn beside_a_stone_he_is_kept_out_of_it_once() {
+    let (w, _) = field_with_stone();
+    let mut b = standing(&w);
+    let (mut sim, mut t) = (Sim::new(w, Sky::NIGHT), 0);
+    assert_eq!(b.act(1, Act::Posture(Posture::Kneel), &mut sim), None);
+    for _ in 0..24 {
+        let mut plain = fv_body::pose::figures(&b.list, None, t, 0.5)[0].joints.clone();
+        fv_body::pose::clear_of_cells(&mut plain, fv_draw::Plan::Biped, &sim.world);
+        assert!(apart(&joints(&sim, &b, t, 0.5), &plain) < 1e-4, "at tick {t}");
+        tick(&mut sim, &mut b, t);
+        t += 1;
+    }
+}
+
+/// He kneels in the grass for what lies at his feet, takes it and stands up.
+#[test]
+fn he_kneels_in_the_grass_for_what_is_at_his_feet() {
+    let mut w = meadow_of(GRASS, 1, true);
+    let c = common::cell_of_dm([15, 6, 4]);
+    let wood = Cell::solid_of(WOOD, 1000, 100, celsius(15), &w.subs.clone());
+    w.set(c[0] as usize, c[1] as usize, c[2] as usize, wood);
+    bond_all(&mut w, natural_bonds);
+    let (mut sim, mut b, mut t) = (Sim::new(w, Sky::NIGHT), person(), 0);
+    assert_eq!(b.act(1, Act::Take { cell: c, hand: 0 }, &mut sim), None);
+    let mut knelt = false;
+    for _ in 0..200 {
+        let o = tick(&mut sim, &mut b, t);
+        t += 1;
+        knelt |= matches!(&b.list[0].mode, Mode::Rest(r) if r.posture == Posture::Kneel && r.settled());
+        if let Some(Outcome::Took { mass }) = o.iter().map(|x| &x.1).find(|x| matches!(x, Outcome::Took { .. })) {
+            assert!(knelt && *mass > 0 && b.list[0].mode == Mode::Stand);
+            return;
+        }
+    }
+    panic!("never took it: {:?}", b.list[0].mode);
+}
+
+/// What gives and what doesn't, by its stiffness and strength.
+#[test]
+fn soft_plants_give_and_the_rest_does_not() {
+    let give: Vec<u8> = table().iter().enumerate().filter(|(_, s)| fv_body::ground::soft(s)).map(|(k, _)| k as u8).collect();
+    assert_eq!(give, [GRASS, LEAVES, MOSS]);
+}

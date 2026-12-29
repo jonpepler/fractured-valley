@@ -22,6 +22,8 @@
 //! the support cells under its hips, middle and shoulders ([`Posing::under`],
 //! found when it lies down), split evenly to the µN (the remainder to the
 //! first), so every tick sums to exactly the weight.
+//! That is the firm ground under any grass, moss or leaves, and the animal goes
+//! down to it ([`sink`]).
 //!
 //! **Costs.** The body's books stay exact: every cost is store → heat.
 //! - Lying (settled) the resting rate is [`LYING_PERMILLE`] of the standing
@@ -34,7 +36,8 @@
 //!   35 %) [U]: lowering it costs half that work (negative work is cheap),
 //!   getting up again four times it (muscle ~25 % efficient doing positive
 //!   work; Smith, Barclay & Loiselle 2005). Paid from the store as far as it
-//!   goes; the soles don't move, so no gravity work is booked.
+//!   goes; the soles don't move, so no gravity work is booked (nor for the
+//!   way down through grass, [`sink`], which the costs count too).
 //! - Grazing and alert stand at the standing rate.
 //!
 //! ## Pounce (`Act::Pounce`, `Mode::Pounce`)
@@ -113,6 +116,23 @@ pub const LYING_PERMILLE: i128 = 770;
 /// Whether `b` lies settled in a lying posture (it pays [`LYING_PERMILLE`]).
 pub fn lying_settled(b: &Body) -> bool { matches!(&b.mode, Mode::Posture(p) if p.posture.lying() && p.settled()) }
 
+/// The ground under column `c` for a lying animal: firm, under any soft plants
+/// ([`crate::ground::bed`]), or else what a foot would stand on.
+fn under_at(w: &World, c: [i64; 2], z: i64, r: i64) -> Option<i64> {
+    if !crate::ground::inside_xy(w, c[0], c[1]) { return None }
+    crate::ground::bed(w, c[0], c[1], z, r).or_else(|| crate::ground::support(w, c[0], c[1], z, r, r))
+}
+
+/// How far below its soles a lying animal rests, µm, as a person does (`rest::sink`): on the
+/// highest of the ground from its hips to its shoulders.
+pub fn sink(b: &Body, w: &World, p: Posture) -> i64 {
+    let Some(q) = b.build.quad().filter(|_| p.lying()) else { return 0 };
+    let (z, r, step) = (b.feet_cell()[2] - 1, cells_floor(walk::STAND_SEARCH), (CELL / 2).max(1));
+    (0..=q.body / step).map(|k| k * step - q.body / 2)
+        .map(|s| [0, 1].map(|k| (b.pos[k] + b.facing[k] * s / 1000).div_euclid(CELL)))
+        .filter_map(|c| under_at(w, c, z, r)).map(|fz| b.pos[2] - crate::ground::top_um(fz)).min().unwrap_or(0).max(0)
+}
+
 /// The support cells under a body's hips, middle and shoulders, each
 /// within a step of the soles' row.
 fn under_cells(b: &Body, w: &World) -> [Option<[i64; 3]>; 3] {
@@ -123,14 +143,14 @@ fn under_cells(b: &Body, w: &World) -> [Option<[i64; 3]>; 3] {
         let at = [b.pos[0] + b.facing[0] * along / 1000, b.pos[1] + b.facing[1] * along / 1000];
         let c = [at[0].div_euclid(CELL), at[1].div_euclid(CELL)];
         let r = cells_floor(walk::STAND_SEARCH);
-        let cell = crate::ground::support(w, c[0], c[1], z, r, r).map(|fz| [c[0], c[1], fz]);
+        let cell = under_at(w, c, z, r).map(|fz| [c[0], c[1], fz]);
         if cell.is_some() && !out[..k].contains(&cell) { out[k] = cell }
     }
     out
 }
 
 /// The work of the centre's drop for posture `p`, q.
-fn drop_work(b: &Body, p: Posture) -> i128 { potential(b.mass(), b.build.leg * p.drop_permille() / 1000) }
+fn drop_work(b: &Body, w: &World, p: Posture) -> i128 { potential(b.mass(), b.build.leg * p.drop_permille() / 1000 + sink(b, w, p)) }
 
 /// Spend up to `q` of the store as heat (what it has).
 fn pay(b: &mut Body, q: i128) { let q = q.min(b.store.max(0)); if q > 0 { b.burn(q) } }
@@ -140,7 +160,7 @@ pub fn start(b: &mut Body, w: &World, p: Posture) -> Option<Outcome> {
     b.set_velocity_muscle([0; 3]);
     walk::stand_feet(b, w);
     let under = under_cells(b, w);
-    pay(b, drop_work(b, p) / 2);
+    pay(b, drop_work(b, w, p) / 2);
     b.mode = Mode::Posture(Posing { posture: p, t: 0, under });
     None
 }
@@ -148,10 +168,10 @@ pub fn start(b: &mut Body, w: &World, p: Posture) -> Option<Outcome> {
 /// A new act replaces the posture: getting up from a lying one costs four
 /// times the work of the drop (as far down as it got). `Interrupted` if it
 /// hadn't settled.
-pub fn leave(b: &mut Body) -> Option<Outcome> {
+pub fn leave(b: &mut Body, w: &World) -> Option<Outcome> {
     let Mode::Posture(p) = b.mode.clone() else { return None };
     let s = p.posture.settle_ticks().max(1) as i128;
-    pay(b, drop_work(b, p.posture) * 4 * (p.t as i128).min(s) / s);
+    pay(b, drop_work(b, w, p.posture) * 4 * (p.t as i128).min(s) / s);
     b.mode = Mode::Stand;
     (!p.settled()).then_some(Outcome::Interrupted)
 }
@@ -160,7 +180,13 @@ pub fn leave(b: &mut Body) -> Option<Outcome> {
 /// (`Interrupted` if not yet settled).
 pub fn step(b: &mut Body, w: &World) -> Option<Outcome> {
     let Mode::Posture(mut p) = b.mode.clone() else { return None };
-    if !crate::supported(b, w) {
+    // (Lying below its soles, down through grass, its feet hold nothing up: what bears it does, as
+    // long as more than half of that is there, as for a person in `rest::step`.)
+    let borne = || {
+        let firm = |c: &&[i64; 3]| crate::ground::top_um(c[2]) < b.pos[2] && !crate::ground::yields(w, **c);
+        p.posture.lying() && p.settled() && 2 * p.under.iter().flatten().filter(firm).count() > p.under.iter().flatten().count()
+    };
+    if !crate::supported(b, w) && !borne() {
         b.lift_feet();
         b.mode = Mode::Fall { from_z: b.pos[2] };
         return (!p.settled()).then_some(Outcome::Interrupted);

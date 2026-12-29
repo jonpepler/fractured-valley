@@ -463,18 +463,25 @@ fn biped_figure(b: &Body, w: Option<&World>, partner: Option<&Body>, tick: u64, 
         Mode::Eat(e) => (eat(b, &r, fr, t, frac, e), Hint::Graze, 0),
         Mode::Drink(d) => (drink(b, &r, fr, t, frac, d), Hint::Graze, 0),
         Mode::Take(k) => (take(b, &r, t, frac, k), Hint::Stand, 0),
-        Mode::Rest(rs) => (rest(b, &r, fr, t, frac, rs), rest_hint(rs), 0),
+        Mode::Rest(rs) => {
+            // (Down through the grass it stood on: `rest::sink`.)
+            let mut low = b.clone();
+            low.pos[2] -= rest_sunk(b, w, rs, frac) as i64;
+            (rest(&low, &r, fr, t, frac, rs), rest_hint(rs), 0)
+        }
         // Quadrupeds only (`Bodies::act` refuses them for people).
         Mode::Posture(_) | Mode::Pounce(_) | Mode::Fly(_) => (stand(b, &r, fr, t), Hint::Stand, 0),
         Mode::Joint(j) => joint(b, w, &r, fr, t, frac, j, partner.filter(|p| p.id == j.partner)),
     };
     let moving = matches!(b.mode, Mode::Walk { .. } | Mode::Fall { .. } | Mode::Joint(_));
-    let at = add(units(b.pos), if moving { beyond(b, frac) } else { eased(b, frac) });
+    let mut at = add(units(b.pos), if moving { beyond(b, frac) } else { eased(b, frac) });
+    // (The ground it is on, for its shadow: down through the grass with it.)
+    if let Mode::Rest(rs) = &b.mode { at[2] -= rest_sunk(b, w, rs, frac) / UNIT as f32 }
     Figure {
         id: b.id,
         plan: Plan::Biped,
         at,
-        joints: { let mut j = pose.0.to_vec(); if let Some(w) = w { clear_of_cells(&mut j, Plan::Biped, w) } j },
+        joints: { let mut j = pose.0.to_vec(); if let Some(w) = w { clear_resting(&mut j, b, w, &r, fr, t, frac) } j },
         hint,
         phase,
         size: r.height,
@@ -1024,6 +1031,19 @@ fn rest_full(b: &Body, r: &Rig, fr: Frame, t: f32, p: Option<crate::wild::Postur
         Some(P::Sit) => sit(b, r, fr, t),
         Some(P::Lie) => lie_back(b, r, fr, t),
         _ => stand(b, r, fr, t),
+    }
+}
+
+/// How far below its soles a person's body is drawn at rest, or getting there or up, µm: down
+/// through grass, so nothing on bare ground.
+fn rest_sunk(b: &Body, w: Option<&World>, rs: &crate::rest::Resting, frac: f32) -> f32 {
+    use crate::rest::{had, sink, sunk, Stage};
+    let Some(w) = w else { return sunk(b) as f32 };
+    let u = min_jerk(((rs.t as f32 + frac) / rs.n.max(1) as f32).clamp(0.0, 1.0));
+    match rs.stage {
+        Stage::Hold => sunk(b) as f32,
+        Stage::Settle => { let (a, z) = (rs.from.map_or(0, |p| had(b, w, p, rs.low0)) as f32, sink(b, w, rs.posture) as f32); a + (z - a) * u }
+        Stage::Rise => had(b, w, rs.posture, rs.low0) as f32 * (1.0 - u),
     }
 }
 
@@ -2073,7 +2093,21 @@ fn quad_figure(b: &Body, w: Option<&World>, q: &crate::body::Quad, tick: u64, fr
         }
     }
     let mut f = quad_assemble(b, &r, fr, g0, feet, &look, hint, phase, t);
-    if let Some(w) = w { clear_of_cells(&mut f.joints, Plan::Quadruped, w) }
+    if let Some(w) = w {
+        match &b.mode {
+            // Lying, down through the grass (`wild::sink`), by as much as it has lain down.
+            Mode::Posture(p) if p.posture.lying() => {
+                let k = settle(p.t, p.posture.settle_ticks(), frac);
+                let low = units([0, 0, crate::wild::sink(b, w, p.posture)])[2] * k;
+                let mut up = f.joints.clone();
+                for v in f.joints.iter_mut() { v[2] -= low }
+                f.at[2] -= low;
+                clear_of(&mut f.joints, Plan::Quadruped, w, true);
+                if k < 1.0 { clear_of_cells(&mut up, Plan::Quadruped, w); for (a, b) in f.joints.iter_mut().zip(&up) { *a = lerp(*b, *a, k) } }
+            }
+            _ => clear_of_cells(&mut f.joints, Plan::Quadruped, w),
+        }
+    }
     f
 }
 
@@ -2088,8 +2122,37 @@ const STRETCH: f32 = 1.15;
 /// way, to an open cell within two units, plus 0.12 unit (a foot cutting a step's
 /// edge comes up onto it, a hand inside a ledge onto its top). Bones may
 /// stretch a little; a few passes.
-pub fn clear_of_cells(j: &mut [V], plan: Plan, w: &World) {
-    use crate::ground::{open, solid};
+pub fn clear_of_cells(j: &mut [V], plan: Plan, w: &World) { clear_of(j, plan, w, false) }
+
+/// A person's joints clear of the cells: kneeling, sitting or lying, grass (or moss, or leaves) is no obstacle
+/// (`rest::room`). Standing and stooping it is, so what that moved the joints by where it got
+/// down from fades out as it goes down, and what it will where it gets up to fades in: a foot kept
+/// out of a tuft doesn't jump into it.
+fn clear_resting(j: &mut [V], b: &Body, w: &World, r: &Rig, fr: Frame, t: f32, frac: f32) {
+    use crate::{rest::Stage, wild::Posture};
+    let up = |p: Option<Posture>| matches!(p, None | Some(Posture::Stoop));
+    let Mode::Rest(rs) = &b.mode else { return clear_of(j, Plan::Biped, w, false) };
+    let u = min_jerk(((rs.t as f32 + frac) / rs.n.max(1) as f32).clamp(0.0, 1.0));
+    // The upright posture it comes from or goes to, and how much of that one there is.
+    let (from, much) = match rs.stage {
+        Stage::Settle if up(rs.from) && !up(Some(rs.posture)) => (rs.from, 1.0 - u),
+        Stage::Settle if !up(rs.from) && up(Some(rs.posture)) => (Some(rs.posture), u),
+        Stage::Rise if !up(Some(rs.posture)) => (None, u),
+        _ => return clear_of(j, Plan::Biped, w, !up(Some(rs.posture))),
+    };
+    clear_of(j, Plan::Biped, w, true);
+    // What only the grass moved it by: stone does in both.
+    let base = rest_full(b, r, fr, t, from).0;
+    let (mut kept, mut through) = (base.to_vec(), base.to_vec());
+    clear_of(&mut kept, Plan::Biped, w, false);
+    clear_of(&mut through, Plan::Biped, w, true);
+    for ((a, k), g) in j.iter_mut().zip(&kept).zip(&through) { *a = add(*a, mul(sub(*k, *g), much)) }
+}
+
+/// [`clear_of_cells`]; with `rests`, soft plants are no obstacle (`ground::gives`).
+fn clear_of(j: &mut [V], plan: Plan, w: &World, rests: bool) {
+    let open = |w: &World, c: [i64; 3]| if rests { crate::ground::yields(w, c) } else { crate::ground::open(w, c) };
+    let solid = |w: &World, c: [i64; 3]| !open(w, c);
     let cell = cell_at;
     // The shortest way out of a solid cell to an open one (≤ 2 units on).
     let exit = |p: V| -> Option<(f32, V)> {

@@ -444,3 +444,49 @@ fn a_roe_lies_down_front_first_and_rises_rump_first() {
     assert!((56..70).any(|t| seen[t][0] > 750 && seen[t][1] < 550), "rump first");
     assert!(seen[85][0] > 950 && seen[85][1] > 950, "up: {:?}", seen[85]);
 }
+
+/// Animals lie down in a meadow too: a roe, a fox and a hare, each standing on the grass (dense
+/// enough to be footing), go down through it to the soil, which bears them; they are drawn there,
+/// as on bare ground, and get down and up again with no jump.
+#[test]
+fn animals_lie_on_the_ground_under_the_grass() {
+    for (what, build, posture) in [("roe", Build::DEER, Posture::Bedded), ("fox", Build::FOX, Posture::Curled), ("hare", Build::HARE, Posture::Crouch)] {
+        let play = |grown: bool| {
+            let mut w = ground(40, 20, 1_000, 0);
+            if grown {
+                let grass = Cell::solid_of(GRASS, 1000, 1000, celsius(15), &w.subs.clone());
+                for x in 0..40 { for y in 0..20 { common::set(&mut w, x, y, 4, grass) } }
+                bond_all(&mut w, natural_bonds);
+            }
+            let mut sim = Sim::new(w, Sky::NIGHT);
+            let mut bodies = Bodies::default();
+            let id = bodies.place(cells(10), cells(10), cells(if grown { 5 } else { 4 }), build, &sim.world);
+            let mut smooth = fv_body::pose::Smoother::default();
+            let (mut lying, mut most, mut last) = (Vec::new(), 0.0f32, None::<Vec<[f32; 3]>>);
+            for t in 0..90u64 {
+                if t == 5 { bodies.act(id, Act::Posture(posture), &mut sim); }
+                if t == 55 { bodies.act(id, Act::Stand, &mut sim); }
+                tick(&mut sim, &mut bodies, t);
+                let b = &bodies.list[0];
+                let j = smooth.apply(b, Some(&sim.world), t, 0.0, fv_body::pose::figures(&bodies.list, Some(&sim.world), t, 0.0).remove(0)).joints;
+                if let Some(l) = &last { most = most.max(j.iter().zip(l).map(|(a, b)| (0..3).map(|k| (a[k] - b[k]).powi(2)).sum::<f32>().sqrt()).fold(0.0, f32::max) * CELL as f32 / 1000.0) }
+                if t == 54 {
+                    assert!(wild::lying_settled(b), "{what}: {:?}", b.mode);
+                    for (c, _) in &bodies.loads { assert_eq!(sim.world.get(c[0] as usize, c[1] as usize, c[2] as usize).substance, SOIL, "{what}: borne by {c:?}") }
+                    lying = j.clone();
+                }
+                last = Some(j);
+            }
+            (lying, most)
+        };
+        let ((bare, a), (grass, b)) = (play(false), play(true));
+        // (Its feet, folded or not, are where it stood.)
+        let off = bare.iter().zip(&grass).map(|(a, b)| (a[2] - b[2]).abs()).fold(0.0, f32::max) * CELL as f32 / 1000.0;
+        eprintln!("{what}: {off} mm between its heights in grass and on bare ground; most a joint moves in a tick {b} mm, {a} on bare ground");
+        assert!(off < 30.0, "{what}: a joint is {off} mm from its height on bare ground");
+        // (It goes 10 cm further in the same time, on a minimum-jerk curve: 1.875 times the mean at
+        // its fastest. And 1 cm more, our own bound.)
+        let further = 1.875 * 100.0 / posture.settle_ticks() as f32;
+        assert!(b < a + further + 10.0, "{what}: a joint moves {b} mm in a tick, {a} on bare ground");
+    }
+}

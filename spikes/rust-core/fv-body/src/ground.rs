@@ -21,6 +21,22 @@ pub fn solid(w: &World, c: [i64; 3]) -> bool {
 /// Whether a body can occupy cell `c` (no solid in it; water is fine).
 pub fn open(w: &World, c: [i64; 3]) -> bool { !solid(w, c) }
 
+/// Soft: matter that is neither stiff nor holds together, so that it bends or is pressed flat
+/// under a body's weight. At most 1 MPa stiff, and 20 kPa to pull apart \[U: chosen, between what
+/// must give and what mustn't\]: grass, moss, leaves; not sticks (4,000 kPa), flesh (40 and more),
+/// soil (20 MPa stiff), wood or stone.
+pub fn soft(s: &fv_core::substance::Substance) -> bool { s.full_mass.0 > 0 && s.strength.stiffness_mpa <= 1 && s.strength.tensile_kpa <= 20 }
+
+/// Whether what is in cell `c` gives way under somebody who lies, sits or kneels down on it:
+/// it is [`soft`], alight or not. (It isn't flattened for whoever comes next: a cell of grass has
+/// no such state. Standing, a dense tuft still counts as footing, [`solid`].)
+pub fn gives(w: &World, c: [i64; 3]) -> bool {
+    inside_xy(w, c[0], c[1]) && c[2] >= 0 && c[2] < w.nz as i64 && soft(&w.subs[w.get(c[0] as usize, c[1] as usize, c[2] as usize).substance as usize])
+}
+
+/// Whether a body at rest can take up cell `c`: open, or what is in it [`gives`].
+pub fn yields(w: &World, c: [i64; 3]) -> bool { open(w, c) || gives(w, c) }
+
 /// The room a standable support needs open over it, µm (a foot and an
 /// ankle, 20 cm), and in cells.
 pub const FOOT_ROOM: i64 = 200_000;
@@ -35,6 +51,22 @@ pub fn support(w: &World, x: i64, y: i64, from_z: i64, up: i64, down: i64) -> Op
     for d in 0..=up.max(down) {
         if d <= up && stands(from_z + d) { return Some(from_z + d) }
         if d > 0 && d <= down && stands(from_z - d) { return Some(from_z - d) }
+    }
+    None
+}
+
+/// How deep in soft plants a body goes down to firm ground, µm (50 cm) \[U\]. Deeper, it lies on
+/// them where they are footing.
+pub const PRESS: i64 = 500_000;
+
+/// The firm ground under a body at rest at column (x, y), its soles' row just above row `under`:
+/// down through what [`gives`] and at most `down` rows of air, with [`FOOT_ROOM`] over it, and all
+/// the way up to the soles' row, that yields. Returns its z.
+pub fn bed(w: &World, x: i64, y: i64, under: i64, down: i64) -> Option<i64> {
+    let mut air = 0;
+    for z in (under - down - cells_ceil(PRESS)..=under).rev() {
+        if !yields(w, [x, y, z]) { return (z + 1..=(z + FOOT_ROWS).max(under + 1)).all(|k| yields(w, [x, y, k])).then_some(z) }
+        if !gives(w, [x, y, z]) { air += 1; if air > down { return None } }
     }
     None
 }

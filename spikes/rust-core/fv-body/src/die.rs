@@ -1017,7 +1017,7 @@ impl Bodies {
         self.died.fat_q += d.die_fat_q;
         self.died.unplaced_q += d.die_unplaced_q;
         self.died.unplaced_mass += d.die_unplaced_mass as i128;
-        self.loads = crate::loads(&self.list);
+        self.loads = crate::loads(&self.list, &sim.world);
         Ok(d)
     }
 }
