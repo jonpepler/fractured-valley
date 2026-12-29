@@ -6,8 +6,9 @@
 #   repros, and a 4-minute soak on the short profile. Policy (lead, 22 Dec):
 #   every repro test runs and every failure is reported, but only one not
 #   listed in fv-soak/known-failures.tsv (a filed, owned bug) fails the run.
-# - Nightly: a 45-minute soak on the full profile, continuing from the seed
-#   the last nightly reached (cached), with its repros uploaded.
+# - Nightly: a 320-minute soak on the full profile, as long as a free Linux
+#   job allows, on fresh seeds each night (from the run number), with its
+#   repros uploaded.
 # - Both: the same scenarios natively and as wasm32 under Node, hash for
 #   hash after every action (12 seeds on push, 60 nightly).
 # The soaks and checks here meet new engine, wildlife and mind-lab code at
@@ -62,37 +63,30 @@ jobs:
       - name: repros (fails only on a failure not in fv-soak/known-failures.tsv)
         run: ci/soak/repros.sh
 
+  # The nightly one fills a free Linux job: 320 minutes of scenes, plus the
+  # build, under GitHub's six-hour limit.
   soak:
     runs-on: ubuntu-latest
+    timeout-minutes: 350
     steps:
       - uses: actions/checkout@v4
       - run: rustup toolchain install stable --profile minimal
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: spikes/rust-core
-      - name: where the last nightly stopped
-        if: github.event_name != 'push'
-        uses: actions/cache/restore@v4
-        with:
-          path: soak-out/checkpoint
-          key: soak-checkpoint-${{ github.run_id }}
-          restore-keys: soak-checkpoint-
       - name: soak
         working-directory: spikes/rust-core
         run: |
           if [ "${{ github.event_name }}" = push ]; then
             cargo run --release -p fv-soak -- soak --out ../../soak-out --from $((GITHUB_RUN_NUMBER * 100000)) --minutes 4 --profile short --fail
           else
-            cargo run --release -p fv-soak -- soak --out ../../soak-out --minutes "${{ inputs.minutes || 45 }}" --fail
+            # Fresh seeds every night, none shared with a push run (those are
+            # below 2,000,000,000) or with the old soak hosts (below 30 million):
+            # a block of a million per run, far more than one night plays.
+            from=$((2000000000 + GITHUB_RUN_NUMBER * 1000000))
+            echo "seeds from $from"
+            cargo run --release -p fv-soak -- soak --out ../../soak-out --from "$from" --minutes "${{ inputs.minutes || 320 }}" --fail
           fi
-      # Kept after a failure too, or a red night would start again from the
-      # same seeds.
-      - name: keep where this nightly stopped
-        if: always() && github.event_name != 'push'
-        uses: actions/cache/save@v4
-        with:
-          path: soak-out/checkpoint
-          key: soak-checkpoint-${{ github.run_id }}
       - name: log and repros
         if: always()
         uses: actions/upload-artifact@v4
