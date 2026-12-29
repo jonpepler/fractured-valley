@@ -867,6 +867,31 @@ fn steam_let_into_cool_stone_condenses() {
     play("fv-soak 1\nscene ground 8 8 8 1\nput lo17 hi27 -2 1x1x1 solid:1 300\nstep 20\n");
 }
 
+/// A cool surface over a white-hot core (stone and soil from about 2,000 K)
+/// that steam condenses on: nine tenths of the dew goes into the core and is
+/// warmed there at the surface's expense, more than its latent heat pays for,
+/// and the surface ends below 0 K. Found by fuzzing single cells after bug
+/// 36's fix, which makes it reachable at 2,000 K and 1 g of steam; before it,
+/// dew formed slower and it took about 3,500 K and 20 g (both cases here).
+#[test]
+fn steam_on_a_cool_crust_over_a_white_hot_core_keeps_it_above_0_k() {
+    use fv_core::{cell::Cell, chem::react_cell, substance::*, tables::tables, units::*};
+    let subs = table();
+    let bad: Vec<String> = [(1_000i64, 2_000i64, 1i64), (100, 3_500, 20)].iter().filter_map(|&(share, core, g)| {
+        let mut c = Cell::solid_of(STONE, share, 0, celsius(15), &subs);
+        let cool = Temperature(285_000);
+        c.gas[Gas::Vapour as usize] = grams(g);
+        c.energy = c.gas_capacity() * cool + c.latent();
+        c.skin = c.skin_capacity(&subs) * cool;
+        c.solid_energy = c.core_capacity(&subs) * Temperature(core * 1_000);
+        (0..200).find_map(|tick| {
+            c = react_cell(c, &subs, tables(), celsius(15), 100, 0, 0);
+            (c.skin.0 < 0).then(|| format!("{share} permille of stone, its core at {core} K, {g} g of steam: surface at {:.1} K after {tick} ticks", c.surface_temperature(&subs).0 as f64 / 1e3))
+        })
+    }).collect();
+    assert!(bad.is_empty(), "{}", bad.join("\n"));
+}
+
 /// Bug 37 (host p8 seed 6300368): in a 4 m/s wind a coarse cell beside a wooden
 /// wall loses about 9 g of its 24 g of air at each coarse step and gets none
 /// back, until its water vapour goes below zero. Only that is checked here:

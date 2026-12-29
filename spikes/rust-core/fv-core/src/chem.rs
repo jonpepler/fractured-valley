@@ -570,15 +570,29 @@ fn evaporate(c: &mut Cell, subs: &[Substance], dm: Mass, ts: Temperature) {
     // air, not by the tuft's size), and that costs about twice the heat the
     // surface holds above 0 K: ~3.7 J a gram of water against ~1.8 J.
     let store = surface_now(c, subs);
-    let pay = LATENT_HEAT_VAPOUR.0 + (GAS_SPECIFIC_HEAT[Gas::Vapour as usize].0 * ts.0.max(0) + 999_999) / 1_000_000;
-    let dm = dm.min(Mass(store.max(0) / pay));
+    // Each µg takes no less than its own share of the store it leaves
+    // (c_w·ts): past ~985 K the vapour's heat and latent together are the
+    // smaller, and every µg that left concentrated what it left behind, so
+    // the last microgram of a boiling puddle kept the heat of all that had
+    // boiled (bug 35). The spare heat leaves with the vapour (hotter steam).
+    let vap_pay = LATENT_HEAT_VAPOUR.0 + (GAS_SPECIFIC_HEAT[Gas::Vapour as usize].0 * ts.0.max(0) + 999_999) / 1_000_000;
+    let pay = vap_pay.max((WATER_SPECIFIC_HEAT.0 * ts.0.max(0) + 999_999) / 1_000_000);
+    // When the last of water that owns its whole store (no solid) leaves,
+    // all of the store goes with it: the per-µg floor of the cap below left
+    // one microgram holding the rest of a boiled puddle's heat (bug 35).
+    let all = c.solid_mass().0 == 0 && dm >= c.water && store.max(0) >= c.water.0.saturating_mul(vap_pay);
+    let dm = if all { c.water } else { dm.min(Mass(store.max(0) / pay)) };
     if dm.0 <= 0 { return }
     water_moves(c, subs, dm, true);
-    let e = (dm * GAS_SPECIFIC_HEAT[Gas::Vapour as usize]) * ts + dm * LATENT_HEAT_VAPOUR;
-    c.water -= dm;
-    c.gas[Gas::Vapour as usize] += dm;
+    let vapour = (dm * GAS_SPECIFIC_HEAT[Gas::Vapour as usize]) * ts + dm * LATENT_HEAT_VAPOUR;
+    let e = if all { Energy(store) } else { Energy(vapour.0.max(((dm * WATER_SPECIFIC_HEAT) * ts).0)) };
+    // The store is taken before the water leaves: with the water already
+    // gone, the last evaporation's store was the gas's own, so the heat it
+    // should have taken stayed stranded in the empty solid store (bug 35).
     *c.surface_store(subs) -= e;
     c.energy += e;
+    c.water -= dm;
+    c.gas[Gas::Vapour as usize] += dm;
 }
 
 /// Vapour condenses onto the surface (dew): it leaves the gas with its heat
@@ -989,6 +1003,15 @@ fn react_inner(mut c: Cell, subs: &[Substance], t: &Tables, ambient: Temperature
             let air = c.gas[vap].0 as i128 * 1_000 / ml as i128;
             let sat_l = t.saturated_at(ts) as i128;
             Mass((((air - sat_l).max(0) * water_swept_ul(wind) as i128 + 500_000) / 1_000_000) as i64)
+        } else if c.opaque(subs) {
+            // Pore gas touches its pore walls everywhere, not just the σ of
+            // an outer face: steam pushed into a cool solid condenses to
+            // equilibrium within the tick, as its own boiling keeps to
+            // saturation (bug 36). Judged by the cell, not the substance: a
+            // burnt-down stick is open to the air and dews at its faces. The
+            // bisection below finds where the latent heat it gives up leaves
+            // the pores exactly saturated.
+            Mass(excess)
         } else {
             Mass((excess as i128 * speed as i128 / (FINE_SIGMA as i128 * 4)) as i64)
         }.min(Mass(excess));

@@ -201,9 +201,11 @@ fn mist_at_rest(x: C, ml: I, hi: I, to_drops: bool) -> I {
     var lo = I(0u, 0u);
     var h = mx(hi, I(0u, 0u));
     var mid = h;
+    var first = true;
     loop {
         if (!lt(lo, h)) { break; }
-        if (mist_ok(x, ml, mid, to_drops)) { lo = mid; } else { h = sub(mid, i_(1)); }
+        if (mist_ok(x, ml, mid, to_drops)) { lo = mid; } else if (!first) { h = sub(mid, i_(1)); }
+        first = false;
         mid = add(lo, half_up(sub(h, lo)));
     }
     return lo;
@@ -297,15 +299,23 @@ fn evaporate(x: ptr<function, C>, s: S, dm_in: I, ts: I) {
     let w = surface_store(*x, s);
     var store = (*x).energy;
     if (w == 0u) { store = (*x).skin; } else if (w == 1u) { store = (*x).solid_energy; }
-    let pay = add(i_(C_LATENT), div(add(muli(mx(ts, I(0u, 0u)), C_GAS_SH[VAP]), i_(999999)), i_(1000000)));
-    let dm = mn(dm_in, div(mx(store, I(0u, 0u)), pay));
+    // chem.rs's evaporate: each µg takes no less than its own share of the
+    // store, c_w·ts, and the last of water owning its whole store takes
+    // all of it (bug 35).
+    let vap_pay = add(i_(C_LATENT), div(add(muli(mx(ts, I(0u, 0u)), C_GAS_SH[VAP]), i_(999999)), i_(1000000)));
+    let pay = mx(vap_pay, div(add(muli(mx(ts, I(0u, 0u)), C_WATER_SH), i_(999999)), i_(1000000)));
+    let all = iszero(solid_mass(*x)) && !lt(dm_in, (*x).water) && !lt(mx(store, I(0u, 0u)), mul((*x).water, vap_pay));
+    var dm = mn(dm_in, div(mx(store, I(0u, 0u)), pay));
+    if (all) { dm = (*x).water; }
     if (!gt0(dm)) { return; }
     water_moves(x, s, dm, true);
-    let e = add(cap_t(muli(dm, C_GAS_SH[VAP]), ts), muli(dm, C_LATENT));
-    (*x).water = sub((*x).water, dm);
-    (*x).gas[VAP] = add((*x).gas[VAP], dm);
+    var e = mx(add(cap_t(muli(dm, C_GAS_SH[VAP]), ts), muli(dm, C_LATENT)), cap_t(muli(dm, C_WATER_SH), ts));
+    if (all) { e = store; }
+    // The store is taken before the water leaves (bug 35, chem.rs).
     add_surface(x, s, neg_(e));
     (*x).energy = add((*x).energy, e);
+    (*x).water = sub((*x).water, dm);
+    (*x).gas[VAP] = add((*x).gas[VAP], dm);
 }
 fn condense(x: ptr<function, C>, s: S, dm: I) {
     if (!gt0(dm)) { return; }
@@ -333,14 +343,18 @@ fn water_rests(x: C, s: S, ml: I, m: I, t: I, mode: u32) -> bool {
 }
 // chem.rs's `largest` over water_rests. The first try is `hi` itself, so a
 // step short of equilibrium costs one test; one call site keeps the
-// shader small.
+// shader small. That try failing leaves the bracket as it was, as on the
+// CPU: near saturation the test flickers with rounding, so another bracket
+// can stop a few µg away.
 fn water_at_rest(x: C, s: S, ml: I, hi: I, t: I, mode: u32) -> I {
     var lo = I(0u, 0u);
     var h = mx(hi, I(0u, 0u));
     var mid = h;
+    var first = true;
     loop {
         if (!lt(lo, h)) { break; }
-        if (water_rests(x, s, ml, mid, t, mode)) { lo = mid; } else { h = sub(mid, i_(1)); }
+        if (water_rests(x, s, ml, mid, t, mode)) { lo = mid; } else if (!first) { h = sub(mid, i_(1)); }
+        first = false;
         mid = add(lo, half_up(sub(h, lo)));
     }
     return lo;
@@ -514,6 +528,9 @@ fn react_inner(x: ptr<function, C>, s: S, ambient: I, reach: u32, wind: I) {
                 let air = narrow(wdiv(mulw((*x).gas[VAP], i_(1000)), widen(ml)));
                 let sat_l = saturated_at(ts);
                 dm = narrow(wdiv(wadd(mulw(mx(sub(air, sat_l), I(0u, 0u)), water_swept_ul(wind)), widen(i_(500000))), widen(i_(1000000))));
+            } else if (opaque(*x, s)) {
+                // chem.rs: pore gas condenses to equilibrium in the tick (bug 36).
+                dm = excess;
             } else {
                 dm = narrow(wdiv(mulw(excess, speed), widen(i_(C_FINE_SIGMA * 4))));
             }
@@ -556,7 +573,7 @@ fn react_inner(x: ptr<function, C>, s: S, ambient: I, reach: u32, wind: I) {
         mist_half = mn(divi(sub(sat, (*x).gas[VAP]), 2), mist_hi);
     }
     if (gt0(mist_half)) {
-        var dm = mn(mist_half, mist_at_rest(*x, ml, mist_hi, to_drops));
+        var dm = mist_at_rest(*x, ml, mist_half, to_drops);
         if (!to_drops) { dm = neg_(dm); }
         (*x).gas[VAP] = sub((*x).gas[VAP], dm);
         (*x).gas[DROPS] = add((*x).gas[DROPS], dm);

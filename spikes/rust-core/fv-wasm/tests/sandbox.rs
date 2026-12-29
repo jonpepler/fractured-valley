@@ -134,5 +134,7 @@ fn golden_session_hash_with_or_without_timing() {
 /// its fixed share of the gas's heat, its own glow included: was
 /// 90f363c3d9921756. And when what falls got no motion but from its fall (bug
 /// 89): the same up to tick 18, till the dropped block lands: was
-/// c0cce300d05f5ac4.)
-const GOLDEN: &str = "7dfaeaec12087b81";
+/// c0cce300d05f5ac4. And when steam in a closed solid's pores condensed
+/// to equilibrium within the tick (WO31 bug 36; the ground under the torch
+/// and round the pond): was 7dfaeaec12087b81.)
+const GOLDEN: &str = "e5a564241b9620dd";

@@ -343,14 +343,15 @@ fn an_old_save_with_people_plants_and_rot_opens_locally_as_it_always_did() {
 #[test]
 fn a_valley_saved_with_leaves_and_noted_ground_round_trips() {
     let name = "valley-plants-93ffd07.fvsb";
-    old_save(name, 0x7881_f33c_c80d_3cff, ("72f94e7a4be48625", "b13f5b8faca486c0"), ("07caf0a5fb8c9eee", "c89a47951204febf"));
+    // (3 ticks on moved with bug 36: steam in its ground condenses within the tick.)
+    old_save(name, 0x7881_f33c_c80d_3cff, ("72f94e7a4be48625", "b13f5b8faca486c0"), ("d6c036611b2cb278", "e260fc70c79de16a"));
     let b = std::fs::read(format!("{}/tests/old-saves/{name}", env!("CARGO_MANIFEST_DIR"))).unwrap();
     let again = Sandbox::load_bytes_local(&b).unwrap().save_bytes().unwrap();
     for (path, s) in [("strict", Sandbox::load_bytes(&again)), ("local", Sandbox::load_bytes_local(&again))] {
         let mut s = s.unwrap_or_else(|e| panic!("{path}: refused: {e}"));
         assert_eq!(s.save_bytes().as_deref(), Ok(&again[..]), "{path}: saved back bit for bit");
         s.step(3);
-        assert_eq!((s.state_digest().as_str(), s.hash().as_str()), ("07caf0a5fb8c9eee", "c89a47951204febf"), "{path}: 3 ticks on");
+        assert_eq!((s.state_digest().as_str(), s.hash().as_str()), ("d6c036611b2cb278", "e260fc70c79de16a"), "{path}: 3 ticks on");
     }
 }
 
@@ -383,8 +384,9 @@ fn old_valley(name: &str, sum: u64, load: fn(&[u8]) -> Result<Sandbox, String>, 
 /// and engine hash that build gave it on loading. Three and twenty ticks
 /// on are what main gives it: a save of e9c6e32 itself runs on otherwise
 /// on main too (the engine's fixes since; 199657be's below runs on as it
-/// did). Saved again it says FVGR, reads back the same locally, and from
-/// a peer: a friend joins it (the host's save on the peer's path) and both
+/// did until bug 36, steam in its ground condenses within the tick).
+/// Saved again it says FVGR, reads back the same locally, and from a
+/// peer: a friend joins it (the host's save on the peer's path) and both
 /// step 20 ticks to the same state. Not told, it is today's FVG2: other
 /// ground and rows (the same edits on them), as before this change.
 #[cfg(all(feature = "bodies", feature = "rot", feature = "plants"))]
@@ -392,7 +394,7 @@ fn old_valley(name: &str, sum: u64, load: fn(&[u8]) -> Result<Sandbox, String>, 
 fn a_valley_saved_before_27_dec_with_touched_grass_opens_as_it_was() {
     use fv_core::substance::table_before_27_dec;
     let name = "valley-touched-grass-61157fe.fvsb";
-    let then = [("f17e0e3675b02572", "39dd932d17e9aecb"), ("ca012523ca65e2fd", "3741043d4a17c896"), ("8674fa5415416b0d", "cbb86c95ff862b3c")];
+    let then = [("f17e0e3675b02572", "39dd932d17e9aecb"), ("26542e786d69a1cc", "8e4aa2735924447f"), ("04e9b541ce638b13", "c0194aca02006279")];
     let mut s = old_valley(name, 0x2e13_c192_417e_8c45, Sandbox::load_bytes_local_before_27_dec, then);
     let w = &s.sim().world;
     assert_eq!(w.gen.as_ref().unwrap().gen.tag().tag, *b"FVGR");
@@ -426,13 +428,14 @@ fn a_valley_saved_before_27_dec_with_touched_grass_opens_as_it_was() {
 /// and soil got poorer with depth): the same 8 m valley, flame and grass
 /// put as above (an FVS9 checkpoint, plants' FVPC, none started). It is an
 /// FVG2, made again with even soil as then: on the local path and a peer's
-/// alike, the state digest and engine hash that build gave it, loaded and
-/// three and twenty ticks on.
+/// alike, the state digest and engine hash that build gave it, loaded; three
+/// and twenty ticks on are what main gives it (moved with bug 36, steam in
+/// its ground condenses within the tick).
 #[cfg(all(feature = "bodies", feature = "rot", feature = "plants"))]
 #[test]
 fn a_valley_saved_before_the_plants_opens_with_its_own_ground() {
     let name = "valley-before-plants-199657be.fvsb";
-    let then = [("ec6a434b905daaea", "e8a79abe76a98057"), ("cab0c7fa1aee6bb5", "fe7ed6b2eaa06646"), ("afc725fe376ca924", "fe574fd70e28df99")];
+    let then = [("ec6a434b905daaea", "e8a79abe76a98057"), ("68f803e15eafa2aa", "dc2bf3dd455f637d"), ("52adda33a2ad03da", "91e324203a0f5e1c")];
     for load in [Sandbox::load_bytes_local as fn(&[u8]) -> Result<Sandbox, String>, Sandbox::load_bytes] {
         let s = old_valley(name, 0x6108_4089_4675_f676, load, then);
         let g = &s.sim().world.gen.as_ref().unwrap().gen;

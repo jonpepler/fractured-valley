@@ -153,8 +153,10 @@ fn a_scripted_collapse_gives_the_same_bits_on_every_machine() {
 /// trade that heat with the air (bug 85): was 0x22dc_ff21_9ebc_93b2; and for
 /// soil poorer in organic matter with depth: was 0xa97f_c7c1_0985_b8cb; and
 /// for firelight leaving a window's sides walked on over valley ground
-/// (bug 95): was 0x8d50_c1bf_5551_f584.)
-const VALLEY_FIRE: u64 = 0x3c3d_606b_8735_ef6f;
+/// (bug 95): was 0x8d50_c1bf_5551_f584; and for steam in a closed solid's pores
+/// condensing to equilibrium within the tick, not at an outer face's dew rate
+/// (WO31 bug 36; the ground under the fire): was 0x3c3d_606b_8735_ef6f.)
+const VALLEY_FIRE: u64 = 0x012d_a52b_caf7_948a;
 
 #[test]
 fn a_valley_fire_on_split_windows_gives_the_same_bits_on_every_machine() {
