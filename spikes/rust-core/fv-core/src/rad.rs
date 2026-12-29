@@ -45,6 +45,10 @@ pub const IONISING: usize = 4;
 /// cell's volume, so it stays the same share of what a cell holds). Hot
 /// cells send many; warm cells send one now and then.
 pub const QUANTUM: i64 = 1_500 * CELL_VOLUME_ML;
+/// The most one infrared packet from open water may cool it by, mK: the
+/// packet shrinks below [`QUANTUM`] when the water is little, so a thin
+/// film doesn't lose its heat in lumps that read as whole degrees.
+pub const QUANTUM_STEP_MK: i64 = 500;
 /// Smallest visible-light packet, µJ (0.5 mJ in a 10 cm cell).
 pub const VISIBLE_QUANTUM: i64 = CELL_VOLUME_ML / 2;
 /// Most packets one cell sends per tick (larger packets beyond this).
@@ -418,9 +422,10 @@ pub fn drop_albedo(band: usize) -> u64 { if band == IR { Fraction::ONE.0 * 2 / 5
 /// above the surroundings. A thin hot layer radiating for a whole tick at its
 /// starting temperature could otherwise send more than it has.
 /// `water`: open water, sending up from its surface (1) or down from its
-/// bottom into its bed (−1); 0 for everything else.
+/// bottom into its bed (−1); 0 for everything else. `cap`: the heat capacity
+/// (nJ/K) that limits its infrared packets (open water's), or `i64::MAX`.
 #[derive(Copy, Clone)]
-pub(crate) struct Emitter { pub area_q16: i128, pub t: Temperature, pub albedo: [u64; 4], pub from_gas: bool, pub most: i64, pub soot: bool, pub water: i8 }
+pub(crate) struct Emitter { pub area_q16: i128, pub t: Temperature, pub albedo: [u64; 4], pub from_gas: bool, pub most: i64, pub soot: bool, pub water: i8, pub cap: i64 }
 
 /// How open water treats a band: what it reflects of what it meets (the
 /// rest it absorbs). Infrared by its emissivity; visible light it barely
@@ -442,6 +447,19 @@ pub(crate) fn water_tau(c: &Cell, band: usize, z0: i64, dz: i64, len: i64) -> i6
     let in_water = if hi <= h { len as i128 } else { div_i128(len as i128 * (h - lo) as i128, (hi - lo).max(1) as i128) };
     div_i128(div_i128(water_kappa(band) as i128 * in_water, ONE as i128) * CELL_MM as i128, 1_000).min(i64::MAX as i128 / 2) as i64
 }
+
+/// The height `z0` (Q16 of the cell) a packet heading along `dz` starts from.
+/// One off the bed below starts a unit up; in a film one or two units deep
+/// (15 to 46 mg in a 10 cm cell) that is its whole depth, and the film met
+/// none of its bed's heat and froze (bug 71). It starts from the bed.
+#[inline]
+pub fn from_bed(z0: i64, dz: i64) -> i64 { if z0 == 1 && dz > 0 { 0 } else { z0 } }
+
+/// Whether a packet starting at `z0` along `dz` is leaving the open water that
+/// sent it: down from its bottom, or up from the top of a full cell. (From the
+/// top of any less it starts above the surface.)
+#[inline]
+pub fn leaves_water(z0: i64, dz: i64) -> bool { if dz < 0 { z0 == 0 } else { z0 >= ONE - 1 } }
 
 impl Emitter {
     /// How its emission splits between bands: soot's own spectrum, or grey.
@@ -508,7 +526,7 @@ pub(crate) fn emitters(c: &Cell, subs: &[Substance], faces: i64, ambient: Temper
     // (the gas's shared between soot and drops).
     let surface_cap = { let k = c.skin_capacity(subs); if k.0 > 0 { k } else { c.solid_capacity(subs) } };
     let surface_store = if c.skin_capacity(subs).0 > 0 { c.skin } else { c.solid_energy };
-    let _ = (surface_cap, ambient);
+    let _ = ambient;
     let solid_most = (surface_store.0 / 2).max(0);
     // Never below 0: gas below 0 K is an impossible state (`World::impossible`).
     debug_assert!(c.energy >= c.latent(), "gas below 0 K: energy {} µJ, latent {} µJ", c.energy.0, c.latent().0);
@@ -517,7 +535,7 @@ pub(crate) fn emitters(c: &Cell, subs: &[Substance], faces: i64, ambient: Temper
     let solid_albedo = [0, 1, 2, 3].map(|b| band_albedo(s, b));
     if c.opaque(subs) {
         let mut out = Emitters::default();
-        out.push(Emitter { area_q16: faces as i128 * ONE as i128, t: c.surface_temperature(subs), albedo: solid_albedo, from_gas: false, most: solid_most, soot: false, water: 0 });
+        out.push(Emitter { area_q16: faces as i128 * ONE as i128, t: c.surface_temperature(subs), albedo: solid_albedo, from_gas: false, most: solid_most, soot: false, water: 0, cap: i64::MAX });
         return out;
     }
     let cap = 6 * ONE as i128;
@@ -527,11 +545,18 @@ pub(crate) fn emitters(c: &Cell, subs: &[Substance], faces: i64, ambient: Temper
         // Open water radiates from its surface (the cell's floor area, one
         // face) and, as any layer does, from its bottom into the bed it lies
         // on, which radiates back into it: the two nearly cancel at the same
-        // temperature, and contact carries the rest.
+        // temperature, and contact carries the rest. It emits only what its
+        // depth would absorb (Kirchhoff, with the Lambert mean path of twice
+        // the depth): a film microns thin is nearly transparent to infrared,
+        // and emitting a whole face's worth froze it (bug 71). τ ≥ 16 is
+        // opaque, so deep water emits exactly as it did.
         let albedo = [0, 1, 2, 3].map(water_albedo);
         let t = c.surface_temperature(subs);
-        out.push(Emitter { area_q16: ONE as i128, t, albedo, from_gas: false, most: solid_most / 2, soot: false, water: 1 });
-        out.push(Emitter { area_q16: ONE as i128, t, albedo, from_gas: false, most: solid_most / 2, soot: false, water: -1 });
+        let d = c.water_depth_q16();
+        let tau2 = water_tau(c, IR, 0, d, d).saturating_mul(2);
+        let caught = if tau2 >> 8 >= 4096 { ONE as i128 } else { (ONE as i128 * absorb_table()[(tau2 >> 8) as usize] as i128) >> 32 };
+        out.push(Emitter { area_q16: caught, t, albedo, from_gas: false, most: solid_most / 2, soot: false, water: 1, cap: surface_cap.0 });
+        out.push(Emitter { area_q16: caught, t, albedo, from_gas: false, most: solid_most / 2, soot: false, water: -1, cap: surface_cap.0 });
     } else if c.has_solid() {
         // 4κV = σ·share·L³ = σ·share·L faces (L in m: 0.1 at 10 cm). Not
         // capped at a black cube's six: emission starts throughout the cell
@@ -540,16 +565,16 @@ pub(crate) fn emitters(c: &Cell, subs: &[Substance], faces: i64, ambient: Temper
         // the κ it absorbs with (`band_kappa`, uncapped). Capped, a cell
         // thicker than six faces (moss at 60, dense grass) took in more than
         // it gave and warmed itself (WO25, 24 Dec).
-        out.push(Emitter { area_q16: div_i128(div_i128(s.surface_per_volume as i128 * share, one) * ONE as i128 * CELL_MM as i128, 1_000), t: c.surface_temperature(subs), albedo: solid_albedo, from_gas: false, most: solid_most, soot: false, water: 0 });
+        out.push(Emitter { area_q16: div_i128(div_i128(s.surface_per_volume as i128 * share, one) * ONE as i128 * CELL_MM as i128, 1_000), t: c.surface_temperature(subs), albedo: solid_albedo, from_gas: false, most: solid_most, soot: false, water: 0, cap: i64::MAX });
     }
     let tg = c.gas_temperature();
     // Soot: 4κV = 4 × (1 per m per mg/L) × mg/V × V = 0.004 m² per mg,
     // whatever the cell: 0.4 faces of 0.01 m² per mg = µg/2500 at 10 cm.
     let soot = div_i128(c.gas[Gas::Soot as usize].0 as i128 * ONE as i128, 2_500 * FACE_MM2 as i128 / 10_000);
-    if soot > 0 { out.push(Emitter { area_q16: soot.min(cap), t: tg, albedo: [0; 4], from_gas: true, most: gas_most, soot: true, water: 0 }) }
+    if soot > 0 { out.push(Emitter { area_q16: soot.min(cap), t: tg, albedo: [0; 4], from_gas: true, most: gas_most, soot: true, water: 0, cap: i64::MAX }) }
     // Drops: 4 × 0.15 per m per mg/L: 0.0006 m² per mg = µg/16 667 faces at 10 cm.
     let drops = div_i128(c.gas[Gas::Droplets as usize].0 as i128 * ONE as i128, 16_667 * FACE_MM2 as i128 / 10_000);
-    if drops > 0 { out.push(Emitter { area_q16: drops.min(cap), t: tg, albedo: [0, 1, 2, 3].map(drop_albedo), from_gas: true, most: gas_most, soot: false, water: 0 }) }
+    if drops > 0 { out.push(Emitter { area_q16: drops.min(cap), t: tg, albedo: [0, 1, 2, 3].map(drop_albedo), from_gas: true, most: gas_most, soot: false, water: 0, cap: i64::MAX }) }
     out
 }
 
@@ -580,7 +605,7 @@ fn emit(w: &World, i: usize, x: usize, y: usize, z: usize, out: &mut Vec<Packet>
         if energy <= 0 { continue }
         if e.from_gas { gas_expected += unrolled(energy, e.shares(), e.albedo) }
         let start = if e.water > 0 { Start::WaterTop(c.water_depth_q16()) } else if e.water < 0 { Start::WaterBottom } else if opaque && !e.from_gas { Start::Face } else { Start::Volume };
-        let sent = send(w, x, y, z, start, energy, e.most, e.shares(), e.albedo, kelvin(e.t), &mut stream, &mut glow, out);
+        let sent = send(w, x, y, z, start, energy, e.most, e.cap, e.shares(), e.albedo, kelvin(e.t), &mut stream, &mut glow, out);
         if e.from_gas { from_gas += sent } else { from_solid += sent }
     }
     // A flame's own light, set from the heat it released (see chem): its
@@ -595,7 +620,7 @@ fn emit(w: &World, i: usize, x: usize, y: usize, z: usize, out: &mut Vec<Packet>
         // (a quarter of it at most, so never below 0 while the gas is above 0 K).
         debug_assert!(c.energy >= c.latent(), "gas below 0 K at ({x}, {y}, {z}): energy {} µJ, latent {} µJ", c.energy.0, c.latent().0);
         let flame = (c.flame.0 - gas_expected).max(0).min(((c.energy - c.latent()).0 - from_gas).max(0));
-        from_gas += send(w, x, y, z, Start::Volume, flame, (c.energy - c.latent()).0.max(0) / 2, soot_shares(crate::chem::FLAME_GLOW), [0; 4], kelvin(crate::chem::FLAME_GLOW), &mut stream, &mut glow, out);
+        from_gas += send(w, x, y, z, Start::Volume, flame, (c.energy - c.latent()).0.max(0) / 2, i64::MAX, soot_shares(crate::chem::FLAME_GLOW), [0; 4], kelvin(crate::chem::FLAME_GLOW), &mut stream, &mut glow, out);
     }
     (from_solid, from_gas, glow, local_decay)
 }
@@ -632,15 +657,19 @@ fn unrolled(energy: i64, shares: [u64; 4], albedo: [u64; 4]) -> i64 {
 /// when the store can afford the whole packet, so a nearly empty store can't
 /// go negative.
 #[allow(clippy::too_many_arguments)]
-fn send(w: &World, x: usize, y: usize, z: usize, start: Start, energy: i64, budget: i64, shares: [u64; 4], albedo: [u64; 4], kelvin: u16, stream: &mut Stream, glow: &mut [i64; 3], out: &mut Vec<Packet>) -> i64 {
+fn send(w: &World, x: usize, y: usize, z: usize, start: Start, energy: i64, budget: i64, cap: i64, shares: [u64; 4], albedo: [u64; 4], kelvin: u16, stream: &mut Stream, glow: &mut [i64; 3], out: &mut Vec<Packet>) -> i64 {
     if energy <= 0 { return 0 }
+    // An infrared packet from open water carries at most what cools it (heat
+    // capacity `cap`, nJ/K) by QUANTUM_STEP_MK: a thin film sends smaller
+    // lumps, not whole quanta that read as degrees (bug 71).
+    let ir_quantum = QUANTUM.min((cap / (1_000_000 / QUANTUM_STEP_MK)).max(VISIBLE_QUANTUM));
     let mut sent_total = 0;
     for band in 0..4 {
         // Each band: the blackbody share, times how well it emits there
         // (1 − albedo, Kirchhoff).
         let e_band = Fraction(Fraction(Fraction::ONE.0 - albedo[band]).of(Fraction(shares[band]).of(energy)) as u64).0 as i64;
         if e_band <= 0 { continue }
-        let quantum = if band == IR { QUANTUM } else { VISIBLE_QUANTUM };
+        let quantum = if band == IR { ir_quantum } else { VISIBLE_QUANTUM };
         let (count, size, sent) = if e_band >= quantum * MAX_PER_CELL {
             (MAX_PER_CELL, e_band / MAX_PER_CELL, e_band)
         } else {
@@ -660,7 +689,8 @@ fn send(w: &World, x: usize, y: usize, z: usize, start: Start, energy: i64, budg
                 Start::Volume => (centre(x, y, z, stream), isotropic(stream)),
                 Start::WaterTop(h) => {
                     let mut pos = centre(x, y, z, stream);
-                    pos[2] = z as i64 * ONE + h.clamp(0, ONE - 1);
+                    // Just above the surface (a full cell's: its last step up).
+                    pos[2] = z as i64 * ONE + (h + 1).clamp(0, ONE - 1);
                     (pos, lambert(stream, 2, 1))
                 }
                 Start::WaterBottom => {
@@ -1027,20 +1057,39 @@ fn trace_capped(w: &World, optic: &Optics, mut p: Packet, dep: &Deposits, tally:
         // (A window with ionising sources keeps its full box.)
         let i = at.expect("ionising light in a sparse world");
         let c = &w.cells[i];
-        let (k, mut meets, mut albedo) = volume_optics(c, subs, p.band as usize, p.kelvin as usize, &mut p.stream);
-        // Open water lying in the cell's bottom: only the path below its surface.
-        let tau_water = if c.open_water() && (p.band as usize) < 4 {
-            water_tau(c, p.band as usize, p.pos[2] - cell[2] * ONE, p.dir[2] * t_exit / ONE, t_exit)
-        } else { 0 };
-        if k > 0 || tau_water > 0 {
-            let tau_volume = div_i128(div_i128(k as i128 * t_exit as i128, ONE as i128) * CELL_MM as i128, 1_000) as i64; // κ (Q16 /m) × length (cells × edge in m)
-            let tau = tau_volume.saturating_add(tau_water);
-            let prob = tab[((tau >> 8) as usize).min(4095)];
-            if tau_water > 0 && p.stream.below(tau as u64) < tau_water as u64 {
-                // What it met was the water.
-                meets = Meets::Solid;
-                albedo = water_albedo(p.band as usize);
+        let (k, meets, albedo) = volume_optics(c, subs, p.band as usize, p.kelvin as usize, &mut p.stream);
+        // Open water lying in the cell's bottom takes its share of every packet
+        // whose path dips below its surface, rather than a whole packet now
+        // and then (bug 71). Visible light gives up what its own path meets,
+        // as a sunbeam does. An infrared packet is a face's worth of light at
+        // one random angle, so its own grazing path would dump degrees into a
+        // thin film at once: it gives the slab's diffuse share (the Lambert
+        // mean path of twice the depth, the same share its emission uses).
+        // What the albedo turns back goes on with the packet. A packet
+        // leaving the water it was sent from (down from its bottom, or up
+        // from the top of a full cell) crosses none of it: the emission is
+        // already what gets out ([`leaves_water`]).
+        let (z0, dz) = (from_bed(p.pos[2] - cell[2] * ONE, p.dir[2]), p.dir[2] * t_exit / ONE);
+        if c.open_water() && (p.band as usize) < 4 && !leaves_water(z0, p.dir[2]) {
+            let band = p.band as usize;
+            let tau_water = water_tau(c, band, z0, dz, t_exit);
+            if tau_water > 0 {
+                let d = c.water_depth_q16();
+                let tau = if band == IR { water_tau(c, band, 0, d, d).saturating_mul(2) } else { tau_water };
+                let met = Fraction(tab[((tau >> 8) as usize).min(4095)]).of(p.energy);
+                let took = met - Fraction(water_albedo(band)).of(met);
+                if took > 0 {
+                    if (1..=3).contains(&band) { dep.light[i][band - 1].fetch_add(took, Relaxed); }
+                    dep.solid[i].fetch_add(took, Relaxed);
+                    dep.band(i, band, took);
+                    p.energy -= took;
+                    if p.energy <= 0 { return }
+                }
             }
+        }
+        if k > 0 {
+            let tau_volume = div_i128(div_i128(k as i128 * t_exit as i128, ONE as i128) * CELL_MM as i128, 1_000) as i64; // κ (Q16 /m) × length (cells × edge in m)
+            let prob = tab[((tau_volume >> 8) as usize).min(4095)];
             if p.stream.chance(prob) {
                 if (1..=3).contains(&(p.band as usize)) { dep.light[i][p.band as usize - 1].fetch_add(p.energy, Relaxed); }
                 if p.bounces < MAX_BOUNCES && p.stream.chance(albedo) {

@@ -3,7 +3,7 @@
 //! what the simulation emitted.
 
 use fv_core::cell::Cell;
-use fv_core::rad::Sky;
+use fv_core::rad::{radiate, Light, Sky};
 use fv_core::scene::{bond_all, natural_bonds};
 use fv_core::sim::{Command, Scheduled, Sim};
 use fv_core::substance::*;
@@ -586,4 +586,95 @@ fn a_low_moon_through_the_side_lights_every_row_of_ground() {
     let mean = lit.iter().sum::<i64>() as f64 / lit.len() as f64;
     let least = lit.iter().copied().min().unwrap() as f64;
     assert!(mean > 0.0 && least > 0.5 * mean, "rows 2..34 get {:?} µJ: the least {least} against a mean of {mean:.0}", lit);
+}
+
+/// Bug 71: open water in a closed box at one temperature stays at it, however
+/// deep it is: what it emits is what it takes in. (Counting its own light
+/// down into the bed as light it met, a film settled tens of degrees warm.)
+#[test]
+fn water_in_a_box_at_one_temperature_stays_at_it() {
+    let (t, subs) = (celsius(15), table());
+    for um in [29i64, 100, 1_000, 10_000] {
+        let mut w = World::new(8, 8, 8, 1, t);
+        for z in 0..8 { for y in 0..8 { for x in 0..8 {
+            if [x, y, z].iter().any(|&v| v == 0 || v == 7) { w.set(x, y, z, Cell::solid_of(STONE, 1000, 2, t, &subs)) }
+        } } }
+        w.set(3, 3, 1, Cell::puddle_um(um, t, &subs));
+        let mut light = Light::new(w.cells.len());
+        let (mut sum, mut n) = (0i64, 0i64);
+        for k in 0..4000 {
+            w.tick += 1;
+            radiate(&mut w, &Sky::NIGHT, &mut light);
+            if k >= 2000 { sum += w.get(3, 3, 1).solid_temperature(&subs).0; n += 1 }
+        }
+        let off = (sum / n - t.0) as f64 / 1000.0;
+        eprintln!("{um} um of water settled {off:+.2} K from the box around it");
+        assert!(off.abs() < 3.0, "{um} um of water settled {off:+.1} K from the box around it");
+    }
+}
+
+/// The same for films so thin that their depth is one, two or three units of
+/// a cell's 1/65 536 (15 to 46 mg in a 10 cm cell). Each one's store is some
+/// 0.1 J/K and it trades heat with the box over seconds, so what the box's
+/// 1.5 J packets give it scatters its temperature by about 10 K; over 40,000
+/// ticks (hundreds of those times) the mean is good to about half a kelvin,
+/// and the curve of T⁴ holds it at most another half below the box. While
+/// the film missed its bed's packets it settled at −23 °C in a box at 15 °C,
+/// and with a whole face's emission (before bug 71's fix) at −188 °C.
+#[test]
+fn a_film_microns_thin_in_a_box_at_one_temperature_stays_near_it() {
+    let (t, subs) = (celsius(15), table());
+    for ug in [16_000i64, 23_000, 29_000, 38_000, 46_000] {
+        let mut w = World::new(8, 8, 8, 1, t);
+        for z in 0..8 { for y in 0..8 { for x in 0..8 {
+            if [x, y, z].iter().any(|&v| v == 0 || v == 7) { w.set(x, y, z, Cell::solid_of(STONE, 1000, 2, t, &subs)) }
+        } } }
+        let mut film = Cell::puddle_um(100, t, &subs);
+        film.water = Mass(ug * CELL_VOLUME_ML / 1_000);
+        film.set_temperature(t, &subs);
+        w.set(3, 3, 1, film);
+        let mut light = Light::new(w.cells.len());
+        let (mut sum, mut n) = (0i64, 0i64);
+        for k in 0..42_000 {
+            w.tick += 1;
+            radiate(&mut w, &Sky::NIGHT, &mut light);
+            if k >= 2_000 { sum += w.get(3, 3, 1).solid_temperature(&subs).0; n += 1 }
+        }
+        let off = (sum / n - t.0) as f64 / 1000.0;
+        eprintln!("{ug} ug of water settled {off:+.2} K from the box around it");
+        assert!(off.abs() < 3.0, "{ug} ug of water settled {off:+.1} K from the box around it");
+    }
+}
+
+/// Bug 71: skylight goes into a pool as far as its own path through the water
+/// allows: a cell of water takes in a few percent, not the share of a
+/// slab-crossing at every cell.
+#[test]
+fn a_shallow_pool_lets_most_skylight_through_to_its_bed() {
+    let (t, subs) = (celsius(15), table());
+    let (n, st) = (16usize, Cell::solid_of(STONE, 1000, 2, t, &subs));
+    let mut w = World::new(n, n, 4, 1, t);
+    for y in 0..n { for x in 0..n {
+        w.set(x, y, 0, st);
+        let edge = x == 0 || y == 0 || x == n - 1 || y == n - 1;
+        w.set(x, y, 1, if edge { st } else { Cell::puddle_um(100_000, t, &subs) });
+    } }
+    let sky = Sky { sky_w_m2: 500, ..Sky::NIGHT };
+    let mut light = Light::new(w.cells.len());
+    light.record_bands = true;
+    let start = w.cells.clone();
+    let (mut water, mut bed) = (0i64, 0i64);
+    for _ in 0..200 {
+        w.tick += 1;
+        w.cells.copy_from_slice(&start);
+        radiate(&mut w, &sky, &mut light);
+        for y in 5..11 { for x in 5..11 {
+            water += light.absorbed[w.idx(x, y, 1)][1];
+            bed += light.absorbed[w.idx(x, y, 0)][1];
+        } }
+    }
+    let share = water as f64 / (water + bed) as f64;
+    eprintln!("skylight a full cell of water takes in: {share:.4} of what it and its bed do");
+    // (3 % before bug 71's fix and after it; 9 % with a slab's share a cell.)
+    assert!((0.02..0.05).contains(&share), "{share:.4}");
 }

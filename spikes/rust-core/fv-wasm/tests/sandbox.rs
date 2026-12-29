@@ -136,5 +136,7 @@ fn golden_session_hash_with_or_without_timing() {
 /// 89): the same up to tick 18, till the dropped block lands: was
 /// c0cce300d05f5ac4. And when steam in a closed solid's pores condensed
 /// to equilibrium within the tick (WO31 bug 36; the ground under the torch
-/// and round the pond): was 7dfaeaec12087b81.)
-const GOLDEN: &str = "e5a564241b9620dd";
+/// and round the pond): was 7dfaeaec12087b81. And when open water sent and
+/// took radiation in proportion to its depth (WO31 bug 71; the pond): was
+/// e5a564241b9620dd.)
+const GOLDEN: &str = "8c55dea54b7178c0";

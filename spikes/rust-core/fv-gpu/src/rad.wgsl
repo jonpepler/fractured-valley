@@ -436,15 +436,21 @@ fn shares_of(t: I, soot: bool) -> array<I, 4> {
     return array<I, 4>(t64(base), t64(base + 2u), t64(base + 4u), t64(base + 6u));
 }
 
+// The packet cap of everything but open water: none (rad.rs's i64::MAX).
+const NO_CAP = I(0xffffffffu, 0x7fffffffu);
+
 // rad::send. start: 0 volume, 1 face, 2 the top of open water `h` deep, 3 its bottom.
-fn send(p: vec3<i32>, start: u32, h: i32, energy: I, budget: I, shares: array<I, 4>, albedo: array<I, 4>, kelvin: u32,
+fn send(p: vec3<i32>, start: u32, h: i32, energy: I, budget: I, cap: I, shares: array<I, 4>, albedo: array<I, 4>, kelvin: u32,
         s: ptr<function, I>, glow: ptr<function, array<I, 3>>) -> I {
     if (!gt0(energy)) { return ZERO; }
+    // rad::send's ir_quantum: at most what cools open water (cap, nJ/K) by
+    // QUANTUM_STEP_MK (bug 71).
+    let qir = u32(mx(mn(divi(cap, 2000), i_(i32(R_QUANTUM))), i_(i32(R_VQUANTUM))).x);
     var sent_total = ZERO;
     for (var band = 0u; band < 4u; band++) {
         let e_band = of_f(sub(ONE_F, albedo[band]), of_f(shares[band], energy));
         if (!gt0(e_band)) { continue; }
-        let q = select(R_VQUANTUM, R_QUANTUM, band == 0u);
+        let q = select(R_VQUANTUM, qir, band == 0u);
         var count = 0u; var size = ZERO; var sent = ZERO;
         if (!lt(e_band, I(q * R_MAXPER, 0u))) {
             count = R_MAXPER; size = div(e_band, I(R_MAXPER, 0u)); sent = e_band;
@@ -465,7 +471,7 @@ fn send(p: vec3<i32>, start: u32, h: i32, energy: I, budget: I, shares: array<I,
             var pos: vec3<i32>; var dir: vec3<i32>;
             if (start == 1u) { let r = face_start(p, s); pos = r.pos; dir = r.dir; }
             else if (start == 0u) { pos = centre(p, s); dir = isotropic(s); }
-            else if (start == 2u) { pos = centre(p, s); pos.z = p.z * ONEQ + clamp(h, 0, ONEQ - 1); dir = lambert(s, 2u, 1); }
+            else if (start == 2u) { pos = centre(p, s); pos.z = p.z * ONEQ + clamp(h + 1, 0, ONEQ - 1); dir = lambert(s, 2u, 1); }
             else { pos = centre(p, s); pos.z = p.z * ONEQ; dir = lambert(s, 2u, -1); }
             push_pk(0u, pos, dir, e, band, kelvin, nxt(s));
         }
@@ -496,11 +502,11 @@ fn unrolled(energy: I, shares: array<I, 4>, albedo: array<I, 4>) -> I {
     return t;
 }
 
-fn emitter(p: vec3<i32>, area: I, t: I, albedo: array<I, 4>, most: I, soot: bool, start: u32, h: i32,
+fn emitter(p: vec3<i32>, area: I, t: I, albedo: array<I, 4>, most: I, cap: I, soot: bool, start: u32, h: i32,
            s: ptr<function, I>, glow: ptr<function, array<I, 3>>) -> I {
     let energy = em_energy(t, area, soot, most);
     if (!gt0(energy)) { return ZERO; }
-    return send(p, start, h, energy, most, shares_of(t, soot), albedo, k_index(t), s, glow);
+    return send(p, start, h, energy, most, cap, shares_of(t, soot), albedo, k_index(t), s, glow);
 }
 
 // rad::push_split: ionising decay energy as packets.
@@ -536,41 +542,49 @@ fn emit_cell(i: u32, p: vec3<i32>, x: C, s: S, opq: bool) {
     var from_solid = ZERO; var from_gas = ZERO; var gas_expected = ZERO;
     if (faces != 0u) {
         let skin = gt0(skin_capacity(x, s));
+        let surf_cap = select(solid_capacity(x, s), skin_capacity(x, s), skin);
         let solid_most = mx(div(select(x.solid_energy, x.skin, skin), i_(2)), ZERO);
         let gas_heat = sub(x.energy, latent(x));
         let gas_most = mx(div(gas_heat, i_(4)), ZERO);
         let nil4 = array<I, 4>(ZERO, ZERO, ZERO, ZERO);
         if (opq) {
-            from_solid = emitter(p, i_(i32(faces) * ONEQ), surface_temperature(x, s), s.alb, solid_most, false, 1u, 0, &st, &glow);
+            from_solid = emitter(p, i_(i32(faces) * ONEQ), surface_temperature(x, s), s.alb, solid_most, NO_CAP, false, 1u, 0, &st, &glow);
         } else {
             let cap = i_(6 * ONEQ);
             if (open_water(x)) {
                 let walb = array<I, 4>(water_albedo(0u), ZERO, ZERO, ZERO);
                 let t = surface_temperature(x, s);
                 let halfm = div(solid_most, i_(2));
-                from_solid = add(from_solid, emitter(p, i_(ONEQ), t, walb, halfm, false, 2u, water_depth_q16(x), &st, &glow));
-                from_solid = add(from_solid, emitter(p, i_(ONEQ), t, walb, halfm, false, 3u, 0, &st, &glow));
+                // rad::emitters: only what its depth would absorb (bug 71).
+                let d = water_depth_q16(x);
+                let tau1 = water_tau(x, 0u, 0, d, i_(d));
+                let tau2 = sat_add(tau1, tau1);
+                let qq = shr64(tau2, 8u);
+                var caught = i_(ONEQ);
+                if (qq.y == 0u && qq.x < 4096u) { caught = of_f(t64(R_ABS + 2u * qq.x), i_(ONEQ)); }
+                from_solid = add(from_solid, emitter(p, caught, t, walb, halfm, surf_cap, false, 2u, d, &st, &glow));
+                from_solid = add(from_solid, emitter(p, caught, t, walb, halfm, surf_cap, false, 3u, 0, &st, &glow));
             } else if (has_solid(x)) {
                 let area = divi(mul(div(mul(s.spv, solid_share(x, s)), ONE_F), i_(ONEQ * C_CELL_MM)), 1000); // not capped: rad.rs `emitters`
-                from_solid = add(from_solid, emitter(p, area, surface_temperature(x, s), s.alb, solid_most, false, 0u, 0, &st, &glow));
+                from_solid = add(from_solid, emitter(p, area, surface_temperature(x, s), s.alb, solid_most, NO_CAP, false, 0u, 0, &st, &glow));
             }
             let tg = gas_temp(x);
             let soot = div(muli(x.gas[SOOT], ONEQ), i_(R_SOOT_DIV));
             if (gt0(soot)) {
-                from_gas = add(from_gas, emitter(p, mn(soot, cap), tg, nil4, gas_most, true, 0u, 0, &st, &glow));
+                from_gas = add(from_gas, emitter(p, mn(soot, cap), tg, nil4, gas_most, NO_CAP, true, 0u, 0, &st, &glow));
                 gas_expected = add(gas_expected, unrolled(em_energy(tg, mn(soot, cap), true, gas_most), shares_of(tg, true), nil4));
             }
             let drops = div(muli(x.gas[DROPS], ONEQ), i_(R_DROP_DIV));
             if (gt0(drops)) {
                 let dalb = array<I, 4>(drop_albedo(0u), drop_albedo(1u), drop_albedo(2u), drop_albedo(3u));
-                from_gas = add(from_gas, emitter(p, mn(drops, cap), tg, dalb, gas_most, false, 0u, 0, &st, &glow));
+                from_gas = add(from_gas, emitter(p, mn(drops, cap), tg, dalb, gas_most, NO_CAP, false, 0u, 0, &st, &glow));
                 gas_expected = add(gas_expected, unrolled(em_energy(tg, mn(drops, cap), false, gas_most), shares_of(tg, false), dalb));
             }
         }
         // A flame's own light.
         if (gt0(x.flame)) {
             let flame = mn(mx(sub(x.flame, gas_expected), ZERO), mx(sub(gas_heat, from_gas), ZERO));
-            from_gas = add(from_gas, send(p, 0u, 0, flame, div(mx(gas_heat, ZERO), i_(2)), shares_of(i_(R_FLAME_GLOW), true), nil4, R_FLAME_K, &st, &glow));
+            from_gas = add(from_gas, send(p, 0u, 0, flame, div(mx(gas_heat, ZERO), i_(2)), NO_CAP, shares_of(i_(R_FLAME_GLOW), true), nil4, R_FLAME_K, &st, &glow));
         }
     }
     if (wr_on) {
@@ -951,7 +965,7 @@ fn packet_steps() -> u32 { return max(R_STEPS, 2u * (U.nx + U.ny + U.nz)); }
 // the packet is spent.
 fn pk_step(pp: ptr<function, Pk>) -> bool {
     let q = *pp;
-    let dset = q.dset; let brick = q.brick; let energy = q.energy; let band = q.band; let kelvin = q.kelvin;
+    let dset = q.dset; let brick = q.brick; var energy = q.energy; let band = q.band; let kelvin = q.kelvin;
     var pos = q.pos; var dir = q.dir; var st = q.st; var bounces = q.bounces;
     if (q.n >= packet_steps()) {
         // Still travelling after its longest path: it stops where it is.
@@ -989,12 +1003,33 @@ fn pk_step(pp: ptr<function, Pk>) -> bool {
                 else { albedo = drop_albedo(band); }
             }
         }
-        var tau_water = ZERO;
-        if (open_water(c) && band < 4u) { tau_water = water_tau(c, band, pos.z - cell.z * ONEQ, q16mul_t(dir.z, t_exit), t_exit); }
-        if (gt0(k) || gt0(tau_water)) {
-            let tau = sat_add(tau_of(k, t_exit), tau_water);
-            let prob = absorb_p(tau);
-            if (gt0(tau_water) && ult(below(&st, tau), tau_water)) { solid = true; albedo = water_albedo(band); }
+        // rad::trace_capped: open water takes a share of every packet whose
+        // path dips below its surface: visible light's by its own path,
+        // infrared's the slab's diffuse share. None from a packet leaving
+        // the water it was sent from (bug 71).
+        if (open_water(c) && band < 4u) {
+            // rad::from_bed and rad::leaves_water.
+            var z0 = pos.z - cell.z * ONEQ;
+            if (z0 == 1 && dir.z > 0) { z0 = 0; }
+            let dz = q16mul_t(dir.z, t_exit);
+            let d = water_depth_q16(c);
+            var tau_water = ZERO;
+            if (!select(z0 >= ONEQ - 1, z0 == 0, dir.z < 0)) { tau_water = water_tau(c, band, z0, dz, t_exit); }
+            if (gt0(tau_water)) {
+                var tau = tau_water;
+                if (band == 0u) { let tau1 = water_tau(c, band, 0, d, i_(d)); tau = sat_add(tau1, tau1); }
+                let met = of_f(absorb_p(tau), energy);
+                let took = sub(met, of_f(water_albedo(band), met));
+                if (gt0(took)) {
+                    if (band >= 1u && band <= 3u) { dep_add(dset, i, 2u + 2u * band, took); }
+                    absorb(dset, i, took, band, true);
+                    energy = sub(energy, took);
+                    if (!gt0(energy)) { return false; }
+                }
+            }
+        }
+        if (gt0(k)) {
+            let prob = absorb_p(tau_of(k, t_exit));
             if (chance(&st, prob)) {
                 if (band >= 1u && band <= 3u) { dep_add(dset, i, 2u + 2u * band, energy); }
                 if (bounces < R_BOUNCES && chance(&st, albedo)) {

@@ -536,7 +536,7 @@ impl Run<'_> {
     }
 
     /// fv-core `rad::trace` for a visible packet scattered once already.
-    fn packet(&mut self, mut pos: [i64; 3], mut dir: [i64; 3], band: usize, energy: i64, mut stream: Stream) {
+    fn packet(&mut self, mut pos: [i64; 3], mut dir: [i64; 3], band: usize, mut energy: i64, mut stream: Stream) {
         let w = self.w;
         let tab = rad::absorb_table();
         let mut bounces: u8 = 1;
@@ -557,12 +557,23 @@ impl Run<'_> {
                     let r = stream.below(k as u64) as i64;
                     albedo = if r < k_solid { self.optic.albedo[w.cells[i].substance as usize][band] } else if r < k_solid + k_soot { 0 } else { drop_albedo(band) };
                 }
-                let tau_water = if self.optic.cell[i] & SPECIAL != 0 && w.cells[i].open_water() { water_tau(&w.cells[i], band, pos[2] - cell[2] * ONE, dir[2] * t_exit / ONE, t_exit) } else { 0 };
-                if k > 0 || tau_water > 0 {
+                // Open water takes its share of every packet that dips into
+                // it, and the rest goes on (bug 71; visible bands, by the
+                // packet's own path).
+                let (z0, dz) = (rad::from_bed(pos[2] - cell[2] * ONE, dir[2]), dir[2] * t_exit / ONE);
+                if self.optic.cell[i] & SPECIAL != 0 && w.cells[i].open_water() && !rad::leaves_water(z0, dir[2]) {
+                    let tau_water = water_tau(&w.cells[i], band, z0, dz, t_exit);
+                    let met = Fraction(tab[((tau_water >> 8) as usize).min(4095)]).of(energy);
+                    let took = met - Fraction(water_albedo(band)).of(met);
+                    if took > 0 {
+                        self.put(i, took, self.ws);
+                        energy -= took;
+                        if energy <= 0 { return }
+                    }
+                }
+                if k > 0 {
                     let tau_volume = div_i128(div_i128(k as i128 * t_exit as i128, ONE as i128) * CELL_MM as i128, 1_000) as i64;
-                    let tau = tau_volume.saturating_add(tau_water);
-                    let prob = tab[((tau >> 8) as usize).min(4095)];
-                    if tau_water > 0 && stream.below(tau as u64) < tau_water as u64 { albedo = water_albedo(band) }
+                    let prob = tab[((tau_volume >> 8) as usize).min(4095)];
                     if stream.chance(prob) {
                         if bounces < MAX_BOUNCES && stream.chance(albedo) {
                             bounces += 1;
