@@ -6,6 +6,21 @@
 use fv_core::substance::*;
 use fv_wasm::sandbox::Sandbox;
 
+/// The kinds of the voices in one packet. A record is 52 bytes, and after it
+/// what its flags say: a knock's ringing (4), or two more numbers (8 to 32).
+fn kinds(p: &[u8]) -> Vec<u8> {
+    let (mut at, mut out) = (8, Vec::new());
+    while at < p.len() {
+        let flags = p[at + 2];
+        out.push(p[at]);
+        at += 52;
+        if flags & 0b11_1000 != 0 { at += 8 }
+        if flags & 4 != 0 { let n = |at: usize| u32::from_le_bytes(p[at..at + 4].try_into().unwrap()) as usize; let (modes, blows) = (n(at), n(at + 4)); at += 8 + 8 * modes + blows * (24 + 4 * modes) }
+    }
+    assert!(p.is_empty() || (at == p.len() && out.len() == u16::from_le_bytes([p[2], p[3]]) as usize), "a packet isn't what its records say");
+    out
+}
+
 /// A session with a dropped block and a fire; `sound`: on from the start.
 fn session(ticks: u64, sound: bool) -> (Vec<String>, Vec<Vec<u8>>, Sandbox) {
     let mut s = Sandbox::new("ground", 24, 24, 24, 3).unwrap();
@@ -100,5 +115,27 @@ fn the_valley_is_the_same_heard_or_not_on_any_threads() {
     assert!(heard == heard_all, "the threads changed the sound");
     assert!(none.iter().all(|p| p.is_empty()));
     // Fire (kind 0), wind in the open (2) and in the plants (3) were heard.
-    for kind in [0u8, 2, 3] { assert!(heard.iter().any(|p| p.len() > 8 && p[8..].chunks(52).any(|v| v[0] == kind)), "no sound of kind {kind}") }
+    for kind in [0u8, 2, 3] { assert!(heard.iter().any(|p| kinds(p).contains(&kind)), "no sound of kind {kind}") }
+}
+
+/// A generated valley works out its air only where something stirs it, yet the
+/// grass it holds (here round a small fire) rustles in the wind, and is
+/// silent in a calm. (Grass in bricks it doesn't hold isn't heard at all yet.)
+#[test]
+fn a_valley_rustles_in_the_wind_and_not_in_a_calm() {
+    let rustles = |mm_s: i32| {
+        let mut s = Sandbox::generated(16, 7).unwrap();
+        let size = s.size();
+        let (x, y) = (size[0] as i32 / 2, size[1] as i32 / 2);
+        s.set_wind(mm_s, 0);
+        s.sound_on(true);
+        s.sound_listener(x, y, s.ground(x, y) + 16);
+        let z = s.ground(x, y) + 1;
+        s.put_box(x, y, z, x + 1, y + 1, z, "solid", KINDLING, false, 0, 15.0).unwrap();
+        let mut n = 0;
+        for t in 0..160 { if (5..55).contains(&t) { s.heat(x, y, z, 500); } s.step(1); if kinds(&s.sound_take()).contains(&3) { n += 1 } }
+        n
+    };
+    assert!(rustles(3_000) > 40, "a valley's wind is silent");
+    assert_eq!(rustles(0), 0, "a calm valley rustles");
 }

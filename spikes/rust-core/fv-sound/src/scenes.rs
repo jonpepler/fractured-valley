@@ -36,6 +36,47 @@ pub fn campfire(n: usize, nz: usize) -> (Sim, [i32; 3]) {
     (sim, [c as i32 + 14, c as i32 + 1, 5 + 12])
 }
 
+/// One fire on flat stone, by what burns: `kindling` (dry sticks just
+/// lit), `damp` (a wet log, hot to the heart, over a kindling fire) or
+/// `embers` (a burnt-down fire: glowing char and hardly any flame). Nothing
+/// here says how any of them should sound.
+pub fn fire(which: &str) -> (Sim, [i32; 3]) {
+    let (n, nz) = (24, 24);
+    let mut w = World::new(n, n, nz, 9, celsius(15));
+    let subs = w.subs.clone();
+    let t = celsius(15);
+    let stone = Cell::solid_of(STONE, 1000, 2, t, &subs);
+    for z in 0..5 { for y in 0..n { for x in 0..n { w.set(x, y, z, stone) } } }
+    let c = n / 2 - 1;
+    let stick = |permille: i64| Cell::solid_of(KINDLING, 1000, permille, t, &subs);
+    match which {
+        "kindling" => for (x, y) in [(c, c), (c + 1, c), (c, c + 1), (c + 1, c + 1)] { w.set(x, y, 5, stick(80)) },
+        "damp" => {
+            for y in c - 1..c + 3 { for x in c..c + 2 { w.set(x, y, 5, stick(80)) } }
+            // Green wood holds half its dry weight in water; an hour on the
+            // fire has brought this log to the boil.
+            for y in c - 1..c + 3 { w.set(c, y, 6, Cell::solid_of(WOOD, 1000, 500, celsius(99), &subs)) }
+        }
+        _ => {
+            let mut e = Cell::solid_of(WOOD, 1000, 0, celsius(650), &subs);
+            // What burning left: a quarter of the wood, all but 3 % of it char.
+            let m = e.solid_mass().0;
+            e.solid = [Mass(m * 3 / 400), Mass(m * 95 / 400), Mass(m * 2 / 400)];
+            e.set_temperature(celsius(650), &subs);
+            e.lit = true;
+            for y in c - 1..c + 3 { for x in c..c + 2 { w.set(x, y, 5, e) } }
+        }
+    }
+    scene::bond_all(&mut w, scene::natural_bonds);
+    let mut sim = Sim::new(w, Sky::afternoon());
+    if which != "embers" {
+        for t in 0..100 {
+            for k in 0..2 { sim.schedule(Scheduled { tick: t, peer: 0, seq: k as u32, command: Command::Heat { x: (c + k) as u16, y: (c + k) as u16, z: 5, energy: joules(400) } }) }
+        }
+    }
+    (sim, [c as i32 + 8, c as i32 - 8, 5 + 10])
+}
+
 /// Flat ground: stone under soil, with bare soil on top. Returns the world
 /// and the first open z (5).
 fn ground(n: usize, nz: usize) -> (World, usize) {
@@ -129,4 +170,119 @@ pub fn rain(n: usize, nz: usize, ticks: u64, heaviest: u32) -> (Sim, [i32; 3]) {
         }
     }
     (sim, [n as i32 / 2, n as i32 / 2, z0 as i32 + 16])
+}
+
+/// One piece let go over flat ground, for hearing what its size, its fall
+/// and the ground do to the knock.
+#[derive(Clone, Copy, Debug)]
+pub struct Drop {
+    pub substance: u8,
+    /// Cells along x, y and z.
+    pub size: [usize; 3],
+    /// How much of each cell is solid, ‰ (a stick is thinner than a cell).
+    pub fill: i64,
+    pub moisture: i64,
+    /// Clear air under it, cells.
+    pub height: usize,
+    /// Bare rock instead of soil.
+    pub on_stone: bool,
+    /// Standing grass on it.
+    pub on_grass: bool,
+}
+
+/// `d` hanging in the air at tick 0; nothing holds it, so it falls at once.
+/// The listener stands 2.5 m away.
+pub fn drop_one(d: Drop) -> (Sim, [i32; 3]) {
+    let n = 32;
+    let (mut w, z0) = ground(n, 32);
+    let subs = w.subs.clone();
+    let t = celsius(15);
+    if d.on_stone { let stone = Cell::solid_of(STONE, 1000, 2, t, &subs); for z in 2..z0 { for y in 0..n { for x in 0..n { w.set(x, y, z, stone) } } } }
+    if d.on_grass { let grass = Cell::solid_of(GRASS, 1000, 1_200, t, &subs); for y in 0..n { for x in 0..n { w.set(x, y, z0, grass) } } }
+    let c = Cell::solid_of(d.substance, d.fill, d.moisture, t, &subs);
+    let at = [0, 1].map(|a| (n - d.size[a]) / 2);
+    for z in 0..d.size[2] { for y in 0..d.size[1] { for x in 0..d.size[0] { w.set(at[0] + x, at[1] + y, z0 + d.height + z, c) } } }
+    scene::bond_all(&mut w, scene::natural_bonds);
+    let mut sim = Sim::new(w, Sky::afternoon());
+    sim.flow.wind_mean = [0, 0]; // still air, to hear the knock alone
+    (sim, [n as i32 / 2, n as i32 / 2 - 20, z0 as i32 + 15])
+}
+
+/// Steady rain, `mm_h`, on 3.2 m of level ground: a `pond` 20 cm deep, bare
+/// `soil`, or `leaves` (a hedge's top). Laid down the way the rain tool does,
+/// spread over the cells tick by tick.
+pub fn shower(on: &str, mm_h: u32, ticks: u64) -> (Sim, [i32; 3]) {
+    let (n, nz) = (32usize, 24);
+    let (mut w, z0) = ground(n, nz);
+    let subs = w.subs.clone();
+    let t = celsius(12);
+    let mut top = z0;
+    match on {
+        "pond" => {
+            let stone = Cell::solid_of(STONE, 1000, 2, t, &subs);
+            for z in z0..z0 + 3 { for y in 0..n { for x in 0..n {
+                if x == 0 || y == 0 || x == n - 1 || y == n - 1 { w.set(x, y, z, stone) } else if z < z0 + 2 { w.set(x, y, z, Cell::puddle(100, t, &subs)) }
+            } } }
+            top = z0 + 2;
+        }
+        "leaves" => {
+            let leaves = Cell::solid_of(LEAVES, 1000, 1_400, t, &subs);
+            for z in z0..z0 + 3 { for y in 0..n { for x in 0..n { w.set(x, y, z, leaves) } } }
+            top = z0 + 3; // in the air over them
+        }
+        _ => {}
+    }
+    scene::bond_all(&mut w, scene::natural_bonds);
+    let mut sim = Sim::new(w, Sky::afternoon());
+    sim.flow.wind_mean = [0, 0];
+    // 64 of the 1024 cells a tick, each getting sixteen ticks' worth, µm:
+    // mm/h ÷ 72 is µm a tick.
+    let um = (mm_h * 16).div_ceil(72);
+    let mut seq = 0;
+    for t in 0..ticks { for k in 0..64u64 {
+        let cell = ((t % 16) * 64 + k) * 421 % 1024; // a scatter that visits each once
+        sim.schedule(Scheduled { tick: t, peer: 0, seq, command: Command::Put { x: (cell % 32) as u16, y: (cell / 32) as u16, z: top as u16, fill: Fill::Water { um }, t: celsius(12) } });
+        seq += 1;
+    } }
+    (sim, [n as i32 / 2 + 4, n as i32 / 2 - 10, z0 as i32 + 16])
+}
+
+/// 6.4 m of level ground in a steady wind from the west (with the engine's
+/// own gusts), all grass; with a 3.6 m broadleaf tree in the middle if
+/// `tree`. The listener stands in it.
+pub fn breeze(mm_s: i64, tree: bool) -> (Sim, [i32; 3]) {
+    let (n, nz) = (64, 48);
+    let (mut w, z0) = ground(n, nz);
+    let subs = w.subs.clone();
+    let t = celsius(15);
+    let grass = Cell::solid_of(GRASS, 1000, 1_200, t, &subs);
+    for y in 0..n { for x in 0..n { w.set(x, y, z0, grass) } }
+    let c = n as i64 / 2;
+    if tree {
+        let wood = Cell::solid_of(WOOD, 1000, 500, t, &subs);
+        let leaves = Cell::solid_of(LEAVES, 1000, 1_400, t, &subs);
+        for z in 2..z0 + 30 { w.set(c as usize, c as usize, z, wood) }
+        // A crown 2.2 m across: four tiers of branches, and leaves on half of
+        // the places next to one.
+        let mut limbs = Vec::new();
+        for (k, z) in (z0 as i64 + 14..=z0 as i64 + 29).step_by(5).enumerate() {
+            let reach = [9i64, 11, 9, 5][k];
+            for d in 1..=reach { for (dx, dy) in [(d, 0), (-d, 0), (0, d), (0, -d), (d * 7 / 10, d * 7 / 10), (-d * 7 / 10, d * 7 / 10), (d * 7 / 10, -d * 7 / 10), (-d * 7 / 10, -d * 7 / 10)] {
+                limbs.push([c + dx, c + dy, z]);
+                // (A step askew leaves only an edge to hold by: fill the corner.)
+                if dx != 0 && dy != 0 { limbs.push([c + dx - dx.signum(), c + dy, z]) }
+            } }
+        }
+        let limb = Cell::solid_of(WOOD, 250, 500, t, &subs);
+        for l in &limbs { if w.get(l[0] as usize, l[1] as usize, l[2] as usize).substance == NONE { w.set(l[0] as usize, l[1] as usize, l[2] as usize, limb) } }
+        for l in &limbs { for k in 0..3 { for d in [-1i64, 1] {
+            let mut q = *l;
+            q[k] += d;
+            if fv_core::rng::hash(7, q[0] as u64, q[1] as u64, q[2] as u64) % 2 == 0 && w.get(q[0] as usize, q[1] as usize, q[2] as usize).substance == NONE { w.set(q[0] as usize, q[1] as usize, q[2] as usize, leaves) }
+        } } }
+    }
+    scene::bond_all(&mut w, scene::natural_bonds);
+    let mut sim = Sim::new(w, Sky::afternoon());
+    sim.flow.wind_mean = [mm_s, 0];
+    (sim, [c as i32 + 6, c as i32 - 10, z0 as i32 + 16])
 }

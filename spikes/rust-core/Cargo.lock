@@ -379,6 +379,7 @@ dependencies = [
  "fv-core",
  "fv-draw",
  "fv-plants",
+ "fv-sound",
  "png",
  "pollster",
  "wgpu",

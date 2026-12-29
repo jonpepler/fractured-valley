@@ -108,8 +108,8 @@ fn a_breaking_bond_cracks() {
 #[test]
 fn a_listener_out_of_this_world_is_harmless() {
     let w = fv_core::world::World::new(24, 24, 16, 3, fv_core::units::celsius(15));
-    let ev = Event { kind: Kind::Impact, material: 1, material2: 1, at: [4, 12, 4], strength: i64::MAX, seed: 0 };
-    for at in [[i32::MIN; 3], [i32::MAX; 3], [i32::MIN, 0, i32::MAX]] { let _ = hear_all(&w, at, &[ev], 8); }
+    let ev = Event { kind: Kind::Impact, material: 1, material2: 1, at: [4, 12, 4], strength: i64::MAX, seed: 0, strike: None, how: Default::default() };
+    for at in [[i32::MIN; 3], [i32::MAX; 3], [i32::MIN, 0, i32::MAX]] { let _ = hear_all(&w, at, std::slice::from_ref(&ev), 8); }
 }
 
 /// A block dropped from higher hits with more energy, so it knocks louder.
@@ -201,9 +201,9 @@ fn hearing_falls_with_distance_and_walls() {
     use fv_core::units::celsius;
     let mut w = fv_core::world::World::new(24, 24, 16, 3, celsius(15));
     let subs = w.subs.clone();
-    let ev = Event { kind: Kind::FireRoar, material: fv_core::substance::WOOD, material2: 0, at: [4, 12, 4], strength: 1_000_000_000, seed: 0 };
-    let near = hear_all(&w, [16, 12, 4], &[ev], 8);
-    let far = hear_all(&w, [22, 12, 4], &[ev], 8);
+    let ev = Event::new(Kind::FireRoar, fv_core::substance::WOOD, [4, 12, 4], 1_000_000_000, 0);
+    let near = hear_all(&w, [16, 12, 4], &[ev.clone()], 8);
+    let far = hear_all(&w, [22, 12, 4], &[ev.clone()], 8);
     assert!(near[0].total() > far[0].total(), "nearer should be louder");
     assert!(near[0].delay_us < far[0].delay_us, "farther should arrive later");
     // 1.2 m away ≈ 3.5 ms (the brief's ~3 ms/m).
@@ -211,7 +211,7 @@ fn hearing_falls_with_distance_and_walls() {
     // A stone wall between: the same listener hears less, high bands most.
     let stone = Cell::solid_of(fv_core::substance::STONE, 1000, 2, celsius(15), &subs);
     for z in 0..16 { for y in 0..24 { w.set(12, y, z, stone) } }
-    let walled = hear_all(&w, [20, 12, 4], &[ev], 8);
+    let walled = hear_all(&w, [20, 12, 4], &[ev.clone()], 8);
     assert!(walled[0].total() < far[0].total(), "a wall should muffle");
     let (lo_keep, hi_keep) = (walled[0].bands[0] * 1000 / far[0].bands[0].max(1), walled[0].bands[6] * 1000 / far[0].bands[6].max(1));
     assert!(hi_keep < lo_keep, "a wall should take the high bands hardest ({hi_keep} vs {lo_keep} per mille kept)");
@@ -221,7 +221,7 @@ fn hearing_falls_with_distance_and_walls() {
 #[test]
 fn far_voices_fold_into_a_diffuse_one() {
     let w = fv_core::world::World::new(24, 24, 16, 3, fv_core::units::celsius(15));
-    let evs: Vec<Event> = (0..40).map(|k| Event { kind: Kind::FireRoar, material: 0, material2: 0, at: [k % 20, (k * 7) % 23, 4], strength: 1_000_000_000, seed: 0 }).collect();
+    let evs: Vec<Event> = (0..40).map(|k| Event { kind: Kind::FireRoar, material: 0, material2: 0, at: [k % 20, (k * 7) % 23, 4], strength: 1_000_000_000, seed: 0, strike: None, how: Default::default() }).collect();
     let heard = hear_all(&w, [10, 10, 5], &evs, 8);
     let placed = heard.iter().filter(|h| !h.diffuse).count();
     assert!(placed <= 8, "{placed} placed voices past the cap");
@@ -237,4 +237,22 @@ fn scenes_ground() -> (fv_core::world::World, usize) {
     for y in 0..28 { for x in 0..24 { for z in 0..5 { w.set(x, y, z, stone) } } }
     fv_core::scene::bond_all(&mut w, fv_core::scene::natural_bonds);
     (w, 5)
+}
+
+/// Every octave plays at the level it is heard at, low ones as much as high.
+#[test]
+fn every_octave_plays_at_its_level() {
+    use fv_sound::synth::{amp_of, Synth};
+    for b in 0..fv_sound::BANDS {
+        let mut bands = [0i64; fv_sound::BANDS];
+        bands[b] = 10_000_000;
+        let h = fv_sound::Heard { kind: Kind::FireRoar, material: 0, material2: 0, towards: [0; 3], delay_us: 0, bands, seed: 0, diffuse: false, strike: None, how: Default::default() };
+        let mut synth = Synth::new(48_000);
+        let mut out = Vec::new();
+        for _ in 0..100 { synth.tick(std::slice::from_ref(&h)); synth.render(&mut out, 2_400) }
+        let late = &out[out.len() / 5..];
+        let rms = (late.chunks(2).map(|c| c[0] * c[0] + c[1] * c[1]).sum::<f32>() / (late.len() / 2) as f32).sqrt();
+        let db = 20.0 * (rms / amp_of(10_000_000)).log10();
+        assert!(db.abs() < 1.5, "octave {b} is {db:.1} dB off");
+    }
 }

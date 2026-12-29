@@ -28,3 +28,5 @@ fv-core = { path = "../fv-core" }
 # WO25's plants: a grown birch for the `twigs` example.
 fv-plants = { path = "../fv-plants" }
 png = "0.17"
+# Films of what sounds, with the sound the same run made (`sound_film`).
+fv-sound = { path = "../fv-sound" }

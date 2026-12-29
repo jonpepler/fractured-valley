@@ -81,6 +81,62 @@ const late = renderBlocks(30)
 check(early.l + early.r > 1e-3, `a knock sounds (rms ${(early.l + early.r).toFixed(5)})`)
 check(late.l < early.l / 5, `and dies away (early ${early.l.toFixed(5)}, late ${late.l.toFixed(6)})`)
 
+// 4b. A knock with its ringing (flag 4) plays the piece's own pitch.
+{
+  const modes = [[440, 40], [1210, 90]]
+  // Two blows, the second 60 ms on and weaker: start, click (µs, pJ/m²), thump (µs, rise, pJ/m²), each mode's pJ/m².
+  const blows = [[0, 900, 1e6, 900, 300, 1e6, 1e8, 2e7], [60000, 900, 1e5, 900, 300, 1e5, 4e7, 1e7]]
+  const block = 8 + 4 * (modes.flat().length + blows.flat().length)
+  const buf = new ArrayBuffer(8 + 52 + block + 52)
+  new Uint8Array(buf).set(new Uint8Array(packet(250, [knock, roar])).subarray(0, 60))
+  new Uint8Array(buf).set(new Uint8Array(packet(250, [roar])).subarray(8), 60 + block)
+  const v = new DataView(buf)
+  v.setUint8(8 + 2, 1 | 4)
+  v.setUint32(60, modes.length, true)
+  v.setUint32(64, blows.length, true)
+  ;[...modes.flat(), ...blows.flat()].forEach((x, k) => v.setFloat32(68 + 4 * k, x, true))
+  const was = p.cont.size
+  feed(buf)
+  for (let k = 0; k < 40 && !p.knocks.length; k++) p.process([], [[new Float32Array(128), new Float32Array(128)]]) // to the tick
+  check(p.knocks.length === 1 && p.cont.size === was + 1, 'a knock is read with its ringing, and the voice after it too')
+  const n = 8192, x = new Float32Array(n)
+  for (let k = 0; k < n; k += 128) { const L = new Float32Array(128); p.cont.clear(); p.process([], [[L, new Float32Array(128)]]); x.set(L, k) }
+  const at = hz => { let c = 0, s = 0; for (let i = 0; i < n; i++) { c += x[i] * Math.cos(2 * Math.PI * hz * i / sampleRate); s += x[i] * Math.sin(2 * Math.PI * hz * i / sampleRate) } return Math.hypot(c, s) }
+  check(at(440) > 10 * at(700), `it rings at its own 440 Hz (${(at(440) / at(700)).toFixed(0)} times what's at 700)`)
+  const loud = ms => { let e = 0; const i = Math.round(ms * sampleRate / 1000); for (let k = i; k < i + 400; k++) e += x[k] * x[k]; return e }
+  check(loud(64) > 1.5 * loud(50), `its second blow sounds 60 ms on (${(loud(64) / loud(50)).toFixed(1)} times the power just before)`)
+  renderBlocks(400)
+}
+
+// 4c. A flame (flag 8) puffs and a pop (flag 16) clicks, each read with its
+// two numbers, and the voice after them too.
+{
+  const pop = { ...knock, kind: 1, delayUs: 20000, bands: [16, 32, 64, 128, 256, 512, 1024, 2064].map(v => v * 10) }
+  const recs = [roar, pop, roar].map(r => new Uint8Array(packet(300, [r])).subarray(8))
+  const buf = new ArrayBuffer(8 + 3 * 52 + 16), u = new Uint8Array(buf), v = new DataView(buf)
+  u.set(new Uint8Array(packet(300, [roar, pop, roar])).subarray(0, 8))
+  u.set(recs[0], 8); u.set(recs[1], 68); u.set(recs[2], 128)
+  v.setUint8(8 + 2, 8); v.setFloat32(60, 2.5, true); v.setFloat32(64, 240, true)
+  v.setUint8(68 + 2, 1 | 16); v.setFloat32(120, 2000, true); v.setFloat32(124, 1260, true)
+  p.cont.clear(); p.knocks.length = 0; p.trans.length = 0
+  const phase = p.frames
+  feed(buf)
+  for (let k = 0; k < 40 && !p.snaps.length; k++) p.process([], [[new Float32Array(128), new Float32Array(128)]])
+  const flame = [...p.cont.values()][0]
+  check(p.snaps.length === 1 && flame?.puff?.hz === 2.5, 'a flame and a pop are read with their numbers')
+  p.cont.clear()
+  const x = []
+  for (let k = 0; k < 60; k++) { const L = new Float32Array(128); p.process([], [[L, new Float32Array(128)]]); x.push(...L) }
+  // A 2 mm pocket rings at 3 kHz and is empty in a millisecond or so.
+  let all = 0, sofar = 0, first = -1, last = 0
+  for (const v of x) all += v * v
+  x.forEach((v, i) => { sofar += v * v; if (first < 0 && sofar > all * 0.01) first = i; if (sofar < all * 0.95) last = i })
+  const ms = (last - first) / sampleRate * 1000, low = Math.min(...x), high = Math.max(...x)
+  check(ms > 0.2 && ms < 6 && low < -0.3 * high, `a pop rings both ways and is over in a few ms (${ms.toFixed(1)} ms, ${low.toFixed(3)} to ${high.toFixed(3)})`)
+  renderBlocks(400)
+  while (p.frames !== phase) renderBlocks(1) // leave the next test where it would have begun
+}
+
 // 5. The travel delay holds a far knock back (~29 ms at 10 m).
 feed(packet(300, [{ ...knock, delayUs: 29_000 }]))
 const during = renderBlocks(Math.floor(0.025 * sampleRate / 128)) // the first 25 ms
@@ -142,5 +198,16 @@ for (let t = 0; t < 40; t++) {
   for (let k = 0; k < (t % 8 === 7 ? 12 : 5); k++) { const r = renderBlocks(Math.round(sampleRate / 20 / 128)); if (t > 8) quietest = Math.min(quietest, r.l) }
 }
 check(quietest > 3e-3, `a slow world's roar holds (quietest twentieth ${quietest.toFixed(5)})`)
+
+// 12. Every octave plays at the level it is heard at: 70 dB is an amplitude
+// (rms) of 0.0316, split between two ears in the middle.
+for (const b of [0, 3, 7]) {
+  renderBlocks(400)
+  const bands = new Array(BANDS).fill(0); bands[b] = 1e7
+  let sum = 0
+  for (let t = 0; t < 60; t++) { feed(packet(1100 + t, [{ kind: 0, bands }])); const r = renderBlocks(Math.round(sampleRate / 20 / 128)); if (t >= 10) sum += r.l * r.l + r.r * r.r }
+  const db = 10 * Math.log10(sum / 50 / 1e-3)
+  check(Math.abs(db) < 1.5, `the ${[63, 125, 250, 500, 1000, 2000, 4000, 8000][b]} Hz octave plays at its level (${db.toFixed(1)} dB off)`)
+}
 
 process.exit(fails.length ? 1 : 0)

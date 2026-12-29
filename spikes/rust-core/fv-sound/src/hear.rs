@@ -14,7 +14,8 @@
 //! direction; everything else of a kind folds into one diffuse voice, as a
 //! far field would.
 
-use crate::event::{isqrt, Event, Kind, AMBIENT, BANDS, KINDS};
+use crate::event::{band_of, isqrt, Event, How, Kind, AMBIENT, BANDS, KINDS};
+use crate::strike::{Pulse, Strike};
 use fv_core::substance::{self, CELL_MM};
 use fv_core::world::World;
 
@@ -56,6 +57,10 @@ pub struct Heard {
     pub seed: u64,
     /// A far-field voice folded from everything past the cap.
     pub diffuse: bool,
+    /// A knock's ringing as it arrives (energies in pJ/m²).
+    pub strike: Option<Box<Strike>>,
+    /// What the source was doing.
+    pub how: How,
 }
 
 impl Heard {
@@ -72,7 +77,7 @@ pub fn hear_all(w: &World, at: [i32; 3], events: &[Event], max_voices: usize) ->
     for (i, e) in events.iter().enumerate() {
         let quick = if e.at == AMBIENT { e.strength } else {
             let r2 = dist2(e.at, at).max(NEAREST2);
-            e.strength.saturating_mul(SPREAD) / (1000 * r2)
+            e.loud().saturating_mul(SPREAD) / (1000 * r2)
         };
         if quick > 0 { ranked.push((quick, i)) }
     }
@@ -84,16 +89,18 @@ pub fn hear_all(w: &World, at: [i32; 3], events: &[Event], max_voices: usize) ->
     // power never mix: kinds are one or the other).
     let mut diffuse: [[i64; BANDS]; KINDS] = [[0; BANDS]; KINDS];
     let mut diffuse_mat: [u8; KINDS] = [0; KINDS];
+    let mut patter: Option<crate::drops::Drops> = None;
+    let mut far = crate::wind::Stir { air_mm_s: 0, leaves: 0, touches: 0 };
     for (n, &(_, i)) in ranked.iter().enumerate() {
         let e = &events[i];
         if e.at == AMBIENT {
             // At the ears already: the strength is the intensity.
-            out.push(Heard { kind: e.kind, material: e.material, material2: e.material2, towards: [0; 3], delay_us: 0, bands: shares(e.strength, &e.bands()), seed: e.seed, diffuse: false });
+            out.push(Heard { kind: e.kind, material: e.material, material2: e.material2, towards: [0; 3], delay_us: 0, bands: shares(e.strength, &e.bands()), seed: e.seed, diffuse: false, strike: None, how: e.how });
             continue;
         }
         let r2 = dist2(e.at, at).max(NEAREST2);
         let r_cells = isqrt(r2).max(1);
-        let base = e.strength.saturating_mul(SPREAD) / (1000 * r2);
+        let base = e.loud().saturating_mul(SPREAD) / (1000 * r2);
         let shaped = shares(base, &e.bands());
         // Air absorption over r metres (r in cells).
         let metres = (r_cells * CELL_MM / 1000) as u32;
@@ -111,17 +118,34 @@ pub fn hear_all(w: &World, at: [i32; 3], events: &[Event], max_voices: usize) ->
         if near {
             let towards = [e.at[0] - at[0], e.at[1] - at[1], e.at[2] - at[2]];
             // 2915 µs a metre (1/343 s).
-            let delay_us = (r_cells * CELL_MM * 2915 / 1000) as u32;
-            out.push(Heard { kind: e.kind, material: e.material, material2: e.material2, towards, delay_us, bands, seed: e.seed, diffuse: false });
-        } else {
+            let delay_us = (r_cells * CELL_MM * 2915 / 1000) as u32 + if let How::Pop(p) = &e.how { p.at_us } else { 0 };
+            // Each pitch loses what its octave does on the way.
+            let arrive = |hz: u32, pj: i64| { let b = band_of(hz); q16_pow(q16_pow(pj.saturating_mul(SPREAD) / (1000 * r2), AIR_Q16[b], metres), WALL_Q16[b], walls) };
+            let strike = e.strike.as_ref().map(|s| {
+                let mut s = s.clone();
+                let push = |c: &mut Pulse, t: &mut Pulse| { c.pj = arrive(1_000_000 / c.us.max(1), c.pj); t.pj = arrive(500_000 / t.us.max(1), t.pj) };
+                for p in s.partials.iter_mut() { p.pj = arrive(p.dhz / 10, p.pj) }
+                push(&mut s.click, &mut s.thump);
+                for h in s.later.iter_mut() {
+                    for (pj, p) in h.ring.iter_mut().zip(&s.partials) { *pj = arrive(p.dhz / 10, *pj) }
+                    push(&mut h.click, &mut h.thump);
+                }
+                s.later.retain(|h| h.energy() > 0);
+                s
+            });
+            out.push(Heard { kind: e.kind, material: e.material, material2: e.material2, towards, delay_us, bands, seed: e.seed, diffuse: false, strike, how: e.how });
+        } else if e.strike.is_none() && !matches!(e.how, How::Pop(_)) { // (a knock or a pop past the cap is masked)
             let k = e.kind as usize;
             for b in 0..BANDS { diffuse[k][b] = diffuse[k][b].saturating_add(bands[b]) }
             if diffuse_mat[k] == 0 { diffuse_mat[k] = e.material }
+            if let How::Drops(d) = &e.how { match &mut patter { Some(p) => p.touches += d.touches, None => patter = Some(*d) } }
+            // Far leaves are still leaves: how many touch adds up.
+            if let How::Stir(s) = &e.how { far.leaves += s.leaves; far.touches += s.touches; far.air_mm_s = far.air_mm_s.max(s.air_mm_s) }
         }
     }
     for k in 0..KINDS {
         if diffuse[k].iter().all(|&v| v == 0) { continue }
-        out.push(Heard { kind: Kind::from_u8(k as u8).expect("kind"), material: diffuse_mat[k], material2: 0, towards: [0; 3], delay_us: 0, bands: diffuse[k], seed: 0, diffuse: true });
+        out.push(Heard { kind: Kind::from_u8(k as u8).expect("kind"), material: diffuse_mat[k], material2: 0, towards: [0; 3], delay_us: 0, bands: diffuse[k], seed: 0, diffuse: true, strike: None, how: if k == Kind::WindVeg as usize { How::Stir(far) } else if let (true, Some(d)) = (k == Kind::Water as usize, patter) { How::Drops(d) } else { How::Plain } });
     }
     out
 }
