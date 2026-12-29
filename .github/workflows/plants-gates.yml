@@ -29,6 +29,29 @@ jobs:
           key: plants
       - name: slow gates
         working-directory: spikes/rust-core
-        # Each gate uses every core itself.
+        # Each gate uses every core itself. The two skipped run in `oaks`.
         run: |
-          cargo test --release -p fv-plants --no-fail-fast slow:: -- --nocapture --test-threads=1
+          cargo test --release -p fv-plants --no-fail-fast slow:: -- --nocapture --test-threads=1 --skip slow::an_oak_in_grass_on_shallow_soil_grows_less_but_not_to_a_stick --skip slow::thin_soil_holds_an_oak_back_as_much_as_in_french_stands
+
+  # The two longest, on a machine of their own: with them in one job, the run
+  # of 29 Dec 2026 was cut off at its five hours.
+  oaks:
+    runs-on: ubuntu-latest
+    timeout-minutes: 300
+    steps:
+      - uses: actions/checkout@v4
+      - name: Rust (stable)
+        run: rustup toolchain install stable --profile minimal
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: spikes/rust-core
+          key: plants
+      - name: an oak in grass on shallow soil
+        working-directory: spikes/rust-core
+        run: |
+          cargo test --release -p fv-plants --test water slow::an_oak_in_grass_on_shallow_soil_grows_less_but_not_to_a_stick -- --nocapture
+      - name: thin soil against deep, in 21 real years
+        if: ${{ !cancelled() }}
+        working-directory: spikes/rust-core
+        run: |
+          cargo test --release -p fv-plants --test water slow::thin_soil_holds_an_oak_back_as_much_as_in_french_stands -- --nocapture
