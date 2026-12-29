@@ -228,7 +228,9 @@ pub fn try_export(sim: &Sim) -> Result<Vec<u8>, Refused> {
 
 fn export_now(sim: &Sim) -> Vec<u8> {
     let mut w = W(Vec::new());
-    let sparse = sim.levels.as_deref().is_some_and(|l| l.p.sparse);
+    // A sparse pool is saved sparse whether or not its levels are enabled
+    // yet: a generated world has no dense cells to write.
+    let sparse = sim.levels.as_deref().is_some_and(|l| l.p.sparse) || !sim.world.index.full;
     w.0.extend_from_slice(if sparse { MAGIC_SPARSE } else { MAGIC });
     // (Its length, filled in at the end.)
     w.u64(0);
@@ -249,13 +251,17 @@ fn export_now(sim: &Sim) -> Vec<u8> {
     match sim.flow.wind_now { None => w.u8(0), Some(n) => { w.u8(1); for v in n { w.i64(v) } } }
     if sparse {
         // The window's flow: its size and place (the coarse flow beyond it is the levels').
-        for v in [sim.flow.cx, sim.flow.cy, sim.flow.cz] { w.u64(v as u64) }
-        let e = sim.flow.edge.as_ref().expect("a sparse pool's flow has a window");
-        for v in e.origin { w.i64(v) }
-        put_domain(&mut w, e);
+        match sim.flow.edge.as_ref() {
+            Some(e) => { for v in [sim.flow.cx, sim.flow.cy, sim.flow.cz] { w.u64(v as u64) } for v in e.origin { w.i64(v) } put_domain(&mut w, e) }
+            // A pool whose levels aren't enabled yet has no window: a size,
+            // place and domain of zeros, and so no velocity or pressure.
+            None => { for _ in 0..3 { w.u64(0) } for _ in 0..3 { w.i64(0) } for _ in 0..6 { w.u8(0) } }
+        }
     }
-    for v in &sim.flow.vel { for a in v { w.i64(*a as i64) } }
-    for v in &sim.flow.pressure { w.i64(*v) }
+    if !sparse || sim.flow.edge.is_some() {
+        for v in &sim.flow.vel { for a in v { w.i64(*a as i64) } }
+        for v in &sim.flow.pressure { w.i64(*v) }
+    }
     let b = &sim.books;
     totals(&mut w, &b.start);
     w.i128(b.edge_energy);
@@ -293,7 +299,12 @@ fn export_now(sim: &Sim) -> Vec<u8> {
         w.u8(wd.gen.is_some() as u8);
         if let Some(g) = wd.gen.as_deref() {
             for v in g.corner { w.i64(v as i64) }
-            let record = sim.levels.as_deref().expect("levels").coarse_record(wd);
+            // No levels yet: nothing has left the generator's background,
+            // so the coarse record is empty.
+            let record = match sim.levels.as_deref() {
+                Some(l) => l.coarse_record(wd),
+                None => crate::gen::Coarse::new(crate::levels::R as i64),
+            };
             // (Its ground's hash over the edited and the resident bricks:
             // `Save::export_parts_with`.)
             let resident: Vec<[i32; 3]> = wd.index.keys.iter().map(|&k| g.gkey(k)).collect();
@@ -512,7 +523,40 @@ pub struct Limits {
     /// generator's ground has may be tried under any tag this build reads,
     /// and is refused saying the file is unharmed (`gen::GroundCheck`).
     pub own_file: bool,
+    /// Whether a generated world saved before its levels were enabled (bug
+    /// 31) reads: a native tool's or the player's own file only. No page
+    /// makes one, and heat put in one, where no brick is, stops its step.
+    pub before_levels: BeforeLevels,
 }
+
+/// Which generated worlds saved before their levels were enabled read
+/// ([`Limits::before_levels`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BeforeLevels {
+    /// None (a peer's).
+    No,
+    /// One whose box is within [`BARE_WIDE_MM`], [`BARE_HIGH_BRICKS`] and
+    /// [`BARE_BRICKS`]: a player may open a file a stranger posted.
+    Small,
+    /// Any box: only for a native tool that asks for it, reading files it
+    /// made itself.
+    Any,
+}
+
+/// The widest box, mm, of a world saved before its levels that reads from a
+/// player's own file ([`BeforeLevels::Small`]): four times the widest
+/// valley the page offers.
+pub const BARE_WIDE_MM: i64 = 4 * PEER_VALLEY_MM;
+
+/// And its highest, bricks: over twice the 57 a valley [`BARE_WIDE_MM`]
+/// across takes (seed 7).
+pub const BARE_HIGH_BRICKS: u64 = 128;
+
+/// And its most bricks in all, as for a crafted window's light
+/// ([`MAX_WINDOW_BRICKS`]): without levels the whole box steps as one
+/// window, which takes up to some 2 GB at this many bricks (a flat box,
+/// measured) and would take 60 GB for the page's widest valley.
+pub const BARE_BRICKS: u64 = MAX_WINDOW_BRICKS;
 
 impl Limits {
     /// A peer's checkpoint ([`try_import`]): a generated world no larger
@@ -520,11 +564,12 @@ impl Limits {
     /// fills at most the lake tiles such a box touches at the default
     /// tiles ([`peer_lake_samples`]: four, some 0.9 to 1.2 s each to fill).
     /// A peer can't raise it by claiming a bigger box.
-    pub const PEER: Limits = Limits { max_lake_samples: Some(peer_lake_samples()), gen_check: None, before_27_dec: false, own_file: false };
+    pub const PEER: Limits = Limits { max_lake_samples: Some(peer_lake_samples()), gen_check: None, before_27_dec: false, own_file: false, before_levels: BeforeLevels::No };
     /// A file of the player's own, or a native tool's ([`import`],
     /// [`try_import_local`]): its box's footprint alone (a native world
-    /// may be large; every edit it holds lies in its box).
-    pub const OWN: Limits = Limits { max_lake_samples: None, gen_check: None, before_27_dec: false, own_file: true };
+    /// may be large; every edit it holds lies in its box). One saved before
+    /// its levels were enabled only if small ([`BeforeLevels::Small`]).
+    pub const OWN: Limits = Limits { max_lake_samples: None, gen_check: None, before_27_dec: false, own_file: true, before_levels: BeforeLevels::Small };
 }
 
 /// The widest generated valley a peer can send, mm: the sandbox's 256 m,
@@ -710,11 +755,14 @@ pub fn try_import_limited(bytes: &[u8], more: &[Substance], limits: Limits) -> R
     // (Winds, mm/s: within [`crate::flow::MAX_WIND`].)
     let calm = |w: [i64; 2]| w.iter().all(|v| v.unsigned_abs() <= crate::flow::MAX_WIND as u64);
     if !(calm(flow.wind_mean) && calm(flow.wind) && flow.wind_now.map_or(true, calm)) { r.ok()?; return Err("a wind out of bounds".into()) }
+    // (A sparse pool saved before its levels has no window: all zeros.)
+    let mut no_window = false;
     if sparse {
         let c = [r.u64(), r.u64(), r.u64()];
         let origin = [r.i64(), r.i64(), r.i64()];
         let (domain, core) = get_domain(&mut r);
         r.ok()?;
+        no_window = c == [0; 3] && origin == [0; 3] && domain == [false; 6] && core.is_none();
         let blocks = flow_blocks(c, origin, core, dims, r.left())?;
         let (cx, cy, cz) = (c[0] as usize, c[1] as usize, c[2] as usize);
         // (The coarse flow beyond the window is the levels', set below.)
@@ -1137,7 +1185,23 @@ pub fn try_import_limited(bytes: &[u8], more: &[Substance], limits: Limits) -> R
         sim.world.levelled = true;
         sim.levels = Some(Box::new(lv));
     } else if sparse {
-        return Err("a sparse pool's checkpoint without its levels (LVL1)".into());
+        // Only a generated world saved before its levels were enabled has
+        // none (bug 31), and then nothing of theirs either: no window (the
+        // zeros for its flow above are only placeholders), no light, no
+        // resident brick, no coarse record, no piece. Nor a queued command:
+        // one meets no cell in such a world, and would stop its next step
+        // (levels first, then commands). Any other lost its levels.
+        let blank = record.as_ref().is_some_and(|c| c.is_empty()) && sim.world.cells.is_empty() && no_window && lit_bricks == 0 && sim.lights.is_empty()
+            && sim.queue.is_empty() && sim.bodies.pieces.is_empty() && sim.bodies.settled.is_empty() && sim.bodies.unheld.is_empty() && new_matter.is_empty()
+            && flow_key.is_none() && leaves.is_none() && noted.is_none() && bg_flow.is_none() && waiting.is_none();
+        if !blank { return Err("a sparse pool's checkpoint without its levels (LVL1)".into()) }
+        let small = nb[0].max(nb[1]) as i64 * B as i64 * crate::substance::CELL_MM <= BARE_WIDE_MM && nb[2] <= BARE_HIGH_BRICKS && box_bricks <= BARE_BRICKS;
+        match limits.before_levels {
+            BeforeLevels::No => return Err("a generated world saved before its levels: read only from a file of your own".into()),
+            BeforeLevels::Small if !small => return Err(format!("a generated world saved before its levels, its box of {} × {} × {} bricks too large to run without them", nb[0], nb[1], nb[2])),
+            _ => {}
+        }
+        sim.flow.edge = None;
     } else if flow_key.is_some() || leaves.is_some() || noted.is_some() || bg_flow.is_some() || waiting.is_some() {
         // (The coarse level's parts are written only just before it: parts
         // with no level after them are no save this game makes.)

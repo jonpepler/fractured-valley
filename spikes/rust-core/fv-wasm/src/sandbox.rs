@@ -575,6 +575,10 @@ impl Sandbox {
         // another box draws out of it). A player's own file from this page
         // is so too.
         if valley_args.is_some() != sim.world.gen.is_some() { return Err(format!("a sandbox save {} a valley whose world {} generated", if valley_args.is_some() { "of" } else { "not of" }, if sim.world.gen.is_some() { "is" } else { "isn't" })) }
+        // The page's valleys are always on levels (its tools need them): a
+        // generated world saved before its levels, which fv-core reads, is
+        // none of them.
+        if sim.world.gen.is_some() && sim.levels.is_none() { return Err("a sandbox save of a valley without its levels".into()) }
         let drawing = match valley_args {
             Some((m, seed, dry)) => {
                 let (made, v) = crate::valley::build_in(m, seed, dry);

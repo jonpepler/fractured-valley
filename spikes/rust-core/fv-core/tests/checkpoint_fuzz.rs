@@ -254,11 +254,14 @@ fn cut_refused(bytes: &[u8], n: usize, relength: bool, ends: &AtomicUsize, impor
 /// Cuts `sim`'s checkpoint short (at lengths `cuts`, every one if `None`)
 /// and flips its bytes (at `flips`; else every one with `all`, else
 /// [`positions`]); panics if anything panicked.
-fn fuzz(name: &str, sim: &Sim, all: bool, cuts: Option<Vec<usize>>, flips: Option<Vec<usize>>, step: usize) {
+fn fuzz(name: &str, sim: &Sim, all: bool, cuts: Option<Vec<usize>>, flips: Option<Vec<usize>>, step: usize) { fuzz_by(name, sim, all, cuts, flips, step, checkpoint::try_import) }
+
+/// [`fuzz`], read by `import` (a peer's reader there).
+fn fuzz_by(name: &str, sim: &Sim, all: bool, cuts: Option<Vec<usize>>, flips: Option<Vec<usize>>, step: usize, import: impl Fn(&[u8]) -> Result<Sim, String> + Sync) {
     let bytes = checkpoint::export(sim);
     let t0 = std::time::Instant::now();
     // Unchanged: the same simulation.
-    let back = checkpoint::try_import(&bytes).unwrap_or_else(|e| panic!("{name}: its own checkpoint refused: {e}"));
+    let back = import(&bytes).unwrap_or_else(|e| panic!("{name}: its own checkpoint refused: {e}"));
     assert_eq!(back.hash(), sim.hash(), "{name}: the same hash through a checkpoint");
     drop(back);
 
@@ -268,11 +271,11 @@ fn fuzz(name: &str, sim: &Sim, all: bool, cuts: Option<Vec<usize>>, flips: Optio
     // length, which the header refuses.
     let lens: Vec<usize> = cuts.unwrap_or_else(|| (0..bytes.len()).collect());
     let ends = AtomicUsize::new(0);
-    let (bad, firsts) = sweep(&lens, |_, n| cut_refused(&bytes, n, true, &ends, checkpoint::try_import));
+    let (bad, firsts) = sweep(&lens, |_, n| cut_refused(&bytes, n, true, &ends, &import));
     if !firsts.is_empty() { let _ = std::panic::take_hook(); }
     assert!(firsts.is_empty(), "{name}: {bad} of {} lengths cut short didn't give an error; the first: {firsts:#?}", lens.len());
     let plain: Vec<usize> = spread(bytes.len(), 16).into_iter().chain([bytes.len() - 1]).collect();
-    let (bad, firsts) = sweep(&plain, |_, n| cut_refused(&bytes, n, false, &ends, checkpoint::try_import));
+    let (bad, firsts) = sweep(&plain, |_, n| cut_refused(&bytes, n, false, &ends, &import));
     if !firsts.is_empty() { let _ = std::panic::take_hook(); }
     assert!(firsts.is_empty(), "{name}: {bad} of {} plain cuts didn't give an error; the first: {firsts:#?}", plain.len());
     let t_cut = t0.elapsed();
@@ -286,7 +289,7 @@ fn fuzz(name: &str, sim: &Sim, all: bool, cuts: Option<Vec<usize>>, flips: Optio
         for m in [0x01u8, 0x80, 0xFF] {
             let mut b = bytes.clone();
             b[i] ^= m;
-            let s = match catch_unwind(AssertUnwindSafe(|| checkpoint::try_import(&b))) {
+            let s = match catch_unwind(AssertUnwindSafe(|| import(&b))) {
                 Err(p) => { why.get_or_insert(format!("^{m:#04x} import panicked: {}", message(&*p))); continue }
                 Ok(Err(_)) => { errs.fetch_add(1, Ordering::Relaxed); continue }
                 Ok(Ok(s)) => s,
@@ -308,6 +311,79 @@ fn fuzz(name: &str, sim: &Sim, all: bool, cuts: Option<Vec<usize>>, flips: Optio
     assert_eq!(panics, 0, "{name}: {panics} of {} flipped positions panicked; the first: {firsts:#?}", at.len());
 }
 
+/// A generated world as made, before its levels are enabled: no window, no
+/// light, no resident brick.
+fn unlevelled() -> Sim { unlevelled_in([6, 6, 8]) }
+
+/// [`unlevelled`] in a box of `n` bricks.
+fn unlevelled_in(n: [usize; 3]) -> Sim {
+    let g = Generator::new(7, Default::default());
+    let corner = [(g.params().valley_x / 8) as i32, 20, 0];
+    let floor = (g.params().floor_z / 8) as i32;
+    Sim::new(g.pool(Edits::new(), corner, n, floor), Sky::afternoon())
+}
+
+/// Bug 31: a generated world saved before its levels are enabled reads back
+/// from a file of the player's own (an empty coarse record, a window of
+/// zeros), and runs on as the one saved, with its levels enabled or not. A
+/// peer's is refused, saying why. So is any other sparse checkpoint without
+/// its levels, wherever it comes from: with a window, or with a command
+/// queued (heat put where no brick is stops the step).
+#[test]
+fn a_generated_world_saved_before_its_levels_reads_back() {
+    let bytes = checkpoint::export(&unlevelled());
+    for levels in [false, true] {
+        let (mut sim, mut back) = (unlevelled(), checkpoint::try_import_local(&bytes).unwrap_or_else(|e| panic!("refused: {e}")));
+        assert_eq!(back.hash(), sim.hash(), "as read");
+        assert!(checkpoint::export(&back) == bytes, "saved again, the same bytes");
+        for s in [&mut sim, &mut back] {
+            if levels { s.enable_levels_gen(Params::default(), &[[2, 2, 5]]) }
+            for _ in 0..3 { s.step() }
+        }
+        assert_eq!(back.hash(), sim.hash(), "three ticks on, levels {levels}");
+        assert_eq!((back.energy_gap(), back.mass_gap()), (0, 0));
+    }
+    let why = checkpoint::try_import(&bytes).err().expect("a peer's read");
+    assert!(why.contains("before its levels"), "{why}");
+    // A window, and everything after the world's own part cut away.
+    let b = checkpoint::export(&refined());
+    let mut tried = 0;
+    for t in OPTIONAL {
+        let Some(n) = rfind(&b, t) else { continue };
+        let why = checkpoint::try_import_local(&cut(&b, n, true)).err().unwrap_or_else(|| panic!("cut at {}: read without its levels", String::from_utf8_lossy(t)));
+        assert!(!why.is_empty());
+        tried += 1;
+    }
+    assert!(tried >= 2, "cut at its flow's key and its levels at least");
+    let mut queued = unlevelled();
+    queued.schedule(Scheduled { tick: 1, peer: 0, seq: 0, command: Command::Heat { x: 1, y: 1, z: 1, energy: joules(1) } });
+    let why = checkpoint::try_import_local(&checkpoint::export(&queued)).err().expect("read with a command queued");
+    assert!(why.contains("without its levels"), "{why}");
+}
+
+/// A file a stranger posted is the player's own once opened: a world saved
+/// before its levels reads from one only if its box is small enough to run
+/// without them (too wide, too high and too many bricks are each refused,
+/// saying why), unless a native tool asks for any.
+#[test]
+fn a_world_saved_before_its_levels_reads_only_if_its_box_is_small() {
+    // (Each really saved in its box: a save holds its box's ground's hash.)
+    let sized = |n: [u64; 3]| checkpoint::export(&unlevelled_in(n.map(|v| v as usize)));
+    let wide = (checkpoint::BARE_WIDE_MM / (8 * fv_core::substance::CELL_MM)) as u64;
+    let (high, most) = (checkpoint::BARE_HIGH_BRICKS, checkpoint::BARE_BRICKS);
+    for n in [[wide, 1, 1], [1, wide, 1], [1, 1, high], [most / 128, 128, 1]] {
+        checkpoint::try_import_local(&sized(n)).unwrap_or_else(|e| panic!("{n:?} refused: {e}"));
+    }
+    let any = checkpoint::Limits { before_levels: checkpoint::BeforeLevels::Any, ..checkpoint::Limits::OWN };
+    for n in [[wide + 1, 1, 1], [1, wide + 1, 1], [1, 1, high + 1], [most / 128 + 1, 128, 1]] {
+        let why = checkpoint::try_import_local(&sized(n)).err().unwrap_or_else(|| panic!("{n:?} read"));
+        assert!(why.contains("too large to run without them"), "{n:?}: {why}");
+        checkpoint::try_import_limited(&sized(n), &[], any).unwrap_or_else(|e| panic!("{n:?} refused though asked for: {e}"));
+        let why = checkpoint::try_import(&sized(n)).err().expect("read from a peer");
+        assert!(why.contains("before its levels"), "{why}");
+    }
+}
+
 #[test]
 fn a_corrupt_checkpoint_never_panics_the_importer() {
     // Panics are caught and counted, not printed one by one.
@@ -316,6 +392,31 @@ fn a_corrupt_checkpoint_never_panics_the_importer() {
     let g = generated();
     assert!(g.levels.is_some() && g.world.gen.is_some(), "a generated world on two levels");
     fuzz("a generated world", &g, true, None, None, 2_000);
+    // (Read from the player's own file only: within a peer's limits but for
+    // that. Its box's size is flipped too: a larger one is refused.)
+    fuzz_by("a generated world, its levels not enabled yet", &unlevelled(), true, None, None, 2_000, |b| checkpoint::try_import_limited(b, &[], checkpoint::Limits { before_levels: checkpoint::BeforeLevels::Small, ..checkpoint::Limits::PEER }));
+    let b = checkpoint::export(&unlevelled());
+    let (bad, firsts) = sweep(&(0..b.len()).collect::<Vec<_>>(), |_, i| {
+        let mut d = b.clone();
+        d[i] ^= 0x80;
+        catch_unwind(AssertUnwindSafe(|| checkpoint::try_import(&d).is_ok())).map_or(Some("panicked".into()), |ok| ok.then(|| "read".into()))
+    });
+    assert_eq!(bad, 0, "a peer's world without its levels, damaged: {firsts:#?}");
+    // Nor one with a part of the levels it hasn't: bricks waiting to be
+    // refined (CRS1). Refused from the player's own file, whole or damaged.
+    let mut w = b.clone();
+    w.extend_from_slice(b"CRS1");
+    w.extend_from_slice(&1u64.to_le_bytes());
+    w.extend_from_slice(&[0; fv_core::levels::WAITING_BYTES]);
+    relen(&mut w);
+    let why = checkpoint::try_import_local(&w).err().expect("read without its levels, with bricks waiting to be refined");
+    assert!(why.contains("without its levels"), "{why}");
+    let (bad, firsts) = sweep(&(0..w.len()).collect::<Vec<_>>(), |_, i| [0x01u8, 0x80, 0xFF].iter().find_map(|m| {
+        let mut d = w.clone();
+        d[i] ^= m;
+        catch_unwind(AssertUnwindSafe(|| checkpoint::try_import_local(&d).is_ok())).map_or(Some(format!("^{m:#04x} panicked")), |ok| ok.then(|| format!("^{m:#04x} read")))
+    }));
+    assert_eq!(bad, 0, "a world without its levels, with bricks waiting to be refined, damaged: {firsts:#?}");
     // (Some 6 ms an import: 600 lengths and 2 400 positions, its first
     // and last 800 bytes and 800 spread between.)
     let r = refined();
@@ -767,7 +868,7 @@ fn section_tags_have_checked_readers() {
     let unread: Vec<_> = written.difference(&read).collect();
     assert!(unread.is_empty(), "section tags written with no checked reader: {unread:?}");
     // In the checkpoints the sweep and the section cases take apart.
-    let worlds: Vec<Vec<u8>> = [small_box(), generated(), refined(), sleeping_piece(), sparse_plain(), every_section(), leafy_and_noted().0, waiting()].iter().map(checkpoint::export).collect();
+    let worlds: Vec<Vec<u8>> = [small_box(), generated(), refined(), sleeping_piece(), sparse_plain(), every_section(), leafy_and_noted().0, waiting(), unlevelled()].iter().map(checkpoint::export).collect();
     let uncovered: Vec<_> = written.iter().filter(|t| !worlds.iter().any(|b| find(b, t.as_bytes(), 0).is_some())).collect();
     assert!(uncovered.is_empty(), "section tags no fuzz case's checkpoint holds: {uncovered:?}");
     // A generated world's save (gen.rs) ends with its ground's hash, read

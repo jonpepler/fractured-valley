@@ -472,6 +472,33 @@ fn a_saved_valley_wider_than_the_page_makes_is_refused() {
     }
 }
 
+/// The page's own valley, but saved without its levels (fv-core reads such a
+/// world from the player's own file, bug 31; the page never makes one, and
+/// its tools need the levels): refused, from a peer and from a file.
+#[cfg(not(feature = "rot"))]
+#[test]
+fn a_saved_valley_without_its_levels_is_refused() {
+    use fv_core::{checkpoint, sim::Sim};
+    let fnv = |b: &[u8]| b.iter().fold(0xcbf2_9ce4_8422_2325u64, |h, &x| (h ^ x as u64).wrapping_mul(0x0100_0000_01b3));
+    let mut a = Sandbox::generated(16, 7).unwrap_or_else(|_| panic!("a valley"));
+    a.step(1);
+    let bytes = loop { match a.save_bytes() { Ok(b) => break b, Err(_) => { a.step(1); } } };
+    let real = checkpoint::try_import(&bytes[21..]).unwrap();
+    let (w, g) = (&real.world, real.world.gen.as_ref().unwrap());
+    let mut bare = Sim::new(g.gen.pool(Default::default(), g.corner, [w.bx, w.by, w.bz], 0), real.sky);
+    bare.ext = real.ext.clone();
+    let c = checkpoint::export(&bare);
+    assert!(checkpoint::try_import_local(&c).is_ok(), "fv-core reads it");
+    let mut b = b"FVSB\x01".to_vec();
+    b.extend_from_slice(&(c.len() as u64).to_le_bytes());
+    b.extend_from_slice(&fnv(&c).to_le_bytes());
+    b.extend_from_slice(&c);
+    for read in [Sandbox::load_bytes, Sandbox::load_bytes_local] {
+        let why = read(&b).err().expect("read a valley without its levels");
+        assert!(why.contains("its levels"), "{why}");
+    }
+}
+
 /// Ask A in the sandbox: a held flame that takes heat out is refused where
 /// the page gives it (`heat`), never queued. (`put_box` refuses a cell put
 /// at a temperature no cell may have by the same `Command::check`, with a
