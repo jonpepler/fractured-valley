@@ -95,6 +95,35 @@ jobs:
           path: soak-out
           if-no-files-found: ignore
 
+  # Several fires, saved on every tick that windows share their air, each save
+  # loaded, compared and played on (ci/soak/touchsaves.sh). On a push, the
+  # three scenes that showed bugs 117, 118 and 119; nightly, 240 minutes of
+  # fresh scenes on every core, from seeds no other run uses (3,000,000,000
+  # plus a million a run).
+  touchsaves:
+    runs-on: ubuntu-latest
+    timeout-minutes: 280
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup toolchain install stable --profile minimal
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: spikes/rust-core
+      - name: save and load on every shared tick
+        run: |
+          if [ "${{ github.event_name }}" = push ]; then
+            ci/soak/touchsaves.sh seeds 20103 71012 94013
+          else
+            ci/soak/touchsaves.sh sweep $((3000000000 + GITHUB_RUN_NUMBER * 1000000)) 240
+          fi
+      - name: its lines
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: touchsaves-${{ github.run_id }}
+          path: touchsaves-out
+          if-no-files-found: ignore
+
   wasm:
     runs-on: ubuntu-latest
     steps:
