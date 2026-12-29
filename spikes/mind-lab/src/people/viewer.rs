@@ -34,6 +34,8 @@ fn action_text(a: &Action, v: &Valley, who: usize) -> String {
         Action::Call => "call for help".into(),
         Action::Charge { .. } => "close in to fight".into(),
         Action::GetUp => "get up".into(),
+        Action::Gather { .. } => "gather".into(),
+        Action::PutDown { .. } => "put down".into(),
     }
 }
 

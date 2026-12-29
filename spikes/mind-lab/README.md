@@ -645,6 +645,15 @@ on; it keeps no state. Save version 6: a version 5 or older file comes from a bu
 loads with it off, and an older version is written only for a run with it off. Tests:
 `tests/here_walk.rs`.
 
+**The hands (`Action::Gather`, `Action::PutDown`; lead note q5f8):** the mind's own acts of taking
+some of a thing within a cell into its hands or load, and of putting what it holds down at a thing.
+Until now only the bridge's practices (rows 8-15 of the store's `overrides.md`) picked up and put
+down. No mind chooses them yet, so every run and every file is as before: a saved action is written
+with a new tag (11, 12) only once a mind has chosen one. The bridge turns a gather into the body's
+pick-up of that thing, and a put-down into putting the load down. A hearth has no name in a mind
+(`Known::id` 0), so no mind can put wood on one yet. Both need the body standing. Tests:
+`tests/hands.rs`.
+
 ## The place cap that holds (`Config::place_cap_hard`, for WO26)
 
 `Config::place_cap` (WO29) is soft: past the cap, `make_room_for_place` puts the least-used place

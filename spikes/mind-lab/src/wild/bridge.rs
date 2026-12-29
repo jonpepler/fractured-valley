@@ -1712,6 +1712,9 @@ fn here_cells(v: &Villager, f: &Feed) -> Vec<(i32, i32)> {
 }
 
 /// A deed of today's minds, as an act on the interface.
+/// (Tests, lead note q5f8: the act the bridge makes of a mind's action, as a think's deed would carry
+/// it with no desperate floor, through every layer after it.)
+pub fn translate_action(v: &mut Villager, a: Action, f: &Feed, cfg: &BridgeCfg) -> Act { translate(v, pw::Deed { action: Some(a), ..Default::default() }, f, cfg, None, None).act }
 fn translate(v: &mut Villager, d: pw::Deed, f: &Feed, cfg: &BridgeCfg, floor: Option<Handle>, centre: Option<(i32, i32)>) -> Do {
     let m = &v.mental;
     let say = d.say.map(|(words, to, vol)| {
@@ -1746,6 +1749,11 @@ fn translate(v: &mut Villager, d: pw::Deed, f: &Feed, cfg: &BridgeCfg, floor: Op
         Action::Charge { entity, x, y } => match thing(entity).filter(|k| k.view) { Some(k) => Act::WalkTo(k.h), None => walk_to(x, y) },
         // (`stand`: lying, the mind chose to get up.)
         Action::GetUp => Act::GetUp,
+        // (The hands, lead note q5f8: no mind chooses these yet. A gather is the body's pick-up of
+        // that thing; a put-down at a thing is putting the load down there. A hearth has no name in
+        // a mind (`Known::id` 0), so no mind can put wood on one yet.)
+        Action::Gather { entity } => match thing(entity) { Some(k) => Act::PickUp(k.h), None => Act::Stay },
+        Action::PutDown { entity } => match thing(entity) { Some(_) => Act::PutDown, None => Act::Stay },
     };
     let say = if matches!(d.action, Some(Action::Call)) && say.is_none() { Some(Speech { words: crate::people::talk::Say::Help, loud: 80, to: 0 }) } else { say };
     // (`floor3`: in place of a stay at a desperate need's source, eat or drink it, walking there.)

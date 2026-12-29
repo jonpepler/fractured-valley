@@ -257,7 +257,7 @@ impl World {
             let f = &mut self.foxes[i];
             let mut moved = 0;
             match a {
-                Action::Stay | Action::Sleep | Action::Hold { .. } | Action::Freeze | Action::Call | Action::Charge { .. } | Action::GetUp => {}
+                Action::Stay | Action::Sleep | Action::Hold { .. } | Action::Freeze | Action::Call | Action::Charge { .. } | Action::GetUp | Action::Gather { .. } | Action::PutDown { .. } => {}
                 Action::WalkTo { x, y } => { let (nx, ny) = step_toward(f.x, f.y, x, y); f.x = nx; f.y = ny; moved = 1; }
                 Action::Snap { entity } => {
                     let (fx, fy) = (f.x, f.y);

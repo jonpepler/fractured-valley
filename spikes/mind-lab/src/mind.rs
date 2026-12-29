@@ -979,12 +979,18 @@ pub enum Action {
     Charge { entity: u32, x: i32, y: i32 },
     /// `Config::stand_choice`: lying, get up onto the feet (the body answers: up, or it can't).
     GetUp,
+    /// The hands (lead note q5f8): take some of a thing within one cell into one's hands or load
+    /// (nuts from a tree, wood from a stand, water into a skin). No mind chooses it yet.
+    Gather { entity: u32 },
+    /// The hands: put what is in hand down at a thing within one cell (food in a larder, water in
+    /// a store, wood on a hearth). No mind chooses it yet.
+    PutDown { entity: u32 },
 }
 
 /// `Config::stand_choice`: does this act need the body on its feet? A walk, a flight, a charge, a
-/// braced hold and a snap do; eating what is in reach, sleeping, calling out, keeping still and
+/// braced hold, a snap, gathering and putting down do; eating what is in reach, sleeping, calling out, keeping still and
 /// staying can be done lying. (A body's layer asks this too, to refuse the rest while lying.)
-pub fn needs_standing(a: &Action) -> bool { matches!(a, Action::WalkTo { .. } | Action::Flee { .. } | Action::Charge { .. } | Action::Hold { .. } | Action::Snap { .. }) }
+pub fn needs_standing(a: &Action) -> bool { matches!(a, Action::WalkTo { .. } | Action::Flee { .. } | Action::Charge { .. } | Action::Hold { .. } | Action::Snap { .. } | Action::Gather { .. } | Action::PutDown { .. }) }
 
 /// What happened in the mind this tick (kept for traces and tests). Hashed whole with the mind
 /// (uax2): the next think reads it (`ws`, `percepts`, `absent`, `searching`, `action`), and a save
@@ -3758,7 +3764,7 @@ impl<S: Store> Mind<S> {
                 if self.cfg.walk_once && (s.body.x, s.body.y) == (x, y) { self.goal = None; }
             }
             Action::Flee { .. } => { self.flee_left = (self.flee_left - 1).max(0); self.goal = None; }
-            Action::Eat { .. } | Action::Snap { .. } => {}
+            Action::Eat { .. } | Action::Snap { .. } | Action::Gather { .. } | Action::PutDown { .. } => {}
             Action::Hold { .. } | Action::Freeze | Action::Call | Action::Charge { .. } => { self.goal = None; }
             Action::Stay => {
                 let fx = s.body;

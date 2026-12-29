@@ -326,14 +326,14 @@ impl Ck for crate::graph::Anchor {
 impl Ck for crate::mind::Action {
     fn ck(&mut self, c: &mut Cx) {
         use crate::mind::Action as A;
-        let k = c.v(match self { A::Stay => 0, A::WalkTo { .. } => 1, A::Flee { .. } => 2, A::Snap { .. } => 3, A::Eat { .. } => 4, A::Sleep => 5, A::Hold { .. } => 6, A::Freeze => 7, A::Call => 8, A::Charge { .. } => 9, A::GetUp => 10 });
+        let k = c.v(match self { A::Stay => 0, A::WalkTo { .. } => 1, A::Flee { .. } => 2, A::Snap { .. } => 3, A::Eat { .. } => 4, A::Sleep => 5, A::Hold { .. } => 6, A::Freeze => 7, A::Call => 8, A::Charge { .. } => 9, A::GetUp => 10, A::Gather { .. } => 11, A::PutDown { .. } => 12 });
         if c.reading {
-            *self = match k { 0 => A::Stay, 1 => A::WalkTo { x: 0, y: 0 }, 2 => A::Flee { from_x: 0, from_y: 0, speed: 0 }, 3 => A::Snap { entity: 0 }, 4 => A::Eat { entity: 0 }, 5 => A::Sleep, 6 => A::Hold { entity: 0 }, 7 => A::Freeze, 8 => A::Call, 9 => A::Charge { entity: 0, x: 0, y: 0 }, 10 => A::GetUp, _ => { c.fail("an unknown action"); return; } };
+            *self = match k { 0 => A::Stay, 1 => A::WalkTo { x: 0, y: 0 }, 2 => A::Flee { from_x: 0, from_y: 0, speed: 0 }, 3 => A::Snap { entity: 0 }, 4 => A::Eat { entity: 0 }, 5 => A::Sleep, 6 => A::Hold { entity: 0 }, 7 => A::Freeze, 8 => A::Call, 9 => A::Charge { entity: 0, x: 0, y: 0 }, 10 => A::GetUp, 11 => A::Gather { entity: 0 }, 12 => A::PutDown { entity: 0 }, _ => { c.fail("an unknown action"); return; } };
         }
         match self {
             A::WalkTo { x, y } => { x.ck(c); y.ck(c); }
             A::Flee { from_x, from_y, speed } => { from_x.ck(c); from_y.ck(c); speed.ck(c); }
-            A::Snap { entity } | A::Eat { entity } | A::Hold { entity } => entity.ck(c),
+            A::Snap { entity } | A::Eat { entity } | A::Hold { entity } | A::Gather { entity } | A::PutDown { entity } => entity.ck(c),
             A::Charge { entity, x, y } => { entity.ck(c); x.ck(c); y.ck(c); }
             _ => {}
         }
