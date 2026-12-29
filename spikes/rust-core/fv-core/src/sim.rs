@@ -173,6 +173,7 @@ pub trait LevelPhases: Send {
     fn advect(&mut self, lv: &mut crate::levels::Levels, w: &mut World, vel: &dyn crate::transport::FaceVelocity, steps: i64);
 }
 
+
 pub struct Sim {
     pub world: World,
     pub flow: Flow,
@@ -231,6 +232,19 @@ pub struct Sim {
     /// given the sky and the light kept between ticks), e.g. with the
     /// GPU's. It must leave the world and the light exactly as it would.
     pub radiate_hook: Option<Box<dyn FnMut(&mut World, &Sky, &mut Light) + Send>>,
+    /// View only: the visible light that left a window by a side or its
+    /// floor and reached the valley's cells this tick ((x, y, z) in the box's
+    /// cells, red, green, blue µJ), by cell (see `Levels::walk_hand_backs`).
+    /// It includes cells inside windows (another's, or its own again after a
+    /// bounce outside): no window's own light holds it, so a cell's light is
+    /// its window's plus this.
+    pub outside_light: Vec<([u16; 3], [i64; 3])>,
+    /// The tick `outside_light` was made at (the world's tick after it), so
+    /// a view that reads it again without a step doesn't count it twice.
+    pub outside_light_tick: u64,
+    /// How the rest of that light ended this tick: out of the valley, or
+    /// still going at the walk's limit (both booked as gone).
+    pub outside_walked: rad::WalkedOut,
     /// Replaces diffusion, the flow, carrying, the reaction and radiation
     /// together (given the flow, the most carrying sub-steps allowed, the
     /// sky and the light), for a GPU that runs all five in one go. It must
@@ -366,7 +380,7 @@ impl Sim {
         let books = Books::open(&world);
         let light = Light::new(world.cells.len());
         #[allow(unused_mut)]
-        let mut sim = Sim { world, flow, books, light, sky, queue: Vec::new(), refused: Vec::new(), advect_steps: crate::flow::ADVECT_STEPS, diffuse_hook: None, advect_hook: None, react_hook: None, level_hook: None, flow_hook: None, tick_hook: None, radiate_hook: None, tick_all_hook: None, cells_hook: None, bodies: Bodies::new(), structure_every: 10, radiation: Radiation::default(), flames: None, poured: None, #[cfg(feature = "phase-timing")] clock: PhaseClock::default(), levels: None, cpu_phase: None, lights: Vec::new(), window_boxes: Vec::new(), writes_seen: 0, edited: false, fat_listed: None, hides: Vec::new(), ext: Default::default() };
+        let mut sim = Sim { world, flow, books, light, sky, queue: Vec::new(), refused: Vec::new(), advect_steps: crate::flow::ADVECT_STEPS, diffuse_hook: None, advect_hook: None, react_hook: None, level_hook: None, flow_hook: None, tick_hook: None, radiate_hook: None, outside_light: Vec::new(), outside_light_tick: 0, outside_walked: Default::default(), tick_all_hook: None, cells_hook: None, bodies: Bodies::new(), structure_every: 10, radiation: Radiation::default(), flames: None, poured: None, #[cfg(feature = "phase-timing")] clock: PhaseClock::default(), levels: None, cpu_phase: None, lights: Vec::new(), window_boxes: Vec::new(), writes_seen: 0, edited: false, fat_listed: None, hides: Vec::new(), ext: Default::default() };
         // Experiment: two-resolution wind, when the run asks for it.
         #[cfg(feature = "wind-two-res")]
         if let Some(r) = crate::wind2::requested() { crate::wind2::install(&mut sim, r) }
@@ -682,6 +696,8 @@ impl Sim {
                 // it in place (`rad::settle`), so the windows hold no second
                 // copy of their cells.
                 let light = if i == 0 { &mut self.light } else { &mut self.lights[i - 1] };
+                // Its own light leaving by a side or the floor goes on to the valley's ground.
+                light.hand_back = Some(Vec::new());
                 rad::radiate_by(self.radiation, &mut wb.as_mut().unwrap().world, &self.sky, light);
             });
             timed!(self, 5, {
@@ -722,6 +738,29 @@ impl Sim {
                     lv.window_back(w, wb, i, &if i == 0 { &self.light } else { &self.lights[i - 1] }.implicit);
                 }
                 self.window_boxes = wws;
+                // The windows' own light that left them by a side or the
+                // floor, walked on through the valley to the ground it
+                // reaches, every window's in one list (so the order the
+                // windows ran in doesn't matter); what is absorbed is booked
+                // back from the light gone out.
+                let mut hbs: Vec<rad::HandBack> = Vec::new();
+                let mut infrared = 0;
+                for i in 0..lv.windows.len() {
+                    let light = if i == 0 { &mut self.light } else { &mut self.lights[i - 1] };
+                    infrared += core::mem::take(&mut light.ir_out_sides);
+                    let o = lv.windows[i][0].map(|v| v as i64 * crate::world::B as i64 * rad::ONE_Q16);
+                    hbs.extend(light.hand_back.take().unwrap_or_default().into_iter().map(|mut h| { for a in 0..3 { h.pos[a] += o[a] } h }));
+                }
+                self.outside_light.clear();
+                self.outside_light_tick = w.tick;
+                self.outside_walked = rad::WalkedOut { infrared, ..Default::default() };
+                if !hbs.is_empty() {
+                    hbs.sort_unstable_by_key(|h| (h.stream, h.pos, h.dir, h.energy, h.band, h.bounces, h.kelvin));
+                    let (absorbed, walked, seen) = lv.walk_hand_backs(w, &hbs);
+                    self.books.record(&crate::world::Tally { radiation_out: -absorbed, ..Default::default() });
+                    self.outside_walked = rad::WalkedOut { infrared, ..walked };
+                    self.outside_light = seen;
+                }
                 if !broke_at.is_empty() { self.bodies.bonds_broke(w.tick, &broke_at) }
                 if checked {
                     if unheld != self.bodies.unheld { self.bodies.unheld = unheld; self.bodies.dirty = true }

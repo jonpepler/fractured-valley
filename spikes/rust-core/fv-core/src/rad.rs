@@ -52,6 +52,8 @@ pub const MAX_PER_CELL: i64 = 48;
 pub const MAX_STEPS: usize = 200;
 pub const MAX_BOUNCES: u8 = 4;
 pub(crate) const ONE: i64 = 1 << 16;
+/// One cell in positions (Q16), for the sim.
+pub const ONE_Q16: i64 = ONE;
 
 /// Light from the sky, per tick.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -171,6 +173,15 @@ pub struct Light {
     /// light that stopped there at the step cap. The window gives it to the
     /// coarse cell holding it (`Levels::window_back`). Empty in a full box.
     pub implicit: Vec<(u32, i64)>,
+    /// Asked for (Some) by the sim for a detailed window: this tick's own
+    /// light (not the steady sources') that left the box by a side or its
+    /// floor, for the valley to walk on ([`walk_outside`]), in packet order.
+    /// It is still booked as gone in the window's tally; the valley books
+    /// back what it absorbs.
+    pub hand_back: Option<Vec<HandBack>>,
+    /// With [`Light::hand_back`]: the window's own infrared that left by a
+    /// side or the floor this tick, booked as gone (µJ).
+    pub ir_out_sides: i64,
 }
 
 /// Sunlight, moonlight, skylight, the sky's heat and the surroundings' heat
@@ -284,7 +295,7 @@ impl Steady {
 }
 
 impl Light {
-    pub fn new(n: usize) -> Light { Light { incident: vec![[0; 3]; n], glow: vec![[0; 3]; n], dose: vec![0; n], absorbed: Vec::new(), record_bands: false, steady_bands: Default::default(), field: None, steady: None, implicit: Vec::new() } }
+    pub fn new(n: usize) -> Light { Light { incident: vec![[0; 3]; n], glow: vec![[0; 3]; n], dose: vec![0; n], absorbed: Vec::new(), record_bands: false, steady_bands: Default::default(), field: None, steady: None, implicit: Vec::new(), hand_back: None, ir_out_sides: 0 } }
 }
 
 /// How radiation travels. Both keep the same books and give the same kind
@@ -700,7 +711,11 @@ fn push_split(out: &mut Vec<Packet>, energy: i64, band: u8, s: &mut Stream, mut 
     }
 }
 
-struct Deposits { gas: Vec<AtomicI64>, solid: Vec<AtomicI64>, light: Vec<[AtomicI64; 3]>, dose: Vec<AtomicI64>, bands: Option<Vec<[AtomicI64; 2]>>, implicit: std::sync::Mutex<Vec<(u32, i64)>> }
+struct Deposits { gas: Vec<AtomicI64>, solid: Vec<AtomicI64>, light: Vec<[AtomicI64; 3]>, dose: Vec<AtomicI64>, bands: Option<Vec<[AtomicI64; 2]>>, implicit: std::sync::Mutex<Vec<(u32, i64)>>,
+    /// Where packets leaving by a side or the floor are handed back ([`Light::hand_back`]).
+    exits: Option<std::sync::Mutex<Vec<HandBack>>>,
+    /// Infrared that left by a side or the floor while `exits` is asked for.
+    ir_out: AtomicI64 }
 
 impl Deposits {
     /// `e` µJ to the gas of the full box's cell at `cell`, which a sparse
@@ -836,6 +851,104 @@ fn step_on(pos: &mut [i64; 3], dir: [i64; 3], cell: [i64; 3], t_exit: i64, exit_
     (next, (0..3).map(|a| (next[a] - cell[a]).unsigned_abs() as usize).sum())
 }
 
+/// A packet of a detailed window's own light (flames, embers, hot surfaces)
+/// that left the window's box by a side or its floor
+/// ([`Light::hand_back`]): the valley walks it on to the ground it reaches
+/// ([`walk_outside`]). Positions are in the window's cells (Q16) until the
+/// sim moves them into the valley's.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct HandBack { pub pos: [i64; 3], pub dir: [i64; 3], pub energy: i64, pub band: u8, pub bounces: u8, pub kelvin: u16, pub stream: u64 }
+
+/// How a handed-back packet ended: µJ that left the valley's box (out of its
+/// top or sides) and µJ still travelling at the walk's limit (counted as
+/// gone, on their own line). In the sim's tick total, also the windows'
+/// infrared that left by their sides or floors and isn't walked yet
+/// (`infrared`, booked as gone).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct WalkedOut { pub gone: i64, pub limit: i64, pub infrared: i64 }
+
+/// The most cells a handed-back packet crosses outside its window: 25.6 m.
+pub const OUTSIDE_STEPS: usize = 256;
+
+/// Walks a handed-back packet through the valley's cells (`cell_at`: the
+/// cell there, or None past the valley's box) until it is absorbed, leaves
+/// or reaches [`OUTSIDE_STEPS`]. A brick `clear_brick` says is all clear air
+/// is crossed in one step. A see-through cell (grass, leaves, drops) takes
+/// its expected share of what crosses it, by its κ, never a whole packet,
+/// so a light blade isn't heated a packet at a time (bug 85); what it
+/// scatters and what an opaque face reflects go on as new walks, up to
+/// [`MAX_BOUNCES`], after which they are absorbed where they are.
+/// `deposit(cell, to solid, to gas, band, arrived)` takes what is absorbed,
+/// and what arrived there (for the view: what lit it, reflected light too). Integers;
+/// the same packet always ends the same way.
+pub fn walk_outside(hb: &HandBack, subs: &[Substance], cell_at: &dyn Fn([i64; 3]) -> Option<Cell>, clear_brick: &dyn Fn([i64; 3]) -> bool, deposit: &mut dyn FnMut([i64; 3], i64, i64, usize, i64)) -> WalkedOut {
+    let tab = absorb_table();
+    let mut out = WalkedOut::default();
+    let mut stream = Stream(hb.stream);
+    let mut todo: Vec<([i64; 3], [i64; 3], i64, u8)> = vec![(hb.pos, hb.dir, hb.energy, hb.bounces)];
+    let b = hb.band as usize;
+    while let Some((mut pos, dir, mut e, bounces)) = todo.pop() {
+        let mut cell = pos.map(|v| v.div_euclid(ONE));
+        // A share scattered or reflected: on as a new walk, or kept here.
+        let spawn = |todo: &mut Vec<_>, at: [i64; 3], c: [i64; 3], d: [i64; 3], r: i64, deposit: &mut dyn FnMut([i64; 3], i64, i64, usize, i64)| {
+            if r <= 0 { return }
+            if bounces < MAX_BOUNCES { todo.push((at, d, r, bounces + 1)) } else { deposit(c, r, 0, b, 0) }
+        };
+        let mut n = 0;
+        let mut done = false;
+        while n < OUTSIDE_STEPS {
+            n += 1;
+            let Some(c) = cell_at(cell) else { out.gone += e; done = true; break };
+            let clear = clear_brick(cell);
+            let (t_exit, exit_axis, lo, hi) = step_box(clear, cell, pos, dir, n + B <= OUTSIDE_STEPS);
+            if !clear && !c.opaque(subs) {
+                let (k_solid, k_soot, k_drop) = band_kappa(&c, subs, b, hb.kelvin as usize);
+                let k = k_solid + k_soot + k_drop;
+                let tau_water = if c.open_water() { water_tau(&c, b, pos[2] - cell[2] * ONE, dir[2] * t_exit / ONE, t_exit) } else { 0 };
+                if k > 0 || tau_water > 0 {
+                    let tau_volume = div_i128(div_i128(k as i128 * t_exit as i128, ONE as i128) * CELL_MM as i128, 1_000) as i64;
+                    let tau = tau_volume.saturating_add(tau_water);
+                    let met = Fraction(tab[((tau >> 8) as usize).min(4095)]).of(e);
+                    if met > 0 {
+                        e -= met;
+                        let sub = &subs[c.substance as usize];
+                        let m_water = div_i128(met as i128 * tau_water as i128, tau.max(1) as i128) as i64;
+                        let m_volume = met - m_water;
+                        let m_solid = if k > 0 { div_i128(m_volume as i128 * k_solid as i128, k as i128) as i64 } else { 0 };
+                        let m_soot = if k > 0 { div_i128(m_volume as i128 * k_soot as i128, k as i128) as i64 } else { 0 };
+                        let m_drop = m_volume - m_solid - m_soot;
+                        let (r_water, r_solid, r_drop) = (Fraction(water_albedo(b)).of(m_water), Fraction(band_albedo(sub, b)).of(m_solid), Fraction(drop_albedo(b)).of(m_drop));
+                        deposit(cell, m_water - r_water + m_solid - r_solid, m_soot + m_drop - r_drop, b, met);
+                        let at = centre(cell[0] as usize, cell[1] as usize, cell[2] as usize, &mut stream);
+                        let d = isotropic(&mut stream);
+                        spawn(&mut todo, at, cell, d, r_water + r_solid + r_drop, deposit);
+                    }
+                    if e <= 0 { done = true; break }
+                }
+            }
+            let (next, crossed) = step_on(&mut pos, dir, cell, t_exit, exit_axis, lo, hi);
+            n += crossed - 1;
+            let step = if dir[exit_axis] > 0 { 1 } else { -1 };
+            // An opaque cell ahead takes what is left at its surface and
+            // reflects its albedo's share, diffusely.
+            if let Some(nc) = cell_at(next).filter(|nc| nc.opaque(subs)) {
+                let sub = &subs[nc.substance as usize];
+                let r = Fraction(band_albedo(sub, b)).of(e);
+                deposit(next, e - r, 0, b, e);
+                let mut from = pos;
+                from[exit_axis] = if step > 0 { next[exit_axis] * ONE - 1 } else { next[exit_axis] * ONE + ONE };
+                let d = lambert(&mut stream, exit_axis, -step);
+                spawn(&mut todo, from, next, d, r, deposit);
+                done = true;
+                break;
+            }
+            cell = next;
+        }
+        if !done { out.limit += e }
+    }
+    out
+}
+
 /// A cell's optics flags (see [`Optics`]).
 fn optic_flag(c: &Cell, subs: &[Substance]) -> u8 {
     if c.opaque(subs) { return OPTIC_OPAQUE }
@@ -890,7 +1003,21 @@ fn trace_capped(w: &World, optic: &Optics, mut p: Packet, dep: &Deposits, tally:
     while n < max_steps {
         n += 1;
         *steps += 1;
-        if !w.inside(cell[0], cell[1], cell[2]) { tally.radiation_out += p.energy; return }
+        if !w.inside(cell[0], cell[1], cell[2]) {
+            tally.radiation_out += p.energy;
+            // By a side or the floor, from a window: its visible light the
+            // valley walks on; its infrared stays gone, counted on its own
+            // (bug 95: the infrared waits for a way to warm the coarse
+            // ground rather than its air).
+            if let Some(x) = dep.exits.as_ref().filter(|_| cell[2] < w.nz as i64) {
+                if (RED..=BLUE).contains(&(p.band as usize)) {
+                    x.lock().unwrap().push(HandBack { pos: p.pos, dir: p.dir, energy: p.energy, band: p.band, bounces: p.bounces, kelvin: p.kelvin, stream: p.stream.0 });
+                } else if p.band as usize == IR {
+                    dep.ir_out.fetch_add(p.energy, Relaxed);
+                }
+            }
+            return
+        }
         let at = held(w, cell);
         let (clear_brick, clear) = clear_at(optic, at);
         // Ionising light interacts in clear cells too: it never skips a brick.
@@ -1404,8 +1531,11 @@ pub fn radiate(w: &mut World, sky: &Sky, light: &mut Light) {
         dose: zeros(n, par, || AtomicI64::new(0)),
         bands: record_bands.then(|| zeros(n, par, || [AtomicI64::new(0), AtomicI64::new(0)])),
         implicit: Default::default(),
+        exits: None,
+        ir_out: AtomicI64::new(0),
     };
-    let dep = deposits();
+    let mut dep = deposits();
+    if light.hand_back.is_some() { dep.exits = Some(Default::default()) }
     let mut traced = vec![Tally::default(); bricks];
     let optic = optics(w);
     {
@@ -1476,6 +1606,13 @@ pub fn radiate(w: &mut World, sky: &Sky, light: &mut Light) {
     let mut to_solid: Vec<i64> = map_n(n, par, |i| dep.solid[i].load(Relaxed));
     light.incident = map_n(n, par, |i| [dep.light[i][0].load(Relaxed), dep.light[i][1].load(Relaxed), dep.light[i][2].load(Relaxed)]);
     light.dose = map_n(n, par, |i| dep.dose[i].load(Relaxed));
+    if let Some(x) = dep.exits.take() {
+        // In packet order (traced on any number of threads).
+        let mut v = x.into_inner().unwrap();
+        v.sort_unstable_by_key(|h| (h.stream, h.pos, h.dir, h.energy, h.band, h.bounces, h.kelvin));
+        light.hand_back = Some(v);
+        light.ir_out_sides = dep.ir_out.load(Relaxed);
+    }
     // What stopped in cells the world doesn't hold goes to their gas, by
     // way of the window (see `Light::implicit`).
     light.implicit = dep.implicit.into_inner().unwrap();
@@ -1542,7 +1679,7 @@ pub fn walks(w: &World, sky: &Sky, light: &Light, slots: u32) -> Walks {
     }
     let dep = Deposits {
         gas: (0..n).map(|_| AtomicI64::new(0)).collect(), solid: (0..n).map(|_| AtomicI64::new(0)).collect(),
-        light: (0..n).map(|_| [AtomicI64::new(0), AtomicI64::new(0), AtomicI64::new(0)]).collect(), dose: (0..n).map(|_| AtomicI64::new(0)).collect(), bands: None, implicit: Default::default(),
+        light: (0..n).map(|_| [AtomicI64::new(0), AtomicI64::new(0), AtomicI64::new(0)]).collect(), dose: (0..n).map(|_| AtomicI64::new(0)).collect(), bands: None, implicit: Default::default(), exits: None, ir_out: AtomicI64::new(0),
     };
     let optic = optics(w);
     let mut t = Tally::default();
@@ -1677,7 +1814,7 @@ mod tests {
                 let p = Packet { pos, dir: lambert(&mut s, 0, 1), energy: 1_000_000, band: IR as u8, bounces: 0, kelvin: 1_000, stream: Stream(s.next()) };
                 let dep = Deposits {
                     gas: (0..n).map(|_| AtomicI64::new(0)).collect(), solid: (0..n).map(|_| AtomicI64::new(0)).collect(),
-                    light: (0..n).map(|_| [AtomicI64::new(0), AtomicI64::new(0), AtomicI64::new(0)]).collect(), dose: (0..n).map(|_| AtomicI64::new(0)).collect(), bands: None, implicit: Default::default(),
+                    light: (0..n).map(|_| [AtomicI64::new(0), AtomicI64::new(0), AtomicI64::new(0)]).collect(), dose: (0..n).map(|_| AtomicI64::new(0)).collect(), bands: None, implicit: Default::default(), exits: None, ir_out: AtomicI64::new(0),
                 };
                 let (mut t, mut k) = (Tally::default(), 0);
                 trace_capped(&w, &optic, p, &dep, &mut t, &mut k, cap);

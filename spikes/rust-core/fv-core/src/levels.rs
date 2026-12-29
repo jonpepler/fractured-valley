@@ -4863,6 +4863,89 @@ impl Levels {
     /// refined bricks' cells as they are; whatever changed a coarse
     /// brick's cells goes to its coarse cells' registers (energy only:
     /// radiation moves no mass, and coarse bricks hold no bonds).
+    /// Walks the windows' own light that left their boxes by a side or the
+    /// floor ([`crate::rad::HandBack`], in the valley's cells, in order) on
+    /// to the valley's ground ([`crate::rad::walk_outside`]). Read through
+    /// the valley's cells (a coarse brick all clear air in one step); what
+    /// it absorbs goes to the cell it lands in, a resident one's own stores,
+    /// else the coarse cell's register, as `window_back` gives a window's
+    /// changes; another window's cells take theirs for its next tick.
+    /// Returns what was absorbed (booked back from the light gone out), how
+    /// the rest ended, and the visible light each valley cell outside the
+    /// windows received (red, green, blue µJ), by cell.
+    pub fn walk_hand_backs(&mut self, w: &mut World, hbs: &[crate::rad::HandBack]) -> (i64, crate::rad::WalkedOut, Vec<([u16; 3], [i64; 3])>) {
+        let mut out = crate::rad::WalkedOut::default();
+        let mut deps: Vec<([i64; 3], i64, i64, usize, i64)> = Vec::new();
+        {
+            let wr: &World = w;
+            let full_room = (R * R * R) as i64 * crate::substance::CELL_VOLUME_ML;
+            let cell_at = |c: [i64; 3]| -> Option<Cell> { wr.inside(c[0], c[1], c[2]).then(|| *wr.get(c[0] as usize, c[1] as usize, c[2] as usize)) };
+            let clear_brick = |c: [i64; 3]| -> bool {
+                if !wr.inside(c[0], c[1], c[2]) { return false }
+                let k = [(c[0] / B as i64) as i32, (c[1] / B as i64) as i32, (c[2] / B as i64) as i32];
+                if wr.index.slot(k).is_some() || !self.p.sparse { return false }
+                let c0 = [k[0] as usize * CPB, k[1] as usize * CPB, k[2] as usize * CPB];
+                (0..CC).all(|j| self.cidx_opt(c0[0] + j % CPB, c0[1] + j / CPB % CPB, c0[2] + j / (CPB * CPB)).is_some_and(|cc| { let g = &self.geo[cc]; g.room == full_room && g.open == u64::MAX && g.leaf == 0 }))
+            };
+            // Each walk only reads; what they leave is applied below in the
+            // hand-backs' order, so walking them side by side changes nothing.
+            let walk = |hb: &crate::rad::HandBack| {
+                let mut d = Vec::new();
+                let o = crate::rad::walk_outside(hb, &wr.subs, &cell_at, &clear_brick, &mut |c, solid, gas, band, arrived| d.push((c, solid, gas, band, arrived)));
+                (o, d)
+            };
+            #[cfg(feature = "parallel")]
+            let walked: Vec<_> = { use rayon::prelude::*; hbs.par_iter().with_min_len(32).map(walk).collect() };
+            #[cfg(not(feature = "parallel"))]
+            let walked: Vec<_> = hbs.iter().map(walk).collect();
+            for (o, d) in walked {
+                out.gone += o.gone;
+                out.limit += o.limit;
+                deps.extend(d);
+            }
+        }
+        let subs = w.subs.clone();
+        let mut absorbed = 0i64;
+        let mut seen: std::collections::BTreeMap<[u16; 3], [i64; 3]> = Default::default();
+        for (c, solid, gas, band, arrived) in deps {
+            let (x, y, z) = (c[0] as usize, c[1] as usize, c[2] as usize);
+            absorbed += solid + gas;
+            if solid + gas != 0 {
+                // Where it goes, as `window_back` gives a window's changes:
+                // a refined brick's cell keeps it; in a coarse brick a
+                // resident cell's solid keeps its share where it keeps heat
+                // (a generated world's, or `keeps_heat`) and the coarse
+                // cell's register takes the rest (its air lives there).
+                let k = [(x / B) as i32, (y / B) as i32, (z / B) as i32];
+                let g = match self.slot_of(k) { Some(g) => g, None => self.track(w, k) };
+                let resident = w.try_idx(x, y, z);
+                let gen = self.gen.is_some();
+                if !self.is_coarse[g] {
+                    let i = resident.expect("a refined brick is resident");
+                    let has_next = w.next.len() == w.cells.len();
+                    let cell = w.get_mut(x, y, z);
+                    cell.surface_store(&subs).0 += solid;
+                    cell.energy.0 += gas;
+                    if has_next { let n = &mut w.next[i]; n.surface_store(&subs).0 += solid; n.energy.0 += gas }
+                } else {
+                    let mut rest = solid + gas;
+                    if let Some(i) = resident.filter(|&i| solid != 0 && (gen || keeps_heat(&w.cells[i], &subs))) {
+                        for cell in [&mut w.cells[i], &mut w.next[i]] { cell.solid_energy.0 += solid }
+                        rest -= solid;
+                    }
+                    if rest != 0 { let cc = self.coarse_of(x, y, z); self.register[cc][ENERGY] += rest }
+                }
+            }
+            // Every cell it reached, inside a window too: the light left its
+            // own window, so a window's own light never holds it, and the
+            // ground of a window beside the fire's would read dark without it.
+            if (1..=3).contains(&band) && arrived > 0 {
+                seen.entry([x as u16, y as u16, z as u16]).or_default()[band - 1] += arrived;
+            }
+        }
+        (absorbed, out, seen.into_iter().collect())
+    }
+
     pub fn window_back(&mut self, w: &mut World, wb: &WindowBox, i: usize, implicit: &[(u32, i64)]) {
         let ww = &wb.world;
         let [lo, _] = self.windows[i];
