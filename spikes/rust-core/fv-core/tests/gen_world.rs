@@ -1174,6 +1174,11 @@ fn an_edit_on_coarse_ground_refines_its_brick_at_the_next_boundary() {
 /// afresh) covered other ground at its next coarse step than the running
 /// one, and a friend who joined went out of step. (The soak worker's seed
 /// 20103, whose windows change so at tick 12.)
+///
+/// Bug 119: every brick against a side of the windows' flow is covered at a
+/// coarse step's end (the flow's wind across that side is the coarse
+/// flow's there, 0 where the levels cover nothing), and a world saved just
+/// then plays the next tick as the running one.
 #[test]
 fn a_loaded_world_covers_the_ground_the_running_one_does() {
     let g = Generator::new(7, GenParams { lake_tile: 1_024, tile_margin: 256, ..GenParams::default() });
@@ -1195,7 +1200,7 @@ fn a_loaded_world_covers_the_ground_the_running_one_does() {
     }
     (sim.flow.wind_mean, sim.flow.wind_now) = ([2_500, -388], Some([2_500, -388]));
     sim.enable_levels_gen(Params { split: 99, ..Params::default() }, &fine);
-    let mut loaded: Option<Sim> = None;
+    let (mut loaded, mut fresh): (Option<Sim>, Option<Sim>) = (None, None);
     // (The pool's regrids and the windows at the last coarse step's end; how often only the windows changed.)
     let (mut last, mut moved) = ((0, Vec::new()), 0);
     for _ in 0..16 {
@@ -1209,7 +1214,20 @@ fn a_loaded_world_covers_the_ground_the_running_one_does() {
             if t % fv_core::levels::SUBCYCLE == 0 { assert!(lb.gen.as_ref().unwrap().margin == lv.gen.as_ref().unwrap().margin, "tick {t}: the ground wanted") }
             assert_eq!(b.hash(), sim.hash(), "tick {t}");
         }
+        if let Some(mut b) = fresh.take() { b.step(); assert_eq!(b.hash(), sim.hash(), "tick {t}, loaded at the coarse step's end") }
         if t % fv_core::levels::SUBCYCLE == 0 {
+            fresh = Some(checkpoint::try_import(&checkpoint::export(&sim)).unwrap());
+            let e0 = sim.flow.edge.as_ref().unwrap();
+            for f in core::iter::once(&sim.flow).chain(&e0.others).filter(|f| !f.vel.is_empty()) {
+                let lo: [i32; 3] = f.edge.as_ref().unwrap().origin.map(|v| (v / 8) as i32);
+                let d = [f.cx, f.cy, f.cz].map(|v| (v * fv_core::flow::FR / 8) as i32);
+                for a in 0..3 { for side in [-1, d[a]] { for v in 0..d[(a + 1) % 3] { for u in 0..d[(a + 2) % 3] {
+                    let mut k = [0; 3];
+                    (k[a], k[(a + 1) % 3], k[(a + 2) % 3]) = (side, v, u);
+                    let k: [i32; 3] = core::array::from_fn(|i| k[i] + lo[i]);
+                    if (0..3).all(|i| k[i] >= 0 && (k[i] as usize) < lv.nb[i]) { assert!(lv.slots.get(k).is_some(), "tick {t}: nothing covers {k:?}, against the windows' flow") }
+                }}}}
+            }
             let now = (lv.regrids_changed, lv.clusters(&sim.world));
             if now.0 == last.0 && now.1 != last.1 { moved += 1 }
             last = now;

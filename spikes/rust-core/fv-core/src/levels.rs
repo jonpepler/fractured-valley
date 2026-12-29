@@ -5229,13 +5229,14 @@ pub struct GenLevels {
     /// The bricks the levels don't cover: what their kept solids and
     /// background air differ from the generated bricks by (their edits).
     pub untracked: Totals,
-    /// Bricks within [`MARGIN`] of a resident brick or inside a window
-    /// (derived; worked out when the pool or the windows change).
+    /// Bricks within [`MARGIN`] of a resident brick, inside a window, or
+    /// against a side of a windows' flow (derived; worked out when the pool
+    /// or the windows change).
     pub margin: std::collections::HashSet<[i32; 3]>,
     /// What `margin` was worked out from: the regrids, the bricks in the
     /// pool, and the windows ([`Levels::clusters`]), which follow the fire
-    /// while the pool stays.
-    margin_for: Option<(u64, usize, Vec<[[i32; 3]; 2]>)>,
+    /// while the pool stays; last, the windows the flow was last solved over.
+    margin_for: Option<(u64, usize, [Vec<[[i32; 3]; 2]>; 2])>,
     /// Counters (not state): level bricks let go and added.
     pub released: u64,
     pub added: u64,
@@ -5470,8 +5471,17 @@ impl Levels {
     /// while the pool doesn't: a margin kept through that covered other
     /// ground than a world loaded from the save, which works it out afresh
     /// (WO31 bug 117).
+    ///
+    /// And the bricks against each side of the windows' flow ([`airs`]),
+    /// as it is and as it will be next tick. The wind across those sides
+    /// is the coarse flow's there: 0 in a brick the levels don't cover,
+    /// whatever blows. A brick is let go by its air alone, not its wind, so
+    /// beside a window whose corner holds no resident brick near, one was
+    /// let go in a 600 mm/s wind; the running world still had its wind in
+    /// the windows' copy of the coarse flow at the next step's start, a
+    /// loaded one didn't (WO31 bug 119).
     fn update_margin(&mut self, w: &World) {
-        let key = (self.regrids_changed, w.bricks(), self.clusters(w));
+        let key = (self.regrids_changed, w.bricks(), [self.clusters(w), self.windows.clone()]);
         if self.gen.as_ref().is_some_and(|g| g.margin_for.as_ref() == Some(&key)) { return }
         let mut m = std::collections::HashSet::new();
         let r = MARGIN;
@@ -5481,8 +5491,19 @@ impl Levels {
                 if (0..3).all(|a| q[a] >= 0 && (q[a] as usize) < self.nb[a]) { m.insert(q); }
             }}}
         }
-        for [lo, hi] in &key.2 {
+        for [lo, hi] in &key.2[0] {
             for z in lo[2]..=hi[2] { for y in lo[1]..=hi[1] { for x in lo[0]..=hi[0] { m.insert([x, y, z]); } } }
+        }
+        for [lo, hi] in key.2.iter().flat_map(|wins| airs(wins)).flatten() {
+            for a in 0..3 { for side in [lo[a] - 1, hi[a] + 1] {
+                if side < 0 || side as usize >= self.nb[a] { continue }
+                let (b, c) = ((a + 1) % 3, (a + 2) % 3);
+                for v in lo[b]..=hi[b] { for u in lo[c]..=hi[c] {
+                    let mut q = [side; 3];
+                    (q[b], q[c]) = (v, u);
+                    m.insert(q);
+                }}
+            }}
         }
         let g = self.gen.as_mut().unwrap();
         g.margin = m;
