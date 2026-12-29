@@ -1,5 +1,5 @@
 # WO25 plants's known gaps (README.md here).
 # test	file	owner	waiting for
-a_young_oak_stays_as_short_in_grass_as_in_trials	fv-plants/tests/water.rs	plants, next worker	filed 2026-12-29, due 2027-01-24: at 3 years oaks stand taller in grass than on bare soil (76 against 58 cm); in trials they grew at most 42 % as much; since 25d3d87b grass draws less in dry soil
-a_young_oak_thickens_as_little_in_grass_as_in_trials	fv-plants/tests/water.rs	plants, next worker	filed 2026-12-29, due 2027-01-24: at 3 years an oak's stem grows 75 % as much in grass as on bare soil, limit 49 %, trials 38 %; 40 % until 25d3d87b, when grass began to draw less in dry soil
+a_young_oak_stays_as_short_in_grass_as_in_trials	fv-plants/tests/water.rs	plants, next worker	filed 2026-12-29, due 2027-01-24: at 3 years oaks stand as tall in grass as on bare soil (7 spells of real weather); limit 42 %, what one trial's grew, and the other's didn't grow at all
+a_young_oak_thickens_as_little_in_grass_as_in_trials	fv-plants/tests/water.rs	plants, next worker	filed 2026-12-29, due 2027-01-24: at 3 years an oak's stem grows 65 % as much in grass as on bare soil (7 spells of real weather, 49 to 78 %), limit 49 %, trials 38 %; 47 % if grass doesn't draw less in dry soil (25d3d87b)
 thin_soil_holds_an_oak_back_as_much_as_in_french_stands	fv-plants/tests/water.rs	plants, next worker	filed 2026-12-29, due 2027-01-24: 10.4 % shorter on 40 cm of soil than on 1.2 m in real weather, limit 11 %, French stands 17 %; cause of the rest not known
