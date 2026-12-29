@@ -471,6 +471,14 @@ pub struct Config {
     /// default (every mode and pin unchanged); not saved (set from the spec, as `own_cell`); hashed
     /// as `0xb0` when on. The store's `research/mind-lab/seednight-sleepless-trace.md`.
     pub rest_here: bool,
+    /// The where list (`where<K>` in a stand-in world's mode, lead notes bz0y and yx8z): a choice
+    /// weighs, besides the places in the workspace (`Params::ws_k`), the `where_k` most active places
+    /// of this think: only places its own spreading brought up (activation above 0), so nothing the
+    /// mind didn't think of. The workspace's 8 nodes are mostly needs and feelings; a hungry mind's
+    /// food places, linked but many, each get a thin share and never get one of its slots. 0: none
+    /// (the default; every mode without the part unchanged). Not saved (set from the spec); hashed
+    /// (tag `0x014f`, then `where_k`) when on.
+    pub where_k: u8,
     /// Decision 25 (`sleep_debt`, store `research/mind-lab/sleep-debt-design.md`): tiredness is
     /// weighed in the mind against the drives that kept WO26's animals up, replacing its body
     /// rules (tired overrides the senses, roosting's put-to-sleep, the nap-end rule). With it on:
@@ -652,7 +660,7 @@ impl std::hash::Hash for Config {
         if self.approach_own { 0xa6u8.hash(h); }
         if self.own_cell { 0xa7u8.hash(h); }
         if let Some(n) = self.sleep_pace { 0xa8u8.hash(h); n.hash(h); }
-        if self.rest_here { 0xb0u8.hash(h); }
+        if self.rest_here { 0xb0u8.hash(h); } if self.where_k > 0 { 0x014fu16.hash(h); self.where_k.hash(h); }
         if self.sleep_debt { 0xb2u8.hash(h); }
         if self.stand_choice { 0xb3u8.hash(h); }
         if let Some(f) = self.forage { 0xbau8.hash(h); f.hash(h); }
@@ -669,7 +677,7 @@ impl std::hash::Hash for Config {
 /// Round 2 (9.6): the village's bug fix (`expect_at_edge`) is the default, and its model fixes
 /// (`food_contingent`, `felt_without_sources`, `habituate`) are the default provisionally.
 impl Default for Config { fn default() -> Self { Config { sleep_keep: 8, overlay_steps_of_4: false, stochastic_learning: true, own_fade: [0; lt::COUNT], comfort_gate: true, walk_cost: WALK_COST, hold_goal: true, focus: true, flee_from_all: false, prune_places: false, expect_at_edge: true, food_contingent: true, felt_without_sources: true, habituate: true,
-    needs_in_choice: false, courage_spread: true, novelty_keep: true, dormancy: true, protect_social: true, think_v2: think_v2_default(), integrate_window: true, sight_options: false, desperate: false, desperate_rest: false, empty_memory: false, judge_by_sight: false, dark_no_evidence: false, exhausted_sleeps: false, lethal_wakes: false, absence_by_sight: false, search_near: false, search_wanted: false, harm1: false, harm2: false, place_cap: 0, place_cap_hard: false, map_hold: false, walk_once: false, approach_own: false, own_cell: false, sleep_pace: None, rest_here: false, sleep_debt: false, stand_choice: false, forage: None, night_fade: None, empty_fade: None, harm_walk: false, food_by_edible: false, sight_empty: false, seen_water: false, seen_food: false, starving_no_fade: false } } }
+    where_k: 0, needs_in_choice: false, courage_spread: true, novelty_keep: true, dormancy: true, protect_social: true, think_v2: think_v2_default(), integrate_window: true, sight_options: false, desperate: false, desperate_rest: false, empty_memory: false, judge_by_sight: false, dark_no_evidence: false, exhausted_sleeps: false, lethal_wakes: false, absence_by_sight: false, search_near: false, search_wanted: false, harm1: false, harm2: false, place_cap: 0, place_cap_hard: false, map_hold: false, walk_once: false, approach_own: false, own_cell: false, sleep_pace: None, rest_here: false, sleep_debt: false, stand_choice: false, forage: None, night_fade: None, empty_fade: None, harm_walk: false, food_by_edible: false, sight_empty: false, seen_water: false, seen_food: false, starving_no_fade: false } } }
 impl Config {
     /// Round 1's rules (stage 5's village settings off, choice-time gating, stage 3's courage, the
     /// fixed sleep share, no dormancy, feelings consolidated): an ablation for comparisons.
@@ -3448,6 +3456,12 @@ impl<S: Store> Mind<S> {
         for &n in ws {
             let t = f.tags(n);
             if t & tag::PLACE != 0 { cands.push(n) } else if t & tag::ANCHORED != 0 { if let Some(p) = self.place_of(n) { cands.push(p) } }
+        }
+        // (`Config::where_k`: the most active places of this think, beside the workspace's.)
+        if self.cfg.where_k > 0 {
+            let mut ap: Vec<(i32, u32)> = self.place_nodes.iter().filter_map(|&p| { let a = act(p); (a > 0).then_some((-a, p)) }).collect();
+            ap.sort_unstable();
+            for &(_, p) in ap.iter().take(self.cfg.where_k as usize) { cands.push(p); }
         }
         let old = self.cfg.needs_in_choice;
         // (Round 2, 9.3: a seen thing that answers a need pulls by how much it is on the mind, not

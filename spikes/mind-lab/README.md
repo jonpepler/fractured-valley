@@ -654,6 +654,16 @@ pick-up of that thing, and a put-down into putting the load down. A hearth has n
 (`Known::id` 0), so no mind can put wood on one yet. Both need the body standing. Tests:
 `tests/hands.rs`.
 
+**The where list (`where<K>`; `mind::Config::where_k`; lead notes bz0y and yx8z):** a choice weighs,
+besides the places in the 8-node workspace (`think::Params::ws_k`), the K most active places of that
+think. Only places its own spreading brought up count (activation above 0), so the mind is offered
+nothing it didn't think of. The workspace's slots go mostly to needs and feelings, and a hungry mind's food
+places are linked (each place's learnt food link) but many. So each gets a thin share and, in a year of
+the game arm's hungry thinks, never got a slot. With `where8`, a spot worth a trip is weighed in 23-53% of
+hungry thinks, against 10-26% without (store `runs/forage-counts/`). For villagers only, not wanderers. Off
+unless the mode names it (every mode and pin unchanged); not saved (set from the spec); hashed (tag
+`0x014f`, then K) when on. It costs about 4% more time a think. Tests: `tests/where_list.rs`.
+
 ## The place cap that holds (`Config::place_cap_hard`, for WO26)
 
 `Config::place_cap` (WO29) is soft: past the cap, `make_room_for_place` puts the least-used place
