@@ -2056,3 +2056,11 @@ fn a_brick_on_warmed_grass_is_left_to_lie() {
 fn a_niche_under_stones_is_not_pumped_full_by_the_wind() {
     play("scene valley 8 158723\nput lo3 lo9 0 2x3x1 solid:1 15\nwind -4924 -5122\nstep 60\n");
 }
+
+/// Bug 94 (host p5 seed 7204100): a flame touches grass for one tick, and at 55 °C it counts
+/// as alight. The slab of soil asleep in it (four cells) is to be squared up into the
+/// grid, and finds no room.
+#[test]
+fn soil_on_grass_a_flame_has_touched_is_left_to_lie() {
+    play("scene ground 8 8 8 1\nput lo1 hi22 2 1x4x1 solid:2 99\nstep 4\ngrow 91\ngrow 91\nplant lo1 lo1 hazel\nstep 2\nput hi33 lo1 0 4x3x2 solid:1 90\nheat lo1 hi23 1 250 100\nheat lo1 lo0 0 500 1\nstep 60\n");
+}
