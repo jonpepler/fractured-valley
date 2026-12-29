@@ -2278,3 +2278,97 @@ fn a_save_with_two_fires_apart_loads() {
     assert!(tried > 0, "no windows ever shared a flow");
     assert!(refused.is_empty(), "{} of {tried} saves don't load: {}", refused.len(), refused.join("; "));
 }
+
+/// A generated valley (`n` bricks a side, its corner `at` from the river
+/// bricks) with flames held to its ground: each `(x, y, from, ticks, wide)`,
+/// `wide` cells square, 400 J a cell a tick. The first fire's bricks start
+/// fine, if `fine`.
+fn valley_with_fires(n: i32, at: [i32; 2], split: u32, wind: [i64; 2], fine: bool, fires: &[(i64, i64, u64, u64, i64)]) -> fv_core::sim::Sim {
+    use fv_core::gen::{Edits, Generator, Params as GenParams};
+    use fv_core::{levels::Params, rad::Sky, sim::{Command, Scheduled, Sim}, units::joules};
+    let g = Generator::new(7, GenParams { lake_tile: 1_024, tile_margin: 256, ..GenParams::default() });
+    let c = [(g.params().valley_x / 8) as i32 + at[0], at[1]];
+    let spans: Vec<(i32, i32)> = (c[1]..c[1] + n).flat_map(|by| (c[0]..c[0] + n).map(move |bx| (bx, by))).map(|(bx, by)| g.column_span(bx, by)).collect();
+    let (lo, hi) = (spans.iter().map(|s| s.0).min().unwrap(), spans.iter().map(|s| s.1).max().unwrap());
+    let w = g.pool(Edits::new(), [c[0], c[1], lo], [n as usize, n as usize, (hi - lo + 3) as usize], (g.params().floor_z / 8) as i32);
+    let mut sim = Sim::new(w, Sky::afternoon());
+    let (mut seq, mut keys) = (0, Vec::new());
+    for (i, &(x0, y0, from, ticks, wide)) in fires.iter().enumerate() {
+        let z = g.height(c[0] as i64 * 8 + x0, c[1] as i64 * 8 + y0) + 1 - lo as i64 * 8;
+        for y in y0..y0 + wide { for x in x0..x0 + wide {
+            for tick in from..from + ticks { seq += 1; sim.schedule(Scheduled { tick, peer: 0, seq, command: Command::Heat { x: x as u16, y: y as u16, z: z as u16, energy: joules(400) } }); }
+            let k = [x, y, z].map(|v| (v / 8) as i32);
+            if i == 0 && fine && !keys.contains(&k) { keys.push(k) }
+        }}
+    }
+    sim.flow.wind_mean = wind;
+    sim.flow.wind_now = Some(wind);
+    sim.enable_levels_gen(Params { split, ..Params::default() }, &keys);
+    sim
+}
+
+/// Plays `sim` to tick `to`; after each tick from `from` on it is saved and
+/// loaded, and the loaded world must play the next tick as `sim` does.
+fn loaded_worlds_play_on(mut sim: fv_core::sim::Sim, from: u64, to: u64) {
+    use fv_core::{checkpoint, sim::Sim};
+    let (mut beside, mut bad, mut tried): (Option<Sim>, Vec<String>, u32) = (None, Vec::new(), 0);
+    while sim.world.tick < to {
+        sim.step();
+        if let Some(mut b) = beside.take() {
+            b.step();
+            if b.hash() != sim.hash() { bad.push(format!("tick {}: the world loaded a tick before is another ({} level bricks, {} in the one it was saved from)", sim.world.tick, b.levels.as_ref().unwrap().slots.len(), sim.levels.as_ref().unwrap().slots.len())) }
+        }
+        if sim.world.tick < from || sim.bodies.in_flight() { continue }
+        tried += 1;
+        match checkpoint::try_import(&checkpoint::export(&sim)) {
+            Ok(b) if b.hash() == sim.hash() => beside = Some(b),
+            Ok(_) => bad.push(format!("tick {}: loads as another world", sim.world.tick)),
+            Err(e) => bad.push(format!("tick {}: {e}", sim.world.tick)),
+        }
+    }
+    assert!(tried > 0, "nothing was saved");
+    assert!(bad.is_empty(), "{} of {tried} loaded worlds don't play on as the one they were saved from: {}", bad.len(), bad.join("; "));
+}
+
+/// Bug 117 (WO31's touching-windows run, seed 20103): the level bricks a world
+/// covers round its windows were worked out again only when its fine bricks
+/// changed, but the windows are split by where the fire is, which moves
+/// without that. The running world kept its old list, a loaded one worked
+/// out a new one and covered other bricks at the next coarse step, so a
+/// friend who joined then was out of step.
+#[test]
+fn a_world_loaded_as_a_fire_spreads_covers_the_same_ground() {
+    loaded_worlds_play_on(valley_with_fires(16, [35, 52], 99, [500, 120], true, &[(20, 54, 0, 24, 4), (61, 14, 2, 28, 2)]), 23, 32);
+}
+
+/// Bug 119 (the same run, seed 94013): at a coarse step's end quiet level
+/// bricks are let go. The windows kept the wind over them from the step's
+/// start and carried by it through their sides at the next step's; a save
+/// doesn't have it, so a loaded world carried nothing there.
+#[test]
+fn a_world_loaded_as_quiet_ground_is_let_go_has_the_same_wind() {
+    use fv_core::{sim::{Command, Fill, Scheduled}, substance::WOOD, units::celsius};
+    let mut sim = valley_with_fires(24, [35, 54], 50, [-3975, -4355], true, &[(65, 64, 0, 22, 2), (112, 13, 6, 22, 1), (154, 185, 13, 15, 4), (165, 64, 2, 15, 4)]);
+    // Two pieces of wood set down in the grass.
+    for (i, (tick, [x, y, z])) in [(8, [109, 143, 32]), (14, [5, 58, 28])].into_iter().enumerate() {
+        sim.schedule(Scheduled { tick, peer: 0, seq: (1 << 24) + i as u32, command: Command::Put { x, y, z, fill: Fill::Solid { substance: WOOD, moisture: 120, bonds: 0 }, t: celsius(15) } });
+    }
+    loaded_worlds_play_on(sim, 24, 32);
+}
+
+/// Bug 118 (the same run, seed 71012 on host p7): a flame held to the river's
+/// bed while the ground there is coarse. Its heat went into the coarse
+/// cell's air, which it hasn't any of; once fine, 64 cells full of water
+/// each held 500 J in a gas store without gas, for good, and the save was
+/// refused ("a cell's temperature out of bounds").
+#[test]
+fn a_flame_held_under_water_warms_no_air_that_is_not_there() {
+    use fv_core::checkpoint;
+    let mut sim = valley_with_fires(8, [-18, 27], 50, [500, 120], false, &[(0, 32, 1, 5, 4)]);
+    for _ in 0..12 {
+        sim.step();
+        let held: i64 = sim.world.cells.iter().filter(|c| c.gas.iter().all(|g| g.0 == 0)).map(|c| c.energy.0).sum();
+        assert!(held < 1_000_000, "tick {}: cells without any gas hold {} J as if in gas; the save: {:?}", sim.world.tick, held / 1_000_000, checkpoint::try_import(&checkpoint::export(&sim)).err());
+        assert_eq!((sim.energy_gap(), checkpoint::try_import(&checkpoint::export(&sim)).err()), (0, None), "tick {}", sim.world.tick);
+    }
+}
