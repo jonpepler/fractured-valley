@@ -1018,6 +1018,37 @@ pub fn stays_the_same(a: &mut Sandbox, b: &mut Sandbox) -> Option<(String, Strin
     None
 }
 
+/// Plays `sc` as [`run`] does, but judging nothing on the way, up to the first
+/// tick that ends with level bricks waiting to be refined and can be saved, then
+/// [`check_reload`]: whether the world loaded from its save plays on as the
+/// one saved, whatever state the scene has left it in (thin air, say: another
+/// test's to judge). An error too if it couldn't be saved. How many bricks
+/// were waiting at the save: 0 if none was at a tick that could be.
+pub fn plays_on_after_a_load(sc: &Scenario) -> Result<usize, Failure> {
+    fv_core::world::THREADS.store(0, core::sync::atomic::Ordering::Relaxed);
+    let fail = |action: usize, tick: u64, (kind, detail): (String, String)| Failure { action, tick, kind, detail };
+    let waiting = |s: &Sandbox| s.sim().levels.as_ref().map_or(0, |l| l.refine_soon.len());
+    let mut s = start(sc.scene).map_err(|d| fail(0, 0, ("scene".into(), d)))?;
+    let mut at = sc.actions.len().saturating_sub(1);
+    'scene: for (i, &a) in sc.actions.iter().enumerate() {
+        let (ticks, flame) = match a {
+            Action::Step(n) => (n as u64, None),
+            Action::Heat { x, y, dz, joules, ticks } => (ticks as u64, Some((block(&s, x, y, dz), joules))),
+            _ => { apply(&mut s, a); continue }
+        };
+        for _ in 0..ticks {
+            if let Some((at, joules)) = flame { hold_flame(&mut s, at, joules) }
+            s.step(1);
+            if waiting(&s) > 0 && s.save_bytes().is_ok() { at = i; break 'scene }
+        }
+    }
+    let n = waiting(&s);
+    let saved = check_reload(&mut s).map_err(|f| fail(at, s.sim().world.tick, f))?;
+    let (eg, mg) = (s.sim().energy_gap(), s.sim().mass_gap());
+    if (eg, mg) != (0, 0) { return Err(fail(at, s.sim().world.tick, ("energy_gap".into(), format!("energy_gap {eg} µJ, mass_gap {mg} µg")))) }
+    if saved { Ok(n) } else { Err(fail(at, s.sim().world.tick, ("reload".into(), "never could be saved".into()))) }
+}
+
 /// The functions the last panic came through, for its report.
 static PANICKED_IN: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
 

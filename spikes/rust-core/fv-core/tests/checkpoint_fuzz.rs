@@ -152,6 +152,41 @@ fn split() -> Sim {
     panic!("the fire's windows split")
 }
 
+/// `sim` as a build from before touching windows shared one flow (29 Dec
+/// 2026) held it: each window its own flow over it and a brick more, giving
+/// the transport its window's faces only.
+fn air_apart(sim: &mut Sim) {
+    use fv_core::flow::{Flow, FlowEdge, FR};
+    let l = sim.levels.as_ref().unwrap();
+    let nb = [sim.world.bx, sim.world.by, sim.world.bz].map(|v| v as i32);
+    let had: Vec<Flow> = { let e = sim.flow.edge.as_ref().unwrap(); core::iter::once(sim.flow.clone()).chain(e.others.iter().cloned()).collect() };
+    let mut flows = l.windows.iter().map(|[a, b]| {
+        let lo: [i32; 3] = core::array::from_fn(|k| (a[k] - 1).max(0));
+        let hi: [i32; 3] = core::array::from_fn(|k| (b[k] + 1).min(nb[k] - 1));
+        let [cx, cy, cz] = core::array::from_fn(|k| (hi[k] - lo[k] + 1) as usize * B / FR);
+        let at = lo.map(|v| v as i64 * B as i64);
+        let vel = (0..cx * cy * cz).map(|i| {
+            let q = [i % cx, i / cx % cy, i / (cx * cy)].map(|v| (v * FR) as i64);
+            had.iter().find_map(|f| {
+                let o = f.edge.as_ref().unwrap().origin;
+                let l: [i64; 3] = core::array::from_fn(|k| at[k] + q[k] - o[k]);
+                let n = [f.cx, f.cy, f.cz].map(|v| (v * FR) as i64);
+                (0..3).all(|k| l[k] >= 0 && l[k] < n[k]).then(|| { let [x, y, z] = l.map(|v| v as usize / FR); f.vel[(z * f.cy + y) * f.cx + x] })
+            }).unwrap_or([0; 3])
+        }).collect();
+        let domain = core::array::from_fn(|k| if k % 2 == 0 { lo[k / 2] == 0 } else { hi[k / 2] == nb[k / 2] - 1 });
+        let core = Some([a.map(|v| v as i64 * B as i64), b.map(|v| (v as i64 + 1) * B as i64)]);
+        let coarse = sim.flow.edge.as_ref().unwrap().coarse.clone();
+        Flow { cx, cy, cz, vel, pressure: vec![0; cx * cy * cz], edge: Some(Box::new(FlowEdge { origin: at, domain, coarse, others: Vec::new(), core })), exposure: Default::default(), agg: Default::default(), ..sim.flow.clone() }
+    }).collect::<Vec<Flow>>().into_iter();
+    let mut first = flows.next().unwrap();
+    first.edge.as_mut().unwrap().others = flows.collect();
+    sim.flow = first;
+}
+
+/// The windows whose air another's flow covers.
+fn sharing(sim: &Sim) -> usize { sim.flow.edge.as_ref().unwrap().others.iter().filter(|f| f.vel.is_empty()).count() }
+
 /// A plank of six stone cells let go leaning on a post, on a stone floor,
 /// until it sleeps (as `falls.rs`'s leaning plank, in a smaller box): its
 /// checkpoint has a sleeping piece (`BOD2`).
@@ -428,6 +463,11 @@ fn a_corrupt_checkpoint_never_panics_the_importer() {
     assert!(s.lights.len() >= 1, "two windows");
     let n = checkpoint::export(&s).len();
     fuzz("a generated world, split", &s, false, Some(spread(n, 120)), Some((0..40).chain(spread(n, 120)).collect()), 8);
+    // (As a build from before 29 Dec 2026 saved it: a flow a window.)
+    let mut s = s;
+    air_apart(&mut s);
+    let n = checkpoint::export(&s).len();
+    fuzz("a generated world, split, a flow a window", &s, false, Some(spread(n, 60)), Some(spread(n, 60)), 8);
     let p = sleeping_piece();
     assert!(p.bodies.pieces.iter().any(|p| p.asleep.is_some()));
     let n = checkpoint::export(&p).len();
@@ -564,6 +604,80 @@ fn a_checkpoint_with_fewer_window_flows_than_windows_is_refused() {
     match checkpoint::try_import(&moved) {
         Ok(_) => panic!("a window's flow moved off its window read"),
         Err(why) => assert!(why.contains("beyond the box") || why.contains("not the"), "{why}"),
+    }
+}
+
+/// Windows that touch share one flow, held by the first of them; no save
+/// says which do, a load works it out. Saved on each of six ticks, a split
+/// world reads back the same and plays on as the running one does, from a
+/// peer's bytes too, the firelight handed from one window to the ground
+/// outside it (bug 95) included; one where none of them holds the flow, or two do, is
+/// refused.
+#[test]
+fn touching_windows_share_one_flow_through_a_save() {
+    let mut s = split();
+    while sharing(&s) == 0 { assert!(s.world.tick < 90, "no windows ever touched"); s.step() }
+    let mut handed = 0;
+    for _ in 0..6 {
+        let bytes = checkpoint::export(&s);
+        let mut b = checkpoint::try_import(&bytes).unwrap();
+        assert_eq!((b.hash(), sharing(&b)), (s.hash(), sharing(&s)));
+        assert!(checkpoint::export(&b) == bytes, "the same bytes again");
+        s.step();
+        b.step();
+        assert_eq!(b.hash(), s.hash(), "a tick on");
+        assert!(b.outside_light == s.outside_light, "the firelight handed on, a tick on");
+        handed += s.outside_light.len();
+        assert_eq!((s.energy_gap(), s.mass_gap(), s.first_impossible()), (0, 0, None));
+    }
+    assert!(handed > 0, "no firelight left a window, so its hand-over was never tried");
+    // No flow at all, or every window's empty: refused.
+    let mut none = checkpoint::import(&checkpoint::export(&s));
+    let e = none.flow.edge.as_mut().unwrap();
+    let k = e.others.iter().position(|f| f.vel.is_empty()).unwrap_or(0);
+    let empty = e.others[k].clone();
+    e.others = vec![empty; e.others.len()];
+    (none.flow.cx, none.flow.cy, none.flow.cz) = (0, 0, 0);
+    none.flow.vel.clear();
+    none.flow.pressure.clear();
+    let why = checkpoint::try_import(&checkpoint::export(&none)).err().expect("a world whose windows have no flow read");
+    assert!(why.contains("beyond its window's flow"), "{why}");
+    // The flow held by another of them besides the first.
+    let mut other = checkpoint::import(&checkpoint::export(&s));
+    let e = other.flow.edge.as_mut().unwrap();
+    let k = e.others.iter().position(|f| f.vel.is_empty()).expect("windows sharing");
+    let held = (other.flow.cx, other.flow.cy, other.flow.cz);
+    let e = other.flow.edge.as_mut().unwrap();
+    let edge = (e.origin, e.domain);
+    let f = &mut e.others[k];
+    (f.cx, f.cy, f.cz) = held;
+    f.vel = vec![[0; 3]; held.0 * held.1 * held.2];
+    f.pressure = vec![0; f.vel.len()];
+    let fe = f.edge.as_mut().unwrap();
+    (fe.origin, fe.domain) = edge;
+    let why = checkpoint::try_import(&checkpoint::export(&other)).err().expect("two of the windows that share a flow holding it read");
+    assert!(why.contains("not the"), "{why}");
+}
+
+/// A save from before touching windows shared one flow has one a window:
+/// it opens with the hash that build gave it, saves back the same bytes,
+/// and at its next tick the touching windows' air is joined, the books
+/// exact, the same on every machine that loads it.
+#[test]
+fn a_save_with_a_flow_a_window_opens_and_joins_them() {
+    let mut s = split();
+    while sharing(&s) == 0 { assert!(s.world.tick < 90, "no windows ever touched"); s.step() }
+    let joined = sharing(&s);
+    air_apart(&mut s);
+    assert_eq!(sharing(&s), 0);
+    let bytes = checkpoint::export(&s);
+    let (mut a, mut b) = (checkpoint::try_import(&bytes).unwrap(), checkpoint::try_import_local(&bytes).unwrap());
+    assert_eq!((a.hash(), sharing(&a)), (s.hash(), 0), "as it was saved");
+    assert!(checkpoint::export(&a) == bytes, "the same bytes again");
+    for t in 0..6 {
+        for x in [&mut a, &mut b, &mut s] { x.step(); assert_eq!((x.energy_gap(), x.mass_gap(), x.first_impossible()), (0, 0, None), "{t}") }
+        assert_eq!((a.hash(), b.hash()), (s.hash(), s.hash()), "{t}");
+        if t == 0 { assert_eq!(sharing(&a), joined, "joined at the first tick") }
     }
 }
 

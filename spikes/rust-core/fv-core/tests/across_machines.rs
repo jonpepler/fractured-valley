@@ -157,8 +157,10 @@ fn a_scripted_collapse_gives_the_same_bits_on_every_machine() {
 /// condensing to equilibrium within the tick, not at an outer face's dew rate
 /// (WO31 bug 36; the ground under the fire): was 0x3c3d_606b_8735_ef6f; and for
 /// light grass that takes and sends infrared in shares of at most half a
-/// kelvin, not whole packets (bug 85, second half): was 0x012d_a52b_caf7_948a.)
-const VALLEY_FIRE: u64 = 0x203c_0b8a_443f_f3d0;
+/// kelvin, not whole packets (bug 85, second half): was 0x012d_a52b_caf7_948a;
+/// and for windows that touch sharing one wind (WO31 bug 112): was
+/// 0x203c_0b8a_443f_f3d0.)
+const VALLEY_FIRE: u64 = 0x875f_2667_9d18_aa77;
 
 #[test]
 fn a_valley_fire_on_split_windows_gives_the_same_bits_on_every_machine() {

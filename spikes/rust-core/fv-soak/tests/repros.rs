@@ -1951,7 +1951,89 @@ fn a_generated_world_without_levels_steps() {
 /// With the cure undone this still fails, at the load.)
 #[test]
 fn a_valley_saved_with_bricks_waiting_to_be_refined_plays_on_the_same() {
-    play("scene valley 12 892862\nrot 3600\nstep 1\nstep 2\ngrow 1\nstep 1\nstep 3\nstep 1\nbody hi1 hi1\nstep 3\nstep 5\nwind -24 1666\nheat lo13 hi33 2 250 200\nstep 1\nstep 2\nstep 3\ngrow 91\nstep 2\nstep 5\nput lo1 hi0 -2 3x4x3 solid:10 5\nput hi18 lo30 1 1x3x1 solid:1 300\nstep 1\nbody lo1 hi4\nstep 5\nrot 7862400\ngrow 91\nstep 1\nstep 60\nheat lo12 lo4 2 250 5\nstep 3\nplant lo23 lo0 birch\nstep 4\nstep 20\nstep 3\nwind 401 -2692\nstep 2\ngrow 30\nstep 4\nrot 3600\nstep 2\nplant hi0 lo18 oak\ngrow 7\n");
+    play(WAITING_BRICKS);
+}
+
+/// The scene of bug 98's tests.
+const WAITING_BRICKS: &str = "scene valley 12 892862\nrot 3600\nstep 1\nstep 2\ngrow 1\nstep 1\nstep 3\nstep 1\nbody hi1 hi1\nstep 3\nstep 5\nwind -24 1666\nheat lo13 hi33 2 250 200\nstep 1\nstep 2\nstep 3\ngrow 91\nstep 2\nstep 5\nput lo1 hi0 -2 3x4x3 solid:10 5\nput hi18 lo30 1 1x3x1 solid:1 300\nstep 1\nbody lo1 hi4\nstep 5\nrot 7862400\ngrow 91\nstep 1\nstep 60\nheat lo12 lo4 2 250 5\nstep 3\nplant lo23 lo0 birch\nstep 4\nstep 20\nstep 3\nwind 401 -2692\nstep 2\ngrow 30\nstep 4\nrot 3600\nstep 2\nplant hi0 lo18 oak\ngrow 7\n";
+
+/// Bug 98 whatever the air does on the way: the same scene, its open air not
+/// judged (the test above does that, and can stop on thin air, bug 19, before
+/// it comes to the save), and saved at the first tick that leaves
+/// level bricks waiting: the loaded world stays the running one's, tick by tick.
+#[test]
+fn bricks_waiting_to_be_refined_come_through_a_save() {
+    let sc = fv_soak::Scenario::parse(WAITING_BRICKS).unwrap();
+    match fv_soak::plays_on_after_a_load(&sc) {
+        Ok(waiting) => assert!(waiting > 0, "no level brick ever waited, so it tried nothing"),
+        Err(f) => panic!("{f:#?}"),
+    }
+}
+
+/// Bug 112: air packed where two detailed windows touch (`Params::split`).
+/// Each window solved its own wind, over itself and one brick more, and the
+/// two needn't agree about the wind between them: in a valley the first
+/// cells past the plane took in 1,406 mm/s and passed on 799, and filled to
+/// 189 % of their background. Windows that touch now share one wind. Here
+/// one grass fire in a valley 12.8 m wide, a wind of 3 m/s from the 24th
+/// tick, and windows split whenever they can be: 174 % at tick 84 before.
+/// The same with one window stays within 10 %, which this test checks first.
+#[test]
+fn air_does_not_pack_where_two_detailed_windows_touch() {
+    use fv_core::{gen::{Edits, Generator, Params as GenParams}, levels::Params, rad::Sky, sim::{Command, Scheduled, Sim}, substance::GRASS, units::Energy};
+    let g = Generator::new(7, GenParams { lake_tile: 1_024, tile_margin: 256, ..GenParams::default() });
+    let f = (0..400i64).map(|d| { let (x, y) = (g.params().valley_x + 30 + d, 160); [x, y, g.height(x, y) + 1] }).find(|&[x, y, z]| {
+        let k = [x, y, z].map(|v| v.div_euclid(8) as i32);
+        g.brick(k).cell(((z.rem_euclid(8) * 8 + y.rem_euclid(8)) * 8 + x.rem_euclid(8)) as usize).substance == GRASS
+    }).expect("grass beside the river");
+    let n = 16i32;
+    let (x0, y0) = ((f[0] / 8) as i32 - n / 2, (f[1] / 8) as i32 - n / 2);
+    let (mut lo, mut hi) = (i32::MAX, i32::MIN);
+    for by in y0..y0 + n { for bx in x0..x0 + n { let (a, b) = g.column_span(bx, by); lo = lo.min(a); hi = hi.max(b) } }
+    let p = [f[0] - x0 as i64 * 8, f[1] - y0 as i64 * 8, f[2] - lo as i64 * 8].map(|v| v as usize);
+    // The densest open air near its background's temperature, in ‰ of its
+    // background's mass, and where; and the most windows there were.
+    let run = |split: u32| {
+        let w = g.pool(Edits::new(), [x0, y0, lo], [n as usize, n as usize, (hi - lo + 3) as usize], (g.params().floor_z / 8) as i32);
+        let mut sim = Sim::new(w, Sky::afternoon());
+        let (mut seq, mut fine) = (0, Vec::new());
+        for dy in 0..4 { for dx in 0..4 {
+            for t in 0..60 {
+                seq += 1;
+                sim.schedule(Scheduled { tick: t, peer: 0, seq, command: Command::Heat { x: (p[0] + dx) as u16, y: (p[1] + dy) as u16, z: p[2] as u16, energy: Energy(400_000_000) } });
+            }
+            let k = [((p[0] + dx) / 8) as i32, ((p[1] + dy) / 8) as i32, (p[2] / 8) as i32];
+            if !fine.contains(&k) { fine.push(k) }
+        } }
+        sim.enable_levels_gen(Params { split, ..Params::default() }, &fine);
+        let (mut most, mut windows) = ((0, [0; 3], 0), 0);
+        for t in 1..=85 {
+            if t == 25 { sim.flow.wind_mean = [0, 3_000] }
+            sim.step();
+            assert_eq!((sim.energy_gap(), sim.mass_gap(), sim.first_impossible()), (0, 0, None), "tick {t}");
+            let (w, l) = (&sim.world, sim.levels.as_ref().unwrap());
+            windows = windows.max(l.windows.len());
+            for (b, cells) in w.cells.chunks(fv_core::world::BRICK_CELLS).enumerate() {
+                let (ox, oy, oz) = w.brick_origin(b);
+                if l.is_coarse_key([ox / 8, oy / 8, oz / 8].map(|v| v as i32)) { continue }
+                for (i, c) in cells.iter().enumerate() {
+                    if c.substance != fv_core::substance::NONE || c.water.0 != 0 { continue }
+                    let (x, y, z) = fv_core::world::World::local_xyz(i);
+                    let at = [ox + x, oy + y, oz + z];
+                    let Some(bg) = l.background_air(w, at[0], at[1], at[2]) else { continue };
+                    if (c.gas_temperature().0 - bg.gas_temperature().0).abs() > fv_soak::bounds::DRIFT_NEAR_MK { continue }
+                    let m = c.gas_mass().0 * 1_000 / bg.gas_mass().0.max(1);
+                    if m > most.0 { most = (m, at, t) }
+                }
+            }
+        }
+        (most, windows)
+    };
+    let (one, w1) = run(0);
+    assert!(w1 == 1 && one.0 <= 1_150, "one window: {w1} windows, densest {one:?}");
+    let (split, w2) = run(99);
+    assert!(w2 > 1, "the windows never split, so this tried nothing");
+    assert!(split.0 <= 1_150, "air at {} ‰ of its background at {:?}, tick {} ({w2} windows; with one, {} ‰ at most)", split.0, split.1, split.2, one.0);
 }
 
 /// Bug 19 again: beside a 500 W heater in a wind, open air falls to 80 % of its

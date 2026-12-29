@@ -962,8 +962,9 @@ pub fn try_import_limited(bytes: &[u8], more: &[Substance], limits: Limits) -> R
             let pressure = (0..blocks).map(|_| r.pressure()).collect();
             r.ok()?;
             let o = Flow { cx, cy, cz, vel, pressure, wind, wind_mean: flow.wind_mean, wind_now: flow.wind_now, edge: Some(Box::new(edge)), exposure: Default::default(), agg: Default::default() };
-            // (Its light covers its window: the core of a split window's
-            // flow, which lies within the flow.)
+            // (Its light covers its window: its flow's core, which lies
+            // within the flow, or in the box where another's flow covers it
+            // (a flow of no blocks).)
             let fr3 = (crate::flow::FR * crate::flow::FR * crate::flow::FR) as u128;
             let cells: u128 = match core {
                 Some([a, b]) => {
@@ -972,7 +973,7 @@ pub fn try_import_limited(bytes: &[u8], more: &[Substance], limits: Limits) -> R
                 }
                 None => blocks as u128 * fr3,
             };
-            if cells > blocks as u128 * fr3 { return Err("a split window's core outside its flow".into()) }
+            if blocks > 0 && cells > blocks as u128 * fr3 { return Err("a split window's core outside its flow".into()) }
             let bricks = cells as usize / BRICK_CELLS;
             lit_bricks += bricks as u64;
             if lit_bricks > MAX_WINDOW_BRICKS { return Err(format!("windows' light over {lit_bricks} bricks, more than a checkpoint may hold ({MAX_WINDOW_BRICKS})")) }

@@ -4181,12 +4181,10 @@ impl Levels {
 /// burnt. Never within [`SPLIT_CLEAR`] bricks of a fire, nor through a
 /// bond unless both cells are ground standing on the floor
 /// ([`Levels::cut_holds`]): the structure check sees the same either side.
-/// Each part's fine flow is solved over it and [`SPLIT_FLOW_PAD`] bricks
-/// into its neighbours', so where two parts meet the flow is fine on both
-/// sides (with the coarse flow there, soot rose and left through the top
-/// more slowly: +9 % in a 3 m/s valley fire); the transport takes each
-/// face from the part holding its cell. Radiation and the structure check
-/// run over the parts themselves. Depends only on the world.
+/// The parts share one fine flow, over the box round them all ([`airs`]):
+/// solved apart, each into its neighbour by a brick, the two gave different
+/// winds for the face they share, and air packed there (WO31 bug 112).
+/// Radiation and the structure check run over the parts themselves. Depends only on the world.
 ///
 /// Falling pieces move in the box's own coordinates on the pool (so the
 /// windows may move while they fall); the bricks around and below them are
@@ -4473,7 +4471,6 @@ impl Levels {
             boxes.push([lo, hi]);
         }
         // Merge boxes that overlap or lie within a brick of each other.
-        let near = |a: &[[i32; 3]; 2], b: &[[i32; 3]; 2]| (0..3).all(|k| a[0][k] - 1 <= b[1][k] + 1 && b[0][k] - 1 <= a[1][k] + 1);
         'merge: loop {
             for i in 0..boxes.len() { for j in i + 1..boxes.len() {
                 if near(&boxes[i], &boxes[j]) {
@@ -4498,7 +4495,34 @@ impl Levels {
         boxes
     }
 
-    /// Brings the windows up to the pool: each window's fine flow keeps
+    /// Where the flow of a window `win` lies that is solved over `air`
+    /// ([`airs`]; `None`: another window's flow covers it): its first cell,
+    /// its blocks, which of its sides are the box's, and its core. A window
+    /// another's flow covers has a flow of no blocks, its core the window.
+    fn air_place(&self, win: &[[i32; 3]; 2], air: &Option<[[i32; 3]; 2]>) -> ([i64; 3], [usize; 3], [bool; 6], Option<[[i64; 3]; 2]>) {
+        let cell = |v: i32| v as i64 * B as i64;
+        match air {
+            Some([lo, hi]) => {
+                let domain = core::array::from_fn(|k| if k % 2 == 0 { lo[k / 2] == 0 } else { hi[k / 2] as usize == self.nb[k / 2] - 1 });
+                (lo.map(cell), core::array::from_fn(|a| (hi[a] - lo[a] + 1).max(0) as usize * B / crate::flow::FR), domain, None)
+            }
+            None => (win[0].map(cell), [0; 3], [false; 6], Some([win[0].map(cell), win[1].map(|v| cell(v + 1))])),
+        }
+    }
+
+    /// Whether `flow` and the others in its edge lie where [`airs`] puts the
+    /// windows' (a save from before touching windows shared one doesn't).
+    fn airs_fit(&self, flow: &crate::flow::Flow, wins: &[[[i32; 3]; 2]], airs: &[Option<[[i32; 3]; 2]>]) -> bool {
+        let Some(e0) = flow.edge.as_deref() else { return false };
+        if wins.is_empty() { return true }
+        1 + e0.others.len() == wins.len() && core::iter::once(flow).chain(&e0.others).zip(wins.iter().zip(airs)).all(|(f, (win, air))| {
+            f.edge.as_deref().is_some_and(|e| (e.origin, [f.cx, f.cy, f.cz], e.domain, e.core) == self.air_place(win, air))
+        })
+    }
+
+    /// Brings the windows up to the pool. Windows that touch, or whose
+    /// margins would, share one flow over the box round them all ([`airs`]):
+    /// the first of them holds it, the rest an empty one. Each flow keeps
     /// the velocity and pressure of whichever old window held its blocks
     /// (the coarse flow's velocity and zero pressure elsewhere), and its
     /// light if it covers the same box (else the light starts afresh). The
@@ -4508,7 +4532,8 @@ impl Levels {
     pub fn update_window(&mut self, w: &World, flow: &mut crate::flow::Flow, light: &mut crate::rad::Light, lights: &mut Vec<crate::rad::Light>, bodies_in_flight: bool) -> bool {
         let _ = bodies_in_flight; // pieces fall in the box's own coordinates
         let wins = self.clusters(w);
-        if flow.edge.is_some() && wins == self.windows { return false }
+        let airs = airs(&wins);
+        if flow.edge.is_some() && wins == self.windows && self.airs_fit(flow, &wins, &airs) { return false }
         let fr = crate::flow::FR;
         let (wind, wind_mean, wind_now) = (flow.wind, flow.wind_mean, flow.wind_now);
         let mut first = core::mem::replace(flow, crate::flow::Flow { cx: 0, cy: 0, cz: 0, vel: Vec::new(), wind, wind_mean, wind_now, pressure: Vec::new(), edge: None, exposure: Default::default(), agg: Default::default() });
@@ -4519,18 +4544,10 @@ impl Levels {
         let bands = old_lights[0].as_ref().map_or(false, |l| l.record_bands);
         let mut flows = Vec::new();
         let mut new_lights = Vec::new();
-        for win in &wins {
+        for (win, air) in wins.iter().zip(&airs) {
             let [wlo, whi] = *win;
             let wdims: [usize; 3] = core::array::from_fn(|a| ((whi[a] - wlo[a] + 1).max(0) as usize) * B);
-            // Split windows: the flow over the window and a margin round it.
-            let pad = if self.p.split > 0 && wins.len() > 1 { SPLIT_FLOW_PAD } else { 0 };
-            let lo: [i32; 3] = core::array::from_fn(|a| (wlo[a] - pad).max(0));
-            let hi: [i32; 3] = core::array::from_fn(|a| (whi[a] + pad).min(self.nb[a] as i32 - 1));
-            let dims: [usize; 3] = core::array::from_fn(|a| ((hi[a] - lo[a] + 1).max(0) as usize) * B);
-            let origin: [i64; 3] = core::array::from_fn(|a| lo[a] as i64 * B as i64);
-            let domain = [lo[0] == 0, hi[0] as usize == self.nb[0] - 1, lo[1] == 0, hi[1] as usize == self.nb[1] - 1, lo[2] == 0, hi[2] as usize == self.nb[2] - 1];
-            let (cx, cy, cz) = (dims[0] / fr, dims[1] / fr, dims[2] / fr);
-            let core = (pad > 0).then(|| [wlo.map(|v| v as i64 * B as i64), whi.map(|v| (v as i64 + 1) * B as i64)]);
+            let (origin, [cx, cy, cz], domain, core) = self.air_place(win, air);
             let edge = crate::flow::FlowEdge { origin, domain, coarse: self.flow.clone(), others: Vec::new(), core };
             let mut vel = vec![[0i32; 3]; cx * cy * cz];
             let mut pressure = vec![0i64; cx * cy * cz];
@@ -4584,13 +4601,12 @@ impl Levels {
     /// Whether a checkpoint's window flows and lights fit these windows
     /// as [`Levels::update_window`] makes them (else why not): one flow
     /// and one light a window (the first window's are `flow` and `light`,
-    /// the others' in `flow`'s edge and in `lights`), each flow over its
-    /// window and the split margin round it (its origin, blocks, sides
-    /// and core), and each light over its window's cells. A step relies
-    /// on all of it, and `update_window` leaves windows that haven't
-    /// changed as they are. Import only: changes nothing.
+    /// the others' in `flow`'s edge and in `lights`), each flow where
+    /// [`airs`] puts it (its origin, blocks, sides and core), and each
+    /// light over its window's cells. A step relies on all of it, and
+    /// `update_window` leaves windows that haven't changed as they are.
+    /// Import only: changes nothing.
     pub(crate) fn check_window_flows(&self, flow: &crate::flow::Flow, light: &crate::rad::Light, lights: &[crate::rad::Light]) -> Result<(), String> {
-        let fr = crate::flow::FR;
         let Some(e0) = flow.edge.as_deref() else { return Err("a sparse pool's flow without its window".into()) };
         let others = &e0.others[..];
         if self.windows.is_empty() {
@@ -4599,18 +4615,25 @@ impl Levels {
             return Ok(());
         }
         if 1 + others.len() != self.windows.len() || lights.len() != others.len() { return Err(format!("{} window flows and {} lights in a checkpoint whose levels have {} windows", 1 + others.len(), 1 + lights.len(), self.windows.len())) }
-        let pad = if self.p.split > 0 && self.windows.len() > 1 { SPLIT_FLOW_PAD } else { 0 };
-        for (i, &[wlo, whi]) in self.windows.iter().enumerate() {
+        // (A save from before touching windows shared a flow has one a
+        // window, each reaching a brick beyond it when there were several:
+        // read as it is, and the next tick's `update_window` joins them.)
+        let airs = airs(&self.windows);
+        let old = |win: &[[i32; 3]; 2]| {
+            let [lo, hi] = [win[0].map(|v| (v - OLD_FLOW_PAD).max(0)), core::array::from_fn(|a| (win[1][a] + OLD_FLOW_PAD).min(self.nb[a] as i32 - 1))];
+            let (origin, blocks, domain, _) = self.air_place(win, &Some([lo, hi]));
+            (origin, blocks, domain, Some([win[0].map(|v| v as i64 * B as i64), win[1].map(|v| (v as i64 + 1) * B as i64)]))
+        };
+        let as_now = self.airs_fit(flow, &self.windows, &airs);
+        let as_then = || self.p.split > 0 && self.windows.len() > 1;
+        for (i, win) in self.windows.iter().enumerate() {
+            let [wlo, whi] = *win;
             let (f, l) = if i == 0 { (flow, light) } else { (&others[i - 1], &lights[i - 1]) };
             let Some(e) = f.edge.as_deref() else { return Err(format!("window {i}'s flow without its window")) };
-            let lo: [i32; 3] = core::array::from_fn(|a| (wlo[a] - pad).max(0));
-            let hi: [i32; 3] = core::array::from_fn(|a| (whi[a] + pad).min(self.nb[a] as i32 - 1));
-            let blocks: [usize; 3] = core::array::from_fn(|a| (hi[a] - lo[a] + 1) as usize * B / fr);
-            let origin: [i64; 3] = core::array::from_fn(|a| lo[a] as i64 * B as i64);
-            let domain = [lo[0] == 0, hi[0] as usize == self.nb[0] - 1, lo[1] == 0, hi[1] as usize == self.nb[1] - 1, lo[2] == 0, hi[2] as usize == self.nb[2] - 1];
-            let core = (pad > 0).then(|| [wlo.map(|v| v as i64 * B as i64), whi.map(|v| (v as i64 + 1) * B as i64)]);
-            if e.origin != origin || [f.cx, f.cy, f.cz] != blocks { return Err(format!("window {i}'s flow of {:?} blocks at {:?}, not the {blocks:?} at {origin:?} its window {wlo:?}..{whi:?} has", [f.cx, f.cy, f.cz], e.origin)) }
-            if e.domain != domain || e.core != core { return Err(format!("window {i}'s flow with other sides or core than its window {wlo:?}..{whi:?} has")) }
+            if !as_now && !(as_then() && (e.origin, [f.cx, f.cy, f.cz], e.domain, e.core) == old(win)) {
+                let (origin, blocks, ..) = self.air_place(win, &airs[i]);
+                return Err(format!("window {i}'s flow of {:?} blocks at {:?} with sides {:?} and core {:?}, not the {blocks:?} at {origin:?} its window {wlo:?}..{whi:?} has", [f.cx, f.cy, f.cz], e.origin, e.domain, e.core));
+            }
             let cells: usize = (0..3).map(|a| (whi[a] - wlo[a] + 1) as usize * B).product();
             if l.incident.len() != cells { return Err(format!("window {i}'s light over {} cells, not its window's {cells}", l.incident.len())) }
         }
@@ -5921,8 +5944,35 @@ fn var128(out: &mut Vec<u8>, mut v: u128) { while v >= 0x80 { out.push(v as u8 |
 /// Bricks either side of a window's cut kept clear of fire (split windows).
 pub const SPLIT_CLEAR: i32 = 2;
 
-/// Bricks of margin a split window's flow reaches into its neighbours'.
-pub const SPLIT_FLOW_PAD: i32 = 1;
+/// Bricks a window's flow reached beyond it, where there were several, in
+/// saves from before touching windows shared one flow (29 Dec 2026).
+const OLD_FLOW_PAD: i32 = 1;
+
+/// The bricks each window's air is solved over: windows that touch or lie
+/// within two bricks of each other share one flow over the box round them
+/// all, given to the first of them (`None` for the rest). Solved apart, two
+/// windows that touch disagree about the wind between them, and air packed
+/// on the downwind side to 189 % of its background (WO31 bug 112). Depends
+/// only on the windows, so no save holds it.
+fn airs(wins: &[[[i32; 3]; 2]]) -> Vec<Option<[[i32; 3]; 2]>> {
+    let mut out: Vec<Option<[[i32; 3]; 2]>> = wins.iter().copied().map(Some).collect();
+    // (A box that grew may reach one before it: round again until none joins.)
+    loop {
+        let mut joined = false;
+        for i in 0..out.len() { for j in i + 1..out.len() {
+            let (Some(a), Some(b)) = (out[i], out[j]) else { continue };
+            if !near(&a, &b) { continue }
+            out[i] = Some([core::array::from_fn(|k| a[0][k].min(b[0][k])), core::array::from_fn(|k| a[1][k].max(b[1][k]))]);
+            out[j] = None;
+            joined = true;
+        }}
+        if !joined { return out }
+    }
+}
+
+/// Whether two boxes of bricks (corners inclusive) overlap or lie within two
+/// bricks of each other, a brick's margin round each touching.
+fn near(a: &[[i32; 3]; 2], b: &[[i32; 3]; 2]) -> bool { (0..3).all(|k| a[0][k] - 1 <= b[1][k] + 1 && b[0][k] - 1 <= a[1][k] + 1) }
 
 /// The bounding box of `keys` (not empty).
 fn bbox(keys: &[[i32; 3]]) -> [[i32; 3]; 2] {

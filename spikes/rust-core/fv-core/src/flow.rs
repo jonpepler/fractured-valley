@@ -190,10 +190,12 @@ pub struct FlowEdge {
     /// The other windows' flows (the sparse pool's other clusters), each
     /// with its own edge; held by the first window's.
     pub others: Vec<Flow>,
-    /// Split windows: the cells (lo, hi exclusive, in the box) whose faces
-    /// this flow gives the transport, its window; the flow itself is
-    /// solved over its window and a margin into its neighbours' (so a
-    /// window's side meets the fine flow, not the coarse). None: its whole box.
+    /// The window's cells (lo, hi exclusive, in the box) where that isn't the
+    /// flow's box: a window whose air another's flow covers has a flow of
+    /// no blocks. (A save from before 29 Dec 2026 may bring a split window's
+    /// flow that reaches a brick beyond it and gives the transport only its
+    /// core's faces; the next tick's `Levels::update_window` joins them.)
+    /// None: its whole box.
     pub core: Option<[[i64; 3]; 2]>,
 }
 
@@ -363,9 +365,10 @@ impl Flow {
         self.tick_wind(w);
         self.step_held(w, &cell, Some(&held));
         let (wind, wind_mean, wind_now) = (self.wind, self.wind_mean, self.wind_now);
+        // (A flow of no blocks: another window's covers its air.)
         if let Some(e) = self.edge.as_mut() { for o in e.others.iter_mut() {
             (o.wind, o.wind_mean, o.wind_now) = (wind, wind_mean, wind_now);
-            o.step_held(w, &cell, Some(&held));
+            if !o.vel.is_empty() { o.step_held(w, &cell, Some(&held)) }
         } }
     }
 
@@ -1428,6 +1431,7 @@ impl Flow {
     /// A window's face, if (x, y, z)'s + face along `axis` is one of its own.
     #[inline]
     fn window_face(&self, x: i64, y: i64, z: i64, axis: usize) -> Option<i64> {
+        if self.vel.is_empty() { return None }
         let e = self.edge.as_ref()?;
         let l = [x - e.origin[0], y - e.origin[1], z - e.origin[2]];
         let (lo, n) = match e.core {
