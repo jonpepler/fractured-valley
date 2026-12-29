@@ -48,3 +48,26 @@ fn a_warm2_run_is_saved_and_a_loaded_run_goes_on_the_same() {
     a.run_days(1, 1); b.run_days(1, 1);
     assert_eq!(a.state_hash(), b.state_hash(), "a day after loading");
 }
+
+/// At 23:00 on nights 2-7 (seed 1, with relief, as the warmth trial's arm), of adults asleep within
+/// 10 m of a lit hearth, most lie within 2.5 m: a cold sleeper edges in on a slant too (lead note
+/// u015; a step rounded to nothing off the axes left 4 in 10 of them at 5-10 m, cold).
+#[test]
+fn cold_sleepers_edge_in_to_the_fire_on_a_slant() {
+    let mut s = Sim::build(&Spec::new(&mode("+warm2+rhwants+reliefcl+hearthname"), 1, 8));
+    s.run_days(2, 1);
+    let o: Vec<usize> = (0..s.folk.len()).collect();
+    let (mut near, mut all) = (0, 0);
+    for _ in 0..6 {
+        while s.w.t % fv_mind_lab::wild::world::DAY_S != 23 * 3600 { s.step(1, &o); }
+        for i in 0..s.folk.len().min(s.w.bodies.len()) {
+            let b = &s.w.bodies[i];
+            if !b.alive || b.wanderer || !b.asleep || s.w.age(i) < 16 * 365 { continue; }
+            let d = s.w.places.iter().filter(|q| matches!(q.what, What::Hearth(_)) && q.lit).map(|q| ((q.x - b.x) as f64).hypot((q.y - b.y) as f64)).fold(f64::MAX, f64::min);
+            if d <= 10.0 { all += 1; if d <= 2.5 { near += 1; } }
+        }
+        s.step(1, &o);
+    }
+    assert!(all >= 10, "sleepers by a fire {all}");
+    assert!(near * 3 >= all * 2, "{near} of {all} within 2.5 m");
+}

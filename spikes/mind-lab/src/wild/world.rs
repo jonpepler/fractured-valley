@@ -3108,7 +3108,13 @@ impl World {
         // (`skin_w` below -40 W, `bridge::step`'s felt cold), and 1 m away when it sweats.)
         if let Some((hx, hy, d)) = shift_to {
             let step = if sweat > 0 { -1 } else if b.skin_w < -40 && d > 1 { 1 } else { 0 };
-            if step != 0 && d > 0 { b.x += (((hx - b.x) as i64 * step / d) as i32).clamp(-1, 1); b.y += (((hy - b.y) as i64 * step / d) as i32).clamp(-1, 1); }
+            if step != 0 && d > 0 {
+                // (1 m along each axis that is at least half of the way; integer division of the
+                // axis over the distance would round a slant step to nothing.)
+                let (dx, dy) = ((hx - b.x) as i64, (hy - b.y) as i64);
+                if dx.abs() * 2 >= d { b.x += (dx.signum() * step) as i32; }
+                if dy.abs() * 2 >= d { b.y += (dy.signum() * step) as i32; }
+            }
         }
         // Energy: burn the short-term store first, then reserves.
         let j = m * TICK as i64 * size / 1000;
