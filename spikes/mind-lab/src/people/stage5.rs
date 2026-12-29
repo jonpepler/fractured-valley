@@ -109,6 +109,9 @@ pub struct S5Config {
     pub grow_null: bool,
     /// Habits S3 (review M5, an ablation): with `rhythms`, the three drives have no founded links.
     pub rh_bare: bool,
+    /// Lead note vpwn (`rhwants`, 0x0152): with `rh_bare`, cold and loneliness still have their
+    /// founded wants (cold wants comfort, loneliness a person); dirt stays bare.
+    pub rh_wants: bool,
     /// Habits stage C (12.10): no hand-written credit rules (relief soon after arriving; warmth only
     /// in the dark): superstitions may grow.
     pub credit_free: bool,
@@ -148,7 +151,7 @@ pub fn apply_settle(p: &mut Person, cfg: &S5Config) {
     else if cfg.settle { p.m.params.settle = SETTLE_HOPS; }
 }
 impl Default for S5Config { fn default() -> Self { S5Config { strict: true, tom: true, fluency: true, questions: true, habits: false, alone: false, ground_once: false, fluency_bound: false, big_habits: false, chains: false, big_only: 0, big_out: false, big_quiet: 0,
-    rhythms: false, listen: false, grow: false, cheap_tell: false, stand_in: false, hand_off: false, grow_null: false, rh_bare: false, credit_free: false, consequences: false, settle: false, settle2: false, stored: false, judged: false, seeds: false, clear: false, distance: false, clock: false, mimic: false, clock_all: false, mimic_null: false } } }
+    rhythms: false, listen: false, grow: false, cheap_tell: false, stand_in: false, hand_off: false, grow_null: false, rh_bare: false, rh_wants: false, credit_free: false, consequences: false, settle: false, settle2: false, stored: false, judged: false, seeds: false, clear: false, distance: false, clock: false, mimic: false, clock_all: false, mimic_null: false } } }
 // Hashed field by field, as the derive did; round 3's settings only when on (with a tag each), so
 // earlier pins stand.
 impl Hash for S5Config {
@@ -159,6 +162,7 @@ impl Hash for S5Config {
         if self.big_out { 0x36u8.hash(h); }
         if self.big_quiet != 0 { 0x37u8.hash(h); self.big_quiet.hash(h); }
         for (on, tag) in [(self.rhythms, 0x38u8), (self.listen, 0x39), (self.grow, 0x3a), (self.cheap_tell, 0x3b), (self.stand_in, 0x3c), (self.hand_off, 0x3d), (self.grow_null, 0x3e), (self.rh_bare, 0x3f), (self.credit_free, 0x40), (self.consequences, 0x41)] { if on { tag.hash(h); } }
+        if self.rh_wants { 0x0152u16.hash(h); }
         for (on, tag) in [(self.settle, 0x42u8), (self.stored, 0x43), (self.judged, 0x44), (self.seeds, 0x45), (self.settle2, 0x46), (self.clear, 0x47), (self.distance, 0x48), (self.clock, 0x49), (self.mimic, 0x4a), (self.clock_all, 0x4b), (self.mimic_null, 0x4c)] { if on { tag.hash(h); } }
     }
 }

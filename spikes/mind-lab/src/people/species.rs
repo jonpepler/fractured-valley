@@ -65,7 +65,7 @@ pub struct People { pub species: Species, pub ids: Ids,
 /// The people species (built once per process).
 pub fn people() -> Arc<People> {
     static P: OnceLock<Arc<People>> = OnceLock::new();
-    P.get_or_init(|| Arc::new(build(false, super::world::PEOPLE, false, false, true))).clone()
+    P.get_or_init(|| Arc::new(build(false, super::world::PEOPLE, false, false, RH_ALL))).clone()
 }
 
 /// Stage 5: the village's people species for a valley of `n` people (built once per `n`, so every
@@ -79,8 +79,17 @@ pub fn village_people_with(n: usize, tod: bool) -> Arc<People> { village_people_
 /// when `rhythms` (so every earlier concept id is the same, and without it the base is as before).
 pub fn village_people_rh(n: usize, tod: bool, rhythms: bool) -> Arc<People> { village_people_rh2(n, tod, rhythms, true) }
 /// (Review M5) `links` off: the rhythm drives without their founded links (a bare sense).
-pub fn village_people_rh2(n: usize, tod: bool, rhythms: bool, links: bool) -> Arc<People> {
-    static V: std::sync::Mutex<Vec<(usize, bool, bool, bool, Arc<People>)>> = std::sync::Mutex::new(Vec::new());
+pub fn village_people_rh2(n: usize, tod: bool, rhythms: bool, links: bool) -> Arc<People> { village_people_rh3(n, tod, rhythms, if links { RH_ALL } else { RH_NONE }) }
+/// The rhythm drives' founded links: none (`rh0`), the wants of cold and loneliness only
+/// (`rhwants`), or all three, dirt's as well (`rh`).
+pub const RH_NONE: u8 = 0;
+pub const RH_WANTS: u8 = 1;
+pub const RH_ALL: u8 = 2;
+/// The founded links for a setup's `rh_bare` and `rh_wants`.
+pub fn rh_links(bare: bool, wants: bool) -> u8 { if !bare { RH_ALL } else if wants { RH_WANTS } else { RH_NONE } }
+/// `village_people_rh2` with the founded links as `RH_NONE`, `RH_WANTS` or `RH_ALL`.
+pub fn village_people_rh3(n: usize, tod: bool, rhythms: bool, links: u8) -> Arc<People> {
+    static V: std::sync::Mutex<Vec<(usize, bool, bool, u8, Arc<People>)>> = std::sync::Mutex::new(Vec::new());
     let mut v = V.lock().unwrap();
     if let Some(p) = v.iter().find(|x| x.0 == n && x.1 == tod && x.2 == rhythms && x.3 == links) { return p.4.clone(); }
     let p = Arc::new(build(true, n, tod, rhythms, links));
@@ -88,7 +97,7 @@ pub fn village_people_rh2(n: usize, tod: bool, rhythms: bool, links: bool) -> Ar
     p
 }
 
-fn build(village: bool, n: usize, with_tod: bool, with_rhythms: bool, rh_links: bool) -> People {
+fn build(village: bool, n: usize, with_tod: bool, with_rhythms: bool, rh_links: u8) -> People {
     let t = Temperament::MEDIUM;
     let mut b = Builder::new(PEOPLE_SPECIES);
     let thirst = b.node("thirst", -200, tag::BODY, None);
@@ -165,11 +174,11 @@ fn build(village: bool, n: usize, with_tod: bool, with_rhythms: bool, rh_links: 
         cold = b.node("cold", -200, tag::BODY, None);
         lonely = b.node("lonely", -150, tag::BODY, None);
         dirty = b.node("dirty", -100, tag::BODY, None);
-        if rh_links {
+        if rh_links >= RH_WANTS {
             b.link(cold, comfort, lt::WANTS, 600);
             b.link(lonely, person, lt::WANTS, 500);
-            b.link(dirty, water, lt::ASSOC, 300);
         }
+        if rh_links >= RH_ALL { b.link(dirty, water, lt::ASSOC, 300); }
     }
     b.canonical();
     let ids = Ids { thirst, fatigue, pain, water, danger, rest, anger, loss, comfort, person, truth, lie, mistake, debt, note, landmark, dry, boar, flee, fight, call, freeze, hold, aid, ally, cry, hunger, food, animal, tod, cold, lonely, dirty };

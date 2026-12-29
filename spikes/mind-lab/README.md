@@ -664,6 +664,24 @@ hungry thinks, against 10-26% without (store `runs/forage-counts/`). For village
 unless the mode names it (every mode and pin unchanged); not saved (set from the spec); hashed (tag
 `0x014f`, then K) when on. It costs about 4% more time a think. Tests: `tests/where_list.rs`.
 
+**Learning from relief (`relief`, `rhwants`, `hearthname`; `bridge::relief_learn`; lead notes vpwn, bbun
+and mqw1):** a place comes to matter by what eased a need there, the same for every need. Each feed, the
+bridge compares the felt needs with the last feed's: thirst, hunger, cold, loneliness, dirt, pain and
+tiredness. A need's object is read from the mind itself, as whatever its node wants (a `WANTS` link) and
+is good (a positive value): water for thirst, rest for tiredness, comfort for cold, a person for
+loneliness; pain's want (danger) is never credited. A fall of `d` links the place the body is at with
+that object, both ways (`FEELS`), by `d` × `RELIEF_GAIN` (250) per mille. It links each person in sight
+and each lit hearth in sight the same way, and the need with each of them, so a friend comes to be wanted
+for loneliness and a fire for cold. Asleep, company teaches nothing: a sleeper doesn't notice who is
+there. A need at `RELIEF_PRESSING` (500) or more that rises at a place weakens the place's links to it by
+a quarter of that rate, so a place where relief stopped coming loses its hold. `rhwants` founds cold's
+and loneliness's wants (cold wants comfort 600, loneliness a person 500). They were dropped with the
+other rhythm links (`rh0`) for the habits S3 study, and dirt's link stays out. `hearthname` has a mind
+believe a hearth to be a kind of its own (`hearth_kind`) so that it has a name; before, every hearth had
+`Known::id` 0. All three are off unless the mode names them, so every mode and pin is unchanged. They are
+hashed when on (`0x0150`, `0x0152`, `0x0153`). `relief` keeps each villager's last felt needs and counts
+(`MentalExt21`, hashed `0x0151`), saved only for a mode with it. Tests: `tests/relief.rs`.
+
 ## The place cap that holds (`Config::place_cap_hard`, for WO26)
 
 `Config::place_cap` (WO29) is soft: past the cap, `make_room_for_place` puts the least-used place

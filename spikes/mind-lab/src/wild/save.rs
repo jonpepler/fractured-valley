@@ -18,7 +18,7 @@
 //! are fixed by the seed), reads every changing field into place, and refuses the file unless the
 //! rebuilt run gives the stored hash.
 
-use super::bridge::{Known, MStats, Mental, MentalExt, MentalExt2, MentalExt3, MentalExt4, MentalExt5, MentalExt6, MentalExt7, MentalExt8, MentalExt9, MentalExt10, MentalExt11, MentalExt12, MentalExt13, MentalExt14, MentalExt15, MentalExt16, MentalExt17, MentalExt18, MentalExt19, MentalExt20, HarmSearch, NutNews, Patch, Round, Villager};
+use super::bridge::{Known, MStats, Mental, MentalExt, MentalExt2, MentalExt3, MentalExt4, MentalExt5, MentalExt6, MentalExt7, MentalExt8, MentalExt9, MentalExt10, MentalExt11, MentalExt12, MentalExt13, MentalExt14, MentalExt15, MentalExt16, MentalExt17, MentalExt18, MentalExt19, MentalExt20, MentalExt21, HarmSearch, NutNews, Patch, Round, Villager};
 use super::sense::{Act, Danger, Felt, Handle, Look, Outcome, Posture, Stuff};
 use super::sim::{Ext8, ExtF, Measures, Sim, Spec};
 use super::vital::{Accid, ExtD24, Ill, LeftRec};
@@ -152,7 +152,7 @@ fresh!(Round { camps, next, leave_day, going });
 fresh!(MStats { thinks, skipped, reflexes, nights, chores, woken_by });
 fresh!(MentalExt { job, trips, by_sit, time_sit, last_act });
 fresh!(Mental { me, known, next_id, faces, deer_slots, boar_slots, clock, last_think, needs, tod, asleep_since, cold, lonely, wake, round, stats, dead, dark_since, ext });
-inplace!(Villager { p, scene, mental } skip { ext2, ext3, ext4, ext5, ext6, ext7, ext8, ext9, ext10, ext11, ext12, ext13, ext14, ext15, ext16, ext17, ext18, ext19, ext20, wl, pm, ext_aggr });
+inplace!(Villager { p, scene, mental } skip { ext2, ext3, ext4, ext5, ext6, ext7, ext8, ext9, ext10, ext11, ext12, ext13, ext14, ext15, ext16, ext17, ext18, ext19, ext20, ext21, wl, pm, ext_aggr });
 fresh!(MentalExt5 { refused, going, mind_going, held });
 fresh!(Ext11 { turned, brought, shore, shore_failed, floor, older });
 fresh!(Ext12 { larder, plant, none, opened });
@@ -196,6 +196,7 @@ impl Ck for fv_wounds::Wounds {
 fresh!(MentalExt18 { fed_day, l8, walked, stopped, s2 });
 fresh!(MentalExt19 { me, lm });
 fresh!(MentalExt20 { s, forced, n });
+fresh!(MentalExt21 { last, up, down });
 fresh!(super::sim::ExtL8 { n });
 fresh!(super::sim::ExtS2 { n });
 fresh!(HarmSearch { need, x, y, since, n, wp });
@@ -283,6 +284,8 @@ impl Ck for Sim {
         if self.setup.bridge.pilotweigh { for v in self.folk.iter_mut() { v.ext19.ck(c); } }
         // (`debtsleep`'s sleep debt, only for a mode that uses it.)
         if self.setup.bridge.debt_sleep { for v in self.folk.iter_mut() { v.ext20.ck(c); } }
+        // (`relief`'s last felt needs and counts, only for a mode that uses it.)
+        if self.setup.bridge.relief { for v in self.folk.iter_mut() { v.ext21.ck(c); } }
         // (`emptyfade`'s state in the minds, only for a mode that uses it: each note's tick and
         // season band, and the learnt half-lives. `found_empty` itself is saved with `empty`.)
         if self.setup.emptyfade { for v in self.folk.iter_mut() { v.p.m.empty_at.ck(c); v.p.m.fade_h.ck(c); } }

@@ -99,6 +99,13 @@ pub struct BridgeCfg { pub sched: Sched, pub chores: bool,
     /// long falls asleep where it is, whatever the mind wants, unless fleeing or striking; it
     /// sleeps until the debt has fallen. Driven by the debt alone, never by the hour.
     pub debt_sleep: bool,
+    /// Lead notes vpwn and bbun (`relief`, 0x0150): learning from relief (`relief_learn`). When a
+    /// felt need eases, the place the body is at, and anyone in sight who eased loneliness, come to
+    /// hold what the need wants; where a pressing need gets worse, the place's hold weakens.
+    pub relief: bool,
+    /// Lead note mqw1 (`hearthname`, 0x0153): each hearth a mind knows has a name (`hearth_kind`),
+    /// so relief can credit a fire and a mind can come to think of one.
+    pub hearth_name: bool,
     /// Lead note 85v4 (`herewalk`): one meaning of "here" for the world and the mind. The body
     /// reports what it already stands at by the world's own test (`Feed::here`, `World::arrived`);
     /// a walk to such a thing's cell isn't offered to the mind (`Mind::here_cells`), which is
@@ -982,6 +989,8 @@ pub struct Villager { pub p: Person, pub scene: Scene, pub mental: Mental,
     pub ext19: MentalExt19,
     /// `debtsleep`'s sleep debt (`MentalExt20`; default, hashing nothing, in other modes).
     pub ext20: MentalExt20,
+    /// `relief`'s last felt needs (`MentalExt21`; default, hashing nothing, in other modes).
+    pub ext21: MentalExt21,
     /// A wanderer's legs that ended at their camp this tick, a measure only (never saved or
     /// hashed; taken each tick into `walks::Walks`, in every mode).
     pub wl: u32,
@@ -1020,6 +1029,11 @@ pub fn believe(l: &Look) -> u16 {
 /// nothing else in this world is believed to be (`Kind::Fox`, "an animal"; not a creature, not a
 /// landmark, edible to nobody). Its concept starts with no link to danger: only harm teaches it.
 pub fn flame_kind() -> u16 { Kind::Fox.k() }
+/// Lead note mqw1 (`hearthname`, 0x0153): the kind a hearth is believed to be, so that a mind
+/// names each hearth it knows (before, a hearth had no kind and `Known::id` 0). It is the kinds
+/// table's landmark that nothing else in this world is believed to be (`Kind::Windmill`, "a
+/// landmark": not a creature, edible to nobody), so no earlier kind table changes.
+pub fn hearth_kind() -> u16 { Kind::Windmill.k() }
 /// Does it stay put (a place, not a creature)?
 pub(crate) fn fixed(l: &Look) -> bool { !matches!(l.stuff, Stuff::Skin | Stuff::Fur | Stuff::Flame) }
 /// A hearth, as sensed: a small stone ring that glows or smokes, or once did.
@@ -1085,9 +1099,11 @@ fn count_trips(v: &mut Villager, f: &Feed) {
 /// (`shore5`, note 15: drinking or washing at a lake's place doesn't put me there unless I see it
 /// within reach: the world does them anywhere by that lake's water.)
 /// (`flames`, note 16's `fear`: a flame within `FLAME_NEAR_S` is believed a thing, `flame_kind`.)
-pub fn take_in_with(v: &mut Villager, f: &Feed, touch: bool, shore5: bool, flames: bool) -> Option<usize> { take_in_pw(v, f, touch, shore5, flames, None) }
+pub fn take_in_with(v: &mut Villager, f: &Feed, touch: bool, shore5: bool, flames: bool) -> Option<usize> { take_in_pw(v, f, touch, shore5, flames, None, false) }
 /// `take_in_with`, with `pilotweigh` (`Some(pilotmap)`).
-pub fn take_in_pw(v: &mut Villager, f: &Feed, touch: bool, shore5: bool, flames: bool, pw: Option<bool>) -> Option<usize> {
+pub fn take_in_pw(v: &mut Villager, f: &Feed, touch: bool, shore5: bool, flames: bool, pw: Option<bool>, hearths: bool) -> Option<usize> {
+    // (`hearthname`: a hearth is believed a thing of its own, `hearth_kind`, and so has a name.)
+    let believe = |l: &Look| if hearths && hearthlike(l) { hearth_kind() } else { believe(l) };
     let i = v.p.i;
     let px = &mut v.ext19;
     let m = &mut v.mental;
@@ -1312,6 +1328,81 @@ fn write_scene(v: &mut Villager, f: &Feed, heard: Vec<Utterance>, touched: &[Han
 fn light_of(f: &Feed) -> Light { Light { level: f.light.level as i32, east: f.light.bright_from < 2048 } }
 
 /// The needs a think listens to (thirst, hunger, cold, loneliness, dirt, pain), as the scene holds them.
+/// `MentalExt21` (`relief`): the felt needs at the last feed, in `RELIEF_NEEDS` order (`None`
+/// before the first), and how many links relief has strengthened and weakened (a count kept
+/// with the state). Kept by the bridge, read by no mind. Default (hashing nothing) in other modes.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct MentalExt21 { pub last: Option<[i32; 7]>, pub up: u32, pub down: u32 }
+impl Hash for MentalExt21 {
+    fn hash<H: std::hash::Hasher>(&self, h: &mut H) {
+        if *self == MentalExt21::default() { return; }
+        0x0151u16.hash(h); self.last.hash(h); self.up.hash(h); self.down.hash(h);
+    }
+}
+/// `relief`: the felt needs it watches: thirst, hunger, cold, loneliness, dirt, pain (as the scene
+/// holds them, `needs`) and tiredness (the mind's own fatigue).
+pub const RELIEF_NEEDS: usize = 7;
+/// `relief`: a link grows by this per mille of the relief felt (a need's fall, 0..1000). [U]
+pub const RELIEF_GAIN: i32 = 250;
+/// `relief`: a need this pressing or more that gets worse at a place weakens the place's hold on
+/// what it wants, by a quarter of `RELIEF_GAIN` per mille of the rise. [U]
+pub const RELIEF_PRESSING: i32 = 500;
+/// `relief`: the needs' nodes in `RELIEF_NEEDS` order.
+fn relief_nodes(v: &Villager) -> [u32; RELIEF_NEEDS] {
+    let ids = &v.p.ids;
+    [ids.thirst, ids.hunger, ids.cold, ids.lonely, ids.dirty, ids.pain, ids.fatigue]
+}
+/// Lead notes vpwn and bbun (`relief`): learning from relief, the same for every need. A need's
+/// object is read from the mind itself: what its node wants (a `WANTS` link) and is good (a
+/// positive value), so thirst's is water, tiredness's rest, cold's comfort, loneliness's a person;
+/// pain's want (danger) is not good and is never credited. When a need falls by `d` (0..1000)
+/// between feeds, the place the body is at and what it wants grow linked (both ways, `FEELS`) by
+/// `d` × `RELIEF_GAIN` per mille; so does each person in sight and each lit hearth in sight (with
+/// `hearthname`), and the need with each of them, which comes to be wanted for itself (loneliness
+/// with a friend, cold with a fire). When a need at `RELIEF_PRESSING` or more rises
+/// there, the place's links to it fall by a quarter of that rate, so a place where relief stopped
+/// coming loses its hold. Asleep, only the body's needs count, not company: a sleeper doesn't
+/// notice who is there. Without `hearthname` a hearth has no name in a mind (`Known::id` 0), so a
+/// fire is credited only through the place it burns at.
+pub fn relief_learn(v: &mut Villager, asleep: bool) {
+    use crate::graph::lt;
+    use crate::think::Form as _;
+    let ns = needs(v);
+    let now = [ns[0], ns[1], ns[2], ns[3], ns[4], ns[5], v.p.m.mods.fatigue.clamp(0, 1000)];
+    let Some(last) = v.ext21.last.replace(now) else { return };
+    let nodes = relief_nodes(v);
+    let (px, py) = (v.scene.people[v.p.i].x, v.scene.people[v.p.i].y);
+    let here = v.p.m.place_index_at(px, py).map(|pi| v.p.m.place_nodes[pi]);
+    let lonely = 3;
+    // (Who and what was there: the people in sight, awake only; a lit hearth in sight, with
+    // `hearthname`, asleep or not. Each is credited for any need's relief.)
+    let there: Vec<u32> = {
+        let m = &v.p.m; let known = &v.mental.known;
+        m.last.percepts.iter().filter(|p| m.last.now(p)).filter(|p| (!asleep && v.p.pnode.contains(&p.node))
+            || known.iter().any(|k| k.id == p.entity && k.id != 0 && k.view && hearthlike(&k.look) && k.look.glow > 0)).map(|p| p.node).collect()
+    };
+    let (mut up, mut down) = (0u32, 0u32);
+    for k in 0..RELIEF_NEEDS {
+        let n = nodes[k];
+        if n == u32::MAX || (asleep && k == lonely) { continue; }
+        let d = (last[k] - now[k]).clamp(-1000, 1000);
+        let step = if d > 0 { d * RELIEF_GAIN / 1000 } else if d < 0 && now[k] >= RELIEF_PRESSING { d * RELIEF_GAIN / 4000 } else { 0 };
+        if step == 0 { continue; }
+        let m = &mut v.p.m;
+        let wants: Vec<u32> = m.store.links_vec(n).iter().filter(|l| l.ty == lt::WANTS && m.store.val(l.to) > 0).map(|l| l.to).collect();
+        let mut pairs: Vec<(u32, u32)> = vec![];
+        if let Some(pn) = here { for &t in &wants { pairs.push((pn, t)); pairs.push((t, pn)); } }
+        if step > 0 { for &q in &there { pairs.push((n, q)); for &t in &wants { pairs.push((q, t)); pairs.push((t, q)); } } }
+        for (a, b) in pairs {
+            let key = match m.store.find(a, b, lt::FEELS) { Some(key) => key, None if step > 0 => m.store.add_link(a, b, lt::FEELS, 0, 0), None => continue };
+            let w = m.store.slow(key) as i32;
+            let w2 = (w + step).clamp(0, 1000);
+            if w2 != w { m.store.set_slow(key, w2 as i16); if w2 > w { up += 1; } else { down += 1; } }
+        }
+    }
+    v.ext21.up = v.ext21.up.saturating_add(up); v.ext21.down = v.ext21.down.saturating_add(down);
+}
+
 fn needs(v: &Villager) -> [i32; 6] {
     let (s, i) = (&v.scene, v.p.i);
     let r = s.rhythms.as_ref().map_or([0; 3], |r| r.body(i));
@@ -1517,7 +1608,7 @@ pub fn step_with(v: &mut Villager, f: &Feed, cfg: &BridgeCfg, social: &[u8]) -> 
     if v.mental.dead { return None; }
     // (`larder8`: a meal at my own larder in this feed, and what the larder showed me before it.)
     let l8 = if cfg.larder8 { larder8_meal(v, f) } else { None };
-    let why = take_in_pw(v, f, cfg.touch, cfg.shore5, cfg.fear > 0, cfg.pilotweigh.then_some(cfg.pilotmap));
+    let why = take_in_pw(v, f, cfg.touch, cfg.shore5, cfg.fear > 0, cfg.pilotweigh.then_some(cfg.pilotmap), cfg.hearth_name);
     if cfg.larder8 { larder8_sense(v, l8); }
     if cfg.stage2 { stage2_sense(v, f); }
     // (`harm1`: past their old cap the felt needs follow the body to its lethal limits.)
@@ -1527,6 +1618,8 @@ pub fn step_with(v: &mut Villager, f: &Feed, cfg: &BridgeCfg, social: &[u8]) -> 
     if cfg.flee2 { v.ext2.wind_from = f.air.from; v.ext2.wind = f.air.wind; }
     // (`debtsleep`: the body's sleep debt over this feed.)
     if cfg.debt_sleep { debt_feel(&mut v.ext20, f.body.asleep, f.felt_secs as i64); }
+    // (`relief`: what eased a need over this feed is learnt.)
+    if cfg.relief { relief_learn(v, f.body.asleep); }
     if cfg.store2 || cfg.hearth2 { judge_sightings(v, f, cfg); }
     // (`made1`: a store seen holding water is remembered as a store.)
     if cfg.made1 { note_made(v, f); }
@@ -2818,6 +2911,7 @@ impl Villager {
         self.ext18.hash(&mut h);
         self.ext19.hash(&mut h);
         self.ext20.hash(&mut h);
+        self.ext21.hash(&mut h);
         std::hash::Hasher::finish(&h)
     }
 }

@@ -413,6 +413,8 @@ impl Setup {
                 _ if part.strip_prefix("where").is_some_and(|x| x.parse::<u8>().is_ok_and(|n| n > 0)) => s.where_k = part[5..].parse().unwrap(),
                 "nightlinks" => s.nightlinks = true,
                 "debtsleep" => s.bridge.debt_sleep = true,
+                "relief" => s.bridge.relief = true,
+                "hearthname" => s.bridge.hearth_name = true,
                 "herewalk" => s.bridge.here_walk = true,
                 "noherewalk" => s.bridge.here_walk = false,
                 "foundwater" => s.foundwater = true,
@@ -1101,7 +1103,7 @@ impl Sim {
         w.fill_larders();
         let n = w.bodies.len();
         let faces: Vec<(u32, u32)> = (0..n).map(|i| (w.bodies[i].face, i as u32)).collect();
-        let sp = crate::people::species::village_people_rh2(n, true, s.cfg.rhythms, !s.cfg.rh_bare);
+        let sp = crate::people::species::village_people_rh3(n, true, s.cfg.rhythms, crate::people::species::rh_links(s.cfg.rh_bare, s.cfg.rh_wants));
         let mut fv: Vec<(Vec<Vec<i32>>, Vec<Vec<i32>>)> = (0..nv).map(|k| feelings(village_seed(seed, k), sizes[k])).collect();
         let starts: Vec<usize> = (0..nv).map(|k| sizes[..k].iter().sum()).collect();
         if s.sw.ages && s.sw.births { found_kin(&mut w, &starts, &sizes, &mut fv); }
@@ -1451,6 +1453,10 @@ let mut sim = Sim { spec: spec.clone(), setup: s, w, folk, meas, home, cost: Cos
         if self.setup.seenfood { 0x0149u16.hash(&mut h); }
         // (`debtsleep` 0x014c; its state is each villager's `ext20`, 0x014d.)
         if self.setup.bridge.debt_sleep { 0x014cu16.hash(&mut h); }
+        // (`relief` 0x0150; its state is each villager's `ext21`, 0x0151.)
+        if self.setup.bridge.relief { 0x0150u16.hash(&mut h); }
+        // (`hearthname` 0x0153.)
+        if self.setup.bridge.hearth_name { 0x0153u16.hash(&mut h); }
         // (`herewalk` 0x014e.)
         if self.setup.bridge.here_walk { 0x014eu16.hash(&mut h); }
         if self.setup.efx2 { 0xddu8.hash(&mut h); }
@@ -1558,7 +1564,7 @@ impl Sim {
         }
         let over = Over { warm, trust, job: bridge::JOB_CHILD };
         let faces: Vec<(u32, u32)> = (0..n).map(|j| (self.w.bodies[j].face, j as u32)).collect();
-        let sp = crate::people::species::village_people_rh2(n, true, self.setup.cfg.rhythms, !self.setup.cfg.rh_bare);
+        let sp = crate::people::species::village_people_rh3(n, true, self.setup.cfg.rhythms, crate::people::species::rh_links(self.setup.cfg.rh_bare, self.setup.cfg.rh_wants));
         let mut child = found(&self.w, &self.setup, seed, slot, uid as usize, &self.home, &[], &self.sizes, &[], &faces, &sp, Some(&over));
         // (`teach`: her general beliefs only; her places are told over the child's childhood.)
         if self.setup.bridge.teach { inherit_links(&mut child, &self.folk[mother]); } else { inherit(&mut child, &self.folk[mother], self.w.bodies[slot].pace, self.w.bodies[mother].pace); }
@@ -2122,6 +2128,6 @@ fn found(w: &World, s: &Setup, seed: u64, i: usize, uid: usize, home: &[u8], sta
     // (`herdtell`: a founding hunter's grounds are its founding walk's.)
     let mut ext11 = bridge::MentalExt11::default();
     if s.bridge.herdtell { ext11.gsrc = vec![super::teach::G_FOUNDED; ext2.grounds.len()]; }
-    Villager { p, scene: fw, mental: mental_st, ext2, ext3: bridge::MentalExt3::default(), ext4: bridge::MentalExt4::default(), ext5: bridge::MentalExt5::default(), ext6: bridge::MentalExt6::default(), ext7: bridge::MentalExt7::default(), ext8: bridge::MentalExt8::default(), ext9, ext10: bridge::MentalExt10::default(), ext11, ext12: bridge::MentalExt12::default(), ext13: bridge::MentalExt13::default(), ext14: bridge::MentalExt14::default(), ext15: bridge::MentalExt15::default(), ext16: bridge::MentalExt16::default(), ext17: bridge::MentalExt17::default(), ext18: bridge::MentalExt18::default(), ext19: bridge::MentalExt19::default(), ext20: bridge::MentalExt20::default(), wl: 0, pm: [0; 4], ext_aggr: Default::default() }
+    Villager { p, scene: fw, mental: mental_st, ext2, ext3: bridge::MentalExt3::default(), ext4: bridge::MentalExt4::default(), ext5: bridge::MentalExt5::default(), ext6: bridge::MentalExt6::default(), ext7: bridge::MentalExt7::default(), ext8: bridge::MentalExt8::default(), ext9, ext10: bridge::MentalExt10::default(), ext11, ext12: bridge::MentalExt12::default(), ext13: bridge::MentalExt13::default(), ext14: bridge::MentalExt14::default(), ext15: bridge::MentalExt15::default(), ext16: bridge::MentalExt16::default(), ext17: bridge::MentalExt17::default(), ext18: bridge::MentalExt18::default(), ext19: bridge::MentalExt19::default(), ext20: bridge::MentalExt20::default(), ext21: bridge::MentalExt21::default(), wl: 0, pm: [0; 4], ext_aggr: Default::default() }
 }
 
