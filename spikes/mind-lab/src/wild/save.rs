@@ -291,6 +291,8 @@ impl Ck for Sim {
         // founding mind, and the rebuilt run can't give them back.)
         if self.setup.bridge.relief { for v in self.folk.iter_mut() { v.ext21.ck(c); v.p.m.cfg.relief_objs.ck(c); } }
         // (`where`: the same for each mind's K, 0 for a wanderer.)
+        // (`wanthere`: the same for what the needs want, empty for a wanderer.)
+        if self.setup.wanthere { for v in self.folk.iter_mut() { v.p.m.cfg.want_here.ck(c); } }
         if self.setup.where_k > 0 { for v in self.folk.iter_mut() { v.p.m.cfg.where_k.ck(c); } }
         if self.setup.bridge.foresee { for v in self.folk.iter_mut() { v.ext22.ck(c); } }
         // (`emptyfade`'s state in the minds, only for a mode that uses it: each note's tick and

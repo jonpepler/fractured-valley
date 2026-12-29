@@ -740,11 +740,30 @@ each sleeper within 1 m of another loses `warm_huddle` (15%, a guess) less heat,
 walk to a lit hearth ends at 1 m or where the skin's heat flow is at or above nothing, and a sleeper
 within `WARM_SHIFT` (12 m) edges 1 m nearer when cold and away when sweating. It sets the bridge's
 `no_hut`, so no rule walks sleepers to a roof. Seeds 1-4, 150 days, against the game arm and with
-the relief stack (store `research/mind-lab/runs/warmth/`): the bars hold (nights at home 14.3% to
-17.2% with relief, out alone 59.0% to 57.5%), but sleepers at home feel honestly colder (felt cold
-about 210 against 85), as most home nights are beyond a lit fire's reach, so it is not the game's
-yet. Parts `warmhut20`/`warmhut80`, `warmhud75`/`warmhud300`, `warmside2`/`warmside8` halve and
+the relief stack (store `research/mind-lab/runs/warmth/`, and `warmth/edging/` after a fix: an
+edging step on a slant had rounded to nothing, lead note u015): with relief, nights at home go from
+14.3% to 16.3%, and sleepers by a lit fire lie within 2 m and feel warm (felt cold 6 within 2 m,
+20 at 2-10 m). Those at home with no lit fire within 10 m feel colder than before (about 210
+against 86), as the old hearth warmed out to 20 m. A cold sleeper wakes only when the core falls
+under 35.5 °C; no measured skin cooling that wakes sleepers was found (Okamoto-Mizuno & Mizuno
+2012 report none; with bedding, cold of 3-23 °C left sleep unchanged). Not the game's yet.
+Parts `warmhut20`/`warmhut80`, `warmhud75`/`warmhud300`, `warmside2`/`warmside8` halve and
 double the guesses. Hashed under `0x015c` with the guesses. Tests: `tests/warm2.rs`.
+
+**A place learns what a need wants only where it is (`wanthere`, lead note 5kjr; off by
+default).** Blocking by the act: a place's link to what a need wants (`mind::Config::want_here`,
+the needs' `WANTS` targets of positive value: water, food, rest, and with `rhwants` comfort and a
+person) is learnt by co-activation only while a thing that is it, or is of its kind, is in sight
+there. An act that needs a thing (eating, drinking, warming at a fire) is learnt where the thing is,
+as before; lying down can be done anywhere, so bare ground isn't learnt as giving rest, and a hut
+(a kind of rest) still is. Nothing names rest: it follows from rest having no thing but a shelter.
+Seed 1 at day 8: places holding rest 240 of 1 808 against 480 of 1 824, rest held 55%, water 96%.
+Seeds 1-4, 150 days (store `research/mind-lab/runs/wanthere/`): nights at home 14.3% to 17.0%,
+hungry noons 1.52% both, hours short of water 44.7% to 44.3%, out alone 59.0% to 59.4%, walking
++4%. With true warmth, relief and edging: nights at home 19.8%. For the needs that relief learns
+(with `reliefcl`, cold and loneliness) the relief learner owns these links (`relief_objs`); `wanthere`
+changes only the co-activation learner. Hashed
+under `0x015d` (mind, with the list) and `0x015e` (setup). Tests: `tests/want_here.rs`.
 
 ## The place cap that holds (`Config::place_cap_hard`, for WO26)
 

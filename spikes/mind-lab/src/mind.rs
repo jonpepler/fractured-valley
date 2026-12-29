@@ -610,6 +610,14 @@ pub struct Config {
     /// felt gets none; what is seen there still comes in through the senses. Hashed under `0x015a`
     /// when on.
     pub place_felt: bool,
+    /// What the needs want (`WANTS` targets of positive value, as `relief_objs`; `u32::MAX` for
+    /// none: off). A place learns a link to one of these by co-activation only while a thing that
+    /// is it, or is of its kind, is in sight there (lead note 5kjr: blocking by the act). An act that
+    /// needs a thing (eating, drinking, warming at a fire) is learnt where the thing is, as before;
+    /// an act that can be done anywhere (lying down) teaches the place only where something there
+    /// answers it (a hut is a kind of rest), so bare ground isn't learnt as giving rest. The
+    /// stand-in's food already worked so (`food_contingent`). Hashed under `0x015d` when on.
+    pub want_here: [u32; 5],
 }
 /// `Config::forage`: the numbers of the mind's expected rate, set per species by the layer.
 /// - `span` (ticks): the running mean's span: what it has been getting over that long, the
@@ -684,12 +692,13 @@ impl std::hash::Hash for Config {
         if self.seen_food { 0x0148u16.hash(h); }
         if self.starving_no_fade { 0x014au16.hash(h); }
         if self.place_felt { 0x015au16.hash(h); }
+        if self.want_here != [u32::MAX; 5] { 0x015du16.hash(h); self.want_here.hash(h); }
     }
 }
 /// Round 2 (9.6): the village's bug fix (`expect_at_edge`) is the default, and its model fixes
 /// (`food_contingent`, `felt_without_sources`, `habituate`) are the default provisionally.
 impl Default for Config { fn default() -> Self { Config { sleep_keep: 8, overlay_steps_of_4: false, stochastic_learning: true, own_fade: [0; lt::COUNT], comfort_gate: true, walk_cost: WALK_COST, hold_goal: true, focus: true, flee_from_all: false, prune_places: false, expect_at_edge: true, food_contingent: true, felt_without_sources: true, habituate: true,
-    where_k: 0, relief_objs: [u32::MAX; 5], needs_in_choice: false, courage_spread: true, novelty_keep: true, dormancy: true, protect_social: true, think_v2: think_v2_default(), integrate_window: true, sight_options: false, desperate: false, desperate_rest: false, empty_memory: false, judge_by_sight: false, dark_no_evidence: false, exhausted_sleeps: false, lethal_wakes: false, absence_by_sight: false, search_near: false, search_wanted: false, harm1: false, harm2: false, place_cap: 0, place_cap_hard: false, map_hold: false, walk_once: false, approach_own: false, own_cell: false, sleep_pace: None, rest_here: false, sleep_debt: false, stand_choice: false, forage: None, night_fade: None, empty_fade: None, harm_walk: false, food_by_edible: false, sight_empty: false, seen_water: false, seen_food: false, starving_no_fade: false, place_felt: false } } }
+    where_k: 0, relief_objs: [u32::MAX; 5], needs_in_choice: false, courage_spread: true, novelty_keep: true, dormancy: true, protect_social: true, think_v2: think_v2_default(), integrate_window: true, sight_options: false, desperate: false, desperate_rest: false, empty_memory: false, judge_by_sight: false, dark_no_evidence: false, exhausted_sleeps: false, lethal_wakes: false, absence_by_sight: false, search_near: false, search_wanted: false, harm1: false, harm2: false, place_cap: 0, place_cap_hard: false, map_hold: false, walk_once: false, approach_own: false, own_cell: false, sleep_pace: None, rest_here: false, sleep_debt: false, stand_choice: false, forage: None, night_fade: None, empty_fade: None, harm_walk: false, food_by_edible: false, sight_empty: false, seen_water: false, seen_food: false, starving_no_fade: false, place_felt: false, want_here: [u32::MAX; 5] } } }
 impl Config {
     /// Round 1's rules (stage 5's village settings off, choice-time gating, stage 3's courage, the
     /// fixed sleep share, no dormancy, feelings consolidated): an ablation for comparisons.
@@ -2906,7 +2915,9 @@ impl<S: Store> Mind<S> {
             self.learn_expectations(s0, learn_from);
             // Stage 5: which foods are in sight at the place the body is at (for `food_contingent`).
             let food_here: Vec<u32> = if self.cfg.food_contingent { percepts.iter().filter(|p| p.place == here && here.is_some() && self.kinds[p.kind as usize].edible).flat_map(|p| [p.node, self.concept(p.kind)]).collect() } else { vec![] };
-            self.hebbian(st, &ws, here.map(|pi| self.place_nodes[pi]), s.tick, &food_here, dt);
+            // (`Config::want_here`: what is in sight at the place the body is at.)
+            let things_here: Vec<u32> = if self.cfg.want_here != [u32::MAX; 5] { percepts.iter().filter(|p| p.place == here && here.is_some()).flat_map(|p| [p.node, self.concept(p.kind)]).collect() } else { vec![] };
+            self.hebbian(st, &ws, here.map(|pi| self.place_nodes[pi]), s.tick, &food_here, &things_here, dt);
             for &(pi, k, e) in &absent_now {
                 let (pn, n, c) = (self.place_nodes[pi], self.missing_node(pi, k), self.concept(k));
                 for (a, b) in [(pn, n), (n, pn), (pn, c), (c, pn)] {
@@ -3836,7 +3847,7 @@ impl<S: Store> Mind<S> {
 
     /// Fast weights: links between co-active workspace nodes strengthen, scaled by arousal. Links
     /// touching a place learn only while the body is at that place.
-    fn hebbian(&mut self, st: &Activation, ws: &[u32], here: Option<u32>, tick: u32, food_here: &[u32], dt: u32) {
+    fn hebbian(&mut self, st: &Activation, ws: &[u32], here: Option<u32>, tick: u32, food_here: &[u32], things_here: &[u32], dt: u32) {
         let a = (self.mods.arousal as i64 + BASE_ENCODE) * dt as i64;
         let mut ls: Vec<Link> = vec![];
         for &u in ws {
@@ -3856,6 +3867,9 @@ impl<S: Store> Mind<S> {
                 if (place(u) && Some(u) != here) || (place(v) && Some(v) != here) { continue; }
                 // (`Config::relief_objs`: a place's links with what a need wants are relief's to learn.)
                 if (place(u) && self.cfg.relief_objs.contains(&v)) || (place(v) && self.cfg.relief_objs.contains(&u)) { continue; }
+                // (`Config::want_here`: a place learns what a need wants only where a thing answering
+                // it is in sight.)
+                if (place(u) && self.cfg.want_here.contains(&v) && !things_here.contains(&v)) || (place(v) && self.cfg.want_here.contains(&u) && !things_here.contains(&u)) { continue; }
                 // Stage 5 (`food_contingent`): a place learns a link to a food only while that food
                 // is in sight there. Thinking of food while sitting by the stream doesn't make the
                 // stream a place to eat (found in the village: hungry people stayed by the water).
