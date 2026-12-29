@@ -141,6 +141,10 @@ fn a_campfire_never_darkens_the_ground_round_it_at_dusk_or_sunset() {
         let r = rings(&cold, &lit);
         eprintln!("sun {elev}°: lit over cold, 0.5 to 3 m by half metres: {r:.3?}");
         if r.iter().any(|&v| v < 1.0) { bad.push(format!("sun {elev}°: {r:.3?}")) }
+        // Until that holds, no worse than on 29 Dec 2026 at -3° (0.969 and
+        // 0.895 in the two nearest rings), so a pool that takes the sky's
+        // light again shows here.
+        if elev < 0.0 { assert!(r[0] >= 0.96 && r[1] >= 0.88, "sun {elev}°: the ground by the fire no darker than on 29 Dec: {r:.3?}"); }
     }
     assert!(bad.is_empty(), "the ground round the fire is drawn darker than before the fire: {}", bad.join("; "));
 }

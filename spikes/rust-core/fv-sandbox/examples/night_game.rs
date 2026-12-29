@@ -8,7 +8,7 @@
 //!
 //! Cases: `moon`, `moon-fire`, `stars`, `stars-fire`, `dusk3` (the sun 3°
 //! down, clear), `sun0` and `sun10` (the sun at the horizon and 10° up),
-//! `halfmoon`, or `sun<degrees>` for any sun height (clear), each with `-fire` (`STEP` ticks a frame after the first 200), `-out` (lit, then burnt down for `OUTTICKS` ticks) or
+//! `halfmoon`, or `sun<degrees>` for any sun height (clear), each with `-fire` (`STEP` ticks a frame after the first 200; `PAN` cells sideways and back from then), `-out` (lit, then burnt down for `OUTTICKS` ticks) or
 //! not, or `-hot` (the fire's place bare soil, heated as the fire is: a
 //! fine box with no fire, smoke or flame). `FIXEXP=<W/m²>` draws at that
 //! exposure with the eye's adapting off. A person stands by the fire's place (a stand-in
@@ -132,6 +132,12 @@ fn main() {
                 if let Some(sk) = l.sky { r.set_sky(&sk) }
             } else { r.set_sky(&s.sim().sky); r.set_living(fv_draw::Living { figures: vec![person.clone()], ..Default::default() }) }
             r.set_world_box(Some([world[0] as i32, world[1] as i32]));
+            // (`PAN`: from frame 200 the camera slides that many cells
+            // sideways and back, evenly, over the rest of the frames.)
+            let cam = match std::env::var("PAN").ok().and_then(|v| v.parse::<f32>().ok()) {
+                Some(p) if k >= 200 && frames > 200 => { let t = (k - 200) as f32 / (frames - 200) as f32; let o = (p * (1.0 - (2.0 * t - 1.0).abs())).round() as i32; fv_render::Camera { centre: [cam.centre[0] + o, cam.centre[1] - o, cam.centre[2]], ..cam } }
+                _ => cam,
+            };
             px = r.render(&v, &cam);
             let st = &r.stats;
             log += &format!("{k},{:.6e},{:.4},{:.4},{:.4}\n", st.exposure, st.fire_pool, st.dim_curve, st.fire_eye);

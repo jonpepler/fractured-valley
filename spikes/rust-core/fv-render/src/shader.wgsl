@@ -56,6 +56,8 @@ struct VOut {
     @location(4) @interpolate(flat) glow: vec4<f32>,
     @location(5) @interpolate(flat) mirror: vec4<f32>,
     @location(6) @interpolate(flat) living: vec4<u32>,
+    // The night sky's share of its light (lib.rs `with_sky_share`).
+    @location(7) @interpolate(flat) sky_share: f32,
 };
 
 // Flag bits (keep in step with lib.rs).
@@ -74,6 +76,7 @@ const SHRINK: i32 = 1073741824;   // 1 << 30: partly gone, drawn smaller (see `S
 const SOFT_X: i32 = 134217728;    // 1 << 27: the +x face is a gentle step's riser (not on water)
 const SOFT_Y: i32 = 268435456;    // 1 << 28: … the +y face
 const GROWN_THIN: i32 = 536870912; // 1 << 29: thin as it grows (twigs), not going (see lib.rs)
+const SKY_SHARE_STEPS: f32 = 63.0; // lib.rs `SKY_SHARE_STEPS`
 const FIRE_NEAR_SHIFT: u32 = 12u; // bits 12–15: how far within a fire's reach, 0 … 15 (its light keeps its warmth by night)
 
 // Which face each pixel of the 4×4 sprite belongs to: -1 none, 0 top, 1 left, 2 right.
@@ -687,9 +690,15 @@ fn vs_sprite(@builtin(vertex_index) vi: u32, inst: Inst) -> VOut {
     out.anchor = anchor;
     out.albedo = inst.albedo;
     out.light = inst.light;
+    // (Far land lit by shares: all the sky's.)
+    out.sky_share = 1.0;
     if inst.light.w < 0.0 {
         let k = u32(round(-inst.light.w)) - 1u;
         out.light = vec4<f32>(far_lit(inst.light.xyz, k & 63u, (k & 128u) != 0u), f32((k >> 6u) & 1u));
+    } else {
+        let steps = floor(inst.light.w * 0.5);
+        out.light.w = inst.light.w - 2.0 * steps;
+        out.sky_share = steps / SKY_SHARE_STEPS;
     }
     out.glow = inst.glow;
     out.mirror = inst.mirror;
@@ -1274,6 +1283,7 @@ fn surface_key(v: VOut) -> f32 {
 fn fs_block(v: VOut) -> SpriteOut {
     var out: SpriteOut;
     fire_near = f32((v.cell.w >> FIRE_NEAR_SHIFT) & 15) / 15.0;
+    sky_share = v.sky_share;
     out.colour = block_colour(v);
     let key = surface_key(v);
     out.colour = vec4<f32>(hazed(out.colour.rgb, key, f32(v.cell.z + size_of(v.cell.w))), out.colour.a);
@@ -1286,6 +1296,7 @@ fn fs_block(v: VOut) -> SpriteOut {
 fn fs_tuft(v: VOut) -> SpriteOut {
     var out: SpriteOut;
     fire_near = f32((v.cell.w >> FIRE_NEAR_SHIFT) & 15) / 15.0;
+    sky_share = v.sky_share;
     out.colour = tuft_colour(v);
     let c = vec3<f32>(v.cell.xyz) + vec3<f32>(0.5 * f32(size_of(v.cell.w)));
     out.colour = vec4<f32>(hazed(out.colour.rgb, c.x + c.y + c.z, c.z), out.colour.a);
@@ -1334,6 +1345,9 @@ fn vs_twig(@builtin(vertex_index) vi: u32, inst: Inst) -> VOut {
     out.anchor = anchor;
     out.albedo = inst.albedo;
     out.light = inst.light;
+    let steps = floor(max(inst.light.w, 0.0) * 0.5);
+    out.light.w = max(inst.light.w, 0.0) - 2.0 * steps;
+    out.sky_share = steps / SKY_SHARE_STEPS;
     out.glow = inst.glow;
     out.mirror = inst.mirror;
     out.living = inst.living;
@@ -1385,6 +1399,7 @@ fn twig_colour(v: VOut) -> vec4<f32> {
 @fragment
 fn fs_twig(v: VOut) -> @location(0) vec4<f32> {
     fire_near = f32((v.cell.w >> FIRE_NEAR_SHIFT) & 15) / 15.0;
+    sky_share = v.sky_share;
     let col = twig_colour(v);
     let c = vec3<f32>(v.cell.xyz) + vec3<f32>(0.5);
     return vec4<f32>(hazed(col.rgb, c.x + c.y + c.z, c.z), col.a);

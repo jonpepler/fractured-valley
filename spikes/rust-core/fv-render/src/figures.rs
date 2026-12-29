@@ -1184,7 +1184,7 @@ pub(crate) const PX_PER_CELL: f32 = 2.83;
 /// bird in flight). Figures smaller than `min_px` native pixels are drawn
 /// scaled up about their `at` to that size. Returns the bones and how many
 /// shadows lead them.
-pub(crate) fn bones(view: &View, figures: &[crate::held::Drawn], grade: &super::Grade, surface: &[(usize, [f32; 3])], mean_light: [f32; 3], fill: [f32; 3], fires: &[([f32; 3], [f32; 3])], dusk: f32, cover: &[&Cover], min_px: f32, look: FigureLook, radii_by_id: &std::collections::HashMap<u64, Vec<(f32, f32)>>, under: &dyn Fn([f32; 3]) -> Option<[f32; 3]>) -> (Vec<Bone>, usize) {
+pub(crate) fn bones(view: &View, figures: &[crate::held::Drawn], grade: &super::Grade, surface: &[(usize, [f32; 3])], surface_sky: &[(usize, [f32; 3])], mean_light: [f32; 3], fill: [f32; 3], fires: &[([f32; 3], [f32; 3])], dusk: f32, cover: &[&Cover], min_px: f32, look: FigureLook, radii_by_id: &std::collections::HashMap<u64, Vec<(f32, f32)>>, under: &dyn Fn([f32; 3]) -> Option<[f32; 3]>) -> (Vec<Bone>, usize) {
     let look_flags = look.flags();
     // In the art-pixel looks a body under 4 art pixels across is a speck (a
     // great tit is about 5 px at true size): such figures are drawn scaled
@@ -1218,6 +1218,14 @@ pub(crate) fn bones(view: &View, figures: &[crate::held::Drawn], grade: &super::
         // open sky gets it, none under a roof) and the low sky's glow.
         let open = if fill != [0.0; 3] || dusk > 0.0 { sky_open(view, cover, joints, f.at) } else { 0.0 };
         let light: [f32; 3] = std::array::from_fn(|k| near[k].max(fill[k] * open));
+        // How much of that is the night sky's: the ground round it's share
+        // (the night fill's, where that is more), for an eye adapted to the
+        // night by a fire (light.wgsl `sky_share`).
+        let sky_share = if surface_sky.is_empty() || fires.is_empty() { 1.0 } else {
+            let sky = light_near_or(view, surface_sky, f, joints, mean_light, under).iter().sum::<f32>().max(fill.iter().sum::<f32>() * open);
+            let all: f32 = light.iter().sum();
+            if all > 0.0 { (sky / all).clamp(0.0, 1.0) } else { 1.0 }
+        };
         let (fire, light) = fire_toward(view, &fires, joints, light);
         // The low sky's glow on this figure (light.w), in the no-outline looks.
         let glow = if look_flags & LOOK_NOLINE != 0 && dusk > 0.0 { dusk * open } else { 0.0 };
@@ -1296,7 +1304,7 @@ pub(crate) fn bones(view: &View, figures: &[crate::held::Drawn], grade: &super::
                 light: [light[0], light[1], light[2], glow],
                 facing,
                 patch,
-                patch_dir: [dir[0], dir[1], dir[2], 0.0],
+                patch_dir: [dir[0], dir[1], dir[2], sky_share],
                 fire,
             });
         };

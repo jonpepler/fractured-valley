@@ -127,6 +127,12 @@ var<private> night_seen: f32 = 0.0;
 // `FIRE_NEAR_SHIFT`; set by the caller before `shown`): only there does
 // the sim's warm light keep its colour by night.
 var<private> fire_near: f32 = 0.0;
+// How much of the light on what is being drawn is the night sky's (0 … 1;
+// set by the caller before `shown`, from lib.rs `with_sky_share`): by a
+// fire, an eye adapted to the night sees that much of it as it would with
+// no fire (`look.adapt.z` times brighter), as it does looking away from
+// the fire, and never darker than the fire's exposure shows it.
+var<private> sky_share: f32 = 0.0;
 
 // A colour of luminance 1 along the warm (t > 0) – cool (t < 0) axis.
 fn warmth(t: f32) -> vec3<f32> {
@@ -137,6 +143,25 @@ fn warmth(t: f32) -> vec3<f32> {
 // Light as it shows: divided by the exposure, through the tone curve,
 // snapped to steps of 1/LIGHT_STEPS of a stop, coloured by the light pass.
 fn shown(light: vec3<f32>) -> vec3<f32> {
+    // By a fire, the night sky's share of the light (`sky_share`) as an
+    // eye adapted to the night alone sees it, at its own exposure
+    // (`look.adapt.z` times brighter) and with no fire's curve or lift, as
+    // it does looking away from the fire: where that shows brighter than
+    // the fire's eye shows the whole, it is what shows. Never darker, and
+    // brighter the more of the light is the sky's.
+    let fire_eye = shown_by(light, 1.0, 0.0);
+    let boost = sky_share * g.look.adapt.z;
+    if boost <= 1.0 { return fire_eye; }
+    let fire_night = night_seen;
+    let night_eye = shown_by(light, boost, 1.0);
+    if dot(night_eye, LUMA) > dot(fire_eye, LUMA) { return night_eye; }
+    night_seen = fire_night;
+    return fire_eye;
+}
+
+// `shown`, the light seen `boost` times brighter, and by the night's own
+// eye as much as `as_night` says.
+fn shown_by(light: vec3<f32>, boost: f32, as_night: f32) -> vec3<f32> {
     let l3 = max(light, vec3<f32>(0.0));
     let sum = l3.r + l3.g + l3.b;
     if sum <= 0.0 { return vec3<f32>(0.0); }
@@ -146,8 +171,10 @@ fn shown(light: vec3<f32>) -> vec3<f32> {
     // An eye adapted to the night (when asked for) sees light below the
     // exposure through a flatter curve, so the moonlit surroundings of a
     // fire read; at and above the exposure nothing changes.
-    let x = l3 * g.inv_exposure;
-    let s = pow(x, select(vec3<f32>(g.light_curve), vec3<f32>(g.look.adapt.x), x < vec3<f32>(1.0)));
+    let seen_at = g.inv_exposure * boost;
+    let near = fire_near * (1.0 - as_night);
+    let x = l3 * seen_at;
+    let s = pow(x, select(vec3<f32>(g.light_curve), vec3<f32>(mix(g.look.adapt.x, g.light_curve, as_night)), x < vec3<f32>(1.0)));
     let l = dot(s, LUMA);
     if l <= 0.0 { return s; }
     // Pixel art shades in steps, not smooth ramps.
@@ -160,7 +187,7 @@ fn shown(light: vec3<f32>) -> vec3<f32> {
     // only in light beyond the sky's (firelight, the sun): in a face lit
     // by the sky alone, it is the noise of a few packets too.
     let dev = max((l3.r - l3.b) / sum - mix(T_SKY, T_SUN, k), -0.1);
-    let dev_seen = min(dev, mix(dev, DEV_FIRE, lk.adapt.y * fire_near));
+    let dev_seen = min(dev, mix(dev, DEV_FIRE, lk.adapt.y * near));
     var c = mix(lk.amb.rgb, lk.key.rgb, k) * warmth(lk.key.w * k * dev_seen);
     c = c / dot(c, LUMA);
     // Night: dim light turns cool, and `hazed` takes most of the colour
@@ -176,12 +203,12 @@ fn shown(light: vec3<f32>) -> vec3<f32> {
     // light (Purkinje): full near the exposure, paling as it dims, and
     // night's blue-grey by a thousandth of it. Only its colour: it is
     // lifted as any dim light.
-    let seen_bright = smoothstep(-3.0, -0.5, log2(sum * g.inv_exposure) * 0.30103);
-    let fire_lit = lk.adapt.y * fire_near * clamp(dev / T_FIRE, 0.0, 1.0);
+    let seen_bright = smoothstep(-3.0, -0.5, log2(sum * seen_at) * 0.30103);
+    let fire_lit = lk.adapt.y * near * clamp(dev / T_FIRE, 0.0, 1.0);
     c = mix(c, vec3<f32>(1.0), fire_lit * (1.0 - seen_bright) * 0.6);
     let mc = m * (1.0 - fire_lit * seen_bright);
     night_seen = mc;
-    let lift = lk.nightp.y;
+    let lift = lk.nightp.y * (1.0 - as_night);
     let fire = 0.5 * lift;
     c = mix(c, mix(lk.night.rgb, vec3<f32>(1.0), fire), mc * mix(0.5, 1.0, fire));
     c = c / dot(c, LUMA);
@@ -192,8 +219,8 @@ fn shown(light: vec3<f32>) -> vec3<f32> {
     // so firelight a metre or two out keeps its falloff instead of all
     // showing at full. Only within a fire's reach: moonlit ground far
     // from any fire is lifted as before.
-    if lk.adapt.y > 0.0 && gain > 1.0 && fire_near > 0.0 {
-        return c * mix(snapped * gain, snapped * gain / (1.0 + snapped * (gain - 1.0)), fire_near);
+    if lk.adapt.y > 0.0 && gain > 1.0 && near > 0.0 {
+        return c * mix(snapped * gain, snapped * gain / (1.0 + snapped * (gain - 1.0)), near);
     }
     return snapped * c * gain;
 }

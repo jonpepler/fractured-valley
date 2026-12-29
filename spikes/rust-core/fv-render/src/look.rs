@@ -37,6 +37,9 @@ impl Look {
     pub(crate) fn sky_top(&self) -> [f32; 3] { [self.sky_top[0], self.sky_top[1], self.sky_top[2]] }
     /// The tone curve below the exposure.
     pub(crate) fn dim_curve(&self) -> f32 { self.adapt[0] }
+    /// By a fire: how much brighter the night's own light shows to an eye
+    /// adapted to the night alone (lib.rs `current_night`; 1 without one).
+    pub(crate) fn set_night_ratio(&mut self, r: f32) { self.adapt[2] = r }
     /// The low sky's colour (before the tone curve).
     pub(crate) fn low_sky(&self) -> [f32; 3] { [self.sky_low[0], self.sky_low[1], self.sky_low[2]] }
 }

@@ -246,6 +246,8 @@ fn fs_bone(v: VOut) -> FOut {
     // fire's share of the light, the side away less (figures.rs `fire_toward`;
     // a fire it can't see, behind a wall or a roof, gives it none).
     fire_near = select(0.0, 1.0, v.fire.w > 0.0);
+    // (The night sky's share of its light: figures.rs `bones`.)
+    sky_share = v.mark_dir.w;
     let facing_fire = clamp((dot(n, v.fire.xyz) + FIRE_WRAP) / (1.0 + FIRE_WRAP), 0.0, 1.0);
     let fl = v.light.rgb * (1.0 - v.fire.w + v.fire.w * (FIRE_BACK + (FIRE_FRONT - FIRE_BACK) * facing_fire));
     var col = albedo * shown(fl) * shade;

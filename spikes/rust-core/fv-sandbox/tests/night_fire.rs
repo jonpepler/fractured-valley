@@ -185,6 +185,11 @@ fn a_campfire_at_night_lights_its_pool_and_leaves_the_land_round_it_dark() {
             let warmth = |px: &[u8], i: usize| px[i * 4] as i32 - px[i * 4 + 2] as i32;
             let land: Vec<usize> = (0..seen.lit.len() / 4).filter(|&i| !warm.contains(&i) && !(warmth(&seen.lit, i) > warmth(&seen.cold, i) + 2 && lum(&seen.lit[i * 4..i * 4 + 4]) >= 2.0) && lum(&seen.lit[i * 4..i * 4 + 4]) < 200.0 && (2.0..200.0).contains(&lum(&seen.cold[i * 4..i * 4 + 4]))).collect();
             let mean = |px: &[u8]| land.iter().map(|&i| lum(&px[i * 4..i * 4 + 4])).sum::<f64>() / land.len().max(1) as f64;
+            // (What the warmth rule leaves out, told apart: land beyond the
+            // pool the fire warmed, and how much brighter it draws.)
+            let warmed: Vec<usize> = (0..seen.lit.len() / 4).filter(|&i| !warm.contains(&i) && warmth(&seen.lit, i) > warmth(&seen.cold, i) + 2 && lum(&seen.lit[i * 4..i * 4 + 4]) >= 2.0 && lum(&seen.lit[i * 4..i * 4 + 4]) < 200.0 && (2.0..200.0).contains(&lum(&seen.cold[i * 4..i * 4 + 4]))).collect();
+            let leak = warmed.iter().map(|&i| lum(&seen.lit[i * 4..i * 4 + 4]) - lum(&seen.cold[i * 4..i * 4 + 4])).sum::<f64>() / warmed.len().max(1) as f64;
+            eprintln!("{what}, scale {scale}: warmed beyond the pool {} px, drawn {leak:+.1} on average", warmed.len());
             let (cold, lit) = (mean(&seen.cold), mean(&seen.lit));
             let rings = falloff(&seen.lit, 3.0 * scale as f64);
             eprintln!("{what}, scale {scale}: land {cold:.1} cold, {lit:.1} with the fire ({} px); pool {} px, rings {:?}", land.len(), warm.len(), rings.iter().map(|v| v.round()).collect::<Vec<_>>());

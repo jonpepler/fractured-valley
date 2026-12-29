@@ -520,9 +520,9 @@ struct Frame {
     /// telling day from night.
     top_light: Vec<f32>,
     /// With night adaptation: the light drawn on every visible surface that
-    /// doesn't glow and gets any light at all, however little (the sim's
-    /// moonlit or twilit ground often gets less than counts as lit), and
-    /// where it is.
+    /// doesn't glow, isn't lit by a fire more than by the sky, and gets any
+    /// light at all, however little (the sim's moonlit or twilit ground
+    /// often gets less than counts as lit), and where it is.
     seen_light: Vec<(f32, [i32; 3])>,
     /// By night, the light on visible tops well within a fire's reach
     /// (its pool), for an eye that adapts to the fire whatever else is in
@@ -544,6 +544,8 @@ struct Frame {
     /// for lighting figures: a single cell's own light is a few random
     /// packets, often none at all under moonlight.
     surface_light: Vec<(usize, [f32; 3])>,
+    /// The night sky's share of each one's light (as `surface_light`).
+    surface_sky: Vec<(usize, [f32; 3])>,
     /// The lowest open top of solid ground seen (world z of the face,
     /// cells), where a low mist lies; None if no such face was drawn.
     floor_z: Option<i32>,
@@ -631,6 +633,9 @@ pub struct Renderer {
     /// exposure), while one is: what its adjustments to the fire never
     /// show the land beyond the fire brighter than (`look::adapted_curve`).
     current_plain: Option<f32>,
+    /// The exposure an eye adapted to the night alone would have by a fire
+    /// (eased as the exposure is), None without one.
+    current_night: Option<f32>,
     /// How far the eye keys on a fire's pool this frame (`Stats::fire_pool`).
     fire_pool: f32,
     /// What `fire_pool` eases toward this frame.
@@ -873,7 +878,7 @@ impl Renderer {
         Renderer {
             device, queue, width, height, out_format, globals, sprite_group, composite_layout,
             block_pipe, tuft_pipe, twig_pipe, smoke_pipe, flame_pipe, composite_pipe, bloom_across_pipe, bloom_down_pipe,
-            native: None, instances: None, block_cache: None, block_groups: None, world_box: None, target: None, current_exposure: None, current_day: 1.0, current_middle: None, current_plain: None, fire_pool: 0.0, fire_pool_now: 0.0, adapt_w: 0.0, eye_dim: 1.0, held_cover: None, last_tick: 0,
+            native: None, instances: None, block_cache: None, block_groups: None, world_box: None, target: None, current_exposure: None, current_day: 1.0, current_middle: None, current_plain: None, current_night: None, fire_pool: 0.0, fire_pool_now: 0.0, adapt_w: 0.0, eye_dim: 1.0, held_cover: None, last_tick: 0,
             exposure: Exposure::default(), grade: Grade::default(), light_curve: 0.6, sky_light_w_m2: None, stats: Stats::default(), living: fv_draw::Living::default(), time_offset_s: 0.0, figures, min_figure_px: 3.0, figure_look: FigureLook::default(), figure_radii: Default::default(), hold_poses: false, frame_key: None, frame_cache: None, uploaded: None,
             sky: Sky::afternoon(), far_blend: [0.0; 2], sky_pipe,
         }
@@ -1222,9 +1227,10 @@ impl Renderer {
             columns.iter().filter(|c| { let z = z_of[*c]; let (sx, sy) = (2 * (c[0] - c[1]) + o[0], c[0] + c[1] - 2 * z + o[1]); sx > -4 && sy > -4 && sx < n[0] && sy < n[1] }).count()
         };
         let pool_share = columns_seen as f32 * 4.0 * (scale * scale) as f32 / (self.width * self.height).max(1) as f32;
-        let (exposure, day, middle, plain) = self.choose_exposure(&frame, view.tick, groups || view.blocks_version != 0, &pool_seen, pool_share, &seen);
+        let (exposure, day, middle, plain, night_ratio) = self.choose_exposure(&frame, view.tick, groups || view.blocks_version != 0, &pool_seen, pool_share, &seen);
         if let Some(c) = look::cloudiness(&self.sky, look::sun_elevation(&self.sky)) { self.held_cover = Some(c) }
-        let look = look::look_held(&self.sky, camera.centre, frame.floor_z, exposure, self.light_curve, middle, plain, self.eye_dim, self.held_cover);
+        let mut look = look::look_held(&self.sky, camera.centre, frame.floor_z, exposure, self.light_curve, middle, plain, self.eye_dim, self.held_cover);
+        look.set_night_ratio(night_ratio);
         let dim_curve = look.dim_curve();
         let kept = chunks.iter().fold((0, 0), |a, c| (a.0 + c.1 as usize, a.1 + c.2 as usize));
         // (Lifted: by a flatter curve, or by adapting below the usual floor.)
@@ -1317,7 +1323,7 @@ impl Renderer {
         let far_now = self.far();
         let grounds = self.block_groups.as_ref().map(|g| &g.ground);
         let under = |p: [f32; 3]| grounds.and_then(|g| figures::Ground::under(g.values(), p, &far_now));
-        let (bones, shadows) = figures::bones(view, &drawn, &self.grade, &frame.surface_light, frame.mean_light, frame.fill, &frame.fires, dusk, &cover, self.min_figure_px, self.figure_look, &self.figure_radii, &under);
+        let (bones, shadows) = figures::bones(view, &drawn, &self.grade, &frame.surface_light, &frame.surface_sky, frame.mean_light, frame.fill, &frame.fires, dusk, &cover, self.min_figure_px, self.figure_look, &self.figure_radii, &under);
         self.stats.figures = self.living.figures.len();
         self.stats.bones = bones.len();
         #[cfg(not(target_arch = "wasm32"))]
@@ -1525,7 +1531,7 @@ impl Renderer {
     /// With night adaptation ([`Exposure::adapt`]), also the light on the
     /// scene's middle surface, eased like the exposure: how it shows is the
     /// light pass's (look.rs).
-    fn choose_exposure(&mut self, frame: &Frame, tick: u64, kept: bool, pool: &[f32], pool_share: f32, seen: &[f32]) -> (f32, f32, Option<(f32, f32)>, Option<f32>) {
+    fn choose_exposure(&mut self, frame: &Frame, tick: u64, kept: bool, pool: &[f32], pool_share: f32, seen: &[f32]) -> (f32, f32, Option<(f32, f32)>, Option<f32>, f32) {
         let e = self.exposure;
         // With kept blocks, their (sorted) light counts too: the same
         // percentiles as over all of it, without walking it each frame.
@@ -1618,7 +1624,23 @@ impl Renderer {
         };
         if e.fixed.is_some() { self.current_plain = None }
         let plain = self.current_plain;
-        (exposure, day, self.current_middle.map(|m| (m, self.adapt_w)), plain)
+        // By a fire, the eye looking away from it sees the night as it
+        // would without the fire: the exposure the night's own surfaces
+        // (what the fire lights no more than the sky) would give, by the
+        // same rule as the exposure; their sky's share of the light is
+        // drawn at that (light.wgsl `sky_share`), never darker than the
+        // fire's exposure draws it.
+        let night_lit: Vec<f32> = if fire { seen.iter().copied().filter(|&l| l > LIT_MIN).collect() } else { Vec::new() };
+        // (With the kept blocks' and far land's light, as the exposure.)
+        // (Held as the eye eases off a fire gone from view.)
+        self.current_night = if e.fixed.is_some() || self.adapt_w == 0.0 { None } else if !fire { self.current_night } else {
+            let key = pick(&night_lit, lit, far.as_ref().map(|f| &f.lit), e.percentile);
+            if key <= 0.0 { None } else {
+            let target = (key * hold * partial_adaptation(key)).max(floor);
+            Some(self.current_night.map_or(exposure.min(target), |last| ease(last, target))) }
+        };
+        let night_ratio = self.current_night.map_or(1.0, |n| (exposure / n).max(1.0) * self.adapt_w + (1.0 - self.adapt_w));
+        (exposure, day, self.current_middle.map(|m| (m, self.adapt_w)), plain, night_ratio)
     }
 
     /// Walk the view and make this frame's sprites.
@@ -1681,6 +1703,16 @@ impl Renderer {
         // roof, counts as before, by its nearness to the fire).
         let mut fire_lit = vec![true; surface_cells.len()];
         if let Some(p) = spread.as_ref() { for (&k, &f) in p.at.iter().zip(&p.fire_lit) { fire_lit[k] = f } }
+        // How much of each surface's light is the night sky's (drawn as an
+        // eye adapted to the night sees it, `SKY_SHARE_STEPS`): what a
+        // fire pools, its own share; under a roof within a fire's reach,
+        // none; beyond any fire's reach, all.
+        let mut sky_share = vec![1.0f32; surface_cells.len()];
+        if let Some(ff) = fires.as_ref() {
+            let r = roofs(view);
+            for (k, &i) in surface_cells.iter().enumerate() { let col = i % (nx * ny); if ff.weight(col) > 0.0 && r[col] > i / (nx * ny) + 1 { sky_share[k] = 0.0 } }
+        }
+        if let Some(p) = spread.as_ref() { for (&k, &q) in p.at.iter().zip(&p.sky) { sky_share[k] = q } }
         let pools = spread.map(|p| { let moved = smooth(view, &p.cells, p.moved, SMOOTH_PASSES, part); (p.at, p.add, moved) });
         let metered = pools.as_ref().map(|(at, _, moved)| {
             let mut l = surface_light.clone();
@@ -1743,6 +1775,9 @@ impl Renderer {
         let mut f = Frame { sky, mean_light, night_fill: fill.iter().sum(), fill, fires: fire_lights, ..Frame::default() };
         f.surface_light = surface_cells.iter().copied().zip(surface_light.iter().copied()).collect();
         f.surface_light.sort_unstable_by_key(|p| p.0);
+        // (And of it, the night sky's share: for figures, `figures::bones`.)
+        f.surface_sky = surface_cells.iter().copied().zip(surface_light.iter().zip(&sky_share).map(|(l, q)| l.map(|v| v * q))).collect();
+        f.surface_sky.sort_unstable_by_key(|p| p.0);
         // A whole box (no blocks, not offset): its far edges are cuts through
         // the ground, drawn as such.
         let at = view.at;
@@ -1801,7 +1836,7 @@ impl Renderer {
         }
         // Light by surface cell, to light a gentle riser as the turf on it.
         let light_at = |j: usize| surface_cells.binary_search(&j).ok().map(|k| surface_light[k]);
-        for (((&(i, open), light), own_glow), fire_lit) in surfaces.iter().zip(&surface_light).zip(&surface_glow).zip(&fire_lit) {
+        for ((((&(i, open), light), own_glow), fire_lit), &sky_q) in surfaces.iter().zip(&surface_light).zip(&surface_glow).zip(&fire_lit).zip(&sky_share) {
             let c = &view.cells[i];
             let (x, y, z) = (i % nx, i / nx % ny, i / (nx * ny));
             let cover = if c.kind == SOLID { covers.get(&[x as i32 + at[0], y as i32 + at[1], z as i32 + at[2]]).copied().unwrap_or_default() } else { CellCovers::default() };
@@ -1834,7 +1869,7 @@ impl Renderer {
             let rise = if water_mm.is_finite() { ((water_mm / fv_core::substance::CELL_MM as f32).round() as usize).min(nz) } else { 0 };
             // Its surface is open to the sky, lit at least as well as the scene
             // on average, however shaded the bed is.
-            if rise >= 1 { water_column(view, &colours, [x, y, z], rise, water_mm, albedo, std::array::from_fn(|k| light[k].max(mean_light[k])), sky, whole, &mut f.blocks) }
+            if rise >= 1 { water_column(view, &colours, [x, y, z], rise, water_mm, albedo, std::array::from_fn(|k| light[k].max(mean_light[k])), sky, whole, sky_q, &mut f.blocks) }
             if water_mm > 0.0 {
                 let (wet, r) = wet_surface(albedo, water_mm);
                 albedo = wet;
@@ -1906,7 +1941,7 @@ impl Renderer {
                 cell: [x as i32 + at[0], y as i32 + at[1], z as i32 + at[2], flags | pattern << 8 | fires.as_ref().map_or(0, |f| (f.weight(y * nx + x) * 15.0).round() as i32) << FIRE_NEAR_SHIFT | if plant.is_none() && matches!(c.substance, fv_core::substance::KINDLING | fv_core::substance::WOOD) { GROWN_THIN } else { 0 }],
                 albedo: [albedo[0], albedo[1], albedo[2], shown_left(c, plant.is_some())],
                 // (w: 1 where open water mirrors the sky, not a bank.)
-                light: [light[0].max(fill[0] * sky_open), light[1].max(fill[1] * sky_open), light[2].max(fill[2] * sky_open), open_sky],
+                light: [light[0].max(fill[0] * sky_open), light[1].max(fill[1] * sky_open), light[2].max(fill[2] * sky_open), with_sky_share(open_sky, if c.glow.iter().sum::<f32>() > SELF_LIT_W { 0.0 } else { sky_q })],
                 glow: [glow[0], glow[1], glow[2], c.glow.iter().sum()],
                 // (w: the water's reflectance when wet; on dry natural
                 // ground, its slope shading, see `relief`.)
@@ -1919,11 +1954,12 @@ impl Renderer {
             if !self_lit && open[2] { f.top_light.push(lsum) }
             // The pool the eye keys on is what the fire lights more than the
             // sky does (`keep_firelight`): moonlit or starlit ground at its
-            // rim, or shaded within it, is the night's. (The middle is of all
-            // that is seen.)
+            // rim, or shaded within it, is the night's. The middle the eye
+            // lifts the dark by is the night's alone: what the fire lights
+            // isn't what it must read in the dark.
             let by_fire = *fire_lit;
             if adapt && !self_lit && open[2] && lsum > LIT_MIN && by_fire && fires.as_ref().is_some_and(|ff| ff.weight(y * nx + x) > 0.5) { f.fire_light.push((lsum, [x as i32 + at[0], y as i32 + at[1], z as i32 + at[2]])) }
-            if adapt && !self_lit && lsum > 0.0 { f.seen_light.push((lsum, [x as i32 + at[0], y as i32 + at[1], z as i32 + at[2]])) }
+            if adapt && !self_lit && lsum > 0.0 && !(by_fire && fires.as_ref().is_some_and(|ff| ff.weight(y * nx + x) > 0.0)) { f.seen_light.push((lsum, [x as i32 + at[0], y as i32 + at[1], z as i32 + at[2]])) }
             if open[2] && c.kind == SOLID { let top = z as i32 + at[2] + 1; f.floor_z = Some(f.floor_z.map_or(top, |b| b.min(top))) }
             let list = if c.kind == POROUS { &mut f.tufts } else { &mut f.blocks };
             list.push(sprite);
@@ -1933,7 +1969,7 @@ impl Renderer {
             let wood = colours[fv_core::substance::WOOD as usize];
             let wood = match view.tint { Some(t) => [wood[0] * t[0], wood[1] * t[1], wood[2] * t[2]], None => wood };
             let fire_at = |j: usize| fires.as_ref().map_or(0, |f| (f.weight(j % (nx * ny)) * 15.0).round() as i32);
-            f.twigs = twig_sprites(view, &self.living.twigs, wood, mean_light, &|j| light_at(j), &fire_at);
+            f.twigs = twig_sprites(view, &self.living.twigs, wood, mean_light, &|j| light_at(j), &fire_at, &|j| surface_cells.binary_search(&j).ok().map(|k| sky_share[k]));
         }
         // Falling pieces: each cell drawn at the nearest whole cell (a piece
         // turned partway shows as quarter-turn pixel art), lit like the
@@ -1987,7 +2023,7 @@ impl Renderer {
 /// wood against a pixel: thinner than one, as a fainter unbroken line.
 /// Nothing for a cell drawn as solid (a trunk's wood shows as itself), for
 /// wood off a thin stick's middle line, or outside the dense cells.
-fn twig_sprites(view: &View, twigs: &[fv_draw::Twig], wood: [f32; 3], mean_light: [f32; 3], light_at: &dyn Fn(usize) -> Option<[f32; 3]>, fire_at: &dyn Fn(usize) -> i32) -> Vec<Sprite> {
+fn twig_sprites(view: &View, twigs: &[fv_draw::Twig], wood: [f32; 3], mean_light: [f32; 3], light_at: &dyn Fn(usize) -> Option<[f32; 3]>, fire_at: &dyn Fn(usize) -> i32, share_at: &dyn Fn(usize) -> Option<f32>) -> Vec<Sprite> {
     use fv_draw::Twig;
     let (nx, ny, nz) = (view.nx as i32, view.ny as i32, view.nz as i32);
     let at = view.at;
@@ -2024,7 +2060,9 @@ fn twig_sprites(view: &View, twigs: &[fv_draw::Twig], wood: [f32; 3], mean_light
         out.push(Sprite {
             cell: [c[0], c[1], c[2], pattern << 8 | fire_at(j) << FIRE_NEAR_SHIFT],
             albedo: [wood[0], wood[1], wood[2], wide],
-            light: [l[0], l[1], l[2], 0.0],
+            // (The night sky's share as the surface's in its cell, else
+            // all of it beyond any fire's reach.)
+            light: [l[0], l[1], l[2], with_sky_share(0.0, share_at(j).unwrap_or(if fire_at(j) == 0 { 1.0 } else { 0.0 }))],
             glow: [0.0; 4],
             mirror: [0.0; 4],
             living: [packed, own_mid as u32, 0, 0],
@@ -2334,7 +2372,7 @@ fn block_sprites(blocks: &[Block], far: Option<&[fv_draw::far_light::Shares]>, c
         let sprite = Sprite {
             cell: [b.at[0], b.at[1], b.at[2], flags | pattern << 8 | (b.size.max(1) as i32) << 16],
             albedo: [albedo[0], albedo[1], albedo[2], shown_left(c, plant.is_some())],
-            light: match far { Some(s) => far_sprite_light(&s[i], open_sky > 0.0), None => [c.light[0], c.light[1], c.light[2], open_sky] },
+            light: match far { Some(s) => far_sprite_light(&s[i], open_sky > 0.0), None => [c.light[0], c.light[1], c.light[2], with_sky_share(open_sky, if c.glow.iter().sum::<f32>() > SELF_LIT_W { 0.0 } else { 1.0 })] },
             glow: [glow[0], glow[1], glow[2], c.glow.iter().sum()],
             mirror: [mirror[0], mirror[1], mirror[2], reflect],
             // A tuft block is as full as its plants on average (a solid's
@@ -2672,6 +2710,14 @@ fn despeckle(view: &View, cells: &[usize], values: Vec<[f32; 3]>, floor: f32, by
     }).unzip()
 }
 
+/// A sprite's `light.w`: how much of the sky its face sees (0 … 1), with
+/// the share of its light that is the night sky's (0 … 1, in
+/// `SKY_SHARE_STEPS`) packed above it: w = open + 2 × steps (light.wgsl
+/// `sky_share`). Beside a fire, an eye adapted to the night sees that
+/// share as it would without the fire, as it does looking away from it.
+fn with_sky_share(open: f32, share: f32) -> f32 { open.clamp(0.0, 1.0) + 2.0 * (share.clamp(0.0, 1.0) * SKY_SHARE_STEPS).round() }
+const SKY_SHARE_STEPS: f32 = 63.0;
+
 /// Where a fire's light reaches: for each column (x fastest), the nearest
 /// column holding a glowing cell (a burning log, a flame) and how far it is
 /// (cells), and each such column's light's height (the middle of its
@@ -2853,7 +2899,7 @@ fn keep_firelight(view: &View, cells: &[usize], mut values: Vec<[f32; 3]>, sim_l
     };
     let mut given = vec![0.0f32; pools];
     for &(_, _, class, r, lit, _, _, _) in &near { given[class] += lit * at_r(class, r).iter().sum::<f32>() }
-    let mut out = Pooled { at: Vec::with_capacity(near.len()), cells: Vec::with_capacity(near.len()), add: Vec::with_capacity(near.len()), moved: Vec::with_capacity(near.len()), fire_lit: Vec::with_capacity(near.len()) };
+    let mut out = Pooled { at: Vec::with_capacity(near.len()), cells: Vec::with_capacity(near.len()), add: Vec::with_capacity(near.len()), moved: Vec::with_capacity(near.len()), fire_lit: Vec::with_capacity(near.len()), sky: Vec::with_capacity(near.len()) };
     for (k, i, class, r, lit, moved, base, dim) in near {
         let total: f32 = energy[class..class + rings].iter().map(|e| e.iter().sum::<f32>()).sum();
         out.at.push(k);
@@ -2866,6 +2912,8 @@ fn keep_firelight(view: &View, cells: &[usize], mut values: Vec<[f32; 3]>, sim_l
         // beyond the sky's kept on it (the fire's middle: its own light).
         let fire: f32 = if dim { add.iter().sum() } else { values[k].iter().sum::<f32>() - base };
         out.fire_lit.push(fire > base);
+        // (And the share of its light that is the sky's.)
+        out.sky.push(if base + fire.max(0.0) > 0.0 { base / (base + fire.max(0.0)) } else { 1.0 });
     }
     (values, Some(out))
 }
@@ -2908,7 +2956,7 @@ fn fire_sees(view: &View, fires: &FireField, i: usize) -> f32 {
 /// light is smoothed: it is smooth already, and so doesn't bleed past a
 /// roof's edge), what was moved off it, and whether the fire lights it more
 /// than the sky does.
-struct Pooled { at: Vec<usize>, cells: Vec<usize>, add: Vec<[f32; 3]>, moved: Vec<[f32; 3]>, fire_lit: Vec<bool> }
+struct Pooled { at: Vec<usize>, cells: Vec<usize>, add: Vec<[f32; 3]>, moved: Vec<[f32; 3]>, fire_lit: Vec<bool>, sky: Vec<f32> }
 
 /// Smooth light in two parts: its brightness over a small neighbourhood (so
 /// shadow edges stay sharp), its colour over a wider one. Dim corners get only
@@ -3025,7 +3073,7 @@ fn mirrored(view: &View, colours: &[[f32; 3]], at: [usize; 3], sky: [f32; 3]) ->
 /// water's sides where nothing stands in front of them (the box's cut
 /// edge). View only.
 #[allow(clippy::too_many_arguments)]
-fn water_column(view: &View, colours: &[[f32; 3]], bed: [usize; 3], rise: usize, water_mm: f32, bed_albedo: [f32; 3], light: [f32; 3], sky: [f32; 3], whole: bool, out: &mut Vec<Sprite>) {
+fn water_column(view: &View, colours: &[[f32; 3]], bed: [usize; 3], rise: usize, water_mm: f32, bed_albedo: [f32; 3], light: [f32; 3], sky: [f32; 3], whole: bool, sky_share: f32, out: &mut Vec<Sprite>) {
     let (nx, ny, nz) = (view.nx, view.ny, view.nz);
     let idx = |x: usize, y: usize, z: usize| (z * ny + y) * nx + x;
     let [x, y, zb] = bed;
@@ -3074,7 +3122,7 @@ fn water_column(view: &View, colours: &[[f32; 3]], bed: [usize; 3], rise: usize,
             cell: [x as i32 + at[0], y as i32 + at[1], z as i32 + at[2], flags],
             albedo: [body[0], body[1], body[2], 1.0],
             // (w: 1 where the surface mirrors the sky, not a bank.)
-            light: [light[0], light[1], light[2], open_sky],
+            light: [light[0], light[1], light[2], with_sky_share(open_sky, sky_share)],
             glow: [seen[0], seen[1], seen[2], if surface { shows } else { 0.0 }],
             mirror,
             living: [0; 4],
