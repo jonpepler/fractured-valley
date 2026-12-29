@@ -2372,3 +2372,34 @@ fn a_flame_held_under_water_warms_no_air_that_is_not_there() {
         assert_eq!((sim.energy_gap(), checkpoint::try_import(&checkpoint::export(&sim)).err()), (0, None), "tick {}", sim.world.tick);
     }
 }
+
+/// Bug 120 (WO19, 30 Dec): under a steady fire the level bricks never stop
+/// growing. The mind lab's hearth (5.3 kW steady) in the page's 256 m
+/// valley, as heat alone into 2 × 2 air cells over a stone bed (no wood
+/// burns, no smoke): the air it displaces stays off the background by more
+/// than the levels' tolerance, and each such brick covers its neighbours,
+/// so the count climbs every tick, faster as it goes (2,926 at tick 50,
+/// 3,724 at 250, 12,037 at 600, 87,678 at 1,200). The bound below is a
+/// placeholder until the engine worker gives the real one: provisional.
+/// The scene with its counts by tick: store wip/wo19/bug120/.
+#[test]
+fn a_steady_hearth_s_level_bricks_stop_growing() {
+    let mut s = fv_wasm::sandbox::Sandbox::generated(256, 7).unwrap_or_else(|_| panic!("no valley"));
+    let size = s.size();
+    let (x, y) = (size[0] as i32 / 2 + 30, size[1] as i32 / 2);
+    let z = s.ground(x, y) + 1;
+    // A stone ring 1.4 m across round a 60 cm stone bed.
+    for (x0, y0, x1, y1) in [(x - 7, y - 7, x + 6, y - 6), (x - 7, y + 5, x + 6, y + 6), (x - 7, y - 5, x - 6, y + 4), (x + 5, y - 5, x + 6, y + 4)] { s.put_box(x0, y0, z, x1, y1, z + 2, "solid", 1, true, 0, 15.0).unwrap_or_else(|_| panic!("ring")); }
+    s.put_box(x - 3, y - 3, z, x + 2, y + 2, z, "solid", 1, true, 0, 15.0).unwrap_or_else(|_| panic!("bed"));
+    let level = |s: &fv_wasm::sandbox::Sandbox| s.sim().levels.as_deref().map_or(0, |l| l.box_bricks());
+    let mut at = Vec::new();
+    for t in 1..=250 {
+        // 5.3 kW: 265 J a tick of 50 ms.
+        for d in 0..4 { assert!(s.heat(x + d % 2, y + d / 2, z + 1, 66), "the hearth's heat lands"); }
+        s.step(1);
+        if t == 150 || t == 250 { at.push(level(&s)) }
+    }
+    let (t1, t2) = (at[0], at[1]);
+    // Provisional: the level bricks at tick 250 no more than 2 % above tick 150.
+    assert!(t2 * 100 <= t1 * 102, "bug 120: under a steady 5.3 kW hearth the level bricks grew from {t1} at tick 150 to {t2} at tick 250");
+}
