@@ -603,7 +603,10 @@ pub fn check_past_frost(s: &Sandbox, opts: &Opts, frost: &mut Option<(String, St
                     // Too little matter for any surface to be counted (bug 20).
                     if solid > 0 && c.inner_surface_mm2(subs) == 0 { ", with no surface area" }
                     // What a boiling puddle leaves (bug 35), not a pool.
-                    else if solid == 0 && c.water.0 < 100 { ", a last drop" } else { "" }))) }
+                    else if solid == 0 && c.water.0 < 100 { ", a last drop" }
+                    // Little enough for the warmth of a person's feet to do it (bug 114): 6 J,
+                    // once a second, brings 5 mg from 100 °C to 374.
+                    else if solid == 0 && c.water.0 < 5_000 { ", a thin film" } else { "" }))) }
                 // Colder than anything outdoors ever is: not frost, a fault (bug 70).
                 if t < bounds::T_MIN_MK { return Some(("water_range".into(), format!("liquid water at {:.1} °C (colder than any air on Earth) at {at:?}, substance {} ({}){}, {c:?}", (t - 273_150) as f64 / 1e3, c.substance, subs[c.substance as usize].name,
                     if solid > 0 && c.inner_surface_mm2(subs) == 0 { ", with no surface area" } else { "" }))) }

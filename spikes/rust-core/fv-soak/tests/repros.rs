@@ -2111,3 +2111,12 @@ fn far_bare_soil_is_as_bright_as_near() {
     let (near, far) = (near / n as f64, far / n as f64);
     assert!((0.75..1.33).contains(&(far / near)), "under 20 W/m² of sky bare soil is lit by {far:.2} W/m² far off and by {near:.2} near: {:.2} times", far / near);
 }
+
+/// Bug 114 (host p8 seed 6305167): a twentieth of the warmth a person sheds goes into the
+/// cell under their feet, once a second, however little is in it (`fv_body::GROUND_SHARE`).
+/// Here that is a puddle that has dried to 1.5 mg by a hot block: 6 J make it liquid water
+/// at 1 067 °C. Without the person it stays at 100 °C and dries up.
+#[test]
+fn warm_feet_do_not_overheat_a_film_of_water() {
+    play("scene ground 8 8 8 1\nput hi0 lo1 -1 3x4x3 solid:8 900\nstep 6\nput lo39 lo1 1 1x1x1 water:1000 15\nstep 63\nheat hi1 hi0 1 500 5\nstep 82\nheat lo13 lo0 2 500 5\nstep 4\nbody lo24 lo0\nstep 15\n");
+}
