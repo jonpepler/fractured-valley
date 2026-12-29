@@ -2047,3 +2047,12 @@ fn a_roof_that_caves_in_packs_its_air_into_no_empty_corner() {
 fn a_brick_on_warmed_grass_is_left_to_lie() {
     play("scene valley 12 428761\nheat hi0 hi1 1 500 30\nput hi0 hi1 2 1x1x1 solid:6 99\nstep 60\n");
 }
+
+/// Bug 63 from its other side (host aggrnull seed 7801774): stones laid on a step in a
+/// meadow cut a 2x2x2 block in two, the grass on the step and the grass under the
+/// stones' edge. In a 7 m/s wind the first part is drained, to 18 % of its air after
+/// 40 ticks, and the second filled with it, to 7 times normal and still rising.
+#[test]
+fn a_niche_under_stones_is_not_pumped_full_by_the_wind() {
+    play("scene valley 8 158723\nput lo3 lo9 0 2x3x1 solid:1 15\nwind -4924 -5122\nstep 60\n");
+}
