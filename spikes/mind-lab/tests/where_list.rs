@@ -46,3 +46,19 @@ fn the_where_list_is_set_from_the_mode_and_hashed() {
     assert!(b.folk.iter().zip(&b.w.bodies).all(|(v, w)| v.p.m.cfg.where_k == if w.wanderer { 0 } else { 8 }));
     assert_ne!(a.state_hash(), b.state_hash());
 }
+
+#[test]
+fn a_where_run_is_saved_and_loads_the_same_after_a_slot_changes_hands() {
+    use fv_mind_lab::wild::save::{load, save};
+    use fv_mind_lab::wild::sim::{expand_mode, Sim, Spec, GAME_ARM};
+    let spec = Spec::new(&expand_mode(&format!("{GAME_ARM}+where8")), 1, 4);
+    let mut a = Sim::build(&spec);
+    a.run_days(4, 1);
+    let fresh = Sim::build(&spec);
+    assert!(a.folk.iter().zip(&fresh.folk).any(|(x, y)| x.p.m.cfg.where_k != y.p.m.cfg.where_k), "a slot changed hands");
+    let f = save(&mut a, &[]);
+    let mut b = load(&f).expect("loads").sim;
+    assert_eq!(a.state_hash(), b.state_hash());
+    a.run_days(1, 1); b.run_days(1, 1);
+    assert_eq!(a.state_hash(), b.state_hash(), "a day after loading");
+}

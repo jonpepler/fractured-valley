@@ -28,7 +28,7 @@ use super::fixed::{along, bearing, dist};
 use super::sense::*;
 use super::units::{dist_s, FeltSecs};
 use crate::mind::{Action, Seeing, Sense};
-use crate::people::api::{tod_of, Light, SENSED_LIGHT};
+use crate::people::api::{tod_of, Light, EVENING, SENSED_LIGHT};
 use crate::people::person::Person;
 use crate::people::sound::{LOW, SHOUT, SPEAK, WHISPER};
 use crate::people::world::{self as pw, Bush, Deer, Kind, Thing, Utterance, World as Scene, BOAR_ID, DEER_ID};
@@ -103,6 +103,13 @@ pub struct BridgeCfg { pub sched: Sched, pub chores: bool,
     /// place (`relief_learn`); the links it learns are left alone by co-activation
     /// (`mind::Config::relief_objs`).
     pub relief: bool,
+    /// Lead note snpo (`reliefcl`, 0x0157): the needs `relief` learns from, a mask in `RELIEF_NEEDS`
+    /// order; 0 is all of them. `reliefcl` is cold and loneliness only (`RELIEF_CL`): eating and
+    /// drinking keep their own learner, the needs that had none get relief's.
+    pub relief_only: u8,
+    /// Lead note snpo (`foresee`, 0x0158): evening brings to mind the night a person has learnt to
+    /// expect at the place they're at (`foresee`, `MentalExt22`).
+    pub foresee: bool,
     /// Lead note mqw1 (`hearthname`, 0x0153): each hearth a mind knows has a name (`hearth_kind`),
     /// so relief can credit a fire and a mind can come to think of one.
     pub hearth_name: bool,
@@ -991,6 +998,8 @@ pub struct Villager { pub p: Person, pub scene: Scene, pub mental: Mental,
     pub ext20: MentalExt20,
     /// `relief2`'s stay under way (`MentalExt21`; default, hashing nothing, in other modes).
     pub ext21: MentalExt21,
+    /// `foresee`'s nights (`MentalExt22`; default, hashing nothing, in other modes).
+    pub ext22: MentalExt22,
     /// A wanderer's legs that ended at their camp this tick, a measure only (never saved or
     /// hashed; taken each tick into `walks::Walks`, in every mode).
     pub wl: u32,
@@ -1346,6 +1355,10 @@ impl Hash for MentalExt21 {
 /// `relief2`: the felt needs it watches: thirst, hunger, cold, loneliness, dirt, pain (as the scene
 /// holds them, `needs`) and tiredness (the mind's own fatigue).
 pub const RELIEF_NEEDS: usize = 7;
+/// `reliefcl`: cold and loneliness, as a `BridgeCfg::relief_only` mask.
+pub const RELIEF_CL: u8 = (1 << 2) | (1 << 3);
+/// Whether `relief` learns from need `k` under mask `only` (0 all).
+fn relief_on(only: u8, k: usize) -> bool { only == 0 || only & (1 << k) != 0 }
 /// `relief2`: the learning rate (per mille): at the end of a stay a link moves this share of the
 /// way from what it held towards the relief felt (Rescorla & Wagner 1972's form, with the relief
 /// as what the outcome was worth). A declared guess, run at half and double (store
@@ -1371,10 +1384,10 @@ fn relief_wants(m: &crate::mind::Mind<crate::store::Runtime>, n: u32) -> Vec<u32
 /// `relief2`: every node some need wants (`relief_wants`), for `mind::Config::relief_objs`: links
 /// between a place and these are learnt from relief only, not by co-activation as well (lead note
 /// jm61: one need, one learner).
-pub fn relief_objects(v: &Villager) -> [u32; 5] {
+pub fn relief_objects(v: &Villager, only: u8) -> [u32; 5] {
     let mut o = [u32::MAX; 5];
     let mut k = 0;
-    for n in relief_nodes(v) { for t in relief_wants(&v.p.m, n) { if k < 5 && !o.contains(&t) { o[k] = t; k += 1; } } }
+    for (j, n) in relief_nodes(v).into_iter().enumerate() { if !relief_on(only, j) { continue; } for t in relief_wants(&v.p.m, n) { if k < 5 && !o.contains(&t) { o[k] = t; k += 1; } } }
     o.sort_unstable();
     o
 }
@@ -1389,7 +1402,7 @@ pub fn relief_objects(v: &Villager) -> [u32; 5] {
 /// drinks at the usual lake leave its pull where ten did. A need that was pressing on arriving
 /// (`RELIEF_PRESSING`) and found no relief lowers the place's links towards nothing, so a place
 /// where relief stopped coming loses its hold; one that was not needed teaches nothing.
-pub fn relief_learn(v: &mut Villager, asleep: bool) {
+pub fn relief_learn(v: &mut Villager, asleep: bool, only: u8) {
     use crate::graph::lt;
     let ns = needs(v);
     let now = [ns[0], ns[1], ns[2], ns[3], ns[4], ns[5], v.p.m.mods.fatigue.clamp(0, 1000)];
@@ -1405,7 +1418,7 @@ pub fn relief_learn(v: &mut Villager, asleep: bool) {
     };
     for k in 0..RELIEF_NEEDS {
         let d = last[k] - now[k];
-        if d <= 0 || (asleep && k == lonely) { continue; }
+        if d <= 0 || (asleep && k == lonely) || !relief_on(only, k) { continue; }
         let x = &mut v.ext21;
         x.got[k] = (x.got[k] + d).min(1000);
         for &q in &there { if !x.there.contains(&(k as u8, q)) { x.there.push((k as u8, q)); } }
@@ -1426,6 +1439,7 @@ pub fn relief_learn(v: &mut Villager, asleep: bool) {
         if w2 != w { m.store.set_slow(key, w2 as i16); if w2 > w { up += 1; } else { down += 1; } }
     };
     for k in 0..RELIEF_NEEDS {
+        if !relief_on(only, k) { continue; }
         let wants = relief_wants(m, nodes[k]);
         if wants.is_empty() { continue; }
         let got = x.got[k];
@@ -1437,6 +1451,94 @@ pub fn relief_learn(v: &mut Villager, asleep: bool) {
         }
     }
     v.ext21 = MentalExt21 { at: here, came: now, last: Some(now), up: x.up.saturating_add(up), down: x.down.saturating_add(down), ..MentalExt21::default() };
+}
+
+/// `MentalExt22` (`foresee`, lead note snpo): what this person has learnt to expect of a night at
+/// each place, and the night under way. `exp` holds, per place node, how much cold and loneliness
+/// rose over nights spent there (`FORESEE_CAP` places at most; the one least expected goes first).
+/// The night under way: `at` the place where evening found me (`u32::MAX` no night watched,
+/// `u32::MAX - 1` watched but found at no place I know),
+/// `slept` where I first slept (`u32::MAX` not yet), the needs at evening (`c0`, `l0`) and the most
+/// they reached since (`mc`, `ml`). `learnt` and `cued` count nights learnt and evening cues given.
+/// Default (hashing nothing) in other modes.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MentalExt22 { pub exp: Vec<(u32, [i16; 2])>, pub at: u32, pub slept: u32, pub c0: i32, pub l0: i32, pub mc: i32, pub ml: i32, pub learnt: u32, pub cued: u32 }
+impl Default for MentalExt22 { fn default() -> Self { MentalExt22 { exp: vec![], at: u32::MAX, slept: u32::MAX, c0: 0, l0: 0, mc: 0, ml: 0, learnt: 0, cued: 0 } } }
+impl Hash for MentalExt22 {
+    fn hash<H: std::hash::Hasher>(&self, h: &mut H) {
+        if *self == MentalExt22::default() { return; }
+        0x0159u16.hash(h); self.exp.hash(h); self.at.hash(h); self.slept.hash(h); self.c0.hash(h); self.l0.hash(h); self.mc.hash(h); self.ml.hash(h); self.learnt.hash(h); self.cued.hash(h);
+    }
+}
+/// `foresee`: the places whose nights a person remembers. [U]
+pub const FORESEE_CAP: usize = 96;
+/// `foresee`: an expectation below this brings nothing to mind (as a felt need under 100 isn't
+/// felt, stage5's rhythm cue).
+pub const FORESEE_FELT: i32 = 100;
+/// Lead note snpo (`foresee`): a need that rises after a cue teaches the cue to call it up. The cue
+/// is evening, as the eyes see it (`api::tod_of`: the sun low in the west), never a clock. When
+/// evening comes the night is watched, at the place where I first lie down to sleep: how lonely I
+/// was as I fell asleep and the most cold I felt before morning (for a night not slept, the most of
+/// each since evening, at the place where evening found me). On the first morning light, that place's expectation moves `RELIEF_RATE` per
+/// mille of the way towards the rise, the same form as `relief_learn`. So nights by the fire at
+/// home teach little dread of home, nights out alone teach much of those places, and it fades if
+/// the nights there stop being cold. While evening lasts, awake, a person at a place they expect a
+/// cold or lonely night of has that coming cold and loneliness brought to mind: a cue on the need's
+/// node, as a felt need is given (half its level, over `FORESEE_FELT`). It is an expectation, read
+/// by the mind as the thought of the need; the body is not made colder or lonelier. Children and
+/// newcomers start with nothing to expect and learn it from their own nights.
+pub fn foresee(v: &mut Villager, f: &Feed) {
+    let light = light_of(f);
+    let tod = tod_of(light);
+    let morning = light.east && light.level >= 50;
+    let ns = needs(v);
+    let (c, l) = (ns[2], ns[3]);
+    let (px, py) = (v.scene.people[v.p.i].x, v.scene.people[v.p.i].y);
+    let here = v.p.m.place_index_at(px, py).map_or(u32::MAX, |pi| v.p.m.place_nodes[pi]);
+    let x = &mut v.ext22;
+    if x.at != u32::MAX {
+        // (The night is the place where I lie down: from the first sleep, how lonely I was as I fell
+        // asleep and how cold I got. A sleeper doesn't notice who is there, as in `relief_learn`; the
+        // body feels cold asleep too. Until then, and for a night not slept, the most of each since
+        // evening.)
+        if f.body.asleep && x.slept == u32::MAX && here != u32::MAX { x.slept = here; x.mc = c; x.ml = l; }
+        else if x.slept == u32::MAX { x.mc = x.mc.max(c); x.ml = x.ml.max(l); }
+        else { x.mc = x.mc.max(c); }
+        if morning {
+            // (The night is over: learn it.)
+            let p = if x.slept != u32::MAX { x.slept } else { x.at };
+            // (What the night was: the most each need reached. Not the rise from evening: out alone,
+            // evening already finds me lonely, so a rise would teach that the lonely night was mild.)
+            let rise = [x.mc.clamp(0, 1000), x.ml.clamp(0, 1000)];
+            if p < u32::MAX - 1 {
+            let k = match x.exp.iter().position(|e| e.0 == p) { Some(k) => k, None => {
+                if x.exp.len() >= FORESEE_CAP { let (j, _) = x.exp.iter().enumerate().min_by_key(|(_, e)| (e.1[0] as i32 + e.1[1] as i32, e.0)).unwrap(); x.exp.swap_remove(j); }
+                x.exp.push((p, [0, 0])); x.exp.len() - 1 } };
+            for n in 0..2 {
+                let w = x.exp[k].1[n] as i32;
+                let gap = rise[n] - w;
+                let s = gap * RELIEF_RATE / 1000;
+                x.exp[k].1[n] = (w + if s == 0 { gap.signum() } else { s }) as i16;
+            }
+            x.learnt = x.learnt.saturating_add(1);
+            }
+            x.at = u32::MAX; x.slept = u32::MAX;
+        }
+    }
+    if tod == EVENING && x.at == u32::MAX && !f.body.asleep {
+        x.at = if here == u32::MAX { u32::MAX - 1 } else { here }; x.c0 = c; x.l0 = l; x.mc = c; x.ml = l;
+    }
+    // (Evening, awake: the night expected here is brought to mind.)
+    if tod == EVENING && !f.body.asleep && here != u32::MAX {
+        if let Some(e) = x.exp.iter().find(|e| e.0 == here).map(|e| e.1) {
+            let ids = v.p.ids;
+            let mut gave = false;
+            if let Some(s5) = v.p.s5.as_mut() {
+                for (node, lv) in [(ids.cold, e[0] as i32), (ids.lonely, e[1] as i32)] { if node != u32::MAX && lv > FORESEE_FELT { s5.cues.push((node, lv / 2)); gave = true; } }
+            }
+            if gave { v.ext22.cued = v.ext22.cued.saturating_add(1); }
+        }
+    }
 }
 
 fn needs(v: &Villager) -> [i32; 6] {
@@ -1655,7 +1757,9 @@ pub fn step_with(v: &mut Villager, f: &Feed, cfg: &BridgeCfg, social: &[u8]) -> 
     // (`debtsleep`: the body's sleep debt over this feed.)
     if cfg.debt_sleep { debt_feel(&mut v.ext20, f.body.asleep, f.felt_secs as i64); }
     // (`relief`: what eased a need over this feed is learnt.)
-    if cfg.relief { relief_learn(v, f.body.asleep); }
+    if cfg.relief { relief_learn(v, f.body.asleep, cfg.relief_only); }
+    // (`foresee`: the night expected here, and the night under way.)
+    if cfg.foresee { foresee(v, f); }
     if cfg.store2 || cfg.hearth2 { judge_sightings(v, f, cfg); }
     // (`made1`: a store seen holding water is remembered as a store.)
     if cfg.made1 { note_made(v, f); }
@@ -2948,6 +3052,7 @@ impl Villager {
         self.ext19.hash(&mut h);
         self.ext20.hash(&mut h);
         self.ext21.hash(&mut h);
+        self.ext22.hash(&mut h);
         std::hash::Hasher::finish(&h)
     }
 }

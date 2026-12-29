@@ -689,7 +689,29 @@ three are off unless the mode names them, so every mode and pin is unchanged. Th
 (`0x0154`, `0x0152`, `0x0153`; `relief_objs` `0x0156`). `relief2` keeps each villager's stay under way
 (`MentalExt21`, hashed `0x0155`), saved only for a mode with it. The first form, `relief` (ecdd28c,
 `0x0150`-`0x0151`), summed relief with no limit. It was replaced the same day, before any saved run or
-pin used it, and its name is refused. Tests: `tests/relief.rs`.
+pin used it, and its name is refused. `reliefcl` (lead note snpo, `BridgeCfg::relief_only`, hashed
+`0x0157`) learns from relief for cold and loneliness only: eating and drinking keep their own learner,
+and the needs that had none get relief's. The links relief owns, and each mind's where-list K, are set
+when a mind is founded, by whether it is a wanderer. So a newborn in a wanderer's old slot has other
+values than the slot's founding mind. Both are saved for a mode that has them, which the tests check
+after a slot has changed hands. Tests: `tests/relief.rs`.
+
+**Foreseeing the night (`foresee`; `bridge::foresee`; lead note snpo):** evening, as the eyes see it
+(`api::tod_of`: the sun low in the west, never a clock), brings to mind the night a person has learnt
+to expect at the place they're at. Each night is watched at the place where they first lie down: how
+lonely they were as they fell asleep, and the most cold they felt before morning. A sleeper doesn't
+notice who is there, so loneliness is read as they lie down. A night not slept is read from evening on,
+at the place where evening found them. On the first morning light, that place's expectation moves
+`RELIEF_RATE` per mille of the way towards it, the form of `relief_learn`, so it fades if nights there
+stop being cold. While evening lasts, awake, a place expected to bring a cold or lonely night puts that
+need on the mind as a cue, half its expected level over `FORESEE_FELT` (100), as a felt need is given.
+It is an expectation, read by the mind as the thought of the need; the body is not made colder or
+lonelier. Nights at home teach less dread than nights out: on seed 1 over 24 days, loneliness expected
+at home is 110 against 217 out, and cold 189 against 204. The rise from evening was tried first and
+taught the opposite: evening already finds people out alone lonely, so their rise is small. Children
+and newcomers start with nothing to expect. A person keeps `FORESEE_CAP` (96) places, the least
+expected going first (`MentalExt22`, hashed `0x0159`, saved only for a mode with it). Off unless the
+mode names it (`0x0158`). Tests: `tests/foresee.rs`.
 
 ## The place cap that holds (`Config::place_cap_hard`, for WO26)
 

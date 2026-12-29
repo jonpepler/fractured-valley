@@ -35,9 +35,9 @@ fn set_need(v: &mut Villager, k: usize, x: i32) {
 fn stay(v: &mut Villager, k: usize, from: i32, to: i32, asleep: bool) {
     let i = v.p.i;
     let at = (v.scene.people[i].x, v.scene.people[i].y);
-    set_need(v, k, from); v.ext21 = MentalExt21::default(); relief_learn(v, asleep);
-    set_need(v, k, to); relief_learn(v, asleep);
-    v.scene.people[i].x = -20_000; v.scene.people[i].y = -20_000; relief_learn(v, asleep);
+    set_need(v, k, from); v.ext21 = MentalExt21::default(); relief_learn(v, asleep, 0);
+    set_need(v, k, to); relief_learn(v, asleep, 0);
+    v.scene.people[i].x = -20_000; v.scene.people[i].y = -20_000; relief_learn(v, asleep, 0);
     v.scene.people[i].x = at.0; v.scene.people[i].y = at.1;
 }
 fn after(v: &Villager, k: usize, from: i32, to: i32, asleep: bool) -> Villager { let mut v = v.clone(); stay(&mut v, k, from, to, asleep); v }
@@ -147,8 +147,12 @@ fn hearths_have_names_with_the_part_and_a_lit_fire_in_sight_is_credited() {
 #[test]
 fn relief_is_saved_and_a_loaded_run_goes_on_the_same() {
     let mut a = Sim::build(&Spec::new(&mode(ON), 1, 4));
-    a.run_days(2, 1);
+    a.run_days(4, 1);
     assert!(a.folk.iter().any(|v| v.ext21.up > 0), "relief was learnt");
+    // (A newborn has taken a slot whose founding mind had other links for relief: the case a load
+    // must give back from the file.)
+    let fresh = Sim::build(&Spec::new(&mode(ON), 1, 4));
+    assert!(a.folk.iter().zip(&fresh.folk).any(|(x, y)| x.p.m.cfg.relief_objs != y.p.m.cfg.relief_objs), "a slot changed hands");
     let f = save(&mut a, &[]);
     let mut b = load(&f).expect("loads").sim;
     assert_eq!(a.state_hash(), b.state_hash());
@@ -162,4 +166,28 @@ fn relief_is_saved_and_a_loaded_run_goes_on_the_same() {
         let mut g = f.clone(); g[at] ^= 1 << (k % 8);
         assert!(load(&g).is_err(), "byte {at} changed");
     }
+}
+
+#[test]
+fn reliefcl_learns_from_cold_and_loneliness_only_and_leaves_food_and_water_to_eating_and_drinking() {
+    use fv_mind_lab::wild::bridge::RELIEF_CL;
+    let s = Sim::build(&Spec::new(&mode("+rhwants+reliefcl+hearthname"), 1, 1));
+    let (i, pn) = at_home(&s);
+    let v = &s.folk[i];
+    let ids = v.p.ids;
+    assert_eq!(s.setup.bridge.relief_only, RELIEF_CL);
+    let mut o = vec![ids.comfort, ids.person]; o.sort_unstable();
+    assert_eq!(v.p.m.cfg.relief_objs.iter().copied().filter(|&x| x != u32::MAX).collect::<Vec<_>>(), o);
+    // Cold eased teaches comfort, as under relief2.
+    let mut c = v.clone(); set_need(&mut c, 2, 600); c.ext21 = MentalExt21::default();
+    relief_learn(&mut c, false, RELIEF_CL); set_need(&mut c, 2, 200); relief_learn(&mut c, false, RELIEF_CL);
+    let at = (c.scene.people[c.p.i].x, c.scene.people[c.p.i].y);
+    c.scene.people[c.p.i].x = -20_000; relief_learn(&mut c, false, RELIEF_CL); c.scene.people[c.p.i].x = at.0;
+    assert_eq!(feels(&c, pn, ids.comfort), towards(feels(v, pn, ids.comfort), 400));
+    // Thirst eased teaches nothing under reliefcl.
+    let mut t = v.clone(); t.ext21 = MentalExt21::default(); t.scene.people[t.p.i].thirst = 600;
+    relief_learn(&mut t, false, RELIEF_CL); t.scene.people[t.p.i].thirst = 200; relief_learn(&mut t, false, RELIEF_CL);
+    t.scene.people[t.p.i].x = -20_000; relief_learn(&mut t, false, RELIEF_CL);
+    assert_eq!(feels(&t, pn, ids.water), feels(v, pn, ids.water));
+    assert_ne!(s.state_hash(), Sim::build(&Spec::new(&mode(ON), 1, 1)).state_hash());
 }
