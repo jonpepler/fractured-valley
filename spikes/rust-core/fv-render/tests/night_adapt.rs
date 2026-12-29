@@ -161,11 +161,18 @@ fn an_eye_adapted_to_the_night_sees_the_camp_dark_and_blue_grey() {
             assert!(same * 10 >= bright.len() * 9, "the firelit middle keeps its look: {same} of {}", bright.len());
             // Across the flicker: the colour past the ring, the ring and the
             // moonlit ground, each averaged over the moments.
+            // Which ground the fire gives less than the moon is read from
+            // the plain picture drawn at the moon's own exposure, as the
+            // moon's alone is: two pictures at different exposures can't
+            // tell warm ground from moonlit (the lead, 29 Dec 2026). What
+            // isn't the fire itself, from the plain picture as drawn.
+            let moon_exposure = draw_stats(&camp(Sky::moon(), false, false), Sky::moon(), false).1.exposure;
             let (mut colours, mut rings, mut nights) = (Vec::new(), Vec::new(), Vec::new());
             for v in camp_at(Sky::moon(), true, false, &FLICKER) {
                 let (off, _) = draw(&v, Sky::moon(), false);
+                let (at_moon, _) = draw_at(&v, Sky::moon(), false, Some(moon_exposure));
                 let (on, _) = draw(&v, Sky::moon(), true);
-                let moonlit = |i: usize| lum(&off[i]) <= 2.0 * lum(&moon_off[i]);
+                let moonlit = |i: usize| lum(&at_moon[i]) <= 2.0 * lum(&moon_off[i]);
                 let rest: Vec<usize> = world.iter().copied().filter(|&i| lum(&off[i]) < 60.0).collect();
                 let lit: Vec<usize> = rest.iter().copied().filter(|&i| lum(&on[i]) > 8.0 && moonlit(i)).collect();
                 colours.push(lit.iter().map(|&i| sat(&on[i])).sum::<f64>() / lit.len().max(1) as f64);
@@ -421,7 +428,9 @@ fn a_campfires_ground_pool_holds_its_warm_hue_and_does_not_clip_to_white() {
     // when it clipped to white.
     assert!(bright >= 0.85 * 245.4, "and reads as bright as before: {bright:.1} against 245.4");
     // And it falls off smoothly: no dark ring just past the brightest, the
-    // mean of each quarter-metre band of ground never rises going out.
+    // mean of each quarter-metre band of ground never rises going out,
+    // averaged over the moments of the flicker (at 5 cm one moment in 11
+    // lifts a band 2 above the one inside it, the lead, 29 Dec 2026).
     let band = |lo: f32, hi: f32| -> Vec<usize> {
         let cells: Vec<usize> = (0..N * N).filter_map(|c| {
             let (x, y) = (c % N, c / N);
@@ -432,9 +441,11 @@ fn a_campfires_ground_pool_holds_its_warm_hue_and_does_not_clip_to_white() {
         let mut d = camp(Sky::afternoon(), false, false);
         for &i in &cells { d.cells[i].substance = fv_core::substance::STONE }
         let (stone, _) = draw(&d, Sky::afternoon(), false);
-        (0..px.len()).filter(|&i| grass[i] != stone[i]).collect()
+        (0..px.len()).filter(|&i| grass[i] != stone[i]).collect::<Vec<usize>>()
     };
-    let means: Vec<(f32, f64, usize)> = (1..8).map(|k| k as f32 * 0.25).map(|lo| { let b = band(lo, lo + 0.25); (lo, b.iter().map(|&i| lum(&px[i])).sum::<f64>() / b.len().max(1) as f64, b.len()) }).collect();
+    let bands: Vec<(f32, Vec<usize>)> = (1..8).map(|k| k as f32 * 0.25).map(|lo| (lo, band(lo, lo + 0.25))).collect();
+    let moments: Vec<Vec<[u8; 4]>> = camp_at(Sky::moon(), true, false, &FLICKER).iter().map(|m| draw(m, Sky::moon(), true).0).collect();
+    let means: Vec<(f32, f64, usize)> = bands.iter().map(|(lo, b)| (*lo, moments.iter().map(|px| b.iter().map(|&i| lum(&px[i])).sum::<f64>() / b.len().max(1) as f64).sum::<f64>() / moments.len() as f64, b.len())).collect();
     eprintln!("ground by distance (m, mean lum, pixels): {:?}", means.iter().map(|&(d, l, n)| (d, (l * 10.0).round() / 10.0, n)).collect::<Vec<_>>());
     for w in means.windows(2) {
         assert!(w[1].1 <= w[0].1 + 0.5, "the pool falls off going out: {:.1} at {} m, {:.1} at {} m", w[0].1, w[0].0, w[1].1, w[1].0);

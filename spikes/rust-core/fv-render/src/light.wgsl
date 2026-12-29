@@ -154,9 +154,16 @@ fn shown(light: vec3<f32>) -> vec3<f32> {
     if boost <= 1.0 { return fire_eye; }
     let fire_night = night_seen;
     let night_eye = shown_by(light, boost, 1.0);
-    if dot(night_eye, LUMA) > dot(fire_eye, LUMA) { return night_eye; }
-    night_seen = fire_night;
-    return fire_eye;
+    let lf = dot(fire_eye, LUMA);
+    let ln = dot(night_eye, LUMA);
+    if ln <= lf { night_seen = fire_night; return fire_eye; }
+    // (Its colour the fire eye's where that is nearly as bright, the
+    // night's once the night's eye shows it twice as bright: a warm light
+    // drawn blue-grey on warm ground would show darker, not lighter.)
+    let t = clamp(ln / max(lf, 1e-6) - 1.0, 0.0, 1.0);
+    night_seen = mix(fire_night, night_seen, t);
+    let c = mix(fire_eye / max(lf, 1e-6), night_eye / ln, t);
+    return c / max(dot(c, LUMA), 1e-6) * ln;
 }
 
 // `shown`, the light seen `boost` times brighter, and by the night's own
