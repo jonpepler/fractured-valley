@@ -2064,3 +2064,50 @@ fn a_niche_under_stones_is_not_pumped_full_by_the_wind() {
 fn soil_on_grass_a_flame_has_touched_is_left_to_lie() {
     play("scene ground 8 8 8 1\nput lo1 hi22 2 1x4x1 solid:2 99\nstep 4\ngrow 91\ngrow 91\nplant lo1 lo1 hazel\nstep 2\nput hi33 lo1 0 4x3x2 solid:1 90\nheat lo1 hi23 1 250 100\nheat lo1 lo0 0 500 1\nstep 60\n");
 }
+
+/// Bug 78 (WO28's dusk clips): bare soil in the far land is drawn 3 to 4 times darker
+/// under the sky's light alone than the same soil near the player. The near one is right:
+/// it gets 0.47 W/m² of light we see for each 1 of sky, of the 0.55 there is. The far
+/// one's share (`far_light::SKY_OPEN`, 0.25) was fitted in a box that takes in no sky by
+/// its sides.
+#[test]
+fn far_bare_soil_is_as_bright_as_near() {
+    use fv_core::{rad::Sky, substance::SOIL};
+    let mut s = fv_wasm::sandbox::Sandbox::generated(40, 7).unwrap_or_else(|_| panic!("no valley"));
+    let (cx, cy) = (s.size()[0] as i32 / 2, s.size()[1] as i32 / 2);
+    s.set_focus(cx, cy);
+    // The ground round the middle kept in fine detail, and so lit by the simulation: air put
+    // over each brick's grass, and a touch of heat under it.
+    let hold: Vec<_> = (-3..=3).flat_map(|j| (-3..=3).map(move |i| ((cx / 8 + i) * 8 + 4, (cy / 8 + j) * 8 + 4))).map(|(x, y)| (x, y, s.ground(x, y))).collect();
+    let mut bare = vec![];
+    for y in cy - 6..cy + 6 { for x in cx - 6..cx + 6 {
+        let z = s.ground(x, y);
+        s.put_box(x, y, z, x, y, z, "solid", SOIL, false, 0, 10.0).unwrap_or_else(|_| panic!("soil"));
+        s.put_box(x, y, z + 1, x, y, z + 4, "air", 0, false, 0, 10.0).unwrap_or_else(|_| panic!("air"));
+        if (x - cx).abs() < 4 && (y - cy).abs() < 4 { bare.push([x as i64, y as i64, z as i64]) }
+    }}
+    s.sim_mut().sky = Sky { sky_w_m2: 20, clear: false, ..Sky::NIGHT };
+    let (mut near, mut far, mut n) = (0.0, 0.0, 0);
+    for t in 0..230 {
+        if t % 10 == 0 { for &(x, y, z) in &hold {
+            s.put_box(x, y, z + 1, x, y, z + 1, "air", 0, false, 0, 10.0).unwrap_or_else(|_| panic!("air"));
+            s.heat(x, y, z - 1, 5);
+        }}
+        s.step(1);
+        if t < 150 || t % 8 != 0 { continue }
+        let view = s.valley_view().unwrap();
+        for &[x, y, z] in &bare {
+            let q = [x - view.at[0] as i64, y - view.at[1] as i64, z - view.at[2] as i64];
+            // (Not in fine detail just then: not in the view.)
+            if q.iter().zip([view.nx, view.ny, view.nz]).any(|(&v, n)| v < 0 || v >= n as i64) { continue }
+            let q = q.map(|v| v as usize);
+            let seen = view.cells[(q[2] * view.ny + q[1]) * view.nx + q[0]].light;
+            let Some(quiet) = s.valley_state().unwrap().quiet_light(s.sim(), x, y, z) else { continue };
+            if seen == quiet { continue } // (Not in a light window just then.)
+            (near, far, n) = (near + seen.iter().sum::<f32>() as f64, far + quiet.iter().sum::<f32>() as f64, n + 1);
+        }
+    }
+    assert!(n > 100, "bare soil lit by the simulation: only {n} readings");
+    let (near, far) = (near / n as f64, far / n as f64);
+    assert!((0.75..1.33).contains(&(far / near)), "under 20 W/m² of sky bare soil is lit by {far:.2} W/m² far off and by {near:.2} near: {:.2} times", far / near);
+}
