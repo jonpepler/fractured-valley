@@ -102,20 +102,38 @@ fn a_rot_save_past_its_days_end_is_refused() {
     }
 }
 
-/// The parameters WO22 keeps settable: the review's extremes of the
-/// microbes' seed and half-saturation read and run without a panic or a
-/// stall (bounded, if they ever do, well past what tests and old saves use).
+/// The parameters WO22 keeps settable, 0 to 1 000 each (bug 100): past the
+/// range, refused, naming the parameter; at the range's ends, read and run 30
+/// ticks and a day's skip without a panic or a stall.
 #[test]
 fn the_parameters_left_settable_read_and_run() {
+    let refused: Vec<(&str, Box<dyn Fn(&mut Rot)>, &str)> = vec![
+        ("mic_seed i64::MAX", Box::new(|r| r.params.mic_seed = i64::MAX), "mic_seed"),
+        ("mic_seed 1 001", Box::new(|r| r.params.mic_seed = 1_001), "mic_seed"),
+        ("mic_half -1 000 000", Box::new(|r| r.params.mic_half = -1_000_000), "mic_half"),
+        ("mic_half -1", Box::new(|r| r.params.mic_half = -1), "mic_half"),
+        ("later_brood 1 001", Box::new(|r| r.params.later_brood = 1_001), "later_brood"),
+        ("larvae_rate -1", Box::new(|r| r.params.larvae_rate = -1), "larvae_rate"),
+    ];
+    for (name, f, says) in refused {
+        match load(&body(f)) {
+            Ok(_) => panic!("{name}: read"),
+            Err(e) => assert!(e.contains(says), "{name}: {e}"),
+        }
+    }
     let cases: Vec<(&str, Box<dyn Fn(&mut Rot)>)> = vec![
-        ("mic_seed i64::MAX", Box::new(|r| r.params.mic_seed = i64::MAX)),
-        ("mic_half -1 000 000", Box::new(|r| r.params.mic_half = -1_000_000)),
+        ("mic_seed 0", Box::new(|r| r.params.mic_seed = 0)),
+        ("mic_seed 1 000", Box::new(|r| r.params.mic_seed = 1_000)),
+        ("mic_half 0", Box::new(|r| r.params.mic_half = 0)),
+        ("mic_half 1 000", Box::new(|r| r.params.mic_half = 1_000)),
         ("later_brood 400", Box::new(|r| r.params.later_brood = 400)),
+        ("later_brood 1 000", Box::new(|r| r.params.later_brood = 1_000)),
         ("larvae_rate 125", Box::new(|r| r.params.larvae_rate = 125)),
+        ("larvae_rate 1 000", Box::new(|r| r.params.larvae_rate = 1_000)),
+        ("all four at 1 000", Box::new(|r| { r.params.mic_seed = 1_000; r.params.mic_half = 1_000; r.params.later_brood = 1_000; r.params.larvae_rate = 1_000 })),
     ];
     for (name, f) in cases {
-        let r = load(&body(f));
-        let Ok((mut sim, mut rot)) = r else { eprintln!("{name}: refused: {}", r.err().unwrap()); continue };
+        let (mut sim, mut rot) = load(&body(f)).unwrap_or_else(|e| panic!("{name}: refused: {e}"));
         let t = std::time::Instant::now();
         let ran = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             rot.adopt_all(&sim);
