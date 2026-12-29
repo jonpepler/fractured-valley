@@ -180,6 +180,7 @@ fn a_bigger_fire_roars_louder() {
 fn heavier_rain_is_louder() {
     let patter = |um: u32| {
         let (mut sim, _) = scenes::rain(24, 24, 60, um);
+        Ears::listen(&mut sim);
         let mut ears = Ears::new();
         let mut sum = 0i64;
         for _ in 0..60 {

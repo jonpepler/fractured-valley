@@ -93,15 +93,14 @@ struct SlotState {
     key: [i32; 3],
     valid: bool,
     veg: BrickSound,
-    water_ug: i64,
-    /// Solid matter, µg: when it grows, the water came with it.
-    solid_ug: i64,
+    /// Water poured here since the last scan, µg.
+    poured: i64,
     /// What burns here (substance id), and the boiling water, as last scanned.
     fuel: u8,
     boil_ug: i64,
     boil_cells: u32,
-    /// Water arriving here, as the last scan found it: µg a tick
-    /// (the scan's influx averaged over its window) and the surface struck.
+    /// Rain falling here, as the last scan found it: µg a tick (what was
+    /// poured, averaged over the scan's window) and the surface struck.
     water_in: i64,
     surface: u8,
     /// Where the brick's water lies open, on average.
@@ -109,7 +108,7 @@ struct SlotState {
 }
 
 impl Default for SlotState {
-    fn default() -> SlotState { SlotState { hot: Vec::new(), flame_uj: 0, key: [i32::MIN; 3], valid: false, veg: BrickSound::default(), water_ug: 0, solid_ug: 0, fuel: 0, boil_ug: 0, boil_cells: 0, water_in: 0, surface: 0, wet_at: [0; 3] } }
+    fn default() -> SlotState { SlotState { hot: Vec::new(), flame_uj: 0, key: [i32::MIN; 3], valid: false, veg: BrickSound::default(), poured: 0, fuel: 0, boil_ug: 0, boil_cells: 0, water_in: 0, surface: 0, wet_at: [0; 3] } }
 }
 
 /// A 3.2 m tile's summed vegetation (see [`TILE`]). In a BTreeMap so the
@@ -159,17 +158,20 @@ impl Ears {
     /// a probe the engine keeps outside its state: hashes and checkpoints
     /// are untouched, and nothing the tick computes reads it). Without it
     /// the fire's roar has nothing to follow — `cell.flame` is spent within
-    /// the tick and reads 0 between ticks. Call once before the first tick
+    /// the tick and reads 0 between ticks. The rain (`Sim::poured`) and the
+    /// bonds that broke are asked for the same way. Call once before the first tick
     /// (and again after loading a checkpoint). Left off with a
     /// `tick_all_hook` (the whole-tick GPU path), which refuses the probe.
     pub fn listen(sim: &mut Sim) {
         if sim.tick_all_hook.is_none() && sim.flames.is_none() { sim.flames = Some(Vec::new()) }
+        if sim.poured.is_none() { sim.poured = Some(Vec::new()) }
         if sim.bodies.broken.is_none() { sim.bodies.broken = Some(Vec::new()) }
     }
 
     /// Take the probes off again (their memory back).
     pub fn unlisten(sim: &mut Sim) {
         sim.flames = None;
+        sim.poured = None;
         sim.bodies.broken = None;
     }
 
@@ -210,6 +212,10 @@ impl Ears {
             self.slots = vec![SlotState::default(); nb];
             self.tiles.clear();
             self.airs.clear();
+        }
+        // The rain, where it fell (see [`Ears::listen`]).
+        for (at, ug) in sim.poured.iter().flatten() {
+            if let Some(slot) = w.try_idx(at[0], at[1], at[2]).and_then(|i| self.slots.get_mut(i / BRICK_CELLS)) { slot.poured += ug }
         }
         for b in 0..nb {
             let key = w.index.keys[b];
@@ -264,8 +270,8 @@ impl Ears {
                     }
                 }
                 let slot = &self.slots[b];
-                // Water arriving patters while it keeps arriving: the rate
-                // is the last scan's influx averaged over its window.
+                // Rain patters while it keeps falling: the rate is what fell
+                // in the last scan's window, averaged over it.
                 if known && slot.water_in > 0 {
                     ev.extend(crate::drops::patter(slot.surface, slot.water_in, slot.wet_at));
                 }
@@ -303,21 +309,18 @@ impl Ears {
                 scanned.veg.air = wind::air_at(sim, at, scanned.veg.share);
             }
 
-            // Water that arrived since the last scan becomes the patter
-            // rate the ticks until the next scan will voice: the influx
-            // averaged over the window it covered (a sleeping brick cannot
-            // change, and a slot whose brick changed has no before).
-            // Water that came inside new solid matter (a wet log landing or
-            // put there) didn't fall as water: it makes no patter.
-            let water_in = if known && scanned.wet_surface && scanned.solid_ug <= self.slots[b].solid_ug {
-                (scanned.water_ug - self.slots[b].water_ug).max(0) / FULL_EVERY as i64
-            } else { 0 };
+            // Water poured since the last scan becomes the patter rate the
+            // ticks until the next scan will voice, averaged over the window
+            // it covered. Only what fell: water also comes by seeping, with
+            // new solid matter (a wet log), or as steam that settles, and
+            // none of those patters.
+            let water_in = if known && scanned.wet_surface { self.slots[b].poured / FULL_EVERY as i64 } else { 0 };
 
             // The tile's vegetation follows the slot's.
             let old = &self.slots[b];
             if old.valid && old.veg.veg_cells > 0 { tile_sub(&mut self.tiles, tile_of(old.key), &old.veg) }
             if scanned.veg.veg_cells > 0 { tile_add(&mut self.tiles, tile_of(key), &scanned.veg) }
-            self.slots[b] = SlotState { hot: scanned.hot, flame_uj: self.slots[b].flame_uj, key, valid: true, veg: scanned.veg, water_ug: scanned.water_ug, solid_ug: scanned.solid_ug, fuel: scanned.fuel, boil_ug: scanned.boil_ug, boil_cells: scanned.boil_cells, water_in, surface: scanned.surface, wet_at: scanned.wet_at };
+            self.slots[b] = SlotState { hot: scanned.hot, flame_uj: self.slots[b].flame_uj, key, valid: true, veg: scanned.veg, poured: 0, fuel: scanned.fuel, boil_ug: scanned.boil_ug, boil_cells: scanned.boil_cells, water_in, surface: scanned.surface, wet_at: scanned.wet_at };
         }
 
         roar(&mut ev, &burning);
@@ -455,8 +458,6 @@ fn roar(ev: &mut [Event], burning: &[Burning]) {
 struct Scanned {
     hot: Vec<(u16, i64, i64)>,
     veg: BrickSound,
-    water_ug: i64,
-    solid_ug: i64,
     wet_at: [i32; 3],
     /// Any water lying on something (so arriving water patters, rather than
     /// soaking silently sideways).
@@ -473,7 +474,7 @@ struct Scanned {
 const DRY: u8 = u8::MAX;
 
 fn scan(cells: &[Cell], flames: Option<&[i64]>, subs: &[Substance], origin: [usize; 3], w: &World) -> Scanned {
-    let mut s = Scanned { hot: Vec::new(), veg: BrickSound::default(), water_ug: 0, solid_ug: 0, wet_at: [0; 3], wet_surface: false, surface: 0, flame_uj: 0, lit: 0, fuel: 0, boil_ug: 0, boil_cells: 0 };
+    let mut s = Scanned { hot: Vec::new(), veg: BrickSound::default(), wet_at: [0; 3], wet_surface: false, surface: 0, flame_uj: 0, lit: 0, fuel: 0, boil_ug: 0, boil_cells: 0 };
     if let Some(f) = flames { s.flame_uj = f.iter().sum() }
     let mut top = [DRY; B * B];
     let any_fire = s.flame_uj > 0 || cells.iter().any(|c| c.lit);
@@ -482,10 +483,8 @@ fn scan(cells: &[Cell], flames: Option<&[i64]>, subs: &[Substance], origin: [usi
     for (l, c) in cells.iter().enumerate() {
         // Wood with gas or steam to give: alight, or past the boil.
         if any_fire && crate::fire::closed_wood(c) && (c.lit || c.surface_temperature(subs).0 >= HOT_MK) { s.hot.push((l as u16, c.solid[0].0, c.water.0)) }
-        s.solid_ug += c.solid_mass().0;
         if c.lit { s.lit += 1; if s.fuel == 0 { s.fuel = c.substance } }
         if c.water.0 > 0 {
-            s.water_ug += c.water.0;
             // (Its surface: damp deep in the ground isn't where it lands.)
             if open_above(cells, l) {
                 wet += 1;

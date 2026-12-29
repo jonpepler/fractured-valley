@@ -252,6 +252,10 @@ pub struct Sim {
     /// When set, the heat each cell's flame released last tick, µJ (for
     /// probes and tests that measure where flames are; not part of the state).
     pub flames: Option<Vec<i64>>,
+    /// When set, the water commands poured this tick: the cell, and the µg it
+    /// gained (what listeners hear as rain, unlike water that seeps, or
+    /// steam that settles; not part of the state).
+    pub poured: Option<Vec<([usize; 3], i64)>>,
     /// Wall-clock time spent in each phase (`phase-timing` only).
     #[cfg(feature = "phase-timing")]
     pub clock: PhaseClock,
@@ -362,7 +366,7 @@ impl Sim {
         let books = Books::open(&world);
         let light = Light::new(world.cells.len());
         #[allow(unused_mut)]
-        let mut sim = Sim { world, flow, books, light, sky, queue: Vec::new(), refused: Vec::new(), advect_steps: crate::flow::ADVECT_STEPS, diffuse_hook: None, advect_hook: None, react_hook: None, level_hook: None, flow_hook: None, tick_hook: None, radiate_hook: None, tick_all_hook: None, cells_hook: None, bodies: Bodies::new(), structure_every: 10, radiation: Radiation::default(), flames: None, #[cfg(feature = "phase-timing")] clock: PhaseClock::default(), levels: None, cpu_phase: None, lights: Vec::new(), window_boxes: Vec::new(), writes_seen: 0, edited: false, fat_listed: None, hides: Vec::new(), ext: Default::default() };
+        let mut sim = Sim { world, flow, books, light, sky, queue: Vec::new(), refused: Vec::new(), advect_steps: crate::flow::ADVECT_STEPS, diffuse_hook: None, advect_hook: None, react_hook: None, level_hook: None, flow_hook: None, tick_hook: None, radiate_hook: None, tick_all_hook: None, cells_hook: None, bodies: Bodies::new(), structure_every: 10, radiation: Radiation::default(), flames: None, poured: None, #[cfg(feature = "phase-timing")] clock: PhaseClock::default(), levels: None, cpu_phase: None, lights: Vec::new(), window_boxes: Vec::new(), writes_seen: 0, edited: false, fat_listed: None, hides: Vec::new(), ext: Default::default() };
         // Experiment: two-resolution wind, when the run asks for it.
         #[cfg(feature = "wind-two-res")]
         if let Some(r) = crate::wind2::requested() { crate::wind2::install(&mut sim, r) }
@@ -511,7 +515,8 @@ impl Sim {
         // A command that puts matter in a cell is an edit too (heat or gas
         // let in leaves what the cell is made of, and so its light, alone).
         if due.iter().any(|s| matches!(s.command, Command::Put { .. })) { self.edited = true }
-        for s in due { apply(w, &mut self.books, &mut self.bodies, s.command) }
+        if let Some(p) = self.poured.as_mut() { p.clear() }
+        for s in due { let was = water_at(w, &s.command); apply(w, &mut self.books, &mut self.bodies, s.command); note_poured(w, &mut self.poured, &s.command, was) }
         // Bodies' loads this tick: their bricks wake (see `World::body_loads`).
         w.begin_body_loads(None);
         // Whatever the commands (or edits since the last tick) touched wakes.
@@ -638,7 +643,8 @@ impl Sim {
         self.queue = later;
         w.sleep_begin(false);
         if due.iter().any(|s| matches!(s.command, Command::Put { .. })) { self.edited = true }
-        for s in due { if !lv.command(w, &mut self.books, s.command) { apply(w, &mut self.books, &mut self.bodies, s.command) } }
+        if let Some(p) = self.poured.as_mut() { p.clear() }
+        for s in due { if !lv.command(w, &mut self.books, s.command) { let was = water_at(w, &s.command); apply(w, &mut self.books, &mut self.bodies, s.command); note_poured(w, &mut self.poured, &s.command, was) } }
         // Bodies' loads: only on refined cells (the levels refine no brick for one).
         { let l: &crate::levels::Levels = &lv; let b = crate::world::B; w.begin_body_loads(Some(&|p: [usize; 3]| l.is_coarse_key([(p[0] / b) as i32, (p[1] / b) as i32, (p[2] / b) as i32]))); }
         w.sleep_after_commands();
@@ -900,6 +906,21 @@ impl Sim {
         }
         h.finish()
     }
+}
+
+/// The water in the cell a pour goes to (0 for any other command, and
+/// outside the box).
+fn water_at(w: &World, c: &Command) -> i64 {
+    let Command::Put { x, y, z, fill: Fill::Water { .. }, .. } = *c else { return 0 };
+    let (x, y, z) = (x as usize, y as usize, z as usize);
+    if x < w.nx && y < w.ny && z < w.nz { w.get(x, y, z).water.0 } else { 0 }
+}
+
+/// Adds what a pour brought to the `poured` probe, if it is on.
+fn note_poured(w: &World, poured: &mut Option<Vec<([usize; 3], i64)>>, c: &Command, was: i64) {
+    let Some(p) = poured.as_mut() else { return };
+    let gained = water_at(w, c) - was;
+    if gained > 0 { let (x, y, z) = c.at(); p.push(([x as usize, y as usize, z as usize], gained)) }
 }
 
 fn apply(w: &mut World, books: &mut Books, bodies: &mut Bodies, c: Command) {

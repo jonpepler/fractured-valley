@@ -8,6 +8,7 @@ use fv_sound::{scenes, Ears, Kind};
 /// octave, and how its drops fade.
 fn shower(on: &str, mm_h: u32) -> (u8, [f64; BANDS], i64, i64) {
     let (mut sim, _) = scenes::shower(on, mm_h, 60);
+    Ears::listen(&mut sim);
     let mut ears = Ears::new();
     let (mut what, mut sum, mut fade, mut um) = (255, [0.0; BANDS], 0, 0);
     for _ in 0..60 {
@@ -53,4 +54,34 @@ fn the_drops_add_up_to_the_rain() {
         let fell = ug_a_tick as f64 * 20.0 * 1e-6;
         assert!((g_s / fell - 1.0).abs() < 0.05, "{} drops of {mm} mm are {g_s} g/s, not {fell}", d.touches);
     }
+}
+
+/// A fire's steam settles on what is cool nearby. The water there grows, but
+/// nothing fell: no drops are heard.
+#[test]
+fn steam_settling_near_a_fire_is_not_rain() {
+    use fv_core::{cell::Cell, scene, units::celsius};
+    let (mut sim, _) = scenes::fire("damp");
+    let grass = Cell::solid_of(fv_core::substance::GRASS, 30, 700, celsius(5), &sim.world.subs.clone());
+    for (x, y) in (0..24).flat_map(|x| (0..24).map(move |y| (x, y))) {
+        if !(6..18).contains(&x) || !(6..18).contains(&y) { sim.world.set(x, y, 5, grass) }
+    }
+    scene::bond_all(&mut sim.world, scene::natural_bonds);
+    Ears::listen(&mut sim);
+    let mut ears = Ears::new();
+    // (Per brick of the ground's layer: what the wood loses is elsewhere.)
+    let water = |sim: &fv_core::sim::Sim| -> Vec<i64> { (0..9).map(|k| {
+        let (bx, by) = (k % 3 * 8, k / 3 * 8);
+        (0..8 * 8 * 8).map(|i| sim.world.get(bx + i % 8, by + i / 8 % 8, i / 64).water.0).sum()
+    }).collect() };
+    let (mut was, mut settled, mut drops) = (water(&sim), 0, 0);
+    for _ in 0..600 {
+        sim.step();
+        let now = water(&sim);
+        settled += now.iter().zip(&was).map(|(n, w)| (n - w).max(0)).sum::<i64>();
+        was = now;
+        drops += ears.sense(&sim).iter().filter(|e| e.kind == Kind::Water).count();
+    }
+    assert!(settled > 0, "no steam settled: this shows nothing");
+    assert_eq!(drops, 0, "{settled} µg of steam settled and {drops} showers were heard");
 }
