@@ -2038,3 +2038,12 @@ fn mortar_on_warm_grass_is_left_to_lie() {
 fn a_roof_that_caves_in_packs_its_air_into_no_empty_corner() {
     play("scene campfire 32 16 641099\nbody hi17 lo1\nbody lo1 lo40\nheat lo1 hi4 0 400 5\nput lo0 lo24 -1 2x4x1 solid:6 15\ngrow 365\nstep 7\nput lo0 hi3 -2 4x4x1 air 90\nheat hi0 lo1 1 500 60\n");
 }
+
+/// Bug 94 (host p9 seed 6406306): grass warmed for a second and a half, never past 152 °C,
+/// goes on counting as alight as it cools. The brick that falls asleep on it at tick 45, with
+/// the grass at 90 °C, is to be squared up into the grid, and finds no room. (The same with a
+/// cold brick.)
+#[test]
+fn a_brick_on_warmed_grass_is_left_to_lie() {
+    play("scene valley 12 428761\nheat hi0 hi1 1 500 30\nput hi0 hi1 2 1x1x1 solid:6 99\nstep 60\n");
+}
