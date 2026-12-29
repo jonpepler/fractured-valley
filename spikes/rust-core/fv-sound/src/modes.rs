@@ -22,12 +22,18 @@ pub const H: f64 = fv_core::substance::CELL_MM as f64 / 1000.0;
 const KEEP: usize = 20;
 /// Elements at most: a bigger piece is solved on cells twice the size (its
 /// shape and size kept, its detail not), again until it fits.
-const MAX_CELLS: usize = 48;
+pub(crate) const MAX_CELLS: usize = 48;
 
 /// One cell of a piece: where (cells, from the piece's origin) and how much
 /// of it is solid, 0 to 1.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Lump { pub at: [i32; 3], pub fill: f64 }
+
+/// Every corner of a piece's cells, m from its origin, each once.
+pub(crate) fn corners(cells: &[Lump]) -> Vec<[f64; 3]> {
+    let set: std::collections::BTreeSet<[i32; 3]> = cells.iter().flat_map(|c| (0..8).map(|k| { let q = corner(k); [c.at[0] + q[0], c.at[1] + q[1], c.at[2] + q[2]] })).collect();
+    set.into_iter().map(|p| p.map(|v| v as f64 * H)).collect()
+}
 
 #[derive(Clone, Debug)]
 pub struct Mode {

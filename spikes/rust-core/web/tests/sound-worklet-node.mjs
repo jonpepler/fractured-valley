@@ -210,4 +210,34 @@ for (const b of [0, 3, 7]) {
   check(Math.abs(db) < 1.5, `the ${[63, 125, 250, 500, 1000, 2000, 4000, 8000][b]} Hz octave plays at its level (${db.toFixed(1)} dB off)`)
 }
 
+// 13. A knock or a flame cut short anywhere, or full of nonsense, is left out,
+// and what plays afterwards is whole.
+{
+  const flagged = (flags, extra) => {
+    const head = new Uint8Array(packet(1300, [roar, flags & 4 ? knock : roar])), buf = new Uint8Array(head.length + 4 * extra.length), v = new DataView(buf.buffer)
+    buf.set(head)
+    v.setUint8(60 + 2, v.getUint8(60 + 2) | flags)
+    extra.forEach((x, k) => v[k < 2 && flags & 4 ? 'setUint32' : 'setFloat32'](head.length + 4 * k, x, true))
+    return buf.buffer
+  }
+  const landing = (us, hz) => flagged(4, [1, 1, hz, 40, 0, us, 1e6, us, us / 3, 1e6, 1e8])
+  let threw = '', wild = 0
+  const play = buf => {
+    try {
+      feed(buf)
+      for (let k = 0; k < 40; k++) { const L = new Float32Array(128); p.process([], [[L, new Float32Array(128)]]); for (const x of L) if (!Number.isFinite(x)) wild++ }
+    } catch (e) { threw ||= String(e) }
+    return threw
+  }
+  for (const whole of [landing(900, 440), flagged(8, [2, 200])]) for (let n = 60; n < whole.byteLength; n += 4) play(whole.slice(0, n))
+  check(threw === '', `a packet cut short is read as far as it goes (${threw || 'no error'})`)
+  threw = ''
+  for (const bad of [NaN, Infinity, 1e20]) { play(landing(bad, 440)); play(landing(900, bad)); play(flagged(8, [bad, bad])) }
+  play(flagged(4, [0, 0xffffffff])); play(flagged(4, [0xffffffff, 1]))
+  check(threw === '' && wild === 0, `nonsense in a packet neither stops the sound nor stays in it (${threw || `${wild} samples not a number`})`)
+  threw = ''; p.cont.clear(); p.knocks.length = 0
+  play(landing(900, 440))
+  check(threw === '' && p.knocks.length === 1, 'and the next knock still plays')
+}
+
 process.exit(fails.length ? 1 : 0)

@@ -90,8 +90,9 @@ pub fn of(id: u8, subs: &[Substance], water_permille: i64) -> Material {
 /// Water in a cell, ‰ of its solid.
 pub fn moisture(c: &Cell) -> i64 { let m = c.solid_mass().0; if m <= 0 { 0 } else { (c.water.0 as i128 * 1000 / m as i128) as i64 } }
 
-/// Share of a full cell's solid that is there.
-pub fn fill(c: &Cell, subs: &[Substance]) -> f64 {
-    let full = subs[c.substance as usize].full_mass.0;
+/// Share of a full cell of `own` (what its piece is made of) that is there by
+/// weight: a cell full of leaves is next to nothing of a cell of wood.
+pub fn fill(c: &Cell, own: u8, subs: &[Substance]) -> f64 {
+    let full = subs[own as usize].full_mass.0;
     if full <= 0 { 0.0 } else { (c.solid_mass().0 as f64 / full as f64).min(1.0) }
 }

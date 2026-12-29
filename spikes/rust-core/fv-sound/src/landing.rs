@@ -31,7 +31,11 @@ struct Told { until: u64, speed: f64 }
 
 /// A piece's ringing: still to be worked out, or none, or known.
 #[derive(Clone)]
-enum Voice { Wait, Mute, Rings(Rc<(Ring, Material, u8)>) }
+enum Voice { Wait, Mute, Rings(Rc<Known>) }
+
+/// How a piece rings, in what, that substance's id, and its cells' own corners
+/// if it is too big for `Ring` to have kept them all.
+struct Known { ring: Ring, own: Material, sub: u8, corners: Option<Vec<[f64; 3]>> }
 
 /// Cells' worth of ringing worked out in one tick at most (but always one
 /// piece's): a tree coming down in a hundred pieces is spread over ticks.
@@ -46,7 +50,7 @@ pub const RATTLES_A_TICK: usize = 2;
 fn v3(v: Vector) -> [f64; 3] { [v.x as f64, v.y as f64, v.z as f64] }
 
 /// How a piece rings: its cells' modes, in the material most of it is.
-fn ring_of(p: &Piece, subs: &[Substance]) -> Option<Rc<(Ring, Material, u8)>> {
+fn ring_of(p: &Piece, subs: &[Substance]) -> Option<Rc<Known>> {
     let mut by: [i64; 256] = [0; 256];
     let (mut dry, mut wet) = (0i64, 0i64);
     for (_, c) in &p.cells { by[c.substance as usize] += c.solid_mass().0; dry += c.solid_mass().0; wet += c.water.0 }
@@ -54,8 +58,8 @@ fn ring_of(p: &Piece, subs: &[Substance]) -> Option<Rc<(Ring, Material, u8)>> {
     // (A clump of leaves or grass has nothing in it to ring.)
     if by[own as usize] <= 0 || matches!(own, substance::GRASS | substance::LEAVES | substance::MOSS) { return None }
     let m = material::of(own, subs, (wet as i128 * 1000 / dry.max(1) as i128) as i64);
-    let lumps: Vec<Lump> = p.cells.iter().filter(|(_, c)| c.solid_mass().0 > 0).map(|(at, c)| Lump { at: *at, fill: material::fill(c, subs) }).collect();
-    Ring::of(&lumps, &m).map(|r| Rc::new((r, m, own)))
+    let lumps: Vec<Lump> = p.cells.iter().filter(|(_, c)| c.solid_mass().0 > 0).map(|(at, c)| Lump { at: *at, fill: material::fill(c, own, subs) }).collect();
+    Ring::of(&lumps, &m).map(|ring| Rc::new(Known { ring, own: m, sub: own, corners: (lumps.len() > crate::modes::MAX_CELLS).then(|| crate::modes::corners(&lumps)) }))
 }
 
 /// The first solid's top under a point, m, and what it is.
@@ -87,13 +91,13 @@ pub fn follow(sim: &Sim, p: &Piece, was: Option<Flight>, room: &mut usize, rattl
     let mut now = Flight { pose: *body.position(), vel: v3(body.linvel()), spin: v3(body.angvel()), com: v3(body.center_of_mass()), ring, told };
     let (Some(f), Voice::Rings(r)) = (was, now.ring.clone()) else { return (None, now) };
     if p.asleep.is_some() { return (None, now) }
-    let (ring, own, sub) = (&r.0, &r.1, r.2);
+    let (ring, own, sub) = (&r.ring, &r.own, r.sub);
     // Nothing on it was moving down fast enough to sound: at rest.
     let g = 9.806_65;
     let fell = |vz: f64, dz: f64| if vz > 0.0 { (vz * vz + 2.0 * g * dz.max(0.0)).sqrt() } else { (2.0 * g * dz.max(0.0)).sqrt() };
     let (mut speed, mut hit, mut z_low) = (0.0, 0u8, f64::INFINITY);
     let mut place = [0.0; 3];
-    for n in &ring.nodes {
+    for n in r.corners.as_ref().unwrap_or(&ring.nodes) {
         let local = Vector::new(n[0] as f32, n[1] as f32, n[2] as f32);
         let (a, b) = (v3(f.pose * local), v3(now.pose * local));
         let sink = |fl: &Flight, at: [f64; 3]| -(fl.vel[2] + fl.spin[0] * (at[1] - fl.com[1]) - fl.spin[1] * (at[0] - fl.com[0]));

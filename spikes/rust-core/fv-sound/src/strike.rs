@@ -311,7 +311,7 @@ pub fn trace(ring: &Ring, own: &Material, ground: &Material, fall: Fall, piece: 
         // In the air nothing changes fast: a longer step, but not past the
         // next touch.
         let quick = v.abs() + (dot(spin, spin)).sqrt() * ring.reach;
-        let step = if total > 0.0 || on || near < 0.0 { dt } else { (0.3 * near / quick.max(0.05)).min(0.05 / dot(spin, spin).sqrt().max(1.0)).clamp(dt, 0.001) };
+        let step = if total > 0.0 || on || near < 0.0 { dt } else { (0.3 * near / quick.max(0.05)).min(0.05 / dot(spin, spin).sqrt().max(1.0)).min(0.001).max(dt) };
         v += ((total + brush) / mass - G) * step;
         z += v * step;
         // (Turning: a midpoint step, then what spin energy it had is put back,
@@ -383,11 +383,18 @@ pub fn trace(ring: &Ring, own: &Material, ground: &Material, fall: Fall, piece: 
         let flow = b.flow * give;
         let thump = RHO * flow * flow * PI / time / (8.0 * PI * C * SWAY * (1.0 + SWAY * SWAY));
         let us = (time * 1e6 + 0.5) as u32;
+        // No blow sounds with more than the piece brought, and after the first
+        // what toppling over could add, whatever these formulas make of one
+        // as thin as a hair (nor with more than a kilojoule, so that no sum of
+        // them overflows).
+        let topple = if hits.is_empty() { 0.0 } else { 2.0 * G * ring.reach };
+        let most = (mass * (0.5 * speed * speed + topple)).min(1_000.0);
+        let pj = |joules: f64| (joules.clamp(0.0, most) * 1e12) as i64;
         hits.push(Hit {
             after_us: ((b.from - start) * 1e6 + 0.5) as u32,
-            ring: held.iter().zip(&rates).map(|(e, (radiated, rate))| (e * radiated / rate * 1e12) as i64).collect(),
-            click: Pulse { us: (sharp * 1e6 + 0.5) as u32, rise_us: 0, pj: (click * 1e12) as i64 },
-            thump: Pulse { us, rise_us: ((b.top - b.from) * 1e6 + 0.5) as u32, pj: (thump * 1e12) as i64 },
+            ring: held.iter().zip(&rates).map(|(e, (radiated, rate))| pj(e * radiated / rate)).collect(),
+            click: Pulse { us: (sharp * 1e6 + 0.5) as u32, rise_us: 0, pj: pj(click) },
+            thump: Pulse { us, rise_us: ((b.top - b.from) * 1e6 + 0.5) as u32, pj: pj(thump) },
             speed_mm_s: (b.speed * 1000.0 + 0.5) as u32,
         });
     }

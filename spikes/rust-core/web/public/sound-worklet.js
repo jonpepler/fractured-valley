@@ -102,6 +102,10 @@ class Gust {
 const totalOf = (voices, kind) => { let t = 0; for (const h of voices) if (h.kind === kind) for (let b = 0; b < BANDS; b++) t += h.bands[b]; return t }
 // One-shots at most: no scene needs more at once, and each costs per sample.
 const ONE_SHOTS = 64
+// The most of a landing the page takes from a packet (fv-sound sends 20 modes,
+// 17 blows and under a second), and a number from one: 0 if it isn't sensible.
+const MOST_MODES = 64, MOST_BLOWS = 64, LONGEST_US = 1e6
+const sane = (x, most) => x >= 0 && x <= most ? x : 0
 // The ground giving under a heavy thing, sample by sample (synth.rs's thud).
 const SWAY = 0.3
 function thud(p) {
@@ -293,14 +297,22 @@ class Processor extends AudioWorkletProcessor {
         })
         const flags = v.getUint8(p + 2), struck = (flags & 4) !== 0
         p += 52
-        if (flags & 56) { voices[voices.length - 1].how = [v.getFloat32(p, true), v.getFloat32(p + 4, true)]; p += 8 }
+        // Cut short, or not one of ours: neither this voice nor what follows can be read.
+        const stop = () => { voices.pop(); p = v.byteLength }
+        if (flags & 56) {
+          if (p + 8 > v.byteLength) { stop(); break }
+          voices[voices.length - 1].how = [sane(v.getFloat32(p, true), 1e12), Math.max(sane(v.getFloat32(p + 4, true), 1e6), 0.01)]
+          p += 8
+        }
         if (struck) {
+          if (p + 8 > v.byteLength) { stop(); break }
           const n = v.getUint32(p, true), m = v.getUint32(p + 4, true), modes = [], blows = []
           p += 8
-          const f = () => { const x = v.getFloat32(p, true); p += 4; return x }
+          if (n > MOST_MODES || m > MOST_BLOWS || p + 8 * n + m * (24 + 4 * n) > v.byteLength) { stop(); break }
+          const f = (most = 1e30) => { const x = v.getFloat32(p, true); p += 4; return sane(x, most) }
           for (let k = 0; k < n; k++) modes.push({ hz: f(), rate: f() })
           for (let j = 0; j < m; j++) {
-            const b = { after: f(), click: { us: f(), pj: f() }, thump: { us: f(), rise: f(), pj: f() }, ring: [] }
+            const b = { after: f(LONGEST_US), click: { us: f(LONGEST_US), pj: f() }, thump: { us: f(LONGEST_US), rise: f(LONGEST_US), pj: f() }, ring: [] }
             for (let k = 0; k < n; k++) b.ring.push(f())
             blows.push(b)
           }
