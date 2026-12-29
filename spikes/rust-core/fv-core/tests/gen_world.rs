@@ -1167,3 +1167,54 @@ fn an_edit_on_coarse_ground_refines_its_brick_at_the_next_boundary() {
     assert_eq!((sim.energy_gap(), sim.mass_gap()), (0, 0), "books");
     assert_eq!(sim.first_impossible().map(|i| format!("{i:?}")), None);
 }
+
+/// WO31 bug 117: the windows follow the fire while the pool stays, and the
+/// ground the levels cover follows the windows. The list of it was kept
+/// while the pool stayed, so a world loaded from a save (which works it out
+/// afresh) covered other ground at its next coarse step than the running
+/// one, and a friend who joined went out of step. (The soak worker's seed
+/// 20103, whose windows change so at tick 12.)
+#[test]
+fn a_loaded_world_covers_the_ground_the_running_one_does() {
+    let g = Generator::new(7, GenParams { lake_tile: 1_024, tile_margin: 256, ..GenParams::default() });
+    let (n, c) = (16, [(g.params().valley_x / 8) as i32 + 35, 52]);
+    let (mut lo, mut hi) = (i32::MAX, i32::MIN);
+    for by in c[1]..c[1] + n { for bx in c[0]..c[0] + n { let (a, b) = g.column_span(bx, by); lo = lo.min(a); hi = hi.max(b) } }
+    let w = g.pool(Edits::new(), [c[0], c[1], lo], [n as usize, n as usize, (hi - lo + 3) as usize], (g.params().floor_z / 8) as i32);
+    let mut sim = Sim::new(w, Sky::afternoon());
+    let (mut seq, mut fine) = (0, Vec::new());
+    // (Each fire: where, its first tick, how many, its width in cells.)
+    for (f, (x0, y0, from, long, wide)) in [(20, 54, 0, 24, 4), (61, 14, 2, 28, 2), (2, 90, 6, 12, 4), (57, 27, 1, 19, 3), (90, 10, 6, 31, 2)].into_iter().enumerate() {
+        let z = g.height(c[0] as i64 * 8 + x0, c[1] as i64 * 8 + y0) + 1 - lo as i64 * 8;
+        for dy in 0..wide { for dx in 0..wide {
+            let [x, y] = [x0 + dx, y0 + dy];
+            for tick in from..from + long { seq += 1; sim.schedule(Scheduled { tick, peer: 0, seq, command: Command::Heat { x: x as u16, y: y as u16, z: z as u16, energy: joules(400) } }) }
+            let k = [x, y, z].map(|v| (v / 8) as i32);
+            if f == 0 && !fine.contains(&k) { fine.push(k) }
+        }}
+    }
+    (sim.flow.wind_mean, sim.flow.wind_now) = ([2_500, -388], Some([2_500, -388]));
+    sim.enable_levels_gen(Params { split: 99, ..Params::default() }, &fine);
+    let mut loaded: Option<Sim> = None;
+    // (The pool's regrids and the windows at the last coarse step's end; how often only the windows changed.)
+    let (mut last, mut moved) = ((0, Vec::new()), 0);
+    for _ in 0..16 {
+        sim.step();
+        let t = sim.world.tick;
+        let lv = sim.levels.as_ref().unwrap();
+        if let Some(b) = loaded.as_mut() {
+            b.step();
+            let lb = b.levels.as_ref().unwrap();
+            assert_eq!(lb.slots.keys, lv.slots.keys, "tick {t}: the ground covered");
+            if t % fv_core::levels::SUBCYCLE == 0 { assert!(lb.gen.as_ref().unwrap().margin == lv.gen.as_ref().unwrap().margin, "tick {t}: the ground wanted") }
+            assert_eq!(b.hash(), sim.hash(), "tick {t}");
+        }
+        if t % fv_core::levels::SUBCYCLE == 0 {
+            let now = (lv.regrids_changed, lv.clusters(&sim.world));
+            if now.0 == last.0 && now.1 != last.1 { moved += 1 }
+            last = now;
+        }
+        if t % fv_core::levels::SUBCYCLE == 1 { loaded = Some(checkpoint::try_import(&checkpoint::export(&sim)).unwrap()) }
+    }
+    assert!(moved > 0, "the windows never moved while the pool stayed: the scene tests nothing");
+}

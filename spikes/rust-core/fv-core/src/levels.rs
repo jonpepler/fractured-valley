@@ -5230,9 +5230,12 @@ pub struct GenLevels {
     /// background air differ from the generated bricks by (their edits).
     pub untracked: Totals,
     /// Bricks within [`MARGIN`] of a resident brick or inside a window
-    /// (derived from the pool; worked out when it changes).
+    /// (derived; worked out when the pool or the windows change).
     pub margin: std::collections::HashSet<[i32; 3]>,
-    margin_for: Option<(u64, usize)>,
+    /// What `margin` was worked out from: the regrids, the bricks in the
+    /// pool, and the windows ([`Levels::clusters`]), which follow the fire
+    /// while the pool stays.
+    margin_for: Option<(u64, usize, Vec<[[i32; 3]; 2]>)>,
     /// Counters (not state): level bricks let go and added.
     pub released: u64,
     pub added: u64,
@@ -5462,10 +5465,14 @@ impl Levels {
     }
 
     /// The bricks within [`MARGIN`] of a resident brick, and inside a
-    /// window (worked out again only when the pool changed).
+    /// window (worked out again only when the pool or the windows changed).
+    /// The windows are split round the fire (`split_box`), so they change
+    /// while the pool doesn't: a margin kept through that covered other
+    /// ground than a world loaded from the save, which works it out afresh
+    /// (WO31 bug 117).
     fn update_margin(&mut self, w: &World) {
-        let key = (self.regrids_changed, w.bricks());
-        if self.gen.as_ref().is_some_and(|g| g.margin_for == Some(key)) { return }
+        let key = (self.regrids_changed, w.bricks(), self.clusters(w));
+        if self.gen.as_ref().is_some_and(|g| g.margin_for.as_ref() == Some(&key)) { return }
         let mut m = std::collections::HashSet::new();
         let r = MARGIN;
         for k in &w.index.keys {
@@ -5474,7 +5481,7 @@ impl Levels {
                 if (0..3).all(|a| q[a] >= 0 && (q[a] as usize) < self.nb[a]) { m.insert(q); }
             }}}
         }
-        for [lo, hi] in self.clusters(w) {
+        for [lo, hi] in &key.2 {
             for z in lo[2]..=hi[2] { for y in lo[1]..=hi[1] { for x in lo[0]..=hi[0] { m.insert([x, y, z]); } } }
         }
         let g = self.gen.as_mut().unwrap();
