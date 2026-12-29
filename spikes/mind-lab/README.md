@@ -731,6 +731,21 @@ is seen there still comes in through the senses. Seeds 1-4, 150 days (store
 and thirst a little, but nights out alone rise from 59.0% to 60.9%, so it is not the game's. Hashed
 under `0x015a` (mind) and `0x015b` (setup). Tests: `tests/place_felt.rs`.
 
+**True warmth (`warm2`, lead notes ryx8, 6s7s and 5kjr; off by default).** A lit hearth warms by
+radiant flux from its own wood: `hearth_power` × fv-core's radiant share (`WARM_CHI`, 0.274) over
+4πd², on a side of `warm_side` (0.4 m², a guess) absorbing `WARM_ABS` (0.95, a guess), and it
+counts against the body's limits for pain and burns (at 0.5 m about 460 W/m², under the 1.7 kW/m²
+pain line; there is no contact or ember heat). A hut warms the air `warm_hut` (4 °C, a guess);
+each sleeper within 1 m of another loses `warm_huddle` (15%, a guess) less heat, for up to two. A
+walk to a lit hearth ends at 1 m or where the skin's heat flow is at or above nothing, and a sleeper
+within `WARM_SHIFT` (12 m) edges 1 m nearer when cold and away when sweating. It sets the bridge's
+`no_hut`, so no rule walks sleepers to a roof. Seeds 1-4, 150 days, against the game arm and with
+the relief stack (store `research/mind-lab/runs/warmth/`): the bars hold (nights at home 14.3% to
+17.2% with relief, out alone 59.0% to 57.5%), but sleepers at home feel honestly colder (felt cold
+about 210 against 85), as most home nights are beyond a lit fire's reach, so it is not the game's
+yet. Parts `warmhut20`/`warmhut80`, `warmhud75`/`warmhud300`, `warmside2`/`warmside8` halve and
+double the guesses. Hashed under `0x015c` with the guesses. Tests: `tests/warm2.rs`.
+
 ## The place cap that holds (`Config::place_cap_hard`, for WO26)
 
 `Config::place_cap` (WO29) is soft: past the cap, `make_room_for_place` puts the least-used place

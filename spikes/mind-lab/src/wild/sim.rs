@@ -273,6 +273,15 @@ impl Setup {
                 "chores" => s.bridge.chores = true,
                 "nonight" => s.bridge.no_night = true,
                 "nohut" => s.bridge.no_hut = true,
+                // (Lead notes wio5, ryx8, 6s7s: a hearth warms as a fire does; no rule walks sleepers to
+                // the hut. The three guesses halved and doubled, for the verdict's sensitivity.)
+                "warm2" => { s.sw.warm2 = true; s.bridge.no_hut = true; }
+                "warmhut20" => s.sw.warm_hut = 20,
+                "warmhut80" => s.sw.warm_hut = 80,
+                "warmhud75" => s.sw.warm_huddle = 75,
+                "warmhud300" => s.sw.warm_huddle = 300,
+                "warmside2" => s.sw.warm_side = 2000,
+                "warmside8" => s.sw.warm_side = 8000,
                 "small" => s.map = (300, 240),
                 "nofire" => s.sw.fire = false,
                 "nopred" => s.sw.predators = false,

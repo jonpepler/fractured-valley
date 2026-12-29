@@ -493,8 +493,25 @@ pub struct Switches { pub fire: bool, pub predators: bool, pub snaps: bool,
     /// needing a walk, at a thing that doesn't resolve or can't be walked to (not a place, not in
     /// sight). Before, the world did nothing and told the mind nothing, so it sent the same order
     /// at each think: a woman bitten down lay 18 hours with an order to drink. Tag `0x014b`.
-    pub refuse2: bool }
-impl Default for Switches { fn default() -> Self { Switches { fire: true, predators: true, snaps: true, lakes: false, fire2: false, food2: false, wells: 0, larder: false, hunt2: false, fire3: false, larder2: false, hunters: false, births: false, winter: false, lethal: false, bfast: false, wind2: false, snow: false, soak2: false, hearth2: false, store2: false, kin2: false, lethal2: false, wstats: false, lakes2: false, digest: false, ages: false, store3: false, hunters3: false, lakes3: false, pace2: false, range: false, orphans: false, range2: false, shore3: false, range3: false, range4: false, floor2: false, range5: false, range6: false, shore4: false, range7: false, range8: false, heal2: false, store4: false, range9: false, open4: false, floor4: false, store5: false, yield5: false, range10: false, sight5: false, floor5: false, hstats: false, carry2: false, shore5: false, blocked2: false, handover: false, senesce: false, fecund: false, unshield: false, harm1: false, harm2: false, harm3: false, near3: false, kidgut: false, d24: 0, aggr: false, stand: false, bad: 0, badhi: false, depth_f: 0, refuse2: false } } }
+    pub refuse2: bool,
+    /// `warm2` (lead notes wio5, ryx8, 6s7s): a hearth warms as a fire does, not in a straight line
+    /// to nothing at 20 m. Its radiant share (`WARM_CHI`, from fv-core's burner) of its heat falls with
+    /// the square of the distance, on the side facing it (`warm_side`, cm²; a guess) at `WARM_ABS`
+    /// absorbed, and reaches the body's limits for pain and burns as burning land does. A hut's
+    /// shelter warms the air `warm_hut` (d°C; a guess), and each sleeper lying within 1 m of another
+    /// loses `warm_huddle` per mille less heat, for up to two (a guess, from animal huddling). A walk
+    /// to a hearth ends where the body is warm (its skin's heat flow at or above nothing) or at 1 m;
+    /// a sleeper within `WARM_SHIFT` of a lit hearth edges 1 m nearer when cold, and away when
+    /// sweating. Hashed under `0x015c` with the three guesses when on.
+    pub warm2: bool, pub warm_hut: i32, pub warm_huddle: i32, pub warm_side: i32 }
+/// `warm2`: fv-core's radiant share of a wood flame's heat, per mille (its gas burner at 15 kW sends
+/// 0.274 of its gross heat as flame light; cellulosic flames 0.20-0.28).
+pub const WARM_CHI: i64 = 274;
+/// `warm2`: the share of radiant heat a body's skin and clothes absorb, per mille (a guess).
+pub const WARM_ABS: i64 = 950;
+/// `warm2`: how near a lit hearth a sleeper must lie to edge nearer or away by what it feels.
+pub const WARM_SHIFT: Metres = Metres(12);
+impl Default for Switches { fn default() -> Self { Switches { fire: true, predators: true, snaps: true, lakes: false, fire2: false, food2: false, wells: 0, larder: false, hunt2: false, fire3: false, larder2: false, hunters: false, births: false, winter: false, lethal: false, bfast: false, wind2: false, snow: false, soak2: false, hearth2: false, store2: false, kin2: false, lethal2: false, wstats: false, lakes2: false, digest: false, ages: false, store3: false, hunters3: false, lakes3: false, pace2: false, range: false, orphans: false, range2: false, shore3: false, range3: false, range4: false, floor2: false, range5: false, range6: false, shore4: false, range7: false, range8: false, heal2: false, store4: false, range9: false, open4: false, floor4: false, store5: false, yield5: false, range10: false, sight5: false, floor5: false, hstats: false, carry2: false, shore5: false, blocked2: false, handover: false, senesce: false, fecund: false, unshield: false, harm1: false, harm2: false, harm3: false, near3: false, kidgut: false, d24: 0, aggr: false, stand: false, bad: 0, badhi: false, depth_f: 0, refuse2: false, warm2: false, warm_hut: 40, warm_huddle: 150, warm_side: 4000 } } }
 /// The wind a body's heat loss feels is the wind where the body is, not the weather's 10 m wind
 /// with this sub-step's gust (store `research/mind-lab/cold-trace.md` and `wip/windbody/`).
 /// - **Height.** The weather's wind (`World::wind_at`, like `fv-weather-hourly`'s) is at 10 m.
@@ -559,6 +576,7 @@ impl Hash for Switches {
         if self.bad != 0 { (0x7bu8, self.bad, self.badhi).hash(h); }
         if self.depth_f != 0 { (0x7cu8, self.depth_f).hash(h); }
         if self.refuse2 { 0x014bu16.hash(h); }
+        if self.warm2 { (0x015cu16, self.warm_hut, self.warm_huddle, self.warm_side).hash(h); }
         if self.kidgut { 0x59u8.hash(h); }
     }
 }
@@ -2147,6 +2165,17 @@ impl World {
         spots.sort_unstable(); spots.dedup();
         for p in spots { self.ignite_at(p, 0); }
     }
+    /// `warm2`: radiant heat (W/m²) at a point from the lit hearths within 20 m: `WARM_CHI` of each
+    /// one's heat over a sphere of the distance (taken as at least 0.5 m: positions are whole metres).
+    pub fn hearth_flux(&self, x: i32, y: i32) -> i64 {
+        self.places[self.made0..].iter().filter(|q| matches!(q.what, What::Hearth(_)) && q.lit).map(|q| {
+            let d = dist((q.x - x) as i64, (q.y - y) as i64);
+            if Metres(d) >= HEARTH_M { return 0; }
+            let dm = (d * 10).max(5);
+            // W/m² = P × χ ÷ (4π r²), r in decimetres: P × χ‰ × 100 ÷ (4π‰‰ × r²).
+            hearth_power(q) * WARM_CHI * 100_000 / (12_566 * dm * dm) / 1000
+        }).sum()
+    }
     /// Radiant heat (W/m²) at a point from burning patches within 1.5 km, and the bearing of the
     /// strongest.
     pub fn fire_heat(&self, x: i32, y: i32) -> (i32, i32) {
@@ -2324,7 +2353,8 @@ impl World {
         Danger { heat: heat.min(60_000) as u16, heat_ahead: ahead.min(60_000) as u16, smoke: smoke as u16, from: from as u16, growing: false, chill: chill as u16 }
     }
     fn burn_sub(&mut self, i: usize) {
-        let f = self.bodies[i].danger.heat as i32;
+        // (`warm2`: a hearth's radiant heat counts against the body's limits too.)
+        let f = self.bodies[i].danger.heat as i32 + if self.sw.warm2 { self.hearth_flux(self.bodies[i].x, self.bodies[i].y).min(60_000) as i32 } else { 0 };
         let b = &mut self.bodies[i];
         if f > 1_700 { b.pain = (b.pain + (f - 1_700) / 60).min(1000); }
         if f > 5_000 { b.burn += (f - 5_000) / 1_000; }
@@ -2643,7 +2673,13 @@ impl World {
     /// Whether body `i` already stands where a walk to `t` ends: the world's one test for "here",
     /// read by the walk itself (a walk within it is done at once) and by the feed (`Feed::here`),
     /// so the mind is told what its body is already at.
-    pub fn arrived(&self, i: usize, t: Target) -> bool { self.within(i, t, ARRIVE + Metres(2)) }
+    pub fn arrived(&self, i: usize, t: Target) -> bool {
+        // (`warm2`: a walk to a hearth ends where the body is warm, or at 1 m.)
+        if self.sw.warm2 { if let Target::Place(k) = t { if matches!(self.places[k].what, What::Hearth(_)) && self.places[k].lit {
+            return self.within(i, t, Metres(1)) || (self.within(i, t, ARRIVE + Metres(2)) && self.bodies[i].skin_w >= 0);
+        } } }
+        self.within(i, t, ARRIVE + Metres(2))
+    }
     fn within(&self, i: usize, t: Target, r: Metres) -> bool { let b = &self.bodies[i]; let (x, y) = self.target_xy(t); dist_m((x - b.x) as i64, (y - b.y) as i64) <= r }
     /// Acts that take or give something, if the body is within reach.
     fn use_act(&mut self, i: usize) {
@@ -3001,7 +3037,7 @@ impl World {
             let b = &self.bodies[i];
             let p = self.terrain.patch_of(b.x, b.y);
             let sheltered = self.huts.iter().any(|&(h, _)| { let q = &self.places[h]; dist_m((q.x - b.x) as i64, (q.y - b.y) as i64) <= SHELTER_M });
-            let (air, wind) = if sheltered { (self.temp_dc(p) + 40, 0) } else { (self.temp_dc(p), self.wind_on_body(c, p)) };
+            let (air, wind) = if sheltered { (self.temp_dc(p) + if self.sw.warm2 { self.sw.warm_hut } else { 40 }, 0) } else { (self.temp_dc(p), self.wind_on_body(c, p)) };
             let mut k = 3_500i64 * (1000 + wind as i64 * 8) / 1000 * (1000 + b.wet as i64 / 2) / 1000;
             if b.asleep { k = k * 8 / 10; }
             let skin = (self.bodies[c].core / 100 - 40) as i64;
@@ -3035,10 +3071,15 @@ impl World {
         // (`kin2`: carrying a child costs what walking costs its weight.)
         let kid_w: i64 = if self.sw.kin2 && walked > 0 { (0..self.bodies.len()).filter(|&j| self.ext3.carer[j] == i as u32 && self.bodies[j].alive && self.carried(j)).map(|j| 280 * self.size(j) / 1000).sum() } else { 0 };
         let sheltered = self.huts.iter().any(|&(h, _)| { let q = &self.places[h]; dist_m((q.x - bx) as i64, (q.y - by) as i64) <= SHELTER_M });
-        let hearth_w: i64 = self.places[self.made0..].iter().filter(|q| matches!(q.what, What::Hearth(_)) && q.lit).map(|q| {
+        let hearth_w: i64 = if self.sw.warm2 { self.hearth_flux(bx, by) * self.sw.warm_side as i64 / 10_000 * WARM_ABS / 1000 * size / 1000 } else { self.places[self.made0..].iter().filter(|q| matches!(q.what, What::Hearth(_)) && q.lit).map(|q| {
             let d = dist((q.x - bx) as i64, (q.y - by) as i64);
             if Metres(d) >= HEARTH_M { 0 } else { hearth_power(q) / 30 * (HEARTH_M.get() - d) / HEARTH_M.get() }
-        }).sum();
+        }).sum() };
+        // (`warm2`: sleepers lying within 1 m of each other, up to two, shield each other.)
+        let huddle: i64 = if self.sw.warm2 && self.bodies[i].asleep { (0..self.bodies.len()).filter(|&j| j != i && self.bodies[j].alive && self.bodies[j].asleep && dist_m((self.bodies[j].x - bx) as i64, (self.bodies[j].y - by) as i64) <= Metres(1)).take(2).count() as i64 } else { 0 };
+        let hut_dc = if self.sw.warm2 { self.sw.warm_hut } else { 40 };
+        // (`warm2`: the nearest lit hearth within `WARM_SHIFT`, for a sleeper's edging.)
+        let shift_to: Option<(i32, i32, i64)> = if self.sw.warm2 && self.bodies[i].asleep { self.places[self.made0..].iter().filter(|q| matches!(q.what, What::Hearth(_)) && q.lit).map(|q| (q.x, q.y, dist((q.x - bx) as i64, (q.y - by) as i64))).filter(|h| Metres(h.2) <= WARM_SHIFT).min_by_key(|h| (h.2, h.0, h.1)) } else { None };
         let fire_w = self.bodies[i].danger.heat as i64 * 3 / 10;
         // (`unshield`: a held child's heat from its carer's body, and what she gives it.)
         let held_w = if self.sw.unshield { self.held_w.get(i).copied().unwrap_or(0) } else { 0 };
@@ -3048,11 +3089,12 @@ impl World {
         if b.carry > 0 && walked > 0 { m += 60; }
         m += kid_w;
         if b.core < 36_800 { m += ((36_800 - b.core) as i64 * 600 / 1000).min(300); }
-        let (air, wind) = if sheltered { (temp + 40, 0) } else { (temp, wind) };
+        let (air, wind) = if sheltered { (temp + hut_dc, 0) } else { (temp, wind) };
         let wind_c = if sheltered { 0 } else { wind_b };
         // Conductance of a clothed body (mW/K): more in wind, half as much again soaked.
         let mut c = 3_500i64 * (1000 + wind_c as i64 * 8) / 1000 * (1000 + b.wet as i64 / 2) / 1000;
         if b.asleep { c = c * 8 / 10; }
+        if huddle > 0 { c = c * (1000 - self.sw.warm_huddle as i64 * huddle) / 1000; }
         let loss = c * (330 - air as i64) / 10_000;
         let sun = if sheltered { 0 } else { (sky.level as i64 * 120 / 1000).max(0) };
         let gain = sun + hearth_w + fire_w + held_w;
@@ -3062,6 +3104,12 @@ impl World {
         // sweats what is left; otherwise the core warms or cools.
         let mut sweat = 0;
         if net > 0 && b.core >= 37_000 { sweat = ((net - 2 * loss.max(0)).max(0) / 10) as i32; } else { b.core = (b.core + (net * 8 / 7) as i32).min(38_500); }
+        // (`warm2`: a sleeper by a fire edges 1 m nearer when its skin loses heat as felt cold begins
+        // (`skin_w` below -40 W, `bridge::step`'s felt cold), and 1 m away when it sweats.)
+        if let Some((hx, hy, d)) = shift_to {
+            let step = if sweat > 0 { -1 } else if b.skin_w < -40 && d > 1 { 1 } else { 0 };
+            if step != 0 && d > 0 { b.x += (((hx - b.x) as i64 * step / d) as i32).clamp(-1, 1); b.y += (((hy - b.y) as i64 * step / d) as i32).clamp(-1, 1); }
+        }
         // Energy: burn the short-term store first, then reserves.
         let j = m * TICK as i64 * size / 1000;
         b.burnt_j += j;
