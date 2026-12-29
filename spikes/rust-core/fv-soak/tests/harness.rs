@@ -298,6 +298,12 @@ fn motion_that_heat_paid_for_is_found() {
     assert_eq!(play(&[(&[(1, 12.0, 0.0)], 0.0, 12.0), (&[(1, 11.0, 1.0)], 0.0, 12.0)]), bad);
     // It pushes litter up out of its way, which only the books have.
     assert_eq!(play(&[(&[(1, 12.0, 0.0)], 0.0, 12.0), (&[(1, 12.0, 0.0)], 0.0, 11.0)]), None);
+    // Both in one scene, with nothing moving; and a fall after them.
+    let gaps: [Tick; 2] = [(&[(1, 12.0, 0.0)], 0.0, 12.0), (&[(1, 11.0, 0.0)], 0.0, 11.0)];
+    assert_eq!(play(&gaps), None);
+    assert_eq!(play(&[gaps[0], gaps[1], (&[(1, 11.0, 0.0), (2, 1.0, 1.0)], 0.0, 12.0)]), None);
+    // After them, motion for nothing is still found.
+    assert_eq!(play(&[gaps[0], gaps[1], (&[(1, 11.0, 1.0)], 0.0, 11.0)]), bad);
     // Rounding: a thousandth of what the fall gave, and 1 mJ.
     assert_eq!(play(&[(&[(1, 12.0, 0.0)], 0.0, 12.0), (&[(1, 12.0, 0.013)], 0.0, 12.0)]), None);
     assert_eq!(play(&[(&[(1, 12.0, 0.0)], 0.0, 12.0), (&[(1, 12.0, 0.013001)], 0.0, 12.0)]), bad);

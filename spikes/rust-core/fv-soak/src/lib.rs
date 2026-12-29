@@ -891,8 +891,15 @@ impl Landing {
 /// - by the world's books. They also hold what pushing a wisp of litter up out
 ///   of the way took, which was paid with heat, and rightly.
 ///
+/// And heat that has become motion is motion now, until it lands and is heat
+/// again. So no more can be missing than what moves, and with nothing moving
+/// the count starts afresh: what is still missing then is one of those two gaps
+/// (both at once, with every piece at rest: host p4 seed 7106324).
+///
 /// The slack is the one of `fv-core/tests/motion.rs`, a thousandth of the work
 /// given, and 1 mJ for scenes where next to nothing falls.
+/// (Checked on slabs toppling at random, 29 Dec: before bug 89's cure more than
+/// half had it, up to hundreds of joules, and after it none.)
 #[derive(Default)]
 pub struct Paid { of: std::collections::BTreeMap<u64, (i64, i64)>, high: Option<(i64, i64)>, gave: i64 }
 impl Paid {
@@ -911,7 +918,8 @@ impl Paid {
         self.gave = self.gave.max(self.of.values().map(|v| v.0).sum());
         let (a, b) = self.high.map_or((seen, books), |(a, b)| (a.max(seen), if fresh { books } else { b.max(books) }));
         self.high = Some((a, b));
-        let short = (a - seen).min(b - books);
+        if moves == 0 { self.high = Some((seen, books)) }
+        let short = (a - seen).min(b - books).min(moves);
         (short > self.gave / 1_000 + 1_000).then(|| ("motion_unpaid".into(), format!("{:.4} J of falling pieces' motion came from their heat; gravity gave {:.1} J", short as f64 / 1e6, self.gave as f64 / 1e6)))
     }
 }
