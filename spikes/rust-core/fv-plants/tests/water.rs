@@ -238,14 +238,12 @@ mod slow {
         // Gate (fixed in advance): on 4 cells of soil, in grass, at 20 years:
         // shorter than on deep soil in grass, and at least half the height of
         // the same oak on the same soil without grass.
-        // At 20 years the stem is 39 % as thick in grass as without. Oaks in
-        // two British trials stood at 38 % (Davies 1987, Arboriculture Research
-        // Note 67/87 and Forestry Commission Handbook 2, table 5). Known gap:
-        // 20-year grass suppression on thin soil is extrapolated from those
-        // 3-year trials.
+        // The stem at 20 years isn't checked here: it was 39 % as thick in
+        // grass as without on 23 Dec 2026, and is 79 % since 28 Dec. No trial
+        // runs that long; the 3-year ones are the two gaps below.
         // Means of 8 trees: heights come in top shoots of 8 cells, so one tree
-        // is decided by luck (46 to 64 cells in grass, 23 Dec 2026; means 54.8
-        // against 100.0 bare).
+        // is decided by luck (means on 29 Dec 2026: 100.5 cells in grass, 107.4
+        // bare).
         let next = std::sync::atomic::AtomicU64::new(0);
         let done = std::sync::Mutex::new(Vec::new());
         std::thread::scope(|s| for _ in 0..4 { s.spawn(|| loop {
@@ -264,6 +262,85 @@ mod slow {
         eprintln!("at 20 years: shallow bare {bare:.1} cells, shallow in grass {grassy:.1} (means of 8), deep in grass {deep}");
         assert!(grassy < deep, "shallow soil grows less: {grassy:.1} vs {deep} cells");
         assert!(grassy * 2.0 >= bare, "within 50 % of the no-grass height: {grassy:.1} vs {bare:.1} cells");
+    }
+
+    /// Oaks planted as seedlings, means of 8: growth of the stem at its foot
+    /// (µm) and height (cells) after `years`, for each (soil cells, grass).
+    fn oaks(years: usize, climate: fn() -> fv_plants::calendar::Climate, kinds: [(usize, bool); 2]) -> [(f64, f64); 2] {
+        let next = std::sync::atomic::AtomicUsize::new(0);
+        let done = std::sync::Mutex::new(Vec::new());
+        std::thread::scope(|s| for _ in 0..4 { s.spawn(|| loop {
+            let k = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            if k >= 16 { break }
+            let (soil, grass) = kinds[k % 2];
+            let mut sim = field(32, 128, soil, grass);
+            let mut f = Flora::new(&sim, spared_k(OAK, 16, 16, 20, k / 2), 100);
+            f.climate = climate();
+            f.tree_light_every = 60; f.light_ticks = 4;
+            f.plant_tree(&mut sim, 16, 16, OAK).expect("planted");
+            // One cell up: the wood starts there, above the soil.
+            let foot = f.trees[0].stem_diameter_um(&sim.world, 1);
+            for y in 1..=years { f.grow_days(&mut sim, 365); exact(&sim, &format!("soil {soil} grass {grass} year {y}")) }
+            let t = &f.trees[0];
+            let got = (k % 2, t.stem_diameter_um(&sim.world, 1) - foot, t.height_cells(&sim.world), t.alive);
+            eprintln!("oak soil {soil} cells, grass {grass}, {years} years: foot +{} um, {} cells, alive {}", got.1, got.2, got.3);
+            done.lock().unwrap().push(got);
+        }); });
+        let done = done.into_inner().unwrap();
+        assert!(done.len() == 16 && done.iter().all(|d| d.3), "every oak lives");
+        [0, 1].map(|j| {
+            let of = |v: fn(&(usize, i64, i64, bool)) -> i64| done.iter().filter(|d| d.0 == j).map(v).sum::<i64>() as f64 / 8.0;
+            (of(|d| d.1), of(|d| d.2))
+        })
+    }
+
+    /// Thin soil (4 cells), in grass and bare, after the 3 years the trials ran.
+    fn oaks_as_in_the_trials() -> [(f64, f64); 2] {
+        static RUN: std::sync::OnceLock<[(f64, f64); 2]> = std::sync::OnceLock::new();
+        *RUN.get_or_init(|| oaks(3, || fv_plants::calendar::Climate::Temperate, [(4, true), (4, false)]))
+    }
+
+    /// Known gap. In two British trials oaks in grass thickened 38 % as much
+    /// as weeded ones in 3 years: 5.1 of 13.6 mm in London (Davies 1987,
+    /// Forestry Commission Handbook 2, table 5) and 5.8 of 15.4 mm at Epping
+    /// (Davies 1987, Arboriculture Research Note 67/87, table 1). Limit: 49 %,
+    /// what London's oaks reached with a felt mat to keep the grass off (6.6
+    /// mm). Ours: 40 % on 23 Dec 2026, 75 % since 28 Dec, when grass began to
+    /// draw less in dry soil (25d3d87b): 46 % with that alone undone. Just
+    /// before it, 5 of 8 oaks in grass died in years 7 to 9, so undoing it is
+    /// no cure. A wider set of reports has 81 ± 43 % under grass crops (Van
+    /// Sambeek 2010).
+    #[test]
+    #[should_panic(expected = "% as much in grass as on bare soil, not about 38 %")]
+    fn a_young_oak_thickens_as_little_in_grass_as_in_trials() {
+        let [grass, bare] = oaks_as_in_the_trials();
+        let share = 100.0 * grass.0 / bare.0;
+        assert!(share <= 100.0 * 6.6 / 13.6, "the stem grew {share:.1} % as much in grass as on bare soil, not about 38 %");
+    }
+
+    /// Known gap. The same trials: oaks in grass grew 0.50 of 1.18 m in height
+    /// at Epping (42 %, the limit) and none in London. Ours are taller in grass
+    /// than on bare soil since 25d3d87b (76 against 58 cm).
+    #[test]
+    #[should_panic(expected = "% as tall in grass as on bare soil, not 42 % or less")]
+    fn a_young_oak_stays_as_short_in_grass_as_in_trials() {
+        let [grass, bare] = oaks_as_in_the_trials();
+        let share = 100.0 * grass.1 / bare.1;
+        assert!(share <= 100.0 * 0.50 / 1.18, "{share:.1} % as tall in grass as on bare soil, not 42 % or less");
+    }
+
+    /// Known gap. 99 sessile oak stands in northern France: height at 100
+    /// years = 20.3 m + 0.032 m for each mm of water the soil can give
+    /// (Bergès et al. 2005, table II, R² 0.247). Our 4 and 12 cells give 72 and
+    /// 216 mm, so 17 % shorter on thin soil; the slope's 95 % range, worked out
+    /// from that R², makes it 11 to 22 %. Limit: 11 %. Ours at 20 years, in 21
+    /// real years' weather: 10.4 %. (4 % when it rains 2.2 mm every day.)
+    #[test]
+    #[should_panic(expected = "% shorter on thin soil, not 11 to 22 %")]
+    fn thin_soil_holds_an_oak_back_as_much_as_in_french_stands() {
+        let [thin, deep] = oaks(20, fv_plants::calendar::Climate::lyneham, [(4, true), (12, true)]);
+        let short = 100.0 * (1.0 - thin.1 / deep.1);
+        assert!(short >= 11.0, "{short:.1} % shorter on thin soil, not 11 to 22 %");
     }
 }
 
