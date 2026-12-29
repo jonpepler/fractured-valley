@@ -61,6 +61,11 @@ pub struct ViewCell {
     /// Open water lying in the cell's bottom (a puddle), mm deep; 0 for
     /// none (water held in a solid doesn't count).
     pub water_mm: f32,
+    /// How much of `light` is the sun's, moon's and sky's steady light, 0 …
+    /// 1, where the view knows it (a valley's 10 cm cells, drawn by their
+    /// shares by night); 0 where it doesn't. What a picture tells a fire's
+    /// light from the night's by. View only.
+    pub sky: f32,
 }
 
 /// A snapshot for drawing, cells in x-fastest order (index = (z·ny + y)·nx + x).
@@ -467,6 +472,7 @@ fn view_cell(c: &Cell, subs: &[Substance], light: [f32; 3], glow: [f32; 3]) -> V
         temp_c: c.temperature(subs).celsius_f64() as f32,
         // 1 mm over a face is FACE_MM2 mg.
         water_mm: if c.open_water() { c.water.0 as f32 / 1_000.0 / crate::substance::FACE_MM2 as f32 } else { 0.0 },
+        sky: 0.0,
     }
 }
 

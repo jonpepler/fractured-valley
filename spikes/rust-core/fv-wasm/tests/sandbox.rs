@@ -96,7 +96,7 @@ fn the_view_wire_carries_every_seen_cell() {
     assert_eq!(&b[..4], view_wire::MAGIC);
     let n = 32 * 32 * 16;
     // Kind and substance go in runs, and only the cells a camera could see
-    // carry numbers (22 bytes or so each): under half what the first form
+    // carry numbers (25 bytes or so each): under half what the first form
     // took (2 bytes every cell, 52 each seen one).
     let v = fv_core::view::Viewer::new().view_sim(s.sim());
     let mut seen = 0;
@@ -104,7 +104,7 @@ fn the_view_wire_carries_every_seen_cell() {
     assert!(seen > 32 * 32, "{seen} seen");
     let first_form = n * 2 + seen * 52;
     assert!(b.len() * 2 < first_form, "{} bytes, against {first_form} before", b.len());
-    assert!(b.len() < seen * 24 + n / 8, "{} bytes for {seen} seen of {n} cells", b.len());
+    assert!(b.len() < seen * 25 + n / 8, "{} bytes for {seen} seen of {n} cells", b.len());
 }
 
 /// The world after the tool session, as a fixed hash. CI runs this with

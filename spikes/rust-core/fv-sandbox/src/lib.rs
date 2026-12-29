@@ -15,7 +15,7 @@ pub mod living;
 
 use fv_core::view::{Block, View, ViewCell, AIR, FACE_TOP_SHADED, FACE_X, FACE_Y, FACE_Z, POROUS, SOLID};
 
-pub const MAGIC: &[u8; 4] = b"FVV3";
+pub const MAGIC: &[u8; 4] = b"FVV4";
 
 struct Reader<'a> { b: &'a [u8], at: usize }
 impl Reader<'_> {
@@ -38,8 +38,9 @@ impl Reader<'_> {
         }
         Err("bad number in view".into())
     }
-    /// The ten numbers of a seen cell: light and glow on the log scale,
-    /// the rest as half floats.
+    /// The numbers of a seen cell: light and glow on the log scale, smoke,
+    /// temperature and water as half floats, and the sky's share of the
+    /// light (a byte).
     fn floats(&mut self, c: &mut ViewCell) -> Result<(), String> {
         for k in 0..3 { c.light[k] = light_of(self.u16()?) }
         for k in 0..3 { c.glow[k] = light_of(self.u16()?) }
@@ -47,6 +48,7 @@ impl Reader<'_> {
         c.mist = of_half(self.u16()?);
         c.temp_c = of_half(self.u16()?);
         c.water_mm = of_half(self.u16()?);
+        c.sky = self.take(1)?[0] as f32 / 255.0;
         Ok(())
     }
 }
@@ -155,7 +157,7 @@ pub const DRAWN_40CM: u8 = 0x80;
 pub const TRACED_ODD: u8 = 0x40;
 
 /// Light from 16 bits (fv-wasm's `valley::light_q`).
-pub fn light_of(q: u16) -> f32 { if q == 0 { 0.0 } else { (q as f32 / 2048.0 - 10.0).exp2() } }
+pub fn light_of(q: u16) -> f32 { if q == 0 { 0.0 } else { (q as f32 / 1024.0 - 30.0).exp2() } }
 
 /// An IEEE half float's bits as an f32 (as `fv_wasm::quant::of_half`).
 pub fn of_half(h: u16) -> f32 {
@@ -171,11 +173,12 @@ pub fn of_half(h: u16) -> f32 {
     f32::from_bits(bits)
 }
 
-/// A frame from either form: `"FVV3"` (a whole box) or `"FVV7"` (a valley:
+/// A frame from either form: `"FVV4"` (a whole box) or `"FVV8"` (a valley:
 /// world size in cells and bricks, the 10 cm part's corner and body, the
 /// far land's sun blend, what changed of its drawing, the far land's light
-/// as shares). An `"FVV5"` (light per far cell) or `"FVV6"` (one sun share)
-/// valley is refused, not misread.
+/// as shares). An older form is refused, not misread: `"FVV3"` or `"FVV7"`
+/// (light from 1/1024 W/m²), an `"FVV5"` (light per far cell) or `"FVV6"`
+/// (one sun share) valley.
 pub fn decode_frame(b: &[u8]) -> Result<Frame, String> {
     if b.get(..4) == Some(MAGIC) {
         let v = decode(b)?;
@@ -183,9 +186,10 @@ pub fn decode_frame(b: &[u8]) -> Result<Frame, String> {
     }
     let mut r = Reader { b, at: 0 };
     match r.take(4)? {
-        b"FVV7" => {}
-        b"FVV5" => return Err("an older valley view (FVV5: far light per cell; this screen reads FVV7, far light as shares): the page and its worker are from different builds".into()),
-        b"FVV6" => return Err("an older valley view (FVV6: one sun share per far cell; this screen reads FVV7, the sun's last three): the page and its worker are from different builds".into()),
+        b"FVV8" => {}
+        b"FVV3" | b"FVV7" => return Err("an older view (FVV3 or FVV7: light from 1/1024 W/m²; this screen reads FVV4 and FVV8, light from 2^-30): the page and its worker are from different builds".into()),
+        b"FVV5" => return Err("an older valley view (FVV5: far light per cell; this screen reads FVV8, far light as shares): the page and its worker are from different builds".into()),
+        b"FVV6" => return Err("an older valley view (FVV6: one sun share per far cell; this screen reads FVV8, the sun's last three): the page and its worker are from different builds".into()),
         _ => return Err("not a sandbox view".into()),
     }
     let world = [r.u32()? as usize, r.u32()? as usize, r.u32()? as usize];
@@ -385,6 +389,8 @@ fn blend_cell(a: &ViewCell, b: &ViewCell, t: f32) -> ViewCell {
     c.mist = lerp(a.mist, b.mist, t);
     c.temp_c = lerp(a.temp_c, b.temp_c, t);
     c.water_mm = lerp(a.water_mm, b.water_mm, t);
+    // (0 is unknown, not none: not blended into a share.)
+    c.sky = if a.sky > 0.0 && b.sky > 0.0 { lerp(a.sky, b.sky, t) } else { b.sky };
     c
 }
 

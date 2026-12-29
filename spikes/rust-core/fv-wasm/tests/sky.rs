@@ -16,7 +16,8 @@ use fv_core::rad::Sky;
 use fv_wasm::valley::{self, drawn_light, far_faces, quiet_light, share_of, Drawn, DETAIL_40CM, OPEN_PZ};
 use std::collections::HashMap;
 
-/// The least light the screen tells from none, summed over the bands.
+/// How close counts as the same, summed over the bands (the screen's
+/// floor once: 1/1024 W/m² a band; the screen now keeps far less).
 const FLOOR: f32 = 3.0 / 1024.0;
 
 /// Views a sweep of the shadows takes (see the module notes).
@@ -112,8 +113,8 @@ fn run_as(name: &str, from: f64, to: f64, day_min: f64, how: Drawing) -> f32 {
                 let want: f32 = light.lit(far_faces(faces), share_of(sun), share_of(sky), share_of(moon)).iter().sum();
                 h.push(now);
                 f.push(want);
-                // Within the screen's floor (a 1/1024 W/m² step in each of
-                // the three bands; less is none) is as close as it can be.
+                // Within 1/1024 W/m² in each of the three bands is as
+                // close as matters.
                 err.push(if (now - want).abs() <= FLOOR { 0.0 } else { (now - want).abs() / want.max(FLOOR) });
             }
         }

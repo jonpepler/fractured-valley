@@ -1,5 +1,5 @@
 //! Numbers made small for the page (view only: the world is never
-//! rounded). Light on a log scale (`light_q`, as the valley's bricks use),
+//! rounded). Light on a log scale (`light_q`: the 10 cm cells and haze),
 //! the rest as IEEE half floats.
 
 pub use crate::valley::{light_of, light_q};

@@ -184,11 +184,22 @@ const JUMP_COS: f32 = 0.984_807_7;
 /// no sweep runs ([`Valley::far_blend`]).
 pub const SETTLE_VIEWS: f32 = 8.0;
 
-/// Light (W/m²) to 16 bits: 2048 steps a doubling from 1/1024 W/m² (0:
-/// none), so a drawn cell's light compares exactly.
-pub fn light_q(v: f32) -> u16 { if v <= 1.0 / 1024.0 { 0 } else { ((v.log2() + 10.0) * 2048.0).round().clamp(1.0, 65535.0) as u16 } }
+/// The faintest light [`light_q`] keeps, as a power of two of W/m²
+/// (2^-30, about 1 nW/m²):
+/// far under starlight, which the screen draws (from 1/1024 W/m², as it
+/// was, all ground lit by the twilight below -8°, the stars or a moon
+/// short of full came to the screen as none and was drawn black).
+pub const LIGHT_Q_FLOOR_LOG2: f32 = -30.0;
+/// Light (W/m²) to 16 bits: 1024 steps a doubling (each within 0.034 %)
+/// from 2^-30 W/m² to 2^34 (0: none), so a drawn cell's light compares
+/// exactly.
+pub fn light_q(v: f32) -> u16 {
+    // (Within half a step of the floor is none, not the first step.)
+    let q = if v > 0.0 { ((v.log2() - LIGHT_Q_FLOOR_LOG2) * 1024.0).round() } else { 0.0 };
+    if q < 1.0 { 0 } else { q.min(65535.0) as u16 }
+}
 /// [`light_q`]'s inverse.
-pub fn light_of(q: u16) -> f32 { if q == 0 { 0.0 } else { (q as f32 / 2048.0 - 10.0).exp2() } }
+pub fn light_of(q: u16) -> f32 { if q == 0 { 0.0 } else { (q as f32 / 1024.0 + LIGHT_Q_FLOOR_LOG2).exp2() } }
 
 /// What plants let through: how deep a full cell of grass, of leaves, is for
 /// light (its natural log's fall straight across; anything else porous 0.36),
@@ -1495,7 +1506,17 @@ impl Valley {
                     let cell_w = if thin { 1.0 } else { near_w };
                     let near = (cell_w > 0.0 && c.kind != AIR).then(|| self.near_light(sim, gx, gy, gz)).flatten();
                     c.light = match near {
-                        Some(q) => { let st = steady_of(light, li, l); let a = fv_core::view::arriving(&w.cells[i], &w.subs, std::array::from_fn(|k| l[k] - st[k] * cell_w)); std::array::from_fn(|k| a[k] + q[k] * cell_w) }
+                        Some(q) => {
+                            let st = steady_of(light, li, l);
+                            let a = fv_core::view::arriving(&w.cells[i], &w.subs, std::array::from_fn(|k| l[k] - st[k] * cell_w));
+                            let lit: [f32; 3] = std::array::from_fn(|k| a[k] + q[k] * cell_w);
+                            // (Of it, the steady light: the shares, and what
+                            // is left of the packets' steady part.)
+                            let steady = fv_core::view::arriving(&w.cells[i], &w.subs, st).iter().sum::<f32>() * (1.0 - cell_w) + q.iter().sum::<f32>() * cell_w;
+                            let all: f32 = lit.iter().sum();
+                            c.sky = if all > 0.0 { (steady / all).clamp(0.0, 1.0) } else { 0.0 };
+                            lit
+                        }
                         None => fv_core::view::arriving(&w.cells[i], &w.subs, l),
                     };
                     c.glow = g;
@@ -1778,7 +1799,7 @@ fn sun_faces(d: [f32; 3], faces: u16) -> Vec<([i64; 3], f32)> {
 /// drawing now (empty: it draws nothing).
 pub struct Patch { pub detail: u8, pub reset: bool, pub bricks: Vec<(u32, u8, Vec<Drawn>)> }
 
-/// Bytes for the screen: `"FVV7"`, the box's size in cells and in bricks
+/// Bytes for the screen: `"FVV8"`, the box's size in cells and in bricks
 /// (u32 ×3 each), the 10 cm part's corner (i32 ×3) and body (as
 /// [`crate::sandbox::view_wire`]), the haze (its count, u32, and per cell
 /// its place u16 ×3, soot and mist f32 ×2, light u16 ×3), the far land's
@@ -1793,13 +1814,14 @@ pub struct Patch { pub detail: u8, pub reset: bool, pub bricks: Vec<(u32, u8, Ve
 /// at 10 cm) comes as shares, lit by the screen from the sky now; the 10 cm
 /// part's cells keep the simulation's own light (u16 ×3, in the body).
 /// (`"FVV5"`, before, sent light u16 ×3 in place of the shares: 16 bytes;
-/// `"FVV6"` one sun share and no blend: 13.)
+/// `"FVV6"` one sun share and no blend: 13; `"FVV7"` light from 1/1024
+/// W/m², not 2^-30.)
 pub fn encode(world: &World, nb: [usize; 3], v: &View, patch: Option<&Patch>, blend: [f32; 2]) -> Vec<u8> {
     let body = crate::sandbox::view_wire::encode(v);
     let drawn: usize = patch.map_or(0, |p| p.bricks.iter().map(|b| 9 + b.2.len() * 15).sum());
     // A power of two: see `Valley::view`.
     let mut o = Vec::with_capacity((64 + body.len() + v.haze.len() * 20 + drawn).next_power_of_two());
-    o.extend_from_slice(b"FVV7");
+    o.extend_from_slice(b"FVV8");
     for d in [world.nx, world.ny, world.nz, nb[0], nb[1], nb[2]] { o.extend_from_slice(&(d as u32).to_le_bytes()) }
     for a in v.at { o.extend_from_slice(&a.to_le_bytes()) }
     o.extend_from_slice(&body);

@@ -5,16 +5,31 @@ use fv_core::view::{View, Viewer, AIR};
 use fv_sandbox::*;
 use fv_wasm::sandbox::{view_wire, Sandbox};
 
-/// The wire keeps light to 0.04 % (log steps of 2^(1/2048)) and the rest
-/// as half floats (to 1 part in 2048, or 6e-8 near zero).
+/// The wire keeps light to 0.034 % (half a log step of 2^(1/1024), from 2^-30
+/// W/m²) and the rest as half floats (to 1 part in 2048, or 6e-8 near
+/// zero).
 fn close(a: &fv_core::view::ViewCell, b: &fv_core::view::ViewCell) {
     assert_eq!((a.kind, a.substance, a.char, a.left, a.sparse), (b.kind, b.substance, b.char, b.left, b.sparse));
-    let near = |x: f32, y: f32, rel: f32| (x - y).abs() <= (y.abs() * rel).max(6.0e-8) || (y < 1.0 / 1024.0 && x == 0.0);
+    let near = |x: f32, y: f32, rel: f32| (x - y).abs() <= (y.abs() * rel).max(6.0e-8) || (y < (-30.0f32 + 1.0 / 2048.0).exp2() && x == 0.0);
     for k in 0..3 {
         assert!(near(a.light[k], b.light[k], 4e-4), "light {:?} vs {:?}", a.light, b.light);
         assert!(near(a.glow[k], b.glow[k], 4e-4), "glow {:?} vs {:?}", a.glow, b.glow);
     }
     for (x, y) in [(a.soot, b.soot), (a.mist, b.mist), (a.temp_c, b.temp_c), (a.water_mm, b.water_mm)] { assert!(near(x, y, 1.0 / 2048.0), "{x} vs {y}") }
+}
+
+/// The wire carries the faintest light the screen draws: the twilight 12°
+/// and 18° down and starlight on grass (2e-5 to 3e-6 W/m²), a quarter
+/// moon's, a full moon's, and the sun's, to 0.034 %, and none as none. (It
+/// stopped at 1/1024 W/m², and fine ground round a fire was drawn black
+/// at nautical dusk against the far land beside it.)
+#[test]
+fn the_wire_keeps_twilight_and_starlight() {
+    for v in [3.0e-7f32, 2.83e-6, 1.81e-5, 4.0e-4, 1.9e-3, 0.23, 430.0, 5000.0] {
+        let back = light_of(fv_wasm::quant::light_q(v));
+        assert!((back - v).abs() <= v * 4e-4, "{v:e} W/m² comes back as {back:e}");
+    }
+    assert_eq!(light_of(fv_wasm::quant::light_q(0.0)), 0.0);
 }
 
 #[test]
@@ -149,7 +164,7 @@ fn pick_finds_a_block() {
 #[test]
 fn a_bad_view_is_refused_cheaply() {
     let head = |nx: u32, ny: u32, nz: u32| {
-        let mut b = b"FVV3".to_vec();
+        let mut b = b"FVV4".to_vec();
         for d in [nx, ny, nz] { b.extend_from_slice(&d.to_le_bytes()) }
         b.extend_from_slice(&7u64.to_le_bytes());
         b.extend_from_slice(&0u32.to_le_bytes());
@@ -179,7 +194,7 @@ fn a_bad_view_is_refused_cheaply() {
     assert!(decode(&far).is_err());
 }
 
-/// The valley's frame (FVV7, WO28's 15-byte drawn cell: shares, not light, the
+/// The valley's frame (FVV8, WO28's 15-byte drawn cell: shares, not light, the
 /// sun's last three traces, and the sun blend) comes
 /// back from the page's decoder exactly as fv-wasm's valley encoded it: every
 /// field of every drawn cell, a 10 cm brick and a 40 cm one, and a frame
@@ -217,10 +232,15 @@ fn a_valley_frame_comes_back_field_for_field() {
     let mut old = b.clone();
     old[..4].copy_from_slice(b"FVV5");
     let e = decode_frame(&old).err().expect("FVV5 refused");
-    assert!(e.contains("FVV5") && e.contains("FVV7"), "{e}");
+    assert!(e.contains("FVV5") && e.contains("FVV8"), "{e}");
     old[..4].copy_from_slice(b"FVV6");
     let e = decode_frame(&old).err().expect("FVV6 refused");
-    assert!(e.contains("FVV6") && e.contains("FVV7"), "{e}");
+    assert!(e.contains("FVV6") && e.contains("FVV8"), "{e}");
+    for tag in [b"FVV3", b"FVV7"] {
+        old[..4].copy_from_slice(tag);
+        let e = decode_frame(&old).err().expect("light from 1/1024 refused");
+        assert!(e.contains("different builds") && e.contains("FVV8"), "{e}");
+    }
 }
 
 // ---- bug 52: a slow frame is waited for, not drawn over ---------------------

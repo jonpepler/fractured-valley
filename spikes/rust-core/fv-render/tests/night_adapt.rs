@@ -302,7 +302,9 @@ fn a_campfire_lights_the_ground_round_it_warm_at_night() {
     r.set_sky(&sky);
     r.exposure.adapt = true;
     let mut px = Vec::new();
-    for _ in 0..3 { px = r.render(&v, &cam) }
+    // (Until the eye has settled: the person is found below as what changes.)
+    let mut last = 0.0;
+    for _ in 0..400 { px = r.render(&v, &cam); if (r.stats.exposure / last - 1.0).abs() < 1e-4 { break } last = r.stats.exposure }
     if let Ok(d) = std::env::var("FV_ADAPT_OUT") {
         let file = std::io::BufWriter::new(std::fs::File::create(format!("{d}/firelight-ring.png")).unwrap());
         let mut enc = png::Encoder::new(file, w, h);

@@ -519,16 +519,15 @@ struct Frame {
     /// Light on every visible top face that doesn't glow, lit or not, for
     /// telling day from night.
     top_light: Vec<f32>,
-    /// With night adaptation: the sim's light on every visible surface that
+    /// With night adaptation: the light drawn on every visible surface that
     /// doesn't glow and gets any light at all, however little (the sim's
-    /// moonlit or twilit ground often gets less than counts as lit).
-    seen_light: Vec<f32>,
+    /// moonlit or twilit ground often gets less than counts as lit), and
+    /// where it is.
+    seen_light: Vec<(f32, [i32; 3])>,
     /// By night, the light on visible tops well within a fire's reach
     /// (its pool), for an eye that adapts to the fire whatever else is in
     /// view.
     fire_light: Vec<(f32, [i32; 3])>,
-    /// Their median, worked out once with the frame.
-    seen_middle: Option<f32>,
     /// The night fill on a top under open sky (summed bands, W/m²).
     night_fill: f32,
     /// The night fill per band (W/m²), for figures under open sky.
@@ -1203,12 +1202,16 @@ impl Renderer {
         // each `scale` screen pixels a side.
         // Only the pool's tops on screen count (the sprite's place, as
         // below), and their light is what the eye keys on.
-        let pool_seen: Vec<f32> = {
+        let on_screen = |list: &[(f32, [i32; 3])]| -> Vec<f32> {
             let n = [self.width.div_ceil(scale) as i32, self.height.div_ceil(scale) as i32];
             let [cx, cy, cz] = camera.centre;
             let o = [n[0] / 2 - 2 * (cx - cy) - 2, n[1] / 2 - (cx + cy - 2 * cz) - 2];
-            frame.fire_light.iter().filter(|(_, c)| { let (sx, sy) = (2 * (c[0] - c[1]) + o[0], c[0] + c[1] - 2 * c[2] + o[1]); sx > -4 && sy > -4 && sx < n[0] && sy < n[1] }).map(|(l, _)| *l).collect()
+            list.iter().filter(|(_, c)| { let (sx, sy) = (2 * (c[0] - c[1]) + o[0], c[0] + c[1] - 2 * c[2] + o[1]); sx > -4 && sy > -4 && sx < n[0] && sy < n[1] }).map(|(l, _)| *l).collect()
         };
+        let pool_seen = on_screen(&frame.fire_light);
+        // (And what the eye adapts its middle to: what it sees, not all
+        // the world loaded round it.)
+        let seen = on_screen(&frame.seen_light);
         // (Each column once: grass counts its tufts and the soil under them.)
         let columns = { let mut c: Vec<[i32; 2]> = frame.fire_light.iter().map(|(_, c)| [c[0], c[1]]).collect(); c.sort_unstable(); c.dedup(); c };
         let columns_seen = {
@@ -1219,7 +1222,7 @@ impl Renderer {
             columns.iter().filter(|c| { let z = z_of[*c]; let (sx, sy) = (2 * (c[0] - c[1]) + o[0], c[0] + c[1] - 2 * z + o[1]); sx > -4 && sy > -4 && sx < n[0] && sy < n[1] }).count()
         };
         let pool_share = columns_seen as f32 * 4.0 * (scale * scale) as f32 / (self.width * self.height).max(1) as f32;
-        let (exposure, day, middle, plain) = self.choose_exposure(&frame, view.tick, groups || view.blocks_version != 0, &pool_seen, pool_share);
+        let (exposure, day, middle, plain) = self.choose_exposure(&frame, view.tick, groups || view.blocks_version != 0, &pool_seen, pool_share, &seen);
         if let Some(c) = look::cloudiness(&self.sky, look::sun_elevation(&self.sky)) { self.held_cover = Some(c) }
         let look = look::look_held(&self.sky, camera.centre, frame.floor_z, exposure, self.light_curve, middle, plain, self.eye_dim, self.held_cover);
         let dim_curve = look.dim_curve();
@@ -1522,7 +1525,7 @@ impl Renderer {
     /// With night adaptation ([`Exposure::adapt`]), also the light on the
     /// scene's middle surface, eased like the exposure: how it shows is the
     /// light pass's (look.rs).
-    fn choose_exposure(&mut self, frame: &Frame, tick: u64, kept: bool, pool: &[f32], pool_share: f32) -> (f32, f32, Option<(f32, f32)>, Option<f32>) {
+    fn choose_exposure(&mut self, frame: &Frame, tick: u64, kept: bool, pool: &[f32], pool_share: f32, seen: &[f32]) -> (f32, f32, Option<(f32, f32)>, Option<f32>) {
         let e = self.exposure;
         // With kept blocks, their (sorted) light counts too: the same
         // percentiles as over all of it, without walking it each frame.
@@ -1602,7 +1605,8 @@ impl Renderer {
         if fire {
             // (The dense cells' own light; kept blocks', lit only, when
             // there are none.)
-            let middle_now = frame.seen_middle.unwrap_or_else(|| pick(&[], lit, far.as_ref().map(|f| &f.lit), ADAPT_PERCENTILE)).max(ADAPT_MIN_W_M2 * 1e-3);
+            let seen_middle = (!seen.is_empty()).then(|| percentile(seen, ADAPT_PERCENTILE));
+            let middle_now = seen_middle.unwrap_or_else(|| pick(&[], lit, far.as_ref().map(|f| &f.lit), ADAPT_PERCENTILE)).max(ADAPT_MIN_W_M2 * 1e-3);
             self.current_middle = Some(self.current_middle.map_or(middle_now, |last| ease(last, middle_now)));
         }
         if self.adapt_w == 0.0 { self.current_middle = None }
@@ -1667,9 +1671,16 @@ impl Renderer {
         let (raw, spread) = keep_firelight(view, &surface_cells, raw, sim_light.as_deref(), lone, fires.as_ref(), floor, part);
         let mut surface_light = smooth_colour(view, &surface_cells, raw, part);
         let fire_lights = fires.as_mut().map(|f| std::mem::take(&mut f.lights)).unwrap_or_default();
-        // The exposure, the scene's middle and the night fill are metered as
-        // before, on the light without the fire's pools (what was moved put
-        // back): drawing them changes nothing else.
+        // The exposure and the scene's middle are metered on the light as
+        // drawn, the fire's pools included (by a fire the sim's packets are
+        // sparse: most firelit cells caught none this tick, and their light
+        // is what the pool gives back); the night fill on the light without
+        // the pools (what was moved put back), as it stands for the sky.
+        // Which surfaces the fire lights more than the sky does
+        // (`keep_firelight`; one it doesn't pool, such as ground under a
+        // roof, counts as before, by its nearness to the fire).
+        let mut fire_lit = vec![true; surface_cells.len()];
+        if let Some(p) = spread.as_ref() { for (&k, &f) in p.at.iter().zip(&p.fire_lit) { fire_lit[k] = f } }
         let pools = spread.map(|p| { let moved = smooth(view, &p.cells, p.moved, SMOOTH_PASSES, part); (p.at, p.add, moved) });
         let metered = pools.as_ref().map(|(at, _, moved)| {
             let mut l = surface_light.clone();
@@ -1692,12 +1703,8 @@ impl Renderer {
             let fill = (ADAPT_FILL * look::nightness(&self.sky) * night_fill(view, &surface_cells, metered.as_ref().unwrap_or(&surface_light), &roofs)).min(cap);
             (SKY_BANDS.map(|b| b * fill), roofs)
         } else { ([0.0; 3], Vec::new()) };
-        let mut unmetered = vec![0.0f32; surface_cells.len()];
-        if let Some((at, add, moved)) = pools {
-            for ((&k, add), m) in at.iter().zip(&add).zip(&moved) {
-                for b in 0..3 { surface_light[k][b] += add[b] }
-                unmetered[k] = add.iter().sum::<f32>() - m.iter().sum::<f32>();
-            }
+        if let Some((at, add, _)) = pools {
+            for (&k, add) in at.iter().zip(&add) { for b in 0..3 { surface_light[k][b] += add[b] } }
         }
         let surface_glow = glow_split(view, &surface_cells);
         let gas_glow = glow_split(view, &gases);
@@ -1794,7 +1801,7 @@ impl Renderer {
         }
         // Light by surface cell, to light a gentle riser as the turf on it.
         let light_at = |j: usize| surface_cells.binary_search(&j).ok().map(|k| surface_light[k]);
-        for (((&(i, open), light), own_glow), unmetered) in surfaces.iter().zip(&surface_light).zip(&surface_glow).zip(&unmetered) {
+        for (((&(i, open), light), own_glow), fire_lit) in surfaces.iter().zip(&surface_light).zip(&surface_glow).zip(&fire_lit) {
             let c = &view.cells[i];
             let (x, y, z) = (i % nx, i / nx % ny, i / (nx * ny));
             let cover = if c.kind == SOLID { covers.get(&[x as i32 + at[0], y as i32 + at[1], z as i32 + at[2]]).copied().unwrap_or_default() } else { CellCovers::default() };
@@ -1906,12 +1913,17 @@ impl Renderer {
                 mirror: [mirror[0], mirror[1], mirror[2], reflect],
                 living,
             };
-            let lsum: f32 = (light.iter().sum::<f32>() - unmetered).max(0.0);
+            let lsum: f32 = light.iter().sum();
             let self_lit = c.glow.iter().sum::<f32>() > SELF_LIT_W;
             if !self_lit && lsum > LIT_MIN { f.lit_light.push(lsum) }
             if !self_lit && open[2] { f.top_light.push(lsum) }
-            if adapt && !self_lit && open[2] && lsum > LIT_MIN && fires.as_ref().is_some_and(|ff| ff.weight(y * nx + x) > 0.5) { f.fire_light.push((lsum, [x as i32 + at[0], y as i32 + at[1], z as i32 + at[2]])) }
-            if adapt && !self_lit && lsum > 0.0 { f.seen_light.push(lsum) }
+            // The pool the eye keys on is what the fire lights more than the
+            // sky does (`keep_firelight`): moonlit or starlit ground at its
+            // rim, or shaded within it, is the night's. (The middle is of all
+            // that is seen.)
+            let by_fire = *fire_lit;
+            if adapt && !self_lit && open[2] && lsum > LIT_MIN && by_fire && fires.as_ref().is_some_and(|ff| ff.weight(y * nx + x) > 0.5) { f.fire_light.push((lsum, [x as i32 + at[0], y as i32 + at[1], z as i32 + at[2]])) }
+            if adapt && !self_lit && lsum > 0.0 { f.seen_light.push((lsum, [x as i32 + at[0], y as i32 + at[1], z as i32 + at[2]])) }
             if open[2] && c.kind == SOLID { let top = z as i32 + at[2] + 1; f.floor_z = Some(f.floor_z.map_or(top, |b| b.min(top))) }
             let list = if c.kind == POROUS { &mut f.tufts } else { &mut f.blocks };
             list.push(sprite);
@@ -1962,7 +1974,6 @@ impl Renderer {
         }
         // Smoke is blended, so draw it far to near (nearer = larger x + y + z).
         f.smoke.sort_by_key(|s| s.cell[0] + s.cell[1] + s.cell[2]);
-        if !f.seen_light.is_empty() { f.seen_middle = Some(percentile(&f.seen_light, ADAPT_PERCENTILE)) }
         f
     }
 }
@@ -2751,13 +2762,17 @@ fn keep_firelight(view: &View, cells: &[usize], mut values: Vec<[f32; 3]>, sim_l
     let pools = rings * 16;
     let (mut energy, mut weight) = (vec![[0.0f32; 3]; pools], vec![0.0f32; pools]);
     // (where in `cells`, the cell, its class, its ring position, how much
-    // the fire sees it, what was moved off it)
-    let mut near: Vec<(usize, usize, usize, f32, f32, [f32; 3])> = Vec::new();
+    // the fire sees it, what was moved off it, the sky's light on it,
+    // whether it is pooled: not the fire's middle)
+    let mut near: Vec<(usize, usize, usize, f32, f32, [f32; 3], f32, bool)> = Vec::new();
     // Only the fire's light is pooled: the sky's (at dusk most of the
     // light, by moonlight some) stays on each cell, else what the fire
     // can't see would give its skylight to what it can. The sky's light on
-    // each class is its dimmest ring beyond the fire's middle, ring by ring
-    // a mean over enough cells to be steady.
+    // a cell is its own share of the steady light (`ViewCell::sky`) where
+    // the view says (a valley's 10 cm cells: shade and all, as traced
+    // there); elsewhere (and where none of its light is the sky's) its
+    // class's dimmest ring beyond the fire's middle, ring by ring a mean
+    // over enough cells to be steady.
     let (mut ring_sum, mut ring_n) = (vec![[0.0f32; 3]; pools], vec![0usize; pools]);
     for (k, &i) in cells.iter().enumerate() {
         let col = i % plane;
@@ -2779,7 +2794,8 @@ fn keep_firelight(view: &View, cells: &[usize], mut values: Vec<[f32; 3]>, sim_l
         if w <= 0.0 || roofs[col] > i / plane + 1 { continue }
         let dim = fires.dist[col] > FIRE_CORE || values[k].iter().sum::<f32>() <= floor * FIRE_POOL_BELOW;
         let pool = pool_of(i, col);
-        let base = sky[pool / rings];
+        // (The share is of the sim's light, before `despeckle` clamped it.)
+        let base = if view.cells[i].sky > 0.0 { std::array::from_fn(|b| values[k][b].min(sim_light[k][b] * view.cells[i].sky)) } else { sky[pool / rings] };
         let lit = fire_sees(view, fires, i);
         // A pooled cell the fire sees gives its share of the sim's own
         // light, before `despeckle` clamped it (what it clamped is the
@@ -2796,7 +2812,7 @@ fn keep_firelight(view: &View, cells: &[usize], mut values: Vec<[f32; 3]>, sim_l
         let given: [f32; 3] = if dim && lit > 0.0 { std::array::from_fn(|b| moved[b] + (sim_light[k][b] - values[k][b] - moved[b]).max(0.0) * w) } else { std::array::from_fn(|b| moved[b] + lone[k][b] * w) };
         for b in 0..3 { energy[pool][b] += given[b] }
         if dim { weight[pool] += lit }
-        near.push((k, i, pool - pool % rings, fires.dist[col] / FIRE_RING - 0.5, if dim { lit } else { 0.0 }, moved));
+        near.push((k, i, pool - pool % rings, fires.dist[col] / FIRE_RING - 0.5, if dim { lit } else { 0.0 }, moved, base.iter().sum::<f32>(), dim));
     }
     if energy.iter().all(|e| *e == [0.0; 3]) { return (values, None) }
     // Each class's light by distance: the energy and the cells it reaches,
@@ -2836,15 +2852,20 @@ fn keep_firelight(view: &View, cells: &[usize], mut values: Vec<[f32; 3]>, sim_l
         std::array::from_fn(|k| profile[class + a][k] * (1.0 - t) + profile[class + b][k] * t)
     };
     let mut given = vec![0.0f32; pools];
-    for &(_, _, class, r, lit, _) in &near { given[class] += lit * at_r(class, r).iter().sum::<f32>() }
-    let mut out = Pooled { at: Vec::with_capacity(near.len()), cells: Vec::with_capacity(near.len()), add: Vec::with_capacity(near.len()), moved: Vec::with_capacity(near.len()) };
-    for (k, i, class, r, lit, moved) in near {
+    for &(_, _, class, r, lit, _, _, _) in &near { given[class] += lit * at_r(class, r).iter().sum::<f32>() }
+    let mut out = Pooled { at: Vec::with_capacity(near.len()), cells: Vec::with_capacity(near.len()), add: Vec::with_capacity(near.len()), moved: Vec::with_capacity(near.len()), fire_lit: Vec::with_capacity(near.len()) };
+    for (k, i, class, r, lit, moved, base, dim) in near {
         let total: f32 = energy[class..class + rings].iter().map(|e| e.iter().sum::<f32>()).sum();
         out.at.push(k);
         out.cells.push(i);
         // A class the fire's light reaches nowhere keeps what it had.
-        out.add.push(if given[class] > 0.0 { at_r(class, r).map(|v| v * lit * total / given[class]) } else { moved });
+        let add = if given[class] > 0.0 { at_r(class, r).map(|v| v * lit * total / given[class]) } else { moved };
+        out.add.push(add);
         out.moved.push(moved);
+        // Lit by the fire more than by the sky: the fire's light given it
+        // beyond the sky's kept on it (the fire's middle: its own light).
+        let fire: f32 = if dim { add.iter().sum() } else { values[k].iter().sum::<f32>() - base };
+        out.fire_lit.push(fire > base);
     }
     (values, Some(out))
 }
@@ -2885,8 +2906,9 @@ fn fire_sees(view: &View, fires: &FireField, i: usize) -> f32 {
 /// What `keep_firelight` took and gives back, by cell near a fire: where in
 /// the surface cells, which cell, the ring's share it gets (added after the
 /// light is smoothed: it is smooth already, and so doesn't bleed past a
-/// roof's edge), and what was moved off it.
-struct Pooled { at: Vec<usize>, cells: Vec<usize>, add: Vec<[f32; 3]>, moved: Vec<[f32; 3]> }
+/// roof's edge), what was moved off it, and whether the fire lights it more
+/// than the sky does.
+struct Pooled { at: Vec<usize>, cells: Vec<usize>, add: Vec<[f32; 3]>, moved: Vec<[f32; 3]>, fire_lit: Vec<bool> }
 
 /// Smooth light in two parts: its brightness over a small neighbourhood (so
 /// shadow edges stay sharp), its colour over a wider one. Dim corners get only

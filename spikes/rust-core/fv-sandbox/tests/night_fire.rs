@@ -176,17 +176,21 @@ fn a_campfire_at_night_lights_its_pool_and_leaves_the_land_round_it_dark() {
     for (j, &Cam { scale, .. }) in cams[..2].iter().enumerate() {
         for (what, seen) in [("moon", &by_moon[j]), ("stars", &by_stars[j])] {
             // Land the fire doesn't light: neither in its pool nor its
-            // flames, and seen before it was lit (not the black past the
-            // world's edge).
+            // flames, not warmed at all by it (by starlight the pool's
+            // faint rim is too dim to pass for the pool, yet warmer than
+            // the land was: what shows warmer than it did, but not what
+            // goes black, which has no warmth), and seen before it was lit
+            // (not the black past the world's edge).
             let warm: std::collections::HashSet<usize> = pool(&seen.lit).into_iter().collect();
-            let land: Vec<usize> = (0..seen.lit.len() / 4).filter(|i| !warm.contains(i) && lum(&seen.lit[i * 4..i * 4 + 4]) < 200.0 && (2.0..200.0).contains(&lum(&seen.cold[i * 4..i * 4 + 4]))).collect();
+            let warmth = |px: &[u8], i: usize| px[i * 4] as i32 - px[i * 4 + 2] as i32;
+            let land: Vec<usize> = (0..seen.lit.len() / 4).filter(|&i| !warm.contains(&i) && !(warmth(&seen.lit, i) > warmth(&seen.cold, i) + 2 && lum(&seen.lit[i * 4..i * 4 + 4]) >= 2.0) && lum(&seen.lit[i * 4..i * 4 + 4]) < 200.0 && (2.0..200.0).contains(&lum(&seen.cold[i * 4..i * 4 + 4]))).collect();
             let mean = |px: &[u8]| land.iter().map(|&i| lum(&px[i * 4..i * 4 + 4])).sum::<f64>() / land.len().max(1) as f64;
             let (cold, lit) = (mean(&seen.cold), mean(&seen.lit));
             let rings = falloff(&seen.lit, 3.0 * scale as f64);
             eprintln!("{what}, scale {scale}: land {cold:.1} cold, {lit:.1} with the fire ({} px); pool {} px, rings {:?}", land.len(), warm.len(), rings.iter().map(|v| v.round()).collect::<Vec<_>>());
             assert!(land.len() > 2000, "{what}, scale {scale}: land beyond the fire in view ({} px)", land.len());
             if what == "moon" { darkening.push(lit / cold) }
-            eprintln!("{what}, scale {scale}: keyed on the pool {:.2}", seen.pools.last().unwrap());
+            eprintln!("{what}, scale {scale}: keyed on the pool {:.2}; exposure cold {:.3e} lit {:.3e}", seen.pools.last().unwrap(), seen.exposures[0], seen.exposures[239]);
             assert!(lit <= cold * 1.03 + 0.5, "{what}, scale {scale}: a fire never makes the land it doesn't light brighter: {lit:.1} against {cold:.1}");
             // Falloff: past the flames (the brightest ring), the pool dims
             // ring by ring (each no brighter than the last but a little)

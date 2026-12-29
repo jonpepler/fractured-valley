@@ -161,17 +161,18 @@ pub fn fill_of(kind: &str, substance: u8, bonds: u8, um: u32) -> Result<Fill, St
 /// The compact view a worker sends the page each tick (little-endian):
 ///
 /// ```text
-/// "FVV3", nx, ny, nz (u32), tick (u64)
+/// "FVV4", nx, ny, nz (u32), tick (u64)
 /// colours: count (u32), then rgb bytes
 /// every cell, x fastest, in runs: count of runs (u32), then per run kind
 ///   (u8), substance (u8), length (LEB128)
 /// seen cells: count (u32), then per cell the gap from the last one's index
 ///   (LEB128; the first counts from −1), char, left, sparse (u8), and the
-///   ten numbers below
+///   numbers below
 /// pieces: count (u32), then position[3] (f32), kind, substance, char,
-///   left, sparse (u8), and the ten numbers
-/// the ten numbers: light[3], glow[3] (W/m², u16 on a log scale, see
-///   `quant::light_q`), soot, mist, temp_c, water_mm (IEEE half floats)
+///   left, sparse (u8), and the numbers
+/// the numbers: light[3], glow[3] (W/m², u16 on a log scale, see
+///   `quant::light_q`), soot, mist, temp_c, water_mm (IEEE half floats),
+///   and the sky's share of the light (u8, 0 … 255 for 0 … 1)
 /// ```
 ///
 /// A cell is "seen" if a camera turned any way could see it: it isn't air
@@ -180,11 +181,12 @@ pub fn fill_of(kind: &str, substance: u8, bonds: u8, um: u32) -> Result<Fill, St
 pub mod view_wire {
     use super::*;
 
-    pub const MAGIC: &[u8; 4] = b"FVV3";
+    pub const MAGIC: &[u8; 4] = b"FVV4";
 
     fn floats(o: &mut Vec<u8>, c: &fv_core::view::ViewCell) {
         for &v in c.light.iter().chain(&c.glow) { o.extend_from_slice(&crate::quant::light_q(v).to_le_bytes()) }
         for v in [c.soot, c.mist, c.temp_c, c.water_mm] { o.extend_from_slice(&crate::quant::half(v).to_le_bytes()) }
+        o.push((c.sky.clamp(0.0, 1.0) * 255.0).round() as u8);
     }
 
     fn leb(o: &mut Vec<u8>, mut v: u32) {
@@ -203,7 +205,7 @@ pub mod view_wire {
     pub fn encode(v: &View) -> Vec<u8> {
         let n = v.nx * v.ny * v.nz;
         // A power of two: see `valley::Valley::view`.
-        let mut o = Vec::with_capacity((64 + n / 8 + n / 4 * 22).next_power_of_two());
+        let mut o = Vec::with_capacity((64 + n / 8 + n / 4 * 25).next_power_of_two());
         o.extend_from_slice(MAGIC);
         for d in [v.nx, v.ny, v.nz] { o.extend_from_slice(&(d as u32).to_le_bytes()) }
         o.extend_from_slice(&v.tick.to_le_bytes());
