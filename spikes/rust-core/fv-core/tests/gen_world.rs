@@ -590,7 +590,7 @@ fn gas_into_a_generated_cell_with_no_room_refines_nothing() {
 /// then the water itself takes it; a small source's warms the air over the
 /// water. No cell and no coarse cell ever holds heat without gas to hold it
 /// (WO31 bug 118). Heat put there by hand is found by
-/// [`Sim::first_stranded`].
+/// [`Sim::first_impossible`].
 #[test]
 fn heat_held_to_coarse_deep_water_warms_no_missing_air() {
     let g = Generator::new(7, GenParams { lake_tile: 1_024, tile_margin: 256, ..GenParams::default() });
@@ -617,13 +617,37 @@ fn heat_held_to_coarse_deep_water_warms_no_missing_air() {
         let given = sim.books.commands;
         assert!(given > 0 && given <= 16 * joules(j).0 as i128, "{j} J a tick: {given} µJ given");
         if j != 400 { continue }
-        // A little put there by hand is found, and its save still opens.
+        // A little put there by hand is found; a save with it (one from
+        // before) loads as it was saved, plays on, and isn't reported.
         let lv = sim.levels.as_ref().unwrap();
         let i = (0..sim.world.cells.len()).find(|&i| !lv.is_coarse_key(sim.world.index.keys[i / 512]) && sim.world.cells[i].gas.iter().all(|m| m.0 == 0)).expect("a fine cell of water");
         sim.world.cells[i].energy = Energy(1_000);
-        assert!(matches!(sim.first_stranded(), Some(fv_core::sim::Impossible::StrandedHeat { .. })), "{:?}", sim.first_stranded());
-        checkpoint::try_import(&checkpoint::export(&sim)).unwrap();
+        assert!(matches!(sim.first_impossible(), Some(fv_core::sim::Impossible::StrandedHeat { .. })), "{:?}", sim.first_impossible());
+        let mut b = checkpoint::try_import(&checkpoint::export(&sim)).unwrap();
+        assert!(b.first_stranded().is_some(), "the load moved the heat");
+        for t in 0..8 {
+            assert_eq!((b.hash(), b.first_impossible()), (sim.hash(), None), "{t} ticks after the load");
+            b.step();
+            sim.step();
+        }
     }
+}
+
+/// A fire's light on ground whose coarse cell holds no gas (the river's
+/// water) warms no air that isn't there: what that ground can't take goes to
+/// the climate store, as its cooling does (WO31 bug 118).
+#[test]
+fn a_fire_by_the_river_warms_no_missing_air() {
+    let g = Generator::new(7, GenParams { lake_tile: 1_024, tile_margin: 256, ..GenParams::default() });
+    let c = [(g.params().valley_x / 8) as i32 - 18, 27];
+    let lo = (c[1]..c[1] + 8).flat_map(|y| (c[0]..c[0] + 8).map(move |x| (x, y))).map(|(x, y)| g.column_span(x, y).0).min().unwrap();
+    let w = g.pool(Edits::new(), [c[0], c[1], lo], [8, 8, 16], (g.params().floor_z / 8) as i32);
+    let mut sim = Sim::new(w, Sky::afternoon());
+    sim.enable_levels_gen(Params::default(), &[]);
+    let z = g.height(c[0] as i64 * 8 + 56, c[1] as i64 * 8 + 8) + 1 - lo as i64 * 8;
+    for tick in 0..48 { for i in 0..9 { sim.schedule(Scheduled { tick, peer: 0, seq: i, command: Command::Heat { x: 56 + i as u16 % 3, y: 8 + i as u16 / 3, z: z as u16, energy: joules(400) } }) } }
+    // (`check` asks `first_impossible`; the light came to such ground from tick 39.)
+    for t in 0..48 { sim.step(); check(&sim, t) }
 }
 
 /// A scratch directory for an edit store (emptied first).

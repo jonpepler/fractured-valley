@@ -2605,6 +2605,17 @@ impl Levels {
         now(ENERGY) + add < (Mass(now(Gas::Vapour as usize).max(0)) * LATENT_HEAT_VAPOUR).0
     }
 
+    /// Gives a change `d` of heat alone (light taken in or given off) to
+    /// coarse cell `c`'s air, after any solid there that keeps its own has
+    /// taken its share. In a generated world, what that air can't take goes
+    /// to the climate store, as the deep ground's: cooling below what its
+    /// gas holds, and warming where there is no gas (ground without pores,
+    /// deep water), from which it could never come out again (WO31 bug 118).
+    fn heat_air(&mut self, c: usize, d: i64) {
+        let cant = if d < 0 { self.energy_floor(c, d) } else { !self.has_gas(c) };
+        if self.gen.is_some() && cant { self.to_climate += d as i128 } else { self.register[c][ENERGY] += d }
+    }
+
     /// Coarse cell `c`'s gas's sensible heat as its coarse step will leave
     /// it so far (its change and register so far in), not below 0.
     fn live_sensible(&self, c: usize) -> i64 {
@@ -2956,7 +2967,8 @@ impl Levels {
     /// what it changed in a coarse brick's kept solids stays there, the
     /// rest goes to the register's energy, and the ghosts' air is put back.
     pub fn after_radiation(&mut self, w: &mut World) {
-        for (s, &b) in self.coarse_list.iter().enumerate() {
+        for s in 0..self.coarse_list.len() {
+            let b = self.coarse_list[s];
             for l in 0..BRICK_CELLS {
                 let i = b * BRICK_CELLS + l;
                 let was = self.saved[s * BRICK_CELLS + l];
@@ -2980,8 +2992,7 @@ impl Levels {
                     let (ox, oy, oz) = w.brick_origin(b);
                     let (lx, ly, lz) = World::local_xyz(l);
                     let c = self.coarse_of(ox + lx, oy + ly, oz + lz);
-                    // (Below its contents' need: to the climate store, as `window_back`.)
-                    if self.gen.is_some() && d < 0 && self.energy_floor(c, d) { self.to_climate += d as i128 } else { self.register[c][ENERGY] += d }
+                    self.heat_air(c, d);
                 }
                 w.cells[i] = was;
                 w.next[i] = was;
@@ -5030,7 +5041,7 @@ impl Levels {
                         for cell in [&mut w.cells[i], &mut w.next[i]] { cell.solid_energy.0 += solid }
                         rest -= solid;
                     }
-                    if rest != 0 { let cc = self.coarse_of(x, y, z); self.register[cc][ENERGY] += rest }
+                    if rest != 0 { let cc = self.coarse_of(x, y, z); self.heat_air(cc, rest) }
                 }
             }
             // Every cell it reached, inside a window too: the light left its
@@ -5091,13 +5102,7 @@ impl Levels {
                     d -= ds + dk;
                     if d == 0 { continue }
                 }
-                if self.gen.is_some() {
-                    // A generated world: what the air of a brick without
-                    // cells can't take (ground without pores) goes to the
-                    // climate store (the deep ground).
-                    if d < 0 && self.energy_floor(cc, d) { self.to_climate += d as i128; continue }
-                }
-                self.register[cc][ENERGY] += d
+                self.heat_air(cc, d);
             }
         }
         // What radiation left in the box's cells the window doesn't hold
@@ -5114,8 +5119,7 @@ impl Levels {
             let (lx, ly, lz) = World::local_xyz(l);
             let at = |b: usize, o: i32, l: usize| (b as i64 + o as i64) as usize * B + l;
             let cc = self.coarse_of(at(bx, lo[0], lx), at(by, lo[1], ly), at(bz, lo[2], lz));
-            if self.gen.is_some() && e < 0 && self.energy_floor(cc, e) { self.to_climate += e as i128; continue }
-            self.register[cc][ENERGY] += e
+            self.heat_air(cc, e);
         }
     }
 

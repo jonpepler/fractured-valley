@@ -1253,6 +1253,8 @@ pub fn try_import_limited(bytes: &[u8], more: &[Substance], limits: Limits) -> R
     if let Some([x, y, z]) = sim.world.first_where(unsound).map(|(x, y, z)| [x, y, z]) { return Err(format!("an impossible store: {:?}", crate::sim::Impossible::Cell { at: [x, y, z], cell: *sim.world.get(x, y, z) })) }
     if let Some(c) = sim.levels.as_ref().and_then(|l| l.first_impossible()) { return Err(format!("an impossible store: {:?}", crate::sim::Impossible::Coarse(c))) }
     if let Some((id, offset, cell)) = sim.bodies.first_where(unsound) { return Err(format!("an impossible store: {:?}", crate::sim::Impossible::Piece { id, offset, cell })) }
+    // Heat held without gas: an older save may have some, and still opens.
+    sim.loaded_stranded = sim.first_stranded().is_some();
     // The lake samples the import filled: at most its box's (each tile
     // once, its edits and everything it generates within the box). (A
     // check of the above: never refused.)

@@ -184,6 +184,12 @@ pub struct Sim {
     pub flow: Flow,
     pub books: Books,
     pub light: Light,
+    /// The save this world was loaded from held heat in the gas store of
+    /// cells without gas (one from before 30 December 2026 may: WO31 bug
+    /// 118). It plays on with it, so `first_impossible` doesn't look for
+    /// it. Not moved out at the load: the loaded world is the one that was
+    /// saved. Set by the reader; neither saved nor in the hash.
+    pub(crate) loaded_stranded: bool,
     /// [`crate::world::World::writes`] at the end of the last tick. When the
     /// world's count has moved by the time this tick radiates, something
     /// outside the tick (a command, a player's or a plant's edit) changed
@@ -385,7 +391,7 @@ impl Sim {
         let books = Books::open(&world);
         let light = Light::new(world.cells.len());
         #[allow(unused_mut)]
-        let mut sim = Sim { world, flow, books, light, sky, queue: Vec::new(), refused: Vec::new(), advect_steps: crate::flow::ADVECT_STEPS, diffuse_hook: None, advect_hook: None, react_hook: None, level_hook: None, flow_hook: None, tick_hook: None, radiate_hook: None, outside_light: Vec::new(), outside_light_tick: 0, outside_walked: Default::default(), tick_all_hook: None, cells_hook: None, bodies: Bodies::new(), structure_every: 10, radiation: Radiation::default(), flames: None, poured: None, #[cfg(feature = "phase-timing")] clock: PhaseClock::default(), levels: None, cpu_phase: None, lights: Vec::new(), window_boxes: Vec::new(), writes_seen: 0, edited: false, fat_listed: None, hides: Vec::new(), ext: Default::default() };
+        let mut sim = Sim { world, flow, books, light, loaded_stranded: false, sky, queue: Vec::new(), refused: Vec::new(), advect_steps: crate::flow::ADVECT_STEPS, diffuse_hook: None, advect_hook: None, react_hook: None, level_hook: None, flow_hook: None, tick_hook: None, radiate_hook: None, outside_light: Vec::new(), outside_light_tick: 0, outside_walked: Default::default(), tick_all_hook: None, cells_hook: None, bodies: Bodies::new(), structure_every: 10, radiation: Radiation::default(), flames: None, poured: None, #[cfg(feature = "phase-timing")] clock: PhaseClock::default(), levels: None, cpu_phase: None, lights: Vec::new(), window_boxes: Vec::new(), writes_seen: 0, edited: false, fat_listed: None, hides: Vec::new(), ext: Default::default() };
         // Experiment: two-resolution wind, when the run asks for it.
         #[cfg(feature = "wind-two-res")]
         if let Some(r) = crate::wind2::requested() { crate::wind2::install(&mut sim, r) }
@@ -882,11 +888,14 @@ impl Sim {
     /// amount (a negative mass or energy, or pores over-full): a grid cell
     /// ([`World::first_impossible`]), an uncovered coarse cell
     /// (`Levels::first_impossible`), or a cell of a piece falling or asleep
-    /// (`Bodies::first_impossible`). None if there is none.
+    /// (`Bodies::first_impossible`); or heat in the gas store of a cell or
+    /// coarse cell with no gas ([`Sim::first_stranded`]), unless
+    /// the save the world was loaded from held some. None if there is none.
     pub fn first_impossible(&self) -> Option<Impossible> {
         if let Some((x, y, z)) = self.world.first_impossible() { return Some(Impossible::Cell { at: [x, y, z], cell: *self.world.get(x, y, z) }) }
         if let Some(c) = self.levels.as_ref().and_then(|l| l.first_impossible()) { return Some(Impossible::Coarse(c)) }
-        self.bodies.first_impossible(&self.world.subs).map(|(id, offset, cell)| Impossible::Piece { id, offset, cell })
+        if let Some((id, offset, cell)) = self.bodies.first_impossible(&self.world.subs) { return Some(Impossible::Piece { id, offset, cell }) }
+        if self.loaded_stranded { None } else { self.first_stranded() }
     }
 
     /// The first grid cell or uncovered coarse cell whose gas store holds
