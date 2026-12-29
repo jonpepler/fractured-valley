@@ -1,7 +1,6 @@
 # Tests that fail with 5 cm cells, and why. Read by ci/cell-5cm.mjs. Each needs
 # an owner and a date; take the line out in the commit that fixes it.
 # crate	test	owner	date	why
-fv-render	a_campfires_ground_pool_holds_its_warm_hue_and_does_not_clip_to_white	wo28	2026-12-25	fire distances in cells, not metres (FIRE_REACH etc.); glow face area 0.01 m²
 fv-render	a_moonlit_pond_keeps_a_faint_sheen_of_the_night_sky	wo28	2026-12-25	not yet looked at
 fv-render	an_eye_adapted_to_the_night_keeps_the_ponds_rules	wo28	2026-12-25	not yet looked at
 fv-render	no_figures_draws_the_campfire_as_before	wo28	2026-12-25	golden pinned at 10 cm
@@ -54,3 +53,4 @@ fv-core	the_wettest_cells_a_command_or_scene_makes_read	wo19	2026-12-29	due 2027
 fv-core	grass_held_at_40_cm_warms_and_cools_as_at_10	engine	2026-12-29	due 2027-01-24: a small real difference, since it was written (0e25fab): on a clear night full grass is 11.72 °C fine and 13.98 held coarse, 2.26 apart where 2 is allowed
 fv-core	a_shallow_pool_lets_most_skylight_through_to_its_bed	engine	2026-12-29	due 2027-01-24: 10 cm only, not a fault: the pool is one cell deep, and 5 cm of water takes in 1.2 % of the skylight, not the 2 to 5 % that 10 cm does
 fv-core	water_in_a_box_at_one_temperature_stays_at_it	engine	2026-12-29	due 2027-01-24: not traced: a film 29 um deep settles 3.8 K warm, where 3 K is allowed; the thinner films of the test after it settle 2.0 to 2.3 K warm at 5 cm
+fv-core	the_ground_of_the_windows_beside_a_fire_shows_its_light	the lead	2026-12-29	new with 45dc2e2: its own control fails before its light is checked: ground coarse in both runs reads 3.4 and 2.9 (3.8 and 2.9 on 3cdc37e), where 5 % apart is allowed
