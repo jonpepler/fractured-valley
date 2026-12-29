@@ -1754,8 +1754,8 @@ fn to_intent(sim: &Sim, a: &crate::body::Animal, act: Action, _s: &Sense) -> Int
         Action::Freeze | Action::Hold { .. } | Action::Call | Action::Snap { .. } => Intent::Alert,
         // (mind-lab's `stand_choice`, off here: a mind lying chose to get up. Never emitted yet.)
         Action::GetUp => Intent::Alert,
-        // (The villagers' hands, lead note q5f8: no animal mind chooses them.)
-        Action::Gather { .. } | Action::PutDown { .. } => Intent::Rest,
+        // (The villagers' hands and fire acts, lead notes q5f8 and mqw1: no animal mind chooses them.)
+        Action::Gather { .. } | Action::PutDown { .. } | Action::Light { .. } | Action::Tend { .. } => Intent::Rest,
         // A charge at something the body can kill is a rush; at anything else (a hare squaring up
         // to a fox) it is a stand, not a pursuit: contests and defence come with WO23's core.
         Action::Charge { entity, .. } => match sim.index_of(entity) {

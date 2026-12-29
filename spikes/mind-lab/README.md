@@ -654,6 +654,14 @@ pick-up of that thing, and a put-down into putting the load down. A hearth has n
 (`Known::id` 0), so no mind can put wood on one yet. Both need the body standing. Tests:
 `tests/hands.rs`.
 
+**Fire as the mind's acts (`Action::Light`, `Action::Tend`; lead note mqw1, piece 2):** the mind's own
+acts of setting a cold hearth within a cell alight and of feeding a burning one. Until now only the
+bridge's practices lit and tended (`chores`, `tend_home`, `wood_home`). No mind chooses them yet, so
+every run and every file is as before: they are saved with tags 13 and 14 once a mind has chosen one.
+The bridge turns each into the body's own act at that hearth, named since `hearthname`. At anything
+else, or a thing the mind doesn't know, they are a stay, and whether a fire catches is the world's
+answer. Both need the body standing. Tests: `tests/fire_acts.rs`.
+
 **The where list (`where<K>`; `mind::Config::where_k`; lead notes bz0y and yx8z):** a choice weighs,
 besides the places in the 8-node workspace (`think::Params::ws_k`), the K most active places of that
 think. Only places its own spreading brought up count (activation above 0), so the mind is offered

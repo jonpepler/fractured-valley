@@ -1987,6 +1987,11 @@ fn translate(v: &mut Villager, d: pw::Deed, f: &Feed, cfg: &BridgeCfg, floor: Op
         // a mind (`Known::id` 0), so no mind can put wood on one yet.)
         Action::Gather { entity } => match thing(entity) { Some(k) => Act::PickUp(k.h), None => Act::Stay },
         Action::PutDown { entity } => match thing(entity) { Some(_) => Act::PutDown, None => Act::Stay },
+        // (Fire, lead note mqw1 piece 2: no mind chooses these yet. A light or a tend is the body's own
+        // act at that hearth, named since `hearthname`; at anything else, or a thing it doesn't know,
+        // it is a stay. Whether it catches is the world's answer.)
+        Action::Light { entity } => match thing(entity).filter(|k| hearthlike(&k.look)) { Some(k) => Act::LightFire(k.h), None => Act::Stay },
+        Action::Tend { entity } => match thing(entity).filter(|k| hearthlike(&k.look)) { Some(k) => Act::Tend(k.h), None => Act::Stay },
     };
     let say = if matches!(d.action, Some(Action::Call)) && say.is_none() { Some(Speech { words: crate::people::talk::Say::Help, loud: 80, to: 0 }) } else { say };
     // (`floor3`: in place of a stay at a desperate need's source, eat or drink it, walking there.)

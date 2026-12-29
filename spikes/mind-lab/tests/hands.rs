@@ -14,14 +14,15 @@ use fv_mind_lab::wild::world::{DAY_S, TICK};
 #[test]
 fn every_action_is_saved_and_read_back() {
     let all = [Action::Stay, Action::WalkTo { x: 3, y: -4 }, Action::Flee { from_x: 1, from_y: 2, speed: 3 }, Action::Snap { entity: 9 }, Action::Eat { entity: 10 }, Action::Sleep,
-        Action::Hold { entity: 11 }, Action::Freeze, Action::Call, Action::Charge { entity: 12, x: 5, y: 6 }, Action::GetUp, Action::Gather { entity: 77 }, Action::PutDown { entity: 78 }];
+        Action::Hold { entity: 11 }, Action::Freeze, Action::Call, Action::Charge { entity: 12, x: 5, y: 6 }, Action::GetUp, Action::Gather { entity: 77 }, Action::PutDown { entity: 78 },
+        Action::Light { entity: 79 }, Action::Tend { entity: 80 }];
     for a in all {
         let mut w = Cx::writer(); let mut x = a; x.ck(&mut w);
         let mut r = Cx::reader(w.buf); let mut y = Action::Stay; y.ck(&mut r);
         assert!(!r.bad(), "{a:?}: {:?}", r.error());
         assert_eq!(y, a);
     }
-    let mut w = Cx::writer(); w.v(13); let mut r = Cx::reader(w.buf); let mut y = Action::Stay; y.ck(&mut r);
+    let mut w = Cx::writer(); w.v(15); let mut r = Cx::reader(w.buf); let mut y = Action::Stay; y.ck(&mut r);
     assert!(r.error().is_some_and(|e| e.contains("unknown action")), "{:?}", r.error());
 }
 

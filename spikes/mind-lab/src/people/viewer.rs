@@ -36,6 +36,8 @@ fn action_text(a: &Action, v: &Valley, who: usize) -> String {
         Action::GetUp => "get up".into(),
         Action::Gather { .. } => "gather".into(),
         Action::PutDown { .. } => "put down".into(),
+        Action::Light { .. } => "light".into(),
+        Action::Tend { .. } => "tend".into(),
     }
 }
 
