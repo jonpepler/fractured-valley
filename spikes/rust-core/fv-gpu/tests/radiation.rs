@@ -196,6 +196,41 @@ fn moss_under_a_clear_night_sky_is_the_same_on_the_gpu() {
 }
 
 /// A radioactive rock on stone: ionising packets, decay heat, dose.
+/// Scraps too light to take an infrared packet whole (bug 85) and films of
+/// water microns thin (bug 71), in smoke and mist, by a campfire: each takes
+/// its share of a packet and passes the rest on, the same on both.
+#[test]
+fn scraps_of_grass_and_thin_films_by_a_fire_are_the_same_on_the_gpu() {
+    compare(|| {
+        let f = campfire(24, 16);
+        let mut w = f.world;
+        let (t, subs) = (celsius(15), w.subs.clone());
+        for y in 0..24 { for x in 0..24 {
+            let Some(z) = (0..15).rev().find(|&z| w.get(x, y, z).has_solid()).map(|z| z + 1) else { continue };
+            if f.torch.iter().any(|p| p.0.abs_diff(x) < 3 && p.1.abs_diff(y) < 3) { continue }
+            let mut c = if (x + y) % 4 == 0 {
+                let mut c = Cell::puddle_um(10, t, &subs);
+                c.water = Mass(CELL_VOLUME_ML * (5 + (x * y) as i64 % 90));
+                c
+            } else {
+                let mut c = Cell::solid_of([GRASS, LEAVES, KINDLING][x % 3], 1000, 100, t, &subs);
+                let all = c.solid_mass().0;
+                let m = [20, 49, 400, 3_000][y % 4] * CELL_VOLUME_ML;
+                for s in &mut c.solid { s.0 = s.0 * m / all }
+                c.water.0 = c.water.0 * m / all;
+                c
+            };
+            if x % 5 == 0 { c.gas[Gas::Soot as usize] = Mass(CELL_VOLUME_ML * 2) }
+            if y % 5 == 0 { c.gas[Gas::Droplets as usize] = Mass(CELL_VOLUME_ML * 20) }
+            c.set_temperature(t, &subs);
+            w.set(x, y, z, c);
+        } }
+        let mut sim = Sim::new(w, Sky::afternoon());
+        torch(&mut sim, &f.torch, 30, joules(2_000));
+        sim
+    }, 40);
+}
+
 #[test]
 fn a_radioactive_rock_is_the_same_on_the_gpu() {
     if let Some(sim) = compare(|| {

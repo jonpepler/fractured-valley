@@ -104,6 +104,25 @@ fn the_exact_replay_gives_plan_a_bit_for_bit_in_mist_smoke_and_pools() {
     assert_eq!(diff, 0, "{diff} of {} cells differ; first {:?}", a.len(), a.iter().zip(&b).find(|(x, y)| x != y));
 }
 
+/// The same in a big box (96 + 96 + 64 cells, so the engine's packets may
+/// cross 512, not 200: `rad::packet_steps`), counted in the air too, where a
+/// packet out of steps leaves its light. A replay that stopped at 200 left
+/// light in mid-air that the engine carries on.
+#[test]
+fn the_exact_replay_gives_plan_a_bit_for_bit_in_a_big_box() {
+    let w = scenes::lone_crown(96, 64, 300);
+    assert!(fv_core::rad::packet_steps(&w) > fv_core::rad::MAX_STEPS);
+    let ps: Vec<[usize; 3]> = [GRASS, LEAVES, NONE].iter().flat_map(|&s| cells_of(&w, s)).collect();
+    let all = calendar::beams(172);
+    let beams: Vec<Beam> = [0, all.len() / 2].iter().map(|&k| all[k]).collect();
+    let sim = fv_core::sim::Sim::new(w, fv_core::rad::Sky::afternoon());
+    let a = light::engine_absorbed(&sim, &ps, &beams, 4);
+    let b = replay::engine_absorbed_replay(&sim, &ps, &beams, 4, Scatter::Exact);
+    assert!(a.iter().any(|&v| v > 0), "lit");
+    let diff = a.iter().zip(&b).filter(|(x, y)| x != y).count();
+    assert_eq!(diff, 0, "{diff} of {} cells differ; first {:?}", a.len(), a.iter().zip(&b).find(|(x, y)| x != y));
+}
+
 /// The growth clock with the exact replay grows the same world, bit for
 /// bit, as with plan A: grass light every 7 days and tree light every 10
 /// (measured at the start of each step, before water is shared), over a

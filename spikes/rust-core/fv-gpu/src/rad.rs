@@ -102,13 +102,13 @@ fn rad_constants(l: &Layout, pl: PoolLayout) -> String {
     let kappa: Vec<String> = (0..4).map(|b| i(rad::water_kappa(b)).to_string()).collect();
     format!(
         "const R_SUBS: u32 = {}u;\nconst R_SIGMA: u32 = {}u;\nconst R_BANDS: u32 = {}u;\nconst R_SOOTB: u32 = {}u;\nconst R_SOOTPM: u32 = {}u;\nconst R_KIR: u32 = {}u;\nconst R_KVIS: u32 = {}u;\nconst R_HEAT: u32 = {}u;\nconst R_COS: u32 = {}u;\nconst R_SIN: u32 = {}u;\nconst R_ABS: u32 = {}u;\n\
-         const R_QUANTUM: u32 = {}u;\nconst R_VQUANTUM: u32 = {}u;\nconst R_MAXPER: u32 = {}u;\nconst R_STEPS: u32 = {}u;\nconst R_BOUNCES: u32 = {}u;\n\
+         const R_QUANTUM: u32 = {}u;\nconst R_VQUANTUM: u32 = {}u;\nconst R_MAXPER: u32 = {}u;\nconst R_STEP_DIV: u32 = {}u;\nconst R_STEPS: u32 = {}u;\nconst R_BOUNCES: u32 = {}u;\n\
          const R_WATER_KAPPA = array<i32, 4>({});\nconst R_WATER_ALB_IR: u32 = {}u;\nconst R_DROP_ALB_IR: u32 = {}u;\nconst R_DROP_ALB_VIS: u32 = {}u;\nconst R_WATER_PER_CELL: i32 = {};\n\
          const R_SOOT_DIV: i32 = {};\nconst R_DROP_DIV: i32 = {};\nconst R_VOL: i32 = {};\nconst R_FACE_MM2: i32 = {};\nconst R_SKIN_PERMILLE: i32 = {};\nconst R_CHAR_SH: i32 = {};\nconst R_WATER_SH: i32 = {};\nconst R_MAX_SIGMA: u32 = {}u;\n\
          const R_FLAME_GLOW: i32 = {};\nconst R_FLAME_K: u32 = {}u;\nconst R_SUN_K: u32 = {}u;\n\
          const P_SLOTS: u32 = {}u;\nconst P_COPY_WORDS: u32 = {}u;\nconst P_HEAT_BASE: u32 = {}u;\nconst P_COMPACT: u32 = {}u;\n",
         l.subs, l.sigma, l.bands, l.sootb, l.sootpm, l.kir, l.kvis, l.heat, l.cos, l.sin, l.abs,
-        u(rad::QUANTUM as u64), u(rad::VISIBLE_QUANTUM as u64), u(rad::MAX_PER_CELL as u64), rad::MAX_STEPS, rad::MAX_BOUNCES,
+        u(rad::QUANTUM as u64), u(rad::VISIBLE_QUANTUM as u64), u(rad::MAX_PER_CELL as u64), 1_000_000 / rad::QUANTUM_STEP_MK, rad::MAX_STEPS, rad::MAX_BOUNCES,
         kappa.join(", "), u(rad::water_albedo(rad::IR)), u(rad::drop_albedo(rad::IR)), u(rad::drop_albedo(rad::RED)), i(WATER_PER_CELL.0),
         i(2_500 * FACE_MM2 / 10_000), i(16_667 * FACE_MM2 / 10_000), i(CELL_VOLUME_ML), i(FACE_MM2), i(fv_core::cell::SKIN_PERMILLE),
         i(CHAR_SPECIFIC_HEAT.0), i(WATER_SPECIFIC_HEAT.0), fv_core::tables::MAX_SIGMA,

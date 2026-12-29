@@ -326,7 +326,8 @@ fn an_old_valley_save_opens_locally_as_it_always_did() {
 #[cfg(all(feature = "bodies", feature = "rot", feature = "plants"))]
 #[test]
 fn an_old_save_with_people_plants_and_rot_opens_locally_as_it_always_did() {
-    old_save("ground-people-plants-rot.fvsb", 0x64eb_cd9a_80f3_6996, ("d0a5e056884aa6bd", "99464c3cf791888c"), ("d85e96283d033b17", "593d1b7857bb67f6"));
+    // (3 ticks on moved with bug 85: its light grass takes and sends heat in shares.)
+    old_save("ground-people-plants-rot.fvsb", 0x64eb_cd9a_80f3_6996, ("d0a5e056884aa6bd", "99464c3cf791888c"), ("88c2e5897513afd8", "e2e1ab18017892b8"));
 }
 
 /// A valley save made by main at 93ffd07 (an 8 m valley, seed 7, two oaks
@@ -343,15 +344,16 @@ fn an_old_save_with_people_plants_and_rot_opens_locally_as_it_always_did() {
 #[test]
 fn a_valley_saved_with_leaves_and_noted_ground_round_trips() {
     let name = "valley-plants-93ffd07.fvsb";
-    // (3 ticks on moved with bug 36: steam in its ground condenses within the tick.)
-    old_save(name, 0x7881_f33c_c80d_3cff, ("72f94e7a4be48625", "b13f5b8faca486c0"), ("d6c036611b2cb278", "e260fc70c79de16a"));
+    // (3 ticks on moved with bug 36, steam in its ground condenses within the
+    // tick, and with bug 85, its light grass takes and sends heat in shares.)
+    old_save(name, 0x7881_f33c_c80d_3cff, ("72f94e7a4be48625", "b13f5b8faca486c0"), ("cd949ac4d95532c8", "9da1d4bbf7ff9ab2"));
     let b = std::fs::read(format!("{}/tests/old-saves/{name}", env!("CARGO_MANIFEST_DIR"))).unwrap();
     let again = Sandbox::load_bytes_local(&b).unwrap().save_bytes().unwrap();
     for (path, s) in [("strict", Sandbox::load_bytes(&again)), ("local", Sandbox::load_bytes_local(&again))] {
         let mut s = s.unwrap_or_else(|e| panic!("{path}: refused: {e}"));
         assert_eq!(s.save_bytes().as_deref(), Ok(&again[..]), "{path}: saved back bit for bit");
         s.step(3);
-        assert_eq!((s.state_digest().as_str(), s.hash().as_str()), ("d6c036611b2cb278", "e260fc70c79de16a"), "{path}: 3 ticks on");
+        assert_eq!((s.state_digest().as_str(), s.hash().as_str()), ("cd949ac4d95532c8", "9da1d4bbf7ff9ab2"), "{path}: 3 ticks on");
     }
 }
 
@@ -541,6 +543,7 @@ fn a_save_from_before_plants_c_opens_converted() {
     check(&s, "converted");
     s.step(10);
     check(&s, "converted, 10 ticks on");
-    assert_eq!((at.as_str(), s.state_digest().as_str()), ("7b681ef5f365e93f", "43faad020947bcba"));
+    // (10 ticks on moved with bug 85: its light grass takes and sends heat in shares.)
+    assert_eq!((at.as_str(), s.state_digest().as_str()), ("7b681ef5f365e93f", "0f525aa85146d835"));
     assert!(Sandbox::load_bytes(&b).err().unwrap().contains("its own length"));
 }

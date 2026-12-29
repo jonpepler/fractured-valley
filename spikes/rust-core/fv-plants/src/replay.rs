@@ -542,16 +542,42 @@ impl Run<'_> {
         let mut bounces: u8 = 1;
         let mut cell = pos.map(|v| v.div_euclid(ONE));
         let mut n = 0;
-        while n < MAX_STEPS {
+        let most = rad::packet_steps(w);
+        while n < most {
             n += 1;
             if !self.inside(cell) { return }
             let i = self.held(cell);
             let (clear_brick, clear) = (self.optic.clear_brick[i / BRICK_CELLS], self.optic.cell[i] & CLEAR != 0);
-            let (t_exit, exit_axis, lo, hi) = step_box(clear_brick, cell, pos, dir, n + BRICK_STEP_MOST <= MAX_STEPS);
+            let (t_exit, exit_axis, lo, hi) = step_box(clear_brick, cell, pos, dir, n + BRICK_STEP_MOST <= most);
             if !clear {
-                // `volume_optics`: what it meets, in proportion to attenuation.
                 let (k_solid, k_soot, k_drop) = self.optic.kappa(w, i, band);
                 let k = k_solid + k_soot + k_drop;
+                // Too big for the cell's light solid: it takes its share, and
+                // the rest goes on (`rad::share_met`).
+                if k_solid > 0 && rad::too_big(&w.cells[i], &w.subs, energy) {
+                    let tau = div_i128(div_i128(k as i128 * t_exit as i128, ONE as i128) * CELL_MM as i128, 1_000) as i64;
+                    let albedo = if bounces < MAX_BOUNCES { self.optic.albedo[w.cells[i].substance as usize][band] } else { 0 };
+                    let (taken, scattered, other) = rad::share_met(tab[((tau >> 8) as usize).min(4095)], k, k_solid, albedo);
+                    let took = Fraction(taken).of(energy);
+                    self.put(i, took, self.ws);
+                    energy -= took;
+                    if energy <= 0 { return }
+                    let u = stream.below(Fraction::ONE.0 - taken);
+                    if u < scattered + other {
+                        let scatters = u < scattered || {
+                            let soot = (stream.below((k_soot + k_drop) as u64) as i64) < k_soot;
+                            !soot && bounces < MAX_BOUNCES && stream.chance(drop_albedo(band))
+                        };
+                        if scatters {
+                            bounces += 1;
+                            dir = isotropic(&mut stream);
+                            continue;
+                        }
+                        self.put(i, energy, self.ws);
+                        return;
+                    }
+                } else {
+                // `volume_optics`: what it meets, in proportion to attenuation.
                 let mut albedo = 0u64;
                 if k > 0 {
                     let r = stream.below(k as u64) as i64;
@@ -583,6 +609,7 @@ impl Run<'_> {
                         self.put(i, energy, self.ws);
                         return;
                     }
+                }
                 }
             }
             let (next, crossed) = step_on(&mut pos, dir, cell, t_exit, exit_axis, lo, hi);

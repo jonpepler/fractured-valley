@@ -257,6 +257,18 @@ fn k_index(t: I) -> u32 {
     return k.x;
 }
 
+// rad::step_energy: what warms a store of heat capacity `cap` (nJ/K) by
+// QUANTUM_STEP_MK, and at least the smallest packet.
+fn step_energy(cap: I) -> I { return mx(divi(cap, i32(R_STEP_DIV)), i_(i32(R_VQUANTUM))); }
+// rad::too_big: more than this cell's see-through solid may take whole.
+fn too_big(x: C, s: S, energy: I) -> bool {
+    if (!lt(i_(i32(R_VQUANTUM)), energy) || !has_solid(x)) { return false; }
+    let k = skin_capacity(x, s);
+    var cap = k;
+    if (!gt0(k)) { cap = solid_capacity(x, s); }
+    return lt(step_energy(cap), energy);
+}
+
 // ── optics ───────────────────────────────────────────────────────────────
 fn water_albedo(band: u32) -> I { if (band == 0u) { return I(R_WATER_ALB_IR, 0u); } return ZERO; }
 fn drop_albedo(band: u32) -> I { if (band == 0u) { return I(R_DROP_ALB_IR, 0u); } return I(R_DROP_ALB_VIS, 0u); }
@@ -436,16 +448,16 @@ fn shares_of(t: I, soot: bool) -> array<I, 4> {
     return array<I, 4>(t64(base), t64(base + 2u), t64(base + 4u), t64(base + 6u));
 }
 
-// The packet cap of everything but open water: none (rad.rs's i64::MAX).
+// The packet cap of all but open water and see-through solids: none (rad.rs's i64::MAX).
 const NO_CAP = I(0xffffffffu, 0x7fffffffu);
 
 // rad::send. start: 0 volume, 1 face, 2 the top of open water `h` deep, 3 its bottom.
 fn send(p: vec3<i32>, start: u32, h: i32, energy: I, budget: I, cap: I, shares: array<I, 4>, albedo: array<I, 4>, kelvin: u32,
         s: ptr<function, I>, glow: ptr<function, array<I, 3>>) -> I {
     if (!gt0(energy)) { return ZERO; }
-    // rad::send's ir_quantum: at most what cools open water (cap, nJ/K) by
-    // QUANTUM_STEP_MK (bug 71).
-    let qir = u32(mx(mn(divi(cap, 2000), i_(i32(R_QUANTUM))), i_(i32(R_VQUANTUM))).x);
+    // rad::send's ir_quantum: at most what cools open water or a see-through
+    // solid (cap, nJ/K) by QUANTUM_STEP_MK (bugs 71, 85).
+    let qir = mn(step_energy(cap), i_(i32(R_QUANTUM))).x;
     var sent_total = ZERO;
     for (var band = 0u; band < 4u; band++) {
         let e_band = of_f(sub(ONE_F, albedo[band]), of_f(shares[band], energy));
@@ -566,7 +578,7 @@ fn emit_cell(i: u32, p: vec3<i32>, x: C, s: S, opq: bool) {
                 from_solid = add(from_solid, emitter(p, caught, t, walb, halfm, surf_cap, false, 3u, 0, &st, &glow));
             } else if (has_solid(x)) {
                 let area = divi(mul(div(mul(s.spv, solid_share(x, s)), ONE_F), i_(ONEQ * C_CELL_MM)), 1000); // not capped: rad.rs `emitters`
-                from_solid = add(from_solid, emitter(p, area, surface_temperature(x, s), s.alb, solid_most, NO_CAP, false, 0u, 0, &st, &glow));
+                from_solid = add(from_solid, emitter(p, area, surface_temperature(x, s), s.alb, solid_most, surf_cap, false, 0u, 0, &st, &glow));
             }
             let tg = gas_temp(x);
             let soot = div(muli(x.gas[SOOT], ONEQ), i_(R_SOOT_DIV));
@@ -986,7 +998,42 @@ fn pk_step(pp: ptr<function, Pk>) -> bool {
     if ((q.opt & OPT_CLEAR) == 0u || band == 4u) {
         let c = load(i); let s = subst(c.sub);
         var k = ZERO; var solid = false; var albedo = ZERO;
-        if (band == 4u) {
+        var ks_big: K3; ks_big.s = ZERO; ks_big.soot = ZERO; ks_big.drop = ZERO;
+        if (band != 4u && too_big(c, s, energy)) { ks_big = band_kappa(c, s, band, kelvin); }
+        if (gt0(ks_big.s)) {
+            // rad::trace_capped: a solid too light to take the packet whole
+            // takes its expected share, and the rest goes on by its own odds
+            // (rad::share_met).
+            let gas_k = add(ks_big.soot, ks_big.drop);
+            let total = add(ks_big.s, gas_k);
+            let prob = absorb_p(tau_of(total, t_exit));
+            let met = mul_div(prob, ks_big.s, total);
+            var scattered = ZERO;
+            if (bounces < R_BOUNCES) { scattered = of_f(s.alb[band], met); }
+            let taken = sub(met, scattered);
+            let took = of_f(taken, energy);
+            if (band >= 1u && band <= 3u) { dep_add(dset, i, 2u + 2u * band, took); }
+            absorb(dset, i, took, band, true);
+            energy = sub(energy, took);
+            if (!gt0(energy)) { return false; }
+            let u = below(&st, sub(ONE_F, taken));
+            if (lt(u, add(scattered, sub(prob, met)))) {
+                if (band >= 1u && band <= 3u) { dep_add(dset, i, 2u + 2u * band, energy); }
+                var scatters = lt(u, scattered);
+                if (!scatters) {
+                    let soot = lt(below(&st, gas_k), ks_big.soot);
+                    if (!soot && bounces < R_BOUNCES) { scatters = chance(&st, drop_albedo(band)); }
+                }
+                if (scatters) {
+                    bounces++;
+                    dir = isotropic(&st);
+                    *pp = Pk(pos, dir, cell, energy, st, band, bounces, kelvin, q.opt, q.n + 1u, dset, brick);
+                    return true;
+                }
+                absorb(dset, i, energy, band, false);
+                return false;
+            }
+        } else if (band == 4u) {
             let mass = div(add(add(solid_mass(c), c.water), cgas_mass(c)), i_(R_VOL));
             var mu = s.ion;
             if (c.sub == 0u) { mu = i_(60); }

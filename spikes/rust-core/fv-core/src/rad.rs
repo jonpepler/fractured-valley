@@ -45,10 +45,37 @@ pub const IONISING: usize = 4;
 /// cell's volume, so it stays the same share of what a cell holds). Hot
 /// cells send many; warm cells send one now and then.
 pub const QUANTUM: i64 = 1_500 * CELL_VOLUME_ML;
-/// The most one infrared packet from open water may cool it by, mK: the
-/// packet shrinks below [`QUANTUM`] when the water is little, so a thin
-/// film doesn't lose its heat in lumps that read as whole degrees.
+/// The most one infrared packet may cool the open water, or the grass, leaves
+/// or twigs, that sends it by, mK: the packet shrinks below [`QUANTUM`] when
+/// there is little of them, so a thin film or a light scrap doesn't lose its
+/// heat in lumps that read as whole degrees. And the most one packet may warm
+/// a light solid by before it gives a share instead of all ([`share_met`]).
 pub const QUANTUM_STEP_MK: i64 = 500;
+/// The energy (µJ) that warms a store of heat capacity `cap` (nJ/K) by
+/// [`QUANTUM_STEP_MK`], and at least the smallest packet.
+#[inline]
+pub fn step_energy(cap: i64) -> i64 { (cap / (1_000_000 / QUANTUM_STEP_MK)).max(VISIBLE_QUANTUM) }
+/// The heat capacity (nJ/K) of what light warms first in a cell's solid: its
+/// surface layer, or all of it where it has none.
+#[inline]
+fn lit_capacity(c: &Cell, subs: &[Substance]) -> i64 { let k = c.skin_capacity(subs).0; if k > 0 { k } else { c.solid_capacity(subs).0 } }
+/// Whether a packet of `energy` is too big to land whole in the see-through
+/// solid of cell `c`: 1.5 J warms 49 mg of grass by 15 K (bug 85).
+#[inline]
+pub fn too_big(c: &Cell, subs: &[Substance], energy: i64) -> bool { energy > VISIBLE_QUANTUM && c.has_solid() && energy > step_energy(lit_capacity(c, subs)) }
+/// What becomes of a packet too big for a cell's light solid, as shares of
+/// 2³²: (taken, scattered, other). It interacts with chance `prob`; of that
+/// `k_solid` of `k` is with the solid, which scatters `albedo` of it and
+/// absorbs the rest: `taken`, given up for certain. The rest of the packet
+/// then scatters off the solid with chance scattered / (2³² − taken), meets
+/// the cell's soot or drops with other / (2³² − taken), and else passes.
+/// Every store gets on average what a packet landing whole gives it.
+#[inline]
+pub fn share_met(prob: u64, k: i64, k_solid: i64, albedo: u64) -> (u64, u64, u64) {
+    let solid = div_i128(prob as i128 * k_solid as i128, k as i128) as i64;
+    let scattered = Fraction(albedo).of(solid);
+    ((solid - scattered) as u64, scattered as u64, prob - solid as u64)
+}
 /// Smallest visible-light packet, µJ (0.5 mJ in a 10 cm cell).
 pub const VISIBLE_QUANTUM: i64 = CELL_VOLUME_ML / 2;
 /// Most packets one cell sends per tick (larger packets beyond this).
@@ -423,7 +450,8 @@ pub fn drop_albedo(band: usize) -> u64 { if band == IR { Fraction::ONE.0 * 2 / 5
 /// starting temperature could otherwise send more than it has.
 /// `water`: open water, sending up from its surface (1) or down from its
 /// bottom into its bed (−1); 0 for everything else. `cap`: the heat capacity
-/// (nJ/K) that limits its infrared packets (open water's), or `i64::MAX`.
+/// (nJ/K) that limits its infrared packets (open water's, and that of grass,
+/// leaves and twigs), or `i64::MAX`.
 #[derive(Copy, Clone)]
 pub(crate) struct Emitter { pub area_q16: i128, pub t: Temperature, pub albedo: [u64; 4], pub from_gas: bool, pub most: i64, pub soot: bool, pub water: i8, pub cap: i64 }
 
@@ -524,7 +552,7 @@ pub(crate) fn emitters(c: &Cell, subs: &[Substance], faces: i64, ambient: Temper
     let s = &subs[c.substance as usize];
     // What the surface store and the gas hold above the surroundings, halved
     // (the gas's shared between soot and drops).
-    let surface_cap = { let k = c.skin_capacity(subs); if k.0 > 0 { k } else { c.solid_capacity(subs) } };
+    let surface_cap = HeatCapacity(lit_capacity(c, subs));
     let surface_store = if c.skin_capacity(subs).0 > 0 { c.skin } else { c.solid_energy };
     let _ = ambient;
     let solid_most = (surface_store.0 / 2).max(0);
@@ -565,7 +593,7 @@ pub(crate) fn emitters(c: &Cell, subs: &[Substance], faces: i64, ambient: Temper
         // the κ it absorbs with (`band_kappa`, uncapped). Capped, a cell
         // thicker than six faces (moss at 60, dense grass) took in more than
         // it gave and warmed itself (WO25, 24 Dec).
-        out.push(Emitter { area_q16: div_i128(div_i128(s.surface_per_volume as i128 * share, one) * ONE as i128 * CELL_MM as i128, 1_000), t: c.surface_temperature(subs), albedo: solid_albedo, from_gas: false, most: solid_most, soot: false, water: 0, cap: i64::MAX });
+        out.push(Emitter { area_q16: div_i128(div_i128(s.surface_per_volume as i128 * share, one) * ONE as i128 * CELL_MM as i128, 1_000), t: c.surface_temperature(subs), albedo: solid_albedo, from_gas: false, most: solid_most, soot: false, water: 0, cap: surface_cap.0 });
     }
     let tg = c.gas_temperature();
     // Soot: 4κV = 4 × (1 per m per mg/L) × mg/V × V = 0.004 m² per mg,
@@ -659,10 +687,11 @@ fn unrolled(energy: i64, shares: [u64; 4], albedo: [u64; 4]) -> i64 {
 #[allow(clippy::too_many_arguments)]
 fn send(w: &World, x: usize, y: usize, z: usize, start: Start, energy: i64, budget: i64, cap: i64, shares: [u64; 4], albedo: [u64; 4], kelvin: u16, stream: &mut Stream, glow: &mut [i64; 3], out: &mut Vec<Packet>) -> i64 {
     if energy <= 0 { return 0 }
-    // An infrared packet from open water carries at most what cools it (heat
-    // capacity `cap`, nJ/K) by QUANTUM_STEP_MK: a thin film sends smaller
-    // lumps, not whole quanta that read as degrees (bug 71).
-    let ir_quantum = QUANTUM.min((cap / (1_000_000 / QUANTUM_STEP_MK)).max(VISIBLE_QUANTUM));
+    // An infrared packet from open water or a see-through solid carries at
+    // most what cools it (heat capacity `cap`, nJ/K) by QUANTUM_STEP_MK: a
+    // thin film (bug 71) or a scrap of grass (bug 85) sends smaller lumps,
+    // not whole quanta that read as degrees.
+    let ir_quantum = QUANTUM.min(step_energy(cap));
     let mut sent_total = 0;
     for band in 0..4 {
         // Each band: the blackbody share, times how well it emits there
@@ -1057,6 +1086,38 @@ fn trace_capped(w: &World, optic: &Optics, mut p: Packet, dep: &Deposits, tally:
         // (A window with ionising sources keeps its full box.)
         let i = at.expect("ionising light in a sparse world");
         let c = &w.cells[i];
+        // Grass, leaves or twigs too light to take the packet whole take its
+        // expected share of it, and the rest goes on: scattered, stopped by
+        // the cell's soot or drops, or through, each by its own odds.
+        let big = (p.band as usize) < 4 && too_big(c, subs, p.energy);
+        let kappa = if big { band_kappa(c, subs, p.band as usize, p.kelvin as usize) } else { (0, 0, 0) };
+        if kappa.0 > 0 {
+            let (band, k) = (p.band as usize, kappa.0 + kappa.1 + kappa.2);
+            let tau = div_i128(div_i128(k as i128 * t_exit as i128, ONE as i128) * CELL_MM as i128, 1_000) as i64;
+            let albedo = if p.bounces < MAX_BOUNCES { band_albedo(&subs[c.substance as usize], band) } else { 0 };
+            let (taken, scattered, other) = share_met(tab[((tau >> 8) as usize).min(4095)], k, kappa.0, albedo);
+            let took = Fraction(taken).of(p.energy);
+            if (1..=3).contains(&band) { dep.light[i][band - 1].fetch_add(took, Relaxed); }
+            dep.solid[i].fetch_add(took, Relaxed);
+            dep.band(i, band, took);
+            p.energy -= took;
+            if p.energy <= 0 { return }
+            let u = p.stream.below(Fraction::ONE.0 - taken);
+            if u < scattered + other {
+                if (1..=3).contains(&band) { dep.light[i][band - 1].fetch_add(p.energy, Relaxed); }
+                let scatters = u < scattered || {
+                    let soot = (p.stream.below((kappa.1 + kappa.2) as u64) as i64) < kappa.1;
+                    !soot && p.bounces < MAX_BOUNCES && p.stream.chance(drop_albedo(band))
+                };
+                if scatters {
+                    p.bounces += 1;
+                    p.dir = isotropic(&mut p.stream);
+                    continue;
+                }
+                absorb(dep, i, &p, Meets::Gas);
+                return;
+            }
+        } else {
         let (k, meets, albedo) = volume_optics(c, subs, p.band as usize, p.kelvin as usize, &mut p.stream);
         // Open water lying in the cell's bottom takes its share of every packet
         // whose path dips below its surface, rather than a whole packet now
@@ -1100,6 +1161,7 @@ fn trace_capped(w: &World, optic: &Optics, mut p: Packet, dep: &Deposits, tally:
                 absorb(dep, i, &p, meets);
                 return;
             }
+        }
         }
         }
         // Move to the next cell.
@@ -1839,6 +1901,92 @@ mod tests {
         }
         let mean = sent as f64 / ticks as f64;
         assert!((mean / share as f64 - 1.0).abs() <= 2.0 / 30.0, "a 500 mJ flame sent {mean:.0} µJ a tick on average");
+    }
+
+    /// Bug 85: a packet too big for a light solid gives it a share for
+    /// certain, and on average every store gets what packets small enough to
+    /// land whole give it: 49 mg of grass, 1 g, and 1 g in smoke and mist, in
+    /// infrared and red. Over 300,000 packets each, within 4 standard errors
+    /// of the small ones' shares (one lands or doesn't: √(s(1−s)/n)).
+    #[test]
+    fn a_packet_too_big_for_a_scrap_gives_every_store_its_share_on_average() {
+        use crate::substance::{Gas, GRASS};
+        let t = celsius(15);
+        for (mg, soot, drops) in [(49i64, 0i64, 0i64), (1_000, 0, 0), (1_000, 20_000, 400_000)] { for band in [IR, 1] {
+            let mut w = World::new(8, 8, 8, 3, t);
+            let subs = w.subs.clone();
+            let mut c = Cell::solid_of(GRASS, 1000, 0, t, &subs);
+            let all = c.solid_mass().0;
+            for m in &mut c.solid { m.0 = m.0 * mg * 1_000 * CELL_VOLUME_ML / 1_000 / all }
+            c.gas[Gas::Soot as usize] = Mass(soot);
+            c.gas[Gas::Droplets as usize] = Mass(drops);
+            c.set_temperature(t, &subs);
+            let small = VISIBLE_QUANTUM;
+            // Big for this cell, and with its remainder big after it.
+            let big = 40 * step_energy(lit_capacity(&c, &subs));
+            assert!(too_big(&c, &subs, big) && !too_big(&c, &subs, small));
+            w.set(4, 4, 4, c);
+            let i = w.idx(4, 4, 4);
+            let optic = optics(&w);
+            let n = 300_000u64;
+            // (solid, gas, met by a visible band), as shares of what was sent.
+            let run = |e: i64| -> [f64; 3] {
+                let zeros = || (0..w.cells.len()).map(|_| AtomicI64::new(0)).collect::<Vec<_>>();
+                let dep = Deposits { gas: zeros(), solid: zeros(), light: (0..w.cells.len()).map(|_| [AtomicI64::new(0), AtomicI64::new(0), AtomicI64::new(0)]).collect(), dose: zeros(), bands: None, implicit: Default::default(), exits: None, ir_out: AtomicI64::new(0) };
+                let (mut out, mut k) = (Tally::default(), 0);
+                for seed in 0..n {
+                    let mut s = Stream(hash(seed, e as u64, band as u64, 0x7e6));
+                    let mut pos = centre(4, 4, 4, &mut s);
+                    pos[2] = 4 * ONE;
+                    let dir = lambert(&mut s, 2, 1);
+                    trace(&w, &optic, Packet { pos, dir, energy: e, band: band as u8, bounces: 0, kelvin: 288, stream: Stream(s.next()) }, &dep, &mut out, &mut k);
+                }
+                let (solid, gas, light) = (dep.solid[i].load(Relaxed), dep.gas[i].load(Relaxed), dep.light[i][0].load(Relaxed));
+                assert_eq!(solid + gas + out.radiation_out, e * n as i64, "every µJ lands or leaves");
+                [solid, gas, light].map(|v| v as f64 / (e * n as i64) as f64)
+            };
+            let (a, b) = (run(small), run(big));
+            eprintln!("{mg} mg, soot {soot}, drops {drops} µg, band {band}: small {a:.5?}, big {b:.5?}");
+            for k in 0..3 {
+                // Light met more than once counts again: its share can pass 1.
+                let se = 2f64.sqrt() * ((a[k] * (1.0 - a[k]).abs().max(0.25) + 1.0 / n as f64) / n as f64).sqrt();
+                assert!((a[k] - b[k]).abs() <= 4.0 * se, "store {k}, {mg} mg, band {band}: {:.5} in big packets, {:.5} in small, se {se:.5}", b[k], a[k]);
+            }
+        } }
+    }
+
+    /// Bug 85: a light scrap sends its heat in lumps that cool it by at most
+    /// half a kelvin, and as much of it on average as its area and
+    /// temperature say.
+    #[test]
+    fn a_light_scrap_sends_its_heat_in_small_lumps_and_no_less_of_it() {
+        use crate::substance::GRASS;
+        let t = celsius(15);
+        for mg in [49i64, 300, 1_000] {
+            let mut w = World::new(8, 8, 8, 3, t);
+            let subs = w.subs.clone();
+            let mut c = Cell::solid_of(GRASS, 1000, 0, t, &subs);
+            let all = c.solid_mass().0;
+            for m in &mut c.solid { m.0 = m.0 * mg * 1_000 * CELL_VOLUME_ML / 1_000 / all }
+            c.set_temperature(t, &subs);
+            w.set(4, 4, 4, c);
+            let i = w.idx(4, 4, 4);
+            let expected: i64 = emitters(&c, &subs, 6, t).into_iter().map(|e| unrolled(e.energy(t), e.shares(), e.albedo)).sum();
+            let (ticks, mut sent, mut lump, mut out) = (100_000, 0i64, 0, Vec::new());
+            for k in 0..ticks {
+                w.tick = k;
+                out.clear();
+                sent += emit(&w, i, 4, 4, 4, &mut out).0;
+                lump = lump.max(out.iter().map(|p| p.energy).max().unwrap_or(0));
+            }
+            let step = lump as f64 * 1e6 / lit_capacity(&c, &subs) as f64;
+            let mean = sent as f64 / ticks as f64;
+            // One lump or none a tick, at worst: √(expected × lump / ticks).
+            let se = (expected as f64 * lump as f64 / ticks as f64).sqrt();
+            eprintln!("{mg} mg: {mean:.1} µJ a tick, expected {expected}, se {se:.1}; the biggest lump cools it {step:.0} mK");
+            assert!(step <= QUANTUM_STEP_MK as f64, "a lump cools it {step:.0} mK");
+            assert!((mean - expected as f64).abs() <= 4.0 * se, "{mg} mg sent {mean:.1} µJ a tick, expected {expected}");
+        }
     }
 
     /// A packet that crosses a clear brick in one step and is reflected by

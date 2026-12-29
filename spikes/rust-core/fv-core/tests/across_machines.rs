@@ -155,8 +155,10 @@ fn a_scripted_collapse_gives_the_same_bits_on_every_machine() {
 /// for firelight leaving a window's sides walked on over valley ground
 /// (bug 95): was 0x8d50_c1bf_5551_f584; and for steam in a closed solid's pores
 /// condensing to equilibrium within the tick, not at an outer face's dew rate
-/// (WO31 bug 36; the ground under the fire): was 0x3c3d_606b_8735_ef6f.)
-const VALLEY_FIRE: u64 = 0x012d_a52b_caf7_948a;
+/// (WO31 bug 36; the ground under the fire): was 0x3c3d_606b_8735_ef6f; and for
+/// light grass that takes and sends infrared in shares of at most half a
+/// kelvin, not whole packets (bug 85, second half): was 0x012d_a52b_caf7_948a.)
+const VALLEY_FIRE: u64 = 0x203c_0b8a_443f_f3d0;
 
 #[test]
 fn a_valley_fire_on_split_windows_gives_the_same_bits_on_every_machine() {
