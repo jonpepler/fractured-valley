@@ -697,6 +697,22 @@ pub fn in_split_block(w: &fv_core::world::World, at: [usize; 3]) -> bool {
     (0..8).any(|d| open(d) && part >> d & 1 == 0)
 }
 
+/// Whether a sleeping piece is to go into the grid to burn only because what it
+/// lies in or beside counts as alight while its surface is below ignition, 350 °C
+/// (bug 94: warm grass, down to 15 °C). Not one alight itself or hot enough to be.
+fn only_called_alight(w: &fv_core::world::World, p: &fv_core::bodies::Piece) -> bool {
+    use fv_core::{cell::{Cell, CHAR, VOLATILE}, chem::IGNITION};
+    let burns = |c: &Cell| c.solid[VOLATILE].0 > 0 || c.solid[CHAR].0 > 0;
+    if p.cells.iter().any(|(_, c)| c.lit || c.flame.0 != 0 || (burns(c) && c.surface_temperature(&w.subs) >= IGNITION)) { return false }
+    let Some(a) = &p.asleep else { return false };
+    let mut alight = a.map.iter().flat_map(|q| (0..7).filter_map(move |d| {
+        let mut n = *q;
+        if d > 0 { let k = (d - 1) / 2; n[k] = if d % 2 == 1 { n[k] + 1 } else { n[k].checked_sub(1)? } }
+        Some(n)
+    })).filter(|n| n[0] < w.nx && n[1] < w.ny && n[2] < w.nz).filter_map(|n| w.try_idx(n[0], n[1], n[2])).map(|i| &w.cells[i]).filter(|c| c.lit || c.flame.0 != 0).peekable();
+    alight.peek().is_some() && alight.all(|c| c.surface_temperature(&w.subs) < IGNITION)
+}
+
 /// A piece asleep more than 10 mm into the ground or another piece, or one that
 /// got hot and couldn't be squared up into the grid to burn (the engine's #54
 /// and its bounds; lead and engine, 24 Dec).
@@ -714,7 +730,8 @@ fn deep_sleep(sim: &fv_core::sim::Sim) -> Option<(String, String)> {
         // (Which: a lone leaf stuck in a corner isn't a fallen crown.)
         let biggest = b.pieces.iter().filter(|p| p.heat_blocked).max_by_key(|p| p.cells.len());
         let which = biggest.map(|p| format!(", the biggest of {} cells, {}", p.cells.len(), sim.world.subs[p.cells[0].1.substance as usize].name)).unwrap_or_default();
-        return Some(("deep_sleep".into(), format!("{} hot sleeping pieces had no room to square up{which}", b.heat_snap_failed)));
+        let cool = if biggest.is_some_and(|p| only_called_alight(&sim.world, p)) { ", beside fuel that counts as alight but is cool" } else { "" };
+        return Some(("deep_sleep".into(), format!("{} hot sleeping pieces had no room to square up{which}{cool}", b.heat_snap_failed)));
     }
     None
 }
