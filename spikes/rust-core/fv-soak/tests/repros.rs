@@ -2227,3 +2227,54 @@ fn far_bare_soil_is_as_bright_as_near() {
 fn warm_feet_do_not_overheat_a_film_of_water() {
     play("scene ground 8 8 8 1\nput hi0 lo1 -1 3x4x3 solid:8 900\nstep 6\nput lo39 lo1 1 1x1x1 water:1000 15\nstep 63\nheat hi1 hi0 1 500 5\nstep 82\nheat lo13 lo0 2 500 5\nstep 4\nbody lo24 lo0\nstep 15\n");
 }
+
+/// Two fires well apart: the second's windows touch and share one flow, held
+/// by one of them that isn't the world's first window (the first fire's).
+/// Every tick's save reads back as the world it came from. (WO31 bug 116:
+/// each window's light is saved at the window's own size, and the import took
+/// the holder's to be as large as the flow it holds: "a steady light part
+/// ends early", so the save, or a friend's join, was refused. Soak seed
+/// 6339948.)
+#[test]
+fn a_save_with_two_fires_apart_loads() {
+    use fv_core::gen::{Edits, Generator, Params as GenParams};
+    use fv_core::{checkpoint, levels::Params, rad::Sky, sim::{Command, Scheduled, Sim}, substance::GRASS, units::joules};
+    const N: i32 = 24;
+    let g = Generator::new(7, GenParams { lake_tile: 1_024, tile_margin: 256, ..GenParams::default() });
+    // Grass beside the river, in the middle of the box, for the first fire;
+    // the second near a corner.
+    let f = (0..400i64).map(|d| { let (x, y) = (g.params().valley_x + 30 + d, 160); [x, y, g.height(x, y) + 1] }).find(|&[x, y, z]| {
+        let l = ((z.rem_euclid(8) * 8 + y.rem_euclid(8)) * 8 + x.rem_euclid(8)) as usize;
+        g.brick([x, y, z].map(|v| v.div_euclid(8) as i32)).cell(l).substance == GRASS
+    }).expect("grass");
+    let c = [(f[0] / 8) as i32 - N / 2, (f[1] / 8) as i32 - N / 2];
+    let spans: Vec<(i32, i32)> = (c[1]..c[1] + N).flat_map(|by| (c[0]..c[0] + N).map(move |bx| (bx, by))).map(|(bx, by)| g.column_span(bx, by)).collect();
+    let (lo, hi) = (spans.iter().map(|s| s.0).min().unwrap(), spans.iter().map(|s| s.1).max().unwrap());
+    let w = g.pool(Edits::new(), [c[0], c[1], lo], [N as usize, N as usize, (hi - lo + 3) as usize], (g.params().floor_z / 8) as i32);
+    let mut sim = Sim::new(w, Sky::afternoon());
+    let ground = |x: i64, y: i64| [x, y, g.height(c[0] as i64 * 8 + x, c[1] as i64 * 8 + y) + 1 - lo as i64 * 8];
+    let (first, second) = (ground(f[0] - c[0] as i64 * 8, f[1] - c[1] as i64 * 8), ground(170, 20));
+    let (mut seq, mut fine) = (0, Vec::new());
+    for at in [first, second] { for dy in 0..4 { for dx in 0..4 {
+        let [x, y, z] = [at[0] + dx, at[1] + dy, at[2]];
+        for tick in 0..60 { seq += 1; sim.schedule(Scheduled { tick, peer: 0, seq, command: Command::Heat { x: x as u16, y: y as u16, z: z as u16, energy: joules(400) } }); }
+        let k = [x, y, z].map(|v| (v / 8) as i32);
+        if at == first && !fine.contains(&k) { fine.push(k) }
+    }}}
+    sim.enable_levels_gen(Params { split: 99, ..Params::default() }, &fine);
+    let (mut tried, mut refused) = (0, Vec::new());
+    for _ in 0..24 {
+        sim.step();
+        // (The first window's own flow, and another window holding one that
+        // more than one share.)
+        let e = sim.flow.edge.as_ref().unwrap();
+        if sim.bodies.in_flight() || !e.others.iter().any(|o| o.vel.is_empty()) { continue }
+        tried += 1;
+        match checkpoint::try_import(&checkpoint::export(&sim)) {
+            Ok(b) => assert_eq!(b.hash(), sim.hash(), "tick {}: another world read back", sim.world.tick),
+            Err(why) => refused.push(format!("tick {}: {why}", sim.world.tick)),
+        }
+    }
+    assert!(tried > 0, "no windows ever shared a flow");
+    assert!(refused.is_empty(), "{} of {tried} saves don't load: {}", refused.len(), refused.join("; "));
+}
