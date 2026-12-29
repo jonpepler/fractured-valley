@@ -99,9 +99,9 @@ pub struct BridgeCfg { pub sched: Sched, pub chores: bool,
     /// long falls asleep where it is, whatever the mind wants, unless fleeing or striking; it
     /// sleeps until the debt has fallen. Driven by the debt alone, never by the hour.
     pub debt_sleep: bool,
-    /// Lead notes vpwn and bbun (`relief`, 0x0150): learning from relief (`relief_learn`). When a
-    /// felt need eases, the place the body is at, and anyone in sight who eased loneliness, come to
-    /// hold what the need wants; where a pressing need gets worse, the place's hold weakens.
+    /// Lead notes vpwn, bbun and jm61 (`relief2`, 0x0154): learning from relief over each stay at a
+    /// place (`relief_learn`); the links it learns are left alone by co-activation
+    /// (`mind::Config::relief_objs`).
     pub relief: bool,
     /// Lead note mqw1 (`hearthname`, 0x0153): each hearth a mind knows has a name (`hearth_kind`),
     /// so relief can credit a fire and a mind can come to think of one.
@@ -989,7 +989,7 @@ pub struct Villager { pub p: Person, pub scene: Scene, pub mental: Mental,
     pub ext19: MentalExt19,
     /// `debtsleep`'s sleep debt (`MentalExt20`; default, hashing nothing, in other modes).
     pub ext20: MentalExt20,
-    /// `relief`'s last felt needs (`MentalExt21`; default, hashing nothing, in other modes).
+    /// `relief2`'s stay under way (`MentalExt21`; default, hashing nothing, in other modes).
     pub ext21: MentalExt21,
     /// A wanderer's legs that ended at their camp this tick, a measure only (never saved or
     /// hashed; taken each tick into `walks::Walks`, in every mode).
@@ -1328,79 +1328,115 @@ fn write_scene(v: &mut Villager, f: &Feed, heard: Vec<Utterance>, touched: &[Han
 fn light_of(f: &Feed) -> Light { Light { level: f.light.level as i32, east: f.light.bright_from < 2048 } }
 
 /// The needs a think listens to (thirst, hunger, cold, loneliness, dirt, pain), as the scene holds them.
-/// `MentalExt21` (`relief`): the felt needs at the last feed, in `RELIEF_NEEDS` order (`None`
-/// before the first), and how many links relief has strengthened and weakened (a count kept
-/// with the state). Kept by the bridge, read by no mind. Default (hashing nothing) in other modes.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct MentalExt21 { pub last: Option<[i32; 7]>, pub up: u32, pub down: u32 }
+/// `MentalExt21` (`relief2`): the stay under way, for learning from relief. The place node the body
+/// is at (`u32::MAX` none), the felt needs on arriving (`RELIEF_NEEDS` order), the relief felt for
+/// each since (the needs' falls, summed, at most 1000), who and what was there when each need eased
+/// (need, node), the felt needs at the last feed (`None` before the first), and how many links a
+/// stay has moved up and down (a count kept with the state). Kept by the bridge, read by no mind.
+/// Default (hashing nothing) in other modes.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MentalExt21 { pub at: u32, pub came: [i32; 7], pub got: [i32; 7], pub there: Vec<(u8, u32)>, pub last: Option<[i32; 7]>, pub up: u32, pub down: u32 }
+impl Default for MentalExt21 { fn default() -> Self { MentalExt21 { at: u32::MAX, came: [0; 7], got: [0; 7], there: vec![], last: None, up: 0, down: 0 } } }
 impl Hash for MentalExt21 {
     fn hash<H: std::hash::Hasher>(&self, h: &mut H) {
         if *self == MentalExt21::default() { return; }
-        0x0151u16.hash(h); self.last.hash(h); self.up.hash(h); self.down.hash(h);
+        0x0155u16.hash(h); self.at.hash(h); self.came.hash(h); self.got.hash(h); self.there.hash(h); self.last.hash(h); self.up.hash(h); self.down.hash(h);
     }
 }
-/// `relief`: the felt needs it watches: thirst, hunger, cold, loneliness, dirt, pain (as the scene
+/// `relief2`: the felt needs it watches: thirst, hunger, cold, loneliness, dirt, pain (as the scene
 /// holds them, `needs`) and tiredness (the mind's own fatigue).
 pub const RELIEF_NEEDS: usize = 7;
-/// `relief`: a link grows by this per mille of the relief felt (a need's fall, 0..1000). [U]
-pub const RELIEF_GAIN: i32 = 250;
-/// `relief`: a need this pressing or more that gets worse at a place weakens the place's hold on
-/// what it wants, by a quarter of `RELIEF_GAIN` per mille of the rise. [U]
+/// `relief2`: the learning rate (per mille): at the end of a stay a link moves this share of the
+/// way from what it held towards the relief felt (Rescorla & Wagner 1972's form, with the relief
+/// as what the outcome was worth). A declared guess, run at half and double (store
+/// `runs/e-relief2/`). [U]
+pub const RELIEF_RATE: i32 = 300;
+/// `relief2`: a need this pressing or more on arriving, that found no relief over the stay,
+/// lowers the place's links to what it wants towards nothing: it came needing it, and it didn't
+/// help. [U]
 pub const RELIEF_PRESSING: i32 = 500;
-/// `relief`: the needs' nodes in `RELIEF_NEEDS` order.
+/// `relief2`: the needs' nodes in `RELIEF_NEEDS` order.
 fn relief_nodes(v: &Villager) -> [u32; RELIEF_NEEDS] {
     let ids = &v.p.ids;
     [ids.thirst, ids.hunger, ids.cold, ids.lonely, ids.dirty, ids.pain, ids.fatigue]
 }
-/// Lead notes vpwn and bbun (`relief`): learning from relief, the same for every need. A need's
-/// object is read from the mind itself: what its node wants (a `WANTS` link) and is good (a
-/// positive value), so thirst's is water, tiredness's rest, cold's comfort, loneliness's a person;
-/// pain's want (danger) is not good and is never credited. When a need falls by `d` (0..1000)
-/// between feeds, the place the body is at and what it wants grow linked (both ways, `FEELS`) by
-/// `d` × `RELIEF_GAIN` per mille; so does each person in sight and each lit hearth in sight (with
-/// `hearthname`), and the need with each of them, which comes to be wanted for itself (loneliness
-/// with a friend, cold with a fire). When a need at `RELIEF_PRESSING` or more rises
-/// there, the place's links to it fall by a quarter of that rate, so a place where relief stopped
-/// coming loses its hold. Asleep, only the body's needs count, not company: a sleeper doesn't
-/// notice who is there. Without `hearthname` a hearth has no name in a mind (`Known::id` 0), so a
-/// fire is credited only through the place it burns at.
+/// `relief2`: what a need's node wants and is good, read from the mind itself (a `WANTS` link to a
+/// node of positive value): water for thirst, rest for tiredness, comfort for cold, a person for
+/// loneliness; pain's want (danger) is not good and never counts.
+fn relief_wants(m: &crate::mind::Mind<crate::store::Runtime>, n: u32) -> Vec<u32> {
+    use crate::think::Form as _;
+    if n == u32::MAX { return vec![]; }
+    m.store.links_vec(n).iter().filter(|l| l.ty == crate::graph::lt::WANTS && m.store.val(l.to) > 0).map(|l| l.to).collect()
+}
+/// `relief2`: every node some need wants (`relief_wants`), for `mind::Config::relief_objs`: links
+/// between a place and these are learnt from relief only, not by co-activation as well (lead note
+/// jm61: one need, one learner).
+pub fn relief_objects(v: &Villager) -> [u32; 5] {
+    let mut o = [u32::MAX; 5];
+    let mut k = 0;
+    for n in relief_nodes(v) { for t in relief_wants(&v.p.m, n) { if k < 5 && !o.contains(&t) { o[k] = t; k += 1; } } }
+    o.sort_unstable();
+    o
+}
+/// Lead notes vpwn, bbun and jm61 (`relief2`): learning from relief, the same for every need, over
+/// a stay at a place (arriving to leaving). While there, each feed's fall in a felt need is summed
+/// as the relief it gave, with who and what was there as it eased: the people in sight (awake only:
+/// a sleeper doesn't notice who is there) and a lit hearth in sight (with `hearthname`). On
+/// leaving, for each need that eased, the links between the place and what the need wants (both
+/// ways, `FEELS`) move `RELIEF_RATE` per mille of the way towards the relief felt; so do the links
+/// between the need and each one who was there, and between them and what it wants (a friend comes
+/// to be wanted for loneliness, a fire for cold). An expected relief teaches little, and a hundred
+/// drinks at the usual lake leave its pull where ten did. A need that was pressing on arriving
+/// (`RELIEF_PRESSING`) and found no relief lowers the place's links towards nothing, so a place
+/// where relief stopped coming loses its hold; one that was not needed teaches nothing.
 pub fn relief_learn(v: &mut Villager, asleep: bool) {
     use crate::graph::lt;
-    use crate::think::Form as _;
     let ns = needs(v);
     let now = [ns[0], ns[1], ns[2], ns[3], ns[4], ns[5], v.p.m.mods.fatigue.clamp(0, 1000)];
-    let Some(last) = v.ext21.last.replace(now) else { return };
-    let nodes = relief_nodes(v);
     let (px, py) = (v.scene.people[v.p.i].x, v.scene.people[v.p.i].y);
-    let here = v.p.m.place_index_at(px, py).map(|pi| v.p.m.place_nodes[pi]);
+    let here = v.p.m.place_index_at(px, py).map_or(u32::MAX, |pi| v.p.m.place_nodes[pi]);
     let lonely = 3;
-    // (Who and what was there: the people in sight, awake only; a lit hearth in sight, with
-    // `hearthname`, asleep or not. Each is credited for any need's relief.)
+    let Some(last) = v.ext21.last.replace(now) else { v.ext21.at = here; v.ext21.came = now; return };
+    // (Who and what was there.)
     let there: Vec<u32> = {
         let m = &v.p.m; let known = &v.mental.known;
         m.last.percepts.iter().filter(|p| m.last.now(p)).filter(|p| (!asleep && v.p.pnode.contains(&p.node))
             || known.iter().any(|k| k.id == p.entity && k.id != 0 && k.view && hearthlike(&k.look) && k.look.glow > 0)).map(|p| p.node).collect()
     };
-    let (mut up, mut down) = (0u32, 0u32);
     for k in 0..RELIEF_NEEDS {
-        let n = nodes[k];
-        if n == u32::MAX || (asleep && k == lonely) { continue; }
-        let d = (last[k] - now[k]).clamp(-1000, 1000);
-        let step = if d > 0 { d * RELIEF_GAIN / 1000 } else if d < 0 && now[k] >= RELIEF_PRESSING { d * RELIEF_GAIN / 4000 } else { 0 };
-        if step == 0 { continue; }
-        let m = &mut v.p.m;
-        let wants: Vec<u32> = m.store.links_vec(n).iter().filter(|l| l.ty == lt::WANTS && m.store.val(l.to) > 0).map(|l| l.to).collect();
-        let mut pairs: Vec<(u32, u32)> = vec![];
-        if let Some(pn) = here { for &t in &wants { pairs.push((pn, t)); pairs.push((t, pn)); } }
-        if step > 0 { for &q in &there { pairs.push((n, q)); for &t in &wants { pairs.push((q, t)); pairs.push((t, q)); } } }
-        for (a, b) in pairs {
-            let key = match m.store.find(a, b, lt::FEELS) { Some(key) => key, None if step > 0 => m.store.add_link(a, b, lt::FEELS, 0, 0), None => continue };
-            let w = m.store.slow(key) as i32;
-            let w2 = (w + step).clamp(0, 1000);
-            if w2 != w { m.store.set_slow(key, w2 as i16); if w2 > w { up += 1; } else { down += 1; } }
+        let d = last[k] - now[k];
+        if d <= 0 || (asleep && k == lonely) { continue; }
+        let x = &mut v.ext21;
+        x.got[k] = (x.got[k] + d).min(1000);
+        for &q in &there { if !x.there.contains(&(k as u8, q)) { x.there.push((k as u8, q)); } }
+    }
+    if here == v.ext21.at { return; }
+    // (Leaving: the stay is learnt.)
+    let nodes = relief_nodes(v);
+    let x = std::mem::take(&mut v.ext21);
+    let m = &mut v.p.m;
+    let (mut up, mut down) = (0u32, 0u32);
+    let mut toward = |m: &mut crate::mind::Mind<crate::store::Runtime>, a: u32, b: u32, goal: i32, make: bool| {
+        let key = match m.store.find(a, b, lt::FEELS) { Some(key) => key, None if make => m.store.add_link(a, b, lt::FEELS, 0, 0), None => return };
+        let w = m.store.slow(key) as i32;
+        let gap = goal - w;
+        let step = gap * RELIEF_RATE / 1000;
+        let step = if step == 0 { gap.signum() } else { step };
+        let w2 = (w + step).clamp(0, 1000);
+        if w2 != w { m.store.set_slow(key, w2 as i16); if w2 > w { up += 1; } else { down += 1; } }
+    };
+    for k in 0..RELIEF_NEEDS {
+        let wants = relief_wants(m, nodes[k]);
+        if wants.is_empty() { continue; }
+        let got = x.got[k];
+        if got > 0 {
+            if x.at != u32::MAX { for &t in &wants { toward(m, x.at, t, got, true); toward(m, t, x.at, got, true); } }
+            for &(kk, q) in &x.there { if kk as usize != k { continue; } toward(m, nodes[k], q, got, true); for &t in &wants { toward(m, q, t, got, true); toward(m, t, q, got, true); } }
+        } else if x.came[k] >= RELIEF_PRESSING && x.at != u32::MAX {
+            for &t in &wants { toward(m, x.at, t, 0, false); toward(m, t, x.at, 0, false); }
         }
     }
-    v.ext21.up = v.ext21.up.saturating_add(up); v.ext21.down = v.ext21.down.saturating_add(down);
+    v.ext21 = MentalExt21 { at: here, came: now, last: Some(now), up: x.up.saturating_add(up), down: x.down.saturating_add(down), ..MentalExt21::default() };
 }
 
 fn needs(v: &Villager) -> [i32; 6] {

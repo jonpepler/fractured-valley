@@ -664,23 +664,32 @@ hungry thinks, against 10-26% without (store `runs/forage-counts/`). For village
 unless the mode names it (every mode and pin unchanged); not saved (set from the spec); hashed (tag
 `0x014f`, then K) when on. It costs about 4% more time a think. Tests: `tests/where_list.rs`.
 
-**Learning from relief (`relief`, `rhwants`, `hearthname`; `bridge::relief_learn`; lead notes vpwn, bbun
-and mqw1):** a place comes to matter by what eased a need there, the same for every need. Each feed, the
-bridge compares the felt needs with the last feed's: thirst, hunger, cold, loneliness, dirt, pain and
-tiredness. A need's object is read from the mind itself, as whatever its node wants (a `WANTS` link) and
-is good (a positive value): water for thirst, rest for tiredness, comfort for cold, a person for
-loneliness; pain's want (danger) is never credited. A fall of `d` links the place the body is at with
-that object, both ways (`FEELS`), by `d` × `RELIEF_GAIN` (250) per mille. It links each person in sight
-and each lit hearth in sight the same way, and the need with each of them, so a friend comes to be wanted
-for loneliness and a fire for cold. Asleep, company teaches nothing: a sleeper doesn't notice who is
-there. A need at `RELIEF_PRESSING` (500) or more that rises at a place weakens the place's links to it by
-a quarter of that rate, so a place where relief stopped coming loses its hold. `rhwants` founds cold's
-and loneliness's wants (cold wants comfort 600, loneliness a person 500). They were dropped with the
-other rhythm links (`rh0`) for the habits S3 study, and dirt's link stays out. `hearthname` has a mind
-believe a hearth to be a kind of its own (`hearth_kind`) so that it has a name; before, every hearth had
-`Known::id` 0. All three are off unless the mode names them, so every mode and pin is unchanged. They are
-hashed when on (`0x0150`, `0x0152`, `0x0153`). `relief` keeps each villager's last felt needs and counts
-(`MentalExt21`, hashed `0x0151`), saved only for a mode with it. Tests: `tests/relief.rs`.
+**Learning from relief (`relief2`, `rhwants`, `hearthname`; `bridge::relief_learn`; lead notes vpwn,
+bbun, mqw1 and jm61):** a place comes to matter by what eased a need there, the same for every need,
+learnt over a stay (arriving to leaving). Each feed, the bridge compares the felt needs with the last
+feed's: thirst, hunger, cold, loneliness, dirt, pain and tiredness. Each fall adds to that need's relief
+for the stay, up to 1000. It also notes who and what was there as it eased: the people in sight, awake
+only (a sleeper doesn't notice who is there), and a lit hearth in sight. A need's object is read from
+the mind itself, as whatever its node wants (a `WANTS` link) and is good (a positive value): water for
+thirst, rest for tiredness, comfort for cold, a person for loneliness; pain's want (danger) is never
+credited. On leaving, the place's links with that object (`FEELS`, both ways) move `RELIEF_RATE` (300)
+per mille of the way towards the relief felt. This is the form of Rescorla and Wagner (1972), with the
+relief as what the outcome was worth, and the rate is a declared guess. The need's links with each one
+who was there, and theirs with the object, move the same way, so a friend comes to be wanted for
+loneliness and a fire for cold. An expected relief teaches little: a hundred drinks at the usual lake
+leave its pull where ten did. A need that was pressing on arriving (`RELIEF_PRESSING`, 500) and found
+no relief moves the place's links towards nothing, so a place where relief stopped coming loses its
+hold. A need that wasn't there teaches nothing. One need, one learner: links between a place and what
+the needs want (`mind::Config::relief_objs`, set at founding) are left alone by co-activation
+(`Mind::hebbian`), so food and water aren't taught twice. `rhwants` founds cold's and loneliness's
+wants (cold wants comfort 600, loneliness a person 500). They were dropped with the other rhythm links
+(`rh0`) for the habits S3 study, and dirt's link stays out. `hearthname` has a mind believe a hearth to
+be a kind of its own (`hearth_kind`) so that it has a name; before, every hearth had `Known::id` 0. All
+three are off unless the mode names them, so every mode and pin is unchanged. They are hashed when on
+(`0x0154`, `0x0152`, `0x0153`; `relief_objs` `0x0156`). `relief2` keeps each villager's stay under way
+(`MentalExt21`, hashed `0x0155`), saved only for a mode with it. The first form, `relief` (ecdd28c,
+`0x0150`-`0x0151`), summed relief with no limit. It was replaced the same day, before any saved run or
+pin used it, and its name is refused. Tests: `tests/relief.rs`.
 
 ## The place cap that holds (`Config::place_cap_hard`, for WO26)
 

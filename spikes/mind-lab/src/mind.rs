@@ -479,6 +479,10 @@ pub struct Config {
     /// (the default; every mode without the part unchanged). Not saved (set from the spec); hashed
     /// (tag `0x014f`, then `where_k`) when on.
     pub where_k: u8,
+    /// Lead note jm61 (`relief2`, `wild::bridge::relief_objects`): the nodes whose links with a
+    /// place are learnt from relief only, so co-activation leaves them alone: one need, one learner.
+    /// `u32::MAX` slots are empty; all empty (every mode but `relief2`) changes nothing.
+    pub relief_objs: [u32; 5],
     /// Decision 25 (`sleep_debt`, store `research/mind-lab/sleep-debt-design.md`): tiredness is
     /// weighed in the mind against the drives that kept WO26's animals up, replacing its body
     /// rules (tired overrides the senses, roosting's put-to-sleep, the nap-end rule). With it on:
@@ -661,6 +665,7 @@ impl std::hash::Hash for Config {
         if self.own_cell { 0xa7u8.hash(h); }
         if let Some(n) = self.sleep_pace { 0xa8u8.hash(h); n.hash(h); }
         if self.rest_here { 0xb0u8.hash(h); } if self.where_k > 0 { 0x014fu16.hash(h); self.where_k.hash(h); }
+        if self.relief_objs != [u32::MAX; 5] { 0x0156u16.hash(h); self.relief_objs.hash(h); }
         if self.sleep_debt { 0xb2u8.hash(h); }
         if self.stand_choice { 0xb3u8.hash(h); }
         if let Some(f) = self.forage { 0xbau8.hash(h); f.hash(h); }
@@ -677,7 +682,7 @@ impl std::hash::Hash for Config {
 /// Round 2 (9.6): the village's bug fix (`expect_at_edge`) is the default, and its model fixes
 /// (`food_contingent`, `felt_without_sources`, `habituate`) are the default provisionally.
 impl Default for Config { fn default() -> Self { Config { sleep_keep: 8, overlay_steps_of_4: false, stochastic_learning: true, own_fade: [0; lt::COUNT], comfort_gate: true, walk_cost: WALK_COST, hold_goal: true, focus: true, flee_from_all: false, prune_places: false, expect_at_edge: true, food_contingent: true, felt_without_sources: true, habituate: true,
-    where_k: 0, needs_in_choice: false, courage_spread: true, novelty_keep: true, dormancy: true, protect_social: true, think_v2: think_v2_default(), integrate_window: true, sight_options: false, desperate: false, desperate_rest: false, empty_memory: false, judge_by_sight: false, dark_no_evidence: false, exhausted_sleeps: false, lethal_wakes: false, absence_by_sight: false, search_near: false, search_wanted: false, harm1: false, harm2: false, place_cap: 0, place_cap_hard: false, map_hold: false, walk_once: false, approach_own: false, own_cell: false, sleep_pace: None, rest_here: false, sleep_debt: false, stand_choice: false, forage: None, night_fade: None, empty_fade: None, harm_walk: false, food_by_edible: false, sight_empty: false, seen_water: false, seen_food: false, starving_no_fade: false } } }
+    where_k: 0, relief_objs: [u32::MAX; 5], needs_in_choice: false, courage_spread: true, novelty_keep: true, dormancy: true, protect_social: true, think_v2: think_v2_default(), integrate_window: true, sight_options: false, desperate: false, desperate_rest: false, empty_memory: false, judge_by_sight: false, dark_no_evidence: false, exhausted_sleeps: false, lethal_wakes: false, absence_by_sight: false, search_near: false, search_wanted: false, harm1: false, harm2: false, place_cap: 0, place_cap_hard: false, map_hold: false, walk_once: false, approach_own: false, own_cell: false, sleep_pace: None, rest_here: false, sleep_debt: false, stand_choice: false, forage: None, night_fade: None, empty_fade: None, harm_walk: false, food_by_edible: false, sight_empty: false, seen_water: false, seen_food: false, starving_no_fade: false } } }
 impl Config {
     /// Round 1's rules (stage 5's village settings off, choice-time gating, stage 3's courage, the
     /// fixed sleep share, no dormancy, feelings consolidated): an ablation for comparisons.
@@ -3834,6 +3839,8 @@ impl<S: Store> Mind<S> {
                 if self.fast3_link(u, v) && self.time_on(st, ws) == 0 { continue; }
                 let place = |n: u32| self.store.tags(n) & tag::PLACE != 0;
                 if (place(u) && Some(u) != here) || (place(v) && Some(v) != here) { continue; }
+                // (`Config::relief_objs`: a place's links with what a need wants are relief's to learn.)
+                if (place(u) && self.cfg.relief_objs.contains(&v)) || (place(v) && self.cfg.relief_objs.contains(&u)) { continue; }
                 // Stage 5 (`food_contingent`): a place learns a link to a food only while that food
                 // is in sight there. Thinking of food while sitting by the stream doesn't make the
                 // stream a place to eat (found in the village: hungry people stayed by the water).

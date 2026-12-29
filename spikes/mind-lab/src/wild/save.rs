@@ -196,7 +196,7 @@ impl Ck for fv_wounds::Wounds {
 fresh!(MentalExt18 { fed_day, l8, walked, stopped, s2 });
 fresh!(MentalExt19 { me, lm });
 fresh!(MentalExt20 { s, forced, n });
-fresh!(MentalExt21 { last, up, down });
+fresh!(MentalExt21 { at, came, got, there, last, up, down });
 fresh!(super::sim::ExtL8 { n });
 fresh!(super::sim::ExtS2 { n });
 fresh!(HarmSearch { need, x, y, since, n, wp });

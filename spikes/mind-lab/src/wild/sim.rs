@@ -413,7 +413,10 @@ impl Setup {
                 _ if part.strip_prefix("where").is_some_and(|x| x.parse::<u8>().is_ok_and(|n| n > 0)) => s.where_k = part[5..].parse().unwrap(),
                 "nightlinks" => s.nightlinks = true,
                 "debtsleep" => s.bridge.debt_sleep = true,
-                "relief" => s.bridge.relief = true,
+                "relief2" => s.bridge.relief = true,
+                // (`relief`, ecdd28c: a sum with no limit, replaced the same day by `relief2` before any
+                // saved run or pin used it, lead note jm61.)
+                "relief" => panic!("mode part relief was replaced by relief2 (lead note jm61)"),
                 "hearthname" => s.bridge.hearth_name = true,
                 "herewalk" => s.bridge.here_walk = true,
                 "noherewalk" => s.bridge.here_walk = false,
@@ -1453,8 +1456,9 @@ let mut sim = Sim { spec: spec.clone(), setup: s, w, folk, meas, home, cost: Cos
         if self.setup.seenfood { 0x0149u16.hash(&mut h); }
         // (`debtsleep` 0x014c; its state is each villager's `ext20`, 0x014d.)
         if self.setup.bridge.debt_sleep { 0x014cu16.hash(&mut h); }
-        // (`relief` 0x0150; its state is each villager's `ext21`, 0x0151.)
-        if self.setup.bridge.relief { 0x0150u16.hash(&mut h); }
+        // (`relief2` 0x0154; its state is each villager's `ext21`, 0x0155. 0x0150-0x0151 were
+        // `relief`'s, retired.)
+        if self.setup.bridge.relief { 0x0154u16.hash(&mut h); }
         // (`hearthname` 0x0153.)
         if self.setup.bridge.hearth_name { 0x0153u16.hash(&mut h); }
         // (`herewalk` 0x014e.)
@@ -2128,6 +2132,9 @@ fn found(w: &World, s: &Setup, seed: u64, i: usize, uid: usize, home: &[u8], sta
     // (`herdtell`: a founding hunter's grounds are its founding walk's.)
     let mut ext11 = bridge::MentalExt11::default();
     if s.bridge.herdtell { ext11.gsrc = vec![super::teach::G_FOUNDED; ext2.grounds.len()]; }
-    Villager { p, scene: fw, mental: mental_st, ext2, ext3: bridge::MentalExt3::default(), ext4: bridge::MentalExt4::default(), ext5: bridge::MentalExt5::default(), ext6: bridge::MentalExt6::default(), ext7: bridge::MentalExt7::default(), ext8: bridge::MentalExt8::default(), ext9, ext10: bridge::MentalExt10::default(), ext11, ext12: bridge::MentalExt12::default(), ext13: bridge::MentalExt13::default(), ext14: bridge::MentalExt14::default(), ext15: bridge::MentalExt15::default(), ext16: bridge::MentalExt16::default(), ext17: bridge::MentalExt17::default(), ext18: bridge::MentalExt18::default(), ext19: bridge::MentalExt19::default(), ext20: bridge::MentalExt20::default(), ext21: bridge::MentalExt21::default(), wl: 0, pm: [0; 4], ext_aggr: Default::default() }
+    let mut v = Villager { p, scene: fw, mental: mental_st, ext2, ext3: bridge::MentalExt3::default(), ext4: bridge::MentalExt4::default(), ext5: bridge::MentalExt5::default(), ext6: bridge::MentalExt6::default(), ext7: bridge::MentalExt7::default(), ext8: bridge::MentalExt8::default(), ext9, ext10: bridge::MentalExt10::default(), ext11, ext12: bridge::MentalExt12::default(), ext13: bridge::MentalExt13::default(), ext14: bridge::MentalExt14::default(), ext15: bridge::MentalExt15::default(), ext16: bridge::MentalExt16::default(), ext17: bridge::MentalExt17::default(), ext18: bridge::MentalExt18::default(), ext19: bridge::MentalExt19::default(), ext20: bridge::MentalExt20::default(), ext21: bridge::MentalExt21::default(), wl: 0, pm: [0; 4], ext_aggr: Default::default() };
+    // (`relief2`: a place's links with what a need wants are relief's alone, `Config::relief_objs`.)
+    if s.bridge.relief && !wanderer { v.p.m.cfg.relief_objs = bridge::relief_objects(&v); }
+    v
 }
 
