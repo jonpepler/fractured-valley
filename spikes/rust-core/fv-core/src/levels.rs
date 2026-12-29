@@ -3028,13 +3028,26 @@ impl Levels {
         };
         if !small { self.touched[b] = true }
         let c = self.coarse_of(x, y, z);
+        // Heat goes to the coarse air: into a coarse cell without any (rock,
+        // deep water) it could never come out again (WO31 bug 118). A flame
+        // held there gives nothing, and none is booked, until its brick is
+        // fine (it refines now, as for a `Put`): then the flame meets the
+        // rock or the water itself. A small source's heat goes to the air
+        // over it, below.
+        if matches!(cmd, Command::Heat { .. }) && !small && !self.has_gas(c) { return true }
         match cmd {
             Command::Heat { energy, .. } if small => {
                 // A small source's heat rises: it goes up its coarse column,
                 // shared by gas room, to the first cell with no open air (a
                 // ceiling, an overhang) or a refined brick. Exact: the
                 // source's own cell takes the remainder.
-                let column = self.column_above(w, c);
+                let mut column = self.column_above(w, c);
+                let open_above = column.len() == SMALL_COLUMN;
+                // Only cells holding gas take any (bug 118). None in the
+                // whole column (someone deep under water): nothing is given
+                // or booked, and the brick refines, so the water takes it.
+                column.retain(|&(q, _)| self.has_gas(q));
+                let Some(&(c, _)) = column.first() else { self.touched[b] = true; return true };
                 let room: i64 = column.iter().map(|&(_, r)| r).sum();
                 let mut rest = energy.0;
                 for &(q, r) in column.iter().skip(1) {
@@ -3048,8 +3061,8 @@ impl Levels {
                 // what the plume carries away leaves the column's air from
                 // the top down, at most [`SMALL_RISE`] a tick, to the climate
                 // store. A column under a ceiling keeps its heat.
-                if column.len() == SMALL_COLUMN && self.gen.is_some() {
-                    let top = column[SMALL_COLUMN - 1].0;
+                if open_above && self.gen.is_some() {
+                    let top = column[column.len() - 1].0;
                     let at = self.rose.iter().position(|r| r.0 == top).unwrap_or_else(|| { self.rose.push((top, 0)); self.rose.len() - 1 });
                     let mut room = SMALL_RISE.0 - self.rose[at].1;
                     for &(q, _) in column.iter().rev() {
@@ -3648,6 +3661,20 @@ impl Levels {
             let now: [i64; NF] = core::array::from_fn(|f| self.coarse[c][f] + self.dc[c][f] + if self.p.reflux { self.register[c][f] } else { 0 });
             now.iter().any(|&v| v < 0) || now[ENERGY] < (Mass(now[Gas::Vapour as usize]) * LATENT_HEAT_VAPOUR).0
         })
+    }
+
+    /// Each gas's mass and the gas's heat in coarse cell `c` as the coarse
+    /// step will leave it so far (its own change `dc` and the register in).
+    fn live(&self, c: usize) -> Fields { core::array::from_fn(|f| self.coarse[c][f] + self.dc[c][f] + if self.p.reflux { self.register[c][f] } else { 0 }) }
+
+    /// Whether coarse cell `c` holds any gas now: heat given to one that
+    /// doesn't (rock, a cell full of water) could never come out again.
+    fn has_gas(&self, c: usize) -> bool { self.live(c)[..GASES].iter().any(|&m| m != 0) }
+
+    /// The first uncovered coarse cell holding heat but no gas, and the
+    /// heat (µJ): as `world::stranded` for a grid cell.
+    pub fn first_stranded(&self) -> Option<(usize, i64)> {
+        (0..self.coarse.len()).find_map(|c| { let h = self.live(c)[ENERGY]; (h != 0 && !self.covered(c) && !self.has_gas(c)).then_some((c, h)) })
     }
 
     /// A hash of the level state (folded into `Sim::hash` while any brick is coarse).

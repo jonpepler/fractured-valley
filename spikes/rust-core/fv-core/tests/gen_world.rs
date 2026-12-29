@@ -585,6 +585,47 @@ fn gas_into_a_generated_cell_with_no_room_refines_nothing() {
     assert_eq!(run(true), run(false));
 }
 
+/// Heat held to a coarse cell with no gas in it (deep water) isn't given to
+/// air that isn't there. A flame's isn't booked until the brick is fine,
+/// then the water itself takes it; a small source's warms the air over the
+/// water. No cell and no coarse cell ever holds heat without gas to hold it
+/// (WO31 bug 118). Heat put there by hand is found by
+/// [`Sim::first_stranded`].
+#[test]
+fn heat_held_to_coarse_deep_water_warms_no_missing_air() {
+    let g = Generator::new(7, GenParams { lake_tile: 1_024, tile_margin: 256, ..GenParams::default() });
+    let c = [(g.params().valley_x / 8) as i32 - 18, 27];
+    let lo = (c[1]..c[1] + 8).flat_map(|y| (c[0]..c[0] + 8).map(move |x| (x, y))).map(|(x, y)| g.column_span(x, y).0).min().unwrap();
+    let corner = [c[0], c[1], lo];
+    // A coarse cell with no room for gas in any of its cells.
+    let full = |v: [i64; 3]| (0..64).all(|i| {
+        let q = [v[0] + i % 4, v[1] + i / 4 % 4, v[2] + i / 16];
+        g.brick(q.map(|v| v.div_euclid(8) as i32)).cell(((q[2].rem_euclid(8) * 8 + q[1].rem_euclid(8)) * 8 + q[0].rem_euclid(8)) as usize).gas_volume_ml(&g.subs) == 0
+    });
+    let [x, y, z] = (0..16 * 16 * 24).map(|i| [i % 16, i / 16 % 16, 23 - i / 256]).find(|q| full(core::array::from_fn(|a| corner[a] as i64 * 8 + q[a] * 4))).expect("deep water").map(|v| v * 4 + 1);
+    for j in [1, 400] {
+        let w = g.pool(Edits::new(), corner, [8, 8, 16], (g.params().floor_z / 8) as i32);
+        let mut sim = Sim::new(w, Sky::afternoon());
+        sim.enable_levels_gen(Params::default(), &[]);
+        for t in 0..16 { sim.schedule(Scheduled { tick: t, peer: 0, seq: 0, command: Command::Heat { x: x as u16, y: y as u16, z: z as u16, energy: joules(j) } }) }
+        for t in 0..24 {
+            sim.step();
+            check(&sim, t);
+            assert!(sim.first_stranded().is_none(), "{j} J a tick, tick {t}: {:?}", sim.first_stranded());
+            if t == 0 && j == 400 { assert_eq!(sim.books.commands, 0, "given to water that isn't fine yet") }
+        }
+        let given = sim.books.commands;
+        assert!(given > 0 && given <= 16 * joules(j).0 as i128, "{j} J a tick: {given} µJ given");
+        if j != 400 { continue }
+        // A little put there by hand is found, and its save still opens.
+        let lv = sim.levels.as_ref().unwrap();
+        let i = (0..sim.world.cells.len()).find(|&i| !lv.is_coarse_key(sim.world.index.keys[i / 512]) && sim.world.cells[i].gas.iter().all(|m| m.0 == 0)).expect("a fine cell of water");
+        sim.world.cells[i].energy = Energy(1_000);
+        assert!(matches!(sim.first_stranded(), Some(fv_core::sim::Impossible::StrandedHeat { .. })), "{:?}", sim.first_stranded());
+        checkpoint::try_import(&checkpoint::export(&sim)).unwrap();
+    }
+}
+
 /// A scratch directory for an edit store (emptied first).
 fn store_dir(name: &str) -> std::path::PathBuf {
     let d = std::env::temp_dir().join(format!("fv-{name}-{}", std::process::id()));

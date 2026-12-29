@@ -620,6 +620,12 @@ pub fn unsound(c: &Cell) -> bool {
         || c.energy < c.latent()
 }
 
+/// Whether a cell's gas store holds heat with no gas to hold it: nothing
+/// can take it out again (no gas, no temperature, no flow), and it is left
+/// behind when matter comes in (WO31 bug 118). Not in [`impossible`]: a
+/// save made before the check may hold a little, and still opens.
+pub fn stranded(c: &Cell) -> bool { c.energy.0 != 0 && c.gas.iter().all(|m| m.0 == 0) }
+
 /// The most a cell read from outside (a checkpoint or a save) may hold of
 /// any one mass but its water, µg: 100 kg, some thirteen times a cell of
 /// iron. (Queued `Gas` commands are held to it too.)

@@ -140,6 +140,11 @@ pub enum Impossible {
     /// A cell of a piece falling or asleep: the piece's id, the cell's
     /// offset in it, and what it holds.
     Piece { id: u64, offset: [i32; 3], cell: crate::cell::Cell },
+    /// Heat in the gas store of a cell with no gas ([`crate::world::stranded`]),
+    /// and the cell.
+    StrandedHeat { at: [usize; 3], cell: crate::cell::Cell },
+    /// The same in a coarse cell of the levels (by index): the µJ.
+    StrandedCoarse { cell: usize, heat: i64 },
 }
 
 /// Why an edit was refused ([`Sim::place`]).
@@ -882,6 +887,20 @@ impl Sim {
         if let Some((x, y, z)) = self.world.first_impossible() { return Some(Impossible::Cell { at: [x, y, z], cell: *self.world.get(x, y, z) }) }
         if let Some(c) = self.levels.as_ref().and_then(|l| l.first_impossible()) { return Some(Impossible::Coarse(c)) }
         self.bodies.first_impossible(&self.world.subs).map(|(id, offset, cell)| Impossible::Piece { id, offset, cell })
+    }
+
+    /// The first grid cell or uncovered coarse cell whose gas store holds
+    /// heat with no gas to hold it ([`crate::world::stranded`]). (A coarse
+    /// brick's cells' gas is only a view of the coarse level's.)
+    pub fn first_stranded(&self) -> Option<Impossible> {
+        let lv = self.levels.as_deref();
+        if let Some((cell, heat)) = lv.and_then(|l| l.first_stranded()) { return Some(Impossible::StrandedCoarse { cell, heat }) }
+        let (w, b) = (&self.world, crate::world::BRICK_CELLS);
+        (0..w.bricks()).filter(|&s| lv.is_none_or(|l| !l.is_coarse_key(w.index.keys[s]))).find_map(|s| {
+            let l = w.cells[s * b..(s + 1) * b].iter().position(crate::world::stranded)?;
+            let (o, p) = (w.brick_origin(s), World::local_xyz(l));
+            Some(Impossible::StrandedHeat { at: [o.0 + p.0, o.1 + p.1, o.2 + p.2], cell: w.cells[s * b + l] })
+        })
     }
     pub fn hash(&self) -> u64 {
         let mut h = crate::rng::Hasher::new(self.world.hash());
