@@ -582,8 +582,9 @@ impl Sandbox {
                 let dims = |w: &World| [w.bx, w.by, w.bz];
                 if a.corner != b.corner || dims(&made.world) != dims(&sim.world) { return Err(format!("a sandbox save of a {m} m valley whose box isn't that valley's ({:?} {:?}, not {:?} {:?})", b.corner, dims(&sim.world), a.corner, dims(&made.world))) }
                 if !local && (a.gen.params() != b.gen.params() || a.gen.seed() != b.gen.seed()) { return Err(format!("a sandbox save of a {m} m valley whose generator isn't the page's for it")) }
-                // A valley of an older generator only from the player's own
-                // file (`fv_core::gen::GenTag::from_a_peer`).
+                // A valley of a generator a peer may not send only from the
+                // player's own file (`fv_core::gen::GenTag::from_a_peer`:
+                // every tag this build reads may be, FVGR too).
                 let tag = b.gen.tag();
                 if !local && !tag.from_a_peer { return Err(format!("a peer's valley made by an older generator ({}): it opens from the player's own file only", String::from_utf8_lossy(&tag.tag))) }
                 Some(v)

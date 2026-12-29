@@ -754,6 +754,69 @@ const S_DEAD: u64 = 0x6465_6164;
 #[derive(Copy, Clone, Debug)]
 struct Tree { x: i64, y: i64, crown_z: i64 }
 
+/// The most generated bricks [`Generator::ground_hash`] hashes: each is
+/// made again when a save is written and read (some tens of µs each).
+pub const GROUND_SAMPLE: usize = 64;
+
+/// The columns of a box [`Generator::ground_hash`] hashes the ground of,
+/// so that a box nobody has edited has its land's shape in it.
+pub const GROUND_COLUMNS: usize = 8;
+
+/// [`GROUND_COLUMNS`] columns (cells) spread over a box (`corner` and
+/// `bricks`, in bricks: four along x by two along y, each in the middle of
+/// its eighth or quarter), each with its surface brick: the brick of its
+/// ground's height, within the box's layers. None for an empty box.
+fn ground_columns(gen: &Generator, corner: [i32; 3], bricks: [u64; 3]) -> Vec<(i64, i64, [i32; 3])> {
+    if bricks.iter().any(|&b| b == 0 || b > 1 << 30) { return Vec::new() }
+    let (lo, n) = (corner.map(|v| v as i64 * BI), bricks.map(|b| b as i64 * BI));
+    let top = corner[2] as i64 + bricks[2] as i64 - 1;
+    (0..GROUND_COLUMNS as i64).map(|c| {
+        let (i, j) = (c % 4, c / 4);
+        let (x, y) = (lo[0] + (2 * i + 1) * n[0] / 8, lo[1] + (2 * j + 1) * n[1] / 4);
+        let bz = gen.height(x, y).div_euclid(BI).clamp(corner[2] as i64, top);
+        (x, y, [x.div_euclid(BI) as i32, y.div_euclid(BI) as i32, bz as i32])
+    }).collect()
+}
+
+/// How a save's ground hash (`FVGH`) is checked on loading
+/// ([`Save::try_import_within_as`]): over which bricks besides the edited
+/// ones, which box's columns, and for whom.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct GroundCheck<'a> {
+    /// A checkpoint's resident bricks (generator keys), as the writer was
+    /// given them ([`Save::export_parts_with`]).
+    pub also: &'a [[i32; 3]],
+    /// The box whose columns were hashed (corner and size, bricks).
+    pub over: Option<([i32; 3], [u64; 3])>,
+    /// A file the player chose themselves: any tag this build reads may be
+    /// tried for the ground with the save's hash, and a refusal says the
+    /// file is unharmed ([`ground_refused`]). Else a peer's: only the tags
+    /// a peer may send ([`GenTag::from_a_peer`]).
+    pub own_file: bool,
+}
+
+/// How a save refused for its ground begins ([`Save::try_import_within_as`]):
+/// no generator this build has makes the ground it was saved on.
+pub const GROUND_REFUSED: &str = "this valley's ground was made by a different version of the game";
+
+/// The tag a save refused for its ground was saved as, from the refusal
+/// (`why`), if it is one: for the page to offer to open it anyway.
+pub fn ground_refused(why: &str) -> Option<&str> {
+    let rest = why.strip_prefix(GROUND_REFUSED)?.strip_prefix(" (saved as ")?;
+    rest.get(..4).filter(|_| rest.get(4..5) == Some(")"))
+}
+
+/// The bricks of `keys` [`Generator::ground_hash`] hashes: once each, in
+/// key order (z, y, x), at most [`GROUND_SAMPLE`] spread evenly over them.
+fn ground_sample(keys: &[[i32; 3]]) -> Vec<[i32; 3]> {
+    let mut k = keys.to_vec();
+    k.sort_unstable_by_key(|k| (k[2], k[1], k[0]));
+    k.dedup();
+    let n = k.len();
+    if n <= GROUND_SAMPLE { return k }
+    (0..GROUND_SAMPLE).map(|i| k[i * n / GROUND_SAMPLE]).collect()
+}
+
 /// A generator tag, a save's first four bytes: which generator made its
 /// ground. Ground nobody touched is never saved but made again on loading,
 /// so whatever changes what the generator makes from the same seed and
@@ -770,7 +833,10 @@ pub struct GenTag {
     /// ([`table_before_27_dec`]), for the ground and for the world run.
     pub rows_before_27_dec: bool,
     /// A peer may send a world of it (`fv-wasm`'s sandbox): else it opens
-    /// from the player's own file only.
+    /// from the player's own file only. Every tag here may: the tag is in
+    /// the bytes, read by a checked reader, and the joiner runs the world
+    /// on the rows its host does (an FVGR from a peer since 28 Dec 2026,
+    /// so a friend can join a valley opened from before 27 Dec).
     pub from_a_peer: bool,
     /// The builds that wrote it.
     pub made_by: &'static str,
@@ -781,7 +847,7 @@ pub struct GenTag {
 pub static GEN_TAGS: [GenTag; 3] = [
     GenTag { tag: *b"FVG3", even_soil: false, rows_before_27_dec: false, from_a_peer: true, made_by: "since 53879637 (28 Dec 2026): soil poorer with depth" },
     GenTag { tag: *b"FVG2", even_soil: true, rows_before_27_dec: false, from_a_peer: true, made_by: "13 to 28 Dec 2026 (de23b416 to 53879637); read as e9c6e32 on made it" },
-    GenTag { tag: *b"FVGR", even_soil: true, rows_before_27_dec: true, from_a_peer: false, made_by: "never: an FVG2 world from before e9c6e32 (27 Dec 2026), once this build has opened it as one" },
+    GenTag { tag: *b"FVGR", even_soil: true, rows_before_27_dec: true, from_a_peer: true, made_by: "never: an FVG2 world from before e9c6e32 (27 Dec 2026), once this build has opened it as one" },
 ];
 
 /// The tag of a world from before e9c6e32: its grass and leaves the rows
@@ -852,6 +918,41 @@ impl Generator {
     /// columns of the brick and its +x, +y neighbours: a bound worked out
     /// from the parameters, checked by the tests.
     pub fn slack(&self) -> i64 { self.slack }
+
+    /// A hash of the ground this generator makes, as a save keeps it to
+    /// tell, on loading, whether the ground made again is the ground it was
+    /// saved on (`FVGH`, [`Save::export_parts_with`]): every material's
+    /// generated cell at two heights (what it makes of each substance row
+    /// it reads: mass, porosity, water, heat); the generated bricks of at
+    /// most [`GROUND_SAMPLE`] of `keys` (a save's edited and resident
+    /// bricks: the ground it is the difference from), spread evenly over
+    /// them in key order; and, for a box (`over`: its corner and size, in
+    /// bricks), the ground's height and surface brick at
+    /// [`GROUND_COLUMNS`] columns spread over it, so the land's shape is in
+    /// it where nothing is edited. The same keys, in any order, give the
+    /// same hash. The rows only the run reads (stomata, strength) aren't in
+    /// it: they change with the engine, under every tag at once.
+    pub fn ground_hash(&self, keys: &[[i32; 3]], over: Option<([i32; 3], [u64; 3])>) -> u64 { self.ground_hash_of(&ground_sample(keys), over) }
+
+    /// [`Generator::ground_hash`] of keys already sampled
+    /// ([`ground_sample`]): at most [`GROUND_SAMPLE`] + [`GROUND_COLUMNS`]
+    /// bricks made, whatever the save holds.
+    fn ground_hash_of(&self, sample: &[[i32; 3]], over: Option<([i32; 3], [u64; 3])>) -> u64 {
+        let mut h = Hasher::new(0x6772_6e64);
+        for z in [0, 4 * BI * BI] { for m in 0..MATERIALS { h.cell(&self.prototype(m as u8, z)) } }
+        for &k in sample.iter().take(GROUND_SAMPLE) {
+            for v in k { h.u64(v as i64 as u64) }
+            h.u64(self.brick(k).hash());
+        }
+        if let Some((corner, bricks)) = over {
+            for (x, y, k) in ground_columns(self, corner, bricks) {
+                for v in [x, y, self.height(x, y)] { h.u64(v as u64) }
+                for v in k { h.u64(v as i64 as u64) }
+                h.u64(self.brick(k).hash());
+            }
+        }
+        h.finish()
+    }
 
     /// The background temperature of air at height `z` (cells): the lapse
     /// rate, taken at the middle of the cell's brick layer so that a brick
@@ -2342,13 +2443,19 @@ impl Edits {
 
     /// The canonical bytes: every region's ([`Edits::region_file`]), in
     /// the index's order (y, then x).
-    pub fn export(&self, gen: &Generator) -> Vec<u8> {
+    pub fn export(&self, gen: &Generator) -> Vec<u8> { self.export_keyed(gen, &mut Vec::new()) }
+
+    /// [`Edits::export`], each edited brick's key put in `keys` (each
+    /// region read once).
+    fn export_keyed(&self, gen: &Generator, keys: &mut Vec<[i32; 3]>) -> Vec<u8> {
         let _ = gen;
         let mut out = Vec::new();
         out.extend_from_slice(b"FVE2");
         put_var(&mut out, self.index.len() as u64);
         for &rk in self.index.keys() {
-            let b = region_bytes(rk, &self.peek(rk).expect("indexed"));
+            let reg = self.peek(rk).expect("indexed");
+            keys.extend(reg.bricks.keys().map(|k| k.key()));
+            let b = region_bytes(rk, &reg);
             put_var(&mut out, b.len() as u64);
             out.extend_from_slice(&b);
         }
@@ -2825,15 +2932,27 @@ impl Save {
 
     /// [`Save::export`] of a generator, edit log and coarse field held
     /// elsewhere (the edit log's regions not in memory are read, not kept).
-    pub fn export_parts(gen: &Generator, edits: &Edits, coarse: &Coarse) -> Vec<u8> {
+    pub fn export_parts(gen: &Generator, edits: &Edits, coarse: &Coarse) -> Vec<u8> { Save::export_parts_with(gen, edits, coarse, &[], None) }
+
+    /// [`Save::export_parts`], its ground's hash (`FVGH`,
+    /// [`Generator::ground_hash`]) taken over the edited bricks and `also`
+    /// (a checkpoint's resident bricks, which are kept as the difference
+    /// from the generated ground too) and the columns of the box `over`
+    /// (corner and size, bricks): what the reader must be given again
+    /// ([`GroundCheck`]).
+    pub fn export_parts_with(gen: &Generator, edits: &Edits, coarse: &Coarse, also: &[[i32; 3]], over: Option<([i32; 3], [u64; 3])>) -> Vec<u8> {
         let mut out = Vec::new();
         out.extend_from_slice(&gen.tag.tag);
         put_var(&mut out, gen.seed);
         let words = gen.params.to_words();
         put_var(&mut out, words.len() as u64);
         for v in words { put_zig(&mut out, v) }
-        out.extend(edits.export(gen));
+        let mut keys = also.to_vec();
+        out.extend(edits.export_keyed(gen, &mut keys));
         out.extend(coarse.export());
+        // The ground's hash, last: a save from before has none.
+        out.extend_from_slice(b"FVGH");
+        out.extend_from_slice(&gen.ground_hash(&keys, over).to_le_bytes());
         out
     }
 
@@ -2843,25 +2962,25 @@ impl Save {
     /// refuses generator parameters outside [`Params::check`]'s bounds,
     /// and its cells and coarse field may hold any amounts (see
     /// [`Save::try_import_bounded`]).
-    pub fn try_import(bytes: &[u8]) -> Result<Save, String> { Save::try_import_as(bytes, &[], false, None, false) }
+    pub fn try_import(bytes: &[u8]) -> Result<Save, String> { Save::try_import_as(bytes, &[], false, None, false, GroundCheck { own_file: true, ..GroundCheck::default() }) }
 
     /// [`Save::import`], the generator's substances followed by `more`
     /// (`checkpoint::import_with`). Panics, saying why, as it does.
     pub fn import_with(bytes: &[u8], more: &[Substance]) -> Save { Save::try_import_with(bytes, more).unwrap_or_else(|e| panic!("{e}")) }
 
     /// [`Save::try_import`], the generator's substances followed by `more`.
-    pub fn try_import_with(bytes: &[u8], more: &[Substance]) -> Result<Save, String> { Save::try_import_as(bytes, more, false, None, false) }
+    pub fn try_import_with(bytes: &[u8], more: &[Substance]) -> Result<Save, String> { Save::try_import_as(bytes, more, false, None, false, GroundCheck { own_file: true, ..GroundCheck::default() }) }
 
     /// [`Save::try_import`], the generator's substances followed by `more`
     /// (before the edits' cells are read), and every cell and coarse
     /// deviation within what a simulation can step
     /// ([`crate::world::out_of_bounds`], [`Rd::amount`]): never panics.
     /// What a checkpoint's save is held to.
-    pub fn try_import_bounded(bytes: &[u8], more: &[Substance]) -> Result<Save, String> { Save::try_import_as(bytes, more, true, None, false) }
+    pub fn try_import_bounded(bytes: &[u8], more: &[Substance]) -> Result<Save, String> { Save::try_import_as(bytes, more, true, None, false, GroundCheck { own_file: true, ..GroundCheck::default() }) }
 
     /// [`Save::try_import_bounded`] for a box (a checkpoint's): see
     /// [`Edits::try_import_within`].
-    pub fn try_import_within(bytes: &[u8], more: &[Substance], within: &GenBox) -> Result<Save, String> { Save::try_import_as(bytes, more, true, Some(within), false) }
+    pub fn try_import_within(bytes: &[u8], more: &[Substance], within: &GenBox) -> Result<Save, String> { Save::try_import_as(bytes, more, true, Some(within), false, GroundCheck { own_file: true, ..GroundCheck::default() }) }
 
     /// [`Save::try_import_within`], an `FVG2` world read as one from before
     /// e9c6e32 (27 Dec 2026: [`FVGR`]) when `before_27_dec`. (An FVG2 save
@@ -2869,9 +2988,21 @@ impl Save {
     /// either time, and its edits are kept as the difference from that
     /// ground. Read as today's unless told, or unless today's rows make an
     /// impossible cell of an edit, as an old world with touched grass may.)
-    pub fn try_import_within_as(bytes: &[u8], more: &[Substance], within: &GenBox, before_27_dec: bool) -> Result<Save, String> { Save::try_import_as(bytes, more, true, Some(within), before_27_dec) }
+    ///
+    /// A save with its ground's hash (`FVGH`, [`Save::export_parts_with`])
+    /// opens only on ground of that hash, taken as `ground` says: read as
+    /// its tag says (and as above), else as the first other tag in
+    /// [`GEN_TAGS`] whose ground has it (a peer's: of those a peer may
+    /// send), else refused ([`GROUND_REFUSED`], naming its tag; a player's
+    /// own file is unharmed, [`ground_refused`]). Each other tag's ground is
+    /// hashed before anything is read again, over the same sample, so a
+    /// save's work is bounded whatever hash it holds: at most
+    /// [`GROUND_SAMPLE`] + [`GROUND_COLUMNS`] bricks made a tag, and the
+    /// edits read once more, under the tag that has it. A save from before
+    /// has no hash, and opens as it always did.
+    pub fn try_import_within_as(bytes: &[u8], more: &[Substance], within: &GenBox, before_27_dec: bool, ground: GroundCheck) -> Result<Save, String> { Save::try_import_as(bytes, more, true, Some(within), before_27_dec, ground) }
 
-    fn try_import_as(bytes: &[u8], more: &[Substance], bounded: bool, within: Option<&GenBox>, before_27_dec: bool) -> Result<Save, String> {
+    fn try_import_as(bytes: &[u8], more: &[Substance], bounded: bool, within: Option<&GenBox>, before_27_dec: bool, ground: GroundCheck) -> Result<Save, String> {
         if bytes.get(..4) == Some(b"FVG1") { return Err("an FVG1 save (a world from before water at rest: the same seed now makes other ground): this build reads FVG2 and FVG3, and FVGR".into()) }
         // Its tag says how its ground is made (`GEN_TAGS`): an FVG2, from
         // before soil got poorer with depth, has the same bytes as an FVG3.
@@ -2889,21 +3020,46 @@ impl Save {
         // (One generator for either reading: its water, and the lake tiles
         // the first filled, kept for the second.)
         let base = Generator::new(seed, params);
-        let read = |tag: &'static GenTag, mut r: Rd| -> Result<Save, String> {
+        let read = |tag: &'static GenTag, mut r: Rd| -> Result<(Save, Option<u64>), String> {
             let mut gen = if tag.tag == GEN_TAGS[0].tag { base.clone() } else { base.clone().with_tag(tag) };
             gen.subs.extend_from_slice(more);
             let edits = Edits::try_read(&gen, &mut r, bounded, within)?;
             let coarse = Coarse::try_read(&mut r, bounded)?;
+            // Its ground's hash, if it has one (a save from before doesn't).
+            let ground = if r.next_is(b"FVGH") {
+                let h = r.u64();
+                if r.failed() { return Err("a save's ground hash (FVGH) cut short".into()) }
+                Some(h)
+            } else { None };
             r.done("a save")?;
-            Ok(Save { gen, edits, coarse })
+            Ok((Save { gen, edits, coarse }, ground))
         };
-        match &written.tag {
-            b"FVG2" if before_27_dec => read(FVGR, r),
+        let (save, hash) = match &written.tag {
+            b"FVG2" if before_27_dec => read(FVGR, r.clone()),
             // (Refused as today's: read as from before e9c6e32, or refused
             // saying why it was as today's.)
-            b"FVG2" => read(written, r.clone()).or_else(|e| read(FVGR, r).map_err(|_| e)),
-            _ => read(written, r),
+            b"FVG2" => read(written, r.clone()).or_else(|e| read(FVGR, r.clone()).map_err(|_| e)),
+            _ => read(written, r.clone()),
+        }?;
+        let Some(h) = hash else { return Ok(save) };
+        // (The bricks the writer hashed: its edited ones and `also`, the
+        // sample taken before any is made.)
+        let mut keys = ground.also.to_vec();
+        keys.extend(save.edits.keys());
+        let sample = ground_sample(&keys);
+        drop(keys);
+        if save.gen.ground_hash_of(&sample, ground.over) == h { return Ok(save) }
+        // Not the ground it was saved on: the first other tag's that is
+        // (each tag's ground hashed first; the edits read again only under
+        // the one that has it). A peer's: only the tags a peer may send.
+        let tried = save.gen.tag;
+        drop(save);
+        for t in GEN_TAGS.iter().filter(|t| t.tag != tried.tag && (ground.own_file || t.from_a_peer)) {
+            if base.clone().with_tag(t).ground_hash_of(&sample, ground.over) == h { return read(t, r.clone()).map(|(s, _)| s) }
         }
+        let tags: Vec<String> = GEN_TAGS.iter().filter(|t| ground.own_file || t.from_a_peer).map(|t| String::from_utf8_lossy(&t.tag).into_owned()).collect();
+        let said = String::from_utf8_lossy(&written.tag);
+        Err(format!("{GROUND_REFUSED} (saved as {said}): no generator this build {} ({}) makes the ground it was saved on (its ground hash {h:#018x}){}", if ground.own_file { "has" } else { "takes from a peer" }, tags.join(", "), if ground.own_file { "; your file is unharmed" } else { "" }))
     }
 
     pub fn hash(&self) -> u64 {

@@ -609,3 +609,86 @@ fn each_generator_tag_makes_the_ground_it_always_made() {
     // And today's is what Generator::new makes without a tag.
     assert_eq!(tag_grounds(|g| g).0, PINS[0].1, "a new generator makes today's tag's ground");
 }
+
+/// A save carries a hash of the ground it was saved on (`FVGH`, its last
+/// twelve bytes: `Generator::ground_hash` over every material's generated
+/// cell and the generated bricks under its edits), so a load that makes
+/// other ground from the same seed and parameters (a generator or a row it
+/// reads changed without a new tag) can't open it on that ground: it opens
+/// under the tag whose ground has the hash, or is refused, saying why. Here
+/// the rows are changed under a save by relabelling an FVGR save (the rows
+/// of before 27 Dec) as an FVG2 and an FVG3 (today's rows, the same seed
+/// and parameters): each opens as the FVGR it was, its world the same. With
+/// its hash damaged no tag's ground has it: refused. Without the hash (a
+/// save from before) it opens as it always did, under the tag it says.
+#[test]
+fn a_save_opens_only_on_the_ground_it_was_saved_on() {
+    let g = gen().with_tag(FVGR);
+    let save = Save { gen: g.clone(), edits: some_edits(&g, 200), coarse: Coarse::new(16) };
+    let bytes = save.export();
+    let n = bytes.len();
+    assert_eq!(&bytes[n - 12..n - 8], b"FVGH", "the ground's hash, last");
+    let keys = save.edits.keys();
+    assert_eq!(bytes[n - 8..], g.ground_hash(&keys, None).to_le_bytes());
+    // (The same keys in any order, and each once: the same hash.)
+    let mut rev = keys.clone();
+    rev.reverse();
+    rev.extend_from_slice(&keys[..3]);
+    assert_eq!(g.ground_hash(&rev, None), g.ground_hash(&keys, None));
+    // Each tag's ground hashes apart (their rows, or their soil).
+    let hs: Vec<u64> = GEN_TAGS.iter().map(|t| gen().with_tag(t).ground_hash(&keys, None)).collect();
+    assert!(hs[0] != hs[1] && hs[1] != hs[2] && hs[0] != hs[2], "{hs:x?}");
+    // Round trip.
+    let back = Save::try_import(&bytes).unwrap_or_else(|e| panic!("{e}"));
+    assert_eq!((back.gen.tag().tag, back.hash()), (*b"FVGR", save.hash()));
+    assert_eq!(back.export(), bytes);
+    // Relabelled: the rows (and for FVG3 the soil) aren't the ones it was
+    // saved with; it opens as the FVGR it was, and saves as one again.
+    for wrong in [*b"FVG2", *b"FVG3"] {
+        let mut b = bytes.clone();
+        b[..4].copy_from_slice(&wrong);
+        let back = Save::try_import(&b).unwrap_or_else(|e| panic!("as {wrong:?}: {e}"));
+        assert_eq!((back.gen.tag().tag, back.hash()), (*b"FVGR", save.hash()), "as {}", String::from_utf8_lossy(&wrong));
+        assert_eq!(back.export(), bytes);
+    }
+    // Damaged: no tag's ground has its hash.
+    let mut b = bytes.clone();
+    b[n - 1] ^= 0x40;
+    let why = Save::try_import(&b).err().expect("refused");
+    assert!(why.contains("made by a different version of the game"), "{why}");
+    // Cut inside the hash: refused, saying so.
+    let why = Save::try_import(&bytes[..n - 3]).err().expect("refused");
+    assert!(why.contains("ground hash (FVGH) cut short"), "{why}");
+    // From before (no hash): as it always opened, under the tag it says.
+    let old = &bytes[..n - 12];
+    let back = Save::try_import(old).unwrap_or_else(|e| panic!("{e}"));
+    assert_eq!((back.gen.tag().tag, back.hash()), (*b"FVGR", save.hash()));
+    let mut b = old.to_vec();
+    b[..4].copy_from_slice(b"FVG3");
+    assert_eq!(Save::try_import(&b).unwrap_or_else(|e| panic!("{e}")).gen.tag().tag, *b"FVG3", "a save from before can't tell");
+    // A save of today's with nothing edited: the materials' cells alone.
+    let fresh = Save { gen: gen(), edits: Edits::new(), coarse: Coarse::new(16) };
+    let b = fresh.export();
+    assert_eq!(&b[b.len() - 12..b.len() - 8], b"FVGH");
+    assert_eq!(Save::try_import(&b).unwrap().hash(), fresh.hash());
+}
+
+/// What the ground's hash costs: the bytes (12 a save), and the time to
+/// take it over the most bricks it samples, against making those bricks.
+#[test]
+fn the_grounds_hash_is_cheap() {
+    let g = gen();
+    let e = some_edits(&g, 600);
+    let keys = e.keys();
+    assert!(keys.len() > GROUND_SAMPLE, "{}", keys.len());
+    let t = std::time::Instant::now();
+    let h = g.ground_hash(&keys, None);
+    let took = t.elapsed();
+    let save = Save { gen: g.clone(), edits: e, coarse: Coarse::new(16) };
+    let t = std::time::Instant::now();
+    let back = Save::try_import(&save.export()).unwrap();
+    let load = t.elapsed();
+    assert_eq!(back.hash(), save.hash());
+    eprintln!("ground hash over {} of {} edited bricks: {took:?} ({h:#x}); a save of {} bytes exported and read in {load:?}", GROUND_SAMPLE, keys.len(), save.export().len());
+    assert!(took < std::time::Duration::from_millis(250), "{took:?}");
+}

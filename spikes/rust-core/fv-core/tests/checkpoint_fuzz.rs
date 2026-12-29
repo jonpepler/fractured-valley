@@ -770,6 +770,12 @@ fn section_tags_have_checked_readers() {
     let worlds: Vec<Vec<u8>> = [small_box(), generated(), refined(), sleeping_piece(), sparse_plain(), every_section(), leafy_and_noted().0, waiting()].iter().map(checkpoint::export).collect();
     let uncovered: Vec<_> = written.iter().filter(|t| !worlds.iter().any(|b| find(b, t.as_bytes(), 0).is_some())).collect();
     assert!(uncovered.is_empty(), "section tags no fuzz case's checkpoint holds: {uncovered:?}");
+    // A generated world's save (gen.rs) ends with its ground's hash, read
+    // with `next_is` too, in the sweep's generated world and fuzzed in
+    // `a_checkpoint_carries_its_grounds_hash`.
+    let gen = include_str!("../src/gen.rs");
+    assert!(gen.contains("extend_from_slice(b\"FVGH\")") && gen.contains("next_is(b\"FVGH\")"), "the ground's hash written and read");
+    assert!(find(&worlds[1], b"FVGH", 0).is_some(), "the generated world's save holds its ground's hash");
 }
 
 #[test]
@@ -1093,10 +1099,14 @@ fn rebuild(ck: &[u8], boxn: Option<[u64; 3]>, params: Option<GenParams>, bricks:
     let mut out = ck[..s - 8].to_vec();
     if let Some(n) = boxn { for a in 0..3 { out[12 + 8 * a..20 + 8 * a].copy_from_slice(&n[a].to_le_bytes()) } }
     let save = &ck[s..s + slen];
-    let save = match params {
-        None => save.to_vec(),
-        Some(p) => { let sv = Save::try_import(save).unwrap(); Save { gen: Generator::new(sv.gen.seed(), p), edits: Edits::new(), coarse: sv.coarse }.export() }
-    };
+    // (Its ground's hash taken again, as its writer would, over the box it
+    // has now (its columns): the save read without it.)
+    assert_eq!(&save[slen - 12..slen - 8], b"FVGH", "the save ends with its ground's hash");
+    let corner: [i32; 3] = core::array::from_fn(|a| i64::from_le_bytes(ck[s - 32 + 8 * a..s - 24 + 8 * a].try_into().unwrap()) as i32);
+    let n = boxn.unwrap_or_else(|| core::array::from_fn(|a| u64::from_le_bytes(ck[12 + 8 * a..20 + 8 * a].try_into().unwrap())));
+    let sv = Save::try_import(&save[..slen - 12]).unwrap();
+    let (gen, edits) = match params { None => (sv.gen, sv.edits), Some(p) => (Generator::new(sv.gen.seed(), p), Edits::new()) };
+    let save = Save::export_parts_with(&gen, &edits, &sv.coarse, &[], Some((corner, n.map(|v| v / 8))));
     out.extend_from_slice(&(save.len() as u64).to_le_bytes());
     out.extend_from_slice(&save);
     let lvl = rfind(ck, b"LVL1").unwrap();
@@ -1377,12 +1387,30 @@ fn refined_before_27_dec() -> Sim {
     sim
 }
 
-/// Its checkpoint, the generator tag written FVG2, as that build wrote it.
+/// Its checkpoint, the generator tag written FVG2, as that build wrote it
+/// (without its ground's hash, which came after).
 fn as_fvg2(sim: &Sim) -> Vec<u8> {
-    let mut b = checkpoint::export(sim);
+    let b = checkpoint::export(sim);
     let at = find(&b, b"FVGR", 0).expect("its save's tag");
+    let mut b = without_ground_hash(&b, at);
     b[at..at + 4].copy_from_slice(b"FVG2");
     b
+}
+
+/// Checkpoint `b` as a build from before a save held its ground's hash
+/// wrote it: its save (its generator's tag at `at`) without its last
+/// twelve bytes (`FVGH` and the hash), and the save's and the
+/// checkpoint's lengths so much less.
+fn without_ground_hash(b: &[u8], at: usize) -> Vec<u8> {
+    const HEAD_BYTES: usize = 12;
+    let n = u64::from_le_bytes(b[at - 8..at].try_into().unwrap()) as usize;
+    let end = at + n;
+    assert_eq!(&b[end - 12..end - 8], b"FVGH", "the save ends with its ground's hash");
+    let mut old = [&b[..end - 12], &b[end..]].concat();
+    old[at - 8..at].copy_from_slice(&((n - 12) as u64).to_le_bytes());
+    let len = old.len() as u64;
+    old[4..HEAD_BYTES].copy_from_slice(&len.to_le_bytes());
+    old
 }
 
 /// The generator tag of 27 Dec's worlds (CLAUDE.md: a changed save section,
@@ -1424,4 +1452,203 @@ fn a_world_from_before_27_dec_reads_back_and_never_panics_the_importer() {
     });
     let _ = std::panic::take_hook();
     assert_eq!(panics, 0, "{panics} flipped positions of an FVG2 of then panicked; the first: {firsts:#?}");
+}
+
+/// A generated world's checkpoint carries its ground's hash (`FVGH`, its
+/// save's last twelve bytes: `Generator::ground_hash` over its edited and
+/// resident bricks): it reads back the same world, and its checkpoint is
+/// the same bytes again. Relabelled as an older generator's (FVG2: even
+/// soil), it opens as the FVG3 whose ground has the hash, the same world:
+/// a save's tag can't steer it onto other ground. Any byte of the hash
+/// changed, no generator's ground has it: refused, saying so, never
+/// opened on the wrong ground; its tag changed, the save's bytes don't
+/// end where they should: refused. Without the hash (a checkpoint from
+/// before) it reads as it always did.
+#[test]
+fn a_checkpoint_carries_its_grounds_hash() {
+    // (A checkpoint's magic and length.)
+    const HEAD_BYTES: usize = 12;
+    let sim = refined();
+    assert!(sim.world.index.len() > 0, "resident bricks");
+    let b = checkpoint::export(&sim);
+    let at = find(&b, b"FVGH", 0).expect("its ground's hash");
+    assert_eq!(find(&b, b"FVGH", at + 1), None, "once");
+    let back = checkpoint::try_import(&b).unwrap_or_else(|e| panic!("{e}"));
+    assert_eq!(back.hash(), sim.hash());
+    assert_eq!(checkpoint::export(&back), b);
+    // The save: its length (8 bytes) before its tag; it ends with the hash.
+    let p = find(&b, b"FVG3", HEAD_BYTES).expect("the generator's tag");
+    let n = u64::from_le_bytes(b[p - 8..p].try_into().unwrap()) as usize;
+    assert_eq!(p + n, at + 12, "the save ends with its ground's hash");
+    // Relabelled.
+    let mut c = b.clone();
+    c[p..p + 4].copy_from_slice(b"FVG2");
+    let back = checkpoint::try_import(&c).unwrap_or_else(|e| panic!("relabelled: {e}"));
+    assert_eq!((back.world.gen.as_ref().unwrap().gen.tag().tag, back.hash()), (*b"FVG3", sim.hash()));
+    // Damaged.
+    for i in at..at + 12 {
+        for m in [0x01u8, 0x80] {
+            let mut c = b.clone();
+            c[i] ^= m;
+            let why = checkpoint::try_import(&c).err().unwrap_or_else(|| panic!("byte {} of the hash ^{m:#x}: read", i - at));
+            if i >= at + 4 { assert!(why.contains("made by a different version of the game"), "{why}") } else { assert!(why.contains("trailing bytes in a save"), "{why}") }
+        }
+    }
+    // From before: no hash.
+    let old = without_ground_hash(&b, p);
+    assert_eq!(old.len(), b.len() - 12);
+    let back = checkpoint::try_import(&old).unwrap_or_else(|e| panic!("from before: {e}"));
+    assert_eq!(back.hash(), sim.hash(), "from before: the same world");
+    assert_eq!(checkpoint::export(&back), b, "saved again, with its hash");
+    // And cut and flipped anywhere in the hash: an error or a world that
+    // steps, never a panic.
+    std::panic::set_hook(Box::new(|_| {}));
+    fuzz("a ground's hash", &sim, false, Some((at - 4..at + 16).collect()), Some((at - 4..at + 12).collect()), 4);
+    let _ = std::panic::take_hook();
+}
+
+/// Checkpoint `b` with its generated world's save (its generator's tag at
+/// `p`) replaced by `save`, the save's and the checkpoint's lengths with it.
+fn with_save(b: &[u8], p: usize, save: &[u8]) -> Vec<u8> {
+    const HEAD_BYTES: usize = 12;
+    let n = u64::from_le_bytes(b[p - 8..p].try_into().unwrap()) as usize;
+    let mut out = [&b[..p - 8], &(save.len() as u64).to_le_bytes()[..], save, &b[p + n..]].concat();
+    let len = out.len() as u64;
+    out[4..HEAD_BYTES].copy_from_slice(&len.to_le_bytes());
+    out
+}
+
+/// The corner and size (bricks) of generated world `sim`'s box.
+fn box_of(sim: &Sim) -> ([i32; 3], [u64; 3]) {
+    let w = &sim.world;
+    (w.gen.as_ref().unwrap().corner, [w.bx, w.by, w.bz].map(|v| v as u64))
+}
+
+/// A valley nobody has edited (nothing edited, nothing resident) still has
+/// its land's shape in its ground's hash: the ground at eight columns
+/// spread over its box. Its generator made to shape the land otherwise
+/// under the same tag (the same seed, the hills' detail changed: the
+/// materials' cells the same, so they alone can't tell), its checkpoint,
+/// its hash the one written for the land it had, is refused: from a peer
+/// saying its ground was made by another version, naming the tag; from the
+/// player's own file the same, and that the file is unharmed
+/// (`gen::ground_refused` finds the tag in either, for the page to offer
+/// to open it anyway). With the hash of the land it has, it isn't refused
+/// for its ground.
+#[test]
+fn an_unedited_valleys_ground_hash_holds_the_lands_shape() {
+    use fv_core::gen::{ground_refused, Save, GROUND_REFUSED};
+    let sim = generated();
+    let g = sim.world.gen.as_ref().unwrap();
+    assert!(sim.world.index.keys.is_empty() && g.edits.is_empty(), "nothing resident, nothing edited");
+    let over = Some(box_of(&sim));
+    let b = checkpoint::export(&sim);
+    let p = find(&b, b"FVG3", 12).expect("its save");
+    let n = u64::from_le_bytes(b[p - 8..p].try_into().unwrap()) as usize;
+    let save = &b[p..p + n];
+    assert_eq!(save[n - 8..], g.gen.ground_hash(&[], over).to_le_bytes(), "the materials and the box's columns");
+    let sv = Save::try_import(&save[..n - 12]).unwrap();
+    let mut shaped = *sv.gen.params();
+    shaped.octaves[2].1 += 3;
+    let other = Generator::new(sv.gen.seed(), shaped);
+    assert_eq!(other.ground_hash(&[], None), sv.gen.ground_hash(&[], None), "the materials alone can't tell the land's shape");
+    assert_ne!(other.ground_hash(&[], over), sv.gen.ground_hash(&[], over), "the columns can");
+    // Its hash the one of the land it had.
+    let mut forged = Save::export_parts_with(&other, &sv.edits, &sv.coarse, &[], over);
+    let m = forged.len();
+    forged[m - 8..].copy_from_slice(&save[n - 8..]);
+    let c = with_save(&b, p, &forged);
+    let peer = checkpoint::try_import(&c).err().expect("a peer's refused");
+    assert!(peer.starts_with(GROUND_REFUSED) && !peer.contains("unharmed"), "{peer}");
+    assert_eq!(ground_refused(&peer), Some("FVG3"), "{peer}");
+    let own = checkpoint::try_import_local(&c).err().expect("the player's own refused");
+    assert!(own.starts_with(GROUND_REFUSED) && own.ends_with("; your file is unharmed"), "{own}");
+    assert_eq!(ground_refused(&own), Some("FVG3"), "{own}");
+    assert_eq!(ground_refused("a checkpoint cut short"), None);
+    // Its own land's hash: not refused for its ground.
+    let honest = with_save(&b, p, &Save::export_parts_with(&other, &sv.edits, &sv.coarse, &[], over));
+    if let Err(e) = checkpoint::try_import(&honest) { assert!(!e.contains(GROUND_REFUSED), "{e}") }
+}
+
+/// The ground hash's trailer (`FVGH`) on bad input, from a peer and from
+/// the player's own file: cut short, refused saying so; a wrong value,
+/// refused; given twice, refused (the save's bytes don't end where they
+/// should); on an older generator's save (FVGR, and an FVGR written FVG2)
+/// it reads back on the ground it was saved on, the same world.
+#[test]
+fn a_ground_hash_trailer_cut_short_wrong_twice_or_on_an_old_tag() {
+    use fv_core::gen::GROUND_REFUSED;
+    let sim = refined();
+    let b = checkpoint::export(&sim);
+    let p = find(&b, b"FVG3", 12).expect("its save");
+    let n = u64::from_le_bytes(b[p - 8..p].try_into().unwrap()) as usize;
+    let save = b[p..p + n].to_vec();
+    let paths = |c: &[u8]| [checkpoint::try_import(c), checkpoint::try_import_local(c)];
+    for (what, s, says) in [
+        ("cut short", save[..n - 5].to_vec(), "ground hash (FVGH) cut short"),
+        ("its tag alone", save[..n - 8].to_vec(), "ground hash (FVGH) cut short"),
+        ("a wrong value", { let mut s = save.clone(); s[n - 8] ^= 0x10; s }, GROUND_REFUSED),
+        ("given twice", [&save[..], &save[n - 12..]].concat(), "trailing bytes in a save"),
+    ] {
+        for r in paths(&with_save(&b, p, &s)) {
+            let why = r.err().unwrap_or_else(|| panic!("{what}: read"));
+            assert!(why.contains(says), "{what}: {why}");
+        }
+    }
+    // On the tags of before.
+    let old = refined_before_27_dec();
+    let b = checkpoint::export(&old);
+    let at = find(&b, b"FVGR", 12).expect("its save");
+    let n = u64::from_le_bytes(b[at - 8..at].try_into().unwrap()) as usize;
+    assert_eq!(&b[at + n - 12..at + n - 8], b"FVGH", "an FVGR save carries its ground's hash");
+    let mut as_fvg2 = b.clone();
+    as_fvg2[at..at + 4].copy_from_slice(b"FVG2");
+    for (what, c) in [("FVGR", &b), ("FVGR written FVG2", &as_fvg2)] {
+        for r in paths(c) {
+            let s = r.unwrap_or_else(|e| panic!("{what}: {e}"));
+            assert_eq!((s.hash(), s.world.gen.as_ref().unwrap().gen.tag().tag), (old.hash(), *b"FVGR"), "{what}");
+        }
+    }
+}
+
+/// A peer's save may hold any hash and any list of bricks: the ground's
+/// hash is taken over at most 64 of them and 8 columns, sampled before any
+/// is made, once a tag a peer may send. A generated world's checkpoint
+/// naming 16 384 resident bricks (the most a checkpoint may hold) in a box
+/// a thousand bricks tall, its hash wrong, is refused for its ground in
+/// well under two seconds, none of its bricks made but the sample.
+#[test]
+fn a_peers_save_with_a_huge_brick_list_and_a_wrong_hash_is_refused_quickly() {
+    use fv_core::gen::GROUND_REFUSED;
+    let g = generated();
+    let (corner, nb) = box_of(&g);
+    let ck = checkpoint::export(&g);
+    let bz = 1_024u64;
+    let big = rebuild(&ck, Some([nb[0] * 8, nb[1] * 8, bz * 8]), None, &[], None);
+    let p = find(&big, b"FVG3", 12).expect("its save");
+    // The resident keys' count, before the generated-world flag (1) and
+    // its corner.
+    let at = p - 8 - 24 - 1 - 8;
+    assert_eq!(big[at + 8], 1, "a generated world");
+    assert_eq!(u64::from_le_bytes(big[at..at + 8].try_into().unwrap()), 0, "nothing resident");
+    let mut keys = Vec::new();
+    for z in 0..bz as i64 { for y in 0..nb[1] as i64 { for x in 0..nb[0] as i64 { keys.push([x, y, z]) } } }
+    keys.truncate(1 << 14);
+    let mut c = big[..at].to_vec();
+    c.extend_from_slice(&(keys.len() as u64).to_le_bytes());
+    for k in &keys { for v in k { c.extend_from_slice(&v.to_le_bytes()) } }
+    c.extend_from_slice(&big[at + 8..]);
+    let p = p + keys.len() * 24;
+    // Its hash wrong.
+    let n = u64::from_le_bytes(c[p - 8..p].try_into().unwrap()) as usize;
+    c[p + n - 1] ^= 0x55;
+    let len = c.len() as u64;
+    c[4..12].copy_from_slice(&len.to_le_bytes());
+    let _ = corner;
+    let t = std::time::Instant::now();
+    let why = checkpoint::try_import(&c).err().expect("refused");
+    let took = t.elapsed();
+    eprintln!("{} resident bricks, a wrong hash: refused in {took:?}: {why}", keys.len());
+    assert!(why.starts_with(GROUND_REFUSED), "{why}");
+    assert!(took < std::time::Duration::from_secs(2), "{took:?}");
 }

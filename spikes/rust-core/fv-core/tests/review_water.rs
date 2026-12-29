@@ -48,10 +48,16 @@ fn rw_old_saves_are_refused() {
 #[test]
 fn a_world_saved_with_even_soil_keeps_it() {
     let new = Save { gen: Generator::new(3, Params::default()), edits: Edits::new(), coarse: Coarse::new(16) }.export();
-    let old = [&b"FVG2"[..], &new[4..]].concat();
+    // (As the build of then wrote it: without the ground's hash, its last
+    // twelve bytes, which came after.)
+    let then = &new[..new.len() - 12];
+    let old = [&b"FVG2"[..], &then[4..]].concat();
     let (old_world, new_world) = (Save::try_import(&old).unwrap(), Save::try_import(&new).unwrap());
     assert!(old_world.gen.even_soil() && !new_world.gen.even_soil());
-    assert_eq!((old_world.export(), new_world.export()), (old, new));
+    let hashed = |b: &[u8], g: &Generator| [b, &b"FVGH"[..], &g.ground_hash(&[], None).to_le_bytes()].concat();
+    assert_eq!((old_world.export(), new_world.export()), (hashed(&old, &old_world.gen), new.clone()));
+    // Saved again, with its own ground's hash: an FVG2 still.
+    assert!(Save::try_import(&old_world.export()).unwrap().gen.even_soil());
     assert_ne!(old_world.hash(), new_world.hash());
         let mut organic = [std::collections::BTreeSet::new(), std::collections::BTreeSet::new()];
     for (g, seen) in [&old_world.gen, &new_world.gen].into_iter().zip(&mut organic) {
@@ -69,13 +75,17 @@ fn a_world_saved_with_even_soil_keeps_it() {
 #[test]
 fn a_world_saved_before_27_dec_keeps_its_grass_and_leaves() {
     let new = Save { gen: Generator::new(3, Params::default()), edits: Edits::new(), coarse: Coarse::new(16) }.export();
+    // (As the builds of then wrote them: without the ground's hash, the
+    // last twelve bytes, which came after.)
+    let new = &new[..new.len() - 12];
     let (old, was) = ([&b"FVGR"[..], &new[4..]].concat(), [&b"FVG2"[..], &new[4..]].concat());
     let w = Save::try_import(&old).unwrap();
     assert_eq!((w.gen.tag().tag, w.gen.even_soil()), (*b"FVGR", true));
     let then = fv_core::substance::table_before_27_dec();
     for s in [fv_core::substance::GRASS, fv_core::substance::LEAVES, fv_core::substance::KINDLING] { assert_eq!(format!("{:?}", w.gen.subs[s as usize]), format!("{:?}", then[s as usize])) }
     assert_ne!(w.gen.subs[fv_core::substance::GRASS as usize].porosity, fv_core::substance::table()[fv_core::substance::GRASS as usize].porosity);
-    assert_eq!(w.export(), old, "saved again as one");
+    assert_eq!(w.export(), [&old[..], &b"FVGH"[..], &w.gen.ground_hash(&[], None).to_le_bytes()].concat(), "saved again as one, with its ground's hash");
+    assert_eq!(Save::try_import(&w.export()).unwrap().gen.tag().tag, *b"FVGR");
     assert_eq!(w.hash(), Save::try_import(&was).unwrap().hash(), "the hash it had as an FVG2");
     // Its ground: grass made with the porosity of then (more room for air).
     let (fvg2, fvgr) = (Save::try_import(&was).unwrap().gen, w.gen);

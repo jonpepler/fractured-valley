@@ -294,7 +294,10 @@ fn export_now(sim: &Sim) -> Vec<u8> {
         if let Some(g) = wd.gen.as_deref() {
             for v in g.corner { w.i64(v as i64) }
             let record = sim.levels.as_deref().expect("levels").coarse_record(wd);
-            let save = crate::gen::Save::export_parts(&g.gen, &g.edits, &record);
+            // (Its ground's hash over the edited and the resident bricks:
+            // `Save::export_parts_with`.)
+            let resident: Vec<[i32; 3]> = wd.index.keys.iter().map(|&k| g.gkey(k)).collect();
+            let save = crate::gen::Save::export_parts_with(&g.gen, &g.edits, &record, &resident, Some((g.corner, [wd.bx, wd.by, wd.bz].map(|v| v as u64))));
             w.u64(save.len() as u64);
             w.0.extend_from_slice(&save);
             let mut res = crate::gen::Edits::new();
@@ -505,6 +508,10 @@ pub struct Limits {
     /// 2026), its grass and leaves made and run with the rows of then
     /// (`gen::FVGR`): the save can't say so itself, the player can.
     pub before_27_dec: bool,
+    /// A file the player chose themselves: a save whose ground hash no
+    /// generator's ground has may be tried under any tag this build reads,
+    /// and is refused saying the file is unharmed (`gen::GroundCheck`).
+    pub own_file: bool,
 }
 
 impl Limits {
@@ -513,11 +520,11 @@ impl Limits {
     /// fills at most the lake tiles such a box touches at the default
     /// tiles ([`peer_lake_samples`]: four, some 0.9 to 1.2 s each to fill).
     /// A peer can't raise it by claiming a bigger box.
-    pub const PEER: Limits = Limits { max_lake_samples: Some(peer_lake_samples()), gen_check: None, before_27_dec: false };
+    pub const PEER: Limits = Limits { max_lake_samples: Some(peer_lake_samples()), gen_check: None, before_27_dec: false, own_file: false };
     /// A file of the player's own, or a native tool's ([`import`],
     /// [`try_import_local`]): its box's footprint alone (a native world
     /// may be large; every edit it holds lies in its box).
-    pub const OWN: Limits = Limits { max_lake_samples: None, gen_check: None, before_27_dec: false };
+    pub const OWN: Limits = Limits { max_lake_samples: None, gen_check: None, before_27_dec: false, own_file: true };
 }
 
 /// The widest generated valley a peer can send, mm: the sandbox's 256 m,
@@ -806,13 +813,17 @@ pub fn try_import_limited(bytes: &[u8], more: &[Substance], limits: Limits) -> R
                 // from the generated ground too: an FVG2 world whose are
                 // impossible with today's rows is one from before e9c6e32,
                 // `Save::try_import_within_as`.)
-                let save = crate::gen::Save::try_import_within_as(save_bytes, more, &within, limits.before_27_dec)?;
+                // (Its ground's hash, if it has one, over its edited bricks
+                // and these.)
+                let resident: Vec<[i32; 3]> = keys.iter().map(|k| [k[0] + corner[0], k[1] + corner[1], k[2] + corner[2]]).collect();
+                let ground = crate::gen::GroundCheck { also: &resident, over: Some((corner, nb)), own_file: limits.own_file };
+                let save = crate::gen::Save::try_import_within_as(save_bytes, more, &within, limits.before_27_dec, ground)?;
                 let (save, res) = match crate::gen::Edits::try_import_within(&save.gen, res_bytes, &within) {
                     Ok(res) => (save, res),
                     // (`save` held while it is read again: its generator's
                     // water, and the lake tiles it filled.)
                     Err(e) if save.gen.tag().tag == *b"FVG2" => {
-                        let old = crate::gen::Save::try_import_within_as(save_bytes, more, &within, true).map_err(|_| e.clone())?;
+                        let old = crate::gen::Save::try_import_within_as(save_bytes, more, &within, true, ground).map_err(|_| e.clone())?;
                         let res = crate::gen::Edits::try_import_within(&old.gen, res_bytes, &within).map_err(|_| e)?;
                         drop(save);
                         (old, res)

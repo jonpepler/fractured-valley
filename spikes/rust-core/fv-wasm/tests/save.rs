@@ -383,8 +383,9 @@ fn old_valley(name: &str, sum: u64, load: fn(&[u8]) -> Result<Sandbox, String>, 
 /// and engine hash that build gave it on loading. Three and twenty ticks
 /// on are what main gives it: a save of e9c6e32 itself runs on otherwise
 /// on main too (the engine's fixes since; 199657be's below runs on as it
-/// did). Saved again it says FVGR, reads back the same locally, and a
-/// peer's is refused, saying why. Not told, it is today's FVG2: other
+/// did). Saved again it says FVGR, reads back the same locally, and from
+/// a peer: a friend joins it (the host's save on the peer's path) and both
+/// step 20 ticks to the same state. Not told, it is today's FVG2: other
 /// ground and rows (the same edits on them), as before this change.
 #[cfg(all(feature = "bodies", feature = "rot", feature = "plants"))]
 #[test]
@@ -403,8 +404,17 @@ fn a_valley_saved_before_27_dec_with_touched_grass_opens_as_it_was() {
     let again = s.save_bytes().unwrap();
     let back = Sandbox::load_bytes_local(&again).unwrap_or_else(|e| panic!("saved again: {e}"));
     assert_eq!((back.state_digest().as_str(), back.hash().as_str(), back.sim().world.gen.as_ref().unwrap().gen.tag().tag), (then[0].0, then[0].1, *b"FVGR"), "saved again, it says FVGR");
-    let why = Sandbox::load_bytes(&again).err().expect("a peer's FVGR");
-    assert!(why.contains("older generator") && why.contains("own file"), "{why}");
+    // A peer's FVGR opens too (`GenTag::from_a_peer`): a friend joins it,
+    // and the two run on alike.
+    let mut host = back;
+    let mut joiner = Sandbox::load_bytes(&again).unwrap_or_else(|e| panic!("a peer's FVGR: {e}"));
+    assert_eq!(joiner.sim().world.gen.as_ref().unwrap().gen.tag().tag, *b"FVGR");
+    assert_eq!((joiner.state_digest(), joiner.hash()), (host.state_digest(), host.hash()), "joined");
+    for n in [1, 5, 14] {
+        host.step(n);
+        joiner.step(n);
+        assert_eq!((joiner.state_digest(), joiner.hash()), (host.state_digest(), host.hash()), "{n} ticks on");
+    }
     // Not told: today's FVG2, which it can't be told from.
     let b = std::fs::read(format!("{}/tests/old-saves/{name}", env!("CARGO_MANIFEST_DIR"))).unwrap();
     let today = Sandbox::load_bytes_local(&b).unwrap();
