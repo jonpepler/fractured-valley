@@ -16,6 +16,8 @@
 //! - a generated world mid-split, two windows (`gen_world.rs`'s split
 //!   scene, 12 bricks a side): 120 lengths and 160 positions, as an import
 //!   takes a quarter of a second;
+//! - a generated world of three windows, the last two sharing a flow (bug
+//!   116): 60 lengths and 140 positions, its last 80 bytes among them;
 //! - a box with a piece asleep: every length, and 24 000 positions (its
 //!   first 4 kB, last 8 kB and a stride through the rest).
 //!
@@ -468,6 +470,13 @@ fn a_corrupt_checkpoint_never_panics_the_importer() {
     air_apart(&mut s);
     let n = checkpoint::export(&s).len();
     fuzz("a generated world, split, a flow a window", &s, false, Some(spread(n, 60)), Some(spread(n, 60)), 8);
+    // (Two touching windows after one apart, so a flow larger than its window
+    // that isn't the first: bug 116. The windows' list is in the last bytes.)
+    let mut s = placed(PLACED[0].1, true);
+    for _ in 0..3 { s.step() }
+    assert_eq!(shares(&s), [1, 2]);
+    let n = checkpoint::export(&s).len();
+    fuzz("a generated world, a window apart before two that touch", &s, false, Some(spread(n, 60)), Some(spread(n, 60).into_iter().chain(n - 80..n).collect()), 8);
     let p = sleeping_piece();
     assert!(p.bodies.pieces.iter().any(|p| p.asleep.is_some()));
     let n = checkpoint::export(&p).len();
@@ -657,6 +666,122 @@ fn touching_windows_share_one_flow_through_a_save() {
     (fe.origin, fe.domain) = edge;
     let why = checkpoint::try_import(&checkpoint::export(&other)).err().expect("two of the windows that share a flow holding it read");
     assert!(why.contains("not the"), "{why}");
+}
+
+/// Places of single bricks held finely, each with its ring a window of its
+/// own: two within four bricks of each other along each axis share a flow.
+/// The windows come in the order of (z, y, x).
+const PLACED: [(&str, &[[i32; 2]], &[usize]); 6] = [
+    ("a single first", &[[3, 2], [3, 11], [7, 11]], &[1, 2]),
+    ("a single between", &[[3, 3], [12, 5], [3, 7]], &[2, 1]),
+    ("a single last", &[[3, 2], [7, 2], [5, 12]], &[2, 1]),
+    ("two pairs", &[[3, 2], [7, 2], [3, 11], [7, 11]], &[2, 2]),
+    ("three touching", &[[2, 6], [6, 6], [10, 6]], &[3]),
+    ("a single, then three touching", &[[6, 2], [2, 11], [6, 11], [10, 11]], &[1, 3]),
+];
+
+/// Two sizes of ground (generated, or a plain sparse pool), its fine bricks
+/// at `at`, in a light wind under the afternoon sky.
+fn placed(at: &[[i32; 2]], generated: bool) -> Sim {
+    let p = Params { split: 99, regrid_every: 0, sparse: true, ..Params::default() };
+    let mut sim = if generated {
+        let mut sim = valley(16, 0, false, Params { split: 99, regrid_every: 0, ..Params::default() });
+        let z = grass(&gen())[2];
+        let corner = sim.world.gen.as_ref().unwrap().corner;
+        let k = z.div_euclid(8) as i32 - corner[2];
+        let keys: Vec<[i32; 3]> = at.iter().map(|&[x, y]| [x, y, k]).collect();
+        let Sim { world, books, levels, .. } = &mut sim;
+        assert!(levels.as_mut().unwrap().refine_at_boundary(world, books, &keys));
+        sim
+    } else {
+        let mut w = World::new(128, 128, 32, 3, celsius(15));
+        let subs = w.subs.clone();
+        let soil = Cell::solid_of(STONE, 1000, 2, celsius(15), &subs);
+        for z in 0..10 { for y in 0..128 { for x in 0..128 { w.set(x, y, z, soil) } } }
+        bond_all(&mut w, natural_bonds);
+        let mut sim = Sim::new(w, Sky::afternoon());
+        let coarse: Vec<bool> = sim.world.index.keys.iter().map(|k| !(k[2] == 1 && at.contains(&[k[0], k[1]]))).collect();
+        sim.enable_levels(p, &coarse);
+        sim
+    };
+    sim.flow.wind_mean = [900, 400];
+    sim
+}
+
+/// How many windows share each flow, in the order of the flows' windows.
+fn shares(sim: &Sim) -> Vec<usize> {
+    let e = sim.flow.edge.as_ref().unwrap();
+    let mut n: Vec<([i64; 3], [i64; 3], usize)> = Vec::new();
+    for f in core::iter::once(&sim.flow).chain(&e.others) {
+        let fe = f.edge.as_ref().unwrap();
+        match fe.core.filter(|_| f.vel.is_empty()) {
+            None => { let o = fe.origin; n.push((o, core::array::from_fn(|a| o[a] + ([f.cx, f.cy, f.cz][a] * fv_core::flow::FR) as i64), 1)) }
+            Some([lo, hi]) => n.iter_mut().find(|(a, b, _)| (0..3).all(|k| a[k] <= lo[k] && hi[k] <= b[k])).expect("the flow over a window without its own").2 += 1,
+        }
+    }
+    n.iter().map(|v| v.2).collect()
+}
+
+/// Bug 116: a flow over windows that touch is larger than the window that
+/// holds it, and its light only as large as the window. Read as large as the
+/// flow, a save was refused ("a steady light part ends early") whenever that
+/// window wasn't the world's first. Windows in every order, saved after each
+/// of eight ticks, read back the same by a peer and from a file, and play on
+/// the same.
+#[test]
+fn windows_that_touch_come_through_a_save_in_every_order() {
+    let mut refused = Vec::new();
+    for generated in [true, false] { for (name, at, want) in PLACED {
+        let mut s = placed(at, generated);
+        let (mut lit, mut later) = (0, 0);
+        for t in 1..=8 {
+            s.step();
+            assert_eq!(shares(&s), want, "{name}, tick {t}: {:?}", s.levels.as_ref().unwrap().windows);
+            lit += s.lights.iter().filter(|l| l.steady.is_some()).count();
+            later += shares(&s)[1..].iter().filter(|&&n| n > 1).count();
+            let bytes = checkpoint::export(&s);
+            let got = [checkpoint::try_import(&bytes), checkpoint::try_import_local(&bytes)];
+            if let Some(why) = got.iter().find_map(|g| g.as_ref().err()) { refused.push(format!("{name} (generated: {generated}), tick {t}: {why}")); break }
+            for b in got { let mut b = b.unwrap();
+                assert_eq!(b.hash(), s.hash(), "{name}, tick {t}");
+                assert_eq!(b.lights.iter().map(|l| l.incident.len()).collect::<Vec<_>>(), s.lights.iter().map(|l| l.incident.len()).collect::<Vec<_>>(), "{name}, tick {t}: the lights' sizes");
+                assert!(checkpoint::export(&b) == bytes, "{name}, tick {t}: the same bytes again");
+                if t % 4 != 1 { continue }
+                let mut on = checkpoint::import(&bytes);
+                for k in 0..3 { b.step(); on.step(); assert_eq!(b.hash(), on.hash(), "{name}, tick {t}, {k} on") }
+            }
+        }
+        assert!(lit > 0, "{name}: no window's steady light was ever saved");
+        assert_eq!(later > 0, want[1..].iter().any(|&n| n > 1), "{name}");
+    }}
+    assert!(refused.is_empty(), "refused: {refused:#?}");
+}
+
+/// The windows' list is found by the level state's tag, `LVL1`: the same four
+/// letters elsewhere in a save, with bytes after them that aren't its level
+/// state, change nothing. A list put in earlier on purpose, of as many windows
+/// but one of another size, is refused.
+#[test]
+fn a_level_tag_by_chance_in_a_save_changes_nothing() {
+    let mut s = placed(PLACED[0].1, true);
+    for _ in 0..3 { s.step() }
+    for decoy in [b"LVL1".to_vec(), b"LVL1LVL1 and LVL1".to_vec(), [&b"LVL1"[..], &[0; 400]].concat(), [&b"LVL1"[..], &[0xff; 400]].concat()] {
+        let mut d = checkpoint::import(&checkpoint::export(&s));
+        d.ext.insert(u32::from_le_bytes(*b"TEST"), decoy);
+        let b = checkpoint::try_import(&checkpoint::export(&d)).unwrap();
+        assert_eq!(b.hash(), d.hash());
+    }
+    // This save's own level state, its last window a brick shorter.
+    let bytes = checkpoint::export(&s);
+    let at = find(&bytes, b"LVL1", 0).expect("its levels");
+    let mut other = checkpoint::import(&bytes);
+    other.levels.as_mut().unwrap().windows[2][1][0] -= 1;
+    let fake = checkpoint::export(&other);
+    let from = find(&fake, b"LVL1", 0).expect("its levels");
+    assert_eq!(at, from);
+    let mut d = checkpoint::import(&bytes);
+    d.ext.insert(u32::from_le_bytes(*b"TEST"), fake[from..].to_vec());
+    assert!(checkpoint::try_import(&checkpoint::export(&d)).is_err(), "a light of another window's size read");
 }
 
 /// A save from before touching windows shared one flow has one a window:

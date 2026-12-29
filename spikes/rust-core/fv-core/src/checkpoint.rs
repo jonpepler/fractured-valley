@@ -674,6 +674,22 @@ fn flow_blocks(c: [u64; 3], origin: [i64; 3], core: Option<[[i64; 3]; 2]>, dims:
     match n { Some(n) if n <= (left / 32) as u64 => Ok(n as usize), _ => Err(format!("a window flow of {} × {} × {} blocks in {left} bytes", c[0], c[1], c[2])) }
 }
 
+/// The levels' `n` windows, from the level state (`LVL1`) that comes after
+/// the window lights in a checkpoint's bytes `ahead`, or `None`. Those four
+/// letters may stand in other bytes by chance: one counts only with a level
+/// state after it, of `n` windows, the first over the `first` bricks the
+/// checkpoint gives its light. (A few are tried, so crafted bytes can't have
+/// them read over and over. Taken from the wrong place, the windows would
+/// not be the levels', and `Levels::check_window_flows` refuses the lights.)
+fn windows_ahead(ahead: &[u8], gen: bool, nb: [usize; 3], n: usize, first: usize) -> Option<Vec<[[i32; 3]; 2]>> {
+    const TRIES: usize = 16;
+    ahead.windows(4).enumerate().filter(|(_, w)| w == b"LVL1").take(TRIES).find_map(|(at, _)| {
+        let wins = crate::levels::Levels::peek_windows(&ahead[at + 4..], gen, nb, n)?;
+        let [lo, hi] = *wins.first()?;
+        ((0..3).map(|a| (hi[a] - lo[a] + 1) as u64).product::<u64>() == first as u64).then_some(wins)
+    })
+}
+
 /// [`import`], or why the bytes aren't a checkpoint this build reads. Never
 /// panics, whatever the bytes: a checkpoint from a peer may be corrupt or
 /// crafted. Everything read is checked before it is used, and nothing is
@@ -949,7 +965,10 @@ pub fn try_import_limited(bytes: &[u8], more: &[Substance], limits: Limits) -> R
     if sparse {
         let n = r.u64();
         // (A window takes 71 bytes at least.)
-        for _ in 0..r.count(n, 71, "windows") {
+        let n = r.count(n, 71, "windows");
+        r.ok()?;
+        let wins = if n > 0 { windows_ahead(&bytes[r.at..], world.gen.is_some(), [world.bx, world.by, world.bz], 1 + n, light_bricks) } else { None };
+        for i in 1..=n {
             let c = [r.u64(), r.u64(), r.u64()];
             let origin = [r.i64(), r.i64(), r.i64()];
             let (domain, core) = get_domain(&mut r);
@@ -962,16 +981,20 @@ pub fn try_import_limited(bytes: &[u8], more: &[Substance], limits: Limits) -> R
             let pressure = (0..blocks).map(|_| r.pressure()).collect();
             r.ok()?;
             let o = Flow { cx, cy, cz, vel, pressure, wind, wind_mean: flow.wind_mean, wind_now: flow.wind_now, edge: Some(Box::new(edge)), exposure: Default::default(), agg: Default::default() };
-            // (Its light covers its window: its flow's core, which lies
-            // within the flow, or in the box where another's flow covers it
-            // (a flow of no blocks).)
+            // (Its light covers its window, which its flow may reach beyond,
+            // over the windows that touch it, or leave to another's (a flow
+            // of no blocks): from the levels' list, later in the bytes.
+            // Without one, its flow's core, or its flow. Whichever it was,
+            // `Levels::check_window_flows` holds the light to its window.)
             let fr3 = (crate::flow::FR * crate::flow::FR * crate::flow::FR) as u128;
-            let cells: u128 = match core {
-                Some([a, b]) => {
-                    if !(0..3).all(|k| b[k].checked_sub(a[k]).is_some_and(|d| (0..=1 << 16).contains(&d))) { return Err("a split window's core outside its flow".into()) }
-                    (0..3).map(|k| (b[k] - a[k]) as u128).product()
-                }
-                None => blocks as u128 * fr3,
+            let span = |[a, b]: [[i64; 3]; 2]| -> Result<u128, String> {
+                if !(0..3).all(|k| b[k].checked_sub(a[k]).is_some_and(|d| (0..=1 << 16).contains(&d))) { return Err("a split window's core outside its flow".into()) }
+                Ok((0..3).map(|k| (b[k] - a[k]) as u128).product())
+            };
+            let cells: u128 = match (wins.as_ref().and_then(|w| w.get(i)), core) {
+                (Some(&[lo, hi]), _) => span([lo.map(|v| v as i64 * B as i64), hi.map(|v| (v as i64 + 1) * B as i64)])?,
+                (None, Some(core)) => span(core)?,
+                (None, None) => blocks as u128 * fr3,
             };
             if blocks > 0 && cells > blocks as u128 * fr3 { return Err("a split window's core outside its flow".into()) }
             let bricks = cells as usize / BRICK_CELLS;

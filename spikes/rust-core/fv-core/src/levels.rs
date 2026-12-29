@@ -4127,10 +4127,57 @@ impl Levels {
         Ok((reflux, regrid_every, keep, buffer, tags, fixed, order))
     }
 
+    /// The windows of the level state that `bytes` begin with, read without
+    /// making anything else of it: a checkpoint's window lights come before
+    /// its levels, and each is as large as its window (its flow may be
+    /// larger, over the windows that touch it: [`airs`]). `None` if `bytes`
+    /// don't begin with a level state of `n` windows in a box of `nb` bricks.
+    /// (Whether it is this checkpoint's is for the caller to check: the
+    /// windows read must come out the levels' own.)
+    pub(crate) fn peek_windows(bytes: &[u8], gen: bool, nb: [usize; 3], n: usize) -> Option<Vec<[[i32; 3]; 2]>> {
+        let mut r = Rd::new(bytes);
+        let fixed = Levels::read_head(&mut r).ok()?.5;
+        let (sub, _) = (r.i64(), r.i64());
+        let bricks = nb.iter().try_fold(1u64, |v, &k| v.checked_mul(k as u64))?;
+        let whole = |r: &mut Rd, per: usize, of: u64| { r.bytes(of.saturating_mul(8 * per as u64)); };
+        if gen {
+            if fixed.is_some() { return None }
+            for _ in 0..NF { r.zig(); }
+            if r.zig() < 0 { r.zig(); }
+            // (The edge's tally, the coarse wind.)
+            for _ in 0..1 + GASES + 2 + 2 { r.zig(); }
+            let m = r.var();
+            if r.failed() || m > MAX_GEN_LEVEL_BRICKS { return None }
+            for _ in 0..m {
+                for _ in 0..3 { r.zig(); }
+                let covered = r.var() & 1 == 0;
+                for _ in 0..1 + 3 + 1 { r.var(); }
+                for _ in 0..CC * (1 + if covered { NF } else { 0 } + if sub != 0 { 2 * NF + GASES } else { 0 }) { r.var(); }
+                if r.failed() { return None }
+            }
+            if r.var() != n as u64 { return None }
+        } else {
+            // (As [`Levels::try_import_with`] reads it: each brick's three
+            // words, each coarse cell's, the tally, the coarse flow's four a
+            // brick, its wind, the sparse pool's mark.)
+            whole(&mut r, 3, bricks);
+            whole(&mut r, 3 * NF + GASES + 1, bricks.checked_mul(CC as u64)?);
+            whole(&mut r, 1 + GASES + 2, 1);
+            whole(&mut r, 4, bricks);
+            whole(&mut r, 2, 1);
+            if r.i64() != 1 { return None }
+            if r.i64() < 0 { r.i64(); }
+            if r.i64() != n as i64 { return None }
+        }
+        if r.failed() || r.left() / 6 < n { return None }
+        let wins: Vec<[[i32; 3]; 2]> = (0..n).map(|_| { let mut win = [[0i32; 3]; 2]; for k in win.iter_mut().flatten() { *k = if gen { r.zig() } else { r.i64() } as i32 } win }).collect();
+        (!r.failed() && wins.iter().all(|w| boxed(w, nb))).then_some(wins)
+    }
+
     /// Every window a box of bricks within the levels' box.
     fn check_windows(&self) -> Result<(), String> {
         for [lo, hi] in &self.windows {
-            if !(0..3).all(|a| lo[a] >= 0 && lo[a] <= hi[a] && (hi[a] as i64) < self.nb[a] as i64) { return Err(format!("a level window {lo:?}..{hi:?} outside the box")) }
+            if !boxed(&[*lo, *hi], self.nb) { return Err(format!("a level window {lo:?}..{hi:?} outside the box")) }
         }
         Ok(())
     }
@@ -5973,6 +6020,9 @@ fn airs(wins: &[[[i32; 3]; 2]]) -> Vec<Option<[[i32; 3]; 2]>> {
 /// Whether two boxes of bricks (corners inclusive) overlap or lie within two
 /// bricks of each other, a brick's margin round each touching.
 fn near(a: &[[i32; 3]; 2], b: &[[i32; 3]; 2]) -> bool { (0..3).all(|k| a[0][k] - 1 <= b[1][k] + 1 && b[0][k] - 1 <= a[1][k] + 1) }
+
+/// Whether a window is a box of bricks within a box of `nb` bricks.
+fn boxed([lo, hi]: &[[i32; 3]; 2], nb: [usize; 3]) -> bool { (0..3).all(|a| lo[a] >= 0 && lo[a] <= hi[a] && (hi[a] as i64) < nb[a] as i64) }
 
 /// The bounding box of `keys` (not empty).
 fn bbox(keys: &[[i32; 3]]) -> [[i32; 3]; 2] {
