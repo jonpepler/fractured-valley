@@ -202,7 +202,7 @@ pub fn build(w: &World, i: usize) -> (Feed, Vec<(Handle, Felt, Look)>, [u16; 4])
     let lit = w.places[w.made0..].iter().any(|q| matches!(q.what, What::Hearth(_)) && q.lit && dist((q.x - b.x) as i64, (q.y - b.y) as i64) < 30);
     let light = LightSense { level: sky.level as u16, bright_from: sky.az as u16, firelit: lit };
     let air = AirSense { wind: w.wind_at(p, 0) as u16, from: w.weather.wind_from as u16, rain: w.rain_at(p) as u16, temp_dc: w.temp_dc(p) as i16 };
-    let feed = Feed { felt_secs: (w.t - b.fed_at) as u32, events, body, light, air, danger: b.danger, danger_peak: b.peak, outcomes: b.outcomes.clone() };
+    let feed = Feed { felt_secs: (w.t - b.fed_at) as u32, events, body, light, air, danger: b.danger, danger_peak: b.peak, outcomes: b.outcomes.clone(), here: view.iter().filter(|v| w.resolve(v.0).is_some_and(|t| w.arrived(i, t))).map(|v| v.0).collect() };
     (feed, view, smelt)
 }
 

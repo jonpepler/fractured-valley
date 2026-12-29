@@ -40,8 +40,12 @@ pub const MAGIC: &[u8; 8] = b"FVWILDCK";
 /// (0 without `empty`, where it is never set). 5 (28 Dec, uax2): the body is version 4's, byte
 /// for byte; the stored hash now covers each mind's last think's report and `fade_now`
 /// (`Mind::hash`). A version 4 or older file is checked against the hash those builds made
-/// (`mind::hashed_as_before_report`), and is written with it.
-pub const VERSION: u32 = 5;
+/// (`mind::hashed_as_before_report`), and is written with it. 6 (28 Dec, lead note 85v4): the body
+/// is version 5's, byte for byte; runs now have `herewalk` (`BridgeCfg::here_walk`) on unless the
+/// mode says `noherewalk`, and it is in the hash (`0x014e`). A version 5 or older file was made
+/// by a build without it, so it loads with it off and goes on as it was saved; this build writes
+/// an older version only for a run with it off.
+pub const VERSION: u32 = 6;
 /// The oldest version this build reads.
 pub const VERSION_OLDEST: u32 = 2;
 /// The body form of a file version.
@@ -337,6 +341,7 @@ pub fn save_to<W: std::io::Write + 'static>(s: &mut Sim, extra: &[i64], out: W) 
 /// them, else a blank set for each mind). For tests and for handing a file to an older build.
 pub fn save_version(s: &mut Sim, extra: &[i64], ver: u32) -> Vec<u8> {
     assert!((VERSION_OLDEST..=VERSION).contains(&ver), "format version {ver} isn't written by this build");
+    assert!(ver >= 6 || !s.setup.bridge.here_walk, "a version {ver} file comes from a build without herewalk: save a run with noherewalk");
     save_to_version(s, extra, Vec::new(), ver).expect("writing to memory").0
 }
 
@@ -426,6 +431,8 @@ fn load_with(b: Vec<u8>, studies: bool) -> Result<Loaded, Refused> {
     // (A spec that doesn't build is refused, not a panic.)
     let built = std::panic::catch_unwind(|| Sim::build(&spec));
     let Ok(mut sim) = built else { return no("its spec doesn't build") };
+    // (Version 6: a file from before `herewalk` goes on without it, as it was saved.)
+    if ver < 6 { sim.setup.bridge.here_walk = false; }
     sim.ck(&mut c);
     // (The recorder: on if asked, or if this file's run recorded; `FORM_DENSE` files hold
     // counters for every mind, recorded or not, so only the asking counts for them.)

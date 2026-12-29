@@ -215,6 +215,7 @@ every earlier pin holds; `wild::sim::NOTE3` is them together and is pinned.
 | `knowwater`, `knowfood`, `jobs`, `seednight`, `know` | seeded mind content (12.36) | beliefs at founding; `jobs` also gates the chores rule |
 | `touch` | bridge | arriving at a known place says where I am |
 | `resthere`, `nightlinks`, `debtsleep` | nights away (lead note 6b8q) | villagers' minds weigh resting where they stand (`Config::rest_here`); `seednight`'s evening links with the night rule kept; a body awake far too long sleeps on its debt (below) |
+| `herewalk`, `noherewalk` | one meaning of "here" (lead note 85v4) | on in every mode, a fault fix: a walk the world would count as done at once isn't offered to the mind, which is offered what being there allows instead (below); `noherewalk` turns it off |
 
 ```bash
 cargo run --release --example wild_survive -- MODE SEED DAYS [THREADS]   # lives, deaths, drinks, meals, thinks, cost
@@ -627,6 +628,22 @@ Carskadon & Dement 1979) the body falls asleep where it is, whatever its mind wa
 or striking, and stays asleep until the debt is under `DEBT_WAKE` (0.3, about 4.5 h). Both
 thresholds [U]. It is driven by the debt alone, never by the hour, and no mind reads it. Saved and
 hashed (tags `0x014c`, `0x014d`) only in a mode that uses it. Tests: `tests/debt_sleep.rs`.
+
+**One meaning of "here" (`herewalk`, on in every mode; `BridgeCfg::here_walk`, lead note 85v4):** the
+mind takes as "here" only the first of its places within one cell of its map, so at camp, where
+the larder, the well, the hut and the hearth share a cell, its best place was often another of
+them: it walked there, and the world, which counts a walk within 12 m (`ARRIVE` and its margin) as
+done, stopped it at once. At the next think it asked again, and the night rule, which spares a
+walk, never laid it down: people stood at the hearth all night (`runs/nights-away/b-wake/` in the
+store). With `herewalk` the world's one test, `World::arrived`, is read by the walk itself and by
+the feed, which reports what the body already stands at (`Feed::here`); the layer gives the mind
+those things' cells (`Mind::here_cells`, transient), where a place counts as the place it is at,
+so the mind is offered staying, sleeping when tired or eating within reach instead. The "staying
+in the hut's cell means going to the hut" step goes by the same test. The night rule is not
+touched. A fault fix, so on in every mode (`noherewalk` turns it off); hashed (tag `0x014e`) when
+on; it keeps no state. Save version 6: a version 5 or older file comes from a build without it and
+loads with it off, and an older version is written only for a run with it off. Tests:
+`tests/here_walk.rs`.
 
 ## The place cap that holds (`Config::place_cap_hard`, for WO26)
 

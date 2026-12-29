@@ -257,6 +257,8 @@ impl Setup {
         let mut y = YearSetup::new(0, 1);
         y.apply_mode(mode);
         let mut s = Setup { cfg: y.cfg, sight: y.sight, model: y.model, bridge: BridgeCfg::default(), map: world::MAP, vcap: 10, per: None, wanderers: None, sw: world::Switches::default(), desperate: false, nostudy: false, rest: false, empty: false, judge: false, dark: false, rest2: false, fedsplit: false, rest3: false, cap: 0, know: Know::default(), bfire: false, bfasting: false, fast2: false, fast_from: FAST_FROM, fast3: false, mix: false, fast4: false, seen2: false, search2: false, want2: false, found2: false, maphold: false, walkonce: false, approachown: false, walkcell: false, pcap: 0, emptyfade: false, harmwalk: false, seenwater: false, seenfood: false, resthere: false, nightlinks: false, efx2: false, efhalf: false, sightempty: false, foundwater: false };
+        // (Lead note 85v4: `herewalk` is a fault fix, on in every mode; `noherewalk` turns it off.)
+        s.bridge.here_walk = true;
         for part in mode.split('+') {
             let num = |p: &str| p[1..].parse::<usize>().ok();
             match part {
@@ -407,6 +409,8 @@ impl Setup {
                 "resthere" => s.resthere = true,
                 "nightlinks" => s.nightlinks = true,
                 "debtsleep" => s.bridge.debt_sleep = true,
+                "herewalk" => s.bridge.here_walk = true,
+                "noherewalk" => s.bridge.here_walk = false,
                 "foundwater" => s.foundwater = true,
                 "efx2" => s.efx2 = true,
                 "efhalf" => s.efhalf = true,
@@ -1443,6 +1447,8 @@ let mut sim = Sim { spec: spec.clone(), setup: s, w, folk, meas, home, cost: Cos
         if self.setup.seenfood { 0x0149u16.hash(&mut h); }
         // (`debtsleep` 0x014c; its state is each villager's `ext20`, 0x014d.)
         if self.setup.bridge.debt_sleep { 0x014cu16.hash(&mut h); }
+        // (`herewalk` 0x014e.)
+        if self.setup.bridge.here_walk { 0x014eu16.hash(&mut h); }
         if self.setup.efx2 { 0xddu8.hash(&mut h); }
         if self.setup.efhalf { 0xe2u8.hash(&mut h); }
         // (Founders' knowledge, `foundwater`, 0xf0.)

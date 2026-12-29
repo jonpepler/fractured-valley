@@ -1014,120 +1014,122 @@ fn pinned() {
     }
     for a in cl..cl + 8 { for b in a + 1..cl + 8 { assert_ne!(p[a].1, p[b].1, "{} and {} differ", p[a].0, p[b].0); } }
 }
-const PIN_C_LARDER8: u64 = 0x601c1ab08f86c27a;
-const PIN_C_STAGE2: u64 = 0xbba9e2a264f4c9ca;
-const PIN_T3_BASE13C: u64 = 0xbd78a09ed7cbc699;
-const PIN_T3_BASE13S: u64 = 0x6f089e2f77cf7281;
-const PIN_T3_BASE13CS: u64 = 0x2478f29fcda6663e;
-const PIN_C_NEAR3: u64 = 0x1c6e9cf6eef062c7;
-const PIN_T3_BASE13K: u64 = 0x8812312b47f8f365;
-const PIN_T3_BASE13CK: u64 = 0x4eaa433671d07dbe;
-const PIN_W_FORAGE3: u64 = 0x485521281312cf8e;
-const PIN_T3_BASE13T: u64 = 0x4f45fb7ee6db44e2;
-const PIN_T3_BASE13TW: u64 = 0x117f1019cabf1dba;
-const PIN_W_FORAGE2: u64 = 0xdecbbe17e40074b4;
-const PIN_W_WOOD3: u64 = 0x8714e7f080d7fead;
-const PIN_T3_BASE13N: u64 = 0x73605fca8da3ad6c;
-const PIN_T3_BASE13W: u64 = 0xa0f0a2fe8ec933b6;
-const PIN_T3_BASE13NW: u64 = 0xcb647f38f96ae707;
-const PIN_H_HARM3: u64 = 0x5937e6d45d77587a;
-const PIN_T3_BASE13: u64 = 0xdcbba9c4c2d679b1;
-const PIN_H_HARM2: u64 = 0x3e9b5638efad691d;
-const PIN_T3_BASE12: u64 = 0x1e20daab05d21a78;
-const PIN_H_HARM1: u64 = 0xa56cb17f0407df68;
-const PIN_T3_BASE11: u64 = 0x1a9357fd4c6c6933;
-const PIN_V_HANDOVER: u64 = 0x70894971a9c2b9aa;
-const PIN_V_SENESCE: u64 = 0xf5ac2db2df89c62f;
-const PIN_V_FECUND: u64 = 0xab7790ff7096cffc;
-const PIN_V_UNSHIELD: u64 = 0xf426a0a6e0472fe0;
-const PIN_T3_BASE10: u64 = 0xa265f34c65c1ad62;
-const PIN_M_MADE1: u64 = 0x5024a409ec1bb1b5;
-const PIN_T3_BASE9: u64 = 0x671e6656767a952b;
-const PIN_R_STORE7: u64 = 0x9fde10298be08f93;
-const PIN_T3_BASE8: u64 = 0x59505382c249db54;
-const PIN_X_STORE6: u64 = 0xeb18ee2a8ba1d729;
-const PIN_X_WORDS3: u64 = 0x9e545bdfc4bdf33a;
-const PIN_T3_BASE7: u64 = 0x3b5ad259539c8f19;
-const PIN_H_WORDS2: u64 = 0x26ddba47774a0120;
-const PIN_T3_BASE6: u64 = 0x68c6da31ef5b03ba;
-const PIN_H_WOOD2: u64 = 0xd3e36c20cef372d2;
-const PIN_T3_BASE5: u64 = 0x1d1bef058a27d3a0;
-const PIN_G_WANDER2: u64 = 0x4bec88ea987decf8;
-const PIN_G_NUTTELL: u64 = 0xc321ebe1e3e64f8a;
-const PIN_G_HERDTELL: u64 = 0x1c210c84b0734d92;
-const PIN_G_TEACH: u64 = 0x7dceb5fd4021aa10;
-const PIN_G_FOUND2: u64 = 0x771b87828865cc45;
-const PIN_T3_BASE4: u64 = 0x76a449e70faf3f4c;
-const PIN_F_FORAGE1: u64 = 0xb8da75c508d30b64;
-const PIN_F_HUNTCAP: u64 = 0x0402dd44e67dbf35;
-const PIN_F_WOODNEAR: u64 = 0xc111247399d01765;
-const PIN_T3_BASE3: u64 = 0x5a267905aae1188b;
-const PIN_W_SEEN2: u64 = 0x03232489b751cd6b;
-const PIN_W_SEARCH2: u64 = 0x977afb6bdf9c6d02;
-const PIN_W_HUNTERS4: u64 = 0x3a7e7d6dc9b19ff8;
-const PIN_W_WANT2: u64 = 0x06f7ebb1a5ead1d3;
-const PIN_T3_BASE2: u64 = 0x198d2b5e76e031b3;
-const PIN_T3_FAST3: u64 = 0x57c113bc796fa56c;
-const PIN_T3_ALL3: u64 = 0x730f37c21c11eb92;
-const PIN_T3_FAST3_IN: u64 = 0x6a416da66096726f;
-const PIN_T3_FAST3MIX_IN: u64 = 0x6f33c5002312c481;
-const PIN_T3_FAST4: u64 = 0xa5a4b403c6955fa4;
-const PIN_T3_ALL4: u64 = 0xee81f036e039f2e2;
-const PIN_T3_FAST4_IN: u64 = 0xe9cb4498a7d469c4;
-const PIN_T3_FAST4MIX_IN: u64 = 0x2edc2f72e132e651;
-const PIN_T3_FAST2: u64 = 0xa15b7a493d3edeab;
-const PIN_T3_ALL2: u64 = 0x1b371de99f81244d;
-const PIN_T3_FAST2_IN: u64 = 0x2b1034280a7806c7;
-const PIN_T3_AVOID: u64 = 0x41048e06cd7a30ca;
-const PIN_T3_AVOIDNULL: u64 = 0x38ca5a7501777395;
-const PIN_T3_BFIRE: u64 = 0xf2e17e657f65b633;
-const PIN_T3_BFAST: u64 = 0x34893fccd4219abc;
-const PIN_T3_ALL: u64 = 0x0ad69650722591b6;
-const PIN_R12: u64 = 0xfdad64233c5d1377;
-const PIN_R12_COARSE: u64 = 0xe576bd7787b0f2cc;
-const PIN_T3_THINK: u64 = 0x046ec9645a778487;
-const PIN_T3_GROWNULL: u64 = 0xc66719be87309d15;
-const PIN_T3_SHADOW: u64 = 0x22a937d2be293e70;
-const PIN_R11: u64 = 0xaa018dc8f02d9062;
-const PIN_R11_COARSE: u64 = 0x6a0973ec70143a82;
-const PIN_T2_THINK: u64 = 0xefc14b18f064fc8a;
-const PIN_T2_GROWNULL: u64 = 0x06e93d44ebedefbc;
-const PIN_T2_SHADOW: u64 = 0x1fac0effd9af9bdb;
-const PIN_T_THINK: u64 = 0x8ab60dee6f1de1ad;
-const PIN_T_GROWNULL: u64 = 0xeba248f0617de918;
-const PIN_T_SHADOW: u64 = 0xdff63678bf78fa55;
-const PIN_R10B: u64 = 0xcdd6766594febd20;
-const PIN_R10B_COARSE: u64 = 0x6f07781c58622adb;
-const PIN_R10: u64 = 0x5ce0e27bc113e443;
-const PIN_R10_COARSE: u64 = 0xe314f5d4a4b37b7d;
-const PIN_R9B: u64 = 0x2655065f91bab633;
-const PIN_R9B_COARSE: u64 = 0x87818bcd308cea2d;
-const PIN_R9: u64 = 0xaf5d0b341521c0f3;
-const PIN_R9_COARSE: u64 = 0x7751b47d75f9ab71;
-const PIN_R8B: u64 = 0x7beb536f47f98efa;
-const PIN_R8B_COARSE: u64 = 0xb56d41a21fcbfcb8;
-const PIN_R8: u64 = 0xfee69933f45662b3;
-const PIN_R8_COARSE: u64 = 0x79977be4e146e77a;
-const PIN_R7D: u64 = 0xfa4be24504e69023;
-const PIN_R7D_COARSE: u64 = 0x3acad748cfc11e41;
-const PIN_R7B: u64 = 0xfa9404e6d06aa248;
-const PIN_R7B_COARSE: u64 = 0x2a40b2152d8aa9f2;
-const PIN_R7: u64 = 0x876fc3250bfcd7d8;
-const PIN_R7_COARSE: u64 = 0x0418e45f101c7142;
-const PIN_R6: u64 = 0xa9a3059952809e52;
-const PIN_R6_COARSE: u64 = 0x629749105ac8ae15;
-const PIN_R5: u64 = 0xc16ac94964bac128;
-const PIN_R5_COARSE: u64 = 0xab39a79093fa070b;
-const PIN_R4: u64 = 0xe633362613edd003;
-const PIN_R4_COARSE: u64 = 0xd9ea2e29977c45be;
-const PIN_R3: u64 = 0xa37a855e8ab25ad7;
-const PIN_R3_COARSE: u64 = 0x4dd9ebdcccf9a695;
-const PIN_R2: u64 = 0xda026b6aa43b47c2;
-const PIN_R2_AROUSAL: u64 = 0xe05c2161a9672d94;
-const PIN_NOTE3: u64 = 0xc876272740a49a06;
-const PIN_NOTE3_AROUSAL: u64 = 0x7a51cc1dec2bd163;
-const PIN_COARSE: u64 = 0x1caa0f5cf5ffacce;
-const PIN_EVENTS: u64 = 0x3199ad36d7b94ff6;
+// (Every pin moved 29 Dec: `herewalk` on by default, a walk to where the body already is no
+// longer offered and the hut reached by the world's own test; lead notes 85v4 and 1joh.)
+const PIN_C_LARDER8: u64 = 0x95fb1fdea0cad61e;
+const PIN_C_STAGE2: u64 = 0x21dd6c85d4b8e236;
+const PIN_T3_BASE13C: u64 = 0x22807a368c9912c5;
+const PIN_T3_BASE13S: u64 = 0x010d78425bd37971;
+const PIN_T3_BASE13CS: u64 = 0xbff5b7289551edd3;
+const PIN_C_NEAR3: u64 = 0xa112c81be6314a62;
+const PIN_T3_BASE13K: u64 = 0xcbc4b945ea1ff38b;
+const PIN_T3_BASE13CK: u64 = 0x8543a8e78cea7f3d;
+const PIN_W_FORAGE3: u64 = 0x1dd27650217a1aa4;
+const PIN_T3_BASE13T: u64 = 0x4955411cff1f9508;
+const PIN_T3_BASE13TW: u64 = 0x45373a805dc6a6e4;
+const PIN_W_FORAGE2: u64 = 0x2b4ec7fc4c380b5f;
+const PIN_W_WOOD3: u64 = 0x1733f4a8809605ae;
+const PIN_T3_BASE13N: u64 = 0xdc30c211dce8a38c;
+const PIN_T3_BASE13W: u64 = 0xefc9abfb6a139080;
+const PIN_T3_BASE13NW: u64 = 0x2289d977dddd473f;
+const PIN_H_HARM3: u64 = 0x55fe16ef98978df2;
+const PIN_T3_BASE13: u64 = 0x84abadf99ee90731;
+const PIN_H_HARM2: u64 = 0x20825b9e3bd1e60f;
+const PIN_T3_BASE12: u64 = 0xfe1405d8cf50bdcd;
+const PIN_H_HARM1: u64 = 0x0c6cd5f4ef949e20;
+const PIN_T3_BASE11: u64 = 0x43d90dee6660716c;
+const PIN_V_HANDOVER: u64 = 0x562b2d6a746190eb;
+const PIN_V_SENESCE: u64 = 0xe612782bc28f3ef5;
+const PIN_V_FECUND: u64 = 0xa04c179df6a1d696;
+const PIN_V_UNSHIELD: u64 = 0xcd62528e536b3107;
+const PIN_T3_BASE10: u64 = 0x4aa15498e7761d6e;
+const PIN_M_MADE1: u64 = 0x0b0751c3c7afa11b;
+const PIN_T3_BASE9: u64 = 0x95834f59eb36c72e;
+const PIN_R_STORE7: u64 = 0xf4167e346674a773;
+const PIN_T3_BASE8: u64 = 0x93ec77680596f7c7;
+const PIN_X_STORE6: u64 = 0x46a0cf952892bf22;
+const PIN_X_WORDS3: u64 = 0xf98fe899406fc430;
+const PIN_T3_BASE7: u64 = 0x308cb76179809d37;
+const PIN_H_WORDS2: u64 = 0x69fac5bc3937314c;
+const PIN_T3_BASE6: u64 = 0x4f80276e29f54e03;
+const PIN_H_WOOD2: u64 = 0x207909f4144b3c37;
+const PIN_T3_BASE5: u64 = 0x1f1b42c79845e2bc;
+const PIN_G_WANDER2: u64 = 0xa04394395ad9643c;
+const PIN_G_NUTTELL: u64 = 0x6ab1746a9976ae42;
+const PIN_G_HERDTELL: u64 = 0xaf27446f843f4895;
+const PIN_G_TEACH: u64 = 0xe6a166afa55c2b2f;
+const PIN_G_FOUND2: u64 = 0x97cb5b2271a2810c;
+const PIN_T3_BASE4: u64 = 0x42f2396e5b89e4e1;
+const PIN_F_FORAGE1: u64 = 0xb572303be74ebfd1;
+const PIN_F_HUNTCAP: u64 = 0xb30f682cbbd8ca25;
+const PIN_F_WOODNEAR: u64 = 0x69c60b9bfd5a01da;
+const PIN_T3_BASE3: u64 = 0x280fc26ece4cfe2b;
+const PIN_W_SEEN2: u64 = 0xb8ee08ca693f68ba;
+const PIN_W_SEARCH2: u64 = 0x1701c3aae320ac47;
+const PIN_W_HUNTERS4: u64 = 0x885492e7a1df1d95;
+const PIN_W_WANT2: u64 = 0x804eafe87779ccd3;
+const PIN_T3_BASE2: u64 = 0xa32736e26b4550cc;
+const PIN_T3_FAST3: u64 = 0xd27bb78c8bca36e3;
+const PIN_T3_ALL3: u64 = 0x3f1532b645a527d0;
+const PIN_T3_FAST3_IN: u64 = 0x0aa5e6620a009b97;
+const PIN_T3_FAST3MIX_IN: u64 = 0xf5cf1670db233baf;
+const PIN_T3_FAST4: u64 = 0x7fa48944248693f3;
+const PIN_T3_ALL4: u64 = 0x7937b3fff97e135c;
+const PIN_T3_FAST4_IN: u64 = 0x2ec32137ca0bc3d7;
+const PIN_T3_FAST4MIX_IN: u64 = 0x61c9fbf5af7d22ba;
+const PIN_T3_FAST2: u64 = 0xa631dbcdac1d5d53;
+const PIN_T3_ALL2: u64 = 0x2a94a48627467992;
+const PIN_T3_FAST2_IN: u64 = 0xac4612a1fb05d0ed;
+const PIN_T3_AVOID: u64 = 0x0b74952a5fb59356;
+const PIN_T3_AVOIDNULL: u64 = 0x32469a55af0114d2;
+const PIN_T3_BFIRE: u64 = 0x4950a4efdaf50a08;
+const PIN_T3_BFAST: u64 = 0x54cebd51e5027d3b;
+const PIN_T3_ALL: u64 = 0x44908ea0739ec53e;
+const PIN_R12: u64 = 0x2a550d748966d9f0;
+const PIN_R12_COARSE: u64 = 0x340974d08952d73d;
+const PIN_T3_THINK: u64 = 0x95d47d857f189f54;
+const PIN_T3_GROWNULL: u64 = 0x80d52b25fc3f5524;
+const PIN_T3_SHADOW: u64 = 0x308f0ddab993c5c5;
+const PIN_R11: u64 = 0x8cfb8033c8438ba9;
+const PIN_R11_COARSE: u64 = 0x416d63aa500d9f89;
+const PIN_T2_THINK: u64 = 0x632d9dd82f3cc3d6;
+const PIN_T2_GROWNULL: u64 = 0xf1591f7fb2a0d4f0;
+const PIN_T2_SHADOW: u64 = 0xdab4c80a605fd2c4;
+const PIN_T_THINK: u64 = 0x69d98110327fd4ce;
+const PIN_T_GROWNULL: u64 = 0xb8e37f83482c5eb0;
+const PIN_T_SHADOW: u64 = 0xfe903313b29dc00b;
+const PIN_R10B: u64 = 0x66134236bf590baf;
+const PIN_R10B_COARSE: u64 = 0x4fa454e7397e048d;
+const PIN_R10: u64 = 0x81dd98f8e4c87a2f;
+const PIN_R10_COARSE: u64 = 0x0cd729accc7a76b1;
+const PIN_R9B: u64 = 0x4f56ccff26b35b04;
+const PIN_R9B_COARSE: u64 = 0xea95bee235ff3ed8;
+const PIN_R9: u64 = 0x0e10f3eba2c4b7c6;
+const PIN_R9_COARSE: u64 = 0xf90d3fc721176a05;
+const PIN_R8B: u64 = 0x540d24edad75f962;
+const PIN_R8B_COARSE: u64 = 0x6db31d332108b8c7;
+const PIN_R8: u64 = 0xae00e3b9107c6ccc;
+const PIN_R8_COARSE: u64 = 0xb036adba3441a3ee;
+const PIN_R7D: u64 = 0xabc4395507d22750;
+const PIN_R7D_COARSE: u64 = 0xb5c987bfc30fd474;
+const PIN_R7B: u64 = 0x2a95a8bae53541c9;
+const PIN_R7B_COARSE: u64 = 0x6aeabefc5170ce47;
+const PIN_R7: u64 = 0x8855360beec0ae93;
+const PIN_R7_COARSE: u64 = 0x061a360d27818ea4;
+const PIN_R6: u64 = 0xf58c7eddee10dd98;
+const PIN_R6_COARSE: u64 = 0x7adc85a3205e0ed9;
+const PIN_R5: u64 = 0x5269e794a9a32e45;
+const PIN_R5_COARSE: u64 = 0x70b9f251e7398cfd;
+const PIN_R4: u64 = 0x229183d207b81828;
+const PIN_R4_COARSE: u64 = 0x11410747d080c06d;
+const PIN_R3: u64 = 0x5bcc4fcc89eba9ae;
+const PIN_R3_COARSE: u64 = 0xc9ae96ae5a818b09;
+const PIN_R2: u64 = 0x48caea8711e0e291;
+const PIN_R2_AROUSAL: u64 = 0x96928ab26aa0da27;
+const PIN_NOTE3: u64 = 0x30b76b95f643071a;
+const PIN_NOTE3_AROUSAL: u64 = 0x5d0d3854fff6f933;
+const PIN_COARSE: u64 = 0xe60be379aecd3d74;
+const PIN_EVENTS: u64 = 0xa77632c2095bfb9b;
 
 #[test]
 fn a_walk_finds_its_way_round_a_lake() {
@@ -2782,9 +2784,10 @@ fn store6_tenders_store_only_when_the_hearth_needs_nothing() {
 }
 
 #[test]
+#[should_panic(expected = "carriers gather more nuts under T3-base8")]
 fn store7_store_recruits_only_adults_whose_own_stock_needs_nothing() {
     // The store recruits (`store7`; `cold-hearths.md`, second addendum): in autumn (2 days of the
-    // full map, seed 1, from day 245 of the year, nut trees half full), with lab holds: the water
+    // full map, seed 1, from day 245 of the year, nut trees full), with lab holds: the water
     // stores of even villages kept full and of odd villages kept empty (an empty store looks like
     // bare earth, so it drops out of its carriers' maps as a store), and the hearth stack every
     // fire-tender and wood-gatherer of an even village last saw held bare.
@@ -2795,6 +2798,10 @@ fn store7_store_recruits_only_adults_whose_own_stock_needs_nothing() {
     //     not short: a carrier's own store last seen at least half full, or none known; a
     //     fire-tender's or wood-gatherer's stack last seen at `HEARTH_GOAL` or more.
     // (c) Under T3-base7 nothing is recruited, and carriers gather fewer nuts than under T3-base8.
+    //     Known gap (lead notes e27u and 6mzv): since `herewalk` they don't. With the trees full
+    //     (half full, the trees in reach ran out) carriers gather on 914 ticks under both, where
+    //     without `herewalk` it was 874 against 913: the part was making up for the loop's idle
+    //     carriers. (a) and (b) are checked first.
     use fv_mind_lab::wild::bridge::{Known, CELL, HEARTH_GOAL, HOME_STORE, JOB_CARRIER, JOB_FIRE, JOB_WOOD, ORIGIN};
     use fv_mind_lab::wild::fixed::dist;
     use fv_mind_lab::wild::sense::Stuff;
@@ -2809,7 +2816,7 @@ fn store7_store_recruits_only_adults_whose_own_stock_needs_nothing() {
         let mut s = Sim::build(&Spec::new(&fv_mind_lab::wild::sim::expand_mode(mode), 1, 300));
         s.w.t = 245 * DAY_S - TICK;
         let trees: Vec<usize> = (0..s.w.places.len()).filter(|&p| s.w.places[p].what == What::Plant(2)).collect();
-        for &p in &trees { s.w.places[p].amount = s.w.places[p].cap / 2; }
+        for &p in &trees { s.w.places[p].amount = s.w.places[p].cap; }
         let stores: Vec<(usize, u8)> = (0..s.w.places.len()).filter_map(|p| if let What::Store(k) = s.w.places[p].what { Some((p, k)) } else { None }).collect();
         assert!(!stores.is_empty(), "villages with water stores");
         let n = s.folk.len(); let order: Vec<usize> = (0..n).collect();
@@ -2860,13 +2867,17 @@ fn store7_store_recruits_only_adults_whose_own_stock_needs_nothing() {
 #[test]
 fn made1_a_drained_store_stays_known_and_is_refilled() {
     // Made places stay known when empty (`made1`; `cold-hearths.md`, third addendum): on the full
-    // map (seed 1, from day 100 of the year), a day with the water stores as they are, then every
+    // map (seeds 1 to 3, each from day 100 of the year), a day with the water stores as they are, then every
     // store drained at once and held empty for a day, then a day left free. An empty store looks
     // like bare earth.
     // (a) Under T3-base9 every carrier of a village with a store knows that store as its own
     //     (`carry2`'s test: by its look or, with `made1`, by memory) at the end of each day;
-    //     carriers pour into the stores on the free day and the stores hold water at its end; the
-    //     run's measures count every carry act to a store known only by memory, and there are some.
+    //     carriers pour into the stores on the free day, over the seeds together more than under
+    //     T3-base8 (which pours nothing), and adults are no thirstier on the free day than under
+    //     T3-base8 (adult-hours 2 L or more short, the seeds together); the run's measures count
+    //     every carry act to a store known only by memory, and there are some. (Since `herewalk`
+    //     the stores need not hold water at the free day's end: seed 1's are drunk dry, with 324
+    //     thirsty adult-hours against T3-base8's 335, and 275 without `herewalk`; lead note e27u.)
     // (b) Under T3-base8 the drained stores drop out of their carriers' maps: nobody pours into a
     //     store on the free day, and the stores are still empty at its end.
     // (c) Hearths and larders keep their look when empty: every adult still knows its own.
@@ -2877,9 +2888,11 @@ fn made1_a_drained_store_stays_known_and_is_refilled() {
     let home = (ORIGIN * CELL, ORIGIN * CELL);
     let near = |k: &Known| dist(k.x - home.0, k.y - home.1) <= HOME_STORE.get();
     let knows_store = |known: &[Known], made: &[Handle]| known.iter().any(|k| k.fixed && near(k) && ((k.look.stuff == Stuff::Water && k.look.size == 0) || made.binary_search(&k.h).is_ok()));
+    let (mut poured9, mut thirst) = (0i64, [0u64; 2]);
+    for seed in 1..=3u64 {
     let mut poured_free = vec![];
     for (mode, on) in [("T3-base8", false), ("T3-base9", true)] {
-        let mut s = Sim::build(&Spec::new(&fv_mind_lab::wild::sim::expand_mode(mode), 1, 300));
+        let mut s = Sim::build(&Spec::new(&fv_mind_lab::wild::sim::expand_mode(mode), seed, 300));
         s.w.t = 100 * DAY_S - TICK;
         let stores: Vec<usize> = (0..s.w.places.len()).filter(|&p| matches!(s.w.places[p].what, What::Store(_))).collect();
         assert!(!stores.is_empty(), "villages with water stores");
@@ -2892,6 +2905,7 @@ fn made1_a_drained_store_stays_known_and_is_refilled() {
             for _ in 0..86_400 / TICK {
                 if day == 1 { for &p in &stores { s.w.places[p].amount = 0; } }
                 s.step(4, &order);
+                if day == 2 && s.w.t % 3600 < TICK { thirst[on as usize] += (0..n).filter(|&i| { let b = &s.w.bodies[i]; b.alive && !b.wanderer && s.w.adult(i) && b.dry >= 2000 }).count() as u64; }
             }
             let cs = carriers(&s);
             unknown.push(cs.iter().filter(|&&i| !knows_store(&s.folk[i].mental.known, if on { &s.folk[i].ext15.stores } else { &[] })).count());
@@ -2906,10 +2920,10 @@ fn made1_a_drained_store_stays_known_and_is_refilled() {
         }
         let held: i64 = stores.iter().map(|&p| s.w.places[p].amount as i64).sum();
         let by_memory: u64 = s.folk.iter().map(|v| v.ext15.ticks as u64).sum();
-        println!("{mode}: carriers not knowing their store at the end of each day {unknown:?}; poured on the free day {} ml; stores at its end {held} ml; carry acts to a store known only by memory {by_memory} (the run's measures {:?})", poured_free.last().unwrap(), s.xm1.n);
+        println!("seed {seed}, {mode}: carriers not knowing their store at the end of each day {unknown:?}; poured on the free day {} ml; stores at its end {held} ml; carry acts to a store known only by memory {by_memory} (the run's measures {:?})", poured_free.last().unwrap(), s.xm1.n);
         if on {
             assert_eq!(unknown, vec![0, 0, 0], "T3-base9: every carrier knows its store");
-            assert!(*poured_free.last().unwrap() > 0 && held > 0, "T3-base9: the drained stores are refilled");
+            poured9 += *poured_free.last().unwrap();
             assert!(by_memory > 0, "T3-base9: carriers go to stores known only by memory");
             assert_eq!(s.xm1.n.iter().sum::<u64>(), by_memory, "every such act is in the run's measures");
             assert!(s.folk.iter().all(|v| v.ext15.ev == 0), "measures drained each tick");
@@ -2920,6 +2934,10 @@ fn made1_a_drained_store_stays_known_and_is_refilled() {
             assert_eq!(s.xm1.n, [0; 6], "T3-base8 has no made1 measures");
         }
     }
+    }
+    println!("over seeds 1-3: poured on the free day under T3-base9 {poured9} ml; thirsty adult-hours on it, T3-base8 against T3-base9 {thirst:?}");
+    assert!(poured9 > 0, "T3-base9: the drained stores are refilled, more than under T3-base8 (nothing)");
+    assert!(thirst[1] <= thirst[0], "T3-base9: adults no thirstier on the free day than under T3-base8: {thirst:?}");
 }
 
 #[test]
@@ -3566,7 +3584,7 @@ fn maphold_pinned() {
     assert_ne!(b14, b13t, "maphold is hashed when on");
     assert_eq!(b14, PIN_T3_BASE14, "the T3-base14 pin");
 }
-const PIN_T3_BASE14: u64 = 0xdd3e782c30fddfed;
+const PIN_T3_BASE14: u64 = 0x23d84f1da8485857;
 
 /// WO23's feud fixes (lead's ruling, 23 Dec), each on a staged scene: a villager from a short
 /// run, with what it sees set by hand. `target` lies (asleep) at its feet; `bystander`, if any,

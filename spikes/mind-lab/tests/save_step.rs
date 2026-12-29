@@ -11,6 +11,8 @@ use fv_mind_lab::wild::sim::{Sim, Spec};
 const TICKS: usize = 40;
 
 fn village() -> Sim { Sim::build(&Spec::new(&format!("{}+pcap8", place_cap_village()), 3, 3)) }
+/// (An older file version comes only from a run without `herewalk`.)
+fn village_old() -> Sim { Sim::build(&Spec::new(&format!("{}+pcap8+noherewalk", place_cap_village()), 3, 3)) }
 
 fn side_by_side(a: &mut Sim, b: &mut Sim, threads: usize, what: &str) {
     let order: Vec<usize> = (0..a.folk.len()).collect();
@@ -28,9 +30,9 @@ fn side_by_side(a: &mut Sim, b: &mut Sim, threads: usize, what: &str) {
 #[test]
 fn a_stand_in_village_loaded_mid_day_steps_as_the_saved_one() {
     let order: Vec<usize> = (0..village().folk.len()).collect();
-    for (rec, ver, asks, threads) in [(false, 3, false, 1), (true, 3, false, 1), (false, 3, true, 2), (true, 2, false, 2), (false, 2, true, 1)] {
+    for (rec, ver, asks, threads) in [(false, 3, false, 1), (true, 3, false, 1), (false, 3, true, 2), (true, 2, false, 2), (false, 2, true, 1), (false, 6, false, 2), (true, 6, true, 1)] {
         let what = format!("recorder {rec}, version {ver}, loader asks {asks}, {threads} threads");
-        let mut a = village();
+        let mut a = if ver < 6 { village_old() } else { village() };
         if rec { a.record_studies(); }
         a.run_days(1, 1);
         for _ in 0..37 { a.step(1, &order); }

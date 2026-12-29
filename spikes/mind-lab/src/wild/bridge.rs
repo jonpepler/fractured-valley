@@ -99,6 +99,12 @@ pub struct BridgeCfg { pub sched: Sched, pub chores: bool,
     /// long falls asleep where it is, whatever the mind wants, unless fleeing or striking; it
     /// sleeps until the debt has fallen. Driven by the debt alone, never by the hour.
     pub debt_sleep: bool,
+    /// Lead note 85v4 (`herewalk`): one meaning of "here" for the world and the mind. The body
+    /// reports what it already stands at by the world's own test (`Feed::here`, `World::arrived`);
+    /// a walk to such a thing's cell isn't offered to the mind (`Mind::here_cells`), which is
+    /// offered what being there allows instead (eating, drinking, staying, sleeping); and the
+    /// "staying in the hut's cell means going to the hut" step goes by the same test.
+    pub here_walk: bool,
     /// Note 04 (`hunters`): the hunting practice (`hunt_practice`), a hand-written world-side rule
     /// for people with the hunter's job.
     pub hunters: bool,
@@ -1637,6 +1643,7 @@ pub fn step_with(v: &mut Villager, f: &Feed, cfg: &BridgeCfg, social: &[u8]) -> 
     // it isn't surprised by what darkness hides.
     v.p.m.geo.sight = (SIGHT_DAY * (light.level * 3).min(1000) / 1000).max(1);
     if cfg.seeing { v.p.m.seeing = seeing(v, f); }
+    if cfg.here_walk { v.p.m.here_cells = here_cells(v, f); }
     // (`wake2`: a need close to killing counts only with a way to meet it that I know.)
     if cfg.lethal { v.p.m.life_h = if cfg.wake2 && (f.body.life_h as i32) < crate::mind::LETHAL_HOURS && !knows_way(v, f) { u16::MAX } else { f.body.life_h }; }
     let e = match cfg.sched { Sched::Events => MAX_GAP, Sched::Arousal => CALM_GAP, Sched::Coarse => 1 };
@@ -1671,6 +1678,7 @@ pub fn step_with(v: &mut Villager, f: &Feed, cfg: &BridgeCfg, social: &[u8]) -> 
     let centre = if cfg.floor4 && floor.is_none() && matches!(deed.action, None | Some(Action::Stay)) { here_centre(v) } else { None };
     SENSED_LIGHT.with(|c| c.set(None));
     if cfg.seeing { v.p.m.seeing = Seeing::default(); }
+    if cfg.here_walk { v.p.m.here_cells.clear(); }
     let d = translate(v, deed, f, cfg, floor, centre);
     if cfg.sched == Sched::Arousal { v.mental.ext.last_act = d.act; }
     Some(d)
@@ -1693,6 +1701,14 @@ fn seeing(v: &Villager, f: &Feed) -> Seeing {
 /// Does this look say what the thing holds (fruit on a plant, meat on a carcass, water in a pool)?
 fn contents_seen(l: &Look) -> bool {
     match l.stuff { Stuff::Leaf | Stuff::Meat => l.fruit.is_some(), Stuff::Water => l.water.is_some(), _ => true }
+}
+
+/// `herewalk`: the cells of the mind's map holding something in view that the body already stands
+/// at (`Feed::here`, by the world's own test): a walk to one of them is done before it begins.
+fn here_cells(v: &Villager, f: &Feed) -> Vec<(i32, i32)> {
+    let mut c: Vec<(i32, i32)> = v.mental.known.iter().filter(|k| k.view && f.here.binary_search(&k.h).is_ok()).map(|k| (cell(k.x), cell(k.y))).collect();
+    c.sort_unstable(); c.dedup();
+    c
 }
 
 /// A deed of today's minds, as an act on the interface.
@@ -1749,7 +1765,7 @@ fn translate(v: &mut Villager, d: pw::Deed, f: &Feed, cfg: &BridgeCfg, floor: Op
     // "At camp" is a cell; the hut is where shelter and the fire are. Staying or lying down in
     // the hut's cell means going to the hut.
     if matches!(act, Act::Stay | Act::Sleep) && !cfg.no_hut {
-        if let Some(k) = m.known.iter().filter(|k| k.view && k.look.roof && (k.secs as i64) <= CELL * 2 / 3).min_by_key(|k| (k.secs, k.h)) { if k.secs > 8 { act = Act::WalkTo(k.h); } }
+        if let Some(k) = m.known.iter().filter(|k| k.view && k.look.roof && (k.secs as i64) <= CELL * 2 / 3).min_by_key(|k| (k.secs, k.h)) { if if cfg.here_walk { f.here.binary_search(&k.h).is_err() } else { k.secs > 8 } { act = Act::WalkTo(k.h); } }
     }
     // Standing at water washes (today's minds were cleaned by the world for standing there).
     if act == Act::Stay {

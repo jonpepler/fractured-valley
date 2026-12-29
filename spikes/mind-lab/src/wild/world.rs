@@ -2640,6 +2640,10 @@ impl World {
     }
     /// WO23: is body `j` within touching reach of body `i` (a weapon's if `armed`)? Whole metres, inclusive.
     pub fn in_touch(&self, i: usize, j: usize, armed: bool) -> bool { let (a, b) = (&self.bodies[i], &self.bodies[j]); super::vital::within(a.x, a.y, b.x, b.y, touch_reach(armed)) }
+    /// Whether body `i` already stands where a walk to `t` ends: the world's one test for "here",
+    /// read by the walk itself (a walk within it is done at once) and by the feed (`Feed::here`),
+    /// so the mind is told what its body is already at.
+    pub fn arrived(&self, i: usize, t: Target) -> bool { self.within(i, t, ARRIVE + Metres(2)) }
     fn within(&self, i: usize, t: Target, r: Metres) -> bool { let b = &self.bodies[i]; let (x, y) = self.target_xy(t); dist_m((x - b.x) as i64, (y - b.y) as i64) <= r }
     /// Acts that take or give something, if the body is within reach.
     fn use_act(&mut self, i: usize) {
@@ -2657,7 +2661,7 @@ impl World {
                 // (`shore4`: by the nearest place of the lake I was sent to, the walk arrives.)
                 let shore = self.sw.shore4 && std::mem::take(&mut self.at_shore[i]);
                 if shore { self.x11.shore += 1; }
-                if let Some(t) = self.resolve(h) { if shore || self.within(i, t, ARRIVE + Metres(2)) { self.bodies[i].outcomes.push(Outcome::Arrived(h)); self.bodies[i].act = Act::Stay; } } return; }
+                if let Some(t) = self.resolve(h) { if shore || self.arrived(i, t) { self.bodies[i].outcomes.push(Outcome::Arrived(h)); self.bodies[i].act = Act::Stay; } } return; }
             Act::PutDown => {
                 // (`winter`) Nuts carried go into a larder within reach (as dried food), else are dropped.
                 if let Some(&nt) = self.ext3.nuts.get(i) { if nt > 0 {

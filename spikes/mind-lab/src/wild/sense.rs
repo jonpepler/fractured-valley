@@ -231,4 +231,7 @@ pub struct Feed {
     pub danger: Danger,
     pub danger_peak: Danger,
     pub outcomes: Vec<Outcome>,
+    /// The things in view the body already stands at, by the world's own test (`World::arrived`):
+    /// a walk to one of them would be done before it began. Sorted.
+    pub here: Vec<Handle>,
 }
