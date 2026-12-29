@@ -26,8 +26,14 @@ if (!ok) {
   if (bad) console.log(JSON.stringify({ ref: ref.events, bad: bad.events }, null, 1))
 }
 const missing = need.filter(p => !runs.some(r => r.platform.startsWith(p)))
+// A missing machine and a mismatch both fail, but must not read alike: a
+// missing one says so first, in its own words, and leaves its own exit code.
 if (missing.length) {
-  console.log(`\nNOT COMPARED: no result from ${missing.join(', ')}. If the job never got a machine, run the failed jobs again.`)
-  ok = false
+  const names = missing.map(p => ({ darwin: 'Mac', win32: 'Windows', linux: 'Linux' })[p] ?? p)
+  const rest = ok ? 'The machines that did run agree; this is not a mismatch.' : 'And the machines that did run DISAGREE: see the mismatch above.'
+  console.log(`\nNO ${names.join(' OR ').toUpperCase()} TODAY: no result from ${missing.join(', ')}, so it was NOT COMPARED. ${rest} If its job never got a machine, run the failed jobs again.`)
+  console.log(`::error title=${ok ? `No ${names.join(', ')} today, not a mismatch` : 'Mismatch, and a machine missing'}::no result from ${missing.join(', ')}`)
+  process.exit(ok ? 2 : 1)
 }
+if (!ok) console.log('::error title=Mismatch::the machines\' hashes differ')
 process.exit(ok ? 0 : 1)

@@ -144,13 +144,13 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: ${{ fromJSON(github.event_name == 'push' && '["ubuntu-latest"]' || '["ubuntu-latest", "macos-latest", "windows-latest"]') }}
+        os: ${{ fromJSON(github.event_name == 'push' && '["ubuntu-latest"]' || '["ubuntu-latest", "windows-latest"]') }}
         part: [plain, living] # without and with people, rot and plants
     runs-on: ${{ matrix.os }}
     defaults:
       run:
         shell: bash
-    steps:
+    steps: &fv-wasm-steps
       - uses: actions/checkout@v4
       - name: Rust (stable)
         run: rustup toolchain install stable --profile minimal
@@ -184,12 +184,12 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: ${{ fromJSON(github.event_name == 'push' && '["ubuntu-latest"]' || '["ubuntu-latest", "macos-latest", "windows-latest"]') }}
+        os: ${{ fromJSON(github.event_name == 'push' && '["ubuntu-latest"]' || '["ubuntu-latest", "windows-latest"]') }}
     runs-on: ${{ matrix.os }}
     defaults:
       run:
         shell: bash
-    steps:
+    steps: &fv-core-steps
       - uses: actions/checkout@v4
       - name: Rust (stable)
         run: rustup toolchain install stable --profile minimal
@@ -265,14 +265,14 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: ${{ fromJSON(github.event_name == 'push' && '["ubuntu-latest"]' || '["ubuntu-latest", "macos-latest", "windows-latest"]') }}
+        os: ${{ fromJSON(github.event_name == 'push' && '["ubuntu-latest"]' || '["ubuntu-latest", "windows-latest"]') }}
         part: [ticks, rest] # matches_cpu is half of it
     timeout-minutes: 240
     runs-on: ${{ matrix.os }}
     defaults:
       run:
         shell: bash
-    steps:
+    steps: &fv-gpu-steps
       - uses: actions/checkout@v4
       - name: Rust (stable)
         run: rustup toolchain install stable --profile minimal
@@ -359,13 +359,13 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: ${{ fromJSON(github.event_name == 'push' && '["ubuntu-latest"]' || '["ubuntu-latest", "macos-latest", "windows-latest"]') }}
+        os: ${{ fromJSON(github.event_name == 'push' && '["ubuntu-latest"]' || '["ubuntu-latest", "windows-latest"]') }}
         shard: ['--test levels', '--test drift --test reality', '--test gen_world --test falls']
     runs-on: ${{ matrix.os }}
     defaults:
       run:
         shell: bash
-    steps:
+    steps: &fv-core-heavy-steps
       - uses: actions/checkout@v4
       - name: Rust (stable)
         run: rustup toolchain install stable --profile minimal
@@ -501,11 +501,73 @@ jobs:
         working-directory: spikes/rust-core
         run: cargo test --release -p fv-wounds
 
+  # The macOS halves of fv-core, fv-core-heavy, fv-wasm and fv-gpu: the same
+  # steps (YAML anchors), on a Mac one or two jobs at a time. GitHub has few
+  # Macs, and a job that queues for about 45 minutes is dropped without
+  # starting: on 26, 28 and 29 Dec nine jobs asked for one in the same second
+  # and most were dropped, `run` among them, so `compare` had no darwin
+  # result (lead, 29 Dec). So `run`, the only Mac job `compare` needs, asks
+  # first, alone; after it, two chains of one Mac each:
+  # fv-core-mac -> fv-core-heavy-mac, and fv-wasm-mac -> fv-gpu-mac ->
+  # small-crates-mac. Each goes on whatever the one before it did.
+  fv-core-mac:
+    needs: run
+    if: ${{ !cancelled() && github.event_name != 'push' }}
+    runs-on: macos-latest
+    defaults:
+      run:
+        shell: bash
+    steps: *fv-core-steps
+
+  fv-core-heavy-mac:
+    needs: fv-core-mac
+    if: ${{ !cancelled() && github.event_name != 'push' }}
+    strategy:
+      fail-fast: false
+      max-parallel: 1
+      matrix:
+        shard: ['--test levels', '--test drift --test reality', '--test gen_world --test falls']
+    runs-on: macos-latest
+    defaults:
+      run:
+        shell: bash
+    steps: *fv-core-heavy-steps
+
+  fv-wasm-mac:
+    needs: run
+    if: ${{ !cancelled() && github.event_name != 'push' }}
+    strategy:
+      fail-fast: false
+      max-parallel: 1
+      matrix:
+        part: [plain, living]
+    runs-on: macos-latest
+    defaults:
+      run:
+        shell: bash
+    steps: *fv-wasm-steps
+
+  fv-gpu-mac:
+    needs: fv-wasm-mac
+    if: ${{ !cancelled() && github.event_name != 'push' }}
+    strategy:
+      fail-fast: false
+      max-parallel: 1
+      matrix:
+        part: [ticks, rest]
+    timeout-minutes: 240
+    runs-on: macos-latest
+    defaults:
+      run:
+        shell: bash
+    steps: *fv-gpu-steps
+
   # The four crates above (and fv-wounds) on macOS, one after another. GitHub has few Macs:
   # with a job each, the last three waited 45 minutes for one and were dropped
   # (24 Dec). Their commands must match the four jobs'.
   small-crates-mac:
-    if: github.event_name != 'push'
+    needs: fv-gpu-mac
+    if: ${{ !cancelled() && github.event_name != 'push' }}
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4
