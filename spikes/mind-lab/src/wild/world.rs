@@ -13,6 +13,7 @@
 use super::fixed::{self, bearing, cos, dist, roll, sin};
 use super::sense::{Act, Danger, Do, Handle, Outcome};
 use super::terrain::{Feat, Terrain, PATCH, STREAM_DRY};
+use super::sky;
 use super::units::{dist_m, FeltSecs, Metres};
 use crate::people::talk::Say;
 use crate::rng::{hash, StateHasher};
@@ -506,7 +507,22 @@ pub struct Switches { pub fire: bool, pub predators: bool, pub snaps: bool,
     pub warm2: bool, pub warm_hut: i32, pub warm_huddle: i32, pub warm_side: i32,
     /// `touchfelt` (lead note 6nrq): a sleeper's feed carries the bodies lying against it
     /// (`Feed::touch`), so relief can credit a neighbour for the cold it eased. Hashed under `0x015f`.
-    pub touch: bool }
+    pub touch: bool,
+    /// Lead notes kln3, 2zd5 (`fuelwet`, 0x0167): a hearth's fuel, its tinder and dead wood have
+    /// their own wetness, wetted by rain and dried by the air (and the fire), as dead fuel's
+    /// timelag classes do (`ExtWet`). Lighting reads the fuel and tinder, not the sky; a lit
+    /// hearth drowns when the rain falling on it takes more heat to boil off than the fire gives;
+    /// the hut no longer cuts the hearth's wind (it stands 6 m out in the open).
+    pub fuelwet: bool,
+    /// Lead notes kln3, 2zd5 (`woodland`, 0x0168): woodland holds dead wood where it grows. One dense
+    /// patch in 8 (vegetation `WOOD3_VEG` and over) is a wood stand, holding and gaining the fine
+    /// dead wood of its patch (`WOOD3_FALL_G`, `WOOD3_CAP`) and full at the start.
+    pub wood3: bool,
+    /// Lead notes s5fv, f557 (`fvweather`, 0x0169): one weather. The sky is fv-weather's Lyneham,
+    /// hour by hour (`sky`): rain, cloud and wind each hour, the day's low and high, in place of
+    /// the lab's own 3-hour chain, cold snaps and seasonal temperatures (the old chain rained in a
+    /// third of all hours, some 9 500 mm a year; Lyneham has about 700 mm).
+    pub fvweather: bool }
 /// `warm2`: fv-core's radiant share of a wood flame's heat, per mille (its gas burner at 15 kW sends
 /// 0.274 of its gross heat as flame light; cellulosic flames 0.20-0.28).
 pub const WARM_CHI: i64 = 274;
@@ -514,7 +530,7 @@ pub const WARM_CHI: i64 = 274;
 pub const WARM_ABS: i64 = 950;
 /// `warm2`: how near a lit hearth a sleeper must lie to edge nearer or away by what it feels.
 pub const WARM_SHIFT: Metres = Metres(12);
-impl Default for Switches { fn default() -> Self { Switches { fire: true, predators: true, snaps: true, lakes: false, fire2: false, food2: false, wells: 0, larder: false, hunt2: false, fire3: false, larder2: false, hunters: false, births: false, winter: false, lethal: false, bfast: false, wind2: false, snow: false, soak2: false, hearth2: false, store2: false, kin2: false, lethal2: false, wstats: false, lakes2: false, digest: false, ages: false, store3: false, hunters3: false, lakes3: false, pace2: false, range: false, orphans: false, range2: false, shore3: false, range3: false, range4: false, floor2: false, range5: false, range6: false, shore4: false, range7: false, range8: false, heal2: false, store4: false, range9: false, open4: false, floor4: false, store5: false, yield5: false, range10: false, sight5: false, floor5: false, hstats: false, carry2: false, shore5: false, blocked2: false, handover: false, senesce: false, fecund: false, unshield: false, harm1: false, harm2: false, harm3: false, near3: false, kidgut: false, d24: 0, aggr: false, stand: false, bad: 0, badhi: false, depth_f: 0, refuse2: false, warm2: false, warm_hut: 40, warm_huddle: 150, warm_side: 4000, touch: false } } }
+impl Default for Switches { fn default() -> Self { Switches { fire: true, predators: true, snaps: true, lakes: false, fire2: false, food2: false, wells: 0, larder: false, hunt2: false, fire3: false, larder2: false, hunters: false, births: false, winter: false, lethal: false, bfast: false, wind2: false, snow: false, soak2: false, hearth2: false, store2: false, kin2: false, lethal2: false, wstats: false, lakes2: false, digest: false, ages: false, store3: false, hunters3: false, lakes3: false, pace2: false, range: false, orphans: false, range2: false, shore3: false, range3: false, range4: false, floor2: false, range5: false, range6: false, shore4: false, range7: false, range8: false, heal2: false, store4: false, range9: false, open4: false, floor4: false, store5: false, yield5: false, range10: false, sight5: false, floor5: false, hstats: false, carry2: false, shore5: false, blocked2: false, handover: false, senesce: false, fecund: false, unshield: false, harm1: false, harm2: false, harm3: false, near3: false, kidgut: false, d24: 0, aggr: false, stand: false, bad: 0, badhi: false, depth_f: 0, refuse2: false, warm2: false, warm_hut: 40, warm_huddle: 150, warm_side: 4000, touch: false, fuelwet: false, wood3: false, fvweather: false } } }
 /// The wind a body's heat loss feels is the wind where the body is, not the weather's 10 m wind
 /// with this sub-step's gust (store `research/mind-lab/cold-trace.md` and `wip/windbody/`).
 /// - **Height.** The weather's wind (`World::wind_at`, like `fv-weather-hourly`'s) is at 10 m.
@@ -581,6 +597,9 @@ impl Hash for Switches {
         if self.refuse2 { 0x014bu16.hash(h); }
         if self.warm2 { (0x015cu16, self.warm_hut, self.warm_huddle, self.warm_side).hash(h); }
         if self.touch { 0x015fu16.hash(h); }
+        if self.fuelwet { 0x0167u16.hash(h); }
+        if self.wood3 { 0x0168u16.hash(h); }
+        if self.fvweather { 0x0169u16.hash(h); }
         if self.kidgut { 0x59u8.hash(h); }
     }
 }
@@ -590,6 +609,15 @@ impl Hash for Switches {
 /// `refused` its tries to stand while it couldn't.
 #[derive(Clone, Copy, Debug, Default, Hash, PartialEq, Eq)]
 pub struct Lie { pub down: bool, pub since: u64, pub weak_until: u64, pub ups: u32, pub refused: u32 }
+
+/// `fuelwet`: moisture, in hundredths of a per mille of the dry wood's mass (so a slow drying still
+/// moves it each tick), of each place's dead wood (a stand's or
+/// tree's lying wood, a hearth's fuel), of each hearth's tinder, and of the wood each body carries.
+/// Empty until first used (then every entry starts at the air's balance, `wet_emc`). A hearth's
+/// pile has two (note 3kk9): `place` is its core and `skin` its outside, the first
+/// `PILE_SKIN_G` g; rain wets the skin, and the core follows the skin slowly.
+#[derive(Clone, Debug, Default, Hash, PartialEq, Eq)]
+pub struct ExtWet { pub place: Vec<i32>, pub tinder: Vec<i32>, pub carry: Vec<i32>, pub skin: Vec<i32> }
 
 /// World-side counts for measures (never read by a mind).
 #[derive(Clone, Debug, Default, Hash, PartialEq, Eq)]
@@ -1081,6 +1109,8 @@ pub struct World {
     /// Decision 25 (`stand`): who lies on the ground, by body slot (grown as needed). Saved and
     /// hashed only with the switch.
     pub x_stand: Vec<Lie>,
+    /// `fuelwet`'s moisture.
+    pub x_wet: ExtWet,
     /// `range9`, within a tick only (never saved or hashed): children brought to food this tick,
     /// whose turn-back holds the run then clears (`sim::Sim::step`).
     pub fetched_now: Vec<bool>,
@@ -1130,6 +1160,7 @@ impl World {
     pub fn build(seed: u64, sw: Switches, map: (i32, i32)) -> World {
         let mut terrain = Terrain::build(seed, map.0, map.1);
         if sw.lakes { terrain.add_shores(seed); }
+        if sw.wood3 { terrain.add_woods(seed, WOOD3_VEG, WOOD3_EVERY); }
         let land = if sw.lakes3 { land_pieces(&terrain) } else { vec![] };
         let lakes_lab = if sw.shore3 { lake_pieces(&terrain) } else { vec![] };
         let mut places: Vec<Place> = terrain.features.iter().map(|f| {
@@ -1137,7 +1168,7 @@ impl World {
             let (amount, cap, thr) = match what {
                 What::Lake(_) | What::Reach(_) | What::Spring => (1000, 1000, if what.lasting() { -1 } else { 150 + roll(seed, f.key, 0, 0x7e1, 500) as i32 }),
                 What::Plant(s) => { let cap = if sw.food2 { PLANT_CAP[s as usize] * BITE_KJ[s as usize] / BITE_KJ2[s as usize] } else { PLANT_CAP[s as usize] }; (if s == 3 { cap } else { 0 }, cap, roll(seed, f.key, 0, 0x7e2, 31) as i32 - 15) }
-                What::Wood => (30_000, 60_000, 0),
+                What::Wood => if sw.wood3 { (WOOD3_CAP, WOOD3_CAP, 0) } else { (30_000, 60_000, 0) },
                 What::Tree => (8_000, 12_000, 0),
                 _ => (0, 0, 0),
             };
@@ -1204,7 +1235,7 @@ impl World {
         World { seed, sw, t: START, terrain: std::sync::Arc::new(terrain), places, made0, buckets: std::sync::Arc::new(buckets), bw, bodies: vec![], herds, packs, fuel, burning: vec![],
             weather, smell: [vec![0; sb], vec![0; sb], vec![0; sb], vec![0; sb]], sounds: vec![], heard_now: vec![], huts, stats: WorldStats::default(), index: vec![], ext: Ext::default(), ext2, ext3: Ext3 { dried: if sw.winter { vec![0; nv] } else { vec![] }, ..Ext3::default() },
             ext4: if sw.wstats { Ext4 { wind_hist: vec![0; 31], lit_h: vec![0; nv], ..Ext4::default() } } else { Ext4::default() }, found_age: None,
-            land: std::sync::Arc::new(land), lakes_lab: std::sync::Arc::new(lakes_lab), hut_water, x9: Ext9::default(), refused_now: vec![], pace_cap: vec![], x11: Ext11::default(), x12: Ext12::default(), d24: Default::default(), g22: Default::default(), x_aggr: ExtAggr::default(), x_tally: vec![], x_stand: vec![], fetched_now: vec![], at_shore: vec![], stall: vec![], stalls: 0, stall_w: vec![], walk_want: vec![], walk_left: vec![], walk_sum: vec![], walk_log: None, spent_now: vec![], held_w: vec![] }
+            land: std::sync::Arc::new(land), lakes_lab: std::sync::Arc::new(lakes_lab), hut_water, x9: Ext9::default(), refused_now: vec![], pace_cap: vec![], x11: Ext11::default(), x12: Ext12::default(), d24: Default::default(), g22: Default::default(), x_aggr: ExtAggr::default(), x_tally: vec![], x_stand: vec![], x_wet: ExtWet::default(), fetched_now: vec![], at_shore: vec![], stall: vec![], stalls: 0, stall_w: vec![], walk_want: vec![], walk_left: vec![], walk_sum: vec![], walk_log: None, spent_now: vec![], held_w: vec![] }
     }
     /// Rebuild the handle index (after bodies or places are added, or a load).
     pub fn reindex(&mut self) {
@@ -1857,9 +1888,17 @@ impl World {
         let s = self.sky();
         let summer = summer(self.doy());
         let tr = &self.terrain;
-        let mut t = 80 + 90 * summer / 1000;
         // The day's swing lags the sun by about two hours.
         let h = ((self.t % DAY_S) as i64 - 43_200 - 7_200) * 4096 / DAY_S as i64;
+        if self.sw.fvweather {
+            // (`fvweather`: the station's day, low to high, lapsed from its height.)
+            let (lo, hi) = sky::low_high_dc(sky::station_day(self.seed, self.t / DAY_S));
+            let mut t = (lo + hi) / 2 + (hi - lo) / 2 * cos(h as i32) / 4096;
+            t -= 65 * (tr.height[patch] as i32 - sky::STATION_M) / 1000;
+            if s.sun < 0 && self.weather.cloud < 400 && self.weather.wind < 30 { t -= (tr.hollow[patch] as i32).min(60) * 2 / 3 + 10; }
+            return t;
+        }
+        let mut t = 80 + 90 * summer / 1000;
         t += 55 * cos(h as i32) / 4096;
         t -= 65 * (tr.height[patch] as i32 - 200) / 1000;
         if s.sun < 0 && self.weather.cloud < 400 && self.weather.wind < 30 { t -= (tr.hollow[patch] as i32).min(60) * 2 / 3 + 10; }
@@ -1898,7 +1937,9 @@ impl World {
         let (dx, dy) = fixed::along(self.weather.wind_from, 3);
         let (ux, uy) = ((x + dx as i32).clamp(0, tr.w - 1), (y + dy as i32).clamp(0, tr.h - 1));
         let climb = tr.height[patch] as i32 - tr.height[tr.idx(ux, uy)] as i32;
-        (self.weather.rain * (1000 + climb * 8).clamp(250, 2500) / 1000).min(1000)
+        // (`fvweather`: measured hours are not cut to the old scale's top, 1 000.)
+        let r = self.weather.rain * (1000 + climb * 8).clamp(250, 2500) / 1000;
+        if self.sw.fvweather { r } else { r.min(1000) }
     }
     /// Note 07 (`snow`): how much what falls at a patch wets (per mille): rain as `rain_at`; below
     /// 0 °C it is snow, wetting `SNOW_WET` per mille as much.
@@ -1906,7 +1947,33 @@ impl World {
         let r = self.rain_at(patch);
         if self.sw.snow && r > 0 && self.temp_dc(patch) < 0 { r * SNOW_WET / 1000 } else { r }
     }
+    /// `fvweather`: the hour's sky from fv-weather (`sky`).
+    fn sky_step(&mut self) {
+        let b = self.t / HOUR;
+        if b == self.weather.block { return; }
+        self.weather.block = b;
+        let h = sky::hour(sky::station_day(self.seed, self.t / DAY_S), (self.t % DAY_S / HOUR) as u8);
+        let was = self.weather.wet;
+        // (An hour of 0.1 mm or more is a wet one: a tenth of a millimetre, the least a rain
+        // hour is counted by.)
+        self.weather.wet = h.mm100 >= 10;
+        self.weather.rain = if self.weather.wet { h.mm100 * 2 } else { 0 };
+        self.weather.cloud = h.cloud;
+        self.weather.wind = h.wind.clamp(0, 300);
+        if h.from >= 0 { self.weather.wind_from = h.from; }
+        self.weather.snap = 0;
+        // Dry storms light fires: a front breaking a long dry spell in summer.
+        let season = (self.doy() as usize * 4 / 365).min(3);
+        if self.sw.fire && self.weather.wet && !was && self.weather.dry > 650 && season == 1 {
+            let k = 1 + roll(self.seed, b, 0, 8, 3) as i32;
+            for j in 0..k {
+                let p = roll(self.seed, b, j as u64, 0x11e, self.fuel.len() as u64) as usize;
+                if self.ignite(p as u32) { self.stats.lightning += 1; }
+            }
+        }
+    }
     fn weather_step(&mut self) {
+        if self.sw.fvweather { return self.sky_step(); }
         let b = self.t / (3 * HOUR);
         if b == self.weather.block { return; }
         self.weather.block = b;
@@ -2205,6 +2272,7 @@ impl World {
     pub fn step(&mut self, dos: &mut [Option<Do>], reflex: &mut dyn FnMut(usize, &Danger) -> Option<Act>) {
         self.weather_step();
         self.moisture_step();
+        if self.sw.fuelwet { self.wet_step(); }
         for x in self.at_shore.iter_mut() { *x = false; }
         let tk = self.t / TICK;
         if self.t % DAY_S < TICK { self.daily(); }
@@ -2823,6 +2891,7 @@ impl World {
             }
             (3, Target::Place(p)) if self.places[p].what.wood() && self.places[p].amount > 0 && self.bodies[i].carry < 10_000 => {
                 let g = self.places[p].amount.min(5_000).min(10_000 - self.bodies[i].carry);
+                if self.sw.fuelwet { let (m, c) = (self.wet_of(p), self.bodies[i].carry); let cm = self.carry_wet(i); self.x_wet.carry[i] = mix(c, cm, g, m); }
                 self.places[p].amount -= g;
                 let b = &mut self.bodies[i];
                 b.carry += g; b.got_g += g as i64;
@@ -2830,6 +2899,7 @@ impl World {
             }
             (5, Target::Place(p)) | (4, Target::Place(p)) if matches!(self.places[p].what, What::Hearth(_)) => {
                 let g = self.bodies[i].carry;
+                if g > 0 && self.sw.fuelwet { let (a, sk, co) = (self.places[p].amount, self.skin_of(p), self.wet_of(p)); let cm = self.carry_wet(i); self.wet_ready(); (self.x_wet.skin[p], self.x_wet.place[p]) = pile_add(a, sk, co, g, cm); }
                 if g > 0 { self.places[p].amount += g; let b = &mut self.bodies[i]; b.carry = 0; b.fed_g += g as i64; b.outcomes.push(Outcome::Fed { h, g }); }
                 if kind == 4 && !self.places[p].lit {
                     // Striking a spark or blowing on embers: whether it catches is the world's.
@@ -2837,10 +2907,17 @@ impl World {
                     let rain = if self.sw.snow { self.wetting_at(pl.patch as usize) } else { self.rain_at(pl.patch as usize) };
                     let wind = self.wind_at(pl.patch as usize, 0);
                     // (`hearth2`: the hut shelters its hearth from the wind.)
-                    let wind = if self.sw.hearth2 { wind / 4 } else { wind };
+                    let wind = if self.sw.hearth2 && !self.sw.fuelwet { wind / 4 } else { wind };
                     let embers = self.t.saturating_sub(pl.out_at) < HOUR;
-                    let tinder = (rain * 6 / 10 + self.bodies[i].wet / 4 + wind * 3).clamp(0, 900);
-                    let odds = if pl.amount < 300 { 0 } else if embers { 950 - tinder / 3 } else { 800 - tinder };
+                    let odds = if self.sw.fuelwet {
+                        // (`fuelwet`: the tinder's wetness, and none at all once fuel or tinder is
+                        // past the moisture at which dead fuel stops burning, `WET_OUT`; embers
+                        // need no tinder, only fuel that will burn.)
+                        light_odds(pl.amount, self.fuel_wet(p), self.tinder_of(p), embers, self.bodies[i].wet, wind)
+                    } else {
+                        let tinder = (rain * 6 / 10 + self.bodies[i].wet / 4 + wind * 3).clamp(0, 900);
+                        if pl.amount < 300 { 0 } else if embers { 950 - tinder / 3 } else { 800 - tinder }
+                    };
                     let ok = (roll(self.seed, self.t, i as u64, 0x11f, 1000) as i32) < odds;
                     if ok { self.places[p].lit = true; self.stats.lit_ok += 1; } else { self.stats.lit_failed += 1; }
                     self.bodies[i].outcomes.push(Outcome::Lit { h, caught: ok });
@@ -3168,12 +3245,16 @@ impl World {
             let patch = self.places[k].patch as usize;
             let rain = if self.sw.snow { self.wetting_at(patch) } else { self.rain_at(patch) };
             let gust = self.wind_at(patch, roll(self.seed, self.t, k as u64, 0x6a5, SUBS));
+            let fm = if self.sw.fuelwet { self.fuel_wet(k) } else { 0 };
             let pl = &mut self.places[k];
             let g = pl.amount.min(80);
             pl.amount -= g;
             self.stats.wood_burnt_g += g as i64;
             self.stats.heat_kj += g as i64 * 16;
-            let drown = wet && pl.amount < 1_000 && (roll(self.seed, self.t, k as u64, 0x6a6, 1000) as i32) < rain / 25;
+            // (`fuelwet`: the rain on the hearth (`HEARTH_M2`) and the water in the fuel burning
+            // take the heat to boil them off; past what the fire gives this tick, it goes out.)
+            let drown = if self.sw.fuelwet { drowns(rain_mm100(rain), g, fm) }
+                else { wet && pl.amount < 1_000 && (roll(self.seed, self.t, k as u64, 0x6a6, 1000) as i32) < rain / 25 };
             if pl.amount <= 0 || drown { pl.lit = false; pl.out_at = self.t; continue; }
             if self.sw.fire && gust > 90 && dry > 550 && (roll(self.seed, self.t, k as u64, 0x6a7, 100_000) as i32) < (gust - 80) / 4 {
                 let (x, y) = (patch as i32 % self.terrain.w, patch as i32 / self.terrain.w);
@@ -3196,6 +3277,7 @@ impl World {
         let snap = self.weather.snap > 0;
         let summer = summer(doy);
         let hearth2 = self.sw.hearth2;
+        let wood3 = self.sw.wood3;
         for k in 0..self.made0 {
             let pl = &self.places[k];
             if let What::Plant(s) = pl.what {
@@ -3220,7 +3302,8 @@ impl World {
                 let pl = &mut self.places[k];
                 // (`hearth2`, scaffolding: dead wood falls at a woodland's rate, about 1–4 t a
                 // hectare a year, so a wood patch gives `DEADWOOD_G` a day and a lone tree a fifth.)
-                let g = if hearth2 { if pl.what == What::Wood { DEADWOOD_G } else { DEADWOOD_G / 5 } } else if pl.what == What::Wood { 2_000 } else { 400 };
+                // (`wood3`: a stand gains its patch's fine dead wood, `WOOD3_FALL_G` a day.)
+                let g = if wood3 && pl.what == What::Wood { WOOD3_FALL_G } else if hearth2 { if pl.what == What::Wood { DEADWOOD_G } else { DEADWOOD_G / 5 } } else if pl.what == What::Wood { 2_000 } else { 400 };
                 pl.amount = (pl.amount + g).min(pl.cap);
             }
         }
@@ -3452,10 +3535,77 @@ impl World {
     pub fn hash_into(&self, h: &mut StateHasher) {
         self.seed.hash(h); self.sw.hash(h); self.t.hash(h);
         self.places.hash(h); self.made0.hash(h); self.bodies.hash(h); self.herds.hash(h); self.packs.hash(h);
-        self.fuel.hash(h); self.burning.hash(h); self.weather.hash(h); self.smell.hash(h); self.sounds.hash(h); self.heard_now.hash(h); self.stats.hash(h); self.ext.hash(h); self.ext2.hash(h); self.ext3.hash(h); self.ext4.hash(h); self.x9.hash(h); if self.x11 != Ext11::default() { 0xb1u8.hash(h); self.x11.hash(h); } if self.x12 != Ext12::default() { 0xb2u8.hash(h); self.x12.hash(h); } self.d24.hash(h); self.g22.hash(h); if self.x_aggr != ExtAggr::default() { 0x71u8.hash(h); self.x_aggr.hash(h); } if self.sw.stand { 0x58u8.hash(h); self.x_stand.hash(h); } if self.stalls != 0 || self.stall.iter().any(|&x| x != 0) { 0x0145u16.hash(h); self.stall.hash(h); self.stalls.hash(h); self.stall_w.hash(h); }
+        self.fuel.hash(h); self.burning.hash(h); self.weather.hash(h); self.smell.hash(h); self.sounds.hash(h); self.heard_now.hash(h); self.stats.hash(h); self.ext.hash(h); self.ext2.hash(h); self.ext3.hash(h); self.ext4.hash(h); self.x9.hash(h); if self.x11 != Ext11::default() { 0xb1u8.hash(h); self.x11.hash(h); } if self.x12 != Ext12::default() { 0xb2u8.hash(h); self.x12.hash(h); } self.d24.hash(h); self.g22.hash(h); if self.x_aggr != ExtAggr::default() { 0x71u8.hash(h); self.x_aggr.hash(h); } if self.sw.stand { 0x58u8.hash(h); self.x_stand.hash(h); } if self.sw.fuelwet { 0x0167u16.hash(h); self.x_wet.hash(h); } if self.stalls != 0 || self.stall.iter().any(|&x| x != 0) { 0x0145u16.hash(h); self.stall.hash(h); self.stalls.hash(h); self.stall_w.hash(h); }
         for &(a, b) in &self.huts { (a as u64, b as u64).hash(h); }
     }
     /// Decision 25 (`stand`): is body `i` lying on the ground?
+    /// `fuelwet`: a place's dead wood's moisture (a hearth's fuel's), as `ExtWet`.
+    pub fn wet_of(&self, p: usize) -> i32 { self.x_wet.place.get(p).copied().unwrap_or(wet_emc(self.weather.cloud)) }
+    /// `fuelwet`: a hearth pile's skin's moisture, as `ExtWet`.
+    pub fn skin_of(&self, p: usize) -> i32 { self.x_wet.skin.get(p).copied().unwrap_or(wet_emc(self.weather.cloud)) }
+    /// `fuelwet`: the moisture of the sticks a fire is lit with: the core's, as anyone lighting a
+    /// fire in the wet takes them from inside; a pile no bigger than its skin has only the skin.
+    pub fn fuel_wet(&self, p: usize) -> i32 { if self.places[p].amount > PILE_SKIN_G { self.wet_of(p) } else { self.skin_of(p) } }
+    /// `fuelwet`: a hearth's tinder's moisture, as `ExtWet`.
+    pub fn tinder_of(&self, p: usize) -> i32 { self.x_wet.tinder.get(p).copied().unwrap_or(wet_emc(self.weather.cloud)) }
+    /// `fuelwet`: the moisture of the wood body `i` carries (made ready to be set).
+    fn carry_wet(&mut self, i: usize) -> i32 { let e = wet_emc(self.weather.cloud); if self.x_wet.carry.len() <= i { self.x_wet.carry.resize(self.bodies.len().max(i + 1), e); } self.x_wet.carry[i] }
+    /// `fuelwet`, each tick: dead wood, tinder and carried wood wet and dry. A lit hearth's own heat
+    /// dries its fuel and tinder within the hour (taken as the 1-hour class drying to 0); rain on
+    /// a lit fire is weighed in `hearths` instead.
+    /// (A measure, never read by a mind.) The weather's next year from now on flat ground: hours
+    /// of rain, millimetres (as `rain_mm100`), and days with 1 mm or more.
+    /// (A measure.) The next year's rain (mm) at each of `patches`, upslope included (`rain_at`).
+    pub fn rain_year_at(&self, patches: &[usize]) -> Vec<i64> {
+        let mut w = self.clone();
+        let step = if w.sw.fvweather { 1 } else { 3 };
+        let mut mm = vec![0i64; patches.len()];
+        for _ in 0..(YEAR_D * 24 / step) {
+            w.t += step * HOUR; w.weather_step();
+            if w.weather.wet { for (k, &p) in patches.iter().enumerate() { mm[k] += step as i64 * rain_mm100(w.rain_at(p)) as i64; } }
+        }
+        mm.iter().map(|x| x / 100).collect()
+    }
+    pub fn rain_year(&self) -> (u64, i64, u32) {
+        let mut w = self.clone();
+        let step = if w.sw.fvweather { 1 } else { 3 };
+        let (mut hours, mut mm100, mut days, mut today) = (0u64, 0i64, 0u32, 0i64);
+        for b in 0..(YEAR_D * 24 / step) {
+            w.t += step * HOUR; w.weather_step();
+            if w.weather.wet { hours += step; today += step as i64 * rain_mm100(w.weather.rain) as i64; }
+            if b % (24 / step) == 24 / step - 1 { mm100 += today; if today >= 100 { days += 1; } today = 0; }
+        }
+        (hours, mm100 / 100, days)
+    }
+    fn wet_ready(&mut self) {
+        let e = wet_emc(self.weather.cloud);
+        let n = self.places.len();
+        if self.x_wet.place.len() < n { self.x_wet.place.resize(n, e); self.x_wet.tinder.resize(n, e); }
+        if self.x_wet.skin.len() < n { self.x_wet.skin.resize(n, e); }
+        if self.x_wet.carry.len() < self.bodies.len() { self.x_wet.carry.resize(self.bodies.len(), e); }
+    }
+    fn wet_step(&mut self) {
+        let e = wet_emc(self.weather.cloud);
+        let n = self.places.len();
+        self.wet_ready();
+        for k in 0..n {
+            let pl = &self.places[k];
+            let hearth = matches!(pl.what, What::Hearth(_));
+            if !hearth && !pl.what.wood() { continue; }
+            let r = rain_mm100(if self.sw.snow { self.wetting_at(pl.patch as usize) } else { self.rain_at(pl.patch as usize) });
+            let w = &mut self.x_wet;
+            if hearth && pl.lit { for m in [&mut w.place[k], &mut w.skin[k], &mut w.tinder[k]] { *m = wet_tick(*m, 0, LAG_TINDER, 0); } continue; }
+            if hearth { (w.skin[k], w.place[k]) = pile_tick(w.skin[k], w.place[k], e, r); } else { w.place[k] = wet_tick(w.place[k], e, LAG_STICK, r); }
+            if hearth { self.x_wet.tinder[k] = wet_tick(self.x_wet.tinder[k], e, LAG_TINDER, r); }
+        }
+        for i in 0..self.bodies.len() {
+            let b = &self.bodies[i];
+            if !b.alive || b.carry <= 0 { continue; }
+            let pt = self.terrain.patch_of(b.x, b.y);
+            let r = rain_mm100(if self.sw.snow { self.wetting_at(pt) } else { self.rain_at(pt) });
+            self.x_wet.carry[i] = wet_tick(self.x_wet.carry[i], e, LAG_STICK, r);
+        }
+    }
     pub fn lying(&self, i: usize) -> bool { self.sw.stand && self.x_stand.get(i).is_some_and(|l| l.down) }
     /// Decision 25 (`stand`): body `i` falls and lies on the ground, able to stand at once.
     pub fn fall(&mut self, i: usize) { self.faint(i, 0); }
@@ -3753,6 +3903,100 @@ pub const WIND_WET: i32 = 12;
 pub const SNOW_WET: i32 = 200;
 /// Note 07 (`soak2`): wading wets a body this much at most (its legs).
 pub const WADE_WET: i32 = 250;
+/// `fuelwet` (moisture in hundredths of a per mille): dead fuel stops burning past 30 % moisture (the moisture of extinction; fv-core's
+/// `dead_fuel` cites ~25–35 % for litter and cured grass, after Rothermel 1972).
+pub const WET_OUT: i32 = 30_000;
+/// `fuelwet`: what rain can bring dead fuel to (250 %), and how slowly (14 h): the rain model of
+/// Mandel et al. 2014 (WRF-SFIRE, arXiv 1309.0159), after Van der Kamp et al.
+pub const WET_RAIN_MAX: i32 = 250_000;
+pub const WET_RAIN_LAG: u64 = 14 * HOUR;
+/// `fuelwet`: rain below 0.05 mm/h wets nothing; 8 mm/h sets how fast more rain wets (same model;
+/// hundredths of a mm an hour).
+pub const WET_RAIN_MIN100: i32 = 5;
+pub const WET_RAIN_SCALE100: i32 = 800;
+/// `fuelwet`: dead wood in a fire that is already going burns up to about 150 % moisture (dry
+/// basis): Penn State Extension, "Characteristics of biomass as a heating fuel", gives about 60 %
+/// (wet basis) as the practical most for burning. Lighting needs tinder and kindling under
+/// `WET_OUT`; the fuel's water is boiled off out of the fire's heat (`drowns`).
+pub const WET_BURN: i32 = 150_000;
+/// `fuelwet`: timelag classes (NWCG): tinder is 1-hour fuel (under 6 mm thick), sticks for the fire
+/// and wood lying in a stand 10-hour fuel (6–25 mm); a timelag is the time to go 63 % of the way
+/// to the balance with the air.
+pub const LAG_TINDER: u64 = HOUR;
+pub const LAG_STICK: u64 = 10 * HOUR;
+/// `fuelwet`: a hearth's area (m²), and the heat to boil off water (kJ/kg) and in dry wood (kJ/g,
+/// as the hearth's `heat_kj`).
+pub const HEARTH_M2: i64 = 1;
+pub const BOIL_KJ: i64 = 2_260;
+pub const WOOD_KJ: i64 = 16;
+/// `wood3`: patches this green and over are woodland, and one in `WOOD3_EVERY` of them is a stand.
+pub const WOOD3_VEG: u8 = 150;
+pub const WOOD3_EVERY: u64 = 8;
+/// `wood3`: fine woody debris is about 14 % of the litter falling in temperate forests (Bray-type
+/// litter studies, e.g. Biogeochemistry, "Patterns and controls of aboveground litter inputs to
+/// temperate forests"), of 4–10 t/ha/yr in all: about 1 t/ha/yr of fine dead wood, over a
+/// stand's 9 ha patch, 24.7 kg a day.
+pub const WOOD3_FALL_G: i32 = 24_658;
+/// `wood3`: a stand holds three years' fall (scaffolding: fine wood's time to rot, not yet sourced).
+pub const WOOD3_CAP: i32 = WOOD3_FALL_G * 365 * 3;
+/// `fuelwet`: rain at a patch (per mille, as `rain_at`) as hundredths of a mm an hour: 1 000 is
+/// 5 mm/h (Met Office: slight under 0.5 mm/h, moderate 0.5-4, heavy over 4). Under `fvweather`
+/// the hour's measured rain is set this way round, with no cap (Lyneham's wettest hour, 17.7 mm).
+pub fn rain_mm100(rain: i32) -> i32 { rain / 2 }
+/// `fuelwet`: the moisture dead fuel comes to with the air (hundredths of a per mille, as `ExtWet`): about 8 % in clear dry
+/// weather to 18 % under full cloud, cloud standing in for the humidity the lab doesn't have
+/// (Simard 1968's balance: about 8 % at 40 % humidity, 16-20 % at 80-90 %; rain itself wets
+/// through `wet_tick`).
+pub fn wet_emc(cloud: i32) -> i32 { (80 + cloud.clamp(0, 1000) / 10) * 100 }
+/// `fuelwet`: a lit hearth burning `g` g this tick of fuel at moisture `fm` goes out under rain of
+/// `mm100` (hundredths of a mm an hour): the water in the fuel and the rain on `HEARTH_M2` take
+/// more heat to boil off than the fire gives, or the fuel is past `WET_BURN`.
+pub fn drowns(mm100: i32, g: i32, fm: i32) -> bool {
+    let rain_kj = mm100 as i64 * HEARTH_M2 * BOIL_KJ / 100 / (HOUR / TICK) as i64;
+    let fuel_kj = g as i64 * fm as i64 * BOIL_KJ / 100_000_000;
+    fm >= WET_BURN || rain_kj + fuel_kj > g as i64 * WOOD_KJ
+}
+/// `fuelwet`: the odds (per mille) that lighting a hearth holding `amount` g of fuel at moisture
+/// `fm` with tinder at `tm` catches; `embers` within the hour of going out need no tinder. A wet
+/// body and wind count as before.
+/// `fuelwet`: the outer grams of a stacked pile that rain wets (scaffolding, unsourced: a layer of
+/// sticks about one deep over a pile at the hearth; note 3kk9).
+pub const PILE_SKIN_G: i32 = 2_000;
+/// `fuelwet`: one unlit tick of a hearth pile's skin and core. The skin is sticks in the open (the
+/// 10-hour class, wetted by rain); the core follows the skin with the same lag (a named gap, dated
+/// 13 Jan: no source found yet for how fast water passes into stacked wood).
+pub fn pile_tick(skin: i32, core: i32, emc: i32, mm10: i32) -> (i32, i32) {
+    (wet_tick(skin, emc, LAG_STICK, mm10), wet_tick(core, skin, LAG_STICK, 0))
+}
+/// `fuelwet`: `g` g at moisture `gm` put on a pile of `a` g (skin `sk`, core `co`): it lands on
+/// the skin; what no longer fits in the skin's `PILE_SKIN_G` g goes in to the core. What burns is
+/// the core first (the skin is the pile's first `PILE_SKIN_G` g, whatever is left).
+pub fn pile_add(a: i32, sk: i32, co: i32, g: i32, gm: i32) -> (i32, i32) {
+    let s_g = a.clamp(0, PILE_SKIN_G);
+    let top = mix(s_g, sk, g, gm);
+    let over = s_g + g - PILE_SKIN_G;
+    if over <= 0 { return (top, co); }
+    (top, mix(a - s_g, co, over, top))
+}
+pub fn light_odds(amount: i32, fm: i32, tm: i32, embers: bool, body_wet: i32, wind: i32) -> i32 {
+    if amount < 300 || fm >= WET_BURN || (!embers && tm >= WET_OUT) { return 0; }
+    let damp = if embers { fm * 300 / WET_BURN } else { tm * 900 / WET_OUT };
+    let t = (damp + body_wet / 4 + wind * 3).clamp(0, 900);
+    if embers { 950 - t / 3 } else { 800 - t }
+}
+/// `fuelwet`: moisture of `a` g at `am` mixed with `b` g at `bm`.
+pub fn mix(a: i32, am: i32, b: i32, bm: i32) -> i32 { let n = a as i64 + b as i64; if n <= 0 { return bm; } ((a as i64 * am as i64 + b as i64 * bm as i64) / n) as i32 }
+/// `fuelwet`: one tick of moisture `m` toward the air's balance `emc` with timelag `lag`, or under
+/// rain `mm100` toward `WET_RAIN_MAX` with the rain model's lag. 1 − e^(−x) is taken as
+/// x(6+x)/(6+4x+x²) (within 1 % for x ≤ 2), in thousandths.
+pub fn wet_tick(m: i32, emc: i32, lag: u64, mm100: i32) -> i32 {
+    let towards = |m: i32, to: i32, lag: u64, f: i64| { let gap = (to - m) as i64; let s = gap * f * TICK as i64 / 1000 / lag as i64; m + if s == 0 { gap.signum() as i32 } else { s as i32 } };
+    if mm100 > WET_RAIN_MIN100 {
+        let x = ((mm100 - WET_RAIN_MIN100) as i64 * 1000 / WET_RAIN_SCALE100 as i64).min(4000);
+        let f = x * (6000 + x) / (6000 + 4 * x + x * x / 1000);
+        towards(m, WET_RAIN_MAX, WET_RAIN_LAG, f)
+    } else if m != emc { towards(m, emc, lag, 1000) } else { m }
+}
 /// Note 07 (`hearth2`): dead wood a wood patch gives a day (g).
 pub const DEADWOOD_G: i32 = 15_000;
 /// Note 07 (`kin2`): a child's new carer is found within this many metres; a carried child's

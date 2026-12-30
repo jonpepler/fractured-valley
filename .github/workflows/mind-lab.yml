@@ -22,6 +22,8 @@ on:
       - 'spikes/brains-appetite/**'
       - 'spikes/brains-talk/**'
       - 'spikes/rust-core/fv-wounds/**'
+      - 'spikes/rust-core/fv-weather/**'
+      - 'spikes/rust-core/fv-weather-hourly/**'
       - 'ci/gpu/**'
       - '.github/workflows/mind-lab.yml'
 

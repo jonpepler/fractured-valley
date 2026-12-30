@@ -175,6 +175,11 @@ pub struct Setup { pub cfg: S5Config, pub sight: bool, pub model: bool, pub brid
     /// `wanthere` (`mind::Config::want_here`, villagers only): a place learns what a need wants
     /// only while a thing answering it is in sight there (lead note 5kjr). Hashed under `0x015e`.
     pub wanthere: bool,
+    /// `feltthings` (`mind::Config::felt_things`, villagers only, lead note hw3h): a thing in sight
+    /// that a need felt now has learnt by relief to ease is an option, as food in sight is; and a
+    /// thing that was there through a stay that didn't ease the need loses that link. Every need but
+    /// pain (whose links are to what harms). Hashed `0x0163`; its state is each villager's `ext24`.
+    pub feltthings: bool,
     /// `resthere` (`mind::Config::rest_here`, for villagers, not wanderers): rest where I stand is
     /// weighed against every place once tired. Hashed by the minds' Config (`0xb0`) when on.
     pub resthere: bool,
@@ -265,7 +270,7 @@ impl Setup {
     pub fn of(mode: &str) -> Setup {
         let mut y = YearSetup::new(0, 1);
         y.apply_mode(mode);
-        let mut s = Setup { cfg: y.cfg, sight: y.sight, model: y.model, bridge: BridgeCfg::default(), map: world::MAP, vcap: 10, per: None, wanderers: None, sw: world::Switches::default(), desperate: false, nostudy: false, rest: false, empty: false, judge: false, dark: false, rest2: false, fedsplit: false, rest3: false, cap: 0, know: Know::default(), bfire: false, bfasting: false, fast2: false, fast_from: FAST_FROM, fast3: false, mix: false, fast4: false, seen2: false, search2: false, want2: false, found2: false, maphold: false, walkonce: false, approachown: false, walkcell: false, pcap: 0, emptyfade: false, harmwalk: false, seenwater: false, seenfood: false, placefelt: false, wanthere: false, resthere: false, where_k: 0, nightlinks: false, efx2: false, efhalf: false, sightempty: false, foundwater: false };
+        let mut s = Setup { cfg: y.cfg, sight: y.sight, model: y.model, bridge: BridgeCfg::default(), map: world::MAP, vcap: 10, per: None, wanderers: None, sw: world::Switches::default(), desperate: false, nostudy: false, rest: false, empty: false, judge: false, dark: false, rest2: false, fedsplit: false, rest3: false, cap: 0, know: Know::default(), bfire: false, bfasting: false, fast2: false, fast_from: FAST_FROM, fast3: false, mix: false, fast4: false, seen2: false, search2: false, want2: false, found2: false, maphold: false, walkonce: false, approachown: false, walkcell: false, pcap: 0, emptyfade: false, harmwalk: false, seenwater: false, seenfood: false, placefelt: false, wanthere: false, feltthings: false, resthere: false, where_k: 0, nightlinks: false, efx2: false, efhalf: false, sightempty: false, foundwater: false };
         // (Lead note 85v4: `herewalk` is a fault fix, on in every mode; `noherewalk` turns it off.)
         s.bridge.here_walk = true;
         for part in mode.split('+') {
@@ -279,6 +284,9 @@ impl Setup {
                 // (Lead notes wio5, ryx8, 6s7s: a hearth warms as a fire does; no rule walks sleepers to
                 // the hut. The three guesses halved and doubled, for the verdict's sensitivity.)
                 "touchfelt" => s.sw.touch = true,
+                "fuelwet" => s.sw.fuelwet = true,
+                "woodland" => s.sw.wood3 = true,
+                "fvweather" => s.sw.fvweather = true,
                 "warm2" => { s.sw.warm2 = true; s.bridge.no_hut = true; }
                 "warmhut20" => s.sw.warm_hut = 20,
                 "warmhut80" => s.sw.warm_hut = 80,
@@ -427,12 +435,14 @@ impl Setup {
                 "seenfood" => s.seenfood = true,
                 "placefelt" => s.placefelt = true,
                 "wanthere" => s.wanthere = true,
+                "feltthings" => s.feltthings = true,
                 "resthere" => s.resthere = true,
                 _ if part.strip_prefix("where").is_some_and(|x| x.parse::<u8>().is_ok_and(|n| n > 0)) => s.where_k = part[5..].parse().unwrap(),
                 "nightlinks" => s.nightlinks = true,
                 "debtsleep" => s.bridge.debt_sleep = true,
                 "relief2" => s.bridge.relief = true,
                 "foresee" => s.bridge.foresee = true,
+                "foresee2" => { s.bridge.foresee = true; s.bridge.foresee2 = true; }
                 "reliefcl" => { s.bridge.relief = true; s.bridge.relief_only = bridge::RELIEF_CL; }
                 // (`relief`, ecdd28c: a sum with no limit, replaced the same day by `relief2` before any
                 // saved run or pin used it, lead note jm61.)
@@ -1487,6 +1497,7 @@ let mut sim = Sim { spec: spec.clone(), setup: s, w, folk, meas, home, cost: Cos
         if self.setup.seenfood { 0x0149u16.hash(&mut h); }
         if self.setup.placefelt { 0x015bu16.hash(&mut h); }
         if self.setup.wanthere { 0x015eu16.hash(&mut h); }
+        if self.setup.feltthings { 0x0163u16.hash(&mut h); }
         // (`debtsleep` 0x014c; its state is each villager's `ext20`, 0x014d.)
         if self.setup.bridge.debt_sleep { 0x014cu16.hash(&mut h); }
         // (`relief2` 0x0154; its state is each villager's `ext21`, 0x0155. 0x0150-0x0151 were
@@ -1494,6 +1505,8 @@ let mut sim = Sim { spec: spec.clone(), setup: s, w, folk, meas, home, cost: Cos
         if self.setup.bridge.relief { 0x0154u16.hash(&mut h); }
         // (`foresee` 0x0158; its state is each villager's `ext22`, 0x0159.)
         if self.setup.bridge.foresee { 0x0158u16.hash(&mut h); }
+        // (`foresee2` 0x0166; its state is each villager's `ext25`, 0x0165.)
+        if self.setup.bridge.foresee2 { 0x0166u16.hash(&mut h); }
         // (`reliefcl` 0x0157, then the mask.)
         if self.setup.bridge.relief_only != 0 { 0x0157u16.hash(&mut h); self.setup.bridge.relief_only.hash(&mut h); }
         // (`hearthname` 0x0153.)
@@ -2172,11 +2185,12 @@ fn found(w: &World, s: &Setup, seed: u64, i: usize, uid: usize, home: &[u8], sta
     // (`herdtell`: a founding hunter's grounds are its founding walk's.)
     let mut ext11 = bridge::MentalExt11::default();
     if s.bridge.herdtell { ext11.gsrc = vec![super::teach::G_FOUNDED; ext2.grounds.len()]; }
-    let mut v = Villager { p, scene: fw, mental: mental_st, ext2, ext3: bridge::MentalExt3::default(), ext4: bridge::MentalExt4::default(), ext5: bridge::MentalExt5::default(), ext6: bridge::MentalExt6::default(), ext7: bridge::MentalExt7::default(), ext8: bridge::MentalExt8::default(), ext9, ext10: bridge::MentalExt10::default(), ext11, ext12: bridge::MentalExt12::default(), ext13: bridge::MentalExt13::default(), ext14: bridge::MentalExt14::default(), ext15: bridge::MentalExt15::default(), ext16: bridge::MentalExt16::default(), ext17: bridge::MentalExt17::default(), ext18: bridge::MentalExt18::default(), ext19: bridge::MentalExt19::default(), ext20: bridge::MentalExt20::default(), ext21: bridge::MentalExt21::default(), ext22: bridge::MentalExt22::default(), ext23: bridge::MentalExt23 { founder: s.bridge.fire_choice && over.is_none(), ..Default::default() }, wl: 0, pm: [0; 4], ext_aggr: Default::default() };
+    let mut v = Villager { p, scene: fw, mental: mental_st, ext2, ext3: bridge::MentalExt3::default(), ext4: bridge::MentalExt4::default(), ext5: bridge::MentalExt5::default(), ext6: bridge::MentalExt6::default(), ext7: bridge::MentalExt7::default(), ext8: bridge::MentalExt8::default(), ext9, ext10: bridge::MentalExt10::default(), ext11, ext12: bridge::MentalExt12::default(), ext13: bridge::MentalExt13::default(), ext14: bridge::MentalExt14::default(), ext15: bridge::MentalExt15::default(), ext16: bridge::MentalExt16::default(), ext17: bridge::MentalExt17::default(), ext18: bridge::MentalExt18::default(), ext19: bridge::MentalExt19::default(), ext20: bridge::MentalExt20::default(), ext21: bridge::MentalExt21::default(), ext22: bridge::MentalExt22::default(), ext24: bridge::MentalExt24::default(), ext25: bridge::MentalExt25::default(), ext23: bridge::MentalExt23 { founder: s.bridge.fire_choice && over.is_none(), ..Default::default() }, wl: 0, pm: [0; 4], ext_aggr: Default::default() };
     // (`relief2`: a place's links with what a need wants are relief's alone, `Config::relief_objs`.)
     if s.bridge.relief && !wanderer { v.p.m.cfg.relief_objs = bridge::relief_objects(&v, s.bridge.relief_only); }
     // (`wanthere`: what the needs want, learnt by a place only where it is in sight.)
     if s.wanthere && !wanderer { v.p.m.cfg.want_here = bridge::relief_objects(&v, 0); }
+    if s.feltthings && !wanderer { let mut n = bridge::relief_nodes(&v); n[5] = u32::MAX; v.p.m.cfg.felt_things = n; }
     v
 }
 

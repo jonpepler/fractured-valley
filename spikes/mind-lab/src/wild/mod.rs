@@ -31,6 +31,7 @@ pub mod fixed;
 pub mod save;
 pub mod sense;
 pub mod sim;
+pub mod sky;
 pub mod terrain;
 pub mod walks;
 pub mod units;

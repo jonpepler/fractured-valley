@@ -214,6 +214,21 @@ impl Terrain {
     /// World correction (switch `lakes`): a lake can be drunk from along its shore, not at one
     /// spot. Every `REACH_EVERY`th land patch beside a lake (by hash, as river reaches are chosen)
     /// becomes a place of that lake, after the village sites are chosen (so they don't move).
+    /// World correction (switch `woodland`): woodland holds dead wood where it grows. One patch in
+    /// `every` of those at vegetation `veg` and over (by hash) becomes a wood stand, besides those
+    /// already there, after the village sites are chosen (so they don't move).
+    pub fn add_woods(&mut self, seed: u64, veg: u8, every: u64) {
+        let taken: std::collections::BTreeSet<u32> = self.features.iter().map(|f| f.patch).collect();
+        for p in 0..self.veg.len() {
+            if self.water[p] != 0 || self.veg[p] < veg || taken.contains(&(p as u32)) { continue; }
+            let (x, y) = (p as i32 % self.w, p as i32 / self.w);
+            if x < 2 || y < 2 || x >= self.w - 2 || y >= self.h - 2 { continue; }
+            if roll(seed, p as u64, 0, 0x3d0d, every) != 0 { continue; }
+            let (cx, cy) = self.centre(p);
+            let j = |k: u64| roll(seed, p as u64, k, 0x3d0e, 200) as i32 - 100;
+            self.features.push(Feature { key: crate::rng::hash(seed, p as u64, 8, 0xfea7), feat: Feat::Wood, x: cx + j(1), y: cy + j(2), patch: p as u32 });
+        }
+    }
     pub fn add_shores(&mut self, seed: u64) {
         let n = self.water.len();
         let mut lab = vec![u32::MAX; n];

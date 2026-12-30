@@ -18,7 +18,7 @@
 //! are fixed by the seed), reads every changing field into place, and refuses the file unless the
 //! rebuilt run gives the stored hash.
 
-use super::bridge::{Known, MStats, Mental, MentalExt, MentalExt2, MentalExt3, MentalExt4, MentalExt5, MentalExt6, MentalExt7, MentalExt8, MentalExt9, MentalExt10, MentalExt11, MentalExt12, MentalExt13, MentalExt14, MentalExt15, MentalExt16, MentalExt17, MentalExt18, MentalExt19, MentalExt20, MentalExt21, MentalExt22, MentalExt23, HarmSearch, NutNews, Patch, Round, Villager};
+use super::bridge::{Known, MStats, Mental, MentalExt, MentalExt2, MentalExt3, MentalExt4, MentalExt5, MentalExt6, MentalExt7, MentalExt8, MentalExt9, MentalExt10, MentalExt11, MentalExt12, MentalExt13, MentalExt14, MentalExt15, MentalExt16, MentalExt17, MentalExt18, MentalExt19, MentalExt20, MentalExt21, MentalExt22, MentalExt23, MentalExt24, MentalExt25, HarmSearch, NutNews, Patch, Round, Villager};
 use super::sense::{Act, Danger, Felt, Handle, Look, Outcome, Posture, Stuff};
 use super::sim::{Ext8, ExtF, Measures, Sim, Spec};
 use super::vital::{Accid, ExtD24, Ill, LeftRec};
@@ -128,7 +128,7 @@ fresh!(Weather { block, wet, rain, wind_from, wind, cloud, snap, dry, ground });
 fresh!(Sound { x, y, db10, voice, words, to, by });
 fresh!(WorldStats { fires_started, lightning, escaped_hearths, spotting, patches_burnt, attacks, kills_game, hunts_hit, lit_ok, lit_failed, snaps, wood_burnt_g, heat_kj });
 fresh!(Ext { detour, front, skin, water, filled, poured, spilt, store_drunk, larder0, larder_eaten });
-inplace!(World { t, places, bodies, herds, packs, fuel, burning, weather, smell, sounds, heard_now, stats, ext } skip { seed, sw, terrain, made0, buckets, bw, huts, index, ext2, ext3, ext4, d24, found_age, land, lakes_lab, hut_water, x9, refused_now, pace_cap, x11, x12, g22, x_aggr, x_tally, x_stand, fetched_now, at_shore, stall, stalls, stall_w, walk_want, walk_left, walk_sum, walk_log, spent_now, held_w });
+inplace!(World { t, places, bodies, herds, packs, fuel, burning, weather, smell, sounds, heard_now, stats, ext } skip { seed, sw, terrain, made0, buckets, bw, huts, index, ext2, ext3, ext4, d24, found_age, land, lakes_lab, hut_water, x9, refused_now, pace_cap, x11, x12, g22, x_aggr, x_tally, x_stand, x_wet, fetched_now, at_shore, stall, stalls, stall_w, walk_want, walk_left, walk_sum, walk_log, spent_now, held_w });
 fresh!(BirthRec { day, uid, slot, mother, mother_slot, village, gap_links, gap_places });
 fresh!(DeathRec { day, uid, slot, cause, age, village });
 /// `birth24`'s part of decision 24's state (`ill24`'s is `Ill`, saved apart).
@@ -152,7 +152,7 @@ fresh!(Round { camps, next, leave_day, going });
 fresh!(MStats { thinks, skipped, reflexes, nights, chores, woken_by });
 fresh!(MentalExt { job, trips, by_sit, time_sit, last_act });
 fresh!(Mental { me, known, next_id, faces, deer_slots, boar_slots, clock, last_think, needs, tod, asleep_since, cold, lonely, wake, round, stats, dead, dark_since, ext });
-inplace!(Villager { p, scene, mental } skip { ext2, ext3, ext4, ext5, ext6, ext7, ext8, ext9, ext10, ext11, ext12, ext13, ext14, ext15, ext16, ext17, ext18, ext19, ext20, ext21, ext22, ext23, wl, pm, ext_aggr });
+inplace!(Villager { p, scene, mental } skip { ext2, ext3, ext4, ext5, ext6, ext7, ext8, ext9, ext10, ext11, ext12, ext13, ext14, ext15, ext16, ext17, ext18, ext19, ext20, ext21, ext22, ext23, ext24, ext25, wl, pm, ext_aggr });
 fresh!(MentalExt5 { refused, going, mind_going, held });
 fresh!(Ext11 { turned, brought, shore, shore_failed, floor, older });
 fresh!(Ext12 { larder, plant, none, opened });
@@ -199,11 +199,14 @@ fresh!(MentalExt20 { s, forced, n });
 fresh!(MentalExt21 { at, came, got, there, last, up, down });
 fresh!(MentalExt22 { exp, at, slept, c0, l0, mc, ml, learnt, cued });
 fresh!(MentalExt23 { founder, lit, founded, known });
+fresh!(MentalExt24 { seen });
+fresh!(MentalExt25 { exp, most });
 fresh!(super::sim::ExtL8 { n });
 fresh!(super::sim::ExtS2 { n });
 fresh!(HarmSearch { need, x, y, since, n, wp });
 fresh!(ExtF { n });
 fresh!(super::world::Lie { down, since, weak_until, ups, refused });
+fresh!(super::world::ExtWet { place, tinder, carry, skin });
 fresh!(crate::people::world::Stand { people, deer, auto, ups, refused });
 fresh!(crate::people::world::Lying { down, since, weak_until });
 fresh!(Ext9 { shore, refused, held, run, run_max, back, back_ticks, fetch, fetches, fetched });
@@ -277,6 +280,7 @@ impl Ck for Sim {
             if v == AGGR_LAYOUT { self.w.x_tally.ck(c); } else { self.w.x_tally.clear(); }
         }
         // (Decision 25, `stand`: who lies on the ground, only then.)
+        if self.setup.sw.fuelwet { self.w.x_wet.ck(c); }
         if self.setup.sw.stand { self.w.x_stand.ck(c); for v in self.folk.iter_mut() { v.scene.stand.ck(c); } }
         // (`larder8`'s and `stage2`'s added state, each only for a mode that uses it.)
         if self.setup.bridge.larder8 { self.xl8.ck(c); }
@@ -294,8 +298,12 @@ impl Ck for Sim {
         // (`where`: the same for each mind's K, 0 for a wanderer.)
         // (`wanthere`: the same for what the needs want, empty for a wanderer.)
         if self.setup.wanthere { for v in self.folk.iter_mut() { v.p.m.cfg.want_here.ck(c); } }
+        // (`feltthings`: the need nodes, and each stay's things seen.)
+        if self.setup.feltthings { for v in self.folk.iter_mut() { v.p.m.cfg.felt_things.ck(c); v.ext24.ck(c); } }
         if self.setup.where_k > 0 { for v in self.folk.iter_mut() { v.p.m.cfg.where_k.ck(c); } }
         if self.setup.bridge.foresee { for v in self.folk.iter_mut() { v.ext22.ck(c); } }
+        // (`foresee2`: every need's nights.)
+        if self.setup.bridge.foresee2 { for v in self.folk.iter_mut() { v.ext25.ck(c); } }
         // (`firechoice`: who knows how to light a fire, and the counts.)
         if self.setup.bridge.fire_choice { for v in self.folk.iter_mut() { v.ext23.ck(c); } }
         // (`emptyfade`'s state in the minds, only for a mode that uses it: each note's tick and

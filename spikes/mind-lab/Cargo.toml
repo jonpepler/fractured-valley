@@ -12,6 +12,9 @@ shadow = []
 [dependencies]
 # WO23 (lead, 24 Dec): wounds graded by cause, site and depth, shared with fv-body and wildlife.
 fv-wounds = { path = "../rust-core/fv-wounds" }
+# Lead note f557: one weather. The lab's sky is fv-weather's Lyneham (`fvweather`).
+fv-weather = { path = "../rust-core/fv-weather" }
+fv-weather-hourly = { path = "../rust-core/fv-weather-hourly" }
 
 [profile.release]
 debug = false

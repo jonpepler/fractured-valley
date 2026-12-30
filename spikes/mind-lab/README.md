@@ -527,6 +527,9 @@ small-world R5 runs are pinned and in the threads, resume and books tests;
 | `kin2` | world rules and slots | an orphan's new carer must be within `KIN_NEAR`; with none, the child stays put; carrying a child costs its carer what walking costs the child's weight; a carried child is fed into its reserves; a newborn in a dead person's slot: others forget their expectations of seeing the slot's last owner at places and their sightings of the body (learnt links to its node are still kept) |
 | `wstats` | measures | the weather at the huts each hour, the region's wind, hearth hours lit, and where and how each person died |
 | `lakes2` | world correction | a walk blocked by water goes round it by a way found on the ground (`world::land_path`, a search over patches that aren't lake) and follows it patch by patch; with no way round, or after 8 hours, the walk fails. `lakes` let go of the shore whenever the way ahead was clear, and in a bay paced to and fro for days |
+| `fuelwet` | world (lead notes kln3, 2zd5, 3kk9, s5fv) | dead fuel has its own wetness (`ExtWet`, hundredths of a per mille, dry basis): tinder and kindling are the 1-hour class, sticks and wood lying in a stand the 10-hour class (NWCG timelags), drying toward the air's balance (`wet_emc`, after Simard 1968, cloud standing in for humidity) and wetted by rain by the WRF-SFIRE model (Mandel et al. 2014: toward 250 % with a 14 h lag, nothing under 0.05 mm/h). A hearth's pile has a skin (its first `PILE_SKIN_G` g, scaffolding) that rain wets and a core that follows the skin with the 10 h lag (a named gap, dated 13 Jan); wood put on lands on the skin, so the core burns first. A fire lights from tinder and kindling under `WET_OUT` (30 %, Rothermel's extinction moisture); a going fire burns core wood up to `WET_BURN` (150 %, Penn State Extension's practical most for burning), and goes out when the rain on its square metre and the water in what it burns take more heat to boil off than the wood gives (`drowns`). A full fire lives through 5 mm/h. The hut no longer cuts the hearth's wind (it stands 6 m out). Carried wood keeps its wetness |
+| `woodland` | world (lead notes kln3, 2zd5, dpmm) | one patch in 8 (`WOOD3_EVERY`) of dense vegetation (`WOOD3_VEG` and over) is a wood stand, full at the start and gaining its patch's fine woody debris, about 1 t/ha/yr (`WOOD3_FALL_G`: FWD about 14 % of temperate litter; logs left out, so a floor). It is seen from `SEE_DEADWOOD` (300 m), as dead wood on the ground is. Huts' nearest stand: median 424 m, furthest 2.2 km (seeds 1-4; 1 in 80 gave 1.5 and 4.2 km). Each stand's own ground (dense patches belonging to the nearest stand) is a named gap, dated 13 Jan |
+| `fvweather` | world (lead notes s5fv, f557, h16h) | one weather: the sky is fv-weather's Lyneham (1962-82) hour by hour (`sky`), not the lab's own 3-hour chain (which rained in a third of all hours, about 9 500 mm a year). Rain is the station's measured day (09-09 UTC) shared over its hours by ERA5's hourly precipitation (`data/rain_hours.bin`, packed by `examples/pack_rain.rs` from fv-weather-hourly's `era5_hourly.py`); ERA5 rains lightly too often, so an hour it gives under a gauge's 0.2 mm tip is dropped and its water given to the day's other hours (14 525 hours in 21 years); 339 of the 3 881 rain days ERA5 called dry are shared over their cloudiest hours. The year: 707 mm, rain (0.1 mm or more) in 10.7 % of hours, about 11 hours over 4 mm/h and the wettest 17.7 mm, uncapped. Cloud and wind are ERA5's; the air is the station's day, low to high, with the lab's daily swing, lapse from 145 m and frost hollows; the chain, cold snaps and "1.5 °C colder in rain" are off under it. Seed n starts at Lyneham's year n mod 21 on 20 March, so a seed's weather is part of the spread between seeds: compare arms on the same seeds. Upslope rain keeps the land's mean at the flat year's (huts about 5 % more, hilltops up to 1.5×). Belongs in fv-weather-hourly in the end (a gap, mine, dated 24 Jan) |
 
 ```bash
 cargo run --release --example wild_weather -- SEED [DAYS] [old]   # a year's weather alone, by season
@@ -803,6 +806,23 @@ evening are seldom standing at the hearth, and lighting fails in the world more 
 catches. Without `foresee` it was worse still (seed 1, 30 days: 24 such nights against 15). So it stays off and the rule isn't put back beside
 it; step 2 (wood, and whatever makes a cold person go to the hearth) is built on top and both are
 judged together. Tests: `tests/fire_choice.rs`.
+
+**Things felt here (`feltthings`, lead notes kln3 and pd3b; part 1 of hearths as something cold
+wants; off by default).** Relief was learnt only toward the place a person was at. With
+`feltthings` a mind also learns which things it felt it at: a lit hearth near, a person beside it.
+A remembered thing counts through the place it was felt at, and nothing more (`Config::felt_things`,
+`Mind::here_things`, `MentalExt24`). A walk can be to a thing felt as well as to a place. Old world,
+seeds 1-4, 150 days, cold home nights: 18.8 / 16.6 / 15.9 / 42.1 % against 16.1 / 16.8 / 17.5 /
+34.7 % with `firechoice` alone. No gain there; it is judged again on the new world (`fuelwet`,
+`woodland`, `fvweather`). Tests: `tests/felt_things.rs`.
+
+**Foreseeing every body need (`foresee2`, lead notes pd3b and kln3; off by default).** `foresee`
+foresaw the night's cold only. `foresee2` (it turns `foresee` on) does the same in one loop over
+every body need, in `needs()` order, with no need named (`bridge::foresee2`, `MentalExt25`).
+Loneliness stops counting once asleep. At morning each need moves toward the most it reached that
+night, at `RELIEF_RATE`. At evening each need expected past `FORESEE_FELT` is cued at half its
+level. It is an expectation only, never fed back as a feeling. `fire_choice` reads its expected
+cold when `foresee`'s own is absent. Tests: `tests/foresee2.rs`.
 
 ## The place cap that holds (`Config::place_cap_hard`, for WO26)
 

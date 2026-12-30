@@ -23,6 +23,9 @@ pub const SEE_BODY: Metres = Metres(1_500);
 pub const SEE_FRUIT: Metres = Metres(600);
 pub const SEE_FLAME: Metres = Metres(6_000);
 pub const SEE_HEARTH: Metres = Metres(4_000);
+/// `woodland`: dead wood lying under trees is seen from about this far (sight lines in a wood are
+/// short; a stand stands for its patch's lying wood, not a landmark).
+pub const SEE_DEADWOOD: Metres = Metres(300);
 
 /// **The world → mind conversion** (the units audit, D2): a distance in the world felt as seconds
 /// of walking at a body's own pace (mm/s). The only place metres become felt seconds; a signed
@@ -104,7 +107,8 @@ pub fn build(w: &World, i: usize) -> (Feed, Vec<(Handle, Felt, Look)>, [u16; 4])
         for by in by0..=by1 { for bx in bx0..=bx1 {
             for &k in &w.buckets[(by * w.bw + bx) as usize] {
                 let q = &w.places[k as usize];
-                let (r, top) = match q.what { What::Lake(_) | What::Reach(_) => (range(SEE_WATER), 0), What::Spring | What::Plant(_) => (range(SEE_PLANT), 3), What::Rock | What::Tree | What::Wood => (range(SEE_MARK), 15), _ => (range(SEE_MARK), 5) };
+                // (`woodland`: dead wood lying in a wood is seen from `SEE_DEADWOOD`, not as a landmark.)
+                let (r, top) = match q.what { What::Wood if w.sw.wood3 => (range(SEE_DEADWOOD), 3), What::Lake(_) | What::Reach(_) => (range(SEE_WATER), 0), What::Spring | What::Plant(_) => (range(SEE_PLANT), 3), What::Rock | What::Tree | What::Wood => (range(SEE_MARK), 15), _ => (range(SEE_MARK), 5) };
                 if !sees(q.x, q.y, r, top) { continue; }
                 let d = dist((q.x - b.x) as i64, (q.y - b.y) as i64);
                 view.push((w.handle_of_place(k as usize), felt(q.x, q.y), look_place(q, d)));

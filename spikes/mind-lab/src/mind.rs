@@ -618,6 +618,12 @@ pub struct Config {
     /// answers it (a hut is a kind of rest), so bare ground isn't learnt as giving rest. The
     /// stand-in's food already worked so (`food_contingent`). Hashed under `0x015d` when on.
     pub want_here: [u32; 5],
+    /// Lead note hw3h (`feltthings`, part 1 of the fire's step 2): the need nodes (`u32::MAX` for
+    /// none: off) whose relief-learnt links (`FEELS`, need to thing) make a thing in sight that stays
+    /// put (a landmark) an option, as food in sight already is (`sight_options`): a fire for cold. A
+    /// thing the body already stands at (`Mind::here_things`) is no walk. Hashed under `0x0162`
+    /// when on.
+    pub felt_things: [u32; 7],
 }
 /// `Config::forage`: the numbers of the mind's expected rate, set per species by the layer.
 /// - `span` (ticks): the running mean's span: what it has been getting over that long, the
@@ -693,12 +699,13 @@ impl std::hash::Hash for Config {
         if self.starving_no_fade { 0x014au16.hash(h); }
         if self.place_felt { 0x015au16.hash(h); }
         if self.want_here != [u32::MAX; 5] { 0x015du16.hash(h); self.want_here.hash(h); }
+        if self.felt_things != [u32::MAX; 7] { 0x0162u16.hash(h); self.felt_things.hash(h); }
     }
 }
 /// Round 2 (9.6): the village's bug fix (`expect_at_edge`) is the default, and its model fixes
 /// (`food_contingent`, `felt_without_sources`, `habituate`) are the default provisionally.
 impl Default for Config { fn default() -> Self { Config { sleep_keep: 8, overlay_steps_of_4: false, stochastic_learning: true, own_fade: [0; lt::COUNT], comfort_gate: true, walk_cost: WALK_COST, hold_goal: true, focus: true, flee_from_all: false, prune_places: false, expect_at_edge: true, food_contingent: true, felt_without_sources: true, habituate: true,
-    where_k: 0, relief_objs: [u32::MAX; 5], needs_in_choice: false, courage_spread: true, novelty_keep: true, dormancy: true, protect_social: true, think_v2: think_v2_default(), integrate_window: true, sight_options: false, desperate: false, desperate_rest: false, empty_memory: false, judge_by_sight: false, dark_no_evidence: false, exhausted_sleeps: false, lethal_wakes: false, absence_by_sight: false, search_near: false, search_wanted: false, harm1: false, harm2: false, place_cap: 0, place_cap_hard: false, map_hold: false, walk_once: false, approach_own: false, own_cell: false, sleep_pace: None, rest_here: false, sleep_debt: false, stand_choice: false, forage: None, night_fade: None, empty_fade: None, harm_walk: false, food_by_edible: false, sight_empty: false, seen_water: false, seen_food: false, starving_no_fade: false, place_felt: false, want_here: [u32::MAX; 5] } } }
+    where_k: 0, relief_objs: [u32::MAX; 5], needs_in_choice: false, courage_spread: true, novelty_keep: true, dormancy: true, protect_social: true, think_v2: think_v2_default(), integrate_window: true, sight_options: false, desperate: false, desperate_rest: false, empty_memory: false, judge_by_sight: false, dark_no_evidence: false, exhausted_sleeps: false, lethal_wakes: false, absence_by_sight: false, search_near: false, search_wanted: false, harm1: false, harm2: false, place_cap: 0, place_cap_hard: false, map_hold: false, walk_once: false, approach_own: false, own_cell: false, sleep_pace: None, rest_here: false, sleep_debt: false, stand_choice: false, forage: None, night_fade: None, empty_fade: None, harm_walk: false, food_by_edible: false, sight_empty: false, seen_water: false, seen_food: false, starving_no_fade: false, place_felt: false, want_here: [u32::MAX; 5], felt_things: [u32::MAX; 7] } } }
 impl Config {
     /// Round 1's rules (stage 5's village settings off, choice-time gating, stage 3's courage, the
     /// fixed sleep share, no dormancy, feelings consolidated): an ablation for comparisons.
@@ -1224,6 +1231,14 @@ pub struct Mind<S: Store = Runtime> {
     /// world's own test. A place there counts as the place it is at, as `Config::own_cell` counts
     /// its own cell: a walk there is no walk. Transient: not hashed or saved.
     pub here_cells: Vec<(i32, i32)>,
+    /// (`Config::felt_things`, set by the layer that feeds the mind just before it thinks, and
+    /// cleared after) the things (entity ids) the body already stands at, by the world's own test.
+    /// Transient: not hashed or saved.
+    pub here_things: Vec<u32>,
+    /// (`Config::felt_things`, read by the wild bridge) after a think whose act is a walk to a thing
+    /// in sight: that thing (entity id), so the walk ends at it and not at another thing in its
+    /// cell. Not saved or hashed (set afresh at every think).
+    pub walk_thing: Option<u32>,
     /// Long sims, note 06 (`Config::lethal_wakes`): how many hours this body has before its
     /// nearest lethal limit at rest (thirst, starvation, cold), as its senses tell it (set by the
     /// layer that feeds the mind just before it thinks). Transient: not hashed or saved.
@@ -1511,7 +1526,7 @@ impl<S: Store> Mind<S> {
             trace: false, last: Report::default(), learn: true, pin_arousal: None, pin_mood: None, skip_sleep: false, temperament,
             idle_consolidation: true, consol: Consol::default(), puzzle: None, search_wp: None, search_n: 0, napping: false, nap_last: [0; 3], eat_nogain: 0, nogain_last: 0, forage_rate: 0, forage_fed: false, forage_pick: None, walk_for: None, volatility: vec![0; nk],
             feelings: sp.feelings.clone(), young_from: 0, nights: 0, night_at: None, night_part: 0, held: Held::default(), charges: false, plan: PlanState::default(), food2: vec![], familiar: vec![0; nk], spent: vec![], place_seen: vec![], pruned: (0, 0),
-            every: 1, phase: 0, last_think: None, buffered: vec![], cont: None, dt: 1, day_novelty: 0, social: vec![], rel_to: vec![], cold: vec![], dormancy: (0, 0), named: vec![], stored_nodes: vec![], glance_body: vec![], depth_cut: 0, small: None, full_when_engaged: false, procs: ProcState::default(), charged: 0, found_empty: vec![], seeing: Seeing::default(), here_cells: vec![], life_h: u16::MAX, fast: Fast::default(), ep_memo: EpMemo::default(), at: None, empty_at: vec![], fade_h: [0; 2], season: u8::MAX, fade_now: 0, fade_kind: vec![], empty_w: vec![],
+            every: 1, phase: 0, last_think: None, buffered: vec![], cont: None, dt: 1, day_novelty: 0, social: vec![], rel_to: vec![], cold: vec![], dormancy: (0, 0), named: vec![], stored_nodes: vec![], glance_body: vec![], depth_cut: 0, small: None, full_when_engaged: false, procs: ProcState::default(), charged: 0, found_empty: vec![], seeing: Seeing::default(), here_cells: vec![], here_things: vec![], walk_thing: None, life_h: u16::MAX, fast: Fast::default(), ep_memo: EpMemo::default(), at: None, empty_at: vec![], fade_h: [0; 2], season: u8::MAX, fade_now: 0, fade_kind: vec![], empty_w: vec![],
         };
         m.young_from = m.store.len() as u32;
         m.store.set_near(Some(sp.near_weight));
@@ -1540,7 +1555,7 @@ impl<S: Store> Mind<S> {
             prev_pain: self.prev_pain, trace: self.trace, last: self.last.clone(), learn: self.learn, pin_arousal: self.pin_arousal, pin_mood: self.pin_mood, skip_sleep: self.skip_sleep,
             temperament: self.temperament, idle_consolidation: self.idle_consolidation, consol: self.consol, puzzle: self.puzzle, search_wp: self.search_wp, search_n: self.search_n,
             napping: self.napping, nap_last: self.nap_last, eat_nogain: self.eat_nogain, nogain_last: self.nogain_last, forage_rate: self.forage_rate, forage_fed: self.forage_fed, forage_pick: self.forage_pick, walk_for: self.walk_for, volatility: self.volatility.clone(), feelings: self.feelings.clone(), young_from: self.young_from, nights: self.nights, night_at: self.night_at, night_part: self.night_part, held: self.held.clone(), charges: self.charges, plan: self.plan.clone(), food2: self.food2.clone(), familiar: self.familiar.clone(), spent: self.spent.clone(), place_seen: self.place_seen.clone(), pruned: self.pruned,
-            every: self.every, phase: self.phase, last_think: self.last_think, buffered: self.buffered.clone(), cont: self.cont, dt: self.dt, day_novelty: self.day_novelty, social: self.social.clone(), rel_to: self.rel_to.clone(), cold: self.cold.clone(), dormancy: self.dormancy, named: self.named.clone(), stored_nodes: self.stored_nodes.clone(), glance_body: self.glance_body.clone(), depth_cut: self.depth_cut, small: self.small.clone(), full_when_engaged: self.full_when_engaged, procs: self.procs.clone(), charged: self.charged, found_empty: self.found_empty.clone(), seeing: self.seeing.clone(), here_cells: self.here_cells.clone(), life_h: self.life_h, fast: self.fast, ep_memo: EpMemo::default(), at: self.at, empty_at: self.empty_at.clone(), fade_h: self.fade_h, season: self.season, fade_now: self.fade_now, fade_kind: self.fade_kind.clone(), empty_w: self.empty_w.clone() }
+            every: self.every, phase: self.phase, last_think: self.last_think, buffered: self.buffered.clone(), cont: self.cont, dt: self.dt, day_novelty: self.day_novelty, social: self.social.clone(), rel_to: self.rel_to.clone(), cold: self.cold.clone(), dormancy: self.dormancy, named: self.named.clone(), stored_nodes: self.stored_nodes.clone(), glance_body: self.glance_body.clone(), depth_cut: self.depth_cut, small: self.small.clone(), full_when_engaged: self.full_when_engaged, procs: self.procs.clone(), charged: self.charged, found_empty: self.found_empty.clone(), seeing: self.seeing.clone(), here_cells: self.here_cells.clone(), here_things: self.here_things.clone(), walk_thing: self.walk_thing, life_h: self.life_h, fast: self.fast, ep_memo: EpMemo::default(), at: self.at, empty_at: self.empty_at.clone(), fade_h: self.fade_h, season: self.season, fade_now: self.fade_now, fade_kind: self.fade_kind.clone(), empty_w: self.empty_w.clone() }
     }
 
     /// A hash of everything the mind holds (form-independent).
@@ -2605,6 +2620,7 @@ impl<S: Store> Mind<S> {
         }
         let mut rep = Report::default();
         self.walk_for = None;
+        self.walk_thing = None;
         let b = self.backlog();
         self.consol.forced = if b > BACKLOG_CAP && self.learn { self.compact(b) } else { 0 };
         // (Stage 5: the backlog just read, unless compaction changed it.)
@@ -2965,8 +2981,10 @@ impl<S: Store> Mind<S> {
         let mut fast_out = 0u8;
         let mut forage_out: (Option<u32>, String) = (None, String::new());
         let mut walk_for = None;
-        let (action, mut why, scores) = match resp { Some((a, w, _, _)) => (a, w, vec![]), None => self.choose(st, s, &ws, &percepts, &surprised, &mut offer_won, &mut fast_out, &mut forage_out, &mut walk_for) };
+        let mut walk_thing = None;
+        let (action, mut why, scores) = match resp { Some((a, w, _, _)) => (a, w, vec![]), None => self.choose(st, s, &ws, &percepts, &surprised, &mut offer_won, &mut fast_out, &mut forage_out, &mut walk_for, &mut walk_thing) };
         self.walk_for = walk_for;
+        self.walk_thing = walk_thing;
         // (`Config::forage`: the food it found worth its expectation, for the layer; what it
         // expected, what the food was worth and how they compared, in the log.)
         if self.cfg.forage.is_some() { self.forage_pick = forage_out.0; if !forage_out.1.is_empty() { why = format!("{why}; {}", forage_out.1); } }
@@ -3391,7 +3409,7 @@ impl<S: Store> Mind<S> {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn choose(&self, st: &Activation, s: &Sense, ws: &[u32], percepts: &[Percept], surprised: &[(u32, i32, i32)], offer_won: &mut (Option<u32>, Option<(i32, i32)>), fast_out: &mut u8, forage_out: &mut (Option<u32>, String), walk_for: &mut Option<u32>) -> (Action, String, Vec<(u32, i32, i32)>) {
+    fn choose(&self, st: &Activation, s: &Sense, ws: &[u32], percepts: &[Percept], surprised: &[(u32, i32, i32)], offer_won: &mut (Option<u32>, Option<(i32, i32)>), fast_out: &mut u8, forage_out: &mut (Option<u32>, String), walk_for: &mut Option<u32>, walk_thing: &mut Option<u32>) -> (Action, String, Vec<(u32, i32, i32)>) {
         let f = &self.store;
         let fx = s.body;
         let act = |n: u32| st.act[n as usize];
@@ -3579,6 +3597,24 @@ impl<S: Store> Mind<S> {
             }
             match (b, bp) { (Some(x), Some(y)) => Some(if x.3 > y.3 { x } else { y }), (x, y) => y.or(x) }
         };
+        // (`Config::felt_things`: a thing in sight that stays put, which a need felt now has
+        // learnt, by relief, to ease, is an option, scored as food in sight is; not one the body
+        // already stands at, where staying is what eases.)
+        let mut felt_pick = None;
+        let sight = if self.cfg.felt_things == [u32::MAX; 7] { sight } else {
+            let mut b = sight;
+            for p in percepts {
+                if self.kinds[p.kind as usize].edible || !self.kinds[p.kind as usize].landmark || self.here_things.contains(&p.entity) || !s.seen.iter().any(|e| e.id == p.entity) || !ws.contains(&p.node) { continue; }
+                if !self.cfg.felt_things.iter().any(|&n| n != u32::MAX && act(n) > 0 && f.find(n, p.node, lt::FEELS).is_some_and(|k| f.slow(k) > 0)) { continue; }
+                let a = act(p.node) as i64;
+                let felt = self.felt_in(f, p.node, &self.mods, &|q| act(q), top).max(0) as i64;
+                let farv = if wc <= 0 { 1000 } else { wc * 1000 / (wc + dist(p.x, p.y, fx.x, fx.y) as i64) };
+                let t = (a * felt / 1000 * farv / 1000).min(i32::MAX as i64) as i32;
+                if b.is_none_or(|x: (u32, i32, i32, i32)| (t, std::cmp::Reverse(p.entity)) > (x.3, std::cmp::Reverse(x.0))) { b = Some((p.entity, p.x, p.y, t)); felt_pick = Some(p.entity); }
+            }
+            if b.map(|x| x.0) != felt_pick { felt_pick = None; }
+            b
+        };
         // (`Config::forage`: **looking elsewhere** is an option too, scored as the hunger's own
         // object would be at the expected rate: what food answers the hunger pulls, as it feels.
         // It beats the best food in sight only when that is worth less than expected and scores
@@ -3655,6 +3691,7 @@ impl<S: Store> Mind<S> {
                 if self.forage_worth(s, e).is_some() && (x - fx.x).abs().max((y - fx.y).abs()) <= 1 {
                     return (Action::Eat { entity: e }, format!("eat what I see, {} (score {t} against the best place {best_t})", e), scores);
                 }
+                if felt_pick == Some(e) { *walk_thing = Some(e); }
                 return (Action::WalkTo { x, y }, format!("go to what I see, {} (score {t} against the best place {best_t})", e), scores);
             }
         }
