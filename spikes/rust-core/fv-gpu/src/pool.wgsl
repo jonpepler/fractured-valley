@@ -8,7 +8,8 @@
 //   2. apply_pass: every face again, scaled by the limiters, applied to each
 //      cell, plus the lean of neighbouring flames and the tile's edge tally.
 // A missing neighbour brick is the box's edge, under fv-core's rules (the
-// floor is a mirror; the top, and a side beside open air, is outside air).
+// floor is a mirror; the top, and a side beside open air, is outside air), or
+// a brick a sparse world doesn't hold: nothing crosses.
 
 struct Params {
     slots: u32, in_copy: u32, out_copy: u32, copy_words: u32,
@@ -27,8 +28,9 @@ struct Params {
 // Face velocities: each cell's three + faces (per slot, per axis), then each
 // slot's lower boundary faces (3 × 64).
 @group(0) @binding(3) var<storage, read_write> vel: array<i32>;
-// Per slot, 26 neighbour slots (0xffffffff: none), then the outside cell
-// (20 words: gas, energy, solid_energy, skin) and its side (25).
+// Per slot, 26 neighbour slots (0xffffffff: beyond the box, 0xfffffffe: a
+// brick the world doesn't hold), then the outside cell (20 words: gas,
+// energy, solid_energy, skin) and its side (29).
 @group(0) @binding(4) var<storage, read> table: array<u32>;
 @group(0) @binding(5) var<storage, read_write> limits: array<u32>;
 // Per tile: what crossed the box's edge (energy, then 7 gases).
@@ -79,7 +81,7 @@ fn side(c: u32) -> Side {
         s.flame_fill = tsd(o + 16u); s.fuel_g = tsd(o + 18u); s.reached = tsd(o + 20u); s.water_g = tsd(o + 22u);
         s.cap_cond = tsd(o + 24u); s.cap_skin = tsd(o + 26u);
         let f = table[o + 28u];
-        s.permeable = (f & 1u) != 0u; s.wet = (f & 2u) != 0u;
+        s.permeable = (f & 1u) != 0u; s.wet = (f & 2u) != 0u; s.amb = I(f >> 2u, 0u);
         return s;
     }
     let o = c * SS;
@@ -88,7 +90,7 @@ fn side(c: u32) -> Side {
     s.flame_fill = lsd(o + 16u); s.fuel_g = lsd(o + 18u); s.reached = lsd(o + 20u); s.water_g = lsd(o + 22u);
     s.cap_cond = lsd(o + 24u); s.cap_skin = lsd(o + 26u);
     let f = sides_rw[o + 28u];
-    s.permeable = (f & 1u) != 0u; s.wet = (f & 2u) != 0u;
+    s.permeable = (f & 1u) != 0u; s.wet = (f & 2u) != 0u; s.amb = I(f >> 2u, 0u);
     return s;
 }
 
@@ -109,8 +111,9 @@ fn step(c: u32, axis: u32, up: bool, permeable: bool) -> u32 {
         p[axis] = 7u; d[axis] = -1;
     }
     let n = table[slot * 26u + nslot(d)];
-    if (n != OUT) { return n * 512u + lidx(p); }
-    // The box's edge.
+    if (n < NONE) { return n * 512u + lidx(p); }
+    // A brick the world doesn't hold; else the box's edge.
+    if (n == NONE) { return NONE; }
     if (axis == 2u) { return select(NONE, OUT, up); }
     return select(NONE, OUT, permeable);
 }

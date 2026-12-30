@@ -6,7 +6,9 @@
 //! [`PoolDiffusion::from_world`] lays fv-core's dense box out as such a
 //! pool, with the bricks in a shuffled slot order, so tests can check the
 //! pool against fv-core bit for bit. A missing neighbour brick is the box's
-//! edge.
+//! edge, or (a sparse world, [`PoolDiffusion::sparse`]) a brick the world
+//! doesn't hold. A sparse world's bricks come and go: each keeps its slot
+//! while the world holds it ([`PoolDiffusion::relay`]).
 
 use crate::{constants, ms, pack_side, Timings, SIDE_WORDS};
 use fv_core::substance::GASES;
@@ -65,7 +67,14 @@ pub enum Mode {
     /// Faces worked out once into a global scratch, then the limiters, then apply.
     Scratch,
 }
+/// Neighbour entries that aren't slots: beyond the box, and a brick of the
+/// box a sparse world doesn't hold (pool.wgsl's OUT and NONE).
 const NONE_SLOT: u32 = u32::MAX;
+const NOT_HELD: u32 = u32::MAX - 1;
+/// Words of `air_words` before its per-slot and per-height parts.
+const AIR_HEAD: usize = 10;
+/// The outside cell's words in `table`, and its side's.
+const OUTSIDE_WORDS: usize = 20 + SIDE_WORDS;
 
 /// A permutation of `n` brick slots (deterministic), so that slot order is
 /// shown not to matter.
@@ -97,12 +106,13 @@ pub(crate) enum Item {
     Clear(Buf, usize, usize),
 }
 #[derive(Copy, Clone)]
-pub(crate) enum Buf { State, Tallies, Faces, Limits, Acc, Read, FlowIn }
+pub(crate) enum Buf { State, Tallies, Faces, Limits, Acc, Read, FlowIn, Bounce }
 
 /// Jobs a submit can hold: each job's three parameter blocks sit 256 bytes
 /// apart (the uniform offset alignment) in `jobs`, read at dynamic offsets.
 const MAX_JOBS: usize = 2048;
-const JOB_BYTES: u64 = 768;
+const BLOCK_BYTES: usize = 256;
+const JOB_BYTES: u64 = 3 * BLOCK_BYTES as u64;
 /// Fixed-point rounds recorded per fill in a one-submit tick, by default
 /// (rounds past the fill's standstill cost a gate check and a copy).
 pub const TICK_ROUNDS: u32 = 32;
@@ -114,6 +124,55 @@ const CTL_FLAGS: usize = 1024;
 /// The pool as the GPU holds it, built from the dense world.
 /// Where the coarse correction's scratch starts in the face scratch, words per block.
 const AGG_SCRATCH: usize = 45;
+
+/// What the GPU holds between the levels' phases and ticks, as the CPU last
+/// knew it, so only what differs is sent.
+#[derive(Default)]
+struct Seen {
+    /// The copy the state is in.
+    copy: u32,
+    /// Per slot, whether `state` and `vel` are what it holds.
+    known: Vec<bool>,
+    /// Per slot, a brick's three runs of words (`brick_runs`), one after another.
+    state: Vec<u32>,
+    /// Per slot, its cells' three + faces, then its lower boundary faces.
+    vel: Vec<u32>,
+}
+
+/// Words compared, and sent, at a time.
+const CHUNK: usize = 64;
+
+/// The runs of `new` that differ from `old`, in whole chunks, two with one
+/// equal chunk between them joined.
+fn changed_runs(old: &[u32], new: &[u32], mut f: impl FnMut(std::ops::Range<usize>)) {
+    let n = new.len().div_ceil(CHUNK);
+    let at = |c: usize| c * CHUNK..((c + 1) * CHUNK).min(new.len());
+    let differs = |c: usize| old[at(c)] != new[at(c)];
+    let mut c = 0;
+    while c < n {
+        if !differs(c) { c += 1; continue }
+        let mut last = c;
+        let mut k = c + 1;
+        while k < n && k <= last + 2 { if differs(k) { last = k } k += 1 }
+        f(c * CHUNK..at(last).end);
+        c = last + 1;
+    }
+}
+
+/// Bytes between the CPU and the GPU: `up` written to its buffers (each
+/// job's parameter blocks too), `back` read from them.
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
+pub struct Traffic { pub up: u64, pub back: u64 }
+
+/// Whether binding `b` is a parameter block (uniform, at a dynamic offset).
+fn is_uniform(b: u32) -> bool { b == 0 || b >= 9 }
+
+/// What `PoolDiffusion` holds that is made for a number of slots.
+struct Buffers {
+    state: wgpu::Buffer, sides: wgpu::Buffer, vel: wgpu::Buffer, table: wgpu::Buffer, aux: wgpu::Buffer, limits: wgpu::Buffer,
+    tallies: wgpu::Buffer, faces: wgpu::Buffer, flow_in: wgpu::Buffer, bounce: wgpu::Buffer, read: wgpu::Buffer,
+    bind_group: wgpu::BindGroup, copy_words: usize, agg_base: usize, agg_words: usize,
+}
 
 pub struct PoolDiffusion {
     /// The pressure solve's coarse correction: where its hierarchy sits in
@@ -148,6 +207,9 @@ pub struct PoolDiffusion {
     /// The flow's block velocities and pressure as uploaded (copied into
     /// the face scratch when the flow runs: 5 words a block).
     flow_in: wgpu::Buffer,
+    /// A copy bounce (WebGPU forbids copies within one buffer): the levels'
+    /// skipped bricks are copied through state copies via it.
+    bounce: wgpu::Buffer,
     pub(crate) state: wgpu::Buffer,
     sides: wgpu::Buffer,
     vel: wgpu::Buffer,
@@ -157,15 +219,34 @@ pub struct PoolDiffusion {
     pub(crate) read: wgpu::Buffer,
     /// Brick b of the world is in slot `slot_of[b]`.
     pub slot_of: Vec<usize>,
+    /// The world's bricks as `slot_of` was made for (their keys).
+    keys: Vec<[i32; 3]>,
     /// Held by the bind group; kept here so its size is visible.
     #[allow(dead_code)]
     faces: wgpu::Buffer,
+    /// Slots there is room for; the world's bricks fill the first `live` of
+    /// them (but for holes, which nothing reads).
     pub(crate) slots: usize,
+    live: usize,
+    /// The most slots this device's buffers can hold (its limits on one
+    /// buffer and one binding; lower it to try a smaller device).
+    pub max_slots: usize,
+    bgl: wgpu::BindGroupLayout,
+    /// The air each cell is measured against, as `table` holds it (`air_words`).
+    air: Vec<u32>,
+    /// How many substances `table` was last written with.
+    subs: usize,
+    /// The words of `table` as last written, from its start.
+    table_was: Vec<u32>,
+    /// What the GPU's buffers hold, for the levels' phases (`Seen`).
+    seen: Seen,
     pub(crate) copy_words: usize,
     pub mode: Mode,
     /// Gas masses as u32 (the compact cell).
     pub compact: bool,
     pub last: Timings,
+    /// Bytes written to the GPU's buffers and read back from them so far.
+    pub traffic: Traffic,
     /// The kernels' times, ms (two for Workgroup, three for Scratch).
     pub kernel_ms: Vec<f64>,
     /// The copy holding the world as it stands after the last diffusion
@@ -203,6 +284,18 @@ impl PoolDiffusion {
     pub fn with_mode(w: &World, slot_of: Vec<usize>, mode: Mode, compact: bool) -> Result<PoolDiffusion, String> {
         let slots = w.bricks();
         assert_eq!(slot_of.len(), slots);
+        Self::with_room(w, w.index.keys.clone(), slot_of, slots, mode, compact)
+    }
+
+    /// A pool for a sparse world (a generated one), with the level edge's
+    /// face scratch and the compact cell. It holds none of the world's
+    /// bricks yet: [`PoolDiffusion::relay`] takes them in and follows them.
+    pub fn sparse(w: &World) -> Result<PoolDiffusion, String> { Self::with_room(w, Vec::new(), Vec::new(), Self::room_for(0), Mode::Scratch, true) }
+
+    /// Slots to make for `n` bricks: a quarter more, at least 64.
+    fn room_for(n: usize) -> usize { (n + n / 4).max(64) }
+
+    fn with_room(w: &World, keys: Vec<[i32; 3]>, slot_of: Vec<usize>, slots: usize, mode: Mode, compact: bool) -> Result<PoolDiffusion, String> {
         let instance = crate::instance();
         let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
             power_preference: wgpu::PowerPreference::HighPerformance, force_fallback_adapter: false, compatible_surface: None, ..Default::default()
@@ -216,40 +309,9 @@ impl PoolDiffusion {
             .map_err(|e| format!("no GPU device: {e}"))?;
         let module = device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("pool"), source: wgpu::ShaderSource::Wgsl(pool_shader_source().into()) });
 
-        let cells = slots * BRICK_CELLS;
-        let copy_words = cells * if compact { COMPACT_STATE_WORDS } else { STATE_WORDS };
-        use wgpu::BufferUsages as U;
-        let buf = |label: &str, words: usize, usage: wgpu::BufferUsages| device.create_buffer(&wgpu::BufferDescriptor { label: Some(label), size: (words * 4) as u64, usage, mapped_at_creation: false });
-        let jobs = device.create_buffer(&wgpu::BufferDescriptor { label: Some("jobs"), size: MAX_JOBS as u64 * JOB_BYTES, usage: U::UNIFORM | U::COPY_DST, mapped_at_creation: false });
-        // Two copies of the gas and heat groups, then the solid group.
-        let state = buf("state", 2 * copy_words + cells * SOLID_WORDS, U::STORAGE | U::COPY_DST | U::COPY_SRC);
-        let sides_b = buf("sides", cells * SIDE_WORDS, U::STORAGE | U::COPY_DST);
-        let vel = buf("vel", slots * 3 * (BRICK_CELLS + 64), U::STORAGE | U::COPY_DST);
-        // The table, then the coarse correction's hierarchy (`Aggregates::to_words`).
-        let table_len = Self::table_words(w, slots, &slot_of).0.len();
-        let agg_words = 96 * (cells / 8) + 64;
-        let table = buf("table", table_len + agg_words + cells / 8, U::STORAGE | U::COPY_DST);
-        // Atomic scratch for the flame patches: 6 words a cell.
-        // Then the control words: round flags, the carrying sub-steps, and
-        // the blocks whose open cells changed (at the tick's start and end),
-        // whether any fat is hot, and per slot whether fat may burn there.
-        let aux = buf("acc", cells * 6 + CTL_FLAGS + 4 + slots, U::STORAGE | U::COPY_DST | U::COPY_SRC);
-        let lim = buf("limits", cells * 2, U::STORAGE | U::COPY_SRC);
-        // The face scratch also holds the flow's block arrays (41 words per
-        // block), each block's residual (2) and the coarse correction's
-        // levels (x, b, r: at most 18 words per block over three levels).
-        let flow_words = w.cells.len() / 8 * (AGG_SCRATCH + 18);
-        // The tallies, then one word flagging a gas mass out of the compact range.
-        let tallies = buf("tallies", slots * 8 * 16 + 1, U::STORAGE | U::COPY_SRC | U::COPY_DST);
-        let faces = buf("faces", (if mode == Mode::Scratch { slots * FACES_PER_SLOT * crate::FLUX_WORDS } else { crate::FLUX_WORDS }).max(flow_words), U::STORAGE | U::COPY_DST | U::COPY_SRC);
-        // The read-back: a state copy, the solid group, the tallies, then the
-        // flow's block velocities and pressure (5 words a block).
-        let flow_in = buf("flow in", 5 * (cells / 8), U::COPY_SRC | U::COPY_DST);
-        let read = buf("read", copy_words + cells * SOLID_WORDS + slots * 8 * 16 + 1 + 5 * (cells / 8) + 8, U::MAP_READ | U::COPY_DST);
-        let all = [&jobs, &state, &sides_b, &vel, &table, &lim, &tallies, &faces, &aux, &jobs, &jobs];
         // One layout for every kernel: binding 0 uniform, the rest storage
         // (read-only: sides, velocities, table).
-        let uni = |b: u32| b == 0 || b >= 9;
+        let uni = is_uniform;
         let entries: Vec<wgpu::BindGroupLayoutEntry> = (0..11u32).map(|b| wgpu::BindGroupLayoutEntry {
             binding: b, visibility: wgpu::ShaderStages::COMPUTE, count: None,
             ty: wgpu::BindingType::Buffer {
@@ -264,34 +326,135 @@ impl PoolDiffusion {
             "label_init", "label_round", "release_sum", "dstar_root", "eddy_scale", "flow_vel", "cfl_steps", "fill_settle", "flow_mask", "flow_area", "flow_balance", "flow_expose_init", "flow_expose_round",
             "agg_r0", "agg_restrict", "agg_sor", "agg_resid", "agg_prolong", "agg_apply", "agg_changed", "beside_main"];
         let pipelines = names.map(|e| device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor { label: Some(e), layout: Some(&layout), module: &module, entry_point: Some(e), compilation_options: Default::default(), cache: None }));
-        let bge: Vec<wgpu::BindGroupEntry> = (0..11).map(|b| wgpu::BindGroupEntry { binding: b as u32, resource: if uni(b as u32) {
-            wgpu::BindingResource::Buffer(wgpu::BufferBinding { buffer: all[b], offset: 0, size: std::num::NonZeroU64::new(64) })
-        } else { all[b].as_entire_binding() } }).collect();
-        let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor { label: Some("pool"), layout: &bgl, entries: &bge });
-        let mut p = PoolDiffusion { device, queue, adapter_info: info, pipelines, bind_group, jobs, flow_in, state, sides: sides_b, vel, table, tallies, limits: lim.clone(), faces, read, slot_of, slots, copy_words, mode, compact, last: Timings::default(), kernel_ms: Vec::new(), resident: None, carry_once: true, aux, fp: [0; 16], gpu_sides: true, rp: [0; 16], reach_rounds: 0, lazy: false, newest: None, last_steps: 0, tick_rounds: TICK_ROUNDS, agg_base: table_len, agg_words, agg_key: Vec::new(), agg_known: false, agg_events: [0; 3], daylight: 0, outside: (fv_core::units::Temperature(0), Default::default()) };
+        let jobs = device.create_buffer(&wgpu::BufferDescriptor { label: Some("jobs"), size: MAX_JOBS as u64 * JOB_BYTES, usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false });
+        // The faces take the most of any buffer, per slot; then the state.
+        let slot_bytes = (if mode == Mode::Scratch { FACES_PER_SLOT * crate::FLUX_WORDS } else { 0 }).max((2 * if compact { COMPACT_STATE_WORDS } else { STATE_WORDS } + SOLID_WORDS) * BRICK_CELLS) as u64 * 4;
+        let limits = device.limits();
+        let max_slots = (limits.max_buffer_size.min(limits.max_storage_buffer_binding_size as u64) / slot_bytes) as usize;
+        let b = Self::buffers(&device, &bgl, &jobs, w, slots, mode, compact);
+        let mut p = PoolDiffusion { device, queue, adapter_info: info, pipelines, bind_group: b.bind_group, jobs, flow_in: b.flow_in, bounce: b.bounce, state: b.state, sides: b.sides, vel: b.vel, table: b.table, tallies: b.tallies, limits: b.limits, faces: b.faces, read: b.read, live: slot_of.iter().max().map_or(0, |&m| m + 1), keys, slot_of, slots, max_slots, bgl, air: Vec::new(), subs: 0, table_was: Vec::new(), seen: Seen::default(), copy_words: b.copy_words, mode, compact, last: Timings::default(), traffic: Traffic::default(), kernel_ms: Vec::new(), resident: None, carry_once: true, aux: b.aux, fp: [0; 16], gpu_sides: true, rp: [0; 16], reach_rounds: 0, lazy: false, newest: None, last_steps: 0, tick_rounds: TICK_ROUNDS, agg_base: b.agg_base, agg_words: b.agg_words, agg_key: Vec::new(), agg_known: false, agg_events: [0; 3], daylight: 0, outside: (fv_core::units::Temperature(0), Default::default()) };
         p.write_table(w);
         Ok(p)
     }
 
+    /// The buffers for `slots` slots, and their bind group.
+    fn buffers(device: &wgpu::Device, bgl: &wgpu::BindGroupLayout, jobs: &wgpu::Buffer, w: &World, slots: usize, mode: Mode, compact: bool) -> Buffers {
+        let cells = slots * BRICK_CELLS;
+        let copy_words = cells * if compact { COMPACT_STATE_WORDS } else { STATE_WORDS };
+        use wgpu::BufferUsages as U;
+        let buf = |label: &str, words: usize, usage: wgpu::BufferUsages| device.create_buffer(&wgpu::BufferDescriptor { label: Some(label), size: (words * 4) as u64, usage, mapped_at_creation: false });
+        // Two copies of the gas and heat groups, then the solid group.
+        let state = buf("state", 2 * copy_words + cells * SOLID_WORDS, U::STORAGE | U::COPY_DST | U::COPY_SRC);
+        let sides_b = buf("sides", cells * SIDE_WORDS, U::STORAGE | U::COPY_DST);
+        let vel = buf("vel", slots * 3 * (BRICK_CELLS + 64), U::STORAGE | U::COPY_DST);
+        // The table, then the coarse correction's hierarchy (`Aggregates::to_words`).
+        let agg_base = Self::table_words(w, slots, &[]).0.len();
+        let agg_words = 96 * (cells / 8) + 64;
+        let table = buf("table", agg_base + agg_words + cells / 8, U::STORAGE | U::COPY_DST);
+        // Atomic scratch for the flame patches: 6 words a cell.
+        // Then the control words: round flags, the carrying sub-steps, and
+        // the blocks whose open cells changed (at the tick's start and end),
+        // whether any fat is hot, and per slot whether fat may burn there.
+        let aux = buf("acc", cells * 6 + CTL_FLAGS + 4 + slots, U::STORAGE | U::COPY_DST | U::COPY_SRC);
+        // (COPY_DST: the levels write tightened ghost limiters over it.)
+        let lim = buf("limits", cells * 2, U::STORAGE | U::COPY_SRC | U::COPY_DST);
+        // The face scratch also holds the flow's block arrays (41 words per
+        // block), each block's residual (2) and the coarse correction's
+        // levels (x, b, r: at most 18 words per block over three levels).
+        let flow_words = cells / 8 * (AGG_SCRATCH + 18);
+        // The tallies, then one word flagging a gas mass out of the compact range.
+        let tallies = buf("tallies", slots * 8 * 16 + 1, U::STORAGE | U::COPY_SRC | U::COPY_DST);
+        let faces = buf("faces", (if mode == Mode::Scratch { slots * FACES_PER_SLOT * crate::FLUX_WORDS } else { crate::FLUX_WORDS }).max(flow_words), U::STORAGE | U::COPY_DST | U::COPY_SRC);
+        // The read-back: a state copy, the solid group, the tallies, then the
+        // flow's block velocities and pressure (5 words a block).
+        let flow_in = buf("flow in", 5 * (cells / 8), U::COPY_SRC | U::COPY_DST);
+        // One brick's gas and heat runs.
+        let bounce = buf("bounce", (if compact { GASES } else { 2 * GASES }) * BRICK_CELLS + 6 * BRICK_CELLS, U::COPY_SRC | U::COPY_DST);
+        let read = buf("read", copy_words + cells * SOLID_WORDS + slots * 8 * 16 + 1 + 5 * (cells / 8) + 8, U::MAP_READ | U::COPY_DST);
+        let all = [jobs, &state, &sides_b, &vel, &table, &lim, &tallies, &faces, &aux, jobs, jobs];
+        let bge: Vec<wgpu::BindGroupEntry> = (0..11).map(|b| wgpu::BindGroupEntry { binding: b as u32, resource: if is_uniform(b as u32) {
+            wgpu::BindingResource::Buffer(wgpu::BufferBinding { buffer: all[b], offset: 0, size: std::num::NonZeroU64::new(64) })
+        } else { all[b].as_entire_binding() } }).collect();
+        let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor { label: Some("pool"), layout: bgl, entries: &bge });
+        Buffers { state, sides: sides_b, vel, table, aux, limits: lim, tallies, faces, flow_in, bounce, read, bind_group, copy_words, agg_base, agg_words }
+    }
+
+    /// Follows a sparse world's bricks after the held set changed: a brick
+    /// still held keeps its slot, one let go frees its own, and a new one
+    /// takes the lowest free one. Then the neighbour table is written again
+    /// from the world's index. With more bricks than slots, larger buffers
+    /// are made (and nothing is resident any more); the world may hold no
+    /// more than `max_slots`. Whether the bricks changed. (Substances added
+    /// to the world since the table was written, as rot adds some, go into
+    /// it too.)
+    pub fn relay(&mut self, w: &World) -> bool {
+        if self.keys == w.index.keys {
+            if self.subs != w.subs.len() { self.write_table(w) }
+            return false;
+        }
+        let n = w.bricks();
+        if n > self.slots {
+            assert!(n <= self.max_slots, "{n} bricks: this device holds {}", self.max_slots);
+            self.slots = Self::room_for(n).min(self.max_slots);
+            let b = Self::buffers(&self.device, &self.bgl, &self.jobs, w, self.slots, self.mode, self.compact);
+            (self.state, self.sides, self.vel, self.table, self.aux, self.limits, self.tallies, self.faces) = (b.state, b.sides, b.vel, b.table, b.aux, b.limits, b.tallies, b.faces);
+            (self.flow_in, self.bounce, self.read, self.bind_group) = (b.flow_in, b.bounce, b.read, b.bind_group);
+            (self.copy_words, self.agg_base, self.agg_words) = (b.copy_words, b.agg_base, b.agg_words);
+            self.seen = Seen::default();
+            self.table_was = Vec::new();
+        }
+        self.resident = None;
+        self.newest = None;
+        let was: std::collections::HashMap<[i32; 3], usize> = self.keys.iter().copied().zip(self.slot_of.iter().copied()).collect();
+        let mut taken = vec![false; self.slots];
+        let kept: Vec<Option<usize>> = w.index.keys.iter().map(|k| was.get(k).copied()).collect();
+        for &s in kept.iter().flatten() { taken[s] = true }
+        // (Only a brick that kept its slot is what the GPU holds there.)
+        for (k, &t) in self.seen.known.iter_mut().zip(&taken) { *k &= t }
+        let mut free = (0..self.slots).filter(|&s| !taken[s]);
+        self.slot_of = kept.into_iter().map(|s| s.unwrap_or_else(|| free.next().expect("as many slots as bricks"))).collect();
+        self.live = self.slot_of.iter().max().map_or(0, |&m| m + 1);
+        self.keys.clone_from(&w.index.keys);
+        self.write_table(w);
+        true
+    }
+
     /// The 26-neighbour slot table, the outside cell, then the substances
-    /// and the reaction's tables. (In a sparse world the slot table is
-    /// rebuilt at each regrid, in brick-key order.)
+    /// and the reaction's tables. (A sparse world's is written again
+    /// whenever it holds other bricks: `relay`.)
     fn write_table(&mut self, w: &World) {
         let (words, mut rp) = Self::table_words(w, self.slots, &self.slot_of);
         rp[9] = (2 * self.copy_words) as u32;
-        self.queue.write_buffer(&self.table, 0, bytemuck::cast_slice(&words));
+        // (Written again after the held bricks changed, most of it stands.)
+        let old = std::mem::take(&mut self.table_was);
+        if old.len() == words.len() { changed_runs(&old, &words, |q| self.write_words(q.start, &words[q])) } else { self.write_words(0, &words) }
+        self.table_was = words;
         self.rp = rp;
+        self.subs = w.subs.len();
         self.daylight = w.daylight_w_m2;
         self.outside = (w.ambient, w.outside_air);
+        self.air = Self::air_words(w, self.slots, &self.slot_of);
+    }
+
+    /// Writes words of `table` from word `at` on, and notes them in `table_was`.
+    fn write_words(&mut self, at: usize, words: &[u32]) {
+        self.queue.write_buffer(&self.table, (at * 4) as u64, bytemuck::cast_slice(words));
+        self.traffic.up += words.len() as u64 * 4;
+        if let Some(was) = self.table_was.get_mut(at..at + words.len()) { was.copy_from_slice(words) }
     }
 
     /// What `table` holds that the world can change between ticks: the
     /// daylight's conductances and the air outside.
     pub(crate) fn sync_outside(&mut self, w: &World) {
         self.sync_daylight(w);
+        let air = Self::air_words(w, self.slots, &self.slot_of);
+        if air != self.air {
+            self.write_words(self.slots * 26 + OUTSIDE_WORDS, &air);
+            self.air = air;
+        }
         let now = (w.ambient, w.outside_air);
         if now == self.outside { return }
-        self.queue.write_buffer(&self.table, (self.slots * 26 * 4) as u64, bytemuck::cast_slice(&Self::outside_words(w)));
+        self.write_words(self.slots * 26, &Self::outside_words(w));
         self.outside = now;
     }
 
@@ -301,6 +464,39 @@ impl PoolDiffusion {
         crate::pack_cell(&mut words, &w.outside_air);
         pack_side(&mut words, &side(&w.outside_air, &w.subs, w.ambient));
         words
+    }
+
+    /// The air each cell is measured against (`World::reference_cell`), as
+    /// react.wgsl's `air_ref` reads it, right after the outside words: for a
+    /// generated world 1, a cell's volume of the background's air (µg), the
+    /// ground's temperature (mK), the same of dry and of moist ground's air,
+    /// where the next two are in `table`, then the height of each slot's
+    /// lowest cells and the background's temperature at each height (mK).
+    /// Else zeros.
+    fn air_words(w: &World, slots: usize, slot_of: &[usize]) -> Vec<u32> {
+        let mut v = vec![0u32; AIR_HEAD];
+        let Some(g) = &w.gen else { return v };
+        let mk = |t: fv_core::units::Temperature| u32::try_from(t.0).ok().filter(|&t| t < 1 << 30).expect("the background's air below 10⁶ K");
+        let mut put = |at: usize, m: i64| { v[at] = m as u32; v[at + 1] = (m as u64 >> 32) as u32 };
+        // `reference_cell` itself, of a dry, a moist and an airy cell.
+        let solid = (1..w.subs.len()).find(|&k| !w.subs[k].permeable && w.subs[k].full_mass.0 > 0).expect("an opaque substance") as u8;
+        let dry = fv_core::cell::Cell::solid_of(solid, 1_000, 0, w.ambient, &w.subs);
+        debug_assert!(!dry.permeable(&w.subs));
+        let mut moist = dry;
+        moist.water.0 = 1;
+        put(1, w.reference(0).1);
+        put(4, w.reference_cell(&dry, 0).1);
+        put(6, w.reference_cell(&moist, 0).1);
+        v[0] = 1;
+        v[3] = mk(g.gen.params().climate.ground);
+        let at = slots * 26 + OUTSIDE_WORDS + AIR_HEAD;
+        v[8] = at as u32;
+        v[9] = (at + slots) as u32;
+        let mut base = vec![0u32; slots];
+        for (b, &s) in slot_of.iter().enumerate() { base[s] = w.brick_origin(b).2 as u32 }
+        v.extend(base);
+        v.extend((0..w.nz).map(|z| mk(w.reference(z).0)));
+        v
     }
 
     /// Each substance's stomatal conductance in `table` (its word 15) for
@@ -313,8 +509,8 @@ impl PoolDiffusion {
         // last row are the next table's.
         let rows = (self.rp[1] - self.rp[0]) as usize / SUB_WORDS;
         for (i, s) in w.subs.iter().take(rows).enumerate() {
-            let at = (self.rp[0] as usize + i * SUB_WORDS + 16) * 4;
-            self.queue.write_buffer(&self.table, at as u64, bytemuck::cast_slice(&[Self::stomatal_word(s, w.daylight_w_m2)]));
+            let at = self.rp[0] as usize + i * SUB_WORDS + 16;
+            self.write_words(at, &[Self::stomatal_word(s, w.daylight_w_m2)]);
         }
         self.daylight = w.daylight_w_m2;
     }
@@ -325,19 +521,21 @@ impl PoolDiffusion {
 
     fn table_words(w: &World, slots: usize, slot_of: &[usize]) -> (Vec<u32>, [u32; 16]) {
         let mut t = vec![NONE_SLOT; slots * 26];
-        let steps = neighbour_steps();
-        for b in 0..slots {
-            let (bx, by, bz) = (b % w.bx, b / w.bx % w.by, b / (w.bx * w.by));
-            for (k, d) in steps.iter().enumerate() {
-                let (x, y, z) = (bx as i64 + d[0], by as i64 + d[1], bz as i64 + d[2]);
-                if x >= 0 && y >= 0 && z >= 0 && (x as usize) < w.bx && (y as usize) < w.by && (z as usize) < w.bz {
-                    let nb = (z as usize * w.by + y as usize) * w.bx + x as usize;
-                    t[slot_of[b] * 26 + k] = slot_of[nb] as u32;
-                }
+        // (`neighbour_steps`' order is the world's own table's.)
+        let n = [w.bx as i32, w.by as i32, w.bz as i32];
+        for (b, &s) in slot_of.iter().enumerate() {
+            for (k, d) in fv_core::world::NEIGHBOUR_STEPS.iter().enumerate() {
+                let q: [i32; 3] = core::array::from_fn(|a| w.index.keys[b][a] + d[a]);
+                t[s * 26 + k] = match w.index.neighbours[b][k] {
+                    fv_core::world::NO_SLOT => if (0..3).all(|a| q[a] >= 0 && q[a] < n[a]) { NOT_HELD } else { NONE_SLOT },
+                    nb => slot_of[nb as usize] as u32,
+                };
             }
         }
         let mut words = t;
         words.extend(Self::outside_words(w));
+        debug_assert_eq!(words.len(), slots * 26 + OUTSIDE_WORDS);
+        words.extend(Self::air_words(w, slots, slot_of));
         let p64 = |v: &mut Vec<u32>, x: i64| { v.push(x as u32); v.push((x as u64 >> 32) as u32) };
         let mut rp = [0u32; 16];
         rp[0] = words.len() as u32;
@@ -372,7 +570,7 @@ impl PoolDiffusion {
         // The brick → slot map (the flow's blocks and the brick hashes), and
         // the flame patches' mixing and D* tables.
         rp[12] = words.len() as u32;
-        words.extend(slot_of.iter().map(|&s| s as u32));
+        words.extend((0..slots).map(|b| slot_of.get(b).map_or(NONE_SLOT, |&s| s as u32)));
         rp[13] = words.len() as u32;
         for f in &t.mixing_by_cm { p64(&mut words, f.0 as i64) }
         rp[14] = words.len() as u32;
@@ -390,7 +588,7 @@ impl PoolDiffusion {
         let mut state = vec![0u32; self.copy_words];
         let (gw, heat_base) = (self.gas_words(), self.heat_base());
         let put = |v: &mut [u32], o: usize, x: i64| { v[o] = x as u32; v[o + 1] = (x as u64 >> 32) as u32 };
-        for b in 0..self.slots {
+        for b in 0..self.slot_of.len() {
             let s = self.slot_of[b];
             for l in 0..BRICK_CELLS {
                 let c = &w.cells[b * BRICK_CELLS + l];
@@ -407,7 +605,7 @@ impl PoolDiffusion {
     /// The solid group (single copy): per slot, 14 fields × 512 cells.
     fn pack_solid(&self, w: &World) -> Vec<u32> {
         let mut v = vec![0u32; self.slots * BRICK_CELLS * SOLID_WORDS];
-        for b in 0..self.slots {
+        for b in 0..self.slot_of.len() {
             let s = self.slot_of[b];
             for l in 0..BRICK_CELLS {
                 let c = &w.cells[b * BRICK_CELLS + l];
@@ -427,7 +625,7 @@ impl PoolDiffusion {
         let ss = sides(w);
         let mut sv = vec![0u32; self.slots * BRICK_CELLS * SIDE_WORDS];
         let mut one = Vec::with_capacity(SIDE_WORDS);
-        for b in 0..self.slots {
+        for b in 0..self.slot_of.len() {
             for l in 0..BRICK_CELLS {
                 one.clear();
                 pack_side(&mut one, &ss[b * BRICK_CELLS + l]);
@@ -446,7 +644,7 @@ impl PoolDiffusion {
         let mut vv = vec![0i32; self.slots * 3 * (BRICK_CELLS + 64)];
         let vlow = self.slots * 3 * BRICK_CELLS;
         let c32 = |v: i64| i32::try_from(v).expect("face velocity fits in i32");
-        for b in 0..self.slots {
+        for b in 0..self.slot_of.len() {
             let s = self.slot_of[b];
             let (ox, oy, oz) = w.brick_origin(b);
             for l in 0..BRICK_CELLS {
@@ -466,7 +664,7 @@ impl PoolDiffusion {
     }
 
     fn params(&self, w: &World, in_copy: u32, steps: i64, accumulate: bool) -> [u32; 16] {
-        let tiles = (self.slots * 8) as u32;
+        let tiles = (self.live * 8) as u32;
         let ot = w.outside_air.gas_temperature().0;
         [self.slots as u32, in_copy, 1 - in_copy, self.copy_words as u32, self.heat_base() as u32, (self.slots * 3 * BRICK_CELLS) as u32, (self.slots * 26) as u32,
             w.ambient.0 as u32, (w.ambient.0 as u64 >> 32) as u32, tiles.min(65_535), self.compact as u32, (self.slots * 8 * 16) as u32,
@@ -474,7 +672,7 @@ impl PoolDiffusion {
     }
 
     fn pool_groups(&self) -> (u32, u32) {
-        let tiles = (self.slots * 8) as u32;
+        let tiles = (self.live * 8) as u32;
         let tiles_x = tiles.min(65_535);
         (tiles_x, tiles.div_ceil(tiles_x))
     }
@@ -483,7 +681,7 @@ impl PoolDiffusion {
     fn job(&self, k: usize, p: [u32; 16]) -> Job { Job { k, p, rp: self.rp, fp: self.fp, groups: self.pool_groups() } }
 
     fn buf(&self, b: Buf) -> &wgpu::Buffer {
-        match b { Buf::State => &self.state, Buf::Tallies => &self.tallies, Buf::Faces => &self.faces, Buf::Limits => &self.limits, Buf::Acc => &self.aux, Buf::Read => &self.read, Buf::FlowIn => &self.flow_in }
+        match b { Buf::State => &self.state, Buf::Tallies => &self.tallies, Buf::Faces => &self.faces, Buf::Limits => &self.limits, Buf::Acc => &self.aux, Buf::Read => &self.read, Buf::FlowIn => &self.flow_in, Buf::Bounce => &self.bounce }
     }
 
     /// Records the items into one command buffer and submits it (not waited for).
@@ -498,16 +696,20 @@ impl PoolDiffusion {
     pub(crate) fn encode(&mut self, enc: &mut wgpu::CommandEncoder, items: &[Item]) {
         let n = items.iter().filter(|i| matches!(i, Item::Run(_))).count();
         assert!(n <= MAX_JOBS, "{n} jobs in one submit (at most {MAX_JOBS})");
-        let mut blocks = vec![0u32; n * JOB_BYTES as usize / 4];
-        let mut at = 0;
+        // (A block several jobs share is written once.)
+        let mut blocks: Vec<u32> = Vec::new();
+        let mut places: std::collections::HashMap<[u32; 16], u32> = Default::default();
+        let mut offsets: Vec<[u32; 3]> = Vec::with_capacity(n);
         for it in items { if let Item::Run(j) = it {
-            let o = at * JOB_BYTES as usize / 4;
-            blocks[o..o + 16].copy_from_slice(&j.p);
-            blocks[o + 64..o + 80].copy_from_slice(&j.rp);
-            blocks[o + 128..o + 144].copy_from_slice(&j.fp);
-            at += 1;
+            offsets.push([j.p, j.rp, j.fp].map(|b| *places.entry(b).or_insert_with(|| {
+                blocks.resize(blocks.len().next_multiple_of(BLOCK_BYTES / 4), 0);
+                let at = blocks.len() * 4;
+                blocks.extend(b);
+                at as u32
+            })));
         }}
         if n > 0 { self.queue.write_buffer(&self.jobs, 0, bytemuck::cast_slice(&blocks)); }
+        self.traffic.up += blocks.len() as u64 * 4;
         let mut k = 0usize;
         let mut i = 0;
         while i < items.len() {
@@ -516,9 +718,8 @@ impl PoolDiffusion {
                     let mut pass = enc.begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some("pool"), timestamp_writes: None });
                     pass.set_bind_group(0, &self.bind_group, &[0, 256, 512]);
                     while let Some(Item::Run(j)) = items.get(i) {
-                        let o = (k as u64 * JOB_BYTES) as u32;
                         pass.set_pipeline(&self.pipelines[j.k]);
-                        pass.set_bind_group(0, &self.bind_group, &[o, o + 256, o + 512]);
+                        pass.set_bind_group(0, &self.bind_group, &offsets[k]);
                         pass.dispatch_workgroups(j.groups.0, j.groups.1, 1);
                         k += 1;
                         i += 1;
@@ -548,7 +749,8 @@ impl PoolDiffusion {
     }
 
     /// Maps the first `words` of the read-back buffer and copies them out.
-    pub(crate) fn read_words(&self, words: usize) -> Vec<u32> {
+    pub(crate) fn read_words(&mut self, words: usize) -> Vec<u32> {
+        self.traffic.back += words as u64 * 4;
         let slice = self.read.slice(..(words * 4) as u64);
         slice.map_async(wgpu::MapMode::Read, |r| r.expect("map readback"));
         self.device.poll(wgpu::PollType::wait_indefinitely()).expect("GPU poll");
@@ -586,7 +788,7 @@ impl PoolDiffusion {
         t.readback += ms(t0);
         assert_eq!(data[self.slots * 8 * 16], 0, "a gas mass left the compact cell's u32 range");
         let get = |o: usize| (data[o] as u64 | (data[o + 1] as u64) << 32) as i64;
-        for b in 0..self.slots {
+        for b in 0..self.slot_of.len() {
             let s = self.slot_of[b];
             let mut tally = fv_core::world::Tally::default();
             for tile in 0..8 {
@@ -607,6 +809,7 @@ impl PoolDiffusion {
         let mut enc = self.device.create_command_encoder(&Default::default());
         enc.copy_buffer_to_buffer(&self.state, (copy as usize * self.copy_words * 4) as u64, &self.read, 0, (self.copy_words * 4) as u64);
         if solid { enc.copy_buffer_to_buffer(&self.state, (2 * self.copy_words * 4) as u64, &self.read, (self.copy_words * 4) as u64, (solid_words * 4) as u64); }
+        self.traffic.back += (self.copy_words + if solid { solid_words } else { 0 } + self.slots * 8 * 16 + 1) as u64 * 4;
         enc.copy_buffer_to_buffer(&self.tallies, 0, &self.read, (tb * 4) as u64, ((self.slots * 8 * 16 + 1) * 4) as u64);
         self.queue.submit([enc.finish()]);
         let slice = self.read.slice(..);
@@ -627,7 +830,7 @@ impl PoolDiffusion {
         let get = |o: usize| (data[o] as u64 | (data[o + 1] as u64) << 32) as i64;
         assert_eq!(data[tb + self.slots * 8 * 16], 0, "a gas mass left the compact cell's u32 range");
         let mut next = core::mem::take(&mut w.next);
-        for b in 0..self.slots {
+        for b in 0..self.slot_of.len() {
             let s = self.slot_of[b];
             for l in 0..BRICK_CELLS {
                 let mut c = w.cells[b * BRICK_CELLS + l];
@@ -666,6 +869,7 @@ impl PoolDiffusion {
     /// Uploads the state (into copy 0) and the sides.
     pub(crate) fn upload(&mut self, w: &World, t: &mut Timings) {
         self.sync_outside(w);
+        self.seen = Seen::default();
         let t0 = Instant::now();
         let state = self.pack_state(w);
         let solid = self.pack_solid(w);
@@ -675,6 +879,7 @@ impl PoolDiffusion {
         self.queue.write_buffer(&self.state, 0, bytemuck::cast_slice(&state));
         self.queue.write_buffer(&self.state, (2 * self.copy_words * 4) as u64, bytemuck::cast_slice(&solid));
         if !sv.is_empty() { self.queue.write_buffer(&self.sides, 0, bytemuck::cast_slice(&sv)) }
+        self.traffic.up += (state.len() + solid.len() + sv.len()) as u64 * 4;
         self.wait();
         t.upload += ms(t0);
     }
@@ -685,6 +890,7 @@ impl PoolDiffusion {
         t.prepare += ms(t0);
         let t0 = Instant::now();
         self.queue.write_buffer(&self.vel, 0, bytemuck::cast_slice(&vv));
+        self.traffic.up += vv.len() as u64 * 4 + 4;
         self.queue.write_buffer(&self.tallies, (self.slots * 8 * 16 * 4) as u64, bytemuck::cast_slice(&[0u32]));
         self.wait();
         t.upload += ms(t0);
@@ -1224,6 +1430,309 @@ impl PoolDiffusion {
     }
 }
 
+/// The two-level world's diffusion and carrying ([`fv_core::levels`],
+/// driven by [`crate::levels::GpuLevels`]): the same kernels as the all-fine
+/// phases, with the level edge written over their buffers between them and
+/// read back from them. No kernel changes: coarse bricks are "skipped" as
+/// `World::run_phase` skips them, by copying their state through unchanged
+/// after each apply. Their edge tallies aren't read back.
+impl PoolDiffusion {
+    /// Pool cell of world cell `i`.
+    fn pool_cell(&self, i: usize) -> usize { self.slot_of[i / BRICK_CELLS] * BRICK_CELLS + i % BRICK_CELLS }
+
+    /// The diffusion face scratch slot of the + face of pool cell `c` along
+    /// `axis` (pool.wgsl's `plus_slot`).
+    fn plus_slot(&self, c: usize, axis: usize) -> usize { c / BRICK_CELLS * FACES_PER_SLOT + axis * BRICK_CELLS + c % BRICK_CELLS }
+
+    /// After a phase from copy `from` to copy `to`: each skipped brick's gas
+    /// and heat groups copied through unchanged (`World::run_phase` leaves
+    /// skipped bricks alone, their `next` holding their cells).
+    fn skip_state_items(&self, skip: &[bool], from: u32, to: u32, items: &mut Vec<Item>) {
+        for (b, &s) in skip.iter().enumerate() {
+            if !s { continue }
+            let runs = self.brick_runs(self.slot_of[b]);
+            for &(o, n) in &runs[..2] {
+                // Via the bounce: WebGPU forbids copies within one buffer.
+                items.push(Item::Copy(Buf::State, from as usize * self.copy_words + o, Buf::Bounce, 0, n));
+                items.push(Item::Copy(Buf::Bounce, 0, Buf::State, to as usize * self.copy_words + o, n));
+            }
+        }
+    }
+
+    /// One diffusion phase with the level edge: leaves `w` exactly as
+    /// [`fv_core::levels::Levels::diffuse`]'s bulk (`World::run_phase` over
+    /// `transport::diffuse_brick`) would, given the edge's changes `prep`
+    /// (from [`fv_core::levels::Levels::diffuse_prep`]) and the coarse
+    /// bricks `skip`. The caller books the edge faces afterwards
+    /// (`Levels::diffuse_book`), from the same prepared phase the changes
+    /// came from, so the registers see exactly the fluxes applied here.
+    pub fn diffuse_levels(&mut self, w: &mut World, vel: &dyn FaceVelocity, prep: &fv_core::levels::EdgePrep, skip: &[bool]) {
+        assert_eq!(self.mode, Mode::Scratch, "the levels run on the face-scratch pool");
+        assert!(self.gpu_sides, "the levels work out the sides here");
+        let mut t = Timings::default();
+        self.kernel_ms.clear();
+        self.send_changed(w, vel, &mut t);
+        let from = self.seen.copy;
+        let p = self.params(w, from, 1, false);
+        // The flames' reach: nowhere, without a cell that lights its gas.
+        if w.cells.iter().any(|c| fv_core::chem::flame_seed(c, &w.subs)) { self.reach(w, from, &mut t) } else {
+            self.submit(&[Item::Clear(Buf::Limits, 0, self.live * BRICK_CELLS * 2)]);
+            self.rp[11] = 0;
+        }
+        // Each cell's side and every face.
+        self.run(&[(17, p), (2, p)]);
+        // The edge faces a wall keeps gas from crossing: their gas and
+        // carried heat zeroed (conduction stays), before the limiters read
+        // them. 16 words: carried (2) then the seven gases (14).
+        let t0 = Instant::now();
+        let zero16 = [0u32; 16];
+        for &(lower, axis) in &prep.zeroed {
+            let s = self.plus_slot(self.pool_cell(lower), axis as usize);
+            self.queue.write_buffer(&self.faces, ((s * crate::FLUX_WORDS + 2) * 4) as u64, bytemuck::cast_slice(&zero16));
+            self.traffic.up += 64;
+        }
+        t.upload += ms(t0);
+        // The limiters, then the tightened ghosts' values in place of theirs
+        // (the CPU worked them out from the same faces and budget).
+        self.run(&[(3, p)]);
+        let t0 = Instant::now();
+        for &(ghost, ppm) in &prep.tightened {
+            let c = self.pool_cell(ghost);
+            let v = [ppm as u32, (ppm as u64 >> 32) as u32];
+            self.queue.write_buffer(&self.limits, (2 * c * 4) as u64, bytemuck::cast_slice(&v));
+            self.traffic.up += 8;
+        }
+        t.upload += ms(t0);
+        // Apply, then the skipped bricks' state through unchanged. (Their
+        // tallies are left: `read_stepped` reads the stepped bricks' alone.)
+        let mut items = vec![Item::Run(self.job(4, p))];
+        self.skip_state_items(skip, from, 1 - from, &mut items);
+        self.run_items(&items);
+        t.compute = self.kernel_ms.iter().sum();
+        self.seen.copy = 1 - from;
+        self.read_stepped(w, skip, true, &mut t);
+        self.last = t;
+    }
+
+    /// Carrying with the level edge, in `steps` sub-steps: leaves `w` and
+    /// `lv` exactly as [`fv_core::levels::Levels::advect_cv`] would. Each
+    /// sub-step runs in lockstep with the CPU's books: the edge ghosts'
+    /// outflow totals are raised to their budgets before the faces are
+    /// worked out, and the edge faces' carried fluxes come back for the
+    /// registers, which the next sub-step's budgets depend on.
+    pub fn advect_levels(&mut self, lv: &mut fv_core::levels::Levels, w: &mut World, vel: &dyn FaceVelocity, steps: i64, skip: &[bool]) {
+        assert_eq!(self.mode, Mode::Scratch, "carrying runs on the face-scratch pool");
+        assert!(self.carry_once, "the levels carry each face once");
+        const CF: usize = 16;
+        let mut t = Timings::default();
+        self.kernel_ms.clear();
+        self.send_changed(w, vel, &mut t);
+        // (On the CPU, the cells' outflow and air beside the edge alone.)
+        let was = crate::levels::beside_edges(lv, w);
+        let src = vel;
+        let vel = fv_core::transport::CellVelocity::new(w, src);
+        let mut total = fv_core::transport::advect_totals_cv(w, &vel, steps);
+        // Carrying changes no cell's room or permeability, and no coarse
+        // brick's cells at all, so one look serves every sub-step (the
+        // CPU's per-sub-step `advect_air` sees the same values).
+        let air = fv_core::transport::advect_air(w);
+        was.put_back(w);
+        let (wr, cv): (&World, _) = (w, vel);
+        #[cfg_attr(not(debug_assertions), allow(unused_variables))]
+        let outside_t = wr.outside_air.gas_temperature();
+        let edges = lv.edge_faces().to_vec();
+        let at: std::collections::BTreeMap<(u32, u8, i8), usize> = edges.iter().enumerate().map(|(j, e)| ((e.fine, e.axis, e.dir), j)).collect();
+        // Ghost totals the CPU has raised so far: theirs persist across
+        // sub-steps, while carry_prepare2 works the totals out afresh.
+        let mut raised_all: std::collections::BTreeSet<usize> = Default::default();
+        let mut cur = self.seen.copy;
+        for i in 0..steps {
+            let p = self.params(wr, cur, steps, i > 0);
+            for (g, _) in lv.carry_scale(wr, &cv, steps, &air, &mut total) { raised_all.insert(g); }
+            // The sub-step's totals and gas temperatures, then the raised
+            // ghosts' totals in place of theirs.
+            self.run(&[(7, p)]);
+            let t0 = Instant::now();
+            for &g in &raised_all {
+                let c = self.pool_cell(g);
+                let o = self.slots * FACES_PER_SLOT * CF + 2 * c;
+                let v = [total[g] as u32, (total[g] >> 32) as u32];
+                self.queue.write_buffer(&self.faces, (o * 4) as u64, bytemuck::cast_slice(&v));
+                self.traffic.up += 8;
+            }
+            t.upload += ms(t0);
+            // Every face's carried flux; the edge faces' to the read-back.
+            let mut items = vec![Item::Run(self.job(8, p))];
+            for (j, e) in edges.iter().enumerate() {
+                let lower = if e.dir > 0 { e.fine } else { e.ghost } as usize;
+                let s = self.pool_cell(lower) / BRICK_CELLS * FACES_PER_SLOT + e.axis as usize * BRICK_CELLS + self.pool_cell(lower) % BRICK_CELLS;
+                items.push(Item::Copy(Buf::Faces, s * CF, Buf::Read, j * CF, CF));
+            }
+            self.run_items(&items);
+            let data = if edges.is_empty() { Vec::new() } else { let t0 = Instant::now(); let d = self.read_words(edges.len() * CF); t.readback += ms(t0); d };
+            // The registers' bookings, from the fluxes as this sub-step
+            // moves them (booked after it, as the CPU does).
+            let booked = lv.carry_edges(wr, &cv, steps, &air, &total, |e| {
+                // The same gates as `transport::advect_face` between two
+                // inside cells (the GPU wrote a zero flux where they fail,
+                // which would book nothing, but `None` also keeps the
+                // generated world's background exchange out, as the CPU's
+                // sub-step does).
+                let u = fv_core::transport::signed_face_velocity(wr, &cv, e.x as usize, e.y as usize, e.z as usize, e.axis as usize, e.dir as i64);
+                let gate = u != 0 && air[e.ghost as usize].permeable;
+                // Debug builds: a gate added to `advect_face` must be
+                // mirrored here, or the registers would book fluxes the
+                // CPU's sub-step would not. Only whether the face crosses
+                // can be compared: it depends on the velocities and the
+                // air alone, which hold for every sub-step, while the
+                // cells' values on the CPU are stale during the GPU's
+                // sub-steps.
+                debug_assert_eq!(
+                    fv_core::transport::advect_face(wr, &cv, &total, &air, steps, outside_t, e.fine as usize, e.x as usize, e.y as usize, e.z as usize, e.axis as usize, e.dir as i64).is_some(),
+                    gate, "the GPU edge gate must mirror transport::advect_face's");
+                if !gate { return None }
+                let o = at[&(e.fine, e.axis, e.dir)] * CF;
+                let get = |o: usize| (data[o] as u64 | (data[o + 1] as u64) << 32) as i64;
+                let mut f = fv_core::transport::Flux::default();
+                for k in 0..GASES { f.gas[k] = fv_core::units::Mass(get(o + 2 * k)) }
+                f.carried = fv_core::units::Energy(get(o + 2 * GASES));
+                Some(f)
+            });
+            // Apply, then the skipped bricks' state through unchanged.
+            let mut items = vec![Item::Run(self.job(9, p))];
+            self.skip_state_items(skip, cur, 1 - cur, &mut items);
+            self.run_items(&items);
+            for (c, d) in booked { lv.book_edge(c, &d) }
+            cur = 1 - cur;
+        }
+        t.compute = self.kernel_ms.iter().sum();
+        self.seen.copy = cur;
+        self.read_stepped(w, skip, false, &mut t);
+        self.last = t;
+    }
+
+    /// Words of a brick's three runs.
+    fn brick_words(&self) -> usize { (self.gas_words() * GASES + 6 + SOLID_WORDS) * BRICK_CELLS }
+
+    /// Brings the GPU's state and face velocities up to the world's and
+    /// `vel`'s: what differs from what it holds since the last of the
+    /// levels' phases here (what the CPU's own phases, commands and regrids
+    /// changed), and bricks new to their slots whole.
+    fn send_changed(&mut self, w: &World, vel: &dyn FaceVelocity, t: &mut Timings) {
+        self.sync_outside(w);
+        self.resident = None;
+        self.newest = None;
+        let (bw, vw) = (self.brick_words(), 3 * (BRICK_CELLS + B * B));
+        let mut seen = std::mem::take(&mut self.seen);
+        if seen.known.len() != self.slots {
+            seen = Seen { copy: 0, known: vec![false; self.slots], state: vec![0; self.slots * bw], vel: vec![0; self.slots * vw] };
+        }
+        let mut up = 0u64;
+        let vlow = self.slots * 3 * BRICK_CELLS;
+        let t0 = Instant::now();
+        let vv = self.pack_vel(w, vel);
+        for (b, &s) in self.slot_of.iter().enumerate() {
+            let known = seen.known[s];
+            let runs = self.brick_runs(s);
+            let new = self.pack_brick(&w.cells[b * BRICK_CELLS..(b + 1) * BRICK_CELLS]);
+            let mut at = s * bw;
+            for (r, ((o, n), new)) in runs.into_iter().zip(&new).enumerate() {
+                let old = &mut seen.state[at..at + n];
+                let base = if r < 2 { seen.copy as usize * self.copy_words + o } else { o };
+                let mut send = |q: std::ops::Range<usize>| {
+                    self.queue.write_buffer(&self.state, ((base + q.start) * 4) as u64, bytemuck::cast_slice(&new[q.clone()]));
+                    up += q.len() as u64 * 4;
+                };
+                if known { changed_runs(old, new, &mut send) } else { send(0..n) }
+                old.copy_from_slice(new);
+                at += n;
+            }
+            // The velocities: the cells' + faces, then the lower boundary's.
+            let (cells, low) = (3 * BRICK_CELLS, 3 * B * B);
+            let mut at = s * vw;
+            for (o, n) in [(s * cells, cells), (vlow + s * low, low)] {
+                let new: &[u32] = bytemuck::cast_slice(&vv[o..o + n]);
+                let old = &mut seen.vel[at..at + n];
+                let mut send = |q: std::ops::Range<usize>| {
+                    self.queue.write_buffer(&self.vel, ((o + q.start) * 4) as u64, bytemuck::cast_slice(&new[q.clone()]));
+                    up += q.len() as u64 * 4;
+                };
+                if known { changed_runs(old, new, &mut send) } else { send(0..n) }
+                old.copy_from_slice(new);
+                at += n;
+            }
+            seen.known[s] = true;
+        }
+        self.queue.write_buffer(&self.tallies, (self.slots * 8 * 16 * 4) as u64, bytemuck::cast_slice(&[0u32]));
+        self.traffic.up += up + 4;
+        self.seen = seen;
+        t.upload += ms(t0);
+    }
+
+    /// The refined bricks as a phase left them, into the world as
+    /// `World::run_phase` would (coarse bricks' cells and next cells are
+    /// the same already): their gas and heat, or, after carrying (`heat`
+    /// false: it moves no solid's heat), their gas and its energy. And the
+    /// tallies of those on the box's edge (no other's can be other than zero).
+    fn read_stepped(&mut self, w: &mut World, skip: &[bool], heat: bool, t: &mut Timings) {
+        let t0 = Instant::now();
+        let (gw, copy) = (self.gas_words(), self.seen.copy as usize * self.copy_words);
+        let gas_n = gw * GASES * BRICK_CELLS;
+        let heat_n = if heat { 6 } else { 2 } * BRICK_CELLS;
+        let stepped: Vec<usize> = (0..w.bricks()).filter(|&b| !skip[b]).collect();
+        let at_edge = |b: usize| fv_core::world::FACE_STEPS.iter().any(|&k| {
+            let d = fv_core::world::NEIGHBOUR_STEPS[k];
+            let q: [i32; 3] = core::array::from_fn(|a| w.index.keys[b][a] + d[a]);
+            q.iter().zip([w.bx, w.by, w.bz]).any(|(&v, n)| v < 0 || v as usize >= n)
+        });
+        let edge: Vec<usize> = stepped.iter().copied().filter(|&b| at_edge(b)).collect();
+        let mut items = vec![Item::Copy(Buf::Tallies, self.slots * 8 * 16, Buf::Read, 0, 1)];
+        let mut n = 1;
+        for &b in &stepped {
+            let [(g, _), (h, _), _] = self.brick_runs(self.slot_of[b]);
+            for (o, words) in [(copy + g, gas_n), (copy + h, heat_n)] { items.push(Item::Copy(Buf::State, o, Buf::Read, n, words)); n += words }
+        }
+        for &b in &edge { items.push(Item::Copy(Buf::Tallies, self.slot_of[b] * 8 * 16, Buf::Read, n, 8 * 16)); n += 8 * 16 }
+        self.submit(&items);
+        let data = self.read_words(n);
+        t.readback += ms(t0);
+        assert_eq!(data[0], 0, "a gas mass left the compact cell's u32 range");
+        let t0 = Instant::now();
+        let get = |o: usize| (data[o] as u64 | (data[o + 1] as u64) << 32) as i64;
+        let mut o = 1;
+        let mut next = core::mem::take(&mut w.next);
+        let bw = self.brick_words();
+        for &b in &stepped {
+            let s = self.slot_of[b];
+            let seen = &mut self.seen.state[s * bw..(s + 1) * bw];
+            seen[..gas_n].copy_from_slice(&data[o..o + gas_n]);
+            let h = o + gas_n;
+            seen[gas_n..gas_n + heat_n].copy_from_slice(&data[h..h + heat_n]);
+            for l in 0..BRICK_CELLS {
+                let mut c = w.cells[b * BRICK_CELLS + l];
+                for k in 0..GASES { let q = o + gw * (k * BRICK_CELLS + l); c.gas[k].0 = if gw == 1 { data[q] as i64 } else { get(q) } }
+                c.energy.0 = get(h + 2 * l);
+                if heat { c.solid_energy.0 = get(h + 2 * (BRICK_CELLS + l)); c.skin.0 = get(h + 2 * (2 * BRICK_CELLS + l)) }
+                next[b * BRICK_CELLS + l] = c;
+            }
+            o = h + heat_n;
+        }
+        for &b in &edge {
+            let mut tally = fv_core::world::Tally::default();
+            for tile in 0..8 {
+                let q = o + tile * 16;
+                tally.energy_in += get(q);
+                for k in 0..GASES { tally.gas_in[k] += get(q + 2 + 2 * k) }
+            }
+            w.tallies[b].add(&tally);
+            o += 8 * 16;
+        }
+        core::mem::swap(&mut w.cells, &mut next);
+        w.next = next;
+        t.unpack += ms(t0);
+    }
+}
+
 /// One brick's three runs of words in the pool's state: its gas group,
 /// its heat group (both within a copy) and its solid group (from the
 /// state's start), as (word offset, words).
@@ -1283,7 +1792,7 @@ impl PoolDiffusion {
     pub(crate) fn add_tallies(&self, w: &mut World, data: &[u32]) {
         assert_eq!(data[self.slots * 8 * 16], 0, "a gas mass left the compact cell's u32 range");
         let get = |o: usize| (data[o] as u64 | (data[o + 1] as u64) << 32) as i64;
-        for b in 0..self.slots {
+        for b in 0..self.slot_of.len() {
             let s = self.slot_of[b];
             let mut tally = fv_core::world::Tally::default();
             for tile in 0..8 {

@@ -48,11 +48,10 @@ fn side(i: u32) -> Side {
     s.flame_fill = lds(o + 16u); s.fuel_g = lds(o + 18u); s.reached = lds(o + 20u); s.water_g = lds(o + 22u);
     s.cap_cond = lds(o + 24u); s.cap_skin = lds(o + 26u);
     let f = sides[o + 28u];
-    s.permeable = (f & 1u) != 0u; s.wet = (f & 2u) != 0u;
+    s.permeable = (f & 1u) != 0u; s.wet = (f & 2u) != 0u; s.amb = I(f >> 2u, 0u);
     return s;
 }
 fn gas(c: u32, k: u32) -> I { return ldc(c * CS + 2u * k); }
-fn ambient() -> I { return I(P.ambient_lo, P.ambient_hi); }
 fn store_flux(slot: u32, f: Flux, present: bool) {
     let o = slot * FS;
     faces[o] = f.energy.x; faces[o + 1u] = f.energy.y;

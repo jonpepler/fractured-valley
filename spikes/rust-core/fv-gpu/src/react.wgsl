@@ -64,7 +64,7 @@ struct S { full_mass: I, porosity: I, permeable: bool, sigma: I, comp_vol: I, sh
 
 fn tw(o: u32) -> I { return I(table[o], table[o + 1u]); }
 fn subst(id: u32) -> S {
-    let o = P.outside + 20u + SS + id * SUB_WORDS;
+    let o = RP.subs + id * SUB_WORDS;
     var s: S;
     s.full_mass = tw(o); s.porosity = tw(o + 2u); s.permeable = (table[o + 4u] & 1u) != 0u; s.hide = (table[o + 4u] & 2u) != 0u; s.sigma = tw(o + 5u);
     s.comp_vol = tw(o + 7u); s.sh = tw(o + 9u); s.conductivity = tw(o + 11u); s.volatile_chemical = tw(o + 13u); s.burn_o2 = i32(table[o + 15u] & 0xffffu); s.burn_co2 = i32(table[o + 15u] >> 16u);
@@ -883,19 +883,41 @@ fn put_side(c: u32, v: array<I, 14>, flags: u32) {
     sides_rw[o + 28u] = flags;
 }
 
+// The air a cell is measured against (World::reference_cell): its
+// temperature and the gas mass of a cell's volume of it, µg. A box: the
+// ambient and fresh air. A generated world: the background at the cell's
+// height; ground and open water at the ground's temperature, moist ground's
+// air saturated at it. In `table` after the outside cell's side (pool.rs's
+// `air_words`): whether the world is generated, the background's mass, the
+// ground's temperature, dry and moist ground's masses, and where each slot's
+// lowest cell height and each height's temperature are.
+struct AirRef { t: I, mass: I }
+fn air_ref(c: u32, x: C, perm: bool) -> AirRef {
+    let o = P.outside + 49u;
+    if (table[o] == 0u) { return AirRef(ambient(), i_(C_FRESH_TOTAL)); }
+    let water = open_water(x);
+    if (water || !perm) {
+        let m = select(o + 4u, o + 6u, !water && gt0(x.water));
+        return AirRef(I(table[o + 3u], 0u), tb(m));
+    }
+    let z = table[table[o + 8u] + c / 512u] + c % 512u / 64u;
+    return AirRef(I(table[table[o + 9u] + z], 0u), tb(o + 1u));
+}
+
 @compute @workgroup_size(64)
 fn sides_main(@builtin(global_invocation_id) id: vec3<u32>) {
     let c = cell_of(id);
     if (c >= P.slots * 512u) { return; }
     let x = load(c);
     let s = subst(x.substance);
-    let amb = ambient();
+    let perm = permeable(x, s);
+    let air = air_ref(c, x, perm);
+    let amb = air.t;
     let reach = limits[2u * c + RP.pad1] & REACH_MASK;
     let share = solid_share(x, s);
     let k = sub(add(of_f(share, s.conductivity), i_(C_AIR_COND)), of_f(share, i_(C_AIR_COND)));
     let t = gas_temp(x);
     let wet = open_water(x);
-    let perm = permeable(x, s);
     var t_cond = solid_temperature(x, s);
     if (!wet && perm) { t_cond = t; }
     var water_g = I(0u, 0u);
@@ -906,7 +928,7 @@ fn sides_main(@builtin(global_invocation_id) id: vec3<u32>) {
     let t_skin = surface_temperature(x, s);
     let gas_ml = gas_volume_ml(x, s);
     var fits = I(0xffffffffu, 0x7fffffffu);
-    if (gt0(t)) { fits = narrow(wdiv(wmul_small(mulw(i_(C_FRESH_TOTAL), gas_ml), amb), mulw(i_(C_CELL_VOLUME_ML), t))); }
+    if (gt0(t)) { fits = narrow(wdiv(wmul_small(mulw(air.mass, gas_ml), amb), mulw(i_(C_CELL_VOLUME_ML), t))); }
     let has_vol = gt0(x.solid[VOLATILE]);
     let flaming = has_vol && ((!lt(t_skin, i_(C_IGNITION)) && !lt(t, i_(C_IGNITION))) || (x.front > 0u && x.lit && fine_fuel(x, s)));
     let flame_t = select(I(0u, 0u), i_(C_FLAME_CONTACT), flaming);
@@ -933,7 +955,7 @@ fn sides_main(@builtin(global_invocation_id) id: vec3<u32>) {
     let half = muli(k, 2 * C_CELL_MM);
     let cap_cond = select(core_capacity(x, s), gas_capacity(x), !wet && perm);
     put_side(c, array<I, 14>(t, t_cond, t_skin, gas_ml, half, over, flame_t, flame_heat, flame_fill, fuel_g, reached, water_g, cap_cond, skin_capacity(x, s)),
-        select(0u, 1u, perm) | select(0u, 2u, wet));
+        select(0u, 1u, perm) | select(0u, 2u, wet) | (amb.x << 2u));
 }
 
 // ── flame_reach on the GPU ─────────────────────────────────────────────────

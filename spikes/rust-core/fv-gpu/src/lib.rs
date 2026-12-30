@@ -8,6 +8,7 @@
 //! every cell (`diffuse_brick`) and each brick's edge tally. All arithmetic
 //! is 64/128-bit integer, emulated with 32-bit words in `diffuse.wgsl`.
 
+pub mod levels;
 pub mod pool;
 pub mod rad;
 pub mod whole;
@@ -61,7 +62,9 @@ pub fn pack_cell(v: &mut Vec<u32>, c: &Cell) {
 
 pub fn pack_side(v: &mut Vec<u32>, s: &Side) {
     for x in [s.t.0, s.t_cond.0, s.t_skin.0, s.gas_ml, s.half.0, s.excess.0, s.flame_t.0, s.flame_heat.0, s.flame_fill, s.fuel_g, s.reached, s.water_g, s.cap_cond, s.cap_skin] { push64(v, x) }
-    v.push(s.permeable as u32 | (s.wet as u32) << 1);
+    // (The surroundings' temperature beside the two flags: below 2³⁰ mK.)
+    let amb = u32::try_from(s.ambient.0).ok().filter(|&t| t < 1 << 30).expect("the surroundings below 10⁶ K");
+    v.push(s.permeable as u32 | (s.wet as u32) << 1 | amb << 2);
 }
 
 /// Everything the shader reads, packed: the input of one diffusion phase.

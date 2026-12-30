@@ -234,13 +234,15 @@ fn isqrt(v: I) -> I {
 }
 
 // ── what both layouts share: a side, a face's flux, and diffuse_face ──────
-// Each layout defines gas(cell, k) -> I, side(cell) -> Side and ambient() -> I.
+// Each layout defines gas(cell, k) -> I and side(cell) -> Side.
 
 struct Side {
     t: I, t_cond: I, t_skin: I, gas_ml: I, half: I, excess: I, flame_t: I,
     flame_heat: I, flame_fill: I, fuel_g: I, reached: I, water_g: I,
     cap_cond: I, cap_skin: I,
     permeable: bool, wet: bool,
+    // The surroundings' temperature the cell is measured against.
+    amb: I,
 }
 fn gas_mass(c: u32) -> I { var m = I(0u, 0u); for (var k = 0u; k < 7u; k++) { m = add(m, gas(c, k)); } return m; }
 
@@ -335,7 +337,7 @@ fn diffuse_face(lo: u32, a: Side, hi: u32, b: Side, speed: I, axis: u32) -> Flux
 
     let both_gas = gt0(a.gas_ml) && gt0(b.gas_ml);
     if (both_gas) {
-        var churn = buoyant_churn(mx(a.t, b.t), ambient());
+        var churn = buoyant_churn(mx(a.t, b.t), a.amb); // (transport::ambient_of)
         // Plumes trade gas sideways only at their entrainment velocity.
         if (axis != 2u) { churn = divi(muli(churn, C_ENTRAINMENT), 1000); }
         let q = i_(C_MIX_QUANTUM);

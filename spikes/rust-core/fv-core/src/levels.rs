@@ -502,6 +502,14 @@ impl Default for Params {
 #[derive(Clone, Copy, Debug)]
 pub struct Edge { pub fine: u32, pub ghost: u32, pub c: u32, pub x: u16, pub y: u16, pub z: u16, pub axis: u8, pub dir: i8 }
 
+/// What [`Levels::diffuse_prep`] changed in the prepared phase, so a GPU
+/// running the bulk of the phase can be told: edge faces whose gas and
+/// carried heat were zeroed (as the + face of its lower cell, with the
+/// axis), and the ghost cells whose limiter was tightened (with the final
+/// value, to be used in place of the one worked out from the faces).
+#[derive(Clone, Debug, Default)]
+pub struct EdgePrep { pub zeroed: Vec<(usize, u8)>, pub tightened: Vec<(usize, i64)> }
+
 /// What a coarse cell's faces need of it.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct CSide {
@@ -3008,6 +3016,20 @@ impl Levels {
     /// `lent` (memory nothing else holds now: [`transport::prepare_in`]).
     pub fn diffuse_in(&mut self, w: &mut World, vel: &dyn FaceVelocity, lent: &mut [core::mem::MaybeUninit<u8>]) {
         let mut p = if lent.is_empty() { transport::prepare(w, vel) } else { transport::prepare_in(w, vel, lent) };
+        self.diffuse_prep(w, &mut p);
+        let p = p;
+        w.run_phase(|w, b, out, tally| transport::diffuse_brick(w, &p, b, out, tally));
+        self.diffuse_book(w, &p);
+    }
+
+    /// The level edge's changes to a prepared diffusion phase, before the
+    /// bulk of the phase runs (see [`Levels::diffuse`]): edge faces where a
+    /// wall keeps gas from crossing are zeroed (the two cells' limiters
+    /// worked out again without them), and each ghost's limiter is
+    /// tightened to its coarse cell's budget. Returns what changed, so a
+    /// GPU running the bulk of the phase can be told ([`EdgePrep`]).
+    pub fn diffuse_prep(&self, w: &World, p: &mut transport::Prepared) -> EdgePrep {
+        let mut prep = EdgePrep::default();
         if !self.edges.is_empty() {
             // Gas crosses the edge only between the two sides' gas: a cell
             // holds its 40 cm cell's gas where it is open and the 40 cm cell
@@ -3028,6 +3050,7 @@ impl Levels {
                 if f.gas.iter().all(|m| m.0 == 0) && f.carried.0 == 0 { continue }
                 f.gas = [Mass::ZERO; GASES];
                 f.carried = Energy::ZERO;
+                prep.zeroed.push((if e.dir > 0 { e.fine } else { e.ghost } as usize, e.axis));
                 redo.insert((e.fine as usize, fxyz));
                 redo.insert((e.ghost as usize, gxyz));
             }
@@ -3056,11 +3079,17 @@ impl Levels {
                 if heat > can { ppm = ppm.min(mul_div(can, FULL, heat) as i64) }
                 let l = &mut p.limits[ghost as usize];
                 *l = (*l).min(ppm);
+                prep.tightened.push((ghost as usize, *l));
             }
         }
-        let p = p;
-        w.run_phase(|w, b, out, tally| transport::diffuse_brick(w, &p, b, out, tally));
+        prep
+    }
 
+    /// Books the edge faces' ghost sides from the prepared phase, after the
+    /// bulk of the phase ran (see [`Levels::diffuse`]): heat conducted into
+    /// an opaque ghost's solid stays the ghost's own, the rest goes to its
+    /// coarse cell's register.
+    pub fn diffuse_book(&mut self, w: &mut World, p: &transport::Prepared) {
         for idx in self.order(self.edges.len()) {
             let e = self.edges[idx];
             let Some((mut f, ni)) = p.faces.get(w, e.fine as usize, e.x as usize, e.y as usize, e.z as usize, e.axis as usize, e.dir as i64) else { continue };
@@ -3110,105 +3139,131 @@ impl Levels {
         let outside_t = w.outside_air.gas_temperature();
         for _ in 0..steps {
             let air = transport::advect_air(w);
-            if !self.edges.is_empty() {
-                // Scale each ghost's outflow into the fine level to its budget.
-                let mut out: std::collections::BTreeMap<u32, (u128, u32)> = Default::default();
-                for e in &self.edges {
-                    let (fi, gi) = (e.fine as usize, e.ghost as usize);
-                    if !air[fi].permeable || !air[gi].permeable { continue }
-                    let u = transport::signed_face_velocity(w, cv, e.x as usize, e.y as usize, e.z as usize, e.axis as usize, e.dir as i64);
-                    // Air leaves the ghost toward the fine cell.
-                    if !((e.dir > 0 && u < 0) || (e.dir < 0 && u > 0)) { continue }
-                    let o = out.entry(e.ghost).or_insert((0, e.c));
-                    o.0 += transport::share_of_speed(u.abs(), steps) as u128;
-                }
-                for (ghost, (s, c)) in out {
-                    let allow = self.allowance(c as usize);
-                    let gas = &w.cells[ghost as usize].gas;
-                    let mut need: u128 = 0;
-                    for k in 0..GASES {
-                        let m = s * gas[k].0.max(0) as u128;
-                        if m == 0 { continue }
-                        need = need.max(if allow[k] <= 0 { u64::MAX as u128 } else { m.div_ceil(allow[k] as u128) });
-                    }
-                    // And the sensible heat it carries, within half what the
-                    // coarse cell holds now, shared by its ghosts, as the
-                    // diffusion phase bounds it: the fine level may draw
-                    // 7/8 of its gas, which leaves at the ghost's heat while
-                    // its coarse faces may have brought it colder air.
-                    let gc = &w.cells[ghost as usize];
-                    let heat = (gc.energy.0 - (gc.gas[Gas::Vapour as usize] * LATENT_HEAT_VAPOUR).0).max(0) as u128 * s;
-                    if heat > 0 {
-                        let can = self.live_sensible(c as usize) / 2 / self.ghosts_of[c as usize].max(1) as i64;
-                        need = need.max(if can <= 0 { u64::MAX as u128 } else { heat.div_ceil(can as u128) });
-                    }
-                    let need = need.min(u64::MAX as u128) as u64;
-                    let t = &mut total[ghost as usize];
-                    if need > Fraction::ONE.0 && need > *t { *t = need }
-                }
-            }
-            // The edge faces' fluxes, from this sub-step's starting state.
-            let mut booked: Vec<(usize, Cell)> = Vec::new();
-            for idx in self.order(self.edges.len()) {
-                let e = self.edges[idx];
-                if !air[e.fine as usize].permeable { continue }
-                let Some((f, edge)) = transport::advect_face(w, cv, &total, &air, steps, outside_t, e.fine as usize, e.x as usize, e.y as usize, e.z as usize, e.axis as usize, e.dir as i64) else { continue };
-                debug_assert!(!edge);
-                let mut d = Cell::default();
-                transport::carry_apply(&mut d, &f, e.dir as i64);
-                // A generated world: the coarse cell takes only what the
-                // face moves beyond its background exchange, as each coarse
-                // face does (`coarse_fluxes_into`); the background part
-                // comes from (or goes to) the climate store, the world
-                // around that the background stands for. Taking it all from
-                // the coarse cell, a window in a wind drew the cells beside
-                // it empty and blew the air out of the box (WO31 bug 19).
-                // (Under the fine flow and the face's own share, as the
-                // coarse faces a window gives: `background_face_at`.)
-                let u = transport::signed_face_velocity(w, cv, e.x as usize, e.y as usize, e.z as usize, e.axis as usize, e.dir as i64);
-                let (lower, upper) = if e.dir > 0 { (e.fine, e.ghost) } else { (e.ghost, e.fine) };
-                let donor = if u > 0 { lower } else { upper } as usize;
-                if let Some(b) = self.background_face_at(w, &e, u, transport::face_share(total[donor], steps, u)) {
-                    let mut db = Cell::default();
-                    transport::carry_apply(&mut db, &b, e.dir as i64);
-                    for k in 0..GASES { d.gas[k] -= db.gas[k]; self.to_climate_gas[k] += db.gas[k].0 as i128 }
-                    d.energy -= db.energy;
-                    self.to_climate += db.energy.0 as i128;
-                }
-                booked.push((e.c as usize, d));
-            }
-            // Netted, a face out of a fine cell thinner than its background
-            // (a fire's hot plume) takes from the coarse cell what the
-            // background would have brought: within what the coarse cell
-            // may give the fine level this sub-step, the rest booked to the
-            // climate store, as the background part is. (Unclipped, a plume
-            // drew a coarse cell beside it below nothing.)
-            if self.gen.is_some() {
-                let mut pull: std::collections::BTreeMap<usize, ([i64; GASES], i64)> = Default::default();
-                for (c, d) in &booked { let p = pull.entry(*c).or_default(); for k in 0..GASES { p.0[k] += (-d.gas[k].0).max(0) } p.1 += (-d.energy.0).max(0) }
-                let mut keep: std::collections::BTreeMap<usize, i64> = Default::default();
-                for (c, (p, heat)) in pull {
-                    let avail = self.allowance(c).map(|a| a * self.ghosts_of[c].max(1) as i64);
-                    let mut ppm = (0..GASES).filter(|&k| p[k] > avail[k]).map(|k| mul_div(avail[k], FULL, p[k]) as i64).min().unwrap_or(FULL);
-                    // (Its heat within half what the cell holds now, as above.)
-                    let can = self.live_sensible(c) / 2;
-                    if heat > can { ppm = ppm.min(mul_div(can.max(0), FULL, heat) as i64) }
-                    if ppm < FULL { keep.insert(c, ppm); }
-                }
-                if !keep.is_empty() {
-                    for (c, d) in booked.iter_mut() {
-                        let Some(&ppm) = keep.get(c) else { continue };
-                        if (0..GASES).all(|k| d.gas[k].0 >= 0) && d.energy.0 >= 0 { continue }
-                        for k in 0..GASES { let v = mul_div(d.gas[k].0, ppm, FULL) as i64; self.to_climate_gas[k] += (d.gas[k].0 - v) as i128; d.gas[k] = Mass(v) }
-                        let v = mul_div(d.energy.0, ppm, FULL) as i64;
-                        self.to_climate += (d.energy.0 - v) as i128;
-                        d.energy = Energy(v);
-                    }
-                }
-            }
+            self.carry_scale(w, cv, steps, &air, &mut total);
+            let wr: &World = w;
+            let booked = self.carry_edges(wr, cv, steps, &air, &total, |e| {
+                let got = transport::advect_face(wr, cv, &total, &air, steps, outside_t, e.fine as usize, e.x as usize, e.y as usize, e.z as usize, e.axis as usize, e.dir as i64);
+                got.map(|(f, edge)| { debug_assert!(!edge); f })
+            });
             transport::advect_substep(w, cv, steps, &total, &air);
             for (c, d) in booked { self.book(c, &d) }
         }
+    }
+
+    /// Raises each edge ghost's outflow total to what its coarse cell's
+    /// budget allows for one carrying sub-step (see [`Levels::advect_cv`]).
+    /// Returns the entries raised, so a GPU holding its own totals can be
+    /// told.
+    pub fn carry_scale(&self, w: &World, cv: &dyn FaceVelocity, steps: i64, air: &[transport::Air], total: &mut [u64]) -> Vec<(usize, u64)> {
+        let mut raised = Vec::new();
+        if !self.edges.is_empty() {
+            // Scale each ghost's outflow into the fine level to its budget.
+            let mut out: std::collections::BTreeMap<u32, (u128, u32)> = Default::default();
+            for e in &self.edges {
+                let (fi, gi) = (e.fine as usize, e.ghost as usize);
+                if !air[fi].permeable || !air[gi].permeable { continue }
+                let u = transport::signed_face_velocity(w, cv, e.x as usize, e.y as usize, e.z as usize, e.axis as usize, e.dir as i64);
+                // Air leaves the ghost toward the fine cell.
+                if !((e.dir > 0 && u < 0) || (e.dir < 0 && u > 0)) { continue }
+                let o = out.entry(e.ghost).or_insert((0, e.c));
+                o.0 += transport::share_of_speed(u.abs(), steps) as u128;
+            }
+            for (ghost, (s, c)) in out {
+                let allow = self.allowance(c as usize);
+                let gas = &w.cells[ghost as usize].gas;
+                let mut need: u128 = 0;
+                for k in 0..GASES {
+                    let m = s * gas[k].0.max(0) as u128;
+                    if m == 0 { continue }
+                    need = need.max(if allow[k] <= 0 { u64::MAX as u128 } else { m.div_ceil(allow[k] as u128) });
+                }
+                // And the sensible heat it carries, within half what the
+                // coarse cell holds now, shared by its ghosts, as the
+                // diffusion phase bounds it: the fine level may draw
+                // 7/8 of its gas, which leaves at the ghost's heat while
+                // its coarse faces may have brought it colder air.
+                let gc = &w.cells[ghost as usize];
+                let heat = (gc.energy.0 - (gc.gas[Gas::Vapour as usize] * LATENT_HEAT_VAPOUR).0).max(0) as u128 * s;
+                if heat > 0 {
+                    let can = self.live_sensible(c as usize) / 2 / self.ghosts_of[c as usize].max(1) as i64;
+                    need = need.max(if can <= 0 { u64::MAX as u128 } else { heat.div_ceil(can as u128) });
+                }
+                let need = need.min(u64::MAX as u128) as u64;
+                let t = &mut total[ghost as usize];
+                if need > Fraction::ONE.0 && need > *t { *t = need; raised.push((ghost as usize, need)) }
+            }
+        }
+        raised
+    }
+
+    /// The edge faces' bookings for one carrying sub-step: `flux` gives each
+    /// edge face's carried flux from the sub-step's starting state (the
+    /// phase's own face rule, wherever it ran; `None` where nothing
+    /// crosses). What the ghost side would have gained or lost goes to its
+    /// coarse cell's register, applied after the sub-step
+    /// (see [`Levels::advect_cv`]). `total`: the cells' outflow totals, the
+    /// ghosts' raised ([`Levels::carry_scale`]); only the edge faces' two
+    /// cells are read.
+    pub fn carry_edges(&mut self, w: &World, cv: &dyn FaceVelocity, steps: i64, air: &[transport::Air], total: &[u64], flux: impl Fn(&Edge) -> Option<transport::Flux>) -> Vec<(usize, Cell)> {
+        // The edge faces' fluxes, from this sub-step's starting state.
+        let mut booked: Vec<(usize, Cell)> = Vec::new();
+        for idx in self.order(self.edges.len()) {
+            let e = self.edges[idx];
+            if !air[e.fine as usize].permeable { continue }
+            let Some(f) = flux(&e) else { continue };
+            let mut d = Cell::default();
+            transport::carry_apply(&mut d, &f, e.dir as i64);
+            // A generated world: the coarse cell takes only what the
+            // face moves beyond its background exchange, as each coarse
+            // face does (`coarse_fluxes_into`); the background part
+            // comes from (or goes to) the climate store, the world
+            // around that the background stands for. Taking it all from
+            // the coarse cell, a window in a wind drew the cells beside
+            // it empty and blew the air out of the box (WO31 bug 19).
+            // (Under the fine flow and the face's own share, as the
+            // coarse faces a window gives: `background_face_at`.)
+            let u = transport::signed_face_velocity(w, cv, e.x as usize, e.y as usize, e.z as usize, e.axis as usize, e.dir as i64);
+            let (lower, upper) = if e.dir > 0 { (e.fine, e.ghost) } else { (e.ghost, e.fine) };
+            let donor = if u > 0 { lower } else { upper } as usize;
+            if let Some(b) = self.background_face_at(w, &e, u, transport::face_share(total[donor], steps, u)) {
+                let mut db = Cell::default();
+                transport::carry_apply(&mut db, &b, e.dir as i64);
+                for k in 0..GASES { d.gas[k] -= db.gas[k]; self.to_climate_gas[k] += db.gas[k].0 as i128 }
+                d.energy -= db.energy;
+                self.to_climate += db.energy.0 as i128;
+            }
+            booked.push((e.c as usize, d));
+        }
+        // Netted, a face out of a fine cell thinner than its background
+        // (a fire's hot plume) takes from the coarse cell what the
+        // background would have brought: within what the coarse cell
+        // may give the fine level this sub-step, the rest booked to the
+        // climate store, as the background part is. (Unclipped, a plume
+        // drew a coarse cell beside it below nothing.)
+        if self.gen.is_some() {
+            let mut pull: std::collections::BTreeMap<usize, ([i64; GASES], i64)> = Default::default();
+            for (c, d) in &booked { let p = pull.entry(*c).or_default(); for k in 0..GASES { p.0[k] += (-d.gas[k].0).max(0) } p.1 += (-d.energy.0).max(0) }
+            let mut keep: std::collections::BTreeMap<usize, i64> = Default::default();
+            for (c, (p, heat)) in pull {
+                let avail = self.allowance(c).map(|a| a * self.ghosts_of[c].max(1) as i64);
+                let mut ppm = (0..GASES).filter(|&k| p[k] > avail[k]).map(|k| mul_div(avail[k], FULL, p[k]) as i64).min().unwrap_or(FULL);
+                // (Its heat within half what the cell holds now, as above.)
+                let can = self.live_sensible(c) / 2;
+                if heat > can { ppm = ppm.min(mul_div(can.max(0), FULL, heat) as i64) }
+                if ppm < FULL { keep.insert(c, ppm); }
+            }
+            if !keep.is_empty() {
+                for (c, d) in booked.iter_mut() {
+                    let Some(&ppm) = keep.get(c) else { continue };
+                    if (0..GASES).all(|k| d.gas[k].0 >= 0) && d.energy.0 >= 0 { continue }
+                    for k in 0..GASES { let v = mul_div(d.gas[k].0, ppm, FULL) as i64; self.to_climate_gas[k] += (d.gas[k].0 - v) as i128; d.gas[k] = Mass(v) }
+                    let v = mul_div(d.energy.0, ppm, FULL) as i64;
+                    self.to_climate += (d.energy.0 - v) as i128;
+                    d.energy = Energy(v);
+                }
+            }
+        }
+        booked
     }
 
     /// A generated world: of the coarse cells beside the fine level (not
