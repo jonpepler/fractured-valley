@@ -663,3 +663,25 @@ fn mist_among_grass_settles_the_same_on_the_gpu() {
     assert!(drops(&sim) < d0 && water(&sim) > w0, "mist settled: drops {d0} → {}, water {w0} → {}", drops(&sim), water(&sim));
     compare_three_on(scene, 30, false);
 }
+
+/// Hot iron dropped in dry grass, with no flame (bug 94): the grass beside it
+/// starts its front from the iron's face, a neighbour the reaction reads.
+fn hot_iron_in_grass() -> Sim {
+    use fv_core::{cell::Cell, substance::{GRASS, IRON, SOIL}, units::celsius, world::World};
+    let t = celsius(20);
+    let mut w = World::new(16, 16, 16, 11, t);
+    let subs = w.subs.clone();
+    for y in 0..16 { for x in 0..16 {
+        for z in 0..2 { w.set(x, y, z, Cell::solid_of(SOIL, 1_000, 100, t, &subs)) }
+        w.set(x, y, 2, Cell::solid_of(GRASS, 400, 80, t, &subs));
+    }}
+    // On a brick's face (bricks are 8 cells), so its neighbours span two bricks.
+    let mut iron = Cell::solid_of(IRON, 1_000, 0, t, &subs);
+    iron.set_temperature(celsius(800), &subs);
+    w.set(8, 7, 2, iron);
+    fv_core::scene::bond_all(&mut w, fv_core::scene::natural_bonds);
+    Sim::new(w, Sky::afternoon())
+}
+
+#[test]
+fn hot_iron_lights_grass_the_same_with_four_phases_on_the_gpu() { compare_phases_lazy(hot_iron_in_grass, 80, true, true, true) }

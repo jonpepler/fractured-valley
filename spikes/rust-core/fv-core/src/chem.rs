@@ -241,7 +241,11 @@ pub fn react_in(world: &mut World, vel: &dyn crate::transport::FaceVelocity) {
             // Plain air with nothing to react comes through unchanged.
             // (A generated world: the cell's own background, as its faces see it.)
             let ambient = if w.gen.is_some() { w.reference_cell(&c, oz + l / (crate::world::B * crate::world::B)).0 } else { w.ambient };
-            out[l] = if inert_air(&c, &w.subs, t) { c } else { react_cell(c, &w.subs, t, ambient, lit[base + l], wind, w.daylight_w_m2) };
+            out[l] = if inert_air(&c, &w.subs, t) { c } else {
+                let (lx, ly, lz) = World::local_xyz(l);
+                let touched = front_may_start(&c, &w.subs) && touches_ignition(w, [(ox + lx) as i64, (oy + ly) as i64, (oz + lz) as i64]);
+                react_cell_beside(c, &w.subs, t, ambient, lit[base + l], wind, w.daylight_w_m2, touched)
+            };
         }
     });
 }
@@ -417,8 +421,17 @@ pub fn flame_reach(world: &World) -> Vec<u32> {
             scale[i] = dstar_mm.min(width).max(CELL_MM) as u32;
         }
     }
+    // The GPU keeps whether a solid at ignition touches a cell
+    // ([`touches_ignition`]) in the top bit of this word: a reach never
+    // gets that high (D* is at most the eddy table's last entry).
+    debug_assert!(scale.iter().all(|&s| s & TOUCHES_IGNITION_BIT == 0), "a flame reach past {} mm", TOUCHES_IGNITION_BIT - 1);
     scale
 }
+
+/// The bit of the GPU's reach word that says a solid at ignition touches the
+/// cell (react.wgsl's TOUCHES_IGNITION): above any reach, in mm.
+pub const TOUCHES_IGNITION_BIT: u32 = 1 << 31;
+const _: () = assert!(((crate::tables::MAX_EDDY_CM as u64 * 10) as u64) < TOUCHES_IGNITION_BIT as u64 && (CELL_MM as u64) < TOUCHES_IGNITION_BIT as u64);
 
 /// Whether the flame's reach starts at this cell ([`flame_reach`]): its gas
 /// holds fuel and oxygen, and something in it lights them.
@@ -447,6 +460,25 @@ pub fn ignite_energy(c: &Cell, subs: &[Substance], ambient: Temperature) -> i64 
     let water = (c.water.0 as i128 * skin.0 as i128 / c.solid_capacity(subs).0.max(1) as i128) as i64;
     ((skin * (IGNITION - ambient)).0.max(0) + (Mass(water) * LATENT_HEAT_AT_BOILING).0).max(1)
 }
+
+/// The heat that brings a fine-fuel cell's heated share from the
+/// surroundings' temperature to boiling and drives off the water it holds:
+/// [`ignite_energy`] stopped at [`BOIL`], µJ. A pilot flame lights fuel only
+/// once its surface holds this ([`skin_dry`]).
+pub fn boil_off_energy(c: &Cell, subs: &[Substance], ambient: Temperature) -> i64 {
+    let skin = c.skin_capacity(subs);
+    let water = (c.water.0 as i128 * skin.0 as i128 / c.solid_capacity(subs).0.max(1) as i128) as i64;
+    ((skin * (BOIL - ambient)).0.max(0) + (Mass(water) * LATENT_HEAT_AT_BOILING).0).max(1)
+}
+
+/// The heat a cell's surface holds above the surroundings, µJ (what
+/// [`front_held`] shares out).
+pub fn skin_held(c: &Cell, subs: &[Substance], ambient: Temperature) -> i64 { (c.skin - c.skin_capacity(subs) * ambient).0.max(0) }
+
+/// Whether the heat in a fuel's surface has covered warming it to boiling
+/// and driving off the water in it: until then it gives off no gas for a
+/// pilot flame to light (bug 94, lead 29 Dec).
+pub fn skin_dry(c: &Cell, subs: &[Substance], ambient: Temperature) -> bool { skin_held(c, subs, ambient) >= boil_off_energy(c, subs, ambient) }
 
 /// A flame front works into fine fuel as the fuel takes in heat, whatever
 /// brings it (a flame touching it, hot gas, radiation, its own flame).
@@ -819,11 +851,38 @@ fn at_front(c: &Cell, subs: &[Substance], mixable: i64) -> i64 {
 /// ([`flame_reach`]). `daylight`: the world's daylight, W/m²
 /// ([`World::daylight_w_m2`]; only living leaves' stomata use it).
 pub fn react_cell(c: Cell, subs: &[Substance], t: &Tables, ambient: Temperature, reach: u32, wind: i64, daylight: i64) -> Cell {
+    react_cell_beside(c, subs, t, ambient, reach, wind, daylight, false)
+}
+
+/// Whether a flame front could start in this cell this tick, if something at
+/// ignition touched it: fine fuel with something left to burn and no front
+/// yet ([`react_inner`]'s rule; only then is [`touches_ignition`] asked).
+pub fn front_may_start(c: &Cell, subs: &[Substance]) -> bool { c.front == 0 && !c.lit && fine_fuel(c, subs) && c.solid[VOLATILE].0 > 0 }
+
+/// Whether a face neighbour of the cell at `p` is a solid whose surface is at
+/// ignition: a glowing ember, a hot stone or iron lying against fuel lights
+/// it with no flame (bug 94). (Not into a sparse pool's brick that isn't
+/// resident, as [`flame_reach`].)
+pub fn touches_ignition(world: &World, p: [i64; 3]) -> bool {
+    (0..3).any(|axis| [-1i64, 1].into_iter().any(|dir| {
+        let mut q = p;
+        q[axis] += dir;
+        world.inside(q[0], q[1], q[2]) && world.try_idx(q[0] as usize, q[1] as usize, q[2] as usize).is_some_and(|j| {
+            let n = &world.cells[j];
+            n.solid_mass().0 > 0 && n.surface_temperature(&world.subs) >= IGNITION
+        })
+    }))
+}
+
+/// [`react_cell`], with `touched`: a solid at ignition lies against the cell
+/// ([`touches_ignition`]).
+#[allow(clippy::too_many_arguments)]
+pub fn react_cell_beside(c: Cell, subs: &[Substance], t: &Tables, ambient: Temperature, reach: u32, wind: i64, daylight: i64, touched: bool) -> Cell {
     // The core's capacity without its water (water is booked between the
     // surface and the core as it goes: `water_moves`).
     let dry_core = |c: &Cell| { let mut d = *c; d.water = Mass(0); d.core_capacity(subs) };
     let core_before = dry_core(&c);
-    let mut c = react_inner(c, subs, t, ambient, reach, wind, daylight);
+    let mut c = react_inner(c, subs, t, ambient, reach, wind, daylight, touched);
     // Matter leaves from the surface, but a burning solid shrinks as a
     // whole (the surface layer is a share of it): the core gives up the heat
     // of what it no longer holds to the surface, keeping its temperature:
@@ -841,12 +900,26 @@ pub fn react_cell(c: Cell, subs: &[Substance], t: &Tables, ambient: Temperature,
     c
 }
 
-fn react_inner(mut c: Cell, subs: &[Substance], t: &Tables, ambient: Temperature, reach: u32, wind: i64, daylight: i64) -> Cell {
-    let pilot = reach > 0;
+#[allow(clippy::too_many_arguments)]
+fn react_inner(mut c: Cell, subs: &[Substance], t: &Tables, ambient: Temperature, reach: u32, wind: i64, daylight: i64, touched: bool) -> Cell {
+    // A flame's reach is a pilot here, and so is a held flame (a torch, a
+    // match: `sim::Command::Heat`) on this tick (bug 94). The mark is this
+    // tick's only: it is spent here.
+    let pilot = reach > 0 || c.held_flame;
+    c.held_flame = false;
     // Whether a flame burns here this tick is decided below, afresh.
     let was_lit = c.lit;
     c.lit = false;
-    advance_front(&mut c, subs, ambient);
+    // A front works in only where fire is: a flame reaching the cell, one
+    // burning here last tick, a front already here, the cell itself at
+    // ignition, or a solid at ignition against it. Heat held above the air is
+    // taken for a front come in from one side (`advance_front`); fuel warm
+    // right through holds no part near ignition (bug 94: moss at 30 °C, grass
+    // at 90 °C, lit with no fire near). A pilot, a neighbour's flame or a held
+    // one, starts a front only once the surface's heat has boiled its water
+    // off ([`skin_dry`]): till then it gives off no gas for the flame to light.
+    let surface = c.surface_temperature(subs);
+    if (pilot && skin_dry(&c, subs, ambient)) || touched || was_lit || c.front > 0 || surface >= IGNITION || (c.gas_capacity().0 > 0 && c.gas_temperature() >= IGNITION) { advance_front(&mut c, subs, ambient) }
     let ml = c.gas_volume_ml(subs);
     let s = &subs[c.substance as usize];
     let vap = Gas::Vapour as usize;

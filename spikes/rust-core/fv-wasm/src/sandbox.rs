@@ -1449,13 +1449,13 @@ impl Sandbox {
         s
     }
 
-    /// The costly part of the stats, as JSON fields.
+    /// The costly part of the stats, as JSON fields (with the cells alight).
     fn books_json(&self) -> String {
         let t = self.sim.totals();
         let imp = self.sim.first_impossible().map(|i| { let s = format!("{i:?}"); s.chars().take(160).collect::<String>() });
         format!(
-            "\"books_tick\":{},\"hash\":\"{}\",\"digest\":\"{}\",\"digest_parts\":\"{}\",\"energy_gap\":\"{}\",\"mass_gap\":\"{}\",\"first_impossible\":{}",
-            self.sim.world.tick, crate::hex(self.sim.hash()), crate::hex(self.digest()), self.digest_parts(), self.sim.books.energy_gap(&t), self.sim.books.mass_gap(&t),
+            "\"books_tick\":{},\"lit\":{},\"hash\":\"{}\",\"digest\":\"{}\",\"digest_parts\":\"{}\",\"energy_gap\":\"{}\",\"mass_gap\":\"{}\",\"first_impossible\":{}",
+            self.sim.world.tick, self.sim.world.cells.iter().filter(|c| c.lit).count(), crate::hex(self.sim.hash()), crate::hex(self.digest()), self.digest_parts(), self.sim.books.energy_gap(&t), self.sim.books.mass_gap(&t),
             match imp { Some(s) => format!("{:?}", s), None => "null".into() },
         )
     }

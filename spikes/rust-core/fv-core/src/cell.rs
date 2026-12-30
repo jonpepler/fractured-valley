@@ -76,6 +76,11 @@ pub struct Cell {
     /// The reaction has boiled water from the hide here since hides were last
     /// dried ([`crate::hide`]). Kept in the marks byte too.
     pub steamed: bool,
+    /// A held flame (`sim::Command::Heat`) touches it this tick: a pilot for
+    /// the reaction (bug 94). Set by the command, read and cleared by the
+    /// reaction the same tick, and swept by the sim at the tick's end, so it
+    /// is never saved or hashed (always clear between ticks).
+    pub held_flame: bool,
     /// How far a flame front has worked into this cell's fine fuel, out of
     /// `FRONT_FULL` (zero: untouched; full: all of it reached). A 10 cm tuft doesn't
     /// catch at once: flame touching one side lights it a few cm at a time,
@@ -91,15 +96,18 @@ pub const LIT_BIT: u8 = 1;
 pub const LIVING_BIT: u8 = 2;
 pub const SLIPPED_BIT: u8 = 4;
 pub const STEAMED_BIT: u8 = 8;
+/// [`Cell::held_flame`]: only ever set inside a tick (never saved), carried to
+/// fv-gpu with the other marks.
+pub const HELD_FLAME_BIT: u8 = 16;
 
 impl Cell {
     /// Its yes-or-no marks as one byte, for saves, hashes and fv-gpu:
     /// [`LIT_BIT`], [`LIVING_BIT`], [`SLIPPED_BIT`], [`STEAMED_BIT`].
     #[inline]
-    pub fn marks(&self) -> u8 { self.lit as u8 * LIT_BIT | self.living as u8 * LIVING_BIT | self.slipped as u8 * SLIPPED_BIT | self.steamed as u8 * STEAMED_BIT }
+    pub fn marks(&self) -> u8 { self.lit as u8 * LIT_BIT | self.living as u8 * LIVING_BIT | self.slipped as u8 * SLIPPED_BIT | self.steamed as u8 * STEAMED_BIT | self.held_flame as u8 * HELD_FLAME_BIT }
     /// Sets them from such a byte.
     #[inline]
-    pub fn set_marks(&mut self, m: u8) { self.lit = m & LIT_BIT != 0; self.living = m & LIVING_BIT != 0; self.slipped = m & SLIPPED_BIT != 0; self.steamed = m & STEAMED_BIT != 0 }
+    pub fn set_marks(&mut self, m: u8) { self.lit = m & LIT_BIT != 0; self.living = m & LIVING_BIT != 0; self.slipped = m & SLIPPED_BIT != 0; self.steamed = m & STEAMED_BIT != 0; self.held_flame = m & HELD_FLAME_BIT != 0 }
     pub fn solid_mass(&self) -> Mass { self.solid[0] + self.solid[1] + self.solid[2] }
     pub fn gas_mass(&self) -> Mass { self.gas.iter().copied().sum() }
     pub fn has_solid(&self) -> bool { self.solid_mass().0 > 0 || self.water.0 > 0 }

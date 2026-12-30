@@ -247,6 +247,17 @@ fn ignite_energy(x: C, s: S, ambient: I) -> I {
     let water = narrow(wdiv(mulw(x.water, skin), widen(mx(solid_capacity(x, s), i_(1)))));
     return mx(add(mx(cap_t(skin, sub(i_(C_IGNITION), ambient)), I(0u, 0u)), muli(water, C_LATENT_BOIL)), i_(1));
 }
+// chem::boil_off_energy: ignite_energy stopped at boiling.
+fn boil_off_energy(x: C, s: S, ambient: I) -> I {
+    let skin = skin_capacity(x, s);
+    let water = narrow(wdiv(mulw(x.water, skin), widen(mx(solid_capacity(x, s), i_(1)))));
+    return mx(add(mx(cap_t(skin, sub(i_(C_BOIL), ambient)), I(0u, 0u)), muli(water, C_LATENT_BOIL)), i_(1));
+}
+// chem::skin_dry: the surface's heat has boiled its water off.
+fn skin_dry(x: C, s: S, ambient: I) -> bool {
+    let held = mx(sub(x.skin, cap_t(skin_capacity(x, s), ambient)), I(0u, 0u));
+    return !lt(held, boil_off_energy(x, s, ambient));
+}
 fn advance_front(x: ptr<function, C>, s: S, ambient: I) {
     if ((*x).front >= 65535u || !fine_fuel(*x, s) || !gt0((*x).solid[VOLATILE])) { return; }
     let share = front_held(*x, s, ambient);
@@ -422,11 +433,17 @@ fn per_ng(x: C, s: S, t: I, t_o: I, skin: bool) -> I {
     return sub(sub(add(muli(i_(C_LATENT), 1000), cap_t(muli(i_(1000), C_GAS_SH[VAP]), t)), mul_div(cw_boil, s_num, tcap)), mul_div(cw_o, sub(tcap, s_num), tcap));
 }
 fn dry_core(x: C, s: S) -> I { var d = x; d.water = I(0u, 0u); return core_capacity(d, s); }
-fn react_inner(x: ptr<function, C>, s: S, ambient: I, reach: u32, wind: I) {
-    let pilot = reach > 0u;
+// chem::front_may_start.
+fn front_may_start(x: C, s: S) -> bool { return x.front == 0u && !x.lit && fine_fuel(x, s) && gt0(x.solid[VOLATILE]); }
+fn react_inner(x: ptr<function, C>, s: S, ambient: I, reach: u32, wind: I, touched: bool, held: bool) {
+    // chem::react_inner: a flame's reach or this tick's held flame is a pilot.
+    let pilot = reach > 0u || held;
     let was_lit = (*x).lit;
     (*x).lit = false;
-    advance_front(x, s, ambient);
+    // chem::react_inner: a front only where fire is (bug 94).
+    // chem::react_inner: a pilot starts a front only once the surface's water is boiled off.
+    let surface = surface_temperature(*x, s);
+    if ((pilot && skin_dry(*x, s, ambient)) || touched || was_lit || (*x).front > 0u || !lt(surface, i_(C_IGNITION)) || (gt0(gas_capacity(*x)) && !lt(gas_temp(*x), i_(C_IGNITION)))) { advance_front(x, s, ambient); }
     let ml = gas_volume_ml(*x, s);
 
     // Solid and gas trade heat across the solid's surface.
@@ -822,15 +839,20 @@ fn burn_faces(c: u32, x: ptr<function, C>, own: S) {
 fn react_main(@builtin(global_invocation_id) id: vec3<u32>) {
     let c = cell_of(id);
     if (c >= P.slots * 512u) { return; }
+    // cell.rs HELD_FLAME_BIT: this tick's held flame. `load` keeps only the
+    // saved marks, so `store` below clears it, as chem::react_inner does.
+    let held = (state[sg(c, 1u)] & 16u) != 0u;
     var x = load(c);
     let s = subst(x.substance);
     if (RP.pad0 != 0u && atomicLoad(&acc[ctl(CTL_FLAGS + 3u)]) != 0u) { burn_faces(c, &x, s); }
     if (!inert_air(x, s)) {
         var wind = I(0u, 0u);
         if (open_water(x)) { wind = wind_over(c); }
-        let reach = limits[2u * c + RP.pad1];
+        let word = limits[2u * c + RP.pad1];
+        let reach = word & REACH_MASK;
+        let touched = (word & TOUCHES_IGNITION) != 0u && front_may_start(x, s);
         let core_before = dry_core(x, s);
-        react_inner(&x, s, ambient(), reach, wind);
+        react_inner(&x, s, ambient(), reach, wind, touched, held);
         let core_after = dry_core(x, s);
         if (lt(core_after, core_before) && gt0(core_capacity(x, s))) {
             // chem::react_cell: at the core's temperature before it shrank.
@@ -868,7 +890,7 @@ fn sides_main(@builtin(global_invocation_id) id: vec3<u32>) {
     let x = load(c);
     let s = subst(x.substance);
     let amb = ambient();
-    let reach = limits[2u * c + RP.pad1];
+    let reach = limits[2u * c + RP.pad1] & REACH_MASK;
     let share = solid_share(x, s);
     let k = sub(add(of_f(share, s.conductivity), i_(C_AIR_COND)), of_f(share, i_(C_AIR_COND)));
     let t = gas_temp(x);
@@ -1175,6 +1197,9 @@ fn dstar_root(@builtin(global_invocation_id) id: vec3<u32>) {
 // flame fills (per mille, from release_sum), added up along the axis.
 fn fill_of(c: u32) -> i32 { return i32(atomicLoad(&acc[6u * c + 1u - RP.label_final])); }
 
+// The scale word's top bit: a solid at ignition lies against the cell.
+const TOUCHES_IGNITION: u32 = 0x80000000u;
+const REACH_MASK: u32 = 0x7fffffffu;
 @compute @workgroup_size(64)
 fn eddy_scale(@builtin(global_invocation_id) id: vec3<u32>) {
     let c = cell_of(id);
@@ -1200,6 +1225,17 @@ fn eddy_scale(@builtin(global_invocation_id) id: vec3<u32>) {
                 width = min(width, thick * C_CELL_MM / 1000);
             }
             scale = u32(max(min(d, width), C_CELL_MM));
+        }
+    }
+    // chem::touches_ignition, beside the scale (read before the reaction
+    // writes any cell; only fine fuel asks).
+    let x = load(c);
+    if (fine_fuel(x, subst(x.substance))) {
+        for (var f = 0u; f < 6u; f++) {
+            let n = step(c, f / 2u, (f & 1u) == 1u, false);
+            if (n == OUT || n == NONE) { continue; }
+            let y = load(n);
+            if (gt0(add(add(y.solid[0], y.solid[1]), y.solid[2])) && !lt(surface_temperature(y, subst(y.substance)), i_(C_IGNITION))) { scale = scale | TOUCHES_IGNITION; break; }
         }
     }
     limits[2u * c + 1u - RP.pad1] = scale;

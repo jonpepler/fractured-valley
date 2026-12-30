@@ -200,15 +200,29 @@ try {
     check(s.edits > skipped, `skip a season (${Date.now() - t0} ms)`)
   }
 
-  // Ignite: hold a flame to it for 2 s.
+  // Ignite, a tap: however quick the click, the flame is held for 6 ticks
+  // (0.3 s), as a flame lights grass only once it has boiled off the water at
+  // its surface (bug 94).
   await page.click('button[data-tool="ignite"]')
-  const lit = s.edits
+  // One edit a tick: the brush is still its default single cell here.
+  const tapped = s.edits
   await page.mouse.move(mid.x, mid.y)
   await page.mouse.down()
-  await page.waitForTimeout(2000)
   await page.mouse.up()
-  s = await until('ignited', s => s.edits > lit + 5, 20_000)
-  check(s.edits > lit + 5, `ignite: ${s.edits - lit} ticks of flame`)
+  s = await until('tapped', s => s.edits >= tapped + 6, 20_000)
+  await page.waitForTimeout(1000)
+  s = (await look()).s ?? s
+  check(s.edits - tapped >= 6, `ignite tap: ${s.edits - tapped} ticks of flame (at least 6)`)
+
+  // Ignite: hold a flame to the green grass beside the block for 2 s (40
+  // ticks): it needs about 1.5 s to light (bug 94).
+  const lit = s.edits
+  await page.mouse.move(mid.x + box.width / 6, mid.y)
+  await page.mouse.down()
+  s = await until('held 2 s', s => s.edits >= lit + 40, 60_000)
+  await page.mouse.up()
+  s = await until('grass alight', s => s.lit > 0, 30_000).catch(() => s)
+  check(s.edits - lit >= 40 && s.lit > 0, `ignite: ${s.edits - lit} ticks of flame, ${s.lit} cells alight`)
 
   // Run to tick 100 (and a bit, at 4×).
   await page.selectOption('#speed', '4')

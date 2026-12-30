@@ -638,6 +638,7 @@ impl Sim {
             }
         });
         // The bodies' loads are spent (the caller writes them each tick).
+        w.clear_held_flames();
         w.end_body_loads();
         for t in &w.tallies { self.books.record(t) }
         // Which bricks may sleep through the next tick.
@@ -842,6 +843,7 @@ impl Sim {
         });
         }
         // The bodies' loads are spent (the caller writes them each tick).
+        w.clear_held_flames();
         w.end_body_loads();
         for t in &w.tallies { self.books.record(t) }
         timed!(self, 6, lv.end_tick(w, &mut self.books));
@@ -997,9 +999,13 @@ fn apply(w: &mut World, books: &mut Books, bodies: &mut Bodies, c: Command) {
             if x < w.nx && y < w.ny && z < w.nz {
                 let subs = w.subs.clone();
                 let c = w.get_mut(x, y, z);
+                // A held flame is a pilot for this tick's reaction in the cell
+                // it touches (bug 94), even when it can give no more heat.
+                if energy.0 > 0 { c.held_flame = true }
                 let energy = held_flame(c, &subs, energy);
                 *c.surface_store(&subs) += energy;
                 books.commands += energy.0 as i128;
+                if c.held_flame { w.held_flames.push((x, y, z)) }
             }
         }
         Command::Gas { x, y, z, mass } => {

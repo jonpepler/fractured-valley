@@ -159,8 +159,10 @@ fn a_scripted_collapse_gives_the_same_bits_on_every_machine() {
 /// light grass that takes and sends infrared in shares of at most half a
 /// kelvin, not whole packets (bug 85, second half): was 0x012d_a52b_caf7_948a;
 /// and for windows that touch sharing one wind (WO31 bug 112): was
-/// 0x203c_0b8a_443f_f3d0.)
-const VALLEY_FIRE: u64 = 0x875f_2667_9d18_aa77;
+/// 0x203c_0b8a_443f_f3d0; and for fuel that lights only from a flame, a hot
+/// solid touching it or its own heat at ignition, a flame first boiling off
+/// the skin's water (bug 94): was 0x875f_2667_9d18_aa77.)
+const VALLEY_FIRE: u64 = 0xe78f_c29c_9c87_34c1;
 
 #[test]
 fn a_valley_fire_on_split_windows_gives_the_same_bits_on_every_machine() {

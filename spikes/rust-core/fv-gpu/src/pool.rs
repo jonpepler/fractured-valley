@@ -804,7 +804,7 @@ impl PoolDiffusion {
         let word = self.rp[11] as usize;
         (0..w.cells.len()).map(|i| {
             let c = self.slot_of[i / BRICK_CELLS] * BRICK_CELLS + i % BRICK_CELLS;
-            data[2 * c + word]
+            data[2 * c + word] & 0x7fff_ffff
         }).collect()
     }
 

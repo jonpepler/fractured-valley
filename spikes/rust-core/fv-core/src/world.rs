@@ -377,6 +377,9 @@ pub struct World {
     /// keeps) before the reaction, so it is not saved or hashed. Zero (dark)
     /// in a new world, for a caller running `chem::react` on its own.
     pub daylight_w_m2: i64,
+    /// The cells a held flame touched this tick ([`crate::cell::Cell::held_flame`]),
+    /// cleared at the tick's end: not saved or hashed.
+    pub held_flames: Vec<(usize, usize, usize)>,
     pub nx: usize,
     pub ny: usize,
     pub nz: usize,
@@ -782,7 +785,7 @@ impl World {
             cells: vec![outside_air; n], next: vec![outside_air; n], tallies: vec![Tally::default(); index.len()],
             seed, tick: 0, ambient, outside_air, sleep,
             skip: vec![false; index.len()], skip_needed: vec![true; index.len()], any_skip: false, writes: 0, index,
-            kept: Default::default(), needed_cells: Vec::new(), gen: None, kept_edits: None, levelled: false, fat_bricks: Vec::new(), body_loads: Default::default(), body_loads_was: Default::default(), daylight_w_m2: 0,
+            kept: Default::default(), needed_cells: Vec::new(), gen: None, kept_edits: None, levelled: false, fat_bricks: Vec::new(), body_loads: Default::default(), body_loads_was: Default::default(), daylight_w_m2: 0, held_flames: Vec::new(),
         }
     }
 
@@ -796,7 +799,7 @@ impl World {
         World {
             nx: bx * B, ny: by * B, nz: bz * B, bx, by, bz, subs, cells: Vec::new(), next: Vec::new(), tallies: Vec::new(),
             seed, tick: 0, ambient, outside_air, sleep: crate::sleep::Sleep::new(0),
-            skip: Vec::new(), skip_needed: Vec::new(), any_skip: false, writes: 0, index, kept: Default::default(), needed_cells: Vec::new(), gen: None, kept_edits: None, levelled: false, fat_bricks: Vec::new(), body_loads: Default::default(), body_loads_was: Default::default(), daylight_w_m2: 0,
+            skip: Vec::new(), skip_needed: Vec::new(), any_skip: false, writes: 0, index, kept: Default::default(), needed_cells: Vec::new(), gen: None, kept_edits: None, levelled: false, fat_bricks: Vec::new(), body_loads: Default::default(), body_loads_was: Default::default(), daylight_w_m2: 0, held_flames: Vec::new(),
         }
     }
 
@@ -904,6 +907,14 @@ impl World {
     }
 
     /// End of a step's structure and falling pieces: the loads are spent.
+    /// Clears the held-flame marks of this tick's commands (see
+    /// [`crate::cell::Cell::held_flame`]), wherever the cells now are, so none
+    /// outlives its tick, even in a cell the reaction didn't visit.
+    pub(crate) fn clear_held_flames(&mut self) {
+        for (x, y, z) in std::mem::take(&mut self.held_flames) {
+            if let Some(i) = self.try_idx(x, y, z) { self.cells[i].held_flame = false }
+        }
+    }
     pub(crate) fn end_body_loads(&mut self) {
         if self.body_loads.is_empty() && self.body_loads_was.is_empty() { return }
         self.body_loads_was = core::mem::take(&mut self.body_loads);

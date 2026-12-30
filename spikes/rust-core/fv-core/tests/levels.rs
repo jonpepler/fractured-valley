@@ -766,6 +766,33 @@ fn row4_at_scale_refinement_runs_ahead_of_a_grass_fire_with_coarse_left_over() {
     strip_row4(ROW4_STRIP, "row 4, 25.6 m", 0.2);
 }
 
+/// A grass fire saved as it spreads, its ground ahead still coarse, plays on
+/// exactly as the fire that was never saved, bricks turning fine before it.
+/// A front starts only beside fire (bug 94): whether a cell burnt last tick
+/// is its `lit` mark and how far its front has gone is `front`, both in the
+/// save, and a brick with either is kept fine.
+#[test]
+fn a_grass_fire_saved_as_it_spreads_plays_on_the_same() {
+    let s = Strip { nx: 192, nz: 16, wind: 1_000, ticks: 0, coarse_from: 3 };
+    let mut a = s.sim();
+    a.enable_levels(Params::default(), &from_x(&a, s.coarse_from));
+    for _ in 0..60 { a.step() }
+    let lit = a.world.cells.iter().filter(|c| c.lit).count();
+    let fronts = a.world.cells.iter().filter(|c| c.front > 0 && c.front < u16::MAX).count();
+    let coarse = |s: &Sim| s.levels.as_ref().unwrap().is_coarse.iter().filter(|&&c| c).count();
+    let before = coarse(&a);
+    assert!(lit > 0 && fronts > 0 && before > 0, "saved mid-spread with coarse ground ahead: {lit} lit, {fronts} fronts part way, {before} coarse bricks");
+    let mut b = fv_core::checkpoint::import(&fv_core::checkpoint::export(&a));
+    assert_eq!(a.hash(), b.hash());
+    for t in 1..=160 {
+        a.step();
+        b.step();
+        assert_eq!(a.hash(), b.hash(), "tick {t} after the save");
+        check(&b, t, false);
+    }
+    assert!(coarse(&b) < before, "bricks ahead turned fine after the save: {} of {before} still coarse", coarse(&b));
+}
+
 /// Row 4 at scale's strip (see above).
 const ROW4_STRIP: Strip = Strip { nx: 256, nz: 16, wind: 1_000, ticks: 240, coarse_from: 2 };
 

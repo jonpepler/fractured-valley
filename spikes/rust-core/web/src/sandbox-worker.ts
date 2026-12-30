@@ -79,6 +79,13 @@ let stepOnce = false
 // a tick ahead can tell whether it was sent a step too many or ran free).
 const counts = { steps: 0, stepped: 0, ran: 0, grown: 0 }
 let hold: { at: [number, number, number]; joules: number; waterUm: number; brush: number } | null = null
+/** A torch tap lasts at least this many ticks (0.3 s), however quick the
+ * click: a flame lights grass only once its heat has boiled off the water at
+ * the surface, which takes 2 to 4 ticks of the torch on dry grass (bug 94). */
+const MIN_TORCH_TICKS = 6
+/** Ticks the hold has run since the button went down; and whether it was let go early. */
+let holdTicks = 0
+let letGo = false
 let soundOn = false
 /** Where the ears are: 1.6 m over the ground the camera looks at. */
 let ears: [number, number, number] | null = null
@@ -160,6 +167,8 @@ function applyHold() {
   const b = hold.brush ?? 0
   if (hold.joules > 0) for (let j = -b; j <= b; j++) for (let i = -b; i <= b; i++) sim.heat(x + i, y + j, z, hold.joules)
   if (hold.waterUm > 0) sim.put_box(x - b, y - b, z, x + b, y + b, z, 'water', 0, false, hold.waterUm, 15)
+  holdTicks++
+  if (letGo && holdTicks >= MIN_TORCH_TICKS) { hold = null; letGo = false }
 }
 
 /** Which living things this build of the sim can place or grow, and their
@@ -345,7 +354,14 @@ self.onmessage = async ({ data }: MessageEvent<ToWorker>) => {
         }
         break
       }
-      case 'hold': hold = data.at ? { at: data.at, joules: data.joules, waterUm: data.waterUm, brush: data.brush ?? 0 } : null; break
+      case 'hold':
+        if (data.at) {
+          if (!hold || letGo) holdTicks = 0
+          hold = { at: data.at, joules: data.joules, waterUm: data.waterUm, brush: data.brush ?? 0 }
+          letGo = false
+        } else if (hold && hold.joules > 0 && holdTicks < MIN_TORCH_TICKS) letGo = true
+        else { hold = null; letGo = false }
+        break
       case 'bench': {
         if (!fv) await init(data.options.threads)
         busy = true
