@@ -1202,20 +1202,31 @@ pub fn coarse_face(lo: &Fields, a: &CSide, hi: &Fields, b: &CSide, u: i64, axis:
     let mut f = Flux::default();
     if !carry_only { coarse_face_still(&mut f, lo, a, hi, b, u, axis, open16, gas16, ambient) }
     // Carrying, upwind from the old state.
-    // (`gen`, a generated world: open water lets air over it but has no
-    // room for any, so nothing is carried into it.)
-    if flow != 0 && open16 > 0 && (!gen || (a.room > 0 && b.room > 0)) {
-        let c = if flow > 0 {
-            // The outside below gives speed·dt/dx of itself; a cell its scaled share.
-            let s = if outside < 0 { Fraction(share_open(u, flow, open16, KIDS as i64, steps).min(Fraction::ONE.0)) } else { face_share_c(total_lo, share_open(u, flow, open16, a.kids, steps)) };
-            carry_c(lo, a.t, s, 1)
-        } else {
-            let s = if outside > 0 { Fraction(share_open(u, flow, open16, KIDS as i64, steps).min(Fraction::ONE.0)) } else { face_share_c(total_hi, share_open(u, flow, open16, b.kids, steps)) };
-            carry_c(hi, b.t, s, -1)
-        };
-        add_flux(&mut f, &c);
-    }
+    let (sign, s) = carry_src(a, b, u, open16, flow, total_lo, total_hi, outside, gen, steps);
+    if sign > 0 { add_flux(&mut f, &carry_c(lo, a.t, s, 1)) }
+    if sign < 0 { add_flux(&mut f, &carry_c(hi, b.t, s, -1)) }
     f
+}
+
+/// [`coarse_face`]'s carrying, split from the donor's fields: which side
+/// gives (+1: the lower, −1: the upper, 0: nothing is carried) and the
+/// donor's share. `carry_c(donor, donor's t, share, sign)` is exactly the
+/// carry `coarse_face` adds; everything here is fixed over a coarse step's
+/// sub-steps (the flow, the open faces and each cell's whole outflow share
+/// don't change between them), only the donor's fields and temperature move.
+/// (`gen`, a generated world: open water lets air over it but has no
+/// room for any, so nothing is carried into it.)
+#[allow(clippy::too_many_arguments)]
+fn carry_src(a: &CSide, b: &CSide, u: i64, open16: i64, flow: i64, total_lo: u64, total_hi: u64, outside: i64, gen: bool, steps: i64) -> (i64, Fraction) {
+    if flow == 0 || open16 <= 0 || (gen && !(a.room > 0 && b.room > 0)) { return (0, Fraction(0)) }
+    if flow > 0 {
+        // The outside below gives speed·dt/dx of itself; a cell its scaled share.
+        let s = if outside < 0 { Fraction(share_open(u, flow, open16, KIDS as i64, steps).min(Fraction::ONE.0)) } else { face_share_c(total_lo, share_open(u, flow, open16, a.kids, steps)) };
+        (1, s)
+    } else {
+        let s = if outside > 0 { Fraction(share_open(u, flow, open16, KIDS as i64, steps).min(Fraction::ONE.0)) } else { face_share_c(total_hi, share_open(u, flow, open16, b.kids, steps)) };
+        (-1, s)
+    }
 }
 
 /// [`coarse_face`]'s conduction, mixing and pressure (once a coarse step).
@@ -1261,6 +1272,20 @@ fn coarse_face_still(f: &mut Flux, lo: &Fields, a: &CSide, hi: &Fields, b: &CSid
         }
     }
 }
+
+/// One coarse face's carrying over a coarse step's later sub-steps
+/// ([`Levels::coarse_fluxes_into`]): built once in the first sub-step, since
+/// the flow, each donor's share and the background's own carrying (a
+/// generated world) are fixed over the step — only the donor's fields and
+/// temperature move between sub-steps. So are a window's faces: the map of
+/// them (`window_faces`) is made before the first sub-step and only read in
+/// it, and the background they net moves by the same flow and shares; where
+/// the window's flow is solved within a step, `window_fluxes_again` works
+/// the whole step out again, these with it. `donor` is the cell whose fields are
+/// carried (`NO_CELL`: none, or the box's outside, whose carrying is fixed);
+/// `fixed` is that fixed carrying net of the background's own.
+struct CarryFace { lo: u32, hi: u32, donor: u32, sign: i8, share: Fraction, fixed: Flux }
+const NO_CELL: u32 = u32::MAX;
 
 /// Children of a coarse cell, as a cell's 64 children are numbered:
 /// (z·4 + y)·4 + x within the coarse cell.
@@ -2410,11 +2435,11 @@ impl Levels {
         outside[ENERGY] = out_cell.energy.0 * KIDS as i64;
         let out_side = coarse_side(&outside, CELL_VOLUME_ML * KIDS as i64, true, 0, amb);
         // Each uncovered cell's faces' velocities (−x, +x, −y, +y, −z, +z), looked up once.
-        let fu: Vec<[i64; 6]> = (0..n).map(|c| {
+        let fu: Vec<[i64; 6]> = per_index(n, |c| {
             if self.covered(c) { return [0; 6] }
             let c3 = self.cxyz(c).map(|v| v as i64);
             core::array::from_fn(|side| { let (axis, up) = (side / 2, side % 2 == 1); let mut p = c3; if !up { p[axis] -= 1 } self.flow.cell_face(p[0], p[1], p[2], axis) })
-        }).collect();
+        });
         // The coarse flow's own faces (`fu_c`) feed the 80 cm blocks'
         // balancing (`gas_flows`) and the background's netting; a face a
         // window gives carries by the window's (`window_faces`), balanced
@@ -2422,20 +2447,20 @@ impl Levels {
         // side balanced its inner faces against both flows at once, and
         // moved a sixth of a coarse cell's air in a step: WO31 bug 19.)
         let fu_c = fu;
-        let fu: Vec<[i64; 6]> = (0..n).map(|c| {
+        let fu: Vec<[i64; 6]> = per_index(n, |c| {
             if self.covered(c) { return [0; 6] }
             let c3 = self.cxyz(c).map(|v| v as i64);
             core::array::from_fn(|side| { let (axis, up) = (side / 2, side % 2 == 1); let mut p = c3; if !up { p[axis] -= 1 } win.get(&(p, axis as u8)).map_or(fu_c[c][side], |v| v.0) })
-        }).collect();
+        });
         let face_u = |c: usize, axis: usize, dir: i64| -> i64 { fu[c][axis * 2 + (dir > 0) as usize] };
         let face_uc = |c: usize, axis: usize, dir: i64| -> i64 { fu_c[c][axis * 2 + (dir > 0) as usize] };
         // The same of the background's own flow (`bg_flow`), for the netting.
         let bgf = self.bg_flow.as_ref().filter(|_| gen);
-        let fu_bg: Vec<[i64; 6]> = match bgf { None => Vec::new(), Some(bf) => (0..n).map(|c| {
+        let fu_bg: Vec<[i64; 6]> = match bgf { None => Vec::new(), Some(bf) => per_index(n, |c| {
             if self.covered(c) { return [0; 6] }
             let c3 = self.cxyz(c).map(|v| v as i64);
             core::array::from_fn(|side| { let (axis, up) = (side / 2, side % 2 == 1); let mut p = c3; if !up { p[axis] -= 1 } bf.cell_face(p[0], p[1], p[2], axis) })
-        }).collect() };
+        }) };
         let use_bg = !fu_bg.is_empty();
         // (Where the two flows differ by at most the velocity's last unit,
         // the face nets under the cell's own flow: a unit's difference is
@@ -2477,7 +2502,7 @@ impl Levels {
         };
         // Each uncovered cell's whole outflow share over one of `steps`
         // sub-steps (as `outflow_share`).
-        let total_for = |steps: i64| -> Vec<u64> { (0..n).map(|c| {
+        let total_for = |steps: i64| -> Vec<u64> { per_index(n, |c| {
             if self.covered(c) { return 0 }
             let c3 = self.cxyz(c);
             let mut t = 0u64;
@@ -2488,7 +2513,7 @@ impl Levels {
                 if fm < 0 { t += share_open(minus, fm, open16(c, axis, -1), kids[c], steps) }
             }
             t
-        }).collect() };
+        }) };
         // Carrying in as few sub-steps as keep every cell's outflow share
         // at or under all it holds (CFL, as the 10 cm level's): one in air
         // under ~2 m/s. (In one, a 5 m/s wind's share was scaled down to it:
@@ -2497,7 +2522,7 @@ impl Levels {
         // the state the earlier left, and nothing else crosses the faces.
         // The background flow's outflow shares (its netted term carries by
         // them), the same way.
-        let total_bg_for = |steps: i64| -> Vec<u64> { if !use_bg { Vec::new() } else { (0..n).map(|c| {
+        let total_bg_for = |steps: i64| -> Vec<u64> { if !use_bg { Vec::new() } else { per_index(n, |c| {
             if self.covered(c) { return 0 }
             let c3 = self.cxyz(c);
             let mut t = 0u64;
@@ -2508,23 +2533,31 @@ impl Levels {
                 if fm < 0 { t += share_open(minus, fm, open16(c, axis, -1), kids[c], steps) }
             }
             t
-        }).collect() } };
+        }) } };
         // (The sub-steps keep both flows' shares in hand: the background's
         // can be the faster where the fire slows the air.)
         let total1 = total_for(1);
         let total_bg1 = total_bg_for(1);
         let worst = (0..n).filter(|&c| !self.covered(c)).map(|c| total1[c].max(total_bg1.get(c).copied().unwrap_or(0))).max().unwrap_or(0);
-        let steps = (worst.div_ceil(Fraction::ONE.0) as i64).clamp(1, COARSE_MAX_STEPS);
+        let most = COARSE_MAX_STEPS;
+        #[cfg(test)]
+        let most = tests::MOST_STEPS.with(|m| m.get()).unwrap_or(most);
+        let steps = (worst.div_ceil(Fraction::ONE.0) as i64).clamp(1, most);
         let total = if steps == 1 { total1 } else { total_for(steps) };
         let total_bg = if steps == 1 { total_bg1 } else { total_bg_for(steps) };
         let sides: Vec<CSide> = sides.iter().zip(&kids).map(|(s, &k)| CSide { kids: k, ..*s }).collect();
         let bg_sides: Vec<CSide> = bg_sides.iter().zip(&kids).map(|(s, &k)| CSide { kids: k, ..*s }).collect();
         let (sides, bg_sides) = (&sides[..], &bg_sides[..]);
         // Raw face fluxes: (lower cell or usize::MAX for outside, upper cell or MAX, flux).
-        let fluxes = |fields: &[Fields], sides: &[CSide], carry_only: bool| -> Vec<(usize, usize, Flux)> {
-            let mut faces: Vec<(usize, usize, Flux)> = Vec::new();
-            for c in 0..n {
-                if self.covered(c) { continue }
+        // The first sub-step's face fluxes, worked out cell by cell (on
+        // worker threads in chunks, flattened back in cell order, so the
+        // list and its bits match the one-thread walk); each face that any
+        // flow crosses also leaves a `CarryFace` for the later sub-steps.
+        // (`carry_only`: a later sub-step's walk, that the faces kept are
+        // checked against in tests and debug builds.)
+        let fluxes = |fields: &[Fields], sides: &[CSide], carry_only: bool| -> (Vec<(usize, usize, Flux)>, Vec<CarryFace>) {
+            let cell_faces = |c: usize, faces: &mut Vec<(usize, usize, Flux)>, carry: &mut Vec<CarryFace>| {
+                if self.covered(c) { return }
                 let c3 = self.cxyz(c);
                 for axis in 0..3 {
                     for dir in [-1i64, 1] {
@@ -2562,6 +2595,20 @@ impl Levels {
                                 f.carried -= b.carried;
                             }
                             faces.push((c, nn, f));
+                            if (fl != 0 || flb != 0) && a16 > 0 {
+                                let (sign, share) = carry_src(&sides[c], &sides[nn], u, a16, fl, total[c], total[nn], 0, gen, steps);
+                                let donor = if sign > 0 { c as u32 } else if sign < 0 { nn as u32 } else { NO_CELL };
+                                let mut fixed = Flux::default();
+                                if let Some(g) = self.gen.as_ref() {
+                                    let (tc, tn) = if use_bg && !wf { (total_bg[c], total_bg[nn]) } else { (total[c], total[nn]) };
+                                    let (sb, shb) = carry_src(&bg_sides[c], &bg_sides[nn], ub, a16, flb, tc, tn, 0, gen, steps);
+                                    let b = if sb > 0 { carry_c(&g.bg[c], bg_sides[c].t, shb, 1) } else if sb < 0 { carry_c(&g.bg[nn], bg_sides[nn].t, shb, -1) } else { Flux::default() };
+                                    for k in 0..GASES { fixed.gas[k] -= b.gas[k] }
+                                    fixed.energy -= b.energy;
+                                    fixed.carried -= b.carried;
+                                }
+                                carry.push(CarryFace { lo: c as u32, hi: nn as u32, donor, sign: sign as i8, share, fixed });
+                            }
                         } else {
                             // The box's edge: outside the top, or a side next to open air; the floor is closed.
                             let floor = axis == 2 && dir < 0;
@@ -2579,11 +2626,57 @@ impl Levels {
                                 f.carried -= b.carried;
                             }
                             if dir > 0 { faces.push((c, usize::MAX, f)) } else { faces.push((usize::MAX, c, f)) }
+                            if (fl != 0 || flb != 0) && a16 > 0 {
+                                let (sign, share) = if dir > 0 { carry_src(&sides[c], &out_side, u, a16, fl, total[c], 0, 1, gen, steps) } else { carry_src(&out_side, &sides[c], u, a16, fl, 0, total[c], -1, gen, steps) };
+                                // The box's outside as the donor: its carrying is fixed.
+                                let (donor, mut fixed) = match (sign, dir > 0) {
+                                    (1, true) => (c as u32, Flux::default()),
+                                    (-1, true) => (NO_CELL, carry_c(&outside, out_side.t, share, -1)),
+                                    (1, false) => (NO_CELL, carry_c(&outside, out_side.t, share, 1)),
+                                    (-1, false) => (c as u32, Flux::default()),
+                                    _ => (NO_CELL, Flux::default()),
+                                };
+                                if let Some(g) = self.gen.as_ref() {
+                                    let tc = if use_bg && !wf { total_bg[c] } else { total[c] };
+                                    let (sb, shb) = if dir > 0 { carry_src(&bg_sides[c], &out_side, ub, a16, flb, tc, 0, 1, gen, steps) } else { carry_src(&out_side, &bg_sides[c], ub, a16, flb, 0, tc, -1, gen, steps) };
+                                    let b = match (sb, dir > 0) {
+                                        (1, true) => carry_c(&g.bg[c], bg_sides[c].t, shb, 1),
+                                        (-1, true) => carry_c(&outside, out_side.t, shb, -1),
+                                        (1, false) => carry_c(&outside, out_side.t, shb, 1),
+                                        (-1, false) => carry_c(&g.bg[c], bg_sides[c].t, shb, -1),
+                                        _ => Flux::default(),
+                                    };
+                                    for k in 0..GASES { fixed.gas[k] -= b.gas[k] }
+                                    fixed.energy -= b.energy;
+                                    fixed.carried -= b.carried;
+                                }
+                                let (lo, hi) = if dir > 0 { (c as u32, NO_CELL) } else { (NO_CELL, c as u32) };
+                                carry.push(CarryFace { lo, hi, donor, sign: sign as i8, share, fixed });
+                            }
                         }
                     }
                 }
+            };
+            #[cfg(feature = "parallel")]
+            {
+                use rayon::prelude::*;
+                if crate::world::parallel() && n >= PAR_MIN {
+                    const CHUNK: usize = 1024;
+                    let chunks: Vec<(Vec<(usize, usize, Flux)>, Vec<CarryFace>)> = (0..n.div_ceil(CHUNK)).into_par_iter().map(|j| {
+                        let (mut v, mut cr) = (Vec::new(), Vec::new());
+                        for c in j * CHUNK..((j + 1) * CHUNK).min(n) { cell_faces(c, &mut v, &mut cr) }
+                        (v, cr)
+                    }).collect();
+                    let mut faces = Vec::with_capacity(chunks.iter().map(|(v, _)| v.len()).sum());
+                    let mut carry = Vec::with_capacity(chunks.iter().map(|(_, c)| c.len()).sum());
+                    for (v, cr) in chunks { faces.extend(v); carry.extend(cr) }
+                    return (faces, carry);
+                }
             }
-            faces
+            let mut faces: Vec<(usize, usize, Flux)> = Vec::new();
+            let mut carry: Vec<CarryFace> = Vec::new();
+            for c in 0..n { cell_faces(c, &mut faces, &mut carry) }
+            (faces, carry)
         };
         // The limiter: gross outflow of each gas against what each cell may
         // give (`can`); the scaled faces go into `dc` (and `state`, the
@@ -2607,10 +2700,10 @@ impl Levels {
         // A generated world: each cell holding less gas than its background
         // air at the coarse step's start (drained, as beside a fire's
         // plume): its inflow isn't scaled by its own budget (below).
-        let drained: Vec<bool> = match self.gen.as_ref() { None => Vec::new(), Some(g) => (0..n).map(|c| {
+        let drained: Vec<bool> = match self.gen.as_ref() { None => Vec::new(), Some(g) => per_index(n, |c| {
             !self.covered(c) && self.coarse[c][..GASES].iter().sum::<i64>() < g.bg[c][..GASES].iter().sum::<i64>()
-        }).collect() };
-        let mut limit = |faces: Vec<(usize, usize, Flux)>, can: &dyn Fn(usize, usize) -> i64, state: Option<&mut Vec<Fields>>| -> (Vec<[i64; SENSIBLE + 1]>, Vec<[i64; SENSIBLE + 1]>) {
+        }) };
+        let mut limit = |mut faces: Vec<(usize, usize, Flux)>, can: &(dyn Fn(usize, usize) -> i64 + Sync), state: Option<&mut Vec<Fields>>| -> (Vec<[i64; SENSIBLE + 1]>, Vec<[i64; SENSIBLE + 1]>) {
             let mut leaving = vec![[0i64; SENSIBLE + 1]; n];
             for (lo, hi, f) in &faces {
                 for k in 0..GASES {
@@ -2623,19 +2716,19 @@ impl Levels {
             }
             let share = |c: usize, k: usize| { let can = can(c, k); if leaving[c][k] > can { mul_div(can, FULL, leaving[c][k]) as i64 } else { FULL } };
             // Each cell's scale for its gases, and for its sensible heat.
-            let ppm: Vec<(i64, i64)> = (0..n).map(|c| {
+            let ppm: Vec<(i64, i64)> = per_index(n, |c| {
                 if covered[c] { return (FULL, FULL) }
                 ((0..GASES).map(|k| share(c, k)).min().unwrap_or(FULL), share(c, SENSIBLE))
-            }).collect();
-            let mut gone = vec![[0i64; SENSIBLE + 1]; n];
-            let mut got = vec![[0i64; SENSIBLE + 1]; n];
-            let mut state = state;
-            for (lo, hi, mut f) in faces {
+            });
+            // Each face's scale reads only its own flux and the two cells'
+            // scales, so the faces are scaled in place on worker threads
+            // (the same bits in the same slots as one thread writes).
+            let scale = |lo: usize, hi: usize, f: &mut Flux| -> bool {
                 // A face's gas by both cells' gas scales (but see below); its heat by the scale
                 // of each cell it takes sensible heat from (not of one it
                 // gives to, so a drained cell still fills), and its gas and
                 // carried heat by that too (energy goes with its gas).
-                let heat = |c: usize, side: i64| if c != usize::MAX && sensible_out(&f, side) > 0 { ppm[c].1 } else { FULL };
+                let heat = |c: usize, side: i64| if c != usize::MAX && sensible_out(f, side) > 0 { ppm[c].1 } else { FULL };
                 let ph = heat(lo, 1).min(heat(hi, -1));
                 // Gas by the scale of each cell it flows out of (its donor:
                 // `lo` for a gas going up, `hi` for one coming down) and of
@@ -2650,9 +2743,26 @@ impl Levels {
                 };
                 let p = gas(lo, 1).min(gas(hi, -1)).min(ph);
                 // One scale for the whole face, its conduction too.
-                scale_face(&mut f, p, p);
-                counts[0] += 1;
-                if p < FULL { counts[1] += 1 }
+                scale_face(f, p, p);
+                p < FULL
+            };
+            counts[0] += faces.len() as u64;
+            #[allow(unused_labels)]
+            'scaled: {
+                #[cfg(feature = "parallel")]
+                {
+                    use rayon::prelude::*;
+                    if crate::world::parallel() && faces.len() >= PAR_MIN {
+                        counts[1] += faces.par_iter_mut().with_min_len(64).map(|(lo, hi, f)| scale(*lo, *hi, f) as u64).sum::<u64>();
+                        break 'scaled;
+                    }
+                }
+                for (lo, hi, f) in faces.iter_mut() { counts[1] += scale(*lo, *hi, f) as u64 }
+            }
+            let mut gone = vec![[0i64; SENSIBLE + 1]; n];
+            let mut got = vec![[0i64; SENSIBLE + 1]; n];
+            let mut state = state;
+            for (lo, hi, f) in faces {
                 if lo != usize::MAX { gone[lo][SENSIBLE] += sensible_out(&f, 1); got[lo][SENSIBLE] += sensible_out(&f, -1) }
                 if hi != usize::MAX { gone[hi][SENSIBLE] += sensible_out(&f, -1); got[hi][SENSIBLE] += sensible_out(&f, 1) }
                 let e = f.energy.0 + f.carried.0;
@@ -2685,7 +2795,7 @@ impl Levels {
         // its coarse faces bring in, below): the fine level's pulls are
         // budgeted by gas, and the gas they draw takes its heat with it.
         let can0 = |c: usize, k: usize| { let v = if k == SENSIBLE { sensible(&coarse[c]) } else { coarse[c][k].max(0) }; if !beside[c] { v * 7 / 8 } else if k == SENSIBLE { v * EDGE_SHARE_16 / 16 } else { mul_div(v, FULL * 7 / 8 - reserve[c], FULL) as i64 } };
-        let first = fluxes(coarse, sides, false);
+        let (first, carry) = fluxes(coarse, sides, false);
         if steps == 1 {
             limit(first, &can0, None);
         } else {
@@ -2706,9 +2816,31 @@ impl Levels {
             // Elsewhere 7/8 of what each sub-step starts with.
             let mut left: Vec<[i64; SENSIBLE + 1]> = (0..n).map(|c| core::array::from_fn(|k| (can0(c, k) - gone[c][k] + if beside[c] { got[c][k] } else { 0 }).max(0))).collect();
             for _ in 1..steps {
-                // Each donor's gas at its temperature as the last sub-step left it.
-                let now: Vec<CSide> = (0..n).map(|c| { let s = sides[c]; CSide { t: if covered[c] { s.t } else { coarse_side(&state[c], s.room, s.permeable, s.drag, amb).t }, ..s } }).collect();
-                let faces = fluxes(&state, &now, true);
+                // Each donor's gas at its temperature as the last sub-step
+                // left it; each face from its `CarryFace` (the same faces, in
+                // the same order and bits, as walking every cell again).
+                let now_t: Vec<i64> = per_index(n, |c| { let s = &sides[c]; if covered[c] { s.t } else { coarse_side(&state[c], s.room, s.permeable, s.drag, amb).t } });
+                let st = &state;
+                let faces: Vec<(usize, usize, Flux)> = per_index_min(carry.len(), 2048, |i| {
+                    let cf = &carry[i];
+                    let mut f = if cf.donor != NO_CELL { carry_c(&st[cf.donor as usize], now_t[cf.donor as usize], cf.share, cf.sign as i64) } else { Flux::default() };
+                    add_flux(&mut f, &cf.fixed);
+                    let at = |v: u32| if v == NO_CELL { usize::MAX } else { v as usize };
+                    (at(cf.lo), at(cf.hi), f)
+                });
+                // The faces kept give what walking every cell again would.
+                #[cfg(any(test, debug_assertions))]
+                {
+                    let now: Vec<CSide> = (0..n).map(|c| CSide { t: now_t[c], ..sides[c] }).collect();
+                    assert!(fluxes(&state, &now, true).0 == faces, "the carrying kept from the first sub-step");
+                    #[cfg(test)]
+                    {
+                        // A window's faces of cells that would send out more than they hold.
+                        let over = |c: usize| total[c].max(total_bg.get(c).copied().unwrap_or(0)) > Fraction::ONE.0;
+                        let scaled = win.keys().filter(|(p, _)| p.iter().all(|&v| v >= 0) && self.cidx_opt(p[0] as usize, p[1] as usize, p[2] as usize).is_some_and(|c| !covered[c] && over(c))).count();
+                        tests::KEPT_CHECKED.with(|k| { let v = k.get(); k.set([v[0] + 1, v[1] + faces.len() as u64, v[2] + win.len() as u64, v[3] + scaled as u64]) });
+                    }
+                }
                 let can: Vec<[i64; SENSIBLE + 1]> = (0..n).map(|c| core::array::from_fn(|k| if beside[c] { left[c][k] } else if k == SENSIBLE { sensible(&state[c]) * 7 / 8 } else { state[c][k].max(0) * 7 / 8 })).collect();
                 let (gone, got) = limit(faces, &|c, k| can[c][k], Some(&mut state));
                 for c in 0..n { for k in 0..=SENSIBLE { left[c][k] = (left[c][k] - gone[c][k] + if beside[c] { got[c][k] } else { 0 }).max(0) } }
@@ -6298,6 +6430,54 @@ impl Levels {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    thread_local! {
+        /// Later carrying sub-steps whose kept faces were checked against
+        /// the full walk (`coarse_fluxes_into`), the faces checked, the
+        /// windows' faces there were, and those of them whose lower cell's
+        /// outflow shares are scaled down (past all it holds in a sub-step).
+        pub(super) static KEPT_CHECKED: std::cell::Cell<[u64; 4]> = const { std::cell::Cell::new([0; 4]) };
+        /// Instead of `COARSE_MAX_STEPS`, where a test sets it.
+        pub(super) static MOST_STEPS: std::cell::Cell<Option<i64>> = const { std::cell::Cell::new(None) };
+    }
+
+    /// The coarse step keeps each face's carrying parts from its first
+    /// sub-step (`CarryFace`). A windy generated valley with ground held
+    /// finely has windows' faces, netted against the background under the
+    /// window's own flow: in every later sub-step, the faces kept are those
+    /// that walking every cell again gives (asserted in
+    /// `coarse_fluxes_into`, in tests; this makes sure it is reached).
+    #[test]
+    fn faces_kept_over_the_sub_steps_hold_in_a_windy_valley_with_windows() {
+        use crate::gen::{Edits, Generator, Params as GenParams};
+        // As the game steps, then in the strongest wind the flow carries with
+        // only two sub-steps allowed: cells then send out more than they hold
+        // in one, and their shares are scaled down (a window's faces' by the
+        // window's flow). No wind tried takes more sub-steps than the game
+        // allows, so only this shows the scaling.
+        for (most, wind) in [(None, [6_000, 2_000]), (Some(2), [crate::flow::MAX_SPEED; 2])] {
+            MOST_STEPS.with(|m| m.set(most));
+            let g = Generator::new(7, GenParams { lake_tile: 1_024, tile_margin: 256, ..GenParams::default() });
+            let (x, y) = (g.params().valley_x + 60, 160);
+            let z = g.height(x, y) + 1;
+            let n = 10;
+            let (x0, y0) = ((x / 8) as i32 - n / 2, (y / 8) as i32 - n / 2);
+            let (mut lo, mut hi) = (i32::MAX, i32::MIN);
+            for by in y0..y0 + n { for bx in x0..x0 + n { let (a, b) = g.column_span(bx, by); lo = lo.min(a); hi = hi.max(b) } }
+            let w = g.pool(Edits::new(), [x0, y0, lo], [n as usize, n as usize, (hi - lo + 3) as usize], (g.params().floor_z / 8) as i32);
+            let mut sim = crate::sim::Sim::new(w, crate::rad::Sky::afternoon());
+            sim.flow.wind_mean = wind;
+            sim.enable_levels_gen(Params::default(), &[[(x / 8) as i32 - x0, (y / 8) as i32 - y0, (z / 8) as i32 - lo]]);
+            KEPT_CHECKED.with(|k| k.set([0; 4]));
+            for _ in 0..80 { sim.step(); }
+            assert_eq!((sim.energy_gap(), sim.mass_gap()), (0, 0));
+            let [subs, faces, windows, scaled] = KEPT_CHECKED.with(|k| k.get());
+            eprintln!("most sub-steps {most:?}: {subs} later sub-steps, {faces} faces kept, {windows} windows' faces, {scaled} of them scaled");
+            assert!(subs > 0 && faces > 0 && windows > 0, "nothing was checked");
+            assert!(most.is_none() || scaled > 0, "no window's face was scaled");
+        }
+        MOST_STEPS.with(|m| m.set(None));
+    }
 
     /// Bug 107: the coarse flow's wind exposure (its distances, shut box
     /// sides and coarse correction) is worked out again only when the
