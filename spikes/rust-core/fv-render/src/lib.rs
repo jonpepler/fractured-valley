@@ -181,6 +181,12 @@ const TICK_SECONDS: f32 = 0.05;
 /// A surface counts as lit above this (W/m²): a tenth of the darkest the
 /// eye adapts to (`Exposure::min_w_m2`'s default).
 const LIT_MIN: f32 = 1.4e-7;
+/// Whether the eye adapted to the night alone draws the land beside a fire
+/// (light.wgsl `shown`). Off until its key is steady (WO28, 29 Dec 2026):
+/// metered on the surfaces a fire leaves unlit, it moved with the flicker,
+/// and starlit land beside a campfire flickered with it (7 of 59 frames
+/// more than 5 % from the last, up to 14 %, against 2 with it off).
+const NIGHT_EYE: bool = false;
 /// A surface giving off more than this (W) is its own light source and is
 /// left out of the exposure.
 const SELF_LIT_W: f32 = 0.005;
@@ -1633,9 +1639,10 @@ impl Renderer {
         // By a fire, the eye looking away from it sees the night as it
         // would without the fire: the exposure the land beyond every
         // fire's reach would give (all the dense land loaded, not only what
-        // is on screen: steady as the fire flickers and the view moves; with
-        // none, the kept blocks and far land, and with none of those either,
-        // no night of its own to see), by the same rule as the exposure; the
+        // is on screen, meant to hold as the fire flickers and the view
+        // moves, which it doesn't yet: `NIGHT_EYE`; with none, the kept
+        // blocks and far land, and with none of those either, no night of
+        // its own to see), by the same rule as the exposure; the
         // sky's share of each light is
         // drawn at that (light.wgsl `sky_share`), never darker than the
         // fire's exposure draws it.
@@ -1646,7 +1653,10 @@ impl Renderer {
             let target = (key * hold * partial_adaptation(key)).max(floor);
             Some(self.current_night.map_or(exposure.min(target), |last| ease(last, target))) }
         };
-        let night_ratio = self.current_night.map_or(1.0, |n| (exposure / n).max(1.0) * self.adapt_w + (1.0 - self.adapt_w));
+        // (Off for now, NIGHT_EYE: its key, metered on what the fire leaves
+        // unlit, moves with the fire's flicker, and the starlit land beside
+        // a campfire flickered with it.)
+        let night_ratio = if !NIGHT_EYE { 1.0 } else { self.current_night.map_or(1.0, |n| (exposure / n).max(1.0) * self.adapt_w + (1.0 - self.adapt_w)) };
         (exposure, day, self.current_middle.map(|m| (m, self.adapt_w)), plain, night_ratio)
     }
 
