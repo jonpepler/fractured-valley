@@ -65,4 +65,5 @@ if (broken) say(`- **It stopped before finishing:** ${unfinished.join('; ') || `
 
 const bad = broken || fresh.length > 0 || gone.length > 0
 if (bad && !GATED.includes(name)) say('Report only: this doesn\'t fail the job yet.')
-process.exit(bad && GATED.includes(name) ? 1 : 0)
+// Not process.exit(): that drops output still waiting to be written.
+process.exitCode = bad && GATED.includes(name) ? 1 : 0
