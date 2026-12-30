@@ -181,6 +181,13 @@ const TICK_SECONDS: f32 = 0.05;
 /// A surface counts as lit above this (W/m²): a tenth of the darkest the
 /// eye adapts to (`Exposure::min_w_m2`'s default).
 const LIT_MIN: f32 = 1.4e-7;
+/// Whether the eye adapted to the night alone draws the land beside a fire
+/// (light.wgsl `shown`). Off (WO28, 30 Dec 2026): its exposure holds now,
+/// to 4 figures over 60 played frames, but with it on the starlit land
+/// beside a campfire still steps more than 5 % from one frame to the next
+/// 7 times in 59 (by one or two 8-bit levels, at 13.5 to 15.3) against 3
+/// with it off. On again when it steps no more than off does.
+const NIGHT_EYE: bool = false;
 /// A surface giving off more than this (W) is its own light source and is
 /// left out of the exposure.
 const SELF_LIT_W: f32 = 0.005;
@@ -1657,7 +1664,8 @@ impl Renderer {
             self.night_target = target;
             Some(self.current_night.map_or(exposure.min(target), |last| ease(last, target))) }
         };
-        let night_ratio = self.current_night.map_or(1.0, |n| (exposure / n).max(1.0) * self.adapt_w + (1.0 - self.adapt_w));
+        // (Not drawn yet: `NIGHT_EYE`.)
+        let night_ratio = if !NIGHT_EYE { 1.0 } else { self.current_night.map_or(1.0, |n| (exposure / n).max(1.0) * self.adapt_w + (1.0 - self.adapt_w)) };
         (exposure, day, self.current_middle.map(|m| (m, self.adapt_w)), plain, night_ratio)
     }
 
