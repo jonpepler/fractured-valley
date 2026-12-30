@@ -1233,19 +1233,9 @@ fn an_edit_on_coarse_ground_refines_its_brick_at_the_next_boundary() {
     assert_eq!(sim.first_impossible().map(|i| format!("{i:?}")), None);
 }
 
-/// WO31 bug 117: the windows follow the fire while the pool stays, and the
-/// ground the levels cover follows the windows. The list of it was kept
-/// while the pool stayed, so a world loaded from a save (which works it out
-/// afresh) covered other ground at its next coarse step than the running
-/// one, and a friend who joined went out of step. (The soak worker's seed
-/// 20103, whose windows change so at tick 12.)
-///
-/// Bug 119: every brick against a side of the windows' flow is covered at a
-/// coarse step's end (the flow's wind across that side is the coarse
-/// flow's there, 0 where the levels cover nothing), and a world saved just
-/// then plays the next tick as the running one.
-#[test]
-fn a_loaded_world_covers_the_ground_the_running_one_does() {
+/// Five fires in a generated valley (seed 7) in a 2.5 m/s wind, starting
+/// on ticks 0 to 6, with the levels on: the windows follow the fires.
+fn five_fires() -> Sim {
     let g = Generator::new(7, GenParams { lake_tile: 1_024, tile_margin: 256, ..GenParams::default() });
     let (n, c) = (16, [(g.params().valley_x / 8) as i32 + 35, 52]);
     let (mut lo, mut hi) = (i32::MAX, i32::MIN);
@@ -1265,6 +1255,23 @@ fn a_loaded_world_covers_the_ground_the_running_one_does() {
     }
     (sim.flow.wind_mean, sim.flow.wind_now) = ([2_500, -388], Some([2_500, -388]));
     sim.enable_levels_gen(Params { split: 99, ..Params::default() }, &fine);
+    sim
+}
+
+/// WO31 bug 117: the windows follow the fire while the pool stays, and the
+/// ground the levels cover follows the windows. The list of it was kept
+/// while the pool stayed, so a world loaded from a save (which works it out
+/// afresh) covered other ground at its next coarse step than the running
+/// one, and a friend who joined went out of step. (The soak worker's seed
+/// 20103, whose windows change so at tick 12.)
+///
+/// Bug 119: every brick against a side of the windows' flow is covered at a
+/// coarse step's end (the flow's wind across that side is the coarse
+/// flow's there, 0 where the levels cover nothing), and a world saved just
+/// then plays the next tick as the running one.
+#[test]
+fn a_loaded_world_covers_the_ground_the_running_one_does() {
+    let mut sim = five_fires();
     let (mut loaded, mut fresh): (Option<Sim>, Option<Sim>) = (None, None);
     // (The pool's regrids and the windows at the last coarse step's end; how often only the windows changed.)
     let (mut last, mut moved) = ((0, Vec::new()), 0);
@@ -1275,7 +1282,11 @@ fn a_loaded_world_covers_the_ground_the_running_one_does() {
         if let Some(b) = loaded.as_mut() {
             b.step();
             let lb = b.levels.as_ref().unwrap();
-            assert_eq!(lb.slots.keys, lv.slots.keys, "tick {t}: the ground covered");
+            // (The ground, not the order: a load lists its bricks in brick
+            // order, the running world those covered since the coarse step's
+            // start after the rest. See the next test.)
+            let sorted = |k: &[[i32; 3]]| { let mut k = k.to_vec(); k.sort_unstable(); k };
+            assert_eq!(sorted(&lb.slots.keys), sorted(&lv.slots.keys), "tick {t}: the ground covered");
             if t % fv_core::levels::SUBCYCLE == 0 { assert!(lb.gen.as_ref().unwrap().margin == lv.gen.as_ref().unwrap().margin, "tick {t}: the ground wanted") }
             assert_eq!(b.hash(), sim.hash(), "tick {t}");
         }
@@ -1300,4 +1311,34 @@ fn a_loaded_world_covers_the_ground_the_running_one_does() {
         if t % fv_core::levels::SUBCYCLE == 1 { loaded = Some(checkpoint::try_import(&checkpoint::export(&sim)).unwrap()) }
     }
     assert!(moved > 0, "the windows never moved while the pool stayed: the scene tests nothing");
+}
+
+/// A world saved in the middle of a coarse step, just after a fire has
+/// covered new bricks, lists the levels' bricks in another order than the
+/// running one (brick order, against those covered since the step's start
+/// last), and plays on the same for 60 ticks, on 1 and on 4 threads: no
+/// result depends on that order (lead, 30 Dec).
+#[test]
+fn a_world_loaded_mid_step_lists_its_bricks_otherwise_and_plays_the_same() {
+    for threads in [1, 4] {
+        fv_core::world::THREADS.store(threads, core::sync::atomic::Ordering::Relaxed);
+        let mut sim = five_fires();
+        let mut loaded = None;
+        for _ in 0..40 {
+            sim.step();
+            if sim.world.tick % fv_core::levels::SUBCYCLE == 0 { continue }
+            let b = checkpoint::try_import(&checkpoint::export(&sim)).unwrap();
+            if b.levels.as_ref().unwrap().slots.keys != sim.levels.as_ref().unwrap().slots.keys { loaded = Some(b); break }
+        }
+        let mut b = loaded.expect("no world saved in a coarse step listed its bricks in another order: the test tests nothing");
+        let t0 = sim.world.tick;
+        let sorted = |s: &Sim| { let mut k = s.levels.as_ref().unwrap().slots.keys.clone(); k.sort_unstable(); k };
+        assert_eq!(sorted(&b), sorted(&sim), "tick {t0}: the ground covered");
+        for _ in 0..60 {
+            sim.step();
+            b.step();
+            assert_eq!(b.hash(), sim.hash(), "{threads} threads, loaded at tick {t0}: tick {}", sim.world.tick);
+        }
+    }
+    fv_core::world::THREADS.store(0, core::sync::atomic::Ordering::Relaxed);
 }
