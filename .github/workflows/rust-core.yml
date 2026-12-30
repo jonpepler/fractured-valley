@@ -202,14 +202,14 @@ jobs:
       - name: fv-core's examples still compile
         working-directory: spikes/rust-core
         run: cargo check -p fv-core --examples
-      # fv-core's five longest test files run in the fv-core-heavy job,
+      # fv-core's six longest test files run in the fv-core-heavy job,
       # beside this one; this runs every other test (the library's, the
       # docs', and each other file in tests/, found here so a new one is
       # never missed).
-      - name: fv-core tests (all but the five longest, which fv-core-heavy runs)
+      - name: fv-core tests (all but the six longest, which fv-core-heavy runs)
         working-directory: spikes/rust-core
         run: |
-          heavy=" levels drift reality gen_world falls "
+          heavy=" levels drift reality gen_world falls limits "
           args=()
           for f in fv-core/tests/*.rs; do n=$(basename "$f" .rs); case "$heavy" in *" $n "*) ;; *) args+=(--test "$n");; esac; done
           echo "test files here: ${args[*]}"
@@ -352,15 +352,15 @@ jobs:
         working-directory: spikes/rust-core
         run: cargo test --release -p fv-body --test gpu a_person_walks_and_dies_the_same_with_the_state_kept_on_the_gpu -- --nocapture
 
-  # fv-core's five longest test files, in three shards beside `fv-core` (they
+  # fv-core's six longest test files, in four shards beside `fv-core` (they
   # took ~40 of its 65 min one after another): every test still runs on
-  # every push. The `heavy` list in `fv-core` must name the same five.
+  # every push. The `heavy` list in `fv-core` must name the same six.
   fv-core-heavy:
     strategy:
       fail-fast: false
       matrix:
         os: ${{ fromJSON(github.event_name == 'push' && '["ubuntu-latest"]' || '["ubuntu-latest", "windows-latest"]') }}
-        shard: ['--test levels', '--test drift --test reality', '--test gen_world --test falls']
+        shard: ['--test levels', '--test drift --test reality', '--test gen_world --test falls', '--test limits']
     runs-on: ${{ matrix.os }}
     defaults:
       run:
@@ -526,7 +526,7 @@ jobs:
       fail-fast: false
       max-parallel: 1
       matrix:
-        shard: ['--test levels', '--test drift --test reality', '--test gen_world --test falls']
+        shard: ['--test levels', '--test drift --test reality', '--test gen_world --test falls', '--test limits']
     runs-on: macos-latest
     defaults:
       run:
