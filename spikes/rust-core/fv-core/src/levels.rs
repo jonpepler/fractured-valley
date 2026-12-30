@@ -6645,6 +6645,88 @@ mod tests {
         }
     }
 
+    /// Over a coarse step the fine level draws from a coarse cell beside it
+    /// no more than its share ([`Levels::edge_share`]: the coarse cell keeps
+    /// an eighth), by diffusion and by carrying, however hard it pulls: the
+    /// box's fine half is thinned to a hundredth of its air every tick (air
+    /// pushes in at once), first in still air, then in the strongest wind
+    /// the flow carries, blowing from the coarse half. Both budgets are made
+    /// to bind: a ghost's limiter lowered, a ghost's outflow raised past one.
+    #[test]
+    fn the_fine_level_draws_within_its_share_of_a_coarse_cell() {
+        let t = celsius(15);
+        for wind in [[0, 0], [-crate::flow::MAX_SPEED, 0]] {
+            let mut sim = crate::sim::Sim::new(World::new(32, 16, 16, 3, t), crate::rad::Sky::NIGHT);
+            sim.flow.wind_mean = wind;
+            let coarse: Vec<bool> = sim.world.index.keys.iter().map(|k| k[0] >= 2).collect();
+            let fixed = coarse.iter().map(|c| !c).collect();
+            sim.enable_levels(Params { fixed: Some(fixed), ..Params::default() }, &coarse);
+            let mut most = 0i64;
+            for tick in 0..40 {
+                for z in 0..16 { for y in 0..16 { for x in 0..16 {
+                    let i = sim.world.idx(x, y, z);
+                    let c = &mut sim.world.cells[i];
+                    for g in c.gas.iter_mut() { g.0 /= 100 }
+                    c.energy.0 /= 100;
+                }}}
+                sim.step();
+                let lv = sim.levels.as_ref().unwrap();
+                if lv.sub == 0 { continue } // the next step's budget
+                for c in 0..lv.coarse.len() {
+                    if lv.covered(c) { continue }
+                    for k in 0..GASES {
+                        let (drawn, share) = (lv.pulled[c][k], lv.edge_share(c, k));
+                        assert!(drawn <= share, "wind {wind:?}, tick {tick}: {drawn} µg of gas {k} drawn from coarse cell {c}, whose share for the fine level is {share}");
+                        if share > 1_000_000 { most = most.max(drawn * 100 / share) }
+                    }
+                }
+            }
+            eprintln!("wind {wind:?}: at most {most} % of a share drawn");
+            assert!(most > 50, "wind {wind:?}: the fine level never pulled hard: {most} % of its share at most");
+        }
+    }
+
+    /// Air at its background blowing over the fine level's edge books nothing
+    /// to the coarse cells beside it: the whole exchange is the background's,
+    /// at each face's own share. A ghost sends out less than its faces ask
+    /// where its outflow is raised to its budget (`carry_scale`): then the
+    /// background's part shrinks with it, by the ghost's total, not the fine
+    /// cell's.
+    #[test]
+    fn background_air_over_a_scaled_edge_books_nothing_to_the_coarse_level() {
+        use crate::gen::{Edits, Generator, Params as GenParams};
+        let g = Generator::new(7, GenParams { lake_tile: 1_024, tile_margin: 256, ..GenParams::default() });
+        let (x, y) = (g.params().valley_x + 60, 160);
+        let z = g.height(x, y) + 1;
+        let (x0, y0, z0) = ((x / 8) as i32 - 4, (y / 8) as i32 - 4, z.div_euclid(8) as i32 - 3);
+        let mut sim = crate::sim::Sim::new(g.pool(Edits::new(), [x0, y0, z0], [8, 8, 8], (g.params().floor_z / 8) as i32), crate::rad::Sky::afternoon());
+        sim.flow.wind_mean = [6_000, 2_000];
+        sim.enable_levels_gen(Params::default(), &[[4, 4, 4]]);
+        for _ in 0..6 { sim.step() }
+        let (w, flow) = (&sim.world, &sim.flow);
+        let lv = sim.levels.as_mut().unwrap();
+        let steps = 1;
+        let air = transport::advect_air(w);
+        let mut total = vec![Fraction::ONE.0; w.cells.len()];
+        for e in &lv.edges { total[e.ghost as usize] = 4 * Fraction::ONE.0 }
+        // What each face carries if its two cells hold their background air.
+        let (mut flux, mut scaled) = (std::collections::BTreeMap::new(), 0);
+        for e in &lv.edges {
+            let u = transport::signed_face_velocity(w, flow, e.x as usize, e.y as usize, e.z as usize, e.axis as usize, e.dir as i64);
+            let from_ghost = (u > 0) == (e.dir < 0);
+            let donor = if from_ghost { e.ghost } else { e.fine } as usize;
+            if let Some(f) = lv.background_face_at(w, e, u, transport::face_share(total[donor], steps, u)) {
+                scaled += (from_ghost && f.gas.iter().any(|m| m.0 != 0)) as u32;
+                flux.insert((e.fine, e.ghost), f);
+            }
+        }
+        assert!(scaled > 100, "air blows out of {scaled} scaled ghosts");
+        let before = lv.to_climate_gas;
+        let booked = lv.carry_edges(w, flow, steps, &air, &total, |e| flux.get(&(e.fine, e.ghost)).cloned());
+        assert!(booked.len() > 100 && lv.to_climate_gas != before, "nothing was carried");
+        for (c, d) in booked { assert!(d.gas.iter().all(|m| m.0 == 0) && d.energy.0 == 0, "coarse cell {c} is booked {:?} and {:?}", d.gas, d.energy) }
+    }
+
     /// Gas in a coarse cell whose children have no room at all (water
     /// filled their pores) is shared evenly, not dropped (review finding 3:
     /// before, `share_by_room` returned zeros and the gas left the books).

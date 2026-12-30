@@ -685,3 +685,32 @@ fn hot_iron_in_grass() -> Sim {
 
 #[test]
 fn hot_iron_lights_grass_the_same_with_four_phases_on_the_gpu() { compare_phases_lazy(hot_iron_in_grass, 80, true, true, true) }
+
+/// A flame held to one tuft of a bed of warm, damp grass, none of it alight
+/// (bug 94): the flame first boils the tuft's skin dry, then its front starts;
+/// the warm grass out of its reach stays unlit.
+fn torch_on_warm_grass() -> Sim {
+    use fv_core::{cell::Cell, substance::{GRASS, SOIL}, units::celsius, world::World};
+    let mut w = World::new(16, 16, 16, 11, celsius(20));
+    let subs = w.subs.clone();
+    for y in 0..16 { for x in 0..16 {
+        for z in 0..2 { w.set(x, y, z, Cell::solid_of(SOIL, 1_000, 100, celsius(20), &subs)) }
+        w.set(x, y, 2, Cell::solid_of(GRASS, 400, 300, celsius(70), &subs));
+    }}
+    fv_core::scene::bond_all(&mut w, fv_core::scene::natural_bonds);
+    let mut sim = Sim::new(w, Sky::afternoon());
+    for t in 0..40 { sim.schedule(Scheduled { tick: t, peer: 0, seq: 0, command: Command::Heat { x: 8, y: 7, z: 2, energy: joules(60) } }) }
+    sim
+}
+
+#[test]
+fn a_torch_on_warm_unlit_grass_is_the_same_with_four_phases_on_the_gpu() {
+    let mut s = torch_on_warm_grass();
+    let mut waits = 0;
+    while s.world.get(8, 7, 2).front == 0 && s.world.tick < 40 { s.step(); waits += 1 }
+    let far = s.world.get(1, 1, 2);
+    eprintln!("the front starts after {waits} ticks of flame; far grass at {} mK", far.solid_temperature(&s.world.subs).0);
+    assert!((4..40).contains(&waits), "the tuft's front starts after {waits} ticks of flame");
+    assert!(!far.lit && far.front == 0, "warm grass far from the flame lit");
+    compare_phases_lazy(torch_on_warm_grass, 60, true, true, true);
+}
