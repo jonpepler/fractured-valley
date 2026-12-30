@@ -2421,3 +2421,12 @@ fn a_wind_change_packs_no_cell_with_twice_its_air() {
           put lo27 lo4 0 6x3x1 solid:6 30\nput lo21 lo35 0 4x6x1 solid:2 15\nput lo41 lo58 0 2x3x1 solid:1 30\n\
           step 6\nput lo3 lo9 0 1x1x7 solid:5 15\nstep 120\nwind -495 -309\nstep 72\n");
 }
+
+/// Bug 124 (push soak on a9051635, seed 31100006, shrunk): a block of iron
+/// set down in a small box between two flames. 76 ticks in, a cell of solid
+/// iron, with no room for gas, holds 386 in its gas store: heat with nothing
+/// to hold it (`first_stranded`).
+#[test]
+fn iron_set_down_between_two_flames_strands_no_heat() {
+    play("fv-soak 1\nscene ground 8 8 16 1\nheat hi0 hi30 0 400 60\nput lo7 lo1 3 4x3x3 solid:8 90\nheat lo0 hi5 2 250 30\n");
+}
