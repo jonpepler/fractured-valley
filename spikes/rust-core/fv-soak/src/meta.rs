@@ -360,6 +360,13 @@ impl Scrap {
 
 /// While it burns and after, neither its surface nor its core may be colder
 /// than the air by more than its own drying water and the sky explain.
+/// `Scrap::seed` keeps only the low 32 bits, so a scrap from a soak seed (far
+/// above 2^32) printed "scraps <low bits>", which replays another scrap. Put
+/// the whole seed back in the message, so its replay line plays this one.
+pub fn full_scrap_seed(e: String, seed: u64) -> String {
+    e.replacen(&format!("scraps {}:", seed as u32), &format!("scraps {seed}:"), 1)
+}
+
 pub fn check_scrap(p: &Scrap) -> Result<(), String> {
     // (A small box: more threads only get in each other's way.)
     let threads = fv_core::world::THREADS.swap(1, core::sync::atomic::Ordering::Relaxed);

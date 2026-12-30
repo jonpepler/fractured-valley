@@ -1088,7 +1088,9 @@ fn a_burning_scrap_of_grass_stays_warm() {
     use fv_soak::meta::{check_scrap, Scrap};
     // (And milder, above freezing: dry lit grass and leaves a few degrees below
     // the air, the grass from the push soak on b9ca854, 30 Dec.)
-    for seed in [1_005, 1_019, 121_600_036, 655] { check_scrap(&Scrap::random(seed)).unwrap() }
+    // (And kindling, lit, whose surface fell to -24.8 °C before it warmed: the
+    // nightly soak of 30 Dec, seed 2308000394, its fourth scrap.)
+    for seed in [1_005, 1_019, 121_600_036, 655, 9_232_001_579] { check_scrap(&Scrap::random(seed)).unwrap() }
 }
 
 /// Bug 65, for its fix (lead, 25 Dec): lit grass burns in proportion to what

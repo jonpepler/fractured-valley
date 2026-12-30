@@ -141,7 +141,7 @@ fn main() {
             // fv-soak scraps FROM [TO]: one bit of burning fuel of any size a seed.
             let f: u64 = args.get(2).and_then(|s| s.parse().ok()).expect("fv-soak scraps FROM [TO]");
             let t: u64 = args.get(3).and_then(|s| s.parse().ok()).unwrap_or(f + 1);
-            let bad = (f..t).filter_map(|seed| meta::check_scrap(&meta::Scrap::random(seed)).err()).inspect(|e| println!("FAIL {e}")).count();
+            let bad = (f..t).filter_map(|seed| meta::check_scrap(&meta::Scrap::random(seed)).map_err(|e| meta::full_scrap_seed(e, seed)).err()).inspect(|e| println!("FAIL {e}")).count();
             println!("{} scraps, {bad} FAIL", t - f);
             if bad > 0 { std::process::exit(1) }
         }
@@ -235,7 +235,7 @@ fn soak(args: &[String], opts: Opts) {
             // One random structure: more load must never make it safer.
             let r = r.and_then(|o| loads::check(&loads::Frame::random(seed)).map(|_| o).map_err(|e| Failure { action: usize::MAX, tick: 0, kind: "meta_load".into(), detail: format!("loads {seed} {}: {e}", seed + 1) }));
             // Four bits of burning fuel, from a scrap to a full cell.
-            let r = r.and_then(|o| (seed * 4..seed * 4 + 4).try_for_each(|k| meta::check_scrap(&meta::Scrap::random(k))).map(|_| o).map_err(|e| Failure { action: usize::MAX, tick: 0, kind: "meta_scrap".into(), detail: e }));
+            let r = r.and_then(|o| (seed * 4..seed * 4 + 4).try_for_each(|k| meta::check_scrap(&meta::Scrap::random(k)).map_err(|e| meta::full_scrap_seed(e, k))).map(|_| o).map_err(|e| Failure { action: usize::MAX, tick: 0, kind: "meta_scrap".into(), detail: e }));
             r
         };
         let r = r.and_then(|o| frost.take().map_or(Ok(o), Err));
