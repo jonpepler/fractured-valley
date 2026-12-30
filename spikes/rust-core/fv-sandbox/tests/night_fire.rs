@@ -33,7 +33,7 @@ fn lum(p: &[u8]) -> f64 { 0.2126 * p[0] as f64 + 0.7152 * p[1] as f64 + 0.0722 *
 /// and, given another sky, the pool's brightness at each of `PAIRED` under
 /// this sky and under the other, the same fire seen by each with its eye
 /// settled.
-struct Seen { cold: Vec<u8>, lit: Vec<u8>, exposures: Vec<f32>, pools: Vec<f32>, pools_now: Vec<f32>, pairs: Vec<(f64, f64)> }
+struct Seen { cold: Vec<u8>, lit: Vec<u8>, exposures: Vec<f32>, pools: Vec<f32>, pools_now: Vec<f32>, pairs: Vec<(f64, f64)>, cold_exposure: f32, nights: Vec<f32> }
 
 /// The frames the fire is seen under both skies: every 6th over the
 /// campfire burning on its own, 244 to 358. (Over all 58 frames of every
@@ -96,7 +96,7 @@ fn campfire(sky: Sky, other: Option<Sky>, cams: &[Cam]) -> Vec<Seen> {
         (f.view, f.world)
     };
     while s.unsummarised() + s.shadows_left() > 0 { take(&mut s, &mut blocks, &mut rs); s.fill(1e9) }
-    let mut seen: Vec<Seen> = cams.iter().map(|_| Seen { cold: Vec::new(), lit: Vec::new(), exposures: Vec::new(), pools: Vec::new(), pools_now: Vec::new(), pairs: Vec::new() }).collect();
+    let mut seen: Vec<Seen> = cams.iter().map(|_| Seen { cold: Vec::new(), lit: Vec::new(), exposures: Vec::new(), pools: Vec::new(), pools_now: Vec::new(), pairs: Vec::new(), cold_exposure: 0.0, nights: Vec::new() }).collect();
     // 40 frames for the eye to settle on the cold camp; then the fire lit
     // (250 J into each torch cell a tick for 200 ticks) and 120 frames more.
     for k in 0..360u32 {
@@ -125,7 +125,9 @@ fn campfire(sky: Sky, other: Option<Sky>, cams: &[Cam]) -> Vec<Seen> {
             // (A pan starts 12 m east and comes over the fire by frame 220.)
             let off = if cams[j].pan { (240 * (220 - k.clamp(100, 220)) as i32 / 120) * 50 / fv_core::substance::CELL_MM as i32 } else { 0 };
             let px = r.render(&v, &fv_render::Camera { centre: [fx + 2 + off, fy + 2 - off, gz], scale: cams[j].scale });
-            if k == 39 { seen[j].cold = px.clone() }
+            if k == 39 { seen[j].cold = px.clone(); seen[j].cold_exposure = r.stats.exposure }
+            // (The night's own exposure over 60 frames of the fire burning.)
+            if (220..280).contains(&k) { seen[j].nights.push(r.stats.night_exposure) }
             if k >= 40 { seen[j].exposures.push(r.stats.exposure); seen[j].pools.push(r.stats.fire_pool); seen[j].pools_now.push(r.stats.fire_pool_now) }
             if k == 279 { seen[j].lit = px }
         }
@@ -242,6 +244,19 @@ fn a_campfire_at_night_lights_its_pool_and_leaves_the_land_round_it_dark() {
             if what == "moon" { darkening.push(lit / cold) }
             eprintln!("{what}, scale {scale}: keyed on the pool {:.2}; exposure cold {:.3e} lit {:.3e}", seen.pools.last().unwrap(), seen.exposures[0], seen.exposures[239]);
             assert!(lit <= cold * 1.03 + 0.5, "{what}, scale {scale}: a fire never makes the land it doesn't light brighter: {lit:.1} against {cold:.1}");
+            // Nor darker: the eye looking away from the fire sees the land
+            // as it did before the fire (it drew starlit land 9.8 against
+            // 13.1 when the night's own eye was off).
+            assert!(lit >= cold * 0.95 - 0.5, "{what}, scale {scale}: nor darker: {lit:.1} against {cold:.1}");
+            // That eye's exposure is the night's without the fire, metered
+            // on the night sky's light alone: steady as the fire flickers
+            // (within 2 % over 60 frames) and within 5 % of the exposure
+            // before the fire was lit (the lead, 29 Dec 2026).
+            let (lo, hi) = seen.nights.iter().fold((f32::MAX, 0.0f32), |(a, b), &n| (a.min(n), b.max(n)));
+            let night = seen.nights.iter().sum::<f32>() / seen.nights.len() as f32;
+            eprintln!("{what}, scale {scale}: the night's own exposure by the fire {night:.4e} ({lo:.4e} to {hi:.4e}) over {} frames, {:.3} of it before the fire", seen.nights.len(), night / seen.cold_exposure);
+            assert!(lo > 0.0 && hi <= 1.02 * lo, "{what}, scale {scale}: the night's own exposure holds as the fire flickers: {lo:.4e} to {hi:.4e}");
+            assert!((night / seen.cold_exposure - 1.0).abs() <= 0.05, "{what}, scale {scale}: and is the night's without the fire: {night:.4e} against {:.4e}", seen.cold_exposure);
             // Falloff: past the flames (the brightest ring), the pool dims
             // ring by ring (each no brighter than the last but a little)
             // to under half at its rim, in at least three visible steps.

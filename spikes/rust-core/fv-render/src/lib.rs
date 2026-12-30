@@ -181,12 +181,6 @@ const TICK_SECONDS: f32 = 0.05;
 /// A surface counts as lit above this (W/m²): a tenth of the darkest the
 /// eye adapts to (`Exposure::min_w_m2`'s default).
 const LIT_MIN: f32 = 1.4e-7;
-/// Whether the eye adapted to the night alone draws the land beside a fire
-/// (light.wgsl `shown`). Off until its key is steady (WO28, 29 Dec 2026):
-/// metered on the surfaces a fire leaves unlit, it moved with the flicker,
-/// and starlit land beside a campfire flickered with it (7 of 59 frames
-/// more than 5 % from the last, up to 14 %, against 2 with it off).
-const NIGHT_EYE: bool = false;
 /// A surface giving off more than this (W) is its own light source and is
 /// left out of the exposure.
 const SELF_LIT_W: f32 = 0.005;
@@ -522,7 +516,8 @@ struct Frame {
     /// Light on visible surfaces lit from outside (summed bands, cells that
     /// glow themselves left out), for the exposure.
     lit_light: Vec<f32>,
-    /// Of those, the ones beyond any fire's reach: what the night's own
+    /// Of each such, the night sky's light on it (its light times its sky
+    /// share), where the view gives the shares: what the night's own
     /// exposure goes by beside a fire.
     night_lit: Vec<f32>,
     /// Light on every visible top face that doesn't glow, lit or not, for
@@ -601,6 +596,10 @@ pub struct Stats {
     /// By a fire, how much brighter the night's own light shows to an eye
     /// adapted to the night alone (1 without one; `Look::set_night_ratio`).
     pub night_eye: f32,
+    /// And the exposure that eye goes to this frame (W/m², summed bands):
+    /// what the night sky's light alone would give (0 with no fire, or no
+    /// night of its own to see).
+    pub night_exposure: f32,
     /// The low sky's colour this frame, as the shaders get it (before the
     /// tone curve): what figures' backs catch at dusk.
     pub low_sky: [f32; 3],
@@ -648,6 +647,9 @@ pub struct Renderer {
     /// The exposure an eye adapted to the night alone would have by a fire
     /// (eased as the exposure is), None without one.
     current_night: Option<f32>,
+    /// What that eye's exposure goes to this frame, before easing (0: no
+    /// fire, or no night of its own to see).
+    night_target: f32,
     /// How far the eye keys on a fire's pool this frame (`Stats::fire_pool`).
     fire_pool: f32,
     /// What `fire_pool` eases toward this frame.
@@ -890,7 +892,7 @@ impl Renderer {
         Renderer {
             device, queue, width, height, out_format, globals, sprite_group, composite_layout,
             block_pipe, tuft_pipe, twig_pipe, smoke_pipe, flame_pipe, composite_pipe, bloom_across_pipe, bloom_down_pipe,
-            native: None, instances: None, block_cache: None, block_groups: None, world_box: None, target: None, current_exposure: None, current_day: 1.0, current_middle: None, current_plain: None, current_night: None, fire_pool: 0.0, fire_pool_now: 0.0, adapt_w: 0.0, eye_dim: 1.0, held_cover: None, last_tick: 0,
+            native: None, instances: None, block_cache: None, block_groups: None, world_box: None, target: None, current_exposure: None, current_day: 1.0, current_middle: None, current_plain: None, current_night: None, night_target: 0.0, fire_pool: 0.0, fire_pool_now: 0.0, adapt_w: 0.0, eye_dim: 1.0, held_cover: None, last_tick: 0,
             exposure: Exposure::default(), grade: Grade::default(), light_curve: 0.6, sky_light_w_m2: None, stats: Stats::default(), living: fv_draw::Living::default(), time_offset_s: 0.0, figures, min_figure_px: 3.0, figure_look: FigureLook::default(), figure_radii: Default::default(), hold_poses: false, frame_key: None, frame_cache: None, uploaded: None,
             sky: Sky::afternoon(), far_blend: [0.0; 2], sky_pipe,
         }
@@ -1247,7 +1249,7 @@ impl Renderer {
         let kept = chunks.iter().fold((0, 0), |a, c| (a.0 + c.1 as usize, a.1 + c.2 as usize));
         // (Lifted: by a flatter curve, or by adapting below the usual floor.)
         let adapted = self.exposure.adapt && (dim_curve < self.light_curve - 1e-3 || exposure < self.exposure.min_w_m2 * 0.99 || self.eye_dim < 0.99);
-        self.stats = Stats { blocks: frame.blocks.len() + kept.0, tufts: frame.tufts.len() + kept.1, smoke: frame.smoke.len(), flames: frame.flames.len(), twigs: frame.twigs.len(), exposure, kept_sprites, sprite_cpu_us, adapted, dim_curve, fire_eye: self.adapt_w, fire_pool: self.fire_pool, fire_pool_now: self.fire_pool_now, night_fill: frame.night_fill, low_sky: look.low_sky(), night_eye: night_ratio, ..Stats::default() };
+        self.stats = Stats { blocks: frame.blocks.len() + kept.0, tufts: frame.tufts.len() + kept.1, smoke: frame.smoke.len(), flames: frame.flames.len(), twigs: frame.twigs.len(), exposure, kept_sprites, sprite_cpu_us, adapted, dim_curve, fire_eye: self.adapt_w, fire_pool: self.fire_pool, fire_pool_now: self.fire_pool_now, night_fill: frame.night_fill, low_sky: look.low_sky(), night_eye: night_ratio, night_exposure: self.night_target, ..Stats::default() };
 
         let native_size = [self.width.div_ceil(scale), self.height.div_ceil(scale)];
         self.ensure_native(native_size);
@@ -1637,26 +1639,25 @@ impl Renderer {
         if e.fixed.is_some() { self.current_plain = None }
         let plain = self.current_plain;
         // By a fire, the eye looking away from it sees the night as it
-        // would without the fire: the exposure the land beyond every
-        // fire's reach would give (all the dense land loaded, not only what
-        // is on screen, meant to hold as the fire flickers and the view
-        // moves, which it doesn't yet: `NIGHT_EYE`; with none, the kept
-        // blocks and far land, and with none of those either, no night of
-        // its own to see), by the same rule as the exposure; the
+        // would without the fire: the exposure the night sky's light alone
+        // would give, every dense surface loaded metered on its light times
+        // its sky share (above: the view's, or the pool's own; whatever the fire lights or
+        // the screen shows: steady as the fire flickers and the view
+        // moves), with the kept blocks and far land, by the same rule as the
+        // exposure; with no shares given, no night of its own to see; the
         // sky's share of each light is
         // drawn at that (light.wgsl `sky_share`), never darker than the
         // fire's exposure draws it.
         // (Held as the eye eases off a fire gone from view.)
+        self.night_target = 0.0;
         self.current_night = if e.fixed.is_some() || self.adapt_w == 0.0 { None } else if !fire { self.current_night } else {
-            let key = pick(&frame.night_lit, lit, far.as_ref().map(|f| &f.lit), e.percentile);
+            let key = if frame.night_lit.is_empty() { 0.0 } else { pick(&frame.night_lit, lit, far.as_ref().map(|f| &f.lit), e.percentile) };
             if key <= 0.0 { None } else {
             let target = (key * hold * partial_adaptation(key)).max(floor);
+            self.night_target = target;
             Some(self.current_night.map_or(exposure.min(target), |last| ease(last, target))) }
         };
-        // (Off for now, NIGHT_EYE: its key, metered on what the fire leaves
-        // unlit, moves with the fire's flicker, and the starlit land beside
-        // a campfire flickered with it.)
-        let night_ratio = if !NIGHT_EYE { 1.0 } else { self.current_night.map_or(1.0, |n| (exposure / n).max(1.0) * self.adapt_w + (1.0 - self.adapt_w)) };
+        let night_ratio = self.current_night.map_or(1.0, |n| (exposure / n).max(1.0) * self.adapt_w + (1.0 - self.adapt_w));
         (exposure, day, self.current_middle.map(|m| (m, self.adapt_w)), plain, night_ratio)
     }
 
@@ -1722,14 +1723,17 @@ impl Renderer {
         if let Some(p) = spread.as_ref() { for (&k, &f) in p.at.iter().zip(&p.fire_lit) { fire_lit[k] = f } }
         // How much of each surface's light is the night sky's (drawn as an
         // eye adapted to the night sees it, `SKY_SHARE_STEPS`): what a
-        // fire pools, its own share; under a roof within a fire's reach,
-        // none; beyond any fire's reach, all.
+        // fire pools, its own share; elsewhere the view's where it gives
+        // one, and where it doesn't, none under a roof within a fire's
+        // reach and all otherwise.
         let mut sky_share = vec![1.0f32; surface_cells.len()];
-        // (And which surfaces are beyond any fire's reach.)
-        let mut beyond = vec![true; surface_cells.len()];
+        // (Whether the view gives any: a view without them, its cells lit
+        // by whole packets, says too little of the night's own light for
+        // the night's eye, which then has none of its own to see.)
+        let shares_given = fires.is_some() && surface_cells.iter().any(|&i| view.cells[i].sky > 0.0);
         if let Some(ff) = fires.as_ref() {
             let r = roofs(view);
-            for (k, &i) in surface_cells.iter().enumerate() { let col = i % (nx * ny); if ff.weight(col) > 0.0 { beyond[k] = false; if r[col] > i / (nx * ny) + 1 { sky_share[k] = 0.0 } } }
+            for (k, &i) in surface_cells.iter().enumerate() { let col = i % (nx * ny); if ff.weight(col) > 0.0 && r[col] > i / (nx * ny) + 1 { sky_share[k] = 0.0 } if view.cells[i].sky > 0.0 { sky_share[k] = view.cells[i].sky } }
         }
         if let Some(p) = spread.as_ref() { for (&k, &q) in p.at.iter().zip(&p.sky) { sky_share[k] = q } }
         let pools = spread.map(|p| { let moved = smooth(view, &p.cells, p.moved, SMOOTH_PASSES, part); (p.at, p.add, moved) });
@@ -1855,7 +1859,7 @@ impl Renderer {
         }
         // Light by surface cell, to light a gentle riser as the turf on it.
         let light_at = |j: usize| surface_cells.binary_search(&j).ok().map(|k| surface_light[k]);
-        for (((((&(i, open), light), own_glow), fire_lit), &sky_q), &beyond) in surfaces.iter().zip(&surface_light).zip(&surface_glow).zip(&fire_lit).zip(&sky_share).zip(&beyond) {
+        for ((((&(i, open), light), own_glow), fire_lit), &sky_q) in surfaces.iter().zip(&surface_light).zip(&surface_glow).zip(&fire_lit).zip(&sky_share) {
             let c = &view.cells[i];
             let (x, y, z) = (i % nx, i / nx % ny, i / (nx * ny));
             let cover = if c.kind == SOLID { covers.get(&[x as i32 + at[0], y as i32 + at[1], z as i32 + at[2]]).copied().unwrap_or_default() } else { CellCovers::default() };
@@ -1970,7 +1974,7 @@ impl Renderer {
             let lsum: f32 = light.iter().sum();
             let self_lit = c.glow.iter().sum::<f32>() > SELF_LIT_W;
             if !self_lit && lsum > LIT_MIN { f.lit_light.push(lsum) }
-            if !self_lit && beyond && lsum > LIT_MIN { f.night_lit.push(lsum) }
+            if shares_given && !self_lit && lsum * sky_q > LIT_MIN { f.night_lit.push(lsum * sky_q) }
             if !self_lit && open[2] { f.top_light.push(lsum) }
             // The pool the eye keys on is what the fire lights more than the
             // sky does (`keep_firelight`): moonlit or starlit ground at its
