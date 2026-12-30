@@ -3,7 +3,8 @@
 //! every mode (a fault fix); `noherewalk` shows the fault the tests check is gone.
 use fv_mind_lab::wild::feed;
 use fv_mind_lab::wild::sense::Outcome;
-use fv_mind_lab::wild::sim::{expand_mode, Sim, Spec, GAME_ARM};
+use fv_mind_lab::wild::sim::{expand_mode, Sim, Spec, GAME_ARM_28DEC as GAME_ARM};
+// (These are tests of a part, made on the 28 Dec game arm, before the part was in it.)
 use fv_mind_lab::wild::world::{What, DAY_S, FED_CAP, TICK};
 
 fn sim(extra: &str, seed: u64, days: u32) -> Sim { Sim::build(&Spec::new(&expand_mode(&format!("{GAME_ARM}{extra}")), seed, days)) }

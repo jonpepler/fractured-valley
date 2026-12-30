@@ -746,7 +746,8 @@ edging step on a slant had rounded to nothing, lead note u015): with relief, nig
 20 at 2-10 m). Those at home with no lit fire within 10 m feel colder than before (about 210
 against 86), as the old hearth warmed out to 20 m. A cold sleeper wakes only when the core falls
 under 35.5 °C; no measured skin cooling that wakes sleepers was found (Okamoto-Mizuno & Mizuno
-2012 report none; with bedding, cold of 3-23 °C left sleep unchanged). Not the game's yet.
+2012 report none; with bedding, cold of 3-23 °C left sleep unchanged). In the game arm since 30 Dec
+(`GAME_ARM`, with relief and `wanthere`; store `research/mind-lab/runs/game-warmth/`).
 Parts `warmhut20`/`warmhut80`, `warmhud75`/`warmhud300`, `warmside2`/`warmside8` halve and
 double the guesses. Hashed under `0x015c` with the guesses. Tests: `tests/warm2.rs`.
 
@@ -764,6 +765,13 @@ hungry noons 1.52% both, hours short of water 44.7% to 44.3%, out alone 59.0% to
 (with `reliefcl`, cold and loneliness) the relief learner owns these links (`relief_objs`); `wanthere`
 changes only the co-activation learner. Hashed
 under `0x015d` (mind, with the list) and `0x015e` (setup). Tests: `tests/want_here.rs`.
+
+**The game arm since 30 Dec** (`GAME_ARM`; the old one is `GAME_ARM_28DEC`, which tests of a part
+that was off in it still use): the 28 Dec arm `+warm2+rhwants+reliefcl+hearthname+wanthere`, so
+the bridge's rule walking sleepers under a roof is out. Seeds 5-8, 150 days: nights at home 13.8%
+to 19.5%, hungry noons 1.34% to 1.49%, hours 2% short of water 44.6% to 46.2% (the bar was 1.5;
+accepted as the relief stack's cost), lowest core asleep 36.58 °C in both, deaths 4 and 2, and 3.7%
+slower (0.30 ms a game tick). Store `research/mind-lab/runs/game-warmth/`.
 
 ## The place cap that holds (`Config::place_cap_hard`, for WO26)
 

@@ -4,7 +4,8 @@
 //! seed 1, cold 189 against 204). The body isn't made colder or lonelier by it.
 use fv_mind_lab::wild::bridge::{MentalExt22, Villager};
 use fv_mind_lab::wild::save::{load, save};
-use fv_mind_lab::wild::sim::{expand_mode, Sim, Spec, GAME_ARM};
+use fv_mind_lab::wild::sim::{expand_mode, Sim, Spec, GAME_ARM_28DEC as GAME_ARM};
+// (These are tests of a part, made on the 28 Dec game arm, before the part was in it.)
 
 fn mode(parts: &str) -> String { expand_mode(&format!("{GAME_ARM}{parts}")) }
 const ON: &str = "+rhwants+reliefcl+hearthname+foresee";

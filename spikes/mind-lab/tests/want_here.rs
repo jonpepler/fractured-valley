@@ -5,7 +5,8 @@
 //! of a person's places, wherever they had lain (store `research/mind-lab/runs/relief-spread/`).
 use fv_mind_lab::store::Store as _;
 use fv_mind_lab::wild::save::{load, save};
-use fv_mind_lab::wild::sim::{expand_mode, Sim, Spec, GAME_ARM};
+use fv_mind_lab::wild::sim::{expand_mode, Sim, Spec, GAME_ARM_28DEC as GAME_ARM};
+// (These are tests of a part, made on the 28 Dec game arm, before the part was in it.)
 
 fn mode(parts: &str) -> String { expand_mode(&format!("{GAME_ARM}{parts}")) }
 

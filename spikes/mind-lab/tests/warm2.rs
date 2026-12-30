@@ -3,7 +3,8 @@
 //! 5.3 kW, 29 at 2 m and under 2 at 8 m, where before the body got 167 W at 1 m and 105 W at 8 m.
 //! No rule walks sleepers to the hut.
 use fv_mind_lab::wild::save::{load, save};
-use fv_mind_lab::wild::sim::{expand_mode, Sim, Spec, GAME_ARM};
+use fv_mind_lab::wild::sim::{expand_mode, Sim, Spec, GAME_ARM_28DEC as GAME_ARM};
+// (These are tests of a part, made on the 28 Dec game arm, before the part was in it.)
 use fv_mind_lab::wild::world::What;
 
 fn mode(parts: &str) -> String { expand_mode(&format!("{GAME_ARM}{parts}")) }

@@ -1069,7 +1069,15 @@ pub const FOLLOW1: &str = "wander2+nuttell+herdtell+teach+found2";
 /// `runs/windbody/`), a body that can't obey refusing at once (`refuse2`), and water and food
 /// remembered from sight (`seenwater`, `seenfood`): the set that passed the lead's bar together over
 /// 15 seeds for a year (store `runs/water-choice/`, 28 Dec). Change it only with a run of its own.
-pub const GAME_ARM: &str = "T3-base13t+emptyfade+harmwalk+refuse2+seenwater+seenfood";
+/// This was the game's arm until 29 Dec; tests of a part that is off in it use it.
+pub const GAME_ARM_28DEC: &str = "T3-base13t+emptyfade+harmwalk+refuse2+seenwater+seenfood";
+/// The game's villagers since 29 Dec (lead notes 5kjr, 6nrq): the 28 Dec arm with true warmth
+/// (`warm2`, which takes out the bridge's rule that walked sleepers under a roof), relief for cold and
+/// loneliness (`rhwants`, `reliefcl`, `hearthname`), and a place learning what a need wants only
+/// where it is (`wanthere`). Seeds 5-8, 150 days (store `runs/game-warmth/`): nights at home 13.8% to
+/// 19.5%, hungry noons 1.34% to 1.49%, hours short of water 44.6% to 46.2% (over its bar of 1.5,
+/// accepted), no sleeper's core under 35.5 °C, 3.7% slower.
+pub const GAME_ARM: &str = "T3-base13t+emptyfade+harmwalk+refuse2+seenwater+seenfood+warm2+rhwants+reliefcl+hearthname+wanthere";
 
 /// A mode label's first part may name a combined mode: `R` (note 03), `R2` and `R2A` (note 04,
 /// coarse and with the arousal schedule), `R3` (note 05, with the arousal schedule) and `R3C`
