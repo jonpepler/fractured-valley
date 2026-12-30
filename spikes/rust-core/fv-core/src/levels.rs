@@ -217,6 +217,162 @@ pub const FIRE_REACH_DOWN_BRICKS: i32 = 1;
 /// at all-10 cm still burns. The small fire reality scenes keep 3,1,3.
 pub const GEN_FIRE_REACH_BRICKS: i32 = 1;
 
+/// The running limits (WO19, 28 Dec 2026): how far a sparse pool's world
+/// may grow while it runs. Each is a count of state that is already hashed,
+/// read at the same phase of every tick (a coarse step's end, before the
+/// regrid: [`Levels::read_limits`]), never memory or time, so every peer
+/// decides the same on the same tick. They are constants of the build
+/// ([`LIMITS`]): a join between different builds is refused (#33). One set
+/// for every box size.
+///
+/// The counts held to are the resident bricks, the windows' box bricks and
+/// the windows; the level bricks are a reading only ([`Limits::level`]).
+///
+/// - From 75 % of any count the world goes coarser: the regrid keeps a
+///   brick refined 1 regrid after its last tag, not [`Params::keep`], and
+///   grows tags by no buffer. The fire's own reach stays at 10 cm.
+/// - At 100 % no new 10 cm brick is made past the count for the fire or the
+///   tags: a fire that reaches the limit waits at its edge, and refines on
+///   only as bricks behind it are let go. Every fire takes a share
+///   ([`Levels::hold_at_limit`]): the bricks of its reach and the tagged
+///   bricks round it, nearest first, the fires taking turns, so the cap
+///   makes every fire coarser (its edge back to 40 cm) before it stops any
+///   one; a fire's own burning bricks stay at 10 cm. What must be at 10 cm
+///   whatever the count still is (a falling piece and the ground under it,
+///   a command's bricks, ground that no longer stands).
+/// - Pieces that come loose: past [`Limits::falling_tick`] cells let go in
+///   a tick, or [`Limits::falling_flight`] in flight, the rest stay where
+///   they are and are let go at the next ticks' structure checks, lowest
+///   first ([`admit_falling`]).
+///
+/// The world is never paused, and nothing is dropped: a held brick keeps
+/// its matter and heat in its 40 cm cells. Old saves step by these limits
+/// too (nothing of them is saved).
+///
+/// Known gaps (WO19, 29 Dec 2026; each to be closed or accepted by the lead):
+/// - *falling-waits-10-ticks*: pieces past 500 cells come down at the next
+///   structure check, which runs every [`crate::sim::Sim::structure_every`]
+///   ticks (10), not on the next tick: so a held piece waits up to 10 ticks
+///   (doing it the next tick needs a saved "pieces waiting" flag).
+/// - *must-passes-cap*: what must be at 10 cm (a command's bricks, falling
+///   pieces and the ground under them, ground that no longer stands, and a
+///   fire's own burning bricks) refines whatever the count: the resident
+///   count can pass the cap by those (361 at a cap of 300 under a moving torch).
+/// - *level-a-reading*: level bricks hold nothing (ruled 30 Dec): they grow
+///   with air off the background (in the burning 256 m valley 77 % of them
+///   are displaced air, its O₂ and N₂ off by more than the tolerance's
+///   0.009 %), not with refining. At the window counts the cap is the
+///   resident bricks then, so the fire can only take the room of bricks
+///   let go.
+/// - *hearth-passes-level-count* (bug 120): an ordinary evening in the
+///   256 m valley (the mind lab's hearth, 5.3 kW steady, as heat on a stone
+///   bed, and a person carrying a 300 W torch) stays well under the resident
+///   count (682 at most in 1,200 ticks, 23 %; 1,353, 45 %, with two
+///   hearths), but its level bricks pass 60,000 at about tick 1,040 (880
+///   with two) and reach 86,543 by tick 1,200 (113,961). As a reading
+///   only, that holds nothing; the growth itself is bug 120 (store
+///   wip/wo19/bug120/).
+/// - *let-go-window-recompute*: the coarse step that starts after a big
+///   let-go (the limit taking a burning valley from 3,073 resident bricks
+///   to ~1,900) works its coarse fluxes out again for the new windows
+///   ([`Levels::window_fluxes_again`]: the fire's window splits in five),
+///   as a load's first tick does. Quiet wasm, the 256 m four-fire valley
+///   from tick 240 (7472cf9, 30 Dec): that tick takes 18.4–19.6 s against
+///   13.4–14.1 s with the limits off, and the next coarse-step start
+///   14.7–15.0 s against 12.9–13.2 s (3.5–4.9 s of it the flux recompute),
+///   while the ticks between take 4.1–5.6 s against 7.3–9.6 s, so ticks
+///   249–254 together take 51 s against 59 s. Spreading the let-go would
+///   change the windows more often, not less: the cost is per change of
+///   windows, so the cure is a cheaper recompute (an engine change).
+/// - *full-reads-coarser*: a fire held just under the resident count reads
+///   as "coarser", not "full"; the stats line still says it is held.
+/// - *held-not-saved*: which bricks were held is not state: after a load the
+///   stats line shows nothing until the next coarse step's end.
+/// - *counts-before-g1*: the counts were measured before the G1 levels
+///   rewrite and the heat and steam set: measure again after both.
+/// - *no-import-ceiling*: the design's step 3 (an import ceiling set from
+///   these counts) is not done.
+/// - *haze-not-drawn*: air held at 40 cm isn't drawn as haze (the valley
+///   view draws smoke from 10 cm air only), so a held fire's smoke vanishes
+///   from view though it is all still there (1.8 g of soot held against 1.7 g
+///   free in the picture's run). WO28's to fix.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Limits {
+    /// Resident bricks (the sparse pool's 10 cm bricks and their ring).
+    pub resident: usize,
+    /// Level bricks (the bricks whose coarse air the levels hold): a reading
+    /// only, never a reason to hold (ruled 30 Dec 2026; their endless growth
+    /// under a steady fire is bug 120).
+    pub level: usize,
+    /// Bricks inside the windows' boxes, all windows together.
+    pub window_bricks: usize,
+    /// Windows.
+    pub windows: usize,
+    /// Cells let go to fall in one tick.
+    pub falling_tick: usize,
+    /// Cells of pieces in flight.
+    pub falling_flight: usize,
+    /// Resident bricks above which a window's box lets go of its cells
+    /// between ticks ([`WindowBox::release`]); at or below it, it holds them
+    /// as before (cheaper: no allocation and first touch each tick).
+    pub release_window_above: usize,
+}
+
+/// The limits this build steps by (see [`Limits`]). Provisional: measured
+/// on main 7472cf9 (30 Dec 2026: the heat and steam set and WO27's torch
+/// fix in), before the G1 levels rewrite and the sky patch, so all to be
+/// measured again after them: the page's 256 m valley, seed 7, four torches
+/// (3 × 3 cells, 500 J a tick, 20 ticks each, 5 m apart), 240 ticks, natively.
+/// At tick 240 it held 3,073 resident bricks (the most), 44,135 level
+/// bricks, one or two windows over 5,460 box bricks, and nothing falling;
+/// it passed 3,000 resident at about tick 215, with some 40,400 level bricks.
+/// - resident 3,000: the design's (about 230 kB each while stepping);
+/// - level 60,000: a reading only (the level bricks 3,000 resident brought
+///   were some 40,400; the design's 40,000 was passed before 3,000 resident);
+/// - window bricks 8,000: counted as the windows' boxes (hashed), which run
+///   about twice the resident bricks (the design's 4,000 counted the box's
+///   held bricks, 3,933 at 3,097 resident);
+/// - windows 64, falling 500 a tick and 5,000 in flight: the design's (the
+///   burning valley drops nothing; `tests/limits.rs` drops 750 cells at once);
+/// - the window box let go above 1,500 resident: half the resident limit.
+pub const LIMITS: Limits = Limits { resident: 3_000, level: 60_000, window_bricks: 8_000, windows: 64, falling_tick: 500, falling_flight: 5_000, release_window_above: 1_500 };
+
+/// Where the counts stand against the limits ([`Levels::read_limits`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum LimitNow {
+    /// Under 75 % of every count: as without limits.
+    Under,
+    /// At 75 % of a count or more: the world goes coarser sooner.
+    Coarser,
+    /// At a count or past it: no new 10 cm bricks for the fire.
+    Full,
+}
+
+/// Of `loose` pieces (each a group of cells the structure check let go, in
+/// the order it found them), those to let go this tick under `lim`, in the
+/// same order; the others stay in the world, and the next structure check
+/// finds them again. Under the limits every piece goes, as before. Past
+/// them: lowest first (by its lowest cell, then its cells' order), each
+/// while fewer than `falling_tick` cells went this tick and fewer than
+/// `falling_flight` are in flight (`flying`), so a piece bigger than the
+/// limit still falls on its own.
+pub fn admit_falling(loose: Vec<Vec<[usize; 3]>>, flying: usize, lim: &Limits) -> Vec<Vec<[usize; 3]>> {
+    let total: usize = loose.iter().map(|p| p.len()).sum();
+    if total <= lim.falling_tick && flying + total <= lim.falling_flight { return loose }
+    let lowest = |p: &Vec<[usize; 3]>| { let mut q: Vec<[usize; 3]> = p.clone(); q.sort_unstable_by_key(|c| (c[2], c[1], c[0])); q };
+    let mut order: Vec<usize> = (0..loose.len()).collect();
+    let keys: Vec<Vec<[usize; 3]>> = loose.iter().map(lowest).collect();
+    order.sort_by(|&a, &b| keys[a].iter().map(|c| (c[2], c[1], c[0])).cmp(keys[b].iter().map(|c| (c[2], c[1], c[0]))).then(a.cmp(&b)));
+    let mut go = vec![false; loose.len()];
+    let mut went = 0usize;
+    for i in order {
+        if went >= lim.falling_tick || flying + went >= lim.falling_flight { break }
+        go[i] = true;
+        went += loose[i].len();
+    }
+    loose.into_iter().zip(go).filter(|(_, g)| *g).map(|(p, _)| p).collect()
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Params {
     /// Apply the register at the end of a coarse step (refluxing). Off is a
@@ -1255,6 +1411,27 @@ pub struct Levels {
     /// Loose pieces the structure check found holding coarse cells, waiting
     /// for their bricks to refine (a count, for tests; not state).
     pub deferred: u64,
+    /// The running limits this build steps by ([`LIMITS`]; a test may set
+    /// lower ones, on every peer alike). Not state: a constant of the build.
+    pub limits: Limits,
+    /// Where the counts stood against [`Levels::limits`] when they were last
+    /// read, at a coarse step's end ([`Levels::read_limits`]): derived from
+    /// hashed state there, before the regrid that uses it. Not state.
+    pub limit_now: LimitNow,
+    /// The most resident bricks the fire and the tags may refine up to,
+    /// read with [`Levels::limit_now`]: the resident limit, or the resident
+    /// bricks then if another count is full. Not state.
+    pub limit_cap: usize,
+    /// The bricks the fire or the tags wanted at 10 cm that the limit held
+    /// at 40 cm at the last coarse step's end, in the order they were held
+    /// (for the stats line and tests; not state).
+    pub limit_held: Vec<[i32; 3]>,
+    /// A window's box let go between ticks ([`WindowBox::release`]) keeps
+    /// its cells' block and lends it to the next tick's diffusion
+    /// ([`WindowBox::lent`]); off, it frees the block and its ghosts' copy
+    /// (more memory off every phase, but allocated and first touched again
+    /// each tick). The same bits either way; not state.
+    pub window_lend: bool,
     /// The level bricks ([`Slots`]): every brick of a whole box.
     pub slots: Slots,
     /// A generated world: heat this tick that coarse air without room
@@ -1421,7 +1598,7 @@ impl Levels {
             flow: CoarseFlow::new(nc), sub: 0, steps: 0, register: vec![[0; NF]; n], pulled: vec![[0; GASES]; n], dc: vec![[0; NF]; n],
             edge_tally: Tally::default(), touched: vec![false; bricks], why: Vec::new(), edges: Vec::new(), ghosts_of: vec![0; n], beside: vec![false; n],
             saved: Vec::new(), coarse_list: Vec::new(), fine_cell_steps: 0, coarse_cell_steps: 0, regrids_changed: 0, first_negative: None, dense_windows: dense_windows_asked(),
-            geo: Vec::new(), windows: vec![[[0; 3], [nb[0] as i32 - 1, nb[1] as i32 - 1, nb[2] as i32 - 1]]], hold: Vec::new(), refine_soon: Vec::new(), deferred: 0,
+            geo: Vec::new(), windows: vec![[[0; 3], [nb[0] as i32 - 1, nb[1] as i32 - 1, nb[2] as i32 - 1]]], hold: Vec::new(), refine_soon: Vec::new(), deferred: 0, limits: LIMITS, limit_now: LimitNow::Under, limit_cap: usize::MAX, limit_held: Vec::new(), window_lend: true,
         };
         for b in 0..bricks { assert!(!coarse[b] || lv.may_coarsen(w, b), "brick {b} holds bonded solids or a fire: it can't be coarse") }
         lv.restrict_all(w);
@@ -1443,7 +1620,7 @@ impl Levels {
             flow: CoarseFlow::new(nc), sub: 0, steps: 0, register: vec![[0; NF]; n], pulled: vec![[0; GASES]; n], dc: vec![[0; NF]; n],
             edge_tally: Tally::default(), touched: vec![false; bricks], why: Vec::new(), edges: Vec::new(), ghosts_of: vec![0; n], beside: vec![false; n],
             saved: Vec::new(), coarse_list: Vec::new(), fine_cell_steps: 0, coarse_cell_steps: 0, regrids_changed: 0, first_negative: None, dense_windows: dense_windows_asked(),
-            geo: vec![Geo::default(); n], windows: vec![[[0; 3], [nb[0] as i32 - 1, nb[1] as i32 - 1, nb[2] as i32 - 1]]], hold: Vec::new(), refine_soon: Vec::new(), deferred: 0,
+            geo: vec![Geo::default(); n], windows: vec![[[0; 3], [nb[0] as i32 - 1, nb[1] as i32 - 1, nb[2] as i32 - 1]]], hold: Vec::new(), refine_soon: Vec::new(), deferred: 0, limits: LIMITS, limit_now: LimitNow::Under, limit_cap: usize::MAX, limit_held: Vec::new(), window_lend: true,
         }
     }
 
@@ -1564,7 +1741,11 @@ impl Levels {
         let n = self.box_bricks();
         if !(0..n).any(|b| near[b] && self.is_coarse[b]) { return }
         let want: Vec<bool> = (0..n).map(|b| self.is_coarse[b] && !near[b]).collect();
-        self.set_coarse(w, &want);
+        let cap = self.limit_cap;
+        // (A command's bricks since the last regrid stay at 10 cm: a torch
+        // lighting a new fire keeps the brick it lights.)
+        let must = self.touched.clone();
+        self.set_coarse_within(w, &want, cap, &must);
     }
 
     /// (`b`: a brick of the box.)
@@ -2689,8 +2870,12 @@ impl Levels {
     }
 
     /// The diffusion phase with the level edge.
-    pub fn diffuse(&mut self, w: &mut World, vel: &dyn FaceVelocity) {
-        let mut p = transport::prepare(w, vel);
+    pub fn diffuse(&mut self, w: &mut World, vel: &dyn FaceVelocity) { self.diffuse_in(w, vel, &mut []) }
+
+    /// [`Levels::diffuse`], with what it can of its working arrays in
+    /// `lent` (memory nothing else holds now: [`transport::prepare_in`]).
+    pub fn diffuse_in(&mut self, w: &mut World, vel: &dyn FaceVelocity, lent: &mut [core::mem::MaybeUninit<u8>]) {
+        let mut p = if lent.is_empty() { transport::prepare(w, vel) } else { transport::prepare_in(w, vel, lent) };
         if !self.edges.is_empty() {
             // Gas crosses the edge only between the two sides' gas: a cell
             // holds its 40 cm cell's gas where it is open and the 40 cm cell
@@ -3367,6 +3552,9 @@ impl Levels {
         self.steps += 1;
         // A generated world: let go of quiet level bricks, cover what the margin wants.
         self.gen_step_end(w, books, true);
+        // The running limits, read once here for this coarse step's regrid
+        // and refining (the same phase on every peer).
+        self.read_limits(w);
         if self.p.regrid_every > 0 && self.steps % self.p.regrid_every == 0 { self.regrid(w) }
         // Decision 10.2: fire refines ahead of itself, whatever the regrid
         // settings (a fixed patch, or no regrid) say.
@@ -3397,7 +3585,8 @@ impl Levels {
     // ───────────────────────────────────────────── regrid
 
     /// Which bricks the tags want at 10 cm now (and the ages updated).
-    fn wanted(&mut self, w: &World) -> Vec<bool> {
+    /// (Also which of them must be at 10 cm whatever the limits.)
+    fn wanted(&mut self, w: &World) -> (Vec<bool>, Vec<bool>) {
         let nbk = self.box_bricks();
         let subs = &w.subs;
         let t = self.p.tags;
@@ -3492,10 +3681,16 @@ impl Levels {
             }
         }
         for c in 0..self.coarse.len() { self.last_t[c] = solid_t[c].unwrap_or(sides[c].t) }
+        // What must be at 10 cm whatever the limits: a command's bricks, and
+        // ground that no longer stands.
+        let mut must = self.touched.clone();
         self.touched.fill(false);
-        if self.p.sparse { for g in self.fallen_ground(w) { tag[g] = true; why[g] |= WHY_OTHER } }
-        // Buffer, then the hysteresis.
-        let bf = self.p.buffer;
+        if self.p.sparse { for g in self.fallen_ground(w) { tag[g] = true; why[g] |= WHY_OTHER; must[g] = true } }
+        // Buffer, then the hysteresis (near a limit, none and 1 regrid:
+        // the ground behind the fire goes back to 40 cm sooner).
+        let coarser = self.limit_now >= LimitNow::Coarser;
+        let bf = if coarser { 0 } else { self.p.buffer };
+        let keep = if coarser { 1 } else { self.p.keep.max(1) };
         let mut dil = vec![false; nbk];
         for b in 0..nbk {
             if !tag[b] { continue }
@@ -3505,7 +3700,7 @@ impl Levels {
             }}}
         }
         for b in 0..nbk { if dil[b] { self.age[b] = 0 } else { self.age[b] = self.age[b].saturating_add(1) } }
-        let want: Vec<bool> = (0..nbk).map(|b| pinned[b] || self.age[b] < self.p.keep.max(1)).collect();
+        let want: Vec<bool> = (0..nbk).map(|b| pinned[b] || self.age[b] < keep).collect();
         for b in 0..nbk {
             if pinned[b] { why[b] |= WHY_OTHER }
             if dil[b] && !tag[b] { why[b] |= WHY_BUFFER }
@@ -3513,26 +3708,163 @@ impl Levels {
         }
         self.why = (0..nbk).filter(|&b| why[b] != 0).map(|b| (self.gkey(b), why[b])).collect();
         self.why.sort_unstable();
-        want
+        (want, must)
     }
 
     /// Regrid now (at a coarse step's end).
     pub fn regrid(&mut self, w: &mut World) {
         assert_eq!(self.sub, 0, "a regrid falls between coarse steps");
-        let want_fine = match &self.p.fixed { Some(f) => { let f = f.clone(); let _ = self.wanted(w); f } None => self.wanted(w) };
+        let (want_fine, must) = match &self.p.fixed { Some(f) => { let f = f.clone(); let _ = self.wanted(w); (f, Vec::new()) } None => self.wanted(w) };
         let want_coarse: Vec<bool> = want_fine.iter().map(|&f| !f).collect();
-        self.set_coarse(w, &want_coarse);
+        let cap = self.limit_cap;
+        self.set_coarse_within(w, &want_coarse, cap, &must);
+    }
+
+    /// The counts the running limits are of, now: resident bricks, level
+    /// bricks, bricks inside the windows, windows (all hashed state).
+    pub fn limit_counts(&self, w: &World) -> [usize; 4] {
+        let win: usize = self.windows.iter().map(|[lo, hi]| (0..3).map(|a| (hi[a] - lo[a] + 1).max(0) as usize).product::<usize>()).sum();
+        [w.bricks(), self.box_bricks(), win, self.windows.len()]
+    }
+
+    /// Reads the counts against [`Levels::limits`] (a sparse pool only; a
+    /// whole box's cells are its box, whatever is refined): sets
+    /// [`Levels::limit_now`] and [`Levels::limit_cap`].
+    pub fn read_limits(&mut self, w: &World) {
+        self.limit_held.clear();
+        if !self.p.sparse { self.limit_now = LimitNow::Under; self.limit_cap = usize::MAX; return }
+        let c = self.limit_counts(w);
+        let l = &self.limits;
+        // (The level bricks are a reading only, ruled 30 Dec: they grow with
+        // air off the background, not with refining, bug 120.)
+        let of = [l.resident, usize::MAX, l.window_bricks, l.windows];
+        let full = (0..4).any(|i| c[i] >= of[i]);
+        // (75 %: 4 × count against 3 × limit, in integers.)
+        let near = (0..4).any(|i| c[i] as u128 * 4 >= of[i] as u128 * 3);
+        self.limit_now = if full { LimitNow::Full } else if near { LimitNow::Coarser } else { LimitNow::Under };
+        let others_full = (1..4).any(|i| c[i] >= of[i]);
+        self.limit_cap = if others_full { l.resident.min(c[0]) } else { l.resident };
+    }
+
+    /// Whether the limit held a brick the fire or the tags wanted at 10 cm
+    /// at the last coarse step's end (the stats line's "fire held back").
+    pub fn held_by_limit(&self) -> bool { !self.limit_held.is_empty() }
+
+    /// Holds the change `want` (by box brick, true: coarse) to the resident
+    /// limit `cap`: the resident bricks after it (each refined brick and its
+    /// ring) stay at most `cap`. A change that can't reach the cap is left
+    /// as it is. Past it, what must be at 10 cm stays or goes there whatever
+    /// the count (`must`, by box brick, may be empty; a brick with fire in
+    /// it, or one that may not go coarse); every other
+    /// brick at 10 cm after the change, refined now or to be, takes a share:
+    /// each is given to its nearest fire (fires: bricks with fire within 2
+    /// bricks of each other, by Chebyshev distance; bricks no fire is near
+    /// share last), ranked there by distance and then key (z, y, x), and the
+    /// fires take turns rank by rank, so the cap makes every fire coarser
+    /// before it stops any one of them (a fire lit last gets its nearest
+    /// bricks as soon as the oldest does). Bricks past the cap stay coarse
+    /// (held: [`Levels::limit_held`]) or go coarse now.
+    fn hold_at_limit(&mut self, w: &World, want: &mut [bool], cap: usize, must: &[bool]) {
+        if cap == usize::MAX { return }
+        let n = self.box_bricks();
+        let refine = |b: usize, want: &[bool]| self.is_coarse[b] && !want[b];
+        let cand = (0..n).filter(|&b| refine(b, want) && !must.get(b).copied().unwrap_or(false)).count();
+        if cand == 0 { return }
+        let r = self.p.ring.max(1);
+        let side = (2 * r + 1) as usize;
+        // (Cheap: each new 10 cm brick brings at most its ring.)
+        if w.bricks() + cand * side * side * side <= cap { return }
+        let nb = self.nb;
+        let ring = |k: [i32; 3], out: &mut Vec<[i32; 3]>| {
+            out.clear();
+            for dz in -r..=r { for dy in -r..=r { for dx in -r..=r {
+                let q = [k[0] + dx, k[1] + dy, k[2] + dz];
+                if (0..3).all(|a| q[a] >= 0 && (q[a] as usize) < nb[a]) { out.push(q) }
+            }}}
+        };
+        // Fixed at 10 cm (what must be, the flames' own bricks, what may
+        // not go coarse), and the bricks that share what is left: the rest
+        // of each fire's reach among them, so a fire's edge goes coarse
+        // before another fire is stopped.
+        let burning = self.fire_bricks(w);
+        let mut flames = vec![false; n];
+        for s in 0..w.bricks() { if burning[s] { flames[self.g_of(w, s)] = true } }
+        // (A command's bricks at the last regrid stay to the next: a torch
+        // lighting a fire keeps the brick it lights till it burns.)
+        let commanded: std::collections::HashSet<[i32; 3]> = self.why.iter().filter(|(_, y)| y & WHY_OTHER != 0).map(|(k, _)| *k).collect();
+        let mut fixed = Vec::new();
+        let mut shared = Vec::new();
+        for b in 0..n {
+            if want[b] { continue }
+            let m = must.get(b).copied().unwrap_or(false) || commanded.contains(&self.gkey(b));
+            if self.is_coarse[b] { if m { fixed.push(b) } else { shared.push(b) } }
+            else if m || flames[b] || !self.may_coarsen(w, b) { fixed.push(b) } else { shared.push(b) }
+        }
+        let mut res: std::collections::HashSet<[i32; 3]> = Default::default();
+        let mut buf = Vec::new();
+        for &b in &fixed { ring(self.gkey(b), &mut buf); res.extend(buf.iter().copied()) }
+        let mut all = res.clone();
+        for &b in &shared { ring(self.gkey(b), &mut buf); all.extend(buf.iter().copied()) }
+        if all.len() <= cap { return }
+        // The fires, each a cluster of fire bricks (and of bricks that must
+        // be at 10 cm: a torch's, lighting one), in key order of its first.
+        let mut fire: Vec<[i32; 3]> = burning.iter().enumerate().filter(|(_, &f)| f).map(|(s, _)| w.index.keys[s]).collect();
+        fire.extend((0..n).filter(|&b| must.get(b).copied().unwrap_or(false)).map(|b| self.gkey(b)));
+        fire.extend(commanded.iter().copied());
+        fire.sort_unstable_by_key(|k| (k[2], k[1], k[0]));
+        fire.dedup();
+        let cheb = |a: [i32; 3], b: [i32; 3]| (0..3).map(|i| (a[i] - b[i]).abs()).max().unwrap_or(0);
+        let mut of = vec![usize::MAX; fire.len()];
+        let mut fires = 0;
+        for i in 0..fire.len() {
+            if of[i] != usize::MAX { continue }
+            of[i] = fires;
+            let mut stack = vec![i];
+            while let Some(j) = stack.pop() {
+                for k in 0..fire.len() { if of[k] == usize::MAX && cheb(fire[j], fire[k]) <= 2 { of[k] = fires; stack.push(k) } }
+            }
+            fires += 1;
+        }
+        // Each shared brick's fire and distance (no fire: after every fire).
+        let mut per: Vec<Vec<(i32, i32, i32, i32, usize)>> = vec![Vec::new(); fires + 1];
+        for &b in &shared {
+            let k = self.gkey(b);
+            let (d, f) = fire.iter().enumerate().map(|(i, &q)| (cheb(q, k), of[i])).min().unwrap_or((i32::MAX, fires));
+            per[f].push((d, k[2], k[1], k[0], b));
+        }
+        for v in per.iter_mut() { v.sort_unstable() }
+        let most = per.iter().map(|v| v.len()).max().unwrap_or(0);
+        let mut kept = vec![false; n];
+        for rank in 0..most {
+            for v in &per {
+                let Some(&(_, _, _, _, b)) = v.get(rank) else { continue };
+                ring(self.gkey(b), &mut buf);
+                let new = buf.iter().filter(|q| !res.contains(*q)).count();
+                if res.len() + new <= cap { res.extend(buf.iter().copied()); kept[b] = true }
+            }
+        }
+        for &b in &shared {
+            if kept[b] { continue }
+            want[b] = true;
+            if self.is_coarse[b] { self.limit_held.push(self.gkey(b)) }
+        }
     }
 
     /// Makes exactly the bricks in `want` coarse (those that may be): new
     /// coarse bricks fold into their coarse cells (already their sums), new
     /// refined ones are prolonged from the coarse level.
-    pub fn set_coarse(&mut self, w: &mut World, want: &[bool]) {
+    pub fn set_coarse(&mut self, w: &mut World, want: &[bool]) { self.set_coarse_within(w, want, usize::MAX, &[]) }
+
+    /// [`Levels::set_coarse`], the bricks it would refine held to the
+    /// resident limit `cap` ([`Levels::hold_at_limit`]; `usize::MAX`: none)
+    /// unless `must` says they must be at 10 cm.
+    fn set_coarse_within(&mut self, w: &mut World, want: &[bool], cap: usize, must: &[bool]) {
         assert_eq!(self.sub, 0, "the levels change between coarse steps");
         // Never coarse within reach of a fire (decision 10.2), whatever is asked.
         let near = self.near_fire(w);
         let n = self.box_bricks();
         let mut want: Vec<bool> = (0..n).map(|b| want[b] && !near[b] && (self.is_coarse[b] || self.may_coarsen(w, b))).collect();
+        self.hold_at_limit(w, &mut want, cap, must);
         if want == self.is_coarse { return }
         // A generated world: the ring round every refined brick is covered
         // (a brick the levels don't cover can't be resident).
@@ -4732,6 +5064,7 @@ impl Levels {
     pub fn refresh_window(&self, w: &World, i: usize, cache: &mut Option<WindowBox>) {
         let key = (self.windows[i], self.steps, self.regrids_changed);
         let [lo, _] = self.windows[i];
+        if let Some(c) = cache.as_mut() { c.restore(w.outside_air) }
         match cache {
             // A sparse box holds no light from decay: a pool brick that gained
             // a nuclear store since it was built rebuilds it (as a full box).
@@ -4885,7 +5218,7 @@ impl Levels {
             keep_at[s] = keep_saved.len();
             keep_saved.extend_from_slice(&ww.cells[s * BRICK_CELLS..(s + 1) * BRICK_CELLS]);
         }
-        WindowBox { world: ww, keys, at: keep_at, saved: keep_saved, key }
+        WindowBox { world: ww, keys, at: keep_at, saved: keep_saved, key, released: None }
     }
 
     /// A coarse cell's background: the gas its children's kept solids hold
@@ -5144,11 +5477,55 @@ pub struct WindowBox {
     at: Vec<usize>,
     saved: Vec<Cell>,
     key: ([[i32; 3]; 2], u64, u64),
+    /// Between ticks the box's cells and ghosts are let go
+    /// ([`WindowBox::release`]): how many of each to allocate again.
+    released: Option<(usize, usize)>,
 }
 
 impl WindowBox {
     /// Bytes of the coarse ghosts it keeps to compare against (memory reports).
     pub fn saved_bytes(&self) -> usize { self.saved.capacity() * core::mem::size_of::<Cell>() + self.at.capacity() * 8 + self.keys.capacity() * 12 }
+
+    /// Lets go of the box's cells (and, unless `lend`, its ghosts' copy)
+    /// once a tick is done with them: the next [`Levels::refresh_window`]
+    /// writes every one of them again, so holding them between ticks only
+    /// kept the memory (some 111 kB a brick of the pool) under the rest of
+    /// the step. With `lend` the cells' block is kept, empty, and the next
+    /// tick's diffusion works in it ([`WindowBox::lent`]): it then allocates
+    /// and first touches less than before, not more (measured 29 Dec on the
+    /// burning 256 m valley: 160 k page faults a tick against 213 k; freeing
+    /// both took 296 k).
+    pub fn release(&mut self, lend: bool) {
+        if self.released.is_some() { return }
+        self.released = Some((self.world.cells.len(), self.saved.len()));
+        if lend {
+            // Lent: the cells' block kept, empty, for the next tick's phases
+            // before the refresh to work in ([`WindowBox::lent`]).
+            self.world.cells.clear();
+            return;
+        }
+        self.world.cells = Vec::new();
+        self.saved = Vec::new();
+    }
+
+    /// The room a box let go of with its cells' block kept lends (bytes,
+    /// nothing in them): empty unless it was let go so.
+    pub fn lent(&mut self) -> &mut [core::mem::MaybeUninit<u8>] {
+        if self.released.is_none() { return &mut [] }
+        let spare = self.world.cells.spare_capacity_mut();
+        let n = core::mem::size_of_val(spare);
+        // SAFETY: the spare room of a Vec<Cell> as bytes, none initialised.
+        unsafe { core::slice::from_raw_parts_mut(spare.as_mut_ptr() as *mut core::mem::MaybeUninit<u8>, n) }
+    }
+
+    /// Back from [`WindowBox::release`]: the cells and ghosts allocated
+    /// again (or the kept block filled), to be written over in full.
+    fn restore(&mut self, fill: Cell) {
+        if let Some((nc, ns)) = self.released.take() {
+            if self.world.cells.capacity() >= nc { self.world.cells.clear(); self.world.cells.resize(nc, fill) } else { self.world.cells = vec![fill; nc] }
+            if self.saved.len() != ns { self.saved = vec![fill; ns] }
+        }
+    }
 }
 
 #[inline]
@@ -5304,7 +5681,7 @@ impl Levels {
             flow, sub: 0, steps: 0, register: Vec::new(), pulled: Vec::new(), dc: Vec::new(),
             edge_tally: Tally::default(), touched: Vec::new(), why: Vec::new(), edges: Vec::new(), ghosts_of: Vec::new(), beside: Vec::new(),
             saved: Vec::new(), coarse_list: Vec::new(), fine_cell_steps: 0, coarse_cell_steps: 0, regrids_changed: 0, first_negative: None, dense_windows: dense_windows_asked(),
-            geo: Vec::new(), windows: Vec::new(), hold: Vec::new(), refine_soon: Vec::new(), deferred: 0,
+            geo: Vec::new(), windows: Vec::new(), hold: Vec::new(), refine_soon: Vec::new(), deferred: 0, limits: LIMITS, limit_now: LimitNow::Under, limit_cap: usize::MAX, limit_held: Vec::new(), window_lend: true,
         };
         lv
     }

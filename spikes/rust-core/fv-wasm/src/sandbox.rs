@@ -1465,7 +1465,10 @@ impl Sandbox {
         let (awake, levels) = match self.valley.as_deref() {
             Some(v) => {
                 let (f, c, n) = v.counts(&self.sim);
-                (f * BRICK_CELLS, format!("{{\"fine\":{f},\"coarse\":{c},\"absent\":{n},\"pending\":{},\"unsummarised\":{}}}", v.pending.len(), v.unsummarised()))
+                // The running limits (fv-core `levels::Limits`): "held" while
+                // the fire waits at its edge, "coarser" from 75 % of a count.
+                let limit = self.sim.levels.as_deref().map_or("", |l| if l.held_by_limit() { "held" } else if l.limit_now >= fv_core::levels::LimitNow::Coarser { "coarser" } else { "" });
+                (f * BRICK_CELLS, format!("{{\"fine\":{f},\"coarse\":{c},\"absent\":{n},\"pending\":{},\"unsummarised\":{},\"limit\":\"{limit}\"}}", v.pending.len(), v.unsummarised()))
             }
             None => ((0..w.bricks()).filter(|b| !w.sleep.enabled || w.sleep.is_awake(*b)).count() * BRICK_CELLS, "null".into()),
         };

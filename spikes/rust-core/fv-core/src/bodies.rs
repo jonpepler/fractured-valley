@@ -704,6 +704,9 @@ impl Bodies {
     /// Whether a piece is moving (not asleep).
     pub fn in_flight(&self) -> bool { self.pieces.iter().any(|p| p.asleep.is_none()) }
 
+    /// Cells of the pieces in flight (the running limits' count, `levels::Limits::falling_flight`).
+    pub fn cells_in_flight(&self) -> usize { self.pieces.iter().filter(|p| p.asleep.is_none()).map(|p| p.cells.len()).sum() }
+
     /// Kinetic energy of everything moving, µJ.
     pub fn kinetic(&self) -> i64 { self.pieces.iter().map(|p| p.kinetic).sum() }
 

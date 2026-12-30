@@ -1115,6 +1115,36 @@ impl World {
         if every { (0..self.cells.len()).map(at).collect() } else { (0..self.cells.len()).map(some).collect() }
     }
 
+    /// [`World::map_cells`] into `out` (one for each cell, every one
+    /// written, as `map_cells` would give them): for a phase that borrows
+    /// memory another holds between ticks ([`crate::transport::Buf`]).
+    pub fn map_cells_into<T: Send + Default>(&self, out: &mut [core::mem::MaybeUninit<T>], f: impl Fn(usize, usize, usize, usize) -> T + Sync) {
+        assert_eq!(out.len(), self.cells.len());
+        let at = |i: usize| {
+            let (ox, oy, oz) = self.brick_origin(i / BRICK_CELLS);
+            let (lx, ly, lz) = World::local_xyz(i % BRICK_CELLS);
+            f(ox + lx, oy + ly, oz + lz, i)
+        };
+        let s = &self.sleep;
+        let (lv, needed, cells) = (self.any_skip, &self.skip_needed, &self.needed_cells);
+        let some = |i: usize| {
+            let b = i / BRICK_CELLS;
+            let l = i % BRICK_CELLS;
+            if s.active[b] && (!lv || (needed[b] && (cells.is_empty() || cells[b][l / 64] >> (l % 64) & 1 == 1))) { at(i) } else { T::default() }
+        };
+        let every = s.all_active && !lv;
+        #[cfg(feature = "parallel")]
+        {
+            use rayon::prelude::*;
+            if THREADS.load(core::sync::atomic::Ordering::Relaxed) != 1 {
+                let all = out.par_iter_mut().enumerate().with_min_len(BRICK_CELLS);
+                if every { all.for_each(|(i, o)| { o.write(at(i)); }) } else { all.for_each(|(i, o)| { o.write(some(i)); }) }
+                return;
+            }
+        }
+        if every { for (i, o) in out.iter_mut().enumerate() { o.write(at(i)); } } else { for (i, o) in out.iter_mut().enumerate() { o.write(some(i)); } }
+    }
+
     /// Run a phase: `f(world, brick, out)` fills one brick of `next` (and its
     /// tally) from `cells`. Then `next` becomes the state. Bricks may run on
     /// any thread in any order; the result is the same.

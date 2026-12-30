@@ -186,7 +186,7 @@ function showOverlay() {
   if (s.levels) {
     const l = s.levels
     lines.push(`bricks: 10 cm ${l.fine.toLocaleString()} · 40 cm ${l.coarse.toLocaleString()} · not resident ${l.absent.toLocaleString()}${l.pending ? ` · edits waiting to refine ${l.pending}` : ''}${l.unsummarised ? ` · view filling in (${l.unsummarised.toLocaleString()} to go)` : ''} · drawn at ${detailSent === 4 ? '40 cm (zoomed out)' : '10 cm'}${tint ? ' (tint: warm 10 cm, blue 40 cm, grey not resident)' : ' (L: tint by level)'}`)
-    lines.push(`active cells ${s.active_cells.toLocaleString()} (the 10 cm bricks) · pieces ${s.pieces}${s.in_flight ? ' (falling)' : ''}`)
+    lines.push(`active cells ${s.active_cells.toLocaleString()} (the 10 cm bricks) · pieces ${s.pieces}${s.in_flight ? ' (falling)' : ''}${l.limit === 'held' ? ' · fire held back by the limit' : l.limit === 'coarser' ? ' · near the limit: ground behind the fire goes to 40 cm sooner' : ''}`)
   } else lines.push(`active cells ${s.active_cells.toLocaleString()} / ${s.cells.toLocaleString()} · pieces ${s.pieces}${s.in_flight ? ' (falling)' : ''}`)
   // The books are checked a few times a second while running (stats_every).
   const at = s.books_tick !== undefined && s.books_tick !== s.tick ? ` (at tick ${s.books_tick})` : ''

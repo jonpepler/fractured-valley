@@ -625,8 +625,10 @@ impl Sim {
                 if !report.broke.is_empty() { let at: Vec<[usize; 3]> = report.broke.iter().map(|b| b.0).collect(); self.bodies.bonds_broke(w.tick, &at) }
                 self.bodies.propped += report.propped as u64;
                 self.bodies.record_only += report.record_only as u64;
+                // (The running limits: past them, the rest at the next checks.)
+                let loose = crate::levels::admit_falling(report.loose, self.bodies.cells_in_flight(), &crate::levels::LIMITS);
                 let mut tally = Default::default();
-                self.bodies.detach_batch(w, &report.loose, &mut tally);
+                self.bodies.detach_batch(w, &loose, &mut tally);
                 self.books.record(&tally);
             }
             // Pieces in flight read the cells; sleeping ones exchange heat and gas with them.
@@ -678,7 +680,14 @@ impl Sim {
         { let l: &crate::levels::Levels = &lv; let b = crate::world::B; dry_hides(w, &mut self.books, &mut self.fat_listed, &self.hides, &|p: [usize; 3]| !l.is_coarse_key([(p[0] / b) as i32, (p[1] / b) as i32, (p[2] / b) as i32])); }
         // Cells changed from outside the tick: trace the steady light afresh.
         if self.edited { self.light.steady = None; for l in self.lights.iter_mut() { l.steady = None } }
-        timed!(self, 0, match self.level_hook.as_mut() { Some(h) => h.diffuse(&mut lv, w, &self.flow), None => lv.diffuse(w, &self.flow) });
+        timed!(self, 0, match self.level_hook.as_mut() {
+            Some(h) => h.diffuse(&mut lv, w, &self.flow),
+            None => {
+                // A window's box let go with its block kept lends it (the largest).
+                let lent = self.window_boxes.iter_mut().flatten().map(|b| b.lent()).max_by_key(|r| r.len()).unwrap_or(&mut []);
+                lv.diffuse_in(w, &self.flow, lent)
+            }
+        });
         timed!(self, 1, if sparse { let l: &crate::levels::Levels = &lv; let wr: &World = w; self.flow.step_windows(wr, |x, y, z| l.window_cell(wr, x, y, z), |x, y, z| { let b = crate::world::B; l.is_coarse_key([(x / b) as i32, (y / b) as i32, (z / b) as i32]) }) } else { let l: &crate::levels::Levels = &lv; let wr: &World = w; self.flow.step_levels(wr, |x, y, z| *wr.get(x, y, z), |x, y, z| { let b = crate::world::B; l.is_coarse_key([(x / b) as i32, (y / b) as i32, (z / b) as i32]) }) });
         if windows_changed { lv.window_fluxes_again(w, &self.flow) }
         timed!(self, 2, {
@@ -748,6 +757,9 @@ impl Sim {
                     }
                     for t in &ww.tallies { self.books.record(t) }
                     lv.window_back(w, wb, i, &if i == 0 { &self.light } else { &self.lights[i - 1] }.implicit);
+                    // (Written again in full at the next tick's refresh: not
+                    // held under the rest of this step and the next one's.)
+                    if w.bricks() > lv.limits.release_window_above { wb.release(lv.window_lend) }
                 }
                 self.window_boxes = wws;
                 // The windows' own light that left them by a side or the
@@ -787,6 +799,8 @@ impl Sim {
                 let soon: Vec<[i32; 3]> = wait.iter().flatten().map(coarse_of).filter(|&k| lv.is_coarse_key(k)).collect();
                 lv.refine_soon.extend(soon);
                 lv.deferred += wait.len() as u64;
+                // (The running limits: past them, the rest at the next checks.)
+                let loose = crate::levels::admit_falling(loose, self.bodies.cells_in_flight(), &lv.limits);
                 let mut tally = Default::default();
                 self.bodies.detach_batch(w, &loose, &mut tally);
                 self.books.record(&tally);
@@ -824,6 +838,8 @@ impl Sim {
                 let soon: Vec<[i32; 3]> = wait.iter().flatten().map(coarse_of).filter(|&k| lv.is_coarse_key(k)).collect();
                 lv.refine_soon.extend(soon);
                 lv.deferred += wait.len() as u64;
+                // (The running limits: past them, the rest at the next checks.)
+                let loose = crate::levels::admit_falling(loose, self.bodies.cells_in_flight(), &lv.limits);
                 let mut tally = Default::default();
                 self.bodies.detach_batch(w, &loose, &mut tally);
                 self.books.record(&tally);

@@ -65,7 +65,8 @@ fn main() {
         let lo = lv.windows[i][0];
         for (s, k) in ww.index.keys.iter().enumerate() {
             if w.index.slot([k[0] + lo[0], k[1] + lo[1], k[2] + lo[2]]).is_some() { pool += 1; continue }
-            if ww.cells[s * 512..(s + 1) * 512].iter().any(|c| c.opaque(&ww.subs)) { ground += 1 } else { other += 1 }
+            // (Between ticks a window's cells are let go: `WindowBox::release`.)
+            match ww.cells.get(s * 512..(s + 1) * 512) { Some(cs) if cs.iter().any(|c| c.opaque(&ww.subs)) => ground += 1, _ => other += 1 }
         }
     }
     for l in std::iter::once(&sim.light).chain(sim.lights.iter()) { if let Some(st) = l.steady.as_deref() { for p in &st.parts { steady += p.cells.capacity() * 4 + p.deposits.capacity() * 40 + p.edge.capacity() * 16 } } }

@@ -30,6 +30,7 @@ use crate::cell::Cell;
 use crate::substance::*;
 use crate::units::*;
 use crate::world::{Neighbour, Tally, World, B, BRICK_CELLS, TICK};
+use core::mem::MaybeUninit;
 
 /// Everything a face needs to know about one side, worked out once per cell.
 #[derive(Copy, Clone, Debug, Default)]
@@ -341,6 +342,45 @@ pub fn sides(world: &World) -> Vec<Side> {
     world.map_cells(|_, _, _, i| side_lit(&world.cells[i], subs, amb, lit[i]))
 }
 
+/// [`sides`] into `out` (one for each cell).
+fn sides_into(world: &World, out: &mut [MaybeUninit<Side>]) {
+    let (subs, amb) = (&world.subs, world.ambient);
+    let lit = crate::chem::flame_reach(world);
+    if world.gen.is_some() { return world.map_cells_into(out, |_, _, z, i| { let c = &world.cells[i]; let (t, fresh) = world.reference_cell(c, z); side_ref(c, subs, t, fresh, lit[i]) }) }
+    world.map_cells_into(out, |_, _, _, i| side_lit(&world.cells[i], subs, amb, lit[i]))
+}
+
+/// A phase's array, its own or in memory lent to it ([`carve`]).
+pub enum Buf<'a, T> { Own(Vec<T>), Lent(&'a mut [T]) }
+impl<T> core::ops::Deref for Buf<'_, T> {
+    type Target = [T];
+    fn deref(&self) -> &[T] { match self { Buf::Own(v) => v, Buf::Lent(s) => s } }
+}
+impl<T> core::ops::DerefMut for Buf<'_, T> {
+    fn deref_mut(&mut self) -> &mut [T] { match self { Buf::Own(v) => v, Buf::Lent(s) => s } }
+}
+
+/// `n` items of `T` from the front of `room` (bytes nothing else holds),
+/// aligned, uninitialised; `room` keeps what's left. `None` if they don't fit.
+fn carve<'a, T>(room: &mut &'a mut [MaybeUninit<u8>], n: usize) -> Option<&'a mut [MaybeUninit<T>]> {
+    let r = core::mem::take(room);
+    let pad = r.as_ptr().align_offset(core::mem::align_of::<T>());
+    let bytes = n.checked_mul(core::mem::size_of::<T>())?;
+    if pad == usize::MAX || pad.checked_add(bytes).is_none_or(|e| e > r.len()) { *room = r; return None }
+    let (_, rest) = r.split_at_mut(pad);
+    let (mine, rest) = rest.split_at_mut(bytes);
+    *room = rest;
+    // SAFETY: `mine` is `bytes` = n × size_of::<T>() bytes aligned for T,
+    // borrowed for 'a, and MaybeUninit<T> has no validity requirement.
+    Some(unsafe { core::slice::from_raw_parts_mut(mine.as_mut_ptr() as *mut MaybeUninit<T>, n) })
+}
+
+/// A slice [`carve`]d and every item written: now initialised.
+fn written<T>(s: &mut [MaybeUninit<T>]) -> &mut [T] {
+    // SAFETY: the callers write every item first (`map_cells_into`).
+    unsafe { &mut *(s as *mut [MaybeUninit<T>] as *mut [T]) }
+}
+
 /// One per million: a face's gas flows at full strength.
 pub const FULL: i64 = 1_000_000;
 
@@ -529,14 +569,31 @@ impl FaceVelocity for Uniform { fn face(&self, _: i64, _: i64, _: i64, axis: usi
 /// Everything the diffusion phase works out from the previous state before
 /// any brick is computed: each cell's side, each face's flux and each
 /// cell's limiter.
-pub struct Prepared { pub sides: Vec<Side>, pub faces: Faces, pub limits: Vec<i64> }
+pub struct Prepared<'a> { pub sides: Buf<'a, Side>, pub faces: Faces, pub limits: Buf<'a, i64> }
 
-pub fn prepare(world: &World, vel: &dyn FaceVelocity) -> Prepared {
+pub fn prepare(world: &World, vel: &dyn FaceVelocity) -> Prepared<'static> {
     let sides = sides(world);
     let outside = side(&world.outside_air, &world.subs, world.ambient);
     let vel = CellVelocity::new(world, vel);
     let faces = Faces::new(world, &sides, &outside, &vel);
     let limits = gas_limits(world, &faces, &sides);
+    Prepared { sides: Buf::Own(sides), faces, limits: Buf::Own(limits) }
+}
+
+/// [`prepare`], its sides and limiters in `lent` (the spare room of a
+/// block nothing else holds now: a window box's cells between ticks) where
+/// they fit, so the phase allocates and first touches less. The same bits.
+pub fn prepare_in<'a>(world: &World, vel: &dyn FaceVelocity, lent: &'a mut [MaybeUninit<u8>]) -> Prepared<'a> {
+    let mut room = lent;
+    let n = world.cells.len();
+    let sides = match carve::<Side>(&mut room, n) { Some(s) => { sides_into(world, s); Buf::Lent(written(s)) } None => Buf::Own(sides(world)) };
+    let outside = side(&world.outside_air, &world.subs, world.ambient);
+    let vel = CellVelocity::new(world, vel);
+    let faces = Faces::new(world, &sides, &outside, &vel);
+    let limits = match carve::<i64>(&mut room, n) {
+        Some(s) => { world.map_cells_into(s, |x, y, z, i| gas_limit(world, &faces, &sides, i, x, y, z)); Buf::Lent(written(s)) }
+        None => Buf::Own(gas_limits(world, &faces, &sides)),
+    };
     Prepared { sides, faces, limits }
 }
 
