@@ -1348,7 +1348,14 @@ fn rad_settle(@builtin(workgroup_id) wg: vec3<u32>, @builtin(num_workgroups) nwg
     else if (has_solid(x)) { x.solid_energy = add(x.solid_energy, into_surface); }
     else { x.energy = add(x.energy, into_surface); }
     if (has_solid(x)) { x.solid_energy = add(x.solid_energy, ow(e + 4u)); } else { x.energy = add(x.energy, ow(e + 4u)); }
-    x.energy = add(x.energy, sub(to_gas, ow(e + 2u)));
+    // The steady light's share is up to three ticks old: where something
+    // solid has come to rest since, it is for air that has gone, and goes
+    // to the surface instead (rad.rs, settle_cell).
+    let into_gas = sub(to_gas, ow(e + 2u));
+    if (has_solid(x) && iszero(cgas_mass(x))) {
+        if (gt0(skin_capacity(x, s))) { x.skin = add(x.skin, into_gas); }
+        else { x.solid_energy = add(x.solid_energy, into_gas); }
+    } else { x.energy = add(x.energy, into_gas); }
     let r = U.n * EW + i * RW;
     if (U.pool != 0u) {
         // Into the pool's state; only the light comes back (glow where the

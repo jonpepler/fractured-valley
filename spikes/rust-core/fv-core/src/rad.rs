@@ -1867,7 +1867,11 @@ fn settle_cell(c: &mut Cell, i: usize, subs: &[crate::substance::Substance], to_
     // what arrived and give what they sent; decay heat stays inside.
     *c.surface_store(subs) += Energy(to_solid[i] - emitted[i][0]);
     if c.has_solid() { c.solid_energy += Energy(decay_heat[i]) } else { c.energy += Energy(decay_heat[i]) }
-    c.energy += Energy(to_gas[i] - emitted[i][1]);
+    // The steady light's share is up to three ticks old: where something
+    // solid has come to rest since, it is for air that has gone, and goes
+    // to the surface instead (bug 124: with no gas it could never leave).
+    let into_gas = Energy(to_gas[i] - emitted[i][1]);
+    if into_gas.0 != 0 && c.has_solid() && c.gas_mass().0 == 0 { *c.surface_store(subs) += into_gas } else { c.energy += into_gas }
     c.flame = Energy::ZERO;
 }
 
