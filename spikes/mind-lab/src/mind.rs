@@ -2915,8 +2915,9 @@ impl<S: Store> Mind<S> {
             self.learn_expectations(s0, learn_from);
             // Stage 5: which foods are in sight at the place the body is at (for `food_contingent`).
             let food_here: Vec<u32> = if self.cfg.food_contingent { percepts.iter().filter(|p| p.place == here && here.is_some() && self.kinds[p.kind as usize].edible).flat_map(|p| [p.node, self.concept(p.kind)]).collect() } else { vec![] };
-            // (`Config::want_here`: what is in sight at the place the body is at.)
-            let things_here: Vec<u32> = if self.cfg.want_here != [u32::MAX; 5] { percepts.iter().filter(|p| p.place == here && here.is_some()).flat_map(|p| [p.node, self.concept(p.kind)]).collect() } else { vec![] };
+            // (`Config::want_here`: what is in sight at the place the body is at, as (node, concept)
+            // pairs, looked up only for a link between the place and something a need wants.)
+            let things_here: Vec<(u32, u32)> = if self.cfg.want_here != [u32::MAX; 5] && here.is_some() { percepts.iter().filter(|p| p.place == here).map(|p| (p.node, self.concept(p.kind))).collect() } else { vec![] };
             self.hebbian(st, &ws, here.map(|pi| self.place_nodes[pi]), s.tick, &food_here, &things_here, dt);
             for &(pi, k, e) in &absent_now {
                 let (pn, n, c) = (self.place_nodes[pi], self.missing_node(pi, k), self.concept(k));
@@ -3847,7 +3848,7 @@ impl<S: Store> Mind<S> {
 
     /// Fast weights: links between co-active workspace nodes strengthen, scaled by arousal. Links
     /// touching a place learn only while the body is at that place.
-    fn hebbian(&mut self, st: &Activation, ws: &[u32], here: Option<u32>, tick: u32, food_here: &[u32], things_here: &[u32], dt: u32) {
+    fn hebbian(&mut self, st: &Activation, ws: &[u32], here: Option<u32>, tick: u32, food_here: &[u32], things_here: &[(u32, u32)], dt: u32) {
         let a = (self.mods.arousal as i64 + BASE_ENCODE) * dt as i64;
         let mut ls: Vec<Link> = vec![];
         for &u in ws {
@@ -3869,7 +3870,8 @@ impl<S: Store> Mind<S> {
                 if (place(u) && self.cfg.relief_objs.contains(&v)) || (place(v) && self.cfg.relief_objs.contains(&u)) { continue; }
                 // (`Config::want_here`: a place learns what a need wants only where a thing answering
                 // it is in sight.)
-                if (place(u) && self.cfg.want_here.contains(&v) && !things_here.contains(&v)) || (place(v) && self.cfg.want_here.contains(&u) && !things_here.contains(&u)) { continue; }
+                let in_sight = |x: u32| things_here.iter().any(|&(n, c)| n == x || c == x);
+                if (place(u) && self.cfg.want_here.contains(&v) && !in_sight(v)) || (place(v) && self.cfg.want_here.contains(&u) && !in_sight(u)) { continue; }
                 // Stage 5 (`food_contingent`): a place learns a link to a food only while that food
                 // is in sight there. Thinking of food while sitting by the stream doesn't make the
                 // stream a place to eat (found in the village: hungry people stayed by the water).

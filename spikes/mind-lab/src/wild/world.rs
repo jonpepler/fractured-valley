@@ -3076,7 +3076,7 @@ impl World {
             if Metres(d) >= HEARTH_M { 0 } else { hearth_power(q) / 30 * (HEARTH_M.get() - d) / HEARTH_M.get() }
         }).sum() };
         // (`warm2`: sleepers lying within 1 m of each other, up to two, shield each other.)
-        let huddle: i64 = if self.sw.warm2 && self.bodies[i].asleep { (0..self.bodies.len()).filter(|&j| j != i && self.bodies[j].alive && self.bodies[j].asleep && dist_m((self.bodies[j].x - bx) as i64, (self.bodies[j].y - by) as i64) <= Metres(1)).take(2).count() as i64 } else { 0 };
+        let huddle: i64 = if self.sw.warm2 && self.bodies[i].asleep { (0..self.bodies.len()).filter(|&j| { let o = &self.bodies[j]; j != i && (o.x - bx).abs() <= 1 && (o.y - by).abs() <= 1 && o.alive && o.asleep && dist_m((o.x - bx) as i64, (o.y - by) as i64) <= Metres(1) }).take(2).count() as i64 } else { 0 };
         let hut_dc = if self.sw.warm2 { self.sw.warm_hut } else { 40 };
         // (`warm2`: the nearest lit hearth within `WARM_SHIFT`, for a sleeper's edging.)
         let shift_to: Option<(i32, i32, i64)> = if self.sw.warm2 && self.bodies[i].asleep { self.places[self.made0..].iter().filter(|q| matches!(q.what, What::Hearth(_)) && q.lit).map(|q| (q.x, q.y, dist((q.x - bx) as i64, (q.y - by) as i64))).filter(|h| Metres(h.2) <= WARM_SHIFT).min_by_key(|h| (h.2, h.0, h.1)) } else { None };

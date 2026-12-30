@@ -1411,10 +1411,14 @@ pub fn relief_learn(v: &mut Villager, asleep: bool, only: u8) {
     let lonely = 3;
     let Some(last) = v.ext21.last.replace(now) else { v.ext21.at = here; v.ext21.came = now; return };
     // (Who and what was there.)
-    let there: Vec<u32> = {
-        let m = &v.p.m; let known = &v.mental.known;
+    // (Built only when a need eased this feed: the same list, without the cost on every feed.)
+    let eased = (0..RELIEF_NEEDS).any(|k| last[k] - now[k] > 0 && !(asleep && k == lonely) && relief_on(only, k));
+    let there: Vec<u32> = if !eased { vec![] } else {
+        let m = &v.p.m;
+        // (The lit hearths in view, found once for the feed, not once a percept.)
+        let lit: Vec<u32> = v.mental.known.iter().filter(|k| k.id != 0 && k.view && hearthlike(&k.look) && k.look.glow > 0).map(|k| k.id).collect();
         m.last.percepts.iter().filter(|p| m.last.now(p)).filter(|p| (!asleep && v.p.pnode.contains(&p.node))
-            || known.iter().any(|k| k.id == p.entity && k.id != 0 && k.view && hearthlike(&k.look) && k.look.glow > 0)).map(|p| p.node).collect()
+            || lit.contains(&p.entity)).map(|p| p.node).collect()
     };
     for k in 0..RELIEF_NEEDS {
         let d = last[k] - now[k];
