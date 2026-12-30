@@ -113,6 +113,10 @@ pub struct BridgeCfg { pub sched: Sched, pub chores: bool,
     /// Lead note mqw1 (`hearthname`, 0x0153): each hearth a mind knows has a name (`hearth_kind`),
     /// so relief can credit a fire and a mind can come to think of one.
     pub hearth_name: bool,
+    /// Lead notes 7c0b, lfih (`firechoice`, 0x0160): lighting a hearth is the mind's to weigh
+    /// (`fire_choice`), not a rule's; the chores and tend_home rules no longer light one (they still
+    /// carry wood and put it on). Only a mind that knows how to light a fire may (`MentalExt23::founder`).
+    pub fire_choice: bool,
     /// Lead note 85v4 (`herewalk`): one meaning of "here" for the world and the mind. The body
     /// reports what it already stands at by the world's own test (`Feed::here`, `World::arrived`);
     /// a walk to such a thing's cell isn't offered to the mind (`Mind::here_cells`), which is
@@ -1000,6 +1004,7 @@ pub struct Villager { pub p: Person, pub scene: Scene, pub mental: Mental,
     pub ext21: MentalExt21,
     /// `foresee`'s nights (`MentalExt22`; default, hashing nothing, in other modes).
     pub ext22: MentalExt22,
+    pub ext23: MentalExt23,
     /// A wanderer's legs that ended at their camp this tick, a measure only (never saved or
     /// hashed; taken each tick into `walks::Walks`, in every mode).
     pub wl: u32,
@@ -1479,6 +1484,65 @@ impl Hash for MentalExt22 {
         if *self == MentalExt22::default() { return; }
         0x0159u16.hash(h); self.exp.hash(h); self.at.hash(h); self.slept.hash(h); self.c0.hash(h); self.l0.hash(h); self.mc.hash(h); self.ml.hash(h); self.learnt.hash(h); self.cued.hash(h);
     }
+}
+/// `MentalExt23` (`firechoice`, lead notes 7c0b, lfih): whether this person knows how to light a
+/// fire (`founder`: the founders do; nobody else learns it yet, a named gap: no way of learning a
+/// skill by watching exists); counts: fires it chose to light, founding patterns given; and the
+/// hearths (ids) a founder has had its founding pattern for, once each, sorted.
+/// Default (hashing nothing) in other modes.
+#[derive(Clone, Debug, PartialEq, Eq, Default)]
+pub struct MentalExt23 { pub founder: bool, pub lit: u32, pub founded: u32, pub known: Vec<u32> }
+impl Hash for MentalExt23 {
+    fn hash<H: std::hash::Hasher>(&self, h: &mut H) {
+        if *self == MentalExt23::default() { return; }
+        0x0161u16.hash(h); self.founder.hash(h); self.lit.hash(h); self.founded.hash(h); self.known.hash(h);
+    }
+}
+/// `firechoice`: the founding pattern, "a lit hearth eases cold". The link from cold to a hearth a
+/// founder knows starts at this weight (slow, per mille) and moves with relief like any other link.
+/// A founding pattern, and a declared guess [U].
+pub const FIRE_FOUND: i32 = 500;
+/// `firechoice`: lighting's work, in felt-cold units. Lighting is worth it when the cold the hearth
+/// is expected to ease (its learnt link from cold, × the cold felt now) is more than this [U].
+pub const FIRE_WORK: i32 = 40;
+/// `firechoice` (lead notes 7c0b, lfih): an awake person who knows how, standing at a hearth that is
+/// out with wood on it, weighs lighting it as eating is weighed. The ease expected (the learnt relief
+/// of that hearth for cold, `FEELS` from cold to its node, × the cold expected, as relief reads it)
+/// is set against the work (`FIRE_WORK`). The cold expected is the cold felt now, or, with
+/// `foresee`, the cold this mind has learnt nights here bring, if more; a mind that has learnt
+/// nothing of nights here has only what it feels, and nothing reads the clock. The first time a
+/// founder weighs a hearth, the link gets the founding pattern (`FIRE_FOUND`), once. Needs
+/// `hearthname` (a hearth must have a name to be weighed). Lighting takes the place of a free act
+/// (standing, walking, washing, lying down, a walk that isn't pressing), never of eating, drinking
+/// or fleeing.
+fn fire_choice(v: &mut Villager, act: Act, f: &Feed) -> Act {
+    if !v.ext23.founder || f.body.asleep { return act; }
+    let pressing = v.mental.needs[0] >= HUNT_THIRST || v.mental.needs[1] >= HUNT_THIRST;
+    let free = matches!(act, Act::Stay | Act::Walk { .. } | Act::Wash(_) | Act::Sleep) || (matches!(act, Act::WalkTo(_)) && !pressing);
+    if !free { return act; }
+    let Some(k) = v.mental.known.iter().filter(|k| k.id != 0 && hearthlike(&k.look) && k.look.glow == 0 && k.look.fruit.is_some_and(|x| x > 0) && f.here.binary_search(&k.h).is_ok()).min_by_key(|k| k.h) else { return act };
+    let (h, id) = (k.h, k.id);
+    // (The cold relief eases, and the hearth's node as relief credits it: its percept's.)
+    let felt = needs(v)[2].clamp(0, 1000);
+    // (`foresee`, if on: the cold this mind has learnt nights here bring counts as felt; a mind that
+    // has learnt nothing of nights here has only the cold it feels.)
+    let (px, py) = (v.scene.people[v.p.i].x, v.scene.people[v.p.i].y);
+    let here = v.p.m.place_index_at(px, py).map_or(u32::MAX, |pi| v.p.m.place_nodes[pi]);
+    let felt = felt.max(v.ext22.exp.iter().find(|e| e.0 == here).map_or(0, |e| e.1[0] as i32).clamp(0, 1000));
+    let cold = v.p.ids.cold;
+    let m = &mut v.p.m;
+    let Some(node) = m.last.percepts.iter().find(|p| p.entity == id).map(|p| p.node) else { return act };
+    let key = match m.store.find(cold, node, crate::graph::lt::FEELS) { Some(k) => k, None => m.store.add_link(cold, node, crate::graph::lt::FEELS, 0, 0) };
+    // (The founding pattern, once a hearth: the link starts no lower than `FIRE_FOUND`; relief then
+    // moves it, up or down, like any other.)
+    if let Err(q) = v.ext23.known.binary_search(&id) {
+        v.ext23.known.insert(q, id); v.ext23.founded += 1;
+        if (m.store.slow(key) as i32) < FIRE_FOUND { m.store.set_slow(key, FIRE_FOUND as i16); }
+    }
+    let ease = m.store.slow(key) as i32 * felt / 1000;
+    if ease <= FIRE_WORK { return act; }
+    v.ext23.lit += 1;
+    Act::LightFire(h)
 }
 /// `foresee`: the places whose nights a person remembers. [U]
 pub const FORESEE_CAP: usize = 96;
@@ -2056,9 +2120,11 @@ fn translate(v: &mut Villager, d: pw::Deed, f: &Feed, cfg: &BridgeCfg, floor: Op
         let a = store_food7(v, act, f, cfg.store2, cfg.store3, cfg.store4, cfg.yield5, cfg.nuttell, true);
         if a != act { act = a; recruited = true; v.ext14.ticks += 1; v.ext14.ev += 1; }
     }
-    if !harm && cfg.chores && (!cfg.jobs || matches!(v.mental.ext.job, JOB_WOOD | JOB_FIRE)) { act = chores(v, act, f); }
+    if !harm && cfg.chores && (!cfg.jobs || matches!(v.mental.ext.job, JOB_WOOD | JOB_FIRE)) { act = chores(v, act, f, cfg.fire_choice); }
     let before_tend = act;
-    if !harm && cfg.hearth2 && v.mental.ext.job == JOB_FIRE { act = tend_home(v, act, f, cfg.yield5, cfg.woodnear, cfg.wood2, cfg.wood3); }
+    if !harm && cfg.hearth2 && v.mental.ext.job == JOB_FIRE { act = tend_home(v, act, f, cfg.yield5, cfg.woodnear, cfg.wood2, cfg.wood3, cfg.fire_choice); }
+    // (`firechoice`: lighting a hearth is the mind's to weigh.)
+    if !harm && cfg.fire_choice { act = fire_choice(v, act, f); }
     // (`store6`: a fire-tender joins the store only when the hearth needs nothing: its practice
     // left the act alone, and the stack it last saw is at its goal; nuts in hand still go home.)
     let tender_free = !(cfg.store6 && cfg.hearth2 && v.mental.ext.job == JOB_FIRE) || f.body.nuts_kj > 0
@@ -2111,16 +2177,17 @@ fn translate(v: &mut Villager, d: pw::Deed, f: &Feed, cfg: &BridgeCfg, floor: Op
 
 /// Chores (a hand-written layer, switch `chores`): today's minds have no idea of fire. Carrying
 /// wood past a hearth, feed it (light it if out); passing dead wood with empty hands, pick some up.
-fn chores(v: &mut Villager, act: Act, f: &Feed) -> Act {
+/// (`firechoice`, `no_light`: no hearth is lit here; carried wood is still put on.)
+fn chores(v: &mut Villager, act: Act, f: &Feed, no_light: bool) -> Act {
     if !matches!(act, Act::Stay | Act::Walk { .. } | Act::WalkTo(_)) { return act; }
     let m = &mut v.mental;
     let near = |k: &&Known| k.view && (k.secs as i64) <= CELL / 2;
     if f.body.carrying_g > 0 {
         if let Some(k) = m.known.iter().filter(near).filter(|k| hearthlike(&k.look)).min_by_key(|k| (k.secs, k.h)) {
             m.stats.chores += 1;
-            return if k.look.glow == 0 { Act::LightFire(k.h) } else { Act::Tend(k.h) };
+            return if k.look.glow == 0 && !no_light { Act::LightFire(k.h) } else { Act::Tend(k.h) };
         }
-    } else if let Some(k) = m.known.iter().filter(near).filter(|k| hearthlike(&k.look) && k.look.glow == 0 && k.look.fruit.is_some_and(|x| x > 0)).min_by_key(|k| (k.secs, k.h)) {
+    } else if let Some(k) = m.known.iter().filter(near).filter(|k| !no_light && hearthlike(&k.look) && k.look.glow == 0 && k.look.fruit.is_some_and(|x| x > 0)).min_by_key(|k| (k.secs, k.h)) {
         // A cold hearth with wood stacked by it: light it.
         m.stats.chores += 1;
         return Act::LightFire(k.h);
@@ -2367,7 +2434,8 @@ fn knows_way(v: &Villager, f: &Feed) -> bool {
 /// under a day's, and to a stand within `WOOD2_NEAR` of home first.)
 /// (`wood3`: a dedicated run is made only while nobody else has brought wood today, as far as the
 /// tender saw: `MentalExt17::brought`.)
-fn tend_home(v: &mut Villager, act: Act, f: &Feed, yield5: bool, near: bool, wood2: bool, wood3: bool) -> Act {
+/// (`firechoice`, `no_light`: it no longer lights the hearth; it still brings wood and puts it on.)
+fn tend_home(v: &mut Villager, act: Act, f: &Feed, yield5: bool, near: bool, wood2: bool, wood3: bool, no_light: bool) -> Act {
     let pressing = v.mental.needs[0] >= HUNT_THIRST || v.mental.needs[1] >= HUNT_THIRST;
     if yield5 && pressing && f.body.carrying_g == 0 && f.body.water_ml == 0 && f.body.meat_kj == 0 && f.body.nuts_kj == 0 { return act; }
     let free = matches!(act, Act::Stay | Act::Walk { .. } | Act::Wash(_)) || (matches!(act, Act::WalkTo(_)) && !pressing);
@@ -2386,9 +2454,9 @@ fn tend_home(v: &mut Villager, act: Act, f: &Feed, yield5: bool, near: bool, woo
     }
     if f.body.carrying_g > 0 {
         m.stats.chores += 1;
-        return if at { if glow == 0 { Act::LightFire(hh) } else { Act::Tend(hh) } } else { Act::WalkTo(hh) };
+        return if at { if glow == 0 && !no_light { Act::LightFire(hh) } else { Act::Tend(hh) } } else { Act::WalkTo(hh) };
     }
-    if at && glow == 0 && stack > 0 { m.stats.chores += 1; return Act::LightFire(hh); }
+    if !no_light && at && glow == 0 && stack > 0 { m.stats.chores += 1; return Act::LightFire(hh); }
     if (f.light.level as i32) < DAYLIGHT || stack >= if wood2 { WOOD2_FULL_KG } else { HEARTH_GOAL } { return act; }
     let bare = &v.ext3.bare;
     let ok = |k: &Known| bare.binary_search_by_key(&k.h, |x| x.0).map_or(true, |q| day >= bare[q].1 + 3);
@@ -3068,6 +3136,7 @@ impl Villager {
         self.ext20.hash(&mut h);
         self.ext21.hash(&mut h);
         self.ext22.hash(&mut h);
+        self.ext23.hash(&mut h);
         std::hash::Hasher::finish(&h)
     }
 }

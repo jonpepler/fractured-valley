@@ -440,6 +440,7 @@ impl Setup {
                 // doesn't take a retired name for one: life-soak's save test does.)
                 p if p == "relief" => panic!("mode part relief was replaced by relief2 (lead note jm61)"),
                 "hearthname" => s.bridge.hearth_name = true,
+                "firechoice" => s.bridge.fire_choice = true,
                 "herewalk" => s.bridge.here_walk = true,
                 "noherewalk" => s.bridge.here_walk = false,
                 "foundwater" => s.foundwater = true,
@@ -1497,6 +1498,8 @@ let mut sim = Sim { spec: spec.clone(), setup: s, w, folk, meas, home, cost: Cos
         if self.setup.bridge.relief_only != 0 { 0x0157u16.hash(&mut h); self.setup.bridge.relief_only.hash(&mut h); }
         // (`hearthname` 0x0153.)
         if self.setup.bridge.hearth_name { 0x0153u16.hash(&mut h); }
+        // (`firechoice` 0x0160; its state is each villager's `ext23`, 0x0161.)
+        if self.setup.bridge.fire_choice { 0x0160u16.hash(&mut h); }
         // (`herewalk` 0x014e.)
         if self.setup.bridge.here_walk { 0x014eu16.hash(&mut h); }
         if self.setup.efx2 { 0xddu8.hash(&mut h); }
@@ -2169,7 +2172,7 @@ fn found(w: &World, s: &Setup, seed: u64, i: usize, uid: usize, home: &[u8], sta
     // (`herdtell`: a founding hunter's grounds are its founding walk's.)
     let mut ext11 = bridge::MentalExt11::default();
     if s.bridge.herdtell { ext11.gsrc = vec![super::teach::G_FOUNDED; ext2.grounds.len()]; }
-    let mut v = Villager { p, scene: fw, mental: mental_st, ext2, ext3: bridge::MentalExt3::default(), ext4: bridge::MentalExt4::default(), ext5: bridge::MentalExt5::default(), ext6: bridge::MentalExt6::default(), ext7: bridge::MentalExt7::default(), ext8: bridge::MentalExt8::default(), ext9, ext10: bridge::MentalExt10::default(), ext11, ext12: bridge::MentalExt12::default(), ext13: bridge::MentalExt13::default(), ext14: bridge::MentalExt14::default(), ext15: bridge::MentalExt15::default(), ext16: bridge::MentalExt16::default(), ext17: bridge::MentalExt17::default(), ext18: bridge::MentalExt18::default(), ext19: bridge::MentalExt19::default(), ext20: bridge::MentalExt20::default(), ext21: bridge::MentalExt21::default(), ext22: bridge::MentalExt22::default(), wl: 0, pm: [0; 4], ext_aggr: Default::default() };
+    let mut v = Villager { p, scene: fw, mental: mental_st, ext2, ext3: bridge::MentalExt3::default(), ext4: bridge::MentalExt4::default(), ext5: bridge::MentalExt5::default(), ext6: bridge::MentalExt6::default(), ext7: bridge::MentalExt7::default(), ext8: bridge::MentalExt8::default(), ext9, ext10: bridge::MentalExt10::default(), ext11, ext12: bridge::MentalExt12::default(), ext13: bridge::MentalExt13::default(), ext14: bridge::MentalExt14::default(), ext15: bridge::MentalExt15::default(), ext16: bridge::MentalExt16::default(), ext17: bridge::MentalExt17::default(), ext18: bridge::MentalExt18::default(), ext19: bridge::MentalExt19::default(), ext20: bridge::MentalExt20::default(), ext21: bridge::MentalExt21::default(), ext22: bridge::MentalExt22::default(), ext23: bridge::MentalExt23 { founder: s.bridge.fire_choice && over.is_none(), ..Default::default() }, wl: 0, pm: [0; 4], ext_aggr: Default::default() };
     // (`relief2`: a place's links with what a need wants are relief's alone, `Config::relief_objs`.)
     if s.bridge.relief && !wanderer { v.p.m.cfg.relief_objs = bridge::relief_objects(&v, s.bridge.relief_only); }
     // (`wanthere`: what the needs want, learnt by a place only where it is in sight.)

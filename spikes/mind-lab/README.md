@@ -784,6 +784,26 @@ sleep by place, not by whom to lie beside, so a person learnt as easing cold doe
 anyone lies: a named gap. Not the game's; if nothing uses it by 24 January it comes out (lead
 note lfih). Tests: `tests/touch_felt.rs`.
 
+**Choosing to light a fire (`firechoice`, lead notes 7c0b and lfih; off by default).** Before this,
+no mind ever weighed lighting a fire: the chores and tend_home rules did it all. With `firechoice`
+an awake person who knows how, standing at a hearth that is out with wood on it, lights it when
+the cold expected, times what that hearth is learnt to ease (relief's link from cold to it), is
+more than the work. The cold expected is the cold felt now, or with `foresee` the cold this mind
+has learnt nights at this place bring; a mind that has learnt nothing has only what it feels, and
+nothing reads the clock. Only founders know how; nobody learns it yet, because no way of learning a
+skill by watching exists (a named gap). Founding pattern: the first time a founder weighs a
+hearth, its link from cold starts at no less than half (`FIRE_FOUND`), and relief moves it like
+any other link. In the same change the rules stop lighting hearths; they still fetch wood and put
+it on. It needs `hearthname`.
+
+Seeds 1-4, 150 days (store `research/mind-lab/runs/fire-choice/`): home nights with the hearth out
+at 23:00 were 19.1% on the game arm, 20.0% with `foresee` and 21.9% with `foresee+firechoice`.
+Nights with wood on the hearth that nobody lit rose from 83 to 274: the people who are cold in the
+evening are seldom standing at the hearth, and lighting fails in the world more often than it
+catches. Without `foresee` it was worse still (seed 1, 30 days: 24 such nights against 15). So it stays off and the rule isn't put back beside
+it; step 2 (wood, and whatever makes a cold person go to the hearth) is built on top and both are
+judged together. Tests: `tests/fire_choice.rs`.
+
 ## The place cap that holds (`Config::place_cap_hard`, for WO26)
 
 `Config::place_cap` (WO29) is soft: past the cap, `make_room_for_place` puts the least-used place
