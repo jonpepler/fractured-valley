@@ -345,15 +345,17 @@ fn an_old_save_with_people_plants_and_rot_opens_locally_as_it_always_did() {
 fn a_valley_saved_with_leaves_and_noted_ground_round_trips() {
     let name = "valley-plants-93ffd07.fvsb";
     // (3 ticks on moved with bug 36, steam in its ground condenses within the
-    // tick, and with bug 85, its light grass takes and sends heat in shares.)
-    old_save(name, 0x7881_f33c_c80d_3cff, ("72f94e7a4be48625", "b13f5b8faca486c0"), ("cd949ac4d95532c8", "9da1d4bbf7ff9ab2"));
+    // tick, with bug 85, its light grass takes and sends heat in shares, and
+    // with bug 94, its lit grass lighting only what a flame or a hot solid
+    // reaches: was cd949ac4d95532c8, 9da1d4bbf7ff9ab2.)
+    old_save(name, 0x7881_f33c_c80d_3cff, ("72f94e7a4be48625", "b13f5b8faca486c0"), ("9f23789e52b1681d", "cf6359662024cb42"));
     let b = std::fs::read(format!("{}/tests/old-saves/{name}", env!("CARGO_MANIFEST_DIR"))).unwrap();
     let again = Sandbox::load_bytes_local(&b).unwrap().save_bytes().unwrap();
     for (path, s) in [("strict", Sandbox::load_bytes(&again)), ("local", Sandbox::load_bytes_local(&again))] {
         let mut s = s.unwrap_or_else(|e| panic!("{path}: refused: {e}"));
         assert_eq!(s.save_bytes().as_deref(), Ok(&again[..]), "{path}: saved back bit for bit");
         s.step(3);
-        assert_eq!((s.state_digest().as_str(), s.hash().as_str()), ("cd949ac4d95532c8", "9da1d4bbf7ff9ab2"), "{path}: 3 ticks on");
+        assert_eq!((s.state_digest().as_str(), s.hash().as_str()), ("9f23789e52b1681d", "cf6359662024cb42"), "{path}: 3 ticks on");
     }
 }
 
