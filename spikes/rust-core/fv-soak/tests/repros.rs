@@ -2405,3 +2405,17 @@ fn a_steady_hearth_s_level_bricks_stop_growing() {
     // Provisional: the level bricks at tick 250 no more than 2 % above tick 150.
     assert!(t2 * 100 <= t1 * 102, "bug 120: under a steady 5.3 kW hearth the level bricks grew from {t1} at tick 150 to {t2} at tick 250");
 }
+
+/// Bug 121 (WO27, main 82535b09): eight small slabs and posts laid in a
+/// valley, 137 ticks of calm, then a wind of (-495, -309) mm/s. 55 ticks on,
+/// one open cell at ground level, [32, 1, 29], holds exactly twice its
+/// background air (200.0 %): a whole cell of air put into one, as in bug 28,
+/// but with nothing falling that we know of.
+#[test]
+fn a_wind_change_packs_no_cell_with_twice_its_air() {
+    play("fv-soak 1\nscene valley 8 377889\n\
+          put lo33 lo53 0 2x5x1 solid:2 15\nput lo13 lo45 0 2x2x1 solid:5 15\nput lo8 lo25 0 1x1x3 solid:2 15\n\
+          step 5\nput lo10 lo58 0 1x1x8 solid:1 30\nstep 5\nput lo31 lo6 0 1x1x6 solid:1 30\nstep 1\n\
+          put lo27 lo4 0 6x3x1 solid:6 30\nput lo21 lo35 0 4x6x1 solid:2 15\nput lo41 lo58 0 2x3x1 solid:1 30\n\
+          step 6\nput lo3 lo9 0 1x1x7 solid:5 15\nstep 120\nwind -495 -309\nstep 72\n");
+}
