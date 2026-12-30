@@ -1086,7 +1086,9 @@ fn a_burning_scrap_of_grass_stays_warm() {
     // (Since the plants landing of 27 Dec that scene no longer comes near it. These do: moss that
     // chills itself to -43 °C as it burns, in a wind, and a wisp of leaf at -67 °C.)
     use fv_soak::meta::{check_scrap, Scrap};
-    for seed in [1_005, 1_019] { check_scrap(&Scrap::random(seed)).unwrap() }
+    // (And milder, above freezing: dry lit grass and leaves a few degrees below
+    // the air, the grass from the push soak on b9ca854, 30 Dec.)
+    for seed in [1_005, 1_019, 121_600_036, 655] { check_scrap(&Scrap::random(seed)).unwrap() }
 }
 
 /// Bug 65, for its fix (lead, 25 Dec): lit grass burns in proportion to what
