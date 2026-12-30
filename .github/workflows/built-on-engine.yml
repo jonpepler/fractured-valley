@@ -17,7 +17,7 @@ on:
     - cron: '23 3 * * *'
   push:
     branches: [main]
-    paths: ['spikes/drainage/**', 'spikes/water/**', 'spikes/world-scale/**', 'spikes/single-model/**', 'spikes/units-rs/**', 'spikes/matter-rs/**', 'ci/gpu/**', '.github/workflows/built-on-engine.yml']
+    paths: ['spikes/drainage/**', 'spikes/water/**', 'spikes/world-scale/**', 'spikes/single-model/**', 'spikes/units-rs/**', 'spikes/matter-rs/**', 'ci/gpu/**', 'spikes/rust-core/fv-gpu/src/common.wgsl', '.github/workflows/built-on-engine.yml']
 
 env:
   CARGO_TERM_COLOR: always

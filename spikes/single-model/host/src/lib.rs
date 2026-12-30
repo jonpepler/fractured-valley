@@ -136,6 +136,7 @@ fn side(i: u32) -> Side {
     s.cap_cond = lds(o + 24u); s.cap_skin = lds(o + 26u);
     let f = sides[o + 28u];
     s.permeable = (f & 1u) != 0u; s.wet = (f & 2u) != 0u;
+    s.amb = ambient();
     return s;
 }
 fn gas(c: u32, k: u32) -> I { let o = c * 20u + 2u * k; return I(cells[o], cells[o + 1u]); }
