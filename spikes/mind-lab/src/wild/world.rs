@@ -503,7 +503,10 @@ pub struct Switches { pub fire: bool, pub predators: bool, pub snaps: bool,
     /// to a hearth ends where the body is warm (its skin's heat flow at or above nothing) or at 1 m;
     /// a sleeper within `WARM_SHIFT` of a lit hearth edges 1 m nearer when cold, and away when
     /// sweating. Hashed under `0x015c` with the three guesses when on.
-    pub warm2: bool, pub warm_hut: i32, pub warm_huddle: i32, pub warm_side: i32 }
+    pub warm2: bool, pub warm_hut: i32, pub warm_huddle: i32, pub warm_side: i32,
+    /// `touchfelt` (lead note 6nrq): a sleeper's feed carries the bodies lying against it
+    /// (`Feed::touch`), so relief can credit a neighbour for the cold it eased. Hashed under `0x015f`.
+    pub touch: bool }
 /// `warm2`: fv-core's radiant share of a wood flame's heat, per mille (its gas burner at 15 kW sends
 /// 0.274 of its gross heat as flame light; cellulosic flames 0.20-0.28).
 pub const WARM_CHI: i64 = 274;
@@ -511,7 +514,7 @@ pub const WARM_CHI: i64 = 274;
 pub const WARM_ABS: i64 = 950;
 /// `warm2`: how near a lit hearth a sleeper must lie to edge nearer or away by what it feels.
 pub const WARM_SHIFT: Metres = Metres(12);
-impl Default for Switches { fn default() -> Self { Switches { fire: true, predators: true, snaps: true, lakes: false, fire2: false, food2: false, wells: 0, larder: false, hunt2: false, fire3: false, larder2: false, hunters: false, births: false, winter: false, lethal: false, bfast: false, wind2: false, snow: false, soak2: false, hearth2: false, store2: false, kin2: false, lethal2: false, wstats: false, lakes2: false, digest: false, ages: false, store3: false, hunters3: false, lakes3: false, pace2: false, range: false, orphans: false, range2: false, shore3: false, range3: false, range4: false, floor2: false, range5: false, range6: false, shore4: false, range7: false, range8: false, heal2: false, store4: false, range9: false, open4: false, floor4: false, store5: false, yield5: false, range10: false, sight5: false, floor5: false, hstats: false, carry2: false, shore5: false, blocked2: false, handover: false, senesce: false, fecund: false, unshield: false, harm1: false, harm2: false, harm3: false, near3: false, kidgut: false, d24: 0, aggr: false, stand: false, bad: 0, badhi: false, depth_f: 0, refuse2: false, warm2: false, warm_hut: 40, warm_huddle: 150, warm_side: 4000 } } }
+impl Default for Switches { fn default() -> Self { Switches { fire: true, predators: true, snaps: true, lakes: false, fire2: false, food2: false, wells: 0, larder: false, hunt2: false, fire3: false, larder2: false, hunters: false, births: false, winter: false, lethal: false, bfast: false, wind2: false, snow: false, soak2: false, hearth2: false, store2: false, kin2: false, lethal2: false, wstats: false, lakes2: false, digest: false, ages: false, store3: false, hunters3: false, lakes3: false, pace2: false, range: false, orphans: false, range2: false, shore3: false, range3: false, range4: false, floor2: false, range5: false, range6: false, shore4: false, range7: false, range8: false, heal2: false, store4: false, range9: false, open4: false, floor4: false, store5: false, yield5: false, range10: false, sight5: false, floor5: false, hstats: false, carry2: false, shore5: false, blocked2: false, handover: false, senesce: false, fecund: false, unshield: false, harm1: false, harm2: false, harm3: false, near3: false, kidgut: false, d24: 0, aggr: false, stand: false, bad: 0, badhi: false, depth_f: 0, refuse2: false, warm2: false, warm_hut: 40, warm_huddle: 150, warm_side: 4000, touch: false } } }
 /// The wind a body's heat loss feels is the wind where the body is, not the weather's 10 m wind
 /// with this sub-step's gust (store `research/mind-lab/cold-trace.md` and `wip/windbody/`).
 /// - **Height.** The weather's wind (`World::wind_at`, like `fv-weather-hourly`'s) is at 10 m.
@@ -577,6 +580,7 @@ impl Hash for Switches {
         if self.depth_f != 0 { (0x7cu8, self.depth_f).hash(h); }
         if self.refuse2 { 0x014bu16.hash(h); }
         if self.warm2 { (0x015cu16, self.warm_hut, self.warm_huddle, self.warm_side).hash(h); }
+        if self.touch { 0x015fu16.hash(h); }
         if self.kidgut { 0x59u8.hash(h); }
     }
 }

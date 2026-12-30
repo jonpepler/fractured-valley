@@ -234,4 +234,7 @@ pub struct Feed {
     /// The things in view the body already stands at, by the world's own test (`World::arrived`):
     /// a walk to one of them would be done before it began. Sorted.
     pub here: Vec<Handle>,
+    /// (`touchfelt`, lead note 6nrq) The bodies lying against mine (within 1 m) while I sleep, by
+    /// touch and warmth, not sight; empty awake and in other modes. In body order.
+    pub touch: Vec<Handle>,
 }

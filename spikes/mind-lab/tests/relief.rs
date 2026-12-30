@@ -36,9 +36,9 @@ fn set_need(v: &mut Villager, k: usize, x: i32) {
 fn stay(v: &mut Villager, k: usize, from: i32, to: i32, asleep: bool) {
     let i = v.p.i;
     let at = (v.scene.people[i].x, v.scene.people[i].y);
-    set_need(v, k, from); v.ext21 = MentalExt21::default(); relief_learn(v, asleep, 0);
-    set_need(v, k, to); relief_learn(v, asleep, 0);
-    v.scene.people[i].x = -20_000; v.scene.people[i].y = -20_000; relief_learn(v, asleep, 0);
+    set_need(v, k, from); v.ext21 = MentalExt21::default(); relief_learn(v, asleep, 0, &[]);
+    set_need(v, k, to); relief_learn(v, asleep, 0, &[]);
+    v.scene.people[i].x = -20_000; v.scene.people[i].y = -20_000; relief_learn(v, asleep, 0, &[]);
     v.scene.people[i].x = at.0; v.scene.people[i].y = at.1;
 }
 fn after(v: &Villager, k: usize, from: i32, to: i32, asleep: bool) -> Villager { let mut v = v.clone(); stay(&mut v, k, from, to, asleep); v }
@@ -181,14 +181,14 @@ fn reliefcl_learns_from_cold_and_loneliness_only_and_leaves_food_and_water_to_ea
     assert_eq!(v.p.m.cfg.relief_objs.iter().copied().filter(|&x| x != u32::MAX).collect::<Vec<_>>(), o);
     // Cold eased teaches comfort, as under relief2.
     let mut c = v.clone(); set_need(&mut c, 2, 600); c.ext21 = MentalExt21::default();
-    relief_learn(&mut c, false, RELIEF_CL); set_need(&mut c, 2, 200); relief_learn(&mut c, false, RELIEF_CL);
+    relief_learn(&mut c, false, RELIEF_CL, &[]); set_need(&mut c, 2, 200); relief_learn(&mut c, false, RELIEF_CL, &[]);
     let at = (c.scene.people[c.p.i].x, c.scene.people[c.p.i].y);
-    c.scene.people[c.p.i].x = -20_000; relief_learn(&mut c, false, RELIEF_CL); c.scene.people[c.p.i].x = at.0;
+    c.scene.people[c.p.i].x = -20_000; relief_learn(&mut c, false, RELIEF_CL, &[]); c.scene.people[c.p.i].x = at.0;
     assert_eq!(feels(&c, pn, ids.comfort), towards(feels(v, pn, ids.comfort), 400));
     // Thirst eased teaches nothing under reliefcl.
     let mut t = v.clone(); t.ext21 = MentalExt21::default(); t.scene.people[t.p.i].thirst = 600;
-    relief_learn(&mut t, false, RELIEF_CL); t.scene.people[t.p.i].thirst = 200; relief_learn(&mut t, false, RELIEF_CL);
-    t.scene.people[t.p.i].x = -20_000; relief_learn(&mut t, false, RELIEF_CL);
+    relief_learn(&mut t, false, RELIEF_CL, &[]); t.scene.people[t.p.i].thirst = 200; relief_learn(&mut t, false, RELIEF_CL, &[]);
+    t.scene.people[t.p.i].x = -20_000; relief_learn(&mut t, false, RELIEF_CL, &[]);
     assert_eq!(feels(&t, pn, ids.water), feels(v, pn, ids.water));
     assert_ne!(s.state_hash(), Sim::build(&Spec::new(&mode(ON), 1, 1)).state_hash());
 }

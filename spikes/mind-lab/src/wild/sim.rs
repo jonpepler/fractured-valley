@@ -278,6 +278,7 @@ impl Setup {
                 "nohut" => s.bridge.no_hut = true,
                 // (Lead notes wio5, ryx8, 6s7s: a hearth warms as a fire does; no rule walks sleepers to
                 // the hut. The three guesses halved and doubled, for the verdict's sensitivity.)
+                "touchfelt" => s.sw.touch = true,
                 "warm2" => { s.sw.warm2 = true; s.bridge.no_hut = true; }
                 "warmhut20" => s.sw.warm_hut = 20,
                 "warmhut80" => s.sw.warm_hut = 80,

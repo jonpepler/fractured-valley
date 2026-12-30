@@ -1402,7 +1402,7 @@ pub fn relief_objects(v: &Villager, only: u8) -> [u32; 5] {
 /// drinks at the usual lake leave its pull where ten did. A need that was pressing on arriving
 /// (`RELIEF_PRESSING`) and found no relief lowers the place's links towards nothing, so a place
 /// where relief stopped coming loses its hold; one that was not needed teaches nothing.
-pub fn relief_learn(v: &mut Villager, asleep: bool, only: u8) {
+pub fn relief_learn(v: &mut Villager, asleep: bool, only: u8, touch: &[Handle]) {
     use crate::graph::lt;
     let ns = needs(v);
     let now = [ns[0], ns[1], ns[2], ns[3], ns[4], ns[5], v.p.m.mods.fatigue.clamp(0, 1000)];
@@ -1417,8 +1417,14 @@ pub fn relief_learn(v: &mut Villager, asleep: bool, only: u8) {
         let m = &v.p.m;
         // (The lit hearths in view, found once for the feed, not once a percept.)
         let lit: Vec<u32> = v.mental.known.iter().filter(|k| k.id != 0 && k.view && hearthlike(&k.look) && k.look.glow > 0).map(|k| k.id).collect();
-        m.last.percepts.iter().filter(|p| m.last.now(p)).filter(|p| (!asleep && v.p.pnode.contains(&p.node))
-            || lit.contains(&p.entity)).map(|p| p.node).collect()
+        let mut there: Vec<u32> = m.last.percepts.iter().filter(|p| m.last.now(p)).filter(|p| (!asleep && v.p.pnode.contains(&p.node))
+            || lit.contains(&p.entity)).map(|p| p.node).collect();
+        // (`touchfelt`: asleep, the people lying against me, felt, not seen.)
+        // (People are known by face: the face's slot in `faces` is the person's in `pnode`.)
+        for k in v.mental.known.iter().filter(|k| k.look.face != 0 && touch.contains(&k.h)) {
+            if let Some(n) = v.mental.who(k.look.face).and_then(|j| v.p.pnode.get(j).copied()).filter(|&n| n != u32::MAX) { if !there.contains(&n) { there.push(n); } }
+        }
+        there
     };
     for k in 0..RELIEF_NEEDS {
         let d = last[k] - now[k];
@@ -1761,7 +1767,7 @@ pub fn step_with(v: &mut Villager, f: &Feed, cfg: &BridgeCfg, social: &[u8]) -> 
     // (`debtsleep`: the body's sleep debt over this feed.)
     if cfg.debt_sleep { debt_feel(&mut v.ext20, f.body.asleep, f.felt_secs as i64); }
     // (`relief`: what eased a need over this feed is learnt.)
-    if cfg.relief { relief_learn(v, f.body.asleep, cfg.relief_only); }
+    if cfg.relief { relief_learn(v, f.body.asleep, cfg.relief_only, &f.touch); }
     // (`foresee`: the night expected here, and the night under way.)
     if cfg.foresee { foresee(v, f); }
     if cfg.store2 || cfg.hearth2 { judge_sightings(v, f, cfg); }

@@ -773,6 +773,17 @@ to 19.5%, hungry noons 1.34% to 1.49%, hours 2% short of water 44.6% to 46.2% (t
 accepted as the relief stack's cost), lowest core asleep 36.58 °C in both, deaths 4 and 2, and 3.7%
 slower (0.30 ms a game tick). Store `research/mind-lab/runs/game-warmth/`.
 
+**A neighbour felt in sleep (`touchfelt`, lead note 6nrq; off by default).** Relief counted only
+people seen while awake, so lying against someone was never learnt as warming. With `touchfelt` a
+sleeper's feed carries the bodies lying within 1 m (`Feed::touch`; world switch, hashed `0x015f`),
+and when cold eases in sleep relief credits them by the ordinary route, learnt on leaving the stay.
+Seeds 1-4, 150 days, on the game arm (store `research/mind-lab/runs/touch-felt/`): links from cold to
+a person +2% (seed 1, day 8), asleep adult ticks within 1 m of another 23.0% to 23.3%, and every bar
+flat (nights at home 19.76% to 19.73%, hungry noons 1.69% to 1.58%). The mind chooses where to
+sleep by place, not by whom to lie beside, so a person learnt as easing cold doesn't move where
+anyone lies: a named gap. Not the game's; if nothing uses it by 24 January it comes out (lead
+note lfih). Tests: `tests/touch_felt.rs`.
+
 ## The place cap that holds (`Config::place_cap_hard`, for WO26)
 
 `Config::place_cap` (WO29) is soft: past the cap, `make_room_for_place` puts the least-used place
