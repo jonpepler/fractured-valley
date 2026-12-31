@@ -176,6 +176,10 @@ fn from_75_percent_the_ground_behind_the_fire_goes_coarse_sooner() {
     assert!(fewer, "coarser: fewer resident bricks than without the limit");
 }
 
+/// The wind for [`a_held_fire_let_go_again_carries_on`], mm/s: enough that
+/// the free fire moves on into new bricks.
+const LET_GO_WIND: [i64; 2] = [2_000, 0];
+
 /// Test 4: a held fire carries on. Held at its edge after the torch is
 /// gone, with the limit raised (bricks behind it freed) the bricks that
 /// waited are refined at the next coarse step's end and the fire burns on
@@ -186,6 +190,7 @@ fn a_held_fire_let_go_again_carries_on() {
     let (most, _, _) = unlimited(120);
     let cap = most / 5;
     let mut sim = valley(40, resident(cap));
+    sim.flow.wind_mean = LET_GO_WIND;
     let mut t = 0;
     loop {
         sim.step();
@@ -223,6 +228,7 @@ fn a_held_fire_let_go_again_carries_on() {
     // flame, and this fire, free, reaches no new brick after tick 80: it
     // burns down where it is. Before it, both moved on.)
     let mut free = valley(40, resident(usize::MAX / 2));
+    free.flow.wind_mean = LET_GO_WIND;
     for _ in 0..t { free.step() }
     let free0: std::collections::BTreeSet<[i32; 3]> = fire_keys(&free).into_iter().collect();
     let s0 = solids(&sim);
@@ -238,21 +244,14 @@ fn a_held_fire_let_go_again_carries_on() {
     let new = ever.difference(&fire0).count();
     let free_new = free_ever.difference(&free0).count();
     eprintln!("limit kept: 400 ticks on, fire in {new} bricks it hadn't held at the hold ({free_new} free), {} now ({} free); burned {} µg more", fire_keys(&sim).len(), fire_keys(&free).len(), s0 - solids(&sim));
-    // Bug 111 (a held fire doesn't move on as bricks behind it are let go)
-    // showed here with the new burning (6ec5de4a): the free fire reached 1
-    // new brick, the held one none. Since a1fc77ef's change to the levels,
-    // under it, the free fire here reaches no new brick after tick 80, as
-    // before 6ec5de4a, so this passes without showing whether the bug is
-    // fixed: bug 111 needs a scene that shows it. While a row for this test
-    // is in fv-soak/known-failures.tsv, it goes red the day it passes.
-    let moves_on = free_new == 0 || new > 0;
-    let listed = include_str!("../../fv-soak/known-failures.tsv").lines().any(|l| l.starts_with("a_held_fire_let_go_again_carries_on\t"));
-    if listed {
-        assert!(!moves_on, "it passes now: take its row (bug 111) out of fv-soak/known-failures.tsv");
-        eprintln!("KNOWN (bug 111): held, the fire doesn't move on as bricks behind it are let go ({free_new} new bricks free, {new} held)");
-    } else {
-        assert!(moves_on, "held, the fire still moves on as bricks behind it are let go ({free_new} new bricks free, none held)");
-    }
+    // In the valley's own breeze this fire, free, reaches no new brick
+    // after tick 80 (since a1fc77ef's change to the levels), so the test
+    // showed nothing: in 2 m/s of wind it moves on, held (2 new bricks)
+    // and free (10). Bug 111 (a held fire that doesn't move on as bricks
+    // behind it are let go) showed here on the new burning (6ec5de4a)
+    // before a1fc77ef, held 0 and free 1; no test shows it now.
+    assert!(free_new > 0, "free, the fire moves on into new bricks, or this tests nothing");
+    assert!(new > 0, "held, the fire still moves on as bricks behind it are let go ({free_new} new bricks free, none held)");
     assert!(s0 - solids(&sim) > 0 && (fire_keys(&free).is_empty() || !fire_keys(&sim).is_empty()), "and keeps burning while the free one does");
 }
 
