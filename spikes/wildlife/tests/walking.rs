@@ -1,6 +1,12 @@
-//! How far a fox walks in a day, against foxes followed for whole days: 6.7 km, breeding vixens in Doñana, nine whole days (Travaini et al.
+//! How far animals walk in a day.
+//!
+//! **Fox**, against foxes followed for whole days: 6.7 km, breeding vixens in Doñana, nine whole days (Travaini et al.
 //! 1993, *Acta Theriol.* 38: 427-434 [S, read]); 3.9 to 12.0 km by fox, thirteen in the Swiss Jura (Meia & Weber 1995, *Can. J. Zool.* 73:
 //! 1960-1966 [S, abstract]).
+//!
+//! **Brown hare**, against Danish hares with collars: 49 m (females) and 121 m (males) in a straight line from one hour to the next while
+//! active, 18:00 to 10:00 (Mayer, Haugaard & Sunde 2021, *Wildl. Biol.* wlb.00840 [S, passage read]). Over 16 hours 800 to 1,900 m, and a
+//! straight line an hour long misses most of a walk, so at least that [D].
 use fv_wildlife::{brain::MindBrain, sim::Sim, species::*, units::*};
 
 /// Ours stand on one spot and take voles from it at a rate set by how many there are, so they hardly walk. Nor do they pay for the walk:
@@ -24,4 +30,25 @@ fn a_fox_walks_kilometres_a_day() {
     println!("{m} m a fox a day");
     assert!(m >= 3_900, "a fox walks too little: {m} m a day, not 3,900 to 12,000");
     assert!(m <= 12_000, "too far: {m} m");
+}
+
+/// Ours take hours over one tile of grass and are up some five hours a day.
+///
+/// Known gap, expected to fail: `fv-soak/known-gaps/mind-lab.tsv`.
+#[test]
+#[should_panic(expected = "a hare walks too little")]
+fn a_hare_walks_hundreds_of_metres_a_day() {
+    let (mut cm, mut days) = (0i64, 0i64);
+    for seed in 1..=3 {
+        let mut s = Sim::new(seed, 100, 100);
+        let c = s.valley.width_cm() / 2;
+        for k in 0..4 { s.place(HARE_I, k % 2 == 0, 700, c / 2 + (k % 2) * c, c / 2 + (k / 2) * c); }
+        s.close_books();
+        let mut b = MindBrain::new();
+        b.adopt(&s);
+        for _ in 0..5 * DAY { s.step(&mut b); for a in s.animals.iter().filter(|a| a.sp == HARE_I) { cm += a.moved as i64; days += 1; } }
+    }
+    let m = cm / 100 * DAY as i64 / days.max(1);
+    println!("{m} m a hare a day");
+    assert!(m >= 800, "a hare walks too little: {m} m a day, not 800 or more");
 }
