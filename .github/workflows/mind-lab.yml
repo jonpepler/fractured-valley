@@ -43,6 +43,8 @@ jobs:
             tests: wild
           - shard: determinism + vital24
             tests: determinism vital24
+          - shard: wayback
+            tests: wayback wavering
           - shard: the rest
             tests: REST
     defaults:
@@ -69,7 +71,7 @@ jobs:
           args=()
           if [ "$picked" = REST ]; then
             # Every test file not in another shard, plus the library's own unit tests.
-            others=" wild determinism vital24 "
+            others=" wild determinism vital24 wayback wavering "
             for f in tests/*.rs; do
               t=$(basename "$f" .rs)
               case "$others" in *" $t "*) continue ;; esac
