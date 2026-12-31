@@ -68,9 +68,12 @@ pub fn speed(v: &[u64], p: usize, q: usize) -> f64 { if v[p] > 0 && v[q] > v[p] 
 /// figure 8, cut grass, one treatment nearly this bed (11 cm, 225 g/m²,
 /// 7.6 % moisture). Two things keep it from being an even match. Their lightest
 /// wind was 1.9 m/s, so the first row is drawn on past their data. And their
-/// wind is at 2 m, where ours is what the flame feels, which may be 1.2 to 1.7
-/// times less for the same day [U]; allowing for that the second and third
-/// could be inside. Fires were too fast before blades had their real
+/// wind is measured at 2 m. Ours at 2 m (flat above the grass, 40 cm up) is
+/// 1.21, 2.42 and 4.83 m/s for the rows' 1, 2 and 4, so like for like the
+/// bars are those at 1.2, 2.4 and 4.8 m/s: Cheney's wide-fire rule (Mell et
+/// al. 2007, eqn 3) at 8 % moisture gives 20.5, 36.9 and 69.4 m/min there.
+/// The rows stay as they are until bug 132's cure, when the wind is to be set
+/// so that 2 m reads 1, 2 and 4. Fires were too fast before blades had their real
 /// surface as well (25.1, 44.5 and 71.2 in the same runs).
 ///
 /// The likely next cause, not tested: finer blades take up heat faster, so
