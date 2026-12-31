@@ -629,6 +629,10 @@ pub struct Config {
     /// with the food in sight and with staying. Off (`None`, the default): every mode and pin
     /// unchanged. Not saved (set by the layer); hashed under `0x0180` when on.
     pub new_ground: Option<crate::ground::NewGround>,
+    /// What happened to me (`crate::memo`): danger of places and kinds, how acts go. Off (`None`,
+    /// the default): every mode and pin unchanged. Not saved (set by the layer); hashed under
+    /// `0x016d` when on.
+    pub memo: Option<crate::memo::MemoCfg>,
     /// For a layer that hides no thin food from the mind (WO34): what food must pay
     /// (`forage_bar`) is raised by the stress felt, so a frightened animal is pickier by its own
     /// weighing. Off by default; not saved; hashed under `0x0181` when on.
@@ -719,12 +723,13 @@ impl std::hash::Hash for Config {
         if self.want_here != [u32::MAX; 5] { 0x015du16.hash(h); self.want_here.hash(h); }
         if self.felt_things != [u32::MAX; 7] { 0x0162u16.hash(h); self.felt_things.hash(h); }
         crate::ground::hash_config(self, h);
+        crate::memo::hash_config(self, h);
     }
 }
 /// Round 2 (9.6): the village's bug fix (`expect_at_edge`) is the default, and its model fixes
 /// (`food_contingent`, `felt_without_sources`, `habituate`) are the default provisionally.
 impl Default for Config { fn default() -> Self { Config { sleep_keep: 8, overlay_steps_of_4: false, stochastic_learning: true, own_fade: [0; lt::COUNT], comfort_gate: true, walk_cost: WALK_COST, hold_goal: true, focus: true, flee_from_all: false, prune_places: false, expect_at_edge: true, food_contingent: true, felt_without_sources: true, habituate: true,
-    where_k: 0, relief_objs: [u32::MAX; 5], needs_in_choice: false, courage_spread: true, novelty_keep: true, dormancy: true, protect_social: true, think_v2: think_v2_default(), integrate_window: true, sight_options: false, desperate: false, desperate_rest: false, empty_memory: false, judge_by_sight: false, dark_no_evidence: false, exhausted_sleeps: false, lethal_wakes: false, absence_by_sight: false, search_near: false, search_wanted: false, harm1: false, harm2: false, place_cap: 0, place_cap_hard: false, map_hold: false, walk_once: false, approach_own: false, own_cell: false, sleep_pace: None, rest_here: false, sleep_debt: false, stand_choice: false, forage: None, night_fade: None, empty_fade: None, harm_walk: false, food_by_edible: false, sight_empty: false, seen_water: false, seen_food: false, starving_no_fade: false, place_felt: false, want_here: [u32::MAX; 5], felt_things: [u32::MAX; 7], new_ground: None, quarter: None, thin_food: false } } }
+    where_k: 0, relief_objs: [u32::MAX; 5], needs_in_choice: false, courage_spread: true, novelty_keep: true, dormancy: true, protect_social: true, think_v2: think_v2_default(), integrate_window: true, sight_options: false, desperate: false, desperate_rest: false, empty_memory: false, judge_by_sight: false, dark_no_evidence: false, exhausted_sleeps: false, lethal_wakes: false, absence_by_sight: false, search_near: false, search_wanted: false, harm1: false, harm2: false, place_cap: 0, place_cap_hard: false, map_hold: false, walk_once: false, approach_own: false, own_cell: false, sleep_pace: None, rest_here: false, sleep_debt: false, stand_choice: false, forage: None, night_fade: None, empty_fade: None, harm_walk: false, food_by_edible: false, sight_empty: false, seen_water: false, seen_food: false, starving_no_fade: false, place_felt: false, want_here: [u32::MAX; 5], felt_things: [u32::MAX; 7], new_ground: None, quarter: None, thin_food: false, memo: None } } }
 impl Config {
     /// Round 1's rules (stage 5's village settings off, choice-time gating, stage 3's courage, the
     /// fixed sleep share, no dormancy, feelings consolidated): an ablation for comparisons.
@@ -1202,6 +1207,10 @@ pub struct Mind<S: Store = Runtime> {
     pub ground_pick: Option<(i32, i32)>,
     /// `Config::quarter`: the leg it walks and the last few (saved by the layer that turns it on, `long::ck::legs_ck`).
     pub legs: crate::quarter::Legs,
+    /// `Config::memo`: the memory (saved by the layer that turns it on, `memo::memo_ck`) and the
+    /// species' priors (set by the layer; not saved). Hashed under `0x016e` when on.
+    pub memo: crate::memo::Memo,
+    pub memo_priors: std::sync::Arc<crate::memo::Priors>,
     /// (`walkcell`, read by the wild bridge) after a think whose act is a walk to a desperate
     /// floor's target: the need's object (its concept, `Roles::food` or `food2`) the walk is for.
     /// Not saved or hashed (set afresh at every think).
@@ -1542,6 +1551,7 @@ impl<S: Store> Hash for Mind<S> {
         if self.cfg.night_fade.is_some() { self.night_at.hash(h); self.night_part.hash(h); }
         if self.cfg.new_ground.is_some() { 0x0182u16.hash(h); self.ground.hash(h); }
         if self.cfg.quarter.is_some() { 0x0184u16.hash(h); self.legs.hash(h); }
+        if self.cfg.memo.is_some() { 0x016eu16.hash(h); self.memo.hash(h); self.memo_priors.hash(h); }
         if !self.spent.is_empty() { self.spent.hash(h); }
         if self.cfg.prune_places { self.place_seen.hash(h); self.pruned.hash(h); }
         // Round 2's state, where it is in use.
@@ -1602,7 +1612,7 @@ impl<S: Store> Mind<S> {
             place_nodes: sp.place_nodes.clone(), entity_nodes: sp.entity_nodes.clone(), entity_kinds: sp.entity_kinds.clone(),
             expect: vec![Row::zeros(nk * 2); sp.place_nodes.len()], episodes: vec![], goal: None, flee_left: 0, flee_from: (0, 0), prev_pain: 0,
             trace: false, last: Report::default(), learn: true, pin_arousal: None, pin_mood: None, skip_sleep: false, temperament,
-            idle_consolidation: true, consol: Consol::default(), puzzle: None, search_wp: None, search_n: 0, napping: false, nap_last: [0; 3], eat_nogain: 0, nogain_last: 0, forage_rate: 0, forage_fed: false, forage_pick: None, ground: Default::default(), legs: Default::default(), ground_pick: None, walk_for: None, volatility: vec![0; nk],
+            idle_consolidation: true, consol: Consol::default(), puzzle: None, search_wp: None, search_n: 0, napping: false, nap_last: [0; 3], eat_nogain: 0, nogain_last: 0, forage_rate: 0, forage_fed: false, forage_pick: None, ground: Default::default(), legs: Default::default(), ground_pick: None, memo: Default::default(), memo_priors: Default::default(), walk_for: None, volatility: vec![0; nk],
             feelings: sp.feelings.clone(), young_from: 0, nights: 0, night_at: None, night_part: 0, held: Held::default(), charges: false, plan: PlanState::default(), food2: vec![], familiar: vec![0; nk], spent: vec![], place_seen: vec![], pruned: (0, 0),
             every: 1, phase: 0, last_think: None, buffered: vec![], cont: None, dt: 1, day_novelty: 0, social: vec![], rel_to: vec![], cold: vec![], dormancy: (0, 0), named: vec![], stored_nodes: vec![], glance_body: vec![], depth_cut: 0, small: None, full_when_engaged: false, procs: ProcState::default(), charged: 0, found_empty: vec![], seeing: Seeing::default(), here_cells: vec![], here_things: vec![], tonight: None, walk_thing: None, life_h: u16::MAX, fast: Fast::default(), ep_memo: EpMemo::default(), at: None, empty_at: vec![], fade_h: [0; 2], season: u8::MAX, fade_now: 0, fade_kind: vec![], empty_w: vec![],
         };
@@ -1632,7 +1642,7 @@ impl<S: Store> Mind<S> {
             entity_kinds: self.entity_kinds.clone(), expect: self.expect.clone(), episodes: self.episodes.clone(), goal: self.goal, flee_left: self.flee_left, flee_from: self.flee_from,
             prev_pain: self.prev_pain, trace: self.trace, last: self.last.clone(), learn: self.learn, pin_arousal: self.pin_arousal, pin_mood: self.pin_mood, skip_sleep: self.skip_sleep,
             temperament: self.temperament, idle_consolidation: self.idle_consolidation, consol: self.consol, puzzle: self.puzzle, search_wp: self.search_wp, search_n: self.search_n,
-            napping: self.napping, nap_last: self.nap_last, eat_nogain: self.eat_nogain, nogain_last: self.nogain_last, forage_rate: self.forage_rate, forage_fed: self.forage_fed, forage_pick: self.forage_pick, ground: self.ground.clone(), legs: self.legs.clone(), ground_pick: self.ground_pick, walk_for: self.walk_for, volatility: self.volatility.clone(), feelings: self.feelings.clone(), young_from: self.young_from, nights: self.nights, night_at: self.night_at, night_part: self.night_part, held: self.held.clone(), charges: self.charges, plan: self.plan.clone(), food2: self.food2.clone(), familiar: self.familiar.clone(), spent: self.spent.clone(), place_seen: self.place_seen.clone(), pruned: self.pruned,
+            napping: self.napping, nap_last: self.nap_last, eat_nogain: self.eat_nogain, nogain_last: self.nogain_last, forage_rate: self.forage_rate, forage_fed: self.forage_fed, forage_pick: self.forage_pick, ground: self.ground.clone(), legs: self.legs.clone(), ground_pick: self.ground_pick, memo: self.memo.clone(), memo_priors: self.memo_priors.clone(), walk_for: self.walk_for, volatility: self.volatility.clone(), feelings: self.feelings.clone(), young_from: self.young_from, nights: self.nights, night_at: self.night_at, night_part: self.night_part, held: self.held.clone(), charges: self.charges, plan: self.plan.clone(), food2: self.food2.clone(), familiar: self.familiar.clone(), spent: self.spent.clone(), place_seen: self.place_seen.clone(), pruned: self.pruned,
             every: self.every, phase: self.phase, last_think: self.last_think, buffered: self.buffered.clone(), cont: self.cont, dt: self.dt, day_novelty: self.day_novelty, social: self.social.clone(), rel_to: self.rel_to.clone(), cold: self.cold.clone(), dormancy: self.dormancy, named: self.named.clone(), stored_nodes: self.stored_nodes.clone(), glance_body: self.glance_body.clone(), depth_cut: self.depth_cut, small: self.small.clone(), full_when_engaged: self.full_when_engaged, procs: self.procs.clone(), charged: self.charged, found_empty: self.found_empty.clone(), seeing: self.seeing.clone(), here_cells: self.here_cells.clone(), here_things: self.here_things.clone(), tonight: self.tonight.clone(), walk_thing: self.walk_thing, life_h: self.life_h, fast: self.fast, ep_memo: EpMemo::default(), at: self.at, empty_at: self.empty_at.clone(), fade_h: self.fade_h, season: self.season, fade_now: self.fade_now, fade_kind: self.fade_kind.clone(), empty_w: self.empty_w.clone() }
     }
 
@@ -2057,6 +2067,8 @@ impl<S: Store> Mind<S> {
                     for l in &ls { if u == pn || l.to == pn { self.store.set_slow(l.key, 0); self.store.set_fast(l.key, 0); self.store.set_lval(l.key, 0); } }
                 }
                 self.store.set_val(pn, 0);
+                // (`Config::memo`: what was learnt of the old place isn't this one's.)
+                self.memo.forget_place(pn);
                 pi
             }
         };

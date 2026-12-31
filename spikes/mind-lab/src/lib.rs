@@ -21,6 +21,7 @@ pub mod fox;
 pub mod graph;
 pub mod ground;
 pub mod quarter;
+pub mod memo;
 pub mod small;
 pub mod hashes;
 pub mod hunt;
