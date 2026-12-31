@@ -210,3 +210,44 @@ fn frozen_bodies_last_longer_than_soft_ones() {
     assert!((10..400).contains(&mild), "the body is fed on at all");
     assert!(hard > mild, "a frozen body goes as fast as a soft one: {hard} days and {mild}");
 }
+
+/// Two valleys without animals: in one, voles are taken thinly every day for two years, as much as two foxes living on nothing else would eat.
+/// It ends with as many voles as the other: what hunters take stands in for deaths that were due anyway (`Valley::day`). In life some of it
+/// must add to them; how much is not known here (Korpimäki & Krebs 1996, *BioScience* 46 [S, passages read]: only an experiment can tell).
+///
+/// Known gap, expected to fail: `fv-soak/known-gaps/wo26-wildlife.tsv`.
+#[test]
+#[should_panic(expected = "hunting costs the voles nothing")]
+fn hunted_voles_are_fewer_than_unhunted_ones() {
+    let after = |take: i64| {
+        let mut s = fv_wildlife::sim::Sim::new(1, 100, 100);
+        for d in 0..2 * 365u32 {
+            let all: i64 = s.valley.tiles.iter().map(|t| t.voles).sum();
+            for t in &mut s.valley.tiles { let e = (t.voles as i128 * take as i128 / all.max(1) as i128) as i64; t.voles -= e; t.vole_taken += e; }
+            s.valley.day(d / 365, d % 365);
+        }
+        s.valley.tiles.iter().map(|t| t.voles).sum::<i64>()
+    };
+    // (296 g a day over 2.56 km2, in 0.64.)
+    let (free, hunted) = (after(0), after(74_000));
+    println!("voles after two years: {free} mg unhunted, {hunted} hunted");
+    assert!(hunted * 100 < free * 98, "hunting costs the voles nothing: {hunted} mg against {free}");
+}
+
+/// Ground emptied of voles fills again from the ground beside it, soonest at its edge. Ours don't move: each tile breeds by itself, and nothing
+/// comes in from over the valley's edge either, so a field hunted out fills no sooner beside a full one.
+///
+/// Known gap, expected to fail: `fv-soak/known-gaps/wo26-wildlife.tsv`.
+#[test]
+#[should_panic(expected = "no voles come in from next door")]
+fn voles_come_back_from_the_ground_beside() {
+    let mut s = fv_wildlife::sim::Sim::new(1, 60, 60);
+    let w = s.valley.w as usize;
+    let rough = s.valley.tiles.iter().map(|t| t.hab).max_by_key(|h| fv_wildlife::world::VOLE_K[*h as usize]).unwrap();
+    for (i, t) in s.valley.tiles.iter_mut().enumerate() { t.hab = rough; t.voles = if i % w < 30 { 0 } else { fv_wildlife::world::VOLE_K[rough as usize] / 2 }; }
+    for d in 90..150 { s.valley.day(0, d); }
+    let col = |a: usize, b: usize| s.valley.tiles.iter().enumerate().filter(|(i, _)| (a..b).contains(&(i % w))).map(|(_, t)| t.voles).sum::<i64>();
+    let (beside, far) = (col(25, 30), col(0, 5));
+    println!("after 60 days: {beside} mg beside full ground, {far} far from it");
+    assert!(beside * 10 > far * 12, "no voles come in from next door: {beside} mg beside full ground, {far} far from it");
+}
