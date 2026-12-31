@@ -1528,9 +1528,11 @@ fn grass_between_stones_keeps_its_air_in_a_wind() {
 /// WO22 (rot): in what a campfire left of a tuft, the first microgram of microbes to
 /// die left its nitrogen in humus that weighed nothing, as char had taken its place.
 /// Found by the rotting-char soak, seed 7300137, before that change landed.
+/// With the new burning, 500 J a tick no longer lit anything and the scene
+/// tested nothing; it takes 5,000 now, and `need` says if it goes out again.
 #[test]
 fn humus_by_a_campfire_holds_no_more_nitrogen_than_it_weighs() {
-    play("scene campfire 16 16 519701\nrot 7862400\ngrow 91\nrot 7862400\ngrow 1\nheat hi0 hi33 -1 500 60\nrot 3600\nrot 3600\n");
+    play("scene campfire 16 16 519701\nneed burning > 0\nrot 7862400\ngrow 91\nrot 7862400\ngrow 1\nheat hi0 hi33 -1 5000 60\nrot 3600\nrot 3600\n");
 }
 
 /// Bug 70 (host p7 seed 6351452, cut down by p7): the last milligram of a
