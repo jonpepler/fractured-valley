@@ -46,7 +46,7 @@ pub fn fronts(wind: i64, ny: usize, fill: i64) -> (Sim, [usize; 3], Vec<Vec<u64>
 /// How fast the front ran along a row from cell `p` to `q`, m/min (0: it never got there).
 pub fn speed(v: &[u64], p: usize, q: usize) -> f64 { if v[p] > 0 && v[q] > v[p] { (q - p) as f64 * 0.1 / ((v[q] - v[p]) as f64 * 0.05) * 60.0 } else { 0.0 } }
 
-/// Known gap (bug 131, filed 31 Dec 2026, due 9 Jan 2027): fire runs too
+/// Known gap (bug 132, filed 31 Dec 2026, due 9 Jan 2027): fire runs too
 /// slowly through dry grass in a wind. Down the middle of a line of fire
 /// 4.8 m wide, m/min:
 ///
