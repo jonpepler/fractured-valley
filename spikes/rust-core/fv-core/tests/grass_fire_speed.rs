@@ -70,8 +70,17 @@ pub fn speed(v: &[u64], p: usize, q: usize) -> f64 { if v[p] > 0 && v[q] > v[p] 
 /// wind was 1.9 m/s, so the first row is drawn on past their data. And their
 /// wind is measured at 2 m. Ours at 2 m (flat above the grass, 40 cm up) is
 /// 1.21, 2.42 and 4.83 m/s for the rows' 1, 2 and 4, so like for like the
-/// bars are those at 1.2, 2.4 and 4.8 m/s: Cheney's wide-fire rule (Mell et
-/// al. 2007, eqn 3) at 8 % moisture gives 20.5, 36.9 and 69.4 m/min there.
+/// bars are those at 1.2, 2.4 and 4.8 m/s. Cheney's wide-fire rule as Mell et
+/// al. 2007 give it (eqn 3) is for natural grass, and gives 20.5, 36.9 and
+/// 69.4 m/min there. Our bed (10 cm, 200 g/m²) is cut grass, which Cheney,
+/// Gould & Catchpole 1998 (Int. J. Wildland Fire 8:1-13) give its own rule,
+/// with wind at 10 m: about 84 % of natural. Taking 10 m wind as 1.26 to 1.38
+/// times 2 m (a 1/7 power law to a log law with roughness 3 cm; neither
+/// measured), the cut-grass bars at 8 % moisture are 10.5 to 12.8, 30.4 to 33.8
+/// and 62.4 to 68.0 m/min. Ours is fast at 1 m/s (119 to 145 %), 67 to 75 % at
+/// 2 and 56 to 61 % at 4: the front answers wind too weakly (bug 132), and is
+/// not too slow throughout. (The 1998 rule read from public code of the CSIRO
+/// model; the paper itself unread.)
 /// The rows stay as they are until bug 132's cure, when the wind is to be set
 /// so that 2 m reads 1, 2 and 4. Fires were too fast before blades had their real
 /// surface as well (25.1, 44.5 and 71.2 in the same runs).
