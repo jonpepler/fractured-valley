@@ -7,7 +7,7 @@
 # Every line has an owner, its bug's number and the date it was filed (lead,
 # 23 Dec): this list is not where bugs live. ci/soak/repros.sh prints the ages.
 # test	kind	detail contains	owner	repro (store research/soak-2026-12-22/)	bug (bugs.md)	filed
-water_below_freezing_stays_liquid	water_unfrozen	below freezing|in normal air|lit: false|front: 0 }	engine (ruled 22:28: add freezing)	repros/2026-12-22-no-ice	11	2026-12-22
+water_below_freezing_stays_liquid	water_unfrozen	below freezing|in normal air|lit: false|front: 0, caught: 0 }	engine (ruled 22:28: add freezing)	repros/2026-12-22-no-ice	11	2026-12-22
 winter_grass_holds_water_below_freezing	native-only	(matches no soak failure)	engine (ruled 22:28: add freezing)	repros/2026-12-22-no-ice	11	2026-12-24
 winter_grass_holds_water_below_freezing	water_unfrozen	below freezing|in normal air, flame out	engine (ruled 22:28: add freezing; water on burnt grass or leaves in winter; on a warm day it is bug 65)	(in the test)	11	2026-12-27
 thick_landed_block_keeps_air_inside	gas_density	µg of gas in 0 ml|(iron)	engine (bug 12: a landed block's shut-in cells)	repros/2026-12-22-landed-block-air	12	2026-12-22
@@ -22,11 +22,11 @@ landed_stone_keeps_air_inside	gas_density	of gas in 10 ml|(stone), mostly air	en
 stone_past_the_critical_point_flashes_its_pore_water	gas_density	(stone), steam past saturation, above	G8, an outside session (bug 10: no limit on steam above 374 °C)	repros/2026-12-22-edge-hot-box-gas-near-0K-after-grow	10	2026-12-22
 air_over_standing_water_stays_normal	gas_density	substance 0 (nothing), mostly air|solid: [Mass(0), Mass(0), Mass(0)], water: Mass(9	engine (bug 38: air is pressed into the last space over standing water)	runs/host-p4/repros/2026-12-24-gas-density-gas-seed7100722	38	2026-12-24
 air_a_sinking_tuft_brings_down_does_not_go_into_full_water	gas_density	of gas in 0 ml|substance 0 (nothing), mostly air|water: Mass(1000000000)	engine (bug 56: a sunken piece's air is put into a cell full of water)	runs/host-p8/repros/2026-12-24-gas-density-gas-seed6320681	56	2026-12-24
-grass_between_stones_keeps_its_air_in_a_wind	water_unfrozen	below freezing|(grass), in thin air|lit: false|front: 0 }	engine (bug 63: grass between blocks loses its air in a wind)	runs/host-p7/repros/2026-12-25-water-unfrozen-cell-seed6251336	63	2026-12-25
+grass_between_stones_keeps_its_air_in_a_wind	water_unfrozen	below freezing|(grass), in thin air|lit: false|front: 0, caught: 0 }	engine (bug 63: grass between blocks loses its air in a wind)	runs/host-p7/repros/2026-12-25-water-unfrozen-cell-seed6251336	63	2026-12-25
 water_below_freezing_stays_liquid	water_unfrozen	below freezing|in normal air, flame out|lit: false	engine (ruled 22:28: add freezing)	runs/host-p2/repros/2026-12-25-water-unfrozen-cell-seed5004643	11	2026-12-25
 water_below_freezing_stays_liquid	water_unfrozen	below freezing|in normal air, flame out|solid: [Mass(0), |lit: true	engine (ruled 22:28: add freezing)	runs/host-p8/repros/2026-12-25-water-unfrozen-lit-grass-seed6335985	11	2026-12-25
 a_thin_stone_slab_in_the_sun_keeps_one_temperature_through	native-only	(matches no soak failure)	engine (bug 74: a thin dense solid lets light through below 5 % and above it conducts to its core as a full cell)	(in the test)	74	2026-12-26
-a_glowing_scrap_of_twig_sheds_its_heat	temp_range	(kindling)|solid: [Mass(0), |lit: true|front: 65535 }|!surface -	WO27 (bug 82: a scrap of glowing char sheds next to no heat)	runs/host-p9/repros/2026-12-27-temp-range-surface-kindling-seed7401818	82	2026-12-27
+a_glowing_scrap_of_twig_sheds_its_heat	temp_range	(kindling)|solid: [Mass(0), |lit: true|front: 65535, caught: |!surface -	WO27 (bug 82: a scrap of glowing char sheds next to no heat)	runs/host-p9/repros/2026-12-27-temp-range-surface-kindling-seed7401818	82	2026-12-27
 stone_lying_loose_casts_shade	native-only	(matches no soak failure)	engine (bug 88: light passes through loose pieces)	(in the test)	88	2026-12-27
 wind_does_not_blow_through_loose_stone	native-only	(matches no soak failure)	engine (bug 88: wind passes through loose pieces)	(in the test)	88	2026-12-27
 rain_does_not_fall_through_loose_stone	native-only	(matches no soak failure)	engine (bug 88: rain passes through loose pieces, in fv-plants grass::rain_lands)	(in the test)	88	2026-12-27
