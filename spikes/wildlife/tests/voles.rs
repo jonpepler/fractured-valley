@@ -280,3 +280,18 @@ fn rabbits_open_where_they_settle() {
     println!("{} rabbits on the first January, {} on the fourth", open / RABBIT_MG, later / RABBIT_MG);
     assert!((open - later).abs() * 100 < later * 15);
 }
+
+/// And so do its plants, insects and voles: what stands on the opening day stands there three years later, give or take the year's crops.
+#[test]
+fn a_valley_opens_as_a_later_january_finds_it() {
+    use fv_wildlife::{drivers::Grazer, sim::Sim};
+    let sum = |s: &Sim| -> [i64; 6] { let t = |f: &dyn Fn(&fv_wildlife::world::Tile) -> i64| s.valley.tiles.iter().map(f).sum(); [t(&|t| t.veg[0]), t(&|t| t.veg[1]), t(&|t| t.veg[2]), t(&|t| t.veg[3]), t(&|t| t.insects), t(&|t| t.voles)] };
+    let mut s = Sim::new(2, 120, 120);
+    s.close_books();
+    let open = sum(&s);
+    while s.day() < 3 * 365 { s.step(&mut Grazer); }
+    for ((name, a), b) in ["grass", "browse", "shoots", "bark", "insects", "voles"].iter().zip(open).zip(sum(&s)) {
+        println!("{name}: {} kg on the first January, {} on the fourth", a / 1_000_000, b / 1_000_000);
+        assert!(a > 0 && (a - b).abs() * 100 < b * 5, "{name}: {a} mg, {b} later");
+    }
+}

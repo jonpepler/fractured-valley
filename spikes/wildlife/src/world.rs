@@ -198,6 +198,21 @@ pub const RABBIT_BODY: u8 = 4;
 /// own lean dry mass, respired; new rabbit costs ten times its mass in food, as voles.
 pub const RABBIT_UPKEEP_PM: i64 = 200;
 
+/// **What a valley opens with.** Every valley opens on 1 January (`sim::EPOCH`), so these are that day's; to open on another day needs that day's
+/// own. Measured on this field with no animals in it, the second to sixth January of four valleys (`examples/diag_plants.rs`); one that is grazed
+/// and hunted sits a bit lower. (Until December 2026 it opened by guess: nearly twice the grass, no shoots, an eighth of the insects.)
+/// By habitat: grass, browse, shoots and bark in per mille of their peak. The reserve opens full, as it settles.
+pub const START_PM: [[i64; 4]; 5] = [[0; 4], [195, 299, 568, 1000], [181, 341, 596, 1000], [170, 232, 433, 1000], [191, 234, 438, 1000]];
+/// Insects, in per mille of `INSECT_K`.
+pub const START_INSECT_PM: [i64; 5] = [0, 62, 94, 31, 31];
+/// Seed and fruit, in per mille of their peak after a middling autumn; the valley's last autumn is drawn as any other (`autumn_crops`).
+pub const START_SEED_PM: i64 = 670;
+pub const START_FRUIT_PM: i64 = 14;
+/// How rich the autumn of year `year` is (per mille of a middling one): the wood's mast, the ground plants' seed, and fruit.
+fn autumn_crops(seed: u64, year: u32) -> (i64, i64, i64) {
+    ((hash(seed, year as u64, 0, 0x3a57) % 2001) as i64, 500 + (hash(seed, year as u64, 0, 0x6ea5) % 1001) as i64, 500 + (hash(seed, year as u64, 0, 0xf217) % 1001) as i64)
+}
+
 /// The rabbit capacity of every tile (`RABBIT_K_*`), from the habitats.
 pub fn rabbit_k(tiles: &[Tile], w: i32, h: i32) -> Vec<i64> {
     let r = RABBIT_EDGE_TILES;
@@ -445,6 +460,8 @@ impl Valley {
     /// its banks, wood on the slopes and patches of open ground and scrub.
     pub fn new(seed: u64, w: i32, h: i32) -> Valley {
         let mut tiles = Vec::with_capacity((w * h) as usize);
+        // (The autumn before the first: a year of its own, as `day` draws them.)
+        let autumn = autumn_crops(seed, u32::MAX);
         for y in 0..h {
             // Meander: the stream's x at this row.
             let sx = w / 2 + ((noise(seed, 1, 0, y, 60) - 500) * w as i64 / 2500) as i32;
@@ -461,15 +478,18 @@ impl Valley {
                     };
                 let mut t = Tile { hab, z, veg: [0; NT], reserve: 0, voles: 0, insects: 0, worms: 0, worms_taken: 0, vole_taken: 0, rabbits: 0, rabbit_taken: 0, dung: Mass::ZERO, litter: Mass::ZERO };
                 let hi = hab as usize;
-                // Start in early January: winter standing stock (a third of peak grass, half of
-                // browse and bark, no shoots, some mast and a twentieth of the fruit left), reserve equal
-                // to peak.
-                for (k, frac) in [(0, 333), (1, 200), (2, 0), (3, 1000), (4, 300), (5, 50)] {
-                    t.veg[k] = peak_mg_m2(hi, k) * TILE_M2 * frac / 1000;
+                // It opens on 1 January with what stands there then (`START_PM`).
+                for k in 0..NT {
+                    let pm = match k {
+                        4 => START_SEED_PM * if hab == Habitat::Wood { autumn.0 } else { autumn.1 } / 1000,
+                        5 => START_FRUIT_PM * autumn.2 / 1000,
+                        _ => START_PM[hi][k],
+                    };
+                    t.veg[k] = peak_mg_m2(hi, k) * TILE_M2 * pm / 1000;
                 }
                 t.reserve = (0..NT).map(|k| peak_mg_m2(hi, k)).sum::<i64>() * TILE_M2;
                 t.voles = VOLE_K[hi] / 2;
-                t.insects = INSECT_K[hi] / 200;
+                t.insects = INSECT_K[hi] * START_INSECT_PM[hi] / 1000;
                 t.worms = WORM_K[hi];
                 tiles.push(t);
             }
@@ -562,9 +582,7 @@ impl Valley {
         // when beech and oak fail. The trees swing from nothing to double [U: beech is more often near nothing or full; how often it fails is
         // still to be sourced], the ground plants by half either way, as the fruit does [U]. (One draw once cut all seed alike: in a year of
         // 4 %, 143 great tits on 6 November were 33 by 4 February.)
-        let mast = (hash(self.seed, year as u64, 0, 0x3a57) % 2001) as i64;
-        let ground_seed = 500 + (hash(self.seed, year as u64, 0, 0x6ea5) % 1001) as i64;
-        let crop = 500 + (hash(self.seed, year as u64, 0, 0xf217) % 1001) as i64;
+        let (mast, ground_seed, crop) = autumn_crops(self.seed, year);
         let autumn = (270..330).contains(&doy);
         let mut sun = 0i64; let mut heat = 0i64; let mut air = self.air;
         let (seed, day_n) = (self.seed, (year * YEAR_D + doy) as u64);
