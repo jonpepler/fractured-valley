@@ -347,15 +347,18 @@ fn a_valley_saved_with_leaves_and_noted_ground_round_trips() {
     // (3 ticks on moved with bug 36, steam in its ground condenses within the
     // tick, with bug 85, its light grass takes and sends heat in shares, and
     // with bug 94, its lit grass lighting only what a flame or a hot solid
-    // reaches: was cd949ac4d95532c8, 9da1d4bbf7ff9ab2.)
-    old_save(name, 0x7881_f33c_c80d_3cff, ("72f94e7a4be48625", "b13f5b8faca486c0"), ("9f23789e52b1681d", "cf6359662024cb42"));
+    // reaches: was cd949ac4d95532c8, 9da1d4bbf7ff9ab2; and with the lit
+    // rule's version 4, its 8 cells alight taking the fuel they hold as what
+    // they caught with at their next reaction, and burning in step with what
+    // is left: was 9f23789e52b1681d, cf6359662024cb42.)
+    old_save(name, 0x7881_f33c_c80d_3cff, ("72f94e7a4be48625", "b13f5b8faca486c0"), ("57d939d74637616e", "941ec8da39ac2d01"));
     let b = std::fs::read(format!("{}/tests/old-saves/{name}", env!("CARGO_MANIFEST_DIR"))).unwrap();
     let again = Sandbox::load_bytes_local(&b).unwrap().save_bytes().unwrap();
     for (path, s) in [("strict", Sandbox::load_bytes(&again)), ("local", Sandbox::load_bytes_local(&again))] {
         let mut s = s.unwrap_or_else(|e| panic!("{path}: refused: {e}"));
         assert_eq!(s.save_bytes().as_deref(), Ok(&again[..]), "{path}: saved back bit for bit");
         s.step(3);
-        assert_eq!((s.state_digest().as_str(), s.hash().as_str()), ("9f23789e52b1681d", "cf6359662024cb42"), "{path}: 3 ticks on");
+        assert_eq!((s.state_digest().as_str(), s.hash().as_str()), ("57d939d74637616e", "941ec8da39ac2d01"), "{path}: 3 ticks on");
     }
 }
 
