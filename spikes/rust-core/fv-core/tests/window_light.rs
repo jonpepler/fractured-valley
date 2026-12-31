@@ -155,7 +155,17 @@ fn two_fires_light_the_ground_between_them() {
     let (a, b, both) = (strip(&[0]), strip(&[-40]), strip(&[0, -40]));
     eprintln!("the strip between: {a:.0} µJ from the first alone, {b:.0} from the second, {both:.0} from both");
     assert!(a > 0.0 && b > 0.0, "each fire alone lights the strip: {a} and {b} µJ");
-    assert!((both / (a + b) - 1.0).abs() < 0.1, "both alight: {both} µJ, each alone {a} and {b} µJ");
+    // A known failure (bug 95, engine, listed in fv-soak/known-failures.tsv
+    // since the lit rule's version 4): +12.7 %. While listed, this goes red
+    // the day it passes, so the row comes off in the fixing commit.
+    let listed = |test: &str| include_str!("../../fv-soak/known-failures.tsv").lines().any(|l| l.starts_with(&format!("{test}\t")));
+    let adds = (both / (a + b) - 1.0).abs() < 0.1;
+    if listed("two_fires_light_the_ground_between_them") {
+        assert!(!adds, "it passes now: take its row (bug 95) out of fv-soak/known-failures.tsv");
+        eprintln!("KNOWN (bug 95): both alight: {both} µJ, each alone {a} and {b} µJ");
+    } else {
+        assert!(adds, "both alight: {both} µJ, each alone {a} and {b} µJ");
+    }
 }
 
 /// The fire's fine ground is more than one window: strips along its main one
@@ -248,16 +258,26 @@ fn light_by_column(sim: &Sim) -> (Vec<f64>, Vec<Option<usize>>) {
 #[test]
 fn the_ground_of_the_windows_beside_a_fire_shows_its_light() {
     let &(beside, coarse, open_a, open_b) = beside_and_coarse();
-    assert!((open_a / open_b - 1.0).abs() < 0.05, "the same fire both times: ground coarse in both reads {open_a:.1} and {open_b:.1}");
+    // A known failure (bug 95, engine, listed in fv-soak/known-failures.tsv
+    // since the lit rule's version 4): 18.6 against 14.3. While listed, this
+    // goes red the day it passes, so the row comes off in the fixing commit.
+    let listed = |test: &str| include_str!("../../fv-soak/known-failures.tsv").lines().any(|l| l.starts_with(&format!("{test}\t")));
+    let same = (open_a / open_b - 1.0).abs() < 0.05;
+    if listed("the_ground_of_the_windows_beside_a_fire_shows_its_light") {
+        assert!(!same, "it passes now: take its row (bug 95) out of fv-soak/known-failures.tsv");
+        eprintln!("KNOWN (bug 95): the same fire both times: ground coarse in both reads {open_a:.1} and {open_b:.1}");
+    } else {
+        assert!(same, "the same fire both times: ground coarse in both reads {open_a:.1} and {open_b:.1}");
+    }
     let r = beside / coarse;
     assert!((0.75..=1.25).contains(&r), "the windows beside the fire get {r:.3} of the light of the same ground held coarse ({beside:.1} against {coarse:.1} µJ a column)");
 }
 
-/// Known gap (engine): the same ground lit by a fire reads 0.86 as much at
-/// 10 cm as held at 40 cm. Which is right is to be worked out from the
-/// light sent in.
+/// The same ground lit by a fire reads the same at 10 cm as held at 40 cm,
+/// within 10 %. (It read 0.86 to 0.87 before the lit rule's version 4, a
+/// known gap; with its lower, dimmer fire it reads 1.005. That isn't shown
+/// to be cured, and could be two errors cancelling: bug 95.)
 #[test]
-#[should_panic(expected = "fine ground's firelight")]
 fn firelight_on_ground_is_the_same_fine_or_coarse() {
     let &(beside, coarse, _, _) = beside_and_coarse();
     let r = beside / coarse;

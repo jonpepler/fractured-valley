@@ -1003,7 +1003,11 @@ fn a_campfire_at_minus_six_adds_its_light_once() {
     let size = s.size();
     let (cx, cy) = (size[0] as i32 / 2, size[1] as i32 / 2);
     let gz = s.ground(cx, cy);
-    for _ in 0..40 { for d in 0..16 { s.heat(cx + d % 4, cy + d / 4, gz, 400); } s.step(1); }
+    // (6 × 6 cells lit, round where 4 × 4 were, since the lit rule's
+    // version 4: its grass fire is weaker, each cell going out once its
+    // fuel is spent, and 4 × 4 lit 227 of the 317 tops within 1 m against
+    // main's 262. This changes the fire, not the bar.)
+    for _ in 0..40 { for d in 0..36 { s.heat(cx - 1 + d % 6, cy - 1 + d / 6, gz, 400); } s.step(1); }
     let (v, sim) = s.valley_with_sim(); let v = v.unwrap();
     let (view, _) = v.view(sim);
     assert_eq!(v.near_weight(), 1.0);

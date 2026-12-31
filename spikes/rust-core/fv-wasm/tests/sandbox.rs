@@ -140,5 +140,7 @@ fn golden_session_hash_with_or_without_timing() {
 /// took radiation in proportion to its depth (WO31 bug 71; the pond): was
 /// e5a564241b9620dd. And when the torch must boil off live grass's water
 /// before it lights, with no fire from warmth alone (bug 94): was
-/// 8c55dea54b7178c0.)
-const GOLDEN: &str = "aa6de2ff134a7b97";
+/// 8c55dea54b7178c0. And for fine fuel that burns what it caught with over
+/// its residence time and goes out when it can't hold its own front (the
+/// lit rule): was aa6de2ff134a7b97.)
+const GOLDEN: &str = "70a8ad048da6c232";

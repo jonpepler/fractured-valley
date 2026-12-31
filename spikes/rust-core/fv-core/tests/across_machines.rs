@@ -164,8 +164,10 @@ fn a_scripted_collapse_gives_the_same_bits_on_every_machine() {
 /// the skin's water (bug 94): was 0x875f_2667_9d18_aa77; and for the heat the
 /// windows give ground the pool doesn't hold, in 40 cm cells without open
 /// air, going to the climate store, not the cells' pore air (WO31 bug 47):
-/// was 0xe78f_c29c_9c87_34c1.)
-const VALLEY_FIRE: u64 = 0xeade_67fe_3f12_d5ac;
+/// was 0xe78f_c29c_9c87_34c1; and for fine fuel that burns what it caught
+/// with over its residence time and goes out when it can't hold its own
+/// front (the lit rule): was 0xeade_67fe_3f12_d5ac.)
+const VALLEY_FIRE: u64 = 0x604a_e8b3_e71d_4d9e;
 
 #[test]
 fn a_valley_fire_on_split_windows_gives_the_same_bits_on_every_machine() {

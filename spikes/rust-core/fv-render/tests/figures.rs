@@ -71,11 +71,13 @@ fn no_figures_draws_the_campfire_as_before() {
     // the ground's pores condensing to equilibrium within the tick (WO31
     // bug 36), from 6d8d603ad50295ab; and fuel lit only by a flame that has
     // boiled off its skin's water, a hot solid touching it or its own heat
-    // (bug 94), from 85355a75010cc73b.
+    // (bug 94), from 85355a75010cc73b; and fine fuel that burns what it
+    // caught with over its residence time and goes out when it can't hold
+    // its own front (the lit rule), from 18a548b9638bf61b.
     // The reference hash was taken on Mesa's software rasteriser; other
     // GPUs round differently.
     if gpu.contains("llvmpipe") {
-        assert_eq!(format!("{:016x}", fnv(&px)), "18a548b9638bf61b");
+        assert_eq!(format!("{:016x}", fnv(&px)), "f48d1880be93ddd3");
     } else {
         eprintln!("skipping the pixel hash on {gpu}");
     }

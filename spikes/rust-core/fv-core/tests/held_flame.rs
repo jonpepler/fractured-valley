@@ -51,6 +51,11 @@ fn a_burning_leafs_core_never_cools_below_its_hot_surface() {
         if c.surface_temperature(&subs) <= c.solid_temperature(&subs) { break }
         c = fv_core::chem::react_cell(c, &subs, t, celsius(15), 0, 0, 0);
         let now = c.solid_temperature(&subs);
+        // (Its surface no longer hotter by the tick's end, the core gives
+        // heat back to it: since a leaf gives off its gas over its residence
+        // time, not in five ticks (bug 65), a lone leaf's surface cools to
+        // its core within a tick.)
+        if c.surface_temperature(&subs) <= now { break }
         assert!(now.0 >= was.0, "tick {tick}: the core cooled from {:.1} to {:.1} °C", was.celsius_f64(), now.celsius_f64());
         was = now;
     }

@@ -712,5 +712,8 @@ fn a_torch_on_warm_unlit_grass_is_the_same_with_four_phases_on_the_gpu() {
     eprintln!("the front starts after {waits} ticks of flame; far grass at {} mK", far.solid_temperature(&s.world.subs).0);
     assert!((4..40).contains(&waits), "the tuft's front starts after {waits} ticks of flame");
     assert!(!far.lit && far.front == 0, "warm grass far from the flame lit");
-    compare_phases_lazy(torch_on_warm_grass, 60, true, true, true);
+    // (Not alight at its end: the damp, sparse tuft goes out some 15 ticks
+    // after the torch is lifted, at tick 40, as fine fuel that can't hold
+    // its own front does since the lit rule. It caught, above.)
+    compare_phases_lazy(torch_on_warm_grass, 60, false, true, true);
 }

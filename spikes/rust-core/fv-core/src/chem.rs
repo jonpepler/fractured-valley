@@ -489,8 +489,51 @@ pub fn skin_dry(c: &Cell, subs: &[Substance], ambient: Temperature) -> bool { sk
 /// sim's own fluxes as I_p. Net heat, so cooling counts against it; but a
 /// front never goes back (what has caught keeps burning).
 pub fn advance_front(c: &mut Cell, subs: &[Substance], ambient: Temperature) {
+    // A front with no `caught` (from a version 9 save, which didn't keep
+    // one, by whichever path its cell came) takes the fuel it holds now.
+    catch_old_front(c, subs);
     if c.front >= FRONT_FULL || !fine_fuel(c, subs) || c.solid[VOLATILE].0 <= 0 { return }
-    if let Some(share) = front_held(c, subs, ambient) { c.front = c.front.max(share) }
+    if let Some(share) = front_held(c, subs, ambient) {
+        if share == 0 { return }
+        if c.front == 0 { c.caught = caught_share(c, subs) }
+        // The share of what it caught with that is lit: what has burnt, and
+        // the share of what is left that the heat held could light.
+        let had = had_volatile(c, &subs[c.substance as usize]).max(1);
+        let left = c.solid[VOLATILE].0;
+        let lit = (((had - left) as i128 * FRONT_FULL as i128 + left as i128 * share as i128) / had as i128).min(FRONT_FULL as i128) as u16;
+        c.front = c.front.max(lit)
+    }
+}
+
+/// The volatile matter a fine-fuel cell holds, as a share of a full cell's
+/// out of `FRONT_FULL` (rounded up, at least one; a fuller cell counts as
+/// full): what [`Cell::caught`] keeps when its front first appears.
+fn caught_share(c: &Cell, subs: &[Substance]) -> u16 {
+    let full = full_volatile(&subs[c.substance as usize]).max(1);
+    ((c.solid[VOLATILE].0 as i128 * FRONT_FULL as i128 + full as i128 - 1) / full as i128).clamp(1, FRONT_FULL as i128) as u16
+}
+
+/// A cell from a version 9 checkpoint, burning in fine fuel with no
+/// `caught` (it didn't keep one): given the fuel it holds now, so it burns
+/// on to the end at the rate of what is left (at its next reaction:
+/// [`advance_front`]).
+fn catch_old_front(c: &mut Cell, subs: &[Substance]) {
+    if c.front > 0 && c.caught == 0 && fine_fuel(c, subs) && c.solid[VOLATILE].0 > 0 { c.caught = caught_share(c, subs) }
+}
+
+/// The volatile matter a fine-fuel cell held when its front caught (what
+/// it holds now, with no front), µg.
+fn had_volatile(c: &Cell, s: &Substance) -> i64 {
+    if c.front > 0 && c.caught > 0 { ((full_volatile(s) as i128 * c.caught as i128 / FRONT_FULL as i128) as i64).max(c.solid[VOLATILE].0) } else { c.solid[VOLATILE].0 }
+}
+
+/// A full cell's volatile matter, µg.
+fn full_volatile(s: &Substance) -> i64 { s.full_mass.0 * s.composition[VOLATILE] / 1_000 }
+
+/// The thinnest share of a fine-fuel cell that can catch (see [`front_held`]).
+fn slab_share(s: &Substance) -> i128 {
+    let beta_sigma = (s.surface_per_volume as i128 * (1_000_000_000 - s.porosity.0 as i128 * 1_000_000_000 / (1u128 << 32) as i128) / 1_000_000_000).max(1);
+    (FRONT_FULL as i128 * 1_000 / (beta_sigma * CELL_MM as i128)).min(FRONT_FULL as i128)
 }
 
 /// The share of a fine-fuel cell the heat its surface holds could bring to
@@ -504,9 +547,7 @@ fn front_held(c: &Cell, subs: &[Substance], ambient: Temperature) -> Option<u16>
     // particles' surface per volume has met the heat (σβ: surface per
     // volume of the bed): no thinner slab than that can be brought to
     // ignition, so no front until the heat held could light that much.
-    let s = &subs[c.substance as usize];
-    let beta_sigma = (s.surface_per_volume as i128 * (1_000_000_000 - s.porosity.0 as i128 * 1_000_000_000 / (1u128 << 32) as i128) / 1_000_000_000).max(1);
-    let slab = (FRONT_FULL as i128 * 1_000 / (beta_sigma * CELL_MM as i128)).min(FRONT_FULL as i128);
+    let slab = slab_share(&subs[c.substance as usize]);
     let share = (held as i128 * FRONT_FULL as i128 / need as i128).min(FRONT_FULL as i128);
     (share >= slab).then_some(share as u16)
 }
@@ -640,23 +681,79 @@ fn condense(c: &mut Cell, subs: &[Substance], dm: Mass) {
     *c.surface_store(subs) += e;
 }
 
+/// The heat (µJ) each µg of a cell's volatile matter takes from its
+/// surface as it leaves as gas at the surface's temperature: its own heat
+/// c·ts (rounded up) and the chemical energy the gas holds beyond the solid's.
+pub fn gasify_pay(c: &Cell, subs: &[Substance]) -> i64 {
+    let s = &subs[c.substance as usize];
+    let ts = leaving_at(c, subs, c.surface_temperature(subs));
+    (GAS_CHEMICAL[Gas::Fuel as usize].0 - s.volatile_chemical.0).max(0) + (s.specific_heat.0 * ts.0.max(0) + 999_999) / 1_000_000 + dry_pay(c, subs, ts)
+}
+
+/// The temperature gas leaves a cell's solid at, its surface at `ts`: in
+/// fine fuel with a front, the front's share's, at ignition at least (that
+/// share was brought to ignition to burn, and its heat goes with it, so the
+/// heat held that lit it is spent and the next share needs heat anew).
+fn leaving_at(c: &Cell, subs: &[Substance], ts: Temperature) -> Temperature {
+    let _ = (c, subs); ts
+}
+
+/// In fine fuel, the heat (µJ, rounded up) per µg of volatile matter that
+/// boils off the water it held as it goes, at surface temperature `ts`. A
+/// share of a fuel bed burns only dry: Rothermel's heat of preignition, by
+/// which its front's share is reached ([`front_held`]), counts the heat
+/// that boils that share's water, so the water must go when it burns, or
+/// the same heat boils it again every tick. Wet fuel pays for its water as
+/// it burns: moss at eight times its weight in water can't keep its
+/// surface hot enough to go on, grass at its own weight can.
+fn dry_pay(c: &Cell, subs: &[Substance], ts: Temperature) -> i64 {
+    if !fine_fuel(c, subs) || c.water.0 <= 0 || c.solid[VOLATILE].0 <= 0 { return 0 }
+    let per = LATENT_HEAT_VAPOUR.0 as i128 + (GAS_SPECIFIC_HEAT[Gas::Vapour as usize].0 as i128 * ts.0.max(0) as i128 + 999_999) / 1_000_000;
+    let v = c.solid[VOLATILE].0 as i128;
+    ((c.water.0 as i128 * per + v - 1) / v) as i64
+}
+
+/// The heat a cell's surface store holds above the surroundings' temperature
+/// (µJ, below zero when colder).
+fn surface_above(c: &Cell, subs: &[Substance], ambient: Temperature) -> i64 {
+    let cap = if c.skin_capacity(subs).0 > 0 { c.skin_capacity(subs) } else if c.has_solid() { c.solid_capacity(subs) } else { c.gas_capacity() };
+    surface_now(c, subs) - (cap * ambient).0
+}
+
 /// Burnable gas a cell's solid gives off this tick, at its surface's
 /// temperature, within the two measured caps (see `react_cell`).
 pub fn pyrolysis_rate(c: &Cell, subs: &[Substance], t: &Tables) -> Mass {
     let s = &subs[c.substance as usize];
     if c.solid[VOLATILE].0 <= 0 { return Mass(0) }
-    let full = s.full_mass.0 * s.composition[VOLATILE] / 1_000;
+    let full = full_volatile(s);
+    let fine = fine_fuel(c, subs);
     let cap = if c.permeable(subs) {
-        (full as i128 * s.surface_per_volume.max(1) as i128 * TICK.0 as i128 / (RESIDENCE_S_PER_SIGMA as i128 * 1_000)) as i64
+        // A fuel bed burns away over the residence time from what it held
+        // when it caught (what it holds now, if it hasn't): a tuft at a
+        // tuft's rate, a scrap at a scrap's, a half-burnt tuft on at the
+        // rate it caught at, each to the end on time (WO31 bug 65: at a
+        // full cell's rate a scrap went in a tick or two).
+        let had = had_volatile(c, s);
+        (had as i128 * s.surface_per_volume.max(1) as i128 * TICK.0 as i128 / (RESIDENCE_S_PER_SIGMA as i128 * 1_000)) as i64
     } else {
         // ρ × face area × depth charred per tick: full mass × (β·dt / edge)
         (full as i128 * CHAR_UM_PER_MIN as i128 * TICK.0 as i128 / (60_000i128 * CELL_MM as i128 * 1_000)) as i64
     };
     let kinetic = t.pyrolysis[k_index(c.surface_temperature(subs).0)].of_mass(c.solid[VOLATILE]).min(Mass(cap.max(1)));
-    // The share of a fine-fuel cell the flame front has reached is at
-    // ignition and burns over the residence time, whatever the rest of the
-    // cell's average surface temperature says.
-    let reached = if fine_fuel(c, subs) && c.front > 0 { Mass((cap as i128 * c.front as i128 / FRONT_FULL as i128) as i64) } else { Mass(0) };
+    // The fuel a fine-fuel cell's front has lit burns over the residence
+    // time, whatever the cell's average surface temperature says, until it
+    // has all burnt: the front marks fuel lit, as a share of what the cell
+    // held when it caught, and what has gone since is the lit fuel burnt.
+    // More burns only as heat lights more (`advance_front`). (At the
+    // front's share of the rate for as long as any fuel was left, a front
+    // a trace of flame had lit 3 % of went on burning cool grass and moss
+    // to the end: WO31 bugs 48b and 66.)
+    let reached = if fine && c.front > 0 {
+        let had = had_volatile(c, s);
+        let lit = (had as i128 * c.front as i128 / FRONT_FULL as i128) as i64;
+        let unburnt = lit - (had - c.solid[VOLATILE].0).max(0);
+        Mass((cap as i128 * c.front as i128 / FRONT_FULL as i128).min(unburnt.max(0) as i128) as i64)
+    } else { Mass(0) };
     kinetic.max(reached).min(c.solid[VOLATILE])
 }
 
@@ -1168,14 +1265,23 @@ fn react_inner(mut c: Cell, subs: &[Substance], t: &Tables, ambient: Temperature
     // faster in intense fires), so a 10 cm log burns for most of an hour.
     // (Fat burns beside its cell, not in it: `beside`.)
     if c.solid[VOLATILE].0 > 0 && s.vapour_burn[0] == 0 {
+        let ts = leaving_at(&c, subs, ts);
         // No more than the surface's store can pay for, as `evaporate`: each
         // µg leaving takes its heat c·ts (rounded up here) and the chemical
         // energy the gas holds beyond the solid's, from the surface. Without
         // this a small dry cell (a twig, a stem of a few grams, whose surface
         // layer holds a few mJ) heated in sunlight went below 0 K in the tick
         // it lit: the rate is set by the fuel bed, not by what its surface holds.
-        let pay = (GAS_CHEMICAL[Gas::Fuel as usize].0 - s.volatile_chemical.0).max(0) + (s.specific_heat.0 * ts.0.max(0) + 999_999) / 1_000_000;
-        let dm = if pay > 0 { pyrolysis_rate(&c, subs, t).min(Mass(surface_now(&c, subs).max(0) / pay)) } else { pyrolysis_rate(&c, subs, t) };
+        // Nor below the surroundings' temperature: gas leaving cools a
+        // surface, but a scrap burning can't drive itself colder than the
+        // air around it (WO31 bugs 57 and 65: paying down to 0 K, scraps
+        // of grass froze). In fine fuel the water goes with it (`dry_pay`),
+        // and while it holds water, not below boiling: boiling spends only
+        // the heat above it, as below.
+        // (`gasify_pay` is this pay.)
+        let pay = (GAS_CHEMICAL[Gas::Fuel as usize].0 - s.volatile_chemical.0).max(0) + (s.specific_heat.0 * ts.0.max(0) + 999_999) / 1_000_000 + dry_pay(&c, subs, ts);
+        let floor = if fine_fuel(&c, subs) && c.water.0 > 0 { ambient.max(BOIL) } else { ambient };
+        let dm = if pay > 0 { pyrolysis_rate(&c, subs, t).min(Mass(surface_now(&c, subs).max(0).min(surface_above(&c, subs, floor).max(0)) / pay)) } else { pyrolysis_rate(&c, subs, t) };
         if dm.0 > 0 {
             solid_to_gas(&mut c, subs, dm, s.specific_heat, ts);
             c.solid[VOLATILE] -= dm;
@@ -1183,6 +1289,12 @@ fn react_inner(mut c: Cell, subs: &[Substance], t: &Tables, ambient: Temperature
             // The gas holds more chemical energy than the solid it came
             // from: the difference is heat taken from the surface.
             *c.surface_store(subs) -= dm * GAS_CHEMICAL[Gas::Fuel as usize] - dm * s.volatile_chemical;
+            // Fine fuel burns dry: the water the share that went held is
+            // boiled off with it (see `dry_pay`).
+            if fine_fuel(&c, subs) && c.water.0 > 0 {
+                let wet = (dm.0 as i128 * c.water.0 as i128 / (c.solid[VOLATILE].0 + dm.0).max(1) as i128) as i64;
+                evaporate(&mut c, subs, Mass(wet), ts);
+            }
         }
     }
 
@@ -1309,14 +1421,14 @@ fn react_inner(mut c: Cell, subs: &[Substance], t: &Tables, ambient: Temperature
             c.energy += Mass(dm) * GAS_CHEMICAL[soot];
         }
     }
-    // A fine-fuel front is fuel burning: with no flame in the cell this
-    // tick or the last, none reaching it, and no longer the heat held that
-    // could light it (`advance_front`'s rule), it is out. (Holding that heat,
-    // it stays: a front is a pilot for the gas around it, and a heated tuft
-    // whose gas hasn't lit yet must keep lighting it.) Without this, a front
-    // gasified its share at the burning rate whatever its temperature, for as
-    // long as the fuel lasted (WO31 bug 48: a tuft at 7 °C lost 1.8 g in 12 s
-    // with no flame, and in frost its own heat paid for it until it froze).
-    if c.front > 0 && !c.lit && !was_lit && reach == 0 && fine_fuel(&c, subs) && c.solid[VOLATILE].0 > 0 && front_held(&c, subs, ambient).is_none() { c.front = 0 }
+    // A fine-fuel front is fuel held alight: no longer holding the heat that
+    // could light it (`advance_front`'s rule), it is out, whether or not a
+    // flame reaches it or a trace of gas still burns over it (a flame
+    // here heats the surface, and that heat is what keeps the front). With
+    // it goes what it caught with. (A front holding that heat stays: it is
+    // a pilot for the gas around it, and a heated tuft whose gas hasn't lit
+    // yet must keep lighting it.)
+    // And with no fuel left it has nothing to burn.
+    if c.front > 0 && fine_fuel(&c, subs) && (c.solid[VOLATILE].0 <= 0 || front_held(&c, subs, ambient).is_none()) { c.front = 0; c.caught = 0 }
     c
 }

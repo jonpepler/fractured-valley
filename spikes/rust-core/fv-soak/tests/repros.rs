@@ -1071,7 +1071,10 @@ fn grass_stops_burning_when_its_flame_goes_out() {
 /// and fails if any cell goes on losing fuel for over 40 ticks (two seconds, as
 /// in bug 48's test) with nothing in it over 50 °C, lit or not.
 fn nothing_burns_away_cool(mut s: fv_wasm::sandbox::Sandbox, z: i32, held: u32, ticks: u32) {
-    // Each cell's ticks in a row, and µg lost, with nothing over 50 °C.
+    // Each cell's ticks in a row, and µg lost, with nothing over 50 °C,
+    // counted from when the flame is lifted (lead, 30 Dec): while it is held
+    // it lights what it touches whatever that cell's own heat, as a held
+    // flame should (bug 94), so a cool cell burning then is no fault.
     let mut cool = std::collections::BTreeMap::<usize, (u32, i64)>::new();
     for t in 0..ticks {
         if t < held { s.heat(8, 8, z, 500); }
@@ -1081,7 +1084,7 @@ fn nothing_burns_away_cool(mut s: fv_wasm::sandbox::Sandbox, z: i32, held: u32, 
         for (i, c) in w.cells.iter().enumerate() {
             let lost = before[i].1 - c.solid_mass().0;
             let surface = c.surface_temperature(&w.subs).celsius_f64();
-            if c.front == 0 || lost <= 0 || before[i].0 != c.substance || surface.max(c.gas_temperature().celsius_f64()) > 50.0 { cool.remove(&i); continue }
+            if t < held || c.front == 0 || lost <= 0 || before[i].0 != c.substance || surface.max(c.gas_temperature().celsius_f64()) > 50.0 { cool.remove(&i); continue }
             let e = cool.entry(i).or_default();
             *e = (e.0 + 1, e.1 + lost);
             assert!(e.0 <= 40, "tick {t}: cell {i} has lost {} mg in {} ticks, its surface at {surface:.1} °C, lit: {}", e.1 / 1000, e.0, c.lit);

@@ -60,7 +60,7 @@ fn an_old_save_opens_locally_with_the_hash_it_always_had() {
         assert_eq!(&up[..4], if name.ends_with(".fvrb") || name.ends_with(".fvra") { b"FVRC" } else { b"FVS9" }, "{name}");
         assert_eq!(u64::from_le_bytes(up[4..12].try_into().unwrap()), up.len() as u64, "{name}");
         assert_eq!(checkpoint::try_import(&up).map(|s| s.hash()), Ok(loaded), "{name}");
-        // And its own checkpoint now is an FVRC or FVS9 that reads back.
+        // And its own checkpoint now is an FVRD or FVSA that reads back.
         let again = checkpoint::export(&checkpoint::try_import_local(&b).unwrap());
         assert_eq!(checkpoint::try_import(&again).map(|s| s.hash()), Ok(loaded), "{name}: saved again");
     }
@@ -126,8 +126,8 @@ fn an_old_save_cut_short_is_refused_where_the_cut_shows() {
     // (These saves have no optional section a cut can end before and read:
     // the boxes end with the next piece id, and the generated worlds are
     // refused without their levels, `LVL1`.) A box with something in its
-    // extension slot, made FVRB as the build before wrote it (the same bytes
-    // without the length: `ext.rs`), cut where `EXT1` begins: locally it
+    // extension slot, made FVRB as the build before wrote it (version 9's
+    // bytes without the length: `ext.rs`), cut where `EXT1` begins: locally it
     // reads, the world without it, and steps.
     let mut w = fv_core::world::World::new(8, 8, 8, 3, fv_core::units::celsius(15));
     w.set(1, 1, 0, fv_core::cell::Cell::solid_of(fv_core::substance::STONE, 1000, 2, fv_core::units::celsius(15), &w.subs.clone()));
@@ -135,8 +135,10 @@ fn an_old_save_cut_short_is_refused_where_the_cut_shows() {
     sim.step();
     let plain = sim.hash();
     sim.ext.insert(fv_core::ext_tags::PLANTS, vec![1, 2, 3]);
-    let new = checkpoint::export(&sim);
-    let old = [&b"FVRB"[..], &new[12..]].concat();
+    // (Its cells as version 9 wrote them, without `caught`: the bytes of
+    // an FVRB after its magic but for the length.)
+    let v9 = checkpoint::export_version_9(&sim).expect("no fire");
+    let old = [&b"FVRB"[..], &v9[12..]].concat();
     assert_eq!(checkpoint::try_import_local(&old).map(|s| s.hash()), Ok(sim.hash()), "whole");
     let n = old.windows(4).position(|w| w == b"EXT1").expect("EXT1");
     let mut cut = checkpoint::try_import_local(&old[..n]).unwrap_or_else(|e| panic!("cut where EXT1 begins: {e}"));
@@ -145,4 +147,55 @@ fn an_old_save_cut_short_is_refused_where_the_cut_shows() {
     cut.step();
     assert!(checkpoint::try_import_local(&old[..n + 2]).is_err(), "cut in EXT1");
     assert!(checkpoint::try_import(&old[..n]).is_err(), "from a peer");
+}
+
+/// `midfire.fvrc`: made by main at 82535b09, before a cell held what its
+/// front caught with (`Cell::caught`), by the lit rule's harness
+/// (the store's
+/// `runs/wo27/lit-rule-2026-12-30/harness/midfire.rs`): a 3 × 3 bed of dry grass (10 %) on stone
+/// in an 8 × 8 × 8 box, lit at a corner by a held flame and saved 60 ticks
+/// after it caught, its corner cell part burnt (front 24 390 of 65 535,
+/// 3.144 g of volatile matter left). It opens, from a peer too (an FVRC),
+/// that cell given the fuel it holds at its next tick as what it caught
+/// with, and burns
+/// on to the end: the bed goes out, its fuel burnt further, nothing
+/// impossible on the way, the books closed and the bed cold after.
+#[test]
+fn a_save_made_mid_fire_before_cells_held_what_they_caught_with_burns_on() {
+    let b = std::fs::read(format!("{}/tests/old-saves/midfire.fvrc", env!("CARGO_MANIFEST_DIR"))).unwrap();
+    assert_eq!(fnv(&b), 0x4456_7325_5343_2d9b, "the file as made by 82535b09");
+    assert_eq!(&b[..4], b"FVRC");
+    let mut sim = checkpoint::try_import(&b).expect("read from a peer");
+    assert_eq!(checkpoint::try_import_local(&b).map(|s| s.hash()), Ok(sim.hash()), "and the same on the local path");
+    let c = *sim.world.get(3, 3, 3);
+    assert_eq!(c.front, 24_390, "{c:?}");
+    assert_eq!(c.caught, 0, "version 9 kept none");
+    assert!(checkpoint::export_version_9(&sim).is_some(), "so version 9 can hold it as loaded");
+    // At its next reaction it takes the fuel it holds then as what it caught with.
+    sim.step();
+    let c = *sim.world.get(3, 3, 3);
+    assert!(c.front > 0 && c.caught > 0, "given what it holds now: {c:?}");
+    eprintln!("caught a tick after loading: {} of 65535 ({:.3} g of volatile matter)", c.caught, c.solid[0].0 as f64 / 1e6);
+    // Saved again, an FVRD: it reads back the same world, `caught` and all;
+    // and version 9 can't hold it.
+    let again = checkpoint::export(&sim);
+    assert_eq!(&again[..4], b"FVRD");
+    let back = checkpoint::try_import(&again).expect("read back");
+    assert_eq!((back.hash(), back.world.get(3, 3, 3).caught), (sim.hash(), c.caught));
+    assert!(checkpoint::export_version_9(&sim).is_none(), "version 9 can't hold a cell alight");
+    let alight = |s: &fv_core::sim::Sim| (3..6).any(|y| (3..6).any(|x| { let c = s.world.get(x, y, 3); c.front > 0 || c.lit }));
+    let mut out = None;
+    for t in 0..6_000u32 {
+        sim.step();
+        assert!(sim.first_impossible().is_none(), "tick {t}: {:?}", sim.first_impossible());
+        if !alight(&sim) && out.is_none() { out = Some(t) }
+        if out.is_some_and(|o| t >= o + 1_200) { break }
+    }
+    let out = out.expect("the bed goes out");
+    let after = sim.world.get(3, 3, 3);
+    assert!(after.solid[0].0 < c.solid[0].0, "it burnt on: {} µg left of {}", after.solid[0].0, c.solid[0].0);
+    assert_eq!(sim.energy_gap(), 0, "the books closed");
+    let hottest = (3..6).flat_map(|y| (3..6).map(move |x| (x, y))).map(|(x, y)| sim.world.get(x, y, 3).surface_temperature(&sim.world.subs).celsius_f64()).fold(f64::MIN, f64::max);
+    assert!(hottest < 40.0, "cold a minute after it went out: {hottest:.1} °C");
+    eprintln!("out {out} ticks after loading; its corner {:.3} g left; hottest after {hottest:.1} °C", after.solid[0].0 as f64 / 1e6);
 }

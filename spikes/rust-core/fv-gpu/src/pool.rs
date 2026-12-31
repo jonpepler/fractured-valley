@@ -611,7 +611,7 @@ impl PoolDiffusion {
                 let c = &w.cells[b * BRICK_CELLS + l];
                 let mut put = |f: usize, x: u32| v[(s * SOLID_WORDS + f) * BRICK_CELLS + l] = x;
                 put(0, c.substance as u32 | (c.bonds as u32) << 8 | (c.front as u32) << 16);
-                put(1, c.marks() as u32);
+                put(1, c.marks() as u32 | (c.caught as u32) << 16);
                 for (j, x) in [c.solid[0].0, c.solid[1].0, c.solid[2].0, c.water.0, c.nuclear.0, c.flame.0].into_iter().enumerate() {
                     put(2 + 2 * j, x as u32);
                     put(3 + 2 * j, (x as u64 >> 32) as u32);
@@ -846,7 +846,7 @@ impl PoolDiffusion {
                     let f64_ = |k: usize| (f(k) as u64 | (f(k + 1) as u64) << 32) as i64;
                     let meta = f(0);
                     c.substance = meta as u8; c.bonds = (meta >> 8) as u8; c.front = (meta >> 16) as u16;
-                    c.set_marks(f(1) as u8);
+                    c.set_marks(f(1) as u8); c.caught = (f(1) >> 16) as u16;
                     for j in 0..3 { c.solid[j].0 = f64_(2 + 2 * j) }
                     c.water.0 = f64_(8); c.nuclear.0 = f64_(10); c.flame.0 = f64_(12);
                 }
@@ -1756,7 +1756,7 @@ impl PoolDiffusion {
             }
             for (f, e) in [c.energy, c.solid_energy, c.skin].into_iter().enumerate() { put(&mut h, 2 * (f * BRICK_CELLS + l), e.0) }
             so[l] = c.substance as u32 | (c.bonds as u32) << 8 | (c.front as u32) << 16;
-            so[BRICK_CELLS + l] = c.marks() as u32;
+            so[BRICK_CELLS + l] = c.marks() as u32 | (c.caught as u32) << 16;
             for (j, x) in [c.solid[0].0, c.solid[1].0, c.solid[2].0, c.water.0, c.nuclear.0, c.flame.0].into_iter().enumerate() {
                 so[(2 + 2 * j) * BRICK_CELLS + l] = x as u32;
                 so[(3 + 2 * j) * BRICK_CELLS + l] = (x as u64 >> 32) as u32;
@@ -1781,7 +1781,7 @@ impl PoolDiffusion {
             let f64_ = |k: usize| (f(k) as u64 | (f(k + 1) as u64) << 32) as i64;
             let meta = f(0);
             c.substance = meta as u8; c.bonds = (meta >> 8) as u8; c.front = (meta >> 16) as u16;
-            c.set_marks(f(1) as u8);
+            c.set_marks(f(1) as u8); c.caught = (f(1) >> 16) as u16;
             for j in 0..3 { c.solid[j].0 = f64_(2 + 2 * j) }
             c.water.0 = f64_(8); c.nuclear.0 = f64_(10); c.flame.0 = f64_(12);
         }

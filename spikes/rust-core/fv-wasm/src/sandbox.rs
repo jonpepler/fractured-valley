@@ -463,9 +463,10 @@ impl Sandbox {
         let (saved_build, bytes) = unframe(bytes)?;
         let upgraded = if local { fv_core::checkpoint::upgrade_old(bytes)? } else { std::borrow::Cow::Borrowed(bytes) };
         let bytes = &upgraded[..];
-        // (FVRC and FVS9, and the versions before, which fv-core refuses
-        // saying why: `local` has made them FVRC or FVS9.)
-        const READS: [&[u8; 4]; 6] = [b"FVRC", b"FVS9", b"FVRB", b"FVRA", b"FVS8", b"FVS7"];
+        // (FVRD and FVSA, FVRC and FVS9 before them, and the versions
+        // before those, which fv-core refuses saying why: `local` has made
+        // them FVRC or FVS9.)
+        const READS: [&[u8; 4]; 8] = [b"FVRD", b"FVSA", b"FVRC", b"FVS9", b"FVRB", b"FVRA", b"FVS8", b"FVS7"];
         if bytes.len() < 4 || !READS.iter().any(|m| bytes[..4] == m[..]) { return Err("not a sandbox save".into()) }
         // With rot's substances (a world with flesh can't be read without),
         // in a build that has rot; dropped again below if the world had none.

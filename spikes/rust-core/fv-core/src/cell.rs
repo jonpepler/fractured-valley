@@ -86,6 +86,12 @@ pub struct Cell {
     /// catch at once: flame touching one side lights it a few cm at a time,
     /// and only the reached share burns (see `transport` and `chem`).
     pub front: u16,
+    /// The fine fuel's volatile matter when its front first appeared, as a
+    /// share of a full cell's out of `FRONT_FULL` (zero: no front). A fuel
+    /// bed burns away in the same residence time whatever it held when it
+    /// caught, so a scrap of grass burns at a scrap's rate and a tuft at a
+    /// tuft's, each to the end (see `chem::pyrolysis_rate`).
+    pub caught: u16,
 }
 
 /// A fine-fuel cell the flame front has fully reached.

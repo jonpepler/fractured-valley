@@ -705,6 +705,8 @@ pub fn unknown_substance(id: u8, known: usize) -> String {
 pub fn out_of_bounds(c: &Cell, subs: &[Substance]) -> Option<String> {
     if c.substance as usize >= subs.len() { return Some(unknown_substance(c.substance, subs.len())) }
     if c.solid.iter().chain(c.gas.iter()).any(|m| m.0 < 0 || m.0 > MAX_CELL_MASS) || !(0..=MAX_CELL_WATER).contains(&c.water.0) { return Some("a cell's mass out of bounds".into()) }
+    // (What a front caught with goes with it: `chem` sets both and clears both.)
+    if c.caught > 0 && c.front == 0 { return Some("a cell holding what its front caught with, with no front".into()) }
     if !(0..=MAX_CELL_ENERGY).contains(&c.energy.0) || [c.solid_energy, c.skin].iter().any(|e| !(0..=MAX_SOLID_ENERGY).contains(&e.0)) || !(0..=MAX_CELL_NUCLEAR).contains(&c.nuclear.0) { return Some("a cell's energy out of bounds".into()) }
     // Each store's temperature (as `Cell::gas_temperature`,
     // `solid_temperature` and `surface_temperature` work it out) within

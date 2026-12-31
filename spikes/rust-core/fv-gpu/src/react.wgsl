@@ -52,7 +52,7 @@ const ONE_F: I = I(0u, 1u); // Fraction::ONE
 
 // A cell, as react_cell sees it.
 struct C {
-    substance: u32, bonds: u32, front: u32, lit: bool, living: bool, hide_marks: u32,
+    substance: u32, bonds: u32, front: u32, lit: bool, living: bool, hide_marks: u32, caught: u32,
     solid: array<I, 3>, water: I, gas: array<I, 7>,
     energy: I, solid_energy: I, skin: I, nuclear: I, flame: I,
 }
@@ -85,6 +85,8 @@ fn load(c: u32) -> C {
     // The marks byte (cell.rs LIT_BIT, LIVING_BIT, then SLIPPED_BIT and STEAMED_BIT together).
     let marks = state[sg(c, 1u)];
     x.lit = (marks & 1u) != 0u; x.living = (marks & 2u) != 0u; x.hide_marks = marks & 12u;
+    // cell.rs `caught`, in the marks word's top half (pool.rs).
+    x.caught = marks >> 16u;
     for (var j = 0u; j < 3u; j++) { x.solid[j] = I(state[sg(c, 2u + 2u * j)], state[sg(c, 3u + 2u * j)]); }
     x.water = I(state[sg(c, 8u)], state[sg(c, 9u)]);
     x.nuclear = I(state[sg(c, 10u)], state[sg(c, 11u)]);
@@ -95,7 +97,7 @@ fn load(c: u32) -> C {
 }
 fn store(c: u32, x: C) {
     state[sg(c, 0u)] = x.substance | (x.bonds << 8u) | (x.front << 16u);
-    state[sg(c, 1u)] = select(0u, 1u, x.lit) | select(0u, 2u, x.living) | x.hide_marks;
+    state[sg(c, 1u)] = select(0u, 1u, x.lit) | select(0u, 2u, x.living) | x.hide_marks | (x.caught << 16u);
     for (var j = 0u; j < 3u; j++) { state[sg(c, 2u + 2u * j)] = x.solid[j].x; state[sg(c, 3u + 2u * j)] = x.solid[j].y; }
     state[sg(c, 8u)] = x.water.x; state[sg(c, 9u)] = x.water.y;
     state[sg(c, 10u)] = x.nuclear.x; state[sg(c, 11u)] = x.nuclear.y;
@@ -259,19 +261,55 @@ fn skin_dry(x: C, s: S, ambient: I) -> bool {
     return !lt(held, boil_off_energy(x, s, ambient));
 }
 fn advance_front(x: ptr<function, C>, s: S, ambient: I) {
+    // chem::catch_old_front: a front with no `caught` takes the fuel it holds now.
+    if ((*x).front > 0u && (*x).caught == 0u && fine_fuel(*x, s) && gt0((*x).solid[VOLATILE])) { (*x).caught = caught_share(*x, s); }
     if ((*x).front >= 65535u || !fine_fuel(*x, s) || !gt0((*x).solid[VOLATILE])) { return; }
     let share = front_held(*x, s, ambient);
-    if (share >= 0) { (*x).front = max((*x).front, u32(share)); }
+    if (share <= 0) { return; }
+    if ((*x).front == 0u) { (*x).caught = caught_share(*x, s); }
+    // chem::advance_front: lit, as a share of what it caught with, is what
+    // has burnt and the share of what is left the heat held could light.
+    let had = mx(had_volatile(*x, s), i_(1));
+    let left = (*x).solid[VOLATILE];
+    let lit = mn(narrow(wdiv(wadd(mulw(sub(had, left), i_(65535)), mulw(left, i_(share))), widen(had))), i_(65535));
+    (*x).front = max((*x).front, lit.x);
+}
+// chem::full_volatile: a full cell's volatile matter, µg.
+fn full_volatile(s: S) -> I { return divi(mul(s.full_mass, s.comp_vol), 1000); }
+// chem::caught_share: the volatile matter held, as a share of a full
+// cell's out of 65535, rounded up, 1 to 65535.
+fn caught_share(x: C, s: S) -> u32 {
+    let full = mx(full_volatile(s), i_(1));
+    let v = narrow(wdiv(wadd(mulw(x.solid[VOLATILE], i_(65535)), widen(sub(full, i_(1)))), widen(full)));
+    return mx(mn(v, i_(65535)), i_(1)).x;
+}
+// chem::had_volatile: what it held when its front caught (what it holds
+// now, with no front), µg.
+fn had_volatile(x: C, s: S) -> I {
+    if (x.front > 0u && x.caught > 0u) { return mx(narrow(wdiv(mulw(full_volatile(s), i_(i32(x.caught))), widen(i_(65535)))), x.solid[VOLATILE]); }
+    return x.solid[VOLATILE];
+}
+// chem::slab_share: the thinnest share of a fine-fuel cell that can catch.
+fn slab_share(s: S) -> I {
+    // β·σ: σ × (10⁹ − porosity·10⁹/2³²) / 10⁹, at least 1.
+    let solid_part = sub(i_(1000000000), narrow(wdiv(mulw(s.porosity, i_(1000000000)), W(0u, 1u, 0u, 0u))));
+    let beta_sigma = mx(narrow(wdiv(mulw(s.sigma, solid_part), widen(i_(1000000000)))), i_(1));
+    return mn(narrow(wdiv(widen(i_(65535 * 1000)), mulw(beta_sigma, i_(C_CELL_MM)))), i_(65535));
+}
+// chem::dry_pay: in fine fuel, the heat a µg of volatile matter takes to
+// boil off the water it held as it goes, rounded up.
+fn dry_pay(x: C, s: S, ts: I) -> I {
+    if (!fine_fuel(x, s) || !gt0(x.water) || !gt0(x.solid[VOLATILE])) { return I(0u, 0u); }
+    let per = add(i_(C_LATENT), div(add(muli(mx(ts, I(0u, 0u)), C_GAS_SH[VAP]), i_(999999)), i_(1000000)));
+    let v = x.solid[VOLATILE];
+    return narrow(wdiv(wadd(mulw(x.water, per), widen(sub(v, i_(1)))), widen(v)));
 }
 // chem::front_held: the share the surface's heat could light, -1 below the slab.
 fn front_held(x: C, s: S, ambient: I) -> i32 {
     let skin = skin_capacity(x, s);
     let held = mx(sub(x.skin, cap_t(skin, ambient)), I(0u, 0u));
     let need = ignite_energy(x, s, ambient);
-    // β·σ: σ × (10⁹ − porosity·10⁹/2³²) / 10⁹, at least 1.
-    let solid_part = sub(i_(1000000000), narrow(wdiv(mulw(s.porosity, i_(1000000000)), W(0u, 1u, 0u, 0u))));
-    let beta_sigma = mx(narrow(wdiv(mulw(s.sigma, solid_part), widen(i_(1000000000)))), i_(1));
-    let slab = mn(narrow(wdiv(widen(i_(65535 * 1000)), mulw(beta_sigma, i_(C_CELL_MM)))), i_(65535));
+    let slab = slab_share(s);
     let share = mn(narrow(wdiv(mulw(held, i_(65535)), widen(need))), i_(65535));
     if (lt(share, slab)) { return -1; }
     return i32(share.x);
@@ -375,13 +413,20 @@ fn pyrolysis_rate(x: C, s: S) -> I {
     let full = divi(mul(s.full_mass, s.comp_vol), 1000);
     var cap = I(0u, 0u);
     if (permeable(x, s)) {
-        cap = narrow(wdiv(wdiv(mulw(full, mul(mx(s.sigma, i_(1)), i_(C_TICK))), widen(i_(C_RESIDENCE))), widen(i_(1000))));
+        // chem.rs: over the residence time from what it held when it caught.
+        cap = narrow(wdiv(wdiv(mulw(had_volatile(x, s), mul(mx(s.sigma, i_(1)), i_(C_TICK))), widen(i_(C_RESIDENCE))), widen(i_(1000))));
     } else {
         cap = narrow(wdiv(wdiv(wdiv(mulw(full, i_(C_CHAR_UM_PER_MIN * C_TICK)), widen(i_(60000))), widen(i_(C_CELL_MM))), widen(i_(1000))));
     }
     let kinetic = mn(of_f(rate(RP.pyro, k_index(surface_temperature(x, s))), x.solid[VOLATILE]), mx(cap, i_(1)));
     var reached = I(0u, 0u);
-    if (fine_fuel(x, s) && x.front > 0u) { reached = narrow(wdiv(mulw(cap, i_(i32(x.front))), widen(i_(65535)))); }
+    if (fine_fuel(x, s) && x.front > 0u) {
+        // chem.rs: the lit fuel burns over the residence time until it has burnt.
+        let had = had_volatile(x, s);
+        let lit = narrow(wdiv(mulw(had, i_(i32(x.front))), widen(i_(65535))));
+        let unburnt = mx(sub(lit, mx(sub(had, x.solid[VOLATILE]), I(0u, 0u))), I(0u, 0u));
+        reached = mn(narrow(wdiv(mulw(cap, i_(i32(x.front))), widen(i_(65535)))), unburnt);
+    }
     return mn(mx(kinetic, reached), x.solid[VOLATILE]);
 }
 struct Holds { holds: bool, could: I, anchored: I }
@@ -622,14 +667,26 @@ fn react_inner(x: ptr<function, C>, s: S, ambient: I, reach: u32, wind: I, touch
         let w = surface_store(*x, s);
         var store = (*x).energy;
         if (w == 0u) { store = (*x).skin; } else if (w == 1u) { store = (*x).solid_energy; }
-        let pay = add(mx(sub(i_(C_GAS_CHEM_FUEL), s.volatile_chemical), I(0u, 0u)), div(add(mul(mx(ts, I(0u, 0u)), s.sh), i_(999999)), i_(1000000)));
+        // Nor below the surroundings' temperature; in fine fuel the water
+        // goes with it (chem::dry_pay, chem::surface_above).
+        let pay = add(add(mx(sub(i_(C_GAS_CHEM_FUEL), s.volatile_chemical), I(0u, 0u)), div(add(mul(mx(ts, I(0u, 0u)), s.sh), i_(999999)), i_(1000000))), dry_pay(*x, s, ts));
         var dm = pyrolysis_rate(*x, s);
-        if (gt0(pay)) { dm = mn(dm, div(mx(store, I(0u, 0u)), pay)); }
+        var cap = skin_capacity(*x, s);
+        if (!gt0(cap)) { if (has_solid(*x)) { cap = solid_capacity(*x, s); } else { cap = gas_capacity(*x); } }
+        // While fine fuel holds water, not below boiling.
+        var floor = ambient;
+        if (fine_fuel(*x, s) && gt0((*x).water) && lt(floor, i_(C_BOIL))) { floor = i_(C_BOIL); }
+        let above = sub(store, cap_t(cap, floor));
+        if (gt0(pay)) { dm = mn(dm, div(mn(mx(store, I(0u, 0u)), mx(above, I(0u, 0u))), pay)); }
         if (gt0(dm)) {
             solid_to_gas(x, s, dm, s.sh, ts);
             (*x).solid[VOLATILE] = sub((*x).solid[VOLATILE], dm);
             (*x).gas[FUEL] = add((*x).gas[FUEL], dm);
             add_surface(x, s, neg_(sub(muli(dm, C_GAS_CHEM_FUEL), mul(dm, s.volatile_chemical))));
+            if (fine_fuel(*x, s) && gt0((*x).water)) {
+                let wet = narrow(wdiv(mulw(dm, (*x).water), widen(mx(add((*x).solid[VOLATILE], dm), i_(1)))));
+                evaporate(x, s, wet, ts);
+            }
         }
     }
     let fresh = mx(fresh_o2(ml), i_(1));
@@ -716,10 +773,10 @@ fn react_inner(x: ptr<function, C>, s: S, ambient: I, reach: u32, wind: I, touch
             (*x).energy = add((*x).energy, muli(dm, C_GAS_CHEM_SOOT));
         }
     }
-    // chem::react_inner: a fine-fuel front with no flame here this tick or
-    // the last, none reaching, and no longer the heat to light it, is out
-    // (WO31 bug 48).
-    if ((*x).front > 0u && !(*x).lit && !was_lit && reach == 0u && fine_fuel(*x, s) && gt0((*x).solid[VOLATILE]) && front_held(*x, s, ambient) < 0) { (*x).front = 0u; }
+    // chem::react_inner: a fine-fuel front no longer holding the heat that
+    // could light it is out, reached or not, a trace of flame or not; so
+    // with no fuel left. With it goes what it caught with.)
+    if ((*x).front > 0u && fine_fuel(*x, s) && (!gt0((*x).solid[VOLATILE]) || front_held(*x, s, ambient) < 0)) { (*x).front = 0u; (*x).caught = 0u; }
 }
 // A 128-bit value times a small non-negative i64 (< 2³¹), exactly.
 fn wmul_small(a: W, b: I) -> W {
@@ -1064,7 +1121,7 @@ fn brick_hash_main(@builtin(global_invocation_id) id: vec3<u32>) {
     var h = mix64(I(b, 0u));
     for (var l = 0u; l < 512u; l++) {
         let x = load(slot * 512u + l);
-        h = hstep(h, I(x.substance | (x.bonds << 8u) | ((select(0u, 1u, x.lit) | select(0u, 2u, x.living) | x.hide_marks) << 16u) | (x.front << 24u), x.front >> 8u));
+        h = hstep(h, I(x.substance | (x.bonds << 8u) | ((select(0u, 1u, x.lit) | select(0u, 2u, x.living) | x.hide_marks) << 16u) | (x.front << 24u), (x.front >> 8u) | (x.caught << 8u)));
         for (var j = 0u; j < 3u; j++) { h = hstep(h, x.solid[j]); }
         h = hstep(h, x.water);
         for (var k = 0u; k < 7u; k++) { h = hstep(h, x.gas[k]); }

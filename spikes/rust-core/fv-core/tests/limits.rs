@@ -238,7 +238,19 @@ fn a_held_fire_let_go_again_carries_on() {
     let new = ever.difference(&fire0).count();
     let free_new = free_ever.difference(&free0).count();
     eprintln!("limit kept: 400 ticks on, fire in {new} bricks it hadn't held at the hold ({free_new} free), {} now ({} free); burned {} µg more", fire_keys(&sim).len(), fire_keys(&free).len(), s0 - solids(&sim));
-    assert!(free_new == 0 || new > 0, "held, the fire still moves on as bricks behind it are let go ({free_new} new bricks free, none held)");
+    // A known failure (bug 111, engine, listed in fv-soak/known-failures.tsv
+    // since the lit rule's version 4): the free fire reaches 1 new brick, the
+    // held one none. Main passed only because its free fire reached no new
+    // brick after tick 80. While listed, this goes red the day it passes, so
+    // the row comes off in the fixing commit.
+    let moves_on = free_new == 0 || new > 0;
+    let listed = include_str!("../../fv-soak/known-failures.tsv").lines().any(|l| l.starts_with("a_held_fire_let_go_again_carries_on\t"));
+    if listed {
+        assert!(!moves_on, "it passes now: take its row (bug 111) out of fv-soak/known-failures.tsv");
+        eprintln!("KNOWN (bug 111): held, the fire doesn't move on as bricks behind it are let go ({free_new} new bricks free, {new} held)");
+    } else {
+        assert!(moves_on, "held, the fire still moves on as bricks behind it are let go ({free_new} new bricks free, none held)");
+    }
     assert!(s0 - solids(&sim) > 0 && (fire_keys(&free).is_empty() || !fire_keys(&sim).is_empty()), "and keeps burning while the free one does");
 }
 

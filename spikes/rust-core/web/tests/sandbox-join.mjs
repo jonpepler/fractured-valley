@@ -5,6 +5,7 @@
 // sent to each, and their state digests (the engine's hash and every
 // part's state) must be equal every tick. A box with a fire, then the
 // generated valley.
+import { readFileSync } from 'node:fs'
 import { pw, serve } from './lib.mjs'
 
 const engine = process.argv[2] ?? 'chromium'
@@ -112,35 +113,28 @@ async function join(name, url, edits, setup = [], later = [], { forced = false }
   await host.close(); await joiner.close()
 }
 
-// A save from before checkpoints held their length (lead, 25 Dec): the
-// host's save made as the build before wrote it (FVRB: the same bytes without
-// the length after the magic, in a frame of its own length and digest). As a
-// peer's save (`sandbox.load`) it is refused, saying why; as a file the
-// player opens (`sandbox.loadLocal`, the worker's `load` with `local`) it
-// opens, the host's world, digest and all.
-const fnv = b => { let h = 0xcbf29ce484222325n; for (const x of b) h = BigInt.asUintN(64, (h ^ BigInt(x)) * 0x100000001b3n); return h }
-const le64 = v => { const o = []; for (let i = 0n; i < 8n; i++) o.push(Number((BigInt(v) >> (8n * i)) & 0xffn)); return o }
-function asOld(framed) {
-  // (A version 2 frame holds the saving build's id, 32 bytes, before the checkpoint.)
-  const tag = String.fromCharCode(...framed.slice(0, 4)), inner = framed.slice(framed[4] === 2 ? 53 : 21)
-  if (tag !== 'FVSB' || String.fromCharCode(...inner.slice(0, 4)) !== 'FVRC') throw new Error(`not an FVRC sandbox save: ${tag} ${String.fromCharCode(...inner.slice(0, 4))}`)
-  const old = [...[..."FVRB"].map(c => c.charCodeAt(0)), ...inner.slice(12)]
-  return [...framed.slice(0, 4), 1, ...le64(old.length), ...le64(fnv(old)), ...old]
-}
+// A save from before checkpoints held their length (lead, 25 Dec): an FVRB
+// sandbox save as the builds before wrote it (fv-wasm's
+// tests/old-saves/ground-people-plants-rot.fvsb: an 8 × 8 × 16 box with an
+// oak, a person and rot; no longer made from the host's own world, whose
+// cells now hold what a burning front caught with, which an FVRB can't). As
+// a peer's save (`sandbox.load`) it is refused, saying why, and leaves the
+// joiner's own world running; as a file the player opens
+// (`sandbox.loadLocal`, the worker's `load` with `local`) it opens on both
+// pages as the same world, digest and all.
 async function oldSave() {
   const name = 'an old save'
+  const old = Array.from(readFileSync(new URL('../../fv-wasm/tests/old-saves/ground-people-plants-rot.fvsb', import.meta.url)))
   const host = await browser.newPage({ viewport: { width: 800, height: 500 } })
   const joiner = await browser.newPage({ viewport: { width: 800, height: 500 } })
   host.on('pageerror', e => fails.push(`${name}: page error: ${e.message}`))
   await host.goto(`${server.url}index.html?autostart=1&threads=2&webgl=1&frames=manual&scene=campfire&size=16,16,16&seed=2`)
   await ready(host)
   await until(host, `${name}: host running`, s => s.tick >= 3, 300_000)
+  await host.evaluate(bytes => window.sandbox.loadLocal(new Uint8Array(bytes).buffer), old)
   await host.evaluate(() => window.sandbox.post({ type: 'run', paused: true, speed: 1 }))
-  const saved = await host.evaluate(async () => { const r = await window.sandbox.save(); return { bytes: r.bytes ? Array.from(new Uint8Array(r.bytes)) : null, error: r.error } })
-  check(!!saved.bytes, `${name}: saved (${saved.bytes?.length ?? 0} bytes)`)
-  const h = await until(host, `${name}: host books`, s => s.books_tick === s.tick, 60_000)
-  const old = asOld(saved.bytes)
-  // The joiner runs a world of its own (told from the host's by its size):
+  const h = await until(host, `${name}: host opened it`, s => s.cells === 8 * 8 * 16 && s.books_tick === s.tick, 300_000)
+  // The joiner runs a world of its own (told from the save's by its size):
   // a save refused leaves it as it was, still running.
   await joiner.goto(`${server.url}index.html?autostart=1&threads=2&webgl=1&frames=manual&scene=ground&size=16,16,16&seed=1`)
   await ready(joiner)
@@ -155,7 +149,7 @@ async function oldSave() {
   check(kept.cells === mine.cells, `${name}: a refused save leaves the joiner's own world, running (${kept.cells} cells, tick ${kept.tick})`)
   await joiner.evaluate(bytes => window.sandbox.loadLocal(new Uint8Array(bytes).buffer), old)
   await joiner.evaluate(() => window.sandbox.post({ type: 'run', paused: true, speed: 1 }))
-  const j = await until(joiner, `${name}: opened locally`, s => s.tick === h.tick && s.books_tick === s.tick, 300_000)
+  const j = await until(joiner, `${name}: opened locally`, s => s.tick === h.tick && s.cells === h.cells && s.books_tick === s.tick, 300_000)
   check(j.digest === h.digest, `${name}: opened as the player's own file, digest ${j.digest} = host's ${h.digest}`)
   await host.close(); await joiner.close()
 }

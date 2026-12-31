@@ -1709,18 +1709,18 @@ pub struct RegionSummary {
 }
 
 /// A cell's fields, in the order the diff encodes them.
-const FIELDS: usize = 19;
+const FIELDS: usize = 20;
 fn fields(c: &Cell) -> [i64; FIELDS] {
     [c.substance as i64, c.bonds as i64, c.marks() as i64, c.front as i64, c.solid[0].0, c.solid[1].0, c.solid[2].0, c.water.0,
      c.gas[0].0, c.gas[1].0, c.gas[2].0, c.gas[3].0, c.gas[4].0, c.gas[5].0, c.gas[6].0,
-     c.energy.0, c.solid_energy.0, c.skin.0, c.nuclear.0]
+     c.energy.0, c.solid_energy.0, c.skin.0, c.nuclear.0, c.caught as i64]
 }
 fn from_fields(f: &[i64; FIELDS]) -> Cell {
     let mut c = Cell {
         substance: f[0] as u8, bonds: f[1] as u8, front: f[3] as u16,
         solid: [Mass(f[4]), Mass(f[5]), Mass(f[6])], water: Mass(f[7]),
         gas: core::array::from_fn(|k| Mass(f[8 + k])),
-        energy: Energy(f[15]), solid_energy: Energy(f[16]), skin: Energy(f[17]), nuclear: Energy(f[18]), flame: Energy(0), ..Cell::default()
+        energy: Energy(f[15]), solid_energy: Energy(f[16]), skin: Energy(f[17]), nuclear: Energy(f[18]), caught: f[19] as u16, flame: Energy(0), ..Cell::default()
     };
     c.set_marks(f[2] as u8);
     c
@@ -1884,7 +1884,7 @@ fn pack(gen: &Generator, key: [i32; 3], g: &GenBrick, cells: &BTreeMap<u16, Cell
     let entry = |c: &Cell| { let f = fields(c); core::array::from_fn::<i64, FIELDS, _>(|i| if ENTRY & 1 << i != 0 { f[i] } else { 0 }) };
     // A quiet cell's matter found in two or more cells of the brick goes in its palette.
     let mut seen: BTreeMap<[i64; FIELDS], u32> = BTreeMap::new();
-    for c in cells.values() { if proto(c).is_none() && gen.quiet(c, z) == *c { *seen.entry(entry(c)).or_default() += 1 } }
+    for c in cells.values() { if proto(c).is_none() && c.caught == 0 && gen.quiet(c, z) == *c { *seen.entry(entry(c)).or_default() += 1 } }
     let mut palette: BTreeMap<[i64; FIELDS], u64> = BTreeMap::new();
     let mut prev = 0i64;
     for (&l, c) in cells {
@@ -1896,7 +1896,9 @@ fn pack(gen: &Generator, key: [i32; 3], g: &GenBrick, cells: &BTreeMap<u16, Cell
             out.push(c.bonds);
             continue;
         }
-        let quiet = gen.quiet(c, z) == *c;
+        // (A cell whose front holds what it caught with isn't quiet: the
+        // palette and quiet forms keep only the matter's first fields.)
+        let quiet = c.caught == 0 && gen.quiet(c, z) == *c;
         if quiet && seen[&entry(c)] > 1 {
             let n = palette.len() as u64;
             match palette.get(&entry(c)) {

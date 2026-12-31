@@ -55,10 +55,13 @@ fn an_empty_slot_leaves_the_hash_and_the_checkpoint_as_they_were() {
     let mut sim = small();
     assert!(sim.ext.is_empty());
     let (h, bytes) = (sim.hash(), checkpoint::export(&sim));
-    // (Pinned as FVRB, before a checkpoint held its own length: FVRC is
-    // the same bytes after its magic and that length.)
-    assert_eq!((&bytes[..4], u64::from_le_bytes(bytes[4..12].try_into().unwrap())), (&b"FVRC"[..], bytes.len() as u64));
-    let pinned = [&b"FVRB"[..], &bytes[12..]].concat();
+    // (Pinned as FVRB, before a checkpoint held its own length: version 9's
+    // FVRC is the same bytes after its magic and that length, and FVRD is
+    // those with each cell's two bytes of `caught`.)
+    assert_eq!((&bytes[..4], u64::from_le_bytes(bytes[4..12].try_into().unwrap())), (&b"FVRD"[..], bytes.len() as u64));
+    let v9 = checkpoint::export_version_9(&sim).expect("no fire");
+    assert_eq!((&v9[..4], u64::from_le_bytes(v9[4..12].try_into().unwrap())), (&b"FVRC"[..], v9.len() as u64));
+    let pinned = [&b"FVRB"[..], &v9[12..]].concat();
     assert_eq!((h, fnv(&pinned)), (SMALL_HASH, SMALL_EXPORT), "{h:#x} {:#x}", fnv(&pinned));
     assert!(!bytes.windows(4).any(|w| w == b"EXT1"));
     // Filled and emptied again: as if never touched.

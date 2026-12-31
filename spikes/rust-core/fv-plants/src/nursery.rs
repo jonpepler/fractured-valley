@@ -432,6 +432,7 @@ impl Flora {
             for k in 0..GASES { c.gas[k] = Mass((here.gas[k].0 as i128 * vol as i128 / old_vol as i128) as i64) }
             c.lit = false;
             c.front = 0;
+            c.caught = 0;
             c.flame = Energy(0);
             c.set_temperature(t, &subs);
             tissue.push((i, c));

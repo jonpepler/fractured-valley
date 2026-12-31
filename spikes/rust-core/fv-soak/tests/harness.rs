@@ -32,12 +32,14 @@ fn bad_float_words_are_found() {
 
 #[test]
 fn every_known_failure_names_a_repro_test() {
-    let tests = include_str!("repros.rs");
+    // (Or an fv-core test that reads this list itself and goes red the day
+    // it passes while listed: limits.rs, bug 111; window_light.rs, bug 95.)
+    let tests = [include_str!("repros.rs"), include_str!("../../fv-core/tests/limits.rs"), include_str!("../../fv-core/tests/window_light.rs")].concat();
     let list = known();
     let lines = include_str!("../known-failures.tsv").lines().filter(|l| !l.starts_with('#') && !l.trim().is_empty()).count();
     assert_eq!(list.len(), lines, "a line of known-failures.tsv is short of its seven columns");
     for k in &list {
-        assert!(tests.contains(&format!("fn {}()", k.test)), "known-failures.tsv names {} but tests/repros.rs has no such test", k.test);
+        assert!(tests.contains(&format!("fn {}()", k.test)), "known-failures.tsv names {} but tests/repros.rs (or fv-core/tests/limits.rs or window_light.rs) has no such test", k.test);
         assert!(!k.contains.is_empty() && k.contains.iter().all(|c| !c.is_empty()), "{}: empty match", k.test);
         assert!(!k.owner.trim().is_empty(), "{}: no owner", k.test);
         assert!(k.bug.parse::<u32>().is_ok(), "{}: no bug number", k.test);
@@ -435,13 +437,14 @@ fn a_run_names_its_slowest_ticks() {
 }
 
 /// Damp leaves dried by the wind, still warming up again, are no fault, nor is
-/// one a burst of radiation cooled (25,344,456 and 24,410,982); a
-/// scrap that burns itself cold is (bug 65: when it's fixed, this half goes).
+/// one a burst of radiation cooled (25,344,456 and 24,410,982), nor now the
+/// scrap that burnt itself to -145 °C (53, bug 65: since the lit rule's
+/// version 4 a scrap turns to gas a share of the fuel it caught with, not of
+/// a full tuft's).
 #[test]
 fn a_dried_leaf_may_take_its_time_to_warm() {
     use fv_soak::meta::{check_scrap, Scrap};
-    for seed in [25_006_537, 25_006_617, 25_344_456, 24_410_982] { check_scrap(&Scrap::random(seed)).unwrap() }
-    assert!(check_scrap(&Scrap::random(53)).is_err(), "a scrap at -145 °C went unseen");
+    for seed in [25_006_537, 25_006_617, 25_344_456, 24_410_982, 53] { check_scrap(&Scrap::random(seed)).unwrap() }
 }
 
 /// Two open cells of one 2x2x2 block that touch only along an edge split it;

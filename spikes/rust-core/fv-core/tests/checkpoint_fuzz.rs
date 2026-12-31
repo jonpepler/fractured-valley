@@ -9,6 +9,8 @@
 //!
 //! - a small whole box with water and queued commands: every length and
 //!   every byte;
+//! - a small whole box with a bed of grass alight: 200 lengths and 400
+//!   positions, and the burning cell's every byte;
 //! - a small generated world on two levels, nothing resident: every
 //!   length and every byte;
 //! - a generated world with bricks refined round a fire: 600 lengths and
@@ -21,7 +23,8 @@
 //! - a box with a piece asleep: every length, and 24 000 positions (its
 //!   first 4 kB, last 8 kB and a stride through the rest).
 //!
-//! A checkpoint holds its own length (FVRC and FVS9), so every one cut
+//! A checkpoint holds its own length (FVRD and FVSA, and FVRC and FVS9
+//! before them), so every one cut
 //! short is refused, even one cut just before an optional section (`RST1`,
 //! `BOD2`, …). So that the readers meet each cut, not only that check, a
 //! cut's declared length is made the cut's; a few plain cuts (17 a world)
@@ -68,6 +71,40 @@ fn small_box() -> Sim {
     sim.schedule(Scheduled { tick: t + 3, peer: 0, seq: 1, command: Command::Put { x: 6, y: 6, z: 2, fill: Fill::Water { um: 20_000 }, t: celsius(15) } });
     sim.schedule(Scheduled { tick: t + 4, peer: 0, seq: 2, command: Command::Put { x: 1, y: 6, z: 2, fill: Fill::Solid { substance: WOOD, moisture: 120, bonds: 0 }, t: celsius(15) } });
     sim
+}
+
+/// A whole 8 × 8 × 8 box: a 3 × 3 bed of dry grass on stone, lit at a
+/// corner by a held flame and 20 ticks on from catching, so a cell holds
+/// a front and what it caught with (`Cell::caught`).
+fn burning() -> Sim {
+    let mut w = World::new(8, 8, 8, 8, celsius(15));
+    let subs = w.subs.clone();
+    let stone = Cell::solid_of(STONE, 1000, 2, celsius(15), &subs);
+    for z in 0..3 { for y in 0..8 { for x in 0..8 { w.set(x, y, z, stone) } } }
+    for y in 3..6 { for x in 3..6 { w.set(x, y, 3, Cell::solid_of(GRASS, 1000, 100, celsius(15), &subs)) } }
+    let mut sim = Sim::new(w, Sky::NIGHT);
+    let mut caught = None;
+    for t in 0..400u64 {
+        if caught.is_none() { sim.schedule(Scheduled { tick: t, peer: 0, seq: t as u32, command: Command::Heat { x: 3, y: 3, z: 3, energy: joules(400) } }) }
+        sim.step();
+        if caught.is_none() && sim.world.get(3, 3, 3).caught > 0 { caught = Some(t) }
+        if caught.is_some_and(|c| t == c + 20) { break }
+    }
+    assert!(sim.world.get(3, 3, 3).front > 0 && sim.world.get(3, 3, 3).caught > 0, "a cell alight");
+    sim
+}
+
+/// Where a whole box's checkpoint holds the cell at `at` (its first byte):
+/// found by its first bytes, up to and with its first solid's mass.
+fn cell_at(sim: &Sim, bytes: &[u8], at: [usize; 3]) -> usize {
+    let c = sim.world.get(at[0], at[1], at[2]);
+    let mut pat = vec![c.substance, c.bonds, c.marks()];
+    pat.extend_from_slice(&c.front.to_le_bytes());
+    pat.extend_from_slice(&c.caught.to_le_bytes());
+    pat.extend_from_slice(&c.solid[0].0.to_le_bytes());
+    let found: Vec<usize> = bytes.windows(pat.len()).enumerate().filter(|(_, w)| *w == &pat[..]).map(|(i, _)| i).collect();
+    assert_eq!(found.len(), 1, "the cell's bytes, once");
+    found[0]
 }
 
 /// The generator: small lake tiles, so a flipped parameter costs little
@@ -426,6 +463,12 @@ fn a_corrupt_checkpoint_never_panics_the_importer() {
     // Panics are caught and counted, not printed one by one.
     std::panic::set_hook(Box::new(|_| {}));
     fuzz("a small box", &small_box(), true, None, None, 5_000);
+    // (A cell alight, holding what its front caught with: its every byte,
+    // and a cut through it.)
+    let f = burning();
+    let b = checkpoint::export(&f);
+    let at = cell_at(&f, &b, [3, 3, 3]);
+    fuzz("a bed of grass alight", &f, false, Some(spread(b.len(), 200).into_iter().chain(at..at + 12).collect()), Some(spread(b.len(), 400).into_iter().chain(at..at + 120).collect()), 200);
     let g = generated();
     assert!(g.levels.is_some() && g.world.gen.is_some(), "a generated world on two levels");
     fuzz("a generated world", &g, true, None, None, 2_000);
@@ -626,6 +669,9 @@ fn a_checkpoint_with_fewer_window_flows_than_windows_is_refused() {
 fn touching_windows_share_one_flow_through_a_save() {
     let mut s = split();
     while sharing(&s) == 0 { assert!(s.world.tick < 90, "no windows ever touched"); s.step() }
+    // (The refusals below are tried on the world as saved here, its windows
+    // sharing a flow: six ticks on, as the fire goes, they may not be.)
+    let shared = checkpoint::export(&s);
     let mut handed = 0;
     for _ in 0..6 {
         let bytes = checkpoint::export(&s);
@@ -641,7 +687,7 @@ fn touching_windows_share_one_flow_through_a_save() {
     }
     assert!(handed > 0, "no firelight left a window, so its hand-over was never tried");
     // No flow at all, or every window's empty: refused.
-    let mut none = checkpoint::import(&checkpoint::export(&s));
+    let mut none = checkpoint::import(&shared);
     let e = none.flow.edge.as_mut().unwrap();
     let k = e.others.iter().position(|f| f.vel.is_empty()).unwrap_or(0);
     let empty = e.others[k].clone();
@@ -652,7 +698,7 @@ fn touching_windows_share_one_flow_through_a_save() {
     let why = checkpoint::try_import(&checkpoint::export(&none)).err().expect("a world whose windows have no flow read");
     assert!(why.contains("beyond its window's flow"), "{why}");
     // The flow held by another of them besides the first.
-    let mut other = checkpoint::import(&checkpoint::export(&s));
+    let mut other = checkpoint::import(&shared);
     let e = other.flow.edge.as_mut().unwrap();
     let k = e.others.iter().position(|f| f.vel.is_empty()).expect("windows sharing");
     let held = (other.flow.cx, other.flow.cy, other.flow.cz);
