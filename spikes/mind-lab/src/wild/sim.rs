@@ -102,6 +102,9 @@ impl Spec { pub fn new(mode: &str, seed: u64, days: u32) -> Spec { Spec { mode: 
 /// What a mode asks for.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Setup { pub cfg: S5Config, pub sight: bool, pub model: bool, pub bridge: BridgeCfg, pub map: (i32, i32), pub vcap: usize, pub per: Option<usize>, pub wanderers: Option<usize>, pub sw: world::Switches,
+    /// Lead notes ghm0, 92fv (`nudge<K>x<M>`, 0x016c): a meaningless nudge, to measure how far a
+    /// seed drifts by itself: body K starts M metres east of where it would. None: off.
+    pub nudge: Option<(usize, i32)>,
     /// 12.37: a desperate need takes any source (`mind::Config::desperate`), mode part `desperate`.
     pub desperate: bool,
     /// R4 S2 (`nostudy`): keep no habit-study counters (measures only).
@@ -270,7 +273,7 @@ impl Setup {
     pub fn of(mode: &str) -> Setup {
         let mut y = YearSetup::new(0, 1);
         y.apply_mode(mode);
-        let mut s = Setup { cfg: y.cfg, sight: y.sight, model: y.model, bridge: BridgeCfg::default(), map: world::MAP, vcap: 10, per: None, wanderers: None, sw: world::Switches::default(), desperate: false, nostudy: false, rest: false, empty: false, judge: false, dark: false, rest2: false, fedsplit: false, rest3: false, cap: 0, know: Know::default(), bfire: false, bfasting: false, fast2: false, fast_from: FAST_FROM, fast3: false, mix: false, fast4: false, seen2: false, search2: false, want2: false, found2: false, maphold: false, walkonce: false, approachown: false, walkcell: false, pcap: 0, emptyfade: false, harmwalk: false, seenwater: false, seenfood: false, placefelt: false, wanthere: false, feltthings: false, resthere: false, where_k: 0, nightlinks: false, efx2: false, efhalf: false, sightempty: false, foundwater: false };
+        let mut s = Setup { cfg: y.cfg, sight: y.sight, model: y.model, bridge: BridgeCfg::default(), map: world::MAP, vcap: 10, per: None, wanderers: None, sw: world::Switches::default(), desperate: false, nostudy: false, rest: false, empty: false, judge: false, dark: false, rest2: false, fedsplit: false, rest3: false, cap: 0, know: Know::default(), bfire: false, bfasting: false, fast2: false, fast_from: FAST_FROM, fast3: false, mix: false, fast4: false, seen2: false, search2: false, want2: false, found2: false, maphold: false, walkonce: false, approachown: false, walkcell: false, pcap: 0, emptyfade: false, harmwalk: false, seenwater: false, seenfood: false, placefelt: false, wanthere: false, feltthings: false, resthere: false, where_k: 0, nightlinks: false, efx2: false, efhalf: false, sightempty: false, foundwater: false, nudge: None };
         // (Lead note 85v4: `herewalk` is a fault fix, on in every mode; `noherewalk` turns it off.)
         s.bridge.here_walk = true;
         for part in mode.split('+') {
@@ -443,6 +446,10 @@ impl Setup {
                 "relief2" => s.bridge.relief = true,
                 "foresee" => s.bridge.foresee = true,
                 "foresee2" => { s.bridge.foresee = true; s.bridge.foresee2 = true; }
+                _ if part.strip_prefix("nudge").and_then(|x| x.split_once('x')).is_some_and(|(k, m)| k.parse::<usize>().is_ok() && m.parse::<i32>().is_ok()) => {
+                    let (k, m) = part[5..].split_once('x').unwrap(); s.nudge = Some((k.parse().unwrap(), m.parse().unwrap()));
+                }
+                "wayback" => { s.bridge.foresee = true; s.bridge.foresee2 = true; s.bridge.wayback = true; }
                 "reliefcl" => { s.bridge.relief = true; s.bridge.relief_only = bridge::RELIEF_CL; }
                 // (`relief`, ecdd28c: a sum with no limit, replaced the same day by `relief2` before any
                 // saved run or pin used it, lead note jm61.)
@@ -1169,6 +1176,8 @@ impl Sim {
         }).collect() } else { vec![] };
         let x8 = if s.sw.store3 { Ext8 { pool: vec![vec![]; nv], ver: vec![0; nv], day: u32::MAX } } else { Ext8::default() };
 let mut sim = Sim { spec: spec.clone(), setup: s, w, folk, meas, home, cost: Cost::default(), sizes, gen: Gen::default(), x8, vtrees, x13: world::Ext13::default(), x16: Ext16::default(), x17: Ext17::default(), xf: ExtF::default(), xt: ExtT::default(), xw: ExtW::default(), xw3: ExtW3::default(), xs7: ExtS7::default(), xm1: ExtM1::default(), xwd3: ExtWd3::default(), xa: ExtA::default(), xl8: ExtL8::default(), xs2: ExtS2::default(), warm_places: (vec![], 0), measure_full: false, study: vec![], studies_on: false, walks: None };
+        // (`nudge`: one body's start moved, nothing else.)
+        if let Some((k, m)) = sim.setup.nudge { if k < sim.w.bodies.len() { sim.w.bodies[k].x += m; } }
         sim.studies_out();
         if !sim.setup.nostudy { sim.walks = Some(Box::default()); sim.w.walk_log = Some(vec![]); }
         sim
@@ -1507,6 +1516,10 @@ let mut sim = Sim { spec: spec.clone(), setup: s, w, folk, meas, home, cost: Cos
         if self.setup.bridge.foresee { 0x0158u16.hash(&mut h); }
         // (`foresee2` 0x0166; its state is each villager's `ext25`, 0x0165.)
         if self.setup.bridge.foresee2 { 0x0166u16.hash(&mut h); }
+        // (`nudge` 0x016c, then the body and metres.)
+        if let Some(n) = self.setup.nudge { 0x016cu16.hash(&mut h); n.hash(&mut h); }
+        // (`wayback` 0x016a; its state is each villager's `ext26`, 0x016b.)
+        if self.setup.bridge.wayback { 0x016au16.hash(&mut h); }
         // (`reliefcl` 0x0157, then the mask.)
         if self.setup.bridge.relief_only != 0 { 0x0157u16.hash(&mut h); self.setup.bridge.relief_only.hash(&mut h); }
         // (`hearthname` 0x0153.)
@@ -2185,7 +2198,7 @@ fn found(w: &World, s: &Setup, seed: u64, i: usize, uid: usize, home: &[u8], sta
     // (`herdtell`: a founding hunter's grounds are its founding walk's.)
     let mut ext11 = bridge::MentalExt11::default();
     if s.bridge.herdtell { ext11.gsrc = vec![super::teach::G_FOUNDED; ext2.grounds.len()]; }
-    let mut v = Villager { p, scene: fw, mental: mental_st, ext2, ext3: bridge::MentalExt3::default(), ext4: bridge::MentalExt4::default(), ext5: bridge::MentalExt5::default(), ext6: bridge::MentalExt6::default(), ext7: bridge::MentalExt7::default(), ext8: bridge::MentalExt8::default(), ext9, ext10: bridge::MentalExt10::default(), ext11, ext12: bridge::MentalExt12::default(), ext13: bridge::MentalExt13::default(), ext14: bridge::MentalExt14::default(), ext15: bridge::MentalExt15::default(), ext16: bridge::MentalExt16::default(), ext17: bridge::MentalExt17::default(), ext18: bridge::MentalExt18::default(), ext19: bridge::MentalExt19::default(), ext20: bridge::MentalExt20::default(), ext21: bridge::MentalExt21::default(), ext22: bridge::MentalExt22::default(), ext24: bridge::MentalExt24::default(), ext25: bridge::MentalExt25::default(), ext23: bridge::MentalExt23 { founder: s.bridge.fire_choice && over.is_none(), ..Default::default() }, wl: 0, pm: [0; 4], ext_aggr: Default::default() };
+    let mut v = Villager { p, scene: fw, mental: mental_st, ext2, ext3: bridge::MentalExt3::default(), ext4: bridge::MentalExt4::default(), ext5: bridge::MentalExt5::default(), ext6: bridge::MentalExt6::default(), ext7: bridge::MentalExt7::default(), ext8: bridge::MentalExt8::default(), ext9, ext10: bridge::MentalExt10::default(), ext11, ext12: bridge::MentalExt12::default(), ext13: bridge::MentalExt13::default(), ext14: bridge::MentalExt14::default(), ext15: bridge::MentalExt15::default(), ext16: bridge::MentalExt16::default(), ext17: bridge::MentalExt17::default(), ext18: bridge::MentalExt18::default(), ext19: bridge::MentalExt19::default(), ext20: bridge::MentalExt20::default(), ext21: bridge::MentalExt21::default(), ext22: bridge::MentalExt22::default(), ext24: bridge::MentalExt24::default(), ext25: bridge::MentalExt25::default(), ext26: if s.bridge.wayback { bridge::MentalExt26::preset() } else { bridge::MentalExt26::default() }, ext23: bridge::MentalExt23 { founder: s.bridge.fire_choice && over.is_none(), ..Default::default() }, wl: 0, pm: [0; 4], ext_aggr: Default::default() };
     // (`relief2`: a place's links with what a need wants are relief's alone, `Config::relief_objs`.)
     if s.bridge.relief && !wanderer { v.p.m.cfg.relief_objs = bridge::relief_objects(&v, s.bridge.relief_only); }
     // (`wanthere`: what the needs want, learnt by a place only where it is in sight.)

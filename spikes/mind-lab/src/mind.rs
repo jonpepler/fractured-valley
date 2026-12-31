@@ -798,6 +798,53 @@ pub const LETHAL_HOURS: i32 = 24;
 /// is forgotten first).
 pub const EMPTY_KEEP: usize = 64;
 
+/// Lead notes 898e, f8h2 (`wayback`): the nights a mind expects, as `choose` reads them. A night's
+/// value is how bad it is expected to be (the sum of the needs it is learnt to bring; 0 is a night
+/// with no need felt). An option leaves the body at a spot after some ticks (a cell is a tick's
+/// walk); its night is the best of `best` still reachable from there before dark with light in
+/// hand (`left`: ticks of light left less the mind's learnt margin), else the night expected at
+/// that spot (`known`, within a place's radius), else `unknown`. Nothing in it names a place.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Nights {
+    /// The few best nights known: (place node, x, y, value).
+    pub best: Vec<(u32, i32, i32, i32)>,
+    /// Every place whose nights are known: (x, y, value).
+    pub known: Vec<(i32, i32, i32)>,
+    /// What a night at a place never slept at is expected to be.
+    pub unknown: i32,
+    /// Ticks of light left, less the margin kept in hand (negative: too late).
+    pub left: i32,
+    /// Ticks to the next think: what staying costs in light.
+    pub gap: i32,
+    /// The place the night last sent me toward, and the night it avoided then: held until I'm there,
+    /// something beats it, or it is dark, so a few steps homeward don't make staying free again.
+    pub hold: Option<(u32, i32)>,
+    /// Set by `choose`: the place this think walks to for the night it avoids, and that gain.
+    pub chosen: std::cell::Cell<Option<(u32, i32)>>,
+}
+/// `wayback`: once no good night is in reach, a spot this many ticks' walk away or less still
+/// counts by its own nights; one further is a night out in the dark. [U]
+pub const DARK_REACH: i32 = 3;
+/// `wayback`: how much a night's value (the sum of needs it brings) counts in an option's score,
+/// per mille: half, as `foresee`'s cue gave a need half its level. [U]
+pub const NIGHT_W: i64 = 500;
+impl Nights {
+    /// The night an option that puts the body at (x, y) after `d` ticks leaves me with.
+    /// (`d` ticks pass before the body is at (x, y); `walk` of them are walking there. Once no good
+    /// night is in reach, a spot counts by its own nights only if it is minutes away (`DARK_REACH`):
+    /// one further off is a night out in the dark, of what unknown places bring.)
+    pub fn night_of(&self, x: i32, y: i32, d: i32, radius: i32) -> i32 { self.night_at(x, y, d, d, radius).0 }
+    /// As `night_of`, and where that night is when it is one of `best` still in reach.
+    pub fn night_at(&self, x: i32, y: i32, d: i32, walk: i32, radius: i32) -> (i32, Option<(i32, i32)>) {
+        let budget = self.left - d;
+        if budget >= 0 {
+            if let Some(b) = self.best.iter().filter(|b| dist(b.1, b.2, x, y) <= budget).min_by_key(|b| (b.3, b.0)) { return (b.3, Some((b.1, b.2))); }
+        }
+        if walk > DARK_REACH { return (self.unknown, None); }
+        (self.known.iter().filter(|k| (k.0 - x).abs().max((k.1 - y).abs()) <= radius).min_by_key(|k| (dist(k.0, k.1, x, y), k.2)).map_or(self.unknown, |k| k.2), None)
+    }
+}
+
 /// Default `Config::walk_cost`: a place this many cells away counts half.
 pub const WALK_COST: i32 = 120;
 
@@ -1235,6 +1282,10 @@ pub struct Mind<S: Store = Runtime> {
     /// cleared after) the things (entity ids) the body already stands at, by the world's own test.
     /// Transient: not hashed or saved.
     pub here_things: Vec<u32>,
+    /// Lead notes 898e, f8h2 (`wayback`, set by the layer that feeds the mind just before it thinks,
+    /// and cleared after): the nights this mind has learnt to expect, for weighing what an option
+    /// leaves me with tonight (`Nights`). Transient: not hashed or saved; its source is.
+    pub tonight: Option<Nights>,
     /// (`Config::felt_things`, read by the wild bridge) after a think whose act is a walk to a thing
     /// in sight: that thing (entity id), so the walk ends at it and not at another thing in its
     /// cell. Not saved or hashed (set afresh at every think).
@@ -1526,7 +1577,7 @@ impl<S: Store> Mind<S> {
             trace: false, last: Report::default(), learn: true, pin_arousal: None, pin_mood: None, skip_sleep: false, temperament,
             idle_consolidation: true, consol: Consol::default(), puzzle: None, search_wp: None, search_n: 0, napping: false, nap_last: [0; 3], eat_nogain: 0, nogain_last: 0, forage_rate: 0, forage_fed: false, forage_pick: None, walk_for: None, volatility: vec![0; nk],
             feelings: sp.feelings.clone(), young_from: 0, nights: 0, night_at: None, night_part: 0, held: Held::default(), charges: false, plan: PlanState::default(), food2: vec![], familiar: vec![0; nk], spent: vec![], place_seen: vec![], pruned: (0, 0),
-            every: 1, phase: 0, last_think: None, buffered: vec![], cont: None, dt: 1, day_novelty: 0, social: vec![], rel_to: vec![], cold: vec![], dormancy: (0, 0), named: vec![], stored_nodes: vec![], glance_body: vec![], depth_cut: 0, small: None, full_when_engaged: false, procs: ProcState::default(), charged: 0, found_empty: vec![], seeing: Seeing::default(), here_cells: vec![], here_things: vec![], walk_thing: None, life_h: u16::MAX, fast: Fast::default(), ep_memo: EpMemo::default(), at: None, empty_at: vec![], fade_h: [0; 2], season: u8::MAX, fade_now: 0, fade_kind: vec![], empty_w: vec![],
+            every: 1, phase: 0, last_think: None, buffered: vec![], cont: None, dt: 1, day_novelty: 0, social: vec![], rel_to: vec![], cold: vec![], dormancy: (0, 0), named: vec![], stored_nodes: vec![], glance_body: vec![], depth_cut: 0, small: None, full_when_engaged: false, procs: ProcState::default(), charged: 0, found_empty: vec![], seeing: Seeing::default(), here_cells: vec![], here_things: vec![], tonight: None, walk_thing: None, life_h: u16::MAX, fast: Fast::default(), ep_memo: EpMemo::default(), at: None, empty_at: vec![], fade_h: [0; 2], season: u8::MAX, fade_now: 0, fade_kind: vec![], empty_w: vec![],
         };
         m.young_from = m.store.len() as u32;
         m.store.set_near(Some(sp.near_weight));
@@ -1555,7 +1606,7 @@ impl<S: Store> Mind<S> {
             prev_pain: self.prev_pain, trace: self.trace, last: self.last.clone(), learn: self.learn, pin_arousal: self.pin_arousal, pin_mood: self.pin_mood, skip_sleep: self.skip_sleep,
             temperament: self.temperament, idle_consolidation: self.idle_consolidation, consol: self.consol, puzzle: self.puzzle, search_wp: self.search_wp, search_n: self.search_n,
             napping: self.napping, nap_last: self.nap_last, eat_nogain: self.eat_nogain, nogain_last: self.nogain_last, forage_rate: self.forage_rate, forage_fed: self.forage_fed, forage_pick: self.forage_pick, walk_for: self.walk_for, volatility: self.volatility.clone(), feelings: self.feelings.clone(), young_from: self.young_from, nights: self.nights, night_at: self.night_at, night_part: self.night_part, held: self.held.clone(), charges: self.charges, plan: self.plan.clone(), food2: self.food2.clone(), familiar: self.familiar.clone(), spent: self.spent.clone(), place_seen: self.place_seen.clone(), pruned: self.pruned,
-            every: self.every, phase: self.phase, last_think: self.last_think, buffered: self.buffered.clone(), cont: self.cont, dt: self.dt, day_novelty: self.day_novelty, social: self.social.clone(), rel_to: self.rel_to.clone(), cold: self.cold.clone(), dormancy: self.dormancy, named: self.named.clone(), stored_nodes: self.stored_nodes.clone(), glance_body: self.glance_body.clone(), depth_cut: self.depth_cut, small: self.small.clone(), full_when_engaged: self.full_when_engaged, procs: self.procs.clone(), charged: self.charged, found_empty: self.found_empty.clone(), seeing: self.seeing.clone(), here_cells: self.here_cells.clone(), here_things: self.here_things.clone(), walk_thing: self.walk_thing, life_h: self.life_h, fast: self.fast, ep_memo: EpMemo::default(), at: self.at, empty_at: self.empty_at.clone(), fade_h: self.fade_h, season: self.season, fade_now: self.fade_now, fade_kind: self.fade_kind.clone(), empty_w: self.empty_w.clone() }
+            every: self.every, phase: self.phase, last_think: self.last_think, buffered: self.buffered.clone(), cont: self.cont, dt: self.dt, day_novelty: self.day_novelty, social: self.social.clone(), rel_to: self.rel_to.clone(), cold: self.cold.clone(), dormancy: self.dormancy, named: self.named.clone(), stored_nodes: self.stored_nodes.clone(), glance_body: self.glance_body.clone(), depth_cut: self.depth_cut, small: self.small.clone(), full_when_engaged: self.full_when_engaged, procs: self.procs.clone(), charged: self.charged, found_empty: self.found_empty.clone(), seeing: self.seeing.clone(), here_cells: self.here_cells.clone(), here_things: self.here_things.clone(), tonight: self.tonight.clone(), walk_thing: self.walk_thing, life_h: self.life_h, fast: self.fast, ep_memo: EpMemo::default(), at: self.at, empty_at: self.empty_at.clone(), fade_h: self.fade_h, season: self.season, fade_now: self.fade_now, fade_kind: self.fade_kind.clone(), empty_w: self.empty_w.clone() }
     }
 
     /// A hash of everything the mind holds (form-independent).
@@ -3536,6 +3587,27 @@ impl<S: Store> Mind<S> {
         // pull, by tiredness; that place is a candidate whether or not it is on the mind.)
         let rest_pull = if self.cfg.rest_here && ws.contains(&self.roles.rest) { (act(self.roles.rest) as i64 * self.mods.fatigue.clamp(0, 1000) as i64 / 1000) as i32 } else { 0 };
         if rest_pull > 0 { if let Some(h) = here { cands.push(h); } }
+        // (`wayback`: what an option leaves me with tonight, against staying: the night avoided
+        // (staying's cost less the option's) is added after the walk's discount, not discounted
+        // again. At noon every cost is 0; it appears when staying would put a good night out of reach.)
+        let rad = self.geo.place_radius;
+        let nt = self.tonight.as_ref().map(|n| { let (v0, at) = n.night_at(fx.x, fx.y, 0, 0, rad); (n, v0, n.night_at(fx.x, fx.y, n.gap, 0, rad).0 - v0, at) });
+        // (Only an option that brings me nearer the best night I can still reach gains by the night
+        // it avoids, and by how much of the way there it covers; one that takes me no nearer gains
+        // nothing, and loses what it costs. Having set off for a night, a step away from it is no
+        // help toward it.)
+        let gain_xy = |x: i32, y: i32, stay: bool| -> i32 { match nt { Some((n, v0, cs, at)) => {
+            let c = if stay { cs } else { n.night_of(x, y, dist(x, y, fx.x, fx.y), rad) - v0 };
+            let g = cs - c;
+            // (By how much of the way it covers: a step ten metres homeward gains a sliver.)
+            let part = if stay { 1000 } else { match at { None => 1000, Some((bx, by)) => { let d0 = dist(fx.x, fx.y, bx, by) as i64; if d0 <= 0 { 1000 } else { ((d0 - dist(x, y, bx, by) as i64) * 1000 / d0).clamp(0, 1000) } } } };
+            let g = if g > 0 { g as i64 * part / 1000 } else { g as i64 };
+            (g * NIGHT_W / 1000) as i32 } None => 0 } };
+        // (The places of the best nights known are options when going there avoids a night worse
+        // than theirs: never while nothing costs, so a day goes as it did.)
+        if let Some((n, _, _, _)) = nt { for b in &n.best { if self.place_nodes.contains(&b.0) && gain_xy(b.1, b.2, false) > 0 { cands.push(b.0); } } }
+        // (A held place stays an option until I'm there or something beats it.)
+        if let Some((_, Some((h, _)))) = nt.map(|x| (x.0, x.0.hold)) { if self.place_nodes.contains(&h) { cands.push(h); } }
         cands.sort_unstable(); cands.dedup();
         let mut scores = vec![];
         for &p in &cands {
@@ -3554,7 +3626,11 @@ impl<S: Store> Mind<S> {
         let floor = |p: u32| floors.iter().filter(|x| x.0 == p).map(|x| x.1).max().unwrap_or(0);
         // (12.37: a desperate need's floor feels only half the cost of distance, so a far source
         // still beats staying put; nearer sources still win among sources.)
-        let total = |s: &(u32, i32, i32)| ((((s.1 as i64 * s.2.max(0) as i64 / 1000) as i32 + if s.2 >= 0 { nov(s.0) } else { 0 }) as i64 * far(s.0) / 1000).max(floor(s.0) * (1000 + far(s.0)) / 2000)) as i32;
+        // (A held night is not blind: a place now felt as bad (danger there, or what made its nights
+        // good seen gone) loses it, and a better place in reach wins on its own gain. It is held as
+        // a goal is, with `SWITCH_MARGIN`: another walk must beat it by that much.)
+        let gain = |p: u32, felt: i32| -> i32 { let Some((n, _, _, _)) = nt else { return 0 }; let (x, y) = target(p); let stay = Some(p) == here || (x, y) == (fx.x, fx.y); let g = gain_xy(x, y, stay); match n.hold { Some((h, hg)) if h == p && !stay && felt >= 0 => (g.max(hg) as i64 * (1000 + SWITCH_MARGIN) as i64 / 1000) as i32, _ => g } };
+        let total = |s: &(u32, i32, i32)| gain(s.0, s.2) + ((((s.1 as i64 * s.2.max(0) as i64 / 1000) as i32 + if s.2 >= 0 { nov(s.0) } else { 0 }) as i64 * far(s.0) / 1000).max(floor(s.0) * (1000 + far(s.0)) / 2000)) as i32;
         let best = scores.iter().max_by_key(|s| (total(s), std::cmp::Reverse(self.tk(s.0)))).copied();
         // Round 3 (`Config::sight_options`): a thing in sight that answers a need is an option, as
         // a place is. (node, x, y, score); the best one.
@@ -3587,7 +3663,7 @@ impl<S: Store> Mind<S> {
                 let farv = if wv.is_some() || wc <= 0 { 1000 } else { wc * 1000 / (wc + dist(p.x, p.y, fx.x, fx.y) as i64) };
                 let q = wv.map_or(1000, |(w, _)| if w >= fbar || fbar <= 0 { 1000 } else { (w.max(0) as i128 * 1000 / fbar as i128) as i64 });
                 if let Some((w, _)) = wv { if q >= 1000 && fpick.is_none_or(|(pw, pe)| (w, std::cmp::Reverse(p.entity)) > (pw, std::cmp::Reverse(pe))) { fpick = Some((w, p.entity)); } }
-                let t = (a * felt / 1000 * farv / 1000 * q / 1000).min(i32::MAX as i64) as i32;
+                let t = (a * felt / 1000 * farv / 1000 * q / 1000).min(i32::MAX as i64) as i32 + gain_xy(p.x, p.y, (p.x, p.y) == (fx.x, fx.y));
                 // (Priced food: the worthiest, as it looks from here with food in reach's margin,
                 // is the one gone for; the rest by score, as before.)
                 match wv {
@@ -3609,7 +3685,7 @@ impl<S: Store> Mind<S> {
                 let a = act(p.node) as i64;
                 let felt = self.felt_in(f, p.node, &self.mods, &|q| act(q), top).max(0) as i64;
                 let farv = if wc <= 0 { 1000 } else { wc * 1000 / (wc + dist(p.x, p.y, fx.x, fx.y) as i64) };
-                let t = (a * felt / 1000 * farv / 1000).min(i32::MAX as i64) as i32;
+                let t = (a * felt / 1000 * farv / 1000).min(i32::MAX as i64) as i32 + gain_xy(p.x, p.y, (p.x, p.y) == (fx.x, fx.y));
                 if b.is_none_or(|x: (u32, i32, i32, i32)| (t, std::cmp::Reverse(p.entity)) > (x.3, std::cmp::Reverse(x.0))) { b = Some((p.entity, p.x, p.y, t)); felt_pick = Some(p.entity); }
             }
             if b.map(|x| x.0) != felt_pick { felt_pick = None; }
@@ -3653,7 +3729,7 @@ impl<S: Store> Mind<S> {
                 let a = if Some(o.node) == self.held.intent { a * (1000 + focus) / 1000 } else { a };
                 let felt = self.felt_in(f, o.node, &self.mods, &|n| act(n), top).max(0) as i64;
                 let farv = if wc <= 0 { 1000 } else { wc * 1000 / (wc + dist(o.x, o.y, fx.x, fx.y) as i64) };
-                let mut t = (a * felt / 1000 * farv / 1000).min(i32::MAX as i64) as i32;
+                let mut t = (a * felt / 1000 * farv / 1000).min(i32::MAX as i64) as i32 + gain_xy(o.x, o.y, (o.x, o.y) == (fx.x, fx.y));
                 if self.procs.running == Some(o.node) { t = (t as i64 * (1000 + SWITCH_MARGIN) as i64 / 1000) as i32; }
                 if opt.is_none_or(|b| t > b.1) { opt = Some((o.node, t)); }
             }
@@ -3670,11 +3746,15 @@ impl<S: Store> Mind<S> {
         if let Some(pz) = self.puzzle {
             let pp = self.place_nodes[pz.place];
             let best_ok = best.filter(|b| total(b) >= WALK_AT);
-            if pz.strength >= SEARCH_AT && best_ok.is_none_or(|b| b.0 == pp) {
-                let wp = match self.search_wp {
-                    Some((x, y)) if (x - fx.x).abs().max((y - fx.y).abs()) > 1 => (x, y),
-                    _ => self.next_waypoint(s, pz),
-                };
+            // (`wayback`: a search walk is weighed with the night it leaves me with, as every
+            // option is: one that puts a good night out of reach loses what that costs.)
+            let wp = || match self.search_wp {
+                Some((x, y)) if (x - fx.x).abs().max((y - fx.y).abs()) > 1 => (x, y),
+                _ => self.next_waypoint(s, pz),
+            };
+            let night_ok = |w: (i32, i32)| nt.is_none() || pz.strength + gain_xy(w.0, w.1, false) >= SEARCH_AT;
+            if pz.strength >= SEARCH_AT && best_ok.is_none_or(|b| b.0 == pp) && (nt.is_none() || night_ok(wp())) {
+                let wp = wp();
                 return (Action::WalkTo { x: wp.0, y: wp.1 }, format!("search for the missing {} (puzzle {})", self.kinds[pz.kind as usize].name, pz.strength), scores);
             }
         }
@@ -3739,6 +3819,7 @@ impl<S: Store> Mind<S> {
         let scores_out = scores.clone();
         match pick {
             Some((p, sc)) => {
+                if let Some((n, _, _, _)) = nt { let fl = scores.iter().find(|x| x.0 == p).map_or(0, |x| x.2); let g = gain(p, fl); if g > 0 { n.chosen.set(Some((p, g))); } }
                 let (x, y) = target(p);
                 *walk_for = floors.iter().find(|x| x.0 == p).map(|x| x.3);
                 (Action::WalkTo { x, y }, format!("walk to {} (score {sc})", name(p)), scores_out)

@@ -18,7 +18,7 @@
 //! are fixed by the seed), reads every changing field into place, and refuses the file unless the
 //! rebuilt run gives the stored hash.
 
-use super::bridge::{Known, MStats, Mental, MentalExt, MentalExt2, MentalExt3, MentalExt4, MentalExt5, MentalExt6, MentalExt7, MentalExt8, MentalExt9, MentalExt10, MentalExt11, MentalExt12, MentalExt13, MentalExt14, MentalExt15, MentalExt16, MentalExt17, MentalExt18, MentalExt19, MentalExt20, MentalExt21, MentalExt22, MentalExt23, MentalExt24, MentalExt25, HarmSearch, NutNews, Patch, Round, Villager};
+use super::bridge::{Known, MStats, Mental, MentalExt, MentalExt2, MentalExt3, MentalExt4, MentalExt5, MentalExt6, MentalExt7, MentalExt8, MentalExt9, MentalExt10, MentalExt11, MentalExt12, MentalExt13, MentalExt14, MentalExt15, MentalExt16, MentalExt17, MentalExt18, MentalExt19, MentalExt20, MentalExt21, MentalExt22, MentalExt23, MentalExt24, MentalExt25, MentalExt26, HarmSearch, NutNews, Patch, Round, Villager};
 use super::sense::{Act, Danger, Felt, Handle, Look, Outcome, Posture, Stuff};
 use super::sim::{Ext8, ExtF, Measures, Sim, Spec};
 use super::vital::{Accid, ExtD24, Ill, LeftRec};
@@ -152,7 +152,7 @@ fresh!(Round { camps, next, leave_day, going });
 fresh!(MStats { thinks, skipped, reflexes, nights, chores, woken_by });
 fresh!(MentalExt { job, trips, by_sit, time_sit, last_act });
 fresh!(Mental { me, known, next_id, faces, deer_slots, boar_slots, clock, last_think, needs, tod, asleep_since, cold, lonely, wake, round, stats, dead, dark_since, ext });
-inplace!(Villager { p, scene, mental } skip { ext2, ext3, ext4, ext5, ext6, ext7, ext8, ext9, ext10, ext11, ext12, ext13, ext14, ext15, ext16, ext17, ext18, ext19, ext20, ext21, ext22, ext23, ext24, ext25, wl, pm, ext_aggr });
+inplace!(Villager { p, scene, mental } skip { ext2, ext3, ext4, ext5, ext6, ext7, ext8, ext9, ext10, ext11, ext12, ext13, ext14, ext15, ext16, ext17, ext18, ext19, ext20, ext21, ext22, ext23, ext24, ext25, ext26, wl, pm, ext_aggr });
 fresh!(MentalExt5 { refused, going, mind_going, held });
 fresh!(Ext11 { turned, brought, shore, shore_failed, floor, older });
 fresh!(Ext12 { larder, plant, none, opened });
@@ -201,6 +201,7 @@ fresh!(MentalExt22 { exp, at, slept, c0, l0, mc, ml, learnt, cued });
 fresh!(MentalExt23 { founder, lit, founded, known });
 fresh!(MentalExt24 { seen });
 fresh!(MentalExt25 { exp, most });
+fresh!(MentalExt26 { unknown, margin, first, span, lit, then, then_at, caught, easy, hold, held });
 fresh!(super::sim::ExtL8 { n });
 fresh!(super::sim::ExtS2 { n });
 fresh!(HarmSearch { need, x, y, since, n, wp });
@@ -304,6 +305,8 @@ impl Ck for Sim {
         if self.setup.bridge.foresee { for v in self.folk.iter_mut() { v.ext22.ck(c); } }
         // (`foresee2`: every need's nights.)
         if self.setup.bridge.foresee2 { for v in self.folk.iter_mut() { v.ext25.ck(c); } }
+        // (`wayback`: the light, margin and unknown nights.)
+        if self.setup.bridge.wayback { for v in self.folk.iter_mut() { v.ext26.ck(c); } }
         // (`firechoice`: who knows how to light a fire, and the counts.)
         if self.setup.bridge.fire_choice { for v in self.folk.iter_mut() { v.ext23.ck(c); } }
         // (`emptyfade`'s state in the minds, only for a mode that uses it: each note's tick and
