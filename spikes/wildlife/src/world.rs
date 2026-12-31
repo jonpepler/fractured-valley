@@ -209,7 +209,7 @@ pub const START_INSECT_PM: [i64; 5] = [0, 62, 94, 31, 31];
 pub const START_SEED_PM: i64 = 670;
 pub const START_FRUIT_PM: i64 = 14;
 /// How rich the autumn of year `year` is (per mille of a middling one): the wood's mast, the ground plants' seed, and fruit.
-fn autumn_crops(seed: u64, year: u32) -> (i64, i64, i64) {
+pub fn autumn_crops(seed: u64, year: u32) -> (i64, i64, i64) {
     ((hash(seed, year as u64, 0, 0x3a57) % 2001) as i64, 500 + (hash(seed, year as u64, 0, 0x6ea5) % 1001) as i64, 500 + (hash(seed, year as u64, 0, 0xf217) % 1001) as i64)
 }
 
