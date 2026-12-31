@@ -7,6 +7,9 @@
 //! **Brown hare**, against Danish hares with collars: 49 m (females) and 121 m (males) in a straight line from one hour to the next while
 //! active, 18:00 to 10:00 (Mayer, Haugaard & Sunde 2021, *Wildl. Biol.* wlb.00840 [S, passage read]). Over 16 hours 800 to 1,900 m, and a
 //! straight line an hour long misses most of a walk, so at least that [D].
+//! German hares went 0.77 km (small fields) and 1.30 km (large) in 7 hours by hourly fixes, 63 of them (Stiegler, doctoral thesis, Potsdam, section 2.3
+//! [S, passage read]): 2.6 to 4.5 km a day, if the 7 hours stand for all 24 [D]; less if they were the busy ones. The floor stays at 800 m until a
+//! whole day's figure is found.
 use fv_wildlife::{brain::MindBrain, sim::Sim, species::*, units::*};
 
 /// Ours stand on one spot and take voles from it at a rate set by how many there are, so they hardly walk. Nor do they pay for the walk:
