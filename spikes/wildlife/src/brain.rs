@@ -747,11 +747,12 @@ pub struct MindBrain {
     pub obits: Vec<(u32, Cause, String)>,
     /// Minds with a bounded home range (`wild_species_v` 4..8): on, but in a trial (`MindBrain::trial`).
     pub(crate) bounded: bool,
-    /// Foraging from hunger for animals (store `research/mind-lab/hunger-foraging-design.md`): three trials, each off in the game's
+    /// Foraging from hunger for animals (store `research/mind-lab/hunger-foraging-design.md`): four trials, each off in the game's
     /// animals and each its own name, so they can be run apart (`MindBrain::trial`): `foodedible` (`Config::food_by_edible`: with one
     /// appetite every edible kind answers it, so the desperate floors, `knows_way` and the found-empty notes see an animal's foods),
     /// `emptyfade` (`Config::empty_fade`: a found-empty note is a doubt that fades, seeded at `fv_mind_lab::wild::sim::EF_SEED`; per-kind
-    /// lengths in `Mind::fade_kind`) and `harmwalk` (`Config::harm_walk`: a need past its old cap isn't dropped by tiredness, and a mind
+    /// lengths in `Mind::fade_kind`), `starveawake` (`Config::starving_no_fade`: near starving, hunger doesn't fade because eating thin
+    /// food gains nothing, so the animal doesn't sleep through its last hours) and `harmwalk` (`Config::harm_walk`: a need past its old cap isn't dropped by tiredness, and a mind
     /// that can do nothing sleeps). Saved with what each mind has learnt of its empty places, so a trial goes on as itself.
     pub(crate) forage: Forage,
     /// Bounds for pruning the full sense's patch scan (perf; never saved, rebuilt when missing).
@@ -767,9 +768,9 @@ const GRID_CM: i32 = 6_400;
 const SLEEP_SIGHT_CM: i32 = 1_500;
 
 /// The settings of the mind of a wild animal of species `sp`, all of them: for a new mind and for one read from a save.
-/// `MindBrain::forage`'s three trials: `food_by_edible`, `empty_fade`, `harm_walk`.
+/// `MindBrain::forage`'s trials: `food_by_edible`, `empty_fade`, `harm_walk`, `starve_awake`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct Forage { pub food_by_edible: bool, pub empty_fade: bool, pub harm_walk: bool }
+pub struct Forage { pub food_by_edible: bool, pub empty_fade: bool, pub harm_walk: bool, pub starve_awake: bool }
 
 pub(crate) fn settings(c: &mut ml::Config, bounded: bool, forage: Forage, sp: u8) {
     // The mind lab's current settings for minds living long lives in a world (as the stand-in
@@ -791,6 +792,7 @@ pub(crate) fn settings(c: &mut ml::Config, bounded: bool, forage: Forage, sp: u8
     c.food_by_edible = forage.food_by_edible;
     c.empty_fade = forage.empty_fade.then_some(fv_mind_lab::wild::sim::EF_SEED);
     c.harm_walk = forage.harm_walk;
+    c.starving_no_fade = forage.starve_awake;
 }
 
 impl Default for MindBrain { fn default() -> Self { Self::new() } }
@@ -804,7 +806,7 @@ impl MindBrain {
     /// These animals with one thing changed, for trials, by name. Before any has a mind.
     ///
     /// - `unbounded`: they learn places without limit, over the whole valley.
-    /// - `foodedible`, `emptyfade`, `harmwalk`: foraging from hunger (`MindBrain::forage`); trials can be chained.
+    /// - `foodedible`, `emptyfade`, `harmwalk`, `starveawake`: foraging from hunger (`MindBrain::forage`); trials can be chained.
     pub fn trial(mut self, name: &str) -> MindBrain {
         assert!(self.minds.is_empty(), "a trial is named before the animals have minds");
         match name {
@@ -812,15 +814,20 @@ impl MindBrain {
             "foodedible" => self.forage.food_by_edible = true,
             "emptyfade" => self.forage.empty_fade = true,
             "harmwalk" => self.forage.harm_walk = true,
-            _ => panic!("no trial called {name}: only `unbounded`, `foodedible`, `emptyfade`, `harmwalk`"),
+            "starveawake" => self.forage.starve_awake = true,
+            _ => panic!("no trial called {name}: only `unbounded`, `foodedible`, `emptyfade`, `harmwalk`, `starveawake`"),
         }
         self
     }
     /// How these animals differ from the game's: to be printed at the top of any result.
     pub fn differs(&self) -> &'static str {
-        const D: [&str; 16] = ["the game's animals", "A TRIAL, not the game's animals: unbounded", "A TRIAL, not the game's animals: foodedible", "A TRIAL, not the game's animals: unbounded + foodedible", "A TRIAL, not the game's animals: emptyfade", "A TRIAL, not the game's animals: unbounded + emptyfade", "A TRIAL, not the game's animals: foodedible + emptyfade", "A TRIAL, not the game's animals: unbounded + foodedible + emptyfade", "A TRIAL, not the game's animals: harmwalk", "A TRIAL, not the game's animals: unbounded + harmwalk", "A TRIAL, not the game's animals: foodedible + harmwalk", "A TRIAL, not the game's animals: unbounded + foodedible + harmwalk", "A TRIAL, not the game's animals: emptyfade + harmwalk", "A TRIAL, not the game's animals: unbounded + emptyfade + harmwalk", "A TRIAL, not the game's animals: foodedible + emptyfade + harmwalk", "A TRIAL, not the game's animals: unbounded + foodedible + emptyfade + harmwalk"];
+        static D: OnceLock<[String; 32]> = OnceLock::new();
         let f = self.forage;
-        D[usize::from(!self.bounded) | usize::from(f.food_by_edible) << 1 | usize::from(f.empty_fade) << 2 | usize::from(f.harm_walk) << 3]
+        let all = D.get_or_init(|| std::array::from_fn(|k| {
+            let on: Vec<&str> = ["unbounded", "foodedible", "emptyfade", "harmwalk", "starveawake"].iter().enumerate().filter(|(i, _)| k >> i & 1 == 1).map(|(_, n)| *n).collect();
+            if on.is_empty() { "the game's animals".into() } else { format!("A TRIAL, not the game's animals: {}", on.join(" + ")) }
+        }));
+        &all[usize::from(!self.bounded) | usize::from(f.food_by_edible) << 1 | usize::from(f.empty_fade) << 2 | usize::from(f.harm_walk) << 3 | usize::from(f.starve_awake) << 4]
     }
 
     /// Give every animal already in `sim` a mind (founders: they start knowing nothing of the

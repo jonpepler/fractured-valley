@@ -406,7 +406,7 @@ fn read_stats(r: &mut Reader) -> Result<Stats, String> {
 // code (`fv_mind_lab::long::ck`, zig-zag varints, the same `Ck` description that saves and loads
 // the mind lab's village minds). The payload, in order:
 //
-// - format `BRAIN_FORMAT` (13: the mind's own `night_at` and `night_part` in its part, in place of 11; 12: the foraging switches, and when each empty place was noted with how long such a note is held; 11: when it last filed its day; 10: the rate it expects is the mind's, `forage_ck`; 9: the tick each feeding ground was last fed at, `lately`, the mind's `nap_last`, and in its own part its sleep debt, `eat_nogain` and `nogain_last`, the average rate, and no `searched`; there was no 8; 7: `searched`; 6: `awake` and `roosting`; 5: nine food kinds in the patch cache, remembered caches, and this
+// - format `BRAIN_FORMAT` (14: a fourth foraging switch, `starveawake`; 13 is still read, without it; 13: the mind's own `night_at` and `night_part` in its part, in place of 11; 12: the foraging switches, and when each empty place was noted with how long such a note is held; 11: when it last filed its day; 10: the rate it expects is the mind's, `forage_ck`; 9: the tick each feeding ground was last fed at, `lately`, the mind's `nap_last`, and in its own part its sleep debt, `eat_nogain` and `nogain_last`, the average rate, and no `searched`; there was no 8; 7: `searched`; 6: `awake` and `roosting`; 5: nine food kinds in the patch cache, remembered caches, and this
 //   length), then the length in bytes of everything after it;
 // - the patch cache (`Patches`: a derived cache, but a stale one, refreshed a slice per tick, so
 //   what it holds now changes what minds see): present `0/1`, then pw, ph, per patch the best tile
@@ -434,7 +434,9 @@ use fv_mind_lab::store::Runtime;
 /// The tag of the brain's section.
 pub const BRAIN_TAG: [u8; 4] = *b"BRN1";
 /// The `BRN1` payload's own format number.
-pub const BRAIN_FORMAT: i64 = 13;
+pub const BRAIN_FORMAT: i64 = 14;
+/// The oldest format this version reads.
+pub const BRAIN_FORMAT_OLDEST: i64 = 13;
 
 const CAUSES: [Cause; 5] = [Cause::Hunger, Cause::Age, Cause::Killed, Cause::Left, Cause::Other];
 
@@ -473,7 +475,7 @@ pub fn minds_hash(brain: &MindBrain) -> u64 {
 pub fn brain_bytes(brain: &MindBrain) -> Vec<u8> {
     let mut c = Cx::writer();
     let mut bounded = brain.bounded; bounded.ck(&mut c);
-    let mut forage = brain.forage; switches_ck(&mut forage, &mut c);
+    let mut forage = brain.forage; switches_ck(&mut forage, BRAIN_FORMAT, &mut c);
     let mut p = brain.patches.clone();
     p.is_some().ck(&mut c);
     if let Some(p) = p.as_mut() { patches_ck(p, &mut c); }
@@ -512,9 +514,10 @@ fn patches_ck(p: &mut Patches, c: &mut Cx) {
     pw.ck(c); ph.ck(c); best.ck(c); cover.ck(c); water.ck(c); far_cover.ck(c); next.ck(c);
 }
 
-fn switches_ck(f: &mut crate::brain::Forage, c: &mut Cx) {
-    let crate::brain::Forage { food_by_edible, empty_fade, harm_walk } = f;
+fn switches_ck(f: &mut crate::brain::Forage, format: i64, c: &mut Cx) {
+    let crate::brain::Forage { food_by_edible, empty_fade, harm_walk, starve_awake } = f;
     food_by_edible.ck(c); empty_fade.ck(c); harm_walk.ck(c);
+    if format >= 14 { starve_awake.ck(c); }
 }
 
 /// A mind: what the mind lab's `Ck` writes, then what it skips that changes in a wild run or
@@ -541,13 +544,13 @@ fn read_brain(sim: &Sim, data: &[u8]) -> Result<MindBrain, String> {
     let mut c = Cx::reader(data.to_vec());
     let bad = |c: &Cx| -> Result<(), String> { match c.error() { Some(e) => Err(format!("brain section: {e}")), None => Ok(()) } };
     let format = c.v(0);
-    if format != BRAIN_FORMAT { bad(&c)?; return Err(format!("brain section: format {format}, but this version reads only format {BRAIN_FORMAT}")); }
+    if !(BRAIN_FORMAT_OLDEST..=BRAIN_FORMAT).contains(&format) { bad(&c)?; return Err(format!("brain section: format {format}, but this version reads only formats {BRAIN_FORMAT_OLDEST} to {BRAIN_FORMAT}")); }
     let n = c.v(0);
     bad(&c)?;
     if n < 0 || n as usize != data.len() - c.pos { return Err("brain section: length doesn't match".into()); }
     let mut b = MindBrain::new();
     b.bounded.ck(&mut c);
-    switches_ck(&mut b.forage, &mut c);
+    switches_ck(&mut b.forage, format, &mut c);
     let mut has = false; has.ck(&mut c);
     if has {
         let mut p = Patches::default();

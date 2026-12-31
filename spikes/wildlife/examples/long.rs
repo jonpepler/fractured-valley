@@ -47,11 +47,20 @@ const MONTH_D: u32 = 30;
 /// Checkpoints kept.
 const KEEP: usize = 3;
 
+/// (`WILD_NUDGE=n` starts the first animal n tiles further east: the same valley but for chance, to measure how far two runs part by chance alone.)
 /// The gate valley with the game's animals, or the trials named in `WILD_TRIAL` (split by commas); `WILD_WINTER=lyneham` for the recorded winters.
 fn founders(seed: u64, size: i32) -> (Sim, MindBrain) {
     let winter = if std::env::var("WILD_WINTER").is_ok_and(|v| v == "lyneham") { fv_wildlife::climate::Winter::Lyneham } else { fv_wildlife::climate::Winter::None };
     let b = match std::env::var("WILD_TRIAL") { Ok(t) if !t.is_empty() => t.split(',').fold(MindBrain::new(), |b, t| b.trial(t)), _ => MindBrain::new() };
-    fv_wildlife::drivers::gate_valley(seed, size, winter, b)
+    let (mut s, b) = fv_wildlife::drivers::gate_valley(seed, size, winter, b);
+    let n: i32 = std::env::var("WILD_NUDGE").ok().and_then(|v| v.parse().ok()).unwrap_or(0);
+    if n != 0 {
+        let w = s.valley.width_cm();
+        let a = &mut s.animals[0];
+        a.x = (a.x + n * TILE_CM).rem_euclid(w);
+        println!("nudged: the first animal starts {n} tiles east");
+    }
+    (s, b)
 }
 
 fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
