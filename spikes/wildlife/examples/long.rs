@@ -21,6 +21,8 @@
 //!   prey g by `measure::biomass` (with rabbits). Then one `F,id,species,adult,x,y` row per living animal
 //!   (cm), all taken at one tick of the day chosen by the seed ([`fix_tick`]): a fix per animal
 //!   per day for home ranges. An `E` row: what foxes ate the day before, mg dry by `sim::NDIAG` class.
+//!   A `C` row, for the day before, per species: young and grown under half condition at the day's end, metres walked by all of them,
+//!   and thinks in which the search rules chose instead of the mind.
 //!   In the trial `newground`, an `H` row for the first grown hare and fox: `H,id,species,` what it hopes of unknown ground and the rate
 //!   it expects (per mille of the hope it was born with), condition, gut filled (per mille), whether it is on a walk for food.
 //! - `out/rec-meta.csv`: the valley's area and each species' suitable habitat (km², as
@@ -140,7 +142,7 @@ fn main() -> std::io::Result<()> {
         let t = Instant::now();
         let to = (s.day() / MONTH_D + 1) * MONTH_D;
         let (d0, at0) = (s.day(), rec.animal_ticks);
-        for _ in s.day()..to.min(end) { for _ in 0..DAY { rec.tick(&s, &b)?; s.step(&mut b); } rec.day_row(&s)?; }
+        for _ in s.day()..to.min(end) { for _ in 0..DAY { rec.tick(&s, &b)?; s.step(&mut b); } rec.day_row(&s, ruled(&b))?; }
         rec.sync()?;
         {
             let mut f = BufWriter::new(fs::OpenOptions::new().create(true).append(true).open(dir.join("life.csv"))?);
@@ -194,7 +196,13 @@ fn main() -> std::io::Result<()> {
 fn fix_tick(seed: u64, day: u32) -> u32 { (fv_mind_lab::rng::hash(seed, day as u64, 0, 0xf1c5) % DAY as u64) as u32 }
 
 /// The gate records in a run's directory (see the module comment).
-struct Rec { dir: PathBuf, seed: u64, out: Option<(u32, BufWriter<fs::File>)>, animal_ticks: u64, budget: [[u64; 6]; 4], eaten: [i64; NDIAG] }
+/// Thinks so far, by species, in which the search rules chose instead of the mind.
+fn ruled(b: &MindBrain) -> [u64; 4] {
+    use fv_wildlife::brain::Rule;
+    std::array::from_fn(|sp| b.overruled[sp].iter().flat_map(|o| [Rule::Search, Rule::SearchKept].map(|r| o.by[r as usize].iter().sum::<u64>())).sum())
+}
+
+struct Rec { dir: PathBuf, seed: u64, out: Option<(u32, BufWriter<fs::File>)>, animal_ticks: u64, budget: [[u64; 6]; 4], eaten: [i64; NDIAG], walked: [i64; 4], ruled: [u64; 4] }
 
 fn rec_path(dir: &Path, year: u32) -> PathBuf { dir.join(format!("rec-{year:04}.csv")) }
 
@@ -216,13 +224,13 @@ impl Rec {
         let meta = format!("valley_km2,{}\nhabitat_km2,{},{},{},{}\nseed,{}\nsize,{}\n", a.valley_km2, a.habitat_km2[0], a.habitat_km2[1], a.habitat_km2[2], a.habitat_km2[3], s.seed, s.valley.w);
         write_atomic(&dir.join("rec-meta.csv"), meta.as_bytes())?;
         let day = s.day();
-        let mut r = Rec { dir: dir.to_path_buf(), seed: s.seed, out: None, animal_ticks: 0, budget: [[0; 6]; 4], eaten: s.diag.eaten[FOX_I as usize] };
+        let mut r = Rec { dir: dir.to_path_buf(), seed: s.seed, out: None, animal_ticks: 0, budget: [[0; 6]; 4], eaten: s.diag.eaten[FOX_I as usize], walked: [0; 4], ruled: [0; 4] };
         // Cost rows past this day are from a stretch that will be stepped again.
         let cost = fs::read_to_string(dir.join("cost.csv")).unwrap_or_default();
         let kept: String = cost.lines().filter(|l| l.split(',').nth(1).and_then(|d| d.parse::<u32>().ok()).map_or(false, |d| d <= day)).map(|l| format!("{l}\n")).collect();
         write_atomic(&dir.join("cost.csv"), kept.as_bytes())?;
         for (y, p) in rec_files(dir) { if y > day / YEAR_D || day == 0 { fs::remove_file(p)?; } }
-        if day == 0 { r.day_row(s)?; return Ok(r); }
+        if day == 0 { r.day_row(s, [0; 4])?; return Ok(r); }
         // Keep everything up to and including day `day`'s D row.
         let p = rec_path(dir, day / YEAR_D);
         let mut keep = 0u64; let mut found = None;
@@ -253,7 +261,7 @@ impl Rec {
             None => {
                 // Records do not reach the checkpoint (lost or from an older build): a gap.
                 eprintln!("records: no row for day {day} in {}; the record has a gap here", p.display());
-                r.day_row(s)?;
+                r.day_row(s, [0; 4])?;
             }
         }
         Ok(r)
@@ -273,7 +281,7 @@ impl Rec {
     }
 
     /// The `D` row for the day `s` is at the start of.
-    fn day_row(&mut self, s: &Sim) -> std::io::Result<()> {
+    fn day_row(&mut self, s: &Sim, ruled: [u64; 4]) -> std::io::Result<()> {
         let mut c = [[0u32; 2]; 4];
         for a in &s.animals { c[a.sp as usize][a.mature(s.tick) as usize] += 1; }
         let (mut fox_g, mut prey_g) = (0i64, 0i64);
@@ -305,8 +313,18 @@ impl Rec {
         let mut e = format!("E,{}", s.day());
         for k in 0..NDIAG { let _ = std::fmt::Write::write_fmt(&mut e, format_args!(",{}", now[k] - self.eaten[k])); }
         self.eaten = now;
+        // Animals under half condition now (young, grown), metres walked by all and searches sent by rule, that day.
+        self.walk(s);
+        let mut c = format!("C,{}", s.day());
+        for sp in 0..4usize {
+            let mut thin = [0u32; 2];
+            for a in s.animals.iter().filter(|a| a.sp as usize == sp && a.condition() < 500) { thin[a.mature(s.tick) as usize] += 1; }
+            let _ = std::fmt::Write::write_fmt(&mut c, format_args!(",{},{},{},{}", thin[0], thin[1], self.walked[sp] / 100, ruled[sp] - self.ruled[sp]));
+        }
+        (self.walked, self.ruled) = ([0; 4], ruled);
+        writeln!(self.w(y)?, "{c}")?;
         writeln!(self.w(y)?, "{e}")?;
-        // (B and E before D: a resume keeps rows up to and including the day's D row.)
+        // (B, C and E before D: a resume keeps rows up to and including the day's D row.)
         writeln!(self.w(y)?, "{b}")?;
         writeln!(self.w(y)?, "{l}")
     }
@@ -319,6 +337,7 @@ impl Rec {
             self.budget[a.sp as usize][k] += 1;
         }
         let (day, t) = (s.day(), (s.tick - fv_wildlife::sim::EPOCH) % DAY);
+        if t != 0 { self.walk(s); }
         if t != fix_tick(self.seed, day) { return Ok(()); }
         let w = self.w(day / YEAR_D)?;
         for a in &s.animals { writeln!(w, "F,{},{},{},{},{}", a.id, a.sp, a.mature(s.tick) as u8, a.x, a.y)?; }
@@ -331,6 +350,9 @@ impl Rec {
         }
         Ok(())
     }
+
+    /// Add what each animal walked in the last step (cm).
+    fn walk(&mut self, s: &Sim) { for a in &s.animals { self.walked[a.sp as usize] += a.moved as i64; } }
 
     /// Flush and sync (before a checkpoint, so the records always reach it).
     fn sync(&mut self) -> std::io::Result<()> {
