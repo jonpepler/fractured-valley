@@ -131,7 +131,9 @@ pub fn worm_hour(hour: u32) -> bool { !(6..20).contains(&hour) }
 /// 15 rabbits/ha at the autumn peak [U: British farmland densities run from under 1 to some tens
 /// per ha (Trout, Langton, Smith, Haines & Bell 2000, *J. Zool.* 252: 227–238 [U]: abundance by
 /// habitat and region)], open grass away from cover 2/ha [U], wood 1/ha [U]. 15/ha is 0.096 of a
-/// rabbit per 64 m² tile, 33.6 g dry.
+/// rabbit per 64 m² tile, 33.6 g dry. (That is the ceiling on the best ground: over winter British rabbits run from under 1 to 15 a hectare,
+/// Tittensor 1981 in the JNCC's review of British mammals, 1995 [S, second-hand]. The whole valley settles at 1.0 to 1.2 in winter; three farms had
+/// 1.2, 0.6 and 0.2, store `rabbit-deaths-and-snow-sources.md`.)
 pub const RABBIT_MG: i64 = 350_000;
 pub const RABBIT_K_EDGE: i64 = 33_600;
 pub const RABBIT_K_OPEN: i64 = 4_480;

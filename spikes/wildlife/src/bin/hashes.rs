@@ -41,7 +41,7 @@ fn run_minds(seed: u64, cover: bool) -> (Sim, MindBrain) {
     }
     s.close_books();
     let mut b = MindBrain::new();
-    if cover { s.sw.cover = fv_wildlife::cover::Cover::new(10, 23, true); b = b.trial("coverground"); }
+    if cover { s.sw.cover = fv_wildlife::cover::Cover::new(10, 23, true, false); b = b.trial("coverground"); }
     b.adopt(&s);
     for _ in 0..8 * DAY { s.step(&mut b); }
     (s, b)

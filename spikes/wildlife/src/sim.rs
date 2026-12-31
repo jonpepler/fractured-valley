@@ -443,7 +443,7 @@ impl Sim {
         let (tx, ty, speed) = match intent {
             Intent::Walk { x, y } => (x, y, sp.walk_cm),
             // (`cover`: catches take time, and it doesn't walk meanwhile.)
-            Intent::Forage { x, y, food: Food::Voles } if self.sw.cover.is_some() => (x, y, self.sw.cover.unwrap().step(self.voles_to_find(i), sp.forage_cm as i64) as i32),
+            Intent::Forage { x, y, food: Food::Voles | Food::Rabbits } if self.sw.cover.is_some() => (x, y, self.sw.cover.unwrap().step(self.voles_to_find(i), sp.forage_cm as i64) as i32),
             Intent::Forage { x, y, .. } => (x, y, sp.forage_cm),
             Intent::Flee { from_x, from_y } => {
                 let a = &self.animals[i];
@@ -496,8 +496,11 @@ impl Sim {
             let fed = room < full_bite || (a.condition() >= 600 && a.gut.total() * 1000 >= cap * CACHE_FULL_PM);
             if caches(sp) && fed { self.cache_from_carcass(i, cid); }
         }
-        if let Food::Rabbits = food { self.hunt_rabbits(i); return; }
-        let covering = if let Food::Voles = food { self.sw.cover } else { None };
+        // (`cover`: one hunting walk finds both, whichever it set out for.)
+        let covering = if let Food::Voles | Food::Rabbits = food { self.sw.cover } else { None };
+        if covering.is_some() || food == Food::Rabbits { self.hunt_rabbits(i); }
+        let food = match food { Food::Rabbits if covering.is_none() => return, Food::Rabbits => Food::Voles, f => f };
+        let room = (sp.gut_mg - self.animals[i].gut.total()).max(0);
         let a = &self.animals[i];
         let worm_mg = WORM_MG_TICK * a.lean / sp.lean_mg.max(1);
         // What the snow leaves within reach (`climate::reach_pm`).
@@ -621,8 +624,7 @@ impl Sim {
         let d = self.valley.tiles[self.valley.idx(tx, ty)].rabbits;
         if d <= 0 { return; }
         // (`cover`: by the metre walked, at the same chance for a tick's hunting walk.)
-        let walked = if self.sw.cover.is_some() { a.moved as i64 * 1000 / sp.forage_cm.max(1) as i64 } else { 1000 };
-        let ppm = rabbit_ppm(d) * walked / 1000 * a.lean.min(sp.lean_mg) / sp.lean_mg.max(1);
+        let ppm = match self.sw.cover { Some(c) => c.rabbit_ppm(d) * a.moved as i64 / sp.forage_cm.max(1) as i64, None => rabbit_ppm(d) } * a.lean.min(sp.lean_mg) / sp.lean_mg.max(1);
         if (hash(self.seed, self.tick as u64, a.id as u64, 0x7ab4) % 1_000_000) as i64 >= ppm { return; }
         let got = self.take_rabbit(tx, ty, true);
         self.share_kill(i, Mass::of(Sub::Lean, got), RABBIT_CLS);
@@ -633,12 +635,13 @@ impl Sim {
     fn take_rabbit(&mut self, tx: i32, ty: i32, hunted: bool) -> i64 {
         let (w, h) = (self.valley.w, self.valley.h);
         let mut left = crate::world::RABBIT_MG;
+        let extra = self.sw.cover.is_some_and(|c| c.extra);
         let mut from = |v: &mut crate::world::Valley, xx: i32, yy: i32| {
             let k = v.idx(xx, yy);
             let t = &mut v.tiles[k];
             let e = left.min(t.rabbits);
             t.rabbits -= e; left -= e;
-            if hunted { t.rabbit_taken += e; }
+            if hunted && !extra { t.rabbit_taken += e; }
         };
         from(&mut self.valley, tx, ty);
         // (Where they are thin, no range that size holds a whole one: a death there is still a whole rabbit's, from three times as far about.)

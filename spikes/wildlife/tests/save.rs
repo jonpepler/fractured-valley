@@ -151,7 +151,7 @@ fn mind_start(seed: u64, trials: &[&str]) -> (Sim, MindBrain) {
         }
     }
     s.close_books();
-    if trials.contains(&"coverground") { s.sw.cover = fv_wildlife::cover::Cover::new(10, 23, true); }
+    if trials.contains(&"coverground") { s.sw.cover = fv_wildlife::cover::Cover::new(10, 23, true, false); }
     let mut b = trials.iter().fold(MindBrain::new(), |b, t| b.trial(t));
     b.adopt(&s);
     (s, b)

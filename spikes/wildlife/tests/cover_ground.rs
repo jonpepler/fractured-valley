@@ -22,7 +22,7 @@ fn catch(s: &mut Sim, ticks: u32, to: impl FnMut(u32) -> (i32, i32)) -> i64 {
     for _ in 0..ticks { s.animals[0].gut = Mass::ZERO; s.step(&mut b); s.close_books(); }
     s.diag.eaten[FOX_I as usize][2] - before
 }
-const C: fn(u8) -> Option<Cover> = |pc| Cover::new(10, pc, false);
+const C: fn(u8) -> Option<Cover> = |pc| Cover::new(10, pc, false, false);
 
 #[test]
 fn standing_brings_no_voles_and_walking_does() {
@@ -75,11 +75,38 @@ fn a_fox_walks_further_where_voles_are_fewer() {
 #[test]
 fn extra_deaths_are_the_setting_s_to_say() {
     for extra in [false, true] {
-        let mut s = field(9_600, Cover::new(10, 23, extra));
+        let mut s = field(9_600, Cover::new(10, 23, extra, false));
         let (x, y) = (s.animals[0].x, s.animals[0].y);
         let got = catch(&mut s, 20, |_| (x + 20_000, y));
         assert_eq!(s.valley.tiles.iter().map(|t| t.vole_taken).sum::<i64>(), if extra { 0 } else { got });
+        // (Rabbits likewise.)
+        for t in &mut s.valley.tiles { t.rabbits = 33_600; }
+        s.close_books();
+        catch(&mut s, 3_000, |t| if t / 30 % 2 == 0 { (x + 15_000, y) } else { (x, y) });
+        assert!(s.diag.eaten[FOX_I as usize][9] > 0);
+        assert_eq!(s.valley.tiles.iter().any(|t| t.rabbit_taken > 0), !extra);
     }
+}
+
+/// A fox after rabbits takes the voles it passes, and the other way round: the same walk brings the same, whichever it set out for.
+#[test]
+fn one_walk_finds_voles_and_rabbits_alike() {
+    let run = |food: Food| {
+        let mut s = field(9_600, C(23));
+        for t in &mut s.valley.tiles { t.rabbits = 33_600; }
+        s.close_books();
+        let (x, y) = (s.animals[0].x, s.animals[0].y);
+        struct B(Food, i32, i32, u32);
+        impl Brain for B { fn decide(&mut self, _: &Sim, _: usize) -> Intent { self.3 += 1; Intent::Forage { x: if self.3 / 30 % 2 == 0 { self.1 + 15_000 } else { self.1 }, y: self.2, food: self.0 } } }
+        let mut b = B(food, x, y, 0);
+        for _ in 0..DAY { s.animals[0].gut = Mass::ZERO; s.step(&mut b); s.close_books(); }
+        let e = s.diag.eaten[FOX_I as usize];
+        (e[2], e[9])
+    };
+    let (v, r) = (run(Food::Voles), run(Food::Rabbits));
+    println!("after voles {v:?}, after rabbits {r:?} (mg of voles, of rabbits)");
+    assert_eq!(v, r);
+    assert!(v.0 > 0 && v.1 > 0);
 }
 
 /// Rabbits, the same: none for standing, kills by the metre walked, at the pace of the hunt as many as standing brought before.
