@@ -46,14 +46,19 @@ pub fn fronts(wind: i64, ny: usize, fill: i64) -> (Sim, [usize; 3], Vec<Vec<u64>
 /// How fast the front ran along a row from cell `p` to `q`, m/min (0: it never got there).
 pub fn speed(v: &[u64], p: usize, q: usize) -> f64 { if v[p] > 0 && v[q] > v[p] { (q - p) as f64 * 0.1 / ((v[q] - v[p]) as f64 * 0.05) * 60.0 } else { 0.0 } }
 
-/// Known gap (filed 27 Dec 2026): fire runs too fast through dry grass, most of
-/// all in a light wind. Down the middle of a line of fire 4.8 m wide, m/min:
+/// Known gap (bug 131, filed 31 Dec 2026, due 9 Jan 2027): fire runs too
+/// slowly through dry grass in a wind. Down the middle of a line of fire
+/// 4.8 m wide, m/min:
 ///
-/// | Wind | Ours | Measured |
-/// |---|---|---|
-/// | 1 m/s | 22.5 | 14 to 20 |
-/// | 2 m/s | 41.5 | 28 to 40 |
-/// | 4 m/s | 69.5 | 56 to 78 |
+/// | Wind | Before 6ec5de4a | Now | Measured |
+/// |---|---|---|---|
+/// | 1 m/s | 22.5 | 15.2 | 14 to 20 |
+/// | 2 m/s | 41.5 | 22.8 | 28 to 40 |
+/// | 4 m/s | 69.5 | 38.0 | 56 to 78 |
+///
+/// 6ec5de4a turned it: grass burns away at the rate of what it held when it
+/// caught, and a tuft only partly lit burns only its lit share. Before it,
+/// fire ran too fast (filed 27 Dec 2026, the second column).
 ///
 /// (28.5, 48.7 and 87.0 until flames gave off a fixed share of their heat as
 /// light, 30 %, instead of far less: the 4 m/s row is inside now, the 2 m/s
@@ -74,7 +79,7 @@ pub fn speed(v: &[u64], p: usize, q: usize) -> f64 { if v[p] > 0 && v[q] > v[p] 
 /// to fit. (`#[ignore]`d for its length; run every night, slow-tests.yml.)
 #[test]
 #[ignore]
-#[should_panic(expected = "faster than fires measured in grass")]
+#[should_panic(expected = "slower than fires measured in grass")]
 fn fire_runs_through_grass_as_fast_as_measured() {
     let runs: Vec<(i64, f64, [f64; 2])> = std::thread::scope(|t| {
         let h: Vec<_> = [(1_000, [14.0, 20.0]), (2_000, [28.0, 40.0]), (4_000, [56.0, 78.0])].map(|(wind, range)| t.spawn(move || {

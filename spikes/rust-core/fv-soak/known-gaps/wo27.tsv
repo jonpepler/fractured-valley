@@ -1,0 +1,3 @@
+# WO27's known gaps (README.md here).
+# test	file	owner	waiting for
+fire_runs_through_grass_as_fast_as_measured	fv-core/tests/grass_fire_speed.rs	WO27	filed 2026-12-31, due 2027-01-09 (bug 131): line fires in 200 g/m2 of dry grass run at 15.2, 22.8 and 38.0 m/min in 1, 2 and 4 m/s of wind, measured 14-20, 28-40 and 56-78 (Cheney et al. 1993); slower since 6ec5de4a (grass burns at the rate of what it caught with, a part-lit tuft only its lit share); before it 22.5, 41.5 and 69.5, too fast (filed 2026-12-27); do not tune the spread to fit
