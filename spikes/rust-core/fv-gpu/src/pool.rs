@@ -1535,20 +1535,27 @@ impl PoolDiffusion {
         // Carrying changes no cell's room or permeability, and no coarse
         // brick's cells at all, so one look serves every sub-step (the
         // CPU's per-sub-step `advect_air` sees the same values).
-        let air = fv_core::transport::advect_air(w);
+        let mut air = fv_core::transport::advect_air(w);
         was.put_back(w);
-        let (wr, cv): (&World, _) = (w, vel);
+        let cv = vel;
         #[cfg_attr(not(debug_assertions), allow(unused_variables))]
-        let outside_t = wr.outside_air.gas_temperature();
+        let outside_t = w.outside_air.gas_temperature();
         let edges = lv.edge_faces().to_vec();
         let at: std::collections::BTreeMap<(u32, u8, i8), usize> = edges.iter().enumerate().map(|(j, e)| ((e.fine, e.axis, e.dir), j)).collect();
         // Ghost totals the CPU has raised so far: theirs persist across
         // sub-steps, while carry_prepare2 works the totals out afresh.
         let mut raised_all: std::collections::BTreeSet<usize> = Default::default();
+        // The ghosts as they really are, where they show less.
+        let mut shown: std::collections::BTreeMap<usize, fv_core::cell::Cell> = Default::default();
         let mut cur = self.seen.copy;
         for i in 0..steps {
+            // (What the last sub-step's ghosts showed is put back first.)
+            let mut ghosts: std::collections::BTreeSet<usize> = shown.keys().copied().collect();
+            for (g, _) in lv.carry_scale(w, &cv, steps, &mut air, &mut total, &mut shown) { raised_all.insert(g); }
+            ghosts.extend(shown.keys());
+            for g in ghosts { self.send_gas(cur, g, &w.cells[g]) }
+            let wr: &World = w;
             let p = self.params(wr, cur, steps, i > 0);
-            for (g, _) in lv.carry_scale(wr, &cv, steps, &air, &mut total) { raised_all.insert(g); }
             // The sub-step's totals and gas temperatures, then the raised
             // ghosts' totals in place of theirs.
             self.run(&[(7, p)]);
@@ -1605,10 +1612,25 @@ impl PoolDiffusion {
             for (c, d) in booked { lv.book_edge(c, &d) }
             cur = 1 - cur;
         }
+        for (&g, c) in &shown { self.send_gas(cur, g, c) }
+        fv_core::levels::Levels::carry_put_back(w, &mut shown);
         t.compute = self.kernel_ms.iter().sum();
         self.seen.copy = cur;
         self.read_stepped(w, skip, false, &mut t);
         self.last = t;
+    }
+
+    /// Writes cell `i`'s gas and its energy into the state's copy `copy`, as `c` has them.
+    fn send_gas(&mut self, copy: u32, i: usize, c: &fv_core::cell::Cell) {
+        let (s, l, gw) = (self.slot_of[i / BRICK_CELLS], i % BRICK_CELLS, self.gas_words());
+        let ([(g, _), (h, _), _], base) = (self.brick_runs(s), copy as usize * self.copy_words);
+        for k in 0..GASES {
+            let v = [c.gas[k].0 as u32, (c.gas[k].0 as u64 >> 32) as u32];
+            self.queue.write_buffer(&self.state, ((base + g + gw * (k * BRICK_CELLS + l)) * 4) as u64, bytemuck::cast_slice(&v[..gw]));
+        }
+        let v = [c.energy.0 as u32, (c.energy.0 as u64 >> 32) as u32];
+        self.queue.write_buffer(&self.state, ((base + h + 2 * l) * 4) as u64, bytemuck::cast_slice(&v));
+        self.traffic.up += ((GASES * gw + 2) * 4) as u64;
     }
 
     /// Words of a brick's three runs.

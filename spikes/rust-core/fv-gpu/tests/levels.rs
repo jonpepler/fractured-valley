@@ -97,6 +97,17 @@ fn windy() -> Sim {
     s
 }
 
+/// A 4 m/s wind (several carrying sub-steps a tick) from the coarse half,
+/// whose air holds less than a microgram of soot for each ghost: the ghosts
+/// show less than they hold (`Levels::carry_scale`).
+fn trace() -> Sim {
+    let mut s = air_box(-4_000);
+    puff(&mut s, [32, 0, 0], [33, 16, 16], 1, 0);
+    let patch = from_x(&s, 4);
+    s.enable_levels(Params { regrid_every: 0, ..Params::default() }, &patch);
+    s
+}
+
 /// A warm, sooty puff in a 0.7 m/s wind, the regrids following it (bricks
 /// change size both ways while it moves).
 fn plume() -> Sim {
@@ -142,6 +153,9 @@ fn a_two_size_box_in_a_wind_matches_the_cpu_every_tick() {
         assert!(lv.register.iter().any(|r| r.iter().any(|&v| v != 0)), "nothing crossed the edge");
     }
 }
+
+#[test]
+fn a_trace_of_soot_at_the_edge_matches_the_cpu_every_tick() { compare(trace, 120); }
 
 #[test]
 fn a_plume_through_regrids_matches_the_cpu_every_tick() {

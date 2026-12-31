@@ -3168,9 +3168,11 @@ impl Levels {
         let mut total = transport::advect_totals_cv(w, cv, steps);
 
         let outside_t = w.outside_air.gas_temperature();
+        let mut was = Default::default();
         for _ in 0..steps {
-            let air = transport::advect_air(w);
-            self.carry_scale(w, cv, steps, &air, &mut total);
+            Levels::carry_put_back(w, &mut was);
+            let mut air = transport::advect_air(w);
+            self.carry_scale(w, cv, steps, &mut air, &mut total, &mut was);
             let wr: &World = w;
             let booked = self.carry_edges(wr, cv, steps, &air, &total, |e| {
                 let got = transport::advect_face(wr, cv, &total, &air, steps, outside_t, e.fine as usize, e.x as usize, e.y as usize, e.z as usize, e.axis as usize, e.dir as i64);
@@ -3179,16 +3181,30 @@ impl Levels {
             transport::advect_substep(w, cv, steps, &total, &air);
             for (c, d) in booked { self.book(c, &d) }
         }
+        Levels::carry_put_back(w, &mut was);
     }
 
-    /// Raises each edge ghost's outflow total to what its coarse cell's
-    /// budget allows for one carrying sub-step (see [`Levels::advect_cv`]).
-    /// Returns the entries raised, so a GPU holding its own totals can be
-    /// told.
-    pub fn carry_scale(&self, w: &World, cv: &dyn FaceVelocity, steps: i64, air: &[transport::Air], total: &mut [u64]) -> Vec<(usize, u64)> {
+    /// Holds each edge ghost's outflow to what its coarse cell's budget
+    /// allows for one carrying sub-step (see [`Levels::advect_cv`]), in two
+    /// parts. Its outflow total is raised to what the coarse cell's air as a
+    /// whole, and its sensible heat, allow (it slows all the ghost gives).
+    /// Then the ghost shows no more of each gas than its coarse cell may
+    /// give of that one: what it can't give stays with the coarse cell and
+    /// holds nothing else back. (By the scarcest gas alone, a single
+    /// microgram of smoke droplets or soot, whose share for each ghost
+    /// rounds to none, stopped all the air across the edge, and the fine
+    /// cells beside it drained: WO31 bug 19.)
+    ///
+    /// `was` holds the ghosts so changed as they really are: put back here
+    /// before the next sub-step's look, and by the caller after the last
+    /// ([`Levels::carry_put_back`]). Returns the ghosts whose totals it
+    /// raised, so a GPU holding its own totals can be told; what it shows of
+    /// those in `was` it must be told too.
+    pub fn carry_scale(&self, w: &mut World, cv: &dyn FaceVelocity, steps: i64, air: &mut [transport::Air], total: &mut [u64], was: &mut std::collections::BTreeMap<usize, Cell>) -> Vec<(usize, u64)> {
+        Levels::carry_put_back(w, was);
         let mut raised = Vec::new();
         if !self.edges.is_empty() {
-            // Scale each ghost's outflow into the fine level to its budget.
+            // Each ghost's outflow into the fine level.
             let mut out: std::collections::BTreeMap<u32, (u128, u32)> = Default::default();
             for e in &self.edges {
                 let (fi, gi) = (e.fine as usize, e.ghost as usize);
@@ -3200,31 +3216,45 @@ impl Levels {
                 o.0 += transport::share_of_speed(u.abs(), steps) as u128;
             }
             for (ghost, (s, c)) in out {
+                let ghost = ghost as usize;
+                if s == 0 { continue }
                 let allow = self.allowance(c as usize);
-                let gas = &w.cells[ghost as usize].gas;
-                let mut need: u128 = 0;
-                for k in 0..GASES {
-                    let m = s * gas[k].0.max(0) as u128;
-                    if m == 0 { continue }
-                    need = need.max(if allow[k] <= 0 { u64::MAX as u128 } else { m.div_ceil(allow[k] as u128) });
-                }
+                let real = w.cells[ghost];
+                // The air as a whole.
+                let (held, may) = (0..GASES).fold((0u128, 0u128), |(h, m), k| if real.gas[k].0 > 0 { (h + real.gas[k].0 as u128, m + allow[k].max(0) as u128) } else { (h, m) });
+                let mut need = if held == 0 { 0 } else if may == 0 { u64::MAX as u128 } else { (held * s).div_ceil(may) };
                 // And the sensible heat it carries, within half what the
                 // coarse cell holds now, shared by its ghosts, as the
                 // diffusion phase bounds it: the fine level may draw
                 // 7/8 of its gas, which leaves at the ghost's heat while
                 // its coarse faces may have brought it colder air.
-                let gc = &w.cells[ghost as usize];
-                let heat = (gc.energy.0 - (gc.gas[Gas::Vapour as usize] * LATENT_HEAT_VAPOUR).0).max(0) as u128 * s;
+                let heat = (real.energy.0 - (real.gas[Gas::Vapour as usize] * LATENT_HEAT_VAPOUR).0).max(0) as u128 * s;
                 if heat > 0 {
                     let can = self.live_sensible(c as usize) / 2 / self.ghosts_of[c as usize].max(1) as i64;
                     need = need.max(if can <= 0 { u64::MAX as u128 } else { heat.div_ceil(can as u128) });
                 }
                 let need = need.min(u64::MAX as u128) as u64;
-                let t = &mut total[ghost as usize];
-                if need > Fraction::ONE.0 && need > *t { *t = need; raised.push((ghost as usize, need)) }
+                let t = &mut total[ghost];
+                if need > Fraction::ONE.0 && need > *t { *t = need; raised.push((ghost, need)) }
+                // Then each gas by itself, at the ghost's own temperature.
+                let sent = (*t).max(Fraction::ONE.0) as u128;
+                let mut shown = real;
+                for k in 0..GASES {
+                    if real.gas[k].0 as i128 > 0 { shown.gas[k] = Mass((real.gas[k].0 as u128).min(allow[k].max(0) as u128 * sent / s) as i64) }
+                }
+                if shown.gas == real.gas { continue }
+                shown.energy = shown.gas_capacity() * real.gas_temperature() + shown.latent();
+                was.insert(ghost, real);
+                (w.cells[ghost], w.next[ghost]) = (shown, shown);
+                air[ghost].t = shown.gas_temperature();
             }
         }
         raised
+    }
+
+    /// Puts the ghosts [`Levels::carry_scale`] changed back as they really are.
+    pub fn carry_put_back(w: &mut World, was: &mut std::collections::BTreeMap<usize, Cell>) {
+        for (g, c) in core::mem::take(was) { (w.cells[g], w.next[g]) = (c, c) }
     }
 
     /// The edge faces' bookings for one carrying sub-step: `flux` gives each
@@ -6736,6 +6766,33 @@ mod tests {
             eprintln!("wind {wind:?}: at most {most} % of a share drawn");
             assert!(most > 50, "wind {wind:?}: the fine level never pulled hard: {most} % of its share at most");
         }
+    }
+
+    /// A trace of one gas too small to share among a coarse cell's ghosts (a
+    /// microgram of soot from a fire far off) stays behind without holding up
+    /// the rest: the fine level draws the same air as with none, and the trace
+    /// is still there. (It stopped all the air, and the fine cells beside it
+    /// drained: WO31 bug 19.)
+    #[test]
+    fn a_microgram_of_soot_stops_no_air_at_the_edge() {
+        // The least air a fine cell beside the coarse half holds, each tick.
+        let least = |soot: i64| -> Vec<i64> {
+            let mut w = World::new(32, 16, 16, 3, celsius(15));
+            // (One cell of each 40 cm cell: less than a microgram for each ghost.)
+            for z in (0..16).step_by(R) { for y in (0..16).step_by(R) { for x in (16..32).step_by(R) { w.get_mut(x, y, z).gas[Gas::Soot as usize] = Mass(soot) } } }
+            let mut sim = crate::sim::Sim::new(w, crate::rad::Sky::NIGHT);
+            sim.flow.wind_mean = [-4_000, 0];
+            let coarse: Vec<bool> = sim.world.index.keys.iter().map(|k| k[0] >= 2).collect();
+            let fixed = coarse.iter().map(|c| !c).collect();
+            sim.enable_levels(Params { fixed: Some(fixed), ..Params::default() }, &coarse);
+            (0..24).map(|tick| {
+                sim.step();
+                assert_eq!((sim.mass_gap(), sim.energy_gap(), sim.first_impossible()), (0, 0, None), "tick {tick}");
+                (0..256).map(|j| { let c = sim.world.get(15, j % 16, j / 16); (0..Gas::Soot as usize).map(|k| c.gas[k].0).sum() }).min().unwrap()
+            }).collect()
+        };
+        let (clean, sooty) = (least(0), least(40));
+        for (tick, (c, s)) in clean.iter().zip(&sooty).enumerate() { assert!((c - s).abs() * 20 < *c, "tick {tick}: a fine cell at the edge holds {s} µg of air beside a trace of soot, {c} beside none") }
     }
 
     /// Air at its background blowing over the fine level's edge books nothing
