@@ -162,6 +162,33 @@ pub fn sky_temperature(sky: &Sky, air: Temperature) -> Temperature {
     Temperature(((552 * t as i128 * q + d / 2) / d) as i64)
 }
 
+/// The sky's effective temperature under part cloud: `cloud` is the share of
+/// the sky covered, in thousandths (0 clear, 1000 overcast). Cloud and clear
+/// sky are blended by their heat, not their temperatures: the sky's
+/// emissivity is ε = n + (1 − n)·ε_clear (Crawford & Duchon 1999, J. Appl.
+/// Meteorol. 38, 474, a linear relation in the clear-sky share, as read in
+/// Herrero & Polo 2012, Hydrol. Earth Syst. Sci. 16, 3139, §3.2.2; they took
+/// the share from sunlight, so by day), with ε_clear = (T_sky/T)⁴ from
+/// [`sky_temperature`]'s clear sky, and T_eff = T·ε^¼. Clear gives
+/// `sky_temperature`'s clear value, overcast the air.
+pub fn sky_temperature_cloud(air: Temperature, cloud: i64) -> Temperature {
+    let n = cloud.clamp(0, 1000) as i128;
+    let t = air.0.clamp(0, 4_000_000) as i128;
+    if t == 0 { return Temperature(0) }
+    if n == 1000 { return Temperature(t as i64) }
+    let clear = Sky { sun_w_m2: 0, sun_dir: [0, 0, 0], sky_w_m2: 0, moon_uw_m2: 0, moon_dir: [0, 0, 0], clear: true };
+    let tc = sky_temperature(&clear, Temperature(t as i64)).0 as i128;
+    if n == 0 { return Temperature(tc as i64) }
+    // Integer only, in millionths: ε_clear = (tc/t)⁴, ε, then ε^¼ by two
+    // exact square roots.
+    const M: i128 = 1_000_000;
+    let r = tc * M / t;
+    let e_clear = r * r / M * r / M * r / M;
+    let e = (n * M + (1000 - n) * e_clear) / 1000;
+    let q = crate::tables::isqrt(crate::tables::isqrt((e * M) as u64) * M as u64) as i128;
+    Temperature(((t * q + M / 2) / M) as i64)
+}
+
 #[derive(Clone, Copy, Debug)]
 struct Packet {
     pos: [i64; 3],
@@ -1878,6 +1905,27 @@ fn settle_cell(c: &mut Cell, i: usize, subs: &[crate::substance::Substance], to_
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Part cloud blends heat, not temperature: clear is Swinbank's sky
+    /// (within 2 mK), overcast is the air, and half cloud sends down half
+    /// the two's heat between them: σT⁴ of the result within 0.2 % of the mean
+    /// of σT_air⁴ and σT_clear⁴, warmer than the mean of the temperatures.
+    #[test]
+    fn part_cloud_blends_the_skys_heat() {
+        let clear = Sky { sun_w_m2: 0, sun_dir: [0, 0, 0], sky_w_m2: 0, moon_uw_m2: 0, moon_dir: [0, 0, 0], clear: true };
+        for air in [celsius(-20), celsius(0), celsius(15), celsius(30)] {
+            let tc = sky_temperature(&clear, air).0;
+            assert!((sky_temperature_cloud(air, 0).0 - tc).abs() <= 2, "clear at {}", air.0);
+            assert_eq!(sky_temperature_cloud(air, 1000).0, air.0);
+            let half = sky_temperature_cloud(air, 500).0 as f64;
+            let (a, c) = (air.0 as f64, tc as f64);
+            let want = ((a.powi(4) + c.powi(4)) / 2.0).powf(0.25);
+            assert!((half.powi(4) / want.powi(4) - 1.0).abs() < 0.002, "half at {}: {half} vs {want}", air.0);
+            assert!(half > (a + c) / 2.0);
+            let mut last = 0;
+            for n in (0..=1000).step_by(100) { let v = sky_temperature_cloud(air, n).0; assert!(v >= last, "rises with cloud"); last = v; }
+        }
+    }
 
     /// A small flame sends its share of light on average, its soot's own
     /// glow included, within 0.02 of 0.30 (2/30): 50 µg of soot at 900 K and
