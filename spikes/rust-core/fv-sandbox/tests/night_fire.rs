@@ -29,16 +29,27 @@ const H: u32 = 200;
 fn lum(p: &[u8]) -> f64 { 0.2126 * p[0] as f64 + 0.7152 * p[1] as f64 + 0.0722 * p[2] as f64 }
 
 /// What a camera saw: the last picture without the fire, one 40 frames
-/// after the torch went out, the exposure each frame while the fire took,
+/// after the torch went out, `RUN` one after another (`calm`), the
+/// exposure each frame while the fire took,
 /// and, given another sky, the pool's brightness at each of `PAIRED` under
 /// this sky and under the other, the same fire seen by each with its eye
 /// settled.
-struct Seen { cold: Vec<u8>, lit: Vec<u8>, exposures: Vec<f32>, pools: Vec<f32>, pools_now: Vec<f32>, pairs: Vec<(f64, f64)>, cold_exposure: f32, nights: Vec<f32> }
+struct Seen { cold: Vec<u8>, lit: Vec<u8>, run: Vec<Vec<u8>>, exposures: Vec<f32>, pools: Vec<f32>, pools_now: Vec<f32>, pairs: Vec<(f64, f64)>, cold_exposure: f32, nights: Vec<f32> }
 
 /// The frames the fire is seen under both skies: every 6th over the
 /// campfire burning on its own, 244 to 358. (Over all 58 frames of every
 /// other the mean is the same to 0.001; neighbouring frames flicker alike,
 /// so a dozen picked another way can be 0.03 off it.)
+/// The most any of the second to tenth of `PAIRED` may read off the mean
+/// of all (`a_campfire_at_night_lights_its_pool_and_leaves_the_land_round_it_dark`).
+const FIRST_OFF: f64 = 0.05;
+/// Frames one after another over the campfire burning on its own
+/// (`the_ground_round_a_fire_by_moonlight_changes_no_more_than_the_fire`).
+const RUN: std::ops::Range<u32> = 300..340;
+/// The most the fire's own light changes from tick to tick, the 95th
+/// percentile (WO28's probe of 30 Dec, the sim's light by the camp by moon
+/// and by starlight: 4.0 to 5.4 %).
+const FIRE_OWN: f64 = 0.054;
 const PAIRED: [u32; 20] = [244, 250, 256, 262, 268, 274, 280, 286, 292, 298, 304, 310, 316, 322, 328, 334, 340, 346, 352, 358];
 
 /// A camera: its scale, and whether it pans onto the fire while it burns
@@ -96,7 +107,7 @@ fn campfire(sky: Sky, other: Option<Sky>, cams: &[Cam]) -> Vec<Seen> {
         (f.view, f.world)
     };
     while s.unsummarised() + s.shadows_left() > 0 { take(&mut s, &mut blocks, &mut rs); s.fill(1e9) }
-    let mut seen: Vec<Seen> = cams.iter().map(|_| Seen { cold: Vec::new(), lit: Vec::new(), exposures: Vec::new(), pools: Vec::new(), pools_now: Vec::new(), pairs: Vec::new(), cold_exposure: 0.0, nights: Vec::new() }).collect();
+    let mut seen: Vec<Seen> = cams.iter().map(|_| Seen { cold: Vec::new(), lit: Vec::new(), run: Vec::new(), exposures: Vec::new(), pools: Vec::new(), pools_now: Vec::new(), pairs: Vec::new(), cold_exposure: 0.0, nights: Vec::new() }).collect();
     // 40 frames for the eye to settle on the cold camp; then the fire lit
     // (250 J into each torch cell a tick for 200 ticks) and 120 frames more.
     for k in 0..360u32 {
@@ -129,6 +140,7 @@ fn campfire(sky: Sky, other: Option<Sky>, cams: &[Cam]) -> Vec<Seen> {
             // (The night's own exposure over 60 frames of the fire burning.)
             if (220..280).contains(&k) { seen[j].nights.push(r.stats.night_exposure) }
             if k >= 40 { seen[j].exposures.push(r.stats.exposure); seen[j].pools.push(r.stats.fire_pool); seen[j].pools_now.push(r.stats.fire_pool_now) }
+            if RUN.contains(&k) { seen[j].run.push(px.clone()) }
             if k == 279 { seen[j].lit = px }
         }
         if let Some(c) = copy.as_mut() {
@@ -281,6 +293,18 @@ fn a_campfire_at_night_lights_its_pool_and_leaves_the_land_round_it_dark() {
         let r = ratio(1.0);
         eprintln!("scale {scale}: the starlit pool over the moonlit, the same fire at {} frames: {r:.3} ({lo:.3} to {hi:.3}): {:?}", pairs.len(), pairs.iter().map(|(m, s)| (s / m.max(1e-6) * 1000.0).round() / 1000.0).collect::<Vec<_>>());
         assert!(pairs.len() == PAIRED.len() && same(r), "scale {scale}: the starlit fire's pool is the moonlit one's: {r:.3} of it ({lo:.3} to {hi:.3})");
+        // Nor does it flash as the fire comes into view: none of the first
+        // ten frames more than `FIRST_OFF` off the mean, after the very
+        // first (its eye not yet settled, above). The mean of 20 frames
+        // (since 31 Dec, as before: a mean, never one frame). Frames 2 to 10
+        // on 31 Dec, at scales 4 and 1: main up to 10.9 % and 12.6 % off,
+        // its frames flickering apart; with the firelight kept over ticks,
+        // 2.4 % and 2.4 % (its first, 11.6 % and 8.8 %; main's, 2.2 % and
+        // 1.6 %). Kept from one frame's packets instead, frames 2 to 6 read
+        // 10 % to 13 % bright: a flash of a quarter of a second.
+        let first = pairs.iter().take(10).skip(1).map(|(m, s)| (s / m.max(1e-6) / r - 1.0).abs()).fold(0.0, f64::max);
+        eprintln!("scale {scale}: frames 2 to 10 at most {:.1} % off the mean", first * 100.0);
+        assert!(first <= FIRST_OFF, "scale {scale}: the starlit pool doesn't flash as the fire comes: {:.1} % off the mean", first * 100.0);
         // And the check still sees a starlit pool lifted by a third.
         assert!(!same(ratio(4.0 / 3.0)), "scale {scale}: a starlit pool a third brighter is caught: {:.3}", ratio(4.0 / 3.0));
         let land_mean = |seen: &Seen| { let warm: std::collections::HashSet<usize> = pool(&seen.lit).into_iter().collect(); let v: Vec<f64> = (0..seen.lit.len() / 4).filter(|i| !warm.contains(i) && lum(&seen.lit[i * 4..i * 4 + 4]) < 200.0).map(|i| lum(&seen.lit[i * 4..i * 4 + 4])).collect(); v.iter().sum::<f64>() / v.len().max(1) as f64 };
@@ -290,4 +314,30 @@ fn a_campfire_at_night_lights_its_pool_and_leaves_the_land_round_it_dark() {
     // The fire small in a wide view darkens the moonlit land no more than
     // one filling it.
     assert!(darkening[1] >= darkening[0] - 0.02, "wide, the land darkens less than close up: {:.2} against {:.2} of its light", darkening[1], darkening[0]);
+}
+
+/// The ground round a fire, drawn by the moon, changes from frame to frame
+/// no more than the fire's own light does (`FIRE_OWN`, the lead's bound of
+/// 30 Dec): the 95th percentile of each pool pixel's change a frame, the
+/// flames themselves (8 pixels of the fire) left out. Kept over ticks, the
+/// pool's rings move about 1 % a frame, but a pool pixel near the step
+/// between two of its colours flips between them as the fire's own light
+/// moves (31 Dec: 13 % of pool pixel-frames, 93 % of them flipping straight
+/// back); main read 51 % at the 95th, with the firelight kept 15 %.
+#[test]
+#[should_panic(expected = "the ground round a fire by moonlight changes more a frame than the fire")]
+fn the_ground_round_a_fire_by_moonlight_changes_no_more_than_the_fire() {
+    let seen = campfire(Sky::moon(), None, &[Cam { scale: 1, pan: false }]);
+    let run = &seen[0].run;
+    let (fx, fy) = fire_at(&run[0]);
+    let lit: Vec<usize> = pool(&run[0]).into_iter().filter(|&i| { let (x, y) = ((i % W as usize) as f64, (i / W as usize) as f64); ((x - fx) / 2.0).powi(2) + (y - fy).powi(2) > 64.0 }).collect();
+    assert!(lit.len() > 500, "the pool: {} pixels", lit.len());
+    let mut steps: Vec<f64> = Vec::new();
+    for w in run.windows(2) {
+        for &i in &lit { let (a, b) = (lum(&w[0][i * 4..i * 4 + 4]), lum(&w[1][i * 4..i * 4 + 4])); steps.push((b - a).abs() / (0.5 * (a + b)).max(1.0)) }
+    }
+    steps.sort_by(f64::total_cmp);
+    let (median, p95) = (steps[steps.len() / 2], steps[steps.len() * 95 / 100]);
+    eprintln!("moon: the pool's pixels change a frame {:.1} % (median), {:.1} % (95th), over {} pixels and {} frames", median * 100.0, p95 * 100.0, lit.len(), run.len());
+    assert!(p95 <= FIRE_OWN, "the ground round a fire by moonlight changes more a frame than the fire: {:.1} % at the 95th, the fire's own {:.1} %", p95 * 100.0, FIRE_OWN * 100.0);
 }

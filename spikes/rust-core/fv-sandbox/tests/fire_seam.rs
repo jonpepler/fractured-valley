@@ -22,9 +22,10 @@ fn lum(p: &[u8]) -> f64 { 0.2126 * p[0] as f64 + 0.7152 * p[1] as f64 + 0.0722 *
 struct Cam { scale: u32, pan: bool }
 
 /// The valley under `sky`, its campfire laid and lit as `night_fire.rs`
-/// lays it, at scale 2: the picture before the fire is lit, and one 40
-/// frames after the torch went out, drawn at the cold picture's exposure.
-fn campfire(sky: Sky) -> (Vec<u8>, Vec<u8>) {
+/// lays it, at scale 2: the picture before the fire is lit, and the 60
+/// from 20 frames before the torch went out to 40 after (frames 220 to
+/// 279), drawn at the cold picture's exposure.
+fn campfire(sky: Sky) -> (Vec<u8>, Vec<Vec<u8>>) {
     let cams = [Cam { scale: 2, pan: false }];
     let mut s = Sandbox::generated(40, 7).unwrap();
     s.set_film(true);
@@ -90,7 +91,7 @@ fn campfire(sky: Sky) -> (Vec<u8>, Vec<u8>) {
             // The eye settles on the cold camp, then holds: the fire can only
             // add light, so nothing drawn may darken.
             if k == 39 { cold = px.clone(); r.exposure.fixed = Some(r.stats.exposure); r.exposure.adapt = false }
-            if k == 279 { lit = px }
+            if (220..280).contains(&k) { lit.push(px) }
         }
     }
     (cold, lit)
@@ -137,9 +138,17 @@ fn toward(elev: f64) -> [i64; 3] {
 fn a_campfire_never_darkens_the_ground_round_it_at_dusk_or_sunset() {
     let mut bad = Vec::new();
     for elev in [-3.0, 5.0] {
+        // (Judged on the mean of 60 frames of the fire burning, 220 to
+        // 279, since 31 Dec: before, on frame 279 alone. The ground by a
+        // flickering fire reads up to three hundredths either side from one
+        // frame to the next. In the nearest ring at -3°, main on 31 Dec read
+        // 0.970 at frame 279, 0.968 on the mean, 0.939 at its worst frame;
+        // with the firelight kept over ticks, 0.958, 0.960 and 0.934.)
         let (cold, lit) = campfire(twilight::clear_sky(elev, toward(elev)));
-        let r = rings(&cold, &lit);
-        eprintln!("sun {elev}°: lit over cold, 0.5 to 3 m by half metres: {r:.3?}");
+        let each: Vec<Vec<f64>> = lit.iter().map(|l| rings(&cold, l)).collect();
+        let r: Vec<f64> = (0..each[0].len()).map(|i| each.iter().map(|e| e[i]).sum::<f64>() / each.len() as f64).collect();
+        let worst = each.iter().map(|e| e[0]).fold(f64::MAX, f64::min);
+        eprintln!("sun {elev}°: lit over cold, 0.5 to 3 m by half metres, the mean of {} frames: {r:.3?}; frame 279 alone {:.3?}; the worst frame's nearest ring {worst:.3}", each.len(), each.last().unwrap());
         if r.iter().any(|&v| v < 1.0) { bad.push(format!("sun {elev}°: {r:.3?}")) }
         // Until that holds, no worse than on 29 Dec 2026 at -3° (0.969 and
         // 0.895 in the two nearest rings), so a pool that takes the sky's

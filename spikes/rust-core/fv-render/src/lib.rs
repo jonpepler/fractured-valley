@@ -670,6 +670,8 @@ pub struct Renderer {
     /// sun is still up (look.rs `twilight_cover`).
     held_cover: Option<f32>,
     last_tick: u64,
+    /// The firelight on each surface, kept over ticks (`FireHist`).
+    fire_hist: FireHist,
     pub exposure: Exposure,
     pub grade: Grade,
     /// Tone curve on light: a surface shows as (light / exposure) ^ this.
@@ -899,7 +901,7 @@ impl Renderer {
         Renderer {
             device, queue, width, height, out_format, globals, sprite_group, composite_layout,
             block_pipe, tuft_pipe, twig_pipe, smoke_pipe, flame_pipe, composite_pipe, bloom_across_pipe, bloom_down_pipe,
-            native: None, instances: None, block_cache: None, block_groups: None, world_box: None, target: None, current_exposure: None, current_day: 1.0, current_middle: None, current_plain: None, current_night: None, night_target: 0.0, fire_pool: 0.0, fire_pool_now: 0.0, adapt_w: 0.0, eye_dim: 1.0, held_cover: None, last_tick: 0,
+            native: None, instances: None, block_cache: None, block_groups: None, world_box: None, target: None, current_exposure: None, current_day: 1.0, current_middle: None, current_plain: None, current_night: None, night_target: 0.0, fire_pool: 0.0, fire_pool_now: 0.0, adapt_w: 0.0, eye_dim: 1.0, held_cover: None, last_tick: 0, fire_hist: FireHist::default(),
             exposure: Exposure::default(), grade: Grade::default(), light_curve: 0.6, sky_light_w_m2: None, stats: Stats::default(), living: fv_draw::Living::default(), time_offset_s: 0.0, figures, min_figure_px: 3.0, figure_look: FigureLook::default(), figure_radii: Default::default(), hold_poses: false, frame_key: None, frame_cache: None, uploaded: None,
             sky: Sky::afternoon(), far_blend: [0.0; 2], sky_pipe,
         }
@@ -1173,7 +1175,13 @@ impl Renderer {
         let clock = std::time::Instant::now();
         let (frame, kept_sprites) = match (key, self.frame_cache.take()) {
             (Some(k), Some((was, f))) if k == was => (f, true),
-            _ => { self.uploaded = None; (self.build(view), false) }
+            _ => {
+                self.uploaded = None;
+                let mut hist = std::mem::take(&mut self.fire_hist);
+                let f = self.build(view, &mut hist);
+                self.fire_hist = hist;
+                (f, false)
+            }
         };
         #[cfg(not(target_arch = "wasm32"))]
         let sprite_cpu_us = clock.elapsed().as_secs_f32() * 1e6;
@@ -1670,7 +1678,7 @@ impl Renderer {
     }
 
     /// Walk the view and make this frame's sprites.
-    fn build(&self, view: &View) -> Frame {
+    fn build(&self, view: &View, hist: &mut FireHist) -> Frame {
         let adapt = self.exposure.adapt;
         let (nx, ny, nz) = (view.nx, view.ny, view.nz);
         let idx = |x: usize, y: usize, z: usize| (z * ny + y) * nx + x;
@@ -1744,6 +1752,9 @@ impl Renderer {
             for (k, &i) in surface_cells.iter().enumerate() { let col = i % (nx * ny); if ff.weight(col) > 0.0 && r[col] > i / (nx * ny) + 1 { sky_share[k] = 0.0 } if view.cells[i].sky > 0.0 { sky_share[k] = view.cells[i].sky } }
         }
         if let Some(p) = spread.as_ref() { for (&k, &q) in p.at.iter().zip(&p.sky) { sky_share[k] = q } }
+        // (Which fire pools each surface, and how much of it it sees.)
+        let mut near_fire: Vec<Option<(usize, f32)>> = vec![None; surface_cells.len()];
+        if let Some(p) = spread.as_ref() { for (&k, &f) in p.at.iter().zip(&p.seen_by) { near_fire[k] = Some(f) } }
         let pools = spread.map(|p| { let moved = smooth(view, &p.cells, p.moved, SMOOTH_PASSES, part); (p.at, p.add, moved) });
         let metered = pools.as_ref().map(|(at, _, moved)| {
             let mut l = surface_light.clone();
@@ -1769,6 +1780,12 @@ impl Renderer {
         if let Some((at, add, _)) = pools {
             for (&k, add) in at.iter().zip(&add) { for b in 0..3 { surface_light[k][b] += add[b] } }
         }
+        // (The fire's light on each surface, pooled as above, still goes
+        // with the few packets of this tick: kept over ticks, `FireHist`.)
+        // The exposure, the middle and the night's key still go by this
+        // tick's light, as before: only what is drawn is kept over ticks.
+        let tick_light = if shares_given { surface_light.clone() } else { Vec::new() };
+        match fires.as_ref() { Some(ff) if shares_given => hist.steady(view, ff, &surface_cells, &mut surface_light, &sky_share, &near_fire), _ => hist.clear() }
         let surface_glow = glow_split(view, &surface_cells);
         let gas_glow = glow_split(view, &gases);
         // Gas records only the light it caught, and thin gas catches a packet
@@ -1807,7 +1824,7 @@ impl Renderer {
         f.surface_light = surface_cells.iter().copied().zip(surface_light.iter().copied()).collect();
         f.surface_light.sort_unstable_by_key(|p| p.0);
         // (And of it, the night sky's share: for figures, `figures::bones`.)
-        f.surface_sky = surface_cells.iter().copied().zip(surface_light.iter().zip(&sky_share).map(|(l, q)| l.map(|v| v * q))).collect();
+        f.surface_sky = surface_cells.iter().copied().zip((0..surface_cells.len()).map(|k| tick_light.get(k).unwrap_or(&surface_light[k])).zip(&sky_share).map(|(l, q)| l.map(|v| v * q))).collect();
         f.surface_sky.sort_unstable_by_key(|p| p.0);
         // A whole box (no blocks, not offset): its far edges are cuts through
         // the ground, drawn as such.
@@ -1867,7 +1884,7 @@ impl Renderer {
         }
         // Light by surface cell, to light a gentle riser as the turf on it.
         let light_at = |j: usize| surface_cells.binary_search(&j).ok().map(|k| surface_light[k]);
-        for ((((&(i, open), light), own_glow), fire_lit), &sky_q) in surfaces.iter().zip(&surface_light).zip(&surface_glow).zip(&fire_lit).zip(&sky_share) {
+        for (k, ((((&(i, open), light), own_glow), fire_lit), &sky_q)) in surfaces.iter().zip(&surface_light).zip(&surface_glow).zip(&fire_lit).zip(&sky_share).enumerate() {
             let c = &view.cells[i];
             let (x, y, z) = (i % nx, i / nx % ny, i / (nx * ny));
             let cover = if c.kind == SOLID { covers.get(&[x as i32 + at[0], y as i32 + at[1], z as i32 + at[2]]).copied().unwrap_or_default() } else { CellCovers::default() };
@@ -1979,7 +1996,7 @@ impl Renderer {
                 mirror: [mirror[0], mirror[1], mirror[2], reflect],
                 living,
             };
-            let lsum: f32 = light.iter().sum();
+            let lsum: f32 = tick_light.get(k).unwrap_or(light).iter().sum();
             let self_lit = c.glow.iter().sum::<f32>() > SELF_LIT_W;
             if !self_lit && lsum > LIT_MIN { f.lit_light.push(lsum) }
             if shares_given && !self_lit && lsum * sky_q > LIT_MIN { f.night_lit.push(lsum * sky_q) }
@@ -1989,8 +2006,11 @@ impl Renderer {
             // rim, or shaded within it, is the night's. The middle the eye
             // lifts the dark by is the night's alone: what the fire lights
             // isn't what it must read in the dark.
+            // (The pool it keys on, as drawn: kept over ticks, `FireHist`,
+            // so the pool shows as bright as the eye takes it to be.)
             let by_fire = *fire_lit;
-            if adapt && !self_lit && open[2] && lsum > LIT_MIN && by_fire && fires.as_ref().is_some_and(|ff| ff.weight(y * nx + x) > 0.5) { f.fire_light.push((lsum, [x as i32 + at[0], y as i32 + at[1], z as i32 + at[2]])) }
+            let drawn_sum: f32 = light.iter().sum();
+            if adapt && !self_lit && open[2] && drawn_sum > LIT_MIN && by_fire && fires.as_ref().is_some_and(|ff| ff.weight(y * nx + x) > 0.5) { f.fire_light.push((drawn_sum, [x as i32 + at[0], y as i32 + at[1], z as i32 + at[2]])) }
             if adapt && !self_lit && lsum > 0.0 && !(by_fire && fires.as_ref().is_some_and(|ff| ff.weight(y * nx + x) > 0.0)) { f.seen_light.push((lsum, [x as i32 + at[0], y as i32 + at[1], z as i32 + at[2]])) }
             if open[2] && c.kind == SOLID { let top = z as i32 + at[2] + 1; f.floor_z = Some(f.floor_z.map_or(top, |b| b.min(top))) }
             let list = if c.kind == POROUS { &mut f.tufts } else { &mut f.blocks };
@@ -2750,11 +2770,226 @@ fn despeckle(view: &View, cells: &[usize], values: Vec<[f32; 3]>, floor: f32, by
 fn with_sky_share(open: f32, share: f32) -> f32 { open.clamp(0.0, 1.0) + 2.0 * (share.clamp(0.0, 1.0) * SKY_SHARE_STEPS).round() }
 const SKY_SHARE_STEPS: f32 = 63.0;
 
+/// A fire's light on the surfaces about it, kept over ticks (view only).
+/// The sim lights them with whole packets (about 1 W/m² each): a cell a
+/// metre out catches one about every 17 ticks, two metres out one in 100,
+/// and none between; and which glowing column is a cell's nearest, so how
+/// it is pooled (`keep_firelight`), changes as the flames do. Drawn as it
+/// comes, the ground round a fire flickers far more than the fire. So each
+/// surface the fire pools keeps its light from that fire (all but the
+/// sky's share) as a share of that fire's glow, a running mean over about
+/// `FIRE_PACKETS` of its own packets (a near cell catching many, over a
+/// tick or two; a far one over up to `FIRE_HIST_MAX` ticks; its first
+/// ticks the plain mean of those seen, `Kept`), and is drawn at that share
+/// of its fire's glow now: a flare shows at once, a fire put out takes its
+/// light with it, and another fire's land doesn't move. Each ring about a
+/// fire (`FIRE_RING`) keeps the light it caught the same way, and where it
+/// is kept long (`FIRE_RING_LONG`) its surfaces are drawn to give that
+/// out: so however surfaces come and go as the flames reach out and draw
+/// back, a ring is drawn at its light's own mean. A surface that now sees
+/// more or less of its fire (a wall moved in the way) starts afresh, so
+/// shadows come and go at once. Fires are followed from tick to tick by
+/// where their glow is (within `FIRE_FOLLOW`), and a surface is known by
+/// where it is from its fire's anchor, which follows the fire once it has
+/// moved (`FIRE_STILL`): a torch carried keeps its light about it. A view
+/// moved (more or less of a fire's glow in it) draws on as before. A world
+/// drawn from an earlier tick starts afresh; the same tick drawn again
+/// keeps what was kept. Only by night by a fire whose view gives the sky's
+/// shares. The exposure, the middle and the night's key are metered on the
+/// light as it comes, as before, but the pool the eye keys on, on the
+/// light as drawn.
+#[derive(Default)]
+struct FireHist { tick: Option<u64>, frame: [i32; 6], fires: Vec<FireKept> }
+
+/// One fire's light kept over ticks (`FireHist`): where its glow is (world
+/// cells), the cell its surfaces are known from, its glow last drawn, by
+/// surface (where it is from that cell) its share of the glow, its packets
+/// a tick and how much of the fire it saw, and by ring (`FIRE_RING`) about
+/// that cell its surfaces' share of the glow and their packets a tick.
+#[derive(Default)]
+struct FireKept { at: [f32; 3], anchor: [i32; 3], glow: f32, cells: std::collections::HashMap<[i32; 3], Kept<[f32; 3]>>, rings: std::collections::HashMap<i32, Kept<f32>> }
+
+/// A running mean kept over ticks (`FireHist`): the mean, the packets a
+/// tick it is kept over, how much of its fire its surface saw (for a
+/// ring, what its surfaces kept, all told, when last drawn), and the
+/// weight it holds (from 0 when new to 1 once kept long: so its first
+/// ticks are the plain mean of those seen, no one tick's packets kept
+/// long).
+#[derive(Clone, Copy, Default)]
+struct Kept<T> { mean: T, rate: f32, sees: f32, weight: f32 }
+
+/// The packets a surface's light is averaged over (`FireHist`): its noise
+/// about one part in √30, under a fifth.
+const FIRE_PACKETS: f32 = 30.0;
+/// A packet of firelight on a cell's face, W/m² (as the sim sends it).
+const FIRE_PACKET_W_M2: f32 = 1.0;
+/// The longest a surface's light is averaged over, ticks (`FireHist`):
+/// five seconds of play.
+const FIRE_HIST_MAX: f32 = 100.0;
+/// How far a fire's glow may move between ticks and still be the same
+/// fire (`FireHist`), world cells: a torch carried at a run.
+const FIRE_FOLLOW: f32 = 20.0;
+/// How much more or less of a fire's glow a moved view must hold for
+/// what is kept to be rescaled (`FireHist`): a twentieth.
+const FIRE_PAN_GLOW: f32 = 0.05;
+/// How long a ring's light must be kept, ticks, for its surfaces to be
+/// drawn to give out its kept light (`FireHist`): half a second.
+const FIRE_RING_LONG: f32 = 10.0;
+/// The most a ring's surfaces are drawn brighter than they keep, to give
+/// out the ring's kept light (`FireHist`).
+const FIRE_RING_MAX: f32 = 4.0;
+/// How far a fire's glow may wander as it flickers, the fire standing
+/// still (`FireHist`), world cells.
+const FIRE_STILL: f32 = 2.0;
+
+impl FireHist {
+    fn clear(&mut self) { self.tick = None; self.fires.clear() }
+
+    /// The light on `cells` (as drawn, its fire's pools in it), its fire's
+    /// part (all but `sky` of it) kept over ticks where `near` gives the
+    /// fire that pools it (`fires.fires`) and how much of it the cell sees.
+    fn steady(&mut self, view: &View, fires: &FireField, cells: &[usize], light: &mut [[f32; 3]], sky: &[f32], near: &[Option<(usize, f32)>]) {
+        type Map<K, V> = std::collections::HashMap<K, V>;
+        let ticks = self.tick.filter(|&t| view.tick >= t).map(|t| view.tick - t);
+        if ticks.is_none() { self.fires.clear() }
+        let frame = [view.at[0], view.at[1], view.at[2], view.nx as i32, view.ny as i32, view.nz as i32];
+        let moved = self.tick.is_some() && frame != self.frame;
+        let mut was = std::mem::take(&mut self.fires);
+        // Each fire now: what was kept of it, the rescale for a view moved,
+        // and whether it is new.
+        let mut now: Vec<(FireKept, f32, bool)> = Vec::with_capacity(fires.fires.len());
+        for &(at, glow) in &fires.fires {
+            // The same fire as before: the nearest within `FIRE_FOLLOW`.
+            let d2 = |p: &[f32; 3]| (0..3).map(|k| (p[k] - at[k]).powi(2)).sum::<f32>();
+            let old = was.iter().enumerate().filter(|(_, w)| d2(&w.at) <= FIRE_FOLLOW * FIRE_FOLLOW)
+                .min_by(|a, b| d2(&a.1.at).total_cmp(&d2(&b.1.at))).map(|(j, _)| j);
+            let round = at.map(|v| v.round() as i32);
+            let fresh = old.is_none();
+            let mut kept = old.map(|j| was.swap_remove(j)).unwrap_or(FireKept { anchor: round, ..Default::default() });
+            // (Its anchor follows the fire once it has moved, and what is
+            // kept, known by where it is from the anchor, with it; a fire
+            // flickering where it stands keeps it, its light on the same
+            // ground.)
+            if (0..3).any(|k| (at[k] - kept.anchor[k] as f32).abs() > FIRE_STILL) { kept.anchor = round }
+            // (A view moved holds more or less of the fire's glow, its
+            // light on the ground the same: what was kept, rescaled. Only
+            // for a real loss or gain, not the flames' flicker.)
+            let rescale = if moved && kept.glow > 0.0 && glow > 0.0 && (kept.glow / glow - 1.0).abs() > FIRE_PAN_GLOW { kept.glow / glow } else { 1.0 };
+            kept.at = at;
+            kept.glow = glow;
+            now.push((kept, rescale, fresh));
+        }
+        let a_of = |rate: f32| -> f32 {
+            let tau = (FIRE_PACKETS / rate.max(1e-6)).clamp(1.0, FIRE_HIST_MAX);
+            1.0 - (1.0 - 1.0 / tau).powf(ticks.unwrap_or(0).min(1000) as f32)
+        };
+        // (The packets a tick are counted over the longest mean, whatever
+        // the light's: counted as fast, a burst would shorten the mean as it
+        // came, and the light be kept darker than it is.)
+        let a_rate = a_of(0.0);
+        let (nx, ny) = (view.nx, view.ny);
+        let pos = |i: usize| [view.at[0] + (i % nx) as i32, view.at[1] + (i / nx % ny) as i32, view.at[2] + (i / (nx * ny)) as i32];
+        let ring_of = |key: &[i32; 3]| (((key[0] * key[0] + key[1] * key[1]) as f32).sqrt() / FIRE_RING) as i32;
+        let mut cells_now: Vec<Map<[i32; 3], Kept<[f32; 3]>>> = (0..now.len()).map(|_| Map::new()).collect();
+        // (By fire and ring: the light caught now, its packets, and its
+        // surfaces; and what each surface draws, kept: where, its fire and
+        // ring, and its sky's share.)
+        let mut caught: Vec<Map<i32, (f32, f32, f32)>> = (0..now.len()).map(|_| Map::new()).collect();
+        let mut drawn: Vec<(usize, usize, i32, f32, [f32; 3])> = Vec::new();
+        for (k, (&i, l)) in cells.iter().zip(light.iter()).enumerate() {
+            let Some((f, sees)) = near.get(k).copied().flatten() else { continue };
+            let Some((kept, rescale, _)) = now.get(f) else { continue };
+            let glow = kept.glow;
+            if glow <= 0.0 { continue }
+            let q = sky[k].clamp(0.0, 1.0);
+            let share = l.map(|v| v * (1.0 - q) / glow);
+            let rate = l.iter().sum::<f32>() * (1.0 - q) / FIRE_PACKET_W_M2;
+            let p = pos(i);
+            let key: [i32; 3] = std::array::from_fn(|b| p[b] - kept.anchor[b]);
+            let found = kept.cells.get(&key).copied();
+            // (A surface new, or seeing more or less of its fire, starts
+            // afresh.)
+            let mut e = found.filter(|o| (o.sees - sees).abs() < 0.01).map(|o| Kept { mean: o.mean.map(|v| v * rescale), ..o }).unwrap_or(Kept { mean: share, rate, sees, weight: 0.0 });
+            let a = a_of(e.rate);
+            e.weight += a * (1.0 - e.weight);
+            let gain = (a / e.weight.max(1e-6)).min(1.0);
+            for b in 0..3 { e.mean[b] += gain * (share[b] - e.mean[b]) }
+            e.rate += a_rate * (rate - e.rate);
+            let ring = ring_of(&key);
+            let c = caught[f].entry(ring).or_default();
+            c.0 += share.iter().sum::<f32>();
+            c.1 += rate;
+            c.2 += 1.0;
+            drawn.push((k, f, ring, q, e.mean));
+            cells_now[f].insert(key, e);
+        }
+        // Each ring round a fire keeps the light it caught, as a running
+        // mean like its surfaces' (over its surfaces' packets), and its
+        // surfaces are drawn to give that out: so however surfaces come
+        // and go (the flames reaching out and drawing back, each surface
+        // starting from what it catches as it comes, the most when it
+        // comes), a ring is drawn as bright as its light's own mean. A ring
+        // new starts from what it catches now, as does each ring of a fire
+        // new or of a view moved as the ticks go on; a ring none of whose
+        // surfaces it pools now is let go.
+        let mut sums: Vec<Map<i32, f32>> = (0..now.len()).map(|_| Map::new()).collect();
+        for &(_, f, ring, _, e) in &drawn { *sums[f].entry(ring).or_default() += e.iter().sum::<f32>() }
+        let mut scale: Vec<Map<i32, f32>> = (0..now.len()).map(|_| Map::new()).collect();
+        for (f, (kept, _, fresh)) in now.iter_mut().enumerate() {
+            let mut rings = Map::new();
+            for (&ring, &(sum, rate, n)) in &caught[f] {
+                let old = kept.rings.get(&ring).copied();
+                // (A view moved holds more or less of the ring. Drawn again
+                // at the same tick (a pan, paused): what it kept, scaled by
+                // how much more or less its surfaces in view keep now, so it
+                // neither jumps nor takes one tick's packets. Moved as the
+                // ticks go on: it starts again from what it catches, as
+                // the fire's light may have spread or drawn in since.)
+                let held = sums[f].get(&ring).copied().unwrap_or(0.0);
+                let mut r = match old {
+                    Some(o) if !*fresh && moved && ticks == Some(0) && o.sees > 0.0 && held > 0.0 => Kept { mean: o.mean * held / o.sees, ..o },
+                    Some(o) if !*fresh && !moved => o,
+                    _ => Kept { mean: sum, rate: rate / n, sees: 0.0, weight: 0.0 },
+                };
+                let a = a_of(r.rate);
+                r.weight += a * (1.0 - r.weight);
+                r.mean += (a / r.weight.max(1e-6)).min(1.0) * (sum - r.mean);
+                r.rate += a_rate * (rate / n - r.rate);
+                r.sees = held;
+                rings.insert(ring, r);
+            }
+            // (Only where the light is kept long: near the fire, its
+            // surfaces catch packets enough to follow it within a few
+            // ticks, and are drawn as they keep it.)
+            for (&ring, &total) in &sums[f] {
+                let Some(&Kept { mean, rate, .. }) = rings.get(&ring) else { continue };
+                if FIRE_PACKETS / rate.max(1e-6) <= FIRE_RING_LONG { continue }
+                scale[f].insert(ring, if total > 0.0 { (mean / total).min(FIRE_RING_MAX) } else { 0.0 });
+            }
+            kept.rings = rings;
+        }
+        for &(k, f, ring, q, e) in &drawn {
+            let g = now[f].0.glow * scale[f].get(&ring).copied().unwrap_or(1.0);
+            let l = &mut light[k];
+            *l = std::array::from_fn(|b| l[b] * q + e[b] * g);
+        }
+        self.fires = now.into_iter().zip(cells_now).map(|((mut k, _, _), c)| { k.cells = c; k }).collect();
+        self.tick = Some(view.tick);
+        self.frame = frame;
+    }
+}
+
 /// Where a fire's light reaches: for each column (x fastest), the nearest
 /// column holding a glowing cell (a burning log, a flame) and how far it is
 /// (cells), and each such column's light's height (the middle of its
-/// glowing cells, view cells). None if nothing glows.
-struct FireField { dist: Vec<f32>, src: Vec<u32>, src_z: Vec<f32>, lights: Vec<([f32; 3], [f32; 3])> }
+/// glowing cells, view cells). None if nothing glows. Glowing columns
+/// within `FIRE_JOIN` of each other are one fire (`fires`: where its glow
+/// is, world cells, and how much, W, all the glow nearest it; `fire_of`: by glowing column, which).
+struct FireField { dist: Vec<f32>, src: Vec<u32>, src_z: Vec<f32>, lights: Vec<([f32; 3], [f32; 3])>, fire_of: Vec<u32>, fires: Vec<([f32; 3], f32)> }
+
+/// Glowing columns this near each other (cells, across or along) are one
+/// fire (`FireField::fires`): a camp's logs and flames, not the next camp.
+const FIRE_JOIN: isize = 5;
 
 impl FireField {
     /// How far within the fire's reach column `col` is: 1 to `FIRE_FULL`,
@@ -2800,7 +3035,41 @@ fn fire_field(view: &View) -> Option<FireField> {
             }
         }
     }
-    Some(FireField { dist: dist.into_iter().map(|d| d.sqrt()).collect(), src, src_z, lights })
+    // Fires: glowing columns joined to any within `FIRE_JOIN`.
+    let mut parent: Vec<u32> = (0..plane as u32).collect();
+    fn root(p: &mut [u32], mut a: u32) -> u32 { while p[a as usize] != a { p[a as usize] = p[p[a as usize] as usize]; a = p[a as usize] } a }
+    for c in (0..plane).filter(|&c| zn[c] > 0) {
+        let (x, y) = ((c % nx) as isize, (c / nx) as isize);
+        for b in (y - FIRE_JOIN).max(0)..=(y + FIRE_JOIN).min(ny as isize - 1) { for a in (x - FIRE_JOIN).max(0)..=(x + FIRE_JOIN).min(nx as isize - 1) {
+            let d = b as usize * nx + a as usize;
+            if d < c && zn[d] > 0 { let (ra, rb) = (root(&mut parent, c as u32), root(&mut parent, d as u32)); parent[ra as usize] = rb }
+        }}
+    }
+    let mut fire_of = vec![u32::MAX; plane];
+    let mut fires: Vec<([f32; 3], f32)> = Vec::new();
+    let mut id = std::collections::HashMap::new();
+    for c in (0..plane).filter(|&c| zn[c] > 0) {
+        let r = root(&mut parent, c as u32);
+        let f = *id.entry(r).or_insert_with(|| { fires.push(([0.0; 3], 0.0)); fires.len() as u32 - 1 });
+        fire_of[c] = f;
+        let g: f32 = glow[c].iter().sum();
+        let at = [(c % nx) as f32 + 0.5 + view.at[0] as f32, (c / nx) as f32 + 0.5 + view.at[1] as f32, src_z[c] + view.at[2] as f32];
+        let e = &mut fires[f as usize];
+        for k in 0..3 { e.0[k] += at[k] * g }
+        e.1 += g;
+    }
+    for f in &mut fires { if f.1 > 0.0 { f.0 = f.0.map(|v| v / f.1) } }
+    // (Its glow, all of it: embers below `SELF_LIT_W` light the land too,
+    // each counted to the fire of its nearest glowing column.)
+    for f in &mut fires { f.1 = 0.0 }
+    for (i, c) in view.cells.iter().enumerate() {
+        let g: f32 = c.glow.iter().sum();
+        if g <= 0.0 { continue }
+        let s = src[i % plane];
+        if s == u32::MAX { continue }
+        if let Some(&f) = fire_of.get(s as usize) { if f != u32::MAX { fires[f as usize].1 += g } }
+    }
+    Some(FireField { dist: dist.into_iter().map(|d| d.sqrt()).collect(), src, src_z, lights, fire_of, fires })
 }
 
 /// By night, near a fire (`FireField::weight`), its light arrives as
@@ -2829,20 +3098,25 @@ fn keep_firelight(view: &View, cells: &[usize], mut values: Vec<[f32; 3]>, sim_l
     let plane = nx * ny;
     let roofs = roofs(view);
     let rings = (FIRE_REACH as f32 / FIRE_RING) as usize + 1;
-    // The pools: by ring, roofed or not, top or side, and kind.
+    // The pools: by fire (the nearest: one fire's light isn't given to
+    // land by another), ring, roofed or not, top or side, and kind.
+    let fire_pools = rings * 16;
+    let fire_of = |col: usize| fires.fire_of.get(fires.src[col] as usize).copied().unwrap_or(0) as usize;
     let pool_of = |i: usize, col: usize| -> usize {
         let covered = roofs[col] > i / plane + 1;
         let top = i + plane >= view.cells.len() || view.cells[i + plane].kind != SOLID;
         let kind = if by_kind { view.cells[i].kind.min(3) as usize } else { 0 };
         let ring = ((fires.dist[col] / FIRE_RING) as usize).min(rings - 1);
-        ((kind * 2 + covered as usize) * 2 + top as usize) * rings + ring
+        fire_of(col) * fire_pools + ((kind * 2 + covered as usize) * 2 + top as usize) * rings + ring
     };
-    let pools = rings * 16;
+    let pools = fire_pools * fires.fires.len().max(1);
     let (mut energy, mut weight) = (vec![[0.0f32; 3]; pools], vec![0.0f32; pools]);
     // (where in `cells`, the cell, its class, its ring position, how much
     // the fire sees it, what was moved off it, the sky's light on it,
     // whether it is pooled: not the fire's middle)
     let mut near: Vec<(usize, usize, usize, f32, f32, [f32; 3], f32, bool)> = Vec::new();
+    // (And by each: its fire, and how much of it it sees.)
+    let mut seen_by: Vec<(usize, f32)> = Vec::new();
     // Only the fire's light is pooled: the sky's (at dusk most of the
     // light, by moonlight some) stays on each cell, else what the fire
     // can't see would give its skylight to what it can. The sky's light on
@@ -2891,6 +3165,7 @@ fn keep_firelight(view: &View, cells: &[usize], mut values: Vec<[f32; 3]>, sim_l
         for b in 0..3 { energy[pool][b] += given[b] }
         if dim { weight[pool] += lit }
         near.push((k, i, pool - pool % rings, fires.dist[col] / FIRE_RING - 0.5, if dim { lit } else { 0.0 }, moved, base.iter().sum::<f32>(), dim));
+        seen_by.push((fire_of(col), lit));
     }
     if energy.iter().all(|e| *e == [0.0; 3]) { return (values, None) }
     // Each class's light by distance: the energy and the cells it reaches,
@@ -2931,7 +3206,7 @@ fn keep_firelight(view: &View, cells: &[usize], mut values: Vec<[f32; 3]>, sim_l
     };
     let mut given = vec![0.0f32; pools];
     for &(_, _, class, r, lit, _, _, _) in &near { given[class] += lit * at_r(class, r).iter().sum::<f32>() }
-    let mut out = Pooled { at: Vec::with_capacity(near.len()), cells: Vec::with_capacity(near.len()), add: Vec::with_capacity(near.len()), moved: Vec::with_capacity(near.len()), fire_lit: Vec::with_capacity(near.len()), sky: Vec::with_capacity(near.len()) };
+    let mut out = Pooled { seen_by, at: Vec::with_capacity(near.len()), cells: Vec::with_capacity(near.len()), add: Vec::with_capacity(near.len()), moved: Vec::with_capacity(near.len()), fire_lit: Vec::with_capacity(near.len()), sky: Vec::with_capacity(near.len()) };
     for (k, i, class, r, lit, moved, base, dim) in near {
         let total: f32 = energy[class..class + rings].iter().map(|e| e.iter().sum::<f32>()).sum();
         out.at.push(k);
@@ -2988,7 +3263,7 @@ fn fire_sees(view: &View, fires: &FireField, i: usize) -> f32 {
 /// light is smoothed: it is smooth already, and so doesn't bleed past a
 /// roof's edge), what was moved off it, and whether the fire lights it more
 /// than the sky does.
-struct Pooled { at: Vec<usize>, cells: Vec<usize>, add: Vec<[f32; 3]>, moved: Vec<[f32; 3]>, fire_lit: Vec<bool>, sky: Vec<f32> }
+struct Pooled { seen_by: Vec<(usize, f32)>, at: Vec<usize>, cells: Vec<usize>, add: Vec<[f32; 3]>, moved: Vec<[f32; 3]>, fire_lit: Vec<bool>, sky: Vec<f32> }
 
 /// Smooth light in two parts: its brightness over a small neighbourhood (so
 /// shadow edges stay sharp), its colour over a wider one. Dim corners get only
@@ -3421,6 +3696,115 @@ mod firelight_tests {
             let (was, now) = (total(&light, f), total(&after, f));
             assert!((now - was).abs() <= 1e-3 * was, "the far kind {f}: {now:e} given back of {was:e}");
         }
+    }
+
+    /// Two camps 6 m apart on open ground, lit as the sim lights it: by
+    /// whole packets of 1 W/m², each cell catching one with a chance
+    /// falling from 0.35 a tick by e every 0.57 m (a metre out one in 17
+    /// ticks, two metres one in 100), and by a steady sky. Kept over ticks
+    /// (`FireHist`), the ground is drawn at its pooled light's own mean
+    /// and calm; one camp put out takes its pool with it at once,
+    /// the other's unmoved; a torch carried keeps its pool as it goes.
+    #[test]
+    fn firelight_kept_over_ticks_is_true_calm_and_follows_each_fire() {
+        const N: usize = 140;
+        let f = fv_core::scene::campfire(N, 16);
+        let (cx, cy, _) = f.fire;
+        let sim = fv_core::sim::Sim::new(f.world, fv_core::rad::Sky::moon());
+        let mut v = fv_core::view::Viewer::new().view_sim(&sim);
+        let (nx, ny) = (v.nx, v.ny);
+        let plane = nx * ny;
+        let cells: Vec<usize> = (0..plane).map(|c| 4 * plane + c).filter(|&i| v.cells[i].kind != AIR && v.cells[i + plane].kind == AIR).collect();
+        let sky = [0.02f32, 0.025, 0.04];
+        let chance = |d: f32| 0.35 * (-d / 5.65).exp();
+        let mut seed = 12345u64;
+        let mut rand = move || { seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407); (seed >> 33) as f32 / (1u64 << 31) as f32 };
+        let mut hist = FireHist::default();
+        // One tick: the fires at `at` (column x, y), drawn; the light of
+        // each cell as drawn.
+        let tick = |v: &mut View, t: u64, at: &[(usize, usize)], rand: &mut dyn FnMut() -> f32, hist: &mut FireHist| -> (Vec<[f32; 3]>, Vec<[f32; 3]>) {
+            v.tick = t;
+            for &i in &cells { v.cells[i + plane].glow = [0.0; 3] }
+            for &(x, y) in at { v.cells[5 * plane + y * nx + x].glow = [1.0, 0.5, 0.1] }
+            let light: Vec<[f32; 3]> = cells.iter().map(|&i| {
+                let (x, y) = ((i % nx) as f32, (i / nx % ny) as f32);
+                let hits: f32 = at.iter().map(|&(fx, fy)| if rand() < chance(((x - fx as f32).powi(2) + (y - fy as f32).powi(2)).sqrt()) { 1.0 } else { 0.0 }).sum();
+                [sky[0] + hits * 0.6, sky[1] + hits * 0.3, sky[2] + hits * 0.1]
+            }).collect();
+            let fires = fire_field(v);
+            let lone = vec![[0.0; 3]; cells.len()];
+            let (mut drawn, pooled) = keep_firelight(v, &cells, light.clone(), Some(&light), lone, fires.as_ref(), 1.0, true);
+            let (mut sky_q, mut near) = (vec![1.0f32; cells.len()], vec![None; cells.len()]);
+            if let Some(p) = pooled {
+                for (&k, a) in p.at.iter().zip(&p.add) { for b in 0..3 { drawn[k][b] += a[b] } }
+                for ((&k, &q), &f) in p.at.iter().zip(&p.sky).zip(&p.seen_by) { sky_q[k] = q; near[k] = Some(f) }
+            }
+            let pooled = drawn.clone();
+            match fires.as_ref() { Some(ff) => hist.steady(v, ff, &cells, &mut drawn, &sky_q, &near), None => hist.clear() }
+            (drawn, pooled)
+        };
+        let (a, b) = ((cx - 30, cy), (cx + 34, cy));
+        // Cells `lo` to `hi` cells from fire `at`, nearer it than the other.
+        let ring = |at: (usize, usize), other: (usize, usize), lo: f32, hi: f32| -> Vec<usize> {
+            (0..cells.len()).filter(|&k| {
+                let (x, y) = ((cells[k] % nx) as f32, (cells[k] / nx % ny) as f32);
+                let d = |p: (usize, usize)| ((x - p.0 as f32).powi(2) + (y - p.1 as f32).powi(2)).sqrt();
+                d(at) >= lo && d(at) < hi && d(at) < d(other) - 10.0
+            }).collect()
+        };
+        let mean = |l: &[[f32; 3]], ks: &[usize]| ks.iter().map(|&k| l[k].iter().sum::<f32>()).sum::<f32>() / ks.len() as f32;
+        let sky_sum: f32 = sky.iter().sum();
+        let bands = [(14.0, 16.0), (19.0, 21.0), (29.0, 31.0)];
+        let rings: Vec<Vec<usize>> = bands.iter().map(|&(lo, hi)| ring(a, b, lo, hi)).collect();
+        for r in &rings { assert!(r.len() >= 40, "a ring of ground: {}", r.len()) }
+        let (mut sums, mut pooled_sums, mut steps, mut last) = (vec![0.0f32; bands.len()], vec![0.0f32; bands.len()], Vec::new(), None::<Vec<f32>>);
+        for t in 0..800u64 {
+            let (drawn, pooled) = tick(&mut v, t, &[a, b], &mut rand, &mut hist);
+            let now: Vec<f32> = rings.iter().map(|r| mean(&drawn, r) - sky_sum).collect();
+            if t >= 200 {
+                for (s, n) in sums.iter_mut().zip(&now) { *s += n / 600.0 }
+                for (s, r) in pooled_sums.iter_mut().zip(&rings) { *s += (mean(&pooled, r) - sky_sum) / 600.0 }
+                if let Some(l) = &last { steps.push((now[1] - l[1]).abs() / l[1]) }
+            }
+            last = Some(now);
+        }
+        // True: the drawn ring at the mean of its light as pooled tick by
+        // tick, within 3 % (kept over ticks, nothing is lost or made).
+        for ((&(lo, hi), s), p) in bands.iter().zip(&sums).zip(&pooled_sums) {
+            assert!((s / p - 1.0).abs() <= 0.03, "{lo}-{hi} cells out: drawn {s:.4} against pooled as it comes {p:.4}");
+        }
+        // Calm: the ring 2 m out changes from tick to tick far less than
+        // its few packets do (a tick's mean over the ring, as it comes,
+        // changes by about 1 / √(its packets), here over 40 %).
+        steps.sort_by(f32::total_cmp);
+        let median = steps[steps.len() / 2];
+        assert!(median < 0.05, "the ring 2 m out changes {median:.3} a tick");
+        // A view moved and the same tick drawn again (a pan, paused): what
+        // is kept is drawn on, not this tick's few packets.
+        let calm = last.clone().unwrap();
+        hist.frame[0] += 1;
+        let (panned, _) = tick(&mut v, 799, &[a, b], &mut rand, &mut hist);
+        let moved = mean(&panned, &rings[1]) - sky_sum;
+        assert!((moved / calm[1] - 1.0).abs() < 0.05, "the ring 2 m out, the view moved at the same tick: {moved:.4} against {:.4}", calm[1]);
+        // One camp put out: its pool gone at once, the other's unmoved.
+        let near_a = ring(a, b, 14.0, 21.0);
+        let near_b = ring(b, a, 14.0, 21.0);
+        let before = tick(&mut v, 800, &[a, b], &mut rand, &mut hist).0;
+        let after = tick(&mut v, 801, &[b], &mut rand, &mut hist).0;
+        let (a0, a1) = (mean(&before, &near_a) - sky_sum, mean(&after, &near_a) - sky_sum);
+        assert!(a1 <= 0.1 * a0, "the camp put out: its ground {a1:.4} of the fire's light, {a0:.4} before");
+        let (b0, b1) = (mean(&before, &near_b) - sky_sum, mean(&after, &near_b) - sky_sum);
+        assert!((b1 / b0 - 1.0).abs() <= 0.15, "the other camp: {b1:.4} after {b0:.4}");
+        // A torch carried 3 m over open ground, a cell a tick (2 m/s): its
+        // ring 1.4 to 2.1 m out drawn as before all the way.
+        let mut worst = 0.0f32;
+        for s in 0..30 {
+            let at = (b.0, b.1 + s);
+            let drawn = tick(&mut v, 802 + s as u64, &[at], &mut rand, &mut hist).0;
+            let r = ring(at, (0, 0), 14.0, 21.0);
+            worst = worst.max((mean(&drawn, &r) - sky_sum - b0).abs() / b0);
+        }
+        assert!(worst <= 0.25, "a torch carried: its pool within {worst:.3} of where it stood");
     }
 
     /// At dusk most of the light round a campfire is the sky's: pooling
