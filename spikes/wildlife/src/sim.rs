@@ -633,24 +633,9 @@ impl Sim {
     /// One rabbit's mass from the tiles around (the tile itself first, then row order), or what they hold. `hunted`: it counts toward what
     /// predators took today.
     fn take_rabbit(&mut self, tx: i32, ty: i32, hunted: bool) -> i64 {
-        let (w, h) = (self.valley.w, self.valley.h);
-        let mut left = crate::world::RABBIT_MG;
         let extra = self.sw.cover.is_some_and(|c| c.extra);
-        let mut from = |v: &mut crate::world::Valley, xx: i32, yy: i32| {
-            let k = v.idx(xx, yy);
-            let t = &mut v.tiles[k];
-            let e = left.min(t.rabbits);
-            t.rabbits -= e; left -= e;
-            if hunted && !extra { t.rabbit_taken += e; }
-        };
-        from(&mut self.valley, tx, ty);
         // (Where they are thin, no range that size holds a whole one: a death there is still a whole rabbit's, from three times as far about.)
-        for r in if hunted { &[RABBIT_KILL_R][..] } else { &[RABBIT_KILL_R, 3 * RABBIT_KILL_R] } {
-            for yy in (ty - r).max(0)..=(ty + r).min(h - 1) {
-                for xx in (tx - r).max(0)..=(tx + r).min(w - 1) { from(&mut self.valley, xx, yy); }
-            }
-        }
-        crate::world::RABBIT_MG - left
+        self.valley.take_rabbit(tx, ty, if hunted { &[RABBIT_KILL_R] } else { &[RABBIT_KILL_R, 3 * RABBIT_KILL_R] }, hunted && !extra)
     }
 
     /// A rabbit that died above ground on tile `ti` (`world::RABBIT_SURFACE_PM`) lies there as a carcass.

@@ -6,6 +6,7 @@
 //! Everything here is "world truth": minds never read it. Integers only; chance only from
 //! `hash(seed, …)`. All plant and field updates run once a day at midnight.
 
+use crate::sim::RABBIT_KILL_R;
 use crate::units::*;
 use fv_mind_lab::rng::hash;
 
@@ -139,6 +140,12 @@ pub const RABBIT_K_EDGE: i64 = 33_600;
 pub const RABBIT_K_OPEN: i64 = 4_480;
 pub const RABBIT_K_WOOD: i64 = 2_240;
 pub const RABBIT_EDGE_TILES: i32 = 4;
+/// **What a valley opens with** (early January), in per mille of those ceilings: near cover, open grass, wood; and what ground no death has touched
+/// lately holds. Measured on this field with nothing hunting it, the second to sixth January of four valleys (`examples/diag_settle.rs`): 260, 310,
+/// 334, the fullest twentieth of tiles from 674 to 688. (Until December 2026 it opened at 500 everywhere and took two years to come down.)
+pub const RABBIT_START_PM: ([i64; 3], i64) = ([260, 310, 334], 680);
+/// Rounds of deaths and refilling it is laid out by [U, a round figure: with none the patches lay too bare, and the first year fell 10 to 20 % short].
+pub const RABBIT_START_ROUNDS: u64 = 12;
 /// Births (per mille of the stock's mass a day, scaled by room under the capacity) from February
 /// to August (days 32–243): most kittens are born February–August, litters of about 5 after 28–33
 /// days, and few does raise more than 10 young a year [U, wildlifeonline]; 5 young per rabbit a
@@ -467,12 +474,57 @@ impl Valley {
                 tiles.push(t);
             }
         }
-        // Rabbits start at half the capacity, as voles (early January, before breeding).
+        // (Voles start at half: they settle there each January. Rabbits below.)
         let rk = rabbit_k(&tiles, w, h);
-        for (t, k) in tiles.iter_mut().zip(&rk) { t.rabbits = k / 2; }
+        for (t, k) in tiles.iter_mut().zip(&rk) { t.rabbits = k * RABBIT_START_PM.1 / 1000; }
         let mut v = Valley { seed, w, h, tiles, carcasses: vec![], next_carcass: 0, caches: vec![], next_cache: 0, air: 1_000_000_000_000_000, books: Books::default(), searched: vec![], rabbit_k: rk, snow: Default::default() };
         v.books.mass0 = 0; v.books.energy0 = 0;
+        v.settle_rabbits();
         v
+    }
+
+    /// The rabbits a valley opens with (`RABBIT_START_PM`): from full ground, whole ones are taken where they are drawn, likelier where there are more,
+    /// and the ground they left fills again, over some rounds; the last goes down to what the ground settles at. So they lie in patches, as after years
+    /// of births and deaths.
+    fn settle_rabbits(&mut self) {
+        let want: i64 = self.rabbit_k.iter().map(|&k| k * match k { RABBIT_K_EDGE => RABBIT_START_PM.0[0], RABBIT_K_OPEN => RABBIT_START_PM.0[1], _ => RABBIT_START_PM.0[2] } / 1000).sum();
+        let n = self.tiles.len() as u64;
+        for round in 0..=RABBIT_START_ROUNDS {
+            // (Between rounds, more than in January: a winter's deaths come last.)
+            let down_to = if round == RABBIT_START_ROUNDS { want } else { want * 3 / 2 };
+            let mut have: i64 = self.tiles.iter().map(|t| t.rabbits).sum();
+            // (Bounded: where they are this many, one draw in some tens finds a rabbit.)
+            for d in 0..n * 4 {
+                if have - down_to < RABBIT_MG / 2 { break; }
+                let r = hash(self.seed, round, d, 0x7ab8);
+                let ti = (r % n) as usize;
+                if ((r >> 32) % RABBIT_K_EDGE as u64) as i64 >= self.tiles[ti].rabbits { continue; }
+                have -= self.take_rabbit(ti as i32 % self.w, ti as i32 / self.w, &[RABBIT_KILL_R, 3 * RABBIT_KILL_R], false);
+            }
+            if round == RABBIT_START_ROUNDS { break; }
+            for (t, &k) in self.tiles.iter_mut().zip(&self.rabbit_k) {
+                let full = k * RABBIT_START_PM.1 / 1000;
+                if full > 0 { t.rabbits += (t.rabbits + k / 100) * (full - t.rabbits).max(0) / full / 2; }
+            }
+        }
+    }
+
+    /// One rabbit's mass from the tiles around (the tile itself first, then row order, out to each of `within` tiles in turn), or what they hold.
+    /// `booked`: it counts toward what predators took today.
+    pub fn take_rabbit(&mut self, tx: i32, ty: i32, within: &[i32], booked: bool) -> i64 {
+        let mut left = RABBIT_MG;
+        for r in std::iter::once(0).chain(within.iter().copied()) {
+            for yy in (ty - r).max(0)..=(ty + r).min(self.h - 1) {
+                for xx in (tx - r).max(0)..=(tx + r).min(self.w - 1) {
+                    let k = self.idx(xx, yy);
+                    let t = &mut self.tiles[k];
+                    let e = left.min(t.rabbits);
+                    t.rabbits -= e; left -= e;
+                    if booked { t.rabbit_taken += e; }
+                }
+            }
+        }
+        RABBIT_MG - left
     }
 
     #[inline]

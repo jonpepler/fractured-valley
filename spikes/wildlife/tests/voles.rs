@@ -82,25 +82,35 @@ fn voles_have_good_and_bad_years() {
 #[test]
 fn rabbits_that_die_leave_carcasses() {
     use fv_wildlife::{units::{Sub, DAY, YEAR}, world::{RABBIT_BODY, RABBIT_MG}};
-    let mut s = Sim::new(5, 200, 200);
-    s.close_books();
     let rabbits = |s: &Sim| s.valley.tiles.iter().map(|t| t.rabbits).sum::<i64>();
-    let mut nobody = fv_wildlife::brain::MindBrain::new();
-    // January, before they breed: with no hunter about, all that goes has died.
-    let before = rabbits(&s);
-    let mut seen = std::collections::BTreeMap::new();
-    for _ in 0..30 {
-        for _ in 0..DAY { s.step(&mut nobody); }
-        for c in s.valley.carcasses.iter().filter(|c| c.species == RABBIT_BODY) { seen.entry(c.id).or_insert(c.start); assert!(c.died >= s.tick - YEAR); assert_eq!(c.body.get(Sub::Fat), 0); }
+    // Four valleys together: about 17 bodies in one, so chance alone moves one's share by a fifth. (Over 40, 11.4 % died and half lay above ground.)
+    let (mut before, mut left, mut lying, mut bodies) = (0, 0, 0, 0);
+    let mut last = None;
+    for seed in 5..=8 {
+        let mut s = Sim::new(seed, 200, 200);
+        s.close_books();
+        let mut nobody = fv_wildlife::brain::MindBrain::new();
+        // January, before they breed: with no hunter about, all that goes has died.
+        before += rabbits(&s);
+        let mut seen = std::collections::BTreeMap::new();
+        for _ in 0..30 {
+            for _ in 0..DAY { s.step(&mut nobody); }
+            for c in s.valley.carcasses.iter().filter(|c| c.species == RABBIT_BODY) { seen.entry(c.id).or_insert(c.start); assert!(c.died >= s.tick - YEAR); assert_eq!(c.body.get(Sub::Fat), 0); }
+        }
+        left += rabbits(&s);
+        lying += seen.values().sum::<i64>();
+        bodies += seen.len();
+        assert!(seen.values().all(|&m| m <= RABBIT_MG));
+        assert_eq!((s.mass_gap(), s.energy_gap()), (0, 0));
+        last = Some((s, nobody));
     }
-    let (died, lying) = (before - rabbits(&s), seen.values().sum::<i64>());
+    let died = before - left;
     let share = died as f64 / before as f64;
-    println!("{} kg of {} died in 30 days ({share:.3}); {} carcasses, {} kg", died / 1_000_000, before / 1_000_000, seen.len(), lying / 1_000_000);
+    println!("{} kg of {} died in 30 days ({share:.3}); {bodies} carcasses, {} kg", died / 1_000_000, before / 1_000_000, lying / 1_000_000);
     // 4 per mille a day (`RABBIT_DEATH_PM`), whichever way they go: 11.3 % in 30 days.
     assert!((0.10..0.13).contains(&share), "as many die as before: {share:.3}");
     assert!((0.35..0.65).contains(&(lying as f64 / died as f64)), "about half lie above ground: {lying} of {died} mg");
-    assert!(seen.values().all(|&m| m <= RABBIT_MG));
-    assert_eq!((s.mass_gap(), s.energy_gap()), (0, 0));
+    let (s, nobody) = last.unwrap();
     // One is drawn about 40 cm long, and it is still a rabbit after saving.
     let c = s.valley.carcasses.iter().find(|c| c.species == RABBIT_BODY && c.start == RABBIT_MG).expect("a whole one");
     let cm = fv_wildlife::draw::carcass_figure(&s, c).size * fv_wildlife::draw::CELL_CM;
@@ -250,4 +260,23 @@ fn voles_come_back_from_the_ground_beside() {
     let (beside, far) = (col(25, 30), col(0, 5));
     println!("after 60 days: {beside} mg beside full ground, {far} far from it");
     assert!(beside * 10 > far * 12, "no voles come in from next door: {beside} mg beside full ground, {far} far from it");
+}
+
+/// A valley opens with the rabbits its ground settles at, in patches, not with a glut that takes years to go.
+#[test]
+fn rabbits_open_where_they_settle() {
+    use fv_wildlife::{drivers::Grazer, sim::Sim, world::RABBIT_MG};
+    let mut later = 0;
+    let mut open = 0;
+    for seed in 1..=3 {
+        let mut s = Sim::new(seed, 120, 120);
+        s.close_books();
+        let sum = |s: &Sim| s.valley.tiles.iter().map(|t| t.rabbits).sum::<i64>();
+        open += sum(&s);
+        assert!(s.valley.tiles.iter().filter(|t| t.rabbits * 100 < s.valley.rabbit_k.iter().max().copied().unwrap()).count() * 10 > s.valley.tiles.len(), "no bare patches");
+        while s.day() < 3 * 365 { s.step(&mut Grazer); }
+        later += sum(&s);
+    }
+    println!("{} rabbits on the first January, {} on the fourth", open / RABBIT_MG, later / RABBIT_MG);
+    assert!((open - later).abs() * 100 < later * 15);
 }
