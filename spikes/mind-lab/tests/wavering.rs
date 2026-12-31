@@ -1,10 +1,11 @@
-//! Known gap (lead notes l7wt, 2sn7; store `research/mind-lab/runs/wayback-8/`): with `wayback`,
-//! evenings heading home that waver are more, 15.4% against 14.1% on the base (seeds 3-8, 150 days
-//! from 20 March). Of the adults over 1 km out at 15 h whose evening ends with a fall (the last
-//! move of 300 m or more, read back from 22 h, is toward the place held, or else the hut), the share
-//! that wavered: fell 300 m toward it, rose 300 m and fell 300 m again, not after arriving within
-//! 300 m, and not on the way to eat or drink (kind 4 in `wv_probe`). It is closed when wayback's
-//! share is at or under the base's.
+//! Known gap (lead notes l7wt, 2sn7, jod7; store `research/mind-lab/runs/wayback-8/`,
+//! `runs/wayback-year/`): evenings heading home waver. Of the adults over 1 km out at 15 h whose
+//! evening ends with a fall (the last move of 300 m or more, read back from 22 h, is toward the
+//! place held, or else the hut), the share that wavered: fell 300 m toward it, rose 300 m and fell
+//! 300 m again, not after arriving within 300 m, and not on the way to eat or drink (kind 4 in
+//! `wv_probe`). On the base it is 14.1% (seeds 3-8, 150 days from 20 March) and 9.5-12.1% over a
+//! year (seeds 1-3). `wayback` made it more (15.4%) and stays off: it is no cure. It is closed when
+//! the share is at most 5% (a marked guess) on seeds 1-2 over 20 days from 20 March.
 use fv_mind_lab::store::Store;
 use fv_mind_lab::wild::bridge::{CELL, ORIGIN};
 use fv_mind_lab::wild::fixed::dist;
@@ -66,14 +67,12 @@ fn wavering(parts: &str, seed: u64, days: u64) -> (u64, u64) {
 }
 
 #[test]
-#[should_panic(expected = "evenings heading home waver more with wayback")]
-fn evenings_heading_home_waver_no_more_with_wayback() {
-    let (mut b, mut w) = ((0, 0), (0, 0));
-    for seed in [1, 2] {
-        let x = wavering("", seed, 20); b = (b.0 + x.0, b.1 + x.1);
-        let x = wavering("+wayback", seed, 20); w = (w.0 + x.0, w.1 + x.1);
-    }
-    eprintln!("base {b:?} wayback {w:?}");
-    assert!(b.0 > 50 && w.0 > 50, "enough evenings: base {b:?}, wayback {w:?}");
-    assert!(w.1 * b.0 <= b.1 * w.0, "evenings heading home waver more with wayback: {} of {} against {} of {} on the base", w.1, w.0, b.1, b.0);
+#[should_panic(expected = "evenings heading home waver")]
+fn evenings_heading_home_seldom_waver() {
+    let mut b = (0, 0);
+    for seed in [1, 2] { let x = wavering("", seed, 20); b = (b.0 + x.0, b.1 + x.1); }
+    eprintln!("base {b:?}");
+    assert!(b.0 > 50, "enough evenings: {b:?}");
+    // (At most 1 in 20: a marked guess, no measure of foragers' evening walks found.)
+    assert!(b.1 * 20 <= b.0, "evenings heading home waver: {} of {} ({}%), at most 5% wanted", b.1, b.0, b.1 * 100 / b.0);
 }
