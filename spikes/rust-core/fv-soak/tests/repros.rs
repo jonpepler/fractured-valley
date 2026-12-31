@@ -1029,6 +1029,79 @@ fn coarse_pore_air_keeps_to_its_ground() {
     assert!(worst.0 <= 50_000, "pore air {} K off its ground at tick {}, 40 cm cell {:?}", worst.0 / 1000, worst.1, worst.2);
 }
 
+/// Bug 47's pattern in a box (not generated) with levels: heat the fine
+/// level gave a kept cell that no store kept went to its 40 cm cell's air,
+/// and the cell, kept as it was, took the same again next tick. Open water
+/// in a coarse brick (`keeps_heat` left it out), and in a sparse box the
+/// kept solids of a brick in a window that the pool doesn't hold. Here a
+/// pool on soil, its 40 cm cells' only air the soil's pores, beside stone
+/// at 400 °C, in a box held whole (radiation, `after_radiation`) and in a
+/// sparse one (`window_back`), whose window also holds unheld ground and
+/// a pool by the stone. In 200 ticks that air was 462, 327 and 334 K off
+/// what it sits in. Every coarse cell with open water or of an unheld brick,
+/// every coarse step, its air within 50 K of the mean of its solids and water.
+#[test]
+fn pool_air_in_a_box_keeps_to_its_ground() {
+    use fv_core::{cell::Cell, levels::{Levels, Params}, rad::Sky, sim::Sim, substance::{GASES, SOIL, STONE}, units::{celsius, Energy, Mass}, world::World};
+    let worst = |lv: &Levels, w: &World, worst: &mut (i64, [usize; 3]), seen: &mut u64| for (c, f) in lv.coarse.iter().enumerate() {
+        let gas: i64 = f[..GASES].iter().sum();
+        if lv.covered(c) || gas <= 0 { continue }
+        let c3 = lv.cxyz(c);
+        let held = w.index.slot(c3.map(|v| (v / 2) as i32)).is_some();
+        let (mut sum, mut n, mut wet) = (0, 0, false);
+        for k in 0..64 {
+            let cell = w.get(c3[0] * 4 + k % 4, c3[1] * 4 + k / 4 % 4, c3[2] * 4 + k / 16);
+            wet |= cell.open_water();
+            if cell.has_solid() { sum += cell.surface_temperature(&w.subs).0; n += 1 }
+        }
+        if n == 0 || held && !wet { continue }
+        *seen += 1;
+        let mut air = Cell::default();
+        for k in 0..GASES { air.gas[k] = Mass(f[k]) }
+        air.energy = Energy(f[GASES]);
+        let d = (air.gas_temperature().0 - sum / n).abs();
+        if d > worst.0 { *worst = (d, c3) }
+    };
+    let mut bad = Vec::new();
+    for sparse in [false, true] {
+        let n = if sparse { 48 } else { 32 };
+        let mut w = World::new(n, n, 24, 7, celsius(15));
+        let subs = w.subs.clone();
+        let (soil, pool, hot) = (Cell::solid_of(SOIL, 1000, 100, celsius(15), &subs), Cell::puddle(100, celsius(15), &subs), Cell::solid_of(STONE, 1000, 0, celsius(400), &subs));
+        for z in 0..10 { for y in 0..n { for x in 0..n { w.set(x, y, z, soil) } } }
+        let mut fill = |x: std::ops::Range<usize>, y: std::ops::Range<usize>, z: std::ops::Range<usize>, c: Cell| for z in z.clone() { for y in y.clone() { for x in x.clone() { w.set(x, y, z, c) } } };
+        if sparse {
+            // Stone in a held coarse brick, a pool held and one not beside it.
+            fill(24..40, 20..24, 6..12, hot);
+            fill(16..24, 16..24, 10..12, pool);
+            fill(24..40, 24..28, 10..12, pool);
+        } else {
+            fill(8..16, 8..16, 10..12, pool);
+            fill(16..20, 8..16, 10..16, hot);
+        }
+        let mut sim = Sim::new(w, Sky::NIGHT);
+        let (bx, by, bz) = (sim.world.bx, sim.world.by, sim.world.bz);
+        let mut coarse = vec![true; bx * by * bz];
+        if sparse {
+            // An L of fine bricks: its window's box holds a corner of ground the pool doesn't.
+            for [x, y] in [[1, 1], [4, 1], [1, 4]] { coarse[x + bx * y] = false }
+        } else {
+            *coarse.last_mut().unwrap() = false;
+        }
+        sim.enable_levels(Params { sparse, regrid_every: 0, ..Params::default() }, &coarse);
+        let (mut most, mut seen) = ((0, [0; 3]), 0);
+        for _ in 0..200 {
+            sim.step();
+            let lv = sim.levels.as_ref().unwrap();
+            if lv.sub == 0 { worst(lv, &sim.world, &mut most, &mut seen) }
+        }
+        assert!(seen > 0, "sparse {sparse}: no coarse cell of water or unheld ground was seen");
+        assert_eq!((sim.energy_gap(), sim.mass_gap()), (0, 0), "sparse {sparse}: the books");
+        if most.0 > 50_000 { bad.push(format!("sparse {sparse}: air {} K off its ground, 40 cm cell {:?}", most.0 / 1000, most.1)) }
+    }
+    assert!(bad.is_empty(), "{bad:#?}");
+}
+
 /// Bug 20 again, with some of the grass still unburnt (host p9 seed 6900180,
 /// host p8 seed 6335034): half a gram of glowing grass has no surface area, so
 /// its core, over 374 °C, still holds liquid water.

@@ -1518,8 +1518,27 @@ fn toward(q: Energy, limit: Energy) -> Energy {
 
 /// Whether a coarse brick's kept solid keeps what radiation gives or takes
 /// ([`Levels::kept_heat`] then trades it with the air): ground, walls and
-/// open water, and blades, leaves and twigs.
-fn keeps_heat(c: &Cell, subs: &[Substance]) -> bool { c.opaque(subs) || c.has_solid() && subs[c.substance as usize].surface_per_volume > 0 }
+/// open water, and blades, leaves and twigs. (Open water is permeable and
+/// has no surface, so it was left out, and its change went to its 40 cm
+/// cell's air; the water, kept as it was, took the same again each tick.
+/// A pool on soil, its cell's only air the soil's pores, by a hot stone:
+/// that air 462 K off its ground in 200 ticks, in a box held whole.)
+fn keeps_heat(c: &Cell, subs: &[Substance]) -> bool { c.opaque(subs) || c.open_water() || c.has_solid() && subs[c.substance as usize].surface_per_volume > 0 }
+
+/// Changes to the kept solids of brick `k` of a box (not a generated
+/// world) that the pool doesn't hold, its `w.kept`: each (place in the
+/// brick, core, surface). Its cells are read from there afresh each tick,
+/// so a change given to the air instead came again every tick, and in
+/// ground whose only air is its pores that air went hundreds of degrees
+/// off its stone (WO31 bug 47's pattern; a generated world's goes to the
+/// climate store, [`Levels::heat_ground`]).
+fn heat_kept(w: &mut World, k: [i32; 3], d: &[(usize, i64, i64)]) {
+    if d.is_empty() { return }
+    let kept = w.kept.get_mut(&k).expect("a coarse brick without cells has kept solids");
+    let mut cells = kept.expand();
+    for &(l, ds, dk) in d { cells[l].solid_energy.0 += ds; cells[l].skin.0 += dk }
+    *kept = crate::world::Kept::of(&cells);
+}
 
 /// The kept solids' surface heat transfer to the coarse air beside them, per
 /// open 10 cm face: 10 W/(m²·K) (still air), as µW/K.
@@ -5576,6 +5595,10 @@ impl Levels {
                         let cc = self.coarse_of(x, y, z);
                         self.heat_ground(cc, solid);
                         rest -= solid;
+                    } else if resident.is_none() && solid != 0 {
+                        // A box's brick the pool doesn't hold: its kept solid (`heat_kept`).
+                        heat_kept(w, k, &[(((z % B) * B + y % B) * B + x % B, solid, 0)]);
+                        rest -= solid;
                     }
                     if rest != 0 { let cc = self.coarse_of(x, y, z); self.heat_air(cc, rest) }
                 }
@@ -5608,6 +5631,7 @@ impl Levels {
                 w.cells[ws * BRICK_CELLS..(ws + 1) * BRICK_CELLS].copy_from_slice(now);
                 continue;
             }
+            let mut kept = Vec::new();
             for (l, c) in now.iter().enumerate() {
                 let (lx, ly, lz) = World::local_xyz(l);
                 let (x, y, z) = (k[0] as usize * B + lx, k[1] as usize * B + ly, k[2] as usize * B + lz);
@@ -5643,9 +5667,15 @@ impl Levels {
                     let s = (c.solid_energy.0 - was.solid_energy.0) + (c.skin.0 - was.skin.0);
                     if s != 0 { self.heat_ground(cc, s); d -= s }
                     if d == 0 { continue }
+                } else if ws.is_none() {
+                    // A box's: its kept solids keep it (`heat_kept`), the rest to the air.
+                    let (ds, dk) = (c.solid_energy.0 - was.solid_energy.0, c.skin.0 - was.skin.0);
+                    if ds != 0 || dk != 0 { kept.push((l, ds, dk)); d -= ds + dk }
+                    if d == 0 { continue }
                 }
                 self.heat_air(cc, d);
             }
+            heat_kept(w, k, &kept);
         }
         // What radiation left in the box's cells the window doesn't hold
         // (clear coarse air, by dense index: `rad::Light::implicit`) goes to
