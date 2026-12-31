@@ -28,6 +28,7 @@ use fv_mind_lab::graph::{lt, tag, Builder};
 use fv_mind_lab::mind::{self as ml, Action, Body, Geometry, KindInfo, Mind, Responses, Roles, Seen, Sense, Temperament};
 use fv_mind_lab::rng::hash;
 use fv_mind_lab::store::{Base, Runtime};
+use fv_mind_lab::wild::bridge;
 use std::sync::{Arc, OnceLock};
 
 /// The kinds of thing any animal's senses can tell apart (an index into every species' table).
@@ -790,7 +791,7 @@ pub struct Wild {
     /// The tick its body lay down to sleep, while asleep (for the night's consolidation).
     pub slept_from: Option<u32>,
     /// Its sleep debt (ticks): a tick for each it is awake, two paid back for each asleep
-    /// (`SLEEP_DEBT_FULL`).
+    /// (`SLEEP_DEBT_FULL`). Under the law of sleep (`SleepLaw`): its need for sleep instead, per million.
     pub awake: u32,
     /// On its way to a roost in cover: it goes on, though its mind would call it back to the place it
     /// was at, until it is there, frightened, or wants something else.
@@ -818,6 +819,9 @@ pub const SATED_BAND: i64 = 100;
 /// (`Mind::night`), as the mind lab's stand-in world does after 3 hours asleep (`wild::bridge`). How much it forgets goes by the time since
 /// it last did so, not by how often (`mind::Config::night_fade`): roe sleep in two bouts a day, and would forget twice as fast.
 pub const NIGHT_MIN_TICKS: u32 = 3 * 3600 / TICK_S as u32;
+/// The same under the law of sleep (`SleepLaw`) [U]: its sleeps are shorter and come more often, most under three hours at mice's times, and a
+/// roe filed only 7 of 12 days. As each files what has passed since the last, more of them forget no faster.
+pub const NIGHT_MIN_LAW_TICKS: u32 = 3600 / TICK_S as u32;
 
 /// The brain that runs every animal through its own mind.
 pub struct MindBrain {
@@ -852,7 +856,7 @@ pub struct MindBrain {
     /// lengths in `Mind::fade_kind`), `starveawake` (`Config::starving_no_fade`: near starving, hunger doesn't fade because eating thin
     /// food gains nothing, so the animal doesn't sleep through its last hours) and `harmwalk` (`Config::harm_walk`: a need past its old cap isn't dropped by tiredness, and a mind
     /// that can do nothing sleeps), `thinfood` (`Config::thin_food`: food too thin to be worth it by a fixed line, `gud_for`, is shown to
-    /// the mind, which judges it) and `newground` (`Config::new_ground`: where to look for food is the mind's choice, and this layer sends
+    /// the mind, which judges it), `sleepmice` and `sleeppeople` (`SleepLaw`) and `newground` (`Config::new_ground`: where to look for food is the mind's choice, and this layer sends
     /// nobody searching). Saved with what each mind has learnt of its empty places, so a trial goes on as itself.
     pub(crate) forage: Forage,
     /// Bounds for pruning the full sense's patch scan (perf; never saved, rebuilt when missing).
@@ -875,7 +879,40 @@ const FOX_LEGS: fv_mind_lab::quarter::Quarter = fv_mind_lab::quarter::Quarter { 
 /// `MindBrain::forage`'s trials: `food_by_edible`, `empty_fade`, `harm_walk`, `starve_awake`, `thin_food`, `new_ground`, and `quarter`
 /// (`coverground`: the mind's half of `sim::Switches::cover`; without it a fox there would stand on a spot and find nothing).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct Forage { pub food_by_edible: bool, pub empty_fade: bool, pub harm_walk: bool, pub starve_awake: bool, pub thin_food: bool, pub new_ground: bool, pub quarter: bool }
+pub struct Forage { pub food_by_edible: bool, pub empty_fade: bool, pub harm_walk: bool, pub starve_awake: bool, pub thin_food: bool, pub new_ground: bool, pub quarter: bool, pub sleep: SleepLaw }
+
+/// **The villagers' law of sleep, for animals** (`mind::Config::clock_sleep`; store `wip/wo34/sleep-law-design.md`): the need for sleep rises
+/// awake and falls asleep, each by its own time constant; sleep comes on at an upper level of need and ends at a lower one, both moving with
+/// the hour. The mind weighs it against hunger, fear and the rest; nothing says how long anyone sleeps. Off: 20 h awake makes an animal as
+/// tired as can be, an hour's sleep pays for two (`SLEEP_DEBT_FULL`), and the hour alone (`DROWSY`) keeps a rested hare asleep all day.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum SleepLaw {
+    #[default]
+    Off,
+    /// Mice's time constants (the trial `sleepmice`): 8.3 h and 1.7 h, the means of six strains (Franken, Chollet & Tafti 2001,
+    /// *J. Neurosci.* 21: 2610-2621, table 1 [S, read through a helper]). None was found for a hare, a fox or a deer [labelled gap].
+    Mice,
+    /// People's (the trial `sleeppeople`), as the villagers have them: 18.2 h and 4.2 h.
+    People,
+}
+impl SleepLaw {
+    /// (rising awake, falling asleep; seconds), or none while it is off.
+    pub fn times(self) -> Option<(i64, i64)> {
+        match self { SleepLaw::Off => None, SleepLaw::Mice => Some((29_880, 6_120)), SleepLaw::People => Some((bridge::DEBT_RISE_S, bridge::DEBT_FALL_S)) }
+    }
+}
+/// The kinds the law serves. **Not the great tit** [labelled gap]: wild ones sleep the whole of a winter's night (99 % of it from first sleep to
+/// last, 5 % of that awake: Stuber 2014, thesis, LMU Munich, chapters 3 and 5 [S]). By people's levels one would sit up half of it.
+pub const SLEEP_LAW_FOR: [bool; 4] = [true, true, true, false];
+
+/// The levels of need (upper, lower; per mille) at which an animal falls asleep and wakes: people's (`bridge::CLOCK_H`, `CLOCK_L`), moved by as
+/// much as theirs (`CLOCK_A`) either way with the hour, in the shape of its own kind's day (`DROWSY`): lowest when it is drowsiest. For animals [U].
+fn sleep_levels(sp: u8, drowsy: i32) -> (i32, i32) {
+    let d = &DROWSY[sp as usize];
+    let (lo, hi) = (*d.iter().min().unwrap() as i32, *d.iter().max().unwrap() as i32);
+    let m = bridge::CLOCK_A * (lo + hi - 2 * drowsy) / (hi - lo);
+    (bridge::CLOCK_H + m, bridge::CLOCK_L + m)
+}
 
 pub(crate) fn settings(c: &mut ml::Config, bounded: bool, forage: Forage, sp: u8) {
     // The mind lab's current settings for minds living long lives in a world (as the stand-in
@@ -901,6 +938,12 @@ pub(crate) fn settings(c: &mut ml::Config, bounded: bool, forage: Forage, sp: u8
     c.thin_food = forage.thin_food;
     c.new_ground = forage.new_ground.then(|| ground_of(sp));
     c.quarter = (forage.quarter && sp == FOX_I).then_some(FOX_LEGS);
+    c.clock_sleep = forage.sleep_times(sp).is_some();
+}
+
+impl Forage {
+    /// The time constants of the need for sleep in species `sp` (`SleepLaw::times`), or none if its old rule holds.
+    pub(crate) fn sleep_times(&self, sp: u8) -> Option<(i64, i64)> { self.sleep.times().filter(|_| SLEEP_LAW_FOR[sp as usize]) }
 }
 
 impl Default for MindBrain { fn default() -> Self { Self::new() } }
@@ -915,6 +958,7 @@ impl MindBrain {
     ///
     /// - `unbounded`: they learn places without limit, over the whole valley.
     /// - `foodedible`, `emptyfade`, `harmwalk`, `starveawake`, `thinfood`, `newground`: foraging from hunger (`MindBrain::forage`); trials can be chained.
+    /// - `sleepmice`, `sleeppeople`: the villagers' law of sleep (`SleepLaw`); of the two, the last named holds.
     pub fn trial(mut self, name: &str) -> MindBrain {
         assert!(self.minds.is_empty(), "a trial is named before the animals have minds");
         match name {
@@ -926,7 +970,9 @@ impl MindBrain {
             "thinfood" => self.forage.thin_food = true,
             "newground" => self.forage.new_ground = true,
             "coverground" => self.forage.quarter = true,
-            _ => panic!("no trial called {name}: only `unbounded`, `foodedible`, `emptyfade`, `harmwalk`, `starveawake`, `thinfood`, `newground`, `coverground`"),
+            "sleepmice" => self.forage.sleep = SleepLaw::Mice,
+            "sleeppeople" => self.forage.sleep = SleepLaw::People,
+            _ => panic!("no trial called {name}: only `unbounded`, `foodedible`, `emptyfade`, `harmwalk`, `starveawake`, `thinfood`, `newground`, `coverground`, `sleepmice`, `sleeppeople`"),
         }
         self
     }
@@ -934,13 +980,13 @@ impl MindBrain {
     pub fn covers_ground(&self) -> bool { self.forage.quarter }
     /// How these animals differ from the game's: to be printed at the top of any result.
     pub fn differs(&self) -> &'static str {
-        static D: OnceLock<[String; 256]> = OnceLock::new();
+        static D: OnceLock<[String; 1024]> = OnceLock::new();
         let f = self.forage;
         let all = D.get_or_init(|| std::array::from_fn(|k| {
-            let on: Vec<&str> = ["unbounded", "foodedible", "emptyfade", "harmwalk", "starveawake", "thinfood", "newground", "coverground"].iter().enumerate().filter(|(i, _)| k >> i & 1 == 1).map(|(_, n)| *n).collect();
+            let on: Vec<&str> = ["unbounded", "foodedible", "emptyfade", "harmwalk", "starveawake", "thinfood", "newground", "coverground", "sleepmice", "sleeppeople"].iter().enumerate().filter(|(i, _)| k >> i & 1 == 1).map(|(_, n)| *n).collect();
             if on.is_empty() { "the game's animals".into() } else { format!("A TRIAL, not the game's animals: {}", on.join(" + ")) }
         }));
-        &all[usize::from(!self.bounded) | usize::from(f.food_by_edible) << 1 | usize::from(f.empty_fade) << 2 | usize::from(f.harm_walk) << 3 | usize::from(f.starve_awake) << 4 | usize::from(f.thin_food) << 5 | usize::from(f.new_ground) << 6 | usize::from(f.quarter) << 7]
+        &all[usize::from(!self.bounded) | usize::from(f.food_by_edible) << 1 | usize::from(f.empty_fade) << 2 | usize::from(f.harm_walk) << 3 | usize::from(f.starve_awake) << 4 | usize::from(f.thin_food) << 5 | usize::from(f.new_ground) << 6 | usize::from(f.quarter) << 7 | (f.sleep as usize) << 8]
     }
 
     /// Give every animal already in `sim` a mind (founders: they start knowing nothing of the
@@ -1028,7 +1074,10 @@ impl MindBrain {
         let (pcx, pcy) = (tx / PATCH, ty / PATCH);
         let drowsy = drowsy_now(sim, a);
         // How much sleep it is short of, which the mind weighs with the hour (`mind::Config::sleep_debt`).
-        let debt = (self.minds[k].awake as i64 * 1000 / SLEEP_DEBT_FULL as i64).min(1000) as i32;
+        let (drowsy, debt) = if self.forage.sleep_times(a.sp).is_some() {
+            let need = self.minds[k].awake as i32 / 1000;
+            (bridge::levels_drowsy(sleep_levels(a.sp, drowsy), need), need)
+        } else { (drowsy, (self.minds[k].awake as i64 * 1000 / SLEEP_DEBT_FULL as i64).min(1000) as i32) };
         // Hunger: how empty the fat store is (the time left before starving, as a share of a full
         // store's), damped by a full gut (food still to come in).
         let gut = (a.gut.total() * 1000 / (sp.gut_mg * a.lean / sp.lean_mg.max(1)).max(1)).min(1000);
@@ -1695,10 +1744,14 @@ impl Brain for MindBrain {
         // Sleep is the mind's: when to lie down and when to wake. The body counts how long it has been awake, and a sleep of
         // `NIGHT_MIN_TICKS` or more as a night: on waking, the mind consolidates the day (`Mind::night`) before it thinks.
         let mut night = false;
-        { let w = &mut self.minds[k]; w.awake = if matches!(a.intent, Intent::Sleep) { w.awake.saturating_sub(2) } else { (w.awake + 1).min(SLEEP_DEBT_FULL * 2) }; }
+        // (Under the law of sleep it keeps the need itself, `SleepLaw`.)
+        let asleep = matches!(a.intent, Intent::Sleep);
+        if let Some((rise, fall)) = self.forage.sleep_times(a.sp) {
+            let w = &mut self.minds[k]; w.awake = bridge::debt_after(w.awake as i32, asleep, TICK_S, rise, fall) as u32;
+        } else { let w = &mut self.minds[k]; w.awake = if matches!(a.intent, Intent::Sleep) { w.awake.saturating_sub(2) } else { (w.awake + 1).min(SLEEP_DEBT_FULL * 2) }; }
         match (matches!(a.intent, Intent::Sleep), self.minds[k].slept_from) {
             (true, None) => self.minds[k].slept_from = Some(sim.tick),
-            (false, Some(t)) => { self.minds[k].slept_from = None; night = sim.tick - t >= NIGHT_MIN_TICKS; }
+            (false, Some(t)) => { self.minds[k].slept_from = None; night = sim.tick - t >= if self.forage.sleep_times(a.sp).is_some() { NIGHT_MIN_LAW_TICKS } else { NIGHT_MIN_TICKS }; }
             _ => {}
         }
         self.minds[k].mind.life_h = self.felt_h.clamp(0, u16::MAX as i64) as u16;
@@ -2165,19 +2218,19 @@ mod mind_inputs_tests {
         assert_eq!(after_mother(HARE_I, species::HARE.wean_d + 5), 0, "a weaned leveret is walked after its mother");
         assert!(after_mother(ROE_I, species::ROE.wean_d + 5) > 0, "a fawn still follows its mother");
     }
-    /// Every kind of animal forgets one night's worth a day, one that sleeps in two long bouts too.
+    /// Every kind of animal forgets one night's worth a day, one that sleeps in two long bouts too, or in many short ones by the law of sleep.
     #[test]
     fn every_animal_forgets_one_night_a_day() {
-        for sp in [ROE_I, HARE_I, FOX_I, TIT_I] {
+        for (law, sp) in [None, Some("sleepmice"), Some("sleeppeople")].into_iter().flat_map(|l| [ROE_I, HARE_I, FOX_I, TIT_I].map(|sp| (l, sp))) {
             let mut s = Sim::new(4, 60, 60);
             let c = s.valley.width_cm() / 2;
             s.place(sp, true, ALL[sp as usize].mature_d + 100, c, c);
             s.close_books();
-            let mut b = MindBrain::new();
+            let mut b = law.map_or_else(MindBrain::new, |n| MindBrain::new().trial(n));
             b.adopt(&s);
             for _ in 0..12 * DAY { s.step(&mut b); }
             let nights = b.minds[0].mind.nights;
-            println!("{}: {} long sleeps in 12 days, {nights} nights' worth forgotten", ALL[sp as usize].name, b.nights);
+            println!("{law:?} {}: {} long sleeps in 12 days, {nights} nights' worth forgotten", ALL[sp as usize].name, b.nights);
             assert!((11..=12).contains(&nights), "{}: {nights} nights' worth in 12 days", ALL[sp as usize].name);
         }
     }
@@ -2801,5 +2854,53 @@ mod mind_only_tests {
         // (Within a quarter of the distance it runs from: right on top of it.)
         s.place(FOX_I, true, 1_000, c + 600, c);
         assert_eq!(beside(s, 2 * DAY, |_, i| matches!(i, Intent::Flee { .. })), 0, "a hare bolts at the last moment by a rule");
+    }
+
+    /// The rule alone, in a body with nothing to fear, eat or do: `ticks` of it from `need` (per million) awake, the hour's drowsiness by `hour`.
+    /// Each sleep: the tick it began, its hours. Kept awake for the first `up` ticks.
+    fn slept(sp: u8, law: SleepLaw, ticks: u32, mut need: i32, up: u32, hour: impl Fn(u32) -> i32) -> Vec<(u32, f64)> {
+        let (rise, fall) = law.times().unwrap();
+        let (mut asleep, mut sleeps) = (false, vec![]);
+        for t in 0..ticks {
+            need = bridge::debt_after(need, asleep, TICK_S, rise, fall);
+            let tired = need / 1000 + bridge::levels_drowsy(sleep_levels(sp, hour(t)), need / 1000) - ml::DEBT_DROWSY_MID;
+            let was = asleep;
+            asleep = t >= up && if asleep { tired >= ml::WAKE_AT } else { tired >= ml::NAP_AT };
+            if asleep && !was { sleeps.push((t, 0.0)); }
+            if asleep { sleeps.last_mut().unwrap().1 += 24.0 / DAY as f64; }
+        }
+        sleeps
+    }
+
+    /// **Lost sleep is made up by deeper sleep.** At the same hour, the sleep after a day and a night awake is longer than the usual one and not
+    /// twice as long: the need falls fastest from its height. And no kind is kept asleep by the hour once it is rested, as a hare was for the
+    /// whole of every day.
+    #[test]
+    fn lost_sleep_is_made_up_by_deeper_sleep_not_twice_as_much() {
+        for law in [SleepLaw::Mice, SleepLaw::People] {
+            for sp in [ROE_I, HARE_I, FOX_I] {
+                let still = |_| 500 - 100 * (sp == ROE_I) as i32;
+                let usual = slept(sp, law, 4 * DAY, 170_000, 0, still)[0].1;
+                let after = slept(sp, law, 4 * DAY, 170_000, DAY * 3 / 2, still)[0].1;
+                let day = slept(sp, law, 30 * DAY, 300_000, 0, |t| DROWSY[sp as usize][(t % DAY * 24 / DAY) as usize] as i32);
+                let hours = day.iter().filter(|s| s.0 >= 20 * DAY).map(|s| s.1).sum::<f64>() / 10.0;
+                eprintln!("{} {law:?}: a sleep of {usual:.1} h, {after:.1} after 36 h awake; by its own day, {hours:.1} h asleep a day", ALL[sp as usize].name);
+                assert!(after > usual && after < 1.5 * usual, "{sp} {law:?}: {after:.1} after {usual:.1}");
+                assert!(hours < 11.0, "{sp} {law:?}: {hours:.1}");
+            }
+        }
+    }
+
+    /// The levels move with the hour as people's do: by `CLOCK_A` either way, lowest when the kind is drowsiest, always the same way apart.
+    #[test]
+    fn an_animals_levels_of_sleep_move_with_its_own_day() {
+        for sp in [ROE_I, HARE_I, FOX_I] {
+            let at: Vec<(i32, i32)> = DROWSY[sp as usize].iter().map(|&d| sleep_levels(sp, d as i32)).collect();
+            assert!(at.iter().all(|(h, l)| h - l == bridge::CLOCK_H - bridge::CLOCK_L));
+            let (lo, hi) = (at.iter().map(|x| x.0).min().unwrap(), at.iter().map(|x| x.0).max().unwrap());
+            assert_eq!((lo, hi), (bridge::CLOCK_H - bridge::CLOCK_A, bridge::CLOCK_H + bridge::CLOCK_A));
+            assert!(at[if sp == ROE_I { 12 } else { 13 }].0 == lo);
+        }
+        assert!(MindBrain::new().forage.sleep_times(HARE_I).is_none() && MindBrain::new().trial("sleepmice").forage.sleep_times(TIT_I).is_none());
     }
 }

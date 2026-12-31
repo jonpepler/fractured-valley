@@ -47,9 +47,12 @@ fn a_fox_wastes_on_fruit_alone_and_not_with_a_little_meat() {
 
 /// The same through the whole simulation: foxes with nothing but rabbits to hunt, by their own minds,
 /// stay in protein and in flesh. (Rabbit meat once gave none, so they died of want of it while fat.)
+///
+/// (On 164 ha: on 41 ha two foxes ate the rabbits out and only just passed, at 96 % of their flesh and short of protein, so any change in their
+/// day could fail it.)
 #[test]
 fn foxes_that_hunt_only_rabbits_keep_their_flesh() {
-    let mut s = Sim::new(2, 80, 80);
+    let mut s = Sim::new(2, 160, 160);
     let (w, h) = (s.valley.width_cm(), s.valley.height_cm());
     for k in 0..2 { s.place(FOX_I, k == 0, 500, w / 3 * (k + 1), h / 2); }
     s.close_books();

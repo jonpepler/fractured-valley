@@ -178,6 +178,26 @@ fn a_run_with_minds_that_look_for_new_ground_resumes_exactly() { minds_resume(23
 #[test]
 fn a_run_with_foxes_that_cover_ground_resumes_exactly() { minds_resume(23, &["coverground"]); }
 
+/// And animals under the villagers' law of sleep: which one, and each one's need for sleep.
+#[test]
+fn a_run_under_the_law_of_sleep_resumes_exactly() { minds_resume(23, &["sleepmice"]); minds_resume(23, &["sleeppeople"]); }
+
+/// The law of sleep is one of three, and no need for sleep is over the most there is: a save that says otherwise is refused, and says why.
+#[test]
+fn a_save_with_an_impossible_sleep_is_refused() {
+    let (mut s, mut b) = mind_start(24, &["sleepmice"]);
+    for _ in 0..DAY / 2 { s.step(&mut b); }
+    let refused = |data: Vec<u8>| save::load_run(&save::save_with(&s, &[Section { tag: *b"BRN1", data }])).err().expect("refused");
+    let good = save::brain_bytes(&b);
+    let mut c = fv_mind_lab::long::ck::Cx::reader(good.clone());
+    c.v(0); c.v(0);
+    let at = c.pos + 8;
+    assert_eq!(good[at], 2, "(1 is written as 2) the mice's");
+    for k in [6u8, 1, 126] { let mut x = good.clone(); x[at] = k; let e = refused(x); assert!(e.contains("unknown law of sleep"), "{e}"); }
+    let i = b.minds.iter().position(|w| s.animals[s.index_of(w.id).unwrap()].sp == HARE_I).unwrap();
+    for need in [1_000_001, u32::MAX] { b.minds[i].awake = need; let e = refused(save::brain_bytes(&b)); assert!(e.contains("needs more sleep than there is"), "{e}"); }
+}
+
 fn minds_resume(seed: u64, trials: &[&str]) {
     let (total, at) = (20, 7);
     let t0 = std::time::Instant::now();
@@ -242,7 +262,7 @@ fn the_save_format_is_named_and_goes_up_with_the_layout() {
     let mut b = MindBrain::new();
     b.adopt(&s);
     let data = save::brain_bytes(&b);
-    assert_eq!((save::BRAIN_FORMAT, data.len()), (16, 1453), "what a mind saves has changed: raise the format number");
+    assert_eq!((save::BRAIN_FORMAT, data.len()), (17, 1454), "what a mind saves has changed: raise the format number");
     // (The format is the section's first number, a zig-zag varint: one byte while it is under 64.)
     assert_eq!(data[0] as i64, save::BRAIN_FORMAT * 2);
     let mut old = data.clone();
@@ -251,22 +271,22 @@ fn the_save_format_is_named_and_goes_up_with_the_layout() {
     assert!(e.contains("format 9") && e.contains(&format!("only formats {} to {}", save::BRAIN_FORMAT_OLDEST, save::BRAIN_FORMAT)), "{e}");
 }
 
-/// A save from before the later foraging switches (formats 13 to 15) opens as the same run, with those switches off, and a cut one is refused.
+/// A save from before the later foraging switches (formats 13 to 16) opens as the same run, with those switches off, and a cut one is refused.
 #[test]
 fn a_save_from_before_the_later_foraging_trials_still_opens() {
     let (mut s, mut b) = mind_start(24, &["harmwalk"]);
     for _ in 0..DAY / 2 { s.step(&mut b); }
     let now = save::brain_bytes(&b);
-    // Format 16 is: the format, the length, whether ranges are bounded, seven switches, the rest. 15 had six, 14 four, 13 three.
+    // Format 17 is: the format, the length, whether ranges are bounded, eight switches, the rest. 16 had seven, 15 six, 14 four, 13 three.
     let mut c = fv_mind_lab::long::ck::Cx::reader(now.clone());
-    assert_eq!((c.v(0), c.v(0) as usize), (16, now.len() - c.pos));
+    assert_eq!((c.v(0), c.v(0) as usize), (17, now.len() - c.pos));
     let at = c.pos;
-    assert_eq!(now[at..at + 8], [2, 0, 0, 2, 0, 0, 0, 0], "(a yes is written as 2) bounded, then foodedible, emptyfade, harmwalk, starveawake, thinfood, newground, coverground");
+    assert_eq!(now[at..at + 9], [2, 0, 0, 2, 0, 0, 0, 0, 0], "(a yes is written as 2) bounded, then foodedible, emptyfade, harmwalk, starveawake, thinfood, newground, coverground, the law of sleep");
     let with = |data: Vec<u8>| save::load_run(&save::save_with(&s, &[Section { tag: *b"BRN1", data }]));
-    for (format, switches) in [(13, 3), (14, 4), (15, 6)] {
+    for (format, switches) in [(13, 3), (14, 4), (15, 6), (16, 7)] {
         let mut old = fv_mind_lab::long::ck::Cx::writer();
-        old.v(format); old.v((now.len() - at - 7 + switches) as i64);
-        old.buf.extend_from_slice(&now[at..at + 1 + switches]); old.buf.extend_from_slice(&now[at + 8..]);
+        old.v(format); old.v((now.len() - at - 8 + switches) as i64);
+        old.buf.extend_from_slice(&now[at..at + 1 + switches]); old.buf.extend_from_slice(&now[at + 9..]);
         let (_, rb) = with(old.buf.clone()).expect("an older format opens");
         assert_eq!(rb.differs(), "A TRIAL, not the game's animals: harmwalk");
         assert_eq!(save::brain_bytes(&rb), now, "format {format} saved again, it is the same run in today's format");

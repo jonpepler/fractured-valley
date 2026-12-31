@@ -994,9 +994,10 @@ pub fn clock_thresholds(e: &MentalExt27, clock: u64) -> (i32, i32) {
 /// comes on fastest in the small hours: Carskadon & Dement 1979): before, it rose one for one with the debt, and a hungry
 /// person deep in debt (S 0.78) felt tiredness of about 600, so eating won and they stayed up all
 /// night (seed 1, April: 18 nights).
-pub fn clock_drowsy(e: &MentalExt27, clock: u64, s: i32) -> i32 {
+pub fn clock_drowsy(e: &MentalExt27, clock: u64, s: i32) -> i32 { levels_drowsy(clock_thresholds(e, clock), s) }
+/// `clock_drowsy` for given thresholds (upper, lower; per mille), whatever moved them with the hour.
+pub fn levels_drowsy((h, l): (i32, i32), s: i32) -> i32 {
     use crate::mind::{DEBT_DROWSY_MID, NAP_AT, WAKE_AT};
-    let (h, l) = clock_thresholds(e, clock);
     // (The debt that takes a body against its will moves with the hour as the thresholds do.)
     let force = DEBT_FORCE / 1000 + h - CLOCK_H;
     let f = if s >= h { NAP_AT + (1000 - NAP_AT) * (s - h) / (force - h).max(1) } else { WAKE_AT + (NAP_AT - WAKE_AT) * (s - l) / (h - l) };
