@@ -12,12 +12,12 @@ fn r12() -> String { format!("{MODE}+{R_PARTS}+{FIXES4}+{FIXES5}+arousal2+{FIXES
 
 /// Pinned hashes of decision 24's runs (`hashes::wild_runs`, found by their description).
 // (Moved 29 Dec: `herewalk` on by default; lead notes 85v4 and 1joh.)
-const PIN_R12_BIRTH24: u64 = 0x527154d5114cd7c8;
-const PIN_T3_D24_BIRTH: u64 = 0x231eb23d8a3a894c;
-const PIN_R12_ILL24: u64 = 0x3a0270c19b448dda;
-const PIN_R12_ACCID24: u64 = 0xf52a41dfa9393bf6;
-const PIN_R12_EMIG24: u64 = 0xd2035a7353d8b966;
-const PIN_T3_D24: u64 = 0x4553efdd3326bbec;
+const PIN_R12_BIRTH24: u64 = 0x2ea9362c49ae8fc4;
+const PIN_T3_D24_BIRTH: u64 = 0x00e6eefba80f2f3d;
+const PIN_R12_ILL24: u64 = 0x864d8037912e540f;
+const PIN_R12_ACCID24: u64 = 0xe51786e180130bcf;
+const PIN_R12_EMIG24: u64 = 0xeda2831bff05d08a;
+const PIN_T3_D24: u64 = 0xb58c2aad40c4dc3f;
 
 fn pin(prefix: &str) -> u64 {
     let runs = fv_mind_lab::hashes::wild_runs();

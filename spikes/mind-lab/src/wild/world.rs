@@ -522,7 +522,16 @@ pub struct Switches { pub fire: bool, pub predators: bool, pub snaps: bool,
     /// hour by hour (`sky`): rain, cloud and wind each hour, the day's low and high, in place of
     /// the lab's own 3-hour chain, cold snaps and seasonal temperatures (the old chain rained in a
     /// third of all hours, some 9 500 mm a year; Lyneham has about 700 mm).
-    pub fvweather: bool }
+    pub fvweather: bool,
+    /// Lead note uxhv (`plants4`, 0x0173): a fault fix, on in every mode (`noplants4` turns it off).
+    /// Food plant places were made four times sparser (`terrain::PLANT_THIN`, about 6 Dec, a try
+    /// against a full workspace in long-sims note 02) after their stock and growth were set, and
+    /// nothing gave each place more. With it each holds and grows `PLANT_THIN` times as much.
+    /// The source is thin: Doerfler 2022 (MAN 60) puts temperate Mesolithic foragers at about 0.11
+    /// people a km2 at the land's limit, from a search summary only, not read; that needs about
+    /// 0.34 GJ a km2 a year eaten. Without it the valley grows about 0.1 GJ a km2 a year, with it
+    /// about 0.4 (store `research/mind-lab/runs/yield-check`).
+    pub plants4: bool }
 /// `warm2`: fv-core's radiant share of a wood flame's heat, per mille (its gas burner at 15 kW sends
 /// 0.274 of its gross heat as flame light; cellulosic flames 0.20-0.28).
 pub const WARM_CHI: i64 = 274;
@@ -530,7 +539,7 @@ pub const WARM_CHI: i64 = 274;
 pub const WARM_ABS: i64 = 950;
 /// `warm2`: how near a lit hearth a sleeper must lie to edge nearer or away by what it feels.
 pub const WARM_SHIFT: Metres = Metres(12);
-impl Default for Switches { fn default() -> Self { Switches { fire: true, predators: true, snaps: true, lakes: false, fire2: false, food2: false, wells: 0, larder: false, hunt2: false, fire3: false, larder2: false, hunters: false, births: false, winter: false, lethal: false, bfast: false, wind2: false, snow: false, soak2: false, hearth2: false, store2: false, kin2: false, lethal2: false, wstats: false, lakes2: false, digest: false, ages: false, store3: false, hunters3: false, lakes3: false, pace2: false, range: false, orphans: false, range2: false, shore3: false, range3: false, range4: false, floor2: false, range5: false, range6: false, shore4: false, range7: false, range8: false, heal2: false, store4: false, range9: false, open4: false, floor4: false, store5: false, yield5: false, range10: false, sight5: false, floor5: false, hstats: false, carry2: false, shore5: false, blocked2: false, handover: false, senesce: false, fecund: false, unshield: false, harm1: false, harm2: false, harm3: false, near3: false, kidgut: false, d24: 0, aggr: false, stand: false, bad: 0, badhi: false, depth_f: 0, refuse2: false, warm2: false, warm_hut: 40, warm_huddle: 150, warm_side: 4000, touch: false, fuelwet: false, wood3: false, fvweather: false } } }
+impl Default for Switches { fn default() -> Self { Switches { fire: true, predators: true, snaps: true, lakes: false, fire2: false, food2: false, wells: 0, larder: false, hunt2: false, fire3: false, larder2: false, hunters: false, births: false, winter: false, lethal: false, bfast: false, wind2: false, snow: false, soak2: false, hearth2: false, store2: false, kin2: false, lethal2: false, wstats: false, lakes2: false, digest: false, ages: false, store3: false, hunters3: false, lakes3: false, pace2: false, range: false, orphans: false, range2: false, shore3: false, range3: false, range4: false, floor2: false, range5: false, range6: false, shore4: false, range7: false, range8: false, heal2: false, store4: false, range9: false, open4: false, floor4: false, store5: false, yield5: false, range10: false, sight5: false, floor5: false, hstats: false, carry2: false, shore5: false, blocked2: false, handover: false, senesce: false, fecund: false, unshield: false, harm1: false, harm2: false, harm3: false, near3: false, kidgut: false, d24: 0, aggr: false, stand: false, bad: 0, badhi: false, depth_f: 0, refuse2: false, warm2: false, warm_hut: 40, warm_huddle: 150, warm_side: 4000, touch: false, fuelwet: false, wood3: false, fvweather: false, plants4: false } } }
 /// The wind a body's heat loss feels is the wind where the body is, not the weather's 10 m wind
 /// with this sub-step's gust (store `research/mind-lab/cold-trace.md` and `wip/windbody/`).
 /// - **Height.** The weather's wind (`World::wind_at`, like `fv-weather-hourly`'s) is at 10 m.
@@ -570,6 +579,10 @@ pub const TOP_PM_DIV: i32 = 5;
 pub const TOP_MAX: i32 = 1600;
 /// The wind (dm/s) a body feels, from the 10 m mean wind at its patch.
 pub fn body_wind(mean_dms: i32, lying: bool) -> i32 { mean_dms * if lying { WIND_LIE } else { WIND_STAND } / 1000 }
+impl Switches {
+    /// How many times the set stock and growth each food plant place holds (`plants4`).
+    pub fn plant_x(&self) -> i32 { if self.plants4 { super::terrain::PLANT_THIN as i32 } else { 1 } }
+}
 impl Hash for Switches {
     fn hash<H: Hasher>(&self, h: &mut H) {
         self.fire.hash(h); self.predators.hash(h); self.snaps.hash(h);
@@ -600,6 +613,7 @@ impl Hash for Switches {
         if self.fuelwet { 0x0167u16.hash(h); }
         if self.wood3 { 0x0168u16.hash(h); }
         if self.fvweather { 0x0169u16.hash(h); }
+        if self.plants4 { 0x0173u16.hash(h); }
         if self.kidgut { 0x59u8.hash(h); }
     }
 }
@@ -1167,7 +1181,7 @@ impl World {
             let what = What::from_feat(f.feat);
             let (amount, cap, thr) = match what {
                 What::Lake(_) | What::Reach(_) | What::Spring => (1000, 1000, if what.lasting() { -1 } else { 150 + roll(seed, f.key, 0, 0x7e1, 500) as i32 }),
-                What::Plant(s) => { let cap = if sw.food2 { PLANT_CAP[s as usize] * BITE_KJ[s as usize] / BITE_KJ2[s as usize] } else { PLANT_CAP[s as usize] }; (if s == 3 { cap } else { 0 }, cap, roll(seed, f.key, 0, 0x7e2, 31) as i32 - 15) }
+                What::Plant(s) => { let cap = sw.plant_x() * if sw.food2 { PLANT_CAP[s as usize] * BITE_KJ[s as usize] / BITE_KJ2[s as usize] } else { PLANT_CAP[s as usize] }; (if s == 3 { cap } else { 0 }, cap, roll(seed, f.key, 0, 0x7e2, 31) as i32 - 15) }
                 What::Wood => if sw.wood3 { (WOOD3_CAP, WOOD3_CAP, 0) } else { (30_000, 60_000, 0) },
                 What::Tree => (8_000, 12_000, 0),
                 _ => (0, 0, 0),
@@ -3292,11 +3306,11 @@ impl World {
                 let _ = dawn_t;
                 let pl = &mut self.places[k];
                 if day < pl.burnt { pl.amount = 0; continue; }
-                let grow = if self.sw.food2 { PLANT_GROW[s] * BITE_KJ[s] / BITE_KJ2[s] } else { PLANT_GROW[s] };
+                let grow = self.sw.plant_x() * if self.sw.food2 { PLANT_GROW[s] * BITE_KJ[s] / BITE_KJ2[s] } else { PLANT_GROW[s] };
                 // (`winter`: roots regrow half as fast again in winter.)
                 let grow = if self.sw.winter && s == 3 && winter_season(doy) { grow * 3 / 2 } else { grow };
                 if inside { pl.amount = (pl.amount + grow).min(pl.cap); if frost && s <= 1 { pl.amount /= 2; } }
-                else if s == 3 { pl.amount = (pl.amount + if self.sw.food2 { BITE_KJ[3] / BITE_KJ2[3] } else { 1 }).min(pl.cap); }
+                else if s == 3 { pl.amount = (pl.amount + self.sw.plant_x() * if self.sw.food2 { BITE_KJ[3] / BITE_KJ2[3] } else { 1 }).min(pl.cap); }
                 else { pl.amount = pl.amount * 7 / 10; }
             } else if self.places[k].what.wood() {
                 let pl = &mut self.places[k];

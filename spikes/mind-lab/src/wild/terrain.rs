@@ -18,7 +18,8 @@ pub const STREAM_DRY: u32 = 900;
 pub const LAKE_DEPTH: i32 = 8;
 /// One river patch in this many is a place (a stretch of river).
 pub const REACH_EVERY: u64 = 9;
-/// Food plant places are this much sparser than the vegetation would allow (each holds more).
+/// Food plant places are this much sparser than the vegetation would allow; with `plants4` (on in
+/// every mode) each holds and grows this much more.
 pub const PLANT_THIN: u64 = 4;
 
 /// What a natural feature is (the world's own label; minds never see it, only what it looks like).

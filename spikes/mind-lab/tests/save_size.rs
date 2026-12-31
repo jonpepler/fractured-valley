@@ -58,8 +58,8 @@ fn a_resumed_run_follows_the_unbroken_hash_path() {
 
 #[test]
 fn version_2_files_still_load() {
-    // (An older version comes only from a run without `herewalk`.)
-    let mut a = Sim::build(&Spec::new(&format!("{}+pcap8+noherewalk", place_cap_village()), 3, 4));
+    // (An older version comes only from a run without `herewalk` and `plants4`.)
+    let mut a = Sim::build(&Spec::new(&format!("{}+pcap8+noherewalk+noplants4", place_cap_village()), 3, 4));
     a.record_studies();
     a.run_days(2, 1);
     let old = save_version(&mut a, &[5], 2);
@@ -85,7 +85,7 @@ fn version_2_files_still_load() {
     // Another version is refused with a clear message.
     let mut v = new.clone(); v[8] = 1;
     let e = load(&v).err().expect("version 1 is refused");
-    assert!(e.0.contains("format version 1, this build reads 2 to 6"), "{e}");
+    assert!(e.0.contains("format version 1, this build reads 2 to 7"), "{e}");
 }
 
 #[test]
@@ -147,8 +147,9 @@ fn a_village_save_stays_bounded_and_levels_off() {
 // The file's pin moved with version 4 (27 Dec, bug 84) and version 5 (28 Dec, uax2): only the
 // version field, the stored hash and the check at the end changed, so the same run written as
 // version 3 or 4 still gives that version's pin. Both moved again with version 6 (29 Dec, `herewalk`
-// on by default: the run itself changes); versions 3 and 4, written of the run without it, don't.
-const PINNED: [u64; 2] = [0x03397e0b7787a1c5, 0xfdc9f6cb7341b6b6];
+// on by default: the run itself changes), and with version 7 (31 Dec, `plants4`); versions 3 and 4,
+// written of the run as those builds made it (`Sim::build_made`), don't.
+const PINNED: [u64; 2] = [0x4b55e23f9ea41f87, 0xeef7f9666a31763f];
 const PINNED_V3: u64 = 0x3045f736f68e0170;
 #[test]
 fn save_hashes_are_pinned() {
@@ -156,9 +157,8 @@ fn save_hashes_are_pinned() {
     for (n, x) in &a { println!("{x:#018x}  {n}"); }
     assert_eq!(a, b);
     assert_eq!(a.iter().map(|x| x.1).collect::<Vec<_>>(), PINNED, "a pinned hash moved: the file format or behaviour changed");
-    // (Under the mode name earlier builds wrote, `herewalk` switched off as an old file loads.)
-    let mut s = fv_mind_lab::wild::sim::Sim::build(&fv_mind_lab::wild::sim::Spec::new(&format!("{}+pcap8", fv_mind_lab::hashes::place_cap_village()), 3, 3));
-    s.setup.bridge.here_walk = false;
+    // (Under the mode name earlier builds wrote, built as they built it: `Sim::build_made`.)
+    let mut s = fv_mind_lab::wild::sim::Sim::build_made(&fv_mind_lab::wild::sim::Spec::new(&format!("{}+pcap8", fv_mind_lab::hashes::place_cap_village()), 3, 3), 3);
     s.run_days(2, 1);
     let mut h = fv_mind_lab::rng::StateHasher::new(0x5a7e);
     std::hash::Hasher::write(&mut h, &save_version(&mut s, &[7, -7], 3));
@@ -170,10 +170,9 @@ fn save_hashes_are_pinned() {
 /// Dec), and it loads, checked against its own hash, into the same run.
 #[test]
 fn a_version_4_save_is_the_old_file_and_still_opens() {
-    // (The run under the mode name earlier builds wrote, with `herewalk` switched off as a version
-    // 5 or older file loads: `+noherewalk` in the name would be in the file.)
-    let mut s = fv_mind_lab::wild::sim::Sim::build(&fv_mind_lab::wild::sim::Spec::new(&format!("{}+pcap8", fv_mind_lab::hashes::place_cap_village()), 3, 3));
-    s.setup.bridge.here_walk = false;
+    // (The run under the mode name earlier builds wrote, built as a version 4 build built it
+    // (`Sim::build_made`): `+noherewalk` in the name would be in the file.)
+    let mut s = fv_mind_lab::wild::sim::Sim::build_made(&fv_mind_lab::wild::sim::Spec::new(&format!("{}+pcap8", fv_mind_lab::hashes::place_cap_village()), 3, 3), 4);
     s.run_days(2, 1);
     let old = save_version(&mut s, &[7, -7], 4);
     let mut h = fv_mind_lab::rng::StateHasher::new(0x5a7e);

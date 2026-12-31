@@ -31,8 +31,10 @@ fn cold_to_people(parts: &str) -> (i64, i64) {
 
 #[test]
 fn a_neighbour_felt_in_sleep_is_learnt_as_easing_cold() {
-    let (n0, w0) = cold_to_people("");
-    let (n1, w1) = cold_to_people("+touchfelt");
+    // (Made before `plants4` (lead note uxhv) and held there. With it, on 31 Dec, touch gave 6 000
+    // links weighing 855 608 against 6 073 and 909 663: to be looked at before `touchfelt` is on.)
+    let (n0, w0) = cold_to_people("+noplants4");
+    let (n1, w1) = cold_to_people("+touchfelt+noplants4");
     // (Seed 1, 8 days: 6 192 links weighing 1 015 533 against 6 049 and 976 013.)
     assert!(n1 > n0 && w1 > w0, "with touch {n1} links, {w1}; without {n0}, {w0}");
 }

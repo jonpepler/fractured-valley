@@ -6,7 +6,7 @@ use fv_mind_lab::wild::save::{load, save, save_version};
 use fv_mind_lab::wild::sim::{Sim, Spec};
 
 fn village() -> Sim {
-    let mut s = Sim::build(&Spec::new("T3-base13t+emptyfade+harmwalk+empty+noherewalk", 10, 20));
+    let mut s = Sim::build(&Spec::new("T3-base13t+emptyfade+harmwalk+empty+noherewalk+noplants4", 10, 20));
     s.run_days(12, 1);
     s
 }
@@ -26,7 +26,7 @@ fn a_loaded_mind_knows_when_it_last_looked_for_empty_spots() {
 
 #[test]
 fn without_empty_spot_memory_an_older_file_loads_it_as_never_set() {
-    let mut a = Sim::build(&Spec::new("T3-base13t+emptyfade+harmwalk+noherewalk", 10, 5));
+    let mut a = Sim::build(&Spec::new("T3-base13t+emptyfade+harmwalk+noherewalk+noplants4", 10, 5));
     a.run_days(2, 1);
     assert!(a.folk.iter().all(|v| v.p.m.fade_now == 0), "never set without `empty`");
     let c = load(&save_version(&mut a, &[], 3)).expect("loads").sim;

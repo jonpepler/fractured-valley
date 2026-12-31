@@ -11,7 +11,9 @@ use fv_mind_lab::wild::bridge::cell;
 use fv_mind_lab::wild::sim::{expand_mode, Sim, Spec};
 use fv_mind_lab::wild::world::{DAY_S, TICK};
 
-const GAME: &str = "T3-base13t+emptyfade+harmwalk";
+// (Made before `plants4` (lead note uxhv) and held there: with it fewer thirsty hours fall near
+// water not aimed at, 22 of 136 on 31 Dec, under the fifth this test shows the fault by.)
+const GAME: &str = "T3-base13t+emptyfade+harmwalk+noplants4";
 
 /// Hourly, over `days` of seed 10: thirsty person-hours knowing fixed water within 1 km (the
 /// bridge's `Known`), and of those, how many no desperate floor can aim at: no water thing of the

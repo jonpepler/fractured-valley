@@ -9,7 +9,7 @@ use fv_mind_lab::wild::world::{What, World, TICK};
 
 /// R12 + ill24 + germs22, seed 3, 8 days (`germs22_resumes_exactly_on_any_threads`). Moved 29 Dec:
 /// `herewalk` on by default (a walk to where the body already is is no longer offered).
-const PIN_R12_ILL24_GERMS22_8D: u64 = 0x9aa3ab36aeb273a8;
+const PIN_R12_ILL24_GERMS22_8D: u64 = 0xe3fe350857f04789;
 
 const MODE: &str = "once+sight+rh0+cons+free+grow+chores+small+v2+p8+w1";
 fn r12() -> String { format!("{MODE}+{R_PARTS}+{FIXES4}+{FIXES5}+arousal2+{FIXES6}+{FIXES7}+{FIXES8}+{FIXES9D}+{FIXES10B}+{FIXES15}+cap24+bfast") }

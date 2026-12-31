@@ -142,7 +142,7 @@ fn herewalk_keeps_no_state_a_loaded_run_goes_on_the_same_and_is_on_by_default() 
 
 #[test]
 fn a_file_from_before_herewalk_loads_without_it_and_goes_on_the_same() {
-    let mut a = sim("+noherewalk", 1, 3);
+    let mut a = sim("+noherewalk+noplants4", 1, 3);
     a.run_days(1, 1);
     let old = fv_mind_lab::wild::save::save_version(&mut a, &[], 5);
     let mut b = fv_mind_lab::wild::save::load(&old).expect("a version 5 file opens").sim;

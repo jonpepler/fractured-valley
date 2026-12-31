@@ -276,6 +276,8 @@ impl Setup {
         let mut s = Setup { cfg: y.cfg, sight: y.sight, model: y.model, bridge: BridgeCfg::default(), map: world::MAP, vcap: 10, per: None, wanderers: None, sw: world::Switches::default(), desperate: false, nostudy: false, rest: false, empty: false, judge: false, dark: false, rest2: false, fedsplit: false, rest3: false, cap: 0, know: Know::default(), bfire: false, bfasting: false, fast2: false, fast_from: FAST_FROM, fast3: false, mix: false, fast4: false, seen2: false, search2: false, want2: false, found2: false, maphold: false, walkonce: false, approachown: false, walkcell: false, pcap: 0, emptyfade: false, harmwalk: false, seenwater: false, seenfood: false, placefelt: false, wanthere: false, feltthings: false, resthere: false, where_k: 0, nightlinks: false, efx2: false, efhalf: false, sightempty: false, foundwater: false, nudge: None };
         // (Lead note 85v4: `herewalk` is a fault fix, on in every mode; `noherewalk` turns it off.)
         s.bridge.here_walk = true;
+        // (Lead note uxhv: `plants4` is a fault fix, on in every mode; `noplants4` turns it off.)
+        s.sw.plants4 = true;
         for part in mode.split('+') {
             let num = |p: &str| p[1..].parse::<usize>().ok();
             match part {
@@ -290,6 +292,8 @@ impl Setup {
                 "fuelwet" => s.sw.fuelwet = true,
                 "woodland" => s.sw.wood3 = true,
                 "fvweather" => s.sw.fvweather = true,
+                "plants4" => s.sw.plants4 = true,
+                "noplants4" => s.sw.plants4 = false,
                 "warm2" => { s.sw.warm2 = true; s.bridge.no_hut = true; }
                 "warmhut20" => s.sw.warm_hut = 20,
                 "warmhut80" => s.sw.warm_hut = 80,
@@ -1114,8 +1118,13 @@ pub const NIGHT_SEED: i32 = 600;
 const WORDS: [u32; 4] = [STREAM, SPRING, ROCK, OAK];
 
 impl Sim {
-    pub fn build(spec: &Spec) -> Sim {
-        let s = Setup::of(&spec.mode);
+    pub fn build(spec: &Spec) -> Sim { Sim::build_made(spec, super::save::VERSION) }
+    /// The run of `spec` as a build that wrote file version `ver` made it: before 6 without
+    /// `herewalk`, before 7 without `plants4` (its places' stock set at build is the old one).
+    pub fn build_made(spec: &Spec, ver: u32) -> Sim {
+        let mut s = Setup::of(&spec.mode);
+        if ver < 6 { s.bridge.here_walk = false; }
+        if ver < 7 { s.sw.plants4 = false; }
         let seed = spec.seed;
         let mut w = World::build(seed, s.sw, s.map);
         let nv = w.terrain.villages.len().min(s.vcap).max(1);

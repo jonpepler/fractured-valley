@@ -216,6 +216,7 @@ every earlier pin holds; `wild::sim::NOTE3` is them together and is pinned.
 | `touch` | bridge | arriving at a known place says where I am |
 | `resthere`, `nightlinks`, `debtsleep` | nights away (lead note 6b8q) | villagers' minds weigh resting where they stand (`Config::rest_here`); `seednight`'s evening links with the night rule kept; a body awake far too long sleeps on its debt (below) |
 | `herewalk`, `noherewalk` | one meaning of "here" (lead note 85v4) | on in every mode, a fault fix: a walk the world would count as done at once isn't offered to the mind, which is offered what being there allows instead (below); `noherewalk` turns it off |
+| `plants4`, `noplants4` | food plant places hold what was set for them (lead notes qj9i, uxhv) | on in every mode, a fault fix: each food plant place holds and grows `PLANT_THIN` (4) times the set stock and growth, since the places were thinned to a quarter after those were set (below); `noplants4` turns it off |
 
 ```bash
 cargo run --release --example wild_survive -- MODE SEED DAYS [THREADS]   # lives, deaths, drinks, meals, thinks, cost
@@ -647,6 +648,21 @@ touched. A fault fix, so on in every mode (`noherewalk` turns it off); hashed (t
 on; it keeps no state. Save version 6: a version 5 or older file comes from a build without it and
 loads with it off, and an older version is written only for a run with it off. Tests:
 `tests/here_walk.rs`.
+
+**Food plant places hold what was set for them (`plants4`, on in every mode; `Switches::plants4`,
+lead notes qj9i, uxhv):** the places were made four times sparser (`terrain::PLANT_THIN`, about 6
+Dec, a try against a full workspace in long-sims note 02) after their stock and growth were set,
+and nothing gave each place more, so the valley grew about 0.1 GJ a km2 a year. With `plants4`
+each holds and grows `PLANT_THIN` times as much, about 0.4. The figure it is set against is thin:
+temperate Mesolithic foragers at about 0.11 people a km2 at the land's limit (Doerfler 2022, from
+a search summary only), which needs about 0.34 GJ a km2 eaten. Over a year on seeds 1-3, adults
+far from shelter at 21:00 fall from 59-64% to 44-51%, hungry noons from 0.4-1.2% to 0.07-0.31%,
+at the same tick time; four times as many places instead cost 1.8 times the tick time and brought
+nobody nearer home (store `research/mind-lab/runs/yield-check`). Hashed (tag `0x0173`) when on;
+no state of its own. Save version 7: a version 6 or older file loads as its build made it
+(`Sim::build_made`): its places keep the stock they were saved with and grow as before. Tests:
+`tests/plants4.rs`; three tests of other parts stay on the world they were made on
+(`kid_walks`, `seen_water`, `touch_felt`, with `noplants4`).
 
 **The hands (`Action::Gather`, `Action::PutDown`; lead note q5f8):** the mind's own acts of taking
 some of a thing within a cell into its hands or load, and of putting what it holds down at a thing.

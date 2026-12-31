@@ -44,8 +44,11 @@ pub const MAGIC: &[u8; 8] = b"FVWILDCK";
 /// is version 5's, byte for byte; runs now have `herewalk` (`BridgeCfg::here_walk`) on unless the
 /// mode says `noherewalk`, and it is in the hash (`0x014e`). A version 5 or older file was made
 /// by a build without it, so it loads with it off and goes on as it was saved; this build writes
-/// an older version only for a run with it off.
-pub const VERSION: u32 = 6;
+/// an older version only for a run with it off. 7 (31 Dec, lead note uxhv): the body is version
+/// 6's, byte for byte; runs now have `plants4` (`Switches::plants4`) on unless the mode says
+/// `noplants4`, and it is in the hash (`0x0173`). A version 6 or older file loads with it off: its
+/// places keep the stock they were saved with and grow as they did.
+pub const VERSION: u32 = 7;
 /// The oldest version this build reads.
 pub const VERSION_OLDEST: u32 = 2;
 /// The body form of a file version.
@@ -368,6 +371,7 @@ pub fn save_to<W: std::io::Write + 'static>(s: &mut Sim, extra: &[i64], out: W) 
 pub fn save_version(s: &mut Sim, extra: &[i64], ver: u32) -> Vec<u8> {
     assert!((VERSION_OLDEST..=VERSION).contains(&ver), "format version {ver} isn't written by this build");
     assert!(ver >= 6 || !s.setup.bridge.here_walk, "a version {ver} file comes from a build without herewalk: save a run with noherewalk");
+    assert!(ver >= 7 || !s.setup.sw.plants4, "a version {ver} file comes from a build without plants4: save a run with noplants4");
     save_to_version(s, extra, Vec::new(), ver).expect("writing to memory").0
 }
 
@@ -455,10 +459,10 @@ fn load_with(b: Vec<u8>, studies: bool) -> Result<Loaded, Refused> {
     if c.bad() { return Err(Refused(format!("the spec doesn't read: {}", c.error().unwrap_or("")))); }
     let mut t = 0u64; t.ck(&mut c);
     // (A spec that doesn't build is refused, not a panic.)
-    let built = std::panic::catch_unwind(|| Sim::build(&spec));
+    let built = std::panic::catch_unwind(|| Sim::build_made(&spec, ver));
     let Ok(mut sim) = built else { return no("its spec doesn't build") };
-    // (Version 6: a file from before `herewalk` goes on without it, as it was saved.)
-    if ver < 6 { sim.setup.bridge.here_walk = false; }
+    // (Version 6: a file from before `herewalk` goes on without it, as it was saved; version 7,
+    // the same for `plants4`: `Sim::build_made`.)
     sim.ck(&mut c);
     // (The recorder: on if asked, or if this file's run recorded; `FORM_DENSE` files hold
     // counters for every mind, recorded or not, so only the asking counts for them.)

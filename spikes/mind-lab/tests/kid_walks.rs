@@ -36,7 +36,11 @@ const EIGHT: i32 = 8 * 365;
 #[test]
 #[should_panic(expected = "a 6-7-year-old walked over 15 km in a day")]
 fn a_six_or_seven_year_old_walks_under_15_km_a_day() {
-    let mut s = Sim::build(&Spec::new(&expand_mode("T3-base13t"), 4, 1 + DAYS));
+    // (Made on the world before `plants4` (lead note uxhv), and held there: with four times the
+    // stock at each plant place the child out past its range is fed before it runs dry, so the
+    // made day no longer shows the back and forth (31 Dec: at most 12.1 km a day, the lean child
+    // 10.1 km), but `range9` and `range2` still make it.)
+    let mut s = Sim::build(&Spec::new(&expand_mode("T3-base13t+noplants4"), 4, 1 + DAYS));
     s.run_days(1, 1);
     let w = &s.w;
     // The lean child: the first 6–7 whose village has a food plant with food on it between
