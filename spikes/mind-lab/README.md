@@ -1116,6 +1116,26 @@ yields and wears off faster when hungry; food worth less is weighed, not hidden;
 settles for less; food in reach competes with better food in sight; resumed equals unbroken).
 `hashes::forage_runs` are among the hashes built for wasm32.
 
+## Where to look for food (`Config::new_ground`, WO34)
+
+The wildlife layer chose where a hungry animal went when nothing in sight was good enough, and walked it there. With
+`new_ground: Option<NewGround>` (default `None`: every mode, pin and hash unchanged; hashed as `0x0180` when on; not saved) the mind
+chooses, in `ground.rs`:
+
+- **It remembers** up to 16 grounds it fed on, with what they paid, and 16 it looked over, with the best it saw. Memory of a ground fades
+  towards what it hopes of ground it doesn't know, not towards nothing.
+- **Its hope** is born with it (`NewGround::hope`), learnt from what unknown ground turns out to hold, and fades back to the inborn one.
+- **A walk is weighed** by what it should pay over a stay less what the walk burns, over the stay and the walk (`Worth::trip`, from the
+  layer: what a cell's walk costs, how long it takes, where its young wait). One that doesn't pay is no option, and the animal stays.
+- **It competes** with home, rest and the rest by hunger's own pull, as food in sight does; hunger pulls to whichever of the two pays more.
+  The walk under way keeps a goal's margin (`SWITCH_MARGIN`).
+- Past the old cap of hunger, food must pay what the best walk would, instead of nothing: a starving animal leaves poor food for better
+  ground it can reach, and eats anything when there is none.
+
+`Config::thin_food` (hashed as `0x0181`) is for a layer that hides no thin food: what food must pay rises with the stress felt. The state is
+`Mind::ground`, hashed under `0x0182` and saved by `long::ck::ground_ck`, only when on. For minds with one appetite.
+Tests: `tests/ground.rs`; the third of `hashes::forage_runs` is built for wasm32 too.
+
 ## A night's work by time slept (`Config::night_fade`, for WO26)
 
 `Mind::sleep` did one night's work at every call: consolidation, the fading (`fade_own`,

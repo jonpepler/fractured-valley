@@ -56,7 +56,7 @@ fn tick(s: &mut Sim, c: Setup, t: usize, prev: Option<Action>) -> Tick {
     if c.priced {
         let of = if sees_berries { vec![(BERRIES, (c.worth)(t))] } else { vec![] };
         let got = matches!(prev, Some(Action::Eat { entity: BERRIES })).then(|| (c.worth)(t.saturating_sub(1)));
-        sense.worth = Some(Worth { of, got });
+        sense.worth = Some(Worth { of, got, trip: None });
     }
     let a = s.m.live(&sense);
     s.w.post_step(&[a]);
@@ -188,7 +188,7 @@ fn resume_equals_unbroken() {
 fn forage_runs_repeat() {
     let (a, b) = (fv_mind_lab::hashes::forage_runs(), fv_mind_lab::hashes::forage_runs());
     assert_eq!(a, b);
-    assert_ne!(a[0].1, a[1].1);
+    assert!(a[0].1 != a[1].1 && a[1].1 != a[2].1);
 }
 
 /// Food in reach is not eaten outright while better food is in sight: it competes in the choice, on the scale of worth, keeping
@@ -204,7 +204,7 @@ fn food_in_reach_competes_with_better_in_sight() {
         s.w.pre_step();
         let mut sense = s.w.sense(0);
         assert!(sense.seen.iter().any(|e| e.id == 50), "the other bush is in sight");
-        sense.worth = Some(Worth { of: vec![(BERRIES, 600), (50, far)], got: None });
+        sense.worth = Some(Worth { of: vec![(BERRIES, 600), (50, far)], got: None, trip: None });
         let a = s.m.live(&sense);
         println!("far berries worth {far}: {a:?}  {}", s.m.last.why);
         (a, s.m.last.why.clone())

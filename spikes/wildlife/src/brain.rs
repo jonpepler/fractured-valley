@@ -224,9 +224,8 @@ fn feeds_brood(nest: Option<(i32, i32)>, px: i32, py: i32) -> bool {
 /// and burnt a full coat of fat in 12 days.
 fn pays_the_walk(sim: &Sim, a: &crate::body::Animal, rate: i64, d: i64) -> bool {
     let sp = a.species();
-    // (`rate`: diet weight per mille × share of a full bite per mille. A meat eater's food is taken as lean, any other's as plants.)
-    let bite_mj = if sp.diet.voles > 0 { sp.bite_mg * Sub::Lean.energy() * sp.assim_meat } else { sp.bite_mg * Sub::Plant.energy() * sp.assim_plant } / 1000;
-    let brings = rate as i128 * bite_mj as i128 * STAY_TICKS as i128 / 1_000_000;
+    // (`rate`: diet weight per mille × share of a full bite per mille.)
+    let brings = rate as i128 * bite_mj(sp) as i128 * STAY_TICKS as i128 / 1_000_000;
     brings >= (sp.cot_mj_cm * d * crate::climate::walk_pm(a.sp, sim.valley.snow) / 1000) as i128
 }
 
@@ -278,7 +277,7 @@ fn own_order(seed: u64, animal: u32, thing: u32) -> (u64, u32) { (hash(seed, ani
 
 /// Remember feeding at patch `pi` at rate `x` at `tick` (`Wild::fed`): a running value per patch, the
 /// least worth now (`faded`) forgotten when full.
-fn note_fed(sp: u8, w: &mut Wild, pi: u32, x: i64, tick: u32) {
+fn note_fed(sp: u8, w: &mut Wild, pi: u32, x: i64, tick: u32, grounds: bool) {
     let x = x.clamp(0, i32::MAX as i64) as i32;
     match w.lately.iter_mut().find(|e| e.0 == pi) {
         Some(e) => { e.1 = ((e.1 as i64 * 7 + x as i64) / 8) as i32; e.2 = tick; }
@@ -287,6 +286,8 @@ fn note_fed(sp: u8, w: &mut Wild, pi: u32, x: i64, tick: u32) {
             w.lately.push((pi, x, tick));
         }
     }
+    // (With `newground` its mind remembers its grounds, `Mind::ground`.)
+    if !grounds { return; }
     if let Some(e) = w.fed.iter_mut().find(|e| e.0 == pi) { e.1 = ((e.1 as i64 * 7 + x as i64) / 8) as i32; e.2 = tick; return; }
     if w.fed.len() < FED_MAX { w.fed.push((pi, x, tick)); return; }
     let (j, low) = w.fed.iter().enumerate().map(|(j, e)| (j, faded(sp, e, tick))).min_by_key(|&(j, v)| (v, j)).unwrap();
@@ -358,6 +359,47 @@ pub fn avg_ticks(sp: u8) -> i64 {
 pub fn forage_of(sp: u8) -> ml::Forage {
     let span = avg_ticks(sp);
     ml::Forage { span: span as u32, floor: span.min(7 * 3600 / TICK_S) as u32, harm_settles: sp != FOX_I }
+}
+/// What a full bite of a species' food gives it (mJ). A meat eater's food is taken as lean, any other's as plants.
+fn bite_mj(sp: &species::Species) -> i64 {
+    let gives = if sp.diet.voles > 0 { Sub::Lean.energy() * sp.assim_meat } else { Sub::Plant.energy() * sp.assim_plant };
+    sp.bite_mg * gives / 1000
+}
+/// **What a species is born knowing of where to look for food** (`mind::Config::new_ground`): how long it stays at a ground (`STAY_TICKS`),
+/// how far it sees food, how its memory of a ground fades (as `faded`), and what it hopes of ground it doesn't know: a living, the rate at
+/// which `HUNT_H_DAY` hours of feeding pay a day's field metabolic rate [D, the hours U].
+pub fn ground_of(sp: u8) -> fv_mind_lab::ground::NewGround {
+    use fv_mind_lab::ground::{Fade, NewGround};
+    let s = &ALL[sp as usize];
+    let living = s.fmr_j_day as i128 * 1000 * 1_000_000 * RATE_ONE as i128 / (HUNT_H_DAY * 3600 / TICK_S).max(1) as i128 / bite_mj(s).max(1) as i128;
+    NewGround {
+        stay: STAY_TICKS as u32,
+        sight: (s.sight_cm / (PATCH * TILE_CM)).max(1),
+        fade: if sp == ROE_I { Fade::Half(ROE_PLACE_HALF_T) } else { Fade::Slow(10 * DAY) },
+        hope: living.min(1_000_000 * RATE_ONE as i128) as i64,
+        again: DAY,
+    }
+}
+/// What walking costs animal `i` now, for its mind (`fv_mind_lab::ground::Trip`): what a patch's width burns in today's snow, as the body
+/// pays it, in the unit of worth; how long it takes; and where its young wait. `r`: how far it sees now, in patches.
+///
+/// **Outside the mind still:** a mother bird goes no further from her nest than she is shown food (`feeds_brood`).
+fn trip_of(sim: &Sim, p: &Patches, a: &crate::body::Animal, i: usize, r: i32) -> fv_mind_lab::ground::Trip {
+    let (sp, pc) = (a.species(), PATCH * TILE_CM);
+    let burns = sp.cot_mj_cm as i128 * pc as i128 * crate::climate::walk_pm(a.sp, sim.valley.snow) as i128 / 1000;
+    let home = match sim.nest_of(i) {
+        Some((x, y)) => Some((x / pc, y / pc, (NEST_RANGE_CM / pc as i64) as i32)),
+        None => sim.family_need(i).map(|(j, _)| (sim.animals[j].x / pc, sim.animals[j].y / pc, i32::MAX)),
+    };
+    fv_mind_lab::ground::Trip {
+        cost: (burns * 1_000_000 * RATE_ONE as i128 / bite_mj(sp).max(1) as i128).min(1 << 50) as i64,
+        time: pc as i64 * 1000 / sp.walk_cm.max(1) as i64,
+        home,
+        sight: if matches!(a.intent, Intent::Sleep) { 0 } else { r },
+        size: (p.pw, p.ph),
+        // (A fox's worms, as `felt_rate`.)
+        fleeting: (a.sp == FOX_I).then(|| kind_of_fk(7).into()),
+    }
 }
 /// Food in view is ranked by the rate it can be eaten, not by how much stands there: a fox's foods differ in bulk a
 /// hundredfold (scrub fruit 1,300 g dry a tile, voles 10 g, rabbits a few), and by bulk four fruit patches filled its
@@ -747,13 +789,15 @@ pub struct MindBrain {
     pub obits: Vec<(u32, Cause, String)>,
     /// Minds with a bounded home range (`wild_species_v` 4..8): on, but in a trial (`MindBrain::trial`).
     pub(crate) bounded: bool,
-    /// Foraging from hunger for animals (store `research/mind-lab/hunger-foraging-design.md`): four trials, each off in the game's
+    /// Foraging from hunger for animals (store `research/mind-lab/hunger-foraging-design.md`): six trials, each off in the game's
     /// animals and each its own name, so they can be run apart (`MindBrain::trial`): `foodedible` (`Config::food_by_edible`: with one
     /// appetite every edible kind answers it, so the desperate floors, `knows_way` and the found-empty notes see an animal's foods),
     /// `emptyfade` (`Config::empty_fade`: a found-empty note is a doubt that fades, seeded at `fv_mind_lab::wild::sim::EF_SEED`; per-kind
     /// lengths in `Mind::fade_kind`), `starveawake` (`Config::starving_no_fade`: near starving, hunger doesn't fade because eating thin
     /// food gains nothing, so the animal doesn't sleep through its last hours) and `harmwalk` (`Config::harm_walk`: a need past its old cap isn't dropped by tiredness, and a mind
-    /// that can do nothing sleeps). Saved with what each mind has learnt of its empty places, so a trial goes on as itself.
+    /// that can do nothing sleeps), `thinfood` (`Config::thin_food`: food too thin to be worth it by a fixed line, `gud_for`, is shown to
+    /// the mind, which judges it) and `newground` (`Config::new_ground`: where to look for food is the mind's choice, and this layer sends
+    /// nobody searching). Saved with what each mind has learnt of its empty places, so a trial goes on as itself.
     pub(crate) forage: Forage,
     /// Bounds for pruning the full sense's patch scan (perf; never saved, rebuilt when missing).
     bounds: Bounds,
@@ -768,9 +812,9 @@ const GRID_CM: i32 = 6_400;
 const SLEEP_SIGHT_CM: i32 = 1_500;
 
 /// The settings of the mind of a wild animal of species `sp`, all of them: for a new mind and for one read from a save.
-/// `MindBrain::forage`'s trials: `food_by_edible`, `empty_fade`, `harm_walk`, `starve_awake`.
+/// `MindBrain::forage`'s trials: `food_by_edible`, `empty_fade`, `harm_walk`, `starve_awake`, `thin_food`, `new_ground`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct Forage { pub food_by_edible: bool, pub empty_fade: bool, pub harm_walk: bool, pub starve_awake: bool }
+pub struct Forage { pub food_by_edible: bool, pub empty_fade: bool, pub harm_walk: bool, pub starve_awake: bool, pub thin_food: bool, pub new_ground: bool }
 
 pub(crate) fn settings(c: &mut ml::Config, bounded: bool, forage: Forage, sp: u8) {
     // The mind lab's current settings for minds living long lives in a world (as the stand-in
@@ -793,6 +837,8 @@ pub(crate) fn settings(c: &mut ml::Config, bounded: bool, forage: Forage, sp: u8
     c.empty_fade = forage.empty_fade.then_some(fv_mind_lab::wild::sim::EF_SEED);
     c.harm_walk = forage.harm_walk;
     c.starving_no_fade = forage.starve_awake;
+    c.thin_food = forage.thin_food;
+    c.new_ground = forage.new_ground.then(|| ground_of(sp));
 }
 
 impl Default for MindBrain { fn default() -> Self { Self::new() } }
@@ -806,7 +852,7 @@ impl MindBrain {
     /// These animals with one thing changed, for trials, by name. Before any has a mind.
     ///
     /// - `unbounded`: they learn places without limit, over the whole valley.
-    /// - `foodedible`, `emptyfade`, `harmwalk`, `starveawake`: foraging from hunger (`MindBrain::forage`); trials can be chained.
+    /// - `foodedible`, `emptyfade`, `harmwalk`, `starveawake`, `thinfood`, `newground`: foraging from hunger (`MindBrain::forage`); trials can be chained.
     pub fn trial(mut self, name: &str) -> MindBrain {
         assert!(self.minds.is_empty(), "a trial is named before the animals have minds");
         match name {
@@ -815,19 +861,21 @@ impl MindBrain {
             "emptyfade" => self.forage.empty_fade = true,
             "harmwalk" => self.forage.harm_walk = true,
             "starveawake" => self.forage.starve_awake = true,
-            _ => panic!("no trial called {name}: only `unbounded`, `foodedible`, `emptyfade`, `harmwalk`, `starveawake`"),
+            "thinfood" => self.forage.thin_food = true,
+            "newground" => self.forage.new_ground = true,
+            _ => panic!("no trial called {name}: only `unbounded`, `foodedible`, `emptyfade`, `harmwalk`, `starveawake`, `thinfood`, `newground`"),
         }
         self
     }
     /// How these animals differ from the game's: to be printed at the top of any result.
     pub fn differs(&self) -> &'static str {
-        static D: OnceLock<[String; 32]> = OnceLock::new();
+        static D: OnceLock<[String; 128]> = OnceLock::new();
         let f = self.forage;
         let all = D.get_or_init(|| std::array::from_fn(|k| {
-            let on: Vec<&str> = ["unbounded", "foodedible", "emptyfade", "harmwalk", "starveawake"].iter().enumerate().filter(|(i, _)| k >> i & 1 == 1).map(|(_, n)| *n).collect();
+            let on: Vec<&str> = ["unbounded", "foodedible", "emptyfade", "harmwalk", "starveawake", "thinfood", "newground"].iter().enumerate().filter(|(i, _)| k >> i & 1 == 1).map(|(_, n)| *n).collect();
             if on.is_empty() { "the game's animals".into() } else { format!("A TRIAL, not the game's animals: {}", on.join(" + ")) }
         }));
-        &all[usize::from(!self.bounded) | usize::from(f.food_by_edible) << 1 | usize::from(f.empty_fade) << 2 | usize::from(f.harm_walk) << 3 | usize::from(f.starve_awake) << 4]
+        &all[usize::from(!self.bounded) | usize::from(f.food_by_edible) << 1 | usize::from(f.empty_fade) << 2 | usize::from(f.harm_walk) << 3 | usize::from(f.starve_awake) << 4 | usize::from(f.thin_food) << 5 | usize::from(f.new_ground) << 6]
     }
 
     /// Give every animal already in `sim` a mind (founders: they start knowing nothing of the
@@ -1011,12 +1059,12 @@ impl MindBrain {
                     found[fk] = live;
                     // (What it is worth now: whether that is still worth its while is for the mind, `Mind::can_eat`.)
                     of.push((e.id, net_worth(sim, p, a, w, &diet_now(a), &found, &e, pcx, pcy) * RATE_ONE));
-                    mg > 0 && live > gud_for(a, fk) * fear / 1000
+                    mg > 0 && live > self.hidden_under(a, fk, fear)
                 };
                 seen.push(e);
             }
         }
-        Sense { tick: sim.tick, seed: sim.seed, body, seen, cues: vec![], alarms: vec![], smell: vec![], worth: Some(ml::Worth { of, got }) }
+        Sense { tick: sim.tick, seed: sim.seed, body, seen, cues: vec![], alarms: vec![], smell: vec![], worth: Some(ml::Worth { of, got, trip: None }) }
     }
 
     /// The sense for a think: the creatures of `s` (the same sighting, so "approaching" holds),
@@ -1066,7 +1114,7 @@ impl MindBrain {
                 // Live amount on the best tile (the cache may be stale by up to a day).
                 let t = &tiles[ti as usize];
                 let live = if reaches(sp, fk, t) { live_now(t, fk, worms_out, a.sp, sim.valley.snow) } else { 0 };
-                let available = live > gud_for(a, fk) * fear / 1000;
+                let available = live > self.hidden_under(a, fk, fear);
                 // A patch below the giving-up density is worth little: ranked after any worth eating
                 // (else thin fruit, weighted by its bulk, filled a fox's view and hid the voles).
                 // (With intake by density: worth by intake rate.)
@@ -1103,7 +1151,7 @@ impl MindBrain {
             let finds = if live > 0 { found_in_patch(sim, p, a, hi, fk) } else { 0 };
             found[fk] = finds;
             let worth = worth_fr(a.sp, fk, finds, diet[fk], tiles[ti as usize].hab, crate::world::month_of(sim.doy()));
-            here[n_here] = (worth, Seen { id: PATCH_BASE + (hi as u32) * PATCH_STRIDE + fk as u32, kind: kind_of_fk(fk).into(), x: pcx, y: pcy, approaching: false, available: live > gud_for(a, fk) * fear / 1000 && feeds_brood(nest, pcx, pcy) });
+            here[n_here] = (worth, Seen { id: PATCH_BASE + (hi as u32) * PATCH_STRIDE + fk as u32, kind: kind_of_fk(fk).into(), x: pcx, y: pcy, approaching: false, available: live > self.hidden_under(a, fk, fear) && feeds_brood(nest, pcx, pcy) });
             n_here += 1;
         }
         // (Stable: by food kind when not by worth.)
@@ -1123,6 +1171,7 @@ impl MindBrain {
         }
         // (What each is worth, net of the walk. Which is worth eating, or leaving for another, the mind weighs.)
         if let Some(w) = &mut s.worth {
+            w.trip = if self.forage.new_ground && !dark && ranges(sim, a) { Some(trip_of(sim, p, a, i, r)) } else { None };
             w.of.clear();
             for (_, e) in here[..n_here].iter().chain(&top[..n_top]) { w.of.push((e.id, net_worth(sim, p, a, &self.minds[k], &diet, &found, e, pcx, pcy) * RATE_ONE)); }
         }
@@ -1180,6 +1229,8 @@ impl MindBrain {
     }
 
     /// The mind's present fear (per mille) from its danger node's activation.
+    /// How much food (mg on a tile) is hidden from the mind as too thin: `gud_for`, raised by fear; nothing with `thinfood`.
+    fn hidden_under(&self, a: &crate::body::Animal, fk: usize, fear: i64) -> i64 { if self.forage.thin_food { 0 } else { gud_for(a, fk) * fear / 1000 } }
     fn fear(&self, k: usize) -> i64 {
         let m = &self.minds[k].mind;
         m.mods.stress.clamp(0, 1000) as i64
@@ -1555,7 +1606,7 @@ impl Brain for MindBrain {
         if let Some(x) = felt_rate(sim, a) {
             let (tx, ty) = sim.valley.tile_of(a.x, a.y);
             let pw = (sim.valley.w + PATCH - 1) / PATCH;
-            note_fed(a.sp, &mut self.minds[k], ((ty / PATCH) * pw + tx / PATCH) as u32, x, sim.tick);
+            note_fed(a.sp, &mut self.minds[k], ((ty / PATCH) * pw + tx / PATCH) as u32, x, sim.tick, !self.forage.new_ground);
         }
         // Caches: it remembers those it made last tick, and forgets one it smells empty or gone.
         if crate::sim::caches(a.species()) {
@@ -1609,7 +1660,7 @@ impl Brain for MindBrain {
                 if let Some(&(_, x, y)) = self.minds[k].caches.iter().find(|c| c.0 == entity - CACHE_BASE) { intent = Intent::Walk { x, y }; ruled = Some(Rule::GoneCache); }
             }
         }
-        if ranges(sim, a) {
+        if ranges(sim, a) && !self.forage.new_ground {
             let p = self.patches.as_ref().unwrap();
             let w = &mut self.minds[k];
             // A fox on a search goes on with it, though its mind would call it back to the place it set
@@ -2354,6 +2405,158 @@ mod mind_inputs_tests {
             s.step(&mut b);
             assert!(b.minds[0].quest.is_none(), "where it searches is chosen outside its mind");
         }
+    }
+
+    /// Thin food is shown to the mind in the trial `thinfood`, and a starving deer eats it; frightened, it wants more of a food.
+    #[test]
+    fn thin_food_is_the_minds_to_judge_in_its_trial() {
+        let thin = ALL[ROE_I as usize].bite_mg * 10;
+        let (mut s, _) = deer_among(&[(0, 0, thin)]);
+        s.animals[0].fat = 1_000;
+        s.close_books();
+        let mut b = MindBrain::new().trial("thinfood");
+        b.adopt(&s);
+        b.index(&s);
+        assert!(offers(&s, &mut b).iter().any(|x| x.1), "thin food is hidden from a starving animal");
+        let ate = (0..DAY).any(|_| { s.step(&mut b); matches!(s.animals[0].intent, Intent::Forage { .. }) });
+        assert!(ate, "it never ate the thin food it stands on");
+        b.index(&s);
+        let body = ml::Body { hunger: 500, ..b.sense(&s, 0, 0).body };
+        let m = &mut b.minds[0].mind;
+        m.forage_rate = 1_000;
+        let mut bar = |stress: i32| { m.mods.stress = stress; m.forage_bar(&body) };
+        assert_eq!([bar(0), bar(500)], [1_000, 1_500], "fear raises what food must pay");
+    }
+
+    /// In the trial `newground` a hungry animal with nothing in sight goes looking by its own choice: this layer sends it nowhere.
+    #[test]
+    fn a_hungry_animal_goes_looking_by_its_own_choice_in_the_new_ground_trial() {
+        for sp in [ROE_I, HARE_I, FOX_I, TIT_I] {
+            let mut s = Sim::new(3, 160, 160);
+            for t in &mut s.valley.tiles { t.hab = crate::world::Habitat::Meadow; t.veg = [0; 6]; t.voles = 0; t.insects = 0; t.rabbits = 0; }
+            let c = s.valley.width_cm() / 2;
+            s.place(sp, true, 1_000, c, c);
+            s.animals[0].fat /= 2;
+            s.close_books();
+            let mut b = MindBrain::new().trial("newground");
+            b.adopt(&s);
+            let (mut trips, mut far, mut turns, mut was) = (0, 0i64, 0, None);
+            for _ in 0..DAY {
+                s.step(&mut b);
+                let Some(a) = s.animals.first() else { break };
+                far = far.max(dist(a.x, a.y, c, c));
+                let g = &b.minds[0].mind.ground;
+                assert!(b.minds[0].quest.is_none() && b.minds[0].fed.is_empty());
+                trips += g.trip.is_some() as u32;
+                if g.trip.is_some() && was.is_some() && g.trip != was { turns += 1; }
+                was = g.trip;
+            }
+            let ruled: u64 = b.overruled[sp as usize].iter().map(|o| o.by[Rule::Search as usize].iter().chain(&o.by[Rule::SearchKept as usize]).sum::<u64>()).sum();
+            println!("{}: {trips} ticks on a walk for food, {turns} changes of aim, {} m off at most", ALL[sp as usize].name, far / 100);
+            assert_eq!(ruled, 0, "this layer sent it searching");
+            assert!(trips > 0 && far > ALL[sp as usize].sight_cm as i64, "{}: it never went looking", ALL[sp as usize].name);
+        }
+    }
+
+    /// In the trial `newground` a starving hare walks to the good grass it remembers, out of sight, and not to ground it found empty.
+    #[test]
+    fn a_starving_hare_walks_to_the_ground_it_remembers_in_the_new_ground_trial() {
+        let mut s = Sim::new(3, 160, 160);
+        for t in &mut s.valley.tiles { t.hab = crate::world::Habitat::Meadow; t.veg = [0; 6]; }
+        let pc = PATCH * TILE_CM;
+        s.place(HARE_I, true, 800, 20 * pc + pc / 2, 20 * pc + pc / 2);
+        s.animals[0].fat /= 4;
+        s.close_books();
+        let mut b = MindBrain::new().trial("newground");
+        b.adopt(&s);
+        let good = 600_000 * RATE_ONE;
+        b.minds[0].mind.ground.known = vec![(32, 20, good, s.tick), (20, 30, 0, s.tick)];
+        let mut aims = vec![];
+        for _ in 0..DAY {
+            s.step(&mut b);
+            let Some(a) = s.animals.first() else { break };
+            if let Some(t) = b.minds[0].mind.ground.trip { if aims.last() != Some(&t) { aims.push(t); } }
+            if (a.x / pc - 32).abs().max((a.y / pc - 20).abs()) <= 6 { break; }
+        }
+        assert_eq!(aims, [(32, 20)], "the walks it chose until it saw the good ground");
+    }
+
+    /// In the trial `newground` a hungry fox on ground with nothing to eat goes looking, learns to hope for less with each look, and then lies
+    /// up but for a look now and then, hungry still. That is what keeps it in through deep snow, not what the walk costs.
+    #[test]
+    fn a_fox_that_finds_nothing_learns_to_lie_up_in_the_new_ground_trial() {
+        let mut s = Sim::new(3, 200, 200);
+        for t in &mut s.valley.tiles { t.hab = crate::world::Habitat::Open; t.veg = [0; 6]; t.voles = 0; t.insects = 0; t.rabbits = 0; t.worms = 0; }
+        let c = s.valley.width_cm() / 2;
+        s.place(FOX_I, true, 700, c, c);
+        s.animals[0].fat = s.animals[0].species().fat_max_mg * 8 / 10;
+        s.close_books();
+        let mut b = MindBrain::new().trial("newground");
+        b.adopt(&s);
+        // By day: ticks out on a walk for food, metres gone, hope at the end (per mille of what it was born with).
+        let mut days = vec![];
+        for _ in 0..4 {
+            let (mut out, mut cm) = (0, 0i64);
+            for _ in 0..DAY {
+                s.step(&mut b);
+                // (What grows back overnight is taken away.)
+                if s.tick % 480 == 0 {
+                    for t in &mut s.valley.tiles { t.voles = 0; t.rabbits = 0; t.insects = 0; t.worms = 0; t.veg = [0; 6]; }
+                    s.close_books();
+                }
+                out += b.minds[0].mind.ground.trip.is_some() as u32; cm += s.animals[0].moved as i64;
+            }
+            days.push((out, cm / 100, b.minds[0].mind.hope(s.tick) * 1000 / ground_of(FOX_I).hope));
+        }
+        println!("(ticks out looking, metres, hope per mille) by day: {days:?}; fat {} per mille", s.animals[0].fat * 1000 / s.animals[0].species().fat_max_mg);
+        assert!(days[0].0 > 100, "it goes looking at first: {days:?}");
+        // (Hope drifts back a little and it goes to look again: some 40 minutes and 3 km a day. **A check that this stays as it is, set to
+        // what the fox does, not to a measured figure.** Real foxes go 4 to 12 km a day, which the valleys are judged by.)
+        assert!(days[3].2 < 60 && days[3].0 * 3 < days[0].0 * 2 && days[3].0 * 20 < DAY, "having found nothing, it lies up but for a look now and then: {days:?}");
+    }
+
+    /// What a fox remembers of a rabbit ground is its own luck there: the meat it got for the time it hunted. Now it is the average kill rate
+    /// for the rabbits on the tile (`felt_rate`), which it can't know, whether it kills or not.
+    ///
+    /// Known gap, expected to fail: `fv-soak/known-gaps/mind-lab.tsv`.
+    #[test]
+    #[should_panic(expected = "a hunt with no kill pays")]
+    fn a_fox_remembers_rabbit_ground_by_its_own_kills() {
+        let mut s = Sim::new(3, 40, 40);
+        for t in &mut s.valley.tiles { t.rabbits = 20_000; }
+        let c = s.valley.width_cm() / 2;
+        s.place(FOX_I, true, 700, c, c);
+        s.animals[0].intent = Intent::Forage { x: c, y: c, food: Food::Rabbits };
+        assert_eq!(s.animals[0].gut.total(), s.animals[0].gut.total().min(0), "it has killed nothing");
+        assert_eq!(felt_rate(&s, &s.animals[0]).unwrap_or(0), 0, "a hunt with no kill pays");
+    }
+
+    /// In the trial `newground` a fox weighs what a walk burns, and lies up when no ground it hopes for would pay it. (Snow makes a
+    /// walk only some 15 % dearer for a fox, `climate::SINK_CM`; what stops it in deep snow is that it learns to hope for little.)
+    #[test]
+    fn a_fox_lies_up_when_no_walk_would_pay_in_the_new_ground_trial() {
+        let net = |hope_pm: i64, snow_cm: i64| {
+            let mut s = Sim::new(3, 160, 160);
+            for t in &mut s.valley.tiles { t.hab = crate::world::Habitat::Open; t.veg = [0; 6]; t.voles = 0; t.insects = 0; t.rabbits = 0; }
+            let c = s.valley.width_cm() / 2;
+            s.place(FOX_I, true, 700, c, c);
+            s.valley.snow.cm = snow_cm;
+            s.close_books();
+            let mut b = MindBrain::new().trial("newground");
+            b.adopt(&s);
+            b.index(&s);
+            let mut e = b.sense(&s, 0, 0);
+            b.full_sense(&s, 0, 0, &mut e);
+            e.body.hunger = 500;
+            let m = &mut b.minds[0].mind;
+            m.ground.hope = Some((ground_of(FOX_I).hope * hope_pm / 1000, s.tick));
+            m.live(&e);
+            (m.ground.net, m.ground.trip)
+        };
+        let shown: Vec<_> = [(1000, 0), (1000, 40), (53, 0), (53, 40), (30, 0)].map(|(h, cm)| net(h, cm)).to_vec();
+        println!("(pays, aim): hoping for a living, bare and deep snow; hoping for a twentieth, bare and deep; for less, bare: {shown:?}");
+        assert!(shown[0].0 > shown[1].0, "snow makes the walk dearer");
+        assert!(shown[2].1.is_some() && shown[3] == (0, None) && shown[4] == (0, None), "it goes out where a walk pays and lies up where none does: {shown:?}");
     }
 
     /// A chick begs because its own mind is hungry. Now nestlings have no mind: who begs, and who gapes first, are worked out from the

@@ -616,19 +616,22 @@ pub fn forage_runs() -> Vec<(&'static str, u64)> {
     use crate::fox::world::Kind;
     use crate::mind::{Action, Forage, Worth};
     use std::hash::{Hash, Hasher};
-    let run = |on: bool| {
+    let run = |on: bool, looks: bool| {
         let mut s = crate::fox::sim::Sim::new(crate::fox::scenarios::SEED);
         s.m.cfg.sight_options = true;
+        // (`mind::Config::new_ground`: the bush is grazed down for half of every 200 ticks, so it goes looking and comes back.)
+        s.m.cfg.new_ground = looks.then_some(crate::ground::NewGround { stay: 40, sight: 6, fade: crate::ground::Fade::Half(500), hope: 600, again: 200 });
         s.m.cfg.forage = on.then_some(Forage { span: 200, floor: 40, harm_settles: true });
         s.w.foxes[0].x = 52; s.w.foxes[0].y = 8;
-        let worth = |t: u32| 200 + (t % 97) as i64 * 15;
+        let worth = |t: u32| if looks && t % 200 >= 100 { 0 } else { 200 + (t % 97) as i64 * 15 };
         let mut prev = Action::Stay;
         for t in 0..800u32 {
             for e in s.w.entities.iter_mut().filter(|e| e.kind == Kind::Berry) { e.servings = 6; }
             s.w.pre_step();
             let mut x = s.w.sense(0);
             let of = x.seen.iter().filter(|e| e.id == 3).map(|e| (e.id, worth(t))).collect();
-            x.worth = Some(Worth { of, got: matches!(prev, Action::Eat { entity: 3 }).then(|| worth(t.saturating_sub(1))) });
+            x.worth = Some(Worth { of, got: matches!(prev, Action::Eat { entity: 3 }).then(|| worth(t.saturating_sub(1))),
+                trip: looks.then(|| crate::ground::Trip { cost: 900, time: 700, home: (t >= 400).then_some((40, 12, 14)), sight: 6, size: (64, 64), fleeting: None }) });
             prev = s.m.live(&x);
             s.w.post_step(&[prev]);
         }
@@ -637,8 +640,9 @@ pub fn forage_runs() -> Vec<(&'static str, u64)> {
         h.finish()
     };
     vec![
-        ("forage: a fox at the berry bush, the berries priced, 800 ticks, off", run(false)),
-        ("forage: the same, on", run(true)),
+        ("forage: a fox at the berry bush, the berries priced, 800 ticks, off", run(false, false)),
+        ("forage: the same, on", run(true, false)),
+        ("forage: the same, and it goes looking (new_ground)", run(true, true)),
     ]
 }
 

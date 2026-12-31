@@ -60,7 +60,9 @@ pub fn snow_on(w: Winter, day: u32) -> Snow {
 const CHEST_CM: [i64; 4] = [40, 22, 34, 0];
 /// The deepest each sinks (cm): deer to the ground; a fox 4 (Pozzanghera et al. 2016, *Can. J. Zool.*
 /// 94: 697-705 [S, read]: red fox prints in Alaska 4.1 ± 0.2 cm deep, in snow of 28-44 cm on average;
-/// where they walked, which leans to firm snow); a hare 10 [U: broad furred feet]. (It was 20 for a fox,
+/// where they walked, which leans to firm snow); a hare 10 [U: broad furred feet;
+/// labelled gap: a source is to be found, since it sets who starves in a hard winter: a hare pays twice as much to walk at this depth].
+/// (It was 20 for a fox,
 /// the deepest prints of Halpin & Bissonette 1988, not the usual ones: foxes then paid 2.9 times as
 /// much to walk, and starved within a fortnight of the first deep snow.)
 const SINK_CM: [i64; 4] = [i64::MAX, 10, 4, 0];

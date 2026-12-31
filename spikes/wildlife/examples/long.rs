@@ -21,6 +21,8 @@
 //!   prey g by `measure::biomass` (with rabbits). Then one `F,id,species,adult,x,y` row per living animal
 //!   (cm), all taken at one tick of the day chosen by the seed ([`fix_tick`]): a fix per animal
 //!   per day for home ranges. An `E` row: what foxes ate the day before, mg dry by `sim::NDIAG` class.
+//!   In the trial `newground`, an `H` row for the first grown hare and fox: `H,id,species,` what it hopes of unknown ground and the rate
+//!   it expects (per mille of the hope it was born with), condition, gut filled (per mille), whether it is on a walk for food.
 //! - `out/rec-meta.csv`: the valley's area and each species' suitable habitat (km², as
 //!   `measure::Areas`).
 //! - `out/cost.csv`: per checkpointed stretch, game days, wall seconds stepping, animal-ticks.
@@ -138,7 +140,7 @@ fn main() -> std::io::Result<()> {
         let t = Instant::now();
         let to = (s.day() / MONTH_D + 1) * MONTH_D;
         let (d0, at0) = (s.day(), rec.animal_ticks);
-        for _ in s.day()..to.min(end) { for _ in 0..DAY { rec.tick(&s)?; s.step(&mut b); } rec.day_row(&s)?; }
+        for _ in s.day()..to.min(end) { for _ in 0..DAY { rec.tick(&s, &b)?; s.step(&mut b); } rec.day_row(&s)?; }
         rec.sync()?;
         {
             let mut f = BufWriter::new(fs::OpenOptions::new().create(true).append(true).open(dir.join("life.csv"))?);
@@ -310,7 +312,7 @@ impl Rec {
     }
 
     /// Before each step: count animal-ticks, and take the day's fixes at its fix tick.
-    fn tick(&mut self, s: &Sim) -> std::io::Result<()> {
+    fn tick(&mut self, s: &Sim, b: &MindBrain) -> std::io::Result<()> {
         self.animal_ticks += s.animals.len() as u64;
         for a in &s.animals {
             let k = match a.intent { Intent::Sleep => 0, Intent::Rest => 1, Intent::Forage { .. } => 2, Intent::Walk { .. } => 3, Intent::Flee { .. } | Intent::Chase { .. } => 4, Intent::Alert => 5 };
@@ -320,6 +322,13 @@ impl Rec {
         if t != fix_tick(self.seed, day) { return Ok(()); }
         let w = self.w(day / YEAR_D)?;
         for a in &s.animals { writeln!(w, "F,{},{},{},{},{}", a.id, a.sp, a.mature(s.tick) as u8, a.x, a.y)?; }
+        // (The trial `newground`: what the first grown hare and fox hope for, by day.)
+        for sp in [HARE_I, FOX_I] {
+            let Some(a) = s.animals.iter().find(|a| a.sp == sp && a.mature(s.tick)) else { continue };
+            let Some(m) = b.minds.iter().find(|m| m.id == a.id).map(|m| &m.mind).filter(|m| m.cfg.new_ground.is_some()) else { continue };
+            let born = m.cfg.new_ground.map_or(1, |g| g.hope).max(1);
+            writeln!(w, "H,{},{sp},{},{},{},{},{}", a.id, m.hope(s.tick) * 1000 / born, m.forage_rate * 1000 / born, a.condition(), a.gut.total() * 1000 / a.species().gut_mg, m.ground.trip.is_some() as u8)?;
+        }
         Ok(())
     }
 

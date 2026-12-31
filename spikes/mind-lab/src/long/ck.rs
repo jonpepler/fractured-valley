@@ -375,7 +375,7 @@ fresh!(crate::think::Params { hops, frontier, hop_decay, persist, carry_spread, 
 fresh!(crate::think::Hop { frontier, flows });
 // (`desperate` is a setting a run's spec gives, rebuilt before a load reads into place; it isn't
 // in the file, so the file format and its pinned hashes stand.)
-inplace!(crate::mind::Config { sleep_keep, overlay_steps_of_4, stochastic_learning, own_fade, comfort_gate, walk_cost, hold_goal, focus, flee_from_all, prune_places, expect_at_edge, food_contingent, felt_without_sources, habituate, needs_in_choice, courage_spread, novelty_keep, dormancy, protect_social, think_v2, integrate_window, sight_options } skip { desperate, desperate_rest, empty_memory, judge_by_sight, dark_no_evidence, exhausted_sleeps, lethal_wakes, absence_by_sight, search_near, search_wanted, harm1, harm2, place_cap, place_cap_hard, map_hold, walk_once, approach_own, own_cell, sleep_pace, rest_here, where_k, relief_objs, sleep_debt, stand_choice, forage, night_fade, empty_fade, harm_walk, food_by_edible, sight_empty, seen_water, seen_food, starving_no_fade, place_felt, want_here, felt_things });
+inplace!(crate::mind::Config { sleep_keep, overlay_steps_of_4, stochastic_learning, own_fade, comfort_gate, walk_cost, hold_goal, focus, flee_from_all, prune_places, expect_at_edge, food_contingent, felt_without_sources, habituate, needs_in_choice, courage_spread, novelty_keep, dormancy, protect_social, think_v2, integrate_window, sight_options } skip { desperate, desperate_rest, empty_memory, judge_by_sight, dark_no_evidence, exhausted_sleeps, lethal_wakes, absence_by_sight, search_near, search_wanted, harm1, harm2, place_cap, place_cap_hard, map_hold, walk_once, approach_own, own_cell, sleep_pace, rest_here, where_k, relief_objs, sleep_debt, stand_choice, forage, night_fade, empty_fade, harm_walk, food_by_edible, sight_empty, seen_water, seen_food, starving_no_fade, place_felt, want_here, felt_things, new_ground, thin_food });
 fresh!(crate::mind::Geometry { sight, place_radius, grid_w, grid_h });
 fresh!(crate::mind::Temperament { reactivity, aggression });
 fresh!(crate::mind::Held { intent, lapse, dropped, boost, alarm, response, pin_stress, last_scores, calling });
@@ -460,7 +460,7 @@ inplace!(crate::mind::Mind {
     prev_pain, trace, last, learn, pin_arousal, pin_mood, skip_sleep, temperament, idle_consolidation, consol, puzzle, search_wp, search_n, napping,
     volatility, feelings, young_from, nights, held, charges, plan, food2, familiar, spent, place_seen, pruned, every, phase, last_think, buffered,
     cont, dt, day_novelty, social, rel_to, cold, dormancy, named, stored_nodes, glance_body, depth_cut, small, full_when_engaged, procs, charged,
-} skip { roles, kinds, near_weight, found_empty, seeing, here_cells, life_h, fast, ep_memo, nap_last, eat_nogain, nogain_last, at, forage_rate, forage_fed, forage_pick, night_at, night_part, empty_at, fade_h, season, fade_now, fade_kind, walk_for, empty_w, here_things, tonight, walk_thing }
+} skip { roles, kinds, near_weight, found_empty, seeing, here_cells, life_h, fast, ep_memo, nap_last, eat_nogain, nogain_last, at, forage_rate, forage_fed, forage_pick, night_at, night_part, empty_at, fade_h, season, fade_now, fade_kind, walk_for, empty_w, here_things, tonight, walk_thing, ground, ground_pick }
 // (`Config::sleep_debt`, set from the build: the debt in the buffered senses, then the count of
 // eating that gained nothing (`eat_nogain`, `nogain_last`), after every other field, so the files
 // of minds without it are unchanged. `Cx::debt` is put back for whatever holds the mind.
@@ -471,6 +471,25 @@ around |m, c| { c.debt = m.cfg.sleep_debt; } { if m.cfg.sleep_debt { m.eat_nogai
 /// skips: a layer that turns `forage` on writes it after the mind, so files of every mode
 /// without it are unchanged. (`forage_pick` is set afresh at every think.)
 pub fn forage_ck<S: crate::store::Store>(m: &mut crate::mind::Mind<S>, c: &mut Cx) { m.forage_rate.ck(c); m.forage_fed.ck(c); }
+/// `Config::new_ground`'s state (`Mind::ground`), likewise: written by the layer that turns it on. A file
+/// may come from anyone: the lists are bounded, and cells and pay must be ones a mind could hold.
+pub fn ground_ck<S: crate::store::Store>(m: &mut crate::mind::Mind<S>, c: &mut Cx) {
+    let crate::ground::Grounds { known, looked, hope, trip, net } = &mut m.ground;
+    for v in [&mut *known, &mut *looked] {
+        let n = c.len(v.len());
+        if c.reading {
+            if c.bad() { return; }
+            if n > crate::ground::GROUNDS_MAX { c.fail("a mind that remembers too many grounds"); return; }
+            *v = vec![(0, 0, 0, 0); n];
+        }
+        for (x, y, pays, tick) in v.iter_mut() { x.ck(c); y.ck(c); pays.ck(c); tick.ck(c); }
+    }
+    hope.ck(c); trip.ck(c); net.ck(c);
+    if !c.reading || c.bad() { return; }
+    let cell = |x: i32, y: i32| (0..1 << 15).contains(&x) && (0..1 << 15).contains(&y);
+    let pay = |p: i64| (0..1 << 48).contains(&p);
+    if !known.iter().chain(&*looked).all(|e| cell(e.0, e.1) && pay(e.2)) || !trip.is_none_or(|t| cell(t.0, t.1)) || !hope.is_none_or(|h| pay(h.0)) || !pay(*net) { c.fail("a remembered ground out of range"); }
+}
 // (`found_empty` is only in use with `Config::empty_memory`, which only the stand-in world turns
 // on; its checkpoints save it, `wild::save`. Village checkpoints keep their format.)
 
