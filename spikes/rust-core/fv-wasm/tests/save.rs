@@ -401,7 +401,7 @@ fn old_valley(name: &str, sum: u64, load: fn(&[u8]) -> Result<Sandbox, String>, 
 fn a_valley_saved_before_27_dec_with_touched_grass_opens_as_it_was() {
     use fv_core::substance::table_before_27_dec;
     let name = "valley-touched-grass-61157fe.fvsb";
-    let then = [("f17e0e3675b02572", "39dd932d17e9aecb"), ("26542e786d69a1cc", "8e4aa2735924447f"), ("04e9b541ce638b13", "c0194aca02006279")];
+    let then = [("f17e0e3675b02572", "39dd932d17e9aecb"), ("2ce0a490964542f1", "15a49b8778a2c32c"), ("df4823ac6a4d37df", "b1b536147242864e")];
     let mut s = old_valley(name, 0x2e13_c192_417e_8c45, Sandbox::load_bytes_local_before_27_dec, then);
     let w = &s.sim().world;
     assert_eq!(w.gen.as_ref().unwrap().gen.tag().tag, *b"FVGR");
@@ -437,12 +437,13 @@ fn a_valley_saved_before_27_dec_with_touched_grass_opens_as_it_was() {
 /// FVG2, made again with even soil as then: on the local path and a peer's
 /// alike, the state digest and engine hash that build gave it, loaded; three
 /// and twenty ticks on are what main gives it (moved with bug 36, steam in
-/// its ground condenses within the tick).
+/// its ground condenses within the tick; and with bug 135, the air in solid
+/// stone at the stone's temperature).
 #[cfg(all(feature = "bodies", feature = "rot", feature = "plants"))]
 #[test]
 fn a_valley_saved_before_the_plants_opens_with_its_own_ground() {
     let name = "valley-before-plants-199657be.fvsb";
-    let then = [("ec6a434b905daaea", "e8a79abe76a98057"), ("68f803e15eafa2aa", "dc2bf3dd455f637d"), ("52adda33a2ad03da", "91e324203a0f5e1c")];
+    let then = [("ec6a434b905daaea", "e8a79abe76a98057"), ("f9f0d76a385af8b1", "2ab9354dce97df97"), ("ec87023bcbb5779c", "2c20a6b155f941b3")];
     for load in [Sandbox::load_bytes_local as fn(&[u8]) -> Result<Sandbox, String>, Sandbox::load_bytes] {
         let s = old_valley(name, 0x6108_4089_4675_f676, load, then);
         let g = &s.sim().world.gen.as_ref().unwrap().gen;
