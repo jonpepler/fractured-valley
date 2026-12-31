@@ -217,7 +217,7 @@ every earlier pin holds; `wild::sim::NOTE3` is them together and is pinned.
 | `resthere`, `nightlinks`, `debtsleep` | nights away (lead note 6b8q) | villagers' minds weigh resting where they stand (`Config::rest_here`); `seednight`'s evening links with the night rule kept; a body awake far too long sleeps on its debt (below) |
 | `herewalk`, `noherewalk` | one meaning of "here" (lead note 85v4) | on in every mode, a fault fix: a walk the world would count as done at once isn't offered to the mind, which is offered what being there allows instead (below); `noherewalk` turns it off |
 | `plants4`, `noplants4` | food plant places hold what was set for them (lead notes qj9i, uxhv) | on in every mode, a fault fix: each food plant place holds and grows `PLANT_THIN` (4) times the set stock and growth, since the places were thinned to a quarter after those were set (below); `noplants4` turns it off |
-| `nightmind` | the night is the mind's (lead note bld7) | off until judged: no rule lays bodies down at night; the body's sleep debt is what the mind feels as tiredness, the evening's drowsiness comes with the dark and lasts until the light is back, rest where one stands is weighed at known places too, and where a walk is going stays in thought (below) |
+| `nightmind` | the night is the mind's (lead note bld7) | off until judged: no rule lays bodies down at night; tiredness is the two-process model's, the body's sleep debt against a body clock set by the dusk it sees, sleep ends when the debt is slept down rather than at daylight, rest where one stands is weighed at known places too, and where a walk is going stays in thought (below) |
 
 ```bash
 cargo run --release --example wild_survive -- MODE SEED DAYS [THREADS]   # lives, deaths, drinks, meals, thinks, cost
@@ -675,8 +675,19 @@ forth between two places until dawn (seed 2, body 120, 18 Sep; body 173, 24 Aug)
 - the night rule is off;
 - the body's sleep debt (`MentalExt20`, as under `debtsleep`) is the mind's `Body::debt`
   (`Config::sleep_debt`);
-- the drowsiness starts at nightfall (`NIGHT_DARK`, the mark `dark_since` keeps), not at the sky's
-  dimming, which cloud brings on hours early, and lasts until the light is back;
+- the drowsiness is a body clock's (`MentalExt27`), the two-process model's thresholds on the debt
+  (Daan, Beersma & Borbely 1984): sleep can begin once the debt reaches the upper one, about 0.67,
+  and ends when it is down to the lower, about 0.17, both moving 0.12 with the hour. The clock is
+  set by the dusk the body sees (`NIGHT_DARK`), placed so sleep comes about 3.3 h after dusk as
+  in foragers (Yetish et al. 2015), and a founding mind starts as three days of it leave it;
+- the mind's tiredness is that debt against the clock alone, not its memory backlog, and rest is a
+  choice only once it reaches the upper threshold (`Config::clock_sleep`): before, people slept
+  10.6 h a night by the light, and up to 15.7 h in winter, waking only at daylight;
+- exhausted (`REST_YIELD_FULL`), calm, with no threat in sight and no life at stake, sleep wins over
+  whatever else pulls, a walk held at its margin included (`Config::clock_sleep`): a walk's held
+  goal had beaten rest without limit (seed 3, body 121, 28 nights walking to one place);
+- waking is the body's alone: the debt down to the clock's lower threshold, with no rule of
+  daylight, naps or hours slept;
 - rest where one stands is weighed at a known place too (`Config::rest_at_place`, villagers): there,
   rest's pull had been multiplied by how the place felt, and at a place that felt bad at night more
   tiredness made staying worse;

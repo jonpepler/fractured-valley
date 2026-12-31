@@ -645,6 +645,17 @@ pub struct Config {
     /// feels bad at night more tiredness made staying worse (seed 2, body 173, 24 Aug: tiredness at
     /// 1000, walking between two places till dawn). Off by default; not saved; hashed `0x0176` when on.
     pub rest_at_place: bool,
+    /// Lead note bld7 (`nightmind`): tiredness is the two-process model's (Daan, Beersma & Borbely
+    /// 1984): the body's debt (`Body::debt`) against the body clock (`Body::drowsy`), with the
+    /// mind's backlog pressure no longer a stand-in for the debt, and rest is a choice only once
+    /// tiredness has reached `NAP_AT`, the model's upper threshold (sleep can't begin below it).
+    /// Without it, the backlog (up to about 800 by mid-morning) and any tiredness above none gave
+    /// rest a pull, and people slept away the day, then lay awake all night (seed 1, 18 of 525
+    /// nights in six days). And exhausted (`REST_YIELD_FULL`) with no threat in sight, sleep wins
+    /// over whatever else pulls, as `exhausted_sleeps` does over a pressing need: a walk held at
+    /// its margin had beaten rest without limit (seed 3, body 121, 28 nights walking to one place).
+    /// Off by default; not saved; hashed `0x0178` when on.
+    pub clock_sleep: bool,
     /// For a layer that hides no thin food from the mind (WO34): what food must pay
     /// (`forage_bar`) is raised by the stress felt, so a frightened animal is pickier by its own
     /// weighing. Off by default; not saved; hashed under `0x0181` when on.
@@ -736,6 +747,7 @@ impl std::hash::Hash for Config {
         if self.felt_things != [u32::MAX; 7] { 0x0162u16.hash(h); self.felt_things.hash(h); }
         if self.goal_context { 0x0175u16.hash(h); }
         if self.rest_at_place { 0x0176u16.hash(h); }
+        if self.clock_sleep { 0x0178u16.hash(h); }
         crate::ground::hash_config(self, h);
         crate::memo::hash_config(self, h);
     }
@@ -743,7 +755,7 @@ impl std::hash::Hash for Config {
 /// Round 2 (9.6): the village's bug fix (`expect_at_edge`) is the default, and its model fixes
 /// (`food_contingent`, `felt_without_sources`, `habituate`) are the default provisionally.
 impl Default for Config { fn default() -> Self { Config { sleep_keep: 8, overlay_steps_of_4: false, stochastic_learning: true, own_fade: [0; lt::COUNT], comfort_gate: true, walk_cost: WALK_COST, hold_goal: true, focus: true, flee_from_all: false, prune_places: false, expect_at_edge: true, food_contingent: true, felt_without_sources: true, habituate: true,
-    where_k: 0, relief_objs: [u32::MAX; 5], needs_in_choice: false, courage_spread: true, novelty_keep: true, dormancy: true, protect_social: true, think_v2: think_v2_default(), integrate_window: true, sight_options: false, desperate: false, desperate_rest: false, empty_memory: false, judge_by_sight: false, dark_no_evidence: false, exhausted_sleeps: false, lethal_wakes: false, absence_by_sight: false, search_near: false, search_wanted: false, harm1: false, harm2: false, place_cap: 0, place_cap_hard: false, map_hold: false, walk_once: false, approach_own: false, own_cell: false, sleep_pace: None, rest_here: false, sleep_debt: false, stand_choice: false, forage: None, night_fade: None, empty_fade: None, harm_walk: false, food_by_edible: false, sight_empty: false, seen_water: false, seen_food: false, starving_no_fade: false, place_felt: false, want_here: [u32::MAX; 5], felt_things: [u32::MAX; 7], new_ground: None, quarter: None, thin_food: false, memo: None, goal_context: false, rest_at_place: false } } }
+    where_k: 0, relief_objs: [u32::MAX; 5], needs_in_choice: false, courage_spread: true, novelty_keep: true, dormancy: true, protect_social: true, think_v2: think_v2_default(), integrate_window: true, sight_options: false, desperate: false, desperate_rest: false, empty_memory: false, judge_by_sight: false, dark_no_evidence: false, exhausted_sleeps: false, lethal_wakes: false, absence_by_sight: false, search_near: false, search_wanted: false, harm1: false, harm2: false, place_cap: 0, place_cap_hard: false, map_hold: false, walk_once: false, approach_own: false, own_cell: false, sleep_pace: None, rest_here: false, sleep_debt: false, stand_choice: false, forage: None, night_fade: None, empty_fade: None, harm_walk: false, food_by_edible: false, sight_empty: false, seen_water: false, seen_food: false, starving_no_fade: false, place_felt: false, want_here: [u32::MAX; 5], felt_things: [u32::MAX; 7], new_ground: None, quarter: None, thin_food: false, memo: None, goal_context: false, rest_at_place: false, clock_sleep: false } } }
 impl Config {
     /// Round 1's rules (stage 5's village settings off, choice-time gating, stage 3's courage, the
     /// fixed sleep share, no dormancy, feelings consolidated): an ablation for comparisons.
@@ -1888,8 +1900,11 @@ impl<S: Store> Mind<S> {
     }
     /// Fatigue from the mind's own backlog pressure `pr` and the body: with `Config::sleep_debt`,
     /// the deeper of the two homeostatic measures (`pr`, `Body::debt`) plus the hour's drowsiness
-    /// about `DEBT_DROWSY_MID`, clamped to 0..1000; off, the larger of `pr` and drowsiness.
+    /// about `DEBT_DROWSY_MID`, clamped to 0..1000 (`clock_sleep`: the debt alone); off, the larger
+    /// of `pr` and drowsiness.
     pub fn fatigue_of(&self, pr: i32, b: &Body) -> i32 {
+        // (`clock_sleep`: the body's debt alone, against the clock.)
+        let pr = if self.cfg.clock_sleep { 0 } else { pr };
         if self.cfg.sleep_debt { (pr.max(b.debt) + b.drowsy - DEBT_DROWSY_MID).clamp(0, 1000) } else { pr.max(b.drowsy) }
     }
     /// Calm enough to sleep: arousal under 300 and stress under 400; with `Config::sleep_debt`
@@ -3619,6 +3634,12 @@ impl<S: Store> Mind<S> {
         if self.cfg.exhausted_sleeps && !self.skip_sleep && self.mods.fatigue >= REST_YIELD_FULL && self.appetite(&fx) >= WAKE_HUNGER && !self.lethal_near() && (!self.harmed(&fx) || (self.cfg.harm_walk && self.desperate_floors(s, &|n| act(n), 1).is_empty())) {
             return (Action::Sleep, format!("exhausted (fatigue {}) with a pressing need: sleep wins", self.mods.fatigue), vec![]);
         }
+        // (`Config::clock_sleep`: exhausted with no threat in sight, sleep wins over whatever else
+        // pulls, a walk held at its margin included: past `REST_YIELD_FULL` the debt is near where
+        // sleep takes a body against its will. Danger and what is within reach come first, above.)
+        if self.cfg.clock_sleep && !self.skip_sleep && self.mods.fatigue >= REST_YIELD_FULL && self.calm_for_sleep() && !percepts.iter().any(|p| self.threat(p)) && !self.lethal_near() && (!self.harmed(&fx) || (self.cfg.harm_walk && self.desperate_floors(s, &|n| act(n), 1).is_empty())) {
+            return (Action::Sleep, format!("exhausted (fatigue {}): sleep wins", self.mods.fatigue), vec![]);
+        }
         let here = self.place_nodes.iter().copied().find(|&p| f.anchor(p).is_some_and(|a| { let (x, y) = a.xy(); (x - fx.x).abs().max((y - fx.y).abs()) <= 1 }));
         let top = ws.first().map(|&n| act(n)).unwrap_or(1).max(1);
         let mut cands: Vec<u32> = vec![];
@@ -3653,7 +3674,7 @@ impl<S: Store> Mind<S> {
         for &(p, _, _, _) in &floors { cands.push(p); }
         // (`Config::rest_here`: rest's place is here. Rest on the mind lends the place underfoot its
         // pull, by tiredness; that place is a candidate whether or not it is on the mind.)
-        let rest_pull = if self.cfg.rest_here && ws.contains(&self.roles.rest) { (act(self.roles.rest) as i64 * self.mods.fatigue.clamp(0, 1000) as i64 / 1000) as i32 } else { 0 };
+        let rest_pull = if self.cfg.rest_here && ws.contains(&self.roles.rest) && (!self.cfg.clock_sleep || self.mods.fatigue >= NAP_AT) { (act(self.roles.rest) as i64 * self.mods.fatigue.clamp(0, 1000) as i64 / 1000) as i32 } else { 0 };
         if rest_pull > 0 { if let Some(h) = here { cands.push(h); } }
         // (`wayback`: what an option leaves me with tonight, against staying: the night avoided
         // (staying's cost less the option's) is added after the walk's discount, not discounted

@@ -226,6 +226,10 @@ pub struct World {
     /// `Body::debt`; set by the bridge before each think from the state it keeps (`MentalExt20`),
     /// so neither hashed nor saved here. Empty (0 for all) elsewhere.
     pub debt: Vec<i32>,
+    /// Lead note bld7 (`nightmind`): each person's drowsiness by the body clock, sensed as
+    /// `Body::drowsy` in place of the light's; set by the bridge as `debt` is (`MentalExt27`), so
+    /// neither hashed nor saved here. Empty (the light's drowsiness) elsewhere.
+    pub drowsy_by: Vec<i32>,
     /// Decision 25 (`mind::Config::stand_choice`): who lies on the ground (after a fall, or coming
     /// round from a faint), people and deer; standing up is their minds' choice (`Action::GetUp`),
     /// which the body refuses only while it can't (`Lying::weak_until`). Hashed only when present;
@@ -375,7 +379,7 @@ impl World {
             t(SPRING, Kind::Water, "the spring", 40 + j(9), 6 + j(10)),
         ];
         let people = (0..PEOPLE).map(|_| Person { x: 10, y: 23, px: 10, py: 23, thirst: 200, asleep: false, drinks: 0, pain: 0, gored: 0, first_drink: None, away: false }).collect();
-        World { seed, tick: 0, things, notes: vec![], people, air: vec![], script: vec![], log: vec![], next_id: 100, night_now: false, dusk: false, dusk_at: 0, leads: vec![], said: vec![], boars: vec![], deer: vec![], meadows: vec![], cover: false, still: vec![], blows: vec![], los: false, village: None, size: (GRID_W, GRID_H), seasons: None, light_drowsy: false, dim_at: None, rhythms: None, smell: false, dozing: vec![], stand: None, debt: vec![] }
+        World { seed, tick: 0, things, notes: vec![], people, air: vec![], script: vec![], log: vec![], next_id: 100, night_now: false, dusk: false, dusk_at: 0, leads: vec![], said: vec![], boars: vec![], deer: vec![], meadows: vec![], cover: false, still: vec![], blows: vec![], los: false, village: None, size: (GRID_W, GRID_H), seasons: None, light_drowsy: false, dim_at: None, rhythms: None, smell: false, dozing: vec![], stand: None, debt: vec![], drowsy_by: vec![] }
     }
     /// Evening sleepiness (stage 3): from dusk it rises from 400 by 10 a tick, to 900.
     pub fn drowsy(&self) -> i32 { if self.dusk { (400 + 10 * (self.tick - self.dusk_at) as i32).min(900) } else { 0 } }
@@ -383,6 +387,7 @@ impl World {
     /// rising from 400 by 10 a tick from when the light fell below `DIM` in the west, to 900, and
     /// gone once it has slept; otherwise the clock's (`drowsy`).
     pub fn drowsy_of(&self, i: usize) -> i32 {
+        if let Some(&d) = self.drowsy_by.get(i) { return d; }
         if !self.light_drowsy { return self.drowsy(); }
         match self.dim_at { Some(t) if !self.people[i].asleep => (400 + 10 * (self.tick - t) as i32).min(900), _ => 0 }
     }

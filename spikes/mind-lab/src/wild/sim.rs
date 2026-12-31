@@ -2111,7 +2111,7 @@ fn found(w: &World, s: &Setup, seed: u64, i: usize, uid: usize, home: &[u8], sta
     p.m.cfg.place_felt = s.placefelt;
     p.m.cfg.rest_here = (s.resthere || s.bridge.night_mind) && !wanderer;
     // (`nightmind`: the mind feels the body's sleep debt, and keeps where it walks to in mind.)
-    if s.bridge.night_mind { p.m.cfg.sleep_debt = true; p.m.cfg.goal_context = true; p.m.cfg.rest_at_place = !wanderer; }
+    if s.bridge.night_mind { p.m.cfg.sleep_debt = true; p.m.cfg.goal_context = true; p.m.cfg.rest_at_place = !wanderer; p.m.cfg.clock_sleep = true; }
     p.m.cfg.where_k = if wanderer { 0 } else { s.where_k };
     p.m.cfg.sight_empty = s.sightempty;
     p.m.cfg.empty_memory = s.empty;
@@ -2213,7 +2213,10 @@ fn found(w: &World, s: &Setup, seed: u64, i: usize, uid: usize, home: &[u8], sta
     // (`herdtell`: a founding hunter's grounds are its founding walk's.)
     let mut ext11 = bridge::MentalExt11::default();
     if s.bridge.herdtell { ext11.gsrc = vec![super::teach::G_FOUNDED; ext2.grounds.len()]; }
-    let mut v = Villager { p, scene: fw, mental: mental_st, ext2, ext3: bridge::MentalExt3::default(), ext4: bridge::MentalExt4::default(), ext5: bridge::MentalExt5::default(), ext6: bridge::MentalExt6::default(), ext7: bridge::MentalExt7::default(), ext8: bridge::MentalExt8::default(), ext9, ext10: bridge::MentalExt10::default(), ext11, ext12: bridge::MentalExt12::default(), ext13: bridge::MentalExt13::default(), ext14: bridge::MentalExt14::default(), ext15: bridge::MentalExt15::default(), ext16: bridge::MentalExt16::default(), ext17: bridge::MentalExt17::default(), ext18: bridge::MentalExt18::default(), ext19: bridge::MentalExt19::default(), ext20: bridge::MentalExt20::default(), ext21: bridge::MentalExt21::default(), ext22: bridge::MentalExt22::default(), ext24: bridge::MentalExt24::default(), ext25: bridge::MentalExt25::default(), ext26: if s.bridge.wayback { bridge::MentalExt26::preset() } else { bridge::MentalExt26::default() }, ext23: bridge::MentalExt23 { founder: s.bridge.fire_choice && over.is_none(), ..Default::default() }, wl: 0, pm: [0; 4], ext_aggr: Default::default() };
+    // (`nightmind`: the body clock and debt the days before the founding leave; before the world's
+    // first day, the same days a year on.)
+    let (ext20, ext27) = if s.bridge.night_mind { bridge::clock_preset(|dt| { let t = w.t as i64 + dt; super::world::sky_at(if t < 0 { t + (super::world::YEAR_D * DAY_S) as i64 } else { t } as u64, 0).level }) } else { Default::default() };
+    let mut v = Villager { p, scene: fw, mental: mental_st, ext2, ext3: bridge::MentalExt3::default(), ext4: bridge::MentalExt4::default(), ext5: bridge::MentalExt5::default(), ext6: bridge::MentalExt6::default(), ext7: bridge::MentalExt7::default(), ext8: bridge::MentalExt8::default(), ext9, ext10: bridge::MentalExt10::default(), ext11, ext12: bridge::MentalExt12::default(), ext13: bridge::MentalExt13::default(), ext14: bridge::MentalExt14::default(), ext15: bridge::MentalExt15::default(), ext16: bridge::MentalExt16::default(), ext17: bridge::MentalExt17::default(), ext18: bridge::MentalExt18::default(), ext19: bridge::MentalExt19::default(), ext20, ext27, ext21: bridge::MentalExt21::default(), ext22: bridge::MentalExt22::default(), ext24: bridge::MentalExt24::default(), ext25: bridge::MentalExt25::default(), ext26: if s.bridge.wayback { bridge::MentalExt26::preset() } else { bridge::MentalExt26::default() }, ext23: bridge::MentalExt23 { founder: s.bridge.fire_choice && over.is_none(), ..Default::default() }, wl: 0, pm: [0; 4], ext_aggr: Default::default() };
     // (`relief2`: a place's links with what a need wants are relief's alone, `Config::relief_objs`.)
     if s.bridge.relief && !wanderer { v.p.m.cfg.relief_objs = bridge::relief_objects(&v, s.bridge.relief_only); }
     // (`wanthere`: what the needs want, learnt by a place only where it is in sight.)

@@ -4,8 +4,9 @@
 //! told the mind how long it had been awake, and a rule in the bridge laid bodies down some hours
 //! into the dark, sparing any walk to a place. So people walked all night between two places
 //! (seed 2, body 120, 18 Sep; body 173, 24 Aug), the place walked to fading from thought on the way.
-//! With it: no rule lays anyone down; the body's sleep debt is what the mind feels; the drowsiness
-//! comes with the dark and lasts until the light is back; where a walk is going stays in thought.
+//! With it: no rule lays anyone down; tiredness is the two-process model's, the body's sleep debt
+//! against a body clock set by the dusk it sees, and sleep ends when the debt is down to the lower
+//! threshold, not at daylight; where a walk is going stays in thought.
 use fv_mind_lab::mind::Action;
 use fv_mind_lab::wild::fixed::dist;
 use fv_mind_lab::wild::sense::Act;
@@ -17,33 +18,43 @@ fn adult(s: &Sim, i: usize) -> bool { let b = &s.w.bodies[i]; b.alive && !b.wand
 
 /// Every adult night from the second to the sixth, seed 1: nobody goes without sleep from 18:00 to
 /// 08:00, nearly everyone is asleep at 01:00, and every adult asleep then lay down by its own mind's
-/// choice (its last think chose to sleep).
+/// choice (its last think chose to sleep). A night's sleep (18:00 to 12:00) is on average within the
+/// sleep period measured in foragers, 6.9-8.5 h (Yetish et al. 2015), and almost nobody sleeps at
+/// 14:00 (before the body clock, people slept 10.6 h a night and dozed from mid-afternoon).
 #[test]
 fn people_choose_to_sleep_at_night() {
     let mut s = Sim::build(&Spec::new(&arm("+nightmind"), 1, 7));
     assert!(s.setup.bridge.night_mind && s.folk.iter().all(|v| v.p.m.cfg.sleep_debt && v.p.m.cfg.goal_context));
     let o: Vec<usize> = (0..s.folk.len()).collect();
     let (mut nights, mut sleepless, mut at1, mut asleep1, mut chose) = (0, 0, 0, 0, 0);
+    let (mut long_ticks, mut longs, mut at14, mut asleep14) = (0u64, 0u64, 0, 0);
     let mut slept: Vec<bool> = vec![false; s.w.bodies.len()];
+    let mut long: Vec<u64> = vec![0; s.w.bodies.len()];
     while s.w.t / DAY_S < 6 {
         s.step(1, &o);
         let tod = s.w.t % DAY_S;
-        if slept.len() < s.w.bodies.len() { slept.resize(s.w.bodies.len(), false); }
+        if slept.len() < s.w.bodies.len() { slept.resize(s.w.bodies.len(), false); long.resize(s.w.bodies.len(), 0); }
         for i in 0..s.w.bodies.len() {
             if !adult(&s, i) { continue; }
             if (tod >= 18 * 3600 || tod < 8 * 3600) && s.w.bodies[i].asleep { slept[i] = true; }
             if tod / TICK == 8 * 3600 / TICK - 1 && s.w.t >= DAY_S { nights += 1; if !slept[i] { sleepless += 1; } slept[i] = false; }
+            if (tod >= 18 * 3600 || tod < 12 * 3600) && s.w.bodies[i].asleep { long[i] += 1; }
+            if tod / TICK == 12 * 3600 / TICK - 1 && s.w.t >= DAY_S { long_ticks += long[i]; longs += 1; long[i] = 0; }
+            if tod == 14 * 3600 { at14 += 1; if s.w.bodies[i].asleep { asleep14 += 1; } }
             if tod == 3600 {
                 at1 += 1;
                 if s.w.bodies[i].asleep { asleep1 += 1; if s.folk[i].p.m.last.action == Some(Action::Sleep) { chose += 1; } }
             }
         }
     }
-    eprintln!("nights {nights} sleepless {sleepless}; at 01:00 {asleep1} of {at1} asleep, {chose} by choice");
+    let mean_min = long_ticks * TICK / 60 / longs.max(1);
+    eprintln!("nights {nights} sleepless {sleepless}; at 01:00 {asleep1} of {at1} asleep, {chose} by choice; night's sleep {mean_min} min; at 14:00 {asleep14} of {at14} asleep");
     assert!(nights > 400, "enough nights: {nights}");
     assert_eq!(sleepless, 0, "no adult night without sleep");
     assert!(asleep1 * 10 >= at1 * 9, "at least 9 in 10 asleep at 01:00: {asleep1} of {at1}");
     assert_eq!(chose, asleep1, "everyone asleep at 01:00 chose it");
+    assert!((414..=510).contains(&mean_min), "a night's sleep within 6.9-8.5 h: {mean_min} min");
+    assert!(asleep14 * 100 <= at14, "at most 1 in 100 asleep at 14:00: {asleep14} of {at14}");
 }
 
 /// Off, the night is as it was: the bridge's rule, no debt felt, the walk's goal not in thought.

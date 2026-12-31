@@ -55,7 +55,7 @@ pub const THIRST_ML: i32 = 5;
 /// after the light went).
 pub const NIGHT_AFTER: u64 = 40 * CELL as u64;
 /// The light level (0..1000) under which it is dark, for the night rule's `dark_since` and
-/// `nightmind`'s drowsiness.
+/// `nightmind`'s dusk (`MentalExt27`).
 pub const NIGHT_DARK: i32 = 50;
 /// How far (cells) a mind expects to see in full daylight (a belief, hand-written).
 pub const SIGHT_DAY: i32 = 5;
@@ -938,6 +938,83 @@ pub fn debt_feel(e: &mut MentalExt20, asleep: bool, secs: i64) {
     if !e.forced && e.s >= DEBT_FORCE { e.forced = true; e.n += 1; }
     if e.forced && e.s < DEBT_WAKE { e.forced = false; }
 }
+/// `nightmind`: the body clock, process C of the two-process model, entrained to the dusk the
+/// body sees. `dusk`: the mind's clock (felt seconds) when the light last fell below
+/// `NIGHT_DARK` (`i64::MIN` before it ever has); `dark`: whether it is under it now. Default
+/// (hashing nothing) in other modes.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MentalExt27 { pub dusk: i64, pub dark: bool }
+impl Default for MentalExt27 { fn default() -> Self { MentalExt27 { dusk: i64::MIN, dark: false } } }
+impl Hash for MentalExt27 {
+    fn hash<H: std::hash::Hasher>(&self, h: &mut H) {
+        if *self == MentalExt27::default() { return; }
+        0x0177u16.hash(h); self.dusk.hash(h); self.dark.hash(h);
+    }
+}
+/// `MentalExt27`: the two-process model's thresholds on the debt S (per mille): sleep comes when S
+/// reaches the upper, about `CLOCK_H`, and ends when it has fallen to the lower, about `CLOCK_L`,
+/// both moving with the hour by `CLOCK_A` either way (Daan, Beersma & Borbely 1984, fitted to
+/// young adults' sleep; the values as given in Borbely et al. 2016, J Sleep Res 25: 131-143,
+/// fig. 2). With `DEBT_RISE_S` and `DEBT_FALL_S` they give a sleep of about 7.9 h a night, inside
+/// the 6.9-8.5 h foragers spend in their sleep period (Yetish et al. 2015, Curr Biol 25:
+/// 2862-2868).
+pub const CLOCK_H: i32 = 670;
+pub const CLOCK_L: i32 = 170;
+pub const CLOCK_A: i32 = 120;
+/// `MentalExt27`: how long (seconds) before the dusk seen the thresholds are highest: placed so
+/// that sleep comes about 3.3 h after dusk, as in foragers (Yetish et al. 2015: onset 3.3 h after
+/// sunset on average). [F] (fitted to that onset by the model above, not a free choice).
+pub const CLOCK_PEAK_BEFORE_DUSK: i64 = 15_000;
+/// `nightmind`: one feed of the body clock: a dusk seen sets it.
+pub fn clock_feel(e: &mut MentalExt27, clock: u64, level: i32) {
+    let dark = level < NIGHT_DARK;
+    if dark && !e.dark { e.dusk = clock as i64; }
+    e.dark = dark;
+}
+/// `nightmind`: the thresholds (upper, lower; per mille) at mind clock `clock`; their means
+/// before any dusk has been seen.
+pub fn clock_thresholds(e: &MentalExt27, clock: u64) -> (i32, i32) {
+    if e.dusk == i64::MIN { return (CLOCK_H, CLOCK_L); }
+    let day = 86_400i64;
+    let p = (clock as i64 - e.dusk + CLOCK_PEAK_BEFORE_DUSK).rem_euclid(day);
+    let c = super::fixed::cos((p * 4096 / day) as i32);
+    let m = CLOCK_A * c / 4096;
+    (CLOCK_H + m, CLOCK_L + m)
+}
+/// `nightmind`: the drowsiness the mind feels by the clock (`Body::drowsy`), for a debt of `s`
+/// (per mille). It is placed so that the mind's fatigue (`S + drowsy - DEBT_DROWSY_MID`) is
+/// `WAKE_AT` at the lower threshold and `NAP_AT` at the upper, so the mind's own rules rest and
+/// wake where the model does. Above the upper threshold it rises to 1000 at `DEBT_FORCE`, where
+/// the body sleeps against its will, moved with the hour by the clock as the thresholds are (sleep
+/// comes on fastest in the small hours: Carskadon & Dement 1979): before, it rose one for one with the debt, and a hungry
+/// person deep in debt (S 0.78) felt tiredness of about 600, so eating won and they stayed up all
+/// night (seed 1, April: 18 nights).
+pub fn clock_drowsy(e: &MentalExt27, clock: u64, s: i32) -> i32 {
+    use crate::mind::{DEBT_DROWSY_MID, NAP_AT, WAKE_AT};
+    let (h, l) = clock_thresholds(e, clock);
+    // (The debt that takes a body against its will moves with the hour as the thresholds do.)
+    let force = DEBT_FORCE / 1000 + h - CLOCK_H;
+    let f = if s >= h { NAP_AT + (1000 - NAP_AT) * (s - h) / (force - h).max(1) } else { WAKE_AT + (NAP_AT - WAKE_AT) * (s - l) / (h - l) };
+    f.clamp(0, 1000) - s + DEBT_DROWSY_MID
+}
+/// `nightmind`: a founding mind's clock and debt, as three days of the model's own sleeping and
+/// waking under the light before it leave them: `level(dt)`, the clear sky's light `dt` seconds
+/// from the founding (`dt <= 0`). The mind's clock is 0 at the founding, so the dusk is before it.
+pub fn clock_preset(level: impl Fn(i64) -> i32) -> (MentalExt20, MentalExt27) {
+    let (span, step) = (3 * 86_400i64, CELL as i64);
+    let (mut e20, mut e27, mut asleep) = (MentalExt20::default(), MentalExt27::default(), false);
+    let mut t = 0i64;
+    while t <= span {
+        debt_feel(&mut e20, asleep, step);
+        clock_feel(&mut e27, t as u64, level(t - span));
+        let (h, l) = clock_thresholds(&e27, t as u64);
+        let s = e20.s / 1000;
+        if asleep && s <= l { asleep = false; } else if !asleep && s >= h { asleep = true; }
+        t += step;
+    }
+    if e27.dusk != i64::MIN { e27.dusk -= t - step; }
+    (MentalExt20 { s: e20.s, forced: false, n: 0 }, e27)
+}
 impl Hash for MentalExt19 {
     fn hash<H: std::hash::Hasher>(&self, h: &mut H) {
         if *self == MentalExt19::default() { return; }
@@ -1027,6 +1104,8 @@ pub struct Villager { pub p: Person, pub scene: Scene, pub mental: Mental,
     /// `wayback`'s light, margin and unknown nights (`MentalExt26`; default, hashing nothing, in
     /// other modes).
     pub ext26: MentalExt26,
+    /// `nightmind`'s body clock (`MentalExt27`; default, hashing nothing, in other modes).
+    pub ext27: MentalExt27,
     /// A wanderer's legs that ended at their camp this tick, a measure only (never saved or
     /// hashed; taken each tick into `walks::Walks`, in every mode).
     pub wl: u32,
@@ -2025,12 +2104,7 @@ pub fn step_with(v: &mut Villager, f: &Feed, cfg: &BridgeCfg, social: &[u8]) -> 
     if v.mental.dead { return None; }
     // (`larder8`: a meal at my own larder in this feed, and what the larder showed me before it.)
     let l8 = if cfg.larder8 { larder8_meal(v, f) } else { None };
-    let dim0 = v.scene.dim_at;
     let why = take_in_pw(v, f, cfg.touch, cfg.shore5, cfg.fear > 0, cfg.pilotweigh.then_some(cfg.pilotmap), cfg.hearth_name);
-    // (`nightmind`: the evening's drowsiness comes with the dark, by the mark `dark_since` keeps,
-    // not when the sky dims, which cloud brings on hours early, and it goes on through the night,
-    // until the light is back: people are sleepiest in the small hours, not least.)
-    if cfg.night_mind { v.scene.dim_at = if (f.light.level as i32) < NIGHT_DARK { dim0.or(Some(v.scene.tick)) } else { None }; }
     if cfg.larder8 { larder8_sense(v, l8); }
     if cfg.stage2 { stage2_sense(v, f); }
     // (`harm1`: past their old cap the felt needs follow the body to its lethal limits.)
@@ -2041,7 +2115,15 @@ pub fn step_with(v: &mut Villager, f: &Feed, cfg: &BridgeCfg, social: &[u8]) -> 
     // (`debtsleep`: the body's sleep debt over this feed.)
     if cfg.debt_sleep || cfg.night_mind { debt_feel(&mut v.ext20, f.body.asleep, f.felt_secs as i64); }
     // (`nightmind`: the debt is what the mind feels as its body's.)
-    if cfg.night_mind { let (i, s) = (v.p.i, v.ext20.s / 1000); let d = &mut v.scene.debt; if d.len() <= i { d.resize(i + 1, 0); } d[i] = s; }
+    // (`nightmind`: the debt is what the mind feels as its body's, and the body clock, set by the
+    // dusk seen, is what it feels as drowsiness.)
+    if cfg.night_mind {
+        clock_feel(&mut v.ext27, v.mental.clock, f.light.level as i32);
+        let (i, s, dr) = (v.p.i, v.ext20.s / 1000, clock_drowsy(&v.ext27, v.mental.clock, v.ext20.s / 1000));
+        let sc = &mut v.scene;
+        if sc.debt.len() <= i { sc.debt.resize(i + 1, 0); sc.drowsy_by.resize(i + 1, 0); }
+        sc.debt[i] = s; sc.drowsy_by[i] = dr;
+    }
     // (`relief`: what eased a need over this feed is learnt.)
     if cfg.relief { relief_learn(v, f.body.asleep, cfg.relief_only, &f.touch); }
     // (`foresee`: the night expected here, and the night under way.)
@@ -2071,7 +2153,10 @@ pub fn step_with(v: &mut Villager, f: &Feed, cfg: &BridgeCfg, social: &[u8]) -> 
         let slept = v.mental.clock - v.mental.asleep_since;
         let day = light.level >= 150;
         let nap = slept <= CELL as u64 && day;
-        let woken = nap || (day && slept >= 4 * 3600) || slept >= 12 * 3600 || f.events.iter().any(|e| matches!(e, Sensed::Heard { .. })) || f.body.pain > 100 || f.body.core_mc < 35_500 || v.mental.wake
+        // (`nightmind`: waking is the body's: the debt down to the clock's lower threshold, and no
+        // rule of daylight or of hours slept; the light acts only through the senses.)
+        let rested = if cfg.night_mind { v.ext20.s / 1000 <= clock_thresholds(&v.ext27, v.mental.clock).1 } else { nap || (day && slept >= 4 * 3600) || slept >= 12 * 3600 };
+        let woken = rested || f.events.iter().any(|e| matches!(e, Sensed::Heard { .. })) || f.body.pain > 100 || f.body.core_mc < 35_500 || v.mental.wake
             // (`rest3`: a need close to killing wakes me.)
             || (cfg.lethal && (f.body.life_h as i32) < crate::mind::LETHAL_HOURS && (!cfg.wake2 || knows_way(v, f)))
             // (`harm1`: so does a felt need past its old cap.)
@@ -3373,6 +3458,7 @@ impl Villager {
         self.ext24.hash(&mut h);
         self.ext25.hash(&mut h);
         self.ext26.hash(&mut h);
+        self.ext27.hash(&mut h);
         std::hash::Hasher::finish(&h)
     }
 }
