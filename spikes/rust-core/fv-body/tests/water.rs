@@ -372,3 +372,36 @@ fn in_a_closed_hut(minutes: u64) {
     assert!(least > celsius(0).0, "{least} mK");
     assert!(b.thirst > minutes as i64 * 200_000);
 }
+
+/// Bug 114 (soak host p8 seed 6305167): a puddle beside a person's feet, dried by a hot block
+/// to a film of 1.5 mg at 100 °C. The cell is open air to the body (no solid in it), and its
+/// share of the shed heat, about 6 J a second, went into the film's water, its surface store:
+/// liquid water at over 1 000 °C. It warms the cell's air, which passes it to the water at
+/// the engine's rate.
+#[test]
+fn a_film_of_water_beside_the_feet_is_not_heated_straight() {
+    let mut w = common::world(8, 8, 8, 7, celsius(15));
+    let stone = Cell::solid_of(STONE, 1000, 2, celsius(15), &w.subs);
+    for z in 0..2 { for y in 0..8 { for x in 0..8 { common::set(&mut w, x, y, z, stone) } } }
+    let mut sim = Sim::new(w, Sky::NIGHT);
+    let mut bodies = Bodies::default();
+    bodies.add(Body::new(1, Build::PERSON, 70 * KG, [4 * DM + CELL / 2, 4 * DM + CELL / 2, 2 * DM], Build::PERSON.store_uj()));
+    let f = bodies.list[0].feet_cell().map(|v| v as usize);
+    let at = [f[0] + 1, f[1], f[2] + 1];
+    let subs = sim.world.subs.clone();
+    let mut film = *sim.world.get(at[0], at[1], at[2]);
+    assert!(film.substance == NONE);
+    film.water = fv_core::units::Mass(1_500);
+    film.set_temperature(celsius(100), &subs);
+    sim.world.set(at[0], at[1], at[2], film);
+    let given0 = bodies.list[0].given;
+    for _ in 0..2 * HEAT_EVERY {
+        sim.world.tick += 1;
+        bodies.step(&mut sim);
+    }
+    assert!(bodies.list[0].given > given0, "the person shed no heat");
+    let c = *sim.world.get(at[0], at[1], at[2]);
+    let t = c.solid_temperature(&subs).0 as f64 / 1_000.0 - 273.15;
+    assert_eq!(c.solid_energy, film.solid_energy, "the film's water took the body's heat straight: {t:.1} °C");
+    assert!(c.energy > film.energy, "the air over the film was not warmed");
+}

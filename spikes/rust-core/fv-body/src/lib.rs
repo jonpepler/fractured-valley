@@ -724,6 +724,13 @@ fn heat_route(sim: &Sim, c: [i64; 3]) -> Option<Route> {
 /// solid's skin), booked as command input. Only for a cell
 /// [`heat_route`] routes (the caller has checked).
 ///
+/// A puddle in an air cell is its surface store, but when the puddle holds
+/// less heat a kelvin than the cell's air, the air takes it, and passes it
+/// on to the water at the engine's own rate: a puddle dried to a film of a
+/// milligram or two can't take the ~6 J a person's air share gives a cell
+/// (bug 114: 1.4 mg went from 100 °C to 1 093 °C liquid). Either way the
+/// store warmed holds at least half the cell's heat capacity.
+///
 /// A resident cell of a dense box or a refined brick is written at once,
 /// waking its brick. A cell of a coarse brick takes it as a player's flame
 /// does: a `Command::Heat` for the next tick, which the levels put in its
@@ -745,7 +752,9 @@ fn heat_cell(sim: &mut Sim, c: [i64; 3], uj: i64) {
     let w = &mut sim.world;
     w.sleep.touch(i / fv_core::world::BRICK_CELLS);
     // As `World::get_mut` does, without cloning the substance table.
-    *w.cells[i].surface_store(&w.subs) += fv_core::units::Energy(uj);
+    let cell = &mut w.cells[i];
+    let store = if cell.open_water() && cell.gas_capacity() > cell.solid_capacity(&w.subs) { &mut cell.energy } else { cell.surface_store(&w.subs) };
+    *store += fv_core::units::Energy(uj);
     sim.books.commands += uj as i128;
 }
 
