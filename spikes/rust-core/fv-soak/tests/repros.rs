@@ -1980,7 +1980,7 @@ fn a_leaf_at_the_foot_of_a_burning_young_tree_finds_room() {
 /// lights it, the kindling lands on it cold and nothing tested bug 93.)
 #[test]
 fn kindling_dropped_on_a_burning_seedling_finds_room() {
-    play("scene campfire 16 16 1012363\nplant lo22 lo0 oak\nheat hi0 lo1 0 400 20\nput lo28 lo0 2 2x2x1 solid:10 5\nstep 25\n");
+    play("scene campfire 16 16 1012363\nplant lo22 lo0 oak\nheat hi0 lo1 0 400 20\nput lo28 lo0 2 2x2x1 solid:10 5\nneed bodies.heat_snap_tries > 0\nstep 25\n");
 }
 
 /// Bug 63's cause (host p4 seed 7104430): stone splits a block of 2x2x2 cells,

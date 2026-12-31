@@ -158,6 +158,43 @@ pub enum Action {
     Body { x: Pos, y: Pos },
     /// `walk_to` (the person placed last).
     Walk { x: Pos, y: Pos, run: bool },
+    /// `need <counter> > 0`: the scene must show this at least once (read
+    /// after every tick), or the run fails as `scene_gone`. A repro states
+    /// with it what its scene must still do to show its problem, so that a
+    /// change elsewhere that stops the scene happening (the fire no longer
+    /// moving on, the seedling no longer lit) fails it the same day instead
+    /// of leaving it passing hollow. Changes nothing in the world.
+    Need(Counter),
+}
+
+/// What a scene can be asked to show with `need` (see [`Action::Need`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Counter { Snaps, Slept, HeatSnaps, HeatSnapFailed, HeatSnapTries, Pieces, Lit, Flames }
+
+/// Each counter's name in a scenario file.
+pub const COUNTERS: [(&str, Counter); 8] = [
+    ("bodies.snaps", Counter::Snaps), ("bodies.slept", Counter::Slept), ("bodies.heat_snaps", Counter::HeatSnaps),
+    ("bodies.heat_snap_failed", Counter::HeatSnapFailed), ("bodies.heat_snap_tries", Counter::HeatSnapTries), ("bodies.pieces", Counter::Pieces), ("lit", Counter::Lit), ("flames", Counter::Flames),
+];
+
+impl Counter {
+    pub fn name(self) -> &'static str { COUNTERS.iter().find(|c| c.1 == self).unwrap().0 }
+    /// Its value now: the bodies' run statistics, the loose pieces, the cells lit or holding a flame.
+    pub fn read(self, s: &Sandbox) -> u64 {
+        let sim = s.sim();
+        let b = &sim.bodies;
+        match self {
+            Counter::Snaps => b.snaps,
+            Counter::Slept => b.slept,
+            Counter::HeatSnaps => b.heat_snaps,
+            Counter::HeatSnapFailed => b.heat_snap_failed,
+            // Hot pieces squared into the grid, or tried to be and found no room.
+            Counter::HeatSnapTries => b.heat_snaps + b.heat_snap_failed,
+            Counter::Pieces => b.pieces.len() as u64,
+            Counter::Lit => sim.world.cells.iter().filter(|c| c.lit).count() as u64,
+            Counter::Flames => sim.world.cells.iter().filter(|c| c.flame.0 > 0).count() as u64,
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -183,6 +220,7 @@ impl Action {
             Action::Grow(d) => format!("grow {d}"),
             Action::Body { x, y } => format!("body {} {}", x.text(), y.text()),
             Action::Walk { x, y, run } => format!("walk {} {} {}", x.text(), y.text(), if run { "run" } else { "walk" }),
+            Action::Need(c) => format!("need {} > 0", c.name()),
         }
     }
 }
@@ -231,6 +269,11 @@ impl Scenario {
                 "grow" => actions.push(Action::Grow(n(1)? as u32)),
                 "body" => actions.push(Action::Body { x: p(1)?, y: p(2)? }),
                 "walk" => actions.push(Action::Walk { x: p(1)?, y: p(2)?, run: w.get(3) == Some(&"run") }),
+                "need" => {
+                    if w.get(2..) != Some(&[">", "0"][..]) { return Err(bad()) }
+                    let c = COUNTERS.iter().find(|c| Some(&c.0) == w.get(1)).ok_or_else(bad)?;
+                    actions.push(Action::Need(c.1))
+                }
                 _ => return Err(bad()),
             }
         }
@@ -796,6 +839,7 @@ fn apply(s: &mut Sandbox, a: Action) {
         Action::Grow(d) => { s.grow_days(d); }
         Action::Body { x, y } => { let (x, y) = corner(s, x, y); let z = s.ground(x, y).max(0) + 1; s.place_body(x + K / 2, y + K / 2, z, "person"); }
         Action::Walk { x, y, run } => { let (x, y) = corner(s, x, y); s.walk_to(x + K / 2, y + K / 2, run); }
+        Action::Need(_) => {}
     }
 }
 
@@ -1111,6 +1155,9 @@ pub fn run_past_frost(sc: &Scenario, opts: &Opts) -> Result<(Outcome, Option<Fai
         let mut paid = Paid::default();
         let mut spills = Spills::default();
         let mut slowest = Vec::new();
+        // Each `need` and whether it has been met yet.
+        let mut needs: Vec<(Counter, bool)> = sc.actions.iter().filter_map(|a| if let Action::Need(c) = a { Some((*c, false)) } else { None }).collect();
+        let mut meet = |s: &Sandbox| for n in needs.iter_mut().filter(|n| !n.1) { n.1 = n.0.read(s) > 0 };
         for (i, &a) in sc.actions.iter().enumerate() {
             action.set(i);
             let held = if let Action::Heat { x, y, dz, joules, .. } = a { Some((block(&s, x, y, dz), joules)) } else { None };
@@ -1124,6 +1171,7 @@ pub fn run_past_frost(sc: &Scenario, opts: &Opts) -> Result<(Outcome, Option<Fai
                     if let Some(f) = late { return Err(fail(i, s.sim().world.tick, f)) }
                     ticks += 1;
                     tick.set(s.sim().world.tick);
+                    meet(&s);
                     if opts.every_tick || k + 1 == n {
                         if let Some(f) = look(&s, i).or_else(|| steam.check(&s, false)).or_else(|| landing.check(&s)).or_else(|| paid.check(&s, false)).or_else(|| spills.check(s.bodies())) { return Err(fail(i, s.sim().world.tick, f)) }
                     }
@@ -1134,7 +1182,11 @@ pub fn run_past_frost(sc: &Scenario, opts: &Opts) -> Result<(Outcome, Option<Fai
                 if let (Action::Rot(_), Some(Err(e))) = (a, s.rot().map(|r| r.check(s.sim()))) { return Err(fail(i, s.sim().world.tick, ("rot_books".into(), e))) }
                 if let Some(f) = look(&s, i).or_else(|| steam.check(&s, true)).or_else(|| landing.check(&s)).or_else(|| paid.check(&s, true)).or_else(|| spills.check(s.bodies())) { return Err(fail(i, s.sim().world.tick, f)) }
             }
+            meet(&s);
             hashes.push(s.sim().hash());
+        }
+        if let Some(n) = needs.iter().find(|n| !n.1) {
+            return Err(fail(sc.actions.len().saturating_sub(1), s.sim().world.tick, ("scene_gone".into(), format!("{} stayed 0: this scene no longer shows its problem", n.0.name()))));
         }
         // (Not for bare hash lists, which compare builds.)
         let reloaded = opts.every_tick && check_reload(&mut s).map_err(|f| fail(sc.actions.len().saturating_sub(1), s.sim().world.tick, f))?;

@@ -11,6 +11,25 @@ fn text_round_trips() {
     }
 }
 
+/// A `need` line: each counter round-trips through text, a bad one is
+/// refused, and a quiet box that never shows what it needs fails as
+/// `scene_gone` (no known-failure row matches it, so it is reported as new).
+#[test]
+fn a_scene_that_no_longer_shows_its_need_fails_as_gone() {
+    for (name, c) in COUNTERS {
+        let text = format!("scene ground 8 8 8 1\nneed {name} > 0\nstep 1\n");
+        let sc = Scenario::parse(&text).unwrap();
+        assert_eq!(sc.actions[0], Action::Need(c));
+        assert_eq!(Scenario::parse(&sc.to_text()).unwrap(), sc);
+    }
+    assert!(Scenario::parse("scene ground 8 8 8 1\nneed flames\nstep 1\n").is_err());
+    assert!(Scenario::parse("scene ground 8 8 8 1\nneed rain > 0\nstep 1\n").is_err());
+    let f = run(&Scenario::parse("scene ground 8 8 8 1\nneed flames > 0\nstep 3\n").unwrap(), &Opts::default()).unwrap_err();
+    assert_eq!((f.kind.as_str(), f.detail.as_str()), ("scene_gone", "flames stayed 0: this scene no longer shows its problem"));
+    // Met once is enough, however it ends.
+    run(&Scenario::parse("scene ground 8 8 8 1\nput lo3 lo3 3 1x1x1 solid:1 15\nneed bodies.pieces > 0\nstep 3\n").unwrap(), &Opts::default()).unwrap();
+}
+
 #[test]
 fn generation_is_deterministic() {
     assert_eq!(generate(7, Profile::SHORT), generate(7, Profile::SHORT));
