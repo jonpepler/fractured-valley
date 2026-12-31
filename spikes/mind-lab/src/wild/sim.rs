@@ -447,6 +447,7 @@ impl Setup {
                 _ if part.strip_prefix("where").is_some_and(|x| x.parse::<u8>().is_ok_and(|n| n > 0)) => s.where_k = part[5..].parse().unwrap(),
                 "nightlinks" => s.nightlinks = true,
                 "debtsleep" => s.bridge.debt_sleep = true,
+                "nightmind" => s.bridge.night_mind = true,
                 "relief2" => s.bridge.relief = true,
                 "foresee" => s.bridge.foresee = true,
                 "foresee2" => { s.bridge.foresee = true; s.bridge.foresee2 = true; }
@@ -1518,6 +1519,9 @@ let mut sim = Sim { spec: spec.clone(), setup: s, w, folk, meas, home, cost: Cos
         if self.setup.feltthings { 0x0163u16.hash(&mut h); }
         // (`debtsleep` 0x014c; its state is each villager's `ext20`, 0x014d.)
         if self.setup.bridge.debt_sleep { 0x014cu16.hash(&mut h); }
+        // (`nightmind` 0x0174; its state is each villager's `ext20`, as `debtsleep`'s; the minds'
+        // `goal_context` 0x0175.)
+        if self.setup.bridge.night_mind { 0x0174u16.hash(&mut h); }
         // (`relief2` 0x0154; its state is each villager's `ext21`, 0x0155. 0x0150-0x0151 were
         // `relief`'s, retired.)
         if self.setup.bridge.relief { 0x0154u16.hash(&mut h); }
@@ -2105,7 +2109,9 @@ fn found(w: &World, s: &Setup, seed: u64, i: usize, uid: usize, home: &[u8], sta
     p.m.cfg.seen_water = s.seenwater;
     p.m.cfg.seen_food = s.seenfood;
     p.m.cfg.place_felt = s.placefelt;
-    p.m.cfg.rest_here = s.resthere && !wanderer;
+    p.m.cfg.rest_here = (s.resthere || s.bridge.night_mind) && !wanderer;
+    // (`nightmind`: the mind feels the body's sleep debt, and keeps where it walks to in mind.)
+    if s.bridge.night_mind { p.m.cfg.sleep_debt = true; p.m.cfg.goal_context = true; p.m.cfg.rest_at_place = !wanderer; }
     p.m.cfg.where_k = if wanderer { 0 } else { s.where_k };
     p.m.cfg.sight_empty = s.sightempty;
     p.m.cfg.empty_memory = s.empty;

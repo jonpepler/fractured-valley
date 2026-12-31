@@ -217,6 +217,7 @@ every earlier pin holds; `wild::sim::NOTE3` is them together and is pinned.
 | `resthere`, `nightlinks`, `debtsleep` | nights away (lead note 6b8q) | villagers' minds weigh resting where they stand (`Config::rest_here`); `seednight`'s evening links with the night rule kept; a body awake far too long sleeps on its debt (below) |
 | `herewalk`, `noherewalk` | one meaning of "here" (lead note 85v4) | on in every mode, a fault fix: a walk the world would count as done at once isn't offered to the mind, which is offered what being there allows instead (below); `noherewalk` turns it off |
 | `plants4`, `noplants4` | food plant places hold what was set for them (lead notes qj9i, uxhv) | on in every mode, a fault fix: each food plant place holds and grows `PLANT_THIN` (4) times the set stock and growth, since the places were thinned to a quarter after those were set (below); `noplants4` turns it off |
+| `nightmind` | the night is the mind's (lead note bld7) | off until judged: no rule lays bodies down at night; the body's sleep debt is what the mind feels as tiredness, the evening's drowsiness comes with the dark and lasts until the light is back, rest where one stands is weighed at known places too, and where a walk is going stays in thought (below) |
 
 ```bash
 cargo run --release --example wild_survive -- MODE SEED DAYS [THREADS]   # lives, deaths, drinks, meals, thinks, cost
@@ -663,6 +664,29 @@ no state of its own. Save version 7: a version 6 or older file loads as its buil
 (`Sim::build_made`): its places keep the stock they were saved with and grow as before. Tests:
 `tests/plants4.rs`; three tests of other parts stay on the world they were made on
 (`kid_walks`, `seen_water`, `touch_felt`, with `noplants4`).
+
+**The night is the mind's (`nightmind`, `BridgeCfg::night_mind`, lead note bld7; off until
+judged):** before it, nobody walked the night by choice: a person's tiredness was the evening light's
+drowsiness, from 400 at the sky's dimming up to a cap of 900, gone when the bright sky swung east
+(about 00:30), and nothing told the mind how long it had been awake. The bridge's night rule laid
+bodies down some hours into the dark but spared any walk to a place, and the place walked to faded
+from thought on the way, so the margin a goal keeps had nothing to hold. People walked back and
+forth between two places until dawn (seed 2, body 120, 18 Sep; body 173, 24 Aug). With it:
+- the night rule is off;
+- the body's sleep debt (`MentalExt20`, as under `debtsleep`) is the mind's `Body::debt`
+  (`Config::sleep_debt`);
+- the drowsiness starts at nightfall (`NIGHT_DARK`, the mark `dark_since` keeps), not at the sky's
+  dimming, which cloud brings on hours early, and lasts until the light is back;
+- rest where one stands is weighed at a known place too (`Config::rest_at_place`, villagers): there,
+  rest's pull had been multiplied by how the place felt, and at a place that felt bad at night more
+  tiredness made staying worse;
+- where a walk is going is put into thought each think, as the place underfoot is
+  (`Config::goal_context`).
+
+The dark costs the body nothing yet (no slower or less sure footing): left for danger step 2.
+Hashed `0x0174` (the minds' settings `0x0175`, `0x0176`); its state is each villager's `ext20`,
+saved when on. Tests: `tests/night_mind.rs`. Design and runs: the store's
+`research/mind-lab/night-in-the-mind-design.md`.
 
 **The hands (`Action::Gather`, `Action::PutDown`; lead note q5f8):** the mind's own acts of taking
 some of a thing within a cell into its hands or load, and of putting what it holds down at a thing.

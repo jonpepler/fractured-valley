@@ -293,7 +293,7 @@ impl Ck for Sim {
         // (`pilotweigh`'s spreads, only for a mode that uses it.)
         if self.setup.bridge.pilotweigh { for v in self.folk.iter_mut() { v.ext19.ck(c); } }
         // (`debtsleep`'s sleep debt, only for a mode that uses it.)
-        if self.setup.bridge.debt_sleep { for v in self.folk.iter_mut() { v.ext20.ck(c); } }
+        if self.setup.bridge.debt_sleep || self.setup.bridge.night_mind { for v in self.folk.iter_mut() { v.ext20.ck(c); } }
         // (`relief`'s last felt needs and counts, only for a mode that uses it.)
         // (`relief2`: the stay, and the links relief owns. Those are set when a mind is founded, by
         // whether it's a wanderer, so a newborn in a wanderer's old slot differs from the slot's

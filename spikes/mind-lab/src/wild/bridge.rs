@@ -54,6 +54,9 @@ pub const THIRST_ML: i32 = 5;
 /// Felt seconds of darkness before a body lies down for the night (today's world: about 40 ticks
 /// after the light went).
 pub const NIGHT_AFTER: u64 = 40 * CELL as u64;
+/// The light level (0..1000) under which it is dark, for the night rule's `dark_since` and
+/// `nightmind`'s drowsiness.
+pub const NIGHT_DARK: i32 = 50;
 /// How far (cells) a mind expects to see in full daylight (a belief, hand-written).
 pub const SIGHT_DAY: i32 = 5;
 
@@ -99,6 +102,12 @@ pub struct BridgeCfg { pub sched: Sched, pub chores: bool,
     /// long falls asleep where it is, whatever the mind wants, unless fleeing or striking; it
     /// sleeps until the debt has fallen. Driven by the debt alone, never by the hour.
     pub debt_sleep: bool,
+    /// Lead note bld7 (`nightmind`, 0x0174): sleep is the mind's choice. The night rule below goes;
+    /// the body's sleep debt (`MentalExt20`, kept as under `debtsleep`) is the mind's `Body::debt`
+    /// (`mind::Config::sleep_debt` on); the evening's drowsiness lasts until the light comes back,
+    /// not until the bright sky swings east; and a walk under way stays in mind
+    /// (`mind::Config::goal_context`). Design: the store's `research/mind-lab/night-in-the-mind-design.md`.
+    pub night_mind: bool,
     /// Lead notes vpwn, bbun and jm61 (`relief2`, 0x0154): learning from relief over each stay at a
     /// place (`relief_learn`); the links it learns are left alone by co-activation
     /// (`mind::Config::relief_objs`).
@@ -2016,7 +2025,12 @@ pub fn step_with(v: &mut Villager, f: &Feed, cfg: &BridgeCfg, social: &[u8]) -> 
     if v.mental.dead { return None; }
     // (`larder8`: a meal at my own larder in this feed, and what the larder showed me before it.)
     let l8 = if cfg.larder8 { larder8_meal(v, f) } else { None };
+    let dim0 = v.scene.dim_at;
     let why = take_in_pw(v, f, cfg.touch, cfg.shore5, cfg.fear > 0, cfg.pilotweigh.then_some(cfg.pilotmap), cfg.hearth_name);
+    // (`nightmind`: the evening's drowsiness comes with the dark, by the mark `dark_since` keeps,
+    // not when the sky dims, which cloud brings on hours early, and it goes on through the night,
+    // until the light is back: people are sleepiest in the small hours, not least.)
+    if cfg.night_mind { v.scene.dim_at = if (f.light.level as i32) < NIGHT_DARK { dim0.or(Some(v.scene.tick)) } else { None }; }
     if cfg.larder8 { larder8_sense(v, l8); }
     if cfg.stage2 { stage2_sense(v, f); }
     // (`harm1`: past their old cap the felt needs follow the body to its lethal limits.)
@@ -2025,7 +2039,9 @@ pub fn step_with(v: &mut Villager, f: &Feed, cfg: &BridgeCfg, social: &[u8]) -> 
     if cfg.harm2 { note_pull(v, f); }
     if cfg.flee2 { v.ext2.wind_from = f.air.from; v.ext2.wind = f.air.wind; }
     // (`debtsleep`: the body's sleep debt over this feed.)
-    if cfg.debt_sleep { debt_feel(&mut v.ext20, f.body.asleep, f.felt_secs as i64); }
+    if cfg.debt_sleep || cfg.night_mind { debt_feel(&mut v.ext20, f.body.asleep, f.felt_secs as i64); }
+    // (`nightmind`: the debt is what the mind feels as its body's.)
+    if cfg.night_mind { let (i, s) = (v.p.i, v.ext20.s / 1000); let d = &mut v.scene.debt; if d.len() <= i { d.resize(i + 1, 0); } d[i] = s; }
     // (`relief`: what eased a need over this feed is learnt.)
     if cfg.relief { relief_learn(v, f.body.asleep, cfg.relief_only, &f.touch); }
     // (`foresee`: the night expected here, and the night under way.)
@@ -2081,7 +2097,7 @@ pub fn step_with(v: &mut Villager, f: &Feed, cfg: &BridgeCfg, social: &[u8]) -> 
         }
         v.mental.asleep_since = 0;
     } else { v.mental.asleep_since = 0; }
-    if light.level < 50 { if v.mental.dark_since == 0 { v.mental.dark_since = v.mental.clock.max(1); } } else { v.mental.dark_since = 0; }
+    if light.level < NIGHT_DARK { if v.mental.dark_since == 0 { v.mental.dark_since = v.mental.clock.max(1); } } else { v.mental.dark_since = 0; }
     let nd = needs(v);
     let tod = tod_of(light) as u8;
     let think = match cfg.sched {
@@ -2383,7 +2399,7 @@ fn translate(v: &mut Villager, d: pw::Deed, f: &Feed, cfg: &BridgeCfg, floor: Op
     // (`harm1`: while a need is past its old cap, any walk is spared, at any hour.)
     // (`harm2`: so, by the body, whether or not the mind knows a way.)
     let walk_spared = (matches!(act, Act::WalkTo(_)) && !(cfg.night2 && m.clock >= m.dark_since + NIGHT_WALK_MAX)) || ((harm || raw) && matches!(act, Act::Walk { .. } | Act::WalkTo(_)));
-    if !cfg.no_night && m.dark_since > 0 && m.clock >= m.dark_since + NIGHT_AFTER && !walk_spared && !matches!(act, Act::Flee { .. } | Act::Eat(_) | Act::Drink(_) | Act::Strike(_)) { act = Act::Sleep; }
+    if !cfg.no_night && !cfg.night_mind && m.dark_since > 0 && m.clock >= m.dark_since + NIGHT_AFTER && !walk_spared && !matches!(act, Act::Flee { .. } | Act::Eat(_) | Act::Drink(_) | Act::Strike(_)) { act = Act::Sleep; }
     // (`debtsleep`: a body that has fallen asleep on its debt stays asleep where it is until the
     // debt is slept down, unless fleeing or striking.)
     if cfg.debt_sleep && v.ext20.forced && !matches!(act, Act::Flee { .. } | Act::Strike(_)) { act = Act::Sleep; }

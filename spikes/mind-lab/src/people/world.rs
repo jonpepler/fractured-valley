@@ -222,6 +222,10 @@ pub struct World {
     /// (Review C, L7; with `smell`) who lay down to sleep or doze on the last tick: visible to anyone
     /// who sees them, so a dozer at the fire isn't met there.
     pub dozing: Vec<bool>,
+    /// Lead note bld7 (`nightmind`, the wild bridge): each person's sleep debt (0..1000), sensed as
+    /// `Body::debt`; set by the bridge before each think from the state it keeps (`MentalExt20`),
+    /// so neither hashed nor saved here. Empty (0 for all) elsewhere.
+    pub debt: Vec<i32>,
     /// Decision 25 (`mind::Config::stand_choice`): who lies on the ground (after a fall, or coming
     /// round from a faint), people and deer; standing up is their minds' choice (`Action::GetUp`),
     /// which the body refuses only while it can't (`Lying::weak_until`). Hashed only when present;
@@ -371,7 +375,7 @@ impl World {
             t(SPRING, Kind::Water, "the spring", 40 + j(9), 6 + j(10)),
         ];
         let people = (0..PEOPLE).map(|_| Person { x: 10, y: 23, px: 10, py: 23, thirst: 200, asleep: false, drinks: 0, pain: 0, gored: 0, first_drink: None, away: false }).collect();
-        World { seed, tick: 0, things, notes: vec![], people, air: vec![], script: vec![], log: vec![], next_id: 100, night_now: false, dusk: false, dusk_at: 0, leads: vec![], said: vec![], boars: vec![], deer: vec![], meadows: vec![], cover: false, still: vec![], blows: vec![], los: false, village: None, size: (GRID_W, GRID_H), seasons: None, light_drowsy: false, dim_at: None, rhythms: None, smell: false, dozing: vec![], stand: None }
+        World { seed, tick: 0, things, notes: vec![], people, air: vec![], script: vec![], log: vec![], next_id: 100, night_now: false, dusk: false, dusk_at: 0, leads: vec![], said: vec![], boars: vec![], deer: vec![], meadows: vec![], cover: false, still: vec![], blows: vec![], los: false, village: None, size: (GRID_W, GRID_H), seasons: None, light_drowsy: false, dim_at: None, rhythms: None, smell: false, dozing: vec![], stand: None, debt: vec![] }
     }
     /// Evening sleepiness (stage 3): from dusk it rises from 400 by 10 a tick, to 900.
     pub fn drowsy(&self) -> i32 { if self.dusk { (400 + 10 * (self.tick - self.dusk_at) as i32).min(900) } else { 0 } }
@@ -442,7 +446,7 @@ impl World {
             }
         }
         let hunger2 = self.village.as_ref().map_or(0, |v| v.hunger[i]);
-        Sense { tick: self.tick, seed: self.seed, body: Body { x: p.x, y: p.y, hunger: p.thirst, pain: p.pain, asleep: p.asleep && !awake, drowsy: self.drowsy_of(i), hunger2, rh: self.rhythms.as_ref().map_or([0; 3], |r| r.body(i)), debt: 0, lying: self.lying(false, i) }, seen, cues: vec![], alarms: vec![], smell: self.smell_of(i), worth: None }
+        Sense { tick: self.tick, seed: self.seed, body: Body { x: p.x, y: p.y, hunger: p.thirst, pain: p.pain, asleep: p.asleep && !awake, drowsy: self.drowsy_of(i), hunger2, rh: self.rhythms.as_ref().map_or([0; 3], |r| r.body(i)), debt: self.debt.get(i).copied().unwrap_or(0), lying: self.lying(false, i) }, seen, cues: vec![], alarms: vec![], smell: self.smell_of(i), worth: None }
     }
 
     /// What boar `b` senses: people, landmarks and other boars in sight.

@@ -633,6 +633,18 @@ pub struct Config {
     /// the default): every mode and pin unchanged. Not saved (set by the layer); hashed under
     /// `0x016d` when on.
     pub memo: Option<crate::memo::MemoCfg>,
+    /// Lead note bld7 (`nightmind`): where a walk under way is going is put into thought each think
+    /// as the place underfoot is (`PLACE_CONTEXT`), so it stays in mind and the margin a goal keeps
+    /// (`SWITCH_MARGIN`) is a margin on a choice still thought of. Without it a goal fades on the way
+    /// (seed 2, body 120, 18 Sep: word 14 from 666 to 38 in half an hour of walking to it), and the
+    /// place just left wins it back. Off by default; not saved (set from the spec); hashed `0x0175` when on.
+    pub goal_context: bool,
+    /// Lead note bld7 (`nightmind`): with `rest_here`, rest where I stand is weighed at a known place
+    /// too, not only between places. Without it, at a known place rest's pull is added to how
+    /// strongly the place is on the mind, then weighed by how the place feels, so at a place that
+    /// feels bad at night more tiredness made staying worse (seed 2, body 173, 24 Aug: tiredness at
+    /// 1000, walking between two places till dawn). Off by default; not saved; hashed `0x0176` when on.
+    pub rest_at_place: bool,
     /// For a layer that hides no thin food from the mind (WO34): what food must pay
     /// (`forage_bar`) is raised by the stress felt, so a frightened animal is pickier by its own
     /// weighing. Off by default; not saved; hashed under `0x0181` when on.
@@ -722,6 +734,8 @@ impl std::hash::Hash for Config {
         if self.place_felt { 0x015au16.hash(h); }
         if self.want_here != [u32::MAX; 5] { 0x015du16.hash(h); self.want_here.hash(h); }
         if self.felt_things != [u32::MAX; 7] { 0x0162u16.hash(h); self.felt_things.hash(h); }
+        if self.goal_context { 0x0175u16.hash(h); }
+        if self.rest_at_place { 0x0176u16.hash(h); }
         crate::ground::hash_config(self, h);
         crate::memo::hash_config(self, h);
     }
@@ -729,7 +743,7 @@ impl std::hash::Hash for Config {
 /// Round 2 (9.6): the village's bug fix (`expect_at_edge`) is the default, and its model fixes
 /// (`food_contingent`, `felt_without_sources`, `habituate`) are the default provisionally.
 impl Default for Config { fn default() -> Self { Config { sleep_keep: 8, overlay_steps_of_4: false, stochastic_learning: true, own_fade: [0; lt::COUNT], comfort_gate: true, walk_cost: WALK_COST, hold_goal: true, focus: true, flee_from_all: false, prune_places: false, expect_at_edge: true, food_contingent: true, felt_without_sources: true, habituate: true,
-    where_k: 0, relief_objs: [u32::MAX; 5], needs_in_choice: false, courage_spread: true, novelty_keep: true, dormancy: true, protect_social: true, think_v2: think_v2_default(), integrate_window: true, sight_options: false, desperate: false, desperate_rest: false, empty_memory: false, judge_by_sight: false, dark_no_evidence: false, exhausted_sleeps: false, lethal_wakes: false, absence_by_sight: false, search_near: false, search_wanted: false, harm1: false, harm2: false, place_cap: 0, place_cap_hard: false, map_hold: false, walk_once: false, approach_own: false, own_cell: false, sleep_pace: None, rest_here: false, sleep_debt: false, stand_choice: false, forage: None, night_fade: None, empty_fade: None, harm_walk: false, food_by_edible: false, sight_empty: false, seen_water: false, seen_food: false, starving_no_fade: false, place_felt: false, want_here: [u32::MAX; 5], felt_things: [u32::MAX; 7], new_ground: None, quarter: None, thin_food: false, memo: None } } }
+    where_k: 0, relief_objs: [u32::MAX; 5], needs_in_choice: false, courage_spread: true, novelty_keep: true, dormancy: true, protect_social: true, think_v2: think_v2_default(), integrate_window: true, sight_options: false, desperate: false, desperate_rest: false, empty_memory: false, judge_by_sight: false, dark_no_evidence: false, exhausted_sleeps: false, lethal_wakes: false, absence_by_sight: false, search_near: false, search_wanted: false, harm1: false, harm2: false, place_cap: 0, place_cap_hard: false, map_hold: false, walk_once: false, approach_own: false, own_cell: false, sleep_pace: None, rest_here: false, sleep_debt: false, stand_choice: false, forage: None, night_fade: None, empty_fade: None, harm_walk: false, food_by_edible: false, sight_empty: false, seen_water: false, seen_food: false, starving_no_fade: false, place_felt: false, want_here: [u32::MAX; 5], felt_things: [u32::MAX; 7], new_ground: None, quarter: None, thin_food: false, memo: None, goal_context: false, rest_at_place: false } } }
 impl Config {
     /// Round 1's rules (stage 5's village settings off, choice-time gating, stage 3's courage, the
     /// fixed sleep share, no dormancy, feelings consolidated): an ablation for comparisons.
@@ -2916,6 +2930,8 @@ impl<S: Store> Mind<S> {
         // Round 2, stage 4: what I am doing is context, as where I am is: a running procedure's
         // node is injected as the place underfoot is (that is its commitment, besides the margin).
         if let Some(r) = self.procs.running.filter(|_| !self.procs.no_context) { inject.push((r, w_of(PLACE_CONTEXT, g))); }
+        // (`Config::goal_context`: and so is where I am walking to.)
+        if self.cfg.goal_context { if let Some(gn) = goal_of(self.goal, here.map(|pl| self.place_nodes[pl])) { inject.push((gn, w_of(PLACE_CONTEXT, g))); } }
         inject.extend_from_slice(&s.cues);
         let pain_rise = (fx.pain - self.prev_pain).max(0);
         self.prev_pain = fx.pain;
@@ -3853,8 +3869,9 @@ impl<S: Store> Mind<S> {
             }
         } }
         // (`Config::rest_here`, standing at no known place: rest here is the body's own cell, felt as
-        // rest itself feels; it competes with the best place (and a goal, at its margin).)
-        if rest_pull > 0 && here.is_none() && !self.skip_sleep {
+        // rest itself feels; it competes with the best place (and a goal, at its margin).
+        // `Config::rest_at_place`: at a known place as well.)
+        if rest_pull > 0 && (here.is_none() || self.cfg.rest_at_place) && !self.skip_sleep {
             let r = (rest_pull as i64 * self.felt_in(f, self.roles.rest, &self.mods, &|n| act(n), top).max(0) as i64 / 1000) as i32;
             let calm = self.calm_for_sleep();
             let beats = best.is_none_or(|b| r > total(&b)) && goal_score.is_none_or(|gs| (r as i64) * 1000 >= gs as i64 * (1000 + SWITCH_MARGIN) as i64);
