@@ -22,10 +22,10 @@ fn a_scene_that_no_longer_shows_its_need_fails_as_gone() {
         assert_eq!(sc.actions[0], Action::Need(c));
         assert_eq!(Scenario::parse(&sc.to_text()).unwrap(), sc);
     }
-    assert!(Scenario::parse("scene ground 8 8 8 1\nneed flames\nstep 1\n").is_err());
+    assert!(Scenario::parse("scene ground 8 8 8 1\nneed burning\nstep 1\n").is_err());
     assert!(Scenario::parse("scene ground 8 8 8 1\nneed rain > 0\nstep 1\n").is_err());
-    let f = run(&Scenario::parse("scene ground 8 8 8 1\nneed flames > 0\nstep 3\n").unwrap(), &Opts::default()).unwrap_err();
-    assert_eq!((f.kind.as_str(), f.detail.as_str()), ("scene_gone", "flames stayed 0: this scene no longer shows its problem"));
+    let f = run(&Scenario::parse("scene ground 8 8 8 1\nneed burning > 0\nstep 3\n").unwrap(), &Opts::default()).unwrap_err();
+    assert_eq!((f.kind.as_str(), f.detail.as_str()), ("scene_gone", "burning stayed 0: this scene no longer shows its problem"));
     // Met once is enough, however it ends.
     run(&Scenario::parse("scene ground 8 8 8 1\nput lo3 lo3 3 1x1x1 solid:1 15\nneed bodies.pieces > 0\nstep 3\n").unwrap(), &Opts::default()).unwrap();
 }

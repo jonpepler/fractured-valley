@@ -48,21 +48,21 @@ fn valley_standing_person_energy_gap_after_edits() {
 /// grass at ~3 500 °C one tick later. Found by the guard soak at d9d6626.
 #[test]
 fn grow_on_burning_grass_overheats() {
-    play("scene ground 8 8 8 1\ngrow 1\nheat lo3 lo3 0 400 200\ngrow 7\nstep 1\n");
+    play("scene ground 8 8 8 1\nneed burning > 0\ngrow 1\nheat lo3 lo3 0 400 200\ngrow 7\nstep 1\n");
 }
 
 /// WO25 (bug 4's family): a day's growth skipped after grass burns out
 /// leaves its char-only cell's surface at −131 °C. Guard soak at c3696e6.
 #[test]
 fn grow_on_burnt_grass_cold_surface() {
-    play("scene ground 8 24 8 51077\nheat hi2 hi10 0 500 50\nstep 199\ngrow 1\nstep 3\n");
+    play("scene ground 8 24 8 51077\nneed burning > 0\nheat hi2 hi10 0 500 50\nstep 199\ngrow 1\nstep 3\n");
 }
 
 /// Engine (lead ruled 22:06: Heat becomes a ~1 500 K flame source): the ignite tool's fixed joules a tick heat a
 /// seedling's 0.16 g leaf cell to 3 289 °C, past any flame. Guard soak.
 #[test]
 fn ignite_tool_overheats_a_leaf() {
-    play("scene ground 8 8 8 1\nplant lo1 lo8 birch\nheat hi15 lo16 0 400 15\n");
+    play("scene ground 8 8 8 1\nneed lit > 0\nplant lo1 lo8 birch\nheat hi15 lo16 0 400 15\n");
 }
 
 fn place(case: &str) {
@@ -97,7 +97,7 @@ fn wet_wood_above_boiling_freezes_its_gas() {
 /// critical point. At f80ec85.
 #[test]
 fn grow_on_burning_grass_superheats_water() {
-    play("scene ground 8 8 8 1\nheat lo3 lo3 0 500 60\ngrow 1\n");
+    play("scene ground 8 8 8 1\nneed burning > 0\nheat lo3 lo3 0 500 60\ngrow 1\n");
 }
 
 /// Engine (the flash, bug 3's family): stone put in at 150 °C flashes its
@@ -126,7 +126,7 @@ fn winter_grass_holds_water_below_freezing() {
 /// (a whole cell's). Stone too; one cell or brick doesn't. At 795d825.
 #[test]
 fn landed_block_keeps_air_in_no_pore_space() {
-    play("scene ground 8 8 16 1\nput lo1 hi1 3 2x2x3 solid:8 40\nstep 30\n");
+    play("scene ground 8 8 16 1\nneed bodies.pieces > 0\nput lo1 hi1 3 2x2x3 solid:8 40\nstep 30\n");
 }
 
 /// Engine (evaporation, the flash family): wet leaves buried at 99 °C
@@ -149,7 +149,7 @@ fn year_of_growth_over_a_hot_pocket_freezes_grass() {
 /// stem's surface is at −101 °C. Mid-box it's fine. Guard seed 1000183.
 #[test]
 fn lit_edge_seedling_stem_goes_far_below_freezing() {
-    play("scene ground 8 8 8 1\ngrow 91\ngrow 91\nplant hi30 hi1 birch\nheat lo0 hi1 0 250 5\nstep 14\n");
+    play("scene ground 8 8 8 1\nneed lit > 0\ngrow 91\ngrow 91\nplant hi30 hi1 birch\nheat lo0 hi1 0 250 5\nstep 14\n");
 }
 
 /// Engine (exchange overshoot on a tiny lit leaf; the lead groups it with
@@ -203,6 +203,7 @@ fn falling_air_cell_keeps_a_negative_remainder() {
     play(r#"
 fv-soak 1
 scene campfire 16 16 556689
+need bodies.pieces > 0
 wind -784 791
 step 4
 plant lo0 lo0 oak
@@ -224,7 +225,7 @@ step 13
 /// liquid water above its critical point. Guard seed 1000315 at 51ce878.
 #[test]
 fn glowing_char_keeps_liquid_water() {
-    play("scene ground 16 16 8 680413\nwind 639 -2149\ngrow 91\ngrow 91\ngrow 91\ngrow 91\nstep 12\nheat hi11 lo14 0 500 20\nstep 80\n");
+    play("scene ground 16 16 8 680413\nneed burning > 0\nwind 639 -2149\ngrow 91\ngrow 91\ngrow 91\ngrow 91\nstep 12\nheat hi11 lo14 0 500 20\nstep 80\n");
 }
 
 /// Engine, bug 14's cause (evaporation draining a tiny cell's surface), with
@@ -1158,7 +1159,7 @@ fn pool_air_in_a_box_keeps_to_its_ground() {
 /// its core, over 374 °C, still holds liquid water.
 #[test]
 fn half_burnt_grass_keeps_liquid_water() {
-    play("scene ground 8 8 8 497754\ngrow 1\ngrow 30\ngrow 91\ngrow 91\ngrow 91\nwind -1237 -1849\ngrow 30\nheat lo1 hi1 0 500 20\nheat hi1 lo1 1 400 60\n");
+    play("scene ground 8 8 8 497754\nneed burning > 0\ngrow 1\ngrow 30\ngrow 91\ngrow 91\ngrow 91\nwind -1237 -1849\ngrow 30\nheat lo1 hi1 0 500 20\nheat hi1 lo1 1 400 60\n");
 }
 
 /// Bug 48 (host p7 seeds 6500444 and 6200733): grass a flame touched for a
@@ -1250,7 +1251,7 @@ fn moss_in_a_wind_does_not_burn_away_cool() {
 /// pay for: its surface falls from 80 to -153 °C in four ticks.
 #[test]
 fn a_burning_scrap_of_grass_stays_warm() {
-    play("scene valley 8 791110\nheat hi0 lo1 0 250 20\ngrow 91\nstep 25\n");
+    play("scene valley 8 791110\nneed burning > 0\nheat hi0 lo1 0 250 20\ngrow 91\nstep 25\n");
     // (Since the plants landing of 27 Dec that scene no longer comes near it. These do: moss that
     // chills itself to -43 °C as it burns, in a wind, and a wisp of leaf at -67 °C.)
     use fv_soak::meta::{check_scrap, Scrap};
@@ -1338,7 +1339,7 @@ fn buried_leaves_keep_their_air() {
 /// moved out of it (`push_out`).
 #[test]
 fn fallen_grass_does_not_rest_inside_other_grass() {
-    play("scene campfire 16 16 132958\ngrow 91\nstep 1\nstep 3\nstep 60\nstep 20\nstep 3\nstep 5\nplant lo14 hi19 birch\nrot 7862400\ngrow 91\nstep 200\nput hi24 hi18 2 4x4x3 solid:3 15\nstep 2\nstep 2\nwind -293 1656\nrot 3600\nstep 5\nstep 1\nstep 60\ngrow 91\nstep 60\nbody lo1 lo1\nstep 20\n");
+    play("scene campfire 16 16 132958\nneed bodies.asleep > 0\ngrow 91\nstep 1\nstep 3\nstep 60\nstep 20\nstep 3\nstep 5\nplant lo14 hi19 birch\nrot 7862400\ngrow 91\nstep 200\nput hi24 hi18 2 4x4x3 solid:3 15\nstep 2\nstep 2\nwind -293 1656\nrot 3600\nstep 5\nstep 1\nstep 60\ngrow 91\nstep 60\nbody lo1 lo1\nstep 20\n");
 }
 
 /// Bug 46 (host p8 seed 6320533): a block of stone is let go where a block of ore lies
@@ -1366,7 +1367,7 @@ fn dropped_ore_and_stone_do_not_sleep_inside_each_other() {
 /// into the grid and couldn't burn. Now it pushes them out of its place (`push_litter_aside`).
 #[test]
 fn a_hot_sleeping_piece_finds_room_to_burn() {
-    play("scene ground 8 8 16 1\nput hi39 lo0 2 3x4x2 solid:4 15\nheat hi12 hi37 2 500 50\nput hi22 hi30 3 3x2x3 solid:2 90\nheat lo29 lo32 2 400 25\n");
+    play("scene ground 8 8 16 1\nneed bodies.heat_snap_tries > 0\nput hi39 lo0 2 3x4x2 solid:4 15\nheat hi12 hi37 2 500 50\nput hi22 hi30 3 3x2x3 solid:2 90\nheat lo29 lo32 2 400 25\n");
 }
 
 /// Bug 46's other end again (seed 1003999, found by the soak tester on the fix; 6322167 is the
@@ -1384,7 +1385,7 @@ fn burning_leaves_against_a_standing_twig_find_room() {
 /// put out of their places was twice as dense beside it.
 #[test]
 fn a_burning_fallen_crown_finds_room() {
-    play("scene valley 12 990998\nheat lo14 lo1 -1 400 200\nstep 100\n");
+    play("scene valley 12 990998\nneed bodies.heat_snap_tries > 0\nheat lo14 lo1 -1 400 200\nstep 100\n");
 }
 
 /// Bug 54 (host p2 seed 5003699, host p8 seed 6301241): a valley with a tree,
@@ -1408,7 +1409,7 @@ fn a_valley_saved_after_growth_plays_on_the_same() {
 /// same. Nor is it bug 48.)
 #[test]
 fn a_burnt_scrap_of_grass_stays_warm_in_warm_air() {
-    play("scene valley 8 241278\ngrow 7\nheat hi9 hi0 2 500 10\ngrow 91\nheat hi0 hi0 0 250 1\n");
+    play("scene valley 8 241278\nneed burning > 0\ngrow 7\nheat hi9 hi0 2 500 10\ngrow 91\nheat hi0 hi0 0 250 1\n");
 }
 
 /// Bug 55 (host b13 seed 6700919): a hurt person's blood runs up to 1.5 m over
@@ -1763,7 +1764,7 @@ fn a_glowing_scrap_of_twig_sheds_its_heat() {
 fn sunlight_alone_wakes_no_meadow() {
     use fv_core::levels::WHY_HEAT;
     for seed in [12_345, 777, 99] {
-        let sc = fv_soak::Scenario::parse(&format!("fv-soak 1\nscene valley 8 {seed}\nplant lo16 hi20 birch\ngrow 91\nstep 120\n")).unwrap();
+        let sc = fv_soak::Scenario::parse(&format!("fv-soak 1\nneed bodies.slept > 0\nscene valley 8 {seed}\nplant lo16 hi20 birch\ngrow 91\nstep 120\n")).unwrap();
         fv_soak::watch(&sc, |s, tick| {
             let l = s.sim().levels.as_deref().unwrap();
             let hot = l.why.iter().filter(|(_, y)| y & WHY_HEAT != 0).count();
@@ -1951,7 +1952,7 @@ fn a_table_with_a_leg_past_the_side_is_not_tipped() {
 /// the pit drifts (tick 31).
 #[test]
 fn a_wall_landing_on_a_slab_does_not_stall() {
-    play("scene valley 8 377889\nput lo18 lo18 -10 14x14x6 solid:1 15\nput lo18 lo18 -4 14x14x20 air 15\nput lo18 lo18 16 14x14x20 air 15\nput lo18 lo32 -10 14x14x6 solid:1 15\nput lo18 lo32 -4 14x14x20 air 15\nput lo18 lo32 16 14x14x20 air 15\nput lo32 lo18 -10 14x14x6 solid:1 15\nput lo32 lo18 -4 14x14x20 air 15\nput lo32 lo18 16 14x14x20 air 15\nput lo32 lo32 -10 14x14x6 solid:1 15\nput lo32 lo32 -4 14x14x20 air 15\nput lo32 lo32 16 14x14x20 air 15\nstep 5\nput lo20 lo20 -3 24x24x2 solid:5 15\nput lo22 lo30 0 20x2x20 solid:5 15\nstep 16\n");
+    play("scene valley 8 377889\nneed bodies.pieces > 0\nput lo18 lo18 -10 14x14x6 solid:1 15\nput lo18 lo18 -4 14x14x20 air 15\nput lo18 lo18 16 14x14x20 air 15\nput lo18 lo32 -10 14x14x6 solid:1 15\nput lo18 lo32 -4 14x14x20 air 15\nput lo18 lo32 16 14x14x20 air 15\nput lo32 lo18 -10 14x14x6 solid:1 15\nput lo32 lo18 -4 14x14x20 air 15\nput lo32 lo18 16 14x14x20 air 15\nput lo32 lo32 -10 14x14x6 solid:1 15\nput lo32 lo32 -4 14x14x20 air 15\nput lo32 lo32 16 14x14x20 air 15\nstep 5\nput lo20 lo20 -3 24x24x2 solid:5 15\nput lo22 lo30 0 20x2x20 solid:5 15\nstep 16\n");
 }
 
 /// Bug 93 (host p9 seed 6404414): one fallen leaf asleep at the foot of a
@@ -2048,7 +2049,7 @@ fn warm_moss_and_grass_do_not_set_themselves_alight() {
 /// grid to burn, where there is nothing but water.
 #[test]
 fn warm_grass_on_a_lake_bed_is_not_alight() {
-    play("scene valley 8 136124\nput hi0 lo0 3 2x3x3 solid:3 90\nheat lo0 hi0 -1 400 60\n");
+    play("scene valley 8 136124\nneed bodies.pieces > 0\nput hi0 lo0 3 2x3x3 solid:3 90\nheat lo0 hi0 -1 400 60\n");
 }
 
 /// Bug 47, still there (host p6 seed 6105341): ordinary blocks at 15 to 30 °C in a
@@ -2323,14 +2324,14 @@ fn a_twilight_sky_lights_upright_stone() {
 /// (60 tries), it lies there in peace.
 #[test]
 fn mortar_on_warm_grass_is_left_to_lie() {
-    play("scene ground 8 8 8 1\nput hi3 hi0 -2 3x3x2 solid:3 90\nput hi1 lo30 3 1x1x1 solid:7 99\nstep 60\n");
+    play("scene ground 8 8 8 1\nneed bodies.asleep > 0\nput hi3 hi0 -2 3x3x2 solid:3 90\nput hi1 lo30 3 1x1x1 solid:7 99\nstep 60\n");
 }
 
 /// Bug 110 again (host p9 seed 6406201): here a cell of the hollow stays empty as the
 /// rest fills, and the air goes there: 11 g in a cell of open air, nine times too much.
 #[test]
 fn a_roof_that_caves_in_packs_its_air_into_no_empty_corner() {
-    play("scene campfire 32 16 641099\nbody hi17 lo1\nbody lo1 lo40\nheat lo1 hi4 0 400 5\nput lo0 lo24 -1 2x4x1 solid:6 15\ngrow 365\nstep 7\nput lo0 hi3 -2 4x4x1 air 90\nheat hi0 lo1 1 500 60\n");
+    play("scene campfire 32 16 641099\nneed bodies.pieces > 0\nbody hi17 lo1\nbody lo1 lo40\nheat lo1 hi4 0 400 5\nput lo0 lo24 -1 2x4x1 solid:6 15\ngrow 365\nstep 7\nput lo0 hi3 -2 4x4x1 air 90\nheat hi0 lo1 1 500 60\n");
 }
 
 /// Bug 94 (host p9 seed 6406306): grass warmed for a second and a half, never past 152 °C,
@@ -2339,7 +2340,7 @@ fn a_roof_that_caves_in_packs_its_air_into_no_empty_corner() {
 /// cold brick.)
 #[test]
 fn a_brick_on_warmed_grass_is_left_to_lie() {
-    play("scene valley 12 428761\nheat hi0 hi1 1 500 30\nput hi0 hi1 2 1x1x1 solid:6 99\nstep 60\n");
+    play("scene valley 12 428761\nneed bodies.asleep > 0\nheat hi0 hi1 1 500 30\nput hi0 hi1 2 1x1x1 solid:6 99\nstep 60\n");
 }
 
 /// Bug 63 from its other side (host aggrnull seed 7801774): stones laid on a step in a
@@ -2356,7 +2357,7 @@ fn a_niche_under_stones_is_not_pumped_full_by_the_wind() {
 /// grid, and finds no room.
 #[test]
 fn soil_on_grass_a_flame_has_touched_is_left_to_lie() {
-    play("scene ground 8 8 8 1\nput lo1 hi22 2 1x4x1 solid:2 99\nstep 4\ngrow 91\ngrow 91\nplant lo1 lo1 hazel\nstep 2\nput hi33 lo1 0 4x3x2 solid:1 90\nheat lo1 hi23 1 250 100\nheat lo1 lo0 0 500 1\nstep 60\n");
+    play("scene ground 8 8 8 1\nneed bodies.asleep > 0\nput lo1 hi22 2 1x4x1 solid:2 99\nstep 4\ngrow 91\ngrow 91\nplant lo1 lo1 hazel\nstep 2\nput hi33 lo1 0 4x3x2 solid:1 90\nheat lo1 hi23 1 250 100\nheat lo1 lo0 0 500 1\nstep 60\n");
 }
 
 /// Bug 78 (WO28's dusk clips): bare soil in the far land is drawn 3 to 4 times darker
@@ -2611,5 +2612,5 @@ fn a_wind_change_packs_no_cell_with_twice_its_air() {
 /// to hold it (`first_stranded`).
 #[test]
 fn iron_set_down_between_two_flames_strands_no_heat() {
-    play("fv-soak 1\nscene ground 8 8 16 1\nheat hi0 hi30 0 400 60\nput lo7 lo1 3 4x3x3 solid:8 90\nheat lo0 hi5 2 250 30\n");
+    play("fv-soak 1\nneed burning > 0\nscene ground 8 8 16 1\nheat hi0 hi30 0 400 60\nput lo7 lo1 3 4x3x3 solid:8 90\nheat lo0 hi5 2 250 30\n");
 }

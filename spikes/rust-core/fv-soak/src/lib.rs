@@ -169,17 +169,17 @@ pub enum Action {
 
 /// What a scene can be asked to show with `need` (see [`Action::Need`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Counter { Snaps, Slept, HeatSnaps, HeatSnapFailed, HeatSnapTries, Pieces, Lit, Flames }
+pub enum Counter { Snaps, Slept, HeatSnaps, HeatSnapFailed, HeatSnapTries, Pieces, Asleep, Lit, Burning }
 
 /// Each counter's name in a scenario file.
-pub const COUNTERS: [(&str, Counter); 8] = [
+pub const COUNTERS: [(&str, Counter); 9] = [
     ("bodies.snaps", Counter::Snaps), ("bodies.slept", Counter::Slept), ("bodies.heat_snaps", Counter::HeatSnaps),
-    ("bodies.heat_snap_failed", Counter::HeatSnapFailed), ("bodies.heat_snap_tries", Counter::HeatSnapTries), ("bodies.pieces", Counter::Pieces), ("lit", Counter::Lit), ("flames", Counter::Flames),
+    ("bodies.heat_snap_failed", Counter::HeatSnapFailed), ("bodies.heat_snap_tries", Counter::HeatSnapTries), ("bodies.pieces", Counter::Pieces), ("bodies.asleep", Counter::Asleep), ("lit", Counter::Lit), ("burning", Counter::Burning),
 ];
 
 impl Counter {
     pub fn name(self) -> &'static str { COUNTERS.iter().find(|c| c.1 == self).unwrap().0 }
-    /// Its value now: the bodies' run statistics, the loose pieces, the cells lit or holding a flame.
+    /// Its value now: the bodies' run statistics, the loose pieces, the cells lit or burning.
     pub fn read(self, s: &Sandbox) -> u64 {
         let sim = s.sim();
         let b = &sim.bodies;
@@ -191,8 +191,12 @@ impl Counter {
             // Hot pieces squared into the grid, or tried to be and found no room.
             Counter::HeatSnapTries => b.heat_snaps + b.heat_snap_failed,
             Counter::Pieces => b.pieces.len() as u64,
+            Counter::Asleep => b.pieces.iter().filter(|p| p.asleep.is_some()).count() as u64,
             Counter::Lit => sim.world.cells.iter().filter(|c| c.lit).count() as u64,
-            Counter::Flames => sim.world.cells.iter().filter(|c| c.flame.0 > 0).count() as u64,
+            // A flame last tick, or a front working through fine fuel. (Not
+            // `Cell::flame`: radiation sends that out the same tick, so it
+            // is always 0 between ticks.)
+            Counter::Burning => sim.world.cells.iter().filter(|c| c.lit || c.front > 0).count() as u64,
         }
     }
 }
