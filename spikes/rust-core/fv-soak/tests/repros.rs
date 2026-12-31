@@ -1911,10 +1911,12 @@ fn a_leaf_at_the_foot_of_a_burning_young_tree_finds_room() {
 /// oak seedling in the corner of the box, its leaves and the grass alight. A
 /// block is never put where a living stem stands, nor is the stem pushed
 /// aside as grass is, so the kindling finds no place in the grid and can't burn. Wood does the
-/// same; away from the corner there is room.
+/// same; away from the corner there is room. (The seedling is heated for 20
+/// ticks: since the new burning, 6ec5de4a, the seed's one tick no longer
+/// lights it, the kindling lands on it cold and nothing tested bug 93.)
 #[test]
 fn kindling_dropped_on_a_burning_seedling_finds_room() {
-    play("scene campfire 16 16 1012363\nplant lo22 lo0 oak\nheat hi0 lo1 0 400 1\nput lo28 lo0 2 2x2x1 solid:10 5\nstep 25\n");
+    play("scene campfire 16 16 1012363\nplant lo22 lo0 oak\nheat hi0 lo1 0 400 20\nput lo28 lo0 2 2x2x1 solid:10 5\nstep 25\n");
 }
 
 /// Bug 63's cause (host p4 seed 7104430): stone splits a block of 2x2x2 cells,
