@@ -1029,6 +1029,57 @@ fn coarse_pore_air_keeps_to_its_ground() {
     assert!(worst.0 <= 50_000, "pore air {} K off its ground at tick {}, 40 cm cell {:?}", worst.0 / 1000, worst.1, worst.2);
 }
 
+/// Bug 135: a 40 cm cell of stone holds only pore air, and the coarse step
+/// never let that air trade with its own stone (only stone faces onto
+/// open cells traded, with those cells' air). Stone placed at 400 °C on
+/// soil in a box at coarse level: its pore air fell to about 300 K in 200
+/// ticks, 374 K below the stone. Every coarse step, every 40 cm cell with
+/// no 10 cm cell that carries air, its air within 20 K of its solids' mean;
+/// and the books closed.
+#[test]
+fn stone_s_own_pore_air_keeps_to_it() {
+    use fv_core::{cell::Cell, levels::Params, rad::Sky, sim::Sim, substance::{GASES, SOIL, STONE}, units::{celsius, Energy, Mass}, world::World};
+    let n = 32;
+    let mut w = World::new(n, n, 24, 7, celsius(15));
+    let subs = w.subs.clone();
+    let (soil, hot) = (Cell::solid_of(SOIL, 1000, 100, celsius(15), &subs), Cell::solid_of(STONE, 1000, 0, celsius(400), &subs));
+    for z in 0..12 { for y in 0..n { for x in 0..n { w.set(x, y, z, soil) } } }
+    for z in 12..20 { for y in 8..16 { for x in 8..16 { w.set(x, y, z, hot) } } }
+    let mut sim = Sim::new(w, Sky::NIGHT);
+    let (bx, by, bz) = (sim.world.bx, sim.world.by, sim.world.bz);
+    let mut coarse = vec![true; bx * by * bz];
+    *coarse.last_mut().unwrap() = false;
+    sim.enable_levels(Params { sparse: false, regrid_every: 0, ..Params::default() }, &coarse);
+    let (mut worst, mut seen) = ((0i64, 0, [0usize; 3]), 0);
+    for t in 0..200 {
+        sim.step();
+        let lv = sim.levels.as_ref().unwrap();
+        if lv.sub != 0 { continue }
+        let w = &sim.world;
+        for (c, f) in lv.coarse.iter().enumerate() {
+            let gas: i64 = f[..GASES].iter().sum();
+            if lv.covered(c) || gas <= 0 { continue }
+            let c3 = lv.cxyz(c);
+            let (mut sum, mut k, mut open) = (0, 0, false);
+            for kid in 0..64 {
+                let cell = w.get(c3[0] * 4 + kid % 4, c3[1] * 4 + kid / 4 % 4, c3[2] * 4 + kid / 16);
+                if fv_core::transport::carries(cell, &w.subs) || !cell.has_solid() { open = true; break }
+                sum += cell.solid_temperature(&w.subs).0;
+                k += 1;
+            }
+            if open { continue }
+            seen += 1;
+            let mut air = Cell::default();
+            for g in 0..GASES { air.gas[g] = Mass(f[g]) }
+            air.energy = Energy(f[GASES]);
+            worst = worst.max(((air.gas_temperature().0 - sum / k).abs(), t, c3));
+        }
+    }
+    assert!(seen > 0, "no 40 cm cell of stone was seen");
+    assert_eq!((sim.energy_gap(), sim.mass_gap()), (0, 0), "the books");
+    assert!(worst.0 <= 20_000, "pore air {} K off its stone at tick {}, 40 cm cell {:?}", worst.0 / 1000, worst.1, worst.2);
+}
+
 /// Bug 47's pattern in a box (not generated) with levels: heat the fine
 /// level gave a kept cell that no store kept went to its 40 cm cell's air,
 /// and the cell, kept as it was, took the same again next tick. Open water

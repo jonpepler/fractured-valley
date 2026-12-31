@@ -166,8 +166,10 @@ fn a_scripted_collapse_gives_the_same_bits_on_every_machine() {
 /// air, going to the climate store, not the cells' pore air (WO31 bug 47):
 /// was 0xe78f_c29c_9c87_34c1; and for fine fuel that burns what it caught
 /// with over its residence time and goes out when it can't hold its own
-/// front (the lit rule): was 0xeade_67fe_3f12_d5ac.)
-const VALLEY_FIRE: u64 = 0x604a_e8b3_e71d_4d9e;
+/// front (the lit rule): was 0xeade_67fe_3f12_d5ac; and for the pore air of
+/// a 40 cm cell with no open air taking its stone's temperature each coarse
+/// step (bug 135): was 0x604a_e8b3_e71d_4d9e.)
+const VALLEY_FIRE: u64 = 0xe2e1_c90b_776d_75a3;
 
 #[test]
 fn a_valley_fire_on_split_windows_gives_the_same_bits_on_every_machine() {

@@ -3712,6 +3712,67 @@ impl Levels {
                 w.next[i] = c;
             }
         }
+        self.pore_heat(w, bg_ground);
+    }
+
+    /// A 40 cm cell none of whose 10 cm cells carries air (all stone, say)
+    /// holds only pore air, and that air touches its solids alone. At 10 cm
+    /// a dense solid's pore gas takes its solid's temperature each tick
+    /// (`chem`'s pore exchange); here the coarse cell's air does the same
+    /// with its opaque solids' cores, the energy shared out by heat
+    /// capacity. (Without it the pore air of stone placed at 400 °C fell to
+    /// about 300 K in 200 ticks, its stone still at 400 °C, bug 135: the
+    /// solids trade only across faces onto open cells, with those cells'
+    /// air.) On a generated world the air's quiet offset from the ground
+    /// (its background air against the climate's ground temperature) is
+    /// kept, so quiet ground stays background. Exact and in brick order.
+    fn pore_heat(&mut self, w: &mut World, bg_ground: Option<Temperature>) {
+        let subs = &w.subs;
+        for b in 0..w.bricks() {
+            if !self.is_coarse[self.g_of(w, b)] { continue }
+            let (ox, oy, oz) = w.brick_origin(b);
+            for k in 0..(B / R).pow(3) {
+                let c3 = [ox / R + k % (B / R), oy / R + k / (B / R) % (B / R), oz / R + k / (B / R).pow(2)];
+                let Some(cell) = self.cidx_opt(c3[0], c3[1], c3[2]) else { continue };
+                if self.covered(cell) { continue }
+                let mut cores: Vec<(usize, i64)> = Vec::new();
+                let (mut held, mut cs, mut open) = (0i64, 0i64, false);
+                for kid in 0..KIDS {
+                    let p = kid_xyz(c3, kid);
+                    let i = w.idx(p[0], p[1], p[2]);
+                    let c = &w.cells[i];
+                    if transport::carries(c, subs) { open = true; break }
+                    if !c.has_solid() || !c.opaque(subs) { continue }
+                    let cc = c.core_capacity(subs).0;
+                    if cc <= 0 { continue }
+                    cores.push((i, cc));
+                    held += c.solid_energy.0;
+                    cs += cc;
+                }
+                if open || cores.is_empty() { continue }
+                let f = &self.coarse[cell];
+                let side = coarse_side(f, 0, true, 0, w.ambient);
+                if side.cap <= 0 { continue }
+                let cg = HeatCapacity(side.cap);
+                let air = Energy(f[ENERGY] - (Mass(f[Gas::Vapour as usize]) * LATENT_HEAT_VAPOUR).0);
+                let mut shared = (air + Energy(held)) / (HeatCapacity(cs) + cg);
+                if let (Some(g), Some(ground)) = (self.gen.as_ref(), bg_ground) {
+                    let q = coarse_side(&g.bg[cell], 0, true, 0, w.ambient);
+                    if q.cap > 0 { shared = shared + (Temperature(q.t) - ground) }
+                }
+                // What the air gives its solids.
+                let e = (air - cg * shared).0;
+                if e == 0 { continue }
+                self.coarse[cell][ENERGY] -= e;
+                let (mut left, last) = (e, cores.len() - 1);
+                for (n, &(i, cc)) in cores.iter().enumerate() {
+                    let d = if n == last { left } else { (e as i128 * cc as i128 / cs as i128) as i64 };
+                    left -= d;
+                    w.cells[i].solid_energy.0 += d;
+                    w.next[i].solid_energy.0 += d;
+                }
+            }
+        }
     }
 
     /// The same for a kept solid air blows through (grass, leaves, twigs) in
