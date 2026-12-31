@@ -930,11 +930,16 @@ pub const DEBT_FALL_S: i64 = 15_120;
 /// sleep from 0.85, a short recovery sleep. Both [U] (judgments, not fitted).
 pub const DEBT_FORCE: i32 = 850_000;
 pub const DEBT_WAKE: i32 = 300_000;
+/// Process S itself, the one law for people and animals: the debt (per million) after `secs` more
+/// awake or asleep, with the body's own time constants `rise_s` (awake) and `fall_s` (asleep).
+pub fn debt_after(s: i32, asleep: bool, secs: i64, rise_s: i64, fall_s: i64) -> i32 {
+    let s = s as i64;
+    let s = if asleep { s - s * secs / fall_s } else { s + (1_000_000 - s) * secs / rise_s };
+    s.clamp(0, 1_000_000) as i32
+}
 /// `debtsleep`: one feed of the body's debt, over the `secs` the feed covers.
 pub fn debt_feel(e: &mut MentalExt20, asleep: bool, secs: i64) {
-    let s = e.s as i64;
-    let s = if asleep { s - s * secs / DEBT_FALL_S } else { s + (1_000_000 - s) * secs / DEBT_RISE_S };
-    e.s = s.clamp(0, 1_000_000) as i32;
+    e.s = debt_after(e.s, asleep, secs, DEBT_RISE_S, DEBT_FALL_S);
     if !e.forced && e.s >= DEBT_FORCE { e.forced = true; e.n += 1; }
     if e.forced && e.s < DEBT_WAKE { e.forced = false; }
 }

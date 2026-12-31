@@ -1,6 +1,6 @@
 //! Lead note 6b8q (`debtsleep`): a body awake far too long falls asleep against its will, on its
 //! sleep debt alone, and sleeps until the debt is slept down. And `resthere` for villagers.
-use fv_mind_lab::wild::bridge::{debt_feel, MentalExt20, DEBT_FORCE, DEBT_WAKE};
+use fv_mind_lab::wild::bridge::{debt_after, debt_feel, MentalExt20, DEBT_FALL_S, DEBT_FORCE, DEBT_RISE_S, DEBT_WAKE};
 use fv_mind_lab::wild::save::{load, save};
 use fv_mind_lab::wild::sense::Act;
 use fv_mind_lab::wild::sim::{expand_mode, Sim, Spec, GAME_ARM};
@@ -86,4 +86,30 @@ fn nightlinks_seeds_the_evening_links_and_keeps_the_night_rule() {
     let (ab_rule, ab_n) = links(&format!("{GAME_ARM}+seednight"));
     assert!(!off_rule && !b_rule && ab_rule, "the night rule: off {off_rule}, B {b_rule}, A+B {ab_rule}");
     assert!(b_n > off_n && b_n == ab_n, "evening links: off {off_n}, B {b_n}, A+B {ab_n}");
+}
+
+/// The shared law: a person's feed is it with a person's time constants, and any
+/// other body's constants give the same curve, which stays within 0 to 1.
+#[test]
+fn one_law_of_sleep_serves_every_body() {
+    let (mut e, mut s) = (MentalExt20::default(), 0);
+    let mut most = 0;
+    for i in 0..20 * 86_400 / TICK {
+        let asleep = i * TICK % 86_400 >= 16 * 3600;
+        debt_feel(&mut e, asleep, TICK as i64);
+        s = debt_after(s, asleep, TICK as i64, DEBT_RISE_S, DEBT_FALL_S);
+        assert_eq!(e.s, s);
+        most = most.max(s);
+    }
+    assert!(most < 1_000_000);
+    // From rest, one time constant awake brings the debt to 1 - 1/e, and one asleep to 1/e of it.
+    for (rise, fall) in [(29_880i64, 6_120i64), (DEBT_RISE_S, DEBT_FALL_S)] {
+        let mut s = 0;
+        for _ in 0..rise / 15 { s = debt_after(s, false, 15, rise, fall); }
+        assert!((s - 632_121).abs() < 2_000, "{s}");
+        let top = s as i64;
+        for _ in 0..fall / 15 { s = debt_after(s, true, 15, rise, fall); }
+        assert!((s as i64 - top * 367_879 / 1_000_000).abs() < 2_000, "{s}");
+    }
+    assert_eq!((debt_after(1_000_000, false, i64::from(u16::MAX), 29_880, 6_120), debt_after(500, true, 86_400, 29_880, 6_120)), (1_000_000, 0));
 }
