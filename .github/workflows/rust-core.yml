@@ -508,8 +508,9 @@ jobs:
   # and most were dropped, `run` among them, so `compare` had no darwin
   # result (lead, 29 Dec). So `run`, the only Mac job `compare` needs, asks
   # first, alone; after it, two chains of one Mac each:
-  # fv-core-mac -> fv-core-heavy-mac, and fv-wasm-mac -> fv-gpu-mac ->
-  # small-crates-mac. Each goes on whatever the one before it did.
+  # fv-core-mac -> fv-core-heavy-mac -> -2 -> -3 -> -4, and fv-wasm-mac ->
+  # fv-wasm-mac-2 -> fv-gpu-mac -> small-crates-mac. Each goes on whatever
+  # the one before it did.
   fv-core-mac:
     needs: run
     if: ${{ !cancelled() && github.event_name != 'push' }}
@@ -519,14 +520,52 @@ jobs:
         shell: bash
     steps: *fv-core-steps
 
+  # One job a shard, each made when the one before ends: a matrix's legs
+  # are all made at once, and a leg that waits behind the others for its
+  # Mac is dropped with no runner (fv-core-heavy-mac --test limits on 30
+  # and 31 Dec, fv-wasm-mac living on 31 Dec, made about an hour before).
   fv-core-heavy-mac:
     needs: fv-core-mac
     if: ${{ !cancelled() && github.event_name != 'push' }}
     strategy:
-      fail-fast: false
-      max-parallel: 1
       matrix:
-        shard: ['--test levels', '--test drift --test reality', '--test gen_world --test falls', '--test limits']
+        shard: ['--test levels']
+    runs-on: macos-latest
+    defaults:
+      run:
+        shell: bash
+    steps: *fv-core-heavy-steps
+
+  fv-core-heavy-mac-2:
+    needs: fv-core-heavy-mac
+    if: ${{ !cancelled() && github.event_name != 'push' }}
+    strategy:
+      matrix:
+        shard: ['--test drift --test reality']
+    runs-on: macos-latest
+    defaults:
+      run:
+        shell: bash
+    steps: *fv-core-heavy-steps
+
+  fv-core-heavy-mac-3:
+    needs: fv-core-heavy-mac-2
+    if: ${{ !cancelled() && github.event_name != 'push' }}
+    strategy:
+      matrix:
+        shard: ['--test gen_world --test falls']
+    runs-on: macos-latest
+    defaults:
+      run:
+        shell: bash
+    steps: *fv-core-heavy-steps
+
+  fv-core-heavy-mac-4:
+    needs: fv-core-heavy-mac-3
+    if: ${{ !cancelled() && github.event_name != 'push' }}
+    strategy:
+      matrix:
+        shard: ['--test limits']
     runs-on: macos-latest
     defaults:
       run:
@@ -537,10 +576,20 @@ jobs:
     needs: run
     if: ${{ !cancelled() && github.event_name != 'push' }}
     strategy:
-      fail-fast: false
-      max-parallel: 1
       matrix:
-        part: [plain, living]
+        part: ['plain']
+    runs-on: macos-latest
+    defaults:
+      run:
+        shell: bash
+    steps: *fv-wasm-steps
+
+  fv-wasm-mac-2:
+    needs: fv-wasm-mac
+    if: ${{ !cancelled() && github.event_name != 'push' }}
+    strategy:
+      matrix:
+        part: ['living']
     runs-on: macos-latest
     defaults:
       run:
@@ -548,7 +597,7 @@ jobs:
     steps: *fv-wasm-steps
 
   fv-gpu-mac:
-    needs: fv-wasm-mac
+    needs: fv-wasm-mac-2
     if: ${{ !cancelled() && github.event_name != 'push' }}
     strategy:
       fail-fast: false
