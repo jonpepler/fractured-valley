@@ -988,6 +988,47 @@ fn stone_air_stays_cool_when_its_ground_turns_fine() {
     assert!(bad.is_empty(), "{bad:#?}");
 }
 
+/// Bug 47's cause, seen before any ground turns fine: a generated valley's
+/// ground the pool doesn't hold, in a 40 cm cell with no open air (stone
+/// in a lake's bed), next to fine ground. Each tick the fine level's
+/// radiation and conduction change that ground's solids and water (read
+/// afresh from the generated or kept ground the next tick, so the same
+/// change comes again), and all of it went to the cell's few mg of pore air:
+/// 1,266 K off its ground within 60 ticks on main (thousands later, what
+/// the refine then found). Every such coarse cell's air, every coarse step,
+/// within 50 K of its ground's mean surface.
+#[test]
+fn coarse_pore_air_keeps_to_its_ground() {
+    use fv_core::{cell::Cell, substance::GASES, units::{Energy, Mass}};
+    let sc = fv_soak::Scenario::parse("fv-soak 1\nscene valley 8 483895\nput lo10 lo68 0 3x1x2 solid:1 15\nput lo59 lo57 0 1x1x4 solid:5 15\nput lo15 lo5 0 4x4x1 solid:2 30\nput lo45 lo36 0 6x1x5 solid:5 15\nstep 60\n").unwrap();
+    let (mut worst, mut seen) = ((0, 0, [0; 3]), 0);
+    fv_soak::watch(&sc, |s, tick| {
+        let sim = s.sim();
+        let (Some(lv), w) = (sim.levels.as_ref(), &sim.world) else { return };
+        if lv.sub != 0 { return }
+        for (c, f) in lv.coarse.iter().enumerate() {
+            // (Pore air only: a 40 cm cell with open air holds over 200 mg.)
+            let gas: i64 = f[..GASES].iter().sum();
+            if lv.covered(c) || gas <= 0 || gas > 200_000 { continue }
+            let c3 = lv.cxyz(c);
+            let (mut sum, mut n, mut open) = (0, 0, false);
+            for k in 0..64 {
+                let cell = lv.ghost_cell(w, c3[0] * 4 + k % 4, c3[1] * 4 + k / 4 % 4, c3[2] * 4 + k / 16);
+                if cell.permeable(&w.subs) && cell.gas_volume_ml(&w.subs) > 0 { open = true; break }
+                if cell.has_solid() { sum += cell.surface_temperature(&w.subs).0; n += 1 }
+            }
+            if open || n == 0 { continue }
+            seen += 1;
+            let mut air = Cell::default();
+            for k in 0..GASES { air.gas[k] = Mass(f[k]) }
+            air.energy = Energy(f[GASES]);
+            worst = worst.max(((air.gas_temperature().0 - sum / n).abs(), tick, c3));
+        }
+    });
+    assert!(seen > 0, "no coarse cell of ground without open air was seen");
+    assert!(worst.0 <= 50_000, "pore air {} K off its ground at tick {}, 40 cm cell {:?}", worst.0 / 1000, worst.1, worst.2);
+}
+
 /// Bug 20 again, with some of the grass still unburnt (host p9 seed 6900180,
 /// host p8 seed 6335034): half a gram of glowing grass has no surface area, so
 /// its core, over 374 °C, still holds liquid water.

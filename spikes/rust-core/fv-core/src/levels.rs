@@ -2937,6 +2937,18 @@ impl Levels {
         if self.gen.is_some() && cant { self.to_climate += d as i128 } else { self.register[c][ENERGY] += d }
     }
 
+    /// Gives a change `d` of heat in coarse cell `c`'s solids that no
+    /// resident cell keeps (a generated world's ground the pool doesn't
+    /// hold, its solids read afresh each tick) to its air, where it has
+    /// open air. Ground with only pores gives it to the climate store, as
+    /// ground without any ([`Levels::heat_air`]): its few millilitres of
+    /// pore air would take the heat of 64 cells of solid tick after tick,
+    /// and be thousands of degrees off its stone when the brick is refined
+    /// (WO31 bug 47).
+    fn heat_ground(&mut self, c: usize, d: i64) {
+        if self.gen.is_some() && self.geo[c].open == 0 { self.to_climate += d as i128 } else { self.heat_air(c, d) }
+    }
+
     /// Coarse cell `c`'s gas's sensible heat as its coarse step will leave
     /// it so far (its change and register so far in), not below 0.
     fn live_sensible(&self, c: usize) -> i64 {
@@ -5560,6 +5572,10 @@ impl Levels {
                     if let Some(i) = resident.filter(|&i| solid != 0 && (gen || keeps_heat(&w.cells[i], &subs))) {
                         for cell in [&mut w.cells[i], &mut w.next[i]] { cell.solid_energy.0 += solid }
                         rest -= solid;
+                    } else if gen && resident.is_none() && solid != 0 {
+                        let cc = self.coarse_of(x, y, z);
+                        self.heat_ground(cc, solid);
+                        rest -= solid;
                     }
                     if rest != 0 { let cc = self.coarse_of(x, y, z); self.heat_air(cc, rest) }
                 }
@@ -5620,6 +5636,12 @@ impl Levels {
                     let i = ws * BRICK_CELLS + l;
                     for cell in [&mut w.cells[i], &mut w.next[i]] { cell.solid_energy.0 += ds; cell.skin.0 += dk }
                     d -= ds + dk;
+                    if d == 0 { continue }
+                } else if gen && ws.is_none() {
+                    // Ground the pool doesn't hold: its solids' change
+                    // (`heat_ground`), the rest to the air.
+                    let s = (c.solid_energy.0 - was.solid_energy.0) + (c.skin.0 - was.skin.0);
+                    if s != 0 { self.heat_ground(cc, s); d -= s }
                     if d == 0 { continue }
                 }
                 self.heat_air(cc, d);

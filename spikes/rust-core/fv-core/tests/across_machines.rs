@@ -161,8 +161,11 @@ fn a_scripted_collapse_gives_the_same_bits_on_every_machine() {
 /// and for windows that touch sharing one wind (WO31 bug 112): was
 /// 0x203c_0b8a_443f_f3d0; and for fuel that lights only from a flame, a hot
 /// solid touching it or its own heat at ignition, a flame first boiling off
-/// the skin's water (bug 94): was 0x875f_2667_9d18_aa77.)
-const VALLEY_FIRE: u64 = 0xe78f_c29c_9c87_34c1;
+/// the skin's water (bug 94): was 0x875f_2667_9d18_aa77; and for the heat the
+/// windows give ground the pool doesn't hold, in 40 cm cells without open
+/// air, going to the climate store, not the cells' pore air (WO31 bug 47):
+/// was 0xe78f_c29c_9c87_34c1.)
+const VALLEY_FIRE: u64 = 0xeade_67fe_3f12_d5ac;
 
 #[test]
 fn a_valley_fire_on_split_windows_gives_the_same_bits_on_every_machine() {
