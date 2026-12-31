@@ -673,6 +673,10 @@ pub struct Renderer {
     /// The firelight on each surface, kept over ticks (`FireHist`).
     fire_hist: FireHist,
     pub exposure: Exposure,
+    /// The night (`look::nightness`) from which a fire's light is kept over
+    /// ticks (`FIRE_KEPT_FROM`); above 1, never: drawn as it arrives, as
+    /// through dusk (tests, beside it).
+    pub fire_kept_from: f32,
     pub grade: Grade,
     /// Tone curve on light: a surface shows as (light / exposure) ^ this.
     /// 1 is linear; lower lifts shadows and tames highlights, by day and by
@@ -902,7 +906,7 @@ impl Renderer {
             device, queue, width, height, out_format, globals, sprite_group, composite_layout,
             block_pipe, tuft_pipe, twig_pipe, smoke_pipe, flame_pipe, composite_pipe, bloom_across_pipe, bloom_down_pipe,
             native: None, instances: None, block_cache: None, block_groups: None, world_box: None, target: None, current_exposure: None, current_day: 1.0, current_middle: None, current_plain: None, current_night: None, night_target: 0.0, fire_pool: 0.0, fire_pool_now: 0.0, adapt_w: 0.0, eye_dim: 1.0, held_cover: None, last_tick: 0, fire_hist: FireHist::default(),
-            exposure: Exposure::default(), grade: Grade::default(), light_curve: 0.6, sky_light_w_m2: None, stats: Stats::default(), living: fv_draw::Living::default(), time_offset_s: 0.0, figures, min_figure_px: 3.0, figure_look: FigureLook::default(), figure_radii: Default::default(), hold_poses: false, frame_key: None, frame_cache: None, uploaded: None,
+            exposure: Exposure::default(), fire_kept_from: FIRE_KEPT_FROM, grade: Grade::default(), light_curve: 0.6, sky_light_w_m2: None, stats: Stats::default(), living: fv_draw::Living::default(), time_offset_s: 0.0, figures, min_figure_px: 3.0, figure_look: FigureLook::default(), figure_radii: Default::default(), hold_poses: false, frame_key: None, frame_cache: None, uploaded: None,
             sky: Sky::afternoon(), far_blend: [0.0; 2], sky_pipe,
         }
     }
@@ -1785,7 +1789,11 @@ impl Renderer {
         // The exposure, the middle and the night's key still go by this
         // tick's light, as before: only what is drawn is kept over ticks.
         let tick_light = if shares_given { surface_light.clone() } else { Vec::new() };
-        match fires.as_ref() { Some(ff) if shares_given => hist.steady(view, ff, &surface_cells, &mut surface_light, &sky_share, &near_fire), _ => hist.clear() }
+        // (Kept only as the night comes on: through dusk the light is drawn
+        // as it arrives, as before, and kept light eased in over
+        // `fire_kept_from` to full night, so nothing jumps as the sun goes.)
+        let kept_by = { let t = ((look::nightness(&self.sky) - self.fire_kept_from) / (1.0 - self.fire_kept_from).max(1e-6)).clamp(0.0, 1.0); t * t * (3.0 - 2.0 * t) };
+        match fires.as_ref() { Some(ff) if shares_given && kept_by > 0.0 => hist.steady(view, ff, &surface_cells, &mut surface_light, &sky_share, &near_fire, kept_by), _ => hist.clear() }
         let surface_glow = glow_split(view, &surface_cells);
         let gas_glow = glow_split(view, &gases);
         // Gas records only the light it caught, and thin gas catches a packet
@@ -2821,6 +2829,10 @@ struct Kept<T> { mean: T, rate: f32, sees: f32, weight: f32 }
 /// The packets a surface's light is averaged over (`FireHist`): its noise
 /// about one part in √30, under a fifth.
 const FIRE_PACKETS: f32 = 30.0;
+/// The night (`look::nightness`) from which a fire's light is kept over
+/// ticks, eased in to full at full night: in dusk's brighter sky its
+/// packets are lost among the sky's, and it is drawn as it arrives.
+const FIRE_KEPT_FROM: f32 = 0.85;
 /// A packet of firelight on a cell's face, W/m² (as the sim sends it).
 const FIRE_PACKET_W_M2: f32 = 1.0;
 /// The longest a surface's light is averaged over, ticks (`FireHist`):
@@ -2848,7 +2860,7 @@ impl FireHist {
     /// The light on `cells` (as drawn, its fire's pools in it), its fire's
     /// part (all but `sky` of it) kept over ticks where `near` gives the
     /// fire that pools it (`fires.fires`) and how much of it the cell sees.
-    fn steady(&mut self, view: &View, fires: &FireField, cells: &[usize], light: &mut [[f32; 3]], sky: &[f32], near: &[Option<(usize, f32)>]) {
+    fn steady(&mut self, view: &View, fires: &FireField, cells: &[usize], light: &mut [[f32; 3]], sky: &[f32], near: &[Option<(usize, f32)>], by: f32) {
         type Map<K, V> = std::collections::HashMap<K, V>;
         let ticks = self.tick.filter(|&t| view.tick >= t).map(|t| view.tick - t);
         if ticks.is_none() { self.fires.clear() }
@@ -2971,7 +2983,7 @@ impl FireHist {
         for &(k, f, ring, q, e) in &drawn {
             let g = now[f].0.glow * scale[f].get(&ring).copied().unwrap_or(1.0);
             let l = &mut light[k];
-            *l = std::array::from_fn(|b| l[b] * q + e[b] * g);
+            *l = std::array::from_fn(|b| l[b] * (1.0 - by) + (l[b] * q + e[b] * g) * by);
         }
         self.fires = now.into_iter().zip(cells_now).map(|((mut k, _, _), c)| { k.cells = c; k }).collect();
         self.tick = Some(view.tick);
@@ -3740,7 +3752,7 @@ mod firelight_tests {
                 for ((&k, &q), &f) in p.at.iter().zip(&p.sky).zip(&p.seen_by) { sky_q[k] = q; near[k] = Some(f) }
             }
             let pooled = drawn.clone();
-            match fires.as_ref() { Some(ff) => hist.steady(v, ff, &cells, &mut drawn, &sky_q, &near), None => hist.clear() }
+            match fires.as_ref() { Some(ff) => hist.steady(v, ff, &cells, &mut drawn, &sky_q, &near, 1.0), None => hist.clear() }
             (drawn, pooled)
         };
         let (a, b) = ((cx - 30, cy), (cx + 34, cy));

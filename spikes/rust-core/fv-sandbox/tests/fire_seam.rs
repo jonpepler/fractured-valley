@@ -26,7 +26,17 @@ struct Cam { scale: u32, pan: bool }
 /// from 20 frames before the torch went out to 40 after (frames 220 to
 /// 279), drawn at the cold picture's exposure.
 fn campfire(sky: Sky) -> (Vec<u8>, Vec<Vec<u8>>) {
-    let cams = [Cam { scale: 2, pan: false }];
+    let (cold, mut all) = campfire_under(&|_| sky, 280, &[None], true);
+    (cold, all.remove(0).split_off(220))
+}
+
+/// As `campfire`, the sky at each frame `sky_at` gives it, for `frames`
+/// frames, seen by a renderer for each of `kept_from` (its
+/// `fire_kept_from`, or its own), the eye held from frame 39 if `hold`:
+/// the first's cold picture, and every frame of each.
+fn campfire_under(sky_at: &dyn Fn(u32) -> Sky, frames: u32, kept_from: &[Option<f32>], hold: bool) -> (Vec<u8>, Vec<Vec<Vec<u8>>>) {
+    let sky = sky_at(0);
+    let cams: Vec<Cam> = kept_from.iter().map(|_| Cam { scale: 2, pan: false }).collect();
     let mut s = Sandbox::generated(40, 7).unwrap();
     s.set_film(true);
     let size = s.size();
@@ -55,6 +65,7 @@ fn campfire(sky: Sky) -> (Vec<u8>, Vec<Vec<u8>>) {
     while pending(&s) > 0 && t < 200 { s.step(1); t += 1 }
     let mut blocks = Blocks::default();
     let mut rs: Vec<fv_render::Renderer> = cams.iter().map(|_| fv_render::Renderer::new_headless(W, H).expect("a GPU adapter")).collect();
+    for (r, k) in rs.iter_mut().zip(kept_from) { if let Some(k) = k { r.fire_kept_from = *k } }
     let take = |s: &mut Sandbox, blocks: &mut Blocks, rs: &mut [fv_render::Renderer]| {
         let f = decode_frame(&s.view()).unwrap();
         if let Some(p) = f.patch { blocks.apply(f.bricks, p) }
@@ -68,12 +79,13 @@ fn campfire(sky: Sky) -> (Vec<u8>, Vec<Vec<u8>>) {
         (f.view, f.world)
     };
     while s.unsummarised() + s.shadows_left() > 0 { take(&mut s, &mut blocks, &mut rs); s.fill(1e9) }
-    let (mut cold, mut lit) = (Vec::new(), Vec::new());
+    let (mut cold, mut lit) = (Vec::new(), vec![Vec::new(); cams.len()]);
     // 40 frames for the eye to settle on the cold camp; then the fire lit
     // (250 J into each torch cell a tick for 200 ticks) and 120 frames more.
-    for k in 0..360u32 {
+    for k in 0..frames {
         let heating = (40..240).contains(&k);
         if heating { for p in &torch { s.heat(p.0, p.1, p.2, 250); } }
+        s.sim_mut().sky = sky_at(k);
         s.step(1);
         let (view, world) = take(&mut s, &mut blocks, &mut rs);
         s.fill(30.0);
@@ -90,8 +102,9 @@ fn campfire(sky: Sky) -> (Vec<u8>, Vec<Vec<u8>>) {
             let px = r.render(&v, &fv_render::Camera { centre: [fx + 2 + off, fy + 2 - off, gz], scale: cams[j].scale });
             // The eye settles on the cold camp, then holds: the fire can only
             // add light, so nothing drawn may darken.
-            if k == 39 { cold = px.clone(); r.exposure.fixed = Some(r.stats.exposure); r.exposure.adapt = false }
-            if (220..280).contains(&k) { lit.push(px) }
+            if k == 39 && j == 0 { cold = px.clone() }
+            if k == 39 && hold { r.exposure.fixed = Some(r.stats.exposure); r.exposure.adapt = false }
+            lit[j].push(px)
         }
     }
     (cold, lit)
@@ -143,7 +156,13 @@ fn a_campfire_never_darkens_the_ground_round_it_at_dusk_or_sunset() {
         // flickering fire reads up to three hundredths either side from one
         // frame to the next. In the nearest ring at -3°, main on 31 Dec read
         // 0.970 at frame 279, 0.968 on the mean, 0.939 at its worst frame;
-        // with the firelight kept over ticks, 0.958, 0.960 and 0.934.)
+        // with the firelight kept over ticks, 0.958, 0.960 and 0.934. Since
+        // then dusk is drawn as main draws it, the firelight as it arrives,
+        // kept only nearer full night (see the test below), and reads
+        // main's 0.963. Averaging finished pictures is not what darkened the
+        // kept light: the picture's curve bends down over all of a pool's
+        // light, so the mean of pictures of a flickering light reads 0.1 to
+        // 1.1 % under the picture of its mean (±20 % flicker), not over.)
         let (cold, lit) = campfire(twilight::clear_sky(elev, toward(elev)));
         let each: Vec<Vec<f64>> = lit.iter().map(|l| rings(&cold, l)).collect();
         let r: Vec<f64> = (0..each[0].len()).map(|i| each.iter().map(|e| e[i]).sum::<f64>() / each.len() as f64).collect();
@@ -156,4 +175,44 @@ fn a_campfire_never_darkens_the_ground_round_it_at_dusk_or_sunset() {
         if elev < 0.0 { assert!(r[0] >= 0.96 && r[1] >= 0.88, "sun {elev}°: the ground by the fire no darker than on 29 Dec: {r:.3?}"); }
     }
     assert!(bad.is_empty(), "the ground round the fire is drawn darker than before the fire: {}", bad.join("; "));
+}
+
+/// As the night comes on the ground by a campfire never jumps: the firelight,
+/// drawn as it arrives through dusk, is kept over ticks only nearer full
+/// night, eased in over the switch (`Renderer::fire_kept_from`). The sun
+/// goes down from -3.2° to -5° over frames 280 to 400 (at the dusk clip's
+/// rate), the fire burning on its own, the eye held at the cold picture's,
+/// seen by the renderer as it is and by one that never keeps the light
+/// (main's path). Through dusk (the sun held at -3.2°, frames 0 to 279)
+/// the two are the same picture, bit for bit. Through the switch (here
+/// from about -3.3°) the ground 0.25 to 2 m from the fire, over 20 frames
+/// at a time (one frame alone flickers up to 16 % on main's path), is
+/// never more than `SWITCH_OFF` off main's, so no frame can jump by more.
+/// (The switch is passed with the sky's light still 0.2 to 0.4 W/m², far
+/// over the fire's beyond its middle: kept light 20 % off what arrived
+/// moves this ground under 2 %. The firelight kept lost outright, at once,
+/// fails it.)
+#[test]
+fn the_ground_by_a_fire_never_jumps_as_the_night_comes_on() {
+    const SWITCH_OFF: f64 = 0.03;
+    let elev = |k: u32| -3.2 - 1.8 * (k.clamp(280, 400) - 280) as f64 / 120.0;
+    let (_, frames) = campfire_under(&|k| twilight::clear_sky(elev(k), toward(elev(k))), 420, &[None, Some(2.0)], true);
+    let (kept, main) = (&frames[0], &frames[1]);
+    let (fx, fy) = fire_at(&main[279]);
+    let near = |px: &[u8]| {
+        let (mut sum, mut n) = (0.0, 0.0);
+        for i in 0..px.len() / 4 {
+            let (u, v) = (((i % W as usize) as f64 - fx) / 4.0, ((i / W as usize) as f64 - fy) / 2.0);
+            let r = ((u * u + v * v) / 2.0).sqrt();
+            if (2.5..20.0).contains(&r) { sum += lum(&px[i * 4..i * 4 + 4]); n += 1.0 }
+        }
+        sum / n
+    };
+    let same = (0..kept.len()).find(|&k| kept[k] != main[k]).unwrap_or(kept.len());
+    let block = |f: &[Vec<u8>], b: usize| (b * 20..b * 20 + 20).map(|k| near(&f[k])).sum::<f64>() / 20.0;
+    let over: Vec<f64> = (12..21).map(|b| block(kept, b) / block(main, b)).collect();
+    let off = over.iter().map(|v| (v - 1.0).abs()).fold(0.0, f64::max);
+    eprintln!("as the night comes on: the same as main's to frame {same} (sun {:.2}°); the ground 0.25 to 2 m from the fire, kept over main's, by 20 frames from frame 240: {over:.3?}; at most {:.1} % off", elev(same as u32), off * 100.0);
+    assert!(same >= 280, "through dusk the picture is main's, bit for bit: to frame {same} only");
+    assert!(off <= SWITCH_OFF, "the ground by the fire jumps as the night comes on: {:.1} % off main's over 20 frames: {over:.3?}", off * 100.0);
 }

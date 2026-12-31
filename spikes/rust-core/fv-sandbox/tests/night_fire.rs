@@ -12,9 +12,11 @@
 //! - the eye never jumps as the fire takes.
 //!
 //! (That the pool runs on past the fine ground without an edge waits on the
-//! simulation: a fire's light that leaves a light window is counted as gone
-//! to the sky, and the coarse ground round it gets none: engine, WO28's note
-//! of 28 Dec.)
+//! view, not the simulation: since 29 Dec (45dc2e2, bug 95) a fire's light
+//! that leaves its window is walked on through the valley and what each
+//! cell gets is in `Sim::outside_light`, but the view doesn't carry it yet,
+//! so the drawn pool stops at the window's edge. WO28's note of 28 Dec,
+//! that the simulation counts that light as gone, was out of date.)
 
 use fv_core::rad::Sky;
 use fv_core::substance::{KINDLING, SOIL, WOOD};
