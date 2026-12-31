@@ -186,11 +186,19 @@ const LET_GO_WIND: [i64; 2] = [2_000, 0];
 /// into them; with the limit kept, it moves on into new bricks whenever
 /// the same fire free does, and keeps burning while that one does.
 #[test]
-fn a_held_fire_let_go_again_carries_on() {
+fn a_held_fire_let_go_again_carries_on() { let_go("a_held_fire_let_go_again_carries_on", Some(LET_GO_WIND)) }
+
+/// [`a_held_fire_let_go_again_carries_on`] in the valley's own light air,
+/// as it was before b7143ad: a marginal scene (one brick decides it), kept
+/// beside the breeze because the two have shown bug 111 at different times.
+#[test]
+fn a_held_fire_let_go_again_carries_on_in_light_air() { let_go("a_held_fire_let_go_again_carries_on_in_light_air", None) }
+
+fn let_go(name: &str, wind: Option<[i64; 2]>) {
     let (most, _, _) = unlimited(120);
     let cap = most / 5;
     let mut sim = valley(40, resident(cap));
-    sim.flow.wind_mean = LET_GO_WIND;
+    if let Some(w) = wind { sim.flow.wind_mean = w }
     let mut t = 0;
     loop {
         sim.step();
@@ -228,7 +236,7 @@ fn a_held_fire_let_go_again_carries_on() {
     // flame, and this fire, free, reaches no new brick after tick 80: it
     // burns down where it is. Before it, both moved on.)
     let mut free = valley(40, resident(usize::MAX / 2));
-    free.flow.wind_mean = LET_GO_WIND;
+    if let Some(w) = wind { free.flow.wind_mean = w }
     for _ in 0..t { free.step() }
     let free0: std::collections::BTreeSet<[i32; 3]> = fire_keys(&free).into_iter().collect();
     let s0 = solids(&sim);
@@ -249,9 +257,18 @@ fn a_held_fire_let_go_again_carries_on() {
     // showed nothing: in 2 m/s of wind it moves on, held (2 new bricks)
     // and free (10). Bug 111 (a held fire that doesn't move on as bricks
     // behind it are let go) showed here on the new burning (6ec5de4a)
-    // before a1fc77ef, held 0 and free 1; no test shows it now.
+    // before a1fc77ef, held 0 and free 1, and again since 5fccbf4 in the
+    // light-air twin ([`a_held_fire_let_go_again_carries_on_in_light_air`]).
     assert!(free_new > 0, "free, the fire moves on into new bricks, or this tests nothing");
-    assert!(new > 0, "held, the fire still moves on as bricks behind it are let go ({free_new} new bricks free, none held)");
+    // A known failure while listed in fv-soak/known-failures.tsv (bug 111):
+    // then this goes red the day it passes, so the row comes off in the
+    // fixing commit.
+    if include_str!("../../fv-soak/known-failures.tsv").lines().any(|l| l.starts_with(&format!("{name}\t"))) {
+        assert!(new == 0, "it passes now: take its row (bug 111) out of fv-soak/known-failures.tsv ({new} new bricks held, {free_new} free)");
+        eprintln!("KNOWN (bug 111): held, the fire doesn't move on as bricks behind it are let go ({free_new} new bricks free, none held)");
+    } else {
+        assert!(new > 0, "held, the fire still moves on as bricks behind it are let go ({free_new} new bricks free, none held)");
+    }
     assert!(s0 - solids(&sim) > 0 && (fire_keys(&free).is_empty() || !fire_keys(&sim).is_empty()), "and keeps burning while the free one does");
 }
 
