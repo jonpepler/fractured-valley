@@ -27,7 +27,8 @@ fn run(seed: u64, days: u32, open_edge: bool) -> Sim {
 }
 
 /// The same check with minds: every species, eight days of January: feeding by rate, sleep, hunts and caches.
-fn run_minds(seed: u64) -> (Sim, MindBrain) {
+/// `cover`: foxes hunt by covering ground (a trial).
+fn run_minds(seed: u64, cover: bool) -> (Sim, MindBrain) {
     let mut s = Sim::new(seed, 64, 64);
     let (w, h) = (s.valley.width_cm(), s.valley.height_cm());
     let mut k = 0u32;
@@ -40,6 +41,7 @@ fn run_minds(seed: u64) -> (Sim, MindBrain) {
     }
     s.close_books();
     let mut b = MindBrain::new();
+    if cover { s.sw.cover = fv_wildlife::cover::Cover::new(10, 23, true); b = b.trial("coverground"); }
     b.adopt(&s);
     for _ in 0..8 * DAY { s.step(&mut b); }
     (s, b)
@@ -51,9 +53,9 @@ fn main() {
         for _ in 0..8 * DAY { s.step(&mut b); }
         println!("{:#018x}  {:#018x}  {:#018x}  minds 64x64 seed 31 8 days of May, eggs hatching (state, minds, save)", s.state_hash(), save::minds_hash(&b), save::check_word(&save::save_run(&s, &b)));
     }
-    for seed in [3u64, 4] {
-        let (s, b) = run_minds(seed);
-        println!("{:#018x}  {:#018x}  {:#018x}  minds 64x64 seed {seed} 8 days (state, minds, save)", s.state_hash(), save::minds_hash(&b), save::check_word(&save::save_run(&s, &b)));
+    for (seed, cover) in [(3u64, false), (4, false), (3, true)] {
+        let (s, b) = run_minds(seed, cover);
+        println!("{:#018x}  {:#018x}  {:#018x}  minds 64x64 seed {seed} 8 days{} (state, minds, save)", s.state_hash(), save::minds_hash(&b), save::check_word(&save::save_run(&s, &b)), if cover { ", foxes cover ground" } else { "" });
     }
     for (seed, edge) in [(1u64, false), (2, true)] {
         let s = run(seed, 30, edge);

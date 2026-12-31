@@ -1,6 +1,10 @@
 //! **Hunting by ground covered** (`sim::Switches::cover`, a trial; design: store `wip/wo34/hunting-is-walking-design.md`). A fox gets voles from
 //! the ground it walks over, not from the time it stands: for a walk of so many metres, voles there × (metres × width searched) / area, of which
-//! a share is caught. Standing brings nothing. The ground walked over is what is searched out (`world::Searched`). Only voles so far.
+//! a share is caught. Standing brings nothing. The ground walked over is what is searched out (`world::Searched`).
+//!
+//! Rabbits: the chance of a kill (`sim::rabbit_ppm`) is by the metre walked, the same for a tick of hunting walk as it was for a tick of standing, so
+//! no number is new. The ground isn't searched out of them: they come and go from their burrows. (They are only a density on each tile;
+//! seeing, stalking and rushing one needs rabbits that are animals.)
 //!
 //! No source gives the width searched, so it is a setting, run low and high side by side. It must never be fitted to how far foxes walk.
 use crate::units::*;

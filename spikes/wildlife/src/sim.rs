@@ -54,7 +54,7 @@ pub struct Switches {
     pub open_edge: bool,
     /// Where the winters' snow comes from (`climate`).
     pub winter: crate::climate::Winter,
-    /// Foxes get voles from the ground they walk over (`cover`), not from standing.
+    /// Foxes get voles and rabbits from the ground they walk over (`cover`), not from standing.
     pub cover: Option<crate::cover::Cover>,
 }
 
@@ -620,7 +620,9 @@ impl Sim {
         // the range around was hunted out, and both founding foxes of seed 3 starved by March.)
         let d = self.valley.tiles[self.valley.idx(tx, ty)].rabbits;
         if d <= 0 { return; }
-        let ppm = rabbit_ppm(d) * a.lean.min(sp.lean_mg) / sp.lean_mg.max(1);
+        // (`cover`: by the metre walked, at the same chance for a tick's hunting walk.)
+        let walked = if self.sw.cover.is_some() { a.moved as i64 * 1000 / sp.forage_cm.max(1) as i64 } else { 1000 };
+        let ppm = rabbit_ppm(d) * walked / 1000 * a.lean.min(sp.lean_mg) / sp.lean_mg.max(1);
         if (hash(self.seed, self.tick as u64, a.id as u64, 0x7ab4) % 1_000_000) as i64 >= ppm { return; }
         let got = self.take_rabbit(tx, ty, true);
         self.share_kill(i, Mass::of(Sub::Lean, got), RABBIT_CLS);

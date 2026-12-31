@@ -81,3 +81,26 @@ fn extra_deaths_are_the_setting_s_to_say() {
         assert_eq!(s.valley.tiles.iter().map(|t| t.vole_taken).sum::<i64>(), if extra { 0 } else { got });
     }
 }
+
+/// Rabbits, the same: none for standing, kills by the metre walked, at the pace of the hunt as many as standing brought before.
+#[test]
+fn rabbits_too_come_from_walking() {
+    let kills = |cover: Option<Cover>, walks: bool| {
+        let mut s = field(0, cover);
+        let (x, y) = (s.animals[0].x, s.animals[0].y);
+        struct B(bool, i32, i32, u32);
+        impl Brain for B { fn decide(&mut self, _: &Sim, _: usize) -> Intent { self.3 += 1; Intent::Forage { x: if self.0 && self.3 / 20 % 2 == 0 { self.1 + 20_000 } else { self.1 }, y: self.2, food: Food::Rabbits } } }
+        let mut b = B(walks, x, y, 0);
+        let before = s.diag.eaten[FOX_I as usize][9] + s.diag.cached[FOX_I as usize][9];
+        for _ in 0..5 * DAY {
+            for t in &mut s.valley.tiles { t.rabbits = 2 * fv_wildlife::world::RABBIT_K_EDGE; }
+            s.animals[0].gut = Mass::ZERO; s.valley.caches.clear(); s.close_books();
+            s.step(&mut b);
+        }
+        (s.diag.eaten[FOX_I as usize][9] + s.diag.cached[FOX_I as usize][9] - before) / fv_wildlife::world::RABBIT_MG
+    };
+    let (old, walked, stood) = (kills(None, false), kills(C(23), true), kills(C(23), false));
+    println!("rabbits in five days: {old} standing as the game has it, {walked} walking, {stood} standing");
+    assert_eq!(stood, 0);
+    assert!((old * 8 / 10..=old * 12 / 10).contains(&walked), "{old}, {walked}");
+}
