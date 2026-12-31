@@ -151,6 +151,7 @@ fn mind_start(seed: u64, trials: &[&str]) -> (Sim, MindBrain) {
         }
     }
     s.close_books();
+    if trials.contains(&"coverground") { s.sw.cover = fv_wildlife::cover::Cover::new(10, 23, true); }
     let mut b = trials.iter().fold(MindBrain::new(), |b, t| b.trial(t));
     b.adopt(&s);
     (s, b)
@@ -172,6 +173,10 @@ fn a_run_with_minds_that_forage_from_hunger_resumes_exactly() { minds_resume(23,
 /// And where minds choose for themselves where to look for food: the grounds each knows are saved.
 #[test]
 fn a_run_with_minds_that_look_for_new_ground_resumes_exactly() { minds_resume(23, &["thinfood", "newground"]); }
+
+/// And foxes that hunt by covering ground: the world's switch, and in each mind the leg it walks and its last few.
+#[test]
+fn a_run_with_foxes_that_cover_ground_resumes_exactly() { minds_resume(23, &["coverground"]); }
 
 fn minds_resume(seed: u64, trials: &[&str]) {
     let (total, at) = (20, 7);
@@ -237,7 +242,7 @@ fn the_save_format_is_named_and_goes_up_with_the_layout() {
     let mut b = MindBrain::new();
     b.adopt(&s);
     let data = save::brain_bytes(&b);
-    assert_eq!((save::BRAIN_FORMAT, data.len()), (15, 1452), "what a mind saves has changed: raise the format number");
+    assert_eq!((save::BRAIN_FORMAT, data.len()), (16, 1453), "what a mind saves has changed: raise the format number");
     // (The format is the section's first number, a zig-zag varint: one byte while it is under 64.)
     assert_eq!(data[0] as i64, save::BRAIN_FORMAT * 2);
     let mut old = data.clone();
@@ -246,22 +251,22 @@ fn the_save_format_is_named_and_goes_up_with_the_layout() {
     assert!(e.contains("format 9") && e.contains(&format!("only formats {} to {}", save::BRAIN_FORMAT_OLDEST, save::BRAIN_FORMAT)), "{e}");
 }
 
-/// A save from before the later foraging switches (formats 13 and 14) opens as the same run, with those switches off, and a cut one is refused.
+/// A save from before the later foraging switches (formats 13 to 15) opens as the same run, with those switches off, and a cut one is refused.
 #[test]
 fn a_save_from_before_the_later_foraging_trials_still_opens() {
     let (mut s, mut b) = mind_start(24, &["harmwalk"]);
     for _ in 0..DAY / 2 { s.step(&mut b); }
     let now = save::brain_bytes(&b);
-    // Format 15 is: the format, the length, whether ranges are bounded, six switches, the rest. 14 had four, 13 three.
+    // Format 16 is: the format, the length, whether ranges are bounded, seven switches, the rest. 15 had six, 14 four, 13 three.
     let mut c = fv_mind_lab::long::ck::Cx::reader(now.clone());
-    assert_eq!((c.v(0), c.v(0) as usize), (15, now.len() - c.pos));
+    assert_eq!((c.v(0), c.v(0) as usize), (16, now.len() - c.pos));
     let at = c.pos;
-    assert_eq!(now[at..at + 7], [2, 0, 0, 2, 0, 0, 0], "(a yes is written as 2) bounded, then foodedible, emptyfade, harmwalk, starveawake, thinfood, newground");
+    assert_eq!(now[at..at + 8], [2, 0, 0, 2, 0, 0, 0, 0], "(a yes is written as 2) bounded, then foodedible, emptyfade, harmwalk, starveawake, thinfood, newground, coverground");
     let with = |data: Vec<u8>| save::load_run(&save::save_with(&s, &[Section { tag: *b"BRN1", data }]));
-    for (format, switches) in [(13, 3), (14, 4)] {
+    for (format, switches) in [(13, 3), (14, 4), (15, 6)] {
         let mut old = fv_mind_lab::long::ck::Cx::writer();
-        old.v(format); old.v((now.len() - at - 6 + switches) as i64);
-        old.buf.extend_from_slice(&now[at..at + 1 + switches]); old.buf.extend_from_slice(&now[at + 7..]);
+        old.v(format); old.v((now.len() - at - 7 + switches) as i64);
+        old.buf.extend_from_slice(&now[at..at + 1 + switches]); old.buf.extend_from_slice(&now[at + 8..]);
         let (_, rb) = with(old.buf.clone()).expect("an older format opens");
         assert_eq!(rb.differs(), "A TRIAL, not the game's animals: harmwalk");
         assert_eq!(save::brain_bytes(&rb), now, "format {format} saved again, it is the same run in today's format");

@@ -57,6 +57,9 @@ fn founders(seed: u64, size: i32) -> (Sim, MindBrain) {
     let winter = if std::env::var("WILD_WINTER").is_ok_and(|v| v == "lyneham") { fv_wildlife::climate::Winter::Lyneham } else { fv_wildlife::climate::Winter::None };
     let b = match std::env::var("WILD_TRIAL") { Ok(t) if !t.is_empty() => t.split(',').fold(MindBrain::new(), |b, t| b.trial(t)), _ => MindBrain::new() };
     let (mut s, b) = fv_wildlife::drivers::gate_valley(seed, size, winter, b);
+    // (`coverground` is the mind's half: `WILD_COVER=100,23` or `100,23,extra` is the world's: the width searched in cm, voles caught in %.)
+    s.sw.cover = std::env::var("WILD_COVER").ok().filter(|v| !v.is_empty()).map(|v| fv_wildlife::cover::Cover::parse(&v).expect("WILD_COVER: a width in cm (tens, to 630), a catch in %, and perhaps `extra`"));
+    assert_eq!(s.sw.cover.is_some(), b.covers_ground(), "WILD_COVER and the trial `coverground` go together");
     let n: i32 = std::env::var("WILD_NUDGE").ok().and_then(|v| v.parse().ok()).unwrap_or(0);
     if n != 0 {
         let w = s.valley.width_cm();

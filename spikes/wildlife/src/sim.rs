@@ -54,6 +54,8 @@ pub struct Switches {
     pub open_edge: bool,
     /// Where the winters' snow comes from (`climate`).
     pub winter: crate::climate::Winter,
+    /// Foxes get voles from the ground they walk over (`cover`), not from standing.
+    pub cover: Option<crate::cover::Cover>,
 }
 
 /// What was eaten and carried (mg dry, by eater's species): a measure for diagnosis, never hashed or
@@ -440,6 +442,8 @@ impl Sim {
         let sp = self.animals[i].species();
         let (tx, ty, speed) = match intent {
             Intent::Walk { x, y } => (x, y, sp.walk_cm),
+            // (`cover`: catches take time, and it doesn't walk meanwhile.)
+            Intent::Forage { x, y, food: Food::Voles } if self.sw.cover.is_some() => (x, y, self.sw.cover.unwrap().step(self.voles_to_find(i), sp.forage_cm as i64) as i32),
             Intent::Forage { x, y, .. } => (x, y, sp.forage_cm),
             Intent::Flee { from_x, from_y } => {
                 let a = &self.animals[i];
@@ -468,6 +472,14 @@ impl Sim {
         step
     }
 
+    /// `cover`: the voles on its tile that animal `i` could still find (mg): those the snow leaves in reach, less the ground searched already.
+    fn voles_to_find(&self, i: usize) -> i64 {
+        let a = &self.animals[i];
+        let (tx, ty) = self.valley.tile_of(a.x, a.y);
+        let ti = self.valley.idx(tx, ty);
+        crate::species::findable(self.valley.tiles[ti].voles * crate::climate::reach_pm(a.sp, 3, self.valley.snow) / 1000, self.valley.searched_at(ti, 3, self.tick))
+    }
+
     /// Take one tick's bites of the intended food into the gut.
     fn eat(&mut self, i: usize, intent: Intent) {
         let Intent::Forage { food, .. } = intent else { return };
@@ -485,6 +497,7 @@ impl Sim {
             if caches(sp) && fed { self.cache_from_carcass(i, cid); }
         }
         if let Food::Rabbits = food { self.hunt_rabbits(i); return; }
+        let covering = if let Food::Voles = food { self.sw.cover } else { None };
         let a = &self.animals[i];
         let worm_mg = WORM_MG_TICK * a.lean / sp.lean_mg.max(1);
         // What the snow leaves within reach (`climate::reach_pm`).
@@ -499,7 +512,15 @@ impl Sim {
         // (Intake by density: the share of a full bite this tile's food gives, at least 1 mg.)
         // (And search depletion, `world::Searched`: a bite finds what isn't searched out yet, and
         // searching the tile leaves less to find.)
-        let bite = {
+        // (`cover`: what it walked over, not how long it stood.)
+        let bite = if let Some(c) = covering {
+            let (d, a) = (self.voles_to_find(i), &self.animals[i]);
+            let (cm, lean) = (a.moved as i64, a.lean.min(sp.lean_mg));
+            let (tx, ty) = self.valley.tile_of(x, y);
+            let ti = self.valley.idx(tx, ty);
+            self.valley.cover(ti, 3, self.tick, c.share_ppm(cm) / 1000);
+            bite.min(c.caught(d, cm) * lean / sp.lean_mg.max(1))
+        } else {
             let t = self.valley.tile_at(x, y);
             // (Fruit, worms, carcasses and caches have no search depletion or functional response:
             // they are taken as found, worms one at a time, `WORM_MG_TICK`.)
@@ -521,8 +542,9 @@ impl Sim {
             Food::Tissue(k) => { let fk = [0, 1, 1, 1, 2, 6][k as usize]; let share = if snowed(fk) > 0 { 1000 } else { 0 }; Mass::of(Sub::Plant, self.valley.take_tissue(x, y, TISSUES[k as usize], bite * share / 1000)) }
             Food::Voles => {
                 let t = self.valley.tile_at_mut(x, y);
-                let reach = (t.voles - vole_refuge(t)).max(0) * snowed(3) / 1000;
-                let e = bite.min(reach); t.voles -= e; t.vole_taken += e;
+                let reach = if covering.is_some() { t.voles } else { (t.voles - vole_refuge(t)).max(0) } * snowed(3) / 1000;
+                let e = bite.min(reach); t.voles -= e;
+                if !covering.is_some_and(|c| c.extra) { t.vole_taken += e; }
                 // (For drawing a fox's pounces: who ate how much vole this tick.)
                 if e > 0 { self.diag.voles_now.push((self.animals[i].id, e)); }
                 Mass::of(Sub::Lean, e)
@@ -1273,6 +1295,7 @@ impl Sim {
         self.stats.hash(&mut h);
         if self.sw.open_edge { self.sw.open_edge.hash(&mut h); }
         if self.sw.winter != crate::climate::Winter::None { 0x5203_u32.hash(&mut h); self.sw.winter.hash(&mut h); }
+        if let Some(c) = self.sw.cover { 0x5204_u32.hash(&mut h); c.hash(&mut h); }
         self.valley.searched.hash(&mut h);
         h.finish()
     }

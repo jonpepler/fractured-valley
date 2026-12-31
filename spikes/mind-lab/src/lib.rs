@@ -20,6 +20,7 @@ pub mod danger;
 pub mod fox;
 pub mod graph;
 pub mod ground;
+pub mod quarter;
 pub mod small;
 pub mod hashes;
 pub mod hunt;

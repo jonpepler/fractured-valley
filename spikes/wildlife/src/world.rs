@@ -792,6 +792,18 @@ impl Valley {
         *x = Searched { s, at: tick };
     }
 
+    /// `share` per mille of tile `ti` walked over in search of food `fk` (`cover`): that much of what is left unsearched is searched.
+    pub fn cover(&mut self, ti: usize, fk: usize, tick: u32, share: i64) {
+        if share <= 0 { return; }
+        if self.searched.is_empty() { self.searched = vec![Searched::default(); self.tiles.len()]; }
+        let x = &mut self.searched[ti];
+        let mut s = [0u16; NS];
+        for (k, v) in s.iter_mut().enumerate() { *v = x.now(k, tick) as u16; }
+        let left = 1000 - s[fk] as i64;
+        s[fk] += ((left * share + 999) / 1000).min(left) as u16;
+        *x = Searched { s, at: tick };
+    }
+
     /// Take up to `want` mg of tissue `k` at a point (a bite). Returns what was taken.
     pub fn take_tissue(&mut self, x: i32, y: i32, k: Tissue, want: i64) -> i64 {
         let t = self.tile_at_mut(x, y);

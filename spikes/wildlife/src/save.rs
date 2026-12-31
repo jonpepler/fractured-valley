@@ -20,7 +20,7 @@
 //!
 //! Version 1 writes four sections, in this order, and needs all four:
 //!
-//! - `WRLD`: seed `u64`, tick `u32`, switches `u32` (bit 0: open edge; bits 2 and up: the winter, `climate::Winter::bits`; bit 1 refused).
+//! - `WRLD`: seed `u64`, tick `u32`, switches `u32` (bit 0: open edge; bits 2 to 17: the winter, `climate::Winter::bits`; bits 18 and up: how foxes cover ground, `cover::Cover::bits`; bit 1 refused).
 //! - `VALY`: valley seed `u64`, w `i32`, h `i32`; then `w × h` tiles in row order, each: habitat
 //!   `u8`, z `i32`, veg `6 × i64` (fruit, version 5), reserve, voles, insects, worms, worms
 //!   taken tonight (both version 5), voles taken today (version 3), rabbits, rabbits taken today
@@ -145,7 +145,7 @@ pub fn load_with(bytes: &[u8]) -> Result<(Sim, Vec<Section>), String> {
     let tick = w.u32()?;
     let bits = w.u32()?;
     if bits & 2 != 0 { return Err(format!("unknown switches {bits:#x}")); }
-    let sw = Switches { open_edge: bits & 1 != 0, winter: crate::climate::Winter::from_bits(bits >> 2).ok_or("unknown winter")? };
+    let sw = Switches { open_edge: bits & 1 != 0, winter: crate::climate::Winter::from_bits(bits >> 2 & 0xffff).ok_or("unknown winter")?, cover: crate::cover::Cover::from_bits(bits >> 18).ok_or("unknown way of hunting")? };
     w.end("WRLD")?;
 
     let mut v = Reader { b: parts[1].1, at: 0 };
@@ -196,10 +196,10 @@ fn section(out: &mut Vec<u8>, tag: &[u8; 4], f: impl FnOnce(&mut Vec<u8>)) {
 }
 
 fn world_part(w: &mut Vec<u8>, sim: &Sim) {
-    let Switches { open_edge, winter } = sim.sw;
+    let Switches { open_edge, winter, cover } = sim.sw;
     put_u64(w, sim.seed);
     put_u32(w, sim.tick);
-    put_u32(w, open_edge as u32 | winter.bits() << 2);
+    put_u32(w, open_edge as u32 | winter.bits() << 2 | crate::cover::Cover::bits(cover) << 18);
 }
 
 fn valley_part(w: &mut Vec<u8>, v: &Valley) {
@@ -406,7 +406,7 @@ fn read_stats(r: &mut Reader) -> Result<Stats, String> {
 // code (`fv_mind_lab::long::ck`, zig-zag varints, the same `Ck` description that saves and loads
 // the mind lab's village minds). The payload, in order:
 //
-// - format `BRAIN_FORMAT` (15: the switches `thinfood` and `newground`, and with the second each mind's grounds, `ground_ck`; 14: a fourth foraging switch, `starveawake`; 14 and 13 are still read, without them; 13: the mind's own `night_at` and `night_part` in its part, in place of 11; 12: the foraging switches, and when each empty place was noted with how long such a note is held; 11: when it last filed its day; 10: the rate it expects is the mind's, `forage_ck`; 9: the tick each feeding ground was last fed at, `lately`, the mind's `nap_last`, and in its own part its sleep debt, `eat_nogain` and `nogain_last`, the average rate, and no `searched`; there was no 8; 7: `searched`; 6: `awake` and `roosting`; 5: nine food kinds in the patch cache, remembered caches, and this
+// - format `BRAIN_FORMAT` (16: the switch `coverground`, and with it each fox's legs, `legs_ck`; 15: the switches `thinfood` and `newground`, and with the second each mind's grounds, `ground_ck`; 14: a fourth foraging switch, `starveawake`; 14 and 13 are still read, without them; 13: the mind's own `night_at` and `night_part` in its part, in place of 11; 12: the foraging switches, and when each empty place was noted with how long such a note is held; 11: when it last filed its day; 10: the rate it expects is the mind's, `forage_ck`; 9: the tick each feeding ground was last fed at, `lately`, the mind's `nap_last`, and in its own part its sleep debt, `eat_nogain` and `nogain_last`, the average rate, and no `searched`; there was no 8; 7: `searched`; 6: `awake` and `roosting`; 5: nine food kinds in the patch cache, remembered caches, and this
 //   length), then the length in bytes of everything after it;
 // - the patch cache (`Patches`: a derived cache, but a stale one, refreshed a slice per tick, so
 //   what it holds now changes what minds see): present `0/1`, then pw, ph, per patch the best tile
@@ -434,7 +434,7 @@ use fv_mind_lab::store::Runtime;
 /// The tag of the brain's section.
 pub const BRAIN_TAG: [u8; 4] = *b"BRN1";
 /// The `BRN1` payload's own format number.
-pub const BRAIN_FORMAT: i64 = 15;
+pub const BRAIN_FORMAT: i64 = 16;
 /// The oldest format this version reads.
 pub const BRAIN_FORMAT_OLDEST: i64 = 13;
 
@@ -515,10 +515,11 @@ fn patches_ck(p: &mut Patches, c: &mut Cx) {
 }
 
 fn switches_ck(f: &mut crate::brain::Forage, format: i64, c: &mut Cx) {
-    let crate::brain::Forage { food_by_edible, empty_fade, harm_walk, starve_awake, thin_food, new_ground } = f;
+    let crate::brain::Forage { food_by_edible, empty_fade, harm_walk, starve_awake, thin_food, new_ground, quarter } = f;
     food_by_edible.ck(c); empty_fade.ck(c); harm_walk.ck(c);
     if format >= 14 { starve_awake.ck(c); }
     if format >= 15 { thin_food.ck(c); new_ground.ck(c); }
+    if format >= 16 { quarter.ck(c); }
 }
 
 /// A mind: what the mind lab's `Ck` writes, then what it skips that changes in a wild run or
@@ -538,6 +539,8 @@ fn mind_ck(m: &mut Mind<Runtime>, c: &mut Cx) {
     fv_mind_lab::long::ck::forage_ck(m, c);
     // (The grounds it knows, only with `mind::Config::new_ground`: format 15.)
     if m.cfg.new_ground.is_some() { fv_mind_lab::long::ck::ground_ck(m, c); }
+    // (The legs it hunts by, only with `mind::Config::quarter`: format 16.)
+    if m.cfg.quarter.is_some() { fv_mind_lab::long::ck::legs_ck(m, c); }
     m.seeing.sight.ck(c); m.seeing.unclear.ck(c);
     let fv_mind_lab::mind::Fast { on, season, disgust, outcome, v3, time, day, time_act, time_sal, v4, both } = &mut m.fast;
     on.ck(c); season.ck(c); disgust.ck(c); outcome.ck(c); v3.ck(c); time.ck(c); day.ck(c); time_act.ck(c); time_sal.ck(c); v4.ck(c); both.ck(c);

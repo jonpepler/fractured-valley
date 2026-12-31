@@ -9,6 +9,7 @@ pub mod body;
 pub mod brain;
 pub mod climate;
 pub mod coat;
+pub mod cover;
 pub mod draw;
 pub mod drivers;
 pub mod measure;
