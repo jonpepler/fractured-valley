@@ -1635,16 +1635,29 @@ step 200
 
 /// The dearest of a scene's last `n` ticks takes at most three times the CPU
 /// time of the middle one: against its own neighbours, so that a slow host
-/// slows both. The time is the whole process's, so other tests run beside it
-/// can fail it: run these with `--test-threads 1`, as CI does.
+/// slows both. Only this scene's CPU time counts: it runs in a thread pool of
+/// its own, and a tick's time is the sum of those threads' own CPU clocks, so
+/// other tests run beside it, or a busy machine, don't make one tick read dear.
+/// (The whole process's time failed these twice on a busy machine on 31 Dec;
+/// quiet runs read 2.2 to 2.5.)
 fn no_tick_stands_out(scene: &str, n: usize) {
-    let mut last = fv_soak::cpu_ms().unwrap();
+    let sc = fv_soak::Scenario::parse(scene).unwrap();
+    let pool = rayon::ThreadPoolBuilder::new().build().unwrap();
+    // The pool's threads' own CPU time, µs (the scene runs on them alone).
+    let cpu_us = || -> u64 {
+        pool.broadcast(|_| {
+            let mut t = libc::timespec { tv_sec: 0, tv_nsec: 0 };
+            assert_eq!(unsafe { libc::clock_gettime(libc::CLOCK_THREAD_CPUTIME_ID, &mut t) }, 0);
+            t.tv_sec as u64 * 1_000_000 + t.tv_nsec as u64 / 1_000
+        }).iter().sum()
+    };
     let mut took = Vec::new();
-    fv_soak::watch(&fv_soak::Scenario::parse(scene).unwrap(), |_, tick| { let now = fv_soak::cpu_ms().unwrap(); took.push((now - last, tick)); last = now });
+    let mut last = cpu_us();
+    pool.install(|| fv_soak::watch(&sc, |_, tick| { let now = cpu_us(); took.push(((now - last) / 1_000, tick)); last = now }));
     let mut took = took.split_off(took.len() - n);
     took.sort_unstable();
     let (middle, (most, tick)) = (took[n / 2].0, took[n - 1]);
-    assert!(most <= 3 * middle, "tick {tick} took {most} ms of CPU time, the middle one of these {n} took {middle}");
+    assert!(most <= 3 * middle, "tick {tick} took {most} ms of its threads' CPU time, the middle one of these {n} took {middle}");
 }
 
 /// Bug 72 (host p9 seed 7501117): the tick in which a fallen tree of 9,674 cells

@@ -420,6 +420,8 @@ dependencies = [
  "fv-draw",
  "fv-plants",
  "fv-wasm",
+ "libc",
+ "rayon",
  "wasm-bindgen",
 ]
 

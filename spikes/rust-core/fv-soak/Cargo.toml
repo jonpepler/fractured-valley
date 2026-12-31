@@ -31,3 +31,6 @@ wasm-bindgen = "=0.2.130"
 
 [dev-dependencies]
 fv-plants = { path = "../fv-plants" }
+# The long-tick repros time their own pool's threads only.
+rayon = "1.10"
+libc = "0.2"
