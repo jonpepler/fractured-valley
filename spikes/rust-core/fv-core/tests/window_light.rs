@@ -160,7 +160,9 @@ fn two_fires_light_the_ground_between_them() {
     // the day it passes, so the row comes off in the fixing commit.
     let listed = |test: &str| include_str!("../../fv-soak/known-failures.tsv").lines().any(|l| l.starts_with(&format!("{test}\t")));
     let adds = (both / (a + b) - 1.0).abs() < 0.1;
-    if listed("two_fires_light_the_ground_between_them") {
+    // Bug 95 is a fault of 10 cm cells: at 5 cm the two fires' light adds
+    // up (since 6ec5de4), so there the test asks that it does (lead, 1 Jan).
+    if listed("two_fires_light_the_ground_between_them") && !cfg!(feature = "cell-5cm") {
         assert!(!adds, "it passes now: take its row (bug 95) out of fv-soak/known-failures.tsv");
         eprintln!("KNOWN (bug 95): both alight: {both} µJ, each alone {a} and {b} µJ");
     } else {

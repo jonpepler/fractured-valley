@@ -263,7 +263,10 @@ fn let_go(name: &str, wind: Option<[i64; 2]>) {
     // A known failure while listed in fv-soak/known-failures.tsv (bug 111):
     // then this goes red the day it passes, so the row comes off in the
     // fixing commit.
-    if include_str!("../../fv-soak/known-failures.tsv").lines().any(|l| l.starts_with(&format!("{name}\t"))) {
+    // Bug 111 is a fault of 10 cm cells: at 5 cm the held fire moves on
+    // (2 new bricks held, 9 free), so there the test asks that it does
+    // (lead, 1 Jan).
+    if include_str!("../../fv-soak/known-failures.tsv").lines().any(|l| l.starts_with(&format!("{name}\t"))) && !cfg!(feature = "cell-5cm") {
         assert!(new == 0, "it passes now: take its row (bug 111) out of fv-soak/known-failures.tsv ({new} new bricks held, {free_new} free)");
         eprintln!("KNOWN (bug 111): held, the fire doesn't move on as bricks behind it are let go ({free_new} new bricks free, none held)");
     } else {
