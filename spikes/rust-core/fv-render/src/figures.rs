@@ -410,7 +410,22 @@ fn light_near_or(view: &View, surface: &[(usize, [f32; 3])], f: &Figure, joints:
     }
     if n > 0.0 { return sum.map(|v| v / n) }
     // (A swimmer from where it floats, as above.)
-    under([f.at[0], f.at[1], if low == f32::MAX || swims { f.at[2] } else { low }]).unwrap_or(mean)
+    if low == f32::MAX || swims { return under([f.at[0], f.at[1], f.at[2]]).unwrap_or(mean) }
+    // No dense cell under it (the ground drawn as coarse blocks): the
+    // blocks' tops under every low joint and round each, 10 cm out, each
+    // column once at its highest weight, as above. Taken under the body's
+    // middle alone, a deer took the light of one dark speck between tufts,
+    // and went black from one step to the next (WO35's film, 1 Jan).
+    let mut columns: Vec<([i32; 2], f32)> = Vec::new();
+    for &(c, w) in &feet { for dy in [-k, 0, k] { for dx in [-k, 0, k] {
+        let col = [c[0] + dx + view.at[0], c[1] + dy + view.at[1]];
+        match columns.iter_mut().find(|e| e.0 == col) { Some(e) => e.1 = e.1.max(w), None => columns.push((col, w)) }
+    }}}
+    let (mut sum, mut n) = ([0.0f32; 3], 0.0f32);
+    for &([x, y], w) in &columns {
+        if let Some(l) = under([x as f32 + 0.5, y as f32 + 0.5, low]) { for b in 0..3 { sum[b] += l[b] * w } n += w }
+    }
+    if n > 0.0 { sum.map(|v| v / n) } else { under([f.at[0], f.at[1], low]).unwrap_or(mean) }
 }
 
 /// The tops of coarse blocks, as ground a figure stands on (a world drawn
@@ -1906,6 +1921,26 @@ mod tests {
         // 2 m below the edge, out from it.
         let ledge = [([6.5, 4.5, 230.0], [1.0, 0.45, 0.1])];
         assert!(fire_toward(&v, &ledge, &joints, light).0[3] > 0.5);
+    }
+
+    /// On ground drawn as coarse blocks (no dense cell under it), an animal
+    /// takes the light of the ground under all its feet, not of the one
+    /// dark speck between tufts its lowest hoof is over: so it doesn't go
+    /// black from one step to the next (WO35's film of a roe, 1 Jan).
+    #[test]
+    fn an_animal_on_coarse_ground_takes_the_light_under_all_its_feet() {
+        let (n, nz) = (64usize, 24usize);
+        let v = View { nx: n, ny: n, nz, cells: vec![ViewCell::default(); n * n * nz], colours: vec![], tick: 0, bodies: vec![], at: [0; 3], blocks: vec![], blocks_version: 0, tint: None, haze: vec![] };
+        let f = Figure { plan: Plan::Quadruped, hint: fv_draw::Hint::Stand, at: [32.0, 32.0, 3.0], size: 12.0 * K, ..Figure::default() };
+        let joints = fv_draw::standin::pose(&f);
+        let low = joints.iter().fold(f32::MAX, |m, p| m.min(p[2]));
+        let lowest = joints.iter().find(|p| p[2] == low).unwrap();
+        let dark = [[lowest[0].floor() as i32, lowest[1].floor() as i32], [32, 32]];
+        // (Ground lit 1 everywhere but two columns, lit nothing: under the
+        // lowest hoof, and under her middle, where the light was taken.)
+        let under = |p: [f32; 3]| Some(if dark.contains(&[p[0].floor() as i32, p[1].floor() as i32]) { [0.0; 3] } else { [1.0; 3] });
+        let l = light_near_or(&v, &[], &f, &joints, [0.5; 3], &under);
+        assert!(l[0] > 0.8, "a deer over one dark speck takes {l:?}, the ground round her lit 1");
     }
 
     /// One standing or lying in long grass takes the grass's light, not
