@@ -96,7 +96,7 @@ fn table_words(subs: &[Substance], slot_of: &[usize]) -> (Vec<u32>, Layout) {
 }
 
 /// fv-core's radiation constants and the table layout, as WGSL.
-fn rad_constants(l: &Layout, pl: PoolLayout) -> String {
+fn rad_constants(l: &Layout, pl: PoolLayout, hz: usize) -> String {
     let i = |v: i64| i32::try_from(v).expect("constant fits in i32");
     let u = |v: u64| u32::try_from(v).expect("constant fits in u32");
     let kappa: Vec<String> = (0..4).map(|b| i(rad::water_kappa(b)).to_string()).collect();
@@ -105,22 +105,22 @@ fn rad_constants(l: &Layout, pl: PoolLayout) -> String {
          const R_QUANTUM: u32 = {}u;\nconst R_VQUANTUM: u32 = {}u;\nconst R_MAXPER: u32 = {}u;\nconst R_STEP_DIV: u32 = {}u;\nconst R_STEPS: u32 = {}u;\nconst R_BOUNCES: u32 = {}u;\n\
          const R_WATER_KAPPA = array<i32, 4>({});\nconst R_WATER_ALB_IR: u32 = {}u;\nconst R_DROP_ALB_IR: u32 = {}u;\nconst R_DROP_ALB_VIS: u32 = {}u;\nconst R_WATER_PER_CELL: i32 = {};\n\
          const R_SOOT_DIV: i32 = {};\nconst R_DROP_DIV: i32 = {};\nconst R_VOL: i32 = {};\nconst R_FACE_MM2: i32 = {};\nconst R_SKIN_PERMILLE: i32 = {};\nconst R_CHAR_SH: i32 = {};\nconst R_WATER_SH: i32 = {};\nconst R_MAX_SIGMA: u32 = {}u;\n\
-         const R_FLAME_GLOW: i32 = {};\nconst R_FLAME_K: u32 = {}u;\nconst R_SUN_K: u32 = {}u;\n\
+         const R_FLAME_GLOW: i32 = {};\nconst R_FLAME_K: u32 = {}u;\nconst R_SUN_K: u32 = {}u;\nconst R_HZ: u32 = {}u;\nconst R_HZ_CLOSED: i32 = {};\n\
          const P_SLOTS: u32 = {}u;\nconst P_COPY_WORDS: u32 = {}u;\nconst P_HEAT_BASE: u32 = {}u;\nconst P_COMPACT: u32 = {}u;\n",
         l.subs, l.sigma, l.bands, l.sootb, l.sootpm, l.kir, l.kvis, l.heat, l.cos, l.sin, l.abs,
         u(rad::QUANTUM as u64), u(rad::VISIBLE_QUANTUM as u64), u(rad::MAX_PER_CELL as u64), 1_000_000 / rad::QUANTUM_STEP_MK, rad::MAX_STEPS, rad::MAX_BOUNCES,
         kappa.join(", "), u(rad::water_albedo(rad::IR)), u(rad::drop_albedo(rad::IR)), u(rad::drop_albedo(rad::RED)), i(WATER_PER_CELL.0),
         i(2_500 * FACE_MM2 / 10_000), i(16_667 * FACE_MM2 / 10_000), i(CELL_VOLUME_ML), i(FACE_MM2), i(fv_core::cell::SKIN_PERMILLE),
         i(CHAR_SPECIFIC_HEAT.0), i(WATER_SPECIFIC_HEAT.0), fv_core::tables::MAX_SIGMA,
-        i(fv_core::chem::FLAME_GLOW.0), k_index(fv_core::chem::FLAME_GLOW.0), rad::SUN_K,
+        i(fv_core::chem::FLAME_GLOW.0), k_index(fv_core::chem::FLAME_GLOW.0), rad::SUN_K, u(hz as u64), rad::HORIZON_CLOSED,
         l.slots, pl.copy_words, pl.heat_base, pl.compact as u32,
     )
 }
 
 /// The radiation shader with fv-core's constants in front of it.
 pub fn rad_shader_source() -> String {
-    let (_, l) = table_words(&table(), &[]);
-    constants() + &rad_constants(&l, PoolLayout::default()) + include_str!("common.wgsl") + include_str!("rad.wgsl")
+    let (words, l) = table_words(&table(), &[]);
+    constants() + &rad_constants(&l, PoolLayout::default(), words.len()) + include_str!("common.wgsl") + include_str!("rad.wgsl")
 }
 
 /// What is the same for every cell this tick (rad.wgsl's W_* indices).
@@ -244,6 +244,9 @@ pub struct GpuRadiation {
     /// [`GpuRadiation::forget_steady`] first, or it keeps depositing the old
     /// cache.
     steady_on_gpu: Option<[u64; STEADY_PARTS]>,
+    /// Where rad::Horizon starts in `table` (words), and the one it holds.
+    horizon_at: usize,
+    horizon_on_gpu: Option<rad::Horizon>,
     /// Packets and beams of the last tick: emitted, steady, beams (the
     /// most in any of its passes).
     pub counts: [usize; 3],
@@ -291,7 +294,7 @@ impl GpuRadiation {
         let n = w.cells.len();
         let bricks = w.bricks();
         let (words, layout) = table_words(&w.subs, slot_of);
-        let src = constants() + &rad_constants(&layout, pl) + include_str!("common.wgsl") + include_str!("rad.wgsl");
+        let src = constants() + &rad_constants(&layout, pl, words.len()) + include_str!("common.wgsl") + include_str!("rad.wgsl");
         let module = device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("rad"), source: wgpu::ShaderSource::Wgsl(src.into()) });
         use wgpu::BufferUsages as U;
         let buf = |label: &str, words: usize, usage: wgpu::BufferUsages| device.create_buffer(&wgpu::BufferDescriptor { label: Some(label), size: (words.max(4) * 4) as u64, usage, mapped_at_creation: false });
@@ -299,7 +302,8 @@ impl GpuRadiation {
         let params_all = buf("rad params by pass", 16 * STEADY_PARTS, U::COPY_SRC | U::COPY_DST);
         let cells = buf("rad cells", n * CW, U::STORAGE | U::COPY_DST);
         let pool_state = match pool { Some(b) => b.clone(), None => buf("rad no pool", 4, U::STORAGE) };
-        let table = buf("rad table", words.len(), U::STORAGE | U::COPY_DST);
+        // The tables, then rad::Horizon's four sides (uploaded when it changes).
+        let table = buf("rad table", words.len() + 2 * (w.nx + w.ny) * w.nz, U::STORAGE | U::COPY_DST);
         queue.write_buffer(&table, 0, bytemuck::cast_slice(&words));
         let scratch = buf("rad scratch", 4 * n + 3 * bricks + 19 + bricks, U::STORAGE | U::COPY_SRC | U::COPY_DST);
         let out = buf("rad out", n * (EW + RW), U::STORAGE | U::COPY_SRC);
@@ -337,7 +341,7 @@ impl GpuRadiation {
             (pipe, bg)
         });
         GpuRadiation { device, queue, pipelines, bgl, bind_group, gather, pool_state, pool_copy_words: pl.copy_words, params, params_all, cells, table, scratch, packets, out, acc, steady, indirect, read, n, bricks, capacity,
-            scatter_capacity, steady_on_gpu: None, counts: [0; 3], scatters: 0, trace_threads: u32::MAX, last: Timings::default(), profile: false, kernel_ms: Vec::new() }
+            scatter_capacity, steady_on_gpu: None, horizon_at: words.len(), horizon_on_gpu: None, counts: [0; 3], scatters: 0, trace_threads: u32::MAX, last: Timings::default(), profile: false, kernel_ms: Vec::new() }
     }
 
     fn packet_buffer(device: &wgpu::Device, cap: [usize; 3], scatters: usize) -> wgpu::Buffer {
@@ -417,7 +421,8 @@ impl GpuRadiation {
     /// The parts of the steady sources traced this tick (`rad::steady_parts`:
     /// a bit each); uploads the steady cache in `light` if the GPU doesn't
     /// hold it, and this tick's world constants.
-    pub(crate) fn prepare(&mut self, w: &World, sky: &Sky, light: &Light, t: &mut Timings) -> u8 {
+    pub(crate) fn prepare(&mut self, w: &World, sky: &Sky, light: &mut Light, t: &mut Timings) -> u8 {
+        rad::refresh_horizon(w, light);
         let n = self.n;
         assert!(!light.record_bands, "the GPU radiation doesn't keep the per-band view (Light::record_bands)");
         let t0 = Instant::now();
@@ -441,6 +446,11 @@ impl GpuRadiation {
         let t0 = Instant::now();
         self.queue.write_buffer(&self.table, 0, bytemuck::cast_slice(&consts));
         if let Some(v) = &upload_steady { self.queue.write_buffer(&self.steady, 0, bytemuck::cast_slice(v)) }
+        if self.horizon_on_gpu.as_ref() != Some(&light.horizon) {
+            let v = light.horizon.flat();
+            if !v.is_empty() { self.queue.write_buffer(&self.table, (4 * self.horizon_at) as u64, bytemuck::cast_slice(&v)) }
+            self.horizon_on_gpu = Some(light.horizon.clone());
+        }
         if mask.count_ones() == 1 { self.steady_on_gpu = light.steady.as_ref().map(|s| s.traced) }
         t.upload += ms(t0);
         mask

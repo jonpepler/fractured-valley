@@ -73,11 +73,12 @@ fn no_figures_draws_the_campfire_as_before() {
     // boiled off its skin's water, a hot solid touching it or its own heat
     // (bug 94), from 85355a75010cc73b; and fine fuel that burns what it
     // caught with over its residence time and goes out when it can't hold
-    // its own front (the lit rule), from 18a548b9638bf61b.
+    // its own front (the lit rule), from 18a548b9638bf61b;
+    // and the sky's light coming into the box through its sides, from f48d1880be93ddd3.
     // The reference hash was taken on Mesa's software rasteriser; other
     // GPUs round differently.
     if gpu.contains("llvmpipe") {
-        assert_eq!(format!("{:016x}", fnv(&px)), "f48d1880be93ddd3");
+        assert_eq!(format!("{:016x}", fnv(&px)), "de893c8d574b8eab");
     } else {
         eprintln!("skipping the pixel hash on {gpu}");
     }

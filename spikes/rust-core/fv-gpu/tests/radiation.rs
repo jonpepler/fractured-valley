@@ -357,3 +357,37 @@ fn low_sun_over_a_wide_patch_is_the_same_on_the_gpu() {
         Sim::new(w, Sky { sun_w_m2: 900, sun_dir, sky_w_m2: 0, ..Sky::NIGHT })
     }, 3 * STEADY_PARTS);
 }
+
+/// The land beyond the box's sides (rad::Horizon) on the GPU: a stone box
+/// with a tunnel opening at its side under the stone (closed side cells),
+/// under a bright sky.
+#[test]
+fn a_tunnel_s_mouth_sees_no_sky_on_the_gpu_either() {
+    compare(|| {
+        let (n, nz) = (24, 32);
+        let mut w = World::new(n, n, nz, 11, celsius(10));
+        let subs = w.subs.clone();
+        let stone = Cell::solid_of(STONE, 1000, 2, celsius(10), &subs);
+        for z in 0..20 { for y in 0..n { for x in 0..n { w.set(x, y, z, stone) } } }
+        for z in 8..12 { for y in 10..14 { for x in 0..16 { w.set(x, y, z, Cell::air(celsius(10), &subs)) } } }
+        Sim::new(w, Sky { sky_w_m2: 150, ..Sky::NIGHT })
+    }, 12);
+}
+
+/// A box of a generated valley by its river: the banks rise beyond its
+/// sides, so its side cells see a horizon above level, the same on the GPU.
+#[test]
+fn a_box_in_a_valley_sees_the_same_banks_on_the_gpu() {
+    compare(|| {
+        use fv_core::gen::{Edits, Generator, Params};
+        let g = Generator::new(0x5eed_0f_7a11e7, Params::default());
+        let y = 400;
+        let rx = g.river_x(y);
+        let ground = (0..32).map(|dx| g.height(rx - 8 + dx, y)).min().unwrap();
+        let corner = [(rx - 8).div_euclid(8) as i32, (y - 16).div_euclid(8) as i32, (ground - 8).div_euclid(8) as i32];
+        let size = [4, 4, 6];
+        let mut w = g.world(&Edits::new(), corner, size);
+        w.gen = Some(Box::new(fv_core::world::GenSource::new(g.clone(), corner, Edits::new()).with_box(size)));
+        Sim::new(w, Sky { sky_w_m2: 150, ..Sky::NIGHT })
+    }, 12);
+}

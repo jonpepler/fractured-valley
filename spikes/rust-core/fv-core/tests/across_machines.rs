@@ -168,8 +168,10 @@ fn a_scripted_collapse_gives_the_same_bits_on_every_machine() {
 /// with over its residence time and goes out when it can't hold its own
 /// front (the lit rule): was 0xeade_67fe_3f12_d5ac; and for the pore air of
 /// a 40 cm cell with no open air taking its stone's temperature each coarse
-/// step (bug 135): was 0x604a_e8b3_e71d_4d9e.)
-const VALLEY_FIRE: u64 = 0xe2e1_c90b_776d_75a3;
+/// step (bug 135): was 0x604a_e8b3_e71d_4d9e; and for
+/// the sky's light coming into a window through its sides as well as its
+/// top: was 0xe2e1_c90b_776d_75a3.)
+const VALLEY_FIRE: u64 = 0x7546_0170_8af8_7b78;
 
 #[test]
 fn a_valley_fire_on_split_windows_gives_the_same_bits_on_every_machine() {

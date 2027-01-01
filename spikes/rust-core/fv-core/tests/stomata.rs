@@ -156,6 +156,8 @@ fn fao56_leaves(subs: &[Substance]) -> Stomata {
     Stomata { light_um_s: light, dark_um_s: light / 10 }
 }
 
+/// (31 December 2026: +14 % of ET₀, 8.45 against 7.44 mm a day; +6 % before
+/// the sky's light came in at a box's sides too.)
 #[test]
 fn living_grass_transpires_at_the_fao56_reference_rate() {
     let mut w = lawn(LONG, WIDE, 16 * F, false);
@@ -185,12 +187,15 @@ fn living_grass_transpires_at_the_fao56_reference_rate() {
 /// the 0.8 m patch gave 7.74 mm a day on 25 December 2026. A change here means
 /// the engine now moves water off grass differently: find out why, then set it
 /// again. (From 24 December it read 40 % more, for a day unnoticed: blades had
-/// been counted at 63 % of their surface till then.)
+/// been counted at 63 % of their surface till then.) From 29 December 2026
+/// it reads 8.13, 5 % more: the patch's box takes the sky's light through
+/// its sides too, as open ground beside it would let in (the lighter dusk the
+/// owner approved on 31 December).
 #[test]
 fn a_small_patch_of_meadow_gives_off_what_it_did() {
     let live = transpiration_mm_day(false, 10, 60);
     eprintln!("an 0.8 m patch of meadow: {live:.2} mm/day");
-    assert!((7.35..=8.13).contains(&live), "an 0.8 m patch of meadow gives off {live:.2} mm/day, not about 7.74");
+    assert!((7.72..=8.54).contains(&live), "an 0.8 m patch of meadow gives off {live:.2} mm/day, not about 8.13");
 }
 
 /// The same patch with the grass's stomata taken out (a free wet surface,

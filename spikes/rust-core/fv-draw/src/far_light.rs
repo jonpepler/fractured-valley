@@ -77,15 +77,16 @@ pub fn share_of(q: u8) -> f32 { let r = q as f32 / 255.0; r * r }
 pub const SKY_OPEN: f32 = 0.25;
 /// The same for a tuft's top (grass, leaves), fitted under an overcast
 /// noon, the sky's light alone (fv-wasm example `seam_sky -- cloud`:
-/// refined grass under 150 W/m² of skylight gets 65.0 W/m²; fitted by
-/// `far_light_fit`; 0.5823 before blades had their real surface). The sky's light
+/// refined grass under 150 W/m² of skylight gets 95.2 W/m²; fitted by
+/// `far_light_fit`; 0.6558 and 65.0 W/m² before the sky's light came in at
+/// a detailed window's sides too). The sky's light
 /// reaches a tuft from all round; the soil under tufts, through them.
-pub const SKY_OPEN_TUFT: f32 = 0.6558;
+pub const SKY_OPEN_TUFT: f32 = 0.9561;
 /// Light bounced round about, as a share of the sun's (each band); the
 /// moon's the same. Fitted to the cells round a tree in the afternoon that
 /// neither sun nor sky reaches (fv-wasm example `far_light_fit`); 0.012
 /// before leaves and blades had their real surface, which soaks it up.
-pub const BOUNCE: f32 = 0.0007;
+pub const BOUNCE: f32 = 0.0022;
 /// The light arriving at a tuft (grass, leaves), as fv-core's view gives
 /// it (`fv_core::view::arriving`), against the light on an open top: fit
 /// to the simulation (fv-wasm `light_check`, `seam_check`: with 1 the far

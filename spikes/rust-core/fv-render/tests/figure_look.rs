@@ -81,9 +81,10 @@ fn the_current_look_draws_figures_as_before() {
     // starting at a fresh point of their face each tick, from
     // c2b39d5cdb113523; blades with their real surface, which catch more of
     // the light, from bb5b8b0d1c73ecc3; the view drawn at its true light (a
-    // first view took a tenth of it), from eff976babc061c33.
+    // first view took a tenth of it), from eff976babc061c33; the sky's light
+    // coming into the box through its sides, from 60ae99dc9bc1b46b.
     if gpu.contains("llvmpipe") {
-        assert_eq!(format!("{:016x}", fnv(&default)), "60ae99dc9bc1b46b");
+        assert_eq!(format!("{:016x}", fnv(&default)), "f5ea9067c4c71ffb");
     } else {
         eprintln!("skipping the pixel hash on {gpu}");
     }

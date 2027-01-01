@@ -157,6 +157,14 @@ fn quiet_light_matches_the_simulation() {
     }
     eprintln!("all: view / simulation {:.3}", view / sim);
     assert!((0.9..=1.1).contains(&(view / sim)));
+    // The rows too small or too dim for the limit above: not matched, but no
+    // worse than they are (31 December 2026: 1.99 times at worst; 2.50 before
+    // the sky's light came in at the box's sides).
+    let off = |r: &fv_wasm::valley::LightRow| { let k = r.view.iter().sum::<f64>() / r.sim.iter().sum::<f64>(); k.max(1.0 / k) };
+    let rest: Vec<_> = rows.iter().filter(|r| r.n >= 100 && (r.n < 300 || r.sim.iter().sum::<f64>() < 20.0)).collect();
+    let worst = rest.iter().max_by(|a, b| off(a).total_cmp(&off(b))).expect("some rows aren't counted");
+    eprintln!("not counted: {} rows, at worst {:.2} times out: {worst}", rest.len(), off(worst));
+    assert!(off(worst) <= 2.1, "a row the limit doesn't count is {:.2} times out: {worst}", off(worst));
 }
 
 /// No seam: the refined ground away from a fire is drawn with about the

@@ -215,7 +215,7 @@ pub fn light_of(q: u16) -> f32 { if q == 0 { 0.0 } else { (q as f32 / 1024.0 + L
 /// across they are 3.4 and 1.7 deep before any light is scattered on.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Pass { pub beam: [f32; 2], pub sky: [f32; 2], pub build: f32 }
-pub const PASS: Pass = Pass { beam: [5.0, 2.3], sky: [2.33, 1.2], build: 2.125 };
+pub const PASS: Pass = Pass { beam: [5.0, 2.1], sky: [1.9151, 1.0], build: 2.0 };
 impl Pass {
     fn of(&self, substance: u8, sky: bool) -> f32 { let p = if sky { self.sky } else { self.beam }; match substance { GRASS => p[0], LEAVES => p[1], _ => 0.36 } }
     /// How deep a porous cell's code is: its substance's, [`SPARSE_DEPTH`] of

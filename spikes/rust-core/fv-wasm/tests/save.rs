@@ -326,8 +326,10 @@ fn an_old_valley_save_opens_locally_as_it_always_did() {
 #[cfg(all(feature = "bodies", feature = "rot", feature = "plants"))]
 #[test]
 fn an_old_save_with_people_plants_and_rot_opens_locally_as_it_always_did() {
-    // (3 ticks on moved with bug 85: its light grass takes and sends heat in shares.)
-    old_save("ground-people-plants-rot.fvsb", 0x64eb_cd9a_80f3_6996, ("d0a5e056884aa6bd", "99464c3cf791888c"), ("88c2e5897513afd8", "e2e1ab18017892b8"));
+    // (3 ticks on moved with bug 85: its light grass takes and sends heat in
+    // shares; and with the sky's light coming in through the box's sides: was
+    // 88c2e5897513afd8, e2e1ab18017892b8.)
+    old_save("ground-people-plants-rot.fvsb", 0x64eb_cd9a_80f3_6996, ("d0a5e056884aa6bd", "99464c3cf791888c"), ("28e361304e2a61e6", "3f9c1025354a29df"));
 }
 
 /// A valley save made by main at 93ffd07 (an 8 m valley, seed 7, two oaks
@@ -350,15 +352,17 @@ fn a_valley_saved_with_leaves_and_noted_ground_round_trips() {
     // reaches: was cd949ac4d95532c8, 9da1d4bbf7ff9ab2; and with the lit
     // rule's version 4, its 8 cells alight taking the fuel they hold as what
     // they caught with at their next reaction, and burning in step with what
-    // is left: was 9f23789e52b1681d, cf6359662024cb42.)
-    old_save(name, 0x7881_f33c_c80d_3cff, ("72f94e7a4be48625", "b13f5b8faca486c0"), ("57d939d74637616e", "941ec8da39ac2d01"));
+    // is left: was 9f23789e52b1681d, cf6359662024cb42; and
+    // with the sky's light coming into a window through its sides: was
+    // 57d939d74637616e, 941ec8da39ac2d01.)
+    old_save(name, 0x7881_f33c_c80d_3cff, ("72f94e7a4be48625", "b13f5b8faca486c0"), ("325c430718d4a0f4", "ca40e9d81c6742f7"));
     let b = std::fs::read(format!("{}/tests/old-saves/{name}", env!("CARGO_MANIFEST_DIR"))).unwrap();
     let again = Sandbox::load_bytes_local(&b).unwrap().save_bytes().unwrap();
     for (path, s) in [("strict", Sandbox::load_bytes(&again)), ("local", Sandbox::load_bytes_local(&again))] {
         let mut s = s.unwrap_or_else(|e| panic!("{path}: refused: {e}"));
         assert_eq!(s.save_bytes().as_deref(), Ok(&again[..]), "{path}: saved back bit for bit");
         s.step(3);
-        assert_eq!((s.state_digest().as_str(), s.hash().as_str()), ("57d939d74637616e", "941ec8da39ac2d01"), "{path}: 3 ticks on");
+        assert_eq!((s.state_digest().as_str(), s.hash().as_str()), ("325c430718d4a0f4", "ca40e9d81c6742f7"), "{path}: 3 ticks on");
     }
 }
 
@@ -390,7 +394,8 @@ fn old_valley(name: &str, sum: u64, load: fn(&[u8]) -> Result<Sandbox, String>, 
 /// and the grass and leaves rows of then (`gen::FVGR`): the state digest
 /// and engine hash that build gave it on loading. Three and twenty ticks
 /// on are what main gives it: a save of e9c6e32 itself runs on otherwise
-/// on main too (the engine's fixes since; 199657be's below runs on as it
+/// on main too (the engine's fixes since, and the sky's light coming into a
+/// window through its sides; 199657be's below runs on as it
 /// did until bug 36, steam in its ground condenses within the tick).
 /// Saved again it says FVGR, reads back the same locally, and from a
 /// peer: a friend joins it (the host's save on the peer's path) and both
@@ -401,7 +406,7 @@ fn old_valley(name: &str, sum: u64, load: fn(&[u8]) -> Result<Sandbox, String>, 
 fn a_valley_saved_before_27_dec_with_touched_grass_opens_as_it_was() {
     use fv_core::substance::table_before_27_dec;
     let name = "valley-touched-grass-61157fe.fvsb";
-    let then = [("f17e0e3675b02572", "39dd932d17e9aecb"), ("2ce0a490964542f1", "15a49b8778a2c32c"), ("df4823ac6a4d37df", "b1b536147242864e")];
+    let then = [("f17e0e3675b02572", "39dd932d17e9aecb"), ("9e7481467403328a", "a17d4ed5c964c91a"), ("dfe85d8d364b65f4", "92bca0a58b71f274")];
     let mut s = old_valley(name, 0x2e13_c192_417e_8c45, Sandbox::load_bytes_local_before_27_dec, then);
     let w = &s.sim().world;
     assert_eq!(w.gen.as_ref().unwrap().gen.tag().tag, *b"FVGR");
@@ -437,13 +442,14 @@ fn a_valley_saved_before_27_dec_with_touched_grass_opens_as_it_was() {
 /// FVG2, made again with even soil as then: on the local path and a peer's
 /// alike, the state digest and engine hash that build gave it, loaded; three
 /// and twenty ticks on are what main gives it (moved with bug 36, steam in
-/// its ground condenses within the tick; and with bug 135, the air in solid
-/// stone at the stone's temperature).
+/// its ground condenses within the tick; with bug 135, the air in solid
+/// stone at the stone's temperature; and with the sky's light coming into a
+/// window through its sides).
 #[cfg(all(feature = "bodies", feature = "rot", feature = "plants"))]
 #[test]
 fn a_valley_saved_before_the_plants_opens_with_its_own_ground() {
     let name = "valley-before-plants-199657be.fvsb";
-    let then = [("ec6a434b905daaea", "e8a79abe76a98057"), ("f9f0d76a385af8b1", "2ab9354dce97df97"), ("ec87023bcbb5779c", "2c20a6b155f941b3")];
+    let then = [("ec6a434b905daaea", "e8a79abe76a98057"), ("a1354a707e58c178", "91f725f8cd177d25"), ("4f668ad105d18ccf", "6d83c21c57072fb5")];
     for load in [Sandbox::load_bytes_local as fn(&[u8]) -> Result<Sandbox, String>, Sandbox::load_bytes] {
         let s = old_valley(name, 0x6108_4089_4675_f676, load, then);
         let g = &s.sim().world.gen.as_ref().unwrap().gen;
@@ -549,7 +555,9 @@ fn a_save_from_before_plants_c_opens_converted() {
     check(&s, "converted");
     s.step(10);
     check(&s, "converted, 10 ticks on");
-    // (10 ticks on moved with bug 85: its light grass takes and sends heat in shares.)
-    assert_eq!((at.as_str(), s.state_digest().as_str()), ("7b681ef5f365e93f", "0f525aa85146d835"));
+    // (10 ticks on moved with bug 85: its light grass takes and sends heat in
+    // shares; and with the sky's light coming in through the box's sides: was
+    // 0f525aa85146d835.)
+    assert_eq!((at.as_str(), s.state_digest().as_str()), ("7b681ef5f365e93f", "3b7cab6acbfcb81f"));
     assert!(Sandbox::load_bytes(&b).err().unwrap().contains("its own length"));
 }

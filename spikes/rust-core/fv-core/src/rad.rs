@@ -240,6 +240,9 @@ pub struct Light {
     /// With [`Light::hand_back`]: the window's own infrared that left by a
     /// side or the floor this tick, booked as gone (µJ).
     pub ir_out_sides: i64,
+    /// The land seen outward from each side cell ([`Horizon`]): derived
+    /// from the box and its generator, never saved.
+    pub horizon: Horizon,
 }
 
 /// Sunlight, moonlight, skylight, the sky's heat and the surroundings' heat
@@ -353,7 +356,7 @@ impl Steady {
 }
 
 impl Light {
-    pub fn new(n: usize) -> Light { Light { incident: vec![[0; 3]; n], glow: vec![[0; 3]; n], dose: vec![0; n], absorbed: Vec::new(), record_bands: false, steady_bands: Default::default(), field: None, steady: None, implicit: Vec::new(), hand_back: None, ir_out_sides: 0 } }
+    pub fn new(n: usize) -> Light { Light { incident: vec![[0; 3]; n], glow: vec![[0; 3]; n], dose: vec![0; n], absorbed: Vec::new(), record_bands: false, steady_bands: Default::default(), field: None, steady: None, implicit: Vec::new(), hand_back: None, ir_out_sides: 0, horizon: Horizon::default() } }
 }
 
 /// How radiation travels. Both keep the same books and give the same kind
@@ -375,7 +378,7 @@ pub fn radiate_by(mode: Radiation, w: &mut World, sky: &Sky, light: &mut Light) 
     match mode {
         Radiation::Packets => radiate(w, sky, light),
         // (Its windows hold every brick: nothing stops outside them.)
-        Radiation::Field => { light.implicit.clear(); crate::field::radiate(w, sky, light) }
+        Radiation::Field => { light.implicit.clear(); refresh_horizon(w, light); crate::field::radiate(w, sky, light) }
     }
 }
 
@@ -1407,22 +1410,240 @@ fn sky_packets(w: &World, sky: &Sky, x: usize, y: usize, out: &mut Vec<Packet>, 
     total
 }
 
+/// The box's four sides, in the order [`Horizon`] keeps them: (axis, the
+/// outward direction along it).
+pub const SIDES: [(usize, i64); 4] = [(0, -1), (0, 1), (1, -1), (1, 1)];
+
+/// A side cell that lies below the land just outside it: it sees no sky.
+pub const HORIZON_CLOSED: i32 = i32::MAX;
+
+/// How far out (cells) the land is read cell by cell, with its edits
+/// (buildings, digging, trees), and how far the generator's ground is read
+/// beyond that (205 m).
+const HORIZON_NEAR: i64 = 16;
+const HORIZON_FAR: i64 = 2_048;
+
+/// The land beyond the box's sides, as each side cell sees it straight
+/// outward: the sine (Q16) of the highest land's elevation above the cell's
+/// centre, or [`HORIZON_CLOSED`]. Light from the side's open air comes from
+/// the sky above it and from the land (infrared at the air's temperature,
+/// no light) below it.
+///
+/// - **A generated world**: the top opaque cell of each column out to
+///   [`HORIZON_NEAR`], from its kept solids and edits, then the generator's
+///   ground out to [`HORIZON_FAR`] (every 4 cells, the step doubling every
+///   16 samples). A cell is closed when the column just outside it rises
+///   to its top or higher (a tunnel's mouth at the box's edge).
+/// - **A box built cell by cell**: flat open ground at each side's foot,
+///   the height of the side's own column: the horizon is level above its
+///   top opaque cell and closed below it.
+///
+/// Named approximations: one azimuth per cell (oblique light uses the
+/// straight-out profile); only a column's top counts, so an overhang
+/// outside is not seen; edits farther than [`HORIZON_NEAR`] are not seen;
+/// the horizon is never below level (on a ridge, what lies below level is
+/// land farther than [`HORIZON_FAR`], not sky); light the land outside
+/// reflects is not counted.
+#[derive(Clone, Default, PartialEq, Debug)]
+pub struct Horizon {
+    /// What the horizon was worked out from ([`horizon_key`]); 0 before it is.
+    key: u64,
+    nz: usize,
+    /// Per side ([`SIDES`]), per cell along it (y on the x sides, x on the
+    /// y sides), per height: `along * nz + z`.
+    sides: [Vec<i32>; 4],
+    /// Set by [`window_horizon`]: a detailed window's, from its parent.
+    window: bool,
+}
+
+impl Horizon {
+    /// Side `side`'s cell `along` it at height `z`.
+    #[inline]
+    pub fn at(&self, side: usize, along: usize, z: usize) -> i32 {
+        self.sides[side].get(along * self.nz + z).copied().unwrap_or(0)
+    }
+    /// The four sides one after another (the GPU's buffer).
+    pub fn flat(&self) -> Vec<i32> { self.sides.iter().flatten().copied().collect() }
+}
+
+/// The share (Q16) of what a side face takes in that comes from the sky
+/// above a horizon of sine `seen` (Q16), in every direction alike: of
+/// cosine-weighted directions, those from higher than it,
+/// (acos s − s√(1 − s²)) / π. Half for a level horizon, none when closed.
+/// The packets get it by drawing directions ([`surroundings`]); the field
+/// method ([`crate::field`]) takes it whole. Tabulated every 1/64 of the
+/// sine (worked out once, off line), straight lines between.
+pub(crate) fn sky_share_q16(seen: i32) -> i64 {
+    const SHARE: [i64; 65] = [32768, 32116, 31464, 30813, 30162, 29512, 28862, 28214, 27566, 26920, 26276, 25633, 24991, 24352, 23715, 23080, 22447, 21817, 21190, 20566, 19945, 19328, 18714, 18104, 17497, 16895, 16297, 15704, 15115, 14531, 13953, 13380, 12812, 12251, 11695, 11146, 10604, 10068, 9540, 9019, 8506, 8002, 7505, 7018, 6540, 6071, 5613, 5165, 4728, 4303, 3890, 3489, 3102, 2729, 2372, 2030, 1705, 1399, 1113, 849, 609, 396, 216, 77, 0];
+    if seen == HORIZON_CLOSED { return 0 }
+    let s = (seen as i64).clamp(0, 65_536);
+    let (k, f) = ((s / 1_024) as usize, s % 1_024);
+    if k >= 64 { return 0 }
+    SHARE[k] + (SHARE[k + 1] - SHARE[k]) * f / 1_024
+}
+
+/// The sine (Q16) of the elevation of a height `dh2` above, at a distance
+/// `s2` out (both in half cells).
+fn elevation_q16(dh2: i64, s2: i64) -> i32 {
+    let r = crate::tables::isqrt((dh2 * dh2 + s2 * s2) as u64) as i64;
+    (dh2 * 65_536 / r.max(1)) as i32
+}
+
+/// The sine (Q16) of a [`lambert`] direction's elevation, looking back
+/// along it: a packet heading down came from that high. Its directions are
+/// unit vectors in Q16, so this is −d.z.
+#[inline]
+fn came_from_q16(d: [i64; 3]) -> i32 { (-d[2]) as i32 }
+
+/// The top face (cells, from the box's floor) of the highest opaque cell of
+/// box column (x, y); 0 if none.
+fn top_opaque_inside(w: &World, x: usize, y: usize) -> i64 {
+    (0..w.nz).rev().find(|&z| w.get(x, y, z).opaque(&w.subs)).map_or(0, |z| z as i64 + 1)
+}
+
+/// What the horizon depends on: the box's size, where it lies in the
+/// generator's world (`origin`: its brick (0, 0, 0) as a brick of the
+/// generator's own box) and the edits of every region its near land lies
+/// in.
+fn horizon_key(g: &crate::world::GenSource, origin: [i32; 3], dims: [usize; 3]) -> u64 {
+    let c = [g.corner[0] + origin[0], g.corner[1] + origin[1], g.corner[2] + origin[2]];
+    let mut h = hash(dims[0] as u64, dims[1] as u64, dims[2] as u64, 0x40_e1);
+    h = hash(h, c[0] as u32 as u64, c[1] as u32 as u64, c[2] as u32 as u64);
+    let near = (HORIZON_NEAR as i32 + B as i32 - 1) / B as i32;
+    let lo = crate::gen::region_of([c[0] - near, c[1] - near, 0]);
+    let hi = crate::gen::region_of([c[0] + (dims[0] / B) as i32 + near, c[1] + (dims[1] / B) as i32 + near, 0]);
+    for ry in lo[1]..=hi[1] { for rx in lo[0]..=hi[0] {
+        h = hash(h, rx as u32 as u64, ry as u32 as u64, g.edits.region_hash([rx, ry]).unwrap_or(0));
+    }}
+    h | 1
+}
+
+/// Works the box's horizon out again if what it depends on changed (see
+/// [`Horizon`]): from its generator if it has one, else as flat ground at
+/// its sides' feet (worked out afresh each tick: a column scan per side
+/// cell). Kept as it is when [`window_horizon`] set it for this box.
+pub fn refresh_horizon(w: &World, light: &mut Light) {
+    if light.horizon.window && light.horizon.nz == w.nz && light.horizon.sides[0].len() == w.ny * w.nz && light.horizon.sides[2].len() == w.nx * w.nz { return }
+    light.horizon = match w.gen.as_deref() {
+        Some(g) => {
+            let dims = [w.nx, w.ny, w.nz];
+            let key = horizon_key(g, [0; 3], dims);
+            if key == light.horizon.key && !light.horizon.window { return }
+            build_horizon(dims, &w.subs, key, |s, a, x, y| land_out(g, [0; 3], dims, &w.subs, s, a, x, y))
+        }
+        None => flat_horizon(w),
+    }
+}
+
+/// The horizon of a detailed window, box `ww`, whose brick (0, 0, 0) is
+/// brick `lo` of the generated world `parent`: the land beyond its sides is
+/// the parent's, as generated with its edits (the parent's live cells are
+/// not read: a change there is seen once it is in the edit log). Without a
+/// generator the window gets flat ground at its sides' feet.
+pub fn window_horizon(parent: &World, lo: [i32; 3], ww: &World, light: &mut Light) {
+    let Some(g) = parent.gen.as_deref() else { light.horizon = flat_horizon(ww); light.horizon.window = true; return };
+    let dims = [ww.nx, ww.ny, ww.nz];
+    let key = horizon_key(g, lo, dims);
+    if key == light.horizon.key && light.horizon.window { return }
+    light.horizon = build_horizon(dims, &ww.subs, key, |s, a, x, y| land_out(g, lo, dims, &ww.subs, s, a, x, y));
+    light.horizon.window = true;
+}
+
+fn flat_horizon(w: &World) -> Horizon {
+    let nz = w.nz;
+    let mut sides: [Vec<i32>; 4] = Default::default();
+    for (s, &(axis, dir)) in SIDES.iter().enumerate() {
+        let len = [w.ny, w.nx][axis];
+        let edge = if dir < 0 { 0 } else { [w.nx, w.ny][axis] - 1 };
+        let mut v = vec![0i32; len * nz];
+        for a in 0..len {
+            let (ex, ey) = if axis == 0 { (edge, a) } else { (a, edge) };
+            let top = top_opaque_inside(w, ex, ey);
+            for z in 0..top.min(nz as i64) as usize { v[a * nz + z] = HORIZON_CLOSED }
+        }
+        sides[s] = v;
+    }
+    Horizon { key: 0, nz, sides, window: false }
+}
+
+/// The land seen outward from side `side`'s edge column (ex, ey) of a box
+/// of `dims` cells whose brick (0, 0, 0) is brick `origin` of `g`'s box:
+/// (distance, top face height), both in cells from the box's floor.
+fn land_out(g: &crate::world::GenSource, origin: [i32; 3], dims: [usize; 3], subs: &[Substance], side: usize, _a: usize, ex: usize, ey: usize) -> Vec<(i64, i64)> {
+    let (axis, dir) = SIDES[side];
+    let bi = B as i64;
+    // The edge column in g's box's cells.
+    let (bx0, by0) = (origin[0] as i64 * bi + ex as i64, origin[1] as i64 * bi + ey as i64);
+    let out = |s: i64| -> (i64, i64) { if axis == 0 { (bx0 + dir * s, by0) } else { (bx0, by0 + dir * s) } };
+    let z0 = (g.corner[2] + origin[2]) as i64 * bi;
+    let (gx0, gy0) = (g.corner[0] as i64 * bi, g.corner[1] as i64 * bi);
+    let top_brick = (dims[2] / B) as i32 - 1 + origin[2];
+    let mut land: Vec<(i64, i64)> = Vec::with_capacity(80);
+    for s in 1..=HORIZON_NEAR {
+        let (x, y) = out(s);
+        let (bx, by) = (x.div_euclid(bi) as i32, y.div_euclid(bi) as i32);
+        let (lx, ly) = (x.rem_euclid(bi) as usize, y.rem_euclid(bi) as usize);
+        let span = g.gen.column_span(bx + g.corner[0], by + g.corner[1]).1 - g.corner[2];
+        let mut top = 0;
+        'col: for bz in (origin[2]..=span.max(top_brick)).rev() {
+            let k = g.kept([bx, by, bz]);
+            for lz in (0..B).rev() {
+                if k.cell((lz * B + ly) * B + lx).opaque(subs) { top = bz as i64 * bi + lz as i64 + 1 - origin[2] as i64 * bi; break 'col }
+            }
+        }
+        land.push((s, top));
+    }
+    let (mut s, mut step, mut k) = (HORIZON_NEAR, 4, 0);
+    while s < HORIZON_FAR {
+        s += step;
+        k += 1;
+        if k % 16 == 0 { step *= 2 }
+        let (x, y) = out(s);
+        land.push((s, g.gen.height(gx0 + x, gy0 + y) + 1 - z0));
+    }
+    land
+}
+
+fn build_horizon(dims: [usize; 3], _subs: &[Substance], key: u64, land: impl Fn(usize, usize, usize, usize) -> Vec<(i64, i64)>) -> Horizon {
+    let [nx, ny, nz] = dims;
+    let mut sides: [Vec<i32>; 4] = Default::default();
+    for (s, &(axis, dir)) in SIDES.iter().enumerate() {
+        let len = [ny, nx][axis];
+        let edge = if dir < 0 { 0 } else { [nx, ny][axis] - 1 };
+        let mut v = vec![0i32; len * nz];
+        for a in 0..len {
+            let (ex, ey) = if axis == 0 { (edge, a) } else { (a, edge) };
+            let prof = land(s, a, ex, ey);
+            for (z, h) in v[a * nz..(a + 1) * nz].iter_mut().enumerate() {
+                let z = z as i64;
+                if prof[0].1 > z { *h = HORIZON_CLOSED; continue }
+                // No lower than level: below it lies land beyond the last sample.
+                *h = prof.iter().map(|&(d, top)| elevation_q16(2 * (top - z) - 1, 2 * d)).max().unwrap_or(0).max(0);
+            }
+        }
+        sides[s] = v;
+    }
+    Horizon { key, nz, sides, window: false }
+}
+
 /// Heat radiation from the surroundings beyond the box's sides, at the air's
-/// temperature (the land around continues at it), onto edge cell (x, y, z)
-/// through its outward side faces. An open cell gets it as packets that
+/// temperature (the land around continues at it), and the sky's light from
+/// above the horizontal, onto edge cell (x, y, z) through its outward side
+/// faces (an opaque one lies against the land outside: no sky). An open cell gets it as packets that
 /// travel in; an opaque cell absorbs its share (its emissivity) at its
 /// face, returned as the second value. Returns (energy sent in as packets,
 /// energy absorbed at faces).
-fn surroundings(w: &World, sky: &Sky, c: &Cell, x: usize, y: usize, z: usize, out: &mut Vec<Packet>) -> (i64, i64) {
-    let edge_faces: [(usize, i64); 4] = [(0, -1), (0, 1), (1, -1), (1, 1)];
+fn surroundings(w: &World, sky: &Sky, hz: &Horizon, c: &Cell, x: usize, y: usize, z: usize, out: &mut Vec<Packet>) -> (i64, i64) {
     let opaque = c.opaque(&w.subs);
     let e_face = (Power(tables().sigma_t4[k_index(w.ambient.0)] * FACE_MM2 / 1_000_000) * TICK).0;
     let t_sky = sky_temperature(sky, w.ambient);
     let e_sky = (Power(tables().sigma_t4[k_index(t_sky.0)] * FACE_MM2 / 1_000_000) * TICK).0;
+    let sky_mj = (Power(sky.sky_w_m2 * FACE_MM2) * TICK).0;
     let (mut sent, mut absorbed) = (0, 0);
     let mut stream = Stream(hash(w.seed, w.tick, w.dense_index(x, y, z) as u64, 0x5d6));
-    for (axis, dir) in edge_faces {
+    for (side, (axis, dir)) in SIDES.into_iter().enumerate() {
         let p = [x as i64, y as i64][axis] + dir;
+        let seen = hz.at(side, [y, x][axis], z);
         if p >= 0 && p < [w.nx, w.ny][axis] as i64 { continue }
         if opaque {
             let s = &w.subs[c.substance as usize];
@@ -1431,14 +1652,28 @@ fn surroundings(w: &World, sky: &Sky, c: &Cell, x: usize, y: usize, z: usize, ou
             for part in 0..STEADY_EVERY as usize {
                 let mut pos = centre(x, y, z, &mut stream);
                 pos[axis] = if dir < 0 { [x, y][axis] as i64 * ONE } else { ([x, y][axis] as i64 + 1) * ONE - 1 };
-                // Through open air, what heads down came from the sky beyond
-                // and what heads up from the land beyond (at the air's
-                // temperature): the two halves of a side face's view.
+                // Through open air, what came from above the land outside
+                // ([`Horizon`]) came from the sky beyond, and the rest from
+                // the land beyond (at the air's temperature).
                 let d = lambert(&mut stream, axis, -dir);
-                let (e, k) = if d[2] < 0 { (e_sky, kelvin(t_sky)) } else { (e_face, kelvin(w.ambient)) };
+                let from_sky = seen != HORIZON_CLOSED && came_from_q16(d) > seen;
+                let (e, k) = if from_sky { (e_sky, kelvin(t_sky)) } else { (e_face, kelvin(w.ambient)) };
                 let e = split_steady(e)[part];
                 if e > 0 { out.push(Packet { pos, dir: d, energy: e, band: IR as u8, bounces: 0, kelvin: k, stream: Stream(stream.next()) }) }
                 sent += e;
+                // The sky's light, as the top lets it in ([`sky_packets`]):
+                // what comes from the open sky beyond, the same per face as
+                // the top's, so a side face with a level horizon takes half
+                // of it, as a vertical face under an even sky does. (What
+                // comes from the land would be its reflected light: not
+                // counted.)
+                if from_sky && sky_mj > 0 {
+                    let r = stream.below(100);
+                    let band = if r < 45 { IR } else if r < 60 { RED } else if r < 77 { GREEN } else { BLUE };
+                    let e = split_steady(sky_mj)[part];
+                    if e > 0 { out.push(Packet { pos, dir: d, energy: e, band: band as u8, bounces: 0, kelvin: SUN_K, stream: Stream(stream.next()) }) }
+                    sent += e;
+                }
             }
         }
     }
@@ -1503,10 +1738,10 @@ struct SteadyWork { packets: [Vec<Packet>; STEADY_PARTS], beams: [Vec<Beam>; STE
 /// surroundings' heat through the box's sides, the sky on the top layer, and
 /// low sun and moon through the sunward sides. Returns what the cell
 /// absorbed at its outward faces.
-fn steady_sources(w: &World, sky: &Sky, c: &Cell, x: usize, y: usize, z: usize, part: usize, sw: &mut SteadyWork) -> i64 {
+fn steady_sources(w: &World, sky: &Sky, hz: &Horizon, c: &Cell, x: usize, y: usize, z: usize, part: usize, sw: &mut SteadyWork) -> i64 {
     let (sl, bl, skyin) = (&mut sw.packets[part], &mut sw.beams[part], &mut sw.sky_in[part]);
     // The surroundings' heat radiation through the box's sides.
-    let (sent_in, absorbed) = if x == 0 || y == 0 || x == w.nx - 1 || y == w.ny - 1 { surroundings(w, sky, c, x, y, z, sl) } else { (0, 0) };
+    let (sent_in, absorbed) = if x == 0 || y == 0 || x == w.nx - 1 || y == w.ny - 1 { surroundings(w, sky, hz, c, x, y, z, sl) } else { (0, 0) };
     *skyin += sent_in + absorbed;
     if z == w.nz - 1 { *skyin += sky_packets(w, sky, x, y, sl, bl) }
     // Low sun also crosses the box's sunward sides through open air.
@@ -1596,6 +1831,9 @@ pub fn radiate(w: &mut World, sky: &Sky, light: &mut Light) {
     // The light's per-cell arrays are the held cells' (a split window's
     // light comes back from a save at its full box's size).
     if light.glow.len() != n { light.glow.resize(n, [0; 3]) }
+    refresh_horizon(w, light);
+    let horizon = std::mem::take(&mut light.horizon);
+    let hz = &horizon;
     // On the thread pool unless asked not to (`world::THREADS`). Every
     // split below gives the same bits: deposits are integer atomic sums,
     // tallies integer sums, and gathers keep cell order.
@@ -1626,7 +1864,7 @@ pub fn radiate(w: &mut World, sky: &Sky, light: &mut Light) {
                 let part = steady_part(x, y, z);
                 if mask & 1 << part == 0 { continue }
                 // Absorbed at the face: the surface gains it.
-                sabs[l] = steady_sources(wr, sky, &wr.cells[i], x, y, z, part, sw);
+                sabs[l] = steady_sources(wr, sky, hz, &wr.cells[i], x, y, z, part, sw);
             }
         };
         #[cfg(feature = "parallel")]
@@ -1655,7 +1893,7 @@ pub fn radiate(w: &mut World, sky: &Sky, light: &mut Light) {
             if !(x == 0 || y == 0 || x == w.nx - 1 || y == w.ny - 1 || z == w.nz - 1) { continue }
             let part = steady_part(x, y, z);
             if mask & 1 << part == 0 { continue }
-            steady_sources(w, sky, &w.outside_air, x, y, z, part, &mut sw);
+            steady_sources(w, sky, hz, &w.outside_air, x, y, z, part, &mut sw);
         }
         steady_work.push(sw);
     }
@@ -1780,6 +2018,7 @@ pub fn radiate(w: &mut World, sky: &Sky, light: &mut Light) {
         }
     }
     light.steady = Some(st);
+    light.horizon = horizon;
     settle(w, &to_solid, &to_gas, &emitted, &decay_heat, &edge);
 }
 
@@ -1802,7 +2041,7 @@ pub fn walks(w: &World, sky: &Sky, light: &Light, slots: u32) -> Walks {
             let i = b * BRICK_CELLS + l;
             emit(w, i, x, y, z, &mut packets);
             if mask & 1 << steady_part(x, y, z) == 0 { continue }
-            if x == 0 || y == 0 || x == w.nx - 1 || y == w.ny - 1 { surroundings(w, sky, &w.cells[i], x, y, z, &mut steady); }
+            if x == 0 || y == 0 || x == w.nx - 1 || y == w.ny - 1 { surroundings(w, sky, &light.horizon, &w.cells[i], x, y, z, &mut steady); }
             if z == w.nz - 1 { sky_packets(w, sky, x, y, &mut steady, &mut beams); }
             if !w.cells[i].opaque(&w.subs) {
                 for axis in 0..2 {

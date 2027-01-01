@@ -552,6 +552,7 @@ fn profiling() -> bool {
 
 /// One tick of radiation as a field.
 pub fn radiate(w: &mut World, sky: &Sky, light: &mut Light) {
+    let horizon = light.horizon.clone();
     let prof = profiling();
     let t0 = std::time::Instant::now();
     let mark = |what: &str| if prof { eprintln!("  {what}: {:.2} ms", t0.elapsed().as_secs_f64() * 1e3) };
@@ -666,14 +667,31 @@ pub fn radiate(w: &mut World, sky: &Sky, light: &mut Light) {
             in_total += ir_top;
             if g.opaque[l] { caught.hit(IR, l, face(2, 1), ir_top) } else { src.add_face(IR, l, face(2, -1), ir_top) }
         }}
+        // Through open air a side face takes the sky above the land outside
+        // (rad::Horizon) and the land below it, as the packets do: half and
+        // half for a level horizon. Skylight comes in the same way.
+        let sky_col = (Power(sky.sky_w_m2 * FACE_MM2) * TICK).0;
+        let sky_split = { let r = sky_col * 15 / 100; let gr = sky_col * 17 / 100; let bl = sky_col * 23 / 100; [sky_col - r - gr - bl, r, gr, bl] };
         for axis in 0..2 {
             let other = 1 - axis;
-            for (edge, out) in [(0, -1i64), (g.dims[axis] - 1, 1)] {
+            for (side, (edge, out)) in [(2 * axis, (0, -1i64)), (2 * axis + 1, (g.dims[axis] - 1, 1))] {
                 for z in 0..g.dims[2] { for o in 0..g.dims[other] {
                     let mut p = [0usize; 3];
                     p[axis] = edge; p[other] = o; p[2] = z;
                     let l = (p[2] * g.dims[1] + p[1]) * g.dims[0] + p[0];
-                    if g.opaque[l] { in_total += ir_land; caught.hit(IR, l, face(axis, out), ir_land) } else { in_total += ir_air; src.add_face(IR, l, face(axis, -out), ir_air) }
+                    if g.opaque[l] { in_total += ir_land; caught.hit(IR, l, face(axis, out), ir_land); continue }
+                    let seen = horizon.at(side, o, z);
+                    let share = crate::rad::sky_share_q16(seen);
+                    let ir = if seen == 0 { ir_air } else { ir_land + (ir_top - ir_land) * share / 65_536 };
+                    in_total += ir;
+                    src.add_face(IR, l, face(axis, -out), ir);
+                    if sky_col > 0 && share > 0 {
+                        for b in 0..4 {
+                            let e = sky_split[b] * share / 65_536;
+                            in_total += e;
+                            src.add_face(b, l, face(axis, -out), e);
+                        }
+                    }
                 }}
             }
         }

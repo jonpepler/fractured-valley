@@ -1342,3 +1342,32 @@ fn a_world_loaded_mid_step_lists_its_bricks_otherwise_and_plays_the_same() {
     }
     fv_core::world::THREADS.store(0, core::sync::atomic::Ordering::Relaxed);
 }
+
+/// A detailed window's horizon is the valley's land beyond its sides
+/// (rad::window_horizon): worked out from the box's place and the edit log
+/// alone, so a run resumed from a save goes on exactly, horizon and all,
+/// with a dig in the edit log near the fire.
+#[test]
+fn a_window_s_horizon_comes_from_the_valley_and_resumes_exactly() {
+    let (mut a, _) = valley_with(24, true, Params::default(), |g, f| {
+        let mut e = Edits::new();
+        for dy in 0..4 { for dx in 0..4 {
+            let (x, y) = (f[0] + 12 + dx, f[1] + dy);
+            let h = g.height(x, y);
+            for z in h - 3..=h { e.set(g, x, y, z, g.quiet(&fv_core::cell::Cell::default(), z)) }
+        }}
+        e
+    });
+    for t in 0..4 { a.step(); check(&a, t) }
+    let h = &a.light.horizon;
+    let raised = h.flat().iter().any(|&v| v != 0);
+    assert!(raised, "the window sees only level ground beyond its sides");
+    let mut b = checkpoint::import(&checkpoint::export(&a));
+    for t in 0..8 {
+        a.step();
+        b.step();
+        check(&b, t);
+        assert_eq!(b.light.horizon, a.light.horizon, "tick {t}: the window's horizon");
+        assert_eq!(a.hash(), b.hash(), "tick {t}");
+    }
+}

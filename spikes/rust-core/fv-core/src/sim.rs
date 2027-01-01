@@ -250,7 +250,8 @@ pub struct Sim {
     /// bounce outside): no window's own light holds it, so a cell's light is
     /// its window's plus this.
     pub outside_light: Vec<([u16; 3], [i64; 3])>,
-    /// The tick `outside_light` was made at (the world's tick after it), so
+    /// The tick `outside_light` was made at (`world.tick` before it was
+    /// counted on: one less than the world's tick once the step is done), so
     /// a view that reads it again without a step doesn't count it twice.
     pub outside_light_tick: u64,
     /// How the rest of that light ended this tick: out of the valley, or
@@ -719,6 +720,8 @@ impl Sim {
                 let light = if i == 0 { &mut self.light } else { &mut self.lights[i - 1] };
                 // Its own light leaving by a side or the floor goes on to the valley's ground.
                 light.hand_back = Some(Vec::new());
+                // The land beyond the window's sides is the valley's.
+                rad::window_horizon(w, lv.windows[i][0], &wb.as_ref().unwrap().world, light);
                 rad::radiate_by(self.radiation, &mut wb.as_mut().unwrap().world, &self.sky, light);
             });
             timed!(self, 5, {

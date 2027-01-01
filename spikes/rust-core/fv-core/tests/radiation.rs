@@ -678,3 +678,174 @@ fn a_shallow_pool_lets_most_skylight_through_to_its_bed() {
     // (3 % before bug 71's fix and after it; 9 % with a slab's share a cell.)
     assert!((0.02..0.05).contains(&share), "{share:.4}");
 }
+
+/// The ground's light under an even sky, in boxes of one footprint and
+/// three heights (1.6, 3.2 and 6.4 m of air over the ground): the sky's light
+/// comes in through the box's sides as well as its top, so the ground in the
+/// middle reads the same however tall the box, and as on open ground: the
+/// sky's visible share (55 %) of its W/m² on each face. Before the sides let
+/// the sky in, a taller box gave its ground a narrower cone of sky (the
+/// detailed window round a fire, WO28, 27 Dec: ×1.7 to 1.9 darker).
+#[test]
+fn the_ground_under_an_even_sky_reads_the_same_whatever_the_box_height() {
+    for sky_w_m2 in [1i64, 6, 150] {
+        let open = sky_w_m2 as f64 * 0.55;
+        let mut got = Vec::new();
+        for air in [16usize, 32, 64] {
+            let n = 16;
+            let mut sim = Sim::new(ground(n, 3 + air, 3), Sky { sky_w_m2, ..Sky::NIGHT });
+            let ticks = 24 * fv_core::rad::STEADY_PARTS;
+            let mut sum = 0i64;
+            for _ in 0..ticks {
+                sim.step();
+                assert_eq!(sim.energy_gap(), 0, "{sky_w_m2} W/m², {air} cells of air: books");
+                let w = &sim.world;
+                for y in 4..12 { for x in 4..12 { let l = sim.light.incident[w.idx(x, y, 2)]; sum += l[0] + l[1] + l[2] } }
+            }
+            // µJ per cell per tick → W/m² (a 0.01 m² face, 0.05 s).
+            let w_m2 = sum as f64 / (64 * ticks) as f64 * 1e-6 / 0.05 / 0.01;
+            got.push(w_m2);
+        }
+        let bar = if sky_w_m2 >= 100 { 0.03 } else { 0.05 };
+        for (k, &g) in got.iter().enumerate() {
+            assert!((g / open - 1.0).abs() <= bar, "{sky_w_m2} W/m² of sky: the ground got {got:?} W/m² visible at 1.6, 3.2 and 6.4 m of air (box {k}); open ground gets {open:.3}");
+        }
+    }
+}
+
+/// Visible light on flat bare soil's tops in the middle of a box under an
+/// even sky, W/m², over `ticks` ticks; `hill` puts a stone ridge 3 m high
+/// along one side, `gap` cells from the middle patch.
+fn soil_under_sky(n: usize, air: usize, sky_w_m2: i64, hill: Option<usize>) -> f64 {
+    let mut w = World::new(n, n, 8 + air, 7, celsius(10));
+    let subs = w.subs.clone();
+    let soil = Cell::solid_of(SOIL, 1000, 150, celsius(10), &subs);
+    let stone = Cell::solid_of(STONE, 1000, 2, celsius(10), &subs);
+    for z in 0..8 { for y in 0..n { for x in 0..n { w.set(x, y, z, soil) } } }
+    let m = n / 2;
+    if let Some(gap) = hill { for z in 8..8 + 30 { for y in 0..n { for x in m + gap..(m + gap + 6).min(n) { w.set(x, y, z, stone) } } } }
+    let mut sim = Sim::new(w, Sky { sky_w_m2, ..Sky::NIGHT });
+    let ticks = 10 * fv_core::rad::STEADY_PARTS;
+    let (mut sum, mut cells) = (0i64, 0i64);
+    for _ in 0..ticks {
+        sim.step();
+        assert_eq!(sim.energy_gap(), 0);
+        let w = &sim.world;
+        for y in m - 4..m + 4 { for x in m - 4..m + 4 { let l = sim.light.incident[w.idx(x, y, 7)]; sum += l[0] + l[1] + l[2]; cells += 1 } }
+    }
+    sum as f64 / cells as f64 * 1e-6 / 0.05 / 0.01
+}
+
+/// The lead's case (27 Dec): flat bare soil 56 × 56 cells under 3 W/m² of
+/// sky reads the open sky's visible 1.65 W/m² in the middle within 5 %,
+/// with 16 or 64 cells of air over it (it read 1.26 and 0.32 while the sky
+/// came in only at the top).
+#[test]
+fn flat_soil_reads_the_open_sky_in_a_low_box_and_a_tall_one() {
+    for air in [16, 64] {
+        let got = soil_under_sky(56, air, 3, None);
+        assert!((got / 1.65 - 1.0).abs() <= 0.05, "{air} cells of air: flat soil reads {got:.3} W/m², the open sky gives 1.65");
+    }
+}
+
+/// And beside a hill (a stone ridge 3 m high, 1 m away) it reads less than
+/// on open ground: the sky the ridge hides doesn't come in round it.
+#[test]
+fn soil_beside_a_hill_reads_less_than_open_ground() {
+    let open = soil_under_sky(56, 40, 3, None);
+    let beside = soil_under_sky(56, 40, 3, Some(10));
+    assert!(beside < open * 0.9, "beside a 3 m ridge 1 m away {beside:.3} W/m², open {open:.3}");
+}
+
+/// Visible light on a tunnel's floor, µJ over `ticks` ticks: a stone box
+/// (2 m of stone, 1.2 m of air over it) with a tunnel 40 cm square running
+/// in 1.6 m from the box's x− side, its mouth open at the side under the
+/// stone; `flooded` fills it with water. The stone is bonded: loose, its
+/// roof sinks into the water in a tick and opens the tunnel to the sky.
+fn tunnel_floor_light(flooded: bool, ticks: u64) -> i64 {
+    let (n, nz) = (24, 32);
+    let mut w = World::new(n, n, nz, 11, celsius(10));
+    let subs = w.subs.clone();
+    let stone = Cell::solid_of(STONE, 1000, 2, celsius(10), &subs);
+    for z in 0..20 { for y in 0..n { for x in 0..n { w.set(x, y, z, stone) } } }
+    let water = Cell::puddle(CELL_MM, celsius(10), &subs);
+    for z in 8..12 { for y in 10..14 { for x in 0..16 { w.set(x, y, z, if flooded { water } else { Cell::air(celsius(10), &subs) }) } } }
+    bond_all(&mut w, natural_bonds);
+    let mut sim = Sim::new(w, Sky { sky_w_m2: 150, ..Sky::NIGHT });
+    let mut lit = 0i64;
+    for _ in 0..ticks {
+        sim.step();
+        assert_eq!(sim.energy_gap(), 0);
+        let w = &sim.world;
+        for y in 10..14 { for x in 0..16 { let l = sim.light.incident[w.idx(x, y, 8)]; lit += l[0] + l[1] + l[2] } }
+    }
+    lit
+}
+
+/// A tunnel whose mouth opens at the box's side under the ground sees no
+/// sky: the land outside rises above it (rad::Horizon), dry or flooded.
+/// Before the horizon, the sky's light came in through every open side cell.
+#[test]
+fn a_tunnel_open_at_the_side_under_the_ground_gets_no_skylight() {
+    for flooded in [false, true] {
+        let lit = tunnel_floor_light(flooded, 2 * fv_core::rad::STEADY_PARTS as u64);
+        assert_eq!(lit, 0, "flooded {flooded}: the tunnel's floor got {lit} µJ of visible light");
+    }
+}
+
+/// A box of a generated valley by its river, `bricks` bricks, with `edits`;
+/// the box knows its generator, so the land beyond its sides is the valley's.
+fn valley_box(edits: &fv_core::gen::Edits) -> (Sim, [i32; 3]) {
+    use fv_core::gen::{Generator, Params};
+    let g = Generator::new(0x5eed_0f_7a11e7, Params::default());
+    let y = 400;
+    let rx = g.river_x(y);
+    let ground = (0..32).map(|dx| g.height(rx - 8 + dx, y)).min().unwrap();
+    let corner = [(rx - 8).div_euclid(8) as i32, (y - 16).div_euclid(8) as i32, (ground - 8).div_euclid(8) as i32];
+    let size = [4, 4, 6];
+    let mut w = g.world(edits, corner, size);
+    w.gen = Some(Box::new(fv_core::world::GenSource::new(g.clone(), corner, edits.clone()).with_box(size)));
+    (Sim::new(w, Sky { sky_w_m2: 150, ..Sky::NIGHT }), corner)
+}
+
+/// The lowest open cell of side `side`'s edge column `along`.
+fn lowest_open(w: &World, side: usize, along: usize) -> Option<usize> {
+    let (axis, dir) = fv_core::rad::SIDES[side];
+    let edge = if dir < 0 { 0 } else { [w.nx, w.ny][axis] - 1 };
+    let (x, y) = if axis == 0 { (edge, along) } else { (along, edge) };
+    let top = (0..w.nz).rev().find(|&z| w.get(x, y, z).opaque(&w.subs))?;
+    (top + 1 < w.nz).then_some(top + 1)
+}
+
+/// In a generated valley the land beyond a box's sides is the valley's: the
+/// ground by the river sees its banks rise (a horizon above level), and a
+/// stone pillar built just outside raises it further.
+#[test]
+fn a_box_in_a_valley_sees_its_banks_and_what_is_built_beside_it() {
+    let (mut sim, corner) = valley_box(&fv_core::gen::Edits::new());
+    sim.step();
+    let w = &sim.world;
+    let h = &sim.light.horizon;
+    // Along both x sides (across the valley): the ground beside the river
+    // sees the bank rise above level somewhere.
+    let mut most = i32::MIN;
+    for side in 0..2 { for a in 0..w.ny {
+        if let Some(z) = lowest_open(w, side, a) { if h.at(side, a, z) != fv_core::rad::HORIZON_CLOSED { most = most.max(h.at(side, a, z)) } }
+    }}
+    assert!(most > 0, "the banks don't rise above level: highest sine {most} (Q16)");
+    // A stone pillar 3 cells beyond the x+ side, at the middle row, from
+    // the ground to 3 m above the box's floor.
+    let (a, z) = (16, lowest_open(w, 1, 16).expect("open ground") + 6);
+    let before = h.at(1, a, z);
+    let g = sim.world.gen.as_deref().unwrap();
+    let (gx, gy) = (corner[0] as i64 * 8 + 32 + 2, corner[1] as i64 * 8 + a as i64);
+    let mut e = fv_core::gen::Edits::new();
+    let subs = sim.world.subs.clone();
+    let stone = Cell::solid_of(STONE, 1000, 2, celsius(10), &subs);
+    let z0 = corner[2] as i64 * 8;
+    for gz in g.gen.height(gx, gy)..z0 + 30 { e.set(&g.gen, gx, gy, gz, g.gen.quiet(&stone, gz)) }
+    let (mut built, _) = valley_box(&e);
+    built.step();
+    let after = built.light.horizon.at(1, a, z);
+    assert!(before != fv_core::rad::HORIZON_CLOSED && after > before, "a pillar 3 m tall 30 cm away: the horizon's sine went from {before} to {after} (Q16)");
+}

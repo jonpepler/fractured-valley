@@ -29,11 +29,15 @@ use fv_core::checkpoint;
 /// File, its FNV-1a, and the hashes 0fdeb9a gave it loaded and 3 ticks on
 /// (the generated two: main 93ffd07's).
 const OLD: [(&str, u64, u64, u64); 4] = [
-    // (3 ticks on moved with bug 71: its open water radiates by its depth.)
-    ("box.fvrb", 0x056e_c2b9_57dd_e954, 0x898b_014d_4477_5bfe, 0xac23_c0ca_a7bf_847d),
+    // (3 ticks on moved with bug 71: its open water radiates by its depth;
+    // and with the sky's light coming in through the box's sides, from
+    // 0xac23_c0ca_a7bf_847d.)
+    ("box.fvrb", 0x056e_c2b9_57dd_e954, 0x898b_014d_4477_5bfe, 0x98c3_e26d_999e_8651),
     ("generated.fvs8", 0x98c8_b674_42b2_e04f, 0xe8e9_757e_a417_3314, 0x0dca_ebea_63a6_bccc),
-    // (3 ticks on moved with bug 71: its open water radiates by its depth.)
-    ("box-tick0.fvra", 0x2aa1_9923_2768_172f, 0x4893_48fc_8d96_33e1, 0xc6bd_d393_249a_e9cb),
+    // (3 ticks on moved with bug 71: its open water radiates by its depth;
+    // and with the sky's light coming in through the box's sides, from
+    // 0xc6bd_d393_249a_e9cb.)
+    ("box-tick0.fvra", 0x2aa1_9923_2768_172f, 0x4893_48fc_8d96_33e1, 0x3b88_3901_8408_687c),
     ("generated-tick0.fvs7", 0xc323_1446_d458_bfb7, 0xa6d2_835b_1c27_34dc, 0x18e1_c260_e3a1_5237),
 ];
 

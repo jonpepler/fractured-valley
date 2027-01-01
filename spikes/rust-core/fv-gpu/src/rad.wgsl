@@ -635,6 +635,10 @@ fn surroundings(i: u32, p: vec3<i32>, opq: bool, s: S) {
         let dir = select(-1, 1, f % 2u == 1u);
         let q = p[axis] + dir;
         if (q >= 0 && q < nxy[axis]) { continue; }
+        // rad::Horizon, side by side at R_HZ: the land seen outward.
+        var base = R_HZ + f * U.ny * U.nz;
+        if (f >= 2u) { base = R_HZ + 2u * U.ny * U.nz + (f - 2u) * U.nx * U.nz; }
+        let seen = bitcast<i32>(tab[base + u32(p[1u - axis]) * U.nz + u32(p.z)]);
         if (opq) {
             absorbed = add(absorbed, of_f(sub(ONE_F, s.alb[0]), wc(W_EFACE)));
         } else {
@@ -643,9 +647,19 @@ fn surroundings(i: u32, p: vec3<i32>, opq: bool, s: S) {
                 if (dir < 0) { pos[axis] = p[axis] * ONEQ; } else { pos[axis] = (p[axis] + 1) * ONEQ - 1; }
                 let d = lambert(&st, axis, -dir);
                 var e = wc(W_FACESPLIT + part); var k = u32(wci(W_KAMB));
-                if (d.z < 0) { e = wc(W_SKYESPLIT + part); k = u32(wci(W_KSKY)); }
+                let from_sky = seen != R_HZ_CLOSED && -d.z > seen;
+                if (from_sky) { e = wc(W_SKYESPLIT + part); k = u32(wci(W_KSKY)); }
                 if (gt0(e)) { push_pk(1u, pos, d, e, 0u, k, nxt(&st)); }
                 sent = add(sent, e);
+                // The sky's light from above the land outside (rad::surroundings).
+                if (from_sky && gt0(wc(W_SKYMJ))) {
+                    let r = belowu(&st, 100u);
+                    var band = 3u;
+                    if (r < 45u) { band = 0u; } else if (r < 60u) { band = 1u; } else if (r < 77u) { band = 2u; }
+                    let es = wc(W_SKYSPLIT + part);
+                    if (gt0(es)) { push_pk(1u, pos, d, es, band, R_SUN_K, nxt(&st)); }
+                    sent = add(sent, es);
+                }
             }
         }
     }
