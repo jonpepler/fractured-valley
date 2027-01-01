@@ -27,7 +27,13 @@ const TPS: u32 = 20;
 
 /// One scene: its name, game minutes, and how it is laid out (in the valley
 /// built from seed 1, about a spot near its middle).
-pub struct SpeedScene { pub name: &'static str, pub minutes: f64, pub lay: fn(&mut Sandbox, [i32; 3]) }
+pub struct SpeedScene {
+    pub name: &'static str,
+    pub minutes: f64,
+    pub lay: fn(&mut Sandbox, [i32; 3]),
+    /// Done before each tick (its number from 0), such as a flame held to a cell.
+    pub each: fn(&mut Sandbox, [i32; 3], u32),
+}
 
 /// What a scene did.
 #[derive(Clone, Debug, Default)]
@@ -57,31 +63,49 @@ fn on_ground(s: &Sandbox, x: i32, y: i32) -> [i32; 3] { [x, y, s.ground(x, y) + 
 
 fn person(s: &mut Sandbox, at: [i32; 3], posture: Option<Posture>) -> u64 { s.place_build(at[0] as i64, at[1] as i64, at[2] as i64, Build::MAN, posture) }
 
+const NONE: fn(&mut Sandbox, [i32; 3], u32) = |_, _, _| {};
+
 /// The scenes, in the order they run.
 pub fn scenes() -> Vec<SpeedScene> {
     vec![
-        SpeedScene { name: "empty", minutes: 1.0, lay: |_, _| {} },
-        SpeedScene { name: "person-standing", minutes: 3.0, lay: |s, c| { let g = on_ground(s, c[0], c[1]); person(s, g, None); } },
+        SpeedScene { name: "empty", minutes: 1.0, lay: |_, _| {}, each: NONE },
+        SpeedScene { name: "person-standing", minutes: 3.0, lay: |s, c| { let g = on_ground(s, c[0], c[1]); person(s, g, None); }, each: NONE },
         SpeedScene { name: "ten-deer-lying", minutes: 3.0, lay: |s, c| {
             for k in 0..10 {
                 let g = on_ground(s, c[0] + 4 * (k % 5), c[1] + 6 * (k / 5));
                 s.place_build(g[0] as i64, g[1] as i64, g[2] as i64, Build::DEER, Some(Posture::Bedded));
             }
-        } },
-        SpeedScene { name: "walker", minutes: 2.0, lay: |s, c| { let g = on_ground(s, c[0], c[1]); person(s, g, None); s.walk_to(c[0] + 150, c[1], false); } },
+        }, each: NONE },
+        SpeedScene { name: "walker", minutes: 2.0, lay: |s, c| { let g = on_ground(s, c[0], c[1]); person(s, g, None); s.walk_to(c[0] + 150, c[1], false); }, each: NONE },
         SpeedScene { name: "campfire", minutes: 2.0, lay: |s, c| {
-            // A 40 cm square of kindling, wood over it, lit at four points.
+            // A 40 cm square of kindling, wood over it.
             let g = on_ground(s, c[0], c[1]);
             let _ = s.put_box(g[0], g[1], g[2], g[0] + 3, g[1] + 3, g[2], "solid", KINDLING, true, 0, 15.0);
             let _ = s.put_box(g[0], g[1], g[2] + 1, g[0] + 3, g[1] + 3, g[2] + 1, "solid", WOOD, true, 0, 15.0);
-            for (dx, dy) in [(0, 0), (2, 1), (1, 3), (3, 2)] { s.heat(g[0] + dx, g[1] + dy, g[2], 500); }
+        }, each: |s, c, t| {
+            // Lit at four points: a flame held to each for 3 s, 500 J a
+            // tick, as the sandbox's ignite tool does.
+            if t >= 60 { return }
+            let g = on_ground(s, c[0], c[1]);
+            for (dx, dy) in [(0, 0), (2, 1), (1, 3), (3, 2)] { s.heat(g[0] + dx, g[1] + dy, g[2] - 2, 500); }
         } },
+        SpeedScene { name: "unlit-wood", minutes: 2.0, lay: |s, c| {
+            // The campfire's kindling and wood, never lit: what placing them alone costs.
+            let g = on_ground(s, c[0], c[1]);
+            let _ = s.put_box(g[0], g[1], g[2], g[0] + 3, g[1] + 3, g[2], "solid", KINDLING, true, 0, 15.0);
+            let _ = s.put_box(g[0], g[1], g[2] + 1, g[0] + 3, g[1] + 3, g[2] + 1, "solid", WOOD, true, 0, 15.0);
+        }, each: NONE },
+        SpeedScene { name: "one-stone", minutes: 2.0, lay: |s, c| {
+            // One 10 cm block of stone at air temperature, put on the ground as a player would.
+            let g = on_ground(s, c[0], c[1]);
+            let _ = s.put_box(g[0], g[1], g[2], g[0], g[1], g[2], "solid", STONE, true, 0, 15.0);
+        }, each: NONE },
         SpeedScene { name: "hot-ground", minutes: 1.0, lay: |s, c| {
             // Row 155's repro: what a burnt-out campfire leaves, a 40 cm patch
             // of stone 10 cm deep at 150 °C, with no fire.
             let g = on_ground(s, c[0], c[1]);
             let _ = s.put_box(g[0], g[1], g[2] - 1, g[0] + 3, g[1] + 3, g[2] - 1, "solid", STONE, true, 0, 150.0);
-        } },
+        }, each: NONE },
         SpeedScene { name: "far-hut-sitter", minutes: 2.0, lay: |s, c| {
             // A stone hut 1.2 m square on four posts, roofed, 25 m off, someone sitting in it.
             let (x, y) = (c[0] + 250, c[1] - 100);
@@ -89,7 +113,7 @@ pub fn scenes() -> Vec<SpeedScene> {
             for (dx, dy) in [(0, 0), (11, 0), (0, 11), (11, 11)] { let _ = s.put_box(x + dx, y + dy, g[2], x + dx, y + dy, g[2] + 19, "solid", STONE, true, 0, 15.0); }
             let _ = s.put_box(x, y, g[2] + 20, x + 11, y + 11, g[2] + 20, "solid", STONE, true, 0, 15.0);
             person(s, on_ground(s, x + 6, y + 6), Some(Posture::Sit));
-        } },
+        }, each: NONE },
     ]
 }
 
@@ -124,17 +148,33 @@ pub fn run_scene(sc: &SpeedScene, limit: Limit, sum_ms: f64, wall_s: f64) -> Mea
     let mut times = Vec::new();
     let start = Instant::now();
     let ticks = (sc.minutes * 60.0 * TPS as f64) as u32;
+    // FV_SPEED_TRACE=<scene>: a line a second of the scene's time, to find
+    // where a slow scene's work comes from.
+    let trace = std::env::var("FV_SPEED_TRACE").map_or(false, |v| v == sc.name);
+    let (mut sec_ms, mut sec_worst, mut worst_at) = (0.0f64, 0.0f64, (0u32, 0.0f64));
+    if trace { eprintln!("second\ttick\tlevel\theld\tfine\tburning\tlit\tms_sum\tms_worst"); }
     for _ in 0..ticks {
+        (sc.each)(&mut s, c, m.ticks);
         let t = Instant::now();
         s.step(1);
-        times.push(t.elapsed().as_secs_f64() * 1e3);
+        let ms = t.elapsed().as_secs_f64() * 1e3;
+        times.push(ms);
         m.ticks += 1;
+        if ms > worst_at.1 { worst_at = (m.ticks, ms); }
+        sec_ms += ms; sec_worst = sec_worst.max(ms);
         let sim = s.sim();
         let lv = sim.levels.as_ref();
         let level = lv.map_or(0, |lv| lv.flow.slots.keys.len());
         let keys = &sim.world.index.keys;
         let held = keys.len();
         let awake = lv.map_or(held, |lv| keys.iter().filter(|k| !lv.is_coarse_key(**k)).count());
+        if trace && m.ticks % TPS as u32 == 0 {
+            let cells = &sim.world.cells;
+            let burning = cells.iter().filter(|c| c.lit || c.front > 0).count();
+            let lit = cells.iter().filter(|c| c.lit).count();
+            eprintln!("{}\t{}\t{level}\t{held}\t{awake}\t{burning}\t{lit}\t{sec_ms:.1}\t{sec_worst:.1}", m.ticks / TPS as u32, m.ticks);
+            sec_ms = 0.0; sec_worst = 0.0;
+        }
         m.level_most = m.level_most.max(level);
         m.held_most = m.held_most.max(held);
         m.awake_most = m.awake_most.max(awake);
@@ -142,6 +182,7 @@ pub fn run_scene(sc: &SpeedScene, limit: Limit, sum_ms: f64, wall_s: f64) -> Mea
         if let Some((what, n, l)) = over { m.stopped = Some(format!("{what} {n} over {l} at tick {}", m.ticks)); break }
         if start.elapsed().as_secs_f64() > wall_s { m.stopped = Some(format!("wall clock at tick {}", m.ticks)); break }
     }
+    if trace { eprintln!("worst tick {} at {:.1} ms", worst_at.0, worst_at.1); }
     times.sort_by(|a, b| a.total_cmp(b));
     m.median_ms = times.get(times.len() / 2).copied().unwrap_or(0.0);
     m.worst_ms = times.last().copied().unwrap_or(0.0);

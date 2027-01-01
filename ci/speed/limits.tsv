@@ -8,6 +8,8 @@ empty	64	64	64	-
 person-standing	64			row 151 (engine): the fix isn't on main yet
 ten-deer-lying	64			row 151 (engine): the fix isn't on main yet
 walker	64			row 151 (engine): the fix isn't on main yet
-campfire					-
+campfire	64			row 155 (engine): a lit fire in open coarse air, 50,000 level bricks in 48 s, median 656 ms, worst 5.2 s (1 Jan)
+unlit-wood	64			row 165 (engine): cold wood in the open, 49,570 level bricks by 2 minutes, median 73 ms, worst 2.0 s (1 Jan)
+one-stone	1500	64	64	-
 hot-ground	64			row 155 (engine): hot ground with no fire sets off draughts
 far-hut-sitter	64			row 155 (engine): warmth under a roof isn't handed on
