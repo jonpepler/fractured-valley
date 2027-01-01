@@ -11,7 +11,7 @@
 
 use crate::grass::{Grass, Half, TILE};
 use crate::roe::{founding, Doing, Roe, PATCH};
-use crate::way::Walk;
+use crate::way::{Search, Walk};
 use crate::{Date, Lives, Look};
 use fv_body::units::CELL;
 use fv_body::Bodies;
@@ -21,8 +21,9 @@ use fv_mind_lab::mind::{Action, Seen};
 use fv_wildlife::save::{load_run, save_run};
 
 pub const MAGIC: &[u8; 4] = b"FVLV";
-/// 2: whether the sky follows the date (1 had none that did).
-pub const VERSION: u8 = 2;
+/// 3: a search for a way round, part done (until then it took no time). 2: whether the sky
+/// follows the date (1 had none that did).
+pub const VERSION: u8 = 3;
 
 pub fn encode(l: &Lives) -> Vec<u8> {
     let mut c = Cx::writer();
@@ -41,7 +42,7 @@ pub fn encode(l: &Lives) -> Vec<u8> {
         s.tick = r.time();
         b.minds[0].mind = r.mind.map_store(r.mind.store.clone());
         c.bytes(&mut save_run(&s, &b));
-        rest(&mut Rest::of(r), &mut c);
+        rest(&mut Rest::of(r), &mut c, VERSION);
     }
     [&MAGIC[..], &[VERSION], &c.buf].concat()
 }
@@ -86,7 +87,7 @@ pub fn decode(bytes: &[u8], w: &World, bodies: &Bodies) -> Result<Lives, String>
         let mut r = Roe::new(id, seed, &l.grass);
         r.mind = brain.minds.pop().unwrap().mind;
         let mut x = Rest::of(&r);
-        rest(&mut x, &mut c);
+        rest(&mut x, &mut c, bytes[4]);
         bad(&c)?;
         x.check(w, &l.grass).map_err(|e| format!("lives: {id}: {e}"))?;
         x.put(&mut r);
@@ -130,7 +131,8 @@ fn grass(g: &mut Grass, c: &mut Cx) {
 }
 
 fn walk(w: &mut Walk, c: &mut Cx) {
-    let Walk { goal, round, nearest } = w;
+    // (`search`: at the end of a life, [`rest`].)
+    let Walk { goal, round, nearest, search: _ } = w;
     at(goal, c);
     list(round, [0; 2], c, at);
     nearest.0.ck(c);
@@ -157,7 +159,7 @@ impl Rest {
         let cell = |c: &[i64; 3]| (0..3).all(|k| (0..n[k]).contains(&c[k]));
         // (A look may start a little above the box.)
         let near = |c: &[i64; 3]| (0..3).all(|k| (-100..n[k] + 100).contains(&c[k]));
-        let going = |k: &Walk| place(&k.goal) && k.round.len() <= 1_000 && k.round.iter().all(place) && k.nearest.0 >= 0 && k.nearest.1 <= w.tick;
+        let going = |k: &Walk| place(&k.goal) && k.round.len() <= 1_000 && k.round.iter().all(place) && k.nearest.0 >= 0 && k.nearest.1 <= w.tick && k.search.as_ref().is_none_or(|s| place(&s.at) && s.sound(n[2]));
         let patches = [g.nx, g.ny].map(|v| (v + PATCH - 1) / PATCH);
         if self.saw.len() != g.tiles.len() || self.saw.iter().flatten().any(|&t| t > w.tick) || self.look >= ((2 * g.nx.max(g.ny) + 1) as usize).pow(2) { return Err("what it has seen doesn't fit the world".into()) }
         if self.looking.as_ref().is_some_and(|(i, l)| *i >= g.tiles.len() || !near(&l.from) || !near(&l.to) || !(0..1 << 20).contains(&l.done)) { return Err("a look out of the world".into()) }
@@ -177,9 +179,9 @@ impl Rest {
     }
 }
 
-fn rest(r: &mut Rest, c: &mut Cx) {
+fn rest(r: &mut Rest, c: &mut Cx, version: u8) {
     let Rest { doing, chose, ticks, thinks, saw, look, looking, got, meal, eaten, eating, sated, awake, slept_from } = r;
-    let nowhere = Walk { goal: [0; 2], round: Vec::new(), nearest: (0, 0) };
+    let nowhere = Walk { goal: [0; 2], round: Vec::new(), nearest: (0, 0), search: None };
     let tag = c.v(match doing { Doing::Stand => 0, Doing::Lie => 1, Doing::Walk(_) => 2, Doing::Graze { .. } => 3 });
     if c.reading {
         *doing = match tag {
@@ -213,4 +215,8 @@ fn rest(r: &mut Rest, c: &mut Cx) {
     sated.ck(c);
     awake.ck(c);
     slept_from.ck(c);
+    if version < 3 { return }
+    if let Doing::Walk(w) | Doing::Graze { to: Some(w), .. } = doing {
+        maybe(&mut w.search, Search { at: [0; 2], spots: Vec::new(), next: 0 }, c, |s, c| { at(&mut s.at, c); list(&mut s.spots, [0; 4], c, at); s.next.ck(c) });
+    }
 }

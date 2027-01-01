@@ -293,7 +293,8 @@ impl Roe {
         match &mut self.doing {
             Doing::Walk(w) | Doing::Graze { to: Some(w), .. } => match w.next(b, &sim.world, now) {
                 Way::Go(goal) => { bodies.act(self.id, Act::WalkTo { goal, speed: WALK }, sim); }
-                _ => match &mut self.doing { Doing::Graze { to, .. } => *to = None, d => *d = Doing::Stand },
+                Way::Looking => {}
+                Way::Arrived | Way::Stuck => match &mut self.doing { Doing::Graze { to, .. } => *to = None, d => *d = Doing::Stand },
             },
             Doing::Graze { to, tufts, next, .. } => {
                 // (The one she stepped up to, if it is still there; and another if her body can't

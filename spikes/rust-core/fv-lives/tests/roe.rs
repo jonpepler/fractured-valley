@@ -85,8 +85,9 @@ fn the_body_finds_its_way_round_a_wall() {
     let go = |w: &World| {
         let mut b = Body::new(1, Build::DEER, Build::DEER.mass, [50 * CELL, 70 * CELL, 3 * CELL], Build::DEER.store_uj());
         let mut walk = Walk::to([90 * CELL, 70 * CELL], 0);
-        for t in 0..200u64 {
-            match walk.next(&b, w, t * 20) { Way::Go(p) => { b.pos[0] = p[0]; b.pos[1] = p[1] } end => return (end, b.pos[0] / CELL) }
+        let mut t = 0;
+        while t < 4_000 {
+            match walk.next(&b, w, t) { Way::Looking => t += 1, Way::Go(p) => { b.pos[0] = p[0]; b.pos[1] = p[1]; t += 20 } end => return (end, b.pos[0] / CELL) }
         }
         panic!("still going")
     };
@@ -145,6 +146,37 @@ fn a_life_loaded_halfway_ends_the_same() {
         let bodies = fv_body::save::decode(&fv_body::save::encode(bodies)).unwrap();
         run(&mut (sim, bodies, l), 40);
     }
+}
+
+/// Saved in the middle of looking for a way round, she finds the same one.
+#[test]
+fn a_search_loaded_halfway_finds_the_same_way() {
+    let mut a = place();
+    run(&mut a, 1);
+    while a.1.list[0].mode != fv_body::body::Mode::Stand || a.1.list[0].vel != [0; 3] { run(&mut a, 1); assert!(a.0.world.tick < 100) }
+    let b = &a.1.list[0];
+    let (at, z) = ([b.pos[0], b.pos[1]], b.feet_cell()[2] - 1);
+    let mut walk = Walk::to([at[0] + 3_000_000, at[1]], a.0.world.tick);
+    walk.search = Some(fv_lives::way::Search { at, spots: vec![[0, 0, z, 0]], next: 0 });
+    a.2.list[0].doing = fv_lives::roe::Doing::Walk(walk);
+    let looking = |a: &All| matches!(&a.2.list[0].doing, fv_lives::roe::Doing::Walk(w) if w.search.as_ref().is_some_and(|s| s.spots.len() > 1));
+    run(&mut a, 1);
+    assert!(looking(&a), "still looking after a tick");
+    let bytes = save::encode(&a.2);
+    let sim = fv_core::checkpoint::import(&fv_core::checkpoint::export(&a.0));
+    let bodies = fv_body::save::decode(&fv_body::save::encode(&a.1)).unwrap();
+    let lives = save::decode(&bytes, &sim.world, &bodies).unwrap();
+    assert!(save::encode(&lives) == bytes);
+    let mut b = (sim, bodies, lives);
+    let mut ticks = 0;
+    while looking(&a) {
+        (run(&mut a, 1), run(&mut b, 1));
+        assert!(save::encode(&a.2) == save::encode(&b.2));
+        ticks += 1;
+        assert!(ticks < 40, "under two seconds");
+    }
+    (run(&mut a, 60), run(&mut b, 60));
+    assert!((a.0.hash(), a.1.digest()) == (b.0.hash(), b.1.digest()) && a.1.list[0].pos[0] > at[0], "on her way");
 }
 
 /// The sky stays as it was made unless the lives follow the sun; then it moves with the
