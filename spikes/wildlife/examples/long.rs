@@ -23,7 +23,8 @@
 //!   per day for home ranges. An `E` row: what foxes ate the day before, mg dry by `sim::NDIAG` class.
 //!   A `C` row, for the day before, per species: young and grown under half condition at the day's end, metres walked by all of them,
 //!   and thinks in which the search rules chose instead of the mind.
-//!   A `W` row for each grown fox, for the day before: `W,day,id,` female, metres walked, ticks startled (arousal 800 or more).
+//!   A `W` row for each grown fox, for the day before: `W,day,id,` female, metres walked, ticks startled (arousal 800 or more), turns back.
+//!   (A turn back: a step of `TURN_CM` or more heading more than a right angle off the last such step, if that was within the hour.)
 //!   In the trial `newground`, an `H` row for the first grown hare and fox: `H,id,species,` what it hopes of unknown ground and the rate
 //!   it expects (per mille of the hope it was born with), condition, gut filled (per mille), whether it is on a walk for food.
 //! - `out/rec-meta.csv`: the valley's area and each species' suitable habitat (km², as
@@ -206,7 +207,12 @@ fn ruled(b: &MindBrain) -> [u64; 4] {
     std::array::from_fn(|sp| b.overruled[sp].iter().flat_map(|o| [Rule::Search, Rule::SearchKept].map(|r| o.by[r as usize].iter().sum::<u64>())).sum())
 }
 
-struct Rec { dir: PathBuf, seed: u64, out: Option<(u32, BufWriter<fs::File>)>, animal_ticks: u64, budget: [[u64; 6]; 4], eaten: [i64; NDIAG], walked: [i64; 4], ruled: [u64; 4], foxes: std::collections::BTreeMap<u32, (bool, i64, u32)> }
+struct Rec { dir: PathBuf, seed: u64, out: Option<(u32, BufWriter<fs::File>)>, animal_ticks: u64, budget: [[u64; 6]; 4], eaten: [i64; NDIAG], walked: [i64; 4], ruled: [u64; 4], foxes: std::collections::BTreeMap<u32, (bool, i64, u32, u32)>, steps: std::collections::BTreeMap<u32, Step> }
+/// A grown fox's last place, and its last step of `TURN_CM` or more (by x, y, and when).
+#[derive(Clone, Copy)]
+struct Step { at: (i32, i32), by: (i64, i64), tick: u32 }
+/// A step this long is walking, not hunting about (a fox hunts at 6 m a tick and walks at 18) [D].
+const TURN_CM: i64 = 800;
 
 fn rec_path(dir: &Path, year: u32) -> PathBuf { dir.join(format!("rec-{year:04}.csv")) }
 
@@ -228,7 +234,7 @@ impl Rec {
         let meta = format!("valley_km2,{}\nhabitat_km2,{},{},{},{}\nseed,{}\nsize,{}\n", a.valley_km2, a.habitat_km2[0], a.habitat_km2[1], a.habitat_km2[2], a.habitat_km2[3], s.seed, s.valley.w);
         write_atomic(&dir.join("rec-meta.csv"), meta.as_bytes())?;
         let day = s.day();
-        let mut r = Rec { dir: dir.to_path_buf(), seed: s.seed, out: None, animal_ticks: 0, budget: [[0; 6]; 4], eaten: s.diag.eaten[FOX_I as usize], walked: [0; 4], ruled: [0; 4], foxes: Default::default() };
+        let mut r = Rec { dir: dir.to_path_buf(), seed: s.seed, out: None, animal_ticks: 0, budget: [[0; 6]; 4], eaten: s.diag.eaten[FOX_I as usize], walked: [0; 4], ruled: [0; 4], foxes: Default::default(), steps: Default::default() };
         // Cost rows past this day are from a stretch that will be stepped again.
         let cost = fs::read_to_string(dir.join("cost.csv")).unwrap_or_default();
         let kept: String = cost.lines().filter(|l| l.split(',').nth(1).and_then(|d| d.parse::<u32>().ok()).map_or(false, |d| d <= day)).map(|l| format!("{l}\n")).collect();
@@ -328,7 +334,7 @@ impl Rec {
         (self.walked, self.ruled) = ([0; 4], ruled);
         writeln!(self.w(y)?, "{c}")?;
         // Each grown fox's metres that day.
-        for (id, (female, cm, startled)) in std::mem::take(&mut self.foxes) { writeln!(self.w(y)?, "W,{},{id},{},{},{startled}", s.day(), female as u8, cm / 100)?; }
+        for (id, (female, cm, startled, turns)) in std::mem::take(&mut self.foxes) { writeln!(self.w(y)?, "W,{},{id},{},{},{startled},{turns}", s.day(), female as u8, cm / 100)?; }
         writeln!(self.w(y)?, "{e}")?;
         // (B, C and E before D: a resume keeps rows up to and including the day's D row.)
         writeln!(self.w(y)?, "{b}")?;
@@ -345,7 +351,7 @@ impl Rec {
         let (day, t) = (s.day(), (s.tick - fv_wildlife::sim::EPOCH) % DAY);
         if t != 0 { self.walk(s); }
         for a in s.animals.iter().filter(|a| a.sp == FOX_I && a.mature(s.tick)) {
-            if b.minds.iter().any(|w| w.id == a.id && w.mind.mods.arousal >= 800) { self.foxes.entry(a.id).or_insert((a.female, 0, 0)).2 += 1; }
+            if b.minds.iter().any(|w| w.id == a.id && w.mind.mods.arousal >= 800) { self.foxes.entry(a.id).or_insert((a.female, 0, 0, 0)).2 += 1; }
         }
         if t != fix_tick(self.seed, day) { return Ok(()); }
         let w = self.w(day / YEAR_D)?;
@@ -364,7 +370,15 @@ impl Rec {
     fn walk(&mut self, s: &Sim) {
         for a in &s.animals {
             self.walked[a.sp as usize] += a.moved as i64;
-            if a.sp == FOX_I && a.mature(s.tick) { let f = self.foxes.entry(a.id).or_insert((a.female, 0, 0)); f.1 += a.moved as i64; }
+            if a.sp == FOX_I && a.mature(s.tick) { let f = self.foxes.entry(a.id).or_insert((a.female, 0, 0, 0)); f.1 += a.moved as i64;
+                let last = self.steps.entry(a.id).or_insert(Step { at: (a.x, a.y), by: (0, 0), tick: s.tick });
+                let by = ((a.x - last.at.0) as i64, (a.y - last.at.1) as i64);
+                last.at = (a.x, a.y);
+                if by.0 * by.0 + by.1 * by.1 >= TURN_CM * TURN_CM {
+                    if by.0 * last.by.0 + by.1 * last.by.1 < 0 && s.tick - last.tick <= 3600 / TICK_S as u32 { f.3 += 1; }
+                    (last.by, last.tick) = (by, s.tick);
+                }
+            }
         }
     }
 
