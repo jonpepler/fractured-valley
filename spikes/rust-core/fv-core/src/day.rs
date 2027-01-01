@@ -15,6 +15,11 @@
 //!   showcase draws: a beam of 1000·up^0.6 W/m² and a sky of 60·√up, `up`
 //!   the sine of the sun's height. The two meet there.
 //!
+//! **Known fault:** at 1.15° the beam goes out in one step. Level ground has as much
+//! light either side, as the sky takes over the beam's share, but an upright face
+//! toward the sun loses 17/18 of its light at once (the twilight was made for skies
+//! that stand still). The twilight's to mend: until then, don't film the sun through it.
+//!
 //! Known gaps: no cloud, no moon, no haze; and the Earth's path is taken as a
 //! circle, which puts the sun up to about 1° from its real height in spring and
 //! autumn.
@@ -114,6 +119,11 @@ mod tests {
                 was = now;
             }
         }
+        // (A face turned to the sun does jump, once, at 1.15°: the known fault above. When
+        // the beam fades out instead, this fails, and that note goes.)
+        let lit = |m: u32| clear_sky(MARCH, m * 60, LYNEHAM).sun_w_m2;
+        let out: Vec<i64> = (720..1440).filter(|&m| lit(m) > 0 && lit(m + 1) == 0).map(lit).collect();
+        assert!(out.len() == 1 && out[0] > 90, "{out:?}");
         assert!(worst.0 < 1.25, "times {:.3} at day {}, minute {}", worst.0, worst.1, worst.2);
         // Midday sun near 100,000 lux; midwinter midnight, the night sky's own.
         assert!((85_000.0..120_000.0).contains(&lux(&clear_sky(MIDSUMMER, 43_200, LYNEHAM))));
