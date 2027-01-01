@@ -221,3 +221,62 @@ fn in_sight_is_kept() {
     assert!(m.place_learnt(b) && m.place_learnt(c) && m.place_learnt(d));
     assert_eq!((m.place_nodes.len(), held(&m)), (nodes + 1, 3), "both in sight: one over the cap");
 }
+
+/// Three bushes at the corners of a square of sight (10 each way, as a layer may show it), 12.7 cells off in a
+/// straight line: outside the circle `make_room_hard` keeps. With the map full, any two it isn't walking to take
+/// turns forgetting each other and stay new at every look: a fox lay startled till it starved (WO34). `Config::keep_seen`: the
+/// places of what is in this look are kept, so the surprise wears off.
+#[test]
+fn what_is_in_the_look_is_kept_past_the_circle_of_sight() {
+    let run = |keep: bool| {
+        let mut m = forager::mind(24, true);
+        m.cfg.keep_seen = keep;
+        // (Every place it knows is worth keeping, and none lies dormant: food is expected there.)
+        for i in 0..24 { let pi = m.add_place("known", 20 + 15 * (i % 6), 200 + 15 * (i / 6), None); m.expect[pi].set(key(Kind::Berry.k(), false), 900); }
+        assert!(held(&m) == 24 && m.cold.is_empty());
+        let (mut startled, mut most) = (0, 0);
+        for k in 0..300 {
+            let mut s = ring_sense(forager::DAY_TICKS + 1 + k, (100, 100), 0);
+            s.seen = [(109, 109), (91, 109), (109, 91)].iter().enumerate().map(|(i, b)| fv_mind_lab::mind::Seen { id: 5000 + i as u32, kind: Kind::Berry.k(), x: b.0, y: b.1, approaching: false, available: true }).collect();
+            m.live(&s);
+            most = most.max(held(&m));
+            if k >= 32 && m.last.percepts.iter().any(|p| p.error >= 1000) { startled += 1; }
+        }
+        assert!(m.in_look.is_empty(), "only while a look teaches");
+        (startled, m.mods.arousal, most)
+    };
+    let (off, on) = (run(false), run(true));
+    println!("looks with a bush at full surprise, arousal at the end, most places: off {off:?}, on {on:?}");
+    assert!(off.0 > 200, "the fault is there without it: {off:?}");
+    assert_eq!(on.0, 0, "{on:?}");
+    assert!(on.1 < 100 && on.2 <= 24, "{on:?}");
+}
+
+/// Off by default, and only a mind that has it hashes differently.
+#[test]
+fn keep_seen_is_off_and_hashed_only_when_on() {
+    use std::hash::{Hash, Hasher};
+    let h = |c: &fv_mind_lab::mind::Config| { let mut x = std::collections::hash_map::DefaultHasher::new(); c.hash(&mut x); x.finish() };
+    let c = fv_mind_lab::mind::Config::default();
+    assert!(!c.keep_seen);
+    let mut on = c; on.keep_seen = true;
+    assert_ne!(h(&c), h(&on));
+}
+
+/// `Config::keep_seen` with more in the look than the map may hold: nothing in the look is forgotten, the map goes
+/// over its cap by what is missing and no further, and all of it stops surprising.
+#[test]
+fn a_look_fuller_than_the_map_goes_over_the_cap_and_no_further() {
+    let mut m = forager::mind(2, true);
+    m.cfg.keep_seen = true;
+    let corners = [(109, 109), (91, 109), (109, 91), (91, 91)];
+    let mut most = 0;
+    for k in 0..400 {
+        let mut s = ring_sense(1 + k, (100, 100), 0);
+        s.seen = corners.iter().enumerate().map(|(i, b)| fv_mind_lab::mind::Seen { id: 5000 + i as u32, kind: Kind::Berry.k(), x: b.0, y: b.1, approaching: false, available: true }).collect();
+        m.live(&s);
+        most = most.max(held(&m));
+        assert!(k < 32 || m.last.percepts.iter().all(|p| p.error < 1000), "look {k}");
+    }
+    assert_eq!(most, 4);
+}

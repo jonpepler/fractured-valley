@@ -248,4 +248,5 @@ pub(crate) fn hash_config<H: std::hash::Hasher>(c: &Config, h: &mut H) {
     if let Some(g) = c.new_ground { 0x0180u16.hash(h); g.hash(h); }
     if c.thin_food { 0x0181u16.hash(h); }
     if let Some(q) = c.quarter { 0x0183u16.hash(h); q.hash(h); }
+    if c.keep_seen { 0x0185u16.hash(h); }
 }

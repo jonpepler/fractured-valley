@@ -406,7 +406,7 @@ fn read_stats(r: &mut Reader) -> Result<Stats, String> {
 // code (`fv_mind_lab::long::ck`, zig-zag varints, the same `Ck` description that saves and loads
 // the mind lab's village minds). The payload, in order:
 //
-// - format `BRAIN_FORMAT` (17: which law of sleep, `SleepLaw`; 16: the switch `coverground`, and with it each fox's legs, `legs_ck`; 15: the switches `thinfood` and `newground`, and with the second each mind's grounds, `ground_ck`; 14: a fourth foraging switch, `starveawake`; 14 and 13 are still read, without them; 13: the mind's own `night_at` and `night_part` in its part, in place of 11; 12: the foraging switches, and when each empty place was noted with how long such a note is held; 11: when it last filed its day; 10: the rate it expects is the mind's, `forage_ck`; 9: the tick each feeding ground was last fed at, `lately`, the mind's `nap_last`, and in its own part its sleep debt, `eat_nogain` and `nogain_last`, the average rate, and no `searched`; there was no 8; 7: `searched`; 6: `awake` and `roosting`; 5: nine food kinds in the patch cache, remembered caches, and this
+// - format `BRAIN_FORMAT` (18: the switch `keepseen`; 17: which law of sleep, `SleepLaw`; 16: the switch `coverground`, and with it each fox's legs, `legs_ck`; 15: the switches `thinfood` and `newground`, and with the second each mind's grounds, `ground_ck`; 14: a fourth foraging switch, `starveawake`; 14 and 13 are still read, without them; 13: the mind's own `night_at` and `night_part` in its part, in place of 11; 12: the foraging switches, and when each empty place was noted with how long such a note is held; 11: when it last filed its day; 10: the rate it expects is the mind's, `forage_ck`; 9: the tick each feeding ground was last fed at, `lately`, the mind's `nap_last`, and in its own part its sleep debt, `eat_nogain` and `nogain_last`, the average rate, and no `searched`; there was no 8; 7: `searched`; 6: `awake` and `roosting`; 5: nine food kinds in the patch cache, remembered caches, and this
 //   length), then the length in bytes of everything after it;
 // - the patch cache (`Patches`: a derived cache, but a stale one, refreshed a slice per tick, so
 //   what it holds now changes what minds see): present `0/1`, then pw, ph, per patch the best tile
@@ -434,7 +434,7 @@ use fv_mind_lab::store::Runtime;
 /// The tag of the brain's section.
 pub const BRAIN_TAG: [u8; 4] = *b"BRN1";
 /// The `BRN1` payload's own format number.
-pub const BRAIN_FORMAT: i64 = 17;
+pub const BRAIN_FORMAT: i64 = 18;
 /// The oldest format this version reads.
 pub const BRAIN_FORMAT_OLDEST: i64 = 13;
 
@@ -515,7 +515,7 @@ fn patches_ck(p: &mut Patches, c: &mut Cx) {
 }
 
 fn switches_ck(f: &mut crate::brain::Forage, format: i64, c: &mut Cx) {
-    let crate::brain::Forage { food_by_edible, empty_fade, harm_walk, starve_awake, thin_food, new_ground, quarter, sleep } = f;
+    let crate::brain::Forage { food_by_edible, empty_fade, harm_walk, starve_awake, thin_food, new_ground, quarter, sleep, keep_seen } = f;
     food_by_edible.ck(c); empty_fade.ck(c); harm_walk.ck(c);
     if format >= 14 { starve_awake.ck(c); }
     if format >= 15 { thin_food.ck(c); new_ground.ck(c); }
@@ -524,6 +524,7 @@ fn switches_ck(f: &mut crate::brain::Forage, format: i64, c: &mut Cx) {
         use crate::brain::SleepLaw::*;
         *sleep = match c.v(*sleep as i64) { 0 => Off, 1 => Mice, 2 => People, k => { c.fail(&format!("unknown law of sleep {k}")); Off } };
     }
+    if format >= 18 { keep_seen.ck(c); }
 }
 
 /// A mind: what the mind lab's `Ck` writes, then what it skips that changes in a wild run or

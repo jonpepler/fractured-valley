@@ -879,7 +879,7 @@ const FOX_LEGS: fv_mind_lab::quarter::Quarter = fv_mind_lab::quarter::Quarter { 
 /// `MindBrain::forage`'s trials: `food_by_edible`, `empty_fade`, `harm_walk`, `starve_awake`, `thin_food`, `new_ground`, and `quarter`
 /// (`coverground`: the mind's half of `sim::Switches::cover`; without it a fox there would stand on a spot and find nothing).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct Forage { pub food_by_edible: bool, pub empty_fade: bool, pub harm_walk: bool, pub starve_awake: bool, pub thin_food: bool, pub new_ground: bool, pub quarter: bool, pub sleep: SleepLaw }
+pub struct Forage { pub food_by_edible: bool, pub empty_fade: bool, pub harm_walk: bool, pub starve_awake: bool, pub thin_food: bool, pub new_ground: bool, pub quarter: bool, pub sleep: SleepLaw, pub keep_seen: bool }
 
 /// **The villagers' law of sleep, for animals** (`mind::Config::clock_sleep`; store `wip/wo34/sleep-law-design.md`): the need for sleep rises
 /// awake and falls asleep, each by its own time constant; sleep comes on at an upper level of need and ends at a lower one, both moving with
@@ -939,6 +939,7 @@ pub(crate) fn settings(c: &mut ml::Config, bounded: bool, forage: Forage, sp: u8
     c.new_ground = forage.new_ground.then(|| ground_of(sp));
     c.quarter = (forage.quarter && sp == FOX_I).then_some(FOX_LEGS);
     c.clock_sleep = forage.sleep_times(sp).is_some();
+    c.keep_seen = forage.keep_seen && bounded;
 }
 
 impl Forage {
@@ -959,6 +960,7 @@ impl MindBrain {
     /// - `unbounded`: they learn places without limit, over the whole valley.
     /// - `foodedible`, `emptyfade`, `harmwalk`, `starveawake`, `thinfood`, `newground`: foraging from hunger (`MindBrain::forage`); trials can be chained.
     /// - `sleepmice`, `sleeppeople`: the villagers' law of sleep (`SleepLaw`); of the two, the last named holds.
+    /// - `keepseen`: with its map full, an animal never gives up the place of something it is looking at (`mind::Config::keep_seen`).
     pub fn trial(mut self, name: &str) -> MindBrain {
         assert!(self.minds.is_empty(), "a trial is named before the animals have minds");
         match name {
@@ -972,7 +974,8 @@ impl MindBrain {
             "coverground" => self.forage.quarter = true,
             "sleepmice" => self.forage.sleep = SleepLaw::Mice,
             "sleeppeople" => self.forage.sleep = SleepLaw::People,
-            _ => panic!("no trial called {name}: only `unbounded`, `foodedible`, `emptyfade`, `harmwalk`, `starveawake`, `thinfood`, `newground`, `coverground`, `sleepmice`, `sleeppeople`"),
+            "keepseen" => self.forage.keep_seen = true,
+            _ => panic!("no trial called {name}: only `unbounded`, `foodedible`, `emptyfade`, `harmwalk`, `starveawake`, `thinfood`, `newground`, `coverground`, `sleepmice`, `sleeppeople`, `keepseen`"),
         }
         self
     }
@@ -980,13 +983,13 @@ impl MindBrain {
     pub fn covers_ground(&self) -> bool { self.forage.quarter }
     /// How these animals differ from the game's: to be printed at the top of any result.
     pub fn differs(&self) -> &'static str {
-        static D: OnceLock<[String; 1024]> = OnceLock::new();
+        static D: OnceLock<[String; 2048]> = OnceLock::new();
         let f = self.forage;
         let all = D.get_or_init(|| std::array::from_fn(|k| {
-            let on: Vec<&str> = ["unbounded", "foodedible", "emptyfade", "harmwalk", "starveawake", "thinfood", "newground", "coverground", "sleepmice", "sleeppeople"].iter().enumerate().filter(|(i, _)| k >> i & 1 == 1).map(|(_, n)| *n).collect();
+            let on: Vec<&str> = ["unbounded", "foodedible", "emptyfade", "harmwalk", "starveawake", "thinfood", "newground", "coverground", "sleepmice", "sleeppeople", "keepseen"].iter().enumerate().filter(|(i, _)| k >> i & 1 == 1).map(|(_, n)| *n).collect();
             if on.is_empty() { "the game's animals".into() } else { format!("A TRIAL, not the game's animals: {}", on.join(" + ")) }
         }));
-        &all[usize::from(!self.bounded) | usize::from(f.food_by_edible) << 1 | usize::from(f.empty_fade) << 2 | usize::from(f.harm_walk) << 3 | usize::from(f.starve_awake) << 4 | usize::from(f.thin_food) << 5 | usize::from(f.new_ground) << 6 | usize::from(f.quarter) << 7 | (f.sleep as usize) << 8]
+        &all[usize::from(!self.bounded) | usize::from(f.food_by_edible) << 1 | usize::from(f.empty_fade) << 2 | usize::from(f.harm_walk) << 3 | usize::from(f.starve_awake) << 4 | usize::from(f.thin_food) << 5 | usize::from(f.new_ground) << 6 | usize::from(f.quarter) << 7 | (f.sleep as usize) << 8 | usize::from(f.keep_seen) << 10]
     }
 
     /// Give every animal already in `sim` a mind (founders: they start knowing nothing of the
@@ -2453,6 +2456,33 @@ mod mind_inputs_tests {
         let e = b.sense(&s, 0, 0);
         let seen = e.seen.iter().find(|x| x.id == hare).expect("the fox sees the hare");
         assert!(seen.available, "prey is judged not worth a rush outside the mind");
+    }
+
+    /// An animal sees as far to the corners as to the sides. Now it is shown the food in a square of patches, so it sees 41 % further to the
+    /// corners, while its mind reasons with a circle (`Mind::make_room_hard`, `learn_expectations`).
+    ///
+    /// Known gap, expected to fail: `fv-soak/known-gaps/mind-lab.tsv`.
+    #[test]
+    #[should_panic(expected = "further off to a corner than to a side")]
+    fn an_animal_sees_as_far_to_the_corners_as_to_the_sides() {
+        let sees = |dx: i32, dy: i32| {
+            let mut s = Sim::new(3, 80, 80);
+            for t in &mut s.valley.tiles { t.hab = crate::world::Habitat::Open; t.veg = [0; 6]; t.voles = 0; t.insects = 0; t.rabbits = 0; }
+            let c = s.valley.width_cm() / 2;
+            s.place(FOX_I, true, 700, c, c);
+            let (x, y) = (c + dx * PATCH * TILE_CM, c + dy * PATCH * TILE_CM);
+            s.valley.tile_at_mut(x, y).voles = 200_000;
+            s.close_books();
+            let mut b = MindBrain::new();
+            b.adopt(&s);
+            b.index(&s);
+            let mut e = b.sense(&s, 0, 0);
+            b.full_sense(&s, 0, 0, &mut e);
+            e.seen.iter().any(|x| x.available && (x.x - e.body.x, x.y - e.body.y) == (dx, dy))
+        };
+        let r = ALL[FOX_I as usize].sight_cm / (PATCH * TILE_CM);
+        assert!(sees(r, 0) && !sees(r + 1, 0), "to the side it sees {r} patches");
+        assert!(!sees(r, r), "further off to a corner than to a side");
     }
 
     /// A mother bird weighs for herself whether food is too far from her nest. Now food past `NEST_RANGE_CM` is never shown to her
