@@ -29,12 +29,16 @@ plants = ["dep:fv-plants"]
 # early test. Off until the page turns it on; nothing is worked out before.
 # The browser builds have it.
 sound = ["dep:fv-sound"]
+# Animals living by their own minds (WO35's fv-lives) in bodies of the same
+# sandbox. Off unless asked for, and nothing changes until one is placed.
+lives = ["bodies", "dep:fv-lives"]
 
 [dependencies]
 fv-core = { path = "../fv-core", default-features = false }
 # What living things look like, for the screen (plain data, no dependencies).
 fv-draw = { path = "../fv-draw" }
 fv-body = { path = "../fv-body", optional = true }
+fv-lives = { path = "../fv-lives", optional = true }
 fv-rot = { path = "../fv-rot", optional = true }
 fv-plants = { path = "../fv-plants", optional = true }
 fv-sound = { path = "../fv-sound", default-features = false, optional = true }

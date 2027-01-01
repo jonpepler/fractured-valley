@@ -20,5 +20,8 @@ pub const ANIMALS: u32 = tag(b"ANML");
 /// Microbes (work order WO22).
 pub const MICROBES: u32 = tag(b"MCRB");
 
+/// Minds living in bodies in the blocks (`fv-lives`, work order WO35).
+pub const LIVES: u32 = tag(b"LIVE");
+
 /// Every registered tag, for the check that no two are the same.
-pub const ALL: [u32; 4] = [PLANTS, BODIES, ANIMALS, MICROBES];
+pub const ALL: [u32; 5] = [PLANTS, BODIES, ANIMALS, MICROBES, LIVES];

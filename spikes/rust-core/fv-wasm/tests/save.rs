@@ -564,3 +564,17 @@ fn a_save_from_before_plants_c_opens_converted() {
     assert_eq!((at.as_str(), s.state_digest().as_str()), ("7b681ef5f365e93f", "3b7cab6acbfcb81f"));
     assert!(Sandbox::load_bytes(&b).err().unwrap().contains("its own length"));
 }
+
+/// With nobody living, a build with `lives` writes what one without it
+/// writes, byte for byte: CI runs this in both, against the same sums.
+#[cfg(all(feature = "bodies", feature = "rot", feature = "plants"))]
+#[test]
+fn a_save_with_nobody_living_is_the_same_bytes_with_lives_or_without() {
+    let mut a = Sandbox::new("ground", 24, 24, 20, 4).unwrap();
+    a.step(2);
+    a.place_body(4, 4, 19, "person");
+    a.walk_to(18, 6, false);
+    a.step(15);
+    let sums = (format!("{:016x}", fnv(&a.save_bytes().unwrap())), format!("{:016x}", a.digest()));
+    assert_eq!((sums.0.as_str(), sums.1.as_str()), ("06f4b5783f965e5d", "174e0b49cd5b1964"));
+}

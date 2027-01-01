@@ -11,6 +11,9 @@
 # from the Actions tab ("Run workflow"). The same world on every machine is a
 # promise of this project, so it isn't left longer (lead, 24 Dec). It takes
 # about three hours; the minutes are free, as the repository is public.
+# (fv-wasm's `lives` is built from these two: figure-lab.yml runs its tests on a push to them.)
+# nightly only: spikes/mind-lab
+# nightly only: spikes/wildlife
 name: rust-core
 
 on:
@@ -172,6 +175,9 @@ jobs:
         run: |
           # Booked, repeatable.
           cargo test --release -p fv-wasm --features bodies,rot,plants,sound --test bodies --test rot --test plants --test sandbox --test save
+          # The same with minds living in bodies (WO35, `lives`): with nobody living,
+          # every pin and every save is as without it; and with a roe, she is saved.
+          cargo test --release -p fv-wasm --features bodies,rot,plants,sound,lives --test bodies --test rot --test plants --test sandbox --test save --test lives
           # The valley and split-tick tests with them on too, as the browser
           # runs them (named: --all-features would turn on the nightly threads build).
           cargo test --release -p fv-wasm --features bodies,rot,plants,sound --lib --test valley --test split

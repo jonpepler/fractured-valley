@@ -34,3 +34,11 @@ jobs:
       - name: fv-showcase unit tests (no graphics adapter needed)
         working-directory: spikes/rust-core/fv-showcase
         run: cargo test --release
+      # A roe living by her own mind in the blocks (WO35, fv-lives). Here because this
+      # workflow runs for a change to the engine, the animals or the mind lab alike.
+      - name: fv-lives tests
+        working-directory: spikes/rust-core
+        run: |
+          cargo test --release -p fv-lives
+          # And in the sandbox the browser runs: saved, loaded, refused from a peer.
+          cargo test --release -p fv-wasm --features lives --test lives

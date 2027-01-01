@@ -1,0 +1,12 @@
+[package]
+name = "fv-lives"
+version = "0.0.0"
+edition.workspace = true
+publish.workspace = true
+description = "Spike (WO35): minds living in the block world, each in its own body: what it senses read from the cells, what it chooses done by the body; off unless a caller steps them"
+
+[dependencies]
+fv-core = { path = "../fv-core", default-features = false }
+fv-body = { path = "../fv-body" }
+fv-mind-lab = { path = "../../mind-lab" }
+fv-wildlife = { path = "../../wildlife" }

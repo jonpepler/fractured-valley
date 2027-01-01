@@ -285,6 +285,10 @@ pub struct Sandbox {
     /// People (WO24), once one is placed; stepped after every tick.
     #[cfg(feature = "bodies")]
     bodies: Option<fv_body::Bodies>,
+    /// Minds living in some of those bodies (WO35), while there are any;
+    /// stepped at the end of every tick.
+    #[cfg(feature = "lives")]
+    lives: Option<fv_lives::Lives>,
     /// Blends each body's picture from act to act, so none jumps (an animal
     /// gets up rump first, slack arms trail). View only: not saved.
     #[cfg(feature = "bodies")]
@@ -362,7 +366,7 @@ impl Sandbox {
         #[cfg(all(target_arch = "wasm32", feature = "phase-timing"))]
         { let _ = fv_core::sim::CLOCK.set(browser_clock); }
         let seq_tick = sim.world.tick;
-        Sandbox { sim, viewer: Viewer::new(), seq: 0, seq_tick, phase_ms: [0.0; PHASES], edits: 0, valley: None, valley_args: None, build: None, saved_build: None, covers_sent: None, foliage_sent: None, books_cache: None, #[cfg(feature = "bodies")] bodies: None, #[cfg(feature = "bodies")] smoother: Default::default(), #[cfg(feature = "bodies")] last_body: None, #[cfg(all(feature = "bodies", feature = "rot"))] dying: Vec::new(), #[cfg(feature = "rot")] rot: None, #[cfg(feature = "rot")] rot_edits: Vec::new(), #[cfg(feature = "plants")] flora: None, #[cfg(feature = "plants")] flora_edits: 0, #[cfg(feature = "plants")] planting: Vec::new(), #[cfg(feature = "plants")] leafy: Vec::new(), #[cfg(feature = "plants")] twigs: Vec::new(), #[cfg(all(feature = "plants", feature = "rot"))] live_last: Default::default(), #[cfg(all(feature = "plants", feature = "rot"))] rain_day: 0, #[cfg(feature = "sound")] sound: None }
+        Sandbox { sim, viewer: Viewer::new(), seq: 0, seq_tick, phase_ms: [0.0; PHASES], edits: 0, valley: None, valley_args: None, build: None, saved_build: None, covers_sent: None, foliage_sent: None, books_cache: None, #[cfg(feature = "bodies")] bodies: None, #[cfg(feature = "lives")] lives: None, #[cfg(feature = "bodies")] smoother: Default::default(), #[cfg(feature = "bodies")] last_body: None, #[cfg(all(feature = "bodies", feature = "rot"))] dying: Vec::new(), #[cfg(feature = "rot")] rot: None, #[cfg(feature = "rot")] rot_edits: Vec::new(), #[cfg(feature = "plants")] flora: None, #[cfg(feature = "plants")] flora_edits: 0, #[cfg(feature = "plants")] planting: Vec::new(), #[cfg(feature = "plants")] leafy: Vec::new(), #[cfg(feature = "plants")] twigs: Vec::new(), #[cfg(all(feature = "plants", feature = "rot"))] live_last: Default::default(), #[cfg(all(feature = "plants", feature = "rot"))] rain_day: 0, #[cfg(feature = "sound")] sound: None }
     }
     pub fn sim(&self) -> &Sim { &self.sim }
     /// The generated valley's drawing state, if this is one (probes).
@@ -429,12 +433,19 @@ impl Sandbox {
         if let Some(f) = self.flora.as_ref() { fv_plants::save::put(&mut self.sim, f)? }
         #[cfg(feature = "bodies")]
         if let Some(b) = self.bodies.as_ref() { fv_body::save::put(&mut self.sim, b) }
+        // (Only while somebody lives: a save with nobody is the same bytes
+        // as a build without `lives` writes.)
+        #[cfg(feature = "lives")]
+        {
+            self.bury();
+            if let Some(l) = self.lives.as_ref() { self.sim.ext.insert(fv_core::ext_tags::LIVES, fv_lives::save::encode(l)); }
+        }
         #[cfg(feature = "rot")]
         if let Some((r, _)) = self.rot.as_ref() { fv_rot::save::put(&mut self.sim, r) }
         self.sim.ext.insert(SBX_TAG, self.own_state());
         let out = fv_core::checkpoint::try_export(&self.sim).map_err(|e| format!("can't save now: {e:?}"));
         // Out of the slot again: while there, they're part of the world's hash.
-        for t in [SBX_TAG, fv_core::ext_tags::BODIES, fv_core::ext_tags::PLANTS, fv_core::ext_tags::MICROBES] { self.sim.ext.remove(&t); }
+        for t in [SBX_TAG, fv_core::ext_tags::BODIES, fv_core::ext_tags::PLANTS, fv_core::ext_tags::MICROBES, fv_core::ext_tags::LIVES] { self.sim.ext.remove(&t); }
         out.map(|c| frame(&c, self.build.as_ref()))
     }
 
@@ -547,7 +558,24 @@ impl Sandbox {
         #[cfg(feature = "plants")]
         if planting.iter().any(|&(x, y, _, _)| !inside([x, y, 0])) { return Err("a sandbox save with a planting outside the world".into()) }
         #[cfg(feature = "bodies")]
-        let bodies = fv_body::save::take(&mut sim)?;
+        #[allow(unused_mut)]
+        let mut bodies = fv_body::save::take(&mut sim)?;
+        // A peer's lives are refused: a mind is read by the mind lab's own
+        // reader. Since c64ea54c (WO34) that checks every number it reads;
+        // whoever keeps the saves (WO19) lifts this once a peer's lives have
+        // been fuzzed through here too.
+        #[cfg(feature = "lives")]
+        let lives = match sim.ext.remove(&fv_core::ext_tags::LIVES) {
+            None => None,
+            Some(_) if !local => return Err("lives from a peer are not read yet".into()),
+            Some(b) => {
+                let bodies = bodies.as_mut().ok_or("a sandbox save with lives and no bodies")?;
+                let l = fv_lives::save::decode(&b, &sim.world, bodies)?;
+                if l.list.is_empty() { return Err("a sandbox save of lives with nobody living".into()) }
+                l.tell(sim.world.tick, bodies);
+                Some(l)
+            }
+        };
         #[cfg(feature = "plants")]
         if !local { fv_plants::save::from_a_peer(&sim)? }
         #[cfg(feature = "plants")]
@@ -608,6 +636,8 @@ impl Sandbox {
         s.saved_build = saved_build;
         #[cfg(feature = "bodies")]
         { s.bodies = bodies; s.last_body = last_body; }
+        #[cfg(feature = "lives")]
+        { s.lives = lives; }
         #[cfg(all(feature = "bodies", feature = "rot"))]
         { s.dying = dying; }
         #[cfg(feature = "plants")]
@@ -653,6 +683,7 @@ impl Sandbox {
             // The drawing's alone, worked out again after a load.
             viewer: _, phase_ms: _, covers_sent: _, foliage_sent: _, books_cache: _,
             #[cfg(feature = "bodies")] bodies,
+            #[cfg(feature = "lives")] lives,
             #[cfg(feature = "bodies")] last_body: _, // in own_state
             #[cfg(all(feature = "bodies", feature = "rot"))] dying: _, // in own_state
             #[cfg(feature = "rot")] rot,
@@ -675,6 +706,9 @@ impl Sandbox {
         eat(format!("{:?}", valley.as_ref().map(|v| &v.pending)).as_bytes());
         #[cfg(feature = "bodies")]
         eat(&bodies.as_ref().map_or(0, |b| b.digest()).to_le_bytes());
+        // (Nothing at all with nobody living: as a build without `lives`.)
+        #[cfg(feature = "lives")]
+        if let Some(l) = lives { eat(&fv_lives::save::encode(l)) }
         #[cfg(feature = "plants")]
         eat(&flora.as_ref().map_or(0, |f| f.digest()).to_le_bytes());
         // Rot, all of it (its side in the sandbox is in `own_state`).
@@ -690,6 +724,17 @@ impl Sandbox {
     /// The living bodies and their books (the soak reads these).
     #[cfg(feature = "bodies")]
     pub fn bodies(&self) -> Option<&fv_body::Bodies> { self.bodies.as_ref() }
+    /// The minds living in bodies, while there are any.
+    #[cfg(feature = "lives")]
+    pub fn lives(&self) -> Option<&fv_lives::Lives> { self.lives.as_ref() }
+    /// Minds whose bodies have gone go too; with the last of them the
+    /// sandbox is as if there had been none.
+    #[cfg(feature = "lives")]
+    fn bury(&mut self) {
+        let (Some(l), Some(b)) = (self.lives.as_mut(), self.bodies.as_mut()) else { return };
+        l.bury(b);
+        if l.list.is_empty() { self.lives = None; b.month = Default::default() }
+    }
     /// The people, to set up a run or a test outside the browser.
     #[cfg(feature = "bodies")]
     pub fn bodies_mut(&mut self) -> Option<&mut fv_body::Bodies> { self.bodies.as_mut() }
@@ -766,9 +811,13 @@ impl Sandbox {
             if !edited { self.sim.writes_are_physics() }
         }
         self.sim.step();
+        #[cfg(feature = "lives")]
+        let mut done = Vec::new();
         #[cfg(feature = "bodies")]
         if let Some(b) = self.bodies.as_mut() {
             let _came = b.step(&mut self.sim);
+            #[cfg(feature = "lives")]
+            if self.lives.is_some() { done.extend_from_slice(&_came) }
             // Whoever has come down, dying, lies as flesh next (below).
             #[cfg(feature = "rot")]
             self.dying.extend(_came.into_iter().filter(|o| o.1 == fv_body::body::Outcome::Collapsed).map(|o| (o.0, 0)));
@@ -806,6 +855,13 @@ impl Sandbox {
         let laid = false;
         #[cfg(feature = "plants")]
         if !self.planting.is_empty() { self.finish_planting() }
+        // Last, when whoever died this tick has gone: the minds see the
+        // tick's end and tell their bodies what to do in the next.
+        #[cfg(feature = "lives")]
+        if self.lives.is_some() {
+            self.bury();
+            if let (Some(l), Some(b)) = (self.lives.as_mut(), self.bodies.as_mut()) { l.step(&mut self.sim, b, &done) }
+        }
         // (But a body laid down counts as an edit, as a stone put there does:
         // the steady light is traced afresh for it, or it would come up out
         // of the dark a quarter at a time over four ticks.)
@@ -1099,12 +1155,14 @@ impl Sandbox {
     }
 
     /// What can be placed, by kind (JSON lists): `{"bodies": [...],
-    /// "plants": [...]}`, as this build has them.
+    /// "animals": [...], "plants": [...]}`, as this build has them.
     pub fn living_kinds(&self) -> String {
         #[allow(unused_mut)]
         let mut parts: Vec<String> = Vec::new();
         #[cfg(feature = "bodies")]
         parts.push("\"bodies\":[\"person\"]".into());
+        #[cfg(feature = "lives")]
+        parts.push("\"animals\":[\"roe deer\"]".into());
         #[cfg(feature = "plants")]
         parts.push(format!("\"plants\":[{}]", fv_plants::species::SPECIES.iter().map(|s| format!("\"{}\"", s.name)).collect::<Vec<_>>().join(",")));
         format!("{{{}}}", parts.join(","))
@@ -1207,6 +1265,37 @@ impl Sandbox {
         self.last_body = Some(id);
         self.edits += 1;
         id as u32
+    }
+
+    /// A grown roe deer (a doe) standing on the ground under cell
+    /// (x, y, z), living by her own mind (WO35's fv-lives), founded from
+    /// `seed`. The world has no calendar: the first one placed says what day
+    /// of the year it is (0 to 364) and what second of the day; for the
+    /// rest those are not used. Returns her id. Between ticks, as
+    /// [`Sandbox::place_body`].
+    #[cfg(feature = "lives")]
+    pub fn place_roe(&mut self, x: i32, y: i32, z: i32, seed: u32, day_of_year: u32, second_of_day: u32) -> u32 {
+        self.sim.sync();
+        let t = self.sim.world.tick;
+        let b = self.bodies.get_or_insert_with(fv_body::Bodies::default);
+        let id = b.place(x as i64, y as i64, z as i64, fv_body::body::Build::DEER, &self.sim.world);
+        let l = self.lives.get_or_insert_with(|| fv_lives::Lives::new(&self.sim.world, fv_lives::Date::told(t, day_of_year, second_of_day)));
+        let roe = fv_lives::roe::Roe::new(id, seed as u64, &l.grass);
+        l.list.push(roe);
+        l.tell(t, b);
+        self.edits += 1;
+        id as u32
+    }
+
+    /// The page's "animal" tool: an animal of `kind` (from
+    /// `living_kinds`) living by its own mind, in a world where the first
+    /// one comes at four in the afternoon on the 20th of June. 0 if this
+    /// build has no such animal.
+    #[cfg(feature = "lives")]
+    pub fn place_animal(&mut self, x: i32, y: i32, z: i32, kind: &str) -> u32 {
+        // (Each its own temper and its own luck, the same for the same clicks.)
+        let seed = self.bodies.as_ref().map_or(1, |b| b.next_id.max(1)) as u32;
+        if kind == "roe deer" { self.place_roe(x, y, z, seed, 170, 16 * 3_600) } else { 0 }
     }
 
     /// Send the person placed last walking (`run`: at a run) to cell (x, y).
