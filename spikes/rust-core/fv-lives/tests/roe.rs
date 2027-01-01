@@ -100,6 +100,7 @@ fn the_body_finds_its_way_round_a_wall() {
 #[test]
 fn a_life_loaded_halfway_ends_the_same() {
     let mut a = place();
+    a.2.follow_the_sun(&mut a.0);
     let mut b: Option<All> = None;
     let mut bytes = Vec::new();
     for (k, n) in [(0, 137), (1, 410), (2, 183), (3, 270), (4, 300)] {
@@ -118,6 +119,12 @@ fn a_life_loaded_halfway_ends_the_same() {
     }
     assert!(a.2.list[0].eaten > 0);
     let (sim, bodies, _) = &a;
+    // (The first version had no sun to follow: read, and the sky stays as it is.)
+    let mut old = bytes.clone();
+    old[4] = 1;
+    assert_eq!(old.remove(10), 2, "the sun, on");
+    let l = save::decode(&old, &sim.world, bodies).unwrap();
+    assert!(!l.sun && l.date == a.2.date && l.list[0].eaten == a.2.list[0].eaten);
     for n in (0..bytes.len()).step_by(bytes.len() / 300 + 1) { assert!(save::decode(&bytes[..n], &sim.world, bodies).is_err(), "cut to {n}") }
     for t in [0, 7, 40_000_000_000] { assert_eq!(Date::told(t, 364, 86_399).at(t), (364, 86_399)) }
     assert!(save::decode(&bytes, &sim.world, &Bodies::default()).is_err(), "nobody's");
@@ -138,4 +145,21 @@ fn a_life_loaded_halfway_ends_the_same() {
         let bodies = fv_body::save::decode(&fv_body::save::encode(bodies)).unwrap();
         run(&mut (sim, bodies, l), 40);
     }
+}
+
+/// The sky stays as it was made unless the lives follow the sun; then it moves with the
+/// date, a little each minute, and the books stay exact as it does.
+#[test]
+fn the_sun_moves_only_when_asked() {
+    let mut a = place();
+    let was = a.0.sky;
+    run(&mut a, 1_300);
+    assert_eq!(a.0.sky, was);
+    a.2.follow_the_sun(&mut a.0);
+    let first = a.0.sky;
+    assert_ne!(first, was);
+    run(&mut a, 2_400);
+    let now = a.0.sky;
+    assert!(now.sun_dir != first.sun_dir && now.sun_w_m2 <= first.sun_w_m2 && first.sun_w_m2 - now.sun_w_m2 < 20, "{first:?} {now:?}");
+    assert_eq!((a.0.energy_gap(), a.0.mass_gap()), (0, 0));
 }

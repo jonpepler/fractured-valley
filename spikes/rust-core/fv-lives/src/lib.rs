@@ -11,8 +11,7 @@
 //! the same on every machine.
 //!
 //! Now: one kind, a roe ([`roe`]), that grazes, walks, stands and lies. Not yet:
-//! creatures in view and flight, thirst, browse, cover, sound and smell, the sun,
-//! saving.
+//! creatures in view and flight, thirst, browse, cover, sound and smell.
 
 pub mod grass;
 pub mod roe;
@@ -50,10 +49,24 @@ pub struct Lives {
     pub list: Vec<roe::Roe>,
     pub grass: grass::Grass,
     pub date: Date,
+    /// Whether the sky follows the date ([`fv_core::day`]): off unless asked for, and then
+    /// set every [`SKY_EVERY`] ticks.
+    pub sun: bool,
 }
 
+/// World ticks between two looks of the moving sky: a minute, in which the sun turns a
+/// quarter of a degree.
+pub const SKY_EVERY: u64 = 1_200;
+
 impl Lives {
-    pub fn new(w: &World, date: Date) -> Lives { Lives { list: Vec::new(), grass: grass::Grass::new(w), date } }
+    pub fn new(w: &World, date: Date) -> Lives { Lives { list: Vec::new(), grass: grass::Grass::new(w), date, sun: false } }
+
+    /// The sky follows the date from now on.
+    pub fn follow_the_sun(&mut self, sim: &mut Sim) { self.sun = true; self.sky(sim) }
+    fn sky(&self, sim: &mut Sim) {
+        let (doy, second) = self.date.at(sim.world.tick);
+        sim.sky = fv_core::day::clear_sky(doy, second, fv_core::day::LYNEHAM);
+    }
 
     /// A mind goes when its body does.
     pub fn bury(&mut self, bodies: &Bodies) { self.list.retain(|l| bodies.list.iter().any(|b| b.id == l.id)) }
@@ -67,6 +80,7 @@ impl Lives {
         self.bury(bodies);
         self.grass.step(sim);
         self.tell(sim.world.tick, bodies);
+        if self.sun && sim.world.tick % SKY_EVERY == 0 { self.sky(sim) }
         for l in &mut self.list { l.step(sim, bodies, done, &mut self.grass, self.date) }
     }
 }

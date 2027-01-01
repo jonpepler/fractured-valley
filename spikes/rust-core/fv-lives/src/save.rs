@@ -21,12 +21,15 @@ use fv_mind_lab::mind::{Action, Seen};
 use fv_wildlife::save::{load_run, save_run};
 
 pub const MAGIC: &[u8; 4] = b"FVLV";
-pub const VERSION: u8 = 1;
+/// 2: whether the sky follows the date (1 had none that did).
+pub const VERSION: u8 = 2;
 
 pub fn encode(l: &Lives) -> Vec<u8> {
     let mut c = Cx::writer();
     let mut d = l.date;
     date(&mut d, &mut c);
+    let mut sun = l.sun;
+    sun.ck(&mut c);
     let mut g = l.grass.clone();
     grass(&mut g, &mut c);
     c.v(l.list.len() as i64);
@@ -47,10 +50,11 @@ pub fn encode(l: &Lives) -> Vec<u8> {
 pub fn decode(bytes: &[u8], w: &World, bodies: &Bodies) -> Result<Lives, String> {
     let bad = |c: &Cx| c.error().map_or(Ok(()), |e| Err(format!("lives: {e}")));
     if bytes.len() < 5 || &bytes[..4] != MAGIC { return Err("lives: not a save of lives".into()) }
-    if bytes[4] != VERSION { return Err(format!("lives: version {}, and this build reads {VERSION}", bytes[4])) }
+    if !(1..=VERSION).contains(&bytes[4]) { return Err(format!("lives: version {}, and this build reads 1 to {VERSION}", bytes[4])) }
     let mut c = Cx::reader(bytes[5..].to_vec());
     let mut l = Lives::new(w, Date { day_of_year: 0, second_of_day: 0 });
     date(&mut l.date, &mut c);
+    if bytes[4] >= 2 { l.sun.ck(&mut c) }
     let want = l.grass.tiles.len();
     grass(&mut l.grass, &mut c);
     bad(&c)?;
