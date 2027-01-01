@@ -370,6 +370,19 @@ pub struct World {
     /// assigned per window before `settle_full` and cleared after, so both
     /// maps are empty at the start of every settle).
     pub(crate) body_loads_was: std::collections::BTreeMap<[usize; 3], i64>,
+    /// Where sleeping pieces lie, by grid cell ([`crate::bodies::Lying`]):
+    /// derived from the sleepers' poses and cells (rebuilt by
+    /// `Bodies::step` when they change), so not saved or hashed. Bugs 88
+    /// and 109: the grid's readers (light, rain, wind) see a piece here.
+    pub lying: std::collections::BTreeMap<[usize; 3], crate::bodies::Lying>,
+    /// The ground and grass each sleeper's cells touch: piece id → (its
+    /// cell, the grid cell, how many of its 64 samples). Derived as `lying`.
+    pub lying_touch: std::collections::BTreeMap<u64, Vec<(u32, [usize; 3], u8)>>,
+    /// What `lying` was built from: each sleeper's id, cell count and pose
+    /// bits, and each grid cell the build looked at with its substance and
+    /// whether it held solid matter then (matter placed or burnt away under
+    /// a sleeper changes what it touches, not its pose).
+    pub lying_key: (Vec<(u64, usize, [u32; 7])>, Vec<([usize; 3], u8, bool)>),
     /// Sunlight and skylight on open level ground this tick, W/m²
     /// ([`crate::rad::daylight_w_m2`] of the sim's sky): what opens living
     /// leaves' stomata in the reaction (`chem::stomatal_um_s`). Derived:
@@ -787,7 +800,7 @@ impl World {
             cells: vec![outside_air; n], next: vec![outside_air; n], tallies: vec![Tally::default(); index.len()],
             seed, tick: 0, ambient, outside_air, sleep,
             skip: vec![false; index.len()], skip_needed: vec![true; index.len()], any_skip: false, writes: 0, index,
-            kept: Default::default(), needed_cells: Vec::new(), gen: None, kept_edits: None, levelled: false, fat_bricks: Vec::new(), body_loads: Default::default(), body_loads_was: Default::default(), daylight_w_m2: 0, held_flames: Vec::new(),
+            kept: Default::default(), needed_cells: Vec::new(), gen: None, kept_edits: None, levelled: false, fat_bricks: Vec::new(), body_loads: Default::default(), body_loads_was: Default::default(), lying: Default::default(), lying_touch: Default::default(), lying_key: Default::default(), daylight_w_m2: 0, held_flames: Vec::new(),
         }
     }
 
@@ -801,7 +814,7 @@ impl World {
         World {
             nx: bx * B, ny: by * B, nz: bz * B, bx, by, bz, subs, cells: Vec::new(), next: Vec::new(), tallies: Vec::new(),
             seed, tick: 0, ambient, outside_air, sleep: crate::sleep::Sleep::new(0),
-            skip: Vec::new(), skip_needed: Vec::new(), any_skip: false, writes: 0, index, kept: Default::default(), needed_cells: Vec::new(), gen: None, kept_edits: None, levelled: false, fat_bricks: Vec::new(), body_loads: Default::default(), body_loads_was: Default::default(), daylight_w_m2: 0, held_flames: Vec::new(),
+            skip: Vec::new(), skip_needed: Vec::new(), any_skip: false, writes: 0, index, kept: Default::default(), needed_cells: Vec::new(), gen: None, kept_edits: None, levelled: false, fat_bricks: Vec::new(), body_loads: Default::default(), body_loads_was: Default::default(), lying: Default::default(), lying_touch: Default::default(), lying_key: Default::default(), daylight_w_m2: 0, held_flames: Vec::new(),
         }
     }
 

@@ -2274,6 +2274,60 @@ fn a_hot_stone_fallen_in_grass_cools() {
     assert!(grass > 5.0, "in grass it cools by {grass:.1} °C in a minute (skin at {grass_skin:.0} °C), on bare soil by {bare:.1} (skin at {bare_skin:.0} °C)");
 }
 
+/// Bugs 88 and 109's map of where sleeping pieces lie (`World::lying`) is
+/// derived, not saved: a world saved with stones asleep in grass and on bare
+/// soil and loaded again builds the same map, and the next 100 ticks are the
+/// same tick for tick, map and hash.
+#[test]
+fn the_map_of_lying_pieces_comes_back_the_same_after_a_load() {
+    let sc = fv_soak::Scenario::parse("scene ground 16 16 8 7\nput lo1 lo1 0 6x6x1 air 15\nput lo2 lo2 3 1x1x1 solid:1 600\nput lo9 lo9 3 2x1x1 solid:1 300\nput lo11 lo4 4 1x2x2 solid:2 200\nstep 80\n").unwrap();
+    let mut s = fv_soak::start(sc.scene).unwrap();
+    for &a in &sc.actions { match a { fv_soak::Action::Step(n) => { s.step(n); } a => fv_soak::apply(&mut s, a) } }
+    let asleep = s.sim().bodies.pieces.iter().filter(|p| p.asleep.is_some()).count();
+    assert!(asleep >= 1 && !s.sim().world.lying.is_empty(), "stones asleep ({asleep}) and on the map ({} cells)", s.sim().world.lying.len());
+    assert!(s.sim().bodies.pieces.iter().all(|p| p.asleep.is_some()), "none in flight, so it saves");
+    let bytes = s.save_bytes().unwrap();
+    let mut t = fv_wasm::sandbox::Sandbox::load_bytes_local(&bytes).unwrap();
+    for k in 0..100 {
+        s.step(1);
+        t.step(1);
+        assert_eq!(s.sim().world.lying, t.sim().world.lying, "tick {k} after the load: the map");
+        assert_eq!(s.sim().hash(), t.sim().hash(), "tick {k} after the load: the world");
+    }
+}
+
+/// The map in odd poses: over generated soak scenes, every cell on the map
+/// lies within a cell of its piece's own (its cells' centres, `Asleep.map`),
+/// holds at most all of a cell, and a map built afresh is the one kept.
+/// (The soak's own checks, books and `first_impossible` each tick, run too.)
+#[test]
+fn the_map_of_lying_pieces_keeps_to_its_pieces_in_any_pose() {
+    let (mut seen, known) = (0, fv_soak::known());
+    for seed in 0..24 {
+        let sc = fv_soak::generate(seed, fv_soak::Profile::SHORT);
+        // (A failure a known row matches is one of the soak's filed bugs.)
+        if let Err(f) = fv_soak::run(&sc, &fv_soak::Opts { timed: false, ..fv_soak::Opts::default() }) { if fv_soak::known_match(&f, &known).is_none() { panic!("seed {seed}: {f:#?}") } }
+        fv_soak::watch(&sc, |s, tick| {
+            let sim = s.sim();
+            let w = &sim.world;
+            for (g, l) in &w.lying {
+                seen += 1;
+                assert!(l.share > 0 && l.share <= 1024, "seed {seed} tick {tick}: share {} at {g:?}", l.share);
+                let p = sim.bodies.pieces.iter().find(|p| p.id == l.piece).unwrap_or_else(|| panic!("seed {seed} tick {tick}: piece {} on the map at {g:?} is gone", l.piece));
+                let map = &p.asleep.as_ref().unwrap_or_else(|| panic!("seed {seed} tick {tick}: piece {} on the map is awake", l.piece)).map;
+                assert!(map.iter().any(|m| (0..3).all(|a| m[a].abs_diff(g[a]) <= 1)), "seed {seed} tick {tick}: {g:?} is more than a cell from piece {}'s cells", l.piece);
+            }
+            if tick % 20 == 0 {
+                let mut fresh = w.clone();
+                fresh.lying_key = Default::default();
+                sim.bodies.rebuild_lying(&mut fresh);
+                assert_eq!(fresh.lying, w.lying, "seed {seed} tick {tick}: the map built afresh");
+            }
+        });
+    }
+    assert!(seen > 0, "no piece lay asleep in 24 scenes");
+}
+
 /// Bug 110 (host p7 seed 6355267): a person stands on the 10 cm of soil over a
 /// hollow. It gives way, fills the hollow in one tick, and the air that was in it
 /// goes into the pores of one soil cell beside: 12 g in 450 ml, 21 times too much.

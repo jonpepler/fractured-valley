@@ -818,7 +818,7 @@ pub fn start(scene: Scene) -> Result<Sandbox, String> {
     }
 }
 
-fn apply(s: &mut Sandbox, a: Action) {
+pub fn apply(s: &mut Sandbox, a: Action) {
     match a {
         Action::Step(_) => {}
         Action::Plant { x, y, species } => { let (x, y) = corner(s, x, y); s.plant(x, y, 0, SPECIES[species as usize % 4]); }

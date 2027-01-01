@@ -5511,7 +5511,7 @@ impl Levels {
                     // fails to compile until it is reset above (or shown not to
                     // need it): set by `new_pool` and matched by `reuse`, or
                     // reset above.
-                    let World { nx: _, ny: _, nz: _, bx: _, by: _, bz: _, subs: _, cells, next: _, tallies: _, seed: _, tick: _, ambient: _, outside_air: _, index: _, sleep: _, skip: _, skip_needed: _, any_skip: _, needed_cells: _, kept: _, gen: _, body_loads: _, body_loads_was: _, writes: _, kept_edits: _, levelled: _, fat_bricks: _, daylight_w_m2: _, held_flames: _ } = &ww;
+                    let World { nx: _, ny: _, nz: _, bx: _, by: _, bz: _, subs: _, cells, next: _, tallies: _, seed: _, tick: _, ambient: _, outside_air: _, index: _, sleep: _, skip: _, skip_needed: _, any_skip: _, needed_cells: _, kept: _, gen: _, body_loads: _, body_loads_was: _, lying: _, lying_touch: _, lying_key: _, writes: _, kept_edits: _, levelled: _, fat_bricks: _, daylight_w_m2: _, held_flames: _ } = &ww;
                     debug_assert_eq!(cells.len(), n * BRICK_CELLS, "a reused window pool has a cell per held brick");
                     ww
                 }

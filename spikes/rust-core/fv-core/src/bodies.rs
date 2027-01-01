@@ -263,6 +263,50 @@ fn around(w: &World, cells: &[[usize; 3]]) -> u64 {
     h
 }
 
+/// Where sleeping pieces lie in one grid cell ([`World::lying`]): each piece
+/// cell is sampled at 4×4×4 points (the centres of its sub-cubes, placed by
+/// its pose) and the points binned into grid cells by floor.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Lying {
+    /// How much of the cell pieces fill, of 1024 (16 a sample, all
+    /// pieces, at most 1024).
+    pub share: u16,
+    /// The piece with the most samples here, and its cell (index into its
+    /// `cells`); ties to the first in piece order.
+    pub piece: u64,
+    pub cell: u32,
+    /// That cell's samples here.
+    pub samples: u8,
+}
+
+/// A piece cell's 64 sample points in the world, m: the centres of its
+/// 4×4×4 sub-cubes, placed by the piece's pose (as [`cells_at`] places its
+/// centre).
+fn samples(pose: &Pose, off: [i32; 3]) -> impl Iterator<Item = Vector> + '_ {
+    let at = |o: i32, i: usize| (o as f32 + (i as f32 + 0.5) / 4.0) * CELL_M;
+    (0..64).map(move |s| *pose * Vector::new(at(off[0], s % 4), at(off[1], s / 4 % 4), at(off[2], s / 16)))
+}
+
+/// The grid cell a point lies in, if inside the box, and how far up its cell it is, of 1.
+fn grid_of(w: &World, v: Vector) -> Option<([usize; 3], f32)> {
+    let q = [(v.x / CELL_M).floor(), (v.y / CELL_M).floor(), (v.z / CELL_M).floor()];
+    if q.iter().any(|c| *c < 0.0) || q[0] as usize >= w.nx || q[1] as usize >= w.ny || q[2] as usize >= w.nz { return None }
+    Some(([q[0] as usize, q[1] as usize, q[2] as usize], v.z / CELL_M - q[2]))
+}
+
+/// A sample touches the solid of the grid cell it is in (grass, or ground
+/// it sank into), and the top of solid ground below, through open air or
+/// grass, when it is within this much of a cell above it (the lowest
+/// samples of a cell lying flat are an eighth of a cell up).
+const TOUCH_ABOVE: f32 = 0.25;
+
+/// Conductance of the contact between a piece and the ground it rests on,
+/// mW/(m²·K), in series with the two half cells: rough rock on rock or soil
+/// in air at a few kPa, of the order of 10² to 10³ W/m²K (Madhusudana,
+/// Thermal Contact Conductance, 2nd ed. 2014, ch. 3, rough surfaces at low
+/// contact pressure; gas in the gaps carrying most of it). [U] at 200.
+pub const CONTACT_H: i64 = 200_000;
+
 /// A piece at rest more than `MAX_SNAP` off square, which the balance rule
 /// (on its real pose) says is held where it lies, leaning or propped:
 /// squared into the grid it would visibly stand up or lie down, so it stays
@@ -1343,6 +1387,51 @@ impl Bodies {
         crate::statics::held(&contacts, com, (p.mass as f64 * G as f64 * 1e6).round() as i128, loads)
     }
 
+    /// [`World::lying`] and what each sleeper touches, built again if the
+    /// sleepers (ids, cell counts, poses) changed since last built: a pure
+    /// function of them, so a loaded world builds the same.
+    pub fn rebuild_lying(&self, w: &mut World) {
+        let key: Vec<(u64, usize, [u32; 7])> = self.pieces.iter().filter(|p| p.asleep.is_some()).map(|p| {
+            let pose = self.physics.bodies[p.handle].position();
+            let (t, r) = (pose.translation, pose.rotation);
+            (p.id, p.cells.len(), [t.x, t.y, t.z, r.x, r.y, r.z, r.w].map(f32::to_bits))
+        }).collect();
+        let solid = |c: &Cell| c.substance != NONE && c.solid_mass().0 > 0;
+        if key == w.lying_key.0 && w.lying_key.1.iter().all(|&(g, s, m)| { let c = w.get(g[0], g[1], g[2]); c.substance == s && solid(c) == m }) { return }
+        let mut seen: std::collections::BTreeMap<[usize; 3], (u8, bool)> = Default::default();
+        let mut lying: std::collections::BTreeMap<[usize; 3], Lying> = Default::default();
+        let mut touch: std::collections::BTreeMap<u64, Vec<(u32, [usize; 3], u8)>> = Default::default();
+        for p in self.pieces.iter().filter(|p| p.asleep.is_some()) {
+            let pose = *self.physics.bodies[p.handle].position();
+            let mut t = Vec::new();
+            for (k, (off, _)) in p.cells.iter().enumerate() {
+                let mut here: std::collections::BTreeMap<[usize; 3], u8> = Default::default();
+                let mut on: std::collections::BTreeMap<[usize; 3], u8> = Default::default();
+                for v in samples(&pose, *off) {
+                    let Some((g, up)) = grid_of(w, v) else { continue };
+                    *here.entry(g).or_insert(0) += 1;
+                    let c = w.get(g[0], g[1], g[2]);
+                    seen.insert(g, (c.substance, solid(c)));
+                    if solid(c) { *on.entry(g).or_insert(0) += 1 }
+                    // The ground under it, through open air or the grass it lies in.
+                    if (!solid(c) || c.permeable(&w.subs)) && g[2] > 0 && up < TOUCH_ABOVE {
+                        let b = w.get(g[0], g[1], g[2] - 1);
+                        seen.insert([g[0], g[1], g[2] - 1], (b.substance, solid(b)));
+                        if solid(b) && !(b.permeable(&w.subs) && b.substance == c.substance) { *on.entry([g[0], g[1], g[2] - 1]).or_insert(0) += 1 }
+                    }
+                }
+                for (g, n) in here {
+                    let e = lying.entry(g).or_insert(Lying { share: 0, piece: p.id, cell: k as u32, samples: 0 });
+                    e.share = (e.share + 16 * n as u16).min(1024);
+                    if n > e.samples { (e.piece, e.cell, e.samples) = (p.id, k as u32, n) }
+                }
+                t.extend(on.into_iter().map(|(g, n)| (k as u32, g, n)));
+            }
+            if !t.is_empty() { touch.insert(p.id, t); }
+        }
+        (w.lying, w.lying_touch, w.lying_key) = (lying, touch, (key, seen.into_iter().map(|(g, (s, m))| (g, s, m)).collect()));
+    }
+
     /// How many pieces lie in each cell (as [`Self::occupied`], counted),
     /// or None while `lain_in` is empty ([`Self::new_matter`] is then
     /// empty, whoever lies where).
@@ -1804,6 +1893,15 @@ impl Bodies {
     /// One tick of motion. Heat from friction and impacts goes into the
     /// pieces' cells; pieces that have come to rest go back into the grid.
     pub fn step(&mut self, w: &mut World, books: &mut Books) {
+        self.step_pieces(w, books);
+        // (And after: a piece that woke, slept or was squared up this step
+        // is on the map, or off it, for whatever reads the grid next.)
+        self.rebuild_lying(w);
+    }
+
+    fn step_pieces(&mut self, w: &mut World, books: &mut Books) {
+        // (A loaded world's map, before its first step.)
+        self.rebuild_lying(w);
         if self.pieces.is_empty() { self.lain_in.clear(); return }
         self.track_cells_lain_in(w);
         // Sleeping pieces: woken if anything round them changed; squared into
@@ -3493,7 +3591,9 @@ fn exchange(w: &mut World, p: &mut Piece, skip: &std::collections::BTreeSet<[usi
     for (k, g) in map.iter().enumerate() {
         if w.try_idx(g[0], g[1], g[2]).is_none() || skip.contains(g) { continue }
         let mut gc = *w.get(g[0], g[1], g[2]);
-        if gc.substance != NONE && gc.solid_mass().0 > 0 { continue }
+        // Its gas: an open cell's, or the air among grass (bug 109: a stone
+        // in grass traded nothing and never cooled); not ground it sank into.
+        if gc.substance != NONE && gc.solid_mass().0 > 0 && !gc.permeable(&subs) { continue }
         let bc = &mut p.cells[k].1;
         // Surface with the cell's gas.
         let faces = [[1i64, 0, 0], [-1, 0, 0], [0, 1, 0], [0, -1, 0], [0, 0, 1], [0, 0, -1]].iter().filter(|d| { let r = [g[0] as i64 + d[0], g[1] as i64 + d[1], g[2] as i64 + d[2]]; r.iter().any(|v| *v < 0) || !own.contains(&r.map(|v| v as usize)) }).count() as i64;
@@ -3543,6 +3643,36 @@ fn exchange(w: &mut World, p: &mut Piece, skip: &std::collections::BTreeSet<[usi
             bc.energy -= e;
             gc.energy += e;
         }
+        w.set(g[0], g[1], g[2], gc);
+    }
+    // By contact, with the solid of each grid cell its samples touch
+    // (`World::lying_touch`): the ground it rests on, or the grass it lies
+    // in (bug 109). Two half cells in series and the contact between them
+    // (`CONTACT_H`), over the share of a face its touching samples make (16
+    // a face), surface to surface; at most a quarter of what would even the
+    // two out.
+    let touch = w.lying_touch.get(&p.id).cloned().unwrap_or_default();
+    for (k, g, n) in touch {
+        if w.try_idx(g[0], g[1], g[2]).is_none() || skip.contains(&g) { continue }
+        let mut gc = *w.get(g[0], g[1], g[2]);
+        if gc.substance == NONE || gc.solid_mass().0 <= 0 { continue }
+        let bc = &mut p.cells[k as usize].1;
+        if !bc.has_solid() { continue }
+        let (ha, hb) = (crate::transport::side(bc, &subs, w.ambient).half.0 as i128, crate::transport::side(&gc, &subs, w.ambient).half.0 as i128);
+        let hc = (CONTACT_H * FACE_MM2 / 1_000) as i128;
+        if ha <= 0 || hb <= 0 { continue }
+        // µW/K, over the touching share of a face.
+        let g_face = ha * hb * hc / (hb * hc + ha * hc + ha * hb) * n as i128 / 16;
+        let skin = |c: &Cell| c.skin_capacity(&subs).0 > 0;
+        let (ca, cb) = (if skin(bc) { bc.skin_capacity(&subs).0 } else { bc.core_capacity(&subs).0 }, if skin(&gc) { gc.skin_capacity(&subs).0 } else { gc.core_capacity(&subs).0 });
+        if ca <= 0 || cb <= 0 { continue }
+        let dt = (bc.surface_temperature(&subs).0 - gc.surface_temperature(&subs).0) as i128;
+        let cap = dt.abs() * ca.min(cb) as i128 / 4 / 1_000_000;
+        // G [µW/K] × ΔT [mK] / 1000 × TICK [ms] / 1000 is µJ.
+        let q = (g_face * dt * crate::world::TICK.0 as i128 / 1_000_000).clamp(-cap, cap) as i64;
+        if q == 0 { continue }
+        if skin(bc) { bc.skin.0 -= q } else { bc.solid_energy.0 -= q }
+        *gc.surface_store(&subs) += Energy(q);
         w.set(g[0], g[1], g[2], gc);
     }
 }
