@@ -417,9 +417,12 @@ fn trip_of(sim: &Sim, p: &Patches, a: &crate::body::Animal, i: usize, r: i32) ->
 /// response.
 #[inline]
 fn worth_fr(sim: &Sim, sp: u8, fk: usize, d: i64, diet: i64, hab: crate::world::Habitat) -> i64 {
-    let pm = match sim.sw.cover { Some(c) if d > 0 && matches!(fk, 3 | 8) => (cover_pm(c, sp, fk, d) - walk_burn_pm(sim, sp, ALL[sp as usize].forage_cm as i64)).max(0), _ => species::intake_pm(sp, fk, d) };
+    let pm = match sim.sw.cover { Some(c) if d > 0 && matches!(fk, 3 | 8) => (cover_pm(c, sp, fk, d) - walk_burn_pm(sim, sp, ALL[sp as usize].forage_cm as i64)).max(0), _ => return food_worth(sp, fk, d, diet, hab, crate::world::month_of(sim.doy())) };
     species::food_weight(sp, fk, hab, diet, crate::world::month_of(sim.doy())) * pm
 }
+/// What eating `d` mg of patch food `fk` (`NFK`) on an 8 m tile of habitat `hab` is worth to species `sp` a tick, in `month` (0 to 11): its diet weight
+/// for it (`diet_weights`) times the share of a full bite it gives. Plain numbers, for a caller with no valley.
+pub fn food_worth(sp: u8, fk: usize, d: i64, diet: i64, hab: crate::world::Habitat, month: usize) -> i64 { species::food_weight(sp, fk, hab, diet, month) * species::intake_pm(sp, fk, d) }
 /// `sim::Switches::cover`: what a tick of the hunting walk brings of voles (3) or rabbits (8) over ground that holds `d` mg a tile, in per mille of
 /// a full bite.
 fn cover_pm(c: crate::cover::Cover, sp: u8, fk: usize, d: i64) -> i64 {
@@ -480,11 +483,12 @@ pub struct WildSpecies { pub sp: u8, pub species: ml::Species, pub ids: Ids }
 /// food with protein as it runs short (`Animal::protein_short`). Fully short, a food is worth its
 /// weight by the protein in it against meat's: to a fox on nothing but berries they are worth nothing
 /// until it has eaten meat again. Never more than the species' weight (the bounds in `Bounds` hold).
-fn diet_now(a: &crate::body::Animal) -> [i64; NFK] {
-    let d = diet_of(a.species());
-    let short = a.protein_short();
+fn diet_now(a: &crate::body::Animal) -> [i64; NFK] { diet_weights(a.sp, a.protein_short()) }
+/// As `diet_now`, for an animal of species `sp` that is `short` of protein (per mille). Plain numbers, for a caller with no valley.
+pub fn diet_weights(sp: u8, short: i64) -> [i64; NFK] {
+    let d = diet_of(&ALL[sp as usize]);
     let meat = species::PROTEIN_PM[3];
-    std::array::from_fn(|fk| if short == 0 || d[fk] == 0 { d[fk] as i64 } else { d[fk] as i64 * ((1000 - short) + short * species::protein_pm(a.sp, fk) / meat) / 1000 })
+    std::array::from_fn(|fk| if short == 0 || d[fk] == 0 { d[fk] as i64 } else { d[fk] as i64 * ((1000 - short) + short * species::protein_pm(sp, fk) / meat) / 1000 })
 }
 /// Diet weight of each food kind (`NFK`) for a species, per mille.
 fn diet_of(s: &species::Species) -> [u16; NFK] {
@@ -1084,10 +1088,7 @@ impl MindBrain {
         // Hunger: how empty the fat store is (the time left before starving, as a share of a full
         // store's), damped by a full gut (food still to come in).
         let gut = (a.gut.total() * 1000 / (sp.gut_mg * a.lean / sp.lean_mg.max(1)).max(1)).min(1000);
-        let empty = 1000 - a.condition().clamp(0, 1000);
-        // (Short of protein it is hungry too, however fat: half as pressing as having no fat [U].)
-        let empty = empty.max(a.protein_short() / 2);
-        let mut hunger = hunger_of(sp, empty, gut + if self.minds[k].sated { SATED_BAND } else { 0 });
+        let mut hunger = hunger_felt(a.sp, a.condition(), a.protein_short(), gut, self.minds[k].sated);
         // A den-raiser feels its family's hunger as its own until it has their load in its mouth
         // (`Sim::provision_target`): a dog fox ate till he was full, lay up, and his mate starved.
         if let Some((j, want)) = sim.family_need(i) {
@@ -1439,6 +1440,12 @@ fn div_small(x: i64, d: i32) -> i64 {
     match d { 1 => x, 2 => x / 2, 3 => x / 3, 4 => x / 4, 5 => x / 5, 6 => x / 6, 7 => x / 7, 8 => x / 8, 9 => x / 9, 10 => x / 10, 11 => x / 11, 12 => x / 12, _ => x / d as i64 }
 }
 
+/// Hunger (per mille), from the body alone: how full its fat store is, how short of protein it is and how full its gut is (all per mille), and whether
+/// it is sated (`Wild::sated`). Short of protein it is hungry too, however fat: half as pressing as having no fat [U]. Close to starving it is
+/// hungrier than this says (`felt_hours`). Plain numbers, for a caller with no valley.
+pub fn hunger_felt(sp: u8, condition: i64, protein_short: i64, gut: i64, sated: bool) -> i32 {
+    hunger_of(&ALL[sp as usize], (1000 - condition.clamp(0, 1000)).max(protein_short / 2), gut + if sated { SATED_BAND } else { 0 })
+}
 /// Hunger (per mille) from how empty the fat store is and how full the gut (both per mille).
 fn hunger_of(sp: &species::Species, empty: i64, gut: i64) -> i32 { (empty.max(appetite_floor(sp)) * (1000 - gut.min(1000) * 8 / 10) / 1000).clamp(0, 1000) as i32 }
 
@@ -1674,9 +1681,10 @@ const DROWSY: [[u16; 24]; 4] = [
 ];
 
 /// An animal's drowsiness by the hour of the day (per mille).
-fn drowsy_now(sim: &Sim, a: &crate::body::Animal) -> i32 {
-    let t = (sim.tick - crate::sim::EPOCH) % DAY;
-    if a.sp == TIT_I { day_drowsy(sim.doy(), t as i64) } else { DROWSY[a.sp as usize][(t * 24 / DAY) as usize] as i32 }
+fn drowsy_now(sim: &Sim, a: &crate::body::Animal) -> i32 { drowsy_at(a.sp, sim.doy(), (sim.tick - crate::sim::EPOCH) % DAY) }
+/// As `drowsy_now`, for species `sp` on day `doy` of the year at tick `t` of the day. Plain numbers, for a caller with no valley.
+pub fn drowsy_at(sp: u8, doy: u32, t: u32) -> i32 {
+    if sp == TIT_I { day_drowsy(doy, t as i64) } else { DROWSY[sp as usize][(t % DAY * 24 / DAY) as usize] as i32 }
 }
 
 /// Whether an animal goes looking for food of its own accord: not a mammal's young still with its mother (it keeps by her), nor a
