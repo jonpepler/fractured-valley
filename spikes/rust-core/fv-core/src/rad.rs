@@ -1055,11 +1055,10 @@ fn cell_optics(w: &World) -> Vec<u8> {
     let subs = &w.subs;
     let flag = |c: &Cell| -> u8 { optic_flag(c, subs) };
     #[cfg(feature = "parallel")]
-    {
+    if crate::world::parallel() {
         use rayon::prelude::*;
         return w.cells.par_iter().map(flag).collect();
     }
-    #[allow(unreachable_code)]
     w.cells.iter().map(flag).collect()
 }
 

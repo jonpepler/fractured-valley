@@ -5645,7 +5645,7 @@ impl Levels {
                 (o, d)
             };
             #[cfg(feature = "parallel")]
-            let walked: Vec<_> = { use rayon::prelude::*; hbs.par_iter().with_min_len(32).map(walk).collect() };
+            let walked: Vec<_> = if crate::world::parallel() { use rayon::prelude::*; hbs.par_iter().with_min_len(32).map(walk).collect() } else { hbs.iter().map(walk).collect() };
             #[cfg(not(feature = "parallel"))]
             let walked: Vec<_> = hbs.iter().map(walk).collect();
             for (o, d) in walked {

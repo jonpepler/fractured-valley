@@ -579,7 +579,7 @@ pub fn radiate(w: &mut World, sky: &Sky, light: &mut Light) {
         out
     };
     #[cfg(feature = "parallel")]
-    let layers: Vec<Vec<(usize, Emission)>> = { use rayon::prelude::*; (0..g.dims[2]).into_par_iter().map(layer).collect() };
+    let layers: Vec<Vec<(usize, Emission)>> = if crate::world::parallel() { use rayon::prelude::*; (0..g.dims[2]).into_par_iter().map(layer).collect() } else { (0..g.dims[2]).map(layer).collect() };
     #[cfg(not(feature = "parallel"))]
     let layers: Vec<Vec<(usize, Emission)>> = (0..g.dims[2]).map(layer).collect();
     for (l, e) in layers.into_iter().flatten() {
@@ -646,7 +646,8 @@ pub fn radiate(w: &mut World, sky: &Sky, light: &mut Light) {
         }
         let c: &Caught = caught;
         #[cfg(feature = "parallel")]
-        { use rayon::prelude::*; out_total += beams.par_iter().map(|&(p, f, e)| beam(&g, p, sky.sun_dir, f, e, c)).sum::<i64>(); }
+        if crate::world::parallel() { use rayon::prelude::*; out_total += beams.par_iter().map(|&(p, f, e)| beam(&g, p, sky.sun_dir, f, e, c)).sum::<i64>(); }
+        else { out_total += beams.iter().map(|&(p, f, e)| beam(&g, p, sky.sun_dir, f, e, c)).sum::<i64>(); }
         #[cfg(not(feature = "parallel"))]
         { out_total += beams.iter().map(|&(p, f, e)| beam(&g, p, sky.sun_dir, f, e, c)).sum::<i64>(); }
     }
