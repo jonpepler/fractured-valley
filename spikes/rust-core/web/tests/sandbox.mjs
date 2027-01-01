@@ -190,6 +190,23 @@ try {
     check(s.edits > alive && gone, `person: died and lies as flesh (${await page.evaluate(() => window.sandbox.figures ?? 0)} figures standing)`)
   }
 
+  // An animal living by its own mind (when this build has them): placed by a
+  // click, drawn, alive some ticks later, and saved and loaded with the page.
+  if (await page.locator('button[data-tool="animal"]').isVisible()) {
+    const was = s.edits
+    await page.click('button[data-tool="animal"]')
+    check(await page.locator('#kind').inputValue() === 'roe deer', 'animal: a roe deer is on offer')
+    await page.mouse.click(mid.x - box.width / 6, mid.y)
+    s = await until('animal placed', s => s.edits > was, 20_000)
+    const t0 = s.tick
+    s = await until('animal living', s => s.tick >= t0 + 40, 60_000)
+    const n = await page.waitForFunction(() => (window.sandbox.figures ?? 0) === 1, null, { timeout: 20_000 }).then(() => true, () => false)
+    check(n, 'animal: drawn, 40 ticks on')
+    const back = await page.evaluate(async () => { const r = await window.sandbox.save(); return { n: r.bytes?.byteLength ?? 0, error: r.error, live: r.bytes ? new TextDecoder('latin1').decode(r.bytes).includes('FVLV') : false } })
+    check(back.n > 0 && back.live, `animal: in the save with its mind (${back.n} bytes ${back.error})`)
+    await page.click('button[data-tool="place"]')
+  }
+
   // Skip a season (when this build has rot or growth): the soil and litter
   // move on 91 days in one go; the gaps below still have to be 0.
   if (await page.locator('#skipSeason').isVisible()) {
