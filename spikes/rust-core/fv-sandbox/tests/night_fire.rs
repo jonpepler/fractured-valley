@@ -207,6 +207,34 @@ fn falloff(px: &[u8], ring: f64) -> Vec<f64> {
     sums.into_iter().filter(|s| s.1 >= 20).map(|s| s.0 / s.1 as f64).collect()
 }
 
+/// Past the flames (the brightest ring), each ring of the pool no brighter
+/// than the last but a little (4 of 255).
+fn dims_outward(past: &[f64]) -> bool { past.windows(2).all(|w| w[1] <= w[0] + 4.0) }
+
+/// The pool of a campfire by starlight, close up (scale 4), dims ring by ring
+/// past its flames, as by moonlight and from further off
+/// ([`a_campfire_at_night_lights_its_pool_and_leaves_the_land_round_it_dark`]).
+/// A known failure while listed in fv-soak/known-failures.tsv (bug 139,
+/// WO28: the near ground is drawn at 0.30 to 0.74 of the light that lands
+/// there, which its piece C cures): one ring 4.03 brighter than the one
+/// inside it on 31 Dec. While listed, this goes red the day it passes, so
+/// the row comes off in the fixing commit.
+#[test]
+fn a_campfire_s_pool_by_starlight_close_up_dims_ring_by_ring() {
+    let stars = twilight::clear_sky(-18.0, [0, 0, 65_536]);
+    let seen = &campfire(stars, None, &[Cam { scale: 4, pan: false }])[0];
+    let rings = falloff(&seen.lit, 3.0 * 4.0);
+    let top = rings.iter().cloned().fold(0.0, f64::max);
+    let past = &rings[rings.iter().position(|&v| v == top).unwrap()..];
+    assert!(past.len() >= 4, "a pool of several rings: {past:?}");
+    if include_str!("../../fv-soak/known-failures.tsv").lines().any(|l| l.starts_with("a_campfire_s_pool_by_starlight_close_up_dims_ring_by_ring\t")) {
+        assert!(!dims_outward(past), "it passes now: take its row (bug 139) out of fv-soak/known-failures.tsv: {past:?}");
+        eprintln!("KNOWN (bug 139): the pool by starlight, close up, brightens outward somewhere: {past:?}");
+    } else {
+        assert!(dims_outward(past), "the pool dims outward: {past:?}");
+    }
+}
+
 #[test]
 fn a_campfire_at_night_lights_its_pool_and_leaves_the_land_round_it_dark() {
     let moon = Sky::moon();
@@ -275,7 +303,9 @@ fn a_campfire_at_night_lights_its_pool_and_leaves_the_land_round_it_dark() {
             let from = rings.iter().position(|&v| v == top).unwrap();
             let past = &rings[from..];
             assert!(past.len() >= 4, "{what}, scale {scale}: a pool of several rings: {past:?}");
-            assert!(past.windows(2).all(|w| w[1] <= w[0] + 4.0), "{what}, scale {scale}: the pool dims outward: {past:?}");
+            // (By starlight close up, scale 4, the same in a test of its own,
+            // a known failure: [`a_campfire_s_pool_by_starlight_close_up_dims_ring_by_ring`].)
+            if !(what == "stars" && scale == 4) { assert!(dims_outward(past), "{what}, scale {scale}: the pool dims outward: {past:?}"); }
             let steps = past.windows(2).filter(|w| w[0] - w[1] >= 6.0).count();
             assert!(steps >= 3, "{what}, scale {scale}: in visible steps ({steps}): {past:?}");
             assert!(*past.last().unwrap() < 0.5 * top, "{what}, scale {scale}: dim at its rim: {past:?}");
