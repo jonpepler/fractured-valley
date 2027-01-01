@@ -45,7 +45,13 @@ pub fn ground(w: &World, x: i64, y: i64) -> i64 {
     (0..w.nz as i64).rev().find(|&z| { let c = w.get(x as usize, y as usize, z as usize); c.open_water() || matches!(c.substance, SOIL | STONE) }).unwrap_or(0)
 }
 
-/// The same, a column or so from one whose ground is at `near`: from there, not from the sky.
+/// How deep open water stands in column (x, y), µm.
+pub fn water(w: &World, x: i64, y: i64) -> i64 {
+    let top = ground(w, x, y);
+    (0..=top).rev().take_while(|&z| w.get(x as usize, y as usize, z as usize).open_water()).count() as i64 * CELL
+}
+
+/// The same as [`ground`], a column or so from one whose ground is at `near`: from there, not from the sky.
 fn ground_by(w: &World, x: i64, y: i64, near: i64) -> i64 {
     let firm = |z: i64| { let c = w.get(x as usize, y as usize, z as usize); c.open_water() || matches!(c.substance, SOIL | STONE) };
     let mut z = near.clamp(0, w.nz as i64 - 1);

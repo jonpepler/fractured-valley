@@ -1290,12 +1290,28 @@ impl Sandbox {
     /// The page's "animal" tool: an animal of `kind` (from
     /// `living_kinds`) living by its own mind, in a world where the first
     /// one comes at four in the afternoon on the 20th of June. 0 if this
-    /// build has no such animal.
+    /// build has no such animal, or it can't be put there
+    /// ([`Sandbox::why_no_animal`]).
     #[cfg(feature = "lives")]
     pub fn place_animal(&mut self, x: i32, y: i32, z: i32, kind: &str) -> u32 {
+        if !self.why_no_animal(x, y).is_empty() { return 0 }
         // (Each its own temper and its own luck, the same for the same clicks.)
         let seed = self.bodies.as_ref().map_or(1, |b| b.next_id.max(1)) as u32;
         if kind == "roe deer" { self.place_roe(x, y, z, seed, 170, 16 * 3_600) } else { 0 }
+    }
+
+    /// Why an animal can't be put at column (x, y), in words for the
+    /// player, or nothing if it can. (In water that is over
+    /// its legs there or within 3 m: none of them swims yet, and under a
+    /// river's banks it would stand until it starved.)
+    #[cfg(feature = "lives")]
+    pub fn why_no_animal(&self, x: i32, y: i32) -> String {
+        let w = &self.sim.world;
+        if x < 0 || y < 0 || x as usize >= w.nx || y as usize >= w.ny { return "That is outside the world.".into() }
+        let near = |d: i64| (x as i64 + d * 500_000 / fv_body::units::CELL, y as i64 + d * 500_000 / fv_body::units::CELL);
+        let water = |x: i64, y: i64| if x < 0 || y < 0 || x >= w.nx as i64 || y >= w.ny as i64 { 0 } else { fv_lives::grass::water(w, x, y) };
+        let deep = water(x as i64, y as i64) > 0 && (-6..=6).any(|dy| (-6..=6).any(|dx| water(near(dx).0, near(dy).1) > fv_body::body::Build::DEER.leg));
+        if deep { "The water is too deep there: animals can't swim yet.".into() } else { String::new() }
     }
 
     /// Send the person placed last walking (`run`: at a run) to cell (x, y).

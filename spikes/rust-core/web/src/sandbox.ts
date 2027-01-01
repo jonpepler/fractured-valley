@@ -58,6 +58,7 @@ const periodFor = (s: number) => s === 0 || s > 4 ? tickPeriod : 50 / s
 const speedName = (s: number) => s === 0 ? 'max' : `${s}×`
 let frames = 0, fps = 0, fpsAt = performance.now(), drawMs = 0
 let error = ''
+let hintWas: string | null = null, hintTimer: ReturnType<typeof setTimeout> | undefined
 const BENCH_KEY = 'fv-sandbox-bench'
 let bench: BenchResult['json'] | null = null
 try { bench = JSON.parse(localStorage.getItem(BENCH_KEY) ?? 'null') } catch { bench = null }
@@ -341,6 +342,15 @@ function startWorker() {
         try { localStorage.setItem(BENCH_KEY, JSON.stringify(bench)) } catch { /* private window */ }
         window.benchResult = { text: data.text, json: data.json }
         useDefaultSize()
+        break
+      }
+      case 'refused': {
+        // Said where the hints are, for a few seconds.
+        const h = $('hint')
+        hintWas ??= h.textContent
+        h.textContent = data.message
+        clearTimeout(hintTimer)
+        hintTimer = setTimeout(() => { h.textContent = hintWas }, 5000)
         break
       }
       case 'error': fail(data.message); break

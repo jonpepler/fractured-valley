@@ -55,6 +55,8 @@ export type FromWorker =
   | { type: 'sound'; buf: ArrayBuffer }
   | { type: 'bench-done'; text: string; json: unknown }
   | { type: 'error'; message: string }
+  // Something the player asked for that can't be, in words for them.
+  | { type: 'refused'; message: string }
 
 const TICK_MS = 50
 let fv: FvModule
@@ -306,7 +308,12 @@ self.onmessage = async ({ data }: MessageEvent<ToWorker>) => {
       }
       case 'living': {
         const f = sim && (sim as unknown as Record<string, unknown>)[{ body: 'place_body', animal: 'place_animal', plant: 'plant' }[data.what]]
-        if (typeof f === 'function') { f.call(sim, data.at[0], data.at[1], data.at[2], data.kind); booksDirty = true }
+        if (typeof f === 'function') {
+          const id = f.call(sim, data.at[0], data.at[1], data.at[2], data.kind)
+          booksDirty = true
+          const why = (sim as unknown as Record<string, unknown>).why_no_animal
+          if (data.what === 'animal' && id === 0 && typeof why === 'function') post({ type: 'refused', message: why.call(sim, data.at[0], data.at[1]) })
+        }
         break
       }
       case 'walk': {

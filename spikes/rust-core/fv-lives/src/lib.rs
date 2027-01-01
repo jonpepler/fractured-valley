@@ -58,6 +58,9 @@ pub struct Lives {
 /// quarter of a degree.
 pub const SKY_EVERY: u64 = 1_200;
 
+/// Lives new to the ground that may look about them in one tick.
+pub const LOOKERS: usize = 2;
+
 impl Lives {
     pub fn new(w: &World, date: Date) -> Lives { Lives { list: Vec::new(), grass: grass::Grass::new(w), date, sun: false } }
 
@@ -81,7 +84,15 @@ impl Lives {
         self.grass.step(sim);
         self.tell(sim.world.tick, bodies);
         if self.sun && sim.world.tick % SKY_EVERY == 0 { self.sky(sim) }
-        for l in &mut self.list { l.step(sim, bodies, done, &mut self.grass, self.date) }
+        // (Those new to the ground look about them by turns, in order: a herd come at once
+        // would have most of it made in the same few ticks.)
+        let new = self.list.iter().filter(|l| l.new_here()).count().max(1);
+        let turn = (sim.world.tick as usize).wrapping_mul(LOOKERS) % new;
+        let mut k = 0;
+        for l in &mut self.list {
+            let looks = !l.new_here() || { k += 1; (k - 1 + new - turn) % new < LOOKERS };
+            l.step(sim, bodies, done, &mut self.grass, self.date, looks)
+        }
     }
 }
 

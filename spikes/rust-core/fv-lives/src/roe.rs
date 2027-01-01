@@ -121,11 +121,11 @@ impl Roe {
         Roe { id: body, mind, seed, doing: Doing::Stand, chose: Action::Stay, ticks: 0, thinks: 0, saw: vec![None; g.tiles.len()], look: 0, looking: None, rings: rings(g), got: 0, meal: 0, eaten: 0, eating: None, sated: false, awake: 0, slept_from: None, sense: None }
     }
 
-    pub fn step(&mut self, sim: &mut Sim, bodies: &mut Bodies, done: &[(u64, Outcome)], g: &mut Grass, date: Date) {
+    pub fn step(&mut self, sim: &mut Sim, bodies: &mut Bodies, done: &[(u64, Outcome)], g: &mut Grass, date: Date, looks: bool) {
         let Some(b) = bodies.list.iter().find(|b| b.id == self.id) else { return };
         let now = sim.world.tick;
         self.count(b);
-        if self.slept_from.is_none() { self.look(b, sim, g) }
+        if looks && self.slept_from.is_none() { self.look(b, sim, g) }
         // (The first time round she looks about her before she thinks.)
         if now >= BEAT && (now + self.id * 37) % BEAT == 0 {
             let s = self.sense(b, sim, g, date);
@@ -134,6 +134,9 @@ impl Roe {
         }
         self.carry_on(sim, bodies, done, g);
     }
+
+    /// In her first minute here.
+    pub(crate) fn new_here(&self) -> bool { self.ticks < 4 }
 
     /// Her mind's own clock: its ticks, from the day the animals' valley begins at.
     pub(crate) fn time(&self) -> u32 { self.ticks + fv_wildlife::sim::EPOCH }

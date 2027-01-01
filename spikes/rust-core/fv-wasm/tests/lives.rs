@@ -89,6 +89,24 @@ fn a_mind_goes_with_its_body() {
     }
 }
 
+/// The river of the 100 m valley is over a deer's legs under high banks: none can be put in
+/// it, with the reason given, and the meadow beside it will do.
+#[test]
+fn no_animal_is_put_in_deep_water() {
+    let mut a = Sandbox::generated(100, 7).unwrap();
+    a.step(1);
+    let z = a.size()[2] as i32 - 1;
+    // (The middle, 90 cm deep; and its edge, 20 cm.)
+    for x in [360, 400] {
+        assert!(a.why_no_animal(x, 500).contains("too deep"), "{x}: {}", a.why_no_animal(x, 500));
+        assert_eq!(a.place_animal(x, 500, z, "roe deer"), 0);
+    }
+    assert!(!a.why_no_animal(-1, 500).is_empty());
+    assert!(a.lives().is_none());
+    assert_eq!(a.why_no_animal(500, 500), "");
+    assert!(a.place_animal(500, 500, z, "roe deer") > 0);
+}
+
 /// What the page's "animal" tool does: each of the kinds on offer lives; no other kind comes.
 #[test]
 fn the_page_can_place_each_animal_it_offers() {
