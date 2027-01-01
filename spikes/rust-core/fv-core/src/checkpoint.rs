@@ -1273,6 +1273,11 @@ pub fn try_import_limited(bytes: &[u8], more: &[Substance], limits: Limits) -> R
     // The cells pieces lie in that were open while they lay there: the open
     // ones as the world has them, and the new matter as saved.
     sim.bodies.restore_new_matter(&sim.world, &new_matter);
+    // No sleeping piece buried in what it treats as ground: the engine never
+    // lets one fall asleep more than `SLEEP_MAX_UM` into it (10 mm, #54; the
+    // soak checks it every tick), so a save with one is damaged or made up,
+    // and in a release build nothing else would say so (bug 145).
+    if let Some((id, mm)) = sim.bodies.buried_asleep(&sim.world) { return Err(format!("a sleeping piece (id {id}) lies {mm:.1} mm into the ground, past the {} mm a piece may sleep in it", crate::bodies::SLEEP_MAX_UM / 1000)) }
     // What the import wrote is the world as saved, not an edit.
     sim.writes_seen = sim.world.writes;
     // No impossible store anywhere (negative matter or energy, gas below

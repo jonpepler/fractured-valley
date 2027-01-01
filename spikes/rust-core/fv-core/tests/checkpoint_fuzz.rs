@@ -2038,3 +2038,29 @@ fn a_peers_save_with_a_huge_brick_list_and_a_wrong_hash_is_refused_quickly() {
     assert!(why.starts_with(GROUND_REFUSED), "{why}");
     assert!(took < std::time::Duration::from_secs(2), "{took:?}");
 }
+
+/// A save with a sleeping piece buried in real ground is refused, and says
+/// why (bug 145): a cell the plank lies in turned to stone that isn't new
+/// matter (as a damaged or made-up save could hold). The same stone kept as
+/// new matter, as the engine keeps it, reads (what the piece rests on is
+/// 0.2 mm off, not 85).
+#[test]
+fn a_sleeping_piece_buried_in_the_ground_is_refused() {
+    let mut sim = sleeping_piece();
+    let i = sim.bodies.pieces.iter().position(|p| p.asleep.is_some()).unwrap();
+    let q = *sim.bodies.occupied(&sim.world).iter().find(|q| { let c = sim.world.get(q[0], q[1], q[2]); c.substance == NONE || !c.opaque(&sim.world.subs) }).expect("an open cell the plank lies in");
+    let stone = Cell::solid_of(STONE, 1000, 2, celsius(18), &sim.world.subs);
+    sim.world.set(q[0], q[1], q[2], stone);
+    sim.bodies.dirty = true;
+    // As new matter: read, and the plank lies on what it rests on.
+    let kept = checkpoint::export(&sim);
+    let read = checkpoint::try_import(&kept).expect("stone new in the plank's cells reads");
+    assert!(read.bodies.depth_in_solid_mm(&read.world, i, false) < 1.0, "lying on what it rests on: {:.1} mm", read.bodies.depth_in_solid_mm(&read.world, i, false));
+    // As ground: refused, with the reason.
+    sim.bodies.restore_new_matter(&sim.world, &[]);
+    assert!(sim.bodies.new_matter(&sim.world).is_empty());
+    let buried = checkpoint::export(&sim);
+    let why = checkpoint::try_import(&buried).err().expect("a sleeping piece in the ground is refused");
+    assert!(why.contains("sleeping piece") && why.contains("into the ground"), "{why}");
+    eprintln!("refused: {why}");
+}

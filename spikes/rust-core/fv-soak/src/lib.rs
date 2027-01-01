@@ -56,7 +56,7 @@ pub mod bounds {
     pub const GAS_MAX_UG_PER_ML: i64 = 10_000;
     /// How deep a sleeping piece may be in the ground or another piece, µm:
     /// the engine's own bound (#54; lead, 13 Dec).
-    pub const SLEEP_MAX_UM: u64 = 10_000;
+    pub const SLEEP_MAX_UM: u64 = fv_core::bodies::SLEEP_MAX_UM;
     /// Steam in a solid's pores may reach real saturation, as in a pressure
     /// cooker, with liquid water there or just after the last has boiled
     /// (lead's rulings, 24 Dec), and a little over, for the engine's
@@ -498,6 +498,10 @@ impl Default for Opts { fn default() -> Opts { Opts { every_tick: true, floats: 
 /// What a passing run leaves: the hash after every action, ticks run.
 #[derive(Clone, Debug)]
 pub struct Outcome { pub hashes: Vec<u64>, pub ticks: u64, pub spills: Spills, pub reloaded: bool,
+    /// The deepest a sleeping piece lay in matter new in its cells, µm, and
+    /// the most ticks running one lay more than 1 mm in it: what the depth
+    /// checks leave out (`Bodies::ground_skip`), shown with no bar (bug 145).
+    pub in_new_matter: (u64, u64),
     /// The three dearest ticks, dearest first.
     pub slowest: Vec<SlowTick> }
 
@@ -1159,6 +1163,7 @@ pub fn run_past_frost(sc: &Scenario, opts: &Opts) -> Result<(Outcome, Option<Fai
         let mut paid = Paid::default();
         let mut spills = Spills::default();
         let mut slowest = Vec::new();
+        let (mut in_new_matter, mut running) = ((0u64, 0u64), 0u64);
         // Each `need` and whether it has been met yet.
         let mut needs: Vec<(Counter, bool)> = sc.actions.iter().filter_map(|a| if let Action::Need(c) = a { Some((*c, false)) } else { None }).collect();
         let mut meet = |s: &Sandbox| for n in needs.iter_mut().filter(|n| !n.1) { n.1 = n.0.read(s) > 0 };
@@ -1176,6 +1181,9 @@ pub fn run_past_frost(sc: &Scenario, opts: &Opts) -> Result<(Outcome, Option<Fai
                     ticks += 1;
                     tick.set(s.sim().world.tick);
                     meet(&s);
+                    let d = s.sim().bodies.deepest_in_new_matter_um(&s.sim().world);
+                    running = if d > 1_000 { running + 1 } else { 0 };
+                    in_new_matter = (in_new_matter.0.max(d), in_new_matter.1.max(running));
                     if opts.every_tick || k + 1 == n {
                         if let Some(f) = look(&s, i).or_else(|| steam.check(&s, false)).or_else(|| landing.check(&s)).or_else(|| paid.check(&s, false)).or_else(|| spills.check(s.bodies())) { return Err(fail(i, s.sim().world.tick, f)) }
                     }
@@ -1194,7 +1202,7 @@ pub fn run_past_frost(sc: &Scenario, opts: &Opts) -> Result<(Outcome, Option<Fai
         }
         // (Not for bare hash lists, which compare builds.)
         let reloaded = opts.every_tick && check_reload(&mut s).map_err(|f| fail(sc.actions.len().saturating_sub(1), s.sim().world.tick, f))?;
-        Ok((Outcome { hashes, ticks, spills, reloaded, slowest }, frost))
+        Ok((Outcome { hashes, ticks, spills, reloaded, slowest, in_new_matter }, frost))
     }));
     match r {
         Ok(r) => r,

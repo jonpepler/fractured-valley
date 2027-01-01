@@ -307,6 +307,12 @@ const TOUCH_ABOVE: f32 = 0.25;
 /// contact pressure; gas in the gaps carrying most of it). [U] at 200.
 pub const CONTACT_H: i64 = 200_000;
 
+/// How deep a piece may fall asleep in what it treats as ground, µm
+/// ([`Bodies::ground_skip`]): the engine's own bound (#54; lead, 13 Dec),
+/// checked as it falls asleep (debug builds), every tick by the soak, and on
+/// reading a checkpoint (bug 145).
+pub const SLEEP_MAX_UM: u64 = 10_000;
+
 /// A piece at rest more than `MAX_SNAP` off square, which the balance rule
 /// (on its real pose) says is held where it lies, leaning or propped:
 /// squared into the grid it would visibly stand up or lie down, so it stays
@@ -628,7 +634,7 @@ impl Bodies {
         for (i, p) in self.pieces.iter().enumerate().filter(|(_, p)| p.asleep.is_some()) {
             let pose = self.physics.bodies[p.handle].position();
             let what = |q: &Piece| { let mut s: Vec<u8> = q.cells.iter().map(|c| c.1.substance).collect(); s.sort(); s.dedup(); format!("piece {} ({} cells, substances {:?})", q.id, q.cells.len(), s) };
-            let g = depth_in_solid(w, &self.unheld, pose, &p.cells, false).um().round() as u64;
+            let g = self.depth_in_ground(w, pose, &p.cells, false).um().round() as u64;
             if g > worst.0 { worst = (g, format!("{} into the ground at {:?}", what(p), pose.translation)) }
             for (j, o) in self.pieces.iter().enumerate() {
                 if j == i { continue }
@@ -644,7 +650,44 @@ impl Bodies {
     /// Rapier's ground), at the most, mm (exact separating axes); `cells`: its cells' own boxes
     /// instead. For tests.
     #[doc(hidden)]
-    pub fn depth_in_solid_mm(&self, w: &World, i: usize, cells: bool) -> f64 { let p = &self.pieces[i]; let mut skip = self.new_matter(w); skip.extend(self.unheld.iter().copied()); depth_in_solid(w, &skip, self.physics.bodies[p.handle].position(), &p.cells, cells).um() / 1000.0 }
+    pub fn depth_in_solid_mm(&self, w: &World, i: usize, cells: bool) -> f64 { let p = &self.pieces[i]; self.depth_in_ground(w, self.physics.bodies[p.handle].position(), &p.cells, cells).um() / 1000.0 }
+
+    /// What a piece at `pose` treats as ground, and so the one rule every
+    /// depth check uses (bug 145): the grid's opaque cells, not `unheld`,
+    /// nor matter new in a cell a piece lies in ([`Self::new_matter`], and
+    /// this piece's own, for one taken out of `pieces` while it moves), as
+    /// Rapier's ground leaves them out (`rebuild_ground`). (Until 1 Jan 2027
+    /// the falling-asleep checks and the soak's counted new matter as
+    /// ground: a plank woken in a save with stone put in its cells "fell
+    /// asleep 85 mm into the ground", lying 0.2 mm on what it rests on.)
+    pub(crate) fn ground_skip(&self, w: &World, pose: &Pose, cells: &[([i32; 3], Cell)]) -> std::collections::BTreeSet<[usize; 3]> {
+        ground_skip(w, &self.unheld, &self.lain_in, self.new_matter(w), pose, cells)
+    }
+
+    /// How deep a piece at `pose` reaches into what it treats as ground
+    /// ([`Self::ground_skip`]); `with_cells`: its cells' own boxes instead.
+    pub(crate) fn depth_in_ground(&self, w: &World, pose: &Pose, cells: &[([i32; 3], Cell)], with_cells: bool) -> crate::support::Depth {
+        depth_in_solid(w, &self.ground_skip(w, pose, cells), pose, cells, with_cells)
+    }
+
+    /// The first sleeping piece more than [`SLEEP_MAX_UM`] into what it
+    /// treats as ground, and how deep, mm: one a checkpoint must not hold.
+    pub fn buried_asleep(&self, w: &World) -> Option<(u64, f64)> {
+        self.pieces.iter().filter(|p| p.asleep.is_some()).map(|p| (p.id, self.depth_in_ground(w, self.physics.bodies[p.handle].position(), &p.cells, false))).find(|(_, d)| d.over_um(SLEEP_MAX_UM)).map(|(id, d)| (id, d.um() / 1000.0))
+    }
+
+    /// The deepest any sleeping piece lies in matter new in a cell it lies
+    /// in, µm (what [`Self::ground_skip`] leaves out of the depth checks;
+    /// 0 with none). The soak prints it, with no bar, so that matter put into
+    /// a piece and never resolved would show.
+    pub fn deepest_in_new_matter_um(&self, w: &World) -> u64 {
+        let nm = self.new_matter(w);
+        if nm.is_empty() { return 0 }
+        self.pieces.iter().filter(|p| p.asleep.is_some()).map(|p| {
+            let boxes = piece_boxes(self.physics.bodies[p.handle].position(), &p.cells, false);
+            nm.iter().map(|q| depth_into(&boxes, [q[0] as i64, q[1] as i64, q[2] as i64])).fold(crate::support::Depth::NONE, |a, b| if b > a { b } else { a }).um().round() as u64
+        }).max().unwrap_or(0)
+    }
 
     /// How deep piece `i`'s collider reaches into the grid's opaque cells
     /// (not `unheld`; matter new in a cell a piece lies in included), at
@@ -924,8 +967,8 @@ impl Bodies {
 
     /// Counts a piece falling asleep in the ground (see `slept_in_ground`).
     fn note_sleep_depth(&mut self, w: &World, pose: &Pose, cells: &[([i32; 3], Cell)]) {
-        let d = depth_in_solid(w, &self.unheld, pose, cells, false);
-        debug_assert!(!d.over_um(10_000), "a piece falls asleep {:.1} mm into the ground", d.um() / 1000.0);
+        let d = self.depth_in_ground(w, pose, cells, false);
+        debug_assert!(!d.over_um(SLEEP_MAX_UM), "a piece falls asleep {:.1} mm into the ground", d.um() / 1000.0);
         if d.over_um(1000) { self.slept_in_ground += 1 }
         self.max_sleep_depth_um = self.max_sleep_depth_um.max(d.um().round() as u64);
         let me = piece_boxes(pose, cells, false);
@@ -2023,6 +2066,8 @@ impl Bodies {
             let Some((_, me)) = ends.iter().find(|e| e.0 == id) else { return false };
             ends.iter().any(|(o, e)| *o != id && moving.contains(o) && !slow_ids.contains(o) && (0..3).all(|k| e[k][0] <= me[k][1] + near && me[k][0] <= e[k][1] + near))
         };
+        // (What the pieces treat as ground, for the falling-asleep check below.)
+        let new_before = self.new_matter(w);
         'pieces: for (i, p) in self.pieces.iter_mut().enumerate() {
             if p.asleep.is_some() { if heat_settle.contains(&i) { settled.push(i) } continue }
             let b = &self.physics.bodies[p.handle];
@@ -2181,7 +2226,7 @@ impl Bodies {
                 let at = cells_at(w, &pose, &p.cells);
                 let me_now = |x: &Pose| piece_boxes(x, &p.cells, false);
                 let map: Vec<[usize; 3]> = at.iter().map(|c| c.0).collect();
-                { let d = depth_in_solid(w, &self.unheld, &pose, &p.cells, false); debug_assert!(!d.over_um(10_000), "a piece falls asleep {:.1} mm into the ground", d.um() / 1000.0); if d.over_um(1000) { self.slept_in_ground += 1 } self.max_sleep_depth_um = self.max_sleep_depth_um.max(d.um().round() as u64);
+                { let d = depth_in_solid(w, &ground_skip(w, &self.unheld, &self.lain_in, new_before.clone(), &pose, &p.cells), &pose, &p.cells, false); debug_assert!(!d.over_um(SLEEP_MAX_UM), "a piece falls asleep {:.1} mm into the ground", d.um() / 1000.0); if d.over_um(1000) { self.slept_in_ground += 1 } self.max_sleep_depth_um = self.max_sleep_depth_um.max(d.um().round() as u64);
                   let me = piece_boxes(&pose, &p.cells, false); let pd = all_boxes.iter().filter(|o| o.0 != p.id).map(|o| depth_among(&me, &o.1)).fold(crate::support::Depth::NONE, |a, b| if b > a { b } else { a }); self.max_sleep_pair_um = self.max_sleep_pair_um.max(pd.um().round() as u64); }
                 // Asleep from here on, where it lies now, for the pieces after
                 // it in this pass.
@@ -3368,6 +3413,16 @@ fn depth_into(boxes: &[[crate::support::P3; 8]], q: [i64; 3]) -> crate::support:
 /// most (exactly; see [`crate::support::depth_in_cell`]). A piece falls
 /// asleep only within 1 mm of none (debug builds check). `cells`: its
 /// cells' own boxes instead (for reports).
+/// [`Bodies::ground_skip`], from the fields it reads (for a loop that holds
+/// `pieces`): `unheld`, `lain_in`, and `new_matter` worked out before it.
+fn ground_skip(w: &World, unheld: &std::collections::BTreeSet<[usize; 3]>, lain_in: &std::collections::BTreeSet<[usize; 3]>, mut skip: std::collections::BTreeSet<[usize; 3]>, pose: &Pose, cells: &[([i32; 3], Cell)]) -> std::collections::BTreeSet<[usize; 3]> {
+    skip.extend(unheld.iter().copied());
+    if !lain_in.is_empty() {
+        skip.extend(cells_at(w, pose, cells).into_iter().map(|c| c.0).filter(|q| lain_in.contains(q) && { let c = w.get(q[0], q[1], q[2]); c.substance != NONE && c.opaque(&w.subs) }));
+    }
+    skip
+}
+
 pub(crate) fn depth_in_solid(w: &World, unheld: &std::collections::BTreeSet<[usize; 3]>, pose: &Pose, piece: &[([i32; 3], Cell)], cells: bool) -> crate::support::Depth {
     let mut worst = crate::support::Depth::NONE;
     let s = (CELL_M as f64 * 1e6).round() as i64;

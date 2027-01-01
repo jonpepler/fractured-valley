@@ -199,6 +199,8 @@ fn soak(args: &[String], opts: Opts) {
     let mut slowest: Vec<(SlowTick, u64)> = Vec::new();
     let mut slow_log = std::fs::OpenOptions::new().create(true).append(true).open(out.join("slow.tsv")).unwrap();
     let (mut passed, mut reloaded) = (0u64, 0u64);
+    // (The deepest a sleeper lay in new matter, with the most ticks running, and its seed.)
+    let mut in_new_matter = ((0u64, 0u64), 0u64);
     let known = known();
     let mut seed = from;
     // Quiet panics: they're caught and reported as failures.
@@ -241,7 +243,7 @@ fn soak(args: &[String], opts: Opts) {
         let r = r.and_then(|o| frost.take().map_or(Ok(o), Err));
         let secs = t.elapsed().as_secs_f64();
         match r {
-            Ok(o) => { spills = spills.plus(o.spills); passed += 1; reloaded += o.reloaded as u64; writeln!(log, "{commit}\t{seed}\tok\t{}\t{}\t{secs:.2}", sc.actions.len(), o.ticks).unwrap(); }
+            Ok(o) => { spills = spills.plus(o.spills); if o.in_new_matter > in_new_matter.0 { in_new_matter = (o.in_new_matter, seed) } passed += 1; reloaded += o.reloaded as u64; writeln!(log, "{commit}\t{seed}\tok\t{}\t{}\t{secs:.2}", sc.actions.len(), o.ticks).unwrap(); }
             Err(f) if known_match(&f, &known).is_some() => {
                 let k = known_match(&f, &known).unwrap();
                 known_hits += 1;
@@ -282,6 +284,7 @@ fn soak(args: &[String], opts: Opts) {
     // In the runs that passed; J, and mg for the mass.
     let j = |q: i128| q as f64 / fv_body::units::Q_PER_UJ as f64 / 1e6;
     println!("reload: {reloaded} of the {passed} that passed were saved, loaded and played on the same (the rest couldn't be saved just then)");
+    println!("new matter: in the runs that passed, the deepest a sleeping piece lay in matter new in its cells was {:.1} mm, and one lay over 1 mm in it for up to {} ticks running (seed {}; no bar: what the depth checks leave out)", in_new_matter.0.0 as f64 / 1e3, in_new_matter.0.1, in_new_matter.1);
     println!("slow: {over} of {n} scenes had a tick over {} s of CPU time; the dearest of each of the ten slowest:", bounds::TICK_SLOW_MS / 1000);
     print_slowest(slowest.iter().map(|(t, seed)| (t, Some(*seed))));
     println!("bodies: {} pours, {:.3} J into the soil's line; {} deaths, {:.3} J of fat, {:.3} J and {:.3} mg unplaced", spills.pours, j(spills.soaked_q), spills.died.deaths, j(spills.died.fat_q), j(spills.died.unplaced_q), spills.died.unplaced_mass as f64 / 1e3);
