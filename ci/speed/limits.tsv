@@ -5,11 +5,11 @@
 # until then the engine's gate bar, 64 level bricks, for the scenes with bodies.
 # scene	level bricks	bricks held	fine bricks	known (row, owner) or -
 empty	64	64	64	-
-person-standing	64			row 151 (engine): the fix isn't on main yet
-ten-deer-lying	64			row 151 (engine): the fix isn't on main yet
-walker	64			row 151 (engine): the fix isn't on main yet
+person-standing	64			-
+ten-deer-lying	64			-
+walker	64			-
 campfire	64			row 155 (engine): a lit fire in open coarse air, 50,000 level bricks in 48 s, median 656 ms, worst 5.2 s (1 Jan)
 unlit-wood	64			row 167 (engine): cold wood in the open, 49,570 level bricks by 2 minutes, median 73 ms, worst 2.0 s (1 Jan)
 one-stone	1500	64	64	-
 hot-ground	64			row 155 (engine): hot ground with no fire sets off draughts
-far-hut-sitter	64			row 155 (engine): warmth under a roof isn't handed on
+far-hut-sitter	64			row 155 (engine): still slow after row 151's fix (the sitter's warmth is handed on as under the sky); under study with rows 167 and 168

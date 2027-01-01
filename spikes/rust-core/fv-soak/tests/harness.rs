@@ -53,13 +53,14 @@ fn bad_float_words_are_found() {
 fn every_known_failure_names_a_repro_test() {
     // (Or a test elsewhere that reads this list itself and goes red the day
     // it passes while listed: fv-core's limits.rs, bug 111, and
-    // window_light.rs, bug 95; fv-sandbox's night_fire.rs, bug 139.)
-    let tests = [include_str!("repros.rs"), include_str!("../../fv-core/tests/limits.rs"), include_str!("../../fv-core/tests/window_light.rs"), include_str!("../../fv-sandbox/tests/night_fire.rs")].concat();
+    // window_light.rs, bug 95, and gen_world.rs, row 155; fv-sandbox's
+    // night_fire.rs, bug 139.)
+    let tests = [include_str!("repros.rs"), include_str!("../../fv-core/tests/limits.rs"), include_str!("../../fv-core/tests/window_light.rs"), include_str!("../../fv-core/tests/gen_world.rs"), include_str!("../../fv-sandbox/tests/night_fire.rs")].concat();
     let list = known();
     let lines = include_str!("../known-failures.tsv").lines().filter(|l| !l.starts_with('#') && !l.trim().is_empty()).count();
     assert_eq!(list.len(), lines, "a line of known-failures.tsv is short of its seven columns");
     for k in &list {
-        assert!(tests.contains(&format!("fn {}()", k.test)), "known-failures.tsv names {} but tests/repros.rs (or fv-core/tests/limits.rs, window_light.rs or fv-sandbox/tests/night_fire.rs) has no such test", k.test);
+        assert!(tests.contains(&format!("fn {}()", k.test)), "known-failures.tsv names {} but tests/repros.rs (or fv-core/tests/limits.rs, window_light.rs, gen_world.rs or fv-sandbox/tests/night_fire.rs) has no such test", k.test);
         assert!(!k.contains.is_empty() && k.contains.iter().all(|c| !c.is_empty()), "{}: empty match", k.test);
         assert!(!k.owner.trim().is_empty(), "{}: no owner", k.test);
         assert!(k.bug.parse::<u32>().is_ok(), "{}: no bug number", k.test);

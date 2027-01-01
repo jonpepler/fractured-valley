@@ -493,6 +493,9 @@ fn export_now(sim: &Sim, version_9: bool) -> Vec<u8> {
         // (The bricks waiting to be refined at the coarse step's end, if
         // any; a save from before has none: bug 98.)
         if !l.waiting().is_empty() { w.0.extend_from_slice(b"CRS1"); l.export_waiting(&mut w.0) }
+        // (Small sources' purses that aren't full, if any; a save from
+        // before has none: row 151.)
+        if !l.purse.is_empty() { w.0.extend_from_slice(b"CSP1"); l.export_purse(&mut w.0) }
         w.0.extend_from_slice(b"LVL1");
         l.export(&mut w.0);
     }
@@ -1222,6 +1225,14 @@ pub fn try_import_limited(bytes: &[u8], more: &[Substance], limits: Limits) -> R
         r.ok()?;
         r.bytes((n * crate::levels::WAITING_BYTES) as u64);
     }
+    let mut purse = None;
+    if r.next_is(b"CSP1") {
+        purse = Some(r.at);
+        let n = r.u64();
+        let n = r.count(n, crate::levels::PURSE_BYTES, "small sources' purses");
+        r.ok()?;
+        r.bytes((n * crate::levels::PURSE_BYTES) as u64);
+    }
     if r.next_is(b"LVL1") {
         sim.world.sleep.enabled = false;
         // (The level state reads to the end, and checks it did.)
@@ -1233,6 +1244,7 @@ pub fn try_import_limited(bytes: &[u8], more: &[Substance], limits: Limits) -> R
         if let Some(at) = leaves { lv.try_import_leaves(&bytes[at..])? }
         if let Some(at) = bg_flow { lv.try_import_bg_flow(&bytes[at..])? } else { lv.seed_bg_flow() }
         if let Some(at) = waiting { lv.try_import_waiting(&bytes[at..])? }
+        if let Some(at) = purse { lv.try_import_purse(&bytes[at..])? }
         // The window flows and lights read above, against the windows: a
         // step takes one of each a window, each over its window.
         if sparse { lv.check_window_flows(&sim.flow, &sim.light, &sim.lights)? }
@@ -1253,7 +1265,7 @@ pub fn try_import_limited(bytes: &[u8], more: &[Substance], limits: Limits) -> R
         // (levels first, then commands). Any other lost its levels.
         let blank = record.as_ref().is_some_and(|c| c.is_empty()) && sim.world.cells.is_empty() && no_window && lit_bricks == 0 && sim.lights.is_empty()
             && sim.queue.is_empty() && sim.bodies.pieces.is_empty() && sim.bodies.settled.is_empty() && sim.bodies.unheld.is_empty() && new_matter.is_empty()
-            && flow_key.is_none() && leaves.is_none() && noted.is_none() && bg_flow.is_none() && waiting.is_none();
+            && flow_key.is_none() && leaves.is_none() && noted.is_none() && bg_flow.is_none() && waiting.is_none() && purse.is_none();
         if !blank { return Err("a sparse pool's checkpoint without its levels (LVL1)".into()) }
         let small = nb[0].max(nb[1]) as i64 * B as i64 * crate::substance::CELL_MM <= BARE_WIDE_MM && nb[2] <= BARE_HIGH_BRICKS && box_bricks <= BARE_BRICKS;
         match limits.before_levels {
@@ -1262,7 +1274,7 @@ pub fn try_import_limited(bytes: &[u8], more: &[Substance], limits: Limits) -> R
             _ => {}
         }
         sim.flow.edge = None;
-    } else if flow_key.is_some() || leaves.is_some() || noted.is_some() || bg_flow.is_some() || waiting.is_some() {
+    } else if flow_key.is_some() || leaves.is_some() || noted.is_some() || bg_flow.is_some() || waiting.is_some() || purse.is_some() {
         // (The coarse level's parts are written only just before it: parts
         // with no level after them are no save this game makes.)
         return Err("parts of the coarse level (its wind, leaves or noted ground) with no coarse level after them".into());

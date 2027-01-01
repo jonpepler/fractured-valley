@@ -383,3 +383,36 @@ fn blood_from_before_a_death_rots_as_blood() {
     r.check(s.sim()).unwrap();
     check(&s, "dead");
 }
+
+/// One body's warmth leaves the valley's coarse air as its plume would
+/// (row 151): a man standing, a deer lying and a man walking 3 m legs to
+/// and fro, in the 50 m and the 128 m valley, each for ten minutes, never
+/// have the levels cover more than a few bricks of air round them. Before the cure (from 22 Dec) the
+/// man's covered air grew past 500 bricks within a minute and to the whole
+/// 50 m valley within three; the deer's past 700 within ten.
+#[test]
+fn a_still_man_or_deer_keeps_the_valleys_air_uncovered() {
+    use fv_body::{Act, body::Build, wild::Posture};
+    for metres in [50u32, 128] {
+        for (man, walks) in [(true, false), (false, false), (true, true)] {
+            let (mut sim, _) = fv_wasm::valley::build(metres, 1);
+            for _ in 0..40 { sim.step() }
+            let mut b = fv_body::Bodies::default();
+            let (x, y) = if metres == 50 { (120i64, 150i64) } else { ((sim.world.nx / 2) as i64, (sim.world.ny / 2 - 10) as i64) };
+            let z = (0..sim.world.nz as i64).rev().find(|&z| fv_body::ground::solid(&sim.world, [x, y, z])).unwrap();
+            let id = b.place(x, y, z + 1, if man { Build::MAN } else { Build::DEER }, &sim.world);
+            if !man { b.act(id, Act::Posture(Posture::Bedded), &mut sim); }
+            let mut most = 0;
+            let goals = [[(x + 30) * 100_000, y * 100_000], [(x - 30) * 100_000, (y + 10) * 100_000]];
+            for t in 0..12_000 {
+                // (A new leg every 5 s, at 1.2 m/s.)
+                if walks && t % 100 == 0 { b.act(id, Act::WalkTo { goal: goals[(t / 100) as usize % 2], speed: 60_000 }, &mut sim); }
+                sim.step();
+                b.step(&mut sim);
+                most = most.max(sim.levels.as_ref().unwrap().box_bricks());
+                assert!(most <= 64, "{metres} m, {}: the levels cover {most} bricks of air at tick {t}", if walks { "a man walking" } else if man { "a man standing" } else { "a deer lying" });
+            }
+            assert_eq!((sim.energy_gap(), sim.mass_gap()), (0, 0), "{metres} m: books");
+        }
+    }
+}

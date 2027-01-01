@@ -180,19 +180,35 @@ pub const SMALL_GAS: Mass = Mass(1_000);
 /// within 3 % of all 10 cm (over 3.2 m, 26 % short: the warmth sits under
 /// the ceiling and leaks out through it).
 pub const SMALL_COLUMN: usize = 4;
-/// The most heat a small source's column, open above, hands to the climate
-/// store in a tick ([`Levels::command`]): 10 J, 200 W. It stands in for
+/// What a small source's column, open above, may hand to the climate
+/// store ([`Levels::command`]): 10 J a tick, 200 W, saved up for at most
+/// [`SMALL_RISE_SAVED`] ticks (its purse, [`Levels::purse`]). It stands in for
 /// what the source's plume carries up and away, which still air at 40 cm
 /// can't (it has no buoyant rise: a standing person's column would warm
 /// without end and tag its brick). A free plume carries its source's
 /// convected heat up undiminished (Morton, Taylor & Turner: the buoyancy
 /// flux is conserved with height), so out of a 1.6 m column goes about
 /// what goes in: a person's 100 W, with twice that for headroom (two people
-/// in one column). It never swallows a fire: a hearth's 5 kW, or many small
+/// in one column). A body gives its warmth once every 20 ticks, 100 J at a
+/// time: an allowance of 10 J in the tick of the giving alone let out a
+/// tenth of it, and the rest spread through the valley's coarse air until
+/// one person standing still cost 167 ms a tick (row 151); saved up over
+/// the 20 ticks between two givings, it lets out all of it, and never more
+/// than 200 W on average. It never swallows a fire: a hearth's 5 kW, or many small
 /// sources in one column, overrun it, warm the column and refine as before;
 /// fires themselves are refined by their own tags, not through here. To be
 /// replaced by a coarse buoyant rise from brief 17's column physics.
 pub const SMALL_RISE: Energy = Energy(10_000_000);
+/// How many ticks of [`SMALL_RISE`] a column's purse saves up, at most: a
+/// body's heat comes every 20 ticks (`fv_body::HEAT_EVERY`).
+pub const SMALL_RISE_SAVED: u64 = 20;
+/// A full purse: [`SMALL_RISE`] for [`SMALL_RISE_SAVED`] ticks.
+pub const SMALL_RISE_FULL: i64 = SMALL_RISE.0 * SMALL_RISE_SAVED as i64;
+/// A purse entry's bytes in a save ([`Levels::export_purse`]): the top coarse
+/// cell's x, y, z (u16 each), what it holds (i64) and the tick it was last
+/// filled to (u64).
+pub const PURSE_BYTES: usize = 22;
+
 
 /// How far ahead of a fire, in bricks (0.8 m each), the world is always at
 /// 10 cm: a fire is never held coarse within its reach (decision 10.2, "fire
@@ -1488,9 +1504,11 @@ pub struct Levels {
     /// refill from its neighbours' background air, and cells beside the
     /// fine level emptied step after step. State (saved and hashed).
     pub bg_flow: Option<CoarseFlow>,
-    /// What small sources' columns have handed to the climate store this
-    /// tick, by top coarse cell ([`SMALL_RISE`]); empty between ticks.
-    rose: Vec<(usize, i64)>,
+    /// Each small source's column's purse ([`SMALL_RISE`]) that isn't full,
+    /// by its top coarse cell (x, y, z in the box's coarse cells, sorted):
+    /// what it holds, µJ, and the level tick it was last filled to. A
+    /// column with no entry holds a full purse. State (saved and hashed).
+    pub purse: Vec<([u16; 3], i64, u64)>,
     /// A generated world's extra state (see "Generated world" below).
     pub gen: Option<Box<GenLevels>>,
 }
@@ -1645,7 +1663,7 @@ impl Levels {
         let bricks = nb[0] * nb[1] * nb[2];
         assert_eq!(coarse.len(), bricks);
         let mut lv = Levels {
-            slots: Slots::dense(nb), gen: None, to_climate: 0, to_climate_gas: [0; GASES], limiter_counts: [0; 2], step_inputs: None, bg_flow: None, rose: Vec::new(),
+            slots: Slots::dense(nb), gen: None, to_climate: 0, to_climate_gas: [0; GASES], limiter_counts: [0; 2], step_inputs: None, bg_flow: None, purse: Vec::new(),
             p, nc, nb, coarse: vec![[0; NF]; n], is_coarse: coarse.to_vec(), age: vec![u32::MAX / 2; bricks], last_t: vec![0; n],
             flow: CoarseFlow::new(nc), sub: 0, steps: 0, register: vec![[0; NF]; n], pulled: vec![[0; GASES]; n], dc: vec![[0; NF]; n],
             edge_tally: Tally::default(), touched: vec![false; bricks], why: Vec::new(), edges: Vec::new(), ghosts_of: vec![0; n], beside: vec![false; n],
@@ -1667,7 +1685,7 @@ impl Levels {
         let n = nc[0] * nc[1] * nc[2];
         let bricks = nb[0] * nb[1] * nb[2];
         Levels {
-            slots: Slots::dense(nb), gen: None, to_climate: 0, to_climate_gas: [0; GASES], limiter_counts: [0; 2], step_inputs: None, bg_flow: None, rose: Vec::new(),
+            slots: Slots::dense(nb), gen: None, to_climate: 0, to_climate_gas: [0; GASES], limiter_counts: [0; 2], step_inputs: None, bg_flow: None, purse: Vec::new(),
             p, nc, nb, coarse: vec![[0; NF]; n], is_coarse: vec![false; bricks], age: vec![u32::MAX / 2; bricks], last_t: vec![0; n],
             flow: CoarseFlow::new(nc), sub: 0, steps: 0, register: vec![[0; NF]; n], pulled: vec![[0; GASES]; n], dc: vec![[0; NF]; n],
             edge_tally: Tally::default(), touched: vec![false; bricks], why: Vec::new(), edges: Vec::new(), ghosts_of: vec![0; n], beside: vec![false; n],
@@ -3507,8 +3525,18 @@ impl Levels {
                 // store. A column under a ceiling keeps its heat.
                 if open_above && self.gen.is_some() {
                     let top = column[column.len() - 1].0;
-                    let at = self.rose.iter().position(|r| r.0 == top).unwrap_or_else(|| { self.rose.push((top, 0)); self.rose.len() - 1 });
-                    let mut room = SMALL_RISE.0 - self.rose[at].1;
+                    let now = self.level_tick();
+                    let key = self.cxyz(top).map(|v| v as u16);
+                    let at = match self.purse.binary_search_by_key(&(key[2], key[1], key[0]), |p| (p.0[2], p.0[1], p.0[0])) {
+                        Ok(i) => i,
+                        Err(i) => { self.purse.insert(i, (key, SMALL_RISE_FULL, now)); i }
+                    };
+                    let p = &mut self.purse[at];
+                    p.1 = (p.1 + SMALL_RISE.0 * (now - p.2) as i64).min(SMALL_RISE_FULL);
+                    p.2 = now;
+                    // (Under a roof too, for now: a hut's coarse air can't
+                    // hold its warmth without running away, row 155.)
+                    let mut room = p.1;
                     for &(q, _) in column.iter().rev() {
                         if room <= 0 { break }
                         let bg = self.gen.as_ref().unwrap().bg[q][ENERGY];
@@ -3517,7 +3545,7 @@ impl Levels {
                         self.register[q][ENERGY] -= hand;
                         self.to_climate += hand as i128;
                         room -= hand;
-                        self.rose[at].1 += hand;
+                        self.purse[at].1 -= hand;
                     }
                 }
             }
@@ -3542,6 +3570,9 @@ impl Levels {
         }
         true
     }
+
+    /// The level's own tick count (saved with it: `steps` and `sub`).
+    fn level_tick(&self) -> u64 { self.steps * SUBCYCLE + self.sub }
 
     /// Coarse cell `c` and the open coarse cells above it, with their gas
     /// room: up to [`SMALL_COLUMN`] cells, stopping under one without open
@@ -3835,7 +3866,9 @@ impl Levels {
         self.fine_cell_steps += (self.box_bricks() - self.coarse_bricks()) as u64 * BRICK_CELLS as u64;
         books.climate_thermal += core::mem::take(&mut self.to_climate);
         for (k, g) in core::mem::take(&mut self.to_climate_gas).into_iter().enumerate() { books.climate_gas[k] += g }
-        self.rose.clear();
+        // A purse full again is as none (no entry).
+        let next = self.level_tick() + 1;
+        self.purse.retain(|p| p.1 + SMALL_RISE.0 * ((next - p.2) as i64) < SMALL_RISE_FULL);
         self.sub += 1;
         if self.sub < SUBCYCLE { return }
         self.sub = 0;
@@ -4365,6 +4398,12 @@ impl Levels {
             for &b in &bricks { for v in self.slots.keys[b] { h.u64(v as u64) } h.u64(self.touched[b] as u64) }
             // What the edited bricks the levels don't cover add to the books (saved, not derived).
             for v in self.gen.as_ref().unwrap().untracked.words() { h.u64(v as u64); h.u64((v >> 64) as u64) }
+            // Small sources' purses that aren't full (saved, not derived;
+            // none, as before they were, adds nothing).
+            if !self.purse.is_empty() {
+                h.u64(self.purse.len() as u64);
+                for (k, held, at) in &self.purse { for v in k { h.u64(*v as u64) } h.u64(*held as u64); h.u64(*at) }
+            }
         }
         // A sparse pool's window (a whole box's is the whole box: no change).
         let whole = [[0; 3], [self.nb[0] as i32 - 1, self.nb[1] as i32 - 1, self.nb[2] as i32 - 1]];
@@ -4412,6 +4451,50 @@ impl Levels {
             soon.push(k);
         }
         self.refine_soon = soon;
+        Ok(())
+    }
+
+    /// [`Levels::purse`] as bytes: how many, then each entry's top coarse
+    /// cell (x, y, z), what it holds and the level tick it was filled to.
+    pub fn export_purse(&self, out: &mut Vec<u8>) {
+        out.extend_from_slice(&(self.purse.len() as u64).to_le_bytes());
+        for (k, held, at) in &self.purse {
+            for v in k { out.extend_from_slice(&v.to_le_bytes()) }
+            out.extend_from_slice(&held.to_le_bytes());
+            out.extend_from_slice(&at.to_le_bytes());
+        }
+    }
+
+    /// [`Levels::export_purse`] read back, or why the bytes aren't purses
+    /// these levels could hold: never panics. At most one a coarse cell of
+    /// the box, in the box, in cell order, none twice; each holding less
+    /// than a full purse and no less than nothing, filled to a tick no later
+    /// than now and recent enough not to be full again.
+    pub fn try_import_purse(&mut self, bytes: &[u8]) -> Result<(), String> {
+        let mut r = Rd::new(bytes);
+        let n = r.u64();
+        r.ok()?;
+        let cells = (self.nc[0] * self.nc[1] * self.nc[2]) as u64;
+        if n > cells { return Err(format!("{n} small sources' purses, for {cells} coarse cells")) }
+        let n = r.count(n, PURSE_BYTES, "small sources' purses");
+        r.ok()?;
+        let now = self.level_tick();
+        let mut purse: Vec<([u16; 3], i64, u64)> = Vec::with_capacity(n);
+        for _ in 0..n {
+            let k: [u16; 3] = core::array::from_fn(|_| u16::from_le_bytes(r.take()));
+            let held = i64::from_le_bytes(r.take());
+            let at = u64::from_le_bytes(r.take());
+            r.ok()?;
+            if !(0..3).all(|a| (k[a] as usize) < self.nc[a]) { return Err(format!("a small source's purse at {k:?} outside the box")) }
+            if purse.last().is_some_and(|l| (l.0[2], l.0[1], l.0[0]) >= (k[2], k[1], k[0])) { return Err("small sources' purses out of order, or one twice".into()) }
+            if !(0..SMALL_RISE_FULL).contains(&held) { return Err(format!("a small source's purse holding {held} µJ, of at most {SMALL_RISE_FULL}")) }
+            if at > now { return Err(format!("a small source's purse filled to tick {at}, after now ({now})")) }
+            // (Let go at a tick's end once it would be full by the next: the
+            // level's count is then one on, so a kept one is short still.)
+            if held as i128 + SMALL_RISE.0 as i128 * (now - at) as i128 >= SMALL_RISE_FULL as i128 { return Err(format!("a small source's purse filled to tick {at} that would be full again by now ({now})")) }
+            purse.push((k, held, at));
+        }
+        self.purse = purse;
         Ok(())
     }
 
@@ -6006,7 +6089,7 @@ impl Levels {
         let slots = Slots::sparse(nb);
         let flow = CoarseFlow { n: nb, vel: Vec::new(), pressure: Vec::new(), wind: [0, 0], slots: std::sync::Arc::new(slots.clone()), exposure: CoarseExposure::default() };
         let lv = Levels {
-            slots, gen: Some(Box::default()), to_climate: 0, to_climate_gas: [0; GASES], limiter_counts: [0; 2], step_inputs: None, bg_flow: Some(flow.clone()), rose: Vec::new(),
+            slots, gen: Some(Box::default()), to_climate: 0, to_climate_gas: [0; GASES], limiter_counts: [0; 2], step_inputs: None, bg_flow: Some(flow.clone()), purse: Vec::new(),
             p, nc, nb, coarse: Vec::new(), is_coarse: Vec::new(), age: Vec::new(), last_t: Vec::new(),
             flow, sub: 0, steps: 0, register: Vec::new(), pulled: Vec::new(), dc: Vec::new(),
             edge_tally: Tally::default(), touched: Vec::new(), why: Vec::new(), edges: Vec::new(), ghosts_of: Vec::new(), beside: Vec::new(),

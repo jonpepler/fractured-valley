@@ -788,6 +788,135 @@ fn a_100_w_person_standing_in_a_quiet_valley_refines_nothing() {
     }
 }
 
+/// The same person's warmth as a body gives it (row 151): 100 J once every
+/// 20 ticks, in 100 commands of 1 J over the 3 × 3 columns round their
+/// feet, 10 to 50 cm up. It all rises out of their column as their plume
+/// would, so their air never drifts off the background and spreads: on
+/// main before the cure, the covered air round them grew to 500 bricks in
+/// 50 s and to the whole valley within minutes (167 ms a tick).
+#[test]
+fn a_100_w_person_giving_heat_in_batches_covers_no_air() {
+    let (mut sim, p) = valley_with(32, false, Params::default(), |_, _| Edits::new());
+    let ground = |sim: &Sim, x: usize, y: usize| { let mut z = 1; while z + 1 < sim.world.nz && !(sim.world.get(x, y, z).substance == fv_core::substance::NONE && sim.world.get(x, y, z - 1).substance != fv_core::substance::NONE) { z += 1 } z };
+    let mut seq = 0;
+    let mut most = 0;
+    for t in 0..2_400u64 {
+        if t % 20 == 0 {
+            for k in 0..100usize {
+                let (x, y) = (p[0] + k % 3 - 1, p[1] + k / 3 % 3 - 1);
+                let z = ground(&sim, x, y) + 1 + k / 9 % 4;
+                seq += 1;
+                sim.schedule(Scheduled { tick: sim.world.tick, peer: 0, seq, command: Command::Heat { x: x as u16, y: y as u16, z: z as u16, energy: joules(1) } });
+            }
+        }
+        sim.step();
+        check(&sim, t);
+        assert_eq!(sim.world.bricks(), 0, "tick {t}: a standing person's warmth refined {} bricks", sim.world.bricks());
+        most = most.max(sim.levels.as_ref().unwrap().box_bricks());
+    }
+    assert!(most <= 8, "the air round a standing person covered up to {most} bricks");
+}
+
+/// A person's warmth under a roof should stay there (row 151): indoors a
+/// plume can't leave, and people warm a hut. A stone roof 2.4 m over them on
+/// four posts, 2.5 m square, and the same 100 J every 20 ticks for 30 s:
+/// under the open sky all of it rises away to the climate store; under the
+/// roof none should be handed on.
+///
+/// A known failure while listed in fv-soak/known-failures.tsv (row 155):
+/// with the roof kept (store wip/engine/row155/fix151-with-roof.diff: a
+/// column is roofed if 8 of the 16 columns of 10 cm cells over it are closed
+/// up to the sky), the hut's coarse air can't hold the warmth and runs away,
+/// 11 k level bricks and 79 ms a tick in three minutes. So for now it is
+/// handed on under a roof as under the sky, and this goes red the day it isn't.
+#[test]
+fn a_persons_warmth_under_a_roof_is_not_handed_on() {
+    use fv_core::cell::{Cell, BOND_X, BOND_Y, BOND_Z};
+    use fv_core::substance::STONE;
+    let handed = |roof: bool| -> i128 {
+        let (mut sim, p) = valley_with(32, false, Params::default(), |g, f| {
+            let mut e = Edits::new();
+            if !roof { return e }
+            let top = g.height(f[0], f[1]) + 24;
+            let stone = |bonds: u8| { let mut c = Cell::solid_of(STONE, 1000, 0, celsius(15), &g.subs); c.bonds = bonds; c };
+            for dy in -12..=12i64 { for dx in -12..=12i64 {
+                let (x, y) = (f[0] + dx, f[1] + dy);
+                e.set(g, x, y, top, stone(if dx < 12 { BOND_X } else { 0 } | if dy < 12 { BOND_Y } else { 0 }));
+                if dx.abs() == 12 && dy.abs() == 12 { for z in g.height(x, y) + 1..top { e.set(g, x, y, z, stone(BOND_Z)) } }
+            }}
+            e
+        });
+        let ground = |sim: &Sim, x: usize, y: usize| { let mut z = 1; while z + 1 < sim.world.nz && !(sim.world.get(x, y, z).substance == fv_core::substance::NONE && sim.world.get(x, y, z - 1).substance != fv_core::substance::NONE) { z += 1 } z };
+        let was = sim.books.climate_thermal;
+        let mut seq = 0;
+        for t in 0..600u64 {
+            if t % 20 == 0 {
+                for k in 0..100usize {
+                    let (x, y) = (p[0] + k % 3 - 1, p[1] + k / 3 % 3 - 1);
+                    let z = ground(&sim, x, y) + 1 + k / 9 % 4;
+                    seq += 1;
+                    sim.schedule(Scheduled { tick: sim.world.tick, peer: 0, seq, command: Command::Heat { x: x as u16, y: y as u16, z: z as u16, energy: joules(1) } });
+                }
+            }
+            sim.step();
+            check(&sim, t);
+        }
+        sim.books.climate_thermal - was
+    };
+    let given = 30 * 100 * 1_000_000i128;
+    let (open, roofed) = (handed(false), handed(true));
+    assert!(open >= given * 9 / 10, "under the sky {open} µJ of {given} rose away");
+    let name = "a_persons_warmth_under_a_roof_is_not_handed_on";
+    if include_str!("../../fv-soak/known-failures.tsv").lines().any(|l| l.starts_with(&format!("{name}\t"))) {
+        assert!(roofed >= given * 9 / 10, "it passes now: take its row (row 155) out of fv-soak/known-failures.tsv ({roofed} µJ of {given} handed on under a roof)");
+        eprintln!("KNOWN (row 155): a person's warmth under a roof is handed on as under the sky ({roofed} µJ of {given})");
+    } else {
+        assert!(roofed < given / 10, "under a roof {roofed} µJ of {given} was handed on");
+    }
+}
+
+/// A small source's purse that isn't full is state (row 151): saved in the
+/// middle of a person's 20 ticks, a world loads and runs on to the same
+/// hash as the one it came from, at each tick of the next giving; and a
+/// save whose purse is bent (holding more than a full one, or filled to a
+/// tick after now) is refused, not read.
+#[test]
+fn a_small_sources_purse_is_saved_and_checked() {
+    let (mut a, p) = valley_with(32, false, Params::default(), |_, _| Edits::new());
+    let mut z = 1;
+    while z + 1 < a.world.nz && !(a.world.get(p[0], p[1], z).substance == fv_core::substance::NONE && a.world.get(p[0], p[1], z - 1).substance != fv_core::substance::NONE) { z += 1 }
+    let give = |s: &mut Sim, seq: u32| s.schedule(Scheduled { tick: s.world.tick, peer: 0, seq, command: Command::Heat { x: p[0] as u16, y: p[1] as u16, z: (z + 1) as u16, energy: joules(50) } });
+    give(&mut a, 1);
+    // Saved at every tick while it fills again, the last one it's kept for too.
+    let mut c = checkpoint::import(&checkpoint::export(&a));
+    for t in 0..25 {
+        c.step();
+        let mut d = checkpoint::try_import(&checkpoint::export(&c)).unwrap_or_else(|e| panic!("tick {t} after the giving: its own save refused: {e}"));
+        assert_eq!(d.hash(), c.hash(), "tick {t} after the giving");
+        d.step();
+        c.step();
+        assert_eq!(d.hash(), c.hash(), "tick {t} after the giving, a tick on");
+    }
+    for _ in 0..2 { a.step() }
+    assert!(!a.levels.as_ref().unwrap().purse.is_empty(), "a purse spent from and not yet full again");
+    let bytes = checkpoint::export(&a);
+    let mut b = checkpoint::import(&bytes);
+    assert_eq!(b.hash(), a.hash());
+    for t in 0..30u32 {
+        if t == 13 { give(&mut a, 2); give(&mut b, 2) }
+        a.step();
+        b.step();
+        assert_eq!(b.hash(), a.hash(), "tick {t} after the load");
+    }
+    // Bent: the purse's entry (after its tag and count) holding a full purse, then filled to a tick to come.
+    let at = bytes.windows(4).position(|w| w == b"CSP1").expect("a purse saved") + 4 + 8 + 6;
+    for (off, v) in [(0usize, fv_core::levels::SMALL_RISE_FULL as u64), (8, u64::MAX / 2)] {
+        let mut bad = bytes.clone();
+        bad[at + off..at + off + 8].copy_from_slice(&v.to_le_bytes());
+        assert!(checkpoint::try_import(&bad).is_err(), "a bent purse read");
+    }
+}
+
 /// The seed-11 valley box the refined-patch tests use (80 × 80 bricks
 /// across the valley), and its two patch sites: "flat", the grass with the
 /// least height range over 4.8 m (on a grid, away from the river), and

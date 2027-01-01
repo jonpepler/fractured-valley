@@ -179,6 +179,21 @@ fn waiting() -> Sim {
     sim
 }
 
+/// [`generated`] with a small source's purse not full (row 151): a
+/// person's warmth, 50 J over the ground in the box's middle, two ticks
+/// before the save.
+fn purse() -> Sim {
+    let mut sim = generated();
+    let (x, y) = (sim.world.nx / 2, sim.world.ny / 2);
+    let mut z = 1;
+    while z + 1 < sim.world.nz && !(sim.world.get(x, y, z).substance == fv_core::substance::NONE && sim.world.get(x, y, z - 1).substance != fv_core::substance::NONE) { z += 1 }
+    let tick = sim.world.tick;
+    sim.schedule(fv_core::sim::Scheduled { tick, peer: 0, seq: 1, command: fv_core::sim::Command::Heat { x: x as u16, y: y as u16, z: (z + 1) as u16, energy: fv_core::units::Energy(50_000_000) } });
+    for _ in 0..2 { sim.step() }
+    assert!(!sim.levels.as_ref().unwrap().purse.is_empty(), "a purse not full");
+    sim
+}
+
 /// The split scene of `gen_world.rs` (`split_windows_are_exact_…`): the
 /// fire's windows split; taken once there are two.
 fn split() -> Sim {
@@ -535,6 +550,11 @@ fn a_corrupt_checkpoint_never_panics_the_importer() {
     let b = checkpoint::export(&wt);
     let (at, _) = section(&b, b"CRS1", fv_core::levels::WAITING_BYTES).expect("bricks waiting");
     fuzz("bricks waiting to be refined", &wt, false, Some(spread(b.len(), 200).into_iter().chain(at..at + 40).collect()), Some((at..at + 40).collect()), 40);
+    // (A small source's purse, `CSP1`: its section's every byte.)
+    let pu = purse();
+    let b = checkpoint::export(&pu);
+    let (at, _) = section(&b, b"CSP1", fv_core::levels::PURSE_BYTES).expect("a purse");
+    fuzz("a small source's purse", &pu, false, Some(spread(b.len(), 200).into_iter().chain(at..at + 40).collect()), Some((at..at + 40).collect()), 40);
     // (A sparse pool that isn't generated: its kept bricks and level state.)
     let q = sparse_plain();
     let n = checkpoint::export(&q).len();
@@ -1153,7 +1173,7 @@ fn section_tags_have_checked_readers() {
     let unread: Vec<_> = written.difference(&read).collect();
     assert!(unread.is_empty(), "section tags written with no checked reader: {unread:?}");
     // In the checkpoints the sweep and the section cases take apart.
-    let worlds: Vec<Vec<u8>> = [small_box(), generated(), refined(), sleeping_piece(), sparse_plain(), every_section(), leafy_and_noted().0, waiting(), unlevelled()].iter().map(checkpoint::export).collect();
+    let worlds: Vec<Vec<u8>> = [small_box(), generated(), refined(), sleeping_piece(), sparse_plain(), every_section(), leafy_and_noted().0, waiting(), unlevelled(), purse()].iter().map(checkpoint::export).collect();
     let uncovered: Vec<_> = written.iter().filter(|t| !worlds.iter().any(|b| find(b, t.as_bytes(), 0).is_some())).collect();
     assert!(uncovered.is_empty(), "section tags no fuzz case's checkpoint holds: {uncovered:?}");
     // A generated world's save (gen.rs) ends with its ground's hash, read
