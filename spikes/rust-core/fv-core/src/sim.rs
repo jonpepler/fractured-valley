@@ -207,6 +207,11 @@ pub struct Sim {
     fat_listed: Option<(u64, u64, usize)>,
     /// Where hides are, as listed then.
     hides: Vec<[usize; 3]>,
+    /// The sleeping pieces' cells that stand in the grid for this tick's
+    /// radiation (bug 88), chosen once its commands are in, so that every way
+    /// of running the tick (the CPU's phases, a whole tick elsewhere) takes
+    /// the same. Empty between ticks.
+    stand_ins: Vec<crate::bodies::Occupied>,
     pub sky: Sky,
     pub queue: Vec<Scheduled>,
     /// Commands refused when their tick came, and why ([`Command::check`]):
@@ -392,7 +397,7 @@ impl Sim {
         let books = Books::open(&world);
         let light = Light::new(world.cells.len());
         #[allow(unused_mut)]
-        let mut sim = Sim { world, flow, books, light, loaded_stranded: false, sky, queue: Vec::new(), refused: Vec::new(), advect_steps: crate::flow::ADVECT_STEPS, diffuse_hook: None, advect_hook: None, react_hook: None, level_hook: None, flow_hook: None, tick_hook: None, radiate_hook: None, outside_light: Vec::new(), outside_light_tick: 0, outside_walked: Default::default(), tick_all_hook: None, cells_hook: None, bodies: Bodies::new(), structure_every: 10, radiation: Radiation::default(), flames: None, poured: None, #[cfg(feature = "phase-timing")] clock: PhaseClock::default(), levels: None, cpu_phase: None, lights: Vec::new(), window_boxes: Vec::new(), writes_seen: 0, edited: false, fat_listed: None, hides: Vec::new(), ext: Default::default() };
+        let mut sim = Sim { world, flow, books, light, loaded_stranded: false, sky, queue: Vec::new(), refused: Vec::new(), advect_steps: crate::flow::ADVECT_STEPS, diffuse_hook: None, advect_hook: None, react_hook: None, level_hook: None, flow_hook: None, tick_hook: None, radiate_hook: None, outside_light: Vec::new(), outside_light_tick: 0, outside_walked: Default::default(), tick_all_hook: None, cells_hook: None, bodies: Bodies::new(), structure_every: 10, radiation: Radiation::default(), flames: None, poured: None, #[cfg(feature = "phase-timing")] clock: PhaseClock::default(), levels: None, cpu_phase: None, lights: Vec::new(), window_boxes: Vec::new(), writes_seen: 0, edited: false, fat_listed: None, hides: Vec::new(), stand_ins: Vec::new(), ext: Default::default() };
         // Experiment: two-resolution wind, when the run asks for it.
         #[cfg(feature = "wind-two-res")]
         if let Some(r) = crate::wind2::requested() { crate::wind2::install(&mut sim, r) }
@@ -481,9 +486,16 @@ impl Sim {
         self.world.daylight_w_m2 = rad::daylight_w_m2(&self.sky);
         if self.levels.is_some() { self.step_levels(); return }
         timed!(self, 6, self.step_before_diffuse());
+        self.stand_ins = self.bodies.occupants(&self.world);
         if let Some(h) = self.tick_all_hook.as_mut() {
             assert!(self.flames.is_none(), "tick_all_hook doesn't record flames");
+            // Sleeping pieces stand in the grid for its radiation (bug 88).
+            let held = core::mem::take(&mut self.stand_ins);
+            self.world.radiate_as = held.iter().map(|o| (o.i, self.bodies.pieces[o.piece].cells[o.cell].1)).collect();
+            // Their bricks wake for it as on the CPU's own phases (`Bodies::occupy`).
+            self.world.wake_for_radiation(held.iter().map(|o| o.i));
             timed!(self, 0, h(&mut self.world, &mut self.flow, self.advect_steps, &self.sky, &mut self.light));
+            self.bodies.vacate_elsewhere(&mut self.world, held);
             self.step_after_radiate();
             #[cfg(feature = "phase-timing")]
             { self.clock.ticks += 1; self.clock.cells = self.world.cells.len() }
@@ -604,10 +616,14 @@ impl Sim {
             for (o, c) in f.iter_mut().zip(&w.cells) { *o = c.flame.0 }
         }
         w.sleep_before_radiation();
+        // Sleeping pieces stand in the grid while light is traced (bug 88).
+        if !self.stand_ins.is_empty() { rad::fix_horizon(w, &mut self.light) }
+        let held = self.bodies.occupy(w, core::mem::take(&mut self.stand_ins));
         timed!(self, 4, match self.radiate_hook.as_mut() {
             Some(h) => h(w, &self.sky, &mut self.light),
             None => rad::radiate_by(self.radiation, w, &self.sky, &mut self.light),
         });
+        self.bodies.vacate(w, held);
         self.step_after_radiate();
     }
 
@@ -681,6 +697,7 @@ impl Sim {
         { let l: &crate::levels::Levels = &lv; let b = crate::world::B; dry_hides(w, &mut self.books, &mut self.fat_listed, &self.hides, &|p: [usize; 3]| !l.is_coarse_key([(p[0] / b) as i32, (p[1] / b) as i32, (p[2] / b) as i32])); }
         // Cells changed from outside the tick: trace the steady light afresh.
         if self.edited { self.light.steady = None; for l in self.lights.iter_mut() { l.steady = None } }
+        self.stand_ins = self.bodies.occupants(w);
         timed!(self, 0, match self.level_hook.as_mut() {
             Some(h) => h.diffuse(&mut lv, w, &self.flow),
             None => {
@@ -713,7 +730,23 @@ impl Sim {
             // The field method reads every cell of a box: its windows hold every brick.
             if self.radiation != rad::Radiation::Packets { lv.dense_windows = true }
             for (i, c) in wws.iter_mut().enumerate() { lv.refresh_window(w, i, c) }
+            // Sleeping pieces' cells stand in the windows' grids while light
+            // is traced (bug 88): each in the first window whose box holds it.
+            let mut stand_ins: Vec<Option<crate::bodies::Occupied>> = core::mem::take(&mut self.stand_ins).into_iter().map(Some).collect();
+            let mut settled = Vec::new();
             timed!(self, 4, for (i, wb) in wws.iter_mut().enumerate() {
+                let o = lv.windows[i][0].map(|v| v as usize * crate::world::B);
+                let ww = &mut wb.as_mut().unwrap().world;
+                let (mut mine, mut at) = (Vec::new(), Vec::new());
+                for s in stand_ins.iter_mut() {
+                    let Some(oc) = s.as_ref() else { continue };
+                    let g = oc.at;
+                    if (0..3).any(|a| g[a] < o[a]) || !ww.inside((g[0] - o[0]) as i64, (g[1] - o[1]) as i64, (g[2] - o[2]) as i64) { continue }
+                    let Some(j) = ww.try_idx(g[0] - o[0], g[1] - o[1], g[2] - o[2]) else { continue };
+                    at.push((j, self.bodies.pieces[oc.piece].cells[oc.cell].1));
+                    mine.push(s.take().unwrap());
+                }
+                ww.radiate_as = at;
                 // A window's box has no next-cell buffer: radiation settles
                 // it in place (`rad::settle`), so the windows hold no second
                 // copy of their cells.
@@ -722,8 +755,12 @@ impl Sim {
                 light.hand_back = Some(Vec::new());
                 // The land beyond the window's sides is the valley's.
                 rad::window_horizon(w, lv.windows[i][0], &wb.as_ref().unwrap().world, light);
-                rad::radiate_by(self.radiation, &mut wb.as_mut().unwrap().world, &self.sky, light);
+                let ww = &mut wb.as_mut().unwrap().world;
+                let mode = self.radiation;
+                rad::with_stand_ins(ww, |ww| rad::radiate_by(mode, ww, &self.sky, light));
+                settled.extend(mine.into_iter().zip(core::mem::take(&mut ww.radiate_as).into_iter().map(|(_, c)| c)));
             });
+            self.bodies.take_settled(settled);
             timed!(self, 5, {
                 // Structure over the windows; what comes loose falls in the
                 // world itself (in the box's own coordinates, so the windows
@@ -817,7 +854,10 @@ impl Sim {
         // Radiation runs over every brick, a coarse brick's ghosts as cells.
         timed!(self, 4, {
             w.any_skip = false;
+            if !self.stand_ins.is_empty() { rad::fix_horizon(w, &mut self.light) }
+            let held = self.bodies.occupy(w, core::mem::take(&mut self.stand_ins));
             rad::radiate_by(self.radiation, w, &self.sky, &mut self.light);
+            self.bodies.vacate(w, held);
             lv.after_radiation(w)
         });
         timed!(self, 5, {

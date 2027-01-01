@@ -1273,6 +1273,9 @@ pub fn try_import_limited(bytes: &[u8], more: &[Substance], limits: Limits) -> R
     // The cells pieces lie in that were open while they lay there: the open
     // ones as the world has them, and the new matter as saved.
     sim.bodies.restore_new_matter(&sim.world, &new_matter);
+    // The map of where sleepers lie, derived, not saved: radiation reads it
+    // before the first tick's bodies step builds it (bug 88).
+    sim.bodies.rebuild_lying(&mut sim.world);
     // No sleeping piece buried in what it treats as ground: the engine never
     // lets one fall asleep more than `SLEEP_MAX_UM` into it (10 mm, #54; the
     // soak checks it every tick), so a save with one is damaged or made up,

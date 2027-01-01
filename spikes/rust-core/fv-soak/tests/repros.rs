@@ -2254,24 +2254,68 @@ fn a_hot_stone_landing_in_water_holds_none_liquid() {
 fn a_hot_stone_fallen_in_grass_cools() {
     use fv_core::substance::STONE;
     // The stone's mean temperature (its heat over its capacity) and its skin,
-    // after a minute: the hottest stone cell, in the grid or in a piece.
+    // after a minute: the hottest stone cell, in the grid or in a piece. And
+    // the heat it lost against a hand sum over the minute: black-body loss
+    // from its five open faces at its skin's temperature (its emissivity the
+    // engine's) and still air's 10 W/m²K, into surroundings at 15 °C.
     let cooled = |cut: &str| {
         let sc = fv_soak::Scenario::parse(&format!("scene ground 8 8 8 1\n{cut}put lo4 lo4 3 1x1x1 solid:1 900\nstep 1200\n")).unwrap();
         let mut seen = vec![];
+        let mut hand = 0.0;
         fv_soak::watch(&sc, |s, _| {
             let sim = s.sim();
             let subs = &sim.world.subs;
             let cells = sim.world.cells.iter().chain(sim.bodies.pieces.iter().flat_map(|p| p.cells.iter().map(|(_, c)| c)));
             let c = cells.filter(|c| c.substance == STONE).max_by_key(|c| c.solid_temperature(subs).0).unwrap();
             let mean = (c.skin + c.solid_energy) / c.solid_capacity(subs);
-            seen.push((mean.celsius_f64(), c.surface_temperature(subs).celsius_f64()));
+            let (ts, ta) = (c.surface_temperature(subs).0 as f64 / 1000.0, 288.15f64);
+            let e = 1.0 - fv_core::rad::band_albedo(&subs[STONE as usize], fv_core::rad::IR) as f64 / fv_core::units::Fraction::ONE.0 as f64;
+            let area = 5.0 * fv_core::substance::FACE_MM2 as f64 / 1e6;
+            hand += (e * 5.670e-8 * (ts.powi(4) - ta.powi(4)) + 10.0 * (ts - ta)) * area * 0.05;
+            seen.push((mean.celsius_f64(), c.surface_temperature(subs).celsius_f64(), (c.skin.0 + c.solid_energy.0) as f64 / 1e6, c.solid_capacity(subs).0 as f64));
         });
-        (seen[0].0 - seen[seen.len() - 1].0, seen[seen.len() - 1].1)
+        let (first, last) = (seen[0], seen[seen.len() - 1]);
+        (first.0 - last.0, last.1, first.2 - last.2, hand)
     };
-    let (bare, bare_skin) = cooled("put lo1 lo1 0 6x6x1 air 15\n");
+    let (bare, bare_skin, bare_lost, bare_hand) = cooled("put lo1 lo1 0 6x6x1 air 15\n");
+    eprintln!("on bare soil: {bare:.1} °C in a minute, skin at {bare_skin:.0} °C; lost {:.1} kJ, by hand {:.1} kJ", bare_lost / 1e3, bare_hand / 1e3);
     assert!(bare > 5.0, "on bare soil it cools by {bare:.1} °C in a minute (skin at {bare_skin:.0} °C)");
-    let (grass, grass_skin) = cooled("");
+    let (grass, grass_skin, grass_lost, grass_hand) = cooled("");
+    eprintln!("in grass: {grass:.1} °C in a minute, skin at {grass_skin:.0} °C; lost {:.1} kJ, by hand {:.1} kJ", grass_lost / 1e3, grass_hand / 1e3);
     assert!(grass > 5.0, "in grass it cools by {grass:.1} °C in a minute (skin at {grass_skin:.0} °C), on bare soil by {bare:.1} (skin at {bare_skin:.0} °C)");
+    // Lying asleep in grass it radiates for itself (bug 88): what it loses
+    // is the hand sum's, within a fifth (1 Jan: 109.6 kJ against 110.4).
+    assert!((grass_lost / grass_hand - 1.0).abs() < 0.2, "in grass it lost {:.1} kJ in a minute, a black body and still air {:.1} kJ", grass_lost / 1e3, grass_hand / 1e3);
+}
+
+/// Bug 88: a stone at 900 °C that comes down into dry grass and lies
+/// asleep there sets it alight, by its contact and its own glow; in living
+/// grass it only warms it (1 Jan: the hottest blade 55 °C in a minute).
+#[test]
+fn a_glowing_stone_lying_in_dry_grass_sets_it_alight() {
+    use fv_core::substance::GRASS;
+    let burn = |dry: bool| {
+        let sc = fv_soak::Scenario::parse("scene ground 8 8 8 1\nput lo4 lo4 3 1x1x1 solid:1 900\n").unwrap();
+        let mut s = fv_soak::start(sc.scene).unwrap();
+        s.step(1);
+        if dry { for c in s.sim_mut().world.cells.iter_mut() { if c.substance == GRASS { c.water = fv_core::units::Mass(0) } } }
+        for &a in &sc.actions { fv_soak::apply(&mut s, a) }
+        let grass = |s: &fv_wasm::sandbox::Sandbox| s.sim().world.cells.iter().filter(|c| c.substance == GRASS).map(|c| c.solid_mass().0).sum::<i64>() as f64;
+        let before = grass(&s);
+        let (mut lit, mut asleep) = (0, false);
+        for _ in 0..1200 {
+            s.step(1);
+            lit = lit.max(s.sim().world.cells.iter().filter(|c| c.lit).count());
+            asleep |= s.sim().bodies.pieces.iter().any(|p| p.asleep.is_some());
+        }
+        assert!(asleep, "the stone came down into the grass and lay asleep there");
+        (lit, 1.0 - grass(&s) / before)
+    };
+    let (lit, burnt) = burn(true);
+    eprintln!("dry grass: {lit} cells alight at most, {:.0} % of it burnt in a minute", burnt * 100.0);
+    assert!(lit > 0 && burnt > 0.1, "dry grass round a stone at 900 °C: {lit} cells alight, {:.0} % burnt", burnt * 100.0);
+    let (lit, burnt) = burn(false);
+    assert!(lit == 0 && burnt == 0.0, "living grass: {lit} cells alight, {:.1} % burnt", burnt * 100.0);
 }
 
 /// Bugs 88 and 109's map of where sleeping pieces lie (`World::lying`) is

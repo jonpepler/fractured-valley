@@ -243,6 +243,10 @@ pub struct Light {
     /// The land seen outward from each side cell ([`Horizon`]): derived
     /// from the box and its generator, never saved.
     pub horizon: Horizon,
+    /// The tick `horizon` was fixed for before sleeping pieces' cells stood in
+    /// the grid ([`fix_horizon`]): the land beyond the sides is worked out
+    /// from the grid's own cells, not a log lying at its edge. Not saved.
+    pub horizon_fixed: Option<u64>,
 }
 
 /// Sunlight, moonlight, skylight, the sky's heat and the surroundings' heat
@@ -356,7 +360,7 @@ impl Steady {
 }
 
 impl Light {
-    pub fn new(n: usize) -> Light { Light { incident: vec![[0; 3]; n], glow: vec![[0; 3]; n], dose: vec![0; n], absorbed: Vec::new(), record_bands: false, steady_bands: Default::default(), field: None, steady: None, implicit: Vec::new(), hand_back: None, ir_out_sides: 0, horizon: Horizon::default() } }
+    pub fn new(n: usize) -> Light { Light { incident: vec![[0; 3]; n], glow: vec![[0; 3]; n], dose: vec![0; n], absorbed: Vec::new(), record_bands: false, steady_bands: Default::default(), field: None, steady: None, implicit: Vec::new(), hand_back: None, ir_out_sides: 0, horizon: Horizon::default(), horizon_fixed: None } }
 }
 
 /// How radiation travels. Both keep the same books and give the same kind
@@ -374,6 +378,20 @@ pub enum Radiation {
 }
 
 /// One tick of radiation, by the chosen method.
+/// Runs `f`, a radiation of `w`, with `w.radiate_as`'s cells in the grid in
+/// place of its own (bug 88: sleeping pieces' cells), and leaves them
+/// settled in `radiate_as` and the grid's own cells as they were, their
+/// flames spent (a flame is zero between ticks). For a radiation done
+/// elsewhere that falls back to the CPU's.
+pub fn with_stand_ins(w: &mut World, f: impl FnOnce(&mut World)) {
+    if w.radiate_as.is_empty() { return f(w) }
+    let stand = core::mem::take(&mut w.radiate_as);
+    let own: Vec<Cell> = stand.iter().map(|&(i, c)| core::mem::replace(&mut w.cells[i], c)).collect();
+    w.wake_for_radiation(stand.iter().map(|&(i, _)| i));
+    f(w);
+    w.radiate_as = stand.into_iter().zip(own).map(|((i, _), o)| (i, core::mem::replace(&mut w.cells[i], Cell { flame: Energy::ZERO, ..o }))).collect();
+}
+
 pub fn radiate_by(mode: Radiation, w: &mut World, sky: &Sky, light: &mut Light) {
     match mode {
         Radiation::Packets => radiate(w, sky, light),
@@ -1523,6 +1541,7 @@ fn horizon_key(g: &crate::world::GenSource, origin: [i32; 3], dims: [usize; 3]) 
 /// its sides' feet (worked out afresh each tick: a column scan per side
 /// cell). Kept as it is when [`window_horizon`] set it for this box.
 pub fn refresh_horizon(w: &World, light: &mut Light) {
+    if light.horizon_fixed == Some(w.tick) { return }
     if light.horizon.window && light.horizon.nz == w.nz && light.horizon.sides[0].len() == w.ny * w.nz && light.horizon.sides[2].len() == w.nx * w.nz { return }
     light.horizon = match w.gen.as_deref() {
         Some(g) => {
@@ -1533,6 +1552,16 @@ pub fn refresh_horizon(w: &World, light: &mut Light) {
         }
         None => flat_horizon(w),
     }
+}
+
+/// Works out the horizon from the grid's own cells and keeps it for this
+/// tick's radiation, before sleeping pieces' cells stand in the grid
+/// (`Bodies::occupy`): a box with no generator takes its sides' land from
+/// its edge columns, and a log lying at the edge is not land beyond it.
+pub fn fix_horizon(w: &World, light: &mut Light) {
+    light.horizon_fixed = None;
+    refresh_horizon(w, light);
+    light.horizon_fixed = Some(w.tick);
 }
 
 /// The horizon of a detailed window, box `ww`, whose brick (0, 0, 0) is

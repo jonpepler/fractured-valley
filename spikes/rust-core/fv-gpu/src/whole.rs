@@ -111,6 +111,7 @@ impl GpuTick {
             None => { self.pool.upload(w, &mut t); 0 }
         };
         let mask = self.rad.prepare(w, sky, light, &mut t);
+        self.rad.stand_ins(w);
         let t0 = Instant::now();
         let nb = flow.vel.len();
         let (tw, sw) = (self.pool.tally_words(), self.pool.copy_words + self.pool.solid_words());
@@ -194,7 +195,9 @@ impl GpuTick {
             let steps = fv_core::transport::advect_steps(w, flow, max_steps);
             self.pool.advect(w, flow, steps);
             self.pool.react(w, flow);
-            self.rad.radiate(w, sky, light);
+            let rad = &mut self.rad;
+            if !w.radiate_as.is_empty() { fv_core::rad::fix_horizon(w, light) }
+            fv_core::rad::with_stand_ins(w, |w| rad.radiate(w, sky, light));
             // Everything is on the CPU now; it all goes up next tick.
             self.on_gpu = None;
             self.pool.set_newest(None);

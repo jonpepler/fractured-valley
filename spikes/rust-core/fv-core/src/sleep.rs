@@ -189,6 +189,20 @@ impl World {
         s.idle = true;
     }
 
+    /// Wakes the bricks holding cells `cells` for radiation this tick, as
+    /// [`World::sleep_before_radiation`] wakes one: a sleeping piece's cells
+    /// stand in a brick's cells for radiation (`Bodies::occupy`), and a
+    /// sleeping brick is not settled.
+    pub(crate) fn wake_for_radiation(&mut self, cells: impl Iterator<Item = usize>) {
+        if self.sleep.all_awake { return }
+        let mut woke = false;
+        for i in cells {
+            let b = i / BRICK_CELLS;
+            if !self.sleep.awake[b] { self.sleep.awake[b] = true; self.sleep.changed[b] = ALL; woke = true }
+        }
+        if woke { self.refresh_active() }
+    }
+
     fn refresh_active(&mut self) {
         let s = &mut self.sleep;
         s.asleep = s.awake.iter().filter(|&&a| !a).count();

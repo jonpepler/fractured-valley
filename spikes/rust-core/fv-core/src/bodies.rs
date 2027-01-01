@@ -263,6 +263,14 @@ fn around(w: &World, cells: &[[usize; 3]]) -> u64 {
     h
 }
 
+/// A grid cell standing for a sleeping piece's cell during radiation (see
+/// [`Bodies::occupy`]): where, whose, the grid's own cell kept aside, and
+/// the piece cell as it stood in (a piece cell may stand in two grid cells,
+/// one holding its centre and one it half fills: it takes back what
+/// radiation did to each, summed).
+#[derive(Clone, Debug)]
+pub struct Occupied { pub i: usize, pub at: [usize; 3], pub piece: usize, pub cell: usize, pub own: Cell, pub was: Cell }
+
 /// Where sleeping pieces lie in one grid cell ([`World::lying`]): each piece
 /// cell is sampled at 4×4×4 points (the centres of its sub-cubes, placed by
 /// its pose) and the points binned into grid cells by floor.
@@ -420,6 +428,11 @@ pub struct Bodies {
     /// coarse brick on the dense levels, until it is refined (set by the
     /// caller before `step`).
     pub no_exchange: std::collections::BTreeSet<[usize; 3]>,
+    /// Sleeping piece cells (piece id, cell) that stood in the grid for this
+    /// tick's radiation ([`Bodies::occupy`]): they radiate for themselves,
+    /// so what they trade with their cell's gas is convection alone.
+    /// Written by `vacate`, emptied when `step` has used it.
+    pub radiated: std::collections::BTreeSet<(u64, u32)>,
     /// Pieces that settled with cells past the box's sides, their centre of
     /// mass inside, put back in (a run statistic), and the largest shift,
     /// in cells.
@@ -595,7 +608,7 @@ impl Bodies {
         let mut physics = PhysicsWorld::new();
         physics.gravity = Vector::new(0.0, 0.0, -G);
         physics.integration_parameters.dt = 0.05 / SUBSTEPS as f32; physics.integration_parameters.max_ccd_substeps = CCD_SUBSTEPS;
-        Bodies { physics, pieces: Vec::new(), ground: None, settled: Vec::new(), unheld: Default::default(), lain_in: Default::default(), rereleased: 0, suspects: Vec::new(), propped: 0, record_only: 0, wakes: 0, dirty: false, rebuilds: 0, ground_cells: Default::default(), ground_changes: 0, no_exchange: Default::default(), clamps: 0, max_clamp: 0, left: 0, forced: 0, taken_for_test: Default::default(), displaced: 0, max_displace: 0, snaps: 0, slept: 0, heat_snaps: 0, unfit_slept: 0, lifted: 0, far_slept: 0, max_square_move_um: 0, slept_leaning: 0, far_unheld: 0, stayed: 0, tipped_on_foot: 0, slept_in_ground: 0, max_sleep_depth_um: 0, max_sleep_pair_um: 0, batch_woken: 0, batch_cells: Default::default(), batch_wake: Vec::new(), chain_wakes: 0, dominant: 0, pushed_out: 0, max_push_um: 0, push_capped: 0, parted: 0, part_capped: 0, litter_moved: 0, cleared: false, push_cap: PUSH_CAP, restored: 0, detaching: Default::default(), restore_delay_max: 0, restore_turn_max: 0.0, settled_at: Default::default(), water_displaced: 0, gas_displaced: 0, heat_snap_failed: 0, came_apart: 0, sheds: 0, fell_off: 0, raised: 0, unpaid: 0, shedding: None, heat_reach2: 0, slept_unheld: 0, left_cells: Default::default(), broken: None, next_id: 0, max_snap: 0.0, tipped: 0 }
+        Bodies { physics, pieces: Vec::new(), ground: None, settled: Vec::new(), unheld: Default::default(), lain_in: Default::default(), rereleased: 0, suspects: Vec::new(), propped: 0, record_only: 0, wakes: 0, dirty: false, rebuilds: 0, ground_cells: Default::default(), ground_changes: 0, no_exchange: Default::default(), radiated: Default::default(), clamps: 0, max_clamp: 0, left: 0, forced: 0, taken_for_test: Default::default(), displaced: 0, max_displace: 0, snaps: 0, slept: 0, heat_snaps: 0, unfit_slept: 0, lifted: 0, far_slept: 0, max_square_move_um: 0, slept_leaning: 0, far_unheld: 0, stayed: 0, tipped_on_foot: 0, slept_in_ground: 0, max_sleep_depth_um: 0, max_sleep_pair_um: 0, batch_woken: 0, batch_cells: Default::default(), batch_wake: Vec::new(), chain_wakes: 0, dominant: 0, pushed_out: 0, max_push_um: 0, push_capped: 0, parted: 0, part_capped: 0, litter_moved: 0, cleared: false, push_cap: PUSH_CAP, restored: 0, detaching: Default::default(), restore_delay_max: 0, restore_turn_max: 0.0, settled_at: Default::default(), water_displaced: 0, gas_displaced: 0, heat_snap_failed: 0, came_apart: 0, sheds: 0, fell_off: 0, raised: 0, unpaid: 0, shedding: None, heat_reach2: 0, slept_unheld: 0, left_cells: Default::default(), broken: None, next_id: 0, max_snap: 0.0, tipped: 0 }
     }
 
     /// The cells pieces lie in, falling or asleep (each cell's centre, on
@@ -674,6 +687,91 @@ impl Bodies {
     /// treats as ground, and how deep, mm: one a checkpoint must not hold.
     pub fn buried_asleep(&self, w: &World) -> Option<(u64, f64)> {
         self.pieces.iter().filter(|p| p.asleep.is_some()).map(|p| (p.id, self.depth_in_ground(w, self.physics.bodies[p.handle].position(), &p.cells, false))).find(|(_, d)| d.over_um(SLEEP_MAX_UM)).map(|(id, d)| (id, d.um() / 1000.0))
+    }
+
+    /// Puts sleeping pieces' cells into the grid for one radiation phase
+    /// (bug 88): light then stops at a lying stone or log, it takes the
+    /// light in and radiates from its own faces at its own temperature, as
+    /// a cell of the grid does. Call [`Bodies::vacate`] straight after.
+    ///
+    /// A grid cell stands for a piece cell where the cell's centre lies in
+    /// it (`Asleep.map`), or, failing that, where sleepers fill at least
+    /// half of it (`World::lying`: its main piece cell stands there). The
+    /// first in piece order wins a cell two would take. Ground a piece
+    /// sank into stays itself (an opaque cell already stops light). The
+    /// grid's own cell is kept aside, hidden from light both ways, and its
+    /// energy stays in it (the lead's ruling, 31 Dec, point 8).
+    pub fn occupy(&self, w: &mut World, chosen: Vec<Occupied>) -> Vec<Occupied> {
+        // (Chosen by `occupants` at the start of the tick: the grid's own
+        // cells as they are now are kept aside.)
+        let mut out = chosen;
+        for o in out.iter_mut() { o.own = w.cells[o.i] }
+        for o in &out { w.cells[o.i] = self.pieces[o.piece].cells[o.cell].1 }
+        w.wake_for_radiation(out.iter().map(|o| o.i));
+        out
+    }
+
+    /// The cells [`Bodies::occupy`] puts in the grid (chosen at the start of
+    /// a tick, once its commands are in: `Sim::stand_ins`), without putting
+    /// them there (so also for a radiation done elsewhere: `World::radiate_as`).
+    pub fn occupants(&self, w: &World) -> Vec<Occupied> {
+        let mut out: Vec<Occupied> = Vec::new();
+        if w.lying.is_empty() { return out }
+        let mut taken = std::collections::BTreeSet::new();
+        let mut take = |out: &mut Vec<Occupied>, g: [usize; 3], piece: usize, cell: usize| {
+            let Some(i) = w.try_idx(g[0], g[1], g[2]) else { return };
+            if w.cells[i].opaque(&w.subs) || !taken.insert(i) { return }
+            out.push(Occupied { i, at: g, piece, cell, own: w.cells[i], was: self.pieces[piece].cells[cell].1 });
+        };
+        for (pi, p) in self.pieces.iter().enumerate() {
+            let Some(a) = p.asleep.as_ref() else { continue };
+            for (k, g) in a.map.iter().enumerate().take(p.cells.len()) { take(&mut out, *g, pi, k) }
+        }
+        for (g, l) in &w.lying {
+            if (l.share as u32) * 2 < 1024 { continue }
+            // (Built at the end of last tick: a piece woken or burnt smaller since is passed over.)
+            let Some(pi) = self.pieces.iter().position(|p| p.id == l.piece && p.asleep.is_some() && (l.cell as usize) < p.cells.len()) else { continue };
+            take(&mut out, *g, pi, l.cell as usize);
+        }
+        out
+    }
+
+    /// The end of [`Bodies::occupy`]: each piece cell takes back the heat
+    /// radiation left in its stand-in (what it took in less what it sent
+    /// out), and the grid's own cells go back.
+    pub fn vacate(&mut self, w: &mut World, held: Vec<Occupied>) {
+        self.radiated = held.iter().map(|o| (self.pieces[o.piece].id, o.cell as u32)).collect();
+        for o in held.into_iter().rev() {
+            let c = w.cells[o.i];
+            self.take_back(&o, &c);
+            // Its flame's light stays unsent, its heat in its gas (a flame is
+            // zero between ticks).
+            w.cells[o.i] = Cell { flame: Energy::ZERO, ..o.own };
+        }
+    }
+
+    /// The end of a radiation done elsewhere on [`Bodies::occupants`]: each
+    /// piece cell takes back its heat from `World::radiate_as`, as
+    /// [`Bodies::vacate`] from the grid.
+    pub fn vacate_elsewhere(&mut self, w: &mut World, held: Vec<Occupied>) {
+        let settled = core::mem::take(&mut w.radiate_as);
+        assert_eq!(settled.len(), held.len(), "the radiation settled each cell it was given");
+        self.take_settled(held.into_iter().zip(settled.into_iter().map(|(_, c)| c)).collect());
+    }
+
+    /// Each piece cell of `settled` takes back its heat from its settled
+    /// stand-in (a radiation done on other worlds: the level windows' boxes).
+    pub fn take_settled(&mut self, settled: Vec<(Occupied, Cell)>) {
+        self.radiated = settled.iter().map(|(o, _)| (self.pieces[o.piece].id, o.cell as u32)).collect();
+        for (o, c) in &settled { self.take_back(o, c) }
+    }
+
+    fn take_back(&mut self, o: &Occupied, c: &Cell) {
+        let bc = &mut self.pieces[o.piece].cells[o.cell].1;
+        bc.energy += c.energy - o.was.energy;
+        bc.solid_energy += c.solid_energy - o.was.solid_energy;
+        bc.skin += c.skin - o.was.skin;
+        bc.nuclear += c.nuclear - o.was.nuclear;
     }
 
     /// The deepest any sleeping piece lies in matter new in a cell it lies
@@ -1991,8 +2089,9 @@ impl Bodies {
                 heat_settle.push(i);
                 continue;
             }
-            exchange(w, &mut self.pieces[i], &self.no_exchange);
+            exchange(w, &mut self.pieces[i], &self.no_exchange, &self.radiated);
         }
+        self.radiated.clear();
         // What woke them changed the grid round them: Rapier's ground too,
         // and the whole of Rapier's world is built again from the pieces
         // as they are (see `rebuild_physics`).
@@ -3626,6 +3725,11 @@ fn hot(w: &World, p: &Piece) -> bool {
 /// W/m²K (still air, 10, and thermal radiation at room temperature,
 /// linearised, 6) for a 50 ms tick (8 on a 10 cm face).
 const EXCHANGE_PER_FACE: i64 = 8 * FACE_MM2 / 10_000;
+/// [`EXCHANGE_PER_FACE`]'s W/m²K, and its still air's alone: a cell that
+/// stood in the grid for radiation ([`Bodies::radiated`]) has radiated for
+/// itself, so only the air's part is left.
+const EXCHANGE_LINEAR: i128 = 16;
+const EXCHANGE_CONVECTION: i128 = 10;
 // At 10 cm these are the numbers they were written as.
 #[cfg(not(feature = "cell-5cm"))]
 const _: () = assert!(CELL_M.to_bits() == 0.1f32.to_bits() && PUSH_MAX_M.to_bits() == 0.05f32.to_bits() && MAX_SQUARE_MOVE_UM == 50_000 && SUBSTEPS == 4 && INSET.to_bits() == 0.004f32.to_bits() && EXCHANGE_PER_FACE == 8 && MARGIN == 6 && (10.0 / CELL_MM as f32).to_bits() == 0.1f32.to_bits() && (5.0 / CELL_MM as f32).to_bits() == 0.05f32.to_bits() && (1.0 / CELL_MM as f32).to_bits() == 0.01f32.to_bits());
@@ -3638,7 +3742,7 @@ const _: () = assert!(CELL_M.to_bits() == 0.05f32.to_bits() && PUSH_MAX_M.to_bit
 /// pore gas with the cell's gas by volume; each move at most a quarter of
 /// what would even the two out, so nothing overshoots. Pairwise, so the
 /// books stay exact.
-fn exchange(w: &mut World, p: &mut Piece, skip: &std::collections::BTreeSet<[usize; 3]>) {
+fn exchange(w: &mut World, p: &mut Piece, skip: &std::collections::BTreeSet<[usize; 3]>, radiated: &std::collections::BTreeSet<(u64, u32)>) {
     let Some(a) = p.asleep.as_ref() else { return };
     let map = a.map.clone();
     let own: std::collections::BTreeSet<[usize; 3]> = map.iter().copied().collect();
@@ -3657,7 +3761,9 @@ fn exchange(w: &mut World, p: &mut Piece, skip: &std::collections::BTreeSet<[usi
             let dt = (bc.surface_temperature(&subs).0 - gc.gas_temperature().0) as i128;
             // (Capacities in nJ/K, temperatures in mK: µJ = C × T / 10⁶.)
             let cap = dt.abs() * cs.min(cg) as i128 / 4 / 1_000_000;
-            let q = (EXCHANGE_PER_FACE as i128 * faces as i128 * dt).clamp(-cap, cap) as i64;
+            // 16 W/m²K, or the still air's 10 where radiation saw the cell.
+            let per = if radiated.contains(&(p.id, k as u32)) { EXCHANGE_CONVECTION } else { EXCHANGE_LINEAR };
+            let q = (EXCHANGE_PER_FACE as i128 * faces as i128 * dt * per / EXCHANGE_LINEAR).clamp(-cap, cap) as i64;
             bc.skin.0 -= q;
             gc.energy.0 += q;
         }

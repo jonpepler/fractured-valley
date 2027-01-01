@@ -728,9 +728,11 @@ fn burning_leaves_caught_high_up_fall_one_by_one() {
     }
     let high = (0..32).flat_map(|y| (0..32).map(move |x| [x, y])).flat_map(|[x, y]| (10..24).map(move |z| [x, y, z])).filter(|q| sim.world.get(q[0], q[1], q[2]).substance == LEAVES).count();
     eprintln!("{} fell by themselves, {} sheds, up to {most} pieces at once, the heap first awake at {awake:?}, {high} in the grid high up; left {:?}; {} found no room", sim.bodies.fell_off, sim.bodies.sheds, sim.bodies.pieces.iter().map(|p| (p.cells.len(), p.asleep.is_some())).collect::<Vec<_>>(), sim.bodies.heat_snap_failed);
-    // (The six, once.)
-    assert_eq!((sim.bodies.fell_off, high, awake, sim.bodies.heat_snap_failed), (39, 0, None, 1));
-    assert_eq!(sim.bodies.pieces.iter().map(|p| p.cells.len()).collect::<Vec<_>>(), [6]);
+    // (Once. Since the heap's cells radiate for themselves, asleep (bug 88, 1 Jan),
+    // 35 fall by themselves, where 39 did, and the heap keeps ten: the six laid
+    // down inside the walls and four more that no longer shed.)
+    assert_eq!((sim.bodies.fell_off, high, awake, sim.bodies.heat_snap_failed), (35, 0, None, 1));
+    assert_eq!(sim.bodies.pieces.iter().map(|p| p.cells.len()).collect::<Vec<_>>(), [10]);
 }
 
 /// One leaf, or three in a row, alight and asleep in mid-air with nothing under them (the last of

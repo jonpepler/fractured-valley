@@ -35,6 +35,9 @@ const PW: usize = 12;
 const BW: usize = 18;
 const EW: usize = 14;
 const RW: usize = 16;
+/// The most cells that stand in the grid's for radiation in a tick
+/// (`World::radiate_as`: sleeping pieces' cells, bug 88).
+const OCC_MAX: usize = 8192;
 const SUB_WORDS: usize = 24;
 /// Words per cell of the steady cache: 10 (to_solid, to_gas, light ×3) a part.
 const STEADY_WORDS: usize = 10 * STEADY_PARTS;
@@ -246,6 +249,11 @@ pub struct GpuRadiation {
     steady_on_gpu: Option<[u64; STEADY_PARTS]>,
     /// Where rad::Horizon starts in `table` (words), and the one it holds.
     horizon_at: usize,
+    /// Where in the table the cells standing in the grid's start, the cells
+    /// the GPU has numbered there, and how many this tick's read-back holds.
+    occ_at: usize,
+    occ_on_gpu: Vec<usize>,
+    occ_n: usize,
     horizon_on_gpu: Option<rad::Horizon>,
     /// Packets and beams of the last tick: emitted, steady, beams (the
     /// most in any of its passes).
@@ -302,15 +310,18 @@ impl GpuRadiation {
         let params_all = buf("rad params by pass", 16 * STEADY_PARTS, U::COPY_SRC | U::COPY_DST);
         let cells = buf("rad cells", n * CW, U::STORAGE | U::COPY_DST);
         let pool_state = match pool { Some(b) => b.clone(), None => buf("rad no pool", 4, U::STORAGE) };
-        // The tables, then rad::Horizon's four sides (uploaded when it changes).
-        let table = buf("rad table", words.len() + 2 * (w.nx + w.ny) * w.nz, U::STORAGE | U::COPY_DST);
+        // The tables, then rad::Horizon's four sides (uploaded when it
+        // changes), then the cells standing in the grid's (see `stand_ins`).
+        let occ_at = words.len() + 2 * (w.nx + w.ny) * w.nz;
+        let table = buf("rad table", occ_at + n + OCC_MAX * CW, U::STORAGE | U::COPY_DST);
         queue.write_buffer(&table, 0, bytemuck::cast_slice(&words));
+        queue.write_buffer(&table, (4 * occ_at) as u64, bytemuck::cast_slice(&vec![u32::MAX; n]));
         let scratch = buf("rad scratch", 4 * n + 3 * bricks + 19 + bricks, U::STORAGE | U::COPY_SRC | U::COPY_DST);
-        let out = buf("rad out", n * (EW + RW), U::STORAGE | U::COPY_SRC);
+        let out = buf("rad out", n * (EW + RW) + 8 * OCC_MAX, U::STORAGE | U::COPY_SRC);
         let acc = buf("rad deposits", 22 * n + 6 * bricks + 4, U::STORAGE | U::COPY_SRC | U::COPY_DST);
         let steady = buf("rad steady", STEADY_WORDS * n + 4 * STEADY_PARTS * bricks, U::STORAGE | U::COPY_SRC | U::COPY_DST);
         let indirect = buf("rad indirect", 12, U::INDIRECT | U::COPY_DST);
-        let read = buf("rad read", n * (EW + RW) + STEADY_WORDS * n + 4 * STEADY_PARTS * bricks + 6 * bricks + 4, U::MAP_READ | U::COPY_DST);
+        let read = buf("rad read", n * (EW + RW) + STEADY_WORDS * n + 4 * STEADY_PARTS * bricks + 6 * bricks + 8 * OCC_MAX + 4, U::MAP_READ | U::COPY_DST);
         // One part of the steady sources a pass: about a quarter of them
         // (more slots are made if they don't fit).
         let capacity = [4 * n, n / 2, 64 + n / 32];
@@ -341,7 +352,7 @@ impl GpuRadiation {
             (pipe, bg)
         });
         GpuRadiation { device, queue, pipelines, bgl, bind_group, gather, pool_state, pool_copy_words: pl.copy_words, params, params_all, cells, table, scratch, packets, out, acc, steady, indirect, read, n, bricks, capacity,
-            scatter_capacity, steady_on_gpu: None, horizon_at: words.len(), horizon_on_gpu: None, counts: [0; 3], scatters: 0, trace_threads: u32::MAX, last: Timings::default(), profile: false, kernel_ms: Vec::new() }
+            scatter_capacity, steady_on_gpu: None, horizon_at: words.len(), horizon_on_gpu: None, occ_at, occ_on_gpu: Vec::new(), occ_n: 0, counts: [0; 3], scatters: 0, trace_threads: u32::MAX, last: Timings::default(), profile: false, kernel_ms: Vec::new() }
     }
 
     fn packet_buffer(device: &wgpu::Device, cap: [usize; 3], scatters: usize) -> wgpu::Buffer {
@@ -373,15 +384,38 @@ impl GpuRadiation {
 
     fn pack_cells(w: &World) -> Vec<u32> {
         let mut v = Vec::with_capacity(w.cells.len() * CW);
-        let p64 = |v: &mut Vec<u32>, x: i64| { v.push(x as u32); v.push((x as u64 >> 32) as u32) };
-        for c in &w.cells {
-            v.push(c.substance as u32);
-            for m in c.solid { p64(&mut v, m.0) }
-            p64(&mut v, c.water.0);
-            for m in c.gas { p64(&mut v, m.0) }
-            for e in [c.energy, c.solid_energy, c.skin, c.nuclear, c.flame] { p64(&mut v, e.0) }
-        }
+        for c in &w.cells { Self::pack_cell(&mut v, c) }
         v
+    }
+
+    fn pack_cell(v: &mut Vec<u32>, c: &fv_core::cell::Cell) {
+        let p64 = |v: &mut Vec<u32>, x: i64| { v.push(x as u32); v.push((x as u64 >> 32) as u32) };
+        v.push(c.substance as u32);
+        for m in c.solid { p64(v, m.0) }
+        p64(v, c.water.0);
+        for m in c.gas { p64(v, m.0) }
+        for e in [c.energy, c.solid_energy, c.skin, c.nuclear, c.flame] { p64(v, e.0) }
+    }
+
+    /// Uploads `World::radiate_as` for a tick on a pool: `rad_gather` puts
+    /// each cell in its place and `rad_settle` sends it back settled (read
+    /// back into `radiate_as` by `unpack`), leaving the pool's own.
+    pub(crate) fn stand_ins(&mut self, w: &World) {
+        let n = self.n;
+        assert!(w.radiate_as.len() <= OCC_MAX, "{} cells stand in the grid's for radiation, room for {OCC_MAX}", w.radiate_as.len());
+        let idx: Vec<usize> = w.radiate_as.iter().map(|&(i, _)| i).collect();
+        if idx != self.occ_on_gpu {
+            let word = |q: &wgpu::Queue, i: usize, v: u32| q.write_buffer(&self.table, (4 * (self.occ_at + i)) as u64, bytemuck::cast_slice(&[v]));
+            for &i in &self.occ_on_gpu { if !idx.contains(&i) { word(&self.queue, i, u32::MAX) } }
+            for (k, &i) in idx.iter().enumerate() { word(&self.queue, i, k as u32) }
+            self.occ_on_gpu = idx;
+        }
+        if !w.radiate_as.is_empty() {
+            let mut v = Vec::with_capacity(w.radiate_as.len() * CW);
+            for (_, c) in &w.radiate_as { Self::pack_cell(&mut v, c) }
+            self.queue.write_buffer(&self.table, (4 * (self.occ_at + n)) as u64, bytemuck::cast_slice(&v));
+        }
+        self.occ_n = w.radiate_as.len();
     }
 
     /// One tick of radiation: leaves `w` and `light` exactly as
@@ -389,6 +423,8 @@ impl GpuRadiation {
     pub fn radiate(&mut self, w: &mut World, sky: &Sky, light: &mut Light) {
         let n = self.n;
         assert_eq!(w.cells.len(), n, "GpuRadiation was made for another world size");
+        // On the world's own cells (a caller puts any stand-ins in them: `rad::with_stand_ins`).
+        self.occ_n = 0;
         let mut t = Timings::default();
         let t0 = Instant::now();
         let cells = Self::pack_cells(w);
@@ -441,7 +477,8 @@ impl GpuRadiation {
                 v
             })
         };
-        let consts = world_constants(w, sky);
+        let mut consts = world_constants(w, sky);
+        (consts[2 * 67], consts[2 * 68]) = (self.occ_at as u32, (self.occ_at + n) as u32);
         t.prepare += ms(t0);
         let t0 = Instant::now();
         self.queue.write_buffer(&self.table, 0, bytemuck::cast_slice(&consts));
@@ -611,6 +648,7 @@ impl GpuRadiation {
         if steady { for p in traced.clone() { copy(enc, &self.steady, 10 * n * p, 10 * n) } }
         for p in traced { copy(enc, &self.steady, STEADY_WORDS * n + 4 * self.bricks * p, 4 * self.bricks) }
         copy(enc, &self.acc, 22 * n, 6 * self.bricks);
+        if self.occ_n > 0 { copy(enc, &self.out, n * (EW + RW), 8 * self.occ_n) }
         copy(enc, &self.scratch, self.most_at(), 4);
         at
     }
@@ -713,6 +751,14 @@ impl GpuRadiation {
             let (came, went) = st.edge(b);
             w.tallies[b].radiation_out += get(at + 6 * b) + went;
             w.tallies[b].radiation_in += came;
+        }
+        at += 6 * bricks;
+        // The cells that stood in the grid's, settled.
+        for k in 0..self.occ_n {
+            let c = &mut w.radiate_as[k].1;
+            let o = at + 8 * k;
+            (c.energy.0, c.solid_energy.0, c.skin.0, c.nuclear.0) = (get(o), get(o + 2), get(o + 4), get(o + 6));
+            c.flame = Energy::ZERO;
         }
         light.steady = Some(st);
     }

@@ -119,6 +119,13 @@ const W_SIDEMOON_F: u32 = 50u;
 const W_FACESPLIT: u32 = 58u;
 const W_SKYESPLIT: u32 = 62u;
 const W_EFACE: u32 = 66u;
+// Where in `tab` the cells standing in the grid's for radiation start
+// (bug 88: sleeping pieces' cells, fv-core's `World::radiate_as`): per cell
+// the number of the cell in its place or OCC_NONE, then those cells (CW
+// words each). Settled, they go to `outb` after the per-cell words.
+const W_OCC: u32 = 67u;
+const W_OCC_CELLS: u32 = 68u;
+const OCC_NONE: u32 = 0xffffffffu;
 
 fn t64(o: u32) -> I { return I(tab[o], tab[o + 1u]); }
 fn wc(k: u32) -> I { return t64(2u * k); }
@@ -1375,11 +1382,19 @@ fn rad_settle(@builtin(workgroup_id) wg: vec3<u32>, @builtin(num_workgroups) nwg
         // Into the pool's state; only the light comes back (glow where the
         // energies were).
         let l = i % 512u; let sl = tab[P_SLOTS + i / 512u];
-        let hb = U.pool_copy + P_HEAT_BASE;
-        let hv = array<I, 3>(x.energy, x.solid_energy, x.skin);
-        for (var f = 0u; f < 3u; f++) { let o = hb + 2u * ((sl * 3u + f) * 512u + l); pst[o] = hv[f].x; pst[o + 1u] = hv[f].y; }
         let so = 2u * P_COPY_WORDS + sl * 14u * 512u + l;
-        pst[so + 10u * 512u] = x.nuclear.x; pst[so + 11u * 512u] = x.nuclear.y;
+        let k = tab[tab[2u * W_OCC] + i];
+        if (k != OCC_NONE) {
+            // A sleeping piece's cell stood here: it goes back to the host,
+            // and the grid's own cell keeps its stores, its flame spent.
+            let q = U.n * (EW + RW) + 8u * k;
+            put_out(q, x.energy); put_out(q + 2u, x.solid_energy); put_out(q + 4u, x.skin); put_out(q + 6u, x.nuclear);
+        } else {
+            let hb = U.pool_copy + P_HEAT_BASE;
+            let hv = array<I, 3>(x.energy, x.solid_energy, x.skin);
+            for (var f = 0u; f < 3u; f++) { let o = hb + 2u * ((sl * 3u + f) * 512u + l); pst[o] = hv[f].x; pst[o + 1u] = hv[f].y; }
+            pst[so + 10u * 512u] = x.nuclear.x; pst[so + 11u * 512u] = x.nuclear.y;
+        }
         pst[so + 12u * 512u] = 0u; pst[so + 13u * 512u] = 0u;
         for (var b = 0u; b < 3u; b++) { put_out(r + 2u * b, ow(e + 6u + 2u * b)); }
     } else {
@@ -1416,4 +1431,10 @@ fn rad_gather(@builtin(workgroup_id) wg: vec3<u32>, @builtin(num_workgroups) nwg
     for (var f = 0u; f < 3u; f++) { let h = hb + 2u * ((sl * 3u + f) * 512u + l); cells_w[o + 23u + 2u * f] = pst[h]; cells_w[o + 24u + 2u * f] = pst[h + 1u]; }
     cells_w[o + 29u] = pst[so + 10u * 512u]; cells_w[o + 30u] = pst[so + 11u * 512u];
     cells_w[o + 31u] = pst[so + 12u * 512u]; cells_w[o + 32u] = pst[so + 13u * 512u];
+    // A sleeping piece's cell in this one's place (bug 88).
+    let k = tab[tab[2u * W_OCC] + i];
+    if (k != OCC_NONE) {
+        let src = tab[2u * W_OCC_CELLS] + k * CW;
+        for (var j = 0u; j < CW; j++) { cells_w[o + j] = tab[src + j]; }
+    }
 }

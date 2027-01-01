@@ -448,3 +448,48 @@ fn a_body_dries_the_same_with_the_state_kept_on_the_gpu() {
     assert_eq!(read, 0, "nothing read back for it");
     assert_eq!((a.energy_gap(), a.mass_gap()), (0, 0));
 }
+
+// ── a sleeping piece, standing in the grid for radiation ────────────────
+
+/// fv-core's leaning plank: six stone cells let go leaning against a post,
+/// asleep there (stepped on the CPU till then), and heated to 700 °C so it
+/// glows; by day. Radiation sees its cells in the grid's place (bug 88:
+/// `World::radiate_as` on the GPU's whole tick).
+fn sleeping_hot_plank() -> Sim {
+    let mut w = World::new(24, 24, 24, 3, celsius(18));
+    let subs = w.subs.clone();
+    let stone = Cell::solid_of(STONE, 1000, 2, celsius(18), &subs);
+    for z in 0..4 { for y in 0..24 { for x in 0..24 { w.set(x, y, z, stone) } } }
+    for z in 4..14 { w.set(14, 12, z, stone) }
+    let plank: Vec<[usize; 3]> = (4..10).map(|z| [10usize, 12, z]).collect();
+    for q in &plank { w.set(q[0], q[1], q[2], stone) }
+    bond_all(&mut w, natural_bonds);
+    w.get_mut(10, 12, 3).bonds &= !fv_core::cell::BOND_Z;
+    let mut sim = Sim::new(w, Sky::afternoon());
+    let mut tally = Default::default();
+    sim.bodies.detach(&mut sim.world, &plank, &mut tally);
+    sim.books.record(&tally);
+    let h = sim.bodies.pieces[0].handle;
+    let b = &mut sim.bodies.physics.bodies[h];
+    let t = b.translation();
+    b.set_position(fv_core::bodies::Pose::from_parts(t, fv_core::bodies::Rotation::from_axis_angle(fv_core::bodies::Vector::Y, 30f32.to_radians())), true);
+    let mut tick = 0;
+    while !(sim.bodies.pieces.iter().any(|p| p.asleep.is_some()) && !sim.bodies.in_flight()) {
+        sim.step();
+        tick += 1;
+        assert!(tick < 1_000, "the plank fell asleep");
+    }
+    for (_, c) in sim.bodies.pieces[0].cells.iter_mut() {
+        let heat = Cell::solid_of(STONE, 1000, 2, celsius(700), &subs);
+        sim.books.commands += (heat.thermal().0 - c.thermal().0) as i128;
+        (c.energy, c.solid_energy, c.skin) = (heat.energy, heat.solid_energy, heat.skin);
+    }
+    assert!(!sim.bodies.occupants(&sim.world).is_empty(), "the plank stands in the grid for radiation");
+    sim
+}
+
+#[test]
+fn a_sleeping_piece_is_the_same_with_the_whole_tick_in_one_submit() { compare(sleeping_hot_plank, Run { ticks: 24, ..RUN }); }
+
+#[test]
+fn a_sleeping_piece_is_the_same_with_the_state_kept_on_the_gpu() { compare(sleeping_hot_plank, Run { ticks: 24, resident: true, sync_every: 5, ..RUN }); }
