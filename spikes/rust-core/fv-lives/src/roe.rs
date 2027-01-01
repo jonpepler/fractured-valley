@@ -26,6 +26,7 @@ use fv_body::units::{mm_s, Q_PER_UJ};
 use fv_body::wild::Posture;
 use fv_body::{graze, Act, Bodies};
 use fv_core::sim::Sim;
+use fv_core::world::World;
 use fv_mind_lab::mind::{self as ml, Action, Mind, Seen, Sense, Worth};
 use fv_mind_lab::rng::hash;
 use fv_mind_lab::store::Runtime;
@@ -219,7 +220,10 @@ impl Roe {
         } }
         food.sort_by_key(|f| (std::cmp::Reverse(f.0), hash(self.seed, f.2.id as u64, 0, 0x0e7)));
         food.truncate(5);
-        let got = (self.got > 0 || matches!(self.doing, Doing::Graze { to: None, .. })).then(|| weight * (self.got / sp.bite_mg).min(1000) * one);
+        // (A meal she couldn't get at, or that came to an end, paid nothing: said, so that she
+        // can think better of it.)
+        let at_it = match self.doing { Doing::Graze { to: None, .. } => true, Doing::Stand => matches!(self.chose, Action::Eat { .. }), _ => false };
+        let got = (self.got > 0 || at_it).then(|| weight * (self.got / sp.bite_mg).min(1000) * one);
         Sense { tick: self.time(), seed: self.seed, body, seen: food.iter().map(|f| f.2).collect(), cues: vec![], alarms: vec![], smell: vec![], worth: Some(Worth { of: food.iter().map(|f| (f.2.id, f.1 * one)).collect(), got, trip: None }) }
     }
 
@@ -289,24 +293,31 @@ impl Roe {
                 _ => match &mut self.doing { Doing::Graze { to, .. } => *to = None, d => *d = Doing::Stand },
             },
             Doing::Graze { to, tufts, next, .. } => {
-                let r = hash(self.seed, self.id, now, 0x7af7);
-                // (The one she stepped up to, if it is still there.)
-                let at_it = next.take().filter(|c| graze::leaf(sim, *c) > 0 && near_mouth(b, *c)).map(|c| (c, None));
-                match at_it.or_else(|| tuft(b, sim, r)) {
-                    Some((c, None)) => {
-                        *tufts += 1;
-                        let n = AT_ONE[0] + (r >> 8) as i64 % (AT_ONE[1] - AT_ONE[0] + 1);
-                        bodies.act(self.id, Act::Graze { cell: c, dry: n * graze::mouthful(b) }, sim);
+                // (The one she stepped up to, if it is still there; and another if her body can't
+                // crop the one she tried, but not for ever.)
+                let mut at_it = next.take().filter(|c| graze::leaf(sim, *c) > 0 && near_mouth(b, *c)).map(|c| (c, None));
+                for k in 0..TRIES {
+                    let r = hash(self.seed, self.id, now, 0x7af7 + k);
+                    let Some(b) = bodies.list.iter().find(|b| b.id == self.id) else { return };
+                    match at_it.take().or_else(|| tuft(b, sim, r)) {
+                        Some((c, None)) => {
+                            let n = AT_ONE[0] + (r >> 8) as i64 % (AT_ONE[1] - AT_ONE[0] + 1);
+                            let act = Act::Graze { cell: c, dry: n * graze::mouthful(b) };
+                            if bodies.act(self.id, act, sim) != Some(Outcome::Refused) { *tufts += 1; return }
+                        }
+                        Some((c, Some(step))) => { *to = Some(Walk::to(step, now)); *next = Some(c); return }
+                        None => break,
                     }
-                    Some((c, Some(step))) => { *to = Some(Walk::to(step, now)); *next = Some(c) }
-                    None => self.doing = Doing::Stand,
                 }
+                self.doing = Doing::Stand;
             }
             _ => {}
         }
     }
 }
 
+/// Tufts she tries in a tick before the meal is over, when her body can't crop them.
+const TRIES: u64 = 8;
 /// How far ahead of her feet her mouth comes down, µm.
 const MOUTH: i64 = 800_000;
 
@@ -330,7 +341,7 @@ fn tuft(b: &Body, sim: &Sim, r: u64) -> Option<([i64; 3], Option<[i64; 2]>)> {
         for dy in -3..=3 { for dx in -3..=3 { for z in fz - 3..=fz + 4 {
             let c = [at[0] + dx, at[1] + dy, z];
             let there = graze::leaf(sim, c);
-            if there > 8 * graze::mouthful(b) && best.is_none_or(|b| there - (dx * dx + dy * dy) * 50_000 > b.0) { best = Some((there - (dx * dx + dy * dy) * 50_000, c)) }
+            if there > 8 * graze::mouthful(b) && approach(b, w, c).is_some() && best.is_none_or(|b| there - (dx * dx + dy * dy) * 50_000 > b.0) { best = Some((there - (dx * dx + dy * dy) * 50_000, c)) }
         } } }
         if best.is_some() { break }
     }
@@ -338,13 +349,40 @@ fn tuft(b: &Body, sim: &Sim, r: u64) -> Option<([i64; 3], Option<[i64; 2]>)> {
         // Nothing good ahead: whatever there is within two metres, nearest first.
         let (x, y) = (b.pos[0].div_euclid(CELL), b.pos[1].div_euclid(CELL));
         let m = 2_000_000 / CELL;
-        (-m..=m).flat_map(|dy| (-m..=m).map(move |dx| (dx, dy))).filter(|d| d.0 * d.0 + d.1 * d.1 <= m * m).flat_map(|(dx, dy)| (fz - 3..=fz + 4).map(move |z| (-(dx * dx + dy * dy), [x + dx, y + dy, z]))).filter(|c| graze::leaf(sim, c.1) > 2 * graze::mouthful(b)).max()
+        (-m..=m).flat_map(|dy| (-m..=m).map(move |dx| (dx, dy))).filter(|d| d.0 * d.0 + d.1 * d.1 <= m * m).flat_map(|(dx, dy)| (fz - 3..=fz + 4).map(move |z| (-(dx * dx + dy * dy), [x + dx, y + dy, z]))).filter(|c| graze::leaf(sim, c.1) > 2 * graze::mouthful(b) && approach(b, w, c.1).is_some()).max()
     })?;
+    Some((c, approach(b, w, c)?))
+}
+
+/// How she gets her mouth to a cell: from where she stands (`Some(None)`), by a step to
+/// there first, or not at all (she would have to stand outside the world).
+fn approach(b: &Body, w: &World, c: [i64; 3]) -> Option<Option<[i64; 2]>> {
     let p = [c[0] * CELL + CELL / 2, c[1] * CELL + CELL / 2];
     let d = far([b.pos[0], b.pos[1]], p);
-    if (MOUTH - 200_000..=MOUTH + 200_000).contains(&d) || d < CELL { return Some((c, None)) }
+    if (MOUTH - 200_000..=MOUTH + 200_000).contains(&d) || d < CELL { return Some(None) }
     let step = [0, 1].map(|k| p[k] + ((b.pos[k] - p[k]) as i128 * MOUTH as i128 / d as i128) as i64);
-    if far(step, [b.pos[0], b.pos[1]]) <= NEAR { return Some((c, None)) }
+    if far(step, [b.pos[0], b.pos[1]]) <= NEAR { return Some(None) }
     let inside = step[0] >= CELL && step[1] >= CELL && step[0] < (w.nx as i64 - 1) * CELL && step[1] < (w.ny as i64 - 1) * CELL;
-    Some((c, inside.then_some(step)))
+    inside.then_some(Some(step))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use fv_body::body::Build;
+
+    /// Grass by the world's side that she would have to stand outside to crop isn't for her:
+    /// she once asked her body for it every tick, was refused, and starved.
+    #[test]
+    fn she_looks_for_no_tuft_she_would_stand_outside_the_world_for() {
+        let w = World::new(40, 40, 32, 1, fv_core::units::Temperature(288_150));
+        let mut bodies = Bodies::default();
+        let id = bodies.place(20, 6, 1, Build::DEER, &w);
+        let b = bodies.list.iter_mut().find(|b| b.id == id).unwrap();
+        let (x, y) = (b.pos[0].div_euclid(CELL), b.pos[1].div_euclid(CELL));
+        // (Too near to crop without a step back, over the edge; the same the other way is well.)
+        assert_eq!(approach(b, &w, [x, y + 2, 1]), None);
+        assert!(matches!(approach(b, &w, [x + 2, y, 1]), Some(Some(_))));
+        assert_eq!(approach(b, &w, [x + 8, y, 1]), Some(None));
+    }
 }
