@@ -783,6 +783,8 @@ pub struct Wild {
     pub mind: Mind<Runtime>,
     /// Distances last tick to each creature it saw (for "approaching").
     pub last_seen: Vec<(u32, i32)>,
+    /// Where those it may take fright at were at its last looks (only with the trial `fright`).
+    pub looks: fv_mind_lab::fright::Looks,
     /// The food it chose to eat at its last think, as then seen (a patch, or a carcass), so the
     /// cheap sense between thinks can still report it with what is on it now: the body's
     /// precondition for going on eating (`Mind::can_eat`) needs it in sight. Without it every
@@ -883,7 +885,7 @@ const FOX_LEGS: fv_mind_lab::quarter::Quarter = fv_mind_lab::quarter::Quarter { 
 /// `MindBrain::forage`'s trials: `food_by_edible`, `empty_fade`, `harm_walk`, `starve_awake`, `thin_food`, `new_ground`, and `quarter`
 /// (`coverground`: the mind's half of `sim::Switches::cover`; without it a fox there would stand on a spot and find nothing).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct Forage { pub food_by_edible: bool, pub empty_fade: bool, pub harm_walk: bool, pub starve_awake: bool, pub thin_food: bool, pub new_ground: bool, pub quarter: bool, pub sleep: SleepLaw, pub keep_seen: bool }
+pub struct Forage { pub food_by_edible: bool, pub empty_fade: bool, pub harm_walk: bool, pub starve_awake: bool, pub thin_food: bool, pub new_ground: bool, pub quarter: bool, pub sleep: SleepLaw, pub keep_seen: bool, pub fright: bool }
 
 /// **The villagers' law of sleep, for animals** (`mind::Config::clock_sleep`; store `wip/wo34/sleep-law-design.md`): the need for sleep rises
 /// awake and falls asleep, each by its own time constant; sleep comes on at an upper level of need and ends at a lower one, both moving with
@@ -918,6 +920,22 @@ fn sleep_levels(sp: u8, drowsy: i32) -> (i32, i32) {
     (bridge::CLOCK_H + m, bridge::CLOCK_L + m)
 }
 
+/// How roe and hares take fright (the trial `fright`; `fv_mind_lab::fright`, store `wip/wo34/fright-design.md`). `half` is fitted to how near each lets
+/// a strange walker come, with looks 50 ms apart, so that distance is no result: roe 52 m, in open fields where they are hardly hunted (de Boer and others
+/// 2004, figure 1 [S]), hares 70 m, on farmland (Mayer and others 2025 [S: a preprint]). The rest [U]. Foxes and great tits have none yet [labelled gap].
+pub fn fright_of(sp: u8) -> Option<fv_mind_lab::fright::Fright> {
+    use fv_mind_lab::fright::Fright;
+    match sp { ROE_I => Some(Fright { half: 3_240, strange: 600, run: 80 }), HARE_I => Some(Fright { half: 5_600, strange: 600, run: 80 }), _ => None }
+}
+/// What they remember of each kind they have met (`fv_mind_lab::memo`): a quiet meeting teaches a fifteenth of what a harm does [U].
+const MEMORY: fv_mind_lab::memo::MemoCfg = fv_mind_lab::memo::MemoCfg { alpha: 300, places: 0, kinds: 8, s_rows: 0, fade_d_s: 30 * 86_400, fade_s_s: 60 * 86_400, alpha_unharmed: Some(20), kind_fades_to_prior: true };
+/// Every kind but its own is as strange to it at birth: what it is, it learns.
+pub(crate) fn born_wary(m: &mut Mind<Runtime>, sp: u8) {
+    if let Some(f) = m.cfg.fright { m.memo_priors = std::sync::Arc::new(fv_mind_lab::memo::Priors { d0: (0..4).filter(|&k| k != sp as u16).map(|k| (k, f.strange as i16)).collect(), s0: vec![] }); }
+}
+/// The time in seconds, for what a mind dates by the clock.
+pub(crate) fn clock_s(tick: u32) -> u32 { tick.saturating_mul(TICK_S as u32) }
+
 pub(crate) fn settings(c: &mut ml::Config, bounded: bool, forage: Forage, sp: u8) {
     // The mind lab's current settings for minds living long lives in a world (as the stand-in
     // world sets for its people, `wild::sim`): needs past the cap, desperate floors, sleep that
@@ -944,6 +962,8 @@ pub(crate) fn settings(c: &mut ml::Config, bounded: bool, forage: Forage, sp: u8
     c.quarter = (forage.quarter && sp == FOX_I).then_some(FOX_LEGS);
     c.clock_sleep = forage.sleep_times(sp).is_some();
     c.keep_seen = forage.keep_seen && bounded;
+    c.fright = fright_of(sp).filter(|_| forage.fright);
+    c.memo = c.fright.map(|_| MEMORY);
 }
 
 impl Forage {
@@ -965,6 +985,7 @@ impl MindBrain {
     /// - `foodedible`, `emptyfade`, `harmwalk`, `starveawake`, `thinfood`, `newground`: foraging from hunger (`MindBrain::forage`); trials can be chained.
     /// - `sleepmice`, `sleeppeople`: the villagers' law of sleep (`SleepLaw`); of the two, the last named holds.
     /// - `keepseen`: with its map full, an animal never gives up the place of something it is looking at (`mind::Config::keep_seen`).
+    /// - `fright`: roe and hares go from what comes near by their own weighing (`mind::Config::fright`), and the rules that bolt them are off.
     pub fn trial(mut self, name: &str) -> MindBrain {
         assert!(self.minds.is_empty(), "a trial is named before the animals have minds");
         match name {
@@ -979,7 +1000,8 @@ impl MindBrain {
             "sleepmice" => self.forage.sleep = SleepLaw::Mice,
             "sleeppeople" => self.forage.sleep = SleepLaw::People,
             "keepseen" => self.forage.keep_seen = true,
-            _ => panic!("no trial called {name}: only `unbounded`, `foodedible`, `emptyfade`, `harmwalk`, `starveawake`, `thinfood`, `newground`, `coverground`, `sleepmice`, `sleeppeople`, `keepseen`"),
+            "fright" => self.forage.fright = true,
+            _ => panic!("no trial called {name}: only `unbounded`, `foodedible`, `emptyfade`, `harmwalk`, `starveawake`, `thinfood`, `newground`, `coverground`, `sleepmice`, `sleeppeople`, `keepseen`, `fright`"),
         }
         self
     }
@@ -987,13 +1009,13 @@ impl MindBrain {
     pub fn covers_ground(&self) -> bool { self.forage.quarter }
     /// How these animals differ from the game's: to be printed at the top of any result.
     pub fn differs(&self) -> &'static str {
-        static D: OnceLock<[String; 2048]> = OnceLock::new();
+        static D: OnceLock<[String; 4096]> = OnceLock::new();
         let f = self.forage;
         let all = D.get_or_init(|| std::array::from_fn(|k| {
-            let on: Vec<&str> = ["unbounded", "foodedible", "emptyfade", "harmwalk", "starveawake", "thinfood", "newground", "coverground", "sleepmice", "sleeppeople", "keepseen"].iter().enumerate().filter(|(i, _)| k >> i & 1 == 1).map(|(_, n)| *n).collect();
+            let on: Vec<&str> = ["unbounded", "foodedible", "emptyfade", "harmwalk", "starveawake", "thinfood", "newground", "coverground", "sleepmice", "sleeppeople", "keepseen", "fright"].iter().enumerate().filter(|(i, _)| k >> i & 1 == 1).map(|(_, n)| *n).collect();
             if on.is_empty() { "the game's animals".into() } else { format!("A TRIAL, not the game's animals: {}", on.join(" + ")) }
         }));
-        &all[usize::from(!self.bounded) | usize::from(f.food_by_edible) << 1 | usize::from(f.empty_fade) << 2 | usize::from(f.harm_walk) << 3 | usize::from(f.starve_awake) << 4 | usize::from(f.thin_food) << 5 | usize::from(f.new_ground) << 6 | usize::from(f.quarter) << 7 | (f.sleep as usize) << 8 | usize::from(f.keep_seen) << 10]
+        &all[usize::from(!self.bounded) | usize::from(f.food_by_edible) << 1 | usize::from(f.empty_fade) << 2 | usize::from(f.harm_walk) << 3 | usize::from(f.starve_awake) << 4 | usize::from(f.thin_food) << 5 | usize::from(f.new_ground) << 6 | usize::from(f.quarter) << 7 | (f.sleep as usize) << 8 | usize::from(f.keep_seen) << 10 | usize::from(f.fright) << 11]
     }
 
     /// Give every animal already in `sim` a mind (founders: they start knowing nothing of the
@@ -1012,10 +1034,11 @@ impl MindBrain {
         };
         let mut m = Mind::new(&ws.species, t, hash(sim.seed, id as u64, a.sp as u64, 0x3d1d));
         settings(&mut m.cfg, self.bounded, self.forage, a.sp);
+        born_wary(&mut m, a.sp);
         m.every = EVERY[a.sp as usize];
         m.phase = (r >> 32) as u32 % m.every;
         let pos = self.minds.partition_point(|w| w.id < id);
-        self.minds.insert(pos, Wild { id, mind: m, last_seen: vec![], eating: None, sated: false, slept_from: None, awake: 0, roosting: false, fed: vec![], lately: vec![], quest: None, caches: vec![] });
+        self.minds.insert(pos, Wild { id, mind: m, looks: Default::default(), last_seen: vec![], eating: None, sated: false, slept_from: None, awake: 0, roosting: false, fed: vec![], lately: vec![], quest: None, caches: vec![] });
     }
 
     fn grid_dims(sim: &Sim) -> (i32, i32) { (sim.valley.width_cm() / GRID_CM + 1, sim.valley.height_cm() / GRID_CM + 1) }
@@ -1599,9 +1622,10 @@ pub fn hiding_young(b: &crate::body::Animal, tick: u32) -> bool {
     (b.sp == HARE_I || b.sp == ROE_I) && b.mother.is_some() && b.age_d(tick) < b.species().wean_d && matches!(b.intent, Intent::Rest | Intent::Sleep)
 }
 
-/// How near a fox smells a hiding young (cm) [U: no measured distance found; foxes find
-/// ground nests and leverets largely by scent, and does keep visits to their leverets short,
-/// which is thought to limit scent at the form].
+/// How near a fox smells a hiding young (cm) [U, and far too much: foxes find meat lying on the ground from some 2 m, dogs leverets from 0.3 m (Österholm,
+/// Tinbergen, and a dog's trial of 2020: R, told second-hand). It changes nothing today, as a fox sees a leveret lying still from 130 m: runs with half this
+/// are the same to the last byte. Both are mended together by 31 January 2027, with the 7 in 10 of a pounce (`Sim::catch`) marked unmeasured:
+/// `a_leveret_lying_in_scrub_is_hidden_from_a_fox`, tests/fright.rs].
 pub const SCENT_CM: i32 = 2_000;
 
 /// How near a fox must pass to smell a bedded fawn (cm) [D: none of 28 watched fox searches found a
@@ -1619,6 +1643,11 @@ pub fn bedded(sim: &Sim, b: &crate::body::Animal) -> bool {
     b.sp == ROE_I && b.age_d(sim.tick) < species::lies_up_d(b.sp) && hiding_young(b, sim.tick)
         && !b.mother.and_then(|m| sim.index_of(m)).is_some_and(|m| dist(sim.animals[m].x, sim.animals[m].y, b.x, b.y) <= 2_000)
 }
+
+/// How big `b` is against `a`, per mille.
+fn size_against(b: &crate::body::Animal, a: &crate::body::Animal) -> i32 { (b.live_g() * 1000 / a.live_g().max(1)).min(1_000_000) as i32 }
+/// What is smaller than this against it isn't looked at as a danger at all (cost only: a tenth of its size never outweighs staying).
+const TOO_SMALL: i32 = 100;
 
 /// Whether a doe notices a hunter: awake (or lightly asleep, close by), within her sight as the
 /// hunter's cover cuts it (as `MindBrain` senses creatures). `at` and `(x, y)`: where the two stand.
@@ -1772,7 +1801,23 @@ impl Brain for MindBrain {
         // (A woken mind thinks now: `live` thinks only when `due`, and nothing else may be due.)
         if night && !self.minds[k].mind.due(&s) { self.minds[k].mind.procs.wake = true; }
         let w = &mut self.minds[k];
-        let act = w.mind.live(&s);
+        let act = if w.mind.cfg.fright.is_some() {
+            // (The creatures of another kind that it sees, the nearest for their size first.)
+            let mut v: Vec<(i64, usize, i32)> = w.last_seen.iter().filter_map(|&(oid, _)| {
+                let j = sim.index_of(oid)?;
+                let size = size_against(&sim.animals[j], a);
+                (sim.animals[j].sp != a.sp && size >= TOO_SMALL).then(|| (dist(sim.animals[j].x, sim.animals[j].y, a.x, a.y) * 1000 / size as i64, j, size))
+            }).collect();
+            v.sort_unstable();
+            v.truncate(fv_mind_lab::fright::HELD);
+            let now = clock_s(sim.tick) as u64 * 1000;
+            w.looks.forget(now, 60_000);
+            let near: Vec<fv_mind_lab::fright::Near> = v.iter().map(|&(_, j, size)| {
+                let b = &sim.animals[j];
+                fv_mind_lab::fright::Near { kind: b.sp.into(), ..fv_mind_lab::fright::near(b.id, size, (a.x, a.y), (b.x, b.y), w.looks.see(b.id, b.x, b.y, now)) }
+            }).collect();
+            w.mind.live_near(&s, &near, hiding_young(a, sim.tick), clock_s(sim.tick))
+        } else { w.mind.live(&s) };
         // Between thinks, a sense holding only the food being eaten is the body's check that it
         // can go on eating, not a sight for the next think to take in again.
         if !due && s.seen.len() == 1 && w.eating.is_some_and(|e| e.id == s.seen[0].id) && w.mind.buffered.last().is_some_and(|b| b.tick == s.tick) { w.mind.buffered.pop(); }
@@ -1782,6 +1827,10 @@ impl Brain for MindBrain {
         if due { w.eating = match act { Action::Eat { entity } if entity >= PATCH_BASE => s.seen.iter().find(|e| e.id == entity).copied(), _ => None }; }
         if due { self.thinks += 1; } else { self.idles += 1; }
         let mut intent = to_intent(sim, a, act, &s);
+        // (From where the thing is, and not from the middle of its patch.)
+        if let (Intent::Flee { .. }, Some(b)) = (intent, self.minds[k].mind.fear.flight.and_then(|id| sim.index_of(id))) { intent = Intent::Flee { from_x: sim.animals[b].x, from_y: sim.animals[b].y }; }
+        // (Standing to look after a fright, it isn't walked to cover.)
+        let looks_about = act == Action::Freeze && self.minds[k].mind.cfg.fright.is_some();
         // (`coverground`: how to walk the patch it chose to hunt is the mind's habit, `mind::Config::quarter`. It smells the voles or rabbits a tile
         // holds, not whether the ground was searched.)
         let w = &mut self.minds[k];
@@ -1860,7 +1909,7 @@ impl Brain for MindBrain {
         // a hunter coming closer within the species' flight initiation distance makes the body bolt,
         // whatever the mind had chosen; the mind sees the flight and learns from it.
         let fid = FLIGHT_CM[a.sp as usize];
-        if fid > 0 && !matches!(intent, Intent::Flee { .. }) {
+        if fid > 0 && self.minds[k].mind.cfg.fright.is_none() && !matches!(intent, Intent::Flee { .. }) {
             let w = &self.minds[k];
             let hiding = hiding_young(a, sim.tick);
             let looming = w.last_seen.iter().filter(|&&(_, d)| d <= fid).filter_map(|&(oid, d)| {
@@ -1886,7 +1935,7 @@ impl Brain for MindBrain {
         // nearest cover it can see on the skyline; lying down, there or on the way, is the mind's choice. It goes only when calm.
         // (What its mind sends it to can be anywhere, so it keeps going only while not hungry.)
         let going = std::mem::take(&mut self.minds[k].roosting) && matches!(act, Action::WalkTo { .. });
-        if (matches!(intent, Intent::Rest | Intent::Alert) || going) && self.minds[k].mind.fatigue_of(0, &s.body) >= ml::NAP_AT && !self.minds[k].mind.napping {
+        if !looks_about && (matches!(intent, Intent::Rest | Intent::Alert) || going) && self.minds[k].mind.fatigue_of(0, &s.body) >= ml::NAP_AT && !self.minds[k].mind.napping {
             let p = self.patches.as_ref().unwrap();
             let pi = ((s.body.y) * p.pw + s.body.x) as usize;
             let fed = s.body.hunger < ml::WAKE_HUNGER || dark_for(sim, a);
@@ -1936,6 +1985,16 @@ impl Brain for MindBrain {
         intent
     }
     fn born(&mut self, sim: &Sim, id: u32) { self.add(sim, id); }
+    fn watches(&self, sim: &Sim, i: usize) -> Vec<u32> {
+        self.minds.binary_search_by_key(&sim.animals[i].id, |w| w.id).map_or(vec![], |k| self.minds[k].mind.fear.held.iter().map(|h| h.id).collect())
+    }
+    fn comes(&mut self, sim: &Sim, (j, at): (usize, (i32, i32)), (i, from): (usize, (i32, i32)), step: (i32, i32)) -> Option<bool> {
+        let (b, a) = (&sim.animals[j], &sim.animals[i]);
+        let k = self.minds.binary_search_by_key(&b.id, |w| w.id).ok()?;
+        self.minds[k].mind.cfg.fright?;
+        let n = fv_mind_lab::fright::Near { kind: a.sp.into(), ..fv_mind_lab::fright::near(a.id, size_against(a, b), at, from, Some((step.0, step.1, 1_000))) };
+        Some(notices(sim, b, at, from) && self.minds[k].mind.comes(&n, clock_s(sim.tick)))
+    }
     fn died(&mut self, id: u32, cause: Cause) {
         if let Ok(k) = self.minds.binary_search_by_key(&id, |w| w.id) {
             let w = self.minds.remove(k);

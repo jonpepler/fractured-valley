@@ -7,7 +7,7 @@ use fv_mind_lab::memo::{act, faded, memo_ck, Memo, MemoCfg, Priors, CUE_GROWN, C
 use fv_mind_lab::rng::hash;
 use std::sync::Arc;
 
-const C: MemoCfg = MemoCfg { alpha: 300, places: 6, kinds: 3, s_rows: 5, fade_d_s: 1_000, fade_s_s: 2_000 };
+const C: MemoCfg = MemoCfg { alpha: 300, places: 6, kinds: 3, s_rows: 5, fade_d_s: 1_000, fade_s_s: 2_000, alpha_unharmed: None, kind_fades_to_prior: false };
 const DAY: u32 = 86_400;
 
 fn sim() -> Sim {
@@ -202,4 +202,31 @@ fn off_it_changes_no_hash() {
     assert_eq!(h(&a), h(&b), "off, the memory isn't hashed");
     a.m.cfg.memo = Some(C);
     assert_ne!(h(&a), h(&b));
+}
+
+/// `alpha_unharmed` and `kind_fades_to_prior`, each alone: quiet meetings wear a born wariness down slowly, and a quiet year brings it back, by the
+/// same target read or written; without them it is as it was.
+#[test]
+fn quiet_meetings_wear_wariness_down_and_it_comes_back() {
+    let with = |a: Option<i16>, back: bool| {
+        let mut s = sim();
+        s.m.cfg.memo = Some(MemoCfg { alpha_unharmed: a, kind_fades_to_prior: back, ..C });
+        s.m.memo_priors = std::sync::Arc::new(Priors { d0: vec![(2, 800)], s0: vec![] });
+        s
+    };
+    let mut s = with(None, false);
+    for _ in 0..30 { s.m.memo_unharmed(2, 0); }
+    assert!(s.m.memo.d_kind.is_empty() && s.m.memo_d_kind(2, 0) == 800, "not counted");
+    let mut s = with(Some(20), true);
+    for _ in 0..30 { s.m.memo_unharmed(2, 0); }
+    let worn = s.m.memo_d_kind(2, 0);
+    assert!((380..480).contains(&worn), "{worn}");
+    let later = s.m.memo_d_kind(2, 1_000_000);
+    assert!((780..=800).contains(&later), "comes back to what it was born with: {later}");
+    // (A write at that time starts from what a read says.)
+    s.m.memo_unharmed(2, 1_000_000);
+    assert_eq!(s.m.memo_d_kind(2, 1_000_000), (later as i64 + 20 * (0 - later as i64) / 1000) as i32);
+    let mut s = with(Some(20), false);
+    s.m.memo_unharmed(2, 0);
+    assert!(s.m.memo_d_kind(2, 1_000_000) < 20, "without it, to nothing");
 }

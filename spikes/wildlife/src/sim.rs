@@ -22,6 +22,11 @@ pub trait Brain {
     /// An animal was born, arrived or died (`alive` false): keep per-animal state in step.
     fn born(&mut self, _sim: &Sim, _id: u32) {}
     fn died(&mut self, _id: u32, _cause: Cause) {}
+    /// Within a tick, second by second: does animal `me` (its index, and where it is) go from `it`, which moved by `step` in the last second? `None`: this
+    /// brain doesn't say, and in a rush the body bolts by the world's old rule (`Sim::catch`).
+    fn comes(&mut self, _sim: &Sim, _me: (usize, (i32, i32)), _it: (usize, (i32, i32)), _step: (i32, i32)) -> Option<bool> { None }
+    /// Whom animal `i` watches, and may go from within the tick (`Sim::starts`).
+    fn watches(&self, _sim: &Sim, _i: usize) -> Vec<u32> { vec![] }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -65,7 +70,7 @@ pub struct Switches {
 /// fox). Cached: what was buried, by food; from caches: what was eaten from caches, by its owner
 /// (0) and by others (1).
 #[derive(Clone, Debug, Default)]
-pub struct Diag { pub eaten: [[i64; NDIAG]; 4], pub carried: [[i64; 2]; 4], pub cached: [[i64; NDIAG]; 4], pub from_cache: [[i64; 2]; 4], pub life: Vec<LifeEvent>, pub driven_off: u32, pub voles_now: Vec<(u32, i64)> }
+pub struct Diag { pub eaten: [[i64; NDIAG]; 4], pub carried: [[i64; 2]; 4], pub cached: [[i64; NDIAG]; 4], pub from_cache: [[i64; 2]; 4], pub life: Vec<LifeEvent>, pub driven_off: u32, /** Flights that began partway through a tick, by species (`Sim::starts`). */ pub starts: [u32; 4], pub voles_now: Vec<(u32, i64)> }
 pub const NDIAG: usize = 10;
 /// The `Diag` food class of rabbits.
 pub const RABBIT_CLS: u8 = 9;
@@ -422,13 +427,14 @@ impl Sim {
         }
         self.valley.air += air;
         self.valley.books.heat_out += heat;
+        self.starts(&start, &intents, brain);
         // Hunts: a chaser within reach of its target may catch it (in id order).
         // (Where every body stands before the first of them, so no doe's defence hangs on whose hunt came first.)
         let stood: Vec<(i32, i32)> = self.animals.iter().map(|a| (a.x, a.y)).collect();
         let mut does: Vec<usize> = vec![];
         for i in 0..n {
             if let Intent::Chase { target } = self.animals[i].intent {
-                if let Some(id) = self.catch(i, target, &start, &stood, &mut does, &intents) { if !dead.iter().any(|d| d.0 == id) { dead.push((id, Cause::Killed)); } }
+                if let Some(id) = self.catch(i, target, &start, &stood, &mut does, &intents, brain) { if !dead.iter().any(|d| d.0 == id) { dead.push((id, Cause::Killed)); } }
             }
         }
         for (i, k) in births { self.give_birth(i, k, brain); }
@@ -1073,7 +1079,41 @@ impl Sim {
     /// mousing pounces; faster prey on the run, 60 per mille: 3 of 45 tries by foxes at brown hares in
     /// snow, Goszczyński & Wasilewski 1992 [S]; U for the rest]. Only prey up to twice the hunter's live mass can be
     /// killed. Returns the killed id.
-    fn catch(&mut self, i: usize, target: u32, start: &[(i32, i32)], stood: &[(i32, i32)], does: &mut Vec<usize>, intents: &[Intent]) -> Option<u32> {
+    /// **A tick is 15 s, and a mind that looks oftener would have gone within it.** Everyone's step is played again second by second, and one whose mind
+    /// would sooner go from what it watches (`Brain::comes`) goes from that second on. So how near it lets a thing come doesn't hang on how
+    /// often the world looks. (One that is hunted this tick has its seconds in `catch`.)
+    fn starts(&mut self, start: &[(i32, i32)], intents: &[Intent], brain: &mut dyn Brain) {
+        let hunted: Vec<u32> = intents.iter().filter_map(|t| if let Intent::Chase { target } = t { Some(*target) } else { None }).collect();
+        let ends: Vec<(i32, i32)> = self.animals.iter().map(|a| (a.x, a.y)).collect();
+        for i in 0..start.len() {
+            if matches!(intents[i], Intent::Flee { .. } | Intent::Chase { .. }) || hunted.contains(&self.animals[i].id) { continue; }
+            let seen: Vec<usize> = brain.watches(self, i).into_iter().filter_map(|id| self.index_of(id)).filter(|&j| start[j] != ends[j] || start[i] != ends[i]).collect();
+            if seen.is_empty() { continue; }
+            let at = |k: usize, t: i64| {
+                let ((x0, y0), (x1, y1)) = (start[k], ends[k]);
+                (x0 + ((x1 - x0) as i64 * t / TICK_S) as i32, y0 + ((y1 - y0) as i64 * t / TICK_S) as i32)
+            };
+            'seconds: for t in 1..TICK_S {
+                for &j in &seen {
+                    let (me, it, was) = (at(i, t), at(j, t), at(j, t - 1));
+                    if brain.comes(self, (i, me), (j, it), (it.0 - was.0, it.1 - was.1)) != Some(true) { continue; }
+                    let run = self.run_cm_s(i) * (TICK_S - t);
+                    let (dx, dy) = flee_step(me.0 as i64, me.1 as i64, it.0 as i64, it.1 as i64, run, self.valley.width_cm() as i64, self.valley.height_cm() as i64);
+                    self.chaser_to(i, me.0 as i64 + dx, me.1 as i64 + dy, me);
+                    self.animals[i].intent = Intent::Flee { from_x: it.0, from_y: it.1 };
+                    self.diag.starts[self.animals[i].sp as usize] += 1;
+                    break 'seconds;
+                }
+            }
+        }
+    }
+    /// How fast animal `i` runs (cm a second). A young body runs slower: speed scales with the square root of lean share [U].
+    fn run_cm_s(&self, i: usize) -> i64 {
+        let (a, s) = (&self.animals[i], self.animals[i].species());
+        s.run_cm as i64 * isqrt((a.lean * 1000 / s.lean_mg.max(1)).clamp(0, 1000) * 1000) / 1000 / TICK_S
+    }
+
+    fn catch(&mut self, i: usize, target: u32, start: &[(i32, i32)], stood: &[(i32, i32)], does: &mut Vec<usize>, intents: &[Intent], brain: &mut dyn Brain) -> Option<u32> {
         const REACH_CM: i64 = 200;
         const FLUSH_CM: i64 = 2_000;
         let j = self.index_of(target)?;
@@ -1104,6 +1144,7 @@ impl Sim {
         let (mut ax, mut ay) = (start[i].0 as i64, start[i].1 as i64);
         let (mut bx, mut by) = (start[j].0 as i64, start[j].1 as i64);
         let bi = intents.get(j).copied().unwrap_or(b.intent);
+        // (One that stands and looks runs at once by the old rule. One whose mind takes fright weighs it: `Brain::comes`.)
         let mut running = matches!(bi, Intent::Flee { .. } | Intent::Alert);
         // Hares and roe sleep lightly, in a form or a bed with an open view, and bolt as from rest
         // [U: lagomorphs and deer rest alert; most of their sleep is light]; others sleep deeply.
@@ -1144,7 +1185,7 @@ impl Sim {
                 self.chaser_to(i, ax, ay, start[i]);
                 return None;
             }
-            if !running && d <= flush { running = true; }
+            if !running && brain.comes(self, (j, (bx as i32, by as i32)), (i, (ax as i32, ay as i32)), (((bx - ax) * va / d.max(1)) as i32, ((by - ay) * va / d.max(1)) as i32)).unwrap_or(d <= flush) { running = true; }
             let step = va.min(d);
             ax += (bx - ax) * step / d.max(1); ay += (by - ay) * step / d.max(1);
             if running {

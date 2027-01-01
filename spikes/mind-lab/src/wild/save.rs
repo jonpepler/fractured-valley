@@ -479,6 +479,12 @@ fn astray(sim: &Sim) -> Option<&'static str> {
             && stay.there.iter().map(|x| x.0).chain(v.ext24.seen.iter().map(|x| x.0)).all(|k| (k as usize) < super::bridge::RELIEF_NEEDS)
     };
     if !sim.folk.iter().all(known) { return Some("a memory of a thing its mind hasn't got"); }
+    // The places it knows: each one's thing, dry thing and bush in its picture of the world, or none yet.
+    let placed = |v: &Villager| {
+        let (things, bushes, none) = (v.scene.things.len() as u32, v.scene.village.as_ref().map_or(0, |x| x.bushes.len() as u32), u32::MAX);
+        v.mental.known.iter().all(|k| [(k.ti, things), (k.tj, things), (k.bi, bushes)].iter().all(|&(i, n)| i < n || i == none) && (k.kind != crate::people::world::Kind::Berry.k() || v.scene.village.is_some()))
+    };
+    if !sim.folk.iter().all(placed) { return Some("a place whose thing isn't in its picture of the world"); }
     None
 }
 

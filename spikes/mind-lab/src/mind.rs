@@ -678,6 +678,9 @@ pub struct Config {
     /// The habit an animal is born with for walking the ground it chose to hunt (`crate::quarter`, WO34): the mind hands the body one leg at a
     /// time. It changes no choice. Off (`None`) by default; not saved (set by the layer); hashed under `0x0183` when on.
     pub quarter: Option<crate::quarter::Quarter>,
+    /// When to go from what comes near, how far, and how long to stay wary (`crate::fright`, WO34), by one sum, in place of `FLEE_AT` and a flight of
+    /// a set length. For minds lived by `Mind::live_near`. Off (`None`) by default; not saved (set by the layer); hashed under `0x0187` when on.
+    pub fright: Option<crate::fright::Fright>,
 }
 /// `Config::forage`: the numbers of the mind's expected rate, set per species by the layer.
 /// - `span` (ticks): the running mean's span: what it has been getting over that long, the
@@ -765,12 +768,13 @@ impl std::hash::Hash for Config {
         if self.clock_sleep { 0x0178u16.hash(h); } if self.rest_spot { 0x017au16.hash(h); }
         crate::ground::hash_config(self, h);
         crate::memo::hash_config(self, h);
+        crate::fright::hash_config(self, h);
     }
 }
 /// Round 2 (9.6): the village's bug fix (`expect_at_edge`) is the default, and its model fixes
 /// (`food_contingent`, `felt_without_sources`, `habituate`) are the default provisionally.
 impl Default for Config { fn default() -> Self { Config { sleep_keep: 8, overlay_steps_of_4: false, stochastic_learning: true, own_fade: [0; lt::COUNT], comfort_gate: true, walk_cost: WALK_COST, hold_goal: true, focus: true, flee_from_all: false, prune_places: false, expect_at_edge: true, food_contingent: true, felt_without_sources: true, habituate: true,
-    where_k: 0, relief_objs: [u32::MAX; 5], needs_in_choice: false, courage_spread: true, novelty_keep: true, dormancy: true, protect_social: true, think_v2: think_v2_default(), integrate_window: true, sight_options: false, desperate: false, desperate_rest: false, empty_memory: false, judge_by_sight: false, dark_no_evidence: false, exhausted_sleeps: false, lethal_wakes: false, absence_by_sight: false, search_near: false, search_wanted: false, harm1: false, harm2: false, place_cap: 0, place_cap_hard: false, keep_seen: false, map_hold: false, walk_once: false, approach_own: false, own_cell: false, sleep_pace: None, rest_here: false, sleep_debt: false, stand_choice: false, forage: None, night_fade: None, empty_fade: None, harm_walk: false, food_by_edible: false, sight_empty: false, seen_water: false, seen_food: false, starving_no_fade: false, place_felt: false, want_here: [u32::MAX; 5], felt_things: [u32::MAX; 7], new_ground: None, quarter: None, thin_food: false, memo: None, goal_context: false, rest_at_place: false, clock_sleep: false, rest_spot: false } } }
+    where_k: 0, relief_objs: [u32::MAX; 5], needs_in_choice: false, courage_spread: true, novelty_keep: true, dormancy: true, protect_social: true, think_v2: think_v2_default(), integrate_window: true, sight_options: false, desperate: false, desperate_rest: false, empty_memory: false, judge_by_sight: false, dark_no_evidence: false, exhausted_sleeps: false, lethal_wakes: false, absence_by_sight: false, search_near: false, search_wanted: false, harm1: false, harm2: false, place_cap: 0, place_cap_hard: false, keep_seen: false, map_hold: false, walk_once: false, approach_own: false, own_cell: false, sleep_pace: None, rest_here: false, sleep_debt: false, stand_choice: false, forage: None, night_fade: None, empty_fade: None, harm_walk: false, food_by_edible: false, sight_empty: false, seen_water: false, seen_food: false, starving_no_fade: false, place_felt: false, want_here: [u32::MAX; 5], felt_things: [u32::MAX; 7], new_ground: None, quarter: None, fright: None, thin_food: false, memo: None, goal_context: false, rest_at_place: false, clock_sleep: false, rest_spot: false } } }
 impl Config {
     /// Round 1's rules (stage 5's village settings off, choice-time gating, stage 3's courage, the
     /// fixed sleep share, no dormancy, feelings consolidated): an ablation for comparisons.
@@ -1248,6 +1252,8 @@ pub struct Mind<S: Store = Runtime> {
     pub ground_pick: Option<(i32, i32)>,
     /// `Config::quarter`: the leg it walks and the last few (saved by the layer that turns it on, `long::ck::legs_ck`).
     pub legs: crate::quarter::Legs,
+    /// `Config::fright`: what is held ready, a flight, and how wary it still is (saved by the layer that turns it on, `fright::fright_ck`).
+    pub fear: crate::fright::Fear,
     /// `Config::memo`: the memory (saved by the layer that turns it on, `memo::memo_ck`) and the
     /// species' priors (set by the layer; not saved). Hashed under `0x016e` when on.
     pub memo: crate::memo::Memo,
@@ -1595,6 +1601,7 @@ impl<S: Store> Hash for Mind<S> {
         if self.cfg.night_fade.is_some() { self.night_at.hash(h); self.night_part.hash(h); }
         if self.cfg.new_ground.is_some() { 0x0182u16.hash(h); self.ground.hash(h); }
         if self.cfg.quarter.is_some() { 0x0184u16.hash(h); self.legs.hash(h); }
+        if self.cfg.fright.is_some() { 0x0188u16.hash(h); self.fear.hash(h); }
         if self.cfg.memo.is_some() { 0x016eu16.hash(h); self.memo.hash(h); self.memo_priors.hash(h); }
         if !self.spent.is_empty() { self.spent.hash(h); }
         if self.cfg.prune_places { self.place_seen.hash(h); self.pruned.hash(h); }
@@ -1656,7 +1663,7 @@ impl<S: Store> Mind<S> {
             place_nodes: sp.place_nodes.clone(), entity_nodes: sp.entity_nodes.clone(), entity_kinds: sp.entity_kinds.clone(),
             expect: vec![Row::zeros(nk * 2); sp.place_nodes.len()], episodes: vec![], goal: None, flee_left: 0, flee_from: (0, 0), prev_pain: 0,
             trace: false, last: Report::default(), learn: true, pin_arousal: None, pin_mood: None, skip_sleep: false, temperament,
-            idle_consolidation: true, consol: Consol::default(), puzzle: None, search_wp: None, search_n: 0, napping: false, nap_last: [0; 3], eat_nogain: 0, nogain_last: 0, forage_rate: 0, forage_fed: false, forage_pick: None, ground: Default::default(), legs: Default::default(), ground_pick: None, memo: Default::default(), memo_priors: Default::default(), walk_for: None, volatility: vec![0; nk],
+            idle_consolidation: true, consol: Consol::default(), puzzle: None, search_wp: None, search_n: 0, napping: false, nap_last: [0; 3], eat_nogain: 0, nogain_last: 0, forage_rate: 0, forage_fed: false, forage_pick: None, ground: Default::default(), legs: Default::default(), fear: Default::default(), ground_pick: None, memo: Default::default(), memo_priors: Default::default(), walk_for: None, volatility: vec![0; nk],
             feelings: sp.feelings.clone(), young_from: 0, nights: 0, night_at: None, night_part: 0, held: Held::default(), charges: false, plan: PlanState::default(), food2: vec![], familiar: vec![0; nk], spent: vec![], place_seen: vec![], pruned: (0, 0),
             every: 1, phase: 0, last_think: None, buffered: vec![], cont: None, dt: 1, day_novelty: 0, social: vec![], rel_to: vec![], cold: vec![], dormancy: (0, 0), named: vec![], stored_nodes: vec![], glance_body: vec![], depth_cut: 0, small: None, full_when_engaged: false, procs: ProcState::default(), charged: 0, found_empty: vec![], seeing: Seeing::default(), here_cells: vec![], here_things: vec![], tonight: None, walk_thing: None, life_h: u16::MAX, fast: Fast::default(), ep_memo: EpMemo::default(), at: None, in_look: vec![], empty_at: vec![], fade_h: [0; 2], season: u8::MAX, fade_now: 0, fade_kind: vec![], empty_w: vec![],
         };
@@ -1686,7 +1693,7 @@ impl<S: Store> Mind<S> {
             entity_kinds: self.entity_kinds.clone(), expect: self.expect.clone(), episodes: self.episodes.clone(), goal: self.goal, flee_left: self.flee_left, flee_from: self.flee_from,
             prev_pain: self.prev_pain, trace: self.trace, last: self.last.clone(), learn: self.learn, pin_arousal: self.pin_arousal, pin_mood: self.pin_mood, skip_sleep: self.skip_sleep,
             temperament: self.temperament, idle_consolidation: self.idle_consolidation, consol: self.consol, puzzle: self.puzzle, search_wp: self.search_wp, search_n: self.search_n,
-            napping: self.napping, nap_last: self.nap_last, eat_nogain: self.eat_nogain, nogain_last: self.nogain_last, forage_rate: self.forage_rate, forage_fed: self.forage_fed, forage_pick: self.forage_pick, ground: self.ground.clone(), legs: self.legs.clone(), ground_pick: self.ground_pick, memo: self.memo.clone(), memo_priors: self.memo_priors.clone(), walk_for: self.walk_for, volatility: self.volatility.clone(), feelings: self.feelings.clone(), young_from: self.young_from, nights: self.nights, night_at: self.night_at, night_part: self.night_part, held: self.held.clone(), charges: self.charges, plan: self.plan.clone(), food2: self.food2.clone(), familiar: self.familiar.clone(), spent: self.spent.clone(), place_seen: self.place_seen.clone(), pruned: self.pruned,
+            napping: self.napping, nap_last: self.nap_last, eat_nogain: self.eat_nogain, nogain_last: self.nogain_last, forage_rate: self.forage_rate, forage_fed: self.forage_fed, forage_pick: self.forage_pick, ground: self.ground.clone(), legs: self.legs.clone(), fear: self.fear.clone(), ground_pick: self.ground_pick, memo: self.memo.clone(), memo_priors: self.memo_priors.clone(), walk_for: self.walk_for, volatility: self.volatility.clone(), feelings: self.feelings.clone(), young_from: self.young_from, nights: self.nights, night_at: self.night_at, night_part: self.night_part, held: self.held.clone(), charges: self.charges, plan: self.plan.clone(), food2: self.food2.clone(), familiar: self.familiar.clone(), spent: self.spent.clone(), place_seen: self.place_seen.clone(), pruned: self.pruned,
             every: self.every, phase: self.phase, last_think: self.last_think, buffered: self.buffered.clone(), cont: self.cont, dt: self.dt, day_novelty: self.day_novelty, social: self.social.clone(), rel_to: self.rel_to.clone(), cold: self.cold.clone(), dormancy: self.dormancy, named: self.named.clone(), stored_nodes: self.stored_nodes.clone(), glance_body: self.glance_body.clone(), depth_cut: self.depth_cut, small: self.small.clone(), full_when_engaged: self.full_when_engaged, procs: self.procs.clone(), charged: self.charged, found_empty: self.found_empty.clone(), seeing: self.seeing.clone(), here_cells: self.here_cells.clone(), here_things: self.here_things.clone(), tonight: self.tonight.clone(), walk_thing: self.walk_thing, life_h: self.life_h, fast: self.fast, ep_memo: EpMemo::default(), at: self.at, in_look: vec![], empty_at: self.empty_at.clone(), fade_h: self.fade_h, season: self.season, fade_now: self.fade_now, fade_kind: self.fade_kind.clone(), empty_w: self.empty_w.clone() }
     }
 
@@ -3124,7 +3131,8 @@ impl<S: Store> Mind<S> {
         }
 
         // 6. Act: first the danger responses (stage 3), if this species has them and danger is about.
-        let resp = self.roles.resp.and_then(|rs| self.respond(&rs, st, s, &ws, &percepts));
+        // (`Config::fright`: going from danger is weighed there, by how near and how it comes.)
+        let resp = self.roles.resp.filter(|_| self.cfg.fright.is_none()).and_then(|rs| self.respond(&rs, st, s, &ws, &percepts));
         self.held.response = resp.as_ref().map(|r| r.2);
         // Round 2 (9.6): crying out is a graded choice, a hashed roll weighted by how far the call
         // node is past `OPTION_AT` (certain at twice it, never at 0), not a switch at the bar.
@@ -3607,7 +3615,8 @@ impl<S: Store> Mind<S> {
         if self.flee_left > 0 {
             return (Action::Flee { from_x: self.flee_from.0, from_y: self.flee_from.1, speed }, "still fleeing".into(), vec![]);
         }
-        if (ws.contains(&self.roles.danger) && danger >= flee_at) || (ws.contains(&self.roles.anger) && anger >= flee_at) {
+        // (`Config::fright`: going is weighed there.)
+        if self.cfg.fright.is_none() && ((ws.contains(&self.roles.danger) && danger >= flee_at) || (ws.contains(&self.roles.anger) && anger >= flee_at)) {
             let mut src = surprised.iter().filter(|x| ws.contains(&x.0) && f.val(x.0) < 0).max_by_key(|x| (act(x.0), std::cmp::Reverse(self.tk(x.0)))).copied();
             // Round 2 (a fix that habituation, now the default, needs): a familiar creature no
             // longer surprises, so it was never fled from: a fox stood snapping at a dog it knew

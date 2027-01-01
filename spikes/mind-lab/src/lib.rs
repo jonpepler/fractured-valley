@@ -18,6 +18,7 @@
 pub mod conflict;
 pub mod danger;
 pub mod fox;
+pub mod fright;
 pub mod graph;
 pub mod ground;
 pub mod quarter;

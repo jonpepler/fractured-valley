@@ -406,7 +406,7 @@ fn read_stats(r: &mut Reader) -> Result<Stats, String> {
 // code (`fv_mind_lab::long::ck`, zig-zag varints, the same `Ck` description that saves and loads
 // the mind lab's village minds). The payload, in order:
 //
-// - format `BRAIN_FORMAT` (18: the switch `keepseen`; 17: which law of sleep, `SleepLaw`; 16: the switch `coverground`, and with it each fox's legs, `legs_ck`; 15: the switches `thinfood` and `newground`, and with the second each mind's grounds, `ground_ck`; 14: a fourth foraging switch, `starveawake`; 14 and 13 are still read, without them; 13: the mind's own `night_at` and `night_part` in its part, in place of 11; 12: the foraging switches, and when each empty place was noted with how long such a note is held; 11: when it last filed its day; 10: the rate it expects is the mind's, `forage_ck`; 9: the tick each feeding ground was last fed at, `lately`, the mind's `nap_last`, and in its own part its sleep debt, `eat_nogain` and `nogain_last`, the average rate, and no `searched`; there was no 8; 7: `searched`; 6: `awake` and `roosting`; 5: nine food kinds in the patch cache, remembered caches, and this
+// - format `BRAIN_FORMAT` (19: the switch `fright`, and with it what each roe and hare fears, `fright_ck`, `memo_ck` and `looks_ck`; 18: the switch `keepseen`; 17: which law of sleep, `SleepLaw`; 16: the switch `coverground`, and with it each fox's legs, `legs_ck`; 15: the switches `thinfood` and `newground`, and with the second each mind's grounds, `ground_ck`; 14: a fourth foraging switch, `starveawake`; 14 and 13 are still read, without them; 13: the mind's own `night_at` and `night_part` in its part, in place of 11; 12: the foraging switches, and when each empty place was noted with how long such a note is held; 11: when it last filed its day; 10: the rate it expects is the mind's, `forage_ck`; 9: the tick each feeding ground was last fed at, `lately`, the mind's `nap_last`, and in its own part its sleep debt, `eat_nogain` and `nogain_last`, the average rate, and no `searched`; there was no 8; 7: `searched`; 6: `awake` and `roosting`; 5: nine food kinds in the patch cache, remembered caches, and this
 //   length), then the length in bytes of everything after it;
 // - the patch cache (`Patches`: a derived cache, but a stale one, refreshed a slice per tick, so
 //   what it holds now changes what minds see): present `0/1`, then pw, ph, per patch the best tile
@@ -434,7 +434,7 @@ use fv_mind_lab::store::Runtime;
 /// The tag of the brain's section.
 pub const BRAIN_TAG: [u8; 4] = *b"BRN1";
 /// The `BRN1` payload's own format number.
-pub const BRAIN_FORMAT: i64 = 18;
+pub const BRAIN_FORMAT: i64 = 19;
 /// The oldest format this version reads.
 pub const BRAIN_FORMAT_OLDEST: i64 = 13;
 
@@ -464,6 +464,7 @@ pub fn minds_hash(brain: &MindBrain) -> u64 {
         h.write_u32(w.id);
         h.write_u64(w.mind.state_hash());
         let mut c = Cx::writer();
+        if w.mind.cfg.fright.is_some() { fv_mind_lab::fright::looks_ck(&mut w.looks.clone(), &mut c, u32::MAX); }
         let (mut ls, mut e, mut sa, mut sf, mut aw, mut ro, mut fd, mut la, mut q, mut ca) = (w.last_seen.clone(), w.eating, w.sated, w.slept_from, w.awake, w.roosting, w.fed.clone(), w.lately.clone(), w.quest, w.caches.clone());
         ls.ck(&mut c); e.ck(&mut c); sa.ck(&mut c); sf.ck(&mut c); aw.ck(&mut c); ro.ck(&mut c); fd.ck(&mut c); la.ck(&mut c); q.ck(&mut c); ca.ck(&mut c);
         h.write(&c.buf);
@@ -497,6 +498,7 @@ pub fn brain_bytes(brain: &MindBrain) -> Vec<u8> {
         let mut who = w.mind.who; who.ck(&mut c);
         let mut m = w.mind.map_store(w.mind.store.clone());
         mind_ck(&mut m, &mut c);
+        fright_ck(&mut m, &mut w.looks.clone(), u32::MAX, &mut c);
         let (mut ls, mut e, mut sa, mut sf, mut aw, mut ro, mut fd, mut la, mut q, mut ca) = (w.last_seen.clone(), w.eating, w.sated, w.slept_from, w.awake, w.roosting, w.fed.clone(), w.lately.clone(), w.quest, w.caches.clone());
         ls.ck(&mut c); e.ck(&mut c); sa.ck(&mut c); sf.ck(&mut c); aw.ck(&mut c); ro.ck(&mut c); fd.ck(&mut c); la.ck(&mut c); q.ck(&mut c); ca.ck(&mut c);
     }
@@ -515,7 +517,7 @@ fn patches_ck(p: &mut Patches, c: &mut Cx) {
 }
 
 fn switches_ck(f: &mut crate::brain::Forage, format: i64, c: &mut Cx) {
-    let crate::brain::Forage { food_by_edible, empty_fade, harm_walk, starve_awake, thin_food, new_ground, quarter, sleep, keep_seen } = f;
+    let crate::brain::Forage { food_by_edible, empty_fade, harm_walk, starve_awake, thin_food, new_ground, quarter, sleep, keep_seen, fright } = f;
     food_by_edible.ck(c); empty_fade.ck(c); harm_walk.ck(c);
     if format >= 14 { starve_awake.ck(c); }
     if format >= 15 { thin_food.ck(c); new_ground.ck(c); }
@@ -525,6 +527,7 @@ fn switches_ck(f: &mut crate::brain::Forage, format: i64, c: &mut Cx) {
         *sleep = match c.v(*sleep as i64) { 0 => Off, 1 => Mice, 2 => People, k => { c.fail(&format!("unknown law of sleep {k}")); Off } };
     }
     if format >= 18 { keep_seen.ck(c); }
+    if format >= 19 { fright.ck(c); }
 }
 
 /// A mind: what the mind lab's `Ck` writes, then what it skips that changes in a wild run or
@@ -550,6 +553,15 @@ fn mind_ck(m: &mut Mind<Runtime>, c: &mut Cx) {
     let fv_mind_lab::mind::Fast { on, season, disgust, outcome, v3, time, day, time_act, time_sal, v4, both } = &mut m.fast;
     on.ck(c); season.ck(c); disgust.ck(c); outcome.ck(c); v3.ck(c); time.ck(c); day.ck(c); time_act.ck(c); time_sal.ck(c); v4.ck(c); both.ck(c);
     if c.reading && !c.bad() { if let Err(why) = fv_mind_lab::long::sound::beside(m, c.now) { c.fail(why); } }
+}
+
+/// What it fears, only with `mind::Config::fright` (format 19): what it holds ready, what it learnt of each kind, and its last looks. `now`: the time
+/// of the save in seconds, which nothing it remembers may be later than.
+fn fright_ck(m: &mut Mind<Runtime>, looks: &mut fv_mind_lab::fright::Looks, now: u32, c: &mut Cx) {
+    if m.cfg.fright.is_none() { return; }
+    fv_mind_lab::fright::fright_ck(m, c, now);
+    fv_mind_lab::memo::memo_ck(m, c, now);
+    fv_mind_lab::fright::looks_ck(looks, c, now);
 }
 
 fn read_brain(sim: &Sim, data: &[u8]) -> Result<MindBrain, String> {
@@ -609,8 +621,11 @@ fn read_brain(sim: &Sim, data: &[u8]) -> Result<MindBrain, String> {
         let mut m = Mind::new(&ws.species, t, who);
         // (Before it is read: some of them say what is in its own part.)
         crate::brain::settings(&mut m.cfg, b.bounded, b.forage, sp % 4);
+        crate::brain::born_wary(&mut m, sp % 4);
         mind_ck(&mut m, &mut c);
-        let mut w = Wild { id, mind: m, last_seen: vec![], eating: None, sated: false, slept_from: None, awake: 0, roosting: false, fed: vec![], lately: vec![], quest: None, caches: vec![] };
+        let mut looks = Default::default();
+        fright_ck(&mut m, &mut looks, crate::brain::clock_s(sim.tick), &mut c);
+        let mut w = Wild { id, mind: m, looks, last_seen: vec![], eating: None, sated: false, slept_from: None, awake: 0, roosting: false, fed: vec![], lately: vec![], quest: None, caches: vec![] };
         w.last_seen.ck(&mut c); w.eating.ck(&mut c); w.sated.ck(&mut c); w.slept_from.ck(&mut c); w.awake.ck(&mut c); w.roosting.ck(&mut c); w.fed.ck(&mut c); w.lately.ck(&mut c); w.quest.ck(&mut c); w.caches.ck(&mut c);
         bad(&c)?;
         let (gw, gh) = ((sim.valley.w + crate::brain::PATCH - 1) / crate::brain::PATCH, (sim.valley.h + crate::brain::PATCH - 1) / crate::brain::PATCH);

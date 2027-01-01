@@ -59,11 +59,15 @@ pub struct MemoCfg {
     /// τ (seconds) for danger and for acts.
     pub fade_d_s: u32,
     pub fade_s_s: u32,
+    /// α, per mille, for a meeting in which nothing happened (`Mind::memo_unharmed`): slower than for a harm. None: such meetings aren't counted.
+    pub alpha_unharmed: Option<i16>,
+    /// A kind's danger fades back to what it was born as (`Priors::d`), and not to nothing. Places always fade to nothing.
+    pub kind_fades_to_prior: bool,
 }
 impl MemoCfg {
     /// People's: α 300, 48 places, 16 kinds, 48 act rows; danger fades by half in 30 days, an act's
     /// odds in 60 (marked guesses).
-    pub const PEOPLE: MemoCfg = MemoCfg { alpha: 300, places: 48, kinds: 16, s_rows: 48, fade_d_s: 30 * 86_400, fade_s_s: 60 * 86_400 };
+    pub const PEOPLE: MemoCfg = MemoCfg { alpha: 300, places: 48, kinds: 16, s_rows: 48, fade_d_s: 30 * 86_400, fade_s_s: 60 * 86_400, alpha_unharmed: None, kind_fades_to_prior: false };
 }
 
 /// A danger row: a place node id or a kind (widened), its value, results counted, last updated (s).
@@ -106,6 +110,8 @@ impl Memo {
 
 impl<S: Store> Mind<S> {
     fn memo_cfg(&self) -> MemoCfg { self.cfg.memo.expect("the memory is on") }
+    /// What a kind's danger fades to (the one answer for reading and for writing).
+    fn kind_rest(&self, k: KindIx) -> i16 { if self.memo_cfg().kind_fades_to_prior { self.memo_priors.d(k) } else { 0 } }
     fn d_tau(&self) -> u32 { tau_of(self.memo_cfg().fade_d_s, &self.temperament) }
     fn s_tau(&self) -> u32 { tau_of(self.memo_cfg().fade_s_s, &self.temperament) }
     /// The danger of place node `pn` now (0 if unknown).
@@ -116,7 +122,7 @@ impl<S: Store> Mind<S> {
     /// The danger of kind `k` now: its row's, or else the species' prior.
     pub fn memo_d_kind(&self, k: KindIx, now: u32) -> i32 {
         let tau = self.d_tau();
-        self.memo.d_kind.iter().find(|r| r.key == k as u32).map_or(self.memo_priors.d(k) as i32, |r| faded(r.v, 0, now.saturating_sub(r.at), tau) as i32)
+        self.memo.d_kind.iter().find(|r| r.key == k as u32).map_or(self.memo_priors.d(k) as i32, |r| faded(r.v, self.kind_rest(k), now.saturating_sub(r.at), tau) as i32)
     }
     /// The odds of `act` now: with a kind, its row for exactly this cue, or else the prior (a mind
     /// that knows the cue and has none for it isn't put off by what other cues taught it); without
@@ -136,8 +142,16 @@ impl<S: Store> Mind<S> {
         let c = self.memo_cfg();
         let tau = self.d_tau();
         let lam = lam.clamp(0, 1000) as i16;
-        if pn != NO_PLACE { let v0 = 0; put_d(&mut self.memo.d_place, pn, v0, lam, c.alpha, c.places as usize, now, tau); }
-        if k != NO_KIND { let v0 = self.memo_priors.d(k); put_d(&mut self.memo.d_kind, k as u32, v0, lam, c.alpha, c.kinds as usize, now, tau); }
+        if pn != NO_PLACE { let v0 = 0; put_d(&mut self.memo.d_place, pn, v0, lam, c.alpha, c.places as usize, now, tau, &|_| 0); }
+        if k != NO_KIND { self.kind_result(k, lam, c.alpha, now); }
+    }
+    /// A meeting with kind `k` in which nothing happened (`MemoCfg::alpha_unharmed`): a result of 0, learnt at its own rate.
+    pub fn memo_unharmed(&mut self, k: KindIx, now: u32) {
+        if let (Some(a), true) = (self.memo_cfg().alpha_unharmed, k != NO_KIND) { self.kind_result(k, 0, a, now); }
+    }
+    fn kind_result(&mut self, k: KindIx, lam: i16, alpha: i16, now: u32) {
+        let (c, tau, v0, priors) = (self.memo_cfg(), self.d_tau(), self.memo_priors.d(k), self.memo_priors.clone());
+        put_d(&mut self.memo.d_kind, k as u32, v0, lam, alpha, c.kinds as usize, now, tau, &|k| if c.kind_fades_to_prior { priors.d(k as KindIx) } else { 0 });
     }
     /// An act's result: it worked or it didn't. With a kind (and its cue, or `NO_CUE`), else at
     /// place node `pn`.
@@ -165,16 +179,16 @@ impl<S: Store> Mind<S> {
 }
 
 /// Learn into a danger table: fade the row to now and move it, or add one from `v0`; a full table
-/// forgets the least danger as faded to now, then the oldest, then the key.
+/// forgets the one nearest what it fades to (`rest`; nothing, for a place), as faded to now, then the oldest, then the key.
 #[allow(clippy::too_many_arguments)]
-fn put_d(t: &mut Vec<DRow>, key: u32, v0: i16, lam: i16, alpha: i16, cap: usize, now: u32, tau: u32) {
+fn put_d(t: &mut Vec<DRow>, key: u32, v0: i16, lam: i16, alpha: i16, cap: usize, now: u32, tau: u32, rest: &dyn Fn(u32) -> i16) {
     if let Some(r) = t.iter_mut().find(|r| r.key == key) {
-        r.v = learn(faded(r.v, 0, now.saturating_sub(r.at), tau), lam, alpha); r.n = r.n.saturating_add(1); r.at = now;
+        r.v = learn(faded(r.v, rest(key), now.saturating_sub(r.at), tau), lam, alpha); r.n = r.n.saturating_add(1); r.at = now;
         return;
     }
     if cap == 0 { return; }
     if t.len() >= cap {
-        let j = (0..t.len()).min_by_key(|&j| (faded(t[j].v, 0, now.saturating_sub(t[j].at), tau), t[j].at, t[j].key)).unwrap();
+        let j = (0..t.len()).min_by_key(|&j| ((faded(t[j].v, rest(t[j].key), now.saturating_sub(t[j].at), tau) - rest(t[j].key)).abs(), t[j].at, t[j].key)).unwrap();
         t.remove(j);
     }
     t.push(DRow { key, v: learn(v0, lam, alpha), n: 1, at: now });

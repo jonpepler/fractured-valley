@@ -1201,6 +1201,28 @@ chooses, in `ground.rs`:
 `Mind::ground`, hashed under `0x0182` and saved by `long::ck::ground_ck`, only when on. For minds with one appetite.
 Tests: `tests/ground.rs`; the third of `hashes::forage_runs` is built for wasm32 too.
 
+## Fright (`Config::fright`, WO34)
+
+The wildlife layer decided when an animal bolts: at a fixed distance, whatever came and however it came. With `fright: Option<Fright>`
+(default `None`: every mode, pin and hash unchanged; hashed as `0x0187` when on; not saved) the mind decides, in `fright.rs`. The layer
+calls `Mind::live_near` in place of `Mind::live`, with the creatures the animal has noticed (`near`, over its `Looks`), and says nothing
+of what they are.
+
+- **One sum:** how bad the thing is, times how it comes, falling with distance (`half`, one figure for each species). It goes when that beats
+  what staying is worth: a meal by its hunger, and more for a young one lying hidden. Standing, passing and straight on are
+  not separate rules: what counts is how fast it comes and how near it will pass.
+- **How bad** a stranger is starts the same for every kind and is learnt (`Config::memo`): worse after a harm, less after meetings where nothing
+  happened, and it fades back to what it was born as (`MemoCfg::kind_fades_to_prior`, `alpha_unharmed`).
+- **It runs on** by the same sum, then stands and looks (`Action::Freeze`) for as long as it is warier than it is hungry.
+- **Between two thinks** (`Mind::comes`): a layer with long ticks asks second by second, so how near a thing may come doesn't hang on how often the
+  world looks. Looks 50 ms and 15 s apart agree to within about a metre in the wildlife layer.
+- With it on, the mind's older answers to danger (the danger role's response and `FLEE_AT`) step aside.
+
+`half` is fitted to measured distances (roe 44 m, brown hare 70 m from a walker), and that all go from a stranger standing at 10 m is fitted too.
+**A known miss:** a hare lets a passer come only about a quarter nearer than one walking straight at it; a third was wanted.
+The state is `Mind::fear`, hashed under `0x0188` and saved by `fright::fright_ck` and `looks_ck`, only when on. Tests: `tests/fright.rs`, which also changes bytes in
+a saved fear in 30,000 ways.
+
 ## A night's work by time slept (`Config::night_fade`, for WO26)
 
 `Mind::sleep` did one night's work at every call: consolidation, the fading (`fade_own`,

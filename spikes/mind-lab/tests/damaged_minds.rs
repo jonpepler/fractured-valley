@@ -101,6 +101,23 @@ fn a_damaged_village_is_refused_or_lived_with() {
     println!("{refused} refused, {lived} lived with");
     assert!(refused > 0 && lived > 0);
 }
+/// A place a villager knows points at its thing in the villager's own picture of the world. One that isn't there crashed two of 12,000 damaged files.
+#[test]
+fn a_place_without_its_thing_is_refused() {
+    let mut s = village();
+    for _ in 0..40 { let order: Vec<usize> = (0..s.folk.len()).collect(); s.step(1, &order); }
+    assert!(load(&save(&mut s, &[])).is_ok());
+    let who = s.folk.iter().position(|v| !v.mental.known.is_empty()).expect("somebody knows a place");
+    let (good, things) = (s.folk[who].mental.known[0].clone(), s.folk[who].scene.things.len() as u32);
+    for which in 0..3 {
+        let k = &mut s.folk[who].mental.known[0];
+        *match which { 0 => &mut k.ti, 1 => &mut k.tj, _ => &mut k.bi } = things + 1_000_000;
+        let e = load(&save(&mut s, &[])).err().map(|e| e.0).unwrap_or_default();
+        assert!(e.contains("a place whose thing isn't in its picture"), "{which}: {e}");
+        s.folk[who].mental.known[0] = good.clone();
+    }
+    assert!(load(&save(&mut s, &[])).is_ok());
+}
 /// The file's outer check (`wild::save`).
 fn check(b: &[u8]) -> u64 {
     let mix = fv_mind_lab::rng::mix;

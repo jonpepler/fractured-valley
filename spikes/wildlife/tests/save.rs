@@ -202,6 +202,8 @@ fn a_save_with_an_impossible_sleep_is_refused() {
     for need in [1_000_001, u32::MAX] { b.minds[i].awake = need; let e = refused(save::brain_bytes(&b)); assert!(e.contains("needs more sleep than there is"), "{e}"); }
 }
 
+#[test]
+fn a_run_whose_roe_and_hares_take_fright_resumes_exactly() { minds_resume(23, &["fright"]); }
 fn minds_resume(seed: u64, trials: &[&str]) {
     let (total, at) = (20, 7);
     let t0 = std::time::Instant::now();
@@ -291,7 +293,7 @@ fn the_save_format_is_named_and_goes_up_with_the_layout() {
     let mut b = MindBrain::new();
     b.adopt(&s);
     let data = save::brain_bytes(&b);
-    assert_eq!((save::BRAIN_FORMAT, data.len()), (18, 1455), "what a mind saves has changed: raise the format number");
+    assert_eq!((save::BRAIN_FORMAT, data.len()), (19, 1456), "what a mind saves has changed: raise the format number");
     // (The format is the section's first number, a zig-zag varint: one byte while it is under 64.)
     assert_eq!(data[0] as i64, save::BRAIN_FORMAT * 2);
     let mut old = data.clone();
@@ -300,24 +302,24 @@ fn the_save_format_is_named_and_goes_up_with_the_layout() {
     assert!(e.contains("format 9") && e.contains(&format!("only formats {} to {}", save::BRAIN_FORMAT_OLDEST, save::BRAIN_FORMAT)), "{e}");
 }
 
-/// A save from before the later foraging switches (formats 13 to 17) opens as the same run, with those switches off, and a cut one is refused.
+/// A save from before the later foraging switches (formats 13 to 18) opens as the same run, with those switches off, and a cut one is refused.
 #[test]
 fn a_save_from_before_the_later_foraging_trials_still_opens() {
     let (mut s, mut b) = mind_start(24, &["harmwalk"]);
     for _ in 0..DAY / 2 { s.step(&mut b); }
     let now = save::brain_bytes(&b);
-    // Format 18 is: the format, the length, whether ranges are bounded, nine switches, the rest. 17 had eight, 16 seven, 15 six, 14 four, 13 three.
+    // Format 19 is: the format, the length, whether ranges are bounded, ten switches, the rest. 18 had nine, 17 eight, 16 seven, 15 six, 14 four, 13 three.
     let mut c = fv_mind_lab::long::ck::Cx::reader(now.clone());
-    assert_eq!((c.v(0), c.v(0) as usize), (18, now.len() - c.pos));
+    assert_eq!((c.v(0), c.v(0) as usize), (19, now.len() - c.pos));
     let at = c.pos;
-    assert_eq!(now[at..at + 10], [2, 0, 0, 2, 0, 0, 0, 0, 0, 0], "(a yes is written as 2) bounded, then foodedible, emptyfade, harmwalk, starveawake, thinfood, newground, coverground, the law of sleep, keepseen");
+    assert_eq!(now[at..at + 11], [2, 0, 0, 2, 0, 0, 0, 0, 0, 0, 0], "(a yes is written as 2) bounded, then foodedible, emptyfade, harmwalk, starveawake, thinfood, newground, coverground, the law of sleep, keepseen, fright");
     let with = |data: Vec<u8>| save::load_run(&save::save_with(&s, &[Section { tag: *b"BRN1", data }]));
-    // (A switch neither on nor off is refused, and says why: the last, `keepseen`.)
-    for k in [1u8, 4, 126] { let mut x = now.clone(); x[at + 9] = k; let e = with(x).err().expect("refused"); assert!(e.contains("a flag not 0 or 1"), "{e}"); }
-    for (format, switches) in [(13, 3), (14, 4), (15, 6), (16, 7), (17, 8)] {
+    // (A switch neither on nor off is refused, and says why: the last, `fright`.)
+    for k in [1u8, 4, 126] { let mut x = now.clone(); x[at + 10] = k; let e = with(x).err().expect("refused"); assert!(e.contains("a flag not 0 or 1"), "{e}"); }
+    for (format, switches) in [(13, 3), (14, 4), (15, 6), (16, 7), (17, 8), (18, 9)] {
         let mut old = fv_mind_lab::long::ck::Cx::writer();
-        old.v(format); old.v((now.len() - at - 9 + switches) as i64);
-        old.buf.extend_from_slice(&now[at..at + 1 + switches]); old.buf.extend_from_slice(&now[at + 10..]);
+        old.v(format); old.v((now.len() - at - 10 + switches) as i64);
+        old.buf.extend_from_slice(&now[at..at + 1 + switches]); old.buf.extend_from_slice(&now[at + 11..]);
         let (_, rb) = with(old.buf.clone()).expect("an older format opens");
         assert_eq!(rb.differs(), "A TRIAL, not the game's animals: harmwalk");
         assert_eq!(save::brain_bytes(&rb), now, "format {format} saved again, it is the same run in today's format");

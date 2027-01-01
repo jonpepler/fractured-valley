@@ -27,6 +27,9 @@
 //!   (A turn back: a step of `TURN_CM` or more heading more than a right angle off the last such step, if that was within the hour.)
 //!   A `G` row for each grown fox that rushed at prey or walked `LONG_CM` or more the day before: `G,day,id,` rushes, metres run in them, then
 //!   for a long day what it went for, `what=metres` each, most first (what it was doing, and its mind's reason up to the first number).
+//!   An `S` row, for the day before, for roe and then hares: animal-ticks startled (arousal 800 or more), flights begun partway through a tick
+//!   (`Diag::starts`); then the ticks with such a flight after which either book was out (`S,day,` roe two, hare two, books).
+//!   An `R` row each time a hare a fox rushed at feeds again: `R,day,age in days,` ticks since the rush's last tick.
 //!   In the trial `newground`, an `H` row for the first grown hare and fox: `H,id,species,` what it hopes of unknown ground and the rate
 //!   it expects (per mille of the hope it was born with), condition, gut filled (per mille), whether it is on a walk for food.
 //! - `out/rec-meta.csv`: the valley's area and each species' suitable habitat (km², as
@@ -209,7 +212,7 @@ fn ruled(b: &MindBrain) -> [u64; 4] {
     std::array::from_fn(|sp| b.overruled[sp].iter().flat_map(|o| [Rule::Search, Rule::SearchKept].map(|r| o.by[r as usize].iter().sum::<u64>())).sum())
 }
 
-struct Rec { dir: PathBuf, seed: u64, out: Option<(u32, BufWriter<fs::File>)>, animal_ticks: u64, budget: [[u64; 6]; 4], eaten: [i64; NDIAG], walked: [i64; 4], ruled: [u64; 4], foxes: std::collections::BTreeMap<u32, (bool, i64, u32, u32)>, went: std::collections::BTreeMap<u32, (u32, bool, std::collections::BTreeMap<String, i64>)>, steps: std::collections::BTreeMap<u32, Step> }
+struct Rec { dir: PathBuf, seed: u64, out: Option<(u32, BufWriter<fs::File>)>, animal_ticks: u64, budget: [[u64; 6]; 4], eaten: [i64; NDIAG], walked: [i64; 4], ruled: [u64; 4], foxes: std::collections::BTreeMap<u32, (bool, i64, u32, u32)>, went: std::collections::BTreeMap<u32, (u32, bool, std::collections::BTreeMap<String, i64>)>, steps: std::collections::BTreeMap<u32, Step>, startled: [u64; 2], starts: [u32; 4], starts_seen: u32, books_out: u32, rushed: std::collections::BTreeMap<u32, u32>, fed_again: Vec<(u32, u32)> }
 /// A grown fox's last place, and its last step of `TURN_CM` or more (by x, y, and when).
 #[derive(Clone, Copy)]
 struct Step { at: (i32, i32), by: (i64, i64), tick: u32 }
@@ -238,7 +241,7 @@ impl Rec {
         let meta = format!("valley_km2,{}\nhabitat_km2,{},{},{},{}\nseed,{}\nsize,{}\n", a.valley_km2, a.habitat_km2[0], a.habitat_km2[1], a.habitat_km2[2], a.habitat_km2[3], s.seed, s.valley.w);
         write_atomic(&dir.join("rec-meta.csv"), meta.as_bytes())?;
         let day = s.day();
-        let mut r = Rec { dir: dir.to_path_buf(), seed: s.seed, out: None, animal_ticks: 0, budget: [[0; 6]; 4], eaten: s.diag.eaten[FOX_I as usize], walked: [0; 4], ruled: [0; 4], foxes: Default::default(), went: Default::default(), steps: Default::default() };
+        let mut r = Rec { dir: dir.to_path_buf(), seed: s.seed, out: None, animal_ticks: 0, budget: [[0; 6]; 4], eaten: s.diag.eaten[FOX_I as usize], walked: [0; 4], ruled: [0; 4], foxes: Default::default(), went: Default::default(), steps: Default::default(), startled: [0; 2], starts: s.diag.starts, starts_seen: s.diag.starts.iter().sum(), books_out: 0, rushed: Default::default(), fed_again: vec![] };
         // Cost rows past this day are from a stretch that will be stepped again.
         let cost = fs::read_to_string(dir.join("cost.csv")).unwrap_or_default();
         let kept: String = cost.lines().filter(|l| l.split(',').nth(1).and_then(|d| d.parse::<u32>().ok()).map_or(false, |d| d <= day)).map(|l| format!("{l}\n")).collect();
@@ -348,6 +351,11 @@ impl Rec {
             } else if rushes == 0 { continue }
             writeln!(self.w(y)?, "{l}")?;
         }
+        let (was, now) = (std::mem::replace(&mut self.starts, s.diag.starts), s.diag.starts);
+        let n = std::mem::take(&mut self.startled);
+        let l2 = format!("S,{},{},{},{},{},{}", s.day(), n[0], now[ROE_I as usize] - was[ROE_I as usize], n[1], now[HARE_I as usize] - was[HARE_I as usize], std::mem::take(&mut self.books_out));
+        writeln!(self.w(y)?, "{l2}")?;
+        for (age, ticks) in std::mem::take(&mut self.fed_again) { writeln!(self.w(y)?, "R,{},{age},{ticks}", s.day())?; }
         for (id, (female, cm, startled, turns)) in std::mem::take(&mut self.foxes) { writeln!(self.w(y)?, "W,{},{id},{},{},{startled},{turns}", s.day(), female as u8, cm / 100)?; }
         writeln!(self.w(y)?, "{e}")?;
         // (B, C and E before D: a resume keeps rows up to and including the day's D row.)
@@ -367,6 +375,21 @@ impl Rec {
         for a in s.animals.iter().filter(|a| a.sp == FOX_I && a.mature(s.tick)) {
             if b.minds.iter().any(|w| w.id == a.id && w.mind.mods.arousal >= 800) { self.foxes.entry(a.id).or_insert((a.female, 0, 0, 0)).2 += 1; }
         }
+        for w in b.minds.iter().filter(|w| w.mind.mods.arousal >= 800) {
+            if let Some(k) = s.index_of(w.id).and_then(|i| [ROE_I, HARE_I].iter().position(|&sp| sp == s.animals[i].sp)) { self.startled[k] += 1; }
+        }
+        let starts = s.diag.starts.iter().sum::<u32>();
+        if starts != self.starts_seen { self.starts_seen = starts; self.books_out += ((s.mass_gap(), s.energy_gap()) != (0, 0)) as u32; }
+        for f in s.animals.iter().filter(|a| a.sp == FOX_I) {
+            if let Intent::Chase { target } = f.intent { if s.index_of(target).is_some_and(|i| s.animals[i].sp == HARE_I) { self.rushed.insert(target, s.tick); } }
+        }
+        let (fed, tick) = (&mut self.fed_again, s.tick);
+        self.rushed.retain(|&id, last| {
+            let Some(h) = s.index_of(id).map(|i| &s.animals[i]) else { return false };
+            let feeds = tick > *last && matches!(h.intent, Intent::Forage { .. });
+            if feeds { fed.push((h.age_d(tick), tick - *last)); }
+            !feeds
+        });
         for a in s.animals.iter().filter(|a| a.sp == FOX_I && a.mature(s.tick)) {
             let g = self.went.entry(a.id).or_default();
             let rush = matches!(a.intent, Intent::Chase { .. });
