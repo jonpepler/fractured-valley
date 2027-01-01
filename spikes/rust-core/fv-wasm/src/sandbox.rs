@@ -1776,3 +1776,19 @@ mod engine_peer_tests {
         assert!(why.contains("not a checkpoint") || why.contains("never generated"), "{why}");
     }
 }
+
+/// For native tools (fv-soak's nightly speed check), not the page.
+#[cfg(feature = "bodies")]
+impl Sandbox {
+    /// A body of `build` on the ground under cell (x, y, z), put in
+    /// `posture` if given (a deer bedded, a person sitting). Its id.
+    pub fn place_build(&mut self, x: i64, y: i64, z: i64, build: fv_body::body::Build, posture: Option<fv_body::wild::Posture>) -> u64 {
+        self.sim.sync();
+        let b = self.bodies.get_or_insert_with(fv_body::Bodies::default);
+        let id = b.place(x, y, z, build, &self.sim.world);
+        if let Some(p) = posture { b.act(id, fv_body::Act::Posture(p), &mut self.sim); }
+        self.last_body = Some(id);
+        self.edits += 1;
+        id
+    }
+}

@@ -145,6 +145,31 @@ jobs:
           CARGO_PROFILE_RELEASE_DEBUG_ASSERTIONS: 'true'
         run: cargo test --release -p fv-core --test checkpoint_fuzz
 
+  # The nightly speed check (brief 27; fv-soak `speed`): set scenes in
+  # the 50 m valley, the work each tick does (limits in ci/speed/limits.tsv)
+  # and its time beside a fixed sum (against ci/speed/baseline.tsv). One line
+  # a scene in the run's summary and the artifact.
+  speed:
+    if: github.event_name != 'push'
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup toolchain install stable --profile minimal
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: spikes/rust-core
+          key: speed
+      - name: speed check
+        working-directory: spikes/rust-core
+        run: cargo run --release -p fv-soak -- speed --out ../../speed.tsv
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: speed-${{ github.run_id }}
+          path: speed.tsv
+          if-no-files-found: ignore
+
   wasm:
     runs-on: ubuntu-latest
     steps:

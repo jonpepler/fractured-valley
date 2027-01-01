@@ -164,6 +164,7 @@ fn main() {
             eprintln!("{g:#?}");
         }
         "soak" => soak(&args, opts),
+        "speed" => speed_check(&args),
         _ => { eprintln!("usage: fv-soak soak|run|shrink|gen (see src/main.rs)"); std::process::exit(2) }
     }
 }
@@ -302,4 +303,56 @@ fn print_slowest<'a>(ticks: impl Iterator<Item = (&'a SlowTick, Option<u64>)>) {
     for (t, seed) in ticks {
         println!("slow tick: {:.2} s of CPU time, {}tick {}, {}", t.ms as f64 / 1e3, seed.map_or(String::new(), |s| format!("seed {s}, ")), t.tick, t.doing);
     }
+}
+
+/// `speed [--out FILE] [--only NAME]`: the nightly speed check (see
+/// `fv_soak::speed`). Limits from `ci/speed/limits.tsv`, last week's
+/// ratios from `ci/speed/baseline.tsv` (both from the repo's root). One
+/// line a scene to stdout, to FILE and to the run's summary. Fails on a
+/// work limit passed (unless the scene is known) or a ratio twice last
+/// week's; warns at 1.3 times.
+fn speed_check(args: &[String]) {
+    use fv_soak::speed::*;
+    let root = std::env::var("FV_ROOT").unwrap_or_else(|_| "../..".into());
+    let read = |f: &str| std::fs::read_to_string(format!("{root}/ci/speed/{f}")).unwrap_or_default();
+    let rows = |t: String| t.lines().filter(|l| !l.starts_with('#') && !l.trim().is_empty()).map(|l| l.split('\t').map(String::from).collect::<Vec<_>>()).collect::<Vec<_>>();
+    let limits = rows(read("limits.tsv"));
+    let baseline = rows(read("baseline.tsv"));
+    let opt = |k: &str| args.iter().position(|a| a == k).and_then(|i| args.get(i + 1)).cloned();
+    let only = opt("--only");
+    let commit = std::env::var("GITHUB_SHA").map(|s| s[..10.min(s.len())].to_string()).unwrap_or_else(|_| "local".into());
+    let sum = fixed_sum_ms();
+    println!("speed: the fixed sum takes {sum:.1} ms on this machine");
+    let (mut lines, mut failed, mut notes) = (Vec::new(), false, Vec::new());
+    for sc in scenes().into_iter().filter(|s| only.as_deref().map_or(true, |o| o == s.name)) {
+        let l = limits.iter().find(|r| r[0] == sc.name);
+        let n = |i: usize| l.and_then(|r| r.get(i)).and_then(|v| v.parse().ok()).unwrap_or(usize::MAX);
+        let limit = Limit { level: n(1), held: n(2), awake: n(3) };
+        let known = l.and_then(|r| r.get(4)).filter(|k| !k.is_empty() && k.as_str() != "-").cloned();
+        let m = run_scene(&sc, limit, sum, 900.0);
+        let line = m.tsv(&commit);
+        println!("{line}");
+        lines.push(line);
+        if let Some(why) = &m.stopped {
+            if why.starts_with("wall") { notes.push(format!("{}: stopped by the wall clock", sc.name)) }
+            else if let Some(k) = &known { notes.push(format!("{}: KNOWN ({k}): {why}", sc.name)) }
+            else { failed = true; notes.push(format!("{}: FAIL: {why}", sc.name)) }
+        }
+        // (Time is compared only where a tick takes long enough to measure.)
+        if let Some(b) = baseline.iter().find(|r| r[0] == sc.name).and_then(|r| r.get(1)).and_then(|v| v.parse::<f64>().ok()).filter(|_| m.median_ms >= 0.1) {
+            let x = m.ratio() / b;
+            if x >= 2.0 && m.stopped.is_none() { failed = true; notes.push(format!("{}: FAIL: {x:.2} times last week's time", sc.name)) }
+            else if x >= 1.3 && m.stopped.is_none() { notes.push(format!("{}: warning: {x:.2} times last week's time", sc.name)) }
+        }
+    }
+    for n in &notes { println!("{n}") }
+    let head = "commit\tscene\tticks\tlevel_most\theld_most\tfine_most\tmedian_ms\tworst_ms\tsum_ms\tratio\tstopped";
+    let text = format!("{head}\n{}\n", lines.join("\n"));
+    if let Some(f) = opt("--out") { std::fs::write(f, &text).expect("write the speed file") }
+    if let Ok(f) = std::env::var("GITHUB_STEP_SUMMARY") {
+        use std::io::Write;
+        let md = format!("## Speed check\n\nfixed sum {sum:.1} ms\n\n```\n{text}```\n\n{}\n", notes.iter().map(|n| format!("- {n}")).collect::<Vec<_>>().join("\n"));
+        let _ = std::fs::OpenOptions::new().append(true).open(f).and_then(|mut h| h.write_all(md.as_bytes()));
+    }
+    if failed { std::process::exit(1) }
 }

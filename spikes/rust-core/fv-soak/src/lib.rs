@@ -11,6 +11,8 @@
 //!
 //! Design note: fractured-valley-store research/soak-2026-12-22/design.md.
 
+pub mod speed;
+
 use fv_core::units::Temperature;
 use fv_wasm::sandbox::Sandbox;
 use std::fmt::Write as _;

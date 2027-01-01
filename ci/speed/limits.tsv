@@ -1,0 +1,13 @@
+# The nightly speed check's work limits (fv-soak `speed`, brief 27): the most
+# of each in any tick. A scene past one stops there and fails, unless it is
+# known (its row and owner in the last column). Empty: no limit. The hard
+# limits are set from the first night after row 151's fix lands (lead, 1 Jan);
+# until then the engine's gate bar, 64 level bricks, for the scenes with bodies.
+# scene	level bricks	bricks held	fine bricks	known (row, owner) or -
+empty	64	64	64	-
+person-standing	64			row 151 (engine): the fix isn't on main yet
+ten-deer-lying	64			row 151 (engine): the fix isn't on main yet
+walker	64			row 151 (engine): the fix isn't on main yet
+campfire					-
+hot-ground	64			row 155 (engine): hot ground with no fire sets off draughts
+far-hut-sitter	64			row 155 (engine): warmth under a roof isn't handed on
