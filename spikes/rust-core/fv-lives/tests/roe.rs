@@ -30,8 +30,10 @@ fn valley(n: i32) -> Sim {
 
 type All = (Sim, Bodies, Lives);
 
-fn place() -> All {
-    let sim = valley(40);
+fn place() -> All { place_in(40) }
+
+fn place_in(n: i32) -> All {
+    let sim = valley(n);
     let mut bodies = Bodies::default();
     let (x, y) = (sim.world.nx as i64 / 4, sim.world.ny as i64 / 2);
     let id = bodies.place(x, y, sim.world.nz as i64 - 2, Build::DEER, &sim.world);
@@ -146,6 +148,25 @@ fn a_life_loaded_halfway_ends_the_same() {
         let bodies = fv_body::save::decode(&fv_body::save::encode(bodies)).unwrap();
         run(&mut (sim, bodies, l), 40);
     }
+}
+
+/// In 200 m of meadow, which takes her far longer to look all round than a small field does, the
+/// grass she has set out for stays in sight: she gets there and eats. (It dropped out of sight
+/// after 2.5 minutes, so she turned back half way, over and over: 20 km in a day.)
+#[test]
+fn she_gets_to_the_grass_she_sets_out_for_in_a_big_field() {
+    let mut a = place_in(250);
+    let (mut walked, mut last) = (0, a.1.list[0].pos);
+    for _ in 0..900 {
+        run(&mut a, 20);
+        let p = a.1.list[0].pos;
+        walked += fv_lives::way::far([last[0], last[1]], [p[0], p[1]]);
+        last = p;
+    }
+    let walked = walked / 1_000_000;
+    let ate = a.2.list[0].eaten / 1_000_000;
+    eprintln!("walked {walked} m and ate {ate} g in a quarter of an hour");
+    assert!(walked < 130 && ate > 27, "walked {walked} m and ate {ate} g in a quarter of an hour");
 }
 
 /// Saved in the middle of looking for a way round, she finds the same one.

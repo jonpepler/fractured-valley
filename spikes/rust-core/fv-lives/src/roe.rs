@@ -9,8 +9,9 @@
 //!
 //! - **Hunger**: how empty her fat is, damped by a full stomach.
 //! - **Grass in sight**: a line from her eyes to each tile's best tuft, [`SIGHT`] cells of
-//!   it a tick, nearest first and round again. What she saw in the last [`FRESH`] ticks
-//!   counts as in sight.
+//!   it a tick, nearest first and round again. What she saw counts as in sight until she
+//!   looks there again and something is in the way, or she sleeps. Known gap: in a big
+//!   world a round takes long (ten minutes in 200 m), and so does finding that out.
 //! - **Worth**: what is there by the valley's own sums; and what eating paid, from
 //!   what really went down her throat.
 //!
@@ -41,9 +42,6 @@ pub const BEAT: u64 = 300;
 pub const PATCH: i64 = brain::PATCH as i64;
 /// Cells of a look followed a tick: 5 m.
 pub const SIGHT: i64 = 5_000_000 / CELL;
-/// How long what she saw counts as in sight, ticks: a little over once round every
-/// tile of 128 m.
-pub const FRESH: u64 = 3_000;
 /// Her pace to food or a place, µm a tick: 1 m/s, the valley's.
 const WALK: i64 = mm_s(1_000);
 /// Mouthfuls at one tuft before a step, least and most \[U\].
@@ -77,7 +75,7 @@ pub struct Roe {
     /// Her mind's ticks so far.
     pub ticks: u32,
     pub thinks: u32,
-    /// When she last saw each tile (`Grass::ix`), and the next to look at, in rings.
+    /// When she last saw each tile (`Grass::ix`; none: not in sight), and the next to look at, in rings.
     pub saw: Vec<Option<u64>>,
     pub(crate) look: usize,
     /// The look she is at: which tile, and how far along.
@@ -174,19 +172,19 @@ impl Roe {
         };
         match l.on(w, SIGHT) {
             Some(true) => { self.saw[i] = Some(w.tick); g.look(w.tick, [i as i64 % g.nx, i as i64 / g.nx]) }
-            Some(false) => {}
+            Some(false) => self.saw[i] = None,
             None => self.looking = Some((i, l)),
         }
     }
 
     /// The best tile of patch `p` she has in sight, and what is on it, mg.
-    fn best(&self, g: &Grass, p: [i64; 2], now: u64) -> Option<(usize, i64)> {
+    fn best(&self, g: &Grass, p: [i64; 2]) -> Option<(usize, i64)> {
         let mut best: Option<(usize, i64)> = None;
         for y in 0..PATCH { for x in 0..PATCH {
             let t = [p[0] * PATCH + x, p[1] * PATCH + y];
             if !g.inside(t) { continue }
             let i = g.ix(t);
-            if g.tiles[i].at.is_some() && self.saw[i].is_some_and(|s| s + FRESH > now) && best.is_none_or(|b| g.tiles[i].grass > b.1) { best = Some((i, g.tiles[i].grass)) }
+            if g.tiles[i].at.is_some() && self.saw[i].is_some() && best.is_none_or(|b| g.tiles[i].grass > b.1) { best = Some((i, g.tiles[i].grass)) }
         } }
         best
     }
@@ -209,7 +207,7 @@ impl Roe {
         // The patch she is on, and the best four others in sight.
         let mut food: Vec<(i64, i64, Seen)> = Vec::new();
         for py in 0..(g.ny + PATCH - 1) / PATCH { for px in 0..(g.nx + PATCH - 1) / PATCH {
-            let Some((t, mg)) = self.best(g, [px, py], now) else { continue };
+            let Some((t, mg)) = self.best(g, [px, py]) else { continue };
             let d = (px - here[0]).abs().max((py - here[1]).abs());
             let pi = (py * ((g.nx + PATCH - 1) / PATCH) + px) as u32;
             let rate = worth(mg) * AT_WORK / 1000;
@@ -235,7 +233,8 @@ impl Roe {
         self.awake = if asleep { self.awake.saturating_sub(2) } else { (self.awake + 1).min(brain::SLEEP_DEBT_FULL * 2) };
         let mut night = false;
         match (asleep, self.slept_from) {
-            (true, None) => self.slept_from = Some(s.tick),
+            // (Her eyes shut: when she wakes she looks about her anew.)
+            (true, None) => { self.slept_from = Some(s.tick); self.saw.fill(None) }
             (false, Some(t)) => { self.slept_from = None; night = s.tick - t >= brain::NIGHT_MIN_TICKS }
             _ => {}
         }
@@ -270,7 +269,7 @@ impl Roe {
                 let (pi, pw) = (((entity - brain::PATCH_BASE) / brain::PATCH_STRIDE) as i64, (g.nx + PATCH - 1) / PATCH);
                 let patch = [pi % pw, pi / pw];
                 if matches!(&self.doing, Doing::Graze { patch: p, .. } if *p == patch) { return }
-                let Some((t, _)) = self.best(g, patch, now) else { return };
+                let Some((t, _)) = self.best(g, patch) else { return };
                 let b = g.tiles[t].best;
                 Doing::Graze { to: Some(Walk::to([b[0] * CELL + CELL / 2, b[1] * CELL + CELL / 2], now)), patch, tufts: 0, next: None }
             }
