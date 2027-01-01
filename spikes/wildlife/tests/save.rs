@@ -248,11 +248,36 @@ fn damaged_brain_sections_are_refused() {
     }
     let mut longer = data.clone(); longer.push(0);
     assert!(save::load_run(&save::save_with(&s, &[Section { tag: *b"BRN1", data: longer }])).is_err());
-    // (A byte changed inside the minds with a good check word can panic in the mind lab's reader
-    // instead of being refused: a damaged file is caught by the check word first, as above.)
     // No brain section, or another tag.
     assert!(save::load_run(&save::save(&s)).is_err());
     assert!(save::load_run(&save::save_with(&s, &[Section { tag: *b"BRN2", data: data.clone() }])).is_err());
+}
+
+/// The minds' own bytes damaged, one at a time, and the file's check made good again, as someone who means harm would: refused, or
+/// read and lived with. (By hand, for the long run: `CASES=100000`.)
+#[test]
+fn a_damaged_mind_is_refused_or_lived_with() {
+    let mut s = Sim::new(5, 48, 48);
+    let c = s.valley.width_cm() / 2;
+    for sp in 0..4 { s.place(sp, true, 700, c, c); s.place(sp, false, 700, c + 3_000, c); }
+    s.close_books();
+    let mut b = MindBrain::new();
+    b.adopt(&s);
+    mind_days(&mut s, &mut b, 1);
+    let good = save::brain_bytes(&b);
+    let (mut refused, mut lived) = (0, 0);
+    for k in 0..std::env::var("CASES").ok().and_then(|v| v.parse().ok()).unwrap_or(4_000u64) {
+        let r = |j| fv_mind_lab::rng::hash(5, k, j, 0x018a);
+        let mut x = good.clone();
+        let at = 4 + (r(0) % (x.len() as u64 - 4)) as usize;
+        x[at] = [r(1) as u8, 0x7f, x[at] ^ 1, x[at] ^ 2][(r(2) % 4) as usize];
+        match save::load_run(&save::save_with(&s, &[Section { tag: *b"BRN1", data: x }])) {
+            Err(_) => refused += 1,
+            Ok((mut s, mut b)) => { lived += 1; for _ in 0..40 { s.step(&mut b); } }
+        }
+    }
+    println!("{refused} refused, {lived} lived with");
+    assert!(refused > 0 && lived > 0);
 }
 
 /// A save from another format says which it is and which this version reads. And the format number goes up when what a mind saves changes:

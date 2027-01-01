@@ -539,7 +539,21 @@ impl Overlay {
     pub fn set_added(&mut self, list: &[Added]) {
         self.added = OwnLinks::default();
         #[cfg(feature = "shadow")] { self.shadow.clear(); }
-        for a in list { self.push_own(*a); }
+        // (The list is in source order, so each link goes after all the others: laid out in one
+        // pass, where `push_own` would move every later node's offsets for each link.)
+        let Some(n) = list.iter().map(|a| a.src.max(a.to) as usize + 1).max() else { return };
+        let mut o = OwnLinks { start: Vec::with_capacity(n + 1), vstart: Vec::with_capacity(n + 1), imp_in: vec![0; n], ..Default::default() };
+        let mut it = list.iter().peekable();
+        for u in 0..=n {
+            o.start.push(o.ty.len() as u32); o.vstart.push(o.vals.len() as u32);
+            while let Some(a) = it.next_if(|a| a.src as usize == u) {
+                o.to.insert(o.ty.len(), a.to);
+                if self.computes(a.src, a.to, a.ty, a.w, a.lval) { o.ty.push(a.ty); o.imp_in[a.to as usize] += 1; }
+                else { o.ty.push(a.ty | EXPLICIT); o.vals.push((a.w, a.lval)); }
+            }
+        }
+        self.added = o;
+        #[cfg(feature = "shadow")] { self.shadow = list.to_vec(); }
     }
 }
 impl PartialEq for Overlay {

@@ -43,6 +43,10 @@ pub struct Cx {
     /// The version of the file format being written or read, where its loader says
     /// (`Cx::of_version`); `u32::MAX` (the newest) otherwise.
     pub ver: u32,
+    /// Reading: the tick of the minds' clock the file was saved at, where its loader knows it before
+    /// the minds (`u32::MAX` otherwise).
+    /// Nothing in a mind may be from after it.
+    pub now: u32,
 }
 
 /// The first body form: every expectation row dense (all its cells, zeros too), and the habit
@@ -59,10 +63,10 @@ pub const FORM: u32 = 2;
 pub const SPILL: usize = 1 << 16;
 
 impl Cx {
-    pub fn writer() -> Cx { Cx { reading: false, buf: Vec::new(), pos: 0, end: 0, err: None, descs: vec![], desc_ix: HashMap::new(), spill: None, spilled: 0, form: FORM_DENSE, debt: false, ver: u32::MAX } }
+    pub fn writer() -> Cx { Cx { reading: false, buf: Vec::new(), pos: 0, end: 0, err: None, descs: vec![], desc_ix: HashMap::new(), spill: None, spilled: 0, form: FORM_DENSE, debt: false, ver: u32::MAX, now: u32::MAX } }
     /// A writer that hands its bytes to `f` as it goes (`finish` hands on the rest).
     pub fn streaming(f: Box<dyn FnMut(&[u8])>) -> Cx { Cx { spill: Some(f), ..Cx::writer() } }
-    pub fn reader(buf: Vec<u8>) -> Cx { let end = buf.len(); Cx { reading: true, buf, pos: 0, end, err: None, descs: vec![], desc_ix: HashMap::new(), spill: None, spilled: 0, form: FORM_DENSE, debt: false, ver: u32::MAX } }
+    pub fn reader(buf: Vec<u8>) -> Cx { let end = buf.len(); Cx { reading: true, buf, pos: 0, end, err: None, descs: vec![], desc_ix: HashMap::new(), spill: None, spilled: 0, form: FORM_DENSE, debt: false, ver: u32::MAX, now: u32::MAX } }
     /// This writer or reader, in body form `form`.
     pub fn in_form(mut self, form: u32) -> Cx { self.form = form; self }
     /// The file format's version (`Cx::ver`).
@@ -70,6 +74,9 @@ impl Cx {
     /// A reader over `buf[from..to]` (the body of a whole file, without copying it out).
     pub fn reader_in(buf: Vec<u8>, from: usize, to: usize) -> Cx { let mut c = Cx::reader(buf); c.pos = from; c.end = to; c }
     pub fn fail(&mut self, why: &str) { if self.err.is_none() { self.err = Some(format!("{why} (at byte {})", self.pos)); } }
+    /// Refuse what was read if `check` (`long::sound`) finds it doesn't hold. Asked only of a file
+    /// that has read well so far.
+    pub(crate) fn sound(&mut self, check: impl FnOnce() -> Result<(), &'static str>) { if !self.bad() { if let Err(why) = check() { self.fail(why); } } }
     pub fn bad(&self) -> bool { self.err.is_some() }
     pub fn error(&self) -> Option<&str> { self.err.as_deref() }
     pub fn at_end(&self) -> bool { self.pos == self.end }
@@ -176,7 +183,15 @@ impl<T: Ck> Ck for Vec<T> {
         if c.reading {
             if c.bad() { return; }
             self.truncate(n);
-            while self.len() < n { match T::blank() { Some(x) => self.push(x), None => { c.fail("a list of fixed things has the wrong length"); return; } } }
+            for x in self.iter_mut() { x.ck(c); if c.bad() { return; } }
+            // (Each is made as it is read, so a count alone asks for no memory.)
+            while self.len() < n {
+                let Some(mut x) = T::blank() else { c.fail("a list of fixed things has the wrong length"); return };
+                x.ck(c);
+                if c.bad() { return; }
+                self.push(x);
+            }
+            return;
         }
         for x in self.iter_mut() { x.ck(c); if c.bad() { return; } }
     }
@@ -289,7 +304,7 @@ impl Ck for Habit {
         self.slots.ck(c);
         let u = &mut self.uses;
         u.observes.ck(c); u.asks.ck(c); u.observe_fuel.ck(c); u.ask_fuel.ck(c); u.spent.ck(c);
-        if c.reading && !c.bad() && self.slots.len() != self.desc.slots.len() { c.fail("a habit's state doesn't fit its description"); }
+        if c.reading { c.sound(|| super::sound::habit(self)); }
     }
     fn blank() -> Option<Self> { Some(Habit::new(blank_desc())) }
 }
@@ -342,30 +357,34 @@ impl Ck for crate::mind::Action {
 }
 fresh!(crate::store::Sparse { keys, vals });
 fresh!(crate::store::Added { src, to, ty, w, lval });
-impl Ck for crate::store::Overlay {
-    // The same stream as when the added links were a flat list (so files are unchanged): each
-    // added link's values. Read back, they are classified by the anchors read before them.
-    fn ck(&mut self, c: &mut Cx) {
-        self.val.ck(c); self.anchors.ck(c); if c.reading { self.sync_xy(); } self.slow.ck(c); self.lval.ck(c); self.new_tags.ck(c); self.new_keys.ck(c); self.new_names.ck(c);
-        if !c.reading {
-            c.len(self.added_len());
-            for u in self.own_sources() { let mut bad = false; self.own_links(u, |mut a| if !bad { a.ck(c); bad = c.bad(); }); if bad { return; } }
-            return;
-        }
-        let mut list: Vec<crate::store::Added> = vec![];
-        list.ck(c);
-        if c.bad() { return; }
-        if list.windows(2).any(|w| w[0].src > w[1].src) { c.fail("added links out of order"); return; }
-        self.set_added(&list);
+/// A mind's own part of its store. The same stream as when the added links were a flat list (so
+/// files are unchanged): each added link's values. Read back, each part is checked against those
+/// before it (`sound`) before anything is sized or looked up by it, and the links are classified
+/// by the anchors read before them.
+fn overlay_ck(o: &mut crate::store::Overlay, base: &crate::store::Base, c: &mut Cx) {
+    use super::sound;
+    o.val.ck(c); o.anchors.ck(c);
+    if c.reading { c.sound(|| sound::anchors(o, base)); if c.bad() { return; } o.sync_xy(); }
+    o.slow.ck(c); o.lval.ck(c); o.new_tags.ck(c); o.new_keys.ck(c); o.new_names.ck(c);
+    if !c.reading {
+        c.len(o.added_len());
+        for u in o.own_sources() { o.own_links(u, |mut a| a.ck(c)); }
+        return;
     }
-    fn blank() -> Option<Self> { None }
+    c.sound(|| sound::nodes(o, base));
+    let mut list: Vec<crate::store::Added> = vec![];
+    list.ck(c);
+    c.sound(|| sound::added(&list, o.val.len(), base));
+    if !c.bad() { o.set_added(&list); }
 }
 impl Ck for crate::store::Runtime {
     fn ck(&mut self, c: &mut Cx) {
-        let crate::store::Runtime { base: _, ov, fast, cache } = self;
-        ov.ck(c); fast.ck(c);
+        let crate::store::Runtime { base, ov, fast, cache } = self;
+        overlay_ck(ov, base, c);
+        if c.bad() { return; }
+        fast.ck(c);
         // The compiled links are a cache of the overlay: start it afresh (it rebuilds on the next think).
-        if c.reading { *cache = crate::think2::Compiled::new(); }
+        if c.reading { *cache = crate::think2::Compiled::new(); c.sound(|| super::sound::fast(self)); }
     }
     fn blank() -> Option<Self> { None }
 }
@@ -426,8 +445,9 @@ impl Ck for crate::mind::Row {
             for _ in 0..n {
                 let gap = c.v(0); let mut x = 0i16; x.ck(c);
                 if c.bad() { return; }
+                // (The gap first: a huge one would wrap round.)
+                if gap < 0 || gap >= w || last + 1 + gap >= w { c.fail("an expectation cell out of order or past the row"); return; }
                 let k = last + 1 + gap;
-                if gap < 0 || k >= w { c.fail("an expectation cell out of order or past the row"); return; }
                 if x == 0 { c.fail("a zero expectation cell in a sparse row"); return; }
                 self.set(k as usize, x); last = k;
             }
@@ -466,7 +486,7 @@ inplace!(crate::mind::Mind {
 // of minds without it are unchanged. `Cx::debt` is put back for whatever holds the mind.
 // `Config::night_fade`, also set from the build: the time of the last night and the part of a
 // night counted since the last whole one (`night_at`, `night_part`), last, likewise.)
-around |m, c| { c.debt = m.cfg.sleep_debt; } { if m.cfg.sleep_debt { m.eat_nogain.ck(c); m.nogain_last.ck(c); } if m.cfg.night_fade.is_some() { m.night_at.ck(c); m.night_part.ck(c); } c.debt = false; });
+around |m, c| { c.debt = m.cfg.sleep_debt; } { if m.cfg.sleep_debt { m.eat_nogain.ck(c); m.nogain_last.ck(c); } if m.cfg.night_fade.is_some() { m.night_at.ck(c); m.night_part.ck(c); } c.debt = false; if c.reading { let now = c.now; c.sound(|| super::sound::mind(m, now)); } });
 /// `Config::forage`'s learnt state (`Mind::forage_rate`, `Mind::forage_fed`), which `Ck for Mind`
 /// skips: a layer that turns `forage` on writes it after the mind, so files of every mode
 /// without it are unchanged. (`forage_pick` is set afresh at every think.)
@@ -696,7 +716,7 @@ inplace!(crate::people::stage5::Stage5 {
 inplace!(crate::people::person::Person {
     i, m, traits, medium, lex, pnode, told, notes, owe_thanks, corrected_to, model_on, merged_told, offload, last_ask, said, reads, groundings_failed, pending, curious, away, seen_d,
     hunt, village, rel, heard_buf, s5,
-} skip { ids });
+} skip { ids } around |_p, _c| {} { if _c.reading { let now = _c.now; _c.sound(|| super::sound::person(_p, now)); } });
 inplace!(crate::people::sim::Valley { w, folk, beasts, deer_minds, fox_minds, every_applied } skip { record, frames, snapshots, brain_ns });
 
 // The macros, for other modules' types (the stand-in world's checkpoints, `wild::save`).

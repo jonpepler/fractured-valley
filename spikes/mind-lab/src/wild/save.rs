@@ -336,6 +336,8 @@ impl Ck for Sim {
         }
         // (`sightempty`'s state in the minds, only for a mode that uses it: each note's weight.)
         if self.setup.sightempty { for v in self.folk.iter_mut() { v.p.m.empty_w.ck(c); } }
+        // (A villager's mind keeps its own clock, read after it: what it remembers is held against that.)
+        if c.reading { for v in &self.folk { c.sound(|| crate::long::sound::villager(&v.p, v.mental.tick())); } }
     }
     fn blank() -> Option<Self> { None }
 }
@@ -453,6 +455,33 @@ pub fn load_owned(b: Vec<u8>) -> Result<Loaded, Refused> { load_with(b, false) }
 /// counters it carries (a version 2 file's always) are kept, and counting goes on from there.
 pub fn load_studies(b: Vec<u8>) -> Result<Loaded, Refused> { load_with(b, true) }
 
+/// What the world and the villagers index by, where a damaged file has it point nowhere. (Each place here crashed in a
+/// long run of `tests/damaged_minds.rs`. The minds' own are checked as they are read, in `long::sound`.)
+fn astray(sim: &Sim) -> Option<&'static str> {
+    let (n, sw, m) = (sim.w.bodies.len(), &sim.w.sw, &sim.meas);
+    // Each child's carer, and the one sent to fetch it: a body that is there, or nobody.
+    let someone = |on: bool, v: &[u32]| (v.len() == n || (!on && v.is_empty())) && v.iter().all(|&b| b == super::world::NOBODY || (b as usize) < n);
+    if !someone(sw.births, &sim.w.ext3.carer) || !someone(sw.orphans, &sim.w.x9.fetch) { return Some("a carer who isn't there"); }
+    // What is counted for each person.
+    let each = [m.uses.len(), m.bites.len(), m.meals.len(), m.drinks.len(), m.warm.len(), m.ate_last.len(), m.stranger_days.len(), m.trips.len(), m.visiting.len(), m.fire_days.len(),
+        m.pred_days.len(), m.cold_days.len(), m.today.len(), m.stranger_today.len(), m.flee_mind.len(), m.fed_g.len(), m.lit.len(), m.lit_failed.len()];
+    if each.iter().any(|&l| l != n) || m.fed_meat_kj.len() != m.fed_water_ml.len() || !(m.fed_meat_kj.is_empty() || m.fed_meat_kj.len() == n) { return Some("counts for other people than are there"); }
+    // The season a visit for food is remembered under.
+    let bands = super::forage::SEASONS;
+    if sim.folk.iter().any(|v| v.ext10.band as usize >= bands || v.ext10.visit.2 as usize >= bands) { return Some("a season there isn't"); }
+    // The things in its mind a villager's bridge remembers: nodes its mind has, or none.
+    let known = |v: &Villager| {
+        let (n, none) = (crate::think::Form::len(&v.p.m.store) as u32, u32::MAX);
+        let (stay, night, way) = (&v.ext21, &v.ext22, &v.ext26);
+        [stay.at, night.slept, way.then_at, way.hold].iter().all(|&u| u < n || u == none) && (night.at < n || night.at >= none - 1)
+            && v.ext7.cues.iter().map(|x| x.0).chain(v.ext7.recent.iter().map(|x| x.0)).chain(v.ext9.seen.iter().map(|x| x.0)).chain(stay.there.iter().map(|x| x.1))
+                .chain(night.exp.iter().map(|x| x.0)).chain(v.ext24.seen.iter().map(|x| x.1)).chain(v.ext25.exp.iter().map(|x| x.0)).all(|u| u < n)
+            && stay.there.iter().map(|x| x.0).chain(v.ext24.seen.iter().map(|x| x.0)).all(|k| (k as usize) < super::bridge::RELIEF_NEEDS)
+    };
+    if !sim.folk.iter().all(known) { return Some("a memory of a thing its mind hasn't got"); }
+    None
+}
+
 fn load_with(b: Vec<u8>, studies: bool) -> Result<Loaded, Refused> {
     let no = |s: &str| Err(Refused(s.to_string()));
     if b.len() < 36 { return no("shorter than a header"); }
@@ -486,6 +515,7 @@ fn load_with(b: Vec<u8>, studies: bool) -> Result<Loaded, Refused> {
     if !c.at_end() { return no("bytes left over after the state"); }
     if sim.w.t != t { return no("its time disagrees with its world"); }
     if sim.w.bodies.len() != sim.folk.len() { return no("its bodies and minds disagree"); }
+    if let Some(why) = astray(&sim) { return no(why); }
     sim.w.reindex();
     let got = if ver < 5 { crate::mind::hashed_as_before_report(|| sim.state_hash()) } else { sim.state_hash() };
     if got != hash { return Err(Refused(format!("the loaded run's hash {got:#018x} isn't the saved {hash:#018x}"))); }

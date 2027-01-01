@@ -549,10 +549,12 @@ fn mind_ck(m: &mut Mind<Runtime>, c: &mut Cx) {
     m.seeing.sight.ck(c); m.seeing.unclear.ck(c);
     let fv_mind_lab::mind::Fast { on, season, disgust, outcome, v3, time, day, time_act, time_sal, v4, both } = &mut m.fast;
     on.ck(c); season.ck(c); disgust.ck(c); outcome.ck(c); v3.ck(c); time.ck(c); day.ck(c); time_act.ck(c); time_sal.ck(c); v4.ck(c); both.ck(c);
+    if c.reading && !c.bad() { if let Err(why) = fv_mind_lab::long::sound::beside(m, c.now) { c.fail(why); } }
 }
 
 fn read_brain(sim: &Sim, data: &[u8]) -> Result<MindBrain, String> {
     let mut c = Cx::reader(data.to_vec());
+    c.now = sim.tick;
     let bad = |c: &Cx| -> Result<(), String> { match c.error() { Some(e) => Err(format!("brain section: {e}")), None => Ok(()) } };
     let format = c.v(0);
     if !(BRAIN_FORMAT_OLDEST..=BRAIN_FORMAT).contains(&format) { bad(&c)?; return Err(format!("brain section: format {format}, but this version reads only formats {BRAIN_FORMAT_OLDEST} to {BRAIN_FORMAT}")); }
@@ -615,6 +617,13 @@ fn read_brain(sim: &Sim, data: &[u8]) -> Result<MindBrain, String> {
         let g = &w.mind.ground;
         if g.known.iter().chain(&g.looked).map(|e| (e.0, e.1)).chain(g.trip).any(|(x, y)| x >= gw || y >= gh) { return Err(format!("brain section: mind {id} remembers ground outside the valley")); }
         if b.forage.sleep_times(sp % 4).is_some() && w.awake > 1_000_000 { return Err(format!("brain section: mind {id} needs more sleep than there is")); }
+        // (What its layer keeps beside the mind: nothing from after the save, outside the valley or past what it could hold.)
+        let fits = w.fed.iter().chain(&w.lately).all(|e| e.0 < (gw * gh) as u32 && e.1 >= 0 && e.2 <= sim.tick)
+            && w.fed.len() <= crate::brain::FED_MAX && w.lately.len() <= crate::brain::LATELY_MAX && w.slept_from.is_none_or(|t| t <= sim.tick);
+        if !fits { return Err(format!("brain section: mind {id} remembers feeding or sleep that can't have been")); }
+        let inside = |x: i32, y: i32| (0..=sim.valley.width_cm()).contains(&x) && (0..=sim.valley.height_cm()).contains(&y);
+        if !w.caches.iter().map(|c| (c.1, c.2)).chain(w.quest).all(|(x, y)| inside(x, y)) { return Err(format!("brain section: mind {id} remembers a spot outside the valley")); }
+        if w.eating.is_some_and(|e| e.kind as usize >= w.mind.kinds.len()) { return Err(format!("brain section: mind {id} is eating an unknown kind of thing")); }
         if w.mind.temperament != t || w.mind.who != who { return Err(format!("brain section: mind {id} disagrees with its header")); }
         b.minds.push(w);
     }

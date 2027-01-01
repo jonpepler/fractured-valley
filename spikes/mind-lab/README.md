@@ -38,6 +38,7 @@ Ablation: `Config::overlay_steps_of_4` stores the mind's own learnt weights in s
 | `faithful.rs` | With the three new choices off, the shared mind reproduces the original fox **tick for tick** (80 runs over 4 seeds × 5 temperaments, 120,400 ticks, plus 11 named scenarios). Then each choice is switched on alone, and decisions are compared. |
 | `outcomes.rs` | Decision 08's outcomes 1–4 and 7, and temperament, on the shared mind. |
 | `sleep_pressure.rs`, `home_moves.rs` | Stage 0's sleep-pressure and home-move tests, on the shared mind. |
+| `damaged_minds.rs` | A villager's mind with one to three bytes changed is refused with a reason, or read and lived with for 40 ticks (2,000 in CI); the same through whole village files with their outer check made good again; no number in a file, made huge, asks for more memory than the good mind did; values in range but senseless (a memory from after the save, a node or place that isn't there, a place held twice) are refused by name. |
 | `forms.rs` | Runtime and expanded forms agree on every tick (6,802 ticks); conversions (and recompiling) are lossless; out-of-range link keys are refused; learning operations, added nodes (a told fact) and consolidation agree; renumbering a mind changes nothing with key ties; 100 foxes share one base. |
 | `determinism.rs` | Pinned hashes; 24 foxes in one valley on 1, 2, 4 and 8 threads, minds in order, reversed and shuffled: one hash; the hash reacts to a changed seed, temperament, setting or a single fast weight; native and wasm32 builds agree. |
 | `storage.rs` | Bytes per mind (base, overlay, fast, state) and µs per tick, think, consolidation, sleep and told fact, at 27, 10k and 100k nodes, runtime against expanded. |
@@ -1062,6 +1063,19 @@ rows round-trip and bad ones are refused; the small `pcap8` village over 480 day
 0.9 MB, its expectation rows stay bounded, and it grows from day 240 to 480 less than half as much
 as with the counters: 0.79 to 0.85 MB, against 1.02 to 1.17 MB); `hashes::save_runs` (a version 3 file's bytes and
 its resumed run) are pinned and among the hashes built for wasm32.
+
+## A mind from a damaged file (`long::sound`)
+
+A save may come from anyone, or be damaged. The thinking code indexes by what a mind holds and does
+not check it again each tick, so `long::sound` checks it once, as it is read: the anchors before
+anything is sized by them, the added links before they are laid out, then the whole mind (every node,
+link, place and kind exists; lists keep the order they are searched by; amounts are in range; nothing
+is from after the save, by the mind's own clock). What doesn't fit is refused with
+the reason, never mended, and nothing is checked per tick. A layer that saves the parts `Ck for Mind`
+skips calls `sound::beside` after reading them; a person's own links into its mind are checked with the
+person. **A new saved field that the thinking indexes or multiplies by needs its line there**, and
+`tests/damaged_minds.rs` (people) and the animals' `a_damaged_mind_is_refused_or_lived_with` run long
+by hand (`CASES=100000`).
 
 ## Standing up (`Config::stand_choice`, decision 25, for WO24 and WO26)
 

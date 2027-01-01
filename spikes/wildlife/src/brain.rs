@@ -324,7 +324,7 @@ fn halved(t: u32, half: u32) -> i64 {
 /// insects come back over a day, `world::Searched`].
 const OWN_SEARCH_T: u32 = DAY;
 /// How many patches it lately fed at an animal keeps in mind (`Wild::lately`) [U].
-const LATELY_MAX: usize = 16;
+pub const LATELY_MAX: usize = 16;
 
 /// What patch `pi` looks to be worth to this animal from where it can see it (its best food, by what stands there).
 fn patch_worth(sim: &Sim, p: &Patches, a: &crate::body::Animal, pi: usize) -> i64 {
