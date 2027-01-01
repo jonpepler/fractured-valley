@@ -486,7 +486,6 @@ impl Sim {
         self.world.daylight_w_m2 = rad::daylight_w_m2(&self.sky);
         if self.levels.is_some() { self.step_levels(); return }
         timed!(self, 6, self.step_before_diffuse());
-        self.stand_ins = self.bodies.occupants(&self.world);
         if let Some(h) = self.tick_all_hook.as_mut() {
             assert!(self.flames.is_none(), "tick_all_hook doesn't record flames");
             // Sleeping pieces stand in the grid for its radiation (bug 88).
@@ -579,6 +578,10 @@ impl Sim {
         }
         // Cells changed from outside the tick: trace the steady light afresh.
         if self.edited { self.light.steady = None; for l in self.lights.iter_mut() { l.steady = None } }
+        // The sleeping pieces' cells that stand in the grid for this tick's
+        // radiation, once its commands are in (every way of running a tick
+        // comes through here: whole, in parts, or elsewhere).
+        self.stand_ins = self.bodies.occupants(&self.world);
     }
 
     /// The rest of `step`, after the diffusion phase.
