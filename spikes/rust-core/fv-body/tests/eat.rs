@@ -29,14 +29,14 @@ const PER: i64 = (S * S * S) as i64;
 /// The body stands here: in line with the food's cell, a step short of it.
 const AT: [i64; 3] = [9 * DM + 50_000, 6 * DM + CELL / 2, 4 * DM];
 
-/// Stone ground 0.4 m deep; a small piece of wood (the stand-in for
-/// food: fv-core has none yet) and a stone block on it, a cell each.
+/// Stone ground 0.4 m deep; a small piece of bread and a stone block on it, a cell each.
 fn scene() -> World {
     let mut w = common::world(20, 12, 24, 7, celsius(15));
     let subs = w.subs.clone();
     let stone = Cell::solid_of(STONE, 1000, 2, celsius(15), &subs);
     for z in 0..4 { for y in 0..12 { for x in 0..20 { common::set(&mut w, x, y, z, stone) } } }
-    w.set(FOOD[0], FOOD[1], FOOD[2], Cell::solid_of(WOOD, 100, 120, celsius(15), &subs));
+    let bread = common::bread(&mut w);
+    w.set(FOOD[0], FOOD[1], FOOD[2], bread);
     w.set(ROCK[0], ROCK[1], ROCK[2], stone);
     bond_all(&mut w, natural_bonds);
     w
@@ -117,11 +117,11 @@ fn a_person_takes_food_from_a_cell_and_eats_it_all_with_exact_books() {
         check(&sim, &bodies, tick);
         if ate.is_some() { break }
     }
-    // Took the whole piece: 50 g of wood and its ~6 g of water.
+    // Took the whole piece: 25 g of bread and its ~3 g of water.
     let food_mass = before.solid_mass().0 + before.water.0;
     let food_uj = before.chemical(&sim.world.subs).0;
     assert_eq!(took, Some(Outcome::Took { mass: food_mass }));
-    assert!((55_800_000 / PER..=56_200_000 / PER).contains(&food_mass), "{food_mass}");
+    assert!((27_900_000 / PER..=28_100_000 / PER).contains(&food_mass), "{food_mass}");
     assert_eq!(cell_mass(&sim, FOOD), 0, "the cell is empty");
     // The reach: the body turned to the cell (it stood facing +x, the cell
     // a step ahead and down at its feet), knelt (the food is at its feet),
@@ -139,8 +139,11 @@ fn a_person_takes_food_from_a_cell_and_eats_it_all_with_exact_books() {
     assert_eq!(bodies.list[0].facing, [1000, 0]);
     let (tick, o) = ate.expect("finished eating");
     eprintln!("ate {o:?} at tick {tick} over {eat_ticks} ticks; hand-to-mouth {at_mouth:?}");
-    // Every µg went into the stomach, and all its food energy, to the µJ.
-    assert_eq!(o, Outcome::Ate { mass: food_mass, energy: food_uj });
+    // Every µg went into the stomach, and of its energy what bread is worth (950 ‰), but
+    // for what each bite rounds off.
+    let Outcome::Ate { mass, energy } = o else { panic!("{o:?}") };
+    assert_eq!(mass, food_mass);
+    assert!((0..=10 * 50_000).contains(&(food_uj * 950 / 1000 - energy)), "{energy} µJ of {food_uj}");
     let b = &bodies.list[0];
     // (Less what has been digested and breathed out or kept as fat.)
     let gone = food_mass - b.stomach_mass;
@@ -151,9 +154,10 @@ fn a_person_takes_food_from_a_cell_and_eats_it_all_with_exact_books() {
     let per_g = fv_body::units::joules(b.gut_heat) / (food_mass as f64 / 1e6);
     assert!((500.0..900.0).contains(&per_g), "{per_g} J/g");
     assert!(b.hands[0].is_none());
-    // 7 bites of 8 g (the last a little less; an eighth crumb if the piece
+    // 4 bites of 8 g (the last half of one; a fifth crumb if the piece
     // took up a little dew while the hand was on its way), each a reach (0.7 s) and
-    // chewing to the swallow: 28 chews of wood at 1.2 a second, ~23 s.
+    // chewing to the swallow: 18 chews of bread at 1.2 a second, 15 s.
+    let bread = common::bread_id(&sim.world);
     let mut left = food_mass;
     let mut expect = 0;
     let mut bites = 0;
@@ -161,15 +165,15 @@ fn a_person_takes_food_from_a_cell_and_eats_it_all_with_exact_books() {
         let bite = left.min(eat::BITE);
         left -= bite;
         bites += 1;
-        expect += eat::BITE_AT as usize + eat::chew_ticks(WOOD, bite) as usize;
+        expect += eat::BITE_AT as usize + eat::chew_ticks(bread, bite) as usize;
     }
-    let whole = ((56_000_000 / PER + eat::BITE - 1) / eat::BITE) as usize;
+    let whole = ((28_000_000 / PER + eat::BITE - 1) / eat::BITE) as usize;
     assert!(bites == whole || (bites == whole + 1 && food_mass - whole as i64 * eat::BITE < 1_000), "{bites} bites of {food_mass} µg");
-    assert_eq!(eat::chew_ticks(WOOD, eat::BITE), 28 * 200 / 12);
+    assert_eq!(eat::chew_ticks(bread, eat::BITE), 18 * 200 / 12);
     // (The eat starts in answer to `Took`, after that tick's step, so that
     // tick counts as eating; the last tick is back to standing.)
     assert_eq!(eat_ticks, expect);
-    assert!(chew_ticks > (whole - 1) * 400 && chew_ticks * 2 > eat_ticks, "chewing most of the time: {chew_ticks} of {eat_ticks}");
+    assert!(chew_ticks > (whole - 1) * 250 && chew_ticks * 2 > eat_ticks, "chewing most of the time: {chew_ticks} of {eat_ticks}");
     // Digestion moves its food energy to the store at 200 W: the stomach
     // never held it all at once (digestion ran alongside), and the store
     // has gained what left it.
@@ -180,7 +184,7 @@ fn a_person_takes_food_from_a_cell_and_eats_it_all_with_exact_books() {
     assert_eq!(at_mouth[0], 0);
     assert_eq!(at_mouth[eat::REACH as usize], 1000);
     assert_eq!(at_mouth[1], eat::hand_at_mouth(&Eating { tick: 1, ..Eating::new(0) }));
-    // ~0.62 MJ of "food" in 50 g of wood (15.6 MJ/kg volatile, 32.8 char).
+    // What 25 g of bread holds, before the gut (15.6 MJ/kg volatile, 32.8 char).
     let chem = before.solid[VOLATILE].0 * 15_600 + before.solid[CHAR].0 * 32_800;
     assert_eq!(chem, food_uj);
 }

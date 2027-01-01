@@ -30,3 +30,14 @@ pub fn cell_of_dm(d: [i64; 3]) -> [i64; 3] { d.map(|v| v * S as i64) }
 
 /// A decimetre count as cells (a cell index along one axis).
 pub const fn cells(dm: i64) -> i64 { dm * S as i64 }
+
+/// Bread ("food", fv-rot's row, added to the world's table if it isn't there): 25 g to a
+/// 10 cm cell, and some water (more, and nobody has room to kneel over it).
+#[allow(dead_code)]
+pub fn bread(w: &mut World) -> Cell {
+    let (_, id) = fv_rot::subs::add_to_world(w);
+    Cell::solid_of(id, 100, 120, fv_core::units::celsius(15), &w.subs.clone())
+}
+/// The number bread has in `w`'s table.
+#[allow(dead_code)]
+pub fn bread_id(w: &World) -> u8 { w.subs.iter().position(|s| s.name == fv_rot::subs::FOOD_NAME).expect("bread in the table") as u8 }

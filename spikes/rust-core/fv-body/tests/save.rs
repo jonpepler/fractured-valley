@@ -42,7 +42,8 @@ fn scene() -> World {
     // The food: one cell (a 10 cm piece at 10 cm cells, 5 cm at 5 cm), at
     // the low corner of its decimetre.
     let f = food();
-    w.set(f[0] as usize, f[1] as usize, f[2] as usize, Cell::solid_of(WOOD, 100, 120, celsius(15), &subs));
+    let bread = common::bread(&mut w);
+    w.set(f[0] as usize, f[1] as usize, f[2] as usize, bread);
     bond_all(&mut w, natural_bonds);
     w
 }
@@ -445,7 +446,7 @@ fn a_world_and_its_bodies_restored_from_a_checkpoint_step_the_same() {
     let n = tick;
     let world = fv_core::checkpoint::export(&sim);
     let saved = encode(&bodies);
-    let mut copy = fv_core::checkpoint::import(&world);
+    let mut copy = fv_core::checkpoint::import_with(&world, &fv_rot::subs::local());
     let mut cbodies = decode(&saved).unwrap();
     let mut clast = last.clone();
     assert_eq!(copy.hash(), sim.hash(), "the same world at the save");
@@ -507,7 +508,7 @@ fn bodies_travel_in_the_worlds_checkpoint() {
             assert_ne!(sim.hash(), hash, "they are in the world's hash");
             let bytes = fv_core::checkpoint::export(&sim);
             sim.ext.clear();
-            let mut w = fv_core::checkpoint::import(&bytes);
+            let mut w = fv_core::checkpoint::import_with(&bytes, &fv_rot::subs::local());
             let b = take(&mut w).unwrap().expect("they came with it");
             assert_eq!((w.hash(), b.digest()), (hash, digest), "tick {t}");
             assert!(take(&mut w).unwrap().is_none(), "taken once");

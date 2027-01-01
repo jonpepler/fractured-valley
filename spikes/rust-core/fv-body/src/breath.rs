@@ -99,11 +99,11 @@ pub fn due(b: &Body) -> Due {
 }
 
 /// What of the stomach's contents can still be digested, µg: not its water
-/// and mineral (`gut_water` and `gut_ash` count the mouth's too), nor what is
-/// already absorbed, nor what never can be (`waste` and `dung`).
+/// and mineral, nor what never can be (`gut_water`, `gut_ash` and `waste` count the
+/// mouth's too), nor what is already absorbed or is dung.
 pub(crate) fn digestible(b: &Body) -> i64 {
     let in_mouth = match &b.mode { Mode::Eat(e) => e.mouth_mass - e.mouth_dry, _ => 0 };
-    (b.stomach_mass - (b.gut_water + b.gut_ash - in_mouth) - b.absorbed - b.waste[0] - b.waste[1] - b.dung[0] - b.dung[1]).max(0)
+    (b.stomach_mass - (b.gut_water + b.gut_ash + b.waste[0] + b.waste[1] - in_mouth) - b.absorbed - b.dung[0] - b.dung[1]).max(0)
 }
 
 /// Digestion of `d` q of the stomach's food energy into the store: its

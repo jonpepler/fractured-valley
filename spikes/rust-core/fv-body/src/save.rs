@@ -109,7 +109,7 @@ pub fn encode(b: &Bodies) -> Vec<u8> { encode_as(b, MAGIC[3]) }
 /// today whatever the version; its older ones it reads by itself.)
 #[doc(hidden)]
 pub fn encode_as(b: &Bodies, version: u8) -> Vec<u8> {
-    let Bodies { list, loads, pending, next_id, died, soaked_q, pours, dries, eyes, wetted, bloodied } = b;
+    let Bodies { list, loads, pending, next_id, died, soaked_q, pours, dries, eyes, wetted, bloodied, month: _ } = b;
     let crate::Died { deaths, fat_q, unplaced_q, unplaced_mass } = died;
     let mut w = W(Vec::with_capacity(16 + list.len() * 400));
     w.0.extend_from_slice(&MAGIC[..3]);
@@ -171,7 +171,7 @@ pub fn decode(bytes: &[u8]) -> Result<Bodies, String> {
     let mut bloodied = Vec::with_capacity(n.min(1 << 12));
     for _ in 0..n { bloodied.push(crate::bleed::Soaked { at: r.i64s()?, volatile: r.i64()?, mass: r.i64()? }) }
     if r.at != bytes.len() { return Err(format!("fv-body save: {} trailing bytes", bytes.len() - r.at)) }
-    Ok(Bodies { list, loads, pending, next_id, died, soaked_q, pours, dries, eyes, wetted, bloodied })
+    Ok(Bodies { list, loads, pending, next_id, died, soaked_q, pours, dries, eyes, wetted, bloodied, month: Default::default() })
 }
 
 /// Put the bodies in the world's extension slot, for its next checkpoint.

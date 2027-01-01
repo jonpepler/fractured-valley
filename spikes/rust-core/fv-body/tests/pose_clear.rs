@@ -153,12 +153,12 @@ fn carry() {
     assert_eq!(n, 0);
 }
 
-/// A piece of wood picked up and eaten.
+/// A piece of bread picked up and eaten.
 #[test]
 fn eat() {
     let mut w = flat(24, 12, 24);
-    let subs = w.subs.clone();
-    common::set(&mut w, 10, 6, 4, Cell::solid_of(WOOD, 100, 120, celsius(15), &subs));
+    let bread = common::bread(&mut w);
+    common::set(&mut w, 10, 6, 4, bread);
     let mut bodies = Bodies::default();
     bodies.add(person(1, 70, [9 * DM + 50_000, 6 * DM + 50_000, 4 * DM]));
     // The reach down to the cell at its feet is drawn too (a stoop).

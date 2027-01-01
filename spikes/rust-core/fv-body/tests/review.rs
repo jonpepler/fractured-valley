@@ -277,7 +277,7 @@ fn eaters_hugs_and_the_lying_fall_when_the_ground_goes() {
     let mut sim = Sim::new(w, Sky::NIGHT);
     let mut bodies = Bodies::default();
     let mut eater = Body::new(1, Build::PERSON, 70 * KG, [5 * DM + 50_000, 5 * DM + 50_000, 4 * DM], STORE);
-    eater.hands[0] = Some(Held { substance: WOOD, solid: [100_000_000, 0, 0], water: 0, energy: 0 });
+    eater.hands[0] = Some(Held { substance: LEAVES, solid: [100_000_000, 0, 0], water: 0, energy: 0 });
     eater.start_energy = eater.energy();
     eater.start_mass = eater.mass();
     bodies.add(eater);

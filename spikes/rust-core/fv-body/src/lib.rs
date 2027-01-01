@@ -22,6 +22,7 @@ pub mod drink;
 pub mod eat;
 pub mod fall;
 pub mod fly;
+pub mod food;
 pub mod graze;
 pub mod ground;
 pub mod joint;
@@ -129,6 +130,8 @@ pub struct Bodies {
     /// Whether bodies lose water all day (`water`). Off until their minds can
     /// choose to drink.
     pub dries: bool,
+    /// The month they digest leaves by (`food`). Not saved.
+    pub month: food::Month,
     /// People see where they step only by what light there is, and trip in the dark
     /// (`sight`). Off unless asked for: their minds have to know to slow down.
     pub eyes: bool,
@@ -337,7 +340,7 @@ impl Bodies {
             Act::Take { cell, hand } => eat::take(b, cell, hand, sim),
             Act::Drink { cell, mass } => drink::start(b, cell, mass, sim),
             Act::Graze { cell, dry } => graze::start(b, cell, dry, sim),
-            Act::Eat { hand } => eat::start(b, hand, &sim.world.subs),
+            Act::Eat { hand } => eat::start(b, hand, &sim.world.subs, self.month.0),
             Act::Hug { partner } => joint::hug(&mut self.list, id, partner, sim.world.tick),
             Act::Carry { partner } => joint::carry(&mut self.list, id, partner, sim.world.tick),
             Act::Posture(p) if p.person() => rest::start(b, &sim.world, p),
@@ -561,7 +564,7 @@ impl Bodies {
                 }
                 Mode::Climb(_) => climb::step_sim(b, sim),
                 Mode::Eat(e) => {
-                    if supported(b, &sim.world) { eat::step(b, e, &sim.world.subs) } else {
+                    if supported(b, &sim.world) { eat::step(b, e, &sim.world.subs, self.month.0) } else {
                         // The ground went: it falls, food in hand.
                         out.push((b.id, Outcome::Interrupted));
                         let ate = eat::stop(b);
@@ -590,7 +593,7 @@ impl Bodies {
                     }
                 }
                 Mode::Graze(g) => {
-                    if supported(b, &sim.world) { graze::step(b, g, sim) } else {
+                    if supported(b, &sim.world) { graze::step(b, g, sim, self.month.0) } else {
                         out.push((b.id, Outcome::Interrupted));
                         let had = graze::stop(b);
                         b.lift_feet();

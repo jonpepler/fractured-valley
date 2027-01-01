@@ -48,7 +48,7 @@
 //! Each bite is a cycle: the hand reaches to the mouth ([`REACH`] ticks,
 //! minimum jerk, drawn only); at the mouth ([`BITE_AT`]) one bite, [`BITE`]
 //! µg, moves from the hand to the **mouth** (`Eating::mouth_mass`, its exact
-//! chemical energy µJ, as fv-core counts it, to `Eating::mouth`), and its
+//! digestible energy µJ, by the table in `food`, to `Eating::mouth`), and its
 //! share of the piece's heat to the body's `heat`. The hand goes back while
 //! the bite is chewed for [`chew_ticks`] (chews from the bite's mass and the
 //! food's toughness, at [`CHEWS_PER_S10`]/10 a second); then it is
@@ -56,9 +56,9 @@
 //! inside the body, so its books don't move. An eat cut short swallows
 //! what's in the mouth at once. Digestion ([`digest`]) then moves the
 //! stomach's food energy to the store at [`DIGEST_Q`] a tick, and its dry
-//! matter goes with it, as fat or breathed out (`breath`). The water and
-//! mineral it was eaten with stay (waste is a known gap, design note), so
-//! eating stops at [`STOMACH_MAX`].
+//! matter goes with it, as fat or breathed out (`breath`). What can't be digested
+//! (`food`) leaves as dung, with the mineral (`graze`). Eating stops at
+//! [`STOMACH_MAX`].
 //!
 //! Timing (prior-art §10): reach 0.7 s (Flash & Hogan 1985), a bite of 8 g
 //! (adult default), 8–40 chews a bite at 1.2 a second (about 1–1.5 Hz):
@@ -86,8 +86,7 @@ pub const CHEWS_PER_S10: u32 = 12;
 /// Chews a bite takes: at least, at most (prior-art §10).
 pub const CHEWS_MIN: u32 = 8;
 pub const CHEWS_MAX: u32 = 40;
-/// The most the stomach holds, µg (2 kg): eating stops there (its mass
-/// only grows until breathing and waste exist; design note §6).
+/// The most the stomach holds, µg (2 kg): eating stops there.
 pub const STOMACH_MAX: i64 = 2_000_000_000;
 /// Digestion, q per tick: 200 W × 50 ms = 10 J. Intestinal absorption of
 /// carbohydrate tops out near 1 g/min of glucose (~270 W); 200 W is a
@@ -210,7 +209,7 @@ pub struct Eating {
     pub mouth_mass: i64,
     pub mouth: i128,
     /// Of `mouth_mass`, the dry matter that can be digested, µg: the rest is
-    /// its water and mineral.
+    /// its water, its mineral and what can't be digested.
     pub mouth_dry: i64,
     /// Ticks the current bite is chewed for, from the bite (0 before it).
     pub chew: u32,
@@ -264,11 +263,6 @@ pub fn hand_at_mouth(e: &Eating) -> u16 {
 
 /// The chemical energy of parts of substance `s`, µJ (as fv-core counts it).
 pub(crate) fn chemical(s: &Substance, solid: [i64; 3]) -> i64 { solid[VOLATILE] * s.volatile_chemical.0 + solid[CHAR] * CHAR_CHEMICAL.0 }
-
-/// Whether `s` is something a body can eat: it holds food (chemical)
-/// energy and nothing radioactive. (fv-core has no food substance yet:
-/// leaves, grass, wood and kindling stand in.)
-pub fn edible(s: &Substance) -> bool { s.volatile_chemical.0 > 0 && s.nuclear.0 == 0 }
 
 /// The distance², µm², from the nearest shoulder point (a vertical segment
 /// over the soles, standing to stooping) to the nearest point of cell `c`.
@@ -372,21 +366,21 @@ pub fn stop_take(b: &Body) -> Option<Outcome> {
 
 /// Start eating what `hand` holds. Refused if not standing, the hand is
 /// empty, or what it holds isn't food.
-pub fn start(b: &mut Body, hand: usize, subs: &[Substance]) -> Option<Outcome> {
+pub fn start(b: &mut Body, hand: usize, subs: &[Substance], month: u8) -> Option<Outcome> {
     if b.mode != Mode::Stand || hand > 1 { return Some(Outcome::Refused) }
     let Some(h) = b.hands[hand] else { return Some(Outcome::Refused) };
-    if !edible(&subs[h.substance as usize]) || b.stomach_mass >= STOMACH_MAX { return Some(Outcome::Refused) }
+    if crate::food::worth(&b.build, &subs[h.substance as usize], month).is_none() || b.stomach_mass >= STOMACH_MAX { return Some(Outcome::Refused) }
     b.mode = Mode::Eat(Eating::new(hand));
     None
 }
 
 /// One tick of eating. `Ate` once the hand is empty (or the stomach full)
 /// and the last bite is swallowed.
-pub fn step(b: &mut Body, mut e: Eating, subs: &[Substance]) -> Option<Outcome> {
+pub fn step(b: &mut Body, mut e: Eating, subs: &[Substance], month: u8) -> Option<Outcome> {
     if b.hands[e.hand].is_none() && e.bites == 0 { b.mode = Mode::Stand; return Some(Outcome::Refused) }
     e.tick += 1;
     if e.tick == BITE_AT {
-        if b.stomach_mass < STOMACH_MAX { bite(b, &mut e, subs) }
+        if b.stomach_mass < STOMACH_MAX { bite(b, &mut e, subs, month) }
         if e.mouth_mass == 0 {
             // Nothing bitten (the stomach is full): done.
             b.mode = Mode::Stand;
@@ -432,9 +426,11 @@ pub fn stop(b: &mut Body) -> Option<Outcome> {
 
 /// One bite: hand → mouth (mass, food energy, and its warmth brought to
 /// 37 °C with the body's heat). Exact, inside the body.
-fn bite(b: &mut Body, e: &mut Eating, subs: &[Substance]) {
+fn bite(b: &mut Body, e: &mut Eating, subs: &[Substance], month: u8) {
     let Some(mut h) = b.hands[e.hand] else { return };
     let s = &subs[h.substance as usize];
+    // (`start` has refused what isn't food.)
+    let Some(worth) = crate::food::worth(&b.build, s, month) else { return };
     let m = h.mass();
     if m <= 0 { b.hands[e.hand] = None; return }
     let (num, den) = (BITE.min(m) as i128, m as i128);
@@ -450,8 +446,11 @@ fn bite(b: &mut Body, e: &mut Eating, subs: &[Substance]) {
     h.water -= water;
     h.energy -= q_of_uj(chem) + heat;
     e.mouth_mass += mass;
-    e.mouth_dry += parts[VOLATILE] + parts[CHAR];
-    e.mouth += q_of_uj(chem);
+    // What it can't digest is counted in the gut from now, as its water is.
+    let (food, waste, given_off) = crate::food::share_out(s, parts, worth);
+    e.mouth_dry += parts[VOLATILE] + parts[CHAR] - waste[0] - waste[1];
+    e.mouth += q_of_uj(food);
+    crate::food::keep(b, waste, given_off);
     // The bite goes to 37 °C: its own warmth, and what that lacks from the
     // body's heat (a cold meal chills; what's over warms it).
     let warm = q_of_uj(crate::die::warmth_uj(parts, water, s.specific_heat));
@@ -466,10 +465,16 @@ fn bite(b: &mut Body, e: &mut Eating, subs: &[Substance]) {
     b.hands[e.hand] = if h.mass() == 0 { debug_assert_eq!(h.energy, 0); None } else { Some(h) };
     e.bites += 1;
     e.mass += mass;
-    e.energy += chem;
+    e.energy += food;
     e.chew = chew_ticks(h.substance, mass);
 }
 
 /// Digestion: the stomach's food energy into the store, [`DIGEST_Q`] a
-/// tick, and its dry matter with it ([`crate::breath::digest`]).
-pub fn digest(b: &mut Body) { crate::breath::digest(b, DIGEST_Q) }
+/// tick, and its dry matter with it ([`crate::breath::digest`]). Poor food goes through
+/// the gut no faster than rich, so of the 200 W it gives the share that isn't residue:
+/// 30 W for grass in a person, and eating more of it doesn't help \[U\].
+pub fn digest(b: &mut Body) {
+    let residue = q_of_uj(crate::graze::chemical(b.waste));
+    let d = if residue == 0 || b.stomach <= 0 { DIGEST_Q } else { (DIGEST_Q * (b.stomach / Q_PER_UJ) / ((b.stomach + residue) / Q_PER_UJ).max(1)).max(Q_PER_UJ) };
+    crate::breath::digest(b, d)
+}

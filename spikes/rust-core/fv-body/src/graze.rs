@@ -20,14 +20,13 @@
 //!
 //! ## What it is worth
 //!
-//! [`worth`] of the dry matter is food, by who eats and what; no worth, and it is
-//! refused. The rest stays in the gut ([`Body::waste`]) until the food it came with
-//! has been digested, and then is dung ([`Body::dung`]). Each time there is a load
+//! What it digests of it is in one table for every eater and food (`food`). The rest
+//! stays in the gut ([`Body::waste`]) until the food it came with has been digested,
+//! and then is dung ([`Body::dung`]), a person's as an animal's. Each time there is a load
 //! of that ([`LOAD`]), it is let go into the soil under the body, as blood is (`bleed`),
 //! with the food's mineral and some of the gut's water ([`MOIST`]).
 //!
-//! Gaps: one worth for every month, plant and animal (the animals' valley has 600 ‰
-//! for a roe, by month, and 550 for a hare); digestion is as fast as a person's
+//! Gaps: digestion is as fast as a person's
 //! (`eat::DIGEST_Q`), where a roe's food stays ten hours; no cud; it lets go by itself
 //! when it is still and awake, as the bladder does, and not by its mind's choice;
 //! dung goes straight into the soil and doesn't lie on it, and rot isn't told of it;
@@ -45,7 +44,7 @@
 use crate::body::*;
 use crate::drink::{self, Stage, HEAD_TICKS};
 use crate::units::*;
-use fv_core::cell::{Cell, CHAR, MINERAL, VOLATILE};
+use fv_core::cell::{Cell, MINERAL};
 use fv_core::sim::Sim;
 use fv_core::substance::{CHAR_CHEMICAL, GRASS, LEAVES};
 
@@ -58,9 +57,6 @@ const MOUTHFUL: i128 = 26_800;
 pub const LEAVES_PERMILLE: i64 = 200;
 /// Less than this is nothing, µg: what the shares of a mouthful round away.
 const GRAIN: i64 = 10;
-/// How much of a plant's dry matter is food to a four-footed grazer, ‰: what the
-/// animals' valley has for a roe, April to September (`wildlife`, `ROE_DIGEST_PM`).
-pub const WORTH: i64 = 600;
 /// A load of dung's dry matter, µg a g of body \[U\]: 12 g for a roe, about twenty
 /// a day.
 pub const LOAD: i64 = 500;
@@ -114,11 +110,6 @@ pub fn mouthful(b: &Body) -> i64 {
     ((isqrt(isqrt(g * g * g * 1_000_000_000_000)) * MOUTHFUL / 1_000_000) as i64).max(1)
 }
 
-/// What of `food`'s dry matter a body digests, ‰; `None`: it isn't food to it.
-pub fn worth(build: &Build, food: u8) -> Option<i64> {
-    match food { GRASS | LEAVES if build.quad().is_some() => Some(WORTH), _ => None }
-}
-
 /// The energy of what is undigested, µJ.
 pub(crate) fn chemical(dung: [i64; 2]) -> i64 { dung[0] * PLANT_CHEMICAL + dung[1] * CHAR_CHEMICAL.0 }
 
@@ -142,7 +133,7 @@ pub fn start(b: &mut Body, c: [i64; 3], want: i64, sim: &Sim) -> Option<Outcome>
 }
 
 /// One tick of grazing.
-pub fn step(b: &mut Body, mut g: Grazing, sim: &mut Sim) -> Option<Outcome> {
+pub fn step(b: &mut Body, mut g: Grazing, sim: &mut Sim, month: u8) -> Option<Outcome> {
     g.t += 1;
     match g.stage {
         Stage::Down => if g.t >= HEAD_TICKS { (g.stage, g.t) = (Stage::Drink, 0) },
@@ -151,7 +142,7 @@ pub fn step(b: &mut Body, mut g: Grazing, sim: &mut Sim) -> Option<Outcome> {
             let full = mouthful(b);
             let mut had = 0;
             loop {
-                let some = bite(b, &mut g, full - had, sim);
+                let some = bite(b, &mut g, full - had, sim, month);
                 had += some;
                 if had + GRAIN >= full || g.dry + GRAIN >= g.want || leaf(sim, g.cell) > 0 { break }
                 let Some(c) = drink::beside(b, g.cell, &|c| leaf(sim, c) > 0) else { break };
@@ -175,11 +166,11 @@ pub fn stop(b: &Body) -> Option<Outcome> {
 }
 
 /// Up to `most` µg of dry matter from the cell into the stomach, exact: µg.
-fn bite(b: &mut Body, g: &mut Grazing, most: i64, sim: &mut Sim) -> i64 {
+fn bite(b: &mut Body, g: &mut Grazing, most: i64, sim: &mut Sim, month: u8) -> i64 {
     let there = leaf(sim, g.cell);
     if there == 0 { return 0 }
     let c: Cell = *sim.world.get(g.cell[0] as usize, g.cell[1] as usize, g.cell[2] as usize);
-    let Some(worth) = worth(&b.build, c.substance) else { return 0 };
+    let Some(worth) = crate::food::worth(&b.build, &sim.world.subs[c.substance as usize], month) else { return 0 };
     let dry = c.solid_mass().0;
     let room = (drink::stomach_max(b) - b.stomach_mass).max(0);
     let m = most.min(g.want - g.dry).min(there).min((room as i128 * dry as i128 / (dry + c.water.0) as i128) as i64);
@@ -192,6 +183,7 @@ fn bite(b: &mut Body, g: &mut Grazing, most: i64, sim: &mut Sim) -> i64 {
     if got <= 0 { return 0 }
     let s = &sim.world.subs[c.substance as usize];
     let chem = crate::eat::chemical(s, parts);
+    let (food, waste, heat) = crate::food::share_out(s, parts, worth);
     let warm = q_of_uj(crate::die::warmth_uj(parts, water, s.specific_heat));
     let came = q_of_uj(skin + core);
     let lift = 4 * potential(mass, (b.pos[2] + b.build.leg - (g.cell[2] * CELL + CELL / 2)).max(0));
@@ -207,11 +199,9 @@ fn bite(b: &mut Body, g: &mut Grazing, most: i64, sim: &mut Sim) -> i64 {
     sim.books.commands_mass -= mass as i128;
     b.taken += came + q_of_uj(chem);
     b.taken_mass += mass;
-    let waste = [VOLATILE, CHAR].map(|k| parts[k] - parts[k] * worth / 1000);
-    let food = chem - chemical(waste);
     b.stomach_mass += mass;
     b.stomach += q_of_uj(food);
-    for k in 0..2 { b.waste[k] += waste[k] }
+    crate::food::keep(b, waste, heat);
     b.gut_water += water;
     b.gut_ash += parts[MINERAL];
     b.gut_heat += warm;
