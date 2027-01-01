@@ -1070,7 +1070,8 @@ impl Sim {
     /// within `REACH_CM`: a pounce), an aware one (alert, fleeing) runs from the start. A young
     /// body runs slower in proportion to its size (leverets). The hunter strikes once it is within
     /// `REACH_CM`: success by the prey's state at that moment [Červený et al. 2011: 18–73 % for
-    /// mousing pounces; U for the rest]. Only prey up to twice the hunter's live mass can be
+    /// mousing pounces; faster prey on the run, 60 per mille: 3 of 45 tries by foxes at brown hares in
+    /// snow, Goszczyński & Wasilewski 1992 [S]; U for the rest]. Only prey up to twice the hunter's live mass can be
     /// killed. Returns the killed id.
     fn catch(&mut self, i: usize, target: u32, start: &[(i32, i32)], stood: &[(i32, i32)], does: &mut Vec<usize>, intents: &[Intent]) -> Option<u32> {
         const REACH_CM: i64 = 200;
@@ -1137,8 +1138,8 @@ impl Sim {
                     let run = bs.run_cm as i64 * sqrt_pm / 1000 / sub * (sub - t);
                     let (wcm, hcm) = (self.valley.width_cm() as i64, self.valley.height_cm() as i64);
                     let (dx, dy) = if dd <= 1 { (run, 0) } else { flee_step(bx, by, bx - dx, by - dy, run, wcm, hcm) };
-                    let b = &mut self.animals[j];
-                    b.x = (bx + dx).clamp(0, wcm - 1) as i32; b.y = (by + dy).clamp(0, hcm - 1) as i32;
+                    let from = (self.animals[j].x, self.animals[j].y);
+                    self.chaser_to(j, bx + dx, by + dy, from);
                 }
                 self.chaser_to(i, ax, ay, start[i]);
                 return None;
@@ -1152,6 +1153,9 @@ impl Sim {
             }
         }
         self.chaser_to(i, ax, ay, start[i]);
+        // (What bolted is where its run took it, and pays for it; one that was fleeing already has run by its own step. Left where it had
+        // been, it led the fox off and was there again to be rushed: one fox went for the same leveret 1,184 times in five days.)
+        if running && !matches!(bi, Intent::Flee { .. }) { let from = (self.animals[j].x, self.animals[j].y); self.chaser_to(j, bx, by, from); }
         None
     }
 
@@ -1168,7 +1172,7 @@ impl Sim {
         (r < DOE_ATTACK_PM * DOE_DETER_PM / 1000).then_some(m)
     }
 
-    /// Put a chaser where its pursuit ended, and owe the running it did (paid at its next burn).
+    /// Put a chaser, or what it chased, where the pursuit took it, and owe the running it did (paid at its next burn).
     fn chaser_to(&mut self, i: usize, ax: i64, ay: i64, from: (i32, i32)) {
         let (wcm, hcm) = (self.valley.width_cm(), self.valley.height_cm());
         let a = &mut self.animals[i];
