@@ -4,7 +4,7 @@
 //! through the ordinary route (the need's link to the person, and the person's to what it wants),
 //! learnt on leaving the stay. No rule says where to lie.
 use fv_mind_lab::store::Store as _;
-use fv_mind_lab::wild::sim::{expand_mode, Sim, Spec, GAME_ARM};
+use fv_mind_lab::wild::sim::{expand_mode, Sim, Spec, GAME_ARM_29DEC as GAME_ARM};
 
 fn mode(parts: &str) -> String { expand_mode(&format!("{GAME_ARM}{parts}")) }
 
@@ -33,6 +33,8 @@ fn cold_to_people(parts: &str) -> (i64, i64) {
 fn a_neighbour_felt_in_sleep_is_learnt_as_easing_cold() {
     // (Made before `plants4` (lead note uxhv) and held there. With it, on 31 Dec, touch gave 6 000
     // links weighing 855 608 against 6 073 and 909 663: to be looked at before `touchfelt` is on.)
+    // (Held on the 29 Dec arm too: with `nightmind`, on 1 Jan, touch gave 6 141 links weighing
+    // 908 265 against 6 141 and 920 625, as little as with `plants4`: the same look first.)
     let (n0, w0) = cold_to_people("+noplants4");
     let (n1, w1) = cold_to_people("+touchfelt+noplants4");
     // (Seed 1, 8 days: 6 192 links weighing 1 015 533 against 6 049 and 976 013.)

@@ -8,7 +8,7 @@
 //! from every hut and every lit hearth: 39% on seeds 1-2 over 20 days from 20 March. It is closed
 //! when at most 10% are (a marked guess), on the same seeds and days.
 use fv_mind_lab::wild::fixed::dist;
-use fv_mind_lab::wild::sim::{expand_mode, Sim, Spec, GAME_ARM};
+use fv_mind_lab::wild::sim::{expand_mode, Sim, Spec, GAME_ARM_29DEC as GAME_ARM};
 use fv_mind_lab::wild::world::{What, DAY_S};
 
 /// (Adults counted at 21:00, and of them those over 1 km from every hut and lit hearth.)

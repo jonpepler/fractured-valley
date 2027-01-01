@@ -448,6 +448,7 @@ impl Setup {
                 "nightlinks" => s.nightlinks = true,
                 "debtsleep" => s.bridge.debt_sleep = true,
                 "nightmind" => s.bridge.night_mind = true,
+                "restspot" => s.bridge.rest_spot = true,
                 "relief2" => s.bridge.relief = true,
                 "foresee" => s.bridge.foresee = true,
                 "foresee2" => { s.bridge.foresee = true; s.bridge.foresee2 = true; }
@@ -1095,13 +1096,20 @@ pub const FOLLOW1: &str = "wander2+nuttell+herdtell+teach+found2";
 /// 15 seeds for a year (store `runs/water-choice/`, 28 Dec). Change it only with a run of its own.
 /// This was the game's arm until 29 Dec; tests of a part that is off in it use it.
 pub const GAME_ARM_28DEC: &str = "T3-base13t+emptyfade+harmwalk+refuse2+seenwater+seenfood";
-/// The game's villagers since 29 Dec (lead notes 5kjr, 6nrq): the 28 Dec arm with true warmth
+/// The game's villagers from 29 Dec to 1 Jan 2027 (lead notes 5kjr, 6nrq): the 28 Dec arm with true warmth
 /// (`warm2`, which takes out the bridge's rule that walked sleepers under a roof), relief for cold and
 /// loneliness (`rhwants`, `reliefcl`, `hearthname`), and a place learning what a need wants only
 /// where it is (`wanthere`). Seeds 5-8, 150 days (store `runs/game-warmth/`): nights at home 13.8% to
 /// 19.5%, hungry noons 1.34% to 1.49%, hours short of water 44.6% to 46.2% (over its bar of 1.5,
 /// accepted), no sleeper's core under 35.5 °C, 3.7% slower.
-pub const GAME_ARM: &str = "T3-base13t+emptyfade+harmwalk+refuse2+seenwater+seenfood+warm2+rhwants+reliefcl+hearthname+wanthere";
+pub const GAME_ARM_29DEC: &str = "T3-base13t+emptyfade+harmwalk+refuse2+seenwater+seenfood+warm2+rhwants+reliefcl+hearthname+wanthere";
+/// The game's villagers since 1 Jan 2027 (lead notes a8rr, 8hy0): the 29 Dec arm (`GAME_ARM_29DEC`, the
+/// game's until then; tests of a part that is off in it use it) with sleep in the mind (`nightmind`:
+/// a body clock set by dusk, rest from drowsiness, the body's own exhaustion line). Seeds 1-3, a year
+/// from 20 March, against the 29 Dec arm (store `runs/night-mind/turn-on.md`): about 7.9 h of sleep
+/// a night in every month (11.1-11.4 h), hungry noons summed over the seeds 204 to 144,
+/// sleepless adult nights 5 to 4, night deaths 3 to 3; wavering 6.4-8.5 % (6.9-9.6 %).
+pub const GAME_ARM: &str = "T3-base13t+emptyfade+harmwalk+refuse2+seenwater+seenfood+warm2+rhwants+reliefcl+hearthname+wanthere+nightmind";
 
 /// A mode label's first part may name a combined mode: `R` (note 03), `R2` and `R2A` (note 04,
 /// coarse and with the arousal schedule), `R3` (note 05, with the arousal schedule) and `R3C`
@@ -2111,7 +2119,7 @@ fn found(w: &World, s: &Setup, seed: u64, i: usize, uid: usize, home: &[u8], sta
     p.m.cfg.place_felt = s.placefelt;
     p.m.cfg.rest_here = (s.resthere || s.bridge.night_mind) && !wanderer;
     // (`nightmind`: the mind feels the body's sleep debt, and keeps where it walks to in mind.)
-    if s.bridge.night_mind { p.m.cfg.sleep_debt = true; p.m.cfg.goal_context = true; p.m.cfg.rest_at_place = !wanderer; p.m.cfg.clock_sleep = true; }
+    if s.bridge.night_mind { p.m.cfg.sleep_debt = true; p.m.cfg.goal_context = true; p.m.cfg.rest_at_place = !wanderer; p.m.cfg.clock_sleep = true; p.m.cfg.rest_spot = s.bridge.rest_spot; }
     p.m.cfg.where_k = if wanderer { 0 } else { s.where_k };
     p.m.cfg.sight_empty = s.sightempty;
     p.m.cfg.empty_memory = s.empty;

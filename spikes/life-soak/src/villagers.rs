@@ -29,6 +29,10 @@ enum Act {
     /// does the rest. 0 famine, 1 thirst, 2 cold, 3 wounds and a pack beside
     /// them, 4 burns, 5 old age.
     Edge(u8, u8),
+    /// For the rest of the run, the first other grown person alive is kept beside this one (5 m off),
+    /// awake and downed too (so it can't flee the pack, which it otherwise does within the tick):
+    /// company, which a pack keeps away from.
+    Company(u8),
     /// Everyone quick to anger, with a full grudge against everyone they know.
     Feud,
 }
@@ -102,6 +106,32 @@ fn check_fights(s: &Sim, null: bool) -> Option<String> {
     None
 }
 
+/// Where person `i` can be set down alone, as a pack needs it (`World::predators`): the pack's
+/// 150 m to anyone else awake and 60 m to a lit hearth, each plus a 20 m margin (170, 80), on the
+/// same piece of land; the nearest such spot on eight bearings, out to 4 km in steps of 50 m.
+fn alone_spot(s: &Sim, i: usize) -> Option<(i32, i32)> {
+    use fv_mind_lab::wild::fixed::dist;
+    use fv_mind_lab::wild::world::What;
+    let w = &s.w;
+    let (x0, y0) = (w.bodies[i].x, w.bodies[i].y);
+    let piece = |x: i32, y: i32| w.land.get(w.terrain.patch_of(x, y)).copied();
+    let home = piece(x0, y0);
+    let (mx, my) = (w.terrain.w * fv_mind_lab::wild::terrain::PATCH, w.terrain.h * fv_mind_lab::wild::terrain::PATCH);
+    let ok = |x: i32, y: i32| {
+        x > 0 && y > 0 && x < mx && y < my && piece(x, y) == home
+            && !w.bodies.iter().enumerate().any(|(j, o)| j != i && o.alive && !o.asleep && dist((o.x - x) as i64, (o.y - y) as i64) < 170)
+            && !w.places.iter().any(|q| matches!(q.what, What::Hearth(_)) && q.lit && dist((q.x - x) as i64, (q.y - y) as i64) < 80)
+    };
+    const B: [(i32, i32); 8] = [(1000, 0), (707, 707), (0, 1000), (-707, 707), (-1000, 0), (-707, -707), (0, -1000), (707, -707)];
+    (0..=80).flat_map(|k| B.iter().map(move |&(bx, by)| (x0 + bx * 50 * k / 1000, y0 + by * 50 * k / 1000))).find(|&(x, y)| ok(x, y))
+}
+
+/// `Act::Company`: the first other grown person alive (a carried child goes where its carer is) lies 5 m from person `i`, awake and downed.
+fn keep_company(s: &mut Sim, i: usize) {
+    let (x, y) = (s.w.bodies[i].x, s.w.bodies[i].y);
+    if let Some(j) = (0..s.w.bodies.len()).find(|&j| j != i && s.w.bodies[j].alive && s.w.size(j) == 1000) { let o = &mut s.w.bodies[j]; o.x = x + 5; o.y = y; o.asleep = false; o.wounds = o.wounds.max(DOWN); }
+}
+
 fn check(s: &Sim) -> Option<String> {
     for (i, b) in s.w.bodies.iter().enumerate().filter(|(_, b)| b.alive) {
         if b.energy_gap() != 0 { return Some(format!("person {i}: energy gap {} J", b.energy_gap())) }
@@ -117,9 +147,11 @@ fn play(run: &Run, threads: usize, reversed: bool, reloads: bool) -> Result<(u64
     let order = |s: &Sim| -> Vec<usize> { let mut o: Vec<usize> = (0..s.people()).collect(); if reversed { o.reverse() } o };
     let (mut ticks, mut fires) = (0u32, 0);
     let null = run.mode.split('+').any(|p| p == "aggrnull");
-    let step = |s: &mut Sim, n: u32, dry: bool, ticks: &mut u32| -> Result<(), String> {
+    let mut company: Option<usize> = None;
+    let step = |s: &mut Sim, n: u32, dry: bool, ticks: &mut u32, company: Option<usize>| -> Result<(), String> {
         let o = order(s);
         for _ in 0..n {
+            if let Some(i) = company { keep_company(s, i) }
             if dry { s.w.weather.dry = 950; s.w.weather.wind = 90; s.w.weather.wet = false; }
             s.step(threads, &o); *ticks += 1;
             if *ticks % 5 == 0 { if let Some(e) = check(s) { return Err(format!("books: tick {ticks}: {e}")) } }
@@ -128,8 +160,9 @@ fn play(run: &Run, threads: usize, reversed: bool, reloads: bool) -> Result<(u64
     };
     for a in &run.acts {
         match *a {
-            Act::Step(n) => step(&mut s, n, false, &mut ticks)?,
-            Act::Dry(n) => step(&mut s, n, true, &mut ticks)?,
+            Act::Step(n) => step(&mut s, n, false, &mut ticks, company)?,
+            Act::Dry(n) => step(&mut s, n, true, &mut ticks, company)?,
+            Act::Company(who) => company = Some(who as usize % s.w.bodies.len()),
             Act::Fire(dx, dy) => {
                 let hut = s.w.places[s.w.huts[0].0].clone();
                 let p = s.w.terrain.patch_of(hut.x + dx as i32, hut.y + dy as i32) as u32;
@@ -142,6 +175,10 @@ fn play(run: &Run, threads: usize, reversed: bool, reloads: bool) -> Result<(u64
             Act::Edge(kind, who) => {
                 for i in 0..s.w.bodies.len() {
                     if !s.w.bodies[i].alive || (who != 255 && i != who as usize) { continue }
+                    // (3: the person is set down alone, the edge's premise: no one awake within
+                    // 150 m, no lit hearth within 60 m, on the same land. With the body clock
+                    // people are up in the evening, so where they stood was seldom alone.)
+                    if kind == 3 { if let Some((ax, ay)) = alone_spot(&s, i) { s.w.bodies[i].x = ax; s.w.bodies[i].y = ay; } }
                     let (x, y) = (s.w.bodies[i].x, s.w.bodies[i].y);
                     let b = &mut s.w.bodies[i];
                     match kind {
@@ -221,17 +258,33 @@ pub fn soak(a: &[String]) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    /// The pushes really kill, each in its own way, and the books hold.
+    /// The pushes really kill, each in its own way, and the books hold. The pack's edge sets the
+    /// downed person down alone (no one awake within 150 m, out of a hearth's light), its premise:
+    /// with the body clock people are up in the evening, and where they stood a pack found no one
+    /// alone (1 Jan 2027). And its other half: the same downed person with company kept near is
+    /// not taken.
     #[test]
     fn each_edge_kills_in_its_own_way() {
+        let run = |kind: u8, who: u8, seed: u64, company: bool| {
+            let mut acts = vec![Act::Step(60 + 15 * seed as u32), Act::Edge(kind, who)];
+            if company { acts.push(Act::Company(who)) }
+            acts.extend([Act::Step(30), Act::Reload, Act::Step(400)]);
+            Run { mode: people(), seed, acts }
+        };
         for (kind, cause) in [(0u8, "Hunger"), (1, "Thirst"), (2, "Cold"), (3, "Predator"), (4, "Fire"), (5, "Old")] {
             let mut died = String::new();
             for seed in 1..=24 {
                 // (Packs keep off people in company: one person at a time.)
                 let who = if kind == 3 { (seed % 15) as u8 } else { 255 };
-                let run = Run { mode: people(), seed, acts: vec![Act::Step(60 + 15 * seed as u32), Act::Edge(kind, who), Act::Step(30), Act::Reload, Act::Step(400)] };
-                died += &verdict(&run).unwrap();
-                if died.contains(cause) { break }
+                died += &verdict(&run(kind, who, seed, false)).unwrap();
+                if died.contains(cause) {
+                    println!("{cause}: first at seed {seed}");
+                    if kind == 3 {
+                        let with = verdict(&run(kind, who, seed, true)).unwrap();
+                        assert!(!with.contains(cause), "seed {seed}, company kept near, still taken: {with}");
+                    }
+                    break
+                }
             }
             assert!(died.contains(cause), "{cause}: {died}");
         }

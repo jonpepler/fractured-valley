@@ -85,7 +85,7 @@ fn version_2_files_still_load() {
     // Another version is refused with a clear message.
     let mut v = new.clone(); v[8] = 1;
     let e = load(&v).err().expect("version 1 is refused");
-    assert!(e.0.contains("format version 1, this build reads 2 to 7"), "{e}");
+    assert!(e.0.contains("format version 1, this build reads 2 to 8"), "{e}");
 }
 
 #[test]
@@ -148,8 +148,10 @@ fn a_village_save_stays_bounded_and_levels_off() {
 // version field, the stored hash and the check at the end changed, so the same run written as
 // version 3 or 4 still gives that version's pin. Both moved again with version 6 (29 Dec, `herewalk`
 // on by default: the run itself changes), and with version 7 (31 Dec, `plants4`); versions 3 and 4,
-// written of the run as those builds made it (`Sim::build_made`), don't.
-const PINNED: [u64; 2] = [0x4b55e23f9ea41f87, 0xeef7f9666a31763f];
+// written of the run as those builds made it (`Sim::build_made`), don't. The file's pin moved again
+// with version 8 (1 Jan 2027): this run has neither `resthere` nor `nightmind`, so only the version
+// field, the stored hash and the check changed; the loaded run's pin holds.
+const PINNED: [u64; 2] = [0x8d460752199f3de6, 0xeef7f9666a31763f];
 const PINNED_V3: u64 = 0x3045f736f68e0170;
 #[test]
 fn save_hashes_are_pinned() {

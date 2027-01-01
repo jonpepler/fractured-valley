@@ -10,10 +10,10 @@
 use fv_mind_lab::mind::Action;
 use fv_mind_lab::wild::fixed::dist;
 use fv_mind_lab::wild::sense::Act;
-use fv_mind_lab::wild::sim::{expand_mode, Sim, Spec, GAME_ARM};
+use fv_mind_lab::wild::sim::{expand_mode, Sim, Spec, GAME_ARM, GAME_ARM_29DEC};
 use fv_mind_lab::wild::world::{Target, DAY_S, TICK};
 
-fn arm(parts: &str) -> String { expand_mode(&format!("{GAME_ARM}+fuelwet+woodland+fvweather{parts}")) }
+fn arm(parts: &str) -> String { expand_mode(&format!("{GAME_ARM_29DEC}+fuelwet+woodland+fvweather{parts}")) }
 fn adult(s: &Sim, i: usize) -> bool { let b = &s.w.bodies[i]; b.alive && !b.wanderer && s.w.age(i) >= 16 * 365 && i < s.folk.len() }
 
 /// Every adult night from the second to the sixth, seed 1: nobody goes without sleep from 18:00 to
@@ -131,4 +131,43 @@ fn a_wolf_ahead_turns_the_walk() {
         if matches!(b.act, Act::Flee { .. }) || dist((tx - b.x) as i64, (ty - b.y) as i64) > d0 { turned = true; }
     }
     assert!(turned, "body {i} walked on toward the wolf");
+}
+
+/// The game's arm with it on: a run saved with a newborn in a wanderer's old slot (seed 1, day 4)
+/// loads to the same hash and goes on the same (save version 8 keeps the newborn's rest settings).
+#[test]
+fn a_run_with_a_newborn_in_a_wanderers_slot_reloads_the_same() {
+    use fv_mind_lab::wild::save::{load, save};
+    let spec = Spec::new(&expand_mode(GAME_ARM), 1, 6);
+    let mut a = Sim::build(&spec);
+    a.run_days(4, 1);
+    let fresh = Sim::build(&spec);
+    assert!(a.folk.iter().zip(&fresh.folk).any(|(x, y)| x.p.m.cfg.rest_at_place && !y.p.m.cfg.rest_at_place), "a newborn took a wanderer's slot");
+    let f = save(&mut a, &[]);
+    let mut b = load(&f).expect("loads").sim;
+    assert_eq!(a.state_hash(), b.state_hash());
+    for (x, y) in a.folk.iter().zip(&b.folk) { assert_eq!((x.p.m.cfg.rest_here, x.p.m.cfg.rest_at_place), (y.p.m.cfg.rest_here, y.p.m.cfg.rest_at_place)); }
+    a.run_days(1, 1); b.run_days(1, 1);
+    assert_eq!(a.state_hash(), b.state_hash(), "a day after loading");
+    // A broken file is refused, never half loaded: cut short anywhere, or a byte changed.
+    for cut in [8, f.len() / 3, f.len() / 2, f.len() - 9, f.len() - 1] { assert!(load(&f[..cut]).is_err(), "cut at {cut}"); }
+    for k in 1..24u64 {
+        let at = (fv_mind_lab::rng::hash(7, k, 0, 0x0176) % f.len() as u64) as usize;
+        let mut g = f.clone(); g[at] ^= 1 << (k % 8);
+        assert!(load(&g).is_err(), "byte {at} changed");
+    }
+}
+
+/// A version 7 file of a run with it on, made before any newborn took a wanderer's slot, loads as it
+/// was made and goes on the same as the run it came from.
+#[test]
+fn a_version_7_file_with_it_on_loads_as_before() {
+    use fv_mind_lab::wild::save::{load, save_version};
+    let mut a = Sim::build(&Spec::new(&expand_mode(GAME_ARM), 1, 4));
+    a.run_days(1, 1);
+    let f = save_version(&mut a, &[], 7);
+    let mut b = load(&f).expect("loads").sim;
+    assert_eq!(a.state_hash(), b.state_hash());
+    a.run_days(1, 1); b.run_days(1, 1);
+    assert_eq!(a.state_hash(), b.state_hash(), "a day after loading");
 }

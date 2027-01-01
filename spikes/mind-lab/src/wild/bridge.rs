@@ -108,6 +108,9 @@ pub struct BridgeCfg { pub sched: Sched, pub chores: bool,
     /// not until the bright sky swings east; and a walk under way stays in mind
     /// (`mind::Config::goal_context`). Design: the store's `research/mind-lab/night-in-the-mind-design.md`.
     pub night_mind: bool,
+    /// Lead notes s8eh, a8rr (`restspot`, with `nightmind`): rest where I stand is felt as resting
+    /// here feels (`mind::Config::rest_spot`).
+    pub rest_spot: bool,
     /// Lead notes vpwn, bbun and jm61 (`relief2`, 0x0154): learning from relief over each stay at a
     /// place (`relief_learn`); the links it learns are left alone by co-activation
     /// (`mind::Config::relief_objs`).

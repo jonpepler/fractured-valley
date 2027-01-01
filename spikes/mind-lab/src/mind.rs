@@ -663,6 +663,14 @@ pub struct Config {
     /// its margin had beaten rest without limit (seed 3, body 121, 28 nights walking to one place).
     /// Off by default; not saved; hashed `0x0178` when on.
     pub clock_sleep: bool,
+    /// Lead notes s8eh, a8rr (`restspot`): rest where I stand is felt as resting here feels: the rest
+    /// node without the places it is linked to (comfort, company and whatever else it has learnt stay),
+    /// and the place underfoot in full, a bad one too. Without it, rest's feeling carried every place
+    /// slept at, and a body with bad nights behind it found rest itself bad everywhere: seed 1, 44
+    /// sleepless winter nights with rest on the mind, calm, its feeling under +100 (`WALK_AT`'s
+    /// reach), "nothing pulls" (store `research/mind-lab/rest-where-i-stand-design.md`). Off by
+    /// default; not saved; hashed `0x017a` when on.
+    pub rest_spot: bool,
     /// For a layer that hides no thin food from the mind (WO34): what food must pay
     /// (`forage_bar`) is raised by the stress felt, so a frightened animal is pickier by its own
     /// weighing. Off by default; not saved; hashed under `0x0181` when on.
@@ -754,7 +762,7 @@ impl std::hash::Hash for Config {
         if self.felt_things != [u32::MAX; 7] { 0x0162u16.hash(h); self.felt_things.hash(h); }
         if self.goal_context { 0x0175u16.hash(h); }
         if self.rest_at_place { 0x0176u16.hash(h); }
-        if self.clock_sleep { 0x0178u16.hash(h); }
+        if self.clock_sleep { 0x0178u16.hash(h); } if self.rest_spot { 0x017au16.hash(h); }
         crate::ground::hash_config(self, h);
         crate::memo::hash_config(self, h);
     }
@@ -762,7 +770,7 @@ impl std::hash::Hash for Config {
 /// Round 2 (9.6): the village's bug fix (`expect_at_edge`) is the default, and its model fixes
 /// (`food_contingent`, `felt_without_sources`, `habituate`) are the default provisionally.
 impl Default for Config { fn default() -> Self { Config { sleep_keep: 8, overlay_steps_of_4: false, stochastic_learning: true, own_fade: [0; lt::COUNT], comfort_gate: true, walk_cost: WALK_COST, hold_goal: true, focus: true, flee_from_all: false, prune_places: false, expect_at_edge: true, food_contingent: true, felt_without_sources: true, habituate: true,
-    where_k: 0, relief_objs: [u32::MAX; 5], needs_in_choice: false, courage_spread: true, novelty_keep: true, dormancy: true, protect_social: true, think_v2: think_v2_default(), integrate_window: true, sight_options: false, desperate: false, desperate_rest: false, empty_memory: false, judge_by_sight: false, dark_no_evidence: false, exhausted_sleeps: false, lethal_wakes: false, absence_by_sight: false, search_near: false, search_wanted: false, harm1: false, harm2: false, place_cap: 0, place_cap_hard: false, keep_seen: false, map_hold: false, walk_once: false, approach_own: false, own_cell: false, sleep_pace: None, rest_here: false, sleep_debt: false, stand_choice: false, forage: None, night_fade: None, empty_fade: None, harm_walk: false, food_by_edible: false, sight_empty: false, seen_water: false, seen_food: false, starving_no_fade: false, place_felt: false, want_here: [u32::MAX; 5], felt_things: [u32::MAX; 7], new_ground: None, quarter: None, thin_food: false, memo: None, goal_context: false, rest_at_place: false, clock_sleep: false } } }
+    where_k: 0, relief_objs: [u32::MAX; 5], needs_in_choice: false, courage_spread: true, novelty_keep: true, dormancy: true, protect_social: true, think_v2: think_v2_default(), integrate_window: true, sight_options: false, desperate: false, desperate_rest: false, empty_memory: false, judge_by_sight: false, dark_no_evidence: false, exhausted_sleeps: false, lethal_wakes: false, absence_by_sight: false, search_near: false, search_wanted: false, harm1: false, harm2: false, place_cap: 0, place_cap_hard: false, keep_seen: false, map_hold: false, walk_once: false, approach_own: false, own_cell: false, sleep_pace: None, rest_here: false, sleep_debt: false, stand_choice: false, forage: None, night_fade: None, empty_fade: None, harm_walk: false, food_by_edible: false, sight_empty: false, seen_water: false, seen_food: false, starving_no_fade: false, place_felt: false, want_here: [u32::MAX; 5], felt_things: [u32::MAX; 7], new_ground: None, quarter: None, thin_food: false, memo: None, goal_context: false, rest_at_place: false, clock_sleep: false, rest_spot: false } } }
 impl Config {
     /// Round 1's rules (stage 5's village settings off, choice-time gating, stage 3's courage, the
     /// fixed sleep share, no dormancy, feelings consolidated): an ablation for comparisons.
@@ -2303,7 +2311,15 @@ impl<S: Store> Mind<S> {
     }
 
     pub fn node(&self, name: &str) -> u32 { self.store.id(name) }
-    pub fn name(&self, n: u32) -> String { self.store.name(n).to_string() }
+    /// A node's name as printed. A thing seen at a known place is saved as "water seen" for food as
+    /// well as water (`remember_seen_water`); it is printed by what it is.
+    pub fn name(&self, n: u32) -> String {
+        let s = self.store.name(n);
+        if s == "water seen" { if let Some(j) = self.entity_nodes.iter().position(|&(_, m)| m == n) {
+            if self.concept(self.entity_kinds[j]) != self.roles.food { return "food seen".to_string(); }
+        } }
+        s.to_string()
+    }
     pub fn act(&self, n: u32) -> i32 { self.st.get(n) }
 
     /// Recognition by look and place, never by identity.
@@ -3276,6 +3292,17 @@ impl<S: Store> Mind<S> {
     /// How a place feels right now: a one-hop look-ahead over what it holds and what's attached
     /// to it, each feeling scaled by the drives and modulators (a somatic marker).
     pub fn felt<F: Form + ?Sized>(&self, f: &F, p: u32) -> i32 { self.felt_with(f, p, &self.mods) }
+    /// For probes (`Config::rest_spot`): rest's feeling with its place links, without them, and the
+    /// feeling of the known place where the body stood at the last think, if there is one, as the mind
+    /// was left after that think.
+    pub fn rest_felt_parts(&self) -> (i32, i32, Option<i32>) {
+        let (x, y) = self.at.unwrap_or((i32::MIN, i32::MIN));
+        let top = self.st.act.iter().map(|x| x.1).max().unwrap_or(0).max(1);
+        let act = |n: u32| self.st.get(n);
+        let r = self.roles.rest;
+        let spot = self.place_index_at(x, y).map(|pl| self.felt_in(&self.store, self.place_nodes[pl], &self.mods, &act, top));
+        (self.felt_in(&self.store, r, &self.mods, &act, top), self.felt_in_x(&self.store, r, &self.mods, &act, top, false), spot)
+    }
     /// `felt` under given modulators, with what is on the mind as it was left after the last think.
     pub fn felt_with<F: Form + ?Sized>(&self, f: &F, p: u32, m: &Mods) -> i32 {
         let top = self.st.act.iter().map(|x| x.1).max().unwrap_or(0).max(1);
@@ -3292,7 +3319,10 @@ impl<S: Store> Mind<S> {
     /// it (a somatic marker). Round 2 (9.3): what answers a need (food, rest, comfort) counts by its
     /// salience (`act`, against `top`); stage 3's version (`Config::needs_in_choice`) multiplied it
     /// by the body's drive instead (food by hunger, rest by fatigue, comfort by the need for it).
-    pub fn felt_in<F: Form + ?Sized>(&self, f: &F, p: u32, m: &Mods, act: &dyn Fn(u32) -> i32, top: i32) -> i32 {
+    pub fn felt_in<F: Form + ?Sized>(&self, f: &F, p: u32, m: &Mods, act: &dyn Fn(u32) -> i32, top: i32) -> i32 { self.felt_in_x(f, p, m, act, top, true) }
+    /// `felt_in`, with `places` false leaving out the places the node is linked to
+    /// (`Config::rest_spot`: rest where I stand is felt as resting here feels).
+    fn felt_in_x<F: Form + ?Sized>(&self, f: &F, p: u32, m: &Mods, act: &dyn Fn(u32) -> i32, top: i32, places: bool) -> i32 {
         let neg_mood = (-m.mood).max(0) as i64;
         let (a, h, fa) = (m.arousal as i64, m.hunger as i64, m.fatigue as i64);
         // What comfort is worth now: tiredness, stress or a low mood (stage 3).
@@ -3336,7 +3366,7 @@ impl<S: Store> Mind<S> {
             // still sets how strongly a told fact is held.
             if self.cfg.felt_without_sources && e.ty == lt::SOURCE { continue; }
             let val = (f.val(e.to) + e.val).clamp(-1000, 1000) as i64;
-            if f.tags(e.to) & tag::PLACE != 0 { v += e.w as i64 * val / 2000; continue; }
+            if f.tags(e.to) & tag::PLACE != 0 { if places { v += e.w as i64 * val / 2000; } continue; }
             v += if val < 0 { e.w as i64 * val / 1000 * (1000 + 2 * a + neg_mood) / 1000 } else { e.w as i64 * good(val, f.tags(e.to), e.to) / 1000 };
         }
         // Round 2 (9.3), **the stick**: a place that holds nothing answering a need whose object is
@@ -3908,7 +3938,10 @@ impl<S: Store> Mind<S> {
         // rest itself feels; it competes with the best place (and a goal, at its margin).
         // `Config::rest_at_place`: at a known place as well.)
         if rest_pull > 0 && (here.is_none() || self.cfg.rest_at_place) && !self.skip_sleep {
-            let r = (rest_pull as i64 * self.felt_in(f, self.roles.rest, &self.mods, &|n| act(n), top).max(0) as i64 / 1000) as i32;
+            // (`Config::rest_spot`: rest here is felt as resting here feels: rest without the places it
+            // is linked to, and the place underfoot in full, a bad one too.)
+            let rf = if self.cfg.rest_spot { self.felt_in_x(f, self.roles.rest, &self.mods, &|n| act(n), top, false) + here.map_or(0, |pl| self.felt_in(f, pl, &self.mods, &|n| act(n), top)) } else { self.felt_in(f, self.roles.rest, &self.mods, &|n| act(n), top) };
+            let r = (rest_pull as i64 * rf.max(0) as i64 / 1000) as i32;
             let calm = self.calm_for_sleep();
             let beats = best.is_none_or(|b| r > total(&b)) && goal_score.is_none_or(|gs| (r as i64) * 1000 >= gs as i64 * (1000 + SWITCH_MARGIN) as i64);
             if r >= WALK_AT && beats && calm && self.puzzle.is_none_or(|pz| pz.strength < SEARCH_AT) && self.mods.fatigue >= NAP_AT && (!self.pressed(s) || stuck) {

@@ -3,7 +3,7 @@
 use fv_mind_lab::wild::bridge::{debt_after, debt_feel, MentalExt20, DEBT_FALL_S, DEBT_FORCE, DEBT_RISE_S, DEBT_WAKE};
 use fv_mind_lab::wild::save::{load, save};
 use fv_mind_lab::wild::sense::Act;
-use fv_mind_lab::wild::sim::{expand_mode, Sim, Spec, GAME_ARM};
+use fv_mind_lab::wild::sim::{expand_mode, Sim, Spec, GAME_ARM_29DEC as GAME_ARM};
 use fv_mind_lab::wild::world::TICK;
 
 fn mode() -> String { expand_mode(&format!("{GAME_ARM}+nonight+resthere+debtsleep")) }

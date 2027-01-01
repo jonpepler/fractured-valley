@@ -47,8 +47,12 @@ pub const MAGIC: &[u8; 8] = b"FVWILDCK";
 /// an older version only for a run with it off. 7 (31 Dec, lead note uxhv): the body is version
 /// 6's, byte for byte; runs now have `plants4` (`Switches::plants4`) on unless the mode says
 /// `noplants4`, and it is in the hash (`0x0173`). A version 6 or older file loads with it off: its
-/// places keep the stock they were saved with and grow as they did.
-pub const VERSION: u32 = 7;
+/// places keep the stock they were saved with and grow as they did. 8 (1 Jan 2027): the body is
+/// version 7's, byte for byte, but for a run with `resthere` or `nightmind`, which also holds each
+/// mind's rest where I stand (`mind::Config::rest_here`) and at a known place
+/// (`rest_at_place`): a newborn in a wanderer's old slot has them where the slot's founder hadn't.
+/// A version 7 file of such a run loads as before (refused if it holds such a birth).
+pub const VERSION: u32 = 8;
 /// The oldest version this build reads.
 pub const VERSION_OLDEST: u32 = 2;
 /// The body form of a file version.
@@ -297,6 +301,11 @@ impl Ck for Sim {
         if self.setup.bridge.debt_sleep || self.setup.bridge.night_mind { for v in self.folk.iter_mut() { v.ext20.ck(c); } }
         // (`nightmind`'s body clock.)
         if self.setup.bridge.night_mind { for v in self.folk.iter_mut() { v.ext27.ck(c); } }
+        // (Version 8: rest where I stand, and at a known place too, are set when a mind is founded, by
+        // whether it's a wanderer, so a newborn in a wanderer's old slot has them where the slot's
+        // founding mind hadn't, and the rebuilt run can't give them back: they are saved. Found when
+        // `nightmind` went into the game's arm: a run with such a birth reloaded to another hash.)
+        if c.ver >= 8 && (self.setup.resthere || self.setup.bridge.night_mind) { for v in self.folk.iter_mut() { v.p.m.cfg.rest_here.ck(c); v.p.m.cfg.rest_at_place.ck(c); } }
         // (`relief`'s last felt needs and counts, only for a mode that uses it.)
         // (`relief2`: the stay, and the links relief owns. Those are set when a mind is founded, by
         // whether it's a wanderer, so a newborn in a wanderer's old slot differs from the slot's
