@@ -3506,13 +3506,21 @@ fn exchange(w: &mut World, p: &mut Piece, skip: &std::collections::BTreeSet<[usi
             bc.skin.0 -= q;
             gc.energy.0 += q;
         }
-        // Surface with core.
+        // Surface with core, by the grid's own rule (`chem`'s): an opaque
+        // solid's conductivity across half a cell, a twig's or blade's over
+        // its own thickness (`chem::blade_core`); at most what evens them.
+        // (It was an eighth of their gap a tick, whatever the substance: a
+        // sleeping stone's core followed its skin, where a grid stone's
+        // lags by hundreds of kelvin as a real one's does.)
         let cc = bc.core_capacity(&subs).0;
         if cs > 0 && cc > 0 {
-            let dt = (bc.surface_temperature(&subs).0 - bc.solid_temperature(&subs).0) as i128;
-            let q = (dt * cs.min(cc) as i128 / 8 / 1_000_000) as i64;
-            bc.skin.0 -= q;
-            bc.solid_energy.0 += q;
+            let g = if bc.opaque(&subs) { Conductance(subs[bc.substance as usize].conductivity * 2 * CELL_MM) } else { crate::chem::blade_core(bc, &subs) };
+            let mut q = (g * (bc.surface_temperature(&subs) - bc.solid_temperature(&subs))) * crate::world::TICK;
+            let shared = (bc.skin + bc.solid_energy) / (HeatCapacity(cs) + HeatCapacity(cc));
+            let limit = bc.skin - HeatCapacity(cs) * shared;
+            if q.0.abs() > limit.0.abs() { q = limit }
+            bc.skin -= q;
+            bc.solid_energy += q;
         }
         // Pore gas with the cell's gas: each gas carries its own heat,
         // c_v × T at the temperature of the gas it leaves, and vapour its

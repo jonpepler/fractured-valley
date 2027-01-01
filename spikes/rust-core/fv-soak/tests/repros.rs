@@ -2247,24 +2247,31 @@ fn a_hot_stone_landing_in_water_holds_none_liquid() {
 /// Bug 109 (found while tracing 108): a stone that falls among grass sleeps there,
 /// and a sleeping piece trades heat only with a cell without anything solid
 /// (`exchange` in bodies.rs). So at 900 °C it neither cools nor scorches the
-/// grass. On bare soil it is squared up into the grid, and still air and the
-/// ground take 10 °C off it in a minute.
+/// grass. On bare soil it is squared up into the grid, and its glow, the air
+/// and the ground take about 50 °C off its mean temperature in a minute (its
+/// skin to some 430 °C, its core only 10 °C, as in a real 10 cm stone).
 #[test]
 fn a_hot_stone_fallen_in_grass_cools() {
+    use fv_core::substance::STONE;
+    // The stone's mean temperature (its heat over its capacity) and its skin,
+    // after a minute: the hottest stone cell, in the grid or in a piece.
     let cooled = |cut: &str| {
         let sc = fv_soak::Scenario::parse(&format!("scene ground 8 8 8 1\n{cut}put lo4 lo4 3 1x1x1 solid:1 900\nstep 1200\n")).unwrap();
         let mut seen = vec![];
         fv_soak::watch(&sc, |s, _| {
             let sim = s.sim();
+            let subs = &sim.world.subs;
             let cells = sim.world.cells.iter().chain(sim.bodies.pieces.iter().flat_map(|p| p.cells.iter().map(|(_, c)| c)));
-            seen.push(cells.filter(|c| c.substance == fv_core::substance::STONE).map(|c| c.solid_temperature(&sim.world.subs).celsius_f64()).fold(f64::MIN, f64::max));
+            let c = cells.filter(|c| c.substance == STONE).max_by_key(|c| c.solid_temperature(subs).0).unwrap();
+            let mean = (c.skin + c.solid_energy) / c.solid_capacity(subs);
+            seen.push((mean.celsius_f64(), c.surface_temperature(subs).celsius_f64()));
         });
-        seen[0] - seen[seen.len() - 1]
+        (seen[0].0 - seen[seen.len() - 1].0, seen[seen.len() - 1].1)
     };
-    let bare = cooled("put lo1 lo1 0 6x6x1 air 15\n");
-    assert!(bare > 5.0, "on bare soil it cools by {bare:.1} °C in a minute");
-    let grass = cooled("");
-    assert!(grass > 5.0, "in grass it cools by {grass:.1} °C in a minute, on bare soil by {bare:.1}");
+    let (bare, bare_skin) = cooled("put lo1 lo1 0 6x6x1 air 15\n");
+    assert!(bare > 5.0, "on bare soil it cools by {bare:.1} °C in a minute (skin at {bare_skin:.0} °C)");
+    let (grass, grass_skin) = cooled("");
+    assert!(grass > 5.0, "in grass it cools by {grass:.1} °C in a minute (skin at {grass_skin:.0} °C), on bare soil by {bare:.1} (skin at {bare_skin:.0} °C)");
 }
 
 /// Bug 110 (host p7 seed 6355267): a person stands on the 10 cm of soil over a
