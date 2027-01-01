@@ -73,6 +73,8 @@ pub enum Mode {
     Collapse(crate::collapse::Collapse),
     /// Drinking from open water (see `drink`).
     Drink(crate::drink::Drinking),
+    /// Cropping grass or leaves by mouth (see `graze`).
+    Graze(crate::graze::Grazing),
 }
 
 /// Where a foot is planted: the support cell and the point on its top face,
@@ -661,6 +663,11 @@ pub struct Body {
     /// How much of what's in the stomach and mouth is mineral, µg: it can't
     /// be digested.
     pub gut_ash: i64,
+    /// How much of what's in the stomach is plant that can't be digested, µg: its
+    /// volatile matter and its char (`graze`).
+    pub dung: [i64; 2],
+    /// The same of food still to be digested: dung once it has been, a share at a time.
+    pub waste: [i64; 2],
     /// Water its lean tissue is short of, µg: what it lost in blood beyond
     /// that tissue's own (`bleed`). `lean` counts the tissue as if it had it.
     pub thirst: i64,
@@ -725,6 +732,8 @@ impl std::fmt::Debug for Body {
         }
         d.field("active_sum", &self.active_sum).field("asleep", &self.asleep).field("lean", &self.lean).field("gut_water", &self.gut_water).field("gut_heat", &self.gut_heat)
             .field("gut_ash", &self.gut_ash).field("absorbed", &self.absorbed).field("absorbed_q", &self.absorbed_q);
+        if self.dung != [0; 2] { d.field("dung", &self.dung); }
+        if self.waste != [0; 2] { d.field("waste", &self.waste); }
         if self.thirst != 0 { d.field("thirst", &self.thirst); }
         if (self.bladder, self.urea, self.urea_owed) != (0, 0, 0) { d.field("bladder", &self.bladder).field("urea", &self.urea).field("urea_owed", &self.urea_owed); }
         if self.wounds != Default::default() || (self.bleeds, self.unbled) != (0, 0) || self.faint != Default::default() { d.field("wounds", &self.wounds).field("bleeds", &self.bleeds).field("unbled", &self.unbled).field("faint", &self.faint); }
@@ -745,7 +754,7 @@ impl Body {
     pub fn new(id: u64, build: Build, frame: i64, pos: [i64; 3], store_uj: i64) -> Body {
         let mut b = Body {
             id, build, frame, lean: frame - (store_uj / FAT_UJ_PER_UG).clamp(0, frame), pos, vel: [0; 3], facing: [1000, 0], turn: 0, mode: Mode::Stand, next: None, toward: None, drawn: Drawn(None), light: crate::sight::BRIGHT, seen: Default::default(), stumbles: 0, feet: [None, None], phase: 0, swing: 0,
-            hands: [None, None], store: q_of_uj(store_uj), heat: 0, stomach_mass: 0, stomach: 0, gut_water: 0, gut_heat: 0, gut_ash: 0, thirst: 0, bladder: 0, urea: 0, urea_owed: 0, wounds: Default::default(), bleeds: 0, unbled: 0, faint: Default::default(), rise: Default::default(), absorbed: 0, absorbed_q: 0, harm: 0,
+            hands: [None, None], store: q_of_uj(store_uj), heat: 0, stomach_mass: 0, stomach: 0, gut_water: 0, gut_heat: 0, gut_ash: 0, dung: [0; 2], waste: [0; 2], thirst: 0, bladder: 0, urea: 0, urea_owed: 0, wounds: Default::default(), bleeds: 0, unbled: 0, faint: Default::default(), rise: Default::default(), absorbed: 0, absorbed_q: 0, harm: 0,
             start_energy: 0, start_mass: 0, taken: 0, given: 0, taken_mass: 0, given_mass: 0, gravity_work: 0, starving: 0,
             fore: [None, None], gait: Gait::default(), active_sum: 0, asleep: false,
         };
@@ -766,7 +775,7 @@ impl Body {
 
     /// Every store of energy, q.
     pub fn energy(&self) -> i128 {
-        self.store + self.warm_q() + self.heat + self.stomach + self.gut_heat + self.mouth().1 + self.hands.iter().flatten().map(|h| h.energy).sum::<i128>() + kinetic(self.mass(), self.vel)
+        self.store + self.warm_q() + self.heat + self.stomach + q_of_uj(crate::graze::chemical(self.dung) + crate::graze::chemical(self.waste)) + self.gut_heat + self.mouth().1 + self.hands.iter().flatten().map(|h| h.energy).sum::<i128>() + kinetic(self.mass(), self.vel)
     }
 
     /// Its fat, µg: what of its frame isn't lean tissue.
@@ -824,7 +833,7 @@ impl Body {
     pub fn first_impossible(&self) -> Option<&'static str> {
         let (m, e) = self.mouth();
         [("frame", self.frame as i128), ("lean tissue", self.lean as i128), ("fat", self.fat() as i128), ("thirst", self.thirst as i128), ("water in its tissue", (crate::die::flesh_parts(self.lean).1 - self.thirst) as i128), ("bladder", self.bladder as i128), ("urea", self.urea as i128), ("heat", self.heat), ("stomach", self.stomach_mass as i128), ("food energy in the stomach", self.stomach),
-         ("water in the gut", self.gut_water as i128), ("ash in the gut", self.gut_ash as i128), ("warmth of the gut", self.gut_heat), ("food absorbed", self.absorbed as i128), ("mouth", m as i128), ("food energy in the mouth", e)]
+         ("water in the gut", self.gut_water as i128), ("ash in the gut", self.gut_ash as i128), ("dung", self.dung[0].min(self.dung[1]) as i128), ("waste in the food", self.waste[0].min(self.waste[1]) as i128), ("warmth of the gut", self.gut_heat), ("food absorbed", self.absorbed as i128), ("mouth", m as i128), ("food energy in the mouth", e)]
             .into_iter().find(|x| x.1 < 0).map(|x| x.0)
             .or_else(|| self.hands.iter().flatten().any(|h| h.water < 0 || h.energy < 0 || h.solid.iter().any(|&v| v < 0)).then_some("hands"))
     }

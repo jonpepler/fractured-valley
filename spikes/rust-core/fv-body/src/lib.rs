@@ -22,6 +22,7 @@ pub mod drink;
 pub mod eat;
 pub mod fall;
 pub mod fly;
+pub mod graze;
 pub mod ground;
 pub mod joint;
 pub mod lying;
@@ -80,6 +81,10 @@ pub enum Act {
     /// reach (`drink`): `Drank` once it is up again. Only a mind's choice
     /// should call this.
     Drink { cell: [i64; 3], mass: i64 },
+    /// A four-footed body crops grass or leaves by mouth at `cell`, which must be in
+    /// reach, and round it, up to `dry` µg of dry matter (`graze`): `Ate` once its head
+    /// is up again. Others: `Refused`.
+    Graze { cell: [i64; 3], dry: i64 },
     /// Empty its bladder where it is, standing or at rest, still
     /// (`urine`): `Relieved` at once, and it goes on as it was. `Refused` with
     /// nothing in it, on the move, or with no soil in reach.
@@ -118,7 +123,7 @@ pub struct Bodies {
     /// temperature, q (`bleed`): they gave this and what the world's books
     /// took. Saved.
     pub soaked_q: i128,
-    /// How many times a body has bled or emptied its bladder onto the ground:
+    /// How many times a body has bled, emptied its bladder or let dung go onto the ground:
     /// `soaked_q` moves only with it. Saved.
     pub pours: u64,
     /// Whether bodies lose water all day (`water`). Off until their minds can
@@ -280,7 +285,7 @@ impl Bodies {
         let was_walk = matches!(b.mode, Mode::Walk { .. });
         let was_eat = matches!(b.mode, Mode::Eat(_));
         let was_take = matches!(b.mode, Mode::Take(_));
-        let was_drink = matches!(b.mode, Mode::Drink(_));
+        let was_drink = matches!(b.mode, Mode::Drink(_) | Mode::Graze(_));
         // Only standing still or a new walk replaces an eat, a take or a drink.
         if (was_eat || was_take || was_drink) && !matches!(act, Act::Stand | Act::WalkTo { .. }) { return Some(Outcome::Refused) }
         // On the move it brakes first, and then does it ([`Body::next`]). (A leap at
@@ -308,7 +313,7 @@ impl Bodies {
         }
         if was_drink {
             pending.push((id, Outcome::Interrupted));
-            if let Some(o) = drink::stop(b) { pending.push((id, o)) }
+            if let Some(o) = drink::stop(b).or_else(|| graze::stop(b)) { pending.push((id, o)) }
             b.mode = Mode::Stand;
         }
         // A posture or a crouch the new act replaces (a lying body gets up).
@@ -331,6 +336,7 @@ impl Bodies {
             Act::Take { cell, hand } if b.build.plan == Plan::Biped && rest::at_feet(b, cell) => rest::take_kneeling(b, cell, hand, sim),
             Act::Take { cell, hand } => eat::take(b, cell, hand, sim),
             Act::Drink { cell, mass } => drink::start(b, cell, mass, sim),
+            Act::Graze { cell, dry } => graze::start(b, cell, dry, sim),
             Act::Eat { hand } => eat::start(b, hand, &sim.world.subs),
             Act::Hug { partner } => joint::hug(&mut self.list, id, partner, sim.world.tick),
             Act::Carry { partner } => joint::carry(&mut self.list, id, partner, sim.world.tick),
@@ -343,7 +349,7 @@ impl Bodies {
         // Refused as it walks: it goes on, and does what it was braking for.
         if was_walk && r == Some(Outcome::Refused) {
             if let Some(b) = self.get_mut(id) { *b = was; (b.next, b.turn) = (told, turn) }
-        } else if r.is_none() && matches!(act, Act::Take { .. } | Act::Drink { .. } | Act::ClimbTo { .. } | Act::Pounce { .. }) {
+        } else if r.is_none() && matches!(act, Act::Take { .. } | Act::Drink { .. } | Act::Graze { .. } | Act::ClimbTo { .. } | Act::Pounce { .. }) {
             // It can, but it would have to swing round to: it turns to it first.
             let b = self.get_mut(id).expect("it acts");
             let to = b.facing;
@@ -525,7 +531,7 @@ impl Bodies {
             // The breath before anything it does this tick, so what it does
             // is done at the weight it then has; and before its skin sheds
             // heat, which the breath carries off too (`give_heat`, below).
-            if tick % HEAT_EVERY == 0 { breath::take_up_water(b); let air = air_cells(b, sim); let burnt = breath::breathe(b, sim, &air); if self.dries { water::lose(b, sim, burnt, &air); urine::kidneys(b, sim, &mut self.wetted, &mut self.soaked_q, &mut self.pours) } }
+            if tick % HEAT_EVERY == 0 { breath::take_up_water(b); let air = air_cells(b, sim); let burnt = breath::breathe(b, sim, &air); if self.dries { water::lose(b, sim, burnt, &air); urine::kidneys(b, sim, &mut self.wetted, &mut self.soaked_q, &mut self.pours) } graze::lets_go(b, sim, &mut self.soaked_q, &mut self.pours) }
             // (With `eyes` off it sees all there is.)
             if self.eyes { sight::look(b, sim) } else if b.light != sight::BRIGHT || b.seen != Default::default() || b.stumbles > 0 {
                 sight::sees_by(b, sight::BRIGHT);
@@ -578,6 +584,15 @@ impl Bodies {
                     if supported(b, &sim.world) { drink::step(b, d, sim) } else {
                         out.push((b.id, Outcome::Interrupted));
                         let had = drink::stop(b);
+                        b.lift_feet();
+                        b.mode = Mode::Fall { from_z: b.pos[2] };
+                        had
+                    }
+                }
+                Mode::Graze(g) => {
+                    if supported(b, &sim.world) { graze::step(b, g, sim) } else {
+                        out.push((b.id, Outcome::Interrupted));
+                        let had = graze::stop(b);
                         b.lift_feet();
                         b.mode = Mode::Fall { from_z: b.pos[2] };
                         had

@@ -79,7 +79,7 @@ pub fn stomach_max(b: &Body) -> i64 {
 }
 
 /// Whether its mouth or hands get to cell `c`.
-fn reaches(b: &Body, c: [i64; 3]) -> bool {
+pub(crate) fn reaches(b: &Body, c: [i64; 3]) -> bool {
     if b.build.plan == Plan::Biped { return crate::eat::reach2(b, c) <= b.build.arm as i128 * b.build.arm as i128 }
     // An animal's nose: out in front as far as half its body and its neck, and
     // down to a quarter of a leg under its feet [U].
@@ -121,7 +121,7 @@ pub fn step(b: &mut Body, mut d: Drinking, sim: &mut Sim) -> Option<Outcome> {
                 let some = sip(b, &d, full - had, sim);
                 (had, d.mass) = (had + some, d.mass + some);
                 if had >= full || d.mass >= d.want || water(sim, d.cell) > 0 { break }
-                let Some(c) = beside(b, d.cell, sim) else { break };
+                let Some(c) = beside(b, d.cell, &|c| water(sim, c) > 0) else { break };
                 d.cell = c;
             }
             if had == 0 || d.mass >= d.want { (d.stage, d.t) = (Stage::Up, 0) }
@@ -135,14 +135,14 @@ pub fn step(b: &mut Body, mut d: Drinking, sim: &mut Sim) -> Option<Outcome> {
     None
 }
 
-/// The nearest open water to a cell `c` drunk dry, within [`BESIDE`] of it and
-/// in the body's reach.
-fn beside(b: &Body, c: [i64; 3], sim: &Sim) -> Option<[i64; 3]> {
+/// The nearest cell with something in it (`has`) to a cell `c` drunk dry or cropped,
+/// within [`BESIDE`] of it, no higher, and in the body's reach.
+pub(crate) fn beside(b: &Body, c: [i64; 3], has: &dyn Fn([i64; 3]) -> bool) -> Option<[i64; 3]> {
     let r = cells_ceil(BESIDE);
     let mut near: Vec<(i64, [i64; 3])> = Vec::new();
     for z in -r..=0 { for y in -r..=r { for x in -r..=r {
         let at = [c[0] + x, c[1] + y, c[2] + z];
-        if water(sim, at) > 0 && reaches(b, at) { near.push((x * x + y * y + z * z, at)) }
+        if has(at) && reaches(b, at) { near.push((x * x + y * y + z * z, at)) }
     } } }
     near.into_iter().min().map(|n| n.1)
 }

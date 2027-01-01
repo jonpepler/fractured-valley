@@ -441,7 +441,8 @@ fn biped_figure(b: &Body, w: Option<&World>, partner: Option<&Body>, tick: u64, 
     let fr = frame_turning(b, frac);
     let t = tick as f32 + frac;
     let (pose, hint, phase) = match &b.mode {
-        Mode::Stand => (stand(b, &r, fr, t), Hint::Stand, 0),
+        // (Only a four-footed body grazes: `quad_figure`.)
+        Mode::Stand | Mode::Graze(_) => (stand(b, &r, fr, t), Hint::Stand, 0),
         Mode::Walk { speed, .. } => walk(b, w, &r, fr, crate::walk::pace(b, *speed), frac),
         Mode::Fall { .. } => (fall(b, &r, fr, t, frac), Hint::Alert, 0),
         Mode::Lie { ticks } => {
@@ -1927,14 +1928,25 @@ fn quad_figure(b: &Body, w: Option<&World>, q: &crate::body::Quad, tick: u64, fr
             look.lie = 1.0 - min_jerk(up.clamp(0.0, 1.0));
             for k in 0..4 { feet[k] = planted(k) }
         }
-        Mode::Drink(d) => {
-            // Head down to the water, the snout working a little in it.
+        Mode::Drink(_) | Mode::Graze(_) => {
+            // Head down to the water (or to the leaf), the snout working a little in it.
+            let (z, low) = match &b.mode { Mode::Drink(d) => (d.cell[2], d.low(frac)), Mode::Graze(g) => (g.cell[2], g.low(frac)), _ => unreachable!() };
             hint = Hint::Graze;
             for k in 0..4 { feet[k] = planted(k) }
             let sp = quad_spine(b, &r, fr, g0, &feet, &look);
-            let mut hd = head_down(&r, fr, sp.1, d.cell[2] as f32 / K, None);
-            hd[2][2] += 0.03 * (t * 1.9).sin();
-            look.head = Some(lerp3(quad_head(&r, fr, sp.1, &sp, &look), hd, min_jerk(d.low(frac))));
+            let mut hd = head_down(&r, fr, sp.1, z as f32 / K, None);
+            match &b.mode {
+                Mode::Graze(g) => {
+                    // Each mouthful at its own spot along the grass, and a tug as it comes
+                    // away; the jaw works in between.
+                    let (fore, side, up) = g.mouth(crate::graze::mouthful(b), frac);
+                    let go = mul(comb(&[(fr.f, fore), (fr.l, side), (UP, up)]), r.head);
+                    hd[1] = add(hd[1], mul(go, 0.7));
+                    hd[2] = add(hd[2], go);
+                }
+                _ => hd[2][2] += 0.03 * (t * 1.9).sin(),
+            }
+            look.head = Some(lerp3(quad_head(&r, fr, sp.1, &sp, &look), hd, min_jerk(low)));
         }
         Mode::Eat(_) => {
             hint = Hint::Graze;
@@ -2357,7 +2369,7 @@ fn rise(joint: usize) -> (f32, f32) {
 }
 
 fn kind(m: &Mode) -> u8 {
-    match m { Mode::Stand => 0, Mode::Walk { .. } => 1, Mode::Fall { .. } => 2, Mode::Lie { .. } => 3, Mode::Climb(_) => 4, Mode::Joint(_) => 5, Mode::Eat(_) => 6, Mode::Take(_) => 7, Mode::Posture(_) => 8, Mode::Pounce(_) => 9, Mode::Fly(_) => 10, Mode::Rest(_) => 11, Mode::Collapse(_) => 12, Mode::Drink(_) => 13 }
+    match m { Mode::Stand => 0, Mode::Walk { .. } => 1, Mode::Fall { .. } => 2, Mode::Lie { .. } => 3, Mode::Climb(_) => 4, Mode::Joint(_) => 5, Mode::Eat(_) => 6, Mode::Take(_) => 7, Mode::Posture(_) => 8, Mode::Pounce(_) => 9, Mode::Fly(_) => 10, Mode::Rest(_) => 11, Mode::Collapse(_) => 12, Mode::Drink(_) => 13, Mode::Graze(_) => 14 }
 }
 
 /// An animal getting up to stand, ticks (1.1 s) [U].

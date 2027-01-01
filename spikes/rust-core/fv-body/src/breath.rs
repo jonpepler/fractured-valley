@@ -100,19 +100,25 @@ pub fn due(b: &Body) -> Due {
 
 /// What of the stomach's contents can still be digested, µg: not its water
 /// and mineral (`gut_water` and `gut_ash` count the mouth's too), nor what is
-/// already absorbed.
-fn digestible(b: &Body) -> i64 {
+/// already absorbed, nor what never can be (`waste` and `dung`).
+pub(crate) fn digestible(b: &Body) -> i64 {
     let in_mouth = match &b.mode { Mode::Eat(e) => e.mouth_mass - e.mouth_dry, _ => 0 };
-    (b.stomach_mass - (b.gut_water + b.gut_ash - in_mouth) - b.absorbed).max(0)
+    (b.stomach_mass - (b.gut_water + b.gut_ash - in_mouth) - b.absorbed - b.waste[0] - b.waste[1] - b.dung[0] - b.dung[1]).max(0)
 }
 
 /// Digestion of `d` q of the stomach's food energy into the store: its
 /// share of the dry organic matter there is absorbed, to be breathed out or
-/// kept as fat at the next breath. (The food in the mouth isn't in it yet.)
+/// kept as fat at the next breath, and the waste that came with it is dung. (The
+/// food in the mouth isn't in it yet.)
 pub fn digest(b: &mut Body, d: i128) {
     let d = d.min(b.stomach);
     if d <= 0 { return }
     let m = (digestible(b) as i128 * d / b.stomach) as i64;
+    for k in 0..2 {
+        let w = (b.waste[k] as i128 * d / b.stomach) as i64;
+        b.waste[k] -= w;
+        b.dung[k] += w;
+    }
     b.stomach -= d;
     b.store += d;
     b.absorbed += m;
@@ -188,6 +194,8 @@ pub fn mouth_at(b: &Body) -> [i64; 3] {
             let ahead = q.body / 2 + neck / 2;
             match m {
                 Mode::Posture(p) if p.posture == Posture::Graze => (ahead, h / 20),
+                // (At what it crops, once its head is down to it.)
+                Mode::Graze(g) if g.stage == crate::drink::Stage::Drink => (ahead, (g.cell[2] * CELL + CELL / 2 - b.pos[2]).clamp(h / 20, h)),
                 // (Nose round to the left, by its tail: `pose`.)
                 Mode::Posture(p) if p.posture == Posture::Curled => {
                     let (back, left, up) = (q.body / 8, q.body * 3 / 10, neck / 3);

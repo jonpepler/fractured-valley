@@ -226,7 +226,8 @@ pub(crate) fn put(b: &mut Body, sim: &mut Sim, at: [i64; 3], solid: [i64; 3], wa
     for k in 0..3 { new.solid[k].0 += solid[k] }
     new.water.0 += water;
     let chem = new.chemical(subs).0 - old.chemical(subs).0;
-    let (was, moved) = (b.warm_q(), kinetic(b.mass(), b.vel));
+    let held = |b: &Body| b.warm_q() + b.gut_heat + q_of_uj(crate::graze::chemical(b.waste) + crate::graze::chemical(b.dung));
+    let (was, moved) = (held(b), kinetic(b.mass(), b.vel));
     leave(b, 1);
     let fall = potential(m, from - ground::top_um(at[2]));
     let Energy(warm) = (new.solid_capacity(subs) - old.solid_capacity(subs)) * BODY_T;
@@ -240,7 +241,7 @@ pub(crate) fn put(b: &mut Body, sim: &mut Sim, at: [i64; 3], solid: [i64; 3], wa
     let given = chem + heat;
     // All its tissue held of it that the cell doesn't now, to the last bit, so
     // that nobody's heat pays for the rounding.
-    let beyond = was - b.warm_q() - q_of_uj(chem + warm);
+    let beyond = was - held(b) - q_of_uj(chem + warm);
     sim.books.commands += given as i128;
     sim.books.commands_mass += m as i128;
     b.gravity_work += fall;

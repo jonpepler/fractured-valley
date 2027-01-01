@@ -12,7 +12,8 @@
 //! Between them, whoever drives the bodies keeps what [`crate::Bodies::step`]
 //! last gave it: outcomes are given out once.
 //!
-//! ## Layout (version 29, the byte 'T': as v28 with what a body has `seen` and how long
+//! ## Layout (version 30, the byte 'U': as v29 with grazing, mode 14 and act 13, and a body's
+//! `dung` and `waste` after its `gut_ash`. Version 29, 'T', was v28 with what a body has `seen` and how long
 //! it `stumbles` after its `light`. Version 28, 'S', was v27 with where a body turns `toward`
 //! after its `next`. Version 27, 'R', was v26 with a body's `light` after its
 //! `next`, `Bodies::eyes` after `dries` and outcome 22. Version 26, 'Q', was v25
@@ -53,7 +54,7 @@
 //! 2 was v1 plus a build's mass and plan, and a body's fore feet and gait)
 //!
 //! ```text
-//! "FVBT"                       magic: "FVB" + version byte b'T' (twenty-nine)
+//! "FVBU"                       magic: "FVB" + version byte b'U' (thirty)
 //! u32 n, then n × Body          in list order
 //! u32 m, then m × ([i64;3] cell, i64 µN)   Bodies::loads, as is
 //! u32 k, then k × (u64 id, Outcome)        Bodies::pending, in order
@@ -81,6 +82,7 @@ use crate::climb::{ONE as GRIP_ONE, Climbing, Grip, Hold, At, Phase, Search, Way
 use crate::drink::{Drinking, Stage as DStage};
 use crate::eat::{Eating, Taking};
 use crate::fly::{Flying, Stage as FStage};
+use crate::graze::Grazing;
 use crate::joint::{Joint, Role, Stage};
 use crate::rest::{Resting, Stage as RStage, Then};
 use crate::wild::{Posing, Posture, Pouncing, Stage as PStage};
@@ -91,7 +93,7 @@ use fv_core::ext_tags::BODIES;
 use fv_core::sim::Sim;
 
 /// The format's magic: "FVB" and the version.
-pub const MAGIC: &[u8; 4] = b"FVBT";
+pub const MAGIC: &[u8; 4] = b"FVBU";
 /// The first version [`decode`] still reads (24 December 2026, 07:48 UTC; the browser's worlds
 /// have kept their people since 06:55). Every one since only added fields. What an older save
 /// hasn't got is given the value of a healthy person who was doing nothing of the kind: see
@@ -267,7 +269,7 @@ pub fn sound(b: &Body) -> Result<(), String> {
     }
     ok("a frame", b.frame as i128, 1, HEAVY)?;
     ok("lean tissue", b.lean as i128, 0, HEAVY)?;
-    for (what, v) in [("a stomach", b.stomach_mass), ("a gut's water", b.gut_water), ("a gut's mineral", b.gut_ash), ("a thirst", b.thirst), ("a bladder", b.bladder), ("urea", b.urea), ("digested food", b.absorbed), ("blood", b.bleeds), ("blood kept", b.unbled)] { ok(what, v as i128, 0, HEAVY)? }
+    for (what, v) in [("a stomach", b.stomach_mass), ("a gut's water", b.gut_water), ("a gut's mineral", b.gut_ash), ("dung", b.dung[0]), ("dung's char", b.dung[1]), ("waste", b.waste[0]), ("waste's char", b.waste[1]), ("a thirst", b.thirst), ("a bladder", b.bladder), ("urea", b.urea), ("digested food", b.absorbed), ("blood", b.bleeds), ("blood kept", b.unbled)] { ok(what, v as i128, 0, HEAVY)? }
     ok("urea to come", b.urea_owed as i128, -HEAVY * 1000, HEAVY * 1000)?;
     for (what, v) in [("a store", b.store), ("heat", b.heat), ("food", b.stomach), ("a gut's heat", b.gut_heat), ("digested energy", b.absorbed_q), ("energy at first", b.start_energy), ("energy taken", b.taken), ("energy given", b.given), ("gravity's work", b.gravity_work), ("a day's effort", b.active_sum)] { ok(what, v, -MUCH, MUCH)? }
     for (what, v) in [("a mass at first", b.start_mass), ("mass taken", b.taken_mass), ("mass given", b.given_mass)] { ok(what, v as i128, 0, 1 << 60)? }
@@ -340,6 +342,13 @@ pub fn sound(b: &Body) -> Result<(), String> {
             if let Some(t) = &r.take { taking(t)? }
         }
         Mode::Drink(d) => { at("water", &d.cell)?; ok("a wish to drink", d.want as i128, 0, i64::MAX as i128)?; ok("a drink", d.mass as i128, 0, HEAVY)?; for v in [d.t, d.down] { ok("a time to drink", v as i128, 0, HOUR)? } }
+        Mode::Graze(g) => {
+            at("leaves", &g.cell)?;
+            ok("a wish to eat", g.want as i128, 0, i64::MAX as i128)?;
+            for v in [g.dry, g.mass] { ok("a meal", v as i128, 0, HEAVY)? }
+            ok("a meal's energy", g.energy as i128, 0, 1 << 60)?;
+            ok("a time to graze", g.t as i128, 0, 1 << 31)?;
+        }
         Mode::Collapse(c) => {
             // (Both go on being counted for as long as it lies there, days perhaps.)
             for v in [c.t, c.still] { ok("a collapse", v as i128, 0, 1 << 31)? }
@@ -355,6 +364,7 @@ pub fn sound(b: &Body) -> Result<(), String> {
         Some(Act::ClimbTo { goal } | Act::FlyTo { goal }) => at("a goal", goal),
         Some(Act::Take { cell, .. }) => at("a cell to take from", cell),
         Some(Act::Drink { cell, mass }) => { at("water", cell)?; ok("a wish to drink", *mass as i128, 0, i64::MAX as i128) }
+        Some(Act::Graze { cell, dry }) => { at("leaves", cell)?; ok("a wish to eat", *dry as i128, 0, i64::MAX as i128) }
         Some(Act::Pounce { target }) => at("prey", target),
         Some(Act::Stand | Act::LetGo | Act::Hug { .. } | Act::Carry { .. } | Act::Eat { .. } | Act::Relieve | Act::Posture(_)) | None => Ok(()),
     }
@@ -402,7 +412,7 @@ impl W {
 
 fn put_body(w: &mut W, b: &Body, version: u8) {
     let Body {
-        id, build, frame, lean, pos, vel, facing, turn, mode, next, toward, drawn: _, light, seen, stumbles, feet, phase, swing, hands, store, heat, stomach_mass, stomach, gut_water, gut_heat, gut_ash, thirst, bladder, urea, urea_owed, wounds, bleeds, unbled, faint, rise, absorbed, absorbed_q, harm,
+        id, build, frame, lean, pos, vel, facing, turn, mode, next, toward, drawn: _, light, seen, stumbles, feet, phase, swing, hands, store, heat, stomach_mass, stomach, gut_water, gut_heat, gut_ash, dung, waste, thirst, bladder, urea, urea_owed, wounds, bleeds, unbled, faint, rise, absorbed, absorbed_q, harm,
         start_energy, start_mass, taken, given, taken_mass, given_mass, gravity_work, starving, fore, gait,
         active_sum, asleep,
     } = b;
@@ -431,6 +441,7 @@ fn put_body(w: &mut W, b: &Body, version: u8) {
     w.i64(*gut_water);
     w.i128(*gut_heat);
     w.i64(*gut_ash);
+    if version >= b'U' { w.i64s(dung); w.i64s(waste) }
     if version >= b'G' { w.i64(*thirst) }
     if version >= b'J' { w.i64(*bladder) }
     if version >= b'J' { w.i64(*urea) }
@@ -608,6 +619,13 @@ fn put_mode(w: &mut W, m: &Mode) {
             w.u32(*down);
             w.u8(match stage { DStage::Down => 0, DStage::Drink => 1, DStage::Up => 2 });
         }
+        Mode::Graze(Grazing { cell, want, dry, mass, energy, t, stage }) => {
+            w.u8(14);
+            w.i64s(cell);
+            for v in [want, dry, mass, energy] { w.i64(*v) }
+            w.u32(*t);
+            w.u8(match stage { DStage::Down => 0, DStage::Drink => 1, DStage::Up => 2 });
+        }
         Mode::Collapse(Collapse { t, still, at, was, from }) => {
             w.u8(12);
             w.u32(*t);
@@ -747,6 +765,7 @@ fn put_act(w: &mut W, a: &Act) {
         Act::Posture(p) => { w.u8(10); w.u8(posture_tag(*p)) }
         Act::Pounce { target } => { w.u8(11); w.i64s(target) }
         Act::FlyTo { goal } => { w.u8(12); w.i64s(goal) }
+        Act::Graze { cell, dry } => { w.u8(13); w.i64s(cell); w.i64(*dry) }
     }
 }
 
@@ -852,6 +871,9 @@ fn get_body(r: &mut R) -> Result<Body, String> {
         gut_water: r.i64()?,
         gut_heat: r.i128()?,
         gut_ash: r.i64()?,
+        // (Nothing in it that it can't digest: everything eaten was.)
+        dung: r.since(b'U', [0; 2], R::i64s)?,
+        waste: r.since(b'U', [0; 2], R::i64s)?,
         // (Short of no water, its bladder empty, and nothing owed to it.)
         thirst: r.since(b'G', 0, R::i64)?,
         bladder: r.since(b'J', 0, R::i64)?,
@@ -924,7 +946,7 @@ fn get_wounds(r: &mut R) -> Result<fv_wounds::Wounds, String> {
 }
 
 fn get_mode(r: &mut R) -> Result<Mode, String> {
-    Ok(match r.tag("mode", 13)? {
+    Ok(match r.tag("mode", 14)? {
         0 => Mode::Stand,
         1 => Mode::Walk { goal: r.i64s()?, speed: r.i64()? },
         2 => Mode::Fall { from_z: r.i64()? },
@@ -937,6 +959,10 @@ fn get_mode(r: &mut R) -> Result<Mode, String> {
         13 => Mode::Drink(Drinking {
             cell: r.i64s()?, want: r.i64()?, mass: r.i64()?, t: r.u32()?, down: r.u32()?,
             stage: match r.tag("drink stage", 2)? { 0 => DStage::Down, 1 => DStage::Drink, _ => DStage::Up },
+        }),
+        14 => Mode::Graze(Grazing {
+            cell: r.i64s()?, want: r.i64()?, dry: r.i64()?, mass: r.i64()?, energy: r.i64()?, t: r.u32()?,
+            stage: match r.tag("graze stage", 2)? { 0 => DStage::Down, 1 => DStage::Drink, _ => DStage::Up },
         }),
         12 => {
             let (t, still) = (r.u32()?, r.u32()?);
@@ -1099,7 +1125,7 @@ fn get_taking(r: &mut R) -> Result<Taking, String> {
 }
 
 fn get_act(r: &mut R) -> Result<Act, String> {
-    Ok(match r.tag("act", 12)? {
+    Ok(match r.tag("act", 13)? {
         0 => Act::Stand,
         1 => Act::WalkTo { goal: r.i64s()?, speed: r.i64()? },
         2 => Act::ClimbTo { goal: r.i64s()? },
@@ -1112,7 +1138,8 @@ fn get_act(r: &mut R) -> Result<Act, String> {
         9 => Act::Relieve,
         10 => Act::Posture(get_posture(r)?),
         11 => Act::Pounce { target: r.i64s()? },
-        _ => Act::FlyTo { goal: r.i64s()? },
+        12 => Act::FlyTo { goal: r.i64s()? },
+        _ => Act::Graze { cell: r.i64s()?, dry: r.i64()? },
     })
 }
 

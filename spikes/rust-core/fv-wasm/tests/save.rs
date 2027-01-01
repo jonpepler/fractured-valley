@@ -328,8 +328,11 @@ fn an_old_valley_save_opens_locally_as_it_always_did() {
 fn an_old_save_with_people_plants_and_rot_opens_locally_as_it_always_did() {
     // (3 ticks on moved with bug 85: its light grass takes and sends heat in
     // shares; and with the sky's light coming in through the box's sides: was
-    // 88c2e5897513afd8, e2e1ab18017892b8.)
-    old_save("ground-people-plants-rot.fvsb", 0x64eb_cd9a_80f3_6996, ("d0a5e056884aa6bd", "99464c3cf791888c"), ("28e361304e2a61e6", "3f9c1025354a29df"));
+    // 88c2e5897513afd8, e2e1ab18017892b8. The state digests moved with what a
+    // body can't digest, which is part of its state since bodies' version 30,
+    // none here; the engine's hashes did not: were d0a5e056884aa6bd,
+    // 28e361304e2a61e6.)
+    old_save("ground-people-plants-rot.fvsb", 0x64eb_cd9a_80f3_6996, ("b178c945303e4a4b", "99464c3cf791888c"), ("5e1c16b62e519837", "3f9c1025354a29df"));
 }
 
 /// A valley save made by main at 93ffd07 (an 8 m valley, seed 7, two oaks

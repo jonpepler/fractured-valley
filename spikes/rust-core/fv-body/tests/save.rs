@@ -131,7 +131,7 @@ impl Seen {
                 Mode::Joint(j) => match j.role { Role::Hug => self.hug = true, Role::Carrier => self.carrier = true, Role::Carried => self.carried = true },
                 // Quadrupeds' (tests/wildlife.rs runs them through a save).
                 // (And the dying: tests/collapse.rs.)
-                Mode::Posture(_) | Mode::Pounce(_) | Mode::Fly(_) | Mode::Collapse(_) | Mode::Drink(_) => {}
+                Mode::Posture(_) | Mode::Pounce(_) | Mode::Fly(_) | Mode::Collapse(_) | Mode::Drink(_) | Mode::Graze(_) => {}
                 // The eater's food is at its feet: it kneels to take it
                 // (`rest`; tests/posture.rs runs the other postures through
                 // a save).
@@ -240,6 +240,7 @@ fn every_variant_round_trips_exactly() {
     ];
     for (k, stage) in [fv_body::drink::Stage::Down, fv_body::drink::Stage::Drink, fv_body::drink::Stage::Up].into_iter().enumerate() {
         modes.push(Mode::Drink(fv_body::drink::Drinking { cell: [1, i64::MIN, k as i64], want: i64::MAX, mass: -3, t: k as u32, down: u32::MAX, stage }));
+        modes.push(Mode::Graze(fv_body::graze::Grazing { cell: [1, i64::MIN, k as i64], want: i64::MAX, dry: -4, mass: -3, energy: i64::MIN, t: u32::MAX, stage }));
     }
     // Postures and pounces (WO26).
     for (k, p) in fv_body::wild::Posture::ALL.into_iter().enumerate() {
@@ -305,7 +306,7 @@ fn every_variant_round_trips_exactly() {
     // Everything a braking body can be told to do next.
     let at = [1, -2, i64::MAX];
     for (k, act) in [Act::Stand, Act::WalkTo { goal: [1, -2], speed: 3 }, Act::ClimbTo { goal: at }, Act::LetGo, Act::Hug { partner: 4 }, Act::Carry { partner: u64::MAX },
-        Act::Eat { hand: 1 }, Act::Take { cell: at, hand: 0 }, Act::Drink { cell: at, mass: 5 }, Act::Relieve, Act::Posture(fv_body::wild::Posture::Sit), Act::Pounce { target: at },
+        Act::Eat { hand: 1 }, Act::Take { cell: at, hand: 0 }, Act::Drink { cell: at, mass: 5 }, Act::Graze { cell: at, dry: 6 }, Act::Relieve, Act::Posture(fv_body::wild::Posture::Sit), Act::Pounce { target: at },
         Act::FlyTo { goal: at }].into_iter().enumerate()
     {
         let mut b = Body::new(400 + k as u64, Build::PERSON, 70 * KG, [k as i64, 2, 3], STORE);
@@ -363,7 +364,7 @@ fn bad_input_is_refused() {
     bs.list[0].active_sum = 0x0123_4567_89ab_cdef_0123;
     bs.list[1].asleep = true;
     let bytes = encode(&bs);
-    assert_eq!(&bytes[..4], b"FVBT");
+    assert_eq!(&bytes[..4], b"FVBU");
     // Every truncation.
     for n in 0..bytes.len() { assert!(decode(&bytes[..n]).is_err(), "{n} bytes") }
     // A trailing byte.
@@ -387,7 +388,7 @@ fn bad_input_is_refused() {
     let mode_at = 4 + 4 + 8 + 7 * 8 + 2 + 2 * 8 + 3 * 8 * 2 + 2 * 8 + 8;
     let mut x = bytes.clone();
     assert_eq!(x[mode_at], 4, "the first body's mode tag (climb)");
-    x[mode_at] = 14;
+    x[mode_at] = 15;
     assert!(decode(&x).unwrap_err().contains("bad mode tag"));
     // A search's order with a limb twice, and a move that would overflow.
     let climb = |phase: Phase| { let mut one = Bodies::default(); let mut b = Body::new(1, Build::PERSON, 70 * KG, [0, 0, 0], STORE); b.mode = Mode::Climb(Climbing { phase, ..climbing() }); one.add(b); decode(&encode(&one)) };
@@ -563,6 +564,8 @@ fn every_older_layout_reads_back() {
     (b.faint, b.rise, b.turn, b.light, b.stumbles) = (wounds::Faint::Down, Rise::Asked, 8, 9, 1);
     (b.next, b.toward, b.seen) = (Some(Act::Stand), Some([10, 11]), sight::Seen { sum: 12, ticks: 1, last: 13 });
     (b.gait.went, b.gait.duty_was) = ([14; 4], 15);
+    b.dung = [16, 17];
+    b.waste = [18, 19];
     for v in OLDEST..=MAGIC[3] {
         let old = encode_as(&bs, v);
         assert_eq!(old[3], v);
@@ -583,6 +586,7 @@ fn every_older_layout_reads_back() {
             assert_eq!(&b.next, if had(b'Q') { &was.next } else { &None });
             assert_eq!(b.light, if had(b'R') { was.light } else { new.light });
             assert_eq!(b.toward, if had(b'S') { was.toward } else { None });
+            assert_eq!((b.dung, b.waste), if had(b'U') { (was.dung, was.waste) } else { ([0; 2], [0; 2]) });
             assert_eq!((b.seen, b.stumbles), if had(b'T') { (was.seen, was.stumbles) } else { (new.seen, 0) });
         }
         for n in [0, 5, old.len() / 2, old.len() - 1] { assert!(decode(&old[..n]).is_err(), "version {} cut at {n}", v as char) }
@@ -612,6 +616,10 @@ fn a_body_that_could_not_be_is_refused() {
         ("a pace", Body { mode: Mode::Walk { goal: [0, 0], speed: i64::MAX }, ..man() }),
         ("a place", Body { pos: [i64::MAX, 0, 0], ..man() }),
         ("a stomach", Body { stomach_mass: -1, ..man() }),
+        ("dung", Body { dung: [0, -1], ..deer() }),
+        ("waste", Body { waste: [-1, 0], ..deer() }),
+        ("a time to graze", Body { mode: Mode::Graze(fv_body::graze::Grazing { cell: [1; 3], want: 1, dry: 0, mass: 0, energy: 0, t: u32::MAX, stage: fv_body::drink::Stage::Drink }), ..deer() }),
+        ("a wish to eat", Body { next: Some(Act::Graze { cell: [1; 3], dry: -1 }), ..deer() }),
         ("a place in a stride", { let mut b = deer(); b.gait.cycle = i64::MIN; b }),
         ("a person's leg", Body { build: Build { leg: 200_000, ..Build::MAN }, ..man() }),
         ("harm", Body { harm: u32::MAX, ..man() }),
@@ -714,6 +722,11 @@ fn the_digest_sees_every_field() {
     with(&|b| b.list[0].heat += 1);
     with(&|b| b.list[0].heat += 1 << 64);
     with(&|b| b.list[0].gut_ash = 1);
+    with(&|b| b.list[0].dung = [1, 0]);
+    with(&|b| b.list[0].dung = [0, 1]);
+    with(&|b| b.list[0].waste = [1, 0]);
+    with(&|b| b.list[0].waste = [0, 1]);
+    with(&|b| b.list[0].next = Some(Act::Graze { cell: [1, 2, 3], dry: 4 }));
     with(&|b| b.list[0].absorbed_q = 1);
     with(&|b| b.list[0].asleep = true);
     with(&|b| b.list[0].build.fat += 1);

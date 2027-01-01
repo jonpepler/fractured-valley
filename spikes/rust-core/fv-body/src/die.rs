@@ -772,7 +772,7 @@ impl Bodies {
         let mouth = b.mouth();
         // (As it will be after its last breath, below.)
         let fat = breath::due(b).fat;
-        let gut = gut_parts(b.stomach_mass - b.absorbed + mouth.0, ((b.stomach + mouth.1) / Q_PER_UJ) as i64, b.gut_water);
+        let gut = gut_parts(b.stomach_mass - b.absorbed + mouth.0, ((b.stomach + mouth.1) / Q_PER_UJ) as i64 + crate::graze::chemical(b.waste) + crate::graze::chemical(b.dung), b.gut_water);
         let mut fats = if fits(b.lean, fat, b.thirst) && (b.build.fat < FAT_LEAST || fat < FAT_LEAST) { Vec::new() } else { fatty(fat_id, fat, &subs) };
         let (mut lean, mut water) = flesh_parts(b.lean);
         // (Its fat is as much drier as the rest of it.)
@@ -1002,6 +1002,8 @@ impl Bodies {
         b.gut_water = 0;
         b.gut_heat = 0;
         b.gut_ash = 0;
+        b.waste = [0; 2];
+        b.dung = [0; 2];
         b.frame = 0;
         b.lean = 0;
         b.thirst = 0;
