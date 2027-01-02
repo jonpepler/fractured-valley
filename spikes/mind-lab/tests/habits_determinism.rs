@@ -5,9 +5,8 @@ use fv_mind_lab::habits::{data, kit, study};
 use std::hash::{Hash, Hasher};
 
 /// Pinned: generated worlds only (the village rows move with the village's own code).
-// (Round 2, stage 4: the roamer's row re-pinned: thinking a route through reads only the ways the
-// traveller has seen, no longer the world's true links.)
-const PINS: [u64; 4] = [0x7bd9db872f317c22, 0x274e96956d3b91be, 0x1ab0ebfe1f1d771c, 0xb55497f1d35647c8];
+// (The roamer's row went with the route lab, `habits::routes`, on 2 Jan 2027.)
+const PINS: [u64; 3] = [0x7bd9db872f317c22, 0x274e96956d3b91be, 0xb55497f1d35647c8];
 
 #[test]
 fn pinned_and_repeatable() {

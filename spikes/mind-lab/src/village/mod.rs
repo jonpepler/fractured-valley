@@ -7,7 +7,6 @@
 //! - `fox`: a fox for the village (a forager that competes for berries);
 //! - `runs`: the valley for a seed, the month, and what is measured (storage, time, places, talk).
 
-pub mod forage;
 pub mod fox;
 pub mod life;
 pub mod runs;

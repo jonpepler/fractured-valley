@@ -8,7 +8,7 @@ cargo test --release --test storage -- --nocapture       # bytes and µs at fox 
 cargo test --release --test sleep_keep -- --nocapture    # the brief-09 question: sleep keeps 1/8 or 1/3
 cargo test --release --test sensitivity -- --nocapture   # each outcome over 4 seeds × 5 temperaments
 ./tools/wasm-hashes.sh                                    # native vs wasm32 (under node) hashes
-cargo run --release --example viewers && NODE_PATH=$(npm root -g) node tools/frames.cjs
+cargo run --release --example viewers && NODE_PATH=$(npm root -g) node tools/frames.cjs *(Some programs named here were deleted on 2 Jan 2027; last at `2aa5c364`.)*
 ```
 
 ## What's in it
@@ -43,15 +43,15 @@ Ablation: `Config::overlay_steps_of_4` stores the mind's own learnt weights in s
 | `determinism.rs` | Pinned hashes; 24 foxes in one valley on 1, 2, 4 and 8 threads, minds in order, reversed and shuffled: one hash; the hash reacts to a changed seed, temperament, setting or a single fast weight; native and wasm32 builds agree. |
 | `storage.rs` | Bytes per mind (base, overlay, fast, state) and µs per tick, think, consolidation, sleep and told fact, at 27, 10k and 100k nodes, runtime against expanded. |
 | `sleep_keep.rs`, `sensitivity.rs` | Reports, not pass marks: the brief-09 question, and how far each outcome generalises. |
-| `teaching.rs` | Stage 2's nine scenarios over 6 seeds × 3 temperament sets, each printing its numbers. |
+| `teaching.rs` | Stage 2's nine scenarios over 6 seeds × 3 temperament sets, each printing its numbers. | *(Some programs named here were deleted on 2 Jan 2027; last at `2aa5c364`.)*
 | `teaching_determinism.rs` | Pinned teaching hashes; 4 people on 1, 2, 4, 8 threads in 3 orders: one hash; the hash reacts to small changes. |
 | `teaching_storage.rs` | What a told fact, source link, note and map cost; source links over a year; µs per person-tick. |
 
 Findings, numbers and what changed: `research/mind-lab/01-shared-mind.md` in the private store.
 
-Stage 4: `cargo test --release --test hunt -- --nocapture` (the scenarios), `hunt_determinism.rs`, `hunt_storage.rs`; pages: `cargo run --release --example hunt_viewers && NODE_PATH=$(npm root -g) node tools/frames.cjs out/hunt viewer/hunt-frames.json`; quick sweeps: `--example hunt_sweep`, `--example betray_sweep`; `--example world_fingerprint` prints world-only hashes of the stage-2 and stage-3 pinned runs (behaviour checks when a change moves only the minds' hashes). Findings: `research/mind-lab/04-hunt.md` in the store.
+Stage 4: `cargo test --release --test hunt -- --nocapture` (the scenarios), `hunt_determinism.rs`, `hunt_storage.rs`; pages: `cargo run --release --example hunt_viewers && NODE_PATH=$(npm root -g) node tools/frames.cjs out/hunt viewer/hunt-frames.json`; quick sweeps: `--example hunt_sweep`, `--example betray_sweep`; `--example world_fingerprint` prints world-only hashes of the stage-2 and stage-3 pinned runs (behaviour checks when a change moves only the minds' hashes). Findings: `research/mind-lab/04-hunt.md` in the store. *(Some programs named here were deleted on 2 Jan 2027; last at `2aa5c364`.)*
 
-Teaching viewer pages: `cargo run --release --example teaching_viewers && NODE_PATH=$(npm root -g) node tools/frames.cjs out/teaching viewer/teaching-frames.json`. Findings: `research/mind-lab/02-teaching.md` in the store.
+Teaching viewer pages: `cargo run --release --example teaching_viewers && NODE_PATH=$(npm root -g) node tools/frames.cjs out/teaching viewer/teaching-frames.json`. Findings: `research/mind-lab/02-teaching.md` in the store. *(Some programs named here were deleted on 2 Jan 2027; last at `2aa5c364`.)*
 
 ## Stage 2 changes to the shared library
 
@@ -81,8 +81,8 @@ Teaching viewer pages: `cargo run --release --example teaching_viewers && NODE_P
 cargo test --release --test danger -- --nocapture --test-threads=2   # the scenarios, per seed
 cargo test --release --test danger_determinism -- --nocapture         # pinned, threads × orders
 cargo test --release --test danger_storage -- --nocapture             # bytes and µs
-cargo test --release --test home_pull -- --nocapture                  # the stage-2 fixes
-cargo run --release --example danger_viewers && NODE_PATH=$(npm root -g) node tools/frames.cjs out/danger viewer/danger-frames.json
+cargo test --release --test home_pull -- --nocapture                  # the stage-2 fixes *(Some programs named here were deleted on 2 Jan 2027; last at `2aa5c364`.)*
+cargo run --release --example danger_viewers && NODE_PATH=$(npm root -g) node tools/frames.cjs out/danger viewer/danger-frames.json *(Some programs named here were deleted on 2 Jan 2027; last at `2aa5c364`.)*
 ```
 
 Findings: `research/mind-lab/03-danger.md` in the store.
@@ -95,15 +95,15 @@ hunt; `fox`; `runs`: the valley for a seed, the month, the measures).
 
 ```bash
 cargo test --release --test village_determinism -- --nocapture   # pins; 1/2/4/8 threads × 3 orders; not blind
-cargo run --release --example village_study -- 100 30 30 full,cheap,prune && python3 tools/village_report.py
-cargo run --release --example village_month -- 30 30 1          # one valley, storage per night
-cargo run --release --example village_threads -- 50 2           # the pool on 1, 2, 4, 8 threads: one hash
-cargo run --release --example village_profile -- 30 2           # where a tick's time goes
-cargo run --release --example village_surprise -- 30 1          # what surprises villagers, by kind
-cargo run --release --example early_stop                         # the early stop on every pinned run
-cargo run --release --bin village_bench -- 30 3                  # µs per mind-tick, native
-cargo build --release --bin village_bench --target wasm32-wasip1 && node tools/wasi.mjs target/wasm32-wasip1/release/village_bench.wasm 30 3
-cargo run --release --example village_viewers && NODE_PATH=$(npm root -g) node tools/frames.cjs out/village-frames viewer/village-frames.json
+cargo run --release --example village_study -- 100 30 30 full,cheap,prune && python3 tools/village_report.py *(Some programs named here were deleted on 2 Jan 2027; last at `2aa5c364`.)*
+cargo run --release --example village_month -- 30 30 1          # one valley, storage per night *(Some programs named here were deleted on 2 Jan 2027; last at `2aa5c364`.)*
+cargo run --release --example village_threads -- 50 2           # the pool on 1, 2, 4, 8 threads: one hash *(Some programs named here were deleted on 2 Jan 2027; last at `2aa5c364`.)*
+cargo run --release --example village_profile -- 30 2           # where a tick's time goes *(Some programs named here were deleted on 2 Jan 2027; last at `2aa5c364`.)*
+cargo run --release --example village_surprise -- 30 1          # what surprises villagers, by kind *(Some programs named here were deleted on 2 Jan 2027; last at `2aa5c364`.)*
+cargo run --release --example early_stop                         # the early stop on every pinned run *(Some programs named here were deleted on 2 Jan 2027; last at `2aa5c364`.)*
+cargo run --release --bin village_bench -- 30 3                  # µs per mind-tick, native *(Some programs named here were deleted on 2 Jan 2027; last at `2aa5c364`.)*
+cargo build --release --bin village_bench --target wasm32-wasip1 && node tools/wasi.mjs target/wasm32-wasip1/release/village_bench.wasm 30 3 *(Some programs named here were deleted on 2 Jan 2027; last at `2aa5c364`.)*
+cargo run --release --example village_viewers && NODE_PATH=$(npm root -g) node tools/frames.cjs out/village-frames viewer/village-frames.json *(Some programs named here were deleted on 2 Jan 2027; last at `2aa5c364`.)*
 ```
 
 Library changes (each off unless a village turns it on, and hashed only when on, so every earlier
@@ -120,7 +120,7 @@ in the private store.
 
 ```bash
 cargo test --release --test round2 -- --nocapture                    # dormancy, feelings, gossip memory, sleep share, thinking rate
-cargo run --release --example village_long -- 4 30 180 1 long-180    # a long run; per-day CSV in out/village/
+cargo run --release --example village_long -- 4 30 180 1 long-180    # a long run; per-day CSV in out/village/ *(Some programs named here were deleted on 2 Jan 2027; last at `2aa5c364`.)*
 python3 tools/round2_compare.py <round1 runs.csv> <round2 runs.csv>   # paired by seed, sign-tested
 ```
 
@@ -148,7 +148,7 @@ Findings: `research/mind-lab/round-2/01-foundations.md` in the private store.
 
 ```bash
 cargo test --release --test think_v2 -- --nocapture       # the spec's numbers, by hand
-FV_THINK=v1 cargo run --release --example think_speed      # cost on real minds (and FV_THINK=v2)
+FV_THINK=v1 cargo run --release --example think_speed      # cost on real minds (and FV_THINK=v2) *(Some programs named here were deleted on 2 Jan 2027; last at `2aa5c364`.)*
 cd gpu && cargo test --release                             # GPU = CPU: random graphs, village thinks
 cd gpu && cargo run --release --bin village-check -- 40    # every think of a 40-day village on the GPU
 cd gpu && cargo run --release --bin gpu-bench -- 1000,10000 20   # GPU matches CPU, steps per second
@@ -176,8 +176,8 @@ earlier pin holds.
 
 ```bash
 cargo test --release --test stage5 -- --nocapture                    # pins, threads × orders, the freeze, the light
-cargo run --release --example stage5_study -- 200 20 30 s5,s5+habits,s5+alone,s5+stranger,s5+local main
-cargo run --release --example stage5_hunt -- 300                     # the hunt valley, stage 4 against stage 5
+cargo run --release --example stage5_study -- 200 20 30 s5,s5+habits,s5+alone,s5+stranger,s5+local main *(Some programs named here were deleted on 2 Jan 2027; last at `2aa5c364`.)*
+cargo run --release --example stage5_hunt -- 300                     # the hunt valley, stage 4 against stage 5 *(Some programs named here were deleted on 2 Jan 2027; last at `2aa5c364`.)*
 python3 tools/stage5_report.py out/stage5/runsmain.csv out/stage5/daysmain.csv out/stage5/habitsmain.csv out/stage5/hunt.csv
 ```
 
@@ -1032,8 +1032,8 @@ does, any hash or any pin, and the mode string is the same:
   turns it on** with `Sim::record_studies()` after `build` (or loads with
   `wild::save::load_studies`). Off, a run holds none, its minds pass none on, and its saves carry
   none. On, a save carries them after each mind's chains and its load goes on recording. No tool
-  reads the stand-in world's counters today; the village-year examples (`habits_s1`, `habits_year`,
-  `habits_s3`, `habits_s3_year`) read theirs from their minds, as before (`people::sim` runs and
+  reads the stand-in world's counters today; the village-year examples (`habits_s1`, `habits_year`, *(Some programs named here were deleted on 2 Jan 2027; last at `2aa5c364`.)*
+  `habits_s3`, `habits_s3_year`) read theirs from their minds, as before (`people::sim` runs and *(Some programs named here were deleted on 2 Jan 2027; last at `2aa5c364`.)*
   `long::checkpoint` files are unchanged, so their pinned file bytes stand).
 - **Expectation rows are saved sparse**: `long::ck::FORM` writes a row's width, its count of
   non-zero cells, then each one's key (as a gap) and value; `FORM_DENSE` is the old form. `Cx::writer`
