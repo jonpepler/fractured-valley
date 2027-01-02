@@ -143,5 +143,6 @@ fn golden_session_hash_with_or_without_timing() {
 /// 8c55dea54b7178c0. And for fine fuel that burns what it caught with over
 /// its residence time and goes out when it can't hold its own front (the
 /// lit rule): was aa6de2ff134a7b97. And when the sky's light came into the box
-/// through its sides: was 70a8ad048da6c232.)
-const GOLDEN: &str = "c5f0bb9632141b3b";
+/// through its sides: was 70a8ad048da6c232. And for a part-full cell's solid
+/// being one slab (bug 74): was c5f0bb9632141b3b.)
+const GOLDEN: &str = "e994952cf2d66e0d";

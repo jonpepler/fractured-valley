@@ -31,13 +31,17 @@ use fv_core::checkpoint;
 const OLD: [(&str, u64, u64, u64); 4] = [
     // (3 ticks on moved with bug 71: its open water radiates by its depth;
     // and with the sky's light coming in through the box's sides, from
-    // 0xac23_c0ca_a7bf_847d.)
-    ("box.fvrb", 0x056e_c2b9_57dd_e954, 0x898b_014d_4477_5bfe, 0x98c3_e26d_999e_8651),
+    // 0xac23_c0ca_a7bf_847d;
+    // and with a part-full cell's solid being one slab, bug 74, from
+    // 0x98c3_e26d_999e_8651.)
+    ("box.fvrb", 0x056e_c2b9_57dd_e954, 0x898b_014d_4477_5bfe, 0xe918_967e_9f97_1162),
     ("generated.fvs8", 0x98c8_b674_42b2_e04f, 0xe8e9_757e_a417_3314, 0x0dca_ebea_63a6_bccc),
     // (3 ticks on moved with bug 71: its open water radiates by its depth;
     // and with the sky's light coming in through the box's sides, from
-    // 0xc6bd_d393_249a_e9cb.)
-    ("box-tick0.fvra", 0x2aa1_9923_2768_172f, 0x4893_48fc_8d96_33e1, 0x3b88_3901_8408_687c),
+    // 0xc6bd_d393_249a_e9cb;
+    // and with a part-full cell's solid being one slab, bug 74, from
+    // 0x3b88_3901_8408_687c.)
+    ("box-tick0.fvra", 0x2aa1_9923_2768_172f, 0x4893_48fc_8d96_33e1, 0xc7cc_7ee0_23c9_9d19),
     ("generated-tick0.fvs7", 0xc323_1446_d458_bfb7, 0xa6d2_835b_1c27_34dc, 0x18e1_c260_e3a1_5237),
 ];
 

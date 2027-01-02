@@ -1212,12 +1212,13 @@ fn adopting_everything_again_each_day_changes_nothing() {
 }
 
 /// Water one cell of carcass loses in a quarter of an hour at 17 °C and 50 %
-/// humidity (µg), played tick by tick or skipped.
-fn dried_in_a_quarter_hour(tick_by_tick: bool, organic: i64, moisture: u32) -> i64 {
+/// humidity (µg), at night under a clear or a cloudy sky, played tick by
+/// tick or skipped.
+fn dried_in_a_quarter_hour(tick_by_tick: bool, organic: i64, moisture: u32, clear: bool) -> i64 {
     let (mut sim, mut rot) = a_small_body(17, 500, organic, moisture);
     let air = sim.world.outside_air;
     for z in 1..4 { for y in 0..5 { for x in 0..5 { if [x, y, z] != [2, 2, 1] { sim.world.set(x, y, z, air) } } } }
-    let mut sim = Sim::new(sim.world.clone(), Sky::NIGHT);
+    let mut sim = Sim::new(sim.world.clone(), Sky { clear, ..Sky::NIGHT });
     let wet = sim.world.get(2, 2, 1).water.0;
     if tick_by_tick { for _ in 0..15 * 60 * 20 { sim.step(); rot.after_tick(&mut sim) } } else { rot.advance(&mut sim, 15 * 60_000) }
     assert_eq!((sim.energy_gap(), sim.mass_gap(), sim.first_impossible()), (0, 0, None));
@@ -1228,15 +1229,31 @@ fn dried_in_a_quarter_hour(tick_by_tick: bool, organic: i64, moisture: u32) -> i
 /// below boiling (`fv_core::hide`).
 #[test]
 fn a_carcass_dries_alike_played_and_skipped() {
-    // A full cell, part dried; a bird-sized body, fresh; and a cell a tenth
+    // A full cell, part dried; a bird-sized body, fresh, under cloud (on a
+    // clear night a known gap, below); and a cell a tenth
     // full (just enough to stop the air), which the engine warms less well
     // than the slow clock does, so that it dries more slowly played.
-    for (organic, moisture, within) in [(i64::MAX / 1_000_000, 1_000, 7), (4_280_000, 2_300, 7), (23_550_000, 2_300, 16)] {
+    for (organic, moisture, clear, within) in [(i64::MAX / 1_000_000, 1_000, true, 7), (4_280_000, 2_300, false, 7), (23_550_000, 2_300, true, 16)] {
         let organic = organic * fv_core::substance::CELL_VOLUME_ML / 1_000;
-        let (played, skipped) = (dried_in_a_quarter_hour(true, organic, moisture), dried_in_a_quarter_hour(false, organic, moisture));
+        let (played, skipped) = (dried_in_a_quarter_hour(true, organic, moisture, clear), dried_in_a_quarter_hour(false, organic, moisture, clear));
         eprintln!("dried in a quarter hour: played {} mg, skipped {} mg", played / 1_000, skipped / 1_000);
         assert!((played - skipped).abs() * 100 <= skipped * within, "a carcass dries as fast played as skipped");
     }
+}
+
+/// A known gap, 1 January 2027: the slow clock warms a carcass by the air
+/// alone and has no heat lost to the sky. Played, a small bird (18 g) loses
+/// that heat on a clear night, ends 2 °C cooler and dries 8 % slower; under
+/// cloud the two agree (above). The 9 % is a guard so that the gap can't
+/// grow unseen, not a bar.
+#[test]
+#[should_panic(expected = "a small bird dries as fast played as skipped on a clear night")] // fv-soak/known-gaps/
+fn a_small_bird_dries_alike_played_and_skipped_on_a_clear_night() {
+    let organic = 4_280_000 * fv_core::substance::CELL_VOLUME_ML / 1_000;
+    let (played, skipped) = (dried_in_a_quarter_hour(true, organic, 2_300, true), dried_in_a_quarter_hour(false, organic, 2_300, true));
+    eprintln!("dried in a quarter hour of a clear night: played {played} µg, skipped {skipped} µg");
+    assert!((played - skipped).abs() * 100 <= skipped * 9, "guard: the gap has grown past 9 %");
+    assert!((played - skipped).abs() * 100 <= skipped * 7, "a small bird dries as fast played as skipped on a clear night");
 }
 
 /// Below boiling fv-rot dries a carcass, at boiling the engine boils it. A

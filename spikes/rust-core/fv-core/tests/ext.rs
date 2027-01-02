@@ -48,9 +48,11 @@ fn fnv(b: &[u8]) -> u64 { b.iter().fold(0xcbf2_9ce4_8422_2325u64, |h, &x| (h ^ x
 /// pocket's air, and side sunbeams starting at a fresh point of their face
 /// each tick: was 0x7836_e766_75e1_08c0 and 0x635a_4e40_a793_e7cc; and for
 /// the sky's light coming in through the box's sides:
-/// was 0x4551_ac34_6d15_cc65 and 0xe4d3_402c_dc64_2ee6.)
-const SMALL_HASH: u64 = 0xea48_c16d_e02a_521b;
-const SMALL_EXPORT: u64 = 0x406c_8779_74ee_9f6e;
+/// was 0x4551_ac34_6d15_cc65 and 0xe4d3_402c_dc64_2ee6; and for a part-full
+/// cell's solid being one slab, bug 74: was 0xea48_c16d_e02a_521b and
+/// 0x406c_8779_74ee_9f6e.)
+const SMALL_HASH: u64 = 0x4ef3_47d4_53d0_1ac4;
+const SMALL_EXPORT: u64 = 0xf57e_6090_97e4_1daa;
 
 #[test]
 fn an_empty_slot_leaves_the_hash_and_the_checkpoint_as_they_were() {

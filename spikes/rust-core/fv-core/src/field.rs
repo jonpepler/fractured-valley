@@ -281,9 +281,8 @@ impl Grid {
 /// κ of blades, soot and drops (Q16 per metre) in `band`, as the packets
 /// meet them; soot's infrared κ at the cell's own temperature.
 fn kappas(c: &crate::cell::Cell, subs: &[Substance], band: usize) -> (i64, i64, i64) {
-    let sub = &subs[c.substance as usize];
     let share = c.solid_share(subs).0 as i64;
-    let k_solid = sub.surface_per_volume * share / Fraction::ONE.0 as i64 * ONE / 4;
+    let k_solid = c.sigma_seen(subs) * share / Fraction::ONE.0 as i64 * ONE / 4;
     let soot = c.gas[Gas::Soot as usize].0;
     let k_soot = if soot == 0 { 0 } else { soot * soot_kappa(band, crate::tables::k_index(c.gas_temperature().0)) / CELL_VOLUME_ML };
     let k_drop = c.gas[Gas::Droplets as usize].0 * ONE * 15 / (100 * CELL_VOLUME_ML);

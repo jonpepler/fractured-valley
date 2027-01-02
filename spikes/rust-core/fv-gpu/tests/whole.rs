@@ -141,6 +141,24 @@ fn burning_fat_is_the_same_with_the_state_kept_on_the_gpu() {
     }
 }
 
+/// Stone, wood and iron from 1 % to 100 % of a cell in the sun (bug 74):
+/// what light they take and give, and how fast it reaches their core, change
+/// where they turn opaque (5 %) and up to 20 %.
+#[test]
+fn slabs_of_every_thickness_in_the_sun_are_the_same_with_the_whole_tick_in_one_submit() {
+    use fv_core::{cell::Cell, substance::*, units::*, world::World};
+    compare(|| {
+        let t = celsius(15);
+        let mut w = World::new(16, 16, 16, 1, t);
+        let subs = w.subs.clone();
+        for y in 0..16 { for x in 0..16 { w.set(x, y, 0, Cell::solid_of(STONE, 1_000, 2, t, &subs)) } }
+        for (i, share) in [10, 30, 49, 51, 80, 200, 500, 1_000].into_iter().enumerate() {
+            for (k, sub) in [STONE, WOOD, IRON].into_iter().enumerate() { w.set(1 + 2 * i, 2 + 5 * k, 1, Cell::solid_of(sub, share, 0, t, &subs)) }
+        }
+        Sim::new(w, Sky::afternoon())
+    }, Run { ticks: 40, ..RUN });
+}
+
 #[test]
 fn a_lit_valley_in_wind_is_the_same_with_the_whole_tick_in_one_submit() { compare(lit_valley_in_wind, Run { ticks: 30, ..RUN }); }
 

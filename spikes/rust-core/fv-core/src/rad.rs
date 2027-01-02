@@ -641,7 +641,7 @@ pub(crate) fn emitters(c: &Cell, subs: &[Substance], faces: i64, ambient: Temper
         // the κ it absorbs with (`band_kappa`, uncapped). Capped, a cell
         // thicker than six faces (moss at 60, dense grass) took in more than
         // it gave and warmed itself (WO25, 24 Dec).
-        out.push(Emitter { area_q16: div_i128(div_i128(s.surface_per_volume as i128 * share, one) * ONE as i128 * CELL_MM as i128, 1_000), t: c.surface_temperature(subs), albedo: solid_albedo, from_gas: false, most: solid_most, soot: false, water: 0, cap: surface_cap.0 });
+        out.push(Emitter { area_q16: div_i128(div_i128(c.sigma_seen(subs) as i128 * share, one) * ONE as i128 * CELL_MM as i128, 1_000), t: c.surface_temperature(subs), albedo: solid_albedo, from_gas: false, most: solid_most, soot: false, water: 0, cap: surface_cap.0 });
     }
     let tg = c.gas_temperature();
     // Soot: 4κV = 4 × (1 per m per mg/L) × mg/V × V = 0.004 m² per mg,
@@ -847,9 +847,8 @@ enum Meets { Solid, Gas }
 /// A cell's attenuation of a (non-ionising) band per metre, Q16, by what
 /// does it: its solid's blades, its soot and its drops.
 fn band_kappa(c: &Cell, subs: &[Substance], band: usize, kelvin: usize) -> (i64, i64, i64) {
-    let sub = &subs[c.substance as usize];
     let share = c.solid_share(subs).0 as i64;
-    let k_solid = sub.surface_per_volume * share / Fraction::ONE.0 as i64 * ONE / 4;
+    let k_solid = c.sigma_seen(subs) * share / Fraction::ONE.0 as i64 * ONE / 4;
     let soot = c.gas[Gas::Soot as usize].0;
     let k_soot = if soot == 0 { 0 } else { soot * soot_kappa(band, kelvin) / CELL_VOLUME_ML };
     let k_drop = c.gas[Gas::Droplets as usize].0 * ONE * 15 / (100 * CELL_VOLUME_ML); // 0.15 per metre per mg/L
@@ -1059,9 +1058,8 @@ pub fn walk_outside(hb: &HandBack, subs: &[Substance], cell_at: &dyn Fn([i64; 3]
 /// A cell's optics flags (see [`Optics`]).
 fn optic_flag(c: &Cell, subs: &[Substance]) -> u8 {
     if c.opaque(subs) { return OPTIC_OPAQUE }
-    let sub = &subs[c.substance as usize];
     let share = c.solid_share(subs).0 as i64;
-    let k_solid = sub.surface_per_volume * share / Fraction::ONE.0 as i64 * ONE / 4;
+    let k_solid = c.sigma_seen(subs) * share / Fraction::ONE.0 as i64 * ONE / 4;
     let k_drop = c.gas[Gas::Droplets as usize].0 * ONE * 15 / (100 * CELL_VOLUME_ML);
     if k_solid == 0 && k_drop == 0 && c.gas[Gas::Soot as usize].0 == 0 && !c.open_water() { OPTIC_CLEAR } else { 0 }
 }

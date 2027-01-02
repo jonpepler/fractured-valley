@@ -513,12 +513,25 @@ fn react_inner(x: ptr<function, C>, s: S, ambient: I, reach: u32, wind: I, touch
     // An opaque cell's surface layer and core trade heat.
     if (gt0(skin_capacity(*x, s)) && gt0(core_capacity(*x, s))) {
         var g = I(0u, 0u);
-        if (opaque(*x, s)) { g = muli(s.conductivity, 2 * C_CELL_MM); }
+        if (opaque(*x, s)) {
+            // Half its thickness to its core; 6 times that in a slab up to 5 mm (bug 74).
+            let share = mx(solid_share(*x, s), i_(1));
+            let six = muli(ONE_F, 6);
+            let times = mn(mx(sub(six, divi(muli(sub(share, I(0x0cccccccu, 0u)), 100), 3)), ONE_F), six);
+            let w = wdiv(mulw(muli(s.conductivity, 2 * C_CELL_MM), times), widen(share));
+            g = i_(2147483647);
+            if (w.y == 0u && w.z == 0u && w.w == 0u && w.x < 0x7fffffffu) { g = I(w.x, 0u); }
+        }
         else {
             let e = heating_permille(s.sigma);
             // k × σ × A × (1000 − e) / 4·10⁶, through 128 bits.
-            let ka = mulw(mul(s.conductivity, s.sigma), inner_surface_mm2(*x, s));
-            g = narrow(wdiv(wdiv(wmul_small(ka, sub(i_(1000), e)), widen(i_(4000))), widen(i_(1000))));
+            // A thin dense solid (chem::blade_core, Cell::sigma_seen): a slab's.
+            var sigma = s.sigma; var area = inner_surface_mm2(*x, s); var quarters = 1;
+            if (!s.permeable && gt0(s.sigma) && lt(s.sigma, i_(40000 / C_CELL_MM))) {
+                sigma = i_(40000 / C_CELL_MM); area = div(mul(area, sigma), s.sigma); quarters = 12;
+            }
+            let ka = mulw(mul(s.conductivity, sigma), area);
+            g = narrow(wdiv(wdiv(wmul_small(ka, muli(sub(i_(1000), e), quarters)), widen(i_(4000))), widen(i_(1000))));
         }
         let tk = surface_temperature(*x, s); let tc = solid_temperature(*x, s);
         var q = g_dt_tick(g, sub(tk, tc));

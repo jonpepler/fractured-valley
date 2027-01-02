@@ -283,7 +283,12 @@ fn soot_kappa(band: u32, kelvin: u32) -> I {
     if (band == 0u) { return t64(R_KIR + 2u * min(kelvin, MAX_K)); }
     return t64(R_KVIS + 2u * (band - 1u));
 }
-fn k_solid_of(x: C, s: S) -> I { return divi(muli(div(mul(s.spv, solid_share(x, s)), ONE_F), ONEQ), 4); }
+// Cell::sigma_seen: a dense solid too thin to be opaque has a thin slab's surface (bug 74).
+fn sigma_seen(x: C, s: S) -> I {
+    if (s.permeable || iszero(s.spv) || opaque(x, s)) { return s.spv; }
+    return mx(s.spv, i_(40000 / C_CELL_MM));
+}
+fn k_solid_of(x: C, s: S) -> I { return divi(muli(div(mul(sigma_seen(x, s), solid_share(x, s)), ONE_F), ONEQ), 4); }
 fn k_drop_of(x: C) -> I { return divi(muli(muli(x.gas[DROPS], ONEQ), 15), 100 * R_VOL); }
 struct K3 { s: I, soot: I, drop: I }
 fn band_kappa(x: C, s: S, band: u32, kelvin: u32) -> K3 {
@@ -584,7 +589,7 @@ fn emit_cell(i: u32, p: vec3<i32>, x: C, s: S, opq: bool) {
                 from_solid = add(from_solid, emitter(p, caught, t, walb, halfm, surf_cap, false, 2u, d, &st, &glow));
                 from_solid = add(from_solid, emitter(p, caught, t, walb, halfm, surf_cap, false, 3u, 0, &st, &glow));
             } else if (has_solid(x)) {
-                let area = divi(mul(div(mul(s.spv, solid_share(x, s)), ONE_F), i_(ONEQ * C_CELL_MM)), 1000); // not capped: rad.rs `emitters`
+                let area = divi(mul(div(mul(sigma_seen(x, s), solid_share(x, s)), ONE_F), i_(ONEQ * C_CELL_MM)), 1000); // not capped: rad.rs `emitters`
                 from_solid = add(from_solid, emitter(p, area, surface_temperature(x, s), s.alb, solid_most, surf_cap, false, 0u, 0, &st, &glow));
             }
             let tg = gas_temp(x);

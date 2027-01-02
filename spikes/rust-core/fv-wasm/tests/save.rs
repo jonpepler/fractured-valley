@@ -291,7 +291,8 @@ fn a_box_without_rot_loads_with_its_own_substances() {
 /// box runs on as that build runs it, checked by loading it there. Since
 /// plants' 'H' (WO25) the state digests of the saves with plants are of a
 /// flora with fallen grass and deeper roots; the engine's hashes, loaded and
-/// three ticks on, are what they were.)
+/// three ticks on, are what they were. Three ticks on, all moved with a
+/// part-full cell's solid being one slab, bug 74; loaded, they are the same.)
 #[allow(dead_code)] // (Only in builds with no parts, or all three.)
 fn old_save(name: &str, sum: u64, loaded: (&str, &str), on: (&str, &str)) {
     let fnv = |b: &[u8]| b.iter().fold(0xcbf2_9ce4_8422_2325u64, |h, &x| (h ^ x as u64).wrapping_mul(0x0100_0000_01b3));
@@ -332,7 +333,7 @@ fn an_old_save_with_people_plants_and_rot_opens_locally_as_it_always_did() {
     // body can't digest, which is part of its state since bodies' version 30,
     // none here; the engine's hashes did not: were d0a5e056884aa6bd,
     // 28e361304e2a61e6.)
-    old_save("ground-people-plants-rot.fvsb", 0x64eb_cd9a_80f3_6996, ("b178c945303e4a4b", "99464c3cf791888c"), ("5e1c16b62e519837", "3f9c1025354a29df"));
+    old_save("ground-people-plants-rot.fvsb", 0x64eb_cd9a_80f3_6996, ("b178c945303e4a4b", "99464c3cf791888c"), ("2d0ec585d26145c3", "05a870a3ce0af6eb"));
 }
 
 /// A valley save made by main at 93ffd07 (an 8 m valley, seed 7, two oaks
@@ -358,19 +359,20 @@ fn a_valley_saved_with_leaves_and_noted_ground_round_trips() {
     // is left: was 9f23789e52b1681d, cf6359662024cb42; and
     // with the sky's light coming into a window through its sides: was
     // 57d939d74637616e, 941ec8da39ac2d01.)
-    old_save(name, 0x7881_f33c_c80d_3cff, ("72f94e7a4be48625", "b13f5b8faca486c0"), ("325c430718d4a0f4", "ca40e9d81c6742f7"));
+    old_save(name, 0x7881_f33c_c80d_3cff, ("72f94e7a4be48625", "b13f5b8faca486c0"), ("1b0d057d594584ed", "2b1450ca89fb1ca7"));
     let b = std::fs::read(format!("{}/tests/old-saves/{name}", env!("CARGO_MANIFEST_DIR"))).unwrap();
     let again = Sandbox::load_bytes_local(&b).unwrap().save_bytes().unwrap();
     for (path, s) in [("strict", Sandbox::load_bytes(&again)), ("local", Sandbox::load_bytes_local(&again))] {
         let mut s = s.unwrap_or_else(|e| panic!("{path}: refused: {e}"));
         assert_eq!(s.save_bytes().as_deref(), Ok(&again[..]), "{path}: saved back bit for bit");
         s.step(3);
-        assert_eq!((s.state_digest().as_str(), s.hash().as_str()), ("325c430718d4a0f4", "ca40e9d81c6742f7"), "{path}: 3 ticks on");
+        assert_eq!((s.state_digest().as_str(), s.hash().as_str()), ("1b0d057d594584ed", "2b1450ca89fb1ca7"), "{path}: 3 ticks on");
     }
 }
 
 /// The digests of an old valley save in `tests/old-saves/`: the file as
-/// made, then loaded by `load`, and 0, 3 and 20 ticks on.
+/// made, then loaded by `load`, and 0, 3 and 20 ticks on. (3 and 20 ticks on
+/// moved with a part-full cell's solid being one slab, bug 74.)
 #[allow(dead_code)] // (Only in builds with all three parts.)
 fn old_valley(name: &str, sum: u64, load: fn(&[u8]) -> Result<Sandbox, String>, want: [(&str, &str); 3]) -> Sandbox {
     let fnv = |b: &[u8]| b.iter().fold(0xcbf2_9ce4_8422_2325u64, |h, &x| (h ^ x as u64).wrapping_mul(0x0100_0000_01b3));
@@ -409,7 +411,7 @@ fn old_valley(name: &str, sum: u64, load: fn(&[u8]) -> Result<Sandbox, String>, 
 fn a_valley_saved_before_27_dec_with_touched_grass_opens_as_it_was() {
     use fv_core::substance::table_before_27_dec;
     let name = "valley-touched-grass-61157fe.fvsb";
-    let then = [("f17e0e3675b02572", "39dd932d17e9aecb"), ("9e7481467403328a", "a17d4ed5c964c91a"), ("dfe85d8d364b65f4", "92bca0a58b71f274")];
+    let then = [("f17e0e3675b02572", "39dd932d17e9aecb"), ("b75ca9a1589e5748", "35d9cbcecb9728fa"), ("01046acf567a2814", "5b33a7a32822c8df")];
     let mut s = old_valley(name, 0x2e13_c192_417e_8c45, Sandbox::load_bytes_local_before_27_dec, then);
     let w = &s.sim().world;
     assert_eq!(w.gen.as_ref().unwrap().gen.tag().tag, *b"FVGR");
@@ -452,7 +454,7 @@ fn a_valley_saved_before_27_dec_with_touched_grass_opens_as_it_was() {
 #[test]
 fn a_valley_saved_before_the_plants_opens_with_its_own_ground() {
     let name = "valley-before-plants-199657be.fvsb";
-    let then = [("ec6a434b905daaea", "e8a79abe76a98057"), ("a1354a707e58c178", "91f725f8cd177d25"), ("4f668ad105d18ccf", "6d83c21c57072fb5")];
+    let then = [("ec6a434b905daaea", "e8a79abe76a98057"), ("dbc7df93a10267bf", "1a6af502348cc079"), ("5a656847392385ae", "4c007250dc37fe90")];
     for load in [Sandbox::load_bytes_local as fn(&[u8]) -> Result<Sandbox, String>, Sandbox::load_bytes] {
         let s = old_valley(name, 0x6108_4089_4675_f676, load, then);
         let g = &s.sim().world.gen.as_ref().unwrap().gen;
@@ -560,8 +562,9 @@ fn a_save_from_before_plants_c_opens_converted() {
     check(&s, "converted, 10 ticks on");
     // (10 ticks on moved with bug 85: its light grass takes and sends heat in
     // shares; and with the sky's light coming in through the box's sides: was
-    // 0f525aa85146d835.)
-    assert_eq!((at.as_str(), s.state_digest().as_str()), ("7b681ef5f365e93f", "3b7cab6acbfcb81f"));
+    // 0f525aa85146d835; and with a part-full cell's solid being one slab,
+    // bug 74: was 3b7cab6acbfcb81f.)
+    assert_eq!((at.as_str(), s.state_digest().as_str()), ("7b681ef5f365e93f", "4cee1b269bd8580e"));
     assert!(Sandbox::load_bytes(&b).err().unwrap().contains("its own length"));
 }
 
@@ -576,5 +579,5 @@ fn a_save_with_nobody_living_is_the_same_bytes_with_lives_or_without() {
     a.walk_to(18, 6, false);
     a.step(15);
     let sums = (format!("{:016x}", fnv(&a.save_bytes().unwrap())), format!("{:016x}", a.digest()));
-    assert_eq!((sums.0.as_str(), sums.1.as_str()), ("06f4b5783f965e5d", "174e0b49cd5b1964"));
+    assert_eq!((sums.0.as_str(), sums.1.as_str()), ("f1a96051f843278d", "36f8243d5b26cac8"));
 }

@@ -264,6 +264,16 @@ impl Cell {
     /// the way it passes through air).
     pub fn opaque(&self, subs: &[Substance]) -> bool { !self.permeable(subs) }
 
+    /// The surface per volume (1/m) light and the heat soaking in see: the
+    /// substance's, but a dense solid thin enough to let air through (under
+    /// 5 % of the cell) has at least that of a slab that thin (5 mm at 10 cm:
+    /// two faces, 2/t), not of the lump its σ stands for (bug 74).
+    #[inline]
+    pub fn sigma_seen(&self, subs: &[Substance]) -> i64 {
+        let s = &subs[self.substance as usize];
+        if s.permeable || s.surface_per_volume == 0 || self.opaque(subs) { s.surface_per_volume } else { s.surface_per_volume.max(40_000 / CELL_MM) }
+    }
+
     /// Surface between solid and gas inside the cell, in mm² (σ × solid
     /// volume): grass ~14 000 mm² per tuft.
     pub fn inner_surface_mm2(&self, subs: &[Substance]) -> i64 {

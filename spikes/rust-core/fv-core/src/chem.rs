@@ -214,7 +214,12 @@ pub fn surface_h(sigma: i64, t_gas: Temperature, ambient: Temperature) -> i64 {
 pub fn blade_core(c: &Cell, subs: &[Substance]) -> Conductance {
     let s = &subs[c.substance as usize];
     let e = tables().heating_permille[(s.surface_per_volume as usize).min(crate::tables::MAX_SIGMA)];
-    Conductance((s.conductivity as i128 * s.surface_per_volume as i128 * c.inner_surface_mm2(subs) as i128 * (1_000 - e) as i128 / (4_000 * 1_000)) as i64)
+    let sigma = c.sigma_seen(subs) as i128;
+    let area = c.inner_surface_mm2(subs) as i128 * sigma / s.surface_per_volume.max(1) as i128;
+    // A thin slab (thickness 2/σ, area A over both faces): k·σ·A, not a twig's quarter of it,
+    // and 3 times that warming evenly, as `react_inner`'s opaque slab (bug 74).
+    let quarters = if sigma > s.surface_per_volume as i128 { 12 } else { 1 };
+    Conductance((s.conductivity as i128 * sigma * area * quarters * (1_000 - e) as i128 / (4_000 * 1_000)) as i64)
 }
 
 /// The reaction step in still air. (Called by itself, not by the sim's tick:
@@ -1052,7 +1057,15 @@ fn react_inner(mut c: Cell, subs: &[Substance], t: &Tables, ambient: Temperature
     // (0.15 W/(m·K)) a hot surface warms the core over many minutes.
     if c.skin_capacity(subs).0 > 0 && c.core_capacity(subs).0 > 0 {
         let g = if c.opaque(subs) {
-            Conductance(s.conductivity * 2 * CELL_MM) // k × face / half an edge
+            // k × face / half its thickness (its share of the cell's edge),
+            // and in a slab up to 5 mm thick 6 times that: heat goes in at
+            // both faces, and warming evenly (from (t/2)²/α, 45 s in wood) a
+            // plate's surface is q·(t/2)/(3·k) from its mean, a third of the
+            // drop across its half. From 2 cm up, as a full cell (bug 74).
+            let one = Fraction::ONE.0 as i128;
+            let share = (c.solid_share(subs).0 as i128).clamp(1, one);
+            let times = (6 * one - (share - one / 20) * 100 / 3).clamp(one, 6 * one);
+            Conductance(((s.conductivity * 2 * CELL_MM) as i128 * times / share).min(i32::MAX as i128) as i64)
         } else {
             // Into a twig from its surface, set by how long heat takes to
             // soak through it (r²/α, r = 2/σ): g = C_core·α/r², which is

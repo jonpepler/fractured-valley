@@ -89,7 +89,9 @@ const LOOSE: u64 = 0xee68_2399_9aa5_b261;
 // (bug 30: the pressure excess is signed): was 0x2bcd_9acf_2b38_be99.)
 // (Re-pinned when a piece came to hold only the motion its fall gave it (bug 89: 37 ticks to
 // rest, from 34): was 0x31c7_41d1_cd98_9cf0. The loose pieces don't change.)
-const LANDED: u64 = 0x4a79_85eb_5195_342d;
+// (Moved with bug 74, a part-full cell's solid being one slab, from
+// 0x4a79_85eb_5195_342d.)
+const LANDED: u64 = 0x5441_7ec5_7854_193b;
 
 #[test]
 fn a_scripted_collapse_gives_the_same_bits_on_every_machine() {
@@ -171,7 +173,9 @@ fn a_scripted_collapse_gives_the_same_bits_on_every_machine() {
 /// step (bug 135): was 0x604a_e8b3_e71d_4d9e; and for
 /// the sky's light coming into a window through its sides as well as its
 /// top: was 0xe2e1_c90b_776d_75a3.)
-const VALLEY_FIRE: u64 = 0x7546_0170_8af8_7b78;
+// (Moved with bug 74, a part-full cell's solid being one slab, from
+// 0x7546_0170_8af8_7b78.)
+const VALLEY_FIRE: u64 = 0xfcdf_4612_13dc_42b0;
 
 #[test]
 fn a_valley_fire_on_split_windows_gives_the_same_bits_on_every_machine() {
