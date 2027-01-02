@@ -60,7 +60,7 @@ pub fn reach(w: &World, p: [usize; 3], dir: [i64; 3]) -> u64 {
         if c == start { continue }
         if !w.inside(c[0], c[1], c[2]) { break }
         let cell = w.get(c[0] as usize, c[1] as usize, c[2] as usize);
-        if cell.substance == NONE && cell.water.0 == 0 { continue }
+        if cell.substance == NONE && cell.water.0 == 0 && cell.ice.0 == 0 { continue }
         if cell.opaque(subs) { return 0 }
         tau += kappa(cell, subs) * step_m / ONE;
         if tau >= 4096 << 8 { return 0 }

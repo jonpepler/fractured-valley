@@ -120,7 +120,7 @@ fn grass_alone_is_never_short_of_water_the_soil_holds() {
         grass::rain(&mut a.world, &ca, day.rain_um * 3);
         let want = grass::water_demand(&a.world, &ca, day, Some(doy), 3);
         let mut share = water::share(&a.world, &[Want { cells: want, wilt: grass::WILT_PERMILLE }]).remove(0);
-        grass::step_column_shared(&mut a.world, &mut ca, day, Some(doy), 3, true, &mut share);
+        grass::step_column_shared(&mut a.world, &mut ca, day, Some(doy), 3, true, &mut share, None);
         grass::step_column_on(&mut b.world, &mut cb, day, Some(doy), 3, true);
     }
     let g = ca.grass_at();
@@ -325,7 +325,8 @@ mod slow {
     /// Forestry Commission Handbook 2, table 5) and 5.8 of 15.4 mm at Epping
     /// (Davies 1987, Arboriculture Research Note 67/87, table 1). Limit: 49 %,
     /// what London's oaks reached with a felt mat to keep the grass off (6.6
-    /// mm). Ours: 65 % on 29 Dec 2026 (49 to 78 by spell), 47 % with grass
+    /// mm). Ours: 61 % on 31 Dec 2026 (48 to 75 by spell; 65 % until grass drank
+    /// further down on gentle days), 47 % on 29 Dec with grass
     /// drawing as much in dry soil as in wet. (With the same rain every day it
     /// was 40 % on 23 Dec and 75 % since 28 Dec, when that slowdown came in,
     /// 25d3d87b.) Just before it, 5 of 8 oaks in grass died in years 7 to 9,
@@ -339,8 +340,8 @@ mod slow {
     }
 
     /// Known gap. The same trials: oaks in grass grew 0.50 of 1.18 m in height
-    /// at Epping (42 %, the limit) and none in London. Ours stand as tall in
-    /// grass as on bare soil (7.3 cells both, 29 Dec 2026).
+    /// at Epping (42 %, the limit) and none in London. Ours stand 96 %
+    /// as tall in grass as on bare soil (62 to 120 by spell, 31 Dec 2026).
     #[test]
     #[should_panic(expected = "% as tall in grass as on bare soil, not 42 % or less")]
     fn a_young_oak_stays_as_short_in_grass_as_in_trials() {
@@ -348,14 +349,14 @@ mod slow {
         assert!(share <= 100.0 * 0.50 / 1.18, "{share:.1} % as tall in grass as on bare soil, not 42 % or less");
     }
 
-    /// Known gap. 99 sessile oak stands in northern France: height at 100
-    /// years = 20.3 m + 0.032 m for each mm of water the soil can give
-    /// (Bergès et al. 2005, table II, R² 0.247). Our 4 and 12 cells give 72 and
-    /// 216 mm, so 17 % shorter on thin soil; the slope's 95 % range, worked out
-    /// from that R², makes it 11 to 22 %. Limit: 11 %. Ours at 20 years, in 21
-    /// real years' weather: 10.4 %. (4 % when it rains 2.2 mm every day.)
+    /// 99 sessile oak stands in northern France: height at 100 years = 20.3 m +
+    /// 0.032 m for each mm of water the soil can give (Bergès et al. 2005,
+    /// table II, R² 0.247). Our 4 and 12 cells give 72 and 216 mm, so 17 %
+    /// shorter on thin soil; the slope's 95 % range, worked out from that R²,
+    /// makes it 11 to 22 %. Limit: 11 %. Ours at 20 years, in 21 real years'
+    /// weather: 13.1 %. (A known gap until 1 January 2027, 10.4 %: grass now
+    /// drinks further down on gentle days. 4 % when it rains 2.2 mm every day.)
     #[test]
-    #[should_panic(expected = "% shorter on thin soil, not 11 to 22 %")]
     fn thin_soil_holds_an_oak_back_as_much_as_in_french_stands() {
         let [thin, deep] = oaks(20, 8, |_| fv_plants::calendar::Climate::lyneham(), [(4, true), (12, true)]).map(|v| mean(&v.iter().map(|o| o.1).collect::<Vec<_>>()));
         let short = 100.0 * (1.0 - thin / deep);
@@ -409,4 +410,25 @@ fn grass_drinks_freely_until_sixty_per_cent_of_its_water_is_gone() {
     // The top 40 cm empty and the 60 cm below full: 60 % left, all met.
     let (m, drawn) = fill(&|k| if k < 4 { 0 } else { 1_000 });
     assert!(m == 1_000 && drawn > 990_000, "dry on top, wet below: {m}, {drawn}");
+}
+
+/// On a gentle day grass drinks further down before it slows (FAO-56, table
+/// 22's note: p = 0.60 + 0.04 (5 − ET), from 0.1 to 0.8): at 2 mm a day until 72 %
+/// of its water is gone, at 5 until 60 %, at 8 until 48 %.
+#[test]
+fn grass_drinks_further_down_in_gentle_weather() {
+    for (um, p) in [(0, 800), (1_000, 760), (2_000, 720), (5_000, 600), (8_000, 480), (20_000, 100)] { assert_eq!(grass::easy_water_permille(um), p, "{um} um a day") }
+    let mut sim = field(3, 16, 4, true);
+    let col = Flora::new(&sim, 1, 150).columns[4];
+    // 28 % of what the roots can get is left.
+    for k in 0..4 {
+        let p = col.soil_at(k);
+        let cap = sim.world.get(p[0], p[1], p[2]).water_capacity(&sim.world.subs).0;
+        sim.world.get_mut(p[0], p[1], p[2]).water.0 = cap * grass::WILT_PERMILLE / 1_000 + cap * (grass::FIELD_PERMILLE - grass::WILT_PERMILLE) / 1_000 * 280 / 1_000;
+    }
+    for (um, met) in [(2_000, 1_000), (5_000, 700), (8_000, 538)] {
+        let got = grass::Roots::on(&sim.world, &col, um).met();
+        assert!((got - met).abs() <= 3, "{um} um a day: meets {got} per mille, not {met}");
+    }
+    assert_eq!(grass::Roots::of(&sim.world, &col).met(), grass::Roots::on(&sim.world, &col, 5_000).met());
 }

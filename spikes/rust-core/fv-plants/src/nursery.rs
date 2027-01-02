@@ -192,17 +192,25 @@ fn lift(sim: &Sim, flora: &Flora, before: &[Cell], species: u8, years: u32, seed
 }
 
 const MAGIC: &[u8; 4] = b"FVG1";
+/// The same, of a tree with ice in a cell: such a cell has [`ICE_FOLLOWS`]
+/// set in its bonds' byte and its ice straight after its water (as
+/// `fv_core::checkpoint` writes one). A tree without ice is as it always was.
+const MAGIC_ICE: &[u8; 4] = b"FVGI";
+const ICE_FOLLOWS: u8 = 1 << 7;
 
 fn put_cell(o: &mut Vec<u8>, c: &Cell) {
-    o.extend_from_slice(&[c.substance, c.bonds, c.marks()]);
+    let icy = c.ice.0 != 0;
+    o.extend_from_slice(&[c.substance, c.bonds | if icy { ICE_FOLLOWS } else { 0 }, c.marks()]);
     o.extend_from_slice(&c.front.to_le_bytes());
     for m in c.solid { o.extend_from_slice(&m.0.to_le_bytes()) }
     o.extend_from_slice(&c.water.0.to_le_bytes());
+    if icy { o.extend_from_slice(&c.ice.0.to_le_bytes()) }
     for m in c.gas { o.extend_from_slice(&m.0.to_le_bytes()) }
     for e in [c.energy, c.solid_energy, c.skin, c.nuclear] { o.extend_from_slice(&e.0.to_le_bytes()) }
 }
 
-struct Rd<'a>(&'a [u8], usize);
+/// The bytes, where it is in them, and whether cells may hold ice (FVGI).
+struct Rd<'a>(&'a [u8], usize, bool);
 impl Rd<'_> {
     fn take(&mut self, n: usize) -> Option<&[u8]> { let s = self.0.get(self.1..self.1 + n)?; self.1 += n; Some(s) }
     fn u8(&mut self) -> Option<u8> { Some(self.take(1)?[0]) }
@@ -213,10 +221,13 @@ impl Rd<'_> {
     fn u64(&mut self) -> Option<u64> { Some(u64::from_le_bytes(self.take(8)?.try_into().ok()?)) }
     fn cell(&mut self) -> Option<Cell> {
         let (substance, bonds, marks) = (self.u8()?, self.u8()?, self.u8()?);
+        let icy = self.2 && bonds & ICE_FOLLOWS != 0;
+        let bonds = if icy { bonds & !ICE_FOLLOWS } else { bonds };
         let mut c = Cell { substance, bonds, front: self.u16()?, ..Cell::default() };
         c.set_marks(marks);
         for m in c.solid.iter_mut() { *m = Mass(self.i64()?) }
         c.water = Mass(self.i64()?);
+        if icy { c.ice = Mass(self.i64()?) }
         for m in c.gas.iter_mut() { *m = Mass(self.i64()?) }
         c.energy = Energy(self.i64()?);
         c.solid_energy = Energy(self.i64()?);
@@ -230,7 +241,7 @@ impl Grown {
     /// A deterministic byte encoding (for a cache on disk).
     pub fn encode(&self) -> Vec<u8> {
         let mut o = Vec::new();
-        o.extend_from_slice(MAGIC);
+        o.extend_from_slice(if self.cells.iter().any(|(_, c)| c.ice.0 != 0) { MAGIC_ICE } else { MAGIC });
         o.push(self.species);
         o.extend_from_slice(&self.years.to_le_bytes());
         o.extend_from_slice(&self.seed.to_le_bytes());
@@ -260,7 +271,7 @@ impl Grown {
 
     /// [`Grown::decode`], saying why a file can't be read.
     pub fn decode_why(b: &[u8]) -> Result<Grown, Unreadable> {
-        if b.len() < 4 || &b[..4] != MAGIC { return Err(Unreadable::NotATree) }
+        if b.len() < 4 || (&b[..4] != MAGIC && &b[..4] != MAGIC_ICE) { return Err(Unreadable::NotATree) }
         // The tree's version is its record's first byte, after the head.
         match b.get(TREE_AT) {
             Some(&v) if v > crate::tree::FORMAT => return Err(Unreadable::Newer(v)),
@@ -273,8 +284,9 @@ impl Grown {
     /// Reads a tree written by [`Grown::encode`] (None if it can't:
     /// [`Grown::decode_why`] says why).
     pub fn decode(b: &[u8]) -> Option<Grown> {
-        let mut r = Rd(b, 0);
-        if r.take(4)? != MAGIC { return None }
+        let mut r = Rd(b, 0, false);
+        let ice = match r.take(4)? { m if m == MAGIC => false, m if m == MAGIC_ICE => true, _ => return None };
+        r.2 = ice;
         let species = r.u8()?;
         if species as usize >= SPECIES.len() { return None }
         let years = r.u32()?;
@@ -407,8 +419,10 @@ impl Flora {
             if !sim.world.inside(p[0], p[1], p[2]) { return Err(Refusal::Outside) }
             let p = [p[0] as usize, p[1] as usize, p[2] as usize];
             let i = sim.world.idx(p[0], p[1], p[2]);
-            let here = sim.world.cells[i];
-            let air = here.substance == NONE && here.solid_mass().0 == 0 && here.water.0 == 0;
+            let mut here = sim.world.cells[i];
+            let t = temps_of(&here, &subs, sim.world.ambient).gas;
+            crate::book::thaw(&mut here);
+            let air = here.substance == NONE && here.solid_mass().0 == 0 && here.water.0 == 0 && here.ice.0 == 0;
             if !air {
                 // Loose grass or leaf litter on the ground of its column.
                 if !matches!(here.substance, GRASS | LEAVES) || owned.contains(&i) { return Err(Refusal::Blocked) }
@@ -418,7 +432,7 @@ impl Flora {
                 let si = sim.world.idx(s[0], s[1], s[2]);
                 let soil = new.entry(si).or_insert(sim.world.cells[si]);
                 for k in 0..3 { soil.solid[k].0 += here.solid[k].0 }
-                let room = (soil.water_capacity(&subs).0 - soil.water.0).max(0);
+                let room = (soil.water_capacity(&subs).0 - soil.water.0 - soil.ice.0).max(0);
                 soil.water.0 += here.water.0.min(room);
                 if !soil_cells.contains(&si) { soil_cells.push(si) }
                 displaced_cols.push(self.col_at[p[1] * nx + p[0]] as usize);
@@ -426,7 +440,6 @@ impl Flora {
             // The tissue, at the temperature of what it replaces, with that
             // cell's gas scaled to its own pores.
             let mut c = *cell;
-            let t = temps_of(&here, &subs, sim.world.ambient).gas;
             let old_vol = here.gas_volume_ml(&subs).max(1);
             let vol = c.gas_volume_ml(&subs).max(0);
             for k in 0..GASES { c.gas[k] = Mass((here.gas[k].0 as i128 * vol as i128 / old_vol as i128) as i64) }
@@ -464,11 +477,15 @@ impl Flora {
         // Soil cells stay at their temperatures with what they now hold.
         for &si in &soil_cells {
             let t = temps_of(&sim.world.cells[si], &subs, sim.world.ambient);
-            set_temps(new.get_mut(&si).unwrap(), &subs, t);
+            let c = new.get_mut(&si).unwrap();
+            crate::book::refreeze(c, &sim.world.cells[si], t.core);
+            set_temps(c, &subs, t);
         }
         for (i, c) in &tissue {
             if new.insert(*i, *c).is_some() { return Err(Refusal::Blocked) }
         }
+        // (Wet tissue or soil set below 0 °C has its water frozen at once.)
+        for c in new.values_mut() { fv_core::chem::freeze_and_melt(c, &subs) }
         if new.values().any(|c| fv_core::world::impossible(c, &subs)) { return Err(Refusal::Impossible) }
 
         // Write, booking the difference as command input.
@@ -489,7 +506,7 @@ impl Flora {
         sim.books.commands += after.energy() - before.energy();
         sim.books.commands_mass += after.mass() - before.mass();
 
-        for k in displaced_cols { self.columns[k].live = 0 }
+        for k in displaced_cols { let c = &mut self.columns[k]; c.n.found(c.live, 0, &mut self.nitrogen); c.live = 0 }
         let id = self.next_id;
         self.next_id += 1;
         tree.id = id;

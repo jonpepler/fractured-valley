@@ -132,8 +132,8 @@ pub const LON_UDEG: i64 = 0;
 pub const RH_PERMILLE: i64 = 800;
 
 /// What grass and trees take from a planet day: the mean air temperature,
-/// and all the water that falls (rain and snow alike: fv-plants has no
-/// snowpack yet, so snow counts as water on the day it falls). `ra_j`: the
+/// and all the water that falls (rain and snow alike, on the day it falls,
+/// unless lying snow holds it back: [`crate::flora::Flora::grow_days_watered`]). `ra_j`: the
 /// day's light above the air ([`crate::water::above_air_j`]).
 pub fn day_from(d: planet::Day, ra_j: i64) -> Day {
     Day { air_mc: d.air_mc, rain_um: d.rain_um + d.snow_um, global_j: d.global_j, reference_um: crate::water::reference_um(&d, ra_j, crate::water::WIND_MM_S), ten_day_mc: d.air_mc }

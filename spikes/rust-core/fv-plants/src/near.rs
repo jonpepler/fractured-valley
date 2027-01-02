@@ -129,7 +129,7 @@ fn lit_group(sim: &Sim, cells: &[[usize; 3]], beams: &[Beam], ticks: u32, scatte
 }
 
 /// Air as far as the top of a box goes: no solid and no water.
-fn solidless(c: &Cell) -> bool { c.substance == fv_core::substance::NONE && c.solid_mass().0 == 0 && c.water.0 == 0 }
+fn solidless(c: &Cell) -> bool { c.substance == fv_core::substance::NONE && c.solid_mass().0 == 0 && c.water.0 == 0 && c.ice.0 == 0 }
 
 /// Whether opaque ground outside the box `inside` (x and y, cells) stands
 /// between cell `p` and the sun along `dir` (towards it).

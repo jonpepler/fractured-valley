@@ -533,7 +533,7 @@ impl Tree {
             for &c in &jv {
                 if !w.inside(c[0], c[1], c[2]) { continue }
                 let cell = w.get(c[0] as usize, c[1] as usize, c[2] as usize);
-                let free = cell.substance == NONE && cell.solid_mass().0 == 0 && cell.water.0 == 0;
+                let free = cell.substance == NONE && cell.solid_mass().0 == 0 && cell.water.0 == 0 && cell.ice.0 == 0;
                 if free || is_kind(cell.substance, WOOD) { let (j, pos) = owner(i, c, 254); put(&mut m, &mut per, j, c, WOOD, pos) }
             }
         }
@@ -772,7 +772,7 @@ impl Tree {
             if k == LEAVES && !matches!(c.substance, NONE | LEAVES) { return Probe::Blocked }
             return Probe::Own(n, k, pos)
         }
-        if c.substance == NONE && c.solid_mass().0 == 0 && c.water.0 == 0 { Probe::Free } else { Probe::Blocked }
+        if c.substance == NONE && c.solid_mass().0 == 0 && c.water.0 == 0 && c.ice.0 == 0 { Probe::Free } else { Probe::Blocked }
     }
 
     /// Whether a shoot can take one step along `d` from the cell `a` and stay
@@ -993,7 +993,7 @@ fn base_dry(w: &World, p: [usize; 3]) -> i64 {
 fn fits(w: &World, at: [usize; 3], parts: [i64; 3]) -> bool {
     let mut c = *w.get(at[0], at[1], at[2]);
     for k in 0..3 { c.solid[k].0 += parts[k] }
-    c.water.0 <= c.water_capacity(&w.subs).0
+    c.water.0 + c.ice.0 <= c.water_capacity(&w.subs).0
 }
 /// Whether litter of `kind` can land in cell `at`: grass or leaf litter
 /// there, open air, or soil (the fallback), with its water still in its pores.
@@ -1005,7 +1005,7 @@ fn lands(w: &World, at: [usize; 3], parts: [i64; 3], kind: u8) -> bool {
         _ => return false,
     }
     for k in 0..3 { c.solid[k].0 += parts[k] }
-    c.water.0 <= c.water_capacity(&w.subs).0
+    c.water.0 + c.ice.0 <= c.water_capacity(&w.subs).0
 }
 
 fn zone_available(w: &World, zone: &[[usize; 3]], wilt: i64) -> i64 { zone.iter().map(|&p| crate::water::above(w, p, wilt)).sum() }
@@ -1092,10 +1092,10 @@ pub fn seedbed(w: &World, cols: &[Column], col_at: &[u32], x: usize, y: usize, s
     if col.soil < 2 || col.top as usize + 3 >= w.nz { return None }
     let base = col.soil_at(0);
     let c = w.get(x, y, base[2] + 1);
-    if !(c.substance == GRASS || (litter_ok && c.substance == LEAVES) || (c.substance == NONE && c.solid_mass().0 == 0 && c.water.0 == 0)) { return None }
+    if !(c.substance == GRASS || (litter_ok && c.substance == LEAVES) || (c.substance == NONE && c.solid_mass().0 == 0 && c.water.0 == 0 && c.ice.0 == 0)) { return None }
     // Room for its first leaves: air, or the top of a tall tuft.
     let c = w.get(x, y, base[2] + 2);
-    if !(c.substance == GRASS || (c.substance == NONE && c.solid_mass().0 == 0 && c.water.0 == 0)) { return None }
+    if !(c.substance == GRASS || (c.substance == NONE && c.solid_mass().0 == 0 && c.water.0 == 0 && c.ice.0 == 0)) { return None }
     let b = w.get(base[0], base[1], base[2]);
     let parts = tissue_parts(&w.subs, WOOD, SPECIES[species as usize].seed);
     if (0..3).any(|k| b.solid[k].0 < parts[k] * 2) { return None }
@@ -1174,6 +1174,7 @@ pub fn plant_through(sim: &mut Sim, cols: &[Column], col_at: &[u32], x: usize, y
             let parts = w.get(stem[0], stem[1], stem[2]).solid;
             let c = w.get_mut(stem[0], stem[1], stem[2]);
             c.solid = [Mass(0); 3];
+            crate::book::thaw(c);
             kept_water = c.water.0;
             c.water.0 = 0;
             c.substance = NONE;
@@ -1399,7 +1400,7 @@ pub fn water_wants(s: &Season, w: &World, t: &Tree, cols: &[Column], col_at: &[u
     if due.flush || due.unfold || due.build {
         for (c, kind) in t.tissue(w, &t.starts()) {
             let p = us(c);
-            want += (moist_target(w, w.get(p[0], p[1], p[2]), kind) - w.get(p[0], p[1], p[2]).water.0).max(0);
+            want += (moist_target(w, w.get(p[0], p[1], p[2]), kind) - grass::wetness(w.get(p[0], p[1], p[2]))).max(0);
         }
         want += t.reserve.max(0) * w.subs[LEAVES as usize].typical_moisture / 1_000;
     }
@@ -1602,22 +1603,28 @@ fn joined_to(from: [i64; 3], set: &std::collections::HashSet<[i64; 3]>) -> std::
 /// up; a branch whose axis hangs on nothing falls whole, with all it carries.
 fn drop_unjoined(w: &World, t: &mut Tree, tissue: &[([i64; 3], u8)], plan: &mut Plan) {
     let mut set: std::collections::HashSet<[i64; 3]> = tissue.iter().map(|x| x.0).collect();
+    // What falls goes first, as it does in the step: a shoot that grows
+    // through its own leaf stands where the leaf was. (Taken the other way
+    // round, a shoot growing in summer, with the leaves out, seemed to have a
+    // gap in it, and all but its first cell was given up.)
+    let falls: std::collections::HashSet<[i64; 3]> = plan.drops.iter().map(|d| d.0).collect();
+    set.retain(|c| !falls.contains(c));
     // Only what will be laid holds anything up, by the rules it is laid by
     // ([`may_lay`], and while the reserves last): a twig that only a leaf too
     // thin to exist would have joined isn't built either.
+    let bare = Cell::default();
     let mut left = t.reserve;
     for &(c, kind, d) in &plan.adds {
         let d = d.min(left * 3 / 4);
         if d <= 0 { break }
         let p = us(c);
-        let cell = w.get(p[0], p[1], p[2]);
+        let cell = if falls.contains(&c) { &bare } else { w.get(p[0], p[1], p[2]) };
         let clear = !set.contains(&c) && plan.clears.iter().any(|q| q.0 == c) && matches!(cell.substance, GRASS | LEAVES | KINDLING);
         // (A flat third more for breathing, so the last few cells before the
         // savings run out can be misjudged. A twig left loose by that falls at
         // the next step; one loose for longer: look here first.)
         if set.contains(&c) || may_lay(w, cell, kind, d, clear) { set.insert(c); left -= d * 4 / 3 }
     }
-    for d in &plan.drops { set.remove(&d.0); }
     // Again until nothing is loose: a branch that falls takes wood with it
     // that may have held up another twig or leaf. (Looked at once, that one
     // hung on nothing for the five days to the next step.)
@@ -1702,7 +1709,7 @@ fn least_new(w: &World, kind: u8) -> i64 {
 /// nothing is, or what is there makes way (`clear`: grass or litter at its
 /// foot); and a new cell isn't too thin to hold on ([`least_new`]).
 fn may_lay(w: &World, cell: &Cell, kind: u8, d: i64, clear: bool) -> bool {
-    let empty = cell.substance == NONE && cell.solid_mass().0 == 0 && cell.water.0 == 0;
+    let empty = cell.substance == NONE && cell.solid_mass().0 == 0 && cell.water.0 == 0 && cell.ice.0 == 0;
     (clear || empty || is_kind(cell.substance, kind)) && (d >= least_new(w, kind) || !clear && cell.solid_mass().0 > 0)
 }
 
@@ -1861,6 +1868,9 @@ fn displace(w: &World, t: &mut Tree, own: &mut Own, starts: &[[i64; 3]], plan: &
     let key = w.key(p[0] as usize, p[1] as usize, p[2] as usize);
     if let Some(&(j, LEAVES, pos)) = own.get(&key) {
         if mass_as(w, p, LEAVES) > 0 { plan.drops.push((p, LEAVES, Vec::new())) }
+        // Nor does the leaf this step was going to lay there: laid first, it
+        // kept the wood out, and the shoot's segment stayed without any.
+        plan.adds.retain(|a| a.0 != p || a.1 != LEAVES);
         t.nodes[j as usize].leaf_skip |= 1 << pos;
         own.remove(&key);
         let _ = starts;
@@ -2266,18 +2276,20 @@ fn deposit(w: &mut World, t: &mut Tree, rc: &mut Vec<[usize; 3]>, plan: &Plan, m
 /// much of its water as the soil has room for (the rest dries off), and
 /// leaves air. False, with nothing changed, if the soil can't take it.
 fn push_under(w: &mut World, p: [usize; 3], soil: [usize; 3], f: &mut Flows) -> bool {
-    let cell = *w.get(p[0], p[1], p[2]);
+    let mut cell = *w.get(p[0], p[1], p[2]);
+    crate::book::thaw(&mut cell);
     let parts = [cell.solid[0].0, cell.solid[1].0, cell.solid[2].0];
     if w.get(soil[0], soil[1], soil[2]).substance != SOIL || !lands(w, soil, parts, LEAVES) { return false }
     let b = w.get_mut(soil[0], soil[1], soil[2]);
     for k in 0..3 { b.solid[k].0 += parts[k] }
     let b = w.get(soil[0], soil[1], soil[2]);
-    let sinks = (b.water_capacity(&w.subs).0 - b.water.0).clamp(0, cell.water.0);
+    let sinks = (b.water_capacity(&w.subs).0 - b.water.0 - b.ice.0).clamp(0, cell.water.0);
     w.get_mut(soil[0], soil[1], soil[2]).water.0 += sinks;
     f.vapour_out += cell.water.0 - sinks;
     let q = w.get_mut(p[0], p[1], p[2]);
     q.solid = [Mass(0); 3];
     q.water.0 = 0;
+    q.ice.0 = 0;
     q.substance = NONE;
     true
 }
@@ -2358,7 +2370,9 @@ fn exec(s: &Season, w: &mut World, t: &mut Tree, plan: &Plan, doy: u32, days: i6
         };
         let (need, mut gross) = transpiration_need(s, t, doy, days, open);
         if need > avail { gross = avail * NPP_X / sp.transpiration }
-        if open <= 0 { t.stress_days += days as u32 }
+        // (Frozen ground gives no water, but isn't drought.)
+        let frozen = || plan.zone.iter().any(|&p| { let c = w.get(p[0], p[1], p[2]); c.ice.0 > 0 && c.water.0 + c.ice.0 > c.water_capacity(&w.subs).0 * sp.wilt_permille / 1_000 });
+        if open <= 0 && !frozen() { t.stress_days += days as u32 }
         let dep = deposit(w, t, &mut rc, plan, gross, &mut rot, &mut f);
         let want = dep * sp.transpiration / NPP_X;
         let tr = take_share(w, &plan.zone, want, sp.wilt_permille, &mut water);
@@ -2379,6 +2393,7 @@ fn exec(s: &Season, w: &mut World, t: &mut Tree, plan: &Plan, doy: u32, days: i6
         {
             let c = w.get_mut(p[0], p[1], p[2]);
             c.solid = [Mass(0); 3];
+            crate::book::thaw(c);
             f.vapour_out += c.water.0;
             c.water.0 = 0;
             c.substance = NONE;
@@ -2427,7 +2442,7 @@ fn exec(s: &Season, w: &mut World, t: &mut Tree, plan: &Plan, doy: u32, days: i6
         }
         // Nothing built: the cell stays air.
         let c = w.get_mut(p[0], p[1], p[2]);
-        if c.solid_mass().0 == 0 && c.water.0 == 0 { c.substance = NONE;  }
+        if c.solid_mass().0 == 0 && c.water.0 == 0 && c.ice.0 == 0 { c.substance = NONE;  }
     }
     // Roots grow from reserves in place (25 % respired).
     let want = plan.root_add.min(t.reserve);
@@ -2446,14 +2461,16 @@ fn exec(s: &Season, w: &mut World, t: &mut Tree, plan: &Plan, doy: u32, days: i6
         let mut need = 0i64;
         for &(c, kind) in &plan.moisten {
             let p = us(c);
-            if !seen.insert(p) { want.push(0); continue }
+            // (By what stands there now: a twig may have taken its leaf's place.)
             let cell = w.get(p[0], p[1], p[2]);
-            if !is_kind(cell.substance, kind) { want.push(0); continue }
+            if !is_kind(cell.substance, kind) || !seen.insert(p) { want.push(0); continue }
             let target = moist_target(w, cell, kind);
-            let have = cell.water.0;
+            let have = cell.water.0 + cell.ice.0;
             if have > target {
                 f.vapour_out += have - target;
-                w.get_mut(p[0], p[1], p[2]).water.0 = target;
+                let c = w.get_mut(p[0], p[1], p[2]);
+                crate::book::thaw(c);
+                c.water.0 = target;
                 want.push(0);
             } else { want.push(target - have); need += target - have }
         }
@@ -2555,7 +2572,7 @@ pub fn can_germinate(w: &World, cell: [usize; 3], sp: &Species, owned: &std::col
     let gc = w.get(g[0], g[1], g[2]);
     // Grass, open air, or loose leaf litter nobody living owns: a seedling
     // comes up through it.
-    let open = gc.substance == GRASS || (gc.substance == NONE && gc.solid_mass().0 == 0 && gc.water.0 == 0)
+    let open = gc.substance == GRASS || (gc.substance == NONE && gc.solid_mass().0 == 0 && gc.water.0 == 0 && gc.ice.0 == 0)
         || (gc.substance == LEAVES && !owned.contains(&w.key(g[0], g[1], g[2])));
     if !open { return Germ::Blocked }
     let s = w.get(cell[0], cell[1], cell[2]);

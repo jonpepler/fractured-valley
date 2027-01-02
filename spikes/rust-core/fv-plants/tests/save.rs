@@ -50,7 +50,7 @@ fn go_on(sim: &mut Sim, f: &mut Flora) -> Vec<(u64, u64)> {
     f.grow_days(sim, 40);
     at.push((f.digest(), sim.hash()));
     let mut tally = LiveTally::default();
-    for _ in 0..40 { live::pulse(sim, &mut f.columns, 20, &mut tally); sim.step(); }
+    for _ in 0..40 { live::pulse(sim, &mut f.columns, 20, &mut tally, None); sim.step(); }
     at.push((f.digest(), sim.hash()));
     for _ in 0..5 { f.grow_days(sim, 73); at.push((f.digest(), sim.hash())) }
     at
@@ -97,6 +97,9 @@ fn the_digest_sees_every_field() {
     sees("tree_light_every", &|g| g.tree_light_every += 1);
     sees("tally", &|g| g.tally.stored += 1);
     sees("columns: light", &|g| g.columns[100].par_j += 1);
+    sees("columns: nitrogen", &|g| g.columns[100].n.kept += 1);
+    sees("nitrogen counted", &|g| g.nitrogen.shed += 1);
+    sees("fertilised", &|g| g.fertilised ^= true);
     sees("columns: live", &|g| g.columns[100].live += 1);
     sees("columns: roots", &|g| g.columns[100].roots += 1);
     sees("columns: litter", &|g| g.columns[100].litter += 1);
@@ -124,6 +127,40 @@ fn the_digest_sees_every_field() {
     assert_eq!((back.digest(), &back.seeds), (g.digest(), &g.seeds));
 }
 
+/// A meadow that counts its nitrogen comes back with every figure of it, and
+/// one that says it holds what no meadow could is refused, saying where.
+#[test]
+fn a_counted_meadow_round_trips_and_nonsense_is_refused() {
+    let (mut sim, mut f) = meadow(Climate::lyneham(), 40);
+    f.count_nitrogen();
+    f.grow_days(&mut sim, 20);
+    assert!(f.nitrogen.humus > 0 && f.columns.iter().any(|c| c.n.shoot > 0 && c.n.loose + c.n.kept + c.n.owed > 0), "there is something to save");
+    fn round(sim: &mut Sim, g: &Flora) -> Result<Option<Flora>, String> { save::put(sim, g).unwrap(); save::take(sim) }
+    let back = round(&mut sim, &f).unwrap().unwrap();
+    assert_eq!((back.digest(), &back.columns, back.nitrogen, back.fertilised), (f.digest(), &f.columns, f.nitrogen, false));
+    let spoil: [(&str, fn(&mut Flora)); 5] = [
+        ("holds nitrogen", |g| g.columns[7].n.loose = -1),
+        ("holds nitrogen", |g| g.columns[7].n.owed = i64::MAX),
+        ("holds nitrogen", |g| g.columns[7].n.shoot = g.columns[7].live + 1),
+        ("more nitrogen counted", |g| g.nitrogen.humus = i128::MAX),
+        ("in a fertilised meadow", |g| g.fertilised = true),
+    ];
+    for (why, spoil) in spoil {
+        let mut g = f.clone();
+        spoil(&mut g);
+        let e = round(&mut sim, &g).err().unwrap_or_else(|| panic!("{why}: taken"));
+        assert!(e.contains(why), "{e}");
+    }
+    // One a save may say: live grass with no nitrogen at all. It grows, on the
+    // coldest day too. (A division by nothing stopped the game here.)
+    let mut g = f.clone();
+    for c in &mut g.columns { c.n = Default::default() }
+    let mut starved = round(&mut sim, &g).unwrap().unwrap();
+    starved.day += 365 - starved.doy() as u64 + 20;
+    starved.grow_days(&mut sim, 10);
+    assert_eq!((sim.energy_gap(), sim.mass_gap()), (0, 0));
+}
+
 /// Saves from before each day grew by its own sunshine ('B') and before every
 /// step was a day ('C') open as the same meadow.
 #[test]
@@ -134,6 +171,9 @@ fn older_saves_still_open() {
     for v in b'C'..save::MAGIC[3] {
         let mut then = f.clone();
         if v < b'F' { for c in &mut then.columns { c.litter = 0 } }
+        then.fertilised = true;
+        for c in &mut then.columns { c.n = Default::default() }
+        then.nitrogen = Default::default();
         sim.ext.insert(PLANTS, save::encode_as(&f, v).unwrap());
         assert_eq!(save::take(&mut sim).unwrap().unwrap().digest(), then.digest(), "{}", v as char);
     }

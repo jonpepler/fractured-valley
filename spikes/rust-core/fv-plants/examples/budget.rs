@@ -375,7 +375,7 @@ fn plot(kind: &str, n: usize, age: u32, reps: usize, warm_light: u32, cache: Opt
             put("tick", w, c);
             let mut cols = fl.columns.clone();
             let mut tally = LiveTally::default();
-            let (_, w, c) = timed(|| live::pulse(&mut sim, &mut cols, 1, &mut tally));
+            let (_, w, c) = timed(|| live::pulse(&mut sim, &mut cols, 1, &mut tally, None));
             put("pulse", w, c);
         }
         let m = |k: &str| -> (f64, f64) { t.get(k).map_or((0.0, 0.0), |v| (median(v.iter().map(|x| x.0).collect()), median(v.iter().map(|x| x.1).collect()))) };

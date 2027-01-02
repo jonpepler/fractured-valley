@@ -12,6 +12,8 @@ rustc-hash = "1.1"
 fv-weather = { path = "../fv-weather" }
 # What plants look like to a renderer (WO28 foliage): plain data, no dependencies.
 fv-draw = { path = "../fv-draw" }
+# How fast humus gives off nitrogen. fv-rot uses this crate in its tests only.
+fv-rot = { path = "../fv-rot" }
 
 [dev-dependencies]
 # The time-lapse example draws the world with the pixel-art renderer.

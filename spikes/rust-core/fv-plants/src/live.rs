@@ -17,6 +17,7 @@
 
 use crate::book::*;
 use crate::grass::{self, Column};
+use crate::nitrogen;
 use fv_core::cell::{CHAR, VOLATILE};
 use fv_core::rad::absorb_table;
 use fv_core::sim::Sim;
@@ -74,7 +75,12 @@ pub struct LiveTally {
 
 /// One pulse for every grass column, if `sim.world.tick` is a pulse tick.
 /// Call between ticks.
-pub fn pulse(sim: &mut Sim, columns: &mut [Column], every: u64, tally: &mut LiveTally) {
+///
+/// `nitrogen` counts what the grass takes and loses of it, from ground rot
+/// doesn't track; None: it never runs short ([`crate::flora::Flora::fertilised`]).
+/// Not to be used beside a running rot layer: it feeds and ties up on every
+/// column as if rot tracked none, so ground both have would count twice.
+pub fn pulse(sim: &mut Sim, columns: &mut [Column], every: u64, tally: &mut LiveTally, mut nitrogen: Option<&mut nitrogen::Tally>) {
     if sim.world.tick % every != 0 { return }
     sim.sync();
     tally.pulses += 1;
@@ -105,22 +111,37 @@ pub fn pulse(sim: &mut Sim, columns: &mut [Column], every: u64, tally: &mut Live
         let mut live = col.live.min(shoot).max(0);
         let soil = grass::Roots::of(&sim.world, col);
         // Live tissue dying into standing dead (leaf turnover, cold,
-        // drought), as on the growth clock, booked once a sim-hour.
+        // drought), as on the growth clock, booked once a sim-hour. (What the
+        // day will draw isn't known here: drought sets in as on a day of 5 mm,
+        // [`grass::Roots::of`], so a little early in gentle weather.)
+        if let Some(t) = &mut nitrogen { col.n.found(col.live, live, t) }
         if sim.world.tick % TICKS_PER_HOUR < every {
-            live -= grass::dying(live, mc, None, soil.thirst(), 1) / 24;
+            let dies = grass::dying(live, mc, None, soil.thirst(), 1) / 24;
             // Roots die too, and stay where they are as litter.
-            col.roots -= col.roots * grass::ROOT_TURNOVER_PER_100K / 100_000 / 24;
+            let turn = col.roots * if nitrogen.is_some() { grass::WILD_ROOT_TURNOVER_PER_100K } else { grass::ROOT_TURNOVER_PER_100K } / 100_000 / 24;
+            if let Some(t) = &mut nitrogen {
+                let s = nitrogen::supply(&sim.world, col, nitrogen::quiet(), None, live > 0, &subs, 3_600_000);
+                col.n.feed(&s, t);
+                col.n.tie_up(turn, nitrogen::TIED_BY_ROOTS, t);
+                col.n.die(live, dies, t);
+                col.n.fill(live - dies);
+            }
+            live -= dies;
+            col.roots -= turn;
         }
         // Wilting: stomata close as the live tissue's water falls below half
         // of what it holds when turgid; growth scales down to nothing.
         let turgid = grass::water_for(shoot, live).max(1);
-        let status = (cell.water.0 * 2_000 / turgid).clamp(0, 1_000);
+        let status = (grass::wetness(&cell) * 2_000 / turgid).clamp(0, 1_000);
         // What this pulse's light makes, in whole grains (see [`GRAIN`]).
         let turn = turns(col.x, col.y, sim.world.tick / every);
-        let mut npp = grains(grown_pg(absorbed_uj, lue, ft, live, shoot, status), GRAIN as i128 * 1_000_000, turn[0]) * GRAIN;
+        // Short of nitrogen, it makes less of it.
+        let fed = if nitrogen.is_some() { col.n.speed(live) } else { 1_000 };
+        let mut npp = grains(grown_pg(absorbed_uj, lue, ft, live, shoot, status) * fed as i128 / 1_000, GRAIN as i128 * 1_000_000, turn[0]) * GRAIN;
         let room_live = (full - live).max(0);
         let room_total = (grass::MAX_STANDING * full - shoot).max(0);
         npp = npp.min(room_live.min(room_total) * 1_000 / (1_000 - grass::ROOT_PERMILLE));
+        if nitrogen.is_some() { npp = col.n.most(live, npp) }
         // Each cell's draw is rounded down: that isn't a shortage.
         let avail = soil.draw(npp * grass::TRANSPIRATION_RATIO).iter().sum::<i64>() + grass::ROOT_CELLS as i64;
         if npp * grass::TRANSPIRATION_RATIO > avail { npp = avail / grass::TRANSPIRATION_RATIO }
@@ -135,7 +156,7 @@ pub fn pulse(sim: &mut Sim, columns: &mut [Column], every: u64, tally: &mut Live
         // this pulse touches: its own, the top one when it grows, and those
         // its roots draw from. Nothing to do: no edit.
         let sh = npp - root;
-        let mut sap_draw = soil.draw(grass::water_for(shoot + sh, live + sh) - cell.water.0);
+        let mut sap_draw = soil.draw(grass::water_for(shoot + sh, live + sh) - grass::wetness(&cell));
         // The top two cells hold 70 % of the roots and give every pulse. The
         // rest take turns, one a pulse, each for all their turns at once:
         // the same water in the end, for a third of the cells to book.
@@ -170,7 +191,7 @@ pub fn pulse(sim: &mut Sim, columns: &mut [Column], every: u64, tally: &mut Live
             }
             // Sap flow: keep live tissue wet (the engine evaporates it).
             let c = *w.get(g[0], g[1], g[2]);
-            let want = grass::water_for(c.solid_mass().0, live + fixed - root_added) - c.water.0;
+            let want = grass::water_for(c.solid_mass().0, live + fixed - root_added) - grass::wetness(&c);
             if want > 0 {
                 let got = soil.sip(w, &c0, &sap_draw);
                 w.get_mut(g[0], g[1], g[2]).water.0 += got;
@@ -179,8 +200,9 @@ pub fn pulse(sim: &mut Sim, columns: &mut [Column], every: u64, tally: &mut Live
             Flows::default()
         });
         match r {
-            Ok(_) => { tally.fixed += fixed as i128; tally.sap += sap as i128; col.roots += root_added; col.live = (live + fixed - root_added).min(sim.world.get(g[0], g[1], g[2]).solid_mass().0) }
-            Err(_) => tally.undone += 1,
+            Ok(_) => { tally.fixed += fixed as i128; tally.sap += sap as i128; col.roots += root_added; if let (Some(t), true) = (&mut nitrogen, fixed > 0) { col.n.grown(live + fixed - root_added, root_added, t) } col.live = (live + fixed - root_added).min(sim.world.get(g[0], g[1], g[2]).solid_mass().0) }
+            // (What died has died: its nitrogen is out of the shoots already.)
+            Err(_) => { tally.undone += 1; if nitrogen.is_some() { col.live = live } }
         }
         col.mark_living(&mut sim.world);
     }

@@ -141,6 +141,14 @@ fn grown_trees_save_and_are_deterministic() {
     let b = g.encode();
     let back = Grown::decode(&b).expect("decodes");
     assert_eq!(back.encode(), b, "round trip");
+    // Lifted in frost: its ice comes back too, and the file says it holds some.
+    let mut icy = Grown::decode(&b).unwrap();
+    let wet = icy.cells.iter_mut().find(|(_, c)| c.water.0 > 0).map(|(_, c)| c).expect("a wet cell");
+    (wet.ice, wet.water) = (wet.water, fv_core::units::Mass(0));
+    let i = icy.encode();
+    assert_eq!((&b[..4], &i[..4], i.len()), (&b"FVG1"[..], &b"FVGI"[..], b.len() + 8));
+    assert_eq!(Grown::decode(&i).expect("decodes").encode(), i, "round trip, frozen");
+    assert!((0..i.len()).step_by(97).all(|n| Grown::decode(&i[..n]).is_none()), "cut short, refused");
     assert!(Grown::decode(&b[..b.len() - 1]).is_none(), "a truncated save is refused");
     // A file that can't be read says why.
     use fv_plants::{nursery::Unreadable, tree};

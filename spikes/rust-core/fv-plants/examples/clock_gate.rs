@@ -165,7 +165,7 @@ fn main() {
             let hour = (sim.world.tick / (TICKS_PER_DAY / 24)) % 24;
             sim.sky = if (6..18).contains(&hour) { Sky::afternoon() } else { Sky::NIGHT };
             while sim.world.tick < stop {
-                live::pulse(&mut sim, &mut cols, every, &mut tally);
+                live::pulse(&mut sim, &mut cols, every, &mut tally, None);
                 sim.step();
             }
             let s = snap(&sim, &cols);

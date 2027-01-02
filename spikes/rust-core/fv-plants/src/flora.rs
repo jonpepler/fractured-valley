@@ -68,6 +68,14 @@ pub struct Flora {
     /// WO22's rot runs and owns all decay: the flora's labelled decay
     /// stand-ins are off.
     pub rot_on: bool,
+    /// The grass is fertilised every week, as on the plots its growth was
+    /// measured on: it never runs short of nitrogen, and none is counted. So
+    /// it is unless [`Flora::count_nitrogen`] is called. **Known gap**: on what
+    /// the soil gives off today a meadow counted so is far too thin
+    /// (`tests/nitrogen.rs`), so nothing in the game calls it yet.
+    pub fertilised: bool,
+    /// Where the grass's nitrogen came from and went ([`crate::nitrogen`]).
+    pub nitrogen: crate::nitrogen::Tally,
     /// How plant light is measured: plan A's answer by replay
     /// ([`crate::replay`]; its default thins the scattered packets within
     /// the R2 gate), or plan A itself.
@@ -79,7 +87,17 @@ impl Flora {
         let columns = grass::columns(&sim.world);
         let mut col_at = vec![u32::MAX; sim.world.nx * sim.world.ny];
         for (i, c) in columns.iter().enumerate() { col_at[c.y as usize * sim.world.nx + c.x as usize] = i as u32 }
-        Flora { seed, day: 0, start_doy, columns, light_every: 7, light_ticks: 8, tree_light_every: crate::tree::LIGHT_EVERY, tally: Tally::default(), season: None, trees: Vec::new(), col_at, seeds: Vec::new(), next_id: 0, germ_year: 0, recruits: 0, germ_tally: [0; 5], climate: calendar::Climate::Temperate, rot_on: false, light_method: crate::replay::Method::DEFAULT }
+        Flora { seed, day: 0, start_doy, columns, light_every: 7, light_ticks: 8, tree_light_every: crate::tree::LIGHT_EVERY, tally: Tally::default(), season: None, trees: Vec::new(), col_at, seeds: Vec::new(), next_id: 0, germ_year: 0, recruits: 0, germ_tally: [0; 5], climate: calendar::Climate::Temperate, rot_on: false, fertilised: true, nitrogen: Default::default(), light_method: crate::replay::Method::DEFAULT }
+    }
+
+    /// From now on the grass isn't fertilised: it starts with all the nitrogen
+    /// its shoots need, and grows by what it finds ([`crate::nitrogen`]).
+    /// For a new world: ground rot has long tracked still counts as newly taken
+    /// on, and would be handed the grass's empty pool for its own nitrogen.
+    pub fn count_nitrogen(&mut self) {
+        if !self.fertilised { return }
+        self.fertilised = false;
+        for c in &mut self.columns { c.n = crate::nitrogen::Nitrogen::well_fed(c.live) }
     }
 
     /// Years since the flora began (the year of day `day`).
@@ -113,19 +131,40 @@ impl Flora {
 
     /// Runs `days` plant-days on the growth clock (fine physics held):
     /// every exchange with the air is booked (see [`crate::book`]).
-    pub fn grow_days(&mut self, sim: &mut Sim, days: u32) {
+    /// Grass finds its nitrogen in ground rot doesn't track; where rot runs
+    /// too, [`Flora::grow_days_with`].
+    pub fn grow_days(&mut self, sim: &mut Sim, days: u32) { self.grow(sim, days, &[], None) }
+
+    /// [`Flora::grow_days`], with the water that reaches the ground on each of the
+    /// days, µm, in place of the climate's rain and snow, where it is known (what
+    /// runs out of lying snow, `fv_core::snow`).
+    pub fn grow_days_watered(&mut self, sim: &mut Sim, days: u32, water: &[Option<i64>]) { self.grow(sim, days, water, None) }
+
+    /// [`Flora::grow_days`] beside a running rot layer: it owns all decay, and
+    /// the grass takes its nitrogen from the soil cells rot tracks as well,
+    /// handing over what it had found in those rot has newly taken on.
+    pub fn grow_days_with(&mut self, sim: &mut Sim, days: u32, rot: &mut fv_rot::Rot) { self.grow_days_watered_with(sim, days, &[], rot) }
+
+    /// [`Flora::grow_days_watered`] beside a running rot layer.
+    pub fn grow_days_watered_with(&mut self, sim: &mut Sim, days: u32, water: &[Option<i64>], rot: &mut fv_rot::Rot) {
+        self.rot_on = true;
+        self.grow(sim, days, water, Some(rot))
+    }
+
+    fn grow(&mut self, sim: &mut Sim, days: u32, water: &[Option<i64>], mut rot: Option<&mut fv_rot::Rot>) {
         sim.sync();
         // The world may have been edited or burnt since the last call: re-find
         // the soil columns (plant state is kept where a column is unchanged),
         // so the growth clock never treats a placed block as soil.
         self.refresh_columns(sim);
+        if let Some(rot) = rot.as_deref_mut() { self.hand_to_rot(sim, rot) }
         self.season = None;
         // Day by day, however many are asked for: rain spread evenly over a
         // longer step keeps grass from ever running dry, and in steps of five
         // days a July meadow stood 26 % too thick.
-        for _ in 0..days {
+        for k in 0..days as usize {
             if self.light_every > 0 && self.day % self.light_every as u64 == 0 { self.refresh_light(sim) }
-            self.step(sim, 1);
+            self.step(sim, 1, water.get(k).copied().flatten(), rot.as_deref_mut());
             self.day += 1;
         }
         self.bond_trees(sim);
@@ -186,10 +225,31 @@ impl Flora {
     /// This year's weather as trees read it.
     pub fn season(&self) -> crate::season::Season { crate::season::Season::of(&self.climate, self.year()) }
 
-    fn step(&mut self, sim: &mut Sim, days: u32) {
+    /// Soil cells rot has newly taken on hold what the grass had found loose
+    /// there: each its even share of the column's, instead of rot's guess.
+    fn hand_to_rot(&mut self, sim: &Sim, rot: &mut fv_rot::Rot) {
+        if self.fertilised { return }
+        let nx = sim.world.nx;
+        let mut new: std::collections::BTreeSet<[usize; 3]> = rot.on_a_guess().collect();
+        while let Some(at) = new.pop_first() {
+            let Some(&i) = self.col_at.get(at[1] * nx + at[0]).filter(|&&i| i != u32::MAX) else { continue };
+            let col = &mut self.columns[i as usize];
+            let reach = (col.soil as usize).min(grass::ROOT_CELLS);
+            if !(0..reach).any(|k| col.soil_at(k) == at) { continue }
+            // Shared among this one, those yet to be handed over and those
+            // still quiet.
+            let left = (0..reach).filter(|&k| { let p = col.soil_at(k); p == at || new.contains(&p) || !rot.patches.contains_key(&p) }).count();
+            let n = rot.give_n(at, col.n.loose / left as i64, sim);
+            col.n.loose -= n;
+            self.nitrogen.to_rot += n as i128;
+        }
+    }
+
+    fn step(&mut self, sim: &mut Sim, days: u32, water: Option<i64>, mut rot: Option<&mut fv_rot::Rot>) {
         let doy = self.doy();
         let year_now = self.year();
-        let weather = self.climate.mean_of(year_now, doy, days);
+        let mut weather = self.climate.mean_of(year_now, doy, days);
+        if let Some(um) = water { weather.rain_um = um }
         if self.season.as_ref().is_none_or(|s| s.0 != year_now) { self.season = Some((year_now, self.season())) }
         let season = self.season.take().unwrap().1;
         let stand_ins = !self.rot_on;
@@ -208,7 +268,14 @@ impl Flora {
         if weather.rain_um > 0 {
             for i in (0..self.columns.len()).filter(|&i| on[i]) {
                 let col = self.columns[i];
-                let cells: Vec<[usize; 3]> = grass::rain_lands(&sim.world, &col, weather.rain_um * days as i64).into_iter().map(|c| c.0).collect();
+                let lands = grass::rain_lands(&sim.world, &col, weather.rain_um * days as i64);
+                if !self.fertilised {
+                    // What the soil can't hold runs through it, once it is full.
+                    let stays = lands.iter().map(|c| c.1).sum::<i64>();
+                    let runs = weather.rain_um * days as i64 * CELL_MM * CELL_MM - stays;
+                    if runs > 0 { self.columns[i].n.wash(runs, grass::soil_water(&sim.world, &col) + stays, &mut self.nitrogen) }
+                }
+                let cells: Vec<[usize; 3]> = lands.into_iter().map(|c| c.0).collect();
                 if cells.is_empty() { continue }
                 match clock_edit(sim, &cells, 0, |w| grass::rain(w, &col, weather.rain_um * days as i64)) {
                     Ok(b) => self.tally.vapour_out += b.flows.vapour_out as i128,
@@ -234,13 +301,17 @@ impl Flora {
         let n_cols = self.columns.len();
         for i in 0..self.columns.len() {
             if !on[i] { continue }
+            let supply = if self.fertilised { None } else { Some(self.nitrogen_for(sim, i, weather, days, rot.as_deref_mut())) };
+            let mut counted = crate::nitrogen::Tally::default();
             let mut col = self.columns[i];
             let share = &mut shares[i];
             let cells = col.cells(&sim.world);
             // Light cap: what the grass absorbed (J → µJ).
             let cap = col.par_on(&weather, days as i64) as i128 * 1_000_000;
-            match clock_edit(sim, &cells, cap, |w| grass::step_column_shared(w, &mut col, weather, Some(doy as u32), days as i64, stand_ins, share)) {
-                Ok(b) => { self.tally.stored += b.stored; self.tally.co2_in += b.flows.co2_in as i128; self.tally.vapour_out += b.flows.vapour_out as i128; self.columns[i] = col }
+            match clock_edit(sim, &cells, cap, |w| grass::step_column_shared(w, &mut col, weather, Some(doy as u32), days as i64, stand_ins, share, supply.as_ref().map(|s| (s, &mut counted)))) {
+                Ok(b) => {
+                    self.nitrogen += counted;
+                    self.tally.stored += b.stored; self.tally.co2_in += b.flows.co2_in as i128; self.tally.vapour_out += b.flows.vapour_out as i128; self.columns[i] = col }
                 // Its bricks have no 10 cm cells (a generated valley's coarse
                 // ground): the plants there wait with them.
                 Err(crate::book::Undone::Coarse) => {}
@@ -250,7 +321,11 @@ impl Flora {
                     // follow what the cells hold (rot, fire, grazing).
                     let c = &mut self.columns[i];
                     let g = c.grass_at();
-                    if g[2] < sim.world.nz { c.live = c.live.min(grass::tissue_room(sim.world.get(g[0], g[1], g[2]), &sim.world.subs, fv_core::substance::GRASS)) }
+                    if g[2] < sim.world.nz {
+                        let live = c.live.min(grass::tissue_room(sim.world.get(g[0], g[1], g[2]), &sim.world.subs, fv_core::substance::GRASS));
+                        c.n.found(c.live, live, &mut self.nitrogen);
+                        c.live = live;
+                    }
                     if c.soil > 0 { let t = c.soil_at(0); c.roots = c.roots.min(grass::tissue_room(sim.world.get(t[0], t[1], t[2]), &sim.world.subs, fv_core::substance::GRASS)) }
                     if self.tally.undone <= 3 { eprintln!("fv-plants: grass step undone at {:?}: {e:?}", g) }
                 }
@@ -288,6 +363,21 @@ impl Flora {
         }
         self.tally.days += days as u64;
         self.season = Some((year_now, season));
+    }
+
+    /// What nitrogen reaches column `i` in a step of `days` from ground rot
+    /// doesn't track; what its grass will want of the rest is taken up first.
+    fn nitrogen_for(&mut self, sim: &Sim, i: usize, weather: calendar::Day, days: u32, rot: Option<&mut fv_rot::Rot>) -> crate::nitrogen::Supply {
+        let w = &sim.world;
+        let quiet = rot.as_deref().unwrap_or_else(|| crate::nitrogen::quiet());
+        // Under grass with any of it alive, as `covered_columns` has it.
+        let col = &self.columns[i];
+        let s = crate::nitrogen::supply(w, col, quiet, Some(weather.ten_day_mc), col.live > 0 && col.has_grass(w), &w.subs, days as i64 * 86_400_000);
+        if let Some(rot) = rot {
+            let want = grass::nitrogen_wanted(w, col, weather, days as i64) - s.humus - s.air;
+            crate::nitrogen::take_from_rot(&mut self.columns[i], rot, want, &mut self.nitrogen);
+        }
+        s
     }
 
     /// Clonal spread: a column whose live grass fills its cell sends a
@@ -329,9 +419,14 @@ impl Flora {
             let shoot = sim.world.get(g[0], g[1], g[2]).solid_mass().0.max(1);
             if clock_edit(sim, &[g, tg], 0, |w| grass::spread(w, g, tg, m)).is_ok() {
                 // The runner carries its share of live tissue.
-                let moved = m * self.columns[i].live / shoot;
+                let live = self.columns[i].live;
+                let moved = m * live / shoot;
                 self.columns[i].live -= moved;
                 self.columns[j].live += moved;
+                // And its nitrogen.
+                let n = (self.columns[i].n.shoot as i128 * moved as i128 / live.max(1) as i128) as i64;
+                self.columns[i].n.shoot -= n;
+                self.columns[j].n.shoot += n;
             }
         }
         let _: Flows = Flows::default();
@@ -461,16 +556,21 @@ impl Flora {
         let nx = sim.world.nx;
         let mut col_at = vec![u32::MAX; nx * sim.world.ny];
         let mut out = Vec::with_capacity(fresh.len());
+        // Nitrogen of the columns that are dug away whole, once the rest is out.
+        let mut gone: i128 = self.columns.iter().map(|c| c.n.all() as i128).sum();
         for mut c in fresh {
+            if !self.fertilised { c.n = crate::nitrogen::Nitrogen::well_fed(c.live) }
             let old = self.col_at.get(c.y as usize * nx + c.x as usize).copied().unwrap_or(u32::MAX);
             if old != u32::MAX {
                 let o = self.columns[old as usize];
-                if o.top == c.top && o.soil == c.soil { c.live = o.live; c.roots = o.roots; c.par_j = o.par_j; c.litter = o.litter }
-            }
-            if !c.has_grass(&sim.world) { c.live = 0; c.litter = 0 }
+                if o.top == c.top && o.soil == c.soil { c.live = o.live; c.roots = o.roots; c.par_j = o.par_j; c.litter = o.litter; c.n = o.n } else { self.nitrogen.lost += o.n.all() as i128 - c.n.all() as i128 }
+                gone -= o.n.all() as i128;
+            } else { self.nitrogen.lost -= c.n.all() as i128 }
+            if !c.has_grass(&sim.world) { c.n.found(c.live, 0, &mut self.nitrogen); c.live = 0; c.litter = 0 }
             col_at[c.y as usize * nx + c.x as usize] = out.len() as u32;
             out.push(c);
         }
+        self.nitrogen.lost += gone;
         self.columns = out;
         self.col_at = col_at;
     }

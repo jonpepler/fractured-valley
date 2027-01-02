@@ -23,6 +23,7 @@ pub mod ground;
 pub mod light;
 pub mod live;
 pub mod near;
+pub mod nitrogen;
 pub mod nursery;
 pub mod perch;
 /// The weather interface, shared with rot and wildlife.

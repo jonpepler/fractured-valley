@@ -10,13 +10,13 @@
 //!
 //! Loaded, a run goes on to the bit as the saved one would have.
 //!
-//! ## Layout (version 8, the byte 'H': 'A' had no sunlight in a constant climate, 'B' the light of one day for a week, 'C' steps of several days, 'D' no ten-day mean, 'E' no litter, 'F' no evaporation, 'G' grass roots 40 cm deep)
+//! ## Layout (version 9, the byte 'I': 'A' had no sunlight in a constant climate, 'B' the light of one day for a week, 'C' steps of several days, 'D' no ten-day mean, 'E' no litter, 'F' no evaporation, 'G' grass roots 40 cm deep, 'H' no nitrogen)
 //!
 //! ```text
-//! "FVPH"                     magic: "FVP" + the version byte
+//! "FVPI"                     magic: "FVP" + the version byte
 //! the numbers of `Flora`     in declaration order
 //! the climate                u8 kind, then its numbers or its name
-//! u32 n, then n × column     u16 x, y, top; u8 soil; par_j, live, roots, litter packed
+//! u32 n, then n × column     u16 x, y, top; u8 soil; par_j, live, roots, litter and the nitrogen (shoot, kept, loose, owed) packed
 //! u32 n, then n × tree       u32 length, `Tree::encode`; apar_j and the totals packed
 //! the seed bank              `tree::encode_seeds`
 //! ```
@@ -33,6 +33,7 @@
 use crate::calendar::{Climate, Day, PlanetSite};
 use crate::flora::{Flora, Tally};
 use crate::grass::Column;
+use crate::nitrogen::Nitrogen;
 use crate::replay::{Method, Scatter};
 use crate::tree::{self, Tree, TreeStats};
 use fv_core::ext_tags::PLANTS;
@@ -40,7 +41,7 @@ use fv_core::rng::Hasher;
 use fv_core::sim::Sim;
 
 /// The format's magic: "FVP" and the version.
-pub const MAGIC: &[u8; 4] = b"FVPH";
+pub const MAGIC: &[u8; 4] = b"FVPI";
 
 /// More days than any flora has lived (27,000 years).
 const MOST_DAYS: u64 = 10_000_000;
@@ -84,7 +85,7 @@ pub fn encode_as(flora: &Flora, v: u8) -> Result<Vec<u8>, String> {
         col_at: _, // Worked out again from the columns.
         seeds, next_id, germ_year, recruits, germ_tally, climate,
         season: _, // Read again from the climate.
-        rot_on, light_method,
+        rot_on, fertilised, nitrogen, light_method,
     } = flora;
     let mut w = W(Vec::with_capacity(256 + columns.len() * 16 + trees.len() * 24_000));
     w.0.extend_from_slice(b"FVP");
@@ -101,6 +102,11 @@ pub fn encode_as(flora: &Flora, v: u8) -> Result<Vec<u8>, String> {
     for v in [next_id, germ_year, recruits] { w.u32(*v) }
     for v in germ_tally { w.u32(*v) }
     w.u8(*rot_on as u8);
+    if v >= b'I' {
+        w.u8(*fertilised as u8);
+        let crate::nitrogen::Tally { humus, from_rot, air, from_roots, to_roots, shed, tied, washed, to_rot, lost } = nitrogen;
+        for n in [humus, from_rot, air, from_roots, to_roots, shed, tied, washed, to_rot, lost] { w.0.extend_from_slice(&n.to_le_bytes()) }
+    }
     w.u8(match light_method { Method::PlanA => 0, Method::Replay(Scatter::Exact) => 1, Method::Replay(Scatter::PerPart) => 2, Method::Replay(Scatter::OnePart) => 3 });
     match climate {
         Climate::Temperate => w.u8(0),
@@ -115,11 +121,12 @@ pub fn encode_as(flora: &Flora, v: u8) -> Result<Vec<u8>, String> {
         }
     }
     w.len(columns.len());
-    for Column { x, y, top, soil, par_j, live, roots, litter } in columns {
+    for Column { x, y, top, soil, par_j, live, roots, litter, n: Nitrogen { shoot, kept, loose, owed } } in columns {
         for v in [x, y, top] { w.u16(*v) }
         w.u8(*soil);
         for v in [par_j, live, roots] { w.packed(*v) }
         if v >= b'F' { w.packed(*litter) }
+        if v >= b'I' { for v in [shoot, kept, loose, owed] { w.packed(*v) } }
     }
     w.len(trees.len());
     for t in trees { put_tree(&mut w, t) }
@@ -135,7 +142,8 @@ pub fn decode(bytes: &[u8], sim: &Sim) -> Result<Flora, String> {
     // day now), and 'B' that and its light as of the day it was measured. A
     // constant climate's last ten days ('E') were as its every day; no
     // grass had fallen ('F'); it evaporated ('G') as under a clear sky;
-    // and grass roots went 40 cm down ('H').
+    // grass roots went 40 cm down ('H'); and grass never ran short of
+    // nitrogen, nor was any counted ('I').
     let version = bytes[3];
     if !(b'B'..=MAGIC[3]).contains(&version) { return Err(format!("fv-plants save: unknown version {:?} (this build reads 'B' to {:?})", bytes[3] as char, MAGIC[3] as char)) }
     let (nx, ny, nz) = (sim.world.nx, sim.world.ny, sim.world.nz);
@@ -154,6 +162,9 @@ pub fn decode(bytes: &[u8], sim: &Sim) -> Result<Flora, String> {
     let mut germ_tally = [0u32; 5];
     for v in &mut germ_tally { *v = r.u32()? }
     let rot_on = r.tag("rot", 1)? == 1;
+    let fertilised = version < b'I' || r.tag("fertilised", 1)? == 1;
+    let nitrogen = if version < b'I' { Default::default() } else { crate::nitrogen::Tally { humus: r.i128()?, from_rot: r.i128()?, air: r.i128()?, from_roots: r.i128()?, to_roots: r.i128()?, shed: r.i128()?, tied: r.i128()?, washed: r.i128()?, to_rot: r.i128()?, lost: r.i128()? } };
+    if [nitrogen.humus, nitrogen.from_rot, nitrogen.air, nitrogen.from_roots, nitrogen.to_roots, nitrogen.shed, nitrogen.tied, nitrogen.washed, nitrogen.to_rot, nitrogen.lost].iter().any(|v| !(-(1i128 << 100)..=1i128 << 100).contains(v)) { return Err("fv-plants save: more nitrogen counted than a world holds".into()) }
     let light_method = match r.tag("light method", 3)? { 0 => Method::PlanA, 1 => Method::Replay(Scatter::Exact), 2 => Method::Replay(Scatter::PerPart), _ => Method::Replay(Scatter::OnePart) };
     let climate = match r.tag("climate", 2)? {
         0 => Climate::Temperate,
@@ -180,9 +191,15 @@ pub fn decode(bytes: &[u8], sim: &Sim) -> Result<Flora, String> {
     let mut columns = Vec::with_capacity(n.min(nx * ny));
     let mut col_at = vec![u32::MAX; nx * ny];
     for i in 0..n {
-        let c = Column { x: r.u16()?, y: r.u16()?, top: r.u16()?, soil: r.u8()?, par_j: r.packed()?, live: r.packed()?, roots: r.packed()?, litter: if version < b'F' { 0 } else { r.packed()? } };
+        let (x, y, top, soil, par_j, live, roots) = (r.u16()?, r.u16()?, r.u16()?, r.u8()?, r.packed()?, r.packed()?, r.packed()?);
+        let litter = if version < b'F' { 0 } else { r.packed()? };
+        let n = if version < b'I' { Nitrogen::default() } else { Nitrogen { shoot: r.packed()?, kept: r.packed()?, loose: r.packed()?, owed: r.packed()? } };
+        let c = Column { x, y, top, soil, par_j, live, roots, litter, n };
         let (x, y) = (c.x as usize, c.y as usize);
         if !(0..=1i64 << 40).contains(&c.litter) { return Err(format!("fv-plants save: column {i} with {} µg of fallen grass", c.litter)) }
+        if [live, roots, par_j].iter().any(|v| !(0..=1i64 << 40).contains(v)) { return Err(format!("fv-plants save: column {i} with {live} µg of live grass, {roots} of roots and {par_j} J of light")) }
+        if fertilised && n != Nitrogen::default() { return Err(format!("fv-plants save: column {i} counts nitrogen in a fertilised meadow")) }
+        if [n.shoot, n.kept, n.loose, n.owed].iter().any(|v| !(0..=1i64 << 40).contains(v)) || n.shoot > live.max(0) { return Err(format!("fv-plants save: column {i} at ({x}, {y}) holds nitrogen {n:?} in {live} µg of live grass")) }
         // (Its grass cell, above its top, may be just out of the world.)
         if x >= nx || y >= ny || c.top as usize >= nz || c.soil as usize > c.top as usize + 1 { return Err(format!("fv-plants save: column {i} at ({x}, {y}), top {}, {} of soil, is outside the world", c.top, c.soil)) }
         if col_at[y * nx + x] != u32::MAX { return Err(format!("fv-plants save: two columns at ({x}, {y})")) }
@@ -218,7 +235,7 @@ pub fn decode(bytes: &[u8], sim: &Sim) -> Result<Flora, String> {
     if r.at != bytes.len() { return Err(format!("fv-plants save: {} bytes left over", bytes.len() - r.at)) }
     Ok(Flora {
         seed, day, start_doy, columns, light_every, light_ticks, tree_light_every, tally, trees, col_at, seeds,
-        next_id, germ_year, recruits, germ_tally, climate, season: None, rot_on, light_method,
+        next_id, germ_year, recruits, germ_tally, climate, season: None, rot_on, fertilised, nitrogen, light_method,
     })
 }
 
@@ -269,18 +286,18 @@ impl Flora {
             seed, day, start_doy, columns, light_every, light_ticks, tree_light_every, tally, trees, col_at, seeds,
             next_id, germ_year, recruits, germ_tally, climate,
             season: _, // Emptied and read again at each `grow_days`.
-            rot_on, light_method,
+            rot_on, fertilised, nitrogen, light_method,
         } = self;
         let mut h = Hasher::new(0);
         for c in columns {
-            let Column { x, y, top, soil, par_j, live, roots, litter } = *c;
+            let Column { x, y, top, soil, par_j, live, roots, litter, n: Nitrogen { shoot, kept, loose, owed } } = *c;
             h.u64(x as u64 | (y as u64) << 16 | (top as u64) << 32 | (soil as u64) << 48);
-            for v in [par_j, live, roots, litter] { h.u64(v as u64) }
+            for v in [par_j, live, roots, litter, shoot, kept, loose, owed] { h.u64(v as u64) }
         }
         for v in col_at { h.u64(*v as u64) }
         // The rest as its printed form, which holds every field of the trees
         // and all they're made of, without naming them here.
-        let rest = format!("{:?}", (seed, day, start_doy, light_every, (light_ticks, tree_light_every, tally, trees, seeds, next_id, germ_year, recruits, germ_tally, climate, rot_on, light_method)));
+        let rest = format!("{:?}", (seed, day, start_doy, light_every, (light_ticks, tree_light_every, tally, trees, seeds, next_id, germ_year, recruits, germ_tally, climate, (rot_on, fertilised, nitrogen), light_method)));
         for c in rest.as_bytes().chunks(8) {
             let mut b = [0u8; 8];
             b[..c.len()].copy_from_slice(c);

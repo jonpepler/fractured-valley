@@ -166,15 +166,19 @@ pub fn clock_edit(sim: &mut Sim, at: &[[usize; 3]], light_cap: i128, step: impl 
 
     for (k, &i) in idx.iter().enumerate() {
         let t = temps_of(&saved[k], &subs, ambient);
+        refreeze(&mut sim.world.cells[i], &saved[k], t.core);
         set_temps(&mut sim.world.cells[i], &subs, t);
     }
+    for &i in &idx { fv_core::chem::freeze_and_melt(&mut sim.world.cells[i], &subs) }
     let now: Vec<Cell> = idx.iter().map(|&i| sim.world.cells[i]).collect();
     let after = totals(&now, &subs);
     assert_eq!(after.mass() - before.mass(), flows.net_in() as i128, "a plant step's masses don't match its flows");
 
     let undo = |sim: &mut Sim| for (k, &i) in idx.iter().enumerate() { sim.world.cells[i] = saved[k] };
     if now.iter().any(|c| fv_core::world::impossible(c, &subs)) { undo(sim); return Err(Undone::Impossible) }
-    let stored = (after.chemical - before.chemical).max(0);
+    // (What light stored: not what ice holds, which freezing and thawing change.)
+    let ice = |cells: &[Cell]| cells.iter().map(|c| fv_core::substance::ice_chemical(c.ice).0 as i128).sum::<i128>();
+    let stored = (after.chemical - ice(&now) - before.chemical + ice(&saved)).max(0);
     if stored > light_cap { undo(sim); return Err(Undone::NotEnoughLight) }
     let de = after.energy() - before.energy();
     let to_climate = stored - de;
@@ -185,6 +189,22 @@ pub fn clock_edit(sim: &mut Sim, at: &[[usize; 3]], light_cap: i128, step: impl 
     b.climate_gas[Gas::Oxygen as usize] += flows.o2_out as i128;
     b.climate_gas[Gas::Vapour as usize] += flows.vapour_out as i128;
     Ok(Booked { flows, stored, to_climate })
+}
+
+/// All a cell's ice counted as liquid water, for a step that takes the cell's
+/// matter away or dries it: [`refreeze`] makes what stays ice again.
+pub(crate) fn thaw(c: &mut Cell) { c.water += c.ice; c.ice = Mass(0) }
+
+/// A changed cell's water as its temperature `t`, which it keeps, has it (`was`:
+/// the cell before): all ice below 0 °C where nothing was liquid, what came in
+/// too; else as much ice as there was, or as there is water left, so that what
+/// a step took was liquid first. (Without it, a day's drying of frozen grass
+/// thawed all its ice, and brought it from −10 to 0 °C.)
+pub(crate) fn refreeze(c: &mut Cell, was: &Cell, t: Temperature) {
+    if c.water.0 <= 0 && c.ice.0 <= 0 { return }
+    let wet = c.water + c.ice;
+    c.ice = if t < fv_core::chem::MELT && was.water.0 == 0 { wet } else { was.ice.min(wet) };
+    c.water = wet - c.ice;
 }
 
 fn totals(cells: &[Cell], subs: &[Substance]) -> Totals {
@@ -247,7 +267,7 @@ pub fn move_water(w: &mut World, from: [usize; 3], to: [usize; 3], m: i64) -> i6
     let subs = &w.subs;
     let have = w.get(from[0], from[1], from[2]).water.0;
     let t = w.get(to[0], to[1], to[2]);
-    let room = (t.water_capacity(subs).0 - t.water.0).max(0);
+    let room = (t.water_capacity(subs).0 - t.water.0 - t.ice.0).max(0);
     let m = m.min(have).min(room).max(0);
     w.get_mut(from[0], from[1], from[2]).water.0 -= m;
     w.get_mut(to[0], to[1], to[2]).water.0 += m;
@@ -313,7 +333,7 @@ pub fn live_edit_with(sim: &mut Sim, subs: &[Substance], at: &[[usize; 3]], paye
         // it drops in each soil cell would add up to a flow of heat into the
         // grass, which pays or gets the difference.)
         keep_temps(c, was, subs, *t);
-        if c.solid == was.solid && c.gas == was.gas {
+        if c.solid == was.solid && c.gas == was.gas && c.ice == was.ice {
             // Only water came or went: its mass and its heat.
             mass += (c.water.0 - was.water.0) as i128;
             owe += (c.energy.0 - was.energy.0) as i128 + (c.skin.0 - was.skin.0) as i128 + (c.solid_energy.0 - was.solid_energy.0) as i128;

@@ -131,6 +131,7 @@ impl Tree {
     pub fn bears(&self, w: &World, cells: &[[usize; 3]]) -> Vec<Option<Bears>> {
         if !self.alive { return vec![None; cells.len()] }
         let starts = self.starts();
+        if !self.near(&starts, cells.iter().copied()) { return vec![None; cells.len()] }
         let (own, per) = self.footprint(w, &starts);
         let thick = self.thick_um(w, &per);
         cells.iter().map(|&c| {
@@ -146,6 +147,13 @@ impl Tree {
             }
             Some(Bears { load_mn: least, thick_um: thick[i as usize] })
         }).collect()
+    }
+
+    /// Whether any of `cells` is near it at all: a quick look, before its cells are worked out.
+    fn near(&self, starts: &[[i64; 3]], mut cells: impl Iterator<Item = [usize; 3]>) -> bool {
+        let by = 1_600 / CELL_MM;
+        let boxes = [0, 1, 2].map(|a| (0..self.nodes.len()).flat_map(|i| [starts[i][a], self.end(starts, i)[a]]).fold((i64::MAX, i64::MIN), |(l, h), v| (l.min(v), h.max(v))));
+        cells.any(|c| (0..3).all(|a| (boxes[a].0 - by..=boxes[a].1 + by).contains(&(c[a] as i64))))
     }
 
     /// Segment `i` and every one it grows from, back to the ground.
@@ -164,14 +172,7 @@ impl Tree {
         let mut out = Vec::new();
         if !self.alive { return out }
         let starts = self.starts();
-        // (A quick look first: is any of them near it at all?)
-        let near = 1_600 / CELL_MM;
-        let near = |c: &[usize; 3]| (0..3).all(|a| {
-            let along = |i: usize| [starts[i][a], self.end(&starts, i)[a]];
-            let (lo, hi) = (0..self.nodes.len()).flat_map(along).fold((i64::MAX, i64::MIN), |(l, h), v| (l.min(v), h.max(v)));
-            (lo - near..=hi + near).contains(&(c[a] as i64))
-        });
-        if !loads.iter().any(|(c, _)| near(c)) { return out }
+        if !self.near(&starts, loads.iter().map(|l| l.0)) { return out }
         let (own, per) = self.footprint(w, &starts);
         let mut on: Vec<(usize, [usize; 3], i64)> = loads.iter().filter_map(|&(c, f)| {
             let &(i, kind, _) = own.get(&w.key(c[0], c[1], c[2]))?;

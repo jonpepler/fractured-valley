@@ -57,7 +57,7 @@ pub fn edible(world: &World, x0: usize, y0: usize, w: usize, h: usize) -> Edible
             if dry == 0 { continue }
             let reach = z >= g0 && z < g0 + BROWSE_CELLS;
             match c.substance {
-                GRASS => { let l = crate::grass::live_mass(c); e.grass_live += l; e.grass_dead += dry - l; gw += c.water.0; gd += dry }
+                GRASS => { let l = crate::grass::live_mass(c); e.grass_live += l; e.grass_dead += dry - l; gw += crate::grass::wetness(c); gd += dry }
                 LEAVES => {
                     if z == g0 { e.litter += dry } else { e.leaves += dry; if reach { e.browse += dry } }
                 }
@@ -91,10 +91,13 @@ pub fn take(world: &mut World, at: [usize; 3], want: i64) -> Taken {
     if dry <= 0 { return Taken::default() }
     let m = want.min(dry);
     let solid = [c.solid[0].0 * m / dry, c.solid[1].0 * m / dry, c.solid[2].0 * m / dry];
+    // (Its ice too, counted with the water.)
+    let ice = c.ice.0 * m / dry;
     let water = c.water.0 * m / dry;
     let cell = world.get_mut(at[0], at[1], at[2]);
     for k in 0..3 { cell.solid[k].0 -= solid[k] }
     cell.water.0 -= water;
-    if cell.solid_mass().0 == 0 && cell.water.0 == 0 { cell.substance = NONE }
-    Taken { substance: c.substance, solid, water }
+    cell.ice.0 -= ice;
+    if cell.solid_mass().0 == 0 && cell.water.0 == 0 && cell.ice.0 == 0 { cell.substance = NONE }
+    Taken { substance: c.substance, solid, water: water + ice }
 }

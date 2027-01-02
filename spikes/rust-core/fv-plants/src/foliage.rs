@@ -119,7 +119,7 @@ pub fn leafy(flora: &Flora, sim: &Sim) -> Vec<Leafy> {
         let hue = grass_hue(green, live, pick) + pick % 8;
         let live_ug = col.live.clamp(0, dry);
         let (turgid, dead) = (grass::water_for(dry, live_ug), grass::water_for(dry, 0));
-        let stress = if live_ug > 0 && turgid > dead { (turgid - c.water.0).max(0) * 255 / (turgid - dead) } else { 0 };
+        let stress = if live_ug > 0 && turgid > dead { (turgid - c.water.0 - c.ice.0).max(0) * 255 / (turgid - dead) } else { 0 };
         out.push(Leafy { at: at(g), hue: q(hue), stress: q(stress), fill: q(standing * 255 / full_g).max(8), litter: q(lying * 255 / MATTED_UG) });
     }
     // Leaves held by living trees (world indices → the tree's look).

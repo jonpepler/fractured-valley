@@ -291,7 +291,7 @@ fn decode_flora(sim: &Sim, b: &[u8]) -> Flora {
     f.rot_on = r.u8() != 0;
     f.tally = Tally { days: r.u64(), stored: r.i128(), co2_in: r.i128(), vapour_out: r.i128(), undone: r.u64() };
     let n = r.u32() as usize;
-    f.columns = (0..n).map(|_| Column { x: r.u16(), y: r.u16(), top: r.u16(), soil: r.u8(), par_j: r.i64(), live: r.i64(), roots: r.i64(), litter: 0 }).collect();
+    f.columns = (0..n).map(|_| Column { x: r.u16(), y: r.u16(), top: r.u16(), soil: r.u8(), par_j: r.i64(), live: r.i64(), roots: r.i64(), litter: 0, n: Default::default() }).collect();
     f.col_at = vec![u32::MAX; sim.world.nx * sim.world.ny];
     for (i, c) in f.columns.iter().enumerate() { f.col_at[c.y as usize * sim.world.nx + c.x as usize] = i as u32 }
     let nt = r.u32() as usize;

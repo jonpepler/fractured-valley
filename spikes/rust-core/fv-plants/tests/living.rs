@@ -64,7 +64,7 @@ fn a_live_pulse_brings_the_grass_no_heat_but_the_waters() {
     let (mut drank, mut quiet) = (0, 0);
     for _ in 0..20 {
         let before = sim.world.cells.clone();
-        fv_plants::live::pulse(&mut sim, &mut f.columns, 1, &mut tally);
+        fv_plants::live::pulse(&mut sim, &mut f.columns, 1, &mut tally, None);
         assert_eq!((sim.energy_gap(), sim.mass_gap()), (0, 0));
         for (i, (a, b)) in before.iter().zip(&sim.world.cells).enumerate() {
             let heat = (b.energy.0 + b.skin.0 + b.solid_energy.0 - b.latent().0) - (a.energy.0 + a.skin.0 + a.solid_energy.0 - a.latent().0);
@@ -115,7 +115,7 @@ fn grown_of_light(every: u64, ticks: u64) -> f64 {
     for _ in 0..100 { sim.step() }
     let before = shoots(&sim);
     let mut tally = fv_plants::live::LiveTally::default();
-    for _ in 0..ticks { fv_plants::live::pulse(&mut sim, &mut f.columns, every, &mut tally); sim.step() }
+    for _ in 0..ticks { fv_plants::live::pulse(&mut sim, &mut f.columns, every, &mut tally, None); sim.step() }
     assert_eq!((sim.energy_gap(), sim.mass_gap()), (0, 0));
     // At 18 °C, wet and all alive, under twelve hours of this sky.
     let lue = fv_plants::grass::lue_x10k(fv_core::rad::daylight_w_m2(&sim.sky) * 12 * 3_600);
