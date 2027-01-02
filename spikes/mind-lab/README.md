@@ -808,6 +808,19 @@ under 35.5 °C; no measured skin cooling that wakes sleepers was found (Okamoto-
 Parts `warmhut20`/`warmhut80`, `warmhud75`/`warmhud300`, `warmside2`/`warmside8` halve and
 double the guesses. Hashed under `0x015c` with the guesses. Tests: `tests/warm2.rs`.
 
+**The game's people in the truer world (`GAME_ARM`, since 2 Jan 2027, lead notes 26ju, 8e3t,
+9pay, dtk7, d5wt, 888y).** The game arm now has the world's three corrections on: `fuelwet`,
+`woodland` and `fvweather` (the table of world parts), with a river drunk where you stand
+(`riverside`) and the mind's doubt of what brings nothing (`nogain`). The arm before them is kept
+as `GAME_ARM_1JAN`, for tests of a part that is off in it. Seeds 1-3, a year from 20 March, with
+twins (store `research/mind-lab/runs/stuck-drink/` and `runs/world-corrections/`): no village dies
+out, nobody dies of thirst, no sleeper's core falls under 35.5 °C; the most anyone is short of
+water falls from 6,959 ml to 5,968; hungry noons fall and thirsty noons rise a little. The busiest
+hour costs 9 % more with the three, all of it people doing more; the two fixes' cost is not
+measured. Known: a villager far short drinks once (a drink gives at most 2.5 l) and leaves still
+about 2 l short, so some days never come back under 2 l, even sleeping by water; the mend, drinking
+again while short, is the next change.
+
 **A place learns what a need wants only where it is (`wanthere`, lead note 5kjr; off by
 default).** Blocking by the act: a place's link to what a need wants (`mind::Config::want_here`,
 the needs' `WANTS` targets of positive value: water, food, rest, and with `rhwants` comfort and a

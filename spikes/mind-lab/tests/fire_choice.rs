@@ -3,7 +3,9 @@
 //! expected, times what the hearth is learnt to ease, is worth the work. The chores and tend_home
 //! rules no longer light hearths. Off by default: on 150 days it left more home nights cold than the
 //! rule did (store `research/mind-lab/runs/fire-choice/`).
-use fv_mind_lab::wild::sim::{expand_mode, Sim, Spec, GAME_ARM};
+//! On the 1 Jan arm, the one it was judged on: with `woodland` (in the game's arm since 2 Jan) no
+//! hearth is lit by choice in seed 1's first 10 days (store `research/mind-lab/filed.md`).
+use fv_mind_lab::wild::sim::{expand_mode, Sim, Spec, GAME_ARM_1JAN as GAME_ARM};
 
 fn mode(parts: &str) -> String { expand_mode(&format!("{GAME_ARM}{parts}")) }
 

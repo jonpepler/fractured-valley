@@ -1,7 +1,7 @@
 //! Lead notes kln3, 2zd5: the lab's world, before arms are judged. `fuelwet`: a hearth's fuel and
 //! tinder, and dead wood, have their own wetness from rain and air; lighting reads them, and a lit
 //! fire drowns only when rain takes more heat than it gives. `woodland`: woodland holds dead wood.
-use fv_mind_lab::wild::sim::{expand_mode, Sim, Spec, GAME_ARM};
+use fv_mind_lab::wild::sim::{expand_mode, Sim, Spec, GAME_ARM_1JAN as GAME_ARM};
 use fv_mind_lab::wild::world::*;
 
 fn mode(parts: &str) -> String { expand_mode(&format!("{GAME_ARM}{parts}")) }
@@ -15,6 +15,10 @@ fn both_off_by_default_and_change_the_hash() {
     assert!(b.setup.sw.fuelwet && c.setup.sw.wood3);
     assert_ne!(a.state_hash(), b.state_hash());
     assert_ne!(a.state_hash(), c.state_hash());
+    // (The game's arm since 2 Jan, lead notes 9pay, 888y, has all three on, with the river drunk
+    // where you stand and the mind's doubt of what brings nothing.)
+    let g = Sim::build(&Spec::new(&expand_mode(fv_mind_lab::wild::sim::GAME_ARM), 1, 1));
+    assert!(g.setup.sw.fuelwet && g.setup.sw.wood3 && g.setup.sw.fvweather && g.setup.sw.riverside && g.setup.bridge.no_gain);
 }
 
 #[test]

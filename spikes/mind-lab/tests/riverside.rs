@@ -4,7 +4,7 @@
 //! hours, and was 6.8 l short by evening (store `research/mind-lab/runs/world-corrections/`).
 use fv_mind_lab::wild::fixed::dist;
 use fv_mind_lab::wild::sense::{Act, Do};
-use fv_mind_lab::wild::sim::{expand_mode, Sim, Spec, GAME_ARM};
+use fv_mind_lab::wild::sim::{expand_mode, Sim, Spec, GAME_ARM_1JAN as GAME_ARM};
 use fv_mind_lab::wild::terrain::PATCH;
 use fv_mind_lab::wild::world::{same_course, What, World};
 

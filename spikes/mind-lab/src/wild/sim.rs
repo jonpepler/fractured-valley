@@ -1105,13 +1105,26 @@ pub const GAME_ARM_28DEC: &str = "T3-base13t+emptyfade+harmwalk+refuse2+seenwate
 /// 19.5%, hungry noons 1.34% to 1.49%, hours short of water 44.6% to 46.2% (over its bar of 1.5,
 /// accepted), no sleeper's core under 35.5 °C, 3.7% slower.
 pub const GAME_ARM_29DEC: &str = "T3-base13t+emptyfade+harmwalk+refuse2+seenwater+seenfood+warm2+rhwants+reliefcl+hearthname+wanthere";
-/// The game's villagers since 1 Jan 2027 (lead notes a8rr, 8hy0): the 29 Dec arm (`GAME_ARM_29DEC`, the
-/// game's until then; tests of a part that is off in it use it) with sleep in the mind (`nightmind`:
+/// The game's villagers on 1 Jan 2027 until the world's corrections (lead notes a8rr, 8hy0): the 29 Dec
+/// arm (`GAME_ARM_29DEC`, the game's until then; tests of a part that is off in it use it) with sleep
+/// in the mind (`nightmind`:
 /// a body clock set by dusk, rest from drowsiness, the body's own exhaustion line). Seeds 1-3, a year
 /// from 20 March, against the 29 Dec arm (store `runs/night-mind/turn-on.md`): about 7.9 h of sleep
 /// a night in every month (11.1-11.4 h), hungry noons summed over the seeds 204 to 144,
 /// sleepless adult nights 5 to 4, night deaths 3 to 3; wavering 6.4-8.5 % (6.9-9.6 %).
-pub const GAME_ARM: &str = "T3-base13t+emptyfade+harmwalk+refuse2+seenwater+seenfood+warm2+rhwants+reliefcl+hearthname+wanthere+nightmind";
+pub const GAME_ARM_1JAN: &str = "T3-base13t+emptyfade+harmwalk+refuse2+seenwater+seenfood+warm2+rhwants+reliefcl+hearthname+wanthere+nightmind";
+/// The game's villagers since 2 Jan 2027 (lead notes 26ju, 8e3t, 9pay, dtk7, d5wt, 888y): the 1 Jan
+/// arm (`GAME_ARM_1JAN`; tests of a part that is off in it use it) with a river drunk where you stand
+/// in or beside it (`riverside`) and the mind's doubt of what it goes for that brings nothing
+/// (`nogain`), in the truer world: fuel and dead wood wet from rain and air (`fuelwet`), dead wood
+/// lying in woodland (`woodland`), and the weather station's hours with its 700 mm a year in place
+/// of the old chain's 9,500 (`fvweather`). Seeds 1-3, a year from 20 March, with twins (store
+/// `runs/stuck-drink/`), against the 1 Jan arm: nobody dies of thirst and the most anyone is short
+/// is 5,968 ml (6,959); no drink is held an hour for nothing (11 on seed 1); hungry noons summed 144
+/// to 103, thirsty noons 59 to 81. The three alone (`runs/world-corrections/`): no village dies
+/// out, no sleeper's core under 35.5 °C, the busiest hour 9 % dearer, all of it more thinking;
+/// saves load and run on the same. The two fixes' cost in time is not measured.
+pub const GAME_ARM: &str = "T3-base13t+emptyfade+harmwalk+refuse2+seenwater+seenfood+warm2+rhwants+reliefcl+hearthname+wanthere+nightmind+riverside+nogain+fuelwet+woodland+fvweather";
 
 /// A mode label's first part may name a combined mode: `R` (note 03), `R2` and `R2A` (note 04,
 /// coarse and with the arousal schedule), `R3` (note 05, with the arousal schedule) and `R3C`
