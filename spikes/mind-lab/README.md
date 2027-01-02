@@ -1228,6 +1228,12 @@ of what they are.
   not separate rules: what counts is how fast it comes and how near it will pass.
 - **How bad** a stranger is starts the same for every kind and is learnt (`Config::memo`): worse after a harm, less after meetings where nothing
   happened, and it fades back to what it was born as (`MemoCfg::kind_fades_to_prior`, `alpha_unharmed`).
+- **Where it runs, and how far** (`Mind::way`): of sixteen ways, the one that soonest brings it where nothing it sees is worth running from, by the same
+  sum over every creature in view. The layer ends the run there, partway through a tick if need be.
+- **Running grows dearer** with every second run, more so for a hungry one, and eases with rest.
+- **Company that does nothing** grows familiar: a kind that is long in sight and does no harm counts for less when it only stands there. One harm undoes
+  it, and how it counts when it *comes* is untouched. It holds as near as they stood when it learnt it, and less the nearer they are than that: a hare used to
+  foxes lying 40 m off still goes when one strolls up. Without these three, hares shuttled between two grazing roe until they starved.
 - **It runs on** by the same sum, then stands and looks (`Action::Freeze`) for as long as it is warier than it is hungry.
 - **Between two thinks** (`Mind::comes`): a layer with long ticks asks second by second, so how near a thing may come doesn't hang on how often the
   world looks. Looks 50 ms and 15 s apart agree to within about a metre in the wildlife layer.

@@ -112,7 +112,7 @@ impl<S: Store> Mind<S> {
     fn memo_cfg(&self) -> MemoCfg { self.cfg.memo.expect("the memory is on") }
     /// What a kind's danger fades to (the one answer for reading and for writing).
     fn kind_rest(&self, k: KindIx) -> i16 { if self.memo_cfg().kind_fades_to_prior { self.memo_priors.d(k) } else { 0 } }
-    fn d_tau(&self) -> u32 { tau_of(self.memo_cfg().fade_d_s, &self.temperament) }
+    pub(crate) fn d_tau(&self) -> u32 { tau_of(self.memo_cfg().fade_d_s, &self.temperament) }
     fn s_tau(&self) -> u32 { tau_of(self.memo_cfg().fade_s_s, &self.temperament) }
     /// The danger of place node `pn` now (0 if unknown).
     pub fn memo_d_place(&self, pn: u32, now: u32) -> i32 {

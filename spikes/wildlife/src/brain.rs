@@ -1505,8 +1505,18 @@ impl Shared<'_> {
         w.sated = s.body.hunger < ml::EAT_AT;
         if due { w.eating = match act { Action::Eat { entity } if entity >= PATCH_BASE => s.seen.iter().find(|e| e.id == entity).copied(), _ => None }; }
         let mut intent = to_intent(sim, a, act, &s);
-        // (From where the thing is, and not from the middle of its patch.)
-        if let (Intent::Flee { .. }, Some(b)) = (intent, w.mind.fear.flight.and_then(|id| sim.index_of(id))) { intent = Intent::Flee { from_x: sim.animals[b].x, from_y: sim.animals[b].y }; }
+        // (Where to, and how far, by all it sees: `fright::way`. Away from a point as far behind it.)
+        if let (Intent::Flee { .. }, Some(b)) = (intent, w.mind.fear.flight.and_then(|id| sim.index_of(id))) {
+            let near: Vec<(fv_mind_lab::fright::Near, (i32, i32))> = w.last_seen.iter().filter_map(|&(oid, _)| {
+                let b = &sim.animals[sim.index_of(oid)?];
+                let size = size_against(b, a);
+                (b.sp != a.sp && size >= TOO_SMALL).then(|| (fv_mind_lab::fright::Near { kind: b.sp.into(), ..fv_mind_lab::fright::near(b.id, size, (a.x, a.y), (b.x, b.y), None) }, (b.x - a.x, b.y - a.y)))
+            }).collect();
+            let (wcm, hcm) = (sim.valley.width_cm(), sim.valley.height_cm());
+            let (dx, dy) = w.mind.way(&s, &near, a.species().run_cm / TICK_S as i32, TICK_S as i32, clock_s(sim.tick), &|dx, dy| (0..wcm).contains(&(a.x + dx)) && (0..hcm).contains(&(a.y + dy)));
+            // (Well where it is, or nowhere to go: it runs as far as it can.)
+            intent = if (dx, dy) == (0, 0) { Intent::Flee { from_x: sim.animals[b].x, from_y: sim.animals[b].y, far: i32::MAX } } else { Intent::Flee { from_x: a.x - dx, from_y: a.y - dy, far: dist(0, 0, dx, dy) as i32 } };
+        }
         // (Standing to look after a fright, it isn't walked to cover.)
         let looks_about = act == Action::Freeze && w.mind.cfg.fright.is_some();
         // (`coverground`: how to walk the patch it chose to hunt is the mind's habit, `mind::Config::quarter`. It smells the voles or rabbits a tile
@@ -1604,7 +1614,7 @@ impl Shared<'_> {
                 let rushing = rushing && (!hiding || dist(b.x, b.y, a.x, a.y) <= fid as i64 / 4);
                 (big && (rushing || close)).then_some((d, b.x, b.y))
             }).min();
-            if let Some((_, hx, hy)) = looming { intent = Intent::Flee { from_x: hx, from_y: hy }; ruled = Some(Rule::Bolt); }
+            if let Some((_, hx, hy)) = looming { intent = Intent::Flee { from_x: hx, from_y: hy, far: i32::MAX }; ruled = Some(Rule::Bolt); }
         }
         // Roosting (instinct, [U]): a tired animal with nothing pressing (not running, hunting or eating), out of cover, sets out for the
         // nearest cover it can see on the skyline; lying down, there or on the way, is the mind's choice. It goes only when calm.
@@ -2107,7 +2117,7 @@ fn to_intent(sim: &Sim, a: &crate::body::Animal, act: Action, _s: &Sense) -> Int
             let (ox, oy) = ((r % pc as u64) as i32 - pc / 2, ((r >> 20) % pc as u64) as i32 - pc / 2);
             Intent::Walk { x: c(x) + ox * 8 / 10, y: c(y) + oy * 8 / 10 }
         }
-        Action::Flee { from_x, from_y, .. } => Intent::Flee { from_x: c(from_x), from_y: c(from_y) },
+        Action::Flee { from_x, from_y, .. } => Intent::Flee { from_x: c(from_x), from_y: c(from_y), far: i32::MAX },
         Action::Freeze | Action::Hold { .. } | Action::Call | Action::Snap { .. } => Intent::Alert,
         // (mind-lab's `stand_choice`, off here: a mind lying chose to get up. Never emitted yet.)
         Action::GetUp => Intent::Alert,

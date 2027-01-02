@@ -453,9 +453,9 @@ impl Sim {
             // (`cover`: catches take time, and it doesn't walk meanwhile.)
             Intent::Forage { x, y, food: Food::Voles | Food::Rabbits } if self.sw.cover.is_some() => (x, y, self.sw.cover.unwrap().step(self.voles_to_find(i), sp.forage_cm as i64) as i32),
             Intent::Forage { x, y, .. } => (x, y, sp.forage_cm),
-            Intent::Flee { from_x, from_y } => {
+            Intent::Flee { from_x, from_y, far } => {
                 let a = &self.animals[i];
-                let (dx, dy) = flee_step(a.x as i64, a.y as i64, from_x as i64, from_y as i64, sp.run_cm as i64, wcm as i64, hcm as i64);
+                let (dx, dy) = flee_step(a.x as i64, a.y as i64, from_x as i64, from_y as i64, sp.run_cm.min(far) as i64, wcm as i64, hcm as i64);
                 (a.x + dx as i32, a.y + dy as i32, sp.run_cm)
             }
             // A chase is run by `catch` in one-second steps after every body has moved: the
@@ -1106,7 +1106,7 @@ impl Sim {
                     let run = self.run_cm_s(i) * (TICK_S - t);
                     let (dx, dy) = flee_step(me.0 as i64, me.1 as i64, it.0 as i64, it.1 as i64, run, self.valley.width_cm() as i64, self.valley.height_cm() as i64);
                     self.chaser_to(i, me.0 as i64 + dx, me.1 as i64 + dy, me);
-                    self.animals[i].intent = Intent::Flee { from_x: it.0, from_y: it.1 };
+                    self.animals[i].intent = Intent::Flee { from_x: it.0, from_y: it.1, far: i32::MAX };
                     self.diag.starts[self.animals[i].sp as usize] += 1;
                     break 'seconds;
                 }

@@ -45,7 +45,7 @@ fn a_fox_does_not_rush_again_and_again_at_the_place_a_hare_left() {
             let at = |id: u32| &s.animals[s.index_of(id).unwrap()];
             let (f, d) = (at(self.0.fox), dist_cm(at(self.0.fox), at(self.0.hare)));
             match self.0.decide(s, i) {
-                Intent::Forage { .. } if d <= 3_000 => Intent::Flee { from_x: f.x, from_y: f.y },
+                Intent::Forage { .. } if d <= 3_000 => Intent::Flee { from_x: f.x, from_y: f.y, far: i32::MAX },
                 Intent::Rest if s.animals[i].id == self.0.fox => Intent::Walk { x: 80_000, y: 80_000 },
                 does => does,
             }

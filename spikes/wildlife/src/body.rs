@@ -18,7 +18,8 @@ pub enum Intent {
     /// Move slowly to a point while eating `food` on the way and where it ends up.
     Forage { x: i32, y: i32, food: Food },
     /// Run flat out away from a point.
-    Flee { from_x: i32, from_y: i32 },
+    /// Runs straight away from a point, `far` cm of it at most this tick (`i32::MAX`: as far as it can).
+    Flee { from_x: i32, from_y: i32, far: i32 },
     /// Run flat out at an animal (a chase); `crate::sim` resolves the catch.
     Chase { target: u32 },
     /// Stand still, alert.

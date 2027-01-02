@@ -283,7 +283,7 @@ fn intent_text(sim: &Sim, i: usize) -> String {
             let d = m(x, y);
             if d < 1.0 { format!("Forage {f} (here)") } else { format!("Forage {f} (going to a patch {d:.0} m away)") }
         }
-        Intent::Flee { from_x, from_y } => format!("Flee (from a point {:.0} m away)", m(from_x, from_y)),
+        Intent::Flee { from_x, from_y, .. } => format!("Flee (from a point {:.0} m away)", m(from_x, from_y)),
         Intent::Chase { target } => match sim.index_of(target) {
             Some(j) => format!("Chase {} #{target}, {:.0} m away", ALL[sim.animals[j].sp as usize].name, m(sim.animals[j].x, sim.animals[j].y)),
             None => format!("Chase #{target} (gone)"),

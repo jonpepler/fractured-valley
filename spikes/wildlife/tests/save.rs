@@ -319,7 +319,7 @@ fn the_save_format_is_named_and_goes_up_with_the_layout() {
     let mut b = MindBrain::new();
     b.adopt(&s);
     let data = save::brain_bytes(&b);
-    assert_eq!((save::BRAIN_FORMAT, data.len()), (19, 1456), "what a mind saves has changed: raise the format number");
+    assert_eq!((save::BRAIN_FORMAT, data.len()), (20, 1456), "what a mind saves has changed: raise the format number");
     // (The format is the section's first number, a zig-zag varint: one byte while it is under 64.)
     assert_eq!(data[0] as i64, save::BRAIN_FORMAT * 2);
     let mut old = data.clone();
@@ -328,21 +328,21 @@ fn the_save_format_is_named_and_goes_up_with_the_layout() {
     assert!(e.contains("format 9") && e.contains(&format!("only formats {} to {}", save::BRAIN_FORMAT_OLDEST, save::BRAIN_FORMAT)), "{e}");
 }
 
-/// A save from before the later foraging switches (formats 13 to 18) opens as the same run, with those switches off, and a cut one is refused.
+/// A save from before the later foraging switches (formats 13 to 19) opens as the same run, with those switches off, and a cut one is refused.
 #[test]
 fn a_save_from_before_the_later_foraging_trials_still_opens() {
     let (mut s, mut b) = mind_start(24, &["harmwalk"]);
     for _ in 0..DAY / 2 { s.step(&mut b); }
     let now = save::brain_bytes(&b);
-    // Format 19 is: the format, the length, whether ranges are bounded, ten switches, the rest. 18 had nine, 17 eight, 16 seven, 15 six, 14 four, 13 three.
+    // Format 20 is: the format, the length, whether ranges are bounded, ten switches, the rest, and so was 19. 18 had nine, 17 eight, 16 seven, 15 six, 14 four, 13 three.
     let mut c = fv_mind_lab::long::ck::Cx::reader(now.clone());
-    assert_eq!((c.v(0), c.v(0) as usize), (19, now.len() - c.pos));
+    assert_eq!((c.v(0), c.v(0) as usize), (20, now.len() - c.pos));
     let at = c.pos;
     assert_eq!(now[at..at + 11], [2, 0, 0, 2, 0, 0, 0, 0, 0, 0, 0], "(a yes is written as 2) bounded, then foodedible, emptyfade, harmwalk, starveawake, thinfood, newground, coverground, the law of sleep, keepseen, fright");
     let with = |data: Vec<u8>| save::load_run(&save::save_with(&s, &[Section { tag: *b"BRN1", data }]));
     // (A switch neither on nor off is refused, and says why: the last, `fright`.)
     for k in [1u8, 4, 126] { let mut x = now.clone(); x[at + 10] = k; let e = with(x).err().expect("refused"); assert!(e.contains("a flag not 0 or 1"), "{e}"); }
-    for (format, switches) in [(13, 3), (14, 4), (15, 6), (16, 7), (17, 8), (18, 9)] {
+    for (format, switches) in [(13, 3), (14, 4), (15, 6), (16, 7), (17, 8), (18, 9), (19, 10)] {
         let mut old = fv_mind_lab::long::ck::Cx::writer();
         old.v(format); old.v((now.len() - at - 10 + switches) as i64);
         old.buf.extend_from_slice(&now[at..at + 1 + switches]); old.buf.extend_from_slice(&now[at + 11..]);

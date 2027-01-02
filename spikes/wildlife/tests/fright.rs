@@ -237,6 +237,122 @@ fn rushed(n: u64, age: u32, minds: fn() -> MindBrain) -> (u32, u32, u32, u32) {
     }
     out
 }
+/// A hare lying in an open field, walked up to until it goes; the one who walked then stands still. How far it is from where it lay when it first stops
+/// (cm), and the seconds it runs in the hour after that.
+fn flushed(seed: u64) -> Option<(i64, u32)> {
+    let mut s = Sim::new(seed, 200, 200);
+    for t in &mut s.valley.tiles { t.hab = fv_wildlife::world::Habitat::Open; }
+    let id = s.place(HARE_I, seed % 2 == 0, 700, 80_000, 80_000);
+    let mut b = Field { minds: MindBrain::new().trial("fright"), walker: u32::MAX, to: None, went: None };
+    for _ in 0..1_500 + seed as u32 % 900 { s.step(&mut b); }
+    for _ in 0..5_760 { if at(&s, id)?.moved == 0 && matches!(at(&s, id)?.intent, Intent::Rest | Intent::Sleep) { break; } s.step(&mut b); }
+    let lay = (at(&s, id)?.x, at(&s, id)?.y);
+    let w = s.place(FOX_I, false, 700, lay.0 + if seed % 4 < 2 { 15_000 } else { -15_000 }, lay.1);
+    { let i = s.index_of(w).unwrap(); s.animals[i].lean = 70_000_000; }
+    b.walker = w; b.to = Some(lay);
+    let runs = |s: &Sim| at(s, id).is_some_and(|a| matches!(a.intent, Intent::Flee { .. }));
+    for _ in 0..60 { s.step(&mut b); if runs(&s) { break; } }
+    if !runs(&s) { return None; }
+    b.to = None;
+    for _ in 0..240 { s.step(&mut b); if !runs(&s) { break; } }
+    let far = dist_cm(lay, (at(&s, id)?.x, at(&s, id)?.y));
+    let again = (0..240).filter(|_| { s.step(&mut b); runs(&s) }).count() as u32 * 15;
+    Some((far, again))
+}
+/// Two people homed in on hares until they fled: they went 399 m on average (sd 221, 69 to 802), and in the next hour generally didn't move (Mayer and
+/// others 2021, "Scared as a hare", *Wildlife Biology* wlb.00840 [S], collared hares in Denmark, late morning). Nothing is fitted to it.
+#[test]
+fn a_flushed_hare_goes_as_far_as_real_ones_and_then_keeps_still() {
+    let (d, again) = forty_flushed();
+    let mean = d.iter().sum::<i64>() / d.len() as i64;
+    println!("{} went: {mean} m on average, quarters {} {} {}, least {} most {}; {again} ran again within the hour", d.len(), d[d.len() / 4], d[d.len() / 2], d[d.len() * 3 / 4], d[0], d[d.len() - 1]);
+    assert!(d.len() >= 30 && (178..=620).contains(&mean) && d[0] >= 69 && d[d.len() - 1] <= 802 && again == 0, "{d:?}, {again} ran again");
+}
+/// (How far each of forty went, m, in order; how many ran again within the hour.)
+fn forty_flushed() -> (Vec<i64>, usize) {
+    let v: Vec<(i64, u32)> = (0..40).filter_map(|k| flushed(8_000 + k)).collect();
+    let mut d: Vec<i64> = v.iter().map(|x| x.0 / 100).collect();
+    d.sort_unstable();
+    (d, v.iter().filter(|x| x.1 > 0).count())
+}
+/// Known gap: ours all go 180 m. Real ones go 399 m, give or take 44 (their standard error), and some go ten times as far as others. Cover, ground and how
+/// the walker comes are to bring it, not chance.
+#[test]
+#[should_panic(expected = "too short and all alike")] // fv-soak/known-gaps/mind-lab.tsv
+fn flushed_hares_go_as_far_and_as_unlike_as_real_ones() {
+    let (d, _) = forty_flushed();
+    let (mean, spread) = (d.iter().sum::<i64>() / d.len() as i64, d[d.len() * 3 / 4] - d[d.len() / 4]);
+    assert!((311..=487).contains(&mean) && spread >= 100, "too short and all alike: {mean} m on average, {spread} m between the quarters");
+}
+/// How far off a hare goes from a fox that runs at it from 230 m (cm), having lain three days with that fox resting 40 m off (`used`), or never having seen
+/// one. None: it was caught, or wasn't there.
+fn rushed_after_rest(seed: u64, used: bool) -> Option<i64> {
+    struct Lie { b: MindBrain, fox: u32, goes: Option<u32>, at: Option<i64> }
+    impl Brain for Lie {
+        fn decide(&mut self, s: &Sim, i: usize) -> Intent { if s.animals[i].id != self.fox { return self.b.decide(s, i); } self.goes.map_or(Intent::Rest, |target| Intent::Chase { target }) }
+        fn watches(&self, s: &Sim, i: usize) -> Vec<u32> { self.b.watches(s, i) }
+        fn comes(&mut self, s: &Sim, me: (usize, (i32, i32)), it: (usize, (i32, i32)), step: (i32, i32)) -> Option<bool> {
+            let go = self.b.comes(s, me, it, step);
+            if go == Some(true) && self.at.is_none() && self.goes.is_some() { self.at = Some(dist_cm(me.1, it.1)); }
+            go
+        }
+        fn born(&mut self, s: &Sim, id: u32) { self.b.born(s, id); }
+        fn died(&mut self, id: u32, c: fv_wildlife::sim::Cause) { self.b.died(id, c); }
+    }
+    let mut s = Sim::new(seed, 60, 60);
+    let id = s.place(HARE_I, true, 700, 24_000, 24_000);
+    let mut b = Lie { b: MindBrain::new().trial("fright"), fox: u32::MAX, goes: None, at: None };
+    if used { b.fox = s.place(FOX_I, false, 700, 28_000, 24_000); }
+    for _ in 0..3 * 5_760 + seed as u32 % 900 { s.step(&mut b); if let Some(i) = s.index_of(b.fox) { s.animals[i].fat = 600_000; } }
+    for _ in 0..5_760 { if matches!(at(&s, id)?.intent, Intent::Forage { .. }) && at(&s, id)?.moved < 500 { break; } s.step(&mut b); }
+    let p = (at(&s, id)?.x, at(&s, id)?.y); let x = p.0 + if p.0 < 24_000 { 23_000 } else { -23_000 };
+    if used { let i = s.index_of(b.fox)?; (s.animals[i].x, s.animals[i].y) = (x, p.1); } else { b.fox = s.place(FOX_I, false, 700, x, p.1); }
+    b.goes = Some(id);
+    for _ in 0..12 {
+        let was = dist_cm((at(&s, id)?.x, at(&s, id)?.y), (at(&s, b.fox)?.x, at(&s, b.fox)?.y));
+        s.step(&mut b);
+        if at(&s, id).is_none() { return Some(0); }
+        if b.at.is_some() { break; }
+        if matches!(at(&s, id)?.intent, Intent::Flee { .. }) { return Some(was); }
+    }
+    Some(b.at.unwrap_or(0))
+}
+/// A hare that has lain three days in sight of a resting fox goes, when it comes, from at least half as far as one that never saw a fox.
+#[test]
+fn a_hare_used_to_a_resting_fox_still_runs_when_it_comes() {
+    let [used, new] = [true, false].map(|u| (0..30).filter_map(|k| rushed_after_rest(8_500 + k, u)).collect::<Vec<i64>>());
+    let (a, b) = (mean(used.iter().copied()), mean(new.iter().copied()));
+    println!("goes from a rush at {a} cm, used to it ({} tried); {b} cm, never seen one ({})", used.len(), new.len());
+    assert!(used.len() >= 20 && new.len() >= 20 && b > 500 && a * 2 >= b, "{a} against {b}");
+}
+/// Roe and hares on a field as small as a player's world: nobody runs themselves to death. (By the first sum hares shuttled between two roe for hours,
+/// 270 m each way, and starved: the run was a whole tick long, went from one roe only, never grew dearer, and a roe that stood there never grew familiar.)
+#[test]
+fn hares_live_among_roe_on_a_small_field() {
+    for (size, roe, hares, seed) in [(40, 14u32, 20u32, 2u64), (40, 14, 20, 979_719), (40, 4, 8, 1), (40, 4, 8, 2), (40, 2, 6, 1), (80, 8, 20, 2)] {
+        let mut s = Sim::new(seed, size, size);
+        let (w, h) = (s.valley.width_cm(), s.valley.height_cm());
+        let mut k = 0u64;
+        for (sp, n) in [(ROE_I, roe), (HARE_I, hares)] { for j in 0..n {
+            k += 1;
+            let at = |salt: u64, side: i32| (fv_mind_lab::rng::hash(seed, k, salt, 0xf0) % side as u64) as i32;
+            s.place(sp, j % 2 == 0, ALL[sp as usize].mature_d + 100, at(1, w), at(2, h));
+        } }
+        s.close_books();
+        let mut b = MindBrain::new().trial("fright");
+        b.adopt(&s);
+        let (mut runs, mut longest) = (std::collections::HashMap::<u32, u32>::new(), 0);
+        for _ in 0..5 * 5_760 {
+            s.step(&mut b);
+            for a in &s.animals { let r = runs.entry(a.id).or_default(); *r = if matches!(a.intent, Intent::Flee { .. }) { *r + 1 } else { 0 }; longest = longest.max(*r); }
+        }
+        let left = s.animals.iter().filter(|a| a.sp == HARE_I).count() as u32;
+        println!("{roe} roe, {hares} hares, {size} tiles a side: {left} hares after five days, the longest run {} s", longest * 15);
+        // (The farthest of the real ones went 802 m: 45 s at a hare's best. Ours may take four times that.)
+        assert!(left + 1 >= hares && longest <= 12, "{roe} roe, {hares} hares, seed {seed}: {left} left, the longest run {} s", longest * 15);
+        assert!(s.first_impossible().is_none());
+    }
+}
 /// Bar 5, bug 150: a hare that a fox has run at doesn't go straight back to feeding. With the old rule most do.
 #[test]
 fn a_hare_run_at_by_a_fox_looks_about_before_it_feeds_again() {
@@ -266,9 +382,9 @@ fn straight_on_passing_and_standing_are_three_answers() {
 #[test]
 fn going_within_a_tick_keeps_the_books() {
     let mut s = Sim::new(41, 100, 100);
-    for k in 0..6 { s.place(HARE_I, k % 2 == 0, 700, 20_000 + k * 8_000, 40_000); }
-    for k in 0..3 { s.place(ROE_I, k % 2 == 0, 900, 30_000 + k * 9_000, 30_000); }
-    for k in 0..2 { s.place(FOX_I, k % 2 == 0, 700, 40_000, 20_000 + k * 30_000); }
+    for k in 0..12 { s.place(HARE_I, k % 2 == 0, 700, 20_000 + k % 6 * 8_000, 40_000 + k / 6 * 20_000); }
+    for k in 0..6 { s.place(ROE_I, k % 2 == 0, 900, 30_000 + k % 3 * 9_000, 30_000 + k / 3 * 20_000); }
+    for k in 0..4 { s.place(FOX_I, k % 2 == 0, 700, 40_000 + k / 2 * 15_000, 20_000 + k % 2 * 30_000); }
     s.close_books();
     struct Count(MindBrain, u32);
     impl Brain for Count {

@@ -245,7 +245,9 @@ fn intent(w: &mut Vec<u8>, i: Intent) {
         Intent::Sleep => put_u8(w, 1),
         Intent::Walk { x, y } => { put_u8(w, 2); put_i32(w, x); put_i32(w, y); }
         Intent::Forage { x, y, food: f } => { put_u8(w, 3); put_i32(w, x); put_i32(w, y); food(w, f); }
-        Intent::Flee { from_x, from_y } => { put_u8(w, 4); put_i32(w, from_x); put_i32(w, from_y); }
+        Intent::Flee { from_x, from_y, far: i32::MAX } => { put_u8(w, 4); put_i32(w, from_x); put_i32(w, from_y); }
+        // (7: only so far. Runs saved before 2 January 2027 have none.)
+        Intent::Flee { from_x, from_y, far } => { put_u8(w, 7); put_i32(w, from_x); put_i32(w, from_y); put_i32(w, far); }
         Intent::Chase { target } => { put_u8(w, 5); put_u32(w, target); }
         Intent::Alert => put_u8(w, 6),
     }
@@ -370,7 +372,8 @@ fn read_intent(r: &mut Reader) -> Result<Intent, String> {
         1 => Intent::Sleep,
         2 => Intent::Walk { x: r.i32()?, y: r.i32()? },
         3 => Intent::Forage { x: r.i32()?, y: r.i32()?, food: read_food(r)? },
-        4 => Intent::Flee { from_x: r.i32()?, from_y: r.i32()? },
+        4 => Intent::Flee { from_x: r.i32()?, from_y: r.i32()?, far: i32::MAX },
+        7 => { let (from_x, from_y, far) = (r.i32()?, r.i32()?, r.i32()?); if !(0..i32::MAX).contains(&far) { return Err(format!("a flight of {far} cm")); } Intent::Flee { from_x, from_y, far } }
         5 => Intent::Chase { target: r.u32()? },
         6 => Intent::Alert,
         t => return Err(format!("bad intent {t}")),
@@ -406,7 +409,7 @@ fn read_stats(r: &mut Reader) -> Result<Stats, String> {
 // code (`fv_mind_lab::long::ck`, zig-zag varints, the same `Ck` description that saves and loads
 // the mind lab's village minds). The payload, in order:
 //
-// - format `BRAIN_FORMAT` (19: the switch `fright`, and with it what each roe and hare fears, `fright_ck`, `memo_ck` and `looks_ck`; 18: the switch `keepseen`; 17: which law of sleep, `SleepLaw`; 16: the switch `coverground`, and with it each fox's legs, `legs_ck`; 15: the switches `thinfood` and `newground`, and with the second each mind's grounds, `ground_ck`; 14: a fourth foraging switch, `starveawake`; 14 and 13 are still read, without them; 13: the mind's own `night_at` and `night_part` in its part, in place of 11; 12: the foraging switches, and when each empty place was noted with how long such a note is held; 11: when it last filed its day; 10: the rate it expects is the mind's, `forage_ck`; 9: the tick each feeding ground was last fed at, `lately`, the mind's `nap_last`, and in its own part its sleep debt, `eat_nogain` and `nogain_last`, the average rate, and no `searched`; there was no 8; 7: `searched`; 6: `awake` and `roosting`; 5: nine food kinds in the patch cache, remembered caches, and this
+// - format `BRAIN_FORMAT` (20: what each has just run, and which kinds it is used to and how near, with what it fears, `fright_ck`, so that 19 with `fright` on isn't read; 19: the switch `fright`, and with it what each roe and hare fears, `fright_ck`, `memo_ck` and `looks_ck`; 18: the switch `keepseen`; 17: which law of sleep, `SleepLaw`; 16: the switch `coverground`, and with it each fox's legs, `legs_ck`; 15: the switches `thinfood` and `newground`, and with the second each mind's grounds, `ground_ck`; 14: a fourth foraging switch, `starveawake`; 14 and 13 are still read, without them; 13: the mind's own `night_at` and `night_part` in its part, in place of 11; 12: the foraging switches, and when each empty place was noted with how long such a note is held; 11: when it last filed its day; 10: the rate it expects is the mind's, `forage_ck`; 9: the tick each feeding ground was last fed at, `lately`, the mind's `nap_last`, and in its own part its sleep debt, `eat_nogain` and `nogain_last`, the average rate, and no `searched`; there was no 8; 7: `searched`; 6: `awake` and `roosting`; 5: nine food kinds in the patch cache, remembered caches, and this
 //   length), then the length in bytes of everything after it;
 // - the patch cache (`Patches`: a derived cache, but a stale one, refreshed a slice per tick, so
 //   what it holds now changes what minds see): present `0/1`, then pw, ph, per patch the best tile
@@ -434,7 +437,7 @@ use fv_mind_lab::store::Runtime;
 /// The tag of the brain's section.
 pub const BRAIN_TAG: [u8; 4] = *b"BRN1";
 /// The `BRN1` payload's own format number.
-pub const BRAIN_FORMAT: i64 = 19;
+pub const BRAIN_FORMAT: i64 = 20;
 /// The oldest format this version reads.
 pub const BRAIN_FORMAT_OLDEST: i64 = 13;
 
@@ -576,6 +579,7 @@ fn read_brain(sim: &Sim, data: &[u8]) -> Result<MindBrain, String> {
     let mut b = MindBrain::new();
     b.bounded.ck(&mut c);
     switches_ck(&mut b.forage, format, &mut c);
+    if format == 19 && b.forage.fright { return Err("brain section: a run of the trial `fright` from 1 January 2027, before what an animal has run was kept".into()); }
     let mut has = false; has.ck(&mut c);
     if has {
         let mut p = Patches::default();

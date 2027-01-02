@@ -124,7 +124,7 @@ impl Brain for Demo {
             }
             if let (Some(f), Some(hare)) = (fox, self.hare) {
                 if a.id == self.fox && sim.index_of(hare).is_some() { return Intent::Chase { target: hare } }
-                if a.id == hare { return Intent::Flee { from_x: f.x, from_y: f.y } }
+                if a.id == hare { return Intent::Flee { from_x: f.x, from_y: f.y, far: i32::MAX } }
                 let d = dist(a.x, a.y, f.x, f.y);
                 if a.sp == TIT_I && d < 2_500 {
                     let r = h(sim.seed, sim.tick as u64, a.id as u64, 0x717);
@@ -816,7 +816,7 @@ mod minds {
                 let d = m(x, y);
                 if d < 1.0 { format!("Forage {f} (here)") } else { format!("Forage {f} (going to a patch {d:.0} m away)") }
             }
-            Intent::Flee { from_x, from_y } => format!("Flee (from a point {:.0} m away)", m(from_x, from_y)),
+            Intent::Flee { from_x, from_y, .. } => format!("Flee (from a point {:.0} m away)", m(from_x, from_y)),
             Intent::Chase { target } => match sim.index_of(target) {
                 Some(j) => format!("Chase {} #{target}, {:.0} m away", ALL[sim.animals[j].sp as usize].name, m(sim.animals[j].x, sim.animals[j].y)),
                 None => format!("Chase #{target} (gone)"),

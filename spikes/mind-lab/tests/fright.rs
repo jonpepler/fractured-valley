@@ -3,7 +3,7 @@
 
 use fv_mind_lab::fox::sim::Sim;
 use fv_mind_lab::fox::world::Kind;
-use fv_mind_lab::fright::{come, fright_ck, near, Fright, Held, Looks, Meeting, Near, HELD};
+use fv_mind_lab::fright::{come, fright_ck, near, Calm, Fright, Held, Looks, Meeting, Near, CALM, HELD};
 use fv_mind_lab::memo::{MemoCfg, Priors, NO_KIND};
 use fv_mind_lab::long::ck::Cx;
 use fv_mind_lab::mind::{Action, Seen, Sense};
@@ -124,7 +124,7 @@ fn it_runs_on_from_a_follower_and_stops_for_one_who_stops() {
 fn it_is_wary_before_it_feeds_again() {
     let back = |hunger: i32| {
         let mut s = sim(hunger);
-        let rush = Near { kind: NO_KIND, id: 900, size: 1000, d: 800, straight: 1000, speed: 1_300 };
+        let rush = Near { kind: NO_KIND, id: 900, size: 1000, d: 800, straight: 1000, speed: 1_300, calm: 0, used: 0 };
         let e = sense(&mut s, hunger); s.m.live_near(&e, &[rush], false, 0);
         let e = sense(&mut s, hunger); assert!(matches!(s.m.live_near(&e, &[rush], false, 0), Action::Flee { .. }));
         (1..200).position(|k| { let e = sense(&mut s, hunger); matches!(s.m.live_near(&e, &[], false, k * 15), Action::Eat { .. }) }).expect("it feeds again")
@@ -176,17 +176,49 @@ fn it_gets_used_to_walkers_and_unlearns_it() {
     assert!(month > used && month < new && year * 10 >= new * 9, "month {month}, year {year}");
     assert!(hunted >= year, "ran at it: {hunted}, before {year}");
 }
+/// Used to foxes that lie about 40 m off, it lets them lie there, but goes when one strolls up. (It learnt that the kind does nothing, at whatever
+/// distance: fat hares fed on while a fox of the family next door walked up and took them, 19 in four valleys where 4 had been.)
+#[test]
+fn used_to_one_lying_far_off_it_still_goes_when_it_strolls_up() {
+    // (`calm`: as used to them as those hares were. First it lies there three days, or not at all.)
+    let strolls_up = |calm: Option<Calm>, days: u32| {
+        let mut s = sim(300);
+        let kind = 1;
+        s.m.cfg.memo = Some(MemoCfg { alpha_unharmed: Some(20), kind_fades_to_prior: true, ..MemoCfg::PEOPLE });
+        s.m.memo_priors = std::sync::Arc::new(Priors { d0: vec![(kind, ROE.strange as i16)], s0: vec![] });
+        s.m.fear.calm.extend(calm);
+        let mut looks = Looks::default();
+        let mut live = |t: u32, d: i32| {
+            let n = Near { kind, ..near(7, 1000, ME, (d, 0), looks.see(7, d, 0, t as u64 * 1_000)) };
+            let e = sense(&mut s, 300);
+            matches!(s.m.live_near(&e, &[n], false, t), Action::Flee { .. })
+        };
+        let lay = days * 86_400;
+        let ran = (0..lay / 15).filter(|&k| live(k * 15, 4_000)).count();
+        let went = (0..100u32).map(|k| (k, 4_000 - k as i32 * 40)).find(|&(k, d)| live(lay + k, d)).map_or(0, |x| x.1);
+        (went, ran, s.m.fear.calm.first().copied())
+    };
+    let (strange, _, _) = strolls_up(None, 0);
+    let (_, ran, learnt) = strolls_up(None, 3);
+    let learnt = learnt.expect("it gets used to one that lies there");
+    let (far, _, _) = strolls_up(Some(Calm { kind: 1, v: 600, at: 0, d: 4_000 }), 0);
+    let (close, _, _) = strolls_up(Some(Calm { kind: 1, v: 600, at: 0, d: 500 }), 0);
+    println!("one strolls up at 40 cm a second. A strange one: it goes at {strange} cm. Used to them at 40 m: {far}; at 5 m: {close}. Three days of one lying at 40 m: ran {ran} times, and {learnt:?}");
+    assert!(ran == 0 && learnt.v > 200 && learnt.d == 4_000, "it lets it lie, and learns how far off: ran {ran} times, {learnt:?}");
+    assert!(far > 1_000 && far < strange, "used to them at 40 m, it lets one come to {far} cm, and a strange one to {strange}");
+    assert!(close * 2 <= far, "used to them at 5 m, it lets one come nearer: {close} cm against {far}");
+}
 /// Case 8: of two it goes from the worse, and no more are held ready than it can watch.
 #[test]
 fn it_goes_from_the_worse_of_two() {
     let mut s = sim(200);
-    let stands = Near { kind: NO_KIND, id: 1, size: 1000, d: 3_000, straight: 0, speed: 0 };
-    let runs = Near { kind: NO_KIND, id: 2, size: 1000, d: 5_000, straight: 1000, speed: 600 };
+    let stands = Near { kind: NO_KIND, id: 1, size: 1000, d: 3_000, straight: 0, speed: 0, calm: 0, used: 0 };
+    let runs = Near { kind: NO_KIND, id: 2, size: 1000, d: 5_000, straight: 1000, speed: 600, calm: 0, used: 0 };
     let e = sense(&mut s, 200);
     s.m.live_near(&e, &[stands, runs], false, 0);
     assert_eq!(s.m.fear.flight, Some(2));
     let mut s = sim(200);
-    let many: Vec<Near> = (0..20).map(|i| Near { kind: NO_KIND, id: i, size: 1000, d: 9_000 + i as i32, straight: 0, speed: 0 }).collect();
+    let many: Vec<Near> = (0..20).map(|i| Near { kind: NO_KIND, id: i, size: 1000, d: 9_000 + i as i32, straight: 0, speed: 0, calm: 0, used: 0 }).collect();
     let e = sense(&mut s, 200);
     s.m.live_near(&e, &many, false, 0);
     assert!(s.m.fear.held.len() == HELD && s.m.fear.flight.is_none());
@@ -195,7 +227,7 @@ fn it_goes_from_the_worse_of_two() {
 #[test]
 fn the_sum_is_sane_at_every_figure() {
     for size in [0, 1, 500, i32::MAX] { for straight in [i32::MIN, -1000, 0, 700, i32::MAX] { for speed in [i32::MIN, 0, 1, 99, 100, 5_000, i32::MAX] {
-        let n = |d| Near { kind: NO_KIND, id: 0, size, d, straight, speed };
+        let n = |d| Near { kind: NO_KIND, id: 0, size, d, straight, speed, calm: 0, used: 0 };
         assert!((0..=3_000).contains(&come(&n(0), 1_500)));
         let all: Vec<i64> = [i32::MIN, 0, 1, 100, 10_000, i32::MAX].iter().map(|&d| ROE.danger(&n(d), 500)).collect();
         assert!(all.windows(2).all(|w| w[0] >= w[1]) && all.iter().all(|&x| x >= 0), "{all:?}");
@@ -207,9 +239,10 @@ fn the_sum_is_sane_at_every_figure() {
 #[test]
 fn a_fear_is_saved_and_a_false_one_refused() {
     let mut a = sim(300);
-    let n = Near { kind: NO_KIND, id: 7, size: 1000, d: 1_000, straight: 1000, speed: 300 };
+    let n = Near { kind: NO_KIND, id: 7, size: 1000, d: 1_000, straight: 1000, speed: 300, calm: 0, used: 0 };
     let e = sense(&mut a, 300); a.m.live_near(&e, &[n], false, 0);
-    a.m.fear.met = vec![Meeting { id: 7, kind: 1, at: 3, harm: 500 }];
+    a.m.fear.met = vec![Meeting { id: 7, kind: 1, at: 3, harm: 500, since: 2, d: 900 }];
+    (a.m.fear.ran, a.m.fear.ran_at, a.m.fear.calm) = (40, 8, vec![Calm { kind: 1, v: 300, at: 4, d: 900 }]);
     assert!(a.m.fear.flight == Some(7) && !a.m.fear.held.is_empty());
     let write = |s: &mut Sim| { let mut c = Cx::writer(); fright_ck(&mut s.m, &mut c, 9); c.buf };
     let bytes = write(&mut a);
@@ -218,7 +251,9 @@ fn a_fear_is_saved_and_a_false_one_refused() {
     assert!(!c.bad() && b.m.fear == a.m.fear);
     for bad in [|s: &mut Sim| s.m.fear.held = vec![Held { stay: 1, ..Held::default() }; HELD + 1], |s: &mut Sim| s.m.fear.wary = 1_001, |s: &mut Sim| s.m.fear.held[0].stay = 0, |s: &mut Sim| s.m.fear.held[0].at = -1,
         |s: &mut Sim| s.m.fear.met = vec![Meeting::default(); HELD + 1], |s: &mut Sim| s.m.fear.met[0].kind = 60_000, |s: &mut Sim| s.m.fear.met[0].harm = -1,
-        |s: &mut Sim| s.m.fear.wary_at = 10, |s: &mut Sim| s.m.fear.met[0].at = 10] {
+        |s: &mut Sim| s.m.fear.wary_at = 10, |s: &mut Sim| s.m.fear.met[0].at = 10, |s: &mut Sim| s.m.fear.met[0].since = 10,
+        |s: &mut Sim| s.m.fear.ran = -1, |s: &mut Sim| s.m.fear.ran = 3_601, |s: &mut Sim| s.m.fear.ran_at = 10, |s: &mut Sim| s.m.fear.calm = vec![Calm::default(); CALM + 1],
+        |s: &mut Sim| s.m.fear.calm[0].kind = 60_000, |s: &mut Sim| s.m.fear.calm[0].v = 1_001, |s: &mut Sim| s.m.fear.calm[0].at = 10, |s: &mut Sim| s.m.fear.calm[0].d = -1] {
         let mut x = sim(300); x.m.fear = a.m.fear.clone(); bad(&mut x);
         let bytes = write(&mut x);
         let mut c = Cx::reader(bytes.clone()); fright_ck(&mut b.m, &mut c, 9);
@@ -240,6 +275,7 @@ fn a_damaged_fear_is_refused_or_lived_with() {
     let nk = a.m.kinds.len() as u16;
     let scene = |looks: &mut Looks, t: u32| -> Vec<Near> { (0..3).map(|k| { let (x, y) = (9_000 - t as i32 * 9, k * 2_000); Near { kind: k as u16 % nk, ..near(k as u32 + 7, 900, ME, (x, y), looks.see(k as u32 + 7, x, y, t as u64 * 1000)) } }).collect() };
     for t in (0..=now).step_by(15) { let v = scene(&mut looks, t); let e = sense(&mut a, 300); a.m.live_near(&e, &v, false, t); if t % 300 == 0 { for k in 0..3u16 { a.m.memo_unharmed(k % nk, t); } } }
+    for k in 0..nk.min(3) { if a.m.fear.calm.iter().all(|c| c.kind != k) { a.m.fear.calm.push(Calm { kind: k, v: 300, at: now - 60, d: 900 }); } }
     let mut c = Cx::writer(); all(&mut a, &mut looks, &mut c);
     let good = c.buf;
     assert!(!a.m.fear.met.is_empty() && good.len() > 60, "a full fear to damage: {:?}, {} bytes", a.m.fear, good.len());
@@ -256,9 +292,9 @@ fn a_damaged_fear_is_refused_or_lived_with() {
         let mut c = Cx::reader(x); all(&mut s, &mut l, &mut c);
         if c.bad() { refused += 1; continue; }
         read += 1;
-        assert!(s.m.fear.held.len() <= HELD && s.m.fear.met.len() <= HELD && s.m.memo.d_kind.len() <= 8 && s.m.memo.d_place.len() <= 4);
-        for t in (now..now + 60).step_by(15) { let v = scene(&mut l, t); let e = sense(&mut s, 300); s.m.live_near(&e, &v, false, t); for n in &v { s.m.comes(n, t); } for k in 0..3u16 { s.m.memo_unharmed(k % nk, t); } }
-        assert!((0..=1000).contains(&s.m.fear.wary));
+        assert!(s.m.fear.held.len() <= HELD && s.m.fear.met.len() <= HELD && s.m.fear.calm.len() <= CALM && s.m.memo.d_kind.len() <= 8 && s.m.memo.d_place.len() <= 4);
+        for t in (now..now + 60).step_by(15) { let v = scene(&mut l, t); let e = sense(&mut s, 300); s.m.live_near(&e, &v, false, t); for n in &v { s.m.comes(n, t); } let v: Vec<(Near, (i32, i32))> = v.iter().map(|n| (*n, (n.d, 0))).collect(); s.m.way(&e, &v, 1_200, 15, t, &|_, _| true); for k in 0..3u16 { s.m.memo_unharmed(k % nk, t); } }
+        assert!((0..=1000).contains(&s.m.fear.wary) && (0..=3_600).contains(&s.m.fear.ran));
     }
     println!("{refused} refused, {read} lived with, of {} bytes", good.len());
     assert!(refused > 1_000 && read > 1_000);

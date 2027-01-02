@@ -179,7 +179,7 @@ fn size_cells(sp: u8, lean: i64) -> f32 {
 fn facing_of(sim: &Sim, a: &Animal) -> Option<[f32; 2]> {
     let (dx, dy) = match a.intent {
         Intent::Walk { x, y } | Intent::Forage { x, y, .. } => (x - a.x, y - a.y),
-        Intent::Flee { from_x, from_y } => (a.x - from_x, a.y - from_y),
+        Intent::Flee { from_x, from_y, .. } => (a.x - from_x, a.y - from_y),
         Intent::Chase { target } => {
             let j = sim.index_of(target)?;
             (sim.animals[j].x - a.x, sim.animals[j].y - a.y)
