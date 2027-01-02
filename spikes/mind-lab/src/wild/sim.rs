@@ -292,6 +292,7 @@ impl Setup {
                 "fuelwet" => s.sw.fuelwet = true,
                 "woodland" => s.sw.wood3 = true,
                 "fvweather" => s.sw.fvweather = true,
+                "riverside" => s.sw.riverside = true,
                 "plants4" => s.sw.plants4 = true,
                 "noplants4" => s.sw.plants4 = false,
                 "warm2" => { s.sw.warm2 = true; s.bridge.no_hut = true; }

@@ -531,7 +531,16 @@ pub struct Switches { pub fire: bool, pub predators: bool, pub snaps: bool,
     /// people a km2 at the land's limit, from a search summary only, not read; that needs about
     /// 0.34 GJ a km2 a year eaten. Without it the valley grows about 0.1 GJ a km2 a year, with it
     /// about 0.4 (store `research/mind-lab/runs/yield-check`).
-    pub plants4: bool }
+    pub plants4: bool,
+    /// Lead notes dtk7, d5wt (`riverside`, 0x0179; with `shore4`): water you stand in or beside
+    /// can be drunk, a river as a lake. A drink or wash at a river's place (`What::Reach`) is done
+    /// where the body stands on a river patch of the same watercourse (one drains into the other,
+    /// `Terrain::down`), or on land beside one within `SHORE5_M` of its water, as `shore5` does for
+    /// a lake; beside it and farther, the body walks straight to that water first. The water is
+    /// the place's: a dry reach (amount 0) gives none. Before, a river was drunk only within reach
+    /// of its places, one in about nine of its patches (`terrain::REACH_EVERY`): a person could
+    /// stand in a river 500 m from its nearest place, thirsty, all day (seed 1, body 143).
+    pub riverside: bool }
 /// `warm2`: fv-core's radiant share of a wood flame's heat, per mille (its gas burner at 15 kW sends
 /// 0.274 of its gross heat as flame light; cellulosic flames 0.20-0.28).
 pub const WARM_CHI: i64 = 274;
@@ -539,7 +548,7 @@ pub const WARM_CHI: i64 = 274;
 pub const WARM_ABS: i64 = 950;
 /// `warm2`: how near a lit hearth a sleeper must lie to edge nearer or away by what it feels.
 pub const WARM_SHIFT: Metres = Metres(12);
-impl Default for Switches { fn default() -> Self { Switches { fire: true, predators: true, snaps: true, lakes: false, fire2: false, food2: false, wells: 0, larder: false, hunt2: false, fire3: false, larder2: false, hunters: false, births: false, winter: false, lethal: false, bfast: false, wind2: false, snow: false, soak2: false, hearth2: false, store2: false, kin2: false, lethal2: false, wstats: false, lakes2: false, digest: false, ages: false, store3: false, hunters3: false, lakes3: false, pace2: false, range: false, orphans: false, range2: false, shore3: false, range3: false, range4: false, floor2: false, range5: false, range6: false, shore4: false, range7: false, range8: false, heal2: false, store4: false, range9: false, open4: false, floor4: false, store5: false, yield5: false, range10: false, sight5: false, floor5: false, hstats: false, carry2: false, shore5: false, blocked2: false, handover: false, senesce: false, fecund: false, unshield: false, harm1: false, harm2: false, harm3: false, near3: false, kidgut: false, d24: 0, aggr: false, stand: false, bad: 0, badhi: false, depth_f: 0, refuse2: false, warm2: false, warm_hut: 40, warm_huddle: 150, warm_side: 4000, touch: false, fuelwet: false, wood3: false, fvweather: false, plants4: false } } }
+impl Default for Switches { fn default() -> Self { Switches { fire: true, predators: true, snaps: true, lakes: false, fire2: false, food2: false, wells: 0, larder: false, hunt2: false, fire3: false, larder2: false, hunters: false, births: false, winter: false, lethal: false, bfast: false, wind2: false, snow: false, soak2: false, hearth2: false, store2: false, kin2: false, lethal2: false, wstats: false, lakes2: false, digest: false, ages: false, store3: false, hunters3: false, lakes3: false, pace2: false, range: false, orphans: false, range2: false, shore3: false, range3: false, range4: false, floor2: false, range5: false, range6: false, shore4: false, range7: false, range8: false, heal2: false, store4: false, range9: false, open4: false, floor4: false, store5: false, yield5: false, range10: false, sight5: false, floor5: false, hstats: false, carry2: false, shore5: false, blocked2: false, handover: false, senesce: false, fecund: false, unshield: false, harm1: false, harm2: false, harm3: false, near3: false, kidgut: false, d24: 0, aggr: false, stand: false, bad: 0, badhi: false, depth_f: 0, refuse2: false, warm2: false, warm_hut: 40, warm_huddle: 150, warm_side: 4000, touch: false, fuelwet: false, wood3: false, fvweather: false, plants4: false, riverside: false } } }
 /// The wind a body's heat loss feels is the wind where the body is, not the weather's 10 m wind
 /// with this sub-step's gust (store `research/mind-lab/cold-trace.md` and `wip/windbody/`).
 /// - **Height.** The weather's wind (`World::wind_at`, like `fv-weather-hourly`'s) is at 10 m.
@@ -614,6 +623,7 @@ impl Hash for Switches {
         if self.wood3 { 0x0168u16.hash(h); }
         if self.fvweather { 0x0169u16.hash(h); }
         if self.plants4 { 0x0173u16.hash(h); }
+        if self.riverside { 0x0179u16.hash(h); }
         if self.kidgut { 0x59u8.hash(h); }
     }
 }
@@ -733,6 +743,13 @@ pub struct Follow { pub path: Vec<u32>, pub key: u64, pub gx: i32, pub gy: i32, 
 /// `lakes2`: a way on the ground from patch `a` to patch `b`, avoiding lake patches (8 ways, a
 /// breadth-first search in a box round both with `LAND_PATH_MARGIN` patches spare), as the patches
 /// to pass after `a`; `None` if there is none in the box.
+/// `riverside`: do patches `a` and `b` lie on one watercourse, the one draining (through any
+/// number of patches, `Terrain::down`) into the other? The drainage has no loops; a chain ends off
+/// the map, and none is longer than the map has patches.
+pub fn same_course(tr: &Terrain, a: usize, b: usize) -> bool {
+    let reaches = |from: usize, to: usize| { let mut p = from; for _ in 0..tr.down.len() { if p == to { return true; } let d = tr.down[p]; if d == u32::MAX || d as usize == p { return false; } p = d as usize; } false };
+    reaches(a, b) || reaches(b, a)
+}
 pub fn land_path(tr: &Terrain, a: usize, b: usize) -> Option<Vec<u32>> {
     let (ax, ay, bx, by) = (a as i32 % tr.w, a as i32 / tr.w, b as i32 % tr.w, b as i32 / tr.w);
     let m = LAND_PATH_MARGIN;
@@ -2457,6 +2474,8 @@ impl World {
         // (`shore5`: a drink or wash at a lake's place, beside that lake: to the water here, and by
         // it, done.)
         let side = if self.sw.shore5 && self.sw.shore4 { self.lake_side(i) } else { None };
+        // (`riverside`: likewise for a river's place, at the same river.)
+        let side = if side.is_none() && self.sw.riverside && self.sw.shore4 { self.river_side(i) } else { side };
         if let Some((_, _, d)) = side { if Metres(d) <= SHORE5_M { self.at_shore[i] = true; return 0; } }
         let b = &self.bodies[i];
         let (bx, by) = (b.x, b.y);
@@ -2664,6 +2683,33 @@ impl World {
             if nx < 0 || ny < 0 || nx >= tr.w || ny >= tr.h { continue; }
             let k = tr.idx(nx, ny);
             if tr.water[k] != 2 || self.lakes_lab[k] != lake { continue; }
+            let (px, py) = (b.x.clamp(nx * PATCH, nx * PATCH + PATCH - 1), b.y.clamp(ny * PATCH, ny * PATCH + PATCH - 1));
+            let d = dist((px - b.x) as i64, (py - b.y) as i64);
+            if best.is_none_or(|x| (d, k) < (x.0, x.1)) { best = Some((d, k, px, py)); }
+        }
+        best.map(|(d, _, px, py)| (px, py, d))
+    }
+    /// `riverside`: for a drink or wash at a river's place, with the body on a river patch of the
+    /// same watercourse (distance 0), or on land beside one (side to side, as `lake_side`): the
+    /// nearest point of that water and how far it is (m). `None`: not such an act, or not by that
+    /// river. Integers only.
+    fn river_side(&self, i: usize) -> Option<(i32, i32, i64)> {
+        let b = &self.bodies[i];
+        let h = match b.act { Act::Drink(h) | Act::Wash(h) => h, _ => return None };
+        let Some(Target::Place(q)) = self.resolve(h) else { return None };
+        if !matches!(self.places[q].what, What::Reach(_)) { return None; }
+        let tr = &self.terrain;
+        let pq = tr.patch_of(self.places[q].x, self.places[q].y);
+        let p0 = tr.patch_of(b.x, b.y);
+        if tr.water[p0] == 1 { return same_course(tr, p0, pq).then_some((b.x, b.y, 0)); }
+        if tr.water[p0] != 0 { return None; }
+        let (x0, y0) = (p0 as i32 % tr.w, p0 as i32 / tr.w);
+        let mut best: Option<(i64, usize, i32, i32)> = None;
+        for (dx, dy) in [(0, -1), (1, 0), (0, 1), (-1, 0)] {
+            let (nx, ny) = (x0 + dx, y0 + dy);
+            if nx < 0 || ny < 0 || nx >= tr.w || ny >= tr.h { continue; }
+            let k = tr.idx(nx, ny);
+            if tr.water[k] != 1 || !same_course(tr, k, pq) { continue; }
             let (px, py) = (b.x.clamp(nx * PATCH, nx * PATCH + PATCH - 1), b.y.clamp(ny * PATCH, ny * PATCH + PATCH - 1));
             let d = dist((px - b.x) as i64, (py - b.y) as i64);
             if best.is_none_or(|x| (d, k) < (x.0, x.1)) { best = Some((d, k, px, py)); }
