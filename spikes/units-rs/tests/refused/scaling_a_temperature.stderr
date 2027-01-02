@@ -1,2 +1,0 @@
-error[E0369]: cannot multiply `Temperature` by `{integer}`
- --> tests/refused/scaling_a_temperature.rs:2:35

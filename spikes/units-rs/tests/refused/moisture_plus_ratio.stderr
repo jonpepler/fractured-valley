@@ -1,2 +1,0 @@
-error[E0308]: mismatched types
- --> tests/refused/moisture_plus_ratio.rs:2:37

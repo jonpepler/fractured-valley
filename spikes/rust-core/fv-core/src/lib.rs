@@ -32,5 +32,3 @@ pub mod units;
 pub mod view;
 pub mod weather;
 pub mod world;
-#[cfg(feature = "wind-two-res")]
-pub mod wind2;

@@ -40,7 +40,7 @@ const PARTS = {
   'small-minds': ['thought-graph', 'mind-compaction', 'spread-kernels', 'brains-appetite', 'brains-talk', 'mind-lab/gpu', 'spread-kernels/gpu'].map(d => `spikes/${d}:`),
   wildlife: ['spikes/wildlife: --lib --tests', 'spikes/life-soak:'],
   others: [
-    ...['drainage', 'water', 'world-scale', 'single-model', 'units-rs', 'matter-rs'].map(d => `spikes/${d}:`),
+    ...['drainage', 'water', 'single-model'].map(d => `spikes/${d}:`),
     'spikes/rust-core/fv-figure-lab:', 'spikes/rust-core/fv-showcase:',
   ],
 }

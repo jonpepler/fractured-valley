@@ -1,2 +1,0 @@
-error[E0308]: mismatched types
- --> tests/refused/length_plus_time.rs:2:35

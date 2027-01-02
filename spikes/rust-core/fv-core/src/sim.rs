@@ -438,9 +438,6 @@ impl Sim {
         let light = Light::new(world.cells.len());
         #[allow(unused_mut)]
         let mut sim = Sim { world, flow, books, light, loaded_stranded: false, sky, queue: Vec::new(), refused: Vec::new(), advect_steps: crate::flow::ADVECT_STEPS, diffuse_hook: None, advect_hook: None, react_hook: None, level_hook: None, flow_hook: None, tick_hook: None, radiate_hook: None, outside_light: Vec::new(), outside_light_tick: 0, outside_walked: Default::default(), tick_all_hook: None, cells_hook: None, bodies: Bodies::new(), structure_every: 10, radiation: Radiation::default(), flames: None, poured: None, #[cfg(feature = "phase-timing")] clock: PhaseClock::default(), levels: None, cpu_phase: None, lights: Vec::new(), window_boxes: Vec::new(), writes_seen: 0, edited: false, fat_listed: None, hides: Vec::new(), stand_ins: Vec::new(), ext: Default::default(), snow: None };
-        // Experiment: two-resolution wind, when the run asks for it.
-        #[cfg(feature = "wind-two-res")]
-        if let Some(r) = crate::wind2::requested() { crate::wind2::install(&mut sim, r) }
         sim.writes_seen = sim.world.writes;
         sim
     }

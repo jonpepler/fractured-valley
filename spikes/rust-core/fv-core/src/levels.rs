@@ -4903,7 +4903,7 @@ impl Levels {
         let keep = r.i64() as u32;
         let buffer = r.i64();
         // (Bricks of buffer round tagged bricks: 1 by default, 2 in
-        // world-scale's spike, the most anything sets; each tagged brick's
+        // brief 10's spike, the most anything set; each tagged brick's
         // buffer is (2·buffer + 1)³ bricks walked.)
         if !(0..=MAX_BUFFER).contains(&buffer) { r.ok()?; return Err(format!("a level buffer of {buffer} bricks (0 to {MAX_BUFFER})")) }
         let buffer = buffer as i32;

@@ -4,10 +4,7 @@
 # folder; each owner adds its own (WO31's CI audit, lead ruling 23 Dec).
 #   spikes/drainage      WO16b terrain (drainage-first terrain; ~3 min build, ~1.5 min tests)
 #   spikes/water         engine (liquid water at world scale; 99 tests, ~9 min)
-#   spikes/world-scale   engine (brief 10's measurements; 14 tests, ~3 min)
 #   spikes/single-model  engine (the single-model audit; 7 tests, ~4 min)
-#   spikes/units-rs      engine (the units crate; 14 tests, under a minute)
-#   spikes/matter-rs     engine (the matter crate on the units; 4 tests, under a minute)
 # nightly only: spikes/rust-core
 name: built-on-engine
 
@@ -17,7 +14,7 @@ on:
     - cron: '23 3 * * *'
   push:
     branches: [main]
-    paths: ['spikes/drainage/**', 'spikes/water/**', 'spikes/world-scale/**', 'spikes/single-model/**', 'spikes/units-rs/**', 'spikes/matter-rs/**', 'ci/gpu/**', 'spikes/rust-core/fv-gpu/src/common.wgsl', '.github/workflows/built-on-engine.yml']
+    paths: ['spikes/drainage/**', 'spikes/water/**', 'spikes/single-model/**', 'ci/gpu/**', 'spikes/rust-core/fv-gpu/src/common.wgsl', '.github/workflows/built-on-engine.yml']
 
 env:
   CARGO_TERM_COLOR: always
@@ -27,7 +24,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        folder: [spikes/drainage, spikes/water, spikes/world-scale, spikes/single-model, spikes/units-rs, spikes/matter-rs]
+        folder: [spikes/drainage, spikes/water, spikes/single-model]
     runs-on: ubuntu-latest
     defaults:
       run:
