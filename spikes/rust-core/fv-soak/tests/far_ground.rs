@@ -4,9 +4,9 @@
 //! valleys instead of the usual few.
 
 use fv_body::body::*;
-use fv_body::{Act, Bodies};
+use fv_body::Act;
 use fv_core::rng::hash;
-use fv_core::sim::Sim;
+use fv_game::Game;
 
 const TICKS: u32 = 120;
 
@@ -18,31 +18,29 @@ struct Tally { bled: u32, relieved: u32 }
 
 fn play(seed: u64, sum: &mut Tally) {
     let mut d = Dice { seed, n: 0 };
-    let mut sim: Sim = fv_wasm::valley::build_in([8, 12, 16][d.below(3) as usize], 1 + d.below(1 << 20), 1_000).0;
-    let mut bodies = Bodies::default();
-    let (nx, ny) = (sim.world.nx as u64, sim.world.ny as u64);
+    let mut g = Game::valley([8, 12, 16][d.below(3) as usize], 1 + d.below(1 << 20), 1_000);
+    let (nx, ny) = (g.sim().world.nx as u64, g.sim().world.ny as u64);
     for _ in 0..4 {
         let (x, y) = (2 + d.below(nx - 4) as i64, 2 + d.below(ny - 4) as i64);
-        let Some(top) = (0..sim.world.nz as i64).rev().find(|&z| fv_body::ground::solid(&sim.world, [x, y, z])) else { continue };
-        let id = bodies.place(x, y, top + 1, Build::MAN, &sim.world);
-        let b = bodies.get_mut(id).unwrap();
+        let Some(top) = (0..g.sim().world.nz as i64).rev().find(|&z| fv_body::ground::solid(&g.sim().world, [x, y, z])) else { continue };
+        let id = g.place_build(x, y, top + 1, Build::MAN, None);
+        let b = g.bodies_mut().unwrap().get_mut(id).unwrap();
         // Thirsty and full at once, by hand: water moved from the tissue.
         (b.thirst, b.frame, b.bladder) = (b.thirst + 300_000_000, b.frame - 300_000_000, b.bladder + 300_000_000);
     }
     for t in 0..TICKS {
-        for i in 0..bodies.list.len() {
-            let id = bodies.list[i].id;
+        let ids: Vec<u64> = g.bodies().map_or(Vec::new(), |b| b.list.iter().map(|b| b.id).collect());
+        for id in ids {
             match d.below(30) {
-                0 => sum.bled += (bodies.bleed(id, 1_000_000 * (1 + d.below(100)) as i64, &mut sim).unwrap().mass > 0) as u32,
-                1 => sum.relieved += matches!(bodies.act(id, Act::Relieve, &mut sim), Some(Outcome::Relieved { .. })) as u32,
+                0 => { let (sim, bodies) = g.parts_mut().unwrap(); sum.bled += (bodies.bleed(id, 1_000_000 * (1 + d.below(100)) as i64, sim).unwrap().mass > 0) as u32 },
+                1 => sum.relieved += matches!(g.act(id, Act::Relieve), Some(Outcome::Relieved { .. })) as u32,
                 _ => {}
             }
         }
-        bodies.write_loads(&mut sim.world);
-        sim.step();
-        bodies.step(&mut sim);
+        g.tick();
+        let sim = g.sim();
         assert_eq!((sim.energy_gap(), sim.mass_gap()), (0, 0), "valley {seed}, tick {t}: the world's books (µJ, µg)");
-        for b in &bodies.list { assert_eq!((b.gap(), b.first_impossible()), ((0, 0), None), "valley {seed}, tick {t}: body {}'s books", b.id) }
+        for b in g.bodies().iter().flat_map(|b| &b.list) { assert_eq!((b.gap(), b.first_impossible()), ((0, 0), None), "valley {seed}, tick {t}: body {}'s books", b.id) }
         assert_eq!(sim.first_impossible(), None, "valley {seed}, tick {t}");
     }
 }

@@ -416,6 +416,7 @@ dependencies = [
  "fv-core",
  "fv-draw",
  "fv-figure-lab",
+ "fv-game",
  "fv-mind-lab",
  "fv-plants",
  "fv-render",

@@ -131,6 +131,13 @@ impl Game {
     #[doc(hidden)]
     #[cfg(feature = "bodies")]
     pub fn bodies_mut(&mut self) -> Option<&mut fv_body::Bodies> { self.bodies.as_mut() }
+    /// The world and the bodies in it at once. (`None` before the first body.)
+    #[doc(hidden)]
+    #[cfg(feature = "bodies")]
+    pub fn parts_mut(&mut self) -> Option<(&mut Sim, &mut fv_body::Bodies)> { Some((&mut self.sim, self.bodies.as_mut()?)) }
+    #[doc(hidden)]
+    #[cfg(feature = "lives")]
+    pub fn lives_mut(&mut self) -> Option<(&mut Sim, &mut fv_lives::Lives)> { Some((&mut self.sim, self.lives.as_mut()?)) }
     #[doc(hidden)]
     #[cfg(feature = "plants")]
     pub fn flora_mut(&mut self) -> Option<&mut fv_plants::flora::Flora> { self.flora.as_mut() }
@@ -509,6 +516,14 @@ impl Game {
         let water = |x: i64, y: i64| if x < 0 || y < 0 || x >= w.nx as i64 || y >= w.ny as i64 { 0 } else { fv_lives::grass::water(w, x, y) };
         let deep = water(x as i64, y as i64) > 0 && (-6..=6).any(|dy| (-6..=6).any(|dx| water(near(dx).0, near(dy).1) > fv_body::body::Build::DEER.leg));
         if deep { "The water is too deep there: animals can't swim yet.".into() } else { String::new() }
+    }
+
+    /// Tells body `id` what to do, at once ([`fv_body::Bodies::act`]), and what came of it if
+    /// that is known already. Refused if there is no such body.
+    #[cfg(feature = "bodies")]
+    pub fn act(&mut self, id: u64, act: fv_body::Act) -> Option<fv_body::body::Outcome> {
+        let Some(b) = self.bodies.as_mut() else { return Some(fv_body::body::Outcome::Refused) };
+        b.act(id, act, &mut self.sim)
     }
 
     /// Send the person placed last walking (`run`: at a run) to cell (x, y).

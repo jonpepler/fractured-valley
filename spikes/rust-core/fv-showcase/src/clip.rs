@@ -11,12 +11,13 @@
 
 use crate::scale::{S, K, M2C, CELL_M, FACE_M2, C2CM};
 use crate::bodies::{Actor, Want};
-use fv_body::{Act, Bodies};
+use fv_body::Act;
 use fv_core::rad::Sky;
 use fv_core::sim::{Command, Scheduled, Sim};
 use fv_core::units::joules;
 use fv_core::view::Viewer;
 use fv_core::world::World;
+use fv_game::Game;
 use fv_render::{Camera, FigureLook, Renderer};
 use std::io::Write;
 use std::time::Instant;
@@ -94,25 +95,24 @@ pub fn run(w: &World, s: Spec) {
     // (FV_TWIG_FIX, WO25's pending twig and leaf strengths, is gone: since
     // 56755a7 they are in the substances themselves, and setting the old
     // values would weaken kindling again.)
-    let mut bodies = Bodies::default();
+    let mut game = Game::new(sim);
     let (cx, cy) = (s.corner[0] as f32, s.corner[1] as f32);
     let mut ids = Vec::new();
     for a in &s.actors {
         let (x, y) = (a.at[0] - cx, a.at[1] - cy);
         if x < 2.0 || y < 2.0 || x >= side as f32 - 2.0 || y >= side as f32 - 2.0 { continue }
-        let id = bodies.place(x as i64, y as i64, nz as i64 - 2, a.build, &sim.world);
-        if let Some(body) = bodies.get_mut(id) { body.facing = [(a.heading.cos() * 1000.0) as i64, (a.heading.sin() * 1000.0) as i64] }
+        let id = game.place_build(x as i64, y as i64, nz as i64 - 2, a.build, None);
+        if let Some(body) = game.bodies_mut().unwrap().get_mut(id) { body.facing = [(a.heading.cos() * 1000.0) as i64, (a.heading.sin() * 1000.0) as i64] }
         ids.push((id, a.clone()));
     }
-    let step = |sim: &mut Sim, bodies: &mut Bodies| { bodies.write_loads(&mut sim.world); sim.step(); bodies.step(sim); };
-    for _ in 0..4 { step(&mut sim, &mut bodies) }
+    for _ in 0..4 { game.tick(); }
     let um = fv_body::units::CELL as f32;
     // Walks with a mind goal start when filming starts (they stand through
     // the pre-roll), so the clip opens where the mind's line puts them.
     let mut later: Vec<(u64, [i64; 2], i64)> = Vec::new();
     for (id, a) in &ids {
         match a.want {
-            Want::Stand => { bodies.act(*id, Act::Stand, &mut sim); }
+            Want::Stand => { game.act(*id, Act::Stand); }
             Want::Move(v) => {
                 // Walk on along the mind's heading, to the window's edge at most.
                 let (x, y) = (a.at[0] - cx, a.at[1] - cy);
@@ -124,8 +124,8 @@ pub fn run(w: &World, s: Spec) {
                 // running (the lead's rule).
                 // (With a goal, main has set the pace: the mind's whole line
                 // in one tick, at most 1.8 m/s.)
-                if a.goal.is_some() { bodies.act(*id, Act::Stand, &mut sim); later.push((*id, goal, v as i64)); }
-                else { bodies.act(*id, Act::WalkTo { goal, speed: fv_body::units::mm_s(v) }, &mut sim); }
+                if a.goal.is_some() { game.act(*id, Act::Stand); later.push((*id, goal, v as i64)); }
+                else { game.act(*id, Act::WalkTo { goal, speed: fv_body::units::mm_s(v) }); }
             }
             Want::Pose(p) => {
                 // Sitting and lying need open ground along the heading: a mind's
@@ -141,15 +141,16 @@ pub fn run(w: &World, s: Spec) {
                 let quarters = [away, [-away[1], away[0]], [away[1], -away[0]], [-away[0], -away[1]]];
                 let mut done = false;
                 for f in quarters {
-                    if let Some(body) = bodies.get_mut(*id) { body.facing = f }
-                    if bodies.act(*id, Act::Posture(p), &mut sim) != Some(fv_body::body::Outcome::Refused) { done = true; break }
+                    if let Some(body) = game.bodies_mut().unwrap().get_mut(*id) { body.facing = f }
+                    if game.act(*id, Act::Posture(p)) != Some(fv_body::body::Outcome::Refused) { done = true; break }
                 }
                 // No room in any of the four quarters: the body is left standing,
                 // which the mind didn't ask for. Say so, with what lies at the
                 // soles' row within 1.5 m, so the cause can be found.
                 if !done {
                     let mut what: std::collections::BTreeMap<String, u32> = Default::default();
-                    if let Some(body) = bodies.get_mut(*id).map(|b| &*b) {
+                    let sim = game.sim();
+                    if let Some(body) = game.bodies().and_then(|b| b.list.iter().find(|b| b.id == *id)) {
                         let c = body.feet_cell();
                         let r = (1.5 * M2C) as i64;
                         for y in c[1] - r..=c[1] + r { for x in c[0] - r..=c[0] + r {
@@ -166,7 +167,7 @@ pub fn run(w: &World, s: Spec) {
     // The hearth: lit as fv-core's campfire probe lights one (probe_campfire.rs):
     // a flame of 400 J a tick (8 kW) held to three kindling cells at the
     // bottom middle for 100 ticks (5 s).
-    let t_start = sim.world.tick;
+    let t_start = game.sim().world.tick;
     let low = s.light.iter().map(|c| c[2]).min().unwrap_or(0);
     let mid = |c: &&[usize; 3]| { let (sx, sy) = (s.light.iter().map(|c| c[0]).sum::<usize>() as f32 / s.light.len().max(1) as f32, s.light.iter().map(|c| c[1]).sum::<usize>() as f32 / s.light.len().max(1) as f32); ((c[0] as f32 - sx).powi(2) + (c[1] as f32 - sy).powi(2)) as i64 };
     let mut bottom: Vec<&[usize; 3]> = s.light.iter().filter(|c| c[2] == low).collect();
@@ -174,10 +175,10 @@ pub fn run(w: &World, s: Spec) {
     for c in bottom.iter().take(3) {
         let (x, y) = (c[0] - s.corner[0], c[1] - s.corner[1]);
         for k in 0..100 {
-            sim.schedule(Scheduled { tick: t_start + k, peer: 0, seq: ((x as u32) << 8) | y as u32, command: Command::Heat { x: x as u16, y: y as u16, z: c[2] as u16, energy: joules(400) } });
+            game.sim_mut().schedule(Scheduled { tick: t_start + k, peer: 0, seq: ((x as u32) << 8) | y as u32, command: Command::Heat { x: x as u16, y: y as u16, z: c[2] as u16, energy: joules(400) } });
         }
     }
-    sim.flames = Some(vec![]);
+    game.sim_mut().flames = Some(vec![]);
     let burning = |w: &World| { let mut n = 0; for z in 0..w.nz { for y in 0..w.ny { for x in 0..w.nx { if w.get(x, y, z).lit { n += 1 } } } } n };
     let t = Instant::now();
     // FV_LIGHT_TRACE: the fire's heat release, kW, from the fall in the
@@ -185,15 +186,16 @@ pub fn run(w: &World, s: Spec) {
     // fv-core's fire_budget example measures it; averaged over 20 ticks.
     let trace = std::env::var("FV_LIGHT_TRACE").is_ok();
     let chem = |sim: &Sim| sim.totals().chemical - sim.books.edge_chemical();
-    let (mut chem_last, mut hrr_sum, mut hrr_n) = (if trace { chem(&sim) } else { 0 }, 0.0f64, 0u32);
+    let (mut chem_last, mut hrr_sum, mut hrr_n) = (if trace { chem(game.sim()) } else { 0 }, 0.0f64, 0u32);
     let mut hrr_step = |sim: &Sim| if trace {
         let c = chem(sim);
         hrr_sum += (chem_last - c) as f64 * 1e-6 / 0.05 / 1000.0; hrr_n += 1; chem_last = c;
         if hrr_n == 20 { println!("light trace: tick {} fire heat release {:.1} kW (mean of the last 20 ticks)", sim.world.tick, hrr_sum / 20.0); hrr_sum = 0.0; hrr_n = 0 }
     };
     for k in 0..s.preroll {
-        step(&mut sim, &mut bodies);
-        hrr_step(&sim);
+        game.tick();
+        let sim = game.sim();
+        hrr_step(sim);
         if std::env::var("FV_LIGHT_TRACE").is_ok() && (k < 120 && k % 10 == 0 || k % 25 == 24) {
             let subs = sim.world.subs.clone();
             for c in bottom.iter().take(3) {
@@ -205,7 +207,8 @@ pub fn run(w: &World, s: Spec) {
         if k % 25 == 24 { println!("clip: preroll tick {} of {}, {} cells burning, {:.0} s", k + 1, s.preroll, burning(&sim.world), t.elapsed().as_secs_f64()) }
     }
     let preroll_s = t.elapsed().as_secs_f64();
-    for (id, goal, v) in later { bodies.act(id, Act::WalkTo { goal, speed: fv_body::units::mm_s(v as _) }, &mut sim); }
+    for (id, goal, v) in later { game.act(id, Act::WalkTo { goal, speed: fv_body::units::mm_s(v as _) }); }
+    let sim = game.sim();
     println!("clip: 3 of {} kindling cells heated; {} cells burning after the preroll", s.light.len(), burning(&sim.world));
     {
         // How the burning cells lie (lead, 25 Dec: a wide fire's flames stay low): by level and by kind, and how wide.
@@ -268,7 +271,7 @@ pub fn run(w: &World, s: Spec) {
     // filming, so the clip starts settled (view only: the sim isn't stepped).
     {
         let v0 = viewer.view_sim(&sim);
-        r.set_living(fv_draw::Living { tick: sim.world.tick, figures: bodies.figures(Some(&sim.world), sim.world.tick, 0.0), foliage: s.foliage.clone(), twigs: s.twigs.clone(), ..Default::default() });
+        r.set_living(fv_draw::Living { tick: sim.world.tick, figures: game.bodies().map_or(Vec::new(), |b| b.figures(Some(&sim.world), sim.world.tick, 0.0)), foliage: s.foliage.clone(), twigs: s.twigs.clone(), ..Default::default() });
         for _ in 0..60 { let _ = r.render(&v0, &cam); }
     }
     let mut smoother = fv_body::pose::Smoother::default();
@@ -292,14 +295,16 @@ pub fn run(w: &World, s: Spec) {
     let mut out_at_start = 0i128;
     if std::env::var("FV_LIGHT_PROBE").is_ok() {
         // Infrared too (lead): what each cell absorbs, kept by the light when asked (view only).
-        sim.light.record_bands = true;
+        game.sim_mut().light.record_bands = true;
+        let sim = game.sim();
         println!("light probe: window box x 0..{}, y 0..{}, z 0..{} cells (all {} cm; no coarse ground in a clip window); light leaving the box is booked as leaving the world (rad.rs)", C2CM, sim.world.nx, sim.world.ny, sim.world.nz);
     }
     for g in 0..frames + settle {
         let keep = g >= settle;
         let f = g.saturating_sub(settle);
         let t = Instant::now();
-        for _ in 0..s.speed { step(&mut sim, &mut bodies); hrr_step(&sim) }
+        for _ in 0..s.speed { game.tick(); hrr_step(game.sim()) }
+        let sim = game.sim();
         let view = viewer.view_sim(&sim);
         // FV_LIGHT_TRACE: each burning cell's own visible glow, which fv-render
         // draws a flame from above 0.005 W (WO28).
@@ -366,7 +371,7 @@ pub fn run(w: &World, s: Spec) {
         t_sim += t.elapsed().as_secs_f64();
         let t = Instant::now();
         // Each blended from how it was last drawn, so none jumps from act to act.
-        let mut figs = smoother.figures(&bodies.list, Some(&sim.world), sim.world.tick, 0.0);
+        let mut figs = smoother.figures(game.bodies().map_or(&[], |b| &b.list[..]), Some(&sim.world), sim.world.tick, 0.0);
         for (fig, (_, a)) in figs.iter_mut().zip(&ids) {
             fig.id = a.key;
             if let Some(c) = a.colours { fig.colours = c }
@@ -532,10 +537,11 @@ pub fn run(w: &World, s: Spec) {
     }
     drop(video.stdin.take());
     assert!(video.wait().expect("ffmpeg").success(), "ffmpeg failed");
+    let sim = game.sim();
     assert_eq!(sim.energy_gap(), 0, "clip: energy gap");
     assert_eq!(sim.mass_gap(), 0, "clip: mass gap");
     assert!(sim.first_impossible().is_none(), "clip: impossible {:?}", sim.first_impossible());
-    for b in &bodies.list { assert_eq!(b.gap(), (0, 0), "clip: body {} books", b.id) }
+    for b in game.bodies().iter().flat_map(|b| &b.list) { assert_eq!(b.gap(), (0, 0), "clip: body {} books", b.id) }
     if !s.light.is_empty() {
         let txt: Vec<String> = radii.iter().zip(&acc).map(|(r, a)| { let m = if a.1 > 0 { a.0 as f64 / a.1 as f64 } else { 0.0 }; format!("{:.1} m: {:.1} µJ/tick ({:.4} W/m²)", r / M2C, m, m * 2e-3 * (0.01 / FACE_M2)) }).collect();
         println!("clip: hearth light on the ground, mean over the film: {}", txt.join("; "));

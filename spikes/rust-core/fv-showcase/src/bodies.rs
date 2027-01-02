@@ -6,8 +6,8 @@
 //! engine world's own cells round where the mind (mind-lab) or the lab
 //! (WO26) says it is, copied into a small `Sim` that is ticked for
 //! `ticks` ticks with the body placed, told what to do (`Act::WalkTo`,
-//! `Act::Posture`, `Act::Stand`) and stepped with `write_loads`, `Sim::step`
-//! and `Bodies::step`, exactly as WO24 says. Its figure is drawn where the
+//! `Act::Posture`, `Act::Stand`) and stepped by the game's own tick (fv-game).
+//! Its figure is drawn where the
 //! body stands at the end. The window is thrown away: nothing flows back to
 //! the engine world, the minds or the lab (a seam, listed in the design note).
 //!
@@ -16,11 +16,12 @@
 
 use crate::scale::{S, M2C};
 use fv_body::wild::Posture;
-use fv_body::{Act, Bodies};
+use fv_body::Act;
 use fv_body::body::Build;
 use fv_core::rad::Sky;
 use fv_core::sim::Sim;
 use fv_core::world::World;
+use fv_game::Game;
 use fv_draw::Figure;
 
 /// What the mind or the lab wants this body to be doing.
@@ -84,31 +85,32 @@ fn one(w: &World, sky: Sky, a: &Actor, ticks: u32, tick0: u64) -> Option<Figure>
     let (hx, hy) = (a.heading.cos(), a.heading.sin());
     let back = match a.want { Want::Move(v) => (v as f32 / 1000.0 * ticks as f32 * 0.05 * M2C * 0.6).min(HALF as f32 - 3.0), _ => 0.0 };
     let (sx, sy) = ((lx - hx * back).clamp(2.0, side as f32 - 3.0), (ly - hy * back).clamp(2.0, side as f32 - 3.0));
-    let mut bodies = Bodies::default();
-    let id = bodies.place(sx as i64, sy as i64, nz as i64 - 2, a.build, &sim.world);
-    if let Some(body) = bodies.get_mut(id) { body.facing = [(hx * 1000.0) as i64, (hy * 1000.0) as i64] }
+    let mut game = Game::new(sim);
+    let id = game.place_build(sx as i64, sy as i64, nz as i64 - 2, a.build, None);
+    if let Some(body) = game.bodies_mut().unwrap().get_mut(id) { body.facing = [(hx * 1000.0) as i64, (hy * 1000.0) as i64] }
     // Let it land and stand before it is told anything.
-    for _ in 0..4 { bodies.write_loads(&mut sim.world); sim.step(); bodies.step(&mut sim); }
+    for _ in 0..4 { game.tick(); }
     match a.want {
-        Want::Stand => { bodies.act(id, Act::Stand, &mut sim); }
+        Want::Stand => { game.act(id, Act::Stand); }
         Want::Move(v) => {
             let um = fv_body::units::CELL as f32;
             let goal = [((sx + hx * (HALF as f32 - 2.0)).clamp(1.0, side as f32 - 2.0) * um) as i64, ((sy + hy * (HALF as f32 - 2.0)).clamp(1.0, side as f32 - 2.0) * um) as i64];
-            bodies.act(id, Act::WalkTo { goal, speed: fv_body::units::mm_s(v) }, &mut sim);
+            game.act(id, Act::WalkTo { goal, speed: fv_body::units::mm_s(v) });
         }
         Want::Pose(p) => {
                 // Sitting and lying need open ground along the heading: a mind's
                 // heading means nothing to a sleeper, so try the four quarters.
                 for q in 0..4 {
-                    if q > 0 { if let Some(body) = bodies.get_mut(id) { let f = body.facing; body.facing = [-f[1], f[0]] } }
-                    if bodies.act(id, Act::Posture(p), &mut sim) != Some(fv_body::body::Outcome::Refused) { break }
+                    if q > 0 { if let Some(body) = game.bodies_mut().unwrap().get_mut(id) { let f = body.facing; body.facing = [-f[1], f[0]] } }
+                    if game.act(id, Act::Posture(p)) != Some(fv_body::body::Outcome::Refused) { break }
                 }
             }
     }
     // Settling into a posture takes up to 60 ticks (lying down), so posed bodies get longer.
     let n = if matches!(a.want, Want::Pose(_)) { ticks.max(60) } else { ticks };
-    for _ in 0..n { bodies.write_loads(&mut sim.world); sim.step(); bodies.step(&mut sim); }
-    let mut f = bodies.figures(Some(&sim.world), sim.world.tick, 0.0).into_iter().next()?;
+    for _ in 0..n { game.tick(); }
+    let sim = game.sim();
+    let mut f = game.bodies()?.figures(Some(&sim.world), sim.world.tick, 0.0).into_iter().next()?;
     let off = [x0 as f32, y0 as f32, z0 as f32];
     for k in 0..3 { f.at[k] += off[k] }
     for j in &mut f.joints { for k in 0..3 { j[k] += off[k] } }

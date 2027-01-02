@@ -10,3 +10,7 @@ fv-core = { path = "../fv-core", default-features = false }
 fv-body = { path = "../fv-body" }
 fv-mind-lab = { path = "../../mind-lab" }
 fv-wildlife = { path = "../../wildlife" }
+
+[dev-dependencies]
+# (Its tests run the whole game's tick, not a loop of their own.)
+fv-game = { path = "../fv-game", features = ["lives"] }

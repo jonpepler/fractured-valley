@@ -9,11 +9,12 @@
 mod film;
 
 use film::{Film, SR, W};
-use fv_body::{body::*, units::*, Act as Does, Bodies};
+use fv_body::{body::*, units::*, Act as Does};
 use fv_core::cell::Cell;
 use fv_core::sim::Sim;
 use fv_core::substance::*;
 use fv_core::units::celsius;
+use fv_game::Game;
 use fv_render::Camera;
 use fv_sound::creatures::Creatures;
 use fv_sound::ground::Ground;
@@ -43,38 +44,40 @@ fn main() {
 }
 
 /// One small world with bodies in it, listened to and drawn.
-struct Stage { sim: Sim, bodies: Bodies, ears: Ears, creatures: Creatures, rooms: Rooms, viewer: fv_core::view::Viewer }
+struct Stage { game: Game, ears: Ears, creatures: Creatures, rooms: Rooms, viewer: fv_core::view::Viewer }
 
 impl Stage {
     fn new(f: &mut Film, sim: Sim) -> Stage {
-        let mut s = Stage { sim, bodies: Bodies::default(), ears: Ears::new(), creatures: Creatures::default(), rooms: Rooms::default(), viewer: fv_core::view::Viewer::new() };
-        Ears::listen(&mut s.sim);
-        s.ears.sense(&s.sim);
+        let mut s = Stage { game: Game::new(sim), ears: Ears::new(), creatures: Creatures::default(), rooms: Rooms::default(), viewer: fv_core::view::Viewer::new() };
+        Ears::listen(s.game.sim_mut());
+        s.ears.sense(s.game.sim());
         f.synth = fv_sound::synth::Synth::new(SR);
         f.synth.volume = 0.01;
-        f.r.set_sky(&s.sim.sky);
+        f.r.set_sky(&s.game.sim().sky);
         f.r.exposure.fixed = Some(200.0);
         s
     }
+    fn place(&mut self, x: i64, y: i64, z: i64, build: Build) -> u64 { self.game.place_build(x, y, z, build, None) }
+    /// What the creatures did since last asked, to be heard.
+    fn sense(&mut self) -> Vec<Event> { self.creatures.sense(self.game.sim(), self.game.bodies().map_or(&[], |b| &b.list[..])) }
+    fn list(&self) -> &[Body] { self.game.bodies().map_or(&[], |b| &b.list[..]) }
     fn step(&mut self, ear: [i32; 3]) -> (Vec<Event>, Vec<Heard>) {
-        self.bodies.write_loads(&mut self.sim.world);
-        self.sim.step();
-        self.bodies.step(&mut self.sim);
-        let mut ev = self.ears.sense(&self.sim);
-        ev.extend(self.creatures.sense(&self.sim, &self.bodies.list));
-        let h = hear_in(&self.sim.world, &mut self.rooms, ear, &ev, 24);
+        self.game.tick();
+        let mut ev = self.ears.sense(self.game.sim());
+        ev.extend(self.sense());
+        let h = hear_in(&self.game.sim().world, &mut self.rooms, ear, &ev, 24);
         (ev, h)
     }
     fn picture(&mut self, f: &mut Film, cam: &Camera) -> Vec<u8> {
-        let w = &self.sim.world;
-        let mut l = fv_draw::Living { tick: w.tick, figures: self.bodies.figures(Some(w), w.tick, 0.0), ..Default::default() };
+        let w = &self.game.sim().world;
+        let mut l = fv_draw::Living { tick: w.tick, figures: self.game.bodies().map_or(Vec::new(), |b| b.figures(Some(w), w.tick, 0.0)), ..Default::default() };
         // (Leaves on the ground drawn as litter, not as a crown.)
         for z in 0..w.nz { for y in 0..w.ny { for x in 0..w.nx { if w.get(x, y, z).substance == LEAVES { l.foliage.push(fv_draw::Leafy { at: [x as i32, y as i32, z as i32], hue: 210, stress: 200, fill: 255, litter: 0 }) } } } }
         f.r.set_living(l);
-        f.r.render(&self.viewer.view_sim(&self.sim), cam)
+        f.r.render(&self.viewer.view_sim(self.game.sim()), cam)
     }
-    fn at(&self, id: u64) -> [i32; 3] { self.bodies.list.iter().find(|b| b.id == id).map_or([0; 3], |b| b.pos.map(|v| v.div_euclid(CELL) as i32)) }
-    fn end(self) { assert_eq!((self.sim.energy_gap(), self.sim.mass_gap(), self.sim.first_impossible()), (0, 0, None)) }
+    fn at(&self, id: u64) -> [i32; 3] { self.list().iter().find(|b| b.id == id).map_or([0; 3], |b| b.pos.map(|v| v.div_euclid(CELL) as i32)) }
+    fn end(self) { assert_eq!((self.game.sim().energy_gap(), self.game.sim().mass_gap(), self.game.sim().first_impossible()), (0, 0, None)) }
 }
 
 /// What the ground is, in words and numbers.
@@ -131,19 +134,19 @@ fn person(out: &str, name: &str, v: f64, does: &str) {
     for (lie, on, louder) in all.iter().map(|a| (a.0, a.1, false)).chain([all[0], all[3]].iter().map(|a| (a.0, a.1, true))) {
         f.part(louder);
         let mut s = Stage::new(&mut f, path(lie).0);
-        let id = s.bodies.place(if v > 2.0 { 6 } else { 24 }, 16, 7, Build::MAN, &s.sim.world);
-        s.creatures.sense(&s.sim, &s.bodies.list);
-        s.bodies.act(id, Does::WalkTo { goal: [94 * CELL, 16 * CELL + CELL / 2], speed: mm_s((v * 1000.0) as i64) }, &mut s.sim);
+        let id = s.place(if v > 2.0 { 6 } else { 24 }, 16, 7, Build::MAN);
+        s.sense();
+        s.game.act(id, Does::WalkTo { goal: [94 * CELL, 16 * CELL + CELL / 2], speed: mm_s((v * 1000.0) as i64) });
         f.title(&format!("A man of 65 kg {does} at {v} m/s on {on}{}", if louder { ", again, louder" } else { "" }));
         for r in 0..4 { f.say(r, "") }
-        f.say(0, ground(&Ground::at(&s.sim, [48, 16, 3]), lie));
+        f.say(0, ground(&Ground::at(s.game.sim(), [48, 16, 3]), lie));
         let mut loud = [0.0; 2];
         for k in 0..if v > 2.0 { 56 } else { 76 } {
             let at = s.at(id);
             let (ev, h) = s.step([at[0], at[1] - 20, at[2] + 14]);
             // (A stride and more to get going.)
             if k < 6 { continue }
-            let b = s.bodies.list[0].clone();
+            let b = s.list()[0].clone();
             say_acts(&mut f, "the man", &b, &ev, &h, &mut loud);
             if k % 5 == 0 { f.say(3, format!("Loudest of this step or the last: {:.0} dB {LEVEL}", loud[0].max(loud[1]))) }
             let cam = Camera { centre: [at[0].clamp(20, 76), 16, 9], scale: 12 };
@@ -174,18 +177,18 @@ fn animals(out: &str) {
         let (build, title, name, v, ticks, scale) = a;
         f.part(louder);
         let mut s = Stage::new(&mut f, path(Lie::Litter).0);
-        let id = s.bodies.place(30, 16, 7, build, &s.sim.world);
-        s.creatures.sense(&s.sim, &s.bodies.list);
-        s.bodies.act(id, Does::WalkTo { goal: [94 * CELL, 16 * CELL + CELL / 2], speed: mm_s((v * 1000.0) as i64) }, &mut s.sim);
+        let id = s.place(30, 16, 7, build);
+        s.sense();
+        s.game.act(id, Does::WalkTo { goal: [94 * CELL, 16 * CELL + CELL / 2], speed: mm_s((v * 1000.0) as i64) });
         f.title(&format!("{title} at {v} m/s on dry leaves{}", if louder { ", again, louder" } else { "" }));
         for r in 0..4 { f.say(r, "") }
-        f.say(0, ground(&Ground::at(&s.sim, [48, 16, 3]), Lie::Litter));
+        f.say(0, ground(&Ground::at(s.game.sim(), [48, 16, 3]), Lie::Litter));
         let mut loud = [0.0; 2];
         for k in 0..ticks {
             let at = s.at(id);
             let (ev, h) = s.step([at[0], at[1] - 20, at[2] + 14]);
             if k < 6 { continue }
-            let b = s.bodies.list[0].clone();
+            let b = s.list()[0].clone();
             say_acts(&mut f, name, &b, &ev, &h, &mut loud);
             if k % 5 == 0 { f.say(3, format!("Loudest of this step or the last: {:.0} dB {LEVEL}", loud[0].max(loud[1]))) }
             let px = s.picture(&mut f, &Camera { centre: [at[0], 16, 7], scale });
@@ -209,12 +212,12 @@ fn eating(out: &str) {
         let sim = Sim::new(sim.world, sim.sky);
         f.part(water == 2_000);
         let mut s = Stage::new(&mut f, sim);
-        s.sim.flow.wind_mean = [0, 0];
-        let id = s.bodies.place(24, 16, 6, Build::WOMAN, &s.sim.world);
-        s.creatures.sense(&s.sim, &s.bodies.list);
+        s.game.set_wind(0, 0);
+        let id = s.place(24, 16, 6, Build::WOMAN);
+        s.sense();
         f.title(title);
         for r in 0..4 { f.say(r, "") }
-        s.bodies.act(id, Does::Take { cell: [26, 16, 4], hand: 0 }, &mut s.sim);
+        s.game.act(id, Does::Take { cell: [26, 16, 4], hand: 0 });
         let (mut from, mut k, mut loud, mut chews) = (None, 0, 0.0f64, 0);
         loop {
             let at = s.at(id);
@@ -222,10 +225,10 @@ fn eating(out: &str) {
             k += 1;
             assert!(k < 900, "she never ate");
             if from.is_none() {
-                if s.bodies.list[0].mode != Mode::Stand { continue }
+                if s.list()[0].mode != Mode::Stand { continue }
                 // A mouthful or so of it, as she stands with it in her hand.
-                if let Some(h) = s.bodies.list[0].hands[0] { f.say(0, format!("In her hand: {} g, {} % of it water", h.mass() / 1_000_000, h.water * 100 / h.mass().max(1))) }
-                assert_eq!(s.bodies.act(id, Does::Eat { hand: 0 }, &mut s.sim), None);
+                if let Some(h) = s.list()[0].hands[0] { f.say(0, format!("In her hand: {} g, {} % of it water", h.mass() / 1_000_000, h.water * 100 / h.mass().max(1))) }
+                assert_eq!(s.game.act(id, Does::Eat { hand: 0 }), None);
                 from = Some(k);
                 continue;
             }
@@ -256,12 +259,12 @@ fn wings_and_fall(out: &str) {
     for (bird, louder) in [(true, true), (false, false)] {
         f.part(louder);
         let mut s = Stage::new(&mut f, path(Lie::Soil(150)).0);
-        let id = s.bodies.place(if bird { 24 } else { 46 }, 16, 6, if bird { Build::GREAT_TIT } else { Build::MAN }, &s.sim.world);
-        s.creatures.sense(&s.sim, &s.bodies.list);
+        let id = s.place(if bird { 24 } else { 46 }, 16, 6, if bird { Build::GREAT_TIT } else { Build::MAN });
+        s.sense();
         f.title(if bird { "A great tit of 18 g takes off, flies and lands" } else { "A man of 65 kg dies on his feet and comes down on soil" });
         for r in 0..4 { f.say(r, "") }
         for k in 0..if bird { 60 } else { 90 } {
-            if k == 10 { if bird { s.bodies.act(id, Does::FlyTo { goal: [70 * CELL, 16 * CELL + CELL / 2, 4 * CELL] }, &mut s.sim); } else { assert!(s.bodies.collapse(id, &s.sim)) } }
+            if k == 10 { if bird { s.game.act(id, Does::FlyTo { goal: [70 * CELL, 16 * CELL + CELL / 2, 4 * CELL] }); } else { let (sim, bodies) = s.game.parts_mut().unwrap(); assert!(bodies.collapse(id, sim)) } }
             let at = s.at(id);
             let ear = if bird { [48, 6, 14] } else { [46, -4, 18] };
             let (ev, h) = s.step(ear);
@@ -348,18 +351,18 @@ fn two_talk(out: &str) {
                 let d = (far(u.by, to) * 10.0).round() as i64;
                 for (k, i) in pair.into_iter().enumerate() {
                     let age = (m.w.age(i).max(0) / 365) as u8;
-                    let id = s.bodies.place(64 - d / 2 + k as i64 * d, 16, 7, Build::villager(m.w.ext3.female[i], age), &s.sim.world);
-                    if let Some(b) = s.bodies.get_mut(id) { b.facing = [if k == 0 { 1000 } else { -1000 }, 0] }
+                    let id = s.place(64 - d / 2 + k as i64 * d, 16, 7, Build::villager(m.w.ext3.female[i], age));
+                    if let Some(b) = s.game.bodies_mut().unwrap().get_mut(id) { b.facing = [if k == 0 { 1000 } else { -1000 }, 0] }
                     placed.push((i, id));
                 }
-                s.creatures.sense(&s.sim, &s.bodies.list);
+                s.sense();
                 for _ in 0..10 { s.step([64, 16, 20]); }
             }
             let who = |i: usize| format!("villager {i} ({} of {})", if m.w.ext3.female[i] { if m.w.age(i) / 365 < 18 { "a girl" } else { "a woman" } } else if m.w.age(i) / 365 < 18 { "a boy" } else { "a man" }, m.w.age(i) / 365);
             let id = placed.iter().find(|p| p.0 == u.by).unwrap().1;
-            let b = s.bodies.list.iter().find(|b| b.id == id).unwrap().clone();
+            let b = s.list().iter().find(|b| b.id == id).unwrap().clone();
             let t = m.w.t;
-            let said = minds::utterance(&m, &u, s.sim.world.tick, |i| placed.iter().find(|p| p.0 == i).map(|p| p.1), |b| s.creatures.breathless(b)).expect("they have bodies");
+            let said = minds::utterance(&m, &u, s.game.sim().world.tick, |i| placed.iter().find(|p| p.0 == i).map(|p| p.1), |b| s.creatures.breathless(b)).expect("they have bodies");
             f.say(0, format!("Day {}, {:02}:{:02}: {} {}, {:.1} m from villager {to}", t / 86_400, t / 3600 % 24, t / 60 % 60, who(u.by), said.what.plain(), far(pair[0], pair[1])));
             f.say(1, format!("In that mind: {}", say_manner(&said.how)));
             f.say(2, "");
@@ -391,16 +394,16 @@ fn closer(out: &str) {
     f.note("What they say is written by hand here: 60 dB at 1 m, as in plain talk. A light breeze blows.");
     let (nx, ny) = (128usize, 128usize);
     let mut s = Stage::new(&mut f, field(Lie::Grass, nx, ny).0);
-    s.sim.flow.wind_mean = [1_500, 500];
-    let ids: Vec<u64> = [(Build::WOMAN, 57i64, 1_000), (Build::MAN, 71, -1_000)].into_iter().map(|(b, x, face)| { let id = s.bodies.place(x, 64, 7, b, &s.sim.world); s.bodies.get_mut(id).unwrap().facing = [face, 0]; id }).collect();
-    s.creatures.sense(&s.sim, &s.bodies.list);
+    s.game.set_wind(1_500, 500);
+    let ids: Vec<u64> = [(Build::WOMAN, 57i64, 1_000), (Build::MAN, 71, -1_000)].into_iter().map(|(b, x, face)| { let id = s.place(x, 64, 7, b); s.game.bodies_mut().unwrap().get_mut(id).unwrap().facing = [face, 0]; id }).collect();
+    s.sense();
     for _ in 0..40 { s.step([64, 64, 23]); }
     for scale in [1u32, 2, 4, 8, 14] {
         let up = fv_sound::ears_up(W / scale);
         f.say(0, format!("{:.0} m of land across the screen, so it is heard from {:.0} m off", W as f64 / scale as f64 * 0.03536, (up as f64 * 0.1).max(1.0)));
         for (k, intent) in [(0, Intent::Ask), (1, Intent::Tell)] {
-            let b = s.bodies.list.iter().find(|b| b.id == ids[k]).unwrap().clone();
-            let (to, tick) = (Some(ids[1 - k]), s.sim.world.tick);
+            let b = s.list().iter().find(|b| b.id == ids[k]).unwrap().clone();
+            let (to, tick) = (Some(ids[1 - k]), s.game.sim().world.tick);
             s.creatures.say(&b, &Utterance::new(ids[k], to, tick, Meaning::of(intent, Topic::Water), Manner { warmth: 300, ..Manner::plain(60) }), tick);
             f.say(1, format!("{} {}", if k == 0 { "She" } else { "He" }, Meaning::of(intent, Topic::Water).plain()));
             let mut loud = 0.0f64;
@@ -431,8 +434,8 @@ fn cry(out: &str) {
     let (nx, ny) = (160usize, 128usize);
     let mut s = Stage::new(&mut f, field(Lie::Grass, nx, ny).0);
     let start = [v.w.people[BRYN].x, v.w.people[BRYN].y];
-    let id = s.bodies.place(nx as i64 / 2, ny as i64 / 2, 7, Build::WOMAN, &s.sim.world);
-    s.creatures.sense(&s.sim, &s.bodies.list);
+    let id = s.place(nx as i64 / 2, ny as i64 / 2, 7, Build::WOMAN);
+    s.sense();
     for _ in 0..10 { s.step([80, 64, 20]); }
     let mut cries = 0;
     for second in 0..12 {
@@ -441,15 +444,15 @@ fn cry(out: &str) {
         let d = (((p.x - q.x).pow(2) + (p.y - q.y).pow(2)) as f64).sqrt();
         let to = [(nx as i64 / 2 + (p.x - start[0]) as i64 * 10).clamp(4, nx as i64 - 5), (ny as i64 / 2 + (p.y - start[1]) as i64 * 10).clamp(4, ny as i64 - 5)];
         let at = s.at(id);
-        if (at[0] as i64 - to[0]).abs() + (at[1] as i64 - to[1]).abs() > 3 { s.bodies.act(id, Does::WalkTo { goal: [to[0] * CELL + CELL / 2, to[1] * CELL + CELL / 2], speed: mm_s(3_000) }, &mut s.sim); }
+        if (at[0] as i64 - to[0]).abs() + (at[1] as i64 - to[1]).abs() > 3 { s.game.act(id, Does::WalkTo { goal: [to[0] * CELL + CELL / 2, to[1] * CELL + CELL / 2], speed: mm_s(3_000) }); }
         let why = v.folk[BRYN].m.held.response.map_or("none", |r| rname(Some(r)));
         f.say(0, format!("Second {second} of the mind's world: the boar is {d:.0} m off. Bryn's mind: {why}"));
         if v.w.air.iter().any(|u| u.speaker == BRYN && u.say == fv_mind_lab::people::talk::Say::Help) {
-            let b = s.bodies.list[0].clone();
+            let b = s.list()[0].clone();
             cries += 1;
             // (As loud as a cry is there: 80 dB at 1 m.)
             let db = fv_mind_lab::people::sound::voice_db(fv_mind_lab::people::sound::SHOUT) / 10;
-            let tick = s.sim.world.tick;
+            let tick = s.game.sim().world.tick;
             let m = v.folk[BRYN].m.mods;
             let how = Manner { db, breathless: s.creatures.breathless(id), warmth: 0, mood: m.mood, stirred: m.arousal.max(m.stress) - m.fatigue / 2 };
             s.creatures.say(&b, &Utterance::new(id, None, tick, Meaning::of(Intent::CallForHelp, Topic::Nothing), how), tick);
@@ -459,7 +462,7 @@ fn cry(out: &str) {
         for _ in 0..20 {
             let at = s.at(id);
             let (ev, h) = s.step([at[0], at[1] - 40, at[2] + 14]);
-            let b = s.bodies.list[0].clone();
+            let b = s.list()[0].clone();
             say_voice(&mut f, 2, &b, "her", &ev);
             let px = s.picture(&mut f, &Camera { centre: [at[0], at[1], 10], scale: 8 });
             f.tick(&ev, &h, &px);
@@ -475,8 +478,8 @@ fn breathing(out: &str) {
     let mut f = Film::new(out, "breathing");
     f.note("He was placed and sent running by hand; how much he breathes goes by what his body burns.");
     let mut s = Stage::new(&mut f, field(Lie::Soil(150), 224, 32).0);
-    let id = s.bodies.place(112, 16, 6, Build::MAN, &s.sim.world);
-    s.creatures.sense(&s.sim, &s.bodies.list);
+    let id = s.place(112, 16, 6, Build::MAN);
+    s.sense();
     for _ in 0..40 { s.step([112, 11, 20]); }
     let show = |s: &mut Stage, f: &mut Film, ticks: u32, title: &str| {
         f.title(title);
@@ -484,7 +487,7 @@ fn breathing(out: &str) {
         for k in 0..ticks {
             let at = s.at(id);
             let (ev, h) = s.step([at[0], at[1] - 10, at[2] + 15]);
-            let b = s.bodies.list[0].clone();
+            let b = s.list()[0].clone();
             let _ = &mut breaths;
             f.say(0, format!("He needs {:.0} litres of air a minute for what he burns", s.creatures.air(id)));
             if k % 2 == 0 { say_voice(f, 1, &b, "his", &ev) }
@@ -501,12 +504,12 @@ fn breathing(out: &str) {
     // Up and down for a minute.
     let mut to = 210;
     for k in 0..1_200 {
-        if s.bodies.list[0].mode == Mode::Stand { s.bodies.act(id, Does::WalkTo { goal: [to * CELL, 16 * CELL + CELL / 2], speed: mm_s(3_500) }, &mut s.sim); to = 224 - to }
+        if s.list()[0].mode == Mode::Stand { s.game.act(id, Does::WalkTo { goal: [to * CELL, 16 * CELL + CELL / 2], speed: mm_s(3_500) }); to = 224 - to }
         if k == 1_130 { break }
         s.step([112, 11, 20]);
     }
     show(&mut s, &mut f, 60, "Near the end of a minute's run at 3.5 m/s");
-    s.bodies.act(id, Does::Stand, &mut s.sim);
+    s.game.act(id, Does::Stand);
     show(&mut s, &mut f, 160, "Standing after the run");
     s.end();
     f.end(false);
@@ -520,18 +523,18 @@ fn by_hand(out: &str) {
     for (build, who) in [(Build::MAN, "A man of 65 kg"), (Build::child(true, 6), "A girl of six")] {
         for (act, what) in [(ByHand::Cough, "coughs"), (ByHand::Sneeze, "sneezes"), (ByHand::Snore, "snores")] {
             let mut s = Stage::new(&mut f, path(Lie::Soil(150)).0);
-            let id = s.bodies.place(48, 16, 6, build, &s.sim.world);
-            s.creatures.sense(&s.sim, &s.bodies.list);
-            if act == ByHand::Snore { s.bodies.act(id, Does::Posture(fv_body::wild::Posture::Lie), &mut s.sim); }
+            let id = s.place(48, 16, 6, build);
+            s.sense();
+            if act == ByHand::Snore { s.game.act(id, Does::Posture(fv_body::wild::Posture::Lie)); }
             for _ in 0..if act == ByHand::Snore { 80 } else { 6 } { s.step([48, 6, 20]); }
             f.title(&format!("test, by hand: {who} {what}"));
             for r in 0..4 { f.say(r, "") }
-            let b = s.bodies.list[0].clone();
+            let b = s.list()[0].clone();
             let a = fv_sound::creatures::airway(&b);
             let holds = match act { ByHand::Cough => cough(&a), ByHand::Sneeze => sneeze(&a), ByHand::Snore => snore(&a) };
             let long = holds.len() as u32 / 5;
             f.say(0, "test: acts written by hand, not chosen by anyone");
-            let tick = s.sim.world.tick;
+            let tick = s.game.sim().world.tick;
             s.creatures.voice(&b, Act::ByHand(act), holds, tick, tick);
             let mut loud = 0.0f64;
             for _ in 0..long + 16 {

@@ -22,6 +22,7 @@ fv-rot = { path = "../fv-rot" }
 fv-figure-lab = { path = "../fv-figure-lab" }
 # WO24: every person and animal is a simulated body.
 fv-body = { path = "../fv-body" }
+fv-game = { path = "../fv-game", features = ["bodies", "rot"] }
 # WO28's renderer: lighting, the figure looks (B, B2, B3, B3+) and the falling-weather overlay.
 fv-render = { path = "../fv-render" }
 # WO26's wildlife lab (its own 2D valley; positions are mapped onto this world).

@@ -23,6 +23,7 @@ parallel = ["fv-core/parallel"]
 fv-core = { path = "../fv-core", default-features = false }
 fv-draw = { path = "../fv-draw" }
 fv-body = { path = "../fv-body" }
+fv-game = { path = "../fv-game", features = ["rot", "plants", "bodies"] }
 fv-wasm = { path = "../fv-wasm", features = ["rot", "plants", "bodies"] }
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
