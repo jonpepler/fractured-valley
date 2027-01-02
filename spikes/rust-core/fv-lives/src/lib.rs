@@ -83,6 +83,8 @@ impl Lives {
         self.bury(bodies);
         self.grass.step(sim);
         self.tell(sim.world.tick, bodies);
+        // (One that eats has the water in its food to be rid of.)
+        for b in bodies.list.iter_mut().filter(|b| !b.dries) { b.dries = self.list.iter().any(|l| l.id == b.id) }
         if self.sun && sim.world.tick % SKY_EVERY == 0 { self.sky(sim) }
         // (Those new to the ground look about them by turns, in order: a herd come at once
         // would have most of it made in the same few ticks.)

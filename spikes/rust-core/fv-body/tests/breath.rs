@@ -252,6 +252,23 @@ fn a_save_between_breaths_goes_on_the_same() {
     }
 }
 
+/// Twenty people standing about give their heat on twenty different ticks, once a second each, and
+/// every book is exact at each.
+#[test]
+fn a_crowd_gives_its_heat_one_by_one() {
+    let mut sim = Sim::new(room(), Sky::NIGHT);
+    let mut bodies = Bodies::default();
+    for k in 0..HEAT_EVERY as i64 { bodies.place(common::cells(3 + k % 5), common::cells(3 + k / 5), common::cells(1), Build::MAN, &sim.world); }
+    for t in 0..2 * HEAT_EVERY {
+        sim.step();
+        let had: Vec<i128> = bodies.list.iter().map(|b| b.given).collect();
+        bodies.step(&mut sim);
+        let gave: Vec<u64> = bodies.list.iter().zip(had).filter(|(b, g)| b.given != *g).map(|(b, _)| b.id).collect();
+        assert_eq!(gave, [(sim.world.tick % HEAT_EVERY) + 1], "tick {t}");
+        check(&sim, &bodies, &format!("tick {t}"));
+    }
+}
+
 /// Lying, sitting and fallen, the breath comes out where the drawn head is,
 /// not over the middle of the body; an animal's too, out ahead of it.
 #[test]

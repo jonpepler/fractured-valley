@@ -720,6 +720,10 @@ pub struct Body {
     pub bone: i32,
     /// The landing it has just made (`land`), until its force is off the ground.
     pub landed: Option<crate::land::Landing>,
+    /// Whether it loses water all day, in its breath, through its skin and as urine (`water`,
+    /// `urine`). For one that eats by its own mind: without it the water in its food never leaves
+    /// it and its gut fills. Off for the rest, who would only dry out.
+    pub dries: bool,
 }
 
 /// Prints as the derived `Debug` would, except that a biped leaves out
@@ -739,6 +743,7 @@ impl std::fmt::Debug for Body {
         }
         d.field("active_sum", &self.active_sum).field("asleep", &self.asleep).field("lean", &self.lean).field("gut_water", &self.gut_water).field("gut_heat", &self.gut_heat)
             .field("gut_ash", &self.gut_ash).field("absorbed", &self.absorbed).field("absorbed_q", &self.absorbed_q);
+        if self.dries { d.field("dries", &true); }
         if self.dung != [0; 2] { d.field("dung", &self.dung); }
         if self.waste != [0; 2] { d.field("waste", &self.waste); }
         if self.thirst != 0 { d.field("thirst", &self.thirst); }
@@ -765,7 +770,7 @@ impl Body {
             id, build, frame, lean: frame - (store_uj / FAT_UJ_PER_UG).clamp(0, frame), pos, vel: [0; 3], facing: [1000, 0], turn: 0, mode: Mode::Stand, next: None, toward: None, drawn: Drawn(None), light: crate::sight::BRIGHT, seen: Default::default(), stumbles: 0, feet: [None, None], phase: 0, swing: 0,
             hands: [None, None], store: q_of_uj(store_uj), heat: 0, stomach_mass: 0, stomach: 0, gut_water: 0, gut_heat: 0, gut_ash: 0, dung: [0; 2], waste: [0; 2], thirst: 0, bladder: 0, urea: 0, urea_owed: 0, wounds: Default::default(), bleeds: 0, unbled: 0, faint: Default::default(), rise: Default::default(), absorbed: 0, absorbed_q: 0, harm: 0,
             start_energy: 0, start_mass: 0, taken: 0, given: 0, taken_mass: 0, given_mass: 0, gravity_work: 0, starving: 0,
-            fore: [None, None], gait: Gait::default(), active_sum: 0, asleep: false, twigs: Vec::new(), bone: crate::bone::draw(0, id), landed: None,
+            fore: [None, None], gait: Gait::default(), active_sum: 0, asleep: false, twigs: Vec::new(), bone: crate::bone::draw(0, id), landed: None, dries: false,
         };
         b.start_energy = b.energy();
         b.start_mass = b.mass();

@@ -368,7 +368,7 @@ fn bad_input_is_refused() {
     bs.list[1].asleep = true;
     bs.list[1].landed = Some(LANDING);
     let bytes = encode(&bs);
-    assert_eq!(&bytes[..4], b"FVBX");
+    assert_eq!(&bytes[..4], b"FVBY");
     // Every truncation.
     for n in 0..bytes.len() { assert!(decode(&bytes[..n]).is_err(), "{n} bytes") }
     // A trailing byte.
@@ -573,6 +573,7 @@ fn every_older_layout_reads_back() {
     b.landed = Some(LANDING);
     b.bone = -777;
     bs.airs = true;
+    b.dries = true;
     for v in OLDEST..=MAGIC[3] {
         let old = encode_as(&bs, v);
         assert_eq!(old[3], v);
@@ -585,6 +586,8 @@ fn every_older_layout_reads_back() {
         let new = Body::new(1, Build::PERSON, 70 * KG, [0, 0, 0], STORE);
         for (b, was) in back.list.iter().zip(&bs.list) {
             let had = |from: u8| v >= from;
+            // (One switch for them all, from 'I' to 'X', until each had its own.)
+            assert_eq!(b.dries, had(b'I') && (!had(b'Y') || was.dries));
             assert_eq!(b.thirst, if had(b'G') { was.thirst } else { 0 });
             assert_eq!((b.bladder, b.urea, b.urea_owed), if had(b'J') { (was.bladder, was.urea, was.urea_owed) } else { (0, 0, 0) });
             assert_eq!((&b.wounds, b.bleeds, b.unbled, b.faint), if had(b'L') { (&was.wounds, was.bleeds, was.unbled, was.faint) } else { (&new.wounds, 0, 0, wounds::Faint::No) });
@@ -701,7 +704,7 @@ fn the_digest_sees_every_field() {
     let mut with = |f: &dyn Fn(&mut Bodies)| { let mut c = bs.clone(); f(&mut c); let d = c.digest(); assert!(!seen.contains(&d)); seen.push(d) };
     let p = Some(Plant { cell: [1, 2, 3], at: [4, 5, 6] });
     with(&|b| b.next_id += 1);
-    with(&|b| b.dries = true);
+    with(&|b| b.list[0].dries = true);
     with(&|b| b.eyes = true);
     with(&|b| b.airs = true);
     with(&|b| b.list[0].light = 0);

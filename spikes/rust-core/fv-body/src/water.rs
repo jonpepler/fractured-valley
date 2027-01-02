@@ -1,8 +1,9 @@
-//! The water a body loses all day (WO24), when [`crate::Bodies::dries`] is on.
+//! The water a body loses all day (WO24), for one whose [`Body::dries`] is on.
 //!
-//! **Off by default.** No mind can choose to drink yet, so with this on
-//! everyone would die of thirst. It goes on in one gate with the minds'
-//! drinking (the lead, 24 Dec 2026).
+//! **Off by default**, and on for a body that eats by its own mind: what it eats
+//! holds water, which has to go somewhere. Known gap: no mind can choose to drink
+//! yet, so one whose food is too dry for it gets slowly thirstier. Nothing dies of
+//! that yet.
 //!
 //! What it takes makes a body short of water ([`Body::thirst`]); what it
 //! drinks makes it up (`drink`, `breath::take_up_water`).

@@ -139,8 +139,7 @@ impl Bodies {
             leave_off(b, out);
             if !collapse::start(b, &sim.world, tick) { walk::stop(b, &sim.world); b.lift_feet(); b.mode = Mode::Lie { ticks: collapse::GETS_UP } }
         }
-        if tick % HEAT_EVERY != 0 { return }
-        let hurt: Vec<u64> = self.list.iter().filter(|b| b.faint == Faint::Down || !b.wounds.list.is_empty() || b.wounds.lost_ul > 0).map(|b| b.id).collect();
+        let hurt: Vec<u64> = self.list.iter().filter(|b| crate::its_second(b.id, tick)).filter(|b| b.faint == Faint::Down || !b.wounds.list.is_empty() || b.wounds.lost_ul > 0).map(|b| b.id).collect();
         for id in hurt {
             let b = self.get_mut(id).unwrap();
             let s = b.wounds.step(grams(b), species(&b.build), (HEAT_EVERY / 20) as u32, refill(b));

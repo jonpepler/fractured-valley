@@ -12,7 +12,8 @@
 //! Between them, whoever drives the bodies keeps what [`crate::Bodies::step`]
 //! last gave it: outcomes are given out once.
 //!
-//! ## Layout (version 33, the byte 'X': as v32 with `Bodies::airs` after `eyes`. Version 32, 'W', was v31 with a body's `bone` after its `asleep`, and whether it
+//! ## Layout (version 34, the byte 'Y': as v33, with whether it `dries` at a body's end, which until
+//! then was one byte for them all (after `Bodies::pours`, from 'I'). Version 33, 'X', was v32 with `Bodies::airs` after `eyes`. Version 32, 'W', was v31 with a body's `bone` after its `asleep`, and whether it
 //! landed on a `wall`. Version 31, 'V', was v30 with a body's landing (`land`) after its
 //! `asleep`. Version 30, 'U', was v29 with grazing, mode 14 and act 13, and a body's
 //! `dung` and `waste` after its `gut_ash`. Version 29, 'T', was v28 with what a body has `seen` and how long
@@ -56,13 +57,12 @@
 //! 2 was v1 plus a build's mass and plan, and a body's fore feet and gait)
 //!
 //! ```text
-//! "FVBX"                       magic: "FVB" + version byte b'X' (thirty-three)
+//! "FVBY"                       magic: "FVB" + version byte b'Y' (thirty-four)
 //! u32 n, then n × Body          in list order
 //! u32 m, then m × ([i64;3] cell, i64 µN)   Bodies::loads, as is
 //! u32 k, then k × (u64 id, Outcome)        Bodies::pending, in order
 //! u64 next id, u64 deaths, i128 q, i128 q, i128 µg  Bodies::next_id, Bodies::died
 //! i128 q, u64                              Bodies::soaked_q, Bodies::pours
-//! u8 0 or 1                                Bodies::dries
 //! u8 0 or 1                                Bodies::eyes
 //! u8 0 or 1                                Bodies::airs
 //! u32 w, then w × ([i64;3] cell, i64 µg, i64 µg)  Bodies::wetted
@@ -97,7 +97,7 @@ use fv_core::ext_tags::BODIES;
 use fv_core::sim::Sim;
 
 /// The format's magic: "FVB" and the version.
-pub const MAGIC: &[u8; 4] = b"FVBX";
+pub const MAGIC: &[u8; 4] = b"FVBY";
 /// The first version [`decode`] still reads (24 December 2026, 07:48 UTC; the browser's worlds
 /// have kept their people since 06:55). Every one since only added fields. What an older save
 /// hasn't got is given the value of a healthy person who was doing nothing of the kind: see
@@ -113,7 +113,7 @@ pub fn encode(b: &Bodies) -> Vec<u8> { encode_as(b, MAGIC[3]) }
 /// today whatever the version; its older ones it reads by itself.)
 #[doc(hidden)]
 pub fn encode_as(b: &Bodies, version: u8) -> Vec<u8> {
-    let Bodies { list, loads, pending, next_id, died, soaked_q, pours, dries, eyes, airs, wetted, bloodied, month: _ } = b;
+    let Bodies { list, loads, pending, next_id, died, soaked_q, pours, eyes, airs, wetted, bloodied, month: _ } = b;
     let crate::Died { deaths, fat_q, unplaced_q, unplaced_mass } = died;
     let mut w = W(Vec::with_capacity(16 + list.len() * 400));
     w.0.extend_from_slice(&MAGIC[..3]);
@@ -129,7 +129,8 @@ pub fn encode_as(b: &Bodies, version: u8) -> Vec<u8> {
     for v in [fat_q, unplaced_q, unplaced_mass] { w.i128(*v) }
     if version >= b'G' { w.i128(*soaked_q) }
     if version >= b'K' { w.u64(*pours) }
-    if version >= b'I' { w.bool(*dries) }
+    // (Before 'Y' everybody's together.)
+    if (b'I'..b'Y').contains(&version) { w.bool(list.iter().any(|b| b.dries)) }
     if version >= b'R' { w.bool(*eyes) }
     if version >= b'X' { w.bool(*airs) }
     if version >= b'J' {
@@ -165,8 +166,8 @@ pub fn decode(bytes: &[u8]) -> Result<Bodies, String> {
     let soaked_q = r.since(b'G', 0, R::i128)?;
     // (Counted from nothing: only whether it changes matters.)
     let pours = r.since(b'K', 0, R::u64)?;
-    // (Both off, as they were by default and as a world had to be before it had them.)
-    let dries = r.since(b'I', false, R::bool)?;
+    // (Everybody's, until each had its own. Off where there was none, as `eyes`.)
+    if r.version < b'Y' && r.since(b'I', false, R::bool)? { for b in &mut list { b.dries = true } }
     let eyes = r.since(b'R', false, R::bool)?;
     let airs = r.since(b'X', false, R::bool)?;
     // (Nothing was waiting to go into the ground.)
@@ -177,7 +178,7 @@ pub fn decode(bytes: &[u8]) -> Result<Bodies, String> {
     let mut bloodied = Vec::with_capacity(n.min(1 << 12));
     for _ in 0..n { bloodied.push(crate::bleed::Soaked { at: r.i64s()?, volatile: r.i64()?, mass: r.i64()? }) }
     if r.at != bytes.len() { return Err(format!("fv-body save: {} trailing bytes", bytes.len() - r.at)) }
-    Ok(Bodies { list, loads, pending, next_id, died, soaked_q, pours, dries, eyes, airs, wetted, bloodied, month: Default::default() })
+    Ok(Bodies { list, loads, pending, next_id, died, soaked_q, pours, eyes, airs, wetted, bloodied, month: Default::default() })
 }
 
 /// Put the bodies in the world's extension slot, for its next checkpoint.
@@ -429,7 +430,7 @@ fn put_body(w: &mut W, b: &Body, version: u8) {
     let Body {
         id, build, frame, lean, pos, vel, facing, turn, mode, next, toward, drawn: _, light, seen, stumbles, feet, phase, swing, hands, store, heat, stomach_mass, stomach, gut_water, gut_heat, gut_ash, dung, waste, thirst, bladder, urea, urea_owed, wounds, bleeds, unbled, faint, rise, absorbed, absorbed_q, harm,
         start_energy, start_mass, taken, given, taken_mass, given_mass, gravity_work, starving, fore, gait,
-        active_sum, asleep, twigs: _, bone, landed,
+        active_sum, asleep, twigs: _, bone, landed, dries,
     } = b;
     w.u64(*id);
     put_build(w, build);
@@ -487,6 +488,7 @@ fn put_body(w: &mut W, b: &Body, version: u8) {
     w.bool(*asleep);
     if version >= b'W' { w.u32(*bone as u32) }
     if version >= b'V' { w.opt(landed, |w, l| put_landing(w, l, version)) }
+    if version >= b'Y' { w.bool(*dries) }
 }
 
 fn put_gait(w: &mut W, g: &Gait, version: u8) {
@@ -939,6 +941,7 @@ fn get_body(r: &mut R) -> Result<Body, String> {
         bone: { let old = crate::bone::draw(0, id); r.since(b'W', old, |r| Ok(r.u32()? as i32))? },
         // (Its force had gone into the ground at once.)
         landed: r.since(b'V', None, |r| r.opt(get_landing))?,
+        dries: r.since(b'Y', false, R::bool)?,
     })
 }
 

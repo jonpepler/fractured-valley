@@ -62,7 +62,8 @@ fn check(sim: &Sim, bodies: &Bodies, what: &str) {
 }
 
 /// The bodies alone, for a tick in which nobody breathes or sheds heat.
-fn bodies_only(sim: &mut Sim, bodies: &mut Bodies) { sim.world.tick = 1; bodies.step(sim); }
+/// (Each has its own tick of the second for that: the last one is the twentieth body's.)
+fn bodies_only(sim: &mut Sim, bodies: &mut Bodies) { sim.world.tick = fv_body::HEAT_EVERY - 1; bodies.step(sim); }
 
 #[test]
 fn the_air_goes_to_the_cells_beside_with_its_heat() {

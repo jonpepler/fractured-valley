@@ -141,7 +141,7 @@ fn days(build: Build, mass: i64, name: &str, days: u64) -> (i64, Vec<i64>, u64) 
     let mut sim = Sim::new(fresh.world.clone(), Sky::NIGHT);
     let mut b = Bodies::default();
     b.add(Body::new(1, build, mass, [2 * DM + CELL / 2, 4 * DM + CELL / 2, 4 * DM], build.store_uj()));
-    b.dries = true;
+    b.list[0].dries = true;
     let mj = |b: &Bodies| (b.list[0].store / Q_PER_UJ / 1_000_000_000_000) as i64;
     let (start, mut each) = (mj(&b), vec![]);
     for t in 0..days * DAY {

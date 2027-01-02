@@ -47,8 +47,11 @@ use fv_core::sim::Sim;
 use units::*;
 
 /// Heat leaves a body every this many ticks (1 s): fewer cell writes, the
-/// same heat.
+/// same heat. Each body has its own tick of them ([`its_second`]).
 pub const HEAT_EVERY: u64 = 20;
+/// Whether body `id` breathes, gives its heat and bleeds on this tick: one in
+/// [`HEAT_EVERY`], by its number, so a crowd's work is spread over the second.
+pub fn its_second(id: u64, tick: u64) -> bool { tick % HEAT_EVERY == id.wrapping_sub(1) % HEAT_EVERY }
 /// How fast a body sheds the heat it holds, each [`HEAT_EVERY`]: a steady
 /// [`HEAT_UJ_BASE`] (a person at rest sheds its ~80–100 W basal heat), plus
 /// 1/[`HEAT_TAU`] of what it holds over that (Newton's cooling: heat made
@@ -131,9 +134,6 @@ pub struct Bodies {
     /// How many times a body has bled, emptied its bladder or let dung go onto the ground:
     /// `soaked_q` moves only with it. Saved.
     pub pours: u64,
-    /// Whether bodies lose water all day (`water`). Off until their minds can
-    /// choose to drink.
-    pub dries: bool,
     /// The month they digest leaves by (`food`). Not saved.
     pub month: food::Month,
     /// People see where they step only by what light there is, and trip in the dark
@@ -690,7 +690,7 @@ impl Bodies {
             // The breath before anything it does this tick, so what it does
             // is done at the weight it then has; and before its skin sheds
             // heat, which the breath carries off too (`give_heat`, below).
-            if tick % HEAT_EVERY == 0 { breath::take_up_water(b); let air = air_cells(b, sim); let burnt = breath::breathe(b, sim, &air); if self.dries { water::lose(b, sim, burnt, &air); urine::kidneys(b, sim, &mut self.wetted, &mut self.soaked_q, &mut self.pours) } graze::lets_go(b, sim, &mut self.soaked_q, &mut self.pours) }
+            if its_second(b.id, tick) { breath::take_up_water(b); let air = air_cells(b, sim); let burnt = breath::breathe(b, sim, &air); if b.dries { water::lose(b, sim, burnt, &air); urine::kidneys(b, sim, &mut self.wetted, &mut self.soaked_q, &mut self.pours) } graze::lets_go(b, sim, &mut self.soaked_q, &mut self.pours) }
             // (With `eyes` off it sees all there is.)
             if self.eyes { sight::look(b, sim) } else if b.light != sight::BRIGHT || b.seen != Default::default() || b.stumbles > 0 {
                 sight::sees_by(b, sight::BRIGHT);
@@ -824,7 +824,7 @@ impl Bodies {
             }
             // A falling body has no foot down (a quadruped's fore pair too).
             if matches!(b.mode, Mode::Fall { .. }) { b.fore = [None, None] }
-            if tick % HEAT_EVERY == 0 { let air = air_cells(b, sim); give_heat(b, sim, &air, self.dries) }
+            if its_second(b.id, tick) { let air = air_cells(b, sim); give_heat(b, sim, &air) }
         }
         for (id, act) in now { if let Some(o) = self.act(id, act, sim) { out.push((id, o)) } }
         out.extend(joint::step_all(&mut self.list, &sim.world));
@@ -1037,15 +1037,15 @@ fn spread_by(b: &mut Body, sim: &mut Sim, cells: &[[i64; 3]], by: &[i64], uj: i6
 /// into the cells under them, the rest into the air around it, from feet
 /// to head, spread evenly through it (by each cell's room for air: those the
 /// body itself fills hold little, `air`). No cell to take it: the body keeps it.
-/// With `dries`, a person sweats off what of it can't leave dry (`water`).
-fn give_heat(b: &mut Body, sim: &mut Sim, air: &[[i64; 3]], dries: bool) {
+/// With [`Body::dries`], a person sweats off what of it can't leave dry (`water`).
+fn give_heat(b: &mut Body, sim: &mut Sim, air: &[[i64; 3]]) {
     let held = (b.heat / Q_PER_UJ) as i64;
     let uj = held.min(HEAT_UJ_BASE + held / HEAT_TAU);
     if uj <= 0 { return }
     let ground = if matches!(b.mode, Mode::Fall { .. } | Mode::Climb(_) | Mode::Joint(joint::Joint { role: joint::Role::Carried, .. })) || wild::flying(b) { Vec::new() } else { ground_cells(b, sim) };
     let to_ground = if ground.is_empty() { 0 } else if air.is_empty() { uj } else { uj / GROUND_SHARE };
     spread(b, sim, &ground, to_ground);
-    let to_air = if dries { water::sweats(b, sim, uj - to_ground, air) } else { uj - to_ground };
+    let to_air = if b.dries { water::sweats(b, sim, uj - to_ground, air) } else { uj - to_ground };
     let rooms: Vec<i64> = air.iter().map(|a| sim.world.get(a[0] as usize, a[1] as usize, a[2] as usize).gas_volume_ml(&sim.world.subs).max(1)).collect();
     spread_by(b, sim, air, &rooms, to_air.min((b.heat / Q_PER_UJ) as i64));
 }

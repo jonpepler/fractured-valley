@@ -1,4 +1,4 @@
-//! Urine (WO24), when [`crate::Bodies::dries`] is on: the water the kidneys
+//! Urine (WO24), for one whose [`Body::dries`] is on: the water the kidneys
 //! take, kept in the bladder ([`Body::bladder`]) and let out on the ground.
 //!
 //! ## How much

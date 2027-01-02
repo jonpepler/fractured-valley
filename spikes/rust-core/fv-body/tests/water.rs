@@ -67,8 +67,8 @@ fn the_switch(ticks: u64, all: bool) {
         for on in if all || what == "a man" { vec![false, true] } else { vec![true] } {
             let mut sim = scene();
             let mut bodies = one(build);
-            assert!(!bodies.dries, "off unless asked for");
-            bodies.dries = on;
+            assert!(!bodies.list[0].dries, "off unless asked for");
+            bodies.list[0].dries = on;
             for t in 0..ticks {
                 sim.step();
                 bodies.step(&mut sim);
@@ -84,14 +84,14 @@ fn the_switch(ticks: u64, all: bool) {
                 let day = b.thirst as f64 * 1_728_000.0 / ticks as f64 / b.build.mass as f64 * 100.0;
                 eprintln!("{what}: {:.1} g/h, {day:.1} % of its mass a day", b.thirst as f64 * 72_000.0 / ticks as f64 / 1e6);
                 let back = fv_body::save::decode(&fv_body::save::encode(&bodies)).unwrap();
-                assert!(back.dries && back.digest() == bodies.digest());
+                assert!(back.list[0].dries && back.digest() == bodies.digest());
             }
         }
     }
 }
 
 /// Known gap (fv-soak/known-gaps/wo24-bodies.tsv): bodies don't lose water
-/// yet, as `Bodies::dries` is off until their minds can choose to drink.
+/// yet, as `Body::dries` is off for one with no mind that eats.
 #[test]
 #[should_panic(expected = "bodies don't lose water yet")]
 fn a_day_without_a_drink_makes_anyone_thirsty() {
@@ -133,7 +133,7 @@ fn sweat_is_booked() {
     bond_all(&mut w, natural_bonds);
     let mut sim = Sim::new(w, Sky::NIGHT);
     let mut bodies = one(Build::MAN);
-    bodies.dries = true;
+    bodies.list[0].dries = true;
     for t in 0..1_200 {
         sim.step();
         bodies.step(&mut sim);
@@ -176,7 +176,7 @@ fn a_full_bladder_wets_the_ground() {
     for asleep in [false, true] {
         let mut sim = scene();
         let mut bodies = one(Build::MAN);
-        bodies.dries = true;
+        bodies.list[0].dries = true;
         // Nearly full: what its tissue had.
         let b = &mut bodies.list[0];
         let m = b.build.mass / 1_000_000 * fv_body::urine::BLADDER - 200_000;
@@ -237,7 +237,7 @@ fn it_can_choose_when() {
     assert_eq!(bodies.wetted.iter().map(|w| w.urea).sum::<i64>(), 1_500_000);
     assert_eq!((sim.energy_gap(), sim.mass_gap()), (0, 0));
 
-    bodies.dries = true;
+    bodies.list[0].dries = true;
     bodies.wetted.clear();
     let b = &mut bodies.list[0];
     b.asleep = true;
@@ -273,7 +273,7 @@ fn urea_comes_from_food_or_flesh() {
     for fed in [true, false] {
         let mut sim = scene();
         let mut bodies = one(Build::MAN);
-        bodies.dries = true;
+        bodies.list[0].dries = true;
         // Half a day's clearing behind, or a whole one.
         let n = urine::nitrogen(&bodies.list[0]) * 2_144 / 1000;
         bodies.list[0].urea_owed = if fed { n * day / 2 } else { n * day };
@@ -311,7 +311,7 @@ fn the_starving_dry_out_possibly() {
         let mut sim = scene();
         let mut bodies = Bodies::default();
         bodies.add(Body::new(1, build, build.mass, [20 * DM + CELL / 2, 12 * DM + CELL / 2, 4 * DM], 0));
-        bodies.dries = true;
+        bodies.list[0].dries = true;
         let b = &mut bodies.list[0];
         // A day behind already, so it lives off its flesh too.
         b.urea_owed = urine::nitrogen(b) * 2_144 / 1000 * urine::OWES;
@@ -354,7 +354,7 @@ fn in_a_closed_hut(minutes: u64) {
     let mut sim = Sim::new(w, Sky::NIGHT);
     let mut bodies = Bodies::default();
     bodies.add(Body::new(1, Build::MAN, Build::MAN.mass, [6 * DM + CELL / 2, 6 * DM + CELL / 2, 3 * DM], 0));
-    bodies.dries = true;
+    bodies.list[0].dries = true;
     let mut least = i64::MAX;
     for t in 0..minutes * 1_200 {
         sim.step();

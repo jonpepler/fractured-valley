@@ -354,7 +354,9 @@ fn an_old_save_with_people_plants_and_rot_opens_locally_as_it_always_did() {
     // were b178c945303e4a4b, 2d0ec585d26145c3.)
     // (3 ticks on is with bug 74 too, a part-full cell's solid being one slab:
     // without it, 2fdaad801bbd179c, 3f9c1025354a29df.)
-    old_save("ground-people-plants-rot.fvsb", 0x64eb_cd9a_80f3_6996, ("674745bec7bb08e6", "99464c3cf791888c"), ("3a1224a69bc75f50", "05a870a3ce0af6eb"));
+    // (The state digests moved, and no engine hash, as a body's save says for each
+    // body whether it dries: were 674745bec7bb08e6, 3a1224a69bc75f50.)
+    old_save("ground-people-plants-rot.fvsb", 0x64eb_cd9a_80f3_6996, ("cfb8ed9b0b92cd8c", "99464c3cf791888c"), ("f8ac516d1eb2e718", "05a870a3ce0af6eb"));
 }
 
 /// A valley save made by main at 93ffd07 (an 8 m valley, seed 7, two oaks
@@ -610,5 +612,7 @@ fn a_save_with_nobody_living_is_the_same_bytes_with_lives_or_without() {
     // (Moved as more is kept of the grass, of what rots and of bodies, the same
     // with `lives` and without: were f1a96051f843278d, 36f8243d5b26cac8. Without
     // bug 74: e5290f4b5c84e4c1, d1676ca632f6680b.)
-    assert_eq!((sums.0.as_str(), sums.1.as_str()), ("56e6211ea2261fa3", "3495467a0e24602f"));
+    // (And as a body's save says for each body whether it dries; the world's own
+    // hash stays: were 56e6211ea2261fa3, 3495467a0e24602f.)
+    assert_eq!((sums.0.as_str(), sums.1.as_str()), ("2013f2b93f473fcf", "4544c7b0cae95295"));
 }
