@@ -1,7 +1,8 @@
 //! A roe lives by her own mind in the generated valley: she goes to grass and eats it,
 //! the books stay exact, and the same life comes out every time.
 
-use fv_body::body::{Body, Build};
+use fv_body::body::{Body, Build, Mode};
+use fv_body::wild::Posture;
 use fv_body::units::CELL;
 use fv_body::Bodies;
 use fv_core::gen::{Edits, Generator, Params};
@@ -9,7 +10,7 @@ use fv_core::rad::Sky;
 use fv_core::sim::Sim;
 use fv_core::substance::STONE;
 use fv_core::world::World;
-use fv_lives::roe::Roe;
+use fv_lives::roe::{Doing, Roe, BEAT};
 use fv_lives::way::{Walk, Way};
 use fv_lives::{save, Date, Lives};
 use fv_mind_lab::mind::Action;
@@ -56,6 +57,29 @@ fn live(ticks: u64) -> All {
     let mut a = place();
     run(&mut a, ticks);
     a
+}
+
+/// An order her body refuses when it is given isn't lost. Sleep, or the wish to look about her,
+/// comes with her mouth in the grass: she finishes the tuft, and then lies down, or looks up.
+/// (She used to stand there asleep for as long as she slept: five hours, by day.) And lying, with
+/// the order to get up gone by unheard, she gets up.
+#[test]
+fn an_order_her_body_refuses_is_given_again() {
+    for (chose, doing, pose) in [(Action::Sleep, Doing::Lie, Posture::Bedded), (Action::Stay, Doing::Stand, Posture::Alert)] {
+        let mut a = live(900);
+        // (Just after she has thought, so that nothing she thinks next changes it.)
+        let ready = |a: &All| (a.0.world.tick + a.2.list[0].id * 37) % BEAT == 1 && matches!(a.1.list[0].mode, Mode::Graze(_));
+        for _ in 0..20 * BEAT { if ready(&a) { break } run(&mut a, 1) }
+        assert!(ready(&a), "she grazes: {:?}", a.1.list[0].mode);
+        let grazes = a.2.list[0].doing.clone();
+        (a.2.list[0].chose, a.2.list[0].doing) = (chose, doing);
+        let is = |a: &All| matches!(&a.1.list[0].mode, Mode::Posture(p) if p.posture == pose);
+        for _ in 0..BEAT - 3 { if is(&a) { break } run(&mut a, 1) }
+        assert!(is(&a), "{pose:?}: {:?}", a.1.list[0].mode);
+        a.2.list[0].doing = grazes;
+        run(&mut a, 1);
+        assert!(!matches!(a.1.list[0].mode, Mode::Posture(_)), "she gets up: {:?}", a.1.list[0].mode);
+    }
 }
 
 /// Hungry and with grass all about, she chooses to eat, and does; and once more, the same.
@@ -174,7 +198,9 @@ fn she_gets_to_the_grass_she_sets_out_for_in_a_big_field() {
 fn a_search_loaded_halfway_finds_the_same_way() {
     let mut a = place();
     run(&mut a, 1);
-    while a.1.list[0].mode != fv_body::body::Mode::Stand || a.1.list[0].vel != [0; 3] { run(&mut a, 1); assert!(a.0.world.tick < 100) }
+    while !matches!(a.1.list[0].mode, Mode::Posture(_)) { run(&mut a, 1); assert!(a.0.world.tick < 100) }
+    // (She stands looking about her; on her feet and free, for the walk she is given here.)
+    a.1.act(a.2.list[0].id, fv_body::Act::Stand, &mut a.0);
     let b = &a.1.list[0];
     let (at, z) = ([b.pos[0], b.pos[1]], b.feet_cell()[2] - 1);
     let mut walk = Walk::to([at[0] + 3_000_000, at[1]], a.0.world.tick);

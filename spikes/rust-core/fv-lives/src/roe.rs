@@ -281,15 +281,22 @@ impl Roe {
         };
         if new == self.doing { return }
         self.doing = new;
-        let act = match self.doing { Doing::Lie => Act::Posture(Posture::Bedded), Doing::Stand => Act::Posture(Posture::Alert), _ => Act::Stand };
-        bodies.act(self.id, act, sim);
+        bodies.act(self.id, self.pose().map_or(Act::Stand, Act::Posture), sim);
+    }
+
+    /// How she holds herself in what she does; `None` on her feet and free, to walk and to eat.
+    fn pose(&self) -> Option<Posture> {
+        match self.doing { Doing::Lie => Some(Posture::Bedded), Doing::Stand => Some(Posture::Alert), _ => None }
     }
 
     /// The next leg, or the next tuft, when the last has ended.
     fn carry_on(&mut self, sim: &mut Sim, bodies: &mut Bodies, done: &[(u64, Outcome)], g: &Grass) {
         let _ = (done, g);
         let Some(b) = bodies.list.iter().find(|b| b.id == self.id) else { return };
-        if b.mode != Mode::Stand || b.vel != [0; 3] { return }
+        let held = match &b.mode { Mode::Posture(p) => Some(p.posture), Mode::Stand if b.vel == [0; 3] => None, _ => return };
+        // (Her body may refuse an order when it is given: with her mouth in the grass it takes
+        // none to lie down or look up, and in a faint none to get up. So she asks till it is so.)
+        if held != self.pose() { bodies.act(self.id, self.pose().map_or(Act::Stand, Act::Posture), sim); return }
         let now = sim.world.tick;
         match &mut self.doing {
             Doing::Walk(w) | Doing::Graze { to: Some(w), .. } => match w.next(b, &sim.world, now) {
@@ -316,7 +323,7 @@ impl Roe {
                 }
                 self.doing = Doing::Stand;
             }
-            _ => {}
+            Doing::Lie | Doing::Stand => {}
         }
     }
 }
